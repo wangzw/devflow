@@ -81,7 +81,7 @@ Dashboard 必须把等人处理的事排在工作进展之前，区块按固定�
 
 不属于任务的未结束单元，必须作为“Tasks”的最后一行“Units without a task”列出，并显示在 Units 看板的对应列里。
 
-- **验收**：有一个任务和一个没有上级的单元，Tasks 的最后一个可展开行标题是“Units without a task”，下面列出这个单元；没有这样的单元时这一行不显示。
+- **验收**：有一个任务和一个没有上级的单元，Tasks 的最后一个可展开行标题是“Units without a task”，展开后列出这个单元；没有这样的单元时这一行不显示。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -95,9 +95,9 @@ Dashboard 必须把等人处理的事排在工作进展之前，区块按固定�
 
 ### REQ-dashboard-011
 
-下一步被依赖或待定事项挡住的单元，必须写明在等什么，代替用时；依赖的目标 issue 必须从结构化字段直接给出链接，不能靠解析说明文字里的编号。
+下一步被依赖或待定事项挡住的单元，必须用在等什么代替用时；待定事项写明在等哪个决定，依赖在 Units 看板卡片上从 `blocked[].item` 给出目标 issue 的链接和标题，不能靠解析说明文字里的编号；Tasks 展开的单元行写明说明文字。
 
-- **验收**：已派发、等单元 17 落地的单元写明“waiting for Unit 17 to land”，并链接到单元 17 的 issue；等用户决定的显示在等哪个决定；说明文字匹配不上时仍能链接到依赖的目标 issue。
+- **验收**：已派发、等单元 17 落地的单元在 Units 看板卡片上显示 blocked 和目标 issue 的链接及标题，Tasks 展开的行写明“waiting for Unit 17 to land”；等用户决定的显示“Waiting for a decision: ”和问题；说明文字匹配不上时仍能链接到 `blocked[].item` 的目标 issue。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -119,15 +119,15 @@ Dashboard 必须把等人处理的事排在工作进展之前，区块按固定�
 
 ### REQ-dashboard-014
 
-“Done, last 7 days”列必须列出 7 天以内结束的任务和单元，并写明单元所属的任务。
+“Done, last 7 days”列必须列出 7 天以内结束的任务和单元，卡片写明状态、会话、结束多久了和所属任务。
 
-- **验收**：昨天落地的单元在列，8 天前落地的不在；单元卡片显示所属任务并链接到任务的 issue；已完成的任务标为“task”；`finished[].task` 为空时不显示任务标记。
+- **验收**：昨天落地的单元在列，8 天前落地的不在；单元卡片显示所属任务并链接到任务的 issue；已结束的任务本身标为“task”；已结束的单元没有所属任务（`finished[].task` 为空）时不显示任务标记。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-015
 
-“Decisions”必须列出 7 天以内的决策，每条是能展开的一行；收起时显示问题、选择和来源，展开后写明问题、选项、选择、理由、怎样撤销、作决定的是用户还是 Agent、登记的会话、时间和所在条目；Agent 自己作的带理由和撤销的办法。
+“Decisions”必须列出 7 天以内的决策，每条是能展开的一行；收起时显示问题、选择、来源、作决定的是用户还是 Agent、登记的会话和登记时间，展开后写明问题、选项、选择、理由、怎样撤销、作决定的是用户还是 Agent、登记的会话和所在条目；Agent 自己作的带理由和撤销的办法。
 
 - **验收**：登记一个决策，行上显示问题和选择，展开后显示问题、选择、理由、怎样撤销和登记的会话；说明异常原因产生的决策同样列出；更正过的显示“Corrected”和最近一次更正的时间。
 - **状态**：已实现
@@ -199,15 +199,15 @@ Dashboard 必须把等人处理的事排在工作进展之前，区块按固定�
 
 ### REQ-dashboard-024
 
-“Units”必须是按生命周期排列的看板，列和列内次序固定：Queued 列是 `Created`、`Dispatched`、`Reopened`，按 `Dispatched`、`Reopened`、`Created` 排列；In progress 列是 `In progress`、`Returned`，按 `Returned`、`In progress` 排列；In review 列是 `Submitted`；Ready to land 列是 `Approved`、`Boarded`、`Unboarded`，按 `Boarded`、`Unboarded`、`Approved` 排列；Done, last 7 days 列是 `Landed`、`Completed`、`Withdrawn`，按结束时间从近到远，再按项目和编号排列。同一状态再按条目编号从小到大排列。
+“Units”必须是按生命周期排列的看板，列和列内次序固定：Queued 列是 `Created`、`Dispatched`、`Reopened`，按 `Dispatched`、`Reopened`、`Created` 排列；In progress 列是 `In progress`、`Returned`，按 `Returned`、`In progress` 排列；In review 列是 `Submitted`；Ready to land 列是 `Approved`、`Boarded`、`Unboarded`，按 `Boarded`、`Unboarded`、`Approved` 排列；Done, last 7 days 列是 `Landed`、`Completed`、`Withdrawn`，按结束时间从近到远，再按项目和编号排列。未结束的列里，同一状态再按条目编号从小到大排列。
 
-- **验收**：五类未结束单元和结束的单元按上述列和次序出现；`Returned` 排在 `In progress` 之前，`Boarded` 排在 `Unboarded` 之前，`Unboarded` 排在 `Approved` 之前；Done 列里今天结束的排在昨天结束的前面，同一天结束的按项目和编号排列。
+- **验收**：五类未结束单元和结束的单元按上述列和次序出现；`Returned` 排在 `In progress` 之前，`Boarded` 排在 `Unboarded` 之前，`Unboarded` 排在 `Approved` 之前；Done 列里今天结束的排在昨天结束的前面，结束时刻相同的按项目和编号排列。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-025
 
-“Units”的每张卡片必须写明 issue 链接和标题、状态、负责的会话、停在这个状态多久了、平时要多久或被什么挡住、开着的等待记录，以及所属任务的链接；`Returned` 和 `Unboarded` 用警示样式。
+“Units”的每张未结束单元卡片必须写明 issue 链接和标题、状态、负责的会话、停在这个状态多久了、平时要多久或被什么挡住、开着的等待记录，以及所属任务的链接；`Returned` 和 `Unboarded` 用警示样式。
 
 - **验收**：卡片上的 issue 编号链接到 GitHub 的对应 issue；`Returned` 和 `Unboarded` 的卡片与普通状态样式不同；单元属于任务时，任务标记链接到任务的 issue；不属于任务时不显示任务标记。
 - **状态**：已实现
@@ -231,9 +231,9 @@ Dashboard 必须把等人处理的事排在工作进展之前，区块按固定�
 
 ### REQ-dashboard-028
 
-Tasks 的行、Decisions 的行、“Trends by day”和 Units 每列的折叠控件在刷新之后必须保持展开或收起的状态；每个控件有稳定的键，刷新重画时不丢失状态。
+Tasks 的行、Decisions 的行、“Trends by day”、每张走势图的明细和 Units 每列的折叠控件在刷新之后必须保持展开或收起的状态；每个控件有稳定的键，刷新重画时不丢失状态。
 
-- **验收**：展开一个任务行、一条决策、一个 Trends by day 和一个列的折叠控件，等页面自动刷新之后它们仍然保持展开；收起一个之后刷新仍保持收起。
+- **验收**：展开一个任务行、一条决策、一个 Trends by day、一张走势图的明细和一个列的折叠控件，等页面自动刷新之后它们仍然保持展开；收起一个之后刷新仍保持收起。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -271,9 +271,9 @@ Dashboard 的数据接口必须直接提供页面要用的结构化字段：任�
 
 ### REQ-dashboard-033
 
-页头必须保留读取状态、全部项目的导航和进入回放的链接；项目导航列出全部已登记项目，页面顶部和每个项目都有带该项目的回放入口，选定的项目写在地址的 `project` 参数里，刷新页面和保存书签都不丢。
+页头必须保留读取状态、全部项目的导航和进入回放的链接；项目导航列出全部已登记项目，页面顶部和每个项目都有带该项目的回放入口（REQ-replay-020），选定的项目写在地址的 `project` 参数里，刷新页面和保存书签都不丢。
 
-- **验收**：打开页面能看到全部项目，页头和每个项目都有带项目的回放链接（REQ-replay-020）；选定一个项目后刷新，地址和只显示的内容都保留。
+- **验收**：打开页面能看到全部项目，页头和每个项目都有带项目的回放链接；选定一个项目后刷新，地址和只显示的内容都保留。
 - **状态**：已实现
 - **端到端测试**：未实现
 
