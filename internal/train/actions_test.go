@@ -187,6 +187,7 @@ func actionTestProject(id external.ProjectID, name string) external.Project {
 
 func newActionTestService(t *testing.T, db *gorm.DB, project external.Project, clk *actionTestClock, gh github.Client, logger *slog.Logger) *Service {
 	t.Helper()
+	runtimeTestUseSkeletonSeams(t)
 	if clk == nil {
 		clk = newActionTestClock()
 	}

@@ -223,6 +223,7 @@ func newActionHandlerEnv(t *testing.T, gh github.Client, factory github.Factory,
 
 func newActionHandlerEnvOnDB(t *testing.T, db *gorm.DB, project external.Project, clk *actionTestClock, gh github.Client, factory github.Factory, logger *slog.Logger) *actionHandlerEnv {
 	t.Helper()
+	runtimeTestUseSkeletonSeams(t)
 	if clk == nil {
 		clk = newActionTestClock()
 	}

@@ -144,6 +144,10 @@ func runtimeTestSkeletonSeams() runtimeHooks {
 	}
 }
 
+// runtimeTestUseSkeletonSeams restores the skeleton-only hook set for a test.
+// Production files' init() hooks (such as action_seams.go) are already
+// installed in runtimeSeams, so tests that need the nil-provider skeleton
+// defaults must use this helper rather than relying on the package defaults.
 func runtimeTestUseSkeletonSeams(t *testing.T) {
 	t.Helper()
 	saved := runtimeSeams
