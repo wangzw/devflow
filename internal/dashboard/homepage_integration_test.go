@@ -202,7 +202,8 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 
 	statsArticle := `#stats article.stats[data-project="example/app"]`
 	for _, want := range []string{
-		"example/app", "Time per phase", "Unit (In progress)", "median 1 hour, 12 times",
+		"example/app", "Time per phase", "Unit (In progress → Submitted)", "median 1 hour, 12 times",
+		"Unit (Submitted → Approved)", "Unit (Submitted → Returned)",
 		"Returns", "3 times", "CI duration", "median 10 minutes, 20 times",
 		"Token usage", "120000", "Input", "60000", "Output", "20000",
 		"Cache read", "30000", "Cache creation", "10000",
@@ -222,12 +223,13 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 		t.Error("Trends by day details missing, not collapsed, or mis-keyed")
 	}
 	chartLabels := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll('#stats .chart svg')).map((svg) => svg.getAttribute('aria-label') || '')`)
-	if len(chartLabels) != 7 {
-		t.Errorf("trend charts = %d, want 7", len(chartLabels))
+	if len(chartLabels) != 8 {
+		t.Errorf("trend charts = %d, want 8", len(chartLabels))
 	}
 	for _, want := range []string{
-		"Time for Unit (In progress)", "Time for Unit (Submitted)", "Time for Work item (In progress)",
-		"Time for Task (In progress)", "Returns", "CI duration", "Token usage",
+		"Time for Unit (In progress → Submitted)", "Time for Unit (Submitted → Approved)",
+		"Time for Unit (Submitted → Returned)", "Time for Work item (In progress → Completed)",
+		"Time for Task (In progress → Completed)", "Returns", "CI duration", "Token usage",
 	} {
 		found := false
 		for _, label := range chartLabels {

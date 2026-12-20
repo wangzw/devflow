@@ -212,8 +212,11 @@ func TestWireFilledResponse(t *testing.T) {
 			Project: "example/app",
 			Phases: wireSlice[phaseStats]{{
 				Kind:          ledger.KindUnit,
+				Name:          "started..submitted",
 				From:          ledger.EventStarted,
 				FromLabel:     ledger.EventStarted.Label(),
+				To:            ledger.EventSubmitted,
+				ToLabel:       ledger.EventSubmitted.Label(),
 				MedianSeconds: 3600,
 				Count:         12,
 				Trend: wireSlice[phaseTrendPoint]{
@@ -368,7 +371,8 @@ func TestWireFilledResponse(t *testing.T) {
   }],
   "stats": [{
     "project": "example/app",
-    "phases": [{"kind": "unit", "from": "started", "from_label": "In progress", "median_seconds": 3600, "count": 12,
+    "phases": [{"kind": "unit", "name": "started..submitted", "from": "started", "from_label": "In progress",
+                "to": "submitted", "to_label": "Submitted", "median_seconds": 3600, "count": 12,
                 "trend": [{"date": "2026-12-16", "median_seconds": 3300, "count": 2}]}],
     "returned": {"count": 3, "trend": [{"date": "2026-12-16", "count": 1}]},
     "ci": {"median_seconds": 600, "count": 20, "trend": [{"date": "2026-12-15", "median_seconds": 600, "count": 3}]},
@@ -516,7 +520,8 @@ func TestWireZeroValues(t *testing.T) {
 			name:  "phaseStats",
 			value: phaseStats{},
 			want: `{
-  "kind": "", "from": "", "from_label": "", "median_seconds": 0, "count": 0, "trend": []
+  "kind": "", "name": "", "from": "", "from_label": "", "to": "", "to_label": "",
+  "median_seconds": 0, "count": 0, "trend": []
 }`,
 		},
 		{
@@ -600,6 +605,53 @@ func TestWireZeroValues(t *testing.T) {
 			}
 			wireAssertJSON(t, got, tc.want)
 		})
+	}
+}
+
+func TestWireDistinctPhaseTransitions(t *testing.T) {
+	t.Parallel()
+
+	filled := projectStats{
+		Project: "example/app",
+		Phases: wireSlice[phaseStats]{
+			{
+				Kind: ledger.KindUnit, Name: "started..submitted",
+				From: ledger.EventStarted, FromLabel: ledger.EventStarted.Label(),
+				To: ledger.EventSubmitted, ToLabel: ledger.EventSubmitted.Label(),
+				MedianSeconds: 600, Count: 2,
+			},
+			{
+				Kind: ledger.KindUnit, Name: "started..returned",
+				From: ledger.EventStarted, FromLabel: ledger.EventStarted.Label(),
+				To: ledger.EventReturned, ToLabel: ledger.EventReturned.Label(),
+				MedianSeconds: 300, Count: 1,
+			},
+		},
+	}
+	encoded, err := json.Marshal(filled)
+	if err != nil {
+		t.Fatalf("marshal project stats: %v", err)
+	}
+	var raw struct {
+		Phases []map[string]any `json:"phases"`
+	}
+	if err := json.Unmarshal(encoded, &raw); err != nil {
+		t.Fatalf("decode project stats: %v", err)
+	}
+	if len(raw.Phases) != 2 {
+		t.Fatalf("phases = %v, want 2", raw.Phases)
+	}
+	want := []map[string]any{
+		{"name": "started..submitted", "from": "started", "from_label": "In progress", "to": "submitted", "to_label": "Submitted"},
+		{"name": "started..returned", "from": "started", "from_label": "In progress", "to": "returned", "to_label": "Returned"},
+	}
+	for i, expected := range want {
+		phase := raw.Phases[i]
+		for key, value := range expected {
+			if phase[key] != value {
+				t.Errorf("phase %d %s = %v, want %v", i, key, phase[key], value)
+			}
+		}
 	}
 }
 

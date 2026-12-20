@@ -227,7 +227,8 @@ func TestRenderWalkthrough(t *testing.T) {
 
 	stats := queryText(t, ctx, `#stats [data-project="example/app"]`)
 	for _, want := range []string{
-		"example/app", "Time per phase", "Unit (In progress)", "median 1 hour, 12 times",
+		"example/app", "Time per phase", "Unit (In progress → Submitted)", "median 1 hour, 12 times",
+		"Unit (Submitted → Approved)", "Unit (Submitted → Returned)",
 		"Returns", "3 times", "CI duration", "median 10 minutes, 20 times",
 		"Token usage", "120000", "Input", "60000", "Output", "20000",
 		"Cache read", "30000", "Cache creation", "10000",
@@ -873,7 +874,20 @@ func TestRenderEscapesUntrustedText(t *testing.T) {
 			"text": evilScript, "since": "2026-12-17T09:00:00+08:00",
 			"recipients": []any{evilImg},
 		}},
-		"stats":    []any{},
+		"stats": []any{map[string]any{
+			"project": "example/app",
+			"phases": []any{map[string]any{
+				"kind": evilImg, "name": evilScript,
+				"from": "started", "from_label": quoted,
+				"to": "submitted", "to_label": evilScript,
+				"median_seconds": 60, "count": 1,
+				"trend": []any{map[string]any{"date": "2026-12-16", "median_seconds": 60, "count": 1}},
+			}},
+			"returned":         map[string]any{"count": 0, "trend": []any{}},
+			"ci":               map[string]any{"median_seconds": nil, "count": 0, "trend": []any{}},
+			"tokens":           map[string]any{"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "trend": []any{}},
+			"reported_content": map[string]any{"required": 0, "missing": 0, "mismatched": 0, "corrected": 0},
+		}},
 		"finished": []any{},
 		"decisions": []any{map[string]any{
 			"project": "example/app", "id": 9, "source": "user", "question": evilScript,
@@ -918,6 +932,10 @@ func TestRenderEscapesUntrustedText(t *testing.T) {
 	sessionWait := queryText(t, ctx, `#sessions article.session .session-waits .wait`)
 	for _, want := range []string{evilScript, evilImg} {
 		assertContains(t, sessionWait, want, "session wait text")
+	}
+	statsText := queryText(t, ctx, "#stats")
+	for _, want := range []string{evilScript, evilImg, quoted} {
+		assertContains(t, statsText, want, "statistics escaped text")
 	}
 }
 
@@ -1779,8 +1797,11 @@ type walkthroughStats struct {
 		Project string `json:"project"`
 		Phases  []struct {
 			Kind          string  `json:"kind"`
+			Name          string  `json:"name"`
 			From          string  `json:"from"`
 			FromLabel     string  `json:"from_label"`
+			To            string  `json:"to"`
+			ToLabel       string  `json:"to_label"`
 			MedianSeconds float64 `json:"median_seconds"`
 			Trend         []struct {
 				Date          string  `json:"date"`
@@ -1857,6 +1878,105 @@ func rawNumber(value float64) string {
 	return strconv.FormatFloat(value, 'f', -1, 64)
 }
 
+// TestRenderPhaseTransitionLabelsAndKeys checks that phase labels include the
+// destination, transitions sharing a source stay distinct in labels and chart
+// keys, and legacy phase data without the new fields still renders safely.
+func TestRenderPhaseTransitionLabelsAndKeys(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+
+	phase := func(kind, name, from, fromLabel, to, toLabel string, trend []any) map[string]any {
+		entry := map[string]any{
+			"kind": kind, "median_seconds": 600, "count": 2, "trend": trend,
+		}
+		for key, value := range map[string]string{
+			"name": name, "from": from, "from_label": fromLabel, "to": to, "to_label": toLabel,
+		} {
+			if value != "" {
+				entry[key] = value
+			}
+		}
+		return entry
+	}
+	trendPoint := func(date string, seconds int) []any {
+		return []any{map[string]any{"date": date, "median_seconds": seconds, "count": 1}}
+	}
+	data := map[string]any{
+		"now":       "2026-12-17T10:00:00+08:00",
+		"projects":  []any{"example/app"},
+		"waiting":   []any{},
+		"active":    map[string]any{"tasks": []any{}, "units": []any{}},
+		"anomalies": []any{},
+		"stats": []any{map[string]any{
+			"project": "example/app",
+			"phases": []any{
+				phase("unit", "started..submitted", "started", "In progress", "submitted", "Submitted", trendPoint("2026-12-16", 600)),
+				phase("unit", "started..returned", "started", "In progress", "returned", "Returned", trendPoint("2026-12-15", 300)),
+				phase("unit", "", "approved", "Approved", "", "", trendPoint("2026-12-14", 120)),
+				phase("unit", "", "approved", "Approved", "boarded", "Boarded", trendPoint("2026-12-13", 60)),
+				phase("unit", "", "started", "In progress", "submitted", "", []any{}),
+			},
+			"returned":         map[string]any{"count": 0, "trend": []any{}},
+			"ci":               map[string]any{"median_seconds": nil, "count": 0, "trend": []any{}},
+			"tokens":           map[string]any{"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "trend": []any{}},
+			"reported_content": map[string]any{"required": 0, "missing": 0, "mismatched": 0, "corrected": 0},
+		}},
+		"finished":  []any{},
+		"decisions": []any{},
+		"sessions":  []any{},
+	}
+	renderValue(t, ctx, data, "example/app")
+
+	labels := attrTexts(t, ctx, "#stats .phases .phase .phase-label")
+	wantLabels := []string{
+		"Unit (In progress → Submitted)",
+		"Unit (In progress → Returned)",
+		"Unit (Approved)",
+		"Unit (Approved → Boarded)",
+		"Unit (In progress → submitted)",
+	}
+	if !slices.Equal(labels, wantLabels) {
+		t.Errorf("phase labels = %v, want %v", labels, wantLabels)
+	}
+	keys := attrValues(t, ctx, "#stats details.trend-details", "key")
+	wantKeys := []string{
+		"chart:example/app:phase:unit:started..submitted",
+		"chart:example/app:phase:unit:started..returned",
+		"chart:example/app:phase:unit:approved:2",
+		"chart:example/app:phase:unit:approved..boarded",
+	}
+	if !slices.Equal(keys, wantKeys) {
+		t.Errorf("phase trend keys = %v, want %v", keys, wantKeys)
+	}
+	seen := map[string]bool{}
+	for _, key := range keys {
+		if seen[key] {
+			t.Errorf("duplicate phase trend key %q in %v", key, keys)
+		}
+		seen[key] = true
+	}
+	chartLabels := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll('#stats .chart svg')).map((svg) => svg.getAttribute('aria-label') || '')`)
+	wantChartParts := []string{
+		"Time for Unit (In progress → Submitted)",
+		"Time for Unit (In progress → Returned)",
+		"Time for Unit (Approved)",
+		"Time for Unit (Approved → Boarded)",
+	}
+	for _, want := range wantChartParts {
+		found := false
+		for _, label := range chartLabels {
+			if strings.HasPrefix(label, want) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("chart labels %v have no chart starting with %q", chartLabels, want)
+		}
+	}
+	assertNoNullish(t, ctx)
+}
+
 // TestRenderStatsTrends checks the data and formatting of every statistics
 // chart against the walkthrough sample.
 func TestRenderStatsTrends(t *testing.T) {
@@ -1875,7 +1995,11 @@ func TestRenderStatsTrends(t *testing.T) {
 	kindNames := map[string]string{"task": "Task", "unit": "Unit", "work-item": "Work item"}
 	var expected []expectedChart
 	for _, phase := range stat.Phases {
-		label := fmt.Sprintf("%s (%s)", kindNames[phase.Kind], phase.FromLabel)
+		detail := phase.FromLabel
+		if phase.ToLabel != "" {
+			detail = fmt.Sprintf("%s → %s", phase.FromLabel, phase.ToLabel)
+		}
+		label := fmt.Sprintf("%s (%s)", kindNames[phase.Kind], detail)
 		chart := expectedChart{label: "Time for " + label, duration: true}
 		for _, point := range phase.Trend {
 			chart.dates = append(chart.dates, point.Date)

@@ -342,8 +342,11 @@
       "phases": [
         {
           "kind": "unit",
+          "name": "started..submitted",
           "from": "started",
           "from_label": "In progress",
+          "to": "submitted",
+          "to_label": "Submitted",
           "median_seconds": 3600,
           "count": 12,
           "trend": [
@@ -353,8 +356,11 @@
         },
         {
           "kind": "unit",
+          "name": "submitted..approved",
           "from": "submitted",
           "from_label": "Submitted",
+          "to": "approved",
+          "to_label": "Approved",
           "median_seconds": 1800,
           "count": 8,
           "trend": [
@@ -362,17 +368,34 @@
           ]
         },
         {
+          "kind": "unit",
+          "name": "submitted..returned",
+          "from": "submitted",
+          "from_label": "Submitted",
+          "to": "returned",
+          "to_label": "Returned",
+          "median_seconds": 1200,
+          "count": 4,
+          "trend": []
+        },
+        {
           "kind": "work-item",
+          "name": "started..completed",
           "from": "started",
           "from_label": "In progress",
+          "to": "completed",
+          "to_label": "Completed",
           "median_seconds": 900,
           "count": 6,
           "trend": []
         },
         {
           "kind": "task",
+          "name": "started..completed",
           "from": "started",
           "from_label": "In progress",
+          "to": "completed",
+          "to_label": "Completed",
           "median_seconds": 7200,
           "count": 5,
           "trend": [

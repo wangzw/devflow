@@ -379,22 +379,26 @@ func TestStatsPerItemFullTransitions(t *testing.T) {
 		t.Fatalf("phases = %+v, want 3 transition groups", got.Phases)
 	}
 	want := []struct {
-		kind   ledger.Kind
-		from   ledger.Event
-		median int64
-		count  int
+		kind    ledger.Kind
+		name    string
+		from    ledger.Event
+		to      ledger.Event
+		toLabel string
+		median  int64
+		count   int
 	}{
-		{ledger.KindUnit, ledger.EventStarted, 922, 3},
-		{ledger.KindUnit, ledger.EventApproved, 3600, 1},
-		{ledger.KindUnit, ledger.EventApproved, 6, 1},
+		{ledger.KindUnit, "started..submitted", ledger.EventStarted, ledger.EventSubmitted, "Submitted", 922, 3},
+		{ledger.KindUnit, "approved..boarded", ledger.EventApproved, ledger.EventBoarded, "Boarded", 3600, 1},
+		{ledger.KindUnit, "approved..started", ledger.EventApproved, ledger.EventStarted, "In progress", 6, 1},
 	}
 	for i, expected := range want {
 		phase := got.Phases[i]
-		if phase.Kind != expected.kind || phase.From != expected.from ||
+		if phase.Kind != expected.kind || phase.Name != expected.name ||
+			phase.From != expected.from || phase.To != expected.to || phase.ToLabel != expected.toLabel ||
 			phase.MedianSeconds != expected.median || phase.Count != expected.count {
-			t.Errorf("phase %d = (%q, %q, %d, %d), want (%q, %q, %d, %d)",
-				i, phase.Kind, phase.From, phase.MedianSeconds, phase.Count,
-				expected.kind, expected.from, expected.median, expected.count)
+			t.Errorf("phase %d = (%q, %q, %q, %q, %q, %d, %d), want (%q, %q, %q, %q, %q, %d, %d)",
+				i, phase.Kind, phase.Name, phase.From, phase.To, phase.ToLabel, phase.MedianSeconds, phase.Count,
+				expected.kind, expected.name, expected.from, expected.to, expected.toLabel, expected.median, expected.count)
 		}
 		if len(phase.Trend) != 1 || phase.Trend[0].Date != "2026-12-16" ||
 			phase.Trend[0].MedianSeconds != expected.median || phase.Trend[0].Count != expected.count {
@@ -546,8 +550,11 @@ func TestStatsCategoriesAndTrends(t *testing.T) {
 
 	wantPhases := wireSlice[phaseStats]{{
 		Kind:          ledger.KindUnit,
+		Name:          "started..submitted",
 		From:          ledger.EventStarted,
 		FromLabel:     "In progress",
+		To:            ledger.EventSubmitted,
+		ToLabel:       "Submitted",
 		MedianSeconds: 175,
 		Count:         3,
 		Trend: wireSlice[phaseTrendPoint]{
@@ -675,8 +682,11 @@ func TestStatsWindowBoundary(t *testing.T) {
 
 	wantPhases := wireSlice[phaseStats]{{
 		Kind:          ledger.KindUnit,
+		Name:          "started..submitted",
 		From:          ledger.EventStarted,
 		FromLabel:     "In progress",
+		To:            ledger.EventSubmitted,
+		ToLabel:       "Submitted",
 		MedianSeconds: 200,
 		Count:         3,
 		Trend: wireSlice[phaseTrendPoint]{
@@ -815,22 +825,26 @@ func TestStatsExclusionsAndKinds(t *testing.T) {
 	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc)
 	want := wireSlice[phaseStats]{
 		{
-			Kind: ledger.KindUnit, From: ledger.EventStarted, FromLabel: "In progress",
+			Kind: ledger.KindUnit, Name: "started..submitted",
+			From: ledger.EventStarted, FromLabel: "In progress", To: ledger.EventSubmitted, ToLabel: "Submitted",
 			MedianSeconds: 15, Count: 2,
 			Trend: wireSlice[phaseTrendPoint]{{Date: "2026-12-16", MedianSeconds: 15, Count: 2}},
 		},
 		{
-			Kind: ledger.KindUnit, From: ledger.EventStarted, FromLabel: "In progress",
+			Kind: ledger.KindUnit, Name: "started..withdrawn",
+			From: ledger.EventStarted, FromLabel: "In progress", To: ledger.EventWithdrawn, ToLabel: "Withdrawn",
 			MedianSeconds: 7, Count: 1,
 			Trend: wireSlice[phaseTrendPoint]{{Date: "2026-12-16", MedianSeconds: 7, Count: 1}},
 		},
 		{
-			Kind: ledger.KindWorkItem, From: ledger.EventStarted, FromLabel: "In progress",
+			Kind: ledger.KindWorkItem, Name: "started..submitted",
+			From: ledger.EventStarted, FromLabel: "In progress", To: ledger.EventSubmitted, ToLabel: "Submitted",
 			MedianSeconds: 50, Count: 1,
 			Trend: wireSlice[phaseTrendPoint]{{Date: "2026-12-16", MedianSeconds: 50, Count: 1}},
 		},
 		{
-			Kind: ledger.KindTask, From: ledger.EventCreated, FromLabel: "Created",
+			Kind: ledger.KindTask, Name: "created..completed",
+			From: ledger.EventCreated, FromLabel: "Created", To: ledger.EventCompleted, ToLabel: "Completed",
 			MedianSeconds: 80, Count: 1,
 			Trend: wireSlice[phaseTrendPoint]{{Date: "2026-12-16", MedianSeconds: 80, Count: 1}},
 		},

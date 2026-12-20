@@ -131,10 +131,14 @@ func buildStats(project string, metrics []ledger.Metric, tokenDays map[telemetry
 			})
 		}
 		from := statsPhaseFromName(key.name)
+		to := statsPhaseToName(key.name)
 		result.Phases = append(result.Phases, phaseStats{
 			Kind:          key.kind,
+			Name:          key.name,
 			From:          from,
 			FromLabel:     from.Label(),
+			To:            to,
+			ToLabel:       to.Label(),
 			MedianSeconds: statsMedianSeconds(group.values),
 			Count:         group.count,
 			Trend:         trend,
@@ -256,6 +260,11 @@ type statsPhaseGroup struct {
 func statsPhaseFromName(name string) ledger.Event {
 	from, _, _ := strings.Cut(name, "..")
 	return ledger.Event(from)
+}
+
+func statsPhaseToName(name string) ledger.Event {
+	_, to, _ := strings.Cut(name, "..")
+	return ledger.Event(to)
 }
 
 func statsKindOrder(kind ledger.Kind) int {

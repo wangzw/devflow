@@ -134,8 +134,11 @@ type reportedContentStats struct {
 
 type phaseStats struct {
 	Kind          ledger.Kind                `json:"kind"`
+	Name          string                     `json:"name"`
 	From          ledger.Event               `json:"from"`
 	FromLabel     string                     `json:"from_label"`
+	To            ledger.Event               `json:"to"`
+	ToLabel       string                     `json:"to_label"`
 	MedianSeconds int64                      `json:"median_seconds"`
 	Count         int                        `json:"count"`
 	Trend         wireSlice[phaseTrendPoint] `json:"trend"`

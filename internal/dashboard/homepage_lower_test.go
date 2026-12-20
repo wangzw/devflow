@@ -662,7 +662,11 @@ func TestHomepageStatsTilesValues(t *testing.T) {
 	}
 	phaseLabels := attrTexts(t, ctx, article+" .phases .phase .phase-label")
 	wantPhaseLabels := []string{
-		"Unit (In progress)", "Unit (Submitted)", "Work item (In progress)", "Task (In progress)",
+		"Unit (In progress → Submitted)",
+		"Unit (Submitted → Approved)",
+		"Unit (Submitted → Returned)",
+		"Work item (In progress → Completed)",
+		"Task (In progress → Completed)",
 	}
 	if !slices.Equal(phaseLabels, wantPhaseLabels) {
 		t.Errorf("phase labels = %v, want %v", phaseLabels, wantPhaseLabels)
@@ -671,14 +675,15 @@ func TestHomepageStatsTilesValues(t *testing.T) {
 	wantPhaseValues := []string{
 		"median 1 hour, 12 times",
 		"median 30 minutes, 8 times",
+		"median 20 minutes, 4 times",
 		"median 15 minutes, 6 times",
 		"median 2 hours, 5 times",
 	}
 	if !slices.Equal(phaseValues, wantPhaseValues) {
 		t.Errorf("phase values = %v, want %v", phaseValues, wantPhaseValues)
 	}
-	if got := countNodes(t, ctx, article+" .phases .phase.tile"); got != 4 {
-		t.Errorf("phase tiles = %d, want 4", got)
+	if got := countNodes(t, ctx, article+" .phases .phase.tile"); got != 5 {
+		t.Errorf("phase tiles = %d, want 5", got)
 	}
 
 	groupValue := func(heading, selector string) string {
@@ -735,8 +740,8 @@ func TestHomepageStatsTilesValues(t *testing.T) {
 	if got := countNodes(t, ctx, reported+" .chart, "+reported+" svg"); got != 0 {
 		t.Errorf("reported content charts/SVGs = %d, want 0", got)
 	}
-	if got := countNodes(t, ctx, article+" .tile"); got != 15 {
-		t.Errorf("statistics tiles = %d, want 15", got)
+	if got := countNodes(t, ctx, article+" .tile"); got != 16 {
+		t.Errorf("statistics tiles = %d, want 16", got)
 	}
 	allChartsInTrends := evalValue[bool](t, ctx, `Array.from(document.querySelectorAll("#stats .chart")).every((chart) =>
 		Boolean(chart.closest('details[data-key^="stats-trends:"]')))`)
@@ -965,14 +970,15 @@ func TestHomepageTrendsCollapsedChartsAndDetails(t *testing.T) {
 			detail: Boolean(chart.querySelector("details.trend-details")),
 		};
 	})`)
-	if len(charts) != 7 {
-		t.Fatalf("trend charts = %d, want 7", len(charts))
+	if len(charts) != 8 {
+		t.Fatalf("trend charts = %d, want 8", len(charts))
 	}
 	wantLabels := []string{
-		"Time for Unit (In progress)",
-		"Time for Unit (Submitted)",
-		"Time for Work item (In progress)",
-		"Time for Task (In progress)",
+		"Time for Unit (In progress → Submitted)",
+		"Time for Unit (Submitted → Approved)",
+		"Time for Unit (Submitted → Returned)",
+		"Time for Work item (In progress → Completed)",
+		"Time for Task (In progress → Completed)",
 		"Returns",
 		"CI duration",
 		"Token usage",
@@ -993,32 +999,35 @@ func TestHomepageTrendsCollapsedChartsAndDetails(t *testing.T) {
 		t.Errorf("second phase chart = %+v", charts[1])
 	}
 	if !strings.Contains(charts[2].Aria, "No data") || len(charts[2].Dates) != 0 || charts[2].Detail {
-		t.Errorf("empty phase chart = %+v", charts[2])
+		t.Errorf("empty submitted-returned phase chart = %+v", charts[2])
 	}
-	if !strings.Contains(charts[3].Aria, "latest value 2 hours") ||
-		!slices.Equal(charts[3].Dates, []string{"2026-12-14", "2026-12-16"}) {
-		t.Errorf("task phase chart = %+v", charts[3])
+	if !strings.Contains(charts[3].Aria, "No data") || len(charts[3].Dates) != 0 || charts[3].Detail {
+		t.Errorf("empty work-item phase chart = %+v", charts[3])
 	}
-	if len(charts[4].Dates) != 30 || charts[4].Max != "2" || !strings.Contains(charts[4].Aria, "latest value 0") {
-		t.Errorf("returns chart = %+v", charts[4])
+	if !strings.Contains(charts[4].Aria, "latest value 2 hours") ||
+		!slices.Equal(charts[4].Dates, []string{"2026-12-14", "2026-12-16"}) {
+		t.Errorf("task phase chart = %+v", charts[4])
+	}
+	if len(charts[5].Dates) != 30 || charts[5].Max != "2" || !strings.Contains(charts[5].Aria, "latest value 0") {
+		t.Errorf("returns chart = %+v", charts[5])
 	}
 	returnedByDate := map[string]string{}
-	for i, date := range charts[4].Dates {
-		returnedByDate[date] = charts[4].Values[i]
+	for i, date := range charts[5].Dates {
+		returnedByDate[date] = charts[5].Values[i]
 	}
 	if returnedByDate["2026-12-10"] != "2" || returnedByDate["2026-12-16"] != "1" {
 		t.Errorf("returns trend values = %v", returnedByDate)
 	}
-	if !slices.Equal(charts[5].Dates, []string{"2026-12-15", "2026-12-16"}) ||
-		!slices.Equal(charts[5].Values, []string{"600", "550"}) ||
-		!slices.Equal(charts[5].Titles, []string{"2026-12-15: 10 minutes", "2026-12-16: 9 minutes"}) ||
-		charts[5].Max != "10 minutes" {
-		t.Errorf("CI chart = %+v", charts[5])
+	if !slices.Equal(charts[6].Dates, []string{"2026-12-15", "2026-12-16"}) ||
+		!slices.Equal(charts[6].Values, []string{"600", "550"}) ||
+		!slices.Equal(charts[6].Titles, []string{"2026-12-15: 10 minutes", "2026-12-16: 9 minutes"}) ||
+		charts[6].Max != "10 minutes" {
+		t.Errorf("CI chart = %+v", charts[6])
 	}
-	if len(charts[6].Dates) != 30 || charts[6].Dates[29] != "2026-12-17" ||
-		charts[6].Values[29] != "10000" || charts[6].Max != "60000" ||
-		!strings.Contains(charts[6].Aria, "latest value 10000") {
-		t.Errorf("token chart = %+v", charts[6])
+	if len(charts[7].Dates) != 30 || charts[7].Dates[29] != "2026-12-17" ||
+		charts[7].Values[29] != "10000" || charts[7].Max != "60000" ||
+		!strings.Contains(charts[7].Aria, "latest value 10000") {
+		t.Errorf("token chart = %+v", charts[7])
 	}
 	detailCount := 0
 	for _, chart := range charts {
@@ -1030,9 +1039,9 @@ func TestHomepageTrendsCollapsedChartsAndDetails(t *testing.T) {
 		t.Errorf("chart detail elements = %d, want 6 non-empty trends", detailCount)
 	}
 
-	chartDetailsKey := "chart:example/app:phase:unit:started:0"
+	chartDetailsKey := "chart:example/app:phase:unit:started..submitted"
 	detailRows := evalValue[[][]string](t, ctx, `(() => {
-		const details = document.querySelector('#stats details[data-key="chart:example/app:phase:unit:started:0"]');
+		const details = document.querySelector('#stats details[data-key="chart:example/app:phase:unit:started..submitted"]');
 		if (!details) return [];
 		const summary = details.querySelector(":scope > summary");
 		details.open = true;
@@ -1044,7 +1053,7 @@ func TestHomepageTrendsCollapsedChartsAndDetails(t *testing.T) {
 	if !slices.EqualFunc(detailRows, wantRows, slices.Equal) {
 		t.Errorf("chart details rows = %v, want %v", detailRows, wantRows)
 	}
-	if got := attrValues(t, ctx, `#stats details[data-key="chart:example/app:phase:unit:started:0"]`, "key"); !slices.Equal(got, []string{chartDetailsKey}) {
+	if got := attrValues(t, ctx, `#stats details[data-key="chart:example/app:phase:unit:started..submitted"]`, "key"); !slices.Equal(got, []string{chartDetailsKey}) {
 		t.Errorf("chart details key = %v", got)
 	}
 	assertNoNullish(t, ctx)

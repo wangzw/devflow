@@ -1076,7 +1076,7 @@ function statsEntry(entry) {
       mapTrend(phase.trend, "median_seconds"),
       `Time for ${label}`,
       formatDuration,
-      `chart:${projectKey}:phase:${phase.kind}:${phase.from}:${index}`,
+      phaseTrendKey(projectKey, phase, index),
     );
   });
   addChart(
@@ -1108,7 +1108,31 @@ function statsEntry(entry) {
 function phaseLabel(phase) {
   const kind = KIND_NAMES[phase.kind] || fallbackText(phase.kind, "Phase");
   const from = fallbackText(phase.from_label, textOf(phase.from));
-  return from === "" ? kind : `${kind} (${from})`;
+  const to = fallbackText(phase.to_label, textOf(phase.to));
+  let detail = from;
+  if (from !== "" && to !== "") {
+    detail = `${from} → ${to}`;
+  } else if (from === "") {
+    detail = to;
+  }
+  return detail === "" ? kind : `${kind} (${detail})`;
+}
+
+function phaseTrendKey(projectKey, phase, index) {
+  const kind = textOf(phase.kind);
+  const name = textOf(phase.name);
+  if (name !== "") {
+    return `chart:${projectKey}:phase:${kind}:${name}`;
+  }
+  const from = textOf(phase.from);
+  const to = textOf(phase.to);
+  if (from !== "" || to !== "") {
+    if (to !== "") {
+      return `chart:${projectKey}:phase:${kind}:${from}..${to}`;
+    }
+    return `chart:${projectKey}:phase:${kind}:${from}:${index}`;
+  }
+  return `chart:${projectKey}:phase:${kind}:${index}`;
 }
 
 function mapTrend(list, field) {

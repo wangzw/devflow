@@ -88,6 +88,20 @@ func TestContractPageSamples(t *testing.T) {
 			for _, session := range got.Sessions {
 				contractCheckWaits(t, path, "session", session.Waits)
 			}
+			for _, stat := range got.Stats {
+				seen := make(map[string]bool, len(stat.Phases))
+				for _, phase := range stat.Phases {
+					if phase.Name == "" || phase.From == "" || phase.FromLabel == "" ||
+						phase.To == "" || phase.ToLabel == "" {
+						t.Errorf("%s: statistics phase %+v is missing transition fields", path, phase)
+					}
+					key := string(phase.Kind) + ":" + phase.Name
+					if seen[key] {
+						t.Errorf("%s: statistics repeats phase transition %q", path, key)
+					}
+					seen[key] = true
+				}
+			}
 			encoded, err := json.Marshal(got)
 			if err != nil {
 				t.Fatalf("%s: marshaling response: %v", path, err)
@@ -107,6 +121,99 @@ func TestContractPageSamples(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Fatalf("no page samples in %s", dir)
+	}
+}
+
+func TestContractPhaseTransitionRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	resp := response{
+		Stats: wireSlice[projectStats]{{
+			Project: "example/app",
+			Phases: wireSlice[phaseStats]{
+				{
+					Kind: ledger.KindUnit, Name: "approved..boarded",
+					From: ledger.EventApproved, FromLabel: "Approved",
+					To: ledger.EventBoarded, ToLabel: "Boarded",
+					MedianSeconds: 3600, Count: 1,
+					Trend: wireSlice[phaseTrendPoint]{},
+				},
+				{
+					Kind: ledger.KindUnit, Name: "approved..started",
+					From: ledger.EventApproved, FromLabel: "Approved",
+					To: ledger.EventStarted, ToLabel: "In progress",
+					MedianSeconds: 6, Count: 1,
+					Trend: wireSlice[phaseTrendPoint]{},
+				},
+			},
+			Returned: returnedStats{Trend: wireSlice[returnedTrendPoint]{}},
+			CI:       ciStats{Trend: wireSlice[ciTrendPoint]{}},
+			Tokens:   tokenStats{Trend: wireSlice[tokenTrendPoint]{}},
+		}},
+	}
+	encoded, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshaling response: %v", err)
+	}
+	var decoded response
+	if err = contractDecodeStrict(encoded, &decoded); err != nil {
+		t.Fatalf("strict decode of phase response: %v", err)
+	}
+	if len(decoded.Stats) != 1 || len(decoded.Stats[0].Phases) != 2 {
+		t.Fatalf("decoded stats = %+v, want 1 project with 2 phases", decoded.Stats)
+	}
+	phases := decoded.Stats[0].Phases
+	if phases[0].From != ledger.EventApproved || phases[1].From != ledger.EventApproved {
+		t.Errorf("shared from = %q, %q, want Both approved", phases[0].From, phases[1].From)
+	}
+	if phases[0].Name != "approved..boarded" || phases[1].Name != "approved..started" ||
+		phases[0].To != ledger.EventBoarded || phases[1].To != ledger.EventStarted ||
+		phases[0].ToLabel != "Boarded" || phases[1].ToLabel != "In progress" {
+		t.Errorf("decoded phases = %+v, want distinct transitions", phases)
+	}
+	roundTrip, err := json.Marshal(decoded)
+	if err != nil {
+		t.Fatalf("marshaling decoded response: %v", err)
+	}
+	wantValue, err := contractDecodeJSON(encoded)
+	if err != nil {
+		t.Fatalf("decoding original JSON: %v", err)
+	}
+	gotValue, err := contractDecodeJSON(roundTrip)
+	if err != nil {
+		t.Fatalf("decoding round-trip JSON: %v", err)
+	}
+	if diff := contractJSONDiff(wantValue, gotValue, "$"); diff != "" {
+		t.Errorf("phase transition content changed after round-trip: %s", diff)
+	}
+}
+
+func TestContractLegacyPhaseDecode(t *testing.T) {
+	t.Parallel()
+
+	const legacy = `{
+  "stats": [{
+    "project": "example/app",
+    "phases": [{
+      "kind": "unit", "from": "started", "from_label": "In progress",
+      "median_seconds": 60, "count": 1, "trend": []
+    }]
+  }]
+}`
+	var decoded response
+	if err := contractDecodeStrict([]byte(legacy), &decoded); err != nil {
+		t.Fatalf("strict decode of legacy phase: %v", err)
+	}
+	if len(decoded.Stats) != 1 || len(decoded.Stats[0].Phases) != 1 {
+		t.Fatalf("decoded stats = %+v, want one legacy phase", decoded.Stats)
+	}
+	phase := decoded.Stats[0].Phases[0]
+	if phase.Kind != ledger.KindUnit || phase.From != ledger.EventStarted || phase.FromLabel != "In progress" ||
+		phase.MedianSeconds != 60 || phase.Count != 1 {
+		t.Errorf("legacy phase = %+v, want from fields preserved", phase)
+	}
+	if phase.Name != "" || phase.To != "" || phase.ToLabel != "" {
+		t.Errorf("legacy phase transition fields = %q/%q/%q, want empty", phase.Name, phase.To, phase.ToLabel)
 	}
 }
 
