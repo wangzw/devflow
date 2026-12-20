@@ -211,7 +211,7 @@ Units 是五列看板，从左到右是 Queued、In progress、In review、Ready
 
 每列最多显示 5 张卡片，其余放在可展开的控件里，控件摘要写明剩余数量和按状态的数量（REQ-dashboard-027）。列的折叠控件用稳定的键保存状态，刷新之后保持展开或收起（REQ-dashboard-028）。
 
-未结束单元的卡片写明 issue 链接和标题、状态、负责的会话、停在这个状态多久了、平时要多久或被什么挡住、开着的等待记录；单元属于任务时，右上角有任务标记链接到任务的 issue，不属于任务时不显示（REQ-dashboard-025）。`Returned` 和 `Unboarded` 的卡片用警示样式。被依赖挡住的卡片写 blocked 标记，用 `blocked[].item` 显示依赖目标的 issue 链接和标题，只有 `item` 为空时才显示说明文字，不从文字里找出 issue 编号（REQ-dashboard-011）。Done, last 7 days 的卡片写状态、会话、结束多久了和所属任务；用 `finished[].task` 显示所属任务并链接到任务的 issue，已结束的任务本身（`task` 为空）标为“task”，已结束的单元没有所属任务时不显示任务标记（REQ-dashboard-014）。
+未结束单元的卡片写明 issue 链接和标题、状态、负责的会话、停在这个状态多久了、平时要多久或被什么挡住、开着的等待记录；单元属于任务时，右上角有任务标记链接到任务的 issue，不属于任务时不显示（REQ-dashboard-025）。`Returned` 和 `Unboarded` 的卡片用警示样式。被依赖挡住的卡片写 blocked 标记，用 `blocked[].item` 显示依赖目标的 issue 链接和标题，只有 `item` 为空时才显示说明文字，不从文字里找出 issue 编号（REQ-dashboard-011）。Done, last 7 days 的卡片写状态、结束多久了和所属任务；用 `finished[].task` 显示所属任务并链接到任务的 issue，已结束的任务本身（`task` 为空）标为“task”，已结束的单元没有所属任务时不显示任务标记（REQ-dashboard-014）。
 
 #### 单元卡片的内容
 
@@ -223,7 +223,7 @@ Units 是五列看板，从左到右是 Queued、In progress、In review、Ready
 4. 下一步被挡住时，用在等什么代替第 2 项和第 3 项（REQ-dashboard-011）。`ledger.Blocked` 不为空的，Units 看板卡片逐条写 blocked 标记，并从 `blocked[].item` 给出目标条目的 issue 链接和标题，只有 `item` 为空时才显示 `blocked[].text`；Tasks 展开的单元行写 `blocked[].text`，例如“waiting for Unit 17 to land”。这个单元有没有结果的待定事项的，写“Waiting for a decision: ”或“Waiting for someone to resolve: ”和它的问题。两种都有就都写。
 5. 单元和它的工作项上开着的等待记录，逐条写种类、等谁或等什么、原因和已经等了多久，从等待记录登记开始的时刻算起（REQ-dashboard-020）。种类写作“Waiting for an answer from <会话>”“Waiting for machine load”“Waiting because of a conflict with <条目>”和“Waiting for an external condition”，工作项上的在前面加工作项的标题。等待记录不代替第 2 项和第 3 项，因为登记了等待并不说明这一步不该计时。
 
-已结束的单元和任务列在 Done, last 7 days 里，卡片写状态、会话、结束多久了和所属任务；`finished[]` 没有 `blocked` 和 `waits` 字段。
+已结束的单元和任务列在 Done, last 7 days 里，卡片写状态、结束多久了和所属任务；`finished[]` 没有 `blocked` 和 `waits` 字段。
 
 #### Sessions
 

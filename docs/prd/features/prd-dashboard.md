@@ -119,7 +119,7 @@ Dashboard 必须把等人处理的事排在工作进展之前，区块按固定�
 
 ### REQ-dashboard-014
 
-“Done, last 7 days”列必须列出 7 天以内结束的任务和单元，卡片写明状态、会话、结束多久了和所属任务。
+“Done, last 7 days”列必须列出 7 天以内结束的任务和单元，卡片写明状态、结束多久了和所属任务。
 
 - **验收**：昨天落地的单元在列，8 天前落地的不在；单元卡片显示所属任务并链接到任务的 issue；已结束的任务本身标为“task”；已结束的单元没有所属任务（`finished[].task` 为空）时不显示任务标记。
 - **状态**：已实现
@@ -135,7 +135,7 @@ Dashboard 必须把等人处理的事排在工作进展之前，区块按固定�
 
 ### REQ-dashboard-016
 
-“Sessions”必须用紧凑的卡片列出各会话作为 owner 和 assignee 负责的未结束单元数量、各状态的单元数量、它登记的开着的等待记录和最近一次登记的时间。
+“Sessions”必须用紧凑的卡片列出各会话作为 owner 和 assignee 负责的未结束单元数量、各状态的单元数量、它登记的、不属于任何条目的开着的等待记录和最近一次登记的时间。
 
 - **验收**：engineer-1 负责两个未结束的单元，卡片显示 owner 和 assignee 的数量、各状态的数量和最近一次登记的时间，不逐条列出单元标题；只登记了名字、还没有登记过账的会话也列出，写明登记名字的时间。
 - **状态**：已实现
@@ -201,7 +201,7 @@ Dashboard 必须把等人处理的事排在工作进展之前，区块按固定�
 
 “Units”必须是按生命周期排列的看板，列和列内次序固定：Queued 列是 `Created`、`Dispatched`、`Reopened`，按 `Dispatched`、`Reopened`、`Created` 排列；In progress 列是 `In progress`、`Returned`，按 `Returned`、`In progress` 排列；In review 列是 `Submitted`；Ready to land 列是 `Approved`、`Boarded`、`Unboarded`，按 `Boarded`、`Unboarded`、`Approved` 排列；Done, last 7 days 列是 `Landed`、`Completed`、`Withdrawn`，按结束时间从近到远，再按项目和编号排列。未结束的列里，同一状态再按条目编号从小到大排列。
 
-- **验收**：五类未结束单元和结束的单元按上述列和次序出现；`Returned` 排在 `In progress` 之前，`Boarded` 排在 `Unboarded` 之前，`Unboarded` 排在 `Approved` 之前；Done 列里今天结束的排在昨天结束的前面，结束时刻相同的按项目和编号排列。
+- **验收**：四类未结束单元和 Done 列的已结束单元按上述列和次序出现；`Returned` 排在 `In progress` 之前，`Boarded` 排在 `Unboarded` 之前，`Unboarded` 排在 `Approved` 之前；Done 列里今天结束的排在昨天结束的前面，结束时刻相同的按项目和编号排列。
 - **状态**：已实现
 - **端到端测试**：未实现
 
