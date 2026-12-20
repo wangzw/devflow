@@ -136,16 +136,20 @@ func cleanupTestService(t *testing.T, db *gorm.DB, clk *cleanupTestClock, logs *
 	if logs == nil {
 		logs = &cleanupTestLogBuffer{}
 	}
-	svc, err := New(Options{
-		Project: project,
-		Config:  cfg,
-		DB:      db,
-		Logger:  slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		Clock:   clk,
+	var svc *Service
+	withIsolatedRuntimeSeams(t, func() {
+		var err error
+		svc, err = New(Options{
+			Project: project,
+			Config:  cfg,
+			DB:      db,
+			Logger:  slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			Clock:   clk,
+		})
+		if err != nil {
+			t.Fatalf("creating cleanup test service: %v", err)
+		}
 	})
-	if err != nil {
-		t.Fatalf("creating cleanup test service: %v", err)
-	}
 	t.Cleanup(svc.workCancel)
 	return svc
 }
@@ -1285,6 +1289,42 @@ func cleanupTestRequireHooksUnchanged(t *testing.T, want, got runtimeHooks) {
 		t.Errorf("stages changed: want %v got %v", want.stages, got.stages)
 	} else if want.stages != nil && want.stages != got.stages {
 		t.Errorf("stages changed: want %T got %T", want.stages, got.stages)
+	}
+}
+
+// TestCleanupTestEnvSiblingInitHookIsolation simulates sibling units' init
+// hooks being present in runtimeSeams and verifies cleanup test services are
+// built under baseline isolation without picking those hooks up.
+func TestCleanupTestEnvSiblingInitHookIsolation(t *testing.T) {
+	calls := installSiblingInitHookSpy(t)
+	simulated := runtimeSeams
+
+	env := newCleanupTestEnv(t, nil)
+	if *calls != 0 {
+		t.Fatalf("sibling init hooks called %d times, want 0", *calls)
+	}
+	if env.svc.pendingActionHook != nil || env.svc.voidSegmentHook != nil ||
+		env.svc.targetMissingHook != nil || env.svc.landedHook != nil {
+		t.Fatalf("service wired sibling post-commit hooks: void=%T pending=%T missing=%T landed=%T",
+			env.svc.voidSegmentHook, env.svc.pendingActionHook, env.svc.targetMissingHook, env.svc.landedHook)
+	}
+	if env.svc.statusSource != nil {
+		t.Fatalf("service wired sibling status source %T, want nil", env.svc.statusSource)
+	}
+	if _, ok := env.svc.tickExtension.(noopTickExtension); !ok {
+		t.Fatalf("service tick extension = %T, want noopTickExtension", env.svc.tickExtension)
+	}
+	if len(env.svc.extensions) != 0 {
+		t.Fatalf("service extensions = %#v, want none under baseline isolation", env.svc.extensions)
+	}
+	rfRequireHooksUnchanged(t, simulated, runtimeSeams)
+
+	loop := newCleanupLoop(env.svc)
+	if loop.repo != env.svc.repoKey() || loop.db != env.db || loop.clock != env.clk {
+		t.Fatalf("cleanup loop = %+v, want service-scoped loop", loop)
+	}
+	if *calls != 0 {
+		t.Fatalf("sibling init hooks called %d times after cleanup loop use, want 0", *calls)
 	}
 }
 

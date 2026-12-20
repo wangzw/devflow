@@ -16,7 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
 )
 
@@ -420,12 +423,84 @@ func wrapRFEnv(t *testing.T, env *lcEnv) *rfEnv {
 
 func newRFEnv(t *testing.T, configure func(*Config)) *rfEnv {
 	t.Helper()
-	env := newLCEnvWith(t, 7, func(cfg *Config, _ *lcGitHub) {
+	env := newIsolatedLCEnv(t, 7, func(cfg *Config, _ *lcGitHub) {
 		if configure != nil {
 			configure(cfg)
 		}
 	}, newStoreTestDB(t))
 	return wrapRFEnv(t, env)
+}
+
+// withIsolatedRuntimeSeams runs fn with runtimeSeams replaced by the skeleton
+// and check lifecycle baseline so Service.New never picks up sibling units'
+// init hooks, then restores the caller's seams before returning and again on
+// test cleanup.
+func withIsolatedRuntimeSeams(t *testing.T, fn func()) {
+	t.Helper()
+	saved := runtimeSeams
+	runtimeSeams = checkSeamsBaselineSeams()
+	t.Cleanup(func() { runtimeSeams = saved })
+	defer func() { runtimeSeams = saved }()
+	fn()
+}
+
+func newIsolatedLCEnv(t *testing.T, projectID external.ProjectID, mutate func(*Config, *lcGitHub), db *gorm.DB) *lcEnv {
+	t.Helper()
+	var env *lcEnv
+	withIsolatedRuntimeSeams(t, func() {
+		env = newLCEnvWith(t, projectID, mutate, db)
+	})
+	return env
+}
+
+// installSiblingInitHookSpy installs simulated sibling init hooks such as
+// #378's newPostCommitHooks and returns a counter of sibling hook calls.
+func installSiblingInitHookSpy(t *testing.T) *int {
+	t.Helper()
+	saved := runtimeSeams
+	calls := new(int)
+	seams := runtimeTestSkeletonSeams()
+	seams.registerCheckActions = func(*Service, failureArbiterRuntime, actionRuntime) { (*calls)++ }
+	seams.newArbiter = func(*Service) failureArbiterRuntime {
+		(*calls)++
+		return &seamTestArbiter{}
+	}
+	seams.newActionExecutor = func(*Service) actionRuntime {
+		(*calls)++
+		return &seamTestAction{}
+	}
+	seams.newCleanupLoop = func(*Service) backgroundService {
+		(*calls)++
+		return &cleanupTestBackground{}
+	}
+	seams.newCapacityPoller = func(*Service, failureArbiterRuntime) backgroundService {
+		(*calls)++
+		return &cleanupTestBackground{}
+	}
+	seams.newRunFollower = func(*Service) backgroundService {
+		(*calls)++
+		return &cleanupTestBackground{}
+	}
+	seams.newStatusSource = func(*Service) statusSource {
+		(*calls)++
+		return &seamTestStatus{}
+	}
+	seams.newPostCommitHooks = func(*Service, failureArbiterRuntime, actionRuntime) runtimePostCommitHooks {
+		(*calls)++
+		return runtimePostCommitHooks{
+			Voided:        seamTestVoidedHook{},
+			Pending:       seamTestPendingHook{},
+			TargetMissing: seamTestTargetMissingHook{},
+			Landed:        seamTestLandedHook{},
+		}
+	}
+	seams.newTickExtension = func(*Service, failureArbiterRuntime, actionRuntime) tickExtension {
+		(*calls)++
+		return seamTestExtension{}
+	}
+	runtimeSeams = seams
+	t.Cleanup(func() { runtimeSeams = saved })
+	return calls
 }
 
 func rfTimePtr(t time.Time) *time.Time {
@@ -2417,14 +2492,80 @@ func TestRunFollowerSeamRegistration(t *testing.T) {
 	rfRequireHooksUnchanged(t, expected, runtimeSeams)
 }
 
+// TestRunFollowupSiblingInitHookIsolation simulates sibling units' init hooks
+// being present in runtimeSeams and verifies test env construction strips them
+// so post-commit hooks stay nil and the fake action runtime still gets kicked.
+func TestRunFollowupSiblingInitHookIsolation(t *testing.T) {
+	calls := installSiblingInitHookSpy(t)
+	simulated := runtimeSeams
+
+	env := newRFEnv(t, nil)
+	if *calls != 0 {
+		t.Fatalf("sibling init hooks called %d times during newRFEnv, want 0", *calls)
+	}
+	if env.svc.pendingActionHook != nil || env.svc.voidSegmentHook != nil ||
+		env.svc.targetMissingHook != nil || env.svc.landedHook != nil {
+		t.Fatalf("service wired sibling post-commit hooks: void=%T pending=%T missing=%T landed=%T",
+			env.svc.voidSegmentHook, env.svc.pendingActionHook, env.svc.targetMissingHook, env.svc.landedHook)
+	}
+	if env.svc.statusSource != nil {
+		t.Fatalf("service wired sibling status source %T, want nil", env.svc.statusSource)
+	}
+	if _, ok := env.svc.tickExtension.(noopTickExtension); !ok {
+		t.Fatalf("service tick extension = %T, want noopTickExtension", env.svc.tickExtension)
+	}
+	if _, ok := env.svc.stages().(checkLifecycleStages); !ok {
+		t.Fatalf("service stages = %T, want checkLifecycleStages", env.svc.stages())
+	}
+	if len(env.svc.extensions) != 0 {
+		t.Fatalf("service extensions = %#v, want none under baseline isolation", env.svc.extensions)
+	}
+	rfRequireHooksUnchanged(t, simulated, runtimeSeams)
+
+	env.seedTarget(nil)
+	pr := 21
+	branch, head := "train/main/sibling-isolation", "head-sibling-isolation"
+	seg := env.seedVoidedSegmentAt(branch, head, &pr, lcBaseTime.Add(-time.Minute))
+	env.seedRequiredUnitSuite(seg, 8110)
+	started := lcBaseTime.Add(-30 * time.Second)
+	env.gh.setWorkflowRuns(head, rfLookupRun(9410, "pull_request", head, branch, 8110, 1, "in_progress", "", started, started))
+	if err := env.follower.runRound(context.Background()); err != nil {
+		t.Fatalf("runRound under sibling hooks: %v", err)
+	}
+	if actions := env.cancelRunActions(seg.ID); len(actions) != 1 {
+		t.Fatalf("cancel_run actions = %+v, want 1", actions)
+	}
+	if got := env.act.kickCount(); got != 1 {
+		t.Fatalf("action kick count = %d, want 1 under sibling hooks", got)
+	}
+
+	db := newStoreTestDB(t)
+	envA := wrapRFEnv(t, newIsolatedLCEnv(t, 73, nil, db))
+	envB := wrapRFEnv(t, newIsolatedLCEnv(t, 74, nil, db))
+	for _, pairEnv := range []*rfEnv{envA, envB} {
+		if pairEnv.svc.pendingActionHook != nil || pairEnv.svc.voidSegmentHook != nil ||
+			pairEnv.svc.targetMissingHook != nil || pairEnv.svc.landedHook != nil {
+			t.Fatalf("pair env %s wired sibling post-commit hooks", pairEnv.repo)
+		}
+		if pairEnv.svc.statusSource != nil || len(pairEnv.svc.extensions) != 0 {
+			t.Fatalf("pair env %s wired sibling providers: status=%T extensions=%d",
+				pairEnv.repo, pairEnv.svc.statusSource, len(pairEnv.svc.extensions))
+		}
+	}
+	if *calls != 0 {
+		t.Fatalf("sibling init hooks called %d times for pair envs, want 0", *calls)
+	}
+	rfRequireHooksUnchanged(t, simulated, runtimeSeams)
+}
+
 // TestRunFollowupProjectIsolation checks two Services sharing one database on
 // the same target keep runs, events and actions project-scoped.
 func TestRunFollowupProjectIsolation(t *testing.T) {
 	newPair := func(t *testing.T) (*rfEnv, *rfEnv) {
 		t.Helper()
 		db := newStoreTestDB(t)
-		return wrapRFEnv(t, newLCEnvWith(t, 71, nil, db)),
-			wrapRFEnv(t, newLCEnvWith(t, 72, nil, db))
+		return wrapRFEnv(t, newIsolatedLCEnv(t, 71, nil, db)),
+			wrapRFEnv(t, newIsolatedLCEnv(t, 72, nil, db))
 	}
 
 	t.Run("run reconciliation", func(t *testing.T) {
