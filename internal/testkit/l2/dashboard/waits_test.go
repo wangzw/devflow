@@ -394,17 +394,17 @@ func TestPageWaits(t *testing.T) {
 	pageNavigate(t, ctx, h.URL()+"/?project="+url.QueryEscape(dataApp))
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
 
-	taskSelector := fmt.Sprintf(`#active article.item.task[data-id="%d"]`, f.task)
-	taskWaitSelector := taskSelector + " .waits .wait"
+	taskSelector := fmt.Sprintf(`#tasks details.task-row[data-id="%d"]`, f.task)
+	taskWaitSelector := taskSelector + " .task-waits .waits > .wait"
 	const wantTaskWait = "Waiting for an answer from architect-waits: Which deployment environment?, 15 minutes"
 	pageWaitTextContains(t, ctx, 10*time.Second, "task wait", taskWaitSelector, wantTaskWait)
 	if got := strings.TrimSpace(pageText(t, ctx, taskWaitSelector)); got != wantTaskWait {
 		t.Errorf("task wait line = %q, want %q", got, wantTaskWait)
 	}
 
-	unitSelector := fmt.Sprintf(`#active article.item.unit[data-id="%d"]`, f.unit)
+	unitSelector := fmt.Sprintf(`#units article.unit-card[data-id="%d"]`, f.unit)
 	pageWaitTextContains(t, ctx, 10*time.Second, "unit waits", unitSelector+" .waits .wait", "Waiting for machine load")
-	unitLine := strings.TrimSpace(pageText(t, ctx, unitSelector+" .line"))
+	unitLine := strings.TrimSpace(pageText(t, ctx, fmt.Sprintf(`#tasks .task-unit[data-id="%d"] .line`, f.unit)))
 	if !strings.HasPrefix(unitLine, "Dispatched, engineer-waits") || strings.Contains(unitLine, "Waiting") {
 		t.Errorf("unit line = %q, want status and time without waits", unitLine)
 	}
@@ -426,7 +426,7 @@ func TestPageWaits(t *testing.T) {
 	sessionSelector := `#sessions article.item.session[data-name="engineer-itemless"]`
 	pageWaitTextContains(t, ctx, 10*time.Second, "itemless session", sessionSelector, "engineer-itemless")
 	sessionText := pageText(t, ctx, sessionSelector)
-	for _, want := range []string{"Units as owner (0)", "Units as assignee (0)", "Waiting"} {
+	for _, want := range []string{"owner of 0", "assignee of 0", "Waiting"} {
 		if !strings.Contains(sessionText, want) {
 			t.Errorf("itemless session should contain %q: %q", want, sessionText)
 		}
@@ -442,8 +442,8 @@ func TestPageWaits(t *testing.T) {
 		t.Errorf("single-project page shows %d project labels on wait lines, want 0", n)
 	}
 
-	pageWait(t, ctx, 10*time.Second, "wait anomaly labels", `document.querySelectorAll("#anomalies .anomaly .kind-tag").length >= 3`)
-	labels := pageEval[[]string](t, ctx, `Array.from(document.querySelectorAll("#anomalies .anomaly .kind-tag")).map((node) => (node.textContent || "").trim())`)
+	pageWait(t, ctx, 10*time.Second, "wait anomaly labels", `document.querySelectorAll("#needs article.anomaly .kind-tag").length >= 3`)
+	labels := pageEval[[]string](t, ctx, `Array.from(document.querySelectorAll("#needs article.anomaly .kind-tag")).map((node) => (node.textContent || "").trim())`)
 	wantLabels := []string{
 		"Anomaly: waiting for a conflicting item that has ended",
 		"Anomaly: waiting for machine load with nothing in progress",
@@ -465,7 +465,7 @@ func TestPageWaits(t *testing.T) {
 	pageWait(t, ctx, 10*time.Second, "all-project web itemless session wait",
 		`document.querySelectorAll('#sessions article.item.session[data-name="engineer-web-itemless"] .session-waits .wait').length === 1`)
 
-	allWaitLines := pageEval[[]pageWaitLine](t, ctx, `Array.from(document.querySelectorAll('#active .waits > .wait, #sessions .session-waits .wait')).map((node) => {
+	allWaitLines := pageEval[[]pageWaitLine](t, ctx, `Array.from(document.querySelectorAll('#tasks .waits > .wait, #units .waits > .wait, #sessions .session-waits .wait')).map((node) => {
 		const project = node.querySelector(':scope > .project');
 		return { project: project ? (project.textContent || '').trim() : '', text: (node.textContent || '').trim() };
 	})`)
@@ -478,7 +478,7 @@ func TestPageWaits(t *testing.T) {
 		}
 	}
 
-	allTaskWaitSelector := taskSelector + " > .waits > .wait"
+	allTaskWaitSelector := taskSelector + " .task-waits .waits > .wait"
 	const wantAllTaskWait = dataApp + " " + wantTaskWait
 	pageWaitTextContains(t, ctx, 10*time.Second, "all-project task wait", allTaskWaitSelector, wantAllTaskWait)
 	if got := strings.TrimSpace(pageText(t, ctx, allTaskWaitSelector+" > .project")); got != dataApp {

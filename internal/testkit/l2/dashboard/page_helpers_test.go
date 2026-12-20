@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
@@ -209,6 +210,34 @@ func pageJS(value string) string {
 		panic(err)
 	}
 	return string(encoded)
+}
+
+func pageSetBrowserTimezone(t *testing.T, ctx context.Context, timezone string) {
+	t.Helper()
+	action := chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
+		_, err := cdp.Call(
+			ctx,
+			target,
+			emulation.SetTimezoneOverride,
+			emulation.SetTimezoneOverrideParams{TimezoneID: timezone},
+		)
+		return err
+	})
+	if _, err := chromedp.Run(ctx, action); err != nil {
+		t.Fatalf("page: setting browser timezone %s: %v", timezone, err)
+	}
+}
+
+func pageLocalTime(at time.Time) string {
+	local := at.In(time.Local)
+	_, offset := local.Zone()
+	sign := "+"
+	if offset < 0 {
+		sign = "-"
+		offset = -offset
+	}
+	return local.Format("2006-01-02 15:04:05") +
+		fmt.Sprintf(" UTC%s%02d:%02d", sign, offset/3600, offset%3600/60)
 }
 
 func pageWait(t *testing.T, ctx context.Context, timeout time.Duration, what, expr string) {

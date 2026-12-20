@@ -18,12 +18,20 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/browser"
 )
 
+const renderTestTimezone = "UTC"
+
 func openRenderPage(t *testing.T) context.Context {
+	t.Helper()
+	return openRenderPageInTimezone(t, renderTestTimezone)
+}
+
+func openRenderPageInTimezone(t *testing.T, timezone string) context.Context {
 	t.Helper()
 	base := servePage(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unavailable", http.StatusInternalServerError)
 	}))
 	ctx := browser.New(t, browser.WithManualTimers())
+	setHomepageBrowserTimezone(t, ctx, timezone)
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
 		t.Fatalf("failed to open page: %v", err)
 	}
@@ -157,28 +165,29 @@ func TestRenderWalkthrough(t *testing.T) {
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "example/app")
 
-	waiting := queryText(t, ctx, `#waiting [data-id="1"]`)
+	waiting := queryText(t, ctx, `#needs .waiting-item[data-id="1"]`)
 	for _, want := range []string{
 		"example/app", "Decision needed", "Deploy to the test environment?",
 		"Unit 19 has passed local checks", "Deploy to the test environment", "Check locally only",
 		"Unit 19", "3 hours",
 	} {
-		assertContains(t, waiting, want, "Waiting for someone")
+		assertContains(t, waiting, want, "Needs you")
 	}
-	contextText := queryText(t, ctx, `#waiting [data-id="1"] .context`)
+	contextText := queryText(t, ctx, `#needs .waiting-item[data-id="1"] .context`)
 	assertContains(t, contextText, "only the test environment is left.\nDeploying occupies the test environment", "Context")
-	if whiteSpace := evalValue[string](t, ctx, `getComputedStyle(document.querySelector('#waiting .context')).whiteSpace`); whiteSpace != "pre-wrap" {
+	if whiteSpace := evalValue[string](t, ctx, `getComputedStyle(document.querySelector('#needs .context')).whiteSpace`); whiteSpace != "pre-wrap" {
 		t.Errorf("multi-line text white-space = %q, want pre-wrap", whiteSpace)
 	}
 
-	task := queryText(t, ctx, `#active [data-id="9"]`)
+	task := queryText(t, ctx, `#tasks details[data-key="task:example/app:9"]`)
 	for _, want := range []string{
-		"Task 9", "Deliver the Dashboard web page", "example/app#9",
-		"owner: architect", "6 units, 2 landed",
+		"example/app#9", "Deliver the Dashboard web page",
+		"owner: architect", "2 / 6 landed",
 		"Waiting for an answer from architect: Which deployment environment?, 20 minutes",
 	} {
 		assertContains(t, task, want, "Task 9")
 	}
+	assertNotContains(t, task, "6 units, 2 landed", "Task 9 summary prose")
 
 	unitLines := map[string]string{
 		"12": "Boarded, engineer-1, 40 minutes, usual 45 minutes",
@@ -187,31 +196,31 @@ func TestRenderWalkthrough(t *testing.T) {
 		"19": "Dispatched, engineer-1, Waiting for a decision: Deploy to the test environment?",
 	}
 	for id, want := range unitLines {
-		got := queryText(t, ctx, fmt.Sprintf(`#active [data-id="9"] [data-id="%s"] .line`, id))
+		got := queryText(t, ctx, fmt.Sprintf(`#tasks details[data-key="task:example/app:9"] .task-unit[data-id="%s"] .line`, id))
 		if got != want {
 			t.Errorf("unit %s line = %q, want %q", id, got, want)
 		}
 	}
-	unit18 := queryText(t, ctx, `#active [data-id="9"] [data-id="18"]`)
+	unit18 := queryText(t, ctx, `#tasks details[data-key="task:example/app:9"] .task-unit[data-id="18"]`)
 	assertNotContains(t, unit18, "usual", "Unit 18")
 	assertNotContains(t, unit18, "minute", "Unit 18")
 	assertNotContains(t, unit18, "hour", "Unit 18")
 
-	unit19 := queryText(t, ctx, `#active [data-id="19"]`)
+	unit19 := queryText(t, ctx, `#tasks details[data-key="task:example/app:9"] .task-unit[data-id="19"]`)
 	assertContains(t, unit19, "Verify deployment checklist: Waiting for an answer from architect: Which environment to verify?, 15 minutes", "Unit 19 wait")
-	unit21 := queryText(t, ctx, `#active [data-id="21"]`)
+	unit21 := queryText(t, ctx, `#tasks details[data-key="units-without-task"] .task-unit[data-id="21"]`)
 	assertContains(t, unit21, "In progress, engineer-1, 2 hours, usual 1 hour", "Unit 21")
 	assertContains(t, unit21, "Waiting for machine load: two end-to-end test runs use all cores, 25 minutes", "Unit 21 wait")
 	afterTasks := evalValue[bool](t, ctx, `(() => {
-		const task = document.querySelector('#active [data-id="9"]');
-		const unit = document.querySelector('#active [data-id="21"]');
-		return Boolean(task && unit && !task.contains(unit) && (task.compareDocumentPosition(unit) & Node.DOCUMENT_POSITION_FOLLOWING));
+		const task = document.querySelector('#tasks details[data-key="task:example/app:9"]');
+		const rootRow = document.querySelector('#tasks details[data-key="units-without-task"]');
+		return Boolean(task && rootRow && !task.contains(rootRow) && (task.compareDocumentPosition(rootRow) & Node.DOCUMENT_POSITION_FOLLOWING) && rootRow.parentElement.lastElementChild === rootRow);
 	})()`)
 	if !afterTasks {
-		t.Error("top-level Unit 21 should come after Task 9")
+		t.Error("Units without a task should be the last Tasks row, after Task 9")
 	}
 
-	anomaly := queryText(t, ctx, `#anomalies [data-id="3"]`)
+	anomaly := queryText(t, ctx, `#needs .anomaly[data-id="3"]`)
 	for _, want := range []string{"issue example/app#57 (Add CSV export) is open and has no recorded item", "discovered 1 hour ago", "Anomaly: issue not recorded"} {
 		assertContains(t, anomaly, want, "Anomalies")
 	}
@@ -229,36 +238,40 @@ func TestRenderWalkthrough(t *testing.T) {
 	}
 	assertNotContains(t, stats, "after In progress", "Statistics")
 
-	finished := queryText(t, ctx, `#finished [data-id="13"]`)
+	finished := queryText(t, ctx, `#units article.unit-card[data-id="13"]`)
 	for _, want := range []string{
-		"Unit 13", "Browser test harness", "Landed",
-		"Ended at 2026-12-16 15:45:00", "18 hours 15 minutes ago",
+		"example/app#13", "Browser test harness", "Landed",
+		"task example/app#9", "ended 18 hours 15 minutes ago",
 	} {
-		assertContains(t, finished, want, "Recently finished")
+		assertContains(t, finished, want, "Done, last 7 days")
 	}
+	assertNotContains(t, finished, "2026-12-16 15:45:00", "Done, last 7 days")
 
-	decision := queryText(t, ctx, `#decisions [data-id="9"]`)
+	decision := queryText(t, ctx, `#decisions details[data-id="9"]`)
 	for _, want := range []string{
 		"What should the statistics trend chart be drawn with?", "Decided by", "Agent",
 		"Inline SVG", "Canvas", "Reason", "It also needs no extra dependencies.",
 		"How to undo", "Switch back to Canvas and rewrite trend.js.",
-		"Recorded by", "architect", "2026-12-17 08:00:00", "Unit 17",
+		"Recorded by", "architect", "2026-12-17 00:00:00 UTC+00:00", "Unit 17",
 	} {
-		assertContains(t, decision, want, "Recent decisions")
+		assertContains(t, decision, want, "Decisions")
 	}
-	serviceDecision := queryText(t, ctx, `#decisions [data-id="8"]`)
+	assertNotContains(t, decision, "2026-12-17 08:00:00", "Decisions")
+	serviceDecision := queryText(t, ctx, `#decisions details[data-id="8"]`)
 	for _, want := range []string{"Decided by", "Agent", "service", "No item"} {
 		assertContains(t, serviceDecision, want, "decisions 8")
 	}
 
 	session := queryText(t, ctx, `#sessions [data-name="engineer-1"]`)
 	for _, want := range []string{
-		"engineer-1", "2026-12-17 09:55:00", "2026-12-16 09:00:00",
-		"Units as owner (0)", "Units as assignee (3)",
-		"Unit 12", "Unit 19", "Unit 21",
+		"engineer-1", "2026-12-17 01:55:00 UTC+00:00", "2026-12-16 01:00:00 UTC+00:00",
+		"owner of 0", "assignee of 3", "1 Boarded", "1 In progress", "1 Dispatched",
 		"Waiting for an answer from architect: Which deployment window should we use?, 30 minutes",
 	} {
 		assertContains(t, session, want, "session engineer-1")
+	}
+	for _, compact := range []string{"Embed web files", "Verify deployment in the test environment", "Complete end-to-end tests"} {
+		assertNotContains(t, session, compact, "session engineer-1")
 	}
 
 	assertNoNullish(t, ctx)
@@ -271,14 +284,21 @@ func TestRenderBoardedUnit(t *testing.T) {
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "example/app")
 
-	line := queryText(t, ctx, `#active [data-id="12"] .line`)
+	line := queryText(t, ctx, `#tasks details[data-key="task:example/app:9"] .task-unit[data-id="12"] .line`)
 	const want = "Boarded, engineer-1, 40 minutes, usual 45 minutes"
 	if line != want {
 		t.Errorf("boarded unit line = %q, want %q", line, want)
 	}
-	unit := queryText(t, ctx, `#active [data-id="12"]`)
+	unit := queryText(t, ctx, `#tasks details[data-key="task:example/app:9"] .task-unit[data-id="12"]`)
 	for _, forbidden := range []string{"merge train", "queue", "check result", "merge-train"} {
 		assertNotContains(t, unit, forbidden, "boarded unit")
+	}
+	card := queryText(t, ctx, `#units article.unit-card[data-id="12"]`)
+	for _, want := range []string{"Boarded", "engineer-1", "40 minutes, usual 45 minutes"} {
+		assertContains(t, card, want, "boarded unit card")
+	}
+	for _, forbidden := range []string{"merge train", "queue", "check result", "merge-train"} {
+		assertNotContains(t, card, forbidden, "boarded unit card")
 	}
 }
 
@@ -288,6 +308,36 @@ func TestRenderWaitLines(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	unitItem := map[string]any{"id": 12, "kind": "unit", "title": "Waiting unit", "issue": "example/app#12", "status": "In progress"}
+	unitEntry := map[string]any{
+		"project": "example/app", "item": unitItem,
+		"session": "engineer-1", "session_role": "assignee",
+		"status_at": "2026-12-17T08:40:00+08:00", "usual_seconds": 3600, "usual_count": 5,
+		"blocked": []any{},
+		"waits": []any{
+			map[string]any{
+				"project": "example/app", "id": 2, "kind": "load",
+				"waited_session": nil, "waited_item": nil,
+				"reason": "two end-to-end tests use all cores", "started_at": "2026-12-17T09:35:00+08:00", "work_item": nil,
+			},
+			map[string]any{
+				"project": "example/app", "id": 3, "kind": "answer",
+				"waited_session": "architect-a", "waited_item": nil,
+				"reason": "Which environment?", "started_at": "2026-12-17T09:45:00+08:00",
+				"work_item": map[string]any{"id": 40, "kind": "work-item", "title": "Verify deployment checklist", "issue": nil, "status": "In progress"},
+			},
+			map[string]any{
+				"project": "example/app", "id": 4, "kind": "conflict",
+				"waited_session": nil,
+				"waited_item":    map[string]any{"id": 12, "kind": "unit", "title": "Embed web files", "issue": "example/app#12", "status": "Dispatched"},
+				"reason":         "Conflicting deployment", "started_at": "2026-12-17T09:30:00+08:00", "work_item": nil,
+			},
+			map[string]any{
+				"project": "example/app", "id": 5, "kind": "external",
+				"waited_session": nil, "waited_item": nil,
+				"reason": "Waiting for the CI window", "started_at": "2026-12-17T09:50:00+08:00", "work_item": nil,
+			},
+		},
+	}
 	data := map[string]any{
 		"now":      "2026-12-17T10:00:00+08:00",
 		"projects": []any{"example/app"},
@@ -297,41 +347,14 @@ func TestRenderWaitLines(t *testing.T) {
 				"project": "example/app",
 				"item":    map[string]any{"id": 9, "kind": "task", "title": "Waiting task", "issue": "example/app#9", "status": "In progress"},
 				"owner":   "architect-a", "summary": "1 unit, 0 landed",
+				"total_units": 1, "landed_units": 0,
 				"waits": []any{map[string]any{
 					"project": "example/app", "id": 1, "kind": "answer",
 					"waited_session": "architect-a", "waited_item": nil,
 					"reason": "Which deployment window?", "started_at": "2026-12-17T09:40:00+08:00", "work_item": nil,
 				}},
-				"units": []any{map[string]any{
-					"project": "example/app", "item": unitItem,
-					"session": "engineer-1", "session_role": "assignee",
-					"status_at": "2026-12-17T08:40:00+08:00", "usual_seconds": 3600, "usual_count": 5,
-					"blocked": []any{},
-					"waits": []any{
-						map[string]any{
-							"project": "example/app", "id": 2, "kind": "load",
-							"waited_session": nil, "waited_item": nil,
-							"reason": "two end-to-end tests use all cores", "started_at": "2026-12-17T09:35:00+08:00", "work_item": nil,
-						},
-						map[string]any{
-							"project": "example/app", "id": 3, "kind": "answer",
-							"waited_session": "architect-a", "waited_item": nil,
-							"reason": "Which environment?", "started_at": "2026-12-17T09:45:00+08:00",
-							"work_item": map[string]any{"id": 40, "kind": "work-item", "title": "Verify deployment checklist", "issue": nil, "status": "In progress"},
-						},
-						map[string]any{
-							"project": "example/app", "id": 4, "kind": "conflict",
-							"waited_session": nil,
-							"waited_item":    map[string]any{"id": 12, "kind": "unit", "title": "Embed web files", "issue": "example/app#12", "status": "Dispatched"},
-							"reason":         "Conflicting deployment", "started_at": "2026-12-17T09:30:00+08:00", "work_item": nil,
-						},
-						map[string]any{
-							"project": "example/app", "id": 5, "kind": "external",
-							"waited_session": nil, "waited_item": nil,
-							"reason": "Waiting for the CI window", "started_at": "2026-12-17T09:50:00+08:00", "work_item": nil,
-						},
-					},
-				}},
+				"units":     []any{unitEntry},
+				"all_units": []any{unitEntry},
 			}},
 			"units": []any{},
 		},
@@ -358,15 +381,15 @@ func TestRenderWaitLines(t *testing.T) {
 	renderValue(t, ctx, data, "example/app")
 
 	wantLines := map[string]string{
-		`#active [data-id="9"] .wait`:  "Waiting for an answer from architect-a: Which deployment window?, 20 minutes",
-		`#active [data-id="12"] .line`: "In progress, engineer-1, 1 hour 20 minutes, usual 1 hour",
+		`#tasks details[data-key="task:example/app:9"] .task-waits .wait`:              "Waiting for an answer from architect-a: Which deployment window?, 20 minutes",
+		`#tasks details[data-key="task:example/app:9"] .task-unit[data-id="12"] .line`: "In progress, engineer-1, 1 hour 20 minutes, usual 1 hour",
 	}
 	for selector, want := range wantLines {
 		if got := queryText(t, ctx, selector); got != want {
 			t.Errorf("%s = %q, want %q", selector, got, want)
 		}
 	}
-	unitWaits := attrTexts(t, ctx, `#active [data-id="12"] .waits .wait`)
+	unitWaits := attrTexts(t, ctx, `#units article.unit-card[data-id="12"] > .waits > .wait`)
 	wantUnitWaits := []string{
 		"Waiting for machine load: two end-to-end tests use all cores, 25 minutes",
 		"Verify deployment checklist: Waiting for an answer from architect-a: Which environment?, 15 minutes",
@@ -376,7 +399,7 @@ func TestRenderWaitLines(t *testing.T) {
 	if !slices.Equal(unitWaits, wantUnitWaits) {
 		t.Errorf("unit waits = %v, want %v", unitWaits, wantUnitWaits)
 	}
-	if got := attrValues(t, ctx, `#active [data-id="12"] .waits .wait`, "waitId"); !slices.Equal(got, []string{"2", "3", "4", "5"}) {
+	if got := attrValues(t, ctx, `#units article.unit-card[data-id="12"] > .waits > .wait`, "waitId"); !slices.Equal(got, []string{"2", "3", "4", "5"}) {
 		t.Errorf("unit wait ids = %v, want [2 3 4 5]", got)
 	}
 	sessionWait := queryText(t, ctx, `#sessions [data-name="engineer-wait"] .session-waits .wait`)
@@ -541,17 +564,17 @@ func TestRenderWaitProjectLabels(t *testing.T) {
 
 	renderValue(t, ctx, data, "")
 	checkWaitLabels(
-		"all-project task wait", `#active article.task[data-id="9"] > .waits > .wait`,
+		"all-project task wait", `#tasks details[data-key="task:example/app:9"] .task-waits > .waits > .wait`,
 		[]string{"example/app"},
 		[]string{"example/app Waiting for an answer from architect-a: App task wait, 20 minutes"},
 	)
 	checkWaitLabels(
-		"all-project other-project task wait", `#active article.task[data-id="19"] > .waits > .wait`,
+		"all-project other-project task wait", `#tasks details[data-key="task:example/web:19"] .task-waits > .waits > .wait`,
 		[]string{"example/web"},
 		[]string{"example/web Waiting for an external condition: Web task wait, 10 minutes"},
 	)
 	checkWaitLabels(
-		"all-project unit waits", `#active article.unit[data-id="12"] > .waits > .wait`,
+		"all-project unit waits", `#units article.unit-card[data-id="12"] > .waits > .wait`,
 		[]string{"example/app", "example/app"},
 		[]string{
 			"example/app Waiting for machine load: Unit load, 25 minutes",
@@ -559,7 +582,7 @@ func TestRenderWaitProjectLabels(t *testing.T) {
 		},
 	)
 	checkWaitLabels(
-		"all-project other-project unit wait", `#active article.unit[data-id="22"] > .waits > .wait`,
+		"all-project other-project unit wait", `#units article.unit-card[data-id="22"] > .waits > .wait`,
 		[]string{"example/web"},
 		[]string{"example/web Waiting for machine load: Web unit load, 8 minutes"},
 	)
@@ -576,11 +599,11 @@ func TestRenderWaitProjectLabels(t *testing.T) {
 
 	renderValue(t, ctx, data, "example/app")
 	checkNoWaitLabels(
-		"selected-project task wait", `#active article.task[data-id="9"] > .waits > .wait`,
+		"selected-project task wait", `#tasks details[data-key="task:example/app:9"] .task-waits > .waits > .wait`,
 		[]string{"Waiting for an answer from architect-a: App task wait, 20 minutes"},
 	)
 	checkNoWaitLabels(
-		"selected-project unit waits", `#active article.unit[data-id="12"] > .waits > .wait`,
+		"selected-project unit waits", `#units article.unit-card[data-id="12"] > .waits > .wait`,
 		[]string{
 			"Waiting for machine load: Unit load, 25 minutes",
 			"App work item: Waiting for an answer from architect-a: Which column?, 15 minutes",
@@ -590,16 +613,12 @@ func TestRenderWaitProjectLabels(t *testing.T) {
 		"selected-project session wait", `#sessions article.session[data-name="engineer-app"] .session-waits .wait`,
 		[]string{"Waiting for an answer from architect-a: App session wait, 5 minutes"},
 	)
-	checkWaitLabels(
-		"selected-project other-project task wait", `#active article.task[data-id="19"] > .waits > .wait`,
-		[]string{"example/web"},
-		[]string{"example/web Waiting for an external condition: Web task wait, 10 minutes"},
-	)
-	checkWaitLabels(
-		"selected-project other-project unit wait", `#active article.unit[data-id="22"] > .waits > .wait`,
-		[]string{"example/web"},
-		[]string{"example/web Waiting for machine load: Web unit load, 8 minutes"},
-	)
+	if n := countNodes(t, ctx, `#tasks details[data-key="task:example/web:19"]`); n != 0 {
+		t.Errorf("selected-project other-project task rows = %d, want 0", n)
+	}
+	if n := countNodes(t, ctx, `#units article.unit-card[data-id="22"]`); n != 0 {
+		t.Errorf("selected-project other-project unit cards = %d, want 0", n)
+	}
 	checkWaitLabels(
 		"selected-project other-project session wait", `#sessions article.session[data-name="engineer-web"] .session-waits .wait`,
 		[]string{"example/web"},
@@ -608,7 +627,7 @@ func TestRenderWaitProjectLabels(t *testing.T) {
 
 	renderValue(t, ctx, data, "EXAMPLE/APP")
 	checkNoWaitLabels(
-		"case-insensitive selected-project task wait", `#active article.task[data-id="9"] > .waits > .wait`,
+		"case-insensitive selected-project task wait", `#tasks details[data-key="task:example/app:9"] .task-waits > .waits > .wait`,
 		[]string{"Waiting for an answer from architect-a: App task wait, 20 minutes"},
 	)
 	checkNoWaitLabels(
@@ -630,21 +649,23 @@ func TestRenderEmptyBlocks(t *testing.T) {
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "empty", "")
 
-	sections := map[string]string{
-		"waiting":   "Waiting for someone",
-		"active":    "In progress",
-		"anomalies": "Anomalies",
-		"stats":     "Statistics",
-		"finished":  "Recently finished",
-		"decisions": "Recent decisions",
-		"sessions":  "Sessions",
+	sections := map[string]struct {
+		title   string
+		empties []string
+	}{
+		"needs":     {"Needs you", []string{"Nothing is waiting for you. No anomalies."}},
+		"tasks":     {"Tasks", []string{"No open task."}},
+		"units":     {"Units", []string{"None", "None", "None", "None", "None"}},
+		"sessions":  {"Sessions", []string{"None"}},
+		"decisions": {"Decisions", []string{"None"}},
+		"stats":     {"Statistics", []string{"None"}},
 	}
-	for id, title := range sections {
+	for id, want := range sections {
 		text := queryText(t, ctx, "#"+id)
-		assertContains(t, text, title, "section "+id)
+		assertContains(t, text, want.title, "section "+id)
 		empties := attrTexts(t, ctx, fmt.Sprintf("#%s [data-empty]", id))
-		if !slices.Equal(empties, []string{"None"}) {
-			t.Errorf("section %s empty markers = %v, want [None]", id, empties)
+		if !slices.Equal(empties, want.empties) {
+			t.Errorf("section %s empty markers = %v, want %v", id, empties, want.empties)
 		}
 		if n := countNodes(t, ctx, fmt.Sprintf("#%s [data-id], #%s [data-name], #%s [data-project]", id, id, id)); n != 0 {
 			t.Errorf("section %s should have no items, actual %d", id, n)
@@ -681,7 +702,15 @@ func TestRenderNullFields(t *testing.T) {
 				"project": "example/app",
 				"item": {"id": 5, "kind": "task", "title": "Task with no owner", "issue": null, "status": "In progress"},
 				"owner": null, "summary": null,
+				"total_units": 1, "landed_units": 0,
 				"units": [{
+					"project": "example/app",
+					"item": {"id": 6, "kind": "unit", "title": "Unit with no session", "issue": null, "status": "Dispatched"},
+					"session": null, "session_role": null,
+					"status_at": "2026-12-17T09:00:00+08:00",
+					"usual_seconds": null, "usual_count": 0, "blocked": []
+				}],
+				"all_units": [{
 					"project": "example/app",
 					"item": {"id": 6, "kind": "unit", "title": "Unit with no session", "issue": null, "status": "Dispatched"},
 					"session": null, "session_role": null,
@@ -709,34 +738,34 @@ func TestRenderNullFields(t *testing.T) {
 	}`
 	renderJSON(t, ctx, []byte(data), "example/app")
 
-	waiting := queryText(t, ctx, `#waiting [data-id="1"]`)
+	waiting := queryText(t, ctx, `#needs .waiting-item[data-id="1"]`)
 	for _, want := range []string{"Resolution needed", "No item", "No options", "None", "No session", "1 hour"} {
-		assertContains(t, waiting, want, "Waiting for someone")
+		assertContains(t, waiting, want, "Needs you")
 	}
-	task := queryText(t, ctx, `#active [data-id="5"]`)
-	for _, want := range []string{"owner: Unspecified", "None"} {
+	task := queryText(t, ctx, `#tasks details[data-id="5"]`)
+	for _, want := range []string{"owner: Unspecified", "0 / 1 landed"} {
 		assertContains(t, task, want, "task 5")
 	}
-	unitLine := queryText(t, ctx, `#active [data-id="6"] .line`)
+	unitLine := queryText(t, ctx, `#tasks details[data-id="5"] .task-unit[data-id="6"] .line`)
 	const wantLine = "Dispatched, No session, 1 hour, no usual duration"
 	if unitLine != wantLine {
 		t.Errorf("unit 6 line = %q, want %q", unitLine, wantLine)
 	}
-	anomaly := queryText(t, ctx, `#anomalies [data-id="1"]`)
+	anomaly := queryText(t, ctx, `#needs .anomaly[data-id="1"]`)
 	for _, want := range []string{"No item", "Recipients", "None", "discovered 1 hour ago"} {
 		assertContains(t, anomaly, want, "Anomalies")
 	}
-	decision := queryText(t, ctx, `#decisions [data-id="2"]`)
-	for _, want := range []string{"Decided by", "Agent", "No options", "No session", "No item", "2026-12-17 09:30:00"} {
-		assertContains(t, decision, want, "Recent decisions")
+	decision := queryText(t, ctx, `#decisions details[data-id="2"]`)
+	for _, want := range []string{"Decided by", "Agent", "No options", "No session", "No item", "2026-12-17 01:30:00 UTC+00:00"} {
+		assertContains(t, decision, want, "Decisions")
 	}
-	wantDecisionLabels := []string{"Decided by", "Options", "Choice", "Reason", "How to undo", "Recorded by", "Time", "Item"}
-	if got := attrTexts(t, ctx, `#decisions [data-id="2"] dt`); !slices.Equal(got, wantDecisionLabels) {
+	wantDecisionLabels := []string{"Question", "Options", "Choice", "Reason", "How to undo", "Decided by", "Recorded by", "Item"}
+	if got := attrTexts(t, ctx, `#decisions details[data-id="2"] dt`); !slices.Equal(got, wantDecisionLabels) {
 		t.Errorf("decision field labels = %v, want %v", got, wantDecisionLabels)
 	}
-	assertNotContains(t, decision, "Corrected", "Recent decisions")
+	assertNotContains(t, decision, "Corrected", "Decisions")
 	session := queryText(t, ctx, `#sessions [data-name="engineer-new"]`)
-	for _, want := range []string{"Last recorded", "Never", "Name registered", "2026-12-17 09:00:00"} {
+	for _, want := range []string{"Last recorded", "Never", "Name registered", "2026-12-17 01:00:00 UTC+00:00"} {
 		assertContains(t, session, want, "Sessions")
 	}
 	if got := attrTexts(t, ctx, `#sessions [data-name="engineer-new"] dt`); !slices.Equal(got, []string{"Last recorded", "Name registered"}) {
@@ -779,7 +808,7 @@ func TestRenderSessionNoTelemetry(t *testing.T) {
 	if got := queryText(t, ctx, off+" .no-telemetry"); got != "No telemetry received" {
 		t.Errorf("no telemetry marker = %q", got)
 	}
-	for _, want := range []string{"Last recorded", "Never", "Name registered", "2026-12-16 09:00:00", "Units as owner (0)"} {
+	for _, want := range []string{"Last recorded", "Never", "Name registered", "2026-12-16 01:00:00 UTC+00:00", "owner of 0", "assignee of 0"} {
 		assertContains(t, queryText(t, ctx, off), want, "engineer-off session")
 	}
 	if got := attrTexts(t, ctx, off+" dt"); !slices.Equal(got, []string{"Last recorded", "Name registered"}) {
@@ -789,7 +818,7 @@ func TestRenderSessionNoTelemetry(t *testing.T) {
 	if got := countNodes(t, ctx, `#sessions [data-name="engineer-on"] .no-telemetry`); got != 0 {
 		t.Errorf("engineer-on has %d no-telemetry markers, want 0", got)
 	}
-	if got := countNodes(t, ctx, "#anomalies .anomaly"); got != 0 {
+	if got := countNodes(t, ctx, "#needs .anomaly"); got != 0 {
 		t.Errorf("anomalies = %d, want none for missing telemetry", got)
 	}
 	assertNoNullish(t, ctx)
@@ -876,13 +905,13 @@ func TestRenderEscapesUntrustedText(t *testing.T) {
 	for _, want := range []string{evilScript, evilImg, quoted, "second line"} {
 		assertContains(t, text, want, "page text")
 	}
-	if got := queryText(t, ctx, "#waiting .question"); got != evilScript {
+	if got := queryText(t, ctx, "#needs .waiting-item[data-id=\"1\"] .question"); got != evilScript {
 		t.Errorf("question displayed literally = %q, want %q", got, evilScript)
 	}
-	if got := queryText(t, ctx, "#waiting .context"); got != evilImg+"\nsecond line" {
+	if got := queryText(t, ctx, "#needs .waiting-item[data-id=\"1\"] .context"); got != evilImg+"\nsecond line" {
 		t.Errorf("context displayed literally = %q, want %q", got, evilImg+"\nsecond line")
 	}
-	unitWait := queryText(t, ctx, `#active [data-id="12"] .waits .wait`)
+	unitWait := queryText(t, ctx, `#units article.unit-card[data-id="12"] > .waits > .wait`)
 	for _, want := range []string{evilScript, evilImg, quoted} {
 		assertContains(t, unitWait, want, "unit wait text")
 	}
@@ -909,8 +938,7 @@ func TestRenderPreservesOpenDetailsFocusAndScroll(t *testing.T) {
 	renderSample(t, ctx, "walkthrough", "example/app")
 
 	before := evalValue[detailState](t, ctx, `(() => {
-		const d = Array.from(document.querySelectorAll('#sessions details[data-key]'))
-			.find(el => el.dataset.key === 'session:engineer-1:assignee');
+		const d = document.querySelector('#tasks details[data-key="task:example/app:9"]');
 		if (!d) return { open: false, scrollY: 0, focus: '' };
 		const summary = d.querySelector('summary');
 		summary.click();
@@ -923,10 +951,10 @@ func TestRenderPreservesOpenDetailsFocusAndScroll(t *testing.T) {
 		};
 	})()`)
 	if !before.Open {
-		t.Fatal("unit list under session was not expanded")
+		t.Fatal("task row was not expanded")
 	}
-	if before.Focus != "session:engineer-1:assignee" {
-		t.Fatalf("focus = %q, want %q", before.Focus, "session:engineer-1:assignee")
+	if before.Focus != "task:example/app:9" {
+		t.Fatalf("focus = %q, want %q", before.Focus, "task:example/app:9")
 	}
 	if before.ScrollY <= 0 {
 		t.Fatalf("page did not scroll, scrollY = %v", before.ScrollY)
@@ -938,12 +966,11 @@ func TestRenderPreservesOpenDetailsFocusAndScroll(t *testing.T) {
 	}
 	active := data["active"].(map[string]any)
 	tasks := active["tasks"].([]any)
-	tasks[0].(map[string]any)["summary"] = "7 units, 2 landed"
+	tasks[0].(map[string]any)["item"].(map[string]any)["title"] = "Updated task title"
 	renderValue(t, ctx, data, "example/app")
 
 	after := evalValue[detailState](t, ctx, `(() => {
-		const d = Array.from(document.querySelectorAll('#sessions details[data-key]'))
-			.find(el => el.dataset.key === 'session:engineer-1:assignee');
+		const d = document.querySelector('#tasks details[data-key="task:example/app:9"]');
 		return {
 			open: Boolean(d && d.open),
 			scrollY: window.scrollY,
@@ -951,7 +978,7 @@ func TestRenderPreservesOpenDetailsFocusAndScroll(t *testing.T) {
 		};
 	})()`)
 	if !after.Open {
-		t.Error("expanded content collapsed after re-render")
+		t.Error("expanded task row collapsed after re-render")
 	}
 	if after.Focus != before.Focus {
 		t.Errorf("focus after re-render = %q, want %q", after.Focus, before.Focus)
@@ -959,8 +986,8 @@ func TestRenderPreservesOpenDetailsFocusAndScroll(t *testing.T) {
 	if after.ScrollY != before.ScrollY {
 		t.Errorf("scrollY after re-render = %v, want %v", after.ScrollY, before.ScrollY)
 	}
-	if summary := queryText(t, ctx, `#active [data-id="9"] .summary`); summary != "7 units, 2 landed" {
-		t.Errorf("summary after re-render = %q, want new data", summary)
+	if title := queryText(t, ctx, `#tasks details[data-key="task:example/app:9"] summary .title`); title != "Updated task title" {
+		t.Errorf("task title after re-render = %q, want new data", title)
 	}
 }
 
@@ -1028,25 +1055,25 @@ func TestRenderDurationTiers(t *testing.T) {
 	}, "example/app")
 
 	for i, tc := range cases {
-		selector := fmt.Sprintf(`#anomalies [data-id="%d"] .since`, i+1)
+		selector := fmt.Sprintf(`#needs .anomaly[data-id="%d"] .since`, i+1)
 		got := queryText(t, ctx, selector)
 		if want := "discovered " + tc.want + " ago"; got != want {
 			t.Errorf("duration %d seconds: displayed %q, want %q", tc.seconds, got, want)
 		}
 	}
 	for i, tc := range offsetCases {
-		selector := fmt.Sprintf(`#anomalies [data-id="%d"] .since`, len(cases)+i+1)
+		selector := fmt.Sprintf(`#needs .anomaly[data-id="%d"] .since`, len(cases)+i+1)
 		if got := queryText(t, ctx, selector); got != tc.want {
 			t.Errorf("time with different offset %s: displayed %q, want %q", tc.since, got, tc.want)
 		}
 	}
 }
 
-// TestRenderLiteralTimes checks that timestamps are displayed from their
-// literal RFC 3339 date and time without timezone conversion.
-func TestRenderLiteralTimes(t *testing.T) {
+// TestRenderLocalTimes checks that timestamps are converted to the browser
+// time zone with an explicit UTC offset label and do not show the server literal.
+func TestRenderLocalTimes(t *testing.T) {
 	t.Parallel()
-	ctx := openRenderPage(t)
+	ctx := openRenderPageInTimezone(t, "America/Phoenix")
 	data := map[string]any{
 		"now":       "2026-12-17T10:00:00+08:00",
 		"projects":  []any{"example/app"},
@@ -1072,24 +1099,25 @@ func TestRenderLiteralTimes(t *testing.T) {
 	}
 	renderValue(t, ctx, data, "example/app")
 
-	if got := queryText(t, ctx, `#decisions [data-id="9"] .at`); got != "2026-12-17 08:00:00" {
-		t.Errorf("decision time = %q, want literal date and time", got)
+	if got := queryText(t, ctx, `#decisions details[data-id="9"] .at`); got != "2026-12-17 06:00:00 UTC-07:00" {
+		t.Errorf("decision time = %q, want local date and time with zone", got)
 	}
-	if got := queryText(t, ctx, `#decisions [data-id="9"] .corrected-at`); got != "2026-12-16 21:30:00" {
-		t.Errorf("decision corrected time = %q, want literal date and time", got)
+	if got := queryText(t, ctx, `#decisions details[data-id="9"] .corrected-at`); got != "2026-12-16 19:30:00 UTC-07:00" {
+		t.Errorf("decision corrected time = %q, want local date and time with zone", got)
 	}
-	if got := queryText(t, ctx, `#finished [data-id="13"] .time`); got != "2026-12-16 15:45:00" {
-		t.Errorf("end time = %q, want literal date and time", got)
-	}
-	if got := queryText(t, ctx, `#finished [data-id="13"] .elapsed`); got != "18 hours 15 minutes ago" {
-		t.Errorf("ended ago = %q", got)
-	}
-	if got := queryText(t, ctx, `#sessions [data-name="engineer-1"] .last-recorded`); got != "2026-12-17 09:55:00" {
+	finished := queryText(t, ctx, `#units article.unit-card[data-id="13"]`)
+	assertContains(t, finished, "ended 18 hours 15 minutes ago", "done card")
+	assertNotContains(t, finished, "2026-12-16 15:45:00", "done card")
+	assertNotContains(t, finished, "2026-12-16 00:45:00", "done card")
+	if got := queryText(t, ctx, `#sessions [data-name="engineer-1"] .last-recorded`); got != "2026-12-16 18:55:00 UTC-07:00" {
 		t.Errorf("last recorded = %q", got)
 	}
-	if got := queryText(t, ctx, `#sessions [data-name="engineer-1"] .registered`); got != "2026-12-16 09:00:00" {
+	if got := queryText(t, ctx, `#sessions [data-name="engineer-1"] .registered`); got != "2026-12-15 18:00:00 UTC-07:00" {
 		t.Errorf("name registered time = %q", got)
 	}
+	sessions := queryText(t, ctx, "#sessions")
+	assertNotContains(t, sessions, "2026-12-17 09:55:00", "sessions local time")
+	assertNotContains(t, sessions, "2026-12-16 09:00:00", "sessions local time")
 }
 
 type viewportMetrics struct {
@@ -1177,7 +1205,7 @@ func TestRenderLongTextAt360(t *testing.T) {
 	if metrics.BodyScrollWidth > metrics.InnerWidth {
 		t.Errorf("body scrollWidth = %d, greater than viewport width %d", metrics.BodyScrollWidth, metrics.InnerWidth)
 	}
-	if got := queryText(t, ctx, "#waiting .question"); got != long {
+	if got := queryText(t, ctx, "#needs .waiting-item .question"); got != long {
 		t.Errorf("long title was not displayed literally")
 	}
 }
@@ -1251,7 +1279,7 @@ func TestRenderKeepsJSONOrder(t *testing.T) {
 		"decisions": []any{decision(4), decision(1)},
 		"sessions":  []any{session("zeta"), session("alpha"), session("mike")},
 	}
-	renderValue(t, ctx, data, "example/app")
+	renderValue(t, ctx, data, "")
 
 	check := func(name, selector, attr string, want []string) {
 		t.Helper()
@@ -1259,16 +1287,17 @@ func TestRenderKeepsJSONOrder(t *testing.T) {
 			t.Errorf("%s order = %v, want %v", name, got, want)
 		}
 	}
-	check("Waiting for someone", "#waiting [data-id]", "id", []string{"5", "2", "9"})
-	check("In progress", "#active [data-id]", "id", []string{"8", "3", "7", "1"})
-	check("Anomalies", "#anomalies [data-id]", "id", []string{"9", "4", "6"})
+	check("Waiting for someone", "#needs .waiting-item[data-id]", "id", []string{"5", "2", "9"})
+	check("Anomalies", "#needs .anomaly[data-id]", "id", []string{"9", "4", "6"})
+	check("Tasks", "#tasks details.task-row:not(.root-units-row)[data-id]", "id", []string{"8", "3"})
+	check("Units without a task", `#tasks details[data-key='units-without-task'] .task-unit[data-id]`, "id", []string{"7", "1"})
 	check("Statistics", "#stats [data-project]", "project", []string{"z/proj", "a/proj"})
-	check("Recently finished", "#finished [data-id]", "id", []string{"10", "2", "5"})
-	check("Recent decisions", "#decisions [data-id]", "id", []string{"4", "1"})
+	check("Done, last 7 days", `#units [data-column='done'] .unit-card[data-id]`, "id", []string{"2", "5", "10"})
+	check("Decisions", "#decisions details[data-id]", "id", []string{"4", "1"})
 	check("Sessions", "#sessions [data-name]", "name", []string{"zeta", "alpha", "mike"})
 
 	gotSections := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll("main section")).map(el => el.id)`)
-	wantSections := []string{"waiting", "active", "anomalies", "stats", "finished", "decisions", "sessions"}
+	wantSections := []string{"needs", "tasks", "units", "sessions", "decisions", "stats"}
 	if !slices.Equal(gotSections, wantSections) {
 		t.Errorf("section order = %v, want %v", gotSections, wantSections)
 	}
@@ -1299,17 +1328,22 @@ func assertOwnProject(t *testing.T, context string, items []projectItemText) {
 	}
 }
 
-// TestRenderWritesProjectOnEveryItem checks that every block item shows its
-// own project element with its project name even when only one project is displayed.
+// TestRenderWritesProjectOnEveryItem checks that every project-scoped item
+// carries its project and shows its project label where the layout displays one.
 func TestRenderWritesProjectOnEveryItem(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "example/app")
 
 	items := evalValue[[]projectItemText](t, ctx, `Array.from(document.querySelectorAll(
-		'#waiting [data-id], #active [data-id], #anomalies [data-id], #finished [data-id], #decisions [data-id]'
+		'#needs [data-project], #tasks details.task-row[data-project], #tasks .task-unit[data-project], #decisions details[data-project]'
 	)).map(el => {
-		const project = el.querySelector(':scope > .meta > .project');
+		let project = null;
+		if (el.matches('details.task-row, details.decision-row')) {
+			project = el.querySelector(':scope > summary > .project');
+		} else {
+			project = el.querySelector(':scope > .meta > .project');
+		}
 		return { project: el.dataset.project || '', text: project ? project.textContent : null };
 	})`)
 	assertOwnProject(t, "section items", items)
@@ -1320,11 +1354,21 @@ func TestRenderWritesProjectOnEveryItem(t *testing.T) {
 	})`)
 	assertOwnProject(t, "Statistics", stats)
 
-	refs := evalValue[[]projectItemText](t, ctx, `Array.from(document.querySelectorAll('#sessions .unit-ref')).map(el => {
-		const project = el.querySelector(':scope > .project');
-		return { project: el.dataset.project || '', text: project ? project.textContent : null };
-	})`)
-	assertOwnProject(t, "units under sessions", refs)
+	cards := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll('#units article.unit-card')).map(el => el.dataset.project || '')`)
+	if len(cards) == 0 {
+		t.Fatal("Units board rendered no cards")
+	}
+	for _, project := range cards {
+		if project != "example/app" {
+			t.Errorf("unit card project = %q, want example/app", project)
+		}
+	}
+	if n := countNodes(t, ctx, "#sessions .unit-ref"); n != 0 {
+		t.Errorf("compact session cards should not list unit references, found %d", n)
+	}
+	if n := countNodes(t, ctx, "#sessions [data-name]"); n == 0 {
+		t.Error("Sessions rendered no cards")
+	}
 }
 
 // TestRenderWaitingAndDecisionsShowRequiredFields checks that the fields
@@ -1336,19 +1380,36 @@ func TestRenderWaitingAndDecisionsShowRequiredFields(t *testing.T) {
 	renderSample(t, ctx, "walkthrough", "example/app")
 
 	fold := evalValue[map[string]int](t, ctx, `(() => {
-		const hidden = Array.from(document.querySelectorAll('#waiting [data-id], #decisions [data-id]'))
+		const hiddenWaiting = Array.from(document.querySelectorAll('#needs .waiting-item'))
 			.filter(el => el.getClientRects().length === 0).length;
-		const details = document.querySelectorAll('#waiting details, #decisions details').length;
-		return { hidden: hidden, details: details };
+		const decisionRows = document.querySelectorAll('#decisions details.decision-row').length;
+		const hiddenSummaries = Array.from(document.querySelectorAll('#decisions details.decision-row > summary'))
+			.filter(el => el.getClientRects().length === 0).length;
+		const openRow = document.querySelector('#decisions details[data-id="9"]');
+		if (openRow) openRow.open = true;
+		const hiddenFields = Array.from(document.querySelectorAll('#decisions details[data-id="9"] .fields'))
+			.filter(el => el.getClientRects().length === 0).length;
+		return {
+			hiddenWaiting: hiddenWaiting,
+			decisionRows: decisionRows,
+			hiddenSummaries: hiddenSummaries,
+			hiddenFields: hiddenFields,
+		};
 	})()`)
-	if fold["hidden"] != 0 {
-		t.Errorf("%d waiting or decision items are invisible", fold["hidden"])
+	if fold["hiddenWaiting"] != 0 {
+		t.Errorf("%d waiting items are invisible", fold["hiddenWaiting"])
 	}
-	if fold["details"] != 0 {
-		t.Errorf("waiting or decision has %d collapsed elements", fold["details"])
+	if fold["decisionRows"] != 4 {
+		t.Errorf("decision rows = %d, want 4", fold["decisionRows"])
+	}
+	if fold["hiddenSummaries"] != 0 {
+		t.Errorf("%d decision summaries are invisible", fold["hiddenSummaries"])
+	}
+	if fold["hiddenFields"] != 0 {
+		t.Errorf("%d expanded decision fields are invisible", fold["hiddenFields"])
 	}
 
-	waitingLabels := attrTexts(t, ctx, `#waiting [data-id="1"] dt`)
+	waitingLabels := attrTexts(t, ctx, `#needs .waiting-item[data-id="1"] dt`)
 	wantWaitingLabels := []string{"Context", "Options", "Recommendation", "Raised by", "Item", "Waiting"}
 	if !slices.Equal(waitingLabels, wantWaitingLabels) {
 		t.Errorf("waiting field labels = %v, want %v", waitingLabels, wantWaitingLabels)
@@ -1360,17 +1421,17 @@ func TestRenderWaitingAndDecisionsShowRequiredFields(t *testing.T) {
 		".waited":         "3 hours",
 	}
 	for selector, want := range waitingFields {
-		if got := queryText(t, ctx, `#waiting [data-id="1"] `+selector); got != want {
+		if got := queryText(t, ctx, `#needs .waiting-item[data-id="1"] `+selector); got != want {
 			t.Errorf("waiting %s = %q, want %q", selector, got, want)
 		}
 	}
-	if got := attrTexts(t, ctx, `#waiting [data-id="1"] .options li`); !slices.Equal(got, []string{"Deploy to the test environment", "Check locally only"}) {
+	if got := attrTexts(t, ctx, `#needs .waiting-item[data-id="1"] .options li`); !slices.Equal(got, []string{"Deploy to the test environment", "Check locally only"}) {
 		t.Errorf("waiting options = %v, want [Deploy to the test environment Check locally only]", got)
 	}
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"] .item-field`), "Unit 19", "waiting item")
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"] .item-field`), "Unit 19", "waiting item")
 
-	decisionLabels := attrTexts(t, ctx, `#decisions [data-id="9"] dt`)
-	wantDecisionLabels := []string{"Decided by", "Options", "Choice", "Reason", "How to undo", "Recorded by", "Time", "Item"}
+	decisionLabels := attrTexts(t, ctx, `#decisions details[data-id="9"] dt`)
+	wantDecisionLabels := []string{"Question", "Options", "Choice", "Reason", "How to undo", "Decided by", "Recorded by", "Item"}
 	if !slices.Equal(decisionLabels, wantDecisionLabels) {
 		t.Errorf("decision field labels = %v, want %v", decisionLabels, wantDecisionLabels)
 	}
@@ -1380,22 +1441,22 @@ func TestRenderWaitingAndDecisionsShowRequiredFields(t *testing.T) {
 		".reason":     "There are few trend points; SVG makes text alternatives and light/dark theme support easy.\nIt also needs no extra dependencies.",
 		".undo":       "Switch back to Canvas and rewrite trend.js.",
 		".by":         "architect",
-		".at":         "2026-12-17 08:00:00",
+		".at":         "2026-12-17 00:00:00 UTC+00:00",
 	}
 	for selector, want := range decisionFields {
-		if got := queryText(t, ctx, `#decisions [data-id="9"] `+selector); got != want {
+		if got := queryText(t, ctx, `#decisions details[data-id="9"] `+selector); got != want {
 			t.Errorf("decision %s = %q, want %q", selector, got, want)
 		}
 	}
-	if got := attrTexts(t, ctx, `#decisions [data-id="9"] .options li`); !slices.Equal(got, []string{"Inline SVG", "Canvas"}) {
+	if got := attrTexts(t, ctx, `#decisions details[data-id="9"] .options li`); !slices.Equal(got, []string{"Inline SVG", "Canvas"}) {
 		t.Errorf("decision options = %v, want [Inline SVG Canvas]", got)
 	}
-	assertContains(t, queryText(t, ctx, `#decisions [data-id="9"] .item-field`), "Unit 17", "decision item")
-	if got := queryText(t, ctx, `#decisions [data-id="8"] .decided-by`); got != "Agent" {
+	assertContains(t, queryText(t, ctx, `#decisions details[data-id="9"] .item-field`), "Unit 17", "decision item")
+	if got := queryText(t, ctx, `#decisions details[data-id="8"] .decided-by`); got != "Agent" {
 		t.Errorf("service decision .decided-by = %q, want Agent", got)
 	}
 
-	recipients := queryText(t, ctx, `#anomalies [data-id="3"] .recipients`)
+	recipients := queryText(t, ctx, `#needs .anomaly[data-id="3"] .recipients`)
 	if recipients != "architect" {
 		t.Errorf("anomaly recipients = %q, want %q", recipients, "architect")
 	}
@@ -1439,83 +1500,85 @@ func TestRenderDecisionSourceAndCorrection(t *testing.T) {
 
 	checkLabels := func(id int, want []string) {
 		t.Helper()
-		got := attrTexts(t, ctx, fmt.Sprintf(`#decisions [data-id="%d"] dt`, id))
+		got := attrTexts(t, ctx, fmt.Sprintf(`#decisions details[data-id="%d"] dt`, id))
 		if !slices.Equal(got, want) {
 			t.Errorf("decision %d labels = %v, want %v", id, got, want)
 		}
 	}
 	checkText := func(id int, selector, want string) {
 		t.Helper()
-		got := queryText(t, ctx, fmt.Sprintf(`#decisions [data-id="%d"] %s`, id, selector))
+		got := queryText(t, ctx, fmt.Sprintf(`#decisions details[data-id="%d"] %s`, id, selector))
 		if got != want {
 			t.Errorf("decision %d %s = %q, want %q", id, selector, got, want)
 		}
 	}
 	assertNoCorrected := func(id int) {
 		t.Helper()
-		if n := countNodes(t, ctx, fmt.Sprintf(`#decisions [data-id="%d"] .corrected-at`, id)); n != 0 {
+		if n := countNodes(t, ctx, fmt.Sprintf(`#decisions details[data-id="%d"] .corrected-at`, id)); n != 0 {
 			t.Errorf("decision %d has %d corrected-at elements, want 0", id, n)
 		}
 	}
 
-	checkLabels(1, []string{"Decided by", "Choice", "Recorded by", "Time", "Item"})
+	checkLabels(1, []string{"Question", "Choice", "Decided by", "Recorded by", "Item"})
 	checkText(1, ".decided-by", "User")
 	checkText(1, ".by", "architect-a")
-	article1 := queryText(t, ctx, `#decisions [data-id="1"]`)
+	checkText(1, ".at", "2026-12-17 00:00:00 UTC+00:00")
+	article1 := queryText(t, ctx, `#decisions details[data-id="1"]`)
 	for _, unwanted := range []string{"Options", "Reason", "How to undo", "No options", "None"} {
 		assertNotContains(t, article1, unwanted, "decision 1")
 	}
 	assertNoCorrected(1)
 
-	checkLabels(2, []string{"Decided by", "Options", "Choice", "Recorded by", "Time", "Item"})
+	checkLabels(2, []string{"Question", "Options", "Choice", "Decided by", "Recorded by", "Item"})
 	checkText(2, ".decided-by", "User")
-	if got := attrTexts(t, ctx, `#decisions [data-id="2"] .options li`); !slices.Equal(got, []string{"Deploy", "Wait"}) {
+	if got := attrTexts(t, ctx, `#decisions details[data-id="2"] .options li`); !slices.Equal(got, []string{"Deploy", "Wait"}) {
 		t.Errorf("decision 2 options = %v, want [Deploy Wait]", got)
 	}
-	article2 := queryText(t, ctx, `#decisions [data-id="2"]`)
+	article2 := queryText(t, ctx, `#decisions details[data-id="2"]`)
 	assertNotContains(t, article2, "Reason", "decision 2")
 	assertNotContains(t, article2, "How to undo", "decision 2")
 	assertNotContains(t, article2, "No options", "decision 2")
 	assertNoCorrected(2)
 
-	checkLabels(3, []string{"Decided by", "Choice", "Reason", "Recorded by", "Time", "Item"})
+	checkLabels(3, []string{"Question", "Choice", "Reason", "Decided by", "Recorded by", "Item"})
 	checkText(3, ".decided-by", "User")
 	checkText(3, ".reason", "Only a reason")
-	article3 := queryText(t, ctx, `#decisions [data-id="3"]`)
+	article3 := queryText(t, ctx, `#decisions details[data-id="3"]`)
 	assertNotContains(t, article3, "Options", "decision 3")
 	assertNotContains(t, article3, "How to undo", "decision 3")
 	assertNoCorrected(3)
 
-	checkLabels(4, []string{"Decided by", "Choice", "How to undo", "Recorded by", "Time", "Item"})
+	checkLabels(4, []string{"Question", "Choice", "How to undo", "Decided by", "Recorded by", "Item"})
 	checkText(4, ".decided-by", "User")
 	checkText(4, ".undo", "Revert it")
-	article4 := queryText(t, ctx, `#decisions [data-id="4"]`)
+	article4 := queryText(t, ctx, `#decisions details[data-id="4"]`)
 	assertNotContains(t, article4, "Options", "decision 4")
 	assertNotContains(t, article4, "Reason", "decision 4")
 	assertNoCorrected(4)
 
-	checkLabels(5, []string{"Decided by", "Choice", "Recorded by", "Time", "Corrected", "Item"})
+	checkLabels(5, []string{"Question", "Choice", "Decided by", "Recorded by", "Item"})
 	checkText(5, ".decided-by", "User")
-	checkText(5, ".corrected-at", "2026-12-17 09:30:00")
+	checkText(5, ".corrected-at", "2026-12-17 01:30:00 UTC+00:00")
+	checkText(5, ".corrected-indicator", "corrected 2026-12-17 01:30:00 UTC+00:00")
 
-	checkLabels(6, []string{"Decided by", "Options", "Choice", "Reason", "How to undo", "Recorded by", "Time", "Item"})
+	checkLabels(6, []string{"Question", "Options", "Choice", "Reason", "How to undo", "Decided by", "Recorded by", "Item"})
 	checkText(6, ".decided-by", "Agent")
 	checkText(6, ".options-wrap", "No options")
 	checkText(6, ".reason", "None")
 	checkText(6, ".undo", "None")
 	assertNoCorrected(6)
 
-	checkLabels(7, []string{"Decided by", "Options", "Choice", "Reason", "How to undo", "Recorded by", "Time", "Corrected", "Item"})
+	checkLabels(7, []string{"Question", "Options", "Choice", "Reason", "How to undo", "Decided by", "Recorded by", "Item"})
 	checkText(7, ".decided-by", "Agent")
 	checkText(7, ".by", "service")
-	checkText(7, ".corrected-at", "2026-12-16 21:05:00")
+	checkText(7, ".corrected-at", "2026-12-17 02:05:00 UTC+00:00")
 
-	checkLabels(8, []string{"Decided by", "Options", "Choice", "Reason", "How to undo", "Recorded by", "Time", "Item"})
+	checkLabels(8, []string{"Question", "Options", "Choice", "Reason", "How to undo", "Decided by", "Recorded by", "Item"})
 	checkText(8, ".decided-by", "Agent")
 	checkText(8, ".by", "No session")
 	assertNoCorrected(8)
 
-	checkLabels(9, []string{"Decided by", "Options", "Choice", "Reason", "How to undo", "Recorded by", "Time", "Item"})
+	checkLabels(9, []string{"Question", "Options", "Choice", "Reason", "How to undo", "Decided by", "Recorded by", "Item"})
 	checkText(9, ".decided-by", "Agent")
 	assertNoCorrected(9)
 
@@ -1544,10 +1607,9 @@ func indexHeadings(t *testing.T) map[string]string {
 	return headings
 }
 
-// TestRenderSectionHeadingsAndNotes checks that rendering keeps the h2 headings
-// from index.html, that aria-labelledby still resolves, and that the range notes
-// stay present.
-func TestRenderSectionHeadingsAndNotes(t *testing.T) {
+// TestRenderSectionHeadings checks that rendering keeps the h2 headings from
+// index.html and that aria-labelledby still resolves.
+func TestRenderSectionHeadings(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	if !evalValue[bool](t, ctx, `(() => {
@@ -1558,8 +1620,8 @@ func TestRenderSectionHeadingsAndNotes(t *testing.T) {
 		t.Fatal("cannot record heading elements")
 	}
 	wantHeadings := indexHeadings(t)
-	if len(wantHeadings) != 7 {
-		t.Fatalf("index.html has %d headings, want 7", len(wantHeadings))
+	if len(wantHeadings) != 6 {
+		t.Fatalf("index.html has %d headings, want 6", len(wantHeadings))
 	}
 	check := func(sampleName string) {
 		t.Helper()
@@ -1577,8 +1639,8 @@ func TestRenderSectionHeadingsAndNotes(t *testing.T) {
 				content: section.textContent,
 			};
 		})`)
-		if len(states) != 7 {
-			t.Errorf("%s: section count = %d, want 7", sampleName, len(states))
+		if len(states) != 6 {
+			t.Errorf("%s: section count = %d, want 6", sampleName, len(states))
 		}
 		for _, state := range states {
 			want, ok := wantHeadings[state.Labelled]
@@ -1598,14 +1660,6 @@ func TestRenderSectionHeadingsAndNotes(t *testing.T) {
 			if state.Text != want {
 				t.Errorf("%s: section %s heading = %q, want index.html %q", sampleName, state.Section, state.Text, want)
 			}
-			switch state.Section {
-			case "stats":
-				assertContains(t, state.Content, "Last 30 days", sampleName+" Statistics")
-			case "finished":
-				assertContains(t, state.Content, "Within 7 days", sampleName+" Recently finished")
-			case "decisions":
-				assertContains(t, state.Content, "Within 7 days", sampleName+" Recent decisions")
-			}
 		}
 	}
 	renderSample(t, ctx, "walkthrough", "example/app")
@@ -1614,18 +1668,18 @@ func TestRenderSectionHeadingsAndNotes(t *testing.T) {
 	check("empty")
 }
 
-// TestRenderPreservesScrollWhenRefreshingBelowStats checks that refreshing
-// with the same data keeps the scroll position for sections below the statistics.
-func TestRenderPreservesScrollWhenRefreshingBelowStats(t *testing.T) {
+// TestRenderPreservesScrollWhenRefreshingSections checks that refreshing with
+// the same data keeps the scroll position for the lower homepage sections.
+func TestRenderPreservesScrollWhenRefreshingSections(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	cases := []struct {
 		width, height int64
 		sections      []string
 	}{
-		{1280, 800, []string{"finished", "decisions", "sessions"}},
-		{360, 800, []string{"finished", "decisions", "sessions"}},
-		{600, 250, []string{"finished", "decisions", "sessions"}},
+		{1280, 800, []string{"units", "decisions", "stats"}},
+		{360, 800, []string{"units", "decisions", "stats"}},
+		{600, 250, []string{"units", "decisions", "stats"}},
 	}
 	for _, tc := range cases {
 		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(tc.width, tc.height)); err != nil {
@@ -1669,7 +1723,7 @@ func TestRenderPreservesSelectionWhenContentUnchanged(t *testing.T) {
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "example/app")
 	before := evalValue[selectionState](t, ctx, `(() => {
-		const el = document.querySelector('#waiting .context');
+		const el = document.querySelector('#needs .waiting-item .context');
 		window.__waitingContext = el;
 		const bodies = Array.from(document.querySelectorAll('main > section'))
 			.map((section) => section.querySelector('[data-section-body]') || section);
@@ -1695,7 +1749,7 @@ func TestRenderPreservesSelectionWhenContentUnchanged(t *testing.T) {
 	renderValue(t, ctx, data, "example/app")
 
 	after := evalValue[selectionState](t, ctx, `(() => {
-		const el = document.querySelector('#waiting .context');
+		const el = document.querySelector('#needs .waiting-item .context');
 		const bodies = Array.from(document.querySelectorAll('main > section'))
 			.map((section) => section.querySelector('[data-section-body]') || section);
 		const firstNodes = bodies.map((body) => body.firstElementChild);
@@ -1710,7 +1764,7 @@ func TestRenderPreservesSelectionWhenContentUnchanged(t *testing.T) {
 		t.Errorf("selected text after refresh = %q, want %q", after.Selected, before.Selected)
 	}
 	if !after.SameContext {
-		t.Error("#waiting .context element was replaced when content did not change")
+		t.Error("#needs .waiting-item .context element was replaced when content did not change")
 	}
 	if !after.SameBodies {
 		t.Error("section container was replaced when content did not change")
@@ -2123,7 +2177,7 @@ func TestRenderContentIncorrectAnomaly(t *testing.T) {
 		"sessions":  []any{},
 	}
 	renderValue(t, ctx, data, "example/app")
-	label := queryText(t, ctx, `#anomalies [data-id="9"] .kind-tag`)
+	label := queryText(t, ctx, `#needs .anomaly[data-id="9"] .kind-tag`)
 	if label != "Anomaly: reported content incorrect" {
 		t.Errorf("content-incorrect label = %q, want Anomaly: reported content incorrect", label)
 	}
@@ -2155,7 +2209,7 @@ func TestRenderOverLimitAnomaly(t *testing.T) {
 		"sessions":  []any{},
 	}
 	renderValue(t, ctx, data, "example/app")
-	label := queryText(t, ctx, `#anomalies [data-id="9"] .kind-tag`)
+	label := queryText(t, ctx, `#needs .anomaly[data-id="9"] .kind-tag`)
 	if label != "Anomaly: unit over the size limit" {
 		t.Errorf("over-limit label = %q, want Anomaly: unit over the size limit", label)
 	}
@@ -2193,7 +2247,7 @@ func TestRenderOriginAnomaly(t *testing.T) {
 
 	for i, kind := range kinds {
 		want := "Anomaly: " + labels[i]
-		selector := fmt.Sprintf(`#anomalies [data-id="%d"] .kind-tag`, i+1)
+		selector := fmt.Sprintf(`#needs .anomaly[data-id="%d"] .kind-tag`, i+1)
 		got := queryText(t, ctx, selector)
 		if got != want {
 			t.Errorf("anomaly %s label = %q, want %q", kind, got, want)
@@ -2234,7 +2288,7 @@ func TestRenderWaitAnomalyLabels(t *testing.T) {
 		"Anomaly: wait-unknown",
 	}
 	for i, label := range want {
-		selector := fmt.Sprintf(`#anomalies [data-id="%d"] .kind-tag`, i+1)
+		selector := fmt.Sprintf(`#needs .anomaly[data-id="%d"] .kind-tag`, i+1)
 		if got := queryText(t, ctx, selector); got != label {
 			t.Errorf("anomaly %s label = %q, want %q", kinds[i], got, label)
 		}
@@ -2290,28 +2344,42 @@ func TestRenderStatsWithoutCI(t *testing.T) {
 }
 
 type chartDetailsState struct {
-	Present  bool       `json:"present"`
-	Open     bool       `json:"open"`
-	FocusKey string     `json:"focusKey"`
-	Rows     [][]string `json:"rows"`
-	Replaced bool       `json:"replaced"`
-	TokenSum string     `json:"tokenSum"`
+	Present            bool       `json:"present"`
+	Open               bool       `json:"open"`
+	FocusKey           string     `json:"focusKey"`
+	Rows               [][]string `json:"rows"`
+	Replaced           bool       `json:"replaced"`
+	TokenSum           string     `json:"tokenSum"`
+	TrendPresent       bool       `json:"trendPresent"`
+	TrendOpen          bool       `json:"trendOpen"`
+	TrendOpenByDefault bool       `json:"trendOpenByDefault"`
+	TrendTitle         string     `json:"trendTitle"`
+	TrendKey           string     `json:"trendKey"`
+	TrendReplaced      bool       `json:"trendReplaced"`
 }
 
-// TestRenderChartDetailsAccessibleAndPreserved checks that each chart has a
-// collapsed details list that keyboard and touch users can open, and that its
-// open state and focus survive a refresh.
+// TestRenderChartDetailsAccessibleAndPreserved checks that the collapsed
+// Trends by day details contains each chart with its own accessible details
+// list, and that open state and focus survive a refresh.
 func TestRenderChartDetailsAccessibleAndPreserved(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "example/app")
 
 	before := evalValue[chartDetailsState](t, ctx, `(() => {
+		const trends = document.querySelector('#stats details.trends');
+		if (!trends) return { present: false };
+		window.__trendsDetails = trends;
+		const trendsSummary = trends.querySelector(':scope > summary');
+		const trendOpenByDefault = trends.open;
+		const trendTitle = trendsSummary ? trendsSummary.textContent : '';
+		const trendKey = trends.dataset.key || '';
+		if (trendsSummary) trendsSummary.click();
 		const details = document.querySelector('#stats .chart details');
-		if (!details) return { present: false };
+		if (!details) return { present: false, trendPresent: true };
 		window.__chartDetails = details;
 		const summary = details.querySelector('summary');
-		if (!summary) return { present: true };
+		if (!summary) return { present: true, trendPresent: true };
 		summary.click();
 		summary.focus();
 		return {
@@ -2320,8 +2388,28 @@ func TestRenderChartDetailsAccessibleAndPreserved(t *testing.T) {
 			focusKey: summary.dataset.focusKey || '',
 			rows: Array.from(details.querySelectorAll('tbody tr')).map((tr) =>
 				Array.from(tr.children).map((td) => td.textContent)),
+			trendPresent: true,
+			trendOpen: trends.open,
+			trendOpenByDefault: trendOpenByDefault,
+			trendTitle: trendTitle,
+			trendKey: trendKey,
 		};
 	})()`)
+	if !before.TrendPresent {
+		t.Fatal("no Trends by day details under Statistics")
+	}
+	if before.TrendOpenByDefault {
+		t.Error("Trends by day details should start collapsed")
+	}
+	if before.TrendTitle != "Trends by day" {
+		t.Errorf("trends details summary = %q, want Trends by day", before.TrendTitle)
+	}
+	if before.TrendKey != "stats-trends:example/app" {
+		t.Errorf("trends details key = %q, want stats-trends:example/app", before.TrendKey)
+	}
+	if !before.TrendOpen {
+		t.Error("Trends by day details did not open")
+	}
 	if !before.Present {
 		t.Fatal("no expandable details under statistics charts")
 	}
@@ -2347,6 +2435,7 @@ func TestRenderChartDetailsAccessibleAndPreserved(t *testing.T) {
 	renderValue(t, ctx, data, "example/app")
 
 	after := evalValue[chartDetailsState](t, ctx, `(() => {
+		const trends = document.querySelector('#stats details.trends');
 		const current = document.querySelector('#stats .chart details');
 		const summary = current ? current.querySelector('summary') : null;
 		const group = Array.from(document.querySelectorAll('#stats .stat-group'))
@@ -2359,8 +2448,20 @@ func TestRenderChartDetailsAccessibleAndPreserved(t *testing.T) {
 				? (document.activeElement.dataset.focusKey || '') : '',
 			replaced: current !== window.__chartDetails,
 			tokenSum: value ? value.textContent : '',
+			trendPresent: Boolean(trends),
+			trendOpen: Boolean(trends && trends.open),
+			trendReplaced: trends !== window.__trendsDetails,
 		};
 	})()`)
+	if !after.TrendPresent {
+		t.Fatal("cannot find Trends by day details after refresh")
+	}
+	if !after.TrendOpen {
+		t.Error("Trends by day details collapsed after refresh")
+	}
+	if !after.TrendReplaced {
+		t.Error("Trends by day details element was not rebuilt after statistics changed")
+	}
 	if !after.Present {
 		t.Fatal("cannot find statistics chart details after refresh")
 	}
@@ -2406,11 +2507,14 @@ func TestRenderCardStylesAndFieldAlignment(t *testing.T) {
 	}
 	renderSample(t, ctx, "walkthrough", "example/app")
 	styles := evalValue[cardStyleState](t, ctx, `(() => {
-		const waiting = document.querySelector('#waiting .waiting-item');
-		const anomaly = document.querySelector('#anomalies .anomaly');
-		const finished = document.querySelector('#finished .finished-item');
+		const waiting = document.querySelector('#needs .waiting-item');
+		const anomaly = document.querySelector('#needs .anomaly');
+		const finished = document.querySelector('#units article.unit-card.ended[data-id="13"]');
+		for (const row of document.querySelectorAll('#decisions details.decision-row')) row.open = true;
+		const trends = document.querySelector('#stats details.trends');
+		if (trends) trends.open = true;
 		const w = getComputedStyle(waiting), a = getComputedStyle(anomaly), f = getComputedStyle(finished);
-		const groups = Array.from(document.querySelectorAll('.fields')).map((fields) => ({
+		const groups = Array.from(document.querySelectorAll('.fields:not(.stat-tiles)')).map((fields) => ({
 			section: fields.closest('section').id,
 			lefts: Array.from(fields.querySelectorAll('dd')).map((dd) => dd.getBoundingClientRect().left),
 		}));

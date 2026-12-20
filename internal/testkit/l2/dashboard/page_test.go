@@ -29,18 +29,20 @@ func TestPageAutoRefresh(t *testing.T) {
 	ctx := browser.New(t)
 	pageNavigate(t, ctx, h.URL()+"/")
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
-	lineSelector := fmt.Sprintf(`#active article.item.unit[data-id="%d"] .line`, unit)
-	pageWaitTextContains(t, ctx, 10*time.Second, "initial unit status", lineSelector, "In progress")
+	cardSelector := fmt.Sprintf(`article.unit-card[data-id="%d"]`, unit)
+	pageWaitTextContains(t, ctx, 10*time.Second, "initial unit status",
+		fmt.Sprintf(`#units .column-in-progress %s .status-pill`, cardSelector), "In progress")
 
 	pageRecordEvents(t, engineer, "submitted", []int64{unit}, map[string]any{"note": "ready for review"})
 	h.Settle()
 
-	pageWaitTextContains(t, ctx, 20*time.Second, "page refresh to Submitted", lineSelector, "Submitted")
+	pageWaitTextContains(t, ctx, 20*time.Second, "page refresh to Submitted",
+		fmt.Sprintf(`#units .column-in-review %s .status-pill`, cardSelector), "Submitted")
 }
 
 // TestPageSectionOrder checks REQ-dashboard-005 and REQ-dashboard-019: with
-// real data, the page shows the seven sections in the required order, and
-// Recent decisions shows the newest decision first with its source and correction.
+// real data, the page shows the six sections in the required order, and
+// Decisions shows the newest decision first with its source and correction.
 func TestPageSectionOrder(t *testing.T) {
 	h := pageStartHarness(t)
 	architect := h.Session(pageProject, "architect-a")
@@ -108,19 +110,20 @@ func TestPageSectionOrder(t *testing.T) {
 	h.Settle()
 
 	ctx := browser.New(t, browser.WithManualTimers())
+	pageSetBrowserTimezone(t, ctx, "Asia/Shanghai")
 	pageNavigate(t, ctx, h.URL()+"/")
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
 	pageWaitTextContains(t, ctx, 10*time.Second, "waiting entry",
-		fmt.Sprintf(`#waiting article.item.waiting-item[data-id="%d"]`, pending), "Which layout should the page use?")
+		fmt.Sprintf(`#needs article.waiting-item[data-id="%d"]`, pending), "Which layout should the page use?")
 	pageWaitTextContains(t, ctx, 10*time.Second, "active unit",
-		fmt.Sprintf(`#active article.item.unit[data-id="%d"]`, unit), "ordering active unit")
+		fmt.Sprintf(`#units article.unit-card[data-id="%d"]`, unit), "ordering active unit")
 	pageWaitTextContains(t, ctx, 10*time.Second, "finished unit",
-		fmt.Sprintf(`#finished article.item.finished-item[data-id="%d"]`, finished), "ordering finished unit")
+		fmt.Sprintf(`#units article.unit-card[data-id="%d"]`, finished), "ordering finished unit")
 	pageWaitTextContains(t, ctx, 10*time.Second, "decision",
-		fmt.Sprintf(`#decisions article.item.decision-item[data-id="%d"]`, decision), "Which heading style?")
-	userSelector := fmt.Sprintf(`#decisions article.item.decision-item[data-id="%d"]`, userDecision)
+		fmt.Sprintf(`#decisions details.decision-item[data-id="%d"]`, decision), "Which heading style?")
+	userSelector := fmt.Sprintf(`#decisions details.decision-item[data-id="%d"]`, userDecision)
 	pageWaitTextContains(t, ctx, 10*time.Second, "user decision", userSelector, "JSON")
-	decisionOrder := pageEval[[]string](t, ctx, `Array.from(document.querySelectorAll("#decisions article.item.decision-item")).map((node) => node.dataset.id)`)
+	decisionOrder := pageEval[[]string](t, ctx, `Array.from(document.querySelectorAll("#decisions details.decision-item")).map((node) => node.dataset.id)`)
 	if got, want := strings.Join(decisionOrder, "|"), fmt.Sprintf("%d|%d", userDecision, decision); got != want {
 		t.Errorf("page: decision order = %q, want %q", got, want)
 	}
@@ -131,8 +134,14 @@ func TestPageSectionOrder(t *testing.T) {
 		`Array.from(document.querySelectorAll(%s)).map((node) => (node.textContent || "").trim())`,
 		pageJS(userSelector+" dt"),
 	))
-	if got, want := strings.Join(userLabels, "|"), "Decided by|Choice|Recorded by|Time|Corrected|Item"; got != want {
+	if got, want := strings.Join(userLabels, "|"), "Question|Choice|Decided by|Recorded by|Item"; got != want {
 		t.Errorf("page: user decision labels = %q, want %q", got, want)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, userSelector+" .decision-source")); got != "user" {
+		t.Errorf("page: user decision source = %q, want user", got)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, userSelector+" .decision-who")); got != "User" {
+		t.Errorf("page: user decision summary decided by = %q, want User", got)
 	}
 	if got := strings.TrimSpace(pageText(t, ctx, userSelector+" .decided-by")); got != "User" {
 		t.Errorf("page: user decision decided by = %q, want User", got)
@@ -143,11 +152,11 @@ func TestPageSectionOrder(t *testing.T) {
 	if got := strings.TrimSpace(pageText(t, ctx, userSelector+" .choice")); got != "JSON" {
 		t.Errorf("page: user decision choice = %q, want JSON", got)
 	}
-	wantAt := userDecisionAt.In(time.Local).Format("2006-01-02 15:04:05")
+	wantAt := pageLocalTime(userDecisionAt)
 	if got := strings.TrimSpace(pageText(t, ctx, userSelector+" .at")); got != wantAt {
 		t.Errorf("page: user decision time = %q, want %q", got, wantAt)
 	}
-	wantCorrected := correctedAt.In(time.Local).Format("2006-01-02 15:04:05")
+	wantCorrected := pageLocalTime(correctedAt)
 	if got := strings.TrimSpace(pageText(t, ctx, userSelector+" .corrected-at")); got != wantCorrected {
 		t.Errorf("page: user decision corrected time = %q, want %q", got, wantCorrected)
 	}
@@ -157,7 +166,7 @@ func TestPageSectionOrder(t *testing.T) {
 			t.Errorf("page: user decision article mentions %q: %s", forbidden, userArticle)
 		}
 	}
-	if got := strings.TrimSpace(pageText(t, ctx, fmt.Sprintf(`#decisions article.item.decision-item[data-id="%d"] .decided-by`, decision))); got != "Agent" {
+	if got := strings.TrimSpace(pageText(t, ctx, fmt.Sprintf(`#decisions details.decision-item[data-id="%d"] .decided-by`, decision))); got != "Agent" {
 		t.Errorf("page: agent decision decided by = %q, want Agent", got)
 	}
 
@@ -167,15 +176,14 @@ func TestPageSectionOrder(t *testing.T) {
 		top: section.getBoundingClientRect().top,
 		hidden: section.hidden,
 	}))`)
-	wantIDs := []string{"waiting", "active", "anomalies", "stats", "finished", "decisions", "sessions"}
+	wantIDs := []string{"needs", "tasks", "units", "sessions", "decisions", "stats"}
 	wantHeadings := []string{
-		"Waiting for someone",
-		"In progress",
-		"Anomalies",
-		"Statistics",
-		"Recently finished",
-		"Recent decisions",
+		"Needs you",
+		"Tasks",
+		"Units",
 		"Sessions",
+		"Decisions",
+		"Statistics",
 	}
 	if len(sections) != len(wantIDs) {
 		t.Fatalf("page: sections = %+v, want %d sections", sections, len(wantIDs))
@@ -238,13 +246,16 @@ func TestPageBoardedUnit(t *testing.T) {
 	ctx := browser.New(t, browser.WithManualTimers())
 	pageNavigate(t, ctx, h.URL()+"/")
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
-	articleSelector := fmt.Sprintf(`#active article.item.unit[data-id="%d"]`, unit)
-	pageWaitTextContains(t, ctx, 10*time.Second, "boarded unit", articleSelector+` .line`, "Boarded")
+	articleSelector := fmt.Sprintf(`#units .column-ready-to-land article.unit-card[data-id="%d"]`, unit)
+	pageWaitTextContains(t, ctx, 10*time.Second, "boarded unit", articleSelector+` .status-pill`, "Boarded")
 
-	line := strings.TrimSpace(pageText(t, ctx, articleSelector+` .line`))
-	const wantLine = "Boarded, engineer-1, 40 minutes, no usual duration"
-	if line != wantLine {
-		t.Fatalf("page: boarded unit line = %q, want %q", line, wantLine)
+	status := strings.TrimSpace(pageText(t, ctx, articleSelector+` .status-pill`))
+	session := strings.TrimSpace(pageText(t, ctx, articleSelector+` .session`))
+	timing := strings.TrimSpace(pageText(t, ctx, articleSelector+` .timing`))
+	const wantTiming = "40 minutes, no usual duration"
+	if status != "Boarded" || session != "engineer-1" || timing != wantTiming {
+		t.Fatalf("page: boarded unit status/session/timing = %q/%q/%q, want %q/%q/%q",
+			status, session, timing, "Boarded", "engineer-1", wantTiming)
 	}
 	articleText := strings.ToLower(pageText(t, ctx, articleSelector))
 	for _, forbidden := range []string{"queue", "position", "check", "merge-train", "merge train"} {
@@ -274,7 +285,7 @@ func TestPageReadOnlyClicks(t *testing.T) {
 	pageNavigate(t, ctx, base+"/")
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
 	pageWaitTextContains(t, ctx, 10*time.Second, "read only unit",
-		fmt.Sprintf(`#active article.item.unit[data-id="%d"]`, unit), "In progress")
+		fmt.Sprintf(`#units .column-in-progress article.unit-card[data-id="%d"]`, unit), "In progress")
 
 	links := pageLinks(t, ctx)
 	hrefs := make(map[string]bool, len(links))
@@ -353,7 +364,7 @@ func TestPageServiceStopped(t *testing.T) {
 	ctx := browser.New(t, browser.WithManualTimers())
 	pageNavigate(t, ctx, h.URL()+"/")
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
-	articleSelector := fmt.Sprintf(`#active article.item.unit[data-id="%d"]`, unit)
+	articleSelector := fmt.Sprintf(`#units .column-in-progress article.unit-card[data-id="%d"]`, unit)
 	pageWaitTextContains(t, ctx, 10*time.Second, "unit content", articleSelector, "In progress")
 	contentBefore := pageText(t, ctx, articleSelector)
 	timeBefore := strings.TrimSpace(pageText(t, ctx, "#status-time"))
@@ -436,12 +447,12 @@ func TestPageContentSecurityPolicy(t *testing.T) {
 	pageNavigate(t, ctx, h.URL()+"/")
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
 	pageWaitTextContains(t, ctx, 10*time.Second, "script title rendered as text",
-		fmt.Sprintf(`#active article.item.unit[data-id="%d"]`, unit), title)
+		fmt.Sprintf(`#units .column-in-progress article.unit-card[data-id="%d"]`, unit), title)
 	pageNextFrames(t, ctx)
 
 	probe := pageEval[pageCSPProbe](t, ctx, fmt.Sprintf(`(() => {
 		const title = %s;
-		const nodes = Array.from(document.querySelectorAll("#active .item-title"));
+		const nodes = Array.from(document.querySelectorAll("#units article.unit-card .title"));
 		const node = nodes.find((item) => item.textContent === title);
 		const scripts = Array.from(document.querySelectorAll("script"));
 		return {

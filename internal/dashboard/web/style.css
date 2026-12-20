@@ -740,6 +740,10 @@ details.decision-row[open] > summary::before {
 
 .decision-choice {
   color: var(--column-queued);
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .decision-summary-meta {

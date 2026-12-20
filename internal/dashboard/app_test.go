@@ -151,11 +151,21 @@ func openAppPageAt(t *testing.T, base, location string, opts ...browser.Option) 
 	return openAppPageAtWithSetup(t, base, location, opts)
 }
 
+const appTestTimezone = "UTC"
+
+func appLocalTime(rfc string) string {
+	parsed, err := time.Parse(time.RFC3339, rfc)
+	if err != nil {
+		panic(fmt.Sprintf("invalid test timestamp %q: %v", rfc, err))
+	}
+	return parsed.UTC().Format("2006-01-02 15:04:05") + " UTC+00:00"
+}
+
 func openAppPageAtWithSetup(t *testing.T, base, location string, opts []browser.Option, actions ...chromedp.Action[chromedp.Void]) (context.Context, string) {
 	t.Helper()
 	allOpts := append([]browser.Option{browser.WithManualTimers()}, opts...)
 	ctx := browser.New(t, allOpts...)
-	steps := append([]chromedp.Action[chromedp.Void]{installFetchCounter()}, actions...)
+	steps := append([]chromedp.Action[chromedp.Void]{installFetchCounter(), homepageTimezoneAction(appTestTimezone)}, actions...)
 	if err := chromedp.Do(ctx, steps...); err != nil {
 		t.Fatalf("failed to install page script: %v", err)
 	}
@@ -491,6 +501,41 @@ func appSampleWithNow(t *testing.T, now, question string) []byte {
 	return marshalDocument(t, doc)
 }
 
+func rewriteSampleProject(value any, project string) {
+	switch typed := value.(type) {
+	case map[string]any:
+		if _, ok := typed["project"].(string); ok {
+			typed["project"] = project
+		}
+		for _, child := range typed {
+			rewriteSampleProject(child, project)
+		}
+	case []any:
+		for _, child := range typed {
+			rewriteSampleProject(child, project)
+		}
+	}
+}
+
+func appSampleProjectWithNow(t *testing.T, project, now, question string) []byte {
+	t.Helper()
+	doc := sampleDocument(t, "walkthrough")
+	rewriteSampleProject(doc, project)
+	doc["projects"] = []any{project}
+	doc["now"] = now
+	if question != "" {
+		waiting := doc["waiting"].([]any)
+		waiting[0].(map[string]any)["question"] = question
+	}
+	return marshalDocument(t, doc)
+}
+
+func appUnexpectedEmptyMarkers(t *testing.T, ctx context.Context) int {
+	t.Helper()
+	return evalValue[int](t, ctx, `Array.from(document.querySelectorAll('main section [data-empty]'))
+		.filter((el) => !el.matches('#units .unit-column > [data-empty]')).length`)
+}
+
 func appStatusTextExpr() string {
 	return `(() => {
 		const status = document.getElementById("status");
@@ -717,7 +762,7 @@ func TestAppRequestCadenceAndInFlightSkip(t *testing.T) {
 
 	replyApp(t, first, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:00:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
-	waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
 
 	before := appFetch(t, ctx).Count
 	advanceApp(t, ctx, 4900*time.Millisecond)
@@ -729,7 +774,7 @@ func TestAppRequestCadenceAndInFlightSkip(t *testing.T) {
 
 	advanceApp(t, ctx, 3*time.Second)
 	replyApp(t, second, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:02:00+08:00", ""))
-	waitAppStatusContains(t, ctx, "2026-12-17 10:02:00")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:02:00+08:00"))
 
 	before = appFetch(t, ctx).Count
 	advanceApp(t, ctx, 1900*time.Millisecond)
@@ -744,13 +789,13 @@ func TestAppRequestCadenceAndInFlightSkip(t *testing.T) {
 	assertNoAppRequest(t, ctx, before)
 
 	replyApp(t, third, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:03:00+08:00", ""))
-	waitAppStatusContains(t, ctx, "2026-12-17 10:03:00")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:03:00+08:00"))
 
 	advanceApp(t, ctx, 5*time.Second)
 	fourth := waitAppRequest(t, api)
 	assertDashboardRequest(t, fourth, "")
 	replyApp(t, fourth, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:04:00+08:00", ""))
-	waitAppStatusContains(t, ctx, "2026-12-17 10:04:00")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:04:00+08:00"))
 }
 
 // TestAppFailureKeepsContentAndRecovers checks that a first failure leaves the
@@ -778,8 +823,8 @@ func TestAppFailureKeepsContentAndRecovers(t *testing.T) {
 	assertDashboardRequest(t, second, "")
 	replyApp(t, second, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:00:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
-	waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry after recovery")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "waiting entry after recovery")
 
 	advanceApp(t, ctx, 5*time.Second)
 	third := waitAppRequest(t, api)
@@ -788,18 +833,18 @@ func TestAppFailureKeepsContentAndRecovers(t *testing.T) {
 	waitAppState(t, ctx, "stale")
 	status = queryStatusText(t, ctx)
 	assertContains(t, status, "Cannot reach the service", "status on read failure")
-	assertContains(t, status, "2026-12-17 10:00:00", "status on read failure")
-	assertNotContains(t, status, "10:05:00", "status on read failure")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "content kept after failure")
-	assertContains(t, queryText(t, ctx, "#active"), "Deliver the Dashboard web page", "content kept after failure")
+	assertContains(t, status, appLocalTime("2026-12-17T10:00:00+08:00"), "status on read failure")
+	assertNotContains(t, status, appLocalTime("2026-12-17T10:05:00+08:00"), "status on read failure")
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "content kept after failure")
+	assertContains(t, queryText(t, ctx, "#tasks"), "Deliver the Dashboard web page", "content kept after failure")
 
 	advanceApp(t, ctx, 5*time.Second)
 	fourth := waitAppRequest(t, api)
 	assertDashboardRequest(t, fourth, "")
 	replyApp(t, fourth, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:05:00+08:00", "New question"))
 	waitAppState(t, ctx, "ok")
-	waitAppStatusContains(t, ctx, "2026-12-17 10:05:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "New question", "content after recovery")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:05:00+08:00"))
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "New question", "content after recovery")
 
 	advanceApp(t, ctx, 5*time.Second)
 	fifth := waitAppRequest(t, api)
@@ -814,9 +859,9 @@ func TestAppFailureKeepsContentAndRecovers(t *testing.T) {
 	waitAppState(t, ctx, "stale")
 	status = queryStatusText(t, ctx)
 	assertContains(t, status, "Cannot reach the service", "status on display failure")
-	assertContains(t, status, "2026-12-17 10:05:00", "status on display failure")
-	assertNotContains(t, status, "10:06:00", "status on display failure")
-	waitingText := queryText(t, ctx, "#waiting")
+	assertContains(t, status, appLocalTime("2026-12-17T10:05:00+08:00"), "status on display failure")
+	assertNotContains(t, status, appLocalTime("2026-12-17T10:06:00+08:00"), "status on display failure")
+	waitingText := queryText(t, ctx, "#needs")
 	assertContains(t, waitingText, "New question", "content kept after display failure")
 	assertNotContains(t, waitingText, "Question that should not appear", "content kept after display failure")
 	errors := appConsoleErrors(t, ctx)
@@ -831,8 +876,8 @@ func TestAppFailureKeepsContentAndRecovers(t *testing.T) {
 	assertDashboardRequest(t, sixth, "")
 	replyApp(t, sixth, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:07:00+08:00", "Back to normal"))
 	waitAppState(t, ctx, "ok")
-	waitAppStatusContains(t, ctx, "2026-12-17 10:07:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Back to normal", "content after display recovery")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:07:00+08:00"))
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Back to normal", "content after display recovery")
 
 	advanceApp(t, ctx, 5*time.Second)
 	seventh := waitAppRequest(t, api)
@@ -841,8 +886,8 @@ func TestAppFailureKeepsContentAndRecovers(t *testing.T) {
 	waitAppState(t, ctx, "stale")
 	status = queryStatusText(t, ctx)
 	assertContains(t, status, "Cannot reach the service", "status on non-JSON response")
-	assertContains(t, status, "2026-12-17 10:07:00", "status on non-JSON response")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Back to normal", "content kept after non-JSON response")
+	assertContains(t, status, appLocalTime("2026-12-17T10:07:00+08:00"), "status on non-JSON response")
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Back to normal", "content kept after non-JSON response")
 }
 
 type appSectionContent struct {
@@ -871,21 +916,21 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	first := waitAppRequest(t, api)
 	replySample(t, first, "walkthrough")
 	waitAppState(t, ctx, "ok")
-	waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
 	opened := evalValue[bool](t, ctx, `(() => {
-		const stats = document.querySelector("#stats details");
-		const sessions = document.querySelector("#sessions details");
-		if (!stats || !sessions) return false;
+		const stats = document.querySelector("#stats details.trends");
+		const decisions = document.querySelector("#decisions details.decision-row");
+		if (!stats || !decisions) return false;
 		stats.open = true;
-		sessions.open = true;
+		decisions.open = true;
 		return true;
 	})()`)
 	if !opened {
 		t.Fatal("no expandable details in sample")
 	}
 	before := appSectionContents(t, ctx)
-	if len(before) != 7 {
-		t.Fatalf("section count = %d, want 7", len(before))
+	if len(before) != 6 {
+		t.Fatalf("section count = %d, want 6", len(before))
 	}
 	beforeSettled := appFetch(t, ctx).Settled
 
@@ -918,8 +963,8 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 
 	status := queryStatusText(t, ctx)
 	assertContains(t, status, "Cannot reach the service", "status after display failed midway")
-	assertContains(t, status, "2026-12-17 10:00:00", "status after display failed midway")
-	assertNotContains(t, status, "10:06:00", "status after display failed midway")
+	assertContains(t, status, appLocalTime("2026-12-17T10:00:00+08:00"), "status after display failed midway")
+	assertNotContains(t, status, appLocalTime("2026-12-17T10:06:00+08:00"), "status after display failed midway")
 	after := appSectionContents(t, ctx)
 	if len(after) != len(before) {
 		t.Fatalf("section count after display failure = %d, want %d", len(after), len(before))
@@ -937,9 +982,9 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 		}
 	}
 	if open := evalValue[bool](t, ctx, `(() => {
-		const stats = document.querySelector("#stats details");
-		const sessions = document.querySelector("#sessions details");
-		return Boolean(stats && sessions && stats.open && sessions.open);
+		const stats = document.querySelector("#stats details.trends");
+		const decisions = document.querySelector("#decisions details.decision-row");
+		return Boolean(stats && decisions && stats.open && decisions.open);
 	})()`); !open {
 		t.Error("expanded details did not stay open after display failure midway")
 	}
@@ -958,8 +1003,8 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	third := waitAppRequest(t, api)
 	replyApp(t, third, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:07:00+08:00", "Back to normal"))
 	waitAppState(t, ctx, "ok")
-	waitAppStatusContains(t, ctx, "2026-12-17 10:07:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Back to normal", "content after display recovery")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:07:00+08:00"))
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Back to normal", "content after display recovery")
 }
 
 // TestAppTimeout checks that a request that does not return within 10 seconds
@@ -989,8 +1034,8 @@ func TestAppTimeout(t *testing.T) {
 	assertDashboardRequest(t, second, "")
 	replyApp(t, second, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:01:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
-	waitAppStatusContains(t, ctx, "2026-12-17 10:01:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry after timeout retry")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:01:00+08:00"))
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "waiting entry after timeout retry")
 }
 
 // TestAppUnknownProject checks the unknown-project display and retry.
@@ -1022,12 +1067,12 @@ func TestAppUnknownProject(t *testing.T) {
 	advanceApp(t, ctx, 5*time.Second)
 	second := waitAppRequest(t, api)
 	assertDashboardRequest(t, second, "project=missing%2Frepo")
-	replySample(t, second, "walkthrough")
+	replyApp(t, second, http.StatusOK, "application/json", appSampleProjectWithNow(t, "missing/repo", "2026-12-17T10:00:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
 	if hidden := sectionHiddenStates(t, ctx); !allFalse(hidden) {
 		t.Errorf("section hidden states after unknown-project recovery = %v, want all visible", hidden)
 	}
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry after recovery")
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "waiting entry after recovery")
 }
 
 // TestAppNoProjects checks the no-projects display.
@@ -1052,10 +1097,18 @@ func TestAppNoProjects(t *testing.T) {
 	if got := replayNavLinks(t, ctx); len(got) != 0 {
 		t.Errorf("project replay nav links = %+v, want none", got)
 	}
-	for _, id := range []string{"waiting", "active", "anomalies", "stats", "finished", "decisions", "sessions"} {
+	wantEmpties := map[string][]string{
+		"needs":     {"Nothing is waiting for you. No anomalies."},
+		"tasks":     {"No open task."},
+		"units":     {"None", "None", "None", "None", "None"},
+		"sessions":  {"None"},
+		"decisions": {"None"},
+		"stats":     {"None"},
+	}
+	for id, want := range wantEmpties {
 		empties := attrTexts(t, ctx, fmt.Sprintf("#%s [data-empty]", id))
-		if !slices.Equal(empties, []string{"None"}) {
-			t.Errorf("section %s empty markers = %v, want [None]", id, empties)
+		if !slices.Equal(empties, want) {
+			t.Errorf("section %s empty markers = %v, want %v", id, empties, want)
 		}
 	}
 	assertNoNullish(t, ctx)
@@ -1257,7 +1310,7 @@ func TestAppPageUnderCSP(t *testing.T) {
 	assertDashboardRequest(t, first, "")
 	replySample(t, first, "walkthrough")
 	waitAppState(t, ctx, "ok")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry under CSP")
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "waiting entry under CSP")
 	if n := countNodes(t, ctx, "#stats svg"); n == 0 {
 		t.Error("statistics trend chart was not drawn under CSP")
 	}
@@ -1285,6 +1338,93 @@ func TestAppInlineScriptBlocked(t *testing.T) {
 	})()`)
 	if ran {
 		t.Fatal("inline script inserted into page executed")
+	}
+}
+
+type appRecordingWriter struct {
+	http.ResponseWriter
+	status int
+	bytes  int
+}
+
+func (w *appRecordingWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *appRecordingWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	n, err := w.ResponseWriter.Write(p)
+	w.bytes += n
+	return n, err
+}
+
+// TestAppFaviconRequestSucceeds checks that the page links /favicon.ico and a
+// browser request for it returns 200 rather than 404.
+func TestAppFaviconRequestSucceeds(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	files := http.FileServerFS(WebFS())
+	var mu sync.Mutex
+	requested := false
+	status := 0
+	bodyBytes := 0
+	engine := gin.New()
+	engine.Use(PageHeaders)
+	engine.HandleMethodNotAllowed = true
+	engine.GET("/*path", func(c *gin.Context) {
+		if c.Request.URL.Path == "/api/v1/dashboard" {
+			api.ServeHTTP(c.Writer, c.Request)
+			return
+		}
+		if c.Request.URL.Path == "/favicon.ico" {
+			rec := &appRecordingWriter{ResponseWriter: c.Writer}
+			files.ServeHTTP(rec, c.Request)
+			mu.Lock()
+			requested = true
+			status = rec.status
+			bodyBytes = rec.bytes
+			mu.Unlock()
+			return
+		}
+		files.ServeHTTP(c.Writer, c.Request)
+	})
+	server := httptest.NewServer(engine)
+	t.Cleanup(server.Close)
+
+	ctx, _ := openAppPageAt(t, server.URL, "/")
+	first := waitAppRequest(t, api)
+	replySample(t, first, "walkthrough")
+	waitAppState(t, ctx, "ok")
+
+	if href := evalValue[string](t, ctx, `(() => {
+		const link = document.querySelector('link[rel="icon"]');
+		return link ? (link.getAttribute("href") || "") : "";
+	})()`); href != "/favicon.ico" {
+		t.Errorf("favicon link href = %q, want /favicon.ico", href)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		gotRequested, gotStatus, gotBytes := requested, status, bodyBytes
+		mu.Unlock()
+		if gotRequested {
+			if gotStatus != http.StatusOK {
+				t.Errorf("GET /favicon.ico status = %d, want 200", gotStatus)
+			}
+			if gotBytes == 0 {
+				t.Error("GET /favicon.ico returned an empty body")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("browser did not request /favicon.ico")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -1380,9 +1520,22 @@ func TestAppClicksSendOnlyGET(t *testing.T) {
 	}
 	waitAppState(t, ctx, "ok")
 
-	links := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll("a[href]")).map((a) => a.getAttribute("href"))`)
+	links := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll("a[href]"))
+		.filter((a) => (a.getAttribute("href") || "").startsWith("/"))
+		.map((a) => a.getAttribute("href"))`)
 	if len(links) < 2 {
 		t.Fatalf("links on page = %v, want at least All projects and project links", links)
+	}
+	externalOK := evalValue[bool](t, ctx, `(() => {
+		const external = Array.from(document.querySelectorAll("a[href]"))
+			.filter((a) => (a.getAttribute("href") || "").startsWith("https://"));
+		return external.length > 0 && external.every((a) =>
+			(a.getAttribute("href") || "").startsWith("https://github.com/") &&
+			a.getAttribute("target") === "_blank" &&
+			(a.getAttribute("rel") || "").split(/\s+/).includes("noopener"));
+	})()`)
+	if !externalOK {
+		t.Error("external issue links should point to GitHub with target=_blank and rel=noopener")
 	}
 	for i := range links {
 		if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
@@ -1390,7 +1543,8 @@ func TestAppClicksSendOnlyGET(t *testing.T) {
 		}
 		waitAppState(t, ctx, "ok")
 		expr := fmt.Sprintf(`(() => {
-			const links = document.querySelectorAll("a[href]");
+			const links = Array.from(document.querySelectorAll("a[href]"))
+				.filter((a) => (a.getAttribute("href") || "").startsWith("/"));
 			if (links.length <= %d) return false;
 			window.__appClickToken = "pending";
 			requestAnimationFrame(() => links[%d].click());
@@ -1484,7 +1638,7 @@ func TestAppProjectLinkFocusPreserved(t *testing.T) {
 	doc["projects"] = append(projects, "example/extra")
 	replyApp(t, second, http.StatusOK, "application/json", marshalDocument(t, doc))
 	waitAppState(t, ctx, "ok")
-	waitAppStatusContains(t, ctx, "2026-12-17 10:01:00")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:01:00+08:00"))
 	if got := appActiveLinkHref(t, ctx); got != "/?project=example%2Fapp" {
 		t.Errorf("focused link after adding project = %q, want %q", got, "/?project=example%2Fapp")
 	}
@@ -1493,7 +1647,7 @@ func TestAppProjectLinkFocusPreserved(t *testing.T) {
 	third := waitAppRequest(t, api)
 	replyApp(t, third, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:02:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
-	waitAppStatusContains(t, ctx, "2026-12-17 10:02:00")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:02:00+08:00"))
 	if got := appActiveLinkHref(t, ctx); got != "/?project=example%2Fapp" {
 		t.Errorf("focused link after removing project = %q, want %q", got, "/?project=example%2Fapp")
 	}
@@ -1551,7 +1705,7 @@ func TestAppNetworkFailureAndNonUnknown404(t *testing.T) {
 	assertDashboardRequest(t, first, "")
 	replyApp(t, first, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:00:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
-	waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
 
 	advanceApp(t, ctx, 5*time.Second)
 	second := waitAppRequest(t, api)
@@ -1562,9 +1716,9 @@ func TestAppNetworkFailureAndNonUnknown404(t *testing.T) {
 	settleAppFrames(t, ctx)
 	status := queryStatusText(t, ctx)
 	assertContains(t, status, "Cannot reach the service", "status after connection drop")
-	assertContains(t, status, "2026-12-17 10:00:00", "status after connection drop")
-	assertNotContains(t, status, "10:05:00", "status after connection drop")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "content kept after connection drop")
+	assertContains(t, status, appLocalTime("2026-12-17T10:00:00+08:00"), "status after connection drop")
+	assertNotContains(t, status, appLocalTime("2026-12-17T10:05:00+08:00"), "status after connection drop")
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "content kept after connection drop")
 	if errors := appConsoleErrors(t, ctx); len(errors) != 0 {
 		t.Errorf("console.error output on network failure = %v, want empty", errors)
 	}
@@ -1574,8 +1728,8 @@ func TestAppNetworkFailureAndNonUnknown404(t *testing.T) {
 	assertDashboardRequest(t, third, "")
 	replyApp(t, third, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:05:00+08:00", "Question after recovery"))
 	waitAppState(t, ctx, "ok")
-	waitAppStatusContains(t, ctx, "2026-12-17 10:05:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Question after recovery", "content after connection recovery")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:05:00+08:00"))
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Question after recovery", "content after connection recovery")
 
 	advanceApp(t, ctx, 5*time.Second)
 	fourth := waitAppRequest(t, api)
@@ -1584,11 +1738,11 @@ func TestAppNetworkFailureAndNonUnknown404(t *testing.T) {
 	waitAppState(t, ctx, "stale")
 	status = queryStatusText(t, ctx)
 	assertContains(t, status, "Cannot reach the service", "status on a 404 that is not unknown-project")
-	assertContains(t, status, "2026-12-17 10:05:00", "status on a 404 that is not unknown-project")
+	assertContains(t, status, appLocalTime("2026-12-17T10:05:00+08:00"), "status on a 404 that is not unknown-project")
 	if hidden := sectionHiddenStates(t, ctx); !allFalse(hidden) {
 		t.Errorf("section hidden states after non-unknown-project 404 = %v, want all visible", hidden)
 	}
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Question after recovery", "content kept after non-unknown-project 404")
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Question after recovery", "content kept after non-unknown-project 404")
 	if errors := appConsoleErrors(t, ctx); len(errors) != 0 {
 		t.Errorf("console.error output on non-unknown-project 404 = %v, want empty", errors)
 	}
@@ -1933,7 +2087,7 @@ func TestAppDelayedTrendKeepsLatestContent(t *testing.T) {
 
 	assertConsistent := func(label string) {
 		t.Helper()
-		waiting := countNodes(t, ctx, "#waiting article")
+		waiting := countNodes(t, ctx, "#needs .waiting-item")
 		status := queryStatusText(t, ctx)
 		if waiting > 0 && strings.Contains(status, "no content loaded yet") {
 			t.Errorf("%s: sections have %d items, but status says %q", label, waiting, status)
@@ -1955,9 +2109,9 @@ func TestAppDelayedTrendKeepsLatestContent(t *testing.T) {
 
 	release()
 	waitAppState(t, ctx, "ok")
-	waitAppStatusContains(t, ctx, "2026-12-17 10:05:00")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:05:00+08:00"))
 	settleAppFrames(t, ctx)
-	waitingText := queryText(t, ctx, "#waiting")
+	waitingText := queryText(t, ctx, "#needs")
 	assertContains(t, waitingText, "Second question", "content after releasing trend module")
 	assertNotContains(t, waitingText, "First question", "content after releasing trend module")
 	assertConsistent("after second read completes and shows ok")
@@ -1993,13 +2147,20 @@ func TestAppLiveStatusRegionQuiet(t *testing.T) {
 	first := waitAppRequest(t, api)
 	replySample(t, first, "walkthrough")
 	waitAppState(t, ctx, "ok")
-	waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
 	settleAppFrames(t, ctx)
+
+	if got := evalValue[string](t, ctx, `document.getElementById("status-time").textContent`); got != "content as of "+appLocalTime("2026-12-17T10:00:00+08:00") {
+		t.Errorf("#status-time = %q, want local status time with UTC offset", got)
+	}
+	if status := queryStatusText(t, ctx); strings.Contains(status, "2026-12-17 10:00:00") || strings.Contains(status, "UTC+08:00") {
+		t.Errorf("status shows the server-local time literal: %q", status)
+	}
 
 	if count := appStatusLiveRegionCount(t, ctx); count != 1 {
 		t.Errorf("live region count in #status = %d, want 1", count)
 	}
-	if live := appStatusLiveText(t, ctx); strings.Contains(live, "10:00:00") || strings.Contains(live, "content as of") {
+	if live := appStatusLiveText(t, ctx); strings.Contains(live, "02:00:00") || strings.Contains(live, "content as of") {
 		t.Errorf("live region text %q must not include content time", live)
 	}
 	timeOutsideLive := evalValue[bool](t, ctx, `(() => {
@@ -2031,7 +2192,7 @@ func TestAppLiveStatusRegionQuiet(t *testing.T) {
 	second := waitAppRequest(t, api)
 	replyApp(t, second, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:05:00+08:00", ""))
 	waitAppRequestSettled(t, ctx, beforeSettled)
-	waitAppStatusContains(t, ctx, "2026-12-17 10:05:00")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:05:00+08:00"))
 	settleAppFrames(t, ctx)
 	if got := appStatusMutations(t, ctx); got != 0 {
 		t.Errorf("between two successful reads differing only in now, live region had %d DOM mutations, want 0", got)
@@ -2049,8 +2210,8 @@ func TestAppLiveStatusRegionQuiet(t *testing.T) {
 	}
 	status := queryStatusText(t, ctx)
 	assertContains(t, status, "Cannot reach the service", "stale state")
-	assertContains(t, status, "2026-12-17 10:05:00", "stale state")
-	if live := appStatusLiveText(t, ctx); strings.Contains(live, "10:05:00") || strings.Contains(live, "content as of") {
+	assertContains(t, status, appLocalTime("2026-12-17T10:05:00+08:00"), "stale state")
+	if live := appStatusLiveText(t, ctx); strings.Contains(live, "02:05:00") || strings.Contains(live, "content as of") {
 		t.Errorf("live region text in stale state %q must not include content time", live)
 	}
 
@@ -2078,8 +2239,8 @@ func TestAppMissingSectionsAreStale(t *testing.T) {
 	first := waitAppRequest(t, api)
 	replyApp(t, first, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:00:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
-	waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
-	displayed := "2026-12-17 10:00:00"
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
+	displayed := appLocalTime("2026-12-17T10:00:00+08:00")
 
 	cases := []struct {
 		name   string
@@ -2129,12 +2290,13 @@ func TestAppMissingSectionsAreStale(t *testing.T) {
 			status := queryStatusText(t, ctx)
 			assertContains(t, status, "Cannot reach the service", "status on response missing sections")
 			assertContains(t, status, displayed, "status on response missing sections")
+			assertNotContains(t, status, appLocalTime("2026-12-17T11:00:00+08:00"), "status on response missing sections")
 			assertNotContains(t, status, "11:00:00", "status on response missing sections")
-			if n := countNodes(t, ctx, "#waiting article"); n == 0 {
+			if n := countNodes(t, ctx, "#needs .waiting-item"); n == 0 {
 				t.Errorf("response missing sections cleared existing waiting content")
 			}
-			if n := countNodes(t, ctx, "main section [data-empty]"); n != 0 {
-				t.Errorf("response missing sections wrote %d empty markers", n)
+			if n := appUnexpectedEmptyMarkers(t, ctx); n != 0 {
+				t.Errorf("response missing sections wrote %d unexpected empty markers", n)
 			}
 
 			recovered := fmt.Sprintf("2026-12-17T10:%02d:00+08:00", i+1)
@@ -2143,8 +2305,8 @@ func TestAppMissingSectionsAreStale(t *testing.T) {
 			assertDashboardRequest(t, next, "")
 			replyApp(t, next, http.StatusOK, "application/json", appSampleWithNow(t, recovered, ""))
 			waitAppState(t, ctx, "ok")
-			waitAppStatusContains(t, ctx, strings.ReplaceAll(recovered, "T", " ")[:19])
-			displayed = fmt.Sprintf("2026-12-17 10:%02d:00", i+1)
+			waitAppStatusContains(t, ctx, appLocalTime(recovered))
+			displayed = appLocalTime(recovered)
 		})
 	}
 }
@@ -2175,19 +2337,19 @@ func TestAppUnknownProjectThenFailure(t *testing.T) {
 	assertContains(t, status, "is not registered", "detail after unknown project disconnect")
 	assertContains(t, status, "available projects: example/app", "detail after unknown project disconnect")
 	assertNotContains(t, status, "content as of", "status after unknown project disconnect")
-	assertNotContains(t, status, "2026-12-17 10:00:00", "status after unknown project disconnect")
+	assertNotContains(t, status, appLocalTime("2026-12-17T10:00:00+08:00"), "status after unknown project disconnect")
 	if text := queryText(t, ctx, `#status a[href="/"]`); text != "All projects" {
 		t.Errorf("All projects link text after unknown project disconnect = %q, want All projects", text)
 	}
 
 	advanceApp(t, ctx, 5*time.Second)
 	fourth := waitAppRequest(t, api)
-	replySample(t, fourth, "walkthrough")
+	replyApp(t, fourth, http.StatusOK, "application/json", appSampleProjectWithNow(t, "missing/repo", "2026-12-17T10:00:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
 	if hidden := sectionHiddenStates(t, ctx); !allFalse(hidden) {
 		t.Errorf("section hidden states after recovery = %v, want all visible", hidden)
 	}
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry after recovery")
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "waiting entry after recovery")
 }
 
 type appStatusStyles struct {
@@ -2261,7 +2423,7 @@ func TestAppModuleLoadFailureRetriesAfterNextRead(t *testing.T) {
 			if got := pageLoads.Load(); got != wantLoads {
 				t.Errorf("page load count after recovery = %d, want %d", got, wantLoads)
 			}
-			waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
+			waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
 			if search := evalValue[string](t, ctx, `window.location.search`); search != "?project=example%2Fapp" {
 				t.Errorf("query string after recovery = %q, want ?project=example%%2Fapp", search)
 			}
@@ -2273,7 +2435,7 @@ func TestAppModuleLoadFailureRetriesAfterNextRead(t *testing.T) {
 			if got := navLinks(t, ctx); !slices.Equal(got, wantNav) {
 				t.Errorf("project nav after recovery = %+v, want %+v", got, wantNav)
 			}
-			assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry after recovery")
+			assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "waiting entry after recovery")
 		})
 	}
 }
@@ -2357,8 +2519,8 @@ func TestAppModuleLoadFailureThenServiceOutage(t *testing.T) {
 	if got := pageLoads.Load(); got != wantLoads {
 		t.Errorf("page load count after service recovery = %d, want %d", got, wantLoads)
 	}
-	waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry after service recovery")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "waiting entry after service recovery")
 }
 
 // TestAppModuleLoadFailureReloadThrottle checks that a web file that keeps
@@ -2687,10 +2849,10 @@ func TestAppRenderModuleLoadFailureLogged(t *testing.T) {
 		assertDashboardRequest(t, req, "")
 		replySample(t, req, "walkthrough")
 	}
-	waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry after module recovery")
-	if n := countNodes(t, ctx, "main section [data-empty]"); n != 0 {
-		t.Errorf("found %d empty markers in sections after module recovery", n)
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "waiting entry after module recovery")
+	if n := appUnexpectedEmptyMarkers(t, ctx); n != 0 {
+		t.Errorf("found %d unexpected empty markers in sections after module recovery", n)
 	}
 	errors := appConsoleErrors(t, ctx)
 	if len(errors) == 0 || strings.TrimSpace(strings.Join(errors, "\n")) == "" {
@@ -2793,8 +2955,8 @@ func TestAppTrendModuleLoadFailureRetries(t *testing.T) {
 	if got := pageLoads.Load(); got != wantLoads {
 		t.Fatalf("page load count after trend module recovery = %d, want %d", got, wantLoads)
 	}
-	waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry after trend module recovery")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "waiting entry after trend module recovery")
 	if n := countNodes(t, ctx, "#stats svg"); n <= 0 {
 		t.Errorf("trend chart count after trend module recovery = %d, want greater than 0", n)
 	}

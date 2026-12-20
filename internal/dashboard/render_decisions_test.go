@@ -59,43 +59,43 @@ func TestRenderDecisionSamples(t *testing.T) {
 
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "")
-	if got := attrValues(t, ctx, "#decisions [data-id]", "id"); !slices.Equal(got, wantOrder) {
+	if got := attrValues(t, ctx, "#decisions details[data-id]", "id"); !slices.Equal(got, wantOrder) {
 		t.Errorf("rendered decision order = %v, want %v", got, wantOrder)
 	}
 
 	assertLabels := func(id int, want []string) {
 		t.Helper()
-		got := attrTexts(t, ctx, fmt.Sprintf(`#decisions [data-id="%d"] dt`, id))
+		got := attrTexts(t, ctx, fmt.Sprintf(`#decisions details[data-id="%d"] dt`, id))
 		if !slices.Equal(got, want) {
 			t.Errorf("decision %d labels = %v, want %v", id, got, want)
 		}
 	}
 	assertText := func(id int, selector, want string) {
 		t.Helper()
-		got := queryText(t, ctx, fmt.Sprintf(`#decisions [data-id="%d"] %s`, id, selector))
+		got := queryText(t, ctx, fmt.Sprintf(`#decisions details[data-id="%d"] %s`, id, selector))
 		if got != want {
 			t.Errorf("decision %d %s = %q, want %q", id, selector, got, want)
 		}
 	}
 	assertHiddenUserFields := func(id int) {
 		t.Helper()
-		article := queryText(t, ctx, fmt.Sprintf(`#decisions [data-id="%d"]`, id))
+		article := queryText(t, ctx, fmt.Sprintf(`#decisions details[data-id="%d"]`, id))
 		for _, unwanted := range []string{"Options", "Reason", "How to undo", "No options", "None"} {
 			assertNotContains(t, article, unwanted, fmt.Sprintf("decision %d", id))
 		}
 	}
 	assertNotCorrected := func(id int) {
 		t.Helper()
-		if n := countNodes(t, ctx, fmt.Sprintf(`#decisions [data-id="%d"] .corrected-at`, id)); n != 0 {
+		if n := countNodes(t, ctx, fmt.Sprintf(`#decisions details[data-id="%d"] .corrected-at`, id)); n != 0 {
 			t.Errorf("decision %d has %d corrected-at elements, want 0", id, n)
 		}
-		article := queryText(t, ctx, fmt.Sprintf(`#decisions [data-id="%d"]`, id))
+		article := queryText(t, ctx, fmt.Sprintf(`#decisions details[data-id="%d"]`, id))
 		assertNotContains(t, article, "Corrected", fmt.Sprintf("decision %d", id))
 	}
 
 	agentLabels := []string{
-		"Decided by", "Options", "Choice", "Reason", "How to undo",
-		"Recorded by", "Time", "Item",
+		"Question", "Options", "Choice", "Reason", "How to undo",
+		"Decided by", "Recorded by", "Item",
 	}
 
 	assertLabels(9, agentLabels)
@@ -108,23 +108,23 @@ func TestRenderDecisionSamples(t *testing.T) {
 	assertText(8, ".by", "service")
 	assertNotCorrected(8)
 
-	assertLabels(10, []string{"Decided by", "Choice", "Recorded by", "Time", "Item"})
+	assertLabels(10, []string{"Question", "Choice", "Decided by", "Recorded by", "Item"})
 	assertText(10, ".decided-by", "User")
 	assertText(10, ".by", "architect-a")
 	assertText(10, ".choice", "Yes, include withdrawn items")
-	assertText(10, ".at", "2026-12-17 09:20:00")
+	assertText(10, ".at", "2026-12-17 01:20:00 UTC+00:00")
 	assertHiddenUserFields(10)
 	assertNotCorrected(10)
-	assertContains(t, queryText(t, ctx, `#decisions [data-id="10"] .item-field`), "No item", "decision 10 item")
+	assertContains(t, queryText(t, ctx, `#decisions details[data-id="10"] .item-field`), "No item", "decision 10 item")
 
-	assertLabels(11, []string{"Decided by", "Choice", "Recorded by", "Time", "Corrected", "Item"})
+	assertLabels(11, []string{"Question", "Choice", "Decided by", "Recorded by", "Item"})
 	assertText(11, ".decided-by", "User")
 	assertText(11, ".by", "architect-a")
 	assertText(11, ".choice", "CSV export of the rows matching the current filter")
-	assertText(11, ".at", "2026-12-17 06:30:00")
-	assertText(11, ".corrected-at", "2026-12-17 09:40:00")
+	assertText(11, ".at", "2026-12-16 22:30:00 UTC+00:00")
+	assertText(11, ".corrected-at", "2026-12-17 01:40:00 UTC+00:00")
 	assertHiddenUserFields(11)
-	assertContains(t, queryText(t, ctx, `#decisions [data-id="11"] .item-field`), "No item", "decision 11 item")
+	assertContains(t, queryText(t, ctx, `#decisions details[data-id="11"] .item-field`), "No item", "decision 11 item")
 
 	assertNoNullish(t, ctx)
 }

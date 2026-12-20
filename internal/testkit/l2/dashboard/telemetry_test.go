@@ -501,6 +501,7 @@ func TestPageTelemetryMarker(t *testing.T) {
 	telemetryAdvanceTo(t, h, start.Add(10*time.Minute))
 
 	ctx := browser.New(t, browser.WithManualTimers())
+	pageSetBrowserTimezone(t, ctx, "Asia/Shanghai")
 	pageNavigate(t, ctx, h.URL()+"/?project="+url.QueryEscape(dataApp))
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
 
@@ -512,7 +513,7 @@ func TestPageTelemetryMarker(t *testing.T) {
 	}
 	offText := pageText(t, ctx, offSelector)
 	for _, want := range []string{
-		"Units as owner (0)", "Units as assignee (0)", "Waiting", "Last recorded", "Never", "Name registered",
+		"owner of 0", "assignee of 0", "Waiting", "Last recorded", "Never", "Name registered",
 	} {
 		if !strings.Contains(offText, want) {
 			t.Errorf("engineer-page-off session should contain %q: %q", want, offText)
@@ -522,13 +523,14 @@ func TestPageTelemetryMarker(t *testing.T) {
 		t.Errorf("engineer-page-on has %d no-telemetry markers, want 0", n)
 	}
 	onText := pageText(t, ctx, onSelector)
-	onRecorded := start.In(time.Local).Format("2006-01-02 15:04:05")
-	for _, want := range []string{"Units as owner (1)", "Units as assignee (1)", "page telemetry unit", "Last recorded", onRecorded} {
+	onRecorded := pageLocalTime(start)
+	for _, want := range []string{"owner of 1", "assignee of 1", "Last recorded", onRecorded} {
 		if !strings.Contains(onText, want) {
 			t.Errorf("engineer-page-on session should contain %q: %q", want, onText)
 		}
 	}
-	if n := pageEval[int](t, ctx, `document.querySelectorAll("#anomalies .anomaly").length`); n != 0 {
+	pageWaitTextContains(t, ctx, 10*time.Second, "telemetry unit", fmt.Sprintf(`#units article.unit-card[data-id="%d"]`, unit), "page telemetry unit")
+	if n := pageEval[int](t, ctx, `document.querySelectorAll("#needs article.anomaly").length`); n != 0 {
 		t.Errorf("anomalies = %d, want none for missing telemetry", n)
 	}
 
@@ -548,7 +550,7 @@ func TestPageTelemetryMarker(t *testing.T) {
 	pageWait(t, ctx, 10*time.Second, "missing telemetry marker removed",
 		fmt.Sprintf(`document.querySelectorAll(%s).length === 0`, pageJS(offSelector+" .no-telemetry")))
 	pageWaitTextContains(t, ctx, 10*time.Second, "restored session remains", offSelector, "engineer-page-off")
-	if n := pageEval[int](t, ctx, `document.querySelectorAll("#anomalies .anomaly").length`); n != 0 {
+	if n := pageEval[int](t, ctx, `document.querySelectorAll("#needs article.anomaly").length`); n != 0 {
 		t.Errorf("anomalies after recovery = %d, want none", n)
 	}
 }
