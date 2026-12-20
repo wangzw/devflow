@@ -42,8 +42,8 @@ func assertDispatchedOverdue(t *testing.T, owner *testkit.FakeSession, h *testki
 		if overdue[0].Item != unitID {
 			t.Errorf("overdue anomaly item = %q, want dispatched unit %s", overdue[0].Item, unitID)
 		}
-		if !strings.Contains(overdue[0].Text, "30 minutes") {
-			t.Errorf("overdue text = %q, want the 30 minute limit", overdue[0].Text)
+		if !strings.Contains(overdue[0].Text, "5 minutes") {
+			t.Errorf("overdue text = %q, want the 5 minute limit", overdue[0].Text)
 		}
 	}
 	return list
@@ -57,16 +57,16 @@ func TestComputerSleepPausesTimeout(t *testing.T) {
 	h := startHarness(t, fullConfig(5*time.Minute, 5*time.Minute, 5*time.Minute))
 	owner, unit := dispatchedUnitOpened(t, h)
 
-	h.Elapse(10 * time.Minute)
+	h.Elapse(5 * time.Minute)
 	assertDispatchedOverdue(t, owner, h, false, unit.ID)
 
 	h.Clock().Advance(8 * time.Hour) // computer sleep
 	h.Settle()
 	assertDispatchedOverdue(t, owner, h, false, unit.ID)
 
-	// At 25 awake minutes after waking the extended interval keeps counted time
-	// at the 30 minute boundary; five more minutes cross the limit.
-	h.Elapse(25 * time.Minute)
+	// Five awake minutes after waking leaves counted time at the 5 minute
+	// boundary; five more minutes cross the limit.
+	h.Elapse(5 * time.Minute)
 	assertDispatchedOverdue(t, owner, h, false, unit.ID)
 	h.Elapse(5 * time.Minute)
 	assertDispatchedOverdue(t, owner, h, true, unit.ID)
@@ -81,7 +81,7 @@ func TestServiceDowntimePausesTimeout(t *testing.T) {
 	h := startHarness(t, fullConfig(5*time.Minute, 5*time.Minute, 5*time.Minute))
 	owner, unit := dispatchedUnitOpened(t, h)
 
-	h.Elapse(10 * time.Minute)
+	h.Elapse(5 * time.Minute)
 	assertDispatchedOverdue(t, owner, h, false, unit.ID)
 
 	h.Stop()
@@ -90,7 +90,7 @@ func TestServiceDowntimePausesTimeout(t *testing.T) {
 	h.Settle()
 	assertDispatchedOverdue(t, owner, h, false, unit.ID)
 
-	h.Elapse(25 * time.Minute)
+	h.Elapse(5 * time.Minute)
 	assertDispatchedOverdue(t, owner, h, false, unit.ID)
 	h.Elapse(5 * time.Minute)
 	assertDispatchedOverdue(t, owner, h, true, unit.ID)
