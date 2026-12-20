@@ -71,6 +71,46 @@
         ],
         "type": "object"
       },
+      "ledgerChange": {
+        "properties": {
+          "base": {
+            "description": "Base commit used; present only when state is ready",
+            "type": "string"
+          },
+          "digest": {
+            "description": "Digest of the complete tree delta; present only when state is ready",
+            "type": "string"
+          },
+          "files": {
+            "description": "Number of changed tree entries; present only when state is ready",
+            "type": "integer"
+          },
+          "object_format": {
+            "description": "Object format: sha1 or sha256; present only when state is ready",
+            "type": "string"
+          },
+          "rules": {
+            "description": "Change identity rule-set identifier; present only when state is ready",
+            "type": "string"
+          },
+          "state": {
+            "description": "Change identity state: ready, pending, no-commits or unavailable",
+            "type": "string"
+          },
+          "tip": {
+            "description": "Tip commit used; present only when state is ready",
+            "type": "string"
+          },
+          "version": {
+            "description": "Change identity algorithm version; present only when state is ready",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
       "ledgerCorrectBody": {
         "additionalProperties": false,
         "properties": {
@@ -293,6 +333,10 @@
               "$ref": "#/components/schemas/ledgerCause"
             },
             "type": "array"
+          },
+          "change": {
+            "$ref": "#/components/schemas/ledgerChange",
+            "description": "Change identity; present only on submitted, approved and boarded events with a recorded change identity"
           },
           "commit": {
             "description": "Commit; empty string when none",
