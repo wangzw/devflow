@@ -471,12 +471,12 @@ func TestIdentityTreeDeltaIsolation(t *testing.T) {
 	extScript := filepath.Join(hostileDir, "ext.sh")
 	textconvScript := filepath.Join(hostileDir, "textconv.sh")
 	for _, path := range []string{extScript, textconvScript} {
-		if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		if err = os.WriteFile(path, []byte(script), 0o700); err != nil {
 			t.Fatalf("write hostile script %s: %v", path, err)
 		}
 	}
 	hostileAttrs := filepath.Join(hostileDir, "attributes")
-	if err := os.WriteFile(hostileAttrs, []byte("* binary\n* diff=evil\n"), 0o600); err != nil {
+	if err = os.WriteFile(hostileAttrs, []byte("* binary\n* diff=evil\n"), 0o600); err != nil {
 		t.Fatalf("write hostile attributes: %v", err)
 	}
 	missingOrder := filepath.Join(hostileDir, "missing-order")
@@ -498,10 +498,10 @@ func TestIdentityTreeDeltaIsolation(t *testing.T) {
 		identityGit(t, repo, "config", config[0], config[1])
 	}
 	infoDir := filepath.Join(repo, ".git", "info")
-	if err := os.MkdirAll(infoDir, 0o700); err != nil {
+	if err = os.MkdirAll(infoDir, 0o700); err != nil {
 		t.Fatalf("create info dir: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(infoDir, "attributes"), []byte("*.txt binary\n* diff=evil\n"), 0o600); err != nil {
+	if err = os.WriteFile(filepath.Join(infoDir, "attributes"), []byte("*.txt binary\n* diff=evil\n"), 0o600); err != nil {
 		t.Fatalf("write info/attributes: %v", err)
 	}
 
@@ -511,18 +511,18 @@ func TestIdentityTreeDeltaIsolation(t *testing.T) {
 	configText.WriteString("[diff]\n\texternal = " + strconv.Quote(extScript) + "\n\trenames = true\n\tnoprefix = true\n\talgorithm = histogram\n\tignoreSubmodules = all\n")
 	configText.WriteString("\torderFile = " + strconv.Quote(missingOrder) + "\n")
 	configText.WriteString("[diff \"evil\"]\n\tcommand = " + strconv.Quote(extScript) + "\n\ttextconv = " + strconv.Quote(textconvScript) + "\n\tbinary = true\n")
-	if err := os.WriteFile(globalConfig, []byte(configText.String()), 0o600); err != nil {
+	if err = os.WriteFile(globalConfig, []byte(configText.String()), 0o600); err != nil {
 		t.Fatalf("write hostile global config: %v", err)
 	}
 	systemConfig := filepath.Join(hostileDir, "gitconfig-system")
-	if err := os.WriteFile(systemConfig, []byte("[core]\n\tattributesFile = "+strconv.Quote(hostileAttrs)+"\n"), 0o600); err != nil {
+	if err = os.WriteFile(systemConfig, []byte("[core]\n\tattributesFile = "+strconv.Quote(hostileAttrs)+"\n"), 0o600); err != nil {
 		t.Fatalf("write hostile system config: %v", err)
 	}
 	xdg := filepath.Join(hostileDir, "xdg")
-	if err := os.MkdirAll(filepath.Join(xdg, "git"), 0o700); err != nil {
+	if err = os.MkdirAll(filepath.Join(xdg, "git"), 0o700); err != nil {
 		t.Fatalf("create hostile xdg dir: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(xdg, "git", "attributes"), []byte("* binary\n* diff=evil\n"), 0o600); err != nil {
+	if err = os.WriteFile(filepath.Join(xdg, "git", "attributes"), []byte("* binary\n* diff=evil\n"), 0o600); err != nil {
 		t.Fatalf("write hostile global attributes: %v", err)
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
@@ -532,13 +532,13 @@ func TestIdentityTreeDeltaIsolation(t *testing.T) {
 	t.Setenv("GIT_ATTR_NOSYSTEM", "0")
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 
-	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("worktree change\n"), 0o600); err != nil {
+	if err = os.WriteFile(filepath.Join(repo, "a.txt"), []byte("worktree change\n"), 0o600); err != nil {
 		t.Fatalf("modify worktree: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("* diff=evil\n* binary\n"), 0o600); err != nil {
+	if err = os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("* diff=evil\n* binary\n"), 0o600); err != nil {
 		t.Fatalf("modify worktree attributes: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, "untracked.txt"), []byte("untracked\n"), 0o600); err != nil {
+	if err = os.WriteFile(filepath.Join(repo, "untracked.txt"), []byte("untracked\n"), 0o600); err != nil {
 		t.Fatalf("write untracked file: %v", err)
 	}
 
@@ -634,8 +634,8 @@ func TestIdentityTreeDeltaCancel(t *testing.T) {
 	cause := errors.New("identity test canceled")
 	done := make(chan error, 1)
 	go func() {
-		_, err := runner.ReadTreeDelta(ctx, repo, nil, base, tip)
-		done <- err
+		_, readErr := runner.ReadTreeDelta(ctx, repo, nil, base, tip)
+		done <- readErr
 	}()
 
 	var pid int
