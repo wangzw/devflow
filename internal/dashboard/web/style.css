@@ -516,6 +516,157 @@ details.task-row[open] > summary::before {
   color: var(--column-other);
 }
 
+.status-pill.column-ready-to-land {
+  color: var(--column-ready);
+}
+
+.units-board {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(12.5rem, 1fr));
+  gap: 0.75rem;
+  align-items: start;
+  overflow-x: auto;
+}
+
+.units-board.has-other {
+  grid-template-columns: repeat(6, minmax(12.5rem, 1fr));
+}
+
+.unit-column {
+  --column-color: var(--column-other);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.unit-column[data-column="queued"] {
+  --column-color: var(--column-queued);
+}
+
+.unit-column[data-column="in-progress"] {
+  --column-color: var(--column-in-progress);
+}
+
+.unit-column[data-column="in-review"] {
+  --column-color: var(--column-in-review);
+}
+
+.unit-column[data-column="ready-to-land"] {
+  --column-color: var(--column-ready);
+}
+
+.unit-column[data-column="done"] {
+  --column-color: var(--column-done);
+}
+
+.unit-column[data-column="other"] {
+  --column-color: var(--column-other);
+}
+
+.unit-column > h3 {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin: 0;
+  padding-bottom: 0.3rem;
+  font-size: 0.85rem;
+  color: var(--column-color);
+  border-bottom: 2px solid var(--column-color);
+}
+
+.column-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.unit-card {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--column-color);
+  border-radius: 0.4rem;
+  padding: 0.55rem 0.65rem;
+  margin: 0;
+}
+
+.unit-card.warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn-fg);
+}
+
+.unit-card .unit-title {
+  font-weight: 600;
+}
+
+.unit-card .unit-title .title {
+  font-weight: inherit;
+}
+
+.unit-card .row.meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.45rem;
+  margin: 0.3rem 0 0;
+}
+
+.unit-card .row.meta > * {
+  margin-right: 0;
+}
+
+.unit-card .session,
+.unit-card .timing {
+  color: var(--muted);
+}
+
+.unit-card .task-badge {
+  margin-left: auto;
+  text-decoration: none;
+}
+
+.unit-card.ended .unit-title {
+  font-weight: 500;
+}
+
+.unit-card.withdrawn .unit-title .title {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.status-pill.warn {
+  color: var(--warn-fg);
+  border-color: var(--warn-border);
+}
+
+.blocked-row {
+  margin-top: 0.3rem;
+  font-size: 0.85rem;
+  color: var(--warn-fg);
+}
+
+.badge.blocked {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+.blocked-title,
+.blocked-text {
+  font-weight: 500;
+}
+
+details.unit-collapse > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.85rem;
+  padding: 0.15rem 0;
+}
+
+details.unit-collapse .unit-card {
+  margin-top: 0.5rem;
+}
+
 .task-body {
   margin: 0.35rem 0 0.2rem 1.2rem;
 }

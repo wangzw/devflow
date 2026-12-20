@@ -431,8 +431,327 @@ function objectItem(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
 }
 
-function renderUnits(body, data, nowParsed, project) {
-  appendEmpty(body);
+const UNIT_COLUMNS = [
+  { key: "queued", label: "Queued" },
+  { key: "in-progress", label: "In progress" },
+  { key: "in-review", label: "In review" },
+  { key: "ready-to-land", label: "Ready to land" },
+  { key: "done", label: "Done, last 7 days" },
+];
+
+const OTHER_UNIT_COLUMN = { key: "other", label: "Other" };
+const UNIT_COLUMN_ORDER = [
+  "queued",
+  "in-progress",
+  "in-review",
+  "ready-to-land",
+  "done",
+  "other",
+];
+const UNITS_CARDS_SHOWN = 5;
+const WARN_STATUSES = new Set(["Returned", "Unboarded"]);
+
+function renderUnits(body, data, nowParsed, selectedProject) {
+  const active = objectItem(data.active) || {};
+  const records = [];
+  for (const task of validItems(active.tasks)) {
+    const taskItem = objectItem(task.item);
+    for (const unit of validItems(task.units)) {
+      records.push({
+        source: "active",
+        entry: unit,
+        task: taskItem,
+        fallbackProject: textOf(task.project),
+      });
+    }
+  }
+  for (const unit of validItems(active.units)) {
+    records.push({
+      source: "active",
+      entry: unit,
+      task: null,
+      fallbackProject: "",
+    });
+  }
+  for (const entry of validItems(data.finished)) {
+    records.push({
+      source: "finished",
+      entry,
+      task: objectItem(entry.task),
+      fallbackProject: "",
+    });
+  }
+
+  const buckets = new Map();
+  for (const key of UNIT_COLUMN_ORDER) {
+    buckets.set(key, []);
+  }
+  for (const record of records) {
+    if (!matchesProject({ project: unitRecordProject(record) }, selectedProject)) {
+      continue;
+    }
+    const item = objectItem(record.entry.item);
+    const column = boardColumn(item && item.status);
+    buckets.get(column.key).push(record);
+  }
+  for (const [key, bucket] of buckets) {
+    if (key === "done") {
+      bucket.sort(compareDoneRecords);
+    } else {
+      bucket.sort(compareActiveRecords);
+    }
+  }
+
+  const columns = UNIT_COLUMNS.slice();
+  if (buckets.get("other").length > 0) {
+    columns.push(OTHER_UNIT_COLUMN);
+  }
+  const board = makeElement("div", `board units-board${columns.length > UNIT_COLUMNS.length ? " has-other" : ""}`);
+  for (const column of columns) {
+    board.append(unitColumn(column, buckets.get(column.key), nowParsed, selectedProject));
+  }
+  body.append(board);
+}
+
+function unitRecordProject(record) {
+  const project = textOf(record.entry.project);
+  if (project !== "") {
+    return project;
+  }
+  return record.source === "active" ? record.fallbackProject : "";
+}
+
+function recordItem(record) {
+  return objectItem(record.entry.item);
+}
+
+function recordStatus(record) {
+  const item = recordItem(record);
+  return item ? item.status : null;
+}
+
+function compareText(a, b) {
+  const left = textOf(a);
+  const right = textOf(b);
+  if (left < right) {
+    return -1;
+  }
+  if (left > right) {
+    return 1;
+  }
+  return 0;
+}
+
+function compareItemIDs(recordA, recordB) {
+  const itemA = recordItem(recordA);
+  const itemB = recordItem(recordB);
+  const idA = numericOrNull(itemA && itemA.id);
+  const idB = numericOrNull(itemB && itemB.id);
+  if (idA !== null && idB !== null && idA !== idB) {
+    return idA - idB;
+  }
+  return compareText(itemA && itemA.id, itemB && itemB.id);
+}
+
+function compareActiveRecords(recordA, recordB) {
+  const columnA = boardColumn(recordStatus(recordA));
+  const columnB = boardColumn(recordStatus(recordB));
+  if (columnA.rank !== columnB.rank) {
+    return columnA.rank - columnB.rank;
+  }
+  const byID = compareItemIDs(recordA, recordB);
+  if (byID !== 0) {
+    return byID;
+  }
+  return compareText(unitRecordProject(recordA), unitRecordProject(recordB));
+}
+
+function recordEndedMs(record) {
+  const parsed = parseRfc3339(record.entry.ended_at);
+  return parsed === null ? null : parsed.ms;
+}
+
+function compareDoneRecords(recordA, recordB) {
+  const msA = recordEndedMs(recordA);
+  const msB = recordEndedMs(recordB);
+  if (msA !== null && msB !== null && msA !== msB) {
+    return msB - msA;
+  }
+  if (msA === null && msB !== null) {
+    return 1;
+  }
+  if (msA !== null && msB === null) {
+    return -1;
+  }
+  const byProject = compareText(unitRecordProject(recordA), unitRecordProject(recordB));
+  if (byProject !== 0) {
+    return byProject;
+  }
+  return compareItemIDs(recordA, recordB);
+}
+
+function unitColumn(column, records, nowParsed, selectedProject) {
+  const node = makeElement("div", `column unit-column column-${column.key}`);
+  setData(node, "column", column.key);
+  const header = makeElement("h3", "column-header");
+  header.append(
+    makeElement("span", "column-label", column.label),
+    document.createTextNode(" "),
+    makeElement("span", "column-count", String(records.length)),
+  );
+  node.append(header);
+  for (const record of records.slice(0, UNITS_CARDS_SHOWN)) {
+    node.append(unitCard(record, nowParsed, selectedProject));
+  }
+  const rest = records.slice(UNITS_CARDS_SHOWN);
+  if (rest.length > 0) {
+    node.append(unitCollapse(column, rest, nowParsed, selectedProject));
+  }
+  if (records.length === 0) {
+    appendEmpty(node, "None");
+  }
+  return node;
+}
+
+function unitCollapse(column, rest, nowParsed, selectedProject) {
+  const key = `units-collapse:${column.key}`;
+  const details = keyedDetails("more unit-collapse", key);
+  const summary = keyedSummaryNode(key);
+  summary.textContent = `${rest.length} more: ${statusCountsText(rest)}`;
+  details.append(summary);
+  for (const record of rest) {
+    details.append(unitCard(record, nowParsed, selectedProject));
+  }
+  return details;
+}
+
+function statusCountsText(records) {
+  const tally = new Map();
+  for (const record of records) {
+    const status = fallbackText(recordStatus(record), "Status unknown");
+    tally.set(status, (tally.get(status) || 0) + 1);
+  }
+  const statuses = Array.from(tally.keys()).sort((a, b) => {
+    const columnA = boardColumn(a);
+    const columnB = boardColumn(b);
+    if (columnA.rank !== columnB.rank) {
+      return columnA.rank - columnB.rank;
+    }
+    return compareText(a, b);
+  });
+  return statuses.map((status) => `${tally.get(status)} ${status}`).join(", ");
+}
+
+function unitCard(record, nowParsed, selectedProject) {
+  const entry = record.entry;
+  const item = recordItem(record);
+  const project = unitRecordProject(record);
+  const status = recordStatus(record);
+  const column = boardColumn(status);
+  const finished = record.source === "finished";
+  const warning = typeof status === "string" && WARN_STATUSES.has(status);
+  const classes = ["card", "unit", "unit-card", `column-${column.key}`];
+  if (finished) {
+    classes.push("ended");
+  }
+  if (textOf(status) === "Withdrawn") {
+    classes.push("withdrawn");
+  }
+  if (warning) {
+    classes.push("warn");
+  }
+  const card = makeElement("article", classes.join(" "));
+  setData(card, "id", item && item.id);
+  setData(card, "project", project);
+  setData(card, "status", status);
+
+  const titleWrap = makeElement("div", "unit-title");
+  titleWrap.append(issueLinkNode(project, item, "Unit"));
+  const title = textOf(item && item.title);
+  if (title !== "") {
+    titleWrap.append(document.createTextNode(" "), makeElement("span", "title multiline", title));
+  }
+  card.append(titleWrap);
+
+  const meta = makeElement("div", "row meta");
+  meta.append(
+    makeElement(
+      "span",
+      `status-pill column-${column.key}${warning ? " warn" : ""}`,
+      fallbackText(status, "Status unknown"),
+    ),
+  );
+  if (!finished || textOf(entry.session) !== "") {
+    meta.append(makeElement("span", "session", fallbackText(entry.session, "No session")));
+  }
+  const blocked = validItems(entry.blocked);
+  if (finished) {
+    meta.append(makeElement("span", "timing", endedTimingText(entry, nowParsed)));
+  } else if (blocked.length === 0) {
+    meta.append(makeElement("span", "timing", activeTimingText(entry, nowParsed)));
+  }
+  const taskItem = finished
+    ? objectItem(entry.task)
+    : record.task || objectItem(entry.task);
+  if (taskItem !== null) {
+    meta.append(taskBadge(taskItem, project));
+  } else if (finished && item && item.kind === "task") {
+    meta.append(taskBadge(null, project));
+  }
+  card.append(meta);
+
+  for (const blockedEntry of blocked) {
+    card.append(blockedRow(blockedEntry, project));
+  }
+  appendWaits(card, entry.waits, nowParsed, selectedProject);
+  return card;
+}
+
+function activeTimingText(entry, nowParsed) {
+  const elapsed = elapsedSeconds(nowParsed, entry.status_at);
+  const usualSeconds = numericOrNull(entry.usual_seconds);
+  const elapsedText = elapsed === null ? "Time unknown" : formatDuration(elapsed);
+  const usualText = usualSeconds === null ? "no usual duration" : `usual ${formatDuration(usualSeconds)}`;
+  return `${elapsedText}, ${usualText}`;
+}
+
+function endedTimingText(entry, nowParsed) {
+  const elapsed = elapsedSeconds(nowParsed, entry.ended_at);
+  return elapsed === null ? "Ended time unknown" : `ended ${formatDuration(elapsed)} ago`;
+}
+
+function taskBadge(taskItem, project) {
+  const label = taskItem === null ? "task" : `task ${issueLabel(taskItem, "Task")}`;
+  const href = taskItem === null ? null : issueHref(project, taskItem);
+  const badge = makeElement(href === null ? "span" : "a", "badge task-badge", label);
+  if (href !== null) {
+    badge.setAttribute("href", href);
+    badge.setAttribute("target", "_blank");
+    badge.setAttribute("rel", "noopener");
+  }
+  return badge;
+}
+
+function blockedRow(blockedEntry, project) {
+  const row = makeElement("div", "row blocked-row warn");
+  setData(row, "kind", blockedEntry.kind);
+  row.append(makeElement("span", "badge blocked", "blocked"));
+  const target = objectItem(blockedEntry.item);
+  if (target !== null) {
+    row.append(document.createTextNode(" "), issueLinkNode(project, target, "Item"));
+    const title = textOf(target.title);
+    if (title !== "") {
+      row.append(document.createTextNode(" "), makeElement("span", "blocked-title multiline", title));
+    }
+    return row;
+  }
+  const text = textOf(blockedEntry.text);
+  if (text !== "") {
+    row.append(document.createTextNode(" "), makeElement("span", "blocked-text multiline", text));
+  } else {
+    row.append(document.createTextNode(" "), makeElement("span", "blocked-text", "Blocked"));
+  }
+  return row;
 }
 
 function renderSessions(body, data, nowParsed, project) {
