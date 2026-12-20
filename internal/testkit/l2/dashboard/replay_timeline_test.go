@@ -6,7 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -906,13 +909,41 @@ func TestReplayTimelineSessionSources(t *testing.T) {
 	}
 }
 
+func replayTimelineRules(t *testing.T) string {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("replay: cannot locate replay_timeline_test.go")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "..", ".."))
+	shippedPath := filepath.Join(root, "skills", "devflow-workflow", "rules.yaml")
+	raw, err := os.ReadFile(shippedPath)
+	if err != nil {
+		t.Fatalf("replay: reading shipped rules %s: %v", shippedPath, err)
+	}
+	const shippedRule = "- {after: dispatched, expect: [started], limit: 3x, at-least: 5m, tell: [owner, assignee]}"
+	const relaxedRule = "- {after: dispatched, expect: [started], limit: 24h, tell: [owner, assignee]}"
+	if count := strings.Count(string(raw), shippedRule); count != 1 {
+		t.Fatalf("replay: shipped rules %s contain dispatched rule %d times, want 1", shippedPath, count)
+	}
+	relaxed := strings.Replace(string(raw), shippedRule, relaxedRule, 1)
+	path := filepath.Join(t.TempDir(), "rules.yaml")
+	if err := os.WriteFile(path, []byte(relaxed), 0o600); err != nil {
+		t.Fatalf("replay: writing relaxed rules %s: %v", path, err)
+	}
+	return path
+}
+
 // TestReplayTimelineDataSide covers the data side of design-testing.md fixed case 240.
 func TestReplayTimelineDataSide(t *testing.T) {
-	h := testkit.NewHarness(t, testkit.WithConfig(func(c *host.Config) {
-		c.External.PollInterval = 2 * time.Minute
-		c.Reconcile.Interval = 2 * time.Minute
-		c.Reconcile.Grace = 0
-	}))
+	h := testkit.NewHarness(t,
+		testkit.WithConfig(func(c *host.Config) {
+			c.External.PollInterval = 2 * time.Minute
+			c.Reconcile.Interval = 2 * time.Minute
+			c.Reconcile.Grace = 0
+		}),
+		testkit.WithRules(replayTimelineRules(t)),
+	)
 	h.Start()
 	h.Register(dataApp)
 	h.Settle()
