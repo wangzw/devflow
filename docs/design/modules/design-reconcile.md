@@ -733,6 +733,7 @@ flowchart TB
 | 规则文件的格式、校验和重新读取 | 已实现 | `internal/reconcile/rules`、`internal/reconcile/rulesfile.go` |
 | 外部系统与账不一致的核对 | 已实现 | `internal/reconcile/judge_external.go`、`internal/reconcile/judge_issues.go`、`internal/reconcile/judge_refs.go`、`internal/reconcile/judge_commits.go` |
 | 时限、次序和条件的核对 | 已实现 | `internal/reconcile/judge_flow.go`、`internal/reconcile/judge_timing.go`、`internal/reconcile/judge_order.go` |
+| 批准内容的核对 | 已实现 | `internal/reconcile/judge_change.go`、`internal/reconcile/gather.go`、`internal/reconcile/judge_flow.go`、`internal/reconcile/judge_order.go`、`internal/reconcile/list.go` |
 | 自报内容的核对和质量 | 已实现 | `internal/reconcile/rules`、`internal/reconcile/judge_content.go`、`internal/reconcile/quality.go`、`internal/reconcile/content_position.go`、`internal/reconcile/list.go`、`internal/reconcile/service.go`、`internal/reconcile/content_fingerprint.go` |
 | 读不到外部系统时的冻结和恢复 | 已实现 | `internal/reconcile/judge_shared.go`、`internal/reconcile/freeze.go` |
 | 等待记录的核对 | 已实现 | `internal/reconcile/judge_waits.go`、`internal/reconcile/gather.go`、`internal/reconcile/judge_flow.go`、`internal/reconcile/service.go`、`internal/reconcile/list.go`、`internal/reconcile/current.go`、`internal/reconcile/check.go` |

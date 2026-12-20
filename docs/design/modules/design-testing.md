@@ -264,7 +264,7 @@ flowchart TB
 
 ### 规则文件
 
-随 skill 交付的 `rules.yaml` 用服务自己的解析代码读取，再与需求里的表逐行比对：每一步的时限和接收者，另一方加倍的时限，每件事的前一件事，三个条件，issue 的状态和由谁改，每件事要求写明的自报内容和缺少时通知谁（REQ-workflow-051），四种等待记录各有时限，以及三种规模上限的值。再用 L0 的核对函数走一遍从建立到收尾的正常经过，包括退回、下车、换 engineer、撤回和重新开始，全过程不得出现异常。
+随 skill 交付的 `rules.yaml` 用服务自己的解析代码读取，再与需求里的表逐行比对：每一步的时限和接收者，另一方加倍的时限，每件事的前一件事，三个条件，issue 的状态和由谁改，每件事要求写明的自报内容和缺少时通知谁（REQ-workflow-051），四种等待记录各有时限，以及三种规模上限的值。`previous` 规则还比对可选的 `same-change` 锚点（当前 `boarded` 规则为 `approved`），并检查空值、未知事件、未列在 `previous` 中、重复、与 `same-commit` 并存和锚点不同的重复规则都会被拒绝（REQ-reconcile-070）。再用 L0 的核对函数走一遍从建立到收尾的正常经过，包括退回、下车、换 engineer、撤回和重新开始，全过程不得出现异常。
 
 ### 性能
 
@@ -293,6 +293,8 @@ flowchart TB
 在一个测试仓库里用启动脚本启动真实的会话，配合真实的 devflow、merge-train 和 GitHub，走完各个[旅程](../../prd/README.md#旅程)。下面几件只能这样验证：空闲的会话每 10 分钟自己查询一次，没有新通知时不输出文字，有通知时开始处理；名单上的名字与 Claude Code 里的会话名一致；`/clear`、压缩上下文和 subagent 的调用（[REF-claude-code-slash-commands](../../references.md)），以及清空和压缩之后定时任务只有一个，是新建立的；电脑休眠和服务停几小时之后，会话照常定时查询；恢复一个会话，包括改过名的、从选择列表里选中的和隔了很久的长会话，它带着新标识和正确的项目，自己接替原来的名字，查询通知，定时任务只有一个，是新建立的。
 
 下面几件关于遥测的也只能在这一层验证：用启动脚本启动的会话、它的 subagent 和恢复之后的会话发出的遥测都归到同一个会话名下，保存的遥测里没有提示词和命令；停下服务时会话照常工作，恢复之后遥测照常到达；用户设置的 `env` 里没有遥测变量时、有同名变量时，以及另配了遥测出口时，服务都收到遥测；设了 `DEVFLOW_TELEMETRY=0` 的会话，Dashboard 标出没有收到遥测。
+
+合并段沿用批准和新合并段的必需检查也只能在这一层确认：目标分支前进后在临时分支重建内容相同的合并段，应直接上车，不产生 `approval-content-changed` 或 `commits-after-submit`，新合并段仍由 merge-train 运行目标分支要求的全部检查；冲突解决改变内容时提出 `approval-content-changed` 并要求重新评审；批准后向工作分支推送新提交仍提出 `commits-after-submit`。假 claude 的评测和 L1 服务测试覆盖对应的会话动作和核对，真实 merge-train、真实会话和安装副本同步后的行为仍按 `tools/acceptance/checklist.md` 验收。
 
 ### 覆盖映射
 
@@ -332,7 +334,7 @@ flowchart TB
 | 外部变化到通知 | L1 | REQ-notice-007、REQ-notice-010、REQ-notice-014、REQ-notice-017 |
 | 通知的保存与内容 | L1 | REQ-notice-011、REQ-notice-020、REQ-notice-021、REQ-notice-022、REQ-notice-023、REQ-notice-024、REQ-notice-028 |
 | 异常的提出、消失与说明 | L1 | REQ-reconcile-001、REQ-reconcile-002、REQ-reconcile-003、REQ-reconcile-004、REQ-reconcile-016、REQ-reconcile-017、REQ-reconcile-018、REQ-reconcile-031、REQ-reconcile-032、REQ-reconcile-033、REQ-reconcile-035、REQ-reconcile-040、REQ-reconcile-050 |
-| 改动身份的核对与保存 | L1 | REQ-ledger-098、REQ-reconcile-070、REQ-reconcile-071 |
+| 改动身份的核对与保存（`internal/external/identity_test.go`、`internal/ledger/changes_test.go`、`internal/ledger/changes_lifecycle_test.go`、`internal/ledger/change_worker_test.go`、`internal/ledger/show_change_test.go`、`internal/reconcile/judge_change_test.go`、`internal/reconcile/rulesfile_test.go`） | L1 | REQ-ledger-098、REQ-reconcile-070、REQ-reconcile-071 |
 | 查询与条目的写法 | L2 | REQ-ledger-035、REQ-ledger-036、REQ-ledger-037、REQ-ledger-038、REQ-ledger-040、REQ-ledger-041、REQ-ledger-043、REQ-ledger-079、REQ-ledger-080、REQ-ledger-087、REQ-reconcile-034 |
 | 会话的识别、登记与改名 | L2 | REQ-session-001、REQ-session-003、REQ-session-004、REQ-session-005、REQ-session-006、REQ-session-007、REQ-session-008、REQ-session-009、REQ-session-010、REQ-session-011、REQ-session-014、REQ-session-019、REQ-session-020、REQ-session-021、REQ-operations-012 |
 | 查询通知 | L2 | REQ-notice-001、REQ-notice-025、REQ-notice-026、REQ-notice-027、REQ-notice-030 |
@@ -365,13 +367,15 @@ flowchart TB
 | engineer 的送审与返工 | 评测 | REQ-engineer-012、REQ-engineer-013、REQ-engineer-015、REQ-engineer-016、REQ-engineer-017、REQ-engineer-018、REQ-engineer-042、REQ-engineer-043 |
 | engineer 的上车、落地与失败 | 评测 | REQ-engineer-019、REQ-engineer-021、REQ-engineer-022、REQ-engineer-023、REQ-engineer-024、REQ-engineer-025、REQ-engineer-026、REQ-engineer-027、REQ-engineer-028、REQ-engineer-029、REQ-engineer-030、REQ-engineer-031 |
 | engineer 的依赖变化、撤回与换人 | 评测 | REQ-engineer-032、REQ-engineer-033、REQ-engineer-034、REQ-engineer-035、REQ-engineer-036、REQ-engineer-037、REQ-engineer-038、REQ-engineer-039、REQ-engineer-040、REQ-engineer-041 |
-| 合并段沿用批准 | 评测 | REQ-workflow-060、REQ-workflow-061、REQ-engineer-050、REQ-architect-060 |
+| 合并段沿用批准（`approval-reuse-*` 评测场景与金样） | 评测 | REQ-workflow-060、REQ-workflow-061、REQ-engineer-050、REQ-architect-060 |
 | 空闲时的定时查询、名字与上下文 | 验收 | REQ-session-002、REQ-session-012、REQ-session-013、REQ-workflow-042 |
 | 安装和更新 skill | 验收 | REQ-workflow-038、REQ-telemetry-021 |
 
 各旅程的端到端测试都在验收这一层。
 
-“改动身份的核对与保存”和“合并段沿用批准”两行先按本任务的测试分工登记，验证由后续单元和验收覆盖，具体测试与金样在收口时复核补全。
+“合并段沿用批准”由 `internal/testkit/evals/scenarios` 的 `approval-reuse-rebuild`、`approval-reuse-content-changed`、`approval-reuse-architect`、`approval-reuse-dismiss`、`approval-reuse-identity-freeze` 和 `approval-reuse-commits-after-submit` 场景、`approval_reuse_test.go` 的反例测试和 `testdata/records/approval-reuse-*.json` 金样覆盖；“改动身份的核对与保存”由 `internal/external/identity_test.go`、`internal/ledger/changes_test.go`、`internal/ledger/changes_lifecycle_test.go`、`internal/ledger/change_worker_test.go`、`internal/ledger/show_change_test.go`、`internal/reconcile/judge_change_test.go` 和 `internal/reconcile/rulesfile_test.go` 覆盖。
+
+这两行对应的真实 merge-train 和真实会话验收列在 `tools/acceptance/checklist.md` 的“合并段沿用批准”一节，尚未执行；现有验收记录 `tools/acceptance/records/2026-12-20.md` 早于这项功能。
 
 ## 错误与失败语义
 
@@ -393,12 +397,13 @@ flowchart TB
 | 规则文件的测试 | 已实现 | `internal/reconcile/rulesfile_test.go`、`internal/reconcile/rulesfile_flow_test.go` |
 | 脚本测试 | 已实现 | `skills/devflow-workflow/scripts/tests/run.sh` |
 | 评测 | 已实现 | `internal/testkit/evals`、`internal/testkit/evals/scenarios` |
-| 验收 | 部分实现 | `tools/acceptance/records/2026-12-20.md`（跳过长时间等待和外部故障类检查，部分旅程和检查项未验证） |
+| 验收 | 部分实现 | `tools/acceptance/records/2026-12-20.md`（跳过长时间等待和外部故障类检查，部分旅程和检查项未验证；清单中合并段沿用批准的人工验收项尚未执行） |
 | 遥测的测试 | 已实现 | `internal/telemetry`、`internal/testkit/l2/telemetry`、`internal/host/l3`、`internal/testkit/perf` |
 | 回放的测试 | 已实现 | `internal/dashboard`、`internal/testkit/l2/dashboard`、`internal/testkit/scenarios/replayreads` |
 | 统计的测试 | 已实现 | `internal/stats`、`internal/testkit/l2/stats`、`internal/testkit/scenarios/stats`、`internal/host/l3` |
 | 引入于、代码追溯和缺陷来源的测试 | 已实现 | `internal/ledger`、`internal/reconcile`、`internal/stats`、`internal/testkit/l2/stats`、`internal/testkit/scenarios/stats`、`internal/testkit/scenarios/anomalies`、`internal/testkit/evals/scenarios` |
 | 回放、统计和缺陷来源的性能测试 | 已实现 | `internal/testkit/perf` |
 | 规模上限的测试 | 已实现 | `internal/reconcile`、`internal/testkit/scenarios/anomalies`、`internal/testkit/evals/scenarios` |
+| 改动身份与合并段沿用批准的测试 | 已实现 | `internal/external/identity_test.go`、`internal/ledger/changes*_test.go`、`internal/ledger/change_worker_test.go`、`internal/ledger/show_change_test.go`、`internal/reconcile/judge_change_test.go`、`internal/reconcile/rulesfile_test.go`、`internal/testkit/evals/scenarios/approval_reuse_test.go` |
 
-REQ-reconcile-040 和 REQ-operations-021 的验收包含 Dashboard 显示，这部分由 Dashboard 数据接口的测试覆盖。
+REQ-reconcile-040 和 REQ-operations-021 的验收包含 Dashboard 显示，这部分由 Dashboard 数据接口的测试覆盖。`tools/acceptance/checklist.md` 新增的合并段沿用批准检查项尚未在真实 merge-train 和会话下执行，不表示已经通过。

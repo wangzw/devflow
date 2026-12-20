@@ -648,6 +648,7 @@ git -C <clone> \
 | 目标分支的 CI | 已实现 | `internal/external/ci.go`、`internal/external/ci_rounds.go` |
 | 查提交和合并段 | 已实现 | `internal/external/resolve.go`、`internal/external/commits.go`、`internal/external/fetch.go` |
 | 改动规模 | 已实现 | `internal/external/size.go`、`internal/external/size_rules.go`、`internal/external/git/size.go` |
+| 改动身份 | 已实现 | `internal/external/identity.go`、`internal/external/git/identity.go` |
 | issue 的类型和提出时间 | 已实现 | `internal/external/issues.go`、`internal/external/part.go`、`internal/external/migrations/sqlite/0003_issue_metadata.sql` |
 | 写入的提交（`Blame`） | 已实现 | `internal/external/blame.go`、`internal/external/git/blame.go` |
 | 外部变化 | 已实现 | `internal/external/changes.go` |

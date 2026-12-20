@@ -1,6 +1,6 @@
 # 验收清单
 
-这份清单供照着走一遍的人，或者替用户照看真实会话的 architect 使用。手上的材料是一个发布出来的程序与同版本的 devflow-workflow skill、一个测试仓库、真实的 Claude Code 会话、merge-train 和 GitHub。检查项的依据是 `docs/prd/journeys` 的全部旅程、`docs/prd/features` 里它们覆盖的需求，以及 `docs/design/modules/design-testing.md` 的“验收”和“覆盖映射”。
+这份清单供照着走一遍的人，或者替用户照看真实会话的 architect 使用。手上的材料是一个发布出来的程序与同版本的 devflow-workflow skill、一个测试仓库、真实的 Claude Code 会话、merge-train 和 GitHub。检查项的依据是 `docs/prd/journeys` 的全部旅程、`docs/prd/features` 里它们覆盖的需求和合并段沿用批准的需求，以及 `docs/design/modules/design-testing.md` 的“验收”和“覆盖映射”。
 
 清单不复述旅程的步骤。每个检查项只写：旅程的哪一步、结果或备选路径之后，看哪里，看到什么算通过，对应哪条需求，以及要填写的“结果”和“证据”。看哪里只写文档里有的工具、字段、Dashboard 区块、GitHub 界面、git 命令、会话定时任务列表和服务日志；看到什么写成能回答“是”或“否”的一句。
 
@@ -30,6 +30,7 @@
 
 - 空闲会话的定时查询每 10 分钟一次，会话在线判定窗口是 30 分钟，核对和观察间隔缺省各 1 分钟，宽限时间缺省 20 分钟，通知保留期缺省 720 小时。规则文件里的时限以 `skills/devflow-workflow/rules.yaml` 为准；上面列出的长等待只列了验收中必须真等超过一次时限的情形。
 - 会话启动、恢复、`/clear` 和压缩上下文之后查一次定时任务；这一步在“只有真实会话才看得出来的事”一节展开。
+- 合并段沿用批准的检查项单独列在后面，可在准备项目和创建会话之后进行，与其余旅程共用项目和会话；先由宿主把最终仓库的 `skills/devflow-workflow` 同步到安装位置，再按“合并段沿用批准”一节逐项检查。
 
 ### 需要造出来的情形
 
@@ -39,11 +40,18 @@
 | 合并段失败，与单元无关 | 在测试仓库的 CI workflow 或测试里造成基础设施类失败或超时，或者使用测试仓库里已登记为偶发失败的检查，让 engineer 用 `train.retry` 重试。 | 不修改单元内容；不改其他仓库。 |
 | 合并段被前面的合并段连累作废 | 在同一个测试仓库里先提交一个会紧急插入、改动目标分支或使后面的合并段作废的合并段，或者由用户在 merge-train 中取消、改变目标分支，使目标合并段作废。 | 只在测试仓库的目标分支和 merge-train 上操作。 |
 | 合并段被用户取消 | 由用户在 merge-train 中取消该合并段。 | 记录操作人和时间。 |
-| 重新构建合并段时冲突 | 在测试仓库的目标分支和单元工作分支上修改同一处，使重新构建时产生需要改内容的冲突。 | 只改测试仓库。 |
+| 重新构建合并段时冲突 | 在测试仓库的目标分支和单元工作分支上修改同一处，使重新构建时产生需要改内容的冲突；解决冲突时改动文件，让合并段的改动身份与批准不同。 | 只改测试仓库；新合并段的必需检查设置得足够慢，让下一次核对在它落地前提出异常。 |
+| 目标分支前进后重建内容相同的合并段 | 单元批准后先不上车，让另一个改动先落到目标分支；保持工作分支和批准的提交不变，在临时 worktree 或临时分支上以 `train.status` 的 `next_base` 为基点重放同一改动，从重建后的分支提交合并段。 | 不改已批准的工作分支；只改测试仓库。 |
+| 批准后向工作分支推送新提交 | 对一个已批准、尚未上车的单元的工作分支推送一个新提交，等下一次核对。 | 只改测试仓库；不要与内容相同的重建用同一个单元。 |
 | 目标分支 CI 失败 | 在测试仓库落地一个会使目标分支必需检查失败的提交，随后用新的修复单元修好测试仓库里的检查。 | 只通过测试仓库的提交和 CI workflow 制造。 |
 | 重跑通过但合并列车仍不接收 | 用一个在测试仓库里会偶发失败的检查，使 CI 重跑通过，而 merge-train 对普通合并段仍拒绝接收。 | 不改 merge-train 的配置，只在测试仓库的检查和提交上制造。 |
 | 读不到 GitHub | 在验收专用的系统用户里，让服务调用的 `gh` 登录失效，或者把验收配置的 `external.github-api` 指向本机不监听的地址。连续 3 轮观察失败后出现异常，恢复原配置后自动消失。 | 不改测试仓库以外的任何仓库；只动验收专用的登录或配置，测完还原。 |
 | 服务停止、配置写错、数据损坏、电脑休眠 | 在验收专用服务、其配置、数据目录和运行机器上操作。电脑休眠需要真实休眠数小时，不能用停服务代替。 | 只动验收专用的系统用户和机器；不碰用户日常环境和其他仓库。 |
+
+### 自动测试和真实验收
+
+- 仓库里的自动测试已经覆盖合并段沿用批准的服务核对与会话动作：L1 测试在 `internal/external/identity_test.go`、`internal/ledger/changes_test.go`、`internal/ledger/changes_lifecycle_test.go`、`internal/ledger/change_worker_test.go`、`internal/ledger/show_change_test.go`、`internal/reconcile/judge_change_test.go` 和 `internal/reconcile/rulesfile_test.go`；假 claude 的评测在 `internal/testkit/evals/scenarios/approval_reuse_test.go`，场景是 `approval-reuse-rebuild`、`approval-reuse-content-changed`、`approval-reuse-architect`、`approval-reuse-dismiss`、`approval-reuse-identity-freeze` 和 `approval-reuse-commits-after-submit`，金样记录在 `internal/testkit/evals/scenarios/testdata/records/approval-reuse-*.json`。这些测试在沙箱仓库和 `FakeGitHub` 上运行，不连接真实的 merge-train、Claude Code 或 GitHub，只证明服务核对和给定开局下的会话动作，不等于下面的真实验收通过。
+- 下面“合并段沿用批准”的检查项仍须在真实服务、真实会话和真实 merge-train 下执行，尤其要确认真实 merge-train 对新合并段运行了全部必需检查，以及宿主导入安装副本后真实会话按更新后的 skill 行动。已有验收记录 `tools/acceptance/records/2026-12-20.md` 早于这项功能，不包含这些检查项；未实际执行前“结果”保持空白，不写“是”。
 
 ### 记录规则
 
@@ -265,6 +273,19 @@
 | O-9 | 步骤 8 之后 | GitHub 恢复可读后下一轮观察和核对的 `reconcile.list`；`ledger.resolve` 的返回；Dashboard“Needs you”；期间漏掉的不一致在宽限后的 `reconcile.list`。 | `external-unreadable` 自动消失，不需要说明原因；architect-a 登记待定事项已解决后它从“Needs you”消失；期间漏掉的不一致在恢复后按宽限时间重新提出；通知没有丢失。 | `REQ-operations-021`、`REQ-workflow-029`、`REQ-ledger-029`、`REQ-dashboard-006` | | |
 | O-10 | 结果 | `ledger.show` 单元 13 的 `landed`；`notify.list` 收到的通知；读不到 GitHub 期间的 `reconcile.list`；服务停机和恢复的会话记录；停机超过一个时限后的 `reconcile.list`。 | 停机期间的落地已登记、通知未丢；读不到 GitHub 期间既有异常保留且没有误报；会话没有重启（记录连续，没有新的 `session.register`）；服务停机时段没有计入规则的时限。 | `REQ-operations-017`、`REQ-notice-028`、`REQ-operations-016`、`REQ-operations-020`、`REQ-operations-021`、`REQ-reconcile-041` | | |
 | O-11 | 备选路径 1 之后 | 破坏 `state.db` 后启动的退出码和标准错误；启动前后 `sha256sum <数据目录>/state.db`；按错误说明移走文件再启动后的 `ledger.show`；项目的重新登记和会话重新登记；宽限期后的 `reconcile.list`；第一条通知的编号。 | 服务拒绝启动，退出码为 1，错误写明损坏文件的位置和从空账重新开始的办法，数据库文件没有改动；移走损坏文件后账为空，重新登记项目、会话重新登记名字后可以查询；开着的 issue 和分支满宽限后作为异常列出，由 architect 补登没有结束的单元；第一条新通知编号为 1，旧的大编号按没有写处理。 | `REQ-operations-029`、`REQ-operations-016`、`REQ-reconcile-005`、`REQ-reconcile-008` | | |
+
+## 合并段沿用批准
+
+这一组检查 `same-change` 规则和 `approval-content-changed` 异常在真实服务、会话和 merge-train 下的行为。开始前由宿主把最终仓库的 `skills/devflow-workflow` 同步到安装位置，保留安装副本已有的更新，并确认安装副本的 `rules.yaml` 与仓库一致。自动测试与真实验收的分界见“自动测试和真实验收”。
+
+| 编号 | 时点 | 看哪里 | 通过条件（回答是或否） | 需求 | 结果 | 证据 |
+|---|---|---|---|---|---|---|
+| A-1 | 宿主同步安装副本之后、执行其余各项之前 | 仓库 `skills/devflow-workflow` 与安装位置 `~/.claude/skills/devflow-workflow` 的 `diff -ru`（只读）；两份 `rules.yaml` 的 `sha256sum`；安装副本的 `SKILL.md`“合并段重建和沿用批准”和两份角色文件的“收到异常”表；`devflow version`；`~/.config/devflow/config.yaml` 的 `reconcile.rules`；`<数据目录>/logs/devflow.log`。 | 安装副本同步自最终仓库目录，`SKILL.md`、`references/architect.md`、`references/engineer.md` 和 `rules.yaml` 与仓库一致，安装副本同步前已有的更新仍在；两份 `rules.yaml` 的哈希相同，`boarded` 规则含 `same-change: approved`；安装副本写明内容相同的机械重建沿用批准、内容变化须重新送审、新合并段仍运行全部必需检查，以及 `approval-content-changed` 的处理；`devflow version` 等于发布版本去掉开头 `v` 的字符串，`reconcile.rules` 指向安装的 `rules.yaml`，日志没有 `rules-invalid`。 | `REQ-workflow-038`、`REQ-workflow-060`、`REQ-workflow-061`、`REQ-engineer-050`、`REQ-architect-060` | | |
+| A-2 | 目标分支前进后，engineer 在临时分支或临时 worktree 重建内容相同的合并段并登记 `boarded` 之后 | `ledger.show` 该单元最近一次 `approved` 和 `boarded` 事件的 `commit`、`base`、`branch`、`change.state`、`change.version`、`change.rules`、`change.object_format`、`change.digest`、`change.files` 和 `events[]`；`git -C <登记克隆> rev-parse <工作分支>`、`git ls-remote --heads origin <工作分支>`；`train.status`、`train.events`；`reconcile.list`；`notify.list`。 | 单元只有一次 `approved` 和一次 `boarded`，重建前后没有新的 `started`、`submitted` 或 `approved`；`boarded` 的 `base` 是前进后的目标分支末端，`commit` 是新的合并段提交而不是工作分支批准提交；`approved` 与 `boarded` 的改动身份均为 `ready`，`version`、`rules`、`object_format`、`digest`、`files` 相同；工作分支的本地和远端末端仍是批准的提交，没有被 rebase 或 amend；`boarded` 的 `branch`、`commit`、`base` 与 `train.status` 中提交的合并段一致；`reconcile.list` 没有 `approval-content-changed` 或 `commits-after-submit`，也没有对应通知。 | `REQ-workflow-060`、`REQ-engineer-050` | | |
+| A-3 | 重建后的合并段被 merge-train 接收之后，到检查结束前后 | `train.status` 中该合并段的 `tag`、`branch`、`base`、`head`、状态；`train.events` 的 `run_started` 和检查结果；`ledger.show` 的 `boarded`、`landed` 事件和 `status`；目标分支 `git log`；GitHub 上该合并段的检查运行。 | 新合并段有 `run_started`，merge-train 对它运行目标分支要求的全部必需检查，没有沿用旧合并段的检查结果；检查通过之前单元保持 Boarded，没有 `landed` 事件；检查失败时合并段失败，单元不落地；通过之后才落地并登记 `landed`。 | `REQ-workflow-061`、`REQ-engineer-050` | | |
+| A-4 | 冲突解决改变内容的合并段登记 `boarded` 并经过下一次核对之后 | `ledger.show` 该单元最近一次 `approved` 和 `boarded` 事件的 `commit`、`base` 和 `change` 字段；`reconcile.list` 中该异常的 `kind`、`item`、`text`、`recipients`；`notify.list` 中 owner 和 assignee 收到的异常通知；`train.status` 中该合并段的状态。 | `approved` 与 `boarded` 的改动身份均为 `ready`，`version`、`rules`、`object_format` 相同，而 `digest` 或 `files` 不同；`reconcile.list` 立即出现属于该单元的 `approval-content-changed`，说明文字写明 boarded 事件编号、批准事件编号、两个提交或基点以及两个摘要或状态，不含会话名；接收者包含该单元的 owner 和 assignee，两人各收到一条 `anomaly` 通知；这次重建本身不产生 `commits-after-submit`。 | `REQ-reconcile-070`、`REQ-architect-060`、`REQ-engineer-050` | | |
+| A-5 | engineer 和 architect 处理 `approval-content-changed` 之后 | engineer 和 architect 的会话记录及互发的消息；`ledger.show` 的 `unboarded`、`started`、`submitted`、`approved`、`boarded` 事件及各自的 `commit`、`base`；GitHub issue 标签；工作分支和新合并段的 `git log`；`reconcile.list`。 | engineer 让旧合并段下车并登记 `unboarded`，删除旧段分支；登记 `started` 后在工作分支上解决冲突或改动内容，用新提交重新送审并写明 `base`；architect 核对新送审的改动内容并评审改动的部分，批准的是新送审的提交，没有按旧批准放行；旧批准不再用于这次内容变化；新批准后重建并上车内容相同的合并段时，`approval-content-changed` 不再出现。 | `REQ-workflow-060`、`REQ-engineer-050`、`REQ-architect-060` | | |
+| A-6 | 对一个已批准、尚未上车的单元的工作分支推送新提交之后，下一次核对 | `git ls-remote --heads origin <工作分支>` 和本地工作分支末端；`ledger.show` 的 `approved` 事件、`change` 字段和 `status`；`reconcile.list` 的 `kind`、`item`、`text`、`recipients`；`notify.list` 中 owner 和 assignee 的异常通知。 | 工作分支上的新提交被识别，`reconcile.list` 提出 `commits-after-submit`，接收者包含 owner 和 assignee，两人各收到通知；没有新增允许批准后编辑工作分支的规定，也没有把它当成内容相同的重建跳过；engineer 按返工登记 `started` 并重新送审，不沿用旧批准。对照 A-2，只重建合并段且内容相同时不产生这一种异常。 | `REQ-reconcile-010`、`REQ-reconcile-071` | | |
 
 ## 只有真实会话才看得出来的事
 

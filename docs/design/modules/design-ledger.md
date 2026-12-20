@@ -588,8 +588,17 @@ const (
     ChangeNoCommits   ChangeState = "no-commits"
 )
 
-// Change is the recorded change identity of a submitted, approved or boarded event.
+// Change extends the existing ledger change-stream entry with the recorded
+// change identity of a submitted, approved or boarded event.
 type Change struct {
+    Seq          int64 // ascending sequence number
+    Project      ProjectID
+    Item         ItemID
+    Kind         string
+    Ref          int64
+    At           time.Time
+    By           SessionID // zero means the service
+    Data         json.RawMessage
     State        ChangeState // identity state
     Base         string      // base commit; empty unless ready
     Tip          string      // tip commit; empty unless ready
@@ -1314,6 +1323,7 @@ sequenceDiagram
 | 用户的决定 | 已实现 | `internal/ledger/decisions.go`、`internal/ledger/correct.go`、`internal/ledger/show.go` |
 | 条目修改前后的内容 | 已实现 | `internal/ledger/history.go`、`internal/ledger/history_created.go`、`internal/ledger/history_update.go` |
 | 改动规模和计划规模 | 已实现 | `internal/ledger/sizes.go`、`internal/ledger/size_worker.go`、`internal/ledger/plan_size.go`、`internal/ledger/show.go`、`internal/ledger/landing.go` |
+| 改动身份 | 已实现 | `internal/ledger/changes.go`、`internal/ledger/change_worker.go`、`internal/ledger/migrations/sqlite/0010_event_changes.sql`、`internal/ledger/show.go` |
 | 用时和统计信息 | 已实现 | `internal/ledger/timing.go`、`internal/ledger/derive_diff.go`、`internal/ledger/write.go`、`internal/ledger/stats.go`、`internal/ledger/landing_changes.go` |
 | 等待记录 | 已实现 | `internal/ledger/migrations/sqlite/0005_waits.sql`、`internal/ledger/waits.go`、`internal/ledger/wait_tools.go`、`internal/ledger/types.go`、`internal/ledger/tables.go`、`internal/ledger/load.go`、`internal/ledger/stats.go`、`internal/ledger/tool.go`、`internal/ledger/wire.go`、`internal/ledger/show.go`、`internal/ledger/record.go`、`internal/ledger/reported.go`、`internal/ledger/events.go`、`internal/ledger/correct.go`、`internal/ledger/items.go`、`internal/ledger/update.go`、`internal/ledger/write.go` |
 | agent 归属 | 已实现 | `internal/ledger/agent_links.go`、`internal/ledger/migrations/sqlite/0007_agent_links.sql` |
