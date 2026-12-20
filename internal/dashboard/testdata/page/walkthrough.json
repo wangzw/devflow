@@ -96,7 +96,17 @@
             "usual_seconds": 3600,
             "usual_count": 5,
             "blocked": [
-              { "kind": "dependency", "text": "waiting for Unit 17 to land" }
+              {
+                "kind": "dependency",
+                "text": "waiting for Unit 17 to land",
+                "item": {
+                  "id": 17,
+                  "kind": "unit",
+                  "title": "Statistics trend chart",
+                  "issue": "example/app#17",
+                  "status": "In progress"
+                }
+              }
             ],
             "waits": []
           },
@@ -115,7 +125,11 @@
             "usual_seconds": null,
             "usual_count": 2,
             "blocked": [
-              { "kind": "pending", "text": "Waiting for a decision: Deploy to the test environment?" }
+              {
+                "kind": "pending",
+                "text": "Waiting for a decision: Deploy to the test environment?",
+                "item": null
+              }
             ],
             "waits": [
               {
@@ -223,7 +237,17 @@
             "usual_seconds": 3600,
             "usual_count": 5,
             "blocked": [
-              { "kind": "dependency", "text": "waiting for Unit 17 to land" }
+              {
+                "kind": "dependency",
+                "text": "waiting for Unit 17 to land",
+                "item": {
+                  "id": 17,
+                  "kind": "unit",
+                  "title": "Statistics trend chart",
+                  "issue": "example/app#17",
+                  "status": "In progress"
+                }
+              }
             ],
             "waits": []
           },
@@ -242,7 +266,11 @@
             "usual_seconds": null,
             "usual_count": 2,
             "blocked": [
-              { "kind": "pending", "text": "Waiting for a decision: Deploy to the test environment?" }
+              {
+                "kind": "pending",
+                "text": "Waiting for a decision: Deploy to the test environment?",
+                "item": null
+              }
             ],
             "waits": [
               {

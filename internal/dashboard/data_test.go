@@ -947,8 +947,24 @@ func dataAssertBlocked(t *testing.T, name string, got wireSlice[blockedEntry], w
 	if len(got) == 0 && len(want) == 0 {
 		return
 	}
-	if !reflect.DeepEqual([]blockedEntry(got), want) {
+	if len(got) != len(want) {
 		t.Errorf("%s = %#v, want %#v", name, []blockedEntry(got), want)
+		return
+	}
+	for i := range want {
+		if got[i].Kind != want[i].Kind || got[i].Text != want[i].Text {
+			t.Errorf("%s[%d] = %#v, want kind=%q text=%q", name, i, got[i], want[i].Kind, want[i].Text)
+			continue
+		}
+		if want[i].Item != nil {
+			if got[i].Item == nil {
+				t.Errorf("%s[%d].Item = nil, want %+v", name, i, *want[i].Item)
+				continue
+			}
+			dataAssertItem(t, name+" item", *got[i].Item, *want[i].Item)
+		} else if want[i].Kind == blockedKindPending && got[i].Item != nil {
+			t.Errorf("%s[%d].Item = %+v, want nil for pending", name, i, got[i].Item)
+		}
 	}
 }
 
@@ -1163,7 +1179,9 @@ func TestDataWalkthrough(t *testing.T) {
 	})
 	dataAssertPtrString(t, "unit18 session", unit18.Session, "engineer-2")
 	dataAssertBlocked(t, "unit18 blocked", unit18.Blocked, []blockedEntry{
-		{Kind: blockedKindDependency, Text: "waiting for Unit 17 to land"},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 17 to land", Item: &itemView{
+			ID: 17, Kind: ledger.KindUnit, Title: "Statistics trend chart", Issue: dataStrPtr("example/app#17"), Status: "In progress",
+		}},
 	})
 
 	unit19 := dataFindUnit(t, resp.Active, 19)
@@ -2190,6 +2208,103 @@ func TestDataBlocked(t *testing.T) {
 	}
 	if got, want := dataSortedIDs(dataRequestedIDs(f.led.getManyCalls)), []ledger.ItemID{23, 24}; !reflect.DeepEqual(got, want) {
 		t.Errorf("GetMany ids = %v, want [23 24]", got)
+	}
+}
+
+// TestDataBlockedItems checks structured dependency target views on active
+// root and task units, targets not otherwise open, and nil items for pending.
+func TestDataBlockedItems(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 2, Name: "engineer", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+	}
+	oldEnded := dataNow.Add(-30 * 24 * time.Hour)
+	f.led.items = []ledger.Item{
+		{
+			ID: 10, Project: app.ID, Kind: ledger.KindTask, Title: "task", Issue: 10,
+			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-2 * time.Hour),
+		},
+		{
+			ID: 11, Parent: 10, Project: app.ID, Kind: ledger.KindUnit, Title: "task unit", Issue: 11,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventDispatched,
+			StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 21, Project: app.ID, Kind: ledger.KindUnit, Title: "root unit", Issue: 21,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventDispatched,
+			StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 30, Project: app.ID, Kind: ledger.KindUnit, Title: "old target unit", Issue: 30,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventCompleted,
+			StatusAt: oldEnded, Ended: true, EndedAt: oldEnded,
+		},
+		{
+			ID: 40, Parent: 11, Project: app.ID, Kind: ledger.KindWorkItem, Title: "work item 40",
+			Owner: 1, Status: ledger.EventStarted, StatusAt: dataNow.Add(-time.Hour),
+		},
+	}
+	f.led.summaries = map[ledger.ItemID]string{10: "1 unit"}
+	f.led.blocked = map[ledger.ItemID]*ledger.Blocking{
+		11: {
+			Step:         ledger.StepStart,
+			Dependencies: []ledger.Dependency{{On: 40, Until: ledger.EventCompleted, Blocks: ledger.StepStart}},
+		},
+		21: {
+			Step:         ledger.StepStart,
+			Dependencies: []ledger.Dependency{{On: 30, Until: ledger.EventLanded, Blocks: ledger.StepStart}},
+		},
+	}
+	f.led.pendings = []ledger.Pending{
+		{
+			ID: 1, Project: app.ID, Item: 11, Kind: ledger.PendingDecision,
+			Question: "Task question", RaisedBy: 1, RaisedAt: dataNow.Add(-2 * time.Hour),
+		},
+		{
+			ID: 2, Project: app.ID, Item: 21, Kind: ledger.PendingBlocker,
+			Question: "Root question", RaisedBy: 1, RaisedAt: dataNow.Add(-time.Hour),
+		},
+	}
+
+	resp := f.readOK(t, "example/app")
+	taskUnit := dataFindUnit(t, resp.Active, 11)
+	dataAssertBlocked(t, "task unit blocked", taskUnit.Blocked, []blockedEntry{
+		{
+			Kind: blockedKindDependency, Text: "waiting for Work item 40 to complete",
+			Item: &itemView{
+				ID: 40, Kind: ledger.KindWorkItem, Title: "work item 40", Issue: nil, Status: "In progress",
+			},
+		},
+		{
+			Kind: blockedKindPending, Text: "Waiting for a decision: Task question",
+			Item: nil,
+		},
+	})
+	rootUnit := dataFindUnit(t, resp.Active, 21)
+	dataAssertBlocked(t, "root unit blocked", rootUnit.Blocked, []blockedEntry{
+		{
+			Kind: blockedKindDependency, Text: "waiting for Unit 30 to land",
+			Item: &itemView{
+				ID: 30, Kind: ledger.KindUnit, Title: "old target unit", Issue: dataStrPtr("example/app#30"), Status: "Completed",
+			},
+		},
+		{
+			Kind: blockedKindPending, Text: "Waiting for someone to resolve: Root question",
+			Item: nil,
+		},
+	})
+	if len(f.led.getCalls) != 0 {
+		t.Errorf("Get calls = %v, want none", f.led.getCalls)
+	}
+	if len(f.led.getManyCalls) != 1 {
+		t.Fatalf("GetMany calls = %+v, want one", f.led.getManyCalls)
+	}
+	if got, want := dataSortedIDs(dataRequestedIDs(f.led.getManyCalls)), []ledger.ItemID{30, 40}; !reflect.DeepEqual(got, want) {
+		t.Errorf("GetMany ids = %v, want %v", got, want)
 	}
 }
 

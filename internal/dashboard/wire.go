@@ -101,8 +101,9 @@ type waitEntry struct {
 }
 
 type blockedEntry struct {
-	Kind string `json:"kind"`
-	Text string `json:"text"`
+	Kind string    `json:"kind"`
+	Text string    `json:"text"`
+	Item *itemView `json:"item"`
 }
 
 type anomalyEntry struct {

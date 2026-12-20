@@ -79,6 +79,13 @@ func TestWireFilledResponse(t *testing.T) {
 		Issue:  wirePtr("example/app#9"),
 		Status: ledger.EventCreated.Label(),
 	}
+	blockedTarget := itemView{
+		ID:     ledger.ItemID(17),
+		Kind:   ledger.KindUnit,
+		Title:  "Statistics trend chart",
+		Issue:  wirePtr("example/app#17"),
+		Status: ledger.EventStarted.Label(),
+	}
 	conflictItem := itemView{
 		ID:     ledger.ItemID(12),
 		Kind:   ledger.KindUnit,
@@ -146,7 +153,7 @@ func TestWireFilledResponse(t *testing.T) {
 					UsualSeconds: wirePtr(int64(2700)),
 					UsualCount:   7,
 					Blocked: wireSlice[blockedEntry]{
-						{Kind: blockedKindDependency, Text: "waiting for Unit 17 to land"},
+						{Kind: blockedKindDependency, Text: "waiting for Unit 17 to land", Item: &blockedTarget},
 						{Kind: blockedKindPending, Text: "Waiting for a decision: Deploy to the test environment?"},
 					},
 					Waits: wireSlice[waitEntry]{
@@ -336,7 +343,7 @@ func TestWireFilledResponse(t *testing.T) {
         "item": {"id": 12, "kind": "unit", "title": "Embed web files", "issue": "example/app#12", "status": "Approved"},
         "session": "engineer-1", "session_role": "assignee",
         "status_at": "2026-12-17T09:20:00+08:00", "usual_seconds": 2700, "usual_count": 7,
-        "blocked": [{"kind": "dependency", "text": "waiting for Unit 17 to land"}, {"kind": "pending", "text": "Waiting for a decision: Deploy to the test environment?"}],
+        "blocked": [{"kind": "dependency", "text": "waiting for Unit 17 to land", "item": {"id": 17, "kind": "unit", "title": "Statistics trend chart", "issue": "example/app#17", "status": "In progress"}}, {"kind": "pending", "text": "Waiting for a decision: Deploy to the test environment?", "item": null}],
         "waits": [
           {"project": "example/app", "id": 2, "kind": "load", "waited_session": null, "waited_item": null,
            "reason": "two end-to-end test runs use all cores", "started_at": "2026-12-17T09:35:00+08:00", "work_item": null},
@@ -471,7 +478,7 @@ func TestWireZeroValues(t *testing.T) {
 		{
 			name:  "blockedEntry",
 			value: blockedEntry{},
-			want:  `{"kind": "", "text": ""}`,
+			want:  `{"kind": "", "text": "", "item": null}`,
 		},
 		{
 			name:  "waitEntry",

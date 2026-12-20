@@ -728,13 +728,21 @@ func (d *dataRead) readBlocked(unit ledger.Item) (wireSlice[blockedEntry], error
 			if dep.Met {
 				continue
 			}
-			target, err := d.loadItem(dep.On)
-			if err != nil {
-				return nil, err
+			var target ledger.Item
+			var item *itemView
+			if dep.On != 0 {
+				var err error
+				target, err = d.loadItem(dep.On)
+				if err != nil {
+					return nil, err
+				}
+				view := d.itemView(target)
+				item = &view
 			}
 			entries = append(entries, blockedEntry{
 				Kind: blockedKindDependency,
 				Text: d.dependencyText(unit.Project, dep, target),
+				Item: item,
 			})
 		}
 	}
