@@ -41,6 +41,14 @@
 - 判断哪些标签是状态标签。它由规则文件规定，见 [skill](design-skill.md)。
 - 读取 merge-train 的状态。
 
+### 共享 GitHub 客户端边界
+
+`external` 仍是服务访问 GitHub 和 git、读取 GitHub 凭据的唯一模块实现，其他业务模块不得绕过它直接使用内部的 GitHub 或 git 客户端。
+
+供合并列车（merge-train）使用的共享读写客户端位于子包 `internal/external/github/rest`，不通过 `external` 模块的对外接口暴露。它复用 `gh auth token --hostname github.com` 取得的凭据，凭据和错误文字中的秘密统一用 `[masked]` 脱敏；现有的 `external` 只读客户端的行为和对外接口不变。
+
+共享客户端为合并列车落地和清理提交预留了写操作，对应的只读例外和使用范围随任务 2、3 修订 PRD、CLAUDE.md 和 skill 文档。目前尚未接入 `train` 模块，服务仍只读 GitHub。
+
 ## 术语表
 
 | 术语 | English | 适用范围 | 定义 |
