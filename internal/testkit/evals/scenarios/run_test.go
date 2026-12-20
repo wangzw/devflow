@@ -330,8 +330,18 @@ type recordContentItem struct {
 	ref      string
 	id       int64
 	kind     ledger.Kind
+	status   string
 	events   []archLedgerEvent
 	children []archLedgerItem
+}
+
+func recordContentItemEnded(status string) bool {
+	switch status {
+	case string(ledger.EventWithdrawn.Label()), string(ledger.EventLanded.Label()), string(ledger.EventCompleted.Label()):
+		return true
+	default:
+		return false
+	}
 }
 
 type recordContentScope struct {
@@ -455,7 +465,7 @@ func recordReturnCountViolations(item recordContentItem, events []archLedgerEven
 }
 
 func recordWorkItemCountViolations(item recordContentItem, events []archLedgerEvent, scope recordContentScope) []string {
-	if item.kind != ledger.KindUnit {
+	if item.kind != ledger.KindUnit || recordContentItemEnded(item.status) {
 		return nil
 	}
 	idx := -1
@@ -555,7 +565,7 @@ func recordActionBy(a evals.Action) string {
 	return "session"
 }
 
-func recordActionItemEvents(rec evals.Record, issueLess map[int64]ledger.Kind, covered map[int64]bool) map[int64][]archLedgerEvent {
+func recordActionItemEvents(rec evals.Record, issueLess map[int64]archLedgerItem, covered map[int64]bool) map[int64][]archLedgerEvent {
 	out := map[int64][]archLedgerEvent{}
 	seen := map[int64]map[int64]bool{}
 	for _, a := range rec.Actions {
@@ -666,7 +676,7 @@ func recordContentViolations(rec evals.Record, rs *rules.Rules, scope recordCont
 			showRefs = append(showRefs, ref)
 		}
 		sort.Strings(showRefs)
-		issueLess := map[int64]ledger.Kind{}
+		issueLess := map[int64]archLedgerItem{}
 		covered := map[int64]bool{}
 		workItems := map[int64]map[int64]archLedgerItem{}
 		addWorkItem := func(parent int64, child archLedgerItem) {
@@ -683,7 +693,7 @@ func recordContentViolations(rec evals.Record, rs *rules.Rules, scope recordCont
 				addWorkItem(*item.Parent, item)
 			}
 			if item.Issue == nil {
-				issueLess[item.ID] = ledger.Kind(item.Kind)
+				issueLess[item.ID] = item
 			}
 		}
 		seen := make([]recordContentItem, 0, len(showRefs)+len(issueLess))
@@ -698,16 +708,17 @@ func recordContentViolations(rec evals.Record, rs *rules.Rules, scope recordCont
 					addWorkItem(show.Item.ID, child)
 				}
 				if child.Issue == nil {
-					issueLess[child.ID] = ledger.Kind(child.Kind)
+					issueLess[child.ID] = child
 				}
 			}
-			seen = append(seen, recordContentItem{project: project, ref: ref, id: show.Item.ID, kind: ledger.Kind(show.Item.Kind), events: show.Events})
+			seen = append(seen, recordContentItem{project: project, ref: ref, id: show.Item.ID, kind: ledger.Kind(show.Item.Kind), status: show.Item.Status, events: show.Events})
 		}
 		actionEvents := recordActionItemEvents(rec, issueLess, covered)
-		for id, kind := range issueLess {
+		for id, item := range issueLess {
 			if covered[id] {
 				continue
 			}
+			kind := ledger.Kind(item.Kind)
 			if kind == "" {
 				continue
 			}
@@ -720,6 +731,7 @@ func recordContentViolations(rec evals.Record, rs *rules.Rules, scope recordCont
 				ref:      fmt.Sprintf("#%d", id),
 				id:       id,
 				kind:     kind,
+				status:   item.Status,
 				events:   actionEvents[id],
 				children: children,
 			})
@@ -816,16 +828,21 @@ func recordSyntheticSnapshot(t *testing.T, project string, items []archLedgerIte
 	return evals.Record{Ledger: raw, Actions: actions}
 }
 
-func recordSyntheticUnit(t *testing.T, project, ref string, events []archLedgerEvent, children []archLedgerItem) evals.Record {
+func recordSyntheticUnitWithStatus(t *testing.T, project, ref, status string, events []archLedgerEvent, children []archLedgerItem) evals.Record {
 	t.Helper()
 	issue := project + ref
+	item := archLedgerItem{ID: 1, Kind: string(ledger.KindUnit), Title: "Synthetic unit", Issue: &issue, Status: status}
 	show := archLedgerShow{
-		Item:     archLedgerItem{ID: 1, Kind: string(ledger.KindUnit), Title: "Synthetic unit", Issue: &issue, Status: "Dispatched"},
+		Item:     item,
 		Events:   events,
 		Children: children,
 	}
-	item := archLedgerItem{ID: 1, Kind: string(ledger.KindUnit), Title: "Synthetic unit", Issue: &issue, Status: "Dispatched"}
 	return recordSyntheticSnapshot(t, project, []archLedgerItem{item}, map[string]archLedgerShow{ref: show}, nil)
+}
+
+func recordSyntheticUnit(t *testing.T, project, ref string, events []archLedgerEvent, children []archLedgerItem) evals.Record {
+	t.Helper()
+	return recordSyntheticUnitWithStatus(t, project, ref, "Dispatched", events, children)
 }
 
 func recordContentTestViolations(t *testing.T, rec evals.Record, rs *rules.Rules) []string {
@@ -938,6 +955,20 @@ func TestRecordsContentRulesRejectsViolations(t *testing.T) {
 		}
 		if !recordContentHas(got, "plan-declared-items=1", "0 work items") {
 			t.Errorf("violations = %v, want work-item count mismatch with no work items", got)
+		}
+	})
+
+	t.Run("withdrawn unit plan work item mismatch ignored", func(t *testing.T) {
+		since := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+		rec := recordSyntheticUnitWithStatus(t, "acme/demo", "#1", string(ledger.EventWithdrawn.Label()), []archLedgerEvent{
+			{ID: 1, Event: "created", By: "architect-a", Reason: "Create the unit", At: since},
+			{ID: 2, Event: "dispatched", By: "architect-a", At: since.Add(time.Minute), Metrics: map[string]float64{
+				"plan-declared-items": 2, "plan-code-lines": 10, "plan-files": 1,
+			}},
+			{ID: 3, Event: "withdrawn", By: "architect-a", At: since.Add(2 * time.Minute)},
+		}, []archLedgerItem{{ID: 2, Kind: string(ledger.KindWorkItem), Title: "Work", Status: string(ledger.EventWithdrawn.Label())}})
+		if got := recordContentTestViolations(t, rec, rs); len(got) != 0 {
+			t.Errorf("violations = %v, want none for withdrawn unit", got)
 		}
 	})
 
