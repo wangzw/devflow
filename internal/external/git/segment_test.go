@@ -334,8 +334,12 @@ func TestFetchCommitsFallbackFetchesHeads(t *testing.T) {
 		}
 	}
 	for _, kv := range [][2]string{
+		// git 2.56 and later require a command for every configured hook event.
+		{"hook.a=b.command", "true"},
 		{"hook.a=b.event", "reference-transaction"},
+		{"hook.simple.command", "true"},
 		{"hook.simple.event", "reference-transaction"},
+		{"hook.my.hook name.command", "true"},
 		{"hook.my.hook name.event", "reference-transaction"},
 	} {
 		if _, err := runGitAllowFail(t, f.clone, "config", kv[0], kv[1]); err != nil {
