@@ -283,11 +283,22 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 	if err = d.loadBlocking(activePlan.unfinishedUnits); err != nil {
 		return response{}, err
 	}
-	finished, err := d.readFinished()
+	finishedData, err := d.loadFinished()
 	if err != nil {
 		return response{}, err
 	}
+	if !finishedData.cached {
+		for _, item := range finishedData.items {
+			if item.Kind == ledger.KindUnit && item.Parent != 0 {
+				activePlan.finishedParentIDs = append(activePlan.finishedParentIDs, item.Parent)
+			}
+		}
+	}
 	if err = d.prefetchItems(activePlan); err != nil {
+		return response{}, err
+	}
+	finished, err := d.buildFinished(finishedData)
+	if err != nil {
 		return response{}, err
 	}
 	active, err := d.buildActive(activePlan)
@@ -407,14 +418,15 @@ func dataTaskChildQueries(items []ledger.Item) []dataTaskChildQuery {
 }
 
 type dataActivePlan struct {
-	unfinishedTasks []ledger.Item
-	unfinishedUnits []ledger.Item
-	taskList        []ledger.Item
-	taskIDs         map[ledger.ItemID]bool
-	children        map[ledger.ItemID][]ledger.Item
-	allChildren     map[ledger.ItemID][]ledger.Item
-	rootUnits       []ledger.Item
-	parentIDs       []ledger.ItemID
+	unfinishedTasks   []ledger.Item
+	unfinishedUnits   []ledger.Item
+	taskList          []ledger.Item
+	taskIDs           map[ledger.ItemID]bool
+	children          map[ledger.ItemID][]ledger.Item
+	allChildren       map[ledger.ItemID][]ledger.Item
+	rootUnits         []ledger.Item
+	parentIDs         []ledger.ItemID
+	finishedParentIDs []ledger.ItemID
 }
 
 func (d *dataRead) planActive(activeItems []ledger.Item) dataActivePlan {
@@ -514,6 +526,9 @@ func (d *dataRead) referencedItemIDs(plan dataActivePlan) []ledger.ItemID {
 		ids = append(ids, id)
 	}
 	for _, id := range plan.parentIDs {
+		add(id)
+	}
+	for _, id := range plan.finishedParentIDs {
 		add(id)
 	}
 	for _, unit := range plan.unfinishedUnits {
@@ -770,13 +785,19 @@ func dataPendingBlockedText(pending ledger.Pending) string {
 	}
 }
 
-func (d *dataRead) readFinished() (wireSlice[finishedEntry], error) {
+type dataFinished struct {
+	cachedEntries wireSlice[finishedEntry]
+	items         []ledger.Item
+	validUntil    time.Time
+	cached        bool
+}
+
+func (d *dataRead) loadFinished() (dataFinished, error) {
 	if entries, ok := d.r.finishedCache.get(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", "", d.now); ok {
-		return entries, nil
+		return dataFinished{cachedEntries: entries, cached: true}, nil
 	}
-	entries := make(wireSlice[finishedEntry], 0)
+	finished := dataFinished{validUntil: d.nextDay}
 	endedTrue := true
-	validUntil := d.nextDay
 	for _, p := range d.scope {
 		items, err := d.r.ledger.List(d.tx, ledger.Filter{
 			Project:    p.ID,
@@ -785,19 +806,40 @@ func (d *dataRead) readFinished() (wireSlice[finishedEntry], error) {
 			EndedSince: d.recentStart,
 		})
 		if err != nil {
-			return nil, err
+			return dataFinished{}, err
 		}
 		d.remember(items...)
 		for _, item := range items {
-			if horizon := item.EndedAt.Add(dataRecentWindow); horizon.Before(validUntil) {
-				validUntil = horizon
+			if horizon := item.EndedAt.Add(dataRecentWindow); horizon.Before(finished.validUntil) {
+				finished.validUntil = horizon
 			}
-			entries = append(entries, finishedEntry{
-				Project: d.projectNames[item.Project],
-				Item:    d.itemView(item),
-				EndedAt: clock.Local(item.EndedAt),
-			})
 		}
+		finished.items = append(finished.items, items...)
+	}
+	return finished, nil
+}
+
+func (d *dataRead) buildFinished(finished dataFinished) (wireSlice[finishedEntry], error) {
+	if finished.cached {
+		return finished.cachedEntries, nil
+	}
+	entries := make(wireSlice[finishedEntry], 0, len(finished.items))
+	for _, item := range finished.items {
+		var task *itemView
+		if item.Kind == ledger.KindUnit && item.Parent != 0 {
+			parent, err := d.loadItem(item.Parent)
+			if err != nil {
+				return nil, err
+			}
+			view := d.itemView(parent)
+			task = &view
+		}
+		entries = append(entries, finishedEntry{
+			Project: d.projectNames[item.Project],
+			Item:    d.itemView(item),
+			EndedAt: clock.Local(item.EndedAt),
+			Task:    task,
+		})
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
 		if !entries[i].EndedAt.Equal(entries[j].EndedAt) {
@@ -808,7 +850,7 @@ func (d *dataRead) readFinished() (wireSlice[finishedEntry], error) {
 		}
 		return entries[i].Item.ID < entries[j].Item.ID
 	})
-	d.r.finishedCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", "", d.now, validUntil, entries)
+	d.r.finishedCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", "", d.now, finished.validUntil, entries)
 	return entries, nil
 }
 

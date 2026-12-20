@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wangzw/devflow/internal/ledger"
 )
@@ -106,6 +107,65 @@ func TestContractPageSamples(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Fatalf("no page samples in %s", dir)
+	}
+}
+
+func TestContractFinishedTaskRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	endedAt := time.Date(2026, 12, 16, 15, 45, 0, 0, time.UTC)
+	task := itemView{
+		ID: 9, Kind: ledger.KindTask, Title: "task", Issue: wirePtr("example/app#9"), Status: "In progress",
+	}
+	resp := response{
+		Finished: wireSlice[finishedEntry]{
+			{
+				Project: "example/app",
+				Item: itemView{
+					ID: 11, Kind: ledger.KindUnit, Title: "unit", Issue: wirePtr("example/app#11"), Status: "Landed",
+				},
+				EndedAt: endedAt,
+				Task:    &task,
+			},
+			{
+				Project: "example/app",
+				Item: itemView{
+					ID: 30, Kind: ledger.KindTask, Title: "finished task", Issue: wirePtr("example/app#30"), Status: "Completed",
+				},
+				EndedAt: endedAt.Add(-time.Hour),
+				Task:    nil,
+			},
+		},
+	}
+	encoded, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshaling response: %v", err)
+	}
+	if !strings.Contains(string(encoded), `"task":null`) {
+		t.Errorf("marshaled finished task entry missing explicit null: %s", encoded)
+	}
+	var decoded response
+	if err = contractDecodeStrict(encoded, &decoded); err != nil {
+		t.Fatalf("strict decode of finished task response: %v", err)
+	}
+	if len(decoded.Finished) != 2 || decoded.Finished[0].Task == nil || decoded.Finished[1].Task != nil {
+		t.Fatalf("decoded finished tasks = %+v, want non-nil then nil", decoded.Finished)
+	}
+	dataAssertItem(t, "decoded finished task", *decoded.Finished[0].Task, task)
+	roundTrip, err := json.Marshal(decoded)
+	if err != nil {
+		t.Fatalf("marshaling decoded response: %v", err)
+	}
+	wantValue, err := contractDecodeJSON(encoded)
+	if err != nil {
+		t.Fatalf("decoding original JSON: %v", err)
+	}
+	gotValue, err := contractDecodeJSON(roundTrip)
+	if err != nil {
+		t.Fatalf("decoding round-trip JSON: %v", err)
+	}
+	if diff := contractJSONDiff(wantValue, gotValue, "$"); diff != "" {
+		t.Errorf("finished task content changed after round-trip: %s", diff)
 	}
 }
 

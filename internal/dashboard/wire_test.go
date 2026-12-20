@@ -72,6 +72,13 @@ func TestWireFilledResponse(t *testing.T) {
 		Title: "Export CSV",
 		Issue: nil,
 	}
+	finishedTask := itemView{
+		ID:     ledger.ItemID(9),
+		Kind:   ledger.KindTask,
+		Title:  "Deliver the Dashboard web page",
+		Issue:  wirePtr("example/app#9"),
+		Status: ledger.EventCreated.Label(),
+	}
 	conflictItem := itemView{
 		ID:     ledger.ItemID(12),
 		Kind:   ledger.KindUnit,
@@ -246,6 +253,7 @@ func TestWireFilledResponse(t *testing.T) {
 				Status: ledger.EventLanded.Label(),
 			},
 			EndedAt: endedAt,
+			Task:    &finishedTask,
 		}},
 		Decisions: wireSlice[decisionEntry]{{
 			Project:     "example/app",
@@ -364,6 +372,7 @@ func TestWireFilledResponse(t *testing.T) {
   "finished": [{
     "project": "example/app",
     "item": {"id": 13, "kind": "unit", "title": "Browser test harness", "issue": "example/app#13", "status": "Landed"},
+    "task": {"id": 9, "kind": "task", "title": "Deliver the Dashboard web page", "issue": "example/app#9", "status": "Created"},
     "ended_at": "2026-12-16T15:45:00+08:00"
   }],
   "decisions": [{
@@ -541,7 +550,7 @@ func TestWireZeroValues(t *testing.T) {
 		{
 			name:  "finishedEntry",
 			value: finishedEntry{},
-			want:  `{"project": "", "item": ` + zeroItem + `, "ended_at": "` + zeroTime + `"}`,
+			want:  `{"project": "", "item": ` + zeroItem + `, "ended_at": "` + zeroTime + `", "task": null}`,
 		},
 		{
 			name:  "decisionEntry",

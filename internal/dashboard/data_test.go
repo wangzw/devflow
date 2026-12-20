@@ -2463,6 +2463,100 @@ func TestDataFinishedAndDecisions(t *testing.T) {
 	}
 }
 
+// TestDataFinishedTask checks that finished units carry their owning task even
+// when the task ended outside the finished window, and finished tasks and
+// parentless units have no task.
+func TestDataFinishedTask(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+	}
+	oldEnded := dataNow.Add(-30 * 24 * time.Hour)
+	f.led.items = []ledger.Item{
+		{
+			ID: 10, Project: app.ID, Kind: ledger.KindTask, Title: "open parent", Issue: 10,
+			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 20, Project: app.ID, Kind: ledger.KindTask, Title: "old ended parent", Issue: 20,
+			Owner: 1, Status: ledger.EventCompleted, StatusAt: oldEnded,
+			Ended: true, EndedAt: oldEnded,
+		},
+		{
+			ID: 30, Project: app.ID, Kind: ledger.KindTask, Title: "recent ended task", Issue: 30,
+			Owner: 1, Status: ledger.EventCompleted, StatusAt: dataNow.Add(-90 * time.Minute),
+			Ended: true, EndedAt: dataNow.Add(-90 * time.Minute),
+		},
+		{
+			ID: 11, Parent: 10, Project: app.ID, Kind: ledger.KindUnit, Title: "unit under open task", Issue: 11,
+			Owner: 1, Assignee: 1, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: dataNow.Add(-time.Hour), Ended: true, EndedAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 12, Parent: 20, Project: app.ID, Kind: ledger.KindUnit, Title: "unit under old ended task", Issue: 12,
+			Owner: 1, Assignee: 1, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: dataNow.Add(-2 * time.Hour), Ended: true, EndedAt: dataNow.Add(-2 * time.Hour),
+		},
+		{
+			ID: 13, Parent: 30, Project: app.ID, Kind: ledger.KindUnit, Title: "unit under recent ended task", Issue: 13,
+			Owner: 1, Assignee: 1, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: dataNow.Add(-3 * time.Hour), Ended: true, EndedAt: dataNow.Add(-3 * time.Hour),
+		},
+		{
+			ID: 14, Project: app.ID, Kind: ledger.KindUnit, Title: "unit without task", Issue: 14,
+			Owner: 1, Assignee: 1, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: dataNow.Add(-4 * time.Hour), Ended: true, EndedAt: dataNow.Add(-4 * time.Hour),
+		},
+	}
+	f.led.summaries = map[ledger.ItemID]string{10: "1 unit"}
+
+	resp := f.readOK(t, "")
+	wantIDs := []ledger.ItemID{11, 30, 12, 13, 14}
+	if len(resp.Finished) != len(wantIDs) {
+		t.Fatalf("finished = %+v, want ids %v", resp.Finished, wantIDs)
+	}
+	byID := make(map[ledger.ItemID]finishedEntry, len(resp.Finished))
+	for i, id := range wantIDs {
+		if resp.Finished[i].Item.ID != id {
+			t.Errorf("finished[%d].Item.ID = %d, want %d", i, resp.Finished[i].Item.ID, id)
+		}
+		byID[resp.Finished[i].Item.ID] = resp.Finished[i]
+	}
+
+	wantTasks := map[ledger.ItemID]*itemView{
+		11: {ID: 10, Kind: ledger.KindTask, Title: "open parent", Issue: dataStrPtr("example/app#10"), Status: "Created"},
+		12: {ID: 20, Kind: ledger.KindTask, Title: "old ended parent", Issue: dataStrPtr("example/app#20"), Status: "Completed"},
+		13: {ID: 30, Kind: ledger.KindTask, Title: "recent ended task", Issue: dataStrPtr("example/app#30"), Status: "Completed"},
+	}
+	for id, want := range wantTasks {
+		entry := byID[id]
+		if entry.Task == nil {
+			t.Fatalf("finished unit %d task = nil, want %+v", id, want)
+		}
+		dataAssertItem(t, "finished task", *entry.Task, *want)
+	}
+	if byID[30].Task != nil || byID[14].Task != nil {
+		t.Errorf("finished task/unit task = %+v / %+v, want nil", byID[30].Task, byID[14].Task)
+	}
+	if len(f.led.getCalls) != 0 {
+		t.Errorf("Get calls = %v, want none", f.led.getCalls)
+	}
+	if len(f.led.getManyCalls) != 1 {
+		t.Fatalf("GetMany calls = %+v, want one", f.led.getManyCalls)
+	}
+	if got, want := dataSortedIDs(dataRequestedIDs(f.led.getManyCalls)), []ledger.ItemID{20}; !reflect.DeepEqual(got, want) {
+		t.Errorf("GetMany ids = %v, want %v", got, want)
+	}
+
+	warm := f.readOK(t, "")
+	if !reflect.DeepEqual(warm.Finished, resp.Finished) {
+		t.Errorf("cached finished = %+v, want %+v", warm.Finished, resp.Finished)
+	}
+}
+
 // TestDataDecisionSourceAndCorrection checks that decisions carry their source
 // and correction time, with uncorrected decisions left null and corrected ones
 // converted to local time.

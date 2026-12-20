@@ -453,6 +453,13 @@
         "issue": "example/app#13",
         "status": "Landed"
       },
+      "task": {
+        "id": 9,
+        "kind": "task",
+        "title": "Deliver the Dashboard web page",
+        "issue": "example/app#9",
+        "status": "In progress"
+      },
       "ended_at": "2026-12-16T15:45:00+08:00"
     },
     {
@@ -463,6 +470,13 @@
         "title": "Embedding web files and response headers",
         "issue": "example/app#11",
         "status": "Landed"
+      },
+      "task": {
+        "id": 9,
+        "kind": "task",
+        "title": "Deliver the Dashboard web page",
+        "issue": "example/app#9",
+        "status": "In progress"
       },
       "ended_at": "2026-12-16T11:30:00+08:00"
     }

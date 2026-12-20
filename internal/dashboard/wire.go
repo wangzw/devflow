@@ -190,6 +190,7 @@ type finishedEntry struct {
 	Project string    `json:"project"`
 	Item    itemView  `json:"item"`
 	EndedAt time.Time `json:"ended_at"`
+	Task    *itemView `json:"task"`
 }
 
 type decisionEntry struct {
