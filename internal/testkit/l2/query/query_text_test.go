@@ -354,6 +354,25 @@ func runQueryResponsesNoNextStep(t *testing.T, h *testkit.Harness) {
 			observed[item.Status] = true
 		}
 	}
+	wantChanges := map[int64]map[string]string{
+		units["landed"]: {
+			"created": "none", "dispatched": "none", "started": "none",
+			"submitted": "no-commits", "approved": "no-commits", "boarded": "ready", "landed": "none",
+		},
+		units["completed"]: {
+			"created": "none", "dispatched": "none", "started": "none",
+			"submitted": "no-commits", "approved": "no-commits", "completed": "none",
+		},
+		units["withdrawn"]: {
+			"created": "none", "withdrawn": "none",
+		},
+		units["in_progress"]: {
+			"created": "none", "dispatched": "none", "started": "none", "replanned": "none",
+		},
+		task: {
+			"created": "none",
+		},
+	}
 	var taskItem showItemResponse
 	for i, expectation := range itemQueries {
 		var out showItemResponse
@@ -365,6 +384,31 @@ func runQueryResponsesNoNextStep(t *testing.T, h *testkit.Harness) {
 		}
 		if out.Item.Status != expectation.want {
 			t.Fatalf("item %d status = %q, want %q", expectation.key, out.Item.Status, expectation.want)
+		}
+		label := fmt.Sprintf("ledger.show item %d", expectation.key)
+		rawEvents := rawEventObjects(t, label, queryResults[i+1].Body, len(out.Events))
+		want := wantChanges[expectation.key]
+		if len(out.Events) != len(want) {
+			t.Fatalf("%s events = %d, want %d", label, len(out.Events), len(want))
+		}
+		seen := make(map[string]bool, len(want))
+		for j, event := range out.Events {
+			wantChange, ok := want[event.Event]
+			if !ok || seen[event.Event] {
+				t.Fatalf("%s unexpected event %q", label, event.Event)
+			}
+			seen[event.Event] = true
+			eventLabel := label + " " + event.Event
+			switch wantChange {
+			case "none":
+				assertNoEventChange(t, eventLabel, event, rawEvents[j])
+			case "no-commits":
+				assertEventChangeStateOnly(t, eventLabel, event, rawEvents[j], "no-commits")
+			case "ready":
+				assertEventReadyChange(t, eventLabel, event, rawEvents[j], base, commit, 1)
+			default:
+				t.Fatalf("%s unrecognized change expectation %q", eventLabel, wantChange)
+			}
 		}
 		observed[out.Item.Status] = true
 		if expectation.key == task {

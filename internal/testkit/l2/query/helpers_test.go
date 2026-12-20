@@ -127,6 +127,17 @@ type deletedWire struct {
 	Reason string    `json:"reason"`
 }
 
+type changeWire struct {
+	State        string  `json:"state"`
+	Base         *string `json:"base"`
+	Tip          *string `json:"tip"`
+	Version      *int    `json:"version"`
+	Rules        *string `json:"rules"`
+	ObjectFormat *string `json:"object_format"`
+	Digest       *string `json:"digest"`
+	Files        *int    `json:"files"`
+}
+
 type eventWire struct {
 	ID          int64              `json:"id"`
 	At          time.Time          `json:"at"`
@@ -141,6 +152,7 @@ type eventWire struct {
 	Causes      []causeWire        `json:"causes"`
 	OccurredAt  *time.Time         `json:"occurred_at"`
 	Size        json.RawMessage    `json:"size"`
+	Change      *changeWire        `json:"change"`
 	CommitAt    *time.Time         `json:"commit_at"`
 	Metrics     map[string]float64 `json:"metrics"`
 	Corrections []correctionWire   `json:"corrections"`
@@ -568,6 +580,99 @@ func assertNull(t *testing.T, label string, raw json.RawMessage) {
 	if got := strings.TrimSpace(string(raw)); got != "null" {
 		t.Fatalf("%s = %s, want null", label, got)
 	}
+}
+
+func rawEventObjects(t *testing.T, label string, raw []byte, want int) []map[string]json.RawMessage {
+	t.Helper()
+	rawEvents := rawArray(t, rawObject(t, raw)["events"])
+	if len(rawEvents) != want {
+		t.Fatalf("%s returned %d raw events, want %d", label, len(rawEvents), want)
+	}
+	objects := make([]map[string]json.RawMessage, len(rawEvents))
+	for i, rawEvent := range rawEvents {
+		objects[i] = rawObject(t, rawEvent)
+	}
+	return objects
+}
+
+func assertNoEventChange(t *testing.T, label string, event eventWire, rawEvent map[string]json.RawMessage) {
+	t.Helper()
+	if event.Change != nil {
+		t.Fatalf("%s change = %+v, want absent", label, event.Change)
+	}
+	if rawChange, ok := rawEvent["change"]; ok {
+		t.Fatalf("%s raw change = %s, want absent", label, rawChange)
+	}
+}
+
+func assertEventChangeStateOnly(t *testing.T, label string, event eventWire, rawEvent map[string]json.RawMessage, state string) {
+	t.Helper()
+	change := event.Change
+	if change == nil {
+		t.Fatalf("%s change is absent, want state %q", label, state)
+	}
+	if change.State != state || change.Base != nil || change.Tip != nil || change.Version != nil ||
+		change.Rules != nil || change.ObjectFormat != nil || change.Digest != nil || change.Files != nil {
+		t.Fatalf("%s change = %+v, want only state %q", label, change, state)
+	}
+	rawChange, ok := rawEvent["change"]
+	if !ok {
+		t.Fatalf("%s raw change is absent, want state %q", label, state)
+	}
+	changeObj := assertKeys(t, label+" change", rawChange, "state")
+	var rawState string
+	if err := json.Unmarshal(changeObj["state"], &rawState); err != nil {
+		t.Fatalf("%s change.state: %v", label, err)
+	}
+	if rawState != state {
+		t.Fatalf("%s change.state = %q, want %q", label, rawState, state)
+	}
+}
+
+func assertEventReadyChange(t *testing.T, label string, event eventWire, rawEvent map[string]json.RawMessage, wantBase, wantTip string, wantFiles int) {
+	t.Helper()
+	change := event.Change
+	if change == nil {
+		t.Fatalf("%s change is absent, want ready", label)
+	}
+	if change.State != "ready" {
+		t.Fatalf("%s change.state = %q, want ready", label, change.State)
+	}
+	if change.Base == nil || *change.Base != wantBase {
+		t.Fatalf("%s change.base = %v, want %q", label, change.Base, wantBase)
+	}
+	if change.Tip == nil || *change.Tip != wantTip {
+		t.Fatalf("%s change.tip = %v, want %q", label, change.Tip, wantTip)
+	}
+	if change.Version == nil || *change.Version != 1 {
+		t.Fatalf("%s change.version = %v, want 1", label, change.Version)
+	}
+	if change.Rules == nil || *change.Rules != "strict-tree-delta-v1" {
+		t.Fatalf("%s change.rules = %v, want strict-tree-delta-v1", label, change.Rules)
+	}
+	if change.ObjectFormat == nil || *change.ObjectFormat != "sha1" {
+		t.Fatalf("%s change.object_format = %v, want sha1", label, change.ObjectFormat)
+	}
+	if change.Digest == nil || !isLowerHexSHA256(*change.Digest) {
+		t.Fatalf("%s change.digest = %v, want 64 lowercase hex characters", label, change.Digest)
+	}
+	if change.Files == nil || *change.Files != wantFiles {
+		t.Fatalf("%s change.files = %v, want %d", label, change.Files, wantFiles)
+	}
+	assertKeys(t, label+" change", rawEvent["change"],
+		"state", "base", "tip", "version", "rules", "object_format", "digest", "files")
+}
+
+func isLowerHexSHA256(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for _, r := range value {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func assertAbsentOrNull(t *testing.T, label string, obj map[string]json.RawMessage, key string) {

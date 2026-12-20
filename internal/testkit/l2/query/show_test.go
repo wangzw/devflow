@@ -912,6 +912,33 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 		requireSameLocalTime(t, "dependent status_at", depShow.Item.StatusAt, tApprove)
 		requireSameLocalTime(t, "dependent blocked.since", depShow.Item.Blocked.Since, tApprove)
 		depRoot := rawObject(t, depRaw)
+		depEventsRaw := rawEventObjects(t, "dependent show", depRaw, len(depShow.Events))
+		wantDepEvents := []struct {
+			kind   string
+			change string
+		}{
+			{"created", "none"},
+			{"dispatched", "none"},
+			{"started", "none"},
+			{"submitted", "no-commits"},
+			{"approved", "no-commits"},
+		}
+		if len(depShow.Events) != len(wantDepEvents) {
+			t.Fatalf("dependent events = %+v, want %d", depShow.Events, len(wantDepEvents))
+		}
+		for i, want := range wantDepEvents {
+			event := depShow.Events[i]
+			if event.Event != want.kind {
+				t.Fatalf("dependent event %d = %q, want %q", i, event.Event, want.kind)
+			}
+			label := "dependent " + want.kind + " event"
+			switch want.change {
+			case "none":
+				assertNoEventChange(t, label, event, depEventsRaw[i])
+			case "no-commits":
+				assertEventChangeStateOnly(t, label, event, depEventsRaw[i], "no-commits")
+			}
+		}
 		blockedRaw := rawObject(t, depRoot["item"])["blocked"]
 		assertKeys(t, "blocked", blockedRaw, "step", "since")
 		if len(depShow.Dependencies) != 1 || depShow.Dependencies[0].On.ID != unit ||

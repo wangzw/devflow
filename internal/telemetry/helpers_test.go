@@ -99,6 +99,10 @@ func (ledgerTestExternal) ChangeSize(context.Context, external.ProjectID, string
 	return external.Size{}, nil
 }
 
+func (ledgerTestExternal) ChangeIdentity(context.Context, external.ProjectID, string, string) (external.ChangeIdentity, error) {
+	return external.ChangeIdentity{}, nil
+}
+
 type ledgerTestSessions struct {
 	session.Service
 }
