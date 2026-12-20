@@ -110,7 +110,7 @@ func TestPageSectionOrder(t *testing.T) {
 	h.Settle()
 
 	ctx := browser.New(t, browser.WithManualTimers())
-	pageSetBrowserTimezone(t, ctx, "Asia/Shanghai")
+	pageSetBrowserTimezone(t, ctx, pageBrowserTimezone)
 	pageNavigate(t, ctx, h.URL()+"/")
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
 	pageWaitTextContains(t, ctx, 10*time.Second, "waiting entry",
@@ -152,11 +152,11 @@ func TestPageSectionOrder(t *testing.T) {
 	if got := strings.TrimSpace(pageText(t, ctx, userSelector+" .choice")); got != "JSON" {
 		t.Errorf("page: user decision choice = %q, want JSON", got)
 	}
-	wantAt := pageLocalTime(userDecisionAt)
+	wantAt := pageLocalTime(t, userDecisionAt, pageBrowserTimezone)
 	if got := strings.TrimSpace(pageText(t, ctx, userSelector+" .at")); got != wantAt {
 		t.Errorf("page: user decision time = %q, want %q", got, wantAt)
 	}
-	wantCorrected := pageLocalTime(correctedAt)
+	wantCorrected := pageLocalTime(t, correctedAt, pageBrowserTimezone)
 	if got := strings.TrimSpace(pageText(t, ctx, userSelector+" .corrected-at")); got != wantCorrected {
 		t.Errorf("page: user decision corrected time = %q, want %q", got, wantCorrected)
 	}

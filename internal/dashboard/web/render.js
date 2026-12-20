@@ -1196,14 +1196,6 @@ function keyedDetails(className, key) {
   return details;
 }
 
-function keyedSummary(key, text, className) {
-  const summary = keyedSummaryNode(key, className);
-  if (text !== undefined && text !== null) {
-    summary.textContent = String(text);
-  }
-  return summary;
-}
-
 function keyedSummaryNode(key, className) {
   const summary = makeElement("summary", className);
   if (key) {

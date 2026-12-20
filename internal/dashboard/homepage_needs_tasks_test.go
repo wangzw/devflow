@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/chromedp/chromedp"
 )
 
 type homepageNTCard struct {
@@ -464,6 +466,101 @@ func TestHomepageTasksProgressSegmentsAndCounts(t *testing.T) {
 	// Task-level open waits are rendered with the task and expandable body.
 	waits := queryText(t, ctx, rowSel+" .task-waits")
 	assertContains(t, waits, "Waiting for an answer from architect: Which deployment environment?, 20 minutes", "task waits")
+}
+
+// TestHomepageTasksProgressBarFitsManyUnits checks a task progress bar with
+// more than thirty units stays inside the row without horizontal overflow or
+// overlapping segments at desktop and 360px viewport widths.
+func TestHomepageTasksProgressBarFitsManyUnits(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	statuses := []string{"Landed", "Boarded", "Submitted", "In progress", "Dispatched", "Created"}
+	const unitCount = 36
+	units := make([]any, 0, unitCount)
+	for i := 0; i < unitCount; i++ {
+		units = append(units, homepageNTUnit(i+1, "example/app", statuses[i%len(statuses)]))
+	}
+	task := map[string]any{
+		"project":      "example/app",
+		"item":         homepageNTItem(9, "task", "Wide progress task", "example/app#9", "In progress"),
+		"owner":        "architect",
+		"summary":      "36 units",
+		"waits":        []any{},
+		"units":        units[:6],
+		"total_units":  unitCount,
+		"landed_units": 6,
+		"all_units":    units,
+	}
+	renderValue(t, ctx, homepageNTData(nil, []any{task}, nil, nil), "example/app")
+
+	rowSel := `#tasks details[data-key="task:example/app:9"]`
+	if got := countNodes(t, ctx, rowSel+" > summary .progress-bar .progress-segment"); got != unitCount {
+		t.Fatalf("progress segment count = %d, want %d", got, unitCount)
+	}
+
+	type progressRect struct {
+		Left  float64 `json:"left"`
+		Right float64 `json:"right"`
+		Width float64 `json:"width"`
+	}
+	type progressMetrics struct {
+		ScrollWidth     int            `json:"scrollWidth"`
+		BodyScrollWidth int            `json:"bodyScrollWidth"`
+		InnerWidth      int            `json:"innerWidth"`
+		Bar             progressRect   `json:"bar"`
+		Segments        []progressRect `json:"segments"`
+	}
+	for _, tc := range []struct {
+		name  string
+		width int
+	}{
+		{name: "desktop", width: 1280},
+		{name: "narrow", width: 360},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(tc.width), 800)); err != nil {
+				t.Fatalf("failed to set viewport: %v", err)
+			}
+			evalValue[bool](t, ctx, `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`)
+			metrics := evalValue[progressMetrics](t, ctx, fmt.Sprintf(`(() => {
+				const bar = document.querySelector(%s);
+				const rect = (el) => {
+					const r = el.getBoundingClientRect();
+					return { left: r.left, right: r.right, width: r.width };
+				};
+				return {
+					scrollWidth: document.documentElement.scrollWidth,
+					bodyScrollWidth: document.body.scrollWidth,
+					innerWidth: window.innerWidth,
+					bar: rect(bar),
+					segments: Array.from(bar.querySelectorAll(".progress-segment")).map(rect),
+				};
+			})()`, jsLiteral(rowSel+" > summary .progress-bar")))
+			if metrics.InnerWidth != tc.width {
+				t.Errorf("viewport width = %d, want %d", metrics.InnerWidth, tc.width)
+			}
+			if metrics.ScrollWidth > metrics.InnerWidth || metrics.BodyScrollWidth > metrics.InnerWidth {
+				t.Errorf("page scrollWidth = %d / %d, greater than viewport %d", metrics.ScrollWidth, metrics.BodyScrollWidth, metrics.InnerWidth)
+			}
+			if metrics.Bar.Width <= 0 || metrics.Bar.Left < -0.5 || metrics.Bar.Right > float64(metrics.InnerWidth)+0.5 {
+				t.Errorf("progress bar rect = %+v, want within viewport %d", metrics.Bar, metrics.InnerWidth)
+			}
+			if len(metrics.Segments) != unitCount {
+				t.Fatalf("measured segment count = %d, want %d", len(metrics.Segments), unitCount)
+			}
+			for i, segment := range metrics.Segments {
+				if segment.Width <= 0 {
+					t.Errorf("segment %d width = %f, want positive", i, segment.Width)
+				}
+				if segment.Left < metrics.Bar.Left-0.5 || segment.Right > metrics.Bar.Right+0.5 {
+					t.Errorf("segment %d rect = %+v, outside bar %+v", i, segment, metrics.Bar)
+				}
+				if i > 0 && segment.Left < metrics.Segments[i-1].Right-0.5 {
+					t.Errorf("segment %d rect = %+v overlaps previous %+v", i, segment, metrics.Segments[i-1])
+				}
+			}
+		})
+	}
 }
 
 // TestHomepageTasksExpansionListsAllUnits checks expansion shows every

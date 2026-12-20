@@ -501,7 +501,7 @@ func TestPageTelemetryMarker(t *testing.T) {
 	telemetryAdvanceTo(t, h, start.Add(10*time.Minute))
 
 	ctx := browser.New(t, browser.WithManualTimers())
-	pageSetBrowserTimezone(t, ctx, "Asia/Shanghai")
+	pageSetBrowserTimezone(t, ctx, pageBrowserTimezone)
 	pageNavigate(t, ctx, h.URL()+"/?project="+url.QueryEscape(dataApp))
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
 
@@ -523,7 +523,7 @@ func TestPageTelemetryMarker(t *testing.T) {
 		t.Errorf("engineer-page-on has %d no-telemetry markers, want 0", n)
 	}
 	onText := pageText(t, ctx, onSelector)
-	onRecorded := pageLocalTime(start)
+	onRecorded := pageLocalTime(t, start, pageBrowserTimezone)
 	for _, want := range []string{"owner of 1", "assignee of 1", "Last recorded", onRecorded} {
 		if !strings.Contains(onText, want) {
 			t.Errorf("engineer-page-on session should contain %q: %q", want, onText)

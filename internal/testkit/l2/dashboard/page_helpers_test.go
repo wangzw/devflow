@@ -228,8 +228,15 @@ func pageSetBrowserTimezone(t *testing.T, ctx context.Context, timezone string) 
 	}
 }
 
-func pageLocalTime(at time.Time) string {
-	local := at.In(time.Local)
+const pageBrowserTimezone = "Asia/Shanghai"
+
+func pageLocalTime(t *testing.T, at time.Time, timezone string) string {
+	t.Helper()
+	location, err := time.LoadLocation(timezone)
+	if err != nil {
+		t.Fatalf("page: loading timezone %s: %v", timezone, err)
+	}
+	local := at.In(location)
 	_, offset := local.Zone()
 	sign := "+"
 	if offset < 0 {
@@ -238,6 +245,16 @@ func pageLocalTime(at time.Time) string {
 	}
 	return local.Format("2006-01-02 15:04:05") +
 		fmt.Sprintf(" UTC%s%02d:%02d", sign, offset/3600, offset%3600/60)
+}
+
+func TestPageLocalTimeUsesBrowserTimezone(t *testing.T) {
+	at := time.Date(2026, 12, 17, 1, 2, 3, 0, time.UTC)
+	if got, want := pageLocalTime(t, at, pageBrowserTimezone), "2026-12-17 09:02:03 UTC+08:00"; got != want {
+		t.Errorf("page local time for %s = %q, want %q", pageBrowserTimezone, got, want)
+	}
+	if got, want := pageLocalTime(t, at, "America/Phoenix"), "2026-12-16 18:02:03 UTC-07:00"; got != want {
+		t.Errorf("page local time for America/Phoenix = %q, want %q", got, want)
+	}
 }
 
 func pageWait(t *testing.T, ctx context.Context, timeout time.Duration, what, expr string) {

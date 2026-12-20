@@ -446,12 +446,14 @@ details.task-row[open] > summary::before {
   align-items: center;
   gap: 2px;
   min-width: 3rem;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .progress-segment {
   display: block;
   flex: 1 1 0;
-  min-width: 0.35rem;
+  min-width: 0;
   max-width: 1.25rem;
   height: 0.65rem;
   border-radius: 2px;
@@ -502,10 +504,6 @@ details.task-row[open] > summary::before {
 
 .status-pill.column-in-review {
   color: var(--column-in-review);
-}
-
-.status-pill.column-ready {
-  color: var(--column-ready);
 }
 
 .status-pill.column-done {
