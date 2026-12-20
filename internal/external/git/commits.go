@@ -282,6 +282,64 @@ func (r *Runner) IsAncestor(ctx context.Context, dir string, alternates []string
 	return false, err
 }
 
+// CommitExists reports whether sha names a single commit in dir. sha must be
+// hexadecimal and dir must be the root of a repository or worktree. Missing,
+// ambiguous and non-commit objects report false without error; other git
+// failures return an error. It never contacts a remote.
+func (r *Runner) CommitExists(ctx context.Context, dir, sha string) (bool, error) {
+	if err := validateCommitIDs([]string{sha}); err != nil {
+		return false, err
+	}
+	if err := r.requireRoot(ctx, dir); err != nil {
+		return false, err
+	}
+	return r.commitExists(ctx, dir, sha)
+}
+
+func (r *Runner) commitExists(ctx context.Context, dir, sha string) (bool, error) {
+	_, err := r.run(ctx, call{dir: dir, args: []string{"cat-file", "-e", sha + "^{commit}"}})
+	if err == nil {
+		return true, nil
+	}
+	var exitErr *ExitError
+	if errors.As(err, &exitErr) && exitErr.Code == 128 &&
+		strings.Contains(exitErr.Stderr, "Not a valid object name") {
+		return false, nil
+	}
+	return false, err
+}
+
+// MergeCommits returns the full lowercase commit IDs of merge commits in
+// base..head in git rev-list order. It returns an empty slice without error
+// when the range contains no merge commit or when base equals head. IDs may be
+// abbreviated hexadecimal; missing IDs return ErrMissing naming the ID. dir
+// must be the root of a repository or worktree. Callers must check ancestry
+// separately.
+func (r *Runner) MergeCommits(ctx context.Context, dir, base, head string) ([]string, error) {
+	ids := []string{base, head}
+	if err := validateCommitIDs(ids); err != nil {
+		return nil, err
+	}
+	if err := r.requireRoot(ctx, dir); err != nil {
+		return nil, err
+	}
+	resolved, err := r.resolveCommits(ctx, dir, nil, ids)
+	if err != nil {
+		return nil, err
+	}
+	if err = missingCommitError(ids, resolved); err != nil {
+		return nil, err
+	}
+	out, err := r.run(ctx, call{
+		dir:  dir,
+		args: []string{"rev-list", "--merges", resolved[0] + ".." + resolved[1]},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return parseRevList(out)
+}
+
 // Describe returns the first line of each commit's message and its author name
 // in the order of shas, preserving duplicates. Shas may be abbreviated hex;
 // missing IDs return ErrMissing naming the ID. Output is fixed to UTF-8 with

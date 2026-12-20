@@ -32,8 +32,10 @@ type Options struct {
 // configured hooks disabled. When ctx ends before a command finishes, the
 // whole process group first receives SIGTERM, then SIGKILL after a short grace
 // period, and the returned error wraps context.Cause(ctx); a deadline expiry is
-// reported as a timeout. Only FetchTarget writes to a clone, advancing
-// refs/remotes/origin/<target>.
+// reported as a timeout. FetchTarget advances refs/remotes/origin/<target>;
+// FetchCommits writes fetched objects and, on its fallback fetch, updates
+// refs/remotes/origin/*. No method changes worktrees, local branches, tags or
+// FETCH_HEAD, or runs hooks.
 type Runner struct {
 	git string
 	gh  string
