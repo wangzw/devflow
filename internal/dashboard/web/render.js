@@ -101,10 +101,10 @@ export function render(data, project) {
     renderSessions(body, root, nowParsed, project);
   });
   updateSection("decisions", (body) => {
-    renderDecisions(body, root, nowParsed, project);
+    renderDecisions(body, root, project);
   });
   updateSection("stats", (body) => {
-    renderStats(body, root, nowParsed, project);
+    renderStats(body, root, project);
   });
 
   restoreOpenDetails(openDetails);
@@ -754,16 +754,384 @@ function blockedRow(blockedEntry, project) {
   return row;
 }
 
-function renderSessions(body, data, nowParsed, project) {
-  appendEmpty(body);
+function renderSessions(body, data, nowParsed, selectedProject) {
+  const sessions = validItems(data.sessions);
+  if (sessions.length === 0) {
+    appendEmpty(body);
+    return;
+  }
+  const grid = makeElement("div", "sessions-grid");
+  for (const session of sessions) {
+    grid.append(sessionCard(session, nowParsed, selectedProject));
+  }
+  body.append(grid);
 }
 
-function renderDecisions(body, data, nowParsed, project) {
-  appendEmpty(body);
+function sessionCard(session, nowParsed, selectedProject) {
+  const article = makeElement("article", "item session session-card");
+  setData(article, "name", session.name);
+  article.append(makeElement("h3", "session-name multiline", fallbackText(session.name, "Unnamed session")));
+  const owned = validItems(session.owner_units).filter((entry) => matchesProject(entry, selectedProject));
+  const assigned = validItems(session.assignee_units).filter((entry) => matchesProject(entry, selectedProject));
+  const waits = validItems(session.waits);
+  const counts = makeElement("div", "row session-counts");
+  counts.append(
+    makeElement("span", "badge owner-count", `owner of ${owned.length}`),
+    makeElement("span", "badge assignee-count", `assignee of ${assigned.length}`),
+  );
+  if (waits.length > 0) {
+    counts.append(makeElement("span", "badge wait-badge", `waiting ${waits.length}`));
+  }
+  if (session.no_telemetry_received === true) {
+    counts.append(makeElement("span", "badge blocked no-telemetry", "No telemetry received"));
+  }
+  article.append(counts);
+
+  const statuses = sessionStatusCounts(owned, assigned);
+  if (statuses.length > 0) {
+    const statusRow = makeElement("div", "row session-statuses");
+    for (const entry of statuses) {
+      const column = boardColumn(entry.rawStatus);
+      const warning = entry.rawStatus !== null && WARN_STATUSES.has(entry.rawStatus);
+      const pill = makeElement(
+        "span",
+        `status-pill column-${column.key}${warning ? " warn" : ""}`,
+        `${entry.count} ${entry.label}`,
+      );
+      setData(pill, "status", entry.label);
+      setData(pill, "count", String(entry.count));
+      statusRow.append(pill);
+    }
+    article.append(statusRow);
+  }
+
+  const fields = makeElement("dl", "fields session-times");
+  appendFieldText(
+    fields,
+    "Last recorded",
+    formatLocalTime(session.last_recorded, "Never"),
+    "last-recorded",
+    "Never",
+  );
+  appendFieldText(
+    fields,
+    "Name registered",
+    formatLocalTime(session.registered_at, "Time unknown"),
+    "registered",
+    "Time unknown",
+  );
+  article.append(fields);
+  article.append(sessionWaiting(session, nowParsed, selectedProject));
+  return article;
 }
 
-function renderStats(body, data, nowParsed, project) {
-  appendEmpty(body);
+function sessionStatusCounts(owned, assigned) {
+  const tally = new Map();
+  for (const entry of owned.concat(assigned)) {
+    const item = objectItem(entry.item);
+    const raw = item && item.status !== null && item.status !== undefined ? item.status : null;
+    const rawStatus = typeof raw === "string" && raw !== "" ? raw : null;
+    const label = rawStatus === null ? "Status unknown" : rawStatus;
+    const current = tally.get(label);
+    if (current) {
+      current.count += 1;
+    } else {
+      tally.set(label, { rawStatus, label, count: 1 });
+    }
+  }
+  const statuses = Array.from(tally.values());
+  statuses.sort((a, b) => {
+    const columnA = boardColumn(a.rawStatus);
+    const columnB = boardColumn(b.rawStatus);
+    const otherA = columnA.key === "other";
+    const otherB = columnB.key === "other";
+    if (otherA !== otherB) {
+      return otherA ? 1 : -1;
+    }
+    if (columnA.rank !== columnB.rank) {
+      return columnB.rank - columnA.rank;
+    }
+    return compareText(a.label, b.label);
+  });
+  return statuses;
+}
+
+function renderDecisions(body, data, selectedProject) {
+  const decisions = validItems(data.decisions).filter((entry) => matchesProject(entry, selectedProject));
+  if (decisions.length === 0) {
+    appendEmpty(body);
+    return;
+  }
+  const list = makeElement("div", "decision-list");
+  for (const entry of decisions) {
+    list.append(decisionRow(entry));
+  }
+  body.append(list);
+}
+
+function decisionRow(entry) {
+  const projectKey = attrValue(entry.project, "");
+  const idKey = attrValue(entry.id, "?");
+  const key = `decision:${projectKey}:${idKey}`;
+  const details = keyedDetails("item decision-item decision-row", key);
+  setData(details, "id", entry.id);
+  setData(details, "project", entry.project);
+  const summary = keyedSummaryNode(key);
+  summary.append(projectSpan(entry.project));
+  summary.append(
+    makeElement("span", "decision-question multiline", fallbackText(entry.question, "Not specified")),
+  );
+  summary.append(makeElement("span", "status-pill decision-choice", fallbackText(entry.choice, "No choice")));
+  const meta = makeElement("span", "decision-summary-meta");
+  const sourceWrap = makeElement("span", "decision-source-wrap");
+  sourceWrap.append(
+    document.createTextNode("source "),
+    makeElement("span", "decision-source", fallbackText(entry.source, "unknown")),
+  );
+  meta.append(sourceWrap);
+  const userDecision = entry.source === "user";
+  const who = userDecision ? "User" : "Agent";
+  const whoWrap = makeElement("span", "decision-who-wrap");
+  whoWrap.append(document.createTextNode("decided by "), makeElement("span", "decision-who", who));
+  meta.append(whoWrap);
+  const byWrap = makeElement("span", "decision-by-wrap");
+  byWrap.append(
+    document.createTextNode("recorded by "),
+    makeElement("span", "decision-by", fallbackText(entry.by, "No session")),
+  );
+  meta.append(byWrap);
+  meta.append(makeElement("span", "at", formatLocalTime(entry.at, "Time unknown")));
+  if (textOf(entry.corrected_at) !== "") {
+    const corrected = makeElement("span", "corrected-indicator");
+    corrected.append(
+      document.createTextNode("corrected "),
+      makeElement("span", "corrected-at", formatLocalTime(entry.corrected_at, "Time unknown")),
+    );
+    meta.append(corrected);
+  }
+  summary.append(meta);
+  details.append(summary);
+
+  const fields = makeElement("dl", "fields");
+  appendFieldText(fields, "Question", entry.question, "question multiline", "Not specified");
+  if (!userDecision || asArray(entry.options).length > 0) {
+    appendFieldNode(fields, "Options", optionsNode(entry.options), "options-wrap");
+  }
+  appendFieldText(fields, "Choice", entry.choice, "choice multiline", "None");
+  if (!userDecision || textOf(entry.reason) !== "") {
+    appendFieldText(fields, "Reason", entry.reason, "reason multiline", "None");
+  }
+  if (!userDecision || textOf(entry.undo) !== "") {
+    appendFieldText(fields, "How to undo", entry.undo, "undo multiline", "None");
+  }
+  appendFieldText(fields, "Decided by", who, "decided-by");
+  appendFieldText(fields, "Recorded by", entry.by, "by multiline", "No session");
+  appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
+  details.append(fields);
+  return details;
+}
+
+function renderStats(body, data, selectedProject) {
+  const entries = validItems(data.stats).filter((entry) => matchesProject(entry, selectedProject));
+  if (entries.length === 0) {
+    appendEmpty(body);
+    return;
+  }
+  for (const entry of entries) {
+    body.append(statsEntry(entry));
+  }
+}
+
+function statsEntry(entry) {
+  const projectKey = attrValue(entry.project, "");
+  const article = makeElement("article", "item stats");
+  setData(article, "project", entry.project);
+  article.append(makeElement("h3", "stats-project multiline", fallbackText(entry.project, "No project")));
+
+  const phasesGroup = makeElement("div", "stat-group stats-phases");
+  phasesGroup.append(makeElement("h4", "", "Time per phase"));
+  const phases = validItems(entry.phases);
+  if (phases.length === 0) {
+    phasesGroup.append(makeElement("p", "stat-none", "None"));
+  } else {
+    const list = makeElement("div", "phases stat-tiles");
+    phases.forEach((phase) => {
+      const label = phaseLabel(phase);
+      const row = makeElement("div", "phase tile");
+      row.append(makeElement("span", "phase-label multiline", label));
+      const median = numericOrNull(phase.median_seconds);
+      const count = numericOrNull(phase.count);
+      const value =
+        median === null || count === null || count === 0
+          ? "None"
+          : `median ${formatDuration(median)}, ${count} ${plural(count, "time")}`;
+      row.append(makeElement("span", "phase-value", value));
+      list.append(row);
+    });
+    phasesGroup.append(list);
+  }
+  article.append(phasesGroup);
+
+  const returned = objectItem(entry.returned) || {};
+  const returnedGroup = makeElement("div", "stat-group stats-returned");
+  returnedGroup.append(makeElement("h4", "", "Returns"));
+  const returnedCount = numericOrNull(returned.count);
+  const returnedTiles = makeElement("div", "stat-tiles");
+  const returnedTile = makeElement("div", "tile");
+  returnedTile.append(
+    makeElement(
+      "span",
+      "stat-value",
+      returnedCount === null ? "None" : `${returnedCount} ${plural(returnedCount, "time")}`,
+    ),
+    makeElement("span", "stat-label", "Returns"),
+  );
+  returnedTiles.append(returnedTile);
+  returnedGroup.append(returnedTiles);
+  article.append(returnedGroup);
+
+  const ci = objectItem(entry.ci) || {};
+  const ciGroup = makeElement("div", "stat-group stats-ci");
+  ciGroup.append(makeElement("h4", "", "CI duration"));
+  const ciMedian = numericOrNull(ci.median_seconds);
+  const ciCount = numericOrNull(ci.count);
+  const ciTiles = makeElement("div", "stat-tiles");
+  const ciTile = makeElement("div", "tile");
+  ciTile.append(
+    makeElement(
+      "span",
+      "stat-value",
+      ciMedian === null || ciCount === null || ciCount === 0
+        ? "None"
+        : `median ${formatDuration(ciMedian)}, ${ciCount} ${plural(ciCount, "time")}`,
+    ),
+    makeElement("span", "stat-label", "CI duration"),
+  );
+  ciTiles.append(ciTile);
+  ciGroup.append(ciTiles);
+  article.append(ciGroup);
+
+  const tokens = objectItem(entry.tokens) || {};
+  const tokensGroup = makeElement("div", "stat-group stats-tokens");
+  tokensGroup.append(makeElement("h4", "", "Token usage"));
+  const tokenSum = numericOrNull(tokens.sum);
+  const totalTiles = makeElement("div", "stat-tiles");
+  const totalTile = makeElement("div", "tile");
+  totalTile.append(
+    makeElement("span", "stat-label", "Total"),
+    makeElement("span", "stat-value", tokenSum === null ? "None" : String(tokenSum)),
+  );
+  totalTiles.append(totalTile);
+  tokensGroup.append(totalTiles);
+  const tokenFields = makeElement("dl", "fields token-values stat-tiles");
+  for (const [label, field, raw] of [
+    ["Input", "input", tokens.input],
+    ["Output", "output", tokens.output],
+    ["Cache read", "cache_read", tokens.cache_read],
+    ["Cache creation", "cache_creation", tokens.cache_creation],
+  ]) {
+    const row = makeElement("div", "field tile");
+    const value = numericOrNull(raw);
+    const dd = makeElement("dd", "token-value", String(value === null ? 0 : value));
+    dd.dataset.field = field;
+    row.append(makeElement("dt", "", label), dd);
+    tokenFields.append(row);
+  }
+  tokensGroup.append(tokenFields);
+  article.append(tokensGroup);
+
+  const reported = objectItem(entry.reported_content) || {};
+  const reportedGroup = makeElement("div", "stat-group reported-content");
+  reportedGroup.append(makeElement("h4", "", "Reported content"));
+  const reportedFields = makeElement("dl", "fields reported-content-values stat-tiles");
+  for (const [label, field, raw] of [
+    ["Required", "required", reported.required],
+    ["Missing", "missing", reported.missing],
+    ["Mismatched", "mismatched", reported.mismatched],
+    ["Corrected", "corrected", reported.corrected],
+  ]) {
+    const row = makeElement("div", "field tile");
+    const value = numericOrNull(raw);
+    const dd = makeElement("dd", "reported-content-value", String(value === null ? 0 : value));
+    dd.dataset.field = field;
+    row.append(makeElement("dt", "", label), dd);
+    reportedFields.append(row);
+  }
+  reportedGroup.append(reportedFields);
+  article.append(reportedGroup);
+
+  const trendsKey = `stats-trends:${projectKey}`;
+  const trends = keyedDetails("trends", trendsKey);
+  const trendsSummary = keyedSummaryNode(trendsKey);
+  trendsSummary.textContent = "Trends by day";
+  trends.append(trendsSummary);
+  const trendsBody = makeElement("div", "trends-body");
+  phases.forEach((phase, index) => {
+    const label = phaseLabel(phase);
+    addChart(
+      trendsBody,
+      mapTrend(phase.trend, "median_seconds"),
+      `Time for ${label}`,
+      formatDuration,
+      `chart:${projectKey}:phase:${phase.kind}:${phase.from}:${index}`,
+    );
+  });
+  addChart(
+    trendsBody,
+    mapTrend(returned.trend, "count"),
+    "Returns",
+    undefined,
+    `chart:${projectKey}:returned`,
+  );
+  addChart(
+    trendsBody,
+    mapTrend(ci.trend, "median_seconds"),
+    "CI duration",
+    formatDuration,
+    `chart:${projectKey}:ci`,
+  );
+  addChart(
+    trendsBody,
+    mapTrend(tokens.trend, "sum"),
+    "Token usage",
+    undefined,
+    `chart:${projectKey}:tokens`,
+  );
+  trends.append(trendsBody);
+  article.append(trends);
+  return article;
+}
+
+function phaseLabel(phase) {
+  const kind = KIND_NAMES[phase.kind] || fallbackText(phase.kind, "Phase");
+  const from = fallbackText(phase.from_label, textOf(phase.from));
+  return from === "" ? kind : `${kind} (${from})`;
+}
+
+function mapTrend(list, field) {
+  const points = [];
+  for (const item of validItems(list)) {
+    const date = textOf(item.date);
+    if (date === "") {
+      continue;
+    }
+    const value = numericOrNull(item[field]);
+    points.push({ date, value: value === null ? 0 : value });
+  }
+  return points;
+}
+
+function addChart(container, points, label, formatValue, key) {
+  const chart = makeElement("div", "chart");
+  container.append(chart);
+  const svg = trend(points, label, formatValue);
+  if (svg !== null && svg !== undefined) {
+    chart.append(svg);
+  }
+  const details = trendDetails(points, label, formatValue, key);
+  if (details !== null && details !== undefined) {
+    chart.append(details);
+  }
 }
 
 function asArray(value) {
