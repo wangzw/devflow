@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,7 +56,12 @@ func newCountingGHFixture(t *testing.T, mode, token string) *countingGHFixture {
 dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
 printf '%s\n' "$$" >> "$dir/calls"
 : > "$dir/marker"
-read line < "$dir/gate"
+if (set -C; : > "$dir/leader") 2>/dev/null; then
+	read line < "$dir/gate"
+else
+	printf 'not logged in\n' >&2
+	exit 1
+fi
 mode=$(cat "$dir/mode")
 case "$mode" in
 ok)
@@ -83,6 +89,42 @@ func (f *countingGHFixture) callCount(t *testing.T) int {
 		t.Fatalf("read calls: %v", err)
 	}
 	return len(strings.Fields(string(data)))
+}
+
+type credentialsTokenResult struct {
+	tok string
+	err error
+}
+
+func credentialsWaitToken(t *testing.T, ch <-chan credentialsTokenResult, what string) credentialsTokenResult {
+	t.Helper()
+	select {
+	case res := <-ch:
+		return res
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s did not return", what)
+		return credentialsTokenResult{}
+	}
+}
+
+func credentialsWaitWaiters(t *testing.T, c *Client, want int) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		c.creds.loadMu.Lock()
+		got := 0
+		if c.creds.loading != nil {
+			got = c.creds.loading.waiters
+		}
+		c.creds.loadMu.Unlock()
+		if got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %d token waiters, got %d", want, got)
+		}
+		runtime.Gosched()
+	}
 }
 
 // TestClientTokenLazyLoadsAndCaches checks that New runs no gh, Token runs gh once with the expected arguments and environment, and later Token calls reuse the cached credential.
@@ -155,15 +197,17 @@ func TestClientTokenFailures(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name   string
-		mode   string
-		detail string
+		name       string
+		mode       string
+		detail     string
+		wantMasked bool
 	}{
 		{name: "missing executable"},
 		{name: "nonzero exit", mode: "fail", detail: "not logged in"},
 		{name: "no output", mode: "empty"},
 		{name: "only newline", mode: "blank"},
 		{name: "invalid output", mode: "multiline", detail: "is not a credential"},
+		{name: "secret in stderr", mode: "trace-fail", wantMasked: true},
 	}
 	for _, tc := range cases {
 		tc := tc
@@ -201,12 +245,58 @@ func TestClientTokenFailures(t *testing.T) {
 			if tc.detail != "" && !strings.Contains(err.Error(), tc.detail) {
 				t.Errorf("error %q does not contain %q", err, tc.detail)
 			}
+			if tc.wantMasked && !strings.Contains(err.Error(), "[masked]") {
+				t.Errorf("error %q does not contain the redaction placeholder", err)
+			}
 			credentialsAssertNoSecrets(t, err.Error(), secrets...)
 			credentialsAssertNoSecrets(t, logs.String(), secrets...)
 			if got := c.creds.token(); got != "" {
 				t.Errorf("credential after failure = %q, want empty", got)
 			}
 		})
+	}
+}
+
+// TestClientTokenFailureIgnoresMergeTrainToken checks that a failed lazy load does not fall back to MERGE_TRAIN_GITHUB_TOKEN, redacts secrets echoed on stderr, and caches nothing.
+func TestClientTokenFailureIgnoresMergeTrainToken(t *testing.T) {
+	t.Parallel()
+
+	f := newCredentialsFixture(t, "fail", credentialsLeakedToken+"\n")
+	ctx, logs := credentialsContext()
+	c, err := New(Options{GH: f.script, Clock: testclock.New(clientTestStart())})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	c.creds.env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"MERGE_TRAIN_GITHUB_TOKEN=env-merge-train-token",
+		"GH_TOKEN=env-github-token",
+		"GITHUB_TOKEN=env-github-token-two",
+	}
+
+	tok, err := c.Token(ctx)
+	if err == nil {
+		t.Fatal("Token succeeded, want ErrAuth")
+	}
+	if tok != "" {
+		t.Errorf("Token = %q with error, want empty", tok)
+	}
+	if !errors.Is(err, ErrAuth) {
+		t.Fatalf("error %v does not wrap ErrAuth", err)
+	}
+	if !strings.HasPrefix(err.Error(), "GitHub login problem") {
+		t.Errorf("error %q does not start with the GitHub login problem", err)
+	}
+	for _, want := range []string{"not logged in", "[masked]"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+	secrets := []string{credentialsLeakedToken, "env-merge-train-token", "env-github-token", "env-github-token-two"}
+	credentialsAssertNoSecrets(t, err.Error(), secrets...)
+	credentialsAssertNoSecrets(t, logs.String(), secrets...)
+	if got := c.creds.token(); got != "" {
+		t.Errorf("credential after failure = %q, want empty", got)
 	}
 }
 
@@ -313,6 +403,177 @@ func TestClientTokenCancellation(t *testing.T) {
 	}
 }
 
+// TestClientTokenSharedLoadCancellation checks that shared credential loads are decoupled from each caller's context: waiter cancellation leaves the load running, leader cancellation lets a live waiter finish with the shared result, and no caller receives another caller's cancellation cause.
+func TestClientTokenSharedLoadCancellation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("waiter cancel keeps load", func(t *testing.T) {
+		t.Parallel()
+
+		f := newCountingGHFixture(t, "ok", credentialsConcurrentToken+"\n")
+		ctx, logs := credentialsContext()
+		c, err := New(Options{GH: f.script, Clock: testclock.New(clientTestStart())})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		leaderResult := make(chan credentialsTokenResult, 1)
+		go func() {
+			tok, err := c.Token(ctx)
+			leaderResult <- credentialsTokenResult{tok: tok, err: err}
+		}()
+		credentialsWaitFile(t, f.marker)
+
+		waiterCtx, cancelWaiter := context.WithCancelCause(ctx)
+		waiterCause := errors.New("waiter stopped")
+		waiterResult := make(chan credentialsTokenResult, 1)
+		go func() {
+			tok, err := c.Token(waiterCtx)
+			waiterResult <- credentialsTokenResult{tok: tok, err: err}
+		}()
+		credentialsWaitWaiters(t, c, 2)
+		cancelWaiter(waiterCause)
+
+		gotWaiter := credentialsWaitToken(t, waiterResult, "waiter Token")
+		if gotWaiter.tok != "" {
+			t.Errorf("waiter Token = %q with error, want empty", gotWaiter.tok)
+		}
+		if !errors.Is(gotWaiter.err, waiterCause) {
+			t.Fatalf("waiter Token error = %v, want cause %v", gotWaiter.err, waiterCause)
+		}
+		if errors.Is(gotWaiter.err, ErrAuth) {
+			t.Errorf("waiter Token error = %v, must not wrap ErrAuth", gotWaiter.err)
+		}
+		select {
+		case res := <-leaderResult:
+			t.Fatalf("leader Token returned before the gate was released: tok=%q err=%v", res.tok, res.err)
+		default:
+		}
+
+		credentialsReleaseGate(t, f.gate)
+		gotLeader := credentialsWaitToken(t, leaderResult, "leader Token")
+		if gotLeader.err != nil {
+			t.Fatalf("leader Token: %v", gotLeader.err)
+		}
+		if gotLeader.tok != credentialsConcurrentToken {
+			t.Errorf("leader Token = %q, want %q", gotLeader.tok, credentialsConcurrentToken)
+		}
+		if got := f.callCount(t); got != 1 {
+			t.Errorf("gh invocations = %d, want 1", got)
+		}
+		credentialsAssertNoSecrets(t, gotWaiter.err.Error(), credentialsConcurrentToken, credentialsLeakedToken)
+		credentialsAssertNoSecrets(t, logs.String(), credentialsConcurrentToken, credentialsLeakedToken)
+	})
+
+	t.Run("leader cancel keeps load success", func(t *testing.T) {
+		t.Parallel()
+
+		f := newCountingGHFixture(t, "ok", credentialsConcurrentToken+"\n")
+		ctx, logs := credentialsContext()
+		c, err := New(Options{GH: f.script, Clock: testclock.New(clientTestStart())})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		leaderCtx, cancelLeader := context.WithCancelCause(ctx)
+		leaderCause := errors.New("leader stopped")
+		leaderResult := make(chan credentialsTokenResult, 1)
+		go func() {
+			tok, err := c.Token(leaderCtx)
+			leaderResult <- credentialsTokenResult{tok: tok, err: err}
+		}()
+		credentialsWaitFile(t, f.marker)
+
+		waiterResult := make(chan credentialsTokenResult, 1)
+		go func() {
+			tok, err := c.Token(ctx)
+			waiterResult <- credentialsTokenResult{tok: tok, err: err}
+		}()
+		credentialsWaitWaiters(t, c, 2)
+		cancelLeader(leaderCause)
+
+		gotLeader := credentialsWaitToken(t, leaderResult, "leader Token")
+		if gotLeader.tok != "" {
+			t.Errorf("leader Token = %q with error, want empty", gotLeader.tok)
+		}
+		if !errors.Is(gotLeader.err, leaderCause) {
+			t.Fatalf("leader Token error = %v, want cause %v", gotLeader.err, leaderCause)
+		}
+		if errors.Is(gotLeader.err, ErrAuth) {
+			t.Errorf("leader Token error = %v, must not wrap ErrAuth", gotLeader.err)
+		}
+
+		credentialsReleaseGate(t, f.gate)
+		gotWaiter := credentialsWaitToken(t, waiterResult, "waiter Token")
+		if gotWaiter.err != nil {
+			t.Fatalf("waiter Token: %v", gotWaiter.err)
+		}
+		if gotWaiter.tok != credentialsConcurrentToken {
+			t.Errorf("waiter Token = %q, want %q", gotWaiter.tok, credentialsConcurrentToken)
+		}
+		if got := f.callCount(t); got != 1 {
+			t.Errorf("gh invocations = %d, want 1", got)
+		}
+		credentialsAssertNoSecrets(t, logs.String(), credentialsConcurrentToken, credentialsLeakedToken)
+	})
+
+	t.Run("leader cancel keeps load failure", func(t *testing.T) {
+		t.Parallel()
+
+		f := newCountingGHFixture(t, "fail", "")
+		ctx, logs := credentialsContext()
+		c, err := New(Options{GH: f.script, Clock: testclock.New(clientTestStart())})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		leaderCtx, cancelLeader := context.WithCancelCause(ctx)
+		leaderCause := errors.New("leader stopped")
+		leaderResult := make(chan credentialsTokenResult, 1)
+		go func() {
+			tok, err := c.Token(leaderCtx)
+			leaderResult <- credentialsTokenResult{tok: tok, err: err}
+		}()
+		credentialsWaitFile(t, f.marker)
+
+		waiterResult := make(chan credentialsTokenResult, 1)
+		go func() {
+			tok, err := c.Token(ctx)
+			waiterResult <- credentialsTokenResult{tok: tok, err: err}
+		}()
+		credentialsWaitWaiters(t, c, 2)
+		cancelLeader(leaderCause)
+
+		gotLeader := credentialsWaitToken(t, leaderResult, "leader Token")
+		if gotLeader.tok != "" {
+			t.Errorf("leader Token = %q with error, want empty", gotLeader.tok)
+		}
+		if !errors.Is(gotLeader.err, leaderCause) {
+			t.Fatalf("leader Token error = %v, want cause %v", gotLeader.err, leaderCause)
+		}
+		if errors.Is(gotLeader.err, ErrAuth) {
+			t.Errorf("leader Token error = %v, must not wrap ErrAuth", gotLeader.err)
+		}
+
+		credentialsReleaseGate(t, f.gate)
+		gotWaiter := credentialsWaitToken(t, waiterResult, "waiter Token")
+		if gotWaiter.tok != "" {
+			t.Errorf("waiter Token = %q with error, want empty", gotWaiter.tok)
+		}
+		if !errors.Is(gotWaiter.err, ErrAuth) {
+			t.Fatalf("waiter Token error = %v, want ErrAuth", gotWaiter.err)
+		}
+		if errors.Is(gotWaiter.err, leaderCause) || strings.Contains(gotWaiter.err.Error(), "caller ended") {
+			t.Errorf("waiter Token error = %v, must not carry the leader's cancellation", gotWaiter.err)
+		}
+		if got := f.callCount(t); got != 1 {
+			t.Errorf("gh invocations = %d, want 1", got)
+		}
+		credentialsAssertNoSecrets(t, gotWaiter.err.Error(), credentialsLeakedToken)
+		credentialsAssertNoSecrets(t, logs.String(), credentialsLeakedToken)
+	})
+}
+
 // TestClientTokenTimeout checks that a hung gh is killed with its child when the internal timeout fires and returns ErrAuth.
 func TestClientTokenTimeout(t *testing.T) {
 	t.Parallel()
@@ -341,7 +602,7 @@ func TestClientTokenTimeout(t *testing.T) {
 	if !errors.Is(err, ErrAuth) {
 		t.Fatalf("error %v does not wrap ErrAuth", err)
 	}
-	for _, want := range []string{"timed out", "timeout stderr"} {
+	for _, want := range []string{"timed out", "timeout stderr", "[masked]"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
@@ -371,11 +632,7 @@ func TestClientTokenConcurrentFirstLoad(t *testing.T) {
 		}
 
 		start := make(chan struct{})
-		type tokenResult struct {
-			tok string
-			err error
-		}
-		results := make(chan tokenResult, workers)
+		results := make(chan credentialsTokenResult, workers)
 		var wg sync.WaitGroup
 		for i := 0; i < workers; i++ {
 			wg.Add(1)
@@ -383,12 +640,12 @@ func TestClientTokenConcurrentFirstLoad(t *testing.T) {
 				defer wg.Done()
 				<-start
 				tok, err := c.Token(ctx)
-				results <- tokenResult{tok: tok, err: err}
+				results <- credentialsTokenResult{tok: tok, err: err}
 			}()
 		}
 		close(start)
 		credentialsWaitFile(t, f.marker)
-		time.Sleep(100 * time.Millisecond)
+		credentialsWaitWaiters(t, c, workers)
 		credentialsReleaseGate(t, f.gate)
 
 		done := make(chan struct{})
@@ -443,7 +700,7 @@ func TestClientTokenConcurrentFirstLoad(t *testing.T) {
 		}
 		close(start)
 		credentialsWaitFile(t, f.marker)
-		time.Sleep(100 * time.Millisecond)
+		credentialsWaitWaiters(t, c, workers)
 		credentialsReleaseGate(t, f.gate)
 
 		done := make(chan struct{})
@@ -591,6 +848,15 @@ func TestClientTokenNewCredentialClearsState(t *testing.T) {
 		if tok != "fresh-token" {
 			t.Fatalf("Token = %q, want fresh-token", tok)
 		}
+		c.authMu.Lock()
+		rejected, rejectAt, activeProbe := c.rejected, c.rejectAt, c.activeProbe
+		c.authMu.Unlock()
+		if rejected != "" || !rejectAt.IsZero() || activeProbe != 0 {
+			t.Errorf("auth state after new credential = (rejected %q, rejectAt %v, activeProbe %d), want cleared", rejected, rejectAt, activeProbe)
+		}
+		if probe, blocked := c.rejectedBlocked("rejected-token"); blocked || probe != 0 {
+			t.Errorf("rejectedBlocked(old token) = (%d, %v), want (0, false)", probe, blocked)
+		}
 		page, err := c.Get(ctx, "/repos/acme/repo", nil)
 		if err != nil {
 			t.Fatalf("Get after new credential: %v", err)
@@ -628,6 +894,10 @@ func TestRedact(t *testing.T) {
 		{name: "overlapping repeated", text: "abcabc abc", secrets: []string{"abc", "bc", ""}, want: "[masked][masked] [masked]"},
 		{name: "shorter secret inside placeholder", text: "long--a", secrets: []string{"a", "long"}, want: "[masked]--[masked]"},
 		{name: "shorter secret inside placeholder reversed", text: "long--a", secrets: []string{"long", "a"}, want: "[masked]--[masked]"},
+		{name: "longer secret overlapping shorter prefix", text: "abcde", secrets: []string{"ab", "bcde"}, want: "a[masked]"},
+		{name: "longer secret overlapping shorter prefix reversed", text: "abcde", secrets: []string{"bcde", "ab"}, want: "a[masked]"},
+		{name: "non-overlapping shorter kept", text: "abxbcde", secrets: []string{"ab", "bcde"}, want: "[masked]x[masked]"},
+		{name: "multiline stdout prefix secret", text: "error: ghp_abcdef123456", secrets: []string{"error: ghp_", "ghp_abcdef123456"}, want: "error: [masked]"},
 	}
 	for _, tc := range cases {
 		tc := tc

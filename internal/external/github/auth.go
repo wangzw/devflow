@@ -31,9 +31,12 @@ const (
 )
 
 type tokenLoad struct {
-	done chan struct{}
-	tok  string
-	err  error
+	ctx     context.Context
+	cancel  context.CancelCauseFunc
+	done    chan struct{}
+	waiters int
+	tok     string
+	err     error
 }
 
 type credentials struct {
@@ -65,7 +68,7 @@ func (c *credentials) refresh(ctx context.Context) (bool, error) {
 
 func (c *credentials) refreshWith(ctx context.Context, onChange func()) (bool, error) {
 	if ctx.Err() != nil {
-		return false, fmt.Errorf("caller ended before GitHub login credentials were obtained: %w", context.Cause(ctx))
+		return false, callerEndedError(ctx)
 	}
 
 	timer := c.clk.After(authTimeout)
@@ -111,7 +114,7 @@ func (c *credentials) refreshWith(ctx context.Context, onChange func()) (bool, e
 	case <-ctx.Done():
 		killProcessGroup(cmd)
 		<-finished
-		return false, fmt.Errorf("caller ended before GitHub login credentials were obtained: %w", context.Cause(ctx))
+		return false, callerEndedError(ctx)
 	}
 
 	tok := strings.TrimSpace(stdout.String())
@@ -139,20 +142,45 @@ func (c *credentials) token() string {
 	return c.tok
 }
 
-// startLoad joins the in-flight credential load, or starts one when no
+// joinLoad joins the in-flight credential load, or starts one when no
 // credential is cached. It returns the cached credential when one is present.
-func (c *credentials) startLoad() (flight *tokenLoad, cached string, leader bool) {
+// Each participant counts as a waiter until it leaves the load.
+func (c *credentials) joinLoad() (flight *tokenLoad, cached string, start bool) {
 	c.loadMu.Lock()
 	defer c.loadMu.Unlock()
 	if tok := c.token(); tok != "" {
 		return nil, tok, false
 	}
-	if c.loading != nil {
-		return c.loading, "", false
+	if c.loading == nil {
+		ctx, cancel := context.WithCancelCause(context.Background())
+		c.loading = &tokenLoad{
+			ctx:    ctx,
+			cancel: cancel,
+			done:   make(chan struct{}),
+		}
+		start = true
 	}
-	flight = &tokenLoad{done: make(chan struct{})}
-	c.loading = flight
-	return flight, "", true
+	flight = c.loading
+	flight.waiters++
+	return flight, "", start
+}
+
+// leaveLoad removes one waiter from flight. The load is canceled only when
+// its last waiter leaves.
+func (c *credentials) leaveLoad(flight *tokenLoad) {
+	c.loadMu.Lock()
+	if flight.waiters > 0 {
+		flight.waiters--
+	}
+	cancel := false
+	if flight.waiters == 0 && c.loading == flight {
+		c.loading = nil
+		cancel = true
+	}
+	c.loadMu.Unlock()
+	if cancel {
+		flight.cancel(context.Canceled)
+	}
 }
 
 func (c *credentials) finishLoad(flight *tokenLoad, tok string, err error) {
@@ -164,6 +192,14 @@ func (c *credentials) finishLoad(flight *tokenLoad, tok string, err error) {
 	}
 	close(flight.done)
 	c.loadMu.Unlock()
+}
+
+func callerEndedError(ctx context.Context) error {
+	cause := context.Cause(ctx)
+	if cause == nil {
+		cause = ctx.Err()
+	}
+	return fmt.Errorf("caller ended before GitHub login credentials were obtained: %w", cause)
 }
 
 func (c *credentials) failure(stdout, stderr, format string, args ...any) error {
@@ -210,32 +246,59 @@ func Redact(text string, secrets ...string) string {
 		return len(ordered[i]) > len(ordered[j])
 	})
 
-	var out strings.Builder
-	start := 0
-	changed := false
-	for i := 0; i < len(text); {
-		matched := ""
-		for _, secret := range ordered {
-			if strings.HasPrefix(text[i:], secret) {
-				matched = secret
+	var spans []textSpan
+	for _, secret := range ordered {
+		sort.Slice(spans, func(i, j int) bool {
+			return spans[i].start < spans[j].start
+		})
+		var found []textSpan
+		for pos := 0; pos < len(text); {
+			idx := strings.Index(text[pos:], secret)
+			if idx < 0 {
 				break
 			}
+			start := pos + idx
+			end := start + len(secret)
+			if overlapsSpan(spans, start, end) || overlapsSpan(found, start, end) {
+				pos = start + 1
+				continue
+			}
+			found = append(found, textSpan{start: start, end: end})
+			pos = end
 		}
-		if matched == "" {
-			i++
-			continue
-		}
-		changed = true
-		out.WriteString(text[start:i])
-		out.WriteString(redactedPlaceholder)
-		i += len(matched)
-		start = i
+		spans = append(spans, found...)
 	}
-	if !changed {
+	if len(spans) == 0 {
 		return text
 	}
-	out.WriteString(text[start:])
+	sort.Slice(spans, func(i, j int) bool {
+		return spans[i].start < spans[j].start
+	})
+
+	var out strings.Builder
+	out.Grow(len(text))
+	last := 0
+	for _, s := range spans {
+		out.WriteString(text[last:s.start])
+		out.WriteString(redactedPlaceholder)
+		last = s.end
+	}
+	out.WriteString(text[last:])
 	return out.String()
+}
+
+// textSpan is a byte interval in text masked by Redact.
+type textSpan struct {
+	start int
+	end   int
+}
+
+// overlapsSpan reports whether [start, end) overlaps a span in sorted spans.
+func overlapsSpan(spans []textSpan, start, end int) bool {
+	i := sort.Search(len(spans), func(i int) bool {
+		return spans[i].end > start
+	})
+	return i < len(spans) && spans[i].start < end
 }
 
 func ghAuthTokenCommand(gh string) *exec.Cmd {

@@ -197,34 +197,37 @@ func (c *Client) Token(ctx context.Context) (string, error) {
 	if tok := c.creds.token(); tok != "" {
 		return tok, nil
 	}
-	flight, cached, leader := c.creds.startLoad()
+	if ctx.Err() != nil {
+		return "", callerEndedError(ctx)
+	}
+	flight, cached, start := c.creds.joinLoad()
 	if cached != "" {
 		return cached, nil
 	}
-	if leader {
-		_, err := c.creds.refreshWith(ctx, c.clearAuthState)
-		tok := ""
-		if err == nil {
-			tok = c.creds.token()
-		}
-		c.creds.finishLoad(flight, tok, err)
-		return tok, err
+	if start {
+		go c.runLoad(flight)
 	}
 	select {
 	case <-flight.done:
+		if ctx.Err() != nil {
+			c.creds.leaveLoad(flight)
+			return "", callerEndedError(ctx)
+		}
 		return flight.tok, flight.err
 	case <-ctx.Done():
-		select {
-		case <-flight.done:
-			return flight.tok, flight.err
-		default:
-		}
-		cause := context.Cause(ctx)
-		if cause == nil {
-			cause = ctx.Err()
-		}
-		return "", fmt.Errorf("caller ended before GitHub login credentials were obtained: %w", cause)
+		c.creds.leaveLoad(flight)
+		return "", callerEndedError(ctx)
 	}
+}
+
+func (c *Client) runLoad(flight *tokenLoad) {
+	defer flight.cancel(nil)
+	_, err := c.creds.refreshWith(flight.ctx, c.clearAuthState)
+	tok := ""
+	if err == nil {
+		tok = c.creds.token()
+	}
+	c.creds.finishLoad(flight, tok, err)
 }
 
 func (c *Client) clearAuthState() {
