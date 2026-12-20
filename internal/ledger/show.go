@@ -132,6 +132,7 @@ type ledgerEvent struct {
 	Causes      []ledgerCause      `json:"causes" description:"Causes, in recorded order"`
 	OccurredAt  *time.Time         `json:"occurred_at" nullable:"true" description:"When the event occurred; null when none"`
 	Size        *ledgerSize        `json:"size,omitempty" description:"Change size; present only on submitted and landed events with a recorded size"`
+	Change      *ledgerChange      `json:"change,omitempty" description:"Change identity; present only on submitted, approved and boarded events with a recorded change identity"`
 	CommitAt    *time.Time         `json:"commit_at" nullable:"true" description:"Committer time of the commit; null when none or unreadable"`
 	Metrics     map[string]float64 `json:"metrics" description:"Metrics recorded with this event, by name; empty object when none"`
 	Corrections []ledgerCorrection `json:"corrections" description:"Corrections, ordered by time"`
@@ -167,6 +168,17 @@ type ledgerSizeLines struct {
 	Files   int `json:"files" description:"Number of files"`
 	Added   int `json:"added" description:"Lines added"`
 	Deleted int `json:"deleted" description:"Lines deleted"`
+}
+
+type ledgerChange struct {
+	State        ChangeState `json:"state" required:"true" description:"Change identity state: ready, pending, no-commits or unavailable"`
+	Base         *string     `json:"base,omitempty" description:"Base commit used; present only when state is ready"`
+	Tip          *string     `json:"tip,omitempty" description:"Tip commit used; present only when state is ready"`
+	Version      *int        `json:"version,omitempty" description:"Change identity algorithm version; present only when state is ready"`
+	Rules        *string     `json:"rules,omitempty" description:"Change identity rule-set identifier; present only when state is ready"`
+	ObjectFormat *string     `json:"object_format,omitempty" description:"Object format: sha1 or sha256; present only when state is ready"`
+	Digest       *string     `json:"digest,omitempty" description:"Digest of the complete tree delta; present only when state is ready"`
+	Files        *int        `json:"files,omitempty" description:"Number of changed tree entries; present only when state is ready"`
 }
 
 type ledgerMetric struct {
@@ -758,6 +770,10 @@ func (s *service) showEvents(tx *gorm.DB, id ItemID) ([]ledgerEvent, error) {
 	if err != nil {
 		return nil, err
 	}
+	changes, err := s.ChangeOfMany(tx, ids)
+	if err != nil {
+		return nil, err
+	}
 	var correctionRows []correctionRow
 	if err = tx.Where("event_id IN ?", values).Order("id ASC").Find(&correctionRows).Error; err != nil {
 		return nil, fmt.Errorf("ledger: loading event corrections: %w", err)
@@ -848,6 +864,9 @@ func (s *service) showEvents(tx *gorm.DB, id ItemID) ([]ledgerEvent, error) {
 			}
 			event.Size = showLedgerSize(size)
 		}
+		if change, ok := changes[row.ID]; ok {
+			event.Change = showLedgerChange(change)
+		}
 		out = append(out, event)
 	}
 	return out, nil
@@ -880,6 +899,31 @@ func showLedgerSizeLines(lines external.Lines) *ledgerSizeLines {
 		Added:   lines.Added,
 		Deleted: lines.Deleted,
 	}
+}
+
+func showLedgerChange(change Change) *ledgerChange {
+	if change.State == "" {
+		return nil
+	}
+	shown := &ledgerChange{State: change.State}
+	if change.State != ChangeReady {
+		return shown
+	}
+	base := change.Base
+	tip := change.Tip
+	version := change.Version
+	rules := change.Rules
+	objectFormat := change.ObjectFormat
+	digest := change.Digest
+	files := change.Files
+	shown.Base = &base
+	shown.Tip = &tip
+	shown.Version = &version
+	shown.Rules = &rules
+	shown.ObjectFormat = &objectFormat
+	shown.Digest = &digest
+	shown.Files = &files
+	return shown
 }
 
 func (s *service) showEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEvent map[EventID][]Cause) (map[EventID][]ledgerCause, error) {

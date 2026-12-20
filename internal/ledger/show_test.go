@@ -2525,7 +2525,7 @@ func TestShowEventReportedContentAndCauses(t *testing.T) {
 	showAssertKeys(t, "submitted event", submittedRaw,
 		"id", "at", "by", "event", "commit", "base", "branch", "assignee", "note",
 		"reason", "causes", "occurred_at", "size", "commit_at", "metrics", "corrections",
-		"backfilled", "deleted")
+		"backfilled", "deleted", "change")
 	submittedMap := showObject(t, submittedRaw)
 	sizeRaw, hasSize := submittedMap["size"]
 	if !hasSize {
