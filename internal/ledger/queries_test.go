@@ -764,7 +764,7 @@ func TestQueryEventsOrderFlagsAndDeleted(t *testing.T) {
 	loadTestCheckCode(t, err, apperr.NotFound)
 }
 
-// TestQueryEventsManyMatchesEvents checks EventMany ordering, duplicate IDs,
+// TestQueryEventsManyMatchesEvents checks EventsMany ordering, duplicate IDs,
 // empty items and lists, deletion filtering, and not-found errors.
 func TestQueryEventsManyMatchesEvents(t *testing.T) {
 	t.Parallel()
