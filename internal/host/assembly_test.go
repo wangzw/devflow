@@ -123,6 +123,7 @@ func TestStartErrorTypes(t *testing.T) {
 		StartDataDir:          "data-dir",
 		StartCorrupt:          "corrupt",
 		StartUnknownMigration: "unknown-migration",
+		StartBackup:           "backup",
 		StartMigration:        "migration",
 		StartPortInUse:        "port-in-use",
 		StartModule:           "module",

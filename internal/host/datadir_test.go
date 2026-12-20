@@ -22,10 +22,12 @@ func TestDataDirPathsOf(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	got := pathsOf(dir)
 	want := dataPaths{
-		Dir:      dir,
-		Lock:     filepath.Join(dir, "devflow.lock"),
-		Database: filepath.Join(dir, "state.db"),
-		Log:      filepath.Join(dir, "logs", "devflow.log"),
+		Dir:         dir,
+		Lock:        filepath.Join(dir, "devflow.lock"),
+		Database:    filepath.Join(dir, "state.db"),
+		Log:         filepath.Join(dir, "logs", "devflow.log"),
+		Fingerprint: filepath.Join(dir, "schema.fingerprint"),
+		Backups:     filepath.Join(dir, "backups"),
 	}
 	if got != want {
 		t.Fatalf("pathsOf(%q) = %+v, want %+v", dir, got, want)
@@ -48,6 +50,13 @@ func TestDataDirPrepareFilesTightensPermissions(t *testing.T) {
 	if err := os.Chmod(logsDir, 0o755); err != nil {
 		t.Fatalf("chmod logs dir: %v", err)
 	}
+	if err := os.Mkdir(p.Backups, 0o755); err != nil {
+		t.Fatalf("mkdir backups dir: %v", err)
+	}
+	if err := os.Chmod(p.Backups, 0o755); err != nil {
+		t.Fatalf("chmod backups dir: %v", err)
+	}
+	oldBackup := filepath.Join(p.Backups, "state-20261217T040506Z.db")
 	files := []struct {
 		path    string
 		content string
@@ -56,8 +65,10 @@ func TestDataDirPrepareFilesTightensPermissions(t *testing.T) {
 		{p.Database, "database bytes"},
 		{p.Database + "-wal", "wal bytes"},
 		{p.Database + "-shm", "shm bytes"},
+		{p.Fingerprint, "sha256:abc\n"},
 		{p.Log, "log bytes"},
 		{filepath.Join(logsDir, "devflow.log.1"), "rotated log bytes"},
+		{oldBackup, "backup bytes"},
 	}
 	for _, f := range files {
 		dataDirTestWriteFile(t, f.path, 0o644, f.content)
@@ -67,6 +78,7 @@ func TestDataDirPrepareFilesTightensPermissions(t *testing.T) {
 		t.Helper()
 		dataDirTestCheckDir(t, dir, 0o700)
 		dataDirTestCheckDir(t, logsDir, 0o700)
+		dataDirTestCheckDir(t, p.Backups, 0o700)
 		for _, f := range files {
 			dataDirTestCheckFile(t, f.path, 0o600, f.content)
 		}
@@ -99,6 +111,11 @@ func TestDataDirPrepareFilesCreatesLogsAndDatabase(t *testing.T) {
 	dataDirTestCheckFile(t, p.Database, 0o600, "")
 	if _, err := os.Stat(p.Lock); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("prepareFiles created a nonexistent lock file; stat got %v", err)
+	}
+	for _, path := range []string{p.Fingerprint, p.Backups} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("prepareFiles created %s before it was needed; stat got %v", path, err)
+		}
 	}
 
 	if err := prepareFiles(p); err != nil {

@@ -374,6 +374,7 @@ func TestSignalsStartFailureExitCodes(t *testing.T) {
 		{StartDataDir, 1},
 		{StartCorrupt, 1},
 		{StartUnknownMigration, 1},
+		{StartBackup, 1},
 		{StartMigration, 1},
 		{StartPortInUse, 1},
 		{StartModule, 1},

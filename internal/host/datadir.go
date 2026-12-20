@@ -9,18 +9,22 @@ import (
 )
 
 type dataPaths struct {
-	Dir      string
-	Lock     string
-	Database string
-	Log      string
+	Dir         string
+	Lock        string
+	Database    string
+	Log         string
+	Fingerprint string
+	Backups     string
 }
 
 func pathsOf(dir string) dataPaths {
 	return dataPaths{
-		Dir:      dir,
-		Lock:     filepath.Join(dir, "devflow.lock"),
-		Database: filepath.Join(dir, "state.db"),
-		Log:      filepath.Join(dir, "logs", "devflow.log"),
+		Dir:         dir,
+		Lock:        filepath.Join(dir, "devflow.lock"),
+		Database:    filepath.Join(dir, "state.db"),
+		Log:         filepath.Join(dir, "logs", "devflow.log"),
+		Fingerprint: filepath.Join(dir, "schema.fingerprint"),
+		Backups:     filepath.Join(dir, "backups"),
 	}
 }
 
@@ -41,6 +45,12 @@ func prepareFiles(p dataPaths) error {
 	if err := prepareExistingFile(p.Database+"-shm", "database shared-memory file"); err != nil {
 		return err
 	}
+	if err := prepareExistingFile(p.Fingerprint, "schema fingerprint file"); err != nil {
+		return err
+	}
+	if err := prepareExistingBackups(p.Backups); err != nil {
+		return err
+	}
 	if err := prepareDatabaseFile(p.Database); err != nil {
 		return err
 	}
@@ -54,6 +64,37 @@ func prepareFiles(p dataPaths) error {
 		}
 		if err := prepareExistingFile(filepath.Join(logsDir, entry.Name()), "log file"); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func prepareExistingBackups(path string) error {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read attributes of backup directory %s: %w", path, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("backup directory %s is not a directory", path)
+	}
+	if info.Mode().Perm()&0o200 != 0 {
+		if prepErr := prepareDir(path, "backup directory"); prepErr != nil {
+			return prepErr
+		}
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return fmt.Errorf("read backup directory %s: %w", path, err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if fileErr := prepareExistingFile(filepath.Join(path, entry.Name()), "backup file"); fileErr != nil {
+			return fileErr
 		}
 	}
 	return nil

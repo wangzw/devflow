@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sync"
 	"syscall"
 	"time"
@@ -43,6 +44,7 @@ const (
 	StartDataDir          StartErrorKind = "data-dir" // the data directory or a file in it cannot be read or written, including an unreadable database
 	StartCorrupt          StartErrorKind = "corrupt"
 	StartUnknownMigration StartErrorKind = "unknown-migration"
+	StartBackup           StartErrorKind = "backup" // the pre-migration safety backup failed
 	StartMigration        StartErrorKind = "migration"
 	StartPortInUse        StartErrorKind = "port-in-use"
 	StartModule           StartErrorKind = "module" // every other startup failure
@@ -166,6 +168,8 @@ func Start(ctx context.Context, o StartOptions) (*Instance, error) {
 		}
 		return nil, classifyDatabaseCheckError(checkErr)
 	}
+	_, statErr := os.Stat(paths.Database)
+	databaseExisted := statErr == nil
 	if prepareErr := prepareFiles(paths); prepareErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, startContextError(ctxErr)
@@ -175,8 +179,29 @@ func Start(ctx context.Context, o StartOptions) (*Instance, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, startContextError(ctxErr)
 	}
+	fingerprint, err := computeFingerprintModules(modules)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, startContextError(ctxErr)
+		}
+		return nil, &StartError{Kind: StartModule, Detail: "compute schema fingerprint: " + err.Error(), Err: err}
+	}
+	var backupPath string
+	if databaseExisted {
+		backupAt := startupBackupTime(paths.Backups, clk.Now())
+		backupPath, err = maybeBackupDatabase(paths.Database, paths.Fingerprint, paths.Backups, c.BackupKeep, backupAt, fingerprint)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, startContextError(ctxErr)
+			}
+			return nil, &StartError{Kind: StartBackup, Detail: err.Error(), Err: err}
+		}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, startContextError(ctxErr)
+	}
 
-	inst, err := startRegistry(ctx, lock, paths, c, modules, stderr)
+	inst, err := startRegistry(ctx, lock, paths, c, modules, stderr, backupPath, fingerprint)
 	if err != nil {
 		return nil, err
 	}
@@ -267,10 +292,26 @@ func classifyDatabaseCheckError(err error) *StartError {
 	return &StartError{Kind: StartDataDir, Detail: err.Error(), Err: err}
 }
 
-func classifyDriveError(err error, address string, paths dataPaths) *StartError {
+type fingerprintWriteError struct {
+	path string
+	err  error
+}
+
+func (e *fingerprintWriteError) Error() string {
+	return fmt.Sprintf("write schema fingerprint %s: %v", e.path, e.err)
+}
+
+func (e *fingerprintWriteError) Unwrap() error { return e.err }
+
+func classifyDriveError(err error, address string, paths dataPaths, backupPath string) *StartError {
+	var fingerprintErr *fingerprintWriteError
 	switch {
 	case errors.Is(err, speeddb.ErrMigrationFailed):
-		return &StartError{Kind: StartMigration, Detail: "database migration failed: " + err.Error(), Err: err}
+		wrapped := wrapMigrationError(err, backupPath)
+		detail := "database migration failed: " + err.Error() + "; " + backupAvailability(backupPath)
+		return &StartError{Kind: StartMigration, Detail: detail, Err: wrapped}
+	case errors.As(err, &fingerprintErr):
+		return &StartError{Kind: StartDataDir, Detail: fingerprintErr.Error(), Err: fingerprintErr}
 	case errors.Is(err, speeddb.ErrConnectFailed):
 		return &StartError{Kind: StartDataDir, Detail: fmt.Sprintf("cannot open database %s: %v", paths.Database, err), Err: err}
 	case errors.Is(err, speedlog.ErrOutputUnavailable):

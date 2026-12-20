@@ -68,6 +68,8 @@ func speedConfigDocument(c Config, paths dataPaths, modules []core.Module) ([]by
 	return json.Marshal(document)
 }
 
+var startWriteFingerprint = writeFingerprint
+
 func startRegistry(
 	ctx context.Context,
 	lock *dirLock,
@@ -75,6 +77,8 @@ func startRegistry(
 	c Config,
 	modules []core.Module,
 	stderr io.Writer,
+	backupPath string,
+	fingerprint string,
 ) (*Instance, error) {
 	document, err := speedConfigDocument(c, paths, modules)
 	if err != nil {
@@ -135,6 +139,9 @@ func startRegistry(
 		if captureErr := inst.captureRuntime(actionReg, capture); captureErr != nil {
 			return captureErr
 		}
+		if writeErr := startWriteFingerprint(paths.Fingerprint, fingerprint); writeErr != nil {
+			return &fingerprintWriteError{path: paths.Fingerprint, err: writeErr}
+		}
 		close(actionReady)
 		select {
 		case <-inst.stopRequested:
@@ -164,7 +171,7 @@ func startRegistry(
 				Err:    errors.New("host: assembly stopped before serving"),
 			}
 		}
-		return nil, classifyDriveError(inst.driveErr, c.Address, paths)
+		return nil, classifyDriveError(inst.driveErr, c.Address, paths, backupPath)
 	case <-ctx.Done():
 		startupAborted.Store(true)
 		cancel()

@@ -2220,3 +2220,246 @@ func TestStartModuleStopPanicReportsPanicAndExitsNonZero(t *testing.T) {
 		startTestAssertLockFree(t, dir)
 	}
 }
+
+// TestStartBackupAndFingerprint checks migration safety backups, fingerprint
+// writing, and the failure classifications around them.
+func TestStartBackupAndFingerprint(t *testing.T) {
+	const emptyDigest = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	fixedBackupName := "state-20261217T100000Z.db"
+	migrationModule := func(name string, migrations fstest.MapFS, recorder *startTestRecorder) func(Config) []core.Module {
+		return func(Config) []core.Module {
+			return []core.Module{newStartTestModule(startTestModuleSpec{
+				name:      name,
+				requires:  []core.Requirement{{Token: (*speeddb.Database)(nil)}},
+				resources: []any{speeddb.Migrations{FS: migrations}},
+				instance:  &startTestChainInstance{},
+				recorder:  recorder,
+				cb: startTestCallbacks{
+					start: startTestNoopStage,
+					stop:  startTestNoopStage,
+					close: startTestNoopStage,
+				},
+			})}
+		}
+	}
+
+	t.Run("fresh database skips backup and writes empty fingerprint", func(t *testing.T) {
+		dir := t.TempDir()
+		inst := startTestStart(t, context.Background(), startTestOptions(dir, startTestConfig(dir), nil))
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := inst.Stop(stopCtx); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		paths := pathsOf(dir)
+		if _, err := os.Stat(paths.Backups); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("fresh database startup created backup directory: %v", err)
+		}
+		dataDirTestCheckFile(t, paths.Fingerprint, 0o600, emptyDigest+"\n")
+	})
+
+	t.Run("zero byte database skips backup", func(t *testing.T) {
+		dir := t.TempDir()
+		paths := pathsOf(dir)
+		if err := os.WriteFile(paths.Database, nil, 0o600); err != nil {
+			t.Fatalf("write empty state.db: %v", err)
+		}
+		if err := writeFingerprint(paths.Fingerprint, "sha256:stale"); err != nil {
+			t.Fatalf("write stale fingerprint: %v", err)
+		}
+		inst := startTestStart(t, context.Background(), startTestOptions(dir, startTestConfig(dir), nil))
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := inst.Stop(stopCtx); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if _, err := os.Stat(paths.Backups); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("zero-byte database startup created backup directory: %v", err)
+		}
+		dataDirTestCheckFile(t, paths.Fingerprint, 0o600, emptyDigest+"\n")
+	})
+
+	t.Run("existing database backs up when fingerprint missing", func(t *testing.T) {
+		dir := t.TempDir()
+		paths := pathsOf(dir)
+		dbCheckTestCreateDB(t, paths.Database, false, nil, 3)
+		migrations := fstest.MapFS{
+			"sqlite/0001_extra.sql": &fstest.MapFile{Data: []byte("CREATE TABLE extra (id INTEGER PRIMARY KEY);")},
+		}
+		modules := migrationModule("start-backup-ok", migrations, nil)
+		cfg := startTestConfig(dir)
+		cfg.BackupKeep = 5
+		inst := startTestStart(t, context.Background(), startTestOptions(dir, cfg, modules))
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := inst.Stop(stopCtx); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+
+		backupPath := filepath.Join(paths.Backups, fixedBackupName)
+		dataDirTestCheckDir(t, paths.Backups, 0o700)
+		info, err := os.Stat(backupPath)
+		if err != nil {
+			t.Fatalf("stat backup: %v", err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("backup permissions = %04o, want 0600", info.Mode().Perm())
+		}
+		if got := startTestQueryInt(t, backupPath, "SELECT count(*) FROM notes"); got != 3 {
+			t.Errorf("backup notes count = %d, want 3", got)
+		}
+		if got := startTestQueryInt(t, backupPath, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'extra'"); got != 0 {
+			t.Errorf("backup extra table count = %d, want 0 before migration", got)
+		}
+		fingerprint, err := computeFingerprintModules(modules(startTestConfig(dir)))
+		if err != nil {
+			t.Fatalf("computeFingerprintModules: %v", err)
+		}
+		dataDirTestCheckFile(t, paths.Fingerprint, 0o600, fingerprint+"\n")
+		if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'extra'"); got != 1 {
+			t.Errorf("extra table count after startup = %d, want 1", got)
+		}
+		if entries, err := os.ReadDir(paths.Backups); err != nil {
+			t.Fatalf("reading backups: %v", err)
+		} else if len(entries) != 1 || entries[0].Name() != fixedBackupName {
+			t.Errorf("backup entries = %v, want only %s", entries, fixedBackupName)
+		}
+	})
+
+	t.Run("existing database skips backup when fingerprint matches", func(t *testing.T) {
+		dir := t.TempDir()
+		paths := pathsOf(dir)
+		migrations := fstest.MapFS{
+			"sqlite/0001_extra.sql": &fstest.MapFile{Data: []byte("CREATE TABLE extra (id INTEGER PRIMARY KEY);")},
+		}
+		modules := migrationModule("start-backup-match", migrations, nil)
+		first := startTestStart(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := first.Stop(stopCtx); err != nil {
+			t.Fatalf("first Stop: %v", err)
+		}
+		second := startTestStart(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+		if err := second.Stop(stopCtx); err != nil {
+			t.Fatalf("second Stop: %v", err)
+		}
+		if _, err := os.Stat(paths.Backups); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("matching fingerprint created backup directory: %v", err)
+		}
+	})
+
+	t.Run("migration failure includes backup and preserves fingerprint", func(t *testing.T) {
+		dir := t.TempDir()
+		paths := pathsOf(dir)
+		dbCheckTestCreateDB(t, paths.Database, false, nil, 2)
+		if err := writeFingerprint(paths.Fingerprint, "sha256:stale"); err != nil {
+			t.Fatalf("write stale fingerprint: %v", err)
+		}
+		broken := fstest.MapFS{
+			"sqlite/0001_bad.sql": &fstest.MapFile{Data: []byte("INSERT INTO no_such_table (id) VALUES (1);")},
+		}
+		modules := migrationModule("start-backup-migrate-fail", broken, nil)
+		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+		startErr := startTestExpectStartError(t, err, StartMigration)
+		if !errors.Is(err, speeddb.ErrMigrationFailed) {
+			t.Errorf("Start error %v is not classified by errors.Is as db.ErrMigrationFailed", err)
+		}
+		backupPath := filepath.Join(paths.Backups, fixedBackupName)
+		if !strings.Contains(startErr.Detail, backupPath) {
+			t.Errorf("migration failure detail %q does not include backup path %q", startErr.Detail, backupPath)
+		}
+		dataDirTestCheckFile(t, paths.Fingerprint, 0o600, "sha256:stale\n")
+		if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM notes"); got != 2 {
+			t.Errorf("original database notes count = %d, want 2", got)
+		}
+		if got := startTestQueryInt(t, backupPath, "SELECT count(*) FROM notes"); got != 2 {
+			t.Errorf("backup notes count = %d, want 2", got)
+		}
+		if entries, readErr := os.ReadDir(paths.Backups); readErr != nil {
+			t.Fatalf("reading backups: %v", readErr)
+		} else if len(entries) != 1 || entries[0].Name() != fixedBackupName {
+			t.Errorf("backup entries = %v, want only %s", entries, fixedBackupName)
+		}
+		startTestAssertLockFree(t, dir)
+	})
+
+	t.Run("backup failure blocks startup", func(t *testing.T) {
+		dir := t.TempDir()
+		paths := pathsOf(dir)
+		dbCheckTestCreateDB(t, paths.Database, false, nil, 1)
+		if err := writeFingerprint(paths.Fingerprint, "sha256:stale"); err != nil {
+			t.Fatalf("write stale fingerprint: %v", err)
+		}
+		if err := os.MkdirAll(paths.Backups, 0o700); err != nil {
+			t.Fatalf("create backups dir: %v", err)
+		}
+		existingPath := filepath.Join(paths.Backups, fixedBackupName)
+		dataDirTestWriteFile(t, existingPath, 0o600, "existing snapshot")
+		newCalled := false
+		modules := func(Config) []core.Module {
+			return []core.Module{newStartTestModule(startTestModuleSpec{
+				name: "start-backup-blocked",
+				cb: startTestCallbacks{newFn: func(context.Context, *core.Registry) (any, error) {
+					newCalled = true
+					return &struct{}{}, nil
+				}},
+			})}
+		}
+		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+		startErr := startTestExpectStartError(t, err, StartBackup)
+		if newCalled {
+			t.Error("module New still ran after backup failed")
+		}
+		if !strings.Contains(startErr.Detail, existingPath) {
+			t.Errorf("backup failure detail %q does not name existing backup %q", startErr.Detail, existingPath)
+		}
+		dataDirTestCheckFile(t, existingPath, 0o600, "existing snapshot")
+		dataDirTestCheckFile(t, paths.Fingerprint, 0o600, "sha256:stale\n")
+		if entries, readErr := os.ReadDir(paths.Backups); readErr != nil {
+			t.Fatalf("reading backups: %v", readErr)
+		} else if len(entries) != 1 || entries[0].Name() != fixedBackupName {
+			t.Errorf("backup entries = %v, want only existing %s", entries, fixedBackupName)
+		}
+		startTestAssertLockFree(t, dir)
+	})
+
+	t.Run("fingerprint write failure stops startup", func(t *testing.T) {
+		dir := t.TempDir()
+		paths := pathsOf(dir)
+		writeErr := errors.New("fingerprint write failed")
+		original := startWriteFingerprint
+		t.Cleanup(func() { startWriteFingerprint = original })
+		startWriteFingerprint = func(string, string) error { return writeErr }
+		recorder := &startTestRecorder{}
+		modules := func(Config) []core.Module {
+			return []core.Module{newStartTestModule(startTestModuleSpec{
+				name:     "start-fingerprint-fail",
+				instance: &struct{}{},
+				recorder: recorder,
+				cb: startTestCallbacks{
+					start: startTestNoopStage,
+					stop:  startTestNoopStage,
+					close: startTestNoopStage,
+				},
+			})}
+		}
+		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+		startErr := startTestExpectStartError(t, err, StartDataDir)
+		if !errors.Is(err, writeErr) {
+			t.Errorf("Start error %v does not carry fingerprint write error", err)
+		}
+		if !strings.Contains(startErr.Detail, paths.Fingerprint) || !strings.Contains(startErr.Detail, writeErr.Error()) {
+			t.Errorf("fingerprint failure detail %q does not explain write failure", startErr.Detail)
+		}
+		if _, statErr := os.Stat(paths.Fingerprint); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("fingerprint file exists after write failure: %v", statErr)
+		}
+		got := recorder.snapshot()
+		for _, want := range []string{"start start-fingerprint-fail", "stop start-fingerprint-fail"} {
+			if !slices.Contains(got, want) {
+				t.Errorf("events after fingerprint failure = %v, do not contain %q", got, want)
+			}
+		}
+		startTestAssertLockFree(t, dir)
+	})
+}
