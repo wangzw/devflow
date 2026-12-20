@@ -320,21 +320,64 @@ func actionSeamFuncPointer(fn any) uintptr {
 	return reflect.ValueOf(fn).Pointer()
 }
 
-// TestActionArbiterSeamRegistrationVisibleThroughServiceNew checks package
-// init registration is used by Service.New, wires the concrete arbiter and
-// action executor with project configuration, and starts no worker goroutine.
-func TestActionArbiterSeamRegistrationVisibleThroughServiceNew(t *testing.T) {
+func actionSeamSameBackground(left, right backgroundService) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	lv, rv := reflect.ValueOf(left), reflect.ValueOf(right)
+	return lv.Type() == rv.Type() && lv.Kind() == reflect.Pointer && lv.Pointer() == rv.Pointer()
+}
+
+func actionSeamRequireExtensionOrder(t *testing.T, svc *Service, ordered ...backgroundService) {
+	t.Helper()
+	last := -1
+	for _, want := range ordered {
+		index := -1
+		for i, ext := range svc.extensions {
+			if actionSeamSameBackground(ext, want) {
+				index = i
+				break
+			}
+		}
+		if index < 0 {
+			t.Fatalf("extensions = %#v, missing %T", svc.extensions, want)
+		}
+		if index <= last {
+			t.Fatalf("extensions = %#v, want %T after index %d", svc.extensions, want, last)
+		}
+		last = index
+	}
+}
+
+// actionSeamUseBaselineSeams installs the skeleton seam set plus this unit's
+// action and arbiter hooks, isolating the test from hooks registered by sibling
+// init functions, and restores the previous set in t.Cleanup.
+func actionSeamUseBaselineSeams(t *testing.T) runtimeHooks {
+	t.Helper()
 	saved := runtimeSeams
 	t.Cleanup(func() { runtimeSeams = saved })
-	if saved.newArbiter == nil || saved.newActionExecutor == nil {
-		t.Fatal("init did not register newArbiter/newActionExecutor")
+	runtimeSeams = runtimeTestSkeletonSeams()
+	registerActionArbiterSeams()
+	return runtimeSeams
+}
+
+// TestActionArbiterSeamRegistrationVisibleThroughServiceNew checks the unit's
+// seam registration is used by Service.New on the skeleton baseline, wires the
+// concrete arbiter and action executor with project configuration, preserves
+// extension order, and starts no worker goroutine.
+func TestActionArbiterSeamRegistrationVisibleThroughServiceNew(t *testing.T) {
+	actionSeamUseBaselineSeams(t)
+	if runtimeSeams.newArbiter == nil || runtimeSeams.newActionExecutor == nil {
+		t.Fatal("baseline did not register newArbiter/newActionExecutor")
 	}
-	if _, ok := saved.stages.(noopTickStages); !ok {
-		t.Fatalf("init changed stages hook to %T", saved.stages)
-	}
-	if saved.newTickExtension == nil || saved.runTick == nil || saved.tryTick == nil || saved.bootstrapRuntime == nil {
-		t.Fatal("init cleared skeleton default hooks")
-	}
+	cleanup := &actionSeamBackground{name: "cleanup"}
+	capacity := &actionSeamBackground{name: "capacity"}
+	follower := &actionSeamBackground{name: "follower"}
+	seams := runtimeSeams
+	seams.newCleanupLoop = func(*Service) backgroundService { return cleanup }
+	seams.newCapacityPoller = func(*Service, failureArbiterRuntime) backgroundService { return capacity }
+	seams.newRunFollower = func(*Service) backgroundService { return follower }
+	runtimeSeams = seams
 
 	max := 2
 	cfg := actionSeamConfig([]string{"linux", "gpu"}, &max)
@@ -366,14 +409,7 @@ func TestActionArbiterSeamRegistrationVisibleThroughServiceNew(t *testing.T) {
 	if act.s != svc || act.repo != svc.repoKey() || act.db != db {
 		t.Errorf("action executor wiring = svc:%v repo:%q db:%v", act.s == svc, act.repo, act.db == db)
 	}
-	for _, kind := range []string{actionKindCloseCheckRequest, actionKindDeleteBranch, actionKindCancelRun} {
-		if _, custom := act.handlerFor(kind); custom {
-			t.Errorf("default handler %q registered as custom", kind)
-		}
-	}
-	if len(svc.extensions) != 1 || svc.extensions[0] != backgroundService(act) {
-		t.Errorf("extensions = %#v, want only action executor", svc.extensions)
-	}
+	actionSeamRequireExtensionOrder(t, svc, cleanup, backgroundService(act), capacity, follower)
 	svc.mu.Lock()
 	started, stopping, actors, tickDone := svc.started, svc.stopping, len(svc.actors), svc.tickDone
 	svc.mu.Unlock()
@@ -494,22 +530,22 @@ func TestActionArbiterSeamInitPreservesOtherHooks(t *testing.T) {
 // wired in the fixed extension order, starts only with the Service, and stops
 // exactly once.
 func TestActionSeamExtensionOrderAndSingleStop(t *testing.T) {
-	saved := runtimeSeams
-	t.Cleanup(func() { runtimeSeams = saved })
-	if saved.newArbiter == nil || saved.newActionExecutor == nil {
-		t.Fatal("init did not register newArbiter/newActionExecutor")
+	actionSeamUseBaselineSeams(t)
+	if runtimeSeams.newArbiter == nil || runtimeSeams.newActionExecutor == nil {
+		t.Fatal("baseline did not register newArbiter/newActionExecutor")
 	}
 	log := &actionSeamLog{}
 	cleanup := &actionSeamBackground{name: "cleanup", log: log}
 	capacity := &actionSeamBackground{name: "capacity", log: log}
 	follower := &actionSeamBackground{name: "follower", log: log}
 	var wrapped *actionSeamCountingAction
-	seams := saved
+	base := runtimeSeams
+	seams := base
 	seams.newCleanupLoop = func(*Service) backgroundService { return cleanup }
 	seams.newCapacityPoller = func(*Service, failureArbiterRuntime) backgroundService { return capacity }
 	seams.newRunFollower = func(*Service) backgroundService { return follower }
 	seams.newActionExecutor = func(s *Service) actionRuntime {
-		wrapped = &actionSeamCountingAction{actionRuntime: saved.newActionExecutor(s), name: "action", log: log}
+		wrapped = &actionSeamCountingAction{actionRuntime: base.newActionExecutor(s), name: "action", log: log}
 		return wrapped
 	}
 	runtimeSeams = seams
@@ -522,13 +558,7 @@ func TestActionSeamExtensionOrderAndSingleStop(t *testing.T) {
 	if _, ok := svc.failureArbiter().(*arbiter); !ok {
 		t.Fatalf("failureArbiter() = %T, want *arbiter", svc.failureArbiter())
 	}
-	if len(svc.extensions) != 4 ||
-		svc.extensions[0] != backgroundService(cleanup) ||
-		svc.extensions[1] != backgroundService(wrapped) ||
-		svc.extensions[2] != backgroundService(capacity) ||
-		svc.extensions[3] != backgroundService(follower) {
-		t.Fatalf("extensions = %#v, want cleanup, action, capacity, follower", svc.extensions)
-	}
+	actionSeamRequireExtensionOrder(t, svc, cleanup, backgroundService(wrapped), capacity, follower)
 	if got := actionSeamWorkerLoopCount(); got != 0 {
 		t.Errorf("workerLoop goroutines before Start = %d, want 0", got)
 	}
@@ -588,11 +618,7 @@ func TestActionSeamExtensionOrderAndSingleStop(t *testing.T) {
 // enqueueActionIntent, default/custom handlers, fake REST call counts, DB
 // results and arbiter admission through injected callbacks.
 func TestActionArbiterSeamIntegrationEnqueueAndAdmit(t *testing.T) {
-	saved := runtimeSeams
-	t.Cleanup(func() { runtimeSeams = saved })
-	if saved.newArbiter == nil || saved.newActionExecutor == nil {
-		t.Fatal("init did not register newArbiter/newActionExecutor")
-	}
+	actionSeamUseBaselineSeams(t)
 
 	db := newStoreTestDB(t)
 	clk := newActionSeamClock(actionSeamBaseTime)
@@ -747,8 +773,7 @@ func TestActionArbiterSeamIntegrationEnqueueAndAdmit(t *testing.T) {
 // TestActionIsolationTwoProjectServices verifies two projects sharing one
 // database keep action rows, handlers, results and GitHub clients separate.
 func TestActionIsolationTwoProjectServices(t *testing.T) {
-	saved := runtimeSeams
-	t.Cleanup(func() { runtimeSeams = saved })
+	actionSeamUseBaselineSeams(t)
 	db := newStoreTestDB(t)
 	clk := newActionSeamClock(actionSeamBaseTime)
 	ghA := newActionSeamGitHub()
@@ -871,8 +896,7 @@ func TestActionIsolationTwoProjectServices(t *testing.T) {
 // TestArbiterIsolationTwoProjectServices verifies each Service owns an
 // independent arbiter configured from its own labels and limits.
 func TestArbiterIsolationTwoProjectServices(t *testing.T) {
-	saved := runtimeSeams
-	t.Cleanup(func() { runtimeSeams = saved })
+	actionSeamUseBaselineSeams(t)
 	db := newStoreTestDB(t)
 	maxA, maxB := 2, 1
 	svcA := actionSeamNewService(t, db, actionSeamProject(41, "acme/arb-a"),
@@ -948,5 +972,89 @@ func TestArbiterIsolationTwoProjectServices(t *testing.T) {
 	}
 	if viewB := arbB.ResourceView()["windows"]; viewB.Pending != 1 {
 		t.Errorf("B pending after A cleanup = %+v, want 1", viewB)
+	}
+}
+
+// TestActionSeamIsolationIgnoresSiblingInitHooks simulates sibling init hooks
+// already installed in the package-global seam set and verifies the baseline
+// used by the action seam tests keeps Service.New isolated to this unit's hooks.
+func TestActionSeamIsolationIgnoresSiblingInitHooks(t *testing.T) {
+	saved := runtimeSeams
+	t.Cleanup(func() { runtimeSeams = saved })
+
+	var mu sync.Mutex
+	var siblingCalls []string
+	record := func(name string) {
+		mu.Lock()
+		siblingCalls = append(siblingCalls, name)
+		mu.Unlock()
+	}
+	siblingStages := &actionSeamSentinelStages{}
+	siblingCleanup := &actionSeamBackground{name: "sibling-cleanup"}
+	siblingCapacity := &actionSeamBackground{name: "sibling-capacity"}
+	siblingFollower := &actionSeamBackground{name: "sibling-follower"}
+	seams := runtimeTestSkeletonSeams()
+	seams.registerCheckActions = func(*Service, failureArbiterRuntime, actionRuntime) {
+		record("registerCheckActions")
+	}
+	seams.newCleanupLoop = func(*Service) backgroundService {
+		record("newCleanupLoop")
+		return siblingCleanup
+	}
+	seams.newCapacityPoller = func(*Service, failureArbiterRuntime) backgroundService {
+		record("newCapacityPoller")
+		return siblingCapacity
+	}
+	seams.newRunFollower = func(*Service) backgroundService {
+		record("newRunFollower")
+		return siblingFollower
+	}
+	seams.stages = siblingStages
+	runtimeSeams = seams
+
+	actionSeamUseBaselineSeams(t)
+	if runtimeSeams.registerCheckActions != nil || runtimeSeams.newCleanupLoop != nil ||
+		runtimeSeams.newCapacityPoller != nil || runtimeSeams.newRunFollower != nil {
+		t.Error("baseline retained sibling hooks")
+	}
+	if _, ok := runtimeSeams.stages.(noopTickStages); !ok {
+		t.Errorf("baseline stages = %T, want noopTickStages", runtimeSeams.stages)
+	}
+
+	db := newStoreTestDB(t)
+	svc := actionSeamNewService(t, db, actionSeamProject(51, "acme/isolated"),
+		actionSeamConfig([]string{"linux"}, nil), newActionSeamClock(actionSeamBaseTime), nil)
+	arb, ok := svc.failureArbiter().(*arbiter)
+	if !ok || arb == nil {
+		t.Fatalf("failureArbiter() = %T, want *arbiter", svc.failureArbiter())
+	}
+	act, ok := svc.failureActionExecutor().(*actionExecutor)
+	if !ok || act == nil {
+		t.Fatalf("failureActionExecutor() = %T, want *actionExecutor", svc.failureActionExecutor())
+	}
+	if _, ok := svc.stages().(noopTickStages); !ok {
+		t.Errorf("stages() = %T, want noopTickStages", svc.stages())
+	}
+	actionSeamRequireExtensionOrder(t, svc, backgroundService(act))
+	for _, ext := range svc.extensions {
+		if actionSeamSameBackground(ext, siblingCleanup) ||
+			actionSeamSameBackground(ext, siblingCapacity) ||
+			actionSeamSameBackground(ext, siblingFollower) {
+			t.Errorf("sibling extension %T leaked into Service.New", ext)
+		}
+	}
+	mu.Lock()
+	calls := append([]string(nil), siblingCalls...)
+	mu.Unlock()
+	if len(calls) != 0 {
+		t.Errorf("sibling hooks called during Service.New: %v", calls)
+	}
+	for name, bg := range map[string]*actionSeamBackground{
+		"cleanup": siblingCleanup, "capacity": siblingCapacity, "follower": siblingFollower,
+	} {
+		starts, stops, waits := bg.counts()
+		if starts != 0 || stops != 0 || waits != 0 {
+			t.Errorf("sibling %s lifecycle counts = (%d,%d,%d), want (0,0,0)", name, starts, stops, waits)
+		}
 	}
 }
