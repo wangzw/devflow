@@ -32,10 +32,6 @@ func (checkLifecycleStages) schedule(ctx context.Context, s *Service, arb failur
 	return stageSchedule(ctx, s, arb, act, a, st, now)
 }
 
-func init() {
-	runtimeSeams.stages = checkLifecycleStages{}
-}
-
 func stagePollChecks(ctx context.Context, s *Service, arb failureArbiterRuntime, act actionRuntime, a *targetActor, st *tickState, now time.Time) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -990,8 +986,7 @@ func startCheck(ctx context.Context, s *Service, arb failureArbiterRuntime, act 
 		if targetErr != nil {
 			return targetErr
 		}
-		broken := targetRow.BrokenAt != nil || targetRow.BrokenHead != ""
-		if !targetFound || targetRow.InvalidAt != nil || targetRow.Paused || (broken && seg.Kind != "urgent") {
+		if !targetFound || targetRow.InvalidAt != nil || targetRow.Paused || (failureTargetBroken(targetRow) && seg.Kind != "urgent") {
 			stale = true
 			return nil
 		}
