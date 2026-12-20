@@ -504,11 +504,11 @@ func TestFetchCommitsMissingAndUnreachable(t *testing.T) {
 		}
 	}
 
-	if err := os.Rename(f.bare, f.bare+"-away"); err != nil {
-		t.Fatalf("move remote away: %v", err)
+	if renameErr := os.Rename(f.bare, f.bare+"-away"); renameErr != nil {
+		t.Fatalf("move remote away: %v", renameErr)
 	}
 	missing3 := strings.Repeat("3", 40)
-	if err := r.FetchCommits(ctx, f.clone, missing3); err == nil {
+	if fetchErr := r.FetchCommits(ctx, f.clone, missing3); fetchErr == nil {
 		t.Fatal("FetchCommits(unreachable origin) succeeded, want error")
 	}
 	got, err := r.CommitExists(ctx, f.clone, missing3)

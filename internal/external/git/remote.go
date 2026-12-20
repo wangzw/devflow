@@ -165,7 +165,8 @@ func (r *Runner) FetchCommits(ctx context.Context, dir string, shas ...string) e
 	if len(missing) == 0 {
 		return nil
 	}
-	if err := r.requireOrigin(ctx, dir); err != nil {
+	err = r.requireOrigin(ctx, dir)
+	if err != nil {
 		return err
 	}
 	firstErr := r.runFetch(ctx, dir, unique)
@@ -179,10 +180,12 @@ func (r *Runner) FetchCommits(ctx context.Context, dir string, shas ...string) e
 	} else if ctx.Err() != nil {
 		return fmt.Errorf("fetching commits: %w", firstErr)
 	}
-	if err := r.rejectSymbolicRemoteRefs(ctx, dir); err != nil {
+	err = r.rejectSymbolicRemoteRefs(ctx, dir)
+	if err != nil {
 		return err
 	}
-	if err := r.runFetch(ctx, dir, []string{"+refs/heads/*:refs/remotes/origin/*"}); err != nil {
+	err = r.runFetch(ctx, dir, []string{"+refs/heads/*:refs/remotes/origin/*"})
+	if err != nil {
 		return fmt.Errorf("fetching commits: %w", err)
 	}
 	if missing, err = r.missingCommits(ctx, dir, unique); err != nil {
