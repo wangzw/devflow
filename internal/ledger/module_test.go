@@ -109,7 +109,7 @@ func TestTablesBuilt(t *testing.T) {
 	}
 	wantTables := []string{
 		"agent_links", "corrections", "decisions", "defect_origin_units", "defect_origins", "dependencies",
-		"event_causes", "event_sizes", "events", "items",
+		"event_causes", "event_changes", "event_sizes", "events", "items",
 		"ledger_changes", "ledger_positions", "metrics", "origin_trace_fixes", "origin_trace_lines",
 		"origin_traces", "pending", "segment_commits", "waits",
 	}
@@ -142,6 +142,9 @@ func TestTablesBuilt(t *testing.T) {
 		},
 		"event_causes": {
 			"event_id", "position", "kind", "ref",
+		},
+		"event_changes": {
+			"event_id", "state", "base", "tip", "version", "rules", "object_format", "digest", "files", "updated_at",
 		},
 		"event_sizes": {
 			"event_id", "state", "base", "base_derived", "commits",

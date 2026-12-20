@@ -375,12 +375,24 @@ type Size struct {
 	ForeignItem                 ItemID         // most recent other unit whose event contains a commit; zero when none.
 }
 
+// ChangeState is the state of an event's recorded change identity.
+type ChangeState string
+
+// Change identity states.
+const (
+	ChangePending     ChangeState = "pending"
+	ChangeReady       ChangeState = "ready"
+	ChangeUnavailable ChangeState = "unavailable"
+	ChangeNoCommits   ChangeState = "no-commits"
+)
+
 // Kinds of ledger changes.
 const (
 	ChangeEvent             = "event"
 	ChangeEventDeleted      = "event-deleted"
 	ChangeEventCorrected    = "event-corrected"
 	ChangeEventSized        = "event-sized"
+	ChangeEventIdentified   = "event-identified"
 	ChangeDecisionCorrected = "decision-corrected"
 	ChangeDependencyMet     = "dependency-met"
 	ChangeDependencyUnmet   = "dependency-unmet"
@@ -392,16 +404,26 @@ const (
 	ChangeAgentUnlinked     = "agent-unlinked"
 )
 
-// Change is one entry in the ledger change stream.
+// Change is one entry in the ledger change stream, or the recorded change
+// identity of a submitted, approved or boarded event returned by ChangeOf and
+// ChangeOfMany. The two uses never set each other's fields.
 type Change struct {
-	Seq     int64              // ascending sequence number.
-	Project external.ProjectID // project the change belongs to.
-	Item    ItemID             // item the change belongs to.
-	Kind    string             // one of the Change* constants.
-	Ref     int64              // event ID for event, event-corrected, event-sized, and event-deleted; decision ID for decision-corrected; pending item ID for pending-raised and pending-resolved; agent link ID for agent-linked and agent-unlinked; zero for other kinds.
-	At      time.Time          // when the change was recorded.
-	By      session.SessionID  // zero means the service.
-	Data    json.RawMessage    // data for Kind; empty when Kind carries none.
+	Seq          int64              // ascending sequence number.
+	Project      external.ProjectID // project the change belongs to.
+	Item         ItemID             // item the change belongs to.
+	Kind         string             // one of the Change* constants.
+	Ref          int64              // event ID for event, event-corrected, event-sized, event-identified, and event-deleted; decision ID for decision-corrected; pending item ID for pending-raised and pending-resolved; agent link ID for agent-linked and agent-unlinked; zero for other kinds.
+	At           time.Time          // when the change was recorded.
+	By           session.SessionID  // zero means the service.
+	Data         json.RawMessage    // data for Kind; empty when Kind carries none.
+	State        ChangeState        // identity state.
+	Base         string             // base commit; empty unless ready.
+	Tip          string             // tip commit; empty unless ready.
+	Version      int                // algorithm version; zero unless ready.
+	Rules        string             // rule-set identifier; empty unless ready.
+	ObjectFormat string             // "sha1" or "sha256"; empty unless ready.
+	Digest       string             // lowercase hex SHA-256; empty unless ready.
+	Files        int                // changed tree entries; zero unless ready.
 }
 
 // EventData is the data of event changes.
@@ -604,6 +626,17 @@ type Service interface {
 	// empty State have no entry; a query failure is logged and returned as an
 	// error without a partial result.
 	SizeOfMany(tx *gorm.DB, events []EventID) (map[EventID]Size, error)
+	// ChangeOf returns the recorded change identity of a submitted, approved or
+	// boarded event. A missing row, another event kind, or a query failure gives
+	// the zero Change; a query failure is logged. Only State is set unless the
+	// state is ready, in which case all ready fields are set.
+	ChangeOf(tx *gorm.DB, event EventID) Change
+	// ChangeOfMany returns the recorded change identities of the given
+	// submitted, approved or boarded events. Events without a row, of another
+	// kind, or with an empty State have no entry; a query failure is logged and
+	// returned as an error without a partial result. Only State is set unless
+	// the state is ready, in which case all ready fields are set.
+	ChangeOfMany(tx *gorm.DB, events []EventID) (map[EventID]Change, error)
 	// SizeFingerprint returns a deterministic fingerprint of the ready change
 	// sizes of the project's non-deleted events with an ID greater than after.
 	// A query failure is logged and returned as an error.
