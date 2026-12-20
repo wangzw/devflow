@@ -108,8 +108,11 @@ type dataPhaseTrendPoint struct {
 
 type dataPhaseStats struct {
 	Kind          string                `json:"kind"`
+	Name          string                `json:"name"`
 	From          string                `json:"from"`
 	FromLabel     string                `json:"from_label"`
+	To            string                `json:"to"`
+	ToLabel       string                `json:"to_label"`
 	MedianSeconds int64                 `json:"median_seconds"`
 	Count         int                   `json:"count"`
 	Trend         []dataPhaseTrendPoint `json:"trend"`
@@ -1408,7 +1411,7 @@ func TestDataStats(t *testing.T) {
 		"metrics": []map[string]any{{"name": "tokens", "value": 500}},
 	})
 	dataRecord(t, architect, "returned", []int64{oldUnit}, map[string]any{"note": "old return"})
-	dataRecord(t, architect, "withdrawn", []int64{oldUnit}, map[string]any{"note": "old withdrawal"})
+	dataRecord(t, architect, "completed", []int64{oldUnit}, map[string]any{"note": "old completion"})
 
 	recentDayA := oldMetricAt.Add(29 * 24 * time.Hour)
 	dataAdvance(t, h, recentDayA.Sub(h.Clock().Now()))
@@ -1444,7 +1447,7 @@ func TestDataStats(t *testing.T) {
 		"metrics": []map[string]any{{"name": "tokens", "value": 800000}},
 	})
 	dataRecord(t, architect, "returned", []int64{unitA}, map[string]any{"note": "returned A"})
-	dataRecord(t, architect, "withdrawn", []int64{unitA}, map[string]any{"note": "withdrawn A"})
+	dataRecord(t, architect, "completed", []int64{unitA}, map[string]any{"note": "completed A"})
 
 	recentDayB := recentDayA.Add(24 * time.Hour)
 	dataAdvance(t, h, recentDayB.Sub(h.Clock().Now()))
@@ -1480,7 +1483,7 @@ func TestDataStats(t *testing.T) {
 		"metrics": []map[string]any{{"name": "tokens", "value": 3000}},
 	})
 	dataRecord(t, architect, "returned", []int64{unitB}, map[string]any{"note": "returned B"})
-	dataRecord(t, architect, "withdrawn", []int64{unitB}, map[string]any{"note": "withdrawn B"})
+	dataRecord(t, architect, "completed", []int64{unitB}, map[string]any{"note": "completed B"})
 
 	finalNow := oldMetricAt.Add(31 * 24 * time.Hour)
 	dataAdvance(t, h, finalNow.Sub(h.Clock().Now()))
@@ -1519,9 +1522,10 @@ func TestDataStats(t *testing.T) {
 	if startedPhase == nil {
 		t.Fatalf("stats phases = %+v, want unit started phase", stats.Phases)
 	}
-	if startedPhase.MedianSeconds != 60 || startedPhase.Count != 2 ||
+	if startedPhase.Name != "started..submitted" || startedPhase.To != "submitted" ||
+		startedPhase.MedianSeconds != 60 || startedPhase.Count != 2 ||
 		startedPhase.FromLabel != "In progress" {
-		t.Fatalf("started phase = %+v, want median 60, count 2 excluding 31-day-old record", *startedPhase)
+		t.Fatalf("started phase = %+v, want started..submitted median 60, count 2 excluding 31-day-old record", *startedPhase)
 	}
 	phaseTrend := map[string]dataPhaseTrendPoint{}
 	for _, point := range startedPhase.Trend {

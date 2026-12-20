@@ -222,6 +222,68 @@ func (s *service) Events(tx *gorm.DB, id ItemID) ([]EventRecord, error) {
 	return queryEventRecords(tx, filtered, status)
 }
 
+// EventsMany returns all non-deleted events of each item keyed by item ID,
+// in Events order. It returns an empty map for an empty IDs slice, merges
+// duplicate IDs, and returns not-found without partial results when any ID
+// does not exist.
+func (s *service) EventsMany(tx *gorm.DB, ids []ItemID) (map[ItemID][]EventRecord, error) {
+	out := make(map[ItemID][]EventRecord)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	unique := loadUniqueIDs(ids)
+	var foundRows []struct {
+		ID ItemID `gorm:"column:id"`
+	}
+	if err := tx.Model(&itemRow{}).Select("id").
+		Where("id IN ?", loadInt64Items(unique)).Find(&foundRows).Error; err != nil {
+		return nil, fmt.Errorf("ledger: loading items: %w", err)
+	}
+	found := make(map[ItemID]bool, len(foundRows))
+	for _, row := range foundRows {
+		found[row.ID] = true
+	}
+	for _, id := range unique {
+		if !found[id] {
+			return nil, apperr.New(apperr.NotFound, "item %d does not exist", id)
+		}
+		out[id] = []EventRecord{}
+	}
+	var rows []eventRow
+	if err := tx.Where("item_id IN ?", loadInt64Items(unique)).
+		Order("item_id ASC, position ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("ledger: loading events: %w", err)
+	}
+	grouped := make(map[ItemID][]eventRow, len(unique))
+	for _, row := range rows {
+		grouped[row.ItemID] = append(grouped[row.ItemID], row)
+	}
+	filtered := make([]eventRow, 0, len(rows))
+	status := make(map[EventID]bool, len(rows))
+	for _, id := range unique {
+		itemRows := grouped[id]
+		if len(itemRows) == 0 {
+			continue
+		}
+		flags := queryEventStatus(itemRows)
+		for i, row := range itemRows {
+			if row.DeletedAt != nil {
+				continue
+			}
+			filtered = append(filtered, row)
+			status[row.ID] = flags[i]
+		}
+	}
+	records, err := queryEventRecords(tx, filtered, status)
+	if err != nil {
+		return nil, err
+	}
+	for _, record := range records {
+		out[record.Item] = append(out[record.Item], record)
+	}
+	return out, nil
+}
+
 func (s *service) EventsSince(tx *gorm.DB, project external.ProjectID, events []Event, since time.Time) ([]EventRecord, error) {
 	if len(events) == 0 {
 		return s.eventsSinceAllKinds(tx, project, since)

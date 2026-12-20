@@ -40,7 +40,7 @@ const (
 	dashboardTokenMetrics         = 2000
 	dashboardRecentTokens         = 1812
 	dashboardRecentMetrics        = 65042
-	dashboardRecentReturned       = 1198
+	dashboardRecentReturned       = 1107
 )
 
 type dashboardData struct {
@@ -196,8 +196,8 @@ func TestDashboardTokenExpectations(t *testing.T) {
 // projects and for the largest project. The ledger has 4 projects, 10
 // sessions, 600 open items (300 in the largest project), 50 unresolved pending
 // items, 500 decisions (12 in the largest project), 2000 token metrics, and
-// 65042 metrics, 1812 token metrics and 1198 returned events in the last
-// thirty days. Each project has seeded agent links with attributed telemetry
+// 65042 metrics, 1812 token metrics and 1107 returned events on units ended in
+// the last thirty calendar days. Each project has seeded agent links with attributed telemetry
 // link tokens on three days. The decisions block lists the last seven days:
 // 409 decisions in all and 9 in the largest project.
 func TestDashboard(t *testing.T) {
@@ -378,6 +378,8 @@ func checkDashboardLedger(t *testing.T, book *Book) dashboardLedgerCounts {
 	}
 	now := book.H.Clock().Now()
 	seedDays := dashboardSeedDays(now)
+	periodStart, periodEnd := dashboardStatsPeriod(now)
+	ended := true
 	recentTokensCount := 0
 	recentReturnedTotal := 0
 	for _, project := range projects {
@@ -415,19 +417,43 @@ func checkDashboardLedger(t *testing.T, book *Book) dashboardLedgerCounts {
 		counts.attributed[project.Name] = expectedTotal
 		counts.tokenDays[project.Name] = days
 
-		returned, returnedErr := led.EventsSince(tx, project.ID, []ledger.Event{ledger.EventReturned}, cutoff)
-		if returnedErr != nil {
-			t.Fatalf("perf: listing recent returned events of %q: %v", project.Name, returnedErr)
+		units, unitsErr := led.List(tx, ledger.Filter{
+			Project:    project.ID,
+			Kinds:      []ledger.Kind{ledger.KindUnit},
+			Ended:      &ended,
+			EndedSince: periodStart,
+			EndedUntil: periodEnd,
+		})
+		if unitsErr != nil {
+			t.Fatalf("perf: listing period ended units of %q: %v", project.Name, unitsErr)
 		}
-		counts.recentReturned[project.Name] = len(returned)
-		recentReturnedTotal += len(returned)
+		selected := make([]ledger.ItemID, 0, len(units))
+		for _, unit := range units {
+			if unit.Status == ledger.EventLanded || unit.Status == ledger.EventCompleted {
+				selected = append(selected, unit.ID)
+			}
+		}
+		eventsByItem, eventsErr := led.EventsMany(tx, selected)
+		if eventsErr != nil {
+			t.Fatalf("perf: loading period unit events of %q: %v", project.Name, eventsErr)
+		}
+		returnedCount := 0
+		for _, id := range selected {
+			for _, event := range eventsByItem[id] {
+				if event.Event == ledger.EventReturned {
+					returnedCount++
+				}
+			}
+		}
+		counts.recentReturned[project.Name] = returnedCount
+		recentReturnedTotal += returnedCount
 	}
 	if recentTokensCount != dashboardRecentTokens {
 		t.Fatalf("perf: token metrics in the last thirty days = %d, want %d",
 			recentTokensCount, dashboardRecentTokens)
 	}
 	if recentReturnedTotal != dashboardRecentReturned {
-		t.Fatalf("perf: returned events in the last thirty days = %d, want %d",
+		t.Fatalf("perf: returned events on selected units in the last thirty calendar days = %d, want %d",
 			recentReturnedTotal, dashboardRecentReturned)
 	}
 	t.Logf("perf: dashboard ledger counts: projects=%d sessions=%d open=%d (first=%d) pendings=%d decisions=%d (recent=%d, first=%d) tokens=%d (recent=%d) attributed_tokens=%v recent metrics=%d recent returned=%d",
@@ -435,6 +461,15 @@ func checkDashboardLedger(t *testing.T, book *Book) dashboardLedgerCounts {
 		len(decisions), len(recentDecisions), recentDecisionsFirst,
 		len(allTokens), recentTokensCount, counts.attributed, len(recentMetrics), recentReturnedTotal)
 	return counts
+}
+
+func dashboardStatsPeriod(now time.Time) (time.Time, time.Time) {
+	local := now.In(time.Local)
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
+	start := today.AddDate(0, 0, -29)
+	end := today.AddDate(0, 0, 1)
+	return time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.Local),
+		time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, time.Local)
 }
 
 func dashboardSeedDays(now time.Time) [3]string {

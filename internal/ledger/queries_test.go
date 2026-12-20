@@ -764,6 +764,115 @@ func TestQueryEventsOrderFlagsAndDeleted(t *testing.T) {
 	loadTestCheckCode(t, err, apperr.NotFound)
 }
 
+// TestQueryEventsManyMatchesEvents checks EventMany ordering, duplicate IDs,
+// empty items and lists, deletion filtering, and not-found errors.
+func TestQueryEventsManyMatchesEvents(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	project := f.external.addProject("example/app")
+	f.sessions.add("architect", project)
+	eng := f.sessions.add("engineer", project)
+
+	itemA := queryAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "A"})
+	itemB := queryAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "B"})
+	empty := queryAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "empty"})
+	f.event(t, "architect", newEvent{Item: itemA, Event: EventCreated})
+	f.clock.Advance(time.Minute)
+	f.event(t, "architect", newEvent{Item: itemA, Event: EventDispatched, Assignee: eng})
+	f.clock.Advance(time.Minute)
+	deleted := f.event(t, "engineer", newEvent{Item: itemA, Event: EventReplanned, Note: "mistake"})
+	if err := f.db.Model(&eventRow{}).Where("id = ?", deleted).Updates(map[string]any{
+		"deleted_at": f.clock.Now(), "deleted_by": eng, "delete_reason": "mistake",
+	}).Error; err != nil {
+		t.Fatalf("deleting event: %v", err)
+	}
+	f.clock.Advance(time.Minute)
+	submittedA := f.event(t, "engineer", newEvent{Item: itemA, Event: EventSubmitted, Commit: "deadbee"})
+	unitID := itemA
+	if err := f.db.Create(&metricRow{
+		ProjectID: project, ItemID: &unitID, EventID: &submittedA,
+		Name: "reported", Value: 3, At: f.clock.Now(),
+	}).Error; err != nil {
+		t.Fatalf("creating event metric: %v", err)
+	}
+	f.event(t, "architect", newEvent{Item: itemB, Event: EventCreated})
+	f.clock.Advance(time.Minute)
+	f.event(t, "architect", newEvent{Item: itemB, Event: EventCompleted})
+
+	got, err := f.svc.EventsMany(f.db, []ItemID{itemB, itemA, itemB, empty})
+	if err != nil {
+		t.Fatalf("EventsMany: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("EventsMany entries = %d, want 3", len(got))
+	}
+	for _, id := range []ItemID{itemA, itemB, empty} {
+		want, wantErr := f.svc.Events(f.db, id)
+		if wantErr != nil {
+			t.Fatalf("Events(%d): %v", id, wantErr)
+		}
+		if !reflect.DeepEqual(got[id], want) {
+			t.Errorf("EventsMany[%d] = %+v, want Events %+v", id, got[id], want)
+		}
+	}
+	if got[empty] == nil || len(got[empty]) != 0 {
+		t.Errorf("EventsMany[%d] = %#v, want non-nil empty slice", empty, got[empty])
+	}
+	eventMetric := got[itemA][2].Metrics["reported"]
+	if eventMetric != 3 {
+		t.Errorf("EventsMany event metric = %v, want 3", eventMetric)
+	}
+
+	none, err := f.svc.EventsMany(f.db, nil)
+	if err != nil || none == nil || len(none) != 0 {
+		t.Fatalf("EventsMany(nil) = %#v, %v; want empty non-nil map", none, err)
+	}
+	_, err = f.svc.EventsMany(f.db, []ItemID{itemA, 999999})
+	loadTestCheckCode(t, err, apperr.NotFound)
+}
+
+// TestQueryEventsManyQueryCountIndependentOfItemCount checks EventsMany issues
+// the same number of queries for a small and a larger item set.
+func TestQueryEventsManyQueryCountIndependentOfItemCount(t *testing.T) {
+	t.Parallel()
+	build := func(start, count int) ([]ItemID, int) {
+		f := newFixture(t)
+		project := f.external.addProject("example/app")
+		ids := make([]ItemID, 0, count)
+		for i := 0; i < count; i++ {
+			id := queryAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "unit"})
+			f.event(t, "", newEvent{Item: id, Event: EventCreated})
+			f.clock.Advance(time.Minute)
+			f.event(t, "", newEvent{Item: id, Event: EventStarted})
+			f.clock.Advance(time.Minute)
+			f.event(t, "", newEvent{Item: id, Event: EventSubmitted, Commit: "deadbee"})
+			ids = append(ids, id)
+		}
+		var got map[ItemID][]EventRecord
+		queries := loadTestCountQueries(t, f.db, func() {
+			var queryErr error
+			got, queryErr = f.svc.EventsMany(f.db, ids)
+			if queryErr != nil {
+				t.Fatalf("EventsMany: %v", queryErr)
+			}
+		})
+		if len(got) != count {
+			t.Fatalf("EventsMany keys = %d, want %d", len(got), count)
+		}
+		for _, id := range ids {
+			if len(got[id]) != 3 {
+				t.Fatalf("EventsMany[%d] = %d events, want 3", id, len(got[id]))
+			}
+		}
+		return ids, queries
+	}
+	_, small := build(0, 5)
+	_, large := build(5, 50)
+	if small == 0 || small != large {
+		t.Errorf("EventsMany queries for 5 items = %d, for 50 items = %d; want equal and positive", small, large)
+	}
+}
+
 // TestQueryEventsSinceOrderAndKinds checks EventsSince ordering across
 // backfills, per-item Events concatenation, kind filters, the since boundary,
 // project isolation, and status flags computed from full item histories.

@@ -62,7 +62,7 @@
 | `active.tasks[].all_units` | 任务的全部单元，每项写法与 `active.tasks[].units[]` 的单元项相同，按项目名和条目编号排列；已结束的单元 `blocked` 和 `waits` 为空，其他字段照常给出。`active.tasks[].units` 仍只含未结束的单元 |
 | `finished[].task` | 已完成单元所属的任务，任务已经结束也能给出；条目本身不是单元或没有上级时为 `null` |
 | `active.tasks[].units[].blocked[].item`、`active.units[].blocked[].item` | `kind` 是 `dependency` 时是未满足依赖的目标条目；`kind` 是 `pending` 时是 `null`。原来的 `kind` 和 `text` 不变 |
-| `stats[].phases[]` | 原有 `kind`、`from`、`from_label`、`median_seconds`、`count` 和 `trend` 保留并语义不变，另加 `name`（完整的 `from..to` 转移名，例如 `started..submitted`）、`to`（目的状态）和 `to_label`（目的状态的显示名）；`from` 仍是出发状态 |
+| `stats[].phases[]` | 原有 `kind`、`from`、`from_label`、`median_seconds`、`count` 和 `trend` 保留字段名和类型，统计口径改为下面“统计”一节（REQ-dashboard-013）；另加 `name`（完整的 `from..to` 转移名，例如 `started..submitted`）、`to`（目的状态）和 `to_label`（目的状态的显示名）；`from` 仍是出发状态 |
 
 原有字段不重命名、不删除，旧页面忽略新增字段也能照常显示。任务计数、进度条、已完成条目的任务标记和依赖目标的 issue 链接都取自这些字段，不从 `summary` 或 `blocked[].text` 里解析（REQ-dashboard-031）。
 
@@ -242,7 +242,7 @@ Statistics 按项目显示数值块：每个项目一组，显示下表各项的
 
 | 统计 | 数值 | 数据 |
 |---|---|---|
-| Time per phase | 中位数和次数 | 对周期内选中的每个条目，读取它全部的事件历史（`ledger.Events`）和这个条目的指标（`ledger.Metrics`），把事件携带的指标和不挂在事件上的条目级指标中名字是 `<前一件事>..<这件事>` 的数值按完整转移名累加，同一条目内同一转移出现多次时相加；不同去向不合并，例如 `approved..boarded` 和 `approved..started` 分开。中位数是各贡献条目求和结果的中位数，次数是所有贡献条目上的总次数；按条目种类分开，所以单元、工作项和任务分开 |
+| Time per phase | 中位数和次数 | 对周期内选中的条目，批量读取全部的事件历史（`ledger.EventsMany`）和这些条目的指标（`ledger.Metrics` 带 `Items`），把事件携带的指标和不挂在事件上的条目级指标中名字是 `<前一件事>..<这件事>` 的数值按完整转移名累加，同一条目内同一转移出现多次时相加；不同去向不合并，例如 `approved..boarded` 和 `approved..started` 分开。中位数是各贡献条目求和结果的中位数，次数是所有贡献条目上的总次数；按条目种类分开，所以单元、工作项和任务分开 |
 | Returns | 次数 | 周期内选中的单元（`Landed` 和 `Completed`）的全部事件里的 `returned` 事件，包括写入时刻在窗口之前或补登的事件；按单元的 `EndedAt` 本机日期归入当天。没有结束或 `Withdrawn` 的单元和工作项的退回不计入 |
 | CI duration | 中位数和次数 | 名字是 `target-ci` 的，按写入时刻取 30 天内且不晚于查询时刻的 |
 | Token usage | 总和，另按四类分开 | `ledger.AgentLinks` 取这个项目各条目上的全部 agent 归属，包括撤销了的，`telemetry.LinkTokensByDay` 按天相加（REQ-dashboard-023）。撤销了的归属只剩过了保留期、没有改算走的那部分。会话登记事件时上报的 `tokens` 不用 |
@@ -250,7 +250,7 @@ Statistics 按项目显示数值块：每个项目一组，显示下表各项的
 
 走势按本机时区的日期分成每天一个点，用同样的算法得出当天的数值。Time per phase 和 Returns 按条目 `EndedAt` 在本机时区的日期分天，用周期内的条目按同样的逐条目求和、中位数和计数算法算出当天的数值；CI duration 按指标写入时刻的本机日期分天；Token usage 按遥测归属的本机日期分天。没有记录的日子没有点，Returns 和 Token usage 写零。Reported content 只有数值，没有走势，因为漏写和不一致说的是现在的情况，过去某一天还差几处没有保存。
 
-读取 Time per phase 和 Returns 的数据时，用 `ledger.List` 的 `Ended`、`EndedSince` 和 `EndedUntil` 取出周期内结束的任务、单元和工作项，对选中的条目逐个读取完整的事件历史和条目级指标。CI duration 用的项目级指标从统计窗口起点起读取；Token usage 仍每次从遥测读取。
+读取 Time per phase 和 Returns 的数据时，用 `ledger.List` 的 `Ended`、`EndedSince` 和 `EndedUntil` 取出周期内结束的任务、单元和工作项，对选中的条目批量读取完整的事件历史和条目级指标。CI duration 用的项目级指标从统计窗口起点起按名字 `target-ci` 读取；Token usage 仍每次从遥测读取。
 
 Time per phase 与“平时要多久”都取自阶段用时，但范围不同：前者只统计周期内结束的条目、按完整转移分开，用来看变化；后者用全部记录、只按离开的状态，用来判断这一次是快是慢。
 

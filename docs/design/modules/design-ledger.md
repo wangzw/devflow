@@ -634,6 +634,7 @@ type Filter struct {
     Project                ProjectID
     Kinds                  []Kind
     Parent, Item           ItemID
+    Items                  []ItemID
     Ended                  *bool
     EndedSince, EndedUntil time.Time
     Pending                PendingID
@@ -678,6 +679,7 @@ type Blocking struct {
 | `Kinds` | `List`、`Metrics` | 条目的种类 |
 | `Parent` | `List` | 上级条目 |
 | `Item` | `Pendings`、`Decisions`、`Metrics` | 所属的条目 |
+| `Items` | `Metrics` | 所属条目的编号列表，空列表不筛选 |
 | `Ended` | `List` | 是否已结束 |
 | `EndedSince`、`EndedUntil` | `List` | 最近一次结束的时刻，前者含、后者不含；写了任何一个就只取已结束的 |
 | `Pending` | `Pendings` | 一个待定事项的编号 |
@@ -713,6 +715,7 @@ type Blocking struct {
 | `List(tx, Filter)` | 条目列表，按编号排列 |
 | `Summary(tx, ItemID) string` | `ledger.show` 里的汇总文字 |
 | `Events(tx, ItemID) []EventRecord` | 全部事件，按次序，不含删除的 |
+| `EventsMany(tx, []ItemID) map[ItemID][]EventRecord` | 一次读多个条目的全部事件，按条目编号索引，每个条目按 `Events` 的次序，不含删除的；加入调用方的只读事务，不写库；空列表返回空 map；重复编号合并；有不存在的编号时返回 `not-found`，不返回部分结果 |
 | `EventsSince(tx, ProjectID, []Event, since) []EventRecord` | 项目里 `since` 之后登记的几种事件，例如用来统计退回次数 |
 | `Dependencies(tx, ItemID) []Dependency` | 全部依赖和是否满足 |
 | `StepMet(tx, ItemID, Step) bool` | 限制这一步的依赖是否全部满足，没有依赖也算满足 |

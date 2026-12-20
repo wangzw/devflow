@@ -1144,7 +1144,11 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 	}
 	for _, p := range d.scope {
 		var metrics []ledger.Metric
-		metrics, err = d.r.ledger.Metrics(d.tx, ledger.Filter{Project: p.ID, Since: d.statsStart})
+		metrics, err = d.r.ledger.Metrics(d.tx, ledger.Filter{
+			Project:    p.ID,
+			Since:      d.statsStart,
+			MetricName: "target-ci",
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -1197,23 +1201,36 @@ func (d *dataRead) readStatsItems(project external.ProjectID, start, end time.Ti
 	if err != nil {
 		return nil, err
 	}
-	sources := make([]statsItemData, 0, len(items))
+	selected := make([]ledger.Item, 0, len(items))
+	ids := make([]ledger.ItemID, 0, len(items))
 	for _, item := range items {
 		if !statsSelectedItem(item, start, end) {
 			continue
 		}
-		events, eventErr := d.r.ledger.Events(d.tx, item.ID)
-		if eventErr != nil {
-			return nil, eventErr
-		}
-		metrics, metricErr := d.r.ledger.Metrics(d.tx, ledger.Filter{Project: project, Item: item.ID})
-		if metricErr != nil {
-			return nil, metricErr
-		}
+		selected = append(selected, item)
+		ids = append(ids, item.ID)
+	}
+	if len(selected) == 0 {
+		return []statsItemData{}, nil
+	}
+	eventsByItem, err := d.r.ledger.EventsMany(d.tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	metrics, err := d.r.ledger.Metrics(d.tx, ledger.Filter{Project: project, Items: ids})
+	if err != nil {
+		return nil, err
+	}
+	metricsByItem := make(map[ledger.ItemID][]ledger.Metric, len(selected))
+	for _, metric := range metrics {
+		metricsByItem[metric.Item] = append(metricsByItem[metric.Item], metric)
+	}
+	sources := make([]statsItemData, 0, len(selected))
+	for _, item := range selected {
 		sources = append(sources, statsItemData{
 			Item:    item,
-			Events:  events,
-			Metrics: metrics,
+			Events:  eventsByItem[item.ID],
+			Metrics: metricsByItem[item.ID],
 		})
 	}
 	return sources, nil

@@ -338,6 +338,7 @@ type dataFakeLedger struct {
 	errGetMany     error
 	errSummary     error
 	errEvents      error
+	errEventsMany  error
 	errEventsFrom  error
 	errBlockedMany error
 	errPendings    error
@@ -356,6 +357,7 @@ type dataFakeLedger struct {
 	metricFilters     []ledger.Filter
 	agentLinkFilters  []ledger.LinkFilter
 	eventCalls        []ledger.ItemID
+	eventsManyCalls   [][]ledger.ItemID
 	eventsSinceCalls  []dataEventsSinceCall
 	usualCalls        []dataUsualCall
 	summaryCalls      []ledger.ItemID
@@ -461,6 +463,38 @@ func (f *dataFakeLedger) Events(tx *gorm.DB, id ledger.ItemID) ([]ledger.EventRe
 		if event.record.Item == id {
 			out = append(out, event.record)
 		}
+	}
+	return out, nil
+}
+
+func (f *dataFakeLedger) EventsMany(tx *gorm.DB, ids []ledger.ItemID) (map[ledger.ItemID][]ledger.EventRecord, error) {
+	f.log.add("ledger.EventsMany", tx)
+	f.eventsManyCalls = append(f.eventsManyCalls, append([]ledger.ItemID(nil), ids...))
+	if f.errEventsMany != nil {
+		return nil, f.errEventsMany
+	}
+	out := make(map[ledger.ItemID][]ledger.EventRecord, len(ids))
+	for _, id := range ids {
+		if _, ok := out[id]; ok {
+			continue
+		}
+		found := false
+		for _, item := range f.items {
+			if item.ID == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, apperr.New(apperr.NotFound, "item %d does not exist", id)
+		}
+		out[id] = []ledger.EventRecord{}
+	}
+	for _, event := range f.events {
+		if _, ok := out[event.record.Item]; !ok {
+			continue
+		}
+		out[event.record.Item] = append(out[event.record.Item], event.record)
 	}
 	return out, nil
 }
@@ -621,6 +655,9 @@ func (f *dataFakeLedger) Metrics(tx *gorm.DB, filter ledger.Filter) ([]ledger.Me
 			continue
 		}
 		if filter.Item != 0 && metric.Item != filter.Item {
+			continue
+		}
+		if len(filter.Items) > 0 && !dataHasItem(filter.Items, metric.Item) {
 			continue
 		}
 		if !filter.Since.IsZero() && metric.At.Before(filter.Since) {
@@ -1437,15 +1474,27 @@ func TestDataProjectScope(t *testing.T) {
 			}
 		}
 		for _, filter := range f.led.metricFilters {
-			if filter.Item == 0 && !filter.Since.Equal(dataNow.Add(-30*24*time.Hour)) {
-				t.Errorf("project metric Since = %v, want %v", filter.Since, dataNow.Add(-30*24*time.Hour))
+			if len(filter.Items) != 0 {
+				if filter.Item != 0 || !filter.Since.IsZero() || filter.MetricName != "" {
+					t.Errorf("item metric filter = %+v, want only project and Items", filter)
+				}
+				continue
+			}
+			if filter.MetricName != "target-ci" || !filter.Since.Equal(dataNow.Add(-30*24*time.Hour)) {
+				t.Errorf("project metric filter = %+v, want target-ci since %v", filter, dataNow.Add(-30*24*time.Hour))
 			}
 		}
 		if len(f.led.eventsSinceCalls) != 0 {
 			t.Errorf("EventsSince calls = %d, want none", len(f.led.eventsSinceCalls))
 		}
-		if got, want := dataSortedIDs(f.led.eventCalls), []ledger.ItemID{102, 202}; !reflect.DeepEqual(got, want) {
-			t.Errorf("Events calls = %v, want %v", got, want)
+		if len(f.led.eventsManyCalls) != 2 {
+			t.Errorf("EventsMany calls = %+v, want one per project", f.led.eventsManyCalls)
+		}
+		if got, want := dataSortedIDs(dataRequestedIDs(f.led.eventsManyCalls)), []ledger.ItemID{102, 202}; !reflect.DeepEqual(got, want) {
+			t.Errorf("EventsMany ids = %v, want %v", got, want)
+		}
+		if len(f.led.eventCalls) != 0 {
+			t.Errorf("Events calls = %v, want none", f.led.eventCalls)
 		}
 		if len(f.rec.currentProjects) != 1 {
 			t.Fatalf("Current calls = %d, want 1", len(f.rec.currentProjects))
@@ -1508,8 +1557,8 @@ func TestDataProjectScope(t *testing.T) {
 				t.Errorf("EventsSince project = %d, want 1", call.project)
 			}
 		}
-		if len(f.led.eventCalls) != 1 || f.led.eventCalls[0] != 102 {
-			t.Errorf("Events calls = %v, want [102]", f.led.eventCalls)
+		if len(f.led.eventsManyCalls) != 1 || !reflect.DeepEqual(f.led.eventsManyCalls[0], []ledger.ItemID{102}) {
+			t.Errorf("EventsMany calls = %v, want [[102]]", f.led.eventsManyCalls)
 		}
 		if len(f.rec.currentProjects) != 1 || !reflect.DeepEqual(f.rec.currentProjects[0], []external.ProjectID{1}) {
 			t.Errorf("Current projects = %v", f.rec.currentProjects)
@@ -3493,25 +3542,31 @@ func TestDataStats(t *testing.T) {
 		t.Errorf("List filters = %+v, want an ended-period stats filter", f.led.listFilters)
 	}
 	projectMetricFilters := 0
-	itemMetricFilters := []ledger.ItemID{}
+	var itemMetricFilters [][]ledger.ItemID
 	for _, filter := range f.led.metricFilters {
-		if filter.Item != 0 {
-			itemMetricFilters = append(itemMetricFilters, filter.Item)
+		if len(filter.Items) != 0 {
+			if filter.Item != 0 || filter.Project != app.ID || !filter.Since.IsZero() {
+				t.Errorf("item metric filter = %+v, want project %d and no time bound", filter, app.ID)
+			}
+			itemMetricFilters = append(itemMetricFilters, filter.Items)
 			continue
 		}
 		projectMetricFilters++
-		if filter.Project != app.ID || !filter.Since.Equal(wantSince) {
-			t.Errorf("project metric filter = %+v, want project %d since %v", filter, app.ID, wantSince)
+		if filter.Project != app.ID || !filter.Since.Equal(wantSince) || filter.MetricName != "target-ci" {
+			t.Errorf("project metric filter = %+v, want project %d target-ci since %v", filter, app.ID, wantSince)
 		}
 	}
 	if projectMetricFilters != 1 {
 		t.Errorf("project metric filters = %d, want 1", projectMetricFilters)
 	}
-	if !reflect.DeepEqual(itemMetricFilters, []ledger.ItemID{1}) {
+	if len(itemMetricFilters) != 1 || !reflect.DeepEqual(itemMetricFilters[0], []ledger.ItemID{1}) {
 		t.Errorf("item metric filters = %v, want only selected ended unit 1", itemMetricFilters)
 	}
-	if !reflect.DeepEqual(f.led.eventCalls, []ledger.ItemID{1}) {
-		t.Errorf("Events calls = %v, want only selected ended unit 1", f.led.eventCalls)
+	if len(f.led.eventsManyCalls) != 1 || !reflect.DeepEqual(f.led.eventsManyCalls[0], []ledger.ItemID{1}) {
+		t.Errorf("EventsMany calls = %v, want only selected ended unit 1", f.led.eventsManyCalls)
+	}
+	if len(f.led.eventCalls) != 0 {
+		t.Errorf("Events calls = %v, want none", f.led.eventCalls)
 	}
 	if len(f.led.eventsSinceCalls) != 0 {
 		t.Errorf("EventsSince calls = %d, want none", len(f.led.eventsSinceCalls))
@@ -3649,12 +3704,12 @@ func TestDataReportedContent(t *testing.T) {
 		}
 		seqBefore := f.led.lastSeq
 		metricsBefore := len(f.led.metricFilters)
-		eventCallsBefore := len(f.led.eventCalls)
+		eventCallsBefore := len(f.led.eventsManyCalls)
 		qualitiesBefore := len(f.rec.qualityCalls)
 		second := f.readOK(t, "")
-		if len(f.led.metricFilters) != metricsBefore || len(f.led.eventCalls) != eventCallsBefore {
+		if len(f.led.metricFilters) != metricsBefore || len(f.led.eventsManyCalls) != eventCallsBefore {
 			t.Errorf("unchanged quality did not reuse stats cache: Metrics %d->%d Events %d->%d",
-				metricsBefore, len(f.led.metricFilters), eventCallsBefore, len(f.led.eventCalls))
+				metricsBefore, len(f.led.metricFilters), eventCallsBefore, len(f.led.eventsManyCalls))
 		}
 		if len(f.rec.qualityCalls) != qualitiesBefore {
 			t.Errorf("cached read ContentQuality calls = %d, want %d", len(f.rec.qualityCalls), qualitiesBefore)
@@ -3668,9 +3723,9 @@ func TestDataReportedContent(t *testing.T) {
 		if f.led.lastSeq != seqBefore {
 			t.Fatalf("lastSeq changed from %d to %d, want unchanged", seqBefore, f.led.lastSeq)
 		}
-		if len(f.led.metricFilters) != metricsBefore+1 || len(f.led.eventCalls) != eventCallsBefore {
+		if len(f.led.metricFilters) != metricsBefore+1 || len(f.led.eventsManyCalls) != eventCallsBefore {
 			t.Errorf("quality change did not invalidate stats cache: Metrics %d->%d Events %d->%d",
-				metricsBefore, len(f.led.metricFilters), eventCallsBefore, len(f.led.eventCalls))
+				metricsBefore, len(f.led.metricFilters), eventCallsBefore, len(f.led.eventsManyCalls))
 		}
 		if len(f.rec.qualityCalls) != qualitiesBefore+1 {
 			t.Errorf("ContentQuality calls after fingerprint change = %d, want %d", len(f.rec.qualityCalls), qualitiesBefore+1)
@@ -3723,18 +3778,18 @@ func TestDataReportedContent(t *testing.T) {
 
 		f.rec.fingerprints[other.ID] = "b2"
 		metricsBefore = len(f.led.metricFilters)
-		eventCallsBefore := len(f.led.eventCalls)
+		eventCallsBefore := len(f.led.eventsManyCalls)
 		appResp := f.readOK(t, app.Name)
 		if len(appResp.Stats) != 1 || appResp.Stats[0].Project != app.Name ||
-			len(f.led.metricFilters) != metricsBefore || len(f.led.eventCalls) != eventCallsBefore {
+			len(f.led.metricFilters) != metricsBefore || len(f.led.eventsManyCalls) != eventCallsBefore {
 			t.Errorf("app-only read after other project fingerprint change recomputed: stats=%+v Metrics %d->%d Events %d->%d",
-				appResp.Stats, metricsBefore, len(f.led.metricFilters), eventCallsBefore, len(f.led.eventCalls))
+				appResp.Stats, metricsBefore, len(f.led.metricFilters), eventCallsBefore, len(f.led.eventsManyCalls))
 		}
 		allResp := f.readOK(t, "")
 		if len(allResp.Stats) != 2 || len(f.led.metricFilters) != metricsBefore+2 ||
-			len(f.led.eventCalls) != eventCallsBefore {
+			len(f.led.eventsManyCalls) != eventCallsBefore {
 			t.Errorf("all-projects read after fingerprint change did not recompute both: stats=%+v Metrics %d->%d Events %d->%d",
-				allResp.Stats, metricsBefore, len(f.led.metricFilters), eventCallsBefore, len(f.led.eventCalls))
+				allResp.Stats, metricsBefore, len(f.led.metricFilters), eventCallsBefore, len(f.led.eventsManyCalls))
 		}
 	})
 
@@ -4133,7 +4188,7 @@ func TestDataErrorPropagation(t *testing.T) {
 		{"ledger.List", func(f *dataFixture, err error) { f.led.errList = err }},
 		{"ledger.GetMany", func(f *dataFixture, err error) { f.led.errGetMany = err }},
 		{"ledger.Summary", func(f *dataFixture, err error) { f.led.errSummary = err }},
-		{"ledger.Events", func(f *dataFixture, err error) { f.led.errEvents = err }},
+		{"ledger.EventsMany", func(f *dataFixture, err error) { f.led.errEventsMany = err }},
 		{"ledger.BlockedMany", func(f *dataFixture, err error) { f.led.errBlockedMany = err }},
 		{"ledger.Pendings", func(f *dataFixture, err error) { f.led.errPendings = err }},
 		{"ledger.Decisions", func(f *dataFixture, err error) { f.led.errDecisions = err }},
@@ -4180,7 +4235,7 @@ func TestDataErrorPropagation(t *testing.T) {
 }
 
 // TestDataQueryCountUnaffectedByEndedItems checks that adding many ended items
-// only adds the per-unit Events and Metrics reads used by statistics.
+// keeps the same batched EventsMany and Metrics calls used by statistics.
 func TestDataQueryCountUnaffectedByEndedItems(t *testing.T) {
 	t.Parallel()
 
@@ -4205,18 +4260,19 @@ func TestDataQueryCountUnaffectedByEndedItems(t *testing.T) {
 	second := f.readOK(t, "")
 	after := f.log.counts()
 	for method, want := range before {
-		if method == "ledger.Events" || method == "ledger.Metrics" {
-			continue
-		}
 		if after[method] != want {
 			t.Errorf("%s calls changed from %d to %d after adding ended items", method, want, after[method])
 		}
 	}
-	if after["ledger.Events"] != before["ledger.Events"]+1000 {
-		t.Errorf("ledger.Events calls = %d, want %d for per-unit stats reads", after["ledger.Events"], before["ledger.Events"]+1000)
+	if after["ledger.Events"] != 0 {
+		t.Errorf("ledger.Events calls = %d, want 0 with batched reads", after["ledger.Events"])
 	}
-	if after["ledger.Metrics"] != before["ledger.Metrics"]+1000 {
-		t.Errorf("ledger.Metrics calls = %d, want %d for per-unit stats reads", after["ledger.Metrics"], before["ledger.Metrics"]+1000)
+	if after["ledger.Metrics"] != before["ledger.Metrics"] {
+		t.Errorf("ledger.Metrics calls = %d, want %d with batched item metrics",
+			after["ledger.Metrics"], before["ledger.Metrics"])
+	}
+	if got := len(dataRequestedIDs(f.led.eventsManyCalls[len(f.led.eventsManyCalls)-2:])); got < 1002 {
+		t.Errorf("batched EventsMany requested %d ids, want at least 1002", got)
 	}
 	if len(second.Finished) != len(first.Finished)+1000 {
 		t.Errorf("finished len = %d, want %d", len(second.Finished), len(first.Finished)+1000)
@@ -4381,7 +4437,7 @@ func TestDataCacheReuse(t *testing.T) {
 		if got := dataUnitIDs(all.Active.Units); !reflect.DeepEqual(got, []ledger.ItemID{102, 202}) {
 			t.Fatalf("all active units = %v, want [102 202]", got)
 		}
-		eventsBefore := len(f.led.eventCalls)
+		eventsBefore := len(f.led.eventsManyCalls)
 		metricsBefore := len(f.led.metricFilters)
 		listsBefore := len(f.led.listFilters)
 		blockedBefore := len(f.led.blockedManyCalls)
@@ -4396,12 +4452,12 @@ func TestDataCacheReuse(t *testing.T) {
 		if got := dataUnitIDs(appResp.Active.Units); !reflect.DeepEqual(got, []ledger.ItemID{102}) {
 			t.Fatalf("app active units = %v, want [102]", got)
 		}
-		if len(f.led.eventCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+2 ||
+		if len(f.led.eventsManyCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+2 ||
 			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 2 ||
 			dataOpenListCalls(f.led.listFilters[listsBefore:]) != 1 ||
 			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 1 {
 			t.Errorf("app query did not compute its own stats, finished and active blocks: Events %d->%d Metrics %d->%d ended Lists %d open Lists %d BlockedMany %d",
-				eventsBefore, len(f.led.eventCalls), metricsBefore, len(f.led.metricFilters),
+				eventsBefore, len(f.led.eventsManyCalls), metricsBefore, len(f.led.metricFilters),
 				dataEndedListCalls(f.led.listFilters[listsBefore:]), dataOpenListCalls(f.led.listFilters[listsBefore:]),
 				dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]))
 		}
@@ -4409,7 +4465,7 @@ func TestDataCacheReuse(t *testing.T) {
 			t.Errorf("app BlockedMany ids = %v, want %v", got, want)
 		}
 
-		eventsBefore = len(f.led.eventCalls)
+		eventsBefore = len(f.led.eventsManyCalls)
 		metricsBefore = len(f.led.metricFilters)
 		listsBefore = len(f.led.listFilters)
 		blockedBefore = len(f.led.blockedManyCalls)
@@ -4421,11 +4477,11 @@ func TestDataCacheReuse(t *testing.T) {
 			!reflect.DeepEqual(appResp.Active, appAgain.Active) {
 			t.Errorf("repeated responses differ for all or app project")
 		}
-		if len(f.led.eventCalls) != eventsBefore || len(f.led.metricFilters) != metricsBefore ||
+		if len(f.led.eventsManyCalls) != eventsBefore || len(f.led.metricFilters) != metricsBefore ||
 			dataListCalls(f.led.listFilters[listsBefore:]) != 0 ||
 			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 0 {
 			t.Errorf("cached all and app reads queried blocks: Events %d->%d Metrics %d->%d Lists %d BlockedMany %d",
-				eventsBefore, len(f.led.eventCalls), metricsBefore, len(f.led.metricFilters),
+				eventsBefore, len(f.led.eventsManyCalls), metricsBefore, len(f.led.metricFilters),
 				dataListCalls(f.led.listFilters[listsBefore:]),
 				dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]))
 		}
@@ -4442,7 +4498,7 @@ func TestDataCacheReuse(t *testing.T) {
 
 		web := external.Project{ID: 3, Name: "example/web"}
 		f.ext.projects = append(f.ext.projects, web)
-		eventsBefore := len(f.led.eventCalls)
+		eventsBefore := len(f.led.eventsManyCalls)
 		metricsBefore := len(f.led.metricFilters)
 		listsBefore := len(f.led.listFilters)
 		blockedBefore := len(f.led.blockedManyCalls)
@@ -4454,17 +4510,17 @@ func TestDataCacheReuse(t *testing.T) {
 		if all.Stats[1].Project != web.Name {
 			t.Errorf("second stats project = %q, want %q", all.Stats[1].Project, web.Name)
 		}
-		if len(f.led.eventCalls) != eventsBefore+2 || len(f.led.metricFilters) != metricsBefore+5 ||
+		if len(f.led.eventsManyCalls) != eventsBefore+2 || len(f.led.metricFilters) != metricsBefore+5 ||
 			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 6 ||
 			dataOpenListCalls(f.led.listFilters[listsBefore:]) != 3 ||
 			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 1 {
 			t.Errorf("scope change did not recompute all projects: Events %d->%d Metrics %d->%d ended Lists %d open Lists %d BlockedMany %d",
-				eventsBefore, len(f.led.eventCalls), metricsBefore, len(f.led.metricFilters),
+				eventsBefore, len(f.led.eventsManyCalls), metricsBefore, len(f.led.metricFilters),
 				dataEndedListCalls(f.led.listFilters[listsBefore:]), dataOpenListCalls(f.led.listFilters[listsBefore:]),
 				dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]))
 		}
 
-		eventsBefore = len(f.led.eventCalls)
+		eventsBefore = len(f.led.eventsManyCalls)
 		metricsBefore = len(f.led.metricFilters)
 		listsBefore = len(f.led.listFilters)
 		blockedBefore = len(f.led.blockedManyCalls)
@@ -4472,11 +4528,11 @@ func TestDataCacheReuse(t *testing.T) {
 		if len(appAgain.Stats) != 1 || appAgain.Stats[0].Project != app.Name {
 			t.Errorf("app stats after registering another project = %+v, want app only", appAgain.Stats)
 		}
-		if len(f.led.eventCalls) != eventsBefore || len(f.led.metricFilters) != metricsBefore ||
+		if len(f.led.eventsManyCalls) != eventsBefore || len(f.led.metricFilters) != metricsBefore ||
 			dataListCalls(f.led.listFilters[listsBefore:]) != 0 ||
 			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 0 {
 			t.Errorf("unchanged app scope missed its cache: Events %d->%d Metrics %d->%d Lists %d BlockedMany %d",
-				eventsBefore, len(f.led.eventCalls), metricsBefore, len(f.led.metricFilters),
+				eventsBefore, len(f.led.eventsManyCalls), metricsBefore, len(f.led.metricFilters),
 				dataListCalls(f.led.listFilters[listsBefore:]), dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]))
 		}
 	})
@@ -4490,7 +4546,7 @@ func TestDataCacheReuse(t *testing.T) {
 
 		renamed := "example/renamed"
 		f.ext.projects[0].Name = renamed
-		eventsBefore := len(f.led.eventCalls)
+		eventsBefore := len(f.led.eventsManyCalls)
 		metricsBefore := len(f.led.metricFilters)
 		listsBefore := len(f.led.listFilters)
 		blockedBefore := len(f.led.blockedManyCalls)
@@ -4519,12 +4575,12 @@ func TestDataCacheReuse(t *testing.T) {
 				t.Errorf("active unit after rename still has old project name: %+v", entry)
 			}
 		}
-		if len(f.led.eventCalls) != eventsBefore+2 || len(f.led.metricFilters) != metricsBefore+4 ||
+		if len(f.led.eventsManyCalls) != eventsBefore+2 || len(f.led.metricFilters) != metricsBefore+4 ||
 			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 4 ||
 			dataOpenListCalls(f.led.listFilters[listsBefore:]) != 2 ||
 			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 1 {
 			t.Errorf("rename did not recompute all projects: Events %d->%d Metrics %d->%d ended Lists %d open Lists %d BlockedMany %d",
-				eventsBefore, len(f.led.eventCalls), metricsBefore, len(f.led.metricFilters),
+				eventsBefore, len(f.led.eventsManyCalls), metricsBefore, len(f.led.metricFilters),
 				dataEndedListCalls(f.led.listFilters[listsBefore:]), dataOpenListCalls(f.led.listFilters[listsBefore:]),
 				dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]))
 		}
@@ -4881,7 +4937,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 			project: app.ID,
 			metric:  ledger.Metric{Name: "target-ci", Value: 300, At: now.Add(-time.Minute)},
 		})
-		eventsBefore := len(f.led.eventCalls)
+		eventsBefore := len(f.led.eventsManyCalls)
 		metricsBefore := len(f.led.metricFilters)
 
 		second := f.readOK(t, "")
@@ -4933,7 +4989,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 			record:  ledger.EventRecord{Item: 103, Event: ledger.EventReturned, At: now.Add(-time.Minute)},
 		})
 		f.led.lastSeq++
-		eventsBefore := len(f.led.eventCalls)
+		eventsBefore := len(f.led.eventsManyCalls)
 		metricsBefore := len(f.led.metricFilters)
 		listsBefore := len(f.led.listFilters)
 		blockedBefore := len(f.led.blockedManyCalls)
@@ -4957,12 +5013,12 @@ func TestDataCacheInvalidation(t *testing.T) {
 		if appStats == nil || appStats.Tokens.Sum != 600 || appStats.Returned.Count != 2 {
 			t.Fatalf("app stats = %+v, want tokens 600 and returned 2", second.Stats)
 		}
-		if len(f.led.eventCalls) != eventsBefore+3 || len(f.led.metricFilters) != metricsBefore+5 ||
+		if len(f.led.eventsManyCalls) != eventsBefore+2 || len(f.led.metricFilters) != metricsBefore+4 ||
 			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 4 ||
 			dataOpenListCalls(f.led.listFilters[listsBefore:]) != 2 ||
 			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 1 {
 			t.Errorf("new sequence did not recompute both projects: Events %d->%d Metrics %d->%d ended Lists %d open Lists %d BlockedMany %d",
-				eventsBefore, len(f.led.eventCalls), metricsBefore, len(f.led.metricFilters),
+				eventsBefore, len(f.led.eventsManyCalls), metricsBefore, len(f.led.metricFilters),
 				dataEndedListCalls(f.led.listFilters[listsBefore:]), dataOpenListCalls(f.led.listFilters[listsBefore:]),
 				dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]))
 		}
@@ -5093,15 +5149,15 @@ func TestDataCacheInvalidation(t *testing.T) {
 		}
 
 		f.now = now.Add(31 * time.Second)
-		eventsBefore := len(f.led.eventCalls)
+		eventsBefore := len(f.led.eventsManyCalls)
 		metricsBefore := len(f.led.metricFilters)
 		second := f.readOK(t, "")
 		if len(second.Stats) != 1 || second.Stats[0].Returned.Count != 1 || len(second.Stats[0].Phases) != 1 {
 			t.Fatalf("after local midnight stats=%+v, want next-day unit included", second.Stats)
 		}
-		if len(f.led.eventCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+2 {
+		if len(f.led.eventsManyCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+2 {
 			t.Errorf("local day boundary did not recompute: Events %d->%d Metrics %d->%d",
-				eventsBefore, len(f.led.eventCalls), metricsBefore, len(f.led.metricFilters))
+				eventsBefore, len(f.led.eventsManyCalls), metricsBefore, len(f.led.metricFilters))
 		}
 	})
 
@@ -5143,7 +5199,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 		}
 
 		f.now = secondNow
-		eventsBefore := len(f.led.eventCalls)
+		eventsBefore := len(f.led.eventsManyCalls)
 		metricsBefore := len(f.led.metricFilters)
 		second := f.readOK(t, "")
 		if len(second.Stats) != 1 || len(second.Stats[0].Tokens.Trend) != 31 {
@@ -5157,9 +5213,9 @@ func TestDataCacheInvalidation(t *testing.T) {
 		if !reflect.DeepEqual(second.Stats[0], want) {
 			t.Errorf("second stats = %+v, want uncached buildStats %+v", second.Stats[0], want)
 		}
-		if len(f.led.eventCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+2 {
+		if len(f.led.eventsManyCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+2 {
 			t.Errorf("DST window start change did not recompute: Events %d->%d Metrics %d->%d",
-				eventsBefore, len(f.led.eventCalls), metricsBefore, len(f.led.metricFilters))
+				eventsBefore, len(f.led.eventsManyCalls), metricsBefore, len(f.led.metricFilters))
 		}
 	})
 

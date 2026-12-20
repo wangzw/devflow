@@ -155,6 +155,7 @@ type Filter struct {
 	Kinds      []Kind             // filters List and Metrics by item kind.
 	Parent     ItemID             // parent item to match.
 	Item       ItemID             // used by metrics, pendings, and decisions.
+	Items      []ItemID           // used by Metrics; empty does not filter.
 	Ended      *bool              // whether the item has ended.
 	EndedSince time.Time          // inclusive lower bound on the latest end time; when non-zero, only ended items match.
 	EndedUntil time.Time          // exclusive upper bound on the latest end time; when non-zero, only ended items match.
@@ -496,6 +497,11 @@ type Service interface {
 	Summary(tx *gorm.DB, id ItemID) (string, error)
 	// Events returns all non-deleted events of an item in order.
 	Events(tx *gorm.DB, id ItemID) ([]EventRecord, error)
+	// EventsMany returns all non-deleted events of each item keyed by item ID,
+	// in Events order. An empty IDs slice returns an empty map, duplicate IDs
+	// are merged, and any ID that does not exist returns not-found without
+	// partial results.
+	EventsMany(tx *gorm.DB, ids []ItemID) (map[ItemID][]EventRecord, error)
 	// EventsSince returns events of the given kinds recorded in the project at
 	// or after since, ordered by item ID and, within an item, in the order
 	// Events returns them. An empty events selects every kind.

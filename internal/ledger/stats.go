@@ -39,6 +39,9 @@ func (s *service) Metrics(tx *gorm.DB, f Filter) ([]Metric, error) {
 	if f.Item != 0 {
 		query = query.Where("metrics.item_id = ?", f.Item)
 	}
+	if len(f.Items) > 0 {
+		query = query.Where("metrics.item_id IN ?", loadInt64Items(loadUniqueIDs(f.Items)))
+	}
 	if !f.Since.IsZero() {
 		query = query.Where("metrics.at >= ?", f.Since.UTC())
 	}

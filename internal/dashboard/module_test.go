@@ -810,7 +810,7 @@ func TestModuleLowerErrors(t *testing.T) {
 		{"ledger.List", func(f *dataFixture, err error) { f.led.errList = err }},
 		{"ledger.GetMany", func(f *dataFixture, err error) { f.led.errGetMany = err }},
 		{"ledger.Summary", func(f *dataFixture, err error) { f.led.errSummary = err }},
-		{"ledger.Events", func(f *dataFixture, err error) { f.led.errEvents = err }},
+		{"ledger.EventsMany", func(f *dataFixture, err error) { f.led.errEventsMany = err }},
 		{"ledger.BlockedMany", func(f *dataFixture, err error) { f.led.errBlockedMany = err }},
 		{"ledger.Pendings", func(f *dataFixture, err error) { f.led.errPendings = err }},
 		{"ledger.Decisions", func(f *dataFixture, err error) { f.led.errDecisions = err }},
