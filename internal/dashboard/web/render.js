@@ -54,6 +54,24 @@ const STATUS_COLUMNS = {
 
 const OTHER_COLUMN = { key: "other", label: "Other", rank: 100 };
 
+const TASK_COLUMN_KEYS = [
+  "done",
+  "ready-to-land",
+  "in-review",
+  "in-progress",
+  "queued",
+  "other",
+];
+
+const TASK_COLUMN_LABELS = {
+  queued: "Queued",
+  "in-progress": "In progress",
+  "in-review": "In review",
+  "ready-to-land": "Ready to land",
+  done: "Done",
+  other: "Other",
+};
+
 const REPO_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const ISSUE_REF_RE = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9]\d*)$/;
 
@@ -149,11 +167,268 @@ export function issueHref(project, item) {
 }
 
 function renderNeeds(body, data, nowParsed, project) {
-  appendEmpty(body);
+  const waiting = validItems(data.waiting).filter((entry) => matchesProject(entry, project));
+  const anomalies = validItems(data.anomalies).filter((entry) => matchesProject(entry, project));
+  if (waiting.length === 0 && anomalies.length === 0) {
+    appendEmpty(body, "Nothing is waiting for you. No anomalies.");
+    return;
+  }
+  for (const entry of waiting) {
+    body.append(waitingCard(entry, nowParsed));
+  }
+  for (const entry of anomalies) {
+    body.append(anomalyCard(entry, nowParsed));
+  }
+}
+
+function waitingCard(entry, nowParsed) {
+  const article = makeElement("article", "item waiting-item");
+  setData(article, "id", entry.id);
+  setData(article, "project", entry.project);
+  const meta = makeElement("div", "meta");
+  meta.append(projectSpan(entry.project));
+  const kindLabel =
+    entry.kind === "decision"
+      ? "Decision needed"
+      : entry.kind === "blocker"
+        ? "Resolution needed"
+        : fallbackText(entry.kind, "Pending item");
+  meta.append(makeElement("span", "kind-tag multiline", kindLabel));
+  article.append(meta);
+  article.append(makeElement("h3", "question multiline", fallbackText(entry.question, "Not specified")));
+  const fields = makeElement("dl", "fields");
+  appendFieldText(fields, "Context", entry.context, "context multiline", "None");
+  appendFieldNode(fields, "Options", optionsNode(entry.options), "options-wrap");
+  appendFieldText(fields, "Recommendation", entry.recommendation, "recommendation multiline", "None");
+  appendFieldText(fields, "Raised by", entry.raised_by, "raised-by multiline", "No session");
+  appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
+  const elapsed = elapsedSeconds(nowParsed, entry.raised_at);
+  const waited = elapsed === null ? "None" : formatDuration(elapsed);
+  appendFieldText(fields, "Waiting", waited, "waited", "None");
+  article.append(fields);
+  return article;
+}
+
+function anomalyCard(entry, nowParsed) {
+  const article = makeElement("article", "item anomaly");
+  setData(article, "id", entry.id);
+  setData(article, "project", entry.project);
+  const meta = makeElement("div", "meta");
+  meta.append(projectSpan(entry.project));
+  const kind = ANOMALY_KIND_NAMES[entry.kind] || fallbackText(entry.kind, "Anomaly");
+  meta.append(makeElement("span", "kind-tag anomaly-tag multiline", `Anomaly: ${kind}`));
+  article.append(meta);
+  article.append(makeElement("p", "text multiline", fallbackText(entry.text, "No description")));
+  const fields = makeElement("dl", "fields");
+  appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
+  const recipients = asArray(entry.recipients)
+    .map((recipient) => textOf(recipient))
+    .filter((text) => text !== "")
+    .join(", ");
+  appendFieldText(fields, "Recipients", recipients, "recipients multiline", "None");
+  const elapsed = elapsedSeconds(nowParsed, entry.since);
+  const since = elapsed === null ? "Discovery time unknown" : `discovered ${formatDuration(elapsed)} ago`;
+  appendFieldText(fields, "Discovered", since, "since", since);
+  article.append(fields);
+  return article;
 }
 
 function renderTasks(body, data, nowParsed, project) {
-  appendEmpty(body);
+  const active =
+    data.active !== null && typeof data.active === "object" && !Array.isArray(data.active)
+      ? data.active
+      : {};
+  const tasks = validItems(active.tasks).filter((task) => matchesProject(task, project));
+  const rootUnits = validItems(active.units).filter((unit) => matchesProject(unit, project));
+  if (tasks.length === 0 && rootUnits.length === 0) {
+    appendEmpty(body, "No open task.");
+    return;
+  }
+  const list = makeElement("div", "task-list");
+  for (const task of tasks) {
+    list.append(taskRow(task, nowParsed, project));
+  }
+  if (rootUnits.length > 0) {
+    list.append(rootUnitsRow(rootUnits, nowParsed, project));
+  }
+  body.append(list);
+}
+
+function taskRow(task, nowParsed, selectedProject) {
+  const rowProject = textOf(task.project) || textOf(selectedProject);
+  const item = objectItem(task.item);
+  const taskId = item ? attrValue(item.id, "?") : "?";
+  const key = `task:${attrValue(task.project, "")}:${taskId}`;
+  const details = keyedDetails("item task-row", key);
+  setData(details, "id", item && item.id);
+  setData(details, "project", task.project);
+  const summary = keyedSummaryNode(key);
+  summary.append(projectSpan(task.project));
+  const titleWrap = makeElement("span", "task-title-wrap");
+  titleWrap.append(issueLinkNode(rowProject, item, "Task"));
+  const title = textOf(item && item.title);
+  if (title !== "") {
+    titleWrap.append(document.createTextNode(" "), makeElement("span", "title multiline", title));
+  }
+  summary.append(titleWrap);
+  summary.append(makeElement("span", "owner multiline", `owner: ${fallbackText(task.owner, "Unspecified")}`));
+  const allUnits = validItems(task.all_units);
+  summary.append(progressBar(allUnits));
+  const landed = countText(task.landed_units);
+  const total = countText(task.total_units);
+  summary.append(makeElement("span", "task-landed", `${landed} / ${total} landed`));
+  const taskWaits = validItems(task.waits);
+  if (taskWaits.length > 0) {
+    summary.append(makeElement("span", "badge wait-badge", `waiting ${taskWaits.length}`));
+  }
+  details.append(summary);
+  const content = makeElement("div", "task-body");
+  if (taskWaits.length > 0) {
+    const waitsGroup = makeElement("div", "task-waits");
+    waitsGroup.append(makeElement("h4", "", "Waiting"));
+    waitsGroup.append(waitsNode(task.waits, nowParsed, selectedProject));
+    content.append(waitsGroup);
+  }
+  content.append(unitList(allUnits, task.project, nowParsed, selectedProject));
+  details.append(content);
+  return details;
+}
+
+function rootUnitsRow(units, nowParsed, selectedProject) {
+  const key = "units-without-task";
+  const details = keyedDetails("item task-row root-units-row", key);
+  const summary = keyedSummaryNode(key);
+  summary.append(makeElement("span", "title multiline", "Units without a task"));
+  summary.append(progressBar(units));
+  summary.append(makeElement("span", "task-landed", `${units.length} open`));
+  details.append(summary);
+  details.append(unitList(units, "", nowParsed, selectedProject));
+  return details;
+}
+
+function unitList(units, fallbackProject, nowParsed, contextProject) {
+  const list = makeElement("div", "task-units");
+  if (units.length === 0) {
+    list.append(makeElement("p", "units-none", "No units."));
+    return list;
+  }
+  for (const unit of units) {
+    list.append(unitRow(unit, fallbackProject, nowParsed, contextProject));
+  }
+  return list;
+}
+
+function unitRow(unit, fallbackProject, nowParsed, contextProject) {
+  const project = textOf(unit.project) !== "" ? unit.project : fallbackProject;
+  const item = objectItem(unit.item);
+  const row = makeElement("div", "task-unit");
+  setData(row, "id", item && item.id);
+  setData(row, "project", project);
+  const meta = makeElement("div", "meta");
+  meta.append(projectSpan(project));
+  const status = fallbackText(item && item.status, "Status unknown");
+  const column = boardColumn(item && item.status);
+  meta.append(makeElement("span", `status-pill column-${column.key}`, status));
+  meta.append(issueLinkNode(project, item, "Unit"));
+  const title = textOf(item && item.title);
+  if (title !== "") {
+    meta.append(document.createTextNode(" "), makeElement("span", "item-title multiline", title));
+  }
+  row.append(meta);
+  row.append(makeElement("p", "line multiline", unitLine(unit, nowParsed)));
+  appendWaits(row, unit.waits, nowParsed, contextProject);
+  return row;
+}
+
+function progressBar(units) {
+  const bar = makeElement("span", "progress-bar");
+  bar.setAttribute("role", "img");
+  const tally = new Map();
+  for (const unit of units) {
+    const item = objectItem(unit.item);
+    const status = textOf(item && item.status);
+    const column = boardColumn(item && item.status);
+    const segment = makeElement("span", `progress-segment column-${column.key}`);
+    setData(segment, "column", column.key);
+    const label = item ? textOf(item.issue) || issueLabel(item, "Unit") : "";
+    const title = `${label === "" ? "Unit" : label} ${fallbackText(status, "Status unknown")}`.trim();
+    segment.setAttribute("title", title);
+    bar.append(segment);
+    tally.set(column.key, (tally.get(column.key) || 0) + 1);
+  }
+  const parts = [];
+  for (const key of TASK_COLUMN_KEYS) {
+    const count = tally.get(key) || 0;
+    if (count > 0) {
+      parts.push(`${count} ${TASK_COLUMN_LABELS[key]}`);
+    }
+  }
+  const aria = parts.length > 0 ? `Unit progress: ${parts.join(", ")}` : "No units";
+  bar.setAttribute("aria-label", aria);
+  bar.setAttribute("title", aria);
+  return bar;
+}
+
+function issueLinkNode(project, item, fallbackKind) {
+  const label = issueLabel(item, fallbackKind);
+  const href = issueHref(project, item);
+  if (href !== null) {
+    const link = makeElement("a", "issue-link", label);
+    link.setAttribute("href", href);
+    link.setAttribute("target", "_blank");
+    link.setAttribute("rel", "noopener");
+    return link;
+  }
+  return makeElement("span", "issue-ref", label);
+}
+
+function issueLabel(item, fallbackKind) {
+  const kindName = fallbackKind || "Item";
+  if (item === null || item === undefined) {
+    return `${kindName} ?`;
+  }
+  const issue = textOf(item.issue);
+  if (issue !== "") {
+    return issue;
+  }
+  const kind = KIND_NAMES[item.kind] || fallbackText(item.kind, kindName);
+  return `${kind} ${attrValue(item.id, "?")}`;
+}
+
+function unitLine(unit, nowParsed) {
+  const item = objectItem(unit.item);
+  const status = fallbackText(item && item.status, "Status unknown");
+  const session = fallbackText(unit.session, "No session");
+  const parts = [status, session];
+  const blocked = validItems(unit.blocked)
+    .map((entry) => textOf(entry.text))
+    .filter((text) => text !== "");
+  if (blocked.length > 0) {
+    parts.push(...blocked);
+    return parts.join(", ");
+  }
+  const elapsed = elapsedSeconds(nowParsed, unit.status_at);
+  parts.push(elapsed === null ? "None" : formatDuration(elapsed));
+  const usualSeconds = numericOrNull(unit.usual_seconds);
+  parts.push(usualSeconds === null ? "no usual duration" : `usual ${formatDuration(usualSeconds)}`);
+  return parts.join(", ");
+}
+
+function countText(value) {
+  const number = numericOrNull(value);
+  return number === null ? "0" : String(number);
+}
+
+function matchesProject(entry, project) {
+  const wanted = typeof project === "string" ? project.trim().toLowerCase() : "";
+  if (wanted === "") {
+    return true;
+  }
+  return typeof entry.project === "string" && entry.project.trim().toLowerCase() === wanted;
+}
+
+function objectItem(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
 }
 
 function renderUnits(body, data, nowParsed, project) {
@@ -177,7 +452,7 @@ function asArray(value) {
 }
 
 function validItems(value) {
-  return asArray(value).filter((item) => item !== null && typeof item === "object");
+  return asArray(value).filter((item) => item !== null && typeof item === "object" && !Array.isArray(item));
 }
 
 function makeElement(tag, className, text) {
@@ -235,7 +510,15 @@ function keyedDetails(className, key) {
 }
 
 function keyedSummary(key, text, className) {
-  const summary = makeElement("summary", className, text);
+  const summary = keyedSummaryNode(key, className);
+  if (text !== undefined && text !== null) {
+    summary.textContent = String(text);
+  }
+  return summary;
+}
+
+function keyedSummaryNode(key, className) {
+  const summary = makeElement("summary", className);
   if (key) {
     summary.dataset.focusKey = key;
   }
@@ -302,8 +585,8 @@ function optionsNode(options) {
   return ol;
 }
 
-function appendEmpty(parent) {
-  const empty = makeElement("p", "empty", "None");
+function appendEmpty(parent, text = "None") {
+  const empty = makeElement("p", "empty", text);
   empty.dataset.empty = "";
   parent.append(empty);
 }

@@ -15,6 +15,12 @@
   --danger-fg: #7d1b16;
   --danger-border: #b42318;
   --ok-border: #1d6b38;
+  --column-queued: #5b6676;
+  --column-in-progress: #2b5fd1;
+  --column-in-review: #7a3fc4;
+  --column-ready: #0c7c86;
+  --column-done: #1d7448;
+  --column-other: #8b93a1;
   --chart-text: #4a5563;
   --chart-line: #1b5bb5;
   --chart-axis: #5a6675;
@@ -37,6 +43,12 @@
     --danger-fg: #ffb6ae;
     --danger-border: #ee7d73;
     --ok-border: #8fd8a6;
+    --column-queued: #9ba6b6;
+    --column-in-progress: #86a8ff;
+    --column-in-review: #c09bff;
+    --column-ready: #5fd0da;
+    --column-done: #62d09a;
+    --column-other: #6c7787;
     --chart-text: #cbd5e3;
     --chart-line: #8bb8ff;
     --chart-axis: #9aa9bb;
@@ -355,6 +367,188 @@ ol.options li {
   font-weight: 600;
 }
 
+.task-list {
+  display: flex;
+  flex-direction: column;
+}
+
+details.task-row {
+  border-bottom: 1px solid var(--border);
+  padding: 0.35rem 0;
+}
+
+details.task-row:last-child {
+  border-bottom: 0;
+}
+
+details.task-row > summary {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.7rem;
+  cursor: pointer;
+  padding: 0.25rem 0;
+}
+
+details.task-row > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.task-row > summary::before {
+  content: "\25B8";
+  color: var(--muted);
+}
+
+details.task-row[open] > summary::before {
+  content: "\25BE";
+}
+
+.task-title-wrap {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.task-title-wrap .title {
+  font-weight: 600;
+}
+
+.issue-link,
+.issue-ref {
+  font-weight: 600;
+}
+
+.task-landed {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0 0.35rem;
+  border-radius: 0.25rem;
+  font-size: 0.8rem;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.wait-badge {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+.progress-bar {
+  display: inline-flex;
+  flex: 0 1 9rem;
+  align-items: center;
+  gap: 2px;
+  min-width: 3rem;
+}
+
+.progress-segment {
+  display: block;
+  flex: 1 1 0;
+  min-width: 0.35rem;
+  max-width: 1.25rem;
+  height: 0.65rem;
+  border-radius: 2px;
+  background: var(--column-other);
+}
+
+.progress-segment[data-column="queued"] {
+  background: var(--column-queued);
+}
+
+.progress-segment[data-column="in-progress"] {
+  background: var(--column-in-progress);
+}
+
+.progress-segment[data-column="in-review"] {
+  background: var(--column-in-review);
+}
+
+.progress-segment[data-column="ready-to-land"] {
+  background: var(--column-ready);
+}
+
+.progress-segment[data-column="done"] {
+  background: var(--column-done);
+}
+
+.progress-segment[data-column="other"] {
+  background: var(--column-other);
+}
+
+.status-pill {
+  display: inline-block;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 0 0.4rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.status-pill.column-queued {
+  color: var(--column-queued);
+}
+
+.status-pill.column-in-progress {
+  color: var(--column-in-progress);
+}
+
+.status-pill.column-in-review {
+  color: var(--column-in-review);
+}
+
+.status-pill.column-ready {
+  color: var(--column-ready);
+}
+
+.status-pill.column-done {
+  color: var(--column-done);
+}
+
+.status-pill.column-other {
+  color: var(--column-other);
+}
+
+.task-body {
+  margin: 0.35rem 0 0.2rem 1.2rem;
+}
+
+.task-waits {
+  margin-top: 0.35rem;
+}
+
+.task-units {
+  margin-top: 0.4rem;
+}
+
+.task-unit {
+  padding: 0.4rem 0;
+  border-top: 1px dashed var(--border);
+}
+
+.task-unit:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.task-unit .meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.45rem;
+}
+
+.task-unit .meta > * {
+  margin-right: 0;
+}
+
 .owner,
 .phase-label,
 .stat-value,
@@ -535,5 +729,9 @@ a {
   .fields {
     grid-template-columns: minmax(0, 1fr);
     gap: 0.15rem 0;
+  }
+
+  .task-body {
+    margin-left: 0;
   }
 }

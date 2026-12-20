@@ -1,0 +1,864 @@
+package dashboard
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+type homepageNTCard struct {
+	ID    string `json:"id"`
+	Class string `json:"class"`
+}
+
+type homepageNTLink struct {
+	Href   string `json:"href"`
+	Text   string `json:"text"`
+	Target string `json:"target"`
+	Rel    string `json:"rel"`
+}
+
+func homepageNTItem(id int, kind, title, issue, status string) map[string]any {
+	item := map[string]any{
+		"id":     id,
+		"kind":   kind,
+		"title":  title,
+		"status": status,
+	}
+	if issue != "" {
+		item["issue"] = issue
+	} else {
+		item["issue"] = nil
+	}
+	return item
+}
+
+func homepageNTUnit(id int, project, status string) map[string]any {
+	return map[string]any{
+		"project": project,
+		"item": homepageNTItem(
+			id,
+			"unit",
+			fmt.Sprintf("Unit %d title", id),
+			fmt.Sprintf("%s#%d", project, id),
+			status,
+		),
+		"session":       fmt.Sprintf("engineer-%d", id%2+1),
+		"session_role":  "assignee",
+		"status_at":     "2026-12-17T09:00:00+08:00",
+		"usual_seconds": 3600,
+		"usual_count":   5,
+		"blocked":       []any{},
+		"waits":         []any{},
+	}
+}
+
+func homepageNTData(waiting, tasks, rootUnits, anomalies []any) map[string]any {
+	return map[string]any{
+		"now":      "2026-12-17T10:00:00+08:00",
+		"projects": []any{"example/app"},
+		"waiting":  waiting,
+		"active": map[string]any{
+			"tasks": tasks,
+			"units": rootUnits,
+		},
+		"anomalies": anomalies,
+		"stats":     []any{},
+		"finished":  []any{},
+		"decisions": []any{},
+		"sessions":  []any{},
+	}
+}
+
+// TestHomepageNeedsPendingThenAnomalyOrderAndFields checks waiting entries are
+// shown before anomalies with every required waiting and anomaly field.
+func TestHomepageNeedsPendingThenAnomalyOrderAndFields(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	renderSample(t, ctx, "walkthrough", "example/app")
+
+	cards := evalValue[[]homepageNTCard](t, ctx,
+		`Array.from(document.querySelectorAll("#needs article")).map((el) => ({id: el.dataset.id || "", class: el.className}))`)
+	if len(cards) != 2 {
+		t.Fatalf("#needs article count = %d, want 2", len(cards))
+	}
+	if cards[0].ID != "1" || !strings.Contains(cards[0].Class, "waiting-item") {
+		t.Errorf("first Needs you card = %+v, want waiting item 1", cards[0])
+	}
+	if cards[1].ID != "3" || !strings.Contains(cards[1].Class, "anomaly") {
+		t.Errorf("second Needs you card = %+v, want anomaly 3", cards[1])
+	}
+
+	waitingSel := `#needs article.waiting-item[data-id="1"]`
+	waiting := queryText(t, ctx, waitingSel)
+	for _, want := range []string{
+		"example/app", "Decision needed", "Deploy to the test environment?",
+		"Unit 19 has passed local checks", "Deploy to the test environment", "Check locally only",
+		"Recommendation", "Raised by", "architect", "Unit 19", "3 hours",
+	} {
+		assertContains(t, waiting, want, "waiting card")
+	}
+	if got := queryText(t, ctx, waitingSel+" .context"); got != "Unit 19 has passed local checks; only the test environment is left.\nDeploying occupies the test environment for about 10 minutes, after which the engineer verifies the API once more." {
+		t.Errorf("waiting context = %q", got)
+	}
+	if whiteSpace := evalValue[string](t, ctx,
+		`getComputedStyle(document.querySelector('#needs article.waiting-item[data-id="1"] .context')).whiteSpace`); whiteSpace != "pre-wrap" {
+		t.Errorf("multi-line context white-space = %q, want pre-wrap", whiteSpace)
+	}
+	if got := attrTexts(t, ctx, waitingSel+" dt"); !slices.Equal(got, []string{
+		"Context", "Options", "Recommendation", "Raised by", "Item", "Waiting",
+	}) {
+		t.Errorf("waiting labels = %v", got)
+	}
+	if got := attrTexts(t, ctx, waitingSel+" .options li"); !slices.Equal(got, []string{
+		"Deploy to the test environment", "Check locally only",
+	}) {
+		t.Errorf("waiting options = %v", got)
+	}
+	if got := queryText(t, ctx, waitingSel+" .recommendation"); got != "Deploy to the test environment" {
+		t.Errorf("waiting recommendation = %q", got)
+	}
+	if got := queryText(t, ctx, waitingSel+" .raised-by"); got != "architect" {
+		t.Errorf("waiting raised by = %q", got)
+	}
+	if got := queryText(t, ctx, waitingSel+" .waited"); got != "3 hours" {
+		t.Errorf("waiting duration = %q, want 3 hours", got)
+	}
+	if got := queryText(t, ctx, waitingSel+" .item-field"); !strings.Contains(got, "Unit 19") {
+		t.Errorf("waiting held-up item = %q, want Unit 19", got)
+	}
+
+	anomalySel := `#needs article.anomaly[data-id="3"]`
+	anomaly := queryText(t, ctx, anomalySel)
+	for _, want := range []string{
+		"example/app", "Anomaly: issue not recorded",
+		"issue example/app#57 (Add CSV export) is open and has no recorded item",
+		"discovered 1 hour ago", "architect", "No item",
+	} {
+		assertContains(t, anomaly, want, "anomaly card")
+	}
+	if got := queryText(t, ctx, anomalySel+" .recipients"); got != "architect" {
+		t.Errorf("anomaly recipients = %q, want architect", got)
+	}
+	if got := queryText(t, ctx, anomalySel+" .since"); got != "discovered 1 hour ago" {
+		t.Errorf("anomaly age = %q, want discovered 1 hour ago", got)
+	}
+	if got := queryText(t, ctx, anomalySel+" .item-field"); !strings.Contains(got, "No item") {
+		t.Errorf("anomaly item = %q, want No item", got)
+	}
+}
+
+// TestHomepageNeedsEmptyAndSingleCategory checks the single-line empty state
+// and that either category alone renders without an empty marker.
+func TestHomepageNeedsEmptyAndSingleCategory(t *testing.T) {
+	t.Parallel()
+	waiting := map[string]any{
+		"project": "example/app", "id": 1, "kind": "blocker",
+		"question": "Need a decision", "context": "Details", "options": []any{"Yes"},
+		"recommendation": "Yes", "raised_by": "architect",
+		"raised_at": "2026-12-17T09:00:00+08:00", "item": nil,
+	}
+	anomaly := map[string]any{
+		"project": "example/app", "id": 3, "kind": "overdue", "item": nil,
+		"text": "Overdue anomaly", "since": "2026-12-17T09:00:00+08:00",
+		"recipients": []any{"architect"},
+	}
+	cases := []struct {
+		name        string
+		waiting     any
+		anomalies   any
+		wantWaiting int
+		wantAnomaly int
+		wantEmpty   bool
+	}{
+		{name: "both empty", waiting: []any{}, anomalies: []any{}, wantEmpty: true},
+		{name: "waiting only", waiting: []any{waiting}, anomalies: []any{}, wantWaiting: 1},
+		{name: "anomaly only", waiting: []any{}, anomalies: []any{anomaly}, wantAnomaly: 1},
+		{name: "malformed", waiting: nil, anomalies: "bad", wantEmpty: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := openRenderPage(t)
+			renderValue(t, ctx, homepageNTData(asSlice(tc.waiting), nil, nil, asSlice(tc.anomalies)), "example/app")
+			if got := countNodes(t, ctx, "#needs article.waiting-item"); got != tc.wantWaiting {
+				t.Errorf("waiting cards = %d, want %d", got, tc.wantWaiting)
+			}
+			if got := countNodes(t, ctx, "#needs article.anomaly"); got != tc.wantAnomaly {
+				t.Errorf("anomaly cards = %d, want %d", got, tc.wantAnomaly)
+			}
+			emptyCount := countNodes(t, ctx, "#needs [data-empty]")
+			if tc.wantEmpty {
+				if emptyCount != 1 {
+					t.Fatalf("empty markers = %d, want 1", emptyCount)
+				}
+				text := queryText(t, ctx, "#needs [data-empty]")
+				if strings.TrimSpace(text) == "" || strings.Contains(text, "\n") {
+					t.Errorf("empty state = %q, want one short line", text)
+				}
+				if got := countNodes(t, ctx, "#needs > [data-section-body] > *"); got != 1 {
+					t.Errorf("empty Needs you body children = %d, want 1", got)
+				}
+			} else if emptyCount != 0 {
+				t.Errorf("empty markers = %d, want 0 when a category is present", emptyCount)
+			}
+		})
+	}
+}
+
+func asSlice(value any) []any {
+	if value == nil {
+		return nil
+	}
+	if list, ok := value.([]any); ok {
+		return list
+	}
+	return nil
+}
+
+// TestHomepageNeedsProjectFiltering checks the project argument filters both
+// waiting entries and anomalies, case-insensitively, while empty shows all.
+func TestHomepageNeedsProjectFiltering(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	waiting := func(project string, id int) map[string]any {
+		return map[string]any{
+			"project": project, "id": id, "kind": "decision",
+			"question": fmt.Sprintf("Question %d", id), "context": "Context",
+			"options": []any{}, "recommendation": "", "raised_by": "architect",
+			"raised_at": "2026-12-17T09:00:00+08:00", "item": nil,
+		}
+	}
+	anomaly := func(project string, id int) map[string]any {
+		return map[string]any{
+			"project": project, "id": id, "kind": "overdue", "item": nil,
+			"text": fmt.Sprintf("Anomaly %d", id), "since": "2026-12-17T09:00:00+08:00",
+			"recipients": []any{},
+		}
+	}
+	data := homepageNTData(
+		[]any{waiting("a/proj", 1), nil, waiting("b/proj", 2), []any{}},
+		nil,
+		nil,
+		[]any{anomaly("a/proj", 3), anomaly("b/proj", 4)},
+	)
+
+	renderValue(t, ctx, data, "b/proj")
+	if got := attrValues(t, ctx, "#needs article.waiting-item", "id"); !slices.Equal(got, []string{"2"}) {
+		t.Errorf("selected project waiting ids = %v, want [2]", got)
+	}
+	if got := attrValues(t, ctx, "#needs article.anomaly", "id"); !slices.Equal(got, []string{"4"}) {
+		t.Errorf("selected project anomaly ids = %v, want [4]", got)
+	}
+	// Waiting still comes before anomalies when both survive filtering.
+	cards := attrValues(t, ctx, "#needs article", "id")
+	if !slices.Equal(cards, []string{"2", "4"}) {
+		t.Errorf("selected project Needs you order = %v, want [2 4]", cards)
+	}
+
+	renderValue(t, ctx, data, "B/PROJ")
+	if got := attrValues(t, ctx, "#needs article", "id"); !slices.Equal(got, []string{"2", "4"}) {
+		t.Errorf("case-insensitive project Needs you ids = %v, want [2 4]", got)
+	}
+
+	renderValue(t, ctx, data, "")
+	if got := attrValues(t, ctx, "#needs article.waiting-item", "id"); !slices.Equal(got, []string{"1", "2"}) {
+		t.Errorf("all-project waiting ids = %v, want [1 2]", got)
+	}
+	if got := attrValues(t, ctx, "#needs article.anomaly", "id"); !slices.Equal(got, []string{"3", "4"}) {
+		t.Errorf("all-project anomaly ids = %v, want [3 4]", got)
+	}
+}
+
+// TestHomepageNeedsEscapingAndNullFields checks untrusted text stays literal
+// and null or missing fields use safe wording without nullish values.
+func TestHomepageNeedsEscapingAndNullFields(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	const (
+		evilScript = `<script>window.__xss = "script"</script>`
+		evilImg    = `<img src=x onerror="window.__xss = 'img'">`
+		quoted     = `quotes "double" and 'single' <b>bold</b>`
+	)
+	data := homepageNTData(
+		[]any{
+			map[string]any{
+				"project": "example/app", "id": 1, "kind": "decision",
+				"question": evilScript, "context": evilImg + "\nsecond line",
+				"options":        []any{evilScript, quoted},
+				"recommendation": evilImg, "raised_by": evilScript,
+				"raised_at": "2026-12-17T09:00:00+08:00",
+				"item":      homepageNTItem(19, "unit", evilScript, "example/app#19", "In progress"),
+			},
+			map[string]any{
+				"project": "example/app", "id": 2, "kind": "blocker",
+				"question": "Missing fields", "context": nil, "options": []any{},
+				"recommendation": nil, "raised_by": nil, "raised_at": nil, "item": nil,
+			},
+		},
+		nil,
+		nil,
+		[]any{
+			map[string]any{
+				"project": "example/app", "id": 3, "kind": "overdue", "item": nil,
+				"text": evilScript, "since": "2026-12-17T09:00:00+08:00",
+				"recipients": []any{evilImg},
+			},
+			map[string]any{
+				"project": "example/app", "id": 4, "kind": "unknown-kind", "item": nil,
+				"text": "", "since": nil, "recipients": []any{},
+			},
+		},
+	)
+	renderValue(t, ctx, data, "example/app")
+
+	if executed := evalValue[bool](t, ctx, `typeof window.__xss !== "undefined"`); executed {
+		t.Error("script in Needs you data was executed")
+	}
+	if n := countNodes(t, ctx, "#needs script, #needs img, #needs b"); n != 0 {
+		t.Errorf("HTML in Needs you data was inserted as %d elements", n)
+	}
+	if got := queryText(t, ctx, `#needs [data-id="1"] .question`); got != evilScript {
+		t.Errorf("question = %q, want literal %q", got, evilScript)
+	}
+	if got := queryText(t, ctx, `#needs [data-id="1"] .context`); got != evilImg+"\nsecond line" {
+		t.Errorf("context = %q, want literal", got)
+	}
+	if got := attrTexts(t, ctx, `#needs [data-id="1"] .options li`); !slices.Equal(got, []string{evilScript, quoted}) {
+		t.Errorf("options = %v", got)
+	}
+	if got := queryText(t, ctx, `#needs [data-id="1"] .recommendation`); got != evilImg {
+		t.Errorf("recommendation = %q", got)
+	}
+	if got := queryText(t, ctx, `#needs [data-id="1"] .raised-by`); got != evilScript {
+		t.Errorf("raised by = %q", got)
+	}
+	if got := queryText(t, ctx, `#needs [data-id="1"] .item-field`); !strings.Contains(got, evilScript) {
+		t.Errorf("held-up item = %q, want literal title", got)
+	}
+	anomaly := queryText(t, ctx, `#needs [data-id="3"]`)
+	for _, want := range []string{evilScript, evilImg} {
+		assertContains(t, anomaly, want, "escaped anomaly")
+	}
+
+	missing := queryText(t, ctx, `#needs [data-id="2"]`)
+	for _, want := range []string{"None", "No options", "No session", "No item"} {
+		assertContains(t, missing, want, "waiting missing fields")
+	}
+	unknownAnomaly := queryText(t, ctx, `#needs [data-id="4"]`)
+	for _, want := range []string{"Anomaly: unknown-kind", "No description", "Discovery time unknown", "None"} {
+		assertContains(t, unknownAnomaly, want, "anomaly missing fields")
+	}
+	assertNoNullish(t, ctx)
+}
+
+// TestHomepageTasksProgressSegmentsAndCounts checks counts and segments use
+// only total_units/landed_units/all_units and ignore contradictory summary.
+func TestHomepageTasksProgressSegmentsAndCounts(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	statuses := []string{
+		"Dispatched", "Created", "Returned", "In progress", "Submitted",
+		"Boarded", "Approved", "Landed", "Completed", "Withdrawn", "Mystery",
+	}
+	wantColumns := []string{
+		"queued", "queued", "in-progress", "in-progress", "in-review",
+		"ready-to-land", "ready-to-land", "done", "done", "done", "other",
+	}
+	units := make([]any, 0, len(statuses))
+	for i, status := range statuses {
+		units = append(units, homepageNTUnit(i+1, "example/app", status))
+	}
+	task := map[string]any{
+		"project": "example/app",
+		"item":    homepageNTItem(9, "task", "Task title", "example/app#9", "In progress"),
+		"owner":   "architect",
+		"summary": "999 units, 999 landed",
+		"waits": []any{map[string]any{
+			"project": "example/app", "id": 30, "kind": "answer",
+			"waited_session": "architect", "waited_item": nil,
+			"reason":     "Which deployment environment?",
+			"started_at": "2026-12-17T09:40:00+08:00", "work_item": nil,
+		}},
+		"units":        []any{units[0], units[2]},
+		"total_units":  12,
+		"landed_units": 4,
+		"all_units":    units,
+	}
+	renderValue(t, ctx, homepageNTData(nil, []any{task}, nil, nil), "example/app")
+
+	rowSel := `#tasks details[data-key="task:example/app:9"]`
+	if got := countNodes(t, ctx, rowSel); got != 1 {
+		t.Fatalf("task row count = %d, want 1", got)
+	}
+	summary := queryText(t, ctx, rowSel+" > summary")
+	for _, want := range []string{
+		"example/app", "example/app#9", "Task title",
+		"owner: architect", "4 / 12 landed", "waiting 1",
+	} {
+		assertContains(t, summary, want, "task summary")
+	}
+	assertNotContains(t, summary, "999 units", "task summary must ignore summary prose")
+	assertNotContains(t, summary, "999 landed", "task summary must ignore summary prose")
+	if got := queryText(t, ctx, rowSel+` > summary .task-title-wrap .title`); got != "Task title" {
+		t.Errorf("task title = %q, want Task title", got)
+	}
+	if got := queryText(t, ctx, rowSel+` > summary .owner`); got != "owner: architect" {
+		t.Errorf("task owner = %q, want owner: architect", got)
+	}
+	if got := queryText(t, ctx, rowSel+` > summary .task-landed`); got != "4 / 12 landed" {
+		t.Errorf("task landed text = %q, want 4 / 12 landed", got)
+	}
+
+	link := evalValue[homepageNTLink](t, ctx, fmt.Sprintf(`(() => {
+		const a = document.querySelector(%s);
+		if (!a) return { href: "", text: "", target: "", rel: "" };
+		return {
+			href: a.getAttribute("href") || "",
+			text: a.textContent || "",
+			target: a.getAttribute("target") || "",
+			rel: a.getAttribute("rel") || "",
+		};
+	})()`, jsLiteral(rowSel+` > summary a.issue-link`)))
+	if link.Href != "https://github.com/example/app/issues/9" {
+		t.Errorf("task issue href = %q", link.Href)
+	}
+	if link.Text != "example/app#9" {
+		t.Errorf("task issue text = %q, want example/app#9", link.Text)
+	}
+	if link.Target != "_blank" || !strings.Contains(link.Rel, "noopener") {
+		t.Errorf("task issue link target=%q rel=%q", link.Target, link.Rel)
+	}
+
+	segments := evalValue[[]string](t, ctx, fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).map((el) => el.dataset.column || "")`,
+		jsLiteral(rowSel+" > summary .progress-bar .progress-segment"),
+	))
+	if !slices.Equal(segments, wantColumns) {
+		t.Errorf("progress segment columns = %v, want %v", segments, wantColumns)
+	}
+	colors := evalValue[map[string]string](t, ctx, fmt.Sprintf(`(() => {
+		const out = {};
+		for (const el of document.querySelectorAll(%s)) {
+			const column = el.dataset.column || "";
+			if (!(column in out)) {
+				out[column] = getComputedStyle(el).backgroundColor;
+			}
+		}
+		return out;
+	})()`, jsLiteral(rowSel+" > summary .progress-bar .progress-segment")))
+	if len(colors) != 6 {
+		t.Errorf("progress segment colors = %v, want all 6 columns", colors)
+	}
+	distinct := map[string]bool{}
+	for column, color := range colors {
+		if color == "" || color == "rgba(0, 0, 0, 0)" || color == "transparent" {
+			t.Errorf("column %q has no background color: %q", column, color)
+		}
+		distinct[color] = true
+	}
+	if len(distinct) != 6 {
+		t.Errorf("progress segment colors are not distinct by column: %v", colors)
+	}
+
+	// Task-level open waits are rendered with the task and expandable body.
+	waits := queryText(t, ctx, rowSel+" .task-waits")
+	assertContains(t, waits, "Waiting for an answer from architect: Which deployment environment?, 20 minutes", "task waits")
+}
+
+// TestHomepageTasksExpansionListsAllUnits checks expansion shows every
+// all_units entry including ended ones with status/session/timing or blocked
+// text and open waits.
+func TestHomepageTasksExpansionListsAllUnits(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	renderSample(t, ctx, "walkthrough", "example/app")
+
+	rowSel := `#tasks details[data-key="task:example/app:9"]`
+	if got := countNodes(t, ctx, rowSel); got != 1 {
+		t.Fatalf("task row count = %d, want 1", got)
+	}
+	if got := countNodes(t, ctx, rowSel+`[data-id="9"][data-project="example/app"]`); got != 1 {
+		t.Errorf("task row data-id/project count = %d, want 1", got)
+	}
+	summary := queryText(t, ctx, rowSel+" > summary")
+	for _, want := range []string{
+		"example/app", "example/app#9", "Deliver the Dashboard web page",
+		"owner: architect", "2 / 6 landed",
+	} {
+		assertContains(t, summary, want, "walkthrough task summary")
+	}
+	assertNotContains(t, summary, "6 units, 2 landed", "walkthrough task summary must ignore summary prose")
+
+	segments := evalValue[[]string](t, ctx, fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).map((el) => el.dataset.column || "")`,
+		jsLiteral(rowSel+" > summary .progress-bar .progress-segment"),
+	))
+	wantSegments := []string{"done", "ready-to-land", "done", "in-progress", "queued", "queued"}
+	if !slices.Equal(segments, wantSegments) {
+		t.Errorf("walkthrough task segment columns = %v, want %v", segments, wantSegments)
+	}
+
+	ids := attrValues(t, ctx, rowSel+" .task-units .task-unit", "id")
+	if !slices.Equal(ids, []string{"11", "12", "13", "17", "18", "19"}) {
+		t.Errorf("expanded unit ids = %v, want all_units ids", ids)
+	}
+	wantLines := map[string]string{
+		"11": "Landed, engineer-1, 22 hours 30 minutes, usual 45 minutes",
+		"12": "Boarded, engineer-1, 40 minutes, usual 45 minutes",
+		"13": "Landed, engineer-2, 18 hours 15 minutes, usual 1 hour",
+		"17": "In progress, engineer-2, 1 hour 20 minutes, no usual duration",
+		"18": "Dispatched, engineer-2, waiting for Unit 17 to land",
+		"19": "Dispatched, engineer-1, Waiting for a decision: Deploy to the test environment?",
+	}
+	for id, want := range wantLines {
+		selector := fmt.Sprintf(`%s .task-unit[data-id="%s"] .line`, rowSel, id)
+		if got := queryText(t, ctx, selector); got != want {
+			t.Errorf("expanded unit %s line = %q, want %q", id, got, want)
+		}
+	}
+	for _, id := range []string{"11", "13"} {
+		pill := queryText(t, ctx, fmt.Sprintf(`%s .task-unit[data-id="%s"] .status-pill`, rowSel, id))
+		if pill != "Landed" {
+			t.Errorf("ended unit %s status pill = %q, want Landed", id, pill)
+		}
+	}
+	unitLinks := evalValue[[]string](t, ctx, fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).map((a) => a.getAttribute("href") || "")`,
+		jsLiteral(rowSel+" .task-units .task-unit a.issue-link"),
+	))
+	if !slices.Equal(unitLinks, []string{
+		"https://github.com/example/app/issues/11",
+		"https://github.com/example/app/issues/12",
+		"https://github.com/example/app/issues/13",
+		"https://github.com/example/app/issues/17",
+		"https://github.com/example/app/issues/18",
+		"https://github.com/example/app/issues/19",
+	}) {
+		t.Errorf("expanded unit issue links = %v", unitLinks)
+	}
+	assertContains(t, queryText(t, ctx, rowSel+" .task-waits"),
+		"Waiting for an answer from architect: Which deployment environment?, 20 minutes", "task waits")
+	assertContains(t, queryText(t, ctx, rowSel+` .task-unit[data-id="19"] .waits`),
+		"Verify deployment checklist: Waiting for an answer from architect: Which environment to verify?, 15 minutes",
+		"unit wait in task expansion")
+}
+
+// TestHomepageTasksRootUnitsRow checks the "Units without a task" row is last
+// when root open units exist and omitted otherwise.
+func TestHomepageTasksRootUnitsRow(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	renderSample(t, ctx, "walkthrough", "example/app")
+
+	keys := evalValue[[]string](t, ctx,
+		`Array.from(document.querySelectorAll("#tasks details[data-key]")).map((el) => el.dataset.key || "")`)
+	if !slices.Equal(keys, []string{"task:example/app:9", "units-without-task"}) {
+		t.Fatalf("Tasks details keys = %v, want task then units-without-task", keys)
+	}
+	rootSel := `#tasks details[data-key="units-without-task"]`
+	summary := queryText(t, ctx, rootSel+" > summary")
+	for _, want := range []string{"Units without a task", "1 open"} {
+		assertContains(t, summary, want, "root units summary")
+	}
+	rootSegments := evalValue[[]string](t, ctx, fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).map((el) => el.dataset.column || "")`,
+		jsLiteral(rootSel+" > summary .progress-segment"),
+	))
+	if !slices.Equal(rootSegments, []string{"in-progress"}) {
+		t.Errorf("root unit segment columns = %v, want [in-progress]", rootSegments)
+	}
+	if got := attrValues(t, ctx, rootSel+" .task-units .task-unit", "id"); !slices.Equal(got, []string{"21"}) {
+		t.Errorf("root unit ids = %v, want [21]", got)
+	}
+	if got := queryText(t, ctx, rootSel+` .task-unit[data-id="21"] .line`); got != "In progress, engineer-1, 2 hours, usual 1 hour" {
+		t.Errorf("root unit line = %q", got)
+	}
+	assertContains(t, queryText(t, ctx, rootSel+` .task-unit[data-id="21"] .waits`),
+		"Waiting for machine load: two end-to-end test runs use all cores, 25 minutes", "root unit wait")
+
+	doc := sampleDocument(t, "walkthrough")
+	active := doc["active"].(map[string]any)
+	active["units"] = []any{}
+	renderValue(t, ctx, doc, "example/app")
+	if got := countNodes(t, ctx, `#tasks details[data-key="units-without-task"]`); got != 0 {
+		t.Errorf("root units row count without root units = %d, want 0", got)
+	}
+	if got := countNodes(t, ctx, `#tasks details[data-key="task:example/app:9"]`); got != 1 {
+		t.Errorf("task row count without root units = %d, want 1", got)
+	}
+
+	rootUnit := homepageNTUnit(21, "example/app", "In progress")
+	renderValue(t, ctx, homepageNTData(nil, nil, []any{rootUnit}, nil), "example/app")
+	if got := countNodes(t, ctx, `#tasks details[data-key="task:example/app:9"]`); got != 0 {
+		t.Errorf("task row count with only root units = %d, want 0", got)
+	}
+	if got := countNodes(t, ctx, `#tasks details[data-key="units-without-task"]`); got != 1 {
+		t.Errorf("root units row count with only root units = %d, want 1", got)
+	}
+	if got := countNodes(t, ctx, "#tasks [data-empty]"); got != 0 {
+		t.Errorf("empty markers with root units = %d, want 0", got)
+	}
+
+	renderValue(t, ctx, homepageNTData(nil, nil, nil, nil), "example/app")
+	if got := countNodes(t, ctx, "#tasks details"); got != 0 {
+		t.Errorf("Tasks details count when empty = %d, want 0", got)
+	}
+	if got := countNodes(t, ctx, "#tasks [data-empty]"); got != 1 {
+		t.Fatalf("Tasks empty markers = %d, want 1", got)
+	}
+	emptyText := queryText(t, ctx, "#tasks [data-empty]")
+	if strings.TrimSpace(emptyText) == "" || strings.Contains(emptyText, "\n") {
+		t.Errorf("Tasks empty state = %q, want one short line", emptyText)
+	}
+}
+
+// TestHomepageTasksStableKeysOpenAndFocus checks task and root row keys keep
+// open state and focus across a re-render that replaces content.
+func TestHomepageTasksStableKeysOpenAndFocus(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	unit := homepageNTUnit(12, "example/app", "In progress")
+	task := map[string]any{
+		"project":      "example/app",
+		"item":         homepageNTItem(9, "task", "Original title", "example/app#9", "In progress"),
+		"owner":        "architect",
+		"summary":      "1 unit, 0 landed",
+		"waits":        []any{},
+		"units":        []any{unit},
+		"total_units":  1,
+		"landed_units": 0,
+		"all_units":    []any{unit},
+	}
+	rootUnit := homepageNTUnit(21, "example/app", "In progress")
+	data := homepageNTData(nil, []any{task}, []any{rootUnit}, nil)
+	renderValue(t, ctx, data, "example/app")
+
+	initial := evalValue[map[string]string](t, ctx, `(() => {
+		const task = document.querySelector('#tasks details[data-key="task:example/app:9"]');
+		const root = document.querySelector('#tasks details[data-key="units-without-task"]');
+		const taskSummary = task ? task.querySelector(":scope > summary") : null;
+		const rootSummary = root ? root.querySelector(":scope > summary") : null;
+		if (task) task.open = true;
+		if (root) root.open = true;
+		if (taskSummary) taskSummary.focus();
+		return {
+			taskKey: task ? (task.dataset.key || "") : "",
+			taskFocus: taskSummary ? (taskSummary.dataset.focusKey || "") : "",
+			rootKey: root ? (root.dataset.key || "") : "",
+			rootFocus: rootSummary ? (rootSummary.dataset.focusKey || "") : "",
+			activeFocus: document.activeElement && document.activeElement.dataset
+				? (document.activeElement.dataset.focusKey || "")
+				: "",
+		};
+	})()`)
+	if initial["taskKey"] != "task:example/app:9" || initial["taskFocus"] != "task:example/app:9" {
+		t.Errorf("task key/focus = %+v", initial)
+	}
+	if initial["rootKey"] != "units-without-task" || initial["rootFocus"] != "units-without-task" {
+		t.Errorf("root key/focus = %+v", initial)
+	}
+	if initial["activeFocus"] != "task:example/app:9" {
+		t.Errorf("focused summary key = %q, want task key", initial["activeFocus"])
+	}
+
+	// Change rendered content so updateSection replaces the section DOM and the
+	// shared open/focus restoration path has to restore both.
+	task["item"] = homepageNTItem(9, "task", "Changed title", "example/app#9", "In progress")
+	data["now"] = "2026-12-17T11:00:00+08:00"
+	renderValue(t, ctx, data, "example/app")
+
+	after := evalValue[map[string]any](t, ctx, `(() => {
+		const task = document.querySelector('#tasks details[data-key="task:example/app:9"]');
+		const root = document.querySelector('#tasks details[data-key="units-without-task"]');
+		const taskSummary = task ? task.querySelector(":scope > summary") : null;
+		return {
+			taskOpen: Boolean(task && task.open),
+			rootOpen: Boolean(root && root.open),
+			activeFocus: document.activeElement && document.activeElement.dataset
+				? (document.activeElement.dataset.focusKey || "")
+				: "",
+			title: task ? (task.querySelector(".task-title-wrap .title")?.textContent || "") : "",
+		};
+	})()`)
+	if after["title"] != "Changed title" {
+		t.Errorf("task title after re-render = %v, want Changed title", after["title"])
+	}
+	if after["taskOpen"] != true || after["rootOpen"] != true {
+		t.Errorf("open state after re-render = %+v, want both open", after)
+	}
+	if after["activeFocus"] != "task:example/app:9" {
+		t.Errorf("focus key after re-render = %v, want task key", after["activeFocus"])
+	}
+}
+
+// TestHomepageTasksProjectFiltering checks tasks and root units are filtered by
+// the project argument while an empty project shows all.
+func TestHomepageTasksProjectFiltering(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	task := func(project string, id int) map[string]any {
+		unit := homepageNTUnit(id*10+1, project, "In progress")
+		return map[string]any{
+			"project": project,
+			"item": homepageNTItem(
+				id, "task", fmt.Sprintf("Task %d", id), fmt.Sprintf("%s#%d", project, id), "In progress",
+			),
+			"owner":        "architect",
+			"summary":      "",
+			"waits":        []any{},
+			"units":        []any{unit},
+			"total_units":  1,
+			"landed_units": 0,
+			"all_units":    []any{unit},
+		}
+	}
+	rootUnit := func(project string, id int) map[string]any {
+		return homepageNTUnit(id, project, "In progress")
+	}
+	data := homepageNTData(
+		nil,
+		[]any{task("a/proj", 1), task("b/proj", 2)},
+		[]any{rootUnit("a/proj", 11), rootUnit("b/proj", 21)},
+		nil,
+	)
+
+	renderValue(t, ctx, data, "b/proj")
+	keys := evalValue[[]string](t, ctx,
+		`Array.from(document.querySelectorAll("#tasks details[data-key]")).map((el) => el.dataset.key || "")`)
+	if !slices.Equal(keys, []string{"task:b/proj:2", "units-without-task"}) {
+		t.Errorf("selected project task keys = %v", keys)
+	}
+	rootIds := attrValues(t, ctx, `#tasks details[data-key="units-without-task"] .task-unit`, "id")
+	if !slices.Equal(rootIds, []string{"21"}) {
+		t.Errorf("selected project root unit ids = %v, want [21]", rootIds)
+	}
+	if got := countNodes(t, ctx, `#tasks details[data-key="task:a/proj:1"]`); got != 0 {
+		t.Errorf("unselected project task row count = %d, want 0", got)
+	}
+
+	renderValue(t, ctx, data, "")
+	keys = evalValue[[]string](t, ctx,
+		`Array.from(document.querySelectorAll("#tasks details[data-key]")).map((el) => el.dataset.key || "")`)
+	if !slices.Equal(keys, []string{"task:a/proj:1", "task:b/proj:2", "units-without-task"}) {
+		t.Errorf("all-project task keys = %v", keys)
+	}
+	rootIds = attrValues(t, ctx, `#tasks details[data-key="units-without-task"] .task-unit`, "id")
+	if !slices.Equal(rootIds, []string{"11", "21"}) {
+		t.Errorf("all-project root unit ids = %v, want [11 21]", rootIds)
+	}
+}
+
+// TestHomepageTasksNullAndEscaping checks malformed or null task data renders
+// safe fallbacks and untrusted text stays literal.
+func TestHomepageTasksNullAndEscaping(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	nullTask := map[string]any{
+		"project": "example/app",
+		"item": map[string]any{
+			"id": 5, "kind": "task", "title": "Task with no owner",
+			"issue": nil, "status": "In progress",
+		},
+		"owner":        nil,
+		"summary":      nil,
+		"units":        nil,
+		"waits":        nil,
+		"total_units":  nil,
+		"landed_units": nil,
+		"all_units":    nil,
+	}
+	rootUnit := map[string]any{
+		"project": "example/app",
+		"item": map[string]any{
+			"id": 6, "kind": "unit", "title": "Unit with no session",
+			"issue": nil, "status": nil,
+		},
+		"session":       nil,
+		"session_role":  nil,
+		"status_at":     nil,
+		"usual_seconds": nil,
+		"usual_count":   0,
+		"blocked":       nil,
+		"waits":         nil,
+	}
+	renderValue(t, ctx, homepageNTData(nil, []any{nullTask}, []any{rootUnit}, nil), "example/app")
+
+	rowSel := `#tasks details[data-key="task:example/app:5"]`
+	summary := queryText(t, ctx, rowSel+" > summary")
+	for _, want := range []string{"example/app", "Task 5", "Task with no owner", "owner: Unspecified", "0 / 0 landed"} {
+		assertContains(t, summary, want, "null task summary")
+	}
+	if got := countNodes(t, ctx, rowSel+" .task-units a.issue-link"); got != 0 {
+		t.Errorf("task with null issue rendered %d issue links, want 0", got)
+	}
+	assertContains(t, queryText(t, ctx, rowSel+" .task-body"), "No units.", "empty all_units")
+	if got := queryText(t, ctx, `#tasks details[data-key="units-without-task"] .task-unit[data-id="6"] .line`); got != "Status unknown, No session, None, no usual duration" {
+		t.Errorf("null root unit line = %q", got)
+	}
+	assertNoNullish(t, ctx)
+
+	const (
+		evilScript = `<script>window.__xss = "script"</script>`
+		evilImg    = `<img src=x onerror="window.__xss = 'img'">`
+		quoted     = `quotes "double" and 'single' <b>bold</b>`
+	)
+	evilUnit := map[string]any{
+		"project": "example/app",
+		"item": map[string]any{
+			"id": 7, "kind": "unit", "title": evilScript,
+			"issue": evilImg, "status": "In progress",
+		},
+		"session":       evilScript,
+		"status_at":     "2026-12-17T09:00:00+08:00",
+		"usual_seconds": 60,
+		"blocked": []any{map[string]any{
+			"kind": "dependency", "text": evilImg, "item": nil,
+		}},
+		"waits": []any{map[string]any{
+			"project": "example/app", "id": 2, "kind": "answer",
+			"waited_session": evilScript, "waited_item": nil,
+			"reason": evilImg, "started_at": "2026-12-17T09:00:00+08:00",
+			"work_item": map[string]any{
+				"id": 40, "kind": "work-item", "title": quoted,
+				"issue": nil, "status": "In progress",
+			},
+		}},
+	}
+	evilTask := map[string]any{
+		"project": "example/app",
+		"item": map[string]any{
+			"id": 9, "kind": "task", "title": evilImg,
+			"issue": "example/app#9", "status": "In progress",
+		},
+		"owner": evilScript,
+		"waits": []any{map[string]any{
+			"project": "example/app", "id": 3, "kind": "answer",
+			"waited_session": evilScript, "waited_item": nil,
+			"reason": evilImg, "started_at": "2026-12-17T09:00:00+08:00",
+			"work_item": map[string]any{
+				"id": 41, "kind": "work-item", "title": quoted,
+				"issue": nil, "status": "In progress",
+			},
+		}},
+		"units":        []any{evilUnit},
+		"total_units":  1,
+		"landed_units": 0,
+		"all_units":    []any{evilUnit},
+	}
+	renderValue(t, ctx, homepageNTData(nil, []any{evilTask}, nil, nil), "example/app")
+
+	if executed := evalValue[bool](t, ctx, `typeof window.__xss !== "undefined"`); executed {
+		t.Error("script in Tasks data was executed")
+	}
+	if n := countNodes(t, ctx, "#tasks script, #tasks img, #tasks b"); n != 0 {
+		t.Errorf("HTML in Tasks data was inserted as %d elements", n)
+	}
+	text := queryText(t, ctx, "#tasks")
+	for _, want := range []string{evilScript, evilImg, quoted} {
+		assertContains(t, text, want, "Tasks escaped text")
+	}
+	if got := countNodes(t, ctx, `#tasks .task-unit a[href]`); got != 0 {
+		t.Errorf("malformed unit issue rendered %d anchors, want 0", got)
+	}
+}
