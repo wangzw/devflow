@@ -30,7 +30,7 @@ const (
 )
 
 // businessPackages lists the business packages from highest to lowest in the dependency order.
-var businessPackages = []string{"host", "dashboard", "stats", "telemetry", "reconcile", "notify", "ledger", "session", "external"}
+var businessPackages = []string{"host", "dashboard", "stats", "telemetry", "reconcile", "notify", "ledger", "train", "session", "external"}
 
 var commonPackages = []string{"clock", "apperr", "dbtx", "problem", "worker"}
 
@@ -529,6 +529,15 @@ func TestBusinessOrderRule(t *testing.T) {
 		{"telemetry imports external", importPair{internalImport("telemetry"), internalImport("external")}, false},
 		{"telemetry imports stats", importPair{internalImport("telemetry"), internalImport("stats")}, true},
 		{"reconcile imports telemetry", importPair{internalImport("reconcile"), internalImport("telemetry")}, true},
+		{"host imports train", importPair{internalImport("host"), trainImportPath}, false},
+		{"train imports session", importPair{trainImportPath, internalImport("session")}, false},
+		{"train imports external", importPair{trainImportPath, internalImport("external")}, false},
+		{"train imports problem", importPair{trainImportPath, internalImport("problem")}, false},
+		{"train imports github rest", importPair{trainImportPath, externalGitHubRestImportPath}, false},
+		{"train imports ledger", importPair{trainImportPath, internalImport("ledger")}, true},
+		{"train subpackage imports ledger", importPair{trainImportPath + "/store", internalImport("ledger")}, true},
+		{"session imports train", importPair{internalImport("session"), trainImportPath}, true},
+		{"external imports train", importPair{internalImport("external"), trainImportPath}, true},
 	})
 }
 
@@ -730,6 +739,7 @@ func TestClassifyInternalPackage(t *testing.T) {
 		{internalImport("host"), packageBusiness, "host"},
 		{internalImport("stats"), packageBusiness, "stats"},
 		{internalImport("telemetry"), packageBusiness, "telemetry"},
+		{trainImportPath, packageBusiness, "train"},
 		{internalImport("external", "github"), packageBusiness, "external"},
 		{externalGitHubRestImportPath, packageBusiness, "external"},
 		{internalImport("clock"), packageCommon, "clock"},

@@ -425,6 +425,50 @@ jobs:
           path: ${{ env.GO_BUILD_CACHE }}
           key: go-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.sha }}
 
+  go-test-train:
+    name: go-test-train
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Locate Go caches
+        run: |
+          printf 'GO_MOD_CACHE=%s\n' "$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+          printf 'GO_BUILD_CACHE=%s\n' "$(go env GOCACHE)" >> "$GITHUB_ENV"
+
+      - name: Restore Go module cache
+        id: go-mod-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.GO_MOD_CACHE }}
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+
+      - name: Restore Go build cache
+        id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.GO_BUILD_CACHE }}
+          key: go-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-build-${{ runner.os }}-
+
+      - name: Run make check-go-train
+        run: make check-go-train
+
   go-test-perf-notice:
     name: go-test-perf-notice
     runs-on: ubuntu-26.04
@@ -479,6 +523,7 @@ jobs:
       - go-test-scenarios
       - go-test-l2
       - go-test-services
+      - go-test-train
       - go-test-perf-notice
     if: always()
     runs-on: ubuntu-26.04

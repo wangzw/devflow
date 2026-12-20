@@ -19,6 +19,7 @@ group_targets=(
   check-go-scenarios
   check-go-l2
   check-go-services
+  check-go-train
   check-go-perf-notice
 )
 
