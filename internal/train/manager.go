@@ -1,0 +1,696 @@
+package train
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/external"
+	github "github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/problem"
+	"github.com/wangzw/devflow/internal/session"
+)
+
+const (
+	defaultProjectSyncInterval = 2 * time.Second
+	defaultGitHubAPI           = "https://api.github.com"
+	managerGitHubBackoffMax    = 20 * time.Second
+	managerCleanupTimeout      = 10 * time.Second
+)
+
+// errManagerStopping is returned when a runtime would be created while the
+// manager is stopping or has stopped.
+var errManagerStopping = errors.New("train is stopping")
+
+// newManagerGitHubFactory builds a per-project shared GitHub REST factory.
+// Tests replace it to inspect the configuration without network access.
+var newManagerGitHubFactory = github.New
+
+// ManagerOptions configures a Manager.
+type ManagerOptions struct {
+	// DB is the project database handle.
+	DB *gorm.DB
+	// External is the external module service.
+	External external.Service
+	// Sessions resolves request projects and session defaults.
+	Sessions session.Service
+	// Clock supplies time; nil uses clock.Real.
+	Clock clock.Clock
+	// Logger receives manager logs; nil uses slog.Default.
+	Logger *slog.Logger
+	// Recorder receives metric samples; nil uses a no-op recorder.
+	Recorder Recorder
+	// GitHubAPI is the GitHub REST API base URL.
+	GitHubAPI string
+	// ConfigFor returns the effective train configuration for a project.
+	ConfigFor func(external.Project) (Config, error)
+	// ProjectSyncInterval is the interval between project scans; 0 uses 2s.
+	ProjectSyncInterval time.Duration
+}
+
+type managerState int
+
+const (
+	managerStateNew managerState = iota
+	managerStateStarting
+	managerStateRunning
+	managerStateStopping
+	managerStateStopped
+)
+
+type managerRuntime struct {
+	project external.Project
+	cfg     Config
+	svc     *Service
+}
+
+type managerOperation struct {
+	done chan struct{}
+	err  error
+}
+
+// Manager owns one Service per registered project and keeps runtimes in sync
+// with project metadata. lifecycleMu serializes Start and Stop; mu only guards
+// in-memory state and is never held across database, config, network, start or
+// stop calls. Per-project operations coalesce concurrent runtime transitions.
+type Manager struct {
+	db           *gorm.DB
+	external     external.Service
+	sessions     session.Service
+	clock        clock.Clock
+	logger       *slog.Logger
+	recorder     Recorder
+	githubAPI    string
+	configFor    func(external.Project) (Config, error)
+	syncInterval time.Duration
+
+	lifecycleMu sync.Mutex
+	mu          sync.Mutex
+	state       managerState
+	runtimes    map[external.ProjectID]*managerRuntime
+	ops         map[external.ProjectID]*managerOperation
+	syncCancel  context.CancelFunc
+	syncDone    chan struct{}
+}
+
+// NewManager validates opts and initializes an idle manager. It performs no
+// project scan, token access, GitHub call or goroutine work until Start.
+func NewManager(opts ManagerOptions) (*Manager, error) {
+	if opts.DB == nil {
+		return nil, errors.New("train: manager database is required")
+	}
+	if opts.External == nil {
+		return nil, errors.New("train: manager external service is required")
+	}
+	if opts.Sessions == nil {
+		return nil, errors.New("train: manager session service is required")
+	}
+	if opts.ConfigFor == nil {
+		return nil, newConfigError("train.config", "", "ConfigFor is required")
+	}
+	if opts.ProjectSyncInterval < 0 {
+		return nil, errors.New("train: project sync interval must not be negative")
+	}
+	clk := opts.Clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	recorder := opts.Recorder
+	if recorder == nil {
+		recorder = noopRecorder{}
+	}
+	api := strings.TrimSpace(opts.GitHubAPI)
+	if api == "" {
+		api = defaultGitHubAPI
+	}
+	interval := opts.ProjectSyncInterval
+	if interval == 0 {
+		interval = defaultProjectSyncInterval
+	}
+	return &Manager{
+		db:           opts.DB,
+		external:     opts.External,
+		sessions:     opts.Sessions,
+		clock:        clk,
+		logger:       logger,
+		recorder:     recorder,
+		githubAPI:    api,
+		configFor:    opts.ConfigFor,
+		syncInterval: interval,
+		state:        managerStateNew,
+		runtimes:     make(map[external.ProjectID]*managerRuntime),
+		ops:          make(map[external.ProjectID]*managerOperation),
+	}, nil
+}
+
+// Start performs the initial project scan and starts the periodic project sync
+// loop. An invalid project configuration or failed runtime start stops every
+// runtime started so far and returns an error naming the project.
+func (m *Manager) Start(ctx context.Context) error {
+	if m == nil {
+		return errors.New("train: manager is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
+	m.mu.Lock()
+	switch m.state {
+	case managerStateRunning:
+		m.mu.Unlock()
+		return nil
+	case managerStateStarting:
+		m.mu.Unlock()
+		return errors.New("train: manager is starting")
+	case managerStateStopping:
+		m.mu.Unlock()
+		return errManagerStopping
+	}
+	m.state = managerStateStarting
+	m.mu.Unlock()
+
+	if err := m.initialSync(ctx); err != nil {
+		cleanupErr := m.cleanupRuntimes()
+		m.mu.Lock()
+		if m.state == managerStateStarting {
+			m.state = managerStateNew
+		}
+		m.mu.Unlock()
+		if cleanupErr != nil {
+			return errors.Join(err, cleanupErr)
+		}
+		return err
+	}
+
+	syncCtx, cancel := context.WithCancel(ctx)
+	ready := make(chan struct{})
+	done := make(chan struct{})
+	m.mu.Lock()
+	if m.state != managerStateStarting {
+		m.mu.Unlock()
+		cancel()
+		return errManagerStopping
+	}
+	m.syncCancel = cancel
+	m.syncDone = done
+	m.state = managerStateRunning
+	m.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		m.projectSyncLoop(syncCtx, ready)
+	}()
+	<-ready
+	return nil
+}
+
+// Stop refuses new runtimes, cancels and waits for the project sync loop, then
+// stops every project Service with ctx and clears the runtime map. It is
+// idempotent and returns ctx errors when cancellation prevents full draining.
+func (m *Manager) Stop(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
+	m.mu.Lock()
+	if m.state == managerStateStopped && len(m.runtimes) == 0 {
+		m.mu.Unlock()
+		return nil
+	}
+	m.state = managerStateStopping
+	cancel := m.syncCancel
+	done := m.syncDone
+	m.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	m.mu.Lock()
+	if done != nil && m.syncDone == done {
+		m.syncCancel = nil
+		m.syncDone = nil
+	}
+	m.mu.Unlock()
+
+	if err := m.waitProjectOperations(ctx); err != nil {
+		return err
+	}
+	errs := m.stopRuntimesLocked(ctx)
+	m.mu.Lock()
+	m.state = managerStateStopped
+	m.mu.Unlock()
+	return errs
+}
+
+func (m *Manager) projectSyncLoop(ctx context.Context, ready chan<- struct{}) {
+	timer := m.clock.After(m.syncInterval)
+	if ready != nil {
+		close(ready)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer:
+		}
+		if m.managerStopping() || ctx.Err() != nil {
+			return
+		}
+		m.syncRegisteredProjects(ctx)
+		if m.managerStopping() || ctx.Err() != nil {
+			return
+		}
+		timer = m.clock.After(m.syncInterval)
+	}
+}
+
+func (m *Manager) initialSync(ctx context.Context) error {
+	projects, err := m.listProjects(ctx)
+	if err != nil {
+		return err
+	}
+	for _, project := range projects {
+		if err := m.reconcileProject(ctx, project); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *Manager) syncRegisteredProjects(ctx context.Context) {
+	projects, err := m.listProjects(ctx)
+	if err != nil {
+		m.logWarn("train project sync failed", "error", err)
+		return
+	}
+	registered := make(map[external.ProjectID]struct{}, len(projects))
+	for _, project := range projects {
+		registered[project.ID] = struct{}{}
+		if m.managerStopping() || ctx.Err() != nil {
+			return
+		}
+		if err := m.reconcileProject(ctx, project); err != nil {
+			if errors.Is(err, errManagerStopping) {
+				return
+			}
+			m.logWarn("train project sync failed", "project", project.Name, "project_id", project.ID, "error", err)
+		}
+	}
+
+	m.mu.Lock()
+	var removed []*managerRuntime
+	for id, rt := range m.runtimes {
+		if _, ok := registered[id]; !ok {
+			removed = append(removed, rt)
+		}
+	}
+	m.mu.Unlock()
+	sort.Slice(removed, func(i, j int) bool {
+		return removed[i].project.ID < removed[j].project.ID
+	})
+	for _, rt := range removed {
+		if m.managerStopping() || ctx.Err() != nil {
+			return
+		}
+		if err := m.removeProjectRuntime(ctx, rt); err != nil {
+			if errors.Is(err, errManagerStopping) {
+				return
+			}
+			m.logWarn("train project stop failed", "project", rt.project.Name, "project_id", rt.project.ID, "error", err)
+		}
+	}
+}
+
+// ensureProjectRuntime synchronizes the runtime for one project and is shared
+// by the sync loop and request resolution. It refuses new runtimes while the
+// manager is stopping and coalesces concurrent operations for the same project.
+func (m *Manager) ensureProjectRuntime(ctx context.Context, project external.Project) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return m.reconcileProject(ctx, project)
+}
+
+func (m *Manager) reconcileProject(ctx context.Context, project external.Project) error {
+	return m.runProjectOp(ctx, project.ID, project.Name, func() error {
+		if m.managerStopping() {
+			return errManagerStopping
+		}
+		return m.reconcileProjectInner(ctx, project)
+	})
+}
+
+func (m *Manager) removeProjectRuntime(ctx context.Context, rt *managerRuntime) error {
+	return m.runProjectOp(ctx, rt.project.ID, rt.project.Name, func() error {
+		m.mu.Lock()
+		current := m.runtimes[rt.project.ID]
+		m.mu.Unlock()
+		if current != rt {
+			return nil
+		}
+		if stopErr := rt.svc.Stop(ctx); stopErr != nil {
+			return fmt.Errorf("stopping service: %w", stopErr)
+		}
+		m.removeRuntime(rt.project.ID, rt)
+		return nil
+	})
+}
+
+func (m *Manager) runProjectOp(ctx context.Context, id external.ProjectID, projectName string, fn func() error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		m.mu.Lock()
+		if m.managerStoppingLocked() {
+			m.mu.Unlock()
+			return fmt.Errorf("train: project %s: %w", projectName, errManagerStopping)
+		}
+		if op := m.ops[id]; op != nil {
+			done := op.done
+			m.mu.Unlock()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			if opErr := op.err; opErr != nil {
+				return fmt.Errorf("train: project %s: %w", projectName, opErr)
+			}
+			continue
+		}
+		op := &managerOperation{done: make(chan struct{})}
+		m.ops[id] = op
+		m.mu.Unlock()
+
+		err := fn()
+		op.err = err
+		m.mu.Lock()
+		if m.ops[id] == op {
+			delete(m.ops, id)
+		}
+		m.mu.Unlock()
+		close(op.done)
+		if err != nil {
+			return fmt.Errorf("train: project %s: %w", projectName, err)
+		}
+		return nil
+	}
+}
+
+func (m *Manager) reconcileProjectInner(ctx context.Context, project external.Project) error {
+	if err := validateManagerProject(project); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	existing := m.runtimes[project.ID]
+	m.mu.Unlock()
+
+	cfg, err := m.effectiveConfig(project)
+	if err != nil {
+		return err
+	}
+	if existing != nil && managerRuntimeMatches(existing, project, cfg) {
+		return nil
+	}
+	if m.managerStopping() {
+		return errManagerStopping
+	}
+	factory, err := m.buildGitHubFactory(project, cfg)
+	if err != nil {
+		return fmt.Errorf("configuring GitHub client: %w", err)
+	}
+	if existing != nil {
+		if stopErr := existing.svc.Stop(ctx); stopErr != nil {
+			return fmt.Errorf("stopping replaced runtime: %w", stopErr)
+		}
+		m.removeRuntime(project.ID, existing)
+	}
+	if m.managerStopping() {
+		return errManagerStopping
+	}
+	svc, err := New(Options{
+		Project:       project,
+		Config:        cfg,
+		DB:            m.db,
+		External:      m.external,
+		Logger:        m.logger,
+		Clock:         m.clock,
+		Recorder:      m.recorder,
+		GitHubFactory: factory,
+	})
+	if err != nil {
+		return fmt.Errorf("creating service: %w", err)
+	}
+	if err := svc.Start(ctx); err != nil {
+		m.stopFailedRuntime(svc)
+		return fmt.Errorf("starting service: %w", err)
+	}
+	m.mu.Lock()
+	if m.managerStoppingLocked() {
+		m.mu.Unlock()
+		m.stopFailedRuntime(svc)
+		return errManagerStopping
+	}
+	m.runtimes[project.ID] = &managerRuntime{project: project, cfg: cfg, svc: svc}
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *Manager) effectiveConfig(project external.Project) (Config, error) {
+	cfg, err := m.configFor(project)
+	if err != nil {
+		var configErr *problem.ConfigError
+		if errors.As(err, &configErr) && configErr != nil {
+			return Config{}, err
+		}
+		return Config{}, fmt.Errorf("loading configuration: %w", err)
+	}
+	cfg = cfg.Normalize()
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+func validateManagerProject(project external.Project) error {
+	if project.ID <= 0 {
+		return errors.New("project ID must be positive")
+	}
+	if strings.TrimSpace(project.Name) == "" {
+		return errors.New("project name is required")
+	}
+	if strings.TrimSpace(project.Target) == "" {
+		return errors.New("project target is required")
+	}
+	return nil
+}
+
+func managerRuntimeMatches(rt *managerRuntime, project external.Project, cfg Config) bool {
+	if rt == nil {
+		return false
+	}
+	return rt.project.ID == project.ID &&
+		rt.project.Name == project.Name &&
+		rt.project.Clone == project.Clone &&
+		rt.project.Target == project.Target &&
+		managerConfigEqual(rt.cfg, cfg)
+}
+
+func managerConfigEqual(a, b Config) bool {
+	a = a.Normalize()
+	b = b.Normalize()
+	return a.DefaultTarget == b.DefaultTarget &&
+		slices.Equal(a.AllowedTargets, b.AllowedTargets) &&
+		a.MaxTargets == b.MaxTargets &&
+		a.TrainCapacity == b.TrainCapacity &&
+		a.PollInterval == b.PollInterval &&
+		a.FailureTimeout == b.FailureTimeout &&
+		managerOptionalIntEqual(a.MaxConcurrentJobs, b.MaxConcurrentJobs) &&
+		slices.Equal(a.SelfHostedLabels, b.SelfHostedLabels) &&
+		a.HistoryRetention == b.HistoryRetention &&
+		a.EventRetention == b.EventRetention &&
+		a.CleanupInterval == b.CleanupInterval
+}
+
+func managerOptionalIntEqual(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func (m *Manager) buildGitHubFactory(project external.Project, cfg Config) (github.Factory, error) {
+	owner, repo, err := splitManagerProjectName(project.Name)
+	if err != nil {
+		return nil, err
+	}
+	backoffMax := cfg.PollInterval
+	if backoffMax <= 0 || backoffMax > managerGitHubBackoffMax {
+		backoffMax = managerGitHubBackoffMax
+	}
+	return newManagerGitHubFactory(github.Config{
+		Owner:       owner,
+		Repo:        repo,
+		BaseURL:     m.githubAPI,
+		TokenSource: m.external,
+		Now:         m.clock.Now,
+		After:       m.clock.After,
+		BackoffMax:  backoffMax,
+		Recorder:    managerRestRecorder{rec: m.recorder},
+	})
+}
+
+func splitManagerProjectName(name string) (owner, repo string, err error) {
+	owner, repo, ok := strings.Cut(name, "/")
+	if !ok || strings.TrimSpace(owner) == "" || strings.TrimSpace(repo) == "" || strings.Contains(repo, "/") {
+		return "", "", fmt.Errorf("invalid project name %q", name)
+	}
+	return owner, repo, nil
+}
+
+type managerRestRecorder struct {
+	rec Recorder
+}
+
+func (r managerRestRecorder) RecordHistogram(name string, labels github.Labels, seconds float64) {
+	if r.rec == nil {
+		return
+	}
+	converted := make(map[string]string, len(labels))
+	for key, value := range labels {
+		converted[key] = value
+	}
+	r.rec.RecordHistogram(name, converted, seconds)
+}
+
+func (m *Manager) listProjects(ctx context.Context) ([]external.Project, error) {
+	var projects []external.Project
+	err := dbtx.Read(ctx, m.db, func(tx *gorm.DB) error {
+		listed, err := m.external.List(tx)
+		if err != nil {
+			return err
+		}
+		projects = listed
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("train: listing projects: %w", err)
+	}
+	return projects, nil
+}
+
+func (m *Manager) waitProjectOperations(ctx context.Context) error {
+	for {
+		m.mu.Lock()
+		if len(m.ops) == 0 {
+			m.mu.Unlock()
+			return nil
+		}
+		pending := make([]<-chan struct{}, 0, len(m.ops))
+		for _, op := range m.ops {
+			pending = append(pending, op.done)
+		}
+		m.mu.Unlock()
+		for _, done := range pending {
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+}
+
+func (m *Manager) cleanupRuntimes() error {
+	ctx, cancel := context.WithTimeout(context.Background(), managerCleanupTimeout)
+	defer cancel()
+	if err := m.waitProjectOperations(ctx); err != nil {
+		return err
+	}
+	return m.stopRuntimesLocked(ctx)
+}
+
+func (m *Manager) stopRuntimesLocked(ctx context.Context) error {
+	m.mu.Lock()
+	runtimes := make([]*managerRuntime, 0, len(m.runtimes))
+	for _, rt := range m.runtimes {
+		runtimes = append(runtimes, rt)
+	}
+	m.mu.Unlock()
+	sort.Slice(runtimes, func(i, j int) bool {
+		return runtimes[i].project.ID < runtimes[j].project.ID
+	})
+	var errs []error
+	for _, rt := range runtimes {
+		if err := rt.svc.Stop(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("train: project %s: stopping service: %w", rt.project.Name, err))
+			continue
+		}
+		m.removeRuntime(rt.project.ID, rt)
+	}
+	return errors.Join(errs...)
+}
+
+func (m *Manager) stopFailedRuntime(svc *Service) {
+	if svc == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), managerCleanupTimeout)
+	defer cancel()
+	if err := svc.Stop(ctx); err != nil {
+		m.logWarn("train stopping failed runtime", "error", err)
+	}
+}
+
+func (m *Manager) removeRuntime(id external.ProjectID, rt *managerRuntime) {
+	m.mu.Lock()
+	if current := m.runtimes[id]; current == rt {
+		delete(m.runtimes, id)
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) managerStopping() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.managerStoppingLocked()
+}
+
+func (m *Manager) managerStoppingLocked() bool {
+	return m.state == managerStateStopping || m.state == managerStateStopped
+}
+
+func (m *Manager) logWarn(msg string, args ...any) {
+	if m != nil && m.logger != nil {
+		m.logger.Warn(msg, args...)
+	}
+}
