@@ -3,8 +3,10 @@ package telemetry
 import (
 	"bytes"
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -24,17 +26,21 @@ import (
 )
 
 type batchObservation struct {
-	batch  Batch
-	result WriteResult
-	err    error
+	batch    Batch
+	result   WriteResult
+	err      error
+	fenceErr error
 }
 
 type recordingStore struct {
-	inner   batchStoreFunc
-	before  func(Batch)
-	mu      sync.Mutex
-	history []batchObservation
-	obsCh   chan batchObservation
+	inner      batchStoreFunc
+	before     func(Batch)
+	holdCommit func()
+	db         *gorm.DB
+	mu         sync.Mutex
+	history    []batchObservation
+	obsCh      chan batchObservation
+	delivered  chan struct{}
 }
 
 func (s *recordingStore) store(tx *gorm.DB, batch Batch, cached map[string]RunID) (WriteResult, error) {
@@ -45,9 +51,51 @@ func (s *recordingStore) store(tx *gorm.DB, batch Batch, cached map[string]RunID
 	obs := batchObservation{batch: batch, result: result, err: err}
 	s.mu.Lock()
 	s.history = append(s.history, obs)
+	previous := s.delivered
+	delivered := make(chan struct{})
+	s.delivered = delivered
 	s.mu.Unlock()
-	s.obsCh <- obs
+	go s.deliverAfterTransaction(obs, previous, delivered)
+	if s.holdCommit != nil {
+		s.holdCommit()
+	}
 	return result, err
+}
+
+// deliverAfterTransaction publishes obs only after the writer's write
+// transaction ends. A probe BEGIN IMMEDIATE on another connection waits for
+// the transaction's SQLite write lock to be released by commit or rollback.
+func (s *recordingStore) deliverAfterTransaction(obs batchObservation, previous, delivered chan struct{}) {
+	defer close(delivered)
+	if err := s.waitWriteTransactionEnd(); err != nil {
+		obs.fenceErr = err
+	}
+	if previous != nil {
+		<-previous
+	}
+	s.obsCh <- obs
+}
+
+func (s *recordingStore) waitWriteTransactionEnd() error {
+	sqlDB, err := s.db.DB()
+	if err != nil {
+		return fmt.Errorf("recordingStore: getting database pool: %w", err)
+	}
+	ctx := context.Background()
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("recordingStore: getting probe connection: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("recordingStore: waiting for write transaction to end: %w", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		return fmt.Errorf("recordingStore: releasing probe transaction: %w", err)
+	}
+	return nil
 }
 
 func (s *recordingStore) next(t *testing.T) batchObservation {
@@ -56,6 +104,9 @@ func (s *recordingStore) next(t *testing.T) batchObservation {
 	defer timer.Stop()
 	select {
 	case obs := <-s.obsCh:
+		if obs.fenceErr != nil {
+			t.Fatalf("waiting for write transaction to end: %v", obs.fenceErr)
+		}
 		return obs
 	case <-timer.C:
 		t.Fatal("timed out waiting for a writer batch")
@@ -124,6 +175,7 @@ func newWriterEnvWithDBAndLedger(t *testing.T, start time.Time, retention time.D
 	w := newWriter(r, retention, led)
 	store := &recordingStore{
 		inner: StoreBatch,
+		db:    handle,
 		obsCh: make(chan batchObservation, 100),
 	}
 	w.store = store.store
@@ -982,6 +1034,46 @@ func TestWriterWatermarkInitializationFailureDoesNotBlockWrites(t *testing.T) {
 	}
 	if logs := env.logBuffer.String(); !strings.Contains(logs, "telemetry cleanup watermark initialization failed") {
 		t.Fatalf("writer logs missing initialization failure: %s", logs)
+	}
+	env.stop()
+}
+
+// TestWriterBatchObservationWaitsForCommit checks that a batch observation is
+// delivered only after its write transaction commits.
+func TestWriterBatchObservationWaitsForCommit(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	at := base.Add(-time.Minute)
+	env.sendRegisteredLogs("key-commit", 42, 1, 1, at)
+
+	commitHeld := make(chan struct{})
+	releaseCommit := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseCommit) }) }
+	defer release()
+	env.store.holdCommit = func() {
+		close(commitHeld)
+		<-releaseCommit
+	}
+	env.clk.Advance(writerInterval)
+	select {
+	case <-commitHeld:
+	case <-time.After(2 * time.Second):
+		t.Fatal("writer did not finish the batch write")
+	}
+	if env.store.hasPending() {
+		t.Fatal("batch observation delivered before the write transaction committed")
+	}
+	release()
+	obs := env.store.next(t)
+	if obs.err != nil {
+		t.Fatalf("write batch error: %v", obs.err)
+	}
+	if events := readEvents(t, env.db); len(events) != 1 {
+		t.Fatalf("stored events = %d, want 1", len(events))
 	}
 	env.stop()
 }
