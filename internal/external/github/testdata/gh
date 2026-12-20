@@ -44,7 +44,7 @@ timeout)
 	printf 'leaked-token\n'
 	sleep 300 &
 	printf '%s\n' "$!" > "$dir/child-pid"
-	printf 'timeout stderr\n' >&2
+	printf 'timeout stderr leaked-token\n' >&2
 	: > "$dir/marker"
 	wait
 	;;
