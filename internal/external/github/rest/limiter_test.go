@@ -1150,46 +1150,102 @@ func TestBackoffProbeCancellationReleasesState(t *testing.T) {
 	})
 
 	t.Run("waitFor ctx race releases probe", func(t *testing.T) {
-		clk := newFakeClock()
-		after := newFakeAfter()
-		g := newGate(Budget{backoffMax: 10 * time.Second}, clk.Now, after.After)
-		g.jitter = func(limit time.Duration) time.Duration { return limit }
-		g.recordTransportError()
-		ctx, cancel := context.WithCancel(context.Background())
-		errCh := make(chan error, 1)
-		go func() {
-			errCh <- g.acquire(ctx, emergency, newTickCounter(64))
-		}()
-		call := after.next(t)
-		if call.d != time.Second {
-			t.Fatalf("probe wait = %v, want 1s", call.d)
-		}
-		waitForWaiters(t, g, 1)
-		clk.Advance(time.Second)
-		g.mu.Lock()
-		if len(g.waiters) != 1 {
+		t.Run("cancel before admission", func(t *testing.T) {
+			clk := newFakeClock()
+			after := newFakeAfter()
+			g := newGate(Budget{backoffMax: 10 * time.Second}, clk.Now, after.After)
+			g.jitter = func(limit time.Duration) time.Duration { return limit }
+			g.recordTransportError()
+			ctx, cancel := context.WithCancel(context.Background())
+			errCh := make(chan error, 1)
+			go func() {
+				errCh <- g.acquire(ctx, emergency, newTickCounter(64))
+			}()
+			call := after.next(t)
+			if call.d != time.Second {
+				t.Fatalf("probe wait = %v, want 1s", call.d)
+			}
+			waitForWaiters(t, g, 1)
+			cancel()
+			err := recvErr(t, errCh)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("acquire error = %v, want context.Canceled", err)
+			}
+			g.mu.Lock()
+			waiters := len(g.waiters)
 			g.mu.Unlock()
-			t.Fatal("expected one queued waiter")
-		}
-		now := g.now()
-		g.refreshLocked(now)
-		g.pumpLocked(now)
-		probe := g.probeInFlight
-		cancel()
-		g.mu.Unlock()
-		if !probe {
-			t.Fatal("manual pump did not admit the probe")
-		}
-		err := recvErr(t, errCh)
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("acquire error = %v, want context.Canceled", err)
-		}
-		g.mu.Lock()
-		probe = g.probeInFlight
-		g.mu.Unlock()
-		if probe {
-			t.Fatal("waitFor cancellation left probeInFlight true")
-		}
+			if waiters != 0 {
+				t.Fatalf("waiters after cancel = %d, want 0", waiters)
+			}
+			clk.Advance(time.Second)
+			g.mu.Lock()
+			now := g.now()
+			g.refreshLocked(now)
+			g.pumpLocked(now)
+			probe := g.probeInFlight
+			g.mu.Unlock()
+			if probe {
+				t.Fatal("canceled waiter left probeInFlight true")
+			}
+		})
+
+		t.Run("admitted waiter completes before cancellation", func(t *testing.T) {
+			clk := newFakeClock()
+			after := newFakeAfter()
+			g := newGate(Budget{backoffMax: 10 * time.Second}, clk.Now, after.After)
+			g.jitter = func(limit time.Duration) time.Duration { return limit }
+			g.recordTransportError()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			type acquireResult struct {
+				probe *waiter
+				err   error
+			}
+			resCh := make(chan acquireResult, 1)
+			go func() {
+				probe, err := g.acquireProbe(ctx, emergency, newTickCounter(64))
+				resCh <- acquireResult{probe: probe, err: err}
+			}()
+			call := after.next(t)
+			if call.d != time.Second {
+				t.Fatalf("probe wait = %v, want 1s", call.d)
+			}
+			waitForWaiters(t, g, 1)
+			clk.Advance(time.Second)
+			g.mu.Lock()
+			if len(g.waiters) != 1 {
+				g.mu.Unlock()
+				t.Fatal("expected one queued waiter")
+			}
+			now := g.now()
+			g.refreshLocked(now)
+			g.pumpLocked(now)
+			probeInFlight := g.probeInFlight
+			g.mu.Unlock()
+			if !probeInFlight {
+				t.Fatal("manual pump did not admit the probe")
+			}
+			var res acquireResult
+			select {
+			case res = <-resCh:
+			case <-time.After(2 * time.Second):
+				t.Fatal("acquire did not return")
+			}
+			if res.err != nil {
+				t.Fatalf("acquire error = %v, want nil", res.err)
+			}
+			if res.probe == nil {
+				t.Fatal("admitted probe returned no probe waiter")
+			}
+			cancel()
+			g.recordAborted(res.probe)
+			g.mu.Lock()
+			probe := g.probeInFlight
+			g.mu.Unlock()
+			if probe {
+				t.Fatal("admitted waiter left probeInFlight true")
+			}
+		})
 	})
 
 	t.Run("transport cancellation releases probe and allows retry", func(t *testing.T) {
