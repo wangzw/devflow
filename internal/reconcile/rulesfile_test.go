@@ -61,18 +61,19 @@ type previousWant struct {
 	kinds      []ledger.Kind
 	previous   []ledger.Event
 	sameCommit bool
+	sameChange ledger.Event
 	tell       []rules.Role
 }
 
 // previousTable holds the expectations of the REQ-workflow-035 table in docs/prd/features/prd-workflow.md.
 var previousTable = []previousWant{
-	{ledger.EventStarted, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventDispatched, ledger.EventReturned, ledger.EventUnboarded, ledger.EventSubmitted, ledger.EventApproved}, false, []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
-	{ledger.EventSubmitted, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventStarted}, false, []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
-	{ledger.EventApproved, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventSubmitted}, true, []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
-	{ledger.EventReturned, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventSubmitted, ledger.EventApproved, ledger.EventUnboarded}, false, []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
-	{ledger.EventBoarded, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventApproved, ledger.EventUnboarded}, false, []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
-	{ledger.EventLanded, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventBoarded}, false, []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
-	{ledger.EventCompleted, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventApproved}, false, []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
+	{ledger.EventStarted, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventDispatched, ledger.EventReturned, ledger.EventUnboarded, ledger.EventSubmitted, ledger.EventApproved}, false, "", []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
+	{ledger.EventSubmitted, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventStarted}, false, "", []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
+	{ledger.EventApproved, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventSubmitted}, true, "", []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
+	{ledger.EventReturned, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventSubmitted, ledger.EventApproved, ledger.EventUnboarded}, false, "", []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
+	{ledger.EventBoarded, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventApproved, ledger.EventUnboarded}, false, ledger.EventApproved, []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
+	{ledger.EventLanded, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventBoarded}, false, "", []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
+	{ledger.EventCompleted, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventApproved}, false, "", []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
 }
 
 // requiredConditions holds the conditions of REQ-workflow-036 in docs/prd/features/prd-workflow.md.
@@ -188,6 +189,94 @@ func checkRulesFile(r *rules.Rules) []string {
 		}
 	}
 	return problems
+}
+
+// TestRulesFileRejectsInvalidSameChange checks that the shipped rules file stays valid and rejects invalid same-change anchors.
+func TestRulesFileRejectsInvalidSameChange(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(rulesFilePath)
+	if err != nil {
+		t.Fatalf("read %s: %v", rulesFilePath, err)
+	}
+	base := string(data)
+	if !strings.Contains(base, "same-change: approved") {
+		t.Fatalf("%s has no boarded same-change anchor", rulesFilePath)
+	}
+	cases := []struct {
+		name string
+		old  string
+		new  string
+		want []string
+	}{
+		{
+			"unknown anchor",
+			"same-change: approved",
+			"same-change: bogus",
+			[]string{"key 'same-change'", "'bogus' is unknown"},
+		},
+		{
+			"anchor not in previous",
+			"same-change: approved",
+			"same-change: started",
+			[]string{"key 'same-change'", "'started' is not in previous"},
+		},
+		{
+			"same-change combined with same-commit",
+			"same-change: approved",
+			"same-change: approved\n    same-commit: true",
+			[]string{"key 'same-change'", "cannot be combined with same-commit"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mutated := strings.Replace(base, tc.old, tc.new, 1)
+			_, err := rules.Parse([]byte(mutated))
+			if err == nil {
+				t.Fatal("Parse accepted invalid rules file")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not contain %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// TestRulesFileRejectsConflictingSameChangeAnchors checks that a second boarded rule with a different anchor is rejected.
+func TestRulesFileRejectsConflictingSameChangeAnchors(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(rulesFilePath)
+	if err != nil {
+		t.Fatalf("read %s: %v", rulesFilePath, err)
+	}
+	old := "  - event: boarded\n    previous: [approved, unboarded]\n    same-change: approved\n    require: board-dependencies-met\n    tell: [owner, assignee]\n"
+	if !strings.Contains(string(data), old) {
+		t.Fatalf("%s has unexpected boarded rule", rulesFilePath)
+	}
+	for _, tc := range []struct {
+		name   string
+		anchor string
+		want   []string
+	}{
+		{"different anchor", "unboarded", []string{"duplicate previous rule", "same-change anchors conflict (approved and unboarded)"}},
+		{"same anchor", "approved", []string{"duplicate previous rule"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			extra := fmt.Sprintf("  - event: boarded\n    previous: [approved, unboarded]\n    same-change: %s\n    tell: [owner, assignee]\n", tc.anchor)
+			_, err := rules.Parse([]byte(strings.Replace(string(data), old, old+extra, 1)))
+			if err == nil {
+				t.Fatal("Parse accepted duplicate boarded rule")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not contain %q", err, want)
+				}
+			}
+		})
+	}
 }
 
 // TestRulesFileContentChecksLimits checks that checkRulesFile rejects a rules file missing a required size limit.
@@ -355,6 +444,30 @@ func TestRulesFileContentDetectsChanges(t *testing.T) {
 			func(t *testing.T, r *rules.Rules) {
 				idx := mustFindPrevious(t, r, ledger.EventReturned, []ledger.Kind{ledger.KindUnit})
 				r.Previous[idx].SameCommit = true
+			},
+			checkPreviousTable,
+		},
+		{
+			"same-change added to another event",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindPrevious(t, r, ledger.EventReturned, []ledger.Kind{ledger.KindUnit})
+				r.Previous[idx].SameChange = ledger.EventApproved
+			},
+			checkPreviousTable,
+		},
+		{
+			"same-change missing from boarded",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindPrevious(t, r, ledger.EventBoarded, []ledger.Kind{ledger.KindUnit})
+				r.Previous[idx].SameChange = ""
+			},
+			checkPreviousTable,
+		},
+		{
+			"same-change anchor changed on boarded",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindPrevious(t, r, ledger.EventBoarded, []ledger.Kind{ledger.KindUnit})
+				r.Previous[idx].SameChange = ledger.EventUnboarded
 			},
 			checkPreviousTable,
 		},
@@ -883,6 +996,9 @@ func checkPreviousTable(r *rules.Rules) []string {
 		if p.SameCommit != want.sameCommit {
 			problems = append(problems, fmt.Sprintf("REQ-workflow-035 rule event=%s kinds=%v has same-commit=%t, want %t", want.event, want.kinds, p.SameCommit, want.sameCommit))
 		}
+		if p.SameChange != want.sameChange {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-035 rule event=%s kinds=%v has same-change=%q, want %q", want.event, want.kinds, p.SameChange, want.sameChange))
+		}
 		if !sameStringSet(p.Tell, want.tell) {
 			problems = append(problems, fmt.Sprintf("REQ-workflow-035 rule event=%s kinds=%v has tell=%v, want %v", want.event, want.kinds, p.Tell, want.tell))
 		}
@@ -1063,11 +1179,11 @@ func accountedWithin(w rules.Within) bool {
 
 func accountedPrevious(p rules.Previous) bool {
 	for _, want := range previousTable {
-		if p.Event == want.event && sameStringSet(previousKinds(p), want.kinds) {
+		if p.Event == want.event && sameStringSet(previousKinds(p), want.kinds) && p.SameChange == want.sameChange {
 			return true
 		}
 	}
-	return p.Event == ledger.EventCompleted && sameStringSet(previousKinds(p), []ledger.Kind{ledger.KindTask})
+	return p.Event == ledger.EventCompleted && sameStringSet(previousKinds(p), []ledger.Kind{ledger.KindTask}) && p.SameChange == ""
 }
 
 func accountedIssueState(s rules.IssueState) bool {

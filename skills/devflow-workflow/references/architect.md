@@ -275,6 +275,7 @@ engineer 一直没有答复的，先换 engineer，由接手的确认单元在�
 | `overdue`：目标分支的 CI 失败之后很久没有恢复 | 问负责的 architect 进展；没有人在处理的，自己接手 |
 | `previous-mismatch`、`commit-mismatch`、`condition-unmet`：事件的次序不对，批准的提交与送审的不同，或者登记时条件不成立 | 与 engineer 查明是漏登记还是跳过了步骤。漏登记的补登，跳过的步骤补做，其余的说明原因 |
 | `content-incorrect`：自报内容漏写或写错 | 先核对自己填写的内容，写错的用 `ledger.correct` 更正并写明 `why`，不删除重新登记。问题数对不上的，先和 engineer 对照退回和送审的消息，确实漏改的由 engineer 改完重新送审；写得没有错的说明原因 |
+| `approval-content-changed`：上车的内容与最近一次批准的不同 | 核对差异，确属变化的要求 engineer 重新送审、重新评审；内容已纠正或实际相同的按正常顺序处理，异常会消失；有原因不需处理的用 `reconcile.dismiss` 说明 |
 | `origin-unrecorded`：Bug 修复单元没有登记引入于 | 查清后用 `ledger.update` 登记引入于，查不清的登记未查明和原因，同时改 issue 的 Introduced by 一节 |
 | `origin-unknown`：Bug 修复单元送审时引入于仍为未查明 | 查清后改用 `ledger.update` 登记并同步 issue 的 Introduced by 一节；确实查不出的用 `reconcile.dismiss` 说明原因 |
 | `origin-conflict`：登记的引入于与最近一次落地的代码追溯没有共同的单元 | 对照两边和证据查清：引入于写错的用 `ledger.update` 改正并同步 issue 的 Introduced by 一节；追溯指向的提交只改了格式、移动了代码这类，或者确实查不出的，用 `reconcile.dismiss` 说明原因，引入于不变 |

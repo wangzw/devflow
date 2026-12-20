@@ -84,6 +84,22 @@ func rfJudgeAtCurrent(f *judgeFixture, h *rfHistory) rfJudgement {
 			}
 		}
 	}
+	if len(in.Changes) == 0 {
+		in.Changes = make(map[ledger.EventID]ledger.Change)
+		for _, evs := range in.Events {
+			for _, e := range evs {
+				if e.Event == ledger.EventApproved || e.Event == ledger.EventBoarded {
+					in.Changes[e.ID] = ledger.Change{
+						State:        ledger.ChangeReady,
+						Version:      1,
+						Rules:        "strict-tree-delta-v1",
+						ObjectFormat: "sha1",
+						Digest:       strings.Repeat("0", 64),
+					}
+				}
+			}
+		}
+	}
 	return rfJudgement{
 		External: judgeExternal(in),
 		Flow:     judgeFlow(in),
