@@ -1,0 +1,676 @@
+package train
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wangzw/devflow/internal/problem"
+)
+
+func validConfigForTest() Config {
+	cfg := DefaultConfig()
+	cfg.DefaultTarget = "main"
+	cfg.AllowedTargets = []string{"main", "integ/*"}
+	return cfg
+}
+
+func intPtrForTest(v int) *int { return &v }
+
+// TestConfigDefaults checks the module name and every documented default value.
+func TestConfigDefaults(t *testing.T) {
+	if ModuleName != "train" {
+		t.Errorf("ModuleName = %q, want %q", ModuleName, "train")
+	}
+	got := DefaultConfig()
+	want := Config{
+		MaxTargets:       64,
+		TrainCapacity:    8,
+		PollInterval:     20 * time.Second,
+		FailureTimeout:   30 * time.Minute,
+		HistoryRetention: 90 * 24 * time.Hour,
+		EventRetention:   90 * 24 * time.Hour,
+		CleanupInterval:  time.Hour,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("DefaultConfig() = %+v, want %+v", got, want)
+	}
+	if got.DefaultTarget != "" {
+		t.Errorf("DefaultConfig().DefaultTarget = %q, want empty", got.DefaultTarget)
+	}
+	if got.AllowedTargets != nil {
+		t.Errorf("DefaultConfig().AllowedTargets = %v, want nil", got.AllowedTargets)
+	}
+	if got.MaxConcurrentJobs != nil {
+		t.Errorf("DefaultConfig().MaxConcurrentJobs = %v, want nil", *got.MaxConcurrentJobs)
+	}
+	if got.SelfHostedLabels != nil {
+		t.Errorf("DefaultConfig().SelfHostedLabels = %v, want nil", got.SelfHostedLabels)
+	}
+}
+
+// TestConfigDurationSyntax checks that durations follow Go syntax, default to 2160h, and reject day suffixes.
+func TestConfigDurationSyntax(t *testing.T) {
+	defaults := DefaultConfig()
+	if defaults.HistoryRetention != 2160*time.Hour || defaults.EventRetention != 2160*time.Hour {
+		t.Errorf("default retentions = %v/%v, want 2160h", defaults.HistoryRetention, defaults.EventRetention)
+	}
+	parsed, err := time.ParseDuration("2160h")
+	if err != nil {
+		t.Fatalf("time.ParseDuration(%q) error = %v", "2160h", err)
+	}
+	if parsed != defaults.HistoryRetention {
+		t.Errorf("parsed 2160h = %v, want default %v", parsed, defaults.HistoryRetention)
+	}
+	if _, err = time.ParseDuration("90d"); err == nil {
+		t.Error(`time.ParseDuration("90d") error = nil, want rejected day suffix`)
+	}
+	if _, err = time.ParseDuration("30d"); err == nil {
+		t.Error(`time.ParseDuration("30d") error = nil, want rejected day suffix`)
+	}
+
+	cfg := DefaultConfig()
+	cfg.DefaultTarget = "main"
+	cfg.HistoryRetention = 29 * 24 * time.Hour
+	err = cfg.ValidateValues()
+	var configErr *problem.ConfigError
+	if !errors.As(err, &configErr) {
+		t.Fatalf("ValidateValues() error = %v, want *problem.ConfigError", err)
+	}
+	if configErr.Key != "train.history-retention" {
+		t.Errorf("ConfigError.Key = %q, want %q", configErr.Key, "train.history-retention")
+	}
+	if configErr.Value != "696h0m0s" {
+		t.Errorf("ConfigError.Value = %q, want %q", configErr.Value, "696h0m0s")
+	}
+	if !strings.Contains(configErr.Detail, "720h") {
+		t.Errorf("ConfigError.Detail = %q, want minimum 720h", configErr.Detail)
+	}
+}
+
+// TestConfigValidationRejectsInvalidValues checks each invalid value yields a keyed ConfigError.
+func TestConfigValidationRejectsInvalidValues(t *testing.T) {
+	cases := []struct {
+		name      string
+		mutate    func(*Config)
+		wantKey   string
+		wantValue string
+	}{
+		{
+			name:      "allowed target empty pattern",
+			mutate:    func(c *Config) { c.AllowedTargets = []string{""} },
+			wantKey:   "train.allowed-targets",
+			wantValue: "",
+		},
+		{
+			name:      "allowed target malformed pattern",
+			mutate:    func(c *Config) { c.AllowedTargets = []string{"["} },
+			wantKey:   "train.allowed-targets",
+			wantValue: "[",
+		},
+		{
+			name:      "allowed target malformed nested pattern",
+			mutate:    func(c *Config) { c.AllowedTargets = []string{"main", "integ/["} },
+			wantKey:   "train.allowed-targets",
+			wantValue: "integ/[",
+		},
+		{
+			name:      "max targets zero",
+			mutate:    func(c *Config) { c.MaxTargets = 0 },
+			wantKey:   "train.max-targets",
+			wantValue: "0",
+		},
+		{
+			name:      "max targets over limit",
+			mutate:    func(c *Config) { c.MaxTargets = 1001 },
+			wantKey:   "train.max-targets",
+			wantValue: "1001",
+		},
+		{
+			name:      "max targets negative",
+			mutate:    func(c *Config) { c.MaxTargets = -1 },
+			wantKey:   "train.max-targets",
+			wantValue: "-1",
+		},
+		{
+			name:      "train capacity zero",
+			mutate:    func(c *Config) { c.TrainCapacity = 0 },
+			wantKey:   "train.train-capacity",
+			wantValue: "0",
+		},
+		{
+			name:      "train capacity negative",
+			mutate:    func(c *Config) { c.TrainCapacity = -2 },
+			wantKey:   "train.train-capacity",
+			wantValue: "-2",
+		},
+		{
+			name:      "poll interval zero",
+			mutate:    func(c *Config) { c.PollInterval = 0 },
+			wantKey:   "train.poll-interval",
+			wantValue: "0s",
+		},
+		{
+			name:      "poll interval negative",
+			mutate:    func(c *Config) { c.PollInterval = -5 * time.Second },
+			wantKey:   "train.poll-interval",
+			wantValue: "-5s",
+		},
+		{
+			name:      "failure timeout zero",
+			mutate:    func(c *Config) { c.FailureTimeout = 0 },
+			wantKey:   "train.failure-timeout",
+			wantValue: "0s",
+		},
+		{
+			name:      "failure timeout negative",
+			mutate:    func(c *Config) { c.FailureTimeout = -time.Minute },
+			wantKey:   "train.failure-timeout",
+			wantValue: "-1m0s",
+		},
+		{
+			name:      "max concurrent jobs zero",
+			mutate:    func(c *Config) { c.MaxConcurrentJobs = intPtrForTest(0) },
+			wantKey:   "train.max-concurrent-jobs",
+			wantValue: "0",
+		},
+		{
+			name:      "max concurrent jobs negative",
+			mutate:    func(c *Config) { c.MaxConcurrentJobs = intPtrForTest(-3) },
+			wantKey:   "train.max-concurrent-jobs",
+			wantValue: "-3",
+		},
+		{
+			name:      "self hosted empty label",
+			mutate:    func(c *Config) { c.SelfHostedLabels = []string{""} },
+			wantKey:   "train.self-hosted-labels",
+			wantValue: "",
+		},
+		{
+			name:      "self hosted whitespace label",
+			mutate:    func(c *Config) { c.SelfHostedLabels = []string{"   "} },
+			wantKey:   "train.self-hosted-labels",
+			wantValue: "   ",
+		},
+		{
+			name:      "self hosted reserved hosted",
+			mutate:    func(c *Config) { c.SelfHostedLabels = []string{"hosted"} },
+			wantKey:   "train.self-hosted-labels",
+			wantValue: "hosted",
+		},
+		{
+			name:      "self hosted reserved hosted capitalized",
+			mutate:    func(c *Config) { c.SelfHostedLabels = []string{"Hosted"} },
+			wantKey:   "train.self-hosted-labels",
+			wantValue: "Hosted",
+		},
+		{
+			name:      "self hosted reserved hosted uppercase",
+			mutate:    func(c *Config) { c.SelfHostedLabels = []string{"HOSTED"} },
+			wantKey:   "train.self-hosted-labels",
+			wantValue: "HOSTED",
+		},
+		{
+			name:      "self hosted reserved hosted padded",
+			mutate:    func(c *Config) { c.SelfHostedLabels = []string{" hosted "} },
+			wantKey:   "train.self-hosted-labels",
+			wantValue: " hosted ",
+		},
+		{
+			name:      "self hosted duplicate label",
+			mutate:    func(c *Config) { c.SelfHostedLabels = []string{"gpu", "gpu"} },
+			wantKey:   "train.self-hosted-labels",
+			wantValue: "gpu",
+		},
+		{
+			name:      "history retention below minimum",
+			mutate:    func(c *Config) { c.HistoryRetention = 29 * 24 * time.Hour },
+			wantKey:   "train.history-retention",
+			wantValue: "696h0m0s",
+		},
+		{
+			name:      "history retention one hour below minimum",
+			mutate:    func(c *Config) { c.HistoryRetention = 719 * time.Hour },
+			wantKey:   "train.history-retention",
+			wantValue: "719h0m0s",
+		},
+		{
+			name:      "history retention zero",
+			mutate:    func(c *Config) { c.HistoryRetention = 0 },
+			wantKey:   "train.history-retention",
+			wantValue: "0s",
+		},
+		{
+			name:      "event retention below minimum",
+			mutate:    func(c *Config) { c.EventRetention = 29 * 24 * time.Hour },
+			wantKey:   "train.event-retention",
+			wantValue: "696h0m0s",
+		},
+		{
+			name:      "event retention negative",
+			mutate:    func(c *Config) { c.EventRetention = -time.Hour },
+			wantKey:   "train.event-retention",
+			wantValue: "-1h0m0s",
+		},
+		{
+			name:      "cleanup interval below minimum",
+			mutate:    func(c *Config) { c.CleanupInterval = 59 * time.Second },
+			wantKey:   "train.cleanup-interval",
+			wantValue: "59s",
+		},
+		{
+			name:      "cleanup interval zero",
+			mutate:    func(c *Config) { c.CleanupInterval = 0 },
+			wantKey:   "train.cleanup-interval",
+			wantValue: "0s",
+		},
+		{
+			name:      "cleanup interval negative",
+			mutate:    func(c *Config) { c.CleanupInterval = -time.Minute },
+			wantKey:   "train.cleanup-interval",
+			wantValue: "-1m0s",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validConfigForTest()
+			tc.mutate(&cfg)
+			for _, check := range []struct {
+				name string
+				err  error
+			}{
+				{name: "Validate", err: cfg.Validate()},
+				{name: "ValidateValues", err: cfg.ValidateValues()},
+			} {
+				if check.err == nil {
+					t.Errorf("%s() error = nil, want *problem.ConfigError", check.name)
+					continue
+				}
+				var configErr *problem.ConfigError
+				if !errors.As(check.err, &configErr) {
+					t.Errorf("%s() error = %T %v, want *problem.ConfigError", check.name, check.err, check.err)
+					continue
+				}
+				if configErr.Key != tc.wantKey {
+					t.Errorf("%s() ConfigError.Key = %q, want %q", check.name, configErr.Key, tc.wantKey)
+				}
+				if configErr.Value != tc.wantValue {
+					t.Errorf("%s() ConfigError.Value = %q, want %q", check.name, configErr.Value, tc.wantValue)
+				}
+				if strings.TrimSpace(configErr.Detail) == "" {
+					t.Errorf("%s() ConfigError.Detail is empty, want a reason", check.name)
+				}
+			}
+		})
+	}
+}
+
+// TestConfigValidationAcceptsBoundaries checks inclusive limits and optional values.
+func TestConfigValidationAcceptsBoundaries(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+	}{
+		{name: "defaults with default target"},
+		{
+			name: "minimum max targets and capacity",
+			mutate: func(c *Config) {
+				c.MaxTargets = 1
+				c.TrainCapacity = 1
+			},
+		},
+		{
+			name:   "maximum max targets",
+			mutate: func(c *Config) { c.MaxTargets = 1000 },
+		},
+		{
+			name: "minimum intervals",
+			mutate: func(c *Config) {
+				c.PollInterval = time.Millisecond
+				c.FailureTimeout = time.Second
+			},
+		},
+		{
+			name: "maximum concurrent jobs at minimum",
+			mutate: func(c *Config) {
+				c.MaxConcurrentJobs = intPtrForTest(1)
+			},
+		},
+		{
+			name: "unlimited concurrent jobs",
+			mutate: func(c *Config) {
+				c.MaxConcurrentJobs = nil
+			},
+		},
+		{
+			name: "empty self hosted labels",
+			mutate: func(c *Config) {
+				c.SelfHostedLabels = []string{}
+			},
+		},
+		{
+			name: "self hosted labels",
+			mutate: func(c *Config) {
+				c.SelfHostedLabels = []string{"self-hosted-linux", "gpu"}
+			},
+		},
+		{
+			name: "minimum retentions and cleanup",
+			mutate: func(c *Config) {
+				c.HistoryRetention = 720 * time.Hour
+				c.EventRetention = 30 * 24 * time.Hour
+				c.CleanupInterval = time.Minute
+			},
+		},
+		{
+			name: "default target matches pattern",
+			mutate: func(c *Config) {
+				c.DefaultTarget = "integ/release-1"
+				c.AllowedTargets = []string{"integ/*"}
+			},
+		},
+		{
+			name: "star matches slash target",
+			mutate: func(c *Config) {
+				c.DefaultTarget = "a/b/c"
+				c.AllowedTargets = []string{"*"}
+			},
+		},
+		{
+			name: "allowed targets empty defaults to target",
+			mutate: func(c *Config) {
+				c.DefaultTarget = "release/1"
+				c.AllowedTargets = nil
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validConfigForTest()
+			if tc.mutate != nil {
+				tc.mutate(&cfg)
+			}
+			if err := cfg.Validate(); err != nil {
+				t.Errorf("Validate() error = %v, want nil", err)
+			}
+			if err := cfg.ValidateValues(); err != nil {
+				t.Errorf("ValidateValues() error = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// TestConfigValidateRequiresDefaultTargetAndMatch checks Validate requires and matches the default target.
+func TestConfigValidateRequiresDefaultTargetAndMatch(t *testing.T) {
+	cases := []struct {
+		name       string
+		mutate     func(*Config)
+		wantKey    string
+		wantValue  string
+		wantDetail string
+	}{
+		{
+			name:       "empty default target",
+			mutate:     func(c *Config) { c.DefaultTarget = ""; c.AllowedTargets = nil },
+			wantKey:    "train.default-target",
+			wantValue:  "",
+			wantDetail: "non-empty",
+		},
+		{
+			name:       "whitespace default target",
+			mutate:     func(c *Config) { c.DefaultTarget = "   "; c.AllowedTargets = nil },
+			wantKey:    "train.default-target",
+			wantValue:  "   ",
+			wantDetail: "non-empty",
+		},
+		{
+			name:       "default target does not match",
+			mutate:     func(c *Config) { c.DefaultTarget = "main"; c.AllowedTargets = []string{"integ/*"} },
+			wantKey:    "train.default-target",
+			wantValue:  "main",
+			wantDetail: "allowed-targets",
+		},
+		{
+			name:       "default target nested slash does not match",
+			mutate:     func(c *Config) { c.DefaultTarget = "integ/a/b"; c.AllowedTargets = []string{"integ/*"} },
+			wantKey:    "train.default-target",
+			wantValue:  "integ/a/b",
+			wantDetail: "allowed-targets",
+		},
+		{
+			name:       "malformed allowed pattern reported first",
+			mutate:     func(c *Config) { c.DefaultTarget = "main"; c.AllowedTargets = []string{"["} },
+			wantKey:    "train.allowed-targets",
+			wantValue:  "[",
+			wantDetail: "path.Match",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			tc.mutate(&cfg)
+			err := cfg.Validate()
+			var configErr *problem.ConfigError
+			if !errors.As(err, &configErr) {
+				t.Fatalf("Validate() error = %T %v, want *problem.ConfigError", err, err)
+			}
+			if configErr.Key != tc.wantKey {
+				t.Errorf("ConfigError.Key = %q, want %q", configErr.Key, tc.wantKey)
+			}
+			if configErr.Value != tc.wantValue {
+				t.Errorf("ConfigError.Value = %q, want %q", configErr.Value, tc.wantValue)
+			}
+			if !strings.Contains(configErr.Detail, tc.wantDetail) {
+				t.Errorf("ConfigError.Detail = %q, want containing %q", configErr.Detail, tc.wantDetail)
+			}
+		})
+	}
+
+	cfg := DefaultConfig()
+	cfg.DefaultTarget = "main"
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Validate() with default target and no allowed targets error = %v, want nil", err)
+	}
+	if cfg.AllowedTargets != nil {
+		t.Errorf("Validate() mutated AllowedTargets to %v, want nil", cfg.AllowedTargets)
+	}
+}
+
+// TestConfigValidateValuesDoesNotRequireDefaultTarget checks field-only validation.
+func TestConfigValidateValuesDoesNotRequireDefaultTarget(t *testing.T) {
+	cfg := DefaultConfig()
+	if err := cfg.ValidateValues(); err != nil {
+		t.Errorf("ValidateValues() with empty default target error = %v, want nil", err)
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Error("Validate() with empty default target error = nil, want error")
+	}
+
+	cfg.AllowedTargets = []string{"main"}
+	if err := cfg.ValidateValues(); err != nil {
+		t.Errorf("ValidateValues() with patterns and empty default target error = %v, want nil", err)
+	}
+
+	cfg.DefaultTarget = "other"
+	if err := cfg.ValidateValues(); err != nil {
+		t.Errorf("ValidateValues() with unmatched default target error = %v, want nil", err)
+	}
+
+	cfg.DefaultTarget = ""
+	cfg.MaxTargets = 0
+	err := cfg.ValidateValues()
+	var configErr *problem.ConfigError
+	if !errors.As(err, &configErr) || configErr.Key != "train.max-targets" {
+		t.Errorf("ValidateValues() with invalid max-targets error = %v, want train.max-targets ConfigError", err)
+	}
+	err = cfg.Validate()
+	if !errors.As(err, &configErr) || configErr.Key != "train.default-target" {
+		t.Errorf("Validate() with invalid max-targets and empty default target error = %v, want train.default-target ConfigError", err)
+	}
+
+	cfg = DefaultConfig()
+	cfg.AllowedTargets = []string{"["}
+	err = cfg.ValidateValues()
+	if !errors.As(err, &configErr) || configErr.Key != "train.allowed-targets" {
+		t.Errorf("ValidateValues() with malformed pattern error = %v, want train.allowed-targets ConfigError", err)
+	}
+}
+
+// TestConfigAllowsTarget checks exact, pattern, wildcard and malformed target matching.
+func TestConfigAllowsTarget(t *testing.T) {
+	cases := []struct {
+		name     string
+		patterns []string
+		target   string
+		want     bool
+	}{
+		{name: "exact match", patterns: []string{"main"}, target: "main", want: true},
+		{name: "exact mismatch", patterns: []string{"main"}, target: "Main", want: false},
+		{name: "exact different", patterns: []string{"main"}, target: "release", want: false},
+		{name: "pattern match", patterns: []string{"integ/*"}, target: "integ/release-1", want: true},
+		{name: "pattern does not match nested slash", patterns: []string{"integ/*"}, target: "integ/a/b", want: false},
+		{name: "pattern does not match other prefix", patterns: []string{"integ/*"}, target: "feature/x", want: false},
+		{name: "prefix without slash", patterns: []string{"integ*"}, target: "integration", want: true},
+		{name: "prefix does not cross slash", patterns: []string{"integ*"}, target: "integ/release-1", want: false},
+		{name: "multiple patterns exact", patterns: []string{"feature/*", "main"}, target: "main", want: true},
+		{name: "multiple patterns wildcard", patterns: []string{"feature/*", "main"}, target: "feature/a", want: true},
+		{name: "multiple patterns nested mismatch", patterns: []string{"feature/*", "main"}, target: "feature/a/b", want: false},
+		{name: "star matches simple", patterns: []string{"*"}, target: "main", want: true},
+		{name: "star matches slash", patterns: []string{"*"}, target: "integ/release-1", want: true},
+		{name: "star matches nested slash", patterns: []string{"*"}, target: "a/b/c", want: true},
+		{name: "star matches empty", patterns: []string{"*"}, target: "", want: true},
+		{name: "nil patterns", patterns: nil, target: "main", want: false},
+		{name: "empty patterns", patterns: []string{}, target: "main", want: false},
+		{name: "malformed pattern only", patterns: []string{"["}, target: "main", want: false},
+		{name: "malformed pattern followed by match", patterns: []string{"[", "main"}, target: "main", want: true},
+		{name: "empty pattern matches empty target", patterns: []string{""}, target: "", want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{AllowedTargets: tc.patterns}
+			if got := cfg.AllowsTarget(tc.target); got != tc.want {
+				t.Errorf("AllowsTarget(%q) with patterns %v = %v, want %v", tc.target, tc.patterns, got, tc.want)
+			}
+		})
+	}
+	cfg := DefaultConfig()
+	cfg.DefaultTarget = "main"
+	if cfg.AllowsTarget("main") {
+		t.Error("AllowsTarget() before Normalize matched unnormalized default target, want false")
+	}
+	if !cfg.Normalize().AllowsTarget("main") {
+		t.Error("Normalize().AllowsTarget(main) = false, want true")
+	}
+}
+
+// TestConfigNormalize checks allowed-target defaults and isolation of slices and pointers.
+func TestConfigNormalize(t *testing.T) {
+	defaults := DefaultConfig()
+	normalizedDefaults := defaults.Normalize()
+	if !reflect.DeepEqual(normalizedDefaults, defaults) {
+		t.Errorf("DefaultConfig().Normalize() = %+v, want %+v", normalizedDefaults, defaults)
+	}
+	if normalizedDefaults.AllowedTargets != nil || normalizedDefaults.SelfHostedLabels != nil || normalizedDefaults.MaxConcurrentJobs != nil {
+		t.Errorf("DefaultConfig().Normalize() = %+v, want nil slices and pointer", normalizedDefaults)
+	}
+
+	cfg := Config{DefaultTarget: "main"}
+	normalized := cfg.Normalize()
+	if !reflect.DeepEqual(normalized.AllowedTargets, []string{"main"}) {
+		t.Errorf("Normalize() AllowedTargets = %v, want [main]", normalized.AllowedTargets)
+	}
+	if cfg.AllowedTargets != nil {
+		t.Errorf("Normalize() mutated receiver AllowedTargets = %v, want nil", cfg.AllowedTargets)
+	}
+
+	cfg = Config{DefaultTarget: "main", AllowedTargets: []string{}}
+	normalized = cfg.Normalize()
+	if !reflect.DeepEqual(normalized.AllowedTargets, []string{"main"}) {
+		t.Errorf("Normalize() with empty AllowedTargets = %v, want [main]", normalized.AllowedTargets)
+	}
+
+	normalized = (Config{}).Normalize()
+	if len(normalized.AllowedTargets) != 0 {
+		t.Errorf("Normalize() empty config AllowedTargets = %v, want empty", normalized.AllowedTargets)
+	}
+
+	cfg = Config{DefaultTarget: "main", AllowedTargets: []string{"integ/*"}}
+	normalized = cfg.Normalize()
+	if !reflect.DeepEqual(normalized.AllowedTargets, []string{"integ/*"}) {
+		t.Errorf("Normalize() existing AllowedTargets = %v, want [integ/*]", normalized.AllowedTargets)
+	}
+
+	allowed := []string{"main", "integ/*"}
+	labels := []string{"self-hosted-linux", "gpu"}
+	jobs := 4
+	original := validConfigForTest()
+	original.AllowedTargets = allowed
+	original.SelfHostedLabels = labels
+	original.MaxConcurrentJobs = &jobs
+	cloned := original.Normalize()
+
+	allowed[0] = "changed-allowed"
+	labels[0] = "changed-label"
+	jobs = 9
+
+	if !reflect.DeepEqual(cloned.AllowedTargets, []string{"main", "integ/*"}) {
+		t.Errorf("normalized AllowedTargets changed with input = %v", cloned.AllowedTargets)
+	}
+	if !reflect.DeepEqual(cloned.SelfHostedLabels, []string{"self-hosted-linux", "gpu"}) {
+		t.Errorf("normalized SelfHostedLabels changed with input = %v", cloned.SelfHostedLabels)
+	}
+	if cloned.MaxConcurrentJobs == nil || *cloned.MaxConcurrentJobs != 4 {
+		t.Errorf("normalized MaxConcurrentJobs changed with input = %v", cloned.MaxConcurrentJobs)
+	}
+
+	cloned.AllowedTargets[0] = "mutated-allowed"
+	cloned.SelfHostedLabels[0] = "mutated-label"
+	*cloned.MaxConcurrentJobs = 10
+
+	if original.AllowedTargets[0] != "changed-allowed" {
+		t.Errorf("normalize share AllowedTargets backing array: original = %v", original.AllowedTargets)
+	}
+	if original.SelfHostedLabels[0] != "changed-label" {
+		t.Errorf("normalize share SelfHostedLabels backing array: original = %v", original.SelfHostedLabels)
+	}
+	if jobs != 9 {
+		t.Errorf("normalize share MaxConcurrentJobs pointer: original value = %d, want 9", jobs)
+	}
+	if original.MaxConcurrentJobs == cloned.MaxConcurrentJobs {
+		t.Error("normalize reused MaxConcurrentJobs pointer, want clone")
+	}
+}
+
+// TestConfigDurationErrorValues checks ConfigError.Value uses Go time.Duration.String formatting without day suffixes.
+func TestConfigDurationErrorValues(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+		want   string
+	}{
+		{name: "poll interval", mutate: func(c *Config) { c.PollInterval = -90 * time.Minute }, want: "-1h30m0s"},
+		{name: "failure timeout", mutate: func(c *Config) { c.FailureTimeout = -30 * time.Minute }, want: "-30m0s"},
+		{name: "history retention", mutate: func(c *Config) { c.HistoryRetention = 29*24*time.Hour + 30*time.Minute }, want: "696h30m0s"},
+		{name: "event retention", mutate: func(c *Config) { c.EventRetention = -1500 * time.Millisecond }, want: "-1.5s"},
+		{name: "cleanup interval", mutate: func(c *Config) { c.CleanupInterval = 30 * time.Second }, want: "30s"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validConfigForTest()
+			tc.mutate(&cfg)
+			err := cfg.ValidateValues()
+			var configErr *problem.ConfigError
+			if !errors.As(err, &configErr) {
+				t.Fatalf("ValidateValues() error = %v, want *problem.ConfigError", err)
+			}
+			if configErr.Value != tc.want {
+				t.Errorf("ConfigError.Value = %q, want %q", configErr.Value, tc.want)
+			}
+			if strings.HasSuffix(configErr.Value, "d") {
+				t.Errorf("ConfigError.Value = %q, want Go duration syntax without day suffix", configErr.Value)
+			}
+		})
+	}
+}
