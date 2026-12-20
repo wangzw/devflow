@@ -89,7 +89,42 @@ func newActionExecutor(s *Service) *actionExecutor {
 	if x.db == nil && s != nil {
 		x.db = s.db
 	}
+	x.registerDefaultHandlers()
 	return x
+}
+
+// defaultActionHandlers returns the built-in handlers for the three external
+// action kinds owned by the executor. Custom handlers registered with Register
+// take precedence, and removing one falls back to these defaults.
+func (x *actionExecutor) defaultActionHandlers() map[string]actionHandler {
+	if x == nil {
+		return nil
+	}
+	return map[string]actionHandler{
+		actionKindCloseCheckRequest: x.defaultCloseCheckRequest,
+		actionKindDeleteBranch:      x.defaultDeleteBranch,
+		actionKindCancelRun:         x.defaultCancelRun,
+	}
+}
+
+// registerDefaultHandlers installs the built-in handlers if they are not
+// already present. It is safe to call repeatedly and concurrently with Register.
+func (x *actionExecutor) registerDefaultHandlers() {
+	if x == nil {
+		return
+	}
+	handlers := x.defaultActionHandlers()
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.defaults == nil {
+		x.defaults = make(map[string]actionHandler)
+	}
+	for kind, handler := range handlers {
+		if handler == nil || x.defaults[kind] != nil {
+			continue
+		}
+		x.defaults[kind] = handler
+	}
 }
 
 // Enqueue persists a pending action intent inside tx and returns its action row id.
@@ -254,6 +289,7 @@ func (x *actionExecutor) Start(ctx context.Context) error {
 	if err := ctxErr(ctx); err != nil {
 		return err
 	}
+	x.registerDefaultHandlers()
 	x.mu.Lock()
 	x.stopped = false
 	x.broadcastLocked()
@@ -788,6 +824,139 @@ func (x *actionExecutor) handlerFor(kind string) (actionHandler, bool) {
 		return handler, false
 	}
 	return nil, false
+}
+
+func (x *actionExecutor) beginDefaultHandler(ctx context.Context) (context.Context, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if x != nil && x.isStopped() {
+		return ctx, errServiceStopping
+	}
+	if err := ctxErr(ctx); err != nil {
+		return ctx, err
+	}
+	return ctx, nil
+}
+
+func (x *actionExecutor) defaultCloseCheckRequest(ctx context.Context, _ *gorm.DB, row actionRow) (actionResult, actionOutcome, error) {
+	ctx, guardErr := x.beginDefaultHandler(ctx)
+	if guardErr != nil {
+		return actionResult{}, "", guardErr
+	}
+	intent, err := decodeActionIntent(row)
+	if err != nil {
+		return actionResult{Error: err.Error(), ErrorKind: "invalid-request"}, actionFailed, nil
+	}
+	if intent.Number <= 0 {
+		return actionResult{Error: "close_check_request intent is missing number", ErrorKind: "invalid-request"}, actionFailed, nil
+	}
+	if x == nil || x.db == nil {
+		return actionResult{}, "", errors.New("train: database is not configured")
+	}
+	if x.store == nil {
+		return actionResult{}, "", errors.New("train: store is not configured")
+	}
+	repo := row.Repo
+	if repo == "" {
+		repo = x.repo
+	}
+	target := actionTarget(row, intent)
+	if target == "" && x.s != nil {
+		target = x.s.cfg.DefaultTarget
+		if target == "" {
+			target = x.s.project.Target
+		}
+	}
+	inUse := false
+	if err := x.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var checkErr error
+		inUse, checkErr = activeSegmentClaimsCheckPR(x.store, tx, repo, target, intent.Number, intent.Branch, intent.Head, 0)
+		return checkErr
+	}); err != nil {
+		return actionResult{}, "", err
+	}
+	if inUse {
+		return actionResult{}, actionDone, nil
+	}
+	client := x.clientFor(target)
+	if client == nil {
+		return actionResult{}, "", errors.New("GitHub client is not configured")
+	}
+	if err := client.CloseCheckRequest(ctx, intent.Number); err != nil {
+		if isGitHubKind(err, github.NotFound) {
+			return actionResult{}, actionDone, nil
+		}
+		return actionResult{}, "", err
+	}
+	return actionResult{}, actionDone, nil
+}
+
+func (x *actionExecutor) defaultDeleteBranch(ctx context.Context, _ *gorm.DB, row actionRow) (actionResult, actionOutcome, error) {
+	ctx, guardErr := x.beginDefaultHandler(ctx)
+	if guardErr != nil {
+		return actionResult{}, "", guardErr
+	}
+	intent, err := decodeActionIntent(row)
+	if err != nil {
+		return actionResult{Error: err.Error(), ErrorKind: "invalid-request"}, actionFailed, nil
+	}
+	branch, target, err := x.resolveBranchIntent(row, intent)
+	if err != nil {
+		return actionResult{}, actionPending, err
+	}
+	if branch == "" {
+		return actionResult{Error: "delete_branch intent is missing branch", ErrorKind: "invalid-request"}, actionFailed, nil
+	}
+	client := x.clientFor(target)
+	if client == nil {
+		return actionResult{}, "", errors.New("GitHub client is not configured")
+	}
+	if intent.Head != "" {
+		head, err := client.BranchHead(ctx, branch)
+		if err != nil {
+			if isGitHubKind(err, github.NotFound) {
+				return actionResult{}, actionDone, nil
+			}
+			return actionResult{}, "", err
+		}
+		if head != intent.Head {
+			x.logDeleteBranchSkipped(target, branch, intent.Head, head)
+			return actionResult{}, actionDone, nil
+		}
+	}
+	if err := client.DeleteBranch(ctx, branch); err != nil {
+		if isGitHubKind(err, github.NotFound) {
+			return actionResult{}, actionDone, nil
+		}
+		return actionResult{}, "", err
+	}
+	return actionResult{}, actionDone, nil
+}
+
+func (x *actionExecutor) defaultCancelRun(ctx context.Context, _ *gorm.DB, row actionRow) (actionResult, actionOutcome, error) {
+	ctx, guardErr := x.beginDefaultHandler(ctx)
+	if guardErr != nil {
+		return actionResult{}, "", guardErr
+	}
+	intent, err := decodeActionIntent(row)
+	if err != nil {
+		return actionResult{Error: err.Error(), ErrorKind: "invalid-request"}, actionFailed, nil
+	}
+	if intent.RunID <= 0 {
+		return actionResult{Error: "cancel_run intent is missing run_id", ErrorKind: "invalid-request"}, actionFailed, nil
+	}
+	client := x.clientFor(actionTarget(row, intent))
+	if client == nil {
+		return actionResult{}, "", errors.New("GitHub client is not configured")
+	}
+	if err := client.CancelRun(ctx, intent.RunID); err != nil {
+		if isGitHubKind(err, github.NotFound) || isGitHubKind(err, github.Conflict) {
+			return actionResult{}, actionDone, nil
+		}
+		return actionResult{}, "", err
+	}
+	return actionResult{}, actionDone, nil
 }
 
 func (x *actionExecutor) resolveBranchIntent(row actionRow, intent actionIntent) (string, string, error) {
