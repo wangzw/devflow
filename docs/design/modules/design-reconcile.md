@@ -499,7 +499,7 @@ flowchart TB
 | 不计时的时段 | 从哪里得出 | 用于哪些规则 |
 |---|---|---|
 | 待定事项没有结果 | `ledger.PendingSpans`，工作项还要加上所属单元的（REQ-reconcile-022） | 属于条目的 |
-| 依赖挡住当前这一步 | `ledger.BlockedSpans`。已建立、已派发、已退回和已重新开始看限制开工的依赖，已批准和已下车看限制上车的依赖，进行中、已送审和已上车不减（REQ-reconcile-023） | `after` 是事件的 |
+| 依赖挡住当前这一步 | `ledger.BlockedSpans`，按规则 `expect` 的目标选：`Created`、`Reopened` 到 `dispatched` 不减；`expect` 含 `started` 的（如 `Dispatched`、`Returned` 到 `started`）减限制开工的依赖，不含 `started` 而含 `boarded` 的减限制上车的依赖；`Approved`、`Unboarded` 不论 `expect` 都减限制上车的依赖，所以 `Approved` 到 `boarded`、`Unboarded` 到 `boarded` 照旧暂停，但它们不减限制开工的依赖，组合规则里的 `Approved` 到 `completed`、`Unboarded` 到 `started` 暂按限制上车处理；进行中、已送审和已上车不减（REQ-reconcile-023） | `after` 是事件的 |
 | 读不到来源 | `external.Outages` | `expect` 含 `landed` 的看 `remote`，`target-ci-*` 看 `github` |
 | 服务没有运行，包括电脑休眠（REQ-reconcile-041） | `reconcile_gaps` | 全部 |
 
