@@ -136,6 +136,133 @@
               }
             ]
           }
+        ],
+        "total_units": 6,
+        "landed_units": 2,
+        "all_units": [
+          {
+            "project": "example/app",
+            "item": {
+              "id": 11,
+              "kind": "unit",
+              "title": "Embedding web files and response headers",
+              "issue": "example/app#11",
+              "status": "Landed"
+            },
+            "session": "engineer-1",
+            "session_role": "assignee",
+            "status_at": "2026-12-16T11:30:00+08:00",
+            "usual_seconds": 2700,
+            "usual_count": 5,
+            "blocked": [],
+            "waits": []
+          },
+          {
+            "project": "example/app",
+            "item": {
+              "id": 12,
+              "kind": "unit",
+              "title": "Embed web files",
+              "issue": "example/app#12",
+              "status": "Boarded"
+            },
+            "session": "engineer-1",
+            "session_role": "assignee",
+            "status_at": "2026-12-17T09:20:00+08:00",
+            "usual_seconds": 2700,
+            "usual_count": 7,
+            "blocked": [],
+            "waits": []
+          },
+          {
+            "project": "example/app",
+            "item": {
+              "id": 13,
+              "kind": "unit",
+              "title": "Browser test harness",
+              "issue": "example/app#13",
+              "status": "Landed"
+            },
+            "session": "engineer-2",
+            "session_role": "assignee",
+            "status_at": "2026-12-16T15:45:00+08:00",
+            "usual_seconds": 3600,
+            "usual_count": 5,
+            "blocked": [],
+            "waits": []
+          },
+          {
+            "project": "example/app",
+            "item": {
+              "id": 17,
+              "kind": "unit",
+              "title": "Statistics trend chart",
+              "issue": "example/app#17",
+              "status": "In progress"
+            },
+            "session": "engineer-2",
+            "session_role": "assignee",
+            "status_at": "2026-12-17T08:40:00+08:00",
+            "usual_seconds": null,
+            "usual_count": 3,
+            "blocked": [],
+            "waits": []
+          },
+          {
+            "project": "example/app",
+            "item": {
+              "id": 18,
+              "kind": "unit",
+              "title": "Fetching data, refresh and project switching",
+              "issue": "example/app#18",
+              "status": "Dispatched"
+            },
+            "session": "engineer-2",
+            "session_role": "assignee",
+            "status_at": "2026-12-17T09:40:00+08:00",
+            "usual_seconds": 3600,
+            "usual_count": 5,
+            "blocked": [
+              { "kind": "dependency", "text": "waiting for Unit 17 to land" }
+            ],
+            "waits": []
+          },
+          {
+            "project": "example/app",
+            "item": {
+              "id": 19,
+              "kind": "unit",
+              "title": "Verify deployment in the test environment",
+              "issue": "example/app#19",
+              "status": "Dispatched"
+            },
+            "session": "engineer-1",
+            "session_role": "assignee",
+            "status_at": "2026-12-17T09:50:00+08:00",
+            "usual_seconds": null,
+            "usual_count": 2,
+            "blocked": [
+              { "kind": "pending", "text": "Waiting for a decision: Deploy to the test environment?" }
+            ],
+            "waits": [
+              {
+                "project": "example/app",
+                "id": 32,
+                "kind": "answer",
+                "waited_session": "architect",
+                "waited_item": null,
+                "reason": "Which environment to verify?",
+                "started_at": "2026-12-17T09:45:00+08:00",
+                "work_item": {
+                  "id": 40,
+                  "kind": "work-item",
+                  "title": "Verify deployment checklist",
+                  "issue": null,
+                  "status": "In progress"
+                }
+              }
+            ]
+          }
         ]
       }
     ],

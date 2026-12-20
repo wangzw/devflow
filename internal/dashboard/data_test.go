@@ -870,6 +870,17 @@ func dataTaskIDs(entries wireSlice[taskEntry]) []ledger.ItemID {
 	return out
 }
 
+func dataFindTaskUnit(t *testing.T, task taskEntry, id ledger.ItemID) unitEntry {
+	t.Helper()
+	for _, unit := range task.AllUnits {
+		if unit.Item.ID == id {
+			return unit
+		}
+	}
+	t.Fatalf("unit %d not in task %d all_units", id, task.Item.ID)
+	return unitEntry{}
+}
+
 func dataProjectItemIDs(entries wireSlice[projectItemView]) []ledger.ItemID {
 	out := make([]ledger.ItemID, 0, len(entries))
 	for _, entry := range entries {
@@ -1094,6 +1105,31 @@ func TestDataWalkthrough(t *testing.T) {
 	})
 	if got := dataUnitIDs(task.Units); !reflect.DeepEqual(got, []ledger.ItemID{12, 17, 18, 19}) {
 		t.Errorf("task units = %v, want [12 17 18 19]", got)
+	}
+	if task.TotalUnits != 6 || task.LandedUnits != 2 {
+		t.Errorf("task totals = %d/%d, want 2 landed of 6", task.LandedUnits, task.TotalUnits)
+	}
+	if got := dataUnitIDs(task.AllUnits); !reflect.DeepEqual(got, []ledger.ItemID{11, 12, 13, 17, 18, 19}) {
+		t.Errorf("task all_units = %v, want [11 12 13 17 18 19]", got)
+	}
+	allUnit11 := dataFindTaskUnit(t, task, 11)
+	if allUnit11.Item.Status != "Landed" || allUnit11.Project != "example/app" {
+		t.Errorf("all unit 11 = %+v", allUnit11)
+	}
+	dataAssertPtrString(t, "all unit 11 session", allUnit11.Session, "engineer-1")
+	if allUnit11.SessionRole != sessionRoleAssignee || allUnit11.UsualCount != 0 || allUnit11.UsualSeconds != nil {
+		t.Errorf("all unit 11 fields = %+v", allUnit11)
+	}
+	dataAssertTime(t, "all unit 11 status_at", allUnit11.StatusAt, dataNow.Add(-24*time.Hour))
+	dataAssertBlocked(t, "all unit 11 blocked", allUnit11.Blocked, nil)
+	if len(allUnit11.Waits) != 0 {
+		t.Errorf("all unit 11 waits = %+v, want empty", allUnit11.Waits)
+	}
+	allUnit13 := dataFindTaskUnit(t, task, 13)
+	dataAssertPtrString(t, "all unit 13 session", allUnit13.Session, "engineer-2")
+	dataAssertTime(t, "all unit 13 status_at", allUnit13.StatusAt, dataNow.Add(-20*time.Hour))
+	if len(allUnit13.Blocked) != 0 || len(allUnit13.Waits) != 0 {
+		t.Errorf("all unit 13 blocked/waits = %+v / %+v, want empty", allUnit13.Blocked, allUnit13.Waits)
 	}
 
 	unit12 := dataFindUnit(t, resp.Active, 12)
@@ -1544,6 +1580,135 @@ func TestDataActiveStructure(t *testing.T) {
 	}
 }
 
+// TestDataTaskUnitTotals checks full child unit rosters, landed counts, ended
+// units loaded outside the finished window, sorting, and ended unit fields.
+func TestDataTaskUnitTotals(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	other := external.Project{ID: 2, Name: "owner/other"}
+	f := dataNewFixture(t, []external.Project{other, app})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 2, Name: "engineer", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+	}
+	oldEnded := dataNow.Add(-30 * 24 * time.Hour)
+	f.led.items = []ledger.Item{
+		{
+			ID: 10, Project: app.ID, Kind: ledger.KindTask, Title: "task with units", Issue: 10,
+			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 20, Project: app.ID, Kind: ledger.KindTask, Title: "task with one unit", Issue: 20,
+			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 30, Project: app.ID, Kind: ledger.KindTask, Title: "empty task", Issue: 30,
+			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 14, Parent: 10, Project: app.ID, Kind: ledger.KindUnit, Title: "withdrawn", Issue: 14,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventWithdrawn,
+			StatusAt: dataNow.Add(-3 * time.Hour), Ended: true, EndedAt: dataNow.Add(-3 * time.Hour),
+		},
+		{
+			ID: 11, Parent: 10, Project: app.ID, Kind: ledger.KindUnit, Title: "open unit", Issue: 11,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 13, Parent: 10, Project: app.ID, Kind: ledger.KindUnit, Title: "completed", Issue: 13,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventCompleted,
+			StatusAt: dataNow.Add(-2 * time.Hour), Ended: true, EndedAt: dataNow.Add(-2 * time.Hour),
+		},
+		{
+			ID: 12, Parent: 10, Project: app.ID, Kind: ledger.KindUnit, Title: "old landed", Issue: 12,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: oldEnded, Ended: true, EndedAt: oldEnded,
+		},
+		{
+			ID: 15, Parent: 10, Project: app.ID, Kind: ledger.KindWorkItem, Title: "ignored work item",
+			Owner: 1, Status: ledger.EventStarted, StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 21, Parent: 20, Project: app.ID, Kind: ledger.KindUnit, Title: "other task unit", Issue: 21,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: dataNow.Add(-time.Hour),
+		},
+	}
+	f.led.summaries = map[ledger.ItemID]string{
+		10: "4 units, 1 landed, 1 completed, 1 withdrawn",
+		20: "1 unit",
+		30: "0 units",
+	}
+	f.led.usual = map[dataUsualKey]dataUsualResult{
+		{project: app.ID, kind: ledger.KindUnit, from: ledger.EventStarted}: {median: 45 * time.Minute, count: 5},
+		{project: app.ID, kind: ledger.KindUnit, from: ledger.EventLanded}:  {median: 5 * time.Minute, count: 6},
+	}
+	f.led.pendings = []ledger.Pending{{
+		ID: 1, Project: app.ID, Item: 12, Kind: ledger.PendingDecision,
+		Question: "ended pending", RaisedBy: 1, RaisedAt: dataNow.Add(-time.Hour),
+	}}
+	f.led.waits = []ledger.Wait{{
+		ID: 1, Project: app.ID, Item: 12, Kind: ledger.WaitLoad,
+		Reason: "ended wait", StartedAt: dataNow.Add(-time.Hour), StartedBy: 2,
+	}}
+
+	resp := f.readOK(t, "")
+	if got := dataTaskIDs(resp.Active.Tasks); !reflect.DeepEqual(got, []ledger.ItemID{10, 20, 30}) {
+		t.Fatalf("active tasks = %v, want [10 20 30]", got)
+	}
+	task10 := dataFindTask(t, resp.Active, 10)
+	if task10.Summary != "4 units, 1 landed, 1 completed, 1 withdrawn" {
+		t.Errorf("task10 summary = %q, want unchanged summary", task10.Summary)
+	}
+	if task10.TotalUnits != 4 || task10.LandedUnits != 1 {
+		t.Errorf("task10 totals = %d/%d, want 1 landed of 4", task10.LandedUnits, task10.TotalUnits)
+	}
+	if got := dataUnitIDs(task10.Units); !reflect.DeepEqual(got, []ledger.ItemID{11}) {
+		t.Errorf("task10 open units = %v, want [11]", got)
+	}
+	if got := dataUnitIDs(task10.AllUnits); !reflect.DeepEqual(got, []ledger.ItemID{11, 12, 13, 14}) {
+		t.Errorf("task10 all_units = %v, want [11 12 13 14]", got)
+	}
+	unit12 := dataFindTaskUnit(t, task10, 12)
+	if unit12.Project != "example/app" || unit12.Item.Status != "Landed" || unit12.SessionRole != sessionRoleAssignee {
+		t.Errorf("all unit 12 = %+v", unit12)
+	}
+	dataAssertPtrString(t, "all unit 12 session", unit12.Session, "engineer")
+	dataAssertTime(t, "all unit 12 status_at", unit12.StatusAt, oldEnded)
+	dataAssertPtrInt64(t, "all unit 12 usual_seconds", unit12.UsualSeconds, 300)
+	if unit12.UsualCount != 6 {
+		t.Errorf("all unit 12 usual_count = %d, want 6", unit12.UsualCount)
+	}
+	if len(unit12.Blocked) != 0 || len(unit12.Waits) != 0 {
+		t.Errorf("ended unit 12 blocked/waits = %+v / %+v, want empty", unit12.Blocked, unit12.Waits)
+	}
+	unit13 := dataFindTaskUnit(t, task10, 13)
+	if unit13.Item.Status != "Completed" || unit13.SessionRole != sessionRoleAssignee || len(unit13.Blocked) != 0 || len(unit13.Waits) != 0 {
+		t.Errorf("all unit 13 = %+v", unit13)
+	}
+	unit14 := dataFindTaskUnit(t, task10, 14)
+	if unit14.Item.Status != "Withdrawn" || len(unit14.Blocked) != 0 || len(unit14.Waits) != 0 {
+		t.Errorf("all unit 14 = %+v", unit14)
+	}
+
+	task20 := dataFindTask(t, resp.Active, 20)
+	if task20.TotalUnits != 1 || task20.LandedUnits != 0 ||
+		!reflect.DeepEqual(dataUnitIDs(task20.Units), []ledger.ItemID{21}) ||
+		!reflect.DeepEqual(dataUnitIDs(task20.AllUnits), []ledger.ItemID{21}) {
+		t.Errorf("task20 = %+v", task20)
+	}
+	task30 := dataFindTask(t, resp.Active, 30)
+	if task30.TotalUnits != 0 || task30.LandedUnits != 0 || task30.AllUnits == nil || len(task30.AllUnits) != 0 {
+		t.Errorf("task30 totals = %d/%d all_units=%#v, want 0/0 non-nil empty",
+			task30.LandedUnits, task30.TotalUnits, task30.AllUnits)
+	}
+	if len(f.led.getCalls) != 0 {
+		t.Errorf("Get calls = %v, want none", f.led.getCalls)
+	}
+}
+
 // TestDataUnitSessionAndUsual checks owner versus assignee session selection,
 // the five-record usual threshold, and that each project-status usual is
 // queried once.
@@ -1595,6 +1760,10 @@ func TestDataUnitSessionAndUsual(t *testing.T) {
 	task := resp.Active.Tasks[0]
 	if task.Owner != nil || task.Item.ID != 10 || len(task.Units) != 0 {
 		t.Errorf("task = %+v", task)
+	}
+	if task.TotalUnits != 0 || task.LandedUnits != 0 || task.AllUnits == nil || len(task.AllUnits) != 0 {
+		t.Errorf("empty task totals = %d/%d all_units=%#v, want 0/0 non-nil empty",
+			task.LandedUnits, task.TotalUnits, task.AllUnits)
 	}
 	if got := dataUnitIDs(resp.Active.Units); !reflect.DeepEqual(got, []ledger.ItemID{1, 2, 3, 5}) {
 		t.Fatalf("active units = %v, want [1 2 3 5]", got)
@@ -1856,8 +2025,8 @@ func TestDataActiveCacheBySequence(t *testing.T) {
 	dataAssertBlocked(t, "first blocked", dataFindUnit(t, first.Active, 11).Blocked, []blockedEntry{
 		{Kind: blockedKindDependency, Text: "waiting for Work item 40 to land"},
 	})
-	if got := f.log.count("ledger.List"); got != 2 {
-		t.Errorf("first read List calls = %d, want 2 (open and finished)", got)
+	if got := f.log.count("ledger.List"); got != 3 {
+		t.Errorf("first read List calls = %d, want 3 (open, finished and task children)", got)
 	}
 	if got := f.log.count("ledger.BlockedMany"); got != 1 {
 		t.Errorf("first read BlockedMany calls = %d, want 1", got)
@@ -1878,8 +2047,8 @@ func TestDataActiveCacheBySequence(t *testing.T) {
 	f.led.lastSeq++
 	third := f.readOK(t, "")
 	dataAssertBlocked(t, "unblocked after sequence change", dataFindUnit(t, third.Active, 11).Blocked, nil)
-	if got := f.log.count("ledger.List"); got != 2 {
-		t.Errorf("after sequence change List calls = %d, want 2", got)
+	if got := f.log.count("ledger.List"); got != 3 {
+		t.Errorf("after sequence change List calls = %d, want 3", got)
 	}
 	if got := f.log.count("ledger.BlockedMany"); got != 1 {
 		t.Errorf("after sequence change BlockedMany calls = %d, want 1", got)

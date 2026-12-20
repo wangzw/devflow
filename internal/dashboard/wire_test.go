@@ -111,8 +111,11 @@ func TestWireFilledResponse(t *testing.T) {
 					Issue:  wirePtr("example/app#9"),
 					Status: ledger.EventCreated.Label(),
 				},
-				Owner:   wirePtr("architect"),
-				Summary: "6 units, 2 landed",
+				Owner:       wirePtr("architect"),
+				Summary:     "6 units, 2 landed",
+				TotalUnits:  6,
+				LandedUnits: 2,
+				AllUnits:    wireSlice[unitEntry]{},
 				Waits: wireSlice[waitEntry]{{
 					Project:       "example/app",
 					ID:            ledger.WaitID(1),
@@ -315,6 +318,7 @@ func TestWireFilledResponse(t *testing.T) {
       "project": "example/app",
       "item": {"id": 9, "kind": "task", "title": "Deliver the Dashboard web page", "issue": "example/app#9", "status": "Created"},
       "owner": "architect", "summary": "6 units, 2 landed",
+      "total_units": 6, "landed_units": 2, "all_units": [],
       "waits": [{
         "project": "example/app", "id": 1, "kind": "answer", "waited_session": "architect", "waited_item": null,
         "reason": "Which page layout?", "started_at": "2026-12-17T09:30:00+08:00", "work_item": null
@@ -444,7 +448,7 @@ func TestWireZeroValues(t *testing.T) {
 		{
 			name:  "taskEntry",
 			value: taskEntry{},
-			want:  `{"project": "", "item": ` + zeroItem + `, "owner": null, "summary": "", "waits": [], "units": []}`,
+			want:  `{"project": "", "item": ` + zeroItem + `, "owner": null, "summary": "", "waits": [], "units": [], "total_units": 0, "landed_units": 0, "all_units": []}`,
 		},
 		{
 			name:  "unitEntry",

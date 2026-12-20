@@ -34,7 +34,7 @@ type reader struct {
 	loc           *time.Location
 	finishedCache readerCache[wireSlice[finishedEntry]]
 	statsCache    readerCache[wireSlice[projectStats]]
-	activeCache   readerCache[[]ledger.Item]
+	activeCache   readerCache[dataActiveCache]
 	blockingCache readerCache[map[ledger.ItemID]*ledger.Blocking]
 	usualCache    dataUsualCache
 }
@@ -93,32 +93,38 @@ func (c *readerCache[T]) put(project string, seq int64, day, scope, window, metr
 	}
 }
 
+type dataActiveCache struct {
+	items    []ledger.Item
+	children map[ledger.ItemID][]ledger.Item
+}
+
 type dataRead struct {
-	r            *reader
-	tx           *gorm.DB
-	now          time.Time
-	project      string
-	scope        []external.Project
-	recentStart  time.Time
-	statsStart   time.Time
-	loc          *time.Location
-	projectNames map[external.ProjectID]string
-	items        map[ledger.ItemID]ledger.Item
-	blocking     map[ledger.ItemID]*ledger.Blocking
-	allSessions  []session.Session
-	sessionsByID map[session.SessionID]session.Session
-	pendings     []ledger.Pending
-	pendingsByID map[ledger.ItemID][]ledger.Pending
-	decisions    []ledger.Decision
-	anomalies    []reconcile.Anomaly
-	waits        []ledger.Wait
-	waitsByItem  map[ledger.ItemID][]ledger.Wait
-	waitsByStart map[session.SessionID][]ledger.Wait
-	cacheProject string
-	cacheScope   string
-	cacheDay     string
-	nextDay      time.Time
-	seq          int64
+	r              *reader
+	tx             *gorm.DB
+	now            time.Time
+	project        string
+	scope          []external.Project
+	recentStart    time.Time
+	statsStart     time.Time
+	loc            *time.Location
+	projectNames   map[external.ProjectID]string
+	items          map[ledger.ItemID]ledger.Item
+	activeChildren map[ledger.ItemID][]ledger.Item
+	blocking       map[ledger.ItemID]*ledger.Blocking
+	allSessions    []session.Session
+	sessionsByID   map[session.SessionID]session.Session
+	pendings       []ledger.Pending
+	pendingsByID   map[ledger.ItemID][]ledger.Pending
+	decisions      []ledger.Decision
+	anomalies      []reconcile.Anomaly
+	waits          []ledger.Wait
+	waitsByItem    map[ledger.ItemID][]ledger.Wait
+	waitsByStart   map[session.SessionID][]ledger.Wait
+	cacheProject   string
+	cacheScope     string
+	cacheDay       string
+	nextDay        time.Time
+	seq            int64
 }
 
 type dataUsualKey struct {
@@ -333,9 +339,13 @@ func (d *dataRead) indexPendings() {
 }
 
 func (d *dataRead) loadActiveItems() ([]ledger.Item, error) {
-	if items, ok := d.r.activeCache.get(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", "", d.now); ok {
-		d.remember(items...)
-		return items, nil
+	if cached, ok := d.r.activeCache.get(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", "", d.now); ok {
+		d.remember(cached.items...)
+		for _, children := range cached.children {
+			d.remember(children...)
+		}
+		d.activeChildren = cached.children
+		return cached.items, nil
 	}
 	var activeItems []ledger.Item
 	endedFalse := false
@@ -351,8 +361,49 @@ func (d *dataRead) loadActiveItems() ([]ledger.Item, error) {
 		d.remember(items...)
 		activeItems = append(activeItems, items...)
 	}
-	d.r.activeCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", "", d.now, d.nextDay, activeItems)
+	children := make(map[ledger.ItemID][]ledger.Item)
+	for _, query := range dataTaskChildQueries(activeItems) {
+		items, err := d.r.ledger.List(d.tx, ledger.Filter{
+			Project: query.project,
+			Parent:  query.id,
+			Kinds:   []ledger.Kind{ledger.KindUnit},
+		})
+		if err != nil {
+			return nil, err
+		}
+		d.remember(items...)
+		children[query.id] = items
+	}
+	d.activeChildren = children
+	d.r.activeCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", "", d.now, d.nextDay,
+		dataActiveCache{items: activeItems, children: children})
 	return activeItems, nil
+}
+
+type dataTaskChildQuery struct {
+	id      ledger.ItemID
+	project external.ProjectID
+}
+
+func dataTaskChildQueries(items []ledger.Item) []dataTaskChildQuery {
+	seen := make(map[ledger.ItemID]bool)
+	queries := make([]dataTaskChildQuery, 0)
+	add := func(id ledger.ItemID, project external.ProjectID) {
+		if id == 0 || seen[id] {
+			return
+		}
+		seen[id] = true
+		queries = append(queries, dataTaskChildQuery{id: id, project: project})
+	}
+	for _, item := range items {
+		switch item.Kind {
+		case ledger.KindTask:
+			add(item.ID, item.Project)
+		case ledger.KindUnit:
+			add(item.Parent, item.Project)
+		}
+	}
+	return queries
 }
 
 type dataActivePlan struct {
@@ -361,14 +412,16 @@ type dataActivePlan struct {
 	taskList        []ledger.Item
 	taskIDs         map[ledger.ItemID]bool
 	children        map[ledger.ItemID][]ledger.Item
+	allChildren     map[ledger.ItemID][]ledger.Item
 	rootUnits       []ledger.Item
 	parentIDs       []ledger.ItemID
 }
 
 func (d *dataRead) planActive(activeItems []ledger.Item) dataActivePlan {
 	plan := dataActivePlan{
-		taskIDs:  make(map[ledger.ItemID]bool),
-		children: make(map[ledger.ItemID][]ledger.Item),
+		taskIDs:     make(map[ledger.ItemID]bool),
+		children:    make(map[ledger.ItemID][]ledger.Item),
+		allChildren: d.activeChildren,
 	}
 	for _, item := range activeItems {
 		switch item.Kind {
@@ -527,20 +580,43 @@ func (d *dataRead) buildActive(plan dataActivePlan) (dataActive, error) {
 		units := append([]ledger.Item(nil), plan.children[task.ID]...)
 		d.sortItemsByProject(units)
 		unitEntries := make(wireSlice[unitEntry], 0, len(units))
+		openEntries := make(map[ledger.ItemID]unitEntry, len(units))
 		for _, unit := range units {
 			entry, err := d.readUnit(unit)
 			if err != nil {
 				return dataActive{}, err
 			}
+			openEntries[unit.ID] = entry
 			unitEntries = append(unitEntries, entry)
 		}
+		allUnits := append([]ledger.Item(nil), plan.allChildren[task.ID]...)
+		d.sortItemsByProject(allUnits)
+		allUnitEntries := make(wireSlice[unitEntry], 0, len(allUnits))
+		landedUnits := 0
+		for _, unit := range allUnits {
+			if unit.Status == ledger.EventLanded {
+				landedUnits++
+			}
+			entry, ok := openEntries[unit.ID]
+			if !ok {
+				var err error
+				entry, err = d.readUnit(unit)
+				if err != nil {
+					return dataActive{}, err
+				}
+			}
+			allUnitEntries = append(allUnitEntries, entry)
+		}
 		taskEntries = append(taskEntries, taskEntry{
-			Project: d.projectNames[task.Project],
-			Item:    d.itemView(task),
-			Owner:   d.sessionPtr(task.Owner),
-			Summary: summary,
-			Waits:   taskWaits,
-			Units:   unitEntries,
+			Project:     d.projectNames[task.Project],
+			Item:        d.itemView(task),
+			Owner:       d.sessionPtr(task.Owner),
+			Summary:     summary,
+			Waits:       taskWaits,
+			Units:       unitEntries,
+			TotalUnits:  len(allUnits),
+			LandedUnits: landedUnits,
+			AllUnits:    allUnitEntries,
 		})
 	}
 
@@ -581,13 +657,17 @@ func (d *dataRead) readUnit(unit ledger.Item) (unitEntry, error) {
 		usualSeconds = &seconds
 	}
 
-	blocked, err := d.readBlocked(unit)
-	if err != nil {
-		return unitEntry{}, err
-	}
-	waits, err := d.unitWaits(unit.ID)
-	if err != nil {
-		return unitEntry{}, err
+	blocked := wireSlice[blockedEntry]{}
+	waits := wireSlice[waitEntry]{}
+	if !dataUnitEnded(unit) {
+		blocked, err = d.readBlocked(unit)
+		if err != nil {
+			return unitEntry{}, err
+		}
+		waits, err = d.unitWaits(unit.ID)
+		if err != nil {
+			return unitEntry{}, err
+		}
 	}
 
 	return unitEntry{
@@ -601,6 +681,18 @@ func (d *dataRead) readUnit(unit ledger.Item) (unitEntry, error) {
 		Blocked:      blocked,
 		Waits:        waits,
 	}, nil
+}
+
+func dataUnitEnded(unit ledger.Item) bool {
+	if unit.Ended {
+		return true
+	}
+	switch unit.Status {
+	case ledger.EventLanded, ledger.EventCompleted, ledger.EventWithdrawn:
+		return true
+	default:
+		return false
+	}
 }
 
 func (d *dataRead) readBlocked(unit ledger.Item) (wireSlice[blockedEntry], error) {

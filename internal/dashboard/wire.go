@@ -66,12 +66,15 @@ type activeView struct {
 }
 
 type taskEntry struct {
-	Project string               `json:"project"`
-	Item    itemView             `json:"item"`
-	Owner   *string              `json:"owner"`
-	Summary string               `json:"summary"`
-	Waits   wireSlice[waitEntry] `json:"waits"`
-	Units   wireSlice[unitEntry] `json:"units"`
+	Project     string               `json:"project"`
+	Item        itemView             `json:"item"`
+	Owner       *string              `json:"owner"`
+	Summary     string               `json:"summary"`
+	Waits       wireSlice[waitEntry] `json:"waits"`
+	Units       wireSlice[unitEntry] `json:"units"`
+	TotalUnits  int                  `json:"total_units"`
+	LandedUnits int                  `json:"landed_units"`
+	AllUnits    wireSlice[unitEntry] `json:"all_units"`
 }
 
 type unitEntry struct {

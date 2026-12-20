@@ -45,8 +45,9 @@ type dataWaitingEntry struct {
 }
 
 type dataBlockedEntry struct {
-	Kind string `json:"kind"`
-	Text string `json:"text"`
+	Kind string        `json:"kind"`
+	Text string        `json:"text"`
+	Item *dataItemView `json:"item"`
 }
 
 type dataWaitEntry struct {
@@ -73,12 +74,15 @@ type dataUnitEntry struct {
 }
 
 type dataTaskEntry struct {
-	Project string          `json:"project"`
-	Item    dataItemView    `json:"item"`
-	Owner   *string         `json:"owner"`
-	Summary string          `json:"summary"`
-	Waits   []dataWaitEntry `json:"waits"`
-	Units   []dataUnitEntry `json:"units"`
+	Project     string          `json:"project"`
+	Item        dataItemView    `json:"item"`
+	Owner       *string         `json:"owner"`
+	Summary     string          `json:"summary"`
+	Waits       []dataWaitEntry `json:"waits"`
+	Units       []dataUnitEntry `json:"units"`
+	TotalUnits  int             `json:"total_units"`
+	LandedUnits int             `json:"landed_units"`
+	AllUnits    []dataUnitEntry `json:"all_units"`
 }
 
 type dataActiveView struct {
@@ -168,9 +172,10 @@ type dataProjectStats struct {
 }
 
 type dataFinishedEntry struct {
-	Project string       `json:"project"`
-	Item    dataItemView `json:"item"`
-	EndedAt time.Time    `json:"ended_at"`
+	Project string        `json:"project"`
+	Item    dataItemView  `json:"item"`
+	EndedAt time.Time     `json:"ended_at"`
+	Task    *dataItemView `json:"task"`
 }
 
 type dataDecisionEntry struct {

@@ -57,6 +57,29 @@ func TestContractPageSamples(t *testing.T) {
 				for _, unit := range task.Units {
 					contractCheckWaits(t, path, "unit", unit.Waits)
 				}
+				if task.TotalUnits != len(task.AllUnits) {
+					t.Errorf("%s: task %d total_units = %d, want len(all_units) %d",
+						path, task.Item.ID, task.TotalUnits, len(task.AllUnits))
+				}
+				landed := 0
+				for i, unit := range task.AllUnits {
+					contractCheckWaits(t, path, "unit", unit.Waits)
+					if unit.Item.Status == "Landed" {
+						landed++
+					}
+					if i > 0 {
+						prev := task.AllUnits[i-1]
+						if prev.Project > unit.Project ||
+							(prev.Project == unit.Project && prev.Item.ID > unit.Item.ID) {
+							t.Errorf("%s: task %d all_units out of order at %d: %s/%d after %s/%d",
+								path, task.Item.ID, i, unit.Project, unit.Item.ID, prev.Project, prev.Item.ID)
+						}
+					}
+				}
+				if task.LandedUnits != landed {
+					t.Errorf("%s: task %d landed_units = %d, want %d from all_units",
+						path, task.Item.ID, task.LandedUnits, landed)
+				}
 			}
 			for _, unit := range got.Active.Units {
 				contractCheckWaits(t, path, "unit", unit.Waits)
