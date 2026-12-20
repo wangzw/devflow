@@ -289,7 +289,7 @@ func contentReturnCountFindings(it ledger.Item, evs []ledger.EventRecord, check 
 }
 
 func contentWorkItemCountFindings(it ledger.Item, evs []ledger.EventRecord, current int, check func(ledger.ItemID, ledger.EventID) bool) []contentFinding {
-	if it.Kind != ledger.KindUnit {
+	if it.Kind != ledger.KindUnit || it.Ended {
 		return nil
 	}
 	idx := -1

@@ -601,6 +601,44 @@ func TestContentQualityWorkItemCount(t *testing.T) {
 		qualityWant(t, "work items mismatch", got, Quality{Required: 1, Mismatched: 1})
 	})
 
+	for _, status := range []ledger.Event{ledger.EventWithdrawn, ledger.EventLanded, ledger.EventCompleted} {
+		status := status
+		t.Run("ended unit "+string(status)+" excluded and not queried", func(t *testing.T) {
+			t.Parallel()
+			f := newQualityFixture(t, now)
+			f.setRules(emptyContent())
+			f.setBaseline(t, 0)
+			f.putItem(ledger.Item{ID: 10, Kind: ledger.KindUnit, Status: status, Ended: true})
+			f.putEvents(10, ledger.EventRecord{ID: 10, Event: ledger.EventDispatched, By: 1, Metrics: map[string]float64{"plan-declared-items": 3}, At: since})
+			f.putItem(ledger.Item{ID: 11, Parent: 10, Kind: ledger.KindWorkItem, Status: ledger.EventStarted})
+			got := f.quality(t, 1, since)
+			qualityWant(t, "ended unit", got, Quality{})
+			if n := f.callCount("WorkItemCounts"); n != 0 {
+				t.Errorf("WorkItemCounts calls = %d, want 0", n)
+			}
+		})
+	}
+
+	t.Run("active unit still queried and mismatched", func(t *testing.T) {
+		t.Parallel()
+		f := newQualityFixture(t, now)
+		f.setRules(emptyContent())
+		f.setBaseline(t, 0)
+		f.putItem(ledger.Item{ID: 10, Kind: ledger.KindUnit, Status: ledger.EventDispatched})
+		f.putEvents(10, ledger.EventRecord{ID: 10, Event: ledger.EventDispatched, By: 1, Metrics: map[string]float64{"plan-declared-items": 3}, At: since})
+		f.putItem(ledger.Item{ID: 11, Parent: 10, Kind: ledger.KindWorkItem, Status: ledger.EventStarted})
+		f.putItem(ledger.Item{ID: 12, Parent: 10, Kind: ledger.KindWorkItem, Status: ledger.EventWithdrawn})
+		f.putItem(ledger.Item{ID: 20, Kind: ledger.KindUnit, Status: ledger.EventWithdrawn, Ended: true})
+		f.putEvents(20, ledger.EventRecord{ID: 20, Event: ledger.EventDispatched, By: 1, Metrics: map[string]float64{"plan-declared-items": 9}, At: since})
+		f.putItem(ledger.Item{ID: 21, Parent: 20, Kind: ledger.KindWorkItem, Status: ledger.EventStarted})
+		got := f.quality(t, 1, since)
+		qualityWant(t, "active unit", got, Quality{Required: 1, Mismatched: 1})
+		calls := f.methods("WorkItemCounts")
+		if len(calls) != 1 || len(calls[0].Items) != 1 || calls[0].Items[0] != 10 {
+			t.Errorf("WorkItemCounts calls = %+v, want one for parent 10", calls)
+		}
+	})
+
 	t.Run("never reported is not counted", func(t *testing.T) {
 		t.Parallel()
 		f := newQualityFixture(t, now)

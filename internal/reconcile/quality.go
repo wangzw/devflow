@@ -76,7 +76,7 @@ func (s *service) ContentQuality(tx *gorm.DB, project external.ProjectID, since 
 func contentWorkItemParents(items []ledger.Item, events map[ledger.ItemID][]ledger.EventRecord, baseline ledger.EventID, since time.Time) []ledger.ItemID {
 	var out []ledger.ItemID
 	for _, item := range items {
-		if item.Kind != ledger.KindUnit {
+		if item.Kind != ledger.KindUnit || item.Ended {
 			continue
 		}
 		evs := events[item.ID]

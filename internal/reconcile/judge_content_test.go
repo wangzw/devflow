@@ -689,6 +689,93 @@ func TestContentWorkItemCount(t *testing.T) {
 	}
 }
 
+// TestContentWorkItemCountEndedUnits checks that ended units are skipped even
+// when rechecked, while reopened and active units are still checked.
+func TestContentWorkItemCountEndedUnits(t *testing.T) {
+	t.Parallel()
+	now := judgeSharedNow()
+
+	for _, status := range []ledger.Event{ledger.EventWithdrawn, ledger.EventLanded, ledger.EventCompleted} {
+		status := status
+		t.Run("ended unit "+string(status), func(t *testing.T) {
+			t.Parallel()
+			f := contentFixture(now, contentRules())
+			u := contentItem(f, ledger.KindUnit, 0, 90, "Ended unit")
+			contentItem(f, ledger.KindWorkItem, u, 0, "One")
+			contentItem(f, ledger.KindWorkItem, u, 0, "Two")
+			contentRecord(f, u, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: map[string]float64{"plan-declared-items": 5}})
+			end := ledger.EventRecord{Event: status}
+			switch status {
+			case ledger.EventLanded:
+				end.Commit = "1111111"
+				end.Base = "2222222"
+			default:
+				end.Note = "ended"
+			}
+			contentRecord(f, u, end)
+			f.in.Recheck[u] = true
+			if it, ok := f.itemByID(u); !ok || !it.Ended {
+				t.Fatalf("unit %d ended = %v (found=%v), want ended", u, it.Ended, ok)
+			}
+			jfWantNone(t, judgeContent(f.in))
+		})
+	}
+
+	t.Run("withdrawn then reopened still checked", func(t *testing.T) {
+		t.Parallel()
+		f := contentFixture(now, contentRules())
+		u := contentItem(f, ledger.KindUnit, 0, 91, "Reopened unit")
+		contentItem(f, ledger.KindWorkItem, u, 0, "One")
+		contentItem(f, ledger.KindWorkItem, u, 0, "Two")
+		dispatchID := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: map[string]float64{"plan-declared-items": 4}})
+		contentRecord(f, u, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "stop"})
+		contentRecord(f, u, ledger.EventRecord{Event: ledger.EventReopened, Note: "back"})
+		if it, ok := f.itemByID(u); !ok || it.Ended {
+			t.Fatalf("unit %d ended = %v (found=%v), want active", u, it.Ended, ok)
+		}
+		c := jfFindCandidate(t, judgeContent(f.in), KindContentIncorrect, fmt.Sprintf("event/%d", dispatchID))
+		if c.Basis != "work-items" {
+			t.Errorf("Basis = %q, want work-items", c.Basis)
+		}
+	})
+
+	t.Run("active unit still checked when rechecked", func(t *testing.T) {
+		t.Parallel()
+		f := contentFixture(now, contentRules())
+		u := contentItem(f, ledger.KindUnit, 0, 92, "Active unit")
+		contentItem(f, ledger.KindWorkItem, u, 0, "One")
+		contentItem(f, ledger.KindWorkItem, u, 0, "Two")
+		dispatchID := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: map[string]float64{"plan-declared-items": 4}})
+		f.in.Recheck[u] = true
+		c := jfFindCandidate(t, judgeContent(f.in), KindContentIncorrect, fmt.Sprintf("event/%d", dispatchID))
+		if c.Basis != "work-items" {
+			t.Errorf("Basis = %q, want work-items", c.Basis)
+		}
+	})
+
+	t.Run("other content findings on rechecked ended unit remain", func(t *testing.T) {
+		t.Parallel()
+		f := contentFixture(now, contentRules(rules.Content{
+			Event: ledger.EventApproved, Require: []string{"reason"}, Tell: []rules.Role{rules.RoleOwner},
+		}))
+		u := contentItem(f, ledger.KindUnit, 0, 93, "Ended missing unit")
+		contentItem(f, ledger.KindWorkItem, u, 0, "One")
+		contentItem(f, ledger.KindWorkItem, u, 0, "Two")
+		contentRecord(f, u, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: map[string]float64{"plan-declared-items": 4}})
+		appID := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventApproved})
+		contentRecord(f, u, ledger.EventRecord{Event: ledger.EventCompleted, Note: "done"})
+		f.in.Recheck[u] = true
+		j := judgeContent(f.in)
+		if len(j.Found) != 1 {
+			t.Fatalf("Found = %+v, want only the missing-reason candidate", j.Found)
+		}
+		c := jfFindCandidate(t, j, KindContentIncorrect, fmt.Sprintf("event/%d", appID))
+		if c.Basis != "missing:reason" {
+			t.Errorf("Basis = %q, want missing:reason", c.Basis)
+		}
+	})
+}
+
 // TestContentBaseEarly checks foreign commits in submission sizes and size states.
 func TestContentBaseEarly(t *testing.T) {
 	t.Parallel()
@@ -1229,8 +1316,8 @@ func TestContentFindingCounts(t *testing.T) {
 		Describe: contentDescriber(f.in),
 	})
 	required, missing, mismatched := contentFindingCounts(findings)
-	if required != 11 || missing != 1 || mismatched != 1 {
-		t.Fatalf("counts = required %d, missing %d, mismatched %d; want 11, 1, 1", required, missing, mismatched)
+	if required != 10 || missing != 1 || mismatched != 1 {
+		t.Fatalf("counts = required %d, missing %d, mismatched %d; want 10, 1, 1", required, missing, mismatched)
 	}
 
 	var sawApproveMissing bool
