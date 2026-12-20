@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"errors"
+	"fmt"
 	"io/fs"
 
 	"github.com/vislake/speed/pkg/core"
@@ -58,6 +59,9 @@ func Module(o Options) core.Module {
 			ext, err := core.Resolve[external.Service](reg)
 			if err != nil {
 				return nil, err
+			}
+			if _, ok := ext.(external.ChangeIdentityService); !ok {
+				return nil, fmt.Errorf("ledger: external service must provide change identity capability")
 			}
 			sessions, err := core.Resolve[session.Service](reg)
 			if err != nil {
@@ -148,7 +152,12 @@ func moduleStart(ctx context.Context, reg *core.Registry, instance any) error {
 	if err := svc.traces.start(ctx); err != nil {
 		return err
 	}
+	if err := svc.changes.start(ctx); err != nil {
+		svc.traces.stop()
+		return err
+	}
 	if err := svc.landing.start(ctx); err != nil {
+		svc.changes.stop()
 		svc.traces.stop()
 		return err
 	}
@@ -158,6 +167,7 @@ func moduleStart(ctx context.Context, reg *core.Registry, instance any) error {
 func moduleStop(_ context.Context, _ *core.Registry, instance any) error {
 	if svc := serviceOf(instance); svc != nil {
 		svc.landing.stop()
+		svc.changes.stop()
 		svc.traces.stop()
 	}
 	return nil

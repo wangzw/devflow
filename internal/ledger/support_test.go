@@ -225,11 +225,15 @@ type fakeExternal struct {
 	NotReachableFn   func(ctx context.Context, id external.ProjectID, from string, commits []string) ([]string, error)
 	SegmentCommitsFn func(ctx context.Context, id external.ProjectID, tip, base string) ([]string, error)
 	ChangeSizeFn     func(ctx context.Context, id external.ProjectID, tip, base string) (external.Size, error)
+	ChangeIdentityFn func(ctx context.Context, id external.ProjectID, base, tip string) (external.ChangeIdentity, error)
 	BlameFn          func(ctx context.Context, id external.ProjectID, commit string) ([]external.Blamed, error)
 	RefreshFn        func(ctx context.Context, id external.ProjectID) error
 }
 
-var _ external.Service = (*fakeExternal)(nil)
+var (
+	_ external.Service               = (*fakeExternal)(nil)
+	_ external.ChangeIdentityService = (*fakeExternal)(nil)
+)
 
 func newFakeExternal(t testing.TB, db *gorm.DB) *fakeExternal {
 	return &fakeExternal{
@@ -495,6 +499,20 @@ func (f *fakeExternal) ChangeSize(ctx context.Context, id external.ProjectID, ti
 		return fn(ctx, id, tip, base)
 	}
 	return external.Size{}, nil
+}
+
+func (f *fakeExternal) ChangeIdentity(ctx context.Context, id external.ProjectID, base, tip string) (external.ChangeIdentity, error) {
+	f.recordCall("ChangeIdentity")
+	if !f.checkOutsideTransaction("ChangeIdentity") {
+		return external.ChangeIdentity{}, nil
+	}
+	f.mu.Lock()
+	fn := f.ChangeIdentityFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, id, base, tip)
+	}
+	return external.ChangeIdentity{}, nil
 }
 
 func (f *fakeExternal) Blame(ctx context.Context, id external.ProjectID, commit string) ([]external.Blamed, error) {
