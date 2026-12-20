@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,6 +14,13 @@ import (
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
+)
+
+const (
+	defaultLandingPushTimeout     = 30 * time.Second
+	defaultLandingJudgmentTimeout = 15 * time.Second
+	defaultLandingUnknownWait     = 45 * time.Second
+	defaultSubmitTimeout          = 60 * time.Second
 )
 
 // Options configures a train Service.
@@ -92,6 +100,165 @@ type Service struct {
 type targetRegistrationLock struct {
 	lock *cancelableLock
 	refs int
+}
+
+type noopRecorder struct{}
+
+func (noopRecorder) RecordHistogram(string, map[string]string, float64) {}
+
+// New builds a Service from opts, applying defaults for nil Logger, Clock and
+// Recorder. It validates Project and Config and returns the configuration error
+// when Config is invalid. It performs no network, token, GitHub or goroutine
+// work.
+func New(opts Options) (*Service, error) {
+	if opts.Project.ID <= 0 {
+		return nil, fmt.Errorf("train: project.ID must be positive")
+	}
+	if strings.TrimSpace(opts.Project.Name) == "" {
+		return nil, fmt.Errorf("train: project.Name is required")
+	}
+	if strings.TrimSpace(opts.Project.Target) == "" {
+		return nil, fmt.Errorf("train: project.Target is required")
+	}
+
+	cfg := opts.Config.Normalize()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+
+	clk := opts.Clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	recorder := opts.Recorder
+	if recorder == nil {
+		recorder = noopRecorder{}
+	}
+
+	workCtx, workCancel := context.WithCancel(context.Background()) //nolint:gosec // workCancel is stored on Service and called by Stop.
+	svc := &Service{
+		project:         opts.Project,
+		cfg:             cfg,
+		db:              opts.DB,
+		external:        opts.External,
+		logger:          logger,
+		clock:           clk,
+		recorder:        recorder,
+		githubClient:    opts.GitHub,
+		githubFactory:   opts.GitHubFactory,
+		regLocks:        make(map[string]*targetRegistrationLock),
+		reservedTargets: make(map[string]struct{}),
+		actors:          make(map[string]*targetActor),
+		retiring:        make(map[*targetActor]struct{}),
+		workCtx:         workCtx,
+		workCancel:      workCancel,
+		workLocks:       make(map[string]*cancelableLock),
+		pushTimeout:     defaultLandingPushTimeout,
+		judgmentTimeout: defaultLandingJudgmentTimeout,
+		landingWait:     defaultLandingUnknownWait,
+		submitTimeout:   defaultSubmitTimeout,
+	}
+	if opts.DB != nil {
+		svc.store = newStore(opts.DB)
+	}
+	svc.wireRuntime()
+	return svc, nil
+}
+
+func (s *Service) wireRuntime() {
+	if s == nil {
+		return
+	}
+	seams := runtimeSeams
+
+	if seams.newArbiter != nil {
+		s.arb = seams.newArbiter(s)
+	}
+	if seams.newActionExecutor != nil {
+		s.act = seams.newActionExecutor(s)
+	}
+	if seams.registerCheckActions != nil {
+		seams.registerCheckActions(s, s.arb, s.act)
+	}
+	if seams.newTickExtension != nil {
+		s.tickExtension = seams.newTickExtension(s, s.arb, s.act)
+	}
+	if s.tickExtension == nil {
+		s.tickExtension = noopTickExtension{}
+	}
+	if seams.newPostCommitHooks != nil {
+		hooks := seams.newPostCommitHooks(s, s.arb, s.act)
+		s.voidSegmentHook = hooks.Voided
+		s.pendingActionHook = hooks.Pending
+		s.targetMissingHook = hooks.TargetMissing
+		s.landedHook = hooks.Landed
+	}
+	if seams.newStatusSource != nil {
+		s.statusSource = seams.newStatusSource(s)
+	}
+
+	// Extension order is fixed: cleanup, action executor, capacity poller, run follower.
+	extensions := make([]backgroundService, 0, 4)
+	if seams.newCleanupLoop != nil {
+		if ext := seams.newCleanupLoop(s); ext != nil {
+			extensions = append(extensions, ext)
+		}
+	}
+	if s.act != nil {
+		extensions = append(extensions, s.act)
+	}
+	if seams.newCapacityPoller != nil {
+		if ext := seams.newCapacityPoller(s, s.arb); ext != nil {
+			extensions = append(extensions, ext)
+		}
+	}
+	if seams.newRunFollower != nil {
+		if ext := seams.newRunFollower(s); ext != nil {
+			extensions = append(extensions, ext)
+		}
+	}
+	s.extensions = extensions
+}
+
+func (s *Service) githubFor(target string) github.Client {
+	if s == nil {
+		return nil
+	}
+	if s.githubClient != nil {
+		return s.githubClient
+	}
+	if s.githubFactory != nil {
+		if target == "" {
+			target = s.cfg.DefaultTarget
+		}
+		if target == "" {
+			target = s.project.Target
+		}
+		return s.githubFactory.View(target)
+	}
+	return nil
+}
+
+func (s *Service) failureArbiter() failureArbiterRuntime {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.arb
+}
+
+func (s *Service) failureActionExecutor() actionRuntime {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.act
 }
 
 func (s *Service) repoKey() string {
