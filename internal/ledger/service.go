@@ -16,14 +16,17 @@ import (
 )
 
 type service struct {
-	db             *gorm.DB
-	clock          clock.Clock
-	external       external.Service
-	sessions       session.Service
-	landing        *landing
-	traces         *traceWorker
-	logger         *slog.Logger
-	sizeCalculator sizeCalculator
+	db                  *gorm.DB
+	clock               clock.Clock
+	external            external.Service
+	sessions            session.Service
+	landing             *landing
+	traces              *traceWorker
+	changes             *changeWorker
+	logger              *slog.Logger
+	sizeCalculator      sizeCalculator
+	changeCalculator    changeCalculator
+	changeNotifications changeIdentifiedNotifier
 
 	subscribeMu    sync.Mutex
 	subscribers    map[int]chan struct{}
@@ -49,14 +52,19 @@ func newService(db *gorm.DB, ext external.Service, sessions session.Service, c c
 	}
 	if ext != nil {
 		s.sizeCalculator = ext.ChangeSize
+		if calc, ok := ext.(external.ChangeIdentityService); ok {
+			s.changeCalculator = calc
+		}
 	}
+	s.changeNotifications = ledgerChangeIdentifiedNotifier{}
 	s.landing = newLanding(s)
 	s.traces = newTraceWorker(s)
+	s.changes = newChangeWorker(s)
 	return s
 }
 
 func (s *service) Idle() bool {
-	return s.landing.idle() && s.traces.idle()
+	return s.landing.idle() && s.traces.idle() && s.changes.idle()
 }
 
 type newEvent struct {

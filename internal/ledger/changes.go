@@ -7,6 +7,8 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/vislake/speed/pkg/log"
+
+	"github.com/wangzw/devflow/internal/external"
 )
 
 type eventChangeRow struct {
@@ -41,6 +43,131 @@ func (r eventChangeRow) change() Change {
 
 func changeEventKind(kind Event) bool {
 	return kind == EventSubmitted || kind == EventApproved || kind == EventBoarded
+}
+
+// changeInput is the derived identity input for one event and the source facts
+// it came from. It is comparable so a worker can detect a changed event or
+// anchor before overwriting a row.
+type changeInput struct {
+	EventID      EventID
+	ItemID       ItemID
+	ProjectID    external.ProjectID
+	Kind         Event
+	Base         string
+	Tip          string
+	AnchorID     EventID
+	AnchorBase   string
+	AnchorCommit string
+}
+
+func (in changeInput) missingCommit() bool {
+	if in.Kind == EventApproved && in.AnchorID == 0 {
+		return true
+	}
+	return in.Base == "" || in.Tip == ""
+}
+
+type changeSourceRow struct {
+	ID        EventID            `gorm:"column:id"`
+	ItemID    ItemID             `gorm:"column:item_id"`
+	ProjectID external.ProjectID `gorm:"column:project_id"`
+	Event     Event              `gorm:"column:event"`
+	Commit    string             `gorm:"column:commit_text"`
+	Base      string             `gorm:"column:base"`
+	Position  int                `gorm:"column:position"`
+}
+
+type changeAnchorRow struct {
+	ID       EventID `gorm:"column:id"`
+	Base     string  `gorm:"column:base"`
+	Commit   string  `gorm:"column:commit_text"`
+	Position int     `gorm:"column:position"`
+}
+
+// deriveChangeInput reads the current event and its approved anchor from tx and
+// returns the identity input. It returns false when the event is missing,
+// deleted or not one of the kinds that carry a change identity.
+func deriveChangeInput(tx *gorm.DB, eventID EventID) (changeInput, bool, error) {
+	var rows []changeSourceRow
+	if err := tx.Raw(`
+		SELECT e.id AS id, e.item_id AS item_id, i.project_id AS project_id,
+		       e.event AS event, e."commit" AS commit_text, e.base AS base, e.position AS position
+		FROM events AS e
+		JOIN items AS i ON i.id = e.item_id
+		WHERE e.id = ? AND e.deleted_at IS NULL
+	`, eventID).Scan(&rows).Error; err != nil {
+		return changeInput{}, false, fmt.Errorf("ledger: loading event %d for change identity: %w", eventID, err)
+	}
+	if len(rows) == 0 {
+		return changeInput{}, false, nil
+	}
+	row := rows[0]
+	if !changeEventKind(row.Event) {
+		return changeInput{}, false, nil
+	}
+	input := changeInput{
+		EventID:   row.ID,
+		ItemID:    row.ItemID,
+		ProjectID: row.ProjectID,
+		Kind:      row.Event,
+		Base:      row.Base,
+		Tip:       row.Commit,
+	}
+	if row.Event != EventApproved {
+		return input, true, nil
+	}
+	anchor, found, err := findApprovedChangeAnchor(tx, row.ItemID, row.Position)
+	if err != nil {
+		return changeInput{}, false, err
+	}
+	if !found {
+		return input, true, nil
+	}
+	input.AnchorID = anchor.ID
+	input.AnchorBase = anchor.Base
+	input.AnchorCommit = anchor.Commit
+	if input.Base == "" {
+		input.Base = anchor.Base
+	}
+	if input.Tip == "" {
+		input.Tip = anchor.Commit
+	}
+	return input, true, nil
+}
+
+// findApprovedChangeAnchor returns the latest non-deleted submitted event after
+// the item's latest lifecycle start and before the approved event.
+func findApprovedChangeAnchor(tx *gorm.DB, itemID ItemID, approvedPosition int) (changeAnchorRow, bool, error) {
+	var starts []struct {
+		Position int `gorm:"column:position"`
+	}
+	if err := tx.Raw(`
+		SELECT position
+		FROM events
+		WHERE item_id = ? AND event IN (?, ?) AND deleted_at IS NULL AND position < ?
+		ORDER BY position DESC
+		LIMIT 1
+	`, itemID, EventCreated, EventReopened, approvedPosition).Scan(&starts).Error; err != nil {
+		return changeAnchorRow{}, false, fmt.Errorf("ledger: finding lifecycle start for item %d: %w", itemID, err)
+	}
+	if len(starts) == 0 {
+		return changeAnchorRow{}, false, nil
+	}
+	var anchors []changeAnchorRow
+	if err := tx.Raw(`
+		SELECT e.id AS id, e.base AS base, e."commit" AS commit_text, e.position AS position
+		FROM events AS e
+		WHERE e.item_id = ? AND e.event = ? AND e.deleted_at IS NULL
+		  AND e.position > ? AND e.position < ?
+		ORDER BY e.position DESC
+		LIMIT 1
+	`, itemID, EventSubmitted, starts[0].Position, approvedPosition).Scan(&anchors).Error; err != nil {
+		return changeAnchorRow{}, false, fmt.Errorf("ledger: finding submitted anchor for item %d: %w", itemID, err)
+	}
+	if len(anchors) == 0 {
+		return changeAnchorRow{}, false, nil
+	}
+	return anchors[0], true, nil
 }
 
 func (s *service) changeOf(tx *gorm.DB, id EventID) (Change, error) {
