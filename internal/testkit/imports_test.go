@@ -32,7 +32,7 @@ const (
 // businessPackages lists the business packages from highest to lowest in the dependency order.
 var businessPackages = []string{"host", "dashboard", "stats", "telemetry", "reconcile", "notify", "ledger", "session", "external"}
 
-var commonPackages = []string{"clock", "apperr", "dbtx", "worker"}
+var commonPackages = []string{"clock", "apperr", "dbtx", "problem", "worker"}
 
 const (
 	ruleTestkitTestOnly        = "testkit-test-only"
@@ -733,6 +733,7 @@ func TestClassifyInternalPackage(t *testing.T) {
 		{internalImport("external", "github"), packageBusiness, "external"},
 		{externalGitHubRestImportPath, packageBusiness, "external"},
 		{internalImport("clock"), packageCommon, "clock"},
+		{internalImport("problem"), packageCommon, "problem"},
 		{internalImport("testkit"), packageTestkit, "testkit"},
 		{internalImport("testkit", "harness"), packageTestkit, "testkit"},
 		{internalImport("billing"), packageUnknown, "billing"},

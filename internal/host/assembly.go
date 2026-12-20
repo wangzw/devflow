@@ -27,6 +27,7 @@ import (
 	"github.com/vislake/speed/pkg/webui"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/problem"
 )
 
 const (
@@ -96,6 +97,7 @@ func startRegistry(
 	})
 	reg.Register(guardModulePanics(logModule))
 	reg.Register(guardModulePanics(dbModule))
+	reg.Register(guardModulePanics(problem.Module()))
 	reg.Register(guardModulePanics(httpModule))
 	reg.Register(guardModulePanics(speedmcp.Module()))
 	reg.Register(guardModulePanics(speedops.Module()))

@@ -5,16 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"github.com/vislake/speed/pkg/core"
 	sqlite "github.com/vislake/speed/pkg/db/sqlite"
 	speedhttp "github.com/vislake/speed/pkg/http"
 	"github.com/vislake/speed/pkg/webui"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/problem"
 )
 
 // TestStartConfigDocumentValues checks that the generated speed configuration
@@ -171,4 +178,176 @@ func TestStartInstanceRetainsHandles(t *testing.T) {
 	if inst.stopping || inst.killed {
 		t.Error("a freshly started instance should not be stopping or killed")
 	}
+}
+
+type startRegistryHTTPResponse struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+func startRegistryDo(t *testing.T, client *http.Client, method, url string) startRegistryHTTPResponse {
+	t.Helper()
+	req, err := http.NewRequest(method, url, nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read %s %s body: %v", method, url, err)
+	}
+	return startRegistryHTTPResponse{status: resp.StatusCode, header: resp.Header, body: body}
+}
+
+func decodeStartRegistryProblem(t *testing.T, response startRegistryHTTPResponse) map[string]any {
+	t.Helper()
+	if got := response.header.Get("Content-Type"); got != "application/problem+json" {
+		t.Errorf("Content-Type = %q, want application/problem+json; body %s", got, response.body)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(response.body, &decoded); err != nil {
+		t.Fatalf("body %q is not a JSON object: %v", response.body, err)
+	}
+	return decoded
+}
+
+// TestStartRegistryProblemResponder checks that the assembled host keeps apperr
+// responses unchanged, writes problem.Error extensions and headers across
+// statuses, and leaves unmatched route and method responses to speed's defaults.
+func TestStartRegistryProblemResponder(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	problemStatuses := []int{
+		http.StatusBadRequest,
+		http.StatusNotFound,
+		http.StatusConflict,
+		http.StatusServiceUnavailable,
+	}
+	route := startTestRouteModule("start-problem-responder", func(api speedhttp.Endpoint) {
+		api.Route(http.MethodGet, "/api/test/apperr/conflict", func(c *gin.Context) {
+			apperr.Fail(c, apperr.New(apperr.NameInUse, "already exists"))
+		})
+		api.Route(http.MethodGet, "/api/test/apperr/internal", func(c *gin.Context) {
+			apperr.Fail(c, errors.New("secret cause"))
+		})
+		for _, status := range problemStatuses {
+			api.Route(http.MethodGet, fmt.Sprintf("/api/test/problem/%d", status), func(c *gin.Context) {
+				e := &problem.Error{
+					Status:  status,
+					Type:    problem.ProblemTypePrefix + "test",
+					Title:   http.StatusText(status),
+					Detail:  fmt.Sprintf("status %d", status),
+					Ext:     problem.Extensions{"status_seen": status, "type": "urn:merge-train:evil"},
+					Headers: map[string]string{"Retry-After": "7", "X-Problem": "yes"},
+				}
+				speedhttp.Fail(c, e.Problem())
+			})
+		}
+	})
+	inst := startTestStart(t, context.Background(), startTestOptions(dir, startTestConfig(dir), func(Config) []core.Module {
+		return []core.Module{route}
+	}))
+	client := startTestHTTPClient(t)
+	base := "http://" + inst.Addr()
+
+	t.Run("apperr response unchanged", func(t *testing.T) {
+		response := startRegistryDo(t, client, http.MethodGet, base+"/api/test/apperr/conflict")
+		if response.status != http.StatusConflict {
+			t.Errorf("status = %d, want %d; body %s", response.status, http.StatusConflict, response.body)
+		}
+		want := map[string]any{
+			"type":   "urn:devflow:name-in-use",
+			"title":  http.StatusText(http.StatusConflict),
+			"status": float64(http.StatusConflict),
+			"detail": "already exists",
+		}
+		if got := decodeStartRegistryProblem(t, response); !reflect.DeepEqual(got, want) {
+			t.Errorf("body = %v, want %v", got, want)
+		}
+		for _, name := range []string{"Retry-After", "X-Problem"} {
+			if got := response.header.Get(name); got != "" {
+				t.Errorf("header %s = %q, want absent", name, got)
+			}
+		}
+	})
+
+	t.Run("apperr internal hides cause", func(t *testing.T) {
+		response := startRegistryDo(t, client, http.MethodGet, base+"/api/test/apperr/internal")
+		if response.status != http.StatusInternalServerError {
+			t.Errorf("status = %d, want %d; body %s", response.status, http.StatusInternalServerError, response.body)
+		}
+		want := map[string]any{
+			"type":   "urn:devflow:internal",
+			"title":  http.StatusText(http.StatusInternalServerError),
+			"status": float64(http.StatusInternalServerError),
+			"detail": "Internal service error; the ledger was not changed",
+		}
+		if got := decodeStartRegistryProblem(t, response); !reflect.DeepEqual(got, want) {
+			t.Errorf("body = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("problem extensions and headers", func(t *testing.T) {
+		for _, status := range problemStatuses {
+			t.Run(http.StatusText(status), func(t *testing.T) {
+				response := startRegistryDo(t, client, http.MethodGet, fmt.Sprintf("%s/api/test/problem/%d", base, status))
+				if response.status != status {
+					t.Errorf("status = %d, want %d; body %s", response.status, status, response.body)
+				}
+				for name, want := range map[string]string{"Retry-After": "7", "X-Problem": "yes"} {
+					if got := response.header.Get(name); got != want {
+						t.Errorf("header %s = %q, want %q", name, got, want)
+					}
+				}
+				want := map[string]any{
+					"type":        problem.ProblemTypePrefix + "test",
+					"title":       http.StatusText(status),
+					"status":      float64(status),
+					"detail":      fmt.Sprintf("status %d", status),
+					"status_seen": float64(status),
+				}
+				if got := decodeStartRegistryProblem(t, response); !reflect.DeepEqual(got, want) {
+					t.Errorf("body = %v, want %v", got, want)
+				}
+			})
+		}
+	})
+
+	t.Run("unmatched route", func(t *testing.T) {
+		response := startRegistryDo(t, client, http.MethodGet, base+"/api/test/missing")
+		if response.status != http.StatusNotFound {
+			t.Errorf("status = %d, want %d; body %s", response.status, http.StatusNotFound, response.body)
+		}
+		want := map[string]any{
+			"type":   "about:blank",
+			"title":  http.StatusText(http.StatusNotFound),
+			"status": float64(http.StatusNotFound),
+		}
+		if got := decodeStartRegistryProblem(t, response); !reflect.DeepEqual(got, want) {
+			t.Errorf("body = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("unmatched method", func(t *testing.T) {
+		response := startRegistryDo(t, client, http.MethodPost, base+"/api/test/apperr/conflict")
+		if response.status != http.StatusMethodNotAllowed {
+			t.Errorf("status = %d, want %d; body %s", response.status, http.StatusMethodNotAllowed, response.body)
+		}
+		if got := response.header.Get("Allow"); got != http.MethodGet {
+			t.Errorf("Allow = %q, want %q", got, http.MethodGet)
+		}
+		want := map[string]any{
+			"type":   "about:blank",
+			"title":  http.StatusText(http.StatusMethodNotAllowed),
+			"status": float64(http.StatusMethodNotAllowed),
+		}
+		if got := decodeStartRegistryProblem(t, response); !reflect.DeepEqual(got, want) {
+			t.Errorf("body = %v, want %v", got, want)
+		}
+	})
 }
