@@ -242,6 +242,11 @@ func newTickTestEnv(t *testing.T) *tickTestEnv {
 
 func newTickTestEnvWithProject(t *testing.T, db *gorm.DB, project external.Project) *tickTestEnv {
 	t.Helper()
+	savedSeams := runtimeSeams
+	runtimeSeams = runtimeTestSkeletonSeams()
+	runtimeSeams.runTick = (*targetActor).runActorTick
+	runtimeSeams.tryTick = (*targetActor).tryActorTick
+	t.Cleanup(func() { runtimeSeams = savedSeams })
 	clk := newTickTestClock()
 	rec := &tickTestRecorder{}
 	gh := newTickTestGitHub()
