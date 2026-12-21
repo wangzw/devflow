@@ -71,12 +71,12 @@ var (
 	_ metrics.Recorder  = (*pipeTestRecorder)(nil)
 	_ Recorder          = (*mapAliasRecorder)(nil)
 	_ metrics.Recorder  = (*mapAliasRecorder)(nil)
-	_ Recorder          = (metrics.Recorder)(nil)
-	_ metrics.Recorder  = (Recorder)(nil)
-	_ Labels            = (metrics.Labels)(nil)
-	_ metrics.Labels    = (Labels)(nil)
+	_ Recorder          = metrics.Recorder(nil)
+	_ metrics.Recorder  = Recorder(nil)
+	_ Labels            = metrics.Labels(nil)
+	_ metrics.Labels    = Labels(nil)
 	_ Labels            = (map[string]string)(nil)
-	_ map[string]string = (Labels)(nil)
+	_ map[string]string = Labels(nil)
 	_                   = func(r metrics.Recorder) Recorder { return r }
 	_                   = func(r Recorder) metrics.Recorder { return r }
 	_                   = func(l metrics.Labels) Labels { return l }
@@ -750,13 +750,13 @@ func TestMetricsRestAliasDirectAssignments(t *testing.T) {
 		t.Fatalf("metric name constant = %q, want %q", githubRequestDurationMetric, metricsTestRequestDurationName)
 	}
 	sharedLabels := metrics.Labels{"method": "BranchHead", "outcome": "ok"}
-	var labels Labels = sharedLabels
-	var plain map[string]string = labels
-	var roundTrip metrics.Labels = plain
+	labels := sharedLabels
+	plain := labels
+	roundTrip := plain
 
 	sharedRecorder := metrics.Recorder(&pipeTestRecorder{})
-	var restRecorder Recorder = sharedRecorder
-	var back metrics.Recorder = restRecorder
+	restRecorder := sharedRecorder
+	back := restRecorder
 
 	if len(roundTrip) != 2 || roundTrip["method"] != "BranchHead" || roundTrip["outcome"] != "ok" {
 		t.Errorf("labels round trip = %v, want BranchHead/ok", roundTrip)
@@ -768,8 +768,8 @@ func TestMetricsRestAliasDirectAssignments(t *testing.T) {
 
 func TestMetricsNoopRecorderInjected(t *testing.T) {
 	noop, reader := metrics.NewNoop()
-	var shared metrics.Recorder = noop
-	var restRecorder Recorder = shared
+	shared := noop
+	restRecorder := shared
 	clock := newPipeTestClock()
 	after := newPipeTestAfter(clock)
 	h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
