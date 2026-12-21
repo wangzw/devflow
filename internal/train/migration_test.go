@@ -1,15 +1,25 @@
 package train
 
 import (
+	"context"
 	"database/sql"
+	"fmt"
 	"io/fs"
 	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"gorm.io/gorm"
+
+	"github.com/vislake/speed/pkg/config"
+	"github.com/vislake/speed/pkg/core"
+	speeddb "github.com/vislake/speed/pkg/db"
+	"github.com/vislake/speed/pkg/db/sqlite"
+
+	"github.com/wangzw/devflow/internal/dbtx"
 )
 
 type migrationTestColumn struct {
@@ -345,16 +355,89 @@ func migrationTestNames(entries []fs.DirEntry) []string {
 	return names
 }
 
+// trainFixedDSN supplies an explicit SQLite path to the local registry used by openTrainMigrationsAt.
+type trainFixedDSN struct {
+	dsn string
+}
+
+func (r trainFixedDSN) Decode(path string, into any) error {
+	if path != sqlite.ConfigNamespace {
+		return fmt.Errorf("fixed DSN: configuration path %q is not the SQLite database configuration", path)
+	}
+	value := reflect.ValueOf(into)
+	if value.Kind() != reflect.Pointer || value.IsNil() {
+		return fmt.Errorf("fixed DSN: configuration target for %q is not a non-nil pointer", path)
+	}
+	field := value.Elem().FieldByName("DSN")
+	if !field.IsValid() || !field.CanSet() || field.Kind() != reflect.String {
+		return fmt.Errorf("fixed DSN: configuration target for %q has no settable DSN field", path)
+	}
+	field.SetString(r.dsn)
+	return nil
+}
+
+// openTrainMigrationsAt is the same-path reopen exception: dbtest.Open always creates a new
+// t.TempDir(), while TestMigrationIdempotentRecorded must reopen one database file. It keeps a
+// local registry bootstrap because no exported reopen API exists.
+func openTrainMigrationsAt(t *testing.T, path string) (*gorm.DB, func()) {
+	t.Helper()
+	mod := trainMigrationsModule()
+	reg := core.New()
+	reg.Register(sqlite.Module())
+	reg.Register(config.Module())
+	reg.Register(mod)
+	declarations := []core.Declaration{{Name: mod.Name, AllResources: true}}
+	reg.Supply(trainFixedDSN{dsn: dbtx.DSN(path)}, config.ModuleName)
+
+	opened := make(chan *gorm.DB, 1)
+	finished := make(chan error, 1)
+	release := make(chan struct{})
+	go func() {
+		finished <- reg.Drive(t.Context(), core.Drive{
+			Depth:         core.StageMigrate,
+			Participants:  []string{sqlite.ModuleName},
+			DeclaringOnly: declarations,
+			Action: func(_ context.Context, r *core.Registry) error {
+				database, err := core.Resolve[speeddb.Database](r)
+				if err != nil {
+					return err
+				}
+				opened <- database.DB()
+				<-release
+				return nil
+			},
+		})
+	}()
+
+	select {
+	case handle := <-opened:
+		var once sync.Once
+		closePool := func() {
+			once.Do(func() {
+				close(release)
+				if err := <-finished; err != nil {
+					t.Errorf("%v", err)
+				}
+			})
+		}
+		t.Cleanup(closePool)
+		return handle, closePool
+	case err := <-finished:
+		t.Fatalf("%v", err)
+		return nil, nil
+	}
+}
+
 // TestMigrationIdempotentRecorded checks that rerunning migrations on the same database keeps data and does not reapply the migration.
 func TestMigrationIdempotentRecorded(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
-	db, closeFirst := openTrainMigrationsAt(t, path, trainMigrationsModule())
+	db, closeFirst := openTrainMigrationsAt(t, path)
 	if err := db.Exec(`INSERT INTO train_targets (repo, target, updated) VALUES ('project:1', 'main', '2026-12-14T09:00:00Z')`).Error; err != nil {
 		t.Fatalf("inserting a target before the second migration run: %v", err)
 	}
 	closeFirst()
 
-	db2, _ := openTrainMigrationsAt(t, path, trainMigrationsModule())
+	db2, _ := openTrainMigrationsAt(t, path)
 	var records int64
 	if err := db2.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ? AND file = ?`,
 		trainMigrationModuleName, "0001_train_schema.sql").Scan(&records).Error; err != nil {
