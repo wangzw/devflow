@@ -13,13 +13,12 @@ import (
 	"time"
 
 	speedhttp "github.com/vislake/speed/pkg/http"
+
+	"github.com/wangzw/devflow/internal/apperr"
 )
 
-func operationInvalidArgumentProblemType(operationID string) string {
-	if operationID == "train.pause" || operationID == "train.resume" {
-		return problemTypeInvalidArgument
-	}
-	return problemTypeInvalidRequest
+func operationInvalidArgumentProblemType(string) string {
+	return problemTypeInvalidArgument
 }
 
 // TestSpecDeclaresOperationsAndAnnotations checks operation declarations, paths, methods, annotations and MCP export hints.
@@ -227,35 +226,60 @@ func TestSpecOperationDescriptions(t *testing.T) {
 	}
 }
 
-// TestSpecErrorContractMatchesScope checks only Pause and Resume declare the shared invalid-argument contract while other operations keep invalid-request.
-func TestSpecErrorContractMatchesScope(t *testing.T) {
+// TestSpecErrorContractUsesUnifiedCodes checks every operation declares the shared invalid-argument 400 and a 503 covering rate limiting and stopping.
+func TestSpecErrorContractUsesUnifiedCodes(t *testing.T) {
+	rateLimitedOperations := map[string]bool{
+		"train.status": true,
+		"train.submit": true,
+		"train.watch":  true,
+		"train.sync":   true,
+	}
 	for _, declared := range trainOperations {
 		descriptor := declared.Descriptor()
-		wantType := operationInvalidArgumentProblemType(descriptor.ID)
-		wantText := "invalid-request"
-		unwantedText := "invalid-argument"
-		if wantType == problemTypeInvalidArgument {
-			wantText = "invalid-argument"
-			unwantedText = "invalid-request"
+		wantType := apperr.ProblemType(apperr.InvalidArgument)
+		if !strings.Contains(descriptor.Description, "invalid-argument") {
+			t.Errorf("%s description lacks invalid-argument: %q", descriptor.ID, descriptor.Description)
 		}
-		if !strings.Contains(descriptor.Description, wantText) {
-			t.Errorf("%s description lacks %q: %q", descriptor.ID, wantText, descriptor.Description)
+		if strings.Contains(descriptor.Description, "invalid-request") {
+			t.Errorf("%s description contains invalid-request: %q", descriptor.ID, descriptor.Description)
 		}
-		if strings.Contains(descriptor.Description, unwantedText) {
-			t.Errorf("%s description contains %q: %q", descriptor.ID, unwantedText, descriptor.Description)
-		}
-		var found400 bool
+		var found400, found503 bool
 		for _, response := range descriptor.Responses {
-			if response.Status != http.StatusBadRequest {
+			if response.Status == http.StatusBadRequest {
+				found400 = true
+				if response.ProblemType != wantType {
+					t.Errorf("%s 400 ProblemType = %q, want %q", descriptor.ID, response.ProblemType, wantType)
+				}
+			}
+			if response.Status != http.StatusServiceUnavailable {
 				continue
 			}
-			found400 = true
-			if response.ProblemType != wantType {
-				t.Errorf("%s 400 ProblemType = %q, want %q", descriptor.ID, response.ProblemType, wantType)
+			found503 = true
+			if !strings.Contains(response.Description, "stopping") {
+				t.Errorf("%s 503 description = %q, want it to cover stopping", descriptor.ID, response.Description)
+			}
+			hasRetryAfter := false
+			for _, header := range response.Headers {
+				if header.Name == "Retry-After" {
+					hasRetryAfter = true
+				}
+			}
+			if rateLimitedOperations[descriptor.ID] {
+				if !strings.Contains(response.Description, "rate limit") {
+					t.Errorf("%s 503 description = %q, want it to cover rate limiting", descriptor.ID, response.Description)
+				}
+				if !hasRetryAfter {
+					t.Errorf("%s 503 response does not declare Retry-After", descriptor.ID)
+				}
+			} else if hasRetryAfter {
+				t.Errorf("%s 503 response declares Retry-After, want only on rate-limited operations", descriptor.ID)
 			}
 		}
 		if !found400 {
 			t.Errorf("%s declares no 400 response", descriptor.ID)
+		}
+		if !found503 {
+			t.Errorf("%s declares no 503 response", descriptor.ID)
 		}
 	}
 }
@@ -427,6 +451,10 @@ func TestSpecErrorBodyFields(t *testing.T) {
 		if !slices.Contains(base, name) {
 			t.Errorf("ErrorBody is missing %q: %v", name, base)
 		}
+	}
+	typeField, ok := reflect.TypeOf(ErrorBody{}).FieldByName("Type")
+	if !ok || !strings.Contains(typeField.Tag.Get("description"), "urn:devflow:<code>") {
+		t.Errorf("ErrorBody.Type description = %q, want urn:devflow:<code>", typeField.Tag.Get("description"))
 	}
 	cases := []struct {
 		name   string

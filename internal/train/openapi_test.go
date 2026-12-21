@@ -337,7 +337,7 @@ func assertOpenAPIClosedResponseStatuses(t *testing.T, document map[string]any) 
 
 func assertOpenAPIRetryAfterHeader(t *testing.T, document map[string]any) {
 	t.Helper()
-	found := 0
+	foundRateLimited := 0
 	for _, declared := range trainOperations {
 		descriptor := declared.Descriptor()
 		fixture := contractOperationFixtureByID(t, descriptor.ID)
@@ -356,14 +356,20 @@ func assertOpenAPIRetryAfterHeader(t *testing.T, document map[string]any) {
 					continue
 				}
 				hasRetryAfter = true
-				if strings.TrimSpace(header.Description) == "" {
-					t.Errorf("%s %d Retry-After header has no description", descriptor.ID, response.Status)
+				if strings.TrimSpace(header.Description) == "" || !strings.Contains(header.Description, "rate limit") {
+					t.Errorf("%s %d Retry-After header description = %q, want it specific to the rate limit", descriptor.ID, response.Status, header.Description)
 				}
 			}
 			if response.Status == http.StatusServiceUnavailable {
 				serviceUnavailable = response
+				if !strings.Contains(response.Description, "stopping") {
+					t.Errorf("%s 503 description = %q, want it to cover stopping", descriptor.ID, response.Description)
+				}
 				if wantRateLimited && !hasRetryAfter {
 					t.Errorf("%s 503 response does not declare Retry-After", descriptor.ID)
+				}
+				if !wantRateLimited && hasRetryAfter {
+					t.Errorf("%s 503 response declares Retry-After, want only rate-limited operations", descriptor.ID)
 				}
 				continue
 			}
@@ -385,13 +391,6 @@ func assertOpenAPIRetryAfterHeader(t *testing.T, document map[string]any) {
 				t.Errorf("%s OpenAPI %s response declares Retry-After, want only on rate-limited 503", descriptor.ID, status)
 			}
 		}
-		if !wantRateLimited {
-			if serviceUnavailable != nil {
-				t.Errorf("%s declares a 503 response, want only rate-limited operations", descriptor.ID)
-			}
-			continue
-		}
-		found++
 		if serviceUnavailable == nil {
 			t.Errorf("%s does not declare a 503 response", descriptor.ID)
 			continue
@@ -401,22 +400,29 @@ func assertOpenAPIRetryAfterHeader(t *testing.T, document map[string]any) {
 			t.Errorf("%s OpenAPI has no 503 response", descriptor.ID)
 			continue
 		}
+		if description, _ := raw503["description"].(string); !strings.Contains(description, "stopping") {
+			t.Errorf("%s OpenAPI 503 description = %q, want it to cover stopping", descriptor.ID, description)
+		}
+		if !wantRateLimited {
+			continue
+		}
+		foundRateLimited++
 		headers, _ := raw503["headers"].(map[string]any)
 		retryAfter, ok := headers["Retry-After"].(map[string]any)
 		if !ok {
 			t.Errorf("%s OpenAPI 503 response has no Retry-After header", descriptor.ID)
 			continue
 		}
-		if description, _ := retryAfter["description"].(string); strings.TrimSpace(description) == "" {
-			t.Errorf("%s OpenAPI Retry-After header has no description", descriptor.ID)
+		if description, _ := retryAfter["description"].(string); strings.TrimSpace(description) == "" || !strings.Contains(description, "rate limit") {
+			t.Errorf("%s OpenAPI Retry-After header description = %q, want it specific to the rate limit", descriptor.ID, description)
 		}
 		schema, _ := retryAfter["schema"].(map[string]any)
 		if schema["type"] != "string" {
 			t.Errorf("%s OpenAPI Retry-After schema = %#v, want string", descriptor.ID, schema)
 		}
 	}
-	if found != len(contractFixtureRateLimitedOperations) {
-		t.Errorf("found %d rate-limited operations, want %d", found, len(contractFixtureRateLimitedOperations))
+	if foundRateLimited != len(contractFixtureRateLimitedOperations) {
+		t.Errorf("found %d rate-limited operations, want %d", foundRateLimited, len(contractFixtureRateLimitedOperations))
 	}
 }
 

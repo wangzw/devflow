@@ -172,7 +172,14 @@ func contractFileRefs(value any) []string {
 
 // TestContractFilesOpenAPI checks committed schema details that are unique to the committed fragment: response descriptions, Problem field types and requirements, request body field types, enums and reference resolution.
 func TestContractFilesOpenAPI(t *testing.T) {
-	document := readOpenAPIDocumentMap(t)
+	raw := readOpenAPIDocument(t)
+	if bytes.Contains(raw, []byte("invalid-request")) {
+		t.Errorf("train.json contains stale invalid-request text")
+	}
+	if bytes.Contains(raw, []byte("urn:merge-train")) {
+		t.Errorf("train.json contains stale urn:merge-train text")
+	}
+	document := decodeOpenAPIDocument(t, raw)
 	for _, fixture := range contractFixtureOperations {
 		operation := operationByID(t, document, fixture.ID)
 		responses, _ := operation["responses"].(map[string]any)
@@ -202,6 +209,14 @@ func TestContractFilesOpenAPI(t *testing.T) {
 	}
 	if typeSchema, _ := problemProperties["type"].(map[string]any); typeSchema["type"] != "string" {
 		t.Errorf("Problem.type schema = %v, want string", problemProperties["type"])
+	}
+	for _, name := range []string{"InvalidRequestErrorBody", "EventsInvalidRequestErrorBody", "ConflictErrorBody", "CursorExpiredErrorBody"} {
+		schema := openAPIComponentSchema(t, document, name)
+		properties, _ := schema["properties"].(map[string]any)
+		typeSchema, _ := properties["type"].(map[string]any)
+		if description, _ := typeSchema["description"].(string); !strings.Contains(description, "urn:devflow:<code>") {
+			t.Errorf("%s.type description = %q, want urn:devflow:<code>", name, description)
+		}
 	}
 	if statusSchema, _ := problemProperties["status"].(map[string]any); statusSchema["type"] != "integer" {
 		t.Errorf("Problem.status schema = %v, want integer", problemProperties["status"])
