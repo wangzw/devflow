@@ -2,6 +2,7 @@ package train
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -134,7 +135,8 @@ func (x *actionExecutor) Enqueue(ctx context.Context, tx *gorm.DB, repo string, 
 
 // enqueueAction inserts a pending row in tx, or in the executor's database when
 // tx is nil. A caller that passes tx keeps commit and rollback ownership; rows
-// written inside an uncommitted transaction are invisible to the worker.
+// written inside an uncommitted transaction are invisible to the worker. When
+// stopped, only writes owned by a caller transaction are accepted.
 func (x *actionExecutor) enqueueAction(ctx context.Context, tx *gorm.DB, repo string, intent actionIntent, created time.Time) (int64, error) {
 	if x == nil || x.store == nil {
 		return 0, errors.New("train: action executor is not configured")
@@ -142,7 +144,7 @@ func (x *actionExecutor) enqueueAction(ctx context.Context, tx *gorm.DB, repo st
 	if err := ctxErr(ctx); err != nil {
 		return 0, err
 	}
-	if x.isStopped() {
+	if x.isStopped() && !txIsTransaction(tx) {
 		return 0, errServiceStopping
 	}
 	if intent.Kind == "" {
@@ -165,6 +167,22 @@ func (x *actionExecutor) enqueueAction(ctx context.Context, tx *gorm.DB, repo st
 		Status:  string(actionPending),
 		Created: utcTime(created),
 	})
+}
+
+// txIsTransaction reports whether tx is backed by a SQL transaction connection
+// rather than a root or session handle on the connection pool.
+func txIsTransaction(tx *gorm.DB) bool {
+	if tx == nil || tx.Statement == nil {
+		return false
+	}
+	switch conn := tx.Statement.ConnPool.(type) {
+	case *sql.Tx:
+		return conn != nil
+	case *gorm.PreparedStmtTX:
+		return conn != nil && conn.Tx != nil
+	default:
+		return false
+	}
 }
 
 // Register installs h for kind, replacing any previously registered handler.
