@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/problem"
 )
 
@@ -61,6 +62,18 @@ func (s *Service) Events(ctx context.Context, in EventsRequest) (EventsResponse,
 	startedWait := false
 	var timeoutCh <-chan time.Time
 	var timedOut bool
+	defer func() {
+		if !startedWait {
+			return
+		}
+		meter := metrics.WaitMeterFrom(ctx)
+		if meter == nil {
+			return
+		}
+		if waited := s.clockNow().Sub(waitStart); waited > 0 {
+			meter.AddWait(waited)
+		}
+	}()
 
 	actorStopped := false
 	for {
