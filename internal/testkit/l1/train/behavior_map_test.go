@@ -171,6 +171,84 @@ var behaviorMap = []behaviorEntry{
 		Reference: "reference l1 failure_evidence_test.go (missing diff path)",
 		Notes:     "missing diff boundary warning and fallback evidence",
 	},
+
+	// WI5: GitHub faults and unreachable behavior.
+	{
+		ID:        "L1-github-faults-5xx-retains-and-resumes",
+		WI:        5,
+		Tests:     []string{"TestGitHubFaults5xxRetainsAndResumes"},
+		PRD:       []string{"ref-prd-operations:REQ-operations-008", "ref-prd-operations:REQ-operations-010"},
+		Reference: "reference l1 github_faults_test.go",
+		Notes:     "transient 5xx retains checking state and resumes to landing",
+	},
+	{
+		ID:        "L1-github-faults-auth-error",
+		WI:        5,
+		Tests:     []string{"TestGitHubFaultsAuthErrorRetainsAndResumes"},
+		PRD:       []string{"ref-prd-operations:REQ-operations-008", "ref-prd-operations:REQ-operations-010"},
+		Reference: "reference l1 github_faults_test.go auth fault kind",
+		Notes:     "FakeGitHub.Fail auth maps to auth-error 502, retains checking state and resumes landing",
+	},
+	{
+		ID:        "L1-github-faults-page-failure",
+		WI:        5,
+		Tests:     []string{"TestGitHubFaultsPageFailureRetainsAndResumes"},
+		PRD:       []string{"ref-prd-operations:REQ-operations-008", "ref-prd-operations:REQ-operations-010"},
+		Reference: "reference l1 github_faults_test.go page-failure fault kind",
+		Notes:     "FakeGitHub.Fail page-failure answers 502 after a full or 304-cached list page, retains checking state and resumes",
+	},
+	{
+		ID:        "L1-github-faults-abnormal-pagination",
+		WI:        5,
+		Tests:     []string{"TestGitHubFaultsPageFailureBoundedAndResumes"},
+		PRD:       []string{"ref-prd-operations:REQ-operations-008", "ref-prd-operations:REQ-operations-010"},
+		Reference: "reference l1 github_faults_test.go page-failure via AbnormalPaginationAfter",
+		Notes:     "abnormal pagination fails after the 50-page bound as a transient github-error, retains state and resumes",
+	},
+	{
+		ID:        "L1-github-faults-429-rate-limit",
+		WI:        5,
+		Tests:     []string{"TestGitHubFaults429RateLimitRecoversToFailure"},
+		PRD:       []string{"ref-prd-operations:REQ-operations-008", "ref-prd-operations:REQ-operations-010"},
+		Reference: "reference l1 github_faults_test.go",
+		Notes:     "rate limit maps to rate-limited, retains state, waits the Retry-After window and resumes to failure evidence",
+	},
+	{
+		ID:        "L1-github-faults-action-backoff-windows",
+		WI:        5,
+		Tests:     []string{"TestGitHubFaultsActionRetryBackoffWindows"},
+		PRD:       []string{"ref-prd-operations:REQ-operations-008", "ref-prd-operations:REQ-operations-010"},
+		Reference: "derived from reference l1 github_faults_test.go action retry backoff",
+		Notes:     "transient rerun action failure stays pending and retries only after the 1s then 2s backoff windows",
+	},
+	{
+		ID:        "L1-github-faults-timeout-retains-and-resumes",
+		WI:        5,
+		Tests:     []string{"TestGitHubFaultsTimeoutRetainsAndResumes"},
+		PRD:       []string{"ref-prd-operations:REQ-operations-008", "ref-prd-operations:REQ-operations-010"},
+		Reference: "reference l1 github_faults_test.go",
+		Notes:     "timeout retains accepted/checking state and resumes on manual clock",
+	},
+	{
+		ID:        "L1-github-faults-required-checks-runners-rerun",
+		WI:        5,
+		Tests:     []string{"TestGitHubFaultsRequiredChecksRunnersAndRerun"},
+		PRD:       []string{"ref-prd-operations:REQ-operations-008", "ref-prd-operations:REQ-operations-010"},
+		Reference: "reference l1 github_faults_test.go",
+		Notes:     "required checks, runner discovery and failed-job rerun under faults",
+	},
+	{
+		ID:    "L1-github-unreachable-matrix",
+		WI:    5,
+		Tests: []string{"TestGitHubUnreachableMatrix"},
+		PRD: []string{
+			"ref-prd-operations:REQ-operations-008",
+			"ref-prd-operations:REQ-operations-010",
+			"ref-prd-operations:REQ-operations-013",
+		},
+		Reference: "reference l1 github_unreachable_test.go",
+		Notes:     "read tools keep SQLite snapshots; reject/retain write actions consistently during outage",
+	},
 }
 
 var t3Absorptions = []t3Absorption{
@@ -291,6 +369,8 @@ func TestHelperBehaviorMap(t *testing.T) {
 		"REQ-checking-005",
 		"REQ-operations-002",
 		"ref-prd-operations:REQ-operations-007",
+		"ref-prd-operations:REQ-operations-008",
+		"ref-prd-operations:REQ-operations-010",
 	} {
 		if _, ok := prdRefs[want]; !ok {
 			t.Errorf("behavior map lacks expected PRD reference %q", want)
@@ -300,6 +380,7 @@ func TestHelperBehaviorMap(t *testing.T) {
 		"TestChecksSourcesUnionAndSingleSources",
 		"TestDBConstraintsSchemaMetadata",
 		"TestFailureEvidenceLogFormats",
+		"TestGitHubFaults5xxRetainsAndResumes",
 	} {
 		if _, ok := testNames[name]; !ok {
 			t.Errorf("behavior map lacks expected test %q", name)
