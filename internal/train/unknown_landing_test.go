@@ -42,6 +42,61 @@ func newUnknownLandingEnv(t *testing.T) *unknownLandingEnv {
 	return &unknownLandingEnv{tickTestEnv: env, gh: gh, arb: arb, act: act}
 }
 
+type unknownLandingGitHub struct {
+	*landingTestGitHub
+
+	mu              sync.Mutex
+	requiredErr     error
+	closedChecks    []int
+	deletedBranches []string
+}
+
+func newUnknownLandingGitHub(base *landingTestGitHub) *unknownLandingGitHub {
+	return &unknownLandingGitHub{landingTestGitHub: base}
+}
+
+func (g *unknownLandingGitHub) setRequiredErr(err error) {
+	g.mu.Lock()
+	g.requiredErr = err
+	g.mu.Unlock()
+}
+
+func (g *unknownLandingGitHub) RequiredChecks(ctx context.Context, branch string) (github.RequiredChecks, error) {
+	g.mu.Lock()
+	err := g.requiredErr
+	g.mu.Unlock()
+	if err != nil {
+		return github.RequiredChecks{}, err
+	}
+	return g.landingTestGitHub.RequiredChecks(ctx, branch)
+}
+
+func (g *unknownLandingGitHub) CloseCheckRequest(_ context.Context, number int) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.closedChecks = append(g.closedChecks, number)
+	return nil
+}
+
+func (g *unknownLandingGitHub) DeleteBranch(_ context.Context, branch string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.deletedBranches = append(g.deletedBranches, branch)
+	return nil
+}
+
+func (g *unknownLandingGitHub) closedCheckRequests() []int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]int(nil), g.closedChecks...)
+}
+
+func (g *unknownLandingGitHub) deletedBranchCalls() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.deletedBranches...)
+}
+
 func (env *unknownLandingEnv) seedLandingTarget(t *testing.T, target, head string, mutate func(*targetRow)) targetRow {
 	t.Helper()
 	row, found, err := env.svc.store.targetByKey(env.db, env.repo, target)
@@ -793,6 +848,124 @@ func TestRecordPushResultTimeoutAndCanceledContextWriteResult(t *testing.T) {
 		}
 		if got := env.loadSegment(seg.ID); got.State != "passed" || got.Ended != nil {
 			t.Errorf("segment = state %q ended %v, want passed", got.State, got.Ended)
+		}
+	})
+}
+
+func TestTickHeadEqualsSegmentHeadRecordsLandedDespiteLaterBranchErrorOrPause(t *testing.T) {
+	t.Run("later check credential error keeps landed segment", func(t *testing.T) {
+		env := newUnknownLandingEnv(t)
+		gh := newUnknownLandingGitHub(env.gh)
+		env.svc.githubClient = gh
+		env.svc.stagesHook = checkLifecycleStages{}
+		baseTime := env.clk.Now().UTC()
+		env.gh.setBranch("main", "head-1")
+		env.seedLandingTarget(t, "main", "base-0", func(row *targetRow) { row.NextBase = "head-2" })
+		seg1 := env.seedLandingSegment(t, "main", "train/main/1", "base-0", "head-1", "passed", nil, baseTime.Add(-10*time.Second))
+		seg2 := env.seedLandingSegment(t, "main", "train/main/2", "head-1", "head-2", "checking", nil, baseTime)
+		gh.setRequiredErr(&github.Error{Kind: github.Auth, Status: 401, Message: "bad credentials"})
+
+		err := env.svc.TickNow(context.Background(), "main")
+		if err == nil {
+			t.Fatal("TickNow = nil, want auth problem from check polling")
+		}
+		doc := unknownLandingRequireProblem(t, err, http.StatusBadGateway, "auth-error")
+		if doc.Type != "urn:merge-train:auth-error" {
+			t.Errorf("problem type = %q, want urn:merge-train:auth-error", doc.Type)
+		}
+		if got := env.loadSegment(seg1.ID); got.State != "landed" || got.Ended == nil {
+			t.Errorf("first segment = state %q ended %v, want landed", got.State, got.Ended)
+		}
+		if got := env.loadSegment(seg2.ID); got.State != "checking" {
+			t.Errorf("second segment = state %q, want checking", got.State)
+		}
+		target := env.loadTarget("main")
+		if target.TargetHead != "head-1" || target.LastLandedHead != "head-1" {
+			t.Errorf("target = %+v, want head-1 baseline", target)
+		}
+		events := env.events("main")
+		if len(events) != 1 || events[0].Type != "segment_landed" || events[0].SegmentID != seg1.ID {
+			t.Errorf("events = %+v, want one segment_landed", events)
+		}
+		unknownLandingWaitIdle(t, env)
+	})
+
+	t.Run("paused target still records landed segment", func(t *testing.T) {
+		env := newUnknownLandingEnv(t)
+		baseTime := env.clk.Now().UTC()
+		pausedAt := baseTime.Add(-time.Minute)
+		env.gh.setBranch("main", "head-1")
+		env.seedLandingTarget(t, "main", "base-0", func(row *targetRow) {
+			row.NextBase = "head-1"
+			row.Paused = true
+			row.PausedSince = &pausedAt
+			row.PausedReason = "maintenance"
+		})
+		seg := env.seedLandingSegment(t, "main", "train/main/1", "base-0", "head-1", "passed", nil, baseTime)
+		unknownLandingSeedIntent(t, env, seg, baseTime.Add(-time.Second))
+		unknownLandingTickOK(t, env, "main")
+		if got := env.loadSegment(seg.ID); got.State != "landed" || got.Ended == nil {
+			t.Errorf("segment = state %q ended %v, want landed", got.State, got.Ended)
+		}
+		target := env.loadTarget("main")
+		if target.TargetHead != "head-1" || target.LastLandedHead != "head-1" {
+			t.Errorf("target = %+v, want landed head-1", target)
+		}
+		events := env.events("main")
+		if len(events) != 1 || events[0].Type != "segment_landed" {
+			t.Errorf("events = %+v, want one segment_landed", events)
+		}
+		lands := unknownLandingLandRows(t, env, "main")
+		if len(lands) != 1 || lands[0].Status != string(actionDone) {
+			t.Errorf("land actions = %+v, want pending intent done", lands)
+		}
+		unknownLandingWaitIdle(t, env)
+	})
+
+	t.Run("judged landing releases reservation and wakes cleanup", func(t *testing.T) {
+		env := newUnknownLandingEnv(t)
+		gh := newUnknownLandingGitHub(env.gh)
+		env.svc.githubClient = gh
+		baseTime := env.clk.Now().UTC()
+		max := 5
+		arb := newArbiter(nil, &max)
+		act := newActionExecutor(env.svc)
+		env.svc.arb = arb
+		env.svc.act = act
+		env.svc.tickExtension = newPipelineDeps(env.svc, arb, act)
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), tickTestTimeout)
+			defer cancel()
+			_ = act.Stop(ctx)
+		})
+		pr := 712
+		env.gh.setBranch("main", "head-1")
+		env.seedLandingTarget(t, "main", "base-0", func(row *targetRow) { row.NextBase = "head-1" })
+		seg := env.seedLandingSegment(t, "main", "train/main/1", "base-0", "head-1", "passed", &pr, baseTime)
+		arb.Submit(segmentCandidate{
+			Target: "main", SegmentID: int(seg.ID), Kind: "segment", AcceptedAt: baseTime,
+			Pools: map[string]int{"hosted": 1},
+		})
+		if grants := arb.Admit(baseTime); len(grants) != 1 {
+			t.Fatalf("grants = %+v, want one reservation", grants)
+		}
+		unknownLandingTickOK(t, env, "main")
+		arb.mu.Lock()
+		_, reserved := arb.reservations[arbiterReservationKey{Target: "main", SegmentID: int(seg.ID), Pool: "hosted"}]
+		arb.mu.Unlock()
+		if reserved {
+			t.Error("reservation still held after judged landing")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), tickTestTimeout)
+		defer cancel()
+		if err := act.WaitIdle(ctx); err != nil {
+			t.Fatalf("WaitIdle: %v", err)
+		}
+		if closed := gh.closedCheckRequests(); len(closed) != 1 || closed[0] != pr {
+			t.Errorf("closed check requests = %v, want [%d]", closed, pr)
+		}
+		if deleted := gh.deletedBranchCalls(); len(deleted) != 1 || deleted[0] != seg.Branch {
+			t.Errorf("deleted branches = %v, want [%s]", deleted, seg.Branch)
 		}
 	})
 }
