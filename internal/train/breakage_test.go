@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
 )
@@ -586,7 +587,7 @@ func TestBreakageGitHubErrors(t *testing.T) {
 		name       string
 		err        error
 		wantStatus int
-		wantCode   string
+		wantCode   apperr.Code
 	}{
 		{name: "auth", err: &github.Error{Kind: github.Auth, Status: 401, Message: "bad credentials"}, wantStatus: 502, wantCode: errorCodeAuthError},
 		{name: "rate limited", err: &github.Error{Kind: github.RateLimited, Status: 429, Message: "API rate limit exceeded", RetryAfter: 2 * time.Second}, wantStatus: 503, wantCode: errorCodeRateLimited},

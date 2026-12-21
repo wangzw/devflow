@@ -92,13 +92,13 @@ func TestRegisterRejectDisallowedTarget(t *testing.T) {
 
 	for _, target := range []string{"feature/x", "integ/a/b"} {
 		_, perr := svc.actorFor(ctx, target, targetAutoRegister)
-		engineTestRequireProblem(t, perr, 400, "invalid-request")
-		if perr.Ext["target"] != target {
-			t.Errorf("actorFor(%q) target extension = %v", target, perr.Ext["target"])
+		engineTestRequireProblem(t, perr, 400, string(errorCodeInvalidRequest))
+		if perr.Extensions["target"] != target {
+			t.Errorf("actorFor(%q) target extension = %v", target, perr.Extensions["target"])
 		}
-		allowed, ok := perr.Ext["allowed_targets"].([]string)
+		allowed, ok := perr.Extensions["allowed_targets"].([]string)
 		if !ok || !reflect.DeepEqual(allowed, []string{"main", "integ/*"}) {
-			t.Errorf("actorFor(%q) allowed_targets extension = %#v, want configured patterns", target, perr.Ext["allowed_targets"])
+			t.Errorf("actorFor(%q) allowed_targets extension = %#v, want configured patterns", target, perr.Extensions["allowed_targets"])
 		}
 		if _, found, err := svc.store.targetByKey(db, svc.repoKey(), target); err != nil || found {
 			t.Errorf("rejected target %q record created: found=%v err=%v", target, found, err)
@@ -109,9 +109,9 @@ func TestRegisterRejectDisallowedTarget(t *testing.T) {
 	}
 
 	_, perr := svc.actorFor(ctx, "feature/x", targetExistingOnly)
-	engineTestRequireProblem(t, perr, 400, "invalid-request")
-	if perr.Ext["target"] != "feature/x" {
-		t.Errorf("existingOnly target extension = %v", perr.Ext["target"])
+	engineTestRequireProblem(t, perr, 400, string(errorCodeInvalidRequest))
+	if perr.Extensions["target"] != "feature/x" {
+		t.Errorf("existingOnly target extension = %v", perr.Extensions["target"])
 	}
 	if calls := gh.totalCalls(); calls != 0 {
 		t.Errorf("BranchHead calls after existingOnly rejection = %d, want 0", calls)
@@ -456,13 +456,13 @@ func TestRegisterRejectEmptyTargetWithWildcard(t *testing.T) {
 	ctx := context.Background()
 	for _, mode := range []targetEntryMode{targetAutoRegister, targetExistingOnly} {
 		_, perr := svc.actorFor(ctx, "", mode)
-		engineTestRequireProblem(t, perr, 400, "invalid-request")
-		if perr.Ext["target"] != "" {
-			t.Errorf("actorFor empty target mode %d target extension = %v, want empty", mode, perr.Ext["target"])
+		engineTestRequireProblem(t, perr, 400, string(errorCodeInvalidRequest))
+		if perr.Extensions["target"] != "" {
+			t.Errorf("actorFor empty target mode %d target extension = %v, want empty", mode, perr.Extensions["target"])
 		}
-		allowed, ok := perr.Ext["allowed_targets"].([]string)
+		allowed, ok := perr.Extensions["allowed_targets"].([]string)
 		if !ok || !reflect.DeepEqual(allowed, []string{"*"}) {
-			t.Errorf("actorFor empty target mode %d allowed_targets extension = %#v, want [*]", mode, perr.Ext["allowed_targets"])
+			t.Errorf("actorFor empty target mode %d allowed_targets extension = %#v, want [*]", mode, perr.Extensions["allowed_targets"])
 		}
 	}
 	if calls := gh.totalCalls(); calls != 0 {

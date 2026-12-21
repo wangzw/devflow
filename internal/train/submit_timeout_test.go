@@ -697,8 +697,8 @@ func TestSubmitUrgentGitFailureReturnsGitHubErrorWithoutExtensions(t *testing.T)
 	if perr.Title != "linear validation failed" || perr.Detail != "could not validate linear history" {
 		t.Errorf("problem title/detail = %q/%q, want linear validation failed/could not validate linear history", perr.Title, perr.Detail)
 	}
-	if len(perr.Ext) != 0 {
-		t.Errorf("urgent git failure extensions = %v, want none", perr.Ext)
+	if len(perr.Extensions) != 0 {
+		t.Errorf("urgent git failure extensions = %v, want none", perr.Extensions)
 	}
 	if got := submitTestCount(t, env.db, "train_segments"); got != 0 {
 		t.Errorf("segments = %d, want 0", got)

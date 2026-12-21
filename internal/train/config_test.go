@@ -786,18 +786,22 @@ func TestL0RetentionParsingBoundaries(t *testing.T) {
 				}
 				return
 			}
-			var configErr *problem.ConfigError
-			if !errors.As(err, &configErr) || configErr == nil {
-				t.Fatalf("ValidateValues() error = %T %v, want *problem.ConfigError", err, err)
+			var configErr *apperr.Error
+			if !errors.As(err, &configErr) || configErr == nil || configErr.Code != apperr.ConfigError {
+				t.Fatalf("ValidateValues() error = %T %v, want *apperr.Error with code %q", err, err, apperr.ConfigError)
 			}
-			if configErr.Key != "train.history-retention" && configErr.Key != "train.event-retention" {
-				t.Errorf("ConfigError.Key = %q, want retention key", configErr.Key)
+			key, value, reason, ok := configErr.ConfigParts()
+			if !ok {
+				t.Fatalf("ConfigParts() ok = false for %v", configErr)
 			}
-			if configErr.Value != tc.wantValue {
-				t.Errorf("ConfigError.Value = %q, want %q", configErr.Value, tc.wantValue)
+			if key != "train.history-retention" && key != "train.event-retention" {
+				t.Errorf("ConfigError.Key = %q, want retention key", key)
 			}
-			if configErr.Detail != tc.wantDetail {
-				t.Errorf("ConfigError.Detail = %q, want %q", configErr.Detail, tc.wantDetail)
+			if value != tc.wantValue {
+				t.Errorf("ConfigError.Value = %q, want %q", value, tc.wantValue)
+			}
+			if reason != tc.wantDetail {
+				t.Errorf("ConfigError.Detail = %q, want %q", reason, tc.wantDetail)
 			}
 		})
 	}
@@ -844,13 +848,17 @@ func TestL0DurationParsingBoundaries(t *testing.T) {
 			cfg := validConfigForTest()
 			tc.mutate(&cfg)
 			err := cfg.ValidateValues()
-			var configErr *problem.ConfigError
-			if !errors.As(err, &configErr) || configErr == nil {
-				t.Fatalf("ValidateValues() error = %v, want *problem.ConfigError", err)
+			var configErr *apperr.Error
+			if !errors.As(err, &configErr) || configErr == nil || configErr.Code != apperr.ConfigError {
+				t.Fatalf("ValidateValues() error = %v, want *apperr.Error with code %q", err, apperr.ConfigError)
 			}
-			if configErr.Key != tc.wantKey || configErr.Value != tc.wantValue || configErr.Detail != tc.wantDetail {
+			key, value, reason, ok := configErr.ConfigParts()
+			if !ok {
+				t.Fatalf("ConfigParts() ok = false for %v", configErr)
+			}
+			if key != tc.wantKey || value != tc.wantValue || reason != tc.wantDetail {
 				t.Fatalf("ConfigError = {Key:%q Value:%q Detail:%q}, want {%q %q %q}",
-					configErr.Key, configErr.Value, configErr.Detail, tc.wantKey, tc.wantValue, tc.wantDetail)
+					key, value, reason, tc.wantKey, tc.wantValue, tc.wantDetail)
 			}
 		})
 	}
@@ -901,13 +909,17 @@ func TestL0ResourceConfigValidation(t *testing.T) {
 				}
 				return
 			}
-			var configErr *problem.ConfigError
-			if !errors.As(err, &configErr) || configErr == nil {
-				t.Fatalf("ValidateValues() error = %T %v, want *problem.ConfigError", err, err)
+			var configErr *apperr.Error
+			if !errors.As(err, &configErr) || configErr == nil || configErr.Code != apperr.ConfigError {
+				t.Fatalf("ValidateValues() error = %T %v, want *apperr.Error with code %q", err, err, apperr.ConfigError)
 			}
-			if configErr.Key != tc.wantKey || configErr.Value != tc.wantValue || configErr.Detail != tc.wantDetail {
+			key, value, reason, ok := configErr.ConfigParts()
+			if !ok {
+				t.Fatalf("ConfigParts() ok = false for %v", configErr)
+			}
+			if key != tc.wantKey || value != tc.wantValue || reason != tc.wantDetail {
 				t.Fatalf("ConfigError = {Key:%q Value:%q Detail:%q}, want {%q %q %q}",
-					configErr.Key, configErr.Value, configErr.Detail, tc.wantKey, tc.wantValue, tc.wantDetail)
+					key, value, reason, tc.wantKey, tc.wantValue, tc.wantDetail)
 			}
 		})
 	}

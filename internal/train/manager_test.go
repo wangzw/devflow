@@ -15,10 +15,10 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
 	"github.com/wangzw/devflow/internal/metrics"
-	"github.com/wangzw/devflow/internal/problem"
 	"github.com/wangzw/devflow/internal/session"
 )
 
@@ -497,8 +497,12 @@ func TestManagerNewValidatesOptionsAndDefaults(t *testing.T) {
 		{name: "missing external", mutate: func(o *ManagerOptions) { o.External = nil }, check: func(err error) bool { return err != nil && strings.Contains(err.Error(), "external") }},
 		{name: "missing sessions", mutate: func(o *ManagerOptions) { o.Sessions = nil }, check: func(err error) bool { return err != nil && strings.Contains(err.Error(), "session") }},
 		{name: "missing config provider", mutate: func(o *ManagerOptions) { o.ConfigFor = nil }, check: func(err error) bool {
-			var configErr *problem.ConfigError
-			return errors.As(err, &configErr) && configErr.Key == "train.config"
+			var configErr *apperr.Error
+			if !errors.As(err, &configErr) || configErr.Code != apperr.ConfigError {
+				return false
+			}
+			key, _, _, ok := configErr.ConfigParts()
+			return ok && key == "train.config"
 		}},
 		{name: "negative interval", mutate: func(o *ManagerOptions) { o.ProjectSyncInterval = -time.Second }, check: func(err error) bool { return err != nil && strings.Contains(err.Error(), "interval") }},
 	}
@@ -1044,7 +1048,7 @@ func TestManagerStartupInvalidConfigNamesProjectAndKey(t *testing.T) {
 			name: "config provider error",
 			cfgerr: func(project external.Project) (Config, error) {
 				if project.ID == 42 {
-					return Config{}, &problem.ConfigError{Key: "train.cleanup-interval", Value: "1s", Detail: "must be at least 1m"}
+					return Config{}, apperr.NewConfigError("train.cleanup-interval", "1s", "must be at least 1m")
 				}
 				return managerTestConfig(project), nil
 			},
@@ -1076,9 +1080,11 @@ func TestManagerStartupInvalidConfigNamesProjectAndKey(t *testing.T) {
 			if !strings.Contains(err.Error(), "acme/broken") || !strings.Contains(err.Error(), tc.wantKey) {
 				t.Errorf("Start() error = %v, want project name and key %q", err, tc.wantKey)
 			}
-			var configErr *problem.ConfigError
-			if !errors.As(err, &configErr) || configErr.Key != tc.wantKey {
-				t.Errorf("Start() error does not wrap problem.ConfigError: %v", err)
+			var configErr *apperr.Error
+			if !errors.As(err, &configErr) || configErr.Code != apperr.ConfigError {
+				t.Errorf("Start() error does not wrap apperr config error: %v", err)
+			} else if key, _, _, ok := configErr.ConfigParts(); !ok || key != tc.wantKey {
+				t.Errorf("Start() error config key = %q (ok=%v), want %q: %v", key, ok, tc.wantKey, err)
 			}
 			if len(managerTestRuntimeSnapshot(m)) != 0 {
 				t.Error("runtime map not empty after startup config failure")
@@ -1349,7 +1355,7 @@ func TestManagerProjectSyncAddRemoveAndErrors(t *testing.T) {
 		failing := configErrFor
 		configMu.Unlock()
 		if project.ID == failing {
-			return Config{}, &problem.ConfigError{Key: "train.poll-interval", Value: "0", Detail: "must be greater than 0"}
+			return Config{}, apperr.NewConfigError("train.poll-interval", "0", "must be greater than 0")
 		}
 		return managerTestConfig(project), nil
 	}

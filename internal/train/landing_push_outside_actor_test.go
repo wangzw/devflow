@@ -15,9 +15,9 @@ import (
 
 	speedhttp "github.com/vislake/speed/pkg/http"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 const landingPushOperationLimit = 2 * time.Second
@@ -138,7 +138,7 @@ func landingPushRequireProblem(t *testing.T, err error, wantStatus int, wantCode
 func landingPushRequireUnknownLanding(t *testing.T, err error, segmentID int64) {
 	t.Helper()
 	doc := landingPushRequireProblem(t, err, http.StatusConflict, "invalid-state")
-	if got := submitExtInt64(t, problem.ExtensionsOf(doc), "landing_segment_id"); got != segmentID {
+	if got := submitExtInt64(t, apperr.ExtensionsOf(doc), "landing_segment_id"); got != segmentID {
 		t.Errorf("landing_segment_id = %d, want %d", got, segmentID)
 	}
 }
@@ -1061,7 +1061,7 @@ func TestLandingCancelTickRace(t *testing.T) {
 		} else {
 			landedRounds++
 			doc := landingPushRequireProblem(t, cancel.err, http.StatusConflict, "invalid-state")
-			if ext := problem.ExtensionsOf(doc); ext != nil {
+			if ext := apperr.ExtensionsOf(doc); ext != nil {
 				if _, ok := ext["landing_segment_id"]; ok {
 					if got := submitExtInt64(t, ext, "landing_segment_id"); got != seg.ID {
 						t.Fatalf("round %d: landing_segment_id = %d, want %d", round, got, seg.ID)
