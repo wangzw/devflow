@@ -83,7 +83,6 @@ type World struct {
 	ghDir    string
 	h        *testkit.Harness
 	control  *Control
-	train    *Train
 
 	mu               sync.Mutex
 	started          bool
@@ -105,7 +104,6 @@ type World struct {
 	testedCapture    *sessionCapture
 	testedStderrDone <-chan struct{}
 	runStart         time.Time
-	trainMu          sync.Mutex
 }
 
 // RunConfig configures one scenario run in an evaluation process.
@@ -233,19 +231,6 @@ func newWorld(t *testing.T, sc Scenario, cfg RunConfig) *World {
 	}
 	w.control = control
 	t.Cleanup(func() { _ = control.Close() })
-
-	train, err := NewTrain(&TrainOptions{
-		Heads:          w.trainHeads,
-		Land:           w.trainLand,
-		DeleteBranch:   w.trainDeleteBranch,
-		ValidateLinear: w.trainValidateLinear,
-		Now:            time.Now,
-	})
-	if err != nil {
-		t.Fatalf("evals: starting merge-train double: %v", err)
-	}
-	w.train = train
-	t.Cleanup(func() { _ = train.Close() })
 	return w
 }
 
@@ -702,7 +687,6 @@ func (w *World) launchOptions(cloneDir string) LaunchOptions {
 		SkillDir:             w.skillDirectory(),
 		CloneDir:             cloneDir,
 		DevflowURL:           w.h.URL(),
-		TrainURL:             w.train.URL(),
 		TempDir:              w.tempRoot,
 		FakeGHDir:            w.ensureGHHelper(),
 		DevelopConventionDir: w.cfg.DevelopConventionDir,
@@ -1093,9 +1077,6 @@ func (w *World) GitHub() *fakegithub.Server { return w.h.GitHub() }
 // Control returns the gh control endpoint.
 func (w *World) Control() *Control { return w.control }
 
-// Train returns the merge-train MCP double.
-func (w *World) Train() *Train { return w.train }
-
 // CreateIssue adds an issue to project's repository.
 func (w *World) CreateIssue(project string, issue fakegithub.IssueDetail) fakegithub.IssueDetail {
 	w.t.Helper()
@@ -1242,14 +1223,9 @@ func (w *World) actionsNow() Record {
 	if transcript != nil {
 		ghActions = transcript.AnnotateGHActions(ghActions)
 	}
-	trainActions := w.train.Actions()
-	if transcript != nil {
-		trainActions = transcript.AnnotateTrainActions(trainActions)
-	}
-	all := make([]Action, 0, len(transcriptActions)+len(ghActions)+len(trainActions))
+	all := make([]Action, 0, len(transcriptActions)+len(ghActions))
 	all = append(all, transcriptActions...)
 	all = append(all, ghActions...)
-	all = append(all, trainActions...)
 	return Record{Actions: MergeActions(all)}
 }
 
@@ -1544,119 +1520,6 @@ func collectCloneState(repo *sandbox.Repo, clone string) ([]string, map[string]s
 		})
 	}
 	return local, files
-}
-
-func (w *World) trainProject() *worldProject {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	name := w.sessionProject
-	if name == "" && len(w.projectOrder) > 0 {
-		name = w.projectOrder[0]
-	}
-	if name == "" {
-		return nil
-	}
-	return w.projects[name]
-}
-
-func (w *World) trainHeads() map[string]string {
-	p := w.trainProject()
-	if p == nil {
-		return map[string]string{}
-	}
-	return p.repo.RemoteHeads()
-}
-
-func (w *World) trainAdmin(p *worldProject) (string, error) {
-	w.mu.Lock()
-	dir, ok := p.clones["train-admin"]
-	w.mu.Unlock()
-	if ok {
-		return dir, nil
-	}
-	dir = w.Clone(p.name, "train-admin")
-	return dir, nil
-}
-
-func (w *World) trainFetch(p *worldProject, admin string) error {
-	_, err := p.repo.Git(admin, "fetch", "-q", "origin", "+refs/heads/*:refs/remotes/origin/*")
-	return err
-}
-
-func (w *World) trainValidateLinear(base, head string) error {
-	w.trainMu.Lock()
-	defer w.trainMu.Unlock()
-	p := w.trainProject()
-	if p == nil {
-		return errors.New("evals: no project for train validation")
-	}
-	admin, err := w.trainAdmin(p)
-	if err != nil {
-		return err
-	}
-	if fetchErr := w.trainFetch(p, admin); fetchErr != nil {
-		return fetchErr
-	}
-	if _, mergeErr := p.repo.Git(admin, "merge-base", "--is-ancestor", base, head); mergeErr != nil {
-		if _, baseErr := p.repo.Git(admin, "cat-file", "-e", base+"^{commit}"); baseErr != nil {
-			return baseErr
-		}
-		if _, headErr := p.repo.Git(admin, "cat-file", "-e", head+"^{commit}"); headErr != nil {
-			return headErr
-		}
-		return ErrNotDescendant
-	}
-	out, err := p.repo.Git(admin, "rev-list", "--merges", base+".."+head)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(out) != "" {
-		return ErrMergeCommit
-	}
-	return nil
-}
-
-func (w *World) trainLand(branch string) {
-	w.t.Helper()
-	w.trainMu.Lock()
-	defer w.trainMu.Unlock()
-	p := w.trainProject()
-	if p == nil {
-		w.t.Errorf("evals: train landed %s without a project", branch)
-		return
-	}
-	admin, err := w.trainAdmin(p)
-	if err != nil {
-		return
-	}
-	if err := w.trainFetch(p, admin); err != nil {
-		w.t.Errorf("evals: train fetch before landing %s: %v", branch, err)
-		return
-	}
-	if _, verifyErr := p.repo.Git(admin, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch); verifyErr == nil {
-		if _, branchErr := p.repo.Git(admin, "branch", "-f", branch, "refs/remotes/origin/"+branch); branchErr != nil {
-			w.t.Errorf("evals: preparing branch %s for landing: %v", branch, branchErr)
-			return
-		}
-	}
-	p.repo.Land(branch)
-}
-
-func (w *World) trainDeleteBranch(branch string) {
-	w.trainMu.Lock()
-	defer w.trainMu.Unlock()
-	p := w.trainProject()
-	if p == nil {
-		w.t.Errorf("evals: train delete branch %s without a project", branch)
-		return
-	}
-	admin, err := w.trainAdmin(p)
-	if err != nil {
-		return
-	}
-	if _, err := p.repo.Git(admin, "push", "-q", "origin", "--delete", branch); err != nil {
-		w.t.Errorf("evals: deleting landed branch %s: %v", branch, err)
-	}
 }
 
 // NormalizeInfo describes the run-specific values canonicalized before a

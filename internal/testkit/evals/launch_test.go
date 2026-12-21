@@ -183,7 +183,6 @@ func launchTestNewFixture(t *testing.T, scenario string) *launchTestFixture {
 		SkillDir:             skillDir,
 		CloneDir:             cloneDir,
 		DevflowURL:           server.URL,
-		TrainURL:             server.URL + "/mcp",
 		TempDir:              tempDir,
 		FakeGHDir:            fakeGHDir,
 		DevelopConventionDir: developDir,
@@ -309,14 +308,11 @@ func launchTestAssertArgs(t *testing.T, args []string, f *launchTestFixture, nam
 		t.Errorf("%s = %q, want %q", nameFlag, got, nameValue)
 	}
 	mcpValues, ok := launchTestFlagValues(args, "--mcp-config")
-	if !ok || len(mcpValues) != 2 {
-		t.Fatalf("--mcp-config values = %q (present %v), want two values", mcpValues, ok)
+	if !ok || len(mcpValues) != 1 {
+		t.Fatalf("--mcp-config values = %q (present %v), want one value", mcpValues, ok)
 	}
 	if want := filepath.Join(f.skillDir, "assets", "mcp.json"); mcpValues[0] != want {
-		t.Errorf("first --mcp-config = %q, want %q", mcpValues[0], want)
-	}
-	if want := filepath.Join(f.tempDir, "claude-config", sessionMergeTrainMCPFile); mcpValues[1] != want {
-		t.Errorf("second --mcp-config = %q, want %q", mcpValues[1], want)
+		t.Errorf("--mcp-config = %q, want %q", mcpValues[0], want)
 	}
 	if launchTestHasToken(args, "--") {
 		t.Errorf("args still contain --: %q", args)
@@ -411,7 +407,7 @@ func launchTestAssertConfigDir(t *testing.T, f *launchTestFixture, secrets ...st
 	}
 	wantAllow := []string{
 		"Bash", "Read", "Write", "Edit", "Agent", "Skill", "SendMessage",
-		"ListAgents", "CronCreate", "CronList", "CronDelete", "mcp__merge-train",
+		"ListAgents", "CronCreate", "CronList", "CronDelete",
 	}
 	allowed := map[string]bool{}
 	for _, item := range settings.Permissions.Allow {
@@ -429,21 +425,6 @@ func launchTestAssertConfigDir(t *testing.T, f *launchTestFixture, secrets ...st
 	}
 	if target != f.developDir {
 		t.Errorf("develop-convention link = %q, want %q", target, f.developDir)
-	}
-	extraData, err := os.ReadFile(filepath.Join(configDir, sessionMergeTrainMCPFile))
-	if err != nil {
-		t.Fatalf("reading merge-train MCP config: %v", err)
-	}
-	var extra struct {
-		MCPServers map[string]struct {
-			URL string `json:"url"`
-		} `json:"mcpServers"`
-	}
-	if err := json.Unmarshal(extraData, &extra); err != nil {
-		t.Fatalf("decoding merge-train MCP config: %v\n%s", err, extraData)
-	}
-	if extra.MCPServers["merge-train"].URL != f.opts.TrainURL {
-		t.Errorf("merge-train MCP URL = %q, want %q", extra.MCPServers["merge-train"].URL, f.opts.TrainURL)
 	}
 	if len(secrets) > 0 {
 		err := filepath.WalkDir(configDir, func(path string, entry os.DirEntry, walkErr error) error {
@@ -753,9 +734,6 @@ func TestLaunchWrapperRequiresTarget(t *testing.T) {
 			root := t.TempDir()
 			configDir := filepath.Join(root, "claude-config")
 			if err := os.MkdirAll(configDir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(configDir, sessionMergeTrainMCPFile), []byte("{}\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			tc.prepare(t, configDir)

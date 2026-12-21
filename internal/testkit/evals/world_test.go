@@ -554,11 +554,6 @@ func TestWorldActionsAnnotateGH(t *testing.T) {
 		t.Fatalf("NewControl: %v", err)
 	}
 	t.Cleanup(func() { _ = ctrl.Close() })
-	train, err := NewTrain(nil)
-	if err != nil {
-		t.Fatalf("NewTrain: %v", err)
-	}
-	t.Cleanup(func() { _ = train.Close() })
 
 	tr := NewTranscript()
 	tr.Feed([]byte(`{"type":"assistant","parent_tool_use_id":"toolu_sub","message":{"id":"msg_gh","role":"assistant","content":[{"type":"tool_use","id":"toolu_bash","name":"Bash","input":{"command":"gh issue list"}}]}}`), clk.Now())
@@ -571,7 +566,7 @@ func TestWorldActionsAnnotateGH(t *testing.T) {
 		t.Fatalf("control status = %d", resp.StatusCode)
 	}
 
-	w := &World{t: t, control: ctrl, train: train, testedCapture: &sessionCapture{transcript: tr}}
+	w := &World{t: t, control: ctrl, testedCapture: &sessionCapture{transcript: tr}}
 	rec := w.actionsNow()
 	found := false
 	for _, action := range rec.Actions {

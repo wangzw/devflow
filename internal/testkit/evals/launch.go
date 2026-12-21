@@ -35,26 +35,6 @@ func launchRunWrapper() int {
 		fmt.Fprintln(os.Stderr, "evals claude wrapper: CLAUDE_CONFIG_DIR is not set")
 		return 2
 	}
-	extraConfig := filepath.Join(configDir, sessionMergeTrainMCPFile)
-	configRoot, err := os.OpenRoot(configDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "evals claude wrapper: opening CLAUDE_CONFIG_DIR: %v\n", err)
-		return 2
-	}
-	info, err := configRoot.Stat(sessionMergeTrainMCPFile)
-	_ = configRoot.Close()
-	if err != nil || info.IsDir() {
-		if err == nil {
-			err = errors.New("is a directory")
-		}
-		fmt.Fprintf(os.Stderr, "evals claude wrapper: merge-train MCP config %s: %v\n", extraConfig, err)
-		return 2
-	}
-	forwarded, err = launchAppendMCPConfig(forwarded, extraConfig)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "evals claude wrapper: %v\n", err)
-		return 2
-	}
 	target, err := launchWrapperTarget(configDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "evals claude wrapper: %v\n", err)
@@ -77,27 +57,6 @@ func launchStripWrapperArgs(args []string) ([]string, string, error) {
 		return nil, "", errors.New("opening prompt is empty")
 	}
 	return append([]string(nil), args[:len(args)-2]...), opening, nil
-}
-
-func launchAppendMCPConfig(args []string, extra string) ([]string, error) {
-	for i := 0; i < len(args); i++ {
-		if args[i] != "--mcp-config" {
-			continue
-		}
-		j := i + 1
-		for j < len(args) && !strings.HasPrefix(args[j], "-") {
-			j++
-		}
-		if j == i+1 {
-			return nil, errors.New("--mcp-config has no value")
-		}
-		out := make([]string, 0, len(args)+1)
-		out = append(out, args[:j]...)
-		out = append(out, extra)
-		out = append(out, args[j:]...)
-		return out, nil
-	}
-	return nil, errors.New("--mcp-config is missing")
 }
 
 func launchWrapperTarget(configDir string) (string, error) {
