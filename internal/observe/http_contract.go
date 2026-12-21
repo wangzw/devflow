@@ -446,7 +446,7 @@ func parseCursor(raw string, latest int64) (int64, bool, *apperr.Error) {
 		return 0, true, errInvalidArgument("cursor must be a non-negative integer")
 	}
 	if cursor > latest {
-		return 0, true, errInvalidArgument("cursor is greater than the latest cursor")
+		return 0, true, errInvalidArgument("cursor is greater than the latest cursor %d", latest)
 	}
 	return cursor, true, nil
 }
