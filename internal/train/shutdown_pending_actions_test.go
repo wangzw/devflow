@@ -164,8 +164,8 @@ func TestStopPreservesLandingCleanupPendingActions(t *testing.T) {
 	rec := &shutdownActionRecorder{}
 	act := shutdownAttachActionExecutor(t, env.svc, rec)
 	shutdownStartStopExecutor(t, act)
-	shutdownMarkServiceStopping(env.svc)
 	actor := env.ensureActor("main")
+	shutdownMarkServiceStopping(env.svc)
 
 	_, err := actor.commit(context.Background(), func(tx *gorm.DB, b *eventBatch) error {
 		return completeLandingTx(context.Background(), env.svc, env.svc.failureActionExecutor(), tx, env.repo, "main", seg.ID, tickTestBase, b)
@@ -258,7 +258,7 @@ func TestStopPreservesStartCheckPendingAction(t *testing.T) {
 		t.Fatalf("create_check_request actions = %+v, want one pending", rows)
 	}
 	intent := shutdownDecodeIntent(t, rows[0])
-	if intent.Kind != actionKindCreateCheckRequest || intent.Target != "main" || intent.SegmentID != seg.ID || intent.Branch != seg.Branch || intent.Head != seg.Head {
+	if rows[0].Kind != actionKindCreateCheckRequest || intent.Target != "main" || intent.SegmentID != seg.ID || intent.Branch != seg.Branch || intent.Head != seg.Head {
 		t.Fatalf("create_check_request intent = %+v, want segment %d", intent, seg.ID)
 	}
 	if calls := rec.snapshot(); len(calls) != 0 {
@@ -372,8 +372,8 @@ func TestStopRestartProcessesTxPendingActions(t *testing.T) {
 		t.Fatalf("completeLandingTx: %v", err)
 	}
 	adm := admission{Target: "main", SegmentID: int(checkSeg.ID), Granted: true}
-	if err := startCheck(context.Background(), env.svc, arb, env.svc.failureActionExecutor(), actor, adm, tickTestBase); err != nil {
-		t.Fatalf("startCheck: %v", err)
+	if startErr := startCheck(context.Background(), env.svc, arb, env.svc.failureActionExecutor(), actor, adm, tickTestBase); startErr != nil {
+		t.Fatalf("startCheck: %v", startErr)
 	}
 	_, err = actor.commit(context.Background(), func(tx *gorm.DB, _ *eventBatch) error {
 		_, enqueueErr := act.Enqueue(context.Background(), tx, env.repo, actionIntent{
