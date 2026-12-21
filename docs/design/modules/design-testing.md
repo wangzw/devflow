@@ -266,7 +266,7 @@ flowchart TB
 
 随 skill 交付的 `rules.yaml` 用服务自己的解析代码读取，再与需求里的表逐行比对：每一步的时限和接收者，另一方加倍的时限，每件事的前一件事，三个条件，issue 的状态和由谁改，每件事要求写明的自报内容和缺少时通知谁（REQ-workflow-051），四种等待记录各有时限，以及三种规模上限的值。`previous` 规则还比对可选的 `same-change` 锚点（当前 `boarded` 规则为 `approved`），并检查空值、未知事件、未列在 `previous` 中、重复、与 `same-commit` 并存和锚点不同的重复规则都会被拒绝（REQ-reconcile-070）。再用 L0 的核对函数走一遍从建立到收尾的正常经过，包括退回、下车、换 engineer、撤回和重新开始，全过程不得出现异常。
 
-接收者 fallback 不改变规则解析、重复检测或规则文件内容。`internal/reconcile/module_test.go` 的接收者测试覆盖 owner、assignee、去重、空名单和项目作用域的解析组合；`internal/reconcile/recipient_fallback_test.go` 用真实 `rules.yaml` 和既有夹具走流程，覆盖派发前 `created/reopened -> dispatched` 的 3 倍和 6 倍都发给 owner、重新开始保留 assignee 时 6 倍只发给原 engineer、派发后 assignee 唯一、顺序错乱且没有 assignee 的规则和内容检查发给 owner，以及无接收者和项目作用域边界。规则解析器无需改动，现有 golden 不需要更新。
+接收者 fallback 不改变规则解析、重复检测或规则文件内容。`internal/reconcile/module_test.go` 的接收者测试覆盖 owner、assignee、去重、空名单和项目作用域的解析组合；`internal/reconcile/rulesfile_flow_test.go` 用真实 `rules.yaml` 核对规则提出的异常和 `tell`，不解析接收者；`internal/reconcile/recipient_fallback_test.go` 用真实 `rules.yaml` 和既有夹具走核对与通知流程，覆盖派发前 `created/reopened -> dispatched` 的 3 倍和 6 倍都发给 owner、重新开始保留 assignee 时 6 倍只发给原 engineer、派发后 assignee 唯一、顺序错乱且没有 assignee 的规则和内容检查发给 owner、owner 和 assignee 都为空时暂不通知且补上 owner 后下一次核对通知它，以及项目作用域的 `tell: [assignee]` 不发给项目 owner。随 skill 交付的 `rules.yaml` 没有项目作用域的 `assignee` 规则，这一项用真实规则复制后把项目作用域规则的 `tell` 改为 `assignee` 来验证。规则解析器无需改动，现有 golden 不需要更新。
 
 ### 性能
 

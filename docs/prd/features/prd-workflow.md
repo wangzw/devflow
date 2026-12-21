@@ -269,7 +269,7 @@ architect 和 engineer 是各自独立的会话，靠[账](../../glossary.md)、
 
 ### REQ-workflow-033
 
-规则文件必须为下表的每一步给出时限和接收者，时限的值以规则文件为准。成对的单方时限保持原来两条规则和各自的阈值，不合并成一条。条目没有规则所写的一方时，由另一方处理：派发前还没有 assignee，建立或重新开始到派发的 6 倍 assignee 规则发给 owner。
+规则文件必须为下表的每一步给出时限和接收者，时限的值以规则文件为准。成对的单方时限保持原来两条规则和各自的阈值，不合并成一条；同时写 owner 和 assignee 的规则也不变，两者是同一个会话时只通知一次。只写 `assignee` 的规则在条目没有 assignee 时改发给条目的 owner：派发前还没有 assignee，建立或重新开始到派发的 6 倍 assignee 规则因此发给 owner。
 
 | 发生了 | 应当接着有 | 接收者 |
 |---|---|---|
@@ -292,7 +292,7 @@ architect 和 engineer 是各自独立的会话，靠[账](../../glossary.md)、
 
 ### REQ-workflow-034
 
-规则文件里只发给一方的单元时限，必须各配一条时限加倍、发给另一方的规则，保持原来的规则和阈值。配对只要求两条分别写明 owner 和 assignee，不要求两条到达同一个会话；条目没有其中一条所写的一方时，由另一方处理：派发前还没有 assignee，建立或重新开始到派发的 6 倍 assignee 规则发给 owner，有 assignee 之后写成 assignee 的规则仍只发给 assignee。
+规则文件里只发给一方的单元时限，必须各配一条时限加倍、发给另一方的规则，保持原来的规则和阈值。配对只要求两条分别写明 owner 和 assignee，不要求两条到达同一个会话；只写 `assignee` 的那条在条目没有 assignee 时改发给条目的 owner。派发前还没有 assignee，建立或重新开始到派发的 6 倍 assignee 规则因此发给 owner；有 assignee 之后写成 assignee 的规则仍只发给 assignee。
 
 - **验收**：退回之后超过时限没有开工，engineer-1 收到异常；满时限的两倍仍没有开工，architect-a 收到，两条时限仍各按规则文件写的值；派发前单元还没有 assignee，建立或重新开始之后满 6 倍时限没有派发，architect-a 收到异常。
 - **状态**：已实现

@@ -143,7 +143,7 @@ func (s *Service) ContentQualityFingerprint(tx *gorm.DB, projects []external.Pro
 
 服务另外提供 `ContentQualityRulesVersion() string`，返回指纹里的规则快照部分。同一只读事务内的数据库快照不变，dashboard 在计算结束后用它重检内存里的规则快照，无须重复读取指纹的账本输入。
 
-`Anomaly.Recipients` 在读取时按条目现在的 owner 和 assignee 和当前规则的接收者解析得出，换人之后查到的是新的会话；它只用于 `Current` 和 `reconcile.list`，与 `AnomalyRecord` 的提出时接收者不同，不冻结首次解析的结果。等待记录的异常另外加上等待记录的登记人，`answer` 超时的再加上被问的会话，这两个取自等待记录，重复的只算一次。
+`Anomaly.Recipients` 在读取时按条目现在的 owner 和 assignee 以及异常记录的 `tell` 解析得出，换人之后查到的是新的会话；它只用于 `Current` 和 `reconcile.list`，与 `AnomalyRecord` 的提出时接收者不同，不冻结首次解析的结果。等待记录的异常另外加上等待记录的登记人，`answer` 超时的再加上被问的会话，这两个取自等待记录，重复的只算一次。
 
 ### 规则文件的格式
 
@@ -488,7 +488,7 @@ flowchart TB
 
 条目作用域的异常按规则的 `tell`、`by` 或内置种类解析接收者。要求 `assignee` 的条目作用域异常，条目有 assignee 时加入 assignee，没有 assignee 时改由条目 owner 接手；同时要求 owner 或两者相同的只算一次；owner 也为空时结果为空。项目作用域的异常只按项目所有条目的 owner 解析，`tell: [assignee]` 不展开成项目 owner，项目没有 owner 时结果为空。
 
-所有条目作用域路径共用这一解析：规则文件的 `within`、`previous`、`issue-state` 和 `content`，内置的 `issue-*`、`ref-*`、`commits-after-submit`、`branch-missing`、`landed-commit-missing`，以及自报内容、等待记录、缺陷来源和规模上限的异常；内容检查合并事件登记人和等待记录合并额外接收者时，也先调用同一解析，再合并、去重和排序。
+所有条目作用域路径共用这一解析：规则文件的 `within`、`previous`、`issue-state` 和 `content`，内置的 `issue-*`、`ref-*`、`commits-after-submit`、`branch-missing`、`landed-commit-missing`、`dependency-never-met`，以及自报内容、等待记录、缺陷来源和规模上限的异常；内容检查合并事件登记人和等待记录合并额外接收者时，也先调用同一解析，再合并、去重和排序。
 
 规则排查结论：`rules.yaml` 中只有 `created/reopened -> dispatched` 的 6 倍规则会在 assignee 建立前于正常流程中触发，此时由 owner 收到；其余单方 `assignee` 规则都在派发之后，但账不拒绝顺序错乱的记录，缺少 `dispatched` 时 assignee 为空，同样由 owner 接手。`previous` 和 `dependency-waiting` 已写 owner，fallback 只做去重；`issue-state` 中 `by: assignee` 的条目作用域检查、内容检查和等待类异常共用此解析。事件通知不属于异常接收者解析，不受影响。
 

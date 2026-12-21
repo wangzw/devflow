@@ -272,7 +272,7 @@ engineer 一直没有答复的，先换 engineer，由接手的确认单元在�
 | `wait-conflict-ended`：等冲突的条目已经结束 | 先查清。冲突已经结束、可以开工或上车的，用 `ledger.end_wait` 结束等待记录，告诉 engineer 开工、上车或交出工作项；不再需要等的也结束；仍要等的，结束原来的记录，按现在的冲突条目另登记一条，确有原因继续等这条记录的，用 `reconcile.dismiss` 说明原因，之后不再为这条记录提出这一种异常。等的条目是工作项，而它所属的单元已经结束的，也算结束 |
 | `wait-load-idle`：本机账上没有进行中的单元或工作项，等负载的记录还开着 | 先查清：账外的程序仍占着本机、需要继续等的，用 `reconcile.dismiss` 说明原因，之后不再为这条记录提出这一种异常；本机确实空闲、可以开工或交出工作项的，用 `ledger.end_wait` 结束等待，告诉 engineer 开工或交出工作项 |
 | `wait-overdue`：等待记录开着超过规则文件写的时限 | 先查清：等答复的，先重发消息，或者作为被问的会话尽快答复并结束；仍要等的用 `reconcile.dismiss` 说明原因，说明之后重新计时；条件满足、可以开工上车或不再需要等的，用 `ledger.end_wait` 结束等待，告诉 engineer 开工、上车或交出工作项 |
-| `overdue`：单元建立或重新开始之后很久没有派发 | 派发，或者说明在等什么；等待记录不暂停这个时限，不能代替派发。单元派发前没有 assignee，`created/reopened -> dispatched` 的 6 倍时限也发给 owner，由 architect 查看和处理 |
+| `overdue`：单元建立或重新开始之后很久没有派发 | 派发，或者说明在等什么；等待记录不暂停这个时限，不能代替派发。没有 assignee 的单元，派发前 `created/reopened -> dispatched` 的 6 倍时限也发给 owner，由 architect 查看和处理 |
 | `overdue`：派发之后很久没有开工 | 问 engineer 原因；因负载、冲突或外部条件等待而没有登记的，让它登记对应的等待记录；忙不过来的，可以换一个 engineer。等待记录不暂停这个时限 |
 | `overdue`：送审之后很久没有结论 | 完成评审 |
 | `overdue`：单元停在 engineer 手上太久 | 联系它；没有回应的，换一个 engineer |

@@ -95,7 +95,7 @@
 
 ### REQ-notice-011
 
-对账发现异常时，系统必须通知这种异常规定的接收者。条目作用域的异常要求 `assignee` 而条目没有 `assignee` 时，发给条目的 owner，不因为缺少 assignee 跳过；规则同时要求 owner 和 assignee，或者两者是同一个会话时，只通知一次。
+对账发现异常时，系统必须通知这种异常规定的接收者。条目作用域的异常要求 `assignee` 而条目没有 `assignee` 时，发给条目的 owner，不因为缺少 assignee 跳过；规则同时要求 owner 和 assignee，或者两者是同一个会话时，同一个会话只通知一次。
 
 - **验收**：单元已落地而 issue 一直没有关，engineer-1 收到通知；没有登记的 issue，本项目所有条目的 owner 收到；派发前还没有 assignee 的单元，建立或重新开始满 6 倍时限没有派发，architect-a 收到通知。
 - **状态**：已实现
