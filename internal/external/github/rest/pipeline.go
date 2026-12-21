@@ -23,6 +23,7 @@ type pageResponse struct {
 	Header   http.Header
 	Body     []byte
 	Link     string
+	Next     string
 	FinalURL *url.URL
 
 	token string
@@ -36,14 +37,14 @@ func parseAPIMessage(body []byte) string {
 	return message
 }
 
-func (v *clientView) beginExternalRequest(path string) (int, error) {
-	turn, err := v.factory.admission.beginExternal()
+func (c *Core) beginExternalRequest(path string) (int, error) {
+	turn, err := c.admission.beginExternal()
 	if err == nil {
 		return turn, nil
 	}
 	var rl *externalRateLimit
 	if errors.As(err, &rl) && rl != nil {
-		now := v.factory.now()
+		now := c.now()
 		retryAfter := rl.until.Sub(now)
 		if retryAfter < 0 {
 			retryAfter = 0
@@ -59,8 +60,8 @@ func (v *clientView) beginExternalRequest(path string) (int, error) {
 	return 0, err
 }
 
-func (v *clientView) checkExternalCredential(token, path string) (uint64, error) {
-	probe, blocked := v.factory.admission.credentialProbe(token)
+func (c *Core) checkExternalCredential(token, path string) (uint64, error) {
+	probe, blocked := c.admission.credentialProbe(token)
 	if blocked {
 		return 0, &Error{
 			Kind:    Auth,
@@ -77,39 +78,39 @@ type requestAttempt struct {
 	turn            int
 }
 
-func (v *clientView) beginRequestAttempt(ctx context.Context, method, path string) (requestAttempt, error) {
-	if v.factory.policy.callerEndedContext {
+func (c *Core) beginRequestAttempt(ctx context.Context, method, path string, tick *tickCounter) (requestAttempt, error) {
+	if c.policy.callerEndedContext {
 		if err := checkExternalCallerContext(ctx, path); err != nil {
 			return requestAttempt{}, err
 		}
 	}
-	if !v.factory.policy.waitOnRateLimit {
-		if _, err := v.beginExternalRequest(path); err != nil {
+	if !c.policy.waitOnRateLimit {
+		if _, err := c.beginExternalRequest(path); err != nil {
 			return requestAttempt{}, err
 		}
 	}
-	token, err := v.token(ctx)
+	token, err := c.token(ctx)
 	if err != nil {
 		return requestAttempt{}, err
 	}
-	credentialProbe, err := v.checkExternalCredential(token, path)
+	credentialProbe, err := c.checkExternalCredential(token, path)
 	if err != nil {
 		return requestAttempt{}, err
 	}
-	probe, err := v.acquire(ctx, method)
+	probe, err := c.acquire(ctx, method, tick)
 	if err != nil {
 		if credentialProbe != 0 {
-			v.factory.admission.releaseCredentialProbe(credentialProbe)
+			c.admission.releaseCredentialProbe(credentialProbe)
 		}
 		return requestAttempt{}, err
 	}
-	turn, err := v.beginExternalRequest(path)
+	turn, err := c.beginExternalRequest(path)
 	if err != nil {
 		if probe != nil {
-			v.factory.admission.recordAborted(probe)
+			c.admission.recordAborted(probe)
 		}
 		if credentialProbe != 0 {
-			v.factory.admission.releaseCredentialProbe(credentialProbe)
+			c.admission.releaseCredentialProbe(credentialProbe)
 		}
 		return requestAttempt{}, err
 	}
@@ -121,14 +122,14 @@ func (v *clientView) beginRequestAttempt(ctx context.Context, method, path strin
 	}, nil
 }
 
-func (v *clientView) rateLimitError(rl *externalRateLimit, status int, header http.Header, body []byte, token string, now time.Time) *Error {
+func (c *Core) rateLimitError(rl *externalRateLimit, status int, header http.Header, body []byte, token string, now time.Time) *Error {
 	remaining := rl.until.Sub(now)
 	if remaining < 0 {
 		remaining = 0
 	}
 	classified := scrubError(classifyHTTP(status, header, body, now), token)
 	classified.Kind = RateLimited
-	if !v.factory.admission.externalRateLimit {
+	if !c.admission.externalRateLimit {
 		return classified
 	}
 	switch {
@@ -145,27 +146,27 @@ func (v *clientView) rateLimitError(rl *externalRateLimit, status int, header ht
 	return classified
 }
 
-func (v *clientView) observeAttempt(ac requestAttempt, status int, header http.Header, body []byte, at time.Time, credentialStatus bool) *Error {
-	return v.observeAttemptWithPartial(ac, status, header, body, at, credentialStatus, false)
+func (c *Core) observeAttempt(ac requestAttempt, status int, header http.Header, body []byte, at time.Time, credentialStatus bool) *Error {
+	return c.observeAttemptWithPartial(ac, status, header, body, at, credentialStatus, false)
 }
 
-func (v *clientView) observeAttemptPartial(ac requestAttempt, status int, header http.Header, body []byte, at time.Time, credentialStatus bool) *Error {
-	return v.observeAttemptWithPartial(ac, status, header, body, at, credentialStatus, true)
+func (c *Core) observeAttemptPartial(ac requestAttempt, status int, header http.Header, body []byte, at time.Time, credentialStatus bool) *Error {
+	return c.observeAttemptWithPartial(ac, status, header, body, at, credentialStatus, true)
 }
 
-func (v *clientView) observeAttemptWithPartial(ac requestAttempt, status int, header http.Header, body []byte, at time.Time, credentialStatus, partial bool) *Error {
-	rl := v.factory.admission.observeRequestResponse(ac.turn, status, header, body, at, partial)
+func (c *Core) observeAttemptWithPartial(ac requestAttempt, status int, header http.Header, body []byte, at time.Time, credentialStatus, partial bool) *Error {
+	rl := c.admission.observeRequestResponse(ac.turn, status, header, body, at, partial)
 	if credentialStatus {
-		v.factory.admission.observeCredentialStatus(ac.token, status, ac.credentialProbe)
+		c.admission.observeCredentialStatus(ac.token, status, ac.credentialProbe)
 	}
 	if rl == nil {
 		return nil
 	}
-	return v.rateLimitError(rl, status, header, body, ac.token, v.factory.now())
+	return c.rateLimitError(rl, status, header, body, ac.token, c.now())
 }
 
-func (v *clientView) externalPauseRateLimitError(status int, now time.Time) *Error {
-	until, paused := v.factory.admission.externalPause()
+func (c *Core) externalPauseRateLimitError(status int, now time.Time) *Error {
+	until, paused := c.admission.externalPause()
 	if !paused {
 		return nil
 	}
@@ -182,45 +183,61 @@ func (v *clientView) externalPauseRateLimitError(status int, now time.Time) *Err
 	}
 }
 
-func (v *clientView) observeRedirectAttempt(ac requestAttempt, status int, header http.Header) error {
-	now := v.factory.now()
-	rl := v.factory.admission.observeRequestResponse(ac.turn, status, header, nil, now, false)
+func (c *Core) observeRedirectAttempt(ac requestAttempt, status int, header http.Header) error {
+	now := c.now()
+	rl := c.admission.observeRequestResponse(ac.turn, status, header, nil, now, false)
 	if rl != nil {
-		return v.rateLimitError(rl, status, header, nil, ac.token, now)
+		return c.rateLimitError(rl, status, header, nil, ac.token, now)
 	}
-	if err := v.externalPauseRateLimitError(status, now); err != nil {
+	if err := c.externalPauseRateLimitError(status, now); err != nil {
 		return err
 	}
-	if err := v.redirectRateLimitError(status, now); err != nil {
+	if err := c.redirectRateLimitError(status, now); err != nil {
 		return err
 	}
 	return nil
 }
 
-func (v *clientView) getPage(ctx context.Context, method string, pageURL *url.URL, conditional bool, opts ...requestOption) (pageResponse, error) {
+func (c *Core) getPage(ctx context.Context, method string, pageURL *url.URL, conditional bool, tick *tickCounter, opts ...requestOption) (pageResponse, error) {
 	options := resolveRequestOptions(opts)
-	attempts := v.factory.policy.maxAttempts
+	attempts := c.policy.maxAttempts
 	if attempts <= 0 {
 		attempts = 1
 	}
 	for attempt := 0; attempt < attempts; attempt++ {
-		ac, err := v.beginRequestAttempt(ctx, method, pageURL.Path)
+		ac, err := c.beginRequestAttempt(ctx, method, pageURL.Path, tick)
 		if err != nil {
 			return pageResponse{}, err
 		}
-		page, retry, err := v.getPageAttempt(ctx, method, pageURL, conditional, options, ac, attempt, attempts)
+		page, retry, err := c.getPageAttempt(ctx, method, pageURL, conditional, options, ac, attempt, attempts)
 		if ac.credentialProbe != 0 {
-			v.factory.admission.releaseCredentialProbe(ac.credentialProbe)
+			c.admission.releaseCredentialProbe(ac.credentialProbe)
 		}
 		if retry {
 			continue
 		}
-		return page, err
+		if err != nil {
+			return pageResponse{}, err
+		}
+		base := page.FinalURL
+		if base == nil {
+			base = pageURL
+		}
+		next, linkErr := resolveNextLinkHeader(page.Link, base)
+		if linkErr != nil {
+			return pageResponse{}, scrubError(&Error{
+				Kind:    GitHub,
+				Status:  page.Status,
+				Message: "invalid Link header: " + linkErr.Error(),
+			}, page.token)
+		}
+		page.Next = next
+		return page, nil
 	}
 	return pageResponse{}, &Error{Kind: GitHub, Message: "GitHub request failed"}
 }
 
-func (v *clientView) getPageAttempt(ctx context.Context, method string, pageURL *url.URL, conditional bool, options requestOptions, ac requestAttempt, attempt, attempts int) (pageResponse, bool, error) {
+func (c *Core) getPageAttempt(ctx context.Context, method string, pageURL *url.URL, conditional bool, options requestOptions, ac requestAttempt, attempt, attempts int) (pageResponse, bool, error) {
 	rawURL := pageURL.String()
 	keyPath := pageURL.EscapedPath()
 	keyQuery := pageURL.Query()
@@ -232,45 +249,45 @@ func (v *clientView) getPageAttempt(ctx context.Context, method string, pageURL 
 	)
 	if conditional {
 		key = cacheKey(ac.token, http.MethodGet, keyPath, keyQuery)
-		cached, hasCache = v.factory.cache.get(key)
+		cached, hasCache = c.cache.get(key)
 		if hasCache && cached.ETag != "" {
 			ifNone = cached.ETag
 		}
 	}
-	timer := v.beginRequest(method)
-	result := v.sendReadHTTP(ctx, rawURL, ac.token, ifNone, func(status int, header http.Header) error {
-		return v.observeRedirectAttempt(ac, status, header)
+	timer := c.beginRequest(method)
+	result := c.sendReadHTTP(ctx, rawURL, ac.token, ifNone, func(status int, header http.Header) error {
+		return c.observeRedirectAttempt(ac, status, header)
 	})
-	end := v.factory.now()
+	end := c.now()
 	resp := result.response
 	if result.err != nil {
 		sendErr := result.err
-		if !v.factory.policy.callerEndedContext && errors.Is(sendErr, context.Canceled) {
+		if !c.policy.callerEndedContext && errors.Is(sendErr, context.Canceled) {
 			timer.finish(false, end)
-			v.factory.admission.recordAborted(ac.probe)
+			c.admission.recordAborted(ac.probe)
 			return pageResponse{}, false, sendErr
 		}
 		if result.redirectErr {
 			var apiErr *Error
 			if errors.As(sendErr, &apiErr) {
-				if rlErr := v.observeAttemptPartial(ac, apiErr.Status, nil, nil, end, true); rlErr != nil {
+				if rlErr := c.observeAttemptPartial(ac, apiErr.Status, nil, nil, end, true); rlErr != nil {
 					timer.finishOutcome(errorOutcome(rlErr, options), end)
 					return pageResponse{}, false, rlErr
 				}
 				timer.finishOutcome(errorOutcome(apiErr, options), end)
 			} else {
-				if rlErr := v.observeAttempt(ac, 0, nil, nil, end, true); rlErr != nil {
+				if rlErr := c.observeAttempt(ac, 0, nil, nil, end, true); rlErr != nil {
 					timer.finishOutcome(errorOutcome(rlErr, options), end)
 					return pageResponse{}, false, rlErr
 				}
-				if v.factory.policy.callerEndedContext && ctx != nil && ctx.Err() != nil {
+				if c.policy.callerEndedContext && ctx != nil && ctx.Err() != nil {
 					timer.finish(false, end)
 					return pageResponse{}, false, sendErr
 				}
 				if errors.Is(sendErr, context.Canceled) {
-					v.factory.admission.recordAborted(ac.probe)
+					c.admission.recordAborted(ac.probe)
 				} else {
-					v.factory.admission.recordTransportError()
+					c.admission.recordTransportError()
 				}
 				timer.finish(false, end)
 			}
@@ -278,8 +295,8 @@ func (v *clientView) getPageAttempt(ctx context.Context, method string, pageURL 
 		}
 		if tooLarge := responseBodyTooLarge(sendErr); tooLarge != nil {
 			if resp.Status != 0 {
-				rlErr := v.observeAttemptPartial(ac, resp.Status, resp.Header, nil, end, true)
-				if v.factory.policy.callerEndedContext && ctx != nil && ctx.Err() != nil {
+				rlErr := c.observeAttemptPartial(ac, resp.Status, resp.Header, nil, end, true)
+				if c.policy.callerEndedContext && ctx != nil && ctx.Err() != nil {
 					timer.finish(false, end)
 					return pageResponse{}, false, callerEndedReadError(ctx, pageURL.Path)
 				}
@@ -289,67 +306,67 @@ func (v *clientView) getPageAttempt(ctx context.Context, method string, pageURL 
 				}
 				classified := scrubError(tooLarge, ac.token)
 				if resp.Status >= 200 && resp.Status < 300 {
-					v.factory.admission.recordTransportError()
+					c.admission.recordTransportError()
 					timer.finish(false, end)
 				} else {
 					timer.finishOutcome(errorOutcome(classified, options), end)
 				}
 				return pageResponse{}, false, classified
 			}
-			if rlErr := v.observeAttempt(ac, 0, nil, nil, end, true); rlErr != nil {
+			if rlErr := c.observeAttempt(ac, 0, nil, nil, end, true); rlErr != nil {
 				timer.finishOutcome(errorOutcome(rlErr, options), end)
 				return pageResponse{}, false, rlErr
 			}
-			v.factory.admission.recordTransportError()
+			c.admission.recordTransportError()
 			timer.finishOutcome(errorOutcome(scrubError(tooLarge, ac.token), options), end)
 			return pageResponse{}, false, scrubError(tooLarge, ac.token)
 		}
 		if resp.Status != 0 {
-			if v.factory.policy.callerEndedContext && ctx != nil && ctx.Err() != nil {
+			if c.policy.callerEndedContext && ctx != nil && ctx.Err() != nil {
 				timer.finish(false, end)
-				_ = v.observeAttemptPartial(ac, resp.Status, resp.Header, resp.Body, end, true)
+				_ = c.observeAttemptPartial(ac, resp.Status, resp.Header, resp.Body, end, true)
 				return pageResponse{}, false, callerEndedReadError(ctx, pageURL.Path)
 			}
-			if rlErr := v.observeAttemptPartial(ac, resp.Status, resp.Header, resp.Body, end, true); rlErr != nil {
+			if rlErr := c.observeAttemptPartial(ac, resp.Status, resp.Header, resp.Body, end, true); rlErr != nil {
 				timer.finishOutcome(errorOutcome(rlErr, options), end)
 				return pageResponse{}, false, rlErr
 			}
 			if resp.Status >= 200 && resp.Status < 300 {
 				if errors.Is(sendErr, context.Canceled) {
-					v.factory.admission.recordAborted(ac.probe)
+					c.admission.recordAborted(ac.probe)
 				} else {
-					v.factory.admission.recordTransportError()
+					c.admission.recordTransportError()
 				}
 				timer.finish(false, end)
-				if result.retryable && v.factory.policy.retryTransportError && attempt+1 < attempts {
+				if result.retryable && c.policy.retryTransportError && attempt+1 < attempts {
 					return pageResponse{}, true, nil
 				}
 				return pageResponse{}, false, sendErr
 			}
 			classified := scrubError(classifyHTTP(resp.Status, resp.Header, resp.Body, end), ac.token)
 			timer.finishOutcome(errorOutcome(classified, options), end)
-			if resp.Status >= 500 && v.factory.policy.retryServerError && result.retryable && attempt+1 < attempts {
+			if resp.Status >= 500 && c.policy.retryServerError && result.retryable && attempt+1 < attempts {
 				return pageResponse{}, true, nil
 			}
 			return pageResponse{}, false, classified
 		}
-		if v.factory.policy.callerEndedContext && ctx != nil && ctx.Err() != nil {
+		if c.policy.callerEndedContext && ctx != nil && ctx.Err() != nil {
 			timer.finish(false, end)
-			_ = v.observeAttempt(ac, 0, nil, nil, end, true)
+			_ = c.observeAttempt(ac, 0, nil, nil, end, true)
 			return pageResponse{}, false, sendErr
 		}
-		if rlErr := v.observeAttempt(ac, 0, nil, nil, end, true); rlErr != nil {
+		if rlErr := c.observeAttempt(ac, 0, nil, nil, end, true); rlErr != nil {
 			timer.finishOutcome(errorOutcome(rlErr, options), end)
 			return pageResponse{}, false, rlErr
 		}
 		if errors.Is(sendErr, context.Canceled) {
 			timer.finish(false, end)
-			v.factory.admission.recordAborted(ac.probe)
+			c.admission.recordAborted(ac.probe)
 			return pageResponse{}, false, sendErr
 		}
-		v.factory.admission.recordTransportError()
+		c.admission.recordTransportError()
 		timer.finish(false, end)
-		if result.retryable && v.factory.policy.retryTransportError && attempt+1 < attempts {
+		if result.retryable && c.policy.retryTransportError && attempt+1 < attempts {
 			return pageResponse{}, true, nil
 		}
 		return pageResponse{}, false, sendErr
@@ -360,7 +377,7 @@ func (v *clientView) getPageAttempt(ctx context.Context, method string, pageURL 
 	} else {
 		timer.finishOutcome(responseOutcome(resp.Status, resp.Header, resp.Body, end, options), end)
 	}
-	if rlErr := v.observeAttempt(ac, resp.Status, resp.Header, resp.Body, end, true); rlErr != nil {
+	if rlErr := c.observeAttempt(ac, resp.Status, resp.Header, resp.Body, end, true); rlErr != nil {
 		return pageResponse{}, false, rlErr
 	}
 
@@ -386,7 +403,7 @@ func (v *clientView) getPageAttempt(ctx context.Context, method string, pageURL 
 		}
 		if updated, ok := updatedLinkHeader(resp.Header, base); ok {
 			link = updated
-			v.factory.cache.put(key, cacheEntry{
+			c.cache.put(key, cacheEntry{
 				ETag: cached.ETag,
 				Link: link,
 				Body: cached.Body,
@@ -406,16 +423,16 @@ func (v *clientView) getPageAttempt(ctx context.Context, method string, pageURL 
 		switch {
 		case resp.Status >= 200 && resp.Status < 300:
 			if etag := headerValue(resp.Header, "ETag"); etag != "" {
-				v.factory.cache.put(key, cacheEntry{
+				c.cache.put(key, cacheEntry{
 					ETag: etag,
 					Link: linkHeader(resp.Header),
 					Body: resp.Body,
 				})
 			} else {
-				v.factory.cache.delete(key)
+				c.cache.delete(key)
 			}
 		case resp.Status == http.StatusNotFound:
-			v.factory.cache.delete(key)
+			c.cache.delete(key)
 		}
 	}
 
@@ -434,23 +451,23 @@ func (v *clientView) getPageAttempt(ctx context.Context, method string, pageURL 
 	if classified.Kind == RateLimited {
 		return pageResponse{}, false, classified
 	}
-	if resp.Status >= 500 && v.factory.policy.retryServerError && attempt+1 < attempts {
+	if resp.Status >= 500 && c.policy.retryServerError && attempt+1 < attempts {
 		return pageResponse{}, true, nil
 	}
 	return pageResponse{}, false, classified
 }
 
-func (v *clientView) getJSON(ctx context.Context, method, path string, query url.Values, conditional bool, out any, opts ...requestOption) error {
-	_, err := v.getJSONToken(ctx, method, path, query, conditional, out, opts...)
+func (c *Core) getJSON(ctx context.Context, tick *tickCounter, method, path string, query url.Values, conditional bool, out any, opts ...requestOption) error {
+	_, err := c.getJSONToken(ctx, tick, method, path, query, conditional, out, opts...)
 	return err
 }
 
-func (v *clientView) getJSONToken(ctx context.Context, method, path string, query url.Values, conditional bool, out any, opts ...requestOption) (string, error) {
-	pageURL, err := v.factory.buildURL(path, query)
+func (c *Core) getJSONToken(ctx context.Context, tick *tickCounter, method, path string, query url.Values, conditional bool, out any, opts ...requestOption) (string, error) {
+	pageURL, err := c.buildURL(path, query)
 	if err != nil {
 		return "", err
 	}
-	page, err := v.getPage(ctx, method, pageURL, conditional, opts...)
+	page, err := c.getPage(ctx, method, pageURL, conditional, tick, opts...)
 	if err != nil {
 		return "", err
 	}
@@ -463,8 +480,8 @@ func (v *clientView) getJSONToken(ctx context.Context, method, path string, quer
 	return page.token, nil
 }
 
-func (v *clientView) buildWriteRequest(path string, query url.Values, body any) (string, []byte, error) {
-	requestURL, err := v.factory.buildURL(path, query)
+func (c *Core) buildWriteRequest(path string, query url.Values, body any) (string, []byte, error) {
+	requestURL, err := c.buildURL(path, query)
 	if err != nil {
 		return "", nil, err
 	}
@@ -478,84 +495,92 @@ func (v *clientView) buildWriteRequest(path string, query url.Values, body any) 
 	return requestURL.String(), bodyBytes, nil
 }
 
-func (v *clientView) doWrite(ctx context.Context, method, httpMethod, path string, query url.Values, body any, retry bool) (httpResponse, error) {
-	if err := v.requireWrites(); err != nil {
+func (c *Core) doWrite(ctx context.Context, tick *tickCounter, method, httpMethod, path string, query url.Values, body any, retry bool) (httpResponse, error) {
+	if err := c.requireWrites(); err != nil {
 		return httpResponse{}, err
 	}
-	rawURL, bodyBytes, err := v.buildWriteRequest(path, query, body)
+	rawURL, bodyBytes, err := c.buildWriteRequest(path, query, body)
 	if err != nil {
 		return httpResponse{}, err
 	}
 	attempts := 1
 	switch {
 	case retry:
-		attempts = v.factory.policy.maxAttempts
+		attempts = c.policy.maxAttempts
 	case method == "RerunFailedJobs":
-		attempts = v.factory.policy.rerunFailedJobsAttempts
+		attempts = c.policy.rerunFailedJobsAttempts
 	}
 	if attempts <= 0 {
 		attempts = 1
 	}
 	var last httpResponse
 	for attempt := 0; attempt < attempts; attempt++ {
-		token, err := v.token(ctx)
+		token, err := c.token(ctx)
 		if err != nil {
 			return httpResponse{}, err
 		}
-		probe, err := v.acquire(ctx, method)
+		probe, err := c.acquire(ctx, method, tick)
 		if err != nil {
 			return httpResponse{}, err
 		}
-		timer := v.beginRequest(method)
-		resp, sendErr, retryable := v.sendHTTP(ctx, v.factory.httpClient, httpMethod, rawURL, bodyBytes, token, "")
-		end := v.factory.now()
+		timer := c.beginRequest(method)
+		resp, sendErr, retryable := c.sendHTTP(ctx, c.httpClient, httpMethod, rawURL, bodyBytes, token, "")
+		end := c.now()
 		if sendErr != nil {
 			timer.finish(false, end)
 			if errors.Is(sendErr, context.Canceled) {
-				v.factory.admission.recordAborted(probe)
+				c.admission.recordAborted(probe)
 				return httpResponse{}, sendErr
 			}
 			if tooLarge := responseBodyTooLarge(sendErr); tooLarge != nil {
 				if resp.Status >= 200 && resp.Status < 300 {
-					v.factory.admission.recordTransportError()
+					c.admission.recordTransportError()
 				} else if resp.Status != 0 {
-					v.factory.admission.observeResponse(resp.Status, resp.Header, nil, end)
+					c.admission.observeResponse(resp.Status, resp.Header, nil, end)
 				} else {
-					v.factory.admission.recordTransportError()
+					c.admission.recordTransportError()
 				}
 				return httpResponse{}, scrubError(tooLarge, token)
 			}
 			if isRedirectResponseStatus(resp.Status) {
-				v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
+				c.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
 				return httpResponse{}, sendErr
 			}
 			if resp.Status >= 200 && resp.Status < 300 {
-				v.factory.admission.recordTransportError()
-				if retryable && v.factory.policy.retryTransportError && attempt+1 < attempts {
+				c.admission.recordTransportError()
+				if retryable && c.policy.retryTransportError && attempt+1 < attempts {
 					continue
 				}
 				return httpResponse{}, sendErr
 			}
 			if resp.Status != 0 {
-				v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
-				if resp.Status >= 500 && v.factory.policy.retryServerError && retryable && attempt+1 < attempts {
+				c.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
+				if resp.Status >= 500 && c.policy.retryServerError && retryable && attempt+1 < attempts {
 					continue
 				}
 				return resp, nil
 			}
-			v.factory.admission.recordTransportError()
-			if retryable && v.factory.policy.retryTransportError && attempt+1 < attempts {
+			c.admission.recordTransportError()
+			if retryable && c.policy.retryTransportError && attempt+1 < attempts {
 				continue
 			}
 			return httpResponse{}, sendErr
 		}
 		timer.finish(requestOutcomeOK(resp.Status), end)
-		v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
+		c.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
 		last = resp
-		if resp.Status >= 500 && v.factory.policy.retryServerError && attempt+1 < attempts {
+		if resp.Status >= 500 && c.policy.retryServerError && attempt+1 < attempts {
 			continue
 		}
 		return resp, nil
 	}
 	return last, nil
+}
+
+func (v *clientView) getJSON(ctx context.Context, method, path string, query url.Values, conditional bool, out any, opts ...requestOption) error {
+	return v.factory.getJSON(ctx, v.tick, method, path, query, conditional, out, opts...)
+}
+
+func (v *clientView) doWrite(ctx context.Context, method, httpMethod, path string, query url.Values, body any, retry bool) (httpResponse, error) {
+	return v.factory.doWrite(ctx, v.tick, method, httpMethod, path, query, body, retry)
 }

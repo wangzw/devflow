@@ -39,22 +39,13 @@ func (c *Core) ReadPage(ctx context.Context, path string, query url.Values, opts
 	if err != nil {
 		return Page{}, err
 	}
-	view := &clientView{factory: &factory{Core: c}}
-	result, err := view.getPage(ctx, "GET", target, opts.Conditional)
+	result, err := c.getPage(ctx, "GET", target, opts.Conditional, nil)
 	if err != nil {
 		return Page{}, err
 	}
-	base := result.FinalURL
-	if base == nil {
-		base = target
-	}
-	next, err := resolveNextLinkHeader(result.Link, base)
-	if err != nil {
-		return Page{}, scrubError(&Error{Kind: GitHub, Status: result.Status, Message: "invalid Link header: " + err.Error()}, result.token)
-	}
 	return Page{
 		Body:     result.Body,
-		Next:     next,
+		Next:     result.Next,
 		Modified: result.Status >= 200 && result.Status < 300,
 	}, nil
 }

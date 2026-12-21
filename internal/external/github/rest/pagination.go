@@ -14,8 +14,8 @@ const (
 	maxListPages = 50
 )
 
-func (v *clientView) listJSON(ctx context.Context, method, path string, query url.Values, conditional bool, onPage func([]byte) error) error {
-	return v.listJSONWithTokens(ctx, method, path, query, conditional, func(body []byte, _ string) error {
+func (c *Core) listJSON(ctx context.Context, tick *tickCounter, method, path string, query url.Values, conditional bool, onPage func([]byte) error) error {
+	return c.listJSONWithTokens(ctx, tick, method, path, query, conditional, func(body []byte, _ string) error {
 		if onPage == nil {
 			return nil
 		}
@@ -23,13 +23,13 @@ func (v *clientView) listJSON(ctx context.Context, method, path string, query ur
 	})
 }
 
-func (v *clientView) listJSONWithTokens(ctx context.Context, method, path string, query url.Values, conditional bool, onPage func([]byte, string) error) error {
-	pageURL, err := v.factory.buildURL(path, withPerPage(query))
+func (c *Core) listJSONWithTokens(ctx context.Context, tick *tickCounter, method, path string, query url.Values, conditional bool, onPage func([]byte, string) error) error {
+	pageURL, err := c.buildURL(path, withPerPage(query))
 	if err != nil {
 		return err
 	}
 	for page := 1; page <= maxListPages; page++ {
-		result, err := v.getPage(ctx, method, pageURL, conditional)
+		result, err := c.getPage(ctx, method, pageURL, conditional, tick)
 		if err != nil {
 			return err
 		}
@@ -42,14 +42,13 @@ func (v *clientView) listJSONWithTokens(ctx context.Context, method, path string
 				return scrubError(&Error{Kind: GitHub, Status: result.Status, Message: pageErr.Error()}, result.token)
 			}
 		}
-		nextRef := parseNextLink(result.Link)
-		if nextRef == "" {
+		if result.Next == "" {
 			return nil
 		}
 		if page == maxListPages {
 			return &Error{Kind: GitHub, Message: "pagination exceeded 50 pages"}
 		}
-		nextURL, err := resolveNextLink(pageURL, nextRef)
+		nextURL, err := url.Parse(result.Next)
 		if err != nil {
 			return scrubError(&Error{Kind: GitHub, Message: "invalid Link header: " + err.Error()}, result.token)
 		}
@@ -84,9 +83,14 @@ func resolveNextLink(current *url.URL, ref string) (*url.URL, error) {
 	if resolved.Scheme == "" || resolved.Host == "" {
 		return nil, errors.New("missing host")
 	}
+	if resolved.User != nil {
+		return nil, errors.New("link URL cannot contain user information")
+	}
 	if !sameOrigin(current, resolved) {
 		return nil, errors.New("cross-origin Link")
 	}
+	resolved.Fragment = ""
+	resolved.RawFragment = ""
 	return resolved, nil
 }
 
@@ -186,4 +190,8 @@ func parseLinkEntry(entry string) (string, string, bool) {
 		rel = value
 	}
 	return ref, rel, true
+}
+
+func (v *clientView) listJSON(ctx context.Context, method, path string, query url.Values, conditional bool, onPage func([]byte) error) error {
+	return v.factory.listJSON(ctx, v.tick, method, path, query, conditional, onPage)
 }

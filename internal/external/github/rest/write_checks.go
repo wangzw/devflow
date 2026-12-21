@@ -21,7 +21,7 @@ type writeChecksClosePullRequestPayload struct {
 }
 
 func (v *clientView) EnsureCheckRequest(ctx context.Context, req CheckRequest) (CheckRequestRef, error) {
-	if err := v.requireWrites(); err != nil {
+	if err := v.factory.requireWrites(); err != nil {
 		return CheckRequestRef{}, err
 	}
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/pulls"
@@ -49,7 +49,7 @@ func (v *clientView) EnsureCheckRequest(ctx context.Context, req CheckRequest) (
 			Base:  req.BaseBranch,
 			Body:  req.Body,
 		}
-		resp, err := v.doWrite(ctx, "EnsureCheckRequest", http.MethodPost, path, nil, payload, false)
+		resp, err := v.factory.doWrite(ctx, v.tick, "EnsureCheckRequest", http.MethodPost, path, nil, payload, false)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				return CheckRequestRef{}, err
@@ -112,12 +112,12 @@ func (v *clientView) EnsureCheckRequest(ctx context.Context, req CheckRequest) (
 }
 
 func (v *clientView) CloseCheckRequest(ctx context.Context, number int) error {
-	if err := v.requireWrites(); err != nil {
+	if err := v.factory.requireWrites(); err != nil {
 		return err
 	}
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/pulls/" + strconv.Itoa(number)
 	payload := writeChecksClosePullRequestPayload{State: "closed"}
-	resp, err := v.doWrite(ctx, "CloseCheckRequest", http.MethodPatch, path, nil, payload, true)
+	resp, err := v.factory.doWrite(ctx, v.tick, "CloseCheckRequest", http.MethodPatch, path, nil, payload, true)
 	if err != nil {
 		return err
 	}
@@ -128,11 +128,11 @@ func (v *clientView) CloseCheckRequest(ctx context.Context, number int) error {
 }
 
 func (v *clientView) DeleteBranch(ctx context.Context, branch string) error {
-	if err := v.requireWrites(); err != nil {
+	if err := v.factory.requireWrites(); err != nil {
 		return err
 	}
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/git/refs/heads/" + writeChecksEncodeBranchPath(branch)
-	resp, err := v.doWrite(ctx, "DeleteBranch", http.MethodDelete, path, nil, nil, true)
+	resp, err := v.factory.doWrite(ctx, v.tick, "DeleteBranch", http.MethodDelete, path, nil, nil, true)
 	if err != nil {
 		return err
 	}
@@ -151,7 +151,7 @@ func (v *clientView) DeleteBranch(ctx context.Context, branch string) error {
 func (v *clientView) writeChecksListOpenPullRequests(ctx context.Context, path string, query url.Values) ([]pullRequest, []string, error) {
 	var prs []pullRequest
 	var tokens []string
-	err := v.listJSONWithTokens(ctx, "EnsureCheckRequest", path, query, false, func(body []byte, token string) error {
+	err := v.factory.listJSONWithTokens(ctx, v.tick, "EnsureCheckRequest", path, query, false, func(body []byte, token string) error {
 		if token != "" {
 			tokens = append(tokens, token)
 		}

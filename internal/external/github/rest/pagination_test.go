@@ -328,3 +328,142 @@ func TestResolveNextLinkChecksOrigin(t *testing.T) {
 		})
 	}
 }
+
+// TestPaginationLinkParsing checks case-insensitive rel="next" parsing across
+// header values, quotes, whitespace, commas, and multiple rel tokens.
+func TestPaginationLinkParsing(t *testing.T) {
+	cases := []struct {
+		name   string
+		header string
+		want   string
+	}{
+		{name: "case insensitive quoted", header: `</a?page=2>; REL="NEXT"`, want: "/a?page=2"},
+		{name: "unquoted", header: `</a?page=2>; rel=next`, want: "/a?page=2"},
+		{name: "multiple rel tokens", header: `</a?page=2>; rel="prev next"`, want: "/a?page=2"},
+		{name: "spaces around equals and value", header: `</a?page=2>; rel = " next "`, want: "/a?page=2"},
+		{name: "quoted comma parameter", header: `</a?page=2>; title="x,y"; rel="next"`, want: "/a?page=2"},
+		{name: "comma inside url", header: `</a?tags=x,y>; rel="next"`, want: "/a?tags=x,y"},
+		{name: "second entry", header: `</prev>; rel="prev", </a?page=2>; rel="next"`, want: "/a?page=2"},
+		{name: "case insensitive key", header: `</a?page=2>; ReL="NeXt"`, want: "/a?page=2"},
+		{name: "last only", header: `</a?page=9>; rel="last"`, want: ""},
+		{name: "empty", header: ``, want: ""},
+		{name: "malformed", header: `rel="next"`, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseNextLink(tc.header); got != tc.want {
+				t.Fatalf("parseNextLink(%q) = %q, want %q", tc.header, got, tc.want)
+			}
+		})
+	}
+
+	header := http.Header{}
+	header["link"] = []string{`</a?page=1>; rel="prev"`}
+	header.Add("Link", `</a?page=2>; rel="NEXT"`)
+	if got := parseNextLink(linkHeader(header)); got != "/a?page=2" {
+		t.Fatalf("parseNextLink(multi-value header) = %q, want /a?page=2", got)
+	}
+}
+
+// TestResolveNextLinkRelativeAndSecurity checks relative resolution against
+// the final URL, fragment stripping, invalid syntax, and userinfo rejection.
+func TestResolveNextLinkRelativeAndSecurity(t *testing.T) {
+	base, err := url.Parse("https://api.github.com/api/v3/repos/o/r/items?page=1")
+	if err != nil {
+		t.Fatalf("parse base: %v", err)
+	}
+	cases := []struct {
+		name    string
+		ref     string
+		want    string
+		wantErr string
+	}{
+		{name: "relative query", ref: "?page=2", want: "https://api.github.com/api/v3/repos/o/r/items?page=2"},
+		{name: "relative path and fragment", ref: "../other?x=1#frag", want: "https://api.github.com/api/v3/repos/o/other?x=1"},
+		{name: "absolute same origin", ref: "https://api.github.com/z?page=3", want: "https://api.github.com/z?page=3"},
+		{name: "cross origin", ref: "https://evil.example/z", wantErr: "cross-origin"},
+		{name: "invalid syntax", ref: "/a/%zz", wantErr: "invalid"},
+		{name: "userinfo", ref: "https://user:pass@api.github.com/z", wantErr: "user information"},
+		{name: "missing host", ref: "https:///z", wantErr: "missing host"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveNextLink(base, tc.ref)
+			if tc.wantErr != "" {
+				if err == nil {
+					t.Fatalf("resolveNextLink() = %v, want error %q", got, tc.wantErr)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("resolveNextLink() error = %v, want substring %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveNextLink() error = %v, want nil", err)
+			}
+			if got.String() != tc.want {
+				t.Fatalf("resolveNextLink() = %q, want %q", got.String(), tc.want)
+			}
+		})
+	}
+}
+
+// TestPaginationCursorPreservedAndFinalURLLink checks listJSON forces
+// per_page=100 while preserving cursor parameters and follows relative Link
+// headers against the final redirected URL.
+func TestPaginationCursorPreservedAndFinalURLLink(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		seen []url.Values
+	)
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.URL.Query())
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/start":
+			w.Header().Set("Location", "/moved?"+r.URL.RawQuery)
+			w.WriteHeader(http.StatusMovedPermanently)
+		case "/moved":
+			if r.URL.Query().Get("after") == "cursor-2" {
+				pipeTestWriteJSON(w, http.StatusOK, `page-two`)
+				return
+			}
+			w.Header().Set("Link", `<?per_page=100&after=cursor-2>; rel="NEXT"`)
+			pipeTestWriteJSON(w, http.StatusOK, `page-one`)
+		default:
+			http.NotFound(w, r)
+		}
+	}
+	h := newPipeTestHarness(t, handler, nil)
+	var pages []string
+	query := url.Values{"after": {"cursor-1"}, "before": {"cursor-0"}}
+	err := h.view.listJSON(context.Background(), "CheckRuns", "/start", query, false, func(body []byte) error {
+		pages = append(pages, string(body))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("listJSON() error = %v, want nil", err)
+	}
+	if len(pages) != 2 || pages[0] != "page-one" || pages[1] != "page-two" {
+		t.Fatalf("pages = %v, want [page-one page-two]", pages)
+	}
+	mu.Lock()
+	got := append([]url.Values(nil), seen...)
+	mu.Unlock()
+	if len(got) != 3 {
+		t.Fatalf("requests = %d, want 3 (redirect hop plus two pages)", len(got))
+	}
+	if got[0].Get("per_page") != "100" || got[0].Get("after") != "cursor-1" || got[0].Get("before") != "cursor-0" {
+		t.Fatalf("first query = %v, want per_page=100 with cursor params", got[0])
+	}
+	if got[1].Get("per_page") != "100" || got[1].Get("after") != "cursor-1" || got[1].Get("before") != "cursor-0" {
+		t.Fatalf("redirected query = %v, want per_page=100 with cursor params", got[1])
+	}
+	if got[2].Get("per_page") != "100" || got[2].Get("after") != "cursor-2" || got[2].Get("before") != "" {
+		t.Fatalf("second page query = %v, want Link cursor params with per_page=100", got[2])
+	}
+	if query.Get("per_page") != "" || query.Get("after") != "cursor-1" {
+		t.Fatalf("caller query mutated: %v", query)
+	}
+}

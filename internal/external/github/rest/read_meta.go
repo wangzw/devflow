@@ -27,7 +27,7 @@ func (v *clientView) RequiredChecks(ctx context.Context, branch string) (Require
 func (v *clientView) requiredChecksFromProtection(ctx context.Context, branch string) ([]RequiredCheck, bool, error) {
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/branches/" + branch + "/protection"
 	var raw json.RawMessage
-	if err := v.getJSON(ctx, "RequiredChecks", path, nil, true, &raw, withExpectedOutcome(requiredChecksSourceOutcome)); err != nil {
+	if err := v.factory.getJSON(ctx, v.tick, "RequiredChecks", path, nil, true, &raw, withExpectedOutcome(requiredChecksSourceOutcome)); err != nil {
 		if metaSourceNotDeclared(err) {
 			return nil, false, nil
 		}
@@ -43,7 +43,7 @@ func (v *clientView) requiredChecksFromProtection(ctx context.Context, branch st
 func (v *clientView) requiredChecksFromRuleset(ctx context.Context, branch string) ([]RequiredCheck, bool, error) {
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/rules/branches/" + branch
 	var raw json.RawMessage
-	if err := v.getJSON(ctx, "RequiredChecks", path, nil, true, &raw, withExpectedOutcome(requiredChecksSourceOutcome)); err != nil {
+	if err := v.factory.getJSON(ctx, v.tick, "RequiredChecks", path, nil, true, &raw, withExpectedOutcome(requiredChecksSourceOutcome)); err != nil {
 		if metaSourceNotDeclared(err) {
 			return nil, false, nil
 		}
@@ -60,7 +60,7 @@ func (v *clientView) requiredChecksFromRuleset(ctx context.Context, branch strin
 func (v *clientView) Runners(ctx context.Context, labels []string) (RunnerStatus, error) {
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/actions/runners"
 	var runners []Runner
-	err := v.listJSON(ctx, "Runners", path, nil, true, func(page []byte) error {
+	err := v.factory.listJSON(ctx, v.tick, "Runners", path, nil, true, func(page []byte) error {
 		decoded, err := decodeRunnersPage(page)
 		if err != nil {
 			return err

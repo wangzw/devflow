@@ -14,7 +14,7 @@ const maxCheckRunsPerCommit = 1000
 func (v *clientView) BranchHead(ctx context.Context, branch string) (string, error) {
 	path := readChecksRepoPrefix(v) + "/git/ref/heads/" + readChecksBranchPath(branch)
 	var raw json.RawMessage
-	if err := v.getJSON(ctx, "BranchHead", path, nil, true, &raw); err != nil {
+	if err := v.factory.getJSON(ctx, v.tick, "BranchHead", path, nil, true, &raw); err != nil {
 		return "", err
 	}
 	return decodeBranchHead(raw)
@@ -33,7 +33,7 @@ func (v *clientView) CheckRuns(ctx context.Context, sha string, filter CheckFilt
 func (v *clientView) CommitStatuses(ctx context.Context, sha string, contexts []string) ([]CommitStatus, error) {
 	path := readChecksRepoPrefix(v) + "/commits/" + url.PathEscape(sha) + "/status"
 	var items []commitStatusRecord
-	err := v.listJSON(ctx, "CommitStatuses", path, nil, true, func(body []byte) error {
+	err := v.factory.listJSON(ctx, v.tick, "CommitStatuses", path, nil, true, func(body []byte) error {
 		page, err := decodeCommitStatusesRecords(body)
 		if err != nil {
 			return err
@@ -49,7 +49,7 @@ func (v *clientView) CommitStatuses(ctx context.Context, sha string, contexts []
 
 func (v *clientView) allCheckRuns(ctx context.Context, path string) ([]CheckRun, error) {
 	var runs []CheckRun
-	err := v.listJSON(ctx, "CheckRuns", path, nil, true, func(body []byte) error {
+	err := v.factory.listJSON(ctx, v.tick, "CheckRuns", path, nil, true, func(body []byte) error {
 		page, total, err := decodeCheckRunsPage(body)
 		if err != nil {
 			return err
@@ -88,7 +88,7 @@ func (v *clientView) filteredCheckRuns(ctx context.Context, path string, checks 
 			query.Set("app_id", strconv.FormatInt(identity.AppID, 10))
 		}
 		var runs []CheckRun
-		err := v.listJSON(ctx, "CheckRuns", path, query, true, func(body []byte) error {
+		err := v.factory.listJSON(ctx, v.tick, "CheckRuns", path, query, true, func(body []byte) error {
 			page, total, err := decodeCheckRunsPage(body)
 			if err != nil {
 				return err

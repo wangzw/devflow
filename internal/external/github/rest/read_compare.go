@@ -18,7 +18,7 @@ func (v *clientView) CompareCommits(ctx context.Context, base, head string) (Com
 	var body struct {
 		Status string `json:"status"`
 	}
-	if err := v.getJSON(ctx, "CompareCommits", path, query, false, &body); err != nil {
+	if err := v.factory.getJSON(ctx, v.tick, "CompareCommits", path, query, false, &body); err != nil {
 		return "", err
 	}
 	relation := CommitRelation(body.Status)

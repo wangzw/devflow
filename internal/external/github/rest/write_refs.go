@@ -19,7 +19,7 @@ import (
 // context errors, which are returned as-is without that flag and must be
 // treated as an unknown outcome.
 func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
-	if err := v.requireWrites(); err != nil {
+	if err := v.factory.requireWrites(); err != nil {
 		return err
 	}
 	branchPath := writeChecksEncodeBranchPath(branch)
@@ -28,7 +28,7 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 		SHA   string `json:"sha"`
 		Force bool   `json:"force"`
 	}{SHA: sha}
-	rawURL, bodyBytes, err := v.buildWriteRequest(path, nil, payload)
+	rawURL, bodyBytes, err := v.factory.buildWriteRequest(path, nil, payload)
 	if err != nil {
 		return err
 	}
@@ -48,11 +48,11 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 				return err
 			}
 		}
-		token, err := v.token(ctx)
+		token, err := v.factory.Token(ctx)
 		if err != nil {
 			return v.policyMayHaveSucceeded(err, anyUnknown)
 		}
-		probe, err := v.acquire(ctx, "UpdateRef")
+		probe, err := v.factory.acquire(ctx, "UpdateRef", v.tick)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				// Context errors are returned as-is; callers treat them as unknown.
@@ -64,8 +64,8 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 			}
 			return v.policyMayHaveSucceeded(&Error{Kind: GitHub, Status: 0, Message: err.Error()}, anyUnknown)
 		}
-		timer := v.beginRequest("UpdateRef")
-		resp, sendErr, retryable := v.sendHTTP(ctx, v.factory.httpClient, http.MethodPatch, rawURL, bodyBytes, token, "")
+		timer := v.factory.beginRequest("UpdateRef")
+		resp, sendErr, retryable := v.factory.sendHTTP(ctx, v.factory.httpClient, http.MethodPatch, rawURL, bodyBytes, token, "")
 		end := v.factory.now()
 		if sendErr != nil {
 			timer.finish(false, end)
@@ -206,7 +206,7 @@ func (v *clientView) updateRefHead(ctx context.Context, branch, branchPath strin
 	}
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/git/ref/heads/" + branchPath
 	var raw json.RawMessage
-	token, err := v.getJSONToken(ctx, "UpdateRef", path, nil, false, &raw)
+	token, err := v.factory.getJSONToken(ctx, v.tick, "UpdateRef", path, nil, false, &raw)
 	if err != nil {
 		return "", token, err
 	}
@@ -225,12 +225,12 @@ func (v *clientView) updateRefHead(ctx context.Context, branch, branchPath strin
 // failures, timeouts, 5xx responses and unreadable bodies report an unknown
 // outcome with MayHaveSucceeded; the request is never resent.
 func (v *clientView) RerunFailedJobs(ctx context.Context, runID int64) (Rerun, error) {
-	if err := v.requireWrites(); err != nil {
+	if err := v.factory.requireWrites(); err != nil {
 		return Rerun{}, err
 	}
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/actions/runs/" +
 		strconv.FormatInt(runID, 10) + "/rerun-failed-jobs"
-	resp, err := v.doWrite(ctx, "RerunFailedJobs", http.MethodPost, path, nil, nil, false)
+	resp, err := v.factory.doWrite(ctx, v.tick, "RerunFailedJobs", http.MethodPost, path, nil, nil, false)
 	if err != nil {
 		var ghErr *Error
 		if !errors.As(err, &ghErr) {
@@ -269,12 +269,12 @@ func rerunUnknownError(err *Error) *Error {
 
 // CancelRun cancels runID. A 2xx response, 404 and 409 succeed.
 func (v *clientView) CancelRun(ctx context.Context, runID int64) error {
-	if err := v.requireWrites(); err != nil {
+	if err := v.factory.requireWrites(); err != nil {
 		return err
 	}
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/actions/runs/" +
 		strconv.FormatInt(runID, 10) + "/cancel"
-	resp, err := v.doWrite(ctx, "CancelRun", http.MethodPost, path, nil, nil, true)
+	resp, err := v.factory.doWrite(ctx, v.tick, "CancelRun", http.MethodPost, path, nil, nil, true)
 	if err != nil {
 		return err
 	}

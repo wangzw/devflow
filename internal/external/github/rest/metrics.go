@@ -69,11 +69,11 @@ type requestTimer struct {
 	start  time.Time
 }
 
-func (v *clientView) beginRequest(method string) requestTimer {
+func (c *Core) beginRequest(method string) requestTimer {
 	return requestTimer{
-		view:   v,
+		view:   &clientView{factory: &factory{Core: c}},
 		method: method,
-		start:  v.factory.now(),
+		start:  c.now(),
 	}
 }
 

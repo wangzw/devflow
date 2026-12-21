@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -493,4 +494,223 @@ func TestReadPageRedirectFinalURLSemantics(t *testing.T) {
 	if !slices.Equal(gotIfNone, []string{"", "", `"moved-etag"`, `"moved-etag"`}) {
 		t.Fatalf("If-None-Match = %v, want [\"\" \"\" moved-etag moved-etag]", gotIfNone)
 	}
+}
+
+// TestReadPageLinkHeaderVariants checks ReadPage parses multi-value Link
+// headers with quoted case-insensitive rel tokens and resolves relative to the
+// final URL, rejecting cross-origin, userinfo, and malformed Links.
+func TestReadPageLinkHeaderVariants(t *testing.T) {
+	t.Run("multi value relative link", func(t *testing.T) {
+		var hits int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits++
+			if r.URL.Path != "/api/v3/items" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Add("Link", `</api/v3/old>; rel="prev"`)
+			w.Header().Add("Link", `</api/v3/items?page=2#section>; REL="NEXT"`)
+			_, _ = w.Write([]byte("page-one"))
+		}))
+		t.Cleanup(server.Close)
+		core, err := NewCore(CoreConfig{BaseURL: server.URL + "/api/v3", Token: "secret-token"})
+		if err != nil {
+			t.Fatalf("NewCore() error = %v, want nil", err)
+		}
+		page, err := core.ReadPage(context.Background(), "/items", nil, ReadOptions{Conditional: true})
+		if err != nil {
+			t.Fatalf("ReadPage() error = %v, want nil", err)
+		}
+		want := server.URL + "/api/v3/items?page=2"
+		if page.Next != want {
+			t.Fatalf("Next = %q, want %q", page.Next, want)
+		}
+		if hits != 1 {
+			t.Fatalf("hits = %d, want 1", hits)
+		}
+	})
+
+	t.Run("rejects cross origin, userinfo, and malformed link", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			link   string
+			forbid string
+		}{
+			{name: "cross origin", link: `<https://evil.example/steal>; rel="next"`},
+			{name: "userinfo", link: `<https://user:hunter2-secret@127.0.0.1/next>; rel="next"`, forbid: "hunter2-secret"},
+			{name: "malformed", link: `</items/%zz?access_token=secret-token>; rel="next"`, forbid: "secret-token"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				core, _ := newReadPageTestCore(t, func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Link", tc.link)
+					_, _ = w.Write([]byte("body"))
+				})
+				_, err := core.ReadPage(context.Background(), "/items", nil, ReadOptions{Conditional: true})
+				if err == nil {
+					t.Fatal("ReadPage() error = nil, want invalid Link error")
+				}
+				if kind, ok := KindOf(err); !ok || kind != GitHub {
+					t.Fatalf("ReadPage() error = %v, want github-error", err)
+				}
+				if !strings.Contains(err.Error(), "invalid Link header") {
+					t.Fatalf("ReadPage() error = %q, want invalid Link header", err)
+				}
+				if tc.forbid != "" && strings.Contains(err.Error(), tc.forbid) {
+					t.Fatalf("ReadPage() error = %q leaks %q", err, tc.forbid)
+				}
+			})
+		}
+	})
+}
+
+// TestReadPagePaginationContract prepares the external-style 100-item
+// pagination, since incremental query, cursor, and 304-without-Link next-page
+// compensation contracts through ReadPage.
+func TestReadPagePaginationContract(t *testing.T) {
+	items := func(prefix string, count int) string {
+		var b strings.Builder
+		b.WriteByte('[')
+		for i := 0; i < count; i++ {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, `{"id":"%s-%d"}`, prefix, i)
+		}
+		b.WriteByte(']')
+		return b.String()
+	}
+	const pageSize = 100
+
+	t.Run("follows absolute next with cursor and since", func(t *testing.T) {
+		var (
+			mu      sync.Mutex
+			queries []string
+		)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			queries = append(queries, r.URL.RawQuery)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("after") == "cursor-2" {
+				_, _ = w.Write([]byte(items("p2", 2)))
+				return
+			}
+			w.Header().Set("ETag", `"p1"`)
+			w.Header().Set("Link", `<`+serverURL(r)+`/repos/owner/repo/issues?per_page=100&since=2026-01-01T00%3A00%3A00Z&after=cursor-2>; rel="next"`)
+			_, _ = w.Write([]byte(items("p1", pageSize)))
+		}))
+		t.Cleanup(server.Close)
+		core, err := NewCore(CoreConfig{
+			BaseURL: server.URL,
+			Token:   "secret-token",
+			Policy:  ExternalReadPolicy(),
+		})
+		if err != nil {
+			t.Fatalf("NewCore() error = %v, want nil", err)
+		}
+		query := url.Values{
+			"per_page": {"100"},
+			"since":    {"2026-01-01T00:00:00Z"},
+			"after":    {"cursor-1"},
+		}
+		first, err := core.ReadPage(context.Background(), "/repos/owner/repo/issues", query, ReadOptions{Conditional: true})
+		if err != nil {
+			t.Fatalf("first ReadPage() error = %v, want nil", err)
+		}
+		if !first.Modified || first.Next == "" {
+			t.Fatalf("first page = (%d bytes, modified=%v, next=%q), want next page", len(first.Body), first.Modified, first.Next)
+		}
+		second, err := core.ReadPage(context.Background(), first.Next, nil, ReadOptions{Conditional: true})
+		if err != nil {
+			t.Fatalf("second ReadPage() error = %v, want nil", err)
+		}
+		if !second.Modified || second.Next != "" {
+			t.Fatalf("second page next = %q modified=%v, want final page", second.Next, second.Modified)
+		}
+		if !strings.Contains(string(second.Body), `"p2-1"`) {
+			t.Fatalf("second body = %s, want page two items", second.Body)
+		}
+		mu.Lock()
+		got := append([]string(nil), queries...)
+		mu.Unlock()
+		if len(got) != 2 {
+			t.Fatalf("queries = %v, want 2 requests", got)
+		}
+		if !strings.Contains(got[0], "after=cursor-1") || !strings.Contains(got[0], "since=2026-01-01T00%3A00%3A00Z") {
+			t.Fatalf("first query = %q, want since and after preserved", got[0])
+		}
+		if !strings.Contains(got[1], "after=cursor-2") || !strings.Contains(got[1], "since=2026-01-01T00%3A00%3A00Z") {
+			t.Fatalf("second query = %q, want Next cursor and since", got[1])
+		}
+	})
+
+	t.Run("304 without link compensates with next page probe", func(t *testing.T) {
+		var (
+			mu       sync.Mutex
+			statuses []string
+		)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			statuses = append(statuses, r.URL.Path+"?"+r.URL.RawQuery)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("page") == "2" {
+				if r.Header.Get("If-None-Match") == `"p2"` {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("ETag", `"p2"`)
+				_, _ = w.Write([]byte(items("p2", 5)))
+				return
+			}
+			if r.Header.Get("If-None-Match") == `"p1"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"p1"`)
+			_, _ = w.Write([]byte(items("p1", pageSize)))
+		}))
+		t.Cleanup(server.Close)
+		core, err := NewCore(CoreConfig{
+			BaseURL: server.URL,
+			Token:   "secret-token",
+			Policy:  ExternalReadPolicy(),
+		})
+		if err != nil {
+			t.Fatalf("NewCore() error = %v, want nil", err)
+		}
+		query := url.Values{"per_page": {"100"}, "since": {"2026-01-01T00:00:00Z"}}
+		firstRun, err := core.ReadPage(context.Background(), "/repos/owner/repo/issues", query, ReadOptions{Conditional: true})
+		if err != nil || !firstRun.Modified || firstRun.Next != "" {
+			t.Fatalf("first run = (%d bytes, modified=%v, next=%q, %v), want modified last page without Link", len(firstRun.Body), firstRun.Modified, firstRun.Next, err)
+		}
+		secondRun, err := core.ReadPage(context.Background(), "/repos/owner/repo/issues", query, ReadOptions{Conditional: true})
+		if err != nil || secondRun.Modified || secondRun.Next != "" || len(secondRun.Body) != len(firstRun.Body) {
+			t.Fatalf("second run = (%d bytes, modified=%v, next=%q, %v), want cached 304 page", len(secondRun.Body), secondRun.Modified, secondRun.Next, err)
+		}
+		nextQuery := url.Values{"per_page": {"100"}, "since": {"2026-01-01T00:00:00Z"}, "page": {"2"}}
+		probe, err := core.ReadPage(context.Background(), "/repos/owner/repo/issues", nextQuery, ReadOptions{Conditional: true})
+		if err != nil || !probe.Modified || probe.Next != "" || !strings.Contains(string(probe.Body), `"p2-4"`) {
+			t.Fatalf("probe page = (%q, modified=%v, next=%q, %v), want page two", probe.Body, probe.Modified, probe.Next, err)
+		}
+		cachedProbe, err := core.ReadPage(context.Background(), "/repos/owner/repo/issues", nextQuery, ReadOptions{Conditional: true})
+		if err != nil || cachedProbe.Modified || string(cachedProbe.Body) != string(probe.Body) {
+			t.Fatalf("cached probe = (%d bytes, modified=%v, %v), want cached page two", len(cachedProbe.Body), cachedProbe.Modified, err)
+		}
+		mu.Lock()
+		got := append([]string(nil), statuses...)
+		mu.Unlock()
+		if len(got) != 4 {
+			t.Fatalf("requests = %v, want 4", got)
+		}
+	})
+}
+
+func serverURL(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
 }
