@@ -99,9 +99,10 @@ func (a *scriptedAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type appLink struct {
-	Href    string `json:"href"`
-	Text    string `json:"text"`
-	Current string `json:"current"`
+	Href     string `json:"href"`
+	Text     string `json:"text"`
+	Current  string `json:"current"`
+	FocusKey string `json:"focusKey"`
 }
 
 const fetchCounterScript = `(() => {
@@ -716,7 +717,7 @@ func servePageWith(t *testing.T, api http.Handler, override func(*http.Request, 
 func navLinks(t *testing.T, ctx context.Context) []appLink {
 	t.Helper()
 	return evalValue[[]appLink](t, ctx,
-		`Array.from(document.querySelectorAll("nav#projects a")).map((a) => ({ href: a.getAttribute("href"), text: a.textContent, current: a.getAttribute("aria-current") || "" }))`)
+		`Array.from(document.querySelectorAll("nav#projects a")).map((a) => ({ href: a.getAttribute("href"), text: a.textContent, current: a.getAttribute("aria-current") || "", focusKey: a.dataset.focusKey || "" }))`)
 }
 
 type appTopReplayLink struct {
@@ -747,6 +748,12 @@ func replayNavLinks(t *testing.T, ctx context.Context) []appReplayNavLink {
 			project: a.getAttribute("data-project") || "",
 			current: a.getAttribute("aria-current") || "",
 		}))`)
+}
+
+func replayNamedLinks(t *testing.T, ctx context.Context) []string {
+	t.Helper()
+	return evalValue[[]string](t, ctx,
+		`Array.from(document.querySelectorAll("a")).filter((a) => a.textContent.trim() === "Replay").map((a) => a.id || "")`)
 }
 
 func sectionHiddenStates(t *testing.T, ctx context.Context) []bool {
@@ -1495,7 +1502,7 @@ func TestAppNoProjects(t *testing.T) {
 		}
 	}
 
-	wantNav := []appLink{{Href: "/", Text: "All projects", Current: "page"}}
+	wantNav := []appLink{{Href: "/", Text: "All projects", Current: "page", FocusKey: "project:all"}}
 	if got := navLinks(t, ctx); !slices.Equal(got, wantNav) {
 		t.Errorf("project nav = %+v, want %+v", got, wantNav)
 	}
@@ -1504,6 +1511,9 @@ func TestAppNoProjects(t *testing.T) {
 	}
 	if got := replayNavLinks(t, ctx); len(got) != 0 {
 		t.Errorf("project replay nav links = %+v, want none", got)
+	}
+	if got := replayNamedLinks(t, ctx); !slices.Equal(got, []string{"replay-link"}) {
+		t.Errorf("links named Replay = %v, want only the top replay link", got)
 	}
 	wantEmpties := map[string][]string{
 		"needs":     {"Nothing is waiting for you."},
@@ -1555,18 +1565,20 @@ func TestAppProjectParameterAndLinks(t *testing.T) {
 	waitAppState(t, ctx, "ok")
 
 	wantProjectNav := []appLink{
-		{Href: "/", Text: "All projects", Current: ""},
-		{Href: "/?project=example%2Fapp", Text: "example/app", Current: "page"},
-		{Href: "/replay/?project=example%2Fapp", Text: "Replay", Current: ""},
+		{Href: "/", Text: "All projects", Current: "", FocusKey: "project:all"},
+		{Href: "/?project=example%2Fapp", Text: "example/app", Current: "page", FocusKey: "project:example/app"},
 	}
 	if got := navLinks(t, ctx); !slices.Equal(got, wantProjectNav) {
 		t.Errorf("project nav = %+v, want %+v", got, wantProjectNav)
 	}
-	wantReplayNav := []appReplayNavLink{
-		{Href: "/replay/?project=example%2Fapp", Project: "example/app"},
+	if got := replayNavLinks(t, ctx); len(got) != 0 {
+		t.Errorf("project replay nav links = %+v, want none", got)
 	}
-	if got := replayNavLinks(t, ctx); !slices.Equal(got, wantReplayNav) {
-		t.Errorf("project replay nav links = %+v, want %+v", got, wantReplayNav)
+	if got := replayNamedLinks(t, ctx); !slices.Equal(got, []string{"replay-link"}) {
+		t.Errorf("links named Replay = %v, want only the top replay link", got)
+	}
+	if got := evalValue[string](t, ctx, `document.getElementById("replay-link").dataset.focusKey || ""`); got != "replay-link" {
+		t.Errorf("top replay link focus key = %q, want replay-link", got)
 	}
 	if got := topReplayLink(t, ctx); got != (appTopReplayLink{Href: "/replay/?project=example%2Fapp"}) {
 		t.Errorf("top replay link = %+v, want href /replay/?project=example%%2Fapp without aria-current", got)
@@ -1607,9 +1619,8 @@ func TestAppProjectParameterAndLinks(t *testing.T) {
 		t.Errorf("query string after switching to All projects = %q, want empty", search)
 	}
 	wantAllNav := []appLink{
-		{Href: "/", Text: "All projects", Current: "page"},
-		{Href: "/?project=example%2Fapp", Text: "example/app", Current: ""},
-		{Href: "/replay/?project=example%2Fapp", Text: "Replay", Current: ""},
+		{Href: "/", Text: "All projects", Current: "page", FocusKey: "project:all"},
+		{Href: "/?project=example%2Fapp", Text: "example/app", Current: "", FocusKey: "project:example/app"},
 	}
 	if got := navLinks(t, ctx); !slices.Equal(got, wantAllNav) {
 		t.Errorf("nav after switching to All projects = %+v, want %+v", got, wantAllNav)
@@ -1643,21 +1654,18 @@ func TestAppProjectReplayLinks(t *testing.T) {
 			t.Errorf("top replay link = %+v, want href /replay/", got)
 		}
 		wantNav := []appLink{
-			{Href: "/", Text: "All projects", Current: "page"},
-			{Href: "/?project=example%2Fapp", Text: "example/app", Current: ""},
-			{Href: "/replay/?project=example%2Fapp", Text: "Replay", Current: ""},
-			{Href: "/?project=example%2Flib", Text: "example/lib", Current: ""},
-			{Href: "/replay/?project=example%2Flib", Text: "Replay", Current: ""},
+			{Href: "/", Text: "All projects", Current: "page", FocusKey: "project:all"},
+			{Href: "/?project=example%2Fapp", Text: "example/app", Current: "", FocusKey: "project:example/app"},
+			{Href: "/?project=example%2Flib", Text: "example/lib", Current: "", FocusKey: "project:example/lib"},
 		}
 		if got := navLinks(t, ctx); !slices.Equal(got, wantNav) {
 			t.Errorf("project nav = %+v, want %+v", got, wantNav)
 		}
-		wantReplayNav := []appReplayNavLink{
-			{Href: "/replay/?project=example%2Fapp", Project: "example/app"},
-			{Href: "/replay/?project=example%2Flib", Project: "example/lib"},
+		if got := replayNavLinks(t, ctx); len(got) != 0 {
+			t.Errorf("project replay nav links = %+v, want none", got)
 		}
-		if got := replayNavLinks(t, ctx); !slices.Equal(got, wantReplayNav) {
-			t.Errorf("project replay nav links = %+v, want %+v", got, wantReplayNav)
+		if got := replayNamedLinks(t, ctx); !slices.Equal(got, []string{"replay-link"}) {
+			t.Errorf("links named Replay = %v, want only the top replay link", got)
 		}
 	})
 
@@ -1674,21 +1682,18 @@ func TestAppProjectReplayLinks(t *testing.T) {
 			t.Errorf("top replay link = %+v, want href /replay/?project=example%%2Fapp", got)
 		}
 		wantNav := []appLink{
-			{Href: "/", Text: "All projects", Current: ""},
-			{Href: "/?project=example%2Fapp", Text: "example/app", Current: "page"},
-			{Href: "/replay/?project=example%2Fapp", Text: "Replay", Current: ""},
-			{Href: "/?project=example%2Flib", Text: "example/lib", Current: ""},
-			{Href: "/replay/?project=example%2Flib", Text: "Replay", Current: ""},
+			{Href: "/", Text: "All projects", Current: "", FocusKey: "project:all"},
+			{Href: "/?project=example%2Fapp", Text: "example/app", Current: "page", FocusKey: "project:example/app"},
+			{Href: "/?project=example%2Flib", Text: "example/lib", Current: "", FocusKey: "project:example/lib"},
 		}
 		if got := navLinks(t, ctx); !slices.Equal(got, wantNav) {
 			t.Errorf("project nav = %+v, want %+v", got, wantNav)
 		}
-		wantReplayNav := []appReplayNavLink{
-			{Href: "/replay/?project=example%2Fapp", Project: "example/app"},
-			{Href: "/replay/?project=example%2Flib", Project: "example/lib"},
+		if got := replayNavLinks(t, ctx); len(got) != 0 {
+			t.Errorf("project replay nav links = %+v, want none", got)
 		}
-		if got := replayNavLinks(t, ctx); !slices.Equal(got, wantReplayNav) {
-			t.Errorf("project replay nav links = %+v, want %+v", got, wantReplayNav)
+		if got := replayNamedLinks(t, ctx); !slices.Equal(got, []string{"replay-link"}) {
+			t.Errorf("links named Replay = %v, want only the top replay link", got)
 		}
 	})
 }
@@ -3545,9 +3550,8 @@ func TestAppModuleLoadFailureRetriesAfterNextRead(t *testing.T) {
 				t.Errorf("query string after recovery = %q, want ?project=example%%2Fapp", search)
 			}
 			wantNav := []appLink{
-				{Href: "/", Text: "All projects", Current: ""},
-				{Href: "/?project=example%2Fapp", Text: "example/app", Current: "page"},
-				{Href: "/replay/?project=example%2Fapp", Text: "Replay", Current: ""},
+				{Href: "/", Text: "All projects", Current: "", FocusKey: "project:all"},
+				{Href: "/?project=example%2Fapp", Text: "example/app", Current: "page", FocusKey: "project:example/app"},
 			}
 			if got := navLinks(t, ctx); !slices.Equal(got, wantNav) {
 				t.Errorf("project nav after recovery = %+v, want %+v", got, wantNav)

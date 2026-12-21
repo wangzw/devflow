@@ -1617,7 +1617,9 @@ function unitCollapse(column, rest, nowParsed, selectedProject, usedDetailsIDs) 
   const details = keyedDetails("more unit-collapse", key);
   details.dataset.renderKey = key;
   const summary = keyedSummaryNode(key);
-  summary.textContent = `${rest.length} more: ${statusCountsText(rest)}`;
+  const summaryText = `${rest.length} more: ${statusCountsText(rest)}`;
+  summary.textContent = summaryText;
+  summary.setAttribute("aria-label", `More in ${column.label}: ${summaryText}`);
   details.append(summary);
   for (const record of rest) {
     details.append(unitCard(record, nowParsed, selectedProject, usedDetailsIDs));
@@ -3034,6 +3036,10 @@ function chartFigure({
   figure.append(plot);
   const details = dataTable(columns, rows, title, key);
   if (details !== null && details !== undefined) {
+    const summary = details.querySelector(":scope > summary");
+    if (summary !== null) {
+      summary.setAttribute("aria-label", `Data table: ${title} (${key})`);
+    }
     figure.append(details);
   }
   return figure;
