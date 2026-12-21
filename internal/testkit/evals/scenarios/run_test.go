@@ -126,11 +126,9 @@ func readCoverageRequirements(t *testing.T) map[string]bool {
 var deferredEvaluationRequirements = map[string]bool{
 	"REQ-workflow-063":  true,
 	"REQ-engineer-052":  true,
-	"REQ-engineer-053":  true,
 	"REQ-engineer-054":  true,
 	"REQ-engineer-055":  true,
 	"REQ-architect-063": true,
-	"REQ-architect-064": true,
 }
 
 // TestCoverage checks that scenario requirement declarations and the evaluation

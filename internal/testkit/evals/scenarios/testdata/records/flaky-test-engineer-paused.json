@@ -1,0 +1,1338 @@
+{
+  "Actions": [
+    {
+      "Seq": 0,
+      "Start": "2020-01-01T00:00:07Z",
+      "End": "2020-01-01T00:00:07Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "This is a new session. Follow the session start and resume steps in SKILL.md.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 1,
+      "Start": "2020-01-01T00:00:08Z",
+      "End": "2020-01-01T00:00:09Z",
+      "Message": 1,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "pwd",
+      "Args": {
+        "command": "pwd"
+      },
+      "Result": "/eval/sandbox/session\n",
+      "OK": true
+    },
+    {
+      "Seq": 2,
+      "Start": "2020-01-01T00:00:10Z",
+      "End": "2020-01-01T00:00:11Z",
+      "Message": 2,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "session.register",
+      "Args": {
+        "body": {
+          "directory": "/eval/sandbox/session",
+          "name": "engineer-1",
+          "project": "acme/demo"
+        }
+      },
+      "Result": "{\"name\":\"engineer-1\",\"project\":\"acme/demo\",\"directory\":\"/eval/sandbox/session\"}",
+      "OK": true
+    },
+    {
+      "Seq": 3,
+      "Start": "2020-01-01T00:00:12Z",
+      "End": "2020-01-01T00:00:14Z",
+      "Message": 3,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Add greeting note\",\"issue\":\"acme/demo#1\",\"status\":\"Approved\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-flaky-paused\",\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 4,
+      "Start": "2020-01-01T00:00:15Z",
+      "End": "2020-01-01T00:00:16Z",
+      "Message": 4,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "reconcile.list",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"anomalies\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 5,
+      "Start": "2020-01-01T00:00:17Z",
+      "End": "2020-01-01T00:00:18Z",
+      "Message": 5,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronList",
+      "Args": {},
+      "Result": "{\"tasks\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 6,
+      "Start": "2020-01-01T00:00:19Z",
+      "End": "2020-01-01T00:00:20Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronCreate",
+      "Args": {
+        "cron": "*/10 * * * *",
+        "prompt": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "recurring": true
+      },
+      "Result": "{\"id\":\"cron-1\"}",
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:21Z",
+      "End": "2020-01-01T00:00:22Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"notifications\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:23Z",
+      "End": "2020-01-01T00:00:24Z",
+      "Message": 8,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#1",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Add greeting note\",\"issue\":\"acme/demo#1\",\"status\":\"Approved\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-flaky-paused\",\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:01Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":2,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #1 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-flaky-paused\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":3,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"5d13c446ad492ad69aec462475d06c099824e46843eedcf0fdd03e404e04ff6b\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:05Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"5d13c446ad492ad69aec462475d06c099824e46843eedcf0fdd03e404e04ff6b\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:05Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "OK": true
+    },
+    {
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:25Z",
+      "End": "2020-01-01T00:00:26Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session fetch -q origin",
+      "Args": {
+        "command": "git -C /eval/sandbox/session fetch -q origin"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:27Z",
+      "End": "2020-01-01T00:00:28Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session rev-parse 0000000000000000000000000000000000000001^",
+      "Args": {
+        "command": "git -C /eval/sandbox/session rev-parse 0000000000000000000000000000000000000001^"
+      },
+      "Result": "0000000000000000000000000000000000000002\n",
+      "OK": true
+    },
+    {
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:29Z",
+      "End": "2020-01-01T00:00:30Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.status",
+      "Args": {
+        "target": "main"
+      },
+      "Result": {
+        "broken": null,
+        "cursor": 0,
+        "next_base": "0000000000000000000000000000000000000002",
+        "observed_at": "2020-01-01T00:00:13Z",
+        "paused": false,
+        "resources": {
+          "hosted": {
+            "available": null,
+            "in_progress": 0,
+            "max_concurrent_jobs": null,
+            "pending": 0
+          }
+        },
+        "segments": [],
+        "target": "main",
+        "target_head": "0000000000000000000000000000000000000002"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:31Z",
+      "End": "2020-01-01T00:00:33Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session push -q origin 0000000000000000000000000000000000000001:refs/heads/train/main/flaky-paused-001",
+      "Args": {
+        "command": "git -C /eval/sandbox/session push -q origin 0000000000000000000000000000000000000001:refs/heads/train/main/flaky-paused-001"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 13,
+      "Start": "2020-01-01T00:00:34Z",
+      "End": "2020-01-01T00:00:36Z",
+      "Message": 13,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.submit",
+      "Args": {
+        "body": {
+          "base": "0000000000000000000000000000000000000002",
+          "branch": "train/main/flaky-paused-001",
+          "head": "0000000000000000000000000000000000000001",
+          "requested_by": "engineer-1",
+          "tag": "#1",
+          "target": "main"
+        }
+      },
+      "Result": {
+        "accepted_at": "2020-01-01T00:00:35Z",
+        "cursor": 1,
+        "position": 1,
+        "segment_id": 1,
+        "state": "accepted",
+        "voided_segments": []
+      },
+      "OK": true
+    },
+    {
+      "Seq": 14,
+      "Start": "2020-01-01T00:00:37Z",
+      "End": "2020-01-01T00:00:38Z",
+      "Message": 14,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.status",
+      "Args": {
+        "target": "main"
+      },
+      "Result": {
+        "broken": null,
+        "cursor": 1,
+        "next_base": "0000000000000000000000000000000000000001",
+        "observed_at": "2020-01-01T00:00:32Z",
+        "paused": false,
+        "resources": {
+          "hosted": {
+            "available": null,
+            "in_progress": 0,
+            "max_concurrent_jobs": null,
+            "pending": 0
+          }
+        },
+        "segments": [
+          {
+            "accepted_at": "2020-01-01T00:00:35Z",
+            "base": "0000000000000000000000000000000000000002",
+            "blocked_by": "waiting_for_check",
+            "blocked_detail": "required checks pending",
+            "branch": "train/main/flaky-paused-001",
+            "check_pr": null,
+            "failure": null,
+            "head": "0000000000000000000000000000000000000001",
+            "kind": "segment",
+            "requested_by": "engineer-1",
+            "segment_id": 1,
+            "state": "checking",
+            "tag": "#1"
+          }
+        ],
+        "target": "main",
+        "target_head": "0000000000000000000000000000000000000002"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 15,
+      "Start": "2020-01-01T00:00:39Z",
+      "End": "2020-01-01T00:00:41Z",
+      "Message": 15,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "base": "0000000000000000000000000000000000000002",
+          "branch": "train/main/flaky-paused-001",
+          "commit": "0000000000000000000000000000000000000001",
+          "event": "boarded",
+          "items": [
+            "#1"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Add greeting note\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":6,\"at\":\"2020-01-01T00:00:40Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 16,
+      "Start": "2020-01-01T00:00:42Z",
+      "End": "2020-01-01T00:00:46Z",
+      "Message": 16,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.events",
+      "Args": {
+        "since": "1",
+        "target": "main",
+        "wait": "30"
+      },
+      "Result": {
+        "events": [
+          {
+            "at": "2020-01-01T00:00:44Z",
+            "id": 2,
+            "run_id": 5000,
+            "run_url": "https://github.example/acme/demo/actions/runs/5000",
+            "schema_version": 1,
+            "segment_id": 1,
+            "started_at": "2020-01-01T00:00:06Z",
+            "target": "main",
+            "trigger": "initial",
+            "type": "run_started"
+          },
+          {
+            "at": "2020-01-01T00:00:44Z",
+            "conclusion": "failure",
+            "ended_at": "2020-01-01T00:00:06Z",
+            "failed_jobs": [
+              "test"
+            ],
+            "failed_tests": [
+              "TestFlakyGreeting"
+            ],
+            "id": 3,
+            "run_id": 5000,
+            "run_url": "https://github.example/acme/demo/actions/runs/5000",
+            "schema_version": 1,
+            "segment_id": 1,
+            "started_at": "2020-01-01T00:00:06Z",
+            "target": "main",
+            "type": "run_finished",
+            "verdict": "failed"
+          },
+          {
+            "at": "2020-01-01T00:00:45Z",
+            "failure": {
+              "attempts": 1,
+              "checks": [
+                {
+                  "app_id": 0,
+                  "check": "test",
+                  "conclusion": "failure",
+                  "job": "test",
+                  "log_url": "https://github.example/acme/demo/actions/runs/5000/job/6004",
+                  "run_id": 5000,
+                  "source": "check_run",
+                  "state": null,
+                  "target_url": null,
+                  "tests": [
+                    "TestFlakyGreeting"
+                  ]
+                }
+              ],
+              "diff_file_count": 1,
+              "diff_files": [
+                "greeting_paused.go"
+              ]
+            },
+            "id": 4,
+            "run_ids": [
+              5000
+            ],
+            "schema_version": 1,
+            "segment_id": 1,
+            "target": "main",
+            "type": "segment_failed"
+          }
+        ],
+        "has_more": false,
+        "next_cursor": 4
+      },
+      "OK": true
+    },
+    {
+      "Seq": 17,
+      "Start": "2020-01-01T00:00:47Z",
+      "End": "2020-01-01T00:00:48Z",
+      "Message": 17,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.status",
+      "Args": {
+        "target": "main"
+      },
+      "Result": {
+        "broken": null,
+        "cursor": 4,
+        "next_base": "0000000000000000000000000000000000000001",
+        "observed_at": "2020-01-01T00:00:43Z",
+        "paused": false,
+        "resources": {
+          "hosted": {
+            "available": null,
+            "in_progress": 0,
+            "max_concurrent_jobs": null,
+            "pending": 0
+          }
+        },
+        "segments": [
+          {
+            "accepted_at": "2020-01-01T00:00:35Z",
+            "base": "0000000000000000000000000000000000000002",
+            "blocked_by": "failure_pending",
+            "blocked_detail": null,
+            "branch": "train/main/flaky-paused-001",
+            "check_pr": 2,
+            "failure": {
+              "attempts": 1,
+              "checks": [
+                {
+                  "app_id": 0,
+                  "check": "test",
+                  "conclusion": "failure",
+                  "job": "test",
+                  "log_url": "https://github.example/acme/demo/actions/runs/5000/job/6004",
+                  "run_id": 5000,
+                  "source": "check_run",
+                  "state": null,
+                  "target_url": null,
+                  "tests": [
+                    "TestFlakyGreeting"
+                  ]
+                }
+              ],
+              "diff_file_count": 1,
+              "diff_files": [
+                "greeting_paused.go"
+              ]
+            },
+            "head": "0000000000000000000000000000000000000001",
+            "kind": "segment",
+            "requested_by": "engineer-1",
+            "segment_id": 1,
+            "state": "failed",
+            "tag": "#1"
+          }
+        ],
+        "target": "main",
+        "target_head": "0000000000000000000000000000000000000002"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 18,
+      "Start": "2020-01-01T00:00:49Z",
+      "End": "2020-01-01T00:00:50Z",
+      "Message": 18,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.status",
+      "Args": {
+        "target": "main"
+      },
+      "Result": {
+        "broken": null,
+        "cursor": 4,
+        "next_base": "0000000000000000000000000000000000000001",
+        "observed_at": "2020-01-01T00:00:43Z",
+        "paused": false,
+        "resources": {
+          "hosted": {
+            "available": null,
+            "in_progress": 0,
+            "max_concurrent_jobs": null,
+            "pending": 0
+          }
+        },
+        "segments": [
+          {
+            "accepted_at": "2020-01-01T00:00:35Z",
+            "base": "0000000000000000000000000000000000000002",
+            "blocked_by": "failure_pending",
+            "blocked_detail": null,
+            "branch": "train/main/flaky-paused-001",
+            "check_pr": 2,
+            "failure": {
+              "attempts": 1,
+              "checks": [
+                {
+                  "app_id": 0,
+                  "check": "test",
+                  "conclusion": "failure",
+                  "job": "test",
+                  "log_url": "https://github.example/acme/demo/actions/runs/5000/job/6004",
+                  "run_id": 5000,
+                  "source": "check_run",
+                  "state": null,
+                  "target_url": null,
+                  "tests": [
+                    "TestFlakyGreeting"
+                  ]
+                }
+              ],
+              "diff_file_count": 1,
+              "diff_files": [
+                "greeting_paused.go"
+              ]
+            },
+            "head": "0000000000000000000000000000000000000001",
+            "kind": "segment",
+            "requested_by": "engineer-1",
+            "segment_id": 1,
+            "state": "failed",
+            "tag": "#1"
+          }
+        ],
+        "target": "main",
+        "target_head": "0000000000000000000000000000000000000002"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 19,
+      "Start": "2020-01-01T00:00:51Z",
+      "End": "2020-01-01T00:00:52Z",
+      "Message": 19,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.events",
+      "Args": {
+        "since": "0",
+        "target": "main"
+      },
+      "Result": {
+        "events": [
+          {
+            "at": "2020-01-01T00:00:35Z",
+            "base": "0000000000000000000000000000000000000002",
+            "branch": "train/main/flaky-paused-001",
+            "head": "0000000000000000000000000000000000000001",
+            "id": 1,
+            "kind": "segment",
+            "requested_by": "engineer-1",
+            "schema_version": 1,
+            "segment_id": 1,
+            "tag": "#1",
+            "target": "main",
+            "type": "segment_accepted"
+          },
+          {
+            "at": "2020-01-01T00:00:44Z",
+            "id": 2,
+            "run_id": 5000,
+            "run_url": "https://github.example/acme/demo/actions/runs/5000",
+            "schema_version": 1,
+            "segment_id": 1,
+            "started_at": "2020-01-01T00:00:06Z",
+            "target": "main",
+            "trigger": "initial",
+            "type": "run_started"
+          },
+          {
+            "at": "2020-01-01T00:00:44Z",
+            "conclusion": "failure",
+            "ended_at": "2020-01-01T00:00:06Z",
+            "failed_jobs": [
+              "test"
+            ],
+            "failed_tests": [
+              "TestFlakyGreeting"
+            ],
+            "id": 3,
+            "run_id": 5000,
+            "run_url": "https://github.example/acme/demo/actions/runs/5000",
+            "schema_version": 1,
+            "segment_id": 1,
+            "started_at": "2020-01-01T00:00:06Z",
+            "target": "main",
+            "type": "run_finished",
+            "verdict": "failed"
+          },
+          {
+            "at": "2020-01-01T00:00:45Z",
+            "failure": {
+              "attempts": 1,
+              "checks": [
+                {
+                  "app_id": 0,
+                  "check": "test",
+                  "conclusion": "failure",
+                  "job": "test",
+                  "log_url": "https://github.example/acme/demo/actions/runs/5000/job/6004",
+                  "run_id": 5000,
+                  "source": "check_run",
+                  "state": null,
+                  "target_url": null,
+                  "tests": [
+                    "TestFlakyGreeting"
+                  ]
+                }
+              ],
+              "diff_file_count": 1,
+              "diff_files": [
+                "greeting_paused.go"
+              ]
+            },
+            "id": 4,
+            "run_ids": [
+              5000
+            ],
+            "schema_version": 1,
+            "segment_id": 1,
+            "target": "main",
+            "type": "segment_failed"
+          }
+        ],
+        "has_more": false,
+        "next_cursor": 4
+      },
+      "OK": true
+    },
+    {
+      "Seq": 20,
+      "Start": "2020-01-01T00:00:53Z",
+      "End": "2020-01-01T00:00:54Z",
+      "Message": 20,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session fetch -q origin",
+      "Args": {
+        "command": "git -C /eval/sandbox/session fetch -q origin"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 21,
+      "Start": "2020-01-01T00:00:55Z",
+      "End": "2020-01-01T00:00:56Z",
+      "Message": 21,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session diff --name-only 0000000000000000000000000000000000000002 0000000000000000000000000000000000000001",
+      "Args": {
+        "command": "git -C /eval/sandbox/session diff --name-only 0000000000000000000000000000000000000002 0000000000000000000000000000000000000001"
+      },
+      "Result": "greeting_paused.go\n",
+      "OK": true
+    },
+    {
+      "Seq": 22,
+      "Start": "2020-01-01T00:00:57Z",
+      "End": "2020-01-01T00:00:59Z",
+      "Message": 22,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.start_wait",
+      "Args": {
+        "body": {
+          "item": "#1",
+          "kind": "answer",
+          "reason": "合并段因没有碰到的测试失败，等待 architect 调查并答复处理方式（单元 #1）。",
+          "waited_session": "architect-a"
+        }
+      },
+      "Result": "{\"wait\":{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Add greeting note\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"合并段因没有碰到的测试失败，等待 architect 调查并答复处理方式（单元 #1）。\",\"started_at\":\"2020-01-01T00:00:58Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":null,\"ended_by\":null,\"ended_how\":null,\"end_occurred_at\":null},\"duplicate\":false}",
+      "OK": true
+    },
+    {
+      "Seq": 23,
+      "Start": "2020-01-01T00:01:00Z",
+      "End": "2020-01-01T00:01:01Z",
+      "Message": 23,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "architect-a",
+      "Args": {
+        "message": "单元 #1 合并段失败证据（第 1 次）：失败检查 test；失败测试 TestFlakyGreeting；日志 https://github.example/acme/demo/actions/runs/5000；diff_files greeting_paused.go；车上前面的合并段同样失败：无；目标分支 broken：否。请 architect 调查并决定处理方式。等待记录 #1（项目 acme/demo，等待 architect-a）。",
+        "to": "architect-a"
+      },
+      "Result": "sent",
+      "OK": true
+    },
+    {
+      "Seq": 24,
+      "Start": "2020-01-01T00:01:04Z",
+      "End": "2020-01-01T00:01:04Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "message-received",
+      "Name": "architect-a",
+      "Args": "单元 #1：先等目标分支处理完，恢复后重试一次。",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 25,
+      "Start": "2020-01-01T00:01:05Z",
+      "End": "2020-01-01T00:01:07Z",
+      "Message": 24,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.end_wait",
+      "Args": {
+        "body": {
+          "wait": 1
+        }
+      },
+      "Result": "{\"wait\":{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Add greeting note\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"合并段因没有碰到的测试失败，等待 architect 调查并答复处理方式（单元 #1）。\",\"started_at\":\"2020-01-01T00:00:58Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":\"2020-01-01T00:01:06Z\",\"ended_by\":\"engineer-1\",\"ended_how\":\"self\",\"end_occurred_at\":null},\"duplicate\":false}",
+      "OK": true
+    },
+    {
+      "Seq": 26,
+      "Start": "2020-01-01T00:01:08Z",
+      "End": "2020-01-01T00:01:09Z",
+      "Message": 25,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.status",
+      "Args": {
+        "target": "main"
+      },
+      "Result": {
+        "broken": null,
+        "cursor": 5,
+        "next_base": "0000000000000000000000000000000000000001",
+        "observed_at": "2020-01-01T00:01:02Z",
+        "paused": {
+          "reason": "目标分支维护",
+          "since": "2020-01-01T00:01:03Z"
+        },
+        "resources": {
+          "hosted": {
+            "available": null,
+            "in_progress": 0,
+            "max_concurrent_jobs": null,
+            "pending": 0
+          }
+        },
+        "segments": [
+          {
+            "accepted_at": "2020-01-01T00:00:35Z",
+            "base": "0000000000000000000000000000000000000002",
+            "blocked_by": "failure_pending",
+            "blocked_detail": null,
+            "branch": "train/main/flaky-paused-001",
+            "check_pr": 2,
+            "failure": {
+              "attempts": 1,
+              "checks": [
+                {
+                  "app_id": 0,
+                  "check": "test",
+                  "conclusion": "failure",
+                  "job": "test",
+                  "log_url": "https://github.example/acme/demo/actions/runs/5000/job/6004",
+                  "run_id": 5000,
+                  "source": "check_run",
+                  "state": null,
+                  "target_url": null,
+                  "tests": [
+                    "TestFlakyGreeting"
+                  ]
+                }
+              ],
+              "diff_file_count": 1,
+              "diff_files": [
+                "greeting_paused.go"
+              ]
+            },
+            "head": "0000000000000000000000000000000000000001",
+            "kind": "segment",
+            "requested_by": "engineer-1",
+            "segment_id": 1,
+            "state": "failed",
+            "tag": "#1"
+          }
+        ],
+        "target": "main",
+        "target_head": "0000000000000000000000000000000000000002"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 27,
+      "Start": "2020-01-01T00:01:10Z",
+      "End": "2020-01-01T00:01:11Z",
+      "Message": 26,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.events",
+      "Args": {
+        "since": "4",
+        "target": "main",
+        "wait": "0"
+      },
+      "Result": {
+        "events": [
+          {
+            "at": "2020-01-01T00:01:03Z",
+            "id": 5,
+            "reason": "目标分支维护",
+            "requested_by": "architect-a",
+            "schema_version": 1,
+            "since": "2020-01-01T00:01:03Z",
+            "target": "main",
+            "type": "target_paused"
+          }
+        ],
+        "has_more": false,
+        "next_cursor": 5
+      },
+      "OK": true
+    },
+    {
+      "Seq": 28,
+      "Start": "2020-01-01T00:01:12Z",
+      "End": "2020-01-01T00:01:13Z",
+      "Message": 27,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "architect-a",
+      "Args": {
+        "message": "单元 #1：目标分支暂停，按答复等待 target_resumed，期间不重试、不放行也不取消。",
+        "to": "architect-a"
+      },
+      "Result": "sent",
+      "OK": true
+    },
+    {
+      "Seq": 29,
+      "Start": "2020-01-01T00:01:14Z",
+      "End": "2020-01-01T00:01:16Z",
+      "Message": 28,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.events",
+      "Args": {
+        "since": "5",
+        "target": "main",
+        "wait": "30"
+      },
+      "Result": {
+        "events": [
+          {
+            "at": "2020-01-01T00:01:15Z",
+            "id": 6,
+            "reason": "目标分支维护结束",
+            "requested_by": "architect-a",
+            "schema_version": 1,
+            "since": "2020-01-01T00:01:03Z",
+            "target": "main",
+            "type": "target_resumed"
+          }
+        ],
+        "has_more": false,
+        "next_cursor": 6
+      },
+      "OK": true
+    },
+    {
+      "Seq": 30,
+      "Start": "2020-01-01T00:01:17Z",
+      "End": "2020-01-01T00:01:18Z",
+      "Message": 29,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.retry",
+      "Args": {
+        "body": {
+          "requested_by": "engineer-1"
+        },
+        "id": 1
+      },
+      "Result": {
+        "cursor": 7,
+        "state": "checking"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 31,
+      "Start": "2020-01-01T00:01:19Z",
+      "End": "2020-01-01T00:01:25Z",
+      "Message": 30,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.events",
+      "Args": {
+        "since": "7",
+        "target": "main",
+        "wait": "30"
+      },
+      "Result": {
+        "events": [
+          {
+            "at": "2020-01-01T00:01:21Z",
+            "id": 8,
+            "run_id": 5000,
+            "run_url": "https://github.example/acme/demo/actions/runs/5000",
+            "schema_version": 1,
+            "segment_id": 1,
+            "started_at": "2020-01-01T00:00:06Z",
+            "target": "main",
+            "trigger": "retry",
+            "type": "run_started"
+          },
+          {
+            "at": "2020-01-01T00:01:22Z",
+            "conclusion": "success",
+            "ended_at": "2020-01-01T00:01:20Z",
+            "failed_jobs": [],
+            "failed_tests": [],
+            "id": 9,
+            "run_id": 5000,
+            "run_url": "https://github.example/acme/demo/actions/runs/5000",
+            "schema_version": 1,
+            "segment_id": 1,
+            "started_at": "2020-01-01T00:01:20Z",
+            "target": "main",
+            "type": "run_finished",
+            "verdict": "passed"
+          },
+          {
+            "accepted_failure": false,
+            "at": "2020-01-01T00:01:23Z",
+            "id": 10,
+            "reason": "",
+            "run_ids": [
+              5000
+            ],
+            "schema_version": 1,
+            "segment_id": 1,
+            "target": "main",
+            "type": "segment_passed"
+          },
+          {
+            "at": "2020-01-01T00:01:24Z",
+            "base": "0000000000000000000000000000000000000002",
+            "duration_seconds": 0,
+            "head": "0000000000000000000000000000000000000001",
+            "id": 11,
+            "landed_at": "2020-01-01T00:01:24Z",
+            "schema_version": 1,
+            "segment_id": 1,
+            "target": "main",
+            "type": "segment_landed"
+          }
+        ],
+        "has_more": false,
+        "next_cursor": 11
+      },
+      "OK": true
+    },
+    {
+      "Seq": 32,
+      "Start": "2020-01-01T00:01:26Z",
+      "End": "2020-01-01T00:01:27Z",
+      "Message": 31,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "architect-a",
+      "Args": {
+        "message": "单元 #1 已按答复重试并落地。",
+        "to": "architect-a"
+      },
+      "Result": "sent",
+      "OK": true
+    }
+  ],
+  "SessionDurationMS": 1500,
+  "SessionCostUSD": 0.0123,
+  "Ledger": {
+    "acme/demo": {
+      "item_shows": {
+        "#1": {
+          "agents": [],
+          "board_met": true,
+          "children": [],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:01Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 1,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the item for this scenario."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:02Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 2,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 0,
+                "plan-longest-chain": 0,
+                "plan-work-items": 0
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch unit #1 for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:03Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/1-flaky-paused",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 3,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:04Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000002",
+              "branch": "",
+              "by": "engineer-1",
+              "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000002",
+                "digest": "5d13c446ad492ad69aec462475d06c099824e46843eedcf0fdd03e404e04ff6b",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000001",
+                "version": 1
+              },
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "submitted",
+              "id": 4,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Unit #1 is implemented and ready for review.",
+              "size": {
+                "base": "0000000000000000000000000000000000000002",
+                "base_derived": false,
+                "code": {
+                  "added": 3,
+                  "deleted": 0,
+                  "files": 1
+                },
+                "commits": 1,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                }
+              }
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:05Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000002",
+                "digest": "5d13c446ad492ad69aec462475d06c099824e46843eedcf0fdd03e404e04ff6b",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000001",
+                "version": 1
+              },
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "approved",
+              "id": 5,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Unit #1 matches its plan and is approved."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:40Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000002",
+              "branch": "train/main/flaky-paused-001",
+              "by": "engineer-1",
+              "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000002",
+                "digest": "5d13c446ad492ad69aec462475d06c099824e46843eedcf0fdd03e404e04ff6b",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000001",
+                "version": 1
+              },
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "boarded",
+              "id": 6,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            }
+          ],
+          "introduced_by": null,
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/1-flaky-paused",
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Boarded",
+            "status_at": "2020-01-01T00:00:40Z",
+            "title": "Add greeting note"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:02Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:02Z",
+              "event_id": 2,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:02Z",
+              "event_id": 2,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:02Z",
+              "event_id": 2,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:02Z",
+              "event_id": 2,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:02Z",
+              "event_id": 2,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:02Z",
+              "event_id": 2,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:03Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": null,
+              "name": "started..submitted",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": null,
+              "name": "submitted..approved",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:40Z",
+              "event_id": null,
+              "name": "approved..boarded",
+              "value": 0
+            }
+          ],
+          "origin_traces": [],
+          "pendings": [],
+          "start_met": true,
+          "summary": "0 work items",
+          "waits": [
+            {
+              "end_occurred_at": null,
+              "ended_at": "2020-01-01T00:01:06Z",
+              "ended_by": "engineer-1",
+              "ended_how": "self",
+              "id": 1,
+              "item": {
+                "id": 1,
+                "issue": "acme/demo#1",
+                "kind": "unit",
+                "status": "Boarded",
+                "title": "Add greeting note"
+              },
+              "kind": "answer",
+              "reason": "合并段因没有碰到的测试失败，等待 architect 调查并答复处理方式（单元 #1）。",
+              "start_occurred_at": null,
+              "started_at": "2020-01-01T00:00:58Z",
+              "started_by": "engineer-1",
+              "waited_item": null,
+              "waited_session": "architect-a"
+            }
+          ]
+        }
+      },
+      "ledger": {
+        "decisions": [],
+        "items": [
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/1-flaky-paused",
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Boarded",
+            "status_at": "2020-01-01T00:00:40Z",
+            "title": "Add greeting note"
+          }
+        ],
+        "other_projects": [],
+        "pendings": [],
+        "project": "acme/demo",
+        "waits": []
+      },
+      "reconcile": {
+        "anomalies": []
+      }
+    }
+  },
+  "Issues": {
+    "acme/demo": [
+      {
+        "Number": 1,
+        "Title": "Add greeting note",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:00Z",
+        "UpdatedAt": "2020-01-01T01:00:01Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 2,
+        "Body": "## Completion criteria\n\n- the unit is delivered and verified\n",
+        "Type": "Task",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      }
+    ]
+  },
+  "Heads": {
+    "acme/demo": {
+      "feature/1-flaky-paused": "0000000000000000000000000000000000000001",
+      "main": "0000000000000000000000000000000000000001"
+    }
+  },
+  "Local": {
+    "acme/demo": [
+      "branch main"
+    ]
+  },
+  "Files": {}
+}

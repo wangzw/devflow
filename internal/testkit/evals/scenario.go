@@ -30,6 +30,8 @@ type Scenario struct {
 	Demo func(d Demo)
 	// Limit is the run's time limit; zero selects DefaultLimit.
 	Limit time.Duration
+	// TrainFailureTimeout overrides the train failure timeout when positive.
+	TrainFailureTimeout time.Duration
 }
 
 // TimeLimit returns s.Limit, or DefaultLimit when Limit is zero.
