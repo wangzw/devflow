@@ -21,8 +21,10 @@ const (
 	MaxResponseBodyBytes = int64(64 << 20)
 	// MaxRedirects is the maximum number of redirects a request may follow.
 	MaxRedirects = 10
-
-	defaultETagCapacity = 512
+	// DefaultETagCapacity is the default maximum number of cached read entries.
+	DefaultETagCapacity = 512
+	// DefaultETagMaxBytes is the default maximum total size of cached read bodies.
+	DefaultETagMaxBytes = int64(64 << 20)
 )
 
 // Config configures a GitHub client Factory.

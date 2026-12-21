@@ -483,3 +483,63 @@ func TestTokenSeamTokenAndAuthenticate(t *testing.T) {
 		}
 	})
 }
+
+// TestTokenRotationCacheScopeIsolation checks credential rotation switches
+// cache scope without clearing old entries: a new token misses the old
+// scope's entry, and returning to the old token still hits its cached 304.
+func TestTokenRotationCacheScopeIsolation(t *testing.T) {
+	const path = "/repos/owner/repo/git/ref/heads/main"
+	const (
+		tokenOne = "ghp_scope_token_one"
+		tokenTwo = "ghp_scope_token_two"
+	)
+	clock := newIntegrationClock()
+	after := newIntegrationAfter(clock, false)
+	src := &integrationTokenSource{token: tokenOne}
+	srv := newIntegrationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != path {
+			integrationWriteJSON(w, http.StatusNotFound, `{"message":"unexpected path"}`)
+			return
+		}
+		auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		etag := `"` + auth + `-etag"`
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		sha := "sha-one"
+		if auth == tokenTwo {
+			sha = "sha-two"
+		}
+		integrationWriteJSON(w, http.StatusOK, `{"object":{"sha":"`+sha+`"}}`)
+	})
+	f := newIntegrationFactory(t, srv, clock, after, func(cfg *Config) {
+		cfg.Token = ""
+		cfg.TokenSource = src
+	})
+	view := f.View("main")
+	read := func(want string) {
+		t.Helper()
+		sha, err := view.BranchHead(context.Background(), "main")
+		if err != nil || sha != want {
+			t.Fatalf("BranchHead() = (%q, %v), want (%q, nil)", sha, err, want)
+		}
+	}
+	read("sha-one")
+	src.SetToken(tokenTwo)
+	read("sha-two")
+	src.SetToken(tokenOne)
+	read("sha-one")
+	src.SetToken(tokenTwo)
+	read("sha-two")
+
+	reqs := srv.snapshot()
+	if got := integrationStatuses(reqs); !reflect.DeepEqual(got, []int{200, 200, 304, 304}) {
+		t.Fatalf("statuses = %v, want [200 200 304 304]", got)
+	}
+	want := []string{"", "", `"` + tokenOne + `-etag"`, `"` + tokenTwo + `-etag"`}
+	if got := integrationConditionals(reqs); !reflect.DeepEqual(got, want) {
+		t.Fatalf("If-None-Match = %v, want %v", got, want)
+	}
+}

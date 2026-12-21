@@ -33,7 +33,7 @@ func (c *etagCacheTestClock) advance(d time.Duration) {
 // entry not used most recently.
 func TestETagCacheEvictsLeastRecentlyUsed(t *testing.T) {
 	clock := &etagCacheTestClock{t: time.Unix(1000, 0)}
-	cache := newETagCache(2, clock.now)
+	cache := newETagCache(2, DefaultETagMaxBytes, clock.now)
 
 	cache.put("a", cacheEntry{ETag: "E-a", Link: "L-a", Body: []byte("body-a")})
 	clock.advance(time.Second)
@@ -60,7 +60,7 @@ func TestETagCacheEvictsLeastRecentlyUsed(t *testing.T) {
 // current injected time.
 func TestETagCacheGetRefreshesLastUsed(t *testing.T) {
 	clock := &etagCacheTestClock{t: time.Unix(2000, 0)}
-	cache := newETagCache(2, clock.now)
+	cache := newETagCache(2, DefaultETagMaxBytes, clock.now)
 
 	cache.put("a", cacheEntry{ETag: "E-a"})
 	first, ok := cache.get("a")
@@ -85,7 +85,7 @@ func TestETagCacheGetRefreshesLastUsed(t *testing.T) {
 // times are evicted in insertion order.
 func TestETagCacheTieBreaksByInsertionOrder(t *testing.T) {
 	now := time.Unix(3000, 0)
-	cache := newETagCache(2, func() time.Time { return now })
+	cache := newETagCache(2, DefaultETagMaxBytes, func() time.Time { return now })
 
 	cache.put("first", cacheEntry{ETag: "E-1"})
 	cache.put("second", cacheEntry{ETag: "E-2"})
@@ -106,7 +106,7 @@ func TestETagCacheTieBreaksByInsertionOrder(t *testing.T) {
 // value without consuming an extra capacity slot.
 func TestETagCachePutReplacesEntry(t *testing.T) {
 	clock := &etagCacheTestClock{t: time.Unix(4000, 0)}
-	cache := newETagCache(2, clock.now)
+	cache := newETagCache(2, DefaultETagMaxBytes, clock.now)
 
 	cache.put("a", cacheEntry{ETag: "old", Link: "old-link", Body: []byte("old")})
 	clock.advance(time.Second)
@@ -130,7 +130,7 @@ func TestETagCachePutReplacesEntry(t *testing.T) {
 // releases its capacity.
 func TestETagCacheDeleteRemovesEntry(t *testing.T) {
 	clock := &etagCacheTestClock{t: time.Unix(5000, 0)}
-	cache := newETagCache(1, clock.now)
+	cache := newETagCache(1, DefaultETagMaxBytes, clock.now)
 
 	cache.put("a", cacheEntry{ETag: "E-a"})
 	cache.delete("a")
@@ -148,7 +148,7 @@ func TestETagCacheDeleteRemovesEntry(t *testing.T) {
 // TestETagCacheZeroCapacity checks a non-positive capacity caches nothing.
 func TestETagCacheZeroCapacity(t *testing.T) {
 	now := time.Unix(6000, 0)
-	cache := newETagCache(0, func() time.Time { return now })
+	cache := newETagCache(0, DefaultETagMaxBytes, func() time.Time { return now })
 	cache.put("a", cacheEntry{ETag: "E-a"})
 	if _, ok := cache.get("a"); ok {
 		t.Fatal("get(a) hit on zero-capacity cache; want miss")
@@ -247,7 +247,7 @@ func TestETagCacheKeyScopesRequest(t *testing.T) {
 // unchanged.
 func TestETagCachePreservesLinkAndBody(t *testing.T) {
 	now := time.Unix(7000, 0)
-	cache := newETagCache(4, func() time.Time { return now })
+	cache := newETagCache(4, DefaultETagMaxBytes, func() time.Time { return now })
 	body := []byte("{\n  \"total_count\": 1,\n  \"check_runs\": [{\"name\": \"unit\"}]\n}\n")
 	link := `<https://api.github.com/repos/o/r/commits/abc/check-runs?page=2>; rel="next", ` +
 		`<https://api.github.com/repos/o/r/commits/abc/check-runs?page=9>; rel="last"`
@@ -279,7 +279,7 @@ func TestETagCacheConcurrentAccess(t *testing.T) {
 		keysPerWorker = 4
 	)
 	now := time.Unix(8000, 0)
-	cache := newETagCache(workers*keysPerWorker*2, func() time.Time { return now })
+	cache := newETagCache(workers*keysPerWorker*2, DefaultETagMaxBytes, func() time.Time { return now })
 
 	var wg sync.WaitGroup
 	errs := make(chan error, workers)
@@ -336,5 +336,142 @@ func TestETagCacheConcurrentAccess(t *testing.T) {
 				t.Errorf("get(%s) missed after concurrent put", finalKey)
 			}
 		}
+	}
+}
+
+func cacheTestInvariant(t *testing.T, cache *etagCache) {
+	t.Helper()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.total > cache.maxBytes {
+		t.Errorf("cache total = %d, want at most %d", cache.total, cache.maxBytes)
+	}
+	if cache.order.Len() != len(cache.items) {
+		t.Errorf("cache order length = %d, want map length %d", cache.order.Len(), len(cache.items))
+	}
+	if cache.order.Len() > cache.capacity {
+		t.Errorf("cache entries = %d, want at most %d", cache.order.Len(), cache.capacity)
+	}
+	var sum int64
+	for _, elem := range cache.items {
+		node, ok := elem.Value.(*cacheNode)
+		if !ok {
+			t.Errorf("cache element %T is not *cacheNode", elem.Value)
+			continue
+		}
+		sum += int64(len(node.entry.Body))
+	}
+	if sum != cache.total {
+		t.Errorf("sum of entry sizes = %d, want total %d", sum, cache.total)
+	}
+}
+
+// TestCacheEvictionLRU ports the legacy byte-limited cache scenario to the
+// unified cache: size limits, least-recently-used eviction, oversized
+// replacements, and removal of entries without ETag.
+func TestCacheEvictionLRU(t *testing.T) {
+	t.Parallel()
+
+	now := time.Unix(9000, 0)
+	cache := newETagCache(16, 8, func() time.Time { return now })
+	cache.put("a", cacheEntry{ETag: "etag-a", Body: []byte("aaaa"), Link: "next-a"})
+	cache.put("b", cacheEntry{ETag: "etag-b", Body: []byte("bbbb"), Link: "next-b"})
+	cacheTestInvariant(t, cache)
+
+	if got, ok := cache.get("a"); !ok || got.ETag != "etag-a" || string(got.Body) != "aaaa" || got.Link != "next-a" {
+		t.Fatalf("get(a) = (%+v, %v), want cached a", got, ok)
+	}
+	cache.put("c", cacheEntry{ETag: "etag-c", Body: []byte("cccc"), Link: "next-c"})
+	cacheTestInvariant(t, cache)
+	if _, ok := cache.get("b"); ok {
+		t.Error("get(b) hit after eviction, want miss")
+	}
+	if got, ok := cache.get("a"); !ok || !bytes.Equal(got.Body, []byte("aaaa")) {
+		t.Errorf("get(a) after eviction = (%+v, %v), want hit", got, ok)
+	}
+	if got, ok := cache.get("c"); !ok || !bytes.Equal(got.Body, []byte("cccc")) {
+		t.Errorf("get(c) after eviction = (%+v, %v), want hit", got, ok)
+	}
+
+	cache.put("a", cacheEntry{ETag: "etag-a2", Body: []byte("aaaaaaaaa"), Link: "next-a2"})
+	cacheTestInvariant(t, cache)
+	if _, ok := cache.get("a"); ok {
+		t.Error("oversized replacement remained cached")
+	}
+	if got, ok := cache.get("c"); !ok || !bytes.Equal(got.Body, []byte("cccc")) {
+		t.Errorf("get(c) after oversized replacement = (%+v, %v), want hit", got, ok)
+	}
+
+	cache.put("d", cacheEntry{ETag: "etag-d", Body: []byte("dddd")})
+	cache.put("d", cacheEntry{ETag: "", Body: nil})
+	if _, ok := cache.get("d"); ok {
+		t.Error("entry without ETag remained cached")
+	}
+	cacheTestInvariant(t, cache)
+}
+
+// TestETagCacheByteLimitEvictsLeastRecentlyUsed checks byte-capacity eviction
+// refreshes the recency of a hit and evicts the least recently used entry.
+func TestETagCacheByteLimitEvictsLeastRecentlyUsed(t *testing.T) {
+	clock := &etagCacheTestClock{t: time.Unix(10000, 0)}
+	cache := newETagCache(4, 8, clock.now)
+	cache.put("a", cacheEntry{ETag: "E-a", Body: []byte("aaaa")})
+	clock.advance(time.Second)
+	cache.put("b", cacheEntry{ETag: "E-b", Body: []byte("bbbb")})
+	clock.advance(time.Second)
+	if _, ok := cache.get("a"); !ok {
+		t.Fatal("get(a) missed before eviction")
+	}
+	clock.advance(time.Second)
+	cache.put("c", cacheEntry{ETag: "E-c", Body: []byte("cccc")})
+	cacheTestInvariant(t, cache)
+	if _, ok := cache.get("b"); ok {
+		t.Fatal("get(b) hit after byte-limit eviction; want miss")
+	}
+	if _, ok := cache.get("a"); !ok {
+		t.Fatal("get(a) missed after byte-limit eviction; want retained")
+	}
+	if _, ok := cache.get("c"); !ok {
+		t.Fatal("get(c) missed after insertion; want retained")
+	}
+}
+
+// TestETagCacheBodyIsolation checks callers cannot modify cached bodies.
+func TestETagCacheBodyIsolation(t *testing.T) {
+	now := time.Unix(11000, 0)
+	cache := newETagCache(4, DefaultETagMaxBytes, func() time.Time { return now })
+	input := []byte("original")
+	cache.put("k", cacheEntry{ETag: "E", Body: input})
+	input[0] = 'X'
+
+	got, ok := cache.get("k")
+	if !ok || string(got.Body) != "original" {
+		t.Fatalf("get(k) = (%q, %v), want original body", got.Body, ok)
+	}
+	got.Body[0] = 'Y'
+	again, ok := cache.get("k")
+	if !ok || string(again.Body) != "original" {
+		t.Fatalf("get(k) after caller mutation = (%q, %v), want original body", again.Body, ok)
+	}
+}
+
+// TestETagCacheByteLimitDisabled checks a non-positive byte limit caches nothing.
+func TestETagCacheByteLimitDisabled(t *testing.T) {
+	now := time.Unix(12000, 0)
+	cache := newETagCache(4, 0, func() time.Time { return now })
+	cache.put("a", cacheEntry{ETag: "E-a", Body: []byte("a")})
+	if _, ok := cache.get("a"); ok {
+		t.Fatal("get(a) hit on disabled byte-limit cache; want miss")
+	}
+}
+
+// TestCopyCacheEntryIsolation checks put stores a copy of the body.
+func TestCopyCacheEntryIsolation(t *testing.T) {
+	now := time.Unix(13000, 0)
+	cache := newETagCache(4, DefaultETagMaxBytes, func() time.Time { return now })
+	cache.put("k", cacheEntry{ETag: "E", Body: []byte("copy-me")})
+	entry, ok := cache.get("k")
+	if !ok || string(entry.Body) != "copy-me" {
+		t.Fatalf("entry = (%q, %v), want copy-me", entry.Body, ok)
 	}
 }

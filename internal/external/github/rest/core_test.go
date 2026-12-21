@@ -220,8 +220,11 @@ func TestNewCoreValidationAndDefaults(t *testing.T) {
 	if core.policy != TrainPolicy() {
 		t.Fatalf("policy = %+v, want TrainPolicy()", core.policy)
 	}
-	if core.cache.capacity != defaultETagCapacity {
-		t.Fatalf("cache capacity = %d, want %d", core.cache.capacity, defaultETagCapacity)
+	if core.cache.capacity != DefaultETagCapacity {
+		t.Fatalf("cache capacity = %d, want %d", core.cache.capacity, DefaultETagCapacity)
+	}
+	if core.cache.maxBytes != DefaultETagMaxBytes {
+		t.Fatalf("cache maxBytes = %d, want %d", core.cache.maxBytes, DefaultETagMaxBytes)
 	}
 	if core.httpClient == nil || core.noRedirectClient == nil || core.noRedirectClient == core.httpClient {
 		t.Fatal("HTTP clients not initialized as separate default and no-redirect clients")
@@ -277,6 +280,7 @@ func TestNewCoreCredentialPriority(t *testing.T) {
 			RequestTimeout: 7 * time.Second,
 			BackoffMax:     9 * time.Second,
 			ETagCapacity:   17,
+			ETagMaxBytes:   2048,
 		})
 		if err != nil {
 			t.Fatalf("NewCore() error = %v, want nil", err)
@@ -287,8 +291,8 @@ func TestNewCoreCredentialPriority(t *testing.T) {
 		if core.admission.backoffMax != 9*time.Second || core.policy.backoffMax != 9*time.Second {
 			t.Fatalf("backoffMax = %v/%v, want 9s", core.admission.backoffMax, core.policy.backoffMax)
 		}
-		if core.cache.capacity != 17 {
-			t.Fatalf("cache capacity = %d, want 17", core.cache.capacity)
+		if core.cache.capacity != 17 || core.cache.maxBytes != 2048 {
+			t.Fatalf("cache capacity/maxBytes = %d/%d, want 17/2048", core.cache.capacity, core.cache.maxBytes)
 		}
 
 		external, err := NewCore(CoreConfig{

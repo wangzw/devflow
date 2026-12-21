@@ -48,8 +48,11 @@ func TestConfigDefaults(t *testing.T) {
 	if fac.admission.backoffMax != 20*time.Second {
 		t.Fatalf("gate backoffMax = %v, want 20s", fac.admission.backoffMax)
 	}
-	if fac.cache.capacity != 512 {
-		t.Fatalf("cache capacity = %d, want 512", fac.cache.capacity)
+	if fac.cache.capacity != DefaultETagCapacity {
+		t.Fatalf("cache capacity = %d, want %d", fac.cache.capacity, DefaultETagCapacity)
+	}
+	if fac.cache.maxBytes != DefaultETagMaxBytes {
+		t.Fatalf("cache maxBytes = %d, want %d", fac.cache.maxBytes, DefaultETagMaxBytes)
 	}
 	if fac.recorder != nil {
 		t.Fatal("recorder = non-nil, want nil default")
@@ -692,6 +695,7 @@ func TestNewAppliesCustomSettings(t *testing.T) {
 		RequestTimeout: 7 * time.Second,
 		BackoffMax:     9 * time.Second,
 		ETagCapacity:   17,
+		ETagMaxBytes:   12345,
 		Recorder:       rec,
 	})
 	if err != nil {
@@ -716,6 +720,9 @@ func TestNewAppliesCustomSettings(t *testing.T) {
 	}
 	if fac.cache.capacity != 17 {
 		t.Fatalf("cache capacity = %d, want 17", fac.cache.capacity)
+	}
+	if fac.cache.maxBytes != 12345 {
+		t.Fatalf("cache maxBytes = %d, want 12345", fac.cache.maxBytes)
 	}
 	if fac.recorder != rec {
 		t.Fatal("recorder was not stored")

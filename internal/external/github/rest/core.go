@@ -97,6 +97,7 @@ type resolvedCoreConfig struct {
 	after                func(time.Duration) <-chan time.Time
 	requestTimeout       time.Duration
 	etagCapacity         int
+	etagMaxBytes         int64
 	policy               Policy
 	recorder             Recorder
 	maxResponseBodyBytes int64
@@ -143,7 +144,7 @@ func newCore(cfg CoreConfig, policy Policy) (*Core, error) {
 		after:                resolved.after,
 		requestTimeout:       resolved.requestTimeout,
 		policy:               resolved.policy,
-		cache:                newETagCache(resolved.etagCapacity, resolved.now),
+		cache:                newETagCache(resolved.etagCapacity, resolved.etagMaxBytes, resolved.now),
 		admission:            newAdmissionPolicy(resolved.policy, resolved.now, resolved.after),
 		recorder:             resolved.recorder,
 		maxResponseBodyBytes: resolved.maxResponseBodyBytes,
@@ -198,7 +199,11 @@ func resolveCoreConfig(cfg CoreConfig, policy Policy) (resolvedCoreConfig, error
 	}
 	etagCapacity := cfg.ETagCapacity
 	if etagCapacity <= 0 {
-		etagCapacity = defaultETagCapacity
+		etagCapacity = DefaultETagCapacity
+	}
+	etagMaxBytes := cfg.ETagMaxBytes
+	if etagMaxBytes <= 0 {
+		etagMaxBytes = DefaultETagMaxBytes
 	}
 	now := cfg.Now
 	if now == nil {
@@ -229,6 +234,7 @@ func resolveCoreConfig(cfg CoreConfig, policy Policy) (resolvedCoreConfig, error
 		after:                after,
 		requestTimeout:       requestTimeout,
 		etagCapacity:         etagCapacity,
+		etagMaxBytes:         etagMaxBytes,
 		policy:               policy,
 		recorder:             cfg.Recorder,
 		maxResponseBodyBytes: maxResponseBodyBytes,
