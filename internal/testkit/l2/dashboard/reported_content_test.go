@@ -212,9 +212,24 @@ func reportedWaitSizeReady(t *testing.T, h *testkit.Harness, eventID int64) ledg
 	return ledger.Size{}
 }
 
+func reportedLocalNoon(at time.Time, offsetDays int) time.Time {
+	local := at.In(time.Local)
+	return time.Date(local.Year(), local.Month(), local.Day()+offsetDays, 12, 0, 0, 0, time.Local)
+}
+
+func reportedAdvanceTo(t *testing.T, h *testkit.Harness, at time.Time) {
+	t.Helper()
+	delta := at.Sub(h.Clock().Now())
+	if delta <= 0 {
+		t.Fatalf("clock %s is not before %s", h.Clock().Now(), at)
+	}
+	dataAdvance(t, h, delta)
+}
+
 // TestReportedContentData covers REQ-dashboard-018 on the data API: zero values
 // without content rules or a baseline, per-project figures with a ?project=
-// filter, a 30-day boundary, corrections, 31-day-old exclusion and landing size.
+// filter, the 30-local-calendar-day boundary, corrections, exclusion of events
+// before the window and landing size.
 func TestReportedContentData(t *testing.T) {
 	rules := filepath.Join(t.TempDir(), "rules.yaml")
 	reportedWriteRules(t, rules, reportedContentRules)
@@ -253,11 +268,11 @@ func TestReportedContentData(t *testing.T) {
 
 	oldUnit := dataCreateItem(t, archA, map[string]any{"kind": "unit", "title": "reported old unit"})
 	dataRecord(t, archA, "approved", []int64{oldUnit}, map[string]any{})
-	dataAdvance(t, h, 24*time.Hour)
-	boundaryAt := h.Clock().Now()
+	boundaryAt := reportedLocalNoon(h.Clock().Now(), 1)
+	reportedAdvanceTo(t, h, boundaryAt)
 	boundaryUnit := dataCreateItem(t, archA, map[string]any{"kind": "unit", "title": "reported boundary unit"})
 	dataRecord(t, archA, "approved", []int64{boundaryUnit}, map[string]any{})
-	dataAdvance(t, h, time.Minute)
+	reportedAdvanceTo(t, h, reportedLocalNoon(boundaryAt, 1))
 
 	unit1 := dataCreateItem(t, archA, map[string]any{"kind": "unit", "title": "reported submitted unit"})
 	submitted1 := reportedRecord(t, engA, "submitted", []int64{unit1}, map[string]any{
@@ -334,12 +349,10 @@ func TestReportedContentData(t *testing.T) {
 		t.Fatalf("sizes submission=%+v landing=%+v, want 10 and 240 code lines", subSize, landSize)
 	}
 
-	tFinal := boundaryAt.Add(30 * 24 * time.Hour)
-	delta := tFinal.Sub(h.Clock().Now())
-	if delta <= 0 {
-		t.Fatalf("clock %s is not before %s", h.Clock().Now(), tFinal)
-	}
-	dataAdvance(t, h, delta)
+	boundaryLocal := boundaryAt.In(time.Local)
+	finalDayStart := time.Date(boundaryLocal.Year(), boundaryLocal.Month(), boundaryLocal.Day()+30, 0, 0, 0, 0, time.Local)
+	tFinal := finalDayStart.Add(-time.Second)
+	reportedAdvanceTo(t, h, tFinal)
 
 	wantA := reconcile.Quality{Required: 10, Missing: 2, Mismatched: 2, Corrected: 2}
 	wantB := reconcile.Quality{Required: 2, Missing: 1, Mismatched: 0, Corrected: 1}
@@ -386,6 +399,9 @@ func TestReportedContentData(t *testing.T) {
 	}
 
 	dataAdvance(t, h, time.Second)
+	if !h.Clock().Now().Equal(finalDayStart) {
+		t.Fatalf("clock = %s, want local day start %s", h.Clock().Now(), finalDayStart)
+	}
 	afterBoundary := reportedFetch(t, h.URL(), "")
 	if got := reportedStatFor(t, afterBoundary, dataApp); got != (reconcile.Quality{Required: 9, Missing: 1, Mismatched: 2, Corrected: 2}) {
 		t.Errorf("project A after 30-day boundary = %+v, want required 9, missing 1, mismatched 2, corrected 2", got)
