@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/ledger"
@@ -824,6 +825,284 @@ func TestWriterWriteFailureCountsAndKeepsLedgerState(t *testing.T) {
 		t.Fatalf("state after drop write = %+v (found %v), want ledger_seq 5 and cleaned_until %v", row, found, cleanedUntil)
 	}
 	env.stop()
+}
+
+type seededPlanEvent struct {
+	id            int64
+	name          string
+	runID         RunID
+	agentID       string
+	workflowRunID string
+	attributed    string
+	linkID        ledger.LinkID
+}
+
+func seedRecomputePlanData(t *testing.T, handle *gorm.DB, base time.Time) (agentExpected, workflowExpected map[int64]bool) {
+	t.Helper()
+	const (
+		runCount       = 4
+		eventsPerRun   = 200
+		eventBatchSize = 50
+		otherAgents    = 24
+	)
+	at := base.Add(-time.Minute)
+	rootAgentID := "agent-root-0"
+	rootWorkflowID := "wf-root-0"
+	treeAgents := map[string]bool{
+		rootAgentID:     true,
+		"agent-child-0": true,
+		"agent-leaf-0":  true,
+	}
+	agentExpected = make(map[int64]bool)
+	workflowExpected = make(map[int64]bool)
+	events := make([]seededPlanEvent, 0, runCount*eventsPerRun)
+	var nextID int64 = 1
+
+	err := dbtx.Write(context.Background(), handle, func(tx *gorm.DB) error {
+		for runIndex := 0; runIndex < runCount; runIndex++ {
+			sid := session.SessionID(runIndex + 1)
+			var runID RunID
+			if err := tx.Raw(
+				`INSERT INTO telemetry_runs (session_id, first_received_at, last_received_at) VALUES (?, ?, ?) RETURNING id`,
+				int64(sid), at, at,
+			).Scan(&runID).Error; err != nil {
+				return fmt.Errorf("inserting plan run: %w", err)
+			}
+			root := fmt.Sprintf("agent-root-%d", runIndex)
+			child := fmt.Sprintf("agent-child-%d", runIndex)
+			leaf := fmt.Sprintf("agent-leaf-%d", runIndex)
+			workflow := fmt.Sprintf("wf-root-%d", runIndex)
+			agents := [][4]any{
+				{int64(runID), root, "", workflow},
+				{int64(runID), child, root, ""},
+				{int64(runID), leaf, child, ""},
+			}
+			for other := 0; other < otherAgents; other++ {
+				agents = append(agents, [4]any{
+					int64(runID), fmt.Sprintf("agent-other-%d-%d", runIndex, other), "", "",
+				})
+			}
+			for _, agent := range agents {
+				if err := tx.Exec(
+					`INSERT INTO telemetry_agents (run_id, agent_id, parent_agent_id, workflow_run_id) VALUES (?, ?, ?, ?)`,
+					agent[0], agent[1], agent[2], agent[3],
+				).Error; err != nil {
+					return fmt.Errorf("inserting plan agent: %w", err)
+				}
+			}
+
+			for offset := 0; offset < eventsPerRun; offset++ {
+				event := seededPlanEvent{id: nextID, runID: runID}
+				nextID++
+				switch {
+				case offset < 60:
+					event.name = "api_request"
+					switch offset % 3 {
+					case 0:
+						event.agentID = root
+					case 1:
+						event.agentID = child
+					default:
+						event.agentID = leaf
+					}
+					if offset%2 == 0 {
+						event.workflowRunID = workflow
+					}
+					event.attributed = ""
+				case offset < 80:
+					event.name = "api_request"
+					event.agentID = fmt.Sprintf("agent-other-%d-0", runIndex)
+					event.workflowRunID = workflow
+					event.attributed = ""
+				case offset < 100:
+					event.name = "api_request"
+					event.agentID = fmt.Sprintf("agent-other-%d-1", runIndex)
+					event.workflowRunID = "wf-other"
+					event.attributed = link
+					event.linkID = 7
+				case offset < 140:
+					event.name = "api_request"
+					event.agentID = fmt.Sprintf("agent-other-%d-%d", runIndex, offset%otherAgents)
+					event.workflowRunID = "wf-other"
+					event.attributed = overhead
+				default:
+					event.name = "user_prompt"
+					event.agentID = root
+					if offset%2 == 0 {
+						event.workflowRunID = workflow
+					}
+					event.attributed = ""
+				}
+				events = append(events, event)
+
+				if event.name == "api_request" {
+					linkMatch := event.attributed == link && event.linkID == 7
+					treeMatch := runIndex == 0 && treeAgents[event.agentID]
+					if event.agentID == rootAgentID || event.workflowRunID == rootAgentID || treeMatch || linkMatch {
+						agentExpected[event.id] = true
+					}
+					if event.agentID == rootWorkflowID || event.workflowRunID == rootWorkflowID || treeMatch || linkMatch {
+						workflowExpected[event.id] = true
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed recompute plan data: %v", err)
+	}
+
+	// Insert events in batches with explicit IDs so expected IDs stay stable.
+	for start := 0; start < len(events); start += eventBatchSize {
+		end := min(start+eventBatchSize, len(events))
+		batch := events[start:end]
+		query := strings.Builder{}
+		query.WriteString(`INSERT INTO telemetry_events (id, run_id, session_id, name, sequence, at, received_at, attrs, agent_id, workflow_run_id, attributed, link_id) VALUES `)
+		args := make([]any, 0, len(batch)*12)
+		for i, event := range batch {
+			if i > 0 {
+				query.WriteString(",")
+			}
+			query.WriteString("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+			args = append(args,
+				event.id, int64(event.runID), int64(event.runID), event.name, event.id, at, at,
+				`{"input_tokens":10}`, event.agentID, event.workflowRunID, event.attributed, int64(event.linkID),
+			)
+		}
+		if err := handle.Exec(query.String(), args...).Error; err != nil {
+			t.Fatalf("insert plan events batch %d: %v", start, err)
+		}
+	}
+	return agentExpected, workflowExpected
+}
+
+type queryCaptureLogger struct {
+	logger.Interface
+	sql string
+}
+
+func (l *queryCaptureLogger) LogMode(logger.LogLevel) logger.Interface { return l }
+
+func (l *queryCaptureLogger) Trace(_ context.Context, _ time.Time, fc func() (string, int64), _ error) {
+	l.sql, _ = fc()
+}
+
+func explainLoadAffectedRequests(t *testing.T, handle *gorm.DB, query string) []string {
+	t.Helper()
+	if query == "" {
+		t.Fatal("loadAffectedRequests did not log its SQL")
+	}
+	var plan []struct {
+		Detail string `gorm:"column:detail"`
+	}
+	if err := handle.Raw("EXPLAIN QUERY PLAN " + query).Scan(&plan).Error; err != nil {
+		t.Fatalf("explain query plan: %v", err)
+	}
+	details := make([]string, len(plan))
+	for i, row := range plan {
+		details[i] = row.Detail
+	}
+	return details
+}
+
+func requireNoTableScan(t *testing.T, details []string) {
+	t.Helper()
+	joined := strings.Join(details, "\n")
+	for _, forbidden := range []string{
+		"SCAN telemetry_events",
+		"SCAN telemetry_agents",
+		"SCAN e",
+		"SCAN child",
+	} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("query plan full-scans %q:\n%s", forbidden, joined)
+		}
+	}
+}
+
+func requirePlanDetail(t *testing.T, details []string, want string) {
+	t.Helper()
+	for _, detail := range details {
+		if strings.Contains(detail, want) {
+			return
+		}
+	}
+	t.Fatalf("query plan missing %q:\n%s", want, strings.Join(details, "\n"))
+}
+
+// TestRecomputeQueryPlanUsesIndexes checks both root queries use the recompute indexes and stay fast on mixed data.
+func TestRecomputeQueryPlanUsesIndexes(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	agentExpected, workflowExpected := seedRecomputePlanData(t, handle, base)
+
+	cases := []struct {
+		name          string
+		kind          string
+		ref           string
+		expected      map[int64]bool
+		requiredIndex []string
+	}{
+		{
+			name:     "agent root",
+			kind:     ledger.LinkAgent,
+			ref:      "agent-root-0",
+			expected: agentExpected,
+			requiredIndex: []string{
+				"idx_telemetry_agents_agent_id",
+				"idx_telemetry_agents_run_parent",
+				"idx_telemetry_events_name_id",
+			},
+		},
+		{
+			name:     "workflow root",
+			kind:     ledger.LinkWorkflow,
+			ref:      "wf-root-0",
+			expected: workflowExpected,
+			requiredIndex: []string{
+				"idx_telemetry_agents_workflow_run_id",
+				"idx_telemetry_agents_run_parent",
+				"idx_telemetry_events_name_id",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			active := &activeLedgerUpdate{
+				update: ledgerUpdate{
+					key:    linkKey{kind: tc.kind, ref: tc.ref},
+					linkID: 7,
+				},
+			}
+			capture := &queryCaptureLogger{Interface: logger.Discard}
+			start := time.Now()
+			rows, err := loadAffectedRequests(handle.Session(&gorm.Session{Logger: capture}), active)
+			elapsed := time.Since(start)
+			if err != nil {
+				t.Fatalf("loadAffectedRequests: %v", err)
+			}
+			details := explainLoadAffectedRequests(t, handle, capture.sql)
+			requireNoTableScan(t, details)
+			for _, want := range tc.requiredIndex {
+				requirePlanDetail(t, details, want)
+			}
+			if elapsed >= 200*time.Millisecond {
+				t.Fatalf("loadAffectedRequests took %v, want well below 200ms\n%s", elapsed, strings.Join(details, "\n"))
+			}
+			t.Logf("%s loadAffectedRequests returned %d rows in %v; plan:\n%s",
+				tc.name, len(rows), elapsed, strings.Join(details, "\n"))
+
+			got := make(map[int64]bool, len(rows))
+			for _, row := range rows {
+				got[row.ID] = true
+			}
+			if !reflect.DeepEqual(got, tc.expected) {
+				t.Errorf("affected requests = %d rows, want %d matching seeded rows", len(got), len(tc.expected))
+			}
+		})
+	}
 }
 
 // TestWriterTelemetryWriteFailureLeavesLedgerRegistrationWorking checks that ledger event recording and agent link registration still succeed while telemetry writes keep failing.
