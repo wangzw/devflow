@@ -328,7 +328,7 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 	if err != nil {
 		return response{}, err
 	}
-	anomalySummary := d.buildAnomalySummary()
+	summary := d.buildAnomalySummary()
 	stats, err := d.readStats()
 	if err != nil {
 		return response{}, err
@@ -343,7 +343,7 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 	resp.Waiting = waiting
 	resp.Decisions = decisions
 	resp.Anomalies = anomalies
-	resp.AnomalySummary = anomalySummary
+	resp.AnomalySummary = summary
 	resp.Stats = stats
 	resp.Sessions = sessions
 	return resp, nil
