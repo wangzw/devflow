@@ -604,7 +604,6 @@ async function parseJSON(response) {
 }
 
 async function displayData(data, request) {
-  const snapshot = takeSnapshot();
   let renderer;
   try {
     renderer = await loadRender();
@@ -620,17 +619,12 @@ async function displayData(data, request) {
     return;
   }
 
-  const previous = { contentTime, hasContent };
-  contentTime = formatContentTime(data.now, renderer.formatLocalTime);
-  hasContent = true;
+  const nextContentTime = formatContentTime(data.now, renderer.formatLocalTime);
   try {
     await renderer.render(data, project);
   } catch (error) {
     console.error(error);
     if (activeRequest === request) {
-      restoreSnapshot(snapshot);
-      contentTime = previous.contentTime;
-      hasContent = previous.hasContent;
       showStale();
     }
     return;
@@ -638,6 +632,8 @@ async function displayData(data, request) {
   if (activeRequest !== request) {
     return;
   }
+  contentTime = nextContentTime;
+  hasContent = true;
 
   const projects = data.projects.filter((name) => typeof name === "string");
   renderProjects(projects);
@@ -904,21 +900,6 @@ function formatContentTime(value, formatLocalTime) {
   }
   const formatted = formatLocalTime(text, "");
   return typeof formatted === "string" ? formatted : "";
-}
-
-function takeSnapshot() {
-  return sections.map((section) => ({
-    section,
-    hidden: section.hidden,
-    nodes: Array.from(section.cloneNode(true).childNodes),
-  }));
-}
-
-function restoreSnapshot(snapshot) {
-  for (const entry of snapshot) {
-    entry.section.replaceChildren(...entry.nodes);
-    entry.section.hidden = entry.hidden;
-  }
 }
 
 function showSections() {
