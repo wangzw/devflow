@@ -41,6 +41,9 @@ type recordingStore struct {
 	history    []batchObservation
 	obsCh      chan batchObservation
 	delivered  chan struct{}
+	inFlight   sync.WaitGroup
+	stopOnce   sync.Once
+	stopping   chan struct{}
 }
 
 func (s *recordingStore) store(tx *gorm.DB, batch Batch, cached map[string]RunID) (WriteResult, error) {
@@ -55,7 +58,11 @@ func (s *recordingStore) store(tx *gorm.DB, batch Batch, cached map[string]RunID
 	delivered := make(chan struct{})
 	s.delivered = delivered
 	s.mu.Unlock()
-	go s.deliverAfterTransaction(obs, previous, delivered)
+	s.inFlight.Add(1)
+	go func() {
+		defer s.inFlight.Done()
+		s.deliverAfterTransaction(obs, previous, delivered)
+	}()
 	if s.holdCommit != nil {
 		s.holdCommit()
 	}
@@ -73,7 +80,30 @@ func (s *recordingStore) deliverAfterTransaction(obs batchObservation, previous,
 	if previous != nil {
 		<-previous
 	}
-	s.obsCh <- obs
+	select {
+	case s.obsCh <- obs:
+	case <-s.stopping:
+	}
+}
+
+// waitDeliveries stops publishing observations and waits, boundedly, for the
+// in-flight probes and deliveries to exit before the database and temporary
+// directory are cleaned up.
+func (s *recordingStore) waitDeliveries(timeout time.Duration) bool {
+	s.stopOnce.Do(func() { close(s.stopping) })
+	done := make(chan struct{})
+	go func() {
+		s.inFlight.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 func (s *recordingStore) waitWriteTransactionEnd() error {
@@ -174,9 +204,10 @@ func newWriterEnvWithDBAndLedger(t *testing.T, start time.Time, retention time.D
 	r := newReceiver(handle, lookup, clk, logger)
 	w := newWriter(r, retention, led)
 	store := &recordingStore{
-		inner: StoreBatch,
-		db:    handle,
-		obsCh: make(chan batchObservation, 100),
+		inner:    StoreBatch,
+		db:       handle,
+		obsCh:    make(chan batchObservation, 100),
+		stopping: make(chan struct{}),
 	}
 	w.store = store.store
 	if seedCleanup {
@@ -207,6 +238,9 @@ func newWriterEnvWithDBAndLedger(t *testing.T, start time.Time, retention time.D
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			_ = env.w.Stop(ctx)
+		}
+		if !store.waitDeliveries(5 * time.Second) {
+			t.Error("timed out waiting for recordingStore deliveries before cleanup")
 		}
 	})
 	return env
