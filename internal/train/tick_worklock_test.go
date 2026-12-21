@@ -21,16 +21,16 @@ func TestWorkLockRefusedOnActorGoroutine(t *testing.T) {
 	go func() {
 		done <- actor.run(context.Background(), func() error {
 			if unlock, err := actor.lockWork(context.Background()); !errors.Is(err, errWorkLockOnActor) || unlock != nil {
-				return fmt.Errorf("lockWork = (unlock %v, err %v), want errWorkLockOnActor", unlock != nil, err)
+				return fmt.Errorf("lockWork = (unlock %v, err %w), want errWorkLockOnActor", unlock != nil, err)
 			}
 			if unlock, ok := actor.tryLockWork(); ok || unlock != nil {
 				return errors.New("tryLockWork succeeded on actor goroutine")
 			}
 			if ok, err := actor.tryTick(context.Background()); ok || !errors.Is(err, errWorkLockOnActor) {
-				return fmt.Errorf("tryTick = (%v, %v), want (false, errWorkLockOnActor)", ok, err)
+				return fmt.Errorf("tryTick = (%v, %w), want (false, errWorkLockOnActor)", ok, err)
 			}
 			if err := actor.runTick(context.Background()); !errors.Is(err, errWorkLockOnActor) {
-				return fmt.Errorf("runTick = %v, want errWorkLockOnActor", err)
+				return fmt.Errorf("runTick = %w, want errWorkLockOnActor", err)
 			}
 			return nil
 		})
@@ -84,10 +84,10 @@ func TestWorkLockRefusedFromRetiringActorToNewActor(t *testing.T) {
 				return errors.New("new actor was not created")
 			}
 			if unlock, err := newActor.lockWork(context.Background()); !errors.Is(err, errWorkLockOnActor) || unlock != nil {
-				return fmt.Errorf("lockWork on new actor = (unlock %v, err %v), want errWorkLockOnActor", unlock != nil, err)
+				return fmt.Errorf("lockWork on new actor = (unlock %v, err %w), want errWorkLockOnActor", unlock != nil, err)
 			}
 			if err := newActor.runTick(context.Background()); !errors.Is(err, errWorkLockOnActor) {
-				return fmt.Errorf("runTick on new actor = %v, want errWorkLockOnActor", err)
+				return fmt.Errorf("runTick on new actor = %w, want errWorkLockOnActor", err)
 			}
 			return nil
 		})

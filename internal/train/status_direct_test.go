@@ -325,20 +325,20 @@ func TestStatusNextBaseConsistentDuringConcurrentSubmits(t *testing.T) {
 			default:
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), submitTestHang)
-			resp, err := env.svc.Status(ctx, StatusRequest{Target: "main"})
+			statusResp, statusErr := env.svc.Status(ctx, StatusRequest{Target: "main"})
 			cancel()
-			if err != nil {
-				recordViolation("Status error: %v", err)
+			if statusErr != nil {
+				recordViolation("Status error: %v", statusErr)
 				return
 			}
-			if len(resp.Segments) > 0 {
-				lastHead := resp.Segments[len(resp.Segments)-1].Head
-				if resp.NextBase != lastHead {
-					recordViolation("next_base=%q, last open segment head=%q, segments=%d", resp.NextBase, lastHead, len(resp.Segments))
+			if len(statusResp.Segments) > 0 {
+				lastHead := statusResp.Segments[len(statusResp.Segments)-1].Head
+				if statusResp.NextBase != lastHead {
+					recordViolation("next_base=%q, last open segment head=%q, segments=%d", statusResp.NextBase, lastHead, len(statusResp.Segments))
 					return
 				}
-			} else if resp.NextBase != resp.TargetHead || resp.NextBase != base {
-				recordViolation("empty queue next_base=%q, target_head=%q, want %q", resp.NextBase, resp.TargetHead, base)
+			} else if statusResp.NextBase != statusResp.TargetHead || statusResp.NextBase != base {
+				recordViolation("empty queue next_base=%q, target_head=%q, want %q", statusResp.NextBase, statusResp.TargetHead, base)
 				return
 			}
 			time.Sleep(time.Millisecond)
@@ -359,7 +359,7 @@ func TestStatusNextBaseConsistentDuringConcurrentSubmits(t *testing.T) {
 			go func(branch string) {
 				<-start
 				ctx, cancel := context.WithTimeout(context.Background(), submitTestHang)
-				_, err := env.svc.Submit(ctx, SubmitRequest{
+				_, submitErr := env.svc.Submit(ctx, SubmitRequest{
 					Target:      "main",
 					Branch:      branch,
 					Head:        heads[level],
@@ -367,18 +367,18 @@ func TestStatusNextBaseConsistentDuringConcurrentSubmits(t *testing.T) {
 					RequestedBy: "tester",
 				})
 				cancel()
-				results <- err
+				results <- submitErr
 			}(branch)
 		}
 		close(start)
 		successes := 0
 		for range group {
-			err := <-results
-			if err == nil {
+			submitErr := <-results
+			if submitErr == nil {
 				successes++
 				continue
 			}
-			submitCheckProblem(t, err, 409, "conflict")
+			submitCheckProblem(t, submitErr, 409, "conflict")
 		}
 		if successes != 1 {
 			t.Fatalf("level %d concurrent submits: successes = %d, want 1", level+1, successes)

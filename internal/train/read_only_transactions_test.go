@@ -171,8 +171,8 @@ func TestReportAndEventsDoNotHoldWriteLockDuringReads(t *testing.T) {
 		t.Fatalf("taking probe connection: %v", err)
 	}
 	defer func() { _ = probeConn.Close() }()
-	if _, err := probeConn.ExecContext(probeCtx, "PRAGMA busy_timeout = 0"); err != nil {
-		t.Fatalf("disabling probe busy timeout: %v", err)
+	if _, execErr := probeConn.ExecContext(probeCtx, "PRAGMA busy_timeout = 0"); execErr != nil {
+		t.Fatalf("disabling probe busy timeout: %v", execErr)
 	}
 
 	probe := &readOnlyTestProbe{conn: probeConn}
@@ -186,8 +186,8 @@ func TestReportAndEventsDoNotHoldWriteLockDuringReads(t *testing.T) {
 	t.Cleanup(func() { db.Callback().Query().Remove(callbackName) })
 
 	probe.arm()
-	if _, err := svc.Report(context.Background(), ReportRequest{Target: "main", Limit: "10"}); err != nil {
-		t.Fatalf("Report: %v", err)
+	if _, reportErr := svc.Report(context.Background(), ReportRequest{Target: "main", Limit: "10"}); reportErr != nil {
+		t.Fatalf("Report: %v", reportErr)
 	}
 	probe.requireNoWriteLock(t, "Report")
 
