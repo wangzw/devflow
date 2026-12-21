@@ -2498,7 +2498,13 @@ func TestHomepageUnitsBoardContrast(t *testing.T) {
 		homepageUnitsBlocker("dependency", "waiting for example/app#17", homepageUnitsItem(17, "unit", "Statistics trend chart", "example/app#17", "In progress")),
 		homepageUnitsBlocker("pending", "Waiting for a decision: Deploy?", nil),
 	}
-	renderValue(t, ctx, homepageUnitsData(nil, []any{blocked}, nil), "example/app")
+	taskBlocked := homepageUnitsUnit(2, "example/app", "Dispatched")
+	taskBlocked["blocked"] = []any{
+		homepageUnitsBlocker("pending", "Waiting for a decision: Ship?", nil),
+	}
+	task := homepageUnitsTask("example/app", 9, []any{taskBlocked})
+	renderValue(t, ctx, homepageUnitsData([]any{task}, []any{blocked}, nil), "example/app")
+	expandSection(t, ctx, "tasks")
 
 	type contrastSample struct {
 		Color      string `json:"color"`
@@ -2522,9 +2528,13 @@ func TestHomepageUnitsBoardContrast(t *testing.T) {
 				["top-blocker-title", "#units .top-blocker-title"],
 				["top-blocker-text", "#units .top-blocker-text"],
 				["top-blocker-link", "#units .top-blocker .issue-link"],
+				["top-blockers-count", "#units .top-blockers-count"],
+				["top-blockers-empty", "#units .top-blockers-empty"],
 				["column-blocked-count", "#units .column-blocked-count"],
 				["column-label", "#units .column-label"],
 				["column-count", "#units .column-count"],
+				["task-blocked-count", "#tasks details[data-key=\"task:example/app:9\"] > summary .badge.blocked-count"],
+				["root-blocked-count", "#tasks details[data-key=\"units-without-task\"] > summary .badge.blocked-count"],
 			]) {
 				const el = document.querySelector(selector);
 				if (!el) continue;
@@ -2533,37 +2543,50 @@ func TestHomepageUnitsBoardContrast(t *testing.T) {
 			return out;
 		})()`)
 	}
+	checkContrast := func(label string, light, dark map[string]contrastSample, wantSamples []string) {
+		t.Helper()
+		changed := false
+		for _, scheme := range []struct {
+			name    string
+			samples map[string]contrastSample
+		}{{"light", light}, {"dark", dark}} {
+			for _, name := range wantSamples {
+				got, ok := scheme.samples[name]
+				if !ok {
+					t.Errorf("%s %s %s sample not found", label, scheme.name, name)
+					continue
+				}
+				if ratio := contrastRatio(parseRGB(t, got.Color), parseRGB(t, got.Background)); ratio < 4.5 {
+					t.Errorf("%s %s %s contrast = %.2f (%s on %s), want at least 4.5", label, scheme.name, name, ratio, got.Color, got.Background)
+				}
+			}
+		}
+		for _, name := range wantSamples {
+			if light[name].Color != dark[name].Color || light[name].Background != dark[name].Background {
+				changed = true
+			}
+		}
+		if !changed {
+			t.Errorf("%s: light and dark schemes produced identical computed colors", label)
+		}
+	}
 
 	emulateColorScheme(t, ctx, "light")
 	light := measure()
 	emulateColorScheme(t, ctx, "dark")
 	dark := measure()
-	wantSamples := []string{
+	checkContrast("blocked board", light, dark, []string{
 		"top-blocker-count", "top-blocker-title", "top-blocker-text",
-		"top-blocker-link", "column-blocked-count", "column-label", "column-count",
-	}
-	changed := false
-	for _, scheme := range []struct {
-		name    string
-		samples map[string]contrastSample
-	}{{"light", light}, {"dark", dark}} {
-		for _, name := range wantSamples {
-			got, ok := scheme.samples[name]
-			if !ok {
-				t.Errorf("%s %s sample not found", scheme.name, name)
-				continue
-			}
-			if ratio := contrastRatio(parseRGB(t, got.Color), parseRGB(t, got.Background)); ratio < 4.5 {
-				t.Errorf("%s %s contrast = %.2f (%s on %s), want at least 4.5", scheme.name, name, ratio, got.Color, got.Background)
-			}
-		}
-	}
-	for _, name := range wantSamples {
-		if light[name].Color != dark[name].Color || light[name].Background != dark[name].Background {
-			changed = true
-		}
-	}
-	if !changed {
-		t.Error("light and dark schemes produced identical computed colors")
-	}
+		"top-blocker-link", "top-blockers-count", "column-blocked-count",
+		"column-label", "column-count", "task-blocked-count", "root-blocked-count",
+	})
+
+	renderValue(t, ctx, homepageUnitsData(nil, []any{homepageUnitsUnit(3, "example/app", "Dispatched")}, nil), "example/app")
+	emulateColorScheme(t, ctx, "light")
+	emptyLight := measure()
+	emulateColorScheme(t, ctx, "dark")
+	emptyDark := measure()
+	checkContrast("empty blockers", emptyLight, emptyDark, []string{
+		"top-blockers-count", "top-blockers-empty",
+	})
 }
