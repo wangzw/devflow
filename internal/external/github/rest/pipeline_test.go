@@ -1874,11 +1874,103 @@ func TestPipelineGetTail(t *testing.T) {
 			http.Redirect(w, r, "/loop", http.StatusFound)
 		}, nil)
 		_, err := h.view.getTail(context.Background(), "JobLog", "/loop", 10)
-		if kind, ok := KindOf(err); !ok || kind != GitHub {
-			t.Fatalf("redirect loop error = %v, want github-error", err)
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Kind != GitHub || apiErr.Status != http.StatusFound {
+			t.Fatalf("redirect loop error = %v, want github *Error with status 302", err)
+		}
+		for _, want := range []string{"/loop", "HTTP 302", "exceeded 10 redirects"} {
+			if !strings.Contains(apiErr.Message, want) {
+				t.Errorf("message %q does not contain %q", apiErr.Message, want)
+			}
 		}
 		if requests.Load() != 11 {
 			t.Fatalf("requests = %d, want 11", requests.Load())
+		}
+	})
+
+	t.Run("allows ten redirects", func(t *testing.T) {
+		var requests atomic.Int32
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			index, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/hop/"))
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			if index < MaxRedirects {
+				w.Header().Set("Location", "/hop/"+strconv.Itoa(index+1))
+				w.WriteHeader(http.StatusFound)
+				return
+			}
+			_, _ = io.WriteString(w, "0123456789")
+		}, nil)
+		text, err := h.view.getTail(context.Background(), "JobLog", "/hop/0", 4)
+		if err != nil {
+			t.Fatalf("getTail() error = %v, want nil", err)
+		}
+		if text != "6789" {
+			t.Fatalf("getTail() text = %q, want 6789", text)
+		}
+		if requests.Load() != MaxRedirects+1 {
+			t.Fatalf("requests = %d, want %d", requests.Load(), MaxRedirects+1)
+		}
+	})
+
+	t.Run("redirect response body over limit", func(t *testing.T) {
+		body := &readRedirectStreamBody{remaining: MaxResponseBodyBytes + 1}
+		transport := &redirectTestTransport{respond: func(call int, req *http.Request) (*http.Response, error) {
+			return redirectTestResponse(req, http.StatusFound, "/final", body), nil
+		}}
+		var serverHits atomic.Int32
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			serverHits.Add(1)
+		}, func(cfg *Config) {
+			cfg.HTTPClient = &http.Client{Transport: transport}
+		})
+		_, err := h.view.getTail(context.Background(), "JobLog", "/start", 16)
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Kind != GitHub || apiErr.Status != http.StatusFound {
+			t.Fatalf("getTail() error = %v, want github *Error with status 302", err)
+		}
+		for _, want := range []string{"/start", "too large", "limit " + strconv.FormatInt(MaxResponseBodyBytes, 10) + " bytes"} {
+			if !strings.Contains(apiErr.Message, want) {
+				t.Errorf("message %q does not contain %q", apiErr.Message, want)
+			}
+		}
+		if !body.closed || body.reads != MaxResponseBodyBytes+1 {
+			t.Fatalf("body closed/reads = %v/%d, want true/%d", body.closed, body.reads, MaxResponseBodyBytes+1)
+		}
+		if transport.calls() != 1 || serverHits.Load() != 0 {
+			t.Fatalf("transport/server calls = %d/%d, want 1/0", transport.calls(), serverHits.Load())
+		}
+	})
+
+	t.Run("quota exhausted on redirect hop stops chain", func(t *testing.T) {
+		resetAt := time.Unix(1700003600, 0)
+		var originHits, targetHits atomic.Int32
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/start" {
+				originHits.Add(1)
+				w.Header().Set("X-RateLimit-Limit", "5000")
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+				w.Header().Set("Location", "/tail")
+				w.WriteHeader(http.StatusFound)
+				return
+			}
+			targetHits.Add(1)
+			_, _ = io.WriteString(w, "log")
+		}, nil)
+		_, err := h.view.getTail(context.Background(), "JobLog", "/start", 16)
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Kind != RateLimited || apiErr.Status != http.StatusFound {
+			t.Fatalf("getTail() error = %v, want rate-limited *Error with status 302", err)
+		}
+		if !apiErr.ResetAt.Equal(resetAt) || apiErr.RetryAfter != time.Hour {
+			t.Fatalf("RetryAfter/ResetAt = %v/%v, want 1h/%v", apiErr.RetryAfter, apiErr.ResetAt, resetAt)
+		}
+		if originHits.Load() != 1 || targetHits.Load() != 0 {
+			t.Fatalf("origin/target hits = %d/%d, want 1/0", originHits.Load(), targetHits.Load())
 		}
 	})
 }

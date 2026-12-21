@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strconv"
@@ -948,9 +949,12 @@ func TestJobLog(t *testing.T) {
 			wantPath := "/downloads/job-77.log"
 			if i%2 == 0 {
 				wantPath = "/repos/owner/repo/actions/jobs/77/logs"
-				if got := req.header.Get("Authorization"); got != "Bearer secret-token" {
-					t.Errorf("request %d Authorization = %q, want bearer token", i, got)
-				}
+			}
+			if got := req.header.Get("Authorization"); got != "Bearer secret-token" {
+				t.Errorf("request %d Authorization = %q, want bearer token", i, got)
+			}
+			if got := req.header.Get("X-GitHub-Api-Version"); got != "2022-11-28" {
+				t.Errorf("request %d X-GitHub-Api-Version = %q, want 2022-11-28", i, got)
 			}
 			if req.path != wantPath {
 				t.Errorf("request %d path = %q, want %q", i, req.path, wantPath)
@@ -1045,6 +1049,202 @@ func TestJobLog(t *testing.T) {
 					t.Fatalf("JobLog(%d) length = %d, want %d and matching tail", tc.maxBytes, len(got), len(tc.want))
 				}
 			})
+		}
+	})
+
+	t.Run("cross-origin redirect strips auth and does not restore on return", func(t *testing.T) {
+		var (
+			mu       sync.Mutex
+			captured = map[string]http.Header{}
+		)
+		capture := func(r *http.Request) {
+			mu.Lock()
+			captured[r.URL.Path] = r.Header.Clone()
+			mu.Unlock()
+		}
+		var originURL atomic.Value
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			capture(r)
+			w.Header().Set("Location", originURL.Load().(string)+"/final")
+			w.WriteHeader(http.StatusFound)
+		}))
+		t.Cleanup(target.Close)
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			capture(r)
+			switch r.URL.Path {
+			case "/repos/owner/repo/actions/jobs/77/logs":
+				w.Header().Set("Location", target.URL+"/mid")
+				w.WriteHeader(http.StatusFound)
+			case "/final":
+				_, _ = io.WriteString(w, "0123456789")
+			default:
+				http.NotFound(w, r)
+			}
+		}, nil)
+		originURL.Store(h.server.URL)
+		got, err := h.view.JobLog(context.Background(), 77, 5)
+		if err != nil {
+			t.Fatalf("JobLog() error = %v, want nil", err)
+		}
+		if got != "56789" {
+			t.Fatalf("JobLog() = %q, want 56789", got)
+		}
+		mu.Lock()
+		startHeaders := captured["/repos/owner/repo/actions/jobs/77/logs"]
+		midHeaders := captured["/mid"]
+		finalHeaders := captured["/final"]
+		mu.Unlock()
+		if startHeaders.Get("Authorization") != "Bearer secret-token" || startHeaders.Get("X-GitHub-Api-Version") != "2022-11-28" {
+			t.Fatalf("initial headers = %q/%q, want bearer and API version", startHeaders.Get("Authorization"), startHeaders.Get("X-GitHub-Api-Version"))
+		}
+		for name, header := range map[string]http.Header{"/mid": midHeaders, "/final": finalHeaders} {
+			if header.Get("Authorization") != "" {
+				t.Errorf("%s Authorization = %q, want empty", name, header.Get("Authorization"))
+			}
+			if header.Get("X-GitHub-Api-Version") != "" {
+				t.Errorf("%s X-GitHub-Api-Version = %q, want empty", name, header.Get("X-GitHub-Api-Version"))
+			}
+			if header.Get("Accept") != "application/vnd.github+json" || header.Get("User-Agent") != "devflow" {
+				t.Errorf("%s fixed headers = %+v, want Accept and User-Agent", name, header)
+			}
+		}
+	})
+
+	t.Run("non-302 redirects are not followed", func(t *testing.T) {
+		for _, status := range []int{
+			http.StatusMovedPermanently,
+			http.StatusSeeOther,
+			http.StatusTemporaryRedirect,
+			http.StatusPermanentRedirect,
+		} {
+			t.Run(strconv.Itoa(status), func(t *testing.T) {
+				var hits atomic.Int32
+				h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+					hits.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Location", "/next")
+					w.WriteHeader(status)
+					_, _ = io.WriteString(w, `{"message":"redirect not followed"}`)
+				}, nil)
+				got, err := h.view.JobLog(context.Background(), 77, 16)
+				if got != "" {
+					t.Fatalf("JobLog() = %q, want empty", got)
+				}
+				classified := readRunsTestRequireErrorKind(t, err, GitHub)
+				if classified.Status != status {
+					t.Fatalf("status = %d, want %d", classified.Status, status)
+				}
+				if !strings.Contains(classified.Message, "redirect not followed") {
+					t.Fatalf("message = %q, want redirect not followed", classified.Message)
+				}
+				if hits.Load() != 1 {
+					t.Fatalf("requests = %d, want 1", hits.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("missing and invalid redirect locations", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			location string
+			set      bool
+			want     string
+		}{
+			{name: "missing", set: false, want: "missing Location"},
+			{name: "malformed", location: "://bad", set: true, want: "redirect URL is invalid"},
+			{name: "userinfo", location: "http://user:pass@example.com/next", set: true, want: "cannot contain user information"},
+			{name: "non-http", location: "ftp://example.com/next", set: true, want: "must use http or https"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var hits atomic.Int32
+				h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+					hits.Add(1)
+					if tc.set {
+						w.Header().Set("Location", tc.location)
+					}
+					w.WriteHeader(http.StatusFound)
+					_, _ = io.WriteString(w, "moved")
+				}, nil)
+				got, err := h.view.JobLog(context.Background(), 77, 16)
+				if got != "" {
+					t.Fatalf("JobLog() = %q, want empty", got)
+				}
+				classified := readRunsTestRequireErrorKind(t, err, GitHub)
+				if classified.Status != http.StatusFound {
+					t.Fatalf("status = %d, want 302", classified.Status)
+				}
+				for _, want := range []string{"/repos/owner/repo/actions/jobs/77/logs", "HTTP 302", tc.want} {
+					if !strings.Contains(classified.Message, want) {
+						t.Errorf("message %q does not contain %q", classified.Message, want)
+					}
+				}
+				if strings.Contains(err.Error(), "user:pass") || strings.Contains(err.Error(), "secret-token") {
+					t.Fatalf("error %q leaked sensitive value", err.Error())
+				}
+				if hits.Load() != 1 {
+					t.Fatalf("requests = %d, want 1", hits.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("error body over limit", func(t *testing.T) {
+		body := &readRedirectStreamBody{remaining: MaxResponseBodyBytes + 1}
+		transport := &redirectTestTransport{respond: func(call int, req *http.Request) (*http.Response, error) {
+			return redirectTestResponse(req, http.StatusInternalServerError, "", body), nil
+		}}
+		var serverHits atomic.Int32
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			serverHits.Add(1)
+		}, func(cfg *Config) {
+			cfg.HTTPClient = &http.Client{Transport: transport}
+		})
+		got, err := h.view.JobLog(context.Background(), 77, 16)
+		if got != "" {
+			t.Fatalf("JobLog() = %q, want empty", got)
+		}
+		classified := readRunsTestRequireErrorKind(t, err, GitHub)
+		if classified.Status != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500", classified.Status)
+		}
+		for _, want := range []string{"/repos/owner/repo/actions/jobs/77/logs", "too large", fmt.Sprintf("limit %d bytes", MaxResponseBodyBytes)} {
+			if !strings.Contains(classified.Message, want) {
+				t.Errorf("message %q does not contain %q", classified.Message, want)
+			}
+		}
+		if !body.closed || body.reads != MaxResponseBodyBytes+1 {
+			t.Fatalf("body closed/reads = %v/%d, want true/%d", body.closed, body.reads, MaxResponseBodyBytes+1)
+		}
+		if transport.calls() != 1 || serverHits.Load() != 0 {
+			t.Fatalf("transport/server calls = %d/%d, want 1/0", transport.calls(), serverHits.Load())
+		}
+	})
+
+	t.Run("success tail larger than response body limit", func(t *testing.T) {
+		body := &readRedirectStreamBody{remaining: MaxResponseBodyBytes + 1}
+		transport := &redirectTestTransport{respond: func(call int, req *http.Request) (*http.Response, error) {
+			return redirectTestResponse(req, http.StatusOK, "", body), nil
+		}}
+		var serverHits atomic.Int32
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			serverHits.Add(1)
+		}, func(cfg *Config) {
+			cfg.HTTPClient = &http.Client{Transport: transport}
+		})
+		got, err := h.view.JobLog(context.Background(), 77, 4)
+		if err != nil {
+			t.Fatalf("JobLog() error = %v, want nil", err)
+		}
+		if got != "xxxx" {
+			t.Fatalf("JobLog() = %q, want trailing 4 bytes", got)
+		}
+		if !body.closed || body.reads != MaxResponseBodyBytes+1 {
+			t.Fatalf("body closed/reads = %v/%d, want true/%d", body.closed, body.reads, MaxResponseBodyBytes+1)
+		}
+		if transport.calls() != 1 || serverHits.Load() != 0 {
+			t.Fatalf("transport/server calls = %d/%d, want 1/0", transport.calls(), serverHits.Load())
 		}
 	})
 }

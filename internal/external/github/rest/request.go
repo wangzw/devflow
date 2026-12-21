@@ -12,10 +12,7 @@ import (
 	"time"
 )
 
-const (
-	maxRequestAttempts = 3
-	maxRedirectHops    = 10
-)
+const maxRequestAttempts = 3
 
 func purposeForMethod(method string) requestPurpose {
 	switch method {
@@ -270,7 +267,7 @@ func (v *clientView) sendReadHTTP(ctx context.Context, rawURL, token, ifNoneMatc
 
 func (v *clientView) observeReadRedirect(status int, header http.Header) error {
 	now := v.factory.now()
-	v.factory.gate.observeResponse(status, header, nil, now)
+	v.factory.admission.observeResponse(status, header, nil, now)
 	if err := v.redirectRateLimitError(status, now); err != nil {
 		return err
 	}
@@ -278,7 +275,7 @@ func (v *clientView) observeReadRedirect(status int, header http.Header) error {
 }
 
 func (v *clientView) redirectRateLimitError(status int, now time.Time) *Error {
-	g := v.factory.gate
+	g := v.factory.admission
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.refreshLocked(now)
@@ -350,10 +347,6 @@ func (v *clientView) getTail(ctx context.Context, method, path string, maxBytes 
 	return "", &Error{Kind: GitHub, Message: "GitHub request failed"}
 }
 
-func originOf(u *url.URL) string {
-	return canonicalOrigin(u)
-}
-
 func canonicalOrigin(u *url.URL) string {
 	if u == nil {
 		return ""
@@ -387,87 +380,48 @@ func sameOrigin(a, b *url.URL) bool {
 }
 
 func (v *clientView) attemptTail(ctx context.Context, initialURL *url.URL, token string, maxBytes int64, probe *waiter) tailResult {
-	current := initialURL
-	initialOrigin := originOf(initialURL)
-	redirects := 0
-	for {
-		reqCtx, cancel := context.WithTimeout(ctx, v.factory.requestTimeout)
-		req, err := newHTTPRequest(reqCtx, http.MethodGet, current.String(), nil)
-		if err != nil {
-			cancel()
-			mapped := scrubError(&Error{Kind: GitHub, Message: "invalid request: " + err.Error()}, token)
-			return tailResult{err: mapped}
-		}
-		v.factory.applyHeaders(req, token, originOf(current) == initialOrigin)
-		resp, err := v.factory.noRedirectClient.Do(req)
-		if err != nil {
-			if resp != nil && resp.Body != nil {
-				_ = resp.Body.Close()
-			}
-			mapped, retryable := v.mapTransportError(ctx, reqCtx, err, token, 0)
-			cancel()
-			if errors.Is(mapped, context.Canceled) {
-				v.factory.admission.recordAborted(probe)
-			} else {
-				v.factory.admission.recordTransportError()
-			}
-			return tailResult{err: mapped, retryable: retryable}
-		}
-		if resp.StatusCode == http.StatusFound {
-			location := headerValue(resp.Header, "Location")
-			readErr := drainBoundedResponseBody(resp, v.factory.maxResponseBodyBytes, current.Path)
-			if readErr != nil {
-				if tooLarge := responseBodyTooLarge(readErr); tooLarge != nil {
-					cancel()
-					now := v.factory.now()
-					v.factory.admission.observeResponse(resp.StatusCode, resp.Header, nil, now)
-					return tailResult{status: resp.StatusCode, outcomeOK: false, err: scrubError(tooLarge, token)}
-				}
-				mapped, retryable := v.mapTransportError(ctx, reqCtx, readErr, token, resp.StatusCode)
-				cancel()
-				if errors.Is(mapped, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
-					v.factory.admission.recordAborted(probe)
-				} else {
-					v.factory.admission.observeResponse(resp.StatusCode, resp.Header, nil, v.factory.now())
-				}
-				return tailResult{status: resp.StatusCode, outcomeOK: false, err: mapped, retryable: retryable}
-			}
-			cancel()
-			now := v.factory.now()
-			v.factory.admission.observeResponse(resp.StatusCode, resp.Header, nil, now)
-			if location == "" {
-				classified := scrubError(classifyHTTP(resp.StatusCode, resp.Header, nil, now), token)
-				return tailResult{status: resp.StatusCode, outcomeOK: false, err: classified}
-			}
-			if redirects >= maxRedirectHops {
-				return tailResult{
-					status: resp.StatusCode,
-					err:    &Error{Kind: GitHub, Status: resp.StatusCode, Message: "too many redirects"},
-				}
-			}
-			ref, err := url.Parse(location)
-			if err != nil {
-				return tailResult{
-					status: resp.StatusCode,
-					err:    &Error{Kind: GitHub, Status: resp.StatusCode, Message: "invalid redirect location"},
-				}
-			}
-			next := current.ResolveReference(ref)
-			if next.Scheme == "" || next.Host == "" {
-				return tailResult{
-					status: resp.StatusCode,
-					err:    &Error{Kind: GitHub, Status: resp.StatusCode, Message: "invalid redirect location"},
-				}
-			}
-			redirects++
-			current = next
-			continue
-		}
-		return v.finishTailResponse(ctx, reqCtx, cancel, resp, current.Path, token, maxBytes, probe)
+	reqCtx, cancel := context.WithTimeout(ctx, v.factory.requestTimeout)
+	req, err := newHTTPRequest(reqCtx, http.MethodGet, initialURL.String(), nil)
+	if err != nil {
+		cancel()
+		mapped := scrubError(&Error{Kind: GitHub, Message: "invalid request: " + err.Error()}, token)
+		return tailResult{err: mapped}
 	}
+	v.factory.applyHeaders(req, token, true)
+	displayPath := redirectDisplayPath(initialURL)
+	result, redirectErr := followRedirects(reqCtx, v.factory.httpClient, redirectRequest{
+		method: http.MethodGet,
+		url:    initialURL,
+		header: req.Header,
+	}, RedirectCrossOriginStripAuth, redirectOptions{
+		origin:       initialURL,
+		displayPath:  displayPath,
+		maxRedirects: MaxRedirects,
+		maxBodyBytes: MaxResponseBodyBytes,
+		token:        token,
+		onRedirect: func(status int, header http.Header) error {
+			return v.observeReadRedirect(status, header)
+		},
+	})
+	if redirectErr != nil {
+		var apiErr *Error
+		if errors.As(redirectErr, &apiErr) {
+			cancel()
+			return tailResult{status: apiErr.Status, outcomeOK: false, err: apiErr}
+		}
+		mapped, retryable := v.mapTransportError(ctx, reqCtx, redirectErr, token, 0)
+		cancel()
+		if errors.Is(mapped, context.Canceled) {
+			v.factory.admission.recordAborted(probe)
+		} else {
+			v.factory.admission.recordTransportError()
+		}
+		return tailResult{err: mapped, retryable: retryable}
+	}
+	return v.finishTailResponse(ctx, reqCtx, cancel, result.response, token, maxBytes, probe, displayPath)
 }
 
-func (v *clientView) finishTailResponse(ctx, reqCtx context.Context, cancel context.CancelFunc, resp *http.Response, requestPath, token string, maxBytes int64, probe *waiter) tailResult {
+func (v *clientView) finishTailResponse(ctx, reqCtx context.Context, cancel context.CancelFunc, resp *http.Response, token string, maxBytes int64, probe *waiter, displayPath string) tailResult {
 	status := resp.StatusCode
 	var (
 		text           string
@@ -478,7 +432,7 @@ func (v *clientView) finishTailResponse(ctx, reqCtx context.Context, cancel cont
 		text, readErr = readTail(resp.Body, maxBytes)
 		_ = resp.Body.Close()
 	} else {
-		bodyForObserve, readErr = readBoundedResponseBody(resp, v.factory.maxResponseBodyBytes, requestPath)
+		bodyForObserve, readErr = readBoundedResponseBody(resp, v.factory.maxResponseBodyBytes, displayPath)
 	}
 	if readErr != nil {
 		if tooLarge := responseBodyTooLarge(readErr); tooLarge != nil {

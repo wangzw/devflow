@@ -20,7 +20,8 @@ const (
 	// RedirectSameOrigin follows 301, 302, 307 and 308 responses only to the configured origin.
 	RedirectSameOrigin
 	// RedirectCrossOriginStripAuth follows 302 responses across origins and drops
-	// Authorization and X-GitHub-Api-Version after leaving the origin.
+	// Authorization and X-GitHub-Api-Version after leaving the origin, never
+	// restoring them on later hops.
 	RedirectCrossOriginStripAuth
 )
 

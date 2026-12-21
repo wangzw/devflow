@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -682,6 +683,45 @@ func TestMetricsJobLogRedirectChain(t *testing.T) {
 		t.Fatalf("samples = %d, want 1", len(samples))
 	}
 	metricsTestAssertSample(t, samples[0], "JobLog", "ok", 0.3)
+}
+
+// TestMetricsJobLogRedirectChainError checks a failed JobLog redirect records one error sample while observing the redirect hop.
+func TestMetricsJobLogRedirectChainError(t *testing.T) {
+	clock := newPipeTestClock()
+	after := newPipeTestAfter(clock)
+	rec := &pipeTestRecorder{}
+	resetAt := time.Unix(1700003600, 0)
+	h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+		clock.Advance(100 * time.Millisecond)
+		w.Header().Set("X-RateLimit-Limit", "5000")
+		w.Header().Set("X-RateLimit-Remaining", "4321")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+		w.WriteHeader(http.StatusFound)
+	}, func(cfg *Config) {
+		cfg.Now = clock.Now
+		cfg.After = after.After
+		cfg.Recorder = rec
+	})
+	_, err := h.view.getTail(context.Background(), "JobLog", "/repos/owner/repo/actions/jobs/1/logs", 4)
+	var apiErr *Error
+	if !errors.As(err, &apiErr) || apiErr.Kind != GitHub || apiErr.Status != http.StatusFound {
+		t.Fatalf("getTail() error = %v, want github *Error with status 302", err)
+	}
+	if !strings.Contains(apiErr.Message, "missing Location") {
+		t.Fatalf("message = %q, want missing Location", apiErr.Message)
+	}
+	samples := rec.snapshot()
+	if len(samples) != 1 {
+		t.Fatalf("samples = %d, want 1", len(samples))
+	}
+	metricsTestAssertSample(t, samples[0], "JobLog", "error", 0.1)
+	h.factory.admission.mu.Lock()
+	remaining := h.factory.admission.remaining
+	gateReset := h.factory.admission.resetAt
+	h.factory.admission.mu.Unlock()
+	if remaining != 4321 || !gateReset.Equal(resetAt) {
+		t.Fatalf("gate remaining/resetAt = %d/%v, want 4321/%v", remaining, gateReset, resetAt)
+	}
 }
 
 // TestMetricsTransportErrorAndNilRecorder checks transport failures record an

@@ -13,4 +13,10 @@
 // Ordinary reads use RedirectSameOrigin: 301, 302, 307 and 308 responses are
 // followed only within the configured origin, keeping GET and the API headers,
 // and cross-origin redirects are rejected without sending the target request.
+//
+// JobLog tail reads use RedirectCrossOriginStripAuth: only 302 responses are
+// followed, across origins when needed. Authorization and X-GitHub-Api-Version
+// are dropped after leaving the initial origin and are not restored later.
+// Successful tails keep only the trailing maxBytes; error bodies and redirect
+// bodies are bounded by MaxResponseBodyBytes.
 package rest
