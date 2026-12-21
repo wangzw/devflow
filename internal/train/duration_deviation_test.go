@@ -113,7 +113,7 @@ func TestReportNegativeDurationClampsToZero(t *testing.T) {
 	}
 
 	segmentDuration := reportFindHistogram(t, response.Performance.Histograms,
-		"merge_train_segment_duration_seconds",
+		"devflow_segment_duration_seconds",
 		map[string]string{"kind": "segment", "outcome": "landed"})
 	wantCounts := make([]uint64, len(segmentDuration.Bounds)+1)
 	for i := range wantCounts {

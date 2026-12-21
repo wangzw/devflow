@@ -114,24 +114,24 @@ func reportHistogramDefinitions() []reportHistogramDef {
 		})
 	}
 	for _, result := range []string{"passed", "failed", "other"} {
-		add("merge_train_check_run_duration_seconds", map[string]string{"result": result}, reportLongBounds)
+		add("devflow_check_run_duration_seconds", map[string]string{"result": result}, reportLongBounds)
 	}
 	for _, result := range []string{"passed", "failed", "other"} {
-		add("merge_train_check_duration_seconds", map[string]string{"result": result}, reportLongBounds)
+		add("devflow_check_duration_seconds", map[string]string{"result": result}, reportLongBounds)
 	}
 	for _, kind := range []string{"segment", "urgent"} {
-		add("merge_train_check_wait_seconds", map[string]string{"kind": kind}, reportShortBounds)
+		add("devflow_check_wait_seconds", map[string]string{"kind": kind}, reportShortBounds)
 	}
-	add("merge_train_land_wait_seconds", map[string]string{}, reportShortBounds)
+	add("devflow_land_wait_seconds", map[string]string{}, reportShortBounds)
 	for _, action := range reportFailureActions {
-		add("merge_train_failure_wait_seconds", map[string]string{"action": action}, reportShortBounds)
+		add("devflow_failure_wait_seconds", map[string]string{"action": action}, reportShortBounds)
 	}
 	for _, kind := range []string{"segment", "urgent"} {
 		for _, outcome := range []string{"landed", "voided"} {
-			add("merge_train_segment_duration_seconds", map[string]string{"kind": kind, "outcome": outcome}, reportLongBounds)
+			add("devflow_segment_duration_seconds", map[string]string{"kind": kind, "outcome": outcome}, reportLongBounds)
 		}
 	}
-	add("merge_train_breakage_duration_seconds", map[string]string{}, reportBreakageBounds)
+	add("devflow_breakage_duration_seconds", map[string]string{}, reportBreakageBounds)
 	return defs
 }
 
@@ -388,7 +388,7 @@ func buildReportResponse(target string, targetRow targetRow, from, to time.Time,
 			duration := reportNonNegativeDuration(ended.Sub(run.Started.UTC()))
 			seconds := duration.Seconds()
 			checkRunDurations = append(checkRunDurations, seconds)
-			histograms.add("merge_train_check_run_duration_seconds", map[string]string{"result": result}, seconds)
+			histograms.add("devflow_check_run_duration_seconds", map[string]string{"result": result}, seconds)
 		}
 	}
 	checks.MedianRunSeconds = reportFloorSeconds(reportLinearPercentile(checkRunDurations, 0.5))
@@ -428,7 +428,7 @@ func buildReportResponse(target string, targetRow targetRow, from, to time.Time,
 			duration := reportNonNegativeDuration(completed.Sub(row.Started.UTC()))
 			seconds := duration.Seconds()
 			aggregate.durations = append(aggregate.durations, seconds)
-			histograms.add("merge_train_check_duration_seconds", map[string]string{"result": result}, seconds)
+			histograms.add("devflow_check_duration_seconds", map[string]string{"result": result}, seconds)
 		}
 	}
 	jobs := make([]ReportJob, 0, len(jobsByName))
@@ -490,7 +490,7 @@ func buildReportResponse(target string, targetRow targetRow, from, to time.Time,
 			}
 		}
 		duration := reportNonNegativeDuration(started.Sub(seg.AcceptedAt.UTC()))
-		histograms.add("merge_train_check_wait_seconds", map[string]string{"kind": reportSegmentKind(seg.Kind)}, duration.Seconds())
+		histograms.add("devflow_check_wait_seconds", map[string]string{"kind": reportSegmentKind(seg.Kind)}, duration.Seconds())
 	}
 
 	for _, seg := range data.segments {
@@ -502,7 +502,7 @@ func buildReportResponse(target string, targetRow targetRow, from, to time.Time,
 			continue
 		}
 		duration := reportNonNegativeDuration(ended.Sub(seg.AcceptedAt.UTC()))
-		histograms.add("merge_train_segment_duration_seconds", map[string]string{
+		histograms.add("devflow_segment_duration_seconds", map[string]string{
 			"kind":    reportSegmentKind(seg.Kind),
 			"outcome": seg.State,
 		}, duration.Seconds())
@@ -527,7 +527,7 @@ func buildReportResponse(target string, targetRow targetRow, from, to time.Time,
 			continue
 		}
 		duration := reportNonNegativeDuration(seg.Ended.UTC().Sub(passedAt))
-		histograms.add("merge_train_land_wait_seconds", map[string]string{}, duration.Seconds())
+		histograms.add("devflow_land_wait_seconds", map[string]string{}, duration.Seconds())
 	}
 
 	pendingFailures := make(map[int64]time.Time)
@@ -570,7 +570,7 @@ func buildReportResponse(target string, targetRow targetRow, from, to time.Time,
 			continue
 		}
 		duration := reportNonNegativeDuration(closed.Sub(record.since))
-		histograms.add("merge_train_breakage_duration_seconds", map[string]string{}, duration.Seconds())
+		histograms.add("devflow_breakage_duration_seconds", map[string]string{}, duration.Seconds())
 	}
 	overlappingBreakages := make([]*reportBreakageEntry, 0, len(breakageRecords))
 	for _, record := range breakageRecords {
@@ -706,7 +706,7 @@ func reportAddFailureWait(histograms *reportHistogramSet, start, end time.Time, 
 		return
 	}
 	duration := reportNonNegativeDuration(end.UTC().Sub(start.UTC()))
-	histograms.add("merge_train_failure_wait_seconds", map[string]string{"action": action}, duration.Seconds())
+	histograms.add("devflow_failure_wait_seconds", map[string]string{"action": action}, duration.Seconds())
 }
 
 func reportFailureWaitAction(reason string) string {
