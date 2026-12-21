@@ -24,8 +24,7 @@ type Line struct {
 }
 
 const (
-	devflowToolPrefix    = "mcp__devflow__"
-	mergeTrainToolPrefix = "mcp__merge-train__"
+	devflowToolPrefix = "mcp__devflow__"
 
 	scheduledQueryPrefix = "定时查询 devflow 通知"
 )
@@ -424,13 +423,6 @@ var (
 	crossSessionFromRE     = regexp.MustCompile(`(?:^|\s)(?:from|from-session)="([^"]*)"`)
 )
 
-type trainCall struct {
-	name    string
-	args    json.RawMessage
-	agent   string
-	message int
-}
-
 // Transcript accumulates actions extracted from a Claude Code stream-json
 // output stream as lines arrive. Safe for concurrent use.
 type Transcript struct {
@@ -441,7 +433,6 @@ type Transcript struct {
 	nextMessage  int
 	messageByID  map[string]int
 	agentRefs    map[string]string
-	trainCalls   []trainCall
 	meta         StreamMeta
 }
 
@@ -541,7 +532,7 @@ func (t *Transcript) RunningSubagents() bool {
 }
 
 // PendingCalls reports whether any tool call still has no result. It includes
-// subagents, background tasks and merge-train calls.
+// subagents, background tasks and train calls.
 func (t *Transcript) PendingCalls() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -655,18 +646,6 @@ func (t *Transcript) handleAssistant(ev *streamEvent, at time.Time) bool {
 			if !keep {
 				continue
 			}
-			if kind == KindTrain {
-				t.trainCalls = append(t.trainCalls, trainCall{
-					name:    name,
-					args:    cloneRaw(block.Input),
-					agent:   ev.ParentToolUseID,
-					message: number,
-				})
-				if block.ID != "" {
-					t.pending[block.ID] = -1
-				}
-				continue
-			}
 			idx := t.appendAction(Action{
 				Start:   at,
 				Message: number,
@@ -777,7 +756,21 @@ func (t *Transcript) handleToolResult(block contentBlock, at time.Time) {
 	a := &t.actions[idx]
 	a.End = at
 	a.Result = cloneRaw(block.Content)
+	if a.Kind == KindTrain {
+		a.Result = trainActionResult(block.Content)
+	}
 	a.OK = !block.IsError
+}
+
+// trainActionResult keeps the JSON response or error document of a train tool
+// call as a JSON value, matching the result shape of other recorded train
+// actions; plain text stays a JSON string.
+func trainActionResult(content json.RawMessage) json.RawMessage {
+	text := strings.TrimSpace(resultText(content))
+	if text != "" && json.Valid([]byte(text)) {
+		return json.RawMessage(text)
+	}
+	return cloneRaw(content)
 }
 
 func (t *Transcript) recordAgentLaunch(idx int, toolID, text string) {
@@ -955,8 +948,8 @@ func parseContent(raw json.RawMessage) (*string, []contentBlock, error) {
 }
 
 // mapTool translates a Claude Code tool call into an action kind and name.
-// Merge-train calls are marked KindTrain so the output stream can supply their
-// agent and message number to the actions recorded by the merge-train double.
+// Train tools are served by the devflow MCP server as mcp__devflow__train_*;
+// their calls are marked KindTrain with the dotted train tool name.
 func mapTool(tool string, input json.RawMessage) (Kind, string, bool) {
 	switch {
 	case tool == "Bash":
@@ -970,9 +963,11 @@ func mapTool(tool string, input json.RawMessage) (Kind, string, bool) {
 	case tool == "CronCreate" || tool == "CronList" || tool == "CronDelete":
 		return KindCron, tool, true
 	case strings.HasPrefix(tool, devflowToolPrefix):
-		return KindTool, normalizeToolName(tool), true
-	case strings.HasPrefix(tool, mergeTrainToolPrefix):
-		return KindTrain, normalizeToolName(tool), true
+		name := normalizeToolName(tool)
+		if strings.HasPrefix(name, "train.") {
+			return KindTrain, name, true
+		}
+		return KindTool, name, true
 	default:
 		return KindTool, tool, true
 	}
@@ -980,9 +975,6 @@ func mapTool(tool string, input json.RawMessage) (Kind, string, bool) {
 
 func normalizeToolName(tool string) string {
 	if suffix, ok := strings.CutPrefix(tool, devflowToolPrefix); ok {
-		return namespaceToolName(suffix)
-	}
-	if suffix, ok := strings.CutPrefix(tool, mergeTrainToolPrefix); ok {
 		return namespaceToolName(suffix)
 	}
 	return tool
@@ -1017,64 +1009,6 @@ func resultText(raw json.RawMessage) string {
 		return b.String()
 	}
 	return ""
-}
-
-// AnnotateTrainActions returns a copy of actions with Agent and Message copied
-// onto train actions from the matching merge-train tool calls in the stream.
-// Calls match by tool name and JSON arguments, in the order they were issued.
-func (t *Transcript) AnnotateTrainActions(actions []Action) []Action {
-	t.mu.Lock()
-	calls := make([]trainCall, len(t.trainCalls))
-	for i, call := range t.trainCalls {
-		calls[i] = trainCall{
-			name:    call.name,
-			args:    cloneRaw(call.args),
-			agent:   t.resolveAgentLocked(call.agent),
-			message: call.message,
-		}
-	}
-	t.mu.Unlock()
-
-	out := cloneActions(actions)
-	indices := make([]int, 0, len(out))
-	for i := range out {
-		if out[i].Kind == KindTrain {
-			indices = append(indices, i)
-		}
-	}
-	slices.SortStableFunc(indices, func(i, j int) int {
-		a, b := out[i], out[j]
-		if a.Start.Before(b.Start) {
-			return -1
-		}
-		if b.Start.Before(a.Start) {
-			return 1
-		}
-		if i < j {
-			return -1
-		}
-		if i > j {
-			return 1
-		}
-		return 0
-	})
-	used := make([]bool, len(calls))
-	for _, idx := range indices {
-		for ci, call := range calls {
-			if used[ci] || call.name != out[idx].Name || !sameToolArgs(call.args, out[idx].Args) {
-				continue
-			}
-			used[ci] = true
-			if out[idx].Agent == "" {
-				out[idx].Agent = call.agent
-			}
-			if out[idx].Message == 0 {
-				out[idx].Message = call.message
-			}
-			break
-		}
-	}
-	return out
 }
 
 // AnnotateGHActions returns a copy of actions with Agent and Message copied
@@ -1544,13 +1478,6 @@ func sameJSON(a, b json.RawMessage) bool {
 		return false
 	}
 	return reflect.DeepEqual(av, bv)
-}
-
-func sameToolArgs(a, b json.RawMessage) bool {
-	if sameJSON(a, b) {
-		return true
-	}
-	return sameJSON(ToolArgs(a), ToolArgs(b))
 }
 
 // ToolArgs returns a tool action's own arguments from its raw input or MCP

@@ -1223,11 +1223,8 @@ func fakeArgsJSON(args any) (json.RawMessage, error) {
 }
 
 func displayFakeToolName(name string) string {
-	if strings.HasPrefix(name, devflowToolPrefix) || strings.HasPrefix(name, mergeTrainToolPrefix) {
+	if strings.HasPrefix(name, devflowToolPrefix) {
 		return name
-	}
-	if strings.HasPrefix(name, "train.") {
-		return mergeTrainToolPrefix + strings.ReplaceAll(name, ".", "_")
 	}
 	return devflowToolPrefix + strings.ReplaceAll(name, ".", "_")
 }
