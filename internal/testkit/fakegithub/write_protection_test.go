@@ -165,6 +165,31 @@ func TestPushRestrictionAndRequiredCheck422(t *testing.T) {
 	s.SetPushRestriction("Acme/Repo", "main", "")
 	s.SetProtection("Acme/Repo", "main")
 
+	// Protection without required checks, and branches or projects without
+	// protection, accept ref updates even when the new commit has failing or
+	// queued checks.
+	s.SetRuleset("Acme/Repo", "main")
+	for _, status := range []CheckRun{
+		{ID: 1, Name: "unit", AppID: 5, Status: "completed", Conclusion: "failure"},
+		{ID: 1, Name: "unit", AppID: 5, Status: "in_progress"},
+	} {
+		s.SetChecks("Acme/Repo", nextSHA, status)
+		resp, body = doBodyRequest(t, nil, http.MethodPatch, patchPath, patchBody, headers)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"refs/heads/main"`) || !strings.Contains(string(body), nextSHA) {
+			t.Errorf("optional protection check status=%s status=%d body=%s", status.Status, resp.StatusCode, body)
+		}
+		slashPath := s.URL() + "/repos/acme/repo/git/refs/heads/slash"
+		resp, body = doBodyRequest(t, nil, http.MethodPatch, slashPath, patchBody, headers)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"refs/heads/slash"`) || !strings.Contains(string(body), nextSHA) {
+			t.Errorf("unprotected branch check status=%s status=%d body=%s", status.Status, resp.StatusCode, body)
+		}
+	}
+	s.SetChecks("acme/other", nextSHA, CheckRun{ID: 1, Name: "unit", AppID: 5, Status: "completed", Conclusion: "failure"})
+	resp, body = doBodyRequest(t, nil, http.MethodPatch, s.URL()+"/repos/acme/other/git/refs/heads/main", patchBody, headers)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"refs/heads/main"`) || !strings.Contains(string(body), nextSHA) {
+		t.Errorf("unprotected project check status=%d body=%s", resp.StatusCode, body)
+	}
+
 	// Required status checks come from protection and rulesets and are
 	// evaluated against scripted check runs and commit statuses for the new SHA.
 	s.SetProtection("Acme/Repo", "main", RequiredCheck{Context: "unit", AppID: 5})
