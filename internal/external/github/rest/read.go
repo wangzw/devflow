@@ -44,7 +44,11 @@ func (c *Core) ReadPage(ctx context.Context, path string, query url.Values, opts
 	if err != nil {
 		return Page{}, err
 	}
-	next, err := resolvePageNext(result.Header, target)
+	base := result.FinalURL
+	if base == nil {
+		base = target
+	}
+	next, err := resolveNextLinkHeader(result.Link, base)
 	if err != nil {
 		return Page{}, scrubError(&Error{Kind: GitHub, Status: result.Status, Message: "invalid Link header: " + err.Error()}, result.token)
 	}
@@ -108,8 +112,8 @@ func (c *Core) buildURL(path string, query url.Values) (*url.URL, error) {
 	return c.resolveReadURL(path, query)
 }
 
-func resolvePageNext(header http.Header, base *url.URL) (string, error) {
-	ref := parseNextLink(linkHeader(header))
+func resolveNextLinkHeader(header string, base *url.URL) (string, error) {
+	ref := parseNextLink(header)
 	if ref == "" {
 		return "", nil
 	}
@@ -120,4 +124,19 @@ func resolvePageNext(header http.Header, base *url.URL) (string, error) {
 	resolved.Fragment = ""
 	resolved.RawFragment = ""
 	return resolved.String(), nil
+}
+
+// updatedLinkHeader returns the Link header to cache from a 304 response.
+// An empty or unparseable Link header, or one without a resolvable next link,
+// leaves the cached Link and Next unchanged.
+func updatedLinkHeader(header http.Header, base *url.URL) (string, bool) {
+	link := linkHeader(header)
+	if link == "" {
+		return "", false
+	}
+	next, err := resolveNextLinkHeader(link, base)
+	if err != nil || next == "" {
+		return "", false
+	}
+	return link, true
 }

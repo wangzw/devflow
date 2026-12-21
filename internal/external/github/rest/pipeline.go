@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -18,10 +19,11 @@ type httpResponse struct {
 }
 
 type pageResponse struct {
-	Status int
-	Header http.Header
-	Body   []byte
-	Link   string
+	Status   int
+	Header   http.Header
+	Body     []byte
+	Link     string
+	FinalURL *url.URL
 
 	token string
 }
@@ -220,7 +222,7 @@ func (v *clientView) getPage(ctx context.Context, method string, pageURL *url.UR
 
 func (v *clientView) getPageAttempt(ctx context.Context, method string, pageURL *url.URL, conditional bool, options requestOptions, ac requestAttempt, attempt, attempts int) (pageResponse, bool, error) {
 	rawURL := pageURL.String()
-	keyPath := pageURL.Path
+	keyPath := pageURL.EscapedPath()
 	keyQuery := pageURL.Query()
 	var (
 		key      string
@@ -353,9 +355,21 @@ func (v *clientView) getPageAttempt(ctx context.Context, method string, pageURL 
 		return pageResponse{}, false, sendErr
 	}
 
-	timer.finishOutcome(responseOutcome(resp.Status, resp.Header, resp.Body, end, options), end)
+	if resp.Status == http.StatusNotModified && (!conditional || !hasCache) {
+		timer.finishOutcome(metricOutcomeError, end)
+	} else {
+		timer.finishOutcome(responseOutcome(resp.Status, resp.Header, resp.Body, end, options), end)
+	}
 	if rlErr := v.observeAttempt(ac, resp.Status, resp.Header, resp.Body, end, true); rlErr != nil {
 		return pageResponse{}, false, rlErr
+	}
+
+	if resp.Status == http.StatusNotModified && !conditional {
+		return pageResponse{}, false, scrubError(&Error{
+			Kind:    GitHub,
+			Status:  resp.Status,
+			Message: fmt.Sprintf("reading %s returned HTTP 304: received 304 to an unconditional request", redirectDisplayPath(pageURL)),
+		}, ac.token)
 	}
 
 	if conditional && resp.Status == http.StatusNotModified {
@@ -365,12 +379,26 @@ func (v *clientView) getPageAttempt(ctx context.Context, method string, pageURL 
 				ac.token,
 			)
 		}
+		link := cached.Link
+		base := result.finalURL
+		if base == nil {
+			base = pageURL
+		}
+		if updated, ok := updatedLinkHeader(resp.Header, base); ok {
+			link = updated
+			v.factory.cache.put(key, cacheEntry{
+				ETag: cached.ETag,
+				Link: link,
+				Body: cached.Body,
+			})
+		}
 		return pageResponse{
-			Status: resp.Status,
-			Header: resp.Header,
-			Body:   cached.Body,
-			Link:   cached.Link,
-			token:  ac.token,
+			Status:   resp.Status,
+			Header:   resp.Header,
+			Body:     cached.Body,
+			Link:     link,
+			FinalURL: result.finalURL,
+			token:    ac.token,
 		}, false, nil
 	}
 
@@ -393,11 +421,12 @@ func (v *clientView) getPageAttempt(ctx context.Context, method string, pageURL 
 
 	if resp.Status >= 200 && resp.Status < 300 {
 		return pageResponse{
-			Status: resp.Status,
-			Header: resp.Header,
-			Body:   resp.Body,
-			Link:   linkHeader(resp.Header),
-			token:  ac.token,
+			Status:   resp.Status,
+			Header:   resp.Header,
+			Body:     resp.Body,
+			Link:     linkHeader(resp.Header),
+			FinalURL: result.finalURL,
+			token:    ac.token,
 		}, false, nil
 	}
 

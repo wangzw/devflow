@@ -336,6 +336,7 @@ func (v *clientView) sendHTTP(ctx context.Context, client *http.Client, method, 
 
 type readSendResult struct {
 	response    httpResponse
+	finalURL    *url.URL
 	err         error
 	retryable   bool
 	redirectErr bool
@@ -398,12 +399,15 @@ func (v *clientView) sendReadHTTP(ctx context.Context, rawURL, token, ifNoneMatc
 			retryable: retryable,
 		}
 	}
-	return readSendResult{response: httpResponse{
-		Status: resp.StatusCode,
-		Header: resp.Header.Clone(),
-		Body:   bodyBytes,
-		token:  token,
-	}}
+	return readSendResult{
+		response: httpResponse{
+			Status: resp.StatusCode,
+			Header: resp.Header.Clone(),
+			Body:   bodyBytes,
+			token:  token,
+		},
+		finalURL: result.url,
+	}
 }
 
 func (v *clientView) redirectRateLimitError(status int, now time.Time) *Error {
