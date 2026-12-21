@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	github "github.com/wangzw/devflow/internal/external/github/rest"
+	github "github.com/wangzw/devflow/internal/external/github"
 )
 
 // TestArbiterSelfHostedLabels checks label normalization, ordering, and copy isolation.

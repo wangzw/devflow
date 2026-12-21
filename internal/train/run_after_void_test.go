@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	github "github.com/wangzw/devflow/internal/external/github/rest"
+	github "github.com/wangzw/devflow/internal/external/github"
 )
 
 type runAfterVoidClient struct {

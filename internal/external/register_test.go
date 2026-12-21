@@ -26,7 +26,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external/git"
-	"github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/sandbox"
@@ -2084,7 +2084,7 @@ func TestRegisterReadMissingPredicate(t *testing.T) {
 				GitHubAPI: "http://127.0.0.1:1",
 				GH:        testdataGH(t),
 				Clock:     testclock.New(fixtureStart),
-			}, func(cfg *rest.CoreConfig) {
+			}, func(cfg *github.CoreConfig) {
 				cfg.HTTPClient = &http.Client{Transport: transport}
 			})
 			m := &module{gh: core}

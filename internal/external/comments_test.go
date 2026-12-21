@@ -14,7 +14,7 @@ import (
 
 	"github.com/vislake/speed/pkg/core"
 
-	"github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
@@ -668,7 +668,7 @@ func TestCommentLateCommentWithinFiveMinutes(t *testing.T) {
 		GitHubAPI: f.server.URL(),
 		GH:        testdataGH(t),
 		Clock:     f.clock,
-	}, func(cfg *rest.CoreConfig) {
+	}, func(cfg *github.CoreConfig) {
 		cfg.HTTPClient = &http.Client{Transport: transport}
 	})
 
@@ -770,7 +770,7 @@ func TestCommentReadFailureWritesNothing(t *testing.T) {
 	if err == nil {
 		t.Fatal("run comments part succeeded, want an error")
 	}
-	if kind, ok := rest.KindOf(err); !ok || kind != rest.GitHub {
+	if kind, ok := github.KindOf(err); !ok || kind != github.GitHub {
 		t.Errorf("error = %v, want github-error", err)
 	}
 	if !strings.HasPrefix(err.Error(), "cannot read comments: ") {
@@ -796,7 +796,7 @@ func TestCommentReadFailureWritesNothing(t *testing.T) {
 	before = dbtest.Dump(t, f.m.db)
 	if err := f.run(); err == nil {
 		t.Fatalf("second failed read error = %v, want github-error", err)
-	} else if kind, ok := rest.KindOf(err); !ok || kind != rest.GitHub {
+	} else if kind, ok := github.KindOf(err); !ok || kind != github.GitHub {
 		t.Fatalf("second failed read error = %v, want github-error", err)
 	}
 	if after := dbtest.Dump(t, f.m.db); after != before {
@@ -872,7 +872,7 @@ func TestCommentKeepsLastDuplicateBody(t *testing.T) {
 		GitHubAPI: f.server.URL(),
 		GH:        testdataGH(t),
 		Clock:     f.clock,
-	}, func(cfg *rest.CoreConfig) {
+	}, func(cfg *github.CoreConfig) {
 		cfg.HTTPClient = &http.Client{Transport: transport}
 	})
 	f.mustRun()

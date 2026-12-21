@@ -12,7 +12,7 @@ import (
 
 	"gorm.io/gorm"
 
-	github "github.com/wangzw/devflow/internal/external/github/rest"
+	github "github.com/wangzw/devflow/internal/external/github"
 )
 
 // TestActionModelIntentDecode checks action intent decoding, row fallbacks and error cases.

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	github "github.com/wangzw/devflow/internal/external/github/rest"
+	github "github.com/wangzw/devflow/internal/external/github"
 )
 
 func wi5AssertSyncTimeoutLogs(t *testing.T, capture *stopTickLogHandler) {

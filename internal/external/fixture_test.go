@@ -8,7 +8,7 @@ import (
 	"github.com/vislake/speed/pkg/core"
 	"gorm.io/gorm"
 
-	"github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/sandbox"
@@ -77,7 +77,7 @@ func (f *fixture) Register(project string) Project {
 	return projectResult
 }
 
-func newTestGitHubCore(t *testing.T, o Options, configure ...func(*rest.CoreConfig)) *rest.Core {
+func newTestGitHubCore(t *testing.T, o Options, configure ...func(*github.CoreConfig)) *github.Core {
 	t.Helper()
 	core, err := newGitHubCore(o, configure...)
 	if err != nil {

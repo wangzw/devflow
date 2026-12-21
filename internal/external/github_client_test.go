@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/wangzw/devflow/internal/apperr"
-	"github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
@@ -63,7 +63,7 @@ func TestModuleCoreConfiguration(t *testing.T) {
 		}
 	}
 
-	if _, err := newGitHubCore(Options{Clock: clk}, func(cfg *rest.CoreConfig) {
+	if _, err := newGitHubCore(Options{Clock: clk}, func(cfg *github.CoreConfig) {
 		cfg.Credentials = nil
 	}); err == nil {
 		t.Fatal("newGitHubCore(missing credentials) error = nil, want error")
@@ -94,7 +94,7 @@ func TestModuleCoreInjection(t *testing.T) {
 	core, err := newGitHubCore(Options{
 		GitHubAPI: "http://127.0.0.1:1",
 		Clock:     testclock.New(testModuleNow),
-	}, func(cfg *rest.CoreConfig) {
+	}, func(cfg *github.CoreConfig) {
 		cfg.Credentials = nil
 		cfg.TokenSource = moduleTokenSourceFunc(func(context.Context) (string, error) {
 			return "injected-token", nil
@@ -146,7 +146,7 @@ func TestModuleCoreStateDelegation(t *testing.T) {
 	f.GitHub.Fail(fakegithub.Fault{Kind: "rate-limit", RetryAfter: 2 * time.Minute, Times: 1})
 	if _, err := readGitHubPage(t.Context(), f.M.gh, "/repos/example/app", nil); err == nil {
 		t.Fatal("read during rate limit succeeded, want error")
-	} else if kind, ok := rest.KindOf(err); !ok || kind != rest.RateLimited {
+	} else if kind, ok := github.KindOf(err); !ok || kind != github.RateLimited {
 		t.Fatalf("rate-limit error = %v, want rate-limited", err)
 	}
 	until, paused := f.M.gh.Pause()
@@ -166,8 +166,8 @@ func TestModuleCoreStateDelegation(t *testing.T) {
 // as missing while an HTTP 422 non-fast-forward Conflict remains a read failure.
 func TestGitHubReadMissingPredicate(t *testing.T) {
 	t.Parallel()
-	apiErr := func(kind rest.Kind, status int) error {
-		return &rest.Error{Kind: kind, Status: status}
+	apiErr := func(kind github.Kind, status int) error {
+		return &github.Error{Kind: kind, Status: status}
 	}
 	cases := []struct {
 		name string
@@ -176,12 +176,12 @@ func TestGitHubReadMissingPredicate(t *testing.T) {
 	}{
 		{name: "nil", err: nil},
 		{name: "unrelated", err: errors.New("boom")},
-		{name: "not found 404", err: apiErr(rest.NotFound, http.StatusNotFound), want: true},
-		{name: "not found 410", err: apiErr(rest.NotFound, http.StatusGone), want: true},
-		{name: "conflict 409", err: apiErr(rest.Conflict, http.StatusConflict), want: true},
-		{name: "wrapped conflict 409", err: fmt.Errorf("read failed: %w", apiErr(rest.Conflict, http.StatusConflict)), want: true},
-		{name: "conflict 422 non-fast-forward", err: apiErr(rest.Conflict, http.StatusUnprocessableEntity)},
-		{name: "github 422", err: apiErr(rest.GitHub, http.StatusUnprocessableEntity)},
+		{name: "not found 404", err: apiErr(github.NotFound, http.StatusNotFound), want: true},
+		{name: "not found 410", err: apiErr(github.NotFound, http.StatusGone), want: true},
+		{name: "conflict 409", err: apiErr(github.Conflict, http.StatusConflict), want: true},
+		{name: "wrapped conflict 409", err: fmt.Errorf("read failed: %w", apiErr(github.Conflict, http.StatusConflict)), want: true},
+		{name: "conflict 422 non-fast-forward", err: apiErr(github.Conflict, http.StatusUnprocessableEntity)},
+		{name: "github 422", err: apiErr(github.GitHub, http.StatusUnprocessableEntity)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -362,11 +362,11 @@ func TestReadGitHubPageCrossOriginRedirectRejected(t *testing.T) {
 			if strings.Contains(problem.Type, "urn:merge-train") || strings.Contains(err.Error(), "urn:merge-train") {
 				t.Errorf("error %v uses a legacy URN", err)
 			}
-			var restErr *rest.Error
+			var restErr *github.Error
 			if !errors.As(err, &restErr) || restErr == nil {
-				t.Fatalf("error %v does not preserve *rest.Error cause", err)
+				t.Fatalf("error %v does not preserve *github.Error cause", err)
 			}
-			if restErr.Kind != rest.GitHub || restErr.Status != status {
+			if restErr.Kind != github.GitHub || restErr.Status != status {
 				t.Errorf("rest error = kind %q status %d, want github %d", restErr.Kind, restErr.Status, status)
 			}
 			if got := originHits.Load(); got != 1 {
@@ -443,7 +443,7 @@ func TestReadGitHubPageUnauthorizedBlocks(t *testing.T) {
 	if appErr.Detail != wantAuthDetail {
 		t.Errorf("detail = %q, want %q", appErr.Detail, wantAuthDetail)
 	}
-	if kind, ok := rest.KindOf(err); !ok || kind != rest.Auth {
+	if kind, ok := github.KindOf(err); !ok || kind != github.Auth {
 		t.Errorf("rest kind = %q, %v; want auth", kind, ok)
 	}
 
@@ -462,8 +462,8 @@ func TestReadGitHubPageUnauthorizedBlocks(t *testing.T) {
 	if code, ok := apperr.CodeOf(err); !ok || code != apperr.ExternalUnavailable {
 		t.Errorf("blocked code = %q, %v; want external-unavailable", code, ok)
 	}
-	var restErr *rest.Error
-	if !errors.As(err, &restErr) || restErr == nil || restErr.Kind != rest.Auth || restErr.Status != 0 {
+	var restErr *github.Error
+	if !errors.As(err, &restErr) || restErr == nil || restErr.Kind != github.Auth || restErr.Status != 0 {
 		t.Errorf("blocked rest error = %+v, want auth without status", restErr)
 	}
 	mu.Lock()
@@ -538,7 +538,7 @@ func TestReadGitHubPageCallerCanceledPreservesCause(t *testing.T) {
 	if code, ok := apperr.CodeOf(err); ok {
 		t.Errorf("error %v has apperr code %q, want caller error unchanged", err, code)
 	}
-	if kind, ok := rest.KindOf(err); ok {
+	if kind, ok := github.KindOf(err); ok {
 		t.Errorf("error %v has rest kind %q, want unchanged caller context", err, kind)
 	}
 }

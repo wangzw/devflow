@@ -9,7 +9,7 @@ import (
 
 	"gorm.io/gorm"
 
-	github "github.com/wangzw/devflow/internal/external/github/rest"
+	github "github.com/wangzw/devflow/internal/external/github"
 )
 
 func (s *Service) landingPushTimeoutPeriod() time.Duration {

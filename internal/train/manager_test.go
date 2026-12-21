@@ -17,7 +17,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
-	github "github.com/wangzw/devflow/internal/external/github/rest"
+	github "github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/session"
 )
@@ -905,7 +905,7 @@ func TestManagerFactoryBuildsSharedRestConfig(t *testing.T) {
 		t.Errorf("acme hooks missing: Now=%v After=%v Recorder=%v", first.Now != nil, first.After != nil, first.Recorder != nil)
 	}
 	if first.APIVersion != "" || first.UserAgent != "" || first.RequestTimeout != 0 || first.ETagCapacity != 0 {
-		t.Errorf("acme should use rest defaults, got %+v", first)
+		t.Errorf("acme should use github defaults, got %+v", first)
 	}
 	second, ok := byOwner["borg"]
 	if !ok {
@@ -964,7 +964,7 @@ func TestManagerFactoryBuildsSharedRestConfig(t *testing.T) {
 }
 
 func TestManagerFactoryDefaultAPIAndFailureCleanup(t *testing.T) {
-	t.Run("default api uses rest.New", func(t *testing.T) {
+	t.Run("default api uses github.New", func(t *testing.T) {
 		managerTestUseBaselineSeams(t)
 		ext := &managerTestExternal{}
 		ext.setProjects(managerTestProject(31, "acme/default"))
@@ -980,10 +980,10 @@ func TestManagerFactoryDefaultAPIAndFailureCleanup(t *testing.T) {
 		managerTestStart(t, m, nil)
 		rt := managerTestRuntimeSnapshot(m)[31]
 		if rt == nil || rt.svc.githubFactory == nil {
-			t.Fatal("Service missing rest factory from default rest.New")
+			t.Fatal("Service missing github factory from default github.New")
 		}
 		if rt.svc.githubFactory.View("main") == nil {
-			t.Error("rest factory View returned nil client")
+			t.Error("github factory View returned nil client")
 		}
 		if _, tokenCalls := ext.counts(); tokenCalls != 0 {
 			t.Errorf("default Start accessed token %d times", tokenCalls)

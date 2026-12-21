@@ -12,7 +12,7 @@ import (
 	speedhttp "github.com/vislake/speed/pkg/http"
 
 	"github.com/wangzw/devflow/internal/apperr"
-	github "github.com/wangzw/devflow/internal/external/github/rest"
+	github "github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/metrics"
 )
 

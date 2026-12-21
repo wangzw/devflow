@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/external/github"
 )
 
 const listPageSize = 100
@@ -106,7 +106,7 @@ func listAll[T any](ctx context.Context, c pageReader, path string, query url.Va
 	}
 }
 
-func readListPage[T any](ctx context.Context, c pageReader, path string, query url.Values) ([]T, rest.Page, error) {
+func readListPage[T any](ctx context.Context, c pageReader, path string, query url.Values) ([]T, github.Page, error) {
 	page, err := readGitHubPage(ctx, c, path, query)
 	if err != nil {
 		return nil, page, err

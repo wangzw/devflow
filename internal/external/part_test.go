@@ -11,7 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
-	"github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
@@ -324,7 +324,7 @@ func TestPartRunPart(t *testing.T) {
 		},
 	}
 	err = runPart(t, badGH, badID, githubPart)
-	if kind, ok := rest.KindOf(err); !ok || kind != rest.Auth {
+	if kind, ok := github.KindOf(err); !ok || kind != github.Auth {
 		t.Errorf("github runPart error = %v, want auth", err)
 	}
 	if githubReadCalled {

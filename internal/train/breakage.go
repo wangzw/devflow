@@ -7,7 +7,7 @@ import (
 
 	"gorm.io/gorm"
 
-	github "github.com/wangzw/devflow/internal/external/github/rest"
+	github "github.com/wangzw/devflow/internal/external/github"
 )
 
 func stageLandAndBreakage(ctx context.Context, s *Service, arb failureArbiterRuntime, act actionRuntime, a *targetActor, st *tickState) error {

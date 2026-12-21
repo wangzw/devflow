@@ -14,7 +14,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external/git"
-	"github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/worker"
 )
 
@@ -43,7 +43,7 @@ type module struct {
 	clock        clock.Clock
 	pollInterval time.Duration
 	git          *git.Runner
-	gh           *rest.Core
+	gh           *github.Core
 	initErr      error
 	parts        []part
 	slots        int
@@ -88,11 +88,11 @@ func newModule(o Options, handle *gorm.DB) *module {
 // Token returns the cached GitHub credential, obtaining it lazily with
 // gh auth token when none is cached. Credential failures return an apperr
 // auth-error with the redacted shared auth error as cause; caller-ended
-// contexts preserve their context cause unchanged. It satisfies rest.TokenSource.
+// contexts preserve their context cause unchanged. It satisfies github.TokenSource.
 func (m *module) Token(ctx context.Context) (string, error) {
 	if m.gh == nil {
-		err := &rest.Error{
-			Kind:    rest.Auth,
+		err := &github.Error{
+			Kind:    github.Auth,
 			Message: "GitHub login problem: cannot get GitHub login credentials: shared GitHub client is unavailable",
 		}
 		return "", githubCredentialBoundaryError(ctx, err)

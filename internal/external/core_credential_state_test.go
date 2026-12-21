@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/wangzw/devflow/internal/apperr"
-	"github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
@@ -86,7 +86,7 @@ func TestReadCredentialChangeClearsCoreState(t *testing.T) {
 	if err == nil {
 		t.Fatal("unauthorized read succeeded, want error")
 	}
-	if kind, ok := rest.KindOf(err); !ok || kind != rest.Auth {
+	if kind, ok := github.KindOf(err); !ok || kind != github.Auth {
 		t.Fatalf("unauthorized read error = %v, want auth", err)
 	}
 	if code, ok := apperr.CodeOf(err); !ok || code != apperr.ExternalUnavailable {
@@ -99,7 +99,7 @@ func TestReadCredentialChangeClearsCoreState(t *testing.T) {
 	if err == nil {
 		t.Fatal("rate-limited read succeeded, want error")
 	}
-	if kind, ok := rest.KindOf(err); !ok || kind != rest.RateLimited {
+	if kind, ok := github.KindOf(err); !ok || kind != github.RateLimited {
 		t.Fatalf("rate-limited read error = %v, want rate-limited", err)
 	}
 	pauseUntil := fixtureStart.Add(12 * time.Minute)
@@ -124,7 +124,7 @@ func TestReadCredentialChangeClearsCoreState(t *testing.T) {
 	}
 	if _, err := readGitHubPage(t.Context(), m, repoPath, nil); err == nil {
 		t.Fatal("paused read succeeded, want rate-limited error")
-	} else if kind, ok := rest.KindOf(err); !ok || kind != rest.RateLimited {
+	} else if kind, ok := github.KindOf(err); !ok || kind != github.RateLimited {
 		t.Fatalf("paused read error = %v, want rate-limited", err)
 	}
 	mu.Lock()

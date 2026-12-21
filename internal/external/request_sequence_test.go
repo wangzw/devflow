@@ -20,7 +20,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
-	"github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
@@ -142,11 +142,11 @@ func assertSeqRequest(t *testing.T, index int, got seqRequest, method, path stri
 	if got.accept != "application/vnd.github+json" {
 		t.Errorf("request[%d] Accept = %q, want GitHub JSON media type", index, got.accept)
 	}
-	if got.apiVersion != rest.DefaultAPIVersion {
-		t.Errorf("request[%d] X-GitHub-Api-Version = %q, want %q", index, got.apiVersion, rest.DefaultAPIVersion)
+	if got.apiVersion != github.DefaultAPIVersion {
+		t.Errorf("request[%d] X-GitHub-Api-Version = %q, want %q", index, got.apiVersion, github.DefaultAPIVersion)
 	}
-	if got.userAgent != rest.DefaultUserAgent {
-		t.Errorf("request[%d] User-Agent = %q, want %q", index, got.userAgent, rest.DefaultUserAgent)
+	if got.userAgent != github.DefaultUserAgent {
+		t.Errorf("request[%d] User-Agent = %q, want %q", index, got.userAgent, github.DefaultUserAgent)
 	}
 	if got.status != status {
 		t.Errorf("request[%d] status = %d, want %d", index, got.status, status)
@@ -445,7 +445,7 @@ func TestReadTotalDeadlineSpansRedirectAndBody(t *testing.T) {
 	if m.gh != nil {
 		m.gh.CloseIdleConnections()
 	}
-	m.gh = newTestGitHubCore(t, opts, func(cfg *rest.CoreConfig) {
+	m.gh = newTestGitHubCore(t, opts, func(cfg *github.CoreConfig) {
 		cfg.HTTPClient = &http.Client{Transport: transport}
 	})
 	t.Cleanup(m.gh.CloseIdleConnections)
@@ -497,11 +497,11 @@ func TestReadTotalDeadlineSpansRedirectAndBody(t *testing.T) {
 	if detail := boundaryDetail(t, readErr); detail != wantDetail {
 		t.Errorf("timeout detail = %q, want %q", detail, wantDetail)
 	}
-	var restErr *rest.Error
+	var restErr *github.Error
 	if !errors.As(readErr, &restErr) || restErr == nil {
-		t.Fatalf("timeout error %v does not preserve *rest.Error cause", readErr)
+		t.Fatalf("timeout error %v does not preserve *github.Error cause", readErr)
 	}
-	if restErr.Kind != rest.GitHub || restErr.Message != "GitHub request timed out" || restErr.Status != http.StatusOK {
+	if restErr.Kind != github.GitHub || restErr.Message != "GitHub request timed out" || restErr.Status != http.StatusOK {
 		t.Errorf("rest timeout error = kind %q status %d message %q", restErr.Kind, restErr.Status, restErr.Message)
 	}
 
@@ -516,10 +516,10 @@ func TestReadTotalDeadlineSpansRedirectAndBody(t *testing.T) {
 // TestReadResponseBodyLimit checks that a GitHub response over 64 MiB fails
 // the external read with the bounded-body error and one recorded request.
 func TestReadResponseBodyLimit(t *testing.T) {
-	if rest.MaxResponseBodyBytes != 64<<20 {
-		t.Fatalf("MaxResponseBodyBytes = %d, want 64 MiB", rest.MaxResponseBodyBytes)
+	if github.MaxResponseBodyBytes != 64<<20 {
+		t.Fatalf("MaxResponseBodyBytes = %d, want 64 MiB", github.MaxResponseBodyBytes)
 	}
-	const bodySize = rest.MaxResponseBodyBytes + 1
+	const bodySize = github.MaxResponseBodyBytes + 1
 	stop := make(chan struct{})
 	var stopOnce sync.Once
 	server, log := newSeqServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -565,11 +565,11 @@ func TestReadResponseBodyLimit(t *testing.T) {
 	if detail := boundaryDetail(t, err); detail != wantDetail {
 		t.Errorf("oversized detail = %q, want %q", detail, wantDetail)
 	}
-	var restErr *rest.Error
+	var restErr *github.Error
 	if !errors.As(err, &restErr) || restErr == nil {
-		t.Fatalf("oversized error %v does not preserve *rest.Error cause", err)
+		t.Fatalf("oversized error %v does not preserve *github.Error cause", err)
 	}
-	if restErr.Kind != rest.GitHub || restErr.Status != http.StatusOK || !strings.Contains(restErr.Message, "too large (limit 67108864 bytes)") {
+	if restErr.Kind != github.GitHub || restErr.Status != http.StatusOK || !strings.Contains(restErr.Message, "too large (limit 67108864 bytes)") {
 		t.Errorf("rest oversized error = kind %q status %d message %q", restErr.Kind, restErr.Status, restErr.Message)
 	}
 	reqs := log.snapshot()

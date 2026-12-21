@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
@@ -473,7 +473,7 @@ func TestListUpdatedItemUpdatedWhileReading(t *testing.T) {
 		GitHubAPI: f.server.URL(),
 		GH:        testdataGH(t),
 		Clock:     f.clock,
-	}, func(cfg *rest.CoreConfig) {
+	}, func(cfg *github.CoreConfig) {
 		cfg.HTTPClient = &http.Client{Transport: transport}
 	})
 	if err := client.Authenticate(t.Context()); err != nil {
@@ -516,7 +516,7 @@ func TestListUpdatedPageFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("listUpdated succeeded, want an error")
 	}
-	if kind, ok := rest.KindOf(err); !ok || kind != rest.GitHub {
+	if kind, ok := github.KindOf(err); !ok || kind != github.GitHub {
 		t.Errorf("error = %v, want github-error", err)
 	}
 	if got != nil {
@@ -544,7 +544,7 @@ func TestListUpdatedCachedFullPageProbesNextPage(t *testing.T) {
 		GitHubAPI: f.server.URL(),
 		GH:        testdataGH(t),
 		Clock:     f.clock,
-	}, func(cfg *rest.CoreConfig) {
+	}, func(cfg *github.CoreConfig) {
 		cfg.HTTPClient = &http.Client{Transport: transport}
 	})
 	if err := client.Authenticate(t.Context()); err != nil {
@@ -735,7 +735,7 @@ func TestListAllCachedFullPageReadsNewEntry(t *testing.T) {
 		GitHubAPI: f.server.URL(),
 		GH:        testdataGH(t),
 		Clock:     f.clock,
-	}, func(cfg *rest.CoreConfig) {
+	}, func(cfg *github.CoreConfig) {
 		cfg.HTTPClient = &http.Client{Transport: transport}
 	})
 	if err := client.Authenticate(t.Context()); err != nil {
@@ -802,7 +802,7 @@ func TestListAllPageFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("listAll succeeded, want an error")
 	}
-	if kind, ok := rest.KindOf(err); !ok || kind != rest.GitHub {
+	if kind, ok := github.KindOf(err); !ok || kind != github.GitHub {
 		t.Errorf("error = %v, want github-error", err)
 	}
 	if got != nil {
@@ -873,13 +873,13 @@ func (tr *listResponseTransport) snapshot() []listTransportRequest {
 	return append([]listTransportRequest(nil), tr.requests...)
 }
 
-func newListTestCore(t *testing.T, transport http.RoundTripper) *rest.Core {
+func newListTestCore(t *testing.T, transport http.RoundTripper) *github.Core {
 	t.Helper()
 	core := newTestGitHubCore(t, Options{
 		GitHubAPI: "http://127.0.0.1:1",
 		GH:        testdataGH(t),
 		Clock:     testclock.New(listStart),
-	}, func(cfg *rest.CoreConfig) {
+	}, func(cfg *github.CoreConfig) {
 		cfg.HTTPClient = &http.Client{Transport: transport}
 	})
 	if err := core.Authenticate(t.Context()); err != nil {
@@ -999,7 +999,7 @@ func TestListAllRejectsCrossOriginLink(t *testing.T) {
 	if got != nil {
 		t.Errorf("result = %d entries, want nil", len(got))
 	}
-	if kind, ok := rest.KindOf(err); !ok || kind != rest.GitHub {
+	if kind, ok := github.KindOf(err); !ok || kind != github.GitHub {
 		t.Errorf("error = %v, want github-error", err)
 	}
 	if !strings.Contains(err.Error(), "cross-origin Link") {

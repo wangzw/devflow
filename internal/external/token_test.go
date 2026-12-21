@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/wangzw/devflow/internal/apperr"
-	"github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/external/github"
 )
 
-var _ rest.TokenSource = (*module)(nil)
+var _ github.TokenSource = (*module)(nil)
 
 func tokenWriteScript(t *testing.T, name, body string) string {
 	t.Helper()
@@ -103,7 +103,7 @@ func TestTokenFailureReportsAuthAndRedacts(t *testing.T) {
 	if !errors.As(err, &appErr) || appErr == nil {
 		t.Fatalf("error %T = %v, want *apperr.Error", err, err)
 	}
-	if kind, ok := rest.KindOf(appErr.Cause); !ok || kind != rest.Auth {
+	if kind, ok := github.KindOf(appErr.Cause); !ok || kind != github.Auth {
 		t.Errorf("cause %v is not a shared GitHub auth error", appErr.Cause)
 	}
 	if strings.Contains(err.Error(), secret) || strings.Contains(appErr.Detail, secret) {
@@ -122,7 +122,7 @@ func TestTokenFailureReportsAuthAndRedacts(t *testing.T) {
 		t.Errorf("missing gh error = %v, want auth error", err)
 	} else if code, ok := apperr.CodeOf(err); !ok || code != apperr.AuthError {
 		t.Errorf("missing gh error = %v, want auth-error", err)
-	} else if kind, ok := rest.KindOf(err); !ok || kind != rest.Auth {
+	} else if kind, ok := github.KindOf(err); !ok || kind != github.Auth {
 		t.Errorf("missing gh error = %v, want auth cause", err)
 	}
 }
@@ -195,9 +195,9 @@ func TestTokenCallerCancel(t *testing.T) {
 func TestTokenTrainCoreRegression(t *testing.T) {
 	t.Parallel()
 
-	newTrainCore := func(t *testing.T, source rest.TokenSource) *rest.Core {
+	newTrainCore := func(t *testing.T, source github.TokenSource) *github.Core {
 		t.Helper()
-		core, err := rest.NewCore(rest.CoreConfig{
+		core, err := github.NewCore(github.CoreConfig{
 			BaseURL:     "https://api.github.com",
 			TokenSource: source,
 		})
@@ -226,11 +226,11 @@ func TestTokenTrainCoreRegression(t *testing.T) {
 		if err == nil {
 			t.Fatal("Core.Token succeeded, want auth error")
 		}
-		var restErr *rest.Error
+		var restErr *github.Error
 		if !errors.As(err, &restErr) || restErr == nil {
-			t.Fatalf("Core.Token error %T = %v, want *rest.Error", err, err)
+			t.Fatalf("Core.Token error %T = %v, want *github.Error", err, err)
 		}
-		if restErr.Kind != rest.Auth || restErr.Status != 0 {
+		if restErr.Kind != github.Auth || restErr.Status != 0 {
 			t.Errorf("Core.Token error = kind %q status %d, want auth without status", restErr.Kind, restErr.Status)
 		}
 		if !strings.HasPrefix(restErr.Message, "GitHub login problem: cannot get GitHub login credentials:") {
@@ -266,7 +266,7 @@ func TestTokenTrainCoreRegression(t *testing.T) {
 		if code, ok := apperr.CodeOf(err); ok {
 			t.Errorf("Core.Token error has apperr code %q, want unchanged caller error", code)
 		}
-		if kind, ok := rest.KindOf(err); ok {
+		if kind, ok := github.KindOf(err); ok {
 			t.Errorf("Core.Token error has rest kind %q, want no auth classification", kind)
 		}
 		if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
@@ -301,7 +301,7 @@ func TestTokenTrainCoreRegression(t *testing.T) {
 			if code, ok := apperr.CodeOf(err); ok {
 				t.Errorf("Core.Token error has apperr code %q, want unchanged caller error", code)
 			}
-			if kind, ok := rest.KindOf(err); ok {
+			if kind, ok := github.KindOf(err); ok {
 				t.Errorf("Core.Token error has rest kind %q, want no auth classification", kind)
 			}
 			if !strings.Contains(err.Error(), "caller ended before GitHub login credentials were obtained") {

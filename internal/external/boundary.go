@@ -11,7 +11,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
-	"github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/external/github"
 )
 
 const (
@@ -94,7 +94,7 @@ func sanitizeGitHubBoundaryMessage(message string) string {
 	return out.String()
 }
 
-func githubBoundaryMessage(restErr *rest.Error) string {
+func githubBoundaryMessage(restErr *github.Error) string {
 	if restErr == nil {
 		return ""
 	}
@@ -134,7 +134,7 @@ func describeGitHubResponse(path string, status int, message string) string {
 	return text
 }
 
-func githubAuthDetail(restErr *rest.Error, path string) string {
+func githubAuthDetail(restErr *github.Error, path string) string {
 	msg := githubBoundaryMessage(restErr)
 	switch {
 	case strings.HasPrefix(msg, githubLoginProblem):
@@ -152,7 +152,7 @@ func githubAuthDetail(restErr *rest.Error, path string) string {
 	}
 }
 
-func githubCredentialDetail(restErr *rest.Error) string {
+func githubCredentialDetail(restErr *github.Error) string {
 	msg := githubBoundaryMessage(restErr)
 	switch {
 	case strings.HasPrefix(msg, githubLoginProblem):
@@ -165,9 +165,9 @@ func githubCredentialDetail(restErr *rest.Error) string {
 }
 
 func githubAuthenticateDetail(err error) string {
-	var restErr *rest.Error
+	var restErr *github.Error
 	if errors.As(err, &restErr) && restErr != nil {
-		if restErr.Kind == rest.Auth {
+		if restErr.Kind == github.Auth {
 			return githubCredentialDetail(restErr)
 		}
 		return githubErrorDetail(restErr, "", time.Time{})
@@ -179,7 +179,7 @@ func githubAuthenticateDetail(err error) string {
 	return err.Error()
 }
 
-func githubRateLimitText(restErr *rest.Error, now time.Time) string {
+func githubRateLimitText(restErr *github.Error, now time.Time) string {
 	until := restErr.ResetAt
 	if restErr.RetryAfter > 0 {
 		if now.IsZero() {
@@ -201,11 +201,11 @@ func githubRateLimitText(restErr *rest.Error, now time.Time) string {
 	}
 }
 
-func githubGitHubFailureDetail(restErr *rest.Error, path string) string {
+func githubGitHubFailureDetail(restErr *github.Error, path string) string {
 	msg := githubBoundaryMessage(restErr)
 	switch {
 	case msg == "GitHub request timed out":
-		return fmt.Sprintf("%s: reading %s timed out (%s)", githubUnavailablePrefix, path, rest.DefaultRequestTimeout)
+		return fmt.Sprintf("%s: reading %s timed out (%s)", githubUnavailablePrefix, path, github.DefaultRequestTimeout)
 	case strings.HasPrefix(msg, "GitHub response body for "):
 		return githubUnavailablePrefix + ": " + strings.TrimPrefix(msg, "GitHub ")
 	case strings.HasPrefix(msg, "GitHub response body is too large"):
@@ -226,16 +226,16 @@ func githubGitHubFailureDetail(restErr *rest.Error, path string) string {
 	}
 }
 
-func githubErrorDetail(restErr *rest.Error, path string, now time.Time) string {
+func githubErrorDetail(restErr *github.Error, path string, now time.Time) string {
 	switch {
-	case restErr.Kind == rest.Auth:
+	case restErr.Kind == github.Auth:
 		return githubAuthDetail(restErr, path)
-	case restErr.Kind == rest.RateLimited:
+	case restErr.Kind == github.RateLimited:
 		return fmt.Sprintf("reading %s failed: %s", path, githubRateLimitText(restErr, now))
-	case restErr.Kind == rest.NotFound || restErr.Status == http.StatusConflict ||
+	case restErr.Kind == github.NotFound || restErr.Status == http.StatusConflict ||
 		restErr.Status == http.StatusGone || restErr.Status == http.StatusNotFound:
 		return githubNotFoundPrefix + ": " + describeGitHubResponse(path, restErr.Status, restErr.Message)
-	case restErr.Kind == rest.Conflict || restErr.Kind == rest.BranchProtected:
+	case restErr.Kind == github.Conflict || restErr.Kind == github.BranchProtected:
 		return githubUnavailablePrefix + ": " + describeGitHubResponse(path, restErr.Status, restErr.Message)
 	default:
 		return githubGitHubFailureDetail(restErr, path)
@@ -254,7 +254,7 @@ func githubBoundaryError(ctx context.Context, err error, path string, now time.T
 		return err
 	}
 	path = redactedGitHubPath(path)
-	var restErr *rest.Error
+	var restErr *github.Error
 	if errors.As(err, &restErr) && restErr != nil {
 		return apperr.Wrap(apperr.ExternalUnavailable, githubSafeCause(err), "%s", githubErrorDetail(restErr, path, now))
 	}
@@ -279,7 +279,7 @@ func githubCredentialBoundaryError(ctx context.Context, err error) error {
 	if errors.As(err, &appErr) && appErr != nil {
 		return err
 	}
-	var restErr *rest.Error
+	var restErr *github.Error
 	if errors.As(err, &restErr) && restErr != nil {
 		return apperr.Wrap(apperr.AuthError, githubSafeCause(err), "%s", githubCredentialDetail(restErr))
 	}

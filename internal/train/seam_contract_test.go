@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/external"
-	github "github.com/wangzw/devflow/internal/external/github/rest"
+	github "github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/metrics"
 )
 
@@ -770,7 +770,7 @@ func TestSeamContractFrozenInterfacesAndHooks(t *testing.T) {
 }
 
 // TestSeamContractRecorderTypesUseSharedMetrics checks train recorder fields
-// use the shared metrics.Recorder type directly and rest alias values flow
+// use the shared metrics.Recorder type directly and github alias values flow
 // without conversion.
 func TestSeamContractRecorderTypesUseSharedMetrics(t *testing.T) {
 	shared := metrics.Recorder(seamContractMetricsRecorder{})
@@ -802,7 +802,7 @@ func TestSeamContractRecorderTypesUseSharedMetrics(t *testing.T) {
 		{name: "Service", typ: reflect.TypeOf((*Service)(nil)).Elem(), field: "recorder"},
 		{name: "Manager", typ: reflect.TypeOf((*Manager)(nil)).Elem(), field: "recorder"},
 		{name: "projectMetricsRecorder", typ: reflect.TypeOf(projectMetricsRecorder{}), field: "base"},
-		{name: "rest.Config", typ: reflect.TypeOf(github.Config{}), field: "Recorder"},
+		{name: "github.Config", typ: reflect.TypeOf(github.Config{}), field: "Recorder"},
 	}
 	for _, check := range checks {
 		field, ok := check.typ.FieldByName(check.field)

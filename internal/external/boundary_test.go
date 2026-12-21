@@ -11,7 +11,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
-	"github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 )
 
@@ -49,7 +49,7 @@ func TestBoundaryErrorMapping(t *testing.T) {
 		wantCode        apperr.Code
 		wantDetail      string
 		wantRestErr     bool
-		wantRestKind    rest.Kind
+		wantRestKind    github.Kind
 		wantRestStatus  int
 		wantRetryAfter  time.Duration
 		wantResetAt     time.Time
@@ -59,133 +59,133 @@ func TestBoundaryErrorMapping(t *testing.T) {
 		{
 			name:           "auth login expired 401",
 			ctx:            context.Background(),
-			err:            &rest.Error{Kind: rest.Auth, Status: http.StatusUnauthorized, Message: "Bad credentials"},
+			err:            &github.Error{Kind: github.Auth, Status: http.StatusUnauthorized, Message: "Bad credentials"},
 			path:           rawPath,
 			wantCode:       apperr.ExternalUnavailable,
 			wantDetail:     "GitHub login problem: GitHub login expired, reading /repos/o/r returned HTTP 401: Bad credentials",
 			wantRestErr:    true,
-			wantRestKind:   rest.Auth,
+			wantRestKind:   github.Auth,
 			wantRestStatus: http.StatusUnauthorized,
 		},
 		{
 			name:           "auth permission denied 403",
 			ctx:            context.Background(),
-			err:            &rest.Error{Kind: rest.Auth, Status: http.StatusForbidden, Message: "Resource not accessible"},
+			err:            &github.Error{Kind: github.Auth, Status: http.StatusForbidden, Message: "Resource not accessible"},
 			path:           rawPath,
 			wantCode:       apperr.ExternalUnavailable,
 			wantDetail:     "GitHub login problem: permission denied, reading /repos/o/r returned HTTP 403: Resource not accessible",
 			wantRestErr:    true,
-			wantRestKind:   rest.Auth,
+			wantRestKind:   github.Auth,
 			wantRestStatus: http.StatusForbidden,
 		},
 		{
 			name: "auth login blocked",
 			ctx:  context.Background(),
-			err: &rest.Error{
-				Kind:    rest.Auth,
+			err: &github.Error{
+				Kind:    github.Auth,
 				Message: "GitHub login has expired; no more requests will be sent before reading /repos/o/r, log in again",
 			},
 			path:         rawPath,
 			wantCode:     apperr.ExternalUnavailable,
 			wantDetail:   "GitHub login problem: GitHub login has expired; no more requests will be sent before reading /repos/o/r, log in again",
 			wantRestErr:  true,
-			wantRestKind: rest.Auth,
+			wantRestKind: github.Auth,
 		},
 		{
 			name: "auth credential acquisition failure",
 			ctx:  context.Background(),
-			err: &rest.Error{
-				Kind:    rest.Auth,
+			err: &github.Error{
+				Kind:    github.Auth,
 				Message: "GitHub login problem: cannot get GitHub login credentials: gh auth token failed: [masked]",
 			},
 			path:         rawPath,
 			wantCode:     apperr.ExternalUnavailable,
 			wantDetail:   "GitHub login problem: cannot get GitHub login credentials: gh auth token failed: [masked]",
 			wantRestErr:  true,
-			wantRestKind: rest.Auth,
+			wantRestKind: github.Auth,
 		},
 		{
 			name:           "not found 404",
 			ctx:            context.Background(),
-			err:            &rest.Error{Kind: rest.NotFound, Status: http.StatusNotFound, Message: "Not Found"},
+			err:            &github.Error{Kind: github.NotFound, Status: http.StatusNotFound, Message: "Not Found"},
 			path:           rawPath,
 			wantCode:       apperr.ExternalUnavailable,
 			wantDetail:     "the requested content does not exist on GitHub: reading /repos/o/r returned HTTP 404: Not Found",
 			wantRestErr:    true,
-			wantRestKind:   rest.NotFound,
+			wantRestKind:   github.NotFound,
 			wantRestStatus: http.StatusNotFound,
 		},
 		{
 			name:           "not found 410",
 			ctx:            context.Background(),
-			err:            &rest.Error{Kind: rest.NotFound, Status: http.StatusGone, Message: "Gone"},
+			err:            &github.Error{Kind: github.NotFound, Status: http.StatusGone, Message: "Gone"},
 			path:           rawPath,
 			wantCode:       apperr.ExternalUnavailable,
 			wantDetail:     "the requested content does not exist on GitHub: reading /repos/o/r returned HTTP 410: Gone",
 			wantRestErr:    true,
-			wantRestKind:   rest.NotFound,
+			wantRestKind:   github.NotFound,
 			wantRestStatus: http.StatusGone,
 		},
 		{
 			name:           "legacy status 404 with github kind",
 			ctx:            context.Background(),
-			err:            &rest.Error{Kind: rest.GitHub, Status: http.StatusNotFound, Message: "Not Found"},
+			err:            &github.Error{Kind: github.GitHub, Status: http.StatusNotFound, Message: "Not Found"},
 			path:           rawPath,
 			wantCode:       apperr.ExternalUnavailable,
 			wantDetail:     "the requested content does not exist on GitHub: reading /repos/o/r returned HTTP 404: Not Found",
 			wantRestErr:    true,
-			wantRestKind:   rest.GitHub,
+			wantRestKind:   github.GitHub,
 			wantRestStatus: http.StatusNotFound,
 		},
 		{
 			name:           "conflict 409 compatibility",
 			ctx:            context.Background(),
-			err:            &rest.Error{Kind: rest.Conflict, Status: http.StatusConflict, Message: "Conflict"},
+			err:            &github.Error{Kind: github.Conflict, Status: http.StatusConflict, Message: "Conflict"},
 			path:           rawPath,
 			wantCode:       apperr.ExternalUnavailable,
 			wantDetail:     "the requested content does not exist on GitHub: reading /repos/o/r returned HTTP 409: Conflict",
 			wantRestErr:    true,
-			wantRestKind:   rest.Conflict,
+			wantRestKind:   github.Conflict,
 			wantRestStatus: http.StatusConflict,
 		},
 		{
 			name:           "legacy status 409 with github kind",
 			ctx:            context.Background(),
-			err:            &rest.Error{Kind: rest.GitHub, Status: http.StatusConflict, Message: "Conflict"},
+			err:            &github.Error{Kind: github.GitHub, Status: http.StatusConflict, Message: "Conflict"},
 			path:           rawPath,
 			wantCode:       apperr.ExternalUnavailable,
 			wantDetail:     "the requested content does not exist on GitHub: reading /repos/o/r returned HTTP 409: Conflict",
 			wantRestErr:    true,
-			wantRestKind:   rest.GitHub,
+			wantRestKind:   github.GitHub,
 			wantRestStatus: http.StatusConflict,
 		},
 		{
 			name:           "conflict 422",
 			ctx:            context.Background(),
-			err:            &rest.Error{Kind: rest.Conflict, Status: http.StatusUnprocessableEntity, Message: "Validation Failed"},
+			err:            &github.Error{Kind: github.Conflict, Status: http.StatusUnprocessableEntity, Message: "Validation Failed"},
 			path:           rawPath,
 			wantCode:       apperr.ExternalUnavailable,
 			wantDetail:     "GitHub is temporarily unavailable: reading /repos/o/r returned HTTP 422: Validation Failed",
 			wantRestErr:    true,
-			wantRestKind:   rest.Conflict,
+			wantRestKind:   github.Conflict,
 			wantRestStatus: http.StatusUnprocessableEntity,
 		},
 		{
 			name:           "branch protected",
 			ctx:            context.Background(),
-			err:            &rest.Error{Kind: rest.BranchProtected, Status: http.StatusUnprocessableEntity, Message: "Required status check failed"},
+			err:            &github.Error{Kind: github.BranchProtected, Status: http.StatusUnprocessableEntity, Message: "Required status check failed"},
 			path:           rawPath,
 			wantCode:       apperr.ExternalUnavailable,
 			wantDetail:     "GitHub is temporarily unavailable: reading /repos/o/r returned HTTP 422: Required status check failed",
 			wantRestErr:    true,
-			wantRestKind:   rest.BranchProtected,
+			wantRestKind:   github.BranchProtected,
 			wantRestStatus: http.StatusUnprocessableEntity,
 		},
 		{
 			name: "rate limited with reset time",
 			ctx:  context.Background(),
-			err: &rest.Error{
-				Kind:    rest.RateLimited,
+			err: &github.Error{
+				Kind:    github.RateLimited,
 				Status:  http.StatusTooManyRequests,
 				Message: "API rate limit exceeded",
 				ResetAt: resetAt,
@@ -195,15 +195,15 @@ func TestBoundaryErrorMapping(t *testing.T) {
 			wantCode:       apperr.ExternalUnavailable,
 			wantDetail:     "reading /repos/o/r failed: GitHub rate limited (HTTP 429): API rate limit exceeded, expected to recover at " + clock.Local(resetAt).Format(time.RFC3339),
 			wantRestErr:    true,
-			wantRestKind:   rest.RateLimited,
+			wantRestKind:   github.RateLimited,
 			wantRestStatus: http.StatusTooManyRequests,
 			wantResetAt:    resetAt,
 		},
 		{
 			name: "rate limited with retry after",
 			ctx:  context.Background(),
-			err: &rest.Error{
-				Kind:       rest.RateLimited,
+			err: &github.Error{
+				Kind:       github.RateLimited,
 				Message:    "GitHub rate limit exceeded",
 				RetryAfter: 45 * time.Second,
 			},
@@ -212,14 +212,14 @@ func TestBoundaryErrorMapping(t *testing.T) {
 			wantCode:       apperr.ExternalUnavailable,
 			wantDetail:     "reading /repos/o/r failed: GitHub rate limited: GitHub rate limit exceeded, expected to recover at " + clock.Local(retryAt).Format(time.RFC3339),
 			wantRestErr:    true,
-			wantRestKind:   rest.RateLimited,
+			wantRestKind:   github.RateLimited,
 			wantRetryAfter: 45 * time.Second,
 		},
 		{
 			name: "rate limited with retry after and reset time",
 			ctx:  context.Background(),
-			err: &rest.Error{
-				Kind:       rest.RateLimited,
+			err: &github.Error{
+				Kind:       github.RateLimited,
 				Status:     http.StatusTooManyRequests,
 				Message:    "API rate limit exceeded",
 				RetryAfter: 50 * time.Minute,
@@ -230,7 +230,7 @@ func TestBoundaryErrorMapping(t *testing.T) {
 			wantCode:       apperr.ExternalUnavailable,
 			wantDetail:     "reading /repos/o/r failed: GitHub rate limited (HTTP 429): API rate limit exceeded, expected to recover at " + clock.Local(resetAt).Format(time.RFC3339),
 			wantRestErr:    true,
-			wantRestKind:   rest.RateLimited,
+			wantRestKind:   github.RateLimited,
 			wantRestStatus: http.StatusTooManyRequests,
 			wantRetryAfter: 50 * time.Minute,
 			wantResetAt:    resetAt,
@@ -238,90 +238,90 @@ func TestBoundaryErrorMapping(t *testing.T) {
 		{
 			name:           "github server error",
 			ctx:            context.Background(),
-			err:            &rest.Error{Kind: rest.GitHub, Status: http.StatusBadGateway, Message: "Bad Gateway"},
+			err:            &github.Error{Kind: github.GitHub, Status: http.StatusBadGateway, Message: "Bad Gateway"},
 			path:           rawPath,
 			wantCode:       apperr.ExternalUnavailable,
 			wantDetail:     "GitHub is temporarily unavailable: reading /repos/o/r returned HTTP 502: Bad Gateway",
 			wantRestErr:    true,
-			wantRestKind:   rest.GitHub,
+			wantRestKind:   github.GitHub,
 			wantRestStatus: http.StatusBadGateway,
 		},
 		{
 			name:         "github timeout",
 			ctx:          context.Background(),
-			err:          &rest.Error{Kind: rest.GitHub, Message: "GitHub request timed out"},
+			err:          &github.Error{Kind: github.GitHub, Message: "GitHub request timed out"},
 			path:         rawPath,
 			wantCode:     apperr.ExternalUnavailable,
 			wantDetail:   "GitHub is temporarily unavailable: reading /repos/o/r timed out (20s)",
 			wantRestErr:  true,
-			wantRestKind: rest.GitHub,
+			wantRestKind: github.GitHub,
 		},
 		{
 			name:           "github body too large",
 			ctx:            context.Background(),
-			err:            &rest.Error{Kind: rest.GitHub, Status: http.StatusOK, Message: bodyLimitMessage},
+			err:            &github.Error{Kind: github.GitHub, Status: http.StatusOK, Message: bodyLimitMessage},
 			path:           rawPath,
 			wantCode:       apperr.ExternalUnavailable,
 			wantDetail:     "GitHub is temporarily unavailable: response body for /repos/o/r is too large (limit 67108864 bytes)",
 			wantRestErr:    true,
-			wantRestKind:   rest.GitHub,
+			wantRestKind:   github.GitHub,
 			wantRestStatus: http.StatusOK,
 		},
 		{
 			name:            "github redirect",
 			ctx:             context.Background(),
-			err:             &rest.Error{Kind: rest.GitHub, Status: http.StatusFound, Message: redirectMessage},
+			err:             &github.Error{Kind: github.GitHub, Status: http.StatusFound, Message: redirectMessage},
 			path:            rawPath,
 			wantCode:        apperr.ExternalUnavailable,
 			wantDetail:      "GitHub is temporarily unavailable: " + redirectMessage,
 			wantDetailCount: "reading ",
 			wantRestErr:     true,
-			wantRestKind:    rest.GitHub,
+			wantRestKind:    github.GitHub,
 			wantRestStatus:  http.StatusFound,
 		},
 		{
 			name:         "github transport failure",
 			ctx:          context.Background(),
-			err:          &rest.Error{Kind: rest.GitHub, Message: "dial tcp 127.0.0.1:1: connect: connection refused"},
+			err:          &github.Error{Kind: github.GitHub, Message: "dial tcp 127.0.0.1:1: connect: connection refused"},
 			path:         rawPath,
 			wantCode:     apperr.ExternalUnavailable,
 			wantDetail:   "GitHub is temporarily unavailable: reading /repos/o/r failed: dial tcp 127.0.0.1:1: connect: connection refused",
 			wantRestErr:  true,
-			wantRestKind: rest.GitHub,
+			wantRestKind: github.GitHub,
 		},
 		{
 			name: "github transport failure with query",
 			ctx:  context.Background(),
-			err: &rest.Error{
-				Kind:    rest.GitHub,
+			err: &github.Error{
+				Kind:    github.GitHub,
 				Message: `Get "http://127.0.0.1/repos/o/r?access_token=raw-secret": dial tcp 127.0.0.1:1: connect: connection refused`,
 			},
 			path:         rawPath,
 			wantCode:     apperr.ExternalUnavailable,
 			wantDetail:   `GitHub is temporarily unavailable: reading /repos/o/r failed: Get "http://127.0.0.1/repos/o/r": dial tcp 127.0.0.1:1: connect: connection refused`,
 			wantRestErr:  true,
-			wantRestKind: rest.GitHub,
+			wantRestKind: github.GitHub,
 		},
 		{
 			name:           "github decode failure",
 			ctx:            context.Background(),
-			err:            &rest.Error{Kind: rest.GitHub, Status: http.StatusOK, Message: "decode response: invalid character 'x'"},
+			err:            &github.Error{Kind: github.GitHub, Status: http.StatusOK, Message: "decode response: invalid character 'x'"},
 			path:           rawPath,
 			wantCode:       apperr.ExternalUnavailable,
 			wantDetail:     "GitHub is temporarily unavailable: reading /repos/o/r returned HTTP 200: decode response: invalid character 'x'",
 			wantRestErr:    true,
-			wantRestKind:   rest.GitHub,
+			wantRestKind:   github.GitHub,
 			wantRestStatus: http.StatusOK,
 		},
 		{
 			name:           "wrapped rest error",
 			ctx:            context.Background(),
-			err:            fmt.Errorf("outer wrapper: %w", &rest.Error{Kind: rest.GitHub, Status: http.StatusServiceUnavailable, Message: "unavailable"}),
+			err:            fmt.Errorf("outer wrapper: %w", &github.Error{Kind: github.GitHub, Status: http.StatusServiceUnavailable, Message: "unavailable"}),
 			path:           rawPath,
 			wantCode:       apperr.ExternalUnavailable,
 			wantDetail:     "GitHub is temporarily unavailable: reading /repos/o/r returned HTTP 503: unavailable",
 			wantRestErr:    true,
-			wantRestKind:   rest.GitHub,
+			wantRestKind:   github.GitHub,
 			wantRestStatus: http.StatusServiceUnavailable,
 		},
 		{
@@ -458,10 +458,10 @@ func TestBoundaryErrorMapping(t *testing.T) {
 				if strings.Contains(problem.Detail, "raw-secret") {
 					t.Errorf("problem detail %q contains query secret", problem.Detail)
 				}
-				var restErr *rest.Error
+				var restErr *github.Error
 				if tc.wantRestErr {
 					if !errors.As(got, &restErr) || restErr == nil {
-						t.Fatalf("error %v does not preserve *rest.Error cause", got)
+						t.Fatalf("error %v does not preserve *github.Error cause", got)
 					}
 					if restErr.Kind != tc.wantRestKind || restErr.Status != tc.wantRestStatus {
 						t.Errorf("rest error = kind %q status %d, want kind %q status %d", restErr.Kind, restErr.Status, tc.wantRestKind, tc.wantRestStatus)
@@ -473,7 +473,7 @@ func TestBoundaryErrorMapping(t *testing.T) {
 						t.Errorf("ResetAt = %v, want %v", restErr.ResetAt, tc.wantResetAt)
 					}
 				} else if errors.As(got, &restErr) {
-					t.Errorf("error %v unexpectedly preserves *rest.Error %+v", got, restErr)
+					t.Errorf("error %v unexpectedly preserves *github.Error %+v", got, restErr)
 				}
 				checkText(got)
 			}
@@ -507,11 +507,11 @@ func TestBoundaryErrorMapping(t *testing.T) {
 			} else if code, ok := apperr.CodeOf(readResult); ok {
 				t.Errorf("readFailed code = %q, want none (original had none)", code)
 			}
-			if kind, ok := rest.KindOf(got); ok {
-				if gotKind, gotOK := rest.KindOf(readResult); !gotOK || gotKind != kind {
+			if kind, ok := github.KindOf(got); ok {
+				if gotKind, gotOK := github.KindOf(readResult); !gotOK || gotKind != kind {
 					t.Errorf("readFailed rest kind = %q, %v; want %q", gotKind, gotOK, kind)
 				}
-			} else if kind, ok := rest.KindOf(readResult); ok {
+			} else if kind, ok := github.KindOf(readResult); ok {
 				t.Errorf("readFailed rest kind = %q, want none", kind)
 			}
 			checkText(readResult)
@@ -558,7 +558,7 @@ func TestBoundaryCredentialErrorMapping(t *testing.T) {
 		{
 			name:         "auth failure redacts query",
 			ctx:          context.Background(),
-			err:          &rest.Error{Kind: rest.Auth, Message: "GitHub login problem: gh failed reading /login?access_token=raw-secret"},
+			err:          &github.Error{Kind: github.Auth, Message: "GitHub login problem: gh failed reading /login?access_token=raw-secret"},
 			wantDetail:   "GitHub login problem: gh failed reading /login",
 			wantRestAuth: true,
 		},
@@ -614,7 +614,7 @@ func TestBoundaryCredentialErrorMapping(t *testing.T) {
 				if strings.Contains(problem.Detail, "raw-secret") {
 					t.Errorf("problem detail %q contains query secret", problem.Detail)
 				}
-				if kind, ok := rest.KindOf(got); ok != tc.wantRestAuth || (tc.wantRestAuth && kind != rest.Auth) {
+				if kind, ok := github.KindOf(got); ok != tc.wantRestAuth || (tc.wantRestAuth && kind != github.Auth) {
 					t.Errorf("rest kind = %q, %v; want auth %v", kind, ok, tc.wantRestAuth)
 				}
 			}
@@ -672,7 +672,7 @@ func TestBoundaryAuthenticateErrorMapping(t *testing.T) {
 		{
 			name:         "auth failure redacts query",
 			ctx:          context.Background(),
-			err:          &rest.Error{Kind: rest.Auth, Status: http.StatusUnauthorized, Message: "Bad credentials at /login?access_token=raw-secret"},
+			err:          &github.Error{Kind: github.Auth, Status: http.StatusUnauthorized, Message: "Bad credentials at /login?access_token=raw-secret"},
 			wantCode:     apperr.ExternalUnavailable,
 			wantDetail:   "GitHub login problem: Bad credentials at /login",
 			wantRestAuth: true,
@@ -726,7 +726,7 @@ func TestBoundaryAuthenticateErrorMapping(t *testing.T) {
 				if problem.Status != apperr.Status(tc.wantCode) {
 					t.Errorf("problem status = %d, want %d", problem.Status, apperr.Status(tc.wantCode))
 				}
-				if kind, ok := rest.KindOf(got); ok != tc.wantRestAuth || (tc.wantRestAuth && kind != rest.Auth) {
+				if kind, ok := github.KindOf(got); ok != tc.wantRestAuth || (tc.wantRestAuth && kind != github.Auth) {
 					t.Errorf("rest kind = %q, %v; want auth %v", kind, ok, tc.wantRestAuth)
 				}
 			}
@@ -754,17 +754,17 @@ func TestBoundaryReadMissingUsesMappedError(t *testing.T) {
 	}{
 		{
 			name: "not found",
-			err:  &rest.Error{Kind: rest.NotFound, Status: http.StatusNotFound, Message: "Not Found"},
+			err:  &github.Error{Kind: github.NotFound, Status: http.StatusNotFound, Message: "Not Found"},
 			want: true,
 		},
 		{
 			name: "conflict 409",
-			err:  &rest.Error{Kind: rest.Conflict, Status: http.StatusConflict, Message: "Conflict"},
+			err:  &github.Error{Kind: github.Conflict, Status: http.StatusConflict, Message: "Conflict"},
 			want: true,
 		},
 		{
 			name: "conflict 422",
-			err:  &rest.Error{Kind: rest.Conflict, Status: http.StatusUnprocessableEntity, Message: "Validation Failed"},
+			err:  &github.Error{Kind: github.Conflict, Status: http.StatusUnprocessableEntity, Message: "Validation Failed"},
 		},
 	}
 	for _, tc := range cases {
@@ -783,7 +783,7 @@ func TestBoundaryReadFailedKeepsMappedDetail(t *testing.T) {
 	now := time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC)
 	mapped := githubBoundaryError(
 		context.Background(),
-		&rest.Error{Kind: rest.GitHub, Status: http.StatusBadGateway, Message: "Bad Gateway"},
+		&github.Error{Kind: github.GitHub, Status: http.StatusBadGateway, Message: "Bad Gateway"},
 		"/repos/o/r?token=raw-secret",
 		now,
 	)
@@ -808,7 +808,7 @@ func TestBoundaryReadFailedKeepsMappedDetail(t *testing.T) {
 	if code, ok := apperr.CodeOf(err); !ok || code != apperr.ExternalUnavailable {
 		t.Errorf("code = %q, %v; want external-unavailable", code, ok)
 	}
-	if kind, ok := rest.KindOf(err); !ok || kind != rest.GitHub {
+	if kind, ok := github.KindOf(err); !ok || kind != github.GitHub {
 		t.Errorf("rest kind = %q, %v; want github-error", kind, ok)
 	}
 }
