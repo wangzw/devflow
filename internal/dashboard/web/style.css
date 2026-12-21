@@ -2059,6 +2059,236 @@ textarea:focus-visible,
   }
 }
 
+.trains-project + .trains-project {
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
+.trains-project-heading {
+  margin: 0.15rem 0 0.4rem;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.trains-targets,
+.train-detail,
+.train-segments,
+.train-resources,
+.trains-landings {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+details.train-target {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  background: var(--surface-alt);
+}
+
+.train-target-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  min-width: 0;
+  max-width: 100%;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.train-target-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.trains-queue,
+.trains-source,
+.trains-head,
+.trains-observed,
+.trains-next-base {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.train-status {
+  border-color: currentColor;
+}
+
+.train-status-paused {
+  color: var(--warn-fg);
+  background: var(--warn-bg);
+}
+
+.train-status-broken,
+.train-status-failed {
+  color: var(--danger-fg);
+  background: var(--danger-bg);
+}
+
+.train-status-running {
+  color: var(--column-in-progress);
+}
+
+.train-status-idle {
+  color: var(--column-done);
+}
+
+.train-status-unknown {
+  color: var(--column-other);
+}
+
+.train-target-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+  margin-top: 0.45rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--border);
+}
+
+.trains-report {
+  min-width: 0;
+  margin-top: 0.65rem;
+}
+
+.trains-report-heading,
+.train-detail-heading {
+  margin: 0.25rem 0;
+  font-size: 0.9rem;
+}
+
+.trains-landings {
+  margin: 0.15rem 0 0;
+  padding-left: 0;
+  list-style: none;
+}
+
+.train-landing {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.5rem;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 0.3rem;
+  background: var(--surface);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.train-landing-target {
+  font-weight: 600;
+}
+
+.trains-loading,
+.trains-empty,
+.trains-note,
+.trains-error,
+.trains-unavailable,
+.trains-stale {
+  margin: 0.25rem 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.trains-loading,
+.trains-note {
+  color: var(--muted);
+}
+
+.trains-error {
+  padding: 0.25rem 0.45rem;
+  border-left: 3px solid var(--danger-border);
+  border-radius: 0.25rem;
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+}
+
+.trains-unavailable {
+  padding: 0.25rem 0.45rem;
+  border-left: 3px solid var(--border);
+  border-radius: 0.25rem;
+  background: var(--surface-alt);
+  color: var(--muted);
+}
+
+.trains-stale {
+  padding: 0.25rem 0.45rem;
+  border-left: 3px solid var(--warn-border);
+  border-radius: 0.25rem;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+.train-detail {
+  font-size: 0.85rem;
+}
+
+.train-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.5rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.train-detail-paused {
+  margin: 0;
+  padding: 0.2rem 0.45rem;
+  border-left: 3px solid var(--warn-border);
+  border-radius: 0.25rem;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  overflow-wrap: anywhere;
+}
+
+.train-detail-breakage {
+  margin: 0;
+  padding: 0.2rem 0.45rem;
+  border-left: 3px solid var(--danger-border);
+  border-radius: 0.25rem;
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+  overflow-wrap: anywhere;
+}
+
+.train-segment,
+.train-resource {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 0.3rem;
+  background: var(--surface);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.train-segment-blocker {
+  margin-top: 0.15rem;
+  color: var(--warn-fg);
+  overflow-wrap: anywhere;
+}
+
+.train-segment-failure {
+  margin-top: 0.15rem;
+  color: var(--danger-fg);
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 420px) {
   header,
   nav#projects,

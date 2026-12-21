@@ -1,3 +1,5 @@
+import { formatLocalTime } from "/render.js";
+
 const OBSERVE_ACCEPT = "application/vnd.devflow.observe+json; version=1";
 const FLEET_SCHEMA = "devflow.observe.fleet/v1";
 const REPORT_SCHEMA = "devflow.observe.report/v1";
@@ -6,11 +8,26 @@ const OBSERVE_TIMEOUT_MS = 10000;
 const TRAINS_LOADING_MESSAGE = "Loading trains...";
 const TRAINS_NO_PROJECTS_MESSAGE = "No projects registered.";
 const TRAINS_UNAVAILABLE_MESSAGE = "Trains data unavailable.";
+const TRAINS_NO_TARGETS_MESSAGE = "No trains configured.";
+const TRAINS_RECENT_EMPTY_MESSAGE = "No recent landings.";
+const TRAINS_RECENT_UNAVAILABLE_PREFIX = "Recent landings unavailable: ";
+const TRAINS_FLEET_UNAVAILABLE_PREFIX = "Train status unavailable: ";
+const TRAINS_DETAILS_LOADING_MESSAGE = "Loading train details...";
+const TRAINS_DETAILS_UNAVAILABLE_PREFIX = "Train details unavailable: ";
 const OBSERVE_UNEXPECTED_MESSAGE = "Unexpected observe response";
 const OBSERVE_TIMEOUT_MESSAGE = "Request timed out";
 const OBSERVE_REQUEST_FAILED_MESSAGE = "Request failed";
+const RECENT_LANDINGS_LIMIT = 5;
 const RFC3339_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 const DETAILS_KEY_PREFIX = "train:";
+const TRAIN_PHASE_LABELS = {
+  paused: "Paused",
+  broken: "Broken",
+  failed: "Failed",
+  running: "Running",
+  idle: "Idle",
+  unknown: "Disconnected",
+};
 
 /**
  * Returns the observe fleet URL for one project.
@@ -242,7 +259,13 @@ class TrainsPanel {
     if (identity.project === "" || identity.target === "") {
       return Promise.resolve(false);
     }
-    return this.setTrainOpen(identity.project, identity.target, details.open === true);
+    const open = details.open === true;
+    const state = this.projectStates.get(identity.project);
+    const existing = state === undefined ? undefined : state.trains.get(identity.target);
+    if (existing !== undefined && existing.open === open) {
+      return Promise.resolve(true);
+    }
+    return this.setTrainOpen(identity.project, identity.target, open);
   }
 
   getState() {
@@ -490,54 +513,569 @@ class TrainsPanel {
     if (container === null || typeof container.replaceChildren !== "function") {
       return;
     }
-    const lines = this.placeholderLines();
-    const text = lines.join("\n");
-    if (text === this.placeholderText) {
+    const signature = this.renderSignature();
+    if (signature === this.placeholderText) {
       return;
     }
-    this.placeholderText = text;
-    const nodes = [];
-    for (const line of lines) {
-      const node = this.document.createElement("p");
-      node.className = "trains-placeholder";
-      node.textContent = line;
-      nodes.push(node);
-    }
+    const nodes = this.buildNodes();
+    this.placeholderText = signature;
+    const focusKey = this.captureFocusKey(container);
+    const view = this.document.defaultView || (typeof window === "undefined" ? null : window);
+    const scrollX = view === null ? 0 : view.scrollX;
+    const scrollY = view === null ? 0 : view.scrollY;
     container.replaceChildren(...nodes);
+    this.restoreFocusKey(container, focusKey);
+    if (view !== null && typeof view.scrollTo === "function" &&
+      (view.scrollX !== scrollX || view.scrollY !== scrollY)) {
+      view.scrollTo(scrollX, scrollY);
+    }
   }
 
-  placeholderLines() {
+  renderSignature() {
+    const projects = [];
+    for (const project of this.requestedProjects) {
+      const state = this.projectStates.get(project);
+      if (state === undefined) {
+        projects.push([project, null]);
+        continue;
+      }
+      const trains = [];
+      for (const [target, entry] of state.trains) {
+        trains.push([target, entry.view, entry.error, entry.loading]);
+      }
+      projects.push([
+        project,
+        state.fleet,
+        state.fleetError,
+        state.report,
+        state.reportError,
+        state.stale,
+        state.updatedAt,
+        state.unavailable,
+        trains,
+      ]);
+    }
+    return JSON.stringify({
+      ready: this.scope.ready,
+      unknownProject: this.scope.unknownProject,
+      project: this.scope.project,
+      requested: this.requestedProjects,
+      projects,
+    });
+  }
+
+  buildNodes() {
     if (!this.scope.ready) {
-      return [TRAINS_LOADING_MESSAGE];
+      return [messageNode(this.document, "trains-loading", TRAINS_LOADING_MESSAGE)];
     }
     if (this.scope.unknownProject) {
-      return [TRAINS_UNAVAILABLE_MESSAGE];
+      return [messageNode(this.document, "trains-unavailable", TRAINS_UNAVAILABLE_MESSAGE)];
     }
     if (this.requestedProjects.length === 0) {
-      return [TRAINS_NO_PROJECTS_MESSAGE];
+      return [messageNode(this.document, "trains-empty", TRAINS_NO_PROJECTS_MESSAGE)];
     }
-    return this.requestedProjects.map((project) => this.placeholderLine(project));
+    if (this.allProjectsUnavailableWithoutContent()) {
+      return [messageNode(this.document, "trains-unavailable", TRAINS_UNAVAILABLE_MESSAGE)];
+    }
+    return this.requestedProjects.map((project) => this.buildProjectGroup(project));
   }
 
-  placeholderLine(project) {
+  allProjectsUnavailableWithoutContent() {
+    for (const project of this.requestedProjects) {
+      const state = this.projectStates.get(project);
+      if (
+        state === undefined ||
+        !state.unavailable ||
+        state.fleet !== null ||
+        state.report !== null
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  buildProjectGroup(project) {
     const state = this.projectStates.get(project);
+    const group = elementNode(this.document, "div", "trains-project");
+    group.dataset.project = project;
+    const heading = elementNode(this.document, "h3", "trains-project-heading", project);
+    group.append(heading);
     if (state === undefined) {
-      return `${project}: ${TRAINS_LOADING_MESSAGE}`;
+      group.append(messageNode(this.document, "trains-loading", TRAINS_LOADING_MESSAGE));
+      return group;
+    }
+    if (state.unavailable && state.fleet === null && state.report === null) {
+      group.append(messageNode(this.document, "trains-unavailable", TRAINS_UNAVAILABLE_MESSAGE));
+      return group;
+    }
+    if (state.stale) {
+      group.append(staleNode(this.document, state));
     }
     if (state.unavailable) {
-      return `${project}: ${TRAINS_UNAVAILABLE_MESSAGE}`;
+      group.append(messageNode(this.document, "trains-unavailable", TRAINS_UNAVAILABLE_MESSAGE));
     }
-    if (state.fleet !== null) {
-      const suffix = state.stale ? " (stale)" : "";
-      return `${project}: ${state.fleet.targets.length} targets${suffix}`;
+    group.append(this.buildFleetSection(project, state));
+    group.append(this.buildRecentLandings(state));
+    return group;
+  }
+
+  buildFleetSection(project, state) {
+    const section = elementNode(this.document, "div", "trains-fleet");
+    if (state.fleetError !== null && state.fleet !== null) {
+      section.append(
+        messageNode(
+          this.document,
+          "trains-error",
+          `${TRAINS_FLEET_UNAVAILABLE_PREFIX}${state.fleetError}`,
+        ),
+      );
     }
-    if (state.fleetError !== null) {
-      return `${project}: Train status unavailable: ${state.fleetError}`;
+    if (state.fleet === null) {
+      if (state.fleetError !== null) {
+        section.append(
+          messageNode(
+            this.document,
+            "trains-error",
+            `${TRAINS_FLEET_UNAVAILABLE_PREFIX}${state.fleetError}`,
+          ),
+        );
+      } else if (!state.unavailable) {
+        section.append(messageNode(this.document, "trains-loading", TRAINS_LOADING_MESSAGE));
+      }
+      return section;
     }
-    if (state.report !== null) {
-      return `${project}: Report loaded`;
+    if (state.fleet.targets.length === 0) {
+      section.append(messageNode(this.document, "trains-empty", TRAINS_NO_TARGETS_MESSAGE));
+      return section;
     }
-    return `${project}: ${TRAINS_LOADING_MESSAGE}`;
+    const list = elementNode(this.document, "div", "trains-targets");
+    for (const entry of state.fleet.targets) {
+      list.append(this.buildTargetRow(project, state, entry));
+    }
+    section.append(list);
+    return section;
+  }
+
+  buildTargetRow(project, state, entry) {
+    const target = entry.target;
+    const trainEntry = this.ensureTrainEntry(state, target);
+    const details = elementNode(this.document, "details", "train-target");
+    details.dataset.key = `${DETAILS_KEY_PREFIX}${project}:${target}`;
+    details.dataset.project = project;
+    details.dataset.target = target;
+    details.open = trainEntry.open === true;
+
+    const summary = elementNode(this.document, "summary", "train-target-summary");
+    summary.dataset.focusKey = `${DETAILS_KEY_PREFIX}${project}:${target}`;
+    summary.append(elementNode(this.document, "span", "train-target-name", target || "—"));
+    const status = fleetStatus(entry);
+    const badge = elementNode(
+      this.document,
+      "span",
+      `status-pill train-status train-status-${status.key}`,
+      status.label,
+    );
+    summary.append(
+      badge,
+      elementNode(
+        this.document,
+        "span",
+        "trains-queue",
+        `${entry.open_segments} open, ${entry.failed_segments} failed`,
+      ),
+    );
+    if (entry.source !== "") {
+      summary.append(
+        elementNode(this.document, "span", "trains-source", `Source: ${entry.source}`),
+      );
+    }
+    summary.append(
+      elementNode(this.document, "span", "trains-head", `Head: ${entry.head || "—"}`),
+      elementNode(
+        this.document,
+        "span",
+        "trains-observed",
+        `Observed: ${formatTrainTime(entry.observed_at)}`,
+      ),
+    );
+    details.append(summary);
+    details.append(this.buildTargetBody(trainEntry));
+    return details;
+  }
+
+  buildTargetBody(entry) {
+    const body = elementNode(this.document, "div", "train-target-body");
+    if (entry.view === null) {
+      if (entry.error !== null) {
+        body.append(
+          messageNode(
+            this.document,
+            "trains-error",
+            `${TRAINS_DETAILS_UNAVAILABLE_PREFIX}${entry.error}`,
+          ),
+        );
+      } else if (entry.loading) {
+        body.append(messageNode(this.document, "trains-loading", TRAINS_DETAILS_LOADING_MESSAGE));
+      }
+      return body;
+    }
+    if (entry.error !== null) {
+      body.append(
+        messageNode(
+          this.document,
+          "trains-error",
+          `${TRAINS_DETAILS_UNAVAILABLE_PREFIX}${entry.error}`,
+        ),
+      );
+    }
+    body.append(buildTrainView(this.document, entry.view));
+    return body;
+  }
+
+  buildRecentLandings(state) {
+    const section = elementNode(this.document, "div", "trains-report");
+    section.append(elementNode(this.document, "h4", "trains-report-heading", "Recent landings"));
+    if (state.reportError !== null) {
+      section.append(
+        messageNode(
+          this.document,
+          "trains-error",
+          `${TRAINS_RECENT_UNAVAILABLE_PREFIX}${state.reportError}`,
+        ),
+      );
+    }
+    if (state.report === null) {
+      if (state.reportError === null && !state.unavailable) {
+        section.append(
+          messageNode(this.document, "trains-loading", "Loading recent landings..."),
+        );
+      }
+      return section;
+    }
+    for (const entry of state.report.errors) {
+      const target = entry.target === "" ? "unknown target" : entry.target;
+      section.append(
+        messageNode(
+          this.document,
+          "trains-note",
+          `${target}: recent landings unavailable`,
+        ),
+      );
+    }
+    const landings = collectRecentLandings(state.report);
+    if (landings.length === 0) {
+      section.append(messageNode(this.document, "trains-empty", TRAINS_RECENT_EMPTY_MESSAGE));
+      return section;
+    }
+    const list = elementNode(this.document, "ul", "trains-landings");
+    for (const landing of landings) {
+      const item = elementNode(this.document, "li", "train-landing");
+      item.append(
+        elementNode(this.document, "span", "train-landing-target", landing.target || "—"),
+        elementNode(
+          this.document,
+          "span",
+          "train-landing-segment",
+          `Segment: ${landing.segment_id}`,
+        ),
+        elementNode(
+          this.document,
+          "span",
+          "train-landing-tag",
+          `Tag: ${landing.tag === "" ? "—" : landing.tag}`,
+        ),
+        elementNode(
+          this.document,
+          "span",
+          "train-landing-time",
+          `Landed: ${formatTrainTime(landing.landed_at)}`,
+        ),
+        elementNode(
+          this.document,
+          "span",
+          "train-landing-duration",
+          `Duration: ${formatTrainDuration(landing.duration_seconds)}`,
+        ),
+      );
+      list.append(item);
+    }
+    section.append(list);
+    return section;
+  }
+
+  captureFocusKey(container) {
+    const active = this.document.activeElement;
+    if (active === null || active === undefined) {
+      return "";
+    }
+    if (typeof container.contains === "function" && !container.contains(active)) {
+      return "";
+    }
+    return typeof active.dataset === "object" && active.dataset !== null
+      ? textValue(active.dataset.focusKey)
+      : "";
+  }
+
+  restoreFocusKey(container, focusKey) {
+    if (focusKey === "" || typeof container.querySelectorAll !== "function") {
+      return;
+    }
+    for (const node of container.querySelectorAll("[data-focus-key]")) {
+      if (node.dataset.focusKey === focusKey && typeof node.focus === "function") {
+        node.focus({ preventScroll: true });
+        return;
+      }
+    }
+  }
+}
+
+function elementNode(doc, tag, className, text) {
+  const node = doc.createElement(tag);
+  if (className) {
+    node.className = className;
+  }
+  if (text !== undefined && text !== null) {
+    node.textContent = String(text);
+  }
+  return node;
+}
+
+function messageNode(doc, className, text) {
+  return elementNode(doc, "p", className, text);
+}
+
+function staleNode(doc, state) {
+  let text = "Stale data";
+  if (state.updatedAt !== "") {
+    const formatted = formatLocalTime(state.updatedAt, "");
+    if (formatted !== "") {
+      text = `Stale data, last updated ${formatted}`;
+    }
+  }
+  return messageNode(doc, "trains-stale", text);
+}
+
+function fleetStatus(entry) {
+  const phase = textValue(entry.phase).toLowerCase();
+  let key = "unknown";
+  if (entry.paused || phase === "paused") {
+    key = "paused";
+  } else if (entry.broken || phase === "broken") {
+    key = "broken";
+  } else if (phase === "failed" || phase === "running" || phase === "idle") {
+    key = phase;
+  }
+  return { key, label: TRAIN_PHASE_LABELS[key] || TRAIN_PHASE_LABELS.unknown };
+}
+
+function trainViewStatus(view) {
+  const phase = textValue(view.phase).toLowerCase();
+  let key = "unknown";
+  if (view.paused !== null || phase === "paused") {
+    key = "paused";
+  } else if (view.breakage !== null || phase === "broken") {
+    key = "broken";
+  } else if (phase === "failed" || phase === "running" || phase === "idle") {
+    key = phase;
+  }
+  return { key, label: TRAIN_PHASE_LABELS[key] || TRAIN_PHASE_LABELS.unknown };
+}
+
+function buildTrainView(doc, view) {
+  const wrap = elementNode(doc, "div", "train-detail");
+  const meta = elementNode(doc, "div", "train-detail-meta");
+  const status = trainViewStatus(view);
+  meta.append(
+    elementNode(
+      doc,
+      "span",
+      `status-pill train-status train-status-${status.key}`,
+      status.label,
+    ),
+    elementNode(doc, "span", "trains-head", `Head: ${view.head || "—"}`),
+    elementNode(doc, "span", "trains-next-base", `Next base: ${view.next_base || "—"}`),
+    elementNode(
+      doc,
+      "span",
+      "trains-observed",
+      `Observed: ${formatTrainTime(view.observed_at)}`,
+    ),
+  );
+  wrap.append(meta);
+
+  if (view.paused !== null) {
+    wrap.append(
+      messageNode(
+        doc,
+        "train-detail-paused",
+        `Paused since: ${formatTrainTime(view.paused.since)}; Reason: ${
+          view.paused.reason === "" ? "—" : view.paused.reason
+        }`,
+      ),
+    );
+  }
+  if (view.breakage !== null) {
+    const lastPassed =
+      typeof view.breakage.last_passed === "string" && view.breakage.last_passed !== ""
+        ? view.breakage.last_passed
+        : "—";
+    wrap.append(
+      messageNode(
+        doc,
+        "train-detail-breakage",
+        `Breakage since: ${formatTrainTime(view.breakage.since)}; Last passed: ${lastPassed}; Failing: ${
+          formatJSONText(view.breakage.failing)
+        }`,
+      ),
+    );
+  }
+
+  wrap.append(elementNode(doc, "h4", "train-detail-heading", "Queued segments"));
+  if (view.segments.length === 0) {
+    wrap.append(messageNode(doc, "trains-empty", "No queued segments."));
+  } else {
+    const segments = elementNode(doc, "div", "train-segments");
+    for (const segment of view.segments) {
+      const row = elementNode(doc, "div", "train-segment");
+      row.append(
+        elementNode(
+          doc,
+          "div",
+          "train-segment-meta",
+          `Position: ${segment.position} · ID: ${segment.id} · Kind: ${
+            segment.kind || "—"
+          } · State: ${segment.state || "—"} · Phase: ${segment.phase || "—"} · Tag: ${
+            segment.tag || "—"
+          } · Requested by: ${segment.requested_by || "—"} · Age: ${
+            formatTrainDuration(segment.age_seconds)
+          }`,
+        ),
+      );
+      if (segment.blocker.reason !== "" || segment.blocker.detail !== null) {
+        row.append(
+          elementNode(
+            doc,
+            "div",
+            "train-segment-blocker",
+            `Blocker reason: ${segment.blocker.reason || "—"}; Detail: ${
+              formatJSONText(segment.blocker.detail)
+            }`,
+          ),
+        );
+      }
+      if (segment.failure !== null) {
+        row.append(
+          elementNode(
+            doc,
+            "div",
+            "train-segment-failure",
+            `Failure: ${formatJSONText(segment.failure)}`,
+          ),
+        );
+      }
+      segments.append(row);
+    }
+    wrap.append(segments);
+  }
+
+  wrap.append(elementNode(doc, "h4", "train-detail-heading", "Resources"));
+  if (view.resources.length === 0) {
+    wrap.append(messageNode(doc, "trains-empty", "No resource status."));
+  } else {
+    const resources = elementNode(doc, "div", "train-resources");
+    for (const resource of view.resources) {
+      const maxJobs =
+        resource.max_concurrent_jobs === null ? "unlimited" : resource.max_concurrent_jobs;
+      const available = resource.available === null ? "—" : resource.available;
+      resources.append(
+        elementNode(
+          doc,
+          "div",
+          "train-resource",
+          `Pool: ${resource.pool || "—"} · Kind: ${resource.kind || "—"} · Online: ${
+            resource.online
+          } · Busy: ${resource.busy} · Pending: ${resource.pending} · In progress: ${
+            resource.in_progress
+          } · Max concurrent jobs: ${maxJobs} · Available: ${available}`,
+        ),
+      );
+    }
+    wrap.append(resources);
+  }
+  return wrap;
+}
+
+function collectRecentLandings(report) {
+  const items = [];
+  for (const targetReport of report.targets) {
+    for (const landing of targetReport.landed) {
+      items.push({
+        target: targetReport.target,
+        segment_id: landing.segment_id,
+        tag: landing.tag,
+        landed_at: landing.landed_at,
+        duration_seconds: landing.duration_seconds,
+      });
+    }
+  }
+  items.sort((left, right) => landingTimestamp(right.landed_at) - landingTimestamp(left.landed_at));
+  return items.slice(0, RECENT_LANDINGS_LIMIT);
+}
+
+function landingTimestamp(value) {
+  if (value === "") {
+    return -Infinity;
+  }
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : -Infinity;
+}
+
+function formatTrainTime(value) {
+  return formatLocalTime(value, "—");
+}
+
+function formatTrainDuration(seconds) {
+  const value = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+  if (value < 60) {
+    return `${value}s`;
+  }
+  const hours = Math.floor(value / 3600);
+  const minutes = Math.floor((value % 3600) / 60);
+  const rest = value % 60;
+  const parts = [];
+  if (hours > 0) {
+    parts.push(`${hours}h`);
+  }
+  if (minutes > 0 || hours > 0) {
+    if (minutes > 0) {
+      parts.push(`${minutes}m`);
+    }
+  }
+  if (rest > 0) {
+    parts.push(`${rest}s`);
+  }
+  if (parts.length === 0) {
+    parts.push("0s");
+  }
+  return `${parts.join(" ")} (${value}s)`;
+}
+
+function formatJSONText(value) {
+  if (value === null || value === undefined) {
+    return "—";
+  }
+  if (typeof value === "string") {
+    return value.trim() === "" ? "—" : value;
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  try {
+    const text = JSON.stringify(value);
+    return text === undefined || text === "" ? "—" : text;
+  } catch (_) {
+    return "—";
   }
 }
 
