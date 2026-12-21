@@ -22,12 +22,6 @@ import (
 	"github.com/wangzw/devflow/internal/train"
 )
 
-type counterRecorder interface {
-	addRequest(project, operation string, status int)
-	addDelivered(project, eventType string)
-	addIncompatible(project, target, eventType string)
-}
-
 type changesService struct {
 	train    trainReader
 	logger   *slog.Logger

@@ -2,12 +2,17 @@ package observe
 
 import (
 	"bytes"
+	"context"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/metrics"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 func promTestDefinition(t *testing.T, name string) metrics.MetricDefinition {
@@ -277,4 +282,171 @@ func TestRenderPrometheusFloatFormatting(t *testing.T) {
 			t.Errorf("promFormatFloat(%v) = %q contains a decimal point", tc.value, got)
 		}
 	}
+}
+
+// TestObserveMetricsCounterPrometheusAndOTel checks the three observe counters
+// render as Prometheus counter families with escaping and sorted samples, and
+// are observed through OTel with project-bearing sorted attributes under the
+// devflow scope.
+func TestObserveMetricsCounterPrometheusAndOTel(t *testing.T) {
+	const (
+		project    = "acme/app"
+		target     = "main"
+		eventType  = "future\"v2\\type"
+		observedAt = "2026-12-21T12:00:00Z"
+	)
+	now, err := time.Parse(time.RFC3339, observedAt)
+	if err != nil {
+		t.Fatalf("parse observedAt: %v", err)
+	}
+
+	newCounters := func() *observeCounters {
+		counters := newObserveCounters()
+		counters.addRequest(project, "observe.trains", 200)
+		counters.addRequest(project, "observe.trains", 200)
+		counters.addDelivered(project, "segment_landed")
+		counters.addIncompatible(project, target, eventType)
+		return counters
+	}
+
+	t.Run("prometheus", func(t *testing.T) {
+		if got := renderPrometheus(newObserveCounters().samples()); len(got) != 0 {
+			t.Errorf("empty counters rendered %q, want empty", got)
+		}
+		samples := newCounters().samples()
+		countersTestRequireValid(t, samples)
+		requestsDef := promTestDefinition(t, metricsNameObserveRequestsTotal)
+		deliveredDef := promTestDefinition(t, metricsNameObserveEventsDeliveredTotal)
+		incompatibleDef := promTestDefinition(t, metricsNameObserveSchemaIncompatibleTotal)
+		want := "# HELP " + deliveredDef.Name + " " + deliveredDef.Help + "\n" +
+			"# TYPE " + deliveredDef.Name + " counter\n" +
+			deliveredDef.Name + `{project="acme/app",type="segment_landed"} 1` + "\n" +
+			"# HELP " + requestsDef.Name + " " + requestsDef.Help + "\n" +
+			"# TYPE " + requestsDef.Name + " counter\n" +
+			requestsDef.Name + `{operation="observe.trains",project="acme/app",status="200"} 2` + "\n" +
+			"# HELP " + incompatibleDef.Name + " " + incompatibleDef.Help + "\n" +
+			"# TYPE " + incompatibleDef.Name + " counter\n" +
+			incompatibleDef.Name + `{event_type="future\"v2\\type",project="acme/app",target="main"} 1` + "\n"
+		if got := string(renderPrometheus(samples)); got != want {
+			t.Errorf("counter Prometheus output mismatch\n--- got ---\n%s--- want ---\n%s", got, want)
+		}
+	})
+
+	t.Run("otel", func(t *testing.T) {
+		trainReader := &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return train.ConfigResponse{
+					AllowedTargets: []string{"*"},
+					Targets:        []train.TargetConfig{{Name: target, Source: "configured"}},
+				}, nil
+			},
+			statusFn: func(_ context.Context, _, gotTarget string) (train.StatusResponse, error) {
+				return train.StatusResponse{Target: gotTarget, ObservedAt: now}, nil
+			},
+			reportFn: func(_ context.Context, _ string, in train.ReportRequest) (train.ReportResponse, error) {
+				return train.ReportResponse{Target: in.Target}, nil
+			},
+		}
+		projects := &collectTestProjectLister{projects: []external.Project{{ID: 1, Name: project}}}
+		counters := newCounters()
+		svc := collectTestNewService(collectTestDefaultConfig(), trainReader, projects, nil, nil, now, counters)
+		provider := &observeOTelTestProvider{}
+		otel := newOTelMetrics(svc, provider)
+		if err := otel.registerOTel(); err != nil {
+			t.Fatalf("registerOTel() = %v", err)
+		}
+		provider.mu.Lock()
+		meterNames := slices.Clone(provider.meterNames)
+		provider.mu.Unlock()
+		if !slices.Equal(meterNames, []string{metrics.MeterScopeName}) {
+			t.Errorf("meter names = %v, want [%s]", meterNames, metrics.MeterScopeName)
+		}
+
+		observer := &observeOTelTestObserver{}
+		if err := observeOTelTestCallback(t, provider)(context.Background(), observer); err != nil {
+			t.Fatalf("callback() = %v", err)
+		}
+		observations := observeOTelTestObservations(t, observer)
+		type wantedObservation struct {
+			name   string
+			labels map[string]string
+			value  int64
+		}
+		want := []wantedObservation{
+			{
+				name:   metricsNameObserveEventsDeliveredTotal,
+				labels: map[string]string{"project": project, "type": "segment_landed"},
+				value:  1,
+			},
+			{
+				name:   metricsNameObserveRequestsTotal,
+				labels: map[string]string{"project": project, "operation": "observe.trains", "status": "200"},
+				value:  2,
+			},
+			{
+				name:   metricsNameObserveSchemaIncompatibleTotal,
+				labels: map[string]string{"project": project, "target": target, "event_type": eventType},
+				value:  1,
+			},
+		}
+		seenCounters := 0
+		for _, observation := range observations {
+			if strings.HasPrefix(observation.name, "devflow_observe_") {
+				seenCounters++
+			}
+		}
+		if seenCounters != len(want) {
+			t.Errorf("counter observations = %d, want %d", seenCounters, len(want))
+		}
+		for _, wanted := range want {
+			var matches []observeOTelTestObserved
+			for _, observation := range observations {
+				if observation.name == wanted.name && observation.kind == metrics.MetricTypeCounter &&
+					mapsEqualLabels(observation.labels, wanted.labels) {
+					matches = append(matches, observation)
+				}
+			}
+			if len(matches) != 1 {
+				t.Errorf("observations for %s %v = %d, want 1", wanted.name, wanted.labels, len(matches))
+				continue
+			}
+			if matches[0].intValue != wanted.value {
+				t.Errorf("%s %v = %d, want %d", wanted.name, wanted.labels, matches[0].intValue, wanted.value)
+			}
+			if matches[0].labels["project"] != project {
+				t.Errorf("%s lacks project label: %v", wanted.name, matches[0].labels)
+			}
+			if !slices.IsSorted(matches[0].labelKeys) {
+				t.Errorf("%s label keys = %v, want sorted", wanted.name, matches[0].labelKeys)
+			}
+		}
+
+		disabledCfg := collectTestDefaultConfig()
+		disabledCfg.Metrics = false
+		disabledSvc := collectTestNewService(disabledCfg, trainReader, projects, nil, nil, now, counters)
+		disabledProvider := &observeOTelTestProvider{}
+		disabledOtel := newOTelMetrics(disabledSvc, disabledProvider)
+		if err := disabledOtel.registerOTel(); err != nil {
+			t.Fatalf("disabled registerOTel() = %v", err)
+		}
+		disabledProvider.mu.Lock()
+		disabledMeters := len(disabledProvider.meterNames)
+		disabledRegisters := disabledProvider.registerCalls
+		disabledProvider.mu.Unlock()
+		if disabledMeters != 0 || disabledRegisters != 0 {
+			t.Errorf("disabled metrics registered OTel: meters=%d register=%d", disabledMeters, disabledRegisters)
+		}
+	})
+}
+
+func mapsEqualLabels(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key, value := range a {
+		if b[key] != value {
+			return false
+		}
+	}
+	return true
 }

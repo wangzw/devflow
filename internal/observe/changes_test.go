@@ -1982,15 +1982,17 @@ func TestObserveModuleChangesWiring(t *testing.T) {
 		if len(api.routes) != 5 {
 			t.Errorf("routes = %d, want 5", len(api.routes))
 		}
-		counters, ok := m.changes.counters.(*moduleCounters)
+		counters, ok := m.changes.counters.(*observeCounters)
 		if !ok || counters == nil {
-			t.Fatalf("changes counters type = %T, want *moduleCounters", m.changes.counters)
+			t.Fatalf("changes counters type = %T, want *observeCounters", m.changes.counters)
 		}
-		counters.mu.Lock()
-		got := counters.delivered["acme/app\x00run_started"]
-		counters.mu.Unlock()
-		if got != 1 {
-			t.Errorf("delivered counter for acme/app run_started = %d, want 1", got)
+		if m.counters != counters || m.metrics.counters != counters {
+			t.Error("module, metrics service and changes handler use different counters")
+		}
+		got := collectTestFindSample(t, counters.samples(), metricsNameObserveEventsDeliveredTotal,
+			map[string]string{"project": "acme/app", "type": "run_started"})
+		if got.Type != metrics.MetricTypeCounter || got.Value != 1 {
+			t.Errorf("delivered counter for acme/app run_started = %+v, want counter 1", got)
 		}
 	})
 }

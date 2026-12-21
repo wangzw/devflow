@@ -217,12 +217,16 @@ func collectTestLabels(project, target string, pairs ...string) map[string]strin
 }
 
 func collectTestNewService(cfg config, trainReader trainReader, projects projectLister,
-	reader metrics.Reader, logger *slog.Logger, now time.Time,
+	reader metrics.Reader, logger *slog.Logger, now time.Time, counters ...*observeCounters,
 ) *metricsService {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return newMetricsService(cfg, trainReader, projects, reader, logger, func() time.Time { return now })
+	var counterStore *observeCounters
+	if len(counters) > 0 {
+		counterStore = counters[0]
+	}
+	return newMetricsService(cfg, trainReader, projects, reader, logger, func() time.Time { return now }, counterStore)
 }
 
 func collectTestDefaultConfig() config {
@@ -379,6 +383,21 @@ func collectTestRequireHistogram(t *testing.T, samples []MetricSample, name stri
 	sample := collectTestFindSample(t, samples, name, labels)
 	if sample.Type != metrics.MetricTypeHistogram || sample.Histogram == nil {
 		t.Errorf("%s labels %v = type %q histogram %+v, want histogram", name, labels, sample.Type, sample.Histogram)
+	}
+	return sample
+}
+
+func collectTestRequireCounter(t *testing.T, samples []MetricSample, name string, labels map[string]string, want float64) MetricSample {
+	t.Helper()
+	sample := collectTestFindSample(t, samples, name, labels)
+	if sample.Type != metrics.MetricTypeCounter {
+		t.Errorf("%s labels %v type = %q, want counter", name, labels, sample.Type)
+	}
+	if sample.Histogram != nil {
+		t.Errorf("%s labels %v carries a histogram, want scalar", name, labels)
+	}
+	if sample.Value != want {
+		t.Errorf("%s labels %v value = %v, want %v", name, labels, sample.Value, want)
 	}
 	return sample
 }
@@ -2926,6 +2945,163 @@ func TestMetricsCollectReportHistogramsValidated(t *testing.T) {
 		for _, part := range []string{"histogram[1]", "histogram[2]", "not a report histogram metric", "not in the catalog"} {
 			if !strings.Contains(cause, part) {
 				t.Errorf("log cause = %q, want %q", cause, part)
+			}
+		}
+	})
+}
+
+// TestMetricsCollectObserveCountersFilters checks observe counter samples are
+// merged and sorted with gauge/report/process samples, isolated by project,
+// filtered by target with untargeted samples retained, and hidden when metrics
+// are disabled.
+func TestMetricsCollectObserveCountersFilters(t *testing.T) {
+	const (
+		projectA = "acme/app"
+		projectB = "beta/repo"
+	)
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+
+	newFixtures := func(t *testing.T) (*metricsService, *observeCounters) {
+		t.Helper()
+		trainReader := &collectTestTrainReader{
+			configFn: func(_ context.Context, project string) (train.ConfigResponse, error) {
+				if project != projectA && project != projectB {
+					return train.ConfigResponse{}, apperr.New(apperr.UnknownProject, "project %s not registered", project)
+				}
+				return train.ConfigResponse{
+					AllowedTargets: []string{"*"},
+					Targets: []train.TargetConfig{
+						{Name: "side", Source: "configured"},
+						{Name: "main", Source: "configured"},
+					},
+				}, nil
+			},
+			statusFn: func(_ context.Context, _, target string) (train.StatusResponse, error) {
+				return train.StatusResponse{Target: target, ObservedAt: now}, nil
+			},
+			reportFn: func(_ context.Context, _ string, in train.ReportRequest) (train.ReportResponse, error) {
+				return train.ReportResponse{Target: in.Target}, nil
+			},
+		}
+		projects := &collectTestProjectLister{projects: []external.Project{
+			{ID: 2, Name: projectB},
+			{ID: 1, Name: projectA},
+		}}
+		counters := newObserveCounters()
+		for _, project := range []string{projectA, projectB} {
+			counters.addRequest(project, "observe.trains", 200)
+			counters.addRequest(project, "observe.changes", 200)
+			counters.addDelivered(project, "run_started")
+			counters.addIncompatible(project, "main", "segment_landed")
+			counters.addIncompatible(project, "side", "target_paused")
+		}
+		svc := collectTestNewService(collectTestDefaultConfig(), trainReader, projects, nil, nil, now, counters)
+		return svc, counters
+	}
+
+	t.Run("all_projects_merged_and_sorted", func(t *testing.T) {
+		svc, _ := newFixtures(t)
+		result := svc.collect(context.Background(), "", "")
+		if result.immediateError != nil || result.targetCount != 4 || result.succeeded != 4 {
+			t.Fatalf("collect result = %+v, want four successful targets", result)
+		}
+		collectTestRequireValidSamples(t, result.samples)
+		if !slices.IsSortedFunc(result.samples, func(a, b MetricSample) int {
+			if a.Name != b.Name {
+				if a.Name < b.Name {
+					return -1
+				}
+				return 1
+			}
+			return metricsCompareLabels(a.Labels, b.Labels)
+		}) {
+			t.Errorf("collected samples are not sorted by name and labels: %+v", result.samples)
+		}
+		collectTestRequireScalar(t, result.samples, metricsNameQueueDepth,
+			collectTestLabels(projectA, "main"), 0)
+		for _, project := range []string{projectA, projectB} {
+			collectTestRequireCounter(t, result.samples, metricsNameObserveRequestsTotal,
+				map[string]string{"project": project, "operation": "observe.trains", "status": "200"}, 1)
+			collectTestRequireCounter(t, result.samples, metricsNameObserveEventsDeliveredTotal,
+				map[string]string{"project": project, "type": "run_started"}, 1)
+			collectTestRequireCounter(t, result.samples, metricsNameObserveSchemaIncompatibleTotal,
+				map[string]string{"project": project, "target": "main", "event_type": "segment_landed"}, 1)
+			collectTestRequireCounter(t, result.samples, metricsNameObserveSchemaIncompatibleTotal,
+				map[string]string{"project": project, "target": "side", "event_type": "target_paused"}, 1)
+		}
+	})
+
+	t.Run("project_filter", func(t *testing.T) {
+		svc, _ := newFixtures(t)
+		result := svc.collect(context.Background(), projectA, "")
+		if result.immediateError != nil || result.targetCount != 2 || result.succeeded != 2 {
+			t.Fatalf("collect result = %+v, want two successful targets", result)
+		}
+		for _, sample := range result.samples {
+			if sample.Labels["project"] != projectA {
+				t.Errorf("project filter leaked sample: %+v", sample)
+			}
+		}
+		collectTestRequireCounter(t, result.samples, metricsNameObserveRequestsTotal,
+			map[string]string{"project": projectA, "operation": "observe.changes", "status": "200"}, 1)
+		collectTestRequireNoSample(t, result.samples, metricsNameObserveRequestsTotal,
+			map[string]string{"project": projectB, "operation": "observe.changes", "status": "200"})
+	})
+
+	t.Run("target_filter_retains_untargeted", func(t *testing.T) {
+		svc, _ := newFixtures(t)
+		result := svc.collect(context.Background(), "", "main")
+		if result.immediateError != nil || result.targetCount != 2 || result.succeeded != 2 {
+			t.Fatalf("collect result = %+v, want two successful targets", result)
+		}
+		for _, project := range []string{projectA, projectB} {
+			collectTestRequireCounter(t, result.samples, metricsNameObserveRequestsTotal,
+				map[string]string{"project": project, "operation": "observe.trains", "status": "200"}, 1)
+			collectTestRequireCounter(t, result.samples, metricsNameObserveEventsDeliveredTotal,
+				map[string]string{"project": project, "type": "run_started"}, 1)
+			collectTestRequireCounter(t, result.samples, metricsNameObserveSchemaIncompatibleTotal,
+				map[string]string{"project": project, "target": "main", "event_type": "segment_landed"}, 1)
+			collectTestRequireNoSample(t, result.samples, metricsNameObserveSchemaIncompatibleTotal,
+				map[string]string{"project": project, "target": "side", "event_type": "target_paused"})
+		}
+		collectTestRequireNoSample(t, result.samples, metricsNameQueueDepth,
+			collectTestLabels(projectA, "side"))
+	})
+
+	t.Run("project_and_target_filter", func(t *testing.T) {
+		svc, _ := newFixtures(t)
+		result := svc.collect(context.Background(), projectA, "main")
+		if result.immediateError != nil || result.targetCount != 1 || result.succeeded != 1 {
+			t.Fatalf("collect result = %+v, want one successful target", result)
+		}
+		for _, sample := range result.samples {
+			if sample.Labels["project"] != projectA || sample.Labels["target"] == "side" {
+				t.Errorf("project/target filter leaked sample: %+v", sample)
+			}
+		}
+		collectTestRequireCounter(t, result.samples, metricsNameObserveRequestsTotal,
+			map[string]string{"project": projectA, "operation": "observe.trains", "status": "200"}, 1)
+		collectTestRequireCounter(t, result.samples, metricsNameObserveSchemaIncompatibleTotal,
+			map[string]string{"project": projectA, "target": "main", "event_type": "segment_landed"}, 1)
+	})
+
+	t.Run("metrics_disabled_hides_counters", func(t *testing.T) {
+		svc, _ := newFixtures(t)
+		for _, mutate := range []func(*config){
+			func(cfg *config) { cfg.Metrics = false },
+			func(cfg *config) { cfg.Enabled = false },
+		} {
+			cfg := collectTestDefaultConfig()
+			mutate(&cfg)
+			disabled := collectTestNewService(cfg, svc.train, svc.projects, nil, nil, now, svc.counters)
+			result := disabled.collect(context.Background(), projectA, "")
+			if result.immediateError != nil || result.succeeded != 2 {
+				t.Fatalf("collect result = %+v, want success", result)
+			}
+			for _, sample := range result.samples {
+				if sample.Type == metrics.MetricTypeCounter {
+					t.Errorf("disabled metrics emitted counter sample: %+v", sample)
+				}
 			}
 		}
 	})
