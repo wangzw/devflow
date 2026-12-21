@@ -23,16 +23,20 @@ func newSyncTimeoutProblem() *apperr.Error {
 
 func syncValidateTarget(s *Service, target string) *apperr.Error {
 	if target == "" {
-		allowed := append([]string(nil), s.cfg.AllowedTargets...)
-		return newInvalidRequestProblem("target must be a non-empty branch name", apperr.Extensions{
-			"target":          target,
-			"allowed_targets": allowed,
-		})
+		return targetRequiredProblem(s.cfg, target)
 	}
 	if !s.cfg.AllowsTarget(target) {
 		return targetNotAllowedProblem(s.cfg, target)
 	}
 	return nil
+}
+
+func targetRequiredProblem(cfg Config, target string) *apperr.Error {
+	allowed := append([]string(nil), cfg.AllowedTargets...)
+	return newInvalidRequestProblem("target must be a non-empty branch name", apperr.Extensions{
+		"target":          target,
+		"allowed_targets": allowed,
+	})
 }
 
 func targetNotAllowedProblem(cfg Config, target string) *apperr.Error {

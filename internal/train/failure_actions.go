@@ -145,6 +145,26 @@ func actorStoppedProblem(s *Service, err error) *apperr.Error {
 	return newInternalProblem(s, err)
 }
 
+func contextProblemFromError(s *Service, ctx context.Context, err error) *apperr.Error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return contextProblem(s, ctxErr)
+	}
+	if isContextError(err) {
+		return contextProblem(s, err)
+	}
+	return nil
+}
+
+func readProblemFromError(s *Service, ctx context.Context, action string, err error) *apperr.Error {
+	if perr := passThroughProblem(err); perr != nil {
+		return perr
+	}
+	if perr := contextProblemFromError(s, ctx, err); perr != nil {
+		return perr
+	}
+	return newStoreProblem(s, action, err)
+}
+
 func operationProblemFromError(s *Service, action string, err error) *apperr.Error {
 	if perr := problemErrorFrom(err); perr != nil {
 		return perr

@@ -2394,7 +2394,7 @@ func TestSubmitDecisionTable(t *testing.T) {
 		{
 			name:       "urgent reason length limit",
 			target:     target,
-			req:        urgentReq(other, head1, strings.Repeat("x", submitMaxReasonBytes+1)),
+			req:        urgentReq(other, head1, strings.Repeat("x", failureActionMaxTextBytes+1)),
 			mode:       submitModeUrgent,
 			capacity:   4,
 			wantStatus: 400,

@@ -687,18 +687,10 @@ func (s *Service) actorFor(ctx context.Context, target string, mode targetEntryM
 		ctx = context.Background()
 	}
 	if target == "" {
-		allowed := append([]string(nil), s.cfg.AllowedTargets...)
-		return nil, newInvalidRequestProblem("target must be a non-empty branch name", apperr.Extensions{
-			"target":          target,
-			"allowed_targets": allowed,
-		})
+		return nil, targetRequiredProblem(s.cfg, target)
 	}
 	if !s.cfg.AllowsTarget(target) {
-		allowed := append([]string(nil), s.cfg.AllowedTargets...)
-		return nil, newInvalidRequestProblem("target is not allowed", apperr.Extensions{
-			"target":          target,
-			"allowed_targets": allowed,
-		})
+		return nil, targetNotAllowedProblem(s.cfg, target)
 	}
 	if mode != targetAutoRegister && mode != targetExistingOnly {
 		return nil, newInternalProblem(s, fmt.Errorf("train: unknown target entry mode %d", mode))

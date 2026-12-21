@@ -14,9 +14,8 @@ import (
 )
 
 const (
-	submitModeNormal     = "normal"
-	submitModeUrgent     = "urgent"
-	submitMaxReasonBytes = 1024
+	submitModeNormal = "normal"
+	submitModeUrgent = "urgent"
 )
 
 type submitBranchInFlight struct {
@@ -149,9 +148,8 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (SubmitResponse,
 		if errors.Is(err, errActorStopped) {
 			continue
 		}
-		var problemErr *apperr.Error
-		if errors.As(err, &problemErr) && problemErr != nil {
-			return SubmitResponse{}, problemErr
+		if perr := problemErrorFrom(err); perr != nil {
+			return SubmitResponse{}, perr
 		}
 		if timeoutErr := submitTimeLimitProblem(ctx, s, err); timeoutErr != nil {
 			return SubmitResponse{}, timeoutErr
@@ -207,8 +205,8 @@ func submitNormalizeRequest(req *SubmitRequest) (string, *apperr.Error) {
 	if !submitIsSHA(req.Base) {
 		return "", newInvalidRequestProblem("base must be a 40-character lowercase hex commit SHA", nil)
 	}
-	if strings.TrimSpace(req.RequestedBy) == "" {
-		return "", newInvalidRequestProblem("requested_by is required", nil)
+	if perr := validateRequiredTextField("requested_by", req.RequestedBy); perr != nil {
+		return "", perr
 	}
 	mode := req.Mode
 	if mode == "" {
@@ -505,8 +503,8 @@ func decideSubmit(target targetRow, open []segmentRow, sameBranch *segmentRow, u
 	if strings.TrimSpace(req.Reason) == "" {
 		return submitPlan{}, newInvalidRequestProblem("reason is required for urgent mode", nil)
 	}
-	if len(req.Reason) > submitMaxReasonBytes {
-		return submitPlan{}, newInvalidRequestProblem("reason must be at most 1024 bytes", nil)
+	if perr := validateTextFieldLimit("reason", req.Reason); perr != nil {
+		return submitPlan{}, perr
 	}
 	if target.Paused {
 		return submitPlan{}, newInvalidStateProblem("target is paused", "target is paused", nil)
@@ -692,8 +690,7 @@ func submitCommitProblem(s *Service, repo, mode string, target targetRow, open [
 		ext := submitConflictFields(mode, target, open, apperr.Extensions{"branch_in_flight": id})
 		return newConflictProblem("branch is already in flight", "branch already has an open segment", ext)
 	}
-	var perr *apperr.Error
-	if errors.As(err, &perr) && perr != nil {
+	if perr := problemErrorFrom(err); perr != nil {
 		return perr
 	}
 	if isContextError(err) {

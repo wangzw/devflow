@@ -53,16 +53,7 @@ func (s *Service) Report(ctx context.Context, in ReportRequest) (ReportResponse,
 		return nil
 	})
 	if err != nil {
-		if pe := passThroughProblem(err); pe != nil {
-			return ReportResponse{}, pe
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ReportResponse{}, contextProblem(s, ctxErr)
-		}
-		if isContextError(err) {
-			return ReportResponse{}, contextProblem(s, err)
-		}
-		return ReportResponse{}, newStoreProblem(s, "reading report", err)
+		return ReportResponse{}, readProblemFromError(s, ctx, "reading report", err)
 	}
 	return response, nil
 }
@@ -70,18 +61,10 @@ func (s *Service) Report(ctx context.Context, in ReportRequest) (ReportResponse,
 func validateReportRequest(in ReportRequest, cfg Config, now time.Time) (time.Time, time.Time, int, *apperr.Error) {
 	target := in.Target
 	if target == "" {
-		allowed := append([]string(nil), cfg.AllowedTargets...)
-		return time.Time{}, time.Time{}, 0, newInvalidRequestProblem("target must be a non-empty branch name", apperr.Extensions{
-			"target":          target,
-			"allowed_targets": allowed,
-		})
+		return time.Time{}, time.Time{}, 0, targetRequiredProblem(cfg, target)
 	}
 	if !cfg.AllowsTarget(target) {
-		allowed := append([]string(nil), cfg.AllowedTargets...)
-		return time.Time{}, time.Time{}, 0, newInvalidRequestProblem("target is not allowed", apperr.Extensions{
-			"target":          target,
-			"allowed_targets": allowed,
-		})
+		return time.Time{}, time.Time{}, 0, targetNotAllowedProblem(cfg, target)
 	}
 	now = now.UTC()
 	from := now.Add(-reportWindow)

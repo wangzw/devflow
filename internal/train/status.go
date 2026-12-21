@@ -89,16 +89,7 @@ func (s *Service) Status(ctx context.Context, in StatusRequest) (StatusResponse,
 	}
 	response, err := s.statusSnapshotContext(ctx, target)
 	if err != nil {
-		if pe := passThroughProblem(err); pe != nil {
-			return StatusResponse{}, pe
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return StatusResponse{}, contextProblem(s, ctxErr)
-		}
-		if isContextError(err) {
-			return StatusResponse{}, contextProblem(s, err)
-		}
-		return StatusResponse{}, newStoreProblem(s, "reading status snapshot", err)
+		return StatusResponse{}, readProblemFromError(s, ctx, "reading status snapshot", err)
 	}
 	return response, nil
 }

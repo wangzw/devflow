@@ -104,16 +104,7 @@ func (s *Service) Events(ctx context.Context, in EventsRequest) (EventsResponse,
 			return nil
 		})
 		if txErr != nil {
-			if pe := passThroughProblem(txErr); pe != nil {
-				return EventsResponse{}, pe
-			}
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return EventsResponse{}, contextProblem(s, ctxErr)
-			}
-			if isContextError(txErr) {
-				return EventsResponse{}, contextProblem(s, txErr)
-			}
-			return EventsResponse{}, newStoreProblem(s, "reading events", txErr)
+			return EventsResponse{}, readProblemFromError(s, ctx, "reading events", txErr)
 		}
 		if len(page.Events) > 0 || params.waitSeconds == 0 || timedOut ||
 			(params.untilProvided && loopLatest >= params.until) {
@@ -221,11 +212,8 @@ func (s *Service) eventsBounds(ctx context.Context, db *gorm.DB, target string) 
 }
 
 func (s *Service) eventsReadProblem(ctx context.Context, action string, err error) *apperr.Error {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return contextProblem(s, ctxErr)
-	}
-	if isContextError(err) {
-		return contextProblem(s, err)
+	if perr := contextProblemFromError(s, ctx, err); perr != nil {
+		return perr
 	}
 	return newStoreProblem(s, action, err)
 }
