@@ -395,6 +395,30 @@ func TestPageSectionOrder(t *testing.T) {
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
 	pageWaitTextContains(t, ctx, 10*time.Second, "waiting entry",
 		fmt.Sprintf(`#needs article.waiting-item[data-id="%d"]`, pending), "Which layout should the page use?")
+	pageWait(t, ctx, 10*time.Second, "overview items", `document.querySelectorAll("#overview .overview-item").length === 10`)
+	overview := pageReadOverview(t, ctx)
+	if overview.Hidden || overview.Display == "none" {
+		t.Fatalf("page: overview is hidden: %+v", overview)
+	}
+	pageAssertOverviewItems(t, overview, []pageOverviewExpectation{
+		{"needs", "Needs you", "1", "needs"},
+		{"anomalies", "Active anomalies", "1", "anomalies"},
+		{"open-tasks", "Open tasks", "1", "tasks"},
+		{"open-units", "Open units", "1", "units"},
+		{"in-progress", "In progress", "0", "units"},
+		{"returned", "Returned", "0", "units"},
+		{"waiting", "Waiting", "0", "units"},
+		{"blocked", "Blocked", "1", "units"},
+		{"decisions-changed", "Decisions changed", "1", "decisions"},
+		{"sessions-flagged", "Sessions flagged", "0", "sessions"},
+	})
+	if got := pageEval[bool](t, ctx, `(() => {
+		const overview = document.getElementById("overview");
+		const needs = document.getElementById("needs");
+		return Boolean(overview && needs && (overview.compareDocumentPosition(needs) & Node.DOCUMENT_POSITION_FOLLOWING));
+	})()`); !got {
+		t.Error("page: overview should appear before Needs you")
+	}
 	pageWaitTextContains(t, ctx, 10*time.Second, "active unit",
 		fmt.Sprintf(`#units article.unit-card[data-id="%d"]`, unit), "ordering active unit")
 	pageWaitTextContains(t, ctx, 10*time.Second, "finished unit",
@@ -410,6 +434,27 @@ func TestPageSectionOrder(t *testing.T) {
 	if got, want := strings.Join(decisionOrder, "|"), fmt.Sprintf("%d|%d|%d", userDecision, newestAgent, decision); got != want {
 		t.Errorf("page: decision order = %q, want %q", got, want)
 	}
+	pageWait(t, ctx, 10*time.Second, "session health grouping", `(() => {
+		const details = document.querySelector('#sessions details[data-key="sessions-healthy"]');
+		const summary = details ? details.querySelector(':scope > summary') : null;
+		const names = Array.from(document.querySelectorAll('#sessions .sessions-healthy-grid article.session-card'))
+			.map((card) => card.dataset.name || "");
+		const note = document.querySelector('#sessions .sessions-healthy-note');
+		return Boolean(!document.querySelector('#sessions .sessions-flagged') && details && !details.open &&
+			summary && summary.textContent === 'Healthy sessions (2)' &&
+			names.join('|') === 'architect-a|engineer-1' &&
+			note && note.checkVisibility() && note.textContent === 'No sessions need attention.');
+	})()`)
+	if !pageEval[bool](t, ctx, `(() => {
+		const details = document.querySelector('#sessions details[data-key="sessions-healthy"]');
+		const summary = details ? details.querySelector(':scope > summary') : null;
+		if (!details || !summary) return false;
+		summary.click();
+		return details.open;
+	})()`) {
+		t.Fatal("page: healthy sessions details did not expand")
+	}
+	pageWait(t, ctx, 10*time.Second, "healthy session cards visible", `Array.from(document.querySelectorAll('#sessions .sessions-healthy-grid article.session-card')).every((card) => card.checkVisibility())`)
 	pageWaitTextContains(t, ctx, 10*time.Second, "session",
 		`#sessions article.item.session[data-name="architect-a"]`, "architect-a")
 	pageWaitTextContains(t, ctx, 10*time.Second, "agent anomaly",
@@ -1302,7 +1347,16 @@ func TestPageReadOnlyClicks(t *testing.T) {
 		t.Fatalf("page: in-review default column = %+v, want collapsed with one hidden card", column)
 	}
 
-	links := pageLinks(t, ctx)
+	type indexedLink struct {
+		Index int    `json:"index"`
+		Href  string `json:"href"`
+		Text  string `json:"text"`
+	}
+	links := pageEval[[]indexedLink](t, ctx, `Array.from(document.querySelectorAll("a[href]")).map((link, index) => ({
+		index: index,
+		href: link.getAttribute("href") || "",
+		text: (link.textContent || "").trim(),
+	}))`)
 	hrefs := make(map[string]bool, len(links))
 	for _, link := range links {
 		hrefs[link.Href] = true
@@ -1312,13 +1366,29 @@ func TestPageReadOnlyClicks(t *testing.T) {
 			t.Fatalf("page: links = %+v, want link %q", links, want)
 		}
 	}
-	for i, link := range links {
+	var navigationLinks []indexedLink
+	var fragmentHrefs []string
+	seenFragments := map[string]bool{}
+	for _, link := range links {
+		if strings.HasPrefix(link.Href, "#") {
+			if !seenFragments[link.Href] {
+				seenFragments[link.Href] = true
+				fragmentHrefs = append(fragmentHrefs, link.Href)
+			}
+			continue
+		}
 		if !strings.HasPrefix(link.Href, "/") {
 			continue
 		}
+		navigationLinks = append(navigationLinks, link)
+	}
+	if len(fragmentHrefs) == 0 {
+		t.Fatal("page: no overview or internal fragment links found")
+	}
+	for _, link := range navigationLinks {
 		pageNavigate(t, ctx, base+"/")
 		pageWaitStatus(t, ctx, 10*time.Second, "ok")
-		pageClickLinkByIndex(t, ctx, i)
+		pageClickLinkByIndex(t, ctx, link.Index)
 		pageWaitAfterClick(t, ctx, 10*time.Second, "ok")
 	}
 
@@ -1347,6 +1417,27 @@ func TestPageReadOnlyClicks(t *testing.T) {
 		t.Fatal("page: Details button did not expand the in-review card")
 	}
 	pageNextFrames(t, ctx)
+	beforeFragments := len(requests.snapshot())
+	for _, href := range fragmentHrefs {
+		expr := fmt.Sprintf(`(() => {
+			const link = Array.from(document.querySelectorAll("a[href]"))
+				.find((node) => node.getAttribute("href") === %s);
+			if (!link) return false;
+			link.click();
+			return true;
+		})()`, pageJS(href))
+		if !pageEval[bool](t, ctx, expr) {
+			t.Fatalf("page: cannot click fragment link %q", href)
+		}
+		pageNextFrames(t, ctx)
+	}
+	afterFragments := requests.snapshot()
+	if len(afterFragments) != beforeFragments {
+		t.Errorf("page: fragment clicks made %d requests, want 0: %+v", len(afterFragments)-beforeFragments, afterFragments[beforeFragments:])
+	}
+	if hash := pageEval[string](t, ctx, `window.location.hash`); hash != "" {
+		t.Errorf("page: fragment clicks changed URL hash to %q", hash)
+	}
 
 	pageNavigate(t, ctx, base+"/")
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")

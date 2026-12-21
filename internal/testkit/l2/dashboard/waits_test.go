@@ -441,6 +441,18 @@ func TestPageWaits(t *testing.T) {
 	if n := pageEval[int](t, ctx, `document.querySelectorAll(".wait > .project").length`); n != 0 {
 		t.Errorf("single-project page shows %d project labels on wait lines, want 0", n)
 	}
+	if n := pageEval[int](t, ctx, `document.querySelectorAll("main > section .project").length`); n != 0 {
+		t.Errorf("single-project page shows %d project badges, want 0", n)
+	}
+	pageWait(t, ctx, 10*time.Second, "session grouping matches overview", `(() => {
+		const flagged = document.querySelectorAll('#sessions .sessions-flagged article.session-card').length;
+		const healthy = document.querySelectorAll('#sessions .sessions-healthy-grid article.session-card').length;
+		const count = document.querySelector('#overview [data-overview-key="sessions-flagged"] .overview-count');
+		const itemless = document.querySelector('#sessions .sessions-flagged article.session-card[data-name="engineer-itemless"]');
+		const details = document.querySelector('#sessions details[data-key="sessions-healthy"]');
+		return Boolean(count && Number(count.textContent) === flagged && flagged > 0 && healthy === 0 &&
+			!details && itemless && itemless.checkVisibility());
+	})()`)
 
 	pageWait(t, ctx, 10*time.Second, "wait anomaly labels", `document.querySelectorAll("#anomalies article.anomaly .kind-tag").length >= 3`)
 	labels := pageEval[[]string](t, ctx, `Array.from(document.querySelectorAll("#anomalies article.anomaly .kind-tag")).map((node) => (node.textContent || "").trim())`)

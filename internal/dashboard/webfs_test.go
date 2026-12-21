@@ -126,8 +126,8 @@ func TestWebFSRootHasIndex(t *testing.T) {
 }
 
 // TestWebFSIndexStructure checks the page language, title, status element,
-// project navigation, the seven homepage sections in display order and the
-// four collapsible section headings.
+// project navigation, the overview navigation, the seven homepage sections in
+// display order and the four collapsible section headings.
 func TestWebFSIndexStructure(t *testing.T) {
 	index := readIndex(t)
 
@@ -146,7 +146,7 @@ func TestWebFSIndexStructure(t *testing.T) {
 	}
 
 	var sections []string
-	var statusCount, projectsNavCount int
+	var statusCount, projectsNavCount, overviewNavCount int
 	seenIDs := map[string]int{}
 	for _, tag := range tagRE.FindAllString(string(index), -1) {
 		if isClosingTag(tag) {
@@ -163,8 +163,11 @@ func TestWebFSIndexStructure(t *testing.T) {
 		case "section":
 			sections = append(sections, id)
 		case "nav":
-			if id == "projects" {
+			switch id {
+			case "projects":
 				projectsNavCount++
+			case "overview":
+				overviewNavCount++
 			}
 		default:
 			if id == "status" {
@@ -186,6 +189,9 @@ func TestWebFSIndexStructure(t *testing.T) {
 	}
 	if projectsNavCount != 1 {
 		t.Errorf("found %d nav elements with id projects, want 1", projectsNavCount)
+	}
+	if overviewNavCount != 1 {
+		t.Errorf("found %d nav elements with id overview, want 1", overviewNavCount)
 	}
 	root := parseHTMLDocument(t, index)
 	bodies := root.findTag("body")
@@ -251,6 +257,24 @@ func TestWebFSIndexStructure(t *testing.T) {
 	}
 	if id, _ := statusLine[0].children[1].attr("id"); id != "status-time" {
 		t.Errorf("status line second child id = %q, want status-time", id)
+	}
+	overview := requireElementByID(t, root, "overview")
+	if overview.tag != "nav" {
+		t.Errorf("#overview tag = %q, want nav", overview.tag)
+	}
+	if !overview.hasClass("overview") {
+		t.Errorf("#overview should have class overview")
+	}
+	requireAttr(t, "#overview", overview, "aria-label", "Supervisor overview")
+	if _, ok := overview.attr("hidden"); !ok {
+		t.Error("#overview should carry hidden initially")
+	}
+	overviewItems := requireUniqueAttrElement(t, overview, "#overview items", "div", "class", "overview-items")
+	if _, ok := overviewItems.attr("data-overview-items"); !ok {
+		t.Error("#overview items container should carry data-overview-items")
+	}
+	if len(overviewItems.children) != 0 {
+		t.Errorf("#overview items container has %d children initially, want 0", len(overviewItems.children))
 	}
 	collapsibleHeadings := map[string]string{
 		"needs":     "Needs you",

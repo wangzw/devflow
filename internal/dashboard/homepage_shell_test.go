@@ -81,9 +81,9 @@ func openHomepageShellPageInTimezone(t *testing.T, timezone string) context.Cont
 	return ctx
 }
 
-// TestHomepageShellStructure checks the seven homepage sections, their headings
-// and bodies, the collapsible heading structure, the header elements, the
-// favicon link and the no-inline rules.
+// TestHomepageShellStructure checks the overview strip, the seven homepage
+// sections, their headings and bodies, the collapsible heading structure, the
+// header elements, the favicon link and the no-inline rules.
 func TestHomepageShellStructure(t *testing.T) {
 	t.Parallel()
 	index := readIndex(t)
@@ -125,11 +125,32 @@ func TestHomepageShellStructure(t *testing.T) {
 	}
 	requireAttr(t, "main", mains[0], "id", "content")
 	requireAttr(t, "main", mains[0], "tabindex", "-1")
+	if len(mains[0].children) == 0 {
+		t.Fatal("main has no children")
+	}
+	overview := mains[0].children[0]
+	classAttr, _ := overview.attr("class")
+	if overview.tag != "nav" || !overview.hasClass("overview") {
+		t.Errorf("first main child = <%s class=%q>, want nav.overview", overview.tag, classAttr)
+	}
+	requireAttr(t, "#overview", overview, "id", "overview")
+	requireAttr(t, "#overview", overview, "aria-label", "Supervisor overview")
+	if _, hidden := overview.attr("hidden"); !hidden {
+		t.Error("#overview should carry hidden initially")
+	}
+	items := requireUniqueAttrElement(t, overview, "#overview items", "div", "class", "overview-items")
+	if _, ok := items.attr("data-overview-items"); !ok || len(items.children) != 0 {
+		t.Error("#overview items container should be empty with data-overview-items")
+	}
+
 	var sections []*htmlNode
 	for _, child := range mains[0].children {
 		if child.tag == "section" {
 			sections = append(sections, child)
 		}
+	}
+	if len(sections) > 0 && sections[0] == overview {
+		t.Error("#overview must not be a section")
 	}
 	want := []struct {
 		id      string

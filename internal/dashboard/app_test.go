@@ -869,6 +869,10 @@ func TestAppRequestCadenceAndInFlightSkip(t *testing.T) {
 	}
 	assertNotContains(t, queryText(t, ctx, "main"), "None", "sections before first read")
 	assertNoStatsPlaceholders(t, ctx)
+	beforeOverview := readHomepageOverview(t, ctx)
+	if !beforeOverview.Hidden || beforeOverview.Display != "none" || len(beforeOverview.Items) != 0 {
+		t.Errorf("overview before first read = %+v, want hidden and empty", beforeOverview)
+	}
 	beforeFirst := appSectionStates(t, ctx)
 	wantLabels := map[string]string{
 		"needs": "Needs you", "anomalies": "Agent anomalies", "tasks": "Tasks", "decisions": "Decisions",
@@ -891,6 +895,11 @@ func TestAppRequestCadenceAndInFlightSkip(t *testing.T) {
 	replyApp(t, first, http.StatusOK, "application/json", homepageIntegrationBatchSample(t, "2026-12-17T10:00:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
+	overviewAfterFirst := readHomepageOverview(t, ctx)
+	if overviewAfterFirst.Hidden || overviewAfterFirst.Display == "none" {
+		t.Errorf("overview after first read is hidden: %+v", overviewAfterFirst)
+	}
+	assertHomepageOverviewItems(t, overviewAfterFirst, walkthroughOverviewExpectations())
 	afterFirst := appSectionStates(t, ctx)
 	wantCounts := map[string]string{
 		"needs":     "(1)",
@@ -1014,6 +1023,9 @@ func TestAppFailureKeepsContentAndRecovers(t *testing.T) {
 	}
 	assertNotContains(t, queryText(t, ctx, "main"), "None", "sections on first failure")
 	assertNoStatsPlaceholders(t, ctx)
+	if overview := readHomepageOverview(t, ctx); !overview.Hidden || len(overview.Items) != 0 {
+		t.Errorf("overview on first failure = %+v, want hidden and empty", overview)
+	}
 
 	advanceApp(t, ctx, 5*time.Second)
 	second := waitAppRequest(t, api)
@@ -1021,6 +1033,9 @@ func TestAppFailureKeepsContentAndRecovers(t *testing.T) {
 	replyApp(t, second, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:00:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
+	if overview := readHomepageOverview(t, ctx); overview.Hidden || overview.Display == "none" {
+		t.Errorf("overview after recovery from first failure is hidden: %+v", overview)
+	}
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "waiting entry after recovery")
 
 	advanceApp(t, ctx, 5*time.Second)
@@ -1209,6 +1224,17 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	if !evalValue[bool](t, ctx, `Boolean(document.querySelector("#anomalies details.anomaly-group")?.open)`) {
 		t.Fatal("anomaly group not open before display failure")
 	}
+	beforeOverviewHTML := evalValue[string](t, ctx, `document.getElementById("overview").innerHTML`)
+	beforeOverviewState := evalValue[struct {
+		Hidden bool `json:"hidden"`
+		Items  int  `json:"items"`
+	}](t, ctx, `(() => {
+		const nav = document.getElementById("overview");
+		return {
+			hidden: nav ? nav.hidden : true,
+			items: nav ? nav.querySelectorAll(".overview-item").length : 0,
+		};
+	})()`)
 	beforeSettled := appFetch(t, ctx).Settled
 
 	advanceApp(t, ctx, 5*time.Second)
@@ -1235,6 +1261,18 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	doc["now"] = "2026-12-17T10:06:00+08:00"
 	waiting := doc["waiting"].([]any)
 	waiting[0].(map[string]any)["question"] = "New question during display"
+	doc["waiting"] = append(waiting, map[string]any{
+		"project":        "example/app",
+		"id":             2,
+		"kind":           "decision",
+		"question":       "Second question during display",
+		"raised_by":      "architect",
+		"raised_at":      "2026-12-17T09:30:00+08:00",
+		"item":           nil,
+		"context":        "Second waiting entry",
+		"options":        []any{"Yes", "No"},
+		"recommendation": "Yes",
+	})
 	decisions := doc["decisions"].([]any)
 	decisions[0].(map[string]any)["question"] = "New decision during display"
 	stats := doc["stats"].([]any)
@@ -1283,6 +1321,20 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 		return Boolean(group && group.open && batch && batch.open);
 	})()`) {
 		t.Error("anomaly group or decision batch open state changed after display failure midway")
+	}
+	afterOverviewHTML := evalValue[string](t, ctx, `document.getElementById("overview").innerHTML`)
+	afterOverviewState := evalValue[struct {
+		Hidden bool `json:"hidden"`
+		Items  int  `json:"items"`
+	}](t, ctx, `(() => {
+		const nav = document.getElementById("overview");
+		return {
+			hidden: nav ? nav.hidden : true,
+			items: nav ? nav.querySelectorAll(".overview-item").length : 0,
+		};
+	})()`)
+	if afterOverviewHTML != beforeOverviewHTML || afterOverviewState != beforeOverviewState {
+		t.Errorf("overview after display failure midway = %+v items, want %+v and unchanged HTML", afterOverviewState, beforeOverviewState)
 	}
 	if open := evalValue[bool](t, ctx, `(() => {
 		const method = document.querySelector('#stats details[data-key="stats-method:example/app"]');
@@ -1368,6 +1420,11 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	})()`) {
 		t.Error("anomaly group or decision batch open state changed after display recovery")
 	}
+	if overview := readHomepageOverview(t, ctx); overview.Hidden || overview.Display == "none" {
+		t.Errorf("overview after display recovery is hidden: %+v", overview)
+	} else {
+		assertHomepageOverviewItems(t, overview, walkthroughOverviewExpectations())
+	}
 }
 
 // TestAppTimeout checks that a request that does not return within 10 seconds
@@ -1413,10 +1470,16 @@ func TestAppUnknownProject(t *testing.T) {
 	if got := first.query.Get("project"); got != "missing/repo" {
 		t.Errorf("requested project = %q, want missing/repo", got)
 	}
+	if overview := readHomepageOverview(t, ctx); !overview.Hidden || len(overview.Items) != 0 {
+		t.Errorf("overview before first response = %+v, want hidden and empty", overview)
+	}
 	replyApp(t, first, http.StatusNotFound, "application/problem+json",
 		[]byte(`{"type":"urn:devflow:unknown-project","detail":"available projects: example/app"}`))
 	waitAppState(t, ctx, "unknown-project")
 
+	if overview := readHomepageOverview(t, ctx); !overview.Hidden || overview.Display != "none" {
+		t.Errorf("overview in unknown-project state = %+v, want hidden", overview)
+	}
 	if hidden := sectionHiddenStates(t, ctx); !allTrue(hidden) {
 		t.Errorf("section hidden states in unknown-project state = %v, want all hidden", hidden)
 	}
@@ -1441,6 +1504,11 @@ func TestAppUnknownProject(t *testing.T) {
 	assertDashboardRequest(t, second, "project=missing%2Frepo")
 	replyApp(t, second, http.StatusOK, "application/json", appSampleProjectWithNow(t, "missing/repo", "2026-12-17T10:00:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
+	recoveredOverview := readHomepageOverview(t, ctx)
+	if recoveredOverview.Hidden || recoveredOverview.Display == "none" {
+		t.Errorf("overview hidden after unknown-project recovery: %+v", recoveredOverview)
+	}
+	assertHomepageOverviewItems(t, recoveredOverview, walkthroughOverviewExpectations())
 	if hidden := sectionHiddenStates(t, ctx); !allFalse(hidden) {
 		t.Errorf("section hidden states after unknown-project recovery = %v, want all visible", hidden)
 	}
@@ -1477,6 +1545,11 @@ func TestAppNoProjects(t *testing.T) {
 	replySample(t, first, "empty")
 	waitAppState(t, ctx, "no-projects")
 	assertContains(t, queryStatusText(t, ctx), "No projects registered", "no-projects state")
+	noProjectsOverview := readHomepageOverview(t, ctx)
+	if noProjectsOverview.Hidden || noProjectsOverview.Display == "none" {
+		t.Errorf("overview hidden in no-projects state: %+v", noProjectsOverview)
+	}
+	assertHomepageOverviewItems(t, noProjectsOverview, zeroOverviewExpectations())
 	wantEmptyBodies := map[string][]string{
 		"needs":     {"Nothing is waiting for you."},
 		"anomalies": {"These anomalies are handled by agent sessions, not by you.", "No anomalies."},
@@ -2046,6 +2119,37 @@ func TestAppClicksSendOnlyGET(t *testing.T) {
 		t.Fatal("no clickable expandable element on page")
 	}
 	_ = evalValue[bool](t, ctx, `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`)
+
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
+		t.Fatalf("failed to reopen page for fragment links: %v", err)
+	}
+	waitAppState(t, ctx, "ok")
+	fragmentHrefs := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll('a[href^="#"]'))
+		.map((a) => a.getAttribute("href"))`)
+	for _, want := range []string{"#needs", "#units", "#tasks"} {
+		if !slices.Contains(fragmentHrefs, want) {
+			t.Errorf("fragment links = %v, missing %q", fragmentHrefs, want)
+		}
+	}
+	_, fragmentBefore := log.snapshot()
+	if !evalValue[bool](t, ctx, `(() => {
+		for (const selector of ['#overview [data-overview-key="needs"]', '#tasks .task-units-link', '#units .task-view-link']) {
+			const node = document.querySelector(selector);
+			if (!node) return false;
+			node.click();
+		}
+		return true;
+	})()`) {
+		t.Fatal("cannot find overview or internal anchor links")
+	}
+	_ = evalValue[bool](t, ctx, `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`)
+	_, fragmentAfter := log.snapshot()
+	if len(fragmentAfter) != len(fragmentBefore) {
+		t.Errorf("overview/internal anchor clicks made %d requests, want 0: %v", len(fragmentAfter)-len(fragmentBefore), fragmentAfter[len(fragmentBefore):])
+	}
+	if hash := evalValue[string](t, ctx, `window.location.hash`); hash != "" {
+		t.Errorf("overview/internal anchor clicks changed URL hash to %q", hash)
+	}
 
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/?project=missing%2Frepo")); err != nil {
 		t.Fatalf("failed to open unknown project: %v", err)
@@ -3420,6 +3524,9 @@ func TestAppUnknownProjectThenFailure(t *testing.T) {
 	replyApp(t, second, http.StatusNotFound, "application/problem+json",
 		[]byte(`{"type":"urn:devflow:unknown-project","detail":"available projects: example/app"}`))
 	waitAppState(t, ctx, "unknown-project")
+	if overview := readHomepageOverview(t, ctx); !overview.Hidden || overview.Display != "none" {
+		t.Errorf("overview in unknown-project state = %+v, want hidden", overview)
+	}
 	if got := appSectionStates(t, ctx); !slices.Equal(got, withOuterHidden(beforeStates)) {
 		t.Errorf("section states in unknown-project state = %+v, want only outer sections hidden", got)
 	}
@@ -3436,6 +3543,9 @@ func TestAppUnknownProjectThenFailure(t *testing.T) {
 	if text := queryText(t, ctx, `#status a[href="/"]`); text != "All projects" {
 		t.Errorf("All projects link text after unknown project disconnect = %q, want All projects", text)
 	}
+	if overview := readHomepageOverview(t, ctx); !overview.Hidden || overview.Display != "none" {
+		t.Errorf("overview after unknown project failure = %+v, want hidden", overview)
+	}
 	if got := appSectionStates(t, ctx); !slices.Equal(got, withOuterHidden(beforeStates)) {
 		t.Errorf("section states after unknown project failure = %+v, want inner states preserved", got)
 	}
@@ -3447,6 +3557,11 @@ func TestAppUnknownProjectThenFailure(t *testing.T) {
 	if hidden := sectionHiddenStates(t, ctx); !allFalse(hidden) {
 		t.Errorf("section hidden states after recovery = %v, want all visible", hidden)
 	}
+	overview := readHomepageOverview(t, ctx)
+	if overview.Hidden || overview.Display == "none" {
+		t.Fatalf("overview after recovery = %+v, want visible", overview)
+	}
+	assertHomepageOverviewItems(t, overview, walkthroughOverviewExpectations())
 	for _, state := range appSectionStates(t, ctx) {
 		before, ok := findSectionState(beforeStates, state.ID)
 		if !ok {
@@ -3523,6 +3638,9 @@ func TestAppModuleLoadFailureRetriesAfterNextRead(t *testing.T) {
 			if got := pageLoads.Load(); got != 1 {
 				t.Fatalf("page load count after first web file failure = %d, want 1", got)
 			}
+			if overview := readHomepageOverview(t, ctx); !overview.Hidden || len(overview.Items) != 0 {
+				t.Errorf("overview after first web file failure = %+v, want hidden and empty", overview)
+			}
 
 			advanceApp(t, ctx, 5*time.Second)
 			next := waitAppRequest(t, api)
@@ -3549,6 +3667,11 @@ func TestAppModuleLoadFailureRetriesAfterNextRead(t *testing.T) {
 			if search := evalValue[string](t, ctx, `window.location.search`); search != "?project=example%2Fapp" {
 				t.Errorf("query string after recovery = %q, want ?project=example%%2Fapp", search)
 			}
+			recoveredOverview := readHomepageOverview(t, ctx)
+			if recoveredOverview.Hidden || recoveredOverview.Display == "none" {
+				t.Errorf("overview after recovery is hidden: %+v", recoveredOverview)
+			}
+			assertHomepageOverviewItems(t, recoveredOverview, walkthroughOverviewExpectations())
 			wantNav := []appLink{
 				{Href: "/", Text: "All projects", Current: "", FocusKey: "project:all"},
 				{Href: "/?project=example%2Fapp", Text: "example/app", Current: "page", FocusKey: "project:example/app"},
@@ -3971,6 +4094,11 @@ func TestAppRenderModuleLoadFailureLogged(t *testing.T) {
 		replySample(t, req, "walkthrough")
 	}
 	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
+	recoveredOverview := readHomepageOverview(t, ctx)
+	if recoveredOverview.Hidden || recoveredOverview.Display == "none" {
+		t.Errorf("overview after render module recovery is hidden: %+v", recoveredOverview)
+	}
+	assertHomepageOverviewItems(t, recoveredOverview, walkthroughOverviewExpectations())
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "waiting entry after module recovery")
 	if n := appUnexpectedEmptyMarkers(t, ctx); n != 0 {
 		t.Errorf("found %d unexpected empty markers in sections after module recovery", n)
@@ -4021,6 +4149,9 @@ func TestAppTrendModuleLoadFailureRetries(t *testing.T) {
 	}
 	if n := countNodes(t, ctx, "main section [data-empty]"); n != 0 {
 		t.Errorf("found %d empty markers in sections on first module load failure", n)
+	}
+	if overview := readHomepageOverview(t, ctx); !overview.Hidden || len(overview.Items) != 0 {
+		t.Errorf("overview on first module load failure = %+v, want hidden and empty", overview)
 	}
 	if n := renderRequests.Load(); n != 0 {
 		t.Errorf("render.js was requested %d times when trend module failed; /trend.js should load first", n)
@@ -4577,4 +4708,138 @@ func TestAppChangedMarkerStorageFallback(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAppOverviewRefreshRollbackAndFocus checks the overview stays hidden
+// before the first successful render, updates its counts on five-second
+// refreshes while keeping focus, and keeps its old counts and focus across read
+// and display failures.
+func TestAppOverviewRefreshRollbackAndFocus(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	ctx, _ := openAppPage(t, api, "/")
+
+	first := waitAppRequest(t, api)
+	assertDashboardRequest(t, first, "")
+	if initial := readHomepageOverview(t, ctx); !initial.Hidden || len(initial.Items) != 0 {
+		t.Fatalf("overview before first render = %+v, want hidden and empty", initial)
+	}
+	withWaiting := func(now string, extra int) []byte {
+		t.Helper()
+		doc := sampleDocument(t, "walkthrough")
+		doc["now"] = now
+		waiting := append([]any{}, doc["waiting"].([]any)...)
+		for i := 0; i < extra; i++ {
+			waiting = append(waiting, map[string]any{
+				"project":        "example/app",
+				"id":             2 + i,
+				"kind":           "decision",
+				"question":       "Additional refresh question",
+				"raised_by":      "architect",
+				"raised_at":      "2026-12-17T09:30:00+08:00",
+				"item":           nil,
+				"context":        "Additional waiting entry",
+				"options":        []any{"Yes", "No"},
+				"recommendation": "Yes",
+			})
+		}
+		doc["waiting"] = waiting
+		return marshalDocument(t, doc)
+	}
+	expectOverviewNeeds := func(want string) {
+		t.Helper()
+		state := readHomepageOverview(t, ctx)
+		if state.Hidden || state.Display == "none" || len(state.Items) != 11 {
+			t.Fatalf("overview = %+v, want 11 visible items", state)
+		}
+		if state.Items[0].Key != "needs" || state.Items[0].Count != want {
+			t.Errorf("overview Needs you = %+v, want %s", state.Items[0], want)
+		}
+	}
+	expectFocus := func() {
+		t.Helper()
+		if focusKey := evalValue[string](t, ctx, `document.activeElement && document.activeElement.dataset
+			? (document.activeElement.dataset.focusKey || "")
+			: ""`); focusKey != "overview:needs" {
+			t.Errorf("focus key = %q, want overview:needs", focusKey)
+		}
+	}
+
+	replyApp(t, first, http.StatusOK, "application/json", withWaiting("2026-12-17T10:00:00+08:00", 0))
+	waitAppState(t, ctx, "ok")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
+	overview := readHomepageOverview(t, ctx)
+	if overview.Hidden || overview.Display == "none" {
+		t.Fatalf("overview after first render is hidden: %+v", overview)
+	}
+	assertHomepageOverviewItems(t, overview, walkthroughOverviewExpectations())
+	if !evalValue[bool](t, ctx, `(() => {
+		const link = document.querySelector('#overview [data-overview-key="needs"]');
+		if (!link) return false;
+		link.focus();
+		return document.activeElement === link;
+	})()`) {
+		t.Fatal("cannot focus Needs you overview link")
+	}
+	expectFocus()
+
+	advanceApp(t, ctx, 5*time.Second)
+	second := waitAppRequest(t, api)
+	assertDashboardRequest(t, second, "")
+	replyApp(t, second, http.StatusOK, "application/json", withWaiting("2026-12-17T10:00:05+08:00", 1))
+	waitAppState(t, ctx, "ok")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:05+08:00"))
+	expectOverviewNeeds("2")
+	expectFocus()
+	if got := appFetch(t, ctx).Count; got != 2 {
+		t.Errorf("fetch count after refresh = %d, want 2", got)
+	}
+
+	advanceApp(t, ctx, 5*time.Second)
+	third := waitAppRequest(t, api)
+	assertDashboardRequest(t, third, "")
+	replyApp(t, third, http.StatusInternalServerError, "application/problem+json", []byte(`{"type":"urn:devflow:internal","detail":"boom"}`))
+	waitAppState(t, ctx, "stale")
+	assertContains(t, queryStatusText(t, ctx), "Cannot reach the service", "overview refresh read failure")
+	expectOverviewNeeds("2")
+	expectFocus()
+
+	advanceApp(t, ctx, 5*time.Second)
+	fourth := waitAppRequest(t, api)
+	assertDashboardRequest(t, fourth, "")
+	installConsoleErrorCapture(t, ctx)
+	evalValue[bool](t, ctx, `(() => {
+		window.__appOrigGetElementById = document.getElementById.bind(document);
+		document.getElementById = function (id) {
+			if (id === "sessions") {
+				throw new Error("display failed during overview refresh");
+			}
+			return window.__appOrigGetElementById(id);
+		};
+		return true;
+	})()`)
+	replyApp(t, fourth, http.StatusOK, "application/json", withWaiting("2026-12-17T10:00:10+08:00", 2))
+	waitAppState(t, ctx, "stale")
+	settleAppFrames(t, ctx)
+	expectOverviewNeeds("2")
+	expectFocus()
+	errors := appConsoleErrors(t, ctx)
+	if len(errors) == 0 || !strings.Contains(strings.Join(errors, "\n"), "display failed during overview refresh") {
+		t.Errorf("console.error output on overview display failure = %v", errors)
+	}
+	restoreConsoleErrorCapture(t, ctx)
+	evalValue[bool](t, ctx, `(() => {
+		document.getElementById = window.__appOrigGetElementById;
+		delete window.__appOrigGetElementById;
+		return true;
+	})()`)
+
+	advanceApp(t, ctx, 5*time.Second)
+	fifth := waitAppRequest(t, api)
+	assertDashboardRequest(t, fifth, "")
+	replyApp(t, fifth, http.StatusOK, "application/json", withWaiting("2026-12-17T10:00:15+08:00", 1))
+	waitAppState(t, ctx, "ok")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:15+08:00"))
+	expectOverviewNeeds("2")
+	expectFocus()
 }

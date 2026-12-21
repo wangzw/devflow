@@ -947,7 +947,11 @@ function anomalyGroupNode(group, nowParsed, sessions, summary, selectedProject) 
     }
     header.append(node);
   };
-  appendPart(projectSpan(group.project));
+  if (sameProject(group.project, selectedProject)) {
+    appendPart(makeElement("span", "anomaly-group-project multiline", fallbackText(group.project, "No project")));
+  } else {
+    appendPart(projectSpan(group.project));
+  }
   appendPart(makeElement("span", "kind-tag anomaly-tag multiline", `Anomaly: ${anomalyKindLabel(group.kind)}`));
   appendPart(makeElement("span", "anomaly-group-count", `${group.entries.length} active`));
   appendPart(
