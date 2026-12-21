@@ -14,8 +14,8 @@ import (
 
 	speedhttp "github.com/vislake/speed/pkg/http"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 type unknownLandingEnv struct {
@@ -235,7 +235,7 @@ func unknownLandingRequireProblem(t *testing.T, err error, wantStatus int, wantC
 	return doc
 }
 
-func unknownLandingExtensionInt64(t *testing.T, ext problem.Extensions, key string) int64 {
+func unknownLandingExtensionInt64(t *testing.T, ext apperr.Extensions, key string) int64 {
 	t.Helper()
 	value, ok := ext[key]
 	if !ok {
@@ -273,7 +273,7 @@ func unknownLandingRequireUnknownProblem(t *testing.T, err error, segID int64) {
 	if doc.Detail != wantDetail {
 		t.Errorf("detail = %q, want %q", doc.Detail, wantDetail)
 	}
-	if got := unknownLandingExtensionInt64(t, problem.ExtensionsOf(doc), "landing_segment_id"); got != segID {
+	if got := unknownLandingExtensionInt64(t, apperr.ExtensionsOf(doc), "landing_segment_id"); got != segID {
 		t.Errorf("landing_segment_id = %d, want %d", got, segID)
 	}
 }

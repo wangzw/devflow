@@ -418,7 +418,7 @@ func submitWaitIdle(t *testing.T, env *submitTestEnv) {
 	}
 }
 
-func submitCheckProblem(t *testing.T, err error, status int, code string) *apperr.Error {
+func submitCheckProblem(t *testing.T, err error, status int, code apperr.Code) *apperr.Error {
 	t.Helper()
 	if err == nil {
 		t.Fatalf("expected problem %s (%d), got nil error", code, status)
@@ -427,7 +427,7 @@ func submitCheckProblem(t *testing.T, err error, status int, code string) *apper
 	if !errors.As(err, &perr) || perr == nil {
 		t.Fatalf("error %v is not *apperr.Error", err)
 	}
-	wantCode := apperr.Code(code)
+	wantCode := code
 	p := apperr.Problem(perr)
 	if p.Status != status {
 		t.Errorf("problem status = %d, want %d (%+v)", p.Status, status, perr)
@@ -971,7 +971,7 @@ func TestSubmitTargetAndBranchValidation(t *testing.T) {
 			name       string
 			err        error
 			wantStatus int
-			wantCode   string
+			wantCode   apperr.Code
 		}{
 			{"github error", &github.Error{Kind: github.GitHub, Status: 500, Message: "boom"}, 502, "github-error"},
 			{"auth error", &github.Error{Kind: github.Auth, Status: 401, Message: "bad token"}, 502, "auth-error"},
@@ -3115,8 +3115,9 @@ func TestL0SubmitRequestNormalization(t *testing.T) {
 			mode, err := submitNormalizeRequest(&req)
 			if tc.wantDetail != "" {
 				perr := submitCheckProblem(t, err, http.StatusBadRequest, errorCodeInvalidRequest)
-				if perr.Title != "invalid request" || perr.Detail != tc.wantDetail {
-					t.Fatalf("problem = {title:%q detail:%q}, want {title:%q detail:%q}", perr.Title, perr.Detail, "invalid request", tc.wantDetail)
+				wire := apperr.Problem(perr)
+				if wire.Title != "Bad Request" || perr.Detail != tc.wantDetail {
+					t.Fatalf("problem = {title:%q detail:%q}, want {title:%q detail:%q}", wire.Title, perr.Detail, "Bad Request", tc.wantDetail)
 				}
 				if mode != "" {
 					t.Fatalf("submitNormalizeRequest() mode = %q on error, want empty", mode)
@@ -3227,20 +3228,20 @@ func TestL0SubmitConflictFields(t *testing.T) {
 		mode   string
 		target targetRow
 		open   []segmentRow
-		fields problem.Extensions
-		want   problem.Extensions
+		fields apperr.Extensions
+		want   apperr.Extensions
 	}{
 		{name: "normal no fields", mode: submitModeNormal, target: target, open: open, fields: nil, want: nil},
-		{name: "normal keeps only supplied fields", mode: submitModeNormal, target: target, open: open, fields: problem.Extensions{"actual_head": "H9"}, want: problem.Extensions{"actual_head": "H9"}},
-		{name: "urgent adds next base and insert points", mode: submitModeUrgent, target: target, open: open, fields: nil, want: problem.Extensions{"next_base": "H2", "insert_points": []string{"T0", "H1", "H2"}}},
-		{name: "urgent merges supplied fields", mode: submitModeUrgent, target: target, open: open, fields: problem.Extensions{"actual_head": "H9"}, want: problem.Extensions{"next_base": "H2", "insert_points": []string{"T0", "H1", "H2"}, "actual_head": "H9"}},
-		{name: "urgent empty queue", mode: submitModeUrgent, target: target, open: nil, fields: problem.Extensions{"branch_in_flight": 4}, want: problem.Extensions{"next_base": "T0", "insert_points": []string{"T0"}, "branch_in_flight": 4}},
+		{name: "normal keeps only supplied fields", mode: submitModeNormal, target: target, open: open, fields: apperr.Extensions{"actual_head": "H9"}, want: apperr.Extensions{"actual_head": "H9"}},
+		{name: "urgent adds next base and insert points", mode: submitModeUrgent, target: target, open: open, fields: nil, want: apperr.Extensions{"next_base": "H2", "insert_points": []string{"T0", "H1", "H2"}}},
+		{name: "urgent merges supplied fields", mode: submitModeUrgent, target: target, open: open, fields: apperr.Extensions{"actual_head": "H9"}, want: apperr.Extensions{"next_base": "H2", "insert_points": []string{"T0", "H1", "H2"}, "actual_head": "H9"}},
+		{name: "urgent empty queue", mode: submitModeUrgent, target: target, open: nil, fields: apperr.Extensions{"branch_in_flight": 4}, want: apperr.Extensions{"next_base": "T0", "insert_points": []string{"T0"}, "branch_in_flight": 4}},
 	}
-	clone := func(in problem.Extensions) problem.Extensions {
+	clone := func(in apperr.Extensions) apperr.Extensions {
 		if in == nil {
 			return nil
 		}
-		out := make(problem.Extensions, len(in))
+		out := make(apperr.Extensions, len(in))
 		for key, value := range in {
 			switch typed := value.(type) {
 			case []string:
@@ -3323,10 +3324,10 @@ func TestL0LinearDecisionPaths(t *testing.T) {
 		if perr.Title != "base is stale" || perr.Detail != "base must equal next_base" {
 			t.Errorf("problem = %q/%q, want base is stale / base must equal next_base", perr.Title, perr.Detail)
 		}
-		if got := submitExtString(t, perr.Ext, "next_base"); got != seg1 {
+		if got := submitExtString(t, perr.Extensions, "next_base"); got != seg1 {
 			t.Errorf("next_base = %q, want %q", got, seg1)
 		}
-		if got := submitExtString(t, perr.Ext, "current_target_head"); got != base {
+		if got := submitExtString(t, perr.Extensions, "current_target_head"); got != base {
 			t.Errorf("current_target_head = %q, want %q", got, base)
 		}
 		assertRejectedState(t, env, 1, 1, seg1)
@@ -3358,10 +3359,10 @@ func TestL0LinearDecisionPaths(t *testing.T) {
 			if perr.Title != tc.title || perr.Detail != tc.detail {
 				t.Errorf("problem = %q/%q, want %q/%q", perr.Title, perr.Detail, tc.title, tc.detail)
 			}
-			if got := submitExtString(t, perr.Ext, "next_base"); got != seg1 {
+			if got := submitExtString(t, perr.Extensions, "next_base"); got != seg1 {
 				t.Errorf("next_base = %q, want %q", got, seg1)
 			}
-			if points := submitExtStrings(t, perr.Ext, "insert_points"); !submitStringsEqual(points, []string{base, seg1}) {
+			if points := submitExtStrings(t, perr.Extensions, "insert_points"); !submitStringsEqual(points, []string{base, seg1}) {
 				t.Errorf("insert_points = %v, want [%s %s]", points, base, seg1)
 			}
 			assertRejectedState(t, env, 1, 1, seg1)

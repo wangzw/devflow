@@ -462,7 +462,7 @@ func actorNetworkRequireTimeout(t *testing.T, err error, label string) {
 	if idx := strings.LastIndex(code, ":"); idx >= 0 {
 		code = code[idx+1:]
 	}
-	if code != errorCodeTimeout || problem.Status != http.StatusGatewayTimeout {
+	if code != string(errorCodeTimeout) || problem.Status != http.StatusGatewayTimeout {
 		t.Fatalf("%s: problem = %s/%d, want timeout/%d", label, problem.Type, problem.Status, http.StatusGatewayTimeout)
 	}
 }

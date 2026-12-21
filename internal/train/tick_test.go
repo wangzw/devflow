@@ -467,7 +467,7 @@ func (env *tickTestEnv) ensureActor(target string) *targetActor {
 	return actor
 }
 
-func tickTestRequireProblem(t *testing.T, err error, status int, code string) {
+func tickTestRequireProblem(t *testing.T, err error, status int, code apperr.Code) {
 	t.Helper()
 	if err == nil {
 		t.Fatalf("error = nil, want %d %s", status, code)
@@ -476,7 +476,7 @@ func tickTestRequireProblem(t *testing.T, err error, status int, code string) {
 	if !errors.As(err, &perr) || perr == nil {
 		t.Fatalf("error = %v, want *apperr.Error", err)
 	}
-	wantCode := apperr.Code(strings.TrimPrefix(code, ":"))
+	wantCode := apperr.Code(strings.TrimPrefix(string(code), ":"))
 	p := apperr.Problem(perr)
 	if p.Status != status || perr.Code != wantCode || p.Type != apperr.ProblemType(wantCode) {
 		t.Fatalf("problem = %d %s, want %d %s", p.Status, p.Type, status, apperr.ProblemType(wantCode))
@@ -817,7 +817,7 @@ func TestTickActorTickValidationAndDeadline(t *testing.T) {
 		if err := actor.tick(context.Background()); err == nil {
 			t.Fatal("tick with unknown target succeeded")
 		} else {
-			tickTestRequireProblem(t, err, http.StatusNotFound, string(apperr.NotFound))
+			tickTestRequireProblem(t, err, http.StatusNotFound, apperr.NotFound)
 		}
 		if env.gh.branchHeadCount() != 0 {
 			t.Errorf("unknown target called BranchHead %d times", env.gh.branchHeadCount())
@@ -826,7 +826,7 @@ func TestTickActorTickValidationAndDeadline(t *testing.T) {
 		env.seedBaselineTarget("main", "head-0", tickTestBase.Add(-time.Hour))
 		env.svc.githubClient = nil
 		err := env.svc.TickNow(context.Background(), "main")
-		tickTestRequireProblem(t, err, http.StatusBadGateway, string(apperr.GitHubError))
+		tickTestRequireProblem(t, err, http.StatusBadGateway, apperr.GitHubError)
 		if row := env.loadTarget("main"); row.TargetHead != "head-0" {
 			t.Errorf("target changed on missing github client: %+v", row)
 		}
@@ -839,7 +839,7 @@ func TestTickActorTickValidationAndDeadline(t *testing.T) {
 		ext := &tickTestExtension{}
 		env.svc.tickExtension = ext
 		err := env.svc.TickNow(context.Background(), "main")
-		tickTestRequireProblem(t, err, http.StatusBadGateway, string(apperr.GitHubError))
+		tickTestRequireProblem(t, err, http.StatusBadGateway, apperr.GitHubError)
 		row := env.loadTarget("main")
 		if row.TargetHead != "head-0" || row.ObservedAt == nil || !row.ObservedAt.Equal(tickTestBase.Add(-time.Hour)) ||
 			!row.Updated.Equal(tickTestBase.Add(-time.Hour)) {
@@ -854,7 +854,7 @@ func TestTickActorTickValidationAndDeadline(t *testing.T) {
 
 		env.gh.setBranchError("main", &github.Error{Kind: github.Auth, Status: 401, Message: "bad credentials"})
 		err = env.svc.TickNow(context.Background(), "main")
-		tickTestRequireProblem(t, err, http.StatusBadGateway, string(apperr.AuthError))
+		tickTestRequireProblem(t, err, http.StatusBadGateway, apperr.AuthError)
 
 		env.gh.setBranchError("main", context.Canceled)
 		if err = env.svc.TickNow(context.Background(), "main"); !errors.Is(err, context.Canceled) {
@@ -2215,7 +2215,7 @@ func TestTickBranchHeads(t *testing.T) {
 		actor := env.ensureActor("main")
 
 		_, _, err := actor.tickBranchHeads(context.Background(), env.gh, "head-0", env.clk.Now())
-		tickTestRequireProblem(t, err, http.StatusBadGateway, string(apperr.AuthError))
+		tickTestRequireProblem(t, err, http.StatusBadGateway, apperr.AuthError)
 		row := env.loadTarget("main")
 		if row.TargetHead != "head-0" || row.NextBase != "head-0" || row.ObservedAt == nil ||
 			!row.ObservedAt.Equal(oldObserved) || !row.Updated.Equal(oldObserved) {

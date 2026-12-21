@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/apperr"
 )
 
 const givenUpHangTimeout = 10 * time.Second
@@ -182,7 +184,7 @@ func TestCancelCascadeRollsBackWhenContextCanceledBetweenSegments(t *testing.T) 
 		t.Fatalf("Cancel with a canceled context between segments succeeded with %+v", resp)
 	}
 	code, status, ext := wi1ProblemCode(t, opErr)
-	if code != "" || status != http.StatusInternalServerError || len(ext) != 0 {
+	if code != apperr.ProblemType(apperr.Internal) || status != http.StatusInternalServerError || len(ext) != 0 {
 		t.Errorf("problem = %q/%d ext=%v, want base 500", code, status, ext)
 	}
 	if len(resp.VoidedSegments) != 0 {
@@ -399,7 +401,7 @@ func TestRetryCanceledBeforeLastCheckRollsBack(t *testing.T) {
 		t.Fatalf("Retry canceled before the last context check succeeded with %+v", resp)
 	}
 	code, status, ext := wi1ProblemCode(t, err)
-	if code != "" || status != http.StatusInternalServerError || len(ext) != 0 {
+	if code != apperr.ProblemType(apperr.Internal) || status != http.StatusInternalServerError || len(ext) != 0 {
 		t.Errorf("problem = %q/%d ext=%v, want base 500", code, status, ext)
 	}
 	if resp.State != "" || resp.Cursor != 0 {
@@ -630,7 +632,7 @@ func TestActorAbandonedQueuedCancelDoesNotVoid(t *testing.T) {
 			t.Fatal("Cancel with a canceled context succeeded")
 		}
 		code, status, ext := wi1ProblemCode(t, err)
-		if code != "" || status != http.StatusInternalServerError || len(ext) != 0 {
+		if code != apperr.ProblemType(apperr.Internal) || status != http.StatusInternalServerError || len(ext) != 0 {
 			t.Errorf("problem = %q/%d ext=%v, want base 500", code, status, ext)
 		}
 	case <-time.After(givenUpHangTimeout):

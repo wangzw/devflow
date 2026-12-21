@@ -195,8 +195,8 @@ func TestEventsNoWaitDoesNotRecordMeter(t *testing.T) {
 
 		_, err := env.svc.Events(ctx, EventsRequest{Target: "main", Wait: "31"})
 		code, status, _ := eventsTestProblem(t, err)
-		if code != "urn:merge-train:invalid-request" || status != 400 {
-			t.Fatalf("error = %s status %d, want invalid-request 400", code, status)
+		if code != "urn:devflow:invalid-argument" || status != 400 {
+			t.Fatalf("error = %s status %d, want invalid-argument 400", code, status)
 		}
 		if got := meter.Total(); got != 0 {
 			t.Errorf("meter total = %v, want 0", got)

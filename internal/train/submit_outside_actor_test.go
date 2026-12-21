@@ -302,11 +302,11 @@ func TestSubmitUrgentCancelDoesNotWaitForValidation(t *testing.T) {
 	if perr.Title != "base is not an insert point" {
 		t.Errorf("urgent submit problem title = %q, want base is not an insert point", perr.Title)
 	}
-	points := submitExtStrings(t, perr.Ext, "insert_points")
+	points := submitExtStrings(t, perr.Extensions, "insert_points")
 	if !submitStringsEqual(points, []string{base}) {
 		t.Errorf("insert_points = %v, want [%s]", points, base)
 	}
-	if got := submitExtString(t, perr.Ext, "next_base"); got != base {
+	if got := submitExtString(t, perr.Extensions, "next_base"); got != base {
 		t.Errorf("next_base = %q, want %q", got, base)
 	}
 	if count := submitTestCount(t, env.db, "train_segments"); count != 1 {
@@ -468,10 +468,10 @@ func TestSubmitConcurrentDifferentBranchesRecheckNextBase(t *testing.T) {
 	if perr.Title != "base is stale" {
 		t.Errorf("conflict title = %q, want base is stale", perr.Title)
 	}
-	if got := submitExtString(t, perr.Ext, "next_base"); got != winnerHead {
+	if got := submitExtString(t, perr.Extensions, "next_base"); got != winnerHead {
 		t.Errorf("conflict next_base = %q, want winner head %q", got, winnerHead)
 	}
-	if got := submitExtString(t, perr.Ext, "current_target_head"); got != base {
+	if got := submitExtString(t, perr.Extensions, "current_target_head"); got != base {
 		t.Errorf("conflict current_target_head = %q, want %q", got, base)
 	}
 	if count := submitTestCount(t, env.db, "train_segments"); count != 1 {
@@ -541,7 +541,7 @@ func TestSubmitCapacityLastSlotConcurrent(t *testing.T) {
 	if perr.Title != "base is stale" {
 		t.Errorf("capacity loser title = %q, want base is stale", perr.Title)
 	}
-	if got := submitExtString(t, perr.Ext, "next_base"); got != winnerHead {
+	if got := submitExtString(t, perr.Extensions, "next_base"); got != winnerHead {
 		t.Errorf("capacity loser next_base = %q, want winner head %q", got, winnerHead)
 	}
 	open, err := env.svc.store.openSegments(env.db, env.svc.repoKey(), "main")
@@ -750,10 +750,10 @@ func TestSubmitStateChangedBeforeWriteTransaction(t *testing.T) {
 		if perr.Title != "base is stale" {
 			t.Errorf("problem title = %q, want base is stale", perr.Title)
 		}
-		if got := submitExtString(t, perr.Ext, "next_base"); got != branchB {
+		if got := submitExtString(t, perr.Extensions, "next_base"); got != branchB {
 			t.Errorf("next_base = %q, want %q", got, branchB)
 		}
-		if got := submitExtString(t, perr.Ext, "current_target_head"); got != base {
+		if got := submitExtString(t, perr.Extensions, "current_target_head"); got != base {
 			t.Errorf("current_target_head = %q, want %q", got, base)
 		}
 		if count := submitTestCount(t, env.db, "train_segments"); count != 1 {
@@ -804,7 +804,7 @@ func TestSubmitStateChangedBeforeWriteTransaction(t *testing.T) {
 		if perr.Title != "base is not an insert point" {
 			t.Errorf("problem title = %q, want base is not an insert point", perr.Title)
 		}
-		points := submitExtStrings(t, perr.Ext, "insert_points")
+		points := submitExtStrings(t, perr.Extensions, "insert_points")
 		if !submitStringsEqual(points, []string{base}) {
 			t.Errorf("insert_points = %v, want [%s]", points, base)
 		}

@@ -52,7 +52,7 @@ func (g *wi5TriggerGitHub) InProgressJobs(context.Context) (int, error) {
 
 // wi5RequireProblemCode checks the shared error code suffix and HTTP status
 // through the Problem() carrier implemented by both error contracts.
-func wi5RequireProblemCode(t *testing.T, err error, wantCode string, wantStatus int) {
+func wi5RequireProblemCode(t *testing.T, err error, wantCode apperr.Code, wantStatus int) {
 	t.Helper()
 	if err == nil {
 		t.Fatalf("error = nil, want %s (%d)", wantCode, wantStatus)
@@ -71,7 +71,7 @@ func wi5RequireProblemCode(t *testing.T, err error, wantCode string, wantStatus 
 			break
 		}
 	}
-	if problem.Status != wantStatus || code != wantCode {
+	if problem.Status != wantStatus || code != string(wantCode) {
 		t.Fatalf("problem = %d %q (code %q), want %d %q", problem.Status, problem.Type, code, wantStatus, wantCode)
 	}
 }
@@ -282,7 +282,7 @@ func TestSyncDuringTargetMissingCleanupUsesNewActor(t *testing.T) {
 			if outcome.err == nil {
 				t.Fatalf("Sync succeeded with %+v, want 404 target branch does not exist", outcome.resp)
 			}
-			wi5RequireProblemCode(t, outcome.err, string(apperr.NotFound), http.StatusNotFound)
+			wi5RequireProblemCode(t, outcome.err, apperr.NotFound, http.StatusNotFound)
 			if calls := stopTickBranchHeadCount(env.gh, "main"); calls != 1 {
 				t.Errorf("target head reads = %d, want 1 (no GitHub read after target missing)", calls)
 			}

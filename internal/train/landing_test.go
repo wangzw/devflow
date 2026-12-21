@@ -16,6 +16,7 @@ import (
 
 	speedhttp "github.com/vislake/speed/pkg/http"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
 )
@@ -815,7 +816,7 @@ func TestLandRecordFailurePaths(t *testing.T) {
 		wantKind     string
 		wantConflict string
 		wantStatus   int
-		wantCode     string
+		wantCode     apperr.Code
 	}{
 		{
 			name:         "conflict with remote head",
@@ -838,21 +839,21 @@ func TestLandRecordFailurePaths(t *testing.T) {
 			pushErr:    &github.Error{Kind: github.BranchProtected, Status: 422, Message: "protected"},
 			wantKind:   "branch-protected",
 			wantStatus: 409,
-			wantCode:   "branch-protected",
+			wantCode:   apperr.BranchProtected,
 		},
 		{
 			name:       "auth error",
 			pushErr:    &github.Error{Kind: github.Auth, Status: 403, Message: "Forbidden"},
 			wantKind:   "auth-error",
 			wantStatus: 502,
-			wantCode:   "auth-error",
+			wantCode:   apperr.AuthError,
 		},
 		{
 			name:       "not found",
 			pushErr:    &github.Error{Kind: github.NotFound, Status: 404, Message: "missing"},
 			wantKind:   "not-found",
 			wantStatus: 404,
-			wantCode:   "not-found",
+			wantCode:   apperr.NotFound,
 		},
 		{
 			name:     "rate limited",
@@ -1353,7 +1354,7 @@ func TestCompleteLandingIdempotentAndCleanupActions(t *testing.T) {
 		_, err := actor.commit(context.Background(), func(tx *gorm.DB, b *eventBatch) error {
 			return completeLandingTx(context.Background(), env.svc, act, tx, env.repo, "main", seg.ID, tickTestBase, b)
 		})
-		tickTestRequireProblem(t, err, 409, "invalid-state")
+		tickTestRequireProblem(t, err, 409, apperr.InvalidState)
 		if got := env.loadSegment(seg.ID); got.State != "checking" || got.Ended != nil {
 			t.Errorf("segment = %+v, want unchanged", got)
 		}
