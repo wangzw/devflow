@@ -345,6 +345,15 @@ func rfWindowSpans(f *judgeFixture, w rfWindow, now time.Time) ([]rfSpan, bool) 
 						add(s.From, s.To)
 					}
 				}
+				if it.Kind == ledger.KindUnit {
+					// Evaluate the timeline just past now so spans still open at now
+					// reach add past now and mark the window paused; add clips them back.
+					in := f.in
+					in.Now = now.Add(time.Nanosecond)
+					for _, s := range timingUnitStartBlocked(in, w.rule, it) {
+						add(s.from, s.to)
+					}
+				}
 			}
 		}
 	}
@@ -2493,4 +2502,647 @@ func TestRulesFileFlowContentFilled(t *testing.T) {
 	rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: c1})
 	rfSyncUnitIssue(f, unit)
 	rfCheckClean(t, f, h, "complete content")
+}
+
+func rfWithinRule(t *testing.T, r *rules.Rules, after string, kind ledger.Kind, expect []string, tell ...rules.Role) rules.Within {
+	t.Helper()
+	want := withinWant{after: after, expect: expect, tell: tell}
+	if kind != "" {
+		want.kinds = []ledger.Kind{kind}
+	}
+	return r.Within[mustFindWithin(t, r, want)]
+}
+
+// rfEndedTargetWorkItem returns an unfinished work item under a withdrawn unit.
+// It can be the target of unmet dependencies without adding another timed item.
+func rfEndedTargetWorkItem(f *judgeFixture) ledger.ItemID {
+	unit := f.item(ledger.KindUnit, 0, 0, "Ended prerequisite unit")
+	rfMarkCreated(f, unit, "record the prerequisite")
+	f.record(unit, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "prerequisite no longer active"})
+	return f.item(ledger.KindWorkItem, unit, 0, "Prerequisite work item")
+}
+
+func rfAddStartDep(f *judgeFixture, waiter, on ledger.ItemID, until ledger.Event, at time.Time) {
+	dep := ledger.Dependency{On: on, Until: until, Blocks: ledger.StepStart, Met: false, Reason: "wait for prerequisite"}
+	f.in.Deps[waiter] = append(f.in.Deps[waiter], dep)
+	f.in.Blocking[waiter] = &ledger.Blocking{
+		Step:         ledger.StepStart,
+		Dependencies: append([]ledger.Dependency(nil), f.in.Deps[waiter]...),
+		Since:        at,
+	}
+	if f.in.Blocked[waiter] == nil {
+		f.in.Blocked[waiter] = map[ledger.Step][]ledger.Span{}
+	}
+	if len(f.in.Blocked[waiter][ledger.StepStart]) == 0 {
+		f.in.Blocked[waiter][ledger.StepStart] = []ledger.Span{{From: at}}
+	}
+}
+
+func rfAddBoardDep(f *judgeFixture, waiter, on ledger.ItemID, until ledger.Event, at time.Time) {
+	dep := ledger.Dependency{On: on, Until: until, Blocks: ledger.StepBoard, Met: false, Reason: "wait for prerequisite to board"}
+	f.in.Deps[waiter] = append(f.in.Deps[waiter], dep)
+	f.in.Blocking[waiter] = &ledger.Blocking{
+		Step:         ledger.StepBoard,
+		Dependencies: append([]ledger.Dependency(nil), f.in.Deps[waiter]...),
+		Since:        at,
+	}
+	if f.in.Blocked[waiter] == nil {
+		f.in.Blocked[waiter] = map[ledger.Step][]ledger.Span{}
+	}
+	f.in.Blocked[waiter][ledger.StepBoard] = append(f.in.Blocked[waiter][ledger.StepBoard], ledger.Span{From: at})
+}
+
+func rfMeetDeps(f *judgeFixture, id ledger.ItemID, at time.Time) {
+	deps := f.in.Deps[id]
+	for i := range deps {
+		deps[i].Met = true
+	}
+	f.in.Deps[id] = deps
+	f.in.Blocking[id] = nil
+	for step, spans := range f.in.Blocked[id] {
+		for i := range spans {
+			if spans[i].To.IsZero() || spans[i].To.After(at) {
+				spans[i].To = at
+			}
+		}
+		f.in.Blocked[id][step] = spans
+	}
+}
+
+func rfRequireCleanNow(t *testing.T, f *judgeFixture, label string) {
+	t.Helper()
+	rfRequireClean(t, label, rfJudgeAtCurrent(f, nil))
+}
+
+func rfRequireGapOnly(t *testing.T, f *judgeFixture, label string, unit ledger.ItemID) candidate {
+	t.Helper()
+	j := rfJudgeAtCurrent(f, nil)
+	rfRequireSingleFlow(t, f, j, label, KindUnitStartDependencyGap, fmt.Sprintf("item/%d", unit), unit, []rules.Role{rules.RoleOwner})
+	return j.Flow.Found[0]
+}
+
+func rfFlowTest351Fixture(t *testing.T, r *rules.Rules) (*judgeFixture, ledger.ItemID, []ledger.ItemID, ledger.ItemID) {
+	t.Helper()
+	f := newJudgeFixture(rfNow())
+	f.in.Rules = r
+	target := rfEndedTargetWorkItem(f)
+	unit := rfNewUnit(f, 351, "Complete unit")
+	wis := make([]ledger.ItemID, 6)
+	for i := range wis {
+		wis[i] = f.item(ledger.KindWorkItem, unit, 0, fmt.Sprintf("WI%d", i+1))
+	}
+	for _, wi := range wis[:5] {
+		rfAddStartDep(f, wi, target, ledger.EventLanded, f.in.Now)
+	}
+	return f, unit, wis, target
+}
+
+// TestRulesFileFlowUnitStartActual351AndFullBlocked checks the real #351
+// unblocked WI6 shape against the synthetic full-blocked variant with the
+// shipped rules file.
+func TestRulesFileFlowUnitStartActual351AndFullBlocked(t *testing.T) {
+	t.Parallel()
+	r := loadRulesFile(t)
+	dispatchRule := rfWithinRule(t, r, string(ledger.EventDispatched), ledger.KindUnit, []string{string(ledger.EventStarted)}, rules.RoleOwner, rules.RoleAssignee)
+	limit := rfEffectiveLimit(dispatchRule)
+
+	t.Run("actual 351 shape has unblocked work item", func(t *testing.T) {
+		t.Parallel()
+		f, unit, _, _ := rfFlowTest351Fixture(t, r)
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		rfSyncUnitIssue(f, unit)
+		rfRequireCleanNow(t, f, "actual 351 dispatched")
+		f.advance(limit)
+		rfRequireCleanNow(t, f, "actual 351 at dispatch limit")
+		f.advance(time.Minute)
+		rfRequireOverdue(t, f, "actual 351 past dispatch limit", []rfOverdueWant{{rule: dispatchRule, item: unit}})
+	})
+
+	t.Run("full blocked variant", func(t *testing.T) {
+		t.Parallel()
+		f, unit, wis, _ := rfFlowTest351Fixture(t, r)
+		rfAddStartDep(f, wis[5], wis[4], ledger.EventCompleted, f.in.Now)
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		rfSyncUnitIssue(f, unit)
+		first := rfRequireGapOnly(t, f, "full blocked dispatched", unit)
+		if !strings.Contains(first.Text, "all 6 active work items") {
+			t.Errorf("Text = %q, want all 6 active work items", first.Text)
+		}
+		f.advance(limit)
+		rfRequireGapOnly(t, f, "full blocked at dispatch limit", unit)
+		f.advance(time.Minute)
+		rfRequireGapOnly(t, f, "full blocked past dispatch limit", unit)
+		f.advance(limit)
+		rfRequireGapOnly(t, f, "full blocked well past dispatch limit", unit)
+
+		at := f.in.Now
+		for _, wi := range wis {
+			rfMeetDeps(f, wi, at)
+		}
+		rfRequireCleanNow(t, f, "full blocked dependencies met")
+		before := f.in.Now
+		if delta := rfAdvanceToCurrentLimit(t, f); delta <= 0 {
+			t.Fatalf("rfAdvanceToCurrentLimit advanced %v after dependencies met, want positive", delta)
+		}
+		if !f.in.Now.After(before) {
+			t.Fatalf("now = %v, want after %v", f.in.Now, before)
+		}
+		rfRequireCleanNow(t, f, "full blocked after flow model advance")
+		f.advance(at.Add(limit + time.Minute).Sub(f.in.Now))
+		rfRequireOverdue(t, f, "full blocked past resumed limit", []rfOverdueWant{{rule: dispatchRule, item: unit}})
+	})
+}
+
+// TestRulesFileFlowUnitStartWithdrawAndReplan checks historical blocked spans,
+// withdrawals, Replanned and unit start dependencies with the shipped rules file.
+func TestRulesFileFlowUnitStartWithdrawAndReplan(t *testing.T) {
+	t.Parallel()
+	r := loadRulesFile(t)
+	dispatchRule := rfWithinRule(t, r, string(ledger.EventDispatched), ledger.KindUnit, []string{string(ledger.EventStarted)}, rules.RoleOwner, rules.RoleAssignee)
+	limit := rfEffectiveLimit(dispatchRule)
+
+	t.Run("withdraw blocked work item keeps anomaly and history", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		target := rfEndedTargetWorkItem(f)
+		unit := rfNewUnit(f, 351, "Unit with blocked work items")
+		wi1 := f.item(ledger.KindWorkItem, unit, 0, "Blocked work item 1")
+		wi2 := f.item(ledger.KindWorkItem, unit, 0, "Blocked work item 2")
+		rfAddStartDep(f, wi1, target, ledger.EventLanded, f.in.Now)
+		rfAddStartDep(f, wi2, target, ledger.EventLanded, f.in.Now)
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		rfSyncUnitIssue(f, unit)
+		rfRequireGapOnly(t, f, "two blocked work items dispatched", unit)
+		f.advance(2*limit + time.Minute)
+		before := rfRequireGapOnly(t, f, "two blocked work items past limit", unit)
+		rfRecord(f, wi2, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "no longer needed"})
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventReplanned, Reason: "drop withdrawn work item from plan"})
+		rfSyncUnitIssue(f, unit)
+		after := rfRequireGapOnly(t, f, "blocked work item withdrawn", unit)
+		if after.Basis == before.Basis {
+			t.Errorf("Basis = %q, want changed after withdrawal", after.Basis)
+		}
+		f.advance(limit)
+		rfRequireGapOnly(t, f, "remaining blocked work item past limit", unit)
+		at := f.in.Now
+		rfMeetDeps(f, wi1, at)
+		rfRequireCleanNow(t, f, "remaining work item unblocked")
+		f.advance(limit)
+		rfRequireCleanNow(t, f, "remaining work item at limit")
+		f.advance(time.Minute)
+		rfRequireOverdue(t, f, "remaining work item past limit", []rfOverdueWant{{rule: dispatchRule, item: unit}})
+	})
+
+	t.Run("withdraw unblocked work item pauses only after withdrawal", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		target := rfEndedTargetWorkItem(f)
+		unit := rfNewUnit(f, 351, "Unit with one startable work item")
+		blocked := f.item(ledger.KindWorkItem, unit, 0, "Blocked work item")
+		free := f.item(ledger.KindWorkItem, unit, 0, "Startable work item")
+		rfAddStartDep(f, blocked, target, ledger.EventLanded, f.in.Now)
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		rfSyncUnitIssue(f, unit)
+		rfRequireCleanNow(t, f, "startable work item dispatched")
+		elapsedBefore := limit / 2
+		f.advance(elapsedBefore)
+		rfRequireCleanNow(t, f, "before withdrawing startable item")
+		rfRecord(f, free, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "no longer needed"})
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventReplanned, Reason: "drop withdrawn work item from plan"})
+		rfSyncUnitIssue(f, unit)
+		rfRequireGapOnly(t, f, "after withdrawing startable item", unit)
+		f.advance(2 * limit)
+		rfRequireGapOnly(t, f, "paused after withdrawal", unit)
+		at := f.in.Now
+		rfMeetDeps(f, blocked, at)
+		rfRequireCleanNow(t, f, "blocked item unblocked")
+		f.advance(limit - elapsedBefore)
+		rfRequireCleanNow(t, f, "at resumed limit")
+		f.advance(time.Minute)
+		rfRequireOverdue(t, f, "past resumed limit", []rfOverdueWant{{rule: dispatchRule, item: unit}})
+	})
+
+	t.Run("replanned updates basis and unit dependency clears anomaly", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		target := rfEndedTargetWorkItem(f)
+		unit := rfNewUnit(f, 351, "Unit replanned while blocked")
+		wi1 := f.item(ledger.KindWorkItem, unit, 0, "Blocked work item 1")
+		wi2 := f.item(ledger.KindWorkItem, unit, 0, "Blocked work item 2")
+		rfAddStartDep(f, wi1, target, ledger.EventLanded, f.in.Now)
+		rfAddStartDep(f, wi2, target, ledger.EventLanded, f.in.Now)
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		rfSyncUnitIssue(f, unit)
+		f.advance(limit + time.Minute)
+		before := rfRequireGapOnly(t, f, "blocked before replanned", unit)
+
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventReplanned, Note: "adjust plan"})
+		rfSyncUnitIssue(f, unit)
+		after := rfRequireGapOnly(t, f, "blocked after replanned", unit)
+		if after.Basis == before.Basis {
+			t.Errorf("Basis = %q, want changed after Replanned", after.Basis)
+		}
+		stored, err := encodeBasis(before.Basis, before.Tips)
+		if err != nil {
+			t.Fatalf("encodeBasis: %v", err)
+		}
+		changed, err := basisChanged(after, &stored)
+		if err != nil || !changed {
+			t.Errorf("basisChanged(after, stored) = %v, %v; want true, nil", changed, err)
+		}
+		same, err := basisChanged(before, &stored)
+		if err != nil || same {
+			t.Errorf("basisChanged(before, stored) = %v, %v; want false, nil", same, err)
+		}
+		dismissedAt := f.in.Now.Add(-time.Minute)
+		row := anomalyRow{
+			ID:             1,
+			ProjectID:      f.in.Project.ID,
+			Kind:           KindUnitStartDependencyGap,
+			Key:            after.Key,
+			Since:          dismissedAt,
+			Text:           before.Text,
+			Basis:          stored,
+			DismissedAt:    &dismissedAt,
+			DismissedBasis: &stored,
+		}
+		actions, err := compareList(listInput{Now: f.in.Now, Project: f.in.Project.ID, Rows: []anomalyRow{row}, Result: judgement{Found: []candidate{before}}})
+		if err != nil {
+			t.Fatalf("compareList dismissed same basis: %v", err)
+		}
+		if len(actions) != 1 || actions[0].Action != listKeep {
+			t.Errorf("dismissed same basis actions = %+v, want keep", actions)
+		}
+		actions, err = compareList(listInput{Now: f.in.Now, Project: f.in.Project.ID, Rows: []anomalyRow{row}, Result: judgement{Found: []candidate{after}}})
+		if err != nil {
+			t.Fatalf("compareList dismissed changed basis: %v", err)
+		}
+		if len(actions) != 2 || actions[0].Action != listClear || actions[1].Action != listCreateRaise {
+			t.Errorf("dismissed changed basis actions = %+v, want clear and re-raise", actions)
+		}
+
+		at := f.in.Now
+		rfAddStartDep(f, unit, target, ledger.EventLanded, at)
+		rfRequireCleanNow(t, f, "unit start dependency added")
+		f.advance(2 * limit)
+		rfRequireCleanNow(t, f, "unit and work items still blocked")
+		at = f.in.Now
+		rfMeetDeps(f, wi1, at)
+		rfMeetDeps(f, wi2, at)
+		rfMeetDeps(f, unit, at)
+		rfRequireCleanNow(t, f, "all dependencies met")
+		f.advance(limit)
+		rfRequireCleanNow(t, f, "at resumed limit")
+		f.advance(time.Minute)
+		rfRequireOverdue(t, f, "past resumed limit", []rfOverdueWant{{rule: dispatchRule, item: unit}})
+	})
+}
+
+// TestRulesFileFlowUnitStartStarted checks started -> submitted timing and
+// anomaly clearing with the shipped rules file.
+func TestRulesFileFlowUnitStartStarted(t *testing.T) {
+	t.Parallel()
+	r := loadRulesFile(t)
+	unitRule := rfWithinRule(t, r, string(ledger.EventStarted), ledger.KindUnit, []string{string(ledger.EventSubmitted)}, rules.RoleAssignee)
+	wiRule := rfWithinRule(t, r, string(ledger.EventStarted), ledger.KindWorkItem, []string{string(ledger.EventCompleted)}, rules.RoleAssignee)
+	unitLimit := rfEffectiveLimit(unitRule)
+	wiLimit := rfEffectiveLimit(wiRule)
+
+	t.Run("started with zero started work items pauses until item starts", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		target := rfEndedTargetWorkItem(f)
+		unit := rfNewUnit(f, 351, "Started unit with blocked work items")
+		wi1 := f.item(ledger.KindWorkItem, unit, 0, "Blocked work item 1")
+		wi2 := f.item(ledger.KindWorkItem, unit, 0, "Blocked work item 2")
+		rfAddStartDep(f, wi1, target, ledger.EventLanded, f.in.Now)
+		rfAddStartDep(f, wi2, target, ledger.EventLanded, f.in.Now)
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		rfSyncUnitIssue(f, unit)
+		rfRequireGapOnly(t, f, "dispatched with blocked work items", unit)
+		f.advance(unitLimit + time.Minute)
+		rfRequireGapOnly(t, f, "still dispatched with blocked work items", unit)
+
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		rfSyncUnitIssue(f, unit)
+		rfRequireGapOnly(t, f, "unit started with zero work items started", unit)
+		f.advance(unitLimit)
+		rfRequireGapOnly(t, f, "unit started paused at limit", unit)
+		f.advance(time.Minute)
+		rfRequireGapOnly(t, f, "unit started paused past limit", unit)
+		f.advance(30 * time.Minute)
+		rfRequireGapOnly(t, f, "unit started paused longer", unit)
+
+		at := f.in.Now
+		rfMeetDeps(f, wi1, at)
+		rfRecord(f, wi1, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		rfRequireCleanNow(t, f, "work item started clears gap")
+		minLimit := unitLimit
+		if wiLimit < minLimit {
+			minLimit = wiLimit
+		}
+		maxLimit := unitLimit
+		if wiLimit > maxLimit {
+			maxLimit = wiLimit
+		}
+		f.advance(minLimit)
+		rfRequireCleanNow(t, f, "historical pause retained at limit")
+		f.advance(maxLimit - minLimit + time.Minute)
+		rfRequireOverdue(t, f, "past limit after work item started", []rfOverdueWant{
+			{rule: unitRule, item: unit},
+			{rule: wiRule, item: wi1},
+		})
+	})
+
+	t.Run("started after work item completed pauses remaining blocked items", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		target := rfEndedTargetWorkItem(f)
+		unit := rfNewUnit(f, 351, "Complete unit")
+		wis := make([]ledger.ItemID, 6)
+		for i := range wis {
+			wis[i] = f.item(ledger.KindWorkItem, unit, 0, fmt.Sprintf("WI%d", i+1))
+		}
+		for _, wi := range wis[2:5] {
+			rfAddStartDep(f, wi, target, ledger.EventLanded, f.in.Now)
+		}
+		rfAddStartDep(f, wis[5], wis[4], ledger.EventCompleted, f.in.Now)
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		rfSyncUnitIssue(f, unit)
+		rfRequireCleanNow(t, f, "synthetic 351 dispatched with startable work items")
+
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		rfRecord(f, wis[0], ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		rfRecord(f, wis[1], ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		rfSyncUnitIssue(f, unit)
+		rfRequireCleanNow(t, f, "unit and two work items started")
+		f.advance(10 * time.Minute)
+		rfRecord(f, wis[0], ledger.EventRecord{Event: ledger.EventCompleted})
+		rfRequireCleanNow(t, f, "first work item completed with second in progress")
+		f.advance(10 * time.Minute)
+		rfRecord(f, wis[1], ledger.EventRecord{Event: ledger.EventCompleted})
+		rfRequireCleanNow(t, f, "remaining blocked items after prior progress")
+		f.advance(unitLimit)
+		rfRequireCleanNow(t, f, "started to submitted paused while remaining items blocked")
+
+		at := f.in.Now
+		for _, wi := range wis[2:] {
+			rfMeetDeps(f, wi, at)
+		}
+		rfRequireCleanNow(t, f, "remaining blocked items unblocked")
+		elapsed := 20 * time.Minute
+		f.advance(unitLimit - elapsed)
+		rfRequireCleanNow(t, f, "unit at resumed limit")
+		f.advance(time.Minute)
+		rfRequireOverdue(t, f, "unit past resumed limit", []rfOverdueWant{{rule: unitRule, item: unit}})
+	})
+
+	t.Run("started with in-progress work item times normally", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		target := rfEndedTargetWorkItem(f)
+		unit := rfNewUnit(f, 351, "Started unit with in-progress work item")
+		w1 := f.item(ledger.KindWorkItem, unit, 0, "In-progress work item")
+		w2 := f.item(ledger.KindWorkItem, unit, 0, "Blocked work item")
+		rfAddStartDep(f, w2, target, ledger.EventLanded, f.in.Now)
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		rfRecord(f, w1, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		rfSyncUnitIssue(f, unit)
+		rfRequireCleanNow(t, f, "unit and in-progress work item started")
+		minLimit := unitLimit
+		if wiLimit < minLimit {
+			minLimit = wiLimit
+		}
+		maxLimit := unitLimit
+		if wiLimit > maxLimit {
+			maxLimit = wiLimit
+		}
+		f.advance(minLimit)
+		rfRequireCleanNow(t, f, "in-progress work item at limit")
+		f.advance(maxLimit - minLimit + time.Minute)
+		rfRequireOverdue(t, f, "in-progress work item past limit", []rfOverdueWant{
+			{rule: unitRule, item: unit},
+			{rule: wiRule, item: w1},
+		})
+	})
+
+	t.Run("started with startable work item times normally", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		target := rfEndedTargetWorkItem(f)
+		unit := rfNewUnit(f, 351, "Started unit with startable work item")
+		f.item(ledger.KindWorkItem, unit, 0, "Startable work item")
+		w2 := f.item(ledger.KindWorkItem, unit, 0, "Blocked work item")
+		rfAddStartDep(f, w2, target, ledger.EventLanded, f.in.Now)
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		rfSyncUnitIssue(f, unit)
+		rfRequireCleanNow(t, f, "unit started with startable work item")
+		f.advance(unitLimit)
+		rfRequireCleanNow(t, f, "startable work item at limit")
+		f.advance(time.Minute)
+		rfRequireOverdue(t, f, "startable work item past limit", []rfOverdueWant{{rule: unitRule, item: unit}})
+	})
+
+	t.Run("started with no active work items times normally", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		unit := rfNewUnit(f, 351, "Started unit without active work items")
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		rfSyncUnitIssue(f, unit)
+		rfRequireCleanNow(t, f, "unit started without work items")
+		f.advance(unitLimit)
+		rfRequireCleanNow(t, f, "no active work items at limit")
+		f.advance(time.Minute)
+		rfRequireOverdue(t, f, "no active work items past limit", []rfOverdueWant{{rule: unitRule, item: unit}})
+	})
+}
+
+// TestRulesFileFlowUnitStartBoundaries checks partial, empty, chained and
+// unit-dependency boundary cases with the shipped rules file.
+func TestRulesFileFlowUnitStartBoundaries(t *testing.T) {
+	t.Parallel()
+	r := loadRulesFile(t)
+	dispatchRule := rfWithinRule(t, r, string(ledger.EventDispatched), ledger.KindUnit, []string{string(ledger.EventStarted)}, rules.RoleOwner, rules.RoleAssignee)
+	limit := rfEffectiveLimit(dispatchRule)
+
+	t.Run("partial blocked work items time normally", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		target := rfEndedTargetWorkItem(f)
+		unit := rfNewUnit(f, 351, "Unit with one startable item")
+		blocked := f.item(ledger.KindWorkItem, unit, 0, "Blocked work item")
+		f.item(ledger.KindWorkItem, unit, 0, "Startable work item")
+		rfAddStartDep(f, blocked, target, ledger.EventLanded, f.in.Now)
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		rfSyncUnitIssue(f, unit)
+		rfRequireCleanNow(t, f, "partial blocked dispatched")
+		f.advance(limit)
+		rfRequireCleanNow(t, f, "partial blocked at limit")
+		f.advance(time.Minute)
+		rfRequireOverdue(t, f, "partial blocked past limit", []rfOverdueWant{{rule: dispatchRule, item: unit}})
+	})
+
+	t.Run("no work items", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		unit := rfNewUnit(f, 351, "Unit with no work items")
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		rfSyncUnitIssue(f, unit)
+		rfRequireCleanNow(t, f, "no work items dispatched")
+		f.advance(limit)
+		rfRequireCleanNow(t, f, "no work items at limit")
+		f.advance(time.Minute)
+		rfRequireOverdue(t, f, "no work items past limit", []rfOverdueWant{{rule: dispatchRule, item: unit}})
+	})
+
+	for _, tc := range []struct {
+		name string
+		end  func(*judgeFixture, ledger.ItemID)
+	}{
+		{
+			name: "all work items withdrawn",
+			end: func(f *judgeFixture, wi ledger.ItemID) {
+				rfRecord(f, wi, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "no longer needed"})
+			},
+		},
+		{
+			name: "all work items completed",
+			end: func(f *judgeFixture, wi ledger.ItemID) {
+				rfRecord(f, wi, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+				rfRecord(f, wi, ledger.EventRecord{Event: ledger.EventCompleted})
+			},
+		},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newJudgeFixture(rfNow())
+			f.in.Rules = r
+			target := rfEndedTargetWorkItem(f)
+			unit := rfNewUnit(f, 351, "Unit with ended work items")
+			w1 := f.item(ledger.KindWorkItem, unit, 0, "Ended work item 1")
+			w2 := f.item(ledger.KindWorkItem, unit, 0, "Ended work item 2")
+			rfAddStartDep(f, w1, target, ledger.EventLanded, f.in.Now)
+			rfAddStartDep(f, w2, target, ledger.EventLanded, f.in.Now)
+			tc.end(f, w1)
+			tc.end(f, w2)
+			rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+			rfSyncUnitIssue(f, unit)
+			rfRequireCleanNow(t, f, tc.name+" dispatched")
+			f.advance(limit)
+			rfRequireCleanNow(t, f, tc.name+" at limit")
+			f.advance(time.Minute)
+			rfRequireOverdue(t, f, tc.name+" past limit", []rfOverdueWant{{rule: dispatchRule, item: unit}})
+		})
+	}
+
+	t.Run("chained start dependencies", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		target := rfEndedTargetWorkItem(f)
+		unit := rfNewUnit(f, 351, "Unit with chained work items")
+		w1 := f.item(ledger.KindWorkItem, unit, 0, "Blocked work item 1")
+		w2 := f.item(ledger.KindWorkItem, unit, 0, "Blocked work item 2")
+		w3 := f.item(ledger.KindWorkItem, unit, 0, "Blocked work item 3")
+		rfAddStartDep(f, w1, target, ledger.EventLanded, f.in.Now)
+		rfAddStartDep(f, w2, w1, ledger.EventCompleted, f.in.Now)
+		rfAddStartDep(f, w3, w2, ledger.EventCompleted, f.in.Now)
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		rfSyncUnitIssue(f, unit)
+		rfRequireGapOnly(t, f, "chain dispatched", unit)
+		f.advance(limit)
+		rfRequireGapOnly(t, f, "chain at limit", unit)
+		f.advance(time.Minute)
+		rfRequireGapOnly(t, f, "chain past limit", unit)
+		at := f.in.Now
+		for _, wi := range []ledger.ItemID{w1, w2, w3} {
+			rfMeetDeps(f, wi, at)
+		}
+		rfRequireCleanNow(t, f, "chain dependencies met")
+		f.advance(limit)
+		rfRequireCleanNow(t, f, "chain at resumed limit")
+		f.advance(time.Minute)
+		rfRequireOverdue(t, f, "chain past resumed limit", []rfOverdueWant{{rule: dispatchRule, item: unit}})
+	})
+
+	t.Run("unit unmet start dependency suppresses gap", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		target := rfEndedTargetWorkItem(f)
+		unit := rfNewUnit(f, 351, "Unit with its own start dependency")
+		wi := f.item(ledger.KindWorkItem, unit, 0, "Blocked work item")
+		rfAddStartDep(f, wi, target, ledger.EventLanded, f.in.Now)
+		rfAddStartDep(f, unit, target, ledger.EventLanded, f.in.Now)
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		rfSyncUnitIssue(f, unit)
+		rfRequireCleanNow(t, f, "unit and work item start dependencies unmet")
+		f.advance(limit + time.Minute)
+		rfRequireCleanNow(t, f, "unit and work item blocked past dispatch limit")
+		at := f.in.Now
+		rfMeetDeps(f, unit, at)
+		rfRequireGapOnly(t, f, "unit dependency met and work item still blocked", unit)
+		f.advance(limit + time.Minute)
+		rfRequireGapOnly(t, f, "work item still blocked past dispatch limit", unit)
+		at = f.in.Now
+		rfMeetDeps(f, wi, at)
+		rfRequireCleanNow(t, f, "work item dependency met after unit dependency")
+		f.advance(limit)
+		rfRequireCleanNow(t, f, "at resumed limit")
+		f.advance(time.Minute)
+		rfRequireOverdue(t, f, "past resumed limit", []rfOverdueWant{{rule: dispatchRule, item: unit}})
+	})
+
+	for _, tc := range []struct {
+		name string
+		add  func(*judgeFixture, ledger.ItemID, ledger.ItemID, time.Time)
+	}{
+		{
+			name: "unit with only board dependency still has gap",
+			add: func(f *judgeFixture, unit, target ledger.ItemID, at time.Time) {
+				rfAddBoardDep(f, unit, target, ledger.EventLanded, at)
+			},
+		},
+		{
+			name: "unit with met start dependency still has gap",
+			add: func(f *judgeFixture, unit, target ledger.ItemID, at time.Time) {
+				f.in.Deps[unit] = append(f.in.Deps[unit], ledger.Dependency{
+					On: target, Until: ledger.EventLanded, Blocks: ledger.StepStart, Met: true, Reason: "already satisfied",
+				})
+			},
+		},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newJudgeFixture(rfNow())
+			f.in.Rules = r
+			target := rfEndedTargetWorkItem(f)
+			unit := rfNewUnit(f, 351, "Unit with blocked work items")
+			w1 := f.item(ledger.KindWorkItem, unit, 0, "Blocked work item 1")
+			w2 := f.item(ledger.KindWorkItem, unit, 0, "Blocked work item 2")
+			rfAddStartDep(f, w1, target, ledger.EventLanded, f.in.Now)
+			rfAddStartDep(f, w2, target, ledger.EventLanded, f.in.Now)
+			tc.add(f, unit, target, f.in.Now)
+			rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+			rfSyncUnitIssue(f, unit)
+			rfRequireGapOnly(t, f, tc.name+" dispatched", unit)
+			f.advance(limit + time.Minute)
+			rfRequireGapOnly(t, f, tc.name+" past dispatch limit", unit)
+		})
+	}
 }
