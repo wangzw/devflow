@@ -287,8 +287,9 @@ func TestCredentialNewCredentialClearsState(t *testing.T) {
 func TestCredentialUnchangedOrFailedRefreshKeepsState(t *testing.T) {
 	t.Parallel()
 
-	start := time.Unix(1700000000, 0)
+	var requests atomic.Int32
 	handler := func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Retry-After", "30")
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -296,19 +297,32 @@ func TestCredentialUnchangedOrFailedRefreshKeepsState(t *testing.T) {
 	}
 	f := newCredentialsFixture(t, "ok", credentialOldToken+"\n")
 	h, creds := credentialTestHarness(t, f, handler, nil)
-	view := h.factory.View("main")
-	if _, err := view.BranchHead(context.Background(), "main"); err == nil {
-		t.Fatal("BranchHead() error = nil, want rate-limited error")
+	if changed, refreshErr := creds.Refresh(context.Background()); refreshErr != nil || !changed {
+		t.Fatalf("Refresh() before request = (%v, %v), want (true, nil)", changed, refreshErr)
 	}
-	wantUntil := start.Add(30 * time.Second)
+	if tok := creds.Current(); tok != credentialOldToken {
+		t.Fatalf("Current() after preload = %q, want %q", tok, credentialOldToken)
+	}
+	wantUntil := h.clock.Now().Add(30 * time.Second)
+	view := h.factory.View("main")
+	sha, err := view.BranchHead(context.Background(), "main")
+	if sha != "" {
+		t.Fatalf("BranchHead() sha = %q, want empty on error", sha)
+	}
+	if kind, ok := KindOf(err); !ok || kind != RateLimited {
+		t.Fatalf("BranchHead() error = %v, want rate-limited", err)
+	}
 	before := integrationGateSnapshot(h.factory)
 	if !before.secondaryUntil.Equal(wantUntil) {
-		t.Fatalf("gate secondaryUntil = %v, want %v", before.secondaryUntil, wantUntil)
+		t.Fatalf("gate secondaryUntil = %v, want %v (BranchHead error: %v)", before.secondaryUntil, wantUntil, err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("HTTP requests = %d, want 1", got)
 	}
 	resets := credentialResetCounter(h.factory)
 
 	writeCredentialsFile(t, f.tokenFile, credentialOldToken+"\n")
-	if err := h.factory.Authenticate(context.Background()); err != nil {
+	if err = h.factory.Authenticate(context.Background()); err != nil {
 		t.Fatalf("Authenticate() same token error = %v, want nil", err)
 	}
 	if got := resets.Load(); got != 0 {
@@ -319,7 +333,7 @@ func TestCredentialUnchangedOrFailedRefreshKeepsState(t *testing.T) {
 	}
 
 	writeCredentialsFile(t, f.control, "fail")
-	err := h.factory.Authenticate(context.Background())
+	err = h.factory.Authenticate(context.Background())
 	if err == nil {
 		t.Fatal("Authenticate() failure error = nil, want auth error")
 	}
