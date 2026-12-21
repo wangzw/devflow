@@ -27,6 +27,7 @@ func TestRenderDecisionSamples(t *testing.T) {
 	wantKeys := []string{
 		"project", "id", "source", "question", "options", "choice",
 		"reason", "undo", "by", "at", "corrected_at", "item",
+		"category", "dismiss_anomaly_ids",
 	}
 	if len(raw.Decisions) != 4 {
 		t.Fatalf("walkthrough has %d decisions, want 4", len(raw.Decisions))

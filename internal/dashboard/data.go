@@ -25,6 +25,12 @@ const (
 	dataTelemetryGrace = 10 * time.Minute
 )
 
+const (
+	decisionCategoryUser             = "user"
+	decisionCategoryAgent            = "agent"
+	decisionCategoryAnomalyDismissal = "anomaly_dismissal"
+)
+
 type reader struct {
 	external      external.Service
 	session       session.Service
@@ -913,6 +919,13 @@ func (d *dataRead) loadDecisions() error {
 }
 
 func (d *dataRead) buildDecisions() (wireSlice[decisionEntry], error) {
+	dismissIDs := make(map[ledger.DecisionID][]reconcile.AnomalyID)
+	for _, entry := range d.anomalyHistory {
+		if entry.record.DismissDecision == 0 {
+			continue
+		}
+		dismissIDs[entry.record.DismissDecision] = append(dismissIDs[entry.record.DismissDecision], entry.record.ID)
+	}
 	entries := make(wireSlice[decisionEntry], 0, len(d.decisions))
 	for _, decision := range d.decisions {
 		item, err := d.itemViewByID(decision.Item)
@@ -924,19 +937,28 @@ func (d *dataRead) buildDecisions() (wireSlice[decisionEntry], error) {
 			local := clock.Local(decision.CorrectedAt)
 			correctedAt = &local
 		}
+		ids := sortedUniqueAnomalyIDs(dismissIDs[decision.ID])
+		category := decisionCategoryAgent
+		if decision.Source == "user" {
+			category = decisionCategoryUser
+		} else if len(ids) > 0 {
+			category = decisionCategoryAnomalyDismissal
+		}
 		entries = append(entries, decisionEntry{
-			Project:     d.projectNames[decision.Project],
-			ID:          decision.ID,
-			Source:      decision.Source,
-			Question:    decision.Question,
-			Options:     dataStrings(decision.Options),
-			Choice:      decision.Choice,
-			Reason:      decision.Reason,
-			Undo:        decision.Undo,
-			By:          d.sessionName(decision.By),
-			At:          clock.Local(decision.At),
-			CorrectedAt: correctedAt,
-			Item:        item,
+			Project:           d.projectNames[decision.Project],
+			ID:                decision.ID,
+			Source:            decision.Source,
+			Question:          decision.Question,
+			Options:           dataStrings(decision.Options),
+			Choice:            decision.Choice,
+			Reason:            decision.Reason,
+			Undo:              decision.Undo,
+			By:                d.sessionName(decision.By),
+			At:                clock.Local(decision.At),
+			CorrectedAt:       correctedAt,
+			Item:              item,
+			Category:          category,
+			DismissAnomalyIDs: ids,
 		})
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
@@ -949,6 +971,20 @@ func (d *dataRead) buildDecisions() (wireSlice[decisionEntry], error) {
 		return entries[i].ID < entries[j].ID
 	})
 	return entries, nil
+}
+
+func sortedUniqueAnomalyIDs(ids []reconcile.AnomalyID) wireSlice[reconcile.AnomalyID] {
+	seen := make(map[reconcile.AnomalyID]bool, len(ids))
+	out := make(wireSlice[reconcile.AnomalyID], 0, len(ids))
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
 }
 
 func (d *dataRead) loadAnomalies() error {
