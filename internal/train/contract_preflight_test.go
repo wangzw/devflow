@@ -25,7 +25,7 @@ type preflightErrorContractFixture struct {
 }
 
 // preflightErrorContract is the single transition point for the error-contract
-// convergence task (#428). Base 8e37ad7 still declares non-Pause/Resume 400
+// convergence task (#428). Base 5920557 still declares non-Pause/Resume 400
 // responses through internal/problem as urn:merge-train:invalid-request, while
 // Pause and Resume already declare the shared internal/apperr.Error contract as
 // urn:devflow:invalid-argument. When #428 deletes internal/problem and moves

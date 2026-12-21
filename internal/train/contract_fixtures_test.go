@@ -270,9 +270,9 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	{
 		File: "spec_test.go", Test: "TestSpecTrainDeclaration", Layer: contractLayerDeclaration,
 		Assertions:                 "trainSpec endpoint api, prefix api, version v1 and empty scope; embedded trainOpenAPIDocument non-empty and equal to trainSpec.Document; UPDATE=1 inspects generated document; Document is valid JSON with an openapi field; ResolvePath and APIRoot values",
-		Overlaps:                   "embedded document equality overlaps TestContractGeneratedFiles, TestContractFilesMatchGenerated and TestOpenAPIDocumentMatchesGenerated; OpenAPI fields overlap generated consistency and OpenAPI structure tests",
+		Overlaps:                   "embedded document byte equality overlaps TestContractGeneratedFiles, TestContractFilesMatchGenerated and TestOpenAPIDocumentMatchesGenerated; OpenAPI fields overlap generated consistency and OpenAPI structure tests",
 		CrossLayerMirroringAllowed: true,
-		Destination:                "WI2 spec_test.go declaration; retain unique trainSpec fields, ResolvePath, APIRoot and UPDATE inspection; coordinate embedded equality to remain once in the generated consistency layer.",
+		Destination:                "WI2 spec_test.go declaration; retain unique trainSpec fields, ResolvePath, APIRoot, UPDATE inspection and the byte-equal embedded document assertion in TestSpecTrainDeclaration, mirrored in the generated consistency layer.",
 	},
 	{
 		File: "spec_test.go", Test: "TestSpecRequestAndResponseFields", Layer: contractLayerSchemaSemantics,
