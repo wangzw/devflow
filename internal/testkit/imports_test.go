@@ -22,22 +22,21 @@ import (
 const modulePath = "github.com/wangzw/devflow"
 
 const (
-	testkitImportPath            = modulePath + "/internal/testkit"
-	statsImportPath              = modulePath + "/internal/stats"
-	telemetryImportPath          = modulePath + "/internal/telemetry"
-	externalImportPath           = modulePath + "/internal/external"
-	externalGitHubImportPath     = modulePath + "/internal/external/github"
-	externalGitHubRestImportPath = modulePath + "/internal/external/github/rest"
-	externalGitImportPath        = modulePath + "/internal/external/git"
-	trainImportPath              = modulePath + "/internal/train"
-	observeImportPath            = modulePath + "/internal/observe"
-	metricsImportPath            = modulePath + "/internal/metrics"
-	problemImportPath            = modulePath + "/internal/problem"
-	modcontractImportPath        = modulePath + "/internal/modcontract"
-	versionImportPath            = modulePath + "/internal/version"
-	legacyModulePath             = "github.com/wangzw/merge-train"
-	openAPIGeneratorImportPath   = "github.com/vislake/speed/pkg/http/openapigen"
-	observeOpenAPIRelativePath   = "internal/observe/openapi"
+	testkitImportPath          = modulePath + "/internal/testkit"
+	statsImportPath            = modulePath + "/internal/stats"
+	telemetryImportPath        = modulePath + "/internal/telemetry"
+	externalImportPath         = modulePath + "/internal/external"
+	externalGitHubImportPath   = modulePath + "/internal/external/github"
+	externalGitImportPath      = modulePath + "/internal/external/git"
+	trainImportPath            = modulePath + "/internal/train"
+	observeImportPath          = modulePath + "/internal/observe"
+	metricsImportPath          = modulePath + "/internal/metrics"
+	problemImportPath          = modulePath + "/internal/problem"
+	modcontractImportPath      = modulePath + "/internal/modcontract"
+	versionImportPath          = modulePath + "/internal/version"
+	legacyModulePath           = "github.com/wangzw/merge-train"
+	openAPIGeneratorImportPath = "github.com/vislake/speed/pkg/http/openapigen"
+	observeOpenAPIRelativePath = "internal/observe/openapi"
 )
 
 // businessPackages lists the business packages from highest to lowest in the dependency order.
@@ -241,15 +240,21 @@ func checkExternalInternalAccess(pairs []importPair) []violation {
 		if isTestkitPackage(p.importer) {
 			continue
 		}
-		// The train module may import the shared GitHub REST client, but not the
-		// raw external/github or external/git packages.
-		if isPackageOrSubpackage(p.importer, trainImportPath) &&
-			isPackageOrSubpackage(p.imported, externalGitHubRestImportPath) {
+		// external owns GitHub and git access; its subpackages may use the
+		// sibling packages except that the shared github client does not depend
+		// on external/git.
+		if isPackageOrSubpackage(p.importer, externalImportPath) &&
+			(!isPackageOrSubpackage(p.importer, externalGitHubImportPath) ||
+				!isPackageOrSubpackage(p.imported, externalGitImportPath)) {
 			continue
 		}
-		restricted := isPackageOrSubpackage(p.imported, externalGitHubImportPath) ||
-			isPackageOrSubpackage(p.imported, externalGitImportPath)
-		if restricted && !isPackageOrSubpackage(p.importer, externalImportPath) {
+		// train may import the single shared github client, but not external/git.
+		if isPackageOrSubpackage(p.importer, trainImportPath) &&
+			isPackageOrSubpackage(p.imported, externalGitHubImportPath) {
+			continue
+		}
+		if isPackageOrSubpackage(p.imported, externalGitHubImportPath) ||
+			isPackageOrSubpackage(p.imported, externalGitImportPath) {
 			out = append(out, violation{ruleExternalInternal, p.importer, p.imported})
 		}
 	}
@@ -262,7 +267,7 @@ func checkOSExecRestricted(pairs []importPair) []violation {
 		if p.imported != "os/exec" {
 			continue
 		}
-		if isTestkitPackage(p.importer) || p.importer == externalGitImportPath || p.importer == externalGitHubImportPath || p.importer == externalGitHubRestImportPath {
+		if isTestkitPackage(p.importer) || p.importer == externalGitImportPath || p.importer == externalGitHubImportPath {
 			continue
 		}
 		out = append(out, violation{ruleOSExecRestricted, p.importer, p.imported})
@@ -401,7 +406,7 @@ func checkObserveOpenAPIImports(pairs []importPair) []violation {
 	return out
 }
 
-// checkGitHubErrorBoundary keeps github.Error inside the shared REST client;
+// checkGitHubErrorBoundary keeps github.Error inside the shared github client;
 // only internal/train maps its kinds to apperr.Error at the boundary.
 func checkGitHubErrorBoundary(pairs []importPair) []violation {
 	var out []violation
@@ -984,7 +989,7 @@ func TestBusinessOrderRule(t *testing.T) {
 		{"train imports session", importPair{trainImportPath, internalImport("session")}, false},
 		{"train imports external", importPair{trainImportPath, internalImport("external")}, false},
 		{"train imports apperr", importPair{trainImportPath, internalImport("apperr")}, false},
-		{"train imports github rest", importPair{trainImportPath, externalGitHubRestImportPath}, false},
+		{"train imports github", importPair{trainImportPath, externalGitHubImportPath}, false},
 		{"train imports ledger", importPair{trainImportPath, internalImport("ledger")}, true},
 		{"train subpackage imports ledger", importPair{trainImportPath + "/store", internalImport("ledger")}, true},
 		{"session imports train", importPair{internalImport("session"), trainImportPath}, true},
@@ -1094,51 +1099,50 @@ func TestCommonPackagesNoBusinessRule(t *testing.T) {
 	})
 }
 
-// TestExternalInternalAccessRule checks that, outside internal/testkit, production code imports external's github and git packages only from external and its subpackages, except that train may import the shared github/rest client.
+// TestExternalInternalAccessRule checks that, outside internal/testkit, production code imports external's github and git packages only from external and its subpackages, except that train may import the single shared github client.
 func TestExternalInternalAccessRule(t *testing.T) {
 	runRuleCases(t, ruleExternalInternal, checkExternalInternalAccess, []ruleCase{
 		{"external imports github", importPair{internalImport("external"), internalImport("external", "github")}, false},
 		{"external imports git", importPair{internalImport("external"), internalImport("external", "git")}, false},
-		{"external imports github rest", importPair{internalImport("external"), externalGitHubRestImportPath}, false},
+		{"external imports shared github", importPair{internalImport("external"), externalGitHubImportPath}, false},
 		{"external subpackage imports github", importPair{internalImport("external", "client"), internalImport("external", "github")}, false},
-		{"github imports git", importPair{internalImport("external", "github"), internalImport("external", "git")}, false},
+		{"external subpackage imports git", importPair{internalImport("external", "client"), externalGitImportPath}, false},
+		{"git imports github", importPair{externalGitImportPath, externalGitHubImportPath}, false},
+		{"github imports github subpackage", importPair{externalGitHubImportPath, internalImport("external", "github", "sub")}, false},
+		{"github imports git", importPair{externalGitHubImportPath, externalGitImportPath}, true},
+		{"github subpackage imports git", importPair{externalGitHubImportPath + "/sub", externalGitImportPath}, true},
 		{"ledger imports external", importPair{internalImport("ledger"), internalImport("external")}, false},
-		{"train imports github rest", importPair{trainImportPath, externalGitHubRestImportPath}, false},
-		{"train subpackage imports github rest", importPair{trainImportPath + "/github", externalGitHubRestImportPath}, false},
+		{"train imports github", importPair{trainImportPath, externalGitHubImportPath}, false},
+		{"train imports github subpackage", importPair{trainImportPath, internalImport("external", "github", "client")}, false},
+		{"train subpackage imports github", importPair{trainImportPath + "/github", externalGitHubImportPath}, false},
+		{"train subpackage imports github subpackage", importPair{trainImportPath + "/github", internalImport("external", "github", "client")}, false},
 		{"observe imports external", importPair{internalImport("observe"), internalImport("external")}, false},
 		{"testkit imports github", importPair{internalImport("testkit"), internalImport("external", "github")}, false},
 		{"testkit subpackage imports git", importPair{internalImport("testkit", "harness"), internalImport("external", "git")}, false},
-		{"ledger imports github", importPair{internalImport("ledger"), internalImport("external", "github")}, true},
-		{"host imports git", importPair{internalImport("host"), internalImport("external", "git")}, true},
-		{"train imports github", importPair{trainImportPath, externalGitHubImportPath}, true},
-		{"train imports github subpackage", importPair{trainImportPath, internalImport("external", "github", "client")}, true},
+		{"ledger imports github", importPair{internalImport("ledger"), externalGitHubImportPath}, true},
+		{"host imports git", importPair{internalImport("host"), externalGitImportPath}, true},
 		{"train imports git", importPair{trainImportPath, externalGitImportPath}, true},
 		{"train subpackage imports git", importPair{trainImportPath + "/github", externalGitImportPath}, true},
-		{"ledger imports github rest", importPair{internalImport("ledger"), externalGitHubRestImportPath}, true},
 		{"observe imports github", importPair{internalImport("observe"), externalGitHubImportPath}, true},
-		{"observe imports github rest", importPair{internalImport("observe"), externalGitHubRestImportPath}, true},
 		{"observe imports git", importPair{internalImport("observe"), externalGitImportPath}, true},
-		{"host imports github rest", importPair{internalImport("host"), externalGitHubRestImportPath}, true},
-		{"clock imports github rest", importPair{internalImport("clock"), externalGitHubRestImportPath}, true},
-		{"command imports github rest", importPair{modulePath + "/cmd/devflow", externalGitHubRestImportPath}, true},
-		{"command imports github", importPair{modulePath + "/cmd/devflow", internalImport("external", "github")}, true},
+		{"host imports github", importPair{internalImport("host"), externalGitHubImportPath}, true},
+		{"clock imports github", importPair{internalImport("clock"), externalGitHubImportPath}, true},
+		{"command imports github", importPair{modulePath + "/cmd/devflow", externalGitHubImportPath}, true},
 		{"ledger imports github subpackage", importPair{internalImport("ledger"), internalImport("external", "github", "client")}, true},
 	})
 }
 
-// TestOSExecRestrictionRule checks that, outside internal/testkit, production code imports os/exec only from external/git, external/github and, temporarily, external/github/rest.
+// TestOSExecRestrictionRule checks that, outside internal/testkit, production code imports os/exec only from external/git and external/github.
 func TestOSExecRestrictionRule(t *testing.T) {
 	runRuleCases(t, ruleOSExecRestricted, checkOSExecRestricted, []ruleCase{
-		{"git imports os/exec", importPair{internalImport("external", "git"), "os/exec"}, false},
-		{"github imports os/exec", importPair{internalImport("external", "github"), "os/exec"}, false},
-		{"github rest imports os/exec", importPair{externalGitHubRestImportPath, "os/exec"}, false},
-		{"git imports os", importPair{internalImport("external", "git"), "os"}, false},
+		{"git imports os/exec", importPair{externalGitImportPath, "os/exec"}, false},
+		{"github imports os/exec", importPair{externalGitHubImportPath, "os/exec"}, false},
+		{"git imports os", importPair{externalGitImportPath, "os"}, false},
 		{"ledger imports os", importPair{internalImport("ledger"), "os"}, false},
 		{"testkit imports os/exec", importPair{internalImport("testkit"), "os/exec"}, false},
 		{"testkit subpackage imports os/exec", importPair{internalImport("testkit", "sandbox"), "os/exec"}, false},
 		{"external imports os/exec", importPair{internalImport("external"), "os/exec"}, true},
-		{"github subpackage imports os/exec", importPair{internalImport("external", "github", "client"), "os/exec"}, true},
-		{"github rest subpackage imports os/exec", importPair{externalGitHubRestImportPath + "/sub", "os/exec"}, true},
+		{"github subpackage imports os/exec", importPair{externalGitHubImportPath + "/sub", "os/exec"}, true},
 		{"train imports os/exec", importPair{trainImportPath, "os/exec"}, true},
 		{"ledger imports os/exec", importPair{internalImport("ledger"), "os/exec"}, true},
 		{"observe imports os/exec", importPair{observeImportPath, "os/exec"}, true},
@@ -1180,7 +1184,7 @@ func TestModuleImportClassifiedRule(t *testing.T) {
 		internalImport("ledger"),
 		internalImport("clock"),
 		internalImport("testkit"),
-		externalGitHubRestImportPath,
+		externalGitHubImportPath,
 		modulePath + "/cmd/devflow",
 		modulePath + "/pkg/bridge",
 	}
@@ -1190,7 +1194,7 @@ func TestModuleImportClassifiedRule(t *testing.T) {
 	runRuleCases(t, ruleModuleImportClassified, check, []ruleCase{
 		{"ledger imports scanned business package", importPair{internalImport("ledger"), internalImport("host")}, false},
 		{"ledger imports scanned common package", importPair{internalImport("ledger"), internalImport("clock")}, false},
-		{"ledger imports scanned github rest", importPair{internalImport("ledger"), externalGitHubRestImportPath}, false},
+		{"ledger imports scanned github", importPair{internalImport("ledger"), externalGitHubImportPath}, false},
 		{"ledger imports standard library", importPair{internalImport("ledger"), "fmt"}, false},
 		{"ledger imports external module", importPair{internalImport("ledger"), "example.com/other"}, false},
 		{"testkit imports unclassified package", importPair{internalImport("testkit"), modulePath + "/pkg/bridge"}, false},
@@ -1209,7 +1213,7 @@ func TestImportTestkitFixtureRule(t *testing.T) {
 		{"fakegithub imports train", importPair{internalImport("testkit", "fakegithub"), trainImportPath}, true},
 		{"sandbox imports metrics", importPair{internalImport("testkit", "sandbox"), metricsImportPath}, true},
 		{"sandbox subpackage imports observe", importPair{internalImport("testkit", "sandbox", "fixtures"), observeImportPath}, true},
-		{"fakegithub imports github rest", importPair{internalImport("testkit", "fakegithub"), externalGitHubRestImportPath}, true},
+		{"fakegithub imports github", importPair{internalImport("testkit", "fakegithub"), externalGitHubImportPath}, true},
 		{"fakegithub imports testkit", importPair{internalImport("testkit", "fakegithub"), testkitImportPath}, false},
 		{"sandbox imports standard library", importPair{internalImport("testkit", "sandbox"), "os/exec"}, false},
 		{"root testkit imports train", importPair{testkitImportPath, trainImportPath}, false},
@@ -1354,16 +1358,15 @@ func TestImportObserveOpenAPIFilesRule(t *testing.T) {
 	}
 }
 
-// TestImportGitHubErrorBoundaryRule checks that github.Error stays inside the shared REST client and is mapped in train.
+// TestImportGitHubErrorBoundaryRule checks that github.Error stays inside the shared github client and is mapped in train.
 func TestImportGitHubErrorBoundaryRule(t *testing.T) {
 	runRuleCases(t, ruleGitHubErrorBoundary, checkGitHubErrorBoundary, []ruleCase{
-		{"rest imports apperr", importPair{externalGitHubRestImportPath, internalImport("apperr")}, true},
-		{"rest subpackage imports apperr", importPair{externalGitHubRestImportPath + "/sub", internalImport("apperr")}, true},
 		{"github imports apperr", importPair{externalGitHubImportPath, internalImport("apperr")}, true},
+		{"github subpackage imports apperr", importPair{externalGitHubImportPath + "/sub", internalImport("apperr")}, true},
 		{"train imports apperr", importPair{trainImportPath, internalImport("apperr")}, false},
-		{"train imports github rest", importPair{trainImportPath, externalGitHubRestImportPath}, false},
+		{"train imports github", importPair{trainImportPath, externalGitHubImportPath}, false},
 		{"external imports apperr", importPair{internalImport("external"), internalImport("apperr")}, false},
-		{"rest imports standard library", importPair{externalGitHubRestImportPath, "net/http"}, false},
+		{"github imports standard library", importPair{externalGitHubImportPath, "net/http"}, false},
 	})
 }
 
@@ -1502,7 +1505,7 @@ func TestClassifyInternalPackage(t *testing.T) {
 		{trainImportPath, packageBusiness, "train"},
 		{internalImport("train", "mcp"), packageBusiness, "train"},
 		{internalImport("external", "github"), packageBusiness, "external"},
-		{externalGitHubRestImportPath, packageBusiness, "external"},
+		{externalGitHubImportPath, packageBusiness, "external"},
 		{internalImport("notify", "recipients"), packageBusiness, "notify"},
 		{internalImport("reconcile", "rules"), packageBusiness, "reconcile"},
 		{internalImport("clock"), packageCommon, "clock"},
@@ -1567,7 +1570,7 @@ func TestCheckPackageImportsReportsEveryRule(t *testing.T) {
 		{internalImport("observe"), internalImport("dashboard")},
 		{internalImport("host"), problemImportPath},
 		{observeImportPath, openAPIGeneratorImportPath},
-		{externalGitHubRestImportPath, internalImport("apperr")},
+		{externalGitHubImportPath, internalImport("apperr")},
 	}
 	scanned := []string{
 		testkitImportPath,

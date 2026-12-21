@@ -464,7 +464,7 @@ func TestCallerActionsWhileGitHubIsSlow(t *testing.T) {
 		}()
 		f.h.WaitFor("background train.sync waiting in GitHub admission until rate limit reset", func() bool {
 			return f.h.Clock().WaitersAt(resetAt) == beforeResetWaiters+1 &&
-				l2TrainStackBlockedIn(t, "internal/external/github/rest.(*admission).waitFor(")
+				l2TrainStackBlockedIn(t, "internal/external/github.(*admission).waitFor(")
 		})
 		if got := f.h.Clock().WaitersAt(resetAt); got != beforeResetWaiters+1 {
 			t.Fatalf("clock waiters at rate limit reset %s = %d, want %d", resetAt.Format(time.RFC3339Nano), got, beforeResetWaiters+1)
