@@ -307,7 +307,7 @@ flowchart TB
 | 当前状态与依赖的推导 | L0 | REQ-ledger-018、REQ-ledger-019、REQ-ledger-020、REQ-ledger-021、REQ-ledger-024、REQ-ledger-025、REQ-ledger-026、REQ-notice-005 |
 | 接收者的查表 | L0 | REQ-notice-002、REQ-notice-003、REQ-notice-004、REQ-notice-006、REQ-notice-009、REQ-notice-012、REQ-notice-013、REQ-notice-015、REQ-notice-016、REQ-notice-018、REQ-notice-019 |
 | 核对外部与账 | L0 | REQ-reconcile-005、REQ-reconcile-006、REQ-reconcile-007、REQ-reconcile-008、REQ-reconcile-009、REQ-reconcile-010、REQ-reconcile-011、REQ-reconcile-012、REQ-reconcile-013、REQ-reconcile-014、REQ-reconcile-015、REQ-reconcile-042 |
-| 核对流程规则与计时 | L0 | REQ-reconcile-019、REQ-reconcile-020、REQ-reconcile-021、REQ-reconcile-022、REQ-reconcile-023、REQ-reconcile-024、REQ-reconcile-025、REQ-reconcile-026、REQ-reconcile-027、REQ-reconcile-028、REQ-reconcile-029、REQ-reconcile-030、REQ-reconcile-041 |
+| 核对流程规则与计时 | L0 | REQ-reconcile-019、REQ-reconcile-020、REQ-reconcile-021、REQ-reconcile-022、REQ-reconcile-023、REQ-reconcile-024、REQ-reconcile-025、REQ-reconcile-026、REQ-reconcile-027、REQ-reconcile-028、REQ-reconcile-029、REQ-reconcile-030、REQ-reconcile-041、REQ-reconcile-074 |
 | 核对自报内容 | L0 | REQ-reconcile-043、REQ-reconcile-044、REQ-reconcile-045、REQ-reconcile-046、REQ-reconcile-047、REQ-reconcile-048、REQ-reconcile-049、REQ-reconcile-051 |
 | 说明原因之后还提不提出 | L0 | REQ-reconcile-036、REQ-reconcile-037、REQ-reconcile-038、REQ-reconcile-039 |
 | 核对等待记录 | L0 | REQ-reconcile-052、REQ-reconcile-053、REQ-reconcile-054、REQ-reconcile-055、REQ-reconcile-056 |
@@ -379,6 +379,8 @@ flowchart TB
 “合并段沿用批准”由 `internal/testkit/evals/scenarios` 的 `approval-reuse-rebuild`、`approval-reuse-content-changed`、`approval-reuse-architect`、`approval-reuse-dismiss`、`approval-reuse-identity-freeze` 和 `approval-reuse-commits-after-submit` 场景、`approval_reuse_test.go` 的反例测试和 `testdata/records/approval-reuse-*.json` 金样覆盖；“改动身份的核对与保存”由 `internal/external/identity_test.go`、`internal/ledger/changes_test.go`、`internal/ledger/changes_lifecycle_test.go`、`internal/ledger/change_worker_test.go`、`internal/ledger/show_change_test.go`、`internal/reconcile/judge_change_test.go` 和 `internal/reconcile/rulesfile_test.go` 覆盖。
 
 这两行对应的真实 merge-train 和真实会话验收列在 `tools/acceptance/checklist.md` 的“合并段沿用批准”一节，尚未执行；现有验收记录 `tools/acceptance/records/2026-12-20.md` 早于这项功能。
+
+单元自己的限制开工依赖对 `Created`/`Reopened` 到 `dispatched` 计时的扣除由 `internal/reconcile/judge_unit_dispatch_test.go`、`internal/reconcile/judge_timing_test.go` 和 `internal/reconcile/rulesfile_flow_test.go` 覆盖，包括未满足时不超时、从依赖满足时起算、满足后再次不满足和恢复、历史多段与合并、无单元依赖不变、工作项和上车依赖不豁免，以及保留单元开工依赖缺口异常和其他计时行为；architect 的积压登记政策由 skill 文本检查、文档检查和覆盖映射核对。
 
 ## 错误与失败语义
 

@@ -221,6 +221,7 @@ limits:
 - 没有派发过的单元没有 assignee，`created/reopened -> dispatched` 的 3 倍时限和加倍后的 6 倍时限都发给 owner，由它查看和处理；重新开始且保留原 assignee 的单元，6 倍时限仍发给原来的 engineer。
 - 其他 `assignee` 规则在异常没有 assignee 时由 owner 接手，工作项的时限和其他单写 `assignee` 的规则同样如此；`previous` 和 `dependency-waiting` 原本就写 owner，两者相同时只算一次。engineer 不在时，所属单元的加倍时限会告诉 owner。
 - `dependency-waiting` 只写给单元。工作项登记之后要等单元开工才会动，它的等待由所属单元的时限覆盖。两个期望各对应一步：被限制开工的依赖挡住时看 `dependencies-met`，被限制上车的依赖挡住时看 `board-dependencies-met`。
+- `created`、`reopened` 到 `dispatched` 的单元时限按单元自己的限制开工依赖历史阻塞时段扣除：依赖满足前不计时，依赖满足后从满足时恢复，满足后再次不满足的再次暂停；工作项上的限制开工依赖和单元的限制上车依赖不扣除，没有单元限制开工依赖的单元照原规则计时（REQ-reconcile-023、REQ-reconcile-074）。
 - 目标分支的两条时限不属于某个条目，`owner` 指本项目所有条目的 owner。
 - `previous` 覆盖单元的开工、送审、批准、退回、上车、落地和完成（REQ-workflow-035），三个 `require` 覆盖开工、上车和任务完成的条件（REQ-workflow-036）。重新开始的单元要先派发才能开工，所以 `reopened` 不在开工的前一件事里。
 - `previous` 的可选键 `same-change: <anchor-event>` 指定锚点事件（REQ-reconcile-070）。本任务在 `boarded` 规则上写 `same-change: approved`：比较 boarded 合并段与最近一次批准的严格树变化，相同则沿用批准，不产生异常、不需要重新评审；不同则提出 `approval-content-changed` 并要求重新评审（REQ-workflow-060）。服务不认识流程，只在 `rules.yaml` 配置了 `same-change` 时核对，不内置这个判断。沿用批准只减少重复评审，不跳过 merge-train 为新合并段设置的必需检查，新段仍须按目标分支要求完成检查（REQ-workflow-061）。
@@ -437,7 +438,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 
 | 条目 | 当前状态 | 由谁接着做 | 做什么 | 怎样得知 | 没有做时 |
 |---|---|---|---|---|---|
-| 单元 | 已建立、已重新开始 | architect | 写计划并派发 | 自己登记的；要等依赖结果的，等依赖满足的通知 | 时限，3 倍发给 owner；派发前的 6 倍也发给 owner，重新开始保留 assignee 时 6 倍发给原 engineer |
+| 单元 | 已建立、已重新开始 | architect | 写计划并派发；登记了单元限制开工依赖、只为排期提前登记的，依赖满足后再写计划并派发 | 自己登记的；要等依赖结果的，等依赖满足的通知 | 时限，3 倍发给 owner；派发前的 6 倍也发给 owner，重新开始保留 assignee 时 6 倍发给原 engineer；单元自己的限制开工依赖满足前不计派发时限，工作项依赖和上车依赖不暂停 |
 | 单元 | 已派发 | engineer | 限制开工的依赖满足之后开工 | 派发的消息；依赖满足的通知 | 时限，owner 和 assignee |
 | 单元 | 进行中 | engineer | 实施并送审 | 自己登记的；提问的答复 | 时限，先 assignee，后 owner |
 | 单元 | 已送审 | architect | 批准或退回 | 送审的消息 | 时限，先 owner，后 assignee |
@@ -518,7 +519,7 @@ architect 的要求，章节名指 `references/architect.md`：
 | 为 Bug issue 建立修复单元时登记引入于，查不清的先登记未查明和原因（REQ-architect-051） | “建立条目” | 没有登记引入于的异常 |
 | 送审之前查清未查明的引入于，写错的改正，确实查不出的说明原因（REQ-architect-052） | “评审”“收到异常” | 送审时引入于仍未查明的异常；引入于与代码追溯冲突的异常 |
 | Bug issue 的 Introduced by 一节写与账上相同的引入于，一并修改（REQ-architect-053） | “建立条目”“收到异常” | 看不出，devflow 以账上的为准 |
-| 先写计划，写好一个派发一个，要用依赖结果的等通知（REQ-architect-005、REQ-architect-006、REQ-architect-007） | “计划和派发” | 单元很久没有派发的异常；engineer 提问 |
+| 先写计划，写好一个派发一个，要用依赖结果的等通知；只为排期提前登记的单元可把限制开工的依赖登记在单元上，尽量临近派发时再登记和写计划，工作项上的限制开工依赖不算单元开工依赖，不反复说明仍被单元开工依赖挡住的派发超时，依赖满足后及时派发或调整计划（REQ-architect-005、REQ-architect-006、REQ-architect-007） | “计划和派发” | 单元很久没有派发的异常；engineer 提问；提前登记而只把依赖写在某个工作项上的单元仍按时限报派发超时 |
 | 有重叠的派给同一个 engineer（REQ-architect-008） | “计划和派发” | 构建合并段时冲突 |
 | 派发和改计划时登记并写明（REQ-architect-009、REQ-architect-010） | “计划和派发” | engineer 提问 |
 | 派发和计划变更时报计划的工作项数、预计的行数和文件数（REQ-architect-047） | “计划和派发” | 漏写的异常；工作项数对不上的异常 |
