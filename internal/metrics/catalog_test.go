@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/wangzw/devflow/internal/metrics"
@@ -151,112 +152,112 @@ func goldenMetrics() []expectedMetric {
 	target := anyLabel("target")
 	return []expectedMetric{
 		{
-			name: "merge_train_open_segments", typ: metrics.MetricTypeGauge, unit: "1",
+			name: "devflow_open_segments", typ: metrics.MetricTypeGauge, unit: "1",
 			help:   "Number of open merge segments by state.",
 			labels: []expectedLabel{target, enumLabel("state", goldenSegmentStateValues()...), projectLabel()},
 		},
 		{
-			name: "merge_train_queue_depth", typ: metrics.MetricTypeGauge, unit: "1",
+			name: "devflow_queue_depth", typ: metrics.MetricTypeGauge, unit: "1",
 			help:   "Number of open merge segments queued for the target.",
 			labels: []expectedLabel{target, projectLabel()},
 		},
 		{
-			name: "merge_train_blocked_segments", typ: metrics.MetricTypeGauge, unit: "1",
+			name: "devflow_blocked_segments", typ: metrics.MetricTypeGauge, unit: "1",
 			help:   "Number of open merge segments by blocking reason.",
 			labels: []expectedLabel{target, enumLabel("reason", goldenBlockedReasonValues()...), projectLabel()},
 		},
 		{
-			name: "merge_train_target_broken", typ: metrics.MetricTypeGauge, unit: "1",
+			name: "devflow_target_broken", typ: metrics.MetricTypeGauge, unit: "1",
 			help:   "Whether the target is broken (1) or not (0).",
 			labels: []expectedLabel{target, projectLabel()},
 		},
 		{
-			name: "merge_train_target_paused", typ: metrics.MetricTypeGauge, unit: "1",
+			name: "devflow_target_paused", typ: metrics.MetricTypeGauge, unit: "1",
 			help:   "Whether the target is paused (1) or not (0).",
 			labels: []expectedLabel{target, projectLabel()},
 		},
 		{
-			name: "merge_train_oldest_segment_age_seconds", typ: metrics.MetricTypeGauge, unit: "s",
+			name: "devflow_oldest_segment_age_seconds", typ: metrics.MetricTypeGauge, unit: "s",
 			help:   "Age in seconds of the oldest open merge segment by state.",
 			labels: []expectedLabel{target, enumLabel("state", goldenSegmentStateValues()...), projectLabel()},
 		},
 		{
-			name: "merge_train_resources_available", typ: metrics.MetricTypeGauge, unit: "1",
+			name: "devflow_resources_available", typ: metrics.MetricTypeGauge, unit: "1",
 			help:   "Available resource slots by target and pool.",
 			labels: []expectedLabel{target, anyLabel("pool"), projectLabel()},
 		},
 		{
-			name: "merge_train_first_pass_ratio", typ: metrics.MetricTypeGauge, unit: "1",
+			name: "devflow_first_pass_ratio", typ: metrics.MetricTypeGauge, unit: "1",
 			help:   "First-pass success ratio over the 30-day window.",
 			labels: []expectedLabel{target, projectLabel()},
 		},
 		{
-			name: "merge_train_time_to_land_seconds", typ: metrics.MetricTypeGauge, unit: "s",
+			name: "devflow_time_to_land_seconds", typ: metrics.MetricTypeGauge, unit: "s",
 			help:   "Median time in seconds to land a segment over the 30-day window.",
 			labels: []expectedLabel{target, projectLabel()},
 		},
 		{
-			name: "merge_train_last_observed_timestamp_seconds", typ: metrics.MetricTypeGauge, unit: "s",
+			name: "devflow_last_observed_timestamp_seconds", typ: metrics.MetricTypeGauge, unit: "s",
 			help:   "Unix timestamp in seconds of the last observed snapshot.",
 			labels: []expectedLabel{target, projectLabel()},
 		},
 		{
-			name: "merge_train_landed_30d", typ: metrics.MetricTypeGauge, unit: "1",
+			name: "devflow_landed_30d", typ: metrics.MetricTypeGauge, unit: "1",
 			help:   "Number of segments landed in the 30-day window.",
 			labels: []expectedLabel{target, projectLabel()},
 		},
 		{
-			name: "merge_train_voided_30d", typ: metrics.MetricTypeGauge, unit: "1",
+			name: "devflow_voided_30d", typ: metrics.MetricTypeGauge, unit: "1",
 			help:   "Number of segments voided in the 30-day window by reason.",
 			labels: []expectedLabel{target, enumLabel("reason", goldenVoidedReasonValues()...), projectLabel()},
 		},
 		{
-			name: "merge_train_check_runs_30d", typ: metrics.MetricTypeGauge, unit: "1",
+			name: "devflow_check_runs_30d", typ: metrics.MetricTypeGauge, unit: "1",
 			help:   "Number of check runs in the 30-day window by result.",
 			labels: []expectedLabel{target, enumLabel("result", goldenCheckResultValues()...), projectLabel()},
 		},
 		{
-			name: "merge_train_retries_30d", typ: metrics.MetricTypeGauge, unit: "1",
+			name: "devflow_retries_30d", typ: metrics.MetricTypeGauge, unit: "1",
 			help:   "Number of accepted retry operations in the 30-day window.",
 			labels: []expectedLabel{target, projectLabel()},
 		},
 		{
-			name: "merge_train_urgent_inserts_30d", typ: metrics.MetricTypeGauge, unit: "1",
+			name: "devflow_urgent_inserts_30d", typ: metrics.MetricTypeGauge, unit: "1",
 			help:   "Number of urgent segments accepted in the 30-day window.",
 			labels: []expectedLabel{target, projectLabel()},
 		},
 		{
-			name: "merge_train_check_run_duration_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
+			name: "devflow_check_run_duration_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
 			help:   "Duration in seconds of check runs by result.",
 			labels: []expectedLabel{target, enumLabel("result", goldenCheckResultValues()...), projectLabel()},
 			bounds: goldenReportLongBounds(),
 		},
 		{
-			name: "merge_train_check_duration_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
+			name: "devflow_check_duration_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
 			help:   "Duration in seconds of required check runs by result.",
 			labels: []expectedLabel{target, enumLabel("result", goldenCheckResultValues()...), projectLabel()},
 			bounds: goldenReportLongBounds(),
 		},
 		{
-			name: "merge_train_check_wait_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
+			name: "devflow_check_wait_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
 			help:   "Wait in seconds from segment acceptance to the first check run by kind.",
 			labels: []expectedLabel{target, enumLabel("kind", goldenKindValues()...), projectLabel()},
 			bounds: goldenReportShortBounds(),
 		},
 		{
-			name: "merge_train_land_wait_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
+			name: "devflow_land_wait_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
 			help:   "Wait in seconds from checks passing to landing.",
 			labels: []expectedLabel{target, projectLabel()},
 			bounds: goldenReportShortBounds(),
 		},
 		{
-			name: "merge_train_failure_wait_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
+			name: "devflow_failure_wait_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
 			help:   "Wait in seconds of failed segments until resolution by action.",
 			labels: []expectedLabel{target, enumLabel("action", goldenFailureActionValues()...), projectLabel()},
 			bounds: goldenReportShortBounds(),
 		},
 		{
-			name: "merge_train_segment_duration_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
+			name: "devflow_segment_duration_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
 			help: "Total duration in seconds of segments by kind and outcome.",
 			labels: []expectedLabel{
 				target,
@@ -267,13 +268,13 @@ func goldenMetrics() []expectedMetric {
 			bounds: goldenReportLongBounds(),
 		},
 		{
-			name: "merge_train_breakage_duration_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
+			name: "devflow_breakage_duration_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
 			help:   "Duration in seconds of target breakages.",
 			labels: []expectedLabel{target, projectLabel()},
 			bounds: goldenBreakageBounds(),
 		},
 		{
-			name: "merge_train_operation_duration_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
+			name: "devflow_operation_duration_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
 			help: "Duration in seconds of operation handling excluding long-poll waits.",
 			labels: []expectedLabel{
 				enumLabel("operation", goldenOperationValues()...),
@@ -283,7 +284,7 @@ func goldenMetrics() []expectedMetric {
 			bounds: goldenOperationBounds(),
 		},
 		{
-			name: "merge_train_events_wait_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
+			name: "devflow_events_wait_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
 			help: "Actual long-poll wait in seconds by operation.",
 			labels: []expectedLabel{
 				enumLabel("operation", goldenEventsWaitOperationValues()...),
@@ -292,7 +293,7 @@ func goldenMetrics() []expectedMetric {
 			bounds: goldenEventsWaitBounds(),
 		},
 		{
-			name: "merge_train_github_request_duration_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
+			name: "devflow_github_request_duration_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
 			help: "Duration in seconds of GitHub REST requests by method and outcome.",
 			labels: []expectedLabel{
 				enumLabel("method", goldenGitHubMethodValues()...),
@@ -302,13 +303,13 @@ func goldenMetrics() []expectedMetric {
 			bounds: goldenGitHubRequestBounds(),
 		},
 		{
-			name: "merge_train_tick_duration_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
+			name: "devflow_tick_duration_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
 			help:   "Duration in seconds of a target actor tick.",
 			labels: []expectedLabel{target, projectLabel()},
 			bounds: goldenTickBounds(),
 		},
 		{
-			name: "observe_requests_total", typ: metrics.MetricTypeCounter, unit: "1",
+			name: "devflow_observe_requests_total", typ: metrics.MetricTypeCounter, unit: "1",
 			help: "Total number of observe requests handled by this process.",
 			labels: []expectedLabel{
 				enumLabel("operation", goldenObserveOperationValues()...),
@@ -317,12 +318,12 @@ func goldenMetrics() []expectedMetric {
 			},
 		},
 		{
-			name: "observe_events_delivered_total", typ: metrics.MetricTypeCounter, unit: "1",
+			name: "devflow_observe_events_delivered_total", typ: metrics.MetricTypeCounter, unit: "1",
 			help:   "Total number of events delivered in change pages by this process.",
 			labels: []expectedLabel{enumLabel("type", goldenEventTypeValues()...), projectLabel()},
 		},
 		{
-			name: "observe_schema_incompatible_total", typ: metrics.MetricTypeCounter, unit: "1",
+			name: "devflow_observe_schema_incompatible_total", typ: metrics.MetricTypeCounter, unit: "1",
 			help:   "Total number of events with an unsupported schema major version encountered by this process.",
 			labels: []expectedLabel{target, anyLabel("event_type"), projectLabel()},
 		},
@@ -344,6 +345,26 @@ func goldenByName(t *testing.T) map[string]expectedMetric {
 	return out
 }
 
+func legacyMetricPrefixes() []string {
+	return []string{"merge" + "_train_", "observe" + "_"}
+}
+
+func legacyScopeName() string {
+	return "merge-train" + "/observe"
+}
+
+func assertDevflowMetricName(t *testing.T, name string) {
+	t.Helper()
+	if !strings.HasPrefix(name, "devflow_") {
+		t.Errorf("metric %q lacks devflow_ prefix", name)
+	}
+	for _, legacy := range legacyMetricPrefixes() {
+		if strings.HasPrefix(name, legacy) {
+			t.Errorf("metric %q uses a legacy prefix", name)
+		}
+	}
+}
+
 func TestCatalogHas29MetricsWithExactTypesUnitsAndMetadata(t *testing.T) {
 	golden := goldenByName(t)
 	got := metrics.Catalog()
@@ -357,6 +378,7 @@ func TestCatalogHas29MetricsWithExactTypesUnitsAndMetadata(t *testing.T) {
 		if i > 0 && got[i-1].Name >= def.Name {
 			t.Fatalf("Catalog() not strictly sorted by name: %q followed by %q", got[i-1].Name, def.Name)
 		}
+		assertDevflowMetricName(t, def.Name)
 		if seen[def.Name] {
 			t.Fatalf("Catalog() contains duplicate metric %q", def.Name)
 		}
@@ -404,6 +426,40 @@ func TestCatalogHas29MetricsWithExactTypesUnitsAndMetadata(t *testing.T) {
 	}
 }
 
+func TestCatalogUsesDevflowMetricNamesOnly(t *testing.T) {
+	defs := metrics.Catalog()
+	if len(defs) != 29 {
+		t.Fatalf("Catalog() returned %d metrics, want 29", len(defs))
+	}
+	plain := 0
+	observe := 0
+	for _, def := range defs {
+		assertDevflowMetricName(t, def.Name)
+		switch {
+		case strings.HasPrefix(def.Name, "devflow_observe_"):
+			observe++
+		case strings.HasPrefix(def.Name, "devflow_"):
+			plain++
+		}
+		if _, ok := metrics.LookupMetric(def.Name); !ok {
+			t.Errorf("LookupMetric(%q) returned false", def.Name)
+		}
+		suffix := strings.TrimPrefix(def.Name, "devflow_")
+		var legacyName string
+		if strings.HasPrefix(def.Name, "devflow_observe_") {
+			legacyName = suffix
+		} else {
+			legacyName = "merge" + "_train_" + suffix
+		}
+		if _, ok := metrics.LookupMetric(legacyName); ok {
+			t.Errorf("LookupMetric accepts legacy name %q for %q", legacyName, def.Name)
+		}
+	}
+	if plain != 26 || observe != 3 {
+		t.Fatalf("prefix counts = %d devflow_* and %d devflow_observe_*, want 26 and 3", plain, observe)
+	}
+}
+
 func TestCatalogHistogramBucketsMatchReference(t *testing.T) {
 	golden := goldenByName(t)
 	matched := 0
@@ -436,25 +492,25 @@ func TestCatalogLabelEnumsAndProjectConstraint(t *testing.T) {
 		count  int
 	}
 	wantCardinalities := []enumCardinality{
-		{"merge_train_open_segments", "state", 4},
-		{"merge_train_oldest_segment_age_seconds", "state", 4},
-		{"merge_train_blocked_segments", "reason", 8},
-		{"merge_train_voided_30d", "reason", 7},
-		{"merge_train_check_runs_30d", "result", 3},
-		{"merge_train_check_run_duration_seconds", "result", 3},
-		{"merge_train_check_duration_seconds", "result", 3},
-		{"merge_train_check_wait_seconds", "kind", 2},
-		{"merge_train_failure_wait_seconds", "action", 9},
-		{"merge_train_segment_duration_seconds", "kind", 2},
-		{"merge_train_segment_duration_seconds", "outcome", 2},
-		{"merge_train_operation_duration_seconds", "operation", 16},
-		{"merge_train_operation_duration_seconds", "status", 500},
-		{"merge_train_events_wait_seconds", "operation", 2},
-		{"merge_train_github_request_duration_seconds", "method", 18},
-		{"merge_train_github_request_duration_seconds", "outcome", 3},
-		{"observe_requests_total", "operation", 5},
-		{"observe_requests_total", "status", 500},
-		{"observe_events_delivered_total", "type", 14},
+		{"devflow_open_segments", "state", 4},
+		{"devflow_oldest_segment_age_seconds", "state", 4},
+		{"devflow_blocked_segments", "reason", 8},
+		{"devflow_voided_30d", "reason", 7},
+		{"devflow_check_runs_30d", "result", 3},
+		{"devflow_check_run_duration_seconds", "result", 3},
+		{"devflow_check_duration_seconds", "result", 3},
+		{"devflow_check_wait_seconds", "kind", 2},
+		{"devflow_failure_wait_seconds", "action", 9},
+		{"devflow_segment_duration_seconds", "kind", 2},
+		{"devflow_segment_duration_seconds", "outcome", 2},
+		{"devflow_operation_duration_seconds", "operation", 16},
+		{"devflow_operation_duration_seconds", "status", 500},
+		{"devflow_events_wait_seconds", "operation", 2},
+		{"devflow_github_request_duration_seconds", "method", 18},
+		{"devflow_github_request_duration_seconds", "outcome", 3},
+		{"devflow_observe_requests_total", "operation", 5},
+		{"devflow_observe_requests_total", "status", 500},
+		{"devflow_observe_events_delivered_total", "type", 14},
 	}
 	cardinalities := make(map[string]map[string]int)
 	for _, item := range wantCardinalities {
@@ -571,22 +627,22 @@ func TestCatalogLabelEnumsAndProjectConstraint(t *testing.T) {
 		}
 		t.Fatalf("%s missing label %q", metricName, labelName)
 	}
-	checkEnum("merge_train_operation_duration_seconds", "operation", goldenOperationValues()...)
-	checkEnum("merge_train_operation_duration_seconds", "status", goldenStatusCodes()...)
-	checkEnum("observe_requests_total", "operation", goldenObserveOperationValues()...)
-	checkEnum("observe_requests_total", "status", goldenStatusCodes()...)
-	checkEnum("merge_train_github_request_duration_seconds", "method", goldenGitHubMethodValues()...)
-	checkEnum("merge_train_github_request_duration_seconds", "outcome", "ok", "error", "not_declared")
-	checkEnum("merge_train_events_wait_seconds", "operation", goldenEventsWaitOperationValues()...)
-	checkEnum("merge_train_segment_duration_seconds", "kind", goldenKindValues()...)
-	checkEnum("merge_train_segment_duration_seconds", "outcome", goldenOutcomeValues()...)
-	checkEnum("merge_train_open_segments", "state", goldenSegmentStateValues()...)
-	checkEnum("merge_train_blocked_segments", "reason", goldenBlockedReasonValues()...)
-	checkEnum("merge_train_voided_30d", "reason", goldenVoidedReasonValues()...)
-	checkEnum("merge_train_check_runs_30d", "result", goldenCheckResultValues()...)
-	checkEnum("merge_train_check_wait_seconds", "kind", goldenKindValues()...)
-	checkEnum("merge_train_failure_wait_seconds", "action", goldenFailureActionValues()...)
-	checkEnum("observe_events_delivered_total", "type", goldenEventTypeValues()...)
+	checkEnum("devflow_operation_duration_seconds", "operation", goldenOperationValues()...)
+	checkEnum("devflow_operation_duration_seconds", "status", goldenStatusCodes()...)
+	checkEnum("devflow_observe_requests_total", "operation", goldenObserveOperationValues()...)
+	checkEnum("devflow_observe_requests_total", "status", goldenStatusCodes()...)
+	checkEnum("devflow_github_request_duration_seconds", "method", goldenGitHubMethodValues()...)
+	checkEnum("devflow_github_request_duration_seconds", "outcome", "ok", "error", "not_declared")
+	checkEnum("devflow_events_wait_seconds", "operation", goldenEventsWaitOperationValues()...)
+	checkEnum("devflow_segment_duration_seconds", "kind", goldenKindValues()...)
+	checkEnum("devflow_segment_duration_seconds", "outcome", goldenOutcomeValues()...)
+	checkEnum("devflow_open_segments", "state", goldenSegmentStateValues()...)
+	checkEnum("devflow_blocked_segments", "reason", goldenBlockedReasonValues()...)
+	checkEnum("devflow_voided_30d", "reason", goldenVoidedReasonValues()...)
+	checkEnum("devflow_check_runs_30d", "result", goldenCheckResultValues()...)
+	checkEnum("devflow_check_wait_seconds", "kind", goldenKindValues()...)
+	checkEnum("devflow_failure_wait_seconds", "action", goldenFailureActionValues()...)
+	checkEnum("devflow_observe_events_delivered_total", "type", goldenEventTypeValues()...)
 }
 
 func TestCatalogLookupAndCopies(t *testing.T) {
@@ -600,7 +656,7 @@ func TestCatalogLookupAndCopies(t *testing.T) {
 			t.Errorf("LookupMetric(%q) = %#v, want %#v", def.Name, got, def)
 		}
 	}
-	for _, name := range []string{"", "missing_metric", "merge_train_open_segments_extra", "observe_unknown_total"} {
+	for _, name := range []string{"", "missing_metric", "devflow_open_segments_extra", "devflow_observe_unknown_total"} {
 		got, ok := metrics.LookupMetric(name)
 		if ok {
 			t.Errorf("LookupMetric(%q) returned true, want false", name)
@@ -640,9 +696,9 @@ func TestCatalogLookupAndCopies(t *testing.T) {
 	}
 
 	// Mutating LookupMetric output must not affect later calls.
-	def, ok := metrics.LookupMetric("merge_train_operation_duration_seconds")
+	def, ok := metrics.LookupMetric("devflow_operation_duration_seconds")
 	if !ok {
-		t.Fatalf("LookupMetric(merge_train_operation_duration_seconds) returned false")
+		t.Fatalf("LookupMetric(devflow_operation_duration_seconds) returned false")
 	}
 	before, _ := metrics.LookupMetric(def.Name)
 	def.Name = "mutated"
@@ -827,7 +883,7 @@ func TestValidLabelsRejectsMissingProjectAndWrongEnums(t *testing.T) {
 		}
 	}
 
-	operationDef, ok := metrics.LookupMetric("merge_train_operation_duration_seconds")
+	operationDef, ok := metrics.LookupMetric("devflow_operation_duration_seconds")
 	if !ok {
 		t.Fatalf("operation histogram not found")
 	}
@@ -864,9 +920,9 @@ func TestValidLabelsRejectsMissingProjectAndWrongEnums(t *testing.T) {
 		}
 	}
 
-	observeRequestsDef, ok := metrics.LookupMetric("observe_requests_total")
+	observeRequestsDef, ok := metrics.LookupMetric("devflow_observe_requests_total")
 	if !ok {
-		t.Fatalf("observe_requests_total not found")
+		t.Fatalf("devflow_observe_requests_total not found")
 	}
 	for _, tc := range []struct {
 		op   string
@@ -882,11 +938,11 @@ func TestValidLabelsRejectsMissingProjectAndWrongEnums(t *testing.T) {
 	} {
 		labels := metrics.Labels{"operation": tc.op, "status": "200", "project": "acme/app"}
 		if got := metrics.ValidLabels(observeRequestsDef, labels); got != tc.want {
-			t.Errorf("observe_requests_total operation %q: ValidLabels = %v, want %v", tc.op, got, tc.want)
+			t.Errorf("devflow_observe_requests_total operation %q: ValidLabels = %v, want %v", tc.op, got, tc.want)
 		}
 	}
 
-	githubDef, ok := metrics.LookupMetric("merge_train_github_request_duration_seconds")
+	githubDef, ok := metrics.LookupMetric("devflow_github_request_duration_seconds")
 	if !ok {
 		t.Fatalf("github histogram not found")
 	}
@@ -905,7 +961,7 @@ func TestValidLabelsRejectsMissingProjectAndWrongEnums(t *testing.T) {
 		}
 	}
 
-	eventsWaitDef, ok := metrics.LookupMetric("merge_train_events_wait_seconds")
+	eventsWaitDef, ok := metrics.LookupMetric("devflow_events_wait_seconds")
 	if !ok {
 		t.Fatalf("events wait histogram not found")
 	}
@@ -924,7 +980,7 @@ func TestValidLabelsRejectsMissingProjectAndWrongEnums(t *testing.T) {
 		}
 	}
 
-	schemaDef, ok := metrics.LookupMetric("observe_schema_incompatible_total")
+	schemaDef, ok := metrics.LookupMetric("devflow_observe_schema_incompatible_total")
 	if !ok {
 		t.Fatalf("schema incompatible counter not found")
 	}
@@ -948,7 +1004,7 @@ func TestValidLabelsRejectsMissingProjectAndWrongEnums(t *testing.T) {
 	}
 
 	// Multi-enum histogram validates each label independently.
-	segmentDef, ok := metrics.LookupMetric("merge_train_segment_duration_seconds")
+	segmentDef, ok := metrics.LookupMetric("devflow_segment_duration_seconds")
 	if !ok {
 		t.Fatalf("segment duration histogram not found")
 	}
@@ -972,13 +1028,13 @@ func TestValidLabelsRejectsMissingProjectAndWrongEnums(t *testing.T) {
 		valid  []string
 		bad    []string
 	}{
-		{"merge_train_open_segments", "state", goldenSegmentStateValues(), []string{"blocked", "landed", ""}},
-		{"merge_train_blocked_segments", "reason", goldenBlockedReasonValues(), []string{"unknown", "landed", ""}},
-		{"merge_train_voided_30d", "reason", goldenVoidedReasonValues(), []string{"landed", "retry", ""}},
-		{"merge_train_check_runs_30d", "result", goldenCheckResultValues(), []string{"skipped", "passed ", ""}},
-		{"merge_train_check_wait_seconds", "kind", goldenKindValues(), []string{"landed", "urgent "}},
-		{"merge_train_failure_wait_seconds", "action", goldenFailureActionValues(), []string{"landed", "unknown", ""}},
-		{"observe_events_delivered_total", "type", goldenEventTypeValues(), []string{"unknown", "segment_queued", ""}},
+		{"devflow_open_segments", "state", goldenSegmentStateValues(), []string{"blocked", "landed", ""}},
+		{"devflow_blocked_segments", "reason", goldenBlockedReasonValues(), []string{"unknown", "landed", ""}},
+		{"devflow_voided_30d", "reason", goldenVoidedReasonValues(), []string{"landed", "retry", ""}},
+		{"devflow_check_runs_30d", "result", goldenCheckResultValues(), []string{"skipped", "passed ", ""}},
+		{"devflow_check_wait_seconds", "kind", goldenKindValues(), []string{"landed", "urgent "}},
+		{"devflow_failure_wait_seconds", "action", goldenFailureActionValues(), []string{"landed", "unknown", ""}},
+		{"devflow_observe_events_delivered_total", "type", goldenEventTypeValues(), []string{"unknown", "segment_queued", ""}},
 	}
 	for _, check := range enumChecks {
 		def, ok := metrics.LookupMetric(check.metric)
@@ -1003,7 +1059,7 @@ func TestValidLabelsRejectsMissingProjectAndWrongEnums(t *testing.T) {
 	}
 
 	// Any-label validation: empty/whitespace rejected, trimmed non-empty accepted.
-	resourcesDef, ok := metrics.LookupMetric("merge_train_resources_available")
+	resourcesDef, ok := metrics.LookupMetric("devflow_resources_available")
 	if !ok {
 		t.Fatalf("resources gauge not found")
 	}
@@ -1022,7 +1078,7 @@ func TestValidLabelsRejectsMissingProjectAndWrongEnums(t *testing.T) {
 	}
 
 	// Metrics with only target plus project reject missing or extra labels.
-	queueDef, ok := metrics.LookupMetric("merge_train_queue_depth")
+	queueDef, ok := metrics.LookupMetric("devflow_queue_depth")
 	if !ok {
 		t.Fatalf("queue depth gauge not found")
 	}

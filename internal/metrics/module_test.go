@@ -121,14 +121,14 @@ func TestMetricsModuleWithoutMeterProvider(t *testing.T) {
 			if got := rd.Histograms(); len(got) != 0 {
 				return fmt.Errorf("new reader has %d histograms, want 0", len(got))
 			}
-			rec.RecordHistogram("merge_train_tick_duration_seconds", labels, 0.5)
-			rec.RecordHistogram("merge_train_tick_duration_seconds", labels, -1)
-			rec.RecordHistogram("merge_train_queue_depth", labels, 0.5)
+			rec.RecordHistogram("devflow_tick_duration_seconds", labels, 0.5)
+			rec.RecordHistogram("devflow_tick_duration_seconds", labels, -1)
+			rec.RecordHistogram("devflow_queue_depth", labels, 0.5)
 			got := rd.Histograms()
 			if len(got) != 1 {
 				return fmt.Errorf("got %d histograms, want 1", len(got))
 			}
-			if got[0].Name != "merge_train_tick_duration_seconds" || got[0].Count != 1 || got[0].Sum != 0.5 {
+			if got[0].Name != "devflow_tick_duration_seconds" || got[0].Count != 1 || got[0].Sum != 0.5 {
 				return fmt.Errorf("unexpected histogram %+v", got[0])
 			}
 			return nil
@@ -183,12 +183,12 @@ func TestMetricsModuleUsesMeterProvider(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			rec.RecordHistogram("merge_train_tick_duration_seconds", labels, 0.5)
+			rec.RecordHistogram("devflow_tick_duration_seconds", labels, 0.5)
 			if got := rd.Histograms(); len(got) != 1 || got[0].Count != 1 {
 				return fmt.Errorf("in-process histograms = %+v, want one sample", got)
 			}
 			rm := collectResourceMetrics(t, reader)
-			hist, ok := findOTelHistogram(t, rm, "merge_train_tick_duration_seconds")
+			hist, ok := findOTelHistogram(t, rm, "devflow_tick_duration_seconds")
 			if !ok {
 				return fmt.Errorf("provider did not receive tick histogram")
 			}
@@ -201,8 +201,14 @@ func TestMetricsModuleUsesMeterProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Drive: %v", err)
 	}
-	if got := tracker.meterScopes(); !slices.Equal(got, []string{metrics.MeterScopeName}) {
-		t.Errorf("Meter scopes = %v, want [%q]", got, metrics.MeterScopeName)
+	if metrics.MeterScopeName != "devflow" {
+		t.Errorf("MeterScopeName = %q, want %q", metrics.MeterScopeName, "devflow")
+	}
+	if got := tracker.meterScopes(); !slices.Equal(got, []string{"devflow"}) {
+		t.Errorf("Meter scopes = %v, want [%q]", got, "devflow")
+	}
+	if got := tracker.meterScopes(); len(got) == 0 || got[0] == legacyScopeName() {
+		t.Errorf("Meter scopes = %v use a legacy scope", got)
 	}
 	wantOrder := []string{providerName, metrics.ModuleName}
 	if !slices.Equal(order, wantOrder) {
