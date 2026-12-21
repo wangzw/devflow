@@ -79,6 +79,48 @@ var behaviorMap = []behaviorEntry{
 		Reference: "derived from reference l1 checks_sources_test.go",
 		Notes:     "target branch rule sources and segment head selection stay target-scoped",
 	},
+
+	// WI3: database constraints and project isolation.
+	{
+		ID:        "L1-db-schema-metadata",
+		WI:        3,
+		Tests:     []string{"TestDBConstraintsSchemaMetadata"},
+		PRD:       []string{"ref-prd-operations:REQ-operations-007"},
+		Reference: "reference l1 db_constraints_test.go",
+		Notes:     "schema tables, columns, unique/partial indexes and foreign keys via Harness.DB",
+	},
+	{
+		ID:        "L1-db-partial-unique-and-runtime-dedup",
+		WI:        3,
+		Tests:     []string{"TestDBPartialUniqueAndRuntimeDedup"},
+		PRD:       []string{"ref-prd-operations:REQ-operations-007"},
+		Reference: "reference l1 db_constraints_test.go",
+		Notes:     "branch reuse after a segment ends and repeated observation dedup",
+	},
+	{
+		ID:        "L1-db-cascade-cleanup",
+		WI:        3,
+		Tests:     []string{"TestDBCascadeCleanupDeletesChildren"},
+		PRD:       []string{"ref-prd-operations:REQ-operations-007", "REQ-observability-009"},
+		Reference: "reference l1 db_constraints_test.go",
+		Notes:     "retention cleanup deletes runs, check runs and failures with their segment",
+	},
+	{
+		ID:        "L1-db-event-sequence-survives-cleanup",
+		WI:        3,
+		Tests:     []string{"TestDBEventSequenceSurvivesCleanup"},
+		PRD:       []string{"REQ-observability-009", "ref-prd-operations:REQ-operations-007"},
+		Reference: "reference l1 db_constraints_test.go",
+		Notes:     "event ids and target cursor continue after event retention cleanup",
+	},
+	{
+		ID:        "L1-db-project-isolation",
+		WI:        3,
+		Tests:     []string{"TestDBProjectIsolation"},
+		PRD:       []string{"REQ-operations-002"},
+		Reference: "derived from reference l1 db_constraints_test.go and project isolation",
+		Notes:     "two projects with identical target, branch and GitHub run ids stay isolated",
+	},
 }
 
 var t3Absorptions = []t3Absorption{
@@ -196,6 +238,8 @@ func TestHelperBehaviorMap(t *testing.T) {
 	}
 	for _, want := range []string{
 		"REQ-checking-002",
+		"REQ-operations-002",
+		"ref-prd-operations:REQ-operations-007",
 	} {
 		if _, ok := prdRefs[want]; !ok {
 			t.Errorf("behavior map lacks expected PRD reference %q", want)
@@ -203,6 +247,7 @@ func TestHelperBehaviorMap(t *testing.T) {
 	}
 	for _, name := range []string{
 		"TestChecksSourcesUnionAndSingleSources",
+		"TestDBConstraintsSchemaMetadata",
 	} {
 		if _, ok := testNames[name]; !ok {
 			t.Errorf("behavior map lacks expected test %q", name)
