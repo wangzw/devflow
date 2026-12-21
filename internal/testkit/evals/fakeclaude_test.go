@@ -48,7 +48,8 @@ func fakeClaudeTestToolsDemo(d Demo) {
 	from, text := d.Recv()
 	capture.Inputs = append(capture.Inputs, launchTestInput{From: from, Text: text})
 	toolOne := d.Tool("ledger.record", map[string]any{"kind": "unit"})
-	capture.Extra = map[string]any{"tool1": string(toolOne)}
+	toolTwo := d.Tool("train.status", map[string]any{"target": "main"})
+	capture.Extra = map[string]any{"tool1": string(toolOne), "tool2": string(toolTwo)}
 	launchTestWriteJSON(launchTestCaptureFile(info.Scenario), capture)
 	for {
 		from, text = d.Recv()
@@ -279,15 +280,6 @@ func startFakeClaudeTestToolServer(t *testing.T, serverName string, tools []fake
 	return recorder
 }
 
-func startFakeClaudeTestMCPServer(t *testing.T, serverName, toolName, response string, withHealth bool) *fakeClaudeTestMCPServer {
-	t.Helper()
-	return startFakeClaudeTestToolServer(t, serverName, []fakeClaudeTestTool{{
-		Name:        toolName,
-		InputSchema: json.RawMessage(`{"type":"object"}`),
-		Response:    response,
-	}}, withHealth)
-}
-
 func (s *fakeClaudeTestMCPServer) recordedCalls() []fakeClaudeTestMCPCall {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -363,7 +355,18 @@ func TestFakeStreamOutputEmitsTimestamp(t *testing.T) {
 // TestFakeClaudeToolCalls checks fake claude uses the received MCP config, headers and stream-json names.
 func TestFakeClaudeToolCalls(t *testing.T) {
 	t.Parallel()
-	devflowServer := startFakeClaudeTestMCPServer(t, "devflow", "ledger.record", `{"saved":true,"number":41}`, true)
+	devflowServer := startFakeClaudeTestToolServer(t, "devflow", []fakeClaudeTestTool{
+		{
+			Name:        "ledger.record",
+			InputSchema: json.RawMessage(`{"type":"object","required":["body"],"properties":{"body":{"type":"object","properties":{"kind":{"type":"string"}}}}}`),
+			Response:    `{"saved":true,"number":41}`,
+		},
+		{
+			Name:        "train.status",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"target":{"type":"string"}}}`),
+			Response:    `{"target_head":"abc123"}`,
+		},
+	}, true)
 	fixture := launchTestNewFixture(t, "fake-tools")
 	fixture.opts.DevflowURL = devflowServer.server.URL
 
@@ -380,17 +383,23 @@ func TestFakeClaudeToolCalls(t *testing.T) {
 	if got := fmt.Sprint(capture.Extra["tool1"]); !strings.Contains(got, `"saved":true`) || !strings.Contains(got, `"number":41`) {
 		t.Errorf("ledger.record response = %q", got)
 	}
+	if got := fmt.Sprint(capture.Extra["tool2"]); !strings.Contains(got, `"target_head":"abc123"`) {
+		t.Errorf("train.status response = %q", got)
+	}
 	if err := session.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	reader.waitDone(t, 5*time.Second)
 
 	devflowCalls := devflowServer.recordedCalls()
-	if len(devflowCalls) != 1 || devflowCalls[0].Name != "ledger.record" {
-		t.Fatalf("devflow calls = %+v", devflowCalls)
+	if len(devflowCalls) != 2 || devflowCalls[0].Name != "ledger.record" || devflowCalls[1].Name != "train.status" {
+		t.Fatalf("devflow calls = %+v, want ledger.record and train.status on devflow", devflowCalls)
 	}
 	if !bytes.Contains(devflowCalls[0].Args, []byte(`"kind":"unit"`)) {
 		t.Errorf("devflow arguments = %s", devflowCalls[0].Args)
+	}
+	if !bytes.Contains(devflowCalls[1].Args, []byte(`"target":"main"`)) {
+		t.Errorf("train.status arguments = %s", devflowCalls[1].Args)
 	}
 	sessionKey := capture.Env["DEVFLOW_SESSION"]
 	if sessionKey == "" {

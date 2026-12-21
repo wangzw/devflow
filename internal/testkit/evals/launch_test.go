@@ -407,7 +407,7 @@ func launchTestAssertConfigDir(t *testing.T, f *launchTestFixture, secrets ...st
 	}
 	wantAllow := []string{
 		"Bash", "Read", "Write", "Edit", "Agent", "Skill", "SendMessage",
-		"ListAgents", "CronCreate", "CronList", "CronDelete",
+		"ListAgents", "CronCreate", "CronList", "CronDelete", "mcp__devflow",
 	}
 	allowed := map[string]bool{}
 	for _, item := range settings.Permissions.Allow {

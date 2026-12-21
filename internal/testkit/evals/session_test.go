@@ -417,6 +417,37 @@ func TestSessionSettingsAllowWorkflow(t *testing.T) {
 	}
 }
 
+// TestSessionSettingsAllowDevflow checks that the session settings file allows
+// the single devflow MCP server.
+func TestSessionSettingsAllowDevflow(t *testing.T) {
+	dir := t.TempDir()
+	if err := sessionWriteSettings(&LaunchOptions{ConfigDir: dir}); err != nil {
+		t.Fatalf("sessionWriteSettings: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, sessionSettingsFile))
+	if err != nil {
+		t.Fatalf("reading session settings: %v", err)
+	}
+	var settings struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatalf("decoding session settings: %v\n%s", err, data)
+	}
+	found := false
+	for _, tool := range settings.Permissions.Allow {
+		if tool == "mcp__devflow" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("session settings allow list lacks mcp__devflow: %q", settings.Permissions.Allow)
+	}
+}
+
 func sessionWaitBlockedWrite(t *testing.T, s *Session, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

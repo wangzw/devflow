@@ -1181,3 +1181,208 @@ func TestWorldSettleWaitsForReconciliationAndRequests(t *testing.T) {
 		h.Stop()
 	})
 }
+
+// TestWorldRealTrainWiring checks that a World enables the real train module
+// with writable projects and the sandbox remote bridge, exposes train tools on
+// the single devflow MCP endpoint, and lands a segment through the fake GitHub
+// check script.
+func TestWorldRealTrainWiring(t *testing.T) {
+	const branch = "train/main/20261221T000001"
+	const checkName = "ci/unit"
+
+	w := newWorld(t, Scenario{Name: "world-train", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+	repo := w.Project(DefaultProject)
+	w.Restart()
+
+	if !w.h.GitHub().WritesEnabled(DefaultProject) {
+		t.Fatal("World project is not writable in FakeGitHub")
+	}
+	details, ok := w.h.GitHub().RepoDetails(DefaultProject)
+	if !ok || !details.WriteEnabled || details.Remote != repo {
+		t.Fatalf("project RepoDetails = %+v, ok=%v, want writable with sandbox remote bridge", details, ok)
+	}
+
+	session := w.FakeSession("engineer-1")
+	session.Do(t, "session.register", map[string]any{
+		"name":      w.Name("engineer-1"),
+		"project":   DefaultProject,
+		"directory": w.SessionClone(DefaultProject),
+	}, nil)
+
+	tools, err := session.Tools()
+	if err != nil {
+		t.Fatalf("listing tools: %v", err)
+	}
+	toolNames := map[string]bool{}
+	for _, tool := range tools {
+		toolNames[tool.Name] = true
+	}
+	for _, name := range []string{
+		"train.status", "train.submit", "train.events", "train.report", "train.config",
+		"train.accept", "train.retry", "train.cancel", "train.pause", "train.resume", "train.sync",
+	} {
+		if !toolNames[name] {
+			t.Errorf("devflow MCP tools lack %s", name)
+		}
+	}
+	if toolNames["train.watch"] {
+		t.Error("devflow MCP tools expose SSE-only train.watch")
+	}
+
+	callOK := func(tool string, args any, out any) {
+		t.Helper()
+		result := session.Call(tool, args)
+		if result.Err != nil || result.Status != 200 {
+			t.Fatalf("%s = err %v status %d code %q body %s", tool, result.Err, result.Status, result.Code, result.Body)
+		}
+		if out != nil {
+			if unmarshalErr := json.Unmarshal(result.Body, out); unmarshalErr != nil {
+				t.Fatalf("decoding %s response %s: %v", tool, result.Body, unmarshalErr)
+			}
+		}
+	}
+	type trainSegment struct {
+		SegmentID int64  `json:"segment_id"`
+		Branch    string `json:"branch"`
+		State     string `json:"state"`
+		Tag       string `json:"tag"`
+	}
+	type trainStatus struct {
+		Target     string         `json:"target"`
+		TargetHead string         `json:"target_head"`
+		NextBase   string         `json:"next_base"`
+		Segments   []trainSegment `json:"segments"`
+	}
+	trainStatusNow := func() trainStatus {
+		t.Helper()
+		var status trainStatus
+		callOK("train.status", map[string]any{"target": "main"}, &status)
+		return status
+	}
+
+	base, ok := repo.RemoteHead("main")
+	if !ok || base == "" {
+		t.Fatal("project has no remote main head")
+	}
+	status := trainStatusNow()
+	if status.Target != "main" || status.TargetHead != base || status.NextBase != base {
+		t.Fatalf("initial train.status = %+v, want target main at %s", status, base)
+	}
+
+	clone := w.Clone(DefaultProject, "train-builder")
+	if _, gitErr := repo.Git(clone, "fetch", "-q", "origin", "main"); gitErr != nil {
+		t.Fatalf("fetching main for train builder: %v", gitErr)
+	}
+	if _, gitErr := repo.Git(clone, "checkout", "-q", "-b", branch, base); gitErr != nil {
+		t.Fatalf("creating segment branch: %v", gitErr)
+	}
+	head := repo.Commit(clone, map[string]string{"train.txt": "landed through real train\n"})
+	repo.Push(clone, branch)
+
+	now := time.Now().UTC()
+	checkID := int64(1001)
+	suiteID := int64(2001)
+	runID := int64(5001)
+	jobID := int64(6001)
+	runURL := fmt.Sprintf("https://github.example/%s/actions/runs/%d", DefaultProject, runID)
+	jobURL := fmt.Sprintf("https://github.example/%s/actions/runs/%d/job/%d", DefaultProject, runID, jobID)
+	w.h.GitHub().SetProtection(DefaultProject, "main", fakegithub.RequiredCheck{Context: checkName})
+	w.h.GitHub().SetChecks(DefaultProject, head, fakegithub.CheckRun{
+		ID:           checkID,
+		Name:         checkName,
+		Status:       "in_progress",
+		CheckSuiteID: suiteID,
+		HeadSHA:      head,
+		StartedAt:    now,
+		DetailsURL:   runURL,
+	})
+	run := fakegithub.WorkflowRun{
+		ID:           runID,
+		Name:         checkName,
+		HeadBranch:   branch,
+		HeadSHA:      head,
+		Event:        "pull_request",
+		Status:       "in_progress",
+		Attempt:      1,
+		RunAttempt:   1,
+		CheckSuiteID: suiteID,
+		CreatedAt:    now,
+		StartedAt:    now,
+		UpdatedAt:    now,
+		URL:          runURL,
+		Jobs: []fakegithub.Job{{
+			ID:        jobID,
+			RunID:     runID,
+			Name:      checkName,
+			Status:    "in_progress",
+			URL:       jobURL,
+			StartedAt: now,
+		}},
+	}
+	w.h.GitHub().SetWorkflowRuns(DefaultProject, run)
+
+	var submit struct {
+		SegmentID int64  `json:"segment_id"`
+		State     string `json:"state"`
+	}
+	callOK("train.submit", map[string]any{
+		"target":       "main",
+		"branch":       branch,
+		"head":         head,
+		"base":         base,
+		"requested_by": w.Name("engineer-1"),
+		"tag":          "#1",
+	}, &submit)
+	if submit.SegmentID <= 0 || submit.State != "accepted" {
+		t.Fatalf("train.submit = %+v, want accepted segment", submit)
+	}
+
+	w.WaitFor("segment accepted by train", func() bool {
+		current := trainStatusNow()
+		for _, segment := range current.Segments {
+			if segment.SegmentID == submit.SegmentID && segment.State == "checking" && segment.Tag == "#1" {
+				return true
+			}
+		}
+		return false
+	})
+
+	w.h.GitHub().CompleteCheck(DefaultProject, head, checkID, "success")
+	run.Status = "completed"
+	run.Conclusion = "success"
+	run.UpdatedAt = time.Now().UTC()
+	run.Jobs[0].Status = "completed"
+	run.Jobs[0].Conclusion = "success"
+	run.Jobs[0].CompletedAt = run.UpdatedAt
+	w.h.GitHub().SetWorkflowRuns(DefaultProject, run)
+
+	w.WaitFor("segment landed by train", func() bool {
+		current := trainStatusNow()
+		return current.TargetHead == head && current.NextBase == head && len(current.Segments) == 0
+	})
+	if got, ok := repo.RemoteHead("main"); !ok || got != head {
+		t.Errorf("remote main after train landing = %q, %v, want %q", got, ok, head)
+	}
+	if _, ok := repo.RemoteHead(branch); ok {
+		t.Errorf("remote segment branch %q still exists after landing", branch)
+	}
+
+	var events struct {
+		Events []struct {
+			Type      string `json:"type"`
+			SegmentID int64  `json:"segment_id"`
+		} `json:"events"`
+	}
+	callOK("train.events", map[string]any{"target": "main", "since": "0"}, &events)
+	seen := map[string]bool{}
+	for _, event := range events.Events {
+		if event.SegmentID == submit.SegmentID {
+			seen[event.Type] = true
+		}
+	}
+	for _, eventType := range []string{"segment_accepted", "run_started", "segment_landed"} {
+		if !seen[eventType] {
+			t.Errorf("train.events lacks %s for segment %d: %+v", eventType, submit.SegmentID, events.Events)
+		}
+	}
+}

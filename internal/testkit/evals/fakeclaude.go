@@ -1296,10 +1296,7 @@ func (t fakeHeaderTransport) RoundTrip(request *http.Request) (*http.Response, e
 	return base.RoundTrip(cloned)
 }
 
-func fakeToolServerName(name string) string {
-	if strings.HasPrefix(name, "train.") {
-		return "merge-train"
-	}
+func fakeToolServerName(string) string {
 	return "devflow"
 }
 
