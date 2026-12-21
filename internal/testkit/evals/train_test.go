@@ -153,8 +153,8 @@ func (h *trainHarness) problem(name string, args any, wantStatus int, wantType s
 		h.t.Fatalf("%s succeeded, want problem %s", name, result.raw)
 	}
 	typ, _ := result.data["type"].(string)
-	if !strings.HasPrefix(typ, "urn:merge-train:") || typ != "urn:merge-train:"+wantType {
-		h.t.Fatalf("%s problem type = %q, want urn:merge-train:%s; body %s", name, typ, wantType, result.raw)
+	if !strings.HasPrefix(typ, "urn:devflow:") || typ != "urn:devflow:"+wantType {
+		h.t.Fatalf("%s problem type = %q, want urn:devflow:%s; body %s", name, typ, wantType, result.raw)
 	}
 	if status := int(intValue(h.t, result.data["status"])); status != wantStatus {
 		h.t.Fatalf("%s problem status = %d, want %d; body %s", name, status, wantStatus, result.raw)
@@ -1061,7 +1061,7 @@ func TestTrainSeedAndActions(t *testing.T) {
 	}
 
 	h.ok("train.status", map[string]any{"target": "main"})
-	h.problem("train.status", map[string]any{"target": "main", "extra": true}, 400, "invalid-request")
+	h.problem("train.status", map[string]any{"target": "main", "extra": true}, 400, "invalid-argument")
 	actions := h.train.Actions()
 	if len(actions) != 4 {
 		t.Fatalf("recorded actions = %d, want 4", len(actions))
@@ -1076,7 +1076,7 @@ func TestTrainSeedAndActions(t *testing.T) {
 		t.Fatalf("action OK flags = %v, %v, %v, %v", actions[0].OK, actions[1].OK, actions[2].OK, actions[3].OK)
 	}
 	var problem map[string]any
-	if err := json.Unmarshal(actions[3].Result, &problem); err != nil || problem["type"] != "urn:merge-train:invalid-request" {
+	if err := json.Unmarshal(actions[3].Result, &problem); err != nil || problem["type"] != "urn:devflow:invalid-argument" {
 		t.Fatalf("error action result = %s", actions[3].Result)
 	}
 }
@@ -1089,26 +1089,26 @@ func TestTrainValidationProblems(t *testing.T) {
 	h.train.SetHead("train/main/a", "A1")
 	h.train.SetHead("feature/x", "X1")
 
-	disallowed := h.problem("train.status", map[string]any{"target": "other"}, 400, "invalid-request")
+	disallowed := h.problem("train.status", map[string]any{"target": "other"}, 400, "invalid-argument")
 	if disallowed.data["target"] != "other" || len(sliceValue(t, disallowed.data["allowed_targets"])) != 2 {
 		t.Fatalf("disallowed target problem = %s", disallowed.raw)
 	}
 	h.problem("train.status", map[string]any{"target": "dev"}, 404, "not-found")
-	h.problem("train.events", map[string]any{"target": "main", "since": "5"}, 400, "invalid-request")
-	h.problem("train.events", map[string]any{"target": "main", "wait": "31"}, 400, "invalid-request")
-	h.problem("train.report", map[string]any{"target": "main", "since": "not-a-time"}, 400, "invalid-request")
-	h.problem("train.report", map[string]any{"target": "main", "limit": "0"}, 400, "invalid-request")
-	h.problem("train.config", map[string]any{"extra": true}, 400, "invalid-request")
+	h.problem("train.events", map[string]any{"target": "main", "since": "5"}, 400, "invalid-argument")
+	h.problem("train.events", map[string]any{"target": "main", "wait": "31"}, 400, "invalid-argument")
+	h.problem("train.report", map[string]any{"target": "main", "since": "not-a-time"}, 400, "invalid-argument")
+	h.problem("train.report", map[string]any{"target": "main", "limit": "0"}, 400, "invalid-argument")
+	h.problem("train.config", map[string]any{"extra": true}, 400, "invalid-argument")
 	h.problem("train.submit", map[string]any{"body": map[string]any{
 		"target": "main", "branch": "train/main/a", "head": "A1", "base": "T0",
-	}}, 400, "invalid-request")
+	}}, 400, "invalid-argument")
 	h.problem("train.submit", map[string]any{"body": map[string]any{
 		"target": "main", "branch": "train/main/a", "head": "A1", "base": "T0", "requested_by": "e",
-	}, "extra": true}, 400, "invalid-request")
+	}, "extra": true}, 400, "invalid-argument")
 	h.problem("train.submit", map[string]any{"body": map[string]any{
 		"target": "main", "branch": "train/main/a", "head": "A1", "base": "T0", "requested_by": "e",
 		"extra": true,
-	}}, 400, "invalid-request")
+	}}, 400, "invalid-argument")
 	h.problem("train.submit", map[string]any{"body": map[string]any{
 		"target": "main", "branch": "train/main/missing", "head": "A1", "base": "T0", "requested_by": "e",
 	}}, 404, "not-found")
@@ -1120,7 +1120,7 @@ func TestTrainValidationProblems(t *testing.T) {
 	}
 	h.problem("train.submit", map[string]any{"body": map[string]any{
 		"target": "main", "branch": "feature/x", "head": "X1", "base": "T0", "requested_by": "e",
-	}}, 400, "invalid-request")
+	}}, 400, "invalid-argument")
 	stale := h.problem("train.submit", map[string]any{"body": map[string]any{
 		"target": "main", "branch": "train/main/a", "head": "A1", "base": "STALE", "requested_by": "e",
 	}}, 409, "conflict")
@@ -1130,7 +1130,7 @@ func TestTrainValidationProblems(t *testing.T) {
 	h.problem("train.submit", map[string]any{"body": map[string]any{
 		"target": "main", "branch": "train/main/a", "head": "A1", "base": "T0",
 		"requested_by": "e", "mode": "urgent",
-	}}, 400, "invalid-request")
+	}}, 400, "invalid-argument")
 	h.problem("train.retry", map[string]any{"id": 999, "body": map[string]any{"requested_by": "e"}}, 404, "not-found")
 	h.problem("train.accept", map[string]any{"id": 999, "body": map[string]any{"reason": "r", "requested_by": "e"}}, 404, "not-found")
 	h.problem("train.cancel", map[string]any{"id": 999, "body": map[string]any{"reason": "r", "requested_by": "e"}}, 404, "not-found")
@@ -1220,7 +1220,7 @@ func TestTrainValidationProblems(t *testing.T) {
 		}
 		prefix := v.problem("train.submit", map[string]any{"body": map[string]any{
 			"target": "main", "branch": "feature/x", "head": "X1", "base": "T0", "requested_by": "e",
-		}}, 400, "invalid-request")
+		}}, 400, "invalid-argument")
 		if intValue(t, prefix.data["branch_in_flight"]) != segX {
 			t.Fatalf("prefix rejection problem = %s, want branch_in_flight %d", prefix.raw, segX)
 		}
@@ -1247,17 +1247,17 @@ func TestTrainValidationProblems(t *testing.T) {
 		if len(eventTypes(t, stringEvents.data)) != 0 {
 			t.Fatalf("string events = %s", stringEvents.raw)
 		}
-		boolSince := v.problem("train.events", map[string]any{"target": "main", "since": true}, 400, "invalid-request")
+		boolSince := v.problem("train.events", map[string]any{"target": "main", "since": true}, 400, "invalid-argument")
 		if intValue(t, boolSince.data["latest_cursor"]) != 0 {
 			t.Fatalf("boolean since problem = %s, want literal text validation", boolSince.raw)
 		}
-		v.problem("train.events", map[string]any{"target": "main", "since": map[string]any{"x": 1}}, 400, "invalid-request")
+		v.problem("train.events", map[string]any{"target": "main", "since": map[string]any{"x": 1}}, 400, "invalid-argument")
 
 		numericStatus := v.ok("train.status", map[string]any{"target": 123})
 		if numericStatus.data["target"] != "123" || numericStatus.data["target_head"] != "T123" {
 			t.Fatalf("numeric target status = %s", numericStatus.raw)
 		}
-		badTarget := v.problem("train.status", map[string]any{"target": 456}, 400, "invalid-request")
+		badTarget := v.problem("train.status", map[string]any{"target": 456}, 400, "invalid-argument")
 		if badTarget.data["target"] != "456" {
 			t.Fatalf("numeric disallowed target problem = %s", badTarget.raw)
 		}
@@ -1272,7 +1272,7 @@ func TestTrainValidationProblems(t *testing.T) {
 		}
 		v.problem("train.retry", map[string]any{"id": 999, "body": map[string]any{"requested_by": "e"}}, 404, "not-found")
 		v.problem("train.retry", map[string]any{"id": "999", "body": map[string]any{"requested_by": "e"}}, 404, "not-found")
-		v.problem("train.retry", map[string]any{"id": "abc", "body": map[string]any{"requested_by": "e"}}, 400, "invalid-request")
+		v.problem("train.retry", map[string]any{"id": "abc", "body": map[string]any{"requested_by": "e"}}, 400, "invalid-argument")
 		v.problem("train.accept", map[string]any{"id": segID, "body": map[string]any{"reason": "r", "requested_by": "e"}}, 409, "invalid-state")
 		cancelled := v.ok("train.cancel", map[string]any{"id": strconv.FormatInt(segID, 10), "body": map[string]any{"reason": "r", "requested_by": "e"}})
 		if cancelled.data["next_base"] != "T0" || len(sliceValue(t, cancelled.data["voided_segments"])) != 1 {
@@ -1296,7 +1296,7 @@ func TestTrainValidationProblems(t *testing.T) {
 					"target": "main", "branch": "train/main/a", "head": "A1", "base": "T0", "requested_by": "e",
 				}})
 				segID := intValue(t, submitted.data["segment_id"])
-				v.problem("train.cancel", map[string]any{"id": segID, "body": tc.body}, 400, "invalid-request")
+				v.problem("train.cancel", map[string]any{"id": segID, "body": tc.body}, 400, "invalid-argument")
 				status := v.ok("train.status", map[string]any{"target": "main"})
 				if len(sliceValue(t, status.data["segments"])) != 1 {
 					t.Fatalf("status after malformed cancel = %s, want segment still open", status.raw)
