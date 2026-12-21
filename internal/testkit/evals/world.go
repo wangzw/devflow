@@ -24,6 +24,7 @@ import (
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/sandbox"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 const (
@@ -41,6 +42,10 @@ const (
 // scenario Harnesses. Tests that wait on a reconciliation cycle shorten it
 // locally so they do not spend a full second per cycle.
 var evalPollInterval = time.Second
+
+// evalTrainPollInterval is the real train module's GitHub poll interval used
+// by scenario Harnesses.
+var evalTrainPollInterval = 100 * time.Millisecond
 
 var sampleProgramFiles = map[string]string{
 	"go.mod":       "module example.com/app\n\ngo 1.22\n",
@@ -215,6 +220,10 @@ func newWorld(t *testing.T, sc Scenario, cfg RunConfig) *World {
 	w.tempRoot = t.TempDir()
 	w.h = testkit.NewHarness(t,
 		testkit.WithRealClock(),
+		testkit.WithTrain(),
+		testkit.WithTrainConfig(func(c *train.Config) {
+			c.PollInterval = evalTrainPollInterval
+		}),
 		testkit.WithConfig(func(c *host.Config) {
 			c.External.PollInterval = evalPollInterval
 			c.Reconcile.Interval = evalPollInterval
@@ -966,6 +975,7 @@ func (w *World) Project(project string) *sandbox.Repo {
 	}
 	w.mu.Unlock()
 
+	w.h.EnableWrites(project)
 	repo := w.h.Repo(project)
 	commit := repo.Commit(repo.Path(), sampleProgramFiles)
 	_ = commit

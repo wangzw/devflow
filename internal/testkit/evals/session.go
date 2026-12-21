@@ -60,6 +60,7 @@ var sessionSettingsAllow = []string{
 	"CronCreate",
 	"CronList",
 	"CronDelete",
+	"mcp__devflow",
 }
 
 // SessionAuth holds the Anthropic credentials supplied to a session. The
