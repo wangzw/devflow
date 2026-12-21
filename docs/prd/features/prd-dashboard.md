@@ -113,9 +113,9 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数的
 
 ### REQ-dashboard-013
 
-“Statistics”必须按项目用数值块给出近 30 天各阶段用时、退回次数、CI 耗时和 token 用量的数值，并把随时间变化的走势放在默认收起的“Trends by day”里，有走势的每一项都画出图。阶段用时必须按完整的 `from..to` 转移分别给出，同一个出发点去往不同状态的转移不得合并；阶段用时和退回次数按本机时区最近 30 个日历日、条目结束时刻在这个周期内的已结束条目统计：单元只计 `Landed` 和 `Completed`，不计 `Withdrawn` 和未结束的；工作项和任务只计 `Completed`，不计 `Withdrawn` 和未结束的，其中只有单元与 `/api/v1/stats` 对齐比较。
+“Statistics”必须按项目用关键数字卡片和分组图表给出本机时区最近 30 个日历日各阶段用时、退回次数、CI 耗时、完成数量和 token 用量，每张图下面有默认收起的 `Data table`。阶段用时必须按完整的 `from..to` 转移分别给出，同一个出发点去往不同状态的转移不得合并；阶段用时和退回次数按本机时区最近 30 个日历日、条目结束时刻在这个周期内的已结束条目统计：单元只计 `Landed` 和 `Completed`，不计 `Withdrawn` 和未结束的；工作项和任务只计 `Completed`，不计 `Withdrawn` 和未结束的，其中只有单元与 `/api/v1/stats` 对齐比较。CI、token 和自报内容也使用这个统一的本机最近 30 个日历日窗口。
 
-- **验收**：有 30 天的记录时，四类统计都显示数值，“Trends by day”默认收起，展开后每项都有走势；周期内结束的条目计入，周期前结束的、未结束的和已撤回的条目不计入；同一单元内同一转移出现多次时，用时先相加再参与中位数，次数按出现次数累加，且 `approved..boarded` 与 `approved..started` 分别显示、各有走势；退回次数只计周期内结束的单元上的 `returned` 事件，包括补登的事件；阶段用时和退回的趋势都按条目结束时刻的本机日期分天；31 天前的 CI 和 token 记录不计入；Reported content 只有数值，没有走势图。
+- **验收**：有 30 天的记录时，关键数字卡片、分组图表和每张图默认收起的 `Data table` 都显示对应内容；周期内结束的条目计入，周期前结束的、未结束的和已撤回的条目不计入；同一单元内同一转移出现多次时，用时先相加再参与中位数，次数按出现次数累加，且 `approved..boarded` 与 `approved..started` 分别成条、各有走势；退回次数只计周期内结束的单元上的 `returned` 事件，包括补登的事件；阶段用时和退回的趋势都按条目结束时刻的本机日期分天；31 天前的 CI、token 和自报内容记录都不计入；Reported content 只有四个数值卡片，没有走势图、SVG 或 canvas。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -153,9 +153,9 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数的
 
 ### REQ-dashboard-018
 
-“Statistics”必须给出近 30 天自报内容的质量：应当写的有多少处，现在仍漏写多少处，仍不一致多少处，更正过多少次。
+“Statistics”必须给出本机时区最近 30 个日历日自报内容的质量：应当写的有多少处，现在仍漏写多少处，仍不一致多少处，更正过多少次。
 
-- **验收**：30 天内有 40 处应当写，漏写 3 处、不一致 1 处、更正过 5 次，Statistics 里显示这四个数；31 天前的不计入。
+- **验收**：最近 30 个日历日内有 40 处应当写，漏写 3 处、不一致 1 处、更正过 5 次，Statistics 的 `Reported content` 用 `Required`、`Missing`、`Mismatched`、`Corrected` 四个数值卡片显示这四个数；31 天前的不计入；这四个数没有走势图、SVG 或 canvas。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -193,9 +193,9 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数的
 
 ### REQ-dashboard-023
 
-“Statistics”的 token 用量必须是按 [agent 归属](../../glossary.md)算到这个项目各条目上的 token，不得取会话登记事件时上报的 token 数。
+“Statistics”的 token 用量必须是按 [agent 归属](../../glossary.md)算到这个项目各条目上的 token，不得取会话登记事件时上报的 token 数。统计窗口是本机时区最近 30 个日历日，`tokens.trend` 固定 30 个本机日期。
 
-- **验收**：近 30 天单元 15 的 agent 归属算得 100 万 token，engineer-1 送审单元 15 时另报了 80 万；Statistics 的 token 用量是 100 万，送审上报的 80 万仍留在账上，不计入。
+- **验收**：最近 30 个日历日内单元 15 的 agent 归属算得 100 万 token，engineer-1 送审单元 15 时另报了 80 万；Statistics 的 token 用量是 100 万，送审上报的 80 万仍留在账上，不计入；`tokens.trend` 有 30 个本机日期桶，零值写 0。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -233,9 +233,9 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数的
 
 ### REQ-dashboard-028
 
-Tasks 的行、Decisions 的行、“Trends by day”、每张走势图的明细、Units 每列的折叠控件、Units 各列的展开和收起（键 `units-column:<key>`）、四个默认收起区块和 Units 卡片的“Details”在刷新之后必须保持展开或收起的状态；每个控件有稳定的键，刷新重画时不丢失状态。
+Tasks 的行、Decisions 的行、`How these numbers are counted`、每张图的 `Data table`、图表焦点和滚动位置、Units 每列的折叠控件、Units 各列的展开和收起（键 `units-column:<key>`）、四个默认收起区块和 Units 卡片的“Details”在刷新之后必须保持展开或收起的状态；每个控件有稳定的键，保留阶段、CI、退回和 token 的旧图表键，新增的图表各有自己的键，刷新重画时不丢失状态。
 
-- **验收**：展开一个任务行、一条决策、一个 Trends by day、一张走势图的明细、一个列的折叠控件、一列默认收起的列、一个默认收起的区块和一张单元卡片，等页面自动刷新之后它们仍然保持展开；收起一个之后刷新仍保持收起；刷新后新出现的层叠行、卡片和列默认收起。
+- **验收**：展开一个任务行、一条决策、`How these numbers are counted`、一张图的 `Data table`、一个列的折叠控件、一列默认收起的列、一个默认收起的区块和一张单元卡片，把焦点放在图表上并滚动，等页面自动刷新之后它们仍然保持展开，焦点和滚动位置不变；收起一个之后刷新仍保持收起；刷新后新出现的层叠行、卡片和列默认收起。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -310,5 +310,13 @@ Dashboard 的数据接口必须直接提供页面要用的结构化字段：任�
 Tasks 的任务行和“Units without a task”行按渲染这一行的单元列表统计 `blocked` 非空的单元数，大于 0 时在摘要里增加 `.badge.blocked-count`，文字为 `N blocked`，为 0 时不显示；展开后的单元行、完整 blocked 文字、等待记录和任务原有字段不变（REQ-dashboard-008、REQ-dashboard-011）。单项目视图（`render(data, project)` 的 `project` 去除首尾空白后非空）里，Units 看板卡片及其详情、Top blockers、Tasks 任务行和展开单元行中属于所选项目的 issue 可见文案写 `#N`，链接 `href`、`data-project` 和条目编号不变；项目不同或无法匹配 `owner/repo#N` 时保留完整文案，全部项目视图保留完整 `owner/repo#N` 和 `.project` 标签；任务行和展开单元行在项目匹配时省略 `.project` 标签；卡片 `Details` 按钮的 `aria-label` 仍写完整 issue 标签，任务标记在同项目时写 `task #N`，跨项目时写 `task <owner>/<repo>#N`。匹配 `owner/repo#N` 的 issue 标识带 `.issue-id` 并保持单行，无法匹配的长文字照常换行。桌面看板保持单行 flex 布局和内部横向滚动，优先级列较宽，收起列和空列较窄，展开后恢复正常宽度，窄屏保留现有横向滚动，不增加移动端断点、列标签页、scroll-snap 或触摸目标专项要求。新计数、标签和 blocked 徽标沿用现有颜色令牌，在浅色和深色主题下至少达到 AA 对比度。页面仍只读，不新增请求、字段、外部资源或本地存储，不改变 `/api/v1/dashboard`、`/api/v1/replay`、内容安全策略、`Host` 检查、登录方式和列次序（REQ-dashboard-024、REQ-dashboard-039）。
 
 - **验收**：Queued 和 In progress 列默认展开，In review、Ready to land、Done, last 7 days 和存在未知状态时的 Other 列在有卡片时默认收起，零计数列紧凑显示列名、数量和 `None`；每列标题显示数量，列内有被挡单元时显示 `N blocked`，收起时仍可见；点击列标题按钮或按键盘 Enter、Space 展开和收起该列，只影响本列，按钮有 `aria-expanded`、`aria-controls` 和唯一 id，刷新和出错回滚后展开状态保持，新列默认收起；Top blockers 按目标条目或精确文字汇总当前项目内的阻塞，按挡住的不同单元数从多到少，数量相同按 `sortKey` 升序稳定排序，前 5 项直接显示，其余在 `units-blockers-more` 里，没有 blocker 时显示 `Top blockers (0)` 和 `No blocked units.`，链接沿用 `target="_blank" rel="noopener"`；Tasks 任务行和“Units without a task”行有被挡单元时显示 `N blocked`，没有时不显示，展开后内容不变；单项目视图下同项目 issue 显示 `#N`、跨项目保留完整文案，项目匹配时省略 `.project` 标签，全部项目视图保持原样，`Details` 的 `aria-label` 仍用完整 issue 标签；列切换按钮和卡片按钮的点击或触控目标至少 44px，有可见的焦点轮廓，浅色和深色下新文字满足 AA 对比度；切换列、展开 Top blockers 和展开卡片不发送请求、不写本地存储，接口、内容安全策略、`Host` 检查和只读模型不变。
+- **状态**：已实现
+- **端到端测试**：未实现
+
+### REQ-dashboard-041
+
+“Statistics”必须在本机时区最近 30 个日历日（`[今天-29 天 00:00, 明天 00:00)`）的统一窗口下按项目展示关键数字和可访问的图表，窗口写在 `Window: <first> to <last> (last 30 local calendar days)` 里，口径放在默认收起的 `How these numbers are counted` 里；`#stats` 保持展开，不新增整区折叠。关键数字有四张卡片：`Returns`、`CI duration`、`Token usage` 和 `Units finished`（`units_landed + units_completed`）。数据接口在 `stats[]` 末尾追加 `outcomes` 对象，字段为 `units_landed`、`units_completed`、`work_items_completed`、`tasks_completed` 和固定 30 个本机日期桶的 `trend[]`；四个总数只计周期内已结束且状态匹配的条目，`Withdrawn` 和未结束的不计，CI、token 和自报内容也统一到这个窗口，现有字段名、类型和含义不变。页面按 `Cycle time`、`Flow and quality`、`Token usage` 分组显示图表：阶段用时对比横向比较条和阶段按日走势小多图、CI 耗时折线、完成数量按日的四张纵向柱图、退回纵向柱图、token 按日总量折线和 token 四类构成排名条。阶段用时对比和阶段走势小多图按 `Unit`、`Work item`、`Task` 分组，组内按 `median_seconds` 从大到小、`count` 从大到小、完整 `name` 升序排列，每个阶段仍完整显示，不再渲染平铺的阶段块；页面平铺卡片只剩关键数字 4 张和 Reported content 4 张。每张图有可见的标题、单位、当前或最新值和日期范围，图形可聚焦并用键盘 `ArrowLeft`、`ArrowRight`、`Home`、`End`、`Escape` 遍历和清除当前点，悬停或聚焦时显示提示；每张图下都有默认收起的 `Data table`，摘要文字固定为 `Data table`，表格有等于图标题的 `caption`、列头和精确值。数据为零、没有记录、字段或对象缺失时用明确文案区分：`ci` 对象存在但没有记录时写 `None` 和 `No CI records in the last 30 days`，对象或字段缺失时写 `Unavailable`，不把缺失当成 0；零值仍显示 0，图表保留零基线；token 卡片和当前值同时给出紧凑值和精确值，精确计数使用 `en-US` 千分位，四类占比保留 1 位小数，合计为 0 时不计算占比。图表不用颜色或提示层作为唯一信息，浅色和深色主题下文字与数据标记的对比度分别达到 4.5:1 和 3:1，强制颜色模式下仍可读，默认不播放动画并遵守 `prefers-reduced-motion`；桌面布局保留，不新增移动端专用适配或验收。`Reported content` 仍是四个数值卡片，没有任何图表、SVG 或 canvas。Statistics 只读，不新增请求、外部依赖、脚本或样式文件，刷新沿用内容不变不重画、5 秒周期和失败回滚，并保持 `How these numbers are counted`、已打开的 `Data table`、图表焦点和滚动位置。不新增通过率、会话活动、任意日期范围选择或 Reported content 历史走势。
+
+- **验收**：本机最近 30 个日历日的窗口下，`Key numbers` 的四张卡片按约定显示数值、零值和缺失文案（`ci` 对象存在但没有记录时是 `None` 和 `No CI records in the last 30 days`，对象缺失是 `Unavailable`）；`Cycle time`、`Flow and quality`、`Token usage` 的每张图都有可见的标题、单位、当前或最新值、日期范围和零基线，`Data table` 默认收起，摘要文字是 `Data table`，列头、单位和精确值齐全；阶段按种类分组和排序，完整标签和不同去向分别显示，不再出现平铺阶段块；`outcomes` 的四类总数等于 30 个本机日期桶的对应求和，撤回和未结束的条目不计入，旧服务端响应缺少 `outcomes` 时 `Units finished` 显示 `Unavailable`；图表可 Tab 聚焦，方向键、`Home`、`End`、`Escape` 和指针提示给出日期或类别、精确值、次数或占比，表格始终可读；浅色和深色对比度、强制颜色和 `prefers-reduced-motion` 符合约定；`Reported content` 的四个数值卡片没有 SVG、canvas 或图表；刷新后已打开的口径说明和 `Data table` 保持打开，焦点和滚动位置不变，新增或变化的数据更新图表；首次读取失败和回滚不显示假 0 或占位图表，服务不可达时保留旧内容并写明“Cannot reach the service”；页面仍只发既有 `GET /api/v1/dashboard`，不新增请求、脚本、样式或外部依赖，现有 `stats[]` 字段、顶层字段、`/api/v1/replay`、`/api/v1/stats`、CSP、`Host` 检查和只读模型不变；`#stats` 保持展开。
 - **状态**：已实现
 - **端到端测试**：未实现

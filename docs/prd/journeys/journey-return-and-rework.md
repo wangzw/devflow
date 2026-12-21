@@ -20,7 +20,7 @@ architect [会话](../../glossary.md)，对验收作结论；engineer 会话，�
 
 ## 结果
 
-落地的内容就是批准的 C3 的内容。账上依次有送审 C2、退回 C2、开工、送审 C3 和批准 C3，统计信息里有两次开工到送审的用时和一次退回。
+落地的内容就是批准的 C3 的内容。账上依次有送审 C2、退回 C2、开工、送审 C3 和批准 C3。Dashboard 的 Statistics 在最近 30 个本机日历日的窗口里显示：`Cycle time` 的阶段用时对比和阶段走势小多图里，`Unit (In progress → Submitted)` 的中位数是两次开工到送审之和、次数为 2，`Unit (Submitted → Returned)` 的次数为 1；`Key numbers` 的 `Returns` 卡片和 `Flow and quality` 的退回按日柱图显示 1 次退回；每张图下面有默认收起的 `Data table`。
 
 ## 备选路径
 
@@ -50,6 +50,7 @@ architect [会话](../../glossary.md)，对验收作结论；engineer 会话，�
 - `REQ-dashboard-013`
 - `REQ-dashboard-040`
 - `REQ-dashboard-043`
+- `REQ-dashboard-041`
 
 ## 端到端测试
 

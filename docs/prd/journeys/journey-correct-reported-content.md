@@ -20,7 +20,7 @@ architect-a 负责一个任务，单元 19 已送审，单元 20 要叠在它上
 
 ## 结果
 
-查询单元 20，能看到每件事是谁在什么时候、因为什么做的，送审和落地各改了多少；更正过的内容能看到原来写的是什么。用户在“Statistics”里看到这段时间更正过几次。
+查询单元 20，能看到每件事是谁在什么时候、因为什么做的，送审和落地各改了多少；更正过的内容能看到原来写的是什么。用户在 Dashboard 的 Statistics 里看到本机最近 30 个日历日的 `Reported content`：`Required`、`Missing`、`Mismatched` 和 `Corrected` 四个数值卡片，`Corrected` 显示这段时间更正过几次；这个区块没有图表、SVG 或 canvas。
 
 ## 覆盖的需求
 
@@ -49,6 +49,7 @@ architect-a 负责一个任务，单元 19 已送审，单元 20 要叠在它上
 - `REQ-dashboard-018`
 - `REQ-dashboard-019`
 - `REQ-dashboard-040`
+- `REQ-dashboard-041`
 
 ## 端到端测试
 
