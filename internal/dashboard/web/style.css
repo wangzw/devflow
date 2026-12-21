@@ -1060,6 +1060,83 @@ details.decision-row > .fields {
   margin-left: 1.2rem;
 }
 
+.decision-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.5rem;
+}
+
+.decision-filter-button {
+  min-height: 44px;
+  padding: 0.4rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.decision-filter-button[aria-pressed="true"] {
+  border-color: var(--link);
+  background: var(--surface-alt);
+  font-weight: 600;
+}
+
+.decision-filter-button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.decision-group {
+  margin-top: 0.5rem;
+}
+
+.decision-group-heading {
+  margin: 0.45rem 0 0.2rem;
+  font-size: 0.95rem;
+}
+
+.decision-none {
+  color: var(--muted);
+}
+
+.decision-dismissals-fold {
+  margin-top: 0.6rem;
+  padding-top: 0.3rem;
+  border-top: 1px solid var(--border);
+}
+
+.decision-dismissals-fold > summary,
+.decision-batch > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-weight: 600;
+  padding: 0.25rem 0;
+  overflow-wrap: anywhere;
+}
+
+.decision-dismissals-body {
+  margin-top: 0.25rem;
+}
+
+.decision-batch {
+  margin: 0.3rem 0;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--border);
+}
+
+.decision-category {
+  color: var(--muted);
+  font-size: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  padding: 0 0.3rem;
+}
+
 .task-body {
   margin: 0.35rem 0 0.2rem 1.2rem;
 }

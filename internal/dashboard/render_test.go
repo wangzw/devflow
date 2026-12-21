@@ -313,16 +313,16 @@ func TestRenderWalkthrough(t *testing.T) {
 
 	decision := queryText(t, ctx, `#decisions details[data-id="9"]`)
 	for _, want := range []string{
-		"What should the statistics trend chart be drawn with?", "Decided by", "Agent",
+		"What should the statistics trend chart be drawn with?", "decided by", "Agent",
 		"Inline SVG", "Canvas", "Reason", "It also needs no extra dependencies.",
 		"How to undo", "Switch back to Canvas and rewrite trend.js.",
-		"Recorded by", "architect", "2026-12-17 00:00:00 UTC+00:00", "Unit 17",
+		"recorded by", "architect", "2026-12-17 00:00:00 UTC+00:00", "Unit 17",
 	} {
 		assertContains(t, decision, want, "Decisions")
 	}
 	assertNotContains(t, decision, "2026-12-17 08:00:00", "Decisions")
 	serviceDecision := queryText(t, ctx, `#decisions details[data-id="8"]`)
-	for _, want := range []string{"Decided by", "Agent", "service", "No item"} {
+	for _, want := range []string{"decided by", "Agent", "service", "No item"} {
 		assertContains(t, serviceDecision, want, "decisions 8")
 	}
 
@@ -884,10 +884,10 @@ func TestRenderNullFields(t *testing.T) {
 		t.Errorf("anomaly field labels = %v, want [Item Handled by Discovered]", got)
 	}
 	decision := queryText(t, ctx, `#decisions details[data-id="2"]`)
-	for _, want := range []string{"Decided by", "Agent", "No options", "No session", "No item", "2026-12-17 01:30:00 UTC+00:00"} {
+	for _, want := range []string{"decided by", "Agent", "No options", "No session", "No item", "2026-12-17 01:30:00 UTC+00:00"} {
 		assertContains(t, decision, want, "Decisions")
 	}
-	wantDecisionLabels := []string{"Question", "Options", "Choice", "Reason", "How to undo", "Decided by", "Recorded by", "Item"}
+	wantDecisionLabels := []string{"Options", "Reason", "How to undo", "Item"}
 	if got := attrTexts(t, ctx, `#decisions details[data-id="2"] dt`); !slices.Equal(got, wantDecisionLabels) {
 		t.Errorf("decision field labels = %v, want %v", got, wantDecisionLabels)
 	}
@@ -1486,7 +1486,7 @@ func TestRenderKeepsJSONOrder(t *testing.T) {
 	if !slices.Equal(gotSections, wantSections) {
 		t.Errorf("section order = %v, want %v", gotSections, wantSections)
 	}
-	for id, want := range map[string]string{"needs": "(3)", "anomalies": "(3)", "tasks": "(3)", "decisions": "(2)"} {
+	for id, want := range map[string]string{"needs": "(3)", "anomalies": "(3)", "tasks": "(3)", "decisions": "(2 · 0 user)"} {
 		if got := queryText(t, ctx, "#"+id+" [data-section-count]"); got != want {
 			t.Errorf("section %s count = %q, want %q", id, got, want)
 		}
@@ -1673,7 +1673,7 @@ func TestRenderWaitingAndDecisionsShowRequiredFields(t *testing.T) {
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"] .item-field`), "Unit 19", "waiting item")
 
 	decisionLabels := attrTexts(t, ctx, `#decisions details[data-id="9"] dt`)
-	wantDecisionLabels := []string{"Question", "Options", "Choice", "Reason", "How to undo", "Decided by", "Recorded by", "Item"}
+	wantDecisionLabels := []string{"Options", "Reason", "How to undo", "Item"}
 	if !slices.Equal(decisionLabels, wantDecisionLabels) {
 		t.Errorf("decision field labels = %v, want %v", decisionLabels, wantDecisionLabels)
 	}
@@ -1767,7 +1767,7 @@ func TestRenderDecisionSourceAndCorrection(t *testing.T) {
 		}
 	}
 
-	checkLabels(1, []string{"Question", "Choice", "Decided by", "Recorded by", "Item"})
+	checkLabels(1, []string{"Item"})
 	checkText(1, ".decided-by", "User")
 	checkText(1, ".by", "architect-a")
 	checkText(1, ".at", "2026-12-17 00:00:00 UTC+00:00")
@@ -1777,7 +1777,7 @@ func TestRenderDecisionSourceAndCorrection(t *testing.T) {
 	}
 	assertNoCorrected(1)
 
-	checkLabels(2, []string{"Question", "Options", "Choice", "Decided by", "Recorded by", "Item"})
+	checkLabels(2, []string{"Options", "Item"})
 	checkText(2, ".decided-by", "User")
 	if got := attrTexts(t, ctx, `#decisions details[data-id="2"] .options li`); !slices.Equal(got, []string{"Deploy", "Wait"}) {
 		t.Errorf("decision 2 options = %v, want [Deploy Wait]", got)
@@ -1788,7 +1788,7 @@ func TestRenderDecisionSourceAndCorrection(t *testing.T) {
 	assertNotContains(t, article2, "No options", "decision 2")
 	assertNoCorrected(2)
 
-	checkLabels(3, []string{"Question", "Choice", "Reason", "Decided by", "Recorded by", "Item"})
+	checkLabels(3, []string{"Reason", "Item"})
 	checkText(3, ".decided-by", "User")
 	checkText(3, ".reason", "Only a reason")
 	article3 := queryText(t, ctx, `#decisions details[data-id="3"]`)
@@ -1796,7 +1796,7 @@ func TestRenderDecisionSourceAndCorrection(t *testing.T) {
 	assertNotContains(t, article3, "How to undo", "decision 3")
 	assertNoCorrected(3)
 
-	checkLabels(4, []string{"Question", "Choice", "How to undo", "Decided by", "Recorded by", "Item"})
+	checkLabels(4, []string{"How to undo", "Item"})
 	checkText(4, ".decided-by", "User")
 	checkText(4, ".undo", "Revert it")
 	article4 := queryText(t, ctx, `#decisions details[data-id="4"]`)
@@ -1804,29 +1804,29 @@ func TestRenderDecisionSourceAndCorrection(t *testing.T) {
 	assertNotContains(t, article4, "Reason", "decision 4")
 	assertNoCorrected(4)
 
-	checkLabels(5, []string{"Question", "Choice", "Decided by", "Recorded by", "Item"})
+	checkLabels(5, []string{"Item"})
 	checkText(5, ".decided-by", "User")
 	checkText(5, ".corrected-at", "2026-12-17 01:30:00 UTC+00:00")
-	checkText(5, ".corrected-indicator", "corrected 2026-12-17 01:30:00 UTC+00:00")
+	checkText(5, ".corrected-indicator", "Corrected 2026-12-17 01:30:00 UTC+00:00")
 
-	checkLabels(6, []string{"Question", "Options", "Choice", "Reason", "How to undo", "Decided by", "Recorded by", "Item"})
+	checkLabels(6, []string{"Options", "Reason", "How to undo", "Item"})
 	checkText(6, ".decided-by", "Agent")
 	checkText(6, ".options-wrap", "No options")
 	checkText(6, ".reason", "None")
 	checkText(6, ".undo", "None")
 	assertNoCorrected(6)
 
-	checkLabels(7, []string{"Question", "Options", "Choice", "Reason", "How to undo", "Decided by", "Recorded by", "Item"})
+	checkLabels(7, []string{"Options", "Reason", "How to undo", "Item"})
 	checkText(7, ".decided-by", "Agent")
 	checkText(7, ".by", "service")
 	checkText(7, ".corrected-at", "2026-12-17 02:05:00 UTC+00:00")
 
-	checkLabels(8, []string{"Question", "Options", "Choice", "Reason", "How to undo", "Decided by", "Recorded by", "Item"})
+	checkLabels(8, []string{"Options", "Reason", "How to undo", "Item"})
 	checkText(8, ".decided-by", "Agent")
 	checkText(8, ".by", "No session")
 	assertNoCorrected(8)
 
-	checkLabels(9, []string{"Question", "Options", "Choice", "Reason", "How to undo", "Decided by", "Recorded by", "Item"})
+	checkLabels(9, []string{"Options", "Reason", "How to undo", "Item"})
 	checkText(9, ".decided-by", "Agent")
 	assertNoCorrected(9)
 
@@ -1934,7 +1934,7 @@ func TestRenderSectionHeadings(t *testing.T) {
 		}
 	}
 	renderSample(t, ctx, "walkthrough", "example/app")
-	check("walkthrough", map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"})
+	check("walkthrough", map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4 · 2 user)"})
 	renderSample(t, ctx, "empty", "")
 	check("empty", map[string]string{"needs": "(0)", "anomalies": "(0)", "tasks": "(0)", "decisions": "(0)"})
 }
@@ -2006,7 +2006,7 @@ func TestRenderSectionHeadingsCollapsedCountsAndToggles(t *testing.T) {
 		"needs":     "(1)",
 		"anomalies": "(1)",
 		"tasks":     "(2)",
-		"decisions": "(4)",
+		"decisions": "(4 · 2 user)",
 	}
 	for _, id := range ids {
 		got := readState(id)

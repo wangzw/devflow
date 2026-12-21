@@ -368,8 +368,8 @@ func TestHomepageDecisionsSummaryExpandedFieldsSourceCorrection(t *testing.T) {
 	data := homepageLowerData()
 	data["decisions"] = decisions
 	renderValue(t, ctx, data, "example/app")
-	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (8)" {
-		t.Errorf("Decisions heading = %q, want Decisions (8)", got)
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (8 · 5 user)" {
+		t.Errorf("Decisions heading = %q, want Decisions (8 · 5 user)", got)
 	}
 	if got := evalValue[bool](t, ctx, `(() => {
 		const toggle = document.querySelector("#decisions .section-toggle");
@@ -385,7 +385,7 @@ func TestHomepageDecisionsSummaryExpandedFieldsSourceCorrection(t *testing.T) {
 		t.Error("expanded Decision rows should be visible")
 	}
 
-	keys := attrValues(t, ctx, "#decisions details[data-key]", "key")
+	keys := attrValues(t, ctx, "#decisions details.decision-row[data-key]", "key")
 	wantKeys := make([]string, len(decisions))
 	for i := range decisions {
 		wantKeys[i] = fmt.Sprintf("decision:example/app:%d", i+1)
@@ -400,7 +400,7 @@ func TestHomepageDecisionsSummaryExpandedFieldsSourceCorrection(t *testing.T) {
 		t.Errorf("decision rows open by default = %d, want 0", got)
 	}
 	focusKeys := evalValue[[]string](t, ctx,
-		`Array.from(document.querySelectorAll("#decisions details[data-key] > summary")).map((el) => el.dataset.focusKey || "")`)
+		`Array.from(document.querySelectorAll("#decisions details.decision-row[data-key] > summary")).map((el) => el.dataset.focusKey || "")`)
 	if !slices.Equal(focusKeys, wantKeys) {
 		t.Errorf("decision summary focus keys = %v, want %v", focusKeys, wantKeys)
 	}
@@ -428,7 +428,7 @@ func TestHomepageDecisionsSummaryExpandedFieldsSourceCorrection(t *testing.T) {
 	if got := queryText(t, ctx, summary5+" .corrected-at"); got != "2026-12-17 01:30:00 UTC+00:00" {
 		t.Errorf("decision 5 corrected time = %q", got)
 	}
-	assertContains(t, queryText(t, ctx, summary5+" .corrected-indicator"), "corrected", "decision 5 corrected indicator")
+	assertContains(t, queryText(t, ctx, summary5+" .corrected-indicator"), "Corrected", "decision 5 corrected indicator")
 	summary7 := `#decisions details[data-key="decision:example/app:7"] > summary`
 	if got := queryText(t, ctx, summary7+" .corrected-at"); got != "2026-12-17 02:05:00 UTC+00:00" {
 		t.Errorf("decision 7 corrected time = %q", got)
@@ -451,7 +451,7 @@ func TestHomepageDecisionsSummaryExpandedFieldsSourceCorrection(t *testing.T) {
 			t.Errorf("decision %d %s = %q, want %q", id, selector, got, want)
 		}
 	}
-	checkLabels(1, []string{"Question", "Choice", "Decided by", "Recorded by", "Item"})
+	checkLabels(1, []string{"Item"})
 	article1 := queryText(t, ctx, `#decisions details[data-id="1"]`)
 	for _, unwanted := range []string{"Options", "Reason", "How to undo", "No options", "None"} {
 		assertNotContains(t, article1, unwanted, "decision 1 omits empty user fields")
@@ -464,7 +464,7 @@ func TestHomepageDecisionsSummaryExpandedFieldsSourceCorrection(t *testing.T) {
 		t.Errorf("decision 1 corrected indicator = %d, want 0", got)
 	}
 
-	checkLabels(2, []string{"Question", "Options", "Choice", "Decided by", "Recorded by", "Item"})
+	checkLabels(2, []string{"Options", "Item"})
 	if got := attrTexts(t, ctx, `#decisions details[data-id="2"] .options li`); !slices.Equal(got, []string{"Deploy", "Wait"}) {
 		t.Errorf("decision 2 options = %v", got)
 	}
@@ -472,31 +472,31 @@ func TestHomepageDecisionsSummaryExpandedFieldsSourceCorrection(t *testing.T) {
 	assertNotContains(t, article2, "Reason", "decision 2 omits empty reason")
 	assertNotContains(t, article2, "How to undo", "decision 2 omits empty undo")
 
-	checkLabels(3, []string{"Question", "Choice", "Reason", "Decided by", "Recorded by", "Item"})
+	checkLabels(3, []string{"Reason", "Item"})
 	checkText(3, ".reason", "Only a reason")
 	assertNotContains(t, queryText(t, ctx, `#decisions details[data-id="3"]`), "How to undo", "decision 3 omits empty undo")
 
-	checkLabels(4, []string{"Question", "Choice", "How to undo", "Decided by", "Recorded by", "Item"})
+	checkLabels(4, []string{"How to undo", "Item"})
 	checkText(4, ".undo", "Revert it")
 	assertNotContains(t, queryText(t, ctx, `#decisions details[data-id="4"]`), "Options", "decision 4 omits empty options")
 
-	checkLabels(5, []string{"Question", "Choice", "Decided by", "Recorded by", "Item"})
+	checkLabels(5, []string{"Item"})
 	checkText(6, ".options-wrap", "No options")
-	checkText(6, ".choice", "None")
+	checkText(6, ".choice", "No choice")
 	checkText(6, ".reason", "None")
 	checkText(6, ".undo", "None")
 	checkText(6, ".decided-by", "Agent")
-	checkLabels(6, []string{"Question", "Options", "Choice", "Reason", "How to undo", "Decided by", "Recorded by", "Item"})
+	checkLabels(6, []string{"Options", "Reason", "How to undo", "Item"})
 	itemText := queryText(t, ctx, `#decisions details[data-id="6"] .item-field`)
 	for _, want := range []string{"Unit 17", "Statistics trend chart", "example/app#17"} {
 		assertContains(t, itemText, want, "decision 6 item")
 	}
 
-	checkLabels(7, []string{"Question", "Options", "Choice", "Reason", "How to undo", "Decided by", "Recorded by", "Item"})
+	checkLabels(7, []string{"Options", "Reason", "How to undo", "Item"})
 	checkText(7, ".by", "service")
 	checkText(8, ".decided-by", "Agent")
 	checkText(8, ".by", "No session")
-	checkLabels(8, []string{"Question", "Options", "Choice", "Reason", "How to undo", "Decided by", "Recorded by", "Item"})
+	checkLabels(8, []string{"Options", "Reason", "How to undo", "Item"})
 	assertNoNullish(t, ctx)
 }
 
@@ -519,15 +519,15 @@ func TestHomepageDecisionsOpenPersistenceAndFiltering(t *testing.T) {
 		if got := queryText(t, ctx, "#decisions [data-section-count]"); got != wantCount {
 			t.Errorf("project %q Decisions count = %q, want %q", project, got, wantCount)
 		}
-		return attrValues(t, ctx, "#decisions details[data-key]", "key")
+		return attrValues(t, ctx, "#decisions details.decision-row[data-key]", "key")
 	}
-	if got := keysFor("example/app", "(2)"); !slices.Equal(got, []string{"decision:example/app:1", "decision:example/app:2"}) {
+	if got := keysFor("example/app", "(2 · 2 user)"); !slices.Equal(got, []string{"decision:example/app:1", "decision:example/app:2"}) {
 		t.Errorf("example/app decisions = %v", got)
 	}
-	if got := keysFor("EXAMPLE/WEB", "(1)"); !slices.Equal(got, []string{"decision:example/web:3"}) {
+	if got := keysFor("EXAMPLE/WEB", "(1 · 0 user)"); !slices.Equal(got, []string{"decision:example/web:3"}) {
 		t.Errorf("example/web decisions = %v", got)
 	}
-	if got := keysFor("", "(3)"); !slices.Equal(got, []string{"decision:example/app:1", "decision:example/app:2", "decision:example/web:3"}) {
+	if got := keysFor("", "(3 · 2 user)"); !slices.Equal(got, []string{"decision:example/app:1", "decision:example/app:2", "decision:example/web:3"}) {
 		t.Errorf("all decisions = %v", got)
 	}
 
@@ -617,8 +617,8 @@ func TestHomepageDecisionsLocalTimeTimezone(t *testing.T) {
 		),
 	}
 	renderValue(t, ctx, data, "example/app")
-	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (1)" {
-		t.Errorf("Decisions heading = %q, want Decisions (1)", got)
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (1 · 1 user)" {
+		t.Errorf("Decisions heading = %q, want Decisions (1 · 1 user)", got)
 	}
 	expandSection(t, ctx, "decisions")
 	row := `#decisions details[data-key="decision:example/app:11"]`
@@ -663,8 +663,8 @@ func TestHomepageDecisionsNullAndEscaping(t *testing.T) {
 		"now":       "2026-12-17T10:00:00+08:00",
 		"decisions": []any{nil, map[string]any{}},
 	}, "")
-	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (1)" {
-		t.Errorf("malformed Decisions heading = %q, want Decisions (1)", got)
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (1 · 0 user)" {
+		t.Errorf("malformed Decisions heading = %q, want Decisions (1 · 0 user)", got)
 	}
 	if got := queryText(t, ctx, `#decisions details[data-key="decision::?"] .question`); got != "Not specified" {
 		t.Errorf("malformed decision question = %q", got)
@@ -691,8 +691,8 @@ func TestHomepageDecisionsNullAndEscaping(t *testing.T) {
 		"now":       "2026-12-17T10:00:00+08:00",
 		"decisions": []any{evil},
 	}, "example/app")
-	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (1)" {
-		t.Errorf("escaped Decisions heading = %q, want Decisions (1)", got)
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (1 · 0 user)" {
+		t.Errorf("escaped Decisions heading = %q, want Decisions (1 · 0 user)", got)
 	}
 	if executed := evalValue[bool](t, ctx, `typeof window.__xss !== "undefined"`); executed {
 		t.Error("script in Decisions data was executed")
@@ -736,8 +736,8 @@ func TestHomepageDecisionsSectionCollapsedCountToggleAndZero(t *testing.T) {
 	}
 
 	renderValue(t, ctx, data, "example/app")
-	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (1)" {
-		t.Errorf("filtered Decisions heading = %q, want Decisions (1)", got)
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (1 · 1 user)" {
+		t.Errorf("filtered Decisions heading = %q, want Decisions (1 · 1 user)", got)
 	}
 	if got := state("decisions"); got != "false:true:none" {
 		t.Errorf("initial Decisions state = %q, want false:true:none", got)
@@ -758,8 +758,8 @@ func TestHomepageDecisionsSectionCollapsedCountToggleAndZero(t *testing.T) {
 	}
 
 	renderValue(t, ctx, data, "example/web")
-	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (1)" {
-		t.Errorf("web Decisions heading = %q, want Decisions (1)", got)
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (1 · 0 user)" {
+		t.Errorf("web Decisions heading = %q, want Decisions (1 · 0 user)", got)
 	}
 	if got := attrValues(t, ctx, "#decisions details[data-id]", "id"); !slices.Equal(got, []string{"2"}) {
 		t.Errorf("web decision ids = %v, want [2]", got)
