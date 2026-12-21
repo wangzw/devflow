@@ -25,19 +25,118 @@ func TestOpenAPIGenerationIsStable(t *testing.T) {
 	assertOpenAPIGenerationIsStable(t)
 }
 
-// TestOpenAPIDocumentStructure checks the OpenAPI title, version, paths, methods and operation ids.
+// TestOpenAPIDocumentStructure checks the OpenAPI title, version, paths, methods, operation ids, watch stream and tool export hints.
 func TestOpenAPIDocumentStructure(t *testing.T) {
-	var document map[string]any
-	if err := json.Unmarshal(readOpenAPIDocument(t), &document); err != nil {
-		t.Fatalf("decoding train.json: %v", err)
+	assertOpenAPIDocumentStructure(t, readOpenAPIDocumentMap(t))
+}
+
+// TestOpenAPIProjectQueryParameter checks every operation declares the optional project query parameter with the exact description.
+func TestOpenAPIProjectQueryParameter(t *testing.T) {
+	assertOpenAPIProjectQueryParameter(t, readOpenAPIDocumentMap(t))
+}
+
+// TestOpenAPIClosedResponseStatuses checks every operation declares exactly its possible response statuses and media types.
+func TestOpenAPIClosedResponseStatuses(t *testing.T) {
+	assertOpenAPIClosedResponseStatuses(t, readOpenAPIDocumentMap(t))
+}
+
+// TestOpenAPIRetryAfterHeader checks rate-limited 503 responses declare the Retry-After header in the operations and fragment.
+func TestOpenAPIRetryAfterHeader(t *testing.T) {
+	assertOpenAPIRetryAfterHeader(t, readOpenAPIDocumentMap(t))
+}
+
+// TestOpenAPIErrorSchemasCarryExtensions checks that error schemas carry their required base fields and optional extension fields.
+func TestOpenAPIErrorSchemasCarryExtensions(t *testing.T) {
+	assertOpenAPIErrorSchemas(t, readOpenAPIDocumentMap(t))
+}
+
+// TestOpenAPIRequestAndResponseSchemas checks that request and response schemas cover every documented field.
+func TestOpenAPIRequestAndResponseSchemas(t *testing.T) {
+	assertOpenAPIRequestAndResponseSchemas(t, readOpenAPIDocumentMap(t))
+}
+
+// TestOpenAPIPausedStatusUnionSchema checks that the paused schema accepts both false and the pause object.
+func TestOpenAPIPausedStatusUnionSchema(t *testing.T) {
+	document := readOpenAPIDocumentMap(t)
+	component := openAPIComponentSchema(t, document, "PausedStatus")
+	oneOf, ok := component["oneOf"].([]any)
+	if !ok || len(oneOf) != 2 {
+		t.Fatalf("PausedStatus schema oneOf = %#v, want two union branches", component["oneOf"])
 	}
+	resolved := resolveJSONSchema(t, component)
+	assertPausedStatusSchemaValues(t, resolved, "PausedStatus schema")
+	if err := resolved.Validate(map[string]any{"since": time.Date(2026, 12, 14, 9, 50, 0, 0, time.UTC).Format(time.RFC3339)}); err == nil {
+		t.Error("PausedStatus schema accepts an object without reason")
+	}
+	for _, value := range []any{PausedStatus{}, PausedStatus{Paused: true, Since: time.Date(2026, 12, 14, 9, 50, 0, 0, time.UTC), Reason: "GitHub incident"}} {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			t.Fatalf("marshalling PausedStatus: %v", err)
+		}
+		var instance any
+		if err := json.Unmarshal(encoded, &instance); err != nil {
+			t.Fatalf("decoding marshalled PausedStatus %s: %v", encoded, err)
+		}
+		if err := resolved.Validate(instance); err != nil {
+			t.Errorf("PausedStatus schema rejects runtime value %s: %v", encoded, err)
+		}
+	}
+}
+
+// TestOpenAPISubmitResponseStateEnum checks that the submit response state enum allows every open segment state.
+func TestOpenAPISubmitResponseStateEnum(t *testing.T) {
+	document := readOpenAPIDocumentMap(t)
+	component := openAPIComponentSchema(t, document, "SubmitResponse")
+	required := stringSlice(component["required"])
+	positionIndex := slices.Index(required, "position")
+	if positionIndex < 0 || !slices.Contains(required, "accepted_at") {
+		t.Errorf("SubmitResponse required = %v, want position and accepted_at", required)
+	} else if acceptedIndex := slices.Index(required, "accepted_at"); acceptedIndex != positionIndex+1 {
+		t.Errorf("SubmitResponse required = %v, want accepted_at immediately after position", required)
+	}
+	properties, _ := component["properties"].(map[string]any)
+	acceptedAtSchema, ok := properties["accepted_at"].(map[string]any)
+	if !ok {
+		t.Fatalf("SubmitResponse has no accepted_at property: %#v", properties)
+	}
+	if acceptedAtSchema["format"] != "date-time" || acceptedAtSchema["type"] != "string" {
+		t.Errorf("SubmitResponse.accepted_at schema = %#v, want date-time string", acceptedAtSchema)
+	}
+	if got := acceptedAtSchema["description"]; got != "When the segment was accepted, in UTC." {
+		t.Errorf("SubmitResponse.accepted_at description = %#v, want the train.status accepted_at description", got)
+	}
+	assertSubmitResponseStateSchema(t, component, "SubmitResponse")
+}
+
+// TestOpenAPIResourceStatusHostedLimitNullability checks that hosted max_concurrent_jobs is nullable in the schema.
+func TestOpenAPIResourceStatusHostedLimitNullability(t *testing.T) {
+	document := readOpenAPIDocumentMap(t)
+	component := openAPIComponentSchema(t, document, "ResourceStatus")
+	properties, _ := component["properties"].(map[string]any)
+	maxSchema, ok := properties["max_concurrent_jobs"].(map[string]any)
+	if !ok {
+		t.Fatalf("ResourceStatus has no max_concurrent_jobs schema: %#v", keysAny(properties))
+	}
+	if !schemaAllowsTypes(t, maxSchema, "null", "integer") {
+		t.Errorf("max_concurrent_jobs schema = %#v, want nullable integer", maxSchema)
+	}
+	required := stringSlice(component["required"])
+	for _, optional := range []string{"online", "busy", "max_concurrent_jobs", "in_progress"} {
+		if slices.Contains(required, optional) {
+			t.Errorf("ResourceStatus marks %q required across self-hosted and hosted pools", optional)
+		}
+	}
+}
+
+func assertOpenAPIDocumentStructure(t *testing.T, document map[string]any) {
+	t.Helper()
 	if got := document["openapi"]; got != "3.1.0" {
 		t.Errorf("openapi = %v, want 3.1.0", got)
 	}
-	info, _ := document["info"].(map[string]any)
 	if trainOpenAPITitle != "devflow" {
 		t.Errorf("trainOpenAPITitle = %q, want devflow", trainOpenAPITitle)
 	}
+	info, _ := document["info"].(map[string]any)
 	if info["title"] != trainOpenAPITitle {
 		t.Errorf("info.title = %v, want %q", info["title"], trainOpenAPITitle)
 	}
@@ -64,87 +163,86 @@ func TestOpenAPIDocumentStructure(t *testing.T) {
 			seen[id] = struct{ method, path string }{method: method, path: path}
 		}
 	}
-	for _, descriptor := range trainOperations {
-		expected := descriptor.Descriptor()
-		got, ok := seen[expected.ID]
+	if len(seen) != len(trainOperations) {
+		t.Errorf("train.json has %d operationIds, want %d", len(seen), len(trainOperations))
+	}
+	for _, declared := range trainOperations {
+		descriptor := declared.Descriptor()
+		got, ok := seen[descriptor.ID]
 		if !ok {
-			t.Errorf("operation %s is missing from train.json", expected.ID)
+			t.Errorf("operation %s is missing from train.json", descriptor.ID)
 			continue
 		}
-		if got.method != strings.ToLower(expected.Method) {
-			t.Errorf("operation %s method = %s, want %s", expected.ID, got.method, strings.ToLower(expected.Method))
+		if got.method != strings.ToLower(descriptor.Method) {
+			t.Errorf("%s method = %s, want %s", descriptor.ID, got.method, strings.ToLower(descriptor.Method))
 		}
-		wantPath := openAPIPath(expected.Path)
-		if got.path != wantPath {
-			t.Errorf("operation %s path = %s, want %s", expected.ID, got.path, wantPath)
+		if wantPath := openAPIPath(descriptor.Path); got.path != wantPath {
+			t.Errorf("%s path = %s, want %s", descriptor.ID, got.path, wantPath)
 		}
-	}
 
-	components, _ := document["components"].(map[string]any)
-	schemas, _ := components["schemas"].(map[string]any)
-	if _, ok := schemas["Problem"]; !ok {
-		t.Errorf("train.json has no shared Problem schema")
-	}
-
-	watch := operationAt(t, document, "get", "/trains/{target}/watch")
-	responses, _ := watch["responses"].(map[string]any)
-	var success2xx []string
-	for status, rawResponse := range responses {
-		if len(status) == 3 && status[0] == '2' {
-			success2xx = append(success2xx, status)
-			response, _ := rawResponse.(map[string]any)
+		operation := operationByID(t, document, descriptor.ID)
+		responses, _ := operation["responses"].(map[string]any)
+		if descriptor.ID == "train.watch" {
+			var success2xx []string
+			for status, rawResponse := range responses {
+				if len(status) != 3 || status[0] != '2' {
+					continue
+				}
+				success2xx = append(success2xx, status)
+				response, _ := rawResponse.(map[string]any)
+				content, _ := response["content"].(map[string]any)
+				if got := keysAny(content); !slices.Equal(got, []string{"text/event-stream"}) {
+					t.Errorf("train.watch response %s media types = %v, want [text/event-stream]", status, got)
+				}
+			}
+			slices.Sort(success2xx)
+			if !slices.Equal(success2xx, []string{"200"}) {
+				t.Errorf("train.watch 2xx statuses = %v, want [200]", success2xx)
+			}
+		} else {
+			response, _ := responses["200"].(map[string]any)
 			content, _ := response["content"].(map[string]any)
-			if _, ok := content["text/event-stream"]; !ok {
-				t.Errorf("train.watch response %s media types = %v, want text/event-stream", status, keys(content))
-			}
-			if len(content) != 1 {
-				t.Errorf("train.watch response %s carries %v, want only text/event-stream", status, keys(content))
+			if got := keysAny(content); !slices.Equal(got, []string{"application/json"}) {
+				t.Errorf("%s 200 media types = %v, want [application/json]", descriptor.ID, got)
 			}
 		}
-	}
-	if !slices.Equal(success2xx, []string{"200"}) {
-		t.Errorf("train.watch 2xx statuses = %v, want [200]", success2xx)
-	}
-	if _, ok := watch["x-speed-mcp"]; ok {
-		t.Errorf("train.watch operation carries x-speed-mcp, want no MCP export")
-	}
-	for _, descriptor := range trainOperations {
-		expected := descriptor.Descriptor()
-		operation := operationByID(t, document, expected.ID)
+
 		extension, hasExtension := operation["x-speed-mcp"]
-		if expected.ID == "train.watch" {
+		if descriptor.ID == "train.watch" {
 			if hasExtension {
 				t.Errorf("train.watch operation carries x-speed-mcp, want no MCP export")
 			}
-			continue
+		} else {
+			if !hasExtension {
+				t.Errorf("%s operation lacks x-speed-mcp, want an MCP export", descriptor.ID)
+			} else {
+				extensionObject, _ := extension.(map[string]any)
+				servers, _ := extensionObject["servers"].([]any)
+				if !slices.Equal(servers, []any{"devflow"}) {
+					t.Errorf("%s x-speed-mcp servers = %v, want [devflow]", descriptor.ID, servers)
+				}
+			}
 		}
-		if !hasExtension {
-			t.Errorf("%s operation lacks x-speed-mcp, want an MCP export", expected.ID)
-			continue
+
+		if descriptor.Request != nil {
+			requestBody, _ := operation["requestBody"].(map[string]any)
+			if requestBody == nil || requestBody["required"] != true {
+				t.Errorf("%s requestBody = %#v, want a required body", descriptor.ID, requestBody)
+			}
+		} else if _, hasBody := operation["requestBody"]; hasBody {
+			t.Errorf("%s declares a requestBody without a body request", descriptor.ID)
 		}
-		extensionObject, _ := extension.(map[string]any)
-		servers, _ := extensionObject["servers"].([]any)
-		if !slices.Equal(servers, []any{"devflow"}) {
-			t.Errorf("%s x-speed-mcp servers = %v, want [devflow]", expected.ID, servers)
-		}
-		responses, _ := operation["responses"].(map[string]any)
-		response, _ := responses["200"].(map[string]any)
-		content, _ := response["content"].(map[string]any)
-		if _, ok := content["application/json"]; !ok {
-			t.Errorf("%s 200 media types = %v, want application/json", expected.ID, keys(content))
-		}
+	}
+
+	if _, ok := openAPISchemas(t, document)["Problem"]; !ok {
+		t.Errorf("train.json has no shared Problem schema")
 	}
 }
 
-// TestOpenAPIProjectQueryParameter checks every operation declares the optional project query parameter with the exact description.
-func TestOpenAPIProjectQueryParameter(t *testing.T) {
-	var document map[string]any
-	if err := json.Unmarshal(readOpenAPIDocument(t), &document); err != nil {
-		t.Fatalf("decoding train.json: %v", err)
-	}
-	const wantDescription = "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."
-	for _, descriptor := range trainOperations {
-		expected := descriptor.Descriptor()
+func assertOpenAPIProjectQueryParameter(t *testing.T, document map[string]any) {
+	t.Helper()
+	for _, declared := range trainOperations {
+		expected := declared.Descriptor()
 		operation := operationByID(t, document, expected.ID)
 		parameters, _ := operation["parameters"].([]any)
 		var project map[string]any
@@ -162,8 +260,8 @@ func TestOpenAPIProjectQueryParameter(t *testing.T) {
 		if required, _ := project["required"].(bool); required {
 			t.Errorf("%s project query parameter is required, want optional", expected.ID)
 		}
-		if got, _ := project["description"].(string); got != wantDescription {
-			t.Errorf("%s project description = %q, want %q", expected.ID, got, wantDescription)
+		if got, _ := project["description"].(string); got != contractFixtureProjectDescription {
+			t.Errorf("%s project description = %q, want %q", expected.ID, got, contractFixtureProjectDescription)
 		}
 		schema, _ := project["schema"].(map[string]any)
 		if schema["type"] != "string" {
@@ -172,46 +270,37 @@ func TestOpenAPIProjectQueryParameter(t *testing.T) {
 	}
 }
 
-// TestOpenAPIClosedResponseStatuses checks every operation declares exactly its possible response statuses and the generated fragment matches them.
-func TestOpenAPIClosedResponseStatuses(t *testing.T) {
-	var document map[string]any
-	if err := json.Unmarshal(readOpenAPIDocument(t), &document); err != nil {
-		t.Fatalf("decoding train.json: %v", err)
-	}
-	want := map[string][]string{
-		"train.status": {"200", "400", "404", "409", "500", "502", "503"},
-		"train.submit": {"200", "400", "404", "409", "413", "415", "500", "502", "503"},
-		"train.cancel": {"200", "400", "404", "409", "413", "415", "500"},
-		"train.retry":  {"200", "400", "404", "409", "413", "415", "500"},
-		"train.accept": {"200", "400", "404", "409", "413", "415", "500"},
-		"train.events": {"200", "400", "404", "410", "500"},
-		"train.watch":  {"200", "400", "404", "409", "500", "502", "503"},
-		"train.report": {"200", "400", "404", "500"},
-		"train.sync":   {"200", "400", "404", "409", "500", "502", "503", "504"},
-		"train.pause":  {"200", "400", "404", "413", "415", "500"},
-		"train.resume": {"200", "400", "404", "409", "413", "415", "500"},
-		"train.config": {"200", "400", "404", "500"},
-	}
-	if len(want) != len(trainOperations) {
-		t.Fatalf("expected status table has %d operations, trainOperations has %d", len(want), len(trainOperations))
+func assertOpenAPIClosedResponseStatuses(t *testing.T, document map[string]any) {
+	t.Helper()
+	if len(contractFixtureOperations) != len(trainOperations) {
+		t.Fatalf("expected status fixture has %d operations, trainOperations has %d", len(contractFixtureOperations), len(trainOperations))
 	}
 	for _, declared := range trainOperations {
 		descriptor := declared.Descriptor()
-		wantStatuses, ok := want[descriptor.ID]
-		if !ok {
-			t.Errorf("unexpected operation %q", descriptor.ID)
-			continue
-		}
+		fixture := contractOperationFixtureByID(t, descriptor.ID)
 		operation := operationByID(t, document, descriptor.ID)
 		responses, _ := operation["responses"].(map[string]any)
 		gotOpenAPI := keysAny(responses)
-		if !slices.Equal(gotOpenAPI, wantStatuses) {
-			t.Errorf("%s OpenAPI statuses = %v, want %v", descriptor.ID, gotOpenAPI, wantStatuses)
+		wantOpenAPI := append([]string(nil), fixture.OpenAPIStatuses...)
+		slices.Sort(wantOpenAPI)
+		if !slices.Equal(gotOpenAPI, wantOpenAPI) {
+			t.Errorf("%s OpenAPI statuses = %v, want %v", descriptor.ID, gotOpenAPI, wantOpenAPI)
 		}
-		wantDeclared := append([]string(nil), wantStatuses...)
+
+		wantDeclared := append([]string(nil), fixture.OpenAPIStatuses...)
 		if descriptor.Request != nil {
 			wantDeclared = slices.DeleteFunc(wantDeclared, func(status string) bool { return status == "413" })
 		}
+		slices.Sort(wantDeclared)
+		var wantFixtureDeclared []string
+		for _, status := range fixture.DeclaredStatuses {
+			wantFixtureDeclared = append(wantFixtureDeclared, fmt.Sprintf("%d", status))
+		}
+		slices.Sort(wantFixtureDeclared)
+		if !slices.Equal(wantFixtureDeclared, wantDeclared) {
+			t.Errorf("%s declared status fixture = %v, want %v", descriptor.ID, wantFixtureDeclared, wantDeclared)
+		}
+
 		var gotDeclared []string
 		wantProblemType := operationInvalidArgumentProblemType(descriptor.ID)
 		for _, response := range descriptor.Responses {
@@ -227,15 +316,13 @@ func TestOpenAPIClosedResponseStatuses(t *testing.T) {
 		if !slices.Equal(gotDeclared, wantDeclared) {
 			t.Errorf("%s declared statuses = %v, want %v", descriptor.ID, gotDeclared, wantDeclared)
 		}
+
 		for status, rawResponse := range responses {
 			response, _ := rawResponse.(map[string]any)
 			content, _ := response["content"].(map[string]any)
 			mediaTypes := keysAny(content)
 			if status == "200" {
-				wantMedia := []string{"application/json"}
-				if descriptor.ID == "train.watch" {
-					wantMedia = []string{"text/event-stream"}
-				}
+				wantMedia := []string{fixture.SuccessMediaType}
 				if !slices.Equal(mediaTypes, wantMedia) {
 					t.Errorf("%s %s media types = %v, want %v", descriptor.ID, status, mediaTypes, wantMedia)
 				}
@@ -248,22 +335,16 @@ func TestOpenAPIClosedResponseStatuses(t *testing.T) {
 	}
 }
 
-// TestOpenAPIRetryAfterHeader checks rate-limited 503 responses declare the Retry-After header in the operations and generated fragment.
-func TestOpenAPIRetryAfterHeader(t *testing.T) {
-	var document map[string]any
-	if err := json.Unmarshal(readOpenAPIDocument(t), &document); err != nil {
-		t.Fatalf("decoding train.json: %v", err)
-	}
-	rateLimitedOperations := map[string]bool{
-		"train.status": true,
-		"train.submit": true,
-		"train.watch":  true,
-		"train.sync":   true,
-	}
+func assertOpenAPIRetryAfterHeader(t *testing.T, document map[string]any) {
+	t.Helper()
 	found := 0
 	for _, declared := range trainOperations {
 		descriptor := declared.Descriptor()
-		wantRateLimited := rateLimitedOperations[descriptor.ID]
+		fixture := contractOperationFixtureByID(t, descriptor.ID)
+		wantRateLimited := fixture.RateLimited
+		if contractFixtureRateLimitedOperations[descriptor.ID] != wantRateLimited {
+			t.Errorf("%s RateLimited fixture = %v, want %v", descriptor.ID, wantRateLimited, contractFixtureRateLimitedOperations[descriptor.ID])
+		}
 		operation := operationByID(t, document, descriptor.ID)
 		responses, _ := operation["responses"].(map[string]any)
 		var serviceUnavailable *speedhttp.Response
@@ -334,116 +415,111 @@ func TestOpenAPIRetryAfterHeader(t *testing.T) {
 			t.Errorf("%s OpenAPI Retry-After schema = %#v, want string", descriptor.ID, schema)
 		}
 	}
-	if found != len(rateLimitedOperations) {
-		t.Errorf("found %d rate-limited operations, want %d", found, len(rateLimitedOperations))
+	if found != len(contractFixtureRateLimitedOperations) {
+		t.Errorf("found %d rate-limited operations, want %d", found, len(contractFixtureRateLimitedOperations))
 	}
 }
 
-// TestOpenAPIErrorSchemasCarryExtensions checks that declared error schemas carry their extension fields.
-func TestOpenAPIErrorSchemasCarryExtensions(t *testing.T) {
-	var document map[string]any
-	if err := json.Unmarshal(readOpenAPIDocument(t), &document); err != nil {
-		t.Fatalf("decoding train.json: %v", err)
-	}
-	components, _ := document["components"].(map[string]any)
-	schemas, _ := components["schemas"].(map[string]any)
-
-	propertiesOf := func(schemaName string) map[string]any {
-		raw, ok := schemas[schemaName]
+func assertOpenAPIErrorSchemas(t *testing.T, document map[string]any) {
+	t.Helper()
+	schemas := openAPISchemas(t, document)
+	for _, body := range contractFixtureErrorBodies {
+		schema, ok := schemas[body.Name].(map[string]any)
 		if !ok {
-			t.Fatalf("component schema %q is missing; components: %v", schemaName, keys(schemas))
-		}
-		schema, _ := raw.(map[string]any)
-		properties, ok := schema["properties"].(map[string]any)
-		if !ok {
-			t.Fatalf("component schema %q has no properties: %v", schemaName, schema)
-		}
-		return properties
-	}
-
-	conflict := propertiesOf("ConflictErrorBody")
-	for _, name := range []string{"type", "title", "status", "detail", "next_base", "current_target_head", "insert_points", "actual_head", "branch_in_flight", "capacity", "max_targets", "landing_segment_id"} {
-		if _, ok := conflict[name]; !ok {
-			t.Errorf("ConflictErrorBody is missing property %q", name)
-		}
-	}
-	conflictSchema := schemas["ConflictErrorBody"].(map[string]any)
-	required := stringSlice(conflictSchema["required"])
-	for _, name := range []string{"next_base", "current_target_head", "insert_points", "actual_head", "branch_in_flight", "capacity", "max_targets", "landing_segment_id"} {
-		if slices.Contains(required, name) {
-			t.Errorf("extension property %q is marked required", name)
-		}
-	}
-
-	invalid := propertiesOf("InvalidRequestErrorBody")
-	for _, name := range []string{"type", "title", "status", "detail", "target", "allowed_targets"} {
-		if _, ok := invalid[name]; !ok {
-			t.Errorf("InvalidRequestErrorBody is missing property %q", name)
-		}
-	}
-
-	eventsInvalid := propertiesOf("EventsInvalidRequestErrorBody")
-	for _, name := range []string{"target", "allowed_targets", "latest_cursor"} {
-		if _, ok := eventsInvalid[name]; !ok {
-			t.Errorf("EventsInvalidRequestErrorBody is missing property %q", name)
-		}
-	}
-
-	expired := propertiesOf("CursorExpiredErrorBody")
-	for _, name := range []string{"type", "title", "status", "detail", "oldest_supported_cursor", "latest_cursor"} {
-		if _, ok := expired[name]; !ok {
-			t.Errorf("CursorExpiredErrorBody is missing property %q", name)
-		}
-	}
-}
-
-// TestOpenAPIRequestAndResponseSchemas checks that request and response schemas cover every documented field.
-func TestOpenAPIRequestAndResponseSchemas(t *testing.T) {
-	var document map[string]any
-	if err := json.Unmarshal(readOpenAPIDocument(t), &document); err != nil {
-		t.Fatalf("decoding train.json: %v", err)
-	}
-	components, _ := document["components"].(map[string]any)
-	schemas, _ := components["schemas"].(map[string]any)
-
-	responseFields := map[string][]string{
-		"StatusResponse":  {"target", "target_head", "next_base", "segments", "resources", "broken", "paused", "observed_at", "cursor"},
-		"SegmentStatus":   {"segment_id", "kind", "branch", "base", "head", "state", "check_pr", "tag", "requested_by", "accepted_at", "blocked_by", "blocked_detail", "failure"},
-		"ResourceStatus":  {"online", "busy", "max_concurrent_jobs", "in_progress", "pending", "available"},
-		"FailureEvidence": {"checks", "diff_files", "diff_file_count", "attempts"},
-		"FailureCheck":    {"check", "app_id", "source", "run_id", "job", "tests", "conclusion", "state", "log_url", "target_url"},
-		"Event":           {"id", "type", "at", "target", "schema_version", "segment_id", "kind", "branch", "base", "head", "tag", "requested_by", "reason", "reason_detail", "by", "next_base", "voided_segments", "run_ids", "run_id", "run_url", "trigger", "started_at", "ended_at", "verdict", "conclusion", "failed_jobs", "failed_tests", "failure", "accepted_failure", "landed_at", "duration_seconds", "since", "closed_at", "failing", "last_passed", "fixed_by", "previous_head", "new_head", "last_head"},
-		"SubmitResponse":  {"segment_id", "state", "position", "accepted_at", "voided_segments", "cursor"},
-		"CancelResponse":  {"voided_segments", "next_base", "cursor"},
-		"RetryResponse":   {"state", "cursor"},
-		"AcceptResponse":  {"state", "cursor"},
-		"EventsResponse":  {"events", "next_cursor", "has_more"},
-		"ReportResponse":  {"target", "from", "to", "landed", "voided", "checks", "rates", "breakages", "retries", "urgent_inserts", "performance", "has_more"},
-		"ReportLanded":    {"segment_id", "tag", "base", "head", "landed_at", "duration_seconds"},
-		"ReportVoided":    {"segment_id", "tag", "reason", "reason_detail", "voided_at"},
-		"SyncResponse":    {"cursor", "observed_at"},
-		"PauseResponse":   {"state", "since", "reason", "landing_segment_id"},
-		"ResumeResponse":  {"state"},
-		"ConfigResponse":  {"default_target", "allowed_targets", "max_targets", "targets", "train_capacity", "poll_interval", "failure_timeout", "max_concurrent_jobs", "self_hosted_labels", "history_retention", "event_retention", "cleanup_interval"},
-		"TargetConfig":    {"name", "source"},
-	}
-	for schemaName, fields := range responseFields {
-		raw, ok := schemas[schemaName].(map[string]any)
-		if !ok {
-			t.Errorf("component schema %q is missing", schemaName)
+			t.Errorf("component schema %q is missing", body.Name)
 			continue
 		}
-		properties, _ := raw["properties"].(map[string]any)
-		for _, field := range fields {
+		properties, _ := schema["properties"].(map[string]any)
+		for _, field := range append(append([]string(nil), contractFixtureProblemFields...), body.ExtensionFields...) {
 			if _, ok := properties[field]; !ok {
-				t.Errorf("component schema %q lacks property %q", schemaName, field)
+				t.Errorf("%s lacks property %q", body.Name, field)
+			}
+		}
+		required := stringSlice(schema["required"])
+		for _, field := range contractFixtureProblemRequired {
+			if !slices.Contains(required, field) {
+				t.Errorf("%s required = %v, want %q required", body.Name, required, field)
+			}
+		}
+		for _, field := range body.ExtensionFields {
+			if slices.Contains(required, field) {
+				t.Errorf("%s marks extension %q required", body.Name, field)
 			}
 		}
 	}
-	tagDescriptionNeedles := map[string][]string{
-		"ReportLanded": {"empty when no tag was supplied"},
-		"ReportVoided": {"empty when no tag was supplied", "segment record is no longer available"},
+}
+
+func assertOpenAPIComponentSchemas(t *testing.T, document map[string]any) {
+	t.Helper()
+	schemas := openAPISchemas(t, document)
+	for _, name := range contractFixtureComponentSchemas {
+		if _, ok := schemas[name]; !ok {
+			t.Errorf("train.json lacks component schema %q", name)
+		}
 	}
+	for _, fixture := range contractFixtureComponentSchemasByType {
+		raw, ok := schemas[fixture.Name].(map[string]any)
+		if !ok {
+			t.Errorf("component schema %q is missing", fixture.Name)
+			continue
+		}
+		properties, _ := raw["properties"].(map[string]any)
+		gotProperties := keysAny(properties)
+		wantProperties := append([]string(nil), fixture.Properties...)
+		slices.Sort(wantProperties)
+		if !slices.Equal(gotProperties, wantProperties) {
+			t.Errorf("component schema %q properties = %v, want %v", fixture.Name, gotProperties, wantProperties)
+		}
+		gotRequired := stringSlice(raw["required"])
+		slices.Sort(gotRequired)
+		wantRequired := append([]string(nil), fixture.RequiredFields...)
+		slices.Sort(wantRequired)
+		if !slices.Equal(gotRequired, wantRequired) {
+			t.Errorf("component schema %q required = %v, want %v", fixture.Name, gotRequired, wantRequired)
+		}
+	}
+}
+
+func assertOpenAPIResponseRefs(t *testing.T, document map[string]any) {
+	t.Helper()
+	for _, fixture := range contractFixtureOperations {
+		operation := operationByID(t, document, fixture.ID)
+		responses, _ := operation["responses"].(map[string]any)
+		var statuses []string
+		for status := range responses {
+			if fixture.ID == "train.watch" && status == "200" {
+				continue
+			}
+			statuses = append(statuses, status)
+		}
+		slices.Sort(statuses)
+		var wantStatuses []string
+		for status := range fixture.ResponseRefs {
+			wantStatuses = append(wantStatuses, status)
+		}
+		slices.Sort(wantStatuses)
+		if !slices.Equal(statuses, wantStatuses) {
+			t.Errorf("%s response statuses with schema refs = %v, want %v", fixture.ID, statuses, wantStatuses)
+		}
+		for _, status := range statuses {
+			wantRef := fixture.ResponseRefs[status]
+			rawResponse, ok := responses[status].(map[string]any)
+			if !ok {
+				t.Errorf("%s has no %s response", fixture.ID, status)
+				continue
+			}
+			if gotRef := responseSchemaRef(t, rawResponse); gotRef != wantRef {
+				t.Errorf("%s %s response references %q, want %q", fixture.ID, status, gotRef, wantRef)
+			}
+		}
+	}
+}
+
+func assertOpenAPIRequestAndResponseSchemas(t *testing.T, document map[string]any) {
+	t.Helper()
+	assertOpenAPIComponentSchemas(t, document)
+	schemas := openAPISchemas(t, document)
+
 	for _, schemaName := range []string{"ReportLanded", "ReportVoided"} {
 		raw, ok := schemas[schemaName].(map[string]any)
 		if !ok {
@@ -458,7 +534,7 @@ func TestOpenAPIRequestAndResponseSchemas(t *testing.T) {
 			t.Errorf("component schema %q tag type = %v, want string", schemaName, tagSchema["type"])
 		}
 		description, _ := tagSchema["description"].(string)
-		for _, needle := range tagDescriptionNeedles[schemaName] {
+		for _, needle := range contractFixtureReportTagDescriptionNeedles[schemaName] {
 			if !strings.Contains(description, needle) {
 				t.Errorf("component schema %q tag description = %q, want it to mention %q", schemaName, description, needle)
 			}
@@ -469,85 +545,57 @@ func TestOpenAPIRequestAndResponseSchemas(t *testing.T) {
 	statusProperties, _ := statusComponent["properties"].(map[string]any)
 	observedAtSchema, _ := statusProperties["observed_at"].(map[string]any)
 	observedAtDescription, _ := observedAtSchema["description"].(string)
-	for _, needle := range []string{
-		"the target head in the snapshot was last recorded from GitHub",
-		"updated by the periodic tick, sync or landing",
-		"submit validation also reads GitHub but does not update it",
-		"not the time of this query",
-		"earlier than this call",
-		"accepted_at of a segment in the same response",
-	} {
+	for _, needle := range contractFixtureObservedAtNeedles {
 		if !strings.Contains(observedAtDescription, needle) {
 			t.Errorf("StatusResponse.observed_at description = %q, want it to mention %q", observedAtDescription, needle)
 		}
 	}
 
-	bodyFields := map[string]struct {
-		properties []string
-		required   []string
-	}{
-		"train.submit": {[]string{"target", "branch", "head", "base", "tag", "requested_by", "mode", "reason"}, []string{"target", "branch", "head", "base", "requested_by"}},
-		"train.cancel": {[]string{"reason", "requested_by"}, []string{"reason", "requested_by"}},
-		"train.retry":  {[]string{"requested_by"}, []string{"requested_by"}},
-		"train.accept": {[]string{"reason", "requested_by"}, []string{"reason", "requested_by"}},
-		"train.pause":  {[]string{"reason", "requested_by"}, []string{"reason", "requested_by"}},
-		"train.resume": {[]string{"reason", "requested_by"}, []string{"requested_by"}},
-	}
-	for id, want := range bodyFields {
-		operation := operationByID(t, document, id)
-		requestBody, _ := operation["requestBody"].(map[string]any)
-		if requestBody == nil {
-			t.Errorf("%s has no requestBody", id)
+	for _, fixture := range contractFixtureOperations {
+		operation := operationByID(t, document, fixture.ID)
+		requestBody, hasBody := operation["requestBody"].(map[string]any)
+		if !fixture.HasRequestBody {
+			if hasBody {
+				t.Errorf("%s declares a requestBody without one", fixture.ID)
+			}
 			continue
 		}
-		if requestBody["required"] != true {
-			t.Errorf("%s requestBody required = %v, want true", id, requestBody["required"])
+		if !hasBody {
+			t.Errorf("%s has no requestBody", fixture.ID)
+			continue
+		}
+		if requestBody["required"] != fixture.RequestBodyRequired {
+			t.Errorf("%s requestBody required = %v, want %v", fixture.ID, requestBody["required"], fixture.RequestBodyRequired)
+		}
+		content, _ := requestBody["content"].(map[string]any)
+		if got := keysAny(content); !slices.Equal(got, []string{"application/json"}) {
+			t.Errorf("%s request body media types = %v, want [application/json]", fixture.ID, got)
 		}
 		schema := inlineSchemaFromContent(t, requestBody["content"])
-		properties, _ := schema["properties"].(map[string]any)
-		gotProperties := make([]string, 0, len(properties))
-		for name := range properties {
-			gotProperties = append(gotProperties, name)
+		if schema["type"] != "object" || schema["additionalProperties"] != false {
+			t.Errorf("%s request body schema = %v, want closed object", fixture.ID, schema)
 		}
-		slices.Sort(gotProperties)
-		wantProperties := append([]string(nil), want.properties...)
+		properties, _ := schema["properties"].(map[string]any)
+		gotProperties := keysAny(properties)
+		wantProperties := append([]string(nil), fixture.BodyProps...)
 		slices.Sort(wantProperties)
 		if !slices.Equal(gotProperties, wantProperties) {
-			t.Errorf("%s body properties = %v, want %v", id, gotProperties, wantProperties)
+			t.Errorf("%s request properties = %v, want %v", fixture.ID, gotProperties, wantProperties)
 		}
 		if slices.Contains(gotProperties, "project") {
-			t.Errorf("%s body properties include project", id)
+			t.Errorf("%s request properties include project", fixture.ID)
 		}
 		required := stringSlice(schema["required"])
 		slices.Sort(required)
-		wantRequired := append([]string(nil), want.required...)
+		wantRequired := append([]string(nil), fixture.BodyRequired...)
 		slices.Sort(wantRequired)
 		if !slices.Equal(required, wantRequired) {
-			t.Errorf("%s body required = %v, want %v", id, required, wantRequired)
-		}
-		if schema["additionalProperties"] != false {
-			t.Errorf("%s body additionalProperties = %v, want false", id, schema["additionalProperties"])
+			t.Errorf("%s request required = %v, want %v", fixture.ID, required, wantRequired)
 		}
 	}
 
-	parameterFields := map[string]struct {
-		path  []string
-		query []string
-	}{
-		"train.status": {path: []string{"target"}, query: []string{"project"}},
-		"train.watch":  {path: []string{"target"}, query: []string{"project"}},
-		"train.cancel": {path: []string{"id"}, query: []string{"project"}},
-		"train.retry":  {path: []string{"id"}, query: []string{"project"}},
-		"train.accept": {path: []string{"id"}, query: []string{"project"}},
-		"train.events": {path: []string{"target"}, query: []string{"project", "since", "wait", "limit", "until"}},
-		"train.report": {path: []string{"target"}, query: []string{"project", "since", "limit"}},
-		"train.sync":   {path: []string{"target"}, query: []string{"project"}},
-		"train.pause":  {path: []string{"target"}, query: []string{"project"}},
-		"train.resume": {path: []string{"target"}, query: []string{"project"}},
-		"train.config": {query: []string{"project"}},
-	}
-	for id, want := range parameterFields {
-		operation := operationByID(t, document, id)
+	for _, fixture := range contractFixtureOperations {
+		operation := operationByID(t, document, fixture.ID)
 		var pathNames, queryNames []string
 		parameters, _ := operation["parameters"].([]any)
 		for _, rawParameter := range parameters {
@@ -557,130 +605,53 @@ func TestOpenAPIRequestAndResponseSchemas(t *testing.T) {
 			case "path":
 				pathNames = append(pathNames, name)
 				if parameter["required"] != true {
-					t.Errorf("%s path parameter %q is not required", id, name)
+					t.Errorf("%s path parameter %q is not required", fixture.ID, name)
 				}
 			case "query":
 				queryNames = append(queryNames, name)
 				if name == "project" {
 					if required, _ := parameter["required"].(bool); required {
-						t.Errorf("%s project query parameter is required, want optional", id)
+						t.Errorf("%s project query parameter is required, want optional", fixture.ID)
 					}
 				}
 			}
 		}
 		slices.Sort(pathNames)
 		slices.Sort(queryNames)
-		wantPath := append([]string(nil), want.path...)
-		wantQuery := append([]string(nil), want.query...)
+		wantPath := append([]string(nil), fixture.PathParams...)
+		wantQuery := append([]string(nil), fixture.QueryParams...)
 		slices.Sort(wantPath)
 		slices.Sort(wantQuery)
 		if !slices.Equal(pathNames, wantPath) {
-			t.Errorf("%s path parameters = %v, want %v", id, pathNames, wantPath)
+			t.Errorf("%s path parameters = %v, want %v", fixture.ID, pathNames, wantPath)
 		}
 		if !slices.Equal(queryNames, wantQuery) {
-			t.Errorf("%s query parameters = %v, want %v", id, queryNames, wantQuery)
+			t.Errorf("%s query parameters = %v, want %v", fixture.ID, queryNames, wantQuery)
 		}
 	}
 
-	responseRefs := map[string]map[string]string{
-		"train.status": {"200": "StatusResponse", "400": "InvalidRequestErrorBody", "404": "Problem", "409": "ConflictErrorBody", "500": "Problem", "502": "Problem", "503": "Problem"},
-		"train.submit": {"200": "SubmitResponse", "400": "InvalidRequestErrorBody", "404": "Problem", "409": "ConflictErrorBody", "413": "Problem", "415": "Problem", "500": "Problem", "502": "Problem", "503": "Problem"},
-		"train.cancel": {"200": "CancelResponse", "400": "Problem", "404": "Problem", "409": "ConflictErrorBody", "413": "Problem", "415": "Problem", "500": "Problem"},
-		"train.retry":  {"200": "RetryResponse", "400": "Problem", "404": "Problem", "409": "Problem", "413": "Problem", "415": "Problem", "500": "Problem"},
-		"train.accept": {"200": "AcceptResponse", "400": "Problem", "404": "Problem", "409": "Problem", "413": "Problem", "415": "Problem", "500": "Problem"},
-		"train.events": {"200": "EventsResponse", "400": "EventsInvalidRequestErrorBody", "404": "Problem", "410": "CursorExpiredErrorBody", "500": "Problem"},
-		"train.watch":  {"400": "InvalidRequestErrorBody", "404": "Problem", "409": "ConflictErrorBody", "500": "Problem", "502": "Problem", "503": "Problem"},
-		"train.report": {"200": "ReportResponse", "400": "InvalidRequestErrorBody", "404": "Problem", "500": "Problem"},
-		"train.sync":   {"200": "SyncResponse", "400": "InvalidRequestErrorBody", "404": "Problem", "409": "Problem", "500": "Problem", "502": "Problem", "503": "Problem", "504": "Problem"},
-		"train.pause":  {"200": "PauseResponse", "400": "InvalidRequestErrorBody", "404": "Problem", "413": "Problem", "415": "Problem", "500": "Problem"},
-		"train.resume": {"200": "ResumeResponse", "400": "InvalidRequestErrorBody", "404": "Problem", "409": "Problem", "413": "Problem", "415": "Problem", "500": "Problem"},
-		"train.config": {"200": "ConfigResponse", "400": "Problem", "404": "Problem", "500": "Problem"},
-	}
-	for id, refs := range responseRefs {
-		operation := operationByID(t, document, id)
-		responses, _ := operation["responses"].(map[string]any)
-		for status, wantRef := range refs {
-			response, ok := responses[status].(map[string]any)
-			if !ok {
-				t.Errorf("%s has no %s response", id, status)
-				continue
-			}
-			if gotRef := responseSchemaRef(t, response); gotRef != wantRef {
-				t.Errorf("%s %s response references %q, want %q", id, status, gotRef, wantRef)
-			}
-		}
-	}
+	assertOpenAPIResponseRefs(t, document)
 }
 
-// TestOpenAPIPausedStatusUnionSchema checks that the paused schema accepts both false and the pause object.
-func TestOpenAPIPausedStatusUnionSchema(t *testing.T) {
-	var document map[string]any
-	if err := json.Unmarshal(readOpenAPIDocument(t), &document); err != nil {
-		t.Fatalf("decoding train.json: %v", err)
-	}
-	component := openAPIComponentSchema(t, document, "PausedStatus")
-	oneOf, ok := component["oneOf"].([]any)
-	if !ok || len(oneOf) != 2 {
-		t.Fatalf("PausedStatus schema oneOf = %#v, want two union branches", component["oneOf"])
-	}
-	resolved := resolveJSONSchema(t, component)
-	if err := resolved.Validate(false); err != nil {
-		t.Errorf("PausedStatus schema rejects false: %v", err)
-	}
-	since := time.Date(2026, 12, 14, 9, 50, 0, 0, time.UTC)
-	paused := map[string]any{"since": since.Format(time.RFC3339), "reason": "GitHub incident"}
-	if err := resolved.Validate(paused); err != nil {
-		t.Errorf("PausedStatus schema rejects pause object: %v", err)
-	}
-	if err := resolved.Validate(true); err == nil {
-		t.Error("PausedStatus schema accepts true, want only false or an object")
-	}
-	if err := resolved.Validate(map[string]any{"since": since.Format(time.RFC3339)}); err == nil {
-		t.Error("PausedStatus schema accepts an object without reason")
-	}
-	for _, value := range []any{PausedStatus{}, PausedStatus{Paused: true, Since: since, Reason: "GitHub incident"}} {
-		encoded, err := json.Marshal(value)
-		if err != nil {
-			t.Fatalf("marshalling PausedStatus: %v", err)
-		}
-		var instance any
-		if err := json.Unmarshal(encoded, &instance); err != nil {
-			t.Fatalf("decoding marshalled PausedStatus %s: %v", encoded, err)
-		}
-		if err := resolved.Validate(instance); err != nil {
-			t.Errorf("PausedStatus schema rejects runtime value %s: %v", encoded, err)
-		}
-	}
-}
-
-// TestOpenAPISubmitResponseStateEnum checks that the submit response state enum allows every open segment state.
-func TestOpenAPISubmitResponseStateEnum(t *testing.T) {
-	var document map[string]any
-	if err := json.Unmarshal(readOpenAPIDocument(t), &document); err != nil {
-		t.Fatalf("decoding train.json: %v", err)
-	}
-	component := openAPIComponentSchema(t, document, "SubmitResponse")
-	required := stringSlice(component["required"])
-	positionIndex := slices.Index(required, "position")
-	if positionIndex < 0 || !slices.Contains(required, "accepted_at") {
-		t.Errorf("SubmitResponse required = %v, want position and accepted_at", required)
-	} else if acceptedIndex := slices.Index(required, "accepted_at"); acceptedIndex != positionIndex+1 {
-		t.Errorf("SubmitResponse required = %v, want accepted_at immediately after position", required)
-	}
-	properties, _ := component["properties"].(map[string]any)
-	acceptedAtSchema, ok := properties["accepted_at"].(map[string]any)
+func assertSubmitResponseStateSchema(t *testing.T, schema map[string]any, label string) {
+	t.Helper()
+	properties, ok := schema["properties"].(map[string]any)
 	if !ok {
-		t.Fatalf("SubmitResponse has no accepted_at property: %#v", properties)
+		t.Fatalf("%s has no properties: %#v", label, schema)
 	}
-	if acceptedAtSchema["format"] != "date-time" || acceptedAtSchema["type"] != "string" {
-		t.Errorf("SubmitResponse.accepted_at schema = %#v, want date-time string", acceptedAtSchema)
+	stateSchema, ok := properties["state"].(map[string]any)
+	if !ok {
+		t.Fatalf("%s has no state property: %#v", label, properties)
 	}
-	if got := acceptedAtSchema["description"]; got != "When the segment was accepted, in UTC." {
-		t.Errorf("SubmitResponse.accepted_at description = %#v, want the train.status accepted_at description", got)
+	enum := stringSlice(stateSchema["enum"])
+	want := append([]string(nil), contractFixtureSubmitStates...)
+	slices.Sort(enum)
+	slices.Sort(want)
+	if !slices.Equal(enum, want) {
+		t.Errorf("%s state enum = %v, want %v", label, stringSlice(stateSchema["enum"]), contractFixtureSubmitStates)
 	}
-	resolved := resolveJSONSchema(t, component)
-	states := []string{"accepted", "checking", "passed", "failed"}
-	for _, state := range states {
+	resolved := resolveJSONSchema(t, schema)
+	for _, state := range contractFixtureSubmitStates {
 		doc := map[string]any{
 			"segment_id":      float64(1),
 			"state":           state,
@@ -690,7 +661,7 @@ func TestOpenAPISubmitResponseStateEnum(t *testing.T) {
 			"cursor":          float64(2),
 		}
 		if err := resolved.Validate(doc); err != nil {
-			t.Errorf("SubmitResponse schema rejects state %q: %v", state, err)
+			t.Errorf("%s schema rejects state %q: %v", label, state, err)
 		}
 	}
 	bad := map[string]any{
@@ -702,42 +673,69 @@ func TestOpenAPISubmitResponseStateEnum(t *testing.T) {
 		"cursor":          float64(2),
 	}
 	if err := resolved.Validate(bad); err == nil {
-		t.Error("SubmitResponse schema accepts state voided")
-	}
-	stateSchema, ok := component["properties"].(map[string]any)["state"].(map[string]any)
-	if !ok {
-		t.Fatalf("SubmitResponse has no state property: %#v", component["properties"])
-	}
-	enum := stringSlice(stateSchema["enum"])
-	want := append([]string(nil), states...)
-	slices.Sort(enum)
-	slices.Sort(want)
-	if !slices.Equal(enum, want) {
-		t.Errorf("SubmitResponse.state enum = %v, want %v", stringSlice(stateSchema["enum"]), states)
+		t.Errorf("%s schema accepts state voided", label)
 	}
 }
 
-// TestOpenAPIResourceStatusHostedLimitNullability checks that hosted max_concurrent_jobs is nullable in the schema.
-func TestOpenAPIResourceStatusHostedLimitNullability(t *testing.T) {
-	var document map[string]any
-	if err := json.Unmarshal(readOpenAPIDocument(t), &document); err != nil {
-		t.Fatalf("decoding train.json: %v", err)
+func assertPausedStatusSchemaValues(t *testing.T, resolved *jsonschema.Resolved, label string) {
+	t.Helper()
+	if err := resolved.Validate(false); err != nil {
+		t.Errorf("%s rejects false: %v", label, err)
 	}
-	component := openAPIComponentSchema(t, document, "ResourceStatus")
-	properties, _ := component["properties"].(map[string]any)
-	maxSchema, ok := properties["max_concurrent_jobs"].(map[string]any)
-	if !ok {
-		t.Fatalf("ResourceStatus has no max_concurrent_jobs schema: %#v", keys(properties))
+	paused := map[string]any{
+		"since":  "2026-12-14T09:50:00Z",
+		"reason": "GitHub incident",
 	}
-	if !schemaAllowsTypes(t, maxSchema, "null", "integer") {
-		t.Errorf("max_concurrent_jobs schema = %#v, want nullable integer", maxSchema)
+	if err := resolved.Validate(paused); err != nil {
+		t.Errorf("%s rejects pause object: %v", label, err)
 	}
-	required := stringSlice(component["required"])
-	for _, optional := range []string{"online", "busy", "max_concurrent_jobs", "in_progress"} {
-		if slices.Contains(required, optional) {
-			t.Errorf("ResourceStatus marks %q required across self-hosted and hosted pools", optional)
+	if err := resolved.Validate(true); err == nil {
+		t.Errorf("%s accepts true, want only false or an object", label)
+	}
+}
+
+func contractOperationFixtureByID(t *testing.T, id string) contractOperationFixture {
+	t.Helper()
+	for _, fixture := range contractFixtureOperations {
+		if fixture.ID == id {
+			return fixture
 		}
 	}
+	t.Fatalf("operation fixture %q is missing", id)
+	return contractOperationFixture{}
+}
+
+func readOpenAPIDocumentMap(t *testing.T) map[string]any {
+	t.Helper()
+	return decodeOpenAPIDocument(t, readOpenAPIDocument(t))
+}
+
+func generatedOpenAPIDocumentMap(t *testing.T) map[string]any {
+	t.Helper()
+	raw, err := generateOpenAPIDocument()
+	if err != nil {
+		t.Fatalf("generating the OpenAPI fragment: %v", err)
+	}
+	return decodeOpenAPIDocument(t, raw)
+}
+
+func decodeOpenAPIDocument(t *testing.T, raw []byte) map[string]any {
+	t.Helper()
+	var document map[string]any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatalf("decoding train.json: %v", err)
+	}
+	return document
+}
+
+func openAPISchemas(t *testing.T, document map[string]any) map[string]any {
+	t.Helper()
+	components, _ := document["components"].(map[string]any)
+	schemas, _ := components["schemas"].(map[string]any)
+	if schemas == nil {
+		t.Fatal("train.json has no components.schemas")
+	}
+	return schemas
 }
 
 func inlineSchemaFromContent(t *testing.T, raw any) map[string]any {
@@ -748,7 +746,7 @@ func inlineSchemaFromContent(t *testing.T, raw any) map[string]any {
 	}
 	media, ok := content["application/json"].(map[string]any)
 	if !ok {
-		t.Fatalf("content %v has no application/json media type", keys(content))
+		t.Fatalf("content %v has no application/json media type", keysAny(content))
 	}
 	schema, ok := media["schema"].(map[string]any)
 	if !ok {
@@ -760,7 +758,7 @@ func inlineSchemaFromContent(t *testing.T, raw any) map[string]any {
 func responseSchemaRef(t *testing.T, response map[string]any) string {
 	t.Helper()
 	content, _ := response["content"].(map[string]any)
-	for _, mediaType := range keys(content) {
+	for _, mediaType := range keysAny(content) {
 		if mediaType != "application/json" && mediaType != "application/problem+json" {
 			continue
 		}
@@ -828,20 +826,9 @@ func stringSlice(raw any) []string {
 	return out
 }
 
-func keys(values map[string]any) []string {
-	out := make([]string, 0, len(values))
-	for key := range values {
-		out = append(out, key)
-	}
-	slices.Sort(out)
-	return out
-}
-
 func openAPIComponentSchema(t *testing.T, document map[string]any, name string) map[string]any {
 	t.Helper()
-	components, _ := document["components"].(map[string]any)
-	schemas, _ := components["schemas"].(map[string]any)
-	component, ok := schemas[name].(map[string]any)
+	component, ok := openAPISchemas(t, document)[name].(map[string]any)
 	if !ok {
 		t.Fatalf("component schema %q is missing", name)
 	}
