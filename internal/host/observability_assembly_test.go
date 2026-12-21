@@ -25,8 +25,8 @@ import (
 	"github.com/vislake/speed/pkg/observability/stdout"
 	speedops "github.com/vislake/speed/pkg/ops"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/metrics"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 var allObservabilityModuleNames = []string{
@@ -331,7 +331,7 @@ func TestStartRegistryDefaultModuleOrderAndStopOrderUnchanged(t *testing.T) {
 		startConfigSourceModule,
 		speedlog.ModuleName,
 		sqlite.ModuleName,
-		problem.ModuleName,
+		apperr.ModuleName,
 		speedhttp.ModuleName,
 		speedmcp.ModuleName,
 		speedops.ModuleName,
