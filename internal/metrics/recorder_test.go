@@ -72,7 +72,7 @@ func findRecorderHistogramSafe(histograms []metrics.Histogram, name string, labe
 
 func TestRecorderRecordsCumulativeBuckets(t *testing.T) {
 	t.Run("operation-boundaries", func(t *testing.T) {
-		name := "merge_train_operation_duration_seconds"
+		name := "devflow_operation_duration_seconds"
 		labels := metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app"}
 		bounds := []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}
 		cases := []struct {
@@ -116,7 +116,7 @@ func TestRecorderRecordsCumulativeBuckets(t *testing.T) {
 
 	t.Run("accumulates-and-isolates-combinations", func(t *testing.T) {
 		rec, rd := metrics.NewWithMeterProvider(nil)
-		name := "merge_train_operation_duration_seconds"
+		name := "devflow_operation_duration_seconds"
 		labelsA := metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app"}
 		labelsB := metrics.Labels{"operation": "observe.train", "status": "500", "project": "acme/app"}
 		for _, seconds := range []float64{0.003, 0.02, 100} {
@@ -124,7 +124,7 @@ func TestRecorderRecordsCumulativeBuckets(t *testing.T) {
 		}
 		rec.RecordHistogram(name, labelsB, 5)
 		tickLabels := metrics.Labels{"target": "main", "project": "acme/app"}
-		rec.RecordHistogram("merge_train_tick_duration_seconds", tickLabels, 0.5)
+		rec.RecordHistogram("devflow_tick_duration_seconds", tickLabels, 0.5)
 
 		got := rd.Histograms()
 		if len(got) != 3 {
@@ -146,7 +146,7 @@ func TestRecorderRecordsCumulativeBuckets(t *testing.T) {
 		if !slices.Equal(b.Counts, wantB) || b.Count != 1 || b.Sum != 5 {
 			t.Errorf("second combination counts=%v count=%d sum=%v, want %v, 1, 5", b.Counts, b.Count, b.Sum, wantB)
 		}
-		tick := findRecorderHistogram(t, got, "merge_train_tick_duration_seconds", tickLabels)
+		tick := findRecorderHistogram(t, got, "devflow_tick_duration_seconds", tickLabels)
 		if tick.Count != 1 || tick.Sum != 0.5 {
 			t.Errorf("tick count=%d sum=%v, want 1 and 0.5", tick.Count, tick.Sum)
 		}
@@ -165,29 +165,29 @@ func TestRecorderRejectsUnknownMetricWrongKindInvalidLabelsAndValues(t *testing.
 		labels metrics.Labels
 		value  float64
 	}{
-		{"merge_train_unknown_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, 1},
-		{"merge_train_operation_duration_seconds", metrics.Labels{"operation": "train.watch", "status": "200", "project": "acme/app"}, 0.1},
-		{"merge_train_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "99", "project": "acme/app"}, 0.1},
-		{"merge_train_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "0600", "project": "acme/app"}, 0.1},
-		{"merge_train_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "600", "project": "acme/app"}, 0.1},
-		{"merge_train_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "project": "acme/app"}, 0.1},
-		{"merge_train_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "200"}, 0.1},
-		{"merge_train_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app", "extra": "x"}, 0.1},
-		{"merge_train_tick_duration_seconds", metrics.Labels{"target": "", "project": "acme/app"}, 0.5},
-		{"merge_train_tick_duration_seconds", metrics.Labels{"target": "   ", "project": "acme/app"}, 0.5},
-		{"merge_train_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, -0.1},
-		{"merge_train_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, math.NaN()},
-		{"merge_train_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, math.Inf(1)},
-		{"merge_train_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, math.Inf(-1)},
-		{"merge_train_breakage_duration_seconds", nil, 60},
-		{"merge_train_check_wait_seconds", metrics.Labels{"target": "main", "kind": "batch", "project": "acme/app"}, 5},
+		{"devflow_unknown_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, 1},
+		{"devflow_operation_duration_seconds", metrics.Labels{"operation": "train.watch", "status": "200", "project": "acme/app"}, 0.1},
+		{"devflow_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "99", "project": "acme/app"}, 0.1},
+		{"devflow_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "0600", "project": "acme/app"}, 0.1},
+		{"devflow_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "600", "project": "acme/app"}, 0.1},
+		{"devflow_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "project": "acme/app"}, 0.1},
+		{"devflow_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "200"}, 0.1},
+		{"devflow_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app", "extra": "x"}, 0.1},
+		{"devflow_tick_duration_seconds", metrics.Labels{"target": "", "project": "acme/app"}, 0.5},
+		{"devflow_tick_duration_seconds", metrics.Labels{"target": "   ", "project": "acme/app"}, 0.5},
+		{"devflow_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, -0.1},
+		{"devflow_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, math.NaN()},
+		{"devflow_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, math.Inf(1)},
+		{"devflow_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, math.Inf(-1)},
+		{"devflow_breakage_duration_seconds", nil, 60},
+		{"devflow_check_wait_seconds", metrics.Labels{"target": "main", "kind": "batch", "project": "acme/app"}, 5},
 	}
 
 	for _, metricName := range []string{
-		"merge_train_queue_depth",
-		"merge_train_resources_available",
-		"observe_requests_total",
-		"observe_events_delivered_total",
+		"devflow_queue_depth",
+		"devflow_resources_available",
+		"devflow_observe_requests_total",
+		"devflow_observe_events_delivered_total",
 	} {
 		def, ok := metrics.LookupMetric(metricName)
 		if !ok {
@@ -251,7 +251,7 @@ func TestRecorderRequiresProjectLabelAndValidOwnerRepo(t *testing.T) {
 
 	rec, rd := metrics.NewWithMeterProvider(nil)
 	labels := metrics.Labels{"target": "main", "project": " owner/repo "}
-	rec.RecordHistogram("merge_train_tick_duration_seconds", labels, 0.5)
+	rec.RecordHistogram("devflow_tick_duration_seconds", labels, 0.5)
 	got := rd.Histograms()
 	if len(got) != 1 {
 		t.Fatalf("got %d histograms, want 1", len(got))
@@ -269,9 +269,9 @@ func TestRecorderConcurrent(t *testing.T) {
 		targetGoroutines = 4
 		targetRecords    = 50
 	)
-	opName := "merge_train_operation_duration_seconds"
+	opName := "devflow_operation_duration_seconds"
 	opLabels := metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app"}
-	tickName := "merge_train_tick_duration_seconds"
+	tickName := "devflow_tick_duration_seconds"
 
 	stop := make(chan struct{})
 	readerDone := make(chan struct{})
@@ -380,12 +380,12 @@ func TestRecorderHistogramsSortedAndCopied(t *testing.T) {
 		labels metrics.Labels
 		value  float64
 	}{
-		{"merge_train_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, 0.5},
-		{"merge_train_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "500", "project": "acme/app"}, 0.02},
-		{"merge_train_breakage_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, 60},
-		{"merge_train_operation_duration_seconds", metrics.Labels{"operation": "train.status", "status": "200", "project": "acme/app"}, 0.2},
-		{"merge_train_land_wait_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, 1},
-		{"merge_train_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app"}, 0.1},
+		{"devflow_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, 0.5},
+		{"devflow_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "500", "project": "acme/app"}, 0.02},
+		{"devflow_breakage_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, 60},
+		{"devflow_operation_duration_seconds", metrics.Labels{"operation": "train.status", "status": "200", "project": "acme/app"}, 0.2},
+		{"devflow_land_wait_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, 1},
+		{"devflow_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app"}, 0.1},
 	}
 	for _, r := range records {
 		rec.RecordHistogram(r.name, r.labels, r.value)
@@ -399,17 +399,20 @@ func TestRecorderHistogramsSortedAndCopied(t *testing.T) {
 		name   string
 		labels metrics.Labels
 	}{
-		{"merge_train_breakage_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}},
-		{"merge_train_land_wait_seconds", metrics.Labels{"target": "main", "project": "acme/app"}},
-		{"merge_train_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app"}},
-		{"merge_train_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "500", "project": "acme/app"}},
-		{"merge_train_operation_duration_seconds", metrics.Labels{"operation": "train.status", "status": "200", "project": "acme/app"}},
-		{"merge_train_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}},
+		{"devflow_breakage_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}},
+		{"devflow_land_wait_seconds", metrics.Labels{"target": "main", "project": "acme/app"}},
+		{"devflow_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app"}},
+		{"devflow_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "500", "project": "acme/app"}},
+		{"devflow_operation_duration_seconds", metrics.Labels{"operation": "train.status", "status": "200", "project": "acme/app"}},
+		{"devflow_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}},
 	}
 	for i, want := range wantOrder {
 		if first[i].Name != want.name || !maps.Equal(first[i].Labels, want.labels) {
 			t.Errorf("histogram %d = %s %v, want %s %v", i, first[i].Name, first[i].Labels, want.name, want.labels)
 		}
+	}
+	for _, h := range first {
+		assertDevflowMetricName(t, h.Name)
 	}
 
 	second := rd.Histograms()
@@ -437,15 +440,15 @@ func TestRecorderHistogramsSortedAndCopied(t *testing.T) {
 	}
 
 	input := metrics.Labels{"target": "input", "project": "acme/app"}
-	rec.RecordHistogram("merge_train_breakage_duration_seconds", input, 300)
+	rec.RecordHistogram("devflow_breakage_duration_seconds", input, 300)
 	input["target"] = "changed"
 	input["project"] = "changed/app"
 	got := rd.Histograms()
-	original := findRecorderHistogram(t, got, "merge_train_breakage_duration_seconds", metrics.Labels{"target": "input", "project": "acme/app"})
+	original := findRecorderHistogram(t, got, "devflow_breakage_duration_seconds", metrics.Labels{"target": "input", "project": "acme/app"})
 	if original.Count != 1 || original.Sum != 300 {
 		t.Errorf("original input labels were not copied: %+v", original)
 	}
-	if _, ok := findRecorderHistogramSafe(got, "merge_train_breakage_duration_seconds", metrics.Labels{"target": "changed", "project": "acme/app"}); ok {
+	if _, ok := findRecorderHistogramSafe(got, "devflow_breakage_duration_seconds", metrics.Labels{"target": "changed", "project": "acme/app"}); ok {
 		t.Error("mutating the input labels map after recording changed the stored labels")
 	}
 }

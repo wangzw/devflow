@@ -19,7 +19,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
-const otelScopeName = "merge-train/observe"
+const otelScopeName = "devflow"
 
 func newOTelRecorder(t *testing.T) (*sdkmetric.ManualReader, metrics.Recorder, metrics.Reader) {
 	t.Helper()
@@ -49,6 +49,27 @@ func metricCount(rm metricdata.ResourceMetrics) int {
 		n += len(sm.Metrics)
 	}
 	return n
+}
+
+func assertDevflowOTelMetrics(t *testing.T, rm metricdata.ResourceMetrics) {
+	t.Helper()
+	if metrics.MeterScopeName != "devflow" {
+		t.Errorf("MeterScopeName = %q, want %q", metrics.MeterScopeName, "devflow")
+	}
+	if metrics.MeterScopeName == legacyScopeName() {
+		t.Errorf("MeterScopeName = %q uses a legacy scope", metrics.MeterScopeName)
+	}
+	for _, sm := range rm.ScopeMetrics {
+		if sm.Scope.Name != "devflow" {
+			t.Errorf("scope = %q, want %q", sm.Scope.Name, "devflow")
+		}
+		if sm.Scope.Name == legacyScopeName() {
+			t.Errorf("scope = %q uses a legacy scope", sm.Scope.Name)
+		}
+		for _, m := range sm.Metrics {
+			assertDevflowMetricName(t, m.Name)
+		}
+	}
 }
 
 func findOTelHistogram(t *testing.T, rm metricdata.ResourceMetrics, name string) (metricdata.Histogram[float64], bool) {
@@ -305,7 +326,7 @@ func TestRecorderOTelSynchronousHistogramAndFallback(t *testing.T) {
 			t.Fatalf("new recorder has %d histograms, want 0", len(got))
 		}
 
-		name := "merge_train_operation_duration_seconds"
+		name := "devflow_operation_duration_seconds"
 		labels := metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app"}
 		rec.RecordHistogram(name, labels, 0.02)
 		rec.RecordHistogram(name, labels, -1)
@@ -313,10 +334,11 @@ func TestRecorderOTelSynchronousHistogramAndFallback(t *testing.T) {
 		rec.RecordHistogram(name, labels, math.Inf(1))
 		rec.RecordHistogram(name, metrics.Labels{"operation": "train.watch", "status": "200", "project": "acme/app"}, 0.02)
 		rec.RecordHistogram(name, metrics.Labels{"operation": "observe.train", "status": "200"}, 0.02)
-		rec.RecordHistogram("merge_train_queue_depth", metrics.Labels{"target": "main", "project": "acme/app"}, 0.02)
-		rec.RecordHistogram("observe_requests_total", metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app"}, 0.02)
+		rec.RecordHistogram("devflow_queue_depth", metrics.Labels{"target": "main", "project": "acme/app"}, 0.02)
+		rec.RecordHistogram("devflow_observe_requests_total", metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app"}, 0.02)
 
 		first := collectResourceMetrics(t, reader)
+		assertDevflowOTelMetrics(t, first)
 		if len(first.ScopeMetrics) != 1 {
 			t.Fatalf("collection has %d scopes, want 1", len(first.ScopeMetrics))
 		}
@@ -348,6 +370,9 @@ func TestRecorderOTelSynchronousHistogramAndFallback(t *testing.T) {
 		stored := rd.Histograms()
 		if len(stored) != 1 {
 			t.Fatalf("in-process histograms = %d, want 1", len(stored))
+		}
+		for _, h := range stored {
+			assertDevflowMetricName(t, h.Name)
 		}
 		if stored[0].Count != 1 || stored[0].Sum != 0.02 ||
 			!slices.Equal(stored[0].Bounds, def.Bounds) ||
@@ -389,23 +414,23 @@ func TestRecorderOTelSynchronousHistogramAndFallback(t *testing.T) {
 	t.Run("nil-provider-in-process", func(t *testing.T) {
 		rec, rd := metrics.NewWithMeterProvider(nil)
 		labels := metrics.Labels{"target": "main", "project": "acme/app"}
-		rec.RecordHistogram("merge_train_tick_duration_seconds", labels, 0.5)
-		rec.RecordHistogram("merge_train_tick_duration_seconds", labels, -1)
-		rec.RecordHistogram("merge_train_queue_depth", labels, 0.5)
+		rec.RecordHistogram("devflow_tick_duration_seconds", labels, 0.5)
+		rec.RecordHistogram("devflow_tick_duration_seconds", labels, -1)
+		rec.RecordHistogram("devflow_queue_depth", labels, 0.5)
 		rec.RecordHistogram("unknown", labels, 0.5)
 		got := rd.Histograms()
 		if len(got) != 1 {
 			t.Fatalf("got %d histograms, want 1", len(got))
 		}
-		if got[0].Name != "merge_train_tick_duration_seconds" || got[0].Count != 1 || got[0].Sum != 0.5 {
+		if got[0].Name != "devflow_tick_duration_seconds" || got[0].Count != 1 || got[0].Sum != 0.5 {
 			t.Errorf("histogram = %+v, want one tick sample", got[0])
 		}
 	})
 
 	t.Run("instrument-failure-fallback-log-once", func(t *testing.T) {
 		reader, rec, rd, tracker := newOTelCountingRecorder(t, 0)
-		failingName := "merge_train_tick_duration_seconds"
-		workingName := "merge_train_land_wait_seconds"
+		failingName := "devflow_tick_duration_seconds"
+		workingName := "devflow_land_wait_seconds"
 		failingLabels := metrics.Labels{"target": "a", "project": "acme/app"}
 		workingLabels := metrics.Labels{"target": "main", "project": "acme/app"}
 		tracker.failMetric(failingName, errors.New("instrument creation failed"))
@@ -496,8 +521,8 @@ func TestRecorderOTelSynchronousHistogramAndFallback(t *testing.T) {
 // TestRecorderOTelLazyInstrumentCreation checks instruments are created only when a legal sample arrives and series stay distinct.
 func TestRecorderOTelLazyInstrumentCreation(t *testing.T) {
 	reader, rec, rd := newOTelRecorder(t)
-	tickName := "merge_train_tick_duration_seconds"
-	landName := "merge_train_land_wait_seconds"
+	tickName := "devflow_tick_duration_seconds"
+	landName := "devflow_land_wait_seconds"
 	tickA := metrics.Labels{"target": "a", "project": "acme/app"}
 	tickB := metrics.Labels{"target": "b", "project": "acme/app"}
 	landA := metrics.Labels{"target": "a", "project": "acme/app"}
@@ -581,6 +606,7 @@ func TestRecorderOTelEveryHistogramRecords(t *testing.T) {
 		t.Fatalf("recorded %d in-process histograms, want %d", len(got), len(defs))
 	}
 	rm := collectResourceMetrics(t, reader)
+	assertDevflowOTelMetrics(t, rm)
 	if len(rm.ScopeMetrics) != 1 || rm.ScopeMetrics[0].Scope.Name != otelScopeName {
 		t.Fatalf("scopes = %+v, want one %q scope", rm.ScopeMetrics, otelScopeName)
 	}
@@ -617,9 +643,9 @@ func TestRecorderOTelEveryHistogramRecords(t *testing.T) {
 // TestRecorderOTelCreatesInstrumentsLazilyAfterValidation checks Float64Histogram is called only once per metric name on the first valid sample.
 func TestRecorderOTelCreatesInstrumentsLazilyAfterValidation(t *testing.T) {
 	reader, rec, rd, tracker := newOTelCountingRecorder(t, 0)
-	tickName := "merge_train_tick_duration_seconds"
-	landName := "merge_train_land_wait_seconds"
-	operationName := "merge_train_operation_duration_seconds"
+	tickName := "devflow_tick_duration_seconds"
+	landName := "devflow_land_wait_seconds"
+	operationName := "devflow_operation_duration_seconds"
 
 	if got := tracker.totalCalls(); got != 0 {
 		t.Fatalf("constructor made %d Float64Histogram calls, want 0", got)
@@ -630,7 +656,7 @@ func TestRecorderOTelCreatesInstrumentsLazilyAfterValidation(t *testing.T) {
 		labels  metrics.Labels
 		seconds float64
 	}{
-		{"unknown-metric", "merge_train_unknown_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, 0.5},
+		{"unknown-metric", "devflow_unknown_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, 0.5},
 		{"empty-target", tickName, metrics.Labels{"target": "", "project": "acme/app"}, 0.5},
 		{"whitespace-target", tickName, metrics.Labels{"target": " \t ", "project": "acme/app"}, 0.5},
 		{"bad-enum", operationName, metrics.Labels{"operation": "train.watch", "status": "200", "project": "acme/app"}, 0.5},
@@ -638,8 +664,8 @@ func TestRecorderOTelCreatesInstrumentsLazilyAfterValidation(t *testing.T) {
 		{"missing-project", operationName, metrics.Labels{"operation": "observe.train", "status": "200"}, 0.5},
 		{"invalid-project", operationName, metrics.Labels{"operation": "observe.train", "status": "200", "project": "owner/repo/extra"}, 0.5},
 		{"extra-label", tickName, metrics.Labels{"target": "main", "project": "acme/app", "extra": "x"}, 0.5},
-		{"wrong-kind-gauge", "merge_train_queue_depth", metrics.Labels{"target": "main", "project": "acme/app"}, 0.5},
-		{"wrong-kind-counter", "observe_requests_total", metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app"}, 0.5},
+		{"wrong-kind-gauge", "devflow_queue_depth", metrics.Labels{"target": "main", "project": "acme/app"}, 0.5},
+		{"wrong-kind-counter", "devflow_observe_requests_total", metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app"}, 0.5},
 		{"negative-seconds", tickName, metrics.Labels{"target": "main", "project": "acme/app"}, -1},
 		{"nan-seconds", tickName, metrics.Labels{"target": "main", "project": "acme/app"}, math.NaN()},
 		{"inf-seconds", tickName, metrics.Labels{"target": "main", "project": "acme/app"}, math.Inf(1)},
@@ -716,17 +742,17 @@ func TestRecorderOTelConcurrentCreationRecordsAllMetricsAndSerializes(t *testing
 		recordsPerWorker = 10
 	)
 	values := map[string]float64{
-		"merge_train_check_run_duration_seconds":      300,
-		"merge_train_check_duration_seconds":          60,
-		"merge_train_check_wait_seconds":              15,
-		"merge_train_land_wait_seconds":               5,
-		"merge_train_failure_wait_seconds":            30,
-		"merge_train_segment_duration_seconds":        600,
-		"merge_train_breakage_duration_seconds":       1800,
-		"merge_train_operation_duration_seconds":      0.5,
-		"merge_train_events_wait_seconds":             2.5,
-		"merge_train_github_request_duration_seconds": 0.25,
-		"merge_train_tick_duration_seconds":           0.5,
+		"devflow_check_run_duration_seconds":      300,
+		"devflow_check_duration_seconds":          60,
+		"devflow_check_wait_seconds":              15,
+		"devflow_land_wait_seconds":               5,
+		"devflow_failure_wait_seconds":            30,
+		"devflow_segment_duration_seconds":        600,
+		"devflow_breakage_duration_seconds":       1800,
+		"devflow_operation_duration_seconds":      0.5,
+		"devflow_events_wait_seconds":             2.5,
+		"devflow_github_request_duration_seconds": 0.25,
+		"devflow_tick_duration_seconds":           0.5,
 	}
 	if len(values) != len(defs) {
 		t.Fatalf("test value table has %d entries, catalog has %d histograms", len(values), len(defs))
@@ -821,8 +847,8 @@ func TestRecorderOTelConcurrentCreationRecordsAllMetricsAndSerializes(t *testing
 func TestRecorderOTelFailureProviderStillRecordsInProcess(t *testing.T) {
 	rec, rd := metrics.NewWithMeterProvider(otelFailingMeterProvider{})
 	labels := metrics.Labels{"target": "main", "project": "acme/app"}
-	rec.RecordHistogram("merge_train_tick_duration_seconds", labels, 0.5)
-	rec.RecordHistogram("merge_train_tick_duration_seconds", labels, 1)
+	rec.RecordHistogram("devflow_tick_duration_seconds", labels, 0.5)
+	rec.RecordHistogram("devflow_tick_duration_seconds", labels, 1)
 	got := rd.Histograms()
 	if len(got) != 1 {
 		t.Fatalf("got %d histograms, want 1", len(got))

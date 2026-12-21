@@ -28,11 +28,11 @@ func TestNoopDiscardsAndReturnsEmpty(t *testing.T) {
 		labels  metrics.Labels
 		seconds float64
 	}{
-		{"merge_train_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, 0.5},
-		{"merge_train_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app"}, 0.02},
-		{"merge_train_operation_duration_seconds", metrics.Labels{"operation": "train.watch", "status": "200", "project": "acme/app"}, 0.02},
-		{"merge_train_tick_duration_seconds", metrics.Labels{"target": "", "project": "acme/app"}, -1},
-		{"merge_train_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, math.NaN()},
+		{"devflow_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, 0.5},
+		{"devflow_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app"}, 0.02},
+		{"devflow_operation_duration_seconds", metrics.Labels{"operation": "train.watch", "status": "200", "project": "acme/app"}, 0.02},
+		{"devflow_tick_duration_seconds", metrics.Labels{"target": "", "project": "acme/app"}, -1},
+		{"devflow_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, math.NaN()},
 		{"unknown", nil, math.Inf(1)},
 	}
 	for _, s := range samples {
