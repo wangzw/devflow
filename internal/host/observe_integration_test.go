@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -253,9 +254,19 @@ func observeIntegrationAssertNoObserveExport(t *testing.T, f *trainIntegrationFi
 			}
 		}
 	}
+	opsMetrics := f.request(http.MethodGet, "/metrics", nil, nil)
+	if got := opsMetrics.header.Get("Content-Type"); got == observeIntegrationObserveMetricsContentType {
+		t.Errorf("ops /metrics has observe metrics content type %q", got)
+	}
+	if got := opsMetrics.header.Get(observeIntegrationObserveAPIHeader); got != "" {
+		t.Errorf("ops /metrics carries %s = %q, want none", observeIntegrationObserveAPIHeader, got)
+	}
+	if strings.Contains(string(opsMetrics.body), "devflow_") {
+		t.Errorf("ops /metrics exposes devflow metrics: status %d body %s", opsMetrics.status, opsMetrics.body)
+	}
 }
 
-func TestObserveIntegrationDefaultDisabledNoObserveSurface(t *testing.T) {
+func TestObserveIntegrationViewsDefaultDisabledNoObserveSurface(t *testing.T) {
 	f := newTrainIntegrationFixtureWithSandbox(t, "", false)
 	f.start()
 
@@ -439,29 +450,50 @@ func TestObserveIntegrationEnabledJSONRoutesWithoutMetrics(t *testing.T) {
 			bodyByRoute[route.name] = body
 			if route.name == "trains" {
 				targets, ok := body["targets"].([]any)
-				if !ok || len(targets) == 0 {
-					t.Fatalf("trains targets = %#v, want at least one target", body["targets"])
+				if !ok || len(targets) != 1 {
+					t.Fatalf("trains targets = %#v, want one target", body["targets"])
 				}
 				first, _ := targets[0].(map[string]any)
-				if first["target"] != "main" || first["phase"] != "unknown" {
-					t.Errorf("first fleet entry = %#v, want target main phase unknown", first)
+				if first["target"] != "main" || first["source"] != "configured" || first["phase"] != "idle" {
+					t.Errorf("first fleet entry = %#v, want target main configured phase idle", first)
+				}
+				if first["open_segments"] != float64(0) || first["failed_segments"] != float64(0) ||
+					first["broken"] != false || first["paused"] != false {
+					t.Errorf("idle fleet entry counts = %#v, want zero/false flags", first)
+				}
+				if head, _ := first["head"].(string); head == "" {
+					t.Errorf("idle fleet entry head = %#v, want non-empty target head", first["head"])
+				}
+				if first["next_base"] != first["head"] {
+					t.Errorf("idle fleet entry next_base = %v, want head %v", first["next_base"], first["head"])
+				}
+				if _, present := first["observed_at"]; !present {
+					t.Errorf("fleet entry lacks observed_at: %#v", first)
 				}
 			}
 			if route.name == "train" {
-				if body["target"] != "main" || body["phase"] != "unknown" {
-					t.Errorf("train view target/phase = %v/%v, want main/unknown", body["target"], body["phase"])
+				if body["target"] != "main" || body["phase"] != "idle" {
+					t.Errorf("train view target/phase = %v/%v, want main/idle", body["target"], body["phase"])
 				}
 				if segments, ok := body["segments"].([]any); !ok || len(segments) != 0 {
 					t.Errorf("train view segments = %#v, want empty array", body["segments"])
 				}
-				if resources, ok := body["resources"].([]any); !ok || len(resources) != 0 {
-					t.Errorf("train view resources = %#v, want empty array", body["resources"])
+				resources, ok := body["resources"].([]any)
+				if !ok || len(resources) != 1 {
+					t.Errorf("train view resources = %#v, want one hosted pool", body["resources"])
+				} else if pool, _ := resources[0].(map[string]any); pool["pool"] != "hosted" || pool["kind"] != "hosted" {
+					t.Errorf("train view resource = %#v, want hosted pool", resources[0])
 				}
-				if got := res.header.Get("X-Devflow-Observe-Cursor"); got == "" {
-					t.Error("train view has no X-Devflow-Observe-Cursor header")
+				if body["breakage"] != nil || body["paused"] != nil {
+					t.Errorf("idle train view breakage/paused = %v/%v, want null/null", body["breakage"], body["paused"])
 				}
-				if etag := res.header.Get("ETag"); !strings.HasPrefix(etag, `W/"`) {
-					t.Errorf("train view ETag = %q, want weak ETag", etag)
+				cursor, _ := body["cursor"].(float64)
+				if got := res.header.Get("X-Devflow-Observe-Cursor"); got != strconv.FormatInt(int64(cursor), 10) {
+					t.Errorf("train view cursor header = %q, want %d", got, int64(cursor))
+				}
+				etag := res.header.Get("ETag")
+				if !strings.HasPrefix(etag, `W/"`) || len(etag) != len(`W/"`)+64+1 {
+					t.Errorf("train view ETag = %q, want weak 64-hex ETag", etag)
 				}
 			}
 			if route.name == "changes" {
@@ -502,6 +534,480 @@ func TestObserveIntegrationEnabledJSONRoutesWithoutMetrics(t *testing.T) {
 		}
 	}
 	observeIntegrationAssertNoObserveExport(t, f)
+}
+
+type observeIntegrationSegmentSeed struct {
+	Branch      string
+	Kind        string
+	Base        string
+	Head        string
+	Tag         string
+	RequestedBy string
+	State       string
+	AcceptedAt  time.Time
+}
+
+func observeIntegrationExec(t *testing.T, dataDir, query string, args ...any) {
+	t.Helper()
+	dbPath := pathsOf(dataDir).Database
+	conn := backupTestOpen(t, dbPath, "busy_timeout(5000)")
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close %s: %v", dbPath, err)
+		}
+	}()
+	if _, err := conn.Exec(query, args...); err != nil {
+		t.Fatalf("exec %q: %v", query, err)
+	}
+}
+
+func observeIntegrationSeedTargetState(
+	t *testing.T,
+	dataDir string,
+	targetHead string,
+	nextBase string,
+	cursor int64,
+	brokenAt *time.Time,
+	brokenLastPassed string,
+	segments []observeIntegrationSegmentSeed,
+) []int64 {
+	t.Helper()
+	dbPath := pathsOf(dataDir).Database
+	conn := backupTestOpen(t, dbPath, "busy_timeout(5000)")
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close %s: %v", dbPath, err)
+		}
+	}()
+	var repo string
+	if err := conn.QueryRow(`SELECT repo FROM train_targets WHERE target = ? AND target_head = ?`,
+		"main", targetHead).Scan(&repo); err != nil {
+		t.Fatalf("look up train target repo for head %s: %v", targetHead, err)
+	}
+	var brokenValue any
+	brokenHead := ""
+	if brokenAt != nil {
+		brokenValue = brokenAt.UTC()
+		brokenHead = targetHead
+	}
+	if _, err := conn.Exec(`UPDATE train_targets
+		SET next_base = ?, last_cursor = ?, broken_at = ?, broken_head = ?, broken_last_passed = ?
+		WHERE repo = ? AND target = ?`,
+		nextBase, cursor, brokenValue, brokenHead, brokenLastPassed, repo, "main"); err != nil {
+		t.Fatalf("update train target %s: %v", targetHead, err)
+	}
+	ids := make([]int64, 0, len(segments))
+	for _, segment := range segments {
+		result, err := conn.Exec(`INSERT INTO train_segments
+			(repo, target, branch, kind, base, head, tag, requested_by, state, accepted_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			repo, "main", segment.Branch, segment.Kind, segment.Base, segment.Head,
+			segment.Tag, segment.RequestedBy, segment.State, segment.AcceptedAt.UTC())
+		if err != nil {
+			t.Fatalf("insert train segment %s: %v", segment.Branch, err)
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			t.Fatalf("segment id %s: %v", segment.Branch, err)
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func observeIntegrationDecodeFleetView(t *testing.T, res trainIntegrationResponse) observe.FleetView {
+	t.Helper()
+	observeIntegrationAssertJSONSuccess(t, res, "devflow.observe.fleet/v1")
+	var view observe.FleetView
+	if err := json.Unmarshal(res.body, &view); err != nil {
+		t.Fatalf("decode fleet view %s: %v", res.body, err)
+	}
+	return view
+}
+
+func observeIntegrationDecodeTrainView(t *testing.T, res trainIntegrationResponse) observe.TrainView {
+	t.Helper()
+	observeIntegrationAssertJSONSuccess(t, res, "devflow.observe.train/v1")
+	var view observe.TrainView
+	if err := json.Unmarshal(res.body, &view); err != nil {
+		t.Fatalf("decode train view %s: %v", res.body, err)
+	}
+	return view
+}
+
+func observeIntegrationAssertWeakETag(t *testing.T, etag string) {
+	t.Helper()
+	if !strings.HasPrefix(etag, `W/"`) || !strings.HasSuffix(etag, `"`) || len(etag) != len(`W/"`)+64+1 {
+		t.Errorf("ETag = %q, want weak 64-hex ETag", etag)
+	}
+}
+
+func observeIntegrationAssertHostedResources(t *testing.T, resources []observe.ResourceView) {
+	t.Helper()
+	if len(resources) != 1 {
+		t.Fatalf("resources = %+v, want one hosted pool", resources)
+	}
+	resource := resources[0]
+	if resource.Pool != "hosted" || resource.Kind != "hosted" ||
+		resource.Online != 0 || resource.Busy != 0 || resource.Pending != 0 ||
+		resource.MaxConcurrentJobs != nil || resource.InProgress != 0 || resource.Available != nil {
+		t.Errorf("resource = %+v, want default hosted pool", resource)
+	}
+}
+
+func observeIntegrationRawJSONString(t *testing.T, raw json.RawMessage, field string) string {
+	t.Helper()
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		t.Fatalf("%s raw JSON %s is not a string: %v", field, raw, err)
+	}
+	return value
+}
+
+func observeIntegrationAssertRawNull(t *testing.T, raw json.RawMessage, field string) {
+	t.Helper()
+	if strings.TrimSpace(string(raw)) != "null" {
+		t.Errorf("%s = %s, want null", field, raw)
+	}
+}
+
+// TestObserveIntegrationFleetAndTrainViews checks the complete FleetView and
+// TrainView projections through a real host with two projects sharing the same
+// target and segment branch names.
+func TestObserveIntegrationFleetAndTrainViews(t *testing.T) {
+	f := newTrainIntegrationFixture(t, observeIntegrationTrainObserveEnabled)
+	alphaRepo := f.repo(trainIntegrationAlpha)
+	betaRepo := f.repo(trainIntegrationBeta)
+	betaClone := betaRepo.Path()
+	betaHead := betaRepo.Commit(betaClone, map[string]string{"beta.txt": "beta\n"})
+	betaRepo.Push(betaClone, "main")
+	alphaHead := alphaRepo.RemoteHeads()["main"]
+	if alphaHead == "" || betaHead == "" || alphaHead == betaHead {
+		t.Fatalf("project main heads = alpha %q beta %q, want distinct non-empty heads", alphaHead, betaHead)
+	}
+	f.start()
+	f.registerProject(trainIntegrationAlpha)
+	f.registerProject(trainIntegrationBeta)
+
+	for _, project := range []string{trainIntegrationAlpha, trainIntegrationBeta} {
+		res := f.request(http.MethodGet, "/api/v1/observe/trains/main?project="+project, nil, nil)
+		observeIntegrationDecodeTrainView(t, res)
+	}
+	pauseRes := f.request(http.MethodPost, trainIntegrationProjectPath("/api/v1/trains/main/pause", trainIntegrationBeta), nil,
+		map[string]any{"reason": "beta hold", "requested_by": "tester-beta"})
+	if pauseRes.status != http.StatusOK {
+		t.Fatalf("pause beta: status %d, body %s", pauseRes.status, pauseRes.body)
+	}
+
+	brokenSince := startTestFixedTime.Add(-2 * time.Hour)
+	alphaSeg1Head := strings.Repeat("1", 40)
+	alphaSeg2Head := strings.Repeat("2", 40)
+	alphaSeg3Head := strings.Repeat("3", 40)
+	alphaIDs := observeIntegrationSeedTargetState(t, f.dataDir, alphaHead, alphaSeg3Head, 17, &brokenSince, "alpha-last-passed",
+		[]observeIntegrationSegmentSeed{
+			{
+				Branch: "train/main/feature", Kind: "segment", Base: alphaHead, Head: alphaSeg1Head,
+				Tag: "alpha-tag-1", RequestedBy: "tester-alpha", State: "accepted",
+				AcceptedAt: startTestFixedTime.Add(-25 * time.Second),
+			},
+			{
+				Branch: "train/main/second", Kind: "segment", Base: alphaSeg1Head, Head: alphaSeg2Head,
+				Tag: "alpha-tag-2", RequestedBy: "tester-alpha", State: "passed",
+				AcceptedAt: startTestFixedTime.Add(-13 * time.Second),
+			},
+			{
+				Branch: "train/main/third", Kind: "urgent", Base: alphaSeg2Head, Head: alphaSeg3Head,
+				Tag: "alpha-tag-3", RequestedBy: "tester-alpha", State: "failed",
+				AcceptedAt: startTestFixedTime.Add(-3 * time.Second),
+			},
+		})
+	betaSegHead := strings.Repeat("4", 40)
+	betaIDs := observeIntegrationSeedTargetState(t, f.dataDir, betaHead, betaSegHead, 9, nil, "",
+		[]observeIntegrationSegmentSeed{{
+			Branch: "train/main/feature", Kind: "segment", Base: betaHead, Head: betaSegHead,
+			Tag: "beta-tag-1", RequestedBy: "tester-beta", State: "accepted",
+			AcceptedAt: startTestFixedTime.Add(-15 * time.Second),
+		}})
+
+	accept := map[string]string{"Accept": observeIntegrationObserveACCEPTMedia + "; version=1"}
+
+	alphaFleetRes := f.request(http.MethodGet, "/api/v1/observe/trains?project="+trainIntegrationAlpha, accept, nil)
+	alphaFleet := observeIntegrationDecodeFleetView(t, alphaFleetRes)
+	if len(alphaFleet.Targets) != 1 {
+		t.Fatalf("alpha fleet targets = %+v, want one", alphaFleet.Targets)
+	}
+	alphaEntry := alphaFleet.Targets[0]
+	if alphaEntry.Target != "main" || alphaEntry.Source != "configured" || alphaEntry.Phase != "broken" ||
+		alphaEntry.Cursor != 17 || alphaEntry.Head != alphaHead || alphaEntry.NextBase != alphaSeg3Head ||
+		alphaEntry.OpenSegments != 3 || alphaEntry.FailedSegments != 1 ||
+		!alphaEntry.Broken || alphaEntry.Paused || !alphaEntry.ObservedAt.Equal(startTestFixedTime) {
+		t.Errorf("alpha fleet entry = %+v, want broken main with three open segments", alphaEntry)
+	}
+
+	betaFleetRes := f.request(http.MethodGet, "/api/v1/observe/trains?project="+trainIntegrationBeta, accept, nil)
+	betaFleet := observeIntegrationDecodeFleetView(t, betaFleetRes)
+	if len(betaFleet.Targets) != 1 {
+		t.Fatalf("beta fleet targets = %+v, want one", betaFleet.Targets)
+	}
+	betaEntry := betaFleet.Targets[0]
+	if betaEntry.Target != "main" || betaEntry.Source != "configured" || betaEntry.Phase != "paused" ||
+		betaEntry.Cursor != 9 || betaEntry.Head != betaHead || betaEntry.NextBase != betaSegHead ||
+		betaEntry.OpenSegments != 1 || betaEntry.FailedSegments != 0 ||
+		betaEntry.Broken || !betaEntry.Paused || !betaEntry.ObservedAt.Equal(startTestFixedTime) {
+		t.Errorf("beta fleet entry = %+v, want paused main with one open segment", betaEntry)
+	}
+
+	alphaRes := f.request(http.MethodGet, "/api/v1/observe/trains/main?project="+trainIntegrationAlpha, accept, nil)
+	alphaView := observeIntegrationDecodeTrainView(t, alphaRes)
+	if alphaView.Target != "main" || alphaView.Phase != "broken" || alphaView.Cursor != 17 ||
+		alphaView.Head != alphaHead || alphaView.NextBase != alphaSeg3Head ||
+		!alphaView.ObservedAt.Equal(startTestFixedTime) {
+		t.Errorf("alpha train view summary = %+v, want broken main at cursor 17", alphaView)
+	}
+	if len(alphaView.Segments) != 3 {
+		t.Fatalf("alpha train view segments = %+v, want three", alphaView.Segments)
+	}
+	alphaSeg0 := alphaView.Segments[0]
+	if alphaSeg0.ID != alphaIDs[0] || alphaSeg0.Position != 1 || alphaSeg0.Kind != "segment" ||
+		alphaSeg0.Branch != "train/main/feature" || alphaSeg0.Base != alphaHead || alphaSeg0.Head != alphaSeg1Head ||
+		alphaSeg0.State != "accepted" || alphaSeg0.Phase != "queued" || alphaSeg0.Tag != "alpha-tag-1" ||
+		alphaSeg0.RequestedBy != "tester-alpha" || alphaSeg0.AgeSeconds != 25 ||
+		alphaSeg0.Blocker.Reason != "breakage" {
+		t.Errorf("alpha segment 0 = %+v, want queued segment blocked by breakage", alphaSeg0)
+	}
+	if got, want := observeIntegrationRawJSONString(t, alphaSeg0.Blocker.Detail, "segment 0 blocker detail"),
+		"broken since "+brokenSince.Format(time.RFC3339); got != want {
+		t.Errorf("segment 0 blocker detail = %q, want %q", got, want)
+	}
+	observeIntegrationAssertRawNull(t, alphaSeg0.Failure, "segment 0 failure")
+	alphaSeg1 := alphaView.Segments[1]
+	if alphaSeg1.ID != alphaIDs[1] || alphaSeg1.Position != 2 || alphaSeg1.Branch != "train/main/second" ||
+		alphaSeg1.State != "passed" || alphaSeg1.Phase != "waiting" || alphaSeg1.Tag != "alpha-tag-2" ||
+		alphaSeg1.AgeSeconds != 13 || alphaSeg1.Blocker.Reason != "predecessor_not_landed" {
+		t.Errorf("alpha segment 1 = %+v, want waiting passed segment", alphaSeg1)
+	}
+	if got := observeIntegrationRawJSONString(t, alphaSeg1.Blocker.Detail, "segment 1 blocker detail"); got != "1" {
+		t.Errorf("segment 1 blocker detail = %q, want 1", got)
+	}
+	observeIntegrationAssertRawNull(t, alphaSeg1.Failure, "segment 1 failure")
+	alphaSeg2 := alphaView.Segments[2]
+	if alphaSeg2.ID != alphaIDs[2] || alphaSeg2.Position != 3 || alphaSeg2.Kind != "urgent" ||
+		alphaSeg2.Branch != "train/main/third" || alphaSeg2.State != "failed" || alphaSeg2.Phase != "failed" ||
+		alphaSeg2.Tag != "alpha-tag-3" || alphaSeg2.AgeSeconds != 3 || alphaSeg2.Blocker.Reason != "failure_pending" {
+		t.Errorf("alpha segment 2 = %+v, want failed urgent segment", alphaSeg2)
+	}
+	observeIntegrationAssertRawNull(t, alphaSeg2.Blocker.Detail, "segment 2 blocker detail")
+	observeIntegrationAssertRawNull(t, alphaSeg2.Failure, "segment 2 failure")
+	if alphaView.Breakage == nil || !alphaView.Breakage.Since.Equal(brokenSince) ||
+		strings.TrimSpace(string(alphaView.Breakage.Failing)) != "[]" ||
+		alphaView.Breakage.LastPassed == nil || *alphaView.Breakage.LastPassed != "alpha-last-passed" {
+		t.Errorf("alpha breakage = %+v, want open breakage since %v with no last-passed mismatch", alphaView.Breakage, brokenSince)
+	}
+	if alphaView.Paused != nil {
+		t.Errorf("alpha paused = %+v, want nil", alphaView.Paused)
+	}
+	observeIntegrationAssertHostedResources(t, alphaView.Resources)
+	observeIntegrationAssertWeakETag(t, alphaRes.header.Get("ETag"))
+	if got := alphaRes.header.Get("X-Devflow-Observe-Cursor"); got != "17" {
+		t.Errorf("alpha cursor header = %q, want 17", got)
+	}
+
+	betaRes := f.request(http.MethodGet, "/api/v1/observe/trains/main?project="+trainIntegrationBeta, accept, nil)
+	betaView := observeIntegrationDecodeTrainView(t, betaRes)
+	if betaView.Target != "main" || betaView.Phase != "paused" || betaView.Cursor != 9 ||
+		betaView.Head != betaHead || betaView.NextBase != betaSegHead ||
+		!betaView.ObservedAt.Equal(startTestFixedTime) {
+		t.Errorf("beta train view summary = %+v, want paused main at cursor 9", betaView)
+	}
+	if len(betaView.Segments) != 1 {
+		t.Fatalf("beta train view segments = %+v, want one", betaView.Segments)
+	}
+	betaSeg := betaView.Segments[0]
+	if betaSeg.ID != betaIDs[0] || betaSeg.Position != 1 || betaSeg.Branch != "train/main/feature" ||
+		betaSeg.Base != betaHead || betaSeg.Head != betaSegHead || betaSeg.State != "accepted" ||
+		betaSeg.Phase != "queued" || betaSeg.Tag != "beta-tag-1" || betaSeg.RequestedBy != "tester-beta" ||
+		betaSeg.AgeSeconds != 15 || betaSeg.Blocker.Reason != "paused" {
+		t.Errorf("beta segment = %+v, want queued segment blocked by pause", betaSeg)
+	}
+	wantPausedDetail := "paused since " + startTestFixedTime.Format(time.RFC3339) + ": beta hold"
+	if got := observeIntegrationRawJSONString(t, betaSeg.Blocker.Detail, "beta blocker detail"); got != wantPausedDetail {
+		t.Errorf("beta blocker detail = %q, want %q", got, wantPausedDetail)
+	}
+	observeIntegrationAssertRawNull(t, betaSeg.Failure, "beta segment failure")
+	if betaView.Breakage != nil {
+		t.Errorf("beta breakage = %+v, want nil", betaView.Breakage)
+	}
+	if betaView.Paused == nil || !betaView.Paused.Since.Equal(startTestFixedTime) || betaView.Paused.Reason != "beta hold" {
+		t.Errorf("beta paused = %+v, want beta hold since fixed time", betaView.Paused)
+	}
+	observeIntegrationAssertHostedResources(t, betaView.Resources)
+	observeIntegrationAssertWeakETag(t, betaRes.header.Get("ETag"))
+	if got := betaRes.header.Get("X-Devflow-Observe-Cursor"); got != "9" {
+		t.Errorf("beta cursor header = %q, want 9", got)
+	}
+	if strings.Contains(string(alphaRes.body), "beta-tag-1") || strings.Contains(string(betaRes.body), "alpha-tag-1") {
+		t.Error("train views leak state across projects")
+	}
+}
+
+func TestObserveIntegrationViewsETagAndPartialFailures(t *testing.T) {
+	t.Run("weak etag ignores age and reflects content changes", func(t *testing.T) {
+		f := newTrainIntegrationFixture(t, observeIntegrationTrainObserveEnabled)
+		f.start()
+		alphaRepo := f.registerProject(trainIntegrationAlpha)
+		alphaHead := alphaRepo.RemoteHeads()["main"]
+		if alphaHead == "" {
+			t.Fatal("alpha repository has no main head")
+		}
+		path := "/api/v1/observe/trains/main?project=" + trainIntegrationAlpha
+		observeIntegrationDecodeTrainView(t, f.request(http.MethodGet, path, nil, nil))
+		segmentHead := strings.Repeat("5", 40)
+		segmentIDs := observeIntegrationSeedTargetState(t, f.dataDir, alphaHead, segmentHead, 5, nil, "",
+			[]observeIntegrationSegmentSeed{{
+				Branch: "train/main/etag", Kind: "segment", Base: alphaHead, Head: segmentHead,
+				Tag: "etag-tag", RequestedBy: "tester-alpha", State: "accepted",
+				AcceptedAt: startTestFixedTime.Add(-10 * time.Second),
+			}})
+
+		first := f.request(http.MethodGet, path, nil, nil)
+		firstView := observeIntegrationDecodeTrainView(t, first)
+		etag := first.header.Get("ETag")
+		observeIntegrationAssertWeakETag(t, etag)
+		if firstView.Cursor != 5 || len(firstView.Segments) != 1 || firstView.Segments[0].AgeSeconds != 10 {
+			t.Fatalf("first train view = %+v, want cursor 5 with age 10", firstView)
+		}
+		if got := first.header.Get("X-Devflow-Observe-Cursor"); got != "5" {
+			t.Errorf("cursor header = %q, want 5", got)
+		}
+
+		f.clk.Advance(7 * time.Second)
+		second := f.request(http.MethodGet, path, nil, nil)
+		secondView := observeIntegrationDecodeTrainView(t, second)
+		if secondView.Segments[0].AgeSeconds != 17 {
+			t.Fatalf("second train view age = %d, want 17", secondView.Segments[0].AgeSeconds)
+		}
+		if got := second.header.Get("ETag"); got != etag {
+			t.Errorf("ETag after age change = %q, want %q", got, etag)
+		}
+		weakTag := strings.TrimPrefix(etag, "W/")
+		for _, condition := range []string{etag, weakTag, "w/" + weakTag, `"other", ` + etag, "*"} {
+			res := f.request(http.MethodGet, path, map[string]string{"If-None-Match": condition}, nil)
+			if res.status != http.StatusNotModified {
+				t.Errorf("If-None-Match %q status = %d, want 304; body %s", condition, res.status, res.body)
+				continue
+			}
+			if len(res.body) != 0 {
+				t.Errorf("If-None-Match %q body = %q, want empty", condition, res.body)
+			}
+			if got := res.header.Get(observeIntegrationObserveAPIHeader); got != observeIntegrationObserveAPISchema {
+				t.Errorf("304 %s = %q, want %q", observeIntegrationObserveAPIHeader, got, observeIntegrationObserveAPISchema)
+			}
+			if got := res.header.Get("Cache-Control"); got != "no-store" {
+				t.Errorf("304 Cache-Control = %q, want no-store", got)
+			}
+			if got := res.header.Get("ETag"); got != etag {
+				t.Errorf("304 ETag = %q, want %q", got, etag)
+			}
+			if got := res.header.Get("X-Devflow-Observe-Cursor"); got != "5" {
+				t.Errorf("304 cursor = %q, want 5", got)
+			}
+		}
+		mismatch := f.request(http.MethodGet, path, map[string]string{"If-None-Match": `"other"`}, nil)
+		if mismatch.status != http.StatusOK {
+			t.Errorf("mismatched If-None-Match status = %d, want 200", mismatch.status)
+		}
+
+		observeIntegrationExec(t, f.dataDir, `UPDATE train_segments SET tag = ? WHERE id = ?`, "changed-tag", segmentIDs[0])
+		changed := f.request(http.MethodGet, path, map[string]string{"If-None-Match": etag}, nil)
+		if changed.status != http.StatusOK {
+			t.Fatalf("changed content status = %d, want 200; body %s", changed.status, changed.body)
+		}
+		changedView := observeIntegrationDecodeTrainView(t, changed)
+		changedETag := changed.header.Get("ETag")
+		observeIntegrationAssertWeakETag(t, changedETag)
+		if changedETag == etag {
+			t.Errorf("ETag after content change = %q, want different from %q", changedETag, etag)
+		}
+		if changedView.Segments[0].Tag != "changed-tag" {
+			t.Errorf("changed segment tag = %q, want changed-tag", changedView.Segments[0].Tag)
+		}
+	})
+
+	t.Run("partial target failure yields unknown entry", func(t *testing.T) {
+		config := "train:\n  enabled: true\n  allowed-targets: [\"main\", \"release\"]\nobserve:\n  enabled: true\n"
+		f := newTrainIntegrationFixture(t, config)
+		f.start()
+		f.registerProject(trainIntegrationAlpha)
+		observeIntegrationDecodeTrainView(t, f.request(http.MethodGet,
+			"/api/v1/observe/trains/main?project="+trainIntegrationAlpha, nil, nil))
+		f.github.Fail(fakegithub.Fault{Kind: "auth"})
+		t.Cleanup(func() { f.github.Fail(fakegithub.Fault{}) })
+
+		res := f.request(http.MethodGet, "/api/v1/observe/trains?project="+trainIntegrationAlpha, nil, nil)
+		fleet := observeIntegrationDecodeFleetView(t, res)
+		if len(fleet.Targets) != 2 {
+			t.Fatalf("fleet targets = %+v, want main and release", fleet.Targets)
+		}
+		main := fleet.Targets[0]
+		if main.Target != "main" || main.Source != "configured" || main.Phase != "idle" ||
+			main.OpenSegments != 0 || main.Broken || main.Paused {
+			t.Errorf("main fleet entry = %+v, want healthy idle entry", main)
+		}
+		release := fleet.Targets[1]
+		if release.Target != "release" || release.Source != "configured" || release.Phase != "unknown" ||
+			release.Cursor != 0 || release.Head != "" || release.NextBase != "" ||
+			release.OpenSegments != 0 || release.FailedSegments != 0 ||
+			release.Broken || release.Paused || !release.ObservedAt.IsZero() {
+			t.Errorf("release fleet entry = %+v, want zero-valued unknown entry", release)
+		}
+		raw := strings.ToLower(string(res.body))
+		if strings.Contains(raw, "cause") || strings.Contains(raw, "github") {
+			t.Errorf("partial failure response leaks failure cause: %s", res.body)
+		}
+
+		found := false
+		for _, record := range startTestLogRecords(t, f.dataDir) {
+			msg, _ := record["msg"].(string)
+			if msg != "observe.train_read_failed" {
+				continue
+			}
+			if record["operation"] != "observe.trains" || record["target"] != "release" ||
+				record["project"] != trainIntegrationAlpha {
+				continue
+			}
+			if cause, _ := record["cause"].(string); strings.TrimSpace(cause) == "" {
+				t.Errorf("observe.train_read_failed record lacks cause: %v", record)
+			}
+			found = true
+		}
+		if !found {
+			t.Errorf("log lacks observe.train_read_failed record for release; log %s", f.logText())
+		}
+	})
+
+	t.Run("all target failures map to external unavailable", func(t *testing.T) {
+		f := newTrainIntegrationFixture(t, observeIntegrationTrainObserveEnabled)
+		f.start()
+		alphaRepo := f.registerProject(trainIntegrationAlpha)
+		alphaHead := alphaRepo.RemoteHeads()["main"]
+		if alphaHead == "" {
+			t.Fatal("alpha repository has no main head")
+		}
+		observeIntegrationDecodeTrainView(t, f.request(http.MethodGet,
+			"/api/v1/observe/trains/main?project="+trainIntegrationAlpha, nil, nil))
+		observeIntegrationExec(t, f.dataDir,
+			`UPDATE train_targets SET invalid_at = ?, updated = ? WHERE target_head = ?`,
+			startTestFixedTime, startTestFixedTime, alphaHead)
+		f.github.Fail(fakegithub.Fault{Kind: "auth"})
+		t.Cleanup(func() { f.github.Fail(fakegithub.Fault{}) })
+
+		res := f.request(http.MethodGet, "/api/v1/observe/trains?project="+trainIntegrationAlpha, nil, nil)
+		observeIntegrationAssertProblem(t, res, apperr.ExternalUnavailable, http.StatusBadGateway)
+		raw := strings.ToLower(string(res.body))
+		if strings.Contains(raw, "github") {
+			t.Errorf("all-failure response leaks failure cause: %s", res.body)
+		}
+	})
 }
 
 func TestObserveIntegrationMetricsDisabledNoOTelOrCollection(t *testing.T) {
@@ -948,9 +1454,10 @@ func TestObserveIntegrationObserveRequiresTrainManagerService(t *testing.T) {
 	})
 }
 
-func TestObserveIntegrationNoMCPOrOpenAPIExport(t *testing.T) {
+func TestObserveIntegrationNoObserveMCPOrOpenAPI(t *testing.T) {
 	f := newTrainIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveMetrics, false)
 	f.start()
+	startTestAssertHealthy(t, f.client, f.inst)
 	observeIntegrationAssertNoObserveExport(t, f)
 }
 
