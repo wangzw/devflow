@@ -136,8 +136,19 @@ func rfEventRule(after string) (ledger.Event, bool) {
 	}
 }
 
-func rfBlockedStep(r rules.Within, status ledger.Event) (ledger.Step, bool) {
-	return timingBlockedStep(r, status)
+// rfBlockedStep mirrors the production blocked-step selection for flow timing:
+// unit dispatch rules also subtract the unit's own historical start blocks,
+// while work-item and board blocks stay ignored there.
+func rfBlockedStep(r rules.Within, it ledger.Item) (ledger.Step, bool) {
+	if step, ok := timingBlockedStep(r, it.Status); ok {
+		return step, true
+	}
+	if it.Kind == ledger.KindUnit &&
+		(it.Status == ledger.EventCreated || it.Status == ledger.EventReopened) &&
+		rfContains(r.Expect, string(ledger.EventDispatched)) {
+		return ledger.StepStart, true
+	}
+	return "", false
 }
 
 func rfContains(list []string, want string) bool {
@@ -340,7 +351,7 @@ func rfWindowSpans(f *judgeFixture, w rfWindow, now time.Time) ([]rfSpan, bool) 
 				}
 			}
 			if _, ok := rfEventRule(string(w.rule.After)); ok {
-				if step, ok := rfBlockedStep(w.rule, it.Status); ok {
+				if step, ok := rfBlockedStep(w.rule, it); ok {
 					for _, s := range f.in.Blocked[w.item][step] {
 						add(s.From, s.To)
 					}
@@ -1896,16 +1907,17 @@ func rfDependencyStartLimits(t *testing.T, r *rules.Rules) []time.Duration {
 	return limits
 }
 
+// rfDependencyStartWants returns the overdue candidates expected for a created
+// unit whose own start dependency is still unmet: dispatch timing stays paused
+// while the open start block covers the whole window, and dependency-waiting
+// appears only after its own limit.
 func rfDependencyStartWants(t *testing.T, r *rules.Rules, item ledger.ItemID, elapsed time.Duration) []rfOverdueWant {
 	t.Helper()
-	owner, assignee, dependency := rfDependencyStartRules(t, r)
-	var out []rfOverdueWant
-	for _, rule := range []rules.Within{owner, assignee, dependency} {
-		if elapsed > rfEffectiveLimit(rule) {
-			out = append(out, rfOverdueWant{rule: rule, item: item})
-		}
+	_, _, dependency := rfDependencyStartRules(t, r)
+	if elapsed > rfEffectiveLimit(dependency) {
+		return []rfOverdueWant{{rule: dependency, item: item}}
 	}
-	return out
+	return nil
 }
 
 func rfVerifyDependencyStartOverdue(t *testing.T, r *rules.Rules, want withinWant) {
@@ -1974,31 +1986,468 @@ func TestRulesFileFlowOverdue(t *testing.T) {
 	}
 }
 
-// TestRulesFileFlowDependencyBlockedDispatch checks that an open start dependency
-// does not pause the dispatch timer for a unit that has not been dispatched.
+func rfDependencyWaitingRule(t *testing.T, r *rules.Rules) rules.Within {
+	t.Helper()
+	return r.Within[mustFindWithin(t, r, withinTable[11])]
+}
+
+func rfUnitDispatchRules(t *testing.T, r *rules.Rules, status ledger.Event) (owner, assignee rules.Within) {
+	t.Helper()
+	switch status {
+	case ledger.EventCreated, ledger.EventReopened:
+	default:
+		t.Fatalf("rfUnitDispatchRules: unsupported status %q", status)
+	}
+	expect := []string{string(ledger.EventDispatched)}
+	owner = rfWithinRule(t, r, string(status), ledger.KindUnit, expect, rules.RoleOwner)
+	assignee = rfWithinRule(t, r, string(status), ledger.KindUnit, expect, rules.RoleAssignee)
+	return owner, assignee
+}
+
+func rfUnitDispatchWants(t *testing.T, r *rules.Rules, status ledger.Event, unit ledger.ItemID, elapsed time.Duration) []rfOverdueWant {
+	t.Helper()
+	owner, assignee := rfUnitDispatchRules(t, r, status)
+	var out []rfOverdueWant
+	if elapsed > rfEffectiveLimit(owner) {
+		out = append(out, rfOverdueWant{rule: owner, item: unit})
+	}
+	if elapsed > rfEffectiveLimit(assignee) {
+		out = append(out, rfOverdueWant{rule: assignee, item: unit})
+	}
+	return out
+}
+
+func rfNewLifecycleUnit(t *testing.T, r *rules.Rules, status ledger.Event) (*judgeFixture, ledger.ItemID, time.Time) {
+	t.Helper()
+	f := newJudgeFixture(rfNow())
+	f.in.Rules = r
+	unit := rfNewUnit(f, 114, "Backlog unit")
+	rfSyncUnitIssue(f, unit)
+	switch status {
+	case ledger.EventCreated:
+		return f, unit, f.in.Now
+	case ledger.EventReopened:
+		f.advance(5 * time.Minute)
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "reopen later"})
+		rfSyncUnitIssue(f, unit)
+		f.advance(10 * time.Minute)
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventReopened})
+		rfSyncUnitIssue(f, unit)
+		return f, unit, f.in.Now
+	default:
+		t.Fatalf("rfNewLifecycleUnit: unsupported status %q", status)
+		return nil, 0, time.Time{}
+	}
+}
+
+func rfBlockedDispatchUnit(t *testing.T, r *rules.Rules, status ledger.Event) (*judgeFixture, ledger.ItemID, time.Time) {
+	t.Helper()
+	f, unit, start := rfNewLifecycleUnit(t, r, status)
+	target := rfEndedTargetWorkItem(f)
+	rfAddStartDep(f, unit, target, ledger.EventLanded, start)
+	return f, unit, start
+}
+
+func rfReblockStartDep(f *judgeFixture, waiter ledger.ItemID, at time.Time) {
+	deps := f.in.Deps[waiter]
+	for i := range deps {
+		if deps[i].Blocks == ledger.StepStart {
+			deps[i].Met = false
+		}
+	}
+	f.in.Deps[waiter] = deps
+	f.in.Blocking[waiter] = &ledger.Blocking{
+		Step:         ledger.StepStart,
+		Dependencies: append([]ledger.Dependency(nil), deps...),
+		Since:        at,
+	}
+	if f.in.Blocked[waiter] == nil {
+		f.in.Blocked[waiter] = map[ledger.Step][]ledger.Span{}
+	}
+	f.in.Blocked[waiter][ledger.StepStart] = append(f.in.Blocked[waiter][ledger.StepStart], ledger.Span{From: at})
+}
+
+func rfSortedLimits(limits ...time.Duration) []time.Duration {
+	out := append([]time.Duration(nil), limits...)
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	unique := out[:0]
+	for _, limit := range out {
+		if len(unique) > 0 && unique[len(unique)-1] == limit {
+			continue
+		}
+		unique = append(unique, limit)
+	}
+	return unique
+}
+
+// TestRulesFileFlowDependencyBlockedDispatch checks with the shipped rules that
+// a unit's own unmet start dependency pauses created/reopened to dispatched
+// timing, including effective time, re-blocking, historical spans, dismissal
+// clipping, lifecycle scope and the work-item and board boundaries.
 func TestRulesFileFlowDependencyBlockedDispatch(t *testing.T) {
 	t.Parallel()
 	r := loadRulesFile(t)
-	newCase := func() (*judgeFixture, ledger.ItemID) {
-		f := newJudgeFixture(rfNow())
-		f.in.Rules = r
-		return f, rfSetupDependencyStart(f)
+	dependencyRule := rfDependencyWaitingRule(t, r)
+	dependencyLimit := rfEffectiveLimit(dependencyRule)
+
+	for _, status := range []ledger.Event{ledger.EventCreated, ledger.EventReopened} {
+		status := status
+		t.Run(string(status), func(t *testing.T) {
+			t.Parallel()
+			ownerRule, assigneeRule := rfUnitDispatchRules(t, r, status)
+			ownerLimit := rfEffectiveLimit(ownerRule)
+			assigneeLimit := rfEffectiveLimit(assigneeRule)
+			maxLimit := ownerLimit
+			if assigneeLimit > maxLimit {
+				maxLimit = assigneeLimit
+			}
+
+			t.Run("unmet dependency never dispatch overdue", func(t *testing.T) {
+				t.Parallel()
+				f, unit, start := rfBlockedDispatchUnit(t, r, status)
+				checkpoints := rfSortedLimits(
+					ownerLimit,
+					ownerLimit+time.Minute,
+					assigneeLimit,
+					assigneeLimit+time.Minute,
+					2*maxLimit,
+					dependencyLimit,
+					dependencyLimit+time.Minute,
+				)
+				for _, elapsed := range checkpoints {
+					f.advance(start.Add(elapsed).Sub(f.in.Now))
+					label := fmt.Sprintf("%s blocked at %s", status, timingFormatDuration(elapsed))
+					var expected []rfOverdueWant
+					if elapsed > dependencyLimit {
+						expected = append(expected, rfOverdueWant{rule: dependencyRule, item: unit})
+					}
+					rfRequireOverdue(t, f, label, expected)
+					rfRequireStartDependencyOpen(t, f, unit, label)
+				}
+			})
+
+			t.Run("effective time starts when dependency is met", func(t *testing.T) {
+				t.Parallel()
+				f, unit, _ := rfBlockedDispatchUnit(t, r, status)
+				f.advance(maxLimit + time.Minute)
+				rfRequireCleanNow(t, f, "blocked past dispatch limits")
+				metAt := f.in.Now
+				rfMeetDeps(f, unit, metAt)
+				rfRequireCleanNow(t, f, "dependency met")
+				for _, elapsed := range rfSortedLimits(ownerLimit, assigneeLimit) {
+					f.advance(metAt.Add(elapsed).Sub(f.in.Now))
+					label := fmt.Sprintf("%s met, %s elapsed", status, timingFormatDuration(elapsed))
+					rfRequireOverdue(t, f, label, rfUnitDispatchWants(t, r, status, unit, elapsed))
+				}
+				f.advance(time.Minute)
+				elapsed := f.in.Now.Sub(metAt)
+				rfRequireOverdue(t, f, "past dispatch limits after dependency met",
+					rfUnitDispatchWants(t, r, status, unit, elapsed))
+			})
+
+			t.Run("already-satisfied dependency times from lifecycle start", func(t *testing.T) {
+				t.Parallel()
+				f, unit, start := rfNewLifecycleUnit(t, r, status)
+				target := rfEndedTargetWorkItem(f)
+				f.in.Deps[unit] = []ledger.Dependency{{
+					On: target, Until: ledger.EventLanded, Blocks: ledger.StepStart,
+					Met: true, Reason: "already satisfied",
+				}}
+				for _, elapsed := range rfSortedLimits(ownerLimit, assigneeLimit) {
+					f.advance(start.Add(elapsed).Sub(f.in.Now))
+					label := fmt.Sprintf("%s already met, %s elapsed", status, timingFormatDuration(elapsed))
+					rfRequireOverdue(t, f, label, rfUnitDispatchWants(t, r, status, unit, elapsed))
+				}
+				f.advance(time.Minute)
+				elapsed := f.in.Now.Sub(start)
+				rfRequireOverdue(t, f, "already met past dispatch limits",
+					rfUnitDispatchWants(t, r, status, unit, elapsed))
+			})
+
+			t.Run("re-blocked dependency pauses and resumes remaining time", func(t *testing.T) {
+				t.Parallel()
+				f, unit, _ := rfBlockedDispatchUnit(t, r, status)
+				f.advance(maxLimit + time.Minute)
+				rfRequireCleanNow(t, f, "blocked before first satisfaction")
+				rfMeetDeps(f, unit, f.in.Now)
+				rfRequireCleanNow(t, f, "first satisfaction")
+				preElapsed := ownerLimit / 2
+				f.advance(preElapsed)
+				rfRequireCleanNow(t, f, "running after first satisfaction")
+				rfReblockStartDep(f, unit, f.in.Now)
+				rfRequireCleanNow(t, f, "re-blocked")
+				f.advance(2*maxLimit + time.Minute)
+				rfRequireCleanNow(t, f, "paused during second block")
+				secondMet := f.in.Now
+				rfMeetDeps(f, unit, secondMet)
+				rfRequireCleanNow(t, f, "second satisfaction")
+				for _, elapsed := range rfSortedLimits(ownerLimit, assigneeLimit) {
+					f.advance(secondMet.Add(elapsed - preElapsed).Sub(f.in.Now))
+					label := fmt.Sprintf("%s resumed, %s elapsed", status, timingFormatDuration(elapsed))
+					rfRequireOverdue(t, f, label, rfUnitDispatchWants(t, r, status, unit, elapsed))
+				}
+				f.advance(time.Minute)
+				elapsed := preElapsed + f.in.Now.Sub(secondMet)
+				rfRequireOverdue(t, f, "past resumed limits",
+					rfUnitDispatchWants(t, r, status, unit, elapsed))
+			})
+
+			t.Run("closed historical spans stay deducted", func(t *testing.T) {
+				t.Parallel()
+				f, unit, start := rfNewLifecycleUnit(t, r, status)
+				first := ownerLimit / 2
+				second := assigneeLimit / 2
+				total := first + second
+				f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{
+					ledger.StepStart: {
+						{From: start, To: start.Add(first)},
+						{From: start.Add(first + ownerLimit/6), To: start.Add(first + ownerLimit/6 + second)},
+					},
+				}
+				for _, elapsed := range rfSortedLimits(ownerLimit, assigneeLimit) {
+					f.advance(start.Add(total + elapsed).Sub(f.in.Now))
+					label := fmt.Sprintf("%s closed spans, %s elapsed", status, timingFormatDuration(elapsed))
+					rfRequireOverdue(t, f, label, rfUnitDispatchWants(t, r, status, unit, elapsed))
+				}
+				f.advance(time.Minute)
+				elapsed := f.in.Now.Sub(start) - total
+				rfRequireOverdue(t, f, "closed spans past dispatch limits",
+					rfUnitDispatchWants(t, r, status, unit, elapsed))
+			})
+
+			t.Run("overlapping pending and gap spans count once", func(t *testing.T) {
+				t.Parallel()
+				f, unit, start := rfNewLifecycleUnit(t, r, status)
+				blockedEnd := ownerLimit / 2
+				pendingFrom := ownerLimit / 3
+				gapFrom := ownerLimit/2 + ownerLimit/6
+				unionEnd := ownerLimit
+				f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{
+					ledger.StepStart: {{From: start, To: start.Add(blockedEnd)}},
+				}
+				f.in.Pendings[unit] = []ledger.Span{{
+					From: start.Add(pendingFrom),
+					To:   start.Add(ownerLimit/2 + ownerLimit/3),
+				}}
+				f.in.Gaps = []ledger.Span{{
+					From: start.Add(gapFrom),
+					To:   start.Add(unionEnd),
+				}}
+				for _, elapsed := range rfSortedLimits(ownerLimit, assigneeLimit) {
+					f.advance(start.Add(unionEnd + elapsed).Sub(f.in.Now))
+					label := fmt.Sprintf("%s overlapping spans, %s elapsed", status, timingFormatDuration(elapsed))
+					rfRequireOverdue(t, f, label, rfUnitDispatchWants(t, r, status, unit, elapsed))
+				}
+				f.advance(time.Minute)
+				elapsed := f.in.Now.Sub(start) - unionEnd
+				rfRequireOverdue(t, f, "overlapping spans past dispatch limits",
+					rfUnitDispatchWants(t, r, status, unit, elapsed))
+			})
+
+			t.Run("no unit start dependency keeps dispatch timing", func(t *testing.T) {
+				t.Parallel()
+				f, unit, start := rfNewLifecycleUnit(t, r, status)
+				for _, elapsed := range rfSortedLimits(ownerLimit, assigneeLimit) {
+					f.advance(start.Add(elapsed).Sub(f.in.Now))
+					label := fmt.Sprintf("%s no dependency, %s elapsed", status, timingFormatDuration(elapsed))
+					rfRequireOverdue(t, f, label, rfUnitDispatchWants(t, r, status, unit, elapsed))
+				}
+				f.advance(time.Minute)
+				elapsed := f.in.Now.Sub(start)
+				rfRequireOverdue(t, f, "no dependency past dispatch limits",
+					rfUnitDispatchWants(t, r, status, unit, elapsed))
+			})
+
+			t.Run("board dependency does not pause dispatch", func(t *testing.T) {
+				t.Parallel()
+				f, unit, start := rfNewLifecycleUnit(t, r, status)
+				target := rfEndedTargetWorkItem(f)
+				rfAddBoardDep(f, unit, target, ledger.EventLanded, start)
+				f.advance(ownerLimit)
+				rfRequireOverdue(t, f, "board dependency at owner limit",
+					rfUnitDispatchWants(t, r, status, unit, ownerLimit))
+				f.advance(time.Minute)
+				rfRequireOverdue(t, f, "board dependency past owner limit",
+					rfUnitDispatchWants(t, r, status, unit, ownerLimit+time.Minute))
+				w := rfWindow{rule: ownerRule, item: unit, start: start, limit: ownerLimit}
+				spans, paused := rfWindowSpans(f, w, f.in.Now)
+				if len(spans) != 0 || paused {
+					t.Errorf("board dependency dispatch window spans = %+v, paused = %v; want none", spans, paused)
+				}
+				f.advance(start.Add(dependencyLimit + time.Minute).Sub(f.in.Now))
+				expected := rfUnitDispatchWants(t, r, status, unit, dependencyLimit+time.Minute)
+				expected = append(expected, rfOverdueWant{rule: dependencyRule, item: unit})
+				rfRequireOverdue(t, f, "board dependency waiting overdue", expected)
+			})
+
+			for _, tc := range []struct {
+				name    string
+				blocked int
+			}{
+				{name: "all work items blocked", blocked: 2},
+				{name: "some work items blocked", blocked: 1},
+			} {
+				tc := tc
+				t.Run("work item dependencies do not pause dispatch/"+tc.name, func(t *testing.T) {
+					t.Parallel()
+					f, unit, start := rfNewLifecycleUnit(t, r, status)
+					target := rfEndedTargetWorkItem(f)
+					wis := []ledger.ItemID{
+						f.item(ledger.KindWorkItem, unit, 0, "WI1"),
+						f.item(ledger.KindWorkItem, unit, 0, "WI2"),
+					}
+					for _, wi := range wis[:tc.blocked] {
+						rfAddStartDep(f, wi, target, ledger.EventLanded, start)
+					}
+					w := rfWindow{rule: ownerRule, item: unit, start: start, limit: ownerLimit}
+					spans, paused := rfWindowSpans(f, w, f.in.Now)
+					if len(spans) != 0 || paused {
+						t.Errorf("work item dependency dispatch window spans = %+v, paused = %v; want none", spans, paused)
+					}
+					f.advance(ownerLimit)
+					rfRequireOverdue(t, f, "work item dependency at owner limit",
+						rfUnitDispatchWants(t, r, status, unit, ownerLimit))
+					f.advance(time.Minute)
+					rfRequireOverdue(t, f, "work item dependency past owner limit",
+						rfUnitDispatchWants(t, r, status, unit, ownerLimit+time.Minute))
+				})
+			}
+
+			t.Run("work item spans do not extend unit start pause", func(t *testing.T) {
+				t.Parallel()
+				f, unit, _ := rfBlockedDispatchUnit(t, r, status)
+				target := rfEndedTargetWorkItem(f)
+				wi := f.item(ledger.KindWorkItem, unit, 0, "Blocked WI")
+				rfAddStartDep(f, wi, target, ledger.EventLanded, f.in.Now)
+				f.advance(maxLimit + time.Minute)
+				rfRequireCleanNow(t, f, "unit and work item blocked")
+				metAt := f.in.Now
+				rfMeetDeps(f, unit, metAt)
+				rfRequireCleanNow(t, f, "unit dependency met and work item still blocked")
+				f.advance(ownerLimit)
+				rfRequireOverdue(t, f, "unit at owner limit while work item blocked",
+					rfUnitDispatchWants(t, r, status, unit, ownerLimit))
+				f.advance(time.Minute)
+				rfRequireOverdue(t, f, "unit past owner limit while work item blocked",
+					rfUnitDispatchWants(t, r, status, unit, ownerLimit+time.Minute))
+			})
+
+			t.Run("flow model pauses blocked dispatch window", func(t *testing.T) {
+				t.Parallel()
+				f, unit, start := rfBlockedDispatchUnit(t, r, status)
+				f.advance(ownerLimit + time.Minute)
+				w := rfWindow{rule: ownerRule, item: unit, start: start, limit: ownerLimit}
+				spans, paused := rfWindowSpans(f, w, f.in.Now)
+				if !paused {
+					t.Errorf("blocked dispatch window paused = false, want true")
+				}
+				want := rfSpan{from: start, to: f.in.Now}
+				if len(spans) != 1 || !spans[0].from.Equal(want.from) || !spans[0].to.Equal(want.to) {
+					t.Errorf("blocked dispatch window spans = %+v, want [%+v]", spans, want)
+				}
+				elapsed, paused := rfWindowElapsed(f, w, f.in.Now)
+				if !paused || elapsed != 0 {
+					t.Errorf("blocked dispatch window elapsed, paused = %v, %v; want 0, true", elapsed, paused)
+				}
+			})
+		})
 	}
 
-	for _, limit := range rfDependencyStartLimits(t, r) {
-		for _, elapsed := range []time.Duration{limit, limit + time.Minute} {
-			f, item := newCase()
-			f.advance(elapsed)
-			label := fmt.Sprintf("dependency-blocked created at %s", timingFormatDuration(elapsed))
-			expected := rfDependencyStartWants(t, r, item, elapsed)
-			if len(expected) == 0 {
-				rfRequireClean(t, label, rfJudgeAtCurrent(f, nil))
+	t.Run("dismissal restarts timing and clips earlier spans", func(t *testing.T) {
+		t.Parallel()
+		f, unit, start := rfNewLifecycleUnit(t, r, ledger.EventCreated)
+		ownerRule, assigneeRule := rfUnitDispatchRules(t, r, ledger.EventCreated)
+		ownerLimit := rfEffectiveLimit(ownerRule)
+		assigneeLimit := rfEffectiveLimit(assigneeRule)
+		dismissAt := start.Add(ownerLimit + assigneeLimit/2)
+		deducted := ownerLimit / 2
+		f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{
+			ledger.StepStart: {
+				{From: start, To: start.Add(ownerLimit)},
+				{From: dismissAt.Add(ownerLimit / 2), To: dismissAt.Add(ownerLimit)},
+			},
+		}
+		for _, rule := range []rules.Within{ownerRule, assigneeRule} {
+			f.in.Dismissed[candidateKey{Kind: KindOverdue, Key: timingKey(rule, unit)}] = dismissAt
+		}
+		f.advance(dismissAt.Sub(f.in.Now))
+		rfRequireCleanNow(t, f, "at dismissal")
+		for _, elapsed := range rfSortedLimits(ownerLimit, assigneeLimit) {
+			f.advance(dismissAt.Add(deducted + elapsed).Sub(f.in.Now))
+			label := fmt.Sprintf("after dismissal, %s elapsed", timingFormatDuration(elapsed))
+			rfRequireOverdue(t, f, label, rfUnitDispatchWants(t, r, ledger.EventCreated, unit, elapsed))
+		}
+		f.advance(time.Minute)
+		elapsed := f.in.Now.Sub(dismissAt) - deducted
+		rfRequireOverdue(t, f, "after dismissal past dispatch limits",
+			rfUnitDispatchWants(t, r, ledger.EventCreated, unit, elapsed))
+		j := rfJudgeAtCurrent(f, nil)
+		wantKey := timingKey(ownerRule, unit)
+		found := false
+		for _, c := range j.Flow.Found {
+			if c.Key != wantKey {
 				continue
 			}
-			rfRequireOverdue(t, f, label, expected)
-			rfRequireStartDependencyOpen(t, f, item, label)
+			found = true
+			if want := "from:" + dismissAt.UTC().Format(time.RFC3339Nano); c.Basis != want {
+				t.Errorf("owner Basis = %q, want %q", c.Basis, want)
+			}
 		}
-	}
+		if !found {
+			t.Errorf("judgeFlow Found = %+v, missing %q", j.Flow.Found, wantKey)
+		}
+	})
+
+	t.Run("span before rule start is clipped", func(t *testing.T) {
+		t.Parallel()
+		f, unit, start := rfNewLifecycleUnit(t, r, ledger.EventCreated)
+		ownerRule, _ := rfUnitDispatchRules(t, r, ledger.EventCreated)
+		ownerLimit := rfEffectiveLimit(ownerRule)
+		deducted := ownerLimit / 2
+		f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{
+			ledger.StepStart: {{
+				From: start.Add(-deducted),
+				To:   start.Add(deducted),
+			}},
+		}
+		f.advance(start.Add(deducted + ownerLimit).Sub(f.in.Now))
+		rfRequireOverdue(t, f, "span before rule start at owner limit",
+			rfUnitDispatchWants(t, r, ledger.EventCreated, unit, ownerLimit))
+		f.advance(time.Minute)
+		rfRequireOverdue(t, f, "span before rule start past owner limit",
+			rfUnitDispatchWants(t, r, ledger.EventCreated, unit, ownerLimit+time.Minute))
+	})
+
+	t.Run("reopened unit ignores spans from prior lifecycle", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		ownerRule, _ := rfUnitDispatchRules(t, r, ledger.EventReopened)
+		ownerLimit := rfEffectiveLimit(ownerRule)
+		unit := rfNewUnit(f, 114, "Reopened unit with prior block")
+		rfSyncUnitIssue(f, unit)
+		priorStart := f.in.Now
+		f.advance(ownerLimit / 2)
+		f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{
+			ledger.StepStart: {{From: priorStart, To: f.in.Now}},
+		}
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "reopen later"})
+		rfSyncUnitIssue(f, unit)
+		f.advance(ownerLimit)
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventReopened})
+		rfSyncUnitIssue(f, unit)
+		reopenedAt := f.in.Now
+		rfRequireCleanNow(t, f, "reopened with prior span")
+		f.advance(ownerLimit)
+		rfRequireOverdue(t, f, "at reopened owner limit",
+			rfUnitDispatchWants(t, r, ledger.EventReopened, unit, ownerLimit))
+		f.advance(time.Minute)
+		rfRequireOverdue(t, f, "past reopened owner limit",
+			rfUnitDispatchWants(t, r, ledger.EventReopened, unit, ownerLimit+time.Minute))
+		if !f.in.Now.After(reopenedAt.Add(ownerLimit)) {
+			t.Errorf("now = %v, want after %v", f.in.Now, reopenedAt.Add(ownerLimit))
+		}
+	})
 }
 
 func rfRequireStartDependencyOpen(t *testing.T, f *judgeFixture, item ledger.ItemID, label string) {
