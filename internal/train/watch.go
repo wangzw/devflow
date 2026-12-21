@@ -3,7 +3,6 @@ package train
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -101,19 +100,18 @@ func (s *watchStream) trySend(writer *speedhttp.SSEWriter, data []byte) (bool, e
 	return true, err
 }
 
-func (s *watchStream) terminate(w http.ResponseWriter) {
+func (s *watchStream) terminate(writer *speedhttp.SSEWriter) {
 	s.mu.Lock()
 	s.stopped = true
 	sending := s.sending
 	s.mu.Unlock()
 	s.stopOnce.Do(func() { close(s.stopCh) })
 	if sending {
-		interruptWatchWrite(w)
+		_ = writer.SetWriteDeadline(time.Now())
 	}
 }
 
-func writeWatchStream(c *gin.Context, sub watchSubscription, w *sseWatcher, stream *watchStream) error {
-	writer := speedhttp.NewSSEWriter(c.Writer, c.Writer)
+func writeWatchStream(writer *speedhttp.SSEWriter, sub watchSubscription, w *sseWatcher, stream *watchStream) {
 	ready, err := json.Marshal(watchReadyFrame{
 		Type:       "ready",
 		Target:     sub.Target,
@@ -121,58 +119,122 @@ func writeWatchStream(c *gin.Context, sub watchSubscription, w *sseWatcher, stre
 		ObservedAt: sub.ObservedAt.UTC(),
 	})
 	if err != nil {
-		return err
+		return
 	}
 	if ok, err := stream.trySend(writer, ready); !ok || err != nil {
-		return err
+		return
 	}
 	for {
 		select {
 		case <-stream.stopCh:
-			return nil
+			return
 		case <-w.closedCh:
-			return nil
+			return
 		case <-w.gracefulCh:
-			return drainWatchEvents(writer, w, stream)
+			drainWatchEvents(writer, w, stream)
+			return
 		case event := <-w.events:
 			data, err := json.Marshal(event)
 			if err != nil {
-				return err
+				return
 			}
 			if ok, err := stream.trySend(writer, data); !ok || err != nil {
-				return err
+				return
 			}
 		}
 	}
 }
 
-func drainWatchEvents(writer *speedhttp.SSEWriter, w *sseWatcher, stream *watchStream) error {
+func drainWatchEvents(writer *speedhttp.SSEWriter, w *sseWatcher, stream *watchStream) {
 	for {
 		select {
 		case <-stream.stopCh:
-			return nil
+			return
 		case <-w.closedCh:
-			return nil
+			return
 		default:
 		}
 		select {
 		case event := <-w.events:
 			data, err := json.Marshal(event)
 			if err != nil {
-				return err
+				return
 			}
 			if ok, err := stream.trySend(writer, data); !ok || err != nil {
-				return err
+				return
 			}
 		default:
-			return nil
+			return
 		}
 	}
 }
 
-// newWatchHandler returns the raw gin SSE handler for train watch. The handler
-// resolves the optional project query through m.Resolve and streams the
-// resolved project's target events until the stream ends.
+func watchFailure(perr *apperr.Error) error {
+	if perr == nil {
+		return baseServerProblem()
+	}
+	return perr
+}
+
+// watchHandler resolves the optional project query and streams the resolved
+// project's target events until the stream ends.
+func watchHandler(m *Manager, drainingFor func(context.Context) <-chan struct{}) func(context.Context, WatchRequest, *speedhttp.Meta) (speedhttp.Reply, error) {
+	if drainingFor == nil {
+		drainingFor = speedhttp.Draining
+	}
+	return func(ctx context.Context, in WatchRequest, _ *speedhttp.Meta) (speedhttp.Reply, error) {
+		svc, err := resolveProject(ctx, m, in.Project)
+		if err != nil {
+			return nil, watchFailure(resolveProjectProblem(err))
+		}
+		target := decodeTargetPath(in.Target)
+		actor, perr := svc.actorFor(ctx, target, targetAutoRegister)
+		if perr != nil {
+			return nil, watchFailure(perr)
+		}
+		w := newSSEWatcher()
+		sub, ok := actor.subscribeWatch(ctx, w)
+		if !ok {
+			return nil, watchFailure(svc.watchSubscribeProblem(ctx, target))
+		}
+
+		return speedhttp.SSEReply(http.StatusOK, func(writer *speedhttp.SSEWriter) error {
+			defer actor.unsubscribeWatch(w)
+			stream := newWatchStream()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				writeWatchStream(writer, sub, w, stream)
+			}()
+
+			draining := drainingFor(ctx)
+			writerDone := false
+			select {
+			case <-ctx.Done():
+			case <-draining:
+			case <-w.closedCh:
+			case <-w.gracefulCh:
+				select {
+				case <-done:
+					writerDone = true
+				case <-ctx.Done():
+				case <-draining:
+				case <-w.closedCh:
+				}
+			case <-done:
+				writerDone = true
+			}
+			stream.terminate(writer)
+			if !writerDone {
+				<-done
+			}
+			return nil
+		}), nil
+	}
+}
+
+// newWatchHandler returns the watch handler wrapped by the declared reply
+// operation.
 func newWatchHandler(m *Manager) gin.HandlerFunc {
 	return newWatchHandlerWithDraining(m, speedhttp.Draining)
 }
@@ -180,67 +242,7 @@ func newWatchHandler(m *Manager) gin.HandlerFunc {
 // newWatchHandlerWithDraining returns the watch handler using drainingFor to
 // obtain the draining signal; nil drainingFor uses speedhttp.Draining.
 func newWatchHandlerWithDraining(m *Manager, drainingFor func(context.Context) <-chan struct{}) gin.HandlerFunc {
-	if drainingFor == nil {
-		drainingFor = speedhttp.Draining
-	}
-	return func(c *gin.Context) {
-		ctx := c.Request.Context()
-		svc, err := resolveProject(ctx, m, c.Query("project"))
-		if err != nil {
-			failWatchProblem(c, resolveProjectProblem(err))
-			return
-		}
-		target := decodeTargetPath(c.Param("target"))
-		actor, perr := svc.actorFor(ctx, target, targetAutoRegister)
-		if perr != nil {
-			failWatchProblem(c, perr)
-			return
-		}
-		w := newSSEWatcher()
-		sub, ok := actor.subscribeWatch(ctx, w)
-		if !ok {
-			if perr := svc.watchSubscribeProblem(ctx, target); perr != nil {
-				failWatchProblem(c, perr)
-			}
-			return
-		}
-		defer actor.unsubscribeWatch(w)
-
-		c.Header("Content-Type", "text/event-stream")
-		c.Header("Cache-Control", "no-store")
-		c.Status(http.StatusOK)
-		c.Writer.WriteHeaderNow()
-		c.Writer.Flush()
-
-		stream := newWatchStream()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			_ = writeWatchStream(c, sub, w, stream)
-		}()
-
-		draining := drainingFor(ctx)
-		writerDone := false
-		select {
-		case <-ctx.Done():
-		case <-draining:
-		case <-w.closedCh:
-		case <-w.gracefulCh:
-			select {
-			case <-done:
-				writerDone = true
-			case <-ctx.Done():
-			case <-draining:
-			case <-w.closedCh:
-			}
-		case <-done:
-			writerDone = true
-		}
-		stream.terminate(c.Writer)
-		if !writerDone {
-			<-done
-		}
-	}
+	return trainWatchOperation.Handle(watchHandler(m, drainingFor))
 }
 
 func (s *Service) watchSubscribeProblem(ctx context.Context, target string) *apperr.Error {
@@ -258,47 +260,4 @@ func (s *Service) watchSubscribeProblem(ctx context.Context, target string) *app
 		return newNotFoundProblem("target not found", "target is not registered or is invalid")
 	}
 	return newInternalProblem(s, errTargetUnavailable)
-}
-
-func failWatchProblem(c *gin.Context, perr *apperr.Error) {
-	if perr == nil {
-		perr = baseServerProblem()
-	}
-	c.Abort()
-	if c.Writer.Written() {
-		return
-	}
-	apperr.WriteError(c.Writer, c.Request, perr.Problem())
-}
-
-func interruptWatchWrite(w http.ResponseWriter) {
-	rc := http.NewResponseController(w)
-	if err := rc.SetWriteDeadline(time.Now()); err == nil {
-		return
-	}
-	target := unwrapResponseWriter(w)
-	if closer, ok := target.(io.Closer); ok {
-		_ = closer.Close()
-		return
-	}
-	if hijacker, ok := target.(http.Hijacker); ok {
-		conn, _, err := hijacker.Hijack()
-		if err == nil && conn != nil {
-			_ = conn.Close()
-		}
-	}
-}
-
-func unwrapResponseWriter(w http.ResponseWriter) http.ResponseWriter {
-	for {
-		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
-		if !ok {
-			return w
-		}
-		next := unwrapper.Unwrap()
-		if next == nil || next == w {
-			return w
-		}
-		w = next
-	}
 }

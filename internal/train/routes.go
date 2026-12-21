@@ -15,8 +15,8 @@ func registerOperation[In, Out any](
 	endpoint.Route(op.Method, spec.ResolvePath(op.Path), op.Handle(handle))
 }
 
-// registerRoutes registers every train operation on the API endpoint: the
-// typed HTTP/MCP operations and the raw watch route.
+// registerRoutes registers every train operation on the API endpoint through
+// its declared operation handler.
 func registerRoutes(endpoint speedhttp.Endpoint, spec speedhttp.Spec, m *Manager) {
 	ops := newHTTPOperations(m)
 	registerOperation(endpoint, spec, trainStatusOperation, ops.status)
@@ -25,7 +25,7 @@ func registerRoutes(endpoint speedhttp.Endpoint, spec speedhttp.Spec, m *Manager
 	registerOperation(endpoint, spec, trainRetryOperation, ops.retry)
 	registerOperation(endpoint, spec, trainAcceptOperation, ops.accept)
 	registerOperation(endpoint, spec, trainEventsOperation, ops.events)
-	endpoint.Route(trainWatchOperation.Method, spec.ResolvePath(trainWatchOperation.Path), newWatchHandler(m))
+	endpoint.Route(trainWatchOperation.Method, spec.ResolvePath(trainWatchOperation.Path), trainWatchOperation.Handle(watchHandler(m, speedhttp.Draining)))
 	registerOperation(endpoint, spec, trainReportOperation, ops.report)
 	registerOperation(endpoint, spec, trainSyncOperation, ops.sync)
 	registerOperation(endpoint, spec, trainPauseOperation, ops.pause)

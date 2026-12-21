@@ -19,6 +19,11 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	speedconfig "github.com/vislake/speed/pkg/config"
+	jsonformat "github.com/vislake/speed/pkg/config/format/json"
+	"github.com/vislake/speed/pkg/core"
+	speedhttp "github.com/vislake/speed/pkg/http"
+	speedlog "github.com/vislake/speed/pkg/log"
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
@@ -361,6 +366,110 @@ func newWatchTestServer(t *testing.T, handler gin.HandlerFunc) *watchTestServer 
 	return &watchTestServer{server: srv, done: done}
 }
 
+type watchTestConfigSource struct {
+	document []byte
+}
+
+func (watchTestConfigSource) Scheme() string { return "watchtest" }
+
+func (s watchTestConfigSource) Fetch(context.Context, *url.URL) ([]byte, string, error) {
+	return bytes.Clone(s.document), "json", nil
+}
+
+func newWatchTestSpeedServer(t *testing.T, handler gin.HandlerFunc) *watchTestServer {
+	t.Helper()
+	document, err := json.Marshal(map[string]any{
+		"http": map[string]any{
+			"listeners": map[string]any{
+				"main": map[string]any{"address": "127.0.0.1:0"},
+			},
+			"endpoints": map[string]any{
+				"test": map[string]any{"listener": "main", "prefixes": []string{"/"}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshaling the speed config: %v", err)
+	}
+
+	ready := make(chan struct{})
+	reg := core.New()
+	reg.Register(speedconfig.Module())
+	reg.Register(jsonformat.Module())
+	reg.Register(speedhttp.Module())
+	reg.Register(apperr.Module())
+	reg.Register(core.Module{
+		Name:      "watch-test-config",
+		Resources: []any{watchTestConfigSource{document: document}},
+	})
+	reg.Register(core.Module{
+		Name:     "watch-test-route",
+		Requires: []core.Requirement{{Token: (*speedhttp.Router)(nil)}},
+		Init: func(_ context.Context, reg *core.Registry, _ any) error {
+			router, resolveErr := core.Resolve[speedhttp.Router](reg)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			endpoint, endpointErr := router.Endpoint("test")
+			if endpointErr != nil {
+				return endpointErr
+			}
+			endpoint.Route(trainWatchOperation.Method, trainSpec.ResolvePath(trainWatchOperation.Path), handler)
+			return nil
+		},
+		Serve: func(context.Context, *core.Registry, any) error {
+			close(ready)
+			return nil
+		},
+	})
+	reader, err := speedconfig.Load(t.Context(), reg, []string{"--config", "watchtest:config"})
+	if err != nil {
+		t.Fatalf("loading the speed config: %v", err)
+	}
+	reg.Supply(reader, speedconfig.ModuleName)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() { result <- reg.Run(ctx) }()
+	select {
+	case <-ready:
+	case runErr := <-result:
+		cancel()
+		t.Fatalf("the watch test endpoint stopped before serving: %v", runErr)
+	case <-time.After(watchTestHangTimeout):
+		cancel()
+		t.Fatal("the watch test endpoint did not reach Serve")
+	}
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case stopErr := <-result:
+			if stopErr != nil {
+				t.Errorf("the watch test endpoint stopped with an error: %v", stopErr)
+			}
+		case <-time.After(watchTestHangTimeout):
+			t.Error("the watch test endpoint did not stop")
+		}
+	})
+
+	dispatcher, err := core.Resolve[speedhttp.Dispatcher](reg)
+	if err != nil {
+		t.Fatalf("resolving the speed dispatcher: %v", err)
+	}
+	done := make(chan struct{}, 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { done <- struct{}{} }()
+		if err := dispatcher.Dispatch(r.Context(), "test", w, r); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(func() {
+		srv.CloseClientConnections()
+		srv.Close()
+	})
+	return &watchTestServer{server: srv, done: done}
+}
+
 func (s *watchTestServer) openRequest(ctx context.Context, pathTarget, project string) (*http.Response, error) {
 	requestURL := s.server.URL + "/api/v1/trains/" + pathTarget + "/watch"
 	if project != "" {
@@ -422,6 +531,11 @@ func runWatchDirect(t *testing.T, engine *gin.Engine, ctx context.Context, targe
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				t.Errorf("watch handler panicked: %v", recovered)
+			}
+		}()
 		engine.ServeHTTP(w, req)
 	}()
 	return done
@@ -604,6 +718,8 @@ type watchBlockingResponseWriter struct {
 	unblockCh   chan struct{}
 	unblockOnce sync.Once
 	wroteCh     chan struct{}
+	deadlineMu  sync.Mutex
+	deadline    time.Time
 }
 
 func newWatchBlockingResponseWriter(allowWrites int) *watchBlockingResponseWriter {
@@ -650,10 +766,30 @@ func (w *watchBlockingResponseWriter) Write(p []byte) (int, error) {
 func (w *watchBlockingResponseWriter) Flush() {}
 
 func (w *watchBlockingResponseWriter) SetWriteDeadline(deadline time.Time) error {
+	w.deadlineMu.Lock()
+	w.deadline = deadline
+	w.deadlineMu.Unlock()
 	if !deadline.IsZero() {
 		w.unblockOnce.Do(func() { close(w.unblockCh) })
 	}
 	return nil
+}
+
+func (w *watchBlockingResponseWriter) writeDeadline() (time.Time, bool) {
+	w.deadlineMu.Lock()
+	defer w.deadlineMu.Unlock()
+	return w.deadline, !w.deadline.IsZero()
+}
+
+func requireWatchWriteDeadlineInterrupt(t *testing.T, writer *watchBlockingResponseWriter, what string) {
+	t.Helper()
+	deadline, ok := writer.writeDeadline()
+	if !ok {
+		t.Fatalf("%s did not interrupt the blocked write through SetWriteDeadline", what)
+	}
+	if deadline.After(time.Now()) {
+		t.Errorf("%s set write deadline %v in the future, want an expired deadline", what, deadline)
+	}
 }
 
 func (w *watchBlockingResponseWriter) waitBlocked(t *testing.T) {
@@ -1013,7 +1149,7 @@ func TestWatchErrorResponses(t *testing.T) {
 			gh.setBranch("integ/release-1", "head-rel")
 		})
 		ctx, _ := watchTestContext(t)
-		srv := newWatchTestServer(t, newWatchHandler(env.manager))
+		srv := newWatchTestSpeedServer(t, newWatchHandler(env.manager))
 		resp := srv.open(t, ctx, "integ~release-1")
 		doc := assertWatchProblem(t, resp, http.StatusConflict, "urn:devflow:conflict")
 		if doc["max_targets"] != float64(1) {
@@ -1034,7 +1170,7 @@ func TestWatchErrorResponses(t *testing.T) {
 			gh.setBranchError("integ/rate", &github.Error{Kind: github.RateLimited, Status: 429, Message: "slow down", RetryAfter: 2 * time.Second})
 		})
 		ctx, _ := watchTestContext(t)
-		srv := newWatchTestServer(t, newWatchHandler(env.manager))
+		srv := newWatchTestSpeedServer(t, newWatchHandler(env.manager))
 
 		respAuth := srv.open(t, ctx, "integ~auth")
 		assertWatchProblem(t, respAuth, http.StatusBadGateway, "urn:devflow:auth-error")
@@ -1155,6 +1291,8 @@ func TestWatchWatcherBufferOverflow(t *testing.T) {
 func TestWatchOverflowEndsStreamAndUnregisters(t *testing.T) {
 	env, actor := newWatchTestEnv(t, nil)
 	ctx, cancel := watchTestContext(t)
+	var logs bytes.Buffer
+	ctx = speedlog.WithLogger(ctx, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	engine := newWatchTestEngine(newWatchHandler(env.manager))
 	writer := newWatchBlockingResponseWriter(1)
 	done := runWatchDirect(t, engine, ctx, "main", "", writer)
@@ -1186,6 +1324,10 @@ func TestWatchOverflowEndsStreamAndUnregisters(t *testing.T) {
 	waitForWatchDone(t, done)
 	if !writer.wasInterrupted() {
 		t.Error("blocked write was not interrupted when the watcher overflowed")
+	}
+	requireWatchWriteDeadlineInterrupt(t, writer, "watcher overflow")
+	if got := logs.String(); strings.Contains(got, "level=WARN") || strings.Contains(got, "level=ERROR") {
+		t.Errorf("watcher overflow logged WARN or ERROR: %s", got)
 	}
 	if got := writer.statusCode(); got != http.StatusOK {
 		t.Errorf("response status = %d, want 200", got)
@@ -1270,6 +1412,7 @@ func TestWatchMultipleWatchersAndTargetsIsolation(t *testing.T) {
 	if !slowWriter.wasInterrupted() {
 		t.Error("slow watcher write was not interrupted by request cancellation")
 	}
+	requireWatchWriteDeadlineInterrupt(t, slowWriter, "request cancellation")
 	waitForActorWatchCount(t, mainActor, 1)
 	if got := watchTestActorWatchCount(integActor); got != 1 {
 		t.Errorf("integ watchers = %d, want 1", got)
@@ -1347,6 +1490,8 @@ func TestWatchDrainingSignalEndsStream(t *testing.T) {
 		handler := newWatchHandlerWithDraining(env.manager, func(context.Context) <-chan struct{} { return drainCh })
 		engine := newWatchTestEngine(handler)
 		ctx, cancel := watchTestContext(t)
+		var logs bytes.Buffer
+		ctx = speedlog.WithLogger(ctx, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 		writer := newWatchBlockingResponseWriter(1)
 		done := runWatchDirect(t, engine, ctx, "main", "", writer)
 		waitForActorWatchCount(t, actor, 1)
@@ -1358,6 +1503,10 @@ func TestWatchDrainingSignalEndsStream(t *testing.T) {
 		waitForWatchDone(t, done)
 		if !writer.wasInterrupted() {
 			t.Error("blocked write was not interrupted by the draining signal")
+		}
+		requireWatchWriteDeadlineInterrupt(t, writer, "draining signal")
+		if got := logs.String(); strings.Contains(got, "level=WARN") || strings.Contains(got, "level=ERROR") {
+			t.Errorf("draining interrupt logged WARN or ERROR: %s", got)
 		}
 		cancel()
 		waitForActorWatchCount(t, actor, 0)
@@ -1471,6 +1620,8 @@ func TestWatchTargetInvalidEndsStream(t *testing.T) {
 func TestWatchWriteFailureEndsStream(t *testing.T) {
 	env, actor := newWatchTestEnv(t, nil)
 	ctx, cancel := watchTestContext(t)
+	var logs bytes.Buffer
+	ctx = speedlog.WithLogger(ctx, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	engine := newWatchTestEngine(newWatchHandler(env.manager))
 	writer := newWatchFailingResponseWriter(1)
 	done := runWatchDirect(t, engine, ctx, "main", "", writer)
@@ -1482,6 +1633,9 @@ func TestWatchWriteFailureEndsStream(t *testing.T) {
 	}
 	if !strings.Contains(writer.body(), `"type":"ready"`) {
 		t.Errorf("ready frame missing from body: %q", writer.body())
+	}
+	if got := logs.String(); strings.Contains(got, "level=WARN") || strings.Contains(got, "level=ERROR") {
+		t.Errorf("watch write failure logged WARN or ERROR: %s", got)
 	}
 	cancel()
 	waitForActorWatchCount(t, actor, 0)

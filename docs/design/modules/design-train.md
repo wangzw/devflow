@@ -49,7 +49,7 @@
 
 ### HTTP operation
 
-普通 operation 以 `http.NewOperation` 声明，带 `http.ExportTool(http.Tool{Servers: []string{"devflow"}})`，因此同时是 HTTP 端点与 MCP 工具。`train.watch` 以 `http.NewReplyOperation` 声明，只用于 OpenAPI 与 operation 元数据；实际 HTTP handler 是 `routes.go` 注册的原始 gin handler `newWatchHandler`，它写响应头与状态码并用 `speedhttp.NewSSEWriter` 写出事件流。成功应答媒体类型为 `text/event-stream`，只保留 HTTP SSE，不带 MCP 导出注解，不是 MCP 工具。`train.event` 作为 `events.Type` 声明并登记事件来源，由 speed mcp 的 MCP events 扩展（[REF-mcp-events](../../references.md)）提供 `events/list` 与 `events/stream`。其余成功应答都是 JSON。路径前缀为 `/api/v1/trains`。错误统一使用 `internal/apperr.Error`，由唯一响应器写出最终错误 JSON；operation 声明为公开，服务只监听回环地址。除 `train.watch` 外，每个 operation 都接受可选查询参数 `project=owner/repo`，省略时使用当前会话默认项目，HTTP 无会话时必须显式提供；项目无法解析返回 400 `invalid-argument`，不存在返回 404 `not-found`。
+普通 operation 以 `http.NewOperation` 声明，带 `http.ExportTool(http.Tool{Servers: []string{"devflow"}})`，因此同时是 HTTP 端点与 MCP 工具。`train.watch` 以 `http.NewReplyOperation` 声明，路由经 `trainWatchOperation.Handle` 注册声明式 handler；handler 返回 `speedhttp.SSEReply`，在回调中用 `speedhttp.SSEWriter.Send` 写出事件流，并用 `speedhttp.SSEWriter.SetWriteDeadline` 打断阻塞写。成功应答媒体类型为 `text/event-stream`，只保留 HTTP SSE，不带 MCP 导出注解，不是 MCP 工具。`train.event` 作为 `events.Type` 声明并登记事件来源，由 speed mcp 的 MCP events 扩展（[REF-mcp-events](../../references.md)）提供 `events/list` 与 `events/stream`。其余成功应答都是 JSON。路径前缀为 `/api/v1/trains`。错误统一使用 `internal/apperr.Error`，由唯一响应器写出最终错误 JSON；operation 声明为公开，服务只监听回环地址。除 `train.watch` 外，每个 operation 都接受可选查询参数 `project=owner/repo`，省略时使用当前会话默认项目，HTTP 无会话时必须显式提供；项目无法解析返回 400 `invalid-argument`，不存在返回 404 `not-found`。
 
 除特别说明外，下表每个 operation 的请求都可带可选 `project` 查询参数，操作只作用于解析出的项目。
 
@@ -642,7 +642,7 @@ Guard 状态码换算：400（target 不在允许模式）为 `-32602`；404（t
 
 ### HTTP `train.watch`
 
-`GET /api/v1/trains/{target}/watch` 是保留的 HTTP SSE 入口，不是 MCP 工具。operation 声明使用 `http.NewReplyOperation`，只用于声明与 OpenAPI；实际 handler 为 `routes.go` 注册的原始 gin handler `newWatchHandler`，写响应头与状态码并用 `speedhttp.NewSSEWriter` 写出事件流，成功应答媒体类型为 `text/event-stream`；operation 不带 `http.ExportTool` 注解，因此不在 `tools/list` 与 `tools.json` 中，`tools/call` 名为 `train.watch` 得到未知工具协议错误。OpenAPI fragment 保留该 HTTP 路径、参数、响应与媒体类型，但没有导出扩展。
+`GET /api/v1/trains/{target}/watch` 是保留的 HTTP SSE 入口，不是 MCP 工具。operation 使用 `http.NewReplyOperation` 声明，路由经 `trainWatchOperation.Handle` 注册声明式 handler，成功时返回 `speedhttp.SSEReply`，由回调中的 `speedhttp.SSEWriter.Send` 写出事件流，成功应答媒体类型为 `text/event-stream`；operation 不带 `http.ExportTool` 注解，因此不在 `tools/list` 与 `tools.json` 中，`tools/call` 名为 `train.watch` 得到未知工具协议错误。OpenAPI fragment 保留该 HTTP 路径、参数、响应与媒体类型，但没有导出扩展。
 
 target 不匹配 `allowed-targets` 或远端不存在时，在建立事件流之前返回 `invalid-argument` 或 `not-found`；匹配且远端存在但尚无本地记录时，第一次打开与 `train.status`、`train.submit` 一样建立 target 记录并读取 head；GitHub 不可达时返回 `github-error`。建立后应答为 `200 text/event-stream`，连接保持打开，直到调用方断开、watcher 溢出、target 消失、事件流结束或服务停机排空。
 
@@ -653,9 +653,9 @@ event: message
 data: {"id":1843,"type":"segment_failed","at":"...","segment_id":42,...}
 ```
 
-连接建立后先发一条 ready 帧，data 为 `{"type":"ready","target":"main","cursor":1842,"observed_at":"..."}`，cursor 取 `targets.last_cursor`；ready 不是 `events` 表的事件，只是 HTTP 流的起点。之后每提交一条事件，就把与 `train.events` 相同的事件对象作为 data 写出。服务不额外写 SSE 注释；连接空闲时没有字节，客户端必须允许长时间连接，写出时限必须为 `0s`。
+连接建立后先发一条 ready 帧，data 为 `{"type":"ready","target":"main","cursor":1842,"observed_at":"..."}`，cursor 取 `targets.last_cursor`；ready 不是 `events` 表的事件，只是 HTTP 流的起点。之后每提交一条事件，就把与 `train.events` 相同的事件对象作为 data 写出。服务不额外写 SSE 注释，也没有心跳帧；连接空闲时没有字节，客户端必须允许长时间连接。watch 不清除 host 的全局 `write-timeout`，到期后下一次写出失败并结束流。
 
-订阅注册与游标读取在同一次 target actor 消息里完成：handler 把请求上下文与一个容量 64 的 watcher 交给 actor；actor 先检查上下文是否已取消，未取消才登记，并在同一轮返回当前 cursor，此后提交的事件投给该 watcher。ready 之前的旧事件不推，避免与回读重复。每个 watcher 独立；缓冲满时结束该 watcher 的流，handler 退出并注销，不继续丢帧，也不阻塞 actor、其他 watcher 或状态写入。handler 用 `defer` 发送注销消息，同时监听请求上下文、`speedhttp.Draining` 与自己的结束信号；断开、取消、写出失败、缓冲满、target 消失与服务排空都走同一条收尾路径。SSE 写出放在可取消的写出协程中，handler 收到结束信号时关闭或重置底层连接以打断阻塞中的 `Send`，等待写出协程退出后再注销，保证排空在 `drain-timeout` 内结束。actor 停止时清空该 target 的全部 watcher。target 分支被删除或记录失效时，轮询器关闭该 target 的全部 watcher，流结束；调用方下一次查询得到 `not-found`。
+订阅注册与游标读取在同一次 target actor 消息里完成：handler 把请求上下文与一个容量 64 的 watcher 交给 actor；actor 先检查上下文是否已取消，未取消才登记，并在同一轮返回当前 cursor，此后提交的事件投给该 watcher。ready 之前的旧事件不推，避免与回读重复。每个 watcher 独立；缓冲满时结束该 watcher 的流，handler 退出并注销，不继续丢帧，也不阻塞 actor、其他 watcher 或状态写入。SSE 回调在退出时用 `defer` 发送注销消息，同时监听请求上下文、`speedhttp.Draining` 与自己的结束信号；断开、取消、写出失败、缓冲满、target 消失与服务排空都走同一条收尾路径。SSE 写出放在可取消的写出协程中，收到结束信号时停止流，若写出协程正在 `Send`，用 `speedhttp.SSEWriter.SetWriteDeadline` 设置已过期的写时限打断阻塞写，等待写出协程退出后再注销，保证排空在 `drain-timeout` 内结束。流开始后回调一律返回 nil，`Send` 失败或中断只结束流，不记录 WARN/ERROR。actor 停止时清空该 target 的全部 watcher。target 分支被删除或记录失效时，轮询器关闭该 target 的全部 watcher，流结束；调用方下一次查询得到 `not-found`。
 
 HTTP watch 是原始 SSE 通道，不持久化、不重试、不补发、不保证送达或到达顺序；事件只是提示，权威状态用 `train.status`、`train.report` 与 `train.events` 回读。事件 id 是服务级全局 cursor，在整个服务的项目和 target 之间递增，不是 target 内的连续序列；不要用 id 跳号判断丢帧，watcher 结束或连接中断才需要重连与回读。
 
@@ -666,7 +666,7 @@ HTTP watch 的重连顺序：
 3. 循环调用 `train.events?since=<position>&until=<baseline>&limit=<条数>`，用 `has_more` 与 `next_cursor` 直到读完 `last_seen` 之后、`baseline` 及之前的事件；若返回 `cursor-expired`，关闭当前流并注销 watcher，调用 `train.status` 把 `last_seen` 重置为它的 `cursor`，重新打开取得新的 `baseline`，必要时再用 `train.report` 补充历史与指标；旧流未消费的帧丢弃，不按旧 `baseline` 继续回读。
 4. 继续消费 `id > baseline` 的事件；与回读结果按 `id` 去重。
 
-没有 `last_seen` 时直接以 ready 的 `cursor` 为起点，不补历史。HTTP watch 丢失、溢出或连接中断都不改变合并列车状态；调用方重新打开并回读即可。MCP 客户端的对应流程是订阅 `train.event` 并保存订阅游标；HTTP watch 与 MCP 监听共用同一条 loopback listener，写出时限必须为 `0s`，见 [host 模块](design-host.md)。
+没有 `last_seen` 时直接以 ready 的 `cursor` 为起点，不补历史。HTTP watch 丢失、溢出或连接中断都不改变合并列车状态；调用方重新打开并回读即可。MCP 客户端的对应流程是订阅 `train.event` 并保存订阅游标；HTTP watch 与 MCP 监听共用同一条 loopback listener；HTTP watch 沿用 host 的全局写时限，不清除它，见 [host 模块](design-host.md)。
 
 ### `train.report`
 
@@ -1383,7 +1383,7 @@ tick 读取目标分支的提交和必需检查，观察 check run、commit stat
 | 检查集成与失败动作 | 已实现 | `internal/train/checks.go` `evaluateSegmentChecks`、`internal/train/evidence.go` `buildSegmentFailure`、`internal/train/failure_timeout.go` `stageFailureTimeout`、`internal/train/service_failure_actions.go` `Retry`、`internal/train/service_failure_actions.go` `Accept`、`internal/external/github/read_checks.go` `CheckRuns`、`internal/external/github/write_checks.go` `EnsureCheckRequest` |
 | 落地与断枝 | 已实现 | `internal/train/landing.go` `stageLanding`、`internal/train/landing.go` `claimLanding`、`internal/train/landing.go` `recordLanding`、`internal/train/breakage.go` `stageBreakage`、`internal/train/breakage.go` `applyBreakageFailure`、`internal/train/breakage.go` `applyBreakagePassed` |
 | `train.event` 事件类型与来源 | 已实现 | `internal/train/mcp_event.go` `trainEventType`、`internal/train/mcp_event.go` `trainEventPayload`、`internal/train/mcp_event_source.go` `trainEventSource`、`internal/train/mcp_event_source.go` `trainEventStream`、`internal/train/module.go` `Module` |
-| HTTP `train.watch` 事件流 | 已实现 | `internal/train/watch.go` `newWatchHandler`、`internal/train/watch.go` `writeWatchStream`、`internal/train/actor.go` `subscribeWatch`、`internal/train/watch_test.go` `TestWatchSSEHeadersReadyAndBaseline` |
+| HTTP `train.watch` 事件流 | 已实现 | `internal/train/routes.go` `registerRoutes`、`internal/train/watch.go` `watchHandler`、`internal/train/watch.go` `writeWatchStream`、`trainWatchOperation.Handle`、`speedhttp.SSEReply`、`speedhttp.SSEWriter.Send`、`speedhttp.SSEWriter.SetWriteDeadline`、`internal/train/actor.go` `subscribeWatch`、`internal/train/watch_test.go` `TestWatchSSEHeadersReadyAndBaseline` |
 | 单服务 Manager/ManagerService、项目范围与配置 | 已实现 | `internal/train/module.go` `Module`、`internal/train/manager.go` `Manager`/`ManagerService`、`internal/train/config.go`、`internal/host/config.go` `EffectiveTrainConfig` |
 | 共享 GitHub 客户端边界与必需检查保护 | 已实现 | `internal/train/errors.go` 错误边界映射、`internal/external/github/read_meta.go`、`internal/external/github/write_refs.go`、`internal/train/landing.go` |
 | 共享 metrics Recorder | 已实现（#420） | `internal/metrics`、`internal/train/manager.go` `projectMetricsRecorder`；缺省 noop，不引入参考 metrics 包 |
