@@ -70,6 +70,14 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 				}
 				return ctx.Err()
 			}
+			if tooLarge := responseBodyTooLarge(sendErr); tooLarge != nil {
+				if resp.Status != 0 {
+					v.factory.gate.observeResponse(resp.Status, resp.Header, nil, end)
+				} else {
+					v.factory.gate.recordTransportError()
+				}
+				return mayHaveSucceeded(scrubError(tooLarge, token), true)
+			}
 			if resp.Status == 0 && !retryable && (ctx == nil || ctx.Err() == nil) {
 				v.factory.gate.recordTransportError()
 				var apiErr *Error
