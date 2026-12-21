@@ -1850,6 +1850,63 @@ func TestEvaluateTargetChecks(t *testing.T) {
 	}
 }
 
+// TestEvaluateTargetChecksAllStaysCheckingWithoutPushRun verifies All=true target evaluation stays checking when no check belongs to an associated push workflow run.
+func TestEvaluateTargetChecksAllStaysCheckingWithoutPushRun(t *testing.T) {
+	t0 := checkTestAt(0)
+	cases := []struct {
+		name         string
+		workflowRuns []github.WorkflowRun
+		jobs         map[int64][]github.Job
+	}{
+		{
+			name: "only non-push workflow run",
+			workflowRuns: []github.WorkflowRun{
+				{ID: 100, Event: "workflow_dispatch", Status: "completed", CheckSuiteID: 10, URL: "https://example.test/runs/100"},
+			},
+			jobs: map[int64][]github.Job{
+				100: {{ID: 1001, Name: "unit", URL: "https://example.test/jobs/1001"}},
+			},
+		},
+		{
+			name: "no workflow runs",
+		},
+		{
+			name: "push workflow run without matching suite",
+			workflowRuns: []github.WorkflowRun{
+				{ID: 101, Event: "push", Status: "completed", CheckSuiteID: 20, URL: "https://example.test/runs/101"},
+			},
+			jobs: map[int64][]github.Job{
+				101: {{ID: 1011, Name: "unit", URL: "https://example.test/jobs/1011"}},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &checkStubGitHub{
+				checkRunsData: []github.CheckRun{
+					checkTestRun(11, "unit", 7, 10, "completed", "failure", t0),
+				},
+				workflowRunsData: tc.workflowRuns,
+				jobsData:         tc.jobs,
+			}
+			ev, err := evaluateTargetChecks(context.Background(), stub, github.RequiredChecks{All: true}, "target-sha")
+			if err != nil {
+				t.Fatalf("evaluateTargetChecks() error = %v", err)
+			}
+			checkTestAssertEvaluation(t, ev, checkStateChecking, nil, nil, nil, nil, nil)
+			calls := stub.calls()
+			if jobsCalls := checkStubCallsByKind(calls, "run_jobs"); len(jobsCalls) != 0 {
+				t.Errorf("run_jobs calls = %+v, want none", jobsCalls)
+			}
+			workflowCalls := checkStubCallsByKind(calls, "workflow_runs")
+			if len(workflowCalls) != 1 || !slices.Equal(workflowCalls[0].filter.Events, []string{"push"}) {
+				t.Errorf("workflow_runs calls = %+v, want one push filter", workflowCalls)
+			}
+		})
+	}
+}
+
 // TestEvaluateTargetChecksQueries checks target GitHub query filters and verifies unused commit-status and workflow-run calls are skipped.
 func TestEvaluateTargetChecksQueries(t *testing.T) {
 	t0 := checkTestAt(0)

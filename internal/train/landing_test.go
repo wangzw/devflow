@@ -1852,3 +1852,275 @@ func TestLandingRequiredStatusCheckProtected(t *testing.T) {
 		}
 	})
 }
+
+type landingFlexibleRefCall struct {
+	method string
+	path   string
+	body   string
+	status int
+}
+
+type landingFlexibleRefServer struct {
+	mu               sync.Mutex
+	calls            []landingFlexibleRefCall
+	protectionStatus int
+	protectionBody   string
+}
+
+func (s *landingFlexibleRefServer) snapshot() []landingFlexibleRefCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]landingFlexibleRefCall(nil), s.calls...)
+}
+
+func newLandingFlexibleRefServer(t *testing.T, protectionStatus int, protectionBody string) (*httptest.Server, *landingFlexibleRefServer) {
+	t.Helper()
+	recorder := &landingFlexibleRefServer{protectionStatus: protectionStatus, protectionBody: protectionBody}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		status := http.StatusNotFound
+		response := `{"message":"Not Found"}`
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/app/branches/main/protection":
+			status = recorder.protectionStatus
+			if status == http.StatusOK {
+				response = recorder.protectionBody
+			} else {
+				response = `{"message":"Branch not protected"}`
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/app/rules/branches/main":
+			status = http.StatusOK
+			response = `[]`
+		case r.Method == http.MethodPatch && r.URL.Path == "/repos/acme/app/git/refs/heads/main":
+			status = http.StatusOK
+			response = `{"ref":"refs/heads/main","object":{"sha":"head-1","type":"commit"}}`
+		}
+		recorder.mu.Lock()
+		recorder.calls = append(recorder.calls, landingFlexibleRefCall{method: r.Method, path: r.URL.Path, body: string(body), status: status})
+		recorder.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, response)
+	}))
+	t.Cleanup(server.Close)
+	return server, recorder
+}
+
+type landingProtectionTestGitHub struct {
+	*landingTestGitHub
+
+	requiredClient github.Client
+	mu             sync.Mutex
+	requiredReads  []github.RequiredChecks
+	requiredErrs   []error
+}
+
+func (g *landingProtectionTestGitHub) RequiredChecks(ctx context.Context, branch string) (github.RequiredChecks, error) {
+	required, err := g.requiredClient.RequiredChecks(ctx, branch)
+	g.mu.Lock()
+	g.requiredReads = append(g.requiredReads, required)
+	g.requiredErrs = append(g.requiredErrs, err)
+	g.mu.Unlock()
+	return required, err
+}
+
+func (g *landingProtectionTestGitHub) requiredSnapshot() ([]github.RequiredChecks, []error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]github.RequiredChecks(nil), g.requiredReads...), append([]error(nil), g.requiredErrs...)
+}
+
+func landingSeedCheckFailureRun(t *testing.T, env *tickTestEnv, segmentID, githubRunID int64) {
+	t.Helper()
+	ended := tickTestBase
+	row := runRow{
+		Repo:        env.repo,
+		SegmentID:   segmentID,
+		GitHubRunID: githubRunID,
+		RunAttempt:  1,
+		URL:         "https://example.test/runs/failed",
+		Verdict:     "failed",
+		Conclusion:  "failure",
+		FailedJobs:  `["unit"]`,
+		FailedTests: `["TestFail"]`,
+		Ended:       &ended,
+	}
+	if err := env.svc.store.insertRun(env.db, &row); err != nil {
+		t.Fatalf("seeding failed run %d: %v", githubRunID, err)
+	}
+	runID := row.ID
+	failure := failureRow{
+		RunID:      &runID,
+		Source:     "check_run",
+		CheckName:  "unit",
+		AppID:      9,
+		Test:       "TestFail",
+		Job:        "unit",
+		Conclusion: "failure",
+		LogURL:     "https://example.test/jobs/1",
+		Evidence:   `{"check":"unit","source":"check_run"}`,
+	}
+	if err := env.svc.store.insertFailure(env.db, env.repo, segmentID, failure, `[]`, 0); err != nil {
+		t.Fatalf("seeding failure for segment %d: %v", segmentID, err)
+	}
+}
+
+func newLandingFlexibleTestEnv(t *testing.T, protectionStatus int, protectionBody string) (*tickTestEnv, *landingProtectionTestGitHub, *landingFlexibleRefServer, segmentRow, targetRow) {
+	t.Helper()
+	server, recorder := newLandingFlexibleRefServer(t, protectionStatus, protectionBody)
+	factory, err := github.New(github.Config{
+		Owner:          "acme",
+		Repo:           "app",
+		BaseURL:        server.URL,
+		Token:          "test-token",
+		HTTPClient:     server.Client(),
+		RequestTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("github.New: %v", err)
+	}
+	view := factory.View("main")
+	env := newTickTestEnv(t)
+	observed := tickTestBase.Add(-time.Hour)
+	env.seedTarget("main", "base-0", "base-0", "base-0", tickTestTimePtr(observed), nil)
+	seg := env.seedSegment("main", "train/main/1", "base-0", "head-1", "failed", nil)
+	segRow := env.loadSegment(seg.ID)
+	segRow.FailedAt = tickTestTimePtr(tickTestBase)
+	if err := env.svc.store.updateSegment(env.db, segRow); err != nil {
+		t.Fatalf("marking segment failed: %v", err)
+	}
+	landingSeedCheckFailureRun(t, env, seg.ID, 701)
+	env.gh.setBranch("main", "base-0")
+	env.gh.setBranch(seg.Branch, seg.Head)
+	baseGH := newLandingTestGitHub(env.gh)
+	baseGH.setUpdateFn(func(ctx context.Context, branch, sha string) error {
+		return view.UpdateRef(ctx, branch, sha)
+	})
+	gh := &landingProtectionTestGitHub{landingTestGitHub: baseGH, requiredClient: view}
+	env.svc.githubClient = gh
+	act := &landingTestActionRuntime{svc: env.svc}
+	arb := &tickTestArbiter{}
+	env.svc.act = act
+	env.svc.tickExtension = newPipelineDeps(env.svc, arb, act)
+	env.svc.statusSource = &serviceStatusSource{svc: env.svc}
+	return env, gh, recorder, env.loadSegment(seg.ID), env.loadTarget("main")
+}
+
+func landingAssertFlexibleAcceptedLanding(t *testing.T, env *tickTestEnv, gh *landingProtectionTestGitHub, recorder *landingFlexibleRefServer, seg segmentRow, before targetRow) {
+	t.Helper()
+	reason := "known flaky check accepted for flexible landing"
+	if actions := env.actions("main"); len(actions) != 0 {
+		t.Fatalf("actions before accept = %+v, want none", actions)
+	}
+	landingAcceptFailedSegment(t, env, seg.ID, reason)
+	got := env.loadSegment(seg.ID)
+	if got.State != "passed" || !got.AcceptedFailure || got.AcceptReason != reason || got.FailedAt != nil || got.Ended != nil {
+		t.Fatalf("segment after accept = %+v, want passed accepted failure without ended", got)
+	}
+	events := env.events("main")
+	if len(events) != 1 || events[0].Type != "segment_passed" || events[0].SegmentID != seg.ID || !events[0].AcceptedFailure || events[0].Reason != reason {
+		t.Fatalf("events after accept = %+v, want one segment_passed accepted_failure with reason", events)
+	}
+	if attempts := gh.updateAttempts(); len(attempts) != 0 {
+		t.Errorf("UpdateRef attempts after accept = %+v, want none", attempts)
+	}
+	if calls := recorder.snapshot(); len(calls) != 0 {
+		t.Errorf("REST requests after accept = %+v, want none", calls)
+	}
+	if calls := env.gh.branchHeadCount(); calls != 0 {
+		t.Errorf("BranchHead calls after accept = %d, want 0", calls)
+	}
+	if actions := env.actions("main"); len(actions) != 0 {
+		t.Errorf("actions after accept = %+v, want none", actions)
+	}
+	target := env.loadTarget("main")
+	if target.TargetHead != before.TargetHead || target.LastLandedHead != before.LastLandedHead || target.NextBase != before.NextBase {
+		t.Errorf("target after accept = %+v, want unchanged %+v", target, before)
+	}
+
+	if err := env.svc.TickNow(context.Background(), "main"); err != nil {
+		t.Fatalf("TickNow after accept: %v", err)
+	}
+	attempts := gh.updateAttempts()
+	if len(attempts) != 1 || attempts[0].Branch != "main" || attempts[0].SHA != seg.Head {
+		t.Fatalf("UpdateRef attempts = %+v, want one main %s", attempts, seg.Head)
+	}
+	calls := recorder.snapshot()
+	var patches []landingFlexibleRefCall
+	for _, call := range calls {
+		if call.method == http.MethodPatch {
+			patches = append(patches, call)
+		}
+	}
+	if len(patches) != 1 || patches[0].path != "/repos/acme/app/git/refs/heads/main" || patches[0].status != http.StatusOK {
+		t.Fatalf("PATCH requests = %+v, want one successful PATCH main ref", patches)
+	}
+	var patchBody struct {
+		SHA   string `json:"sha"`
+		Force bool   `json:"force"`
+	}
+	if decodeErr := json.Unmarshal([]byte(patches[0].body), &patchBody); decodeErr != nil || patchBody.SHA != seg.Head || patchBody.Force {
+		t.Errorf("PATCH body = %q decodeErr=%v, want sha %s force false", patches[0].body, decodeErr, seg.Head)
+	}
+	got = env.loadSegment(seg.ID)
+	if got.State != "landed" || got.Ended == nil || !got.AcceptedFailure || got.AcceptReason != reason {
+		t.Errorf("segment after landing = %+v, want landed accepted failure", got)
+	}
+	target = env.loadTarget("main")
+	if target.TargetHead != seg.Head || target.LastLandedHead != seg.Head || target.NextBase != seg.Head {
+		t.Errorf("target heads = %q/%q/%q, want %s", target.TargetHead, target.LastLandedHead, target.NextBase, seg.Head)
+	}
+	lands := landingActionsByKind(env.actions("main"), actionKindLand)
+	if len(lands) != 1 || lands[0].Status != string(actionDone) || lands[0].Finished == nil {
+		t.Fatalf("land actions = %+v, want one done", lands)
+	}
+	events = env.events("main")
+	var passedCount, landedCount int
+	for _, event := range events {
+		switch event.Type {
+		case "segment_passed":
+			passedCount++
+		case "segment_landed":
+			landedCount++
+			if event.SegmentID != seg.ID || event.Head != seg.Head {
+				t.Errorf("segment_landed event = %+v, want segment %d head %s", event, seg.ID, seg.Head)
+			}
+		}
+	}
+	if passedCount != 1 || landedCount != 1 {
+		t.Errorf("events after landing = %+v, want one segment_passed and one segment_landed", events)
+	}
+	requiredReads, requiredErrs := gh.requiredSnapshot()
+	if len(requiredErrs) != 1 || requiredErrs[0] != nil {
+		t.Fatalf("RequiredChecks errors = %v, want one nil error", requiredErrs)
+	}
+	if len(requiredReads) != 1 || !requiredReads[0].All || len(requiredReads[0].Checks) != 0 || len(requiredReads[0].Sources) != 0 {
+		t.Errorf("RequiredChecks reads = %+v, want one All=true without checks or sources", requiredReads)
+	}
+	status, statusErr := env.svc.Status(context.Background(), StatusRequest{Target: "main"})
+	if statusErr != nil {
+		t.Fatalf("Status: %v", statusErr)
+	}
+	if status.TargetHead != seg.Head {
+		t.Errorf("status target_head = %q, want %s", status.TargetHead, seg.Head)
+	}
+	if len(status.Segments) != 0 {
+		t.Errorf("status segments after landing = %+v, want no branch_protected for landed segment %d", status.Segments, seg.ID)
+	}
+}
+
+// TestLandingProtectionWithoutRequiredStatusChecks verifies that accepted failures land on the next tick when branch protection declares no required status checks or is absent.
+func TestLandingProtectionWithoutRequiredStatusChecks(t *testing.T) {
+	const protectionWithoutRequiredChecks = `{"required_linear_history":{"enabled":true},"enforce_admins":{"enabled":true},"required_status_checks":null}`
+
+	t.Run("protection present without required checks", func(t *testing.T) {
+		env, gh, recorder, seg, before := newLandingFlexibleTestEnv(t, http.StatusOK, protectionWithoutRequiredChecks)
+		landingAssertFlexibleAcceptedLanding(t, env, gh, recorder, seg, before)
+	})
+
+	t.Run("protection absent", func(t *testing.T) {
+		env, gh, recorder, seg, before := newLandingFlexibleTestEnv(t, http.StatusNotFound, "")
+		landingAssertFlexibleAcceptedLanding(t, env, gh, recorder, seg, before)
+	})
+}
