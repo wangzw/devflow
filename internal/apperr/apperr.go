@@ -58,16 +58,12 @@ const (
 	Stopping Code = "stopping"
 	// Internal indicates an internal service error and that the ledger has not changed.
 	Internal Code = "internal"
-	// CursorExpired indicates events after the requested cursor have been cleaned up.
-	CursorExpired Code = "cursor-expired"
 	// InvalidState indicates the request conflicts with the current state of the resource.
 	InvalidState Code = "invalid-state"
 	// Conflict indicates the request conflicts with the current state of another resource.
 	Conflict Code = "conflict"
 	// GitHubError indicates GitHub is unreachable or returned an error.
 	GitHubError Code = "github-error"
-	// Timeout indicates the operation did not finish within its limit.
-	Timeout Code = "timeout"
 	// AuthError indicates GitHub rejected the credentials.
 	AuthError Code = "auth-error"
 	// RateLimited indicates a GitHub rate limit is exhausted.
@@ -108,11 +104,9 @@ var statusByCode = map[Code]int{
 	ExternalUnavailable: http.StatusBadGateway,
 	Stopping:            http.StatusServiceUnavailable,
 	Internal:            http.StatusInternalServerError,
-	CursorExpired:       http.StatusGone,
 	InvalidState:        http.StatusConflict,
 	Conflict:            http.StatusConflict,
 	GitHubError:         http.StatusBadGateway,
-	Timeout:             http.StatusGatewayTimeout,
 	AuthError:           http.StatusBadGateway,
 	RateLimited:         http.StatusServiceUnavailable,
 	BranchProtected:     http.StatusConflict,
@@ -120,11 +114,9 @@ var statusByCode = map[Code]int{
 }
 
 var titleByCode = map[Code]string{
-	CursorExpired:   "cursor expired",
 	InvalidState:    "invalid state",
 	Conflict:        "conflict",
 	GitHubError:     "GitHub request failed",
-	Timeout:         "timeout",
 	AuthError:       "GitHub authentication failed",
 	RateLimited:     "GitHub rate limited",
 	BranchProtected: "branch protected",

@@ -49,23 +49,21 @@ var errorCodeTable = []codeRow{
 	{apperr.ExternalUnavailable, 502, "urn:devflow:external-unavailable", "Bad Gateway"},
 	{apperr.Stopping, 503, "urn:devflow:stopping", "Service Unavailable"},
 	{apperr.Internal, 500, "urn:devflow:internal", "Internal Server Error"},
-	{apperr.CursorExpired, 410, "urn:devflow:cursor-expired", "cursor expired"},
 	{apperr.InvalidState, 409, "urn:devflow:invalid-state", "invalid state"},
 	{apperr.Conflict, 409, "urn:devflow:conflict", "conflict"},
 	{apperr.GitHubError, 502, "urn:devflow:github-error", "GitHub request failed"},
-	{apperr.Timeout, 504, "urn:devflow:timeout", "timeout"},
 	{apperr.AuthError, 502, "urn:devflow:auth-error", "GitHub authentication failed"},
 	{apperr.RateLimited, 503, "urn:devflow:rate-limited", "GitHub rate limited"},
 	{apperr.BranchProtected, 409, "urn:devflow:branch-protected", "branch protected"},
 	{apperr.ConfigError, 500, "urn:devflow:config-error", "configuration error"},
 }
 
-// TestErrorCodeTable checks that each of the table's 29 codes has the expected status, problem type and default title.
+// TestErrorCodeTable checks that each of the table's 27 codes has the expected status, problem type and default title.
 func TestErrorCodeTable(t *testing.T) {
 	t.Parallel()
 
-	if len(errorCodeTable) != 29 {
-		t.Fatalf("error code table has %d entries, want 29", len(errorCodeTable))
+	if len(errorCodeTable) != 27 {
+		t.Fatalf("error code table has %d entries, want 27", len(errorCodeTable))
 	}
 	for _, row := range errorCodeTable {
 		row := row
@@ -176,7 +174,7 @@ func TestUnknownCodeLogsAndAnswersInternal(t *testing.T) {
 	}
 }
 
-// TestResponsesCoverEveryStatus checks that Responses keeps its eight legacy status entries and declares urn:devflow:invalid-argument for 400.
+// TestResponsesCoverEveryStatus checks that Responses has one failure response for each status code in the error code table.
 func TestResponsesCoverEveryStatus(t *testing.T) {
 	t.Parallel()
 
@@ -189,23 +187,9 @@ func TestResponsesCoverEveryStatus(t *testing.T) {
 			badRequest = response
 		}
 	}
-	wantStatuses := map[int]bool{
-		http.StatusBadRequest:          true,
-		http.StatusUnauthorized:        true,
-		http.StatusNotFound:            true,
-		http.StatusConflict:            true,
-		http.StatusUnprocessableEntity: true,
-		http.StatusInternalServerError: true,
-		http.StatusBadGateway:          true,
-		http.StatusServiceUnavailable:  true,
-	}
+	wantStatuses := make(map[int]bool)
 	for _, row := range errorCodeTable {
-		if wantStatuses[row.status] {
-			continue
-		}
-		if _, known := count[row.status]; known {
-			t.Errorf("Responses declares legacy-excluded status %d from code %q", row.status, row.code)
-		}
+		wantStatuses[row.status] = true
 	}
 	for status := range wantStatuses {
 		if count[status] != 1 {
@@ -358,8 +342,8 @@ func TestProblemTitleAndMetadataFields(t *testing.T) {
 	if ptitle.Title != "target is not paused" || ptitle.Type != "urn:devflow:invalid-state" || ptitle.Cause != nil {
 		t.Errorf("Problem(titleOnly) = %+v, want custom title with nil Cause", ptitle)
 	}
-	if got := apperr.Problem(apperr.New(apperr.Timeout, "slow")); got.Title != "timeout" {
-		t.Errorf("Problem(timeout).Title = %q, want timeout", got.Title)
+	if got := apperr.Problem(apperr.New(apperr.Conflict, "state changed")); got.Title != "conflict" {
+		t.Errorf("Problem(conflict).Title = %q, want conflict", got.Title)
 	}
 }
 

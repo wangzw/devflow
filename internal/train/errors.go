@@ -107,16 +107,12 @@ func sharedErrorCode(perr *problem.Error) apperr.Code {
 		return apperr.InvalidArgument
 	case errorCodeNotFound:
 		return apperr.NotFound
-	case errorCodeCursorExpired:
-		return apperr.CursorExpired
 	case errorCodeInvalidState:
 		return apperr.InvalidState
 	case errorCodeConflict:
 		return apperr.Conflict
 	case errorCodeGitHubError:
 		return apperr.GitHubError
-	case errorCodeTimeout:
-		return apperr.Timeout
 	case errorCodeAuthError:
 		return apperr.AuthError
 	case errorCodeRateLimited:
