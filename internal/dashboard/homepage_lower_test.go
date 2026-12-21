@@ -1402,11 +1402,13 @@ func TestHomepageTrendsCollapsedChartsAndDetails(t *testing.T) {
 		}) {
 		t.Errorf("phase compare chart = %+v", compare)
 	}
-	if charts[0].DetailAria != "Date and value for each point: Time for Unit (In progress → Submitted)" {
-		t.Errorf("first chart detail aria-label = %q", charts[0].DetailAria)
+	firstDetailAria := evalValue[string](t, ctx, `document.querySelector('#stats .stat-chart[data-chart-key="chart:example/app:phase:unit:started..submitted"] details.trend-details > summary')?.getAttribute('aria-label') || ''`)
+	if firstDetailAria != "Data table: Time for Unit (In progress → Submitted) (chart:example/app:phase:unit:started..submitted)" {
+		t.Errorf("first chart detail aria-label = %q", firstDetailAria)
 	}
-	if charts[7].DetailAria != "Date and value for each point: Token usage" {
-		t.Errorf("token chart detail aria-label = %q", charts[7].DetailAria)
+	tokenDetailAria := evalValue[string](t, ctx, `document.querySelector('#stats .stat-chart[data-chart-key="chart:example/app:tokens"] details.trend-details > summary')?.getAttribute('aria-label') || ''`)
+	if tokenDetailAria != "Data table: Token usage by day (chart:example/app:tokens)" {
+		t.Errorf("token chart detail aria-label = %q", tokenDetailAria)
 	}
 
 	chartDetailsKey := "chart:example/app:phase:unit:started..submitted"
