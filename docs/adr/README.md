@@ -7,6 +7,16 @@
 - [会话定时查询通知](adr-notify-polling.md)
 - [会话用标识认出，用名字接回身份](adr-session-key-and-name.md)
 
+## 合并列车
+
+- [target 按模式动态注册](adr-dynamic-targets.md)
+- [会话乐观提交合并段](adr-rebase-in-session.md)
+- [不做二分，cancel 时整体作废](adr-no-bisection.md)
+
+## 失败处理
+
+- [失败动作交给调用方](adr-failure-attribution-in-session.md)
+
 ## 落地
 
 - [按登记的合并段末端是否进入目标分支判定落地](adr-landing-from-target.md)
@@ -15,6 +25,10 @@
 
 - [批准即上车授权](adr-approval-authorizes-boarding.md)
 - [内容相同的合并段沿用批准（已被取代）](adr-approval-reuse-by-change-identity.md)
+
+## 事件交付
+
+- [会话事件经 MCP events 订阅，保留按位置回读](adr-mcp-push-events.md)
 
 ## 数据的保存
 

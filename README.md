@@ -1,8 +1,8 @@
 # devflow
 
-devflow lets several Claude Code sessions on the same machine divide the development work among them. It has two parts: a service that stays running on the local machine, keeping records for the sessions, sending notifications and reconciling them, and providing a read-only Dashboard for people; and a skill called devflow-workflow that defines how architect and engineer sessions work together.
+devflow lets several Claude Code sessions on the same machine divide the development work among them. It has two parts: a single service that stays running on the local machine, keeping records for the sessions, sending notifications and reconciling them, and providing a read-only Dashboard for people; and a skill called devflow-workflow that defines how architect and engineer sessions work together. Sessions reach the service through one MCP server named `devflow`.
 
-Checking and landing merge segments is handled by [merge-train](https://github.com/wangzw/merge-train), which every project using this workflow must install separately.
+The same service also includes the merge train and a read-only observation surface. Both are off by default: set `train.enabled: true` to check and land merge segments in the service process, and set `observe.enabled: true` to enable the observation endpoints. There is no separate merge-train service to install or start. The service only reads GitHub unless the merge train is enabled, in which case its check requests, landing and cleanup are the only GitHub writes; GitHub credentials are loaded lazily from the local `gh` login.
 
 ## Requirements
 
@@ -56,7 +56,7 @@ reconcile:
 EOF
 ```
 
-All other configuration has defaults; see the [host module design](docs/design/modules/design-host.md#配置).
+All other configuration has defaults; see the [host module design](docs/design/modules/design-host.md#配置). The merge train is off by default; set `train.enabled: true` to enable it for all registered projects. The observation endpoints are also off by default; set `observe.enabled: true` to enable the four read-only JSON routes, and add `observe.metrics: true` under `observe` to also serve `/api/v1/observe/metrics` and export OpenTelemetry metrics. Train and observe settings are validated even while their modules are disabled, and once train migrations have been applied to a data directory, disabling the train module is rejected instead of dropping its tables.
 
 ## Keeping the service running
 
@@ -136,7 +136,7 @@ Register a project; if the target branch is not GitHub's default branch, add `--
 ~/.local/bin/devflow project add /path/to/project
 ```
 
-Then start sessions with the launcher script from the project directory. Sessions must be started with it, otherwise they cannot see devflow's tools:
+The merge train, when enabled, uses these same project registrations, the same database and the same `devflow` MCP server. Then start sessions with the launcher script from the project directory. Sessions must be started with it, otherwise they cannot see devflow's tools:
 
 ```sh
 ~/.claude/skills/devflow-workflow/scripts/cr.sh architect --name architect-a
@@ -195,4 +195,6 @@ go build ./cmd/devflow
 
 - [Requirements](docs/prd/README.md)
 - [Design](docs/design/README.md)
+- [Architecture decision records](docs/adr/README.md)
 - [Glossary](docs/glossary.md)
+- [External references](docs/references.md)
