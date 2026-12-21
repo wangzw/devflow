@@ -157,8 +157,8 @@ func TestContractNewOperations(t *testing.T) {
 		}
 		assertResponseStructure(t, descriptor, http.StatusBadRequest, want.error400Body)
 		for _, response := range descriptor.Responses {
-			if response.Status == http.StatusBadRequest && response.ProblemType != problemTypeInvalidRequest {
-				t.Errorf("%s 400 problem type = %q, want %q", id, response.ProblemType, problemTypeInvalidRequest)
+			if response.Status == http.StatusBadRequest && response.ProblemType != problemTypeInvalidArgument {
+				t.Errorf("%s 400 problem type = %q, want %q", id, response.ProblemType, problemTypeInvalidArgument)
 			}
 		}
 	}
@@ -617,8 +617,8 @@ func TestContractClosedErrorStatuses(t *testing.T) {
 		var gotDeclared []string
 		for _, response := range descriptor.Responses {
 			gotDeclared = append(gotDeclared, fmt.Sprintf("%d", response.Status))
-			if response.Status == http.StatusBadRequest && response.ProblemType != problemTypeInvalidRequest {
-				t.Errorf("%s 400 problem type = %q, want %q", descriptor.ID, response.ProblemType, problemTypeInvalidRequest)
+			if response.Status == http.StatusBadRequest && response.ProblemType != problemTypeInvalidArgument {
+				t.Errorf("%s 400 problem type = %q, want %q", descriptor.ID, response.ProblemType, problemTypeInvalidArgument)
 			}
 			if response.Status != http.StatusBadRequest && response.ProblemType != "" {
 				t.Errorf("%s %d problem type = %q, want empty", descriptor.ID, response.Status, response.ProblemType)

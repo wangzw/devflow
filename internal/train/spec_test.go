@@ -93,8 +93,8 @@ func TestSpecDeclaresOperationsAndAnnotations(t *testing.T) {
 			t.Errorf("%s statuses = %v, want %v", descriptor.ID, statuses, want.statuses)
 		}
 		for _, response := range descriptor.Responses {
-			if response.Status == http.StatusBadRequest && response.ProblemType != problemTypeInvalidRequest {
-				t.Errorf("%s 400 problem type = %q, want %q", descriptor.ID, response.ProblemType, problemTypeInvalidRequest)
+			if response.Status == http.StatusBadRequest && response.ProblemType != problemTypeInvalidArgument {
+				t.Errorf("%s 400 problem type = %q, want %q", descriptor.ID, response.ProblemType, problemTypeInvalidArgument)
 			}
 			if response.Status == 200 {
 				if descriptor.ID == "train.watch" {
