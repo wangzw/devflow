@@ -198,8 +198,8 @@ sequenceDiagram
 - `day` 是 `at` 在本机时区的日期。
 - `telemetry_daily` 的数：最早和最晚的 `at`，启动次数，按 `user` 和 `cli` 分的活跃秒数，模型请求数、请求出错数、拒绝数、重试用尽数，工具调用数和失败数，权限决定的接受数和拒绝数，增加和删除的代码行数，提交数，PR 数，上下文压缩的次数和压缩前后 token 的合计，subagent 的个数和总耗时，提示的次数和长度的合计。
 - token 的合计取自指标 `claude_code.token.usage`，不从请求事件相加，因为 Claude Code 说明 token 的合计以这个指标为准（[REF-claude-code-monitoring](../../references.md)）。启动脚本要求按增量报告这个指标，所以每个数据点直接加进合计。
-- `telemetry_events` 的 `agent_id` 和 `workflow_run_id` 从 `attrs` 抄出，供按编号查找；`attributed` 和 `link_id` 只写在 `api_request` 上，`attributed` 取 `overhead`、`link` 或 `unattributed`，是 `link` 时 `link_id` 是 agent 归属的编号。按 `(session_id, at)` 和 `(agent_id)`、`(workflow_run_id)` 建索引。
-- `telemetry_agents` 由带 `agent_id` 的事件写入，记下它的上级和所在的 Workflow 运行，供顺着上级查找归属。
+- `telemetry_events` 的 `agent_id` 和 `workflow_run_id` 从 `attrs` 抄出，供按编号查找；`attributed` 和 `link_id` 只写在 `api_request` 上，`attributed` 取 `overhead`、`link` 或 `unattributed`，是 `link` 时 `link_id` 是 agent 归属的编号。按 `(session_id, at)`、`(agent_id)`、`(workflow_run_id)` 和 `(name, id)` 建索引。
+- `telemetry_agents` 由带 `agent_id` 的事件写入，记下它的上级和所在的 Workflow 运行，供顺着上级查找归属。按 `(agent_id)`、`(workflow_run_id)` 和 `(run_id, parent_agent_id)` 建索引。
 - `telemetry_link_tokens` 和 `telemetry_daily_split` 的 token 由 `api_request` 的四类 token 相加，与取自指标的 `telemetry_daily_tokens` 来源不同，两者可能对不上（[ADR-tokens-by-agent-link](../../adr/adr-tokens-by-agent-link.md)）。
 - `telemetry_runs`、`telemetry_events`、`telemetry_points` 和 `telemetry_agents` 按保留期删除；`telemetry_daily`、`telemetry_daily_tokens`、`telemetry_daily_tools`、`telemetry_sessions`、`telemetry_link_tokens`、`telemetry_daily_split` 和 `telemetry_drops` 长期保留，所以过了保留期，`LastReceived`、`LinkTokens` 和 `SessionUsage` 仍有结果（REQ-telemetry-025）。
 
@@ -378,5 +378,5 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 | 批量写入和汇总 | 已实现 | `internal/telemetry/writer.go`、`internal/telemetry/store.go` |
 | 清理 | 已实现 | `internal/telemetry/cleanup.go`、`internal/telemetry/writer.go`、`internal/host/config.go` |
 | `LastReceived` | 已实现 | `internal/telemetry/sessions.go`、`internal/telemetry/module.go` |
-| token 的归属和重新计算 | 已实现 | `internal/telemetry/attribution.go`、`internal/telemetry/recompute.go`、`internal/telemetry/store.go`、`internal/telemetry/writer.go`、`internal/telemetry/migrations/sqlite/0002_agent_attribution.sql` |
+| token 的归属和重新计算 | 已实现 | `internal/telemetry/attribution.go`、`internal/telemetry/recompute.go`、`internal/telemetry/store.go`、`internal/telemetry/writer.go`、`internal/telemetry/migrations/sqlite/0002_agent_attribution.sql`、`internal/telemetry/migrations/sqlite/0003_recompute_indexes.sql` |
 | 回放和统计的读取 | 已实现 | `internal/telemetry/replay.go`、`internal/telemetry/watermark.go`、`internal/telemetry/cleanup.go`、`internal/telemetry/writer.go`、`internal/telemetry/module.go`、`internal/telemetry/reads.go`、`internal/telemetry/sessions.go` |
