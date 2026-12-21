@@ -20,7 +20,6 @@ import (
 	speedlog "github.com/vislake/speed/pkg/log"
 
 	"github.com/wangzw/devflow/internal/apperr"
-	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/session"
@@ -1315,9 +1314,9 @@ func TestChangeWorkerProjectIsolation(t *testing.T) {
 	})
 }
 
-// TestChangeWorkerRetryTiming checks with a real clock that a retryable failure
-// wakes promptly at the backoff deadline instead of slipping to the next
-// interval tick.
+// TestChangeWorkerRetryTiming checks with a test clock that a retryable failure
+// does not retry before the backoff expires and retries at the deadline
+// instead of slipping to the next interval tick.
 func TestChangeWorkerRetryTiming(t *testing.T) {
 	const (
 		retryDelay = 500 * time.Millisecond
@@ -1328,12 +1327,12 @@ func TestChangeWorkerRetryTiming(t *testing.T) {
 	event := e.event(item, EventSubmitted, cwTip1, cwBase1)
 	e.pendingRow(event)
 
-	svc := newService(e.f.db, e.f.external, e.f.sessions, clock.Real())
+	svc := newService(e.f.db, e.f.external, e.f.sessions, e.f.clock)
 	var calls atomic.Int32
 	calc := &fakeChangeCalculator{}
 	calc.set(func(_ context.Context, _ external.ProjectID, base, tip string) (external.ChangeIdentity, error) {
 		if calls.Add(1) == 1 {
-			time.Sleep(calcDelay)
+			e.f.clock.Advance(calcDelay)
 			return external.ChangeIdentity{}, apperr.New(apperr.ExternalUnavailable, "unavailable")
 		}
 		return external.ChangeIdentity{
@@ -1349,32 +1348,37 @@ func TestChangeWorkerRetryTiming(t *testing.T) {
 	}
 	t.Cleanup(svc.changes.stop)
 
-	failedAt := make(chan time.Time, 1)
 	changeWaitFor(t, "first failure to record unavailable", func() bool {
-		row := e.row(event)
-		if row.State != ChangeUnavailable {
-			return false
-		}
-		select {
-		case failedAt <- time.Now():
-		default:
-		}
-		return true
+		return e.row(event).State == ChangeUnavailable
 	})
-	startedWaiting := <-failedAt
-	changeWaitFor(t, "worker idle during backoff", svc.Idle)
-	if row := e.row(event); row.State != ChangeUnavailable {
-		t.Fatalf("row during backoff = %+v, want unavailable", row)
+	failedAt := e.f.clock.Now()
+	changeWaitFor(t, "worker idle with backoff timers armed", func() bool {
+		return svc.Idle() && e.f.clock.Waiters() >= 2
+	})
+	row := e.row(event)
+	if row.State != ChangeUnavailable || row.UpdatedAt != formatChangeUpdatedAt(failedAt) {
+		t.Fatalf("row during backoff = %+v, want unavailable updated at %s", row, formatChangeUpdatedAt(failedAt))
 	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("calculator calls after first failure = %d, want 1", got)
+	}
+
+	e.f.clock.Advance(retryDelay - time.Millisecond)
+	changeWaitFor(t, "worker idle after interval tick before retry", svc.Idle)
+	if got := calls.Load(); got != 1 {
+		t.Errorf("calculator calls before retry expiry = %d, want 1", got)
+	}
+	if got := e.row(event); got.State != ChangeUnavailable {
+		t.Errorf("row before retry expiry = %+v, want unavailable", got)
+	}
+
+	e.f.clock.Advance(time.Millisecond)
 	changeWaitFor(t, "retry to record ready", func() bool {
 		return e.row(event).State == ChangeReady
 	})
-	elapsed := time.Since(startedWaiting)
-	if elapsed < retryDelay/2 {
-		t.Errorf("retry elapsed = %v, want at least %v backoff", elapsed, retryDelay/2)
-	}
-	if elapsed >= retryDelay*3/2 {
-		t.Errorf("retry elapsed = %v, want prompt retry near %v rather than a slipped tick", elapsed, retryDelay)
+	row = e.row(event)
+	if want := formatChangeUpdatedAt(failedAt.Add(retryDelay)); row.UpdatedAt != want {
+		t.Errorf("ready updated_at = %q, want retry deadline %q", row.UpdatedAt, want)
 	}
 	changeWaitFor(t, "worker idle after retry", svc.Idle)
 	if got := calls.Load(); got != 2 {
