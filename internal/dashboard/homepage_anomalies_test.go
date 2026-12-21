@@ -24,8 +24,11 @@ func TestHomepageAnomaliesSectionStructureAndLabels(t *testing.T) {
 	if !order {
 		t.Error("#anomalies should be directly between #needs and #tasks")
 	}
-	if got := queryText(t, ctx, "#anomalies > h2#anomalies-heading"); got != "Agent anomalies" {
-		t.Errorf("#anomalies heading = %q, want Agent anomalies", got)
+	if got := queryText(t, ctx, "#anomalies > h2#anomalies-heading .section-toggle-label"); got != "Agent anomalies" {
+		t.Errorf("#anomalies toggle label = %q, want Agent anomalies", got)
+	}
+	if got := queryText(t, ctx, "#anomalies > h2#anomalies-heading"); got != "Agent anomalies (1)" {
+		t.Errorf("#anomalies heading = %q, want Agent anomalies (1)", got)
 	}
 	labelledBy := evalValue[string](t, ctx, `document.getElementById("anomalies").getAttribute("aria-labelledby") || ""`)
 	if labelledBy != "anomalies-heading" {
@@ -34,6 +37,16 @@ func TestHomepageAnomaliesSectionStructureAndLabels(t *testing.T) {
 	if got := countNodes(t, ctx, "#anomalies > .section-body[data-section-body]"); got != 1 {
 		t.Errorf("#anomalies body count = %d, want 1", got)
 	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector("#anomalies .section-toggle");
+		const body = document.getElementById("anomalies-body");
+		return Boolean(toggle && toggle.getAttribute("aria-expanded") === "false" &&
+			toggle.getAttribute("aria-controls") === "anomalies-body" && body && body.hidden &&
+			getComputedStyle(body).display === "none");
+	})()`); !got {
+		t.Error("#anomalies should start collapsed with its body hidden")
+	}
+	expandSection(t, ctx, "anomalies")
 
 	if got := queryText(t, ctx, "#anomalies .anomalies-note"); got != "These anomalies are handled by agent sessions, not by you." {
 		t.Errorf("anomalies note = %q", got)
@@ -84,6 +97,14 @@ func TestHomepageAnomaliesSectionStructureAndLabels(t *testing.T) {
 	if got := countNodes(t, ctx, "#anomalies [data-empty]"); got != 0 {
 		t.Errorf("anomalies empty markers with cards = %d, want 0", got)
 	}
+	visibleExpr := fmt.Sprintf(`(() => {
+		const note = document.querySelector("#anomalies .anomalies-note");
+		const card = document.querySelector(%s);
+		return Boolean(note && note.getClientRects().length > 0 && card && card.getClientRects().length > 0);
+	})()`, jsLiteral(cardSel))
+	if got := evalValue[bool](t, ctx, visibleExpr); !got {
+		t.Error("expanded Agent anomalies content should be visible")
+	}
 
 	renderValue(t, ctx, homepageNTData(nil, nil, nil, []any{
 		map[string]any{
@@ -98,6 +119,12 @@ func TestHomepageAnomaliesSectionStructureAndLabels(t *testing.T) {
 		},
 	}), "example/app")
 
+	if got := queryText(t, ctx, "#anomalies [data-section-count]"); got != "(2)" {
+		t.Errorf("Agent anomalies count = %q, want (2)", got)
+	}
+	if got := queryText(t, ctx, "#anomalies > h2"); got != "Agent anomalies (2)" {
+		t.Errorf("Agent anomalies heading = %q, want Agent anomalies (2)", got)
+	}
 	wantLabels := []string{
 		"Anomaly: reported content incorrect",
 		"Anomaly: mystery-kind",
@@ -141,7 +168,18 @@ func TestHomepageAnomaliesOrderingProjectFilterAndEmptyState(t *testing.T) {
 	anomalyEntries := []any{anomaly("b/proj", 9), anomaly("a/proj", 4), anomaly("b/proj", 6)}
 	data := homepageNTData(waitingEntries, nil, nil, anomalyEntries)
 
+	checkCounts := func(needs, anomalies string) {
+		t.Helper()
+		if got := queryText(t, ctx, "#needs [data-section-count]"); got != needs {
+			t.Errorf("Needs you count = %q, want %q", got, needs)
+		}
+		if got := queryText(t, ctx, "#anomalies [data-section-count]"); got != anomalies {
+			t.Errorf("Agent anomalies count = %q, want %q", got, anomalies)
+		}
+	}
+
 	renderValue(t, ctx, data, "")
+	checkCounts("(2)", "(3)")
 	if got := attrValues(t, ctx, "#needs article.waiting-item", "id"); !slices.Equal(got, []string{"2", "1"}) {
 		t.Errorf("all-project waiting ids = %v, want API order [2 1]", got)
 	}
@@ -153,6 +191,7 @@ func TestHomepageAnomaliesOrderingProjectFilterAndEmptyState(t *testing.T) {
 	}
 
 	renderValue(t, ctx, data, "b/proj")
+	checkCounts("(1)", "(2)")
 	if got := attrValues(t, ctx, "#needs article.waiting-item", "id"); !slices.Equal(got, []string{"1"}) {
 		t.Errorf("selected project waiting ids = %v, want [1]", got)
 	}
@@ -161,6 +200,7 @@ func TestHomepageAnomaliesOrderingProjectFilterAndEmptyState(t *testing.T) {
 	}
 
 	renderValue(t, ctx, data, "B/PROJ")
+	checkCounts("(1)", "(2)")
 	if got := attrValues(t, ctx, "#needs article.waiting-item", "id"); !slices.Equal(got, []string{"1"}) {
 		t.Errorf("case-insensitive waiting ids = %v, want [1]", got)
 	}
@@ -169,6 +209,7 @@ func TestHomepageAnomaliesOrderingProjectFilterAndEmptyState(t *testing.T) {
 	}
 
 	renderValue(t, ctx, data, "a/proj")
+	checkCounts("(1)", "(1)")
 	if got := attrValues(t, ctx, "#needs article.waiting-item", "id"); !slices.Equal(got, []string{"2"}) {
 		t.Errorf("a/proj waiting ids = %v, want [2]", got)
 	}
@@ -178,6 +219,7 @@ func TestHomepageAnomaliesOrderingProjectFilterAndEmptyState(t *testing.T) {
 
 	// Waiting entries alone leave Agent anomalies with its own empty line.
 	renderValue(t, ctx, homepageNTData([]any{waiting("a/proj", 2)}, nil, nil, nil), "a/proj")
+	checkCounts("(1)", "(0)")
 	if got := countNodes(t, ctx, "#needs article.waiting-item"); got != 1 {
 		t.Errorf("waiting-only waiting cards = %d, want 1", got)
 	}
@@ -196,9 +238,18 @@ func TestHomepageAnomaliesOrderingProjectFilterAndEmptyState(t *testing.T) {
 	if got := countNodes(t, ctx, "#anomalies > [data-section-body] > *"); got != 2 {
 		t.Errorf("waiting-only anomalies body children = %d, want note and empty line", got)
 	}
+	expandSection(t, ctx, "anomalies")
+	if got := evalValue[bool](t, ctx, `(() => {
+		const note = document.querySelector("#anomalies .anomalies-note");
+		const empty = document.querySelector("#anomalies [data-empty]");
+		return Boolean(note && note.getClientRects().length > 0 && empty && empty.getClientRects().length > 0 && empty.textContent === "No anomalies.");
+	})()`); !got {
+		t.Error("zero-count expanded Agent anomalies should show its note and empty line")
+	}
 
 	// Anomalies alone leave Needs you with its own empty line.
 	renderValue(t, ctx, homepageNTData(nil, nil, nil, []any{anomaly("a/proj", 4)}), "a/proj")
+	checkCounts("(0)", "(1)")
 	if got := queryText(t, ctx, "#needs [data-empty]"); got != "Nothing is waiting for you." {
 		t.Errorf("anomaly-only Needs you empty = %q, want Nothing is waiting for you.", got)
 	}
@@ -211,10 +262,15 @@ func TestHomepageAnomaliesOrderingProjectFilterAndEmptyState(t *testing.T) {
 	if got := countNodes(t, ctx, "#anomalies [data-empty]"); got != 0 {
 		t.Errorf("anomaly-only Agent anomalies empty markers = %d, want 0", got)
 	}
+	expandSection(t, ctx, "needs")
+	if got := evalValue[int](t, ctx, `document.querySelector("#needs [data-empty]").getClientRects().length`); got == 0 {
+		t.Error("expanded zero-count Needs you empty state should be visible")
+	}
 
 	// A project with anomalies but no waiting entries shows the Needs you
 	// empty line without hiding its anomalies.
 	renderValue(t, ctx, homepageNTData(nil, nil, nil, []any{anomaly("b/proj", 9)}), "b/proj")
+	checkCounts("(0)", "(1)")
 	if got := queryText(t, ctx, "#needs [data-empty]"); got != "Nothing is waiting for you." {
 		t.Errorf("project anomaly-only Needs you empty = %q", got)
 	}
@@ -224,6 +280,7 @@ func TestHomepageAnomaliesOrderingProjectFilterAndEmptyState(t *testing.T) {
 
 	// Both empty show one short line in each section.
 	renderValue(t, ctx, homepageNTData([]any{}, nil, nil, []any{}), "a/proj")
+	checkCounts("(0)", "(0)")
 	if got := queryText(t, ctx, "#needs [data-empty]"); got != "Nothing is waiting for you." {
 		t.Errorf("both-empty Needs you empty = %q", got)
 	}
@@ -267,9 +324,20 @@ func TestHomepageAnomaliesNoSessionAndEscaping(t *testing.T) {
 	if n := countNodes(t, ctx, "#anomalies script, #anomalies img, #anomalies b"); n != 0 {
 		t.Errorf("HTML in Agent anomalies data was inserted as %d elements", n)
 	}
-	if n := countNodes(t, ctx, "#anomalies a, #anomalies button, #anomalies form, #anomalies input"); n != 0 {
+	if n := countNodes(t, ctx, "#anomalies [data-section-body] a, #anomalies [data-section-body] button, #anomalies [data-section-body] form, #anomalies [data-section-body] input"); n != 0 {
 		t.Errorf("Agent anomalies rendered %d interactive elements, want 0", n)
 	}
+	if got := queryText(t, ctx, "#anomalies > h2"); got != "Agent anomalies (3)" {
+		t.Errorf("Agent anomalies heading = %q, want Agent anomalies (3)", got)
+	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector("#anomalies .section-toggle");
+		const body = document.getElementById("anomalies-body");
+		return Boolean(toggle && toggle.getAttribute("aria-expanded") === "false" && body && body.hidden);
+	})()`); !got {
+		t.Error("Agent anomalies should start collapsed")
+	}
+	expandSection(t, ctx, "anomalies")
 
 	noSession := `#anomalies article.anomaly[data-id="1"]`
 	if got := queryText(t, ctx, noSession+" span.kind-tag.anomaly-tag"); got != "Anomaly: cannot read external system" {
@@ -319,4 +387,73 @@ func TestHomepageAnomaliesNoSessionAndEscaping(t *testing.T) {
 		t.Errorf("#needs anomaly cards = %d, want 0", got)
 	}
 	assertNoNullish(t, ctx)
+}
+
+// TestHomepageAnomaliesSectionCollapsedCountToggleAndZero checks the Agent
+// anomalies section starts collapsed, shows its filtered count, toggles
+// independently and shows its note and empty line when expanded at zero.
+func TestHomepageAnomaliesSectionCollapsedCountToggleAndZero(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	anomaly := func(id int) map[string]any {
+		return map[string]any{
+			"project": "example/app", "id": id, "kind": "overdue", "item": nil,
+			"text": fmt.Sprintf("Anomaly %d", id), "since": "2026-12-17T09:00:00+08:00",
+			"recipients": []any{"architect"},
+		}
+	}
+	state := func() string {
+		t.Helper()
+		return evalValue[string](t, ctx, `(() => {
+			const toggle = document.querySelector("#anomalies .section-toggle");
+			const body = document.getElementById("anomalies-body");
+			const expanded = toggle ? (toggle.getAttribute("aria-expanded") || "") : "";
+			const hidden = body ? String(body.hidden) : "";
+			const display = body ? getComputedStyle(body).display : "";
+			return expanded + ":" + hidden + ":" + display;
+		})()`)
+	}
+
+	renderValue(t, ctx, homepageNTData(nil, nil, nil, []any{anomaly(1), anomaly(2)}), "example/app")
+	if got := queryText(t, ctx, "#anomalies > h2"); got != "Agent anomalies (2)" {
+		t.Errorf("Agent anomalies heading = %q, want Agent anomalies (2)", got)
+	}
+	if got := state(); got != "false:true:none" {
+		t.Errorf("initial Agent anomalies state = %q, want false:true:none", got)
+	}
+	evalValue[bool](t, ctx, `(() => { document.querySelector("#anomalies .section-toggle-label").click(); return true; })()`)
+	if got := state(); got != "true:false:block" {
+		t.Errorf("expanded Agent anomalies state = %q, want true:false:block", got)
+	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const card = document.querySelector("#anomalies article.anomaly[data-id=\"1\"]");
+		const note = document.querySelector("#anomalies .anomalies-note");
+		return Boolean(card && card.getClientRects().length > 0 && note && note.getClientRects().length > 0);
+	})()`); !got {
+		t.Error("expanded Agent anomalies card and note should be visible")
+	}
+	if got := evalValue[string](t, ctx, `document.querySelector("#needs .section-toggle").getAttribute("aria-expanded")`); got != "false" {
+		t.Errorf("Needs you changed when Agent anomalies expanded: aria-expanded = %q", got)
+	}
+	evalValue[bool](t, ctx, `(() => { document.querySelector("#anomalies .section-toggle").click(); return true; })()`)
+	if got := state(); got != "false:true:none" {
+		t.Errorf("collapsed Agent anomalies state = %q, want false:true:none", got)
+	}
+
+	renderValue(t, ctx, homepageNTData(nil, nil, nil, []any{}), "example/app")
+	if got := queryText(t, ctx, "#anomalies > h2"); got != "Agent anomalies (0)" {
+		t.Errorf("zero Agent anomalies heading = %q, want Agent anomalies (0)", got)
+	}
+	if got := state(); got != "false:true:none" {
+		t.Errorf("zero Agent anomalies should stay collapsed: %q", got)
+	}
+	evalValue[bool](t, ctx, `(() => { document.querySelector("#anomalies .section-toggle").click(); return true; })()`)
+	if got := evalValue[bool](t, ctx, `(() => {
+		const note = document.querySelector("#anomalies .anomalies-note");
+		const empty = document.querySelector("#anomalies [data-empty]");
+		return Boolean(note && note.getClientRects().length > 0 && empty && empty.getClientRects().length > 0 &&
+			empty.textContent === "No anomalies." && note.textContent === "These anomalies are handled by agent sessions, not by you.");
+	})()`); !got {
+		t.Error("expanded zero Agent anomalies should show note before the empty line")
+	}
 }

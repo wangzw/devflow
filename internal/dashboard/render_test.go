@@ -80,6 +80,21 @@ func renderSample(t *testing.T, ctx context.Context, name, project string) {
 	renderJSON(t, ctx, sample(t, name), project)
 }
 
+func expandSection(t *testing.T, ctx context.Context, id string) {
+	t.Helper()
+	expr := fmt.Sprintf(`(() => {
+		const section = document.getElementById(%s);
+		const button = section ? section.querySelector(":scope > h2 > .section-toggle") : null;
+		const body = document.getElementById(%s + "-body");
+		if (!button || !body) return false;
+		if (button.getAttribute("aria-expanded") !== "true") button.click();
+		return button.getAttribute("aria-expanded") === "true" && !body.hidden;
+	})()`, jsLiteral(id), jsLiteral(id))
+	if !evalValue[bool](t, ctx, expr) {
+		t.Fatalf("section %s did not expand", id)
+	}
+}
+
 func evalValue[T any](t *testing.T, ctx context.Context, expr string) T {
 	t.Helper()
 	evalCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -656,17 +671,39 @@ func TestRenderEmptyBlocks(t *testing.T) {
 
 	sections := map[string]struct {
 		title   string
+		count   string
 		empties []string
 	}{
-		"needs":     {"Needs you", []string{"Nothing is waiting for you."}},
-		"anomalies": {"Agent anomalies", []string{"No anomalies."}},
-		"tasks":     {"Tasks", []string{"No open task."}},
-		"units":     {"Units", []string{"None", "None", "None", "None", "None"}},
-		"sessions":  {"Sessions", []string{"None"}},
-		"decisions": {"Decisions", []string{"None"}},
-		"stats":     {"Statistics", []string{"None"}},
+		"needs":     {"Needs you", "(0)", []string{"Nothing is waiting for you."}},
+		"anomalies": {"Agent anomalies", "(0)", []string{"No anomalies."}},
+		"tasks":     {"Tasks", "(0)", []string{"No open task."}},
+		"units":     {"Units", "", []string{"None", "None", "None", "None", "None"}},
+		"sessions":  {"Sessions", "", []string{"None"}},
+		"decisions": {"Decisions", "(0)", []string{"None"}},
+		"stats":     {"Statistics", "", []string{"None"}},
 	}
 	for id, want := range sections {
+		heading := queryText(t, ctx, "#"+id+" > h2")
+		wantHeading := want.title
+		if want.count != "" {
+			wantHeading += " " + want.count
+			if got := queryText(t, ctx, "#"+id+" [data-section-count]"); got != want.count {
+				t.Errorf("section %s heading count = %q, want %q", id, got, want.count)
+			}
+			if got := evalValue[string](t, ctx, fmt.Sprintf(
+				`document.querySelector(%s).getAttribute("aria-expanded") || ""`, jsLiteral("#"+id+" .section-toggle"),
+			)); got != "false" {
+				t.Errorf("section %s toggle aria-expanded = %q, want false", id, got)
+			}
+			if got := evalValue[bool](t, ctx, fmt.Sprintf(
+				`document.getElementById(%s).hidden`, jsLiteral(id+"-body"),
+			)); !got {
+				t.Errorf("section %s body should stay hidden", id)
+			}
+		}
+		if heading != wantHeading {
+			t.Errorf("section %s heading = %q, want %q", id, heading, wantHeading)
+		}
 		text := queryText(t, ctx, "#"+id)
 		assertContains(t, text, want.title, "section "+id)
 		empties := attrTexts(t, ctx, fmt.Sprintf("#%s [data-empty]", id))
@@ -681,6 +718,24 @@ func TestRenderEmptyBlocks(t *testing.T) {
 	assertContains(t, anomaliesText, "These anomalies are handled by agent sessions, not by you.", "Agent anomalies note")
 	if got := queryText(t, ctx, "#anomalies .anomalies-note"); got != "These anomalies are handled by agent sessions, not by you." {
 		t.Errorf("anomalies note = %q", got)
+	}
+	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
+		expandSection(t, ctx, id)
+	}
+	visible := evalValue[bool](t, ctx, `(() => {
+		const ids = ["needs", "anomalies", "tasks", "decisions"];
+		return ids.every((id) => {
+			const section = document.getElementById(id);
+			const body = document.getElementById(id + "-body");
+			const empty = section.querySelector("[data-empty]");
+			return body && !body.hidden && empty && empty.getClientRects().length > 0;
+		});
+	})()`)
+	if !visible {
+		t.Error("expanded empty sections should show their empty state")
+	}
+	if got := evalValue[string](t, ctx, `getComputedStyle(document.querySelector("#anomalies .anomalies-note")).display`); got == "none" {
+		t.Error("expanded anomalies note should be visible")
 	}
 	assertNoNullish(t, ctx)
 }
@@ -978,6 +1033,7 @@ func TestRenderPreservesOpenDetailsFocusAndScroll(t *testing.T) {
 		t.Fatalf("failed to set viewport: %v", err)
 	}
 	renderSample(t, ctx, "walkthrough", "example/app")
+	expandSection(t, ctx, "tasks")
 
 	before := evalValue[detailState](t, ctx, `(() => {
 		const d = document.querySelector('#tasks details[data-key="task:example/app:9"]');
@@ -1352,6 +1408,16 @@ func TestRenderKeepsJSONOrder(t *testing.T) {
 	if !slices.Equal(gotSections, wantSections) {
 		t.Errorf("section order = %v, want %v", gotSections, wantSections)
 	}
+	for id, want := range map[string]string{"needs": "(3)", "anomalies": "(3)", "tasks": "(3)", "decisions": "(2)"} {
+		if got := queryText(t, ctx, "#"+id+" [data-section-count]"); got != want {
+			t.Errorf("section %s count = %q, want %q", id, got, want)
+		}
+		if got := evalValue[bool](t, ctx, fmt.Sprintf(
+			`document.getElementById(%s).hidden`, jsLiteral(id+"-body"),
+		)); !got {
+			t.Errorf("section %s body should stay hidden", id)
+		}
+	}
 }
 
 type projectItemText struct {
@@ -1385,6 +1451,9 @@ func TestRenderWritesProjectOnEveryItem(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "example/app")
+	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
+		expandSection(t, ctx, id)
+	}
 
 	items := evalValue[[]projectItemText](t, ctx, `Array.from(document.querySelectorAll(
 		'#needs [data-project], #anomalies [data-project], #tasks details.task-row[data-project], #tasks .task-unit[data-project], #decisions details[data-project]'
@@ -1429,6 +1498,9 @@ func TestRenderWaitingAndDecisionsShowRequiredFields(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "example/app")
+	for _, id := range []string{"needs", "decisions"} {
+		expandSection(t, ctx, id)
+	}
 
 	fold := evalValue[map[string]int](t, ctx, `(() => {
 		const hiddenWaiting = Array.from(document.querySelectorAll('#needs .waiting-item'))
@@ -1656,31 +1728,44 @@ type sectionHeadingState struct {
 func indexHeadings(t *testing.T) map[string]string {
 	t.Helper()
 	headings := map[string]string{}
+	labelRE := regexp.MustCompile(`(?is)<span class="section-toggle-label">(.*?)</span>`)
 	for _, match := range h2RE.FindAllSubmatch(readIndex(t), -1) {
 		attrs := tagAttrs("<h2" + string(match[1]) + ">")
 		id, _ := attrValue(attrs, "id")
-		headings[id] = strings.TrimSpace(string(match[2]))
+		text := string(match[2])
+		if label := labelRE.FindSubmatch(match[2]); label != nil {
+			text = string(label[1])
+		}
+		headings[id] = strings.TrimSpace(text)
 	}
 	return headings
 }
 
 // TestRenderSectionHeadings checks that rendering keeps the h2 headings from
-// index.html and that aria-labelledby still resolves.
+// index.html, updates the four collapsed section counts and keeps
+// aria-labelledby resolving.
 func TestRenderSectionHeadings(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	if !evalValue[bool](t, ctx, `(() => {
 		window.__headings = Array.from(document.querySelectorAll("main > section"))
 			.map((section) => section.querySelector(":scope > h2"));
+		for (const id of ["needs", "anomalies", "tasks", "decisions"]) {
+			const toggle = document.querySelector("#" + id + " .section-toggle");
+			const count = document.querySelector("#" + id + " [data-section-count]");
+			if (!toggle || !count || toggle.getAttribute("aria-expanded") !== "false" || count.textContent !== "") {
+				return false;
+			}
+		}
 		return true;
 	})()`) {
-		t.Fatal("cannot record heading elements")
+		t.Fatal("collapsible sections should start collapsed with empty counts")
 	}
 	wantHeadings := indexHeadings(t)
 	if len(wantHeadings) != 7 {
 		t.Fatalf("index.html has %d headings, want 7", len(wantHeadings))
 	}
-	check := func(sampleName string) {
+	check := func(sampleName string, counts map[string]string) {
 		t.Helper()
 		states := evalValue[[]sectionHeadingState](t, ctx, `Array.from(document.querySelectorAll("main > section")).map((section, index) => {
 			const labelledBy = section.getAttribute("aria-labelledby") || "";
@@ -1714,15 +1799,165 @@ func TestRenderSectionHeadings(t *testing.T) {
 			if !state.Same {
 				t.Errorf("%s: section %s h2 was replaced", sampleName, state.Section)
 			}
-			if state.Text != want {
-				t.Errorf("%s: section %s heading = %q, want index.html %q", sampleName, state.Section, state.Text, want)
+			wantText := want
+			if count, ok := counts[state.Section]; ok {
+				wantText = want + " " + count
+				if got := queryText(t, ctx, "#"+state.Section+" .section-toggle-label"); got != want {
+					t.Errorf("%s: section %s toggle label = %q, want %q", sampleName, state.Section, got, want)
+				}
+				if got := queryText(t, ctx, "#"+state.Section+" [data-section-count]"); got != count {
+					t.Errorf("%s: section %s count = %q, want %q", sampleName, state.Section, got, count)
+				}
+			}
+			if state.Text != wantText {
+				t.Errorf("%s: section %s heading = %q, want %q", sampleName, state.Section, state.Text, wantText)
 			}
 		}
 	}
 	renderSample(t, ctx, "walkthrough", "example/app")
-	check("walkthrough")
+	check("walkthrough", map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"})
 	renderSample(t, ctx, "empty", "")
-	check("empty")
+	check("empty", map[string]string{"needs": "(0)", "anomalies": "(0)", "tasks": "(0)", "decisions": "(0)"})
+}
+
+type sectionToggleState struct {
+	Expanded string `json:"expanded"`
+	Hidden   bool   `json:"hidden"`
+	Display  string `json:"display"`
+	Controls string `json:"controls"`
+	BodyID   string `json:"bodyId"`
+	Body     bool   `json:"body"`
+	Count    string `json:"count"`
+	Label    string `json:"label"`
+}
+
+// TestRenderSectionHeadingsCollapsedCountsAndToggles checks default collapse,
+// counts, independent click toggles, refresh persistence and zero-count empty
+// states for the four summary sections.
+func TestRenderSectionHeadingsCollapsedCountsAndToggles(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	labels := map[string]string{
+		"needs":     "Needs you",
+		"anomalies": "Agent anomalies",
+		"tasks":     "Tasks",
+		"decisions": "Decisions",
+	}
+	readState := func(id string) sectionToggleState {
+		t.Helper()
+		expr := fmt.Sprintf(`(() => {
+			const section = document.getElementById(%s);
+			const button = section ? section.querySelector(":scope > h2 > .section-toggle") : null;
+			const controls = button ? (button.getAttribute("aria-controls") || "") : "";
+			const body = controls ? document.getElementById(controls) : null;
+			const count = section ? section.querySelector("[data-section-count]") : null;
+			const label = section ? section.querySelector(".section-toggle-label") : null;
+			return {
+				expanded: button ? (button.getAttribute("aria-expanded") || "") : "",
+				hidden: body ? body.hidden : false,
+				display: body ? getComputedStyle(body).display : "",
+				controls: controls,
+				bodyId: body ? body.id : "",
+				body: Boolean(body && body.hasAttribute("data-section-body")),
+				count: count ? count.textContent : "",
+				label: label ? label.textContent : "",
+			};
+		})()`, jsLiteral(id))
+		return evalValue[sectionToggleState](t, ctx, expr)
+	}
+	ids := []string{"needs", "anomalies", "tasks", "decisions"}
+	for _, id := range ids {
+		got := readState(id)
+		if got.Label != labels[id] || got.Expanded != "false" || !got.Hidden || got.Display != "none" ||
+			got.Controls != id+"-body" || got.BodyID != id+"-body" || !got.Body || got.Count != "" {
+			t.Errorf("initial %s state = %+v", id, got)
+		}
+	}
+	for _, id := range []string{"units", "sessions", "stats"} {
+		if got := countNodes(t, ctx, "#"+id+" .section-toggle"); got != 0 {
+			t.Errorf("section %s toggles = %d, want 0", id, got)
+		}
+		if got := evalValue[bool](t, ctx, fmt.Sprintf(`document.querySelector("#%s > [data-section-body]").hidden`, id)); got {
+			t.Errorf("section %s should stay open", id)
+		}
+	}
+
+	renderSample(t, ctx, "walkthrough", "example/app")
+	wantCounts := map[string]string{
+		"needs":     "(1)",
+		"anomalies": "(1)",
+		"tasks":     "(2)",
+		"decisions": "(4)",
+	}
+	for _, id := range ids {
+		got := readState(id)
+		if got.Count != wantCounts[id] || got.Label != labels[id] || got.Expanded != "false" || !got.Hidden || got.Display != "none" {
+			t.Errorf("rendered %s state = %+v, want count %q collapsed", id, got, wantCounts[id])
+		}
+		if got := queryText(t, ctx, "#"+id+" > h2"); got != labels[id]+" "+wantCounts[id] {
+			t.Errorf("section %s heading = %q, want %q", id, got, labels[id]+" "+wantCounts[id])
+		}
+	}
+
+	// Clicking the heading label expands only that section; clicking again collapses it.
+	evalValue[bool](t, ctx, `(() => { document.querySelector("#needs .section-toggle-label").click(); return true; })()`)
+	if got := readState("needs"); got.Expanded != "true" || got.Hidden || got.Display == "none" {
+		t.Errorf("needs after label click = %+v", got)
+	}
+	if got := evalValue[int](t, ctx, `document.querySelector("#needs .waiting-item").getClientRects().length`); got == 0 {
+		t.Error("expanded Needs you waiting item should be visible")
+	}
+	for _, id := range []string{"anomalies", "tasks", "decisions"} {
+		if got := readState(id); got.Expanded != "false" || !got.Hidden {
+			t.Errorf("%s changed when Needs you was expanded: %+v", id, got)
+		}
+	}
+	evalValue[bool](t, ctx, `(() => { document.querySelector("#needs .section-toggle").click(); return true; })()`)
+	if got := readState("needs"); got.Expanded != "false" || !got.Hidden || got.Display != "none" {
+		t.Errorf("needs after second click = %+v", got)
+	}
+
+	for _, id := range []string{"anomalies", "tasks", "decisions", "needs"} {
+		evalValue[bool](t, ctx, fmt.Sprintf(`(() => { document.querySelector(%s).click(); return true; })()`, jsLiteral("#"+id+" .section-toggle")))
+		if got := readState(id); got.Expanded != "true" || got.Hidden || got.Display == "none" {
+			t.Errorf("%s after expand click = %+v", id, got)
+		}
+	}
+	if got := evalValue[int](t, ctx, `document.querySelector("#decisions details.decision-row > summary").getClientRects().length`); got == 0 {
+		t.Error("expanded Decisions row should be visible")
+	}
+
+	// Collapse one section and refresh with new data; each section keeps its state
+	// while counts update for the new payload.
+	evalValue[bool](t, ctx, `(() => { document.querySelector("#needs .section-toggle").click(); return true; })()`)
+	renderSample(t, ctx, "empty", "")
+	for id, want := range map[string]string{"needs": "(0)", "anomalies": "(0)", "tasks": "(0)", "decisions": "(0)"} {
+		got := readState(id)
+		if got.Count != want {
+			t.Errorf("empty %s count = %q, want %q", id, got.Count, want)
+		}
+	}
+	for _, id := range []string{"needs"} {
+		if got := readState(id); got.Expanded != "false" || !got.Hidden {
+			t.Errorf("collapsed %s should stay collapsed after refresh: %+v", id, got)
+		}
+	}
+	for _, id := range []string{"anomalies", "tasks", "decisions"} {
+		if got := readState(id); got.Expanded != "true" || got.Hidden {
+			t.Errorf("expanded %s should stay expanded after refresh: %+v", id, got)
+		}
+	}
+	evalValue[bool](t, ctx, `(() => { document.querySelector("#needs .section-toggle").click(); return true; })()`)
+	emptyVisible := evalValue[bool](t, ctx, `(() => {
+		for (const id of ["needs", "anomalies", "tasks", "decisions"]) {
+			const empty = document.querySelector("#" + id + " [data-empty]");
+			if (!empty || empty.getClientRects().length === 0) return false;
+		}
+		return true;
+	})()`)
+	if !emptyVisible {
+		t.Error("expanded zero-count sections should show their empty states")
+	}
 }
 
 // TestRenderPreservesScrollWhenRefreshingSections checks that refreshing with
@@ -1779,6 +2014,7 @@ func TestRenderPreservesSelectionWhenContentUnchanged(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "example/app")
+	expandSection(t, ctx, "needs")
 	before := evalValue[selectionState](t, ctx, `(() => {
 		const el = document.querySelector('#needs .waiting-item .context');
 		window.__waitingContext = el;
@@ -2703,6 +2939,9 @@ func TestRenderCardStylesAndFieldAlignment(t *testing.T) {
 		t.Fatalf("failed to set viewport: %v", err)
 	}
 	renderSample(t, ctx, "walkthrough", "example/app")
+	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
+		expandSection(t, ctx, id)
+	}
 	styles := evalValue[cardStyleState](t, ctx, `(() => {
 		const waiting = document.querySelector('#needs .waiting-item');
 		const anomaly = document.querySelector('#anomalies .anomaly');

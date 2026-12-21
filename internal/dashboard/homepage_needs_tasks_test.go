@@ -81,6 +81,25 @@ func TestHomepageNeedsPendingAndAnomalyFieldsSeparated(t *testing.T) {
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "example/app")
 
+	if got := queryText(t, ctx, "#needs > h2"); got != "Needs you (1)" {
+		t.Errorf("Needs you heading = %q, want Needs you (1)", got)
+	}
+	if got := queryText(t, ctx, "#anomalies > h2"); got != "Agent anomalies (1)" {
+		t.Errorf("Agent anomalies heading = %q, want Agent anomalies (1)", got)
+	}
+	for _, id := range []string{"needs", "anomalies"} {
+		if got := evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+			const toggle = document.querySelector("#%s .section-toggle");
+			const body = document.getElementById("%s-body");
+			return Boolean(toggle && toggle.getAttribute("aria-expanded") === "false" && body && body.hidden &&
+				getComputedStyle(body).display === "none");
+		})()`, id, id)); !got {
+			t.Errorf("%s should start collapsed with its body hidden", id)
+		}
+	}
+	expandSection(t, ctx, "needs")
+	expandSection(t, ctx, "anomalies")
+
 	order := evalValue[bool](t, ctx, `(() => {
 		const needs = document.getElementById("needs");
 		const anomalies = document.getElementById("anomalies");
@@ -178,6 +197,13 @@ func TestHomepageNeedsPendingAndAnomalyFieldsSeparated(t *testing.T) {
 	if !strings.HasPrefix(anomaliesBodyText, "These anomalies are handled by agent sessions, not by you.") {
 		t.Errorf("#anomalies body = %q, want the section note first", anomaliesBodyText)
 	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const waiting = document.querySelector("#needs article.waiting-item[data-id=\"1\"]");
+		const anomaly = document.querySelector("#anomalies article.anomaly[data-id=\"3\"]");
+		return Boolean(waiting && waiting.getClientRects().length > 0 && anomaly && anomaly.getClientRects().length > 0);
+	})()`); !got {
+		t.Error("expanded Needs you and Agent anomalies cards should be visible")
+	}
 }
 
 // TestHomepageNeedsEmptyAndSingleCategory checks each section's single-line
@@ -226,6 +252,23 @@ func TestHomepageNeedsEmptyAndSingleCategory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := openRenderPage(t)
 			renderValue(t, ctx, homepageNTData(asSlice(tc.waiting), nil, nil, asSlice(tc.anomalies)), "example/app")
+			if got := queryText(t, ctx, "#needs > h2"); got != fmt.Sprintf("Needs you (%d)", tc.wantWaiting) {
+				t.Errorf("Needs you heading = %q, want Needs you (%d)", got, tc.wantWaiting)
+			}
+			if got := queryText(t, ctx, "#anomalies > h2"); got != fmt.Sprintf("Agent anomalies (%d)", tc.wantAnomaly) {
+				t.Errorf("Agent anomalies heading = %q, want Agent anomalies (%d)", got, tc.wantAnomaly)
+			}
+			for _, id := range []string{"needs", "anomalies"} {
+				if got := evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+					const toggle = document.querySelector("#%s .section-toggle");
+					const body = document.getElementById("%s-body");
+					return Boolean(toggle && toggle.getAttribute("aria-expanded") === "false" && body && body.hidden);
+				})()`, id, id)); !got {
+					t.Errorf("%s should start collapsed", id)
+				}
+			}
+			expandSection(t, ctx, "needs")
+			expandSection(t, ctx, "anomalies")
 			if got := countNodes(t, ctx, "#needs article.waiting-item"); got != tc.wantWaiting {
 				t.Errorf("waiting cards = %d, want %d", got, tc.wantWaiting)
 			}
@@ -271,6 +314,14 @@ func TestHomepageNeedsEmptyAndSingleCategory(t *testing.T) {
 			if got := queryText(t, ctx, "#anomalies .anomalies-note"); got != "These anomalies are handled by agent sessions, not by you." {
 				t.Errorf("Agent anomalies note = %q", got)
 			}
+			if got := evalValue[bool](t, ctx, `(() => {
+				const empty = document.querySelector("#needs [data-empty]");
+				const anomalyEmpty = document.querySelector("#anomalies [data-empty]");
+				return Boolean(!empty || empty.getClientRects().length > 0) &&
+					Boolean(!anomalyEmpty || anomalyEmpty.getClientRects().length > 0);
+			})()`); !got {
+				t.Error("expanded empty states should be visible")
+			}
 		})
 	}
 }
@@ -313,6 +364,12 @@ func TestHomepageNeedsProjectFiltering(t *testing.T) {
 	)
 
 	renderValue(t, ctx, data, "b/proj")
+	if got := queryText(t, ctx, "#needs > h2"); got != "Needs you (1)" {
+		t.Errorf("b/proj Needs you heading = %q, want Needs you (1)", got)
+	}
+	if got := queryText(t, ctx, "#anomalies > h2"); got != "Agent anomalies (1)" {
+		t.Errorf("b/proj Agent anomalies heading = %q, want Agent anomalies (1)", got)
+	}
 	if got := attrValues(t, ctx, "#needs article.waiting-item", "id"); !slices.Equal(got, []string{"2"}) {
 		t.Errorf("selected project waiting ids = %v, want [2]", got)
 	}
@@ -327,6 +384,12 @@ func TestHomepageNeedsProjectFiltering(t *testing.T) {
 	}
 
 	renderValue(t, ctx, data, "B/PROJ")
+	if got := queryText(t, ctx, "#needs > h2"); got != "Needs you (1)" {
+		t.Errorf("case-insensitive Needs you heading = %q, want Needs you (1)", got)
+	}
+	if got := queryText(t, ctx, "#anomalies > h2"); got != "Agent anomalies (1)" {
+		t.Errorf("case-insensitive Agent anomalies heading = %q, want Agent anomalies (1)", got)
+	}
 	if got := attrValues(t, ctx, "#needs article", "id"); !slices.Equal(got, []string{"2"}) {
 		t.Errorf("case-insensitive project Needs you ids = %v, want [2]", got)
 	}
@@ -335,6 +398,12 @@ func TestHomepageNeedsProjectFiltering(t *testing.T) {
 	}
 
 	renderValue(t, ctx, data, "")
+	if got := queryText(t, ctx, "#needs > h2"); got != "Needs you (2)" {
+		t.Errorf("all-project Needs you heading = %q, want Needs you (2)", got)
+	}
+	if got := queryText(t, ctx, "#anomalies > h2"); got != "Agent anomalies (2)" {
+		t.Errorf("all-project Agent anomalies heading = %q, want Agent anomalies (2)", got)
+	}
 	if got := attrValues(t, ctx, "#needs article.waiting-item", "id"); !slices.Equal(got, []string{"1", "2"}) {
 		t.Errorf("all-project waiting ids = %v, want [1 2]", got)
 	}
@@ -384,6 +453,14 @@ func TestHomepageNeedsEscapingAndNullFields(t *testing.T) {
 		},
 	)
 	renderValue(t, ctx, data, "example/app")
+	if got := queryText(t, ctx, "#needs > h2"); got != "Needs you (2)" {
+		t.Errorf("Needs you heading = %q, want Needs you (2)", got)
+	}
+	if got := queryText(t, ctx, "#anomalies > h2"); got != "Agent anomalies (2)" {
+		t.Errorf("Agent anomalies heading = %q, want Agent anomalies (2)", got)
+	}
+	expandSection(t, ctx, "needs")
+	expandSection(t, ctx, "anomalies")
 
 	if executed := evalValue[bool](t, ctx, `typeof window.__xss !== "undefined"`); executed {
 		t.Error("script in Needs you data was executed")
@@ -471,6 +548,17 @@ func TestHomepageTasksProgressSegmentsAndCounts(t *testing.T) {
 		"all_units":    units,
 	}
 	renderValue(t, ctx, homepageNTData(nil, []any{task}, nil, nil), "example/app")
+	if got := queryText(t, ctx, "#tasks > h2"); got != "Tasks (1)" {
+		t.Errorf("Tasks heading = %q, want Tasks (1)", got)
+	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector("#tasks .section-toggle");
+		const body = document.getElementById("tasks-body");
+		return Boolean(toggle && toggle.getAttribute("aria-expanded") === "false" && body && body.hidden);
+	})()`); !got {
+		t.Error("Tasks should start collapsed")
+	}
+	expandSection(t, ctx, "tasks")
 
 	rowSel := `#tasks details[data-key="task:example/app:9"]`
 	if got := countNodes(t, ctx, rowSel); got != 1 {
@@ -575,6 +663,10 @@ func TestHomepageTasksProgressBarFitsManyUnits(t *testing.T) {
 		"all_units":    units,
 	}
 	renderValue(t, ctx, homepageNTData(nil, []any{task}, nil, nil), "example/app")
+	if got := queryText(t, ctx, "#tasks > h2"); got != "Tasks (1)" {
+		t.Errorf("Tasks heading = %q, want Tasks (1)", got)
+	}
+	expandSection(t, ctx, "tasks")
 
 	rowSel := `#tasks details[data-key="task:example/app:9"]`
 	if got := countNodes(t, ctx, rowSel+" > summary .progress-bar .progress-segment"); got != unitCount {
@@ -699,6 +791,10 @@ func TestHomepageTasksExpansionListsAllUnits(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "example/app")
+	if got := queryText(t, ctx, "#tasks > h2"); got != "Tasks (2)" {
+		t.Errorf("Tasks heading = %q, want Tasks (2)", got)
+	}
+	expandSection(t, ctx, "tasks")
 
 	rowSel := `#tasks details[data-key="task:example/app:9"]`
 	if got := countNodes(t, ctx, rowSel); got != 1 {
@@ -776,6 +872,10 @@ func TestHomepageTasksRootUnitsRow(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "example/app")
+	if got := queryText(t, ctx, "#tasks > h2"); got != "Tasks (2)" {
+		t.Errorf("walkthrough Tasks heading = %q, want Tasks (2)", got)
+	}
+	expandSection(t, ctx, "tasks")
 
 	keys := evalValue[[]string](t, ctx,
 		`Array.from(document.querySelectorAll("#tasks details[data-key]")).map((el) => el.dataset.key || "")`)
@@ -807,6 +907,9 @@ func TestHomepageTasksRootUnitsRow(t *testing.T) {
 	active := doc["active"].(map[string]any)
 	active["units"] = []any{}
 	renderValue(t, ctx, doc, "example/app")
+	if got := queryText(t, ctx, "#tasks > h2"); got != "Tasks (1)" {
+		t.Errorf("Tasks without root units heading = %q, want Tasks (1)", got)
+	}
 	if got := countNodes(t, ctx, `#tasks details[data-key="units-without-task"]`); got != 0 {
 		t.Errorf("root units row count without root units = %d, want 0", got)
 	}
@@ -816,6 +919,9 @@ func TestHomepageTasksRootUnitsRow(t *testing.T) {
 
 	rootUnit := homepageNTUnit(21, "example/app", "In progress")
 	renderValue(t, ctx, homepageNTData(nil, nil, []any{rootUnit}, nil), "example/app")
+	if got := queryText(t, ctx, "#tasks > h2"); got != "Tasks (1)" {
+		t.Errorf("root-units-only Tasks heading = %q, want Tasks (1)", got)
+	}
 	if got := countNodes(t, ctx, `#tasks details[data-key="task:example/app:9"]`); got != 0 {
 		t.Errorf("task row count with only root units = %d, want 0", got)
 	}
@@ -827,6 +933,9 @@ func TestHomepageTasksRootUnitsRow(t *testing.T) {
 	}
 
 	renderValue(t, ctx, homepageNTData(nil, nil, nil, nil), "example/app")
+	if got := queryText(t, ctx, "#tasks > h2"); got != "Tasks (0)" {
+		t.Errorf("empty Tasks heading = %q, want Tasks (0)", got)
+	}
 	if got := countNodes(t, ctx, "#tasks details"); got != 0 {
 		t.Errorf("Tasks details count when empty = %d, want 0", got)
 	}
@@ -836,6 +945,9 @@ func TestHomepageTasksRootUnitsRow(t *testing.T) {
 	emptyText := queryText(t, ctx, "#tasks [data-empty]")
 	if strings.TrimSpace(emptyText) == "" || strings.Contains(emptyText, "\n") {
 		t.Errorf("Tasks empty state = %q, want one short line", emptyText)
+	}
+	if got := evalValue[int](t, ctx, `document.querySelector("#tasks [data-empty]").getClientRects().length`); got == 0 {
+		t.Error("expanded empty Tasks state should be visible")
 	}
 }
 
@@ -859,6 +971,10 @@ func TestHomepageTasksStableKeysOpenAndFocus(t *testing.T) {
 	rootUnit := homepageNTUnit(21, "example/app", "In progress")
 	data := homepageNTData(nil, []any{task}, []any{rootUnit}, nil)
 	renderValue(t, ctx, data, "example/app")
+	if got := queryText(t, ctx, "#tasks > h2"); got != "Tasks (2)" {
+		t.Errorf("Tasks heading = %q, want Tasks (2)", got)
+	}
+	expandSection(t, ctx, "tasks")
 
 	initial := evalValue[map[string]string](t, ctx, `(() => {
 		const task = document.querySelector('#tasks details[data-key="task:example/app:9"]');
@@ -916,6 +1032,13 @@ func TestHomepageTasksStableKeysOpenAndFocus(t *testing.T) {
 	if after["activeFocus"] != "task:example/app:9" {
 		t.Errorf("focus key after re-render = %v, want task key", after["activeFocus"])
 	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector("#tasks .section-toggle");
+		const body = document.getElementById("tasks-body");
+		return Boolean(toggle && toggle.getAttribute("aria-expanded") === "true" && body && !body.hidden);
+	})()`); !got {
+		t.Error("expanded Tasks section should stay expanded after re-render")
+	}
 }
 
 // TestHomepageTasksProjectFiltering checks tasks and root units are filtered by
@@ -950,6 +1073,10 @@ func TestHomepageTasksProjectFiltering(t *testing.T) {
 	)
 
 	renderValue(t, ctx, data, "b/proj")
+	if got := queryText(t, ctx, "#tasks > h2"); got != "Tasks (2)" {
+		t.Errorf("b/proj Tasks heading = %q, want Tasks (2)", got)
+	}
+	expandSection(t, ctx, "tasks")
 	keys := evalValue[[]string](t, ctx,
 		`Array.from(document.querySelectorAll("#tasks details[data-key]")).map((el) => el.dataset.key || "")`)
 	if !slices.Equal(keys, []string{"task:b/proj:2", "units-without-task"}) {
@@ -964,6 +1091,9 @@ func TestHomepageTasksProjectFiltering(t *testing.T) {
 	}
 
 	renderValue(t, ctx, data, "")
+	if got := queryText(t, ctx, "#tasks > h2"); got != "Tasks (3)" {
+		t.Errorf("all-project Tasks heading = %q, want Tasks (3)", got)
+	}
 	keys = evalValue[[]string](t, ctx,
 		`Array.from(document.querySelectorAll("#tasks details[data-key]")).map((el) => el.dataset.key || "")`)
 	if !slices.Equal(keys, []string{"task:a/proj:1", "task:b/proj:2", "units-without-task"}) {
@@ -1009,6 +1139,10 @@ func TestHomepageTasksNullAndEscaping(t *testing.T) {
 		"waits":         nil,
 	}
 	renderValue(t, ctx, homepageNTData(nil, []any{nullTask}, []any{rootUnit}, nil), "example/app")
+	if got := queryText(t, ctx, "#tasks > h2"); got != "Tasks (2)" {
+		t.Errorf("null tasks heading = %q, want Tasks (2)", got)
+	}
+	expandSection(t, ctx, "tasks")
 
 	rowSel := `#tasks details[data-key="task:example/app:5"]`
 	summary := queryText(t, ctx, rowSel+" > summary")
@@ -1073,6 +1207,9 @@ func TestHomepageTasksNullAndEscaping(t *testing.T) {
 		"all_units":    []any{evilUnit},
 	}
 	renderValue(t, ctx, homepageNTData(nil, []any{evilTask}, nil, nil), "example/app")
+	if got := queryText(t, ctx, "#tasks > h2"); got != "Tasks (1)" {
+		t.Errorf("evil task heading = %q, want Tasks (1)", got)
+	}
 
 	if executed := evalValue[bool](t, ctx, `typeof window.__xss !== "undefined"`); executed {
 		t.Error("script in Tasks data was executed")
@@ -1086,5 +1223,150 @@ func TestHomepageTasksNullAndEscaping(t *testing.T) {
 	}
 	if got := countNodes(t, ctx, `#tasks .task-unit a[href]`); got != 0 {
 		t.Errorf("malformed unit issue rendered %d anchors, want 0", got)
+	}
+}
+
+// TestHomepageNeedsSectionCollapsedCountToggleAndZero checks the Needs you
+// section starts collapsed, shows its filtered count, toggles independently
+// from Tasks and shows its empty line after expanding at zero.
+func TestHomepageNeedsSectionCollapsedCountToggleAndZero(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	waiting := func(project string, id int) map[string]any {
+		return map[string]any{
+			"project": project, "id": id, "kind": "decision",
+			"question": fmt.Sprintf("Question %d", id), "context": "Context",
+			"options": []any{}, "recommendation": "", "raised_by": "architect",
+			"raised_at": "2026-12-17T09:00:00+08:00", "item": nil,
+		}
+	}
+	state := func(id string) string {
+		t.Helper()
+		return evalValue[string](t, ctx, fmt.Sprintf(`(() => {
+			const toggle = document.querySelector("#%s .section-toggle");
+			const body = document.getElementById("%s-body");
+			const expanded = toggle ? (toggle.getAttribute("aria-expanded") || "") : "";
+			const hidden = body ? String(body.hidden) : "";
+			const display = body ? getComputedStyle(body).display : "";
+			return expanded + ":" + hidden + ":" + display;
+		})()`, id, id))
+	}
+
+	renderValue(t, ctx, homepageNTData([]any{waiting("a/proj", 1), waiting("a/proj", 2)}, nil, nil, nil), "a/proj")
+	if got := queryText(t, ctx, "#needs > h2"); got != "Needs you (2)" {
+		t.Errorf("Needs you heading = %q, want Needs you (2)", got)
+	}
+	if got := state("needs"); got != "false:true:none" {
+		t.Errorf("initial Needs you state = %q, want false:true:none", got)
+	}
+	evalValue[bool](t, ctx, `(() => { document.querySelector("#needs .section-toggle-label").click(); return true; })()`)
+	if got := state("needs"); got != "true:false:block" {
+		t.Errorf("expanded Needs you state = %q, want true:false:block", got)
+	}
+	if got := evalValue[int](t, ctx, `document.querySelector("#needs article.waiting-item").getClientRects().length`); got == 0 {
+		t.Error("expanded Needs you card should be visible")
+	}
+	if got := state("tasks"); got != "false:true:none" {
+		t.Errorf("Tasks changed when Needs you expanded: %q", got)
+	}
+	evalValue[bool](t, ctx, `(() => { document.querySelector("#needs .section-toggle").click(); return true; })()`)
+	if got := state("needs"); got != "false:true:none" {
+		t.Errorf("collapsed Needs you state = %q, want false:true:none", got)
+	}
+
+	renderValue(t, ctx, homepageNTData([]any{waiting("b/proj", 3)}, nil, nil, nil), "a/proj")
+	if got := queryText(t, ctx, "#needs > h2"); got != "Needs you (0)" {
+		t.Errorf("filtered zero Needs you heading = %q, want Needs you (0)", got)
+	}
+	if got := state("needs"); got != "false:true:none" {
+		t.Errorf("zero Needs you should stay collapsed: %q", got)
+	}
+	evalValue[bool](t, ctx, `(() => { document.querySelector("#needs .section-toggle").click(); return true; })()`)
+	if got := evalValue[bool](t, ctx, `(() => {
+		const empty = document.querySelector("#needs [data-empty]");
+		return Boolean(empty && empty.getClientRects().length > 0 && empty.textContent === "Nothing is waiting for you.");
+	})()`); !got {
+		t.Error("expanded zero Needs you should show its empty line")
+	}
+}
+
+// TestHomepageTasksSectionCollapsedCountToggleAndZero checks the Tasks section
+// starts collapsed, counts task rows plus the root-units row, toggles
+// independently and shows its empty line after expanding at zero.
+func TestHomepageTasksSectionCollapsedCountToggleAndZero(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	unit := homepageNTUnit(12, "example/app", "In progress")
+	task := map[string]any{
+		"project":      "example/app",
+		"item":         homepageNTItem(9, "task", "Task title", "example/app#9", "In progress"),
+		"owner":        "architect",
+		"summary":      "",
+		"waits":        []any{},
+		"units":        []any{unit},
+		"total_units":  1,
+		"landed_units": 0,
+		"all_units":    []any{unit},
+	}
+	rootUnit := homepageNTUnit(21, "example/app", "In progress")
+	state := func(id string) string {
+		t.Helper()
+		return evalValue[string](t, ctx, fmt.Sprintf(`(() => {
+			const toggle = document.querySelector("#%s .section-toggle");
+			const body = document.getElementById("%s-body");
+			const expanded = toggle ? (toggle.getAttribute("aria-expanded") || "") : "";
+			const hidden = body ? String(body.hidden) : "";
+			const display = body ? getComputedStyle(body).display : "";
+			return expanded + ":" + hidden + ":" + display;
+		})()`, id, id))
+	}
+
+	renderValue(t, ctx, homepageNTData(nil, []any{task}, []any{rootUnit}, nil), "example/app")
+	if got := queryText(t, ctx, "#tasks > h2"); got != "Tasks (2)" {
+		t.Errorf("Tasks heading = %q, want Tasks (2)", got)
+	}
+	if got := state("tasks"); got != "false:true:none" {
+		t.Errorf("initial Tasks state = %q, want false:true:none", got)
+	}
+	evalValue[bool](t, ctx, `(() => { document.querySelector("#tasks .section-toggle-label").click(); return true; })()`)
+	if got := state("tasks"); got != "true:false:block" {
+		t.Errorf("expanded Tasks state = %q, want true:false:block", got)
+	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const taskRow = document.querySelector("#tasks details[data-key=\"task:example/app:9\"] > summary");
+		const rootRow = document.querySelector("#tasks details[data-key=\"units-without-task\"] > summary");
+		return Boolean(taskRow && taskRow.getClientRects().length > 0 && rootRow && rootRow.getClientRects().length > 0);
+	})()`); !got {
+		t.Error("expanded Tasks rows should be visible")
+	}
+	if got := state("needs"); got != "false:true:none" {
+		t.Errorf("Needs you changed when Tasks expanded: %q", got)
+	}
+	evalValue[bool](t, ctx, `(() => { document.querySelector("#tasks .section-toggle").click(); return true; })()`)
+	if got := state("tasks"); got != "false:true:none" {
+		t.Errorf("collapsed Tasks state = %q, want false:true:none", got)
+	}
+
+	renderValue(t, ctx, homepageNTData(nil, nil, []any{rootUnit}, nil), "example/app")
+	if got := queryText(t, ctx, "#tasks > h2"); got != "Tasks (1)" {
+		t.Errorf("root-units-only Tasks heading = %q, want Tasks (1)", got)
+	}
+	expandSection(t, ctx, "tasks")
+	if got := evalValue[int](t, ctx, `document.querySelector("#tasks details[data-key=\"units-without-task\"] > summary").getClientRects().length`); got == 0 {
+		t.Error("expanded root-units-only Tasks row should be visible")
+	}
+
+	renderValue(t, ctx, homepageNTData(nil, nil, nil, nil), "example/app")
+	if got := queryText(t, ctx, "#tasks > h2"); got != "Tasks (0)" {
+		t.Errorf("empty Tasks heading = %q, want Tasks (0)", got)
+	}
+	if got := state("tasks"); got != "true:false:block" {
+		t.Errorf("expanded Tasks should stay expanded at zero: %q", got)
+	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const empty = document.querySelector("#tasks [data-empty]");
+		return Boolean(empty && empty.getClientRects().length > 0 && empty.textContent === "No open task.");
+	})()`); !got {
+		t.Error("expanded zero Tasks should show No open task.")
 	}
 }

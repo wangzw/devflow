@@ -33,6 +33,7 @@ let statusTimeNode = null;
 let statusLiveKey = "";
 let statusLiveLink = null;
 
+document.addEventListener("click", handleSectionToggle);
 prepareStatus();
 setStatus("loading", "Loading...", "");
 updateReplayLink();
@@ -42,6 +43,21 @@ renderProjects([]);
 // are due at the same instant, the tick observes the request still in flight.
 setInterval(tick, REFRESH_INTERVAL_MS);
 tick();
+
+function handleSectionToggle(event) {
+  const target = event.target instanceof Element ? event.target.closest(".section-toggle") : null;
+  if (target === null) {
+    return;
+  }
+  const controls = target.getAttribute("aria-controls");
+  const body = controls === null ? null : document.getElementById(controls);
+  if (body === null) {
+    return;
+  }
+  const expanded = target.getAttribute("aria-expanded") === "true";
+  target.setAttribute("aria-expanded", expanded ? "false" : "true");
+  body.hidden = expanded;
+}
 
 function tick() {
   if (activeRequest !== null) {

@@ -61,6 +61,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html {
   font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans CJK SC", "PingFang SC", sans-serif;
   line-height: 1.55;
@@ -179,6 +183,50 @@ main > section + section {
 main > section > h2 {
   margin: 0 0 0.65rem;
   font-size: 1.1rem;
+}
+
+.section-toggle {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 0.35rem;
+  width: 100%;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.section-toggle::before {
+  content: "\25B8";
+  flex: none;
+  color: var(--muted);
+}
+
+.section-toggle[aria-expanded="true"]::before {
+  content: "\25BE";
+}
+
+.section-toggle-label {
+  min-width: 0;
+}
+
+.section-count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.section-toggle:focus {
+  outline: none;
+}
+
+.section-toggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 .section-note {

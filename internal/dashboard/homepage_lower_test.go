@@ -366,6 +366,22 @@ func TestHomepageDecisionsSummaryExpandedFieldsSourceCorrection(t *testing.T) {
 	data := homepageLowerData()
 	data["decisions"] = decisions
 	renderValue(t, ctx, data, "example/app")
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (8)" {
+		t.Errorf("Decisions heading = %q, want Decisions (8)", got)
+	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector("#decisions .section-toggle");
+		const body = document.getElementById("decisions-body");
+		return Boolean(toggle && toggle.getAttribute("aria-expanded") === "false" &&
+			toggle.getAttribute("aria-controls") === "decisions-body" && body && body.hidden &&
+			getComputedStyle(body).display === "none");
+	})()`); !got {
+		t.Error("Decisions should start collapsed with its body hidden")
+	}
+	expandSection(t, ctx, "decisions")
+	if got := evalValue[bool](t, ctx, `Array.from(document.querySelectorAll("#decisions details.decision-row > summary")).every((el) => el.getClientRects().length > 0)`); !got {
+		t.Error("expanded Decision rows should be visible")
+	}
 
 	keys := attrValues(t, ctx, "#decisions details[data-key]", "key")
 	wantKeys := make([]string, len(decisions))
@@ -495,22 +511,34 @@ func TestHomepageDecisionsOpenPersistenceAndFiltering(t *testing.T) {
 	data["projects"] = []any{"example/app", "example/web"}
 	data["decisions"] = []any{decisionA, decisionB, decisionC}
 
-	keysFor := func(project string) []string {
+	keysFor := func(project string, wantCount string) []string {
+		t.Helper()
 		renderValue(t, ctx, data, project)
+		if got := queryText(t, ctx, "#decisions [data-section-count]"); got != wantCount {
+			t.Errorf("project %q Decisions count = %q, want %q", project, got, wantCount)
+		}
 		return attrValues(t, ctx, "#decisions details[data-key]", "key")
 	}
-	if got := keysFor("example/app"); !slices.Equal(got, []string{"decision:example/app:1", "decision:example/app:2"}) {
+	if got := keysFor("example/app", "(2)"); !slices.Equal(got, []string{"decision:example/app:1", "decision:example/app:2"}) {
 		t.Errorf("example/app decisions = %v", got)
 	}
-	if got := keysFor("EXAMPLE/WEB"); !slices.Equal(got, []string{"decision:example/web:3"}) {
+	if got := keysFor("EXAMPLE/WEB", "(1)"); !slices.Equal(got, []string{"decision:example/web:3"}) {
 		t.Errorf("example/web decisions = %v", got)
 	}
-	if got := keysFor(""); !slices.Equal(got, []string{"decision:example/app:1", "decision:example/app:2", "decision:example/web:3"}) {
+	if got := keysFor("", "(3)"); !slices.Equal(got, []string{"decision:example/app:1", "decision:example/app:2", "decision:example/web:3"}) {
 		t.Errorf("all decisions = %v", got)
 	}
 
 	const key = "decision:example/app:1"
 	renderValue(t, ctx, data, "example/app")
+	if got := evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector("#decisions .section-toggle");
+		const body = document.getElementById("decisions-body");
+		return Boolean(toggle && toggle.getAttribute("aria-expanded") === "false" && body && body.hidden);
+	})()`); !got {
+		t.Error("Decisions should start collapsed before opening a row")
+	}
+	expandSection(t, ctx, "decisions")
 	before := evalValue[struct {
 		Key         string `json:"key"`
 		FocusKey    string `json:"focusKey"`
@@ -565,6 +593,13 @@ func TestHomepageDecisionsOpenPersistenceAndFiltering(t *testing.T) {
 	if after.ActiveFocus != key {
 		t.Errorf("decision focus after refresh = %q, want %q", after.ActiveFocus, key)
 	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector("#decisions .section-toggle");
+		const body = document.getElementById("decisions-body");
+		return Boolean(toggle && toggle.getAttribute("aria-expanded") === "true" && body && !body.hidden);
+	})()`); !got {
+		t.Error("expanded Decisions section should stay expanded after refresh")
+	}
 }
 
 // TestHomepageDecisionsLocalTimeTimezone checks decision recorded and corrected
@@ -580,6 +615,10 @@ func TestHomepageDecisionsLocalTimeTimezone(t *testing.T) {
 		),
 	}
 	renderValue(t, ctx, data, "example/app")
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (1)" {
+		t.Errorf("Decisions heading = %q, want Decisions (1)", got)
+	}
+	expandSection(t, ctx, "decisions")
 	row := `#decisions details[data-key="decision:example/app:11"]`
 	if got := queryText(t, ctx, row+" .at"); got != "2026-12-16 17:00:00 UTC-07:00" {
 		t.Errorf("decision local recorded time = %q", got)
@@ -603,11 +642,28 @@ func TestHomepageDecisionsNullAndEscaping(t *testing.T) {
 	if got := queryText(t, ctx, "#decisions .empty"); got != "None" {
 		t.Errorf("empty decisions = %q, want None", got)
 	}
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (0)" {
+		t.Errorf("empty Decisions heading = %q, want Decisions (0)", got)
+	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector("#decisions .section-toggle");
+		const body = document.getElementById("decisions-body");
+		return Boolean(toggle && toggle.getAttribute("aria-expanded") === "false" && body && body.hidden);
+	})()`); !got {
+		t.Error("Decisions should start collapsed when empty")
+	}
+	expandSection(t, ctx, "decisions")
+	if got := evalValue[int](t, ctx, `document.querySelector("#decisions .empty").getClientRects().length`); got == 0 {
+		t.Error("expanded empty Decisions should show None")
+	}
 
 	renderValue(t, ctx, map[string]any{
 		"now":       "2026-12-17T10:00:00+08:00",
 		"decisions": []any{nil, map[string]any{}},
 	}, "")
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (1)" {
+		t.Errorf("malformed Decisions heading = %q, want Decisions (1)", got)
+	}
 	if got := queryText(t, ctx, `#decisions details[data-key="decision::?"] .question`); got != "Not specified" {
 		t.Errorf("malformed decision question = %q", got)
 	}
@@ -633,6 +689,9 @@ func TestHomepageDecisionsNullAndEscaping(t *testing.T) {
 		"now":       "2026-12-17T10:00:00+08:00",
 		"decisions": []any{evil},
 	}, "example/app")
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (1)" {
+		t.Errorf("escaped Decisions heading = %q, want Decisions (1)", got)
+	}
 	if executed := evalValue[bool](t, ctx, `typeof window.__xss !== "undefined"`); executed {
 		t.Error("script in Decisions data was executed")
 	}
@@ -647,6 +706,78 @@ func TestHomepageDecisionsNullAndEscaping(t *testing.T) {
 		t.Errorf("Decisions rendered %d anchors for malformed issue", n)
 	}
 	assertNoNullish(t, ctx)
+}
+
+// TestHomepageDecisionsSectionCollapsedCountToggleAndZero checks the Decisions
+// section starts collapsed, shows its filtered count, toggles independently
+// and shows None after expanding an empty response.
+func TestHomepageDecisionsSectionCollapsedCountToggleAndZero(t *testing.T) {
+	t.Parallel()
+	ctx := openHomepageLowerPage(t, "UTC")
+	const at = "2026-12-17T08:00:00+08:00"
+	data := homepageLowerData()
+	data["projects"] = []any{"example/app", "example/web"}
+	data["decisions"] = []any{
+		homepageLowerDecision("example/app", 1, "user", []any{}, "Yes", "", "", "architect-a", at, nil, nil),
+		homepageLowerDecision("example/web", 2, "session", []any{}, "No", "", "", "architect", at, nil, nil),
+	}
+	state := func(id string) string {
+		t.Helper()
+		return evalValue[string](t, ctx, fmt.Sprintf(`(() => {
+			const toggle = document.querySelector("#%s .section-toggle");
+			const body = document.getElementById("%s-body");
+			const expanded = toggle ? (toggle.getAttribute("aria-expanded") || "") : "";
+			const hidden = body ? String(body.hidden) : "";
+			const display = body ? getComputedStyle(body).display : "";
+			return expanded + ":" + hidden + ":" + display;
+		})()`, id, id))
+	}
+
+	renderValue(t, ctx, data, "example/app")
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (1)" {
+		t.Errorf("filtered Decisions heading = %q, want Decisions (1)", got)
+	}
+	if got := state("decisions"); got != "false:true:none" {
+		t.Errorf("initial Decisions state = %q, want false:true:none", got)
+	}
+	evalValue[bool](t, ctx, `(() => { document.querySelector("#decisions .section-toggle-label").click(); return true; })()`)
+	if got := state("decisions"); got != "true:false:block" {
+		t.Errorf("expanded Decisions state = %q, want true:false:block", got)
+	}
+	if got := evalValue[int](t, ctx, `document.querySelector("#decisions details.decision-row > summary").getClientRects().length`); got == 0 {
+		t.Error("expanded Decision row should be visible")
+	}
+	if got := state("needs"); got != "false:true:none" {
+		t.Errorf("Needs you changed when Decisions expanded: %q", got)
+	}
+	evalValue[bool](t, ctx, `(() => { document.querySelector("#decisions .section-toggle").click(); return true; })()`)
+	if got := state("decisions"); got != "false:true:none" {
+		t.Errorf("collapsed Decisions state = %q, want false:true:none", got)
+	}
+
+	renderValue(t, ctx, data, "example/web")
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (1)" {
+		t.Errorf("web Decisions heading = %q, want Decisions (1)", got)
+	}
+	if got := attrValues(t, ctx, "#decisions details[data-id]", "id"); !slices.Equal(got, []string{"2"}) {
+		t.Errorf("web decision ids = %v, want [2]", got)
+	}
+
+	empty := homepageLowerData()
+	renderValue(t, ctx, empty, "example/app")
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (0)" {
+		t.Errorf("empty Decisions heading = %q, want Decisions (0)", got)
+	}
+	if got := state("decisions"); got != "false:true:none" {
+		t.Errorf("zero Decisions should stay collapsed: %q", got)
+	}
+	evalValue[bool](t, ctx, `(() => { document.querySelector("#decisions .section-toggle").click(); return true; })()`)
+	if got := evalValue[bool](t, ctx, `(() => {
+		const empty = document.querySelector("#decisions [data-empty]");
+		return Boolean(empty && empty.getClientRects().length > 0 && empty.textContent === "None");
+	})()`); !got {
+		t.Error("expanded zero Decisions should show None")
+	}
 }
 
 // TestHomepageStatsTilesValues checks every statistics tile value, labels,

@@ -59,6 +59,22 @@ func TestRenderDecisionSamples(t *testing.T) {
 
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "")
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (4)" {
+		t.Errorf("Decisions heading = %q, want Decisions (4)", got)
+	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector("#decisions .section-toggle");
+		const body = document.getElementById("decisions-body");
+		return Boolean(toggle && toggle.getAttribute("aria-expanded") === "false" &&
+			toggle.getAttribute("aria-controls") === "decisions-body" && body && body.hidden &&
+			getComputedStyle(body).display === "none");
+	})()`); !got {
+		t.Error("Decisions should start collapsed with its body hidden")
+	}
+	expandSection(t, ctx, "decisions")
+	if got := evalValue[bool](t, ctx, `Array.from(document.querySelectorAll("#decisions details.decision-row > summary")).every((el) => el.getClientRects().length > 0)`); !got {
+		t.Error("expanded Decision rows should be visible")
+	}
 	if got := attrValues(t, ctx, "#decisions details[data-id]", "id"); !slices.Equal(got, wantOrder) {
 		t.Errorf("rendered decision order = %v, want %v", got, wantOrder)
 	}
@@ -127,4 +143,30 @@ func TestRenderDecisionSamples(t *testing.T) {
 	assertContains(t, queryText(t, ctx, `#decisions details[data-id="11"] .item-field`), "No item", "decision 11 item")
 
 	assertNoNullish(t, ctx)
+}
+
+// TestRenderDecisionSamplesCollapsedCountAndZero checks the Decisions section
+// starts collapsed, updates its count and shows zero after expanding an empty
+// response.
+func TestRenderDecisionSamplesCollapsedCountAndZero(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	renderSample(t, ctx, "walkthrough", "")
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (4)" {
+		t.Errorf("Decisions heading = %q, want Decisions (4)", got)
+	}
+	expandSection(t, ctx, "decisions")
+	renderSample(t, ctx, "empty", "")
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (0)" {
+		t.Errorf("empty Decisions heading = %q, want Decisions (0)", got)
+	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector("#decisions .section-toggle");
+		const body = document.getElementById("decisions-body");
+		const empty = document.querySelector("#decisions [data-empty]");
+		return Boolean(toggle && toggle.getAttribute("aria-expanded") === "true" && body && !body.hidden &&
+			empty && empty.textContent === "None" && empty.getClientRects().length > 0);
+	})()`); !got {
+		t.Error("expanded zero Decisions should stay expanded and show None")
+	}
 }

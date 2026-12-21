@@ -90,24 +90,22 @@ export function render(data, project) {
   const scrollX = window.scrollX;
   const scrollY = window.scrollY;
 
-  updateSection("needs", (body) => {
-    renderNeeds(body, root, nowParsed, project);
-  });
-  updateSection("anomalies", (body) => {
-    renderAnomalies(body, root, nowParsed, project);
-  });
-  updateSection("tasks", (body) => {
-    renderTasks(body, root, nowParsed, project);
-  });
+  updateSectionCount("needs", updateSection("needs", (body) => renderNeeds(body, root, nowParsed, project)));
+  updateSectionCount(
+    "anomalies",
+    updateSection("anomalies", (body) => renderAnomalies(body, root, nowParsed, project)),
+  );
+  updateSectionCount("tasks", updateSection("tasks", (body) => renderTasks(body, root, nowParsed, project)));
   updateSection("units", (body) => {
     renderUnits(body, root, nowParsed, project);
   });
   updateSection("sessions", (body) => {
     renderSessions(body, root, nowParsed, project);
   });
-  updateSection("decisions", (body) => {
-    renderDecisions(body, root, project);
-  });
+  updateSectionCount(
+    "decisions",
+    updateSection("decisions", (body) => renderDecisions(body, root, project)),
+  );
   updateSection("stats", (body) => {
     renderStats(body, root, project);
   });
@@ -175,11 +173,12 @@ function renderNeeds(body, data, nowParsed, project) {
   const waiting = validItems(data.waiting).filter((entry) => matchesProject(entry, project));
   if (waiting.length === 0) {
     appendEmpty(body, "Nothing is waiting for you.");
-    return;
+    return 0;
   }
   for (const entry of waiting) {
     body.append(waitingCard(entry, nowParsed));
   }
+  return waiting.length;
 }
 
 function renderAnomalies(body, data, nowParsed, project) {
@@ -187,11 +186,12 @@ function renderAnomalies(body, data, nowParsed, project) {
   const anomalies = validItems(data.anomalies).filter((entry) => matchesProject(entry, project));
   if (anomalies.length === 0) {
     appendEmpty(body, "No anomalies.");
-    return;
+    return 0;
   }
   for (const entry of anomalies) {
     body.append(anomalyCard(entry, nowParsed));
   }
+  return anomalies.length;
 }
 
 function waitingCard(entry, nowParsed) {
@@ -257,7 +257,7 @@ function renderTasks(body, data, nowParsed, project) {
   const rootUnits = validItems(active.units).filter((unit) => matchesProject(unit, project));
   if (tasks.length === 0 && rootUnits.length === 0) {
     appendEmpty(body, "No open task.");
-    return;
+    return 0;
   }
   const list = makeElement("div", "task-list");
   for (const task of tasks) {
@@ -267,6 +267,7 @@ function renderTasks(body, data, nowParsed, project) {
     list.append(rootUnitsRow(rootUnits, nowParsed, project));
   }
   body.append(list);
+  return tasks.length + (rootUnits.length > 0 ? 1 : 0);
 }
 
 function taskRow(task, nowParsed, selectedProject) {
@@ -877,13 +878,14 @@ function renderDecisions(body, data, selectedProject) {
   const decisions = validItems(data.decisions).filter((entry) => matchesProject(entry, selectedProject));
   if (decisions.length === 0) {
     appendEmpty(body);
-    return;
+    return 0;
   }
   const list = makeElement("div", "decision-list");
   for (const entry of decisions) {
     list.append(decisionRow(entry));
   }
   body.append(list);
+  return decisions.length;
 }
 
 function decisionRow(entry) {
@@ -1314,15 +1316,29 @@ function appendEmpty(parent, text = "None") {
 function updateSection(id, fill) {
   const section = document.getElementById(id);
   if (!section) {
-    return;
+    return undefined;
   }
   const body = sectionBody(section);
   const candidate = makeElement("div", "section-content");
-  fill(candidate);
-  if (body.hasChildNodes() && normalizedContent(body) === normalizedContent(candidate)) {
+  const result = fill(candidate);
+  if (!(body.hasChildNodes() && normalizedContent(body) === normalizedContent(candidate))) {
+    body.replaceChildren(...Array.from(candidate.childNodes));
+  }
+  return result;
+}
+
+function updateSectionCount(id, count) {
+  if (typeof count !== "number") {
     return;
   }
-  body.replaceChildren(...Array.from(candidate.childNodes));
+  const section = document.getElementById(id);
+  if (!section) {
+    return;
+  }
+  const countNode = section.querySelector(":scope > h2 [data-section-count]");
+  if (countNode) {
+    countNode.textContent = `(${count})`;
+  }
 }
 
 function sectionBody(section) {
