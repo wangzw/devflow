@@ -1,0 +1,538 @@
+package testkit
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/testkit/fakegithub"
+	"github.com/wangzw/devflow/internal/train"
+)
+
+// TestTrainHarnessClosedLoopLand runs the minimal real train closed loop:
+// submit through MCP with an explicit project, poll a scripted required check
+// on FakeGitHub, complete it, land through the sandbox remote bridge and verify
+// status, events, report and credential isolation.
+func TestTrainHarnessClosedLoopLand(t *testing.T) {
+	const project = "acme/loop"
+	loop := NewTrainLoop(t, project).Start()
+	initialHead, ok := loop.Repo.RemoteHead(loop.Target)
+	if !ok || initialHead == "" {
+		t.Fatalf("initial remote %s head = %q, %v, want non-empty", loop.Target, initialHead, ok)
+	}
+
+	const branch = "train/main/seg-live"
+	head, base := loop.CreateSegmentBranch(branch, map[string]string{"loop.txt": "landed\n"})
+	if base != initialHead {
+		t.Errorf("segment base = %q, want initial target head %q", base, initialHead)
+	}
+	if head == "" || head == base {
+		t.Fatalf("segment head = %q, want a commit after base %q", head, base)
+	}
+	if got, ok := loop.Repo.RemoteHead(branch); !ok || got != head {
+		t.Errorf("remote segment branch head = %q, %v, want %q", got, ok, head)
+	}
+
+	check := loop.ScriptRequiredCheck("ci/unit", head, branch)
+	if check.CheckID <= 0 || check.RunID <= 0 || check.SuiteID <= 0 || check.JobID <= 0 {
+		t.Fatalf("scripted check = %+v, want positive identifiers", check)
+	}
+
+	var responseBodies [][]byte
+	submitResult := loop.Submit(TrainLoopSubmit{
+		Project:     project,
+		Branch:      branch,
+		Head:        head,
+		Base:        base,
+		Tag:         "loop-happy",
+		RequestedBy: loop.SessionName,
+	})
+	submitBody := requireTrainOK(t, submitResult, "train.submit")
+	responseBodies = append(responseBodies, submitBody)
+	submit := decodeLoopJSON[train.SubmitResponse](t, "train.submit", submitBody)
+	if submit.SegmentID <= 0 || submit.State != "accepted" || submit.Position != 1 || submit.AcceptedAt.IsZero() || len(submit.VoidedSegments) != 0 || submit.Cursor <= 0 {
+		t.Errorf("train.submit response = %+v, want accepted first segment", submit)
+	}
+
+	loop.Sync()
+	status, statusBody := trainLoopStatus(t, loop)
+	responseBodies = append(responseBodies, statusBody)
+	if status.Target != loop.Target || status.TargetHead != base || status.NextBase != head {
+		t.Errorf("status heads target=%q target_head=%q next_base=%q, want %q %q %q", status.Target, status.TargetHead, status.NextBase, loop.Target, base, head)
+	}
+	if len(status.Segments) != 1 {
+		t.Fatalf("open segments = %d, want 1", len(status.Segments))
+	}
+	segment := status.Segments[0]
+	if segment.SegmentID != submit.SegmentID || segment.State != "checking" || segment.Kind != "segment" || segment.Branch != branch || segment.Base != base || segment.Head != head || segment.Tag != "loop-happy" || segment.RequestedBy != loop.SessionName {
+		t.Errorf("segment status = %+v, want checking submitted segment", segment)
+	}
+	if segment.CheckPR == nil || *segment.CheckPR <= 0 {
+		t.Fatalf("segment check_pr = %v, want positive pull request number", segment.CheckPR)
+	}
+	checkPR := *segment.CheckPR
+	prs := loop.Harness.GitHub().PullRequests(project)
+	if len(prs) != 1 {
+		t.Fatalf("pull requests = %d, want 1", len(prs))
+	}
+	if pr := prs[0]; pr.Number != checkPR || pr.State != "open" || pr.Head != branch || pr.Base != loop.Target || pr.HeadSHA != head {
+		t.Errorf("check pull request = %+v, want open #%d %s -> %s at %s", pr, checkPR, branch, loop.Target, head)
+	}
+
+	loop.Advance(20 * time.Second)
+	loop.Sync()
+	status, statusBody = trainLoopStatus(t, loop)
+	responseBodies = append(responseBodies, statusBody)
+	if len(status.Segments) != 1 || status.Segments[0].State != "checking" {
+		t.Fatalf("segments after first poll = %+v, want one checking segment", status.Segments)
+	}
+	events, eventsBody := trainLoopEvents(t, loop)
+	responseBodies = append(responseBodies, eventsBody)
+	assertTrainLoopEventTypes(t, events.Events, []string{"segment_accepted", "run_started"})
+	assertTrainLoopEventEnvelope(t, loop.Target, events.Events)
+	if ev := events.Events[0]; ev.SegmentID != submit.SegmentID || ev.Kind != "segment" || ev.Branch != branch || ev.Base != base || ev.Head != head || ev.Tag != "loop-happy" || ev.RequestedBy != loop.SessionName {
+		t.Errorf("segment_accepted event = %+v, want submitted segment fields", ev)
+	}
+	if ev := events.Events[1]; ev.SegmentID != submit.SegmentID || ev.RunID != check.RunID || ev.RunURL == "" || ev.Trigger != "initial" || ev.StartedAt.IsZero() {
+		t.Errorf("run_started event = %+v, want run %d with initial trigger", ev, check.RunID)
+	}
+
+	loop.CompleteCheck(check, "success")
+	loop.Advance(20 * time.Second)
+	loop.Sync()
+	status, statusBody = trainLoopStatus(t, loop)
+	responseBodies = append(responseBodies, statusBody)
+	if status.TargetHead != head || status.NextBase != head || len(status.Segments) != 0 || status.Broken != nil || status.Paused.Paused || status.ObservedAt.IsZero() {
+		t.Errorf("final status = %+v, want landed head %q with no open segments", status, head)
+	}
+	if got, ok := loop.Repo.RemoteHead(loop.Target); !ok || got != head {
+		t.Errorf("remote target head after landing = %q, %v, want %q", got, ok, head)
+	}
+	if _, ok := loop.Repo.RemoteHead(branch); ok {
+		t.Errorf("remote segment branch %q still exists after landing cleanup", branch)
+	}
+	prs = loop.Harness.GitHub().PullRequests(project)
+	if len(prs) != 1 || prs[0].Number != checkPR || prs[0].State != "closed" {
+		t.Errorf("pull requests after landing = %+v, want closed #%d", prs, checkPR)
+	}
+
+	patches := loopRequests(loop.Harness.GitHub(), http.MethodPatch, fmt.Sprintf("/repos/%s/git/refs/heads/%s", project, loop.Target))
+	if len(patches) != 1 {
+		t.Fatalf("target ref PATCH requests = %d, want 1", len(patches))
+	}
+	if patch := patches[0]; !patch.Modelled || patch.Status != http.StatusOK {
+		t.Errorf("target ref PATCH = %+v, want modelled 200", patch)
+	} else {
+		var update struct {
+			SHA   string `json:"sha"`
+			Force bool   `json:"force"`
+		}
+		if err := json.Unmarshal(patch.Body, &update); err != nil {
+			t.Errorf("decode target ref PATCH body %s: %v", patch.Body, err)
+		} else if update.SHA != head || update.Force {
+			t.Errorf("target ref PATCH = %+v, want non-forced %s", update, head)
+		}
+	}
+
+	events, eventsBody = trainLoopEvents(t, loop)
+	responseBodies = append(responseBodies, eventsBody)
+	assertTrainLoopEventEnvelope(t, loop.Target, events.Events)
+	assertTrainLoopEventTypes(t, events.Events, []string{
+		"segment_accepted", "run_started", "run_finished", "segment_passed", "segment_landed",
+	})
+	if events.HasMore || events.NextCursor != events.Events[len(events.Events)-1].ID || status.Cursor != events.NextCursor {
+		t.Errorf("event cursor has_more=%v next_cursor=%d last=%d status_cursor=%d", events.HasMore, events.NextCursor, events.Events[len(events.Events)-1].ID, status.Cursor)
+	}
+	if ev := events.Events[2]; ev.SegmentID != submit.SegmentID || ev.RunID != check.RunID || ev.RunURL == "" || ev.Verdict != "passed" || ev.Conclusion != "success" || ev.StartedAt.IsZero() || ev.EndedAt.IsZero() || len(ev.FailedJobs) != 0 {
+		t.Errorf("run_finished event = %+v, want passed run %d", ev, check.RunID)
+	}
+	if ev := events.Events[3]; ev.SegmentID != submit.SegmentID || !slices.Contains(ev.RunIDs, check.RunID) || ev.AcceptedFailure {
+		t.Errorf("segment_passed event = %+v, want run %d accepted_failure=false", ev, check.RunID)
+	}
+	if ev := events.Events[4]; ev.SegmentID != submit.SegmentID || ev.Base != base || ev.Head != head || ev.LandedAt.IsZero() || ev.DurationSeconds != 40 {
+		t.Errorf("segment_landed event = %+v, want segment landed at +40s", ev)
+	}
+
+	report, reportBody := trainLoopReport(t, loop)
+	responseBodies = append(responseBodies, reportBody)
+	if report.Target != loop.Target || len(report.Landed) != 1 || len(report.Voided) != 0 {
+		t.Fatalf("report = %+v, want one landed and no voided", report)
+	}
+	if landed := report.Landed[0]; landed.SegmentID != submit.SegmentID || landed.Tag != "loop-happy" || landed.Base != base || landed.Head != head || landed.LandedAt.IsZero() || landed.DurationSeconds != 40 {
+		t.Errorf("report landed = %+v, want landed segment %d", landed, submit.SegmentID)
+	}
+
+	loop.AssertNoCredentialLeak(responseBodies...)
+}
+
+// TestTrainHarnessClosedLoopCancel uses the session-default project resolution,
+// lands a first segment, then submits and cancels a second segment in flight to
+// prove voiding, next_base rollback and cleanup actions.
+func TestTrainHarnessClosedLoopCancel(t *testing.T) {
+	const project = "acme/cancel"
+	loop := NewTrainLoop(t, project).Start()
+	var responseBodies [][]byte
+
+	const branch1 = "train/main/seg-one"
+	head1, base1 := loop.CreateSegmentBranch(branch1, map[string]string{"one.txt": "one\n"})
+	check1 := loop.ScriptRequiredCheck("ci/unit", head1, branch1)
+	submit1Result := loop.Submit(TrainLoopSubmit{
+		Branch: branch1,
+		Head:   head1,
+		Base:   base1,
+		Tag:    "loop-first",
+	})
+	submit1Body := requireTrainOK(t, submit1Result, "train.submit first")
+	responseBodies = append(responseBodies, submit1Body)
+	submit1 := decodeLoopJSON[train.SubmitResponse](t, "train.submit first", submit1Body)
+	if submit1.SegmentID <= 0 || submit1.State != "accepted" || submit1.Position != 1 {
+		t.Fatalf("first submit = %+v, want accepted segment", submit1)
+	}
+	loop.Sync()
+	status, statusBody := trainLoopStatus(t, loop)
+	responseBodies = append(responseBodies, statusBody)
+	if len(status.Segments) != 1 || status.Segments[0].RequestedBy != loop.SessionName {
+		t.Fatalf("status after first submit = %+v, want checking segment with session default project", status)
+	}
+	if status.Segments[0].CheckPR == nil || *status.Segments[0].CheckPR <= 0 {
+		t.Fatalf("first segment check_pr = %v, want positive", status.Segments[0].CheckPR)
+	}
+	pr1 := *status.Segments[0].CheckPR
+	loop.Advance(20 * time.Second)
+	loop.Sync()
+	loop.CompleteCheck(check1, "success")
+	loop.Advance(20 * time.Second)
+	loop.Sync()
+	status, statusBody = trainLoopStatus(t, loop)
+	responseBodies = append(responseBodies, statusBody)
+	if status.TargetHead != head1 || status.NextBase != head1 || len(status.Segments) != 0 {
+		t.Fatalf("status after first landing = %+v, want head %q and no open segments", status, head1)
+	}
+	if got, ok := loop.Repo.RemoteHead(loop.Target); !ok || got != head1 {
+		t.Fatalf("remote target head after first landing = %q, %v, want %q", got, ok, head1)
+	}
+
+	const branch2 = "train/main/seg-two"
+	head2, base2 := loop.CreateSegmentBranch(branch2, map[string]string{"two.txt": "two\n"})
+	if base2 != head1 || head2 == "" || head2 == head1 {
+		t.Fatalf("second segment base=%q head=%q, want base %q and a new head", base2, head2, head1)
+	}
+	check2 := loop.ScriptRequiredCheck("ci/unit", head2, branch2)
+	submit2Result := loop.Submit(TrainLoopSubmit{
+		Branch: branch2,
+		Head:   head2,
+		Base:   base2,
+		Tag:    "loop-second",
+	})
+	submit2Body := requireTrainOK(t, submit2Result, "train.submit second")
+	responseBodies = append(responseBodies, submit2Body)
+	submit2 := decodeLoopJSON[train.SubmitResponse](t, "train.submit second", submit2Body)
+	if submit2.SegmentID <= submit1.SegmentID || submit2.State != "accepted" || submit2.Position != 1 {
+		t.Fatalf("second submit = %+v, want accepted segment after %d", submit2, submit1.SegmentID)
+	}
+	loop.Sync()
+	status, statusBody = trainLoopStatus(t, loop)
+	responseBodies = append(responseBodies, statusBody)
+	if len(status.Segments) != 1 || status.Segments[0].SegmentID != submit2.SegmentID || status.Segments[0].CheckPR == nil {
+		t.Fatalf("status after second submit = %+v, want checking segment %d with PR", status, submit2.SegmentID)
+	}
+	pr2 := *status.Segments[0].CheckPR
+	loop.Advance(20 * time.Second)
+	loop.Sync()
+	status, statusBody = trainLoopStatus(t, loop)
+	responseBodies = append(responseBodies, statusBody)
+	if len(status.Segments) != 1 || status.Segments[0].State != "checking" {
+		t.Fatalf("segments before cancel = %+v, want second segment still checking", status.Segments)
+	}
+
+	cancelResult := loop.Session.CallRaw("train.cancel", map[string]any{
+		"id":   submit2.SegmentID,
+		"body": map[string]any{"reason": "obsolete work", "requested_by": loop.SessionName},
+	})
+	cancelBody := requireTrainOK(t, cancelResult, "train.cancel")
+	responseBodies = append(responseBodies, cancelBody)
+	cancel := decodeLoopJSON[train.CancelResponse](t, "train.cancel", cancelBody)
+	if !slices.Equal(cancel.VoidedSegments, []int64{submit2.SegmentID}) || cancel.NextBase != head1 || cancel.Cursor <= submit2.Cursor {
+		t.Errorf("cancel response = %+v, want voided %d next_base %q cursor > %d", cancel, submit2.SegmentID, head1, submit2.Cursor)
+	}
+	loop.Sync()
+	status, statusBody = trainLoopStatus(t, loop)
+	responseBodies = append(responseBodies, statusBody)
+	if status.TargetHead != head1 || status.NextBase != head1 || len(status.Segments) != 0 {
+		t.Errorf("status after cancel = %+v, want target_head and next_base %q with no open segments", status, head1)
+	}
+	if got, ok := loop.Repo.RemoteHead(loop.Target); !ok || got != head1 {
+		t.Errorf("remote target head after cancel = %q, %v, want %q", got, ok, head1)
+	}
+	if got, ok := loop.Repo.RemoteHead(branch2); !ok || got != head2 {
+		t.Errorf("remote cancelled branch %q = %q, %v, want retained head %q", branch2, got, ok, head2)
+	}
+	prs := loop.Harness.GitHub().PullRequests(project)
+	if len(prs) != 2 || prs[0].Number != pr1 || prs[0].State != "closed" || prs[1].Number != pr2 || prs[1].State != "closed" {
+		t.Errorf("pull requests after cancel = %+v, want closed #%d and #%d", prs, pr1, pr2)
+	}
+	cancels := loopRequests(loop.Harness.GitHub(), http.MethodPost, fmt.Sprintf("/repos/%s/actions/runs/%d/cancel", project, check2.RunID))
+	if len(cancels) != 1 || !cancels[0].Modelled || cancels[0].Status != http.StatusAccepted {
+		t.Errorf("workflow run cancel requests = %+v, want one modelled 202", cancels)
+	}
+
+	events, eventsBody := trainLoopEvents(t, loop)
+	responseBodies = append(responseBodies, eventsBody)
+	assertTrainLoopEventEnvelope(t, loop.Target, events.Events)
+	assertTrainLoopEventTypes(t, events.Events, []string{
+		"segment_accepted", "run_started", "run_finished", "segment_passed", "segment_landed",
+		"segment_accepted", "run_started", "segment_voided",
+	})
+	secondAccepted := events.Events[5]
+	if secondAccepted.SegmentID != submit2.SegmentID || secondAccepted.Branch != branch2 || secondAccepted.Base != head1 || secondAccepted.Head != head2 || secondAccepted.Tag != "loop-second" || secondAccepted.RequestedBy != loop.SessionName {
+		t.Errorf("second segment_accepted = %+v, want segment %d", secondAccepted, submit2.SegmentID)
+	}
+	if ev := events.Events[6]; ev.SegmentID != submit2.SegmentID || ev.RunID != check2.RunID || ev.Trigger != "initial" || ev.StartedAt.IsZero() {
+		t.Errorf("second run_started = %+v, want run %d", ev, check2.RunID)
+	}
+	if ev := events.Events[7]; ev.SegmentID != submit2.SegmentID || ev.Branch != branch2 || ev.Head != head2 || ev.Reason != "cancelled" || ev.ReasonDetail != "obsolete work" || ev.By != loop.SessionName || ev.NextBase != head1 {
+		t.Errorf("segment_voided = %+v, want cancelled segment %d rolled back to %q", ev, submit2.SegmentID, head1)
+	}
+	if events.HasMore || events.NextCursor != events.Events[len(events.Events)-1].ID || status.Cursor != events.NextCursor {
+		t.Errorf("event cursor has_more=%v next_cursor=%d last=%d status_cursor=%d", events.HasMore, events.NextCursor, events.Events[len(events.Events)-1].ID, status.Cursor)
+	}
+
+	report, reportBody := trainLoopReport(t, loop)
+	responseBodies = append(responseBodies, reportBody)
+	if report.Target != loop.Target || len(report.Landed) != 1 || len(report.Voided) != 1 {
+		t.Fatalf("report = %+v, want one landed and one voided", report)
+	}
+	if landed := report.Landed[0]; landed.SegmentID != submit1.SegmentID || landed.Tag != "loop-first" || landed.Base != base1 || landed.Head != head1 {
+		t.Errorf("report landed = %+v, want first segment %d", landed, submit1.SegmentID)
+	}
+	if voided := report.Voided[0]; voided.SegmentID != submit2.SegmentID || voided.Tag != "loop-second" || voided.Reason != "cancelled" || voided.ReasonDetail != "obsolete work" || voided.VoidedAt.IsZero() {
+		t.Errorf("report voided = %+v, want second segment %d cancelled", voided, submit2.SegmentID)
+	}
+
+	loop.AssertNoCredentialLeak(responseBodies...)
+}
+
+// TestTrainHarnessClosedLoopMCPSurface checks the closed-loop session's MCP
+// names and display prefix, the absent legacy route and shared apperr project
+// scope errors over HTTP and MCP.
+func TestTrainHarnessClosedLoopMCPSurface(t *testing.T) {
+	const project = "acme/surface"
+	loop := NewTrainLoop(t, project).Start()
+	var responseBodies [][]byte
+
+	tools, err := loop.Session.Tools()
+	if err != nil {
+		t.Fatalf("list MCP tools: %v", err)
+	}
+	byName := make(map[string]Tool, len(tools))
+	for _, tool := range tools {
+		byName[tool.Name] = tool
+		if strings.Contains(tool.Name, "merge-train") {
+			t.Errorf("MCP tool %q exposes a legacy merge-train name", tool.Name)
+		}
+	}
+	manifest := loadTrainToolsManifest(t)
+	for _, entry := range manifest.Tools {
+		tool, ok := byName[entry.Name]
+		if !ok {
+			t.Errorf("MCP server has no manifest tool %q", entry.Name)
+			continue
+		}
+		validateToolProjectSchema(t, entry.Name, tool.InputSchema)
+		display := trainToolDisplayName(entry.Name)
+		if !strings.HasPrefix(display, "mcp__devflow__train_") {
+			t.Errorf("display name for %q = %q, want mcp__devflow__train_ prefix", entry.Name, display)
+		}
+		if strings.Contains(display, "merge-train") {
+			t.Errorf("display name for %q = %q exposes legacy prefix", entry.Name, display)
+		}
+	}
+	for _, absent := range []string{"train.watch", "train.event"} {
+		if _, ok := byName[absent]; ok {
+			t.Errorf("non-tool %q is listed by tools/list", absent)
+		}
+	}
+
+	status, body := trainLoopHTTPDo(t, http.MethodGet, loop.Harness.URL()+"/mcp/train", nil)
+	if status != http.StatusNotFound {
+		t.Errorf("GET /mcp/train = %d, want 404; body %s", status, body)
+	}
+	responseBodies = append(responseBodies, body)
+	jsonRPC := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
+	status, body = trainLoopHTTPDo(t, http.MethodPost, loop.Harness.URL()+"/mcp/train", jsonRPC)
+	if status != http.StatusNotFound {
+		t.Errorf("POST /mcp/train = %d, want 404; body %s", status, body)
+	}
+	responseBodies = append(responseBodies, body)
+
+	pauseBody := []byte(fmt.Sprintf(`{"reason":"scope probe","requested_by":%q}`, loop.SessionName))
+	pauseURL := loop.Harness.URL() + "/api/v1/trains/" + loop.Target + "/pause"
+	status, body = trainLoopHTTPDo(t, http.MethodPost, pauseURL, pauseBody)
+	if status != http.StatusBadRequest {
+		t.Errorf("POST pause without project or session = %d, want 400; body %s", status, body)
+	}
+	responseBodies = append(responseBodies, body)
+	assertTrainLoopSharedProblem(t, "pause without project", status, body, http.StatusBadRequest, apperr.InvalidArgument)
+
+	status, body = trainLoopHTTPDo(t, http.MethodPost, pauseURL+"?project="+url.QueryEscape("acme/unknown"), pauseBody)
+	if status != http.StatusNotFound {
+		t.Errorf("POST pause for unknown project = %d, want 404; body %s", status, body)
+	}
+	responseBodies = append(responseBodies, body)
+	assertTrainLoopSharedProblem(t, "pause unknown project", status, body, http.StatusNotFound, apperr.NotFound)
+
+	mcpPause := loop.Session.CallRaw("train.pause", map[string]any{
+		"target":  loop.Target,
+		"project": "acme/unknown",
+		"body":    map[string]any{"reason": "scope probe", "requested_by": loop.SessionName},
+	})
+	if mcpPause.Err != nil {
+		t.Fatalf("train.pause unknown project failed: %v", mcpPause.Err)
+	}
+	responseBodies = append(responseBodies, []byte(mcpPause.Body))
+	if mcpPause.Status != http.StatusNotFound || mcpPause.Code != string(apperr.NotFound) {
+		t.Errorf("train.pause unknown project status=%d code=%q, want 404 %q; body %s", mcpPause.Status, mcpPause.Code, apperr.NotFound, mcpPause.Body)
+	}
+	assertTrainLoopSharedProblem(t, "MCP pause unknown project", mcpPause.Status, []byte(mcpPause.Body), http.StatusNotFound, apperr.NotFound)
+
+	loop.AssertNoCredentialLeak(responseBodies...)
+}
+
+func decodeLoopJSON[T any](t testing.TB, label string, body []byte) T {
+	t.Helper()
+	var value T
+	if err := json.Unmarshal(body, &value); err != nil {
+		t.Fatalf("testkit: decoding %s body %s: %v", label, body, err)
+	}
+	return value
+}
+
+func trainLoopStatus(t *testing.T, loop *TrainLoop) (train.StatusResponse, []byte) {
+	t.Helper()
+	body := requireTrainOK(t, loop.Session.Call("train.status", map[string]any{"target": loop.Target}), "train.status")
+	return decodeLoopJSON[train.StatusResponse](t, "train.status", body), body
+}
+
+func trainLoopEvents(t *testing.T, loop *TrainLoop) (train.EventsResponse, []byte) {
+	t.Helper()
+	body := requireTrainOK(t, loop.Session.Call("train.events", map[string]any{
+		"target": loop.Target,
+		"since":  "0",
+		"limit":  "1000",
+	}), "train.events")
+	return decodeLoopJSON[train.EventsResponse](t, "train.events", body), body
+}
+
+func trainLoopReport(t *testing.T, loop *TrainLoop) (train.ReportResponse, []byte) {
+	t.Helper()
+	body := requireTrainOK(t, loop.Session.Call("train.report", map[string]any{
+		"target": loop.Target,
+		"limit":  "1000",
+	}), "train.report")
+	return decodeLoopJSON[train.ReportResponse](t, "train.report", body), body
+}
+
+func assertTrainLoopEventTypes(t *testing.T, events []train.Event, want []string) {
+	t.Helper()
+	got := make([]string, 0, len(events))
+	for _, event := range events {
+		got = append(got, event.Type)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("event types = %v, want %v", got, want)
+	}
+}
+
+func assertTrainLoopEventEnvelope(t *testing.T, target string, events []train.Event) {
+	t.Helper()
+	var previous int64
+	for index, event := range events {
+		if event.ID <= previous {
+			t.Errorf("event[%d] id = %d, want ascending above %d", index, event.ID, previous)
+		}
+		previous = event.ID
+		if event.Target != target {
+			t.Errorf("event[%d] target = %q, want %q", index, event.Target, target)
+		}
+		if event.SchemaVersion != 1 {
+			t.Errorf("event[%d] schema_version = %d, want 1", index, event.SchemaVersion)
+		}
+		if event.At.IsZero() {
+			t.Errorf("event[%d] at is zero", index)
+		}
+	}
+}
+
+func trainLoopHTTPDo(t *testing.T, method, rawURL string, body []byte) (int, []byte) {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequest(method, rawURL, reader)
+	if err != nil {
+		t.Fatalf("build %s %s: %v", method, rawURL, err)
+	}
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, rawURL, err)
+	}
+	defer resp.Body.Close()
+	responseBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read %s %s: %v", method, rawURL, err)
+	}
+	return resp.StatusCode, responseBody
+}
+
+func assertTrainLoopSharedProblem(t *testing.T, label string, status int, body []byte, wantStatus int, wantCode apperr.Code) {
+	t.Helper()
+	if status != wantStatus {
+		t.Errorf("%s status = %d, want %d; body %s", label, status, wantStatus, body)
+	}
+	var doc struct {
+		Type   string `json:"type"`
+		Title  string `json:"title"`
+		Status int    `json:"status"`
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatalf("%s problem body %s is not JSON: %v", label, body, err)
+	}
+	wantType := apperr.ProblemType(wantCode)
+	if doc.Type != wantType {
+		t.Errorf("%s problem type = %q, want %q", label, doc.Type, wantType)
+	}
+	if gotCode, ok := apperr.FromType(doc.Type); !ok || gotCode != wantCode {
+		t.Errorf("%s FromType(%q) = %q, %v, want %q", label, doc.Type, gotCode, ok, wantCode)
+	}
+	if doc.Status != wantStatus || doc.Title == "" || doc.Detail == "" {
+		t.Errorf("%s problem doc = %+v, want status %d, title and detail", label, doc, wantStatus)
+	}
+	if count := strings.Count(string(body), "urn:"); count != 1 {
+		t.Errorf("%s problem body has %d urn: occurrences, want only the devflow type; body %s", label, count, body)
+	}
+}
+
+func loopRequests(gh *FakeGitHub, method, path string) []fakegithub.Request {
+	var matches []fakegithub.Request
+	for _, request := range gh.Requests() {
+		if request.Method == method && request.Path == path {
+			matches = append(matches, request)
+		}
+	}
+	return matches
+}
