@@ -11,6 +11,7 @@ import (
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify"
+	"github.com/wangzw/devflow/internal/observe"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/stats"
@@ -27,6 +28,7 @@ type moduleConstructors struct {
 	notify    func(notify.Options) core.Module
 	reconcile func(reconcile.Options) core.Module
 	stats     func(stats.Options) core.Module
+	observe   func(observe.Options) core.Module
 	dashboard func(dashboard.Options) core.Module
 	webui     func(fs.FS) core.Module
 }
@@ -40,6 +42,7 @@ var defaultModuleConstructors = moduleConstructors{
 	notify:    notify.Module,
 	reconcile: reconcile.Module,
 	stats:     stats.Module,
+	observe:   observe.Module,
 	dashboard: dashboard.Module,
 	webui:     webui.New,
 }
@@ -52,6 +55,10 @@ var defaultModuleConstructors = moduleConstructors{
 // with its startup GitHub bootstrap running asynchronously so module start does
 // not wait on GitHub. When train.enabled is false (the default), the train
 // constructor is not called and the list is the pre-train baseline order.
+// When observe.enabled is true, the observe module is assembled between stats
+// and dashboard; when it is false (the default), the observe constructor is not
+// called, no observe or metrics surface is registered and the baseline module
+// list, startup order and stop order are unchanged.
 func DefaultModules(c Config, clk clock.Clock) []core.Module {
 	return buildDefaultModules(c, clk, defaultModuleConstructors)
 }
@@ -95,6 +102,18 @@ func buildDefaultModules(c Config, clk clock.Clock, ctors moduleConstructors) []
 		ctors.stats(stats.Options{
 			Clock: clk,
 		}),
+	)
+	if c.Observe.Enabled {
+		modules = append(modules, ctors.observe(observe.Options{
+			Enabled:        c.Observe.Enabled,
+			PageSize:       c.Observe.PageSize,
+			ReportWindow:   c.Observe.ReportWindow,
+			Metrics:        c.Observe.Metrics,
+			MetricsTimeout: c.Observe.MetricsTimeout,
+			Clock:          clk,
+		}))
+	}
+	modules = append(modules,
 		ctors.dashboard(dashboard.Options{
 			Clock: clk,
 		}),
