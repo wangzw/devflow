@@ -2,7 +2,7 @@
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const VIEW_WIDTH = 320;
-const VIEW_HEIGHT = 90;
+const VIEW_HEIGHT = 116;
 const PAD_LEFT = 30;
 const PAD_RIGHT = 12;
 const PAD_TOP = 22;
@@ -198,6 +198,7 @@ export function barChart(points, label, formatValue, options) {
       "data-value": rawValue(point.value),
       "data-label": labelText,
       "data-tooltip": tooltip,
+      "data-anchor-y": round(y),
     });
     hit.appendChild(el("title", {}, tooltip));
     svg.appendChild(hit);
@@ -477,6 +478,7 @@ function barRow(item, display, tooltip, exact, share) {
   node.className = "bar-row chart-row";
   node.tabIndex = -1;
   node.dataset.point = "";
+  node.dataset.tooltipAnchor = "row";
   if (item.key !== "") {
     node.dataset.key = item.key;
   }

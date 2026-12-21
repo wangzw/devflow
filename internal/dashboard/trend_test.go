@@ -474,7 +474,7 @@ func TestTrendAllZero(t *testing.T) {
 			t.Errorf("circle %d value = %q title = %q, want 0", i, circle.Value, circle.Title)
 		}
 	}
-	if firstY <= 0 || firstY >= 90 {
+	if firstY <= 0 || firstY >= 116 {
 		t.Errorf("baseline cy = %v, want inside the viewBox", firstY)
 	}
 	if !strings.Contains(got.AriaLabel, "Returns") || !strings.Contains(got.AriaLabel, "latest value 0") ||
@@ -777,6 +777,7 @@ type barHitInspect struct {
 	Label   string `json:"label"`
 	Tooltip string `json:"tooltip"`
 	Title   string `json:"title"`
+	AnchorY string `json:"anchorY"`
 }
 
 type barInspect struct {
@@ -841,7 +842,7 @@ func barChartExpr(t *testing.T, points []trendPoint, label string, options map[s
         width: node.getAttribute("width") ?? "", height: node.getAttribute("height") ?? "",
         date: node.getAttribute("data-date") ?? "", value: node.getAttribute("data-value") ?? "",
         label: node.getAttribute("data-label") ?? "", tooltip: node.getAttribute("data-tooltip") ?? "",
-        title: title ? title.textContent : "" };
+        title: title ? title.textContent : "", anchorY: node.getAttribute("data-anchor-y") ?? "" };
     }),
     texts: Array.from(svg.querySelectorAll("text")).map((node) => node.textContent),
     maxLabel: svg.querySelector(".trend-max-label")?.textContent ?? "",
@@ -909,6 +910,10 @@ func TestTrendBarChart(t *testing.T) {
 		if hit.Tooltip != wantTip || hit.Title != wantTip || hit.Label != fmt.Sprint(points[i].Value) {
 			t.Errorf("hit %d tooltip=%q title=%q label=%q, want %q", i, hit.Tooltip, hit.Title, hit.Label, wantTip)
 		}
+		anchorY := parseFloatAttr(t, "hit", "anchorY", hit.AnchorY)
+		if math.Abs(anchorY-got.Paths[i].Y) > 0.5 {
+			t.Errorf("hit %d anchorY = %v, want visual bar top %v", i, anchorY, got.Paths[i].Y)
+		}
 		parseFloatAttr(t, "hit", "x", hit.X)
 		parseFloatAttr(t, "hit", "y", hit.Y)
 		parseFloatAttr(t, "hit", "width", hit.Width)
@@ -944,6 +949,11 @@ func TestTrendBarChart(t *testing.T) {
 	if len(zeroGot.Hits) != 3 {
 		t.Errorf("all-zero hits = %d, want 3 for keyboard/pointer data", len(zeroGot.Hits))
 	}
+	for i, hit := range zeroGot.Hits {
+		if anchorY := parseFloatAttr(t, "hit", "anchorY", hit.AnchorY); anchorY <= 0 || anchorY >= 116 {
+			t.Errorf("all-zero hit %d anchorY = %v, want baseline inside viewBox", i, anchorY)
+		}
+	}
 	if zeroGot.AxisY1 == "" || !hasText(zeroGot.Texts, "0") {
 		t.Errorf("all-zero chart lost zero baseline: axis=%q texts=%v", zeroGot.AxisY1, zeroGot.Texts)
 	}
@@ -966,6 +976,101 @@ func TestTrendBarChart(t *testing.T) {
 	for _, hit := range gapGot.Hits {
 		if hit.Date == "2026-12-15" {
 			t.Error("null day received a bar hit")
+		}
+	}
+}
+
+type trendTooltipLayout struct {
+	Hidden         bool   `json:"hidden"`
+	Text           string `json:"text"`
+	Within         bool   `json:"within"`
+	OverlapsLabels bool   `json:"overlapsLabels"`
+	Labels         int    `json:"labels"`
+}
+
+type trendTooltipLayouts struct {
+	Bar  []trendTooltipLayout `json:"bar"`
+	Rows []trendTooltipLayout `json:"rows"`
+}
+
+// TestTrendTooltipClearOfLabels checks that bar chart and bar row tooltips stay
+// inside their plot and do not overlap axis, maximum, date or row labels.
+func TestTrendTooltipClearOfLabels(t *testing.T) {
+	t.Parallel()
+	ctx, _ := openTrendPage(t)
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1280, 800)); err != nil {
+		t.Fatalf("set viewport: %v", err)
+	}
+	got := evalValue[trendTooltipLayouts](t, ctx, `(async () => {
+  const { barChart, comparisonBars } = await import("/trend.js");
+  const host = document.createElement("article");
+  host.className = "item stats";
+  const makePlot = (node) => {
+    const figure = document.createElement("figure");
+    figure.className = "stat-chart";
+    const plot = document.createElement("div");
+    plot.className = "chart-plot";
+    plot.tabIndex = 0;
+    plot.append(node);
+    figure.append(plot);
+    return { figure, plot };
+  };
+  const bar = makePlot(barChart([
+    { date: "2026-12-14", value: 10 },
+    { date: "2026-12-15", value: 20 },
+    { date: "2026-12-16", value: 5 },
+  ], "Returns"));
+  const rows = makePlot(comparisonBars([
+    { label: "Unit (In progress → Submitted)", value: 1200, display: "median 1 hour · 12 times" },
+    { label: "Unit (Submitted → Approved)", value: 900, display: "median 30 minutes · 8 times" },
+  ]));
+  host.append(bar.figure, rows.figure);
+  document.querySelector("main").replaceChildren(host);
+  const overlaps = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 &&
+    a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+  const measure = (plot, point) => {
+    point.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    const tooltip = plot.querySelector(":scope > .chart-tooltip");
+    const plotRect = plot.getBoundingClientRect();
+    const tipRect = tooltip ? tooltip.getBoundingClientRect() : null;
+    const labels = Array.from(plot.querySelectorAll(
+      ".trend-label,.chart-empty,.bar-label,.bar-value,.bar-details,.chart-group-title",
+    )).filter((node) => {
+      const rect = node.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    });
+    const result = {
+      hidden: tooltip ? tooltip.hidden : true,
+      text: tooltip ? tooltip.textContent : "",
+      within: Boolean(plotRect && tipRect && tooltip && !tooltip.hidden &&
+        tipRect.left >= plotRect.left - 1 && tipRect.right <= plotRect.right + 1 &&
+        tipRect.top >= plotRect.top - 1 && tipRect.bottom <= plotRect.bottom + 1),
+      overlapsLabels: Boolean(tipRect && tooltip && !tooltip.hidden &&
+        labels.some((node) => overlaps(tipRect, node.getBoundingClientRect()))),
+      labels: labels.length,
+    };
+    point.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: null }));
+    return result;
+  };
+  return {
+    bar: Array.from(bar.plot.querySelectorAll("[data-point]")).map((point) => measure(bar.plot, point)),
+    rows: Array.from(rows.plot.querySelectorAll("[data-point]")).map((point) => measure(rows.plot, point)),
+  };
+})()`)
+	if len(got.Bar) != 3 {
+		t.Fatalf("bar tooltip results = %d, want 3", len(got.Bar))
+	}
+	for i, tip := range got.Bar {
+		if tip.Hidden || tip.Text == "" || !tip.Within || tip.OverlapsLabels || tip.Labels == 0 {
+			t.Errorf("bar tooltip %d = %+v, want visible, inside plot, clear of labels", i, tip)
+		}
+	}
+	if len(got.Rows) != 2 {
+		t.Fatalf("row tooltip results = %d, want 2", len(got.Rows))
+	}
+	for i, tip := range got.Rows {
+		if tip.Hidden || tip.Text == "" || !tip.Within || tip.OverlapsLabels || tip.Labels == 0 {
+			t.Errorf("row tooltip %d = %+v, want visible, inside plot, clear of labels", i, tip)
 		}
 	}
 }

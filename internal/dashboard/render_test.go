@@ -3711,12 +3711,13 @@ func TestRenderStatsKeyboardAndTooltip(t *testing.T) {
 	}
 
 	type tipState struct {
-		Hidden     bool   `json:"hidden"`
-		Text       string `json:"text"`
-		Active     int    `json:"active"`
-		ActiveDate string `json:"activeDate"`
-		WithinPlot bool   `json:"withinPlot"`
-		Style      bool   `json:"style"`
+		Hidden         bool   `json:"hidden"`
+		Text           string `json:"text"`
+		Active         int    `json:"active"`
+		ActiveDate     string `json:"activeDate"`
+		WithinPlot     bool   `json:"withinPlot"`
+		OverlapsLabels bool   `json:"overlapsLabels"`
+		Style          bool   `json:"style"`
 	}
 	ciPlot := `document.querySelector('#stats [data-focus-key="chart-plot:chart:example/app:ci"]')`
 	readTip := func(plotExpr string) tipState {
@@ -3730,12 +3731,20 @@ func TestRenderStatsKeyboardAndTooltip(t *testing.T) {
 			const within = Boolean(plotRect && tipRect && !tooltip.hidden &&
 				tipRect.left >= plotRect.left - 1 && tipRect.right <= plotRect.right + 1 &&
 				tipRect.top >= plotRect.top - 1 && tipRect.bottom <= plotRect.bottom + 1);
+			const overlapsLabels = Boolean(plot && tipRect && !tooltip.hidden &&
+				Array.from(plot.querySelectorAll('.trend-label,.chart-empty,.bar-label,.bar-value,.bar-details,.chart-group-title')).some((node) => {
+					const rect = node.getBoundingClientRect();
+					return rect.width > 0 && rect.height > 0 &&
+						tipRect.left < rect.right - 0.5 && rect.left < tipRect.right - 0.5 &&
+						tipRect.top < rect.bottom - 0.5 && rect.top < tipRect.bottom - 0.5;
+				}));
 			return {
 				hidden: tooltip ? tooltip.hidden : true,
 				text: tooltip ? tooltip.textContent : '',
 				active: plot ? plot.querySelectorAll('[data-point][data-active="true"]').length : 0,
 				activeDate: active ? (active.dataset.date || '') : '',
 				withinPlot: within,
+				overlapsLabels: overlapsLabels,
 				style: tooltip ? tooltip.hasAttribute('style') : false,
 			};
 		})()`, plotExpr))
@@ -3758,7 +3767,7 @@ func TestRenderStatsKeyboardAndTooltip(t *testing.T) {
 	press(ciPlot, "ArrowRight")
 	first := readTip(ciPlot)
 	if first.Hidden || first.Text != "2026-12-15: 10 minutes, 3 runs" || first.Active != 1 ||
-		first.ActiveDate != "2026-12-15" || !first.WithinPlot || !first.Style {
+		first.ActiveDate != "2026-12-15" || !first.WithinPlot || first.OverlapsLabels || !first.Style {
 		t.Errorf("CI first point tooltip = %+v", first)
 	}
 	press(ciPlot, "ArrowRight")
@@ -3786,39 +3795,80 @@ func TestRenderStatsKeyboardAndTooltip(t *testing.T) {
 	comparePlot := `document.querySelector('#stats [data-focus-key="chart-plot:chart:example/app:phase-compare"]')`
 	press(comparePlot, "ArrowRight")
 	firstCompare := evalValue[struct {
-		Hidden bool   `json:"hidden"`
-		Text   string `json:"text"`
-		Label  string `json:"label"`
-		Active int    `json:"active"`
+		Hidden         bool   `json:"hidden"`
+		Text           string `json:"text"`
+		Label          string `json:"label"`
+		Active         int    `json:"active"`
+		WithinPlot     bool   `json:"withinPlot"`
+		OverlapsLabels bool   `json:"overlapsLabels"`
 	}](t, ctx, fmt.Sprintf(`(() => {
 		const plot = %s;
 		const tooltip = plot ? plot.querySelector(':scope > .chart-tooltip') : null;
 		const active = plot ? plot.querySelector('[data-point][data-active="true"]') : null;
+		const plotRect = plot ? plot.getBoundingClientRect() : null;
+		const tipRect = tooltip ? tooltip.getBoundingClientRect() : null;
+		const within = Boolean(plotRect && tipRect && !tooltip.hidden &&
+			tipRect.left >= plotRect.left - 1 && tipRect.right <= plotRect.right + 1 &&
+			tipRect.top >= plotRect.top - 1 && tipRect.bottom <= plotRect.bottom + 1);
+		const overlaps = Boolean(plot && tipRect && !tooltip.hidden &&
+			Array.from(plot.querySelectorAll('.bar-label,.bar-value,.bar-details,.chart-group-title')).some((node) => {
+				const rect = node.getBoundingClientRect();
+				return rect.width > 0 && rect.height > 0 &&
+					tipRect.left < rect.right - 0.5 && rect.left < tipRect.right - 0.5 &&
+					tipRect.top < rect.bottom - 0.5 && rect.top < tipRect.bottom - 0.5;
+			}));
 		return {
 			hidden: tooltip ? tooltip.hidden : true,
 			text: tooltip ? tooltip.textContent : '',
 			label: active ? (active.dataset.label || '') : '',
 			active: plot ? plot.querySelectorAll('[data-point][data-active="true"]').length : 0,
+			withinPlot: within,
+			overlapsLabels: overlaps,
 		};
 	})()`, comparePlot))
 	if firstCompare.Hidden || firstCompare.Active != 1 || firstCompare.Label != "Unit (In progress → Submitted)" ||
-		!strings.Contains(firstCompare.Text, "median 1 hour · 12 times") {
+		!strings.Contains(firstCompare.Text, "median 1 hour · 12 times") ||
+		!firstCompare.WithinPlot || firstCompare.OverlapsLabels {
 		t.Errorf("phase compare first bar tooltip = %+v", firstCompare)
 	}
 	press(comparePlot, "ArrowRight")
 	secondCompare := evalValue[struct {
-		Label string `json:"label"`
-		Text  string `json:"text"`
+		Label          string `json:"label"`
+		Text           string `json:"text"`
+		WithinPlot     bool   `json:"withinPlot"`
+		OverlapsLabels bool   `json:"overlapsLabels"`
 	}](t, ctx, fmt.Sprintf(`(() => {
 		const plot = %s;
 		const active = plot ? plot.querySelector('[data-point][data-active="true"]') : null;
 		const tooltip = plot ? plot.querySelector(':scope > .chart-tooltip') : null;
-		return {label: active ? (active.dataset.label || '') : '', text: tooltip ? tooltip.textContent : ''};
+		const plotRect = plot ? plot.getBoundingClientRect() : null;
+		const tipRect = tooltip ? tooltip.getBoundingClientRect() : null;
+		const within = Boolean(plotRect && tipRect && !tooltip.hidden &&
+			tipRect.left >= plotRect.left - 1 && tipRect.right <= plotRect.right + 1 &&
+			tipRect.top >= plotRect.top - 1 && tipRect.bottom <= plotRect.bottom + 1);
+		const overlaps = Boolean(plot && tipRect && !tooltip.hidden &&
+			Array.from(plot.querySelectorAll('.bar-label,.bar-value,.bar-details,.chart-group-title')).some((node) => {
+				const rect = node.getBoundingClientRect();
+				return rect.width > 0 && rect.height > 0 &&
+					tipRect.left < rect.right - 0.5 && rect.left < tipRect.right - 0.5 &&
+					tipRect.top < rect.bottom - 0.5 && rect.top < tipRect.bottom - 0.5;
+			}));
+		return {label: active ? (active.dataset.label || '') : '', text: tooltip ? tooltip.textContent : '', withinPlot: within, overlapsLabels: overlaps};
 	})()`, comparePlot))
-	if secondCompare.Label != "Unit (Submitted → Approved)" || !strings.Contains(secondCompare.Text, "median 30 minutes · 8 times") {
+	if secondCompare.Label != "Unit (Submitted → Approved)" || !strings.Contains(secondCompare.Text, "median 30 minutes · 8 times") ||
+		!secondCompare.WithinPlot || secondCompare.OverlapsLabels {
 		t.Errorf("phase compare second bar = %+v", secondCompare)
 	}
 	press(comparePlot, "Escape")
+
+	returnedPlot := `document.querySelector('#stats [data-focus-key="chart-plot:chart:example/app:returned"]')`
+	press(returnedPlot, "End")
+	returnedTip := readTip(returnedPlot)
+	if returnedTip.Hidden || returnedTip.Active != 1 || returnedTip.ActiveDate != "2026-12-17" ||
+		!returnedTip.WithinPlot || returnedTip.OverlapsLabels {
+		t.Errorf("returns bar chart tooltip = %+v", returnedTip)
+	}
+	press(returnedPlot, "Escape")
 
 	evalValue[bool](t, ctx, `(() => {
 		window.__chartFetchCalls = 0;
