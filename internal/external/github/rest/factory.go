@@ -59,9 +59,7 @@ func New(cfg Config) (Factory, error) {
 		recorder:       resolved.recorder,
 	}
 	noRedirect := *resolved.httpClient
-	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
+	noRedirect.CheckRedirect = noAutoRedirect
 	f.noRedirectClient = &noRedirect
 	return f, nil
 }
