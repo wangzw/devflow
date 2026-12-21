@@ -49,6 +49,126 @@ const ANOMALY_KIND_NAMES = {
   "wait-overdue": "waiting longer than the time limit",
 };
 
+const ANOMALY_KIND_ACTIONS = {
+  "issue-unrecorded": {
+    next: "Record the issue as a task, or have the architect confirm it is not work.",
+    close: "The issue is recorded or has a recorded item.",
+  },
+  "issue-closed-early": {
+    next: "Reopen the issue or complete the recorded item.",
+    close: "The issue matches the item state.",
+  },
+  "issue-left-open": {
+    next: "Close the issue or record the next allowed step.",
+    close: "The issue is closed or the item continues.",
+  },
+  "issue-state-mismatch": {
+    next: "Update the issue status labels to match the ledger.",
+    close: "Issue labels match the recorded status.",
+  },
+  "issue-reopened": {
+    next: "Record the reopened work or close the issue.",
+    close: "The reopened issue is recorded or closed.",
+  },
+  "ref-unrecorded": {
+    next: "Record the branch, worktree or pull request, or delete it.",
+    close: "The ref is recorded by a started or boarded event.",
+  },
+  "ref-left-behind": {
+    next: "Delete the unused branch, worktree or pull request.",
+    close: "The leftover ref no longer exists.",
+  },
+  "commits-after-submit": {
+    next: "Stop adding commits and resubmit, or restore the submitted commit.",
+    close: "The branch tip matches the submitted or approved commit.",
+  },
+  "branch-missing": {
+    next: "Restore the work branch or correct the recorded branch.",
+    close: "The recorded branch exists again.",
+  },
+  "landed-commit-missing": {
+    next: "Restore the landed commit on the target branch or correct the record.",
+    close: "The landed commit is on the target branch.",
+  },
+  "target-commit-unrecorded": {
+    next: "Attribute the target commit to a registered segment or record its landing.",
+    close: "The commit belongs to a recorded segment or landing.",
+  },
+  "dependency-never-met": {
+    next: "Drop or fix the dependency.",
+    close: "The dependency can be met or is removed.",
+  },
+  overdue: {
+    next: "Complete the expected event or report the blocker.",
+    close: "The expected event is recorded or the item ends.",
+  },
+  "previous-mismatch": {
+    next: "Correct the event order or record the missing previous event.",
+    close: "The event follows an allowed previous event.",
+  },
+  "commit-mismatch": {
+    next: "Align the recorded commit with the previous event.",
+    close: "The commit matches under the same-commit rule.",
+  },
+  "approval-content-changed": {
+    next: "Re-approve the changed segment or restore the approved tree.",
+    close: "The boarded segment matches the approved tree.",
+  },
+  "condition-unmet": {
+    next: "Meet the condition or withdraw the event.",
+    close: "The condition holds at the recorded event.",
+  },
+  "content-incorrect": {
+    next: "Correct or complete the reported content.",
+    close: "The reported content matches the ledger.",
+  },
+  "over-limit": {
+    next: "Split the unit or explain why the split is not needed.",
+    close: "The unit fits the size limit or its explanation is recorded.",
+  },
+  "wait-conflict-ended": {
+    next: "Resolve or end the conflict wait.",
+    close: "The wait ends or the waited item is no longer conflicting.",
+  },
+  "wait-load-idle": {
+    next: "Start a unit or end the load wait.",
+    close: "A unit is in progress or the wait ends.",
+  },
+  "wait-overdue": {
+    next: "Answer or end the wait, or explain the delay.",
+    close: "The wait ends.",
+  },
+  "external-unreadable": {
+    next: "Restore external access or check credentials.",
+    close: "The external source becomes readable.",
+  },
+  "rules-invalid": {
+    next: "Fix the project rules file.",
+    close: "The rules file parses and validates.",
+  },
+  "origin-conflict": {
+    next: "Record the correct introduced-by units or explain the conflict.",
+    close: "The recorded origin matches the code trace.",
+  },
+  "origin-unrecorded": {
+    next: "Record which units introduced the bug.",
+    close: "The bug-fix unit has a recorded introduced-by.",
+  },
+  "origin-unknown": {
+    next: "Determine the introduced-by before submitting.",
+    close: "The introduced-by is recorded or resolved.",
+  },
+};
+
+const ANOMALY_NOTE =
+  "These anomalies are handled by agent sessions, not by you. Unassigned anomalies wait for a session to pick them up.";
+const ANOMALY_NEXT_FALLBACK = "Have the responsible session inspect the anomaly.";
+const ANOMALY_CLOSE_FALLBACK = "The anomaly clears or is dismissed with a reason.";
+const ANOMALY_UNASSIGNED_NEXT = "Assign an owner or assignee session to handle it.";
+const ANOMALY_IMPROVEMENT_FALLBACK = "No repeated dismissal signal.";
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
 const DECISION_FILTERS = [
   { key: "all", label: "All" },
   { key: "user", label: "User" },
@@ -212,16 +332,446 @@ function renderNeeds(body, data, nowParsed, project) {
 }
 
 function renderAnomalies(body, data, nowParsed, project) {
-  body.append(makeElement("p", "anomalies-note", "These anomalies are handled by agent sessions, not by you."));
+  body.append(makeElement("p", "anomalies-note", ANOMALY_NOTE));
   const anomalies = validItems(data.anomalies).filter((entry) => matchesProject(entry, project));
+  const summary = anomalySummaryView(data.anomaly_summary);
+  if (summary !== null && (anomalies.length > 0 || anomalySummaryNonZero(summary))) {
+    body.append(anomalySummaryNode(summary));
+  }
   if (anomalies.length === 0) {
     appendEmpty(body, "No anomalies.");
-    return 0;
+    return anomalySectionCount(summary, anomalies);
   }
+  const sessions = validItems(data.sessions);
+  const groups = buildAnomalyGroups(anomalies);
+  for (const group of groups) {
+    body.append(anomalyGroupNode(group, nowParsed, sessions, summary));
+  }
+  return anomalySectionCount(summary, anomalies);
+}
+
+function anomalyKindLabel(kind) {
+  const text = textOf(kind);
+  return ANOMALY_KIND_NAMES[text] || fallbackText(text, "Anomaly");
+}
+
+function anomalySummaryView(value) {
+  const summary = objectItem(value);
+  if (summary === null) {
+    return null;
+  }
+  const active = numericOrNull(summary.active);
+  const windows = objectItem(summary.windows);
+  if (active === null || windows === null) {
+    return null;
+  }
+  const days7 = anomalyWindowView(windows["7d"]);
+  const days30 = anomalyWindowView(windows["30d"]);
+  if (days7 === null || days30 === null) {
+    return null;
+  }
+  if (!Array.isArray(summary.improvement_signals) || !Array.isArray(summary.active_details)) {
+    return null;
+  }
+  const improvementSignals = [];
+  for (const entry of validItems(summary.improvement_signals)) {
+    const reason = textOf(entry.reason);
+    const dismissed = numericOrNull(entry.dismissed);
+    if (reason === "" || dismissed === null) {
+      continue;
+    }
+    improvementSignals.push({ reason, dismissed, kinds: anomalyKindList(entry.kinds) });
+  }
+  const activeDetails = new Map();
+  for (const entry of validItems(summary.active_details)) {
+    const id = textOf(entry.id);
+    if (id === "") {
+      continue;
+    }
+    activeDetails.set(id, {
+      recurrence: nonNegativeCount(entry.recurrence),
+      relatedDismissReason: textOf(entry.related_dismiss_reason),
+      relatedDismissCount: nonNegativeCount(entry.related_dismiss_count),
+      improvementReason: textOf(entry.improvement_reason),
+      improvementDismissed: nonNegativeCount(entry.improvement_dismissed),
+    });
+  }
+  return {
+    active,
+    windows: { "7d": days7, "30d": days30 },
+    improvementSignals,
+    activeDetails,
+  };
+}
+
+function anomalyWindowView(value) {
+  const window = objectItem(value);
+  if (window === null) {
+    return null;
+  }
+  const raised = numericOrNull(window.raised);
+  const cleared = numericOrNull(window.cleared);
+  const dismissed = numericOrNull(window.dismissed);
+  const recurring = numericOrNull(window.recurring);
+  if (raised === null || cleared === null || dismissed === null || recurring === null) {
+    return null;
+  }
+  if (!Array.isArray(window.by_kind) || !Array.isArray(window.top_dismiss_reasons)) {
+    return null;
+  }
+  const byKind = [];
+  for (const entry of validItems(window.by_kind)) {
+    const kind = textOf(entry.kind);
+    if (kind === "") {
+      continue;
+    }
+    byKind.push({
+      kind,
+      raised: nonNegativeCount(entry.raised),
+      cleared: nonNegativeCount(entry.cleared),
+      dismissed: nonNegativeCount(entry.dismissed),
+      recurring: nonNegativeCount(entry.recurring),
+    });
+  }
+  const topDismissReasons = [];
+  for (const entry of validItems(window.top_dismiss_reasons)) {
+    const reason = textOf(entry.reason);
+    if (reason === "") {
+      continue;
+    }
+    topDismissReasons.push({ reason, dismissed: nonNegativeCount(entry.dismissed) });
+  }
+  return { raised, cleared, dismissed, recurring, byKind, topDismissReasons };
+}
+
+function anomalyKindList(value) {
+  return asArray(value)
+    .map((entry) => textOf(entry))
+    .filter((entry) => entry !== "");
+}
+
+function nonNegativeCount(value) {
+  const number = numericOrNull(value);
+  return number === null || number < 0 ? 0 : number;
+}
+
+function anomalySummaryNonZero(summary) {
+  const windows = [summary.windows["7d"], summary.windows["30d"]];
+  if (summary.active > 0) {
+    return true;
+  }
+  if (
+    windows.some(
+      (window) => window.raised > 0 || window.cleared > 0 || window.dismissed > 0 || window.recurring > 0,
+    )
+  ) {
+    return true;
+  }
+  return summary.improvementSignals.length > 0 || summary.activeDetails.size > 0;
+}
+
+function anomalySectionCount(summary, anomalies) {
+  if (summary === null) {
+    return anomalies.length;
+  }
+  const days7 = summary.windows["7d"];
+  if (
+    summary.active === 0 &&
+    days7.raised === 0 &&
+    days7.cleared === 0 &&
+    days7.dismissed === 0 &&
+    days7.recurring === 0
+  ) {
+    return "(0)";
+  }
+  const parts = [`active ${summary.active}`];
+  if (days7.cleared + days7.dismissed > 0) {
+    parts.push(`7d cleared ${days7.cleared}, dismissed ${days7.dismissed}`);
+  }
+  if (days7.raised > 0 && days7.byKind.length > 0) {
+    const main = mainRaisedAnomalyKind(days7.byKind);
+    if (main !== null) {
+      parts.push(`main ${anomalyKindLabel(main)}`);
+    }
+  }
+  return `(${parts.join(" · ")})`;
+}
+
+function mainRaisedAnomalyKind(byKind) {
+  let best = null;
+  for (const entry of byKind) {
+    if (
+      best === null ||
+      entry.raised > best.raised ||
+      (entry.raised === best.raised && compareText(entry.kind, best.kind) < 0)
+    ) {
+      best = entry;
+    }
+  }
+  return best === null ? null : best.kind;
+}
+
+function anomalySummaryNode(summary) {
+  const node = makeElement("section", "anomaly-summary");
+  node.append(makeElement("h3", "anomaly-summary-title", "Convergence"));
+  node.append(anomalyWindowNode("7d", "Last 7 days", summary.windows["7d"]));
+  node.append(anomalyWindowNode("30d", "Last 30 days", summary.windows["30d"]));
+  const signalsBlock = makeElement("div", "improvement-signals-block");
+  signalsBlock.append(makeElement("h4", "", "Rule improvement signals"));
+  const signals = makeElement("div", "improvement-signals");
+  if (summary.improvementSignals.length === 0) {
+    signals.append(makeElement("p", "improvement-none", ANOMALY_IMPROVEMENT_FALLBACK));
+  } else {
+    for (const signal of summary.improvementSignals) {
+      const kinds = signal.kinds.map(anomalyKindLabel).join(", ");
+      signals.append(
+        makeElement(
+          "p",
+          "improvement-signal multiline",
+          `Reason "${signal.reason}": ${signal.dismissed} dismissals (${kinds})`,
+        ),
+      );
+    }
+  }
+  signalsBlock.append(signals);
+  node.append(signalsBlock);
+  return node;
+}
+
+function anomalyWindowNode(key, title, window) {
+  const node = makeElement("section", "anomaly-window");
+  node.dataset.window = key;
+  node.append(makeElement("h4", "anomaly-window-title", title));
+  const totals = makeElement("div", "window-totals");
+  for (const [label, className, value] of [
+    ["Raised", "window-raised", window.raised],
+    ["Cleared", "window-cleared", window.cleared],
+    ["Dismissed", "window-dismissed", window.dismissed],
+    ["Recurring", "window-recurring", window.recurring],
+  ]) {
+    const stat = makeElement("span", "window-stat");
+    stat.append(
+      makeElement("span", "window-label", label),
+      document.createTextNode(" "),
+      makeElement("span", className, String(value)),
+    );
+    totals.append(stat);
+  }
+  node.append(totals);
+  const kindList = makeElement("div", "anomaly-kind-list");
+  if (window.byKind.length === 0) {
+    kindList.append(makeElement("p", "kind-none", "None"));
+  } else {
+    for (const row of window.byKind) {
+      const kindRow = makeElement("div", "kind-row");
+      setData(kindRow, "kind", row.kind);
+      kindRow.append(
+        makeElement("span", "kind-name", anomalyKindLabel(row.kind)),
+        document.createTextNode(" "),
+        makeElement(
+          "span",
+          "kind-values",
+          `Raised ${row.raised} · Cleared ${row.cleared} · Dismissed ${row.dismissed} · Recurring ${row.recurring}`,
+        ),
+      );
+      kindList.append(kindRow);
+    }
+  }
+  node.append(kindList);
+  node.append(makeElement("h4", "", "Top dismiss reasons"));
+  const reasons = makeElement("div", "top-reasons");
+  if (window.topDismissReasons.length === 0) {
+    reasons.append(makeElement("p", "top-reason-none", "None"));
+  } else {
+    for (const row of window.topDismissReasons) {
+      reasons.append(makeElement("p", "top-reason multiline", `${row.reason} (${row.dismissed})`));
+    }
+  }
+  node.append(reasons);
+  return node;
+}
+
+function normalizedRecipients(entry) {
+  return asArray(entry.recipients)
+    .map((recipient) => textOf(recipient))
+    .filter((recipient) => recipient !== "")
+    .sort(compareText);
+}
+
+function buildAnomalyGroups(anomalies) {
+  const groupsByKey = new Map();
   for (const entry of anomalies) {
-    body.append(anomalyCard(entry, nowParsed));
+    const project = textOf(entry.project);
+    const kind = textOf(entry.kind);
+    const recipients = normalizedRecipients(entry);
+    const recipientKey = recipients.length > 0 ? recipients.join(",") : "unassigned";
+    const key = `anomaly-group:${project}:${kind}:${recipientKey}`;
+    let group = groupsByKey.get(key);
+    if (!group) {
+      group = { key, project, kind, recipients, recipientKey, entries: [] };
+      groupsByKey.set(key, group);
+    }
+    group.entries.push(entry);
   }
-  return anomalies.length;
+  const groups = Array.from(groupsByKey.values());
+  for (const group of groups) {
+    group.cards = dedupeAnomalyCards(group);
+    group.oldestMs = earliestSinceMs(group.entries);
+  }
+  groups.sort(compareAnomalyGroups);
+  return groups;
+}
+
+function dedupeAnomalyCards(group) {
+  const cardsByKey = new Map();
+  for (const entry of group.entries) {
+    const item = objectItem(entry.item);
+    const itemID = item && textOf(item.id) !== "" ? textOf(item.id) : "none";
+    const key = [
+      group.project,
+      group.kind,
+      group.recipients.join(","),
+      itemID,
+      textOf(entry.text),
+    ].join("\u0000");
+    let card = cardsByKey.get(key);
+    if (!card) {
+      card = { entry, project: group.project, kind: group.kind, recipients: group.recipients, entries: [] };
+      cardsByKey.set(key, card);
+    }
+    card.entries.push(entry);
+  }
+  const cards = Array.from(cardsByKey.values());
+  for (const card of cards) {
+    card.ids = card.entries.map((entry) => textOf(entry.id)).filter((id) => id !== "");
+    card.ids.sort(compareAnomalyIDs);
+    card.id = card.ids.length > 0 ? card.ids[0] : "";
+    card.sinceMs = earliestSinceMs(card.entries);
+    card.since = earliestSince(card.entries);
+  }
+  cards.sort(compareAnomalyCards);
+  return cards;
+}
+
+function entrySinceMs(entry) {
+  const parsed = parseRfc3339(entry.since);
+  return parsed === null ? null : parsed.ms;
+}
+
+function earliestSinceMs(entries) {
+  let earliest = null;
+  for (const entry of entries) {
+    const ms = entrySinceMs(entry);
+    if (ms !== null && (earliest === null || ms < earliest)) {
+      earliest = ms;
+    }
+  }
+  return earliest;
+}
+
+function earliestSince(entries) {
+  let earliestMs = null;
+  let value = null;
+  for (const entry of entries) {
+    const ms = entrySinceMs(entry);
+    if (ms !== null && (earliestMs === null || ms < earliestMs)) {
+      earliestMs = ms;
+      value = entry.since;
+    }
+  }
+  if (earliestMs !== null) {
+    return value;
+  }
+  return entries.length > 0 ? entries[0].since : null;
+}
+
+function compareAnomalyIDs(a, b) {
+  const left = numericOrNull(a);
+  const right = numericOrNull(b);
+  if (left !== null && right !== null && left !== right) {
+    return left - right;
+  }
+  return compareText(a, b);
+}
+
+function compareAnomalyCards(a, b) {
+  if (a.sinceMs !== null && b.sinceMs !== null && a.sinceMs !== b.sinceMs) {
+    return a.sinceMs - b.sinceMs;
+  }
+  if (a.sinceMs !== null && b.sinceMs === null) {
+    return -1;
+  }
+  if (a.sinceMs === null && b.sinceMs !== null) {
+    return 1;
+  }
+  return compareAnomalyIDs(a.id, b.id);
+}
+
+function compareAnomalyGroups(a, b) {
+  if (a.oldestMs !== null && b.oldestMs !== null && a.oldestMs !== b.oldestMs) {
+    return a.oldestMs - b.oldestMs;
+  }
+  if (a.oldestMs !== null && b.oldestMs === null) {
+    return -1;
+  }
+  if (a.oldestMs === null && b.oldestMs !== null) {
+    return 1;
+  }
+  const byProject = compareText(a.project, b.project);
+  if (byProject !== 0) {
+    return byProject;
+  }
+  const byKind = compareText(a.kind, b.kind);
+  if (byKind !== 0) {
+    return byKind;
+  }
+  return compareText(a.recipientKey, b.recipientKey);
+}
+
+function anomalyGroupNode(group, nowParsed, sessions, summary) {
+  const details = keyedDetails("anomaly-group", group.key);
+  setData(details, "project", group.project);
+  setData(details, "kind", group.kind);
+  setData(details, "recipients", group.recipientKey);
+  const header = keyedSummaryNode(group.key, "anomaly-group-summary");
+  const appendPart = (node) => {
+    if (header.childNodes.length > 0) {
+      header.append(document.createTextNode(" "));
+    }
+    header.append(node);
+  };
+  appendPart(projectSpan(group.project));
+  appendPart(makeElement("span", "kind-tag anomaly-tag multiline", `Anomaly: ${anomalyKindLabel(group.kind)}`));
+  appendPart(makeElement("span", "anomaly-group-count", `${group.entries.length} active`));
+  appendPart(
+    makeElement(
+      "span",
+      "anomaly-group-recipients",
+      group.recipients.length > 0 ? `Handled by ${group.recipients.join(", ")}` : "Unassigned",
+    ),
+  );
+  appendPart(
+    makeElement("span", "anomaly-group-age", `oldest ${ageGradeForMs(nowParsed, group.oldestMs)}`),
+  );
+  details.append(header);
+  for (const card of group.cards) {
+    details.append(anomalyCard(card, nowParsed, sessions, summary));
+  }
+  return details;
+}
+
+function ageGradeForMs(nowParsed, sinceMs) {
+  if (!nowParsed || sinceMs === null) {
+    return "unknown";
+  }
+  const elapsed = nowParsed.ms - sinceMs;
+  if (elapsed < HOUR_MS) {
+    return "fresh";
+  }
+  if (elapsed < DAY_MS) {
+    return "aging";
+  }
+  return "stalled";
 }
 
 function waitingCard(entry, nowParsed) {
@@ -252,30 +802,157 @@ function waitingCard(entry, nowParsed) {
   return article;
 }
 
-function anomalyCard(entry, nowParsed) {
+function anomalyCard(card, nowParsed, sessions, summary) {
+  const entry = card.entry;
   const article = makeElement("article", "item anomaly");
-  setData(article, "id", entry.id);
-  setData(article, "project", entry.project);
-  const recipients = asArray(entry.recipients)
-    .map((recipient) => textOf(recipient))
-    .filter((text) => text !== "")
-    .join(", ");
-  const status = recipients === "" ? "Active, no session assigned yet" : "Active, handled by session";
+  setData(article, "id", card.id !== "" ? card.id : entry.id);
+  setData(article, "project", card.project);
+  if (card.ids.length > 0) {
+    article.dataset.anomalyIds = card.ids.join(",");
+  }
+  const hasRecipients = card.recipients.length > 0;
+  const status = hasRecipients ? "Active, handled by session" : "Active, no session assigned yet";
   const meta = makeElement("div", "meta");
-  meta.append(projectSpan(entry.project));
-  const kind = ANOMALY_KIND_NAMES[entry.kind] || fallbackText(entry.kind, "Anomaly");
-  meta.append(makeElement("span", "kind-tag anomaly-tag multiline", `Anomaly: ${kind}`));
+  meta.append(projectSpan(card.project));
+  meta.append(makeElement("span", "kind-tag anomaly-tag multiline", `Anomaly: ${anomalyKindLabel(card.kind)}`));
   meta.append(makeElement("span", "agent-status", status));
+  if (!hasRecipients) {
+    meta.append(makeElement("span", "unassigned-marker", "Unassigned"));
+  }
   article.append(meta);
   article.append(makeElement("p", "text multiline", fallbackText(entry.text, "No description")));
   const fields = makeElement("dl", "fields");
   appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
-  appendFieldText(fields, "Handled by", recipients, "recipients multiline", "None");
-  const elapsed = elapsedSeconds(nowParsed, entry.since);
-  const since = elapsed === null ? "Discovery time unknown" : `discovered ${formatDuration(elapsed)} ago`;
-  appendFieldText(fields, "Discovered", since, "since", since);
+  appendFieldText(fields, "Handled by", card.recipients.join(", "), "recipients multiline", "None");
+  appendFieldText(
+    fields,
+    "Last recorded",
+    lastRecordedText(card.recipients, sessions),
+    "last-recorded multiline",
+    "None",
+  );
+  const elapsed = elapsedSeconds(nowParsed, card.since);
+  const discovered = elapsed === null ? "Discovery time unknown" : `discovered ${formatDuration(elapsed)} ago`;
+  appendFieldText(fields, "Discovered", discovered, "since", discovered);
+  appendAgeGradeField(fields, ageGradeForMs(nowParsed, card.sinceMs));
+  appendFieldText(fields, "Next step", nextStepText(card.kind, hasRecipients), "next-step multiline", "None");
+  appendFieldText(fields, "Close when", closeWhenText(card.kind), "close-when multiline", "None");
+  const detail = cardDetail(card, summary);
+  appendFieldText(
+    fields,
+    "Recurrence",
+    recurrenceText(detail.recurrence),
+    "recurrence",
+    "First occurrence",
+  );
+  appendFieldText(
+    fields,
+    "Related dismiss reason",
+    relatedDismissText(detail.related),
+    "related-dismiss-reason multiline",
+    "None",
+  );
+  appendFieldText(
+    fields,
+    "Improvement tracker",
+    improvementTrackerText(detail.improvement),
+    "improvement-tracker multiline",
+    ANOMALY_IMPROVEMENT_FALLBACK,
+  );
   article.append(fields);
   return article;
+}
+
+function appendAgeGradeField(dl, grade) {
+  const row = makeElement("div", "field");
+  row.append(makeElement("dt", "", "Age grade"));
+  const dd = makeElement("dd", "age-grade", grade);
+  setData(dd, "age", grade);
+  row.append(dd);
+  dl.append(row);
+}
+
+function lastRecordedText(recipients, sessions) {
+  if (recipients.length === 0) {
+    return "";
+  }
+  const byName = new Map();
+  for (const session of validItems(sessions)) {
+    const name = textOf(session.name);
+    if (name !== "" && !byName.has(name)) {
+      byName.set(name, session);
+    }
+  }
+  return recipients
+    .map((name) => {
+      const session = byName.get(name);
+      if (session === undefined) {
+        return `${name}: Activity unknown`;
+      }
+      return `${name}: ${formatLocalTime(session.last_recorded, "Never")}`;
+    })
+    .join("; ");
+}
+
+function nextStepText(kind, hasRecipients) {
+  if (!hasRecipients) {
+    return ANOMALY_UNASSIGNED_NEXT;
+  }
+  const action = ANOMALY_KIND_ACTIONS[textOf(kind)];
+  return action ? action.next : ANOMALY_NEXT_FALLBACK;
+}
+
+function closeWhenText(kind) {
+  const action = ANOMALY_KIND_ACTIONS[textOf(kind)];
+  return action ? action.close : ANOMALY_CLOSE_FALLBACK;
+}
+
+function cardDetail(card, summary) {
+  const result = { recurrence: 0, related: null, improvement: null };
+  if (summary === null) {
+    return result;
+  }
+  for (const entry of card.entries) {
+    const detail = summary.activeDetails.get(textOf(entry.id));
+    if (detail === undefined) {
+      continue;
+    }
+    result.recurrence = Math.max(result.recurrence, detail.recurrence);
+    if (
+      result.related === null &&
+      detail.relatedDismissReason !== "" &&
+      detail.relatedDismissCount > 0
+    ) {
+      result.related = detail;
+    }
+    if (result.improvement === null && detail.improvementReason !== "") {
+      result.improvement = detail;
+    }
+  }
+  return result;
+}
+
+function recurrenceText(count) {
+  if (!(count > 0)) {
+    return "First occurrence";
+  }
+  return `Recurred ${count} ${plural(count, "time")}`;
+}
+
+function relatedDismissText(detail) {
+  if (detail === null) {
+    return "None";
+  }
+  const count = detail.relatedDismissCount;
+  return `${detail.relatedDismissReason} (${count} ${plural(count, "dismissal")})`;
+}
+
+function improvementTrackerText(detail) {
+  if (detail === null) {
+    return ANOMALY_IMPROVEMENT_FALLBACK;
+  }
+  const count = detail.improvementDismissed;
+  return `Rule improvement candidate: reason "${detail.improvementReason}" dismissed ${count} ${plural(count, "time")}`;
 }
 
 function renderTasks(body, data, nowParsed, project) {

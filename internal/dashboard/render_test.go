@@ -278,7 +278,7 @@ func TestRenderWalkthrough(t *testing.T) {
 	if n := countNodes(t, ctx, "#needs .anomaly"); n != 0 {
 		t.Errorf("#needs anomaly cards = %d, want 0", n)
 	}
-	assertContains(t, queryText(t, ctx, "#anomalies"), "These anomalies are handled by agent sessions, not by you.", "Agent anomalies")
+	assertContains(t, queryText(t, ctx, "#anomalies"), homepageAnomalyNote, "Agent anomalies")
 
 	stats := queryText(t, ctx, `#stats [data-project="example/app"]`)
 	for _, want := range []string{
@@ -773,8 +773,8 @@ func TestRenderEmptyBlocks(t *testing.T) {
 		}
 	}
 	anomaliesText := queryText(t, ctx, "#anomalies")
-	assertContains(t, anomaliesText, "These anomalies are handled by agent sessions, not by you.", "Agent anomalies note")
-	if got := queryText(t, ctx, "#anomalies .anomalies-note"); got != "These anomalies are handled by agent sessions, not by you." {
+	assertContains(t, anomaliesText, homepageAnomalyNote, "Agent anomalies note")
+	if got := queryText(t, ctx, "#anomalies .anomalies-note"); got != homepageAnomalyNote {
 		t.Errorf("anomalies note = %q", got)
 	}
 	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
@@ -880,8 +880,12 @@ func TestRenderNullFields(t *testing.T) {
 		assertContains(t, anomaly, want, "Agent anomalies")
 	}
 	assertNotContains(t, anomaly, "Recipients", "Agent anomalies")
-	if got := attrTexts(t, ctx, `#anomalies .anomaly[data-id="1"] dt`); !slices.Equal(got, []string{"Item", "Handled by", "Discovered"}) {
-		t.Errorf("anomaly field labels = %v, want [Item Handled by Discovered]", got)
+	wantAnomalyLabels := []string{
+		"Item", "Handled by", "Last recorded", "Discovered", "Age grade",
+		"Next step", "Close when", "Recurrence", "Related dismiss reason", "Improvement tracker",
+	}
+	if got := attrTexts(t, ctx, `#anomalies .anomaly[data-id="1"] dt`); !slices.Equal(got, wantAnomalyLabels) {
+		t.Errorf("anomaly field labels = %v, want %v", got, wantAnomalyLabels)
 	}
 	decision := queryText(t, ctx, `#decisions details[data-id="2"]`)
 	for _, want := range []string{"decided by", "Agent", "No options", "No session", "No item", "2026-12-17 01:30:00 UTC+00:00"} {
@@ -1212,7 +1216,7 @@ func TestRenderDurationTiers(t *testing.T) {
 	for i, tc := range offsetCases {
 		anomalies = append(anomalies, map[string]any{
 			"project": "example/app", "id": len(cases) + i + 1, "kind": "overdue", "item": nil,
-			"text": "offset", "since": tc.since, "recipients": []any{},
+			"text": fmt.Sprintf("offset %d", i+1), "since": tc.since, "recipients": []any{},
 		})
 	}
 	renderValue(t, ctx, map[string]any{
@@ -1363,6 +1367,12 @@ func TestRenderLongTextAt360(t *testing.T) {
 	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
 		expandSection(t, ctx, id)
 	}
+	evalValue[bool](t, ctx, `(() => {
+		const summary = document.querySelector("#anomalies details.anomaly-group > summary.anomaly-group-summary");
+		if (!summary) return false;
+		if (!summary.parentElement.open) summary.click();
+		return summary.parentElement.open;
+	})()`)
 	expandUnitCard(t, ctx, `#units article.unit-card[data-id="12"]`)
 	expandUnitCard(t, ctx, `#units article.unit-card[data-id="13"]`)
 
@@ -1472,7 +1482,7 @@ func TestRenderKeepsJSONOrder(t *testing.T) {
 	if got := countNodes(t, ctx, "#needs .anomaly"); got != 0 {
 		t.Errorf("#needs anomalies = %d, want 0", got)
 	}
-	check("Anomalies", "#anomalies .anomaly[data-id]", "id", []string{"9", "4", "6"})
+	check("Anomalies", "#anomalies .anomaly[data-id]", "id", []string{"4", "6", "9"})
 	check("Tasks", "#tasks details.task-row:not(.root-units-row)[data-id]", "id", []string{"8", "3"})
 	check("Units without a task", `#tasks details[data-key='units-without-task'] .task-unit[data-id]`, "id", []string{"7", "1"})
 	check("Statistics", "#stats [data-project]", "project", []string{"z/proj", "a/proj"})
@@ -1539,7 +1549,7 @@ func TestRenderWritesProjectOnEveryItem(t *testing.T) {
 		'#needs [data-project], #anomalies [data-project], #tasks details.task-row[data-project], #tasks .task-unit[data-project], #decisions details[data-project]'
 	)).map(el => {
 		let project = null;
-		if (el.matches('details.task-row, details.decision-row')) {
+		if (el.matches('details.task-row, details.decision-row, details.anomaly-group')) {
 			project = el.querySelector(':scope > summary > .project');
 		} else {
 			project = el.querySelector(':scope > .meta > .project');
@@ -1702,8 +1712,12 @@ func TestRenderWaitingAndDecisionsShowRequiredFields(t *testing.T) {
 	if recipients != "architect" {
 		t.Errorf("anomaly recipients = %q, want %q", recipients, "architect")
 	}
-	if got := attrTexts(t, ctx, `#anomalies .anomaly[data-id="3"] dt`); !slices.Equal(got, []string{"Item", "Handled by", "Discovered"}) {
-		t.Errorf("anomaly field labels = %v, want [Item Handled by Discovered]", got)
+	wantAnomalyLabels := []string{
+		"Item", "Handled by", "Last recorded", "Discovered", "Age grade",
+		"Next step", "Close when", "Recurrence", "Related dismiss reason", "Improvement tracker",
+	}
+	if got := attrTexts(t, ctx, `#anomalies .anomaly[data-id="3"] dt`); !slices.Equal(got, wantAnomalyLabels) {
+		t.Errorf("anomaly field labels = %v, want %v", got, wantAnomalyLabels)
 	}
 	if got := queryText(t, ctx, `#anomalies .anomaly[data-id="3"] .agent-status`); got != "Active, handled by session" {
 		t.Errorf("anomaly status = %q, want Active, handled by session", got)
@@ -1934,7 +1948,9 @@ func TestRenderSectionHeadings(t *testing.T) {
 		}
 	}
 	renderSample(t, ctx, "walkthrough", "example/app")
-	check("walkthrough", map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4 · 2 user)"})
+	check("walkthrough", map[string]string{
+		"needs": "(1)", "anomalies": "(active 1 · main issue not recorded)", "tasks": "(2)", "decisions": "(4 · 2 user)",
+	})
 	renderSample(t, ctx, "empty", "")
 	check("empty", map[string]string{"needs": "(0)", "anomalies": "(0)", "tasks": "(0)", "decisions": "(0)"})
 }
@@ -2004,7 +2020,7 @@ func TestRenderSectionHeadingsCollapsedCountsAndToggles(t *testing.T) {
 	renderSample(t, ctx, "walkthrough", "example/app")
 	wantCounts := map[string]string{
 		"needs":     "(1)",
-		"anomalies": "(1)",
+		"anomalies": "(active 1 · main issue not recorded)",
 		"tasks":     "(2)",
 		"decisions": "(4 · 2 user)",
 	}
