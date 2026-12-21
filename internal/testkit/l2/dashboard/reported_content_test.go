@@ -481,6 +481,8 @@ type reportedPageGroup struct {
 	Labels  []string          `json:"labels"`
 	Values  map[string]string `json:"values"`
 	Charts  int               `json:"charts"`
+	Tiles   int               `json:"tiles"`
+	InChart bool              `json:"inChart"`
 }
 
 func reportedPageGroupExpr(project string) string {
@@ -496,8 +498,10 @@ func reportedPageGroupExpr(project string) string {
 		for (const dd of group.querySelectorAll("dd.reported-content-value")) {
 			values[dd.dataset.field] = (dd.textContent || "").trim();
 		}
-		const charts = group.querySelectorAll("svg, canvas").length;
-		return { heading, labels, values, charts };
+		const charts = group.querySelectorAll("svg, canvas, .stat-chart, .chart").length;
+		const tiles = group.querySelectorAll("div.field.tile").length;
+		const inChart = Boolean(group.closest(".stat-chart, .chart"));
+		return { heading, labels, values, charts, tiles, inChart };
 	})()`, pageJS(project))
 }
 
@@ -528,7 +532,7 @@ func reportedPageWait(t *testing.T, ctx context.Context, timeout time.Duration, 
 		for (const [key, value] of Object.entries(want)) {
 			if (g.values[key] !== value) return false;
 		}
-		return g.charts === 0;
+		return g.charts === 0 && g.tiles === 4 && !g.inChart;
 	})()`, reportedPageGroupExpr(project), reportedMustJSON(t, wantLabels), reportedMustJSON(t, want))
 	pageWait(t, ctx, timeout, "reported content for "+project, expr)
 }
@@ -580,6 +584,13 @@ func TestReportedContentPage(t *testing.T) {
 	webUnit1 := dataCreateItem(t, webArch, map[string]any{"kind": "unit", "title": "web approved unit"})
 	dataRecord(t, webArch, "approved", []int64{webUnit1}, map[string]any{})
 	h.Settle()
+	apiDashboard := dataGetDashboard(t, h.URL(), dataApp)
+	if len(apiDashboard.Stats) != 1 || len(apiDashboard.Stats[0].Outcomes.Trend) != 30 {
+		t.Fatalf("dashboard statistics for %s = %+v, want one 30-day trend", dataApp, apiDashboard.Stats)
+	}
+	trend := apiDashboard.Stats[0].Outcomes.Trend
+	wantWindow := fmt.Sprintf("Window: %s to %s (last 30 local calendar days)",
+		trend[0].Date, trend[len(trend)-1].Date)
 
 	ctx := browser.New(t, browser.WithManualTimers())
 	pageNavigate(t, ctx, h.URL()+"/")
@@ -590,9 +601,15 @@ func TestReportedContentPage(t *testing.T) {
 	reportedPageWait(t, ctx, 10*time.Second, dataWeb, map[string]string{
 		"required": "1", "missing": "1", "mismatched": "0", "corrected": "0",
 	})
+	for _, project := range []string{dataApp, dataWeb} {
+		selector := fmt.Sprintf(`#stats article.item.stats[data-project=%s] .stats-window`, pageJS(project))
+		if got := strings.TrimSpace(pageText(t, ctx, selector)); got != wantWindow {
+			t.Errorf("reported content window for %s = %q, want %q", project, got, wantWindow)
+		}
+	}
 	appGroup := reportedPageRead(t, ctx, dataApp)
-	if appGroup.Charts != 0 {
-		t.Errorf("reported content charts = %d, want none", appGroup.Charts)
+	if appGroup.Charts != 0 || appGroup.Tiles != 4 || appGroup.InChart {
+		t.Errorf("reported content group = %+v, want four tiles and no chart", appGroup)
 	}
 	if !slices.Equal(appGroup.Labels, []string{"Required", "Missing", "Mismatched", "Corrected"}) {
 		t.Errorf("reported content labels = %v", appGroup.Labels)
@@ -619,7 +636,15 @@ func TestReportedContentPage(t *testing.T) {
 		"required": "1", "missing": "1", "mismatched": "0", "corrected": "0",
 	})
 	updated := reportedPageRead(t, ctx, dataApp)
-	if updated.Charts != 0 {
-		t.Errorf("reported content charts after refresh = %d, want none", updated.Charts)
+	if updated.Charts != 0 || updated.Tiles != 4 || updated.InChart {
+		t.Errorf("reported content group after refresh = %+v, want four tiles and no chart", updated)
+	}
+	if !slices.Equal(updated.Labels, []string{"Required", "Missing", "Mismatched", "Corrected"}) {
+		t.Errorf("reported content labels after refresh = %v", updated.Labels)
+	}
+	if !reflect.DeepEqual(updated.Values, map[string]string{
+		"required": "5", "missing": "2", "mismatched": "1", "corrected": "2",
+	}) {
+		t.Errorf("reported content values after refresh = %v", updated.Values)
 	}
 }
