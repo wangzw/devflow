@@ -2,12 +2,14 @@ package dashboard
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +18,10 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	speedconfig "github.com/vislake/speed/pkg/config"
+	jsonformat "github.com/vislake/speed/pkg/config/format/json"
+	"github.com/vislake/speed/pkg/core"
+	speedhttp "github.com/vislake/speed/pkg/http"
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
@@ -702,15 +708,164 @@ func (f *replayFixture) module() *module {
 
 func (f *replayFixture) get(t *testing.T, query url.Values) *httptest.ResponseRecorder {
 	t.Helper()
-	engine := gin.New()
-	engine.GET("/api/v1/replay", f.module().handleReplay)
-	target := "/api/v1/replay"
+	target := replayPath
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
+	return replayGetWithHandler(t, target, f.module().handleReplay)
+}
+
+type replaySpeedConfigSource struct{ document []byte }
+
+func (replaySpeedConfigSource) Scheme() string { return "replay" }
+
+func (s replaySpeedConfigSource) Fetch(context.Context, *url.URL) ([]byte, string, error) {
+	return bytes.Clone(s.document), "json", nil
+}
+
+type replayHandlerContextKey struct{}
+
+var (
+	replaySpeedOnce       sync.Once
+	replaySpeedDispatcher speedhttp.Dispatcher
+	replaySpeedCancel     context.CancelFunc
+	replaySpeedResult     chan error
+	replaySpeedStartErr   error
+)
+
+func replayHTTPDispatcher(t *testing.T) speedhttp.Dispatcher {
+	t.Helper()
+	replaySpeedOnce.Do(func() {
+		replaySpeedDispatcher, replaySpeedCancel, replaySpeedResult, replaySpeedStartErr = startReplayHTTPDispatcher()
+	})
+	if replaySpeedStartErr != nil {
+		t.Fatalf("starting replay HTTP assembly: %v", replaySpeedStartErr)
+	}
+	return replaySpeedDispatcher
+}
+
+func startReplayHTTPDispatcher() (speedhttp.Dispatcher, context.CancelFunc, chan error, error) {
+	document, err := json.Marshal(map[string]any{
+		"http": map[string]any{
+			"listeners": map[string]any{
+				"main": map[string]any{
+					"address":       "127.0.0.1:0",
+					"write-timeout": "0s",
+					"drain-timeout": "5s",
+				},
+			},
+			"endpoints": map[string]any{
+				"api": map[string]any{
+					"listener": "main",
+					"prefixes": []string{"/api"},
+				},
+			},
+		},
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ready := make(chan struct{})
+	reg := core.New()
+	reg.Register(speedconfig.Module())
+	reg.Register(jsonformat.Module())
+	reg.Register(speedhttp.Module())
+	reg.Register(apperr.Module())
+	reg.Register(core.Module{
+		Name:      "replay-test-config",
+		Resources: []any{replaySpeedConfigSource{document: document}},
+	})
+	reg.Register(core.Module{
+		Name:     "replay-test-route",
+		Requires: []core.Requirement{{Token: (*speedhttp.Router)(nil)}},
+		Init: func(_ context.Context, reg *core.Registry, _ any) error {
+			router, resolveErr := core.Resolve[speedhttp.Router](reg)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			endpoint, endpointErr := router.Endpoint("api")
+			if endpointErr != nil {
+				return endpointErr
+			}
+			endpoint.Route(http.MethodGet, replayPath, replayDispatchRoute)
+			endpoint.Route(http.MethodGet, replayTelemetryPath, replayDispatchRoute)
+			return nil
+		},
+		Serve: func(context.Context, *core.Registry, any) error {
+			close(ready)
+			return nil
+		},
+	})
+	reader, err := speedconfig.Load(context.Background(), reg, []string{"--config", "replay:config"})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	reg.Supply(reader, speedconfig.ModuleName)
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() { result <- reg.Run(ctx) }()
+	select {
+	case <-ready:
+	case runErr := <-result:
+		cancel()
+		return nil, nil, nil, fmt.Errorf("assembly stopped before serving: %w", runErr)
+	case <-time.After(5 * time.Second):
+		cancel()
+		return nil, nil, nil, errors.New("replay HTTP assembly did not reach Serve within 5s")
+	}
+	dispatcher, err := core.Resolve[speedhttp.Dispatcher](reg)
+	if err != nil {
+		cancel()
+		return nil, nil, nil, err
+	}
+	return dispatcher, cancel, result, nil
+}
+
+func stopReplayHTTPDispatcher() error {
+	if replaySpeedCancel == nil {
+		return nil
+	}
+	cancel := replaySpeedCancel
+	result := replaySpeedResult
+	replaySpeedCancel = nil
+	cancel()
+	select {
+	case err := <-result:
+		return err
+	case <-time.After(5 * time.Second):
+		return errors.New("replay HTTP assembly did not stop within 5s")
+	}
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if err := stopReplayHTTPDispatcher(); err != nil {
+		fmt.Fprintf(os.Stderr, "stopping replay HTTP assembly: %v\n", err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
+
+func replayDispatchRoute(c *gin.Context) {
+	handler, ok := c.Request.Context().Value(replayHandlerContextKey{}).(gin.HandlerFunc)
+	if !ok || handler == nil {
+		c.Status(http.StatusInternalServerError)
+		return
+	}
+	handler(c)
+}
+
+func replayGetWithHandler(t *testing.T, target string, handler gin.HandlerFunc) *httptest.ResponseRecorder {
+	t.Helper()
+	dispatcher := replayHTTPDispatcher(t)
 	req := httptest.NewRequest(http.MethodGet, target, nil)
+	req = req.WithContext(context.WithValue(req.Context(), replayHandlerContextKey{}, handler))
 	rec := httptest.NewRecorder()
-	engine.ServeHTTP(rec, req)
+	if err := dispatcher.Dispatch(t.Context(), "api", rec, req); err != nil {
+		t.Fatalf("dispatch GET %s: %v", target, err)
+	}
 	return rec
 }
 
@@ -947,9 +1102,8 @@ func TestReplayBucketSecondsBoundaries(t *testing.T) {
 			rec := f.get(t, query)
 			if tc.wantError {
 				body := replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
-				detail := replayString(t, body["detail"])
-				if !strings.Contains(detail, "31") {
-					t.Errorf("detail = %q, want mention of 31 days", detail)
+				if detail := replayString(t, body["detail"]); detail != "time range must not exceed 31 days" {
+					t.Errorf("detail = %q, want %q", detail, "time range must not exceed 31 days")
 				}
 				if len(f.ext.findNames) != 0 {
 					t.Errorf("external.Find called %d times for invalid range", len(f.ext.findNames))
@@ -1019,17 +1173,21 @@ func TestReplayTimeDefaultsAndFormatErrors(t *testing.T) {
 		toInstant := replayTestNow.Add(-25 * time.Hour)
 		query := replayProjectQuery("example/app", "to", toInstant.Format(time.RFC3339))
 		rec := f.get(t, query)
-		replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+		body := replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+		if detail := replayString(t, body["detail"]); detail != "to must be after from" {
+			t.Errorf("detail = %q, want %q", detail, "to must be after from")
+		}
 	})
 
 	badCases := []struct {
-		name  string
-		query url.Values
+		name       string
+		query      url.Values
+		wantDetail string
 	}{
-		{name: "bad from", query: replayProjectQuery("example/app", "from", "yesterday", "to", replayTestNow.Format(time.RFC3339))},
-		{name: "bad to", query: replayProjectQuery("example/app", "from", replayTestNow.Add(-time.Hour).Format(time.RFC3339), "to", "2026-12-17")},
-		{name: "inverted", query: replayProjectQuery("example/app", "from", replayTestNow.Format(time.RFC3339), "to", replayTestNow.Add(-time.Hour).Format(time.RFC3339))},
-		{name: "equal", query: replayProjectQuery("example/app", "from", replayTestNow.Format(time.RFC3339), "to", replayTestNow.Format(time.RFC3339))},
+		{name: "bad from", query: replayProjectQuery("example/app", "from", "yesterday", "to", replayTestNow.Format(time.RFC3339)), wantDetail: "from must be an RFC 3339 time"},
+		{name: "bad to", query: replayProjectQuery("example/app", "from", replayTestNow.Add(-time.Hour).Format(time.RFC3339), "to", "2026-12-17"), wantDetail: "to must be an RFC 3339 time"},
+		{name: "inverted", query: replayProjectQuery("example/app", "from", replayTestNow.Format(time.RFC3339), "to", replayTestNow.Add(-time.Hour).Format(time.RFC3339)), wantDetail: "to must be after from"},
+		{name: "equal", query: replayProjectQuery("example/app", "from", replayTestNow.Format(time.RFC3339), "to", replayTestNow.Format(time.RFC3339)), wantDetail: "to must be after from"},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1037,6 +1195,9 @@ func TestReplayTimeDefaultsAndFormatErrors(t *testing.T) {
 			f.led.eventsCalls = nil
 			rec := f.get(t, tc.query)
 			body := replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+			if detail := replayString(t, body["detail"]); detail != tc.wantDetail {
+				t.Errorf("detail = %q, want %q", detail, tc.wantDetail)
+			}
 			projects := replayProblemProjects(t, body)
 			if len(projects) != 1 || projects[0] != "example/app" {
 				t.Errorf("projects = %v, want [example/app]", projects)
@@ -1059,6 +1220,9 @@ func TestReplayValidationErrors(t *testing.T) {
 		f := newReplayFixture(t, projects)
 		rec := f.get(t, url.Values{})
 		body := replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+		if detail := replayString(t, body["detail"]); detail != "project is required" {
+			t.Errorf("detail = %q, want %q", detail, "project is required")
+		}
 		got := replayProblemProjects(t, body)
 		want := []string{"alpha/repo", "alpha/repo", "zeta/repo"}
 		if strings.Join(got, ",") != strings.Join(want, ",") {
@@ -1091,9 +1255,8 @@ func TestReplayValidationErrors(t *testing.T) {
 		f := replayValidFixture(t)
 		rec := f.get(t, replayProjectQuery("example/missing"))
 		body := replayAssertProblem(t, rec, http.StatusNotFound, "urn:devflow:unknown-project", "Not Found")
-		detail := replayString(t, body["detail"])
-		if !strings.Contains(detail, "example/missing") {
-			t.Errorf("detail = %q, want project name", detail)
+		if detail := replayString(t, body["detail"]); detail != "project example/missing is not registered" {
+			t.Errorf("detail = %q, want %q", detail, "project example/missing is not registered")
 		}
 		if got := replayProblemProjects(t, body); len(got) != 1 || got[0] != "example/app" {
 			t.Errorf("projects = %v, want [example/app]", got)
@@ -1104,7 +1267,10 @@ func TestReplayValidationErrors(t *testing.T) {
 		f := replayValidFixture(t)
 		cursor := `{"display_at":"2026-12-17T09:00:00Z","id":1}`
 		rec := f.get(t, replayProjectQuery("example/app", "after", cursor, "sessions_after", "alice"))
-		replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+		body := replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+		if detail := replayString(t, body["detail"]); detail != "after and sessions_after cannot be used together" {
+			t.Errorf("detail = %q, want mutually exclusive cursors detail", detail)
+		}
 		if len(f.ext.findNames) != 0 {
 			t.Errorf("external.Find called for mutually exclusive cursors")
 		}
@@ -1124,6 +1290,9 @@ func TestReplayValidationErrors(t *testing.T) {
 				f := replayValidFixture(t)
 				rec := f.get(t, replayProjectQuery("example/app", "after", cursor))
 				body := replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+				if detail := replayString(t, body["detail"]); detail != "invalid after cursor" {
+					t.Errorf("detail = %q, want %q", detail, "invalid after cursor")
+				}
 				if got := replayProblemProjects(t, body); len(got) != 1 || got[0] != "example/app" {
 					t.Errorf("projects = %v", got)
 				}
@@ -1137,7 +1306,10 @@ func TestReplayValidationErrors(t *testing.T) {
 	t.Run("time error before unknown project", func(t *testing.T) {
 		f := replayValidFixture(t)
 		rec := f.get(t, replayProjectQuery("example/missing", "from", "bad"))
-		replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+		body := replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+		if detail := replayString(t, body["detail"]); detail != "from must be an RFC 3339 time" {
+			t.Errorf("detail = %q, want %q", detail, "from must be an RFC 3339 time")
+		}
 		if len(f.ext.findNames) != 0 {
 			t.Errorf("external.Find called before time validation")
 		}
@@ -1148,6 +1320,38 @@ func TestReplayValidationErrors(t *testing.T) {
 		_, raw, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app", "after", "", "sessions_after", ""))
 		if _, ok := raw["projects"]; !ok {
 			t.Errorf("empty cursors should return first page")
+		}
+	})
+
+	t.Run("registered responder extensions and no-store", func(t *testing.T) {
+		f := replayValidFixture(t)
+		handler := f.module().handleReplay
+
+		success := replayGetWithHandler(t, replayPath+"?"+replayProjectQuery("example/app").Encode(), handler)
+		if success.Code != http.StatusOK {
+			t.Fatalf("success status = %d, body %s", success.Code, success.Body.String())
+		}
+		if got := success.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("success Cache-Control = %q, want no-store", got)
+		}
+		if got := success.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
+			t.Errorf("success Content-Type = %q, want application/json; charset=utf-8", got)
+		}
+
+		clientRec := replayGetWithHandler(t, replayPath, handler)
+		clientBody := replayAssertProblem(t, clientRec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+		if got := replayProblemProjects(t, clientBody); len(got) != 1 || got[0] != "example/app" {
+			t.Errorf("client error projects = %v, want [example/app]", got)
+		}
+
+		f.ext.errFind = errors.New("lower read failed")
+		internalRec := replayGetWithHandler(t, replayPath+"?"+replayProjectQuery("example/app").Encode(), handler)
+		internalBody := replayAssertProblem(t, internalRec, http.StatusInternalServerError, "urn:devflow:internal", "Internal Server Error")
+		if _, ok := internalBody["projects"]; ok {
+			t.Errorf("internal error body has projects: %v", internalBody["projects"])
+		}
+		if detail := replayString(t, internalBody["detail"]); detail != "Internal service error; the ledger was not changed" {
+			t.Errorf("internal detail = %q, want fixed internal detail", detail)
 		}
 	})
 }
@@ -2927,6 +3131,9 @@ func TestReplayLowerErrorsAndMissingNames(t *testing.T) {
 			body := replayAssertProblem(t, rec, http.StatusInternalServerError, "urn:devflow:internal", "Internal Server Error")
 			if _, ok := body["projects"]; ok {
 				t.Errorf("internal error body has projects: %v", body["projects"])
+			}
+			if detail := replayString(t, body["detail"]); detail != "Internal service error; the ledger was not changed" {
+				t.Errorf("detail = %q, want fixed internal detail", detail)
 			}
 			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
 				t.Errorf("Cache-Control = %q, want no-store", got)

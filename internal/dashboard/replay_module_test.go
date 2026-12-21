@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -85,40 +84,57 @@ func TestReplayModuleRouteDispatch(t *testing.T) {
 		t.Errorf("api endpoint middleware = %d, want 0", len(api.uses))
 	}
 
-	engine := gin.New()
-	for _, route := range api.routes {
-		engine.Handle(route.method, route.path, route.handlers...)
+	routeHandler := func(method, path string) gin.HandlerFunc {
+		t.Helper()
+		for _, route := range api.routes {
+			if route.method == method && route.path == path {
+				if len(route.handlers) != 1 {
+					t.Fatalf("route %s %s handlers = %d, want 1", method, path, len(route.handlers))
+				}
+				return route.handlers[0]
+			}
+		}
+		t.Fatalf("route %s %s not registered", method, path)
+		return nil
 	}
 
-	replayRec := httptest.NewRecorder()
-	engine.ServeHTTP(replayRec, httptest.NewRequest(http.MethodGet, replayPath, nil))
+	replayRec := replayGetWithHandler(t, replayPath, routeHandler(http.MethodGet, replayPath))
 	if replayRec.Code != http.StatusBadRequest {
 		t.Fatalf("GET %s = %d, want 400; body %s", replayPath, replayRec.Code, replayRec.Body.String())
 	}
 	if got := replayRec.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("GET %s Cache-Control = %q, want no-store", replayPath, got)
 	}
-	var replayProblem struct {
+	if got := replayRec.Header().Get("Content-Type"); got != "application/problem+json" {
+		t.Errorf("GET %s Content-Type = %q, want application/problem+json", replayPath, got)
+	}
+	var replayProblemBody struct {
+		Type     string   `json:"type"`
 		Detail   string   `json:"detail"`
 		Projects []string `json:"projects"`
 	}
-	if err := json.Unmarshal(replayRec.Body.Bytes(), &replayProblem); err != nil {
+	if err := json.Unmarshal(replayRec.Body.Bytes(), &replayProblemBody); err != nil {
 		t.Fatalf("decode replay problem %q: %v", replayRec.Body.String(), err)
 	}
-	if replayProblem.Detail != "project is required" {
-		t.Errorf("replay problem detail = %q, want %q", replayProblem.Detail, "project is required")
+	if replayProblemBody.Type != "urn:devflow:invalid-argument" {
+		t.Errorf("replay problem type = %q, want %q", replayProblemBody.Type, "urn:devflow:invalid-argument")
 	}
-	if len(replayProblem.Projects) != 2 || replayProblem.Projects[0] != "example/app" || replayProblem.Projects[1] != "owner/other" {
-		t.Errorf("replay problem projects = %v, want [example/app owner/other]", replayProblem.Projects)
+	if replayProblemBody.Detail != "project is required" {
+		t.Errorf("replay problem detail = %q, want %q", replayProblemBody.Detail, "project is required")
+	}
+	if len(replayProblemBody.Projects) != 2 || replayProblemBody.Projects[0] != "example/app" || replayProblemBody.Projects[1] != "owner/other" {
+		t.Errorf("replay problem projects = %v, want [example/app owner/other]", replayProblemBody.Projects)
 	}
 
-	detailsRec := httptest.NewRecorder()
-	engine.ServeHTTP(detailsRec, httptest.NewRequest(http.MethodGet, replayTelemetryPath, nil))
+	detailsRec := replayGetWithHandler(t, replayTelemetryPath, routeHandler(http.MethodGet, replayTelemetryPath))
 	if detailsRec.Code != http.StatusBadRequest {
 		t.Fatalf("GET %s = %d, want 400; body %s", replayTelemetryPath, detailsRec.Code, detailsRec.Body.String())
 	}
 	if got := detailsRec.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("GET %s Cache-Control = %q, want no-store", replayTelemetryPath, got)
+	}
+	if got := detailsRec.Header().Get("Content-Type"); got != "application/problem+json" {
+		t.Errorf("GET %s Content-Type = %q, want application/problem+json", replayTelemetryPath, got)
 	}
 	var detailsProblem struct {
 		Detail   string   `json:"detail"`

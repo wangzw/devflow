@@ -81,15 +81,8 @@ func (m *module) handleReplay(c *gin.Context) {
 		return readErr
 	})
 	if err != nil {
-		if problem, ok := replayClientProblem(err, projects); ok {
-			body, marshalErr := json.Marshal(problem)
-			if marshalErr != nil {
-				apperr.Fail(c, marshalErr)
-				return
-			}
-			c.Abort()
-			c.Data(problem.Status, "application/problem+json", body)
-			return
+		if clientErr, ok := replayClientProblem(err, projects); ok {
+			err = clientErr
 		}
 		apperr.Fail(c, err)
 		return

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -65,38 +67,110 @@ func TestReplayWireEventCursor(t *testing.T) {
 
 // TestReplayWireProblem checks client problem construction and project list defaults.
 func TestReplayWireProblem(t *testing.T) {
+	render := func(t *testing.T, clientErr *apperr.Error) (int, map[string]any) {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		apperr.Responder{}.RespondError(
+			recorder,
+			httptest.NewRequest(http.MethodGet, "/api/v1/replay", nil),
+			apperr.Problem(clientErr),
+		)
+		if got := recorder.Header().Get("Content-Type"); got != "application/problem+json" {
+			t.Errorf("Content-Type = %q, want application/problem+json", got)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode problem body %q: %v", recorder.Body.String(), err)
+		}
+		return recorder.Code, body
+	}
+	problemProjects := func(t *testing.T, clientErr *apperr.Error) wireSlice[string] {
+		t.Helper()
+		value, ok := clientErr.Extensions["projects"]
+		if !ok {
+			t.Fatal("extensions have no projects field")
+		}
+		projects, ok := value.(wireSlice[string])
+		if !ok {
+			t.Fatalf("projects = %T, want wireSlice[string]", value)
+		}
+		if projects == nil {
+			t.Fatal("projects extension is nil, want non-nil slice")
+		}
+		return projects
+	}
+
 	invalid := apperr.New(apperr.InvalidArgument, "bad input")
-	problem, ok := replayClientProblem(invalid, []string{"alpha/repo", "beta/repo"})
+	clientErr, ok := replayClientProblem(invalid, []string{"alpha/repo", "beta/repo"})
 	if !ok {
 		t.Fatal("invalid-argument was not a client problem")
 	}
-	if problem.Type != "urn:devflow:invalid-argument" || problem.Status != 400 || problem.Title != "Bad Request" || problem.Detail != "bad input" {
-		t.Errorf("problem = %+v", problem)
+	if clientErr.Code != apperr.InvalidArgument || clientErr.Title != "Bad Request" || clientErr.Detail != "bad input" {
+		t.Errorf("error = %+v", clientErr)
 	}
-	if len(problem.Projects) != 2 || problem.Projects[0] != "alpha/repo" || problem.Projects[1] != "beta/repo" {
-		t.Errorf("projects = %v", problem.Projects)
+	if clientErr.Cause != nil || len(clientErr.Headers) != 0 {
+		t.Errorf("error cause/headers = %v/%v, want nil/empty", clientErr.Cause, clientErr.Headers)
+	}
+	projects := problemProjects(t, clientErr)
+	if len(projects) != 2 || projects[0] != "alpha/repo" || projects[1] != "beta/repo" {
+		t.Errorf("projects = %v", projects)
+	}
+	status, body := render(t, clientErr)
+	if status != http.StatusBadRequest {
+		t.Errorf("status = %d, want %d", status, http.StatusBadRequest)
+	}
+	want := map[string]any{
+		"type":     "urn:devflow:invalid-argument",
+		"title":    "Bad Request",
+		"status":   float64(http.StatusBadRequest),
+		"detail":   "bad input",
+		"projects": []any{"alpha/repo", "beta/repo"},
+	}
+	if !reflect.DeepEqual(body, want) {
+		t.Errorf("body = %v, want %v", body, want)
 	}
 
 	unknown := apperr.New(apperr.UnknownProject, "project x is not registered")
-	problem, ok = replayClientProblem(unknown, nil)
-	if !ok {
-		t.Fatal("unknown-project was not a client problem")
+	for _, tc := range []struct {
+		name     string
+		projects []string
+	}{
+		{name: "nil projects", projects: nil},
+		{name: "empty projects", projects: []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clientErr, ok := replayClientProblem(unknown, tc.projects)
+			if !ok {
+				t.Fatal("unknown-project was not a client problem")
+			}
+			if clientErr.Code != apperr.UnknownProject || clientErr.Title != "Not Found" || clientErr.Detail != "project x is not registered" {
+				t.Errorf("error = %+v", clientErr)
+			}
+			if projects := problemProjects(t, clientErr); len(projects) != 0 {
+				t.Errorf("projects = %v, want empty", projects)
+			}
+			status, body := render(t, clientErr)
+			if status != http.StatusNotFound {
+				t.Errorf("status = %d, want %d", status, http.StatusNotFound)
+			}
+			want := map[string]any{
+				"type":     "urn:devflow:unknown-project",
+				"title":    "Not Found",
+				"status":   float64(http.StatusNotFound),
+				"detail":   "project x is not registered",
+				"projects": []any{},
+			}
+			if !reflect.DeepEqual(body, want) {
+				t.Errorf("body = %v, want %v", body, want)
+			}
+		})
 	}
-	if problem.Status != 404 || problem.Title != "Not Found" || problem.Detail != "project x is not registered" {
-		t.Errorf("problem = %+v", problem)
+
+	if got, ok := replayClientProblem(errors.New("internal"), []string{"x"}); ok || got != nil {
+		t.Errorf("plain error = (%v, %t), want (nil, false)", got, ok)
 	}
-	raw, err := json.Marshal(problem)
-	if err != nil {
-		t.Fatalf("marshal problem: %v", err)
-	}
-	if !strings.Contains(string(raw), `"projects":[]`) {
-		t.Errorf("problem JSON = %s, want empty projects array", raw)
-	}
-	if _, ok := replayClientProblem(errors.New("internal"), []string{"x"}); ok {
-		t.Error("plain error was treated as a client problem")
-	}
-	if _, ok := replayClientProblem(apperr.New(apperr.Internal, "boom"), []string{"x"}); ok {
-		t.Error("internal error was treated as a client problem")
+	if got, ok := replayClientProblem(apperr.New(apperr.Internal, "boom"), []string{"x"}); ok || got != nil {
+		t.Errorf("internal error = (%v, %t), want (nil, false)", got, ok)
 	}
 }
 

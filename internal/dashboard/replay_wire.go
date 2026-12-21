@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"encoding/json"
-	"net/http"
 	"time"
 
 	"github.com/wangzw/devflow/internal/apperr"
@@ -206,14 +205,6 @@ type replayDrop struct {
 	Count  int           `json:"count"`
 }
 
-type replayProblem struct {
-	Type     string            `json:"type"`
-	Title    string            `json:"title"`
-	Status   int               `json:"status"`
-	Detail   string            `json:"detail"`
-	Projects wireSlice[string] `json:"projects"`
-}
-
 func replayTokensView(t telemetry.Tokens) replayTokens {
 	return replayTokens{
 		Input:         t.Input,
@@ -224,24 +215,19 @@ func replayTokensView(t telemetry.Tokens) replayTokens {
 	}
 }
 
-func replayClientProblem(err error, projects []string) (replayProblem, bool) {
+func replayClientProblem(err error, projects []string) (*apperr.Error, bool) {
 	code, ok := apperr.CodeOf(err)
 	if !ok || (code != apperr.InvalidArgument && code != apperr.UnknownProject) {
-		return replayProblem{}, false
+		return nil, false
 	}
 	problem := apperr.Problem(err)
-	title := problem.Title
-	if title == "" {
-		title = http.StatusText(problem.Status)
-	}
 	list := make(wireSlice[string], 0, len(projects))
 	list = append(list, projects...)
-	return replayProblem{
-		Type:     problem.Type,
-		Title:    title,
-		Status:   problem.Status,
-		Detail:   problem.Detail,
-		Projects: list,
+	return &apperr.Error{
+		Code:       code,
+		Title:      problem.Title,
+		Detail:     problem.Detail,
+		Extensions: apperr.Extensions{"projects": list},
 	}, true
 }
 
