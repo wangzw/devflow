@@ -255,7 +255,10 @@ type repository struct {
 	writeEnabled  bool
 	remote        RemoteBridge
 
-	pushRestrictions map[string]string
+	pushRestrictions          map[string]string
+	protection                map[string][]RequiredCheck
+	rulesets                  map[string][]RequiredCheck
+	pushRequiredCheckFailures map[string]string
 
 	issues         map[int]Issue
 	closedEvents   map[int][]time.Time
@@ -356,24 +359,27 @@ func (s *Server) SetRepo(project string, r Repo) {
 	delete(s.redirects, key)
 	s.byName[key] = id
 	s.repos[id] = &repository{
-		id:               id,
-		name:             project,
-		defaultBranch:    defaultBranch,
-		private:          r.Private,
-		heads:            r.Heads,
-		writeEnabled:     r.WriteEnabled,
-		remote:           r.Remote,
-		pushRestrictions: map[string]string{},
-		issues:           map[int]Issue{},
-		closedEvents:     map[int][]time.Time{},
-		comments:         map[int][]comment{},
-		pulls:            map[int]PullRequest{},
-		runs:             map[int64]WorkflowRun{},
-		runAttempts:      map[int64]map[int]WorkflowRun{},
-		jobs:             map[int64][]Job{},
-		jobLogs:          map[int64]string{},
-		checks:           map[string][]CheckRun{},
-		statuses:         map[string][]Status{},
+		id:                        id,
+		name:                      project,
+		defaultBranch:             defaultBranch,
+		private:                   r.Private,
+		heads:                     r.Heads,
+		writeEnabled:              r.WriteEnabled,
+		remote:                    r.Remote,
+		pushRestrictions:          map[string]string{},
+		protection:                map[string][]RequiredCheck{},
+		rulesets:                  map[string][]RequiredCheck{},
+		pushRequiredCheckFailures: map[string]string{},
+		issues:                    map[int]Issue{},
+		closedEvents:              map[int][]time.Time{},
+		comments:                  map[int][]comment{},
+		pulls:                     map[int]PullRequest{},
+		runs:                      map[int64]WorkflowRun{},
+		runAttempts:               map[int64]map[int]WorkflowRun{},
+		jobs:                      map[int64][]Job{},
+		jobLogs:                   map[int64]string{},
+		checks:                    map[string][]CheckRun{},
+		statuses:                  map[string][]Status{},
 	}
 }
 

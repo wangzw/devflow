@@ -48,9 +48,8 @@ func refsProtectedBranchReply(rule string) reply {
 	})
 }
 
-// setPushRestriction stores the minimal push restriction checked by ref updates
-// for branch; an empty rule clears it. The exported SetPushRestriction API and
-// protection endpoints are added by branch-protection support.
+// setPushRestriction stores the push restriction checked by ref updates for
+// branch; an empty rule clears it. SetPushRestriction exposes this storage.
 func (s *Server) setPushRestriction(project, branch, rule string) {
 	s.repoMu.Lock()
 	defer s.repoMu.Unlock()
@@ -76,6 +75,13 @@ func (r *repository) pushRestrictionFor(branch string) string {
 	return r.pushRestrictions[branch]
 }
 
+func (r *repository) pushRequiredCheckFailureFor(branch string) string {
+	if r.pushRequiredCheckFailures == nil {
+		return ""
+	}
+	return r.pushRequiredCheckFailures[branch]
+}
+
 type updateRefPayload struct {
 	SHA   string `json:"sha"`
 	Force bool   `json:"force"`
@@ -85,6 +91,9 @@ func (s *Server) patchRef(r *repository, req *http.Request) reply {
 	branch := req.PathValue("branch")
 	if rule := r.pushRestrictionFor(branch); rule != "" {
 		return refsProtectedBranchReply(rule)
+	}
+	if message := r.pushRequiredCheckFailureFor(branch); message != "" {
+		return requiredCheckFailureReply(message)
 	}
 	var payload updateRefPayload
 	if err := decodeJSONRequest(req, &payload); err != nil {
