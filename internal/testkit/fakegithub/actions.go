@@ -17,26 +17,43 @@ func init() {
 }
 
 type actionsRunBody struct {
-	ID           int64      `json:"id"`
-	Name         string     `json:"name"`
-	HeadBranch   string     `json:"head_branch"`
-	HeadSHA      string     `json:"head_sha"`
-	Event        string     `json:"event"`
-	Status       string     `json:"status"`
-	Conclusion   *string    `json:"conclusion"`
-	RunAttempt   int        `json:"run_attempt"`
-	CreatedAt    *time.Time `json:"created_at"`
-	RunStartedAt *time.Time `json:"run_started_at"`
-	UpdatedAt    *time.Time `json:"updated_at"`
-	HTMLURL      string     `json:"html_url"`
+	ID           int64                    `json:"id"`
+	Name         string                   `json:"name"`
+	HeadBranch   *string                  `json:"head_branch"`
+	HeadSHA      string                   `json:"head_sha"`
+	Event        string                   `json:"event"`
+	Status       string                   `json:"status"`
+	Conclusion   *string                  `json:"conclusion"`
+	CheckSuiteID int64                    `json:"check_suite_id"`
+	RunAttempt   int                      `json:"run_attempt"`
+	CreatedAt    *time.Time               `json:"created_at"`
+	RunStartedAt *time.Time               `json:"run_started_at"`
+	UpdatedAt    *time.Time               `json:"updated_at"`
+	HTMLURL      string                   `json:"html_url"`
+	PullRequests []actionsPullRequestBody `json:"pull_requests"`
+}
+
+type actionsPullRequestBody struct {
+	Number int `json:"number"`
+}
+
+type actionsStepBody struct {
+	Name       string  `json:"name"`
+	Status     string  `json:"status"`
+	Conclusion *string `json:"conclusion"`
 }
 
 type actionsJobBody struct {
-	Name        string     `json:"name"`
-	Status      string     `json:"status"`
-	Conclusion  *string    `json:"conclusion"`
-	StartedAt   *time.Time `json:"started_at"`
-	CompletedAt *time.Time `json:"completed_at"`
+	ID          int64             `json:"id"`
+	RunID       int64             `json:"run_id"`
+	Name        string            `json:"name"`
+	Status      string            `json:"status"`
+	Conclusion  *string           `json:"conclusion"`
+	Labels      []string          `json:"labels"`
+	Steps       []actionsStepBody `json:"steps"`
+	HTMLURL     string            `json:"html_url"`
+	StartedAt   *time.Time        `json:"started_at"`
+	CompletedAt *time.Time        `json:"completed_at"`
 }
 
 type actionsRunsEnvelope struct {
@@ -58,7 +75,7 @@ func (s *Server) readActionsRuns(r *repository, req *http.Request) reply {
 	if reason != "" {
 		return s.actionsBadRequest(req, reason)
 	}
-	if reason = actionsUnsupportedQuery(q, "branch", "event", "page", "per_page", "status"); reason != "" {
+	if reason = actionsUnsupportedQuery(q, "branch", "event", "head_sha", "page", "per_page", "status"); reason != "" {
 		return s.actionsBadRequest(req, reason)
 	}
 	branch := q.Get("branch")
@@ -68,6 +85,10 @@ func (s *Server) readActionsRuns(r *repository, req *http.Request) reply {
 	event := q.Get("event")
 	if _, ok := q["event"]; ok && event == "" {
 		return s.actionsBadRequest(req, `query parameter "event" must not be empty`)
+	}
+	headSHA := q.Get("head_sha")
+	if _, ok := q["head_sha"]; ok && headSHA == "" {
+		return s.actionsBadRequest(req, `query parameter "head_sha" must not be empty`)
 	}
 	status := q.Get("status")
 	if _, ok := q["status"]; ok && status == "" {
@@ -82,10 +103,13 @@ func (s *Server) readActionsRuns(r *repository, req *http.Request) reply {
 		if event != "" && run.Event != event {
 			continue
 		}
+		if headSHA != "" && run.HeadSHA != headSHA {
+			continue
+		}
 		if status != "" && run.Status != status {
 			continue
 		}
-		runs = append(runs, run)
+		runs = append(runs, cloneWorkflowRun(run))
 	}
 	sort.SliceStable(runs, func(i, j int) bool {
 		if !runs[i].CreatedAt.Equal(runs[j].CreatedAt) {
@@ -93,6 +117,11 @@ func (s *Server) readActionsRuns(r *repository, req *http.Request) reply {
 		}
 		return runs[i].ID > runs[j].ID
 	})
+	if status == "in_progress" && headSHA == "" && event == "" && branch == "" {
+		if synthetic, _, ok := r.syntheticStateLocked(); ok {
+			runs = append(runs, synthetic)
+		}
+	}
 	items := make([]any, len(runs))
 	for i, run := range runs {
 		items[i] = actionsRunJSON(r, run)
@@ -122,13 +151,24 @@ func (s *Server) readActionsRunJobs(r *repository, req *http.Request) reply {
 		return actionsNotFound()
 	}
 	run, ok := r.runs[id]
+	var jobsInput []Job
+	if ok {
+		jobsInput = r.jobs[id]
+		if jobsInput == nil {
+			jobsInput = run.Jobs
+		}
+	} else if synthetic, syntheticJobs, found := r.syntheticStateLocked(); found && synthetic.ID == id {
+		run = synthetic
+		jobsInput = syntheticJobs
+		ok = true
+	}
 	if !ok {
 		return actionsNotFound()
 	}
 
-	jobs := make([]any, len(run.Jobs))
-	for i, job := range run.Jobs {
-		jobs[i] = actionsJobJSON(job, run.CreatedAt)
+	jobs := make([]any, len(jobsInput))
+	for i, job := range jobsInput {
+		jobs[i] = actionsJobJSON(job, run)
 	}
 	return reply{
 		List: jobs,
@@ -139,37 +179,73 @@ func (s *Server) readActionsRunJobs(r *repository, req *http.Request) reply {
 }
 
 func actionsRunJSON(r *repository, run WorkflowRun) actionsRunBody {
+	prs := make([]actionsPullRequestBody, len(run.PullRequests))
+	for i, number := range run.PullRequests {
+		prs[i] = actionsPullRequestBody{Number: number}
+	}
+	branch := actionsRunBranch(r, run)
+	var headBranch *string
+	if branch != "" {
+		headBranch = &branch
+	}
 	return actionsRunBody{
 		ID:           run.ID,
 		Name:         run.Name,
-		HeadBranch:   actionsRunBranch(r, run),
+		HeadBranch:   headBranch,
 		HeadSHA:      run.HeadSHA,
 		Event:        run.Event,
 		Status:       run.Status,
 		Conclusion:   actionsNullableString(run.Conclusion),
-		RunAttempt:   run.Attempt,
+		CheckSuiteID: run.CheckSuiteID,
+		RunAttempt:   effectiveRunAttempt(run),
 		CreatedAt:    actionsNullableTime(run.CreatedAt),
 		RunStartedAt: actionsStartTime(run.StartedAt, run.CreatedAt),
 		UpdatedAt:    actionsNullableTime(run.UpdatedAt),
 		HTMLURL:      run.URL,
+		PullRequests: prs,
 	}
 }
 
-func actionsJobJSON(job Job, created time.Time) actionsJobBody {
+func actionsJobJSON(job Job, run WorkflowRun) actionsJobBody {
+	runID := job.RunID
+	if runID == 0 {
+		runID = run.ID
+	}
+	labels := make([]string, len(job.Labels))
+	copy(labels, job.Labels)
+	steps := make([]actionsStepBody, len(job.Steps))
+	for i, step := range job.Steps {
+		steps[i] = actionsStepBody{
+			Name:       step.Name,
+			Status:     step.Status,
+			Conclusion: actionsNullableString(step.Conclusion),
+		}
+	}
 	return actionsJobBody{
+		ID:          job.ID,
+		RunID:       runID,
 		Name:        job.Name,
 		Status:      job.Status,
 		Conclusion:  actionsNullableString(job.Conclusion),
-		StartedAt:   actionsStartTime(job.StartedAt, created),
+		Labels:      labels,
+		Steps:       steps,
+		HTMLURL:     job.URL,
+		StartedAt:   actionsStartTime(job.StartedAt, run.CreatedAt),
 		CompletedAt: actionsNullableTime(job.CompletedAt),
 	}
 }
 
 func actionsRunBranch(r *repository, run WorkflowRun) string {
+	if run.HeadBranch != "" {
+		return run.HeadBranch
+	}
 	if run.Branch != "" {
 		return run.Branch
 	}
-	return r.defaultBranch
+	if run.branchDefaultsToRepo {
+		return r.defaultBranch
+	}
+	return ""
 }
 
 func actionsParseQuery(req *http.Request) (url.Values, string) {
@@ -240,4 +316,72 @@ func actionsStartTime(value, created time.Time) *time.Time {
 	}
 	utc := value.UTC().Truncate(time.Second)
 	return &utc
+}
+
+const syntheticIDBase int64 = 1_000_000_000
+
+func (r *repository) syntheticIDsLocked(count int) (int64, []int64) {
+	used := make(map[int64]struct{}, len(r.runs)+len(r.jobs)+count+1)
+	for _, run := range r.runs {
+		used[run.ID] = struct{}{}
+		for _, job := range run.Jobs {
+			used[job.ID] = struct{}{}
+		}
+	}
+	for runID, jobs := range r.jobs {
+		used[runID] = struct{}{}
+		for _, job := range jobs {
+			used[job.ID] = struct{}{}
+		}
+	}
+	cursor := syntheticIDBase
+	next := func() int64 {
+		for {
+			if _, taken := used[cursor]; !taken {
+				used[cursor] = struct{}{}
+				id := cursor
+				cursor++
+				return id
+			}
+			cursor++
+		}
+	}
+	runID := next()
+	jobIDs := make([]int64, count)
+	for i := range jobIDs {
+		jobIDs[i] = next()
+	}
+	return runID, jobIDs
+}
+
+func (r *repository) syntheticStateLocked() (WorkflowRun, []Job, bool) {
+	if r.inProgressJobs <= 0 {
+		return WorkflowRun{}, nil, false
+	}
+	runID, jobIDs := r.syntheticIDsLocked(r.inProgressJobs)
+	run := WorkflowRun{
+		ID:           runID,
+		Name:         "in-progress",
+		Status:       "in_progress",
+		CheckSuiteID: runID,
+		Attempt:      1,
+		RunAttempt:   1,
+		CreatedAt:    r.syntheticAt,
+		StartedAt:    r.syntheticAt,
+		UpdatedAt:    r.syntheticAt,
+		PullRequests: []int{},
+	}
+	jobs := make([]Job, r.inProgressJobs)
+	for i := range jobs {
+		jobs[i] = Job{
+			ID:        jobIDs[i],
+			RunID:     runID,
+			Name:      fmt.Sprintf("in-progress-%d", i+1),
+			Status:    "in_progress",
+			Labels:    []string{},
+			Steps:     []Step{},
+			StartedAt: r.syntheticAt,
+		}
+	}
+	return run, jobs, true
 }

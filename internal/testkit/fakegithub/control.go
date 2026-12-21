@@ -419,3 +419,204 @@ func commentsEqual(a, b []IssueComment) bool {
 func lowerProject(project string) string {
 	return strings.ToLower(project)
 }
+
+// SetChecks replaces the check-runs scripted for head in project. Empty
+// StartedAt or CompletedAt values use the injected clock, and an empty HeadSHA
+// uses head.
+func (s *Server) SetChecks(project, head string, runs ...CheckRun) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	repo := s.repoForSet(project, "SetChecks")
+	if repo == nil {
+		return
+	}
+	repo.initActionState()
+	now := normalizeTime(s.now())
+	copied := make([]CheckRun, len(runs))
+	for i, run := range runs {
+		current := cloneCheckRun(run)
+		if current.HeadSHA == "" {
+			current.HeadSHA = head
+		}
+		current.StartedAt = normalizeTime(current.StartedAt)
+		current.CompletedAt = normalizeTime(current.CompletedAt)
+		if current.StartedAt.IsZero() {
+			current.StartedAt = now
+		}
+		if current.Status == "completed" && current.CompletedAt.IsZero() {
+			current.CompletedAt = now
+		}
+		copied[i] = current
+	}
+	repo.checks[head] = copied
+}
+
+// CompleteCheck marks the check-run with checkRunID under head completed with
+// conclusion at the injected clock time. A missing check-run is reported at
+// cleanup.
+func (s *Server) CompleteCheck(project, head string, checkRunID int64, conclusion string) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	repo := s.repoForSet(project, "CompleteCheck")
+	if repo == nil {
+		return
+	}
+	repo.initActionState()
+	now := normalizeTime(s.now())
+	checks := repo.checks[head]
+	for i := range checks {
+		if checks[i].ID == checkRunID {
+			checks[i].Status = "completed"
+			checks[i].Conclusion = conclusion
+			checks[i].CompletedAt = now
+			repo.checks[head] = checks
+			return
+		}
+	}
+	s.recordFailure("fakegithub: CompleteCheck: check-run %d not found for head %q in %q", checkRunID, head, project)
+}
+
+// SetCommitStatuses replaces the commit statuses scripted for head in project.
+// An empty CreatedAt uses the injected clock.
+func (s *Server) SetCommitStatuses(project, head string, statuses ...Status) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	repo := s.repoForSet(project, "SetCommitStatuses")
+	if repo == nil {
+		return
+	}
+	repo.initActionState()
+	now := normalizeTime(s.now())
+	copied := make([]Status, len(statuses))
+	for i, status := range statuses {
+		current := cloneStatus(status)
+		current.CreatedAt = normalizeTime(current.CreatedAt)
+		if current.CreatedAt.IsZero() {
+			current.CreatedAt = now
+		}
+		copied[i] = current
+	}
+	repo.statuses[head] = copied
+}
+
+// SetWorkflowRuns replaces the workflow runs scripted for project. Empty
+// timestamps use the injected clock. Saved rerun attempts are preserved.
+func (s *Server) SetWorkflowRuns(project string, runs ...WorkflowRun) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	repo := s.repoForSet(project, "SetWorkflowRuns")
+	if repo == nil {
+		return
+	}
+	repo.initActionState()
+	now := normalizeTime(s.now())
+	replaced := make(map[int64]WorkflowRun, len(runs))
+	for _, run := range runs {
+		out := cloneWorkflowRun(run)
+		out.branchDefaultsToRepo = false
+		if out.Event == "" {
+			out.Event = "push"
+		}
+		attempt := effectiveRunAttempt(out)
+		out.Attempt = attempt
+		out.RunAttempt = attempt
+		out.CreatedAt = normalizeTime(out.CreatedAt)
+		out.StartedAt = normalizeTime(out.StartedAt)
+		out.UpdatedAt = normalizeTime(out.UpdatedAt)
+		if out.CreatedAt.IsZero() {
+			out.CreatedAt = now
+		}
+		if out.StartedAt.IsZero() {
+			out.StartedAt = now
+		}
+		if out.UpdatedAt.IsZero() {
+			out.UpdatedAt = now
+		}
+		if run.Jobs != nil {
+			out.Jobs = normalizeJobs(run.Jobs, out.ID)
+			repo.jobs[out.ID] = cloneJobs(out.Jobs)
+		}
+		replaced[out.ID] = out
+	}
+	repo.runs = replaced
+}
+
+// SetJobs replaces the jobs scripted for runID in project.
+func (s *Server) SetJobs(project string, runID int64, jobs ...Job) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	repo := s.repoForSet(project, "SetJobs")
+	if repo == nil {
+		return
+	}
+	repo.initActionState()
+	copied := normalizeJobs(jobs, runID)
+	if copied == nil {
+		copied = []Job{}
+	}
+	repo.jobs[runID] = copied
+	if run, ok := repo.runs[runID]; ok {
+		run.Jobs = cloneJobs(copied)
+		repo.runs[runID] = run
+	}
+}
+
+// SetJobLog stores the log text for jobID in project. An empty text is a
+// present empty log; only jobs without a SetJobLog entry answer 410.
+func (s *Server) SetJobLog(project string, jobID int64, text string) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	repo := s.repoForSet(project, "SetJobLog")
+	if repo == nil {
+		return
+	}
+	repo.initActionState()
+	repo.jobLogs[jobID] = text
+}
+
+// SetInProgressJobs sets how many synthetic in-progress jobs and runs exist for
+// project. A non-positive count clears them.
+func (s *Server) SetInProgressJobs(project string, n int) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	repo := s.repoForSet(project, "SetInProgressJobs")
+	if repo == nil {
+		return
+	}
+	repo.initActionState()
+	if n <= 0 {
+		repo.inProgressJobs = 0
+		repo.syntheticAt = time.Time{}
+		return
+	}
+	repo.inProgressJobs = n
+	repo.syntheticAt = normalizeTime(s.now())
+}
+
+// SetRunners replaces the Actions runners scripted for project.
+func (s *Server) SetRunners(project string, runners ...Runner) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	repo := s.repoForSet(project, "SetRunners")
+	if repo == nil {
+		return
+	}
+	repo.initActionState()
+	if runners == nil {
+		repo.runners = nil
+		return
+	}
+	copied := make([]Runner, len(runners))
+	for i, runner := range runners {
+		copied[i] = cloneRunner(runner)
+	}
+	repo.runners = copied
+}

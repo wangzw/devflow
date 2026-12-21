@@ -34,6 +34,9 @@ const (
 //
 // Times is the number of failed requests after which the fault expires; zero
 // lasts until another Fail call.
+//
+// Faults queued with Inject use Endpoint, Status, Body, Headers, Delay and
+// ApplyThenFail instead of Kind.
 type Fault struct {
 	// Kind is the failure type: auth, rate-limit, server-error, timeout or page-failure.
 	Kind string
@@ -46,6 +49,21 @@ type Fault struct {
 	Path string
 	// Times counts failed requests before the fault expires; zero lasts until cleared.
 	Times int
+
+	// Endpoint is a "<METHOD> <path-pattern>" specification used by Inject;
+	// empty matches every modelled endpoint. Placeholders such as {owner},
+	// {repo} or {run_id} match one path segment.
+	Endpoint string
+	// Status is the injected response status; zero defaults to 500.
+	Status int
+	// Body is the injected response body; empty uses a default fault message.
+	Body string
+	// Headers are extra response headers.
+	Headers map[string]string
+	// Delay is waited before the endpoint or fault responds.
+	Delay time.Duration
+	// ApplyThenFail runs the endpoint side effects before returning the fault.
+	ApplyThenFail bool
 }
 
 // Fail replaces the fault injected into matching modelled requests. A zero
@@ -53,7 +71,7 @@ type Fault struct {
 // Unmodelled requests, including writes to projects without writes enabled,
 // ignore the fault without consuming its Times.
 func (s *Server) Fail(f Fault) {
-	if f != (Fault{}) && !knownFaultKind(f.Kind) {
+	if !isZeroFault(f) && !knownFaultKind(f.Kind) {
 		s.t.Fatalf("fakegithub: Fail: unknown fault kind %q", f.Kind)
 		return
 	}
@@ -76,6 +94,156 @@ func knownFaultKind(kind string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func isZeroFault(f Fault) bool {
+	return f.Kind == "" && f.RetryAfter == 0 && !f.NoHint && f.Path == "" && f.Times == 0 &&
+		f.Endpoint == "" && f.Status == 0 && f.Body == "" && len(f.Headers) == 0 && f.Delay == 0 && !f.ApplyThenFail
+}
+
+type queuedFault struct {
+	fault     Fault
+	remaining int
+}
+
+func cloneFault(f Fault) Fault {
+	out := f
+	if f.Headers != nil {
+		out.Headers = make(map[string]string, len(f.Headers))
+		for key, value := range f.Headers {
+			out.Headers[key] = value
+		}
+	}
+	return out
+}
+
+// Inject queues a fault for the first matching modelled requests. Times counts
+// matching requests; non-positive means once. Unmodelled requests do not
+// consume queued faults.
+func (s *Server) Inject(f Fault) {
+	times := f.Times
+	if times <= 0 {
+		times = 1
+	}
+	entry := queuedFault{fault: cloneFault(f), remaining: times}
+	s.faultQueueMu.Lock()
+	s.faultQueue = append(s.faultQueue, entry)
+	s.faultQueueMu.Unlock()
+}
+
+// ClearFaults removes all queued faults.
+func (s *Server) ClearFaults() {
+	s.faultQueueMu.Lock()
+	s.faultQueue = nil
+	s.faultQueueMu.Unlock()
+}
+
+// UnconsumedFaults returns copies of queued faults that still have remaining
+// uses, with Times set to the remaining count.
+func (s *Server) UnconsumedFaults() []Fault {
+	s.faultQueueMu.Lock()
+	defer s.faultQueueMu.Unlock()
+	out := make([]Fault, 0, len(s.faultQueue))
+	for _, entry := range s.faultQueue {
+		if entry.remaining <= 0 {
+			continue
+		}
+		fault := cloneFault(entry.fault)
+		fault.Times = entry.remaining
+		out = append(out, fault)
+	}
+	return out
+}
+
+func (s *Server) consumeEndpointFault(req *http.Request) (Fault, bool) {
+	canonical := s.canonicalPath(req.URL.Path)
+	paths := []string{req.URL.Path}
+	if canonical != req.URL.Path {
+		paths = append(paths, canonical)
+	}
+	s.faultQueueMu.Lock()
+	defer s.faultQueueMu.Unlock()
+	for i := range s.faultQueue {
+		entry := &s.faultQueue[i]
+		if entry.remaining <= 0 {
+			continue
+		}
+		if entry.fault.Endpoint != "" && !endpointMatches(entry.fault.Endpoint, req.Method, paths) {
+			continue
+		}
+		entry.remaining--
+		return cloneFault(entry.fault), true
+	}
+	return Fault{}, false
+}
+
+func endpointMatches(spec, method string, paths []string) bool {
+	fields := strings.Fields(spec)
+	if len(fields) != 2 || !strings.EqualFold(fields[0], method) {
+		return false
+	}
+	for _, path := range paths {
+		if matchEndpointPath(fields[1], path) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchEndpointPath(pattern, path string) bool {
+	return matchEndpointSegments(splitPathSegments(pattern), splitPathSegments(path))
+}
+
+func matchEndpointSegments(pattern, path []string) bool {
+	if len(pattern) == 0 {
+		return len(path) == 0
+	}
+	segment := pattern[0]
+	if strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}") {
+		name := segment[1 : len(segment)-1]
+		if strings.HasSuffix(name, "...") {
+			for end := 1; end <= len(path); end++ {
+				if path[end-1] == "" {
+					break
+				}
+				if matchEndpointSegments(pattern[1:], path[end:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(path) == 0 || path[0] == "" {
+			return false
+		}
+		return matchEndpointSegments(pattern[1:], path[1:])
+	}
+	if len(path) == 0 || !strings.EqualFold(segment, path[0]) {
+		return false
+	}
+	return matchEndpointSegments(pattern[1:], path[1:])
+}
+
+func faultResponse(f Fault) response {
+	status := f.Status
+	if status == 0 {
+		status = http.StatusInternalServerError
+	}
+	headers := make(http.Header)
+	for key, value := range f.Headers {
+		headers.Set(key, value)
+	}
+	bodyText := f.Body
+	if bodyText == "" {
+		bodyText = `{"message":"injected fault"}`
+	}
+	if headers.Get("Content-Type") == "" {
+		headers.Set("Content-Type", "application/json; charset=utf-8")
+	}
+	return response{
+		status: status,
+		body:   []byte(bodyText),
+		header: headers,
 	}
 }
 

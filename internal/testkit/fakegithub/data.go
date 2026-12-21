@@ -83,6 +83,87 @@ type PullRequest struct {
 	CreatedAt, UpdatedAt time.Time
 }
 
+// RequiredCheck is a required status check identity.
+type RequiredCheck struct {
+	// Context is the check context name.
+	Context string `json:"context"`
+	// AppID binds the check to a GitHub App; zero leaves it unbound.
+	AppID int64 `json:"app_id"`
+}
+
+// CheckRunOutput is the output block of a check run.
+type CheckRunOutput struct {
+	// Title is the output title.
+	Title string `json:"title"`
+	// Summary is the output summary.
+	Summary string `json:"summary"`
+}
+
+// CheckRun describes one scripted check run for a commit head.
+type CheckRun struct {
+	// ID is the check-run identifier.
+	ID int64
+	// Name is the check-run name.
+	Name string
+	// Status is the raw GitHub status.
+	Status string
+	// Conclusion is the raw GitHub conclusion; empty before completion.
+	Conclusion string
+	// AppID is the GitHub App identifier.
+	AppID int64
+	// CheckSuiteID is the associated check suite identifier.
+	CheckSuiteID int64
+	// HeadSHA is the commit the check ran on; empty uses the head given to SetChecks.
+	HeadSHA string
+	// StartedAt and CompletedAt are when the check run started and completed;
+	// zero values use the injected clock.
+	StartedAt, CompletedAt time.Time
+	// DetailsURL links to check-run details.
+	DetailsURL string
+	// Output is the check-run output block.
+	Output CheckRunOutput
+}
+
+// Status describes one scripted commit status for a commit head.
+type Status struct {
+	// ID is the status identifier; zero leaves it unset.
+	ID int64
+	// Context is the status context name.
+	Context string
+	// State is the raw GitHub state.
+	State string
+	// Description describes the status.
+	Description string
+	// TargetURL links to the status target.
+	TargetURL string
+	// CreatedAt is when the status was created; zero uses the injected clock.
+	CreatedAt time.Time
+}
+
+// Step is one step of a workflow job.
+type Step struct {
+	// Name is the step name.
+	Name string
+	// Status is the raw GitHub status.
+	Status string
+	// Conclusion is the raw GitHub conclusion.
+	Conclusion string
+}
+
+// Runner describes one scripted Actions runner.
+type Runner struct {
+	// ID is the runner identifier.
+	ID int64
+	// Name is the runner name.
+	Name string
+	// Status is the raw GitHub status.
+	Status string
+	// Busy reports whether the runner is executing a job.
+	Busy bool
+	// Labels are the runner labels.
+	Labels []string
+}
+
 // WorkflowRun describes one GitHub Actions workflow run and its jobs.
 type WorkflowRun struct {
 	// ID is the run's GitHub id, used in /actions/runs/{run_id} paths; it is
@@ -90,8 +171,12 @@ type WorkflowRun struct {
 	ID int64
 	// Name is the workflow that produced the run.
 	Name string
-	// Branch is the run's head_branch; empty means the repository's default branch.
+	// Branch is the run's head_branch; empty means the repository's default branch
+	// for runs stored with SetRun. SetWorkflowRuns uses HeadBranch instead.
 	Branch string
+	// HeadBranch is the run's head_branch for SetWorkflowRuns; empty is
+	// serialized as null.
+	HeadBranch string
 	// HeadSHA is the commit the run checked out.
 	HeadSHA string
 	// Event triggered the run, usually "push"; empty means "push".
@@ -102,6 +187,13 @@ type WorkflowRun struct {
 	Conclusion string
 	// Attempt is the run attempt number; zero means 1.
 	Attempt int
+	// RunAttempt is the run attempt number for SetWorkflowRuns; zero falls back
+	// to Attempt and then 1.
+	RunAttempt int
+	// CheckSuiteID is the associated check suite identifier.
+	CheckSuiteID int64
+	// PullRequests are the associated pull request numbers.
+	PullRequests []int
 	// CreatedAt and StartedAt are when the run was created and started;
 	// an empty CreatedAt reuses the previous value and zero StartedAt means not started.
 	// Read times are UTC with second precision.
@@ -113,16 +205,30 @@ type WorkflowRun struct {
 	URL string
 	// Jobs are the jobs belonging to the run.
 	Jobs []Job
+
+	// branchDefaultsToRepo preserves SetRun's default-branch head_branch behavior
+	// while SetWorkflowRuns leaves an empty head_branch as null.
+	branchDefaultsToRepo bool
 }
 
 // Job describes one job of a workflow run.
 type Job struct {
+	// ID is the job's GitHub id.
+	ID int64
+	// RunID is the owning workflow run id; zero uses the run's id.
+	RunID int64
 	// Name is the job name shown in the run's job list.
 	Name string
 	// Status is the job's current state, such as "completed".
 	Status string
 	// Conclusion is the job's result, such as "success", when completed.
 	Conclusion string
+	// Labels are the runner labels requested by the job.
+	Labels []string
+	// Steps are the job steps.
+	Steps []Step
+	// URL is the job's web address on GitHub.
+	URL string
 	// StartedAt is when the job started; zero means it has not started. Read
 	// times are UTC with second precision.
 	StartedAt time.Time
@@ -151,13 +257,21 @@ type repository struct {
 
 	pushRestrictions map[string]string
 
-	issues        map[int]Issue
-	closedEvents  map[int][]time.Time
-	comments      map[int][]comment
-	nextCommentID int64
-	issueExtras   map[int]issueExtra
-	pulls         map[int]PullRequest
-	runs          map[int64]WorkflowRun
+	issues         map[int]Issue
+	closedEvents   map[int][]time.Time
+	comments       map[int][]comment
+	nextCommentID  int64
+	issueExtras    map[int]issueExtra
+	pulls          map[int]PullRequest
+	runs           map[int64]WorkflowRun
+	runAttempts    map[int64]map[int]WorkflowRun
+	jobs           map[int64][]Job
+	jobLogs        map[int64]string
+	inProgressJobs int
+	syntheticAt    time.Time
+	checks         map[string][]CheckRun
+	statuses       map[string][]Status
+	runners        []Runner
 }
 
 // Rename changes the repository named from to the name to. The old name
@@ -223,6 +337,7 @@ func (s *Server) SetRepo(project string, r Repo) {
 		repo.heads = r.Heads
 		repo.writeEnabled = r.WriteEnabled
 		repo.remote = r.Remote
+		repo.initActionState()
 		return
 	}
 
@@ -254,6 +369,11 @@ func (s *Server) SetRepo(project string, r Repo) {
 		comments:         map[int][]comment{},
 		pulls:            map[int]PullRequest{},
 		runs:             map[int64]WorkflowRun{},
+		runAttempts:      map[int64]map[int]WorkflowRun{},
+		jobs:             map[int64][]Job{},
+		jobLogs:          map[int64]string{},
+		checks:           map[string][]CheckRun{},
+		statuses:         map[string][]Status{},
 	}
 }
 
@@ -394,23 +514,21 @@ func (s *Server) SetRun(project string, r WorkflowRun) {
 	defer s.repoMu.Unlock()
 
 	repo := s.repoForSet(project, "SetRun")
+	repo.initActionState()
 	now := normalizeTime(s.now())
 	old, hadOld := repo.runs[r.ID]
 
-	out := r
+	out := cloneWorkflowRun(r)
+	out.branchDefaultsToRepo = true
 	out.CreatedAt = normalizeTime(out.CreatedAt)
 	out.StartedAt = normalizeTime(out.StartedAt)
 	out.UpdatedAt = normalizeTime(out.UpdatedAt)
-	out.Jobs = slices.Clone(r.Jobs)
-	for idx := range out.Jobs {
-		out.Jobs[idx].StartedAt = normalizeTime(out.Jobs[idx].StartedAt)
-		out.Jobs[idx].CompletedAt = normalizeTime(out.Jobs[idx].CompletedAt)
-	}
+	attempt := effectiveRunAttempt(out)
+	out.Attempt = attempt
+	out.RunAttempt = attempt
+	out.Jobs = normalizeJobs(r.Jobs, out.ID)
 	if out.Event == "" {
 		out.Event = "push"
-	}
-	if out.Attempt == 0 {
-		out.Attempt = 1
 	}
 	if out.CreatedAt.IsZero() {
 		if hadOld && !old.CreatedAt.IsZero() {
@@ -423,6 +541,113 @@ func (s *Server) SetRun(project string, r WorkflowRun) {
 		out.UpdatedAt = now
 	}
 	repo.runs[r.ID] = out
+	repo.jobs[r.ID] = cloneJobs(out.Jobs)
+}
+
+func (r *repository) initActionState() {
+	if r.runAttempts == nil {
+		r.runAttempts = map[int64]map[int]WorkflowRun{}
+	}
+	if r.jobs == nil {
+		r.jobs = map[int64][]Job{}
+	}
+	if r.jobLogs == nil {
+		r.jobLogs = map[int64]string{}
+	}
+	if r.checks == nil {
+		r.checks = map[string][]CheckRun{}
+	}
+	if r.statuses == nil {
+		r.statuses = map[string][]Status{}
+	}
+}
+
+func effectiveRunAttempt(run WorkflowRun) int {
+	if run.RunAttempt != 0 {
+		return run.RunAttempt
+	}
+	if run.Attempt != 0 {
+		return run.Attempt
+	}
+	return 1
+}
+
+func cloneWorkflowRun(in WorkflowRun) WorkflowRun {
+	out := in
+	out.PullRequests = slices.Clone(in.PullRequests)
+	out.Jobs = cloneJobs(in.Jobs)
+	return out
+}
+
+func cloneJob(in Job) Job {
+	out := in
+	out.Labels = slices.Clone(in.Labels)
+	out.Steps = slices.Clone(in.Steps)
+	return out
+}
+
+func cloneJobs(in []Job) []Job {
+	if in == nil {
+		return nil
+	}
+	out := make([]Job, len(in))
+	for i, job := range in {
+		out[i] = cloneJob(job)
+	}
+	return out
+}
+
+func cloneCheckRun(in CheckRun) CheckRun {
+	return in
+}
+
+func cloneCheckRuns(in []CheckRun) []CheckRun {
+	if in == nil {
+		return nil
+	}
+	out := make([]CheckRun, len(in))
+	for i, run := range in {
+		out[i] = cloneCheckRun(run)
+	}
+	return out
+}
+
+func cloneStatus(in Status) Status {
+	return in
+}
+
+func cloneStatuses(in []Status) []Status {
+	if in == nil {
+		return nil
+	}
+	out := make([]Status, len(in))
+	for i, status := range in {
+		out[i] = cloneStatus(status)
+	}
+	return out
+}
+
+func cloneRunner(in Runner) Runner {
+	out := in
+	out.Labels = slices.Clone(in.Labels)
+	return out
+}
+
+func normalizeJobs(in []Job, runID int64) []Job {
+	if in == nil {
+		return nil
+	}
+	out := make([]Job, len(in))
+	for i, job := range in {
+		current := cloneJob(job)
+		if current.RunID == 0 {
+			current.RunID = runID
+		}
+		current.StartedAt = normalizeTime(current.StartedAt)
+		current.CompletedAt = normalizeTime(current.CompletedAt)
+		out[i] = current
+	}
+	return out
 }
 
 func (s *Server) repoForSet(project, method string) *repository {

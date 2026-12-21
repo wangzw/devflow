@@ -344,8 +344,8 @@ func TestActionsRunsFilterAndOrder(t *testing.T) {
 	}
 	checkActionsKeys(t, "workflow run", raw.WorkflowRuns[0], []string{
 		"id", "name", "head_branch", "head_sha", "event", "status",
-		"conclusion", "run_attempt", "created_at", "run_started_at",
-		"updated_at", "html_url",
+		"conclusion", "check_suite_id", "run_attempt", "created_at", "run_started_at",
+		"updated_at", "html_url", "pull_requests",
 	})
 	if got, want := raw.WorkflowRuns[0]["run_started_at"], base.Add(4*time.Minute).Format(time.RFC3339); got != want {
 		t.Errorf("unstarted run run_started_at = %v, want %q", got, want)
@@ -610,7 +610,8 @@ func TestActionsRunJobsAndRerun(t *testing.T) {
 		t.Fatalf("decode raw jobs: %v (body %s)", err, body)
 	}
 	checkActionsKeys(t, "job", rawJobs.Jobs[0], []string{
-		"name", "status", "conclusion", "started_at", "completed_at",
+		"id", "run_id", "name", "status", "conclusion", "labels", "steps",
+		"html_url", "started_at", "completed_at",
 	})
 
 	latest, latestBody := fetchActionsJobs(t, jobsURL+"?filter=latest")

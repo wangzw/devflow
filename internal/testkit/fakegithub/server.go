@@ -57,7 +57,9 @@ type Server struct {
 	quotaRemaining  int
 	quotaReset      time.Time
 
-	fault faultState
+	fault        faultState
+	faultQueueMu sync.Mutex
+	faultQueue   []queuedFault
 }
 
 // Request is one recorded HTTP request. Status is zero until the response is
@@ -101,10 +103,14 @@ type faultState struct {
 
 type reply struct {
 	Status int
-	// Location is the path after <URL> written to the Location header when
-	// Status is 301.
+	// Location is written to the Location header. Status 301 prefixes the
+	// server URL; other redirect statuses use the value as given.
 	Location string
 	Body     any
+	// ContentType non-empty selects raw body handling: RawBody is sent as-is
+	// with ContentType instead of JSON encoding Body.
+	ContentType string
+	RawBody     []byte
 	// List non-nil selects list handling; Body is ignored and empty lists must
 	// be non-nil slices.
 	List []any
@@ -124,6 +130,7 @@ type response struct {
 	link        string
 	location    string
 	contentType string
+	header      http.Header
 }
 
 type statusWriter struct {
@@ -237,6 +244,7 @@ func (s *Server) route(path string, read func(r *repository, req *http.Request) 
 
 func (s *Server) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	body := captureRequestBody(req)
+	rewriteCommitRefPath(req)
 	modelled, route := s.matchRequest(req)
 	idx := s.recordRequest(req, body, modelled, route)
 	sw := &statusWriter{ResponseWriter: w, s: s, idx: idx}
@@ -257,7 +265,26 @@ func (s *Server) routeHandler(handle func(r *repository, req *http.Request) repl
 		if answered {
 			return
 		}
-		s.writeResponse(w, s.buildRouteResponse(handle, byID, req, watch))
+		queued, hasQueued := s.consumeEndpointFault(req)
+		if hasQueued && queued.Delay > 0 {
+			timer := time.NewTimer(queued.Delay)
+			select {
+			case <-timer.C:
+			case <-req.Context().Done():
+				timer.Stop()
+				return
+			}
+		}
+		if hasQueued && queued.Status != 0 && !queued.ApplyThenFail {
+			s.writeResponse(w, faultResponse(queued))
+			return
+		}
+		resp := s.buildRouteResponse(handle, byID, req, watch)
+		if hasQueued && queued.Status != 0 && queued.ApplyThenFail {
+			s.writeResponse(w, faultResponse(queued))
+			return
+		}
+		s.writeResponse(w, resp)
 	}
 }
 
@@ -428,14 +455,19 @@ func (s *Server) buildReply(req *http.Request, rp reply, watch *pageWatch) respo
 	if status == http.StatusMovedPermanently {
 		return response{status: status, location: s.url + rp.Location}
 	}
+	if status == http.StatusFound && rp.Location != "" {
+		return response{status: status, location: rp.Location}
+	}
 	if status == http.StatusNoContent {
 		return response{status: status}
 	}
 
 	var body []byte
 	var link string
+	var contentType string
 	fullList := false
-	if rp.List != nil {
+	switch {
+	case rp.List != nil:
 		total := len(rp.List)
 		page, perPage := pageParams(req.URL.Query())
 		start := (page - 1) * perPage
@@ -461,12 +493,20 @@ func (s *Server) buildReply(req *http.Request, rp reply, watch *pageWatch) respo
 			return s.encodeError(err)
 		}
 		link = linkHeader(s.url, req.URL, total, page, perPage)
-	} else {
+		contentType = "application/json; charset=utf-8"
+	case rp.ContentType != "":
+		body = rp.RawBody
+		contentType = rp.ContentType
+	case rp.Body == nil && (status == http.StatusCreated || status == http.StatusAccepted || status == http.StatusNoContent || status == http.StatusResetContent):
+		body = nil
+		contentType = ""
+	default:
 		var err error
 		body, err = json.Marshal(rp.Body)
 		if err != nil {
 			return s.encodeError(err)
 		}
+		contentType = "application/json; charset=utf-8"
 	}
 
 	var resp response
@@ -481,7 +521,7 @@ func (s *Server) buildReply(req *http.Request, rp reply, watch *pageWatch) respo
 				body:        body,
 				etag:        etag,
 				link:        link,
-				contentType: "application/json; charset=utf-8",
+				contentType: contentType,
 			}
 		}
 	case http.StatusNotModified:
@@ -491,7 +531,7 @@ func (s *Server) buildReply(req *http.Request, rp reply, watch *pageWatch) respo
 			status:      status,
 			body:        body,
 			link:        link,
-			contentType: "application/json; charset=utf-8",
+			contentType: contentType,
 		}
 	}
 	if fullList && (resp.status == http.StatusOK || resp.status == http.StatusNotModified) {
@@ -608,6 +648,16 @@ func (s *Server) writeResponse(w http.ResponseWriter, resp response) {
 	}
 	h := w.Header()
 	writeRateLimitHeaders(w, s.currentRateLimit())
+	for key, values := range resp.header {
+		h.Del(key)
+		for i, value := range values {
+			if i == 0 {
+				h.Set(key, value)
+			} else {
+				h.Add(key, value)
+			}
+		}
+	}
 	if resp.location != "" {
 		h.Set("Location", resp.location)
 	}
