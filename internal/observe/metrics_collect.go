@@ -357,8 +357,8 @@ func (s *metricsService) logCollectFailed(ctx context.Context, project, target s
 		logger = slog.Default()
 	}
 	logger.Warn(metricsCollectFailedLogMessage,
-		"project", causeText(errors.New(project)),
-		"target", causeText(errors.New(target)),
+		"project", sanitizedValue(project),
+		"target", sanitizedValue(target),
 		"cause", causeText(err),
 	)
 }

@@ -16,8 +16,6 @@ import (
 	"github.com/wangzw/devflow/internal/train"
 )
 
-const reportSinceAllowed = "RFC3339 timestamp within the last 30 days and not in the future"
-
 type reportService struct {
 	train  trainReader
 	logger *slog.Logger
@@ -83,7 +81,7 @@ func (s *reportService) handleReport(ctx context.Context, in ReportRequest, _ *s
 				return nil, mapReaderError(ctx, err, mapReadError)
 			}
 			cause := causeText(err)
-			s.warnTargetFailed(target, cause)
+			s.warnTargetFailed(target, err)
 			view.Errors = append(view.Errors, ReportError{Target: target, Cause: cause})
 			continue
 		}
@@ -109,21 +107,11 @@ func (s *reportService) handleReport(ctx context.Context, in ReportRequest, _ *s
 }
 
 func (s *reportService) resolveSince(raw string, now time.Time) (time.Time, *apperr.Error) {
-	if raw == "" {
-		var window time.Duration
-		if s != nil {
-			window = s.window
-		}
-		return now.Add(-window), nil
+	var window time.Duration
+	if s != nil {
+		window = s.window
 	}
-	parsed, err := time.Parse(time.RFC3339Nano, raw)
-	if err != nil {
-		return time.Time{}, errInvalidArgument("since must be a %s", reportSinceAllowed)
-	}
-	if parsed.Before(now.Add(-reportMaxSinceAge)) || parsed.After(now) {
-		return time.Time{}, errInvalidArgument("since is outside the allowed window: since must be a %s", reportSinceAllowed)
-	}
-	return parsed, nil
+	return resolveSince(raw, now, window)
 }
 
 func (s *reportService) reportTargets(ctx context.Context, project, target string) ([]string, *apperr.Error) {
@@ -166,13 +154,13 @@ func (s *reportService) logReadFailed(operation, project, target string, err err
 	logObserveReadFailed(s.logger, operation, project, target, err)
 }
 
-func (s *reportService) warnTargetFailed(target, cause string) {
+func (s *reportService) warnTargetFailed(target string, err error) {
 	if s == nil || s.logger == nil {
 		return
 	}
 	s.logger.Warn("observe.report_target_failed",
-		"target", causeText(errors.New(target)),
-		"cause", causeText(errors.New(cause)),
+		"target", sanitizedValue(target),
+		"cause", causeText(err),
 	)
 }
 
@@ -231,6 +219,13 @@ func projectTargetReport(target string, report train.ReportResponse) TargetRepor
 		}
 		firstPass = &value
 	}
+	performance := report.Performance
+	if performance.Histograms == nil {
+		performance.Histograms = []train.ReportHistogram{}
+	}
+	if performance.Jobs == nil {
+		performance.Jobs = []train.ReportJob{}
+	}
 	return TargetReport{
 		Target: target,
 		Landed: landed,
@@ -250,7 +245,7 @@ func projectTargetReport(target string, report train.ReportResponse) TargetRepor
 		Breakages:     breakages,
 		Retries:       report.Retries,
 		UrgentInserts: report.UrgentInserts,
-		Performance:   reportRawJSON(report.Performance),
+		Performance:   reportRawJSON(performance),
 		HasMore:       reportRawJSON(report.HasMore),
 	}
 }

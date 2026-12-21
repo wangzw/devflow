@@ -1375,9 +1375,10 @@ func TestObserveIntegrationReportViewsAndErrors(t *testing.T) {
 	})
 }
 
-// TestObserveIntegrationReportMetricsAndIsolation checks report gauges in the
-// Prometheus text output, project/target labels, invalid histogram logs and
-// two-project isolation through a real host and train service.
+// TestObserveIntegrationReportMetricsAndIsolation checks report gauges and
+// real seeded report histograms in the Prometheus text output, project/target
+// labels, absence of collection failure logs and two-project isolation through
+// a real host and train service.
 func TestObserveIntegrationReportMetricsAndIsolation(t *testing.T) {
 	f := newTrainIntegrationFixture(t, observeIntegrationTrainReportMetrics)
 	f.start()
@@ -1427,7 +1428,7 @@ func TestObserveIntegrationReportMetricsAndIsolation(t *testing.T) {
 	observeIntegrationInsertReportEvent(t, f.dataDir, betaRepo, "main", "segment_voided", now.Add(-3*time.Minute),
 		map[string]any{"segment_id": betaSeg + 1, "reason": "timeout", "reason_detail": "timed out", "by": "tester-beta"})
 
-	t.Run("alpha project metrics text and validation logs", func(t *testing.T) {
+	t.Run("alpha project metrics text and seeded histograms", func(t *testing.T) {
 		res := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+trainIntegrationAlpha, nil, nil)
 		body := observeIntegrationAssertMetricsSuccess(t, res)
 		for _, want := range []string{
@@ -1441,13 +1442,31 @@ func TestObserveIntegrationReportMetricsAndIsolation(t *testing.T) {
 			`devflow_check_runs_30d{project="acme/alpha",result="other",target="main"} 0`,
 			`devflow_retries_30d{project="acme/alpha",target="main"} 1`,
 			`devflow_urgent_inserts_30d{project="acme/alpha",target="main"} 1`,
+			"# TYPE devflow_check_run_duration_seconds histogram",
+			`devflow_check_run_duration_seconds_bucket{project="acme/alpha",result="passed",target="main",le="+Inf"} 1`,
+			`devflow_check_run_duration_seconds_sum{project="acme/alpha",result="passed",target="main"} 5`,
+			`devflow_check_run_duration_seconds_count{project="acme/alpha",result="passed",target="main"} 1`,
+			`devflow_check_run_duration_seconds_bucket{project="acme/alpha",result="failed",target="main",le="+Inf"} 1`,
+			`devflow_check_run_duration_seconds_sum{project="acme/alpha",result="failed",target="main"} 10`,
+			`devflow_check_run_duration_seconds_count{project="acme/alpha",result="failed",target="main"} 1`,
+			"# TYPE devflow_check_wait_seconds histogram",
+			`devflow_check_wait_seconds_bucket{kind="segment",project="acme/alpha",target="main",le="+Inf"} 2`,
+			`devflow_check_wait_seconds_sum{kind="segment",project="acme/alpha",target="main"} 26`,
+			`devflow_check_wait_seconds_count{kind="segment",project="acme/alpha",target="main"} 2`,
+			"# TYPE devflow_segment_duration_seconds histogram",
+			`devflow_segment_duration_seconds_bucket{kind="segment",outcome="landed",project="acme/alpha",target="main",le="+Inf"} 2`,
+			`devflow_segment_duration_seconds_sum{kind="segment",outcome="landed",project="acme/alpha",target="main"} 61`,
+			`devflow_segment_duration_seconds_count{kind="segment",outcome="landed",project="acme/alpha",target="main"} 2`,
+			`devflow_segment_duration_seconds_bucket{kind="segment",outcome="voided",project="acme/alpha",target="main",le="+Inf"} 1`,
+			`devflow_segment_duration_seconds_sum{kind="segment",outcome="voided",project="acme/alpha",target="main"} 300`,
+			`devflow_segment_duration_seconds_count{kind="segment",outcome="voided",project="acme/alpha",target="main"} 1`,
 		} {
 			if !strings.Contains(body, want) {
 				t.Errorf("metrics body missing %q:\n%s", want, body)
 			}
 		}
 		for _, line := range strings.Split(body, "\n") {
-			if !strings.HasPrefix(line, "devflow_") || strings.HasPrefix(line, "#") {
+			if !strings.HasPrefix(line, "devflow_") {
 				continue
 			}
 			if !strings.Contains(line, `project="acme/alpha"`) {
@@ -1459,23 +1478,11 @@ func TestObserveIntegrationReportMetricsAndIsolation(t *testing.T) {
 				t.Errorf("metrics body contains %q:\n%s", forbidden, body)
 			}
 		}
-		foundCollectLog := false
 		for _, record := range startTestLogRecords(t, f.dataDir) {
 			msg, _ := record["msg"].(string)
-			if msg != "observe.metrics_collect_failed" {
-				continue
+			if msg == "observe.metrics_collect_failed" {
+				t.Errorf("real seeded report logged collection failure: %v", record)
 			}
-			if record["project"] != trainIntegrationAlpha || record["target"] != "main" {
-				continue
-			}
-			cause, _ := record["cause"].(string)
-			if strings.TrimSpace(cause) == "" || strings.Contains(cause, "http") {
-				t.Errorf("observe.metrics_collect_failed cause = %q, want sanitized text", cause)
-			}
-			foundCollectLog = true
-		}
-		if !foundCollectLog {
-			t.Errorf("log lacks sanitized observe.metrics_collect_failed for alpha: %s", f.logText())
 		}
 	})
 
@@ -1500,8 +1507,16 @@ func TestObserveIntegrationReportMetricsAndIsolation(t *testing.T) {
 		}
 		filtered := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+trainIntegrationBeta, nil, nil)
 		filteredBody := observeIntegrationAssertMetricsSuccess(t, filtered)
-		if !strings.Contains(filteredBody, `devflow_landed_30d{project="acme/beta",target="main"} 1`) {
-			t.Errorf("beta metrics body missing landed gauge:\n%s", filteredBody)
+		for _, want := range []string{
+			`devflow_landed_30d{project="acme/beta",target="main"} 1`,
+			`devflow_check_wait_seconds_sum{kind="segment",project="acme/beta",target="main"} 90`,
+			`devflow_check_wait_seconds_count{kind="segment",project="acme/beta",target="main"} 1`,
+			`devflow_segment_duration_seconds_sum{kind="segment",outcome="landed",project="acme/beta",target="main"} 100`,
+			`devflow_segment_duration_seconds_count{kind="segment",outcome="landed",project="acme/beta",target="main"} 1`,
+		} {
+			if !strings.Contains(filteredBody, want) {
+				t.Errorf("beta metrics body missing %q:\n%s", want, filteredBody)
+			}
 		}
 		for _, forbidden := range []string{trainIntegrationAlpha, "merge_train", "devflow_observe_"} {
 			if strings.Contains(filteredBody, forbidden) {

@@ -1974,6 +1974,153 @@ func observeHandlersTestReportFixtures(now time.Time) (train.ReportResponse, tra
 	return mainReport, sideReport
 }
 
+func observeHandlersTestExpectedMainTarget(now time.Time) TargetReport {
+	closedA := now.Add(-90 * time.Minute)
+	failing, err := json.Marshal([]train.FailureCheck{{Check: "ci"}})
+	if err != nil {
+		panic(err)
+	}
+	performance, err := json.Marshal(train.ReportPerformance{
+		Histograms: []train.ReportHistogram{{
+			Name:       "devflow_check_run_duration_seconds",
+			Labels:     map[string]string{"result": "passed"},
+			Bounds:     []float64{1, 5},
+			Counts:     []uint64{1, 2, 2},
+			SumSeconds: 1.5,
+			Count:      2,
+			P50Seconds: 1,
+			P90Seconds: 5,
+			P99Seconds: 5,
+		}},
+		Jobs: []train.ReportJob{{
+			Name:          "ci",
+			Runs:          2,
+			Passed:        1,
+			Failed:        1,
+			MedianSeconds: 5,
+			P90Seconds:    6,
+		}},
+	})
+	if err != nil {
+		panic(err)
+	}
+	hasMore, err := json.Marshal(train.ReportHasMore{Landed: true})
+	if err != nil {
+		panic(err)
+	}
+	return TargetReport{
+		Target: "main",
+		Landed: []reportLanded{{
+			SegmentID:       1,
+			Tag:             "tag-landed",
+			Base:            "base-1",
+			Head:            "head-1",
+			LandedAt:        now.Add(-3 * time.Hour),
+			DurationSeconds: 10,
+		}},
+		Voided: []reportVoided{{
+			SegmentID:    2,
+			Tag:          "tag-voided",
+			Reason:       "cancelled",
+			ReasonDetail: "cancelled by caller",
+			VoidedAt:     now.Add(-4 * time.Hour),
+		}},
+		Checks: reportChecks{Runs: 2, Passed: 1, Failed: 1, MedianRunSeconds: 5},
+		Rates: reportRates{
+			FirstPass:               reportFloatPtr(0.5),
+			FirstPassNumerator:      1,
+			FirstPassDenominator:    2,
+			MedianTimeToLandSeconds: 10,
+		},
+		Breakages: []reportBreakage{
+			{Since: now.Add(-2 * time.Hour), Failing: failing, ClosedAt: &closedA},
+			{Since: now.Add(-time.Hour), Failing: json.RawMessage(`[]`)},
+		},
+		Retries:       1,
+		UrgentInserts: 2,
+		Performance:   performance,
+		HasMore:       hasMore,
+	}
+}
+
+func observeHandlersTestExpectedSideTarget(now time.Time) TargetReport {
+	closedB := now.Add(-20 * time.Minute)
+	performance, err := json.Marshal(train.ReportPerformance{
+		Histograms: []train.ReportHistogram{},
+		Jobs:       []train.ReportJob{},
+	})
+	if err != nil {
+		panic(err)
+	}
+	hasMore, err := json.Marshal(train.ReportHasMore{})
+	if err != nil {
+		panic(err)
+	}
+	return TargetReport{
+		Target: "side",
+		Landed: []reportLanded{
+			{SegmentID: 3, LandedAt: now.Add(-5 * time.Hour), DurationSeconds: 40},
+			{SegmentID: 4, LandedAt: now.Add(-4 * time.Hour), DurationSeconds: 20},
+		},
+		Voided: []reportVoided{{
+			SegmentID: 5,
+			Reason:    "superseded",
+			VoidedAt:  now.Add(-3 * time.Hour),
+		}},
+		Checks: reportChecks{Runs: 3, Passed: 3, Failed: 0, MedianRunSeconds: 15},
+		Rates: reportRates{
+			FirstPass:               reportFloatPtr(1),
+			FirstPassNumerator:      3,
+			FirstPassDenominator:    3,
+			MedianTimeToLandSeconds: 30,
+		},
+		Breakages: []reportBreakage{{
+			Since:    now.Add(-time.Hour),
+			Failing:  json.RawMessage(`[]`),
+			ClosedAt: &closedB,
+		}},
+		Retries:     2,
+		Performance: performance,
+		HasMore:     hasMore,
+	}
+}
+
+func observeHandlersTestExpectedMainTotals() ReportTotals {
+	return ReportTotals{
+		Landed:                  1,
+		VoidedByReason:          map[string]int{"cancelled": 1},
+		CheckRuns:               2,
+		CheckPassed:             1,
+		CheckFailed:             1,
+		FirstPass:               reportFloatPtr(0.5),
+		FirstPassNumerator:      1,
+		FirstPassDenominator:    2,
+		MedianTimeToLandSeconds: 10,
+		OpenBreakages:           1,
+		BreakageSeconds:         1800,
+		Retries:                 1,
+		UrgentInserts:           2,
+	}
+}
+
+func observeHandlersTestExpectedCombinedTotals() ReportTotals {
+	return ReportTotals{
+		Landed:                  3,
+		VoidedByReason:          map[string]int{"cancelled": 1, "superseded": 1},
+		CheckRuns:               5,
+		CheckPassed:             4,
+		CheckFailed:             1,
+		FirstPass:               reportFloatPtr(0.8),
+		FirstPassNumerator:      4,
+		FirstPassDenominator:    5,
+		MedianTimeToLandSeconds: 20,
+		OpenBreakages:           1,
+		BreakageSeconds:         4200,
+		Retries:                 3,
+		UrgentInserts:           2,
+	}
+}
+
 // TestObserveReportFullViewSingleAndCrossTarget checks complete single-target
 // and cross-target report views, bound aggregation, empty targets and project
 // isolation.
@@ -2027,14 +2174,15 @@ func TestObserveReportFullViewSingleAndCrossTarget(t *testing.T) {
 		if err := json.Unmarshal(recorder.Body.Bytes(), &view); err != nil {
 			t.Fatalf("decode ReportView: %v; body=%s", err, recorder.Body.String())
 		}
-		wantTargets := []TargetReport{projectTargetReport("main", mainReport)}
 		want := ReportView{
-			Schema:  observeReportSchema,
-			From:    mainReport.From,
-			To:      mainReport.To,
-			Targets: wantTargets,
-			Total:   computeReportTotals(wantTargets),
-			Errors:  []ReportError{},
+			Schema: observeReportSchema,
+			From:   mainReport.From,
+			To:     mainReport.To,
+			Targets: []TargetReport{
+				observeHandlersTestExpectedMainTarget(now),
+			},
+			Total:  observeHandlersTestExpectedMainTotals(),
+			Errors: []ReportError{},
 		}
 		if !reflect.DeepEqual(view, want) {
 			t.Errorf("ReportView = %+v, want %+v", view, want)
@@ -2100,17 +2248,16 @@ func TestObserveReportFullViewSingleAndCrossTarget(t *testing.T) {
 		if err := json.Unmarshal(recorder.Body.Bytes(), &view); err != nil {
 			t.Fatalf("decode ReportView: %v; body=%s", err, recorder.Body.String())
 		}
-		wantTargets := []TargetReport{
-			projectTargetReport("main", mainReport),
-			projectTargetReport("side", sideReport),
-		}
 		want := ReportView{
-			Schema:  observeReportSchema,
-			From:    sideReport.From,
-			To:      sideReport.To,
-			Targets: wantTargets,
-			Total:   computeReportTotals(wantTargets),
-			Errors:  []ReportError{},
+			Schema: observeReportSchema,
+			From:   sideReport.From,
+			To:     sideReport.To,
+			Targets: []TargetReport{
+				observeHandlersTestExpectedMainTarget(now),
+				observeHandlersTestExpectedSideTarget(now),
+			},
+			Total:  observeHandlersTestExpectedCombinedTotals(),
+			Errors: []ReportError{},
 		}
 		if !reflect.DeepEqual(view, want) {
 			t.Errorf("ReportView = %+v, want %+v", view, want)
@@ -2153,7 +2300,14 @@ func TestObserveReportFullViewSingleAndCrossTarget(t *testing.T) {
 		if err := json.Unmarshal(recorder.Body.Bytes(), &view); err != nil {
 			t.Fatalf("decode ReportView: %v; body=%s", err, recorder.Body.String())
 		}
-		want := emptyReportView(defaultSince, now)
+		want := ReportView{
+			Schema:  observeReportSchema,
+			From:    defaultSince,
+			To:      now,
+			Targets: []TargetReport{},
+			Total:   ReportTotals{VoidedByReason: map[string]int{}},
+			Errors:  []ReportError{},
+		}
 		if !reflect.DeepEqual(view, want) {
 			t.Errorf("ReportView = %+v, want %+v", view, want)
 		}
@@ -2276,24 +2430,27 @@ func TestObserveReportPartialFailureErrors(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &view); err != nil {
 		t.Fatalf("decode ReportView: %v; body=%s", err, recorder.Body.String())
 	}
-	wantCause := causeText(errors.New(secretDetail))
-	wantTargets := []TargetReport{
-		projectTargetReport("main", mainReport),
-		projectTargetReport("side", sideReport),
+	if len(view.Errors) != 1 || view.Errors[0].Target != "alpha" {
+		t.Fatalf("errors = %+v, want one alpha failure", view.Errors)
 	}
+	errorCause := view.Errors[0].Cause
+	view.Errors = []ReportError{}
 	want := ReportView{
-		Schema:  observeReportSchema,
-		From:    sideReport.From,
-		To:      sideReport.To,
-		Targets: wantTargets,
-		Total:   computeReportTotals(wantTargets),
-		Errors:  []ReportError{{Target: "alpha", Cause: wantCause}},
+		Schema: observeReportSchema,
+		From:   sideReport.From,
+		To:     sideReport.To,
+		Targets: []TargetReport{
+			observeHandlersTestExpectedMainTarget(now),
+			observeHandlersTestExpectedSideTarget(now),
+		},
+		Total:  observeHandlersTestExpectedCombinedTotals(),
+		Errors: []ReportError{},
 	}
 	if !reflect.DeepEqual(view, want) {
 		t.Errorf("ReportView = %+v, want %+v", view, want)
 	}
-	if view.Errors[0].Cause == "" || strings.Contains(view.Errors[0].Cause, "alice") {
-		t.Errorf("error cause = %q, want sanitized cause", view.Errors[0].Cause)
+	if errorCause == "" || strings.Contains(errorCause, "alice") {
+		t.Errorf("error cause = %q, want sanitized cause", errorCause)
 	}
 	collectTestRequireNoSecrets(t, recorder.Body.String(), "alice", "secret@", "token=abc", "tok123", "urn:merge-train", "dependency-unavailable")
 	calls := reader.reportSnapshot()

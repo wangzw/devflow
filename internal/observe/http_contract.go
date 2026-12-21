@@ -29,8 +29,9 @@ const (
 )
 
 const (
-	reportMaxSinceAge = 30 * 24 * time.Hour
-	maxWaitSeconds    = 30
+	reportMaxSinceAge  = 30 * 24 * time.Hour
+	maxWaitSeconds     = 30
+	reportSinceAllowed = "RFC3339 timestamp within the last 30 days and not in the future"
 )
 
 var (
@@ -314,6 +315,10 @@ func hasConfigErrorText(err error) bool {
 	return false
 }
 
+func sanitizedValue(value string) string {
+	return causeText(errors.New(value))
+}
+
 func causeText(err error) string {
 	if err == nil {
 		return ""
@@ -462,10 +467,10 @@ func resolveSince(raw string, now time.Time, window time.Duration) (time.Time, *
 	}
 	parsed, err := time.Parse(time.RFC3339Nano, raw)
 	if err != nil {
-		return time.Time{}, errInvalidArgument("since must be an RFC3339 timestamp")
+		return time.Time{}, errInvalidArgument("since must be a %s", reportSinceAllowed)
 	}
 	if parsed.Before(now.Add(-reportMaxSinceAge)) || parsed.After(now) {
-		return time.Time{}, errInvalidArgument("since is outside the allowed 30-day window")
+		return time.Time{}, errInvalidArgument("since is outside the allowed window: since must be a %s", reportSinceAllowed)
 	}
 	return parsed, nil
 }

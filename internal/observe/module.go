@@ -30,7 +30,6 @@ type module struct {
 	router        speedhttp.Router
 	handlers      *observeHandlers
 	views         *viewsService
-	report        *reportService
 	metrics       *metricsService
 	otel          *otelMetrics
 	recorder      metrics.Recorder
@@ -133,7 +132,6 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 		router:        router,
 		handlers:      handlers,
 		views:         views,
-		report:        reports,
 		metrics:       metricsSvc,
 		otel:          newOTelMetrics(metricsSvc, meterProvider),
 		recorder:      recorder,
@@ -218,7 +216,7 @@ func initModule(reg *core.Registry, instance any) error {
 	endpoint.Route(http.MethodGet, observeTrainsPath, trainsOperation.Handle(m.views.handleTrains))
 	endpoint.Route(http.MethodGet, observeTrainPath, trainOperation.Handle(m.views.handleTrain))
 	endpoint.Route(http.MethodGet, observeChangesPath, changesOperation.Handle(m.handlers.handleChanges))
-	endpoint.Route(http.MethodGet, observeReportPath, reportOperation.Handle(m.report.handleReport))
+	endpoint.Route(http.MethodGet, observeReportPath, reportOperation.Handle(m.handlers.handleReport))
 	if m.cfg.Enabled && m.cfg.Metrics {
 		endpoint.Route(http.MethodGet, observeMetricsPath, metricsOperation.Handle(m.metrics.handleMetrics))
 	}

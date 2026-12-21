@@ -202,8 +202,11 @@ func TestReportProjectTargetAndTotals(t *testing.T) {
 	if empty.Rates.FirstPass != nil {
 		t.Errorf("empty FirstPass = %v, want nil", *empty.Rates.FirstPass)
 	}
-	if !json.Valid(empty.Performance) || !json.Valid(empty.HasMore) {
-		t.Errorf("empty raw JSON = %s / %s, want valid JSON", empty.Performance, empty.HasMore)
+	if string(empty.Performance) != `{"histograms":[],"jobs":[]}` {
+		t.Errorf("empty Performance = %s, want empty arrays object", empty.Performance)
+	}
+	if string(empty.HasMore) != `{"landed":false,"voided":false,"breakages":false}` {
+		t.Errorf("empty HasMore = %s, want false flags object", empty.HasMore)
 	}
 	if raw := cloneRaw(nil); raw != nil {
 		t.Errorf("cloneRaw(nil) = %v, want nil", raw)
@@ -352,9 +355,6 @@ func TestReportComputeTotalsMedianAndBreakage(t *testing.T) {
 	}
 	if even.FirstPass != nil {
 		t.Errorf("FirstPass with zero denominator = %v, want nil", *even.FirstPass)
-	}
-	if even.MedianTimeToLandSeconds != reportMedianSeconds([]int64{40, 10, 30, 20}) {
-		t.Error("computeReportTotals median disagrees with reportMedianSeconds")
 	}
 	if even.VoidedByReason == nil || len(even.VoidedByReason) != 0 {
 		t.Errorf("VoidedByReason = %#v, want non-nil empty map", even.VoidedByReason)
@@ -637,7 +637,7 @@ func TestReportTargetListAndValidation(t *testing.T) {
 	t.Run("target_failed_log_sanitized", func(t *testing.T) {
 		logger, logBuf := collectTestNewLogCapture()
 		service := newReportService(nil, logger, func() time.Time { return now }, time.Hour)
-		service.warnTargetFailed("main", causeText(errors.New("https://user:pass@example.com/repo?token=secret")))
+		service.warnTargetFailed("main", errors.New("https://user:pass@example.com/repo?token=secret"))
 		records := collectTestLogRecords(t, logBuf)
 		if len(records) != 1 {
 			t.Fatalf("log records = %d, want 1", len(records))

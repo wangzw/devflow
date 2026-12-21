@@ -111,8 +111,8 @@ func logObserveReadFailed(logger *slog.Logger, operation, project, target string
 	}
 	logger.Warn("observe.train_read_failed",
 		"operation", operation,
-		"project", causeText(errors.New(project)),
-		"target", causeText(errors.New(target)),
+		"project", sanitizedValue(project),
+		"target", sanitizedValue(target),
 		"cause", causeText(err),
 	)
 }

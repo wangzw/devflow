@@ -724,25 +724,23 @@ func TestObserveModuleReportWiring(t *testing.T) {
 	if !ok || m == nil {
 		t.Fatalf("New returned %T, want *module", instance)
 	}
-	if m.report == nil || m.report.train == nil || m.report.logger == nil || m.report.now == nil {
-		t.Fatalf("reportService = %+v, want train, logger and clock wired", m.report)
+	report := m.handlers.report
+	if report == nil || report.train == nil || report.logger == nil || report.now == nil {
+		t.Fatalf("reportService = %+v, want train, logger and clock wired", report)
 	}
-	if m.handlers.report != m.report {
-		t.Error("handlers and module use different report services")
-	}
-	if m.report.train != m.handlers.train {
+	if report.train != m.handlers.train {
 		t.Error("report and handlers use different train readers")
 	}
-	if m.report.logger != m.logger {
+	if report.logger != m.logger {
 		t.Error("report logger differs from module logger")
 	}
-	if got := m.report.now(); !got.Equal(fixedNow) {
+	if got := report.now(); !got.Equal(fixedNow) {
 		t.Errorf("report clock now = %v, want %v", got, fixedNow)
 	}
-	if m.report.window != 48*time.Hour {
-		t.Errorf("report window = %v, want 48h", m.report.window)
+	if report.window != 48*time.Hour {
+		t.Errorf("report window = %v, want 48h", report.window)
 	}
-	if since, sinceErr := m.report.resolveSince("", fixedNow); sinceErr != nil || !since.Equal(fixedNow.Add(-48*time.Hour)) {
+	if since, sinceErr := report.resolveSince("", fixedNow); sinceErr != nil || !since.Equal(fixedNow.Add(-48*time.Hour)) {
 		t.Errorf("report resolveSince default = (%v, %v), want %v", since, sinceErr, fixedNow.Add(-48*time.Hour))
 	}
 	if err := desc.Init(context.Background(), reg, instance); err != nil {
