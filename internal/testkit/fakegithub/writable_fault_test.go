@@ -61,14 +61,14 @@ func TestConditionalETagListReadAndRedirect(t *testing.T) {
 		t.Errorf("repeated list ETag = %q, want %q", got, listETag)
 	}
 	for _, condition := range []string{listETag, `"other", ` + listETag, "W/" + listETag, "*"} {
-		resp, body := request(t, nil, http.MethodGet, listURL, map[string]string{"If-None-Match": condition})
-		if resp.StatusCode != http.StatusNotModified || len(body) != 0 {
-			t.Errorf("If-None-Match %q status=%d body=%q, want 304 empty", condition, resp.StatusCode, body)
+		condResp, condBody := request(t, nil, http.MethodGet, listURL, map[string]string{"If-None-Match": condition})
+		if condResp.StatusCode != http.StatusNotModified || len(condBody) != 0 {
+			t.Errorf("If-None-Match %q status=%d body=%q, want 304 empty", condition, condResp.StatusCode, condBody)
 		}
-		if got := resp.Header.Get("ETag"); got != listETag {
+		if got := condResp.Header.Get("ETag"); got != listETag {
 			t.Errorf("If-None-Match %q ETag = %q, want %q", condition, got, listETag)
 		}
-		if got := resp.Header.Get("Link"); got != listLink {
+		if got := condResp.Header.Get("Link"); got != listLink {
 			t.Errorf("If-None-Match %q Link = %q, want %q", condition, got, listLink)
 		}
 	}

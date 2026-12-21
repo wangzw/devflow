@@ -652,7 +652,7 @@ func linkHeader(baseURL string, reqURL *url.URL, total, page, perPage, abnormalA
 
 func calcETag(status int, contentType, location, link, seed string, body []byte) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%d\n%s\n%s\n%s\n%s\n", status, contentType, location, link, seed)
+	_, _ = fmt.Fprintf(h, "%d\n%s\n%s\n%s\n%s\n", status, contentType, location, link, seed)
 	h.Write(body)
 	return `"` + hex.EncodeToString(h.Sum(nil)) + `"`
 }

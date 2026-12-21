@@ -447,11 +447,11 @@ func TestPushRestrictionExportedSetterAnd422Shape(t *testing.T) {
 		{name: "force", body: `{"sha":"next","force":true}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, body := doBodyRequest(t, nil, http.MethodPatch, patchPath, []byte(tc.body), headers)
-			if resp.StatusCode != http.StatusUnprocessableEntity {
-				t.Fatalf("status = %d, want 422 (body %s)", resp.StatusCode, body)
+			caseResp, caseBody := doBodyRequest(t, nil, http.MethodPatch, patchPath, []byte(tc.body), headers)
+			if caseResp.StatusCode != http.StatusUnprocessableEntity {
+				t.Fatalf("status = %d, want 422 (body %s)", caseResp.StatusCode, caseBody)
 			}
-			requireRefTestError(t, body, "ProtectedBranch", "protected")
+			requireRefTestError(t, caseBody, "ProtectedBranch", "protected")
 		})
 	}
 

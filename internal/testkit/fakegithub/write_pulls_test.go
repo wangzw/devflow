@@ -119,13 +119,13 @@ func TestPullWriteLifecycleAndFilters(t *testing.T) {
 	}
 	for _, tc := range rejectCases {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, body := doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/repo/pulls", []byte(tc.body), headers)
-			if resp.StatusCode != http.StatusUnprocessableEntity {
-				t.Fatalf("status = %d, want 422 (body %s)", resp.StatusCode, body)
+			caseResp, caseBody := doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/repo/pulls", []byte(tc.body), headers)
+			if caseResp.StatusCode != http.StatusUnprocessableEntity {
+				t.Fatalf("status = %d, want 422 (body %s)", caseResp.StatusCode, caseBody)
 			}
-			errBody := requireRefTestError(t, body, tc.wantResource, tc.wantCode)
-			if !strings.Contains(errBody.Message, tc.wantMessage) && !strings.Contains(string(body), tc.wantMessage) {
-				t.Errorf("error body %s lacks %q", body, tc.wantMessage)
+			errBody := requireRefTestError(t, caseBody, tc.wantResource, tc.wantCode)
+			if !strings.Contains(errBody.Message, tc.wantMessage) && !strings.Contains(string(caseBody), tc.wantMessage) {
+				t.Errorf("error body %s lacks %q", caseBody, tc.wantMessage)
 			}
 			if tc.wantField != "" {
 				found := false
@@ -135,7 +135,7 @@ func TestPullWriteLifecycleAndFilters(t *testing.T) {
 					}
 				}
 				if !found {
-					t.Errorf("errors %s lack field %q message %q", body, tc.wantField, tc.wantMessage)
+					t.Errorf("errors %s lack field %q message %q", caseBody, tc.wantField, tc.wantMessage)
 				}
 			}
 		})
@@ -164,11 +164,11 @@ func TestPullWriteLifecycleAndFilters(t *testing.T) {
 	}
 	for _, tc := range listCases {
 		t.Run("list "+tc.query, func(t *testing.T) {
-			resp, body := request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo/pulls?"+tc.query, nil)
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("status = %d, want 200 (body %s)", resp.StatusCode, body)
+			listResp, listBody := request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo/pulls?"+tc.query, nil)
+			if listResp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200 (body %s)", listResp.StatusCode, listBody)
 			}
-			items := decodePullsArray(t, tc.query, body)
+			items := decodePullsArray(t, tc.query, listBody)
 			got := pullsNumbers(t, tc.query, items)
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("numbers = %v, want %v", got, tc.want)
@@ -216,14 +216,14 @@ func TestPullWriteLifecycleAndFilters(t *testing.T) {
 		{name: "invalid json", number: "2", body: `{`, wantStatus: http.StatusUnprocessableEntity, wantCode: "invalid"},
 	} {
 		t.Run("patch "+tc.name, func(t *testing.T) {
-			resp, body := doBodyRequest(t, nil, http.MethodPatch, s.URL()+"/repos/acme/repo/pulls/"+tc.number, []byte(tc.body), headers)
-			if resp.StatusCode != tc.wantStatus {
-				t.Fatalf("status = %d, want %d (body %s)", resp.StatusCode, tc.wantStatus, body)
+			patchResp, patchBody := doBodyRequest(t, nil, http.MethodPatch, s.URL()+"/repos/acme/repo/pulls/"+tc.number, []byte(tc.body), headers)
+			if patchResp.StatusCode != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body %s)", patchResp.StatusCode, tc.wantStatus, patchBody)
 			}
 			if tc.wantCode != "" {
-				requireRefTestError(t, body, "PullRequest", tc.wantCode)
+				requireRefTestError(t, patchBody, "PullRequest", tc.wantCode)
 			} else {
-				decodeRefTestError(t, body)
+				decodeRefTestError(t, patchBody)
 			}
 		})
 	}

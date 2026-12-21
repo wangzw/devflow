@@ -371,7 +371,7 @@ func TestHookConcurrentRequests(t *testing.T) {
 			}
 			var got map[string]string
 			if err := json.Unmarshal(data, &got); err != nil || got["id"] != fmt.Sprintf("%d", i) || got["body"] != fmt.Sprintf("body-%02d", i) {
-				errs <- fmt.Errorf("response %s err %v", data, err)
+				errs <- fmt.Errorf("response %s err %w", data, err)
 			}
 		}(i)
 	}

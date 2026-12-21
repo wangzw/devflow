@@ -660,9 +660,9 @@ func TestWorkflowRunAttemptsAndRerunHistory(t *testing.T) {
 		"/repos/acme/repo/actions/runs/9999",
 		"/repos/acme/repo/actions/runs/bad",
 	} {
-		resp, body := request(t, nil, http.MethodGet, s.URL()+missing, nil)
-		if resp.StatusCode != http.StatusNotFound {
-			t.Errorf("GET %s status = %d, want 404 (body %s)", missing, resp.StatusCode, body)
+		missingResp, missingBody := request(t, nil, http.MethodGet, s.URL()+missing, nil)
+		if missingResp.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want 404 (body %s)", missing, missingResp.StatusCode, missingBody)
 		}
 	}
 
@@ -905,15 +905,15 @@ func TestWorkflowCancelRun(t *testing.T) {
 	}
 
 	for _, path := range []string{cancelPath, "/repos/acme/repo/actions/runs/7002/cancel"} {
-		resp, body := request(t, nil, http.MethodPost, s.URL()+path, nil)
-		if resp.StatusCode != http.StatusConflict {
-			t.Fatalf("POST %s status = %d, want 409 (body %s)", path, resp.StatusCode, body)
+		conflictResp, conflictBody := request(t, nil, http.MethodPost, s.URL()+path, nil)
+		if conflictResp.StatusCode != http.StatusConflict {
+			t.Fatalf("POST %s status = %d, want 409 (body %s)", path, conflictResp.StatusCode, conflictBody)
 		}
 		var errBody struct {
 			Message string `json:"message"`
 		}
-		if err := json.Unmarshal(body, &errBody); err != nil || errBody.Message == "" {
-			t.Errorf("POST %s 409 body = %s, want message", path, body)
+		if err := json.Unmarshal(conflictBody, &errBody); err != nil || errBody.Message == "" {
+			t.Errorf("POST %s 409 body = %s, want message", path, conflictBody)
 		}
 	}
 	resp, body = request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo/actions/runs/7001", nil)
@@ -1296,17 +1296,17 @@ func TestLogsRedirectTruncationGoneAndIsolation(t *testing.T) {
 	}
 	for _, tc := range truncationCases {
 		t.Run("truncate/"+tc.name, func(t *testing.T) {
-			resp, body := request(t, nil, http.MethodGet, s.URL()+tc.path, tc.header)
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("status = %d, want 200 (body %q)", resp.StatusCode, body)
+			caseResp, caseBody := request(t, nil, http.MethodGet, s.URL()+tc.path, tc.header)
+			if caseResp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200 (body %q)", caseResp.StatusCode, caseBody)
 			}
-			if string(body) != tc.want {
-				t.Errorf("body = %q, want %q", body, tc.want)
+			if string(caseBody) != tc.want {
+				t.Errorf("body = %q, want %q", caseBody, tc.want)
 			}
 		})
 	}
 
-	resp, body = request(t, noRedirectClient(), http.MethodGet, s.URL()+"/repos/acme/repo/actions/jobs/5001/logs?max_bytes=6", nil)
+	resp, _ = request(t, noRedirectClient(), http.MethodGet, s.URL()+"/repos/acme/repo/actions/jobs/5001/logs?max_bytes=6", nil)
 	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != contentPath+"?max_bytes=6" {
 		t.Errorf("logs redirect with max_bytes = %d Location %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
