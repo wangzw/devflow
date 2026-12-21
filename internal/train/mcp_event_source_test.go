@@ -142,6 +142,15 @@ func (e *trainEventTestEnv) resolve(t *testing.T, project string) *Service {
 	if err != nil {
 		t.Fatalf("Resolve(%q) error = %v", project, err)
 	}
+	done := engineTestStartupDone(svc)
+	if done == nil {
+		t.Fatal("service startupDone = nil after Resolve")
+	}
+	select {
+	case <-done:
+	case <-time.After(managerTestHang):
+		t.Fatalf("Resolve(%q) startup did not complete", project)
+	}
 	return svc
 }
 

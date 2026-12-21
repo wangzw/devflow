@@ -47,7 +47,9 @@ var defaultModuleConstructors = moduleConstructors{
 // DefaultModules returns the production modules. The business modules follow
 // the dependency order external, session, train, ledger, notify, reconcile,
 // telemetry, stats and dashboard; speed derives the actual startup and stop
-// order from each module's Requires.
+// order from each module's Requires. Train is included for every registered
+// project; its startup GitHub bootstrap runs asynchronously so module start
+// does not wait on GitHub.
 func DefaultModules(c Config, clk clock.Clock) []core.Module {
 	return buildDefaultModules(c, clk, defaultModuleConstructors)
 }

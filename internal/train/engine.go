@@ -23,6 +23,8 @@ var (
 
 // Start creates the default target record, starts the periodic ticker and
 // background extensions, and brings target actors up for this project's repo.
+// Startup GitHub bootstrap and catch-up tick work run in a tracked goroutine
+// under the service work context, so Start returns without waiting on GitHub.
 func (s *Service) Start(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -94,20 +96,23 @@ func (s *Service) Start(ctx context.Context) error {
 		startedExts = append(startedExts, ext)
 	}
 
-	startupTick := s.startupWorkPending()
-	s.bootstrapRuntime(ctx)
-
 	tickDone := make(chan struct{})
+	startupDone := make(chan struct{})
 	tickerReady := make(chan struct{})
 	s.mu.Lock()
 	s.tickDone = tickDone
+	s.startupDone = startupDone
 	s.startedExtensions = append([]backgroundService(nil), startedExts...)
 	s.started = true
 	s.mu.Unlock()
 
-	if startupTick {
-		s.periodicTick(workCtx)
-	}
+	go func() {
+		defer close(startupDone)
+		s.bootstrapRuntime(workCtx)
+		if workCtx.Err() == nil && s.startupWorkPending() {
+			s.periodicTick(workCtx)
+		}
+	}()
 
 	go func() {
 		defer close(tickDone)
@@ -140,6 +145,8 @@ func (s *Service) startupWorkPending() bool {
 
 // Stop cancels the service context, stops background extensions in order,
 // acquires every target work lock, drains target actors and releases the locks.
+// It waits for the ticker and startup goroutines under ctx; when ctx ends first
+// it returns the context error and keeps undrained state tracked for a retry.
 func (s *Service) Stop(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -158,27 +165,34 @@ func (s *Service) Stop(ctx context.Context) error {
 	act := s.act
 	cancel := s.workCancel
 	tickDone := s.tickDone
+	startupDone := s.startupDone
 	s.mu.Unlock()
 
 	var errs []error
 	drained := true
+	ctxErrAdded := false
+	addWaitErr := func(err error) {
+		drained = false
+		if errors.Is(err, ctx.Err()) && ctxErrAdded {
+			return
+		}
+		if errors.Is(err, ctx.Err()) {
+			ctxErrAdded = true
+		}
+		errs = append(errs, err)
+	}
 	if cancel != nil {
 		cancel()
 	}
 	if err := s.waitSyncWork(ctx); err != nil {
-		errs = append(errs, err)
-		drained = false
+		addWaitErr(err)
 	}
-	if tickDone != nil {
-		select {
-		case <-tickDone:
-		default:
-			select {
-			case <-tickDone:
-			case <-ctx.Done():
-				errs = append(errs, ctx.Err())
-				drained = false
-			}
+	for _, done := range []<-chan struct{}{tickDone, startupDone} {
+		if done == nil {
+			continue
+		}
+		if err := waitServiceChan(ctx, done); err != nil {
+			addWaitErr(err)
 		}
 	}
 	stoppedAct := false
@@ -264,9 +278,24 @@ func (s *Service) Stop(ctx context.Context) error {
 	s.started = false
 	s.startedExtensions = nil
 	s.tickDone = nil
+	s.startupDone = nil
 	s.stopping = false
 	s.mu.Unlock()
 	return errors.Join(errs...)
+}
+
+func waitServiceChan(ctx context.Context, ch <-chan struct{}) error {
+	select {
+	case <-ch:
+		return nil
+	default:
+	}
+	select {
+	case <-ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // WaitIdle waits until background extensions, actor mailboxes, commits and
@@ -278,7 +307,18 @@ func (s *Service) WaitIdle(ctx context.Context) error {
 	for {
 		s.mu.Lock()
 		exts := append([]backgroundService(nil), s.extensions...)
+		startupDone := s.startupDone
 		s.mu.Unlock()
+		if startupDone != nil {
+			select {
+			case <-startupDone:
+			default:
+				if err := waitServiceChan(ctx, startupDone); err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		before := s.activity.Load()
 		for _, ext := range exts {
 			if ext == nil {

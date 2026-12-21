@@ -442,6 +442,21 @@ func engineTestServiceState(svc *Service) (started, stopping bool, actors int, t
 	return svc.started, svc.stopping, len(svc.actors), svc.tickDone
 }
 
+func engineTestStartupDone(svc *Service) chan struct{} {
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	return svc.startupDone
+}
+
+func engineTestWaitIdle(t *testing.T, svc *Service) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), engineTestHang)
+	defer cancel()
+	if err := svc.WaitIdle(ctx); err != nil {
+		t.Fatalf("WaitIdle() error = %v", err)
+	}
+}
+
 func engineTestRequireProblem(t *testing.T, perr *problem.Error, status int, codeSuffix string) {
 	t.Helper()
 	if perr == nil {
@@ -457,8 +472,8 @@ func engineTestRequireProblem(t *testing.T, perr *problem.Error, status int, cod
 }
 
 // TestServiceStartCreatesDefaultTargetAndBootstrap checks Start creates the
-// project target row, brings up its actor, calls the bootstrap hook once and is
-// idempotent while started.
+// project target row, brings up its actor, runs the bootstrap hook once during
+// startup and is idempotent while started.
 func TestServiceStartCreatesDefaultTargetAndBootstrap(t *testing.T) {
 	var bootstrapCalls atomic.Int64
 	seams := engineTestDefaultSeams()
@@ -470,6 +485,7 @@ func TestServiceStartCreatesDefaultTargetAndBootstrap(t *testing.T) {
 	svc := engineTestNewServiceWithSeams(t, engineTestProject(), engineTestConfig(), db, ext, gh, clk, seams)
 
 	engineTestStart(t, svc)
+	engineTestWaitIdle(t, svc)
 
 	if got := bootstrapCalls.Load(); got != 1 {
 		t.Errorf("bootstrapRuntime calls = %d, want 1", got)
@@ -480,6 +496,9 @@ func TestServiceStartCreatesDefaultTargetAndBootstrap(t *testing.T) {
 	started, stopping, actors, tickDone := engineTestServiceState(svc)
 	if !started || stopping || actors != 1 || tickDone == nil {
 		t.Errorf("service state = started:%v stopping:%v actors:%d tickDone:%v", started, stopping, actors, tickDone)
+	}
+	if startupDone := engineTestStartupDone(svc); startupDone == nil {
+		t.Error("startupDone = nil while started")
 	}
 	row, found, err := svc.store.targetByKey(db, svc.repoKey(), "main")
 	if err != nil || !found {
@@ -517,10 +536,14 @@ func TestServiceStartCreatesDefaultTargetAndBootstrap(t *testing.T) {
 	if started || stopping || actors != 0 || tickDone != nil {
 		t.Errorf("state after Stop = started:%v stopping:%v actors:%d tickDone:%v", started, stopping, actors, tickDone)
 	}
+	if startupDone := engineTestStartupDone(svc); startupDone != nil {
+		t.Errorf("startupDone after Stop = %v, want nil", startupDone)
+	}
 
 	if err := svc.Start(context.Background()); err != nil {
 		t.Fatalf("third Start() error = %v", err)
 	}
+	engineTestWaitIdle(t, svc)
 	if got := bootstrapCalls.Load(); got != 2 {
 		t.Errorf("bootstrapRuntime calls after restart = %d, want 2", got)
 	}
@@ -528,6 +551,116 @@ func TestServiceStartCreatesDefaultTargetAndBootstrap(t *testing.T) {
 	if !started || actors != 1 {
 		t.Errorf("state after restart = started:%v actors:%d, want true/1", started, actors)
 	}
+}
+
+// TestServiceStartBootstrapIsAsyncAndCancellable checks Start returns before a
+// blocked bootstrap hook finishes, WaitIdle includes the pending startup work,
+// Stop cancels the bootstrap context, and a timed-out Stop keeps startup state
+// tracked for retry.
+func TestServiceStartBootstrapIsAsyncAndCancellable(t *testing.T) {
+	t.Run("start async and stop cancels bootstrap", func(t *testing.T) {
+		entered := make(chan struct{})
+		canceled := make(chan struct{})
+		seams := engineTestDefaultSeams()
+		seams.bootstrapRuntime = func(_ *Service, ctx context.Context) {
+			close(entered)
+			<-ctx.Done()
+			close(canceled)
+		}
+		svc := engineTestNewServiceWithSeams(t, engineTestProject(), engineTestConfig(), newStoreTestDB(t), nil, nil, nil, seams)
+
+		startDone := make(chan error, 1)
+		go func() { startDone <- svc.Start(context.Background()) }()
+		select {
+		case err := <-startDone:
+			if err != nil {
+				t.Fatalf("Start() error = %v", err)
+			}
+		case <-time.After(engineTestHang):
+			t.Fatal("Start blocked on bootstrap")
+		}
+		select {
+		case <-entered:
+		case <-time.After(engineTestHang):
+			t.Fatal("bootstrap hook never ran")
+		}
+
+		idleCtx, cancelIdle := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		err := svc.WaitIdle(idleCtx)
+		cancelIdle()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("WaitIdle while bootstrap pending error = %v, want deadline exceeded", err)
+		}
+
+		stopCtx, cancelStop := context.WithTimeout(context.Background(), engineTestHang)
+		err = svc.Stop(stopCtx)
+		cancelStop()
+		if err != nil {
+			t.Fatalf("Stop() error = %v", err)
+		}
+		select {
+		case <-canceled:
+		case <-time.After(engineTestHang):
+			t.Fatal("bootstrap context was not canceled by Stop")
+		}
+		started, stopping, actors, tickDone := engineTestServiceState(svc)
+		if started || stopping || actors != 0 || tickDone != nil {
+			t.Errorf("state after Stop = started:%v stopping:%v actors:%d tickDone:%v", started, stopping, actors, tickDone)
+		}
+		if startupDone := engineTestStartupDone(svc); startupDone != nil {
+			t.Errorf("startupDone after Stop = %v, want nil", startupDone)
+		}
+	})
+
+	t.Run("timed out stop leaves startup tracked for retry", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		t.Cleanup(unblock)
+		seams := engineTestDefaultSeams()
+		seams.bootstrapRuntime = func(*Service, context.Context) {
+			close(entered)
+			<-release
+		}
+		svc := engineTestNewServiceWithSeams(t, engineTestProject(), engineTestConfig(), newStoreTestDB(t), nil, nil, nil, seams)
+
+		engineTestStart(t, svc)
+		select {
+		case <-entered:
+		case <-time.After(engineTestHang):
+			t.Fatal("bootstrap hook never ran")
+		}
+		stopCtx, cancelStop := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		err := svc.Stop(stopCtx)
+		cancelStop()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("timed-out Stop error = %v, want deadline exceeded", err)
+		}
+		started, stopping, _, tickDone := engineTestServiceState(svc)
+		if !started || !stopping || tickDone == nil {
+			t.Errorf("state after timed-out Stop = started:%v stopping:%v tickDone:%v, want true/true/non-nil",
+				started, stopping, tickDone)
+		}
+		if startupDone := engineTestStartupDone(svc); startupDone == nil {
+			t.Error("startupDone after timed-out Stop = nil, want tracked")
+		}
+
+		unblock()
+		engineTestWaitIdle(t, svc)
+		freshCtx, cancelFresh := context.WithTimeout(context.Background(), engineTestHang)
+		defer cancelFresh()
+		if err := svc.Stop(freshCtx); err != nil {
+			t.Fatalf("retry Stop() error = %v", err)
+		}
+		started, stopping, actors, tickDone := engineTestServiceState(svc)
+		if started || stopping || actors != 0 || tickDone != nil {
+			t.Errorf("state after retry Stop = started:%v stopping:%v actors:%d tickDone:%v", started, stopping, actors, tickDone)
+		}
+		if startupDone := engineTestStartupDone(svc); startupDone != nil {
+			t.Errorf("startupDone after retry Stop = %v, want nil", startupDone)
+		}
+	})
 }
 
 // TestServiceStartNoGitHubOrTokenAccess checks Start performs no GitHub,

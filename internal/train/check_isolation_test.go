@@ -3,6 +3,7 @@ package train
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -654,7 +655,10 @@ func TestCheckSeamContractRegistrationAndCleanup(t *testing.T) {
 		registerAct   actionRuntime
 		bootstrapCall int
 		bootstrapSvc  *Service
+		bootstrapCtx  context.Context
 	)
+	type startCtxKey struct{}
+	bootstrapDone := make(chan struct{})
 	seams.newArbiter = func(s *Service) failureArbiterRuntime {
 		if s == nil {
 			t.Error("newArbiter received nil service")
@@ -687,9 +691,11 @@ func TestCheckSeamContractRegistrationAndCleanup(t *testing.T) {
 	seams.newCleanupLoop = func(*Service) backgroundService { return cleanup }
 	seams.newCapacityPoller = func(*Service, failureArbiterRuntime) backgroundService { return capacity }
 	seams.newRunFollower = func(*Service) backgroundService { return follower }
-	seams.bootstrapRuntime = func(s *Service, _ context.Context) {
+	seams.bootstrapRuntime = func(s *Service, ctx context.Context) {
 		bootstrapCall++
 		bootstrapSvc = s
+		bootstrapCtx = ctx
+		close(bootstrapDone)
 	}
 	runtimeSeams = seams
 
@@ -753,12 +759,19 @@ func TestCheckSeamContractRegistrationAndCleanup(t *testing.T) {
 		t.Fatalf("sentinel handler = (%+v, %q, %v) calls=%d, want untouched sentinel", res, out, err, sentinelCalls)
 	}
 
-	err = svc1.Start(context.Background())
+	err = svc1.Start(context.WithValue(context.Background(), startCtxKey{}, "svc1"))
 	if err != nil {
 		t.Fatalf("svc1 Start: %v", err)
 	}
-	if bootstrapCall != 1 || bootstrapSvc != svc1 {
-		t.Fatalf("bootstrapRuntime calls=%d svcMatch=%v, want one call for svc1", bootstrapCall, bootstrapSvc == svc1)
+	select {
+	case <-bootstrapDone:
+	case <-time.After(ciHangTimeout):
+		t.Fatal("svc1 bootstrapRuntime did not complete")
+	}
+	if bootstrapCall != 1 || bootstrapSvc != svc1 ||
+		bootstrapCtx == nil || bootstrapCtx.Value(startCtxKey{}) != "svc1" || bootstrapCtx.Err() != nil {
+		t.Fatalf("bootstrapRuntime calls=%d svcMatch=%v ctx=%v, want one call for svc1 with live start values",
+			bootstrapCall, bootstrapSvc == svc1, bootstrapCtx)
 	}
 	actor, ok := svc1.actorByTarget("main")
 	if !ok {
@@ -776,6 +789,9 @@ func TestCheckSeamContractRegistrationAndCleanup(t *testing.T) {
 		t.Fatalf("svc1 Stop: %v", err)
 	}
 	stopped = true
+	if !errors.Is(bootstrapCtx.Err(), context.Canceled) {
+		t.Fatalf("bootstrap context error after Stop = %v, want context canceled", bootstrapCtx.Err())
+	}
 	ciWaitSignal(t, actor.done, "svc1 actor exit")
 	if starts, stops, _ := cleanup.counts(); starts != 1 || stops != 1 {
 		t.Fatalf("cleanup lifecycle = starts:%d stops:%d, want 1/1", starts, stops)
@@ -786,9 +802,9 @@ func TestCheckSeamContractRegistrationAndCleanup(t *testing.T) {
 	if starts, stops, _ := follower.counts(); starts != 1 || stops != 1 {
 		t.Fatalf("follower lifecycle = starts:%d stops:%d, want 1/1", starts, stops)
 	}
-	if svc1.started || svc1.stopping || len(svc1.actors) != 0 || svc1.tickDone != nil {
-		t.Fatalf("svc1 state after Stop = started:%v stopping:%v actors:%d tickDone:%v",
-			svc1.started, svc1.stopping, len(svc1.actors), svc1.tickDone)
+	if svc1.started || svc1.stopping || len(svc1.actors) != 0 || svc1.tickDone != nil || svc1.startupDone != nil {
+		t.Fatalf("svc1 state after Stop = started:%v stopping:%v actors:%d tickDone:%v startupDone:%v",
+			svc1.started, svc1.stopping, len(svc1.actors), svc1.tickDone, svc1.startupDone)
 	}
 	ciWaitGoroutinesAtMost(t, baseline, "after svc1 Stop")
 

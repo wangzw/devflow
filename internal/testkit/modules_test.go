@@ -22,16 +22,62 @@ import (
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 // TestModulesAllRegisterAndSettle checks that assembling every module allows
 // registering a project and Settle to return.
 func TestModulesAllRegisterAndSettle(t *testing.T) {
-	h := NewHarness(t)
+	h := NewHarness(t, WithTrain())
 	h.Start()
 	h.Register("acme/widget")
 	h.Settle()
 	h.Stop()
+}
+
+// TestHarnessDefaultExcludesTrain checks the default Harness omits the train
+// module and its tools.
+func TestHarnessDefaultExcludesTrain(t *testing.T) {
+	h := NewHarness(t)
+	h.Start()
+	got := listMCPTools(t, h)
+	if extra := overlappingTools(got, trainTools(t)); len(extra) > 0 {
+		t.Fatalf("default Harness exposed train tools %v", extra)
+	}
+	h.Stop()
+}
+
+// TestHarnessWithTrainIncludesTrain checks WithTrain includes the train module
+// and its tools, and survives Restart.
+func TestHarnessWithTrainIncludesTrain(t *testing.T) {
+	h := NewHarness(t, WithTrain())
+	h.Start()
+	want := trainTools(t)
+	if len(want) == 0 {
+		t.Fatal("trainTools returned no train tools")
+	}
+	if missing := missingTools(listMCPTools(t, h), want); len(missing) > 0 {
+		t.Fatalf("Harness with train missing tools %v", missing)
+	}
+	h.Restart()
+	if missing := missingTools(listMCPTools(t, h), want); len(missing) > 0 {
+		t.Fatalf("Harness after Restart with train missing tools %v", missing)
+	}
+	h.Stop()
+}
+
+func trainTools(t *testing.T) []string {
+	t.Helper()
+	var modules []core.Module
+	for _, module := range host.DefaultModules(host.Config{}, clock.Real()) {
+		if module.Name == train.ModuleName {
+			modules = append(modules, module)
+		}
+	}
+	if len(modules) == 0 {
+		t.Fatal("train module is not in DefaultModules")
+	}
+	return moduleTools(modules)
 }
 
 // TestModulesUpToStartsAndToolsFollowCutoff checks that every UpTo cutoff
@@ -47,7 +93,7 @@ func TestModulesUpToStartsAndToolsFollowCutoff(t *testing.T) {
 		reconcile.ModuleName,
 	}
 
-	h := NewHarness(t, UpTo(cuts[0]))
+	h := NewHarness(t, WithTrain(), UpTo(cuts[0]))
 	h.Start()
 	for i, cut := range cuts {
 		if i > 0 {

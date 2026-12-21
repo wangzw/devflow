@@ -35,6 +35,7 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/sandbox"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
+	"github.com/wangzw/devflow/internal/train"
 	"github.com/wangzw/devflow/internal/worker"
 )
 
@@ -357,6 +358,9 @@ func (h *Harness) start() {
 
 func (h *Harness) modulesFor(c host.Config, clk clock.Clock, o options) []core.Module {
 	modules := host.DefaultModules(c, clk)
+	if !o.train {
+		modules = WithoutModule(modules, train.ModuleName)
+	}
 	if o.modules != nil {
 		modules = o.modules(c, clk)
 	}

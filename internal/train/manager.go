@@ -27,8 +27,11 @@ const (
 	defaultProjectSyncInterval = 2 * time.Second
 	defaultGitHubAPI           = "https://api.github.com"
 	managerGitHubBackoffMax    = 20 * time.Second
-	managerCleanupTimeout      = 10 * time.Second
 )
+
+// managerCleanupTimeout bounds manager drain and runtime stop waits. It is a
+// variable so tests can shorten it.
+var managerCleanupTimeout = 10 * time.Second
 
 // errManagerStopping is returned when a runtime would be created while the
 // manager is stopping or has stopped.
@@ -85,14 +88,24 @@ type managerRuntime struct {
 }
 
 type managerOperation struct {
-	done chan struct{}
-	err  error
+	done   chan struct{}
+	cancel context.CancelFunc
+	err    error
 }
 
 // Manager owns one Service per registered project and keeps runtimes in sync
-// with project metadata. lifecycleMu serializes Start and Stop; mu only guards
-// in-memory state and is never held across database, config, network, start or
-// stop calls. Per-project operations coalesce concurrent runtime transitions.
+// with project metadata. Every registered project stays active; there is no
+// per-project enable switch. lifecycleMu serializes Start and Stop; mu only
+// guards in-memory state and is never held across database, config, network,
+// start or stop calls. Per-project operations coalesce concurrent runtime
+// transitions.
+//
+// Start validates project configuration and creates runtimes synchronously but
+// performs no GitHub wait because each Service starts its bootstrap work
+// asynchronously. Stop cancels the sync loop, lifecycle context and every
+// active project operation before waiting, then drains under a bounded
+// cleanup timeout. A timed-out Stop leaves the manager stopping with undrained
+// runtimes tracked so a later Stop can retry.
 type Manager struct {
 	db           *gorm.DB
 	external     external.Service
@@ -178,7 +191,9 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 
 // Start performs the initial project scan and starts the periodic project sync
 // loop. An invalid project configuration or failed runtime start stops every
-// runtime started so far and returns an error naming the project.
+// runtime started so far and returns an error naming the project. Runtime
+// creation only validates configuration and database state; Service.Start
+// returns without waiting on GitHub.
 func (m *Manager) Start(ctx context.Context) error {
 	if m == nil {
 		return errors.New("train: manager is nil")
@@ -208,7 +223,7 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.mu.Unlock()
 
 	if err := m.initialSync(ctx); err != nil {
-		cleanupErr := m.cleanupRuntimes()
+		cleanupErr := m.cleanupRuntimes(ctx)
 		m.mu.Lock()
 		if m.state == managerStateStarting {
 			m.state = managerStateNew
@@ -242,9 +257,14 @@ func (m *Manager) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop refuses new runtimes, cancels and waits for the project sync loop, then
-// stops every project Service with ctx and clears the runtime map. It is
-// idempotent and returns ctx errors when cancellation prevents full draining.
+// Stop refuses new runtimes, cancels the project sync loop, lifecycle context
+// and every active project operation before waiting, then drains the sync
+// loop, project operations and project Services under a context bounded by
+// managerCleanupTimeout and the caller's ctx. It is idempotent. When draining
+// cannot complete within the bound it returns the joined context/deadline
+// error instead of blocking, leaving the manager stopping with undrained
+// runtimes tracked for a retry; otherwise it clears lifecycle contexts and
+// marks the manager stopped.
 func (m *Manager) Stop(ctx context.Context) error {
 	if m == nil {
 		return nil
@@ -261,18 +281,35 @@ func (m *Manager) Stop(ctx context.Context) error {
 		return nil
 	}
 	m.state = managerStateStopping
-	cancel := m.syncCancel
+	cancelSync := m.syncCancel
 	done := m.syncDone
+	cancelLifecycle := m.lifecycleCancel
+	opCancels := make([]context.CancelFunc, 0, len(m.ops))
+	for _, op := range m.ops {
+		if op.cancel != nil {
+			opCancels = append(opCancels, op.cancel)
+		}
+	}
 	m.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
+	stopCtx, cancelStop := context.WithTimeout(ctx, managerCleanupTimeout)
+	defer cancelStop()
+
+	if cancelSync != nil {
+		cancelSync()
 	}
+	if cancelLifecycle != nil {
+		cancelLifecycle()
+	}
+	for _, cancelOp := range opCancels {
+		cancelOp()
+	}
+
 	if done != nil {
 		select {
 		case <-done:
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-stopCtx.Done():
+			return stopCtx.Err()
 		}
 	}
 	m.mu.Lock()
@@ -282,20 +319,18 @@ func (m *Manager) Stop(ctx context.Context) error {
 	}
 	m.mu.Unlock()
 
-	if err := m.waitProjectOperations(ctx); err != nil {
+	if err := m.waitProjectOperations(stopCtx); err != nil {
 		return err
 	}
-	errs := m.stopRuntimesLocked(ctx)
+	if err := m.stopRuntimesLocked(stopCtx); err != nil {
+		return err
+	}
 	m.mu.Lock()
-	cancelLifecycle := m.lifecycleCancel
 	m.lifecycleCancel = nil
 	m.lifecycleCtx = nil
 	m.state = managerStateStopped
 	m.mu.Unlock()
-	if cancelLifecycle != nil {
-		cancelLifecycle()
-	}
-	return errs
+	return nil
 }
 
 func (m *Manager) projectSyncLoop(ctx context.Context, ready chan<- struct{}) {
@@ -442,11 +477,11 @@ func (m *Manager) reconcileProject(ctx context.Context, project external.Project
 
 func (m *Manager) reconcileProjectRuntime(ctx context.Context, project external.Project) (*Service, error) {
 	var svc *Service
-	err := m.runProjectOp(ctx, project.ID, project.Name, func() error {
+	err := m.runProjectOp(ctx, project.ID, project.Name, func(opCtx context.Context) error {
 		if m.managerStopping() {
 			return errManagerStopping
 		}
-		found, err := m.reconcileProjectInner(project)
+		found, err := m.reconcileProjectInner(opCtx, project)
 		if err != nil {
 			return err
 		}
@@ -463,14 +498,14 @@ func (m *Manager) reconcileProjectRuntime(ctx context.Context, project external.
 }
 
 func (m *Manager) removeProjectRuntime(ctx context.Context, rt *managerRuntime) error {
-	return m.runProjectOp(ctx, rt.project.ID, rt.project.Name, func() error {
+	return m.runProjectOp(ctx, rt.project.ID, rt.project.Name, func(context.Context) error {
 		m.mu.Lock()
 		current := m.runtimes[rt.project.ID]
 		m.mu.Unlock()
 		if current != rt {
 			return nil
 		}
-		stopCtx, cancel := m.runtimeStopContext()
+		stopCtx, cancel := m.runtimeStopContext(m.lifecycleContext())
 		stopErr := rt.svc.Stop(stopCtx)
 		cancel()
 		if stopErr != nil {
@@ -481,7 +516,7 @@ func (m *Manager) removeProjectRuntime(ctx context.Context, rt *managerRuntime) 
 	})
 }
 
-func (m *Manager) runProjectOp(ctx context.Context, id external.ProjectID, projectName string, fn func() error) error {
+func (m *Manager) runProjectOp(ctx context.Context, id external.ProjectID, projectName string, fn func(context.Context) error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -504,11 +539,13 @@ func (m *Manager) runProjectOp(ctx context.Context, id external.ProjectID, proje
 			}
 			continue
 		}
-		op := &managerOperation{done: make(chan struct{})}
+		opCtx, opCancel := context.WithCancel(ctx)
+		op := &managerOperation{done: make(chan struct{}), cancel: opCancel}
 		m.ops[id] = op
 		m.mu.Unlock()
 
-		err := fn()
+		err := fn(opCtx)
+		opCancel()
 		op.err = err
 		m.mu.Lock()
 		if m.ops[id] == op {
@@ -523,7 +560,12 @@ func (m *Manager) runProjectOp(ctx context.Context, id external.ProjectID, proje
 	}
 }
 
-func (m *Manager) reconcileProjectInner(project external.Project) (*Service, error) {
+func (m *Manager) reconcileProjectInner(ctx context.Context, project external.Project) (*Service, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	if err := validateManagerProject(project); err != nil {
 		return nil, err
 	}
@@ -549,7 +591,7 @@ func (m *Manager) reconcileProjectInner(project external.Project) (*Service, err
 		return nil, fmt.Errorf("configuring GitHub client: %w", err)
 	}
 	if existing != nil {
-		stopCtx, cancel := m.runtimeStopContext()
+		stopCtx, cancel := m.runtimeStopContext(m.lifecycleContext())
 		stopErr := existing.svc.Stop(stopCtx)
 		cancel()
 		if stopErr != nil {
@@ -574,13 +616,13 @@ func (m *Manager) reconcileProjectInner(project external.Project) (*Service, err
 		return nil, fmt.Errorf("creating service: %w", err)
 	}
 	if err := svc.Start(m.lifecycleContext()); err != nil {
-		m.stopFailedRuntime(svc)
+		m.stopFailedRuntime(m.lifecycleContext(), svc)
 		return nil, fmt.Errorf("starting service: %w", err)
 	}
 	m.mu.Lock()
 	if m.managerStoppingLocked() {
 		m.mu.Unlock()
-		m.stopFailedRuntime(svc)
+		m.stopFailedRuntime(m.lifecycleContext(), svc)
 		return nil, errManagerStopping
 	}
 	m.runtimes[project.ID] = &managerRuntime{project: project, cfg: cfg, svc: svc}
@@ -594,8 +636,11 @@ func (m *Manager) lifecycleContext() context.Context {
 	return m.lifecycleCtx
 }
 
-func (m *Manager) runtimeStopContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), managerCleanupTimeout)
+func (m *Manager) runtimeStopContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(parent, managerCleanupTimeout)
 }
 
 func (m *Manager) effectiveConfig(project external.Project) (Config, error) {
@@ -743,8 +788,11 @@ func (m *Manager) waitProjectOperations(ctx context.Context) error {
 	}
 }
 
-func (m *Manager) cleanupRuntimes() error {
-	ctx, cancel := context.WithTimeout(context.Background(), managerCleanupTimeout)
+func (m *Manager) cleanupRuntimes(parent context.Context) error {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, managerCleanupTimeout)
 	defer cancel()
 	if err := m.waitProjectOperations(ctx); err != nil {
 		return err
@@ -773,11 +821,11 @@ func (m *Manager) stopRuntimesLocked(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (m *Manager) stopFailedRuntime(svc *Service) {
+func (m *Manager) stopFailedRuntime(parent context.Context, svc *Service) {
 	if svc == nil {
 		return
 	}
-	ctx, cancel := m.runtimeStopContext()
+	ctx, cancel := m.runtimeStopContext(parent)
 	defer cancel()
 	if err := svc.Stop(ctx); err != nil {
 		m.logWarn("train stopping failed runtime", "error", err)

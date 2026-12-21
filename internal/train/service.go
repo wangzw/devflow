@@ -78,6 +78,7 @@ type Service struct {
 	workCtx         context.Context
 	workCancel      context.CancelFunc
 	tickDone        chan struct{}
+	startupDone     chan struct{}
 	rounds          int
 	roundChange     chan struct{}
 	syncWorks       int

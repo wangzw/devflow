@@ -1361,6 +1361,227 @@ func TestManagerStopIdempotentRefusesNewRuntimeAndNoLeak(t *testing.T) {
 	}
 }
 
+// TestManagerStartWithBlockedGitHubDoesNotBlock checks Manager.Start returns
+// while a project's startup bootstrap is blocked and Stop cancels it when the
+// hook honors context.
+func TestManagerStartWithBlockedGitHubDoesNotBlock(t *testing.T) {
+	managerTestUseBaselineSeams(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	saved := runtimeSeams
+	seams := saved
+	seams.bootstrapRuntime = func(_ *Service, ctx context.Context) {
+		close(entered)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	runtimeSeams = seams
+	t.Cleanup(func() { runtimeSeams = saved })
+
+	ext := &managerTestExternal{}
+	project := managerTestProject(201, "acme/blocked")
+	ext.setProjects(project)
+	hook := &managerTestFactoryHook{factory: &managerTestFactory{}}
+	hook.install(t)
+	opts := managerTestOptions(t, ext, newManagerTestClock())
+	m, err := NewManager(opts)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+
+	startDone := make(chan error, 1)
+	go func() { startDone <- m.Start(context.Background()) }()
+	select {
+	case err := <-startDone:
+		if err != nil {
+			t.Fatalf("Manager.Start() error = %v", err)
+		}
+	case <-time.After(managerTestHang):
+		t.Fatal("Manager.Start blocked on GitHub bootstrap")
+	}
+	select {
+	case <-entered:
+	case <-time.After(managerTestHang):
+		t.Fatal("bootstrap hook never ran")
+	}
+	m.mu.Lock()
+	state := m.state
+	m.mu.Unlock()
+	if state != managerStateRunning {
+		t.Fatalf("manager state after Start = %v, want running", state)
+	}
+	if rt := managerTestRuntimeSnapshot(m)[project.ID]; rt == nil || !rt.svc.started {
+		t.Fatalf("runtime after Start = %+v, want started runtime", rt)
+	}
+	if listCalls, tokenCalls := ext.counts(); listCalls != 1 || tokenCalls != 0 {
+		t.Errorf("external counts after Start = list:%d token:%d, want 1/0", listCalls, tokenCalls)
+	}
+
+	managerTestStop(t, m)
+	m.mu.Lock()
+	state = m.state
+	m.mu.Unlock()
+	if state != managerStateStopped {
+		t.Fatalf("manager state after Stop = %v, want stopped", state)
+	}
+}
+
+// TestManagerStopCancelsLifecycleBeforeWaiting checks Stop cancels the
+// lifecycle context and active project-operation contexts before waiting, so
+// an operation blocked on its context unblocks instead of timing Stop out.
+func TestManagerStopCancelsLifecycleBeforeWaiting(t *testing.T) {
+	managerTestUseBaselineSeams(t)
+	ext := &managerTestExternal{}
+	m, err := NewManager(managerTestOptions(t, ext, newManagerTestClock()))
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	managerTestStart(t, m, nil)
+	m.mu.Lock()
+	lifeCtx := m.lifecycleCtx
+	m.mu.Unlock()
+	if lifeCtx == nil || lifeCtx.Err() != nil {
+		t.Fatalf("lifecycle context after Start = %v, want live", lifeCtx)
+	}
+
+	entered := make(chan struct{})
+	opCanceled := make(chan struct{})
+	opDone := make(chan error, 1)
+	go func() {
+		opDone <- m.runProjectOp(context.Background(), 202, "acme/op", func(opCtx context.Context) error {
+			close(entered)
+			<-opCtx.Done()
+			close(opCanceled)
+			return opCtx.Err()
+		})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(managerTestHang):
+		t.Fatal("project operation did not start")
+	}
+
+	stopCtx, cancelStop := context.WithTimeout(context.Background(), managerTestHang)
+	err = m.Stop(stopCtx)
+	cancelStop()
+	if err != nil {
+		t.Fatalf("Manager.Stop() error = %v, want nil", err)
+	}
+	select {
+	case <-opCanceled:
+	case <-time.After(managerTestHang):
+		t.Fatal("project operation context was not canceled by Stop")
+	}
+	select {
+	case opErr := <-opDone:
+		if !errors.Is(opErr, context.Canceled) {
+			t.Errorf("project operation error = %v, want context canceled", opErr)
+		}
+	case <-time.After(managerTestHang):
+		t.Fatal("project operation did not finish")
+	}
+	if !errors.Is(lifeCtx.Err(), context.Canceled) {
+		t.Errorf("lifecycle context error after Stop = %v, want context canceled", lifeCtx.Err())
+	}
+	m.mu.Lock()
+	state, ops := m.state, len(m.ops)
+	m.mu.Unlock()
+	if state != managerStateStopped || ops != 0 {
+		t.Errorf("manager after Stop = state:%v ops:%d, want stopped/0", state, ops)
+	}
+}
+
+// TestManagerStopBoundedWhenGitHubIgnoresContext checks Stop returns within a
+// shortened cleanup timeout with a deadline error when a startup call ignores
+// context, leaving the manager stopping with the runtime tracked for retry.
+func TestManagerStopBoundedWhenGitHubIgnoresContext(t *testing.T) {
+	managerTestUseBaselineSeams(t)
+	oldTimeout := managerCleanupTimeout
+	managerCleanupTimeout = 150 * time.Millisecond
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(func() {
+		unblock()
+		managerCleanupTimeout = oldTimeout
+	})
+	saved := runtimeSeams
+	seams := saved
+	seams.bootstrapRuntime = func(*Service, context.Context) {
+		close(entered)
+		<-release
+	}
+	runtimeSeams = seams
+	t.Cleanup(func() { runtimeSeams = saved })
+
+	ext := &managerTestExternal{}
+	project := managerTestProject(203, "acme/stuck")
+	ext.setProjects(project)
+	hook := &managerTestFactoryHook{factory: &managerTestFactory{}}
+	hook.install(t)
+	opts := managerTestOptions(t, ext, newManagerTestClock())
+	m, err := NewManager(opts)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	managerTestStart(t, m, nil)
+	select {
+	case <-entered:
+	case <-time.After(managerTestHang):
+		t.Fatal("bootstrap hook never ran")
+	}
+	if rt := managerTestRuntimeSnapshot(m)[project.ID]; rt == nil {
+		t.Fatal("project runtime missing after Start")
+	}
+
+	stopDone := make(chan error, 1)
+	started := time.Now()
+	go func() { stopDone <- m.Stop(context.Background()) }()
+	select {
+	case err := <-stopDone:
+		elapsed := time.Since(started)
+		if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("bounded Stop error = %v, want context deadline exceeded", err)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("bounded Stop took %s, want within cleanup timeout", elapsed)
+		}
+	case <-time.After(managerTestHang):
+		t.Fatal("Manager.Stop hung while startup ignored context")
+	}
+	m.mu.Lock()
+	state := m.state
+	m.mu.Unlock()
+	if state != managerStateStopping {
+		t.Fatalf("manager state after timed-out Stop = %v, want stopping", state)
+	}
+	if rt := managerTestRuntimeSnapshot(m)[project.ID]; rt == nil {
+		t.Fatal("undrained runtime was dropped from manager tracking")
+	}
+
+	unblock()
+	retryCtx, cancelRetry := context.WithTimeout(context.Background(), managerTestHang)
+	defer cancelRetry()
+	if err := m.Stop(retryCtx); err != nil {
+		t.Fatalf("retry Stop() error = %v", err)
+	}
+	m.mu.Lock()
+	state, lifeCtx := m.state, m.lifecycleCtx
+	m.mu.Unlock()
+	if state != managerStateStopped || lifeCtx != nil {
+		t.Errorf("manager after retry Stop = state:%v lifecycleCtx:%v, want stopped/nil", state, lifeCtx)
+	}
+	if remaining := managerTestRuntimeSnapshot(m); len(remaining) != 0 {
+		t.Errorf("runtimes after retry Stop = %d, want 0", len(remaining))
+	}
+}
+
 func TestManagerProjectSyncLoopIntervalAndCancellation(t *testing.T) {
 	t.Run("default and custom interval", func(t *testing.T) {
 		for _, tc := range []struct {

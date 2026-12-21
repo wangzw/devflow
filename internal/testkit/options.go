@@ -20,6 +20,7 @@ type options struct {
 	config    func(*host.Config)
 	plugins   []speeddb.Plugin
 	realClock bool
+	train     bool
 	modules   func(host.Config, clock.Clock) []core.Module
 	timeout   time.Duration
 }
@@ -80,6 +81,26 @@ func WithRealClock() Option {
 // ten seconds; a non-positive duration keeps the default.
 func WithTimeout(limit time.Duration) Option {
 	return func(o *options) { o.timeout = limit }
+}
+
+// WithTrain includes the production train module in the default module
+// assembly. The default Harness excludes train because its background project
+// sync and GitHub bootstrap are out of scope for most scenarios.
+func WithTrain() Option {
+	return func(o *options) { o.train = true }
+}
+
+// WithoutModule returns modules without entries named name, preserving order.
+// The input slice is not modified.
+func WithoutModule(modules []core.Module, name string) []core.Module {
+	out := make([]core.Module, 0, len(modules))
+	for _, module := range modules {
+		if module.Name == name {
+			continue
+		}
+		out = append(out, module)
+	}
+	return out
 }
 
 // withModules replaces the production business modules with modules supplied

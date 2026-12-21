@@ -29,6 +29,19 @@ const wi5Timeout = 5 * time.Second
 
 type wi5CtxKey struct{}
 
+func wi5WaitStartup(t *testing.T, svc *Service) {
+	t.Helper()
+	done := engineTestStartupDone(svc)
+	if done == nil {
+		t.Fatal("startupDone = nil while started")
+	}
+	select {
+	case <-done:
+	case <-time.After(wi5Timeout):
+		t.Fatal("startup did not complete")
+	}
+}
+
 func wi5FuncPointer(fn any) uintptr {
 	if fn == nil {
 		return 0
@@ -1062,6 +1075,7 @@ func TestTickSeamExtensionOrderAndStop(t *testing.T) {
 		}; !reflect.DeepEqual(got, want) {
 			t.Errorf("start order = %v, want %v", got, want)
 		}
+		wi5WaitStartup(t, svc)
 		if rebuilds := arb.rebuildSnapshot(); len(rebuilds) != 1 {
 			t.Errorf("bootstrap Rebuild calls = %d, want 1", len(rebuilds))
 		}
@@ -1192,6 +1206,7 @@ func TestTickSeamExtensionOrderAndStop(t *testing.T) {
 		if err := svc.Start(context.Background()); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
+		wi5WaitStartup(t, svc)
 		rebuilds := arb.rebuildSnapshot()
 		if len(rebuilds) != 1 {
 			t.Fatalf("bootstrap Rebuild calls = %d, want 1", len(rebuilds))

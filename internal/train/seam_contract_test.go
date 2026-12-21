@@ -806,6 +806,7 @@ func TestSeamContractHooksInjectFakeProviders(t *testing.T) {
 		tryTickCtx     context.Context
 		bootstrapSvc   *Service
 		bootstrapCtx   context.Context
+		bootstrapDone  = make(chan struct{})
 	)
 	runtimeSeams = runtimeHooks{
 		newArbiter: func(s *Service) failureArbiterRuntime {
@@ -871,6 +872,7 @@ func TestSeamContractHooksInjectFakeProviders(t *testing.T) {
 			bootstrapCalls++
 			bootstrapSvc = s
 			bootstrapCtx = ctx
+			close(bootstrapDone)
 		},
 	}
 
@@ -935,14 +937,20 @@ func TestSeamContractHooksInjectFakeProviders(t *testing.T) {
 	if err = svc.Start(startCtx); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
-	if bootstrapCalls != 1 || bootstrapSvc != svc || bootstrapCtx != startCtx {
-		t.Errorf("bootstrapRuntime calls=%d svcMatch=%v ctxMatch=%v, want one call with service and start ctx",
-			bootstrapCalls, bootstrapSvc == svc, bootstrapCtx == startCtx)
-	}
 	if got, want := lifecycleLog.snapshot(), []string{
 		"start:cleanup", "start:action", "start:capacity", "start:follower",
 	}; !reflect.DeepEqual(got, want) {
 		t.Errorf("extension start order = %v, want %v", got, want)
+	}
+	select {
+	case <-bootstrapDone:
+	case <-time.After(seamContractHang):
+		t.Fatal("bootstrapRuntime hook did not complete")
+	}
+	if bootstrapCalls != 1 || bootstrapSvc != svc ||
+		bootstrapCtx == nil || bootstrapCtx.Value(seamContractCtxKey{}) != "start" || bootstrapCtx.Err() != nil {
+		t.Errorf("bootstrapRuntime calls=%d svcMatch=%v ctx=%v, want one call with service and live start values",
+			bootstrapCalls, bootstrapSvc == svc, bootstrapCtx)
 	}
 
 	waitCtx := context.WithValue(context.Background(), seamContractCtxKey{}, "wait")
@@ -1084,6 +1092,9 @@ func TestSeamContractHooksInjectFakeProviders(t *testing.T) {
 	stopCtx := context.WithValue(context.Background(), seamContractCtxKey{}, "stop")
 	if err = svc.Stop(stopCtx); err != nil {
 		t.Fatalf("Stop() error = %v", err)
+	}
+	if !errors.Is(bootstrapCtx.Err(), context.Canceled) {
+		t.Errorf("bootstrap context error after Stop = %v, want context canceled", bootstrapCtx.Err())
 	}
 	if got, want := lifecycleLog.snapshot(), []string{
 		"start:cleanup", "start:action", "start:capacity", "start:follower",

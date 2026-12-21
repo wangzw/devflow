@@ -787,3 +787,113 @@ func TestTrainModuleInvalidProjectConfig(t *testing.T) {
 		}
 	})
 }
+
+// TestTrainModuleStopBoundedWithBlockedGitHub checks Module.Start returns
+// promptly while a project's GitHub bootstrap blocks and Module.Stop is bounded
+// by managerCleanupTimeout, leaving state stopping until a retry completes.
+func TestTrainModuleStopBoundedWithBlockedGitHub(t *testing.T) {
+	managerTestUseBaselineSeams(t)
+	oldTimeout := managerCleanupTimeout
+	managerCleanupTimeout = 150 * time.Millisecond
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(func() {
+		unblock()
+		managerCleanupTimeout = oldTimeout
+	})
+	saved := runtimeSeams
+	seams := saved
+	seams.bootstrapRuntime = func(*Service, context.Context) {
+		close(entered)
+		<-release
+	}
+	runtimeSeams = seams
+	t.Cleanup(func() { runtimeSeams = saved })
+
+	handle := newStoreTestDB(t)
+	router := newTrainModuleTestRouter("api")
+	ext := &managerTestExternal{}
+	project := managerTestProject(62, "acme/stuck")
+	ext.setProjects(project)
+	sessions := &managerResolveSessions{}
+	sessions.setProject(project)
+	hook := &managerTestFactoryHook{factory: &managerTestFactory{}}
+	hook.install(t)
+	reg := trainModuleTestBaseRegistry(t, handle, router, ext, sessions)
+
+	desc := Module(trainModuleTestOptions(nil))
+	instance, err := desc.New(t.Context(), reg)
+	if err != nil {
+		t.Fatalf("Module.New: %v", err)
+	}
+	manager, ok := instance.(*Manager)
+	if !ok || manager == nil {
+		t.Fatalf("Module.New returned %T, want *Manager", instance)
+	}
+	if err := desc.Init(t.Context(), reg, instance); err != nil {
+		t.Fatalf("Module.Init: %v", err)
+	}
+	t.Cleanup(func() {
+		unblock()
+		ctx, cancel := context.WithTimeout(context.Background(), managerTestHang)
+		defer cancel()
+		_ = manager.Stop(ctx)
+	})
+	startDone := make(chan error, 1)
+	go func() { startDone <- desc.Start(t.Context(), reg, instance) }()
+	select {
+	case err := <-startDone:
+		if err != nil {
+			t.Fatalf("Module.Start error = %v", err)
+		}
+	case <-time.After(managerTestHang):
+		t.Fatal("Module.Start blocked on GitHub bootstrap")
+	}
+	select {
+	case <-entered:
+	case <-time.After(managerTestHang):
+		t.Fatal("bootstrap hook never ran")
+	}
+
+	stopDone := make(chan error, 1)
+	started := time.Now()
+	go func() { stopDone <- desc.Stop(context.Background(), reg, instance) }()
+	select {
+	case err := <-stopDone:
+		if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("bounded Module.Stop error = %v, want context deadline exceeded", err)
+		}
+		if elapsed := time.Since(started); elapsed > time.Second {
+			t.Fatalf("bounded Module.Stop took %s, want within cleanup timeout", elapsed)
+		}
+	case <-time.After(managerTestHang):
+		t.Fatal("Module.Stop hung while GitHub bootstrap ignored context")
+	}
+	manager.mu.Lock()
+	state := manager.state
+	manager.mu.Unlock()
+	if state != managerStateStopping {
+		t.Fatalf("manager state after timed-out Module.Stop = %v, want stopping", state)
+	}
+	if rt := managerTestRuntimeSnapshot(manager)[project.ID]; rt == nil {
+		t.Fatal("undrained runtime was dropped after timed-out Module.Stop")
+	}
+
+	unblock()
+	retryCtx, cancelRetry := context.WithTimeout(context.Background(), managerTestHang)
+	defer cancelRetry()
+	if err := desc.Stop(retryCtx, reg, instance); err != nil {
+		t.Fatalf("retry Module.Stop error = %v", err)
+	}
+	manager.mu.Lock()
+	state = manager.state
+	manager.mu.Unlock()
+	if state != managerStateStopped {
+		t.Fatalf("manager state after retry Module.Stop = %v, want stopped", state)
+	}
+	if remaining := managerTestRuntimeSnapshot(manager); len(remaining) != 0 {
+		t.Errorf("runtimes after retry Module.Stop = %d, want 0", len(remaining))
+	}
+}
