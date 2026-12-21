@@ -60,21 +60,6 @@ func (v *clientView) acquire(ctx context.Context, method string) (*waiter, error
 	return nil, err
 }
 
-func (f *factory) buildURL(path string, query url.Values) (*url.URL, error) {
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
-	raw := f.baseURL + path
-	if encoded := query.Encode(); encoded != "" {
-		raw += "?" + encoded
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return nil, &Error{Kind: GitHub, Message: "invalid request URL"}
-	}
-	return parsed, nil
-}
-
 func (f *factory) applyHeaders(req *http.Request, token string, includeAuth bool) {
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", f.userAgent)

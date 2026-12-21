@@ -2,10 +2,7 @@ package rest
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/wangzw/devflow/internal/clock"
@@ -76,6 +73,8 @@ type Config struct {
 	Budget Budget
 	// ETagCapacity limits cached ETag entries; zero or negative uses 512.
 	ETagCapacity int
+	// ETagMaxBytes limits total cached body bytes; zero or negative uses 64 MiB.
+	ETagMaxBytes int64
 	// Policy selects admission and request behavior; zero value is TrainPolicy.
 	Policy Policy
 	// Recorder receives request duration histograms; nil skips recording.
@@ -92,103 +91,4 @@ type fixedTokenSource struct {
 
 func (s fixedTokenSource) Token(context.Context) (string, error) {
 	return s.token, nil
-}
-
-type resolvedConfig struct {
-	owner                string
-	repo                 string
-	baseURL              string
-	tokenSource          TokenSource
-	gh                   string
-	clock                clock.Clock
-	apiVersion           string
-	userAgent            string
-	httpClient           *http.Client
-	now                  func() time.Time
-	after                func(time.Duration) <-chan time.Time
-	requestTimeout       time.Duration
-	etagCapacity         int
-	policy               Policy
-	recorder             Recorder
-	maxResponseBodyBytes int64
-}
-
-func resolveConfig(cfg Config) (resolvedConfig, error) {
-	owner := strings.TrimSpace(cfg.Owner)
-	if owner == "" {
-		return resolvedConfig{}, errors.New("github: Owner is required")
-	}
-	repo := strings.TrimSpace(cfg.Repo)
-	if repo == "" {
-		return resolvedConfig{}, errors.New("github: Repo is required")
-	}
-	baseURL, err := ParseBaseURL(cfg.BaseURL)
-	if err != nil {
-		return resolvedConfig{}, fmt.Errorf("github: invalid BaseURL: %w", err)
-	}
-	var tokenSource TokenSource
-	switch {
-	case cfg.Credentials != nil:
-		tokenSource = cfg.Credentials
-	case cfg.TokenSource != nil:
-		tokenSource = cfg.TokenSource
-	default:
-		token := strings.TrimSpace(cfg.Token)
-		if token == "" {
-			return resolvedConfig{}, errors.New("github: Token or TokenSource is required")
-		}
-		tokenSource = fixedTokenSource{token: token}
-	}
-	credentialClock := cfg.Clock
-	if credentialClock == nil {
-		credentialClock = clock.Real()
-	}
-	apiVersion := strings.TrimSpace(cfg.APIVersion)
-	if apiVersion == "" {
-		apiVersion = DefaultAPIVersion
-	}
-	userAgent := strings.TrimSpace(cfg.UserAgent)
-	if userAgent == "" {
-		userAgent = DefaultUserAgent
-	}
-	policy := resolvePolicy(cfg)
-	requestTimeout := policy.requestTimeout
-	etagCapacity := cfg.ETagCapacity
-	if etagCapacity <= 0 {
-		etagCapacity = defaultETagCapacity
-	}
-	now := cfg.Now
-	if now == nil {
-		now = time.Now
-	}
-	after := cfg.After
-	if after == nil {
-		after = time.After
-	}
-	httpClient := cfg.HTTPClient
-	if httpClient == nil {
-		httpClient = defaultHTTPClient()
-	}
-	maxResponseBodyBytes := cfg.maxResponseBodyBytes
-	if maxResponseBodyBytes <= 0 {
-		maxResponseBodyBytes = MaxResponseBodyBytes
-	}
-	return resolvedConfig{
-		owner:                owner,
-		repo:                 repo,
-		baseURL:              baseURL,
-		tokenSource:          tokenSource,
-		gh:                   strings.TrimSpace(cfg.GH),
-		clock:                credentialClock,
-		apiVersion:           apiVersion,
-		userAgent:            userAgent,
-		httpClient:           httpClient,
-		now:                  now,
-		after:                after,
-		requestTimeout:       requestTimeout,
-		etagCapacity:         etagCapacity,
-		policy:               policy,
-		recorder:             cfg.Recorder,
-		maxResponseBodyBytes: maxResponseBodyBytes,
-	}, nil
 }

@@ -49,9 +49,9 @@ type Client interface {
 	CancelRun(ctx context.Context, runID int64) error
 }
 
-// Factory shares one HTTP client, ETag cache, rate-limit gate and global
-// budget across targets; View returns a Client view bound to one target with a
-// fresh per-tick request budget counter.
+// Factory shares one Core (HTTP client, unified read cache, rate-limit gate,
+// credentials, and global budget) across targets; View returns a Client view
+// bound to one target with a fresh per-tick request budget counter.
 type Factory interface {
 	// View returns a Client bound to target with a fresh per-tick budget counter.
 	View(target string) Client
