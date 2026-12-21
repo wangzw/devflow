@@ -41,7 +41,7 @@ func init() {
 
 func (s *Server) listPulls(r *repository, req *http.Request) reply {
 	q := req.URL.Query()
-	problems := fakeQueryProblems(q, true, "state", "sort", "direction")
+	problems := fakeQueryProblems(q, true, "state", "sort", "direction", "head")
 
 	state, msg := fakeQueryEnum(q, "state", "open", "open", "closed", "all")
 	if msg != "" {
@@ -63,11 +63,25 @@ func (s *Server) listPulls(r *repository, req *http.Request) reply {
 		return s.invalidQueryReply(req, problems...)
 	}
 
+	baseOwner, _ := splitProject(r.name)
+	headFilter := q.Get("head")
+	var filterOwner, filterBranch string
+	if headFilter != "" {
+		filterOwner, filterBranch = splitPullHead(headFilter, baseOwner)
+	}
+
 	pulls := make([]PullRequest, 0, len(r.pulls))
 	for _, pull := range r.pulls {
-		if issueStateMatches(state, pull.State) {
-			pulls = append(pulls, pull)
+		if !issueStateMatches(state, pull.State) {
+			continue
 		}
+		if headFilter != "" {
+			headOwner, headBranch := splitPullHead(pull.Head, baseOwner)
+			if !strings.EqualFold(headOwner, filterOwner) || headBranch != filterBranch {
+				continue
+			}
+		}
+		pulls = append(pulls, pull)
 	}
 
 	asc := direction == "asc"

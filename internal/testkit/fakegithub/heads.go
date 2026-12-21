@@ -20,6 +20,19 @@ type branchRefObject struct {
 
 func readBranchHead(r *repository, req *http.Request) reply {
 	branch := req.PathValue("ref")
+	if r.remote != nil {
+		sha, ok := r.remote.RemoteHead(branch)
+		if !ok {
+			return fakeErrorReply(http.StatusNotFound, "Not Found: refs/heads/"+branch)
+		}
+		return reply{Body: branchRefResponse{
+			Ref: "refs/heads/" + branch,
+			Object: branchRefObject{
+				SHA:  sha,
+				Type: "commit",
+			},
+		}}
+	}
 	var heads map[string]string
 	if r.heads != nil {
 		heads = r.heads()

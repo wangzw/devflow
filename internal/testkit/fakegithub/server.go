@@ -428,6 +428,9 @@ func (s *Server) buildReply(req *http.Request, rp reply, watch *pageWatch) respo
 	if status == http.StatusMovedPermanently {
 		return response{status: status, location: s.url + rp.Location}
 	}
+	if status == http.StatusNoContent {
+		return response{status: status}
+	}
 
 	var body []byte
 	var link string

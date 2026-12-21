@@ -66,10 +66,15 @@ type PullRequest struct {
 	Number int
 	// Title is the pull request title shown in pull request listings.
 	Title string
+	// Body is the pull request description recorded when it is created.
+	Body string
 	// Head is the source branch, written as branch or owner:branch.
 	Head string
 	// HeadSHA is the commit at the head of the source branch.
 	HeadSHA string
+	// Base is the target branch name recorded when the pull request is
+	// created; empty means the repository default branch in write responses.
+	Base string
 	// State is "open" or "closed"; empty means "open".
 	State string
 	// CreatedAt and UpdatedAt are when the pull request was created and last
@@ -143,6 +148,8 @@ type repository struct {
 	heads         func() map[string]string
 	writeEnabled  bool
 	remote        RemoteBridge
+
+	pushRestrictions map[string]string
 
 	issues        map[int]Issue
 	closedEvents  map[int][]time.Time
@@ -234,18 +241,19 @@ func (s *Server) SetRepo(project string, r Repo) {
 	delete(s.redirects, key)
 	s.byName[key] = id
 	s.repos[id] = &repository{
-		id:            id,
-		name:          project,
-		defaultBranch: defaultBranch,
-		private:       r.Private,
-		heads:         r.Heads,
-		writeEnabled:  r.WriteEnabled,
-		remote:        r.Remote,
-		issues:        map[int]Issue{},
-		closedEvents:  map[int][]time.Time{},
-		comments:      map[int][]comment{},
-		pulls:         map[int]PullRequest{},
-		runs:          map[int64]WorkflowRun{},
+		id:               id,
+		name:             project,
+		defaultBranch:    defaultBranch,
+		private:          r.Private,
+		heads:            r.Heads,
+		writeEnabled:     r.WriteEnabled,
+		remote:           r.Remote,
+		pushRestrictions: map[string]string{},
+		issues:           map[int]Issue{},
+		closedEvents:     map[int][]time.Time{},
+		comments:         map[int][]comment{},
+		pulls:            map[int]PullRequest{},
+		runs:             map[int64]WorkflowRun{},
 	}
 }
 

@@ -374,7 +374,7 @@ func TestWritableRequestRecordingBodyRoute(t *testing.T) {
 	s.route("/test/read/{item}", func(r *repository, req *http.Request) reply {
 		return reply{Body: map[string]string{"item": req.PathValue("item")}}
 	})
-	s.routeWithCanonical(http.MethodGet, "/compare/{range}", "/compare/{base}...{head}", func(r *repository, req *http.Request) reply {
+	s.routeWithCanonical(http.MethodGet, "/diff/{range}", "/diff/{base}...{head}", func(r *repository, req *http.Request) reply {
 		return reply{Body: map[string]string{"range": req.PathValue("range")}}
 	})
 
@@ -408,13 +408,13 @@ func TestWritableRequestRecordingBodyRoute(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET read status = %d, want 200 (body %s)", resp.StatusCode, body)
 	}
-	resp, body = request(t, nil, http.MethodGet, s.URL()+"/repos/acme/camel/compare/main...topic", nil)
+	resp, body = request(t, nil, http.MethodGet, s.URL()+"/repos/acme/camel/diff/main...topic", nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET compare status = %d, want 200 (body %s)", resp.StatusCode, body)
+		t.Fatalf("GET diff status = %d, want 200 (body %s)", resp.StatusCode, body)
 	}
 	echoed = nil
 	if err := json.Unmarshal(body, &echoed); err != nil || echoed["range"] != "main...topic" {
-		t.Fatalf("compare body = %s err %v, want range main...topic", body, err)
+		t.Fatalf("diff body = %s err %v, want range main...topic", body, err)
 	}
 
 	reqs := s.Requests()
@@ -439,8 +439,8 @@ func TestWritableRequestRecordingBodyRoute(t *testing.T) {
 		t.Errorf("GET read record = %+v, want canonical route and empty body", got)
 	}
 	if got := reqs[3]; got.Method != http.MethodGet || got.Status != http.StatusOK || !got.Modelled || got.Seq != 4 ||
-		got.Route != "/repos/Acme/Camel/compare/{base}...{head}" || len(got.Body) != 0 {
-		t.Errorf("GET compare record = %+v, want custom canonical route", got)
+		got.Route != "/repos/Acme/Camel/diff/{base}...{head}" || len(got.Body) != 0 {
+		t.Errorf("GET diff record = %+v, want custom canonical route", got)
 	}
 
 	reqs[0].Body[0] = 'X'
