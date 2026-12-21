@@ -33,7 +33,6 @@ type preflightErrorContractFixture struct {
 // merges into invalid-argument), clear LegacyPrefix here; every operation is
 // then expected to use SharedPrefix+InvalidArgumentCode.
 var preflightErrorContract = preflightErrorContractFixture{
-	LegacyPrefix:        "urn:merge-train:",
 	SharedPrefix:        apperr.ProblemTypePrefix,
 	InvalidRequestCode:  "invalid-request",
 	InvalidArgumentCode: string(apperr.InvalidArgument),

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	speedhttp "github.com/vislake/speed/pkg/http"
@@ -14,6 +15,29 @@ import (
 // TestToolsManifestMatchesGenerated runs the shared MCP manifest byte-for-byte check; contract_files_test.go owns the generated-artifact consistency helpers.
 func TestToolsManifestMatchesGenerated(t *testing.T) {
 	assertToolsManifestMatchesGenerated(t)
+}
+
+// TestToolsManifestUsesUnifiedErrorCodes checks exported tool descriptions use the unified invalid-argument code and no legacy code or URN.
+func TestToolsManifestUsesUnifiedErrorCodes(t *testing.T) {
+	raw, err := generateToolsManifest()
+	if err != nil {
+		t.Fatalf("generating the MCP tool manifest: %v", err)
+	}
+	if bytes.Contains(raw, []byte("invalid-request")) {
+		t.Errorf("manifest contains stale invalid-request text")
+	}
+	if bytes.Contains(raw, []byte("urn:merge-train")) {
+		t.Errorf("manifest contains stale urn:merge-train text")
+	}
+	var manifest toolsManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatalf("decoding the manifest: %v", err)
+	}
+	for _, tool := range manifest.Tools {
+		if !strings.Contains(tool.Description, "invalid-argument") {
+			t.Errorf("%s description lacks invalid-argument: %q", tool.Name, tool.Description)
+		}
+	}
 }
 
 // TestToolsGenerationIsStable runs the shared MCP manifest generation stability check; contract_files_test.go owns the generated-artifact consistency helpers.
