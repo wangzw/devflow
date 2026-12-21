@@ -10,7 +10,7 @@ import (
 
 // MeterScopeName is the OTel instrumentation scope used by the shared metrics
 // package.
-const MeterScopeName = "merge-train/observe"
+const MeterScopeName = "devflow"
 
 func (r *recorder) recordOTel(def MetricDefinition, labels Labels, seconds float64) {
 	if r.meter == nil {
