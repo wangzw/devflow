@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/wangzw/devflow/internal/apperr"
-	"github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/external/github/rest"
 )
 
@@ -84,8 +83,8 @@ func TestTokenLazyAndCached(t *testing.T) {
 	}
 }
 
-// TestTokenFailureWrapsAuthAndRedacts checks that gh failures wrap
-// github.ErrAuth, mask echoed output, and report a missing gh executable.
+// TestTokenFailureWrapsAuthAndRedacts checks that gh failures report a shared
+// GitHub auth error, mask echoed output, and report a missing gh executable.
 func TestTokenFailureWrapsAuthAndRedacts(t *testing.T) {
 	t.Parallel()
 
@@ -94,10 +93,10 @@ func TestTokenFailureWrapsAuthAndRedacts(t *testing.T) {
 	m := newModule(Options{GH: script}, nil)
 	_, err := m.Token(context.Background())
 	if err == nil {
-		t.Fatal("Token succeeded, want github.ErrAuth")
+		t.Fatal("Token succeeded, want auth error")
 	}
-	if !errors.Is(err, github.ErrAuth) {
-		t.Errorf("error %v does not wrap github.ErrAuth", err)
+	if kind, ok := rest.KindOf(err); !ok || kind != rest.Auth {
+		t.Errorf("error %v is not a shared GitHub auth error", err)
 	}
 	if strings.Contains(err.Error(), secret) {
 		t.Errorf("error %q leaks the credential", err)
@@ -106,13 +105,15 @@ func TestTokenFailureWrapsAuthAndRedacts(t *testing.T) {
 		t.Errorf("error %q does not use the [masked] placeholder", err)
 	}
 	if _, ok := apperr.CodeOf(err); ok {
-		t.Errorf("error %v has an apperr code, want parent error convention", err)
+		t.Errorf("error %v has an apperr code, want shared domain error", err)
 	}
 
 	missing := newModule(Options{GH: filepath.Join(t.TempDir(), "missing-gh")}, nil)
 	_, err = missing.Token(context.Background())
-	if err == nil || !errors.Is(err, github.ErrAuth) {
-		t.Errorf("missing gh error = %v, want wrapping github.ErrAuth", err)
+	if err == nil {
+		t.Errorf("missing gh error = %v, want auth error", err)
+	} else if kind, ok := rest.KindOf(err); !ok || kind != rest.Auth {
+		t.Errorf("missing gh error = %v, want auth error", err)
 	}
 }
 

@@ -3,7 +3,6 @@ package external
 import (
 	"context"
 	"embed"
-	"fmt"
 	"io/fs"
 	"sync"
 	"time"
@@ -15,7 +14,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external/git"
-	"github.com/wangzw/devflow/internal/external/github"
+	"github.com/wangzw/devflow/internal/external/github/rest"
 	"github.com/wangzw/devflow/internal/worker"
 )
 
@@ -35,8 +34,9 @@ type Options struct {
 var migrationFiles embed.FS
 
 var (
-	_ Service      = (*module)(nil)
-	_ worker.Idler = (*module)(nil)
+	_ Service          = (*module)(nil)
+	_ worker.Idler     = (*module)(nil)
+	_ rest.TokenSource = (*module)(nil)
 )
 
 type module struct {
@@ -44,7 +44,7 @@ type module struct {
 	clock        clock.Clock
 	pollInterval time.Duration
 	git          *git.Runner
-	gh           *github.Client
+	gh           *rest.Core
 	initErr      error
 	parts        []part
 	slots        int
@@ -64,7 +64,7 @@ type module struct {
 
 func newModule(o Options, handle *gorm.DB) *module {
 	runner := git.New(git.Options{Git: o.Git, GH: o.GH})
-	client, err := github.New(github.Options{API: o.GitHubAPI, GH: o.GH, Clock: o.Clock})
+	client, err := newGitHubCore(o)
 	if err != nil {
 		return &module{
 			db:           handle,
@@ -87,11 +87,14 @@ func newModule(o Options, handle *gorm.DB) *module {
 }
 
 // Token returns the cached GitHub credential, obtaining it lazily with
-// gh auth token when none is cached. Failures wrap github.ErrAuth and are
-// redacted. It satisfies rest.TokenSource.
+// gh auth token when none is cached. Failures are shared GitHub auth errors
+// and are redacted. It satisfies rest.TokenSource.
 func (m *module) Token(ctx context.Context) (string, error) {
 	if m.gh == nil {
-		return "", fmt.Errorf("%w: cannot get GitHub login credentials: shared GitHub client is unavailable", github.ErrAuth)
+		return "", &rest.Error{
+			Kind:    rest.Auth,
+			Message: "GitHub login problem: cannot get GitHub login credentials: shared GitHub client is unavailable",
+		}
 	}
 	return m.gh.Token(ctx)
 }
@@ -135,6 +138,9 @@ func Module(o Options) core.Module {
 			if m, ok := instance.(*module); ok && m != nil {
 				m.stopScheduler()
 				m.stopFetches()
+				if m.gh != nil {
+					m.gh.CloseIdleConnections()
+				}
 			}
 			return nil
 		},

@@ -14,7 +14,7 @@ import (
 
 	"github.com/vislake/speed/pkg/core"
 
-	"github.com/wangzw/devflow/internal/external/github"
+	"github.com/wangzw/devflow/internal/external/github/rest"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
@@ -664,16 +664,13 @@ func TestCommentLateCommentWithinFiveMinutes(t *testing.T) {
 	f.addComment(1, "visible")
 
 	transport := &hideFirstCommentTransport{base: http.DefaultTransport, path: commentPath, hideBody: "late"}
-	client, err := github.New(github.Options{
-		API:   f.server.URL(),
-		GH:    testdataGH(t),
-		Clock: f.clock,
-		HTTP:  &http.Client{Transport: transport},
+	f.m.gh = newTestGitHubCore(t, Options{
+		GitHubAPI: f.server.URL(),
+		GH:        testdataGH(t),
+		Clock:     f.clock,
+	}, func(cfg *rest.CoreConfig) {
+		cfg.HTTPClient = &http.Client{Transport: transport}
 	})
-	if err != nil {
-		t.Fatalf("github.New: %v", err)
-	}
-	f.m.gh = client
 
 	f.mustRun()
 	first := f.changes()
@@ -773,8 +770,8 @@ func TestCommentReadFailureWritesNothing(t *testing.T) {
 	if err == nil {
 		t.Fatal("run comments part succeeded, want an error")
 	}
-	if !errors.Is(err, github.ErrUnavailable) {
-		t.Errorf("error = %v, want github.ErrUnavailable", err)
+	if kind, ok := rest.KindOf(err); !ok || kind != rest.GitHub {
+		t.Errorf("error = %v, want github-error", err)
 	}
 	if !strings.HasPrefix(err.Error(), "cannot read comments: ") {
 		t.Errorf("error = %q, want it to start with cannot read comments: ", err.Error())
@@ -797,8 +794,10 @@ func TestCommentReadFailureWritesNothing(t *testing.T) {
 	f.addComment(1, "second")
 	f.server.Fail(fakegithub.Fault{Kind: "server-error", Path: commentPath})
 	before = dbtest.Dump(t, f.m.db)
-	if err := f.run(); !errors.Is(err, github.ErrUnavailable) {
-		t.Fatalf("second failed read error = %v, want github.ErrUnavailable", err)
+	if err := f.run(); err == nil {
+		t.Fatalf("second failed read error = %v, want github-error", err)
+	} else if kind, ok := rest.KindOf(err); !ok || kind != rest.GitHub {
+		t.Fatalf("second failed read error = %v, want github-error", err)
 	}
 	if after := dbtest.Dump(t, f.m.db); after != before {
 		t.Errorf("second failed read changed the database\nbefore:\n%s\nafter:\n%s", before, after)
@@ -869,16 +868,13 @@ func TestCommentKeepsLastDuplicateBody(t *testing.T) {
 			f.server.EditComment(f.project, 1, 100, "c100 edited")
 		},
 	}
-	client, err := github.New(github.Options{
-		API:   f.server.URL(),
-		GH:    testdataGH(t),
-		Clock: f.clock,
-		HTTP:  &http.Client{Transport: transport},
+	f.m.gh = newTestGitHubCore(t, Options{
+		GitHubAPI: f.server.URL(),
+		GH:        testdataGH(t),
+		Clock:     f.clock,
+	}, func(cfg *rest.CoreConfig) {
+		cfg.HTTPClient = &http.Client{Transport: transport}
 	})
-	if err != nil {
-		t.Fatalf("github.New: %v", err)
-	}
-	f.m.gh = client
 	f.mustRun()
 
 	changes := f.changes()

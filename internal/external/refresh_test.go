@@ -600,7 +600,7 @@ func TestRefreshLowQuotaReadsAllSources(t *testing.T) {
 	m, _, id := newQuotaTestModule(t, clk, schedulerBase.Add(time.Hour))
 	rec := newSchedulerRecorder(clk)
 	m.register(rec.part(SourceGitHub, "github", func(ctx context.Context, _ roundInput) error {
-		_, err := m.gh.Get(ctx, "/repos/example/app", nil)
+		_, err := readGitHubPage(ctx, m.gh, "/repos/example/app", nil)
 		return err
 	}))
 	m.register(rec.part(SourceRemote, "remote", nil))
@@ -664,7 +664,7 @@ func TestRefreshRateLimitedStillFails(t *testing.T) {
 		source: SourceGitHub,
 		name:   "github",
 		read: func(ctx context.Context, _ roundInput) (apply, error) {
-			_, err := m.gh.Get(ctx, "/repos/example/app", nil)
+			_, err := readGitHubPage(ctx, m.gh, "/repos/example/app", nil)
 			return nil, err
 		},
 	})

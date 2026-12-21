@@ -695,7 +695,7 @@ func TestSchedulerLowQuotaStretchesGitHub(t *testing.T) {
 	m, server, id := newQuotaTestModule(t, clk, reset)
 	rec := newSchedulerRecorder(clk)
 	m.register(rec.part(SourceGitHub, "github", func(ctx context.Context, _ roundInput) error {
-		_, err := m.gh.Get(ctx, "/repos/example/app", nil)
+		_, err := readGitHubPage(ctx, m.gh, "/repos/example/app", nil)
 		return err
 	}))
 	m.register(rec.part(SourceRemote, "remote", nil))
@@ -772,7 +772,7 @@ func TestSchedulerLowQuotaObserveNotSkipped(t *testing.T) {
 	m, _, id := newQuotaTestModule(t, clk, schedulerBase.Add(time.Hour))
 	rec := newSchedulerRecorder(clk)
 	m.register(rec.part(SourceGitHub, "github", func(ctx context.Context, _ roundInput) error {
-		_, err := m.gh.Get(ctx, "/repos/example/app", nil)
+		_, err := readGitHubPage(ctx, m.gh, "/repos/example/app", nil)
 		return err
 	}))
 	m.register(rec.part(SourceRemote, "remote", nil))
@@ -1063,7 +1063,7 @@ func TestSchedulerLowQuotaClockRollbackReadsGitHub(t *testing.T) {
 	remoteRounds := make(chan struct{}, 32)
 	m.register(part{source: SourceGitHub, name: "github", read: func(ctx context.Context, _ roundInput) (apply, error) {
 		githubReads.Add(1)
-		_, err := m.gh.Get(ctx, "/repos/example/app", nil)
+		_, err := readGitHubPage(ctx, m.gh, "/repos/example/app", nil)
 		return nil, err
 	}})
 	m.register(part{source: SourceRemote, name: "remote", read: func(context.Context, roundInput) (apply, error) {
@@ -1377,7 +1377,7 @@ func TestSchedulerObserveWaitingSlotReadsGitHub(t *testing.T) {
 				return ctx.Err()
 			}
 		}
-		_, err := m.gh.Get(ctx, "/repos/"+in.Project.Name, nil)
+		_, err := readGitHubPage(ctx, m.gh, "/repos/"+in.Project.Name, nil)
 		return err
 	}))
 	m.register(rec.part(SourceRemote, "remote", nil))

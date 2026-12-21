@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/devflow/internal/external/github"
+	"github.com/wangzw/devflow/internal/external/github/rest"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
@@ -313,8 +313,8 @@ func TestPullReadFailureKeepsSnapshot(t *testing.T) {
 	if err == nil {
 		t.Fatal("run succeeded, want an error")
 	}
-	if !errors.Is(err, github.ErrUnavailable) {
-		t.Errorf("error = %v, want ErrUnavailable", err)
+	if kind, ok := rest.KindOf(err); !ok || kind != rest.GitHub {
+		t.Errorf("error = %v, want github-error", err)
 	}
 	var readErr *readError
 	if !errors.As(err, &readErr) || readErr.What != "PR" {

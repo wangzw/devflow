@@ -244,7 +244,7 @@ func (m *module) readCIRuns(ctx context.Context, project Project) ([]ciRun, bool
 		"event":    {"push"},
 		"per_page": {strconv.Itoa(ciPageSize)},
 	}
-	page, err := m.gh.Get(ctx, repositoryAPIPath(project.Name)+"/actions/runs", query)
+	page, err := readGitHubPage(ctx, m.gh, repositoryAPIPath(project.Name)+"/actions/runs", query)
 	if err != nil {
 		return nil, false, err
 	}
@@ -267,7 +267,7 @@ func (m *module) readCIJobs(ctx context.Context, project Project, runID int64) (
 	}
 	var jobs []ciJob
 	for {
-		page, err := m.gh.Get(ctx, path, query)
+		page, err := readGitHubPage(ctx, m.gh, path, query)
 		if err != nil {
 			return nil, err
 		}

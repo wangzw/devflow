@@ -26,7 +26,6 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external/git"
-	"github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/sandbox"
@@ -761,10 +760,7 @@ func TestGitHubRepositoryByIDValidation(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			clk := testclock.New(testModuleNow)
-			client, err := github.New(github.Options{API: server.URL, GH: gh, Clock: clk})
-			if err != nil {
-				t.Fatalf("github.New: %v", err)
-			}
+			client := newTestGitHubCore(t, Options{GitHubAPI: server.URL, GH: gh, Clock: clk})
 			if authErr := client.Authenticate(t.Context()); authErr != nil {
 				t.Fatalf("Authenticate: %v", authErr)
 			}
@@ -820,11 +816,7 @@ func registerCustomGitHub(t *testing.T, f *fixture, target repositoryInfo, tip s
 		}
 	}))
 	t.Cleanup(server.Close)
-	client, err := github.New(github.Options{API: server.URL, GH: f.Env.GH(), Clock: f.Clock})
-	if err != nil {
-		t.Fatalf("github.New: %v", err)
-	}
-	f.M.gh = client
+	f.M.gh = newTestGitHubCore(t, Options{GitHubAPI: server.URL, GH: f.Env.GH(), Clock: f.Clock})
 }
 
 func registerRepoID(t *testing.T, f *fixture, id ProjectID) int64 {
@@ -930,11 +922,7 @@ if [ "$1" = "auth" ] && [ "$2" = "token" ]; then
 fi
 exec %s "$@"
 `, originShellQuote(countFile), originShellQuote(f.Env.GH())))
-	client, clientErr := github.New(github.Options{API: f.GitHub.URL(), GH: wrapper, Clock: f.Clock})
-	if clientErr != nil {
-		t.Fatalf("github.New: %v", clientErr)
-	}
-	f.M.gh = client
+	f.M.gh = newTestGitHubCore(t, Options{GitHubAPI: f.GitHub.URL(), GH: wrapper, Clock: f.Clock})
 
 	if _, err := f.M.Register(t.Context(), repo.Path(), ""); err != nil {
 		t.Fatalf("Register: %v", err)
@@ -985,15 +973,11 @@ func TestRegisterGitHubFailures(t *testing.T) {
 	t.Run("authenticate", func(t *testing.T) {
 		f := newFixture(t)
 		repo := f.Repo("example/app")
-		client, err := github.New(github.Options{
-			API:   f.GitHub.URL(),
-			GH:    filepath.Join(t.TempDir(), "missing-gh"),
-			Clock: f.Clock,
+		f.M.gh = newTestGitHubCore(t, Options{
+			GitHubAPI: f.GitHub.URL(),
+			GH:        filepath.Join(t.TempDir(), "missing-gh"),
+			Clock:     f.Clock,
 		})
-		if err != nil {
-			t.Fatalf("github.New: %v", err)
-		}
-		f.M.gh = client
 		registerAssertFailure(t, f, repo.Path(), "", apperr.ExternalUnavailable)
 	})
 
@@ -1583,11 +1567,7 @@ func TestRegisterCallerCanceled(t *testing.T) {
 				repo := f.Repo("example/cancel-auth")
 				marker := filepath.Join(t.TempDir(), "gh-started")
 				script := registerFakeGit(t, "#!/bin/sh\nprintf 'started' > "+originShellQuote(marker)+"\nexec sleep 30\n")
-				client, err := github.New(github.Options{API: f.GitHub.URL(), GH: script, Clock: f.Clock})
-				if err != nil {
-					t.Fatalf("github.New: %v", err)
-				}
-				f.M.gh = client
+				f.M.gh = newTestGitHubCore(t, Options{GitHubAPI: f.GitHub.URL(), GH: script, Clock: f.Clock})
 				return repo.Path(), func(*fixture) bool {
 					_, err := os.Stat(marker)
 					return err == nil

@@ -3,7 +3,6 @@ package external
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/url"
 	"sort"
@@ -12,8 +11,6 @@ import (
 	"time"
 
 	speedlog "github.com/vislake/speed/pkg/log"
-
-	"github.com/wangzw/devflow/internal/external/github"
 )
 
 const (
@@ -292,9 +289,9 @@ func (m *module) compareOpenIssues(ctx context.Context, in roundInput, listPath 
 	fetched := make([]fetchedIssue, 0, len(candidates))
 	deletions := make([]int, 0)
 	for _, number := range candidates {
-		page, getErr := m.gh.Get(ctx, listPath+"/"+strconv.Itoa(number), nil)
+		page, getErr := readGitHubPage(ctx, m.gh, listPath+"/"+strconv.Itoa(number), nil)
 		if getErr != nil {
-			if errors.Is(getErr, github.ErrNotFound) {
+			if githubReadMissing(getErr) {
 				deletions = append(deletions, number)
 				continue
 			}
