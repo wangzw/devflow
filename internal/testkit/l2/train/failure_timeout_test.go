@@ -190,7 +190,7 @@ func l2TrainDecodeMap(t *testing.T, body []byte) map[string]any {
 	return document
 }
 
-func l2TrainDoJSON(t *testing.T, h *testkit.Harness, method, path string, payload any) (int, map[string]any, []byte) {
+func l2TrainDoJSONResult(t *testing.T, h *testkit.Harness, method, path string, payload any) (l2TrainHTTPResult, map[string]any, []byte) {
 	t.Helper()
 	var body string
 	if payload != nil {
@@ -205,7 +205,13 @@ func l2TrainDoJSON(t *testing.T, h *testkit.Harness, method, path string, payloa
 	if len(bytes.TrimSpace(res.body)) > 0 {
 		document = l2TrainDecodeMap(t, res.body)
 	}
-	return res.status, document, res.body
+	return res, document, res.body
+}
+
+func l2TrainDoJSON(t *testing.T, h *testkit.Harness, method, path string, payload any) (int, map[string]any, []byte) {
+	t.Helper()
+	res, document, body := l2TrainDoJSONResult(t, h, method, path, payload)
+	return res.status, document, body
 }
 
 func l2TrainRequireIntField(t *testing.T, document map[string]any, key string) int64 {
