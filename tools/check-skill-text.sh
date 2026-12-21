@@ -416,6 +416,7 @@ check_table_names "$architect_md" "${text_data[section_anomaly]}" "anomaly table
   issue-unrecorded issue-closed-early issue-left-open issue-reopened \
   issue-state-mismatch ref-unrecorded target-commit-unrecorded \
   commits-after-submit landed-commit-missing dependency-never-met \
+  unit-start-dependency-gap \
   wait-conflict-ended wait-load-idle wait-overdue overdue \
   previous-mismatch commit-mismatch condition-unmet content-incorrect \
   approval-content-changed \
