@@ -230,6 +230,7 @@ func TestRenderWalkthrough(t *testing.T) {
 	for _, want := range []string{
 		"#9", "Deliver the Dashboard web page",
 		"owner: architect", "2 / 6 landed", "2 blocked",
+		"2 Done, 1 Ready to land, 1 In progress, 2 Queued",
 		"Waiting for an answer from architect: Which deployment environment?, 20 minutes",
 	} {
 		assertContains(t, task, want, "Task 9")
@@ -238,6 +239,12 @@ func TestRenderWalkthrough(t *testing.T) {
 	assertNotContains(t, task, "6 units, 2 landed", "Task 9 summary prose")
 	if got := queryText(t, ctx, `#tasks details[data-key="task:example/app:9"] > summary .badge.blocked-count`); got != "2 blocked" {
 		t.Errorf("Task 9 blocked count = %q, want 2 blocked", got)
+	}
+	if got := queryText(t, ctx, `#tasks details[data-key="task:example/app:9"] > summary .progress-breakdown`); got != "2 Done, 1 Ready to land, 1 In progress, 2 Queued" {
+		t.Errorf("Task 9 progress breakdown = %q", got)
+	}
+	if got := queryText(t, ctx, `#tasks details[data-key="units-without-task"] > summary .progress-breakdown`); got != "1 In progress" {
+		t.Errorf("root units progress breakdown = %q, want 1 In progress", got)
 	}
 
 	unitLines := map[string]string{
@@ -4134,6 +4141,8 @@ type cardStyleState struct {
 	ChartTops          []float64    `json:"chartTops"`
 	StatsTitleSpans    bool         `json:"statsTitleSpans"`
 	StatsFirstGroupRow bool         `json:"statsFirstGroupRow"`
+	BreakdownText      string       `json:"breakdownText"`
+	BreakdownVisible   bool         `json:"breakdownVisible"`
 }
 
 type fieldGroup struct {
@@ -4191,6 +4200,7 @@ func TestRenderCardStylesAndFieldAlignment(t *testing.T) {
 			const rect = element.getBoundingClientRect();
 			return Math.abs(rect.left - statsInnerLeft) <= 1 && Math.abs(rect.right - statsInnerRight) <= 1;
 		};
+		const breakdown = document.querySelector('#tasks details[data-key="task:example/app:9"] > summary .progress-breakdown');
 		return {
 			waitingBorder: w.borderLeftWidth,
 			anomalyBorder: a.borderLeftWidth,
@@ -4204,6 +4214,8 @@ func TestRenderCardStylesAndFieldAlignment(t *testing.T) {
 				.map((chart) => chart.getBoundingClientRect().top),
 			statsTitleSpans: spansFull(statsArticle.querySelector(':scope > h3')),
 			statsFirstGroupRow: spansFull(statsArticle.querySelector(':scope > .stat-group')),
+			breakdownText: breakdown ? (breakdown.textContent || '') : '',
+			breakdownVisible: breakdown ? breakdown.getClientRects().length > 0 : false,
 		};
 	})()`)
 	if styles.WaitingBorder != "4px" {
@@ -4246,6 +4258,9 @@ func TestRenderCardStylesAndFieldAlignment(t *testing.T) {
 	}
 	if !styles.StatsFirstGroupRow {
 		t.Error("at 1280 width, first statistics group (Time per phase) does not span the full row")
+	}
+	if styles.BreakdownText != "2 Done, 1 Ready to land, 1 In progress, 2 Queued" || !styles.BreakdownVisible {
+		t.Errorf("progress breakdown = %q visible=%v", styles.BreakdownText, styles.BreakdownVisible)
 	}
 	for _, group := range styles.FieldGroups {
 		if len(group.Lefts) < 2 {
@@ -4365,21 +4380,23 @@ func resetSectionMutationCounts(t *testing.T, ctx context.Context) {
 }
 
 type unchangedRenderState struct {
-	Create       int            `json:"create"`
-	Clone        int            `json:"clone"`
-	Mutations    map[string]int `json:"mutations"`
-	SameWaiting  bool           `json:"sameWaiting"`
-	SameAnomaly  bool           `json:"sameAnomaly"`
-	SameTask     bool           `json:"sameTask"`
-	SameBoard    bool           `json:"sameBoard"`
-	SameCard     bool           `json:"sameCard"`
-	SameSession  bool           `json:"sameSession"`
-	SameDecision bool           `json:"sameDecision"`
-	SameStats    bool           `json:"sameStats"`
-	SameChart    bool           `json:"sameChart"`
-	SameSegment  bool           `json:"sameSegment"`
-	SameBodies   bool           `json:"sameBodies"`
-	SegmentTitle string         `json:"segmentTitle"`
+	Create        int            `json:"create"`
+	Clone         int            `json:"clone"`
+	Mutations     map[string]int `json:"mutations"`
+	SameWaiting   bool           `json:"sameWaiting"`
+	SameAnomaly   bool           `json:"sameAnomaly"`
+	SameTask      bool           `json:"sameTask"`
+	SameBoard     bool           `json:"sameBoard"`
+	SameCard      bool           `json:"sameCard"`
+	SameSession   bool           `json:"sameSession"`
+	SameDecision  bool           `json:"sameDecision"`
+	SameStats     bool           `json:"sameStats"`
+	SameChart     bool           `json:"sameChart"`
+	SameSegment   bool           `json:"sameSegment"`
+	SameBreakdown bool           `json:"sameBreakdown"`
+	SameBodies    bool           `json:"sameBodies"`
+	SegmentTitle  string         `json:"segmentTitle"`
+	BreakdownText string         `json:"breakdownText"`
 }
 
 // TestRenderSkipsUnchangedSectionsAndReusesNodes checks that advancing now
@@ -4402,6 +4419,7 @@ func TestRenderSkipsUnchangedSectionsAndReusesNodes(t *testing.T) {
 			stats: document.querySelector('#stats article.stats'),
 			chart: document.querySelector('#stats .chart'),
 			segment: document.querySelector('#tasks details[data-key="task:example/app:9"] .progress-segment'),
+			breakdown: document.querySelector('#tasks details[data-key="task:example/app:9"] .progress-breakdown'),
 			bodies: Array.from(document.querySelectorAll('main > section > [data-section-body]')),
 		};
 		window.__createCount = 0;
@@ -4430,6 +4448,7 @@ func TestRenderSkipsUnchangedSectionsAndReusesNodes(t *testing.T) {
 		const refs = window.__renderRefs;
 		const bodies = Array.from(document.querySelectorAll('main > section > [data-section-body]'));
 		const segment = document.querySelector('#tasks details[data-key="task:example/app:9"] .progress-segment');
+		const breakdown = document.querySelector('#tasks details[data-key="task:example/app:9"] .progress-breakdown');
 		const state = {
 			create: window.__createCount,
 			clone: window.__cloneCount,
@@ -4444,8 +4463,10 @@ func TestRenderSkipsUnchangedSectionsAndReusesNodes(t *testing.T) {
 			sameStats: refs.stats === document.querySelector('#stats article.stats'),
 			sameChart: refs.chart === document.querySelector('#stats .chart'),
 			sameSegment: refs.segment === segment,
+			sameBreakdown: refs.breakdown === breakdown,
 			sameBodies: bodies.every((body, index) => body === refs.bodies[index]),
 			segmentTitle: segment ? (segment.getAttribute('title') || '') : '',
+			breakdownText: breakdown ? (breakdown.textContent || '') : '',
 		};
 		for (const key of Object.keys(window.__sectionMutations || {})) {
 			state.mutations[key] = window.__sectionMutations[key];
@@ -4467,11 +4488,14 @@ func TestRenderSkipsUnchangedSectionsAndReusesNodes(t *testing.T) {
 	}
 	if !after.SameWaiting || !after.SameAnomaly || !after.SameTask || !after.SameBoard || !after.SameCard ||
 		!after.SameSession || !after.SameDecision || !after.SameStats || !after.SameChart || !after.SameSegment ||
-		!after.SameBodies {
+		!after.SameBreakdown || !after.SameBodies {
 		t.Errorf("unchanged refresh replaced nodes: %+v", after)
 	}
 	if after.SegmentTitle == "" {
 		t.Error("progress segment tooltip title was lost after unchanged refresh")
+	}
+	if after.BreakdownText != "2 Done, 1 Ready to land, 1 In progress, 2 Queued" {
+		t.Errorf("progress breakdown text after unchanged refresh = %q", after.BreakdownText)
 	}
 }
 
