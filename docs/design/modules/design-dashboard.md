@@ -1,12 +1,12 @@
 # dashboard 模块
 
-`dashboard` 给用户看三件事：有什么在等人处理，工作进展到哪里，大概还要多久。它是最上层的业务模块，从 [ledger](design-ledger.md)、[reconcile](design-reconcile.md)、[telemetry](design-telemetry.md)、[session](design-session.md) 和 [external](design-external.md) 读取数据，拼成一份 JSON，再由一个静态网页显示。首页从上到下是 Needs you、Tasks、Units、Sessions、Decisions 和 Statistics 六个区块。它没有自己的表，也没有任何修改的接口。心智模型是：近 30 天统计按查询范围、最大变化序号、本机日期、窗口边界、窗口起点本机日期、按结束时刻选取条目的统计周期起止时刻、各项目 target-ci 指标中位数、次数指纹和各项目自报内容的指纹缓存，最近完成按查询范围、最大变化序号、本机日期和窗口边界缓存，未结束条目和挡住它们的依赖按查询范围、最大变化序号、本机日期和窗口边界缓存，平时用时按项目、条目种类、离开的状态和最大变化序号缓存，其余内容每次刷新都重新拍一张全景照片。
+`dashboard` 给用户看三件事：有什么在等人处理，工作进展到哪里，大概还要多久。它是最上层的业务模块，从 [ledger](design-ledger.md)、[reconcile](design-reconcile.md)、[telemetry](design-telemetry.md)、[session](design-session.md) 和 [external](design-external.md) 读取数据，拼成一份 JSON，再由一个静态网页显示。首页从上到下是 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics 七个区块。它没有自己的表，也没有任何修改的接口。心智模型是：近 30 天统计按查询范围、最大变化序号、本机日期、窗口边界、窗口起点本机日期、按结束时刻选取条目的统计周期起止时刻、各项目 target-ci 指标中位数、次数指纹和各项目自报内容的指纹缓存，最近完成按查询范围、最大变化序号、本机日期和窗口边界缓存，未结束条目和挡住它们的依赖按查询范围、最大变化序号、本机日期和窗口边界缓存，平时用时按项目、条目种类、离开的状态和最大变化序号缓存，其余内容每次刷新都重新拍一张全景照片。
 
 另有一个[回放](../../glossary.md)页面，按时间播放一个项目一段时间里的经过。它的数据取自同样几个模块，外加 `telemetry` 按时间段的活动和明细、`reconcile` 的异常历史和停机时段；单元的阶段和会话没有活动时的说明由本模块算出，起因只显示账上登记的，播放在浏览器里进行。
 
 ## 职责
 
-- 提供一个网页，在一页里显示全部项目，也可以只看一个。首页按 Needs you、Tasks、Units、Sessions、Decisions 和 Statistics 六个区块排列，Needs you 排在最前面。
+- 提供一个网页，在一页里显示全部项目，也可以只看一个。首页按 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics 七个区块排列，Needs you 排在最前面，Agent anomalies 紧跟其后。
 - 提供网页用的数据接口，在一个只读事务里读出全部区块的内容和页面用的结构化字段。
 - 计算近 30 天统计的数值和走势。
 - 提供回放页面、它的数据接口和遥测明细接口，为回放算出单元的阶段和会话没有活动时的说明（REQ-replay-001 至 REQ-replay-021）。
@@ -31,7 +31,7 @@
 
 页头保留读取状态 `#status`、状态时间 `#status-time`、项目导航 `#projects` 和进入回放的链接 `#replay-link`。项目导航列出全部已登记项目，页面顶部和每个项目都有带项目的回放入口（REQ-replay-020）。
 
-主内容从上到下是六个区块，依次是 `#needs`（Needs you）、`#tasks`（Tasks）、`#units`（Units）、`#sessions`（Sessions）、`#decisions`（Decisions）和 `#stats`（Statistics）；每个区块有一个 `h2`，由 `aria-labelledby` 引用，正文放在 `[data-section-body]` 里。没有内容的区块显示空状态，Needs you 没有待定事项和异常时只显示一行短句“Nothing is waiting for you. No anomalies.”，Tasks 显示“No open task.”，其余区块显示“None”（REQ-dashboard-005、REQ-dashboard-006）。
+主内容从上到下是七个区块，依次是 `#needs`（Needs you）、`#anomalies`（Agent anomalies）、`#tasks`（Tasks）、`#units`（Units）、`#sessions`（Sessions）、`#decisions`（Decisions）和 `#stats`（Statistics）；每个区块有一个 `h2`，由 `aria-labelledby` 引用，正文放在 `[data-section-body]` 里。没有内容的区块显示空状态，Needs you 没有待定事项时只显示一行“Nothing is waiting for you.”，Agent anomalies 没有异常时只显示一行“No anomalies.”，Tasks 显示“No open task.”，其余区块显示“None”（REQ-dashboard-005、REQ-dashboard-006、REQ-dashboard-012）。
 
 所有显示的绝对时刻都按 RFC 3339 解析，用浏览器本地时区和当时的偏移显示成 `YYYY-MM-DD HH:MM:SS UTC±HH:MM`；页头状态时间、决策、会话和其他绝对时刻都用这一格式。相对时长从 `now` 算起。服务器本地时间的文字不在浏览器时区不同时照抄显示（REQ-dashboard-029）。
 
@@ -43,9 +43,9 @@
 |---|---|
 | `now` | 读取的时刻，网页用它计算“多久了” |
 | `projects[]` | 全部已登记项目的名字，用于切换，不受 `project` 影响 |
-| `waiting[]` | 等人处理 |
+| `waiting[]` | 等人处理的待定事项，显示在 Needs you |
 | `active` | 正在进行，`{tasks[], units[]}` |
-| `anomalies[]` | 异常 |
+| `anomalies[]` | 当前的异常，显示在 Agent anomalies |
 | `stats[]` | 统计，每个项目一项 |
 | `finished[]` | 最近完成 |
 | `decisions[]` | 最近决策 |
@@ -66,11 +66,13 @@
 
 原有字段不重命名、不删除，旧页面忽略新增字段也能照常显示。任务计数、进度条、已完成条目的任务标记和依赖目标的 issue 链接都取自这些字段，不从 `summary` 或 `blocked[].text` 里解析（REQ-dashboard-031）。
 
+Needs you 与 Agent anomalies 的分开完全在前端完成：`/api/v1/dashboard` 的顶层字段以及 `waiting[]`、`anomalies[]` 每一项的字段和含义不变，`/api/v1/replay` 不变，页面只从已有的 `waiting`、`anomalies` 分区，不请求新接口、不解析说明文字（REQ-dashboard-039）。`anomalies[]` 仍由 `reconcile.Current` 提供，只包含已提出、未说明原因、未清除的当前异常；已说明或用 `reconcile.dismiss` 消除的异常不在主页面，历史在回放页面里。
+
 这份数据只供网页使用，字段随网页一起改变，不对其他程序保证稳定。
 
 ### 只读
 
-数据接口只登记 GET，网页的端点只应答 GET 和 HEAD，其他方法返回 405（REQ-dashboard-001）。页面上没有表单和按钮能改变账、异常或外部系统，只有切换项目、展开或收起内容以及跳到 issue 和回放的链接。页面只加载随页面提供的文件，不从其他地址加载资源，也不执行页面文件之外的脚本；来自会话和外部系统的文字一律作为文字插入（REQ-dashboard-034）。
+数据接口只登记 GET，网页的端点只应答 GET 和 HEAD，其他方法返回 405（REQ-dashboard-001）。页面上没有表单和按钮能改变账、异常或外部系统，只有切换项目、展开或收起内容以及跳到 issue 和回放的链接。页面只加载随页面提供的文件，不从其他地址加载资源，也不执行页面文件之外的脚本；来自会话和外部系统的文字一律作为文字插入（REQ-dashboard-034）。分开 Needs you 和 Agent anomalies 不新增请求、路由、字段或外部依赖，内容安全策略、`Host` 检查、不需登录和只读模型都不变（REQ-dashboard-039）。
 
 网页不需要登录，能连上监听地址的人都能打开，见[安全边界](../architecture.md#安全边界)。
 
@@ -145,7 +147,7 @@ sequenceDiagram
         D->>M: 一个只读事务，读取各区块和结构化字段
         M-->>D: 同一时刻的内容
         D-->>B: JSON
-        B->>B: 更新六个区块，保留展开状态
+        B->>B: 更新七个区块，保留展开状态
     end
     Note over B: 读取失败时保留上一次的内容，写明是什么时候的
 ```
@@ -158,8 +160,8 @@ sequenceDiagram
 
 | 账上和别处的情况 | 出现在哪里 | 显示 |
 |---|---|---|
-| 单元 19 已派发，有一个没有结果的待定事项“Deploy to the test environment?” | Needs you，待定事项在前 | Decision needed、Deploy to the test environment?、Context、Options、Recommendation、Unit 19、3 hours |
-| issue #57 没有登记，1 小时之前发现 | Needs you，异常在待定事项之后 | Anomaly: issue not recorded、issue example/app#57 (Add CSV export) is open and has no recorded item、discovered 1 hour ago |
+| 单元 19 已派发，有一个没有结果的待定事项“Deploy to the test environment?” | Needs you | Decision needed、Deploy to the test environment?、Context、Options、Recommendation、Unit 19、3 hours |
+| issue #57 没有登记，1 小时之前发现，接收者是 engineer-1 | Agent anomalies，紧跟 Needs you 之后 | 区块说明、Anomaly: issue not recorded、issue example/app#57 (Add CSV export) is open and has no recorded item、Handled by: engineer-1、Active, handled by session、discovered 1 hour ago |
 | 任务 9 没有结束，任务上有一条开着的等待记录 | Tasks，第一行 | 标题、issue 链接、owner、按看板列着色成 6 段的进度条、“2 / 6 landed”、等待记录；展开后列出全部 6 个单元，包括已落地的 11 和 13 |
 | 单元 12 在 40 分钟之前上车，`boarded` 之后的平时用时是 45 分钟 | Units 的 Ready to land 列 | Boarded, engineer-1, 40 minutes, usual 45 minutes，任务标记链接到任务 9 |
 | 单元 17 进行中，开工之后的用时只有 3 次记录 | Units 的 In progress 列 | In progress, engineer-2, 1 hour 20 minutes, no usual duration |
@@ -172,11 +174,12 @@ sequenceDiagram
 
 ### 各区块的内容
 
-区块从上到下的次序是 Needs you、Tasks、Units、Sessions、Decisions、Statistics（REQ-dashboard-005）。每个区块有一个 `h2` 和正文；没有内容的区块显示空状态，Needs you 没有待定事项和异常时只显示一行短句“Nothing is waiting for you. No anomalies.”，这样能看出是真的没有，不是没有读到（REQ-dashboard-006）。
+区块从上到下的次序是 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions、Statistics（REQ-dashboard-005）。每个区块有一个 `h2` 和正文；没有内容的区块显示空状态，Needs you 没有待定事项时只显示“Nothing is waiting for you.”，Agent anomalies 没有异常时只显示“No anomalies.”，这样能看出是真的没有，不是没有读到（REQ-dashboard-006、REQ-dashboard-012）。
 
 | 区块 | 取哪些 | 排序 |
 |---|---|---|
-| Needs you | `ledger.Pendings` 里没有结果的待定事项，然后是 `reconcile.Current` 的异常 | 待定事项等得最久的在前（REQ-dashboard-006），异常发现得早的在前（REQ-dashboard-012） |
+| Needs you | `ledger.Pendings` 里没有结果的待定事项 | 等得最久的在前（REQ-dashboard-006） |
+| Agent anomalies | `reconcile.Current` 的当前异常 | 发现得早的在前（REQ-dashboard-012） |
 | Tasks | 没有结束的任务；没有上级的未结束单元作为最后一行“Units without a task” | 任务按项目和编号；每行可展开；没有这种单元时最后一行不显示（REQ-dashboard-008、REQ-dashboard-009） |
 | Units | 看板：未结束的单元按状态分列，`finished[]` 里 7 天以内结束的单元和任务进 Done, last 7 days 列，未知状态进 Other 列 | 列和列内次序见下文；Done 按结束时间从近到远，再按项目和编号（REQ-dashboard-014、REQ-dashboard-024、REQ-dashboard-026） |
 | Sessions | 负责没有结束的任务或单元的会话，在所看的项目里登记了不属于任何条目、还开着的等待记录的会话，以及 7 天以内在所看的项目里登记过名字的会话；看全部项目时，加上 7 天以内登记过名字或者登记过账的 | 按名字 |
@@ -185,7 +188,15 @@ sequenceDiagram
 
 #### Needs you
 
-Needs you 先列待定事项，再列异常（REQ-dashboard-006、REQ-dashboard-012）。待定事项写问题、“Context”、“Options”、“Recommendation”、“Raised by”、“Item”和“Waiting”；`decision` 与 `blocker` 分别写作“Decision needed”和“Resolution needed”，其他写“Pending item”。异常写种类、多久前发现、提出时的接收者和说明文字。服务读不到外部系统，也是 Needs you 里的一条异常（REQ-operations-019）；期间其他区块照常显示，内容可能比实际情况旧。两者都没有时只显示一行短句。
+Needs you 只列出 `ledger.Pendings` 里没有结果的待定事项，不列出异常（REQ-dashboard-006）。待定事项写问题、“Context”、“Options”、“Recommendation”、“Raised by”、“Item”和“Waiting”；`decision` 与 `blocker` 分别写作“Decision needed”和“Resolution needed”，其他写“Pending item”。没有待定事项时只显示一行“Nothing is waiting for you.”，即使存在异常也一样。被待定事项挡住的单元仍在 Units 和 Tasks 里按 REQ-dashboard-011 显示，不放进 Needs you。
+
+#### Agent anomalies
+
+Agent anomalies 是独立的区块，元素是 `<section id="anomalies" aria-labelledby="anomalies-heading">`，`h2` 是“Agent anomalies”，位于 `#needs` 之后、`#tasks` 之前（REQ-dashboard-005、REQ-dashboard-012）。区块首先显示说明“These anomalies are handled by agent sessions, not by you.”，说明这些异常由会话处理，不是用户的任务；它作为普通文本节点，不算空状态。
+
+区块按 `anomalies[]` 原来的顺序列出全部当前异常，发现得早的在前。每张卡片是 `article.item.anomaly`，带 `data-id` 和 `data-project`，写明项目标签、`Anomaly: <可读种类>`、说明文字、`Item`、`Handled by` 和 `Discovered`；接收者显示在 `dd.recipients` 里，没有接收者时写“None”；发现时间沿用“discovered ... ago”或“Discovery time unknown”。卡片另有状态标签 `.agent-status`：有接收者时写“Active, handled by session”，没有接收者时写“Active, no session assigned yet”。异常种类沿用现有映射，未知种类回退为 `Anomaly: <原始种类>`。
+
+`anomalies[]` 由 `reconcile.Current` 提供，只包含当前的异常，主页面显示的都是活动异常；已说明或已清除的异常不出现在主页面，历史在回放页面里。全部项目视图和 `/?project=` 都按现有项目过滤，区块内保持接口顺序。服务读不到外部系统时产生的 `external-unreadable` 也列在 Agent anomalies 里并保持可见（REQ-operations-019）；`rules-invalid` 同样在这里显示。不能由会话说明原因的异常也显示接收者会话和活动状态，由会话向用户说明或提出待定事项，用户不把这些卡片当作待办。异常清单为空时只显示一行“No anomalies.”。
 
 #### Tasks 和进度条
 
@@ -329,7 +340,7 @@ Time per phase 与“平时要多久”都取自阶段用时，但范围不同�
 | `project` 没有登记 | 数据接口返回 `unknown-project`，页面写明“Project is not registered”或“Project <名称> is not registered”，并列出可选的项目 |
 | 服务停着 | 已经打开的页面保留上一次的内容，写明“Cannot reach the service”和时间；新打开的连接失败 |
 | 读取数据库失败 | 数据接口返回 `internal`，处理与服务停着相同 |
-| 没有登记过项目 | 各区块都为空，Needs you 显示一行短句，页面顶部状态写明“No projects registered” |
+| 没有登记过项目 | 各区块都为空，Needs you 和 Agent anomalies 各显示自己的空行（“Nothing is waiting for you.”和“No anomalies.”），页面顶部状态写明“No projects registered” |
 
 一次读取要么返回全部区块，要么整个失败，不返回缺少一部分的内容，否则空的区块会被误认为没有事情。
 
@@ -348,6 +359,7 @@ Time per phase 与“平时要多久”都取自阶段用时，但范围不同�
 | 数据接口 | 已实现 | `internal/dashboard/data.go`、`internal/dashboard/module.go` |
 | 数据结构化字段（任务计数、全部单元、已完成条目的任务、依赖目标） | 已实现 | `internal/dashboard/wire.go`、`internal/dashboard/data.go`、`internal/dashboard/testdata/page/` |
 | 首页区块、Tasks 进度条和 Units 看板 | 已实现 | `internal/dashboard/web/index.html`、`internal/dashboard/web/render.js`、`internal/dashboard/web/style.css`、`internal/dashboard/web/app.js` |
+| Needs you 与 Agent anomalies 分区 | 已实现 | `internal/dashboard/web/index.html`、`internal/dashboard/web/render.js`、`internal/dashboard/web/style.css`、`internal/dashboard/homepage_anomalies_test.go`、`internal/dashboard/homepage_needs_tasks_test.go`、`internal/dashboard/render_test.go` |
 | 本地时间格式和 favicon | 已实现 | `internal/dashboard/web/app.js`、`internal/dashboard/web/index.html`、`internal/dashboard/web/favicon.ico`、`internal/dashboard/webfs.go` |
 | 会话、决策和统计的紧凑显示与折叠走势 | 已实现 | `internal/dashboard/web/render.js`、`internal/dashboard/web/style.css`、`internal/dashboard/web/trend.js` |
 | 首页数据和页面测试 | 已实现 | `internal/dashboard/data_test.go`、`internal/dashboard/contract_test.go`、`internal/dashboard/render_test.go`、`internal/dashboard/render_decisions_test.go`、`internal/dashboard/app_test.go`、`internal/dashboard/webfs_test.go`、`internal/dashboard/pageserver_test.go`、`internal/dashboard/trend_test.go` |

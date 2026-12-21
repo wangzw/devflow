@@ -16,7 +16,7 @@ engineer-1 正在实施单元 12，单元 13 已上车；architect-a 空闲。
 4. 用户启动服务。engineer-1 的重试成功，登记送审，改 issue，发消息给 architect-a，再查询通知。
 5. engineer-1 收到单元 13 落地的通知，清理它。
 6. 之后 GitHub 登录失效。architect-a 收到服务读不到 GitHub 的异常，登记只有用户能解决的待定事项。
-7. 用户在 Dashboard 上同时看到待定事项和这条异常，重新登录 GitHub。
+7. 用户在 Dashboard 的 Needs you 里看到待定事项，在 Agent anomalies 里看到这条异常，标明由会话处理，然后重新登录 GitHub。
 8. 异常自动消失，architect-a 登记待定事项已解决。
 
 ## 结果

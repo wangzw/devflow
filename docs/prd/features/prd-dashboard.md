@@ -6,7 +6,7 @@
 
 ## 范围
 
-- 首页从上到下分为 Needs you、Tasks、Units、Sessions、Decisions 和 Statistics 六个区块，显示待定事项、未结束的任务和单元、开着的[等待记录](../../glossary.md)、异常、统计信息、最近 7 天结束的条目、最近的决策和会话，以及哪个会话没有收到[遥测](../../glossary.md)。
+- 首页从上到下分为 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics 七个区块，显示待定事项、由会话处理的异常、未结束的任务和单元、开着的[等待记录](../../glossary.md)、统计信息、最近 7 天结束的条目、最近的决策和会话，以及哪个会话没有收到[遥测](../../glossary.md)。Needs you 只列待定事项，异常单列在 Agent anomalies。
 
 ### 范围之外
 
@@ -57,15 +57,15 @@ Dashboard 的内容必须每 5 秒自动刷新。
 
 Dashboard 必须把等人处理的事排在工作进展之前，区块按固定次序排列。
 
-- **验收**：页面从上到下依次是 Needs you、Tasks、Units、Sessions、Decisions 和 Statistics。
+- **验收**：页面从上到下依次是 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics，Agent anomalies 紧跟 Needs you。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-006
 
-“Needs you”必须列出全部没有结果的待定事项，写明问题、背景、选项、建议、提出人、哪些条目在等和等了多久；待定事项之后列出当前的全部异常。两者都没有时，区块只显示一行短句。
+“Needs you”必须列出全部没有结果的待定事项，写明问题、背景、选项、建议、提出人、哪些条目在等和等了多久，不列出异常；没有待定事项时只显示一行“Nothing is waiting for you.”，即使存在异常也一样。被待定事项挡住的条目仍按 REQ-dashboard-011 在其区块显示。
 
-- **验收**：登记一个属于单元 19 的待定事项，最上面的 Needs you 显示问题、背景、选项、建议、单元 19 和已经等了多久，并排在异常之前；登记结果之后，它从区块里消失；没有待定事项和异常时，Needs you 只有一行短句。
+- **验收**：登记一个属于单元 19 的待定事项，最上面的 Needs you 显示问题、背景、选项、建议、单元 19 和已经等了多久，不显示异常；登记结果之后，它从区块里消失；没有待定事项时 Needs you 只显示一行“Nothing is waiting for you.”，存在异常时也一样；被待定事项挡住的条目仍在 Units 和 Tasks 里显示挡住它的原因。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -103,9 +103,9 @@ Dashboard 必须把等人处理的事排在工作进展之前，区块按固定�
 
 ### REQ-dashboard-012
 
-“Needs you”必须在待定事项之后列出当前的全部异常，发现得越早越靠前。
+“Agent anomalies”必须是位于“Needs you”之后的独立区块，列出当前的全部异常，写明种类、发现时间、接收者（显示为“Handled by”）、说明文字和所属 issue 或条目，发现得越早越靠前；区块说明这些异常由会话处理，不是用户的任务；每张卡片按接收者显示活动状态“Active, handled by session”或“Active, no session assigned yet”，没有接收者时接收者显示“None”；异常清单为空时只显示一行“No anomalies.”。主页面只显示当前的异常，已说明或已清除的异常在回放页面里。
 
-- **验收**：先后出现两条异常，先出现的排在前面，各写明内容和多久前发现；服务读不到 GitHub 时，也有一条异常列在 Needs you 里。
+- **验收**：区块的 id 是 `#anomalies`，标题是“Agent anomalies”，紧跟在 Needs you 之后，区块内写明这些异常由会话而不是用户处理；先后出现两条异常，先出现的排在前面，各写明内容、Handled by、活动状态和多久前发现；有接收者时显示“Active, handled by session”，没有接收者时显示“None”和“Active, no session assigned yet”；服务读不到 GitHub 时，这条异常也列在 Agent anomalies 里并保持可见；全部项目视图和项目过滤都只列出当前异常，已说明或已清除的异常不出现在主页面；没有异常时区块只显示“No anomalies.”。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -282,5 +282,13 @@ Dashboard 的数据接口必须直接提供页面要用的结构化字段：任�
 页面只能加载随页面提供的文件，不得从其他地址加载资源，也不得执行页面文件之外的脚本；标题、评论、缘由等来自会话和外部系统的文字一律作为文字插入，不解释成 HTML。
 
 - **验收**：页面没有外部资源引用，内容安全策略禁止内联脚本和其他来源的脚本；登记含 HTML 标签的标题之后，页面按原文显示标签，不生成元素。
+- **状态**：已实现
+- **端到端测试**：未实现
+
+### REQ-dashboard-039
+
+把“Needs you”和“Agent anomalies”分开显示不得改变数据接口的应答；页面必须继续只读，并且只加载随页面提供的文件。
+
+- **验收**：`/api/v1/dashboard` 的顶层字段以及 `waiting[]`、`anomalies[]` 每一项的字段和含义不变，`/api/v1/replay` 不变；`anomalies[]` 仍由接口提供并由页面分区，分开显示不新增请求；接口字段的旧测试继续通过；页面仍只加载嵌入的页面文件，内容安全策略、`Host` 检查和不需登录的只读模型不变，页面分区后的检查照常通过。
 - **状态**：已实现
 - **端到端测试**：未实现
