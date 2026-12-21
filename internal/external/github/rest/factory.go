@@ -29,7 +29,7 @@ type factory struct {
 	after                func(time.Duration) <-chan time.Time
 	requestTimeout       time.Duration
 	cache                *etagCache
-	gate                 *gate
+	admission            *admission
 	recorder             Recorder
 	maxResponseBodyBytes int64
 
@@ -71,7 +71,7 @@ func New(cfg Config) (Factory, error) {
 		after:                resolved.after,
 		requestTimeout:       resolved.requestTimeout,
 		cache:                newETagCache(resolved.etagCapacity, resolved.now),
-		gate:                 newGate(resolved.budget, resolved.now, resolved.after),
+		admission:            newAdmission(resolved.budget, resolved.now, resolved.after),
 		recorder:             resolved.recorder,
 		maxResponseBodyBytes: resolved.maxResponseBodyBytes,
 	}
@@ -79,7 +79,7 @@ func New(cfg Config) (Factory, error) {
 	noRedirect.CheckRedirect = noAutoRedirect
 	f.noRedirectClient = &noRedirect
 
-	f.addCredentialResetHook(f.gate.resetCredentialState)
+	f.addCredentialResetHook(f.admission.resetCredentialState)
 	if creds, ok := resolved.tokenSource.(*Credentials); ok {
 		creds.addChangeHook(f.resetCredentialState)
 		f.credentialsHooked = true
@@ -89,7 +89,7 @@ func New(cfg Config) (Factory, error) {
 
 // addCredentialResetHook registers fn to clear admission state tied to a
 // previous credential whenever the active credential changes. Later admission
-// state components register here alongside the current gate reset.
+// state components register here alongside the current admission reset.
 func (f *factory) addCredentialResetHook(fn func()) {
 	if fn == nil {
 		return
@@ -116,7 +116,7 @@ func (f *factory) View(target string) Client {
 	return &clientView{
 		factory: f,
 		target:  target,
-		tick:    newTickCounter(f.gate.perTick),
+		tick:    newTickCounter(f.admission.perTick),
 	}
 }
 

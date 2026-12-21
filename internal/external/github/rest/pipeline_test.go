@@ -565,11 +565,11 @@ func TestPipelineBodyReadFailurePreservesStatus(t *testing.T) {
 			if attempts.Load() != 1 {
 				t.Fatalf("attempts = %d, want 1", attempts.Load())
 			}
-			h.factory.gate.mu.Lock()
-			secondaryUntil := h.factory.gate.secondaryUntil
-			resetPending := h.factory.gate.resetPending
-			backoffAttempt := h.factory.gate.backoffAttempt
-			h.factory.gate.mu.Unlock()
+			h.factory.admission.mu.Lock()
+			secondaryUntil := h.factory.admission.secondaryUntil
+			resetPending := h.factory.admission.resetPending
+			backoffAttempt := h.factory.admission.backoffAttempt
+			h.factory.admission.mu.Unlock()
 			if resetPending {
 				t.Fatal("gate marked reset pending from truncated non-exhausted response")
 			}
@@ -642,9 +642,9 @@ func TestPipelineBodyReadFailureRetries(t *testing.T) {
 					}, nil
 				})}
 			})
-			h.factory.gate.mu.Lock()
-			h.factory.gate.jitter = func(limit time.Duration) time.Duration { return limit }
-			h.factory.gate.mu.Unlock()
+			h.factory.admission.mu.Lock()
+			h.factory.admission.jitter = func(limit time.Duration) time.Duration { return limit }
+			h.factory.admission.mu.Unlock()
 			var out map[string]any
 			err := h.view.getJSON(context.Background(), "CheckRuns", "/repos/owner/repo/commits/abc/check-runs", nil, false, &out)
 			if err == nil {
@@ -660,10 +660,10 @@ func TestPipelineBodyReadFailureRetries(t *testing.T) {
 			if attempts.Load() != maxRequestAttempts {
 				t.Fatalf("attempts = %d, want %d", attempts.Load(), maxRequestAttempts)
 			}
-			h.factory.gate.mu.Lock()
-			backoffAttempt := h.factory.gate.backoffAttempt
-			probe := h.factory.gate.probeInFlight
-			h.factory.gate.mu.Unlock()
+			h.factory.admission.mu.Lock()
+			backoffAttempt := h.factory.admission.backoffAttempt
+			probe := h.factory.admission.probeInFlight
+			h.factory.admission.mu.Unlock()
 			if backoffAttempt != maxRequestAttempts {
 				t.Fatalf("gate backoffAttempt = %d, want %d", backoffAttempt, maxRequestAttempts)
 			}
@@ -702,9 +702,9 @@ func TestPipelineWriteAndTailBodyReadFailureRetries(t *testing.T) {
 				}, nil
 			})}
 		})
-		h.factory.gate.mu.Lock()
-		h.factory.gate.jitter = func(limit time.Duration) time.Duration { return limit }
-		h.factory.gate.mu.Unlock()
+		h.factory.admission.mu.Lock()
+		h.factory.admission.jitter = func(limit time.Duration) time.Duration { return limit }
+		h.factory.admission.mu.Unlock()
 		_, err := h.view.doWrite(context.Background(), "CancelRun", http.MethodPost,
 			"/repos/owner/repo/actions/runs/1/cancel", nil, nil, true)
 		if kind, ok := KindOf(err); !ok || kind != GitHub {
@@ -717,9 +717,9 @@ func TestPipelineWriteAndTailBodyReadFailureRetries(t *testing.T) {
 		if attempts.Load() != maxRequestAttempts {
 			t.Fatalf("attempts = %d, want %d", attempts.Load(), maxRequestAttempts)
 		}
-		h.factory.gate.mu.Lock()
-		backoffAttempt := h.factory.gate.backoffAttempt
-		h.factory.gate.mu.Unlock()
+		h.factory.admission.mu.Lock()
+		backoffAttempt := h.factory.admission.backoffAttempt
+		h.factory.admission.mu.Unlock()
 		if backoffAttempt != maxRequestAttempts {
 			t.Fatalf("gate backoffAttempt = %d, want %d", backoffAttempt, maxRequestAttempts)
 		}
@@ -741,9 +741,9 @@ func TestPipelineWriteAndTailBodyReadFailureRetries(t *testing.T) {
 				}, nil
 			})}
 		})
-		h.factory.gate.mu.Lock()
-		h.factory.gate.jitter = func(limit time.Duration) time.Duration { return limit }
-		h.factory.gate.mu.Unlock()
+		h.factory.admission.mu.Lock()
+		h.factory.admission.jitter = func(limit time.Duration) time.Duration { return limit }
+		h.factory.admission.mu.Unlock()
 		text, err := h.view.getTail(context.Background(), "JobLog", "/repos/owner/repo/actions/jobs/1/logs", 100)
 		if text != "" {
 			t.Fatalf("getTail() text = %q, want empty", text)
@@ -758,9 +758,9 @@ func TestPipelineWriteAndTailBodyReadFailureRetries(t *testing.T) {
 		if attempts.Load() != maxRequestAttempts {
 			t.Fatalf("attempts = %d, want %d", attempts.Load(), maxRequestAttempts)
 		}
-		h.factory.gate.mu.Lock()
-		backoffAttempt := h.factory.gate.backoffAttempt
-		h.factory.gate.mu.Unlock()
+		h.factory.admission.mu.Lock()
+		backoffAttempt := h.factory.admission.backoffAttempt
+		h.factory.admission.mu.Unlock()
 		if backoffAttempt != maxRequestAttempts {
 			t.Fatalf("gate backoffAttempt = %d, want %d", backoffAttempt, maxRequestAttempts)
 		}
@@ -1112,9 +1112,9 @@ func TestPipelineRateLimitResponses(t *testing.T) {
 		if !errors.As(err, &apiErr) || apiErr.RetryAfter != 60*time.Second {
 			t.Fatalf("RetryAfter = %v, want 60s", err)
 		}
-		h.factory.gate.mu.Lock()
-		secondaryUntil := h.factory.gate.secondaryUntil
-		h.factory.gate.mu.Unlock()
+		h.factory.admission.mu.Lock()
+		secondaryUntil := h.factory.admission.secondaryUntil
+		h.factory.admission.mu.Unlock()
 		if want := h.clock.Now().Add(60 * time.Second); !secondaryUntil.Equal(want) {
 			t.Fatalf("gate secondaryUntil = %v, want %v", secondaryUntil, want)
 		}
@@ -1170,9 +1170,9 @@ func TestPipelineConditionalCache(t *testing.T) {
 		if !ok || entry.Link != link || entry.ETag != `"e1"` {
 			t.Fatalf("cached entry after 304 = %+v, %v; want link and etag preserved", entry, ok)
 		}
-		h.factory.gate.mu.Lock()
-		remaining := h.factory.gate.remaining
-		h.factory.gate.mu.Unlock()
+		h.factory.admission.mu.Lock()
+		remaining := h.factory.admission.remaining
+		h.factory.admission.mu.Unlock()
 		if remaining != 4999 {
 			t.Fatalf("gate remaining after 304 = %d, want 4999", remaining)
 		}

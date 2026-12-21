@@ -17,7 +17,7 @@ import (
 func TestAdmissionExplicitReserveOverride(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{limit: 1000, reserve: 7}, clk.Now, after.After)
+	g := newAdmission(Budget{limit: 1000, reserve: 7}, clk.Now, after.After)
 	if !g.reserveOverride {
 		t.Fatal("reserveOverride = false, want true")
 	}
@@ -64,7 +64,7 @@ func TestAdmissionExplicitReserveOverride(t *testing.T) {
 		t.Fatalf("tokens after write = %v, want 4", g.tokens)
 	}
 
-	defaultGate := newGate(Budget{limit: 3000}, clk.Now, after.After)
+	defaultGate := newAdmission(Budget{limit: 3000}, clk.Now, after.After)
 	if defaultGate.reserveOverride {
 		t.Fatal("default reserveOverride = true, want false")
 	}
@@ -93,7 +93,7 @@ func TestAdmissionExplicitReserveOverride(t *testing.T) {
 func TestAdmissionQuotaStateResetAndResource(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{limit: 100}, clk.Now, after.After)
+	g := newAdmission(Budget{limit: 100}, clk.Now, after.After)
 
 	resetAt := clk.Now().Add(10 * time.Minute)
 	h := http.Header{}
@@ -203,7 +203,7 @@ func TestAdmissionQuotaStateResetAndResource(t *testing.T) {
 func TestAdmissionQuotaHeaderBoundaries(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{limit: 1000}, clk.Now, after.After)
+	g := newAdmission(Budget{limit: 1000}, clk.Now, after.After)
 
 	invalid := http.Header{}
 	invalid.Set("X-RateLimit-Limit", "not-a-number")
@@ -273,7 +273,7 @@ func TestAdmissionQuotaHeaderBoundaries(t *testing.T) {
 		t.Fatalf("resource = %q, want search", g.resource)
 	}
 
-	fresh := newGate(Budget{}, clk.Now, after.After)
+	fresh := newAdmission(Budget{}, clk.Now, after.After)
 	hLow := http.Header{}
 	hLow.Set("X-RateLimit-Remaining", "10")
 	fresh.observe(http.StatusOK, hLow, clk.Now())
@@ -294,7 +294,7 @@ func TestAdmissionQuotaHeaderBoundaries(t *testing.T) {
 func TestAdmissionQuotaConcurrentAccess(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{limit: 1000, reserve: 100}, clk.Now, after.After)
+	g := newAdmission(Budget{limit: 1000, reserve: 100}, clk.Now, after.After)
 
 	const (
 		workers = 12

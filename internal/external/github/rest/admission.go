@@ -86,11 +86,6 @@ type admission struct {
 	notify  chan struct{}
 }
 
-// gate is the current request pipeline's name for the admission state
-// machine. It aliases admission so existing call sites share the same state
-// and lock while named admission policies are introduced.
-type gate = admission
-
 // newAdmission constructs an admission state machine with resolved quota,
 // tick, and backoff settings. The zero Budget selects the Train defaults.
 func newAdmission(b Budget, now func() time.Time, after func(time.Duration) <-chan time.Time) *admission {
@@ -120,11 +115,6 @@ func newAdmission(b Budget, now func() time.Time, after func(time.Duration) <-ch
 		pauseTurnWaits:      make(map[int]time.Duration),
 		notify:              make(chan struct{}),
 	}
-}
-
-// newGate preserves the constructor name used by the current request pipeline.
-func newGate(b Budget, now func() time.Time, after func(time.Duration) <-chan time.Time) *gate {
-	return newAdmission(b, now, after)
 }
 
 type waiter struct {

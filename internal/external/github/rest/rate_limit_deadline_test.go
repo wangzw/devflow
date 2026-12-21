@@ -106,7 +106,7 @@ func rateLimitError(t *testing.T, err error) *Error {
 	return ghErr
 }
 
-func waitForGateWait(t *testing.T, g *gate, after *deadlineAfter) {
+func waitForGateWait(t *testing.T, g *admission, after *deadlineAfter) {
 	t.Helper()
 	waitForWaiters(t, g, 1)
 	deadline := time.Now().Add(2 * time.Second)
@@ -139,12 +139,12 @@ func TestRateLimitDeadlineReturnsRateLimited(t *testing.T) {
 		header := http.Header{}
 		header.Set("X-RateLimit-Remaining", "0")
 		header.Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
-		fac.gate.observeResponse(http.StatusForbidden, header, nil, clk.Now())
+		fac.admission.observeResponse(http.StatusForbidden, header, nil, clk.Now())
 
 		ctx := newManualDeadlineContext()
 		defer ctx.expire(serviceDeadlineCause{})
 		errCh := startBlockedBranchHead(view, ctx)
-		waitForGateWait(t, fac.gate, after)
+		waitForGateWait(t, fac.admission, after)
 		ctx.expire(serviceDeadlineCause{})
 		err := recvErr(t, errCh)
 
@@ -171,12 +171,12 @@ func TestRateLimitDeadlineReturnsRateLimited(t *testing.T) {
 		fac, view, requests, after := newDeadlineGateHarness(t, clk)
 		header := http.Header{}
 		header.Set("Retry-After", "40")
-		fac.gate.observeResponse(http.StatusTooManyRequests, header, nil, clk.Now())
+		fac.admission.observeResponse(http.StatusTooManyRequests, header, nil, clk.Now())
 
 		ctx := newManualDeadlineContext()
 		defer ctx.expire(serviceDeadlineCause{})
 		errCh := startBlockedBranchHead(view, ctx)
-		waitForGateWait(t, fac.gate, after)
+		waitForGateWait(t, fac.admission, after)
 		ctx.expire(serviceDeadlineCause{})
 		err := recvErr(t, errCh)
 
@@ -206,12 +206,12 @@ func TestRateLimitDeadlineReturnsRateLimited(t *testing.T) {
 		header.Set("X-RateLimit-Remaining", "0")
 		header.Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
 		header.Set("Retry-After", "40")
-		fac.gate.observeResponse(http.StatusTooManyRequests, header, nil, clk.Now())
+		fac.admission.observeResponse(http.StatusTooManyRequests, header, nil, clk.Now())
 
 		ctx := newManualDeadlineContext()
 		defer ctx.expire(serviceDeadlineCause{})
 		errCh := startBlockedBranchHead(view, ctx)
-		waitForGateWait(t, fac.gate, after)
+		waitForGateWait(t, fac.admission, after)
 		ctx.expire(serviceDeadlineCause{})
 		err := recvErr(t, errCh)
 
@@ -237,13 +237,13 @@ func TestRateLimitDeadlineReturnsRateLimited(t *testing.T) {
 		header := http.Header{}
 		header.Set("X-RateLimit-Remaining", "0")
 		header.Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
-		fac.gate.observeResponse(http.StatusForbidden, header, nil, clk.Now())
+		fac.admission.observeResponse(http.StatusForbidden, header, nil, clk.Now())
 		clk.Advance(time.Hour - 200*time.Millisecond)
 
 		ctx := newManualDeadlineContext()
 		defer ctx.expire(serviceDeadlineCause{})
 		errCh := startBlockedBranchHead(view, ctx)
-		waitForGateWait(t, fac.gate, after)
+		waitForGateWait(t, fac.admission, after)
 		ctx.expire(serviceDeadlineCause{})
 		err := recvErr(t, errCh)
 
@@ -269,12 +269,12 @@ func TestRateLimitDeadlineReturnsRateLimited(t *testing.T) {
 		header := http.Header{}
 		header.Set("X-RateLimit-Remaining", "0")
 		header.Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
-		fac.gate.observeResponse(http.StatusForbidden, header, nil, clk.Now())
+		fac.admission.observeResponse(http.StatusForbidden, header, nil, clk.Now())
 
 		ctx := newManualDeadlineContext()
 		defer ctx.expire(serviceDeadlineCause{})
 		errCh := startBlockedBranchHead(view, ctx)
-		waitForGateWait(t, fac.gate, after)
+		waitForGateWait(t, fac.admission, after)
 		clk.Advance(10 * time.Second)
 		ctx.expire(serviceDeadlineCause{})
 		err := recvErr(t, errCh)
@@ -297,15 +297,15 @@ func TestRateLimitDeadlineReturnsRateLimited(t *testing.T) {
 	t.Run("service deadline during backoff stays GitHub timeout", func(t *testing.T) {
 		clk := newFakeClock()
 		fac, view, requests, after := newDeadlineGateHarness(t, clk)
-		fac.gate.mu.Lock()
-		fac.gate.jitter = func(time.Duration) time.Duration { return time.Second }
-		fac.gate.mu.Unlock()
-		fac.gate.observeResponse(http.StatusBadGateway, nil, nil, clk.Now())
+		fac.admission.mu.Lock()
+		fac.admission.jitter = func(time.Duration) time.Duration { return time.Second }
+		fac.admission.mu.Unlock()
+		fac.admission.observeResponse(http.StatusBadGateway, nil, nil, clk.Now())
 
 		ctx := newManualDeadlineContext()
 		defer ctx.expire(serviceDeadlineCause{})
 		errCh := startBlockedBranchHead(view, ctx)
-		waitForGateWait(t, fac.gate, after)
+		waitForGateWait(t, fac.admission, after)
 		ctx.expire(serviceDeadlineCause{})
 		err := recvErr(t, errCh)
 
@@ -326,7 +326,7 @@ func TestRateLimitDeadlineReturnsRateLimited(t *testing.T) {
 		fac, view, requests, _ := newDeadlineGateHarness(t, clk)
 		header := http.Header{}
 		header.Set("Retry-After", "40")
-		fac.gate.observeResponse(http.StatusTooManyRequests, header, nil, clk.Now())
+		fac.admission.observeResponse(http.StatusTooManyRequests, header, nil, clk.Now())
 		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 		defer cancel()
 
@@ -351,12 +351,12 @@ func TestRateLimitDeadlineReturnsRateLimited(t *testing.T) {
 		header := http.Header{}
 		header.Set("X-RateLimit-Remaining", "0")
 		header.Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
-		fac.gate.observeResponse(http.StatusForbidden, header, nil, clk.Now())
+		fac.admission.observeResponse(http.StatusForbidden, header, nil, clk.Now())
 
 		ctx := newManualDeadlineContext()
 		defer ctx.expire(context.DeadlineExceeded)
 		errCh := startBlockedBranchHead(view, ctx)
-		waitForGateWait(t, fac.gate, after)
+		waitForGateWait(t, fac.admission, after)
 		ctx.expire(context.DeadlineExceeded)
 		err := recvErr(t, errCh)
 
@@ -377,13 +377,13 @@ func TestRateLimitDeadlineReturnsRateLimited(t *testing.T) {
 		fac, view, requests, after := newDeadlineGateHarness(t, clk)
 		header := http.Header{}
 		header.Set("Retry-After", "40")
-		fac.gate.observeResponse(http.StatusTooManyRequests, header, nil, clk.Now())
+		fac.admission.observeResponse(http.StatusTooManyRequests, header, nil, clk.Now())
 
 		ctx := newManualDeadlineContext()
 		cause := fmt.Errorf("caller limit: %w", context.DeadlineExceeded)
 		defer ctx.expire(cause)
 		errCh := startBlockedBranchHead(view, ctx)
-		waitForGateWait(t, fac.gate, after)
+		waitForGateWait(t, fac.admission, after)
 		ctx.expire(cause)
 		err := recvErr(t, errCh)
 
@@ -405,15 +405,15 @@ func TestRateLimitDeadlineReturnsRateLimited(t *testing.T) {
 func TestBackoffDeadlineStaysGitHubError(t *testing.T) {
 	clk := newFakeClock()
 	fac, view, requests, after := newDeadlineGateHarness(t, clk)
-	fac.gate.mu.Lock()
-	fac.gate.jitter = func(time.Duration) time.Duration { return time.Second }
-	fac.gate.mu.Unlock()
-	fac.gate.observeResponse(http.StatusBadGateway, nil, nil, clk.Now())
+	fac.admission.mu.Lock()
+	fac.admission.jitter = func(time.Duration) time.Duration { return time.Second }
+	fac.admission.mu.Unlock()
+	fac.admission.observeResponse(http.StatusBadGateway, nil, nil, clk.Now())
 
 	ctx := newManualDeadlineContext()
 	defer ctx.expire(context.DeadlineExceeded)
 	errCh := startBlockedBranchHead(view, ctx)
-	waitForGateWait(t, fac.gate, after)
+	waitForGateWait(t, fac.admission, after)
 	ctx.expire(context.DeadlineExceeded)
 	err := recvErr(t, errCh)
 
@@ -442,11 +442,11 @@ func TestCancelWhileWaitingRateLimitReturnsCanceled(t *testing.T) {
 	fac, view, requests, _ := newDeadlineGateHarness(t, clk)
 	header := http.Header{}
 	header.Set("Retry-After", "40")
-	fac.gate.observeResponse(http.StatusTooManyRequests, header, nil, clk.Now())
+	fac.admission.observeResponse(http.StatusTooManyRequests, header, nil, clk.Now())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := startBlockedBranchHead(view, ctx)
-	waitForWaiters(t, fac.gate, 1)
+	waitForWaiters(t, fac.admission, 1)
 	cancel()
 
 	select {

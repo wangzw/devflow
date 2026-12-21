@@ -58,27 +58,27 @@ func (v *clientView) getPage(ctx context.Context, method string, pageURL *url.UR
 		if sendErr != nil {
 			if errors.Is(sendErr, context.Canceled) {
 				timer.finish(false, end)
-				v.factory.gate.recordAborted(probe)
+				v.factory.admission.recordAborted(probe)
 				return pageResponse{}, sendErr
 			}
 			if tooLarge := responseBodyTooLarge(sendErr); tooLarge != nil {
 				classified := scrubError(tooLarge, token)
 				if resp.Status >= 200 && resp.Status < 300 {
 					timer.finish(false, end)
-					v.factory.gate.recordTransportError()
+					v.factory.admission.recordTransportError()
 					return pageResponse{}, classified
 				}
 				timer.finishOutcome(errorOutcome(classified, options), end)
 				if resp.Status != 0 {
-					v.factory.gate.observeResponse(resp.Status, resp.Header, nil, end)
+					v.factory.admission.observeResponse(resp.Status, resp.Header, nil, end)
 				} else {
-					v.factory.gate.recordTransportError()
+					v.factory.admission.recordTransportError()
 				}
 				return pageResponse{}, classified
 			}
 			if resp.Status >= 200 && resp.Status < 300 {
 				timer.finish(false, end)
-				v.factory.gate.recordTransportError()
+				v.factory.admission.recordTransportError()
 				if retryable && attempt+1 < maxRequestAttempts {
 					continue
 				}
@@ -87,21 +87,21 @@ func (v *clientView) getPage(ctx context.Context, method string, pageURL *url.UR
 			if resp.Status != 0 {
 				classified := scrubError(classifyHTTP(resp.Status, resp.Header, resp.Body, end), token)
 				timer.finishOutcome(errorOutcome(classified, options), end)
-				v.factory.gate.observeResponse(resp.Status, resp.Header, resp.Body, end)
+				v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
 				if resp.Status >= 500 && retryable && attempt+1 < maxRequestAttempts {
 					continue
 				}
 				return pageResponse{}, classified
 			}
 			timer.finish(false, end)
-			v.factory.gate.recordTransportError()
+			v.factory.admission.recordTransportError()
 			if retryable && attempt+1 < maxRequestAttempts {
 				continue
 			}
 			return pageResponse{}, sendErr
 		}
 		timer.finishOutcome(responseOutcome(resp.Status, resp.Header, resp.Body, end, options), end)
-		v.factory.gate.observeResponse(resp.Status, resp.Header, resp.Body, end)
+		v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
 
 		if conditional && resp.Status == http.StatusNotModified {
 			if !hasCache {
@@ -221,41 +221,41 @@ func (v *clientView) doWrite(ctx context.Context, method, httpMethod, path strin
 		if sendErr != nil {
 			timer.finish(false, end)
 			if errors.Is(sendErr, context.Canceled) {
-				v.factory.gate.recordAborted(probe)
+				v.factory.admission.recordAborted(probe)
 				return httpResponse{}, sendErr
 			}
 			if tooLarge := responseBodyTooLarge(sendErr); tooLarge != nil {
 				if resp.Status >= 200 && resp.Status < 300 {
-					v.factory.gate.recordTransportError()
+					v.factory.admission.recordTransportError()
 				} else if resp.Status != 0 {
-					v.factory.gate.observeResponse(resp.Status, resp.Header, nil, end)
+					v.factory.admission.observeResponse(resp.Status, resp.Header, nil, end)
 				} else {
-					v.factory.gate.recordTransportError()
+					v.factory.admission.recordTransportError()
 				}
 				return httpResponse{}, scrubError(tooLarge, token)
 			}
 			if resp.Status >= 200 && resp.Status < 300 {
-				v.factory.gate.recordTransportError()
+				v.factory.admission.recordTransportError()
 				if retryable && attempt+1 < attempts {
 					continue
 				}
 				return httpResponse{}, sendErr
 			}
 			if resp.Status != 0 {
-				v.factory.gate.observeResponse(resp.Status, resp.Header, resp.Body, end)
+				v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
 				if resp.Status >= 500 && retryable && attempt+1 < attempts {
 					continue
 				}
 				return resp, nil
 			}
-			v.factory.gate.recordTransportError()
+			v.factory.admission.recordTransportError()
 			if retryable && attempt+1 < attempts {
 				continue
 			}
 			return httpResponse{}, sendErr
 		}
 		timer.finish(requestOutcomeOK(resp.Status), end)
-		v.factory.gate.observeResponse(resp.Status, resp.Header, resp.Body, end)
+		v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
 		last = resp
 		if resp.Status >= 500 && attempt+1 < attempts {
 			continue

@@ -93,7 +93,7 @@ func recvErr(t *testing.T, ch <-chan error) error {
 	}
 }
 
-func waitForWaiters(t *testing.T, g *gate, n int) {
+func waitForWaiters(t *testing.T, g *admission, n int) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
@@ -128,7 +128,7 @@ func TestGateWaitTakesLaterOfPrimaryAndSecondary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			clk := newFakeClock()
 			after := newFakeAfter()
-			g := newGate(Budget{}, clk.Now, after.After)
+			g := newAdmission(Budget{}, clk.Now, after.After)
 			tick := newTickCounter(64)
 			h := http.Header{}
 			h.Set("X-RateLimit-Remaining", "0")
@@ -165,7 +165,7 @@ func TestGatePrimaryRateLimitWaitsReset(t *testing.T) {
 	t.Run("403 remaining zero", func(t *testing.T) {
 		clk := newFakeClock()
 		after := newFakeAfter()
-		g := newGate(Budget{}, clk.Now, after.After)
+		g := newAdmission(Budget{}, clk.Now, after.After)
 		h := http.Header{}
 		h.Set("X-RateLimit-Remaining", "0")
 		h.Set("X-RateLimit-Reset", strconv.FormatInt(clk.Now().Add(45*time.Second).Unix(), 10))
@@ -189,7 +189,7 @@ func TestGatePrimaryRateLimitWaitsReset(t *testing.T) {
 	t.Run("200 remaining zero", func(t *testing.T) {
 		clk := newFakeClock()
 		after := newFakeAfter()
-		g := newGate(Budget{}, clk.Now, after.After)
+		g := newAdmission(Budget{}, clk.Now, after.After)
 		h := http.Header{}
 		h.Set("X-RateLimit-Remaining", "0")
 		h.Set("X-RateLimit-Reset", strconv.FormatInt(clk.Now().Add(20*time.Second).Unix(), 10))
@@ -217,7 +217,7 @@ func TestGateSecondaryDefaultSixtySeconds(t *testing.T) {
 	t.Run("429 missing retry-after", func(t *testing.T) {
 		clk := newFakeClock()
 		after := newFakeAfter()
-		g := newGate(Budget{}, clk.Now, after.After)
+		g := newAdmission(Budget{}, clk.Now, after.After)
 		g.observe(http.StatusTooManyRequests, http.Header{}, clk.Now())
 		errCh := make(chan error, 1)
 		go func() {
@@ -237,7 +237,7 @@ func TestGateSecondaryDefaultSixtySeconds(t *testing.T) {
 	t.Run("403 empty retry-after with secondary marker", func(t *testing.T) {
 		clk := newFakeClock()
 		after := newFakeAfter()
-		g := newGate(Budget{}, clk.Now, after.After)
+		g := newAdmission(Budget{}, clk.Now, after.After)
 		h := http.Header{}
 		h["Retry-After"] = []string{""}
 		body := []byte(`{"message":"You have exceeded a secondary rate limit"}`)
@@ -260,7 +260,7 @@ func TestGateSecondaryDefaultSixtySeconds(t *testing.T) {
 	t.Run("403 secondary marker body", func(t *testing.T) {
 		clk := newFakeClock()
 		after := newFakeAfter()
-		g := newGate(Budget{}, clk.Now, after.After)
+		g := newAdmission(Budget{}, clk.Now, after.After)
 		h := http.Header{}
 		h.Set("X-RateLimit-Remaining", "4999")
 		body := []byte(`{"message":"You have exceeded a secondary rate limit. Please wait."}`)
@@ -283,7 +283,7 @@ func TestGateSecondaryDefaultSixtySeconds(t *testing.T) {
 	t.Run("retry-after HTTP date", func(t *testing.T) {
 		clk := newFakeClock()
 		after := newFakeAfter()
-		g := newGate(Budget{}, clk.Now, after.After)
+		g := newAdmission(Budget{}, clk.Now, after.After)
 		h := http.Header{}
 		h.Set("Retry-After", clk.Now().Add(45*time.Second).UTC().Format(http.TimeFormat))
 		g.observe(http.StatusTooManyRequests, h, clk.Now())
@@ -308,7 +308,7 @@ func TestGateSecondaryDefaultSixtySeconds(t *testing.T) {
 func TestGate304UpdatesQuotaHeaders(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{}, clk.Now, after.After)
+	g := newAdmission(Budget{}, clk.Now, after.After)
 	g.recordTransportError()
 	if g.backoffAttempt == 0 {
 		t.Fatal("recordTransportError did not enter backoff")
@@ -375,7 +375,7 @@ func TestGate304UpdatesQuotaHeaders(t *testing.T) {
 func TestGateWaitContextCancelReturnsCtxErr(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{}, clk.Now, after.After)
+	g := newAdmission(Budget{}, clk.Now, after.After)
 	h := http.Header{}
 	h.Set("Retry-After", "60")
 	g.observe(http.StatusTooManyRequests, h, clk.Now())
@@ -420,7 +420,7 @@ func TestGateWaitContextCancelReturnsCtxErr(t *testing.T) {
 func TestGateReserveBoundaryRejectsOptionalWithoutWaiting(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{}, clk.Now, after.After)
+	g := newAdmission(Budget{}, clk.Now, after.After)
 	h := http.Header{}
 	h.Set("X-RateLimit-Limit", "5000")
 	h.Set("X-RateLimit-Remaining", "500")
@@ -449,7 +449,7 @@ func TestGateReserveBoundaryRejectsOptionalWithoutWaiting(t *testing.T) {
 	}
 
 	after2 := newFakeAfter()
-	g2 := newGate(Budget{}, clk.Now, after2.After)
+	g2 := newAdmission(Budget{}, clk.Now, after2.After)
 	h2 := http.Header{}
 	h2.Set("X-RateLimit-Limit", "5000")
 	h2.Set("X-RateLimit-Remaining", "501")
@@ -471,7 +471,7 @@ func TestGateReserveBoundaryRejectsOptionalWithoutWaiting(t *testing.T) {
 func TestGateWriteRejectsWhenTokensExhaustedAndEmergencyBypasses(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{limit: 1}, clk.Now, after.After)
+	g := newAdmission(Budget{limit: 1}, clk.Now, after.After)
 	tick := newTickCounter(64)
 	if err := g.acquire(context.Background(), write, tick); err != nil {
 		t.Fatalf("first write error = %v, want nil", err)
@@ -504,7 +504,7 @@ func TestGateWriteRejectsWhenTokensExhaustedAndEmergencyBypasses(t *testing.T) {
 func TestGateHighPriorityConsumesLastTokenBeforeLow(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{limit: 1}, clk.Now, after.After)
+	g := newAdmission(Budget{limit: 1}, clk.Now, after.After)
 	h := http.Header{}
 	h.Set("Retry-After", "30")
 	g.observe(http.StatusTooManyRequests, h, clk.Now())
@@ -556,7 +556,7 @@ func TestGateHighPriorityConsumesLastTokenBeforeLow(t *testing.T) {
 func TestGateFIFOWithinSamePriority(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{limit: 1}, clk.Now, after.After)
+	g := newAdmission(Budget{limit: 1}, clk.Now, after.After)
 	h := http.Header{}
 	h.Set("Retry-After", "20")
 	g.observe(http.StatusTooManyRequests, h, clk.Now())
@@ -597,7 +597,7 @@ func TestGateFIFOWithinSamePriority(t *testing.T) {
 func TestGateNonRateLimit403DoesNotWait(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{}, clk.Now, after.After)
+	g := newAdmission(Budget{}, clk.Now, after.After)
 	h := http.Header{}
 	h.Set("X-RateLimit-Limit", "5000")
 	h.Set("X-RateLimit-Remaining", "4999")
@@ -623,7 +623,7 @@ func TestGateLateSuccessKeepsPause(t *testing.T) {
 	t.Run("secondary pause", func(t *testing.T) {
 		clk := newFakeClock()
 		after := newFakeAfter()
-		g := newGate(Budget{}, clk.Now, after.After)
+		g := newAdmission(Budget{}, clk.Now, after.After)
 		h := http.Header{}
 		h.Set("Retry-After", "60")
 		g.observeResponse(http.StatusTooManyRequests, h, []byte(`{"message":"secondary rate limit"}`), clk.Now())
@@ -658,7 +658,7 @@ func TestGateLateSuccessKeepsPause(t *testing.T) {
 	t.Run("primary pause", func(t *testing.T) {
 		clk := newFakeClock()
 		after := newFakeAfter()
-		g := newGate(Budget{}, clk.Now, after.After)
+		g := newAdmission(Budget{}, clk.Now, after.After)
 		resetAt := clk.Now().Add(60 * time.Second)
 		h := http.Header{}
 		h.Set("X-RateLimit-Remaining", "0")
@@ -699,7 +699,7 @@ func TestGateLateSuccessKeepsPause(t *testing.T) {
 func TestBackoffExponentialCapAndReset(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{backoffMax: 5 * time.Second}, clk.Now, after.After)
+	g := newAdmission(Budget{backoffMax: 5 * time.Second}, clk.Now, after.After)
 	g.jitter = func(limit time.Duration) time.Duration { return limit }
 
 	want := []time.Duration{
@@ -745,7 +745,7 @@ func TestBackoffExponentialCapAndReset(t *testing.T) {
 func TestBackoffFullJitterRange(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{backoffMax: 8 * time.Second}, clk.Now, after.After)
+	g := newAdmission(Budget{backoffMax: 8 * time.Second}, clk.Now, after.After)
 
 	for attempt := 0; attempt < 8; attempt++ {
 		capDelay := time.Second << attempt
@@ -763,7 +763,7 @@ func TestBackoffFullJitterRange(t *testing.T) {
 
 	sawPositive := false
 	for i := 0; i < 128; i++ {
-		fresh := newGate(Budget{backoffMax: 8 * time.Second}, clk.Now, after.After)
+		fresh := newAdmission(Budget{backoffMax: 8 * time.Second}, clk.Now, after.After)
 		fresh.recordTransportError()
 		if fresh.backoff < 0 || fresh.backoff > time.Second {
 			t.Fatalf("first failure backoff = %v, want within [0, 1s]", fresh.backoff)
@@ -785,7 +785,7 @@ func TestBackoffFullJitterRange(t *testing.T) {
 func TestBackoffProbeSingleAndSuccessReset(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{backoffMax: 10 * time.Second}, clk.Now, after.After)
+	g := newAdmission(Budget{backoffMax: 10 * time.Second}, clk.Now, after.After)
 	g.jitter = func(limit time.Duration) time.Duration { return limit }
 	g.recordTransportError()
 	if g.backoff != time.Second {
@@ -847,7 +847,7 @@ func TestBackoffProbeSingleAndSuccessReset(t *testing.T) {
 func TestBackoffProbeFailureDoublesWait(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{backoffMax: 10 * time.Second}, clk.Now, after.After)
+	g := newAdmission(Budget{backoffMax: 10 * time.Second}, clk.Now, after.After)
 	g.jitter = func(limit time.Duration) time.Duration { return limit }
 	g.recordTransportError()
 	firstCallCh := make(chan error, 1)
@@ -942,7 +942,7 @@ func TestGateSecondaryDoesNotWaitFarReset(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			clk := newFakeClock()
 			after := newFakeAfter()
-			g := newGate(Budget{}, clk.Now, after.After)
+			g := newAdmission(Budget{}, clk.Now, after.After)
 			h := http.Header{}
 			h.Set("X-RateLimit-Limit", "5000")
 			tc.header(h, clk)
@@ -985,7 +985,7 @@ func TestGateSecondaryWithoutRemainingKeepsPrimaryReset(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			clk := newFakeClock()
 			after := newFakeAfter()
-			g := newGate(Budget{}, clk.Now, after.After)
+			g := newAdmission(Budget{}, clk.Now, after.After)
 			primary := http.Header{}
 			primary.Set("X-RateLimit-Limit", "5000")
 			primary.Set("X-RateLimit-Remaining", "0")
@@ -1084,7 +1084,7 @@ func TestGateSecondaryMarkerMatchesClassify(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			clk := newFakeClock()
 			after := newFakeAfter()
-			g := newGate(Budget{}, clk.Now, after.After)
+			g := newAdmission(Budget{}, clk.Now, after.After)
 			h := http.Header{}
 			h.Set("X-RateLimit-Limit", "5000")
 			h.Set("X-RateLimit-Remaining", "4000")
@@ -1133,7 +1133,7 @@ func TestGateSecondaryMarkerMatchesClassify(t *testing.T) {
 
 // TestGateBudgetRejectionIgnoresWaitWindow checks budget rejection returns immediately while a limit or backoff is active.
 func TestGateBudgetRejectionIgnoresWaitWindow(t *testing.T) {
-	checkRejected := func(t *testing.T, g *gate, after *fakeAfter, tick *tickCounter) {
+	checkRejected := func(t *testing.T, g *admission, after *fakeAfter, tick *tickCounter) {
 		t.Helper()
 		err := g.acquire(context.Background(), judgment, tick)
 		if !errors.Is(err, errBudgetExhausted) {
@@ -1153,7 +1153,7 @@ func TestGateBudgetRejectionIgnoresWaitWindow(t *testing.T) {
 	t.Run("reserve rejection during secondary wait", func(t *testing.T) {
 		clk := newFakeClock()
 		after := newFakeAfter()
-		g := newGate(Budget{limit: 5000, reserve: 500}, clk.Now, after.After)
+		g := newAdmission(Budget{limit: 5000, reserve: 500}, clk.Now, after.After)
 		h := http.Header{}
 		h.Set("X-RateLimit-Limit", "5000")
 		h.Set("X-RateLimit-Remaining", "500")
@@ -1165,7 +1165,7 @@ func TestGateBudgetRejectionIgnoresWaitWindow(t *testing.T) {
 	t.Run("reserve rejection during backoff", func(t *testing.T) {
 		clk := newFakeClock()
 		after := newFakeAfter()
-		g := newGate(Budget{limit: 5000, reserve: 500}, clk.Now, after.After)
+		g := newAdmission(Budget{limit: 5000, reserve: 500}, clk.Now, after.After)
 		h := http.Header{}
 		h.Set("X-RateLimit-Limit", "5000")
 		h.Set("X-RateLimit-Remaining", "500")
@@ -1177,7 +1177,7 @@ func TestGateBudgetRejectionIgnoresWaitWindow(t *testing.T) {
 	t.Run("tick rejection during secondary wait", func(t *testing.T) {
 		clk := newFakeClock()
 		after := newFakeAfter()
-		g := newGate(Budget{limit: 5000}, clk.Now, after.After)
+		g := newAdmission(Budget{limit: 5000}, clk.Now, after.After)
 		h := http.Header{}
 		h.Set("X-RateLimit-Limit", "5000")
 		h.Set("X-RateLimit-Remaining", "4000")
@@ -1194,7 +1194,7 @@ func TestBackoffProbeCancellationReleasesState(t *testing.T) {
 	t.Run("recordAborted releases admitted probe", func(t *testing.T) {
 		clk := newFakeClock()
 		after := newFakeAfter()
-		g := newGate(Budget{backoffMax: 10 * time.Second}, clk.Now, after.After)
+		g := newAdmission(Budget{backoffMax: 10 * time.Second}, clk.Now, after.After)
 		g.jitter = func(limit time.Duration) time.Duration { return limit }
 		g.recordTransportError()
 		clk.Advance(time.Second)
@@ -1230,7 +1230,7 @@ func TestBackoffProbeCancellationReleasesState(t *testing.T) {
 		t.Run("cancel before admission", func(t *testing.T) {
 			clk := newFakeClock()
 			after := newFakeAfter()
-			g := newGate(Budget{backoffMax: 10 * time.Second}, clk.Now, after.After)
+			g := newAdmission(Budget{backoffMax: 10 * time.Second}, clk.Now, after.After)
 			g.jitter = func(limit time.Duration) time.Duration { return limit }
 			g.recordTransportError()
 			ctx, cancel := context.WithCancel(context.Background())
@@ -1269,7 +1269,7 @@ func TestBackoffProbeCancellationReleasesState(t *testing.T) {
 		t.Run("admitted waiter completes before cancellation", func(t *testing.T) {
 			clk := newFakeClock()
 			after := newFakeAfter()
-			g := newGate(Budget{backoffMax: 10 * time.Second}, clk.Now, after.After)
+			g := newAdmission(Budget{backoffMax: 10 * time.Second}, clk.Now, after.After)
 			g.jitter = func(limit time.Duration) time.Duration { return limit }
 			g.recordTransportError()
 			ctx, cancel := context.WithCancel(context.Background())
@@ -1341,10 +1341,10 @@ func TestBackoffProbeCancellationReleasesState(t *testing.T) {
 				return http.DefaultTransport.RoundTrip(req)
 			})}
 		})
-		h.factory.gate.mu.Lock()
-		h.factory.gate.jitter = func(limit time.Duration) time.Duration { return limit }
-		h.factory.gate.mu.Unlock()
-		h.factory.gate.recordTransportError()
+		h.factory.admission.mu.Lock()
+		h.factory.admission.jitter = func(limit time.Duration) time.Duration { return limit }
+		h.factory.admission.mu.Unlock()
+		h.factory.admission.recordTransportError()
 		errCh := make(chan error, 1)
 		go func() {
 			_, err := h.view.BranchHead(ctx, "main")
@@ -1356,9 +1356,9 @@ func TestBackoffProbeCancellationReleasesState(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("BranchHead error = %v, want context.Canceled", err)
 		}
-		h.factory.gate.mu.Lock()
-		probe := h.factory.gate.probeInFlight
-		h.factory.gate.mu.Unlock()
+		h.factory.admission.mu.Lock()
+		probe := h.factory.admission.probeInFlight
+		h.factory.admission.mu.Unlock()
 		if probe {
 			t.Fatal("canceled transport probe left probeInFlight true")
 		}
@@ -1397,16 +1397,16 @@ func TestBackoffProbeCancellationReleasesState(t *testing.T) {
 				}
 			})}
 		})
-		h.factory.gate.mu.Lock()
-		h.factory.gate.jitter = func(limit time.Duration) time.Duration { return limit }
-		h.factory.gate.mu.Unlock()
+		h.factory.admission.mu.Lock()
+		h.factory.admission.jitter = func(limit time.Duration) time.Duration { return limit }
+		h.factory.admission.mu.Unlock()
 		aErrCh := make(chan error, 1)
 		go func() {
 			_, err := h.view.BranchHead(ctxA, "a")
 			aErrCh <- err
 		}()
 		<-aStarted
-		h.factory.gate.observeResponse(http.StatusInternalServerError, make(http.Header), nil, h.clock.Now())
+		h.factory.admission.observeResponse(http.StatusInternalServerError, make(http.Header), nil, h.clock.Now())
 		h.clock.Advance(time.Second)
 		cErrCh := make(chan error, 1)
 		go func() {
@@ -1417,22 +1417,22 @@ func TestBackoffProbeCancellationReleasesState(t *testing.T) {
 			cErrCh <- err
 		}()
 		<-cStarted
-		h.factory.gate.mu.Lock()
-		probe := h.factory.gate.probeInFlight
-		h.factory.gate.mu.Unlock()
+		h.factory.admission.mu.Lock()
+		probe := h.factory.admission.probeInFlight
+		h.factory.admission.mu.Unlock()
 		if !probe {
 			t.Fatal("second request was not admitted as backoff probe")
 		}
 		cancelA()
 		aErr := recvErr(t, aErrCh)
-		h.factory.gate.mu.Lock()
-		probeAfterCancel := h.factory.gate.probeInFlight
-		h.factory.gate.mu.Unlock()
+		h.factory.admission.mu.Lock()
+		probeAfterCancel := h.factory.admission.probeInFlight
+		h.factory.admission.mu.Unlock()
 		release()
 		cErr := recvErr(t, cErrCh)
-		h.factory.gate.mu.Lock()
-		probeAfterSuccess := h.factory.gate.probeInFlight
-		h.factory.gate.mu.Unlock()
+		h.factory.admission.mu.Lock()
+		probeAfterSuccess := h.factory.admission.probeInFlight
+		h.factory.admission.mu.Unlock()
 		if !errors.Is(aErr, context.Canceled) {
 			t.Fatalf("non-probe BranchHead error = %v, want context.Canceled", aErr)
 		}

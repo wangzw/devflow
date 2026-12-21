@@ -360,7 +360,7 @@ type integrationGateState struct {
 }
 
 func integrationGateSnapshot(f Factory) integrationGateState {
-	g := f.(*factory).gate
+	g := f.(*factory).admission
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return integrationGateState{

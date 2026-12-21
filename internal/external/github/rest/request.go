@@ -37,7 +37,7 @@ func (v *clientView) token(ctx context.Context) (string, error) {
 }
 
 func (v *clientView) acquire(ctx context.Context, method string) (*waiter, error) {
-	probe, err := v.factory.gate.acquireProbe(ctx, purposeForMethod(method), v.tick)
+	probe, err := v.factory.admission.acquireProbe(ctx, purposeForMethod(method), v.tick)
 	if err == nil {
 		return probe, nil
 	}
@@ -298,9 +298,9 @@ func (v *clientView) attemptTail(ctx context.Context, initialURL *url.URL, token
 			mapped, retryable := v.mapTransportError(ctx, reqCtx, err, token, 0)
 			cancel()
 			if errors.Is(mapped, context.Canceled) {
-				v.factory.gate.recordAborted(probe)
+				v.factory.admission.recordAborted(probe)
 			} else {
-				v.factory.gate.recordTransportError()
+				v.factory.admission.recordTransportError()
 			}
 			return tailResult{err: mapped, retryable: retryable}
 		}
@@ -311,21 +311,21 @@ func (v *clientView) attemptTail(ctx context.Context, initialURL *url.URL, token
 				if tooLarge := responseBodyTooLarge(readErr); tooLarge != nil {
 					cancel()
 					now := v.factory.now()
-					v.factory.gate.observeResponse(resp.StatusCode, resp.Header, nil, now)
+					v.factory.admission.observeResponse(resp.StatusCode, resp.Header, nil, now)
 					return tailResult{status: resp.StatusCode, outcomeOK: false, err: scrubError(tooLarge, token)}
 				}
 				mapped, retryable := v.mapTransportError(ctx, reqCtx, readErr, token, resp.StatusCode)
 				cancel()
 				if errors.Is(mapped, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
-					v.factory.gate.recordAborted(probe)
+					v.factory.admission.recordAborted(probe)
 				} else {
-					v.factory.gate.observeResponse(resp.StatusCode, resp.Header, nil, v.factory.now())
+					v.factory.admission.observeResponse(resp.StatusCode, resp.Header, nil, v.factory.now())
 				}
 				return tailResult{status: resp.StatusCode, outcomeOK: false, err: mapped, retryable: retryable}
 			}
 			cancel()
 			now := v.factory.now()
-			v.factory.gate.observeResponse(resp.StatusCode, resp.Header, nil, now)
+			v.factory.admission.observeResponse(resp.StatusCode, resp.Header, nil, now)
 			if location == "" {
 				classified := scrubError(classifyHTTP(resp.StatusCode, resp.Header, nil, now), token)
 				return tailResult{status: resp.StatusCode, outcomeOK: false, err: classified}
@@ -375,7 +375,7 @@ func (v *clientView) finishTailResponse(ctx, reqCtx context.Context, cancel cont
 		if tooLarge := responseBodyTooLarge(readErr); tooLarge != nil {
 			cancel()
 			now := v.factory.now()
-			v.factory.gate.observeResponse(status, resp.Header, nil, now)
+			v.factory.admission.observeResponse(status, resp.Header, nil, now)
 			return tailResult{
 				status:    status,
 				outcomeOK: false,
@@ -385,11 +385,11 @@ func (v *clientView) finishTailResponse(ctx, reqCtx context.Context, cancel cont
 		mapped, transportRetryable := v.mapTransportError(ctx, reqCtx, readErr, token, status)
 		cancel()
 		if errors.Is(mapped, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-			v.factory.gate.recordAborted(probe)
+			v.factory.admission.recordAborted(probe)
 			return tailResult{status: status, outcomeOK: false, err: mapped}
 		}
 		if status >= 200 && status < 300 {
-			v.factory.gate.recordTransportError()
+			v.factory.admission.recordTransportError()
 			return tailResult{
 				status:    status,
 				outcomeOK: false,
@@ -398,7 +398,7 @@ func (v *clientView) finishTailResponse(ctx, reqCtx context.Context, cancel cont
 			}
 		}
 		now := v.factory.now()
-		v.factory.gate.observeResponse(status, resp.Header, bodyForObserve, now)
+		v.factory.admission.observeResponse(status, resp.Header, bodyForObserve, now)
 		classified := scrubError(classifyHTTP(status, resp.Header, bodyForObserve, now), token)
 		return tailResult{
 			status:    status,
@@ -409,7 +409,7 @@ func (v *clientView) finishTailResponse(ctx, reqCtx context.Context, cancel cont
 	}
 	now := v.factory.now()
 	cancel()
-	v.factory.gate.observeResponse(status, resp.Header, bodyForObserve, now)
+	v.factory.admission.observeResponse(status, resp.Header, bodyForObserve, now)
 	outcomeOK := requestOutcomeOK(status)
 	if status >= 200 && status < 300 {
 		return tailResult{text: text, status: status, outcomeOK: true}

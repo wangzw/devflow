@@ -45,8 +45,8 @@ func TestConfigDefaults(t *testing.T) {
 	if fac.requestTimeout != 20*time.Second {
 		t.Fatalf("requestTimeout = %v, want 20s", fac.requestTimeout)
 	}
-	if fac.gate.backoffMax != 20*time.Second {
-		t.Fatalf("gate backoffMax = %v, want 20s", fac.gate.backoffMax)
+	if fac.admission.backoffMax != 20*time.Second {
+		t.Fatalf("gate backoffMax = %v, want 20s", fac.admission.backoffMax)
 	}
 	if fac.cache.capacity != 512 {
 		t.Fatalf("cache capacity = %d, want 512", fac.cache.capacity)
@@ -695,8 +695,8 @@ func TestNewAppliesCustomSettings(t *testing.T) {
 	if fac.requestTimeout != 7*time.Second {
 		t.Fatalf("requestTimeout = %v, want 7s", fac.requestTimeout)
 	}
-	if fac.gate.backoffMax != 9*time.Second {
-		t.Fatalf("gate backoffMax = %v, want 9s", fac.gate.backoffMax)
+	if fac.admission.backoffMax != 9*time.Second {
+		t.Fatalf("gate backoffMax = %v, want 9s", fac.admission.backoffMax)
 	}
 	if fac.cache.capacity != 17 {
 		t.Fatalf("cache capacity = %d, want 17", fac.cache.capacity)

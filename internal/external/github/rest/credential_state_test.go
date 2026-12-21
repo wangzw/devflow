@@ -192,11 +192,11 @@ func TestCredentialNewCredentialClearsState(t *testing.T) {
 		if before.backoffAttempt != maxRequestAttempts || before.backoffUntil.IsZero() {
 			t.Fatalf("gate backoff before change = %+v, want %d attempts with future limit", before, maxRequestAttempts)
 		}
-		gate := h.factory.gate
-		gate.mu.Lock()
-		gate.probeInFlight = true
-		gate.probeWaiter = &waiter{}
-		gate.mu.Unlock()
+		adm := h.factory.admission
+		adm.mu.Lock()
+		adm.probeInFlight = true
+		adm.probeWaiter = &waiter{}
+		adm.mu.Unlock()
 		resets := credentialResetCounter(h.factory)
 
 		writeCredentialsFile(t, f.tokenFile, credentialOldToken+"\n")
@@ -222,9 +222,9 @@ func TestCredentialNewCredentialClearsState(t *testing.T) {
 		if after.backoffAttempt != 0 || after.backoff != 0 || !after.backoffUntil.IsZero() || after.probeInFlight {
 			t.Fatalf("gate backoff after new credential = %+v, want cleared", after)
 		}
-		gate.mu.Lock()
-		probeWaiter := gate.probeWaiter
-		gate.mu.Unlock()
+		adm.mu.Lock()
+		probeWaiter := adm.probeWaiter
+		adm.mu.Unlock()
 		if probeWaiter != nil {
 			t.Fatal("gate probeWaiter after new credential is non-nil, want cleared")
 		}

@@ -63,7 +63,7 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 		if sendErr != nil {
 			timer.finish(false, end)
 			if errors.Is(sendErr, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
-				v.factory.gate.recordAborted(probe)
+				v.factory.admission.recordAborted(probe)
 				// Context errors are returned as-is; callers treat them as unknown.
 				if errors.Is(sendErr, context.Canceled) {
 					return sendErr
@@ -72,14 +72,14 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 			}
 			if tooLarge := responseBodyTooLarge(sendErr); tooLarge != nil {
 				if resp.Status != 0 {
-					v.factory.gate.observeResponse(resp.Status, resp.Header, nil, end)
+					v.factory.admission.observeResponse(resp.Status, resp.Header, nil, end)
 				} else {
-					v.factory.gate.recordTransportError()
+					v.factory.admission.recordTransportError()
 				}
 				return mayHaveSucceeded(scrubError(tooLarge, token), true)
 			}
 			if resp.Status == 0 && !retryable && (ctx == nil || ctx.Err() == nil) {
-				v.factory.gate.recordTransportError()
+				v.factory.admission.recordTransportError()
 				var apiErr *Error
 				if !errors.As(sendErr, &apiErr) || apiErr == nil {
 					apiErr = &Error{Kind: GitHub, Status: 0, Message: sendErr.Error()}
@@ -87,9 +87,9 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 				return mayHaveSucceeded(apiErr, anyUnknown)
 			}
 			if resp.Status != 0 {
-				v.factory.gate.observeResponse(resp.Status, resp.Header, resp.Body, end)
+				v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
 			} else {
-				v.factory.gate.recordTransportError()
+				v.factory.admission.recordTransportError()
 			}
 			unknownErr := asUnknownOutcomeError(sendErr, resp.Status)
 			anyUnknown = true
@@ -102,7 +102,7 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 			return v.resolveUnknownUpdateRef(ctx, branch, branchPath, sha, lastUnknownErr)
 		}
 		timer.finish(requestOutcomeOK(resp.Status), end)
-		v.factory.gate.observeResponse(resp.Status, resp.Header, resp.Body, end)
+		v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
 		if resp.Status >= 200 && resp.Status < 300 {
 			return nil
 		}

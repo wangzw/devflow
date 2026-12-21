@@ -23,7 +23,7 @@ func assertApprox(t *testing.T, name string, got, want float64) {
 func TestBudgetZeroValueDefaults(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{}, clk.Now, after.After)
+	g := newAdmission(Budget{}, clk.Now, after.After)
 
 	if g.perTick != 64 {
 		t.Fatalf("perTick = %d, want 64", g.perTick)
@@ -45,15 +45,15 @@ func TestBudgetZeroValueDefaults(t *testing.T) {
 		t.Fatalf("backoffMax = %v, want 20s", g.backoffMax)
 	}
 
-	small := newGate(Budget{limit: 1500}, clk.Now, after.After)
+	small := newAdmission(Budget{limit: 1500}, clk.Now, after.After)
 	if small.reserve != 200 {
 		t.Fatalf("reserve for limit 1500 = %d, want 200", small.reserve)
 	}
-	large := newGate(Budget{limit: 3000}, clk.Now, after.After)
+	large := newAdmission(Budget{limit: 3000}, clk.Now, after.After)
 	if large.reserve != 300 {
 		t.Fatalf("reserve for limit 3000 = %d, want 300", large.reserve)
 	}
-	override := newGate(Budget{limit: 1000, reserve: 7}, clk.Now, after.After)
+	override := newAdmission(Budget{limit: 1000, reserve: 7}, clk.Now, after.After)
 	if override.reserve != 7 {
 		t.Fatalf("overridden reserve = %d, want 7", override.reserve)
 	}
@@ -77,7 +77,7 @@ func TestBudgetZeroValueDefaults(t *testing.T) {
 func TestBudgetPerTickCountsRetriesAndPaginationAndResets(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{}, clk.Now, after.After)
+	g := newAdmission(Budget{}, clk.Now, after.After)
 	tc := newTickCounter(64)
 
 	for i := 0; i < 64; i++ {
@@ -131,7 +131,7 @@ func TestBudgetPerTickCountsRetriesAndPaginationAndResets(t *testing.T) {
 func TestBudgetDiscoveryDoesNotConsumeTick(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{}, clk.Now, after.After)
+	g := newAdmission(Budget{}, clk.Now, after.After)
 	tc := newTickCounter(1)
 
 	if err := g.acquire(context.Background(), discovery, tc); err != nil {
@@ -176,7 +176,7 @@ func TestBudgetDiscoveryDoesNotConsumeTick(t *testing.T) {
 func TestBudgetTokenBucketRefillAndQuotaUpdate(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{limit: 10}, clk.Now, after.After)
+	g := newAdmission(Budget{limit: 10}, clk.Now, after.After)
 	tick := newTickCounter(100)
 
 	for i := 0; i < 10; i++ {
@@ -387,7 +387,7 @@ func TestPublicMethodReserveBoundaries(t *testing.T) {
 		headers := http.Header{}
 		headers.Set("X-RateLimit-Limit", "5000")
 		headers.Set("X-RateLimit-Remaining", "500")
-		h.factory.gate.observe(http.StatusOK, headers, h.clock.Now())
+		h.factory.admission.observe(http.StatusOK, headers, h.clock.Now())
 
 		if _, err := h.view.BranchHead(context.Background(), "main"); func() bool {
 			kind, ok := KindOf(err)
@@ -480,7 +480,7 @@ func TestBudgetConcurrentAcquireRespectsTickLimit(t *testing.T) {
 	)
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{}, clk.Now, after.After)
+	g := newAdmission(Budget{}, clk.Now, after.After)
 	tick := newTickCounter(perTick)
 
 	results := make(chan error, goroutines)
@@ -522,7 +522,7 @@ func TestBudgetConcurrentAcquireRespectsTickLimit(t *testing.T) {
 func TestBudgetNilTickDisablesTickLimit(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{limit: 1000, reserve: 10}, clk.Now, after.After)
+	g := newAdmission(Budget{limit: 1000, reserve: 10}, clk.Now, after.After)
 
 	for i := 0; i < 100; i++ {
 		if err := g.acquire(context.Background(), judgment, nil); err != nil {
@@ -551,7 +551,7 @@ func TestBudgetNilTickDisablesTickLimit(t *testing.T) {
 		t.Fatalf("tokens after emergency = %v, want 897", g.tokens)
 	}
 
-	reserved := newGate(Budget{limit: 1000, reserve: 10}, clk.Now, after.After)
+	reserved := newAdmission(Budget{limit: 1000, reserve: 10}, clk.Now, after.After)
 	h := http.Header{}
 	h.Set("X-RateLimit-Limit", "1000")
 	h.Set("X-RateLimit-Remaining", "10")
@@ -569,7 +569,7 @@ func TestBudgetNilTickDisablesTickLimit(t *testing.T) {
 func TestAdmissionWaiterPrioritySelection(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{}, clk.Now, after.After)
+	g := newAdmission(Budget{}, clk.Now, after.After)
 
 	discoveryWaiter := &waiter{seq: 0, purpose: discovery}
 	judgmentWaiter := &waiter{seq: 1, purpose: judgment}
@@ -625,7 +625,7 @@ func TestAdmissionWaiterPrioritySelection(t *testing.T) {
 func TestAdmissionProbeSelectsHighestPriorityWaiter(t *testing.T) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	g := newGate(Budget{limit: 5000, reserve: 500}, clk.Now, after.After)
+	g := newAdmission(Budget{limit: 5000, reserve: 500}, clk.Now, after.After)
 	g.mu.Lock()
 	g.jitter = func(limit time.Duration) time.Duration { return limit }
 	g.mu.Unlock()
