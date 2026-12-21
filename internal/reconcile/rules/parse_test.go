@@ -568,7 +568,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "issue-state: []\n",
 		new:            "issue-state: []\nextra: []\n",
 		wantLineMarker: "extra: []",
-		want:           []string{"unknown key 'extra'", "status-labels, within, previous, issue-state, content, waits, limits"},
+		want:           []string{"unknown key 'extra'", "status-labels, within, previous, issue-state, content, waits, limits, advisories"},
 	})
 	for _, tc := range []struct {
 		key string

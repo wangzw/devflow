@@ -26,17 +26,21 @@ const (
 	contentKey      = "content"
 	waitsKey        = "waits"
 	limitsKey       = "limits"
+	advisoriesKey   = "advisories"
 )
 
 var (
-	requiredTopLevelKeys = []string{statusLabelsKey, withinKey, previousKey, issueStateKey}
-	topLevelKeys         = []string{statusLabelsKey, withinKey, previousKey, issueStateKey, contentKey, waitsKey, limitsKey}
-	withinKeys           = []string{"after", "kind", "expect", "limit", "at-least", "tell"}
-	previousKeys         = []string{"event", "kind", "previous", "same-commit", "same-change", "require", "tell"}
-	issueStateKeys       = []string{"event", "kind", "state", "by"}
-	contentKeys          = []string{"event", "kind", "require", "tell"}
-	waitKeys             = []string{"wait", "limit"}
-	limitsKeys           = []string{"limit", "max"}
+	requiredTopLevelKeys    = []string{statusLabelsKey, withinKey, previousKey, issueStateKey}
+	topLevelKeys            = []string{statusLabelsKey, withinKey, previousKey, issueStateKey, contentKey, waitsKey, limitsKey, advisoriesKey}
+	withinKeys              = []string{"after", "kind", "expect", "limit", "at-least", "tell"}
+	previousKeys            = []string{"event", "kind", "previous", "same-commit", "same-change", "require", "tell"}
+	issueStateKeys          = []string{"event", "kind", "state", "by"}
+	contentKeys             = []string{"event", "kind", "require", "tell"}
+	waitKeys                = []string{"wait", "limit"}
+	limitsKeys              = []string{"limit", "max"}
+	advisoryKeys            = []string{"check", "min-ready", "max-active", "min-waiters", "min-age"}
+	advisoryParallelismKeys = []string{"check", "min-ready", "max-active", "min-age"}
+	advisoryWaitersKeys     = []string{"check", "min-waiters", "min-age"}
 
 	contentFixedMetrics = map[string][]ledger.Event{
 		"tokens":              nil,
@@ -149,6 +153,7 @@ type ruleValidity struct {
 	Content    []bool
 	Waits      []bool
 	Limits     []bool
+	Advisories []bool
 }
 
 func comparedRules(r *Rules, lines ruleLines, valid ruleValidity) (*Rules, ruleLines) {
@@ -188,6 +193,12 @@ func comparedRules(r *Rules, lines ruleLines, valid ruleValidity) (*Rules, ruleL
 		if valid.Limits[i] {
 			out.Limits = append(out.Limits, rule)
 			outLines.Limits = append(outLines.Limits, lines.Limits[i])
+		}
+	}
+	for i, rule := range r.Advisories {
+		if valid.Advisories[i] {
+			out.Advisories = append(out.Advisories, rule)
+			outLines.Advisories = append(outLines.Advisories, lines.Advisories[i])
 		}
 	}
 	return out, outLines
@@ -684,6 +695,25 @@ func (p *parser) parseDocument(doc *yaml.Node) (*Rules, ruleLines, ruleValidity)
 				r.Limits = append(r.Limits, l)
 				lines.Limits = append(lines.Limits, m.Line)
 				valid.Limits = append(valid.Limits, ok)
+			}
+		}
+	}
+	if f, ok := fields[advisoriesKey]; ok {
+		if items, ok := p.sequenceItems(f.value, advisoriesKey); ok {
+			r.Advisories = make([]Advisory, 0, len(items))
+			for _, item := range items {
+				if isAliasNode(item) {
+					continue
+				}
+				m := item
+				if m == nil || m.Kind != yaml.MappingNode {
+					p.add(nodeLine(item), "list items of key '%s' must be mappings, but the current value is %s", advisoriesKey, describeValue(item))
+					continue
+				}
+				a, ok := p.parseAdvisoryRule(m)
+				r.Advisories = append(r.Advisories, a)
+				lines.Advisories = append(lines.Advisories, m.Line)
+				valid.Advisories = append(valid.Advisories, ok)
 			}
 		}
 	}
@@ -1529,6 +1559,159 @@ func (p *parser) parseSizeLimitRule(m *yaml.Node) (SizeLimit, bool) {
 		}
 	}
 	return l, nameValid && compareOK
+}
+
+func isAdvisoryCheckName(s string) bool {
+	switch s {
+	case AdvisoryParallelism, AdvisorySharedPrerequisite, AdvisoryTaskCloseout:
+		return true
+	default:
+		return false
+	}
+}
+
+func advisoryCheckValue(m *yaml.Node) *yaml.Node {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k := m.Content[i]
+		if k.Kind == yaml.ScalarNode && k.Tag == "!!str" && k.Value == "check" {
+			return m.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func (p *parser) advisoryAllowedKeys(m *yaml.Node) []string {
+	v := advisoryCheckValue(m)
+	if v == nil || v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
+		return advisoryKeys
+	}
+	switch v.Value {
+	case AdvisoryParallelism:
+		return advisoryParallelismKeys
+	case AdvisorySharedPrerequisite, AdvisoryTaskCloseout:
+		return advisoryWaitersKeys
+	default:
+		return advisoryKeys
+	}
+}
+
+func advisoryRequiredKeys(check string) []string {
+	switch check {
+	case AdvisoryParallelism:
+		return []string{"min-ready", "max-active", "min-age"}
+	case AdvisorySharedPrerequisite, AdvisoryTaskCloseout:
+		return []string{"min-waiters", "min-age"}
+	default:
+		return nil
+	}
+}
+
+func (p *parser) parseAdvisoryCount(n *yaml.Node, key string, allowZero bool) (int, bool) {
+	adjective := "positive"
+	if allowZero {
+		adjective = "non-negative"
+	}
+	if n == nil || n.Kind != yaml.ScalarNode || n.Tag != "!!int" {
+		p.add(nodeLine(n), "key '%s' must be a %s integer, but the current value is %s", key, adjective, describeValue(n))
+		return 0, false
+	}
+	if !decimalDigitsRE.MatchString(n.Value) {
+		p.add(nodeLine(n), "key '%s' value '%s' must be a %s decimal integer", key, n.Value, adjective)
+		return 0, false
+	}
+	v, err := strconv.Atoi(n.Value)
+	if err != nil {
+		p.add(nodeLine(n), "key '%s' value '%s' is out of range; it must be a %s decimal integer", key, n.Value, adjective)
+		return 0, false
+	}
+	if !allowZero && v <= 0 {
+		p.add(nodeLine(n), "key '%s' value '%s' must be greater than zero", key, n.Value)
+		return 0, false
+	}
+	return v, true
+}
+
+func (p *parser) parseAdvisoryMinAge(n *yaml.Node) (time.Duration, bool) {
+	s, ok := p.stringValue(n, "min-age", "must be a string: a positive Go duration (for example 1h)")
+	if !ok {
+		return 0, false
+	}
+	if strings.HasSuffix(s, "x") {
+		p.add(nodeLine(n), "key 'min-age' value '%s' cannot be a multiple; it must be a positive Go duration, for example 1h", s)
+		return 0, false
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		p.add(nodeLine(n), "key 'min-age' value '%s' is not a valid Go duration, for example 1h", s)
+		return 0, false
+	}
+	if d <= 0 {
+		p.add(nodeLine(n), "key 'min-age' value '%s' must be greater than zero", s)
+		return 0, false
+	}
+	return d, true
+}
+
+func (p *parser) parseAdvisoryRule(m *yaml.Node) (Advisory, bool) {
+	fields, hasMerge := p.collectFields(m, p.advisoryAllowedKeys(m))
+	var a Advisory
+	compareOK := !hasMerge && !hasAlias(m)
+	checkValid := false
+	if f, ok := fields["check"]; ok {
+		if isAliasNode(f.value) {
+			compareOK = false
+		} else if s, ok := p.stringScalar(f.value, "check"); ok {
+			if isAdvisoryCheckName(s) {
+				a.Check = s
+				checkValid = true
+			} else {
+				p.add(nodeLine(f.value), "key 'check' value '%s' is unknown; it must be parallelism, shared-prerequisite or task-closeout", s)
+				compareOK = false
+			}
+		} else {
+			compareOK = false
+		}
+	} else if !hasMerge {
+		p.add(m.Line, "missing key 'check'")
+		compareOK = false
+	}
+	if checkValid && !hasMerge {
+		for _, key := range advisoryRequiredKeys(a.Check) {
+			if _, ok := fields[key]; !ok {
+				p.add(m.Line, "missing key '%s'", key)
+			}
+		}
+	}
+
+	if f, ok := fields["min-ready"]; ok {
+		if !isAliasNode(f.value) {
+			if v, ok := p.parseAdvisoryCount(f.value, "min-ready", false); ok {
+				a.MinReady = v
+			}
+		}
+	}
+	if f, ok := fields["max-active"]; ok {
+		if !isAliasNode(f.value) {
+			if v, ok := p.parseAdvisoryCount(f.value, "max-active", true); ok {
+				a.MaxActive = v
+			}
+		}
+	}
+	if f, ok := fields["min-waiters"]; ok {
+		if !isAliasNode(f.value) {
+			if v, ok := p.parseAdvisoryCount(f.value, "min-waiters", false); ok {
+				a.MinWaiters = v
+			}
+		}
+	}
+	if f, ok := fields["min-age"]; ok {
+		if !isAliasNode(f.value) {
+			if d, ok := p.parseAdvisoryMinAge(f.value); ok {
+				a.MinAge = d
+			}
+		}
+	}
+	return a, checkValid && compareOK
 }
 
 func (p *parser) validateContentRequire(item *yaml.Node, s string, eventValid bool, event ledger.Event) {

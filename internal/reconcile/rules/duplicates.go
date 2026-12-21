@@ -15,6 +15,7 @@ type ruleLines struct {
 	Content    []int
 	Waits      []int
 	Limits     []int
+	Advisories []int
 }
 
 type duplicate struct {
@@ -34,6 +35,7 @@ func findDuplicates(r *Rules, lines ruleLines) []duplicate {
 	duplicates = append(duplicates, findContentDuplicates(r.Content, lines.Content)...)
 	duplicates = append(duplicates, findWaitDuplicates(r.Waits, lines.Waits)...)
 	duplicates = append(duplicates, findLimitDuplicates(r.Limits, lines.Limits)...)
+	duplicates = append(duplicates, findAdvisoryDuplicates(r.Advisories, lines.Advisories)...)
 	return duplicates
 }
 
@@ -194,6 +196,26 @@ func findLimitDuplicates(rs []SizeLimit, lines []int) []duplicate {
 					Line:    lines[i],
 					Earlier: lines[j],
 					Message: "duplicate limits rule: both rules have the same limit name",
+				})
+				break
+			}
+		}
+	}
+	return duplicates
+}
+
+func findAdvisoryDuplicates(rs []Advisory, lines []int) []duplicate {
+	var duplicates []duplicate
+	for i := range rs {
+		if !isAdvisoryCheckName(rs[i].Check) {
+			continue
+		}
+		for j := 0; j < i; j++ {
+			if rs[j].Check == rs[i].Check {
+				duplicates = append(duplicates, duplicate{
+					Line:    lines[i],
+					Earlier: lines[j],
+					Message: "duplicate advisories rule: both rules have the same check name",
 				})
 				break
 			}

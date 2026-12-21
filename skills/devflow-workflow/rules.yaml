@@ -116,3 +116,9 @@ limits:
   - {limit: plan-work-items, max: 7}
   - {limit: plan-code-lines, max: 3000}
   - {limit: submitted-code-lines, max: 3000}
+
+# Review advisories: notify only the project owner to review dependencies, splitting and dispatch; they change nothing.
+advisories:
+  - {check: parallelism, min-ready: 4, max-active: 1, min-age: 1h}
+  - {check: shared-prerequisite, min-waiters: 3, min-age: 30m}
+  - {check: task-closeout, min-waiters: 2, min-age: 1h}

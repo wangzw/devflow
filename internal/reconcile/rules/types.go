@@ -38,6 +38,13 @@ const (
 // StateNone matches an issue with no status label.
 const StateNone = "none"
 
+// Advisory check names an advisories rule can use.
+const (
+	AdvisoryParallelism        = "parallelism"
+	AdvisorySharedPrerequisite = "shared-prerequisite"
+	AdvisoryTaskCloseout       = "task-closeout"
+)
+
 // Limit is the time limit of a within rule. Either Fixed is set or Times is; AtLeast applies only to Times.
 type Limit struct {
 	Fixed   time.Duration // fixed duration; zero when Times is used
@@ -93,6 +100,15 @@ type SizeLimit struct {
 	Max   int    // largest allowed value; equal to it is not over the limit
 }
 
+// Advisory configures one owner review advisory check.
+type Advisory struct {
+	Check      string        // check name: parallelism, shared-prerequisite or task-closeout
+	MinReady   int           // parallelism: fewest ready units; positive
+	MaxActive  int           // parallelism: most in-flight units allowed; non-negative
+	MinWaiters int           // shared-prerequisite and task-closeout: fewest waiting units; positive
+	MinAge     time.Duration // minimum idle age; positive
+}
+
 // Rules is a parsed rules file.
 type Rules struct {
 	StatusLabels []string     // labels that indicate an issue status
@@ -102,4 +118,5 @@ type Rules struct {
 	Content      []Content    // content rules; nil when the content key is absent
 	Waits        []Wait       // wait limit rules; nil when the waits key is absent
 	Limits       []SizeLimit  // size limit rules; nil when the limits key is absent
+	Advisories   []Advisory   // advisory check rules; nil when the advisories key is absent
 }
