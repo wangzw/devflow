@@ -73,23 +73,41 @@ func homepageNTData(waiting, tasks, rootUnits, anomalies []any) map[string]any {
 	}
 }
 
-// TestHomepageNeedsPendingThenAnomalyOrderAndFields checks waiting entries are
-// shown before anomalies with every required waiting and anomaly field.
-func TestHomepageNeedsPendingThenAnomalyOrderAndFields(t *testing.T) {
+// TestHomepageNeedsPendingAndAnomalyFieldsSeparated checks waiting entries are
+// shown only under Needs you and anomalies only under Agent anomalies with
+// every required waiting and anomaly field.
+func TestHomepageNeedsPendingAndAnomalyFieldsSeparated(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "example/app")
 
+	order := evalValue[bool](t, ctx, `(() => {
+		const needs = document.getElementById("needs");
+		const anomalies = document.getElementById("anomalies");
+		return Boolean(needs && anomalies && (needs.compareDocumentPosition(anomalies) & Node.DOCUMENT_POSITION_FOLLOWING));
+	})()`)
+	if !order {
+		t.Error("#anomalies should come after #needs")
+	}
+
 	cards := evalValue[[]homepageNTCard](t, ctx,
 		`Array.from(document.querySelectorAll("#needs article")).map((el) => ({id: el.dataset.id || "", class: el.className}))`)
-	if len(cards) != 2 {
-		t.Fatalf("#needs article count = %d, want 2", len(cards))
+	if len(cards) != 1 {
+		t.Fatalf("#needs article count = %d, want 1", len(cards))
 	}
 	if cards[0].ID != "1" || !strings.Contains(cards[0].Class, "waiting-item") {
 		t.Errorf("first Needs you card = %+v, want waiting item 1", cards[0])
 	}
-	if cards[1].ID != "3" || !strings.Contains(cards[1].Class, "anomaly") {
-		t.Errorf("second Needs you card = %+v, want anomaly 3", cards[1])
+	if got := countNodes(t, ctx, "#needs .anomaly"); got != 0 {
+		t.Errorf("#needs anomaly count = %d, want 0", got)
+	}
+	anomalyCards := evalValue[[]homepageNTCard](t, ctx,
+		`Array.from(document.querySelectorAll("#anomalies article")).map((el) => ({id: el.dataset.id || "", class: el.className}))`)
+	if len(anomalyCards) != 1 {
+		t.Fatalf("#anomalies article count = %d, want 1", len(anomalyCards))
+	}
+	if anomalyCards[0].ID != "3" || !strings.Contains(anomalyCards[0].Class, "anomaly") {
+		t.Errorf("#anomalies card = %+v, want anomaly 3", anomalyCards[0])
 	}
 
 	waitingSel := `#needs article.waiting-item[data-id="1"]`
@@ -131,14 +149,18 @@ func TestHomepageNeedsPendingThenAnomalyOrderAndFields(t *testing.T) {
 		t.Errorf("waiting held-up item = %q, want Unit 19", got)
 	}
 
-	anomalySel := `#needs article.anomaly[data-id="3"]`
+	anomalySel := `#anomalies article.anomaly[data-id="3"]`
 	anomaly := queryText(t, ctx, anomalySel)
 	for _, want := range []string{
 		"example/app", "Anomaly: issue not recorded",
 		"issue example/app#57 (Add CSV export) is open and has no recorded item",
-		"discovered 1 hour ago", "architect", "No item",
+		"discovered 1 hour ago", "Handled by", "architect", "No item",
+		"Active, handled by session",
 	} {
 		assertContains(t, anomaly, want, "anomaly card")
+	}
+	if got := attrTexts(t, ctx, anomalySel+" dt"); !slices.Equal(got, []string{"Item", "Handled by", "Discovered"}) {
+		t.Errorf("anomaly labels = %v, want [Item Handled by Discovered]", got)
 	}
 	if got := queryText(t, ctx, anomalySel+" .recipients"); got != "architect" {
 		t.Errorf("anomaly recipients = %q, want architect", got)
@@ -149,10 +171,18 @@ func TestHomepageNeedsPendingThenAnomalyOrderAndFields(t *testing.T) {
 	if got := queryText(t, ctx, anomalySel+" .item-field"); !strings.Contains(got, "No item") {
 		t.Errorf("anomaly item = %q, want No item", got)
 	}
+	if got := queryText(t, ctx, anomalySel+" .agent-status"); got != "Active, handled by session" {
+		t.Errorf("anomaly status = %q, want Active, handled by session", got)
+	}
+	anomaliesBodyText := queryText(t, ctx, "#anomalies > [data-section-body]")
+	if !strings.HasPrefix(anomaliesBodyText, "These anomalies are handled by agent sessions, not by you.") {
+		t.Errorf("#anomalies body = %q, want the section note first", anomaliesBodyText)
+	}
 }
 
-// TestHomepageNeedsEmptyAndSingleCategory checks the single-line empty state
-// and that either category alone renders without an empty marker.
+// TestHomepageNeedsEmptyAndSingleCategory checks each section's single-line
+// empty state and that either content alone renders without affecting the
+// other section's empty or populated state.
 func TestHomepageNeedsEmptyAndSingleCategory(t *testing.T) {
 	t.Parallel()
 	waiting := map[string]any{
@@ -167,17 +197,30 @@ func TestHomepageNeedsEmptyAndSingleCategory(t *testing.T) {
 		"recipients": []any{"architect"},
 	}
 	cases := []struct {
-		name        string
-		waiting     any
-		anomalies   any
-		wantWaiting int
-		wantAnomaly int
-		wantEmpty   bool
+		name               string
+		waiting            any
+		anomalies          any
+		wantWaiting        int
+		wantAnomaly        int
+		wantNeedsEmpty     bool
+		wantAnomaliesEmpty bool
 	}{
-		{name: "both empty", waiting: []any{}, anomalies: []any{}, wantEmpty: true},
-		{name: "waiting only", waiting: []any{waiting}, anomalies: []any{}, wantWaiting: 1},
-		{name: "anomaly only", waiting: []any{}, anomalies: []any{anomaly}, wantAnomaly: 1},
-		{name: "malformed", waiting: nil, anomalies: "bad", wantEmpty: true},
+		{
+			name: "both empty", waiting: []any{}, anomalies: []any{},
+			wantNeedsEmpty: true, wantAnomaliesEmpty: true,
+		},
+		{
+			name: "waiting only", waiting: []any{waiting}, anomalies: []any{},
+			wantWaiting: 1, wantAnomaliesEmpty: true,
+		},
+		{
+			name: "anomaly only", waiting: []any{}, anomalies: []any{anomaly},
+			wantAnomaly: 1, wantNeedsEmpty: true,
+		},
+		{
+			name: "malformed", waiting: nil, anomalies: "bad",
+			wantNeedsEmpty: true, wantAnomaliesEmpty: true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -186,23 +229,47 @@ func TestHomepageNeedsEmptyAndSingleCategory(t *testing.T) {
 			if got := countNodes(t, ctx, "#needs article.waiting-item"); got != tc.wantWaiting {
 				t.Errorf("waiting cards = %d, want %d", got, tc.wantWaiting)
 			}
-			if got := countNodes(t, ctx, "#needs article.anomaly"); got != tc.wantAnomaly {
+			if got := countNodes(t, ctx, "#needs article.anomaly"); got != 0 {
+				t.Errorf("#needs anomaly cards = %d, want 0", got)
+			}
+			if got := countNodes(t, ctx, "#anomalies article.anomaly"); got != tc.wantAnomaly {
 				t.Errorf("anomaly cards = %d, want %d", got, tc.wantAnomaly)
 			}
-			emptyCount := countNodes(t, ctx, "#needs [data-empty]")
-			if tc.wantEmpty {
-				if emptyCount != 1 {
-					t.Fatalf("empty markers = %d, want 1", emptyCount)
-				}
-				text := queryText(t, ctx, "#needs [data-empty]")
-				if strings.TrimSpace(text) == "" || strings.Contains(text, "\n") {
-					t.Errorf("empty state = %q, want one short line", text)
+			if got := countNodes(t, ctx, "#needs [data-empty]"); tc.wantNeedsEmpty {
+				if got != 1 {
+					t.Errorf("Needs you empty markers = %d, want 1", got)
+				} else {
+					text := queryText(t, ctx, "#needs [data-empty]")
+					if text != "Nothing is waiting for you." {
+						t.Errorf("Needs you empty state = %q, want Nothing is waiting for you.", text)
+					}
 				}
 				if got := countNodes(t, ctx, "#needs > [data-section-body] > *"); got != 1 {
 					t.Errorf("empty Needs you body children = %d, want 1", got)
 				}
-			} else if emptyCount != 0 {
-				t.Errorf("empty markers = %d, want 0 when a category is present", emptyCount)
+			} else if got != 0 {
+				t.Errorf("Needs you empty markers = %d, want 0", got)
+			}
+			if got := countNodes(t, ctx, "#anomalies [data-empty]"); tc.wantAnomaliesEmpty {
+				if got != 1 {
+					t.Errorf("Agent anomalies empty markers = %d, want 1", got)
+				} else {
+					text := queryText(t, ctx, "#anomalies [data-empty]")
+					if text != "No anomalies." {
+						t.Errorf("Agent anomalies empty state = %q, want No anomalies.", text)
+					}
+				}
+				if got := countNodes(t, ctx, "#anomalies > [data-section-body] > *"); got != 2 {
+					t.Errorf("empty Agent anomalies body children = %d, want note and empty line", got)
+				}
+			} else if got != 0 {
+				t.Errorf("Agent anomalies empty markers = %d, want 0", got)
+			}
+			if got := countNodes(t, ctx, "#anomalies .anomalies-note"); got != 1 {
+				t.Errorf("Agent anomalies note count = %d, want 1", got)
+			}
+			if got := queryText(t, ctx, "#anomalies .anomalies-note"); got != "These anomalies are handled by agent sessions, not by you." {
+				t.Errorf("Agent anomalies note = %q", got)
 			}
 		})
 	}
@@ -249,25 +316,29 @@ func TestHomepageNeedsProjectFiltering(t *testing.T) {
 	if got := attrValues(t, ctx, "#needs article.waiting-item", "id"); !slices.Equal(got, []string{"2"}) {
 		t.Errorf("selected project waiting ids = %v, want [2]", got)
 	}
-	if got := attrValues(t, ctx, "#needs article.anomaly", "id"); !slices.Equal(got, []string{"4"}) {
+	if got := countNodes(t, ctx, "#needs article.anomaly"); got != 0 {
+		t.Errorf("#needs anomaly cards = %d, want 0", got)
+	}
+	if got := attrValues(t, ctx, "#anomalies article.anomaly", "id"); !slices.Equal(got, []string{"4"}) {
 		t.Errorf("selected project anomaly ids = %v, want [4]", got)
 	}
-	// Waiting still comes before anomalies when both survive filtering.
-	cards := attrValues(t, ctx, "#needs article", "id")
-	if !slices.Equal(cards, []string{"2", "4"}) {
-		t.Errorf("selected project Needs you order = %v, want [2 4]", cards)
+	if got := attrValues(t, ctx, "#needs article", "id"); !slices.Equal(got, []string{"2"}) {
+		t.Errorf("selected project Needs you ids = %v, want [2]", got)
 	}
 
 	renderValue(t, ctx, data, "B/PROJ")
-	if got := attrValues(t, ctx, "#needs article", "id"); !slices.Equal(got, []string{"2", "4"}) {
-		t.Errorf("case-insensitive project Needs you ids = %v, want [2 4]", got)
+	if got := attrValues(t, ctx, "#needs article", "id"); !slices.Equal(got, []string{"2"}) {
+		t.Errorf("case-insensitive project Needs you ids = %v, want [2]", got)
+	}
+	if got := attrValues(t, ctx, "#anomalies article", "id"); !slices.Equal(got, []string{"4"}) {
+		t.Errorf("case-insensitive project anomaly ids = %v, want [4]", got)
 	}
 
 	renderValue(t, ctx, data, "")
 	if got := attrValues(t, ctx, "#needs article.waiting-item", "id"); !slices.Equal(got, []string{"1", "2"}) {
 		t.Errorf("all-project waiting ids = %v, want [1 2]", got)
 	}
-	if got := attrValues(t, ctx, "#needs article.anomaly", "id"); !slices.Equal(got, []string{"3", "4"}) {
+	if got := attrValues(t, ctx, "#anomalies article.anomaly", "id"); !slices.Equal(got, []string{"3", "4"}) {
 		t.Errorf("all-project anomaly ids = %v, want [3 4]", got)
 	}
 }
@@ -320,6 +391,9 @@ func TestHomepageNeedsEscapingAndNullFields(t *testing.T) {
 	if n := countNodes(t, ctx, "#needs script, #needs img, #needs b"); n != 0 {
 		t.Errorf("HTML in Needs you data was inserted as %d elements", n)
 	}
+	if n := countNodes(t, ctx, "#anomalies script, #anomalies img, #anomalies b"); n != 0 {
+		t.Errorf("HTML in Agent anomalies data was inserted as %d elements", n)
+	}
 	if got := queryText(t, ctx, `#needs [data-id="1"] .question`); got != evilScript {
 		t.Errorf("question = %q, want literal %q", got, evilScript)
 	}
@@ -338,18 +412,27 @@ func TestHomepageNeedsEscapingAndNullFields(t *testing.T) {
 	if got := queryText(t, ctx, `#needs [data-id="1"] .item-field`); !strings.Contains(got, evilScript) {
 		t.Errorf("held-up item = %q, want literal title", got)
 	}
-	anomaly := queryText(t, ctx, `#needs [data-id="3"]`)
+	anomaly := queryText(t, ctx, `#anomalies [data-id="3"]`)
 	for _, want := range []string{evilScript, evilImg} {
 		assertContains(t, anomaly, want, "escaped anomaly")
+	}
+	if got := queryText(t, ctx, `#anomalies [data-id="3"] .text`); got != evilScript {
+		t.Errorf("anomaly text = %q, want literal %q", got, evilScript)
+	}
+	if got := queryText(t, ctx, `#anomalies [data-id="3"] .recipients`); got != evilImg {
+		t.Errorf("anomaly recipients = %q, want literal %q", got, evilImg)
 	}
 
 	missing := queryText(t, ctx, `#needs [data-id="2"]`)
 	for _, want := range []string{"None", "No options", "No session", "No item"} {
 		assertContains(t, missing, want, "waiting missing fields")
 	}
-	unknownAnomaly := queryText(t, ctx, `#needs [data-id="4"]`)
-	for _, want := range []string{"Anomaly: unknown-kind", "No description", "Discovery time unknown", "None"} {
+	unknownAnomaly := queryText(t, ctx, `#anomalies [data-id="4"]`)
+	for _, want := range []string{"Anomaly: unknown-kind", "No description", "Discovery time unknown", "Handled by", "None", "Active, no session assigned yet"} {
 		assertContains(t, unknownAnomaly, want, "anomaly missing fields")
+	}
+	if got := countNodes(t, ctx, "#needs .anomaly"); got != 0 {
+		t.Errorf("#needs anomaly cards = %d, want 0", got)
 	}
 	assertNoNullish(t, ctx)
 }
