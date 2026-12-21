@@ -10,7 +10,7 @@
 - 所有 train HTTP operation 位于 `/api/v1/trains`，挂在 `api` 端点；MCP 服务为 `devflow`（路径 `/mcp`），普通工具按 operationId 导出，在 Claude Code 中以 `mcp__devflow__` 前缀调用；`train.watch` 仍只提供 HTTP SSE，不是 MCP 工具。`train.event` 由 train 注册为 MCP events 事件来源。
 - 项目范围：每个 train operation 都接受可选查询参数 `project=owner/repo`；省略时使用当前会话的默认项目，HTTP 调用没有会话时必须显式提供。项目无效或无法解析返回 400 `invalid-argument`，项目不存在返回 404 `not-found`。`ManagerService.Resolve`、会话和 `external` 共同完成项目解析；请求在项目解析后只操作该项目的数据；每个项目的 `Service` 在同一个服务进程和同一个 SQLite 数据库中隔离持有该项目的队列、容量与事件状态，项目之间只共享进程、SQLite 连接池与指标记录器，不共享队列、容量或事件。`observe` 等模块直接通过 `ManagerService` 解析项目，不经过 HTTP 重放。
 - 配置：`train.enabled` 是唯一的全局开关（默认 false）；其余 train 设置可按全局 `train.*` 给出，并由 `train.projects.<owner/repo>` 按项目覆盖（匹配忽略大小写）。项目级 `enabled` 不允许，`train.default-target` 不再支持；有效默认 target 始终是该已登记项目的目标分支。GitHub 坐标取自项目登记，API 地址取自 `external.github-api`，凭据通过共享客户端的懒加载 `gh auth token --hostname github.com` 获取；train 配置不包含 `github.*` 或 `observe.*`。train 配置即使 `train.enabled=false` 也会校验，非法键或值在启动前报 `config-error`。
-- 统一错误：train 对外只使用 `internal/apperr.Error`、最终 29-code 目录和唯一的 `urn:devflow:<code>` 前缀；旧的错误码与类型已收敛到最终目录。共享 GitHub 客户端内部的 `github.Error` 在 train 边界映射：`Auth` → `auth-error`，`RateLimited` → `rate-limited`（保留 `Retry-After`），`BranchProtected` → `branch-protected`（状态 409），`NotFound` → `not-found`，`Conflict` → `conflict`，其余 → `github-error`；`external` 的读取失败映射为 `external-unavailable` 或 `invalid-argument`，不引入旧别名。每个 train operation 的响应声明都包含 `stopping` 503；服务停止打断 `Sync` 时返回 500 `internal`。
+- 统一错误：train 对外只使用 `internal/apperr.Error`、最终 29-code 目录和唯一的 `urn:devflow:<code>` 前缀；旧的错误码与类型已收敛到最终目录。共享 GitHub 客户端内部的 `github.Error` 在 train 边界映射：`Auth` 映射到 `auth-error`，`RateLimited` 映射到 `rate-limited`（保留 `Retry-After`），`BranchProtected` 映射到 `branch-protected`（状态 409），`NotFound` 映射到 `not-found`，`Conflict` 映射到 `conflict`，其余映射到 `github-error`；`external` 的读取失败映射为 `external-unavailable` 或 `invalid-argument`，不引入旧别名。每个 train operation 的响应声明都包含 `stopping` 503；服务停止打断 `Sync` 时返回 500 `internal`。
 - 真实指标由共享 `internal/metrics` 记录，指标名为 `devflow_*`（报告直方图和进程直方图）与 `devflow_observe_*`（observe 计数器），统一带 `project`（`owner/repo`）标签；train 只接收可选的 `metrics.Recorder`，缺省 noop，不移植参考实现自带的 metrics 包。OTel 作用域为 `devflow`，`service.name` 缺省为 `devflow` 且可配置。
 - 迁移和运维：train 的迁移只在 `train.enabled=true` 时声明；启用后加入 schema 指纹，已有数据库在迁移前由 host 做安全快照备份，停用后不自动删除 train 表。详细配置、迁移、备份和 observe 默认关闭约定见 [host](design-host.md#配置) 与 [observe](design-observe.md#配置)。
 
@@ -532,7 +532,7 @@ Content-Type: application/json
 
 ### `train.event`
 
-`train.event` 是 MCP events 扩展的事件类型，由 `train` 模块声明并登记来源；它承载一个 target 的全部持久事件。类型声明字段如下：
+`train.event` 是 MCP events 扩展的事件类型，由 `train` 模块声明并登记来源；它承载一个 target 的全部持久事件。订阅必须显式给出项目全名和 target。类型声明字段如下：
 
 - `Name`：`train.event`。
 - `Title`：`Train event`。
@@ -540,7 +540,7 @@ Content-Type: application/json
 - `Guard`：`train.status`。
 - `Arguments` 与 `Payload`：JSON Schema，见下。
 - `Delivery`：`push`；`events.Type` 在 Go 侧没有 `Delivery` 字段，由 speed mcp 在 `events/list` 固定报告 `["push"]`。`resultType` 为 `complete`，不分页。
-- Description 说明它承载一个 target 的全部持久事件，按 target、segment 与事件类型过滤，事件位置与 `train.events` 的游标相同，载荷过大时会裁剪并从 `train.events` 读取完整事件。
+- Description 说明它承载一个 target 的全部持久事件，订阅必须显式给出项目全名，按项目、target、segment 与事件类型过滤，事件位置与 `train.events` 的游标相同，载荷过大时会裁剪并从 `train.events` 读取完整事件。
 
 参数 JSON Schema：
 
@@ -548,6 +548,12 @@ Content-Type: application/json
 {
   "type": "object",
   "properties": {
+    "project": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?:[A-Za-z0-9._-]{3,}|[A-Za-z0-9_-]|[A-Za-z0-9._-][A-Za-z0-9_-]|[A-Za-z0-9_-][A-Za-z0-9._-])/(?:[A-Za-z0-9._-]{3,}|[A-Za-z0-9_-]|[A-Za-z0-9._-][A-Za-z0-9_-]|[A-Za-z0-9_-][A-Za-z0-9._-])$",
+      "description": "Project full name owner/repo; a subscription must provide it explicitly."
+    },
     "target": {
       "type": "string",
       "minLength": 1,
@@ -575,7 +581,7 @@ Content-Type: application/json
       "description": "Only these event types; absent means every type."
     }
   },
-  "required": ["target"],
+  "required": ["project", "target"],
   "additionalProperties": false
 }
 ```
@@ -584,11 +590,12 @@ Content-Type: application/json
 
 | 参数 | 必填 | 过滤规则 |
 |---|---|---|
+| `project` | 是 | 项目全名 `owner/repo`。订阅必须显式给出，不读取会话默认项目；`Open` 按项目名格式校验，解析项目时忽略大小写。缺失、不是字符串、格式不合法或项目未登记时，`Open` 返回 `ErrInvalidArguments`，speed 映射为 `-32602`。Guard 用该参数作为 `project` 查询参数重放 `train.status`。 |
 | `target` | 是 | 单个 target 分支；路径编码与现有 HTTP operation 相同，`/` 写作 `~`。`Open` 把 `~` 还原为 `/`，拒绝含 `/`、空串、`.` 与 `..` 的值。Guard 用该参数重放 `train.status` 的路径。 |
 | `segment_id` | 否 | 只匹配事件自身的 `segment_id`；`target_breakage_opened`、`target_breakage_closed`、`target_paused`、`target_resumed`、`target_changed_externally`、`target_missing` 没有该字段，因此被排除。级联作废时被作废段各有自己的 `segment_voided` 事件，不靠 `voided_segments` 数组匹配。 |
 | `types` | 否 | 只匹配给定类型；省略表示全部 14 种。常见的“只收结果”可传 `["segment_landed", "segment_failed", "segment_voided", "target_breakage_opened", "target_breakage_closed"]`。 |
 
-每个订阅只能看一个 target，不提供跨 target 订阅。`tag` 过滤本期不提供：`tag` 只出现在 `segment_accepted`，`segment_failed`、`segment_voided`、`segment_landed` 都不带 `tag`，且 `tag` 无长度上限、没有索引。
+每个订阅只能看一个项目的一个 target，不提供跨项目或跨 target 订阅。`tag` 过滤本期不提供：`tag` 只出现在 `segment_accepted`，`segment_failed`、`segment_voided`、`segment_landed` 都不带 `tag`，且 `tag` 无长度上限、没有索引。
 
 载荷是 `internal/train/types.go` 的 `Event` 对象，属性与 `train.events` 返回的事件一致，根为对象；`id`、`type`、`at`、`target`、`schema_version` 必填，其余按事件类型出现。`type` 取上面 14 个枚举值，`schema_version` 当前恒为 1。另加可选布尔字段 `details_omitted`，只在事件载荷被裁剪时出现；它不属于 `events` 表，也不在 `train.events` 返回的事件中。
 
@@ -617,9 +624,9 @@ Content-Type: application/json
 
 - target 被标记失效（例如分支删除写入 `target_missing`，`targets.invalid_at` 非空）后，来源先按当前位置读完剩余事件，包括 `target_missing`；只有当该位置之后确实没有可给事件时才返回 `ErrEnded`。speed 收到后写 `terminated`（`-32023`）并结束流。服务继续运行，其他 target 的订阅不受影响；分支以后重新出现时由新的订阅重新进入。
 - 服务收到 `Stop` 或排空时，actor 停止会关闭唤醒信号，订阅随后按没有剩余事件结束；speed 还负责排空时写最终结果、不写 `terminated`。
-- `Open` 对 schema 允许但来源不能接受的值返回 `ErrInvalidArguments`，例如 `target` 为空、含 `/`、为 `.`/`..`，或 target 不匹配 `allowed-targets`；speed 映射为 `-32602`。其他 SQLite 读取失败、上下文超时属于暂时失败，speed 发 `error` 帧并按 1 秒起、上限 30 秒退避重读。
+- `Open` 对 schema 允许但来源不能接受的值返回 `ErrInvalidArguments`，例如缺少或无效的 `project`、目标项目无法解析、`target` 为空、含 `/`、为 `.`/`..`，或 target 不匹配 `allowed-targets`；speed 映射为 `-32602`。其他 SQLite 读取失败、上下文超时属于暂时失败，speed 发 `error` 帧并按 1 秒起、上限 30 秒退避重读。
 
-Guard 取 `train.status`。它是只读 GET，成功应答为 JSON，唯一必填参数是路径参数 `target`，与订阅参数的 `target` 同名，正好由 Guard 重放判断；`segment_id` 与 `types` 不是 Guard 参数，只缩小结果范围。`train.status` 对新 target 按 `allowed-targets` 自动注册并读取远端 head，满足 REQ-targets-003“首次查询、提交或订阅自动纳入”的要求。
+Guard 取 `train.status`。它是只读 GET，成功应答为 JSON；路径参数 `target` 和查询参数 `project` 与订阅参数同名，由 Guard 重放判断。Guard 工具 schema 中 `target` 必填，`project` 可选，供普通 `train.status` 调用省略项目时使用会话默认项目；`train.event` 订阅的参数中 `project` 与 `target` 都必填，`project` 写项目全名且必须显式给出，不读取会话默认项目。`segment_id` 与 `types` 不是 Guard 参数，只缩小结果范围。`train.status` 对新 target 按 `allowed-targets` 自动注册并读取远端 head，满足 REQ-targets-003“首次查询、提交或订阅自动纳入”的要求。
 
 Guard 状态码换算：400（target 不在允许模式）为 `-32602`；404（target 不存在或无效）为 `-32024`；目标检查的 409、GitHub 502/503 与超时在打开阶段拒绝为 `-32603`，已开订阅继续到下次核对。Guard 每 5 分钟重放 `train.status`，target 已失效返回 404 时写 `terminated`（`-32024`）。首次打开新 target 可能由 Guard 触发一次 GitHub 读取，来源自身始终只读 SQLite。服务只监听回环地址且没有认证，`events.Caller` 的账户与租户不做限制，事件按 target 归属，不存在跨目标数据。极端情况下 Guard 的 404 可能早于来源送出 `target_missing`，调用方仍应以 `train.events` 从最后位置回读补齐。
 
@@ -628,7 +635,7 @@ Guard 状态码换算：400（target 不在允许模式）为 `-32602`；404（t
 有扩展的客户端流程：
 
 1. 先 `events/list` 找到 `train.event`；支持 MCP 2026-07-28 的客户端会在服务器能力中看到 `io.modelcontextprotocol/events`。
-2. 调用 `events/stream`，`name` 为 `train.event`，`arguments` 传 `{"target":"main"}` 或叠加 `segment_id`、`types`；不传 `cursor` 表示从当前 `Latest` 开始，不重放历史。
+2. 调用 `events/stream`，`name` 为 `train.event`，`arguments` 必须传必填的 `project` 与 `target`，例如 `{"project":"owner/repo","target":"main"}`，可再叠加 `segment_id`、`types`；不传 `cursor` 表示从当前 `Latest` 开始，不重放历史。
 3. 收到 `active` 后保存 `cursor`；每条 `event` 的 `eventId` 去重，`cursor` 作为重连位置；收到 `truncated: true` 时从返回位置续读，并可用 `train.events` 检查缺口。
 4. 断开后带最后 `cursor` 重连；需要限制补发时长时同时传 `maxAgeMs`，speed 换算成 `notBefore`，本来源据此置 `Truncated` 或跳过旧事件。
 5. 需要完整失败证据或裁剪事件时，用事件 `id` 调 `train.events?since=<id-1>&until=<id>` 或 `train.report` 读取；权威状态仍以 `train.status` 与 `train.report` 为准。
@@ -808,7 +815,7 @@ train 配置位于顶层 `train.*`，由 [host](design-host.md) 统一解析、�
 
 `train.default-target` 不再支持，出现时按未知键拒绝并说明有效默认目标总是已登记项目的 target branch。`train.github.*`、`train.observe.*` 也不接受：GitHub 坐标来自项目登记、API 地址来自 `external.github-api`、凭据由共享客户端懒加载；observe 配置全部位于顶层 `observe.*`。`train.projects` 下只接受上表除 `enabled` 与 `projects` 外的键，嵌套 `projects` 和未知键报 `config-error`，错误写明完整键路径和原值。
 
-配置值启动前校验：`poll-interval` 与 `failure-timeout` 大于 0；`train-capacity` 至少为 1；`max-concurrent-jobs` 未设置或至少为 1；`max-targets` 取 1 到 1000；`self-hosted-labels` 非空、去重且不含 `hosted`；`allowed-targets` 每个模式非空且可被 `path.Match` 解析；`history-retention` 与 `event-retention` 不小于 `720h`；`cleanup-interval` 至少为 `1m`。任一不满足或无法解析时按 `config-error` 终止启动。即使 `train.enabled=false` 也解析并校验 train 键，非法配置仍拒绝启动。有效配置由 host 的 `EffectiveTrainConfig(project)` 按 `train.DefaultConfig()` → 项目 target branch → 全局 `train.*` → 匹配项目的 `train.projects.<owner/repo>` 覆盖的顺序生成，再规范化并校验；`allowed-targets` 未设置时取项目 target branch。
+配置值启动前校验：`poll-interval` 与 `failure-timeout` 大于 0；`train-capacity` 至少为 1；`max-concurrent-jobs` 未设置或至少为 1；`max-targets` 取 1 到 1000；`self-hosted-labels` 非空、去重且不含 `hosted`；`allowed-targets` 每个模式非空且可被 `path.Match` 解析；`history-retention` 与 `event-retention` 不小于 `720h`；`cleanup-interval` 至少为 `1m`。任一不满足或无法解析时按 `config-error` 终止启动。即使 `train.enabled=false` 也解析并校验 train 键，非法配置仍拒绝启动。有效配置由 host 的 `EffectiveTrainConfig(project)` 依次按 `train.DefaultConfig()`、项目 target branch、全局 `train.*` 和匹配项目的 `train.projects.<owner/repo>` 覆盖的顺序生成，再规范化并校验；`allowed-targets` 未设置时取项目 target branch。
 
 `allowed-targets` 中，单独的 `*` 是 match-all，匹配任意分支名，包括带 `/` 的名称；其他模式按 `path.Match` 匹配，其中的 `*` 不跨 `/`。临时集成分支匹配模式后，第一次 `train.status`、`train.submit`、HTTP `train.watch` 或 `train.event` 订阅（Guard 重放 `train.status`）时自动注册，不需要改配置文件。target 级 CI 由项目的分支保护与 workflow 决定，合并列车不保存 target 覆盖。
 
@@ -1234,7 +1241,7 @@ target head 上按 required checks 身份过滤后的 completed checks 出现失
 
 ## 错误与失败语义
 
-对外只使用共享的 `internal/apperr.Error`，错误码来自最终 29-code 目录，`type` 使用唯一前缀 `urn:devflow:<code>`；不保留旧错误包、旧前缀或兼容别名。共享 GitHub 客户端内部的 `github.Error` 在 train 边界映射：`Auth` → `auth-error`，`RateLimited` → `rate-limited`（保留 `Retry-After`），`BranchProtected` → `branch-protected`，`NotFound` → `not-found`，`Conflict` → `conflict`，其余 → `github-error`；上下文取消或截止时间错误按 `errors.Is` 保留，推送结果未知时按 `MayHaveSucceeded` 或未知结果处理。`external` 的读取失败在边界映射为 `external-unavailable` 或 `invalid-argument`；不可用的外部依赖统一映射为 `external-unavailable`。配置错误折叠为 `apperr.NewConfigError` 返回的 `config-error`，`ConfigParts()` 给出键、值与原因。
+对外只使用共享的 `internal/apperr.Error`，错误码来自最终 29-code 目录，`type` 使用唯一前缀 `urn:devflow:<code>`；不保留旧错误包、旧前缀或兼容别名。共享 GitHub 客户端内部的 `github.Error` 在 train 边界映射：`Auth` 映射到 `auth-error`，`RateLimited` 映射到 `rate-limited`（保留 `Retry-After`），`BranchProtected` 映射到 `branch-protected`，`NotFound` 映射到 `not-found`，`Conflict` 映射到 `conflict`，其余映射到 `github-error`；上下文取消或截止时间错误按 `errors.Is` 保留，推送结果未知时按 `MayHaveSucceeded` 或未知结果处理。`external` 的读取失败在边界映射为 `external-unavailable` 或 `invalid-argument`；不可用的外部依赖统一映射为 `external-unavailable`。配置错误折叠为 `apperr.NewConfigError` 返回的 `config-error`，`ConfigParts()` 给出键、值与原因。
 
 | 错误码 | 触发 | 调用方可见的行为 |
 |---|---|---|
@@ -1276,7 +1283,7 @@ HTTP 绑定与 MCP 重放共享同一组 operation 声明，但错误来源不�
 | 重放分派被拒（端点未接受请求）或 MCP 服务自身的名册读取失败 | MCP 重放 | speed mcp 返回 503 基础错误响应；train 不导出 project-addressed 工具，名册读取失败不在 train 工具中触发 |
 | 调用未知工具（如 `train.nope` 或已删除的 `train.watch`） | MCP 协议 | MCP SDK 返回 JSON-RPC/HTTP 协议错误，客户端报告为 transport/protocol rejection；不是工具结果，不是错误响应；会话保持可用，devflow 不拦截 |
 | HTTP `train.watch` 在流建立前失败（400/404/502/503 等） | 直接 HTTP | 返回 operation 声明的统一错误响应；HTTP `train.watch` 不是 MCP 工具，不产生工具结果 |
-| `events/stream` 参数不合 schema（缺 `target`、`target` 为空、`segment_id` 不是正整数、`types` 为空数组、重复值或未知类型、未声明属性），或 Guard 返回 400（不允许的 target，包括含 `/`、`.`、`..`） | MCP events 订阅 | JSON-RPC `-32602`，HTTP 400 与 JSON 应答，不建立事件流；不是工具结果，也不是错误响应 |
+| `events/stream` 参数不合 schema（缺 `project`、`project` 不是有效项目名、缺 `target`、`target` 为空、`segment_id` 不是正整数、`types` 为空数组、重复值或未知类型、未声明属性），项目未登记或无法解析，或 Guard 返回 400（不允许的 target，包括含 `/`、`.`、`..`） | MCP events 订阅 | JSON-RPC `-32602`，HTTP 400 与 JSON 应答，不建立事件流；不是工具结果，也不是错误响应 |
 | Guard 返回 404（target 不存在或无效） | MCP events 订阅 | JSON-RPC `-32024`，HTTP 200 与 JSON 应答，不建立事件流 |
 | 订阅打开后 target 失效，来源读完剩余事件（含 `target_missing`） | MCP events 订阅 | 先送 `event` 帧，再送 `terminated`（`-32023`），最后送最终结果；HTTP 200 `text/event-stream`；之后不再有事件 |
 | Guard 每 5 分钟重放 `train.status` 返回 404 | MCP events 订阅 | 送 `terminated`（`-32024`）并结束流；极端情况下早于来源送出 `target_missing`，调用方用 `train.events` 从最后位置回读补齐 |
