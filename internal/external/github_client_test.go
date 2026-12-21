@@ -6,10 +6,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external/github/rest"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
@@ -183,5 +189,356 @@ func TestGitHubReadMissingPredicate(t *testing.T) {
 				t.Errorf("githubReadMissing(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
+	}
+}
+
+type coreTestRequest struct {
+	method      string
+	path        string
+	query       string
+	auth        string
+	conditional string
+}
+
+// TestReadGitHubPageSameOriginRedirect checks external reads follow
+// same-origin redirects as GET with the credential and query intact.
+func TestReadGitHubPageSameOriginRedirect(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{
+		http.StatusMovedPermanently,
+		http.StatusFound,
+		http.StatusTemporaryRedirect,
+		http.StatusPermanentRedirect,
+	} {
+		t.Run(fmt.Sprintf("%d", status), func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				mu       sync.Mutex
+				requests []coreTestRequest
+			)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				requests = append(requests, coreTestRequest{
+					method:      r.Method,
+					path:        r.URL.Path,
+					query:       r.URL.RawQuery,
+					auth:        r.Header.Get("Authorization"),
+					conditional: r.Header.Get("If-None-Match"),
+				})
+				mu.Unlock()
+				switch r.URL.Path {
+				case "/repos/example/old":
+					w.Header().Set("Location", "/repos/example/new?state=open")
+					w.WriteHeader(status)
+					_, _ = io.WriteString(w, "moved")
+				case "/repos/example/new":
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"id":1,"full_name":"example/new"}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			core := newTestGitHubCore(t, Options{
+				GitHubAPI: server.URL,
+				GH:        testdataGH(t),
+				Clock:     testclock.New(fixtureStart),
+			})
+			t.Cleanup(core.CloseIdleConnections)
+			page, err := readGitHubPage(t.Context(), core, "/repos/example/old", nil)
+			if err != nil {
+				t.Fatalf("readGitHubPage: %v", err)
+			}
+			if !page.Modified || !strings.Contains(string(page.Body), `"full_name":"example/new"`) {
+				t.Errorf("page = modified %v body %q, want redirected repository", page.Modified, page.Body)
+			}
+			mu.Lock()
+			got := append([]coreTestRequest(nil), requests...)
+			mu.Unlock()
+			if len(got) != 2 {
+				t.Fatalf("requests = %+v, want 2", got)
+			}
+			if got[0].method != http.MethodGet || got[0].path != "/repos/example/old" || got[0].query != "" {
+				t.Errorf("first request = %+v, want GET /repos/example/old", got[0])
+			}
+			if got[1].method != http.MethodGet || got[1].path != "/repos/example/new" || got[1].query != "state=open" {
+				t.Errorf("second request = %+v, want GET /repos/example/new?state=open", got[1])
+			}
+			for i, req := range got {
+				if req.auth != "Bearer devflow-test-token" {
+					t.Errorf("request %d Authorization = %q, want bearer token", i, req.auth)
+				}
+				if req.conditional != "" {
+					t.Errorf("request %d If-None-Match = %q, want empty on first read", i, req.conditional)
+				}
+			}
+		})
+	}
+}
+
+// TestReadGitHubPageCrossOriginRedirectRejected checks external reads reject
+// cross-origin redirects without contacting the target or leaking query secrets.
+func TestReadGitHubPageCrossOriginRedirectRejected(t *testing.T) {
+	t.Parallel()
+	const secret = "raw-secret-token-value"
+	for _, status := range []int{
+		http.StatusMovedPermanently,
+		http.StatusFound,
+		http.StatusTemporaryRedirect,
+		http.StatusPermanentRedirect,
+	} {
+		t.Run(fmt.Sprintf("%d", status), func(t *testing.T) {
+			t.Parallel()
+
+			var targetHits atomic.Int32
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				targetHits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"id":1}`)
+			}))
+			t.Cleanup(target.Close)
+
+			var (
+				originHits  atomic.Int32
+				mu          sync.Mutex
+				originAuth  string
+				originQuery string
+			)
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				originHits.Add(1)
+				mu.Lock()
+				originAuth = r.Header.Get("Authorization")
+				originQuery = r.URL.RawQuery
+				mu.Unlock()
+				w.Header().Set("Location", target.URL+"/moved?token="+secret)
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, "redirect")
+			}))
+			t.Cleanup(origin.Close)
+
+			core := newTestGitHubCore(t, Options{
+				GitHubAPI: origin.URL,
+				GH:        testdataGH(t),
+				Clock:     testclock.New(fixtureStart),
+			})
+			t.Cleanup(core.CloseIdleConnections)
+			query := url.Values{"access_token": {secret}}
+			_, err := readGitHubPage(t.Context(), core, "/repos/example/app", query)
+			if err == nil {
+				t.Fatal("readGitHubPage succeeded, want cross-origin redirect rejection")
+			}
+			if code, ok := apperr.CodeOf(err); !ok || code != apperr.ExternalUnavailable {
+				t.Fatalf("code = %q, %v; want external-unavailable (error %v)", code, ok, err)
+			}
+			var appErr *apperr.Error
+			if !errors.As(err, &appErr) || appErr == nil {
+				t.Fatalf("error %T = %v, want *apperr.Error", err, err)
+			}
+			if gotType := fmt.Sprintf("%T", err); gotType != "*apperr.Error" {
+				t.Errorf("error type = %s, want direct *apperr.Error", gotType)
+			}
+			targetHost := strings.TrimPrefix(target.URL, "http://")
+			for _, want := range []string{
+				"GitHub is temporarily unavailable: reading /repos/example/app returned HTTP " + fmt.Sprint(status),
+				"redirected to another host " + targetHost,
+				"not following",
+			} {
+				if !strings.Contains(appErr.Detail, want) {
+					t.Errorf("detail = %q, want %q", appErr.Detail, want)
+				}
+			}
+			if strings.Contains(appErr.Detail, secret) || strings.Contains(err.Error(), secret) {
+				t.Errorf("error %q leaks query secret", err)
+			}
+			problem := apperr.Problem(err)
+			if want := apperr.ProblemTypePrefix + string(apperr.ExternalUnavailable); problem.Type != want {
+				t.Errorf("problem type = %q, want %q", problem.Type, want)
+			}
+			if problem.Status != apperr.Status(apperr.ExternalUnavailable) {
+				t.Errorf("problem status = %d, want %d", problem.Status, apperr.Status(apperr.ExternalUnavailable))
+			}
+			if strings.Contains(problem.Type, "urn:merge-train") || strings.Contains(err.Error(), "urn:merge-train") {
+				t.Errorf("error %v uses a legacy URN", err)
+			}
+			var restErr *rest.Error
+			if !errors.As(err, &restErr) || restErr == nil {
+				t.Fatalf("error %v does not preserve *rest.Error cause", err)
+			}
+			if restErr.Kind != rest.GitHub || restErr.Status != status {
+				t.Errorf("rest error = kind %q status %d, want github %d", restErr.Kind, restErr.Status, status)
+			}
+			if got := originHits.Load(); got != 1 {
+				t.Errorf("origin hits = %d, want 1", got)
+			}
+			if got := targetHits.Load(); got != 0 {
+				t.Errorf("target hits = %d, want 0", got)
+			}
+			mu.Lock()
+			gotAuth, gotQuery := originAuth, originQuery
+			mu.Unlock()
+			if gotAuth != "Bearer devflow-test-token" {
+				t.Errorf("origin Authorization = %q, want bearer token", gotAuth)
+			}
+			if wantQuery := query.Encode(); gotQuery != wantQuery {
+				t.Errorf("origin query = %q, want %q", gotQuery, wantQuery)
+			}
+		})
+	}
+}
+
+// TestReadGitHubPageUnauthorizedBlocks checks a 401 read blocks further
+// requests with the same credential until the ten-minute probe.
+func TestReadGitHubPageUnauthorizedBlocks(t *testing.T) {
+	t.Parallel()
+	const path = "/repos/example/app"
+
+	var (
+		mu       sync.Mutex
+		requests int
+		auths    []string
+		fail     = true
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		auths = append(auths, r.Header.Get("Authorization"))
+		currentFail := fail
+		mu.Unlock()
+		if r.URL.Path != path {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if currentFail {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"message":"Bad credentials"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"id":42,"full_name":"example/app"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	clk := testclock.New(fixtureStart)
+	core := newTestGitHubCore(t, Options{
+		GitHubAPI: server.URL,
+		GH:        testdataGH(t),
+		Clock:     clk,
+	})
+	t.Cleanup(core.CloseIdleConnections)
+
+	_, err := readGitHubPage(t.Context(), core, path, nil)
+	if err == nil {
+		t.Fatal("unauthorized read succeeded, want error")
+	}
+	var appErr *apperr.Error
+	if !errors.As(err, &appErr) || appErr == nil {
+		t.Fatalf("error %T = %v, want *apperr.Error", err, err)
+	}
+	if code, ok := apperr.CodeOf(err); !ok || code != apperr.ExternalUnavailable {
+		t.Errorf("code = %q, %v; want external-unavailable", code, ok)
+	}
+	const wantAuthDetail = "GitHub login problem: GitHub login expired, reading /repos/example/app returned HTTP 401: Bad credentials"
+	if appErr.Detail != wantAuthDetail {
+		t.Errorf("detail = %q, want %q", appErr.Detail, wantAuthDetail)
+	}
+	if kind, ok := rest.KindOf(err); !ok || kind != rest.Auth {
+		t.Errorf("rest kind = %q, %v; want auth", kind, ok)
+	}
+
+	_, err = readGitHubPage(t.Context(), core, path, nil)
+	if err == nil {
+		t.Fatal("blocked read succeeded, want auth error")
+	}
+	appErr = nil
+	if !errors.As(err, &appErr) || appErr == nil {
+		t.Fatalf("blocked error %T = %v, want *apperr.Error", err, err)
+	}
+	const wantBlockedDetail = "GitHub login problem: GitHub login has expired; no more requests will be sent before reading /repos/example/app, log in again"
+	if appErr.Detail != wantBlockedDetail {
+		t.Errorf("blocked detail = %q, want %q", appErr.Detail, wantBlockedDetail)
+	}
+	if code, ok := apperr.CodeOf(err); !ok || code != apperr.ExternalUnavailable {
+		t.Errorf("blocked code = %q, %v; want external-unavailable", code, ok)
+	}
+	var restErr *rest.Error
+	if !errors.As(err, &restErr) || restErr == nil || restErr.Kind != rest.Auth || restErr.Status != 0 {
+		t.Errorf("blocked rest error = %+v, want auth without status", restErr)
+	}
+	mu.Lock()
+	if got := requests; got != 1 {
+		t.Fatalf("requests after blocked read = %d, want 1", got)
+	}
+	mu.Unlock()
+
+	clk.Advance(10*time.Minute - time.Second)
+	_, err = readGitHubPage(t.Context(), core, path, nil)
+	if err == nil {
+		t.Fatal("read before probe window succeeded, want blocked error")
+	}
+	appErr = nil
+	if !errors.As(err, &appErr) || appErr == nil || appErr.Detail != wantBlockedDetail {
+		t.Errorf("read before probe window = %v, want blocked detail %q", err, wantBlockedDetail)
+	}
+	mu.Lock()
+	if got := requests; got != 1 {
+		t.Fatalf("requests within block window = %d, want 1", got)
+	}
+	fail = false
+	mu.Unlock()
+
+	clk.Advance(time.Second)
+	page, err := readGitHubPage(t.Context(), core, path, nil)
+	if err != nil {
+		t.Fatalf("probe read at 10 minutes: %v", err)
+	}
+	if !page.Modified || !strings.Contains(string(page.Body), `"full_name":"example/app"`) {
+		t.Errorf("probe page = modified %v body %q, want repository", page.Modified, page.Body)
+	}
+	mu.Lock()
+	gotRequests := requests
+	gotAuths := append([]string(nil), auths...)
+	mu.Unlock()
+	if gotRequests != 2 {
+		t.Errorf("requests after accepted probe = %d, want 2", gotRequests)
+	}
+	for i, auth := range gotAuths {
+		if auth != "Bearer devflow-test-token" {
+			t.Errorf("request %d Authorization = %q, want bearer token", i, auth)
+		}
+	}
+}
+
+// TestReadGitHubPageCallerCanceledPreservesCause checks caller cancellation
+// returns the context cause unchanged before credential acquisition.
+func TestReadGitHubPageCallerCanceledPreservesCause(t *testing.T) {
+	t.Parallel()
+
+	core := newTestGitHubCore(t, Options{
+		GitHubAPI: "http://127.0.0.1:1",
+		GH:        filepath.Join(t.TempDir(), "missing-gh"),
+		Clock:     testclock.New(fixtureStart),
+	})
+	t.Cleanup(core.CloseIdleConnections)
+	cause := errors.New("caller stopped read")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(cause)
+
+	_, err := readGitHubPage(ctx, core, "/repos/example/app", nil)
+	if err == nil {
+		t.Fatal("readGitHubPage succeeded, want caller cancellation")
+	}
+	if !errors.Is(err, cause) {
+		t.Fatalf("error = %v, want cause %v", err, cause)
+	}
+	if !strings.Contains(err.Error(), "caller ended while reading /repos/example/app") {
+		t.Errorf("error = %q, want caller-ended read message", err.Error())
+	}
+	if code, ok := apperr.CodeOf(err); ok {
+		t.Errorf("error %v has apperr code %q, want caller error unchanged", err, code)
+	}
+	if kind, ok := rest.KindOf(err); ok {
+		t.Errorf("error %v has rest kind %q, want unchanged caller context", err, kind)
 	}
 }
