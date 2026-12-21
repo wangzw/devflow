@@ -90,6 +90,7 @@ block-beta
 graph TD
     host["host"] --> dashboard["dashboard"]
     host --> stats["stats"]
+    host --> train["train"]
     dashboard --> reconcile["reconcile"]
     reconcile --> notify["notify"]
     notify --> ledger["ledger"]
@@ -99,13 +100,15 @@ graph TD
     stats --> telemetry
     telemetry --> ledger
     session --> external["external"]
+    train --> session
+    train --> external
     host --> speed["speed 的模块"]
     external --> remote["GitHub 和 git 仓库"]
     reconcile -->|读取 rules.yaml| skill["skill"]
     testing["testing"] -.-> host
 ```
 
-箭头从依赖的一方指向它依赖的一方。图中只画相邻的依赖，每个模块可以依赖它下面的任何一个业务模块，不能依赖上面的。业务模块都使用 speed 的 HTTP 和数据库模块，图中只画出由 `host` 装配。`external` 是唯一访问 GitHub 和 git 的模块（REQ-operations-005）；其子包 `internal/external/github/rest` 是供合并列车使用的共享读写客户端，凭据和脱敏仍由 `external` 统一提供，当前尚未接入 `train` 模块。`reconcile` 只读取 skill 的规则文件，服务的代码不依赖 skill。`testing` 用虚线，表示只在测试中装配。
+箭头从依赖的一方指向它依赖的一方。图中只画相邻的依赖，每个模块可以依赖它下面的任何一个业务模块，不能依赖上面的。业务模块都使用 speed 的 HTTP 和数据库模块，图中只画出由 `host` 装配。`external` 是唯一在本机执行 git 命令、访问项目克隆和提供共享 GitHub 客户端的模块；`train` 通过 `external` 做段校验与差异读取，并复用共享 GitHub REST 客户端读写 GitHub。`train` 的检查请求、落地和清理会写 GitHub，其余模块对 GitHub 只读。`reconcile` 只读取 skill 的规则文件，服务的代码不依赖 skill。`testing` 用虚线，表示只在测试中装配。
 
 `telemetry` 在 `ledger` 之上：它调用 `ledger` 读 agent 归属，调用 `session` 认出会话，被 `dashboard` 和 `stats` 调用，与 `notify` 和 `reconcile` 互不调用。`stats` 只被 `host` 调用，读取 `reconcile`、`ledger`、`telemetry`、`session` 和 `external`，与 `dashboard` 和 `notify` 互不调用；它从 `reconcile` 只读冲突的异常是否说明过原因。`host` 按依赖把 `telemetry` 排在 `ledger` 之后启动，`stats` 排在 `reconcile` 之后，这只是启动的次序，不是调用。
 
@@ -121,21 +124,19 @@ graph TD
         browser["浏览器"] -->|HTTP，只读| service
         cli["devflow 命令行"] -->|HTTP，登记项目、只读的统计| service
         service --> data[("数据目录：数据库、日志")]
-        service -->|读取，抓取目标分支| clones["本机的克隆和 worktree"]
+        service -->|读取，抓取目标分支；落地写入| clones["本机的克隆和 worktree"]
         service -->|只读| rules["skill 的 rules.yaml"]
         sessions -->|提交、分支、worktree| clones
-        sessions -->|提交合并段| train["merge-train"]
     end
-    service -->|只读| github["GitHub"]
+    service -->|读；检查请求、落地与清理写| github["GitHub"]
     sessions -->|issue、评论、PR| github
-    train -->|落地| github
 ```
 
 一台机器只有一个服务进程，管理全部已登记的项目（REQ-operations-001、REQ-operations-002）。服务由操作系统托管，不随会话退出（REQ-operations-003）。运行期间数据库只由服务进程打开，命令行登记项目时调用服务的接口。
 
-服务直接使用项目在本机的克隆，不另存仓库。本地的分支、worktree 和没有推送的提交从克隆里读；目标分支在远端有变化时，用 `git fetch` 抓取这一个分支，再判断合并段有没有落地。服务不创建提交，不改动分支和工作区，见 [external](modules/design-external.md#读取远端)。
+服务直接使用项目在本机的克隆，不另存仓库。本地的分支、worktree 和没有推送的提交从克隆里读；目标分支在远端有变化时，用 `git fetch` 抓取这一个分支，再判断合并段有没有落地。服务在本机克隆里不创建提交，不改动分支和工作区；合并列车落地只通过 GitHub API 更新目标引用、检查请求和合并段分支，见 [external](modules/design-external.md#读取远端)。
 
-服务与 merge-train（[REF-merge-train](../references.md)）互不调用，也互不知道对方。合并段由会话提交给 merge-train，再由会话登记上车。
+合并列车已并入 devflow 服务：同一个进程、同一个 SQLite 数据库和同一个 MCP 服务（`devflow`）承载记账、通知、对账和合并列车，所有 train 工具以 `mcp__devflow__train_*` 提供。合并段的提交、检查和落地由服务内的 `train` 模块配合共享 GitHub 客户端完成；会话仍通过工具提交合并段并登记上车。旧 merge-train 服务和独立配置不再使用。
 
 ## 模块间调用关系
 
@@ -378,7 +379,7 @@ flowchart LR
 ## 架构不变量
 
 1. 依赖只从上往下：`host`、`dashboard`、`stats`、`reconcile`、`notify`、`telemetry`、`ledger`、`session`、`external`。`telemetry` 只调用 `ledger` 和 `session`，只被 `dashboard` 和 `stats` 调用；`stats` 只被 `host` 调用。下层不调用上层。
-2. 服务对 GitHub 只读。在用户的 git 仓库里只读取和抓取目标分支，不创建提交，不改动分支和工作区。
+2. 服务默认对 GitHub 只读；合并列车的检查请求、落地和清理会写 GitHub 的分支、检查和引用。在用户的 git 仓库里只读取和抓取目标分支，不创建提交，不改动分支和工作区。
 3. 只有 `external` 访问 GitHub 和 git。
 4. 一张表只有一个模块写入。
 5. 当前状态、是否已结束和依赖是否满足不保存，只由 `ledger` 从事件推导。
