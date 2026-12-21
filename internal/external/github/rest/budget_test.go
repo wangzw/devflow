@@ -260,6 +260,8 @@ func TestPurposeForMethodTiers(t *testing.T) {
 		"RequiredChecks":     judgment,
 		"Runners":            discovery,
 		"InProgressJobs":     discovery,
+		"WorkflowRunAttempt": discovery,
+		"CompareCommits":     judgment,
 	}
 	for method, want := range cases {
 		if got := purposeForMethod(method); got != want {
@@ -512,5 +514,186 @@ func TestBudgetConcurrentAcquireRespectsTickLimit(t *testing.T) {
 	}
 	if after.count() != 0 {
 		t.Fatalf("After called %d times, want 0", after.count())
+	}
+}
+
+// TestBudgetNilTickDisablesTickLimit checks that a nil tick counter imposes no
+// per-tick limit while quota reserve and token rules still apply.
+func TestBudgetNilTickDisablesTickLimit(t *testing.T) {
+	clk := newFakeClock()
+	after := newFakeAfter()
+	g := newGate(Budget{limit: 1000, reserve: 10}, clk.Now, after.After)
+
+	for i := 0; i < 100; i++ {
+		if err := g.acquire(context.Background(), judgment, nil); err != nil {
+			t.Fatalf("judgment %d with nil tick error = %v, want nil", i+1, err)
+		}
+	}
+	if g.tokens != 900 {
+		t.Fatalf("tokens after 100 judgments = %v, want 900", g.tokens)
+	}
+	if err := g.acquire(context.Background(), discovery, nil); err != nil {
+		t.Fatalf("discovery with nil tick error = %v, want nil", err)
+	}
+	if g.tokens != 899 {
+		t.Fatalf("tokens after discovery = %v, want 899", g.tokens)
+	}
+	if err := g.acquire(context.Background(), write, nil); err != nil {
+		t.Fatalf("write with nil tick error = %v, want nil", err)
+	}
+	if g.tokens != 898 {
+		t.Fatalf("tokens after write = %v, want 898", g.tokens)
+	}
+	if err := g.acquire(context.Background(), emergency, nil); err != nil {
+		t.Fatalf("emergency with nil tick error = %v, want nil", err)
+	}
+	if g.tokens != 897 {
+		t.Fatalf("tokens after emergency = %v, want 897", g.tokens)
+	}
+
+	reserved := newGate(Budget{limit: 1000, reserve: 10}, clk.Now, after.After)
+	h := http.Header{}
+	h.Set("X-RateLimit-Limit", "1000")
+	h.Set("X-RateLimit-Remaining", "10")
+	reserved.observe(http.StatusOK, h, clk.Now())
+	if err := reserved.acquire(context.Background(), judgment, nil); !errors.Is(err, errBudgetExhausted) {
+		t.Fatalf("judgment at reserve with nil tick error = %v, want errBudgetExhausted", err)
+	}
+	if after.count() != 0 {
+		t.Fatalf("After called %d times, want 0", after.count())
+	}
+}
+
+// TestAdmissionWaiterPrioritySelection checks scarce and probe selection order
+// across every purpose tier and FIFO order otherwise.
+func TestAdmissionWaiterPrioritySelection(t *testing.T) {
+	clk := newFakeClock()
+	after := newFakeAfter()
+	g := newGate(Budget{}, clk.Now, after.After)
+
+	discoveryWaiter := &waiter{seq: 0, purpose: discovery}
+	judgmentWaiter := &waiter{seq: 1, purpose: judgment}
+	writeWaiter := &waiter{seq: 2, purpose: write}
+	emergencyWaiter := &waiter{seq: 3, purpose: emergency}
+	remaining := []*waiter{judgmentWaiter, discoveryWaiter, emergencyWaiter, writeWaiter}
+	order := []*waiter{emergencyWaiter, writeWaiter, judgmentWaiter, discoveryWaiter}
+
+	for _, probe := range []bool{false, true} {
+		queued := append([]*waiter(nil), remaining...)
+		for _, want := range order {
+			g.waiters = queued
+			if probe {
+				g.tokens = 5000
+			} else {
+				g.tokens = 1
+			}
+			if got := g.selectWaiterLocked(probe); got != want {
+				t.Fatalf("probe=%v selectWaiter = %+v, want %+v", probe, got, want)
+			}
+			next := queued[:0]
+			for _, w := range queued {
+				if w != want {
+					next = append(next, w)
+				}
+			}
+			queued = next
+		}
+	}
+
+	g.waiters = remaining
+	g.tokens = 5000
+	if got := g.selectWaiterLocked(false); got != discoveryWaiter {
+		t.Fatalf("non-scarce selectWaiter = %+v, want earliest FIFO waiter", got)
+	}
+
+	g.waiters = []*waiter{
+		{seq: 5, purpose: write},
+		{seq: 4, purpose: write},
+	}
+	g.tokens = 1
+	if got := g.selectWaiterLocked(false); got != g.waiters[1] {
+		t.Fatalf("same-priority scarce selectWaiter = %+v, want lower sequence waiter", got)
+	}
+	if after.count() != 0 {
+		t.Fatalf("After called %d times, want 0", after.count())
+	}
+}
+
+// TestAdmissionProbeSelectsHighestPriorityWaiter checks that a pending backoff
+// probe admits the highest-priority queued waiter and leaves the rest queued
+// until the probe succeeds.
+func TestAdmissionProbeSelectsHighestPriorityWaiter(t *testing.T) {
+	clk := newFakeClock()
+	after := newFakeAfter()
+	g := newGate(Budget{limit: 5000, reserve: 500}, clk.Now, after.After)
+	g.mu.Lock()
+	g.jitter = func(limit time.Duration) time.Duration { return limit }
+	g.mu.Unlock()
+	g.recordTransportError()
+
+	type pendingAcquire struct {
+		label   string
+		purpose requestPurpose
+		tick    *tickCounter
+		ch      chan error
+	}
+	items := []pendingAcquire{
+		{label: "discovery", purpose: discovery, tick: newTickCounter(64), ch: make(chan error, 1)},
+		{label: "judgment", purpose: judgment, tick: newTickCounter(64), ch: make(chan error, 1)},
+		{label: "write", purpose: write, tick: newTickCounter(64), ch: make(chan error, 1)},
+		{label: "emergency", purpose: emergency, tick: newTickCounter(64), ch: make(chan error, 1)},
+	}
+	for i := range items {
+		go func(item pendingAcquire) {
+			item.ch <- g.acquire(context.Background(), item.purpose, item.tick)
+		}(items[i])
+	}
+	calls := make([]*fakeAfterCall, len(items))
+	for i := range calls {
+		calls[i] = after.next(t)
+		if calls[i].d != time.Second {
+			t.Fatalf("waiter %d After duration = %v, want 1s", i, calls[i].d)
+		}
+	}
+	waitForWaiters(t, g, len(items))
+	clk.Advance(time.Second)
+	for _, call := range calls {
+		call.fire(clk.Now())
+	}
+
+	if err := recvErr(t, items[3].ch); err != nil {
+		t.Fatalf("emergency probe acquire error = %v, want nil", err)
+	}
+	for i := 0; i < 3; i++ {
+		select {
+		case err := <-items[i].ch:
+			t.Fatalf("%s acquire returned while probe in flight: %v", items[i].label, err)
+		default:
+		}
+	}
+	g.mu.Lock()
+	probe := g.probeInFlight
+	remaining := len(g.waiters)
+	g.mu.Unlock()
+	if !probe || remaining != 3 {
+		t.Fatalf("after probe admission: probeInFlight=%v waiters=%d, want true, 3", probe, remaining)
+	}
+
+	g.recordSuccess()
+	for i := 0; i < 3; i++ {
+		if err := recvErr(t, items[i].ch); err != nil {
+			t.Fatalf("%s acquire after probe success error = %v, want nil", items[i].label, err)
+		}
+	}
+	if got := items[0].tick.count(); got != 0 {
+		t.Fatalf("discovery tick count = %d, want 0", got)
+	}
+	for _, item := range items[1:] {
+		if got := item.tick.count(); got != 1 {
+			t.Fatalf("%s tick count = %d, want 1", item.label, got)
+		}
+	}
+	if after.count() != len(items) {
+		t.Fatalf("After called %d times, want %d", after.count(), len(items))
 	}
 }

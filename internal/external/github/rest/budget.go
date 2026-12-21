@@ -26,6 +26,9 @@ type Budget struct {
 	backoffMax time.Duration
 }
 
+// requestPurpose orders requests from optional discovery reads to emergency
+// writes. Higher values are admitted first while resources are scarce or a
+// backoff probe is pending.
 type requestPurpose int
 
 const (
@@ -37,6 +40,8 @@ const (
 
 var errBudgetExhausted = errors.New("request budget exhausted")
 
+// tickCounter bounds judgment requests per view within one tick. A nil
+// *tickCounter disables tick accounting.
 type tickCounter struct {
 	mu      sync.Mutex
 	perTick int
