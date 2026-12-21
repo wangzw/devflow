@@ -1,9 +1,15 @@
 package rest
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
+
+	"github.com/wangzw/devflow/internal/clock"
 )
 
 type factory struct {
@@ -16,6 +22,8 @@ type factory struct {
 	httpClient           *http.Client
 	noRedirectClient     *http.Client
 	tokens               TokenSource
+	gh                   string
+	clock                clock.Clock
 	now                  func() time.Time
 	after                func(time.Duration) <-chan time.Time
 	requestTimeout       time.Duration
@@ -52,6 +60,8 @@ func New(cfg Config) (Factory, error) {
 		userAgent:            resolved.userAgent,
 		httpClient:           resolved.httpClient,
 		tokens:               resolved.tokenSource,
+		gh:                   resolved.gh,
+		clock:                resolved.clock,
 		now:                  resolved.now,
 		after:                resolved.after,
 		requestTimeout:       resolved.requestTimeout,
@@ -73,6 +83,89 @@ func (f *factory) View(target string) Client {
 		target:  target,
 		tick:    newTickCounter(f.gate.perTick),
 	}
+}
+
+// Token returns the current GitHub token from the configured credential
+// source. Caller-ended contexts preserve context.Cause; real credential
+// failures and empty tokens are reported as *Error{Kind: Auth}.
+func (f *factory) Token(ctx context.Context) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	token, err := f.tokens.Token(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", callerEndedError(ctx)
+		}
+		return "", credentialError(ctx, err)
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		if ctx.Err() != nil {
+			return "", callerEndedError(ctx)
+		}
+		return "", &Error{Kind: Auth, Message: "GitHub token unavailable"}
+	}
+	return token, nil
+}
+
+// Authenticate verifies that credentials are available. A TokenRefresher is
+// refreshed; other sources are verified through Token.
+func (f *factory) Authenticate(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return callerEndedError(ctx)
+	}
+	if refresher, ok := f.tokens.(TokenRefresher); ok {
+		_, err := refresher.Refresh(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return callerEndedError(ctx)
+			}
+			return credentialError(ctx, err)
+		}
+		if ctx.Err() != nil {
+			return callerEndedError(ctx)
+		}
+		return nil
+	}
+	_, err := f.Token(ctx)
+	return err
+}
+
+const callerEndedCredentialPrefix = "caller ended before GitHub login credentials were obtained"
+
+func credentialError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return callerEndedError(ctx)
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		strings.HasPrefix(err.Error(), callerEndedCredentialPrefix) {
+		if strings.HasPrefix(err.Error(), callerEndedCredentialPrefix) {
+			return err
+		}
+		return fmt.Errorf("%s: %w", callerEndedCredentialPrefix, err)
+	}
+	var apiErr *Error
+	if errors.As(err, &apiErr) && apiErr != nil && apiErr.Kind == Auth {
+		return apiErr
+	}
+	return &Error{Kind: Auth, Message: "GitHub token unavailable"}
+}
+
+// Token returns the current GitHub token; see factory.Token.
+func (v *clientView) Token(ctx context.Context) (string, error) {
+	return v.factory.Token(ctx)
+}
+
+// Authenticate verifies that credentials are available; see factory.Authenticate.
+func (v *clientView) Authenticate(ctx context.Context) error {
+	return v.factory.Authenticate(ctx)
 }
 
 var (

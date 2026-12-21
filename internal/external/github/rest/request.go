@@ -33,23 +33,7 @@ func purposeForMethod(method string) requestPurpose {
 }
 
 func (v *clientView) token(ctx context.Context) (string, error) {
-	token, err := v.factory.tokens.Token(ctx)
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return "", err
-		}
-		if ctx != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return "", ctxErr
-			}
-		}
-		return "", &Error{Kind: Auth, Message: "GitHub token unavailable"}
-	}
-	token = strings.TrimSpace(token)
-	if token == "" {
-		return "", &Error{Kind: Auth, Message: "GitHub token unavailable"}
-	}
-	return token, nil
+	return v.factory.Token(ctx)
 }
 
 func (v *clientView) acquire(ctx context.Context, method string) (*waiter, error) {
