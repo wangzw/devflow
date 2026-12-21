@@ -233,12 +233,84 @@ type pageSectionWithCollapse struct {
 	Count       string `json:"count"`
 }
 
+func pageStatsCompact(value int64) string {
+	if value < 1000 {
+		return strconv.FormatInt(value, 10)
+	}
+	for _, unit := range []struct {
+		size   int64
+		suffix string
+	}{
+		{1000000000, "B"},
+		{1000000, "M"},
+		{1000, "K"},
+	} {
+		if value >= unit.size {
+			tenths := (value*10 + unit.size/2) / unit.size
+			if tenths%10 == 0 {
+				return fmt.Sprintf("%d%s", tenths/10, unit.suffix)
+			}
+			return fmt.Sprintf("%d.%d%s", tenths/10, tenths%10, unit.suffix)
+		}
+	}
+	return strconv.FormatInt(value, 10)
+}
+
+func pageStatsExact(value int64) string {
+	text := strconv.FormatInt(value, 10)
+	var out strings.Builder
+	for i, digit := range text {
+		if i > 0 && (len(text)-i)%3 == 0 {
+			out.WriteByte(',')
+		}
+		out.WriteRune(digit)
+	}
+	return out.String()
+}
+
+func pageStatsDuration(seconds int64) string {
+	plural := func(count int64, unit string) string {
+		if count == 1 {
+			return fmt.Sprintf("%d %s", count, unit)
+		}
+		return fmt.Sprintf("%d %ss", count, unit)
+	}
+	switch {
+	case seconds < 60:
+		return "under 1 minute"
+	case seconds < 3600:
+		return plural(seconds/60, "minute")
+	case seconds < 86400:
+		hours := seconds / 3600
+		minutes := (seconds % 3600) / 60
+		if minutes == 0 {
+			return plural(hours, "hour")
+		}
+		return plural(hours, "hour") + " " + plural(minutes, "minute")
+	default:
+		days := seconds / 86400
+		hours := (seconds % 86400) / 3600
+		if hours == 0 {
+			return plural(days, "day")
+		}
+		return plural(days, "day") + " " + plural(hours, "hour")
+	}
+}
+
+func pageStatsKeyCard(t *testing.T, ctx context.Context, project, card, selector string) string {
+	t.Helper()
+	article := fmt.Sprintf(`#stats article.item.stats[data-project=%s]`, pageJS(project))
+	return strings.TrimSpace(pageText(t, ctx, fmt.Sprintf(`%s .key-card[data-card=%s] %s`, article, pageJS(card), selector)))
+}
+
 // TestPageSectionOrder checks REQ-dashboard-005 and REQ-dashboard-019: with
 // real data, the page shows the seven sections in the required order, Needs
 // you has no anomaly cards while Agent anomalies shows them, and Decisions
 // shows the newest decision first with its source and correction.
 func TestPageSectionOrder(t *testing.T) {
 	h := pageStartHarness(t)
+	h.Register(pageOtherProject)
+	h.Settle()
 	architect := h.Session(pageProject, "architect-a")
 	engineer := h.Session(pageProject, "engineer-1")
 
@@ -303,6 +375,7 @@ func TestPageSectionOrder(t *testing.T) {
 	pageRecordEvents(t, architect, "completed", []int64{finished}, nil)
 	waitsInsertAnomaly(t, h, pageProject, "wait-overdue", h.Clock().Now())
 	h.Settle()
+	pageStats := dataGetDashboard(t, h.URL(), pageProject)
 
 	ctx := browser.New(t, browser.WithManualTimers())
 	pageSetBrowserTimezone(t, ctx, pageBrowserTimezone)
@@ -585,6 +658,287 @@ func TestPageSectionOrder(t *testing.T) {
 		pageJS(userSelector+` dt`),
 	)); !visible {
 		t.Error("page: expanded sections do not show their waiting, anomaly and decision content")
+	}
+
+	if len(pageStats.Stats) != 1 || pageStats.Stats[0].Project != pageProject {
+		t.Fatalf("page: statistics = %+v, want only %s", pageStats.Stats, pageProject)
+	}
+	stats := pageStats.Stats[0]
+	if len(stats.Outcomes.Trend) != 30 {
+		t.Fatalf("page: outcome trend has %d dates, want 30", len(stats.Outcomes.Trend))
+	}
+	firstDate := stats.Outcomes.Trend[0].Date
+	lastDate := stats.Outcomes.Trend[len(stats.Outcomes.Trend)-1].Date
+	wantWindow := fmt.Sprintf("Window: %s to %s (last 30 local calendar days)", firstDate, lastDate)
+	wantRange := fmt.Sprintf("Date range: %s to %s", firstDate, lastDate)
+	statsArticle := fmt.Sprintf(`#stats article.item.stats[data-project=%s]`, pageJS(pageProject))
+	if got := strings.TrimSpace(pageText(t, ctx, statsArticle+" .stats-project")); got != pageProject {
+		t.Errorf("page: statistics project = %q, want %q", got, pageProject)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, statsArticle+" .stats-window")); got != wantWindow {
+		t.Errorf("page: statistics window = %q, want %q", got, wantWindow)
+	}
+	times := "times"
+	if stats.Returned.Count == 1 {
+		times = "time"
+	}
+	cardChecks := []struct {
+		card     string
+		selector string
+		want     string
+	}{
+		{"returns", ".stat-label", "Returns"},
+		{"returns", ".stat-value", fmt.Sprintf("%d %s", stats.Returned.Count, times)},
+		{"returns", ".stat-meta", "Last 30 days"},
+		{"ci-duration", ".stat-label", "CI duration"},
+		{"tokens", ".stat-label", "Token usage"},
+		{"tokens", ".stat-value", fmt.Sprintf("%s tokens", pageStatsCompact(stats.Tokens.Sum))},
+		{"tokens", ".stat-meta", fmt.Sprintf("Exact: %s tokens", pageStatsExact(stats.Tokens.Sum))},
+		{"units-finished", ".stat-label", "Units finished"},
+		{"units-finished", ".stat-value", strconv.Itoa(stats.Outcomes.UnitsLanded + stats.Outcomes.UnitsCompleted)},
+		{"units-finished", ".stat-meta", fmt.Sprintf("%d landed · %d completed",
+			stats.Outcomes.UnitsLanded, stats.Outcomes.UnitsCompleted)},
+	}
+	if stats.CI.Count == 0 || stats.CI.MedianSeconds == nil {
+		cardChecks = append(cardChecks,
+			struct{ card, selector, want string }{"ci-duration", ".stat-value", "None"},
+			struct{ card, selector, want string }{"ci-duration", ".stat-meta", "No CI records in the last 30 days"},
+		)
+	} else {
+		runs := "runs"
+		if stats.CI.Count == 1 {
+			runs = "run"
+		}
+		cardChecks = append(cardChecks,
+			struct{ card, selector, want string }{"ci-duration", ".stat-value", "median " + pageStatsDuration(*stats.CI.MedianSeconds)},
+			struct{ card, selector, want string }{"ci-duration", ".stat-meta", fmt.Sprintf("%d %s", stats.CI.Count, runs)},
+		)
+	}
+	for _, want := range cardChecks {
+		if got := pageStatsKeyCard(t, ctx, pageProject, want.card, want.selector); got != want.want {
+			t.Errorf("page: key card %s %s = %q, want %q", want.card, want.selector, got, want.want)
+		}
+	}
+	method := pageEval[struct {
+		Present bool   `json:"present"`
+		Open    bool   `json:"open"`
+		Summary string `json:"summary"`
+		Key     string `json:"key"`
+	}](t, ctx, fmt.Sprintf(`(() => {
+		const details = document.querySelector(%s);
+		const summary = details ? details.querySelector(":scope > summary") : null;
+		return {
+			present: Boolean(details),
+			open: Boolean(details && details.open),
+			summary: summary ? summary.textContent : "",
+			key: details ? (details.dataset.key || "") : "",
+		};
+	})()`, pageJS(statsArticle+" details.stats-method")))
+	if !method.Present || method.Open || method.Summary != "How these numbers are counted" ||
+		method.Key != "stats-method:"+pageProject {
+		t.Errorf("page: statistics method details = %+v", method)
+	}
+	groupTitles := pageEval[[]string](t, ctx, fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).map((el) => el.querySelector(":scope > h4")?.textContent || "")`,
+		pageJS(statsArticle+" > .stat-group")))
+	if !slices.Equal(groupTitles, []string{"Key numbers", "Cycle time", "Flow and quality", "Token usage"}) {
+		t.Errorf("page: statistics group headings = %v", groupTitles)
+	}
+	kindNames := map[string]string{"task": "Task", "unit": "Unit", "work-item": "Work item"}
+	hasPhaseCharts := false
+	for _, phase := range stats.Phases {
+		if len(phase.Trend) > 0 {
+			hasPhaseCharts = true
+			break
+		}
+	}
+	wantTitles := []string{
+		"Phase duration", "CI duration", "Units landed", "Units completed",
+		"Work items completed", "Tasks completed", "Returns",
+		"Token usage by day", "Token usage by class",
+	}
+	wantChartCount := 9
+	if len(stats.Phases) > 0 && hasPhaseCharts {
+		wantChartCount += len(stats.Phases)
+		for _, phase := range stats.Phases {
+			kind := kindNames[phase.Kind]
+			if kind == "" {
+				kind = phase.Kind
+			}
+			wantTitles = append(wantTitles, fmt.Sprintf("Time for %s (%s → %s)", kind, phase.FromLabel, phase.ToLabel))
+		}
+	}
+	renderedTitles := pageEval[[]string](t, ctx, fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).map((node) => node.textContent || "")`,
+		pageJS(statsArticle+" .stat-chart .chart-title")))
+	if len(renderedTitles) != wantChartCount || len(renderedTitles) != len(wantTitles) {
+		t.Fatalf("page: chart titles = %v, want %d titles %v", renderedTitles, wantChartCount, wantTitles)
+	}
+	for _, want := range wantTitles {
+		if !slices.Contains(renderedTitles, want) {
+			t.Errorf("page: chart titles = %v, missing %q", renderedTitles, want)
+		}
+	}
+	type pageChartInfo struct {
+		Key        string `json:"key"`
+		Title      string `json:"title"`
+		Unit       string `json:"unit"`
+		Current    string `json:"current"`
+		Range      string `json:"range"`
+		Label      string `json:"label"`
+		DetailsKey string `json:"detailsKey"`
+		Summary    string `json:"summary"`
+		Open       bool   `json:"open"`
+		Caption    string `json:"caption"`
+	}
+	charts := pageEval[[]pageChartInfo](t, ctx, fmt.Sprintf(`Array.from(document.querySelectorAll(%s)).map((fig) => {
+		const plot = fig.querySelector(".chart-plot");
+		const details = fig.querySelector(":scope > details.trend-details");
+		const summary = details ? details.querySelector(":scope > summary") : null;
+		const caption = details ? details.querySelector("caption") : null;
+		return {
+			key: fig.dataset.chartKey || "",
+			title: fig.querySelector(".chart-title")?.textContent || "",
+			unit: fig.querySelector(".chart-unit")?.textContent || "",
+			current: fig.querySelector(".chart-current")?.textContent || "",
+			range: fig.querySelector(".chart-range")?.textContent || "",
+			label: plot ? (plot.getAttribute("aria-label") || "") : "",
+			detailsKey: details ? (details.dataset.key || "") : "",
+			summary: summary ? (summary.textContent || "") : "",
+			open: Boolean(details && details.open),
+			caption: caption ? (caption.textContent || "") : "",
+		};
+	})`, pageJS(statsArticle+" .stat-chart")))
+	if len(charts) != wantChartCount {
+		t.Fatalf("page: statistic charts = %d, want %d", len(charts), wantChartCount)
+	}
+	keys := make(map[string]bool, len(charts))
+	for _, chart := range charts {
+		if chart.Key == "" || chart.Title == "" || chart.Unit == "" || chart.Current == "" || chart.Range != wantRange {
+			t.Errorf("page: chart headings = %+v, want title, unit, current and %q", chart, wantRange)
+		}
+		for _, part := range []string{chart.Title, chart.Unit, chart.Current, chart.Range} {
+			if !strings.Contains(chart.Label, part) {
+				t.Errorf("page: chart %q aria-label = %q, should contain %q", chart.Key, chart.Label, part)
+			}
+		}
+		if chart.DetailsKey != chart.Key || chart.Summary != "Data table" || chart.Open || chart.Caption != chart.Title {
+			t.Errorf("page: chart %q data table = key %q summary %q open %v caption %q",
+				chart.Key, chart.DetailsKey, chart.Summary, chart.Open, chart.Caption)
+		}
+		if keys[chart.Key] {
+			t.Errorf("page: duplicate chart key %q", chart.Key)
+		}
+		keys[chart.Key] = true
+	}
+	if got := pageEval[int](t, ctx, fmt.Sprintf(
+		`document.querySelectorAll(%s).length`,
+		pageJS(statsArticle+" .stat-chart > details.trend-details"))); got != wantChartCount {
+		t.Errorf("page: data tables = %d, want %d", got, wantChartCount)
+	}
+	if got := pageEval[int](t, ctx, fmt.Sprintf(
+		`document.querySelectorAll(%s).length`,
+		pageJS(statsArticle+" .stat-chart > details.trend-details[open]"))); got != 0 {
+		t.Errorf("page: open data tables by default = %d, want 0", got)
+	}
+	summaries := pageEval[[]string](t, ctx, fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).map((node) => node.textContent || "")`,
+		pageJS(statsArticle+" .stat-chart > details.trend-details > summary")))
+	for i, summary := range summaries {
+		if summary != "Data table" {
+			t.Errorf("page: data table %d summary = %q, want Data table", i, summary)
+		}
+	}
+	captions := pageEval[[]string](t, ctx, fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).map((node) => node.textContent || "")`,
+		pageJS(statsArticle+" .stat-chart > details.trend-details caption")))
+	if !slices.Equal(captions, renderedTitles) {
+		t.Errorf("page: data table captions = %v, want chart titles %v", captions, renderedTitles)
+	}
+	plotState := pageEval[struct {
+		Count int  `json:"count"`
+		Ok    bool `json:"ok"`
+		Keys  int  `json:"keys"`
+	}](t, ctx, fmt.Sprintf(`(() => {
+		const plots = Array.from(document.querySelectorAll(%s));
+		return {
+			count: plots.length,
+			ok: plots.every((plot) => {
+				const fig = plot.closest(".stat-chart");
+				return plot.getAttribute("tabindex") === "0" && plot.getAttribute("role") === "img" &&
+					(plot.getAttribute("aria-label") || "").length > 0 &&
+					fig && plot.dataset.focusKey === "chart-plot:" + (fig.dataset.chartKey || "");
+			}),
+			keys: new Set(plots.map((plot) => plot.dataset.focusKey || "")).size,
+		};
+	})()`, pageJS(statsArticle+" .stat-chart .chart-plot")))
+	if plotState.Count != wantChartCount || !plotState.Ok || plotState.Keys != wantChartCount {
+		t.Errorf("page: chart plots = %+v, want %d focusable uniquely keyed plots", plotState, wantChartCount)
+	}
+	if got := pageEval[int](t, ctx, fmt.Sprintf(
+		`document.querySelectorAll(%s).length`,
+		pageJS(statsArticle+" .stat-chart [style]"))); got != 0 {
+		t.Errorf("page: inline style attributes in charts = %d, want 0", got)
+	}
+	if got := pageEval[int](t, ctx, fmt.Sprintf(
+		`document.querySelectorAll(%s).length`,
+		pageJS(statsArticle+" .phases .tile, "+statsArticle+" .phase.tile"))); got != 0 {
+		t.Errorf("page: old phase tiles = %d, want 0", got)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, statsArticle+" .reported-content h4")); got != "Reported content" {
+		t.Errorf("page: reported content heading = %q", got)
+	}
+	reportedLabels := pageEval[[]string](t, ctx, fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).map((node) => (node.textContent || "").trim())`,
+		pageJS(statsArticle+" .reported-content dt")))
+	if !slices.Equal(reportedLabels, []string{"Required", "Missing", "Mismatched", "Corrected"}) {
+		t.Errorf("page: reported content labels = %v", reportedLabels)
+	}
+	if got := pageEval[int](t, ctx, fmt.Sprintf(
+		`document.querySelectorAll(%s).length`,
+		pageJS(statsArticle+" .reported-content svg, "+statsArticle+" .reported-content canvas, "+
+			statsArticle+" .reported-content .chart, "+statsArticle+" .reported-content .stat-chart"))); got != 0 {
+		t.Errorf("page: reported content charts or graphics = %d, want 0", got)
+	}
+	if got := pageEval[int](t, ctx, `document.querySelectorAll('#stats > .section-toggle, #stats [data-section-body][hidden]').length`); got != 0 {
+		t.Errorf("page: statistics collapse controls = %d, want 0", got)
+	}
+
+	pageNavigate(t, ctx, h.URL()+"/?project="+url.QueryEscape(pageProject))
+	pageWaitStatus(t, ctx, 10*time.Second, "ok")
+	filteredProjects := pageEval[[]string](t, ctx,
+		`Array.from(document.querySelectorAll("#stats article.item.stats")).map((node) => node.dataset.project || "")`)
+	if !slices.Equal(filteredProjects, []string{pageProject}) {
+		t.Errorf("page: filtered statistics projects = %v, want [%s]", filteredProjects, pageProject)
+	}
+	if got := pageStatsKeyCard(t, ctx, pageProject, "units-finished", ".stat-value"); got != strconv.Itoa(stats.Outcomes.UnitsLanded+stats.Outcomes.UnitsCompleted) {
+		t.Errorf("page: filtered units finished = %q, want %d", got, stats.Outcomes.UnitsLanded+stats.Outcomes.UnitsCompleted)
+	}
+
+	pageNavigate(t, ctx, h.URL()+"/?project="+url.QueryEscape(pageOtherProject))
+	pageWaitStatus(t, ctx, 10*time.Second, "ok")
+	otherProjects := pageEval[[]string](t, ctx,
+		`Array.from(document.querySelectorAll("#stats article.item.stats")).map((node) => node.dataset.project || "")`)
+	if !slices.Equal(otherProjects, []string{pageOtherProject}) {
+		t.Errorf("page: other project statistics = %v, want [%s]", otherProjects, pageOtherProject)
+	}
+	for _, want := range []struct{ card, selector, want string }{
+		{"returns", ".stat-value", "0 times"},
+		{"ci-duration", ".stat-value", "None"},
+		{"ci-duration", ".stat-meta", "No CI records in the last 30 days"},
+		{"tokens", ".stat-value", "0 tokens"},
+		{"units-finished", ".stat-value", "0"},
+		{"units-finished", ".stat-meta", "0 landed · 0 completed"},
+	} {
+		if got := pageStatsKeyCard(t, ctx, pageOtherProject, want.card, want.selector); got != want.want {
+			t.Errorf("page: other project key card %s %s = %q, want %q", want.card, want.selector, got, want.want)
+		}
+	}
+	otherArticle := fmt.Sprintf(`#stats article.item.stats[data-project=%s]`, pageJS(pageOtherProject))
+	if got := pageEval[int](t, ctx, fmt.Sprintf(
+		`document.querySelectorAll(%s).length`,
+		pageJS(otherArticle+" .stat-chart > details.trend-details[open]"))); got != 0 {
+		t.Errorf("page: other project open data tables = %d, want 0", got)
 	}
 }
 

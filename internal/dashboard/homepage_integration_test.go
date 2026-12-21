@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
 )
 
 func homepageIntegrationExtraUnit(id int, project, status string) map[string]any {
@@ -77,6 +78,21 @@ func homepageIntegrationMutatedWalkthrough(t *testing.T, now, question string, e
 		units = append(units, homepageIntegrationExtraUnit(41, "example/app", "Mystery"))
 		active["units"] = units
 	}
+	statsEntries := doc["stats"].([]any)
+	stat := statsEntries[0].(map[string]any)
+	tokens := stat["tokens"].(map[string]any)
+	tokens["sum"] = float64(150000)
+	tokens["input"] = float64(80000)
+	tokens["output"] = float64(25000)
+	tokens["cache_read"] = float64(30000)
+	tokens["cache_creation"] = float64(15000)
+	trend := tokens["trend"].([]any)
+	lastPoint := trend[len(trend)-1].(map[string]any)
+	lastPoint["sum"] = float64(40000)
+	lastPoint["input"] = float64(20000)
+	lastPoint["output"] = float64(6000)
+	lastPoint["cache_read"] = float64(12000)
+	lastPoint["cache_creation"] = float64(2000)
 	return doc
 }
 
@@ -204,6 +220,30 @@ func homepageIntegrationClick(t *testing.T, ctx context.Context, selector string
 	if _, err := chromedp.Run(ctx, chromedp.MouseClickXY(point.X, point.Y)); err != nil {
 		t.Fatalf("mouse click on %s failed: %v", selector, err)
 	}
+}
+
+type homepageIntegrationChart struct {
+	Key        string `json:"key"`
+	Title      string `json:"title"`
+	Unit       string `json:"unit"`
+	Current    string `json:"current"`
+	RangeText  string `json:"rangeText"`
+	Label      string `json:"label"`
+	FocusKey   string `json:"focusKey"`
+	Role       string `json:"role"`
+	TabIndex   string `json:"tabIndex"`
+	DetailsKey string `json:"detailsKey"`
+	Summary    string `json:"summary"`
+	Open       bool   `json:"open"`
+	Caption    string `json:"caption"`
+}
+
+type homepageIntegrationTip struct {
+	Hidden     bool   `json:"hidden"`
+	Text       string `json:"text"`
+	Active     int    `json:"active"`
+	ActiveDate string `json:"activeDate"`
+	WithinPlot bool   `json:"withinPlot"`
 }
 
 type homepageUnitCardState struct {
@@ -921,47 +961,307 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	assertContains(t, corrected, "2026-12-16 18:40:00 UTC-07:00", "corrected decision 11")
 
 	statsArticle := `#stats article.stats[data-project="example/app"]`
+	statsText := queryText(t, ctx, statsArticle)
 	for _, want := range []string{
-		"example/app", "Time per phase", "Unit (In progress → Submitted)", "median 1 hour, 12 times",
+		"example/app", "Window: 2026-11-18 to 2026-12-17 (last 30 local calendar days)",
+		"How these numbers are counted", "Key numbers", "Cycle time", "Flow and quality", "Token usage",
+		"Returns", "3 times", "Last 30 days", "CI duration", "median 10 minutes", "20 runs",
+		"120K tokens", "Exact: 120,000 tokens", "Units finished", "3 landed · 1 completed",
+		"Phase duration", "Median time per transition", "Slowest: 2 hours (Task (In progress → Completed))",
+		"Unit (In progress → Submitted)", "median 1 hour · 12 times",
 		"Unit (Submitted → Approved)", "Unit (Submitted → Returned)",
-		"Returns", "3 times", "CI duration", "median 10 minutes, 20 times",
-		"Token usage", "120000", "Input", "60000", "Output", "20000",
-		"Cache read", "30000", "Cache creation", "10000",
+		"Units landed", "Units completed", "Work items completed", "Tasks completed", "Returns per day",
 		"Reported content", "Required", "Missing", "Mismatched", "Corrected",
+		"Token usage by day", "Token usage by class", "Total: 120K tokens (exact 120,000)",
+		"Input", "60K", "Cache read", "Output", "Cache creation", "Data table",
 	} {
-		assertContains(t, queryText(t, ctx, statsArticle), want, "Statistics")
+		assertContains(t, statsText, want, "Statistics")
 	}
-	if got := evalValue[bool](t, ctx, `(() => {
-		const trends = document.querySelector('#stats details.trends');
-		if (!trends) return false;
-		const summary = trends.querySelector(':scope > summary');
-		return trends.dataset.key === 'stats-trends:example/app' &&
-			!trends.open &&
-			Boolean(summary) &&
-			summary.textContent === 'Trends by day';
-	})()`); !got {
-		t.Error("Trends by day details missing, not collapsed, or mis-keyed")
+	if n := countNodes(t, ctx, `#stats > .section-toggle, #stats [data-section-body][hidden]`); n != 0 {
+		t.Errorf("#stats collapsed controls = %d, want 0", n)
 	}
-	chartLabels := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll('#stats .chart svg')).map((svg) => svg.getAttribute('aria-label') || '')`)
-	if len(chartLabels) != 8 {
-		t.Errorf("trend charts = %d, want 8", len(chartLabels))
+	if n := countNodes(t, ctx, `#stats .phases .tile, #stats .phase.tile`); n != 0 {
+		t.Errorf("old phase tile wall elements = %d, want 0", n)
 	}
-	for _, want := range []string{
-		"Time for Unit (In progress → Submitted)", "Time for Unit (Submitted → Approved)",
-		"Time for Unit (Submitted → Returned)", "Time for Work item (In progress → Completed)",
-		"Time for Task (In progress → Completed)", "Returns", "CI duration", "Token usage",
+	for _, want := range []struct {
+		card     string
+		selector string
+		want     string
+	}{
+		{"returns", ".stat-label", "Returns"},
+		{"returns", ".stat-value", "3 times"},
+		{"returns", ".stat-meta", "Last 30 days"},
+		{"ci-duration", ".stat-label", "CI duration"},
+		{"ci-duration", ".stat-value", "median 10 minutes"},
+		{"ci-duration", ".stat-meta", "20 runs"},
+		{"tokens", ".stat-label", "Token usage"},
+		{"tokens", ".stat-value", "120K tokens"},
+		{"tokens", ".stat-meta", "Exact: 120,000 tokens"},
+		{"units-finished", ".stat-label", "Units finished"},
+		{"units-finished", ".stat-value", "4"},
+		{"units-finished", ".stat-meta", "3 landed · 1 completed"},
 	} {
-		found := false
-		for _, label := range chartLabels {
-			if strings.Contains(label, want) {
-				found = true
-				break
+		got := queryText(t, ctx, fmt.Sprintf(`%s .key-card[data-card=%s] %s`, statsArticle, jsLiteral(want.card), want.selector))
+		if got != want.want {
+			t.Errorf("key card %s %s = %q, want %q", want.card, want.selector, got, want.want)
+		}
+	}
+	method := evalValue[struct {
+		Present bool   `json:"present"`
+		Open    bool   `json:"open"`
+		Summary string `json:"summary"`
+		Key     string `json:"key"`
+	}](t, ctx, fmt.Sprintf(`(() => {
+		const details = document.querySelector(%s);
+		const summary = details ? details.querySelector(":scope > summary") : null;
+		return {
+			present: Boolean(details),
+			open: Boolean(details && details.open),
+			summary: summary ? summary.textContent : "",
+			key: details ? (details.dataset.key || "") : "",
+		};
+	})()`, jsLiteral(statsArticle+" details.stats-method")))
+	if !method.Present || method.Open || method.Summary != "How these numbers are counted" ||
+		method.Key != "stats-method:example/app" {
+		t.Errorf("statistics method details = %+v", method)
+	}
+	groupTitles := evalValue[[]string](t, ctx, fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).map((el) => el.querySelector(":scope > h4")?.textContent || "")`,
+		jsLiteral(statsArticle+" > .stat-group")))
+	if !slices.Equal(groupTitles, []string{"Key numbers", "Cycle time", "Flow and quality", "Token usage"}) {
+		t.Errorf("statistics group headings = %v", groupTitles)
+	}
+	phaseLabels := attrTexts(t, ctx, statsArticle+" .phase-compare-plot .bar-label")
+	wantPhaseLabels := []string{
+		"Unit (In progress → Submitted)", "Unit (Submitted → Approved)",
+		"Unit (Submitted → Returned)", "Work item (In progress → Completed)",
+		"Task (In progress → Completed)",
+	}
+	if !slices.Equal(phaseLabels, wantPhaseLabels) {
+		t.Errorf("phase labels = %v, want %v", phaseLabels, wantPhaseLabels)
+	}
+	if got := attrTexts(t, ctx, statsArticle+" .phase-compare-plot .chart-group-title"); !slices.Equal(got, []string{"Unit", "Work item", "Task"}) {
+		t.Errorf("phase group titles = %v, want Unit, Work item, Task", got)
+	}
+	phaseValues := attrTexts(t, ctx, statsArticle+" .phase-compare-plot .bar-value")
+	wantPhaseValues := []string{
+		"median 1 hour · 12 times", "median 30 minutes · 8 times",
+		"median 20 minutes · 4 times", "median 15 minutes · 6 times",
+		"median 2 hours · 5 times",
+	}
+	if !slices.Equal(phaseValues, wantPhaseValues) {
+		t.Errorf("phase values = %v, want %v", phaseValues, wantPhaseValues)
+	}
+
+	titles := attrTexts(t, ctx, `#stats .stat-chart .chart-title`)
+	wantTitles := []string{
+		"Phase duration", "Time for Unit (In progress → Submitted)",
+		"Time for Unit (Submitted → Approved)", "Time for Unit (Submitted → Returned)",
+		"Time for Work item (In progress → Completed)", "Time for Task (In progress → Completed)",
+		"CI duration", "Units landed", "Units completed", "Work items completed",
+		"Tasks completed", "Returns", "Token usage by day", "Token usage by class",
+	}
+	if !slices.Equal(titles, wantTitles) {
+		t.Errorf("statistics chart titles = %v, want %v", titles, wantTitles)
+	}
+	charts := evalValue[[]homepageIntegrationChart](t, ctx, `Array.from(document.querySelectorAll("#stats .stat-chart")).map((fig) => {
+		const plot = fig.querySelector(".chart-plot");
+		const details = fig.querySelector(":scope > details.trend-details");
+		const summary = details ? details.querySelector(":scope > summary") : null;
+		const caption = details ? details.querySelector("caption") : null;
+		return {
+			key: fig.dataset.chartKey || "",
+			title: fig.querySelector(".chart-title")?.textContent || "",
+			unit: fig.querySelector(".chart-unit")?.textContent || "",
+			current: fig.querySelector(".chart-current")?.textContent || "",
+			rangeText: fig.querySelector(".chart-range")?.textContent || "",
+			label: plot ? (plot.getAttribute("aria-label") || "") : "",
+			focusKey: plot ? (plot.dataset.focusKey || "") : "",
+			role: plot ? (plot.getAttribute("role") || "") : "",
+			tabIndex: plot ? (plot.getAttribute("tabindex") || "") : "",
+			detailsKey: details ? (details.dataset.key || "") : "",
+			summary: summary ? (summary.textContent || "") : "",
+			open: Boolean(details && details.open),
+			caption: caption ? (caption.textContent || "") : "",
+		};
+	})`)
+	if len(charts) != 14 {
+		t.Fatalf("statistics charts = %d, want 14", len(charts))
+	}
+	chartByKey := make(map[string]homepageIntegrationChart, len(charts))
+	focusKeys := make(map[string]bool, len(charts))
+	for _, chart := range charts {
+		if chart.Role != "img" || chart.TabIndex != "0" || chart.FocusKey != "chart-plot:"+chart.Key {
+			t.Errorf("chart %q plot = role %q tabindex %q focus %q", chart.Key, chart.Role, chart.TabIndex, chart.FocusKey)
+		}
+		if chart.Title == "" || chart.Unit == "" || chart.Current == "" ||
+			chart.RangeText != "Date range: 2026-11-18 to 2026-12-17" {
+			t.Errorf("chart %q headings = %+v", chart.Key, chart)
+		}
+		for _, part := range []string{chart.Title, chart.Unit, chart.Current, chart.RangeText} {
+			if !strings.Contains(chart.Label, part) {
+				t.Errorf("chart %q aria-label = %q, should contain %q", chart.Key, chart.Label, part)
 			}
 		}
-		if !found {
-			t.Errorf("trend charts have no chart labeled %q: %v", want, chartLabels)
+		if chart.DetailsKey != chart.Key || chart.Summary != "Data table" || chart.Open || chart.Caption != chart.Title {
+			t.Errorf("chart %q data table = key %q summary %q open %v caption %q",
+				chart.Key, chart.DetailsKey, chart.Summary, chart.Open, chart.Caption)
+		}
+		if focusKeys[chart.FocusKey] {
+			t.Errorf("duplicate chart plot focus key %q", chart.FocusKey)
+		}
+		focusKeys[chart.FocusKey] = true
+		chartByKey[chart.Key] = chart
+	}
+	for key, want := range map[string]struct{ title, unit, current string }{
+		"chart:example/app:phase-compare": {
+			"Phase duration", "Median time per transition", "Slowest: 2 hours (Task (In progress → Completed))",
+		},
+		"chart:example/app:ci": {
+			"CI duration", "Median duration", "Latest: 9 minutes (2026-12-16)",
+		},
+		"chart:example/app:outcomes:units_landed": {
+			"Units landed", "Count per day", "Latest: 0 (2026-12-17)",
+		},
+		"chart:example/app:returned": {
+			"Returns", "Returns per day", "Latest: 0 (2026-12-17)",
+		},
+		"chart:example/app:tokens": {
+			"Token usage by day", "Tokens", "Latest: 10K tokens (exact 10,000)",
+		},
+		"chart:example/app:token-classes": {
+			"Token usage by class", "Tokens", "Total: 120K tokens (exact 120,000)",
+		},
+	} {
+		chart, ok := chartByKey[key]
+		if !ok {
+			t.Errorf("chart %q not found", key)
+			continue
+		}
+		if chart.Title != want.title || chart.Unit != want.unit || chart.Current != want.current {
+			t.Errorf("chart %q headings = %q / %q / %q, want %q / %q / %q",
+				key, chart.Title, chart.Unit, chart.Current, want.title, want.unit, want.current)
 		}
 	}
+	if got := countNodes(t, ctx, `#stats .stat-chart > details.trend-details`); got != 14 {
+		t.Errorf("data tables = %d, want 14", got)
+	}
+	if got := countNodes(t, ctx, `#stats .stat-chart > details.trend-details[open]`); got != 0 {
+		t.Errorf("open data tables by default = %d, want 0", got)
+	}
+	if got := countNodes(t, ctx, `#stats .stat-chart .table-scroll`); got != 14 {
+		t.Errorf("table scrollers = %d, want 14", got)
+	}
+	if got := countNodes(t, ctx, `#stats .stat-chart [style]`); got != 0 {
+		t.Errorf("inline style attributes in statistics charts = %d, want 0", got)
+	}
+	if got := countNodes(t, ctx, `#stats .chart-tooltip[role="tooltip"][hidden]`); got != 14 {
+		t.Errorf("hidden chart tooltips = %d, want 14", got)
+	}
+	if got := countNodes(t, ctx, `#stats details[data-key^="stats-trends:"], #stats details.trends`); got != 0 {
+		t.Errorf("old Trends by day outer details = %d, want 0", got)
+	}
+
+	reported := statsArticle + " .reported-content"
+	if got := queryText(t, ctx, reported+" h4"); got != "Reported content" {
+		t.Errorf("reported content heading = %q", got)
+	}
+	if got := countNodes(t, ctx, reported+" .reported-content-values"); got != 1 {
+		t.Errorf("reported content values list = %d, want 1", got)
+	}
+	if got := attrTexts(t, ctx, reported+" dt"); !slices.Equal(got, []string{"Required", "Missing", "Mismatched", "Corrected"}) {
+		t.Errorf("reported content labels = %v", got)
+	}
+	for i, field := range []string{"required", "missing", "mismatched", "corrected"} {
+		want := []string{"40", "3", "1", "5"}[i]
+		if got := queryText(t, ctx, fmt.Sprintf("%s dd[data-field=%s]", reported, jsLiteral(field))); got != want {
+			t.Errorf("reported content %s = %q, want %q", field, got, want)
+		}
+	}
+	if got := countNodes(t, ctx, reported+" .field.tile"); got != 4 {
+		t.Errorf("reported content tiles = %d, want 4", got)
+	}
+	if got := countNodes(t, ctx, reported+" svg, "+reported+" canvas, "+reported+" .chart, "+reported+" .stat-chart"); got != 0 {
+		t.Errorf("reported content charts or graphics = %d, want 0", got)
+	}
+
+	statsRequestCount := appFetch(t, ctx).Count
+	ciPoint := evalValue[*struct {
+		X float64 `json:"x"`
+		Y float64 `json:"y"`
+	}](t, ctx, `(() => {
+		const plot = document.querySelector('#stats [data-focus-key="chart-plot:chart:example/app:ci"]');
+		if (!plot) return null;
+		plot.scrollIntoView({ block: "center" });
+		const rect = plot.getBoundingClientRect();
+		return { x: rect.left + 4, y: rect.top + 4 };
+	})()`)
+	if ciPoint == nil {
+		t.Fatal("cannot find CI chart plot")
+	}
+	if _, err := chromedp.Run(ctx, chromedp.MouseClickXY(ciPoint.X, ciPoint.Y)); err != nil {
+		t.Fatalf("mouse click on CI chart: %v", err)
+	}
+	if got := evalValue[string](t, ctx, `document.activeElement && document.activeElement.dataset
+		? (document.activeElement.dataset.focusKey || "") : ""`); got != "chart-plot:chart:example/app:ci" {
+		t.Fatalf("focused chart after click = %q, want chart-plot:chart:example/app:ci", got)
+	}
+	readChartTip := func() homepageIntegrationTip {
+		t.Helper()
+		return evalValue[homepageIntegrationTip](t, ctx, `(() => {
+			const plot = document.querySelector('#stats [data-focus-key="chart-plot:chart:example/app:ci"]');
+			const tooltip = plot ? plot.querySelector(":scope > .chart-tooltip") : null;
+			const active = plot ? plot.querySelector('[data-point][data-active="true"]') : null;
+			const plotRect = plot ? plot.getBoundingClientRect() : null;
+			const tipRect = tooltip ? tooltip.getBoundingClientRect() : null;
+			return {
+				hidden: tooltip ? tooltip.hidden : true,
+				text: tooltip ? tooltip.textContent : "",
+				active: plot ? plot.querySelectorAll('[data-point][data-active="true"]').length : 0,
+				activeDate: active ? (active.dataset.date || "") : "",
+				withinPlot: Boolean(plotRect && tipRect && !tooltip.hidden &&
+					tipRect.left >= plotRect.left - 1 && tipRect.right <= plotRect.right + 1 &&
+					tipRect.top >= plotRect.top - 1 && tipRect.bottom <= plotRect.bottom + 1),
+			};
+		})()`)
+	}
+	pressChartKey := func(keys string) {
+		t.Helper()
+		if _, err := chromedp.Run(ctx, chromedp.KeyEvent(keys)); err != nil {
+			t.Fatalf("chart key event %q failed: %v", keys, err)
+		}
+	}
+	if initial := readChartTip(); !initial.Hidden || initial.Active != 0 || initial.Text != "" {
+		t.Errorf("initial CI tooltip = %+v, want hidden and empty", initial)
+	}
+	pressChartKey(kb.ArrowRight)
+	if firstTip := readChartTip(); firstTip.Hidden || firstTip.Active != 1 ||
+		firstTip.ActiveDate != "2026-12-15" || firstTip.Text != "2026-12-15: 10 minutes, 3 runs" ||
+		!firstTip.WithinPlot {
+		t.Errorf("CI first point tooltip = %+v", firstTip)
+	}
+	pressChartKey(kb.ArrowRight)
+	if secondTip := readChartTip(); secondTip.Hidden || secondTip.ActiveDate != "2026-12-16" ||
+		secondTip.Text != "2026-12-16: 9 minutes, 4 runs" {
+		t.Errorf("CI second point tooltip = %+v", secondTip)
+	}
+	pressChartKey(kb.End)
+	if endTip := readChartTip(); endTip.ActiveDate != "2026-12-16" {
+		t.Errorf("CI End active date = %q", endTip.ActiveDate)
+	}
+	pressChartKey(kb.ArrowLeft)
+	if leftTip := readChartTip(); leftTip.ActiveDate != "2026-12-15" {
+		t.Errorf("CI ArrowLeft active date = %q", leftTip.ActiveDate)
+	}
+	pressChartKey(kb.Home)
+	if homeTip := readChartTip(); homeTip.ActiveDate != "2026-12-15" {
+		t.Errorf("CI Home active date = %q", homeTip.ActiveDate)
+	}
+	pressChartKey(kb.Escape)
+	if cleared := readChartTip(); !cleared.Hidden || cleared.Active != 0 || cleared.Text != "" {
+		t.Errorf("CI Escape tooltip = %+v, want hidden and cleared", cleared)
+	}
+	assertNoAppRequest(t, ctx, statsRequestCount)
 
 	bodyText := queryText(t, ctx, "body")
 	for _, raw := range []string{
@@ -1083,15 +1383,23 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	if !slices.Equal(beforeRefreshColumns, []string{"ready-to-land", "done"}) {
 		t.Fatalf("expanded unit columns before refresh = %v, want [ready-to-land done]", beforeRefreshColumns)
 	}
+	if got := queryText(t, ctx, statsArticle+" .key-card[data-card=tokens] .stat-value"); got != "120K tokens" {
+		t.Errorf("token card before refresh = %q, want 120K tokens", got)
+	}
+	if got := queryText(t, ctx, `#stats [data-chart-key="chart:example/app:tokens"] .chart-current`); got != "Latest: 10K tokens (exact 10,000)" {
+		t.Errorf("token chart current before refresh = %q", got)
+	}
 	opened := evalValue[homepageControlState](t, ctx, `(() => {
 		const task = document.querySelector('#tasks details[data-key="task:example/app:9"]');
 		const decision = document.querySelector('#decisions details[data-key="decision:example/app:9"]');
-		const trends = document.querySelector('#stats details[data-key="stats-trends:example/app"]');
-		if (!task || !decision || !trends) return { openKeys: [], focus: '', scrollY: -1 };
+		const method = document.querySelector('#stats details[data-key="stats-method:example/app"]');
+		const token = document.querySelector('#stats details[data-key="chart:example/app:tokens"]');
+		if (!task || !decision || !method || !token) return { openKeys: [], focus: '', scrollY: -1 };
 		task.open = true;
 		decision.open = true;
-		trends.open = true;
-		const summary = decision.querySelector(':scope > summary');
+		method.open = true;
+		token.open = true;
+		const summary = token.querySelector(':scope > summary');
 		summary.focus();
 		window.scrollTo(0, 500);
 		return {
@@ -1100,8 +1408,8 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 			scrollY: window.scrollY,
 		};
 	})()`)
-	if opened.Focus != "decision:example/app:9" {
-		t.Fatalf("focused control = %q, want decision:example/app:9", opened.Focus)
+	if opened.Focus != "chart:example/app:tokens" {
+		t.Fatalf("focused control = %q, want chart:example/app:tokens", opened.Focus)
 	}
 	if opened.ScrollY <= 0 {
 		t.Fatalf("page did not scroll, scrollY = %v", opened.ScrollY)
@@ -1125,7 +1433,8 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 		scrollY: window.scrollY,
 	}))()`)
 	for _, want := range []string{
-		"task:example/app:9", "decision:example/app:9", "stats-trends:example/app",
+		"task:example/app:9", "decision:example/app:9",
+		"stats-method:example/app", "chart:example/app:tokens",
 	} {
 		if !slices.Contains(afterRefresh.OpenKeys, want) {
 			t.Errorf("open controls after refresh = %v, missing %q", afterRefresh.OpenKeys, want)
@@ -1136,6 +1445,23 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	}
 	if afterRefresh.ScrollY != opened.ScrollY {
 		t.Errorf("scrollY after refresh = %v, want %v", afterRefresh.ScrollY, opened.ScrollY)
+	}
+	if got := queryText(t, ctx, statsArticle+" .key-card[data-card=tokens] .stat-value"); got != "150K tokens" {
+		t.Errorf("token card after refresh = %q, want 150K tokens", got)
+	}
+	if got := queryText(t, ctx, statsArticle+" .key-card[data-card=tokens] .stat-meta"); got != "Exact: 150,000 tokens" {
+		t.Errorf("token card meta after refresh = %q", got)
+	}
+	if got := queryText(t, ctx, `#stats [data-chart-key="chart:example/app:tokens"] .chart-current`); got != "Latest: 40K tokens (exact 40,000)" {
+		t.Errorf("token chart current after refresh = %q", got)
+	}
+	if got := evalValue[[]string](t, ctx, `(() => {
+		const details = document.querySelector('#stats details[data-key="chart:example/app:tokens"]');
+		const rows = details ? Array.from(details.querySelectorAll("tbody tr")) : [];
+		const last = rows[rows.length - 1];
+		return last ? Array.from(last.children).map((td) => td.textContent || "") : [];
+	})()`); !slices.Equal(got, []string{"2026-12-17", "40,000", "20,000", "6,000", "12,000", "2,000"}) {
+		t.Errorf("token data table last row after refresh = %v", got)
 	}
 	wantRefreshedCounts := map[string]string{"needs": "(2)", "anomalies": "(2)", "tasks": "(2)", "decisions": "(4)"}
 	for _, state := range appSectionStates(t, ctx) {
@@ -1234,7 +1560,8 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 		scrollY: window.scrollY,
 	}))()`)
 	for _, want := range []string{
-		"task:example/app:9", "decision:example/app:9", "stats-trends:example/app", "units-collapse:in-progress",
+		"task:example/app:9", "decision:example/app:9",
+		"stats-method:example/app", "chart:example/app:tokens", "units-collapse:in-progress",
 	} {
 		if !slices.Contains(thirdState.OpenKeys, want) {
 			t.Errorf("open controls after second refresh = %v, missing %q", thirdState.OpenKeys, want)
@@ -1284,7 +1611,8 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 		scrollY: window.scrollY,
 	}))()`)
 	for _, want := range []string{
-		"task:example/app:9", "decision:example/app:9", "stats-trends:example/app", "units-collapse:in-progress",
+		"task:example/app:9", "decision:example/app:9",
+		"stats-method:example/app", "chart:example/app:tokens", "units-collapse:in-progress",
 	} {
 		if !slices.Contains(fourthState.OpenKeys, want) {
 			t.Errorf("open controls after third refresh = %v, missing %q", fourthState.OpenKeys, want)
@@ -1635,6 +1963,48 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 	if !slices.Equal(beforeCards, []string{"12"}) {
 		t.Fatalf("expanded unit cards before error = %v, want [12]", beforeCards)
 	}
+	statsState := evalValue[homepageControlState](t, ctx, `(() => {
+		const method = document.querySelector('#stats details[data-key="stats-method:example/app"]');
+		const token = document.querySelector('#stats details[data-key="chart:example/app:tokens"]');
+		if (!method || !token) return { openKeys: [], focus: '', scrollY: -1 };
+		method.open = true;
+		token.open = true;
+		const summary = token.querySelector(":scope > summary");
+		summary.focus();
+		window.scrollTo(0, 400);
+		return {
+			openKeys: Array.from(document.querySelectorAll('main section details[data-key][open]')).map((el) => el.dataset.key),
+			focus: document.activeElement && document.activeElement.dataset ? (document.activeElement.dataset.focusKey || '') : '',
+			scrollY: window.scrollY,
+		};
+	})()`)
+	if statsState.Focus != "chart:example/app:tokens" || statsState.ScrollY <= 0 {
+		t.Fatalf("statistics open/focus/scroll = %+v", statsState)
+	}
+	statsArticleSelector := `#stats article.stats[data-project="example/app"]`
+	statsContent := queryText(t, ctx, statsArticleSelector)
+	checkStatsAfter := func(what string) {
+		t.Helper()
+		got := evalValue[homepageControlState](t, ctx, `(() => ({
+			openKeys: Array.from(document.querySelectorAll('main section details[data-key][open]')).map((el) => el.dataset.key),
+			focus: document.activeElement && document.activeElement.dataset ? (document.activeElement.dataset.focusKey || '') : '',
+			scrollY: window.scrollY,
+		}))()`)
+		for _, key := range []string{"stats-method:example/app", "chart:example/app:tokens"} {
+			if !slices.Contains(got.OpenKeys, key) {
+				t.Errorf("%s: open statistics details = %v, missing %q", what, got.OpenKeys, key)
+			}
+		}
+		if got.Focus != statsState.Focus {
+			t.Errorf("%s: focus = %q, want %q", what, got.Focus, statsState.Focus)
+		}
+		if got.ScrollY != statsState.ScrollY {
+			t.Errorf("%s: scrollY = %v, want %v", what, got.ScrollY, statsState.ScrollY)
+		}
+		if content := queryText(t, ctx, statsArticleSelector); content != statsContent {
+			t.Errorf("%s: displayed statistics changed", what)
+		}
+	}
 
 	advanceApp(t, ctx, 5*time.Second)
 	second := waitAppRequest(t, api)
@@ -1671,6 +2041,7 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 	if top := readHomepageTopBlockers(t, ctx); top.Heading != "Top blockers (2)" || top.MainItems != 2 {
 		t.Errorf("Top blockers after refresh error = %+v, want two items", top)
 	}
+	checkStatsAfter("refresh error")
 
 	advanceApp(t, ctx, 5*time.Second)
 	third := waitAppRequest(t, api)
@@ -1694,6 +2065,7 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 	if got := appOpenUnitCardIDs(t, ctx); !slices.Equal(got, beforeCards) {
 		t.Errorf("expanded unit cards after missing sections = %v, want %v", got, beforeCards)
 	}
+	checkStatsAfter("missing sections")
 
 	advanceApp(t, ctx, 5*time.Second)
 	fourth := waitAppRequest(t, api)
@@ -1727,6 +2099,7 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 	if top := readHomepageTopBlockers(t, ctx); top.Heading != "Top blockers (2)" || top.MainItems != 2 {
 		t.Errorf("Top blockers after stale recovery = %+v, want two items", top)
 	}
+	checkStatsAfter("stale recovery")
 }
 
 // TestHomepageIntegrationUnknownProjectAndNoProjects checks the unknown-project
@@ -1755,6 +2128,7 @@ func TestHomepageIntegrationUnknownProjectAndNoProjects(t *testing.T) {
 				t.Errorf("section %s inner state changed in unknown-project state: %+v", state.ID, state)
 			}
 		}
+		assertNoStatsPlaceholders(t, ctx)
 		status := queryStatusText(t, ctx)
 		assertContains(t, status, "missing/repo", "unknown-project status")
 		assertContains(t, status, "available projects: example/app", "unknown-project status")
@@ -1846,6 +2220,9 @@ func TestHomepageIntegrationUnknownProjectAndNoProjects(t *testing.T) {
 				column.Cards != 0 || column.VisibleCards != 0 || column.Priority != "" || column.Collapsible != "" {
 				t.Errorf("no-projects %s column = %+v, want compact empty column", key, column)
 			}
+		}
+		if n := countNodes(t, ctx, `#stats .stat-chart, #stats .key-card, #stats .reported-content, #stats .stats-window`); n != 0 {
+			t.Errorf("no-projects statistics rendered %d chart or key card nodes, want 0", n)
 		}
 		for _, state := range appSectionStates(t, ctx) {
 			want, collapsible := map[string]string{"needs": "(0)", "anomalies": "(0)", "tasks": "(0)", "decisions": "(0)"}[state.ID]
@@ -1969,6 +2346,7 @@ func TestHomepageIntegrationIncompleteModuleRecovery(t *testing.T) {
 	if n := countNodes(t, ctx, "#needs .waiting-item"); n != 0 {
 		t.Errorf("incomplete render showed %d waiting items", n)
 	}
+	assertNoStatsPlaceholders(t, ctx)
 	for _, state := range appSectionStates(t, ctx) {
 		if state.Count != "" || state.BodyHidden != state.HasToggle {
 			t.Errorf("section %s during incomplete load = %+v, want empty count and initial hidden body", state.ID, state)
@@ -2032,6 +2410,12 @@ func TestHomepageIntegrationIncompleteModuleRecovery(t *testing.T) {
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Restored after incomplete", "content after incomplete recovery")
 	if n := evalValue[int](t, ctx, `document.querySelector('#needs .waiting-item[data-id="1"]').getClientRects().length`); n == 0 {
 		t.Error("Needs you waiting item should be visible after incomplete recovery")
+	}
+	if got := countNodes(t, ctx, "#stats .stat-chart"); got != 14 {
+		t.Errorf("statistics charts after incomplete recovery = %d, want 14", got)
+	}
+	if got := queryText(t, ctx, `#stats .key-card[data-card="tokens"] .stat-value`); got != "120K tokens" {
+		t.Errorf("token key card after incomplete recovery = %q, want 120K tokens", got)
 	}
 	if errors := appConsoleErrors(t, ctx); len(errors) == 0 {
 		t.Error("expected the failed render module load to be logged")
