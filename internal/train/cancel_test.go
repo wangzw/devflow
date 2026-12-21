@@ -16,8 +16,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 const wi1TestHang = 5 * time.Second
@@ -140,38 +140,40 @@ type wi1SegmentSpec struct {
 
 func wi1TestIntPtr(value int) *int { return &value }
 
-func wi1Problem(t *testing.T, err error) *problem.Error {
+func wi1Problem(t *testing.T, err error) *apperr.Error {
 	t.Helper()
 	if err == nil {
 		t.Fatal("expected a problem error, got nil")
 	}
-	var perr *problem.Error
+	var perr *apperr.Error
 	if !errors.As(err, &perr) || perr == nil {
-		t.Fatalf("error %#v is not *problem.Error", err)
+		t.Fatalf("error %#v is not *apperr.Error", err)
 	}
 	return perr
 }
 
-func wi1ProblemCode(t *testing.T, err error) (string, int, problem.Extensions) {
+func wi1ProblemCode(t *testing.T, err error) (string, int, apperr.Extensions) {
 	t.Helper()
 	perr := wi1Problem(t, err)
-	return perr.Type, perr.Status, perr.Ext
+	p := apperr.Problem(perr)
+	return p.Type, p.Status, perr.Extensions
 }
 
 func wi1AssertProblem(t *testing.T, err error, wantType string, wantStatus int, wantTitle, wantDetail string) {
 	t.Helper()
 	perr := wi1Problem(t, err)
-	if wantType != "" && perr.Type != wantType {
-		t.Errorf("problem type = %q, want %q", perr.Type, wantType)
+	p := apperr.Problem(perr)
+	if wantType != "" && p.Type != wantType {
+		t.Errorf("problem type = %q, want %q", p.Type, wantType)
 	}
-	if perr.Status != wantStatus {
-		t.Errorf("problem status = %d, want %d", perr.Status, wantStatus)
+	if p.Status != wantStatus {
+		t.Errorf("problem status = %d, want %d", p.Status, wantStatus)
 	}
-	if wantTitle != "" && perr.Title != wantTitle {
-		t.Errorf("problem title = %q, want %q", perr.Title, wantTitle)
+	if wantTitle != "" && p.Title != wantTitle {
+		t.Errorf("problem title = %q, want %q", p.Title, wantTitle)
 	}
-	if wantDetail != "" && perr.Detail != wantDetail {
-		t.Errorf("problem detail = %q, want %q", perr.Detail, wantDetail)
+	if wantDetail != "" && p.Detail != wantDetail {
+		t.Errorf("problem detail = %q, want %q", p.Detail, wantDetail)
 	}
 }
 
@@ -603,7 +605,7 @@ func TestCancelRequestValidation(t *testing.T) {
 			if err == nil {
 				t.Fatalf("Cancel succeeded with response %+v", resp)
 			}
-			wi1AssertProblem(t, err, problem.ProblemTypePrefix+"invalid-request", http.StatusBadRequest, "invalid request", tc.wantDetail)
+			wi1AssertProblem(t, err, apperr.ProblemType(apperr.InvalidArgument), http.StatusBadRequest, "Bad Request", tc.wantDetail)
 		})
 	}
 
@@ -617,8 +619,9 @@ func TestCancelRequestValidation(t *testing.T) {
 			t.Fatalf("Cancel on missing segment succeeded with response %+v", resp)
 		}
 		perr := wi1Problem(t, err)
-		if perr.Type != problem.ProblemTypePrefix+"not-found" || perr.Status != http.StatusNotFound || perr.Title != "segment not found" || perr.Detail != "" {
-			t.Errorf("missing segment problem = type:%q status:%d title:%q detail:%q", perr.Type, perr.Status, perr.Title, perr.Detail)
+		p := apperr.Problem(perr)
+		if p.Type != apperr.ProblemType(apperr.NotFound) || p.Status != http.StatusNotFound || p.Title != "segment not found" || perr.Detail != "" {
+			t.Errorf("missing segment problem = type:%q status:%d title:%q detail:%q", p.Type, p.Status, p.Title, perr.Detail)
 		}
 	})
 
@@ -674,7 +677,7 @@ func TestCancelReasonBoundaries(t *testing.T) {
 				if err == nil {
 					t.Fatalf("Cancel with %d byte reason succeeded: %+v", len(tc.reason), resp)
 				}
-				wi1AssertProblem(t, err, problem.ProblemTypePrefix+"invalid-request", http.StatusBadRequest, "invalid request", "reason must be at most 1024 bytes")
+				wi1AssertProblem(t, err, apperr.ProblemType(apperr.InvalidArgument), http.StatusBadRequest, "Bad Request", "reason must be at most 1024 bytes")
 				got, found, loadErr := env.svc.store.segmentByID(env.db, env.repo, seg.ID)
 				if loadErr != nil || !found {
 					t.Fatalf("loading segment after rejection: found=%v err=%v", found, loadErr)
@@ -1190,7 +1193,7 @@ func TestCancelPostCommitHooks(t *testing.T) {
 			ID:          9999,
 			RequestedBy: "engineer/session-a",
 		})
-		wi1AssertProblem(t, err, problem.ProblemTypePrefix+"not-found", http.StatusNotFound, "segment not found", "")
+		wi1AssertProblem(t, err, apperr.ProblemType(apperr.NotFound), http.StatusNotFound, "segment not found", "")
 		if calls := hooks.snapshotCalls(); len(calls) != 0 {
 			t.Errorf("hooks invoked on failed cancel: %+v", calls)
 		}
@@ -1226,7 +1229,7 @@ func TestCancelInvalidStatesAndTargetInvalid(t *testing.T) {
 		if err == nil {
 			t.Fatalf("Cancel on landed segment succeeded with %+v", resp)
 		}
-		wi1AssertProblem(t, err, problem.ProblemTypePrefix+"invalid-state", http.StatusConflict, "segment already landed", "a landed segment cannot be cancelled")
+		wi1AssertProblem(t, err, apperr.ProblemType(apperr.InvalidState), http.StatusConflict, "segment already landed", "a landed segment cannot be cancelled")
 
 		got, found, err := env.svc.store.segmentByID(env.db, env.repo, seg.ID)
 		if err != nil || !found {
@@ -1273,7 +1276,7 @@ func TestCancelInvalidStatesAndTargetInvalid(t *testing.T) {
 		if err == nil {
 			t.Fatalf("Cancel on voided segment succeeded with %+v", resp)
 		}
-		wi1AssertProblem(t, err, problem.ProblemTypePrefix+"invalid-state", http.StatusConflict, "segment already voided", "a voided segment cannot be cancelled")
+		wi1AssertProblem(t, err, apperr.ProblemType(apperr.InvalidState), http.StatusConflict, "segment already voided", "a voided segment cannot be cancelled")
 
 		got, found, err := env.svc.store.segmentByID(env.db, env.repo, seg.ID)
 		if err != nil || !found {
@@ -1310,7 +1313,7 @@ func TestCancelInvalidStatesAndTargetInvalid(t *testing.T) {
 		if err == nil {
 			t.Fatal("Cancel on ended segment succeeded")
 		}
-		wi1AssertProblem(t, err, problem.ProblemTypePrefix+"invalid-state", http.StatusConflict, "segment is not open", "an ended segment cannot be cancelled")
+		wi1AssertProblem(t, err, apperr.ProblemType(apperr.InvalidState), http.StatusConflict, "segment is not open", "an ended segment cannot be cancelled")
 	})
 
 	t.Run("invalid target rejects open segment", func(t *testing.T) {
@@ -1329,7 +1332,7 @@ func TestCancelInvalidStatesAndTargetInvalid(t *testing.T) {
 		if err == nil {
 			t.Fatalf("Cancel on invalid target succeeded with %+v", resp)
 		}
-		wi1AssertProblem(t, err, problem.ProblemTypePrefix+"invalid-state", http.StatusConflict, "target is invalid", "the target is invalid; the segment cannot be cancelled")
+		wi1AssertProblem(t, err, apperr.ProblemType(apperr.InvalidState), http.StatusConflict, "target is invalid", "the target is invalid; the segment cannot be cancelled")
 
 		got, found, err := env.svc.store.segmentByID(env.db, env.repo, seg.ID)
 		if err != nil || !found {
@@ -1384,10 +1387,11 @@ func TestCancelInvalidStatesAndTargetInvalid(t *testing.T) {
 			t.Fatalf("Cancel with unknown landing succeeded with %+v", resp)
 		}
 		perr := wi1Problem(t, err)
-		if perr.Type != problem.ProblemTypePrefix+"invalid-state" || perr.Status != http.StatusConflict || perr.Title != "landing result is unknown" {
-			t.Errorf("unknown landing problem = type:%q status:%d title:%q", perr.Type, perr.Status, perr.Title)
+		p := apperr.Problem(perr)
+		if p.Type != apperr.ProblemType(apperr.InvalidState) || p.Status != http.StatusConflict || p.Title != "landing result is unknown" {
+			t.Errorf("unknown landing problem = type:%q status:%d title:%q", p.Type, p.Status, p.Title)
 		}
-		if got := perr.Ext["landing_segment_id"]; got != seg.ID {
+		if got := perr.Extensions["landing_segment_id"]; got != seg.ID {
 			t.Errorf("landing_segment_id = %#v, want %d", got, seg.ID)
 		}
 		if !strings.Contains(perr.Detail, fmt.Sprintf("the landing of segment %d may already have been pushed", seg.ID)) {
@@ -1434,9 +1438,9 @@ func TestCancelRollbackOnCommitFailure(t *testing.T) {
 	if err == nil {
 		t.Fatalf("Cancel with failing event insert succeeded: %+v", resp)
 	}
-	wi1AssertProblem(t, err, "", http.StatusInternalServerError, "Internal Server Error", "internal server error")
+	wi1AssertProblem(t, err, apperr.ProblemType(apperr.Internal), http.StatusInternalServerError, "Internal Server Error", "internal server error")
 	perr := wi1Problem(t, err)
-	if len(perr.Ext) != 0 || strings.Contains(perr.Detail, "event insert failed") || strings.Contains(perr.Type, "internal-error") {
+	if len(perr.Extensions) != 0 || strings.Contains(perr.Detail, "event insert failed") || strings.Contains(string(perr.Code), "internal-error") {
 		t.Errorf("base 500 problem leaked internal detail or code: %+v", perr)
 	}
 	if logText := logs.String(); !strings.Contains(logText, "train storage error") || !strings.Contains(logText, "event insert failed") {
@@ -1517,7 +1521,7 @@ func TestCancelConcurrentRequests(t *testing.T) {
 			continue
 		}
 		conflicts++
-		wi1AssertProblem(t, errs[i], problem.ProblemTypePrefix+"invalid-state", http.StatusConflict, "segment already voided", "a voided segment cannot be cancelled")
+		wi1AssertProblem(t, errs[i], apperr.ProblemType(apperr.InvalidState), http.StatusConflict, "segment already voided", "a voided segment cannot be cancelled")
 	}
 	if successes != 1 || conflicts != workers-1 {
 		t.Fatalf("successes=%d conflicts=%d, want 1 and %d", successes, conflicts, workers-1)
@@ -1676,7 +1680,7 @@ func TestCancelProjectIsolation(t *testing.T) {
 	if err == nil {
 		t.Fatalf("Cancel of project A segment through project B succeeded with %+v", crossResp)
 	}
-	wi1AssertProblem(t, err, problem.ProblemTypePrefix+"not-found", http.StatusNotFound, "segment not found", "")
+	wi1AssertProblem(t, err, apperr.ProblemType(apperr.NotFound), http.StatusNotFound, "segment not found", "")
 	if gotA, found, err = svcA.store.segmentByID(db, envA.repo, segA.ID); err != nil || !found || gotA.State != "voided" {
 		t.Errorf("segment A after cross-project cancel = %+v found=%v err=%v", gotA, found, err)
 	}
@@ -1721,7 +1725,7 @@ func TestCancelContextEndedReturnsBase500(t *testing.T) {
 				t.Fatal("Cancel with an ended context succeeded")
 			}
 			code, status, ext := wi1ProblemCode(t, err)
-			if code != "" || status != http.StatusInternalServerError {
+			if code != apperr.ProblemType(apperr.Internal) || status != http.StatusInternalServerError {
 				t.Errorf("problem = %q/%d, want base 500", code, status)
 			}
 			if len(ext) != 0 {

@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
 	"github.com/wangzw/devflow/internal/metrics"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 type serviceTestPanicClock struct{}
@@ -365,8 +365,8 @@ func TestServiceWithoutMetricsRecorderRecordsNoHistogramsAndBehaviorUnchanged(t 
 	}
 }
 
-// TestServiceOptionsConfigValidation checks invalid Config values return problem
-// config errors naming the offending key.
+// TestServiceOptionsConfigValidation checks invalid Config values return
+// apperr config errors naming the offending key.
 func TestServiceOptionsConfigValidation(t *testing.T) {
 	serviceTestSetSeams(t, serviceTestDefaultSeams())
 	zero := 0
@@ -415,14 +415,15 @@ func TestServiceOptionsConfigValidation(t *testing.T) {
 				t.Errorf("New() service = %v, want nil", svc)
 			}
 			if err == nil {
-				t.Fatal("New() error = nil, want *problem.ConfigError")
+				t.Fatal("New() error = nil, want apperr config-error")
 			}
-			var configErr *problem.ConfigError
-			if !errors.As(err, &configErr) {
-				t.Fatalf("New() error = %T %v, want *problem.ConfigError", err, err)
+			var configErr *apperr.Error
+			if !errors.As(err, &configErr) || configErr.Code != apperr.ConfigError {
+				t.Fatalf("New() error = %T %v, want *apperr.Error config-error", err, err)
 			}
-			if configErr.Key != tc.wantKey {
-				t.Errorf("ConfigError.Key = %q, want %q", configErr.Key, tc.wantKey)
+			key, _, _, ok := configErr.ConfigParts()
+			if !ok || key != tc.wantKey {
+				t.Errorf("ConfigParts key = %q (ok=%v), want %q", key, ok, tc.wantKey)
 			}
 		})
 	}

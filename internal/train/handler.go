@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/wangzw/devflow/internal/problem"
+	"github.com/wangzw/devflow/internal/apperr"
 )
 
 // projectResolver resolves a request project to the train Service scoped to
@@ -29,7 +29,7 @@ func (h operationHandler) resolve(ctx context.Context, project string) (*Service
 	}
 	svc, err := h.resolver.Resolve(ctx, project)
 	if err != nil {
-		var perr *problem.Error
+		var perr *apperr.Error
 		if errors.As(err, &perr) && perr != nil {
 			return nil, perr
 		}

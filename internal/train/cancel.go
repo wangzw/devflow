@@ -6,7 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/wangzw/devflow/internal/problem"
+	"github.com/wangzw/devflow/internal/apperr"
 )
 
 // Cancel voids an open segment together with every later open segment of its
@@ -106,14 +106,14 @@ func (s *Service) Cancel(ctx context.Context, in CancelRequest) (CancelResponse,
 	}, nil
 }
 
-func validateCancelRequest(in CancelRequest) *problem.Error {
+func validateCancelRequest(in CancelRequest) *apperr.Error {
 	if perr := validateRequestedByField(in.RequestedBy); perr != nil {
 		return perr
 	}
 	return validateReasonLimitField(in.Reason)
 }
 
-func cancelSegmentStateProblem(segment segmentRow) *problem.Error {
+func cancelSegmentStateProblem(segment segmentRow) *apperr.Error {
 	switch segment.State {
 	case "landed":
 		return newInvalidStateProblem("segment already landed", "a landed segment cannot be cancelled", nil)
@@ -129,8 +129,8 @@ func cancelSegmentStateProblem(segment segmentRow) *problem.Error {
 	}
 }
 
-func cancelProblemFromError(s *Service, err error) *problem.Error {
-	var perr *problem.Error
+func cancelProblemFromError(s *Service, err error) *apperr.Error {
+	var perr *apperr.Error
 	if errors.As(err, &perr) && perr != nil {
 		return perr
 	}
@@ -140,7 +140,7 @@ func cancelProblemFromError(s *Service, err error) *problem.Error {
 	return newStoreProblem(s, "cancelling segment", err)
 }
 
-func cancelActorProblem(s *Service, err error) *problem.Error {
+func cancelActorProblem(s *Service, err error) *apperr.Error {
 	if errors.Is(err, errActorStopped) {
 		return newInternalProblem(s, err)
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/http"
 	"sync"
 	"time"
 
@@ -169,7 +168,7 @@ func (a *targetActor) tick(ctx context.Context) error {
 	defer a.s.recordTickDuration(a.target, start)
 	gh := a.s.githubFor(a.target)
 	if gh == nil {
-		return newProblemError(http.StatusBadGateway, errorCodeGitHubError, "GitHub request failed", "GitHub client is not configured", nil, nil)
+		return newProblemError(errorCodeGitHubError, "GitHub request failed", "GitHub client is not configured", nil, nil)
 	}
 
 	readAt := a.s.clockNow()

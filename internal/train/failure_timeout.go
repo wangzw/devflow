@@ -7,7 +7,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/wangzw/devflow/internal/problem"
+	"github.com/wangzw/devflow/internal/apperr"
 )
 
 func stageFailureTimeout(ctx context.Context, s *Service, _ failureArbiterRuntime, _ actionRuntime, a *targetActor, st *tickState, now time.Time, timeout time.Duration) ([]int64, error) {
@@ -103,8 +103,8 @@ func stageFailureTimeout(ctx context.Context, s *Service, _ failureArbiterRuntim
 	return voided, nil
 }
 
-func failureTimeoutProblem(s *Service, err error) *problem.Error {
-	var perr *problem.Error
+func failureTimeoutProblem(s *Service, err error) *apperr.Error {
+	var perr *apperr.Error
 	if errors.As(err, &perr) && perr != nil {
 		return perr
 	}

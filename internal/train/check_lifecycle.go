@@ -5,14 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 const (
@@ -71,7 +70,7 @@ func stagePollChecks(ctx context.Context, s *Service, arb failureArbiterRuntime,
 	}
 	gh := s.githubFor(target)
 	if gh == nil {
-		return newProblemError(http.StatusBadGateway, errorCodeGitHubError, "GitHub request failed", "GitHub client is not configured", nil, nil)
+		return newProblemError(errorCodeGitHubError, "GitHub request failed", "GitHub client is not configured", nil, nil)
 	}
 	required, err := gh.RequiredChecks(ctx, target)
 	if err != nil {
@@ -105,7 +104,7 @@ func stagePollChecks(ctx context.Context, s *Service, arb failureArbiterRuntime,
 func pollCheckingSegment(ctx context.Context, s *Service, arb failureArbiterRuntime, act actionRuntime, a *targetActor, target string, required github.RequiredChecks, seg segmentRow, st *tickState, now time.Time) error {
 	gh := s.githubFor(target)
 	if gh == nil {
-		return newProblemError(http.StatusBadGateway, errorCodeGitHubError, "GitHub request failed", "GitHub client is not configured", nil, nil)
+		return newProblemError(errorCodeGitHubError, "GitHub request failed", "GitHub client is not configured", nil, nil)
 	}
 	repo := seg.Repo
 	if repo == "" {
@@ -1418,7 +1417,7 @@ func checkLifecycleTransientGitHub(err error) bool {
 	return ok && (kind == github.GitHub || kind == github.RateLimited)
 }
 
-func checkLifecycleGitHubProblem(s *Service, err error) *problem.Error {
+func checkLifecycleGitHubProblem(s *Service, err error) *apperr.Error {
 	if err == nil {
 		return nil
 	}

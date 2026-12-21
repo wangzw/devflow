@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"reflect"
 	"sort"
 	"sync"
@@ -12,8 +11,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 var (
@@ -647,7 +646,7 @@ func (s *Service) contextStopped(ctx context.Context) bool {
 	return serviceStoppingContext(ctx) || s.isStopping()
 }
 
-func (s *Service) actorForContextProblem(ctx context.Context, err error) *problem.Error {
+func (s *Service) actorForContextProblem(ctx context.Context, err error) *apperr.Error {
 	if s.contextStopped(ctx) || syncAbandoned(ctx) {
 		return baseServerProblem()
 	}
@@ -660,7 +659,7 @@ func (s *Service) actorForContextProblem(ctx context.Context, err error) *proble
 	return nil
 }
 
-func (s *Service) actorForGitHubProblem(ctx context.Context, err error) *problem.Error {
+func (s *Service) actorForGitHubProblem(ctx context.Context, err error) *apperr.Error {
 	if s.contextStopped(ctx) || syncAbandoned(ctx) {
 		return baseServerProblem()
 	}
@@ -673,20 +672,20 @@ func (s *Service) actorForGitHubProblem(ctx context.Context, err error) *problem
 	return nil
 }
 
-func (s *Service) actorFor(ctx context.Context, target string, mode targetEntryMode) (*targetActor, *problem.Error) {
+func (s *Service) actorFor(ctx context.Context, target string, mode targetEntryMode) (*targetActor, *apperr.Error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if target == "" {
 		allowed := append([]string(nil), s.cfg.AllowedTargets...)
-		return nil, newInvalidRequestProblem("target must be a non-empty branch name", problem.Extensions{
+		return nil, newInvalidRequestProblem("target must be a non-empty branch name", apperr.Extensions{
 			"target":          target,
 			"allowed_targets": allowed,
 		})
 	}
 	if !s.cfg.AllowsTarget(target) {
 		allowed := append([]string(nil), s.cfg.AllowedTargets...)
-		return nil, newInvalidRequestProblem("target is not allowed", problem.Extensions{
+		return nil, newInvalidRequestProblem("target is not allowed", apperr.Extensions{
 			"target":          target,
 			"allowed_targets": allowed,
 		})
@@ -763,7 +762,7 @@ func (s *Service) actorFor(ctx context.Context, target string, mode targetEntryM
 			return nil, newStoreProblem(s, "counting targets", err)
 		}
 		if !ok {
-			return nil, newConflictProblem("max targets reached", "registered targets have reached max_targets", problem.Extensions{
+			return nil, newConflictProblem("max targets reached", "registered targets have reached max_targets", apperr.Extensions{
 				"max_targets": s.cfg.MaxTargets,
 			})
 		}
@@ -777,7 +776,7 @@ func (s *Service) actorFor(ctx context.Context, target string, mode targetEntryM
 
 	gh := s.githubFor(target)
 	if gh == nil {
-		return nil, newProblemError(http.StatusBadGateway, errorCodeGitHubError, "GitHub request failed", "GitHub client is not configured", nil, nil)
+		return nil, newProblemError(errorCodeGitHubError, "GitHub request failed", "GitHub client is not configured", nil, nil)
 	}
 	now := s.clockNow()
 	head, headErr := gh.BranchHead(ctx, target)
@@ -800,7 +799,7 @@ func (s *Service) actorFor(ctx context.Context, target string, mode targetEntryM
 		return nil, contextProblem(s, err)
 	}
 	if head == "" {
-		return nil, newProblemError(http.StatusBadGateway, errorCodeGitHubError, "GitHub request failed", "GitHub returned an empty branch head", nil, nil)
+		return nil, newProblemError(errorCodeGitHubError, "GitHub request failed", "GitHub returned an empty branch head", nil, nil)
 	}
 
 	if !found {
@@ -829,7 +828,7 @@ func (s *Service) actorFor(ctx context.Context, target string, mode targetEntryM
 			return a, nil
 		}
 		if errors.Is(createErr, errRegistrationLimitReached) {
-			return nil, newConflictProblem("max targets reached", "registered targets have reached max_targets", problem.Extensions{
+			return nil, newConflictProblem("max targets reached", "registered targets have reached max_targets", apperr.Extensions{
 				"max_targets": s.cfg.MaxTargets,
 			})
 		}
@@ -927,7 +926,7 @@ func (s *Service) actorFor(ctx context.Context, target string, mode targetEntryM
 	return a, nil
 }
 
-func (s *Service) registrationTargetMissing(ctx context.Context, target string, found bool, row targetRow, now time.Time) (*targetActor, *problem.Error) {
+func (s *Service) registrationTargetMissing(ctx context.Context, target string, found bool, row targetRow, now time.Time) (*targetActor, *apperr.Error) {
 	if !found {
 		return nil, newNotFoundProblem("target not found", "target branch does not exist")
 	}

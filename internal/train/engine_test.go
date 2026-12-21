@@ -16,9 +16,9 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 const engineTestHang = 5 * time.Second
@@ -457,17 +457,18 @@ func engineTestWaitIdle(t *testing.T, svc *Service) {
 	}
 }
 
-func engineTestRequireProblem(t *testing.T, perr *problem.Error, status int, codeSuffix string) {
+func engineTestRequireProblem(t *testing.T, perr *apperr.Error, status int, codeSuffix string) {
 	t.Helper()
 	if perr == nil {
 		t.Fatalf("problem = nil, want %s/%d", codeSuffix, status)
 	}
+	p := apperr.Problem(perr)
 	wantType := ""
 	if codeSuffix != "" {
-		wantType = problem.ProblemTypePrefix + codeSuffix
+		wantType = apperr.ProblemType(apperr.Code(codeSuffix))
 	}
-	if perr.Status != status || (wantType != "" && perr.Type != wantType) {
-		t.Errorf("problem = %s/%d, want %s/%d", perr.Type, perr.Status, wantType, status)
+	if p.Status != status || (wantType != "" && p.Type != wantType) {
+		t.Errorf("problem = %s/%d, want %s/%d", p.Type, p.Status, wantType, status)
 	}
 }
 
@@ -722,12 +723,13 @@ func TestServiceStartRejectsMissingDBAndInvalidConfig(t *testing.T) {
 	invalid.cfg = Config{}
 	invalid.mu.Unlock()
 	err = invalid.Start(context.Background())
-	var configErr *problem.ConfigError
-	if !errors.As(err, &configErr) {
-		t.Fatalf("Start() with invalid config error = %T %v, want *problem.ConfigError", err, err)
+	var configErr *apperr.Error
+	if !errors.As(err, &configErr) || configErr.Code != apperr.ConfigError {
+		t.Fatalf("Start() with invalid config error = %T %v, want *apperr.Error config-error", err, err)
 	}
-	if configErr.Key != "train.default-target" {
-		t.Errorf("ConfigError.Key = %q, want train.default-target", configErr.Key)
+	key, _, _, ok := configErr.ConfigParts()
+	if !ok || key != "train.default-target" {
+		t.Errorf("ConfigParts key = %q (ok=%v), want train.default-target", key, ok)
 	}
 	started, _, _, tickDone = engineTestServiceState(invalid)
 	if started || tickDone != nil {
@@ -1317,16 +1319,16 @@ func TestTickNowPresentMissingInvalidTargets(t *testing.T) {
 	}
 
 	err := svc.TickNow(context.Background(), "integ/missing")
-	var perr *problem.Error
+	var perr *apperr.Error
 	if !errors.As(err, &perr) {
-		t.Fatalf("TickNow(integ/missing) error = %T %v, want *problem.Error", err, err)
+		t.Fatalf("TickNow(integ/missing) error = %T %v, want *apperr.Error", err, err)
 	}
 	engineTestRequireProblem(t, perr, 404, "not-found")
 
 	err = svc.TickNow(context.Background(), "feature/disallowed")
 	perr = nil
 	if !errors.As(err, &perr) {
-		t.Fatalf("TickNow(disallowed) error = %T %v, want *problem.Error", err, err)
+		t.Fatalf("TickNow(disallowed) error = %T %v, want *apperr.Error", err, err)
 	}
 	engineTestRequireProblem(t, perr, 404, "not-found")
 
@@ -1355,24 +1357,24 @@ func TestActorForValidationAndRegistrationTransitions(t *testing.T) {
 	ctx := context.Background()
 
 	_, perr := svc.actorFor(ctx, "", targetAutoRegister)
-	engineTestRequireProblem(t, perr, 400, "invalid-request")
-	if perr != nil && perr.Ext["target"] != "" {
-		t.Errorf("empty target extension = %v, want empty", perr.Ext["target"])
+	engineTestRequireProblem(t, perr, 400, "invalid-argument")
+	if perr != nil && perr.Extensions["target"] != "" {
+		t.Errorf("empty target extension = %v, want empty", perr.Extensions["target"])
 	}
 
 	_, perr = svc.actorFor(ctx, "feature/x", targetAutoRegister)
-	engineTestRequireProblem(t, perr, 400, "invalid-request")
+	engineTestRequireProblem(t, perr, 400, "invalid-argument")
 	if perr != nil {
-		if perr.Ext["target"] != "feature/x" {
-			t.Errorf("disallowed target extension = %v", perr.Ext["target"])
+		if perr.Extensions["target"] != "feature/x" {
+			t.Errorf("disallowed target extension = %v", perr.Extensions["target"])
 		}
-		allowed, ok := perr.Ext["allowed_targets"].([]string)
+		allowed, ok := perr.Extensions["allowed_targets"].([]string)
 		if !ok || !reflect.DeepEqual(allowed, []string{"main", "integ/*"}) {
-			t.Errorf("allowed_targets extension = %#v, want configured patterns", perr.Ext["allowed_targets"])
+			t.Errorf("allowed_targets extension = %#v, want configured patterns", perr.Extensions["allowed_targets"])
 		}
 	}
 	_, perr = svc.actorFor(ctx, "main", targetEntryMode(99))
-	engineTestRequireProblem(t, perr, 500, "")
+	engineTestRequireProblem(t, perr, 500, "internal")
 	if gh.totalCalls() != 0 {
 		t.Fatalf("validation called GitHub %d times, want 0", gh.totalCalls())
 	}
@@ -1471,7 +1473,7 @@ func TestActorForValidationAndRegistrationTransitions(t *testing.T) {
 	if !ok || invalidActor == nil {
 		t.Fatal("missing-branch registration did not keep an actor for events")
 	}
-	if _, invalidPerr := svc.actorFor(ctx, "integ/nohead", targetExistingOnly); invalidPerr == nil || invalidPerr.Type != problem.ProblemTypePrefix+"not-found" {
+	if _, invalidPerr := svc.actorFor(ctx, "integ/nohead", targetExistingOnly); invalidPerr == nil || invalidPerr.Code != apperr.NotFound {
 		t.Errorf("existingOnly invalid target problem = %v, want not-found", invalidPerr)
 	}
 	if got := gh.callCount("integ/nohead"); got != 1 {
@@ -1540,9 +1542,12 @@ func TestActorForStoppingContext(t *testing.T) {
 			if actor != nil {
 				t.Errorf("actorFor returned actor %p, want nil", actor)
 			}
-			engineTestRequireProblem(t, perr, 500, "")
-			if perr != nil && (perr.Detail != "internal server error" || perr.Title != http.StatusText(http.StatusInternalServerError)) {
-				t.Errorf("problem = title=%q detail=%q, want base server problem", perr.Title, perr.Detail)
+			engineTestRequireProblem(t, perr, 500, "internal")
+			if perr != nil {
+				p := apperr.Problem(perr)
+				if perr.Detail != "internal server error" || p.Title != http.StatusText(http.StatusInternalServerError) {
+					t.Errorf("problem = title=%q detail=%q, want base server problem", p.Title, perr.Detail)
+				}
 			}
 		})
 	}
@@ -1692,7 +1697,7 @@ func TestRegistrationConcurrentMaxTargets(t *testing.T) {
 
 	begin := make(chan struct{})
 	var wg sync.WaitGroup
-	results := make([]*problem.Error, workers)
+	results := make([]*apperr.Error, workers)
 	actors := make([]*targetActor, workers)
 	for i := range targets {
 		wg.Add(1)
@@ -1717,8 +1722,8 @@ func TestRegistrationConcurrentMaxTargets(t *testing.T) {
 		}
 		conflicts++
 		engineTestRequireProblem(t, perr, 409, "conflict")
-		if perr.Ext["max_targets"] != maxTargets {
-			t.Errorf("target %s max_targets extension = %v, want %d", targets[i], perr.Ext["max_targets"], maxTargets)
+		if perr.Extensions["max_targets"] != maxTargets {
+			t.Errorf("target %s max_targets extension = %v, want %d", targets[i], perr.Extensions["max_targets"], maxTargets)
 		}
 	}
 	if successes != maxTargets-1 {
@@ -1758,7 +1763,7 @@ func TestRegistrationConcurrentSameTarget(t *testing.T) {
 	begin := make(chan struct{})
 	var wg sync.WaitGroup
 	actors := make([]*targetActor, workers)
-	results := make([]*problem.Error, workers)
+	results := make([]*apperr.Error, workers)
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func(i int) {

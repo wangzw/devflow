@@ -3,18 +3,16 @@ package train
 import (
 	"context"
 	"errors"
-	"net/http"
 	"time"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 const syncTimeout = 30 * time.Second
 
-func newSyncTimeoutProblem() *problem.Error {
+func newSyncTimeoutProblem() *apperr.Error {
 	return newProblemError(
-		http.StatusGatewayTimeout,
 		errorCodeTimeout,
 		"timeout",
 		"the reconciliation tick did not finish within 30 seconds; a tick that has started continues in the background",
@@ -23,17 +21,17 @@ func newSyncTimeoutProblem() *problem.Error {
 	)
 }
 
-func syncValidateTarget(s *Service, target string) *problem.Error {
+func syncValidateTarget(s *Service, target string) *apperr.Error {
 	if target == "" {
 		allowed := append([]string(nil), s.cfg.AllowedTargets...)
-		return newInvalidRequestProblem("target must be a non-empty branch name", problem.Extensions{
+		return newInvalidRequestProblem("target must be a non-empty branch name", apperr.Extensions{
 			"target":          target,
 			"allowed_targets": allowed,
 		})
 	}
 	if !s.cfg.AllowsTarget(target) {
 		allowed := append([]string(nil), s.cfg.AllowedTargets...)
-		return newInvalidRequestProblem("target is not allowed", problem.Extensions{
+		return newInvalidRequestProblem("target is not allowed", apperr.Extensions{
 			"target":          target,
 			"allowed_targets": allowed,
 		})
@@ -51,9 +49,9 @@ func (s *Service) syncStopping(ctx context.Context) bool {
 // then runs another complete round, both within the 30 seconds. A timeout
 // answer means only that no result was ready; a tick that has started keeps
 // running in the background and may have written partial results. Disallowed
-// targets return invalid-request, unregistered targets and missing branches
+// targets return invalid-argument, unregistered targets and missing branches
 // return not-found, an unfinished tick returns timeout, and GitHub or landing
-// failures map to problem errors. It writes no audit event.
+// failures map to apperr errors. It writes no audit event.
 func (s *Service) Sync(ctx context.Context, in SyncRequest) (SyncResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -230,13 +228,13 @@ func (s *Service) syncTarget(ctx context.Context, target string) (SyncResponse, 
 	}
 	var actor *targetActor
 	if row.InvalidAt != nil {
-		var perr *problem.Error
+		var perr *apperr.Error
 		actor, perr = s.actorFor(ctx, target, targetAutoRegister)
 		if perr != nil {
 			if s.syncStopping(ctx) {
 				return SyncResponse{}, errServiceStopping
 			}
-			if syncAbandoned(ctx) && perr.Type == "" {
+			if syncAbandoned(ctx) && perr.Code == apperr.Internal {
 				return SyncResponse{}, syncAbandonedCause(ctx)
 			}
 			return SyncResponse{}, perr
@@ -333,7 +331,7 @@ func syncTargetProblem(s *Service, ctx context.Context, err error) error {
 	if errors.Is(err, errServiceStopping) {
 		return baseServerProblem()
 	}
-	var perr *problem.Error
+	var perr *apperr.Error
 	if errors.As(err, &perr) && perr != nil {
 		return perr
 	}

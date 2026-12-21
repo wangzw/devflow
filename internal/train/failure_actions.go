@@ -8,7 +8,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/wangzw/devflow/internal/problem"
+	"github.com/wangzw/devflow/internal/apperr"
 )
 
 const failureActionMaxTextBytes = 1024
@@ -18,7 +18,7 @@ type failedRunRequest struct {
 	PreviousAttempt int
 }
 
-func validateRequestedByField(requestedBy string) *problem.Error {
+func validateRequestedByField(requestedBy string) *apperr.Error {
 	if strings.TrimSpace(requestedBy) == "" {
 		return newInvalidRequestProblem("requested_by is required", nil)
 	}
@@ -28,14 +28,14 @@ func validateRequestedByField(requestedBy string) *problem.Error {
 	return nil
 }
 
-func validateReasonLimitField(reason string) *problem.Error {
+func validateReasonLimitField(reason string) *apperr.Error {
 	if len(reason) > failureActionMaxTextBytes {
 		return newInvalidRequestProblem("reason must be at most 1024 bytes", nil)
 	}
 	return nil
 }
 
-func validateAcceptRequest(in AcceptRequest) *problem.Error {
+func validateAcceptRequest(in AcceptRequest) *apperr.Error {
 	if perr := validateRequestedByField(in.RequestedBy); perr != nil {
 		return perr
 	}
@@ -45,21 +45,21 @@ func validateAcceptRequest(in AcceptRequest) *problem.Error {
 	return validateReasonLimitField(in.Reason)
 }
 
-func retryableSegmentProblem(segment segmentRow) *problem.Error {
+func retryableSegmentProblem(segment segmentRow) *apperr.Error {
 	if segment.State != "failed" || segment.Ended != nil {
 		return newInvalidStateProblem("segment is not failed", "only failed segments can be retried", nil)
 	}
 	return nil
 }
 
-func acceptableSegmentProblem(segment segmentRow) *problem.Error {
+func acceptableSegmentProblem(segment segmentRow) *apperr.Error {
 	if segment.State != "failed" || segment.Ended != nil {
 		return newInvalidStateProblem("segment is not failed", "only failed segments can accept a failure", nil)
 	}
 	return nil
 }
 
-func retryTargetProblem(target targetRow, segment segmentRow) *problem.Error {
+func retryTargetProblem(target targetRow, segment segmentRow) *apperr.Error {
 	if target.InvalidAt != nil {
 		return newInvalidStateProblem("target is invalid", "the target is invalid; the segment cannot be retried", nil)
 	}
@@ -121,8 +121,8 @@ func failedRunsForSegment(st *store, db *gorm.DB, repo string, segmentID int64) 
 	return result, nil
 }
 
-func failureActionProblem(s *Service, action string, err error) *problem.Error {
-	var perr *problem.Error
+func failureActionProblem(s *Service, action string, err error) *apperr.Error {
+	var perr *apperr.Error
 	if errors.As(err, &perr) && perr != nil {
 		return perr
 	}
@@ -135,7 +135,7 @@ func failureActionProblem(s *Service, action string, err error) *problem.Error {
 	return newStoreProblem(s, action, err)
 }
 
-func failureActionActorProblem(s *Service, err error) *problem.Error {
+func failureActionActorProblem(s *Service, err error) *apperr.Error {
 	if errors.Is(err, errActorStopped) {
 		return newInternalProblem(s, err)
 	}

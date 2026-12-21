@@ -10,7 +10,6 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 type opsTestResolver struct {
@@ -250,12 +249,12 @@ func TestTrainHTTPOperationsResolveProject(t *testing.T) {
 			name    string
 			project string
 			status  int
-			urn     string
+			code    apperr.Code
 			title   string
 		}{
-			{"session without project", "", http.StatusBadRequest, "urn:merge-train:invalid-request", "invalid request"},
-			{"invalid project name", "invalid", http.StatusBadRequest, "urn:merge-train:invalid-request", "invalid request"},
-			{"unknown project", "acme/unknown", http.StatusNotFound, "urn:merge-train:not-found", "project not found"},
+			{"session without project", "", http.StatusBadRequest, apperr.InvalidArgument, "Bad Request"},
+			{"invalid project name", "invalid", http.StatusBadRequest, apperr.InvalidArgument, "Bad Request"},
+			{"unknown project", "acme/unknown", http.StatusNotFound, apperr.NotFound, "project not found"},
 		}
 		for _, projectCase := range cases {
 			for _, tc := range calls {
@@ -264,34 +263,19 @@ func TestTrainHTTPOperationsResolveProject(t *testing.T) {
 					if err == nil {
 						t.Fatal("operation succeeded, want project resolution problem")
 					}
-					if operationInvalidArgumentProblemType(tc.name) == problemTypeInvalidArgument {
-						var aerr *apperr.Error
-						if !errors.As(err, &aerr) || aerr == nil {
-							t.Fatalf("error = %T %v, want *apperr.Error", err, err)
-						}
-						wantCode := sharedResolutionCode(projectCase.status)
-						p := apperr.Problem(err)
-						if aerr.Code != wantCode || p.Type != apperr.ProblemType(wantCode) ||
-							p.Status != projectCase.status || p.Title != sharedResolutionTitle(projectCase.status) {
-							t.Errorf("shared problem = code %q type %q status %d title %q, want %q/%q/%d/%q",
-								aerr.Code, p.Type, p.Status, p.Title,
-								wantCode, apperr.ProblemType(wantCode), projectCase.status, sharedResolutionTitle(projectCase.status))
-						}
-						if p.Detail == "" {
-							t.Error("problem detail is empty")
-						}
-					} else {
-						var perr *problem.Error
-						if !errors.As(err, &perr) || perr == nil {
-							t.Fatalf("error = %T %v, want *problem.Error", err, err)
-						}
-						if perr.Status != projectCase.status || perr.Type != projectCase.urn || perr.Title != projectCase.title {
-							t.Errorf("problem = status %d type %q title %q, want %d/%q/%q",
-								perr.Status, perr.Type, perr.Title, projectCase.status, projectCase.urn, projectCase.title)
-						}
-						if perr.Detail == "" {
-							t.Error("problem detail is empty")
-						}
+					var aerr *apperr.Error
+					if !errors.As(err, &aerr) || aerr == nil {
+						t.Fatalf("error = %T %v, want *apperr.Error", err, err)
+					}
+					p := apperr.Problem(err)
+					if aerr.Code != projectCase.code || p.Type != apperr.ProblemType(projectCase.code) ||
+						p.Status != projectCase.status || p.Title != projectCase.title {
+						t.Errorf("problem = code %q type %q status %d title %q, want %q/%q/%d/%q",
+							aerr.Code, p.Type, p.Status, p.Title,
+							projectCase.code, apperr.ProblemType(projectCase.code), projectCase.status, projectCase.title)
+					}
+					if p.Detail == "" {
+						t.Error("problem detail is empty")
 					}
 					if !reflect.DeepEqual(resp, tc.zero) {
 						t.Errorf("response = %#v, want zero %#v", resp, tc.zero)
@@ -392,41 +376,27 @@ func TestTrainHTTPOperationsTargetDecode(t *testing.T) {
 		if err == nil {
 			t.Fatal("sync succeeded without a database, want internal problem")
 		}
-		var perr *problem.Error
+		var perr *apperr.Error
 		if !errors.As(err, &perr) || perr == nil {
-			t.Fatalf("sync error = %T %v, want *problem.Error", err, err)
+			t.Fatalf("sync error = %T %v, want *apperr.Error", err, err)
 		}
-		if perr.Status != http.StatusInternalServerError || perr.Type != "" {
-			t.Errorf("sync problem = status %d type %q, want internal 500", perr.Status, perr.Type)
+		p := apperr.Problem(perr)
+		if p.Status != http.StatusInternalServerError || perr.Code != apperr.Internal || p.Type != apperr.ProblemType(apperr.Internal) {
+			t.Errorf("sync problem = status %d code %q type %q, want internal 500", p.Status, perr.Code, p.Type)
 		}
 	})
-}
-
-func sharedResolutionCode(status int) apperr.Code {
-	if status == http.StatusNotFound {
-		return apperr.NotFound
-	}
-	return apperr.InvalidArgument
-}
-
-func sharedResolutionTitle(status int) string {
-	if status == http.StatusNotFound {
-		return "project not found"
-	}
-	return "Bad Request"
 }
 
 // TestTrainHTTPOperationsProblemPropagation checks resolver problem errors
 // including extensions and headers reach callers unchanged for ordinary
 // operations and in the shared apperr contract for Pause and Resume.
 func TestTrainHTTPOperationsProblemPropagation(t *testing.T) {
-	sentinel := &problem.Error{
-		Status:  http.StatusBadRequest,
-		Type:    problem.ProblemTypePrefix + errorCodeInvalidRequest,
-		Title:   "invalid request",
-		Detail:  "resolved project rejected",
-		Ext:     problem.Extensions{"target": "main", "allowed_targets": []string{"main"}},
-		Headers: map[string]string{"Retry-After": "7"},
+	sentinel := &apperr.Error{
+		Code:       apperr.InvalidArgument,
+		Title:      "project resolution rejected",
+		Detail:     "resolved project rejected",
+		Extensions: apperr.Extensions{"target": "main", "allowed_targets": []string{"main"}},
+		Headers:    map[string]string{"Retry-After": "7"},
 	}
 	resolver := newOpsTestResolver(func(context.Context, string) (*Service, error) {
 		return nil, sentinel
@@ -438,26 +408,17 @@ func TestTrainHTTPOperationsProblemPropagation(t *testing.T) {
 			if !reflect.DeepEqual(resp, tc.zero) {
 				t.Errorf("response = %#v, want zero %#v", resp, tc.zero)
 			}
-			if operationInvalidArgumentProblemType(tc.name) == problemTypeInvalidArgument {
-				aerr := wi1AssertAppError(t, err, apperr.InvalidArgument, http.StatusBadRequest, "Bad Request", sentinel.Detail)
-				if !reflect.DeepEqual(aerr.Extensions, apperr.Extensions(sentinel.Ext)) || !reflect.DeepEqual(aerr.Headers, sentinel.Headers) {
-					t.Errorf("shared problem metadata = %v/%v, want %v/%v", aerr.Extensions, aerr.Headers, sentinel.Ext, sentinel.Headers)
-				}
-				var perr *problem.Error
-				if errors.As(err, &perr) && perr != nil {
-					t.Errorf("shared error still carries *problem.Error %+v in its chain", perr)
-				}
-				return
-			}
-			var perr *problem.Error
+			var perr *apperr.Error
 			if !errors.As(err, &perr) || perr == nil {
-				t.Fatalf("error = %T %v, want *problem.Error", err, err)
+				t.Fatalf("error = %T %v, want *apperr.Error", err, err)
 			}
 			if perr != sentinel {
 				t.Fatalf("error = %p, want sentinel %p", perr, sentinel)
 			}
-			if perr.Status != sentinel.Status || perr.Type != sentinel.Type || perr.Title != sentinel.Title ||
-				perr.Detail != sentinel.Detail || !reflect.DeepEqual(perr.Ext, sentinel.Ext) ||
+			p := apperr.Problem(perr)
+			if perr.Code != sentinel.Code || p.Type != apperr.ProblemType(sentinel.Code) ||
+				p.Status != apperr.Status(sentinel.Code) || p.Title != sentinel.Title ||
+				perr.Detail != sentinel.Detail || !reflect.DeepEqual(perr.Extensions, sentinel.Extensions) ||
 				!reflect.DeepEqual(perr.Headers, sentinel.Headers) {
 				t.Errorf("problem changed: %+v, want %+v", perr, sentinel)
 			}
@@ -475,18 +436,7 @@ func TestTrainHTTPOperationsProblemPropagation(t *testing.T) {
 				if !reflect.DeepEqual(resp, tc.zero) {
 					t.Errorf("response = %#v, want zero %#v", resp, tc.zero)
 				}
-				if operationInvalidArgumentProblemType(tc.name) == problemTypeInvalidArgument {
-					wi1AssertAppError(t, err, apperr.Internal, http.StatusInternalServerError, "Internal Server Error", "internal server error")
-					return
-				}
-				var perr *problem.Error
-				if !errors.As(err, &perr) || perr == nil {
-					t.Fatalf("error = %T %v, want *problem.Error", err, err)
-				}
-				if perr.Status != http.StatusInternalServerError || perr.Type != "" ||
-					perr.Title != http.StatusText(http.StatusInternalServerError) || perr.Detail != "internal server error" {
-					t.Errorf("problem = %+v, want base internal problem", perr)
-				}
+				wi1AssertAppError(t, err, apperr.Internal, http.StatusInternalServerError, "Internal Server Error", "internal server error")
 			})
 		}
 	})

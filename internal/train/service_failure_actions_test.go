@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 type wi2RestoreCall struct {
@@ -68,17 +68,18 @@ func (h *wi2PendingHook) snapshot() [][]int64 {
 	return out
 }
 
-func wi2RequireProblem(t *testing.T, err error, status int, code string) *problem.Error {
+func wi2RequireProblem(t *testing.T, err error, status int, code apperr.Code) *apperr.Error {
 	t.Helper()
 	if err == nil {
-		t.Fatalf("expected a *problem.Error %s, got nil", code)
+		t.Fatalf("expected an *apperr.Error %s, got nil", code)
 	}
-	var perr *problem.Error
+	var perr *apperr.Error
 	if !errors.As(err, &perr) || perr == nil {
-		t.Fatalf("error = %v, want *problem.Error %s", err, code)
+		t.Fatalf("error = %v, want *apperr.Error %s", err, code)
 	}
-	if perr.Status != status || perr.Type != problem.ProblemTypePrefix+code {
-		t.Fatalf("problem = status %d type %q, want %d %s", perr.Status, perr.Type, status, code)
+	p := apperr.Problem(perr)
+	if p.Status != status || perr.Code != code || p.Type != apperr.ProblemType(code) {
+		t.Fatalf("problem = status %d code %q type %q, want %d %s", p.Status, perr.Code, p.Type, status, code)
 	}
 	return perr
 }

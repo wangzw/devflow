@@ -18,7 +18,6 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 const submitTestHang = 5 * time.Second
@@ -419,43 +418,46 @@ func submitWaitIdle(t *testing.T, env *submitTestEnv) {
 	}
 }
 
-func submitCheckProblem(t *testing.T, err error, status int, code string) *problem.Error {
+func submitCheckProblem(t *testing.T, err error, status int, code string) *apperr.Error {
 	t.Helper()
 	if err == nil {
 		t.Fatalf("expected problem %s (%d), got nil error", code, status)
 	}
-	var perr *problem.Error
+	var perr *apperr.Error
 	if !errors.As(err, &perr) || perr == nil {
-		t.Fatalf("error %v is not *problem.Error", err)
+		t.Fatalf("error %v is not *apperr.Error", err)
 	}
-	wantType := problem.ProblemTypePrefix + code
-	if perr.Status != status {
-		t.Errorf("problem status = %d, want %d (%+v)", perr.Status, status, perr)
+	wantCode := apperr.Code(code)
+	p := apperr.Problem(perr)
+	if p.Status != status {
+		t.Errorf("problem status = %d, want %d (%+v)", p.Status, status, perr)
 	}
-	if perr.Type != wantType {
-		t.Errorf("problem type = %q, want %q", perr.Type, wantType)
+	if perr.Code != wantCode || p.Type != apperr.ProblemType(wantCode) {
+		t.Errorf("problem code/type = %q/%q, want %q/%q", perr.Code, p.Type, wantCode, apperr.ProblemType(wantCode))
 	}
 	return perr
 }
 
-func submitCheckBaseProblem(t *testing.T, err error) *problem.Error {
+func submitCheckBaseProblem(t *testing.T, err error) *apperr.Error {
 	t.Helper()
 	if err == nil {
 		t.Fatal("expected base internal problem, got nil error")
 	}
-	var perr *problem.Error
+	var perr *apperr.Error
 	if !errors.As(err, &perr) || perr == nil {
-		t.Fatalf("error %v is not *problem.Error", err)
+		t.Fatalf("error %v is not *apperr.Error", err)
 	}
-	if perr.Status != http.StatusInternalServerError || perr.Type != "" ||
-		perr.Title != http.StatusText(http.StatusInternalServerError) ||
-		perr.Detail != "internal server error" || perr.Ext != nil || perr.Headers != nil {
-		t.Errorf("problem = %+v, want base internal server problem", perr)
+	p := apperr.Problem(perr)
+	if perr.Code != apperr.Internal || p.Status != http.StatusInternalServerError ||
+		p.Type != apperr.ProblemType(apperr.Internal) ||
+		p.Title != http.StatusText(http.StatusInternalServerError) ||
+		perr.Detail != "internal server error" || perr.Extensions != nil || perr.Headers != nil {
+		t.Errorf("problem = %+v (wire %+v), want base internal server problem", perr, p)
 	}
 	return perr
 }
 
-func submitExtString(t *testing.T, ext problem.Extensions, key string) string {
+func submitExtString(t *testing.T, ext apperr.Extensions, key string) string {
 	t.Helper()
 	value, ok := ext[key]
 	if !ok {
@@ -468,7 +470,7 @@ func submitExtString(t *testing.T, ext problem.Extensions, key string) string {
 	return text
 }
 
-func submitExtInt(t *testing.T, ext problem.Extensions, key string) int {
+func submitExtInt(t *testing.T, ext apperr.Extensions, key string) int {
 	t.Helper()
 	value, ok := ext[key]
 	if !ok {
@@ -481,7 +483,7 @@ func submitExtInt(t *testing.T, ext problem.Extensions, key string) int {
 	return number
 }
 
-func submitExtInt64(t *testing.T, ext problem.Extensions, key string) int64 {
+func submitExtInt64(t *testing.T, ext apperr.Extensions, key string) int64 {
 	t.Helper()
 	value, ok := ext[key]
 	if !ok {
@@ -494,7 +496,7 @@ func submitExtInt64(t *testing.T, ext problem.Extensions, key string) int64 {
 	return number
 }
 
-func submitExtStrings(t *testing.T, ext problem.Extensions, key string) []string {
+func submitExtStrings(t *testing.T, ext apperr.Extensions, key string) []string {
 	t.Helper()
 	value, ok := ext[key]
 	if !ok {
@@ -618,7 +620,7 @@ func submitTestWaitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// TestSubmitRequestValidation checks missing or malformed submit fields and mode values are rejected with invalid-request.
+// TestSubmitRequestValidation checks missing or malformed submit fields and mode values are rejected with invalid-argument.
 func TestSubmitRequestValidation(t *testing.T) {
 	validHead := submitTestSHA('a')
 	validBase := submitTestSHA('b')
@@ -655,7 +657,7 @@ func TestSubmitRequestValidation(t *testing.T) {
 			if resp.SegmentID != 0 || resp.State != "" || resp.Position != 0 || resp.Cursor != 0 {
 				t.Errorf("response = %+v, want zero value", resp)
 			}
-			submitCheckProblem(t, err, http.StatusBadRequest, "invalid-request")
+			submitCheckProblem(t, err, http.StatusBadRequest, "invalid-argument")
 			if calls := env.gh.totalCalls(); calls != 0 {
 				t.Errorf("BranchHead calls = %d, want 0 for invalid fields", calls)
 			}
@@ -692,11 +694,11 @@ func TestSubmitTargetAndBranchValidation(t *testing.T) {
 		cfg.AllowedTargets = []string{"main"}
 		env := newSubmitTestService(t, submitTestServiceOptions{cfg: cfg})
 		_, err := env.svc.Submit(context.Background(), request("other"))
-		perr := submitCheckProblem(t, err, 400, "invalid-request")
-		if got := submitExtString(t, perr.Ext, "target"); got != "other" {
+		perr := submitCheckProblem(t, err, 400, "invalid-argument")
+		if got := submitExtString(t, perr.Extensions, "target"); got != "other" {
 			t.Errorf("extension target = %q, want other", got)
 		}
-		allowed := submitExtStrings(t, perr.Ext, "allowed_targets")
+		allowed := submitExtStrings(t, perr.Extensions, "allowed_targets")
 		if len(allowed) != 1 || allowed[0] != "main" {
 			t.Errorf("extension allowed_targets = %v, want [main]", allowed)
 		}
@@ -713,7 +715,7 @@ func TestSubmitTargetAndBranchValidation(t *testing.T) {
 		req := request("train/foo")
 		req.Branch = "train/train/foo/seg"
 		_, err := env.svc.Submit(context.Background(), req)
-		submitCheckProblem(t, err, 400, "invalid-request")
+		submitCheckProblem(t, err, 400, "invalid-argument")
 		if calls := env.gh.totalCalls(); calls != 0 {
 			t.Errorf("BranchHead calls = %d, want 0", calls)
 		}
@@ -814,14 +816,14 @@ func TestSubmitTargetAndBranchValidation(t *testing.T) {
 			Target: "main", Branch: "train/main/seg", Head: requestedHead, Base: targetHead, RequestedBy: "dev",
 		})
 		perr := submitCheckProblem(t, err, 409, "conflict")
-		if got := submitExtString(t, perr.Ext, "actual_head"); got != actualHead {
+		if got := submitExtString(t, perr.Extensions, "actual_head"); got != actualHead {
 			t.Errorf("actual_head = %q, want %q", got, actualHead)
 		}
-		if _, ok := perr.Ext["next_base"]; ok {
-			t.Errorf("normal conflict unexpectedly carries next_base: %v", perr.Ext)
+		if _, ok := perr.Extensions["next_base"]; ok {
+			t.Errorf("normal conflict unexpectedly carries next_base: %v", perr.Extensions)
 		}
-		if _, ok := perr.Ext["insert_points"]; ok {
-			t.Errorf("normal conflict unexpectedly carries insert_points: %v", perr.Ext)
+		if _, ok := perr.Extensions["insert_points"]; ok {
+			t.Errorf("normal conflict unexpectedly carries insert_points: %v", perr.Extensions)
 		}
 		if count := submitTestCount(t, env.db, "train_segments"); count != 0 {
 			t.Errorf("segments = %d, want 0", count)
@@ -843,13 +845,13 @@ func TestSubmitTargetAndBranchValidation(t *testing.T) {
 			RequestedBy: "dev", Mode: "urgent", Reason: "hotfix",
 		})
 		perr := submitCheckProblem(t, err, 409, "conflict")
-		if got := submitExtString(t, perr.Ext, "actual_head"); got != actualHead {
+		if got := submitExtString(t, perr.Extensions, "actual_head"); got != actualHead {
 			t.Errorf("actual_head = %q, want %q", got, actualHead)
 		}
-		if got := submitExtString(t, perr.Ext, "next_base"); got != targetHead {
+		if got := submitExtString(t, perr.Extensions, "next_base"); got != targetHead {
 			t.Errorf("next_base = %q, want %q", got, targetHead)
 		}
-		points := submitExtStrings(t, perr.Ext, "insert_points")
+		points := submitExtStrings(t, perr.Extensions, "insert_points")
 		if len(points) != 1 || points[0] != targetHead {
 			t.Errorf("insert_points = %v, want [%s]", points, targetHead)
 		}
@@ -880,10 +882,10 @@ func TestSubmitTargetAndBranchValidation(t *testing.T) {
 			Target: "main", Branch: "train/main/seg", Head: requestedHead, Base: targetHead, RequestedBy: "dev",
 		})
 		perr := submitCheckProblem(t, err, 409, "conflict")
-		if got := submitExtString(t, perr.Ext, "actual_head"); got != actualHead {
+		if got := submitExtString(t, perr.Extensions, "actual_head"); got != actualHead {
 			t.Errorf("actual_head = %q, want %q", got, actualHead)
 		}
-		if got := submitExtInt64(t, perr.Ext, "branch_in_flight"); got != open.ID {
+		if got := submitExtInt64(t, perr.Extensions, "branch_in_flight"); got != open.ID {
 			t.Errorf("branch_in_flight = %d, want %d", got, open.ID)
 		}
 	})
@@ -905,7 +907,7 @@ func TestSubmitTargetAndBranchValidation(t *testing.T) {
 			Target: "main", Branch: "train/main/missing", Head: requestedHead, Base: targetHead, RequestedBy: "dev",
 		})
 		perr := submitCheckProblem(t, err, 404, "not-found")
-		if got := submitExtInt64(t, perr.Ext, "branch_in_flight"); got != open.ID {
+		if got := submitExtInt64(t, perr.Extensions, "branch_in_flight"); got != open.ID {
 			t.Errorf("branch_in_flight = %d, want %d", got, open.ID)
 		}
 	})
@@ -927,8 +929,8 @@ func TestSubmitTargetAndBranchValidation(t *testing.T) {
 		_, err := env.svc.Submit(context.Background(), SubmitRequest{
 			Target: "main", Branch: "feature/whatever", Head: requestedHead, Base: targetHead, RequestedBy: "dev",
 		})
-		perr := submitCheckProblem(t, err, 400, "invalid-request")
-		if got := submitExtInt64(t, perr.Ext, "branch_in_flight"); got != open.ID {
+		perr := submitCheckProblem(t, err, 400, "invalid-argument")
+		if got := submitExtInt64(t, perr.Extensions, "branch_in_flight"); got != open.ID {
 			t.Errorf("branch_in_flight = %d, want %d", got, open.ID)
 		}
 	})
@@ -952,7 +954,7 @@ func TestSubmitTargetAndBranchValidation(t *testing.T) {
 			_, err := env.svc.Submit(context.Background(), SubmitRequest{
 				Target: "main", Branch: tc.branch, Head: tc.head, Base: tc.base, RequestedBy: "dev",
 			})
-			submitCheckProblem(t, err, 400, "invalid-request")
+			submitCheckProblem(t, err, 400, "invalid-argument")
 			if count := submitTestCount(t, env.db, "train_segments"); count != 0 {
 				t.Errorf("segments = %d, want 0", count)
 			}
@@ -1187,13 +1189,13 @@ func TestSubmitNormalAcceptAndIdempotency(t *testing.T) {
 	mismatch.Base = base
 	_, err = env.svc.Submit(context.Background(), mismatch)
 	perr := submitCheckProblem(t, err, 409, "conflict")
-	if got := submitExtInt64(t, perr.Ext, "branch_in_flight"); got != resp1.SegmentID {
+	if got := submitExtInt64(t, perr.Extensions, "branch_in_flight"); got != resp1.SegmentID {
 		t.Errorf("branch_in_flight = %d, want %d", got, resp1.SegmentID)
 	}
-	if got := submitExtString(t, perr.Ext, "next_base"); got != seg1 {
+	if got := submitExtString(t, perr.Extensions, "next_base"); got != seg1 {
 		t.Errorf("urgent mode mismatch next_base = %q, want %q", got, seg1)
 	}
-	points := submitExtStrings(t, perr.Ext, "insert_points")
+	points := submitExtStrings(t, perr.Extensions, "insert_points")
 	if len(points) != 2 || points[0] != base || points[1] != seg1 {
 		t.Errorf("urgent mode mismatch insert_points = %v, want [%s %s]", points, base, seg1)
 	}
@@ -1238,11 +1240,11 @@ func TestSubmitNormalAcceptAndIdempotency(t *testing.T) {
 	}
 	_, err = env.svc.Submit(context.Background(), moved)
 	perr = submitCheckProblem(t, err, 409, "conflict")
-	if got := submitExtInt64(t, perr.Ext, "branch_in_flight"); got != resp2.SegmentID {
+	if got := submitExtInt64(t, perr.Extensions, "branch_in_flight"); got != resp2.SegmentID {
 		t.Errorf("moved branch_in_flight = %d, want %d", got, resp2.SegmentID)
 	}
-	if _, ok := perr.Ext["next_base"]; ok {
-		t.Errorf("normal moved-branch conflict unexpectedly carries next_base: %v", perr.Ext)
+	if _, ok := perr.Extensions["next_base"]; ok {
+		t.Errorf("normal moved-branch conflict unexpectedly carries next_base: %v", perr.Extensions)
 	}
 	if got := len(submitStoredEvents(t, env.db, env.svc.repoKey(), "main")); got != 2 {
 		t.Errorf("events after moved branch conflict = %d, want 2", got)
@@ -1298,11 +1300,11 @@ func TestSubmitCrossTargetBranchInFlight(t *testing.T) {
 		Target: "main/sub", Branch: "train/main/sub/cross", Head: seg3, Base: base, RequestedBy: "dev",
 	})
 	perr := submitCheckProblem(t, err, 409, "conflict")
-	if got := submitExtInt64(t, perr.Ext, "branch_in_flight"); got != resp.SegmentID {
+	if got := submitExtInt64(t, perr.Extensions, "branch_in_flight"); got != resp.SegmentID {
 		t.Errorf("cross-target branch_in_flight = %d, want %d", got, resp.SegmentID)
 	}
-	if _, ok := perr.Ext["next_base"]; ok {
-		t.Errorf("normal cross-target conflict unexpectedly carries next_base: %v", perr.Ext)
+	if _, ok := perr.Extensions["next_base"]; ok {
+		t.Errorf("normal cross-target conflict unexpectedly carries next_base: %v", perr.Extensions)
 	}
 	afterSub, found, err := env.svc.store.targetByKey(env.db, env.svc.repoKey(), "main/sub")
 	if err != nil || !found {
@@ -1338,11 +1340,11 @@ func TestSubmitUrgentValidation(t *testing.T) {
 		missing := baseReq
 		missing.Reason = "   "
 		_, err := env.svc.Submit(context.Background(), missing)
-		submitCheckProblem(t, err, 400, "invalid-request")
+		submitCheckProblem(t, err, 400, "invalid-argument")
 		tooLong := baseReq
 		tooLong.Reason = strings.Repeat("r", 1025)
 		_, err = env.svc.Submit(context.Background(), tooLong)
-		submitCheckProblem(t, err, 400, "invalid-request")
+		submitCheckProblem(t, err, 400, "invalid-argument")
 		after, _, _ := env.svc.store.targetByKey(env.db, env.svc.repoKey(), "main")
 		if after.NextBase != before.NextBase || after.LastCursor != before.LastCursor {
 			t.Errorf("target changed after reason validation: before=%+v after=%+v", before, after)
@@ -1373,8 +1375,8 @@ func TestSubmitUrgentValidation(t *testing.T) {
 			RequestedBy: "dev", Mode: "urgent", Reason: "hotfix",
 		})
 		perr := submitCheckProblem(t, err, 409, "invalid-state")
-		if len(perr.Ext) != 0 {
-			t.Errorf("urgent paused extensions = %v, want none", perr.Ext)
+		if len(perr.Extensions) != 0 {
+			t.Errorf("urgent paused extensions = %v, want none", perr.Extensions)
 		}
 		if got := submitTestCount(t, env.db, "train_segments"); got != 0 {
 			t.Errorf("segments = %d, want 0", got)
@@ -1403,10 +1405,10 @@ func TestSubmitUrgentValidation(t *testing.T) {
 		if perr.Title != "base is not an insert point" {
 			t.Errorf("title = %q, want base is not an insert point", perr.Title)
 		}
-		if got := submitExtString(t, perr.Ext, "next_base"); got != seg1 {
+		if got := submitExtString(t, perr.Extensions, "next_base"); got != seg1 {
 			t.Errorf("next_base = %q, want %q", got, seg1)
 		}
-		points := submitExtStrings(t, perr.Ext, "insert_points")
+		points := submitExtStrings(t, perr.Extensions, "insert_points")
 		if len(points) != 2 || points[0] != base || points[1] != seg1 {
 			t.Errorf("insert_points = %v, want [%s %s]", points, base, seg1)
 		}
@@ -1440,13 +1442,13 @@ func TestSubmitUrgentValidation(t *testing.T) {
 			RequestedBy: "dev", Mode: "urgent", Reason: "hotfix",
 		})
 		perr := submitCheckProblem(t, err, 409, "conflict")
-		if got := submitExtInt(t, perr.Ext, "capacity"); got != 2 {
+		if got := submitExtInt(t, perr.Extensions, "capacity"); got != 2 {
 			t.Errorf("capacity = %d, want 2", got)
 		}
-		if got := submitExtString(t, perr.Ext, "next_base"); got != seg2 {
+		if got := submitExtString(t, perr.Extensions, "next_base"); got != seg2 {
 			t.Errorf("tail conflict next_base = %q, want %q", got, seg2)
 		}
-		points := submitExtStrings(t, perr.Ext, "insert_points")
+		points := submitExtStrings(t, perr.Extensions, "insert_points")
 		wantPoints := []string{base, seg1, seg2}
 		if !submitStringsEqual(points, wantPoints) {
 			t.Errorf("insert_points = %v, want %v", points, wantPoints)
@@ -1854,8 +1856,8 @@ func TestSubmitValidateSegmentLinearStates(t *testing.T) {
 		if perr.Title != "head is not a linear descendant of base" || perr.Detail != "base must be an ancestor of head" {
 			t.Errorf("problem = %q/%q", perr.Title, perr.Detail)
 		}
-		if len(perr.Ext) != 0 {
-			t.Errorf("normal not-descendant extensions = %v, want none", perr.Ext)
+		if len(perr.Extensions) != 0 {
+			t.Errorf("normal not-descendant extensions = %v, want none", perr.Extensions)
 		}
 		if got := submitTestCount(t, env.db, "train_segments"); got != 0 {
 			t.Errorf("segments = %d, want 0", got)
@@ -1871,10 +1873,10 @@ func TestSubmitValidateSegmentLinearStates(t *testing.T) {
 		})
 		_, err := env.svc.Submit(context.Background(), request(true))
 		perr := submitCheckProblem(t, err, 409, "conflict")
-		if got := submitExtString(t, perr.Ext, "next_base"); got != base {
+		if got := submitExtString(t, perr.Extensions, "next_base"); got != base {
 			t.Errorf("next_base = %q, want %q", got, base)
 		}
-		if points := submitExtStrings(t, perr.Ext, "insert_points"); !submitStringsEqual(points, []string{base}) {
+		if points := submitExtStrings(t, perr.Extensions, "insert_points"); !submitStringsEqual(points, []string{base}) {
 			t.Errorf("insert_points = %v, want [%s]", points, base)
 		}
 	})
@@ -1888,8 +1890,8 @@ func TestSubmitValidateSegmentLinearStates(t *testing.T) {
 		if perr.Title != "history contains a merge commit" || perr.Detail != "base..head must not contain merge commits" {
 			t.Errorf("problem = %q/%q", perr.Title, perr.Detail)
 		}
-		if len(perr.Ext) != 0 {
-			t.Errorf("normal merge-commit extensions = %v, want none", perr.Ext)
+		if len(perr.Extensions) != 0 {
+			t.Errorf("normal merge-commit extensions = %v, want none", perr.Extensions)
 		}
 		if got := submitTestCount(t, env.db, "train_segments"); got != 0 {
 			t.Errorf("segments = %d, want 0", got)
@@ -1902,10 +1904,10 @@ func TestSubmitValidateSegmentLinearStates(t *testing.T) {
 		})
 		_, err := env.svc.Submit(context.Background(), request(true))
 		perr := submitCheckProblem(t, err, 409, "conflict")
-		if got := submitExtString(t, perr.Ext, "next_base"); got != base {
+		if got := submitExtString(t, perr.Extensions, "next_base"); got != base {
 			t.Errorf("next_base = %q, want %q", got, base)
 		}
-		if points := submitExtStrings(t, perr.Ext, "insert_points"); !submitStringsEqual(points, []string{base}) {
+		if points := submitExtStrings(t, perr.Extensions, "insert_points"); !submitStringsEqual(points, []string{base}) {
 			t.Errorf("insert_points = %v, want [%s]", points, base)
 		}
 	})
@@ -1919,8 +1921,8 @@ func TestSubmitValidateSegmentLinearStates(t *testing.T) {
 		if perr.Title != "linear validation failed" || perr.Detail != "could not validate linear history" {
 			t.Errorf("problem = %q/%q", perr.Title, perr.Detail)
 		}
-		if len(perr.Ext) != 0 {
-			t.Errorf("extensions = %v, want none", perr.Ext)
+		if len(perr.Extensions) != 0 {
+			t.Errorf("extensions = %v, want none", perr.Extensions)
 		}
 		if got := submitTestCount(t, env.db, "train_segments"); got != 0 {
 			t.Errorf("segments = %d, want 0", got)
@@ -1948,8 +1950,8 @@ func TestSubmitValidateSegmentLinearStates(t *testing.T) {
 		if perr.Title != "linear validation failed" || perr.Detail != "could not validate linear history" {
 			t.Errorf("problem = %q/%q", perr.Title, perr.Detail)
 		}
-		if len(perr.Ext) != 0 {
-			t.Errorf("urgent empty state extensions = %v, want none", perr.Ext)
+		if len(perr.Extensions) != 0 {
+			t.Errorf("urgent empty state extensions = %v, want none", perr.Extensions)
 		}
 		if got := submitTestCount(t, env.db, "train_segments"); got != 0 {
 			t.Errorf("segments = %d, want 0", got)
@@ -2002,7 +2004,7 @@ func TestSubmitTimeoutExceeded(t *testing.T) {
 			Target: "main", Branch: "train/main/seg", Head: head, Base: base, RequestedBy: "dev",
 		})
 		perr := submitCheckProblem(t, err, http.StatusBadGateway, "github-error")
-		if perr.Title != "submission timed out" || perr.Detail != wantDetail || len(perr.Ext) != 0 {
+		if perr.Title != "submission timed out" || perr.Detail != wantDetail || len(perr.Extensions) != 0 {
 			t.Errorf("problem = %+v, want submission timed out", perr)
 		}
 		if got := submitTestCount(t, env.db, "train_segments"); got != 0 {
@@ -2040,7 +2042,7 @@ func TestSubmitTimeoutExceeded(t *testing.T) {
 			Target: "main", Branch: "train/main/seg", Head: head, Base: base, RequestedBy: "dev",
 		})
 		perr := submitCheckProblem(t, err, http.StatusBadGateway, "github-error")
-		if perr.Title != "submission timed out" || perr.Detail != wantDetail || len(perr.Ext) != 0 {
+		if perr.Title != "submission timed out" || perr.Detail != wantDetail || len(perr.Extensions) != 0 {
 			t.Errorf("problem = %+v, want submission timed out", perr)
 		}
 		if got := submitTestCount(t, env.db, "train_segments"); got != 0 {
@@ -2222,7 +2224,7 @@ func TestSubmitDecisionTable(t *testing.T) {
 		wantCode       string
 		wantTitle      string
 		wantDetail     string
-		wantExt        problem.Extensions
+		wantExt        apperr.Extensions
 		wantUnknownID  int64
 	}
 
@@ -2257,7 +2259,7 @@ func TestSubmitDecisionTable(t *testing.T) {
 			wantCode:   "conflict",
 			wantTitle:  "branch is already in flight",
 			wantDetail: "branch already has an open segment with a different mode",
-			wantExt:    problem.Extensions{"branch_in_flight": seg1.ID},
+			wantExt:    apperr.Extensions{"branch_in_flight": seg1.ID},
 		},
 		{
 			name:       "same branch in same target with a different head precedes stale base",
@@ -2271,7 +2273,7 @@ func TestSubmitDecisionTable(t *testing.T) {
 			wantCode:   "conflict",
 			wantTitle:  "branch is already in flight",
 			wantDetail: "branch already has an open segment",
-			wantExt:    problem.Extensions{"branch_in_flight": sameTargetDifferentHead.ID},
+			wantExt:    apperr.Extensions{"branch_in_flight": sameTargetDifferentHead.ID},
 		},
 		{
 			name:       "same branch in another target normal",
@@ -2284,7 +2286,7 @@ func TestSubmitDecisionTable(t *testing.T) {
 			wantCode:   "conflict",
 			wantTitle:  "branch is already in flight",
 			wantDetail: "branch already has an open segment",
-			wantExt:    problem.Extensions{"branch_in_flight": otherTargetBranch.ID},
+			wantExt:    apperr.Extensions{"branch_in_flight": otherTargetBranch.ID},
 		},
 		{
 			name:       "same branch in another target urgent carries extensions from passed target and open segments",
@@ -2298,7 +2300,7 @@ func TestSubmitDecisionTable(t *testing.T) {
 			wantCode:   "conflict",
 			wantTitle:  "branch is already in flight",
 			wantDetail: "branch already has an open segment",
-			wantExt: problem.Extensions{
+			wantExt: apperr.Extensions{
 				"next_base":        head2,
 				"insert_points":    []string{base, head1, head2},
 				"branch_in_flight": otherTargetUrgent.ID,
@@ -2315,7 +2317,7 @@ func TestSubmitDecisionTable(t *testing.T) {
 			wantCode:   "conflict",
 			wantTitle:  "base is stale",
 			wantDetail: "base must equal next_base",
-			wantExt: problem.Extensions{
+			wantExt: apperr.Extensions{
 				"next_base":           head1,
 				"current_target_head": base,
 			},
@@ -2365,7 +2367,7 @@ func TestSubmitDecisionTable(t *testing.T) {
 			wantCode:   "conflict",
 			wantTitle:  "train capacity reached",
 			wantDetail: "open segments have reached train_capacity",
-			wantExt:    problem.Extensions{"capacity": 2},
+			wantExt:    apperr.Extensions{"capacity": 2},
 		},
 		{
 			name:           "normal accepts and ignores undecided segment",
@@ -2385,8 +2387,8 @@ func TestSubmitDecisionTable(t *testing.T) {
 			mode:       submitModeUrgent,
 			capacity:   4,
 			wantStatus: 400,
-			wantCode:   "invalid-request",
-			wantTitle:  "invalid request",
+			wantCode:   "invalid-argument",
+			wantTitle:  "Bad Request",
 			wantDetail: "reason is required for urgent mode",
 		},
 		{
@@ -2396,8 +2398,8 @@ func TestSubmitDecisionTable(t *testing.T) {
 			mode:       submitModeUrgent,
 			capacity:   4,
 			wantStatus: 400,
-			wantCode:   "invalid-request",
-			wantTitle:  "invalid request",
+			wantCode:   "invalid-argument",
+			wantTitle:  "Bad Request",
 			wantDetail: "reason must be at most 1024 bytes",
 		},
 		{
@@ -2423,7 +2425,7 @@ func TestSubmitDecisionTable(t *testing.T) {
 			wantCode:   "conflict",
 			wantTitle:  "base is not an insert point",
 			wantDetail: "urgent base must be the target head or the head of an open segment",
-			wantExt: problem.Extensions{
+			wantExt: apperr.Extensions{
 				"next_base":     head2,
 				"insert_points": []string{base, head1, head2},
 			},
@@ -2440,7 +2442,7 @@ func TestSubmitDecisionTable(t *testing.T) {
 			wantCode:   "conflict",
 			wantTitle:  "base is not an insert point",
 			wantDetail: "urgent base must be the target head or the head of an open segment",
-			wantExt: problem.Extensions{
+			wantExt: apperr.Extensions{
 				"next_base":     head1,
 				"insert_points": []string{base, head1},
 			},
@@ -2457,7 +2459,7 @@ func TestSubmitDecisionTable(t *testing.T) {
 			wantCode:   "conflict",
 			wantTitle:  "train capacity reached",
 			wantDetail: "urgent insert would exceed train_capacity",
-			wantExt: problem.Extensions{
+			wantExt: apperr.Extensions{
 				"next_base":     head2,
 				"insert_points": []string{base, head1, head2},
 				"capacity":      1,
@@ -2567,30 +2569,31 @@ func TestSubmitDecisionTable(t *testing.T) {
 			if perr == nil {
 				t.Fatalf("decideSubmit() succeeded with plan %+v, want %d %s", plan, tc.wantStatus, tc.wantCode)
 			}
-			if perr.Status != tc.wantStatus || perr.Type != problem.ProblemTypePrefix+tc.wantCode {
-				t.Errorf("problem = %d %q (%+v), want %d %s", perr.Status, perr.Type, perr, tc.wantStatus, tc.wantCode)
+			p := apperr.Problem(perr)
+			if p.Status != tc.wantStatus || perr.Code != apperr.Code(tc.wantCode) || p.Type != apperr.ProblemType(apperr.Code(tc.wantCode)) {
+				t.Errorf("problem = %d %q (%+v), want %d %s", p.Status, p.Type, perr, tc.wantStatus, tc.wantCode)
 			}
-			if perr.Title != tc.wantTitle {
-				t.Errorf("problem title = %q, want %q", perr.Title, tc.wantTitle)
+			if p.Title != tc.wantTitle {
+				t.Errorf("problem title = %q, want %q", p.Title, tc.wantTitle)
 			}
 			if tc.wantUnknownID != 0 {
 				want := urgentLandingUnknownProblem(tc.wantUnknownID)
-				if perr.Detail != want.Detail || perr.Title != want.Title || perr.Ext == nil || want.Ext == nil || fmt.Sprint(perr.Ext) != fmt.Sprint(want.Ext) {
-					t.Errorf("problem = %q %q %+v, want %q %q %+v", perr.Title, perr.Detail, perr.Ext, want.Title, want.Detail, want.Ext)
+				if perr.Detail != want.Detail || p.Title != want.Title || perr.Extensions == nil || want.Extensions == nil || fmt.Sprint(perr.Extensions) != fmt.Sprint(want.Extensions) {
+					t.Errorf("problem = %q %q %+v, want %q %q %+v", p.Title, perr.Detail, perr.Extensions, want.Title, want.Detail, want.Extensions)
 				}
 				return
 			}
 			if perr.Detail != tc.wantDetail {
 				t.Errorf("problem detail = %q, want %q", perr.Detail, tc.wantDetail)
 			}
-			if !submitExtensionsEqual(perr.Ext, tc.wantExt) {
-				t.Errorf("problem extensions = %#v, want %#v", perr.Ext, tc.wantExt)
+			if !submitExtensionsEqual(perr.Extensions, tc.wantExt) {
+				t.Errorf("problem extensions = %#v, want %#v", perr.Extensions, tc.wantExt)
 			}
 		})
 	}
 }
 
-func submitExtensionsEqual(left, right problem.Extensions) bool {
+func submitExtensionsEqual(left, right apperr.Extensions) bool {
 	if len(left) == 0 && len(right) == 0 {
 		return true
 	}
@@ -2923,10 +2926,10 @@ func TestSubmitConcurrencySameNextBase(t *testing.T) {
 			continue
 		}
 		perr := submitCheckProblem(t, result.err, 409, "conflict")
-		if got := submitExtString(t, perr.Ext, "next_base"); got != winnerHead {
+		if got := submitExtString(t, perr.Extensions, "next_base"); got != winnerHead {
 			t.Errorf("conflict next_base = %q, want winner head %q", got, winnerHead)
 		}
-		if got := submitExtString(t, perr.Ext, "current_target_head"); got != base {
+		if got := submitExtString(t, perr.Extensions, "current_target_head"); got != base {
 			t.Errorf("conflict current_target_head = %q, want %q", got, base)
 		}
 	}
@@ -2998,7 +3001,7 @@ func TestSubmitUniqueInsertConflictMapsToBranchInFlight(t *testing.T) {
 	svc := &Service{}
 	problemErr := submitCommitProblem(svc, repo, "normal", target, nil, SubmitRequest{Target: "main", Branch: branch}, returned)
 	perr := submitCheckProblem(t, problemErr, 409, "conflict")
-	if got := submitExtInt64(t, perr.Ext, "branch_in_flight"); got != existing.ID {
+	if got := submitExtInt64(t, perr.Extensions, "branch_in_flight"); got != existing.ID {
 		t.Errorf("mapped branch_in_flight = %d, want %d", got, existing.ID)
 	}
 	if got := submitTestCount(t, db, "train_segments"); got != 1 {
