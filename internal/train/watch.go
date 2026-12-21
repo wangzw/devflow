@@ -13,7 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	speedhttp "github.com/vislake/speed/pkg/http"
 
-	"github.com/wangzw/devflow/internal/problem"
+	"github.com/wangzw/devflow/internal/apperr"
 )
 
 const (
@@ -189,7 +189,7 @@ func newWatchHandlerWithDraining(m *Manager, drainingFor func(context.Context) <
 		ctx := c.Request.Context()
 		svc, err := m.Resolve(ctx, c.Query("project"))
 		if err != nil {
-			var perr *problem.Error
+			var perr *apperr.Error
 			if !errors.As(err, &perr) || perr == nil {
 				perr = newInternalProblem(nil, err)
 			}
@@ -257,7 +257,7 @@ func watchTargetFromPath(raw string) string {
 	return strings.ReplaceAll(raw, "~", "/")
 }
 
-func (s *Service) watchSubscribeProblem(ctx context.Context, target string) *problem.Error {
+func (s *Service) watchSubscribeProblem(ctx context.Context, target string) *apperr.Error {
 	if err := ctx.Err(); err != nil {
 		return contextProblem(s, err)
 	}
@@ -274,14 +274,15 @@ func (s *Service) watchSubscribeProblem(ctx context.Context, target string) *pro
 	return newInternalProblem(s, errTargetUnavailable)
 }
 
-func failWatchProblem(c *gin.Context, perr *problem.Error) {
+func failWatchProblem(c *gin.Context, perr *apperr.Error) {
 	if perr == nil {
 		perr = baseServerProblem()
 	}
-	for name, value := range perr.Headers {
-		c.Header(name, value)
+	c.Abort()
+	if c.Writer.Written() {
+		return
 	}
-	speedhttp.Fail(c, perr.Problem())
+	apperr.WriteError(c.Writer, c.Request, perr.Problem())
 }
 
 func interruptWatchWrite(w http.ResponseWriter) {

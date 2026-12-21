@@ -15,8 +15,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 var (
@@ -151,17 +151,18 @@ func reportTestAppendEvents(t *testing.T, svc *Service, db *gorm.DB, target stri
 	return events
 }
 
-func reportRequireProblem(t *testing.T, err error, wantStatus int, wantCode string) *problem.Error {
+func reportRequireProblem(t *testing.T, err error, wantStatus int, wantCode string) *apperr.Error {
 	t.Helper()
-	var pe *problem.Error
+	var pe *apperr.Error
 	if !errors.As(err, &pe) || pe == nil {
-		t.Fatalf("error = %v, want *problem.Error", err)
+		t.Fatalf("error = %v, want *apperr.Error", err)
 	}
-	if pe.Status != wantStatus {
-		t.Fatalf("problem status = %d, want %d (detail %q)", pe.Status, wantStatus, pe.Detail)
+	wire := apperr.Problem(pe)
+	if wire.Status != wantStatus {
+		t.Fatalf("problem status = %d, want %d (detail %q)", wire.Status, wantStatus, wire.Detail)
 	}
-	if wantType := problem.ProblemTypePrefix + wantCode; pe.Type != wantType {
-		t.Fatalf("problem type = %q, want %q", pe.Type, wantType)
+	if wantType := apperr.ProblemType(apperr.Code(wantCode)); wire.Type != wantType {
+		t.Fatalf("problem type = %q, want %q", wire.Type, wantType)
 	}
 	return pe
 }
@@ -361,14 +362,14 @@ func TestReportValidationAndDefaultWindow(t *testing.T) {
 	} {
 		t.Run("invalid since "+tc.name, func(t *testing.T) {
 			_, reportErr := svc.Report(ctx, ReportRequest{Target: "main", Since: tc.since})
-			reportRequireProblem(t, reportErr, 400, "invalid-request")
+			reportRequireProblem(t, reportErr, 400, "invalid-argument")
 		})
 	}
 
 	for _, limit := range []string{"0", "1001", "-1", "abc", "1.5"} {
 		t.Run("invalid limit "+limit, func(t *testing.T) {
 			_, reportErr := svc.Report(ctx, ReportRequest{Target: "main", Limit: limit})
-			reportRequireProblem(t, reportErr, 400, "invalid-request")
+			reportRequireProblem(t, reportErr, 400, "invalid-argument")
 		})
 	}
 	for _, limit := range []string{"1", "200", "1000"} {
@@ -380,17 +381,17 @@ func TestReportValidationAndDefaultWindow(t *testing.T) {
 	}
 
 	_, err = svc.Report(ctx, ReportRequest{Target: "feature/x"})
-	pe := reportRequireProblem(t, err, 400, "invalid-request")
-	if pe.Ext["target"] != "feature/x" {
-		t.Fatalf("disallowed target extension = %#v", pe.Ext)
+	pe := reportRequireProblem(t, err, 400, "invalid-argument")
+	if pe.Extensions["target"] != "feature/x" {
+		t.Fatalf("disallowed target extension = %#v", pe.Extensions)
 	}
-	allowed, ok := pe.Ext["allowed_targets"].([]string)
+	allowed, ok := pe.Extensions["allowed_targets"].([]string)
 	if !ok || !slices.Equal(allowed, []string{"main", "integ/*"}) {
-		t.Fatalf("allowed_targets extension = %#v", pe.Ext["allowed_targets"])
+		t.Fatalf("allowed_targets extension = %#v", pe.Extensions["allowed_targets"])
 	}
 
 	_, err = svc.Report(ctx, ReportRequest{Target: ""})
-	reportRequireProblem(t, err, 400, "invalid-request")
+	reportRequireProblem(t, err, 400, "invalid-argument")
 
 	_, err = svc.Report(ctx, ReportRequest{Target: "integ/missing"})
 	reportRequireProblem(t, err, 404, "not-found")

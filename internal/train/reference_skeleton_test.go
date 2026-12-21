@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 type referenceSkeletonHookGitHub struct {
@@ -404,7 +404,7 @@ func TestReferenceSkeletonWaitIdleExtensionWorkFromActor(t *testing.T) {
 func TestReferenceSkeletonRegistrationLockContextDeadline(t *testing.T) {
 	type actorResult struct {
 		actor *targetActor
-		perr  *problem.Error
+		perr  *apperr.Error
 	}
 	db := newStoreTestDB(t)
 	gh := newReferenceSkeletonHookGitHub(map[string]string{"main": "head-0", "integ/slow": "head-slow"})
@@ -441,7 +441,7 @@ func TestReferenceSkeletonRegistrationLockContextDeadline(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	secondCh := make(chan *problem.Error, 1)
+	secondCh := make(chan *apperr.Error, 1)
 	go func() {
 		_, perr := svc.actorFor(ctx, "integ/slow", targetAutoRegister)
 		secondCh <- perr
@@ -460,7 +460,7 @@ func TestReferenceSkeletonRegistrationLockContextDeadline(t *testing.T) {
 	}
 	cancel()
 
-	var second *problem.Error
+	var second *apperr.Error
 	returned := false
 	select {
 	case second = <-secondCh:

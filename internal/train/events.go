@@ -9,9 +9,9 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/metrics"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 const (
@@ -96,7 +96,7 @@ func (s *Service) Events(ctx context.Context, in EventsRequest) (EventsResponse,
 			if params.since > latest {
 				return eventsInvalidSinceProblem(latest)
 			}
-			var pageProblem *problem.Error
+			var pageProblem *apperr.Error
 			page, pageProblem = s.eventsPage(ctx, tx, in.Target, params)
 			if pageProblem != nil {
 				return pageProblem
@@ -104,8 +104,7 @@ func (s *Service) Events(ctx context.Context, in EventsRequest) (EventsResponse,
 			return nil
 		})
 		if txErr != nil {
-			var pe *problem.Error
-			if errors.As(txErr, &pe) && pe != nil {
+			if pe := passThroughProblem(txErr); pe != nil {
 				return EventsResponse{}, pe
 			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -148,14 +147,23 @@ func (s *Service) Events(ctx context.Context, in EventsRequest) (EventsResponse,
 	}
 }
 
-func parseEventsParams(in EventsRequest, latest int64) (eventsParams, *problem.Error) {
+// passThroughProblem returns the *apperr.Error in err when it was created by this service. dbtx wraps transaction failures as untitled internal errors, which stay on the context and storage mapping paths below.
+func passThroughProblem(err error) *apperr.Error {
+	var perr *apperr.Error
+	if errors.As(err, &perr) && perr != nil && (perr.Code != apperr.Internal || perr.Title != "") {
+		return perr
+	}
+	return nil
+}
+
+func parseEventsParams(in EventsRequest, latest int64) (eventsParams, *apperr.Error) {
 	params := eventsParams{limit: eventsDefaultLimit}
 	if in.Since == "" {
 		params.since = latest
 	} else {
 		since, err := strconv.ParseInt(in.Since, 10, 64)
 		if err != nil {
-			return eventsParams{}, newInvalidRequestProblem("since must be an integer cursor", problem.Extensions{
+			return eventsParams{}, newInvalidRequestProblem("since must be an integer cursor", apperr.Extensions{
 				"latest_cursor": latest,
 			})
 		}
@@ -190,13 +198,13 @@ func parseEventsParams(in EventsRequest, latest int64) (eventsParams, *problem.E
 	return params, nil
 }
 
-func eventsInvalidSinceProblem(latest int64) *problem.Error {
-	return newInvalidRequestProblem("since is outside the cursor range", problem.Extensions{
+func eventsInvalidSinceProblem(latest int64) *apperr.Error {
+	return newInvalidRequestProblem("since is outside the cursor range", apperr.Extensions{
 		"latest_cursor": latest,
 	})
 }
 
-func (s *Service) eventsBounds(ctx context.Context, db *gorm.DB, target string) (oldest, latest int64, perr *problem.Error) {
+func (s *Service) eventsBounds(ctx context.Context, db *gorm.DB, target string) (oldest, latest int64, perr *apperr.Error) {
 	repo := s.repoKey()
 	row, found, err := s.store.targetByKey(db, repo, target)
 	if err != nil {
@@ -212,7 +220,7 @@ func (s *Service) eventsBounds(ctx context.Context, db *gorm.DB, target string) 
 	return oldest, latest, nil
 }
 
-func (s *Service) eventsReadProblem(ctx context.Context, action string, err error) *problem.Error {
+func (s *Service) eventsReadProblem(ctx context.Context, action string, err error) *apperr.Error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return contextProblem(s, ctxErr)
 	}
@@ -243,7 +251,7 @@ func (b *pageBudget) tryAppend(size int) bool {
 	return true
 }
 
-func (s *Service) eventsPage(ctx context.Context, db *gorm.DB, target string, params eventsParams) (EventsResponse, *problem.Error) {
+func (s *Service) eventsPage(ctx context.Context, db *gorm.DB, target string, params eventsParams) (EventsResponse, *apperr.Error) {
 	empty := EventsResponse{Events: []Event{}, NextCursor: params.since, HasMore: false}
 	var fetched []Event
 	if !params.untilProvided || params.until > 0 {

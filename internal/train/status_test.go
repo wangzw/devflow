@@ -17,9 +17,9 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 const statusTestHang = 5 * time.Second
@@ -466,24 +466,25 @@ func (h *statusTestLogHandler) snapshot() []statusTestLogRecord {
 	return append([]statusTestLogRecord(nil), h.records...)
 }
 
-func statusTestRequireProblem(t *testing.T, err error, status int, urn, title, detail string) *problem.Error {
+func statusTestRequireProblem(t *testing.T, err error, status int, urn, title, detail string) *apperr.Error {
 	t.Helper()
 	if err == nil {
 		t.Fatalf("error = nil, want %d %s", status, urn)
 	}
-	var perr *problem.Error
+	var perr *apperr.Error
 	if !errors.As(err, &perr) || perr == nil {
-		t.Fatalf("error = %T %v, want *problem.Error", err, err)
+		t.Fatalf("error = %T %v, want *apperr.Error", err, err)
 	}
-	if perr.Status != status || perr.Type != urn || perr.Title != title || perr.Detail != detail {
-		t.Errorf("problem = %+v, want status=%d type=%q title=%q detail=%q", perr, status, urn, title, detail)
+	wire := apperr.Problem(perr)
+	if wire.Status != status || wire.Type != urn || wire.Title != title || wire.Detail != detail {
+		t.Errorf("problem = %+v (problem %+v), want status=%d type=%q title=%q detail=%q", perr, wire, status, urn, title, detail)
 	}
 	return perr
 }
 
-func statusTestRequireBaseProblem(t *testing.T, err error) *problem.Error {
+func statusTestRequireBaseProblem(t *testing.T, err error) *apperr.Error {
 	t.Helper()
-	return statusTestRequireProblem(t, err, http.StatusInternalServerError, "", http.StatusText(http.StatusInternalServerError), "internal server error")
+	return statusTestRequireProblem(t, err, http.StatusInternalServerError, "urn:devflow:internal", http.StatusText(http.StatusInternalServerError), "internal server error")
 }
 
 // TestStatusSnapshotShapeAndFields checks the complete status snapshot shape,
@@ -742,16 +743,16 @@ func TestStatusTargetDefaultExplicitInvalid(t *testing.T) {
 		}
 	})
 
-	t.Run("disallowed target returns invalid-request", func(t *testing.T) {
+	t.Run("disallowed target returns invalid-argument", func(t *testing.T) {
 		env := newStatusTestEnv(t, nil)
 		_, err := env.svc.Status(context.Background(), StatusRequest{Target: "feature/x"})
-		perr := statusTestRequireProblem(t, err, http.StatusBadRequest, problem.ProblemTypePrefix+errorCodeInvalidRequest, "invalid request", "target is not allowed")
-		if perr.Ext["target"] != "feature/x" {
-			t.Errorf("target extension = %v, want feature/x", perr.Ext["target"])
+		perr := statusTestRequireProblem(t, err, http.StatusBadRequest, apperr.ProblemType(errorCodeInvalidRequest), "Bad Request", "target is not allowed")
+		if perr.Extensions["target"] != "feature/x" {
+			t.Errorf("target extension = %v, want feature/x", perr.Extensions["target"])
 		}
-		allowed, ok := perr.Ext["allowed_targets"].([]string)
+		allowed, ok := perr.Extensions["allowed_targets"].([]string)
 		if !ok || !reflect.DeepEqual(allowed, []string{"main", "integ/*"}) {
-			t.Errorf("allowed_targets extension = %#v", perr.Ext["allowed_targets"])
+			t.Errorf("allowed_targets extension = %#v", perr.Extensions["allowed_targets"])
 		}
 		if calls := env.gh.totalBranchHeadCalls(); calls != 0 {
 			t.Errorf("BranchHead calls = %d, want 0", calls)
@@ -761,7 +762,7 @@ func TestStatusTargetDefaultExplicitInvalid(t *testing.T) {
 	t.Run("missing new target returns not-found", func(t *testing.T) {
 		env := newStatusTestEnv(t, nil)
 		_, err := env.svc.Status(context.Background(), StatusRequest{Target: "integ/missing"})
-		statusTestRequireProblem(t, err, http.StatusNotFound, problem.ProblemTypePrefix+errorCodeNotFound, "target not found", "target branch does not exist")
+		statusTestRequireProblem(t, err, http.StatusNotFound, apperr.ProblemType(errorCodeNotFound), "target not found", "target branch does not exist")
 		if calls := env.gh.branchHeadCalls("integ/missing"); calls != 1 {
 			t.Errorf("BranchHead calls = %d, want 1", calls)
 		}
@@ -1230,9 +1231,9 @@ func TestStatusErrors(t *testing.T) {
 		})
 		statusTestSeedTarget(t, env, nil)
 		_, err := env.svc.Status(context.Background(), StatusRequest{Target: "integ/x"})
-		perr := statusTestRequireProblem(t, err, http.StatusConflict, problem.ProblemTypePrefix+errorCodeConflict, "max targets reached", "registered targets have reached max_targets")
-		if perr.Ext["max_targets"] != 1 {
-			t.Errorf("max_targets extension = %v, want 1", perr.Ext["max_targets"])
+		perr := statusTestRequireProblem(t, err, http.StatusConflict, apperr.ProblemType(errorCodeConflict), "max targets reached", "registered targets have reached max_targets")
+		if perr.Extensions["max_targets"] != 1 {
+			t.Errorf("max_targets extension = %v, want 1", perr.Extensions["max_targets"])
 		}
 		if calls := env.gh.branchHeadCalls("integ/x"); calls != 0 {
 			t.Errorf("BranchHead calls for rejected new target = %d, want 0", calls)
@@ -1244,7 +1245,7 @@ func TestStatusErrors(t *testing.T) {
 			gh.setBranchError("integ/slow", context.DeadlineExceeded)
 		})
 		_, err := env.svc.Status(context.Background(), StatusRequest{Target: "integ/slow"})
-		perr := statusTestRequireProblem(t, err, http.StatusBadGateway, problem.ProblemTypePrefix+errorCodeGitHubError, "GitHub request failed", "GitHub request timed out")
+		perr := statusTestRequireProblem(t, err, http.StatusBadGateway, apperr.ProblemType(errorCodeGitHubError), "GitHub request failed", "GitHub request timed out")
 		if strings.Contains(perr.Detail, "deadline") {
 			t.Errorf("problem detail leaks the context error: %q", perr.Detail)
 		}
