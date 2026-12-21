@@ -5,9 +5,12 @@ import (
 
 	"github.com/vislake/speed/pkg/core"
 	speeddb "github.com/vislake/speed/pkg/db"
+	"github.com/vislake/speed/pkg/observability"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/host"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/train"
 )
 
@@ -26,6 +29,9 @@ type options struct {
 	timeout          time.Duration
 	writableProjects map[string]struct{}
 	trainConfig      func(*train.Config)
+	recorder         metrics.Recorder
+	meterProvider    observability.MeterProvider
+	manualReader     *sdkmetric.ManualReader
 }
 
 // UpTo limits assembly to the business modules up to and including module; an
@@ -118,6 +124,55 @@ func WithTrain() Option {
 // train module is not enabled.
 func WithTrainConfig(update func(*train.Config)) Option {
 	return func(o *options) { o.trainConfig = update }
+}
+
+// WithRecorder injects recorder as the metrics recorder of the assembled
+// service. It takes precedence over the production metrics module: the
+// Harness sets observe.metrics false after WithConfig, so host does not
+// register the production module, and provides recorder through a testkit
+// module as metrics.Recorder and, when recorder also implements
+// metrics.Reader, as metrics.Reader. WithRecorder does not record to an
+// injected MeterProvider on its own; tests that also need ManualReader
+// collection record through their own recorder bridge or use one provider
+// option. A later WithRecorder replaces an earlier one, Restart preserves it,
+// and nil leaves the current choice unchanged.
+func WithRecorder(recorder metrics.Recorder) Option {
+	return func(o *options) {
+		if recorder != nil {
+			o.recorder = recorder
+		}
+	}
+}
+
+// WithMeterProvider injects provider as the observability MeterProvider
+// available to modules assembled by the Harness. The caller owns provider and
+// the Harness does not shut it down. A later WithMeterProvider replaces an
+// earlier one, Restart preserves it, and nil leaves the current choice
+// unchanged. WithMeterProvider and WithManualReader cannot both be in effect:
+// Start and Restart fail the test when both are set.
+func WithMeterProvider(provider observability.MeterProvider) Option {
+	return func(o *options) {
+		if provider != nil {
+			o.meterProvider = provider
+		}
+	}
+}
+
+// WithManualReader injects reader into a MeterProvider the Harness creates
+// with sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)) and provides to
+// modules assembled by the Harness. The Harness shuts down that provider, which
+// also shuts down reader, during cleanup and when Restart replaces the option
+// with a different reader. While the same reader stays in effect, Restart
+// reuses the provider so reader remains collectable. A later WithManualReader
+// replaces an earlier one, and nil leaves the current choice unchanged.
+// WithManualReader and WithMeterProvider cannot both be in effect: Start and
+// Restart fail the test when both are set.
+func WithManualReader(reader *sdkmetric.ManualReader) Option {
+	return func(o *options) {
+		if reader != nil {
+			o.manualReader = reader
+		}
+	}
 }
 
 // withModules replaces the production business modules with modules supplied

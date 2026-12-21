@@ -26,12 +26,16 @@ import (
 	"github.com/vislake/speed/pkg/core"
 	speeddb "github.com/vislake/speed/pkg/db"
 	sqlite "github.com/vislake/speed/pkg/db/sqlite"
+	"github.com/vislake/speed/pkg/observability"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/host"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/sandbox"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
@@ -39,11 +43,13 @@ import (
 )
 
 const (
-	supportModuleName       = "testkit-harness-support"
-	sessionKeyByteSize      = 16
-	projectRoutePath        = "/api/v1/projects"
-	competingHarnessPortEnv = "DEVFLOW_TESTKIT_COMPETING_HARNESS_PORT"
-	harnessPortAttempts     = 5
+	supportModuleName         = "testkit-harness-support"
+	metricsProviderModuleName = "testkit-harness-meter-provider"
+	metricsRecorderModuleName = "testkit-harness-metrics-recorder"
+	sessionKeyByteSize        = 16
+	projectRoutePath          = "/api/v1/projects"
+	competingHarnessPortEnv   = "DEVFLOW_TESTKIT_COMPETING_HARNESS_PORT"
+	harnessPortAttempts       = 5
 )
 
 var (
@@ -84,6 +90,8 @@ type Harness struct {
 	inFlightN     int
 	nextSessionID int
 	sessionKeys   map[string]struct{}
+	ownedProvider *sdkmetric.MeterProvider
+	ownedReader   *sdkmetric.ManualReader
 }
 
 type lockedBuffer struct {
@@ -271,6 +279,9 @@ func (h *Harness) cleanup() {
 	h.running = false
 	handle := h.db
 	h.db = nil
+	provider := h.ownedProvider
+	h.ownedProvider = nil
+	h.ownedReader = nil
 	h.mu.Unlock()
 	if inst != nil && running {
 		offset := h.stderr.len()
@@ -282,6 +293,11 @@ func (h *Harness) cleanup() {
 	if handle != nil {
 		if err := closeHarnessDB(handle); err != nil {
 			h.t.Errorf("testkit: closing the test database during cleanup: %v", err)
+		}
+	}
+	if provider != nil {
+		if err := provider.Shutdown(context.Background()); err != nil {
+			h.t.Errorf("testkit: shutting down the metrics provider during cleanup: %v", err)
 		}
 	}
 }
@@ -311,6 +327,10 @@ func (h *Harness) start() {
 	started := h.started
 	h.mu.Unlock()
 
+	if err := o.validateMetrics(); err != nil {
+		h.t.Fatalf("testkit: %v", err)
+		return
+	}
 	if oldDB != nil {
 		if err := closeHarnessDB(oldDB); err != nil {
 			h.t.Fatalf("testkit: closing the test database before start: %v", err)
@@ -318,6 +338,11 @@ func (h *Harness) start() {
 		}
 	}
 
+	provider, err := h.prepareMetricsProvider(o)
+	if err != nil {
+		h.t.Fatalf("testkit: preparing the metrics provider: %v", err)
+		return
+	}
 	cfg := h.defaultConfig(o, port)
 	if cfg.Address == "127.0.0.1:"+strconv.Itoa(port) {
 		selected, ok := h.selectPort(cfg.Address, started)
@@ -333,7 +358,7 @@ func (h *Harness) start() {
 		Load:    func() (host.Config, error) { return cfg, nil },
 		Clock:   clk,
 		Modules: func(c host.Config) []core.Module {
-			return h.modulesFor(c, clk, o)
+			return h.modulesFor(c, clk, o, provider)
 		},
 		Stderr: h.stderr,
 	})
@@ -366,7 +391,7 @@ func (h *Harness) start() {
 	assertCompetingHarnessPortHeld(h.t, address)
 }
 
-func (h *Harness) modulesFor(c host.Config, clk clock.Clock, o options) []core.Module {
+func (h *Harness) modulesFor(c host.Config, clk clock.Clock, o options, provider observability.MeterProvider) []core.Module {
 	modules := host.DefaultModules(c, clk)
 	if o.modules != nil {
 		modules = o.modules(c, clk)
@@ -376,7 +401,73 @@ func (h *Harness) modulesFor(c host.Config, clk clock.Clock, o options) []core.M
 		modules = h.truncateModules(modules, o.upTo)
 	}
 	out := append([]core.Module(nil), modules...)
+	if provider != nil {
+		out = append(out, metricsProviderModule(provider))
+	}
+	if o.recorder != nil {
+		out = append(out, metricsRecorderModule(o.recorder))
+	}
 	return append(out, h.supportModule(o.plugins))
+}
+
+func (o options) validateMetrics() error {
+	if o.meterProvider != nil && o.manualReader != nil {
+		return errors.New("WithMeterProvider and WithManualReader cannot be used together; set only one provider option")
+	}
+	return nil
+}
+
+func (h *Harness) prepareMetricsProvider(o options) (observability.MeterProvider, error) {
+	h.mu.Lock()
+	oldOwned := h.ownedProvider
+	if o.manualReader != nil && oldOwned != nil && h.ownedReader == o.manualReader {
+		h.mu.Unlock()
+		return oldOwned, nil
+	}
+	var provider observability.MeterProvider
+	var nextOwned *sdkmetric.MeterProvider
+	var nextReader *sdkmetric.ManualReader
+	switch {
+	case o.meterProvider != nil:
+		provider = o.meterProvider
+	case o.manualReader != nil:
+		nextOwned = sdkmetric.NewMeterProvider(sdkmetric.WithReader(o.manualReader))
+		nextReader = o.manualReader
+		provider = nextOwned
+	}
+	h.ownedProvider = nextOwned
+	h.ownedReader = nextReader
+	h.mu.Unlock()
+	if oldOwned != nil {
+		if err := oldOwned.Shutdown(context.Background()); err != nil {
+			return provider, fmt.Errorf("shutting down the previous metrics provider: %w", err)
+		}
+	}
+	return provider, nil
+}
+
+func metricsProviderModule(provider observability.MeterProvider) core.Module {
+	return core.Module{
+		Name:     metricsProviderModuleName,
+		Provides: []core.Provision{{Token: (*observability.MeterProvider)(nil)}},
+		New: func(context.Context, *core.Registry) (any, error) {
+			return provider, nil
+		},
+	}
+}
+
+func metricsRecorderModule(recorder metrics.Recorder) core.Module {
+	provides := []core.Provision{{Token: (*metrics.Recorder)(nil)}}
+	if _, ok := recorder.(metrics.Reader); ok {
+		provides = append(provides, core.Provision{Token: (*metrics.Reader)(nil)})
+	}
+	return core.Module{
+		Name:     metricsRecorderModuleName,
+		Provides: provides,
+		New: func(context.Context, *core.Registry) (any, error) {
+			return recorder, nil
+		},
+	}
 }
 
 func (h *Harness) truncateModules(modules []core.Module, upTo string) []core.Module {
@@ -427,6 +518,12 @@ func (h *Harness) defaultConfig(o options, port int) host.Config {
 	c.Telemetry.Retention = 2160 * time.Hour
 	if o.config != nil {
 		o.config(&c)
+	}
+	if o.recorder != nil {
+		// WithRecorder takes precedence over the production metrics module;
+		// clearing observe.metrics keeps host from registering a second
+		// Recorder alongside the injected one.
+		c.Observe.Metrics = false
 	}
 	if o.train {
 		c.TrainEnabled = true
@@ -594,6 +691,61 @@ func (h *Harness) URL() string {
 // DataDir returns the service data directory, from which database and log
 // paths are derived.
 func (h *Harness) DataDir() string { return h.dataDir }
+
+// ManualReader returns the sdkmetric ManualReader supplied with
+// WithManualReader. It fails the test when that option is not in effect.
+func (h *Harness) ManualReader() *sdkmetric.ManualReader {
+	h.t.Helper()
+	h.mu.Lock()
+	reader := h.opts.manualReader
+	h.mu.Unlock()
+	if reader == nil {
+		h.t.Fatalf("testkit: ManualReader is not available without WithManualReader")
+		return nil
+	}
+	return reader
+}
+
+// CollectResourceMetrics collects the current metrics from the ManualReader
+// supplied with WithManualReader and returns the ResourceMetrics with its
+// resource, scopes and data points. It fails the test when the option is not in
+// effect or collection fails.
+func (h *Harness) CollectResourceMetrics() metricdata.ResourceMetrics {
+	h.t.Helper()
+	reader := h.ManualReader()
+	if reader == nil {
+		return metricdata.ResourceMetrics{}
+	}
+	var collected metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &collected); err != nil {
+		h.t.Fatalf("testkit: collecting OTel metrics: %v", err)
+		return metricdata.ResourceMetrics{}
+	}
+	return collected
+}
+
+// CollectMetrics collects the current metrics from the ManualReader supplied
+// with WithManualReader and returns them keyed by metric name across scopes. It
+// fails the test when the option is not in effect, collection fails, or the
+// same metric name appears in more than one scope.
+func (h *Harness) CollectMetrics() map[string]metricdata.Metrics {
+	h.t.Helper()
+	collected := h.CollectResourceMetrics()
+	out := make(map[string]metricdata.Metrics)
+	owners := make(map[string]string)
+	for _, scope := range collected.ScopeMetrics {
+		for _, item := range scope.Metrics {
+			if owner, ok := owners[item.Name]; ok {
+				h.t.Fatalf("testkit: metric %q appears in scopes %q and %q; collect through ManualReader or CollectResourceMetrics",
+					item.Name, owner, scope.Scope.Name)
+				return nil
+			}
+			owners[item.Name] = scope.Scope.Name
+			out[item.Name] = item
+		}
+	}
+	return out
+}
 
 // Config returns the configuration used by the most recent Start, or the zero
 // Config before the first Start.
