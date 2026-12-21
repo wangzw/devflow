@@ -496,7 +496,7 @@ func TestPageWaits(t *testing.T) {
 			const project = node.querySelector(':scope > .project');
 			return { project: project ? (project.textContent || '').trim() : '', text: (node.textContent || '').trim() };
 		})`,
-		pageJS(unitSelector+" > .waits > .wait"),
+		pageJS(unitSelector+" > .unit-card-details > .waits > .wait"),
 	))
 	if len(allUnitWaits) != len(wantUnitWaits) {
 		t.Fatalf("all-project unit wait line count = %d, want %d", len(allUnitWaits), len(wantUnitWaits))
