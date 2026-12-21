@@ -83,8 +83,9 @@ func TestTokenLazyAndCached(t *testing.T) {
 	}
 }
 
-// TestTokenFailureReportsAuthAndRedacts checks that gh failures report a
-// shared GitHub auth error, mask echoed output, and report a missing gh executable.
+// TestTokenFailureReportsAuthAndRedacts checks that gh failures report an
+// apperr auth-error with the shared auth error as cause, mask echoed output,
+// and report a missing gh executable.
 func TestTokenFailureReportsAuthAndRedacts(t *testing.T) {
 	t.Parallel()
 
@@ -95,25 +96,34 @@ func TestTokenFailureReportsAuthAndRedacts(t *testing.T) {
 	if err == nil {
 		t.Fatal("Token succeeded, want auth error")
 	}
-	if kind, ok := rest.KindOf(err); !ok || kind != rest.Auth {
-		t.Errorf("error %v is not a shared GitHub auth error", err)
+	if code, ok := apperr.CodeOf(err); !ok || code != apperr.AuthError {
+		t.Errorf("error %v code = %q, %v; want auth-error", err, code, ok)
 	}
-	if strings.Contains(err.Error(), secret) {
+	var appErr *apperr.Error
+	if !errors.As(err, &appErr) || appErr == nil {
+		t.Fatalf("error %T = %v, want *apperr.Error", err, err)
+	}
+	if kind, ok := rest.KindOf(appErr.Cause); !ok || kind != rest.Auth {
+		t.Errorf("cause %v is not a shared GitHub auth error", appErr.Cause)
+	}
+	if strings.Contains(err.Error(), secret) || strings.Contains(appErr.Detail, secret) {
 		t.Errorf("error %q leaks the credential", err)
 	}
-	if !strings.Contains(err.Error(), "[masked]") {
-		t.Errorf("error %q does not use the [masked] placeholder", err)
+	if !strings.Contains(appErr.Detail, "[masked]") {
+		t.Errorf("detail %q does not use the [masked] placeholder", appErr.Detail)
 	}
-	if _, ok := apperr.CodeOf(err); ok {
-		t.Errorf("error %v has an apperr code, want shared domain error", err)
+	if strings.Contains(appErr.Detail, "github auth") {
+		t.Errorf("detail %q leaks shared domain error formatting", appErr.Detail)
 	}
 
 	missing := newModule(Options{GH: filepath.Join(t.TempDir(), "missing-gh")}, nil)
 	_, err = missing.Token(context.Background())
 	if err == nil {
 		t.Errorf("missing gh error = %v, want auth error", err)
+	} else if code, ok := apperr.CodeOf(err); !ok || code != apperr.AuthError {
+		t.Errorf("missing gh error = %v, want auth-error", err)
 	} else if kind, ok := rest.KindOf(err); !ok || kind != rest.Auth {
-		t.Errorf("missing gh error = %v, want auth error", err)
+		t.Errorf("missing gh error = %v, want auth cause", err)
 	}
 }
 
@@ -138,8 +148,18 @@ func TestTokenCallerCancel(t *testing.T) {
 	if !errors.Is(err, cause) {
 		t.Fatalf("pre-canceled Token error = %v, want cause %v", err, cause)
 	}
+	if code, ok := apperr.CodeOf(err); ok {
+		t.Errorf("pre-canceled Token error has apperr code %q, want caller error unchanged", code)
+	}
 	if _, statErr := os.Stat(argsFile); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("pre-canceled Token ran gh: stat args = %v", statErr)
+	}
+	_, err = (&module{}).Token(ctx)
+	if !errors.Is(err, cause) {
+		t.Fatalf("missing client Token error = %v, want cause %v", err, cause)
+	}
+	if code, ok := apperr.CodeOf(err); ok {
+		t.Errorf("missing client Token error has apperr code %q, want caller error unchanged", code)
 	}
 
 	started := filepath.Join(dir, "started")
@@ -167,6 +187,130 @@ func TestTokenCallerCancel(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Token did not return after cancellation")
 	}
+}
+
+// TestTokenTrainCoreRegression checks that the Train Core consuming the
+// external module as its TokenSource preserves success, wrapped auth detail,
+// and caller cancellation causes across the apperr boundary.
+func TestTokenTrainCoreRegression(t *testing.T) {
+	t.Parallel()
+
+	newTrainCore := func(t *testing.T, source rest.TokenSource) *rest.Core {
+		t.Helper()
+		core, err := rest.NewCore(rest.CoreConfig{
+			BaseURL:     "https://api.github.com",
+			TokenSource: source,
+		})
+		if err != nil {
+			t.Fatalf("NewCore: %v", err)
+		}
+		return core
+	}
+
+	t.Run("success", func(t *testing.T) {
+		t.Parallel()
+		script := tokenWriteScript(t, "gh", "#!/bin/sh\nprintf 'train-token-123\\n'\n")
+		m := newModule(Options{GH: script}, nil)
+		tok, err := newTrainCore(t, m).Token(context.Background())
+		if err != nil || tok != "train-token-123" {
+			t.Fatalf("Core.Token = (%q, %v), want train-token-123", tok, err)
+		}
+	})
+
+	t.Run("auth failure", func(t *testing.T) {
+		t.Parallel()
+		const secret = "train-secret-token"
+		script := tokenWriteScript(t, "gh", "#!/bin/sh\nprintf '"+secret+"\\n'\nprintf '"+secret+" rejected\\n' >&2\nexit 1\n")
+		m := newModule(Options{GH: script}, nil)
+		_, err := newTrainCore(t, m).Token(context.Background())
+		if err == nil {
+			t.Fatal("Core.Token succeeded, want auth error")
+		}
+		var restErr *rest.Error
+		if !errors.As(err, &restErr) || restErr == nil {
+			t.Fatalf("Core.Token error %T = %v, want *rest.Error", err, err)
+		}
+		if restErr.Kind != rest.Auth || restErr.Status != 0 {
+			t.Errorf("Core.Token error = kind %q status %d, want auth without status", restErr.Kind, restErr.Status)
+		}
+		if !strings.HasPrefix(restErr.Message, "GitHub login problem: cannot get GitHub login credentials:") {
+			t.Errorf("Core.Token error message = %q, want wrapped login detail", restErr.Message)
+		}
+		if !strings.Contains(restErr.Message, "[masked]") {
+			t.Errorf("Core.Token error message = %q, want masked detail", restErr.Message)
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("Core.Token error %q leaks secret", err)
+		}
+		if code, ok := apperr.CodeOf(err); ok {
+			t.Errorf("Core.Token error has apperr code %q, want shared internal auth error", code)
+		}
+	})
+
+	t.Run("pre-cancel", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		marker := filepath.Join(dir, "called")
+		script := tokenWriteScript(t, "gh", "#!/bin/sh\n: > "+originShellQuote(marker)+"\nprintf 'never\\n'\n")
+		m := newModule(Options{GH: script}, nil)
+		cause := errors.New("train pre-cancel")
+		ctx, cancel := context.WithCancelCause(context.Background())
+		cancel(cause)
+		tok, err := newTrainCore(t, m).Token(ctx)
+		if err == nil || tok != "" {
+			t.Fatalf("Core.Token = (%q, %v), want caller cancellation", tok, err)
+		}
+		if !errors.Is(err, cause) {
+			t.Fatalf("Core.Token error = %v, want cause %v", err, cause)
+		}
+		if code, ok := apperr.CodeOf(err); ok {
+			t.Errorf("Core.Token error has apperr code %q, want unchanged caller error", code)
+		}
+		if kind, ok := rest.KindOf(err); ok {
+			t.Errorf("Core.Token error has rest kind %q, want no auth classification", kind)
+		}
+		if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("pre-canceled token ran gh: stat marker = %v", statErr)
+		}
+	})
+
+	t.Run("custom context cause", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		started := filepath.Join(dir, "started")
+		script := tokenWriteScript(t, "gh", "#!/bin/sh\n: > "+originShellQuote(started)+"\nexec sleep 30\n")
+		m := newModule(Options{GH: script}, nil)
+		ctx, cancel := context.WithCancelCause(context.Background())
+		defer cancel(nil)
+		cause := errors.New("train custom cause")
+		result := make(chan error, 1)
+		go func() {
+			_, err := newTrainCore(t, m).Token(ctx)
+			result <- err
+		}()
+		tokenWaitFile(t, started)
+		cancel(cause)
+		select {
+		case err := <-result:
+			if err == nil {
+				t.Fatal("Core.Token error = nil, want caller cancellation")
+			}
+			if !errors.Is(err, cause) {
+				t.Fatalf("Core.Token error = %v, want cause %v", err, cause)
+			}
+			if code, ok := apperr.CodeOf(err); ok {
+				t.Errorf("Core.Token error has apperr code %q, want unchanged caller error", code)
+			}
+			if kind, ok := rest.KindOf(err); ok {
+				t.Errorf("Core.Token error has rest kind %q, want no auth classification", kind)
+			}
+			if !strings.Contains(err.Error(), "caller ended before GitHub login credentials were obtained") {
+				t.Errorf("Core.Token error = %q, want caller-ended message", err.Error())
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Core.Token did not return after cancellation")
+		}
+	})
 }
 
 // TestTokenConcurrentCallsShareCache checks that concurrent callers receive the

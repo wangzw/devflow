@@ -1320,8 +1320,9 @@ func TestTrainHostLazyAuth(t *testing.T) {
 	statusPath := trainIntegrationProjectPath("/api/v1/trains/main/status", trainIntegrationLazy)
 	res := f.Request(http.MethodGet, statusPath, nil, nil)
 	problem := trainIntegrationRequireProblem(t, res, apperr.AuthError, "GitHub authentication failed")
-	if !strings.Contains(problem.Detail, "GitHub token unavailable") {
-		t.Errorf("auth problem detail = %q, want GitHub token unavailable", problem.Detail)
+	const loginPrefix = "GitHub login problem: cannot get GitHub login credentials:"
+	if !strings.HasPrefix(problem.Detail, loginPrefix) || !strings.Contains(problem.Detail, "[masked]") {
+		t.Errorf("auth problem detail = %q, want prefix %q with masked login detail", problem.Detail, loginPrefix)
 	}
 	if strings.Contains(string(res.Body), trainIntegrationSecret) {
 		t.Errorf("auth problem response leaks the secret: %s", res.Body)

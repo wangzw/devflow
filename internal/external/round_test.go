@@ -440,8 +440,8 @@ func TestRoundAuthenticateFailure(t *testing.T) {
 	if !ok {
 		t.Fatalf("failed sources = %v, want github", failed)
 	}
-	if detail != authErr.Error() {
-		t.Errorf("github detail = %q, want %q", detail, authErr.Error())
+	if want := githubAuthenticateDetail(authErr); detail != want {
+		t.Errorf("github detail = %q, want %q", detail, want)
 	}
 	if !strings.Contains(detail, "GitHub login problem") || strings.HasPrefix(detail, "cannot read ") {
 		t.Errorf("github detail = %q, want login error text without read prefix", detail)

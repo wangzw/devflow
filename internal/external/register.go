@@ -62,7 +62,7 @@ func (m *module) Register(ctx context.Context, path, target string) (Project, er
 		if callerCanceled(ctx, err) {
 			return Project{}, err
 		}
-		return Project{}, apperr.Wrap(apperr.ExternalUnavailable, err, "failed to get GitHub login credentials: %v", err)
+		return Project{}, apperr.Wrap(apperr.ExternalUnavailable, githubSafeCause(err), "failed to get GitHub login credentials: %s", githubAuthenticateDetail(err))
 	}
 
 	inspected, err := m.inspectClone(ctx, path)
@@ -228,7 +228,7 @@ func unresolvedNameError() error {
 }
 
 func (m *module) githubRepositoryByID(ctx context.Context, repoID int64) (repositoryInfo, bool, error) {
-	page, err := readGitHubPage(ctx, m.gh, "/repositories/"+strconv.FormatInt(repoID, 10), nil)
+	page, err := readGitHubPage(ctx, m, "/repositories/"+strconv.FormatInt(repoID, 10), nil)
 	if err != nil {
 		if callerCanceled(ctx, err) {
 			return repositoryInfo{}, false, err
@@ -249,7 +249,7 @@ func (m *module) githubRepositoryByID(ctx context.Context, repoID int64) (reposi
 }
 
 func (m *module) githubRepository(ctx context.Context, name string) (repositoryInfo, error) {
-	page, err := readGitHubPage(ctx, m.gh, repositoryAPIPath(name), nil)
+	page, err := readGitHubPage(ctx, m, repositoryAPIPath(name), nil)
 	if err != nil {
 		if callerCanceled(ctx, err) {
 			return repositoryInfo{}, err
@@ -274,7 +274,7 @@ func (m *module) githubBranchTip(ctx context.Context, name, branch string) (stri
 		return "", false, nil, nil
 	}
 	path := repositoryAPIPath(name) + "/git/ref/heads/" + url.PathEscape(branch)
-	page, err := readGitHubPage(ctx, m.gh, path, nil)
+	page, err := readGitHubPage(ctx, m, path, nil)
 	if err != nil {
 		if callerCanceled(ctx, err) {
 			return "", false, nil, err
@@ -499,6 +499,14 @@ func cloneURLHost(raw string) (string, error) {
 
 func githubUnavailable(err error, format string, args ...any) error {
 	detail := fmt.Sprintf(format, args...)
+	var appErr *apperr.Error
+	if errors.As(err, &appErr) && appErr != nil && appErr.Detail != "" {
+		cause := appErr.Cause
+		if cause == nil {
+			cause = err
+		}
+		return apperr.Wrap(apperr.ExternalUnavailable, cause, "%s: %s", detail, appErr.Detail)
+	}
 	return apperr.Wrap(apperr.ExternalUnavailable, err, "%s: %v", detail, err)
 }
 
