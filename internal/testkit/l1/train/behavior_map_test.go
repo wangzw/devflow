@@ -121,6 +121,56 @@ var behaviorMap = []behaviorEntry{
 		Reference: "derived from reference l1 db_constraints_test.go and project isolation",
 		Notes:     "two projects with identical target, branch and GitHub run ids stay isolated",
 	},
+
+	// WI4: failure evidence.
+	{
+		ID:        "L1-failure-evidence-log-formats",
+		WI:        4,
+		Tests:     []string{"TestFailureEvidenceLogFormats"},
+		PRD:       []string{"REQ-checking-005"},
+		Reference: "reference l1 failure_evidence_test.go",
+		Notes:     "failed test extraction from job log formats",
+	},
+	{
+		ID:        "L1-failure-evidence-tail-truncated",
+		WI:        4,
+		Tests:     []string{"TestFailureEvidenceTailTruncatesToOneMiB"},
+		PRD:       []string{"REQ-checking-005"},
+		Reference: "reference l1 failure_evidence_test.go",
+		Notes:     "job log tail truncated to one MiB",
+	},
+	{
+		ID:        "L1-failure-evidence-dedup-and-limit",
+		WI:        4,
+		Tests:     []string{"TestFailureEvidenceDedupAndLimit"},
+		PRD:       []string{"REQ-checking-005"},
+		Reference: "reference l1 failure_evidence_test.go",
+		Notes:     "duplicate failed test names removed and capped at fifty",
+	},
+	{
+		ID:        "L1-failure-evidence-diff-files-capped",
+		WI:        4,
+		Tests:     []string{"TestFailureEvidenceDiffFilesCappedInEvent"},
+		PRD:       []string{"REQ-checking-005"},
+		Reference: "reference l1 failure_evidence_test.go",
+		Notes:     "changed files relative to base capped in event payload",
+	},
+	{
+		ID:        "L1-failure-evidence-no-match-metadata",
+		WI:        4,
+		Tests:     []string{"TestFailureEvidenceNoMatchPreservesMetadata"},
+		PRD:       []string{"REQ-checking-005"},
+		Reference: "reference l1 failure_evidence_test.go",
+		Notes:     "unmatched log lines preserve job and conclusion metadata",
+	},
+	{
+		ID:        "L1-failure-evidence-missing-diff-fallback",
+		WI:        4,
+		Tests:     []string{"TestFailureEvidenceMissingDiffFallback"},
+		PRD:       []string{"REQ-checking-005"},
+		Reference: "reference l1 failure_evidence_test.go (missing diff path)",
+		Notes:     "missing diff boundary warning and fallback evidence",
+	},
 }
 
 var t3Absorptions = []t3Absorption{
@@ -238,6 +288,7 @@ func TestHelperBehaviorMap(t *testing.T) {
 	}
 	for _, want := range []string{
 		"REQ-checking-002",
+		"REQ-checking-005",
 		"REQ-operations-002",
 		"ref-prd-operations:REQ-operations-007",
 	} {
@@ -248,6 +299,7 @@ func TestHelperBehaviorMap(t *testing.T) {
 	for _, name := range []string{
 		"TestChecksSourcesUnionAndSingleSources",
 		"TestDBConstraintsSchemaMetadata",
+		"TestFailureEvidenceLogFormats",
 	} {
 		if _, ok := testNames[name]; !ok {
 			t.Errorf("behavior map lacks expected test %q", name)
