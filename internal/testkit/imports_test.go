@@ -8,12 +8,15 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/wangzw/devflow/internal/apperr"
 )
 
 const modulePath = "github.com/wangzw/devflow"
@@ -27,6 +30,14 @@ const (
 	externalGitHubRestImportPath = modulePath + "/internal/external/github/rest"
 	externalGitImportPath        = modulePath + "/internal/external/git"
 	trainImportPath              = modulePath + "/internal/train"
+	observeImportPath            = modulePath + "/internal/observe"
+	metricsImportPath            = modulePath + "/internal/metrics"
+	problemImportPath            = modulePath + "/internal/problem"
+	modcontractImportPath        = modulePath + "/internal/modcontract"
+	versionImportPath            = modulePath + "/internal/version"
+	legacyModulePath             = "github.com/wangzw/merge-train"
+	openAPIGeneratorImportPath   = "github.com/vislake/speed/pkg/http/openapigen"
+	observeOpenAPIRelativePath   = "internal/observe/openapi"
 )
 
 // businessPackages lists the business packages from highest to lowest in the dependency order.
@@ -44,6 +55,14 @@ const (
 	ruleOSExecRestricted       = "os-exec-restricted"
 	ruleDeriveJudgeNoDatabase  = "derive-judge-no-database"
 	ruleModuleImportClassified = "module-import-classified"
+	ruleTestkitFixtureIsolated = "testkit-fixtures-isolated"
+	ruleObserveDependencies    = "observe-dependencies"
+	ruleLegacyImports          = "legacy-import-forbidden"
+	ruleObserveOpenAPI         = "observe-openapi-forbidden"
+	ruleGitHubErrorBoundary    = "github-error-boundary"
+	ruleLegacyMarkers          = "legacy-marker-forbidden"
+	ruleLegacyTables           = "legacy-table-forbidden"
+	ruleErrorContract          = "error-contract-urn"
 )
 
 // importPair is one import edge. Importer is a package import path, or a repository-relative file path for file rules.
@@ -286,6 +305,115 @@ func checkModuleImportClassified(pairs []importPair, scannedPackages []string) [
 	return out
 }
 
+// testkitFixtureForbiddenImports lists production packages that the shared
+// FakeGitHub and SandboxRepo fixtures must not import: fixtures stay
+// independent of the production modules they stand in for.
+var testkitFixtureForbiddenImports = []string{
+	internalImport("train"),
+	internalImport("observe"),
+	internalImport("metrics"),
+	internalImport("external", "github"),
+}
+
+func checkTestkitFixtureIsolation(pairs []importPair) []violation {
+	var out []violation
+	for _, p := range pairs {
+		if !isPackageOrSubpackage(p.importer, internalImport("testkit", "fakegithub")) &&
+			!isPackageOrSubpackage(p.importer, internalImport("testkit", "sandbox")) {
+			continue
+		}
+		for _, forbidden := range testkitFixtureForbiddenImports {
+			if isPackageOrSubpackage(p.imported, forbidden) {
+				out = append(out, violation{ruleTestkitFixtureIsolated, p.importer, p.imported})
+				break
+			}
+		}
+	}
+	return out
+}
+
+// observeForbiddenDependencies lists the business packages observe does not
+// import: observe reads train and external (plus shared session resolution) and
+// never calls the query, telemetry, notify, ledger or reconcile modules.
+var observeForbiddenDependencies = []string{"host", "dashboard", "stats", "telemetry", "reconcile", "notify", "ledger"}
+
+func checkObserveDependencies(pairs []importPair) []violation {
+	var out []violation
+	for _, p := range pairs {
+		if !isPackageOrSubpackage(p.importer, observeImportPath) {
+			continue
+		}
+		for _, dependency := range observeForbiddenDependencies {
+			if isPackageOrSubpackage(p.imported, internalImport(dependency)) {
+				out = append(out, violation{ruleObserveDependencies, p.importer, p.imported})
+				break
+			}
+		}
+	}
+	return out
+}
+
+func isLegacyForbiddenImport(importPath string) bool {
+	for _, forbidden := range []string{problemImportPath, modcontractImportPath, versionImportPath} {
+		if isPackageOrSubpackage(importPath, forbidden) {
+			return true
+		}
+	}
+	if importPath == legacyModulePath || strings.HasPrefix(importPath, legacyModulePath+"/") {
+		return true
+	}
+	for _, suffix := range []string{"/internal/problem", "/internal/modcontract", "/internal/version"} {
+		if importPath == strings.TrimPrefix(suffix, "/") || strings.HasSuffix(importPath, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func checkLegacyImports(pairs []importPair) []violation {
+	var out []violation
+	for _, p := range pairs {
+		if isLegacyForbiddenImport(p.imported) {
+			out = append(out, violation{ruleLegacyImports, p.importer, p.imported})
+		}
+	}
+	return out
+}
+
+// checkObserveOpenAPIImports enforces the phase 4 deferral: observe code and
+// tests must not import the OpenAPI generator or the observe OpenAPI package
+// and no code may import the observe OpenAPI package. Phase 4 replaces this
+// deferral with observe schema and path checks.
+func checkObserveOpenAPIImports(pairs []importPair) []violation {
+	var out []violation
+	observePackage := internalImport("observe", "openapi")
+	for _, p := range pairs {
+		if isPackageOrSubpackage(p.imported, observePackage) {
+			out = append(out, violation{ruleObserveOpenAPI, p.importer, p.imported})
+			continue
+		}
+		if (isPackageOrSubpackage(p.importer, observeImportPath) ||
+			isPackageOrSubpackage(p.importer, internalImport("testkit", "l2", "observe"))) &&
+			isPackageOrSubpackage(p.imported, openAPIGeneratorImportPath) {
+			out = append(out, violation{ruleObserveOpenAPI, p.importer, p.imported})
+		}
+	}
+	return out
+}
+
+// checkGitHubErrorBoundary keeps github.Error inside the shared REST client;
+// only internal/train maps its kinds to apperr.Error at the boundary.
+func checkGitHubErrorBoundary(pairs []importPair) []violation {
+	var out []violation
+	for _, p := range pairs {
+		if isPackageOrSubpackage(p.importer, externalGitHubImportPath) &&
+			isPackageOrSubpackage(p.imported, internalImport("apperr")) {
+			out = append(out, violation{ruleGitHubErrorBoundary, p.importer, p.imported})
+		}
+	}
+	return out
+}
+
 func isDeriveOrJudgeFile(file string) bool {
 	file = path.Clean(filepath.ToSlash(file))
 	base := path.Base(file)
@@ -311,6 +439,11 @@ var packageRules = []importRule{
 	{ruleCommonNoBusiness, checkCommonNoBusiness},
 	{ruleExternalInternal, checkExternalInternalAccess},
 	{ruleOSExecRestricted, checkOSExecRestricted},
+	{ruleTestkitFixtureIsolated, checkTestkitFixtureIsolation},
+	{ruleObserveDependencies, checkObserveDependencies},
+	{ruleLegacyImports, checkLegacyImports},
+	{ruleObserveOpenAPI, checkObserveOpenAPIImports},
+	{ruleGitHubErrorBoundary, checkGitHubErrorBoundary},
 }
 
 func checkPackageImports(pairs []importPair, scannedPackages []string) []violation {
@@ -329,14 +462,18 @@ type repositoryScan struct {
 	productionPackages []string
 	internalPackages   []string
 	packagePairs       []importPair
+	testPackagePairs   []importPair
 	filePairs          []importPair
+	testFilePairs      []importPair
 }
 
 func scanRepository(root string) (repositoryScan, error) {
 	packageImports := map[string]map[string]struct{}{}
+	testPackageImports := map[string]map[string]struct{}{}
 	packageSet := map[string]struct{}{}
 	internalSet := map[string]struct{}{}
 	files := map[string][]string{}
+	testFiles := map[string][]string{}
 
 	err := filepath.WalkDir(root, func(filePath string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -372,6 +509,17 @@ func scanRepository(root string) (repositoryScan, error) {
 			internalSet[importPath] = struct{}{}
 		}
 		if strings.HasSuffix(name, "_test.go") {
+			testImports, parseErr := parseFileImports(filePath)
+			if parseErr != nil {
+				return parseErr
+			}
+			testFiles[relSlash] = testImports
+			if _, ok := testPackageImports[importPath]; !ok {
+				testPackageImports[importPath] = map[string]struct{}{}
+			}
+			for _, imp := range testImports {
+				testPackageImports[importPath][imp] = struct{}{}
+			}
 			return nil
 		}
 		imports, err := parseFileImports(filePath)
@@ -404,6 +552,16 @@ func scanRepository(root string) (repositoryScan, error) {
 			scan.packagePairs = append(scan.packagePairs, importPair{pkg, imp})
 		}
 	}
+	testPackagePaths := make([]string, 0, len(testPackageImports))
+	for pkg := range testPackageImports {
+		testPackagePaths = append(testPackagePaths, pkg)
+	}
+	sort.Strings(testPackagePaths)
+	for _, pkg := range testPackagePaths {
+		for _, imp := range sortedKeys(testPackageImports[pkg]) {
+			scan.testPackagePairs = append(scan.testPackagePairs, importPair{pkg, imp})
+		}
+	}
 	filePaths := make([]string, 0, len(files))
 	for rel := range files {
 		filePaths = append(filePaths, rel)
@@ -412,6 +570,16 @@ func scanRepository(root string) (repositoryScan, error) {
 	for _, rel := range filePaths {
 		for _, imp := range files[rel] {
 			scan.filePairs = append(scan.filePairs, importPair{rel, imp})
+		}
+	}
+	testFilePaths := make([]string, 0, len(testFiles))
+	for rel := range testFiles {
+		testFilePaths = append(testFilePaths, rel)
+	}
+	sort.Strings(testFilePaths)
+	for _, rel := range testFilePaths {
+		for _, imp := range testFiles[rel] {
+			scan.testFilePairs = append(scan.testFilePairs, importPair{rel, imp})
 		}
 	}
 	return scan, nil
@@ -433,6 +601,281 @@ func parseFileImports(filePath string) ([]string, error) {
 	}
 	sort.Strings(imports)
 	return imports, nil
+}
+
+type contentFile struct {
+	path    string
+	content string
+}
+
+type contentViolation struct {
+	rule   string
+	file   string
+	detail string
+}
+
+func (v *contentViolation) Error() string {
+	return fmt.Sprintf("rule %s: %s: %s", v.rule, v.file, v.detail)
+}
+
+type staticSources struct {
+	productionGo     []contentFile
+	testGo           []contentFile
+	sql              []contentFile
+	json             []contentFile
+	docs             []contentFile
+	openAPIFragments []contentFile
+	paths            []string
+}
+
+func scanStaticSources(root string) (staticSources, error) {
+	var out staticSources
+	err := filepath.WalkDir(root, func(filePath string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(root, filePath)
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(rel)
+		if entry.IsDir() {
+			if filePath != root {
+				name := entry.Name()
+				if name == "vendor" || name == "node_modules" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+					return filepath.SkipDir
+				}
+				out.paths = append(out.paths, relSlash)
+			}
+			return nil
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+			return nil
+		}
+		out.paths = append(out.paths, relSlash)
+		ext := path.Ext(relSlash)
+		switch ext {
+		case ".go", ".sql", ".json", ".md":
+			if ext == ".md" && !strings.HasPrefix(relSlash, "docs/") && relSlash != "README.md" {
+				return nil
+			}
+			data, err := os.ReadFile(filePath)
+			if err != nil {
+				return fmt.Errorf("read %s: %w", relSlash, err)
+			}
+			file := contentFile{path: relSlash, content: string(data)}
+			switch {
+			case ext == ".go" && strings.HasSuffix(name, "_test.go"):
+				out.testGo = append(out.testGo, file)
+			case ext == ".go":
+				out.productionGo = append(out.productionGo, file)
+			case ext == ".sql":
+				out.sql = append(out.sql, file)
+			case ext == ".json" && (strings.HasPrefix(relSlash, "openapi/") || strings.Contains(relSlash, "/openapi/")):
+				out.openAPIFragments = append(out.openAPIFragments, file)
+			case ext == ".json":
+				out.json = append(out.json, file)
+			case ext == ".md":
+				out.docs = append(out.docs, file)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return staticSources{}, err
+	}
+	for _, files := range [][]contentFile{
+		out.productionGo, out.testGo, out.sql, out.json, out.docs, out.openAPIFragments,
+	} {
+		sort.Slice(files, func(i, j int) bool { return files[i].path < files[j].path })
+	}
+	sort.Strings(out.paths)
+	return out, nil
+}
+
+var legacyMarkerSubstrings = []string{
+	"mcp__merge-train__",
+	"/mcp/train",
+	"merge-train-mcp.json",
+	"MERGE_TRAIN_GITHUB_TOKEN",
+	"internal/modcontract",
+	"internal/version",
+	legacyModulePath,
+	".merge-train",
+	"internal/problem",
+	"problem.Error",
+	"problem.ConfigError",
+	"problem.Extensions",
+	"merge_train_",
+	"merge-train/observe",
+	"merge-train.observe",
+	"application/vnd.merge-train.observe+json",
+	"X-Observe-Schema",
+	"X-Observe-Cursor",
+}
+
+var (
+	legacyErrorMessageURN = regexp.MustCompile(`\burn:merge-train:`)
+	legacyObserveMetric   = regexp.MustCompile(`\bobserve_[a-z][A-Za-z0-9_]*\b`)
+)
+
+func checkLegacyMarkers(files []contentFile) []contentViolation {
+	var out []contentViolation
+	for _, f := range files {
+		found := false
+		for _, marker := range legacyMarkerSubstrings {
+			if strings.Contains(f.content, marker) {
+				out = append(out, contentViolation{ruleLegacyMarkers, f.path, fmt.Sprintf("contains legacy marker %q", marker)})
+				found = true
+				break
+			}
+		}
+		if found {
+			continue
+		}
+		if match := legacyErrorMessageURN.FindString(f.content); match != "" {
+			out = append(out, contentViolation{ruleLegacyMarkers, f.path, fmt.Sprintf("contains legacy error URN %q", match)})
+			continue
+		}
+		if match := legacyObserveMetric.FindString(f.content); match != "" {
+			out = append(out, contentViolation{ruleLegacyMarkers, f.path, fmt.Sprintf("contains legacy observe metric name %q", match)})
+		}
+	}
+	return out
+}
+
+var (
+	legacyTableSQL      = regexp.MustCompile(`(?is)\b(?:FROM|INTO|UPDATE|JOIN|TABLE|IN|EXISTS|REFERENCES)\b\s*(?:IF\s+NOT\s+EXISTS\s+)?["` + "`" + `\[]?(?:workflow_runs|check_runs|failures|segments|actions|targets|events|runs)\b`)
+	legacyTableCall     = regexp.MustCompile(`(?i)\.Table\(\s*"(?:workflow_runs|check_runs|failures|segments|actions|targets|events|runs)"\s*\)`)
+	legacyTableNameFunc = regexp.MustCompile(`(?is)func\s*\([^)]*\)\s*TableName\(\)\s+string\s*\{\s*return\s+"(?:workflow_runs|check_runs|failures|segments|actions|targets|events|runs)"\s*\}`)
+)
+
+func checkLegacyTableNames(files []contentFile) []contentViolation {
+	var out []contentViolation
+	for _, f := range files {
+		if !strings.HasPrefix(f.path, "internal/train/") {
+			continue
+		}
+		switch {
+		case strings.HasSuffix(f.path, ".sql"):
+			if match := legacyTableSQL.FindString(f.content); match != "" {
+				out = append(out, contentViolation{ruleLegacyTables, f.path, fmt.Sprintf("uses legacy un-prefixed table %q; train tables must use the train_ prefix", strings.TrimSpace(match))})
+			}
+		case strings.HasSuffix(f.path, ".go"):
+			if match := legacyTableCall.FindString(f.content); match != "" {
+				out = append(out, contentViolation{ruleLegacyTables, f.path, fmt.Sprintf("uses legacy Table call %q; train tables must use the train_ prefix", match)})
+			}
+			if match := legacyTableNameFunc.FindString(f.content); match != "" {
+				out = append(out, contentViolation{ruleLegacyTables, f.path, "TableName returns a legacy un-prefixed table; train tables must use the train_ prefix"})
+			}
+		}
+	}
+	return out
+}
+
+func checkObserveOpenAPIFiles(paths []string, fragments []contentFile) []contentViolation {
+	var out []contentViolation
+	for _, p := range paths {
+		if p == observeOpenAPIRelativePath ||
+			strings.HasPrefix(p, observeOpenAPIRelativePath+"/") ||
+			strings.HasPrefix(p, observeOpenAPIRelativePath+".") {
+			out = append(out, contentViolation{ruleObserveOpenAPI, p, "observe OpenAPI fragment is deferred to phase 4"})
+		}
+	}
+	for _, f := range fragments {
+		if strings.Contains(f.content, "/api/v1/observe") || strings.Contains(f.content, `"observe.`) {
+			out = append(out, contentViolation{ruleObserveOpenAPI, f.path, "OpenAPI document declares observe paths or operations; observe OpenAPI is deferred to phase 4"})
+		}
+	}
+	return out
+}
+
+// errorContractAllowedTypes lists the non-final URNs that specific files use
+// on purpose to test rejecting unknown or foreign error types.
+var errorContractAllowedTypes = map[string]map[string]bool{
+	"internal/apperr/codes_test.go": {
+		"urn:devflow:NotFound":        true,
+		"urn:devflow:no-such-code":    true,
+		"urn:devflow:not-found:extra": true,
+		"urn:other:not-found":         true,
+		"urn:speed:not-found":         true,
+	},
+	"internal/apperr/responder_test.go": {
+		"urn:devflow:evil": true,
+	},
+	"internal/apperr/response_test.go": {
+		"urn:devflow:other": true,
+	},
+	"internal/host/assembly_test.go": {
+		"urn:devflow:evil": true,
+	},
+	"internal/host/project_client_test.go": {
+		"urn:devflow:no-such-code": true,
+		"urn:other:not-found":      true,
+	},
+	"internal/host/stats_client_test.go": {
+		"urn:devflow:no-such-code": true,
+	},
+	"internal/session/middleware_test.go": {
+		"urn:devflow:no-such-code": true,
+	},
+	"internal/testkit/session_test.go": {
+		"urn:devflow:future-code": true,
+	},
+}
+
+var (
+	problemURNToken    = regexp.MustCompile(`\burn:[A-Za-z0-9-]+(?::[A-Za-z0-9-]+)+`)
+	legacyErrorMarkers = []string{
+		"internal/problem",
+		"urn:merge-train:",
+		"problem.Error",
+		"problem.ConfigError",
+		"problem.Extensions",
+		"旧 problem 错误类型",
+		"旧 merge-train 错误 URN",
+		"legacy problem error types",
+		"legacy merge-train error URNs",
+	}
+)
+
+var errorContractMarkerExemptFiles = map[string]bool{
+	"internal/testkit/imports_test.go": true,
+}
+
+func checkErrorContractFiles(files []contentFile) []contentViolation {
+	var out []contentViolation
+	for _, f := range files {
+		legacyFound := false
+		if !errorContractMarkerExemptFiles[f.path] {
+			for _, marker := range legacyErrorMarkers {
+				if strings.Contains(f.content, marker) {
+					out = append(out, contentViolation{ruleErrorContract, f.path, fmt.Sprintf("contains legacy error contract marker %q", marker)})
+					legacyFound = true
+				}
+			}
+		}
+		// This rule file spells out every rejected token, so it cannot pass
+		// its own token scan.
+		if legacyFound || f.path == "internal/testkit/imports_test.go" {
+			continue
+		}
+		allowedTypes := errorContractAllowedTypes[f.path]
+		for _, token := range problemURNToken.FindAllString(f.content, -1) {
+			if token == "urn:devflow" {
+				continue
+			}
+			if _, ok := apperr.FromType(token); ok {
+				continue
+			}
+			if allowedTypes[token] {
+				continue
+			}
+			out = append(out, contentViolation{ruleErrorContract, f.path, fmt.Sprintf("problem type %q is not a final urn:devflow:<code> type", token)})
+		}
+	}
+	return out
 }
 
 func sortedKeys(set map[string]struct{}) []string {
@@ -546,6 +989,12 @@ func TestBusinessOrderRule(t *testing.T) {
 		{"train subpackage imports ledger", importPair{trainImportPath + "/store", internalImport("ledger")}, true},
 		{"session imports train", importPair{internalImport("session"), trainImportPath}, true},
 		{"external imports train", importPair{internalImport("external"), trainImportPath}, true},
+		{"observe imports metrics", importPair{observeImportPath, metricsImportPath}, false},
+		{"train imports metrics", importPair{trainImportPath, metricsImportPath}, false},
+		{"host imports host l3", importPair{internalImport("host"), internalImport("host", "l3")}, false},
+		{"notify imports recipients", importPair{internalImport("notify"), internalImport("notify", "recipients")}, false},
+		{"reconcile imports rules", importPair{internalImport("reconcile"), internalImport("reconcile", "rules")}, false},
+		{"testkit l2 observe imports train", importPair{internalImport("testkit", "l2", "observe"), trainImportPath}, false},
 	})
 }
 
@@ -638,6 +1087,7 @@ func TestCommonPackagesNoBusinessRule(t *testing.T) {
 		{"business imports metrics", importPair{internalImport("host"), internalImport("metrics")}, false},
 		{"observe imports metrics", importPair{internalImport("observe"), internalImport("metrics")}, false},
 		{"metrics imports observe", importPair{internalImport("metrics"), internalImport("observe")}, true},
+		{"metrics imports train", importPair{metricsImportPath, trainImportPath}, true},
 		{"observe imports dbtx", importPair{internalImport("observe"), internalImport("dbtx")}, false},
 		{"metrics imports ledger", importPair{internalImport("metrics"), internalImport("ledger")}, true},
 		{"worker imports reconcile", importPair{internalImport("worker"), internalImport("reconcile")}, true},
@@ -691,6 +1141,9 @@ func TestOSExecRestrictionRule(t *testing.T) {
 		{"github rest subpackage imports os/exec", importPair{externalGitHubRestImportPath + "/sub", "os/exec"}, true},
 		{"train imports os/exec", importPair{trainImportPath, "os/exec"}, true},
 		{"ledger imports os/exec", importPair{internalImport("ledger"), "os/exec"}, true},
+		{"observe imports os/exec", importPair{observeImportPath, "os/exec"}, true},
+		{"metrics imports os/exec", importPair{metricsImportPath, "os/exec"}, true},
+		{"testkit l2 observe imports os/exec", importPair{internalImport("testkit", "l2", "observe"), "os/exec"}, false},
 		{"host imports os/exec", importPair{internalImport("host"), "os/exec"}, true},
 		{"command imports os/exec", importPair{modulePath + "/cmd/devflow", "os/exec"}, true},
 	})
@@ -750,6 +1203,290 @@ func TestModuleImportClassifiedRule(t *testing.T) {
 	})
 }
 
+// TestImportTestkitFixtureRule checks that FakeGitHub and SandboxRepo do not import production modules.
+func TestImportTestkitFixtureRule(t *testing.T) {
+	runRuleCases(t, ruleTestkitFixtureIsolated, checkTestkitFixtureIsolation, []ruleCase{
+		{"fakegithub imports train", importPair{internalImport("testkit", "fakegithub"), trainImportPath}, true},
+		{"sandbox imports metrics", importPair{internalImport("testkit", "sandbox"), metricsImportPath}, true},
+		{"sandbox subpackage imports observe", importPair{internalImport("testkit", "sandbox", "fixtures"), observeImportPath}, true},
+		{"fakegithub imports github rest", importPair{internalImport("testkit", "fakegithub"), externalGitHubRestImportPath}, true},
+		{"fakegithub imports testkit", importPair{internalImport("testkit", "fakegithub"), testkitImportPath}, false},
+		{"sandbox imports standard library", importPair{internalImport("testkit", "sandbox"), "os/exec"}, false},
+		{"root testkit imports train", importPair{testkitImportPath, trainImportPath}, false},
+		{"l2 observe test package imports observe", importPair{internalImport("testkit", "l2", "observe"), observeImportPath}, false},
+	})
+}
+
+// TestImportObserveDependenciesRule checks that observe only reads train and external among business modules.
+func TestImportObserveDependenciesRule(t *testing.T) {
+	runRuleCases(t, ruleObserveDependencies, checkObserveDependencies, []ruleCase{
+		{"observe imports train", importPair{observeImportPath, trainImportPath}, false},
+		{"observe imports external", importPair{observeImportPath, internalImport("external")}, false},
+		{"observe imports session", importPair{observeImportPath, internalImport("session")}, false},
+		{"observe imports metrics", importPair{observeImportPath, metricsImportPath}, false},
+		{"observe imports standard library", importPair{observeImportPath, "net/http"}, false},
+		{"observe imports dashboard", importPair{observeImportPath, internalImport("dashboard")}, true},
+		{"observe imports host", importPair{observeImportPath, internalImport("host")}, true},
+		{"observe imports stats", importPair{observeImportPath, internalImport("stats")}, true},
+		{"observe imports telemetry", importPair{observeImportPath, internalImport("telemetry")}, true},
+		{"observe imports reconcile", importPair{observeImportPath, internalImport("reconcile")}, true},
+		{"observe imports notify", importPair{observeImportPath, internalImport("notify")}, true},
+		{"observe imports ledger", importPair{observeImportPath, internalImport("ledger")}, true},
+		{"observe subpackage imports ledger", importPair{observeImportPath + "/sub", internalImport("ledger")}, true},
+		{"testkit l2 observe imports stats", importPair{internalImport("testkit", "l2", "observe"), internalImport("stats")}, false},
+	})
+}
+
+// TestImportLegacyImportsRule checks that production code and tests do not import legacy or reference packages.
+func TestImportLegacyImportsRule(t *testing.T) {
+	runRuleCases(t, ruleLegacyImports, checkLegacyImports, []ruleCase{
+		{"host imports problem", importPair{internalImport("host"), problemImportPath}, true},
+		{"test imports problem", importPair{"internal/host/host_test.go", problemImportPath}, true},
+		{"host imports problem subpackage", importPair{internalImport("host"), problemImportPath + "/sub"}, true},
+		{"host imports modcontract", importPair{internalImport("host"), modcontractImportPath}, true},
+		{"host imports version", importPair{internalImport("host"), versionImportPath}, true},
+		{"host imports merge-train module", importPair{internalImport("host"), legacyModulePath + "/internal/train"}, true},
+		{"host imports reference metrics", importPair{internalImport("host"), legacyModulePath + "/internal/metrics"}, true},
+		{"host imports other problem package", importPair{internalImport("host"), "example.com/other/internal/problem"}, true},
+		{"trailing slash problem package", importPair{"internal/host/host_test.go", "internal/problem"}, true},
+		{"host imports apperr", importPair{internalImport("host"), internalImport("apperr")}, false},
+		{"host imports own metrics", importPair{internalImport("host"), metricsImportPath}, false},
+		{"host imports standard library", importPair{internalImport("host"), "fmt"}, false},
+	})
+}
+
+// TestImportObserveOpenAPIRule checks that observe does not generate or declare OpenAPI fragments before phase 4.
+func TestImportObserveOpenAPIRule(t *testing.T) {
+	runRuleCases(t, ruleObserveOpenAPI, checkObserveOpenAPIImports, []ruleCase{
+		{"observe imports openapigen", importPair{observeImportPath, openAPIGeneratorImportPath}, true},
+		{"observe subpackage imports openapigen", importPair{observeImportPath + "/sub", openAPIGeneratorImportPath}, true},
+		{"observe l2 imports openapigen", importPair{internalImport("testkit", "l2", "observe"), openAPIGeneratorImportPath}, true},
+		{"host imports observe openapi package", importPair{internalImport("host"), internalImport("observe", "openapi")}, true},
+		{"train imports openapigen", importPair{trainImportPath, openAPIGeneratorImportPath}, false},
+		{"observe imports train", importPair{observeImportPath, trainImportPath}, false},
+		{"observe imports standard library", importPair{observeImportPath, "net/http"}, false},
+	})
+}
+
+// TestImportObserveOpenAPIRuleCoversTestFiles checks repository scanning feeds
+// test file imports, including test-only packages, into the observe OpenAPI rule.
+func TestImportObserveOpenAPIRuleCoversTestFiles(t *testing.T) {
+	cases := []struct {
+		name      string
+		files     map[string]string
+		violating []violation
+	}{
+		{
+			name: "observe test imports openapigen",
+			files: map[string]string{
+				"internal/observe/handler.go":      "package observe\n",
+				"internal/observe/handler_test.go": "package observe\nimport _ \"" + openAPIGeneratorImportPath + "\"\n",
+			},
+			violating: []violation{{ruleObserveOpenAPI, observeImportPath, openAPIGeneratorImportPath}},
+		},
+		{
+			name: "l2 observe test-only package imports openapigen",
+			files: map[string]string{
+				"internal/testkit/l2/observe/observe_test.go": "package observe\nimport _ \"" + openAPIGeneratorImportPath + "\"\n",
+			},
+			violating: []violation{{ruleObserveOpenAPI, internalImport("testkit", "l2", "observe"), openAPIGeneratorImportPath}},
+		},
+		{
+			name: "test file imports observe openapi package",
+			files: map[string]string{
+				"internal/host/host.go":      "package host\n",
+				"internal/host/host_test.go": "package host\nimport _ \"" + internalImport("observe", "openapi") + "\"\n",
+			},
+			violating: []violation{{ruleObserveOpenAPI, internalImport("host"), internalImport("observe", "openapi")}},
+		},
+		{
+			name: "clean observe test file",
+			files: map[string]string{
+				"internal/observe/handler.go":      "package observe\n",
+				"internal/observe/handler_test.go": "package observe\nimport _ \"net/http\"\n",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, root, "internal/testkit/testkit.go", "package testkit\n")
+			for rel, content := range tc.files {
+				writeFile(t, root, rel, content)
+			}
+			got := repositoryImportViolations(t, root)
+			if !slices.Equal(got, tc.violating) {
+				t.Errorf("violations = %v, want %v", got, tc.violating)
+			}
+		})
+	}
+}
+
+// TestImportObserveOpenAPIFilesRule checks observe OpenAPI paths and fragment declarations are absent before phase 4.
+func TestImportObserveOpenAPIFilesRule(t *testing.T) {
+	cases := []struct {
+		name      string
+		paths     []string
+		fragments []contentFile
+		violating bool
+	}{
+		{"observe openapi directory", []string{observeOpenAPIRelativePath}, nil, true},
+		{"observe openapi json", []string{observeOpenAPIRelativePath + ".json"}, nil, true},
+		{"observe openapi nested file", []string{observeOpenAPIRelativePath + "/observe_status.json"}, nil, true},
+		{"other module openapi", []string{"internal/ledger/openapi"}, nil, false},
+		{"observe path in fragment", nil, []contentFile{{"internal/host/openapi.json", `{"paths":{"/api/v1/observe":{"get":{}}}}`}}, true},
+		{"observe operation in fragment", nil, []contentFile{{"internal/host/openapi.json", `{"paths":{"/api/v1/x":{"get":{"operationId":"observe.status"}}}}`}}, true},
+		{"ledger fragment", nil, []contentFile{{"internal/ledger/openapi/ledger_show.json", `{"paths":{"/api/v1/ledger.show":{"post":{}}}}`}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := checkObserveOpenAPIFiles(tc.paths, tc.fragments)
+			if !tc.violating {
+				if len(got) != 0 {
+					t.Fatalf("got %v, want no violation", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].rule != ruleObserveOpenAPI {
+				t.Fatalf("got %v, want exactly one %s violation", got, ruleObserveOpenAPI)
+			}
+		})
+	}
+}
+
+// TestImportGitHubErrorBoundaryRule checks that github.Error stays inside the shared REST client and is mapped in train.
+func TestImportGitHubErrorBoundaryRule(t *testing.T) {
+	runRuleCases(t, ruleGitHubErrorBoundary, checkGitHubErrorBoundary, []ruleCase{
+		{"rest imports apperr", importPair{externalGitHubRestImportPath, internalImport("apperr")}, true},
+		{"rest subpackage imports apperr", importPair{externalGitHubRestImportPath + "/sub", internalImport("apperr")}, true},
+		{"github imports apperr", importPair{externalGitHubImportPath, internalImport("apperr")}, true},
+		{"train imports apperr", importPair{trainImportPath, internalImport("apperr")}, false},
+		{"train imports github rest", importPair{trainImportPath, externalGitHubRestImportPath}, false},
+		{"external imports apperr", importPair{internalImport("external"), internalImport("apperr")}, false},
+		{"rest imports standard library", importPair{externalGitHubRestImportPath, "net/http"}, false},
+	})
+}
+
+type contentRuleCase struct {
+	name      string
+	file      contentFile
+	violating bool
+}
+
+func runContentRuleCases(t *testing.T, rule string, check func([]contentFile) []contentViolation, cases []contentRuleCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := check([]contentFile{tc.file})
+			if !tc.violating {
+				if len(got) != 0 {
+					t.Fatalf("got %v, want no violation", got)
+				}
+				return
+			}
+			if len(got) != 1 {
+				t.Fatalf("got %v, want exactly one violation", got)
+			}
+			v := got[0]
+			if v.rule != rule || v.file != tc.file.path {
+				t.Errorf("violation = %+v, want rule %s for %s", v, rule, tc.file.path)
+			}
+			message := v.Error()
+			for _, want := range []string{rule, tc.file.path} {
+				if !strings.Contains(message, want) {
+					t.Errorf("error %q does not name %q", message, want)
+				}
+			}
+		})
+	}
+}
+
+// TestImportLegacyMarkerRule checks that production code forbids old aliases, metric names and observe names.
+func TestImportLegacyMarkerRule(t *testing.T) {
+	runContentRuleCases(t, ruleLegacyMarkers, checkLegacyMarkers, []contentRuleCase{
+		{"old MCP server", contentFile{"internal/train/x.go", `const s = "mcp__merge-train__train_status"`}, true},
+		{"old MCP path", contentFile{"internal/train/x.go", `const s = "/mcp/train"`}, true},
+		{"old MCP config", contentFile{"internal/train/x.go", `const s = "merge-train-mcp.json"`}, true},
+		{"old token env", contentFile{"internal/train/x.go", `const s = "MERGE_TRAIN_GITHUB_TOKEN"`}, true},
+		{"old modcontract", contentFile{"internal/host/x.go", `import "github.com/wangzw/devflow/internal/modcontract"`}, true},
+		{"old version", contentFile{"internal/host/x.go", `import "github.com/wangzw/devflow/internal/version"`}, true},
+		{"old merge-train module", contentFile{"internal/host/x.go", `import "github.com/wangzw/merge-train/internal/metrics"`}, true},
+		{"old config dir", contentFile{"internal/host/x.go", `const s = ".merge-train/config.yaml"`}, true},
+		{"old merge-train metric", contentFile{"internal/train/x.go", `const s = "merge_train_requests_total"`}, true},
+		{"old observe metric", contentFile{"internal/observe/x.go", `const s = "observe_requests_total"`}, true},
+		{"old observe scope", contentFile{"internal/train/x.go", `const s = "merge-train/observe"`}, true},
+		{"old observe schema", contentFile{"internal/observe/x.go", `const s = "merge-train.observe.v1"`}, true},
+		{"old observe accept", contentFile{"internal/observe/x.go", `const s = "application/vnd.merge-train.observe+json"`}, true},
+		{"old observe header", contentFile{"internal/observe/x.go", `const s = "X-Observe-Schema"`}, true},
+		{"old observe cursor header", contentFile{"internal/observe/x.go", `const s = "X-Observe-Cursor"`}, true},
+		{"old error URN", contentFile{"internal/train/x.go", `const s = "urn:merge-train:not-found"`}, true},
+		{"old problem import", contentFile{"internal/host/x.go", `import "github.com/wangzw/devflow/internal/problem"`}, true},
+		{"old problem type", contentFile{"internal/host/x.go", `var e *problem.ConfigError`}, true},
+		{"new observe schema", contentFile{"internal/observe/x.go", `const s = "devflow.observe.v1"`}, false},
+		{"new observe accept", contentFile{"internal/observe/x.go", `const s = "application/vnd.devflow.observe+json"`}, false},
+		{"new observe header", contentFile{"internal/observe/x.go", `const s = "X-Devflow-Observe-Schema"`}, false},
+		{"new observe cursor", contentFile{"internal/observe/x.go", `const s = "X-Devflow-Observe-Cursor"`}, false},
+		{"new observe metric", contentFile{"internal/metrics/x.go", `const s = "devflow_observe_requests_total"`}, false},
+		{"new metric", contentFile{"internal/metrics/x.go", `const s = "devflow_requests_total"`}, false},
+		{"merge-train prose", contentFile{"internal/external/x.go", `const s = "merge-train defaults"`}, false},
+	})
+}
+
+// TestImportLegacyTableRule checks that train migrations and production code use train_* table names only.
+func TestImportLegacyTableRule(t *testing.T) {
+	runContentRuleCases(t, ruleLegacyTables, checkLegacyTableNames, []contentRuleCase{
+		{"old table in migration", contentFile{"internal/train/migrations/sqlite/0001.sql", "CREATE TABLE segments (id integer);"}, true},
+		{"old table in SQL query", contentFile{"internal/train/migrations/sqlite/0001.sql", "SELECT * FROM events;"}, true},
+		{"old table call", contentFile{"internal/train/store.go", `db.Table("actions").Create(&row)`}, true},
+		{"old TableName", contentFile{"internal/train/models.go", `func (row actionRow) TableName() string { return "events" }`}, true},
+		{"new migration table", contentFile{"internal/train/migrations/sqlite/0001.sql", "CREATE TABLE train_segments (id integer);"}, false},
+		{"new table call", contentFile{"internal/train/store.go", `db.Table("train_actions").Create(&row)`}, false},
+		{"new TableName", contentFile{"internal/train/models.go", `func (row actionRow) TableName() string { return "train_events" }`}, false},
+		{"other module events table", contentFile{"internal/ledger/migrations/sqlite/0001.sql", "CREATE TABLE events (id integer);"}, false},
+		{"other module table call", contentFile{"internal/ledger/store.go", `db.Table("events").Find(&rows)`}, false},
+	})
+}
+
+// TestImportErrorContractRule checks that error expectations use final urn:devflow: codes and no legacy problem types.
+func TestImportErrorContractRule(t *testing.T) {
+	runContentRuleCases(t, ruleErrorContract, checkErrorContractFiles, []contentRuleCase{
+		{"final devflow code", contentFile{"docs/example.md", `type is "urn:devflow:not-found"`}, false},
+		{"devflow prefix mention", contentFile{"docs/example.md", "uses urn:devflow: prefix"}, false},
+		{"prose return colon", contentFile{"internal/testkit/l2/train/x_test.go", `"What does Greet return: extra?"`}, false},
+		{"unknown devflow code", contentFile{"internal/testkit/l2/train/x_test.go", `"urn:devflow:future-code"`}, true},
+		{"foreign speed URN", contentFile{"internal/testkit/l2/train/x_test.go", `"urn:speed:not-found"`}, true},
+		{"old merge-train URN", contentFile{"internal/testkit/l2/train/x_test.go", `"urn:merge-train:not-found"`}, true},
+		{"old problem import marker", contentFile{"docs/example.md", "import internal/problem"}, true},
+		{"old problem type marker", contentFile{"docs/example.md", "problem.ConfigError"}, true},
+		{"legacy problem placeholder", contentFile{"docs/example.md", "legacy problem error types"}, true},
+		{"allowed non-final type in test file", contentFile{"internal/host/assembly_test.go", `const s = "urn:devflow:evil"`}, false},
+		{"new non-final type in previously exempt file", contentFile{"internal/host/assembly_test.go", `const s = "urn:devflow:new-bad-code"`}, true},
+		{"new non-final type in untouched test file", contentFile{"internal/host/observe_integration_test.go", `const s = "urn:devflow:new-bad-code"`}, true},
+	})
+}
+
+// TestInternalPackageOrder checks the unified business ordering and the common metrics package.
+func TestInternalPackageOrder(t *testing.T) {
+	rank := func(name string) int {
+		index, ok := businessRank(name)
+		if !ok {
+			t.Fatalf("businessPackages does not contain %q", name)
+		}
+		return index
+	}
+	if rank("host") >= rank("dashboard") || rank("dashboard") >= rank("observe") ||
+		rank("observe") >= rank("stats") || rank("stats") >= rank("train") ||
+		rank("train") >= rank("external") {
+		t.Fatalf("businessPackages order = %v, want host < dashboard < observe < stats < train < external", businessPackages)
+	}
+	if slices.Contains(businessPackages, "metrics") {
+		t.Fatalf("businessPackages = %v, must not include common package metrics", businessPackages)
+	}
+	if !slices.Contains(commonPackages, "metrics") {
+		t.Fatalf("commonPackages = %v, want metrics", commonPackages)
+	}
+}
+
 // TestClassifyInternalPackage checks how internal import paths map to business, common, testkit and unknown packages.
 func TestClassifyInternalPackage(t *testing.T) {
 	cases := []struct {
@@ -758,17 +1495,26 @@ func TestClassifyInternalPackage(t *testing.T) {
 		wantOwner  string
 	}{
 		{internalImport("host"), packageBusiness, "host"},
+		{internalImport("host", "l3"), packageBusiness, "host"},
 		{internalImport("stats"), packageBusiness, "stats"},
 		{internalImport("observe"), packageBusiness, "observe"},
 		{internalImport("telemetry"), packageBusiness, "telemetry"},
 		{trainImportPath, packageBusiness, "train"},
+		{internalImport("train", "mcp"), packageBusiness, "train"},
 		{internalImport("external", "github"), packageBusiness, "external"},
 		{externalGitHubRestImportPath, packageBusiness, "external"},
+		{internalImport("notify", "recipients"), packageBusiness, "notify"},
+		{internalImport("reconcile", "rules"), packageBusiness, "reconcile"},
 		{internalImport("clock"), packageCommon, "clock"},
 		{internalImport("apperr"), packageCommon, "apperr"},
 		{internalImport("metrics"), packageCommon, "metrics"},
 		{internalImport("testkit"), packageTestkit, "testkit"},
 		{internalImport("testkit", "harness"), packageTestkit, "testkit"},
+		{internalImport("testkit", "fakegithub"), packageTestkit, "testkit"},
+		{internalImport("testkit", "sandbox"), packageTestkit, "testkit"},
+		{internalImport("testkit", "l1", "train"), packageTestkit, "testkit"},
+		{internalImport("testkit", "l2", "observe"), packageTestkit, "testkit"},
+		{internalImport("testkit", "evals", "scenarios"), packageTestkit, "testkit"},
 		{internalImport("billing"), packageUnknown, "billing"},
 		{modulePath + "/pkg/bridge", packageUnknown, ""},
 		{modulePath + "/internal", packageUnknown, ""},
@@ -817,6 +1563,11 @@ func TestCheckPackageImportsReportsEveryRule(t *testing.T) {
 		{internalImport("host"), internalImport("external", "github")},
 		{internalImport("host"), "os/exec"},
 		{internalImport("ledger"), modulePath + "/pkg/bridge"},
+		{internalImport("testkit", "fakegithub"), trainImportPath},
+		{internalImport("observe"), internalImport("dashboard")},
+		{internalImport("host"), problemImportPath},
+		{observeImportPath, openAPIGeneratorImportPath},
+		{externalGitHubRestImportPath, internalImport("apperr")},
 	}
 	scanned := []string{
 		testkitImportPath,
@@ -859,6 +1610,7 @@ func TestScanRepositorySkipsTestFiles(t *testing.T) {
 	writeFile(t, root, "internal/ledger/_run/run.go", "package run\nimport \"os/exec\"\n")
 	writeFile(t, root, "internal/ledger/testdata/run/run.go", "package run\nimport \"os/exec\"\n")
 	writeFile(t, root, "internal/clock/clock.go", "package clock\n")
+	writeFile(t, root, "internal/testkit/l2/observe/probe_test.go", "package observe\nimport \"net/http\"\n")
 	writeFile(t, root, "cmd/devflow/main.go", "package main\nimport \"fmt\"\n")
 	writeFile(t, root, "vendor/dep/dep.go", "package dep\nimport \"os/exec\"\n")
 	writeFile(t, root, "internal/testdata/helper.go", "package testdata\nimport \"os/exec\"\n")
@@ -878,6 +1630,7 @@ func TestScanRepositorySkipsTestFiles(t *testing.T) {
 	wantInternal := []string{
 		internalImport("clock"),
 		internalImport("ledger"),
+		internalImport("testkit", "l2", "observe"),
 	}
 	if !slices.Equal(scan.internalPackages, wantInternal) {
 		t.Errorf("internalPackages = %v, want %v", scan.internalPackages, wantInternal)
@@ -898,11 +1651,36 @@ func TestScanRepositorySkipsTestFiles(t *testing.T) {
 	if !slices.Equal(scan.packagePairs, wantPackagePairs) {
 		t.Errorf("packagePairs = %v, want %v", scan.packagePairs, wantPackagePairs)
 	}
+	wantTestFilePairs := []importPair{
+		{"internal/ledger/derive_state_test.go", "gorm.io/gorm"},
+		{"internal/testkit/l2/observe/probe_test.go", "net/http"},
+	}
+	if !slices.Equal(scan.testFilePairs, wantTestFilePairs) {
+		t.Errorf("testFilePairs = %v, want %v", scan.testFilePairs, wantTestFilePairs)
+	}
+	wantTestPackagePairs := []importPair{
+		{internalImport("ledger"), "gorm.io/gorm"},
+		{internalImport("testkit", "l2", "observe"), "net/http"},
+	}
+	if !slices.Equal(scan.testPackagePairs, wantTestPackagePairs) {
+		t.Errorf("testPackagePairs = %v, want %v", scan.testPackagePairs, wantTestPackagePairs)
+	}
 }
 
 // TestPackageImports checks that production packages in the repository obey the import rules, including that only testkit code imports testkit, and every internal package is classified.
 func TestPackageImports(t *testing.T) {
-	root := repositoryRoot(t)
+	checkRepositoryImports(t)
+}
+
+func checkRepositoryImports(t *testing.T) {
+	t.Helper()
+	for _, v := range repositoryImportViolations(t, repositoryRoot(t)) {
+		t.Error(&v)
+	}
+}
+
+func repositoryImportViolations(t *testing.T, root string) []violation {
+	t.Helper()
 	scan, err := scanRepository(root)
 	if err != nil {
 		t.Fatalf("scanRepository(%s): %v", root, err)
@@ -916,6 +1694,35 @@ func TestPackageImports(t *testing.T) {
 	}
 	violations := checkPackageImports(scan.packagePairs, scan.productionPackages)
 	violations = append(violations, checkFileImports(scan.filePairs)...)
+	violations = append(violations, checkLegacyImports(scan.testFilePairs)...)
+	violations = append(violations, checkObserveOpenAPIImports(scan.testPackagePairs)...)
+	return violations
+}
+
+// TestImportRepositoryRules checks repository-wide static rules: legacy imports, aliases, old train table names, no observe OpenAPI fragment, and the final apperr error contract in tests, fixtures and docs.
+func TestImportRepositoryRules(t *testing.T) {
+	checkRepositoryImports(t)
+	root := repositoryRoot(t)
+	sources, err := scanStaticSources(root)
+	if err != nil {
+		t.Fatalf("scanStaticSources(%s): %v", root, err)
+	}
+	if len(sources.productionGo) == 0 || len(sources.json) == 0 || len(sources.docs) == 0 {
+		t.Fatalf("scanStaticSources(%s) found incomplete sources: productionGo=%d json=%d docs=%d",
+			root, len(sources.productionGo), len(sources.json), len(sources.docs))
+	}
+	var checkedForTables []contentFile
+	checkedForTables = append(checkedForTables, sources.productionGo...)
+	checkedForTables = append(checkedForTables, sources.sql...)
+	violations := checkLegacyMarkers(checkedForTables)
+	violations = append(violations, checkLegacyTableNames(checkedForTables)...)
+	violations = append(violations, checkObserveOpenAPIFiles(sources.paths, sources.openAPIFragments)...)
+	var errorContractFiles []contentFile
+	errorContractFiles = append(errorContractFiles, sources.productionGo...)
+	errorContractFiles = append(errorContractFiles, sources.testGo...)
+	errorContractFiles = append(errorContractFiles, sources.json...)
+	errorContractFiles = append(errorContractFiles, sources.docs...)
+	violations = append(violations, checkErrorContractFiles(errorContractFiles)...)
 	for _, v := range violations {
 		t.Error(&v)
 	}
