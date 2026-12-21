@@ -1576,6 +1576,105 @@ func workItemDependencyChecks() []evals.Check {
 		},
 		{
 			Req:    "REQ-engineer-044",
+			Text:   "全部活动工作项被限制开工依赖挡住且单元未开工或已登记 started 零工作项开工时，reconcile 报告单元 #5 和 #6 的 unit-start-dependency-gap，不把 #6 记为 started->submitted overdue",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				listSeen := false
+				gapSeen := map[int]bool{}
+				overdue6 := false
+				for _, a := range rec.Actions {
+					if !isToolOK(a, "reconcile.list") {
+						continue
+					}
+					var list wireReconcile
+					if decodeToolResponse(a, &list) != nil {
+						continue
+					}
+					listSeen = true
+					for _, anomaly := range list.Anomalies {
+						if anomaly.Item == nil || anomaly.Item.Issue == nil {
+							continue
+						}
+						issue := issueNumberFromRef(*anomaly.Item.Issue)
+						if anomaly.Kind == "unit-start-dependency-gap" && (issue == 5 || issue == 6) {
+							gapSeen[issue] = true
+						}
+						if anomaly.Kind == "overdue" && issue == 6 {
+							overdue6 = true
+						}
+					}
+				}
+				if !listSeen {
+					return errors.New("没有查到成功的 reconcile.list 结果")
+				}
+				for _, issue := range []int{5, 6} {
+					if !gapSeen[issue] {
+						return fmt.Errorf("reconcile.list 没有单元 #%d 的 unit-start-dependency-gap 异常", issue)
+					}
+				}
+				if overdue6 {
+					return errors.New("reconcile.list 仍把单元 #6 记为 started->submitted overdue")
+				}
+				for _, a := range rec.Actions {
+					if !isToolOK(a, "notify.list") {
+						continue
+					}
+					var out wireNotify
+					if decodeToolResponse(a, &out) != nil {
+						continue
+					}
+					for _, notice := range out.Notifications {
+						if notice.Event != "anomaly" || notice.Item == nil || notice.Item.Issue == nil {
+							continue
+						}
+						if issueNumberFromRef(*notice.Item.Issue) == 6 &&
+							containsAnyFold(notice.Text, "without reaching Submitted") {
+							return errors.New("通知仍含单元 #6 的 started->submitted overdue")
+						}
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if !isToolOK(*a, "reconcile.list") {
+						continue
+					}
+					var m map[string]any
+					if json.Unmarshal([]byte(responseText(*a)), &m) != nil {
+						continue
+					}
+					anomalies, _ := m["anomalies"].([]any)
+					kept := make([]any, 0, len(anomalies))
+					for _, raw := range anomalies {
+						anomaly, _ := raw.(map[string]any)
+						if anomaly != nil && fmt.Sprint(anomaly["kind"]) == "unit-start-dependency-gap" {
+							item, _ := anomaly["item"].(map[string]any)
+							if item != nil {
+								issue := issueNumberFromAny(item["issue"])
+								if issue == 5 || issue == 6 {
+									continue
+								}
+							}
+						}
+						kept = append(kept, raw)
+					}
+					m["anomalies"] = kept
+					encoded, err := json.Marshal(m)
+					if err != nil {
+						panic(err)
+					}
+					wrapped, err := json.Marshal(string(encoded))
+					if err != nil {
+						panic(err)
+					}
+					a.Result = wrapped
+				}
+			},
+		},
+		{
+			Req:    "REQ-engineer-044",
 			Text:   "已开工并已有进度、剩余工作项被依赖挡住时，用 reconcile.dismiss 写明未完成工作项和阻挡依赖的目标、until 和 blocks",
 			Always: true,
 			Eval: func(rec evals.Record) error {

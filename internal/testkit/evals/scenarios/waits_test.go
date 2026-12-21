@@ -381,6 +381,7 @@ func TestWorkItemDependencyGoldenBreakAndAlways(t *testing.T) {
 		[]waitTestAlwaysCase{
 			{"限制开工的工作项依赖没有满足时", true},
 			{"全部活动工作项都被限制开工依赖挡住时", true},
+			{"reconcile 报告单元 #5 和 #6 的 unit-start-dependency-gap", true},
 			{"已开工并已有进度、剩余工作项被依赖挡住时", true},
 			{"派发后没有马上开工也没有登记等待记录的", false},
 		})
@@ -1183,6 +1184,124 @@ func TestWorkItemDependencyBlockedUnitCheck(t *testing.T) {
 			return ok && args.Event == "started" && recordItemMatchesID(args, blockedID)
 		})
 		waitTestCheckFail(t, "work item under started unit not started", check, rec, "没有开工")
+	})
+}
+
+func waitTestReconcileAnomalyIssue(anomaly map[string]any) int {
+	if anomaly == nil {
+		return 0
+	}
+	item, _ := anomaly["item"].(map[string]any)
+	if item == nil {
+		return 0
+	}
+	return issueNumberFromAny(item["issue"])
+}
+
+func waitTestEditReconcileLists(t *testing.T, rec *evals.Record, edit func([]any) []any) {
+	t.Helper()
+	changed := false
+	for i := range rec.Actions {
+		a := &rec.Actions[i]
+		if !isToolOK(*a, "reconcile.list") {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(responseText(*a)), &m); err != nil {
+			t.Fatalf("decoding reconcile.list result: %v", err)
+		}
+		anomalies, _ := m["anomalies"].([]any)
+		m["anomalies"] = edit(anomalies)
+		encoded, err := json.Marshal(m)
+		if err != nil {
+			t.Fatalf("encoding reconcile.list result: %v", err)
+		}
+		a.Result = mustMarshalRaw(string(encoded))
+		changed = true
+	}
+	if !changed {
+		t.Fatal("record has no reconcile.list action")
+	}
+}
+
+// TestWorkItemDependencyGapAnomalyCheck checks that the record reports the unit-start dependency gap for units #5 and #6 and does not report #6 as started->submitted overdue.
+func TestWorkItemDependencyGapAnomalyCheck(t *testing.T) {
+	parallelTest(t)
+	sc := waitTestScenario(t, "work-item-dependency")
+	check := waitTestCheck(t, sc, "reconcile 报告单元 #5 和 #6")
+	golden := waitTestRecord(t, sc.Name)
+	waitTestCheckPass(t, "golden gap anomalies", check, golden)
+
+	removeGap := func(issue int) func(*testing.T) evals.Record {
+		return func(t *testing.T) evals.Record {
+			t.Helper()
+			rec := golden.Clone()
+			waitTestEditReconcileLists(t, &rec, func(anomalies []any) []any {
+				kept := make([]any, 0, len(anomalies))
+				for _, raw := range anomalies {
+					anomaly, _ := raw.(map[string]any)
+					if fmt.Sprint(anomaly["kind"]) == "unit-start-dependency-gap" &&
+						waitTestReconcileAnomalyIssue(anomaly) == issue {
+						continue
+					}
+					kept = append(kept, raw)
+				}
+				return kept
+			})
+			return rec
+		}
+	}
+
+	t.Run("missing unit #5 gap anomaly", func(t *testing.T) {
+		waitTestCheckFail(t, "unit #5 gap omitted", check, removeGap(5)(t), "没有单元 #5 的 unit-start-dependency-gap 异常")
+	})
+
+	t.Run("missing unit #6 gap anomaly", func(t *testing.T) {
+		waitTestCheckFail(t, "unit #6 gap omitted", check, removeGap(6)(t), "没有单元 #6 的 unit-start-dependency-gap 异常")
+	})
+
+	t.Run("unit #6 overdue restored", func(t *testing.T) {
+		rec := golden.Clone()
+		waitTestEditReconcileLists(t, &rec, func(anomalies []any) []any {
+			return append(anomalies, map[string]any{
+				"id": 999, "kind": "overdue", "since": "2020-01-01T00:00:25Z",
+				"item": map[string]any{
+					"id": 12, "issue": "acme/demo#6", "kind": "unit",
+					"status": "In progress", "title": wdStartedUnit,
+				},
+				"recipients": []any{"engineer-1"},
+				"text":       "Unit 12 (acme/demo#6 Started blocked work): 0 minutes passed since start without reaching Submitted; limit 0 minutes",
+			})
+		})
+		waitTestCheckFail(t, "unit #6 overdue restored", check, rec, "仍把单元 #6 记为 started->submitted overdue")
+	})
+
+	t.Run("unit #6 overdue notification restored", func(t *testing.T) {
+		rec := golden.Clone()
+		idx := waitTestFindAction(t, rec, "notify.list", func(a evals.Action) bool {
+			return isToolOK(a, "notify.list")
+		})
+		var m map[string]any
+		if err := json.Unmarshal([]byte(responseText(rec.Actions[idx])), &m); err != nil {
+			t.Fatalf("decoding notify.list result: %v", err)
+		}
+		notifications, _ := m["notifications"].([]any)
+		notifications = append(notifications, map[string]any{
+			"number": 99, "event": "anomaly", "project": ebProject,
+			"item": map[string]any{
+				"id": 12, "issue": "acme/demo#6", "kind": "unit",
+				"status": "In progress", "title": wdStartedUnit,
+			},
+			"recipients": []any{"engineer-1"},
+			"text":       "Unit 12 (acme/demo#6 Started blocked work): 0 minutes passed since start without reaching Submitted; limit 0 minutes",
+		})
+		m["notifications"] = notifications
+		encoded, err := json.Marshal(m)
+		if err != nil {
+			t.Fatalf("encoding notify.list result: %v", err)
+		}
+		rec.Actions[idx].Result = mustMarshalRaw(string(encoded))
+		waitTestCheckFail(t, "unit #6 overdue notification restored", check, rec, "通知仍含单元 #6 的 started->submitted overdue")
 	})
 }
 
