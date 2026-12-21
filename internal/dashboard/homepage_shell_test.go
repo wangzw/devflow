@@ -280,6 +280,64 @@ func TestHomepageShellStructure(t *testing.T) {
 	if matches := findElementsByAttr(status, "p", "id", "status-time"); len(matches) != 0 {
 		t.Error("#status-time must be outside the #status live region")
 	}
+	statusLines := root.findAll(func(node *htmlNode) bool { return node.hasClass("status-line") })
+	if len(statusLines) != 1 || len(statusLines[0].children) != 2 {
+		t.Fatalf("status line = %+v, want one row with #status and #status-time", statusLines)
+	}
+	refreshGroups := root.findAll(func(node *htmlNode) bool { return node.hasClass("refresh-controls") })
+	if len(refreshGroups) != 1 {
+		t.Fatalf("found %d .refresh-controls groups, want 1", len(refreshGroups))
+	}
+	refreshGroup := refreshGroups[0]
+	if refreshGroup.tag != "div" {
+		t.Errorf(".refresh-controls tag = %q, want div", refreshGroup.tag)
+	}
+	requireAttr(t, ".refresh-controls", refreshGroup, "role", "group")
+	requireAttr(t, ".refresh-controls", refreshGroup, "aria-label", "Refresh controls")
+	refreshToggle := requireElementByID(t, root, "refresh-toggle")
+	if refreshToggle.tag != "button" {
+		t.Errorf("#refresh-toggle tag = %q, want button", refreshToggle.tag)
+	}
+	requireAttr(t, "#refresh-toggle", refreshToggle, "type", "button")
+	requireAttr(t, "#refresh-toggle", refreshToggle, "data-focus-key", "refresh-toggle")
+	requireText(t, "#refresh-toggle", refreshToggle, "Pause refresh")
+	refreshNow := requireElementByID(t, root, "refresh-now")
+	if refreshNow.tag != "button" {
+		t.Errorf("#refresh-now tag = %q, want button", refreshNow.tag)
+	}
+	requireAttr(t, "#refresh-now", refreshNow, "type", "button")
+	requireAttr(t, "#refresh-now", refreshNow, "data-focus-key", "refresh-now")
+	requireText(t, "#refresh-now", refreshNow, "Refresh now")
+	marker := requireElementByID(t, root, "changed-marker")
+	if marker.tag != "div" || !marker.hasClass("changed-marker") {
+		class, _ := marker.attr("class")
+		t.Errorf("#changed-marker tag = %q class = %q, want div.changed-marker", marker.tag, class)
+	}
+	if _, hidden := marker.attr("hidden"); !hidden {
+		t.Error("#changed-marker should be hidden initially")
+	}
+	requireAttr(t, "#changed-marker", marker, "role", "status")
+	requireAttr(t, "#changed-marker", marker, "aria-live", "polite")
+	requireText(t, "#changed-marker", marker, "Changed since last viewed Mark as viewed")
+	for _, id := range []string{"refresh-toggle", "refresh-now", "changed-marker"} {
+		found := refreshGroup.findAll(func(node *htmlNode) bool {
+			got, ok := node.attr("id")
+			return ok && got == id
+		})
+		if len(found) != 1 {
+			t.Errorf(".refresh-controls contains %d elements with id %q, want 1", len(found), id)
+		}
+	}
+	markViewed := requireElementByID(t, marker, "mark-viewed")
+	if markViewed.tag != "button" {
+		t.Errorf("#mark-viewed tag = %q, want button", markViewed.tag)
+	}
+	requireAttr(t, "#mark-viewed", markViewed, "type", "button")
+	requireAttr(t, "#mark-viewed", markViewed, "data-focus-key", "mark-viewed")
+	requireText(t, "#mark-viewed", markViewed, "Mark as viewed")
+	if len(marker.findTag("button")) != 1 {
+		t.Error("#changed-marker should contain exactly one button")
+	}
 	if !strings.Contains(string(index), `<link rel="icon" href="/favicon.ico">`) {
 		t.Error("index.html has no favicon link")
 	}

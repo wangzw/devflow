@@ -4082,3 +4082,499 @@ func TestAppTrendModuleLoadFailureRetries(t *testing.T) {
 		t.Errorf("trend chart count after trend module recovery = %d, want greater than 0", n)
 	}
 }
+
+const (
+	appLastViewedKeyAll     = "devflow.dashboard.last-viewed:all"
+	appLastViewedKeyProject = "devflow.dashboard.last-viewed:project:example%2Fapp"
+)
+
+type appRefreshControlState struct {
+	ToggleText   string `json:"toggleText"`
+	NowText      string `json:"nowText"`
+	ToggleKey    string `json:"toggleKey"`
+	NowKey       string `json:"nowKey"`
+	MarkerHidden bool   `json:"markerHidden"`
+	MarkerText   string `json:"markerText"`
+	MarkerRole   string `json:"markerRole"`
+	MarkerLive   string `json:"markerLive"`
+	MarkText     string `json:"markText"`
+	MarkKey      string `json:"markKey"`
+	TimeSibling  bool   `json:"timeSibling"`
+}
+
+func readAppRefreshControls(t *testing.T, ctx context.Context) appRefreshControlState {
+	t.Helper()
+	return evalValue[appRefreshControlState](t, ctx, `(() => {
+		const toggle = document.getElementById("refresh-toggle");
+		const now = document.getElementById("refresh-now");
+		const marker = document.getElementById("changed-marker");
+		const mark = document.getElementById("mark-viewed");
+		const status = document.getElementById("status");
+		const time = document.getElementById("status-time");
+		return {
+			toggleText: toggle ? (toggle.textContent || "").trim() : "",
+			nowText: now ? (now.textContent || "").trim() : "",
+			toggleKey: toggle ? (toggle.dataset.focusKey || "") : "",
+			nowKey: now ? (now.dataset.focusKey || "") : "",
+			markerHidden: marker ? marker.hidden : true,
+			markerText: marker ? (marker.textContent || "").trim() : "",
+			markerRole: marker ? (marker.getAttribute("role") || "") : "",
+			markerLive: marker ? (marker.getAttribute("aria-live") || "") : "",
+			markText: mark ? (mark.textContent || "").trim() : "",
+			markKey: mark ? (mark.dataset.focusKey || "") : "",
+			timeSibling: Boolean(status && time && !status.contains(time) && status.nextElementSibling === time),
+		};
+	})()`)
+}
+
+func appLocalStorageValue(t *testing.T, ctx context.Context, key string) *string {
+	t.Helper()
+	return evalValue[*string](t, ctx, fmt.Sprintf(
+		`(() => { try { return window.localStorage.getItem(%s); } catch (_) { return null; } })()`,
+		jsLiteral(key),
+	))
+}
+
+func assertAppLastViewedSignature(t *testing.T, label string, raw *string) string {
+	t.Helper()
+	if raw == nil {
+		t.Fatalf("%s: no stored last-viewed signature", label)
+	}
+	value := *raw
+	if !strings.HasPrefix(value, "v1:") {
+		t.Fatalf("%s: stored value = %q, want v1: prefix", label, value)
+	}
+	digest := strings.TrimPrefix(value, "v1:")
+	if digest == "" || strings.Trim(digest, "0123456789abcdef") != "" {
+		t.Fatalf("%s: stored value = %q, want opaque hex digest", label, value)
+	}
+	for _, secret := range []string{"Decision needed", "example/app", "Question", "Updated", "Session"} {
+		if strings.Contains(value, secret) {
+			t.Errorf("%s: stored signature %q leaks display content %q", label, value, secret)
+		}
+	}
+	return value
+}
+
+func TestAppPauseResumeAndManualRefresh(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	ctx, _ := openAppPage(t, api, "/")
+
+	first := waitAppRequest(t, api)
+	assertDashboardRequest(t, first, "")
+	replySample(t, first, "walkthrough")
+	waitAppState(t, ctx, "ok")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
+
+	statusBefore := queryStatusText(t, ctx)
+	liveBefore := appStatusLiveText(t, ctx)
+	fetchBefore := appFetch(t, ctx).Count
+	appToggleSelector(t, ctx, "#refresh-toggle")
+	control := readAppRefreshControls(t, ctx)
+	if control.ToggleText != "Resume refresh" || control.ToggleKey != "refresh-toggle" ||
+		control.NowText != "Refresh now" || control.NowKey != "refresh-now" ||
+		!control.MarkerHidden || !control.TimeSibling {
+		t.Errorf("refresh controls after pausing = %+v", control)
+	}
+	if got := queryStatusText(t, ctx); got != statusBefore {
+		t.Errorf("pausing changed status from %q to %q", statusBefore, got)
+	}
+	if got := appStatusLiveText(t, ctx); got != liveBefore {
+		t.Errorf("pausing changed live status from %q to %q", liveBefore, got)
+	}
+	assertNoAppRequest(t, ctx, fetchBefore)
+
+	advanceApp(t, ctx, 5*time.Second)
+	assertNoAppRequest(t, ctx, fetchBefore)
+
+	appToggleSelector(t, ctx, "#refresh-now")
+	manual := waitAppRequest(t, api)
+	assertDashboardRequest(t, manual, "")
+	if got := appFetch(t, ctx).Count; got != fetchBefore+1 {
+		t.Errorf("manual refresh fetch count = %d, want %d", got, fetchBefore+1)
+	}
+	if got := queryStatusText(t, ctx); got != statusBefore {
+		t.Errorf("starting manual refresh changed status from %q to %q", statusBefore, got)
+	}
+	appToggleSelector(t, ctx, "#refresh-now")
+	if got := appFetch(t, ctx).Count; got != fetchBefore+1 {
+		t.Errorf("manual refresh during in-flight request changed fetch count to %d, want %d", got, fetchBefore+1)
+	}
+	replyApp(t, manual, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:05:00+08:00", "Manual refresh question"))
+	waitAppState(t, ctx, "ok")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:05:00+08:00"))
+	if got := readAppRefreshControls(t, ctx); got.ToggleText != "Resume refresh" {
+		t.Errorf("manual refresh changed refresh toggle text to %q", got.ToggleText)
+	}
+
+	beforePausedAdvance := appFetch(t, ctx).Count
+	advanceApp(t, ctx, 5*time.Second)
+	assertNoAppRequest(t, ctx, beforePausedAdvance)
+
+	appToggleSelector(t, ctx, "#refresh-toggle")
+	if got := readAppRefreshControls(t, ctx); got.ToggleText != "Pause refresh" {
+		t.Errorf("refresh toggle text after resume = %q, want Pause refresh", got.ToggleText)
+	}
+	assertNoAppRequest(t, ctx, beforePausedAdvance)
+	advanceApp(t, ctx, 4900*time.Millisecond)
+	assertNoAppRequest(t, ctx, beforePausedAdvance)
+	advanceApp(t, ctx, 100*time.Millisecond)
+	scheduled := waitAppRequest(t, api)
+	assertDashboardRequest(t, scheduled, "")
+	replyApp(t, scheduled, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:06:00+08:00", "Manual refresh question"))
+	waitAppState(t, ctx, "ok")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:06:00+08:00"))
+
+	appToggleSelector(t, ctx, "#refresh-toggle")
+	beforeTimeout := appFetch(t, ctx).Count
+	appToggleSelector(t, ctx, "#refresh-now")
+	timedOut := waitAppRequest(t, api)
+	assertDashboardRequest(t, timedOut, "")
+	if got := appFetch(t, ctx).Count; got != beforeTimeout+1 {
+		t.Errorf("paused manual refresh fetch count = %d, want %d", got, beforeTimeout+1)
+	}
+	appToggleSelector(t, ctx, "#refresh-now")
+	if got := appFetch(t, ctx).Count; got != beforeTimeout+1 {
+		t.Errorf("second manual click while in flight changed fetch count to %d, want %d", got, beforeTimeout+1)
+	}
+	advanceApp(t, ctx, 10*time.Second)
+	waitAppState(t, ctx, "stale")
+	assertNoAppRequest(t, ctx, beforeTimeout+1)
+	status := queryStatusText(t, ctx)
+	assertContains(t, status, "Cannot reach the service", "paused manual timeout")
+	assertContains(t, status, appLocalTime("2026-12-17T10:06:00+08:00"), "paused manual timeout")
+	if got := readAppRefreshControls(t, ctx); got.ToggleText != "Resume refresh" || !got.TimeSibling {
+		t.Errorf("controls after manual timeout = %+v", got)
+	}
+}
+
+func TestAppPauseKeepsInFlightRequest(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	ctx, _ := openAppPage(t, api, "/")
+	first := waitAppRequest(t, api)
+	replySample(t, first, "walkthrough")
+	waitAppState(t, ctx, "ok")
+
+	advanceApp(t, ctx, 5*time.Second)
+	inflight := waitAppRequest(t, api)
+	assertDashboardRequest(t, inflight, "")
+	appToggleSelector(t, ctx, "#refresh-toggle")
+	if got := readAppRefreshControls(t, ctx).ToggleText; got != "Resume refresh" {
+		t.Errorf("refresh toggle text after pausing in flight = %q", got)
+	}
+	before := appFetch(t, ctx).Count
+	appToggleSelector(t, ctx, "#refresh-now")
+	assertNoAppRequest(t, ctx, before)
+	replyApp(t, inflight, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:05:00+08:00", "In-flight question"))
+	waitAppState(t, ctx, "ok")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:05:00+08:00"))
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "In-flight question", "in-flight response while paused")
+	if got := readAppRefreshControls(t, ctx).ToggleText; got != "Resume refresh" {
+		t.Errorf("in-flight completion changed refresh toggle text to %q", got)
+	}
+	before = appFetch(t, ctx).Count
+	advanceApp(t, ctx, 5*time.Second)
+	assertNoAppRequest(t, ctx, before)
+}
+
+func TestAppChangedMarkerAndStorage(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	ctx, base := openAppPage(t, api, "/")
+	first := waitAppRequest(t, api)
+	assertDashboardRequest(t, first, "")
+	replySample(t, first, "walkthrough")
+	waitAppState(t, ctx, "ok")
+
+	control := readAppRefreshControls(t, ctx)
+	if !control.MarkerHidden || control.MarkerRole != "status" || control.MarkerLive != "polite" ||
+		control.MarkText != "Mark as viewed" || control.MarkKey != "mark-viewed" ||
+		!strings.Contains(control.MarkerText, "Changed since last viewed") {
+		t.Errorf("initial changed marker = %+v", control)
+	}
+	baseline := assertAppLastViewedSignature(t, "baseline", appLocalStorageValue(t, ctx, appLastViewedKeyAll))
+	keys := evalValue[[]string](t, ctx, `Object.keys(window.localStorage)`)
+	if !slices.Equal(keys, []string{appLastViewedKeyAll}) {
+		t.Errorf("localStorage keys after baseline = %v, want only %q", keys, appLastViewedKeyAll)
+	}
+
+	advanceApp(t, ctx, 5*time.Second)
+	second := waitAppRequest(t, api)
+	assertDashboardRequest(t, second, "")
+	replyApp(t, second, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:05:00+08:00", ""))
+	waitAppState(t, ctx, "ok")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:05:00+08:00"))
+	if got := readAppRefreshControls(t, ctx).MarkerHidden; !got {
+		t.Error("changed marker shown when only now changed")
+	}
+	if got := appLocalStorageValue(t, ctx, appLastViewedKeyAll); got == nil || *got != baseline {
+		t.Errorf("stored signature after now-only refresh = %v, want %q", got, baseline)
+	}
+
+	advanceApp(t, ctx, 5*time.Second)
+	third := waitAppRequest(t, api)
+	assertDashboardRequest(t, third, "")
+	replyApp(t, third, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:10:00+08:00", "Updated question"))
+	waitAppState(t, ctx, "ok")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:10:00+08:00"))
+	if got := readAppRefreshControls(t, ctx); got.MarkerHidden {
+		t.Errorf("changed marker stayed hidden after content changed: %+v", got)
+	}
+	if got := appLocalStorageValue(t, ctx, appLastViewedKeyAll); got == nil || *got != baseline {
+		t.Errorf("stored signature changed before Mark as viewed: %v, want %q", got, baseline)
+	}
+
+	statusBeforeMark := queryStatusText(t, ctx)
+	fetchBeforeMark := appFetch(t, ctx).Count
+	appToggleSelector(t, ctx, "#mark-viewed")
+	if got := readAppRefreshControls(t, ctx); !got.MarkerHidden {
+		t.Errorf("changed marker stayed visible after Mark as viewed: %+v", got)
+	}
+	assertNoAppRequest(t, ctx, fetchBeforeMark)
+	if got := queryStatusText(t, ctx); got != statusBeforeMark {
+		t.Errorf("Mark as viewed changed status from %q to %q", statusBeforeMark, got)
+	}
+	marked := assertAppLastViewedSignature(t, "marked", appLocalStorageValue(t, ctx, appLastViewedKeyAll))
+	if marked == baseline {
+		t.Error("Mark as viewed did not update the stored signature")
+	}
+
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
+		t.Fatalf("failed to reload page: %v", err)
+	}
+	reloaded := waitAppRequest(t, api)
+	assertDashboardRequest(t, reloaded, "")
+	replyApp(t, reloaded, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:15:00+08:00", "Updated question"))
+	waitAppState(t, ctx, "ok")
+	if got := readAppRefreshControls(t, ctx).MarkerHidden; !got {
+		t.Error("changed marker shown after reload with same viewed content")
+	}
+	if got := appLocalStorageValue(t, ctx, appLastViewedKeyAll); got == nil || *got != marked {
+		t.Errorf("stored signature after reload = %v, want %q", got, marked)
+	}
+	advanceApp(t, ctx, 5*time.Second)
+	later := waitAppRequest(t, api)
+	assertDashboardRequest(t, later, "")
+	replyApp(t, later, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:20:00+08:00", "Another question"))
+	waitAppState(t, ctx, "ok")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:20:00+08:00"))
+	if got := readAppRefreshControls(t, ctx).MarkerHidden; got {
+		t.Error("changed marker stayed hidden after later content change")
+	}
+}
+
+func TestAppChangedMarkerProjectScope(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	ctx, base := openAppPage(t, api, "/")
+	first := waitAppRequest(t, api)
+	assertDashboardRequest(t, first, "")
+	replySample(t, first, "walkthrough")
+	waitAppState(t, ctx, "ok")
+	allBaseline := assertAppLastViewedSignature(t, "all baseline", appLocalStorageValue(t, ctx, appLastViewedKeyAll))
+
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/?project=example%2Fapp")); err != nil {
+		t.Fatalf("failed to open project view: %v", err)
+	}
+	projectReq := waitAppRequest(t, api)
+	assertDashboardRequest(t, projectReq, "project=example%2Fapp")
+	replyApp(t, projectReq, http.StatusOK, "application/json", appSampleProjectWithNow(t, "example/app", "2026-12-17T10:00:00+08:00", "Project question"))
+	waitAppState(t, ctx, "ok")
+	if got := readAppRefreshControls(t, ctx).MarkerHidden; !got {
+		t.Error("project view changed marker shown on first load")
+	}
+	projectBaseline := assertAppLastViewedSignature(t, "project baseline", appLocalStorageValue(t, ctx, appLastViewedKeyProject))
+	if got := appLocalStorageValue(t, ctx, appLastViewedKeyAll); got == nil || *got != allBaseline {
+		t.Errorf("project view changed all-projects signature = %v, want %q", got, allBaseline)
+	}
+	keys := evalValue[[]string](t, ctx, `Object.keys(window.localStorage).sort()`)
+	wantKeys := []string{appLastViewedKeyAll, appLastViewedKeyProject}
+	slices.Sort(wantKeys)
+	if !slices.Equal(keys, wantKeys) {
+		t.Errorf("localStorage keys with project scope = %v, want %v", keys, wantKeys)
+	}
+
+	advanceApp(t, ctx, 5*time.Second)
+	second := waitAppRequest(t, api)
+	assertDashboardRequest(t, second, "project=example%2Fapp")
+	replyApp(t, second, http.StatusOK, "application/json", appSampleProjectWithNow(t, "example/app", "2026-12-17T10:05:00+08:00", "Project changed"))
+	waitAppState(t, ctx, "ok")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:05:00+08:00"))
+	if got := readAppRefreshControls(t, ctx).MarkerHidden; got {
+		t.Error("project marker stayed hidden after project content changed")
+	}
+	appToggleSelector(t, ctx, "#mark-viewed")
+	marked := assertAppLastViewedSignature(t, "project marked", appLocalStorageValue(t, ctx, appLastViewedKeyProject))
+	if marked == projectBaseline {
+		t.Error("project Mark as viewed did not update project signature")
+	}
+	if got := appLocalStorageValue(t, ctx, appLastViewedKeyAll); got == nil || *got != allBaseline {
+		t.Errorf("project Mark as viewed changed all-projects signature = %v, want %q", got, allBaseline)
+	}
+}
+
+func TestAppChangedMarkerIgnoresFailures(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	ctx, _ := openAppPage(t, api, "/")
+	first := waitAppRequest(t, api)
+	replySample(t, first, "walkthrough")
+	waitAppState(t, ctx, "ok")
+	baseline := assertAppLastViewedSignature(t, "baseline", appLocalStorageValue(t, ctx, appLastViewedKeyAll))
+
+	advanceApp(t, ctx, 5*time.Second)
+	failure := waitAppRequest(t, api)
+	replyApp(t, failure, http.StatusInternalServerError, "application/problem+json", []byte(`{"type":"urn:devflow:internal","detail":"boom"}`))
+	waitAppState(t, ctx, "stale")
+	if got := readAppRefreshControls(t, ctx).MarkerHidden; !got {
+		t.Error("failed read showed changed marker")
+	}
+	if got := appLocalStorageValue(t, ctx, appLastViewedKeyAll); got == nil || *got != baseline {
+		t.Errorf("failed read changed stored signature = %v, want %q", got, baseline)
+	}
+
+	advanceApp(t, ctx, 5*time.Second)
+	unknown := waitAppRequest(t, api)
+	replyApp(t, unknown, http.StatusNotFound, "application/problem+json", []byte(`{"type":"urn:devflow:unknown-project","detail":"available projects: example/app"}`))
+	waitAppState(t, ctx, "unknown-project")
+	if got := readAppRefreshControls(t, ctx).MarkerHidden; !got {
+		t.Error("unknown project showed changed marker")
+	}
+	if got := appLocalStorageValue(t, ctx, appLastViewedKeyAll); got == nil || *got != baseline {
+		t.Errorf("unknown project changed stored signature = %v, want %q", got, baseline)
+	}
+
+	advanceApp(t, ctx, 5*time.Second)
+	recovered := waitAppRequest(t, api)
+	replyApp(t, recovered, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:05:00+08:00", "Recovered question"))
+	waitAppState(t, ctx, "ok")
+	if got := readAppRefreshControls(t, ctx).MarkerHidden; got {
+		t.Error("recovered changed content kept marker hidden")
+	}
+	if got := appLocalStorageValue(t, ctx, appLastViewedKeyAll); got == nil || *got != baseline {
+		t.Errorf("showing changed marker changed stored signature = %v, want %q", got, baseline)
+	}
+}
+
+func seedAppLastViewedStorage(key, value string) chromedp.Action[chromedp.Void] {
+	source := fmt.Sprintf(`(() => {
+  try {
+    if (window.sessionStorage.getItem("devflow.testkit.last-viewed-seeded") !== null) {
+      return;
+    }
+    window.sessionStorage.setItem("devflow.testkit.last-viewed-seeded", "1");
+    window.localStorage.setItem(%s, %s);
+  } catch (_) {}
+})();`, jsLiteral(key), jsLiteral(value))
+	return chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
+		runNow := false
+		_, err := cdp.Call(ctx, target, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{
+			Source:         source,
+			RunImmediately: &runNow,
+		})
+		return err
+	})
+}
+
+func disableAppLocalStorage() chromedp.Action[chromedp.Void] {
+	source := `(() => {
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    get() {
+      throw new DOMException("localStorage is unavailable", "SecurityError");
+    },
+  });
+})();`
+	return chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
+		runNow := false
+		_, err := cdp.Call(ctx, target, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{
+			Source:         source,
+			RunImmediately: &runNow,
+		})
+		return err
+	})
+}
+
+func failAppLastViewedWrites() chromedp.Action[chromedp.Void] {
+	source := `(() => {
+  const original = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (key, value) {
+    if (this === window.localStorage && String(key).startsWith("devflow.dashboard.last-viewed:")) {
+      throw new DOMException("storage quota exceeded", "QuotaExceededError");
+    }
+    return original.call(this, key, value);
+  };
+})();`
+	return chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
+		runNow := false
+		_, err := cdp.Call(ctx, target, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{
+			Source:         source,
+			RunImmediately: &runNow,
+		})
+		return err
+	})
+}
+
+func TestAppChangedMarkerStorageFallback(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		setup    chromedp.Action[chromedp.Void]
+		seeded   string
+		preserve bool
+	}{
+		{name: "getter throws", setup: disableAppLocalStorage()},
+		{name: "setItem throws", setup: failAppLastViewedWrites()},
+		{name: "malformed value", setup: seedAppLastViewedStorage(appLastViewedKeyAll, "garbage"), seeded: "garbage", preserve: true},
+		{name: "unknown version", setup: seedAppLastViewedStorage(appLastViewedKeyAll, "v2:abcd"), seeded: "v2:abcd", preserve: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			api := newScriptedAPI()
+			base := servePage(t, api)
+			ctx, _ := openAppPageAtWithSetup(t, base, "/", nil, installPersistentConsoleErrorCapture(), tc.setup)
+			first := waitAppRequest(t, api)
+			assertDashboardRequest(t, first, "")
+			replySample(t, first, "walkthrough")
+			waitAppState(t, ctx, "ok")
+			if got := readAppRefreshControls(t, ctx).MarkerHidden; !got {
+				t.Error("changed marker shown on first successful load with fallback storage")
+			}
+
+			advanceApp(t, ctx, 5*time.Second)
+			second := waitAppRequest(t, api)
+			replyApp(t, second, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:05:00+08:00", "Fallback changed"))
+			waitAppState(t, ctx, "ok")
+			waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:05:00+08:00"))
+			if got := readAppRefreshControls(t, ctx).MarkerHidden; got {
+				t.Error("changed marker stayed hidden after content changed with fallback storage")
+			}
+			beforeMark := appFetch(t, ctx).Count
+			appToggleSelector(t, ctx, "#mark-viewed")
+			if got := readAppRefreshControls(t, ctx).MarkerHidden; !got {
+				t.Error("Mark as viewed did not hide changed marker with fallback storage")
+			}
+			assertNoAppRequest(t, ctx, beforeMark)
+
+			advanceApp(t, ctx, 5*time.Second)
+			third := waitAppRequest(t, api)
+			replyApp(t, third, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:10:00+08:00", "Fallback changed again"))
+			waitAppState(t, ctx, "ok")
+			waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:10:00+08:00"))
+			if got := readAppRefreshControls(t, ctx).MarkerHidden; got {
+				t.Error("changed marker stayed hidden after later change with fallback storage")
+			}
+			if tc.preserve {
+				if got := appLocalStorageValue(t, ctx, appLastViewedKeyAll); got == nil || *got != tc.seeded {
+					t.Errorf("malformed storage value = %v, want preserved %q", got, tc.seeded)
+				}
+			}
+			if errors := appConsoleErrors(t, ctx); len(errors) != 0 {
+				t.Errorf("storage fallback logged console errors: %v", errors)
+			}
+		})
+	}
+}

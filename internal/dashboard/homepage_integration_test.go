@@ -2747,3 +2747,122 @@ func TestHomepageIntegrationIncompleteModuleRecovery(t *testing.T) {
 		t.Error("expected the failed render module load to be logged")
 	}
 }
+
+// TestHomepageIntegrationRefreshControls checks pause, manual refresh, the
+// changed-since-last-viewed marker and sticky status visibility on the served
+// walkthrough page.
+func TestHomepageIntegrationRefreshControls(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	ctx, _ := openAppPage(t, api, "/")
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1280, 800)); err != nil {
+		t.Fatalf("set desktop viewport: %v", err)
+	}
+	first := waitAppRequest(t, api)
+	assertDashboardRequest(t, first, "")
+	replySample(t, first, "walkthrough")
+	waitAppState(t, ctx, "ok")
+
+	controls := evalValue[struct {
+		ToggleText   string `json:"toggleText"`
+		MarkerHidden bool   `json:"markerHidden"`
+		MarkerText   string `json:"markerText"`
+		MarkText     string `json:"markText"`
+	}](t, ctx, `(() => {
+		const marker = document.getElementById("changed-marker");
+		return {
+			toggleText: (document.getElementById("refresh-toggle")?.textContent || "").trim(),
+			markerHidden: marker ? marker.hidden : false,
+			markerText: marker ? (marker.textContent || "").trim() : "",
+			markText: (document.getElementById("mark-viewed")?.textContent || "").trim(),
+		};
+	})()`)
+	if controls.ToggleText != "Pause refresh" || !controls.MarkerHidden ||
+		!strings.Contains(controls.MarkerText, "Changed since last viewed") || controls.MarkText != "Mark as viewed" {
+		t.Errorf("initial refresh controls = %+v", controls)
+	}
+
+	appToggleSelector(t, ctx, "#refresh-toggle")
+	fetchBefore := appFetch(t, ctx).Count
+	advanceApp(t, ctx, 5*time.Second)
+	assertNoAppRequest(t, ctx, fetchBefore)
+
+	appToggleSelector(t, ctx, "#refresh-now")
+	manual := waitAppRequest(t, api)
+	assertDashboardRequest(t, manual, "")
+	replyApp(t, manual, http.StatusOK, "application/json", marshalDocument(t, homepageIntegrationMutatedWalkthrough(
+		t, "2026-12-17T10:05:00+08:00", "Integration manual question", true,
+	)))
+	waitAppState(t, ctx, "ok")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:05:00+08:00"))
+	if got := readAppRefreshControls(t, ctx); got.ToggleText != "Resume refresh" || got.MarkerHidden {
+		t.Errorf("controls after manual refresh while paused = %+v", got)
+	}
+	if got := appLocalStorageValue(t, ctx, appLastViewedKeyAll); got == nil {
+		t.Error("manual refresh did not keep a last-viewed baseline")
+	}
+
+	fetchBefore = appFetch(t, ctx).Count
+	appToggleSelector(t, ctx, "#mark-viewed")
+	if got := readAppRefreshControls(t, ctx); !got.MarkerHidden {
+		t.Errorf("changed marker after Mark as viewed = %+v", got)
+	}
+	assertNoAppRequest(t, ctx, fetchBefore)
+
+	appToggleSelector(t, ctx, "#refresh-toggle")
+	if got := readAppRefreshControls(t, ctx).ToggleText; got != "Pause refresh" {
+		t.Errorf("refresh toggle text after resume = %q", got)
+	}
+	advanceApp(t, ctx, 5*time.Second)
+	scheduled := waitAppRequest(t, api)
+	assertDashboardRequest(t, scheduled, "")
+	replyApp(t, scheduled, http.StatusOK, "application/json", marshalDocument(t, homepageIntegrationMutatedWalkthrough(
+		t, "2026-12-17T10:10:00+08:00", "Integration manual question", true,
+	)))
+	waitAppState(t, ctx, "ok")
+	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:10:00+08:00"))
+	if got := readAppRefreshControls(t, ctx); !got.MarkerHidden {
+		t.Errorf("changed marker shown for now-only refresh = %+v", got)
+	}
+
+	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
+		expandSection(t, ctx, id)
+	}
+	sticky := evalValue[struct {
+		ScrollY       float64 `json:"scrollY"`
+		StatusTop     float64 `json:"statusTop"`
+		StatusBottom  float64 `json:"statusBottom"`
+		ToggleBottom  float64 `json:"toggleBottom"`
+		NowBottom     float64 `json:"nowBottom"`
+		InnerHeight   float64 `json:"innerHeight"`
+		StatusLeft    float64 `json:"statusLeft"`
+		StatusRight   float64 `json:"statusRight"`
+		InnerWidth    float64 `json:"innerWidth"`
+		StatusVisible bool    `json:"statusVisible"`
+	}](t, ctx, `(() => {
+		window.scrollTo(0, document.documentElement.scrollHeight);
+		const status = document.getElementById("status").getBoundingClientRect();
+		const toggle = document.getElementById("refresh-toggle").getBoundingClientRect();
+		const now = document.getElementById("refresh-now").getBoundingClientRect();
+		return {
+			scrollY: window.scrollY,
+			statusTop: status.top,
+			statusBottom: status.bottom,
+			toggleBottom: toggle.bottom,
+			nowBottom: now.bottom,
+			innerHeight: window.innerHeight,
+			statusLeft: status.left,
+			statusRight: status.right,
+			innerWidth: window.innerWidth,
+			statusVisible: document.getElementById("status").getClientRects().length > 0,
+		};
+	})()`)
+	if sticky.ScrollY <= 0 {
+		t.Fatalf("page did not scroll before sticky check: %+v", sticky)
+	}
+	if !sticky.StatusVisible || sticky.StatusTop < 0 || sticky.StatusBottom > sticky.InnerHeight ||
+		sticky.StatusLeft < 0 || sticky.StatusRight > sticky.InnerWidth ||
+		sticky.ToggleBottom > sticky.InnerHeight || sticky.NowBottom > sticky.InnerHeight {
+		t.Errorf("status or refresh controls hidden while scrolled = %+v", sticky)
+	}
+}

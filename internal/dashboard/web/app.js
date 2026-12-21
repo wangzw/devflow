@@ -3,6 +3,8 @@ const REFRESH_INTERVAL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 10000;
 const RELOAD_MIN_INTERVAL_MS = 60000;
 const LAST_RELOAD_STORAGE_KEY = "devflow.dashboard.last-reload-at";
+const LAST_VIEWED_STORAGE_PREFIX = "devflow.dashboard.last-viewed:";
+const LAST_VIEWED_VALUE_PREFIX = "v1:";
 const UNKNOWN_PROJECT_TYPE = "urn:devflow:unknown-project";
 const ARRAY_SECTIONS = [
   "projects",
@@ -16,10 +18,15 @@ const ARRAY_SECTIONS = [
 const DECISION_FILTER_KEYS = new Set(["all", "user", "agent", "anomaly_dismissal"]);
 
 const project = new URLSearchParams(window.location.search).get("project") || "";
+const lastViewedScope = project === "" ? "all" : `project:${encodeURIComponent(project)}`;
 
 const statusNode = document.getElementById("status");
 const projectsNode = document.getElementById("projects");
 const replayLinkNode = document.getElementById("replay-link");
+const refreshToggleNode = document.getElementById("refresh-toggle");
+const refreshNowNode = document.getElementById("refresh-now");
+const changedMarkerNode = document.getElementById("changed-marker");
+const markViewedNode = document.getElementById("mark-viewed");
 const sections = Array.from(document.querySelectorAll("main > section"));
 
 let activeRequest = null;
@@ -28,6 +35,11 @@ let moduleLoadFailed = false;
 let contentTime = "";
 let hasContent = false;
 let unknownProject = null;
+let refreshPaused = false;
+let currentContentSignature = "";
+
+const lastViewedMemory = new Map();
+const lastViewedStorageUnavailable = new Set();
 
 let statusLiveNode = null;
 let statusTimeNode = null;
@@ -42,6 +54,7 @@ document.addEventListener("pointerover", handleChartPointerOver);
 document.addEventListener("pointermove", handleChartPointerMove);
 document.addEventListener("pointerout", handleChartPointerOut);
 prepareStatus();
+initRefreshControls();
 setStatus("loading", "Loading...", "");
 updateReplayLink();
 renderProjects([]);
@@ -478,8 +491,35 @@ function handleChartPointerOut(event) {
   clearChartActive(plot);
 }
 
+function initRefreshControls() {
+  if (refreshToggleNode !== null) {
+    refreshToggleNode.addEventListener("click", () => {
+      refreshPaused = !refreshPaused;
+      refreshToggleNode.textContent = refreshPaused ? "Resume refresh" : "Pause refresh";
+    });
+  }
+  if (refreshNowNode !== null) {
+    refreshNowNode.addEventListener("click", () => {
+      if (activeRequest === null) {
+        startRequest();
+      }
+    });
+  }
+  if (markViewedNode !== null) {
+    markViewedNode.addEventListener("click", () => {
+      if (currentContentSignature === "") {
+        return;
+      }
+      writeLastViewed(lastViewedScope, currentContentSignature);
+      if (changedMarkerNode !== null) {
+        changedMarkerNode.hidden = true;
+      }
+    });
+  }
+}
+
 function tick() {
-  if (activeRequest !== null) {
+  if (refreshPaused || activeRequest !== null) {
     return;
   }
   startRequest();
@@ -630,6 +670,7 @@ async function displayData(data, request) {
   }
   contentTime = nextContentTime;
   hasContent = true;
+  updateChangedMarker(data);
 
   const projects = data.projects.filter((name) => typeof name === "string");
   renderProjects(projects);
@@ -887,5 +928,121 @@ function formatContentTime(value, formatLocalTime) {
 function showSections() {
   for (const section of sections) {
     section.hidden = false;
+  }
+}
+
+function updateChangedMarker(data) {
+  const signature = contentSignature(data);
+  currentContentSignature = signature;
+  let viewed = readLastViewed(lastViewedScope);
+  if (viewed === null) {
+    writeLastViewed(lastViewedScope, signature);
+    viewed = signature;
+  }
+  if (changedMarkerNode !== null) {
+    changedMarkerNode.hidden = viewed === signature;
+  }
+}
+
+function contentSignature(data) {
+  const digest = digestString(canonicalJSON(data, true));
+  return `${LAST_VIEWED_VALUE_PREFIX}${digest}`;
+}
+
+function canonicalJSON(value, root) {
+  if (value === null) {
+    return "null";
+  }
+  if (typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? JSON.stringify(value) : "null";
+  }
+  if (typeof value === "boolean") {
+    return value ? "true" : "false";
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJSON(item, false)).join(",")}]`;
+  }
+  if (typeof value === "object") {
+    const keys = Object.keys(value)
+      .filter((key) => !(root && key === "now"))
+      .sort();
+    const parts = [];
+    for (const key of keys) {
+      const item = value[key];
+      if (item === undefined) {
+        continue;
+      }
+      parts.push(`${JSON.stringify(key)}:${canonicalJSON(item, false)}`);
+    }
+    return `{${parts.join(",")}}`;
+  }
+  return "null";
+}
+
+function digestString(text) {
+  let first = 0x811c9dc5;
+  let second = 0x9e3779b9;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    first = Math.imul(first ^ code, 0x01000193) >>> 0;
+    second = Math.imul(second ^ code, 0x85ebca6b) >>> 0;
+    second = (second ^ (second >>> 13)) >>> 0;
+  }
+  return (
+    first.toString(16).padStart(8, "0") +
+    second.toString(16).padStart(8, "0") +
+    text.length.toString(16)
+  );
+}
+
+function lastViewedKey(scope) {
+  return `${LAST_VIEWED_STORAGE_PREFIX}${scope}`;
+}
+
+function isValidLastViewedValue(value) {
+  return (
+    typeof value === "string" &&
+    value.startsWith(LAST_VIEWED_VALUE_PREFIX) &&
+    value.length > LAST_VIEWED_VALUE_PREFIX.length
+  );
+}
+
+function readLastViewed(scope) {
+  if (lastViewedMemory.has(scope)) {
+    return lastViewedMemory.get(scope);
+  }
+  if (lastViewedStorageUnavailable.has(scope)) {
+    return null;
+  }
+  let raw;
+  try {
+    raw = window.localStorage.getItem(lastViewedKey(scope));
+  } catch (_) {
+    lastViewedStorageUnavailable.add(scope);
+    return null;
+  }
+  if (raw === null) {
+    return null;
+  }
+  if (!isValidLastViewedValue(raw)) {
+    lastViewedStorageUnavailable.add(scope);
+    return null;
+  }
+  lastViewedMemory.set(scope, raw);
+  return raw;
+}
+
+function writeLastViewed(scope, signature) {
+  lastViewedMemory.set(scope, signature);
+  if (lastViewedStorageUnavailable.has(scope)) {
+    return;
+  }
+  try {
+    window.localStorage.setItem(lastViewedKey(scope), signature);
+  } catch (_) {
+    lastViewedStorageUnavailable.add(scope);
   }
 }
