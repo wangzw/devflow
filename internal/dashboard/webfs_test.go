@@ -24,7 +24,6 @@ var (
 	titleRE    = regexp.MustCompile(`(?is)<title\b[^>]*>(.*?)</title\s*>`)
 	scriptRE   = regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</script\s*>`)
 	openScript = regexp.MustCompile(`(?is)<\s*script\b[^>]*>`)
-	sectionRE  = regexp.MustCompile(`(?is)<section\b([^>]*)>(.*?)</section\s*>`)
 	h2RE       = regexp.MustCompile(`(?is)<h2\b([^>]*)>(.*?)</h2\s*>`)
 )
 
@@ -127,7 +126,8 @@ func TestWebFSRootHasIndex(t *testing.T) {
 }
 
 // TestWebFSIndexStructure checks the page language, title, status element,
-// project navigation and the seven homepage sections in display order.
+// project navigation, the seven homepage sections in display order and the
+// four collapsible section headings.
 func TestWebFSIndexStructure(t *testing.T) {
 	index := readIndex(t)
 
@@ -147,6 +147,7 @@ func TestWebFSIndexStructure(t *testing.T) {
 
 	var sections []string
 	var statusCount, projectsNavCount int
+	seenIDs := map[string]int{}
 	for _, tag := range tagRE.FindAllString(string(index), -1) {
 		if isClosingTag(tag) {
 			continue
@@ -157,6 +158,7 @@ func TestWebFSIndexStructure(t *testing.T) {
 		if !hasID {
 			continue
 		}
+		seenIDs[id]++
 		switch name {
 		case "section":
 			sections = append(sections, id)
@@ -174,18 +176,58 @@ func TestWebFSIndexStructure(t *testing.T) {
 	if !slices.Equal(sections, wantSections) {
 		t.Errorf("section ids = %v, want %v", sections, wantSections)
 	}
+	for id, count := range seenIDs {
+		if count != 1 {
+			t.Errorf("element id %q is used %d times, want 1", id, count)
+		}
+	}
 	if statusCount != 1 {
 		t.Errorf("found %d elements with id status, want 1", statusCount)
 	}
 	if projectsNavCount != 1 {
 		t.Errorf("found %d nav elements with id projects, want 1", projectsNavCount)
 	}
+	root := parseHTMLDocument(t, index)
+	collapsibleHeadings := map[string]string{
+		"needs":     "Needs you",
+		"anomalies": "Agent anomalies",
+		"tasks":     "Tasks",
+		"decisions": "Decisions",
+	}
+	for id, heading := range collapsibleHeadings {
+		section := requireElementByID(t, root, id)
+		toggle := requireUniqueAttrElement(t, section, "section "+id, "button", "class", "section-toggle")
+		requireAttr(t, "section "+id+" toggle", toggle, "type", "button")
+		requireAttr(t, "section "+id+" toggle", toggle, "aria-expanded", "false")
+		requireAttr(t, "section "+id+" toggle", toggle, "aria-controls", id+"-body")
+		label := requireUniqueAttrElement(t, toggle, "section "+id+" label", "span", "class", "section-toggle-label")
+		requireText(t, "section "+id+" label", label, heading)
+		count := requireUniqueAttrElement(t, toggle, "section "+id+" count", "span", "class", "section-count")
+		if _, ok := count.attr("data-section-count"); !ok {
+			t.Errorf("section %s count has no data-section-count", id)
+		}
+		requireText(t, "section "+id+" initial count", count, "")
+	}
+	toggles := root.findAll(func(node *htmlNode) bool {
+		return node.tag == "button" && node.hasClass("section-toggle")
+	})
+	if len(toggles) != len(collapsibleHeadings) {
+		t.Errorf("found %d .section-toggle buttons, want %d", len(toggles), len(collapsibleHeadings))
+	}
+	counts := root.findAll(func(node *htmlNode) bool {
+		_, ok := node.attr("data-section-count")
+		return ok
+	})
+	if len(counts) != len(collapsibleHeadings) {
+		t.Errorf("found %d [data-section-count] nodes, want %d", len(counts), len(collapsibleHeadings))
+	}
 }
 
-// TestWebFSIndexSectionHeadings checks that each section names its own h2 heading through aria-labelledby and that #status has role status.
+// TestWebFSIndexSectionHeadings checks that each section names its own h2 heading through aria-labelledby, that the four summary headings nest their toggle button and count span, and that #status has role status.
 func TestWebFSIndexSectionHeadings(t *testing.T) {
 	index := readIndex(t)
-	sections := sectionRE.FindAllSubmatch(index, -1)
+	root := parseHTMLDocument(t, index)
+	sections := root.findTag("section")
 	if len(sections) != 7 {
 		t.Fatalf("found %d sections, want 7", len(sections))
 	}
@@ -198,22 +240,36 @@ func TestWebFSIndexSectionHeadings(t *testing.T) {
 		"decisions": "Decisions",
 		"stats":     "Statistics",
 	}
+	collapsible := map[string]bool{"needs": true, "anomalies": true, "tasks": true, "decisions": true}
 	headingIDs := map[string]bool{}
 	for _, section := range sections {
-		sectionAttrs := tagAttrs("<section" + string(section[1]) + ">")
-		id, _ := attrValue(sectionAttrs, "id")
-		labelledBy, ok := attrValue(sectionAttrs, "aria-labelledby")
+		id, _ := section.attr("id")
+		labelledBy, ok := section.attr("aria-labelledby")
 		if !ok || strings.TrimSpace(labelledBy) == "" {
 			t.Errorf("section %q has no aria-labelledby", id)
 			continue
 		}
-		headings := h2RE.FindAllSubmatch(section[2], -1)
+		var headings []*htmlNode
+		var bodies []*htmlNode
+		for _, child := range section.children {
+			if child.tag == "h2" {
+				headings = append(headings, child)
+			}
+			if _, isBody := child.attr("data-section-body"); isBody {
+				bodies = append(bodies, child)
+			}
+		}
 		if len(headings) != 1 {
 			t.Errorf("section %q has %d h2 headings, want 1", id, len(headings))
 			continue
 		}
-		headingAttrs := tagAttrs("<h2" + string(headings[0][1]) + ">")
-		headingID, ok := attrValue(headingAttrs, "id")
+		if len(bodies) != 1 {
+			t.Errorf("section %q has %d direct [data-section-body] elements, want 1", id, len(bodies))
+			continue
+		}
+		heading := headings[0]
+		body := bodies[0]
+		headingID, ok := heading.attr("id")
 		if !ok || headingID != labelledBy {
 			t.Errorf("section %q aria-labelledby = %q, h2 id = %q", id, labelledBy, headingID)
 		}
@@ -223,13 +279,69 @@ func TestWebFSIndexSectionHeadings(t *testing.T) {
 			t.Errorf("heading id %q is used more than once", headingID)
 		}
 		headingIDs[headingID] = true
-		if got := strings.TrimSpace(string(headings[0][2])); got == "" {
+		want, known := wantHeadings[id]
+		if got := heading.fullText(); got == "" {
 			t.Errorf("section %q h2 heading is empty", id)
-		} else if want, ok := wantHeadings[id]; ok && got != want {
+		} else if known && got != want {
 			t.Errorf("section %q h2 heading = %q, want %q", id, got, want)
 		}
-		if !strings.Contains(string(section[2]), "data-section-body") {
-			t.Errorf("section %q has no [data-section-body]", id)
+		if collapsible[id] {
+			if len(heading.children) != 1 || heading.children[0].tag != "button" {
+				t.Errorf("section %q h2 has %d element children, want one button", id, len(heading.children))
+				continue
+			}
+			toggle := heading.children[0]
+			if !toggle.hasClass("section-toggle") {
+				class, _ := toggle.attr("class")
+				t.Errorf("section %q heading button class = %q, want section-toggle", id, class)
+			}
+			requireAttr(t, "section "+id+" toggle", toggle, "type", "button")
+			requireAttr(t, "section "+id+" toggle", toggle, "aria-expanded", "false")
+			controls, _ := toggle.attr("aria-controls")
+			if controls != id+"-body" {
+				t.Errorf("section %q toggle aria-controls = %q, want %q", id, controls, id+"-body")
+			}
+			var label, count *htmlNode
+			for _, child := range toggle.children {
+				if child.tag != "span" {
+					continue
+				}
+				if child.hasClass("section-toggle-label") {
+					label = child
+				}
+				if child.hasClass("section-count") {
+					count = child
+				}
+			}
+			if label == nil {
+				t.Errorf("section %q toggle has no .section-toggle-label", id)
+			} else if known {
+				requireText(t, "section "+id+" label", label, want)
+			}
+			if count == nil {
+				t.Errorf("section %q toggle has no .section-count", id)
+			} else {
+				if _, ok := count.attr("data-section-count"); !ok {
+					t.Errorf("section %q count has no data-section-count", id)
+				}
+				requireText(t, "section "+id+" initial count", count, "")
+			}
+			if bodyID, ok := body.attr("id"); !ok || bodyID != controls {
+				t.Errorf("section %q body id = %q, want %q", id, bodyID, controls)
+			}
+			if _, ok := body.attr("hidden"); !ok {
+				t.Errorf("section %q body should carry hidden", id)
+			}
+		} else {
+			if len(heading.children) != 0 {
+				t.Errorf("section %q h2 has %d element children, want none", id, len(heading.children))
+			}
+			if n := len(section.findAll(func(node *htmlNode) bool { return node.hasClass("section-toggle") })); n != 0 {
+				t.Errorf("section %q has %d .section-toggle controls, want 0", id, n)
+			}
+			if _, hidden := body.attr("hidden"); hidden {
+				t.Errorf("section %q body should stay visible", id)
+			}
 		}
 	}
 

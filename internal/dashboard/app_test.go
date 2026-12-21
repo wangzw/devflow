@@ -740,6 +740,76 @@ func allTrue(values []bool) bool {
 	return true
 }
 
+type appSectionState struct {
+	ID          string `json:"id"`
+	Heading     string `json:"heading"`
+	HasToggle   bool   `json:"hasToggle"`
+	Expanded    string `json:"expanded"`
+	Controls    string `json:"controls"`
+	BodyID      string `json:"bodyId"`
+	BodyHidden  bool   `json:"bodyHidden"`
+	BodyDisplay string `json:"bodyDisplay"`
+	Count       string `json:"count"`
+	Label       string `json:"label"`
+	OuterHidden bool   `json:"outerHidden"`
+}
+
+func appSectionStates(t *testing.T, ctx context.Context) []appSectionState {
+	t.Helper()
+	return evalValue[[]appSectionState](t, ctx, `Array.from(document.querySelectorAll("main > section")).map((section) => {
+		const toggle = section.querySelector(":scope > h2 > .section-toggle");
+		const body = section.querySelector(":scope > [data-section-body]");
+		const controls = toggle ? (toggle.getAttribute("aria-controls") || "") : "";
+		const target = controls === "" ? null : document.getElementById(controls);
+		const count = section.querySelector(":scope > h2 [data-section-count]");
+		const label = section.querySelector(":scope > h2 .section-toggle-label");
+		return {
+			id: section.id,
+			heading: (section.querySelector(":scope > h2")?.textContent || "").trim(),
+			hasToggle: Boolean(toggle),
+			expanded: toggle ? (toggle.getAttribute("aria-expanded") || "") : "",
+			controls: controls,
+			bodyId: target ? target.id : "",
+			bodyHidden: body ? body.hidden : false,
+			bodyDisplay: body ? getComputedStyle(body).display : "",
+			count: count ? count.textContent : "",
+			label: label ? label.textContent : (section.querySelector(":scope > h2")?.textContent || "").trim(),
+			outerHidden: section.hidden,
+		};
+	})`)
+}
+
+func appOpenUnitCardIDs(t *testing.T, ctx context.Context) []string {
+	t.Helper()
+	return evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll("#units .unit-card")).filter((card) => {
+		const toggle = card.querySelector(".unit-toggle");
+		const details = toggle ? document.getElementById(toggle.getAttribute("aria-controls") || "") : null;
+		return Boolean(toggle && toggle.getAttribute("aria-expanded") === "true" && details && !details.hidden);
+	}).map((card) => card.dataset.id || "")`)
+}
+
+func appToggleSelector(t *testing.T, ctx context.Context, selector string) {
+	t.Helper()
+	expr := fmt.Sprintf(`(() => {
+		const node = document.querySelector(%s);
+		if (!node) return false;
+		node.click();
+		return true;
+	})()`, jsLiteral(selector))
+	if !evalValue[bool](t, ctx, expr) {
+		t.Fatalf("cannot click %s", selector)
+	}
+}
+
+func withOuterHidden(states []appSectionState) []appSectionState {
+	out := make([]appSectionState, len(states))
+	for i, state := range states {
+		state.OuterHidden = true
+		out[i] = state
+	}
+	return out
+}
+
 // TestAppRequestCadenceAndInFlightSkip checks the loading state, the first
 // immediate request, requests at 5 and 10 seconds measured from the start, and
 // skipping a tick while the previous request is still in flight.
@@ -759,12 +829,57 @@ func TestAppRequestCadenceAndInFlightSkip(t *testing.T) {
 		t.Errorf("found %d empty markers before first read", n)
 	}
 	assertNotContains(t, queryText(t, ctx, "main"), "None", "sections before first read")
+	beforeFirst := appSectionStates(t, ctx)
+	wantLabels := map[string]string{
+		"needs": "Needs you", "anomalies": "Agent anomalies", "tasks": "Tasks", "decisions": "Decisions",
+	}
+	for _, state := range beforeFirst {
+		want, collapsible := wantLabels[state.ID]
+		if !collapsible {
+			if state.HasToggle || state.BodyHidden || state.Count != "" {
+				t.Errorf("section %s before first read = %+v, want open without a count", state.ID, state)
+			}
+			continue
+		}
+		if state.Label != want || !state.HasToggle || state.Expanded != "false" || state.Count != "" ||
+			state.Controls != state.ID+"-body" || state.BodyID != state.ID+"-body" ||
+			!state.BodyHidden || state.BodyDisplay != "none" {
+			t.Errorf("section %s before first read = %+v, want collapsed with an empty count", state.ID, state)
+		}
+	}
 
 	replyApp(t, first, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:00:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
+	afterFirst := appSectionStates(t, ctx)
+	wantCounts := map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"}
+	for _, state := range afterFirst {
+		if want, ok := wantCounts[state.ID]; ok {
+			if state.Count != want || state.Expanded != "false" || !state.BodyHidden || state.BodyDisplay != "none" {
+				t.Errorf("section %s after first read = %+v, want count %q collapsed", state.ID, state, want)
+			}
+		}
+	}
 
 	before := appFetch(t, ctx).Count
+	if !evalValue[bool](t, ctx, `(() => {
+		const section = document.querySelector("#needs .section-toggle");
+		const card = document.querySelector("#units .unit-card .unit-toggle");
+		if (!section || !card) return false;
+		section.click();
+		card.click();
+		const details = document.getElementById(card.getAttribute("aria-controls") || "");
+		const changed = section.getAttribute("aria-expanded") === "true" && !document.getElementById("needs-body").hidden &&
+			card.getAttribute("aria-expanded") === "true" && details && !details.hidden;
+		section.click();
+		card.click();
+		return changed && section.getAttribute("aria-expanded") === "false" &&
+			document.getElementById("needs-body").hidden && card.getAttribute("aria-expanded") === "false" &&
+			details && details.hidden;
+	})()`) {
+		t.Error("clicking section and unit toggles did not toggle and restore their state")
+	}
+	assertNoAppRequest(t, ctx, before)
 	advanceApp(t, ctx, 4900*time.Millisecond)
 	assertNoAppRequest(t, ctx, before)
 
@@ -906,8 +1021,9 @@ func appSectionContents(t *testing.T, ctx context.Context) []appSectionContent {
 }
 
 // TestAppDisplayFailureRestoresAllSections checks that when a later section
-// throws partway through rendering, all seven sections and their nested open
-// details return to their previous content.
+// throws partway through rendering, all seven sections, their collapse and
+// count state, expanded details and expanded unit cards return to their
+// previous state.
 func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	t.Parallel()
 	api := newScriptedAPI()
@@ -917,13 +1033,18 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	replySample(t, first, "walkthrough")
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
+	expandSection(t, ctx, "needs")
+	expandSection(t, ctx, "decisions")
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="18"]`)
 	opened := evalValue[bool](t, ctx, `(() => {
 		const stats = document.querySelector("#stats details.trends");
 		const decisions = document.querySelector("#decisions details.decision-row");
-		if (!stats || !decisions) return false;
+		const replay = document.getElementById("replay-link");
+		if (!stats || !decisions || !replay) return false;
 		stats.open = true;
 		decisions.open = true;
-		return true;
+		replay.focus();
+		return document.activeElement === replay;
 	})()`)
 	if !opened {
 		t.Fatal("no expandable details in sample")
@@ -931,6 +1052,11 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	before := appSectionContents(t, ctx)
 	if len(before) != 7 {
 		t.Fatalf("section count = %d, want 7", len(before))
+	}
+	beforeStates := appSectionStates(t, ctx)
+	beforeUnits := appOpenUnitCardIDs(t, ctx)
+	if !slices.Equal(beforeUnits, []string{"18"}) {
+		t.Fatalf("expanded unit cards before failure = %v, want [18]", beforeUnits)
 	}
 	beforeSettled := appFetch(t, ctx).Settled
 
@@ -981,12 +1107,26 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 			t.Errorf("section %s hidden state changed from %v to %v after display failure midway", before[i].ID, before[i].Hidden, after[i].Hidden)
 		}
 	}
+	afterStates := appSectionStates(t, ctx)
+	if !slices.Equal(afterStates, beforeStates) {
+		t.Errorf("section collapse/count states after display failure midway = %+v, want %+v", afterStates, beforeStates)
+	}
+	afterUnits := appOpenUnitCardIDs(t, ctx)
+	if !slices.Equal(afterUnits, beforeUnits) {
+		t.Errorf("expanded unit cards after display failure midway = %v, want %v", afterUnits, beforeUnits)
+	}
 	if open := evalValue[bool](t, ctx, `(() => {
 		const stats = document.querySelector("#stats details.trends");
 		const decisions = document.querySelector("#decisions details.decision-row");
-		return Boolean(stats && decisions && stats.open && decisions.open);
+		const card = document.querySelector('#units .unit-card[data-id="18"]');
+		const toggle = card ? card.querySelector(".unit-toggle") : null;
+		const details = toggle ? document.getElementById(toggle.getAttribute("aria-controls") || "") : null;
+		const focused = document.getElementById("replay-link");
+		return Boolean(stats && decisions && stats.open && decisions.open &&
+			toggle && toggle.getAttribute("aria-expanded") === "true" && details && !details.hidden &&
+			focused && document.activeElement === focused);
 	})()`); !open {
-		t.Error("expanded details did not stay open after display failure midway")
+		t.Error("expanded details, section state or focus did not stay unchanged after display failure midway")
 	}
 	errors := appConsoleErrors(t, ctx)
 	if len(errors) == 0 || !strings.Contains(strings.Join(errors, "\n"), "display failed midway") {
@@ -1005,6 +1145,12 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:07:00+08:00"))
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Back to normal", "content after display recovery")
+	if states := appSectionStates(t, ctx); !slices.Equal(states, beforeStates) {
+		t.Errorf("section collapse/count states after display recovery = %+v, want %+v", states, beforeStates)
+	}
+	if units := appOpenUnitCardIDs(t, ctx); !slices.Equal(units, beforeUnits) {
+		t.Errorf("expanded unit cards after display recovery = %v, want %v", units, beforeUnits)
+	}
 }
 
 // TestAppTimeout checks that a request that does not return within 10 seconds
@@ -1056,6 +1202,14 @@ func TestAppUnknownProject(t *testing.T) {
 	if hidden := sectionHiddenStates(t, ctx); !allTrue(hidden) {
 		t.Errorf("section hidden states in unknown-project state = %v, want all hidden", hidden)
 	}
+	for _, state := range appSectionStates(t, ctx) {
+		if !state.OuterHidden || state.Count != "" {
+			t.Errorf("section %s in unknown-project state = %+v, want outer hidden with empty count", state.ID, state)
+		}
+		if state.HasToggle && (state.Expanded != "false" || !state.BodyHidden || state.BodyDisplay != "none") {
+			t.Errorf("section %s inner collapse state changed by unknown project: %+v", state.ID, state)
+		}
+	}
 	status := queryStatusText(t, ctx)
 	assertContains(t, status, "missing/repo", "unknown-project state")
 	assertContains(t, status, "is not registered", "unknown-project state")
@@ -1072,7 +1226,21 @@ func TestAppUnknownProject(t *testing.T) {
 	if hidden := sectionHiddenStates(t, ctx); !allFalse(hidden) {
 		t.Errorf("section hidden states after unknown-project recovery = %v, want all visible", hidden)
 	}
+	for _, state := range appSectionStates(t, ctx) {
+		if state.OuterHidden {
+			t.Errorf("section %s stayed hidden after unknown-project recovery", state.ID)
+		}
+		if want, ok := map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"}[state.ID]; ok {
+			if state.Count != want || state.Expanded != "false" || !state.BodyHidden || state.BodyDisplay != "none" {
+				t.Errorf("section %s after unknown-project recovery = %+v, want count %q collapsed", state.ID, state, want)
+			}
+		}
+	}
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "waiting entry after recovery")
+	expandSection(t, ctx, "needs")
+	if n := evalValue[int](t, ctx, `document.querySelector('#needs .waiting-item[data-id="1"]').getClientRects().length`); n == 0 {
+		t.Error("waiting entry after unknown-project recovery should be visible after expanding Needs you")
+	}
 }
 
 // TestAppNoProjects checks the no-projects display.
@@ -1086,6 +1254,30 @@ func TestAppNoProjects(t *testing.T) {
 	replySample(t, first, "empty")
 	waitAppState(t, ctx, "no-projects")
 	assertContains(t, queryStatusText(t, ctx), "No projects registered", "no-projects state")
+	wantEmptyBodies := map[string][]string{
+		"needs":     {"Nothing is waiting for you."},
+		"anomalies": {"These anomalies are handled by agent sessions, not by you.", "No anomalies."},
+		"tasks":     {"No open task."},
+		"decisions": {"None"},
+	}
+	for _, state := range appSectionStates(t, ctx) {
+		want, collapsible := map[string]string{
+			"needs": "(0)", "anomalies": "(0)", "tasks": "(0)", "decisions": "(0)",
+		}[state.ID]
+		if !collapsible {
+			if state.HasToggle || state.BodyHidden || state.Count != "" {
+				t.Errorf("section %s in no-projects state = %+v, want open without a count", state.ID, state)
+			}
+			continue
+		}
+		if state.Count != want || state.Expanded != "false" || !state.BodyHidden || state.BodyDisplay != "none" {
+			t.Errorf("section %s in no-projects state = %+v, want count %q collapsed", state.ID, state, want)
+		}
+		bodyText := queryText(t, ctx, "#"+state.ID+" [data-section-body]")
+		for _, part := range wantEmptyBodies[state.ID] {
+			assertContains(t, bodyText, part, "hidden "+state.ID+" body in no-projects state")
+		}
+	}
 
 	wantNav := []appLink{{Href: "/", Text: "All projects", Current: "page"}}
 	if got := navLinks(t, ctx); !slices.Equal(got, wantNav) {
@@ -2324,12 +2516,17 @@ func TestAppUnknownProjectThenFailure(t *testing.T) {
 	first := waitAppRequest(t, api)
 	replySample(t, first, "walkthrough")
 	waitAppState(t, ctx, "ok")
+	expandSection(t, ctx, "needs")
+	beforeStates := appSectionStates(t, ctx)
 
 	advanceApp(t, ctx, 5*time.Second)
 	second := waitAppRequest(t, api)
 	replyApp(t, second, http.StatusNotFound, "application/problem+json",
 		[]byte(`{"type":"urn:devflow:unknown-project","detail":"available projects: example/app"}`))
 	waitAppState(t, ctx, "unknown-project")
+	if got := appSectionStates(t, ctx); !slices.Equal(got, withOuterHidden(beforeStates)) {
+		t.Errorf("section states in unknown-project state = %+v, want only outer sections hidden", got)
+	}
 
 	advanceApp(t, ctx, 5*time.Second)
 	third := waitAppRequest(t, api)
@@ -2343,6 +2540,9 @@ func TestAppUnknownProjectThenFailure(t *testing.T) {
 	if text := queryText(t, ctx, `#status a[href="/"]`); text != "All projects" {
 		t.Errorf("All projects link text after unknown project disconnect = %q, want All projects", text)
 	}
+	if got := appSectionStates(t, ctx); !slices.Equal(got, withOuterHidden(beforeStates)) {
+		t.Errorf("section states after unknown project failure = %+v, want inner states preserved", got)
+	}
 
 	advanceApp(t, ctx, 5*time.Second)
 	fourth := waitAppRequest(t, api)
@@ -2351,7 +2551,26 @@ func TestAppUnknownProjectThenFailure(t *testing.T) {
 	if hidden := sectionHiddenStates(t, ctx); !allFalse(hidden) {
 		t.Errorf("section hidden states after recovery = %v, want all visible", hidden)
 	}
+	for _, state := range appSectionStates(t, ctx) {
+		before, ok := findSectionState(beforeStates, state.ID)
+		if !ok {
+			t.Errorf("section %s missing before recovery", state.ID)
+			continue
+		}
+		if state.OuterHidden != before.OuterHidden || state.HasToggle != before.HasToggle ||
+			state.Expanded != before.Expanded || state.Controls != before.Controls ||
+			state.BodyID != before.BodyID || state.BodyHidden != before.BodyHidden ||
+			state.BodyDisplay != before.BodyDisplay || state.Label != before.Label {
+			t.Errorf("section %s state after recovery = %+v, want collapse state of %+v", state.ID, state, before)
+		}
+		if want, ok := map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"}[state.ID]; ok && state.Count != want {
+			t.Errorf("section %s count after recovery = %q, want %q", state.ID, state.Count, want)
+		}
+	}
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "waiting entry after recovery")
+	if n := evalValue[int](t, ctx, `document.querySelector('#needs .waiting-item[data-id="1"]').getClientRects().length`); n == 0 {
+		t.Error("expanded Needs you content should be visible after recovery")
+	}
 }
 
 type appStatusStyles struct {

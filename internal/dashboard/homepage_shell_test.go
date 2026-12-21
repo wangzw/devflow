@@ -79,11 +79,26 @@ func openHomepageShellPageInTimezone(t *testing.T, timezone string) context.Cont
 }
 
 // TestHomepageShellStructure checks the seven homepage sections, their headings
-// and bodies, the header elements, the favicon link and the no-inline rules.
+// and bodies, the collapsible heading structure, the header elements, the
+// favicon link and the no-inline rules.
 func TestHomepageShellStructure(t *testing.T) {
 	t.Parallel()
 	index := readIndex(t)
 	root := parseHTMLDocument(t, index)
+
+	seenIDs := map[string]int{}
+	for _, node := range root.findAll(func(node *htmlNode) bool {
+		_, ok := node.attr("id")
+		return ok
+	}) {
+		id, _ := node.attr("id")
+		seenIDs[id]++
+	}
+	for id, count := range seenIDs {
+		if count != 1 {
+			t.Errorf("element id %q is used %d times, want 1", id, count)
+		}
+	}
 
 	mains := root.findTag("main")
 	if len(mains) != 1 {
@@ -110,6 +125,7 @@ func TestHomepageShellStructure(t *testing.T) {
 	if len(sections) != len(want) {
 		t.Fatalf("found %d sections, want %d", len(sections), len(want))
 	}
+	collapsible := map[string]bool{"needs": true, "anomalies": true, "tasks": true, "decisions": true}
 	headingIDs := map[string]bool{}
 	for i, section := range sections {
 		id, _ := section.attr("id")
@@ -126,9 +142,13 @@ func TestHomepageShellStructure(t *testing.T) {
 		}
 		headingIDs[labelledBy] = true
 		var headings []*htmlNode
+		var bodyNodes []*htmlNode
 		for _, child := range section.children {
 			if child.tag == "h2" {
 				headings = append(headings, child)
+			}
+			if _, ok := child.attr("data-section-body"); ok {
+				bodyNodes = append(bodyNodes, child)
 			}
 		}
 		if len(headings) != 1 {
@@ -138,17 +158,80 @@ func TestHomepageShellStructure(t *testing.T) {
 		if got, _ := headings[0].attr("id"); got != labelledBy {
 			t.Errorf("section %q aria-labelledby = %q, heading id = %q", id, labelledBy, got)
 		}
-		if got := headings[0].fullText(); got != want[i].heading {
-			t.Errorf("section %q heading = %q, want %q", id, got, want[i].heading)
+		if len(bodyNodes) != 1 {
+			t.Fatalf("section %q has %d direct [data-section-body] elements, want 1", id, len(bodyNodes))
 		}
-		bodies := 0
-		for _, child := range section.children {
-			if _, ok := child.attr("data-section-body"); ok {
-				bodies++
+		heading := headings[0]
+		body := bodyNodes[0]
+		if collapsible[id] {
+			if got := heading.fullText(); got != want[i].heading {
+				t.Errorf("section %q heading = %q, want %q", id, got, want[i].heading)
 			}
-		}
-		if bodies != 1 {
-			t.Errorf("section %q has %d direct [data-section-body] elements, want 1", id, bodies)
+			if len(heading.children) != 1 || heading.children[0].tag != "button" {
+				t.Fatalf("section %q h2 has %d element children, want one button", id, len(heading.children))
+			}
+			toggle := heading.children[0]
+			if !toggle.hasClass("section-toggle") {
+				class, _ := toggle.attr("class")
+				t.Errorf("section %q heading button class = %q, want section-toggle", id, class)
+			}
+			requireAttr(t, "#"+id+" .section-toggle", toggle, "type", "button")
+			requireAttr(t, "#"+id+" .section-toggle", toggle, "aria-expanded", "false")
+			controls, ok := toggle.attr("aria-controls")
+			if !ok || controls != id+"-body" {
+				t.Errorf("section %q toggle aria-controls = %q, want %q", id, controls, id+"-body")
+			}
+			if got, ok := body.attr("id"); !ok || got != controls {
+				t.Errorf("section %q body id = %q, want %q", id, got, controls)
+			}
+			if _, ok := body.attr("hidden"); !ok {
+				t.Errorf("section %q body should carry hidden", id)
+			}
+			var label, count *htmlNode
+			var extras []*htmlNode
+			for _, child := range toggle.children {
+				switch {
+				case child.tag == "span" && child.hasClass("section-toggle-label"):
+					label = child
+				case child.tag == "span" && child.hasClass("section-count"):
+					count = child
+				default:
+					extras = append(extras, child)
+				}
+			}
+			if len(extras) != 0 {
+				t.Errorf("section %q toggle has %d unexpected element children", id, len(extras))
+			}
+			if label == nil {
+				t.Errorf("section %q toggle has no .section-toggle-label", id)
+			} else {
+				requireText(t, "section "+id+" toggle label", label, want[i].heading)
+			}
+			if count == nil {
+				t.Errorf("section %q toggle has no .section-count", id)
+			} else {
+				if _, ok := count.attr("data-section-count"); !ok {
+					t.Errorf("section %q count has no data-section-count", id)
+				}
+				requireText(t, "section "+id+" initial count", count, "")
+			}
+			requireElementByID(t, root, id+"-body")
+		} else {
+			if got := heading.fullText(); got != want[i].heading {
+				t.Errorf("section %q heading = %q, want %q", id, got, want[i].heading)
+			}
+			if len(heading.children) != 0 {
+				t.Errorf("section %q h2 has %d element children, want none", id, len(heading.children))
+			}
+			if n := len(section.findAll(func(node *htmlNode) bool { return node.hasClass("section-toggle") })); n != 0 {
+				t.Errorf("section %q has %d .section-toggle controls, want 0", id, n)
+			}
+			if n := len(section.findAll(func(node *htmlNode) bool { return node.hasClass("section-count") })); n != 0 {
+				t.Errorf("section %q has %d .section-count nodes, want 0", id, n)
+			}
+			if _, hidden := body.attr("hidden"); hidden {
+				t.Errorf("section %q body should stay visible", id)
+			}
 		}
 	}
 
@@ -571,13 +654,16 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 		t.Errorf("render section dispatch order = %v, want %v", order, wantOrder)
 	}
 
+	zeroCounts := map[string]string{"needs": "(0)", "anomalies": "(0)", "tasks": "(0)", "decisions": "(0)"}
 	payloads := []struct {
-		name  string
-		value any
+		name       string
+		value      any
+		wantCounts map[string]string
+		wantEmpty  bool
 	}{
-		{"null", nil},
-		{"array", []any{}},
-		{"empty", map[string]any{}},
+		{"null", nil, zeroCounts, true},
+		{"array", []any{}, zeroCounts, true},
+		{"empty", map[string]any{}, zeroCounts, true},
 		{"malformed sections", map[string]any{
 			"projects":  "bad",
 			"waiting":   "bad",
@@ -587,7 +673,7 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 			"finished":  nil,
 			"decisions": []any{map[string]any{}},
 			"sessions":  []any{map[string]any{"name": nil}},
-		}},
+		}, zeroCounts, true},
 		{"walkthrough shape", map[string]any{
 			"now":      "2026-12-17T10:00:00+08:00",
 			"projects": []any{"example/app"},
@@ -613,7 +699,21 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 			"finished":  []any{},
 			"decisions": []any{},
 			"sessions":  []any{},
-		}},
+		}, map[string]string{"needs": "(1)", "anomalies": "(0)", "tasks": "(1)", "decisions": "(0)"}, false},
+	}
+	wantEmpties := map[string]string{
+		"needs":     "Nothing is waiting for you.",
+		"anomalies": "No anomalies.",
+		"tasks":     "No open task.",
+		"decisions": "None",
+	}
+	type skeletonState struct {
+		Count  int               `json:"count"`
+		Filled bool              `json:"filled"`
+		Counts map[string]string `json:"counts"`
+		Hidden map[string]bool   `json:"hidden"`
+		Open   map[string]bool   `json:"open"`
+		Empty  map[string]string `json:"empty"`
 	}
 	for _, tc := range payloads {
 		t.Run(tc.name, func(t *testing.T) {
@@ -621,16 +721,33 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode payload: %v", err)
 			}
-			result := homepageEval[struct {
-				Count  int  `json:"count"`
-				Filled bool `json:"filled"`
-			}](t, ctx, fmt.Sprintf(`(async () => {
+			result := homepageEval[skeletonState](t, ctx, fmt.Sprintf(`(async () => {
 				const module = await import("/render.js");
 				await module.render(JSON.parse(%s), "example/app");
 				const bodies = Array.from(document.querySelectorAll("main > section > [data-section-body]"));
+				const ids = ["needs", "anomalies", "tasks", "decisions"];
+				const counts = {};
+				const hidden = {};
+				const open = {};
+				const empty = {};
+				for (const id of ids) {
+					const section = document.getElementById(id);
+					const body = document.getElementById(id + "-body");
+					const count = section ? section.querySelector(":scope > h2 [data-section-count]") : null;
+					const toggle = section ? section.querySelector(":scope > h2 > .section-toggle") : null;
+					const marker = section ? section.querySelector("[data-empty]") : null;
+					counts[id] = count ? count.textContent : "";
+					hidden[id] = body ? body.hidden : false;
+					open[id] = Boolean(toggle && toggle.getAttribute("aria-expanded") === "true");
+					empty[id] = marker ? marker.textContent : "";
+				}
 				return {
 					count: bodies.length,
 					filled: bodies.length === 7 && bodies.every((body) => body.childNodes.length > 0),
+					counts,
+					hidden,
+					open,
+					empty,
 				};
 			})()`, homepageJSString(string(data))))
 			if result.Count != 7 {
@@ -638,6 +755,22 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 			}
 			if !result.Filled {
 				t.Error("render left an empty section body without an empty state")
+			}
+			for id, want := range tc.wantCounts {
+				if got := result.Counts[id]; got != want {
+					t.Errorf("section %s count = %q, want %q", id, got, want)
+				}
+				if !result.Hidden[id] {
+					t.Errorf("section %s body should stay hidden after render", id)
+				}
+				if result.Open[id] {
+					t.Errorf("section %s toggle should stay collapsed after render", id)
+				}
+				if tc.wantEmpty {
+					if got := result.Empty[id]; got != wantEmpties[id] {
+						t.Errorf("section %s empty state = %q, want %q", id, got, wantEmpties[id])
+					}
+				}
 			}
 		})
 	}

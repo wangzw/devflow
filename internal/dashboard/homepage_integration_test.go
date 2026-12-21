@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -41,8 +42,32 @@ func homepageIntegrationMutatedWalkthrough(t *testing.T, now, question string, e
 	t.Helper()
 	doc := sampleDocument(t, "walkthrough")
 	doc["now"] = now
-	waiting := doc["waiting"].([]any)
+	waiting := append([]any{}, doc["waiting"].([]any)...)
 	waiting[0].(map[string]any)["question"] = question
+	waiting = append(waiting, map[string]any{
+		"project":        "example/app",
+		"id":             2,
+		"kind":           "decision",
+		"question":       "Additional question after refresh",
+		"raised_by":      "architect",
+		"raised_at":      "2026-12-17T09:30:00+08:00",
+		"item":           nil,
+		"context":        "Second waiting entry for count updates.",
+		"options":        []any{"Yes", "No"},
+		"recommendation": "Yes",
+	})
+	doc["waiting"] = waiting
+	anomalies := append([]any{}, doc["anomalies"].([]any)...)
+	anomalies = append(anomalies, map[string]any{
+		"project":    "example/app",
+		"id":         4,
+		"kind":       "issue-unrecorded",
+		"item":       nil,
+		"text":       "issue example/app#58 (Second anomaly) is open and has no recorded item",
+		"since":      "2026-12-17T09:30:00+08:00",
+		"recipients": []any{},
+	})
+	doc["anomalies"] = anomalies
 	if extraUnits {
 		active := doc["active"].(map[string]any)
 		units := active["units"].([]any)
@@ -61,6 +86,80 @@ type homepageControlState struct {
 	ScrollY  float64  `json:"scrollY"`
 }
 
+type homepageUnitCardState struct {
+	ID                    string `json:"id"`
+	ToggleText            string `json:"toggleText"`
+	AriaLabel             string `json:"ariaLabel"`
+	Expanded              string `json:"expanded"`
+	Controls              string `json:"controls"`
+	DetailsID             string `json:"detailsId"`
+	DetailsHidden         bool   `json:"detailsHidden"`
+	DetailsDisplay        string `json:"detailsDisplay"`
+	Timing                string `json:"timing"`
+	TimingVisible         bool   `json:"timingVisible"`
+	SummaryBlocked        string `json:"summaryBlocked"`
+	SummaryBlockedVisible bool   `json:"summaryBlockedVisible"`
+	SummaryWaits          string `json:"summaryWaits"`
+	SummaryWaitsVisible   bool   `json:"summaryWaitsVisible"`
+	BlockedText           string `json:"blockedText"`
+	BlockedVisible        bool   `json:"blockedVisible"`
+	BlockedHref           string `json:"blockedHref"`
+	WaitsText             string `json:"waitsText"`
+	WaitsVisible          bool   `json:"waitsVisible"`
+	TaskBadgeText         string `json:"taskBadgeText"`
+	TaskBadgeVisible      bool   `json:"taskBadgeVisible"`
+	StatusText            string `json:"statusText"`
+	SessionText           string `json:"sessionText"`
+}
+
+func readHomepageUnitCard(t *testing.T, ctx context.Context, selector string) homepageUnitCardState {
+	t.Helper()
+	expr := fmt.Sprintf(`(() => {
+		const card = document.querySelector(%s);
+		if (!card) return null;
+		const meta = card.querySelector(":scope > .row.meta");
+		const toggle = card.querySelector(".unit-toggle");
+		const controls = toggle ? (toggle.getAttribute("aria-controls") || "") : "";
+		const details = controls === "" ? null : document.getElementById(controls);
+		const visible = (node) => Boolean(node && node.getClientRects().length > 0);
+		const timing = meta ? meta.querySelector(":scope > .timing") : null;
+		const summaryBlocked = meta ? meta.querySelector(":scope > .summary-blocked") : null;
+		const summaryWaits = meta ? meta.querySelector(":scope > .summary-waits") : null;
+		const blocked = details ? details.querySelector(".blocked-row") : null;
+		const blockedLink = details ? details.querySelector(".blocked-row a.issue-link") : null;
+		const waits = details ? details.querySelector(".waits") : null;
+		const taskBadge = details ? details.querySelector(".task-badge") : null;
+		const status = meta ? meta.querySelector(":scope > .status-pill") : null;
+		const session = meta ? meta.querySelector(":scope > .session") : null;
+		return {
+			id: card.dataset.id || "",
+			toggleText: toggle ? toggle.textContent : "",
+			ariaLabel: toggle ? (toggle.getAttribute("aria-label") || "") : "",
+			expanded: toggle ? (toggle.getAttribute("aria-expanded") || "") : "",
+			controls: controls,
+			detailsId: details ? details.id : "",
+			detailsHidden: details ? details.hidden : true,
+			detailsDisplay: details ? getComputedStyle(details).display : "",
+			timing: timing ? timing.textContent : "",
+			timingVisible: visible(timing),
+			summaryBlocked: summaryBlocked ? summaryBlocked.textContent : "",
+			summaryBlockedVisible: visible(summaryBlocked),
+			summaryWaits: summaryWaits ? summaryWaits.textContent : "",
+			summaryWaitsVisible: visible(summaryWaits),
+			blockedText: blocked ? blocked.textContent : "",
+			blockedVisible: visible(blocked),
+			blockedHref: blockedLink ? (blockedLink.getAttribute("href") || "") : "",
+			waitsText: waits ? waits.textContent : "",
+			waitsVisible: visible(waits),
+			taskBadgeText: taskBadge ? taskBadge.textContent : "",
+			taskBadgeVisible: visible(taskBadge),
+			statusText: status ? status.textContent : "",
+			sessionText: session ? session.textContent : "",
+		};
+	})()`, jsLiteral(selector))
+	return evalValue[homepageUnitCardState](t, ctx, expr)
+}
+
 // TestHomepageIntegrationWalkthrough exercises the whole served page with
 // walkthrough.json under an overridden browser time zone, covering all seven
 // sections, task and board controls, lower sections, links/favicon, CSP and
@@ -75,8 +174,32 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 		installPersistentConsoleErrorCapture(),
 	)
 
+	collapsibleLabels := map[string]string{
+		"needs":     "Needs you",
+		"anomalies": "Agent anomalies",
+		"tasks":     "Tasks",
+		"decisions": "Decisions",
+	}
 	first := waitAppRequest(t, api)
 	assertDashboardRequest(t, first, "")
+	beforeFirst := appSectionStates(t, ctx)
+	if len(beforeFirst) != 7 {
+		t.Fatalf("sections before first render = %d, want 7", len(beforeFirst))
+	}
+	for _, state := range beforeFirst {
+		wantLabel, collapsible := collapsibleLabels[state.ID]
+		if !collapsible {
+			if state.HasToggle || state.BodyHidden || state.Count != "" {
+				t.Errorf("section %s before first render = %+v, want open without a count", state.ID, state)
+			}
+			continue
+		}
+		if state.Label != wantLabel || !state.HasToggle || state.Expanded != "false" || state.Count != "" ||
+			state.Controls != state.ID+"-body" || state.BodyID != state.ID+"-body" ||
+			!state.BodyHidden || state.BodyDisplay != "none" {
+			t.Errorf("section %s before first render = %+v, want collapsed with an empty count", state.ID, state)
+		}
+	}
 	replySample(t, first, "walkthrough")
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, "content as of 2026-12-16 19:00:00 UTC-07:00")
@@ -85,6 +208,127 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 		t.Fatalf("set desktop viewport: %v", err)
 	}
 	settleAppFrames(t, ctx)
+
+	wantInitialCounts := map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"}
+	for _, state := range appSectionStates(t, ctx) {
+		wantLabel, collapsible := collapsibleLabels[state.ID]
+		if state.OuterHidden {
+			t.Errorf("section %s is hidden after walkthrough load", state.ID)
+		}
+		if !collapsible {
+			if state.HasToggle || state.BodyHidden || state.BodyDisplay == "none" || state.Count != "" {
+				t.Errorf("section %s after load = %+v, want open without a toggle or count", state.ID, state)
+			}
+			continue
+		}
+		wantCount := wantInitialCounts[state.ID]
+		if state.Label != wantLabel || state.Heading != wantLabel+" "+wantCount || !state.HasToggle ||
+			state.Expanded != "false" || state.Count != wantCount || state.Controls != state.ID+"-body" ||
+			state.BodyID != state.ID+"-body" || !state.BodyHidden || state.BodyDisplay != "none" {
+			t.Errorf("section %s after load = %+v, want count %q collapsed", state.ID, state, wantCount)
+		}
+	}
+	collapsedItems := countNodes(t, ctx, `#needs .waiting-item, #anomalies .anomaly, #tasks .task-row, #decisions .decision-row`)
+	if collapsedItems == 0 {
+		t.Fatal("collapsed sections have no item rows to check")
+	}
+	if visible := evalValue[int](t, ctx, `Array.from(document.querySelectorAll('#needs .waiting-item, #anomalies .anomaly, #tasks .task-row, #decisions .decision-row')).filter((node) => node.getClientRects().length > 0).length`); visible != 0 {
+		t.Errorf("%d item rows in collapsed sections are visible, want 0", visible)
+	}
+
+	checkOnlyExpanded := func(what, openID string, open bool) {
+		t.Helper()
+		for _, state := range appSectionStates(t, ctx) {
+			if _, collapsible := collapsibleLabels[state.ID]; !collapsible {
+				continue
+			}
+			wantOpen := open && state.ID == openID
+			wantExpanded := "false"
+			if wantOpen {
+				wantExpanded = "true"
+			}
+			wantHidden := !wantOpen
+			wantDisplay := "none"
+			if wantOpen {
+				wantDisplay = ""
+			}
+			if state.Expanded != wantExpanded || state.BodyHidden != wantHidden ||
+				(wantOpen && state.BodyDisplay == "none") || (!wantOpen && wantDisplay != "" && state.BodyDisplay != wantDisplay) {
+				t.Errorf("%s: section %s = %+v, want expanded=%q hidden=%v", what, state.ID, state, wantExpanded, wantHidden)
+			}
+		}
+	}
+	pressKey := func(keys string) {
+		t.Helper()
+		if _, err := chromedp.Run(ctx, chromedp.KeyEvent(keys)); err != nil {
+			t.Fatalf("key event %q failed: %v", keys, err)
+		}
+	}
+	needsFocused := func() bool {
+		return evalValue[bool](t, ctx, `document.activeElement === document.querySelector("#needs > h2 > .section-toggle")`)
+	}
+	if !evalValue[bool](t, ctx, `(() => {
+		const button = document.querySelector("#needs > h2 > .section-toggle");
+		if (!button) return false;
+		button.focus();
+		return document.activeElement === button;
+	})()`) {
+		t.Fatal("could not focus Needs you toggle")
+	}
+	pressKey("\r")
+	checkOnlyExpanded("Needs you after Enter", "needs", true)
+	if got := evalValue[int](t, ctx, `document.querySelector('#needs .waiting-item').getClientRects().length`); got == 0 {
+		t.Error("Needs you waiting item should be visible after Enter")
+	}
+	if !needsFocused() {
+		t.Error("Needs you toggle lost focus after Enter")
+	}
+	pressKey(" ")
+	checkOnlyExpanded("Needs you after Space", "needs", false)
+	if got := evalValue[int](t, ctx, `document.querySelector('#needs .waiting-item').getClientRects().length`); got != 0 {
+		t.Error("Needs you waiting item should be hidden after Space")
+	}
+	if !needsFocused() {
+		t.Error("Needs you toggle lost focus after Space")
+	}
+	pressKey(" ")
+	checkOnlyExpanded("Needs you after second Space", "needs", true)
+	pressKey("\r")
+	checkOnlyExpanded("Needs you after second Enter", "needs", false)
+
+	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
+		if !evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+			const label = document.querySelector(%s);
+			if (!label) return false;
+			label.click();
+			return true;
+		})()`, jsLiteral("#"+id+" .section-toggle-label"))) {
+			t.Fatalf("cannot click %s heading label", id)
+		}
+		checkOnlyExpanded(id+" heading label click", id, true)
+		if got := evalValue[int](t, ctx, fmt.Sprintf(`document.getElementById(%s).getClientRects().length`, jsLiteral(id+"-body"))); got == 0 {
+			t.Errorf("section %s body should be visible after heading label click", id)
+		}
+		if !evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+			const button = document.querySelector(%s);
+			if (!button) return false;
+			button.click();
+			return true;
+		})()`, jsLiteral("#"+id+" .section-toggle"))) {
+			t.Fatalf("cannot click %s toggle", id)
+		}
+		checkOnlyExpanded(id+" toggle click", id, false)
+	}
+	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
+		expandSection(t, ctx, id)
+	}
+	for _, state := range appSectionStates(t, ctx) {
+		if _, collapsible := collapsibleLabels[state.ID]; collapsible {
+			if state.Expanded != "true" || state.BodyHidden || state.BodyDisplay == "none" {
+				t.Errorf("section %s after explicit expansion = %+v", state.ID, state)
+			}
+		}
+	}
 
 	for _, id := range []string{"needs", "anomalies", "tasks", "units", "sessions", "decisions", "stats"} {
 		bodyText := strings.TrimSpace(queryText(t, ctx, "#"+id+" [data-section-body]"))
@@ -95,6 +339,9 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 			if n := countNodes(t, ctx, "#"+id+" [data-empty]"); n != 0 {
 				t.Errorf("section %s has %d empty markers, want 0", id, n)
 			}
+		}
+		if n := evalValue[int](t, ctx, fmt.Sprintf(`document.querySelector(%s).getClientRects().length`, jsLiteral("#"+id+" [data-section-body]"))); n == 0 {
+			t.Errorf("section %s body is not visible after expansion", id)
 		}
 	}
 	if n := countNodes(t, ctx, "#units article.unit-card"); n != 7 {
@@ -192,6 +439,170 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 		t.Errorf("Other column rendered without unknown units: %d", n)
 	}
 
+	// Unit cards start compact and expose their details through .unit-toggle.
+	card18 := `#units .unit-card[data-id="18"]`
+	card19 := `#units .unit-card[data-id="19"]`
+	card12 := `#units .unit-card[data-id="12"]`
+	card13 := `#units .unit-card[data-id="13"]`
+	state18 := readHomepageUnitCard(t, ctx, card18)
+	if state18.ID != "18" || state18.ToggleText != "Details" || state18.AriaLabel != "Details for example/app#18" ||
+		state18.Expanded != "false" || state18.Controls == "" || state18.DetailsID != state18.Controls ||
+		!state18.DetailsHidden || state18.DetailsDisplay != "none" ||
+		state18.StatusText != "Dispatched" || state18.SessionText != "engineer-2" ||
+		state18.SummaryBlocked != "1 blocked" || !state18.SummaryBlockedVisible ||
+		state18.BlockedVisible || state18.WaitsVisible || state18.TaskBadgeVisible {
+		t.Errorf("unit card 18 initial state = %+v, want compact summary with hidden details", state18)
+	}
+	state19 := readHomepageUnitCard(t, ctx, card19)
+	if state19.Expanded != "false" || state19.AriaLabel != "Details for example/app#19" ||
+		!state19.DetailsHidden || state19.DetailsDisplay != "none" ||
+		state19.SummaryBlocked != "1 blocked" || !state19.SummaryBlockedVisible ||
+		state19.SummaryWaits != "1 waiting" || !state19.SummaryWaitsVisible ||
+		state19.BlockedVisible || state19.WaitsVisible || state19.TaskBadgeVisible {
+		t.Errorf("unit card 19 initial state = %+v, want blocked and waiting summary with hidden details", state19)
+	}
+	state12 := readHomepageUnitCard(t, ctx, card12)
+	if !state12.TimingVisible || !strings.Contains(state12.Timing, "40 minutes") ||
+		!strings.Contains(state12.Timing, "usual 45 minutes") || state12.SummaryBlockedVisible || state12.SummaryWaitsVisible {
+		t.Errorf("unit card 12 summary = %+v, want visible timing without blocked or waits counts", state12)
+	}
+	state13 := readHomepageUnitCard(t, ctx, card13)
+	if !state13.TimingVisible || !strings.Contains(state13.Timing, "ended 18 hours 15 minutes ago") ||
+		!state13.DetailsHidden || state13.TaskBadgeVisible {
+		t.Errorf("finished unit card 13 initial state = %+v, want summary timing with hidden task badge", state13)
+	}
+
+	appToggleSelector(t, ctx, card18+" .unit-toggle")
+	open18 := readHomepageUnitCard(t, ctx, card18)
+	if open18.Expanded != "true" || open18.DetailsHidden || open18.DetailsDisplay == "none" ||
+		!open18.BlockedVisible || !strings.Contains(open18.BlockedText, "blocked") ||
+		!strings.Contains(open18.BlockedText, "example/app#17") ||
+		!strings.Contains(open18.BlockedText, "Statistics trend chart") ||
+		open18.BlockedHref != "https://github.com/example/app/issues/17" ||
+		!open18.SummaryBlockedVisible || open18.SummaryBlocked != "1 blocked" {
+		t.Errorf("unit card 18 after Details click = %+v, want visible blocked detail link", open18)
+	}
+	appToggleSelector(t, ctx, card19+" .unit-title .title")
+	open19 := readHomepageUnitCard(t, ctx, card19)
+	if open19.Expanded != "true" || open19.DetailsHidden || open19.DetailsDisplay == "none" ||
+		!open19.BlockedVisible || !strings.Contains(open19.BlockedText, "Waiting for a decision: Deploy to the test environment?") ||
+		!open19.WaitsVisible || !strings.Contains(open19.WaitsText, "Verify deployment checklist") ||
+		!strings.Contains(open19.WaitsText, "Waiting for an answer from architect: Which environment to verify?, 15 minutes") ||
+		!open19.SummaryBlockedVisible || !open19.SummaryWaitsVisible {
+		t.Errorf("unit card 19 after title click = %+v, want blocked and waits details", open19)
+	}
+	appToggleSelector(t, ctx, card19+" .unit-toggle")
+	if collapsed19 := readHomepageUnitCard(t, ctx, card19); collapsed19.Expanded != "false" || !collapsed19.DetailsHidden || collapsed19.DetailsDisplay != "none" {
+		t.Errorf("unit card 19 after collapse = %+v, want details hidden", collapsed19)
+	}
+	appToggleSelector(t, ctx, card13+" .unit-toggle")
+	open13 := readHomepageUnitCard(t, ctx, card13)
+	if open13.Expanded != "true" || open13.DetailsHidden || open13.DetailsDisplay == "none" ||
+		!open13.TaskBadgeVisible || !strings.Contains(open13.TaskBadgeText, "task example/app#9") {
+		t.Errorf("finished unit card 13 after Details click = %+v, want visible task badge", open13)
+	}
+
+	clickWithoutNavigation := func(selector string) {
+		t.Helper()
+		expr := fmt.Sprintf(`(() => {
+			const node = document.querySelector(%s);
+			if (!node) return false;
+			const prevent = (event) => event.preventDefault();
+			node.addEventListener("click", prevent, { once: true });
+			node.click();
+			return true;
+		})()`, jsLiteral(selector))
+		if !evalValue[bool](t, ctx, expr) {
+			t.Fatalf("cannot click %s without navigation", selector)
+		}
+	}
+	appToggleSelector(t, ctx, card18+" .unit-toggle")
+	if collapsed18 := readHomepageUnitCard(t, ctx, card18); collapsed18.Expanded != "false" || !collapsed18.DetailsHidden {
+		t.Fatalf("unit card 18 did not collapse before link click checks: %+v", collapsed18)
+	}
+	clickWithoutNavigation(card18 + " .unit-title a.issue-link")
+	if afterLink := readHomepageUnitCard(t, ctx, card18); afterLink.Expanded != "false" || !afterLink.DetailsHidden {
+		t.Errorf("issue link click toggled collapsed unit card 18: %+v", afterLink)
+	}
+	appToggleSelector(t, ctx, card18+" .unit-title .title")
+	if expanded18 := readHomepageUnitCard(t, ctx, card18); expanded18.Expanded != "true" || expanded18.DetailsHidden {
+		t.Errorf("title click did not expand unit card 18: %+v", expanded18)
+	}
+	clickWithoutNavigation(card18 + " .unit-title a.issue-link")
+	clickWithoutNavigation(card18 + " .unit-card-details .blocked-row a.issue-link")
+	if afterLinks := readHomepageUnitCard(t, ctx, card18); afterLinks.Expanded != "true" || afterLinks.DetailsHidden {
+		t.Errorf("link click collapsed expanded unit card 18: %+v", afterLinks)
+	}
+
+	checkToggleMetrics := func(width int64) {
+		t.Helper()
+		metrics := evalValue[struct {
+			InnerWidth  int       `json:"innerWidth"`
+			ScrollWidth int       `json:"scrollWidth"`
+			Heights     []float64 `json:"heights"`
+			Classes     []string  `json:"classes"`
+		}](t, ctx, `(() => {
+			const toggles = Array.from(document.querySelectorAll(".section-toggle, .unit-toggle"));
+			return {
+				innerWidth: window.innerWidth,
+				scrollWidth: document.documentElement.scrollWidth,
+				heights: toggles.map((node) => node.getBoundingClientRect().height),
+				classes: toggles.map((node) => node.className),
+			};
+		})()`)
+		if metrics.InnerWidth != int(width) {
+			t.Errorf("viewport width = %d, want %d", metrics.InnerWidth, width)
+		}
+		if metrics.ScrollWidth > metrics.InnerWidth {
+			t.Errorf("at %dpx scrollWidth = %d, greater than viewport %d", width, metrics.ScrollWidth, metrics.InnerWidth)
+		}
+		sectionCount, unitCount := 0, 0
+		for i, height := range metrics.Heights {
+			if strings.Contains(metrics.Classes[i], "section-toggle") {
+				sectionCount++
+			}
+			if strings.Contains(metrics.Classes[i], "unit-toggle") {
+				unitCount++
+			}
+			if height < 44 {
+				t.Errorf("at %dpx %s height = %.1fpx, want at least 44px", width, metrics.Classes[i], height)
+			}
+		}
+		if sectionCount != 4 || unitCount < 7 {
+			t.Errorf("at %dpx toggle counts = section %d unit %d, want 4 and at least 7", width, sectionCount, unitCount)
+		}
+	}
+	checkToggleMetrics(1280)
+	focusStyles := evalValue[map[string]struct {
+		FocusVisible bool    `json:"focusVisible"`
+		OutlineStyle string  `json:"outlineStyle"`
+		OutlineWidth float64 `json:"outlineWidth"`
+	}](t, ctx, `(() => {
+		const out = {};
+		for (const [name, selector] of [["section", "#needs .section-toggle"], ["unit", "#units .unit-toggle"]]) {
+			const node = document.querySelector(selector);
+			if (!node) continue;
+			node.focus();
+			const style = getComputedStyle(node);
+			out[name] = {
+				focusVisible: node.matches(":focus-visible"),
+				outlineStyle: style.outlineStyle,
+				outlineWidth: parseFloat(style.outlineWidth) || 0,
+			};
+		}
+		return out;
+	})()`)
+	for _, name := range []string{"section", "unit"} {
+		got, ok := focusStyles[name]
+		if !ok || !got.FocusVisible || got.OutlineStyle == "none" || got.OutlineWidth < 2 {
+			t.Errorf("%s toggle focus-visible style = %+v", name, got)
+		}
+	}
+	node := readHomepageUnitCard(t, ctx, card18)
+	if node.Expanded != "true" || node.DetailsHidden {
+		t.Errorf("unit card 18 should stay expanded before refresh: %+v", node)
+	}
+
 	// Sessions, decisions, statistics and collapsed trends.
 	sessions := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll('#sessions [data-name]')).map((el) => el.dataset.name || '')`)
 	if !slices.Equal(sessions, []string{"architect", "engineer-1", "engineer-2"}) {
@@ -209,6 +620,15 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 
 	if got := attrValues(t, ctx, "#decisions details.decision-row", "id"); !slices.Equal(got, []string{"10", "8", "9", "11"}) {
 		t.Errorf("decision order = %v", got)
+	}
+	if !evalValue[bool](t, ctx, `(() => {
+		const row = document.querySelector('#decisions details[data-key="decision:example/app:9"]');
+		const summary = row ? row.querySelector(':scope > summary') : null;
+		if (!summary) return false;
+		summary.click();
+		return row.open && summary.getClientRects().length > 0;
+	})()`) {
+		t.Fatal("decision 9 row did not expand when its summary was clicked")
 	}
 	decision := queryText(t, ctx, `#decisions details[data-key="decision:example/app:9"]`)
 	for _, want := range []string{
@@ -358,8 +778,29 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 		}
 	}
 
-	// Open task, decision and trends controls, focus a summary and scroll, then
-	// refresh at 5 seconds with a mutated walkthrough sample.
+	// Keep a mix of collapsed and expanded sections and unit cards, then open
+	// task, decision and trends controls, focus a summary and scroll, and refresh
+	// at 5 seconds with a mutated walkthrough sample.
+	appToggleSelector(t, ctx, "#needs .section-toggle")
+	beforeRefreshStates := appSectionStates(t, ctx)
+	for _, state := range beforeRefreshStates {
+		wantExpanded := "false"
+		switch state.ID {
+		case "anomalies", "tasks", "decisions":
+			wantExpanded = "true"
+		case "needs":
+			wantExpanded = "false"
+		}
+		if _, collapsible := collapsibleLabels[state.ID]; collapsible {
+			if state.Expanded != wantExpanded || (wantExpanded == "true" && state.BodyHidden) || (wantExpanded == "false" && !state.BodyHidden) {
+				t.Errorf("section %s before refresh = %+v, want expanded=%q", state.ID, state, wantExpanded)
+			}
+		}
+	}
+	beforeRefreshUnits := appOpenUnitCardIDs(t, ctx)
+	if !slices.Equal(beforeRefreshUnits, []string{"18", "13"}) {
+		t.Fatalf("expanded unit cards before refresh = %v, want [18 13]", beforeRefreshUnits)
+	}
 	opened := evalValue[homepageControlState](t, ctx, `(() => {
 		const task = document.querySelector('#tasks details[data-key="task:example/app:9"]');
 		const decision = document.querySelector('#decisions details[data-key="decision:example/app:9"]');
@@ -414,7 +855,31 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	if afterRefresh.ScrollY != opened.ScrollY {
 		t.Errorf("scrollY after refresh = %v, want %v", afterRefresh.ScrollY, opened.ScrollY)
 	}
+	wantRefreshedCounts := map[string]string{"needs": "(2)", "anomalies": "(2)", "tasks": "(2)", "decisions": "(4)"}
+	for _, state := range appSectionStates(t, ctx) {
+		before, collapsible := findSectionState(beforeRefreshStates, state.ID)
+		if !collapsible {
+			t.Errorf("section %s missing before refresh", state.ID)
+			continue
+		}
+		if state.OuterHidden != before.OuterHidden || state.HasToggle != before.HasToggle ||
+			state.Expanded != before.Expanded || state.Controls != before.Controls ||
+			state.BodyID != before.BodyID || state.BodyHidden != before.BodyHidden ||
+			state.BodyDisplay != before.BodyDisplay || state.Label != before.Label {
+			t.Errorf("section %s state after refresh = %+v, want collapse state of %+v", state.ID, state, before)
+		}
+		if want, ok := wantRefreshedCounts[state.ID]; ok && state.Count != want {
+			t.Errorf("section %s count after refresh = %q, want %q", state.ID, state.Count, want)
+		}
+	}
+	if afterUnits := appOpenUnitCardIDs(t, ctx); !slices.Equal(afterUnits, beforeRefreshUnits) {
+		t.Errorf("expanded unit cards after refresh = %v, want %v", afterUnits, beforeRefreshUnits)
+	}
+	if newCard := readHomepageUnitCard(t, ctx, `#units .unit-card[data-id="41"]`); newCard.Expanded != "false" || !newCard.DetailsHidden {
+		t.Errorf("new unit card 41 after refresh = %+v, want collapsed", newCard)
+	}
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Updated integration question", "content after refresh")
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="2"]`), "Additional question after refresh", "second waiting item after refresh")
 
 	// The refreshed sample adds unknown-status and overflowing-column units:
 	// Other appears, and the in-progress remainder sits in a collapse control.
@@ -482,9 +947,79 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	if thirdState.ScrollY != secondState.ScrollY {
 		t.Errorf("scrollY after second refresh = %v, want %v", thirdState.ScrollY, secondState.ScrollY)
 	}
+	if afterUnits := appOpenUnitCardIDs(t, ctx); !slices.Equal(afterUnits, beforeRefreshUnits) {
+		t.Errorf("expanded unit cards after second refresh = %v, want %v", afterUnits, beforeRefreshUnits)
+	}
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Refreshed integration question", "content after second refresh")
 
+	if !evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector('#units .unit-card[data-id="18"] .unit-toggle');
+		if (!toggle) return false;
+		toggle.focus({ preventScroll: true });
+		return document.activeElement === toggle;
+	})()`) {
+		t.Fatal("could not focus expanded unit card 18 toggle")
+	}
+	beforeThird := evalValue[homepageControlState](t, ctx, `(() => ({
+		openKeys: Array.from(document.querySelectorAll('main section details[data-key][open]')).map((el) => el.dataset.key),
+		focus: document.activeElement && document.activeElement.dataset ? (document.activeElement.dataset.focusKey || '') : '',
+		scrollY: window.scrollY,
+	}))()`)
+	if beforeThird.Focus != "unit-toggle:unit:active:example/app:18" {
+		t.Fatalf("unit toggle focus = %q, want unit-toggle:unit:active:example/app:18", beforeThird.Focus)
+	}
+	advanceApp(t, ctx, 5*time.Second)
+	fourth := waitAppRequest(t, api)
+	assertDashboardRequest(t, fourth, "")
+	replyApp(t, fourth, http.StatusOK, "application/json", marshalDocument(t, homepageIntegrationMutatedWalkthrough(
+		t, "2026-12-17T10:15:00+08:00", "Third refresh integration question", true,
+	)))
+	waitAppState(t, ctx, "ok")
+	waitAppStatusContains(t, ctx, "content as of 2026-12-16 19:15:00 UTC-07:00")
+	fourthState := evalValue[homepageControlState](t, ctx, `(() => ({
+		openKeys: Array.from(document.querySelectorAll('main section details[data-key][open]')).map((el) => el.dataset.key),
+		focus: document.activeElement && document.activeElement.dataset ? (document.activeElement.dataset.focusKey || '') : '',
+		scrollY: window.scrollY,
+	}))()`)
+	for _, want := range []string{
+		"task:example/app:9", "decision:example/app:9", "stats-trends:example/app", "units-collapse:in-progress",
+	} {
+		if !slices.Contains(fourthState.OpenKeys, want) {
+			t.Errorf("open controls after third refresh = %v, missing %q", fourthState.OpenKeys, want)
+		}
+	}
+	if fourthState.Focus != beforeThird.Focus {
+		t.Errorf("focus after third refresh = %q, want %q", fourthState.Focus, beforeThird.Focus)
+	}
+	if fourthState.ScrollY != beforeThird.ScrollY {
+		t.Errorf("scrollY after third refresh = %v, want %v", fourthState.ScrollY, beforeThird.ScrollY)
+	}
+	if afterUnits := appOpenUnitCardIDs(t, ctx); !slices.Equal(afterUnits, beforeRefreshUnits) {
+		t.Errorf("expanded unit cards after third refresh = %v, want %v", afterUnits, beforeRefreshUnits)
+	}
+	if after19 := readHomepageUnitCard(t, ctx, `#units .unit-card[data-id="19"]`); after19.Expanded != "false" || !after19.DetailsHidden {
+		t.Errorf("collapsed unit card 19 after third refresh = %+v, want collapsed", after19)
+	}
+	for _, state := range appSectionStates(t, ctx) {
+		before, ok := findSectionState(beforeRefreshStates, state.ID)
+		if !ok {
+			t.Errorf("section %s missing before refresh", state.ID)
+			continue
+		}
+		if state.OuterHidden != before.OuterHidden || state.HasToggle != before.HasToggle ||
+			state.Expanded != before.Expanded || state.Controls != before.Controls ||
+			state.BodyID != before.BodyID || state.BodyHidden != before.BodyHidden ||
+			state.BodyDisplay != before.BodyDisplay || state.Label != before.Label {
+			t.Errorf("section %s state after third refresh = %+v, want collapse state of %+v", state.ID, state, before)
+		}
+		if want, ok := wantRefreshedCounts[state.ID]; ok && state.Count != want {
+			t.Errorf("section %s count after third refresh = %q, want %q", state.ID, state.Count, want)
+		}
+	}
+	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Third refresh integration question", "content after third refresh")
+
 	// 360px layout: no page overflow and fields stack in one column.
+	expandSection(t, ctx, "needs")
 	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(360, 800)); err != nil {
 		t.Fatalf("set narrow viewport: %v", err)
 	}
@@ -516,6 +1051,16 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	if !narrow.Stacked || !narrow.SameLeft {
 		t.Errorf("narrow fields are not in a single column: stacked=%v sameLeft=%v", narrow.Stacked, narrow.SameLeft)
 	}
+	checkToggleMetrics(360)
+}
+
+func findSectionState(states []appSectionState, id string) (appSectionState, bool) {
+	for _, state := range states {
+		if state.ID == id {
+			return state, true
+		}
+	}
+	return appSectionState{}, false
 }
 
 // TestHomepageIntegrationErrorAndStaleRecovery checks that refresh errors and
@@ -531,6 +1076,17 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 	replySample(t, first, "walkthrough")
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
+	for _, state := range appSectionStates(t, ctx) {
+		if want, ok := map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"}[state.ID]; ok {
+			if state.Count != want || state.Expanded != "false" || !state.BodyHidden || state.BodyDisplay != "none" {
+				t.Errorf("section %s after initial load = %+v, want count %q collapsed", state.ID, state, want)
+			}
+		}
+	}
+	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
+		expandSection(t, ctx, id)
+	}
+	before := appSectionStates(t, ctx)
 
 	advanceApp(t, ctx, 5*time.Second)
 	second := waitAppRequest(t, api)
@@ -540,8 +1096,14 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 	status := queryStatusText(t, ctx)
 	assertContains(t, status, "Cannot reach the service", "stale after error")
 	assertContains(t, status, appLocalTime("2026-12-17T10:00:00+08:00"), "stale after error")
+	if got := appSectionStates(t, ctx); !slices.Equal(got, before) {
+		t.Errorf("section states after refresh error = %+v, want %+v", got, before)
+	}
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "content after error")
 	assertContains(t, queryText(t, ctx, "#tasks"), "Deliver the Dashboard web page", "content after error")
+	if n := evalValue[int](t, ctx, `document.querySelector('#needs .waiting-item[data-id="1"]').getClientRects().length`); n == 0 {
+		t.Error("expanded Needs you content should stay visible after error")
+	}
 	if n := appUnexpectedEmptyMarkers(t, ctx); n != 0 {
 		t.Errorf("error wrote %d unexpected empty section markers", n)
 	}
@@ -558,6 +1120,9 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 	assertContains(t, status, "Cannot reach the service", "stale after missing sections")
 	assertContains(t, status, appLocalTime("2026-12-17T10:00:00+08:00"), "stale after missing sections")
 	assertNotContains(t, status, appLocalTime("2026-12-17T11:00:00+08:00"), "stale after missing sections")
+	if got := appSectionStates(t, ctx); !slices.Equal(got, before) {
+		t.Errorf("section states after missing sections = %+v, want %+v", got, before)
+	}
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "content after missing sections")
 
 	advanceApp(t, ctx, 5*time.Second)
@@ -566,7 +1131,13 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 	replyApp(t, fourth, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:05:00+08:00", "Recovered integration question"))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:05:00+08:00"))
+	if got := appSectionStates(t, ctx); !slices.Equal(got, before) {
+		t.Errorf("section states after stale recovery = %+v, want %+v", got, before)
+	}
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Recovered integration question", "content after stale recovery")
+	if n := evalValue[int](t, ctx, `document.querySelector('#needs .waiting-item[data-id="1"]').getClientRects().length`); n == 0 {
+		t.Error("expanded Needs you content should stay visible after stale recovery")
+	}
 	if hidden := sectionHiddenStates(t, ctx); !allFalse(hidden) {
 		t.Errorf("section hidden states after recovery = %v, want all visible", hidden)
 	}
@@ -590,6 +1161,14 @@ func TestHomepageIntegrationUnknownProjectAndNoProjects(t *testing.T) {
 		if hidden := sectionHiddenStates(t, ctx); !allTrue(hidden) {
 			t.Errorf("section hidden states = %v, want all hidden", hidden)
 		}
+		for _, state := range appSectionStates(t, ctx) {
+			if state.Count != "" || !state.OuterHidden {
+				t.Errorf("section %s in unknown-project state = %+v, want outer hidden with empty count", state.ID, state)
+			}
+			if state.HasToggle && (state.Expanded != "false" || !state.BodyHidden || state.BodyDisplay != "none") {
+				t.Errorf("section %s inner state changed in unknown-project state: %+v", state.ID, state)
+			}
+		}
 		status := queryStatusText(t, ctx)
 		assertContains(t, status, "missing/repo", "unknown-project status")
 		assertContains(t, status, "available projects: example/app", "unknown-project status")
@@ -606,7 +1185,23 @@ func TestHomepageIntegrationUnknownProjectAndNoProjects(t *testing.T) {
 		if hidden := sectionHiddenStates(t, ctx); !allFalse(hidden) {
 			t.Errorf("section hidden states after recovery = %v, want all visible", hidden)
 		}
+		for _, state := range appSectionStates(t, ctx) {
+			want, collapsible := map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"}[state.ID]
+			if !collapsible {
+				if state.HasToggle || state.BodyHidden || state.Count != "" {
+					t.Errorf("section %s after unknown-project recovery = %+v, want open without a count", state.ID, state)
+				}
+				continue
+			}
+			if state.OuterHidden || state.Count != want || state.Expanded != "false" || !state.BodyHidden || state.BodyDisplay != "none" {
+				t.Errorf("section %s after unknown-project recovery = %+v, want outer visible with count %q collapsed", state.ID, state, want)
+			}
+		}
 		assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "content after unknown-project recovery")
+		expandSection(t, ctx, "needs")
+		if n := evalValue[int](t, ctx, `document.querySelector('#needs .waiting-item[data-id="1"]').getClientRects().length`); n == 0 {
+			t.Error("Needs you content should be visible after expanding the recovered section")
+		}
 	})
 
 	t.Run("no projects", func(t *testing.T) {
@@ -633,6 +1228,41 @@ func TestHomepageIntegrationUnknownProjectAndNoProjects(t *testing.T) {
 				t.Errorf("section %s empty markers = %v, want %v", id, got, want)
 			}
 		}
+		for _, state := range appSectionStates(t, ctx) {
+			want, collapsible := map[string]string{"needs": "(0)", "anomalies": "(0)", "tasks": "(0)", "decisions": "(0)"}[state.ID]
+			if !collapsible {
+				if state.HasToggle || state.BodyHidden || state.Count != "" {
+					t.Errorf("section %s in no-projects state = %+v, want open without a count", state.ID, state)
+				}
+				continue
+			}
+			if state.Count != want || state.Expanded != "false" || !state.BodyHidden || state.BodyDisplay != "none" {
+				t.Errorf("section %s in no-projects state = %+v, want count %q collapsed", state.ID, state, want)
+			}
+		}
+		for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
+			expandSection(t, ctx, id)
+		}
+		expanded := appSectionStates(t, ctx)
+		for _, state := range expanded {
+			if _, collapsible := map[string]string{"needs": "", "anomalies": "", "tasks": "", "decisions": ""}[state.ID]; collapsible {
+				if state.Expanded != "true" || state.BodyHidden || state.BodyDisplay == "none" {
+					t.Errorf("section %s should be expanded in no-projects state: %+v", state.ID, state)
+				}
+				body := queryText(t, ctx, "#"+state.ID+" [data-section-body]")
+				for _, part := range map[string][]string{
+					"needs":     {"Nothing is waiting for you."},
+					"anomalies": {"These anomalies are handled by agent sessions, not by you.", "No anomalies."},
+					"tasks":     {"No open task."},
+					"decisions": {"None"},
+				}[state.ID] {
+					assertContains(t, body, part, "expanded "+state.ID+" body in no-projects state")
+				}
+				if n := evalValue[int](t, ctx, fmt.Sprintf(`document.querySelector(%s).getClientRects().length`, jsLiteral("#"+state.ID+" [data-empty]"))); n == 0 {
+					t.Errorf("section %s empty state should be visible after expanding", state.ID)
+				}
+			}
+		}
 
 		advanceApp(t, ctx, 5*time.Second)
 		second := waitAppRequest(t, api)
@@ -640,7 +1270,24 @@ func TestHomepageIntegrationUnknownProjectAndNoProjects(t *testing.T) {
 		replySample(t, second, "walkthrough")
 		waitAppState(t, ctx, "ok")
 		waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
+		before := expanded
+		for _, state := range appSectionStates(t, ctx) {
+			prev, ok := findSectionState(before, state.ID)
+			if !ok {
+				t.Errorf("section %s missing before recovery", state.ID)
+				continue
+			}
+			if state.Expanded != prev.Expanded || state.BodyHidden != prev.BodyHidden || state.BodyDisplay != prev.BodyDisplay {
+				t.Errorf("section %s state after projects recover = %+v, want %+v", state.ID, state, prev)
+			}
+			if want, ok := map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"}[state.ID]; ok && state.Count != want {
+				t.Errorf("section %s count after projects recover = %q, want %q", state.ID, state.Count, want)
+			}
+		}
 		assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "content after projects recover")
+		if n := evalValue[int](t, ctx, `document.querySelector('#needs .waiting-item[data-id="1"]').getClientRects().length`); n == 0 {
+			t.Error("Needs you content should stay visible after projects recover")
+		}
 		if got := navLinks(t, ctx); len(got) != 3 {
 			t.Errorf("project nav after projects recover = %+v, want All projects, project and Replay links", got)
 		}
@@ -688,6 +1335,14 @@ func TestHomepageIntegrationIncompleteModuleRecovery(t *testing.T) {
 	if n := countNodes(t, ctx, "#needs .waiting-item"); n != 0 {
 		t.Errorf("incomplete render showed %d waiting items", n)
 	}
+	for _, state := range appSectionStates(t, ctx) {
+		if state.Count != "" || state.BodyHidden != state.HasToggle {
+			t.Errorf("section %s during incomplete load = %+v, want empty count and initial hidden body", state.ID, state)
+		}
+		if state.HasToggle && state.Expanded != "false" {
+			t.Errorf("section %s toggled during incomplete load: %+v", state.ID, state)
+		}
+	}
 
 	advanceApp(t, ctx, 5*time.Second)
 	second := waitAppRequest(t, api)
@@ -698,12 +1353,31 @@ func TestHomepageIntegrationIncompleteModuleRecovery(t *testing.T) {
 	if got := pageLoads.Load(); got != 1 {
 		t.Errorf("page reloaded during incomplete recovery: load count = %d, want 1", got)
 	}
+	for _, state := range appSectionStates(t, ctx) {
+		if want, ok := map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"}[state.ID]; ok {
+			if state.Count != want || state.Expanded != "false" || !state.BodyHidden || state.BodyDisplay != "none" {
+				t.Errorf("section %s after incomplete recovery = %+v, want count %q collapsed", state.ID, state, want)
+			}
+		}
+		if state.OuterHidden {
+			t.Errorf("section %s stayed hidden after incomplete recovery", state.ID)
+		}
+	}
+	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
+		expandSection(t, ctx, id)
+	}
 	for _, id := range []string{"needs", "anomalies", "tasks", "units", "sessions", "decisions", "stats"} {
 		if got := strings.TrimSpace(queryText(t, ctx, "#"+id+" [data-section-body]")); got == "" {
 			t.Errorf("section %s did not recover after incomplete state", id)
 		}
+		if n := evalValue[int](t, ctx, fmt.Sprintf(`document.querySelector(%s).getClientRects().length`, jsLiteral("#"+id+" [data-section-body]"))); n == 0 {
+			t.Errorf("section %s body did not recover visibly after incomplete state", id)
+		}
 	}
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Restored after incomplete", "content after incomplete recovery")
+	if n := evalValue[int](t, ctx, `document.querySelector('#needs .waiting-item[data-id="1"]').getClientRects().length`); n == 0 {
+		t.Error("Needs you waiting item should be visible after incomplete recovery")
+	}
 	if errors := appConsoleErrors(t, ctx); len(errors) == 0 {
 		t.Error("expected the failed render module load to be logged")
 	}

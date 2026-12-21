@@ -40,6 +40,17 @@ func TestPageAutoRefresh(t *testing.T) {
 		fmt.Sprintf(`#units .column-in-review %s .status-pill`, cardSelector), "Submitted")
 }
 
+type pageSectionWithCollapse struct {
+	pageSection
+	HasToggle   bool   `json:"hasToggle"`
+	Expanded    string `json:"expanded"`
+	Controls    string `json:"controls"`
+	BodyID      string `json:"bodyId"`
+	BodyHidden  bool   `json:"bodyHidden"`
+	BodyDisplay string `json:"bodyDisplay"`
+	Count       string `json:"count"`
+}
+
 // TestPageSectionOrder checks REQ-dashboard-005 and REQ-dashboard-019: with
 // real data, the page shows the seven sections in the required order, Needs
 // you has no anomaly cards while Agent anomalies shows them, and Decisions
@@ -124,6 +135,7 @@ func TestPageSectionOrder(t *testing.T) {
 	pageWaitTextContains(t, ctx, 10*time.Second, "decision",
 		fmt.Sprintf(`#decisions details.decision-item[data-id="%d"]`, decision), "Which heading style?")
 	userSelector := fmt.Sprintf(`#decisions details.decision-item[data-id="%d"]`, userDecision)
+	decisionSelector := fmt.Sprintf(`#decisions details.decision-item[data-id="%d"]`, decision)
 	pageWaitTextContains(t, ctx, 10*time.Second, "user decision", userSelector, "JSON")
 	decisionOrder := pageEval[[]string](t, ctx, `Array.from(document.querySelectorAll("#decisions details.decision-item")).map((node) => node.dataset.id)`)
 	if got, want := strings.Join(decisionOrder, "|"), fmt.Sprintf("%d|%d", userDecision, decision); got != want {
@@ -177,21 +189,41 @@ func TestPageSectionOrder(t *testing.T) {
 		t.Errorf("page: agent decision decided by = %q, want Agent", got)
 	}
 
-	sections := pageEval[[]pageSection](t, ctx, `Array.from(document.querySelectorAll("main > section")).map((section) => ({
-		id: section.id,
-		heading: (section.querySelector(":scope > h2")?.textContent || "").trim(),
-		top: section.getBoundingClientRect().top,
-		hidden: section.hidden,
-	}))`)
+	sections := pageEval[[]pageSectionWithCollapse](t, ctx, `Array.from(document.querySelectorAll("main > section")).map((section) => {
+		const toggle = section.querySelector(":scope > h2 > .section-toggle");
+		const body = section.querySelector(":scope > [data-section-body]");
+		const controls = toggle ? (toggle.getAttribute("aria-controls") || "") : "";
+		const target = controls === "" ? null : document.getElementById(controls);
+		const count = section.querySelector(":scope > h2 [data-section-count]");
+		return {
+			id: section.id,
+			heading: (section.querySelector(":scope > h2")?.textContent || "").trim(),
+			top: section.getBoundingClientRect().top,
+			hidden: section.hidden,
+			hasToggle: Boolean(toggle),
+			expanded: toggle ? (toggle.getAttribute("aria-expanded") || "") : "",
+			controls: controls,
+			bodyId: target ? target.id : "",
+			bodyHidden: body ? body.hidden : false,
+			bodyDisplay: body ? getComputedStyle(body).display : "",
+			count: count ? count.textContent : "",
+		};
+	})`)
 	wantIDs := []string{"needs", "anomalies", "tasks", "units", "sessions", "decisions", "stats"}
 	wantHeadings := []string{
-		"Needs you",
-		"Agent anomalies",
-		"Tasks",
+		"Needs you (1)",
+		"Agent anomalies (1)",
+		"Tasks (1)",
 		"Units",
 		"Sessions",
-		"Decisions",
+		"Decisions (2)",
 		"Statistics",
+	}
+	wantCounts := map[string]string{
+		"needs":     "(1)",
+		"anomalies": "(1)",
+		"tasks":     "(1)",
+		"decisions": "(2)",
 	}
 	if len(sections) != len(wantIDs) {
 		t.Fatalf("page: sections = %+v, want %d sections", sections, len(wantIDs))
@@ -207,10 +239,60 @@ func TestPageSectionOrder(t *testing.T) {
 		if section.Hidden {
 			t.Errorf("page: section %d (%s) is hidden", i, section.ID)
 		}
+		if wantCount, collapsible := wantCounts[section.ID]; collapsible {
+			if !section.HasToggle || section.Expanded != "false" || section.Controls != section.ID+"-body" ||
+				section.BodyID != section.ID+"-body" || !section.BodyHidden || section.BodyDisplay != "none" ||
+				section.Count != wantCount {
+				t.Errorf("page: section %d (%s) initial collapse state = %+v, want count %q collapsed", i, section.ID, section, wantCount)
+			}
+		} else if section.HasToggle || section.BodyHidden || section.BodyDisplay == "none" || section.Count != "" {
+			t.Errorf("page: section %d (%s) should stay open without a toggle: %+v", i, section.ID, section)
+		}
 		if i > 0 && section.Top <= lastTop {
 			t.Errorf("page: section %d (%s) top = %v, want greater than previous top %v", i, section.ID, section.Top, lastTop)
 		}
 		lastTop = section.Top
+	}
+
+	if expanded := pageEval[bool](t, ctx, `(() => {
+		const ids = ["needs", "anomalies", "tasks", "decisions"];
+		for (const id of ids) {
+			const toggle = document.querySelector("#" + id + " > h2 > .section-toggle");
+			if (!toggle) return false;
+			toggle.click();
+		}
+		return ids.every((id) => {
+			const toggle = document.querySelector("#" + id + " > h2 > .section-toggle");
+			const body = document.getElementById(id + "-body");
+			return Boolean(toggle && toggle.getAttribute("aria-expanded") === "true" && body && !body.hidden &&
+				getComputedStyle(body).display !== "none" && body.getClientRects().length > 0);
+		});
+	})()`); !expanded {
+		t.Fatal("page: collapsible sections did not expand")
+	}
+	for _, row := range []string{decisionSelector, userSelector} {
+		if !pageEval[bool](t, ctx, fmt.Sprintf(`(() => {
+			const details = document.querySelector(%s);
+			if (!details) return false;
+			details.open = true;
+			return details.open;
+		})()`, pageJS(row))) {
+			t.Fatalf("page: decision row %s did not open", row)
+		}
+	}
+	if visible := pageEval[bool](t, ctx, fmt.Sprintf(`(() => {
+		const check = (selector) => {
+			const node = document.querySelector(selector);
+			return Boolean(node && node.getClientRects().length > 0);
+		};
+		return check(%s) && check(%s) && check(%s) && check(%s);
+	})()`,
+		pageJS(fmt.Sprintf(`#needs article.waiting-item[data-id="%d"]`, pending)),
+		pageJS(`#anomalies article.anomaly .kind-tag`),
+		pageJS(decisionSelector),
+		pageJS(userSelector+` dt`),
+	)); !visible {
+		t.Error("page: expanded sections do not show their waiting, anomaly and decision content")
 	}
 }
 
