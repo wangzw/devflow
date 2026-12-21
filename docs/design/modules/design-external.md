@@ -292,7 +292,7 @@ type ChangeIdentityService interface {
 | 情况 | 结果 |
 |---|---|
 | 项目不存在 | 现有 `unknown-project` 错误 |
-| `base` 或 `tip` 不是 7–64 位十六进制，或解析后 `base == tip` | `invalid-argument`（确定拒绝） |
+| `base` 或 `tip` 不是 7 到 64 位十六进制，或解析后 `base == tip` | `invalid-argument`（确定拒绝） |
 | `base` 不是 `tip` 的祖先（本地历史可判定） | `invalid-argument`（确定拒绝） |
 | 克隆不存在、不可读或浅克隆；提交不在任何可用克隆；对象格式不受支持；git 版本或命令失败；输出不可解析；计算超时 | `external-unavailable`（可能之后重试成功） |
 | 调用方上下文取消 | 保留 `context.Cause(ctx)`，不包装成 `external-unavailable` |

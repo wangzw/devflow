@@ -1,6 +1,6 @@
 # observe 模块
 
-> 生产归属：telemetry phase 1 #420 提供 `internal/metrics` 与最小 `internal/observe`；#468 的 #469–#471 完成视图、报告、changes、计数器与中间件；Task 3 的 3.4–3.6、3.10 只补测试/Harness，不拥有生产实现。observe OpenAPI fragment 延后到 phase 4，Task 3 的 `/openapi.json` 不包含 observe 路径，也不新增 observe MCP 工具。
+> 生产归属：telemetry phase 1 #420 提供 `internal/metrics` 与最小 `internal/observe`；#468 的 #469 至 #471 完成视图、报告、changes、计数器与中间件；Task 3 的 3.4 至 3.6、3.10 只补测试/Harness，不拥有生产实现。observe OpenAPI fragment 延后到 phase 4，Task 3 的 `/openapi.json` 不包含 observe 路径，也不新增 observe MCP 工具。
 
 observe 是 devflow 服务内的只读观察面，代码目录为 `internal/observe`，默认不装配；只有顶层配置 `observe.enabled: true` 才由 host 装配。它把 train 的读取 operation 投影成 dashboard、CLI 与 HTTP 调用方消费的数据：当前视图、cursor 增量、报告、指标与日志字段。它不持有合并列车状态，不写 target，不调用 GitHub，也不产生事件。心智模型是：train 的状态是唯一真相，observe 只做带版本号的投影。
 
@@ -638,10 +638,10 @@ observe 没有写事务。它只通过只读连接枚举已登记项目，不读
 
 | 能力 | 状态 | 代码 |
 |---|---|---|
-| 合并列车视图与 target 摘要 | 已实现 | `internal/observe/views.go` `projectTrainView`、`internal/observe/views.go` `handleTrain`、`internal/observe/views.go` `handleTrains`、`internal/observe/views.go` `fleetEntryFromStatus` |
-| cursor 变更流、长轮询、schema 版本与兼容校验 | 已实现（#468 #469–#471） | `internal/observe/changes.go` `handleChanges`、`projectEvents`、`parseSchemaVersion`、`parseCursor`、`parseWait`、`isKnownEventType` |
+| 合并列车视图与 target 摘要 | 已实现 | `internal/observe/views.go` `projectTrainView`、`internal/observe/handlers.go` `handleTrain`、`internal/observe/handlers.go` `handleTrains`、`internal/observe/views.go` `fleetEntryFromStatus` |
+| cursor 变更流、长轮询、schema 版本与兼容校验 | 已实现（#468 的 #469 至 #471） | `internal/observe/changes.go` `handleChanges`、`projectEvents`、`parseSchemaVersion`、`parseCursor`、`parseWait`、`isKnownEventType` |
 | 报告投影与跨 target 聚合 | 已实现 | `internal/observe/report.go` `handleReport`、`internal/observe/report.go` `projectTargetReport`、`internal/observe/report.go` `computeReportTotals`、`internal/observe/report.go` `reportTargets` |
 | 指标目录、OpenTelemetry 上报、计数器与 Prometheus 端点 | 已实现（#420 + #468） | `internal/metrics/catalog.go`、`internal/metrics/recorder.go`、`internal/observe/counters.go`、`internal/observe/otel.go` `registerOTel`、`internal/observe/metrics_collect.go`、`internal/observe/metrics_endpoint.go` `handleMetrics`、`internal/observe/prometheus.go` `renderPrometheus` |
-| 观察中间件与 operation 映射 | 已实现（#468 #469–#471） | `internal/observe/middleware.go` `newObserveMiddleware`、`internal/observe/operation_map.go` `buildObserveOperationMap`；仅在 observe 与 metrics 同时启用时注册 |
+| 观察中间件与 operation 映射 | 已实现（#468 的 #469 至 #471） | `internal/observe/middleware.go` `newObserveMiddleware`、`internal/observe/operation_map.go` `buildObserveOperationMap`；仅在 observe 与 metrics 同时启用时注册 |
 | observe OpenAPI fragment | 延后到 phase 4 | Task 3 不生成也不合并 observe 路径，未来 fragment 使用 `devflow.observe.*` 且不暴露 MCP 工具 |
 | 结构化日志字段与 observe 记录 | 已实现 | `internal/observe/handlers.go` `logObserveReadFailed`、`internal/observe/changes.go` `logSchemaIncompatible`、`internal/observe/metrics_collect.go` `logCollectFailed`、`internal/observe/report.go` `warnTargetFailed` |

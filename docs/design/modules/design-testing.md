@@ -2,7 +2,7 @@
 
 `testing` 是 `internal/testkit` 和 `internal/clock` 的实现，为服务的测试提供时钟、GitHub 和会话的替身，以及用真实 git 建立的沙箱仓库。本文另外规定启动脚本和规则文件怎样测试、会话遵守流程的程度怎样评测，以及每条需求由哪一种测试覆盖。除了时钟接口，它的代码都不进入生产进程。推导和核对的规则写成不访问外部的函数，用随机组合检查；git 的行为用真实的 git 检查；会话会不会照流程做，只能让真实的会话面对设好的开局来看。
 
-首次阅读依次看测试分层、走查和验证方法。替身的接口、故障注入的表和覆盖映射供查阅。本文已合并 train 与 observe 的统一替身/分层约定；完整的统一覆盖表在 3.15 补齐（Task 3 的 3.4–3.6、3.10 只补测试与 Harness，observe/telemetry 的生产属 #420 与 #468 的 #469–#471）。
+首次阅读依次看测试分层、走查和验证方法。替身的接口、故障注入的表和覆盖映射供查阅。本文已合并 train 与 observe 的统一替身/分层约定；完整的统一覆盖表在 3.15 补齐（Task 3 的 3.4 至 3.6、3.10 只补测试与 Harness，observe/telemetry 的生产属 #420 与 #468 的 #469 至 #471）。
 
 ## 职责
 
@@ -35,7 +35,7 @@
 | `internal/testkit/l2`、`scenarios` | HTTP/MCP/页面集成和固定场景 | 复用 testkit 替身，不另造第二套基础设施 |
 | `internal/testkit/evals`、`evals/scenarios` | 真实会话评测：真实 devflow + 真实 train + 单一 `devflow` MCP + 沙箱仓库 + FakeGitHub + 记录调用 `gh` | 评测内不设独立的 train 服务或工具替身；默认场景保持 observe 与 train 关闭的基线，需要 train 的场景显式启用 train |
 
-测试分层统一为 L0–L3：
+测试分层统一为 L0 至 L3：
 
 - **L0**：不访问外部 I/O 的规则函数和状态表驱动测试，包括 ledger 推导、notify 接收者、reconcile 判定、train 状态转换/提交校验/资源计算；随机组合与固定用例都从同一组纯数据开始。
 - **L1**：真实 SQLite、sandbox 仓库、FakeGitHub、手动时钟和模块 actor/只读投影；train 的 actor、动作队列、资源仲裁、失败证据与 observe 的视图/报告投影在这一层验证。测试不直接写 train 表，需要中间状态时走公开 operation 或注入点；需要断言表行/失败证据时只通过只读连接。
@@ -336,7 +336,7 @@ flowchart TB
 
 ### 覆盖映射
 
-下面的表是当前已落地的 devflow 需求覆盖映射，保留现有条目；train 与 observe 的统一覆盖表（包括 Task 3 的 3.4–3.6、3.10 测试归属）在 3.15 单独补齐，本单元不声称未列条目已有覆盖。每条需求恰好出现一次，写在主要覆盖它的测试上。
+下面的表是当前已落地的 devflow 需求覆盖映射，保留现有条目；train 与 observe 的统一覆盖表（包括 Task 3 的 3.4 至 3.6、3.10 测试归属）在 3.15 单独补齐，本单元不声称未列条目已有覆盖。每条需求恰好出现一次，写在主要覆盖它的测试上。
 
 | 测试 | 层 | 需求 |
 |---|---|---|
@@ -438,7 +438,7 @@ flowchart TB
 |---|---|---|
 | 时钟 | 已实现 | `internal/clock`、`internal/testkit/testclock` |
 | 替身与沙箱仓库 | 已实现 | `internal/testkit`、`internal/testkit/fakegithub`、`internal/testkit/sandbox`、`internal/testkit/dbtest` |
-| train 与 observe 的测试基础设施 | 部分实现（Task 3 3.4–3.6、3.10 只补测试/Harness；生产属 #420/#468） | `internal/testkit/fakegithub`、`internal/testkit/scenarios`、`internal/testkit/l2`、`internal/train` 测试；observe 默认关闭基线与显式启用测试；完整覆盖表在 3.15 补齐 |
+| train 与 observe 的测试基础设施 | 部分实现（Task 3 3.4 至 3.6、3.10 只补测试/Harness；生产属 #420/#468） | `internal/testkit/fakegithub`、`internal/testkit/scenarios`、`internal/testkit/l2`、`internal/train` 测试；observe 默认关闭基线与显式启用测试；完整覆盖表在 3.15 补齐 |
 | 随机组合与故障注入 | 已实现 | `internal/ledger`、`internal/notify/recipients`、`internal/reconcile`、`internal/testkit/scenarios`、`internal/testkit/l2`、`internal/host/l3` |
 | 规则文件的测试 | 已实现 | `internal/reconcile/rulesfile_test.go`、`internal/reconcile/rulesfile_flow_test.go`、`internal/reconcile/recipient_fallback_test.go`、`internal/reconcile/module_test.go` |
 | 脚本测试 | 已实现 | `skills/devflow-workflow/scripts/tests/run.sh` |

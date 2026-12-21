@@ -420,7 +420,7 @@ flowchart LR
 | [host](modules/design-host.md) | 已实现 |
 | [dashboard](modules/design-dashboard.md) | 已实现 |
 | [stats](modules/design-stats.md) | 已实现 |
-| [observe](modules/design-observe.md) | 已实现（#420、#468 #469–#471；默认关闭，OpenAPI fragment 延后 phase 4） |
+| [observe](modules/design-observe.md) | 已实现（#420、#468 的 #469 至 #471；默认关闭，OpenAPI fragment 延后 phase 4） |
 | [train](modules/design-train.md) | 已实现（`train.enabled=true` 时装配） |
 | [github](modules/design-github.md) | 已实现（共享 REST 客户端，供 train 使用） |
 | [reconcile](modules/design-reconcile.md) | 已实现 |
