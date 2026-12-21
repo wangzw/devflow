@@ -223,13 +223,13 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	},
 	{
 		File: "tools_gen_test.go", Test: "TestToolsDescriptionFallback", Layer: contractLayerGeneratedConsistency,
-		Assertions:  "toolsManifestFromDocument description precedence: tool description, then operation description, then summary",
-		Destination: "WI3 retains in tools_gen_test.go; unique generator behavior.",
+		Assertions:  "toolsManifestFromSpec through speed manifest.Build description precedence: tool description, then operation description, then summary",
+		Destination: "WI3 retains in tools_gen_test.go; unique speed manifest.Build generator behavior.",
 	},
 	{
 		File: "tools_gen_test.go", Test: "TestToolsManifestFiltersOtherServers", Layer: contractLayerGeneratedConsistency,
-		Assertions:  "only devflow-exported operations enter the manifest; a synthetic other-server operation is filtered; generated fragment retains x-speed-mcp servers",
-		Destination: "WI3 retains in tools_gen_test.go; unique synthetic filtering behavior.",
+		Assertions:  "toolsManifestFromSpec through speed manifest.Build keeps only devflow-exported operations in the manifest; a synthetic other-server operation is filtered; generated fragment retains x-speed-mcp servers",
+		Destination: "WI3 retains in tools_gen_test.go; unique synthetic speed manifest.Build filtering behavior.",
 	},
 	{
 		File: "tools_test.go", Test: "TestToolsManifestEntries", Layer: contractLayerSchemaSemantics,

@@ -77,7 +77,7 @@
 operation 的 Go 声明是唯一来源。`internal/train/spec.go` 中每个 operation 的 Summary、Description、请求类型、应答类型与 Response 集合生成两份对外契约，生成结果入库并由测试逐字节比对：
 
 - `internal/train/openapi/train.json`：OpenAPI 3.1 fragment，由 `speed/http/openapigen` 从 operation 声明生成，包含路径、参数、请求与应答的 components schema、每个 operation 可能返回的错误状态与共享 `Problem` schema。`train.watch` 仍在 OpenAPI 中保留路径、参数与 200 应答媒体类型 `text/event-stream`，但 operation 声明已去掉 `http.ExportTool` 注解，生成文件中没有 `x-speed-mcp` 导出扩展。
-- `internal/train/mcp/tools.json`：MCP 工具清单，由 `http.Spec` 的 `ExportTool` 注解生成，列出每个工具的名称、description、annotations、输入 schema 与成功应答媒体类型，工具由单一 MCP 服务 `devflow` 提供（在 Claude Code 中以 `mcp__devflow__` 前缀调用）。`train.watch` 不带导出注解，不在清单中，清单中也没有任何成功应答为 `text/event-stream` 的工具。测试通过 speed mcp 列出工具并与清单比较。
+- `internal/train/mcp/tools.json`：MCP 工具清单，由 speed 的 `mcp/manifest` 从 `http.Spec` 与 operation 的 `http.ExportTool` 注解构建，列出每个工具的名称、description、annotations、输入 schema 与成功应答媒体类型，工具由单一 MCP 服务 `devflow` 提供（在 Claude Code 中以 `mcp__devflow__` 前缀调用）。`train.watch` 不带导出注解，不在清单中，清单中也没有任何成功应答为 `text/event-stream` 的工具。测试通过 speed mcp 列出工具并与清单比较。
 
 错误响应由 `internal/apperr` 的唯一响应器写出：`Content-Type: application/problem+json`，固定字段 `type`（唯一前缀 `urn:devflow:<错误码>`）、`title`、`status`、`detail`；错误表列出的附加字段（如 `next_base`、`insert_points`、`allowed_targets`）是该 operation 的扩展属性，在 fragment 中按状态声明。错误码来自最终 29-code 目录，不保留旧错误包、旧前缀或兼容别名。每个 operation 的 Response 集合封闭，只列实际可能出现的成功与错误状态。
 

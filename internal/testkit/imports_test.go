@@ -45,23 +45,24 @@ var businessPackages = []string{"host", "dashboard", "observe", "stats", "teleme
 var commonPackages = []string{"clock", "apperr", "dbtx", "metrics", "worker"}
 
 const (
-	ruleTestkitTestOnly        = "testkit-test-only"
-	ruleBusinessOrder          = "business-dependency-order"
-	ruleStatsDependencies      = "stats-dependencies"
-	ruleTelemetryDependencies  = "telemetry-dependencies"
-	ruleCommonNoBusiness       = "common-no-business"
-	ruleExternalInternal       = "external-internal-access"
-	ruleOSExecRestricted       = "os-exec-restricted"
-	ruleDeriveJudgeNoDatabase  = "derive-judge-no-database"
-	ruleModuleImportClassified = "module-import-classified"
-	ruleTestkitFixtureIsolated = "testkit-fixtures-isolated"
-	ruleObserveDependencies    = "observe-dependencies"
-	ruleLegacyImports          = "legacy-import-forbidden"
-	ruleObserveOpenAPI         = "observe-openapi-forbidden"
-	ruleGitHubErrorBoundary    = "github-error-boundary"
-	ruleLegacyMarkers          = "legacy-marker-forbidden"
-	ruleLegacyTables           = "legacy-table-forbidden"
-	ruleErrorContract          = "error-contract-urn"
+	ruleTestkitTestOnly            = "testkit-test-only"
+	ruleBusinessOrder              = "business-dependency-order"
+	ruleStatsDependencies          = "stats-dependencies"
+	ruleTelemetryDependencies      = "telemetry-dependencies"
+	ruleCommonNoBusiness           = "common-no-business"
+	ruleExternalInternal           = "external-internal-access"
+	ruleOSExecRestricted           = "os-exec-restricted"
+	ruleDeriveJudgeNoDatabase      = "derive-judge-no-database"
+	ruleModuleImportClassified     = "module-import-classified"
+	ruleTestkitFixtureIsolated     = "testkit-fixtures-isolated"
+	ruleObserveDependencies        = "observe-dependencies"
+	ruleLegacyImports              = "legacy-import-forbidden"
+	ruleObserveOpenAPI             = "observe-openapi-forbidden"
+	ruleOpenAPIGeneratorProduction = "openapi-generator-production-forbidden"
+	ruleGitHubErrorBoundary        = "github-error-boundary"
+	ruleLegacyMarkers              = "legacy-marker-forbidden"
+	ruleLegacyTables               = "legacy-table-forbidden"
+	ruleErrorContract              = "error-contract-urn"
 )
 
 // importPair is one import edge. Importer is a package import path, or a repository-relative file path for file rules.
@@ -406,6 +407,18 @@ func checkObserveOpenAPIImports(pairs []importPair) []violation {
 	return out
 }
 
+// checkOpenAPIGeneratorProductionImports keeps the OpenAPI fragment generator
+// out of production code; only test files generate fragments.
+func checkOpenAPIGeneratorProductionImports(pairs []importPair) []violation {
+	var out []violation
+	for _, p := range pairs {
+		if isPackageOrSubpackage(p.imported, openAPIGeneratorImportPath) {
+			out = append(out, violation{ruleOpenAPIGeneratorProduction, p.importer, p.imported})
+		}
+	}
+	return out
+}
+
 // checkGitHubErrorBoundary keeps github.Error inside the shared github client;
 // only internal/train maps its kinds to apperr.Error at the boundary.
 func checkGitHubErrorBoundary(pairs []importPair) []violation {
@@ -448,6 +461,7 @@ var packageRules = []importRule{
 	{ruleObserveDependencies, checkObserveDependencies},
 	{ruleLegacyImports, checkLegacyImports},
 	{ruleObserveOpenAPI, checkObserveOpenAPIImports},
+	{ruleOpenAPIGeneratorProduction, checkOpenAPIGeneratorProductionImports},
 	{ruleGitHubErrorBoundary, checkGitHubErrorBoundary},
 }
 
@@ -1272,6 +1286,60 @@ func TestImportObserveOpenAPIRule(t *testing.T) {
 	})
 }
 
+// TestImportOpenAPIGeneratorProductionRule checks that production packages do not import the OpenAPI generator.
+func TestImportOpenAPIGeneratorProductionRule(t *testing.T) {
+	runRuleCases(t, ruleOpenAPIGeneratorProduction, checkOpenAPIGeneratorProductionImports, []ruleCase{
+		{"train imports openapigen", importPair{trainImportPath, openAPIGeneratorImportPath}, true},
+		{"train subpackage imports openapigen", importPair{trainImportPath + "/sub", openAPIGeneratorImportPath}, true},
+		{"train imports openapigen subpackage", importPair{trainImportPath, openAPIGeneratorImportPath + "/sub"}, true},
+		{"host imports openapigen", importPair{internalImport("host"), openAPIGeneratorImportPath}, true},
+		{"train imports speed http", importPair{trainImportPath, "github.com/vislake/speed/pkg/http"}, false},
+		{"train imports standard library", importPair{trainImportPath, "net/http"}, false},
+	})
+}
+
+// TestImportOpenAPIGeneratorProductionRuleCoversTestFiles checks that test files and test-only packages may import openapigen while a production package import is reported.
+func TestImportOpenAPIGeneratorProductionRuleCoversTestFiles(t *testing.T) {
+	cases := []struct {
+		name      string
+		files     map[string]string
+		violating []violation
+	}{
+		{
+			name: "production file imports openapigen",
+			files: map[string]string{
+				"internal/train/tools_gen.go": "package train\nimport _ \"" + openAPIGeneratorImportPath + "\"\n",
+			},
+			violating: []violation{{ruleOpenAPIGeneratorProduction, trainImportPath, openAPIGeneratorImportPath}},
+		},
+		{
+			name: "test file imports openapigen",
+			files: map[string]string{
+				"internal/train/tools_gen_test.go": "package train\nimport _ \"" + openAPIGeneratorImportPath + "\"\n",
+			},
+		},
+		{
+			name: "test-only package imports openapigen",
+			files: map[string]string{
+				"internal/testkit/l2/train/tools_gen_test.go": "package train\nimport _ \"" + openAPIGeneratorImportPath + "\"\n",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, root, "internal/testkit/testkit.go", "package testkit\n")
+			for rel, content := range tc.files {
+				writeFile(t, root, rel, content)
+			}
+			got := repositoryImportViolations(t, root)
+			if !slices.Equal(got, tc.violating) {
+				t.Errorf("violations = %v, want %v", got, tc.violating)
+			}
+		})
+	}
+}
+
 // TestImportObserveOpenAPIRuleCoversTestFiles checks repository scanning feeds
 // test file imports, including test-only packages, into the observe OpenAPI rule.
 func TestImportObserveOpenAPIRuleCoversTestFiles(t *testing.T) {
@@ -1570,6 +1638,7 @@ func TestCheckPackageImportsReportsEveryRule(t *testing.T) {
 		{internalImport("observe"), internalImport("dashboard")},
 		{internalImport("host"), problemImportPath},
 		{observeImportPath, openAPIGeneratorImportPath},
+		{trainImportPath, openAPIGeneratorImportPath},
 		{externalGitHubImportPath, internalImport("apperr")},
 	}
 	scanned := []string{

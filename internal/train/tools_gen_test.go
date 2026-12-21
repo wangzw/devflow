@@ -3,14 +3,156 @@ package train
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"mime"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/vislake/speed/pkg/core"
 	speedhttp "github.com/vislake/speed/pkg/http"
 	"github.com/vislake/speed/pkg/http/openapigen"
+	"github.com/vislake/speed/pkg/mcp/manifest"
 )
+
+func generateOpenAPIDocument() ([]byte, error) {
+	document, err := openapigen.Generate(trainOpenAPITitle, "v1", trainOperations)
+	if err != nil {
+		return nil, fmt.Errorf("generating the train OpenAPI fragment: %w", err)
+	}
+	return document, nil
+}
+
+type toolsManifest struct {
+	Tools []toolsManifestEntry `json:"tools"`
+}
+
+type toolsManifestEntry struct {
+	Name              string                   `json:"name"`
+	Title             string                   `json:"title,omitempty"`
+	Description       string                   `json:"description,omitempty"`
+	Method            string                   `json:"method"`
+	Path              string                   `json:"path"`
+	Annotations       toolsManifestAnnotations `json:"annotations"`
+	SuccessMediaTypes []string                 `json:"success_media_types"`
+	InputSchema       map[string]any           `json:"inputSchema"`
+	OutputSchema      map[string]any           `json:"outputSchema,omitempty"`
+}
+
+type toolsManifestAnnotations struct {
+	DestructiveHint *bool `json:"destructiveHint,omitempty"`
+	IdempotentHint  bool  `json:"idempotentHint"`
+	OpenWorldHint   *bool `json:"openWorldHint,omitempty"`
+	ReadOnlyHint    bool  `json:"readOnlyHint"`
+}
+
+func generateToolsManifest() ([]byte, error) {
+	document, err := generateOpenAPIDocument()
+	if err != nil {
+		return nil, err
+	}
+	spec := trainSpec
+	spec.Document = document
+	built, err := toolsManifestFromSpec(spec)
+	if err != nil {
+		return nil, err
+	}
+	var out strings.Builder
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(built); err != nil {
+		return nil, fmt.Errorf("encoding the train MCP tool manifest: %w", err)
+	}
+	return []byte(out.String()), nil
+}
+
+func toolsManifestFromSpec(spec speedhttp.Spec) (toolsManifest, error) {
+	servers, err := manifest.Build(
+		[]core.Resource[speedhttp.Spec]{{Module: ModuleName, Value: spec}},
+		manifest.Options{DeclaredEndpoints: []string{spec.Endpoint}, Servers: []string{"devflow"}},
+	)
+	if err != nil {
+		return toolsManifest{}, fmt.Errorf("building the train MCP tool manifest: %w", err)
+	}
+	if len(servers) != 1 || servers[0].Name != "devflow" {
+		return toolsManifest{}, fmt.Errorf("building the train MCP tool manifest: got %d servers, want one named devflow", len(servers))
+	}
+	entries := make([]toolsManifestEntry, 0, len(servers[0].Tools))
+	for _, tool := range servers[0].Tools {
+		entry, err := manifestEntryFromTool(tool, spec)
+		if err != nil {
+			return toolsManifest{}, fmt.Errorf("building the tool manifest entry of %s: %w", tool.Definition.Name, err)
+		}
+		entries = append(entries, entry)
+	}
+	return toolsManifest{Tools: entries}, nil
+}
+
+func manifestEntryFromTool(tool manifest.Tool, spec speedhttp.Spec) (toolsManifestEntry, error) {
+	if tool.Definition == nil {
+		return toolsManifestEntry{}, fmt.Errorf("the tool has no definition")
+	}
+	if tool.Definition.Annotations == nil {
+		return toolsManifestEntry{}, fmt.Errorf("the tool has no annotations")
+	}
+	root := spec.APIRoot()
+	if !strings.HasPrefix(tool.Path, root) {
+		return toolsManifestEntry{}, fmt.Errorf("path %q does not start with the API root %q", tool.Path, root)
+	}
+	path := strings.TrimPrefix(tool.Path, root)
+	if path == "" {
+		return toolsManifestEntry{}, fmt.Errorf("path %q is empty after removing the API root %q", tool.Path, root)
+	}
+	inputSchema, ok := tool.Definition.InputSchema.(map[string]any)
+	if !ok {
+		return toolsManifestEntry{}, fmt.Errorf("input schema has type %T, want map[string]any", tool.Definition.InputSchema)
+	}
+	mediaTypes := []string{}
+	if tool.SuccessMediaType != "" {
+		mediaTypes = []string{tool.SuccessMediaType}
+	}
+	entry := toolsManifestEntry{
+		Name:        tool.Definition.Name,
+		Title:       tool.Definition.Title,
+		Description: tool.Definition.Description,
+		Method:      tool.Method,
+		Path:        path,
+		Annotations: toolsManifestAnnotations{
+			DestructiveHint: cloneBoolPtr(tool.Definition.Annotations.DestructiveHint),
+			IdempotentHint:  tool.Definition.Annotations.IdempotentHint,
+			OpenWorldHint:   cloneBoolPtr(tool.Definition.Annotations.OpenWorldHint),
+			ReadOnlyHint:    tool.Definition.Annotations.ReadOnlyHint,
+		},
+		SuccessMediaTypes: mediaTypes,
+		InputSchema:       inputSchema,
+	}
+	if tool.Definition.OutputSchema != nil {
+		outputSchema, ok := tool.Definition.OutputSchema.(map[string]any)
+		if !ok {
+			return toolsManifestEntry{}, fmt.Errorf("output schema has type %T, want map[string]any", tool.Definition.OutputSchema)
+		}
+		entry.OutputSchema = outputSchema
+	}
+	return entry, nil
+}
+
+func cloneBoolPtr(value *bool) *bool {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
+}
+
+func baseMediaType(mediaType string) string {
+	parsed, _, err := mime.ParseMediaType(mediaType)
+	if err != nil {
+		return strings.ToLower(strings.TrimSpace(mediaType))
+	}
+	return strings.ToLower(parsed)
+}
 
 // TestToolsManifestMatchesGenerated runs the shared MCP manifest byte-for-byte check; contract_files_test.go owns the generated-artifact consistency helpers.
 func TestToolsManifestMatchesGenerated(t *testing.T) {
@@ -105,7 +247,7 @@ func TestToolsDescriptionFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generating the test fragment: %v", err)
 	}
-	manifest, err := toolsManifestFromDocument(document)
+	built, err := toolsManifestFromSpec(speedhttp.Spec{Endpoint: "api", Document: document})
 	if err != nil {
 		t.Fatalf("building the test manifest: %v", err)
 	}
@@ -114,10 +256,10 @@ func TestToolsDescriptionFallback(t *testing.T) {
 		"train.b": "description-b",
 		"train.c": "summary-c",
 	}
-	if len(manifest.Tools) != len(want) {
-		t.Fatalf("manifest has %d tools, want %d", len(manifest.Tools), len(want))
+	if len(built.Tools) != len(want) {
+		t.Fatalf("manifest has %d tools, want %d", len(built.Tools), len(want))
 	}
-	for _, tool := range manifest.Tools {
+	for _, tool := range built.Tools {
 		if tool.Description != want[tool.Name] {
 			t.Errorf("%s description = %q, want %q", tool.Name, tool.Description, want[tool.Name])
 		}
@@ -147,12 +289,12 @@ func TestToolsManifestFiltersOtherServers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generating the test fragment: %v", err)
 	}
-	manifest, err := toolsManifestFromDocument(document)
+	built, err := toolsManifestFromSpec(speedhttp.Spec{Endpoint: "api", Document: document})
 	if err != nil {
 		t.Fatalf("building the test manifest: %v", err)
 	}
 	var names []string
-	for _, tool := range manifest.Tools {
+	for _, tool := range built.Tools {
 		names = append(names, tool.Name)
 	}
 	if !slices.Equal(names, []string{"train.kept"}) {
