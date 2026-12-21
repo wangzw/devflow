@@ -127,7 +127,7 @@ func TestWebFSRootHasIndex(t *testing.T) {
 }
 
 // TestWebFSIndexStructure checks the page language, title, status element,
-// project navigation and the six homepage sections in display order.
+// project navigation and the seven homepage sections in display order.
 func TestWebFSIndexStructure(t *testing.T) {
 	index := readIndex(t)
 
@@ -170,7 +170,7 @@ func TestWebFSIndexStructure(t *testing.T) {
 			}
 		}
 	}
-	wantSections := []string{"needs", "tasks", "units", "sessions", "decisions", "stats"}
+	wantSections := []string{"needs", "anomalies", "tasks", "units", "sessions", "decisions", "stats"}
 	if !slices.Equal(sections, wantSections) {
 		t.Errorf("section ids = %v, want %v", sections, wantSections)
 	}
@@ -186,11 +186,12 @@ func TestWebFSIndexStructure(t *testing.T) {
 func TestWebFSIndexSectionHeadings(t *testing.T) {
 	index := readIndex(t)
 	sections := sectionRE.FindAllSubmatch(index, -1)
-	if len(sections) != 6 {
-		t.Fatalf("found %d sections, want 6", len(sections))
+	if len(sections) != 7 {
+		t.Fatalf("found %d sections, want 7", len(sections))
 	}
 	wantHeadings := map[string]string{
 		"needs":     "Needs you",
+		"anomalies": "Agent anomalies",
 		"tasks":     "Tasks",
 		"units":     "Units",
 		"sessions":  "Sessions",

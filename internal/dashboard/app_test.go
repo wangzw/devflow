@@ -929,8 +929,8 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 		t.Fatal("no expandable details in sample")
 	}
 	before := appSectionContents(t, ctx)
-	if len(before) != 6 {
-		t.Fatalf("section count = %d, want 6", len(before))
+	if len(before) != 7 {
+		t.Fatalf("section count = %d, want 7", len(before))
 	}
 	beforeSettled := appFetch(t, ctx).Settled
 
@@ -1098,7 +1098,8 @@ func TestAppNoProjects(t *testing.T) {
 		t.Errorf("project replay nav links = %+v, want none", got)
 	}
 	wantEmpties := map[string][]string{
-		"needs":     {"Nothing is waiting for you. No anomalies."},
+		"needs":     {"Nothing is waiting for you."},
+		"anomalies": {"No anomalies."},
 		"tasks":     {"No open task."},
 		"units":     {"None", "None", "None", "None", "None"},
 		"sessions":  {"None"},
@@ -2253,6 +2254,7 @@ func TestAppMissingSectionsAreStale(t *testing.T) {
 			}
 		}},
 		{"projects is not an array", func(doc map[string]any) { doc["projects"] = "example/app" }},
+		{"missing anomalies", func(doc map[string]any) { delete(doc, "anomalies") }},
 		{"anomalies is null", func(doc map[string]any) { doc["anomalies"] = nil }},
 		{"stats is not an array", func(doc map[string]any) { doc["stats"] = map[string]any{} }},
 		{"finished missing", func(doc map[string]any) { delete(doc, "finished") }},

@@ -62,7 +62,7 @@ type homepageControlState struct {
 }
 
 // TestHomepageIntegrationWalkthrough exercises the whole served page with
-// walkthrough.json under an overridden browser time zone, covering all six
+// walkthrough.json under an overridden browser time zone, covering all seven
 // sections, task and board controls, lower sections, links/favicon, CSP and
 // layout, plus 5-second refresh preservation across open controls and focus.
 func TestHomepageIntegrationWalkthrough(t *testing.T) {
@@ -86,7 +86,7 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	}
 	settleAppFrames(t, ctx)
 
-	for _, id := range []string{"needs", "tasks", "units", "sessions", "decisions", "stats"} {
+	for _, id := range []string{"needs", "anomalies", "tasks", "units", "sessions", "decisions", "stats"} {
 		bodyText := strings.TrimSpace(queryText(t, ctx, "#"+id+" [data-section-body]"))
 		if bodyText == "" {
 			t.Errorf("section %s is empty", id)
@@ -100,15 +100,37 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	if n := countNodes(t, ctx, "#units article.unit-card"); n != 7 {
 		t.Errorf("unit cards = %d, want 7", n)
 	}
-	if n := countNodes(t, ctx, "main > section > h2"); n != 6 {
-		t.Errorf("section headings = %d, want 6", n)
+	if n := countNodes(t, ctx, "main > section > h2"); n != 7 {
+		t.Errorf("section headings = %d, want 7", n)
 	}
 	if n := countNodes(t, ctx, "#needs .waiting-item"); n != 1 {
 		t.Errorf("waiting cards = %d, want 1", n)
 	}
-	if n := countNodes(t, ctx, "#needs .anomaly"); n != 1 {
-		t.Errorf("anomaly cards = %d, want 1", n)
+	if n := countNodes(t, ctx, "#needs .anomaly"); n != 0 {
+		t.Errorf("#needs anomaly cards = %d, want 0", n)
 	}
+	if n := countNodes(t, ctx, "#anomalies .anomaly"); n != 1 {
+		t.Errorf("#anomalies anomaly cards = %d, want 1", n)
+	}
+	anomalyCard := `#anomalies .anomaly[data-id="3"]`
+	for _, want := range []string{
+		"example/app", "Anomaly: issue not recorded",
+		"issue example/app#57 (Add CSV export) is open and has no recorded item",
+		"Active, handled by session", "No item", "architect", "discovered 1 hour ago",
+	} {
+		assertContains(t, queryText(t, ctx, anomalyCard), want, "Agent anomalies card")
+	}
+	if got := attrTexts(t, ctx, anomalyCard+" dt"); !slices.Equal(got, []string{"Item", "Handled by", "Discovered"}) {
+		t.Errorf("Agent anomalies card labels = %v, want [Item Handled by Discovered]", got)
+	}
+	if got := queryText(t, ctx, anomalyCard+" .recipients"); got != "architect" {
+		t.Errorf("Agent anomalies card Handled by = %q, want architect", got)
+	}
+	if got := queryText(t, ctx, anomalyCard+" .agent-status"); got != "Active, handled by session" {
+		t.Errorf("Agent anomalies card status = %q, want Active, handled by session", got)
+	}
+	assertContains(t, queryText(t, ctx, "#anomalies .anomalies-note"),
+		"These anomalies are handled by agent sessions, not by you.", "Agent anomalies note")
 
 	// Task progress bar, all-unit expansion and the trailing root-unit row.
 	taskRow := `#tasks details[data-key="task:example/app:9"]`
@@ -598,7 +620,8 @@ func TestHomepageIntegrationUnknownProjectAndNoProjects(t *testing.T) {
 		waitAppState(t, ctx, "no-projects")
 		assertContains(t, queryStatusText(t, ctx), "No projects registered", "no-projects status")
 		wantEmpties := map[string][]string{
-			"needs":     {"Nothing is waiting for you. No anomalies."},
+			"needs":     {"Nothing is waiting for you."},
+			"anomalies": {"No anomalies."},
 			"tasks":     {"No open task."},
 			"units":     {"None", "None", "None", "None", "None"},
 			"sessions":  {"None"},
@@ -675,7 +698,7 @@ func TestHomepageIntegrationIncompleteModuleRecovery(t *testing.T) {
 	if got := pageLoads.Load(); got != 1 {
 		t.Errorf("page reloaded during incomplete recovery: load count = %d, want 1", got)
 	}
-	for _, id := range []string{"needs", "tasks", "units", "sessions", "decisions", "stats"} {
+	for _, id := range []string{"needs", "anomalies", "tasks", "units", "sessions", "decisions", "stats"} {
 		if got := strings.TrimSpace(queryText(t, ctx, "#"+id+" [data-section-body]")); got == "" {
 			t.Errorf("section %s did not recover after incomplete state", id)
 		}
