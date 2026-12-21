@@ -59,6 +59,18 @@ const (
 	// unit with no work item started in its current lifecycle, whose active work
 	// items are all blocked from starting.
 	KindUnitStartDependencyGap Kind = "unit-start-dependency-gap"
+	// KindParallelismImbalance is a project with at least the configured number
+	// of ready units idle for the configured age while at most the configured
+	// number of units are in flight.
+	KindParallelismImbalance Kind = "parallelism-imbalance"
+	// KindSharedIdlePrerequisite is a prerequisite item with no work in progress
+	// that blocks at least the configured number of unfinished waiting units for
+	// the configured age.
+	KindSharedIdlePrerequisite Kind = "shared-idle-prerequisite"
+	// KindTaskCloseoutGate is an unfinished task whose direct units have all
+	// ended while at least the configured number of unfinished units wait only
+	// for the task to complete.
+	KindTaskCloseoutGate Kind = "task-closeout-gate"
 	// KindOverdue is an expected event that did not happen within its time
 	// limit.
 	KindOverdue Kind = "overdue"

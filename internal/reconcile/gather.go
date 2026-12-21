@@ -541,6 +541,10 @@ func (s *service) gatherOthers(tx *gorm.DB, in *judgeInput) error {
 		}
 	}
 
+	if err := s.gatherOtherChildren(tx, in, depIDs, known, ensureName); err != nil {
+		return err
+	}
+
 	var originRefs []ledger.ItemID
 	for _, origin := range in.Origins {
 		for _, id := range origin.Items {
@@ -576,6 +580,55 @@ func (s *service) gatherOthers(tx *gorm.DB, in *judgeInput) error {
 			return err
 		}
 		in.Events[id] = events
+	}
+	return nil
+}
+
+// gatherOtherChildren loads direct children of unfinished task and unit targets
+// referenced by dependencies in other projects. The same project's items are
+// already loaded in full.
+func (s *service) gatherOtherChildren(tx *gorm.DB, in *judgeInput, depIDs []ledger.ItemID, known map[ledger.ItemID]bool, ensureName func(external.ProjectID) error) error {
+	targets := make(map[ledger.ItemID]bool)
+	for _, id := range depIDs {
+		for _, dep := range in.Deps[id] {
+			if dep.On != 0 {
+				targets[dep.On] = true
+			}
+		}
+	}
+	ids := make([]ledger.ItemID, 0, len(targets))
+	for id := range targets {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		item, ok := in.Others[id]
+		if !ok || item.Project == in.Project.ID || item.Ended {
+			continue
+		}
+		if item.Kind != ledger.KindTask && item.Kind != ledger.KindUnit {
+			continue
+		}
+		if err := ensureName(item.Project); err != nil {
+			return err
+		}
+		children, err := s.ledger.List(tx, ledger.Filter{Project: item.Project, Parent: item.ID})
+		if err != nil {
+			return err
+		}
+		for _, child := range children {
+			if child.ID == 0 || known[child.ID] {
+				continue
+			}
+			known[child.ID] = true
+			if child.Project == in.Project.ID {
+				continue
+			}
+			in.Others[child.ID] = child
+			if nameErr := ensureName(child.Project); nameErr != nil {
+				return nameErr
+			}
+		}
 	}
 	return nil
 }

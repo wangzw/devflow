@@ -33,6 +33,9 @@ func judgeFlow(in judgeInput) judgement {
 	limits := judgeLimits(in, x)
 	found = append(found, limits.Found...)
 
+	advisories := judgeAdvisories(in, x)
+	found = append(found, advisories.Found...)
+
 	var frozen []candidateKey
 	frozen = append(frozen, timing.Frozen...)
 	frozen = append(frozen, order.Frozen...)
@@ -40,6 +43,7 @@ func judgeFlow(in judgeInput) judgement {
 	frozen = append(frozen, waits.Frozen...)
 	frozen = append(frozen, limits.Frozen...)
 	frozen = append(frozen, change.Frozen...)
+	frozen = append(frozen, advisories.Frozen...)
 
 	flowSortCandidates(found)
 	frozen = flowSortKeys(frozen)

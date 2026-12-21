@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -456,8 +457,20 @@ func TestGatherFields(t *testing.T) {
 	}
 
 	listCalls := gatherCallsByMethod(led.calls, "List")
-	if len(listCalls) != 1 || listCalls[0].Filter.Project != project.ID {
-		t.Errorf("List calls = %+v, want one for project 1", listCalls)
+	wantListFilters := []ledger.Filter{
+		{Project: 1},
+		{Project: 2, Parent: 22},
+		{Project: 2, Parent: 23},
+		{Project: 2, Parent: 25},
+		{Project: 3, Parent: 31},
+	}
+	if len(listCalls) != len(wantListFilters) {
+		t.Fatalf("List calls = %+v, want filters %+v", listCalls, wantListFilters)
+	}
+	for i, call := range listCalls {
+		if !reflect.DeepEqual(call.Filter, wantListFilters[i]) {
+			t.Errorf("List calls[%d] filter = %+v, want %+v", i, call.Filter, wantListFilters[i])
+		}
 	}
 	eventSinceCalls := gatherCallsByMethod(led.calls, "EventsSince")
 	if len(eventSinceCalls) != 1 || eventSinceCalls[0].Project != project.ID ||
@@ -1565,5 +1578,199 @@ func TestGatherUnitStartBlockedMergesExistingSpans(t *testing.T) {
 	if len(calls) != 3 || calls[0].Item != 80 || calls[1].Item != 81 || !calls[1].Since.Equal(existingAt) ||
 		calls[2].Item != 81 || !calls[2].Since.Equal(createdAt) {
 		t.Errorf("BlockedSpans calls = %+v, want existing 80/81 then historical 81", calls)
+	}
+}
+
+// TestGatherOtherProjectChildren checks that direct children of unfinished
+// cross-project task and unit dependency targets are loaded with their events.
+func TestGatherOtherProjectChildren(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 11, 2, 3, 4, 5, 0, time.UTC)
+	old := now.Add(-2 * time.Hour)
+	db, led, ext, svc := newGatherService(t, now)
+	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
+	other := external.Project{ID: 2, Name: "example/lib", Target: "main"}
+	third := external.Project{ID: 3, Name: "example/tool", Target: "main"}
+	ext.putProject(project)
+	ext.putProject(other)
+	ext.putProject(third)
+	ext.putFacts(project.ID, external.Facts{ReadAt: map[external.Source]time.Time{
+		external.SourceGitHub: now, external.SourceRemote: now, external.SourceClone: now,
+	}})
+
+	items := []ledger.Item{
+		{ID: 10, Project: 1, Kind: ledger.KindUnit, Title: "local waiter", Status: ledger.EventCreated},
+		{ID: 11, Project: 1, Kind: ledger.KindUnit, Title: "local target", Status: ledger.EventCreated},
+		{ID: 20, Project: 2, Kind: ledger.KindTask, Title: "other task", Status: ledger.EventCreated},
+		{ID: 21, Project: 2, Kind: ledger.KindUnit, Parent: 20, Title: "other landed unit", Status: ledger.EventLanded, Ended: true, EndedAt: old},
+		{ID: 22, Project: 2, Kind: ledger.KindUnit, Parent: 20, Title: "other open unit", Status: ledger.EventCreated},
+		{ID: 23, Project: 2, Kind: ledger.KindWorkItem, Parent: 22, Title: "unreferenced grandchild", Status: ledger.EventCreated},
+		{ID: 30, Project: 2, Kind: ledger.KindUnit, Title: "other unit", Status: ledger.EventCreated},
+		{ID: 31, Project: 2, Kind: ledger.KindWorkItem, Parent: 30, Title: "other work started", Status: ledger.EventStarted},
+		{ID: 32, Project: 2, Kind: ledger.KindWorkItem, Parent: 30, Title: "other work created", Status: ledger.EventCreated},
+		{ID: 40, Project: 2, Kind: ledger.KindWorkItem, Parent: 41, Title: "other work target", Status: ledger.EventCreated},
+		{ID: 41, Project: 2, Kind: ledger.KindUnit, Title: "parent of work target", Status: ledger.EventCreated},
+		{ID: 42, Project: 2, Kind: ledger.KindWorkItem, Parent: 41, Title: "unreferenced sibling", Status: ledger.EventCreated},
+		{ID: 50, Project: 2, Kind: ledger.KindTask, Title: "other ended task", Status: ledger.EventCompleted, Ended: true, EndedAt: old},
+		{ID: 51, Project: 2, Kind: ledger.KindUnit, Parent: 50, Title: "child of ended task", Status: ledger.EventLanded, Ended: true, EndedAt: old},
+		{ID: 60, Project: 3, Kind: ledger.KindTask, Title: "third task", Status: ledger.EventCreated},
+	}
+	for _, item := range items {
+		led.putItem(item)
+	}
+	led.putEvents(10, ledger.EventRecord{ID: 1, Item: 10, Event: ledger.EventCreated, At: old})
+	led.putEvents(11, ledger.EventRecord{ID: 2, Item: 11, Event: ledger.EventCreated, At: old})
+	var eventID ledger.EventID = 10
+	eventFor := func(id ledger.ItemID, event ledger.Event) {
+		eventID++
+		led.putEvents(id, ledger.EventRecord{ID: eventID, Item: id, Event: event, At: old})
+	}
+	eventFor(20, ledger.EventCreated)
+	eventFor(21, ledger.EventLanded)
+	eventFor(22, ledger.EventCreated)
+	eventFor(23, ledger.EventCreated)
+	eventFor(30, ledger.EventCreated)
+	eventFor(31, ledger.EventStarted)
+	eventFor(32, ledger.EventCreated)
+	eventFor(40, ledger.EventCreated)
+	eventFor(41, ledger.EventCreated)
+	eventFor(42, ledger.EventCreated)
+	eventFor(50, ledger.EventCompleted)
+	eventFor(51, ledger.EventLanded)
+	eventFor(60, ledger.EventCreated)
+
+	led.putDeps(10,
+		ledger.Dependency{On: 20, Until: ledger.EventCompleted, Blocks: ledger.StepStart},
+		ledger.Dependency{On: 20, Until: ledger.EventStarted, Blocks: ledger.StepStart},
+		ledger.Dependency{On: 30, Until: ledger.EventLanded, Blocks: ledger.StepStart},
+		ledger.Dependency{On: 40, Until: ledger.EventCompleted, Blocks: ledger.StepStart},
+		ledger.Dependency{On: 50, Until: ledger.EventCompleted, Blocks: ledger.StepStart},
+		ledger.Dependency{On: 60, Until: ledger.EventCompleted, Blocks: ledger.StepStart},
+	)
+	led.putDeps(11, ledger.Dependency{On: 11, Until: ledger.EventCompleted, Blocks: ledger.StepStart})
+
+	in, _, tx := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now})
+	wantOthers := []ledger.ItemID{20, 21, 22, 30, 31, 32, 40, 41, 50, 60}
+	var gotOthers []ledger.ItemID
+	for id := range in.Others {
+		gotOthers = append(gotOthers, id)
+	}
+	slices.Sort(gotOthers)
+	if !slices.Equal(gotOthers, wantOthers) {
+		t.Errorf("Others = %v, want %v", gotOthers, wantOthers)
+	}
+	for _, id := range wantOthers {
+		if _, ok := in.Others[id]; !ok {
+			t.Errorf("Others missing %d", id)
+		}
+		if len(in.Events[id]) != 1 {
+			t.Errorf("Events[%d] = %+v, want one loaded event", id, in.Events[id])
+		}
+	}
+	for _, id := range []ledger.ItemID{23, 42, 51} {
+		if _, ok := in.Others[id]; ok {
+			t.Errorf("Others unexpectedly includes unreferenced item %d", id)
+		}
+		if len(in.Events[id]) != 0 {
+			t.Errorf("Events[%d] = %+v, want none for unreferenced item", id, in.Events[id])
+		}
+	}
+	if want := map[external.ProjectID]string{2: "example/lib", 3: "example/tool"}; !reflect.DeepEqual(in.Names, want) {
+		t.Errorf("Names = %v, want %v", in.Names, want)
+	}
+	var listFilters []ledger.Filter
+	for _, call := range gatherCallsByMethod(led.calls, "List") {
+		listFilters = append(listFilters, call.Filter)
+	}
+	wantFilters := []ledger.Filter{
+		{Project: 1},
+		{Project: 2, Parent: 20},
+		{Project: 2, Parent: 30},
+		{Project: 3, Parent: 60},
+	}
+	if !reflect.DeepEqual(listFilters, wantFilters) {
+		t.Errorf("List filters = %+v, want %+v", listFilters, wantFilters)
+	}
+	gatherAssertSameTx(t, tx, led, ext)
+}
+
+type gatherOtherChildrenFailLedger struct {
+	*fakeLedger
+	err error
+}
+
+func (l *gatherOtherChildrenFailLedger) List(tx *gorm.DB, filter ledger.Filter) ([]ledger.Item, error) {
+	if filter.Parent != 0 {
+		return nil, l.err
+	}
+	return l.fakeLedger.List(tx, filter)
+}
+
+// TestGatherOtherProjectChildrenError checks a child lookup failure fails gather.
+func TestGatherOtherProjectChildrenError(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 11, 3, 4, 5, 6, 0, time.UTC)
+	sentinel := errors.New("child list failure")
+	db, led, ext, svc := newGatherService(t, now)
+	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
+	other := external.Project{ID: 2, Name: "example/lib", Target: "main"}
+	ext.putProject(project)
+	ext.putProject(other)
+	ext.putFacts(project.ID, external.Facts{ReadAt: map[external.Source]time.Time{
+		external.SourceGitHub: now, external.SourceRemote: now, external.SourceClone: now,
+	}})
+	led.putItem(ledger.Item{ID: 10, Project: 1, Kind: ledger.KindUnit, Status: ledger.EventCreated})
+	led.putItem(ledger.Item{ID: 20, Project: 2, Kind: ledger.KindTask, Status: ledger.EventCreated})
+	led.putEvents(10, ledger.EventRecord{ID: 1, Item: 10, Event: ledger.EventCreated, At: now})
+	led.putDeps(10, ledger.Dependency{On: 20, Until: ledger.EventCompleted, Blocks: ledger.StepStart})
+	svc.ledger = &gatherOtherChildrenFailLedger{fakeLedger: led, err: sentinel}
+	if _, _, err := gatherTry(t, db, svc, gatherRequest{Project: project, Now: now}); !errors.Is(err, sentinel) {
+		t.Fatalf("gather error = %v, want %v", err, sentinel)
+	}
+}
+
+// TestGatherOtherProjectTaskCloseoutInput checks a gathered cross-project task
+// snapshot feeds the task-closeout advisory.
+func TestGatherOtherProjectTaskCloseoutInput(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 11, 4, 5, 6, 7, 0, time.UTC)
+	old := now.Add(-2 * time.Hour)
+	db, led, ext, svc := newGatherService(t, now)
+	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
+	other := external.Project{ID: 2, Name: "example/lib", Target: "main"}
+	ext.putProject(project)
+	ext.putProject(other)
+	ext.putFacts(project.ID, external.Facts{ReadAt: map[external.Source]time.Time{
+		external.SourceGitHub: now, external.SourceRemote: now, external.SourceClone: now,
+	}})
+	led.putItem(ledger.Item{ID: 10, Project: 1, Kind: ledger.KindUnit, Title: "waiter one", Status: ledger.EventCreated})
+	led.putItem(ledger.Item{ID: 11, Project: 1, Kind: ledger.KindUnit, Title: "waiter two", Status: ledger.EventCreated})
+	led.putItem(ledger.Item{ID: 20, Project: 2, Kind: ledger.KindTask, Title: "other task", Status: ledger.EventCreated})
+	led.putItem(ledger.Item{ID: 21, Project: 2, Kind: ledger.KindUnit, Parent: 20, Title: "other landed", Status: ledger.EventLanded, Ended: true, EndedAt: now.Add(-2 * time.Hour)})
+	led.putItem(ledger.Item{ID: 22, Project: 2, Kind: ledger.KindUnit, Parent: 20, Title: "other completed", Status: ledger.EventCompleted, Ended: true, EndedAt: now.Add(-90 * time.Minute)})
+	led.putEvents(10, ledger.EventRecord{ID: 1, Item: 10, Event: ledger.EventCreated, At: old})
+	led.putEvents(11, ledger.EventRecord{ID: 2, Item: 11, Event: ledger.EventCreated, At: old})
+	led.putEvents(20, ledger.EventRecord{ID: 3, Item: 20, Event: ledger.EventCreated, At: old})
+	led.putEvents(21, ledger.EventRecord{ID: 4, Item: 21, Event: ledger.EventLanded, At: now.Add(-2 * time.Hour)})
+	led.putEvents(22, ledger.EventRecord{ID: 5, Item: 22, Event: ledger.EventCompleted, At: now.Add(-90 * time.Minute)})
+	for _, id := range []ledger.ItemID{10, 11} {
+		deps := []ledger.Dependency{{On: 20, Until: ledger.EventCompleted, Blocks: ledger.StepStart}}
+		led.putDeps(id, deps...)
+		led.putBlocking(id, &ledger.Blocking{Step: ledger.StepStart, Dependencies: deps, Since: old})
+	}
+	rulesValue := advisoryRules(advCloseoutDefault)
+	in, _, _ := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now, Rules: rulesValue})
+	j := judgeAdvisories(in, newJudgeIndex(in))
+	cand := advCandidateByKey(t, j, KindTaskCloseoutGate, "task/20")
+	if cand.Project != 1 || cand.Item != 0 {
+		t.Errorf("candidate = %+v, want local project-wide task-20 advisory", cand)
+	}
+	for _, want := range []string{"example/lib", "other task", "unit:21:4", "unit:22:5"} {
+		if !strings.Contains(cand.Text, want) && !strings.Contains(cand.Basis, want) {
+			t.Errorf("candidate missing %q: text %q basis %q", want, cand.Text, cand.Basis)
+		}
 	}
 }
