@@ -3,18 +3,27 @@ package rest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 )
 
 const (
-	defaultBaseURL        = "https://api.github.com"
-	defaultAPIVersion     = "2022-11-28"
-	defaultUserAgent      = "devflow"
-	defaultRequestTimeout = 20 * time.Second
-	defaultETagCapacity   = 512
+	// DefaultBaseURL is the GitHub REST API root used when Config.BaseURL is empty.
+	DefaultBaseURL = "https://api.github.com"
+	// DefaultAPIVersion is sent as X-GitHub-Api-Version when Config.APIVersion is empty.
+	DefaultAPIVersion = "2022-11-28"
+	// DefaultUserAgent is sent as User-Agent when Config.UserAgent is empty.
+	DefaultUserAgent = "devflow"
+	// DefaultRequestTimeout bounds one GitHub request when Config.RequestTimeout is not positive.
+	DefaultRequestTimeout = 20 * time.Second
+	// MaxResponseBodyBytes is the largest GitHub response body accepted.
+	MaxResponseBodyBytes = int64(64 << 20)
+	// MaxRedirects is the maximum number of redirects a request may follow.
+	MaxRedirects = 10
+
+	defaultETagCapacity = 512
 )
 
 // Config configures a GitHub client Factory.
@@ -23,7 +32,9 @@ type Config struct {
 	Owner string
 	// Repo is the repository name; required.
 	Repo string
-	// BaseURL is the GitHub REST root; empty uses https://api.github.com.
+	// BaseURL is the GitHub REST root; empty uses DefaultBaseURL. Only
+	// https://api.github.com with an optional path prefix and http or https
+	// loopback addresses are accepted.
 	BaseURL string
 	// Token is the bearer token used when TokenSource is nil.
 	Token string
@@ -85,9 +96,9 @@ func resolveConfig(cfg Config) (resolvedConfig, error) {
 	if repo == "" {
 		return resolvedConfig{}, errors.New("github: Repo is required")
 	}
-	baseURL, err := resolveBaseURL(cfg.BaseURL)
+	baseURL, err := ParseBaseURL(cfg.BaseURL)
 	if err != nil {
-		return resolvedConfig{}, err
+		return resolvedConfig{}, fmt.Errorf("github: invalid BaseURL: %w", err)
 	}
 	tokenSource := cfg.TokenSource
 	if tokenSource == nil {
@@ -99,15 +110,15 @@ func resolveConfig(cfg Config) (resolvedConfig, error) {
 	}
 	apiVersion := strings.TrimSpace(cfg.APIVersion)
 	if apiVersion == "" {
-		apiVersion = defaultAPIVersion
+		apiVersion = DefaultAPIVersion
 	}
 	userAgent := strings.TrimSpace(cfg.UserAgent)
 	if userAgent == "" {
-		userAgent = defaultUserAgent
+		userAgent = DefaultUserAgent
 	}
 	requestTimeout := cfg.RequestTimeout
 	if requestTimeout <= 0 {
-		requestTimeout = defaultRequestTimeout
+		requestTimeout = DefaultRequestTimeout
 	}
 	backoffMax := cfg.BackoffMax
 	if backoffMax <= 0 {
@@ -150,27 +161,6 @@ func resolveConfig(cfg Config) (resolvedConfig, error) {
 		etagCapacity:   etagCapacity,
 		recorder:       cfg.Recorder,
 	}, nil
-}
-
-func resolveBaseURL(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		raw = defaultBaseURL
-	}
-	raw = strings.TrimRight(raw, "/")
-	parsed, err := url.Parse(raw)
-	if err != nil ||
-		parsed.Opaque != "" ||
-		parsed.Host == "" ||
-		parsed.Hostname() == "" ||
-		(!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) ||
-		parsed.RawQuery != "" ||
-		parsed.Fragment != "" {
-		return "", errors.New("github: invalid BaseURL")
-	}
-	parsed.Path = strings.TrimRight(parsed.Path, "/")
-	parsed.RawPath = ""
-	return parsed.String(), nil
 }
 
 func defaultHTTPClient() *http.Client {
