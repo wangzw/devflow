@@ -49,6 +49,12 @@ const (
 	observeIntegrationTrainWildcardObserveMetrics = "train:\n  enabled: true\n  allowed-targets: [\"*\"]\n" +
 		"observe:\n  enabled: true\n  metrics: true\n"
 
+	observeIntegrationTrainReportTargets = "train:\n  enabled: true\n  allowed-targets: [\"main\", \"release\"]\n" +
+		"observe:\n  enabled: true\n"
+
+	observeIntegrationTrainReportMetrics = "train:\n  enabled: true\n  allowed-targets: [\"main\"]\n" +
+		"observe:\n  enabled: true\n  metrics: true\n"
+
 	observeIntegrationObserveJSONContentType    = "application/json; charset=utf-8"
 	observeIntegrationObserveMetricsContentType = "text/plain; version=0.0.4; charset=utf-8"
 	observeIntegrationObserveACCEPTMedia        = "application/vnd.devflow.observe+json"
@@ -508,6 +514,41 @@ func TestObserveIntegrationEnabledJSONRoutesWithoutMetrics(t *testing.T) {
 					t.Error("changes response has no X-Devflow-Observe-Cursor header")
 				}
 			}
+			if route.name == "report" {
+				var view observe.ReportView
+				if err := json.Unmarshal(res.body, &view); err != nil {
+					t.Fatalf("decode report view %s: %v", res.body, err)
+				}
+				if view.Schema != "devflow.observe.report/v1" ||
+					!view.From.Equal(startTestFixedTime.Add(-24*time.Hour)) ||
+					!view.To.Equal(startTestFixedTime) {
+					t.Errorf("empty report schema/bounds = %+v, want v1 and 24h window", view)
+				}
+				if len(view.Targets) != 1 || view.Targets[0].Target != "main" ||
+					len(view.Targets[0].Landed) != 0 || len(view.Targets[0].Voided) != 0 ||
+					len(view.Targets[0].Breakages) != 0 || view.Targets[0].Retries != 0 ||
+					view.Targets[0].UrgentInserts != 0 || view.Targets[0].Rates.FirstPass != nil {
+					t.Errorf("empty report targets = %+v, want one empty main target", view.Targets)
+				}
+				if len(view.Errors) != 0 || view.Total.Landed != 0 ||
+					view.Total.VoidedByReason == nil || len(view.Total.VoidedByReason) != 0 ||
+					view.Total.FirstPass != nil {
+					t.Errorf("empty report totals/errors = %+v/%+v, want empty", view.Total, view.Errors)
+				}
+				if targets, ok := body["targets"].([]any); !ok || len(targets) != 1 {
+					t.Errorf("report targets = %#v, want one target", body["targets"])
+				}
+				if reportErrors, ok := body["errors"].([]any); !ok || len(reportErrors) != 0 {
+					t.Errorf("report errors = %#v, want empty array", body["errors"])
+				}
+				total, ok := body["total"].(map[string]any)
+				if !ok {
+					t.Fatalf("report total = %#v, want object", body["total"])
+				}
+				if voided, ok := total["voided_by_reason"].(map[string]any); !ok || len(voided) != 0 {
+					t.Errorf("report voided_by_reason = %#v, want empty object", total["voided_by_reason"])
+				}
+			}
 		})
 	}
 	if len(bodyByRoute) != len(routes) {
@@ -614,6 +655,100 @@ func observeIntegrationSeedTargetState(
 		ids = append(ids, id)
 	}
 	return ids
+}
+
+func observeIntegrationReportRepoKey(t *testing.T, dataDir, project string) string {
+	t.Helper()
+	conn := backupTestOpen(t, pathsOf(dataDir).Database, "busy_timeout(5000)")
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close report fixture database: %v", err)
+		}
+	}()
+	var id int64
+	if err := conn.QueryRow(`SELECT id FROM projects WHERE name = ?`, project).Scan(&id); err != nil {
+		t.Fatalf("look up project %s: %v", project, err)
+	}
+	return "project:" + strconv.FormatInt(id, 10)
+}
+
+func observeIntegrationSeedReportTarget(t *testing.T, dataDir, repo, target string) {
+	t.Helper()
+	head := "report-head-" + target
+	observeIntegrationExec(t, dataDir, `INSERT OR IGNORE INTO train_targets
+		(repo, target, target_head, next_base, last_landed_head, observed_at, updated)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		repo, target, head, head, head, startTestFixedTime.UTC(), startTestFixedTime.UTC())
+}
+
+type observeIntegrationReportSegmentSeed struct {
+	Repo        string
+	Target      string
+	Branch      string
+	Kind        string
+	Base        string
+	Head        string
+	Tag         string
+	RequestedBy string
+	State       string
+	AcceptedAt  time.Time
+	Ended       time.Time
+}
+
+func observeIntegrationInsertReportSegment(t *testing.T, dataDir string, seed observeIntegrationReportSegmentSeed) int64 {
+	t.Helper()
+	conn := backupTestOpen(t, pathsOf(dataDir).Database, "busy_timeout(5000)")
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close report segment database: %v", err)
+		}
+	}()
+	result, err := conn.Exec(`INSERT INTO train_segments
+		(repo, target, branch, kind, base, head, tag, requested_by, state, accepted_at, ended)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		seed.Repo, seed.Target, seed.Branch, seed.Kind, seed.Base, seed.Head, seed.Tag,
+		seed.RequestedBy, seed.State, seed.AcceptedAt.UTC(), seed.Ended.UTC())
+	if err != nil {
+		t.Fatalf("insert report segment %s: %v", seed.Branch, err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		t.Fatalf("report segment %s id: %v", seed.Branch, err)
+	}
+	return id
+}
+
+func observeIntegrationInsertReportRun(
+	t *testing.T, dataDir, repo string, segmentID, githubRunID int64,
+	verdict string, started, ended time.Time,
+) {
+	t.Helper()
+	observeIntegrationExec(t, dataDir, `INSERT INTO train_runs
+		(repo, segment_id, github_run_id, run_attempt, verdict, started, ended)
+		VALUES (?, ?, ?, 1, ?, ?, ?)`,
+		repo, segmentID, githubRunID, verdict, started.UTC(), ended.UTC())
+}
+
+func observeIntegrationInsertReportEvent(
+	t *testing.T, dataDir, repo, target, eventType string, at time.Time, payload map[string]any,
+) {
+	t.Helper()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("encode report event %s payload: %v", eventType, err)
+	}
+	observeIntegrationExec(t, dataDir, `INSERT INTO train_events (repo, target, at, type, payload)
+		VALUES (?, ?, ?, ?, ?)`, repo, target, at.UTC(), eventType, string(raw))
+}
+
+func observeIntegrationDecodeReportView(t *testing.T, res trainIntegrationResponse) observe.ReportView {
+	t.Helper()
+	observeIntegrationAssertJSONSuccess(t, res, "devflow.observe.report/v1")
+	var view observe.ReportView
+	if err := json.Unmarshal(res.body, &view); err != nil {
+		t.Fatalf("decode report view %s: %v", res.body, err)
+	}
+	return view
 }
 
 func observeIntegrationDecodeFleetView(t *testing.T, res trainIntegrationResponse) observe.FleetView {
@@ -1011,6 +1146,476 @@ func TestObserveIntegrationViewsETagAndPartialFailures(t *testing.T) {
 	})
 }
 
+// TestObserveIntegrationReportViewsAndErrors checks the complete ReportView
+// projection, partial and total failures, validation errors and log redaction
+// through a real host and train service.
+func TestObserveIntegrationReportViewsAndErrors(t *testing.T) {
+	f := newTrainIntegrationFixture(t, observeIntegrationTrainReportTargets)
+	f.start()
+	f.registerProject(trainIntegrationAlpha)
+	f.registerProject(trainIntegrationBeta)
+	alphaRepo := observeIntegrationReportRepoKey(t, f.dataDir, trainIntegrationAlpha)
+	observeIntegrationSeedReportTarget(t, f.dataDir, alphaRepo, "main")
+
+	now := startTestFixedTime
+	seg1Accepted := now.Add(-10*time.Minute - 20*time.Second)
+	seg1Ended := now.Add(-10 * time.Minute)
+	seg1 := observeIntegrationInsertReportSegment(t, f.dataDir, observeIntegrationReportSegmentSeed{
+		Repo: alphaRepo, Target: "main", Branch: "train/main/report-landed-1", Kind: "segment",
+		Base: "base-alpha-1", Head: "head-alpha-1", Tag: "alpha-landed-1", RequestedBy: "tester-alpha",
+		State: "landed", AcceptedAt: seg1Accepted, Ended: seg1Ended,
+	})
+	seg2Accepted := now.Add(-5*time.Minute - 41*time.Second)
+	seg2Ended := now.Add(-5 * time.Minute)
+	seg2 := observeIntegrationInsertReportSegment(t, f.dataDir, observeIntegrationReportSegmentSeed{
+		Repo: alphaRepo, Target: "main", Branch: "train/main/report-landed-2", Kind: "urgent",
+		Base: "base-alpha-2", Head: "head-alpha-2", Tag: "alpha-landed-2", RequestedBy: "tester-alpha",
+		State: "landed", AcceptedAt: seg2Accepted, Ended: seg2Ended,
+	})
+	seg3 := observeIntegrationInsertReportSegment(t, f.dataDir, observeIntegrationReportSegmentSeed{
+		Repo: alphaRepo, Target: "main", Branch: "train/main/report-voided", Kind: "segment",
+		Base: "base-alpha-3", Head: "head-alpha-3", Tag: "alpha-voided-1", RequestedBy: "tester-alpha",
+		State: "voided", AcceptedAt: now.Add(-20 * time.Minute), Ended: now.Add(-15 * time.Minute),
+	})
+	observeIntegrationInsertReportRun(t, f.dataDir, alphaRepo, seg1, 7001, "passed",
+		seg1Ended.Add(-15*time.Second), seg1Ended.Add(-10*time.Second))
+	observeIntegrationInsertReportRun(t, f.dataDir, alphaRepo, seg2, 7002, "failed",
+		seg2Ended.Add(-20*time.Second), seg2Ended.Add(-10*time.Second))
+
+	observeIntegrationInsertReportEvent(t, f.dataDir, alphaRepo, "main", "segment_accepted", seg1Accepted,
+		map[string]any{"segment_id": seg1, "kind": "segment"})
+	observeIntegrationInsertReportEvent(t, f.dataDir, alphaRepo, "main", "segment_accepted", seg2Accepted,
+		map[string]any{"segment_id": seg2, "kind": "urgent"})
+	observeIntegrationInsertReportEvent(t, f.dataDir, alphaRepo, "main", "segment_retry_requested", now.Add(-4*time.Minute),
+		map[string]any{"segment_id": seg3, "requested_by": "tester-alpha"})
+	observeIntegrationInsertReportEvent(t, f.dataDir, alphaRepo, "main", "segment_voided", now.Add(-15*time.Minute),
+		map[string]any{"segment_id": seg3, "reason": "cancelled", "reason_detail": "cancelled by test", "by": "tester-alpha"})
+	closedSince := now.Add(-40 * time.Minute)
+	observeIntegrationInsertReportEvent(t, f.dataDir, alphaRepo, "main", "target_breakage_opened", closedSince,
+		map[string]any{"since": closedSince, "failing": []any{}})
+	observeIntegrationInsertReportEvent(t, f.dataDir, alphaRepo, "main", "target_breakage_closed", now.Add(-20*time.Minute),
+		map[string]any{"since": closedSince, "closed_at": now.Add(-20 * time.Minute), "failing": []any{}})
+	openSince := now.Add(-30 * time.Minute)
+	observeIntegrationInsertReportEvent(t, f.dataDir, alphaRepo, "main", "target_breakage_opened", openSince,
+		map[string]any{"since": openSince, "failing": []any{}})
+
+	accept := map[string]string{"Accept": observeIntegrationObserveACCEPTMedia + "; version=1"}
+	base := "/api/v1/observe/report?project=" + trainIntegrationAlpha
+
+	allRes := f.request(http.MethodGet, base, accept, nil)
+	view := observeIntegrationDecodeReportView(t, allRes)
+	if len(view.Targets) != 1 || view.Targets[0].Target != "main" {
+		t.Fatalf("cross-target report targets = %+v, want only main", view.Targets)
+	}
+	if len(view.Errors) != 1 || view.Errors[0].Target != "release" || strings.TrimSpace(view.Errors[0].Cause) == "" {
+		t.Fatalf("cross-target report errors = %+v, want sanitized release failure", view.Errors)
+	}
+	if strings.Contains(strings.ToLower(view.Errors[0].Cause), "http") ||
+		strings.Contains(view.Errors[0].Cause, "secret") {
+		t.Errorf("report error cause leaks details: %q", view.Errors[0].Cause)
+	}
+	if !view.From.Equal(now.Add(-24*time.Hour)) || !view.To.Equal(now) {
+		t.Errorf("report bounds = %v/%v, want %v/%v", view.From, view.To, now.Add(-24*time.Hour), now)
+	}
+	target := view.Targets[0]
+	if len(target.Landed) != 2 || target.Landed[0].SegmentID != seg2 || target.Landed[0].DurationSeconds != 41 ||
+		target.Landed[0].Tag != "alpha-landed-2" ||
+		target.Landed[1].SegmentID != seg1 || target.Landed[1].DurationSeconds != 20 ||
+		target.Landed[1].Tag != "alpha-landed-1" {
+		t.Errorf("landed = %+v, want seg %d then %d with durations 41/20", target.Landed, seg2, seg1)
+	}
+	if len(target.Voided) != 1 || target.Voided[0].SegmentID != seg3 ||
+		target.Voided[0].Reason != "cancelled" || target.Voided[0].Tag != "alpha-voided-1" ||
+		target.Voided[0].ReasonDetail != "cancelled by test" {
+		t.Errorf("voided = %+v, want cancelled seg %d", target.Voided, seg3)
+	}
+	if target.Checks.Runs != 2 || target.Checks.Passed != 1 || target.Checks.Failed != 1 ||
+		target.Checks.MedianRunSeconds != 7 {
+		t.Errorf("checks = %+v, want runs 2 passed 1 failed 1 median 7", target.Checks)
+	}
+	if target.Rates.FirstPass == nil || *target.Rates.FirstPass != 0.5 ||
+		target.Rates.FirstPassNumerator != 1 || target.Rates.FirstPassDenominator != 2 ||
+		target.Rates.MedianTimeToLandSeconds != 30 {
+		t.Errorf("rates = %+v, want 0.5 (1/2) and median 30", target.Rates)
+	}
+	if len(target.Breakages) != 2 {
+		t.Fatalf("breakages = %+v, want one closed and one open", target.Breakages)
+	}
+	closedCount := 0
+	for _, breakage := range target.Breakages {
+		if breakage.ClosedAt != nil {
+			closedCount++
+		}
+		if len(breakage.Failing) == 0 || strings.TrimSpace(string(breakage.Failing)) != "[]" {
+			t.Errorf("breakage failing = %s, want []", breakage.Failing)
+		}
+	}
+	if closedCount != 1 {
+		t.Errorf("closed breakages = %d, want 1 in %+v", closedCount, target.Breakages)
+	}
+	if target.Retries != 1 || target.UrgentInserts != 1 {
+		t.Errorf("retries/urgent = %d/%d, want 1/1", target.Retries, target.UrgentInserts)
+	}
+	var performance map[string]any
+	if err := json.Unmarshal(target.Performance, &performance); err != nil {
+		t.Fatalf("performance raw JSON %s: %v", target.Performance, err)
+	}
+	if histograms, ok := performance["histograms"].([]any); !ok || len(histograms) == 0 {
+		t.Errorf("performance = %s, want histograms array", target.Performance)
+	}
+	var hasMore map[string]any
+	if err := json.Unmarshal(target.HasMore, &hasMore); err != nil {
+		t.Fatalf("has_more raw JSON %s: %v", target.HasMore, err)
+	}
+	for _, key := range []string{"landed", "voided", "breakages"} {
+		if hasMore[key] != false {
+			t.Errorf("has_more[%q] = %v, want false", key, hasMore[key])
+		}
+	}
+	if view.Total.Landed != 2 || view.Total.VoidedByReason["cancelled"] != 1 || len(view.Total.VoidedByReason) != 1 ||
+		view.Total.CheckRuns != 2 || view.Total.CheckPassed != 1 || view.Total.CheckFailed != 1 ||
+		view.Total.FirstPass == nil || *view.Total.FirstPass != 0.5 ||
+		view.Total.FirstPassNumerator != 1 || view.Total.FirstPassDenominator != 2 ||
+		view.Total.MedianTimeToLandSeconds != 30 || view.Total.OpenBreakages != 1 ||
+		view.Total.BreakageSeconds != 1200 || view.Total.Retries != 1 || view.Total.UrgentInserts != 1 {
+		t.Errorf("totals = %+v, want complete aggregate", view.Total)
+	}
+
+	foundTargetLog := false
+	for _, record := range startTestLogRecords(t, f.dataDir) {
+		msg, _ := record["msg"].(string)
+		if msg != "observe.report_target_failed" {
+			continue
+		}
+		if record["target"] != "release" {
+			continue
+		}
+		cause, _ := record["cause"].(string)
+		if strings.TrimSpace(cause) == "" || strings.Contains(cause, "http") {
+			t.Errorf("observe.report_target_failed cause = %q, want sanitized text", cause)
+		}
+		foundTargetLog = true
+	}
+	if !foundTargetLog {
+		t.Errorf("log lacks observe.report_target_failed for release: %s", f.logText())
+	}
+
+	t.Run("single target main success", func(t *testing.T) {
+		res := f.request(http.MethodGet, base+"&target=main", accept, nil)
+		view := observeIntegrationDecodeReportView(t, res)
+		if len(view.Targets) != 1 || view.Targets[0].Target != "main" ||
+			len(view.Errors) != 0 || view.Total.Landed != 2 {
+			t.Errorf("single-target report = %+v, want main with two landed and no errors", view)
+		}
+	})
+
+	t.Run("single target failure returns mapped apperr", func(t *testing.T) {
+		res := f.request(http.MethodGet, base+"&target=release", accept, nil)
+		observeIntegrationAssertProblem(t, res, apperr.NotFound, http.StatusNotFound)
+	})
+
+	t.Run("target project and accept validation", func(t *testing.T) {
+		res := f.request(http.MethodGet, base+"&target=missing", accept, nil)
+		observeIntegrationAssertProblem(t, res, apperr.InvalidArgument, http.StatusBadRequest)
+		res = f.request(http.MethodGet, "/api/v1/observe/report?project=acme/missing", accept, nil)
+		observeIntegrationAssertProblem(t, res, apperr.UnknownProject, http.StatusNotFound)
+		res = f.request(http.MethodGet, base, map[string]string{
+			"Accept": observeIntegrationObserveACCEPTMedia + "; version=2",
+		}, nil)
+		body := observeIntegrationAssertProblem(t, res, apperr.InvalidArgument, http.StatusBadRequest)
+		if !strings.Contains(body.Detail, "unsupported observe API version") {
+			t.Errorf("accept detail = %q, want unsupported observe API version", body.Detail)
+		}
+	})
+
+	t.Run("since validation and explicit window", func(t *testing.T) {
+		for _, suffix := range []string{
+			"&since=bad",
+			"&since=" + now.Add(-30*24*time.Hour-time.Second).Format(time.RFC3339Nano),
+			"&since=" + now.Add(time.Second).Format(time.RFC3339Nano),
+		} {
+			res := f.request(http.MethodGet, base+suffix, accept, nil)
+			observeIntegrationAssertProblem(t, res, apperr.InvalidArgument, http.StatusBadRequest)
+		}
+		explicit := now.Add(-time.Hour)
+		res := f.request(http.MethodGet, base+"&target=main&since="+explicit.Format(time.RFC3339Nano), accept, nil)
+		view := observeIntegrationDecodeReportView(t, res)
+		if !view.From.Equal(explicit) || !view.To.Equal(now) {
+			t.Errorf("explicit since bounds = %v/%v, want %v/%v", view.From, view.To, explicit, now)
+		}
+	})
+
+	t.Run("all target failures map to external unavailable", func(t *testing.T) {
+		betaRepo := observeIntegrationReportRepoKey(t, f.dataDir, trainIntegrationBeta)
+		observeIntegrationSeedReportTarget(t, f.dataDir, betaRepo, "main")
+		observeIntegrationSeedReportTarget(t, f.dataDir, betaRepo, "release")
+		observeIntegrationExec(t, f.dataDir,
+			`UPDATE train_targets SET invalid_at = ?, updated = ? WHERE repo = ?`,
+			now.UTC(), now.UTC(), betaRepo)
+		res := f.request(http.MethodGet, "/api/v1/observe/report?project="+trainIntegrationBeta, accept, nil)
+		observeIntegrationAssertProblem(t, res, apperr.ExternalUnavailable, http.StatusBadGateway)
+	})
+
+	t.Run("target with empty report data", func(t *testing.T) {
+		empty := newTrainIntegrationFixture(t, observeIntegrationTrainObserveEnabled)
+		empty.start()
+		empty.registerProject(trainIntegrationAlpha)
+		repo := observeIntegrationReportRepoKey(t, empty.dataDir, trainIntegrationAlpha)
+		observeIntegrationSeedReportTarget(t, empty.dataDir, repo, "main")
+		res := empty.request(http.MethodGet, "/api/v1/observe/report?project="+trainIntegrationAlpha+"&target=main", accept, nil)
+		view := observeIntegrationDecodeReportView(t, res)
+		if !view.From.Equal(now.Add(-24*time.Hour)) || !view.To.Equal(now) ||
+			len(view.Targets) != 1 || view.Targets[0].Target != "main" ||
+			len(view.Targets[0].Landed) != 0 || len(view.Targets[0].Voided) != 0 ||
+			len(view.Targets[0].Breakages) != 0 || view.Targets[0].Rates.FirstPass != nil ||
+			len(view.Errors) != 0 || view.Total.Landed != 0 || len(view.Total.VoidedByReason) != 0 ||
+			view.Total.FirstPass != nil {
+			t.Errorf("empty-target report = %+v, want empty main target and totals", view)
+		}
+	})
+}
+
+// TestObserveIntegrationReportMetricsAndIsolation checks report gauges in the
+// Prometheus text output, project/target labels, invalid histogram logs and
+// two-project isolation through a real host and train service.
+func TestObserveIntegrationReportMetricsAndIsolation(t *testing.T) {
+	f := newTrainIntegrationFixture(t, observeIntegrationTrainReportMetrics)
+	f.start()
+	f.registerProject(trainIntegrationAlpha)
+	f.registerProject(trainIntegrationBeta)
+	alphaRepo := observeIntegrationReportRepoKey(t, f.dataDir, trainIntegrationAlpha)
+	betaRepo := observeIntegrationReportRepoKey(t, f.dataDir, trainIntegrationBeta)
+	now := startTestFixedTime
+
+	observeIntegrationSeedReportTarget(t, f.dataDir, alphaRepo, "main")
+	alphaSeg1 := observeIntegrationInsertReportSegment(t, f.dataDir, observeIntegrationReportSegmentSeed{
+		Repo: alphaRepo, Target: "main", Branch: "train/main/metrics-landed-1", Kind: "segment",
+		Base: "base-alpha-m1", Head: "head-alpha-m1", Tag: "alpha-landed-1", RequestedBy: "tester-alpha",
+		State: "landed", AcceptedAt: now.Add(-10*time.Minute - 20*time.Second), Ended: now.Add(-10 * time.Minute),
+	})
+	alphaSeg2 := observeIntegrationInsertReportSegment(t, f.dataDir, observeIntegrationReportSegmentSeed{
+		Repo: alphaRepo, Target: "main", Branch: "train/main/metrics-landed-2", Kind: "segment",
+		Base: "base-alpha-m2", Head: "head-alpha-m2", Tag: "alpha-landed-2", RequestedBy: "tester-alpha",
+		State: "landed", AcceptedAt: now.Add(-5*time.Minute - 41*time.Second), Ended: now.Add(-5 * time.Minute),
+	})
+	alphaVoided := observeIntegrationInsertReportSegment(t, f.dataDir, observeIntegrationReportSegmentSeed{
+		Repo: alphaRepo, Target: "main", Branch: "train/main/metrics-voided", Kind: "segment",
+		Base: "base-alpha-m3", Head: "head-alpha-m3", Tag: "alpha-voided-1", RequestedBy: "tester-alpha",
+		State: "voided", AcceptedAt: now.Add(-20 * time.Minute), Ended: now.Add(-15 * time.Minute),
+	})
+	observeIntegrationInsertReportRun(t, f.dataDir, alphaRepo, alphaSeg1, 7101, "passed",
+		now.Add(-10*time.Minute-15*time.Second), now.Add(-10*time.Minute-10*time.Second))
+	observeIntegrationInsertReportRun(t, f.dataDir, alphaRepo, alphaSeg2, 7102, "failed",
+		now.Add(-5*time.Minute-20*time.Second), now.Add(-5*time.Minute-10*time.Second))
+	observeIntegrationInsertReportEvent(t, f.dataDir, alphaRepo, "main", "segment_accepted", now.Add(-11*time.Minute),
+		map[string]any{"segment_id": alphaSeg1, "kind": "segment"})
+	observeIntegrationInsertReportEvent(t, f.dataDir, alphaRepo, "main", "segment_accepted", now.Add(-6*time.Minute),
+		map[string]any{"segment_id": alphaSeg2, "kind": "urgent"})
+	observeIntegrationInsertReportEvent(t, f.dataDir, alphaRepo, "main", "segment_retry_requested", now.Add(-4*time.Minute),
+		map[string]any{"segment_id": alphaVoided, "requested_by": "tester-alpha"})
+	observeIntegrationInsertReportEvent(t, f.dataDir, alphaRepo, "main", "segment_voided", now.Add(-15*time.Minute),
+		map[string]any{"segment_id": alphaVoided, "reason": "cancelled", "reason_detail": "by test", "by": "tester-alpha"})
+
+	observeIntegrationSeedReportTarget(t, f.dataDir, betaRepo, "main")
+	betaSeg := observeIntegrationInsertReportSegment(t, f.dataDir, observeIntegrationReportSegmentSeed{
+		Repo: betaRepo, Target: "main", Branch: "train/main/metrics-landed", Kind: "segment",
+		Base: "base-beta-m1", Head: "head-beta-m1", Tag: "beta-landed-1", RequestedBy: "tester-beta",
+		State: "landed", AcceptedAt: now.Add(-2*time.Minute - 100*time.Second), Ended: now.Add(-2 * time.Minute),
+	})
+	observeIntegrationInsertReportRun(t, f.dataDir, betaRepo, betaSeg, 7201, "passed",
+		now.Add(-2*time.Minute-10*time.Second), now.Add(-2*time.Minute-5*time.Second))
+	observeIntegrationInsertReportEvent(t, f.dataDir, betaRepo, "main", "segment_voided", now.Add(-3*time.Minute),
+		map[string]any{"segment_id": betaSeg + 1, "reason": "timeout", "reason_detail": "timed out", "by": "tester-beta"})
+
+	t.Run("alpha project metrics text and validation logs", func(t *testing.T) {
+		res := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+trainIntegrationAlpha, nil, nil)
+		body := observeIntegrationAssertMetricsSuccess(t, res)
+		for _, want := range []string{
+			"# TYPE devflow_first_pass_ratio gauge",
+			`devflow_first_pass_ratio{project="acme/alpha",target="main"} 0.5`,
+			`devflow_time_to_land_seconds{project="acme/alpha",target="main"} 30`,
+			`devflow_landed_30d{project="acme/alpha",target="main"} 2`,
+			`devflow_voided_30d{project="acme/alpha",reason="cancelled",target="main"} 1`,
+			`devflow_check_runs_30d{project="acme/alpha",result="passed",target="main"} 1`,
+			`devflow_check_runs_30d{project="acme/alpha",result="failed",target="main"} 1`,
+			`devflow_check_runs_30d{project="acme/alpha",result="other",target="main"} 0`,
+			`devflow_retries_30d{project="acme/alpha",target="main"} 1`,
+			`devflow_urgent_inserts_30d{project="acme/alpha",target="main"} 1`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("metrics body missing %q:\n%s", want, body)
+			}
+		}
+		for _, line := range strings.Split(body, "\n") {
+			if !strings.HasPrefix(line, "devflow_") || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if !strings.Contains(line, `project="acme/alpha"`) {
+				t.Errorf("metrics sample lacks project label: %s", line)
+			}
+		}
+		for _, forbidden := range []string{trainIntegrationBeta, "merge_train", "devflow_observe_"} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("metrics body contains %q:\n%s", forbidden, body)
+			}
+		}
+		foundCollectLog := false
+		for _, record := range startTestLogRecords(t, f.dataDir) {
+			msg, _ := record["msg"].(string)
+			if msg != "observe.metrics_collect_failed" {
+				continue
+			}
+			if record["project"] != trainIntegrationAlpha || record["target"] != "main" {
+				continue
+			}
+			cause, _ := record["cause"].(string)
+			if strings.TrimSpace(cause) == "" || strings.Contains(cause, "http") {
+				t.Errorf("observe.metrics_collect_failed cause = %q, want sanitized text", cause)
+			}
+			foundCollectLog = true
+		}
+		if !foundCollectLog {
+			t.Errorf("log lacks sanitized observe.metrics_collect_failed for alpha: %s", f.logText())
+		}
+	})
+
+	t.Run("all projects and project filter isolate metrics", func(t *testing.T) {
+		all := f.request(http.MethodGet, "/api/v1/observe/metrics", nil, nil)
+		body := observeIntegrationAssertMetricsSuccess(t, all)
+		for _, want := range []string{
+			`devflow_landed_30d{project="acme/alpha",target="main"} 2`,
+			`devflow_landed_30d{project="acme/beta",target="main"} 1`,
+			`devflow_first_pass_ratio{project="acme/beta",target="main"} 1`,
+			`devflow_time_to_land_seconds{project="acme/beta",target="main"} 100`,
+			`devflow_voided_30d{project="acme/beta",reason="timeout",target="main"} 1`,
+			`devflow_check_runs_30d{project="acme/beta",result="passed",target="main"} 1`,
+			`devflow_check_runs_30d{project="acme/beta",result="failed",target="main"} 0`,
+			`devflow_check_runs_30d{project="acme/beta",result="other",target="main"} 0`,
+			`devflow_retries_30d{project="acme/beta",target="main"} 0`,
+			`devflow_urgent_inserts_30d{project="acme/beta",target="main"} 0`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("all-project metrics body missing %q:\n%s", want, body)
+			}
+		}
+		filtered := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+trainIntegrationBeta, nil, nil)
+		filteredBody := observeIntegrationAssertMetricsSuccess(t, filtered)
+		if !strings.Contains(filteredBody, `devflow_landed_30d{project="acme/beta",target="main"} 1`) {
+			t.Errorf("beta metrics body missing landed gauge:\n%s", filteredBody)
+		}
+		for _, forbidden := range []string{trainIntegrationAlpha, "merge_train", "devflow_observe_"} {
+			if strings.Contains(filteredBody, forbidden) {
+				t.Errorf("beta metrics body contains %q:\n%s", forbidden, filteredBody)
+			}
+		}
+	})
+
+	t.Run("report views stay isolated by project", func(t *testing.T) {
+		alphaRes := f.request(http.MethodGet, "/api/v1/observe/report?project="+trainIntegrationAlpha, nil, nil)
+		alpha := observeIntegrationDecodeReportView(t, alphaRes)
+		if len(alpha.Targets) != 1 || len(alpha.Targets[0].Landed) != 2 ||
+			alpha.Targets[0].Landed[0].Tag != "alpha-landed-2" ||
+			alpha.Targets[0].Landed[1].Tag != "alpha-landed-1" {
+			t.Errorf("alpha report landed = %+v, want alpha tags", alpha.Targets)
+		}
+		betaRes := f.request(http.MethodGet, "/api/v1/observe/report?project="+trainIntegrationBeta, nil, nil)
+		beta := observeIntegrationDecodeReportView(t, betaRes)
+		if len(beta.Targets) != 1 || len(beta.Targets[0].Landed) != 1 ||
+			beta.Targets[0].Landed[0].Tag != "beta-landed-1" ||
+			len(beta.Targets[0].Voided) != 1 || beta.Targets[0].Voided[0].Reason != "timeout" {
+			t.Errorf("beta report = %+v, want one beta landed and timeout voided", beta.Targets)
+		}
+		if strings.Contains(string(alphaRes.body), "beta-") || strings.Contains(string(betaRes.body), "alpha-") {
+			t.Error("report views leak state across projects")
+		}
+	})
+}
+
+// TestObserveIntegrationReportDefaultDisabledAndMetricsGate checks the
+// default-disabled baseline and the observe.enabled=true, metrics=false gate.
+func TestObserveIntegrationReportDefaultDisabledAndMetricsGate(t *testing.T) {
+	t.Run("default config has no observe report or metrics surface", func(t *testing.T) {
+		f := newTrainIntegrationFixtureWithSandbox(t, "", false)
+		f.start()
+		observeIntegrationAssertModulesAbsent(t, f.inst,
+			append([]string{observe.ModuleName, metrics.ModuleName}, allObservabilityModuleNames...)...)
+		observeIntegrationAssertMissingProvider[metrics.Recorder](t, f.inst, "Recorder")
+		observeIntegrationAssertMissingProvider[metrics.Reader](t, f.inst, "Reader")
+		observeIntegrationAssertMissingProvider[observability.MeterProvider](t, f.inst, "MeterProvider")
+		for _, path := range []string{
+			"/api/v1/observe/report",
+			"/api/v1/observe/report?project=" + trainIntegrationAlpha,
+			"/api/v1/observe/report?project=" + trainIntegrationAlpha + "&target=main",
+			"/api/v1/observe/metrics",
+			"/api/v1/observe/metrics?project=" + trainIntegrationAlpha,
+		} {
+			res := f.request(http.MethodGet, path, nil, nil)
+			if res.status != http.StatusNotFound {
+				t.Errorf("GET %s status = %d, want 404; body %s", path, res.status, res.body)
+			}
+		}
+		for _, record := range startTestLogRecords(t, f.dataDir) {
+			msg, _ := record["msg"].(string)
+			switch msg {
+			case "observe.metrics_collect_failed", "observe.report_target_failed", "observe.train_read_failed":
+				t.Errorf("default-disabled host logged observe activity: %v", record)
+			}
+		}
+		observeIntegrationAssertNoObserveExport(t, f)
+	})
+
+	t.Run("enabled without metrics serves report but disables metrics collection", func(t *testing.T) {
+		provider := newObserveIntegrationMeterProvider()
+		f := newTrainIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveEnabled, true)
+		clk := testclock.New(startTestFixedTime)
+		modules := func(c Config) []core.Module {
+			return append(DefaultModules(c, clk), observeIntegrationMeterProviderModule(provider))
+		}
+		observeIntegrationStartWithModules(t, f, clk, modules)
+		observeIntegrationAssertModulesPresent(t, f.inst, observe.ModuleName)
+		observeIntegrationAssertModulesAbsent(t, f.inst,
+			append([]string{metrics.ModuleName}, allObservabilityModuleNames...)...)
+		observeIntegrationAssertMissingProvider[metrics.Recorder](t, f.inst, "Recorder")
+		observeIntegrationAssertMissingProvider[metrics.Reader](t, f.inst, "Reader")
+		if got, err := core.Resolve[observability.MeterProvider](f.inst.registry); err != nil || got == nil {
+			t.Fatalf("Resolve test MeterProvider = %v, %v; want the test provider", got, err)
+		}
+		if snapshot := provider.snapshot(); len(snapshot.scopes) != 0 || len(snapshot.gauges) != 0 ||
+			len(snapshot.counters) != 0 || snapshot.registerCalls != 0 || snapshot.histogramCalls != 0 {
+			t.Errorf("MeterProvider was used while observe.metrics=false: %+v", snapshot)
+		}
+
+		f.registerProject(trainIntegrationAlpha)
+		repo := observeIntegrationReportRepoKey(t, f.dataDir, trainIntegrationAlpha)
+		observeIntegrationSeedReportTarget(t, f.dataDir, repo, "main")
+		reportRes := f.request(http.MethodGet, "/api/v1/observe/report?project="+trainIntegrationAlpha, nil, nil)
+		view := observeIntegrationDecodeReportView(t, reportRes)
+		if len(view.Targets) != 1 || view.Targets[0].Target != "main" || len(view.Errors) != 0 ||
+			view.Total.VoidedByReason == nil {
+			t.Errorf("report while metrics disabled = %+v, want one empty main target", view)
+		}
+		for _, path := range []string{
+			"/api/v1/observe/metrics?project=" + trainIntegrationAlpha,
+			"/api/v1/observe/metrics?project=" + trainIntegrationAlpha + "&target=main",
+		} {
+			res := f.request(http.MethodGet, path, nil, nil)
+			if res.status != http.StatusNotFound {
+				t.Errorf("GET %s status = %d, want 404 while metrics disabled; body %s", path, res.status, res.body)
+			}
+		}
+		if snapshot := provider.snapshot(); len(snapshot.scopes) != 0 || len(snapshot.gauges) != 0 ||
+			len(snapshot.counters) != 0 || snapshot.registerCalls != 0 || snapshot.histogramCalls != 0 {
+			t.Errorf("MeterProvider was used after report while metrics disabled: %+v", snapshot)
+		}
+		for _, record := range startTestLogRecords(t, f.dataDir) {
+			msg, _ := record["msg"].(string)
+			if msg == "observe.metrics_collect_failed" {
+				t.Errorf("metrics collection ran while metrics disabled: %v", record)
+			}
+		}
+	})
+}
+
 func TestObserveIntegrationMetricsDisabledNoOTelOrCollection(t *testing.T) {
 	provider := newObserveIntegrationMeterProvider()
 	f := newTrainIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveEnabled, false)
@@ -1114,6 +1719,14 @@ func TestObserveIntegrationEnabledWithMetrics(t *testing.T) {
 			{"/api/v1/observe/report?project=" + trainIntegrationAlpha, "devflow.observe.report/v1"},
 		} {
 			res := f.request(http.MethodGet, route.path, nil, nil)
+			if route.wantSchema == "devflow.observe.report/v1" {
+				view := observeIntegrationDecodeReportView(t, res)
+				if len(view.Targets) != 1 || view.Targets[0].Target != "main" ||
+					len(view.Errors) != 0 || view.Total.VoidedByReason == nil {
+					t.Errorf("metrics-enabled report = %+v, want one empty main target", view)
+				}
+				continue
+			}
 			observeIntegrationAssertJSONSuccess(t, res, route.wantSchema)
 		}
 
