@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 )
 
 // RedirectPolicy selects how one logical request treats redirect responses.
@@ -58,6 +59,36 @@ func clientWithoutRedirects(client *http.Client) *http.Client {
 	return &copied
 }
 
+// redirectStatusTransport records the last response status so a malformed
+// Location header, which net/http rejects before CheckRedirect runs, can still
+// be reported with its redirect status.
+type redirectStatusTransport struct {
+	base http.RoundTripper
+
+	mu     sync.Mutex
+	status int
+}
+
+func (t *redirectStatusTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if resp != nil {
+		t.mu.Lock()
+		t.status = resp.StatusCode
+		t.mu.Unlock()
+	}
+	return resp, err
+}
+
+func (t *redirectStatusTransport) lastStatus() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.status
+}
+
+func isLocationParseFailure(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "failed to parse Location header")
+}
+
 // followRedirects executes req under policy on a copy of client that disables
 // automatic redirect following. Redirect response bodies are drained and closed
 // within maxBodyBytes; the returned final response body stays open for the caller.
@@ -90,6 +121,11 @@ func followRedirects(ctx context.Context, client *http.Client, req redirectReque
 		maxBodyBytes = MaxResponseBodyBytes
 	}
 	client = clientWithoutRedirects(client)
+	statusTransport := &redirectStatusTransport{base: client.Transport}
+	if statusTransport.base == nil {
+		statusTransport.base = http.DefaultTransport
+	}
+	client.Transport = statusTransport
 	current := initial
 	headers := req.header.Clone()
 	stripAuth := false
@@ -109,6 +145,13 @@ func followRedirects(ctx context.Context, client *http.Client, req redirectReque
 		if err != nil {
 			if resp != nil && resp.Body != nil {
 				_ = resp.Body.Close()
+			}
+			if status := statusTransport.lastStatus(); status != 0 && isLocationParseFailure(err) {
+				return nil, scrubError(&Error{
+					Kind:    GitHub,
+					Status:  status,
+					Message: fmt.Sprintf("reading %s returned HTTP %d, %s", displayPath, status, "redirect URL is invalid"),
+				}, opts.token)
 			}
 			return nil, err
 		}

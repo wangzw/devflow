@@ -53,9 +53,11 @@ func (v *clientView) getPage(ctx context.Context, method string, pageURL *url.UR
 			}
 		}
 		timer := v.beginRequest(method)
-		resp, sendErr, retryable := v.sendHTTP(ctx, v.factory.httpClient, http.MethodGet, rawURL, nil, token, ifNone)
+		result := v.sendReadHTTP(ctx, rawURL, token, ifNone)
 		end := v.factory.now()
-		if sendErr != nil {
+		resp := result.response
+		if result.err != nil {
+			sendErr := result.err
 			if errors.Is(sendErr, context.Canceled) {
 				timer.finish(false, end)
 				v.factory.admission.recordAborted(probe)
@@ -76,6 +78,16 @@ func (v *clientView) getPage(ctx context.Context, method string, pageURL *url.UR
 				}
 				return pageResponse{}, classified
 			}
+			if result.redirectErr {
+				var apiErr *Error
+				if errors.As(sendErr, &apiErr) {
+					timer.finishOutcome(errorOutcome(apiErr, options), end)
+				} else {
+					timer.finish(false, end)
+				}
+				return pageResponse{}, sendErr
+			}
+			retryable := result.retryable
 			if resp.Status >= 200 && resp.Status < 300 {
 				timer.finish(false, end)
 				v.factory.admission.recordTransportError()

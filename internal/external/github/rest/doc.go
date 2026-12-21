@@ -9,4 +9,8 @@
 //
 // Credentials come from Config.TokenSource. Errors are redacted through the
 // package Redact helper using the shared "[masked]" placeholder.
+//
+// Ordinary reads use RedirectSameOrigin: 301, 302, 307 and 308 responses are
+// followed only within the configured origin, keeping GET and the API headers,
+// and cross-origin redirects are rejected without sending the target request.
 package rest

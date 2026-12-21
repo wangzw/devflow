@@ -1194,3 +1194,107 @@ func TestIntegrationMetricsPaginationRetriesAndGateWait(t *testing.T) {
 		integrationAssertSample(t, samples[1], "BranchHead", "ok", 0.1)
 	})
 }
+
+// TestIntegrationReadRedirects checks typed reads follow same-origin redirects and reject cross-origin redirects.
+func TestIntegrationReadRedirects(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("same-origin redirect followed with credentials and one metric", func(t *testing.T) {
+		const (
+			headPath  = "/repos/owner/repo/git/ref/heads/main"
+			movedPath = "/repos/owner/repo/git/refs/heads/main"
+		)
+		clock := newIntegrationClock()
+		after := newIntegrationAfter(clock, false)
+		rec := &integrationRecorder{}
+		srv := newIntegrationServer(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case headPath:
+				w.Header().Set("Location", movedPath)
+				w.WriteHeader(http.StatusMovedPermanently)
+			case movedPath:
+				integrationWriteJSON(w, http.StatusOK, `{"object":{"sha":"redirected"}}`)
+			default:
+				integrationWriteJSON(w, http.StatusNotFound, `{"message":"unexpected path"}`)
+			}
+		})
+		f := newIntegrationFactory(t, srv, clock, after, func(cfg *Config) {
+			cfg.Recorder = rec
+		})
+		head, err := f.View("main").BranchHead(ctx, "main")
+		if err != nil || head != "redirected" {
+			t.Fatalf("BranchHead() = (%q, %v), want (redirected, nil)", head, err)
+		}
+		reqs := srv.snapshot()
+		if len(reqs) != 2 {
+			t.Fatalf("requests = %d, want 2", len(reqs))
+		}
+		if reqs[0].path != headPath || reqs[0].method != http.MethodGet || reqs[0].status != http.StatusMovedPermanently {
+			t.Fatalf("first request = %+v, want GET %s 301", reqs[0], headPath)
+		}
+		if reqs[1].path != movedPath || reqs[1].method != http.MethodGet || reqs[1].status != http.StatusOK {
+			t.Fatalf("second request = %+v, want GET %s 200", reqs[1], movedPath)
+		}
+		for i, req := range reqs {
+			if got := req.header.Get("Authorization"); got != "Bearer integration-default-token" {
+				t.Errorf("request %d Authorization = %q, want bearer token", i, got)
+			}
+			if got := req.header.Get("X-GitHub-Api-Version"); got != "2022-11-28" {
+				t.Errorf("request %d X-GitHub-Api-Version = %q, want 2022-11-28", i, got)
+			}
+		}
+		samples := rec.snapshot()
+		if len(samples) != 1 {
+			t.Fatalf("metric samples = %d, want 1", len(samples))
+		}
+		integrationAssertSample(t, samples[0], "BranchHead", "ok", 0)
+	})
+
+	t.Run("cross-origin redirect rejected without contacting target", func(t *testing.T) {
+		const headPath = "/repos/owner/repo/git/ref/heads/main"
+		clock := newIntegrationClock()
+		after := newIntegrationAfter(clock, false)
+		rec := &integrationRecorder{}
+		target := newIntegrationServer(t, func(w http.ResponseWriter, r *http.Request) {
+			integrationWriteJSON(w, http.StatusOK, `{"object":{"sha":"target"}}`)
+		})
+		srv := newIntegrationServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != headPath {
+				integrationWriteJSON(w, http.StatusNotFound, `{"message":"unexpected path"}`)
+				return
+			}
+			w.Header().Set("Location", target.URL()+"/moved")
+			w.WriteHeader(http.StatusFound)
+		})
+		f := newIntegrationFactory(t, srv, clock, after, func(cfg *Config) {
+			cfg.Recorder = rec
+		})
+		_, err := f.View("main").BranchHead(ctx, "main")
+		if err == nil {
+			t.Fatal("BranchHead() error = nil, want cross-origin rejection")
+		}
+		if kind, ok := KindOf(err); !ok || kind != GitHub {
+			t.Fatalf("error = %v, want GitHub kind", err)
+		}
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusFound {
+			t.Fatalf("error = %v, want *Error with status 302", err)
+		}
+		for _, want := range []string{headPath, "HTTP 302", "redirected to another host", strings.TrimPrefix(target.URL(), "http://"), "not following"} {
+			if !strings.Contains(apiErr.Message, want) {
+				t.Errorf("message %q does not contain %q", apiErr.Message, want)
+			}
+		}
+		if srv.count() != 1 {
+			t.Fatalf("origin requests = %d, want 1", srv.count())
+		}
+		if target.count() != 0 {
+			t.Fatalf("target requests = %d, want 0", target.count())
+		}
+		samples := rec.snapshot()
+		if len(samples) != 1 {
+			t.Fatalf("metric samples = %d, want 1", len(samples))
+		}
+		integrationAssertSample(t, samples[0], "BranchHead", "error", 0)
+	})
+}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 const (
@@ -196,6 +197,114 @@ func (v *clientView) sendHTTP(ctx context.Context, client *http.Client, method, 
 		Body:   bodyBytes,
 		token:  token,
 	}, nil, false
+}
+
+type readSendResult struct {
+	response    httpResponse
+	err         error
+	retryable   bool
+	redirectErr bool
+}
+
+func (v *clientView) sendReadHTTP(ctx context.Context, rawURL, token, ifNoneMatch string) readSendResult {
+	requestURL, parseErr := url.Parse(rawURL)
+	if parseErr != nil || !sameOrigin(requestURL, v.factory.baseURLParsed) {
+		return readSendResult{err: &Error{Kind: GitHub, Message: "request URL is outside the configured GitHub origin"}}
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, v.factory.requestTimeout)
+	defer cancel()
+	req, err := newHTTPRequest(reqCtx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return readSendResult{err: scrubError(&Error{Kind: GitHub, Message: "invalid request: " + err.Error()}, token)}
+	}
+	v.factory.applyHeaders(req, token, true)
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
+	}
+	displayPath := redirectDisplayPath(requestURL)
+	result, redirectErr := followRedirects(reqCtx, v.factory.httpClient, redirectRequest{
+		method: http.MethodGet,
+		url:    requestURL,
+		header: req.Header,
+	}, RedirectSameOrigin, redirectOptions{
+		origin:       v.factory.baseURLParsed,
+		displayPath:  displayPath,
+		maxRedirects: MaxRedirects,
+		maxBodyBytes: MaxResponseBodyBytes,
+		token:        token,
+		onRedirect: func(status int, header http.Header) error {
+			return v.observeReadRedirect(status, header)
+		},
+	})
+	if redirectErr != nil {
+		var apiErr *Error
+		if errors.As(redirectErr, &apiErr) {
+			return readSendResult{err: apiErr, redirectErr: apiErr.Status != 0}
+		}
+		mapped, retryable := v.mapTransportError(ctx, reqCtx, redirectErr, token, 0)
+		return readSendResult{err: mapped, retryable: retryable}
+	}
+	resp := result.response
+	bodyBytes, readErr := readBoundedResponseBody(resp, v.factory.maxResponseBodyBytes, displayPath)
+	if readErr != nil {
+		if responseBodyTooLarge(readErr) != nil {
+			return readSendResult{
+				response: httpResponse{Status: resp.StatusCode, Header: resp.Header.Clone(), token: token},
+				err:      readErr,
+			}
+		}
+		mapped, retryable := v.mapTransportError(ctx, reqCtx, readErr, token, resp.StatusCode)
+		return readSendResult{
+			response:  httpResponse{Status: resp.StatusCode, Header: resp.Header.Clone(), Body: bodyBytes, token: token},
+			err:       mapped,
+			retryable: retryable,
+		}
+	}
+	return readSendResult{response: httpResponse{
+		Status: resp.StatusCode,
+		Header: resp.Header.Clone(),
+		Body:   bodyBytes,
+		token:  token,
+	}}
+}
+
+func (v *clientView) observeReadRedirect(status int, header http.Header) error {
+	now := v.factory.now()
+	v.factory.gate.observeResponse(status, header, nil, now)
+	if err := v.redirectRateLimitError(status, now); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (v *clientView) redirectRateLimitError(status int, now time.Time) *Error {
+	g := v.factory.gate
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.refreshLocked(now)
+	var until time.Time
+	var resetAt time.Time
+	if g.resetPending && now.Before(g.resetAt) {
+		until = g.resetAt
+		resetAt = g.resetAt
+	}
+	if !g.secondaryUntil.IsZero() && now.Before(g.secondaryUntil) && g.secondaryUntil.After(until) {
+		until = g.secondaryUntil
+	}
+	if until.IsZero() {
+		return nil
+	}
+	retryAfter := until.Sub(now)
+	if retryAfter < 0 {
+		retryAfter = 0
+	}
+	return &Error{
+		Kind:       RateLimited,
+		Status:     status,
+		Message:    "GitHub rate limit exceeded",
+		RetryAfter: retryAfter,
+		ResetAt:    resetAt,
+	}
 }
 
 type tailResult struct {
