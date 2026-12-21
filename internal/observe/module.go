@@ -30,6 +30,7 @@ type module struct {
 	router        speedhttp.Router
 	handlers      *observeHandlers
 	views         *viewsService
+	changes       *changesService
 	metrics       *metricsService
 	otel          *otelMetrics
 	recorder      metrics.Recorder
@@ -40,6 +41,39 @@ type module struct {
 
 	mu          sync.Mutex
 	initialized bool
+}
+
+type moduleCounters struct {
+	mu           sync.Mutex
+	delivered    map[string]int
+	incompatible map[string]int
+}
+
+func newModuleCounters() *moduleCounters {
+	return &moduleCounters{
+		delivered:    make(map[string]int),
+		incompatible: make(map[string]int),
+	}
+}
+
+func (c *moduleCounters) addRequest(string, string, int) {}
+
+func (c *moduleCounters) addDelivered(project, eventType string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.delivered[project+"\x00"+eventType]++
+	c.mu.Unlock()
+}
+
+func (c *moduleCounters) addIncompatible(project, target, eventType string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.incompatible[project+"\x00"+target+"\x00"+eventType]++
+	c.mu.Unlock()
 }
 
 // Module returns the observe module descriptor. It requires the HTTP router,
@@ -119,6 +153,11 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 	metricsSvc := newMetricsService(cfg, trainReader, projects, reader, logger, clk.Now)
 	views := newViewsService(trainReader, logger, clk.Now)
 	reports := newReportService(trainReader, logger, clk.Now, cfg.ReportWindow)
+	var counters counterRecorder
+	if cfg.Enabled && cfg.Metrics {
+		counters = newModuleCounters()
+	}
+	changes := newChangesService(trainReader, logger, counters, cfg.PageSize, clk.Now)
 	handlers := &observeHandlers{
 		cfg:     cfg,
 		train:   trainReader,
@@ -126,12 +165,14 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 		now:     clk.Now,
 		metrics: metricsSvc,
 		report:  reports,
+		changes: changes,
 	}
 	return &module{
 		cfg:           cfg,
 		router:        router,
 		handlers:      handlers,
 		views:         views,
+		changes:       changes,
 		metrics:       metricsSvc,
 		otel:          newOTelMetrics(metricsSvc, meterProvider),
 		recorder:      recorder,
