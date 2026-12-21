@@ -929,7 +929,8 @@ details.blocker-collapse .top-blockers-list {
   color: var(--warn-fg);
 }
 
-.badge.blocked {
+.badge.blocked,
+.badge.blocked-count {
   border-color: var(--warn-border);
   background: var(--warn-bg);
   color: var(--warn-fg);

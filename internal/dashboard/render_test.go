@@ -229,13 +229,17 @@ func TestRenderWalkthrough(t *testing.T) {
 
 	task := queryText(t, ctx, `#tasks details[data-key="task:example/app:9"]`)
 	for _, want := range []string{
-		"example/app#9", "Deliver the Dashboard web page",
-		"owner: architect", "2 / 6 landed",
+		"#9", "Deliver the Dashboard web page",
+		"owner: architect", "2 / 6 landed", "2 blocked",
 		"Waiting for an answer from architect: Which deployment environment?, 20 minutes",
 	} {
 		assertContains(t, task, want, "Task 9")
 	}
+	assertNotContains(t, task, "example/app#9", "Task 9 single-project issue")
 	assertNotContains(t, task, "6 units, 2 landed", "Task 9 summary prose")
+	if got := queryText(t, ctx, `#tasks details[data-key="task:example/app:9"] > summary .badge.blocked-count`); got != "2 blocked" {
+		t.Errorf("Task 9 blocked count = %q, want 2 blocked", got)
+	}
 
 	unitLines := map[string]string{
 		"12": "Boarded, engineer-1, 40 minutes, usual 45 minutes",
@@ -1519,11 +1523,13 @@ func assertOwnProject(t *testing.T, context string, items []projectItemText) {
 }
 
 // TestRenderWritesProjectOnEveryItem checks that every project-scoped item
-// carries its project and shows its project label where the layout displays one.
+// carries its project and shows its project label where the layout displays
+// one, while single-project Tasks rows omit the label and shorten same-repo
+// issue text.
 func TestRenderWritesProjectOnEveryItem(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
-	renderSample(t, ctx, "walkthrough", "example/app")
+	renderSample(t, ctx, "walkthrough", "")
 	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
 		expandSection(t, ctx, id)
 	}
@@ -1561,6 +1567,45 @@ func TestRenderWritesProjectOnEveryItem(t *testing.T) {
 	}
 	if n := countNodes(t, ctx, "#sessions [data-name]"); n == 0 {
 		t.Error("Sessions rendered no cards")
+	}
+
+	renderSample(t, ctx, "walkthrough", "example/app")
+	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
+		expandSection(t, ctx, id)
+	}
+	for _, selector := range []string{
+		"#tasks details.task-row[data-project] > summary > .project",
+		"#tasks .task-unit[data-project] > .meta > .project",
+	} {
+		if n := countNodes(t, ctx, selector); n != 0 {
+			t.Errorf("single-project %s count = %d, want 0", selector, n)
+		}
+	}
+	for _, selector := range []string{
+		"#tasks details.task-row[data-project]",
+		"#tasks .task-unit[data-project]",
+	} {
+		projects := attrValues(t, ctx, selector, "project")
+		if len(projects) == 0 {
+			t.Fatalf("single-project %s found no items", selector)
+		}
+		for _, project := range projects {
+			if project != "example/app" {
+				t.Errorf("single-project %s data-project = %q, want example/app", selector, project)
+			}
+		}
+	}
+	if got := attrTexts(t, ctx, `#tasks details.task-row:not(.root-units-row) > summary a.issue-link`); !slices.Equal(got, []string{"#9"}) {
+		t.Errorf("single-project task issue text = %v, want [#9]", got)
+	}
+	if got := attrTexts(t, ctx, `#tasks .task-unit a.issue-link`); !slices.Equal(got, []string{"#11", "#12", "#13", "#17", "#18", "#19", "#21"}) {
+		t.Errorf("single-project unit issue texts = %v", got)
+	}
+	if got := queryText(t, ctx, `#tasks details[data-key="task:example/app:9"] > summary a.issue-link`); got != "#9" {
+		t.Errorf("single-project task issue link = %q, want #9", got)
+	}
+	if got := evalValue[string](t, ctx, `document.querySelector('#tasks details[data-key="task:example/app:9"] > summary a.issue-link').getAttribute('href') || ''`); got != "https://github.com/example/app/issues/9" {
+		t.Errorf("single-project task issue href = %q", got)
 	}
 }
 

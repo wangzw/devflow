@@ -286,9 +286,9 @@ function taskRow(task, nowParsed, selectedProject) {
   setData(details, "id", item && item.id);
   setData(details, "project", task.project);
   const summary = keyedSummaryNode(key);
-  summary.append(projectSpan(task.project));
+  appendProjectLabel(summary, task.project, selectedProject);
   const titleWrap = makeElement("span", "task-title-wrap");
-  titleWrap.append(issueLinkNode(rowProject, item, "Task"));
+  titleWrap.append(issueLinkNode(rowProject, item, "Task", selectedProject));
   const title = textOf(item && item.title);
   if (title !== "") {
     titleWrap.append(document.createTextNode(" "), makeElement("span", "title multiline", title));
@@ -300,6 +300,7 @@ function taskRow(task, nowParsed, selectedProject) {
   const landed = countText(task.landed_units);
   const total = countText(task.total_units);
   summary.append(makeElement("span", "task-landed", `${landed} / ${total} landed`));
+  appendBlockedCount(summary, allUnits);
   const taskWaits = validItems(task.waits);
   if (taskWaits.length > 0) {
     summary.append(makeElement("span", "badge wait-badge", `waiting ${taskWaits.length}`));
@@ -324,6 +325,7 @@ function rootUnitsRow(units, nowParsed, selectedProject) {
   summary.append(makeElement("span", "title multiline", "Units without a task"));
   summary.append(progressBar(units));
   summary.append(makeElement("span", "task-landed", `${units.length} open`));
+  appendBlockedCount(summary, units);
   details.append(summary);
   details.append(unitList(units, "", nowParsed, selectedProject));
   return details;
@@ -348,11 +350,11 @@ function unitRow(unit, fallbackProject, nowParsed, contextProject) {
   setData(row, "id", item && item.id);
   setData(row, "project", project);
   const meta = makeElement("div", "meta");
-  meta.append(projectSpan(project));
+  appendProjectLabel(meta, project, contextProject);
   const status = fallbackText(item && item.status, "Status unknown");
   const column = boardColumn(item && item.status);
   meta.append(makeElement("span", `status-pill column-${column.key}`, status));
-  meta.append(issueLinkNode(project, item, "Unit"));
+  meta.append(issueLinkNode(project, item, "Unit", contextProject));
   const title = textOf(item && item.title);
   if (title !== "") {
     meta.append(document.createTextNode(" "), makeElement("span", "item-title multiline", title));
@@ -1494,6 +1496,21 @@ function keyedSummaryNode(key, className) {
 
 function projectSpan(project) {
   return makeElement("span", "project multiline", fallbackText(project, "No project"));
+}
+
+function appendProjectLabel(container, project, selectedProject) {
+  const selected = typeof selectedProject === "string" ? selectedProject.trim() : "";
+  if (selected !== "" && textOf(project).trim().toLowerCase() === selected.toLowerCase()) {
+    return;
+  }
+  container.append(projectSpan(project));
+}
+
+function appendBlockedCount(container, units) {
+  const count = units.filter((unit) => validItems(unit.blocked).length > 0).length;
+  if (count > 0) {
+    container.append(makeElement("span", "badge blocked-count", `${count} blocked`));
+  }
 }
 
 function itemNode(item) {

@@ -566,10 +566,17 @@ func TestHomepageTasksProgressSegmentsAndCounts(t *testing.T) {
 	}
 	summary := queryText(t, ctx, rowSel+" > summary")
 	for _, want := range []string{
-		"example/app", "example/app#9", "Task title",
+		"#9", "Task title",
 		"owner: architect", "4 / 12 landed", "waiting 1",
 	} {
 		assertContains(t, summary, want, "task summary")
+	}
+	assertNotContains(t, summary, "example/app", "single-project task summary")
+	if got := countNodes(t, ctx, rowSel+" > summary > .project"); got != 0 {
+		t.Errorf("single-project task summary .project count = %d, want 0", got)
+	}
+	if got := countNodes(t, ctx, rowSel+" > summary .blocked-count"); got != 0 {
+		t.Errorf("unblocked task summary .blocked-count count = %d, want 0", got)
 	}
 	assertNotContains(t, summary, "999 units", "task summary must ignore summary prose")
 	assertNotContains(t, summary, "999 landed", "task summary must ignore summary prose")
@@ -596,8 +603,8 @@ func TestHomepageTasksProgressSegmentsAndCounts(t *testing.T) {
 	if link.Href != "https://github.com/example/app/issues/9" {
 		t.Errorf("task issue href = %q", link.Href)
 	}
-	if link.Text != "example/app#9" {
-		t.Errorf("task issue text = %q, want example/app#9", link.Text)
+	if link.Text != "#9" {
+		t.Errorf("task issue text = %q, want #9", link.Text)
 	}
 	if link.Target != "_blank" || !strings.Contains(link.Rel, "noopener") {
 		t.Errorf("task issue link target=%q rel=%q", link.Target, link.Rel)
@@ -805,12 +812,16 @@ func TestHomepageTasksExpansionListsAllUnits(t *testing.T) {
 	}
 	summary := queryText(t, ctx, rowSel+" > summary")
 	for _, want := range []string{
-		"example/app", "example/app#9", "Deliver the Dashboard web page",
-		"owner: architect", "2 / 6 landed",
+		"#9", "Deliver the Dashboard web page",
+		"owner: architect", "2 / 6 landed", "2 blocked",
 	} {
 		assertContains(t, summary, want, "walkthrough task summary")
 	}
+	assertNotContains(t, summary, "example/app", "single-project walkthrough task summary")
 	assertNotContains(t, summary, "6 units, 2 landed", "walkthrough task summary must ignore summary prose")
+	if got := queryText(t, ctx, rowSel+" > summary .badge.blocked-count"); got != "2 blocked" {
+		t.Errorf("walkthrough task blocked count = %q, want 2 blocked", got)
+	}
 
 	segments := evalValue[[]string](t, ctx, fmt.Sprintf(
 		`Array.from(document.querySelectorAll(%s)).map((el) => el.dataset.column || "")`,
@@ -859,6 +870,16 @@ func TestHomepageTasksExpansionListsAllUnits(t *testing.T) {
 	}) {
 		t.Errorf("expanded unit issue links = %v", unitLinks)
 	}
+	unitLinkTexts := evalValue[[]string](t, ctx, fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).map((a) => a.textContent || "")`,
+		jsLiteral(rowSel+" .task-units .task-unit a.issue-link"),
+	))
+	if !slices.Equal(unitLinkTexts, []string{"#11", "#12", "#13", "#17", "#18", "#19"}) {
+		t.Errorf("expanded unit issue link texts = %v", unitLinkTexts)
+	}
+	if got := countNodes(t, ctx, rowSel+" .task-unit > .meta > .project"); got != 0 {
+		t.Errorf("single-project expanded unit .project count = %d, want 0", got)
+	}
 	assertContains(t, queryText(t, ctx, rowSel+" .task-waits"),
 		"Waiting for an answer from architect: Which deployment environment?, 20 minutes", "task waits")
 	assertContains(t, queryText(t, ctx, rowSel+` .task-unit[data-id="19"] .waits`),
@@ -886,6 +907,15 @@ func TestHomepageTasksRootUnitsRow(t *testing.T) {
 	summary := queryText(t, ctx, rootSel+" > summary")
 	for _, want := range []string{"Units without a task", "1 open"} {
 		assertContains(t, summary, want, "root units summary")
+	}
+	if got := countNodes(t, ctx, rootSel+" > summary .blocked-count"); got != 0 {
+		t.Errorf("unblocked root units summary .blocked-count count = %d, want 0", got)
+	}
+	if got := countNodes(t, ctx, rootSel+" .task-unit > .meta > .project"); got != 0 {
+		t.Errorf("single-project root unit .project count = %d, want 0", got)
+	}
+	if got := queryText(t, ctx, rootSel+" .task-unit a.issue-link"); got != "#21" {
+		t.Errorf("single-project root unit issue text = %q, want #21", got)
 	}
 	rootSegments := evalValue[[]string](t, ctx, fmt.Sprintf(
 		`Array.from(document.querySelectorAll(%s)).map((el) => el.dataset.column || "")`,
@@ -949,6 +979,108 @@ func TestHomepageTasksRootUnitsRow(t *testing.T) {
 	if got := evalValue[int](t, ctx, `document.querySelector("#tasks [data-empty]").getClientRects().length`); got == 0 {
 		t.Error("expanded empty Tasks state should be visible")
 	}
+}
+
+// TestHomepageTasksBlockedCounts checks task and root-units summaries show the
+// number of distinct blocked units, hide the badge at zero, keep the expanded
+// blocked lines and waits, and dedupe single-project labels and issue text
+// while keeping cross-project issue text intact.
+func TestHomepageTasksBlockedCounts(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	unit := func(id int, project string, blocked []any) map[string]any {
+		entry := homepageNTUnit(id, project, "In progress")
+		entry["blocked"] = blocked
+		return entry
+	}
+	blockedText := func(text string) map[string]any {
+		return map[string]any{"kind": "dependency", "text": text, "item": nil}
+	}
+	u31 := unit(31, "example/app", []any{blockedText("Waiting for API"), blockedText("Waiting for API")})
+	u32 := unit(32, "example/app", []any{blockedText("Blocked on decision"), blockedText("")})
+	u33 := unit(33, "example/app", []any{})
+	task := map[string]any{
+		"project": "example/app",
+		"item":    homepageNTItem(9, "task", "Blocked task", "example/app#9", "In progress"),
+		"owner":   "architect",
+		"waits": []any{map[string]any{
+			"project": "example/app", "id": 1, "kind": "answer",
+			"waited_session": "architect", "waited_item": nil,
+			"reason":     "Which environment?",
+			"started_at": "2026-12-17T09:40:00+08:00", "work_item": nil,
+		}},
+		"units":        []any{u31, u32, u33},
+		"total_units":  3,
+		"landed_units": 0,
+		"all_units":    []any{u31, u32, u33},
+	}
+	u41 := unit(41, "example/app", []any{blockedText("Waiting for deploy")})
+	u42 := unit(42, "example/app", []any{})
+	renderValue(t, ctx, homepageNTData(nil, []any{task}, []any{u41, u42}, nil), "example/app")
+	expandSection(t, ctx, "tasks")
+
+	taskSel := `#tasks details[data-key="task:example/app:9"]`
+	if got := queryText(t, ctx, taskSel+" > summary .badge.blocked-count"); got != "2 blocked" {
+		t.Errorf("task blocked count = %q, want 2 blocked", got)
+	}
+	blockedLines := evalValue[int](t, ctx, fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).filter((el) => !/usual/.test(el.textContent || "")).length`,
+		jsLiteral(taskSel+" .task-unit .line"),
+	))
+	if got := countNodes(t, ctx, taskSel+" .task-unit"); got != 3 {
+		t.Errorf("expanded task units = %d, want 3", got)
+	}
+	if blockedLines != 2 {
+		t.Errorf("expanded blocked unit lines = %d, want 2 matching the summary count", blockedLines)
+	}
+	assertContains(t, queryText(t, ctx, taskSel+` .task-unit[data-id="31"] .line`), "Waiting for API", "blocked text")
+	assertContains(t, queryText(t, ctx, taskSel+` .task-unit[data-id="32"] .line`), "Blocked on decision", "blocked text")
+	assertContains(t, queryText(t, ctx, taskSel+" .task-waits"),
+		"Waiting for an answer from architect: Which environment?, 20 minutes", "task waits")
+	if got := queryText(t, ctx, taskSel+` .task-unit[data-id="31"] a.issue-link`); got != "#31" {
+		t.Errorf("single-project expanded unit issue text = %q, want #31", got)
+	}
+	if got := countNodes(t, ctx, taskSel+" .task-unit > .meta > .project"); got != 0 {
+		t.Errorf("single-project expanded unit .project count = %d, want 0", got)
+	}
+
+	rootSel := `#tasks details[data-key="units-without-task"]`
+	if got := queryText(t, ctx, rootSel+" > summary .badge.blocked-count"); got != "1 blocked" {
+		t.Errorf("root units blocked count = %q, want 1 blocked", got)
+	}
+	assertContains(t, queryText(t, ctx, rootSel+` .task-unit[data-id="41"] .line`), "Waiting for deploy", "root unit blocked text")
+	if got := countNodes(t, ctx, rootSel+" .badge.blocked-count"); got != 1 {
+		t.Errorf("root units .badge.blocked-count count = %d, want 1", got)
+	}
+	assertNotContains(t, queryText(t, ctx, rootSel+` .task-unit[data-id="42"] .line`), "blocked", "unblocked root unit line")
+
+	crossUnit := unit(51, "example/app", []any{})
+	crossUnit["item"] = homepageNTItem(51, "unit", "Cross repo unit", "other/repo#51", "In progress")
+	crossRoot := unit(52, "example/app", []any{})
+	crossRoot["item"] = homepageNTItem(52, "unit", "Cross repo root", "other/repo#52", "In progress")
+	crossTask := map[string]any{
+		"project":   "example/app",
+		"item":      homepageNTItem(10, "task", "Cross repo task", "other/repo#10", "In progress"),
+		"owner":     "architect",
+		"waits":     []any{},
+		"units":     []any{crossUnit},
+		"all_units": []any{crossUnit},
+	}
+	renderValue(t, ctx, homepageNTData(nil, []any{crossTask}, []any{crossRoot}, nil), " EXAMPLE/APP ")
+	expandSection(t, ctx, "tasks")
+	if got := queryText(t, ctx, `#tasks details[data-key="task:example/app:10"] > summary a.issue-link`); got != "other/repo#10" {
+		t.Errorf("cross-project task issue text = %q, want other/repo#10", got)
+	}
+	if got := queryText(t, ctx, `#tasks details[data-key="task:example/app:10"] .task-unit a.issue-link`); got != "other/repo#51" {
+		t.Errorf("cross-project unit issue text = %q, want other/repo#51", got)
+	}
+	if got := queryText(t, ctx, `#tasks details[data-key="units-without-task"] .task-unit a.issue-link`); got != "other/repo#52" {
+		t.Errorf("cross-project root unit issue text = %q, want other/repo#52", got)
+	}
+	if got := countNodes(t, ctx, `#tasks .project`); got != 0 {
+		t.Errorf("single-project trimmed case-insensitive .project count = %d, want 0", got)
+	}
+	assertNoNullish(t, ctx)
 }
 
 // TestHomepageTasksStableKeysOpenAndFocus checks task and root row keys keep
@@ -1089,6 +1221,18 @@ func TestHomepageTasksProjectFiltering(t *testing.T) {
 	if got := countNodes(t, ctx, `#tasks details[data-key="task:a/proj:1"]`); got != 0 {
 		t.Errorf("unselected project task row count = %d, want 0", got)
 	}
+	if got := countNodes(t, ctx, `#tasks details[data-key="task:b/proj:2"] > summary > .project`); got != 0 {
+		t.Errorf("selected-project task summary .project count = %d, want 0", got)
+	}
+	if got := queryText(t, ctx, `#tasks details[data-key="task:b/proj:2"] > summary a.issue-link`); got != "#2" {
+		t.Errorf("selected-project task issue text = %q, want #2", got)
+	}
+	if got := countNodes(t, ctx, `#tasks details[data-key="units-without-task"] .task-unit > .meta > .project`); got != 0 {
+		t.Errorf("selected-project root unit .project count = %d, want 0", got)
+	}
+	if got := queryText(t, ctx, `#tasks details[data-key="units-without-task"] .task-unit[data-id="21"] a.issue-link`); got != "#21" {
+		t.Errorf("selected-project root unit issue text = %q, want #21", got)
+	}
 
 	renderValue(t, ctx, data, "")
 	if got := queryText(t, ctx, "#tasks > h2"); got != "Tasks (3)" {
@@ -1102,6 +1246,18 @@ func TestHomepageTasksProjectFiltering(t *testing.T) {
 	rootIds = attrValues(t, ctx, `#tasks details[data-key="units-without-task"] .task-unit`, "id")
 	if !slices.Equal(rootIds, []string{"11", "21"}) {
 		t.Errorf("all-project root unit ids = %v, want [11 21]", rootIds)
+	}
+	if got := attrTexts(t, ctx, `#tasks details.task-row:not(.root-units-row) > summary > .project`); !slices.Equal(got, []string{"a/proj", "b/proj"}) {
+		t.Errorf("all-project task project labels = %v, want [a/proj b/proj]", got)
+	}
+	if got := attrTexts(t, ctx, `#tasks details.task-row:not(.root-units-row) > summary a.issue-link`); !slices.Equal(got, []string{"a/proj#1", "b/proj#2"}) {
+		t.Errorf("all-project task issue texts = %v, want [a/proj#1 b/proj#2]", got)
+	}
+	if got := attrTexts(t, ctx, `#tasks details[data-key="units-without-task"] .task-unit > .meta > .project`); !slices.Equal(got, []string{"a/proj", "b/proj"}) {
+		t.Errorf("all-project root unit project labels = %v, want [a/proj b/proj]", got)
+	}
+	if got := attrTexts(t, ctx, `#tasks details[data-key="units-without-task"] .task-unit a.issue-link`); !slices.Equal(got, []string{"a/proj#11", "b/proj#21"}) {
+		t.Errorf("all-project root unit issue texts = %v, want [a/proj#11 b/proj#21]", got)
 	}
 }
 
@@ -1146,8 +1302,12 @@ func TestHomepageTasksNullAndEscaping(t *testing.T) {
 
 	rowSel := `#tasks details[data-key="task:example/app:5"]`
 	summary := queryText(t, ctx, rowSel+" > summary")
-	for _, want := range []string{"example/app", "Task 5", "Task with no owner", "owner: Unspecified", "0 / 0 landed"} {
+	for _, want := range []string{"Task 5", "Task with no owner", "owner: Unspecified", "0 / 0 landed"} {
 		assertContains(t, summary, want, "null task summary")
+	}
+	assertNotContains(t, summary, "example/app", "single-project null task summary")
+	if got := countNodes(t, ctx, rowSel+" > summary .blocked-count"); got != 0 {
+		t.Errorf("null task summary .blocked-count count = %d, want 0", got)
 	}
 	if got := countNodes(t, ctx, rowSel+" .task-units a.issue-link"); got != 0 {
 		t.Errorf("task with null issue rendered %d issue links, want 0", got)
