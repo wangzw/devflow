@@ -27,7 +27,7 @@ import (
 const (
 	configDefaultDataDir      = "~/.local/share/devflow"
 	configDefaultPollInterval = time.Minute
-	configDefaultGitHubAPI    = "https://api.github.com"
+	configDefaultGitHubAPI    = external.DefaultGitHubAPI
 	configDefaultInterval     = time.Minute
 	configDefaultGrace        = 20 * time.Minute
 	configDefaultRetention    = 720 * time.Hour
@@ -856,7 +856,7 @@ func validateLoadedConfig(filePath string, c configCarrier, normalized configNor
 			add("external.poll-interval: invalid value %s, must be greater than zero", configRawOr(tree, "external.poll-interval", c.External.PollInterval.String()))
 		}
 		redacted := configRedactedURL(c.External.GitHubAPI)
-		if err := validateConfigGitHubAPI(c.External.GitHubAPI); err != nil {
+		if err := external.ValidateGitHubAPI(c.External.GitHubAPI); err != nil {
 			add("external.github-api: invalid value %q: %v", redacted, err)
 		}
 	}
@@ -1047,52 +1047,6 @@ func configRedactedURL(raw string) string {
 		return raw
 	}
 	return raw[:start] + "xxxxx" + authority[at:] + raw[end:]
-}
-
-const configGitHubAPIRequirement = "only https://api.github.com, or an http or https address whose host is a loopback address (127.0.0.0/8, ::1, localhost)"
-
-func validateConfigGitHubAPI(raw string) error {
-	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Hostname() == "" {
-		return errors.New("must be an http or https URL")
-	}
-	if parsed.User != nil {
-		return errors.New("must not contain user information")
-	}
-	if parsed.RawQuery != "" || parsed.ForceQuery {
-		return errors.New("must not contain a query")
-	}
-	if parsed.Fragment != "" {
-		return errors.New("must not contain a fragment")
-	}
-	if portText := parsed.Port(); portText != "" {
-		if !configAllASCIIDigits(portText) {
-			return errors.New("port must be an integer from 1 to 65535")
-		}
-		port, err := strconv.Atoi(portText)
-		if err != nil || port < 1 || port > 65535 {
-			return errors.New("port must be an integer from 1 to 65535")
-		}
-	}
-	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
-	if host == "api.github.com" {
-		if parsed.Scheme != "https" {
-			return errors.New(configGitHubAPIRequirement)
-		}
-		return nil
-	}
-	if configLoopbackHost(host) {
-		return nil
-	}
-	return errors.New(configGitHubAPIRequirement)
-}
-
-func configLoopbackHost(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 func configMachineHostname() string {
