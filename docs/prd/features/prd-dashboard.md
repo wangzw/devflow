@@ -7,6 +7,9 @@
 ## 范围
 
 - 首页从上到下分为 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics 七个区块，显示待定事项、由会话处理的异常及其收敛汇总、未结束的任务和单元、开着的[等待记录](../../glossary.md)、统计信息、最近 7 天结束的条目、按用户、Agent 和异常说明分类的决策和会话，以及哪个会话没有收到[遥测](../../glossary.md)。Needs you 只列待定事项，异常单列在 Agent anomalies。Needs you、Agent anomalies、Tasks 和 Decisions 默认收起，标题显示条数或语义计数，展开后显示原有内容；Units 的卡片默认显示摘要，展开后显示详情。Units 看板按优先级呈现列：Queued 和 In progress 默认展开，In review、Ready to land 和 Done, last 7 days 有卡片时默认收起，零计数列紧凑显示；看板前汇总 Top blockers，Tasks 行显示 blocked 数量，卡片上的 issue 标识保持单行，单项目视图下省略重复的项目前缀。列的次序和列内次序不变，不增加移动端专项要求。
+- 页面按区块的规范化数据和实际显示的相对时间文字判断变化，只构建和局部更新变化的区块；刷新保持焦点、滚动、打开的内容和提示，任一区块渲染失败时不改动线上内容。
+- 页头吸顶，读取状态和失败提示在任意滚动位置可见，并提供暂停/恢复自动刷新、手动刷新和“Changed since last viewed”标记。
+- 页面提供跳到主内容的链接、唯一的页头回放链接和清晰可见的键盘焦点，状态和提示颜色满足 WCAG AA 对比度，进度条有可见文字明细，汇总控件有可访问名称，并支持减少动态效果。
 
 ### 范围之外
 
@@ -14,6 +17,7 @@
 - Dashboard 上的回放页面，见[回放](prd-replay.md)。
 - 合并列车的状态栏：本版 Dashboard 不显示合并列车的情况，是否加入待用户决定；合并段的排队位置和检查结果到 merge-train 里看。
 - 主动提醒用户，例如邮件和系统通知。
+- 移动端专有适配：不新增移动端断点、触控尺寸、列布局或移动端验收项，只保留现有桌面布局和 360px 自然响应式行为。
 
 ## 参与者
 
@@ -25,7 +29,9 @@
 
 Dashboard 不得提供任何修改。
 
-- **验收**：页面上没有能改变账、异常或外部系统的操作，只有切换项目、展开或收起内容、选择决策分类筛选和跳到 issue 与回放的链接；向它提交修改的请求被拒绝。
+只读交互可以包括切换项目、展开或收起内容、选择决策分类筛选、暂停或恢复自动刷新、手动刷新、标记已查看和跳转；它们只发 GET 或不发请求，不写账、异常或外部系统（REQ-dashboard-045、REQ-dashboard-046）。
+
+- **验收**：页面上没有能改变账、异常或外部系统的操作，只有切换项目、展开或收起内容、选择决策分类筛选、暂停或恢复自动刷新、手动刷新、标记已查看、跳到主内容和跳到 issue 与回放的链接；这些操作只产生 GET 或没有请求，账不变；向它提交修改的请求被拒绝。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -47,9 +53,9 @@ Dashboard 必须在一页里显示本机的全部项目。
 
 ### REQ-dashboard-004
 
-Dashboard 的内容必须每 5 秒自动刷新。
+Dashboard 默认每 5 秒自动刷新一次；暂停只跳过自动刷新，正在进行的请求按原语义完成，恢复后不立即发请求、等下一个周期；手动刷新在没有进行中的请求时立即发一次 GET，暂停时也允许，不改变暂停状态和周期；5 秒周期、10 秒超时和进行中请求的合并语义不变（REQ-dashboard-045）。
 
-- **验收**：打开页面不操作，会话登记送审，5 秒之内页面显示“Submitted”。
+- **验收**：打开页面不操作，会话登记送审，5 秒之内页面显示“Submitted”；点击“Pause refresh”后推进时间不再发请求，已在进行的请求继续完成，释放后等下一个 5 秒周期才请求；点击“Refresh now”只发一次 GET，已有请求进行中时不叠加，一次读取超过 10 秒仍按失败处理。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -57,9 +63,9 @@ Dashboard 的内容必须每 5 秒自动刷新。
 
 Dashboard 必须把等人处理的事排在工作进展之前，区块按固定次序排列。
 
-Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数或语义计数的行为见 REQ-dashboard-040、REQ-dashboard-042。
+Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数或语义计数的行为见 REQ-dashboard-040、REQ-dashboard-042。刷新按区块局部更新，不改变区块次序和各区块的状态（REQ-dashboard-044）。
 
-- **验收**：页面从上到下依次是 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics，Agent anomalies 紧跟 Needs you。
+- **验收**：页面从上到下依次是 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics，Agent anomalies 紧跟 Needs you；刷新前后次序不变。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -73,9 +79,9 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数或
 
 ### REQ-dashboard-008
 
-“Tasks”默认收起，标题显示条数，口径是过滤后的任务行数，加上存在“Units without a task”行时的 1 行；展开后按任务列出没有结束的任务，每行写明 issue 链接、标题、owner、进度条和已落地与单元总数的文字，并显示任务上开着的等待记录；渲染这行的单元里有 `blocked` 非空的单元时，摘要显示 `N blocked`，N 是被挡住的不同单元数，为 0 时不显示，“Units without a task”行也按 `active.units` 用同一口径显示；每行还能展开查看任务的全部单元及各自的状态、会话、用时或被什么挡住，展开后的单元行保持原有内容。没有任务，也没有任务之外的未结束单元时，标题显示 `(0)`，展开后只显示“No open task.”。
+“Tasks”默认收起，标题显示条数，口径是过滤后的任务行数，加上存在“Units without a task”行时的 1 行；展开后按任务列出没有结束的任务，每行写明 issue 链接、标题、owner、进度条、进度条旁与 `aria-label` 分解一致的可见文字明细（例如 `2 Done, 1 Ready to land, 1 In progress, 2 Queued`，没有单元时为 `No units`）、已落地与单元总数的文字，并显示任务上开着的等待记录；渲染这行的单元里有 `blocked` 非空的单元时，摘要显示 `N blocked`，N 是被挡住的不同单元数，为 0 时不显示，“Units without a task”行也按 `active.units` 用同一口径显示；每行还能展开查看任务的全部单元及各自的状态、会话、用时或被什么挡住，展开后的单元行保持原有内容。没有任务，也没有任务之外的未结束单元时，标题显示 `(0)`，展开后只显示“No open task.”。进度不只靠颜色表达（REQ-dashboard-046）。
 
-- **验收**：任务有六个单元，两个已落地，Tasks 标题显示条数 1；展开后一行显示两个已落地和总数 6，进度条分成与六个单元对应的六段，并按单元在看板上所在的列着色；任务有被挡单元时这一行摘要显示 `N blocked`，与展开后的被挡单元数一致，没有被挡单元时不显示，“Units without a task”行也按同样口径显示；再展开这一行之后列出全部六个单元，包括已落地、已完成和撤回的；任务没有状态和用时。有一个没有上级的单元时 Tasks 的条数增加 1，最后一行是“Units without a task”；没有任务时标题显示 `(0)`，展开后只显示“No open task.”。
+- **验收**：任务有六个单元，两个已落地，Tasks 标题显示条数 1；展开后一行显示两个已落地和总数 6，进度条分成与六个单元对应的六段，并按单元在看板上所在的列着色，旁边显示与 `aria-label` 一致的可见文字明细；任务有被挡单元时这一行摘要显示 `N blocked`，与展开后的被挡单元数一致，没有被挡单元时不显示，“Units without a task”行也按同样口径显示并带可见文字明细；再展开这一行之后列出全部六个单元，包括已落地、已完成和撤回的；任务没有状态和用时。有一个没有上级的单元时 Tasks 的条数增加 1，最后一行是“Units without a task”；没有任务时标题显示 `(0)`，展开后只显示“No open task.”。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -201,25 +207,25 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数或
 
 ### REQ-dashboard-024
 
-“Units”必须是按生命周期排列的看板，列和列内次序固定：Queued 列是 `Created`、`Dispatched`、`Reopened`，按 `Dispatched`、`Reopened`、`Created` 排列；In progress 列是 `In progress`、`Returned`，按 `Returned`、`In progress` 排列；In review 列是 `Submitted`；Ready to land 列是 `Approved`、`Boarded`、`Unboarded`，按 `Boarded`、`Unboarded`、`Approved` 排列；Done, last 7 days 列是 `Landed`、`Completed`、`Withdrawn`，按结束时间从近到远，再按项目和编号排列。未结束的列里，同一状态再按条目编号从小到大排列。列次序和列内次序不因优先级或 blocked 改变；看板按优先级呈现列：Queued 和 In progress 列始终展开，In review、Ready to land 和 Done, last 7 days 列在有卡片时默认收起，可以展开和收起，零计数列不论优先级都紧凑显示列名、数量和 `None`，没有切换按钮（REQ-dashboard-043，Other 列见 REQ-dashboard-026）。
+“Units”必须是按生命周期排列的看板，列和列内次序固定：Queued 列是 `Created`、`Dispatched`、`Reopened`，按 `Dispatched`、`Reopened`、`Created` 排列；In progress 列是 `In progress`、`Returned`，按 `Returned`、`In progress` 排列；In review 列是 `Submitted`；Ready to land 列是 `Approved`、`Boarded`、`Unboarded`，按 `Boarded`、`Unboarded`、`Approved` 排列；Done, last 7 days 列是 `Landed`、`Completed`、`Withdrawn`，按结束时间从近到远，再按项目和编号排列。未结束的列里，同一状态再按条目编号从小到大排列。列次序和列内次序不因优先级或 blocked 改变；看板按优先级呈现列：Queued 和 In progress 列始终展开，In review、Ready to land 和 Done, last 7 days 列在有卡片时默认收起，可以展开和收起，零计数列不论优先级都紧凑显示列名、数量和 `None`，没有切换按钮（REQ-dashboard-043，Other 列见 REQ-dashboard-026）。列标题、状态胶囊和进度分段的颜色在浅色和深色下满足 AA 对比度，文本至少 4.5:1，图形和控件至少 3:1（REQ-dashboard-046）。
 
-- **验收**：四类未结束单元和 Done 列的已结束单元按上述列和次序出现；`Returned` 排在 `In progress` 之前，`Boarded` 排在 `Unboarded` 之前，`Unboarded` 排在 `Approved` 之前；Done 列里今天结束的排在昨天结束的前面，结束时刻相同的按项目和编号排列；列的次序和列内次序不因优先级或 blocked 改变，Queued 和 In progress 默认展开，In review、Ready to land 和 Done, last 7 days 有卡片时默认收起，零计数列紧凑显示列名、数量和 `None`。
+- **验收**：四类未结束单元和 Done 列的已结束单元按上述列和次序出现；`Returned` 排在 `In progress` 之前，`Boarded` 排在 `Unboarded` 之前，`Unboarded` 排在 `Approved` 之前；Done 列里今天结束的排在昨天结束的前面，结束时刻相同的按项目和编号排列；列的次序和列内次序不因优先级或 blocked 改变，Queued 和 In progress 默认展开，In review、Ready to land 和 Done, last 7 days 有卡片时默认收起，零计数列紧凑显示列名、数量和 `None`；浅色和深色下列标题、状态胶囊和进度分段的对比度达到上述阈值。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-025
 
-“Units”的每张卡片默认显示摘要：issue 链接和标题、状态、负责的会话（已结束的卡片有会话时显示）、按原规则显示的时长（未结束且没有被挡住时显示已停留多久和平时用时，已结束的显示结束多久，被挡住时不显示时长），以及非零时的 `N blocked` 和 `M waiting` 计数和“Details”按钮；展开卡片后显示所属任务的链接、被什么挡住的结构化链接或说明文字，以及开着的等待记录明细；`Returned` 和 `Unboarded` 用警示样式。匹配 `owner/repo#N` 的 issue 标识在卡片上保持单行；单项目视图里属于所选项目的 issue 可见文案写 `#N`，链接、`data-project` 和条目编号不变，项目不同或无法匹配时保留完整文案，全部项目视图保留完整的 `owner/repo#N`；`Details` 按钮的 `aria-label` 仍写完整 issue 标签（REQ-dashboard-043）。
+“Units”的每张卡片默认显示摘要：issue 链接和标题、状态、负责的会话（已结束的卡片有会话时显示）、按原规则显示的时长（未结束且没有被挡住时显示已停留多久和平时用时，已结束的显示结束多久，被挡住时不显示时长），以及非零时的 `N blocked` 和 `M waiting` 计数和“Details”按钮；展开卡片后显示所属任务的链接、被什么挡住的结构化链接或说明文字，以及开着的等待记录明细；`Returned` 和 `Unboarded` 用警示样式。匹配 `owner/repo#N` 的 issue 标识在卡片上保持单行；单项目视图里属于所选项目的 issue 可见文案写 `#N`，链接、`data-project` 和条目编号不变，项目不同或无法匹配时保留完整文案，全部项目视图保留完整的 `owner/repo#N`；`Details` 按钮的 `aria-label` 仍写完整 issue 标签（REQ-dashboard-043）。状态胶囊、警示样式、链接和次要文字在浅色和深色下满足 AA 对比度（文本至少 4.5:1，图形和控件至少 3:1），不靠颜色单独表达含义（REQ-dashboard-046）。
 
-- **验收**：卡片摘要显示 issue 链接和标题、状态、会话、按规则显示的时长和非零的 `N blocked`、`M waiting` 计数及“Details”按钮，任务标记、blocked 明细和等待记录明细默认不可见；展开卡片后显示这些明细，卡片上的 issue 编号链接到 GitHub 的对应 issue；匹配 `owner/repo#N` 的 issue 标识保持单行，无法匹配的长文字照常换行不造成页面横向溢出；单项目视图下同项目的 issue 可见文案是 `#N`，跨项目和全部项目视图保留完整的 `owner/repo#N`，链接和 `data-project` 不变，`Details` 按钮仍写完整的 issue 标签；`Returned` 和 `Unboarded` 的卡片与普通状态样式不同；单元属于任务时，任务标记链接到任务的 issue；不属于任务时不显示任务标记；`N blocked` 和 `M waiting` 与详情中的 blocked 行和等待记录条数一致，为 0 时不显示。
+- **验收**：卡片摘要显示 issue 链接和标题、状态、会话、按规则显示的时长和非零的 `N blocked`、`M waiting` 计数及“Details”按钮，任务标记、blocked 明细和等待记录明细默认不可见；展开卡片后显示这些明细，卡片上的 issue 编号链接到 GitHub 的对应 issue；匹配 `owner/repo#N` 的 issue 标识保持单行，无法匹配的长文字照常换行不造成页面横向溢出；单项目视图下同项目的 issue 可见文案是 `#N`，跨项目和全部项目视图保留完整的 `owner/repo#N`，链接和 `data-project` 不变，`Details` 按钮仍写完整的 issue 标签；`Returned` 和 `Unboarded` 的卡片与普通状态样式不同，浅色和深色下状态和警示文字与背景的对比度至少 4.5:1，图形和控件至少 3:1；单元属于任务时，任务标记链接到任务的 issue；不属于任务时不显示任务标记；`N blocked` 和 `M waiting` 与详情中的 blocked 行和等待记录条数一致，为 0 时不显示。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-026
 
-不在状态映射里的状态必须放进单独的 Other 列，不得算进 Queued；没有这样的单元时 Other 列不显示，有则以灰暗色显示。Other 列有卡片时默认收起，列标题仍显示列名、数量和存在的 blocked 数量，点击列标题或按键盘 Enter、Space 展开后看到卡片（REQ-dashboard-043）。
+不在状态映射里的状态必须放进单独的 Other 列，不得算进 Queued；没有这样的单元时 Other 列不显示，有则以灰暗色显示，灰暗色仍须满足 AA 对比度。Other 列有卡片时默认收起，列标题仍显示列名、数量和存在的 blocked 数量，点击列标题或按键盘 Enter、Space 展开后看到卡片（REQ-dashboard-043、REQ-dashboard-046）。
 
-- **验收**：数据里出现一个不在映射里的状态时，这个单元出现在 Other 列而不是 Queued 列；Other 列有卡片时默认收起，列名、数量和颜色可见，展开后显示卡片；去掉之后 Other 列不显示。
+- **验收**：数据里出现一个不在映射里的状态时，这个单元出现在 Other 列而不是 Queued 列；Other 列有卡片时默认收起，列名、数量和颜色可见，展开后显示卡片；去掉之后 Other 列不显示；有 Other 列时，浅色和深色下的列标题和状态胶囊文字与背景的对比度至少 4.5:1，边线和图形至少 3:1。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -233,9 +239,9 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数或
 
 ### REQ-dashboard-028
 
-Tasks 的行、Decisions 的行、决策分类筛选状态、异常说明决策折叠和批次、Agent anomalies 的分组、`How these numbers are counted`、每张图的 `Data table`、图表焦点和滚动位置、Units 每列的折叠控件、Units 各列的展开和收起（键 `units-column:<key>`）、四个默认收起区块和 Units 卡片的“Details”在刷新之后必须保持展开或收起的状态；每个控件有稳定的键，状态保存在 DOM 属性或稳定键上，保留阶段、CI、退回和 token 的旧图表键，新增的图表各有自己的键，刷新重画时不丢失状态，出错回滚后一并恢复。
+Tasks 的行、Decisions 的行、决策分类筛选状态、异常说明决策折叠和批次、Agent anomalies 的分组、`How these numbers are counted`、每张图的 `Data table`、图表焦点和滚动位置、Units 每列的折叠控件、Units 各列的展开和收起（键 `units-column:<key>`）、四个默认收起区块和 Units 卡片的“Details”在刷新之后必须保持展开或收起的状态；每个控件有稳定的键，状态保存在 DOM 属性或稳定键上，保留阶段、CI、退回和 token 的旧图表键，新增的图表各有自己的键，刷新重画时不丢失状态，渲染失败时不改动线上内容，筛选、批次和分组的展开状态与失败前一致。所有可交互元素带唯一的焦点键，容器带内部滚动键；刷新保持焦点、窗口和内部滚动位置、内容锚点和选中文本、打开的 details 和表格以及原生提示，变化区块按稳定键局部更新，不重建或克隆不变的节点（REQ-dashboard-044）。
 
-- **验收**：展开一个任务行、一条决策、一条异常说明决策批次或分组、选择一个决策分类筛选、`How these numbers are counted`、一张图的 `Data table`、一个列的折叠控件、一列默认收起的列、一个默认收起的区块和一张单元卡片，把焦点放在图表上并滚动，等页面自动刷新之后它们仍然保持展开或选中，焦点和滚动位置不变；收起一个之后刷新仍保持收起；刷新后新出现的层叠行、卡片和列默认收起；读取失败回滚后筛选、批次和分组的展开状态与回滚前一致。
+- **验收**：展开一个任务行、一条决策、一条异常说明决策批次或分组、选择一个决策分类筛选、`How these numbers are counted`、一张图的 `Data table`、一个列的折叠控件、一列默认收起的列、一个默认收起的区块和一张单元卡片，把焦点放在图表上并滚动，等页面自动刷新之后它们仍然保持展开或选中，焦点和滚动位置不变；收起一个之后刷新仍保持收起；刷新后新出现的层叠行、卡片和列默认收起；刷新前后聚焦的链接、按钮或 summary，内部 `scrollLeft`/`scrollTop`、窗口滚动、地址 hash、选区、打开表格的内容和悬停提示保持；数据不变时不改动 DOM，单项变化时只替换变化的项；读取失败或渲染失败后筛选、批次和分组的展开状态与之前一致。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -265,17 +271,17 @@ Dashboard 的数据接口必须直接提供页面要用的结构化字段：任�
 
 ### REQ-dashboard-032
 
-页面必须保留原来的刷新和出错处理：数据读取失败时保留已经显示的内容，在页头写明“Cannot reach the service”和内容是什么时候的；页面文件加载不完整时写明提示，并按至少 60 秒的间隔自动重新载入；项目没有登记或一个项目都没有登记时写明对应提示；每 5 秒刷新，上一次请求没有返回时不发下一次，一次读取 10 秒没有返回按失败处理。
+页面必须保留原来的刷新和出错处理：数据读取失败时保留已经显示的内容，在页头写明“Cannot reach the service”和内容是什么时候的；页头吸顶，状态和失败提示在任意滚动位置可见（REQ-dashboard-045）；页面文件加载不完整时写明提示，并按至少 60 秒的间隔自动重新载入；项目没有登记或一个项目都没有登记时写明对应提示；默认每 5 秒刷新，可以暂停、恢复或手动刷新（REQ-dashboard-045），上一次请求没有返回时不发下一次，一次读取 10 秒没有返回按失败处理。
 
-- **验收**：断开服务之后页面保留内容并显示“Cannot reach the service”和时间，恢复之后自动更新；`render.js` 或 `trend.js` 加载失败时显示“The page did not load completely; it will reload automatically”；未知项目的地址写明“Project is not registered”或“Project <名称> is not registered”；没有项目时页头写明“No projects registered”；一次读取超过 10 秒按失败处理，上一次请求没有返回时不叠加请求。
+- **验收**：断开服务之后页面保留内容并显示“Cannot reach the service”和时间，滚动到页面下方时页头状态仍在视口内，恢复之后自动更新；`render.js` 或 `trend.js` 加载失败时显示“The page did not load completely; it will reload automatically”；未知项目的地址写明“Project is not registered”或“Project <名称> is not registered”；没有项目时页头写明“No projects registered”；一次读取超过 10 秒按失败处理，上一次请求没有返回时不叠加请求。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-033
 
-页头必须保留读取状态、全部项目的导航和进入回放的链接；项目导航列出全部已登记项目，页面顶部和每个项目都有带该项目的回放入口（REQ-replay-020），选定的项目写在地址的 `project` 参数里，刷新页面和保存书签都不丢。
+页头必须保留读取状态、全部项目的导航和唯一的回放链接 `#replay-link`；项目导航列出“All projects”和每个已登记项目一个链接，不再为每个项目重复生成 Replay 链接；页头回放链接随选定项目变化，带该项目的 `project` 参数（REQ-replay-020），选定的项目写在地址的 `project` 参数里，刷新页面和保存书签都不丢。回放页面的返回链接仍带同一个项目。
 
-- **验收**：打开页面能看到全部项目，页头和每个项目都有带项目的回放链接；选定一个项目后刷新，地址和只显示的内容都保留。
+- **验收**：打开页面能看到全部项目，主页面只有一个名为 Replay 的链接，即页头的 `#replay-link`，项目导航里没有每项目的 Replay 链接；选定一个项目后，页头回放链接的地址带这个项目的 `project` 参数，从回放页面返回时仍有同一个项目；选定一个项目后刷新，地址和只显示的内容都保留。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -326,5 +332,26 @@ Tasks 的任务行和“Units without a task”行按渲染这一行的单元列
 `GET /api/v1/dashboard` 在原有字段之外只增不改地提供 `anomaly_summary` 对象和 `decisions[]` 每一项的 `category`、`dismiss_anomaly_ids` 字段，原有字段和 `/api/v1/replay` 不变。`anomaly_summary` 由后端基于账和 `reconcile.History` 按项目汇总，包含当前异常数、7 天和 30 天窗口的 `raised`、`cleared`、`dismissed`、`recurring` 及按种类汇总和主要说明原因、重复说明原因的规则改进信号，以及当前异常的重现次数、相关说明原因和改进跟踪；同一窗口内既说明原因又清除的异常只计 `dismissed`，不重复计 `cleared`，说明原因在窗口之前而清除在窗口内的计 `cleared`。`decisions[].category` 只能是 `user`、`agent` 或 `anomaly_dismissal`，`source` 是用户的决策归为 `user`，否则被本轮历史异常引用的决策归为 `anomaly_dismissal`，其余归为 `agent`；`dismiss_anomaly_ids` 是该决策说明原因的全部异常 ID，去重升序，没有时为空数组 `[]`。新增字段总是出现，数组为空时是 `[]`；分类和汇总不使用问题、理由、选择等显示文字，也不解析异常说明里的编号，页面只读取这些结构化字段；读取在原有只读事务里完成，新增字段不新增路由、请求、写操作或依赖。
 
 - **验收**：`/api/v1/dashboard` 的响应始终有 `anomaly_summary` 和每条决策的 `category`、`dismiss_anomaly_ids`，没有项目或没有异常时为全零对象、数组为 `[]`；7 天和 30 天窗口按记录的事件时刻计数，窗口边界包含查询时刻，区分真正清除和说明原因，按种类和主要说明原因汇总，同一非空说明原因在 30 天内出现 2 次及以上产生改进信号并写明涉及的种类和最晚时刻；当前异常给出重现次数、相关说明原因和次数以及与种类匹配的改进信号；用户决策为 `user`，普通 Agent 决策为 `agent`，被 `reconcile.dismiss` 产生的历史异常引用的决策为 `anomaly_dismissal` 并列出对应的异常 ID；原有字段、接口排序和 `/api/v1/replay` 不变，旧测试继续通过；页面不新增请求、路由、依赖或写操作。
+### REQ-dashboard-044
+
+Dashboard 必须按区块的规范化数据和实际显示的相对时间文字计算签名，不直接包含原始 `now`；签名不变的区块不构建候选 DOM、不克隆或分配节点，也不改动节点和属性；签名变化的区块先在文档之外构建，全部成功后才提交，并按稳定键局部更新变化的节点，未变的项连同子树复用。所有可交互元素必须有唯一的 `data-focus-key`，带 `data-scroll-key` 的内部滚动容器按同一键保存和恢复滚动位置；刷新保持焦点、窗口和内部滚动、内容锚点和选中文本、打开的 details 和表格、原生提示，以及四个默认收起区块和单位卡片的展开状态。任一区块渲染失败时不改动线上任何区块的内容、展开状态、焦点和滚动，页面保留上一次的内容和时间并显示 `stale`。`render.js` 的导出、七个区块的次序、只读模型和既有接口保持不变。
+
+- **验收**：数据不变或只推进 `now` 而显示文字不变时，`main` 子树没有变更记录，不调用 `document.createElement` 或 `cloneNode`，区块和卡片节点引用不变；只改一张单位卡片时只有 `#units` 内的该卡片更新，其他区块零变更，未变的卡片、列和进度分段复用；显示时长跨过文字边界时只更新受影响的区块；刷新前后焦点（项目链接、区块和卡片切换、任务、决策、列折叠、走势图和明细汇总、链接和新控件）、内部 `scrollLeft`/`scrollTop`、窗口滚动、地址 hash、选区、打开的 details 和表格以及提示保持；`render` 中途抛错时所有区块的 DOM、焦点、滚动、展开状态和状态时间保持，页头状态为 `stale`；`render.js` 仍只导出 `boardColumn`、`formatLocalTime`、`issueHref`、`render`，页面仍只发 GET，接口和内容安全策略不变。
+- **状态**：已实现
+- **端到端测试**：未实现
+
+### REQ-dashboard-045
+
+页头必须吸顶，使读取状态和失败提示在任意滚动位置可见，并提供刷新控件组和“Changed since last viewed”标记：`#refresh-toggle`（初始文字 `Pause refresh`，切换为 `Resume refresh`）、`#refresh-now`（`Refresh now`）、`#changed-marker`（`Changed since last viewed`，内含 `#mark-viewed` `Mark as viewed`）。暂停只跳过自动刷新，已在进行的请求按原语义完成；恢复不立即请求，等下一个 5 秒周期；`Refresh now` 在没有进行中的请求时立即发一次 `GET /api/v1/dashboard`，暂停时也允许，不改变暂停状态和周期。内容签名由成功读取的数据按稳定键顺序生成并排除 `now`，按项目作用域存为不透明签名，键是 `devflow.dashboard.last-viewed:all` 或 `devflow.dashboard.last-viewed:project:<encodeURIComponent(project)>`，值为带版本前缀的摘要，不写入标题、问题、会话名等展示内容；首次成功渲染写入基线并保持标记隐藏，内容变化时显示标记，点击 `Mark as viewed` 写入当前签名并隐藏标记。存储不可读、写入失败或值畸形时回退到当前页面的内存签名，不抛错、不阻止刷新；未知项目和读取失败不覆盖已查看签名。控件、标记和存储只改本地状态，不产生额外请求。
+
+- **验收**：页头吸顶，滚动到页面下方时 `#status`、刷新控件和标记仍在视口内；默认每 5 秒 GET，暂停后推进时间不再请求，进行中的请求继续完成，恢复不立即请求、下一个周期照常请求，暂停时和运行中点击 `Refresh now` 各只发一次 GET，已有请求进行中时点击不叠加，手动刷新仍按 10 秒超时失败；`#status` 的既有文案、`#status-time` 的位置和 `role="status"` 不变；首次访问写入基线且标记隐藏，数据变化后标记显示，只改 `now` 不显示，点击 `Mark as viewed` 写入当前作用域的正确键并隐藏，重新加载后保持，不同项目作用域互不影响；存储 getter 或 `setItem` 抛错、值畸形或版本未知时页面不报错并继续刷新，本次页面内仍能显示和清除标记；`localStorage` 里只有约定的键和不透明签名，点击控件、标记和存储操作不发请求，账不变。
+- **状态**：已实现
+- **端到端测试**：未实现
+
+### REQ-dashboard-046
+
+`body` 第一个可聚焦元素必须是跳到主内容的链接 `Skip to content`，激活后焦点和滚动到 `main#content`，不触发请求；主页面只有页头唯一的 `Replay` 链接，项目导航不再为每个项目重复生成 `Replay` 链接，选定项目时页头链接仍带 `project` 参数，回放页面的返回链接保持项目。所有可交互控件必须能通过 Tab 到达并用 Enter 或 Space 操作，有清晰的 `:focus-visible` 轮廓；所有 `summary` 和切换控件有非空且可区分的可访问名称，伪元素箭头不进入名称；浅色和深色下状态、警示、链接、次要文字、焦点轮廓和标记满足 WCAG AA 对比度（文本至少 4.5:1，图形和控件至少 3:1，包括 Other 和 Ready to land）；每个任务进度条旁必须有与 `aria-label` 分解一致的可见文字明细（例如 `2 Done, 1 Ready to land, 1 In progress, 2 Queued`，没有单元时为 `No units`），不只靠颜色表达，窄屏自然换行不溢出；支持 `prefers-reduced-motion`，减少动态效果时关闭或最短化动画、过渡和 `scroll-behavior: smooth`。不新增移动端专有适配、断点、触控尺寸或移动端验收项，保留现有桌面布局和 360px 自然响应式行为。
+
+- **验收**：按 Tab 首先聚焦跳转链接，获得焦点时清晰可见，按 Enter 后地址 hash 为 `#content`、焦点在 `main#content`，没有新请求；主页面只有一个名为 Replay 的链接，项目导航只有 `All projects` 和各项目链接，选定项目后页头回放链接带 `project`，回放页 `#back-link` 仍带同一项目；用真实键盘 Tab、Enter、Space 能到达并操作全部可见可交互控件，没有键盘陷阱，每个控件聚焦时计算出的轮廓不是 `none`、宽度至少 2px 且与相邻背景对比度至少 3:1；所有 `summary` 和切换按钮的可访问名称非空且可区分，列折叠和图表明细的 `aria-label` 不改变可见文字；浅色和深色下状态胶囊（含 Other、Ready to land）、列标题、决策选择、警示、`#status` 各状态、`#changed-marker` 和焦点轮廓的对比度达到上述阈值；任务行和“Units without a task”行的可见文字明细与 `aria-label` 和分段一致，刷新后更新；模拟 `prefers-reduced-motion: reduce` 时没有非零时长的动画和过渡，滚动不顺滑；桌面布局和 360px 既有布局无回归。
 - **状态**：已实现
 - **端到端测试**：未实现
