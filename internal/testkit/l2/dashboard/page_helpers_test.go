@@ -367,6 +367,7 @@ func pageClickLinkByIndex(t *testing.T, ctx context.Context, index int) {
 		const links = document.querySelectorAll("a[href]");
 		if (links.length <= %d) return false;
 		window.__pageClickToken = "pending";
+		window.addEventListener("hashchange", () => { delete window.__pageClickToken; }, { once: true });
 		requestAnimationFrame(() => links[%d].click());
 		return true;
 	})()`, index, index)
