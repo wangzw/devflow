@@ -1050,7 +1050,7 @@ func TestConfigNullSections(t *testing.T) {
 	t.Setenv("HOME", home)
 	dir := t.TempDir()
 	rules := configTestRules(t, dir)
-	for _, section := range []string{"host", "train", "external", "notify", "telemetry", "observe", "http", "log"} {
+	for _, section := range []string{"host", "train", "external", "notify", "telemetry", "observe", "observability", "http", "log"} {
 		t.Run(section, func(t *testing.T) {
 			configPath := configTestWriteFile(t, filepath.Join(dir, "null-"+section+".yaml"),
 				fmt.Sprintf("%s: null\nreconcile:\n  rules: %s\n", section, configTestQuote(rules)))
@@ -1091,7 +1091,7 @@ func TestConfigNullSections(t *testing.T) {
 
 // TestConfigSectionMappings checks that a scalar or list at a section is reported as a mapping error.
 func TestConfigSectionMappings(t *testing.T) {
-	for _, section := range []string{"host", "train", "external", "reconcile", "notify", "telemetry", "observe", "http", "log"} {
+	for _, section := range []string{"host", "train", "external", "reconcile", "notify", "telemetry", "observe", "observability", "http", "log"} {
 		for _, form := range []struct {
 			name  string
 			value string

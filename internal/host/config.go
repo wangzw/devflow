@@ -104,6 +104,9 @@ type Config struct {
 	// train holds the raw global and per-project train settings with their
 	// presence flags. It is a pointer so Config stays comparable.
 	train *configTrainSettings
+	// observability holds the selected speed observability modules and a raw
+	// copy of their settings. It is a pointer so Config stays comparable.
+	observability *configObservability
 }
 
 // LoadConfig reads and validates the configuration file at path, filling
@@ -116,6 +119,9 @@ type Config struct {
 // invalid train settings fail configuration loading even while disabled.
 // The optional observe section validates its keys even while disabled, and
 // observe.metrics=true requires observe.enabled=true.
+// The optional observability section accepts only the otel, otlp and stdout
+// mappings; otlp and stdout imply otel, and each selected module's nested keys
+// and types are validated by its speed schema.
 // Errors are in English and name the file; validation errors of host keys list
 // each offending key on its own line with its value and the requirement.
 // LoadConfig writes no files and creates no directories.
@@ -134,6 +140,11 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, fmt.Errorf("invalid configuration file %s: %w", filePath, err)
 	}
 	normalized := normalizeConfigTree(tree)
+	observability, observabilityProblems := parseConfigObservability(&normalized)
+	if len(observabilityProblems) > 0 {
+		problems := append(append([]string(nil), normalized.structural...), observabilityProblems...)
+		return Config{}, configInvalidError(filePath, strings.Join(problems, "\n"))
+	}
 	payload := data
 	if normalized.modified {
 		payload, err = json.Marshal(normalized.tree)
@@ -144,6 +155,7 @@ func LoadConfig(path string) (Config, error) {
 
 	reg := core.New()
 	reg.Register(core.Module{Name: "host", Resources: []any{configSchema()}})
+	registerObservabilityConfigModules(reg, observability)
 	reg.Register(configyaml.Module())
 	reg.Register(core.Module{
 		Name:      "host-config-source",
@@ -153,11 +165,19 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return Config{}, configLoadError(filePath, normalized.tree, err)
 	}
+	if err := validateObservabilityConfigSchemas(reader, observability); err != nil {
+		return Config{}, configLoadError(filePath, normalized.tree, err)
+	}
 	var raw configCarrier
 	if err := reader.Decode("", &raw); err != nil {
 		return Config{}, configLoadError(filePath, normalized.tree, err)
 	}
-	return validateLoadedConfig(filePath, raw, normalized)
+	loaded, err := validateLoadedConfig(filePath, raw, normalized)
+	if err != nil {
+		return Config{}, err
+	}
+	loaded.observability = observability
+	return loaded, nil
 }
 
 // DataDirOf reads only host.data-dir from the configuration file at path,
@@ -367,7 +387,7 @@ func configInvalidError(filePath, line string) error {
 	return fmt.Errorf("invalid configuration file %s:\n%s", filePath, line)
 }
 
-var configSections = []string{"host", "train", "external", "reconcile", "notify", "telemetry", "observe", "http", "log"}
+var configSections = []string{"host", "train", "external", "reconcile", "notify", "telemetry", "observe", "observability", "http", "log"}
 
 var configListenerDottedKeys = []string{
 	"http.listeners.main",
@@ -571,6 +591,8 @@ func configSectionMappingProblem(section string, value any) string {
 	return fmt.Sprintf("%s: invalid value %s, must be a mapping", section, configValueText(value))
 }
 
+const configTypeMismatchFallback = "a value in the configuration has the wrong type"
+
 func configLoadError(filePath string, tree map[string]any, err error) error {
 	detail := ""
 	switch {
@@ -578,6 +600,13 @@ func configLoadError(filePath string, tree map[string]any, err error) error {
 		detail = configUnknownKeyDetail(tree, err)
 	case errors.Is(err, config.ErrTypeMismatch):
 		detail = configTypeMismatchDetail(tree)
+		if detail == configTypeMismatchFallback {
+			if observabilityDetail := configObservabilityTypeMismatchDetail(tree, err); observabilityDetail != "" {
+				detail = observabilityDetail
+			}
+		}
+	case errors.Is(err, config.ErrMissingRequired):
+		detail = configObservabilityMissingRequiredDetail(err)
 	}
 	if detail != "" {
 		return fmt.Errorf("invalid configuration file %s: %s; %w", filePath, detail, err)
@@ -697,7 +726,7 @@ func configTypeMismatchDetail(tree map[string]any) string {
 			return fmt.Sprintf("key %q: value %s has the wrong type", "log.level", configValueText(logRaw))
 		}
 	}
-	return "a value in the configuration has the wrong type"
+	return configTypeMismatchFallback
 }
 
 func configDurationMismatchDetail(path string, value any) string {
