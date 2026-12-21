@@ -16,6 +16,7 @@ type Clock struct {
 
 type waiter struct {
 	deadline time.Time
+	duration time.Duration
 	ch       chan time.Time
 }
 
@@ -41,7 +42,7 @@ func (c *Clock) After(d time.Duration) <-chan time.Time {
 		ch <- c.now
 		return ch
 	}
-	c.waiters = append(c.waiters, waiter{deadline: c.now.Add(d), ch: ch})
+	c.waiters = append(c.waiters, waiter{deadline: c.now.Add(d), duration: d, ch: ch})
 	return ch
 }
 
@@ -84,4 +85,33 @@ func (c *Clock) Waiters() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.waiters)
+}
+
+// WaitersAt returns the number of unexpired After waits whose deadline equals
+// deadline.
+func (c *Clock) WaitersAt(deadline time.Time) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	count := 0
+	for _, w := range c.waiters {
+		if w.deadline.Equal(deadline) {
+			count++
+		}
+	}
+	return count
+}
+
+// WaitersFor returns the number of unexpired After waits registered with
+// duration d. Callers using exact counts pick a duration distinct from other
+// timers in the harness.
+func (c *Clock) WaitersFor(d time.Duration) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	count := 0
+	for _, w := range c.waiters {
+		if w.duration == d {
+			count++
+		}
+	}
+	return count
 }
