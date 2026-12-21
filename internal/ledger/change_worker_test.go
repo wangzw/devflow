@@ -1204,6 +1204,53 @@ func TestChangeWorkerIdleAndStop(t *testing.T) {
 	})
 }
 
+// TestChangeWorkerStopWaitsForRetryScheduler checks that Stop waits for the
+// retry scheduler's database query to finish.
+func TestChangeWorkerStopWaitsForRetryScheduler(t *testing.T) {
+	t.Parallel()
+
+	e := newChangeWorkerEnv(t)
+	var matched atomic.Int32
+	queryBlocked := make(chan struct{})
+	releaseQuery := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseQuery) }) }
+	const callbackName = "ledger-test:retry-scheduler-query"
+	if err := e.f.db.Callback().Row().After("gorm:row").Register(callbackName, func(tx *gorm.DB) {
+		if !strings.Contains(tx.Statement.SQL.String(), "FROM event_changes AS ec") {
+			return
+		}
+		if matched.Add(1) != 2 {
+			return
+		}
+		close(queryBlocked)
+		<-releaseQuery
+	}); err != nil {
+		t.Fatalf("register retry scheduler query callback: %v", err)
+	}
+	t.Cleanup(func() { _ = e.f.db.Callback().Row().Remove(callbackName) })
+
+	if err := e.f.svc.changes.start(t.Context()); err != nil {
+		t.Fatalf("starting change worker: %v", err)
+	}
+	t.Cleanup(e.f.svc.changes.stop)
+	t.Cleanup(release)
+
+	changeWaitSignal(t, "retry scheduler query", queryBlocked)
+	stopReturned := make(chan struct{})
+	go func() {
+		e.f.svc.changes.stop()
+		close(stopReturned)
+	}()
+	select {
+	case <-stopReturned:
+		t.Fatal("Stop returned while the retry scheduler still queried the database")
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	changeWaitSignal(t, "Stop to return after the retry scheduler query", stopReturned)
+}
+
 // TestChangeWorkerProjectIsolation checks rows for different projects derive
 // identities with each event's own project and do not block one another.
 func TestChangeWorkerProjectIsolation(t *testing.T) {
