@@ -11,10 +11,11 @@ import (
 )
 
 type homepageUnitsLink struct {
-	Href   string `json:"href"`
-	Text   string `json:"text"`
-	Target string `json:"target"`
-	Rel    string `json:"rel"`
+	Href      string `json:"href"`
+	Text      string `json:"text"`
+	Target    string `json:"target"`
+	Rel       string `json:"rel"`
+	AriaLabel string `json:"ariaLabel"`
 }
 
 func homepageUnitsItem(id int, kind, title, issue, status string) map[string]any {
@@ -596,12 +597,13 @@ func TestHomepageUnitsStructuredBlockedAndProseIgnored(t *testing.T) {
 	structuredRow := `#units .unit-card[data-id="30"] .blocked-row`
 	link := evalValue[homepageUnitsLink](t, ctx, fmt.Sprintf(`(() => {
 		const a = document.querySelector(%s);
-		if (!a) return { href: "", text: "", target: "", rel: "" };
+		if (!a) return { href: "", text: "", target: "", rel: "", ariaLabel: "" };
 		return {
 			href: a.getAttribute("href") || "",
 			text: a.textContent || "",
 			target: a.getAttribute("target") || "",
 			rel: a.getAttribute("rel") || "",
+			ariaLabel: a.getAttribute("aria-label") || "",
 		};
 	})()`, jsLiteral(structuredRow+" a.issue-link")))
 	if link.Href != "https://github.com/example/app/issues/17" {
@@ -610,6 +612,9 @@ func TestHomepageUnitsStructuredBlockedAndProseIgnored(t *testing.T) {
 	if link.Text != "#17" {
 		t.Errorf("structured blocked link text = %q, want #17 in single-project view", link.Text)
 	}
+	if link.AriaLabel != "example/app#17" {
+		t.Errorf("structured blocked link aria-label = %q, want full issue", link.AriaLabel)
+	}
 	if link.Target != "_blank" || !strings.Contains(link.Rel, "noopener") {
 		t.Errorf("structured blocked link target=%q rel=%q", link.Target, link.Rel)
 	}
@@ -617,6 +622,7 @@ func TestHomepageUnitsStructuredBlockedAndProseIgnored(t *testing.T) {
 	for _, want := range []string{"blocked", "#17", "Target unit title"} {
 		assertContains(t, rowText, want, "structured blocked row")
 	}
+	assertNotContains(t, rowText, "example/app#17", "structured blocked row")
 	for _, unwanted := range []string{"999", "888", "waiting for"} {
 		assertNotContains(t, rowText, unwanted, "structured blocked row ignores prose")
 	}
@@ -685,12 +691,13 @@ func TestHomepageUnitsFinishedTaskBadgesAndDoneCards(t *testing.T) {
 	cardSel := `#units .unit-card[data-id="41"]`
 	badge := evalValue[homepageUnitsLink](t, ctx, fmt.Sprintf(`(() => {
 		const a = document.querySelector(%s);
-		if (!a) return { href: "", text: "", target: "", rel: "" };
+		if (!a) return { href: "", text: "", target: "", rel: "", ariaLabel: "" };
 		return {
 			href: a.getAttribute("href") || "",
 			text: a.textContent || "",
 			target: a.getAttribute("target") || "",
 			rel: a.getAttribute("rel") || "",
+			ariaLabel: a.getAttribute("aria-label") || "",
 		};
 	})()`, jsLiteral(cardSel+" .task-badge")))
 	if badge.Href != "https://github.com/example/app/issues/9" {
@@ -698,6 +705,9 @@ func TestHomepageUnitsFinishedTaskBadgesAndDoneCards(t *testing.T) {
 	}
 	if badge.Text != "task #9" {
 		t.Errorf("finished owning task badge text = %q, want task #9", badge.Text)
+	}
+	if badge.AriaLabel != "task example/app#9" {
+		t.Errorf("finished owning task badge aria-label = %q, want task example/app#9", badge.AriaLabel)
 	}
 	if badge.Target != "_blank" || !strings.Contains(badge.Rel, "noopener") {
 		t.Errorf("finished owning task badge target=%q rel=%q", badge.Target, badge.Rel)
@@ -747,12 +757,13 @@ func TestHomepageUnitsActiveTaskBadge(t *testing.T) {
 
 	badge := evalValue[homepageUnitsLink](t, ctx, `(() => {
 		const a = document.querySelector('#units .unit-card[data-id="70"] .task-badge');
-		if (!a) return { href: "", text: "", target: "", rel: "" };
+		if (!a) return { href: "", text: "", target: "", rel: "", ariaLabel: "" };
 		return {
 			href: a.getAttribute("href") || "",
 			text: a.textContent || "",
 			target: a.getAttribute("target") || "",
 			rel: a.getAttribute("rel") || "",
+			ariaLabel: a.getAttribute("aria-label") || "",
 		};
 	})()`)
 	if badge.Href != "https://github.com/example/app/issues/9" {
@@ -760,6 +771,9 @@ func TestHomepageUnitsActiveTaskBadge(t *testing.T) {
 	}
 	if badge.Text != "task #9" {
 		t.Errorf("active task badge text = %q, want task #9", badge.Text)
+	}
+	if badge.AriaLabel != "task example/app#9" {
+		t.Errorf("active task badge aria-label = %q, want task example/app#9", badge.AriaLabel)
 	}
 	if badge.Target != "_blank" || !strings.Contains(badge.Rel, "noopener") {
 		t.Errorf("active task badge target=%q rel=%q", badge.Target, badge.Rel)
@@ -870,12 +884,13 @@ func TestHomepageUnitsCardFieldsAndWaits(t *testing.T) {
 	cardSel := `#units .unit-card[data-id="60"]`
 	link := evalValue[homepageUnitsLink](t, ctx, fmt.Sprintf(`(() => {
 		const a = document.querySelector(%s);
-		if (!a) return { href: "", text: "", target: "", rel: "" };
+		if (!a) return { href: "", text: "", target: "", rel: "", ariaLabel: "" };
 		return {
 			href: a.getAttribute("href") || "",
 			text: a.textContent || "",
 			target: a.getAttribute("target") || "",
 			rel: a.getAttribute("rel") || "",
+			ariaLabel: a.getAttribute("aria-label") || "",
 		};
 	})()`, jsLiteral(cardSel+" .unit-title a.issue-link")))
 	if link.Href != "https://github.com/example/app/issues/60" {
@@ -883,6 +898,9 @@ func TestHomepageUnitsCardFieldsAndWaits(t *testing.T) {
 	}
 	if link.Text != "#60" {
 		t.Errorf("card issue text = %q, want #60 in single-project view", link.Text)
+	}
+	if link.AriaLabel != "example/app#60" {
+		t.Errorf("card issue aria-label = %q, want example/app#60", link.AriaLabel)
 	}
 	if link.Target != "_blank" || !strings.Contains(link.Rel, "noopener") {
 		t.Errorf("card issue link target=%q rel=%q", link.Target, link.Rel)
@@ -2915,15 +2933,17 @@ func TestHomepageUnitsTaskAnchorsAndTaskViewLink(t *testing.T) {
 	}
 	badge := evalValue[homepageUnitsLink](t, ctx, `(() => {
 		const a = document.querySelector('#units .unit-card[data-id="70"] > .unit-card-details > .task-badge');
-		if (!a) return { href: "", text: "", target: "", rel: "" };
+		if (!a) return { href: "", text: "", target: "", rel: "", ariaLabel: "" };
 		return {
 			href: a.getAttribute("href") || "",
 			text: a.textContent || "",
 			target: a.getAttribute("target") || "",
 			rel: a.getAttribute("rel") || "",
+			ariaLabel: a.getAttribute("aria-label") || "",
 		};
 	})()`)
-	if badge.Href != "https://github.com/example/app/issues/9" || badge.Text != "task example/app#9" ||
+	if badge.Href != "https://github.com/example/app/issues/9" || badge.Text != "task #9" ||
+		badge.AriaLabel != "task example/app#9" ||
 		badge.Target != "_blank" || !strings.Contains(badge.Rel, "noopener") {
 		t.Errorf("card 70 external task badge = %+v", badge)
 	}
@@ -3085,5 +3105,102 @@ func TestHomepageUnitsTaskViewKeyboardEnter(t *testing.T) {
 	}
 	if state.Hash != "" {
 		t.Errorf("Enter on View task changed hash to %q", state.Hash)
+	}
+}
+
+// TestHomepageUnitsSingleProjectDedupe checks single-project issue shortening,
+// cross-project prefixes, full accessible names and the multi-project view.
+func TestHomepageUnitsSingleProjectDedupe(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+
+	taskUnit := homepageUnitsUnit(70, "example/app", "In progress")
+	task := homepageUnitsTask("example/app", 9, []any{taskUnit})
+	rootUnit := homepageUnitsUnit(71, "example/app", "In progress")
+	rootUnit["blocked"] = []any{map[string]any{
+		"kind": "dependency",
+		"text": "waiting for example/web#88 to land",
+		"item": homepageUnitsItem(88, "unit", "Other project target", "example/web#88", "In progress"),
+	}}
+	rootProse := homepageUnitsUnit(73, "example/app", "In progress")
+	rootProse["blocked"] = []any{map[string]any{
+		"kind": "dependency",
+		"text": "waiting for example/app#999 to land",
+		"item": nil,
+	}}
+	finishedOther := homepageUnitsFinished("example/app", 72, "Landed", "2026-12-17T07:00:00+08:00")
+	finishedOther["task"] = homepageUnitsItem(8, "task", "Other task", "example/web#8", "In progress")
+	data := homepageUnitsData([]any{task}, []any{rootUnit, rootProse}, []any{finishedOther})
+
+	renderValue(t, ctx, data, "example/app")
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="70"]`)
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="71"]`)
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="72"]`)
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="73"]`)
+	expandSection(t, ctx, "tasks")
+
+	linkInfo := func(selector string) homepageUnitsLink {
+		t.Helper()
+		return evalValue[homepageUnitsLink](t, ctx, fmt.Sprintf(`(() => {
+			const a = document.querySelector(%s);
+			if (!a) return { href: "", text: "", target: "", rel: "", ariaLabel: "" };
+			return {
+				href: a.getAttribute("href") || "",
+				text: a.textContent || "",
+				target: a.getAttribute("target") || "",
+				rel: a.getAttribute("rel") || "",
+				ariaLabel: a.getAttribute("aria-label") || "",
+			};
+		})()`, jsLiteral(selector)))
+	}
+	if got := linkInfo(`#units .unit-card[data-id="70"] .unit-title a.issue-link`); got.Text != "#70" ||
+		got.AriaLabel != "example/app#70" || got.Href != "https://github.com/example/app/issues/70" ||
+		got.Target != "_blank" || !strings.Contains(got.Rel, "noopener") {
+		t.Errorf("matching unit issue link = %+v", got)
+	}
+	if got := linkInfo(`#units .unit-card[data-id="70"] .task-badge`); got.Text != "task #9" ||
+		got.AriaLabel != "task example/app#9" || got.Href != "https://github.com/example/app/issues/9" {
+		t.Errorf("matching task badge = %+v", got)
+	}
+	if got := linkInfo(`#units .unit-card[data-id="71"] .blocked-row a.issue-link`); got.Text != "example/web#88" ||
+		got.AriaLabel != "" || got.Href != "https://github.com/example/web/issues/88" {
+		t.Errorf("cross-project blocked target = %+v", got)
+	}
+	if got := queryText(t, ctx, `#units .unit-card[data-id="73"] .blocked-row .blocked-text`); got != "waiting for example/app#999 to land" {
+		t.Errorf("free blocked text = %q, want unrewritten prose", got)
+	}
+	if got := linkInfo(`#units .unit-card[data-id="72"] .task-badge`); got.Text != "task example/web#8" ||
+		got.AriaLabel != "" || got.Href != "https://github.com/example/web/issues/8" {
+		t.Errorf("cross-project finished task badge = %+v", got)
+	}
+	if got := queryText(t, ctx, `#tasks details[data-task-key="task:example/app:9"] > summary`); got != "#9 Task 9owner: architect0 / 1 landedUnit status: 1 In progressView units" {
+		t.Errorf("matching task summary = %q", got)
+	}
+	if got := countNodes(t, ctx, `#tasks details[data-task-key="task:example/app:9"] > summary > .project`); got != 0 {
+		t.Errorf("matching task project badges = %d, want 0", got)
+	}
+
+	renderValue(t, ctx, data, "EXAMPLE/APP")
+	if got := linkInfo(`#units .unit-card[data-id="70"] .unit-title a.issue-link`); got.Text != "#70" ||
+		got.AriaLabel != "example/app#70" {
+		t.Errorf("case-insensitive unit issue link = %+v", got)
+	}
+
+	renderValue(t, ctx, data, "")
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="70"]`)
+	if got := linkInfo(`#units .unit-card[data-id="70"] .unit-title a.issue-link`); got.Text != "example/app#70" ||
+		got.AriaLabel != "" {
+		t.Errorf("all-project unit issue link = %+v", got)
+	}
+	if got := linkInfo(`#units .unit-card[data-id="70"] .task-badge`); got.Text != "task example/app#9" ||
+		got.AriaLabel != "" {
+		t.Errorf("all-project task badge = %+v", got)
+	}
+	if got := queryText(t, ctx, `#tasks details[data-task-key="task:example/app:9"] > summary > .project`); got != "example/app" {
+		t.Errorf("all-project task project badge = %q, want example/app", got)
+	}
+	expandSection(t, ctx, "tasks")
+	if got := queryText(t, ctx, `#tasks details[data-task-key="task:example/app:9"] > summary > .task-title-wrap > a.issue-link`); got != "example/app#9" {
+		t.Errorf("all-project task issue link = %q, want full issue", got)
 	}
 }

@@ -531,7 +531,7 @@ function renderNeeds(body, data, nowParsed, project) {
     return 0;
   }
   for (const entry of waiting) {
-    body.append(waitingCard(entry, nowParsed));
+    body.append(waitingCard(entry, nowParsed, project));
   }
   return waiting.length;
 }
@@ -550,7 +550,7 @@ function renderAnomalies(body, data, nowParsed, project) {
   const sessions = validItems(data.sessions);
   const groups = buildAnomalyGroups(anomalies);
   for (const group of groups) {
-    body.append(anomalyGroupNode(group, nowParsed, sessions, summary));
+    body.append(anomalyGroupNode(group, nowParsed, sessions, summary, project));
   }
   return anomalySectionCount(summary, anomalies);
 }
@@ -934,7 +934,7 @@ function compareAnomalyGroups(a, b) {
   return compareText(a.recipientKey, b.recipientKey);
 }
 
-function anomalyGroupNode(group, nowParsed, sessions, summary) {
+function anomalyGroupNode(group, nowParsed, sessions, summary, selectedProject) {
   const details = keyedDetails("anomaly-group", group.key);
   details.dataset.renderKey = group.key;
   setData(details, "project", group.project);
@@ -962,7 +962,7 @@ function anomalyGroupNode(group, nowParsed, sessions, summary) {
   );
   details.append(header);
   for (const card of group.cards) {
-    details.append(anomalyCard(card, nowParsed, sessions, summary));
+    details.append(anomalyCard(card, nowParsed, sessions, summary, selectedProject));
   }
   return details;
 }
@@ -981,13 +981,13 @@ function ageGradeForMs(nowParsed, sinceMs) {
   return "stalled";
 }
 
-function waitingCard(entry, nowParsed) {
+function waitingCard(entry, nowParsed, selectedProject) {
   const article = makeElement("article", "item waiting-item");
   article.dataset.renderKey = `waiting:${attrValue(entry.project, "")}:${attrValue(entry.id, "?")}`;
   setData(article, "id", entry.id);
   setData(article, "project", entry.project);
   const meta = makeElement("div", "meta");
-  meta.append(projectSpan(entry.project));
+  appendProjectLabel(meta, entry.project, selectedProject);
   const kindLabel =
     entry.kind === "decision"
       ? "Decision needed"
@@ -1002,7 +1002,7 @@ function waitingCard(entry, nowParsed) {
   appendFieldNode(fields, "Options", optionsNode(entry.options), "options-wrap");
   appendFieldText(fields, "Recommendation", entry.recommendation, "recommendation multiline", "None");
   appendFieldText(fields, "Raised by", entry.raised_by, "raised-by multiline", "No session");
-  appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
+  appendFieldNode(fields, "Item", itemNode(entry.item, selectedProject), "item-field");
   const elapsed = elapsedSeconds(nowParsed, entry.raised_at);
   const waited = elapsed === null ? "None" : formatDuration(elapsed);
   appendFieldText(fields, "Waiting", waited, "waited", "None");
@@ -1010,7 +1010,7 @@ function waitingCard(entry, nowParsed) {
   return article;
 }
 
-function anomalyCard(card, nowParsed, sessions, summary) {
+function anomalyCard(card, nowParsed, sessions, summary, selectedProject) {
   const entry = card.entry;
   const article = makeElement("article", "item anomaly");
   article.dataset.renderKey =
@@ -1023,7 +1023,7 @@ function anomalyCard(card, nowParsed, sessions, summary) {
   const hasRecipients = card.recipients.length > 0;
   const status = hasRecipients ? "Active, handled by session" : "Active, no session assigned yet";
   const meta = makeElement("div", "meta");
-  meta.append(projectSpan(card.project));
+  appendProjectLabel(meta, card.project, selectedProject);
   meta.append(makeElement("span", "kind-tag anomaly-tag multiline", `Anomaly: ${anomalyKindLabel(card.kind)}`));
   meta.append(makeElement("span", "agent-status", status));
   if (!hasRecipients) {
@@ -1032,7 +1032,7 @@ function anomalyCard(card, nowParsed, sessions, summary) {
   article.append(meta);
   article.append(makeElement("p", "text multiline", fallbackText(entry.text, "No description")));
   const fields = makeElement("dl", "fields");
-  appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
+  appendFieldNode(fields, "Item", itemNode(entry.item, selectedProject), "item-field");
   appendFieldText(fields, "Handled by", card.recipients.join(", "), "recipients multiline", "None");
   appendFieldText(
     fields,
@@ -1389,20 +1389,29 @@ function progressBreakdown(units) {
 }
 
 function issueLinkNode(project, item, fallbackKind, selectedProject, focusKey) {
-  const label = issueDisplayLabel(item, fallbackKind, selectedProject);
+  const label = issueLabel(item, fallbackKind);
+  const shortened = shortenIssue(label, selectedProject);
+  const display = shortened === null ? label : shortened.short;
   const href = issueHref(project, item);
   const idClass = issueTextMatch(item) === null ? "" : " issue-id";
   if (href !== null) {
-    const link = makeElement("a", `issue-link${idClass}`, label);
+    const link = makeElement("a", `issue-link${idClass}`, display);
     link.setAttribute("href", href);
     link.setAttribute("target", "_blank");
     link.setAttribute("rel", "noopener");
+    if (shortened !== null) {
+      link.setAttribute("aria-label", shortened.full);
+    }
     if (focusKey) {
       link.dataset.focusKey = focusKey;
     }
     return link;
   }
-  return makeElement("span", `issue-ref${idClass}`, label);
+  const ref = makeElement("span", `issue-ref${idClass}`, display);
+  if (shortened !== null) {
+    ref.setAttribute("title", shortened.full);
+  }
+  return ref;
 }
 
 function issueTextMatch(item) {
@@ -2032,9 +2041,14 @@ function endedTimingText(entry, nowParsed) {
 }
 
 function taskBadge(taskItem, project, selectedProject, unitKey) {
+  const rawIssue = taskItem === null
+    ? ""
+    : issueLabel(taskItem, "Task").replace(/^task\s+/i, "");
+  const shortened = taskItem === null ? null : shortenIssue(rawIssue, selectedProject);
   const label = taskItem === null
     ? "task"
-    : `task ${issueDisplayLabel(taskItem, "Task", selectedProject).replace(/^task\s+/i, "")}`;
+    : `task ${shortened === null ? rawIssue : shortened.short}`;
+  const fullLabel = taskItem === null ? "task" : `task ${rawIssue}`;
   const href = taskItem === null ? null : issueHref(project, taskItem);
   const badge = makeElement(href === null ? "span" : "a", "badge task-badge", label);
   if (href !== null) {
@@ -2044,6 +2058,11 @@ function taskBadge(taskItem, project, selectedProject, unitKey) {
     if (unitKey) {
       badge.dataset.focusKey = `unit-task:${unitKey}`;
     }
+    if (shortened !== null) {
+      badge.setAttribute("aria-label", fullLabel);
+    }
+  } else if (shortened !== null) {
+    badge.setAttribute("title", fullLabel);
   }
   return badge;
 }
@@ -2080,17 +2099,43 @@ function renderSessions(body, data, nowParsed, selectedProject) {
     appendEmpty(body);
     return;
   }
-  const grid = makeElement("div", "sessions-grid");
+  const flagged = [];
+  const healthy = [];
   for (const session of sessions) {
-    grid.append(sessionCard(session, nowParsed, selectedProject));
+    if (sessionNeedsAttention(session, selectedProject)) {
+      flagged.push(session);
+    } else {
+      healthy.push(session);
+    }
   }
-  body.append(grid);
+  if (flagged.length > 0) {
+    const flaggedGrid = makeElement("div", "sessions-grid sessions-flagged");
+    for (const session of flagged) {
+      flaggedGrid.append(sessionCard(session, nowParsed, selectedProject, "flagged"));
+    }
+    body.append(flaggedGrid);
+  } else {
+    body.append(makeElement("p", "sessions-healthy-note", "No sessions need attention."));
+  }
+  if (healthy.length > 0) {
+    const details = keyedDetails("healthy-sessions", "sessions-healthy");
+    const summary = keyedSummaryNode("sessions-healthy");
+    summary.textContent = `Healthy sessions (${healthy.length})`;
+    details.append(summary);
+    const grid = makeElement("div", "sessions-grid sessions-healthy-grid");
+    for (const session of healthy) {
+      grid.append(sessionCard(session, nowParsed, selectedProject, "healthy"));
+    }
+    details.append(grid);
+    body.append(details);
+  }
 }
 
-function sessionCard(session, nowParsed, selectedProject) {
+function sessionCard(session, nowParsed, selectedProject, health) {
   const article = makeElement("article", "item session session-card");
   article.dataset.renderKey = `session:${attrValue(session.name, "?")}`;
   setData(article, "name", session.name);
+  setData(article, "sessionHealth", health);
   article.append(makeElement("h3", "session-name multiline", fallbackText(session.name, "Unnamed session")));
   const owned = validItems(session.owner_units).filter((entry) => matchesProject(entry, selectedProject));
   const assigned = validItems(session.assignee_units).filter((entry) => matchesProject(entry, selectedProject));
@@ -2189,9 +2234,9 @@ function renderDecisions(body, data, selectedProject, selectedFilter) {
     byCategory[decisionCategory(entry)].push(entry);
   }
   body.append(decisionControls(filter));
-  body.append(decisionGroup("user", byCategory.user, filter));
-  body.append(decisionGroup("agent", byCategory.agent, filter));
-  body.append(decisionDismissals(byCategory.anomaly_dismissal, filter));
+  body.append(decisionGroup("user", byCategory.user, filter, selectedProject));
+  body.append(decisionGroup("agent", byCategory.agent, filter, selectedProject));
+  body.append(decisionDismissals(byCategory.anomaly_dismissal, filter, selectedProject));
   return `(${decisions.length} · ${byCategory.user.length} user)`;
 }
 
@@ -2230,7 +2275,7 @@ function decisionControls(selectedFilter) {
   return controls;
 }
 
-function decisionGroup(category, entries, selectedFilter) {
+function decisionGroup(category, entries, selectedFilter, selectedProject) {
   const group = makeElement("div", `decision-group decision-group-${category}`);
   group.dataset.renderKey = `decision-group:${category}`;
   group.dataset.decisionCategory = category;
@@ -2240,21 +2285,21 @@ function decisionGroup(category, entries, selectedFilter) {
     group.append(makeElement("p", "decision-none", "None"));
   } else {
     for (const entry of entries) {
-      group.append(decisionRow(entry));
+      group.append(decisionRow(entry, selectedProject));
     }
   }
   group.hidden = selectedFilter !== "all" && selectedFilter !== category;
   return group;
 }
 
-function decisionDismissals(entries, selectedFilter) {
+function decisionDismissals(entries, selectedFilter, selectedProject) {
   const fold = keyedDetails("decision-dismissals-fold", "decision-dismissals-fold");
   fold.dataset.renderKey = "decision-dismissals-fold";
   fold.dataset.decisionCategory = "anomaly_dismissal";
   const summary = keyedSummaryNode("decision-dismissals-fold");
   summary.textContent = `Anomaly dismissals: ${entries.length} decisions · ${anomalyIDSet(entries).size} anomalies`;
   fold.append(summary);
-  fold.append(decisionDismissalList(entries));
+  fold.append(decisionDismissalList(entries, selectedProject));
   fold.hidden = selectedFilter !== "all" && selectedFilter !== "anomaly_dismissal";
   if (selectedFilter === "anomaly_dismissal") {
     fold.open = true;
@@ -2275,7 +2320,7 @@ function anomalyIDSet(entries) {
   return ids;
 }
 
-function decisionDismissalList(entries) {
+function decisionDismissalList(entries, selectedProject) {
   const content = makeElement("div", "decision-dismissals-body");
   if (entries.length === 0) {
     content.append(makeElement("p", "decision-none", "None"));
@@ -2302,7 +2347,7 @@ function decisionDismissalList(entries) {
   groups.sort(compareDecisionGroups);
   for (const group of groups) {
     if (group.entries.length === 1) {
-      content.append(decisionRow(group.entries[0]));
+      content.append(decisionRow(group.entries[0], selectedProject));
       continue;
     }
     const key = `decision-batch:${group.ids.join(",")}`;
@@ -2314,7 +2359,7 @@ function decisionDismissalList(entries) {
       `${group.reason === "" ? "No reason" : group.reason} · ${formatLocalTime(group.at, "Time unknown")}`;
     batch.append(summary);
     for (const entry of group.entries) {
-      batch.append(decisionRow(entry));
+      batch.append(decisionRow(entry, selectedProject));
     }
     content.append(batch);
   }
@@ -2358,7 +2403,7 @@ function compareDecisionGroups(a, b) {
   return compareDecisionIDValues(a.minID, b.minID);
 }
 
-function decisionRow(entry) {
+function decisionRow(entry, selectedProject) {
   const projectKey = attrValue(entry.project, "");
   const idKey = attrValue(entry.id, "?");
   const key = `decision:${projectKey}:${idKey}`;
@@ -2368,7 +2413,7 @@ function decisionRow(entry) {
   setData(details, "id", entry.id);
   setData(details, "project", entry.project);
   const summary = keyedSummaryNode(key);
-  summary.append(projectSpan(entry.project));
+  appendProjectLabel(summary, entry.project, selectedProject);
   summary.append(
     makeElement("span", "decision-question question multiline", fallbackText(entry.question, "Not specified")),
   );
@@ -2416,7 +2461,7 @@ function decisionRow(entry) {
   if (!userDecision || textOf(entry.undo) !== "") {
     appendFieldText(fields, "How to undo", entry.undo, "undo multiline", "None");
   }
-  appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
+  appendFieldNode(fields, "Item", itemNode(entry.item, selectedProject), "item-field");
   details.append(fields);
   return details;
 }
@@ -3412,16 +3457,31 @@ function keyedSummaryNode(key, className) {
   return summary;
 }
 
-function projectSpan(project) {
-  return makeElement("span", "project multiline", fallbackText(project, "No project"));
+function sameProject(project, selectedProject) {
+  const selected = typeof selectedProject === "string" ? selectedProject.trim().toLowerCase() : "";
+  if (selected === "") {
+    return false;
+  }
+  return textOf(project).trim().toLowerCase() === selected;
+}
+
+function shortenIssue(issue, selectedProject) {
+  const text = textOf(issue);
+  const match = ISSUE_REF_RE.exec(text);
+  if (match === null || !sameProject(match[1], selectedProject)) {
+    return null;
+  }
+  return { short: `#${match[2]}`, full: match[0] };
 }
 
 function appendProjectLabel(container, project, selectedProject) {
-  const selected = typeof selectedProject === "string" ? selectedProject.trim() : "";
-  if (selected !== "" && textOf(project).trim().toLowerCase() === selected.toLowerCase()) {
-    return;
+  if (!sameProject(project, selectedProject)) {
+    container.append(projectSpan(project));
   }
-  container.append(projectSpan(project));
+}
+
+function projectSpan(project) {
+  return makeElement("span", "project multiline", fallbackText(project, "No project"));
 }
 
 function appendBlockedCount(container, units) {
@@ -3431,13 +3491,22 @@ function appendBlockedCount(container, units) {
   }
 }
 
-function itemNode(item) {
-  const span = makeElement("span", "item-ref");
-  appendItem(span, item);
+function itemIssueNode(issue, selectedProject) {
+  const shortened = shortenIssue(issue, selectedProject);
+  const span = makeElement("span", "item-issue multiline", shortened === null ? issue : shortened.short);
+  if (shortened !== null) {
+    span.setAttribute("title", shortened.full);
+  }
   return span;
 }
 
-function appendItem(container, item) {
+function itemNode(item, selectedProject) {
+  const span = makeElement("span", "item-ref");
+  appendItem(span, item, selectedProject);
+  return span;
+}
+
+function appendItem(container, item, selectedProject) {
   if (item === null || item === undefined || typeof item !== "object") {
     container.append(makeElement("span", "item-missing", "No item"));
     return;
@@ -3452,7 +3521,7 @@ function appendItem(container, item) {
   }
   const issue = textOf(item.issue);
   if (issue !== "") {
-    wrap.append(document.createTextNode(" "), makeElement("span", "item-issue multiline", issue));
+    wrap.append(document.createTextNode(" "), itemIssueNode(issue, selectedProject));
   }
   container.append(wrap);
 }
@@ -4378,44 +4447,31 @@ function plural(count, unit) {
   return count === 1 ? unit : `${unit}s`;
 }
 
-function itemText(item) {
+function appendItemText(container, item, selectedProject) {
   if (item === null || item === undefined || typeof item !== "object") {
-    return "No item";
+    container.append(document.createTextNode("No item"));
+    return;
   }
   const kind = KIND_NAMES[item.kind] || fallbackText(item.kind, "Item");
   const id = attrValue(item.id, "?");
-  let text = `${kind} ${id}`;
+  container.append(document.createTextNode(`${kind} ${id}`));
   const title = textOf(item.title);
   if (title !== "") {
-    text += ` ${title}`;
+    container.append(document.createTextNode(` ${title}`));
   }
   const issue = textOf(item.issue);
   if (issue !== "") {
-    text += ` ${issue}`;
+    const shortened = shortenIssue(issue, selectedProject);
+    if (shortened === null) {
+      container.append(document.createTextNode(` ${issue}`));
+    } else {
+      container.append(document.createTextNode(" "), itemIssueNode(issue, selectedProject));
+    }
   }
-  return text;
 }
 
 function waitLine(wait, nowParsed, contextProject) {
   const kind = textOf(wait.kind);
-  let phrase;
-  if (kind === "answer") {
-    phrase = `Waiting for an answer from ${fallbackText(wait.waited_session, "No session")}`;
-  } else if (kind === "load") {
-    phrase = "Waiting for machine load";
-  } else if (kind === "conflict") {
-    phrase = `Waiting because of a conflict with ${itemText(wait.waited_item)}`;
-  } else if (kind === "external") {
-    phrase = "Waiting for an external condition";
-  } else {
-    phrase = `Waiting (${fallbackText(wait.kind, "unknown kind")})`;
-  }
-  let prefix = "";
-  const workItem = wait.work_item;
-  if (workItem !== null && workItem !== undefined && typeof workItem === "object") {
-    const title = textOf(workItem.title);
-    prefix = title === "" ? `${itemText(workItem)}: ` : `${title}: `;
-  }
   const reason = fallbackText(wait.reason, "No reason");
   const elapsed = elapsedSeconds(nowParsed, wait.started_at);
   const duration = elapsed === null ? "Time unknown" : formatDuration(elapsed);
@@ -4424,7 +4480,29 @@ function waitLine(wait, nowParsed, contextProject) {
   if (context === "" || context.toLowerCase() !== textOf(wait.project).toLowerCase()) {
     line.append(projectSpan(wait.project), document.createTextNode(" "));
   }
-  line.append(document.createTextNode(`${prefix}${phrase}: ${reason}, ${duration}`));
+  const workItem = wait.work_item;
+  if (workItem !== null && workItem !== undefined && typeof workItem === "object") {
+    const title = textOf(workItem.title);
+    if (title === "") {
+      appendItemText(line, workItem, contextProject);
+      line.append(document.createTextNode(": "));
+    } else {
+      line.append(document.createTextNode(`${title}: `));
+    }
+  }
+  if (kind === "answer") {
+    line.append(document.createTextNode(`Waiting for an answer from ${fallbackText(wait.waited_session, "No session")}`));
+  } else if (kind === "load") {
+    line.append(document.createTextNode("Waiting for machine load"));
+  } else if (kind === "conflict") {
+    line.append(document.createTextNode("Waiting because of a conflict with "));
+    appendItemText(line, wait.waited_item, contextProject);
+  } else if (kind === "external") {
+    line.append(document.createTextNode("Waiting for an external condition"));
+  } else {
+    line.append(document.createTextNode(`Waiting (${fallbackText(wait.kind, "unknown kind")})`));
+  }
+  line.append(document.createTextNode(`: ${reason}, ${duration}`));
   return line;
 }
 

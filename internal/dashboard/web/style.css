@@ -1334,6 +1334,29 @@ details.unit-collapse .unit-card {
   padding: 0.55rem 0.65rem;
 }
 
+.sessions-grid.sessions-flagged {
+  margin-bottom: 0.5rem;
+}
+
+.sessions-healthy-note {
+  margin: 0 0 0.5rem;
+  color: var(--muted);
+}
+
+details.healthy-sessions > summary {
+  cursor: pointer;
+  color: var(--muted);
+  padding: 0.25rem 0;
+}
+
+details.healthy-sessions[open] > summary {
+  margin-bottom: 0.45rem;
+}
+
+.sessions-healthy-grid {
+  margin-top: 0;
+}
+
 .session-card .session-name {
   margin: 0 0 0.2rem;
   font-size: 0.95rem;

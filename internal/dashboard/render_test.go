@@ -214,11 +214,15 @@ func TestRenderWalkthrough(t *testing.T) {
 
 	waiting := queryText(t, ctx, `#needs .waiting-item[data-id="1"]`)
 	for _, want := range []string{
-		"example/app", "Decision needed", "Deploy to the test environment?",
+		"Decision needed", "Deploy to the test environment?",
 		"Unit 19 has passed local checks", "Deploy to the test environment", "Check locally only",
-		"Unit 19", "3 hours",
+		"Unit 19", "#19", "3 hours",
 	} {
 		assertContains(t, waiting, want, "Needs you")
+	}
+	assertNotContains(t, waiting, "example/app", "Needs you single-project dedupe")
+	if got := countNodes(t, ctx, `#needs .waiting-item[data-id="1"] > .meta > .project`); got != 0 {
+		t.Errorf("walkthrough waiting project badges = %d, want 0", got)
 	}
 	contextText := queryText(t, ctx, `#needs .waiting-item[data-id="1"] .context`)
 	assertContains(t, contextText, "only the test environment is left.\nDeploying occupies the test environment", "Context")
@@ -237,6 +241,7 @@ func TestRenderWalkthrough(t *testing.T) {
 		assertContains(t, task, want, "Task 9")
 	}
 	assertNotContains(t, task, "example/app#9", "Task 9 single-project issue")
+	assertNotContains(t, queryText(t, ctx, `#tasks details[data-key="task:example/app:9"] > summary`), "example/app", "Task 9 summary single-project dedupe")
 	assertNotContains(t, task, "6 units, 2 landed", "Task 9 summary prose")
 	if got := queryText(t, ctx, `#tasks details[data-key="task:example/app:9"] > summary .badge.blocked-count`); got != "2 blocked" {
 		t.Errorf("Task 9 blocked count = %q, want 2 blocked", got)
@@ -332,6 +337,7 @@ func TestRenderWalkthrough(t *testing.T) {
 	} {
 		assertContains(t, finished, want, "Done, last 7 days")
 	}
+	assertNotContains(t, finished, "example/app#", "Done, last 7 days single-project dedupe")
 	assertNotContains(t, finished, "2026-12-16 15:45:00", "Done, last 7 days")
 	assertContains(t, queryText(t, ctx, "#units .top-blockers"), "Top blockers (2)", "Top blockers")
 	assertContains(t, queryText(t, ctx, "#units .top-blockers-list"), "#17", "Top blockers")
@@ -564,11 +570,14 @@ func TestRenderWaitLines(t *testing.T) {
 	wantUnitWaits := []string{
 		"Waiting for machine load: two end-to-end tests use all cores, 25 minutes",
 		"Verify deployment checklist: Waiting for an answer from architect-a: Which environment?, 15 minutes",
-		"Waiting because of a conflict with Unit 12 Embed web files example/app#12: Conflicting deployment, 30 minutes",
+		"Waiting because of a conflict with Unit 12 Embed web files #12: Conflicting deployment, 30 minutes",
 		"Waiting for an external condition: Waiting for the CI window, 10 minutes",
 	}
 	if !slices.Equal(unitWaits, wantUnitWaits) {
 		t.Errorf("unit waits = %v, want %v", unitWaits, wantUnitWaits)
+	}
+	if got := evalValue[string](t, ctx, `document.querySelector('#units article.unit-card[data-id="12"] > .unit-card-details > .waits > .wait .item-issue').getAttribute("title") || ""`); got != "example/app#12" {
+		t.Errorf("conflict wait item issue title = %q, want example/app#12", got)
 	}
 	if got := attrValues(t, ctx, `#units article.unit-card[data-id="12"] > .unit-card-details > .waits > .wait`, "waitId"); !slices.Equal(got, []string{"2", "3", "4", "5"}) {
 		t.Errorf("unit wait ids = %v, want [2 3 4 5]", got)
@@ -1644,18 +1653,12 @@ func assertOwnProject(t *testing.T, context string, items []projectItemText) {
 }
 
 // TestRenderWritesProjectOnEveryItem checks that every project-scoped item
-// carries its project and shows its project label where the layout displays
-// one, while single-project Tasks rows omit the label and shorten same-repo
-// issue text.
+// carries its project, omits the matching badge in a single-project view and
+// shows its project label in the all-project view, while single-project Tasks
+// rows omit the label and shorten same-repo issue text.
 func TestRenderWritesProjectOnEveryItem(t *testing.T) {
 	t.Parallel()
-	ctx := openRenderPage(t)
-	renderSample(t, ctx, "walkthrough", "")
-	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
-		expandSection(t, ctx, id)
-	}
-
-	items := evalValue[[]projectItemText](t, ctx, `Array.from(document.querySelectorAll(
+	projectsExpr := `Array.from(document.querySelectorAll(
 		'#needs [data-project], #anomalies [data-project], #tasks details.task-row[data-project], #tasks .task-unit[data-project], #decisions details[data-project]'
 	)).map(el => {
 		let project = null;
@@ -1665,14 +1668,46 @@ func TestRenderWritesProjectOnEveryItem(t *testing.T) {
 			project = el.querySelector(':scope > .meta > .project');
 		}
 		return { project: el.dataset.project || '', text: project ? project.textContent : null };
-	})`)
-	assertOwnProject(t, "section items", items)
-
-	stats := evalValue[[]projectItemText](t, ctx, `Array.from(document.querySelectorAll('#stats [data-project]')).map(el => {
+	})`
+	statsExpr := `Array.from(document.querySelectorAll('#stats [data-project]')).map(el => {
 		const project = el.querySelector('.stats-project');
 		return { project: el.dataset.project || '', text: project ? project.textContent : null };
-	})`)
-	assertOwnProject(t, "Statistics", stats)
+	})`
+	checkMatchingItemsOmitProject := func(context, project string, items []projectItemText) {
+		t.Helper()
+		if len(items) == 0 {
+			t.Fatalf("%s: found no section items", context)
+		}
+		for _, item := range items {
+			if item.Project == "" {
+				t.Errorf("%s: an item has no data-project", context)
+				continue
+			}
+			if item.Text != nil {
+				t.Errorf("%s: item of project %q still shows .project %q in single-project view", context, item.Project, *item.Text)
+			}
+		}
+	}
+
+	ctx := openRenderPage(t)
+	renderSample(t, ctx, "walkthrough", "example/app")
+	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
+		expandSection(t, ctx, id)
+	}
+	checkMatchingItemsOmitProject("single-project section items", "example/app",
+		evalValue[[]projectItemText](t, ctx, projectsExpr))
+	assertOwnProject(t, "Statistics", evalValue[[]projectItemText](t, ctx, statsExpr))
+
+	renderSample(t, ctx, "walkthrough", " EXAMPLE/APP ")
+	checkMatchingItemsOmitProject("case-insensitive section items", "example/app",
+		evalValue[[]projectItemText](t, ctx, projectsExpr))
+
+	renderSample(t, ctx, "walkthrough", "")
+	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
+		expandSection(t, ctx, id)
+	}
+	assertOwnProject(t, "all-project section items", evalValue[[]projectItemText](t, ctx, projectsExpr))
+	assertOwnProject(t, "Statistics", evalValue[[]projectItemText](t, ctx, statsExpr))
 
 	cards := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll('#units article.unit-card')).map(el => el.dataset.project || '')`)
 	if len(cards) == 0 {

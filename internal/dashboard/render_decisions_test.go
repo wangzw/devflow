@@ -169,3 +169,88 @@ func TestRenderDecisionSamplesCollapsedCountAndZero(t *testing.T) {
 		t.Error("expanded zero Decisions should stay expanded and show None")
 	}
 }
+
+// TestHomepageDecisionsSingleProjectDedupe checks decision project badges and
+// structured item issue prefixes in single- and multi-project views.
+func TestHomepageDecisionsSingleProjectDedupe(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	const at = "2026-12-17T08:00:00+08:00"
+	decision := func(id int, item map[string]any) map[string]any {
+		return map[string]any{
+			"project": "example/app", "id": id, "source": "session",
+			"question": fmt.Sprintf("Question %d?", id), "options": []any{},
+			"choice": "Yes", "reason": "", "undo": "", "by": "architect",
+			"at": at, "corrected_at": nil, "item": item,
+		}
+	}
+	data := map[string]any{
+		"now":       "2026-12-17T10:00:00+08:00",
+		"projects":  []any{"example/app", "example/web"},
+		"waiting":   []any{},
+		"active":    map[string]any{"tasks": []any{}, "units": []any{}},
+		"anomalies": []any{},
+		"stats":     []any{},
+		"finished":  []any{},
+		"decisions": []any{
+			decision(1, map[string]any{
+				"id": 17, "kind": "unit", "title": "Same project item",
+				"issue": "example/app#17", "status": "In progress",
+			}),
+			decision(2, map[string]any{
+				"id": 18, "kind": "unit", "title": "Other project item",
+				"issue": "example/web#18", "status": "In progress",
+			}),
+		},
+		"sessions": []any{},
+	}
+
+	titleOf := func(selector string) string {
+		t.Helper()
+		return evalValue[string](t, ctx, fmt.Sprintf(
+			`(() => { const el = document.querySelector(%s); return el ? (el.getAttribute("title") || "") : "missing"; })()`,
+			jsLiteral(selector),
+		))
+	}
+
+	renderValue(t, ctx, data, "example/app")
+	expandSection(t, ctx, "decisions")
+	first := `#decisions details[data-key="decision:example/app:1"]`
+	second := `#decisions details[data-key="decision:example/app:2"]`
+	if got := countNodes(t, ctx, first+" > summary > .project"); got != 0 {
+		t.Errorf("matching decision project badges = %d, want 0", got)
+	}
+	if got := countNodes(t, ctx, second+" > summary > .project"); got != 0 {
+		t.Errorf("other-item decision project badges = %d, want 0", got)
+	}
+	if got := queryText(t, ctx, first+" .item-field .item-issue"); got != "#17" {
+		t.Errorf("matching decision item issue = %q, want #17", got)
+	}
+	if got := titleOf(first + " .item-field .item-issue"); got != "example/app#17" {
+		t.Errorf("matching decision item title = %q, want example/app#17", got)
+	}
+	if got := queryText(t, ctx, second+" .item-field .item-issue"); got != "example/web#18" {
+		t.Errorf("cross-project decision item issue = %q, want full issue", got)
+	}
+	if got := titleOf(second + " .item-field .item-issue"); got != "" {
+		t.Errorf("cross-project decision item title = %q, want none", got)
+	}
+
+	renderValue(t, ctx, data, "EXAMPLE/APP")
+	expandSection(t, ctx, "decisions")
+	if got := queryText(t, ctx, `#decisions details[data-key="decision:example/app:1"] .item-field .item-issue`); got != "#17" {
+		t.Errorf("case-insensitive decision item issue = %q, want #17", got)
+	}
+
+	renderValue(t, ctx, data, "")
+	expandSection(t, ctx, "decisions")
+	if got := queryText(t, ctx, `#decisions details[data-key="decision:example/app:1"] > summary > .project`); got != "example/app" {
+		t.Errorf("all-project decision project = %q, want example/app", got)
+	}
+	if got := queryText(t, ctx, `#decisions details[data-key="decision:example/app:1"] .item-field .item-issue`); got != "example/app#17" {
+		t.Errorf("all-project decision item issue = %q, want full issue", got)
+	}
+	if got := titleOf(`#decisions details[data-key="decision:example/app:1"] .item-field .item-issue`); got != "" {
+		t.Errorf("all-project decision item title = %q, want none", got)
+	}
+}

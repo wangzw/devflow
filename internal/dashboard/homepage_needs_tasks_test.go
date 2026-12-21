@@ -15,10 +15,11 @@ type homepageNTCard struct {
 }
 
 type homepageNTLink struct {
-	Href   string `json:"href"`
-	Text   string `json:"text"`
-	Target string `json:"target"`
-	Rel    string `json:"rel"`
+	Href      string `json:"href"`
+	Text      string `json:"text"`
+	Target    string `json:"target"`
+	Rel       string `json:"rel"`
+	AriaLabel string `json:"ariaLabel"`
 }
 
 func homepageNTItem(id int, kind, title, issue, status string) map[string]any {
@@ -132,11 +133,23 @@ func TestHomepageNeedsPendingAndAnomalyFieldsSeparated(t *testing.T) {
 	waitingSel := `#needs article.waiting-item[data-id="1"]`
 	waiting := queryText(t, ctx, waitingSel)
 	for _, want := range []string{
-		"example/app", "Decision needed", "Deploy to the test environment?",
+		"Decision needed", "Deploy to the test environment?",
 		"Unit 19 has passed local checks", "Deploy to the test environment", "Check locally only",
-		"Recommendation", "Raised by", "architect", "Unit 19", "3 hours",
+		"Recommendation", "Raised by", "architect", "Unit 19", "#19", "3 hours",
 	} {
 		assertContains(t, waiting, want, "waiting card")
+	}
+	assertNotContains(t, waiting, "example/app", "waiting card single-project dedupe")
+	if got := countNodes(t, ctx, waitingSel+" > .meta > .project"); got != 0 {
+		t.Errorf("single-project waiting project badge count = %d, want 0", got)
+	}
+	if got := queryText(t, ctx, waitingSel+" .item-field .item-issue"); got != "#19" {
+		t.Errorf("waiting item issue = %q, want shortened #19", got)
+	}
+	if got := evalValue[string](t, ctx, fmt.Sprintf(
+		`document.querySelector(%s).getAttribute("title") || ""`, jsLiteral(waitingSel+" .item-field .item-issue"),
+	)); got != "example/app#19" {
+		t.Errorf("waiting item issue title = %q, want full example/app#19", got)
 	}
 	if got := queryText(t, ctx, waitingSel+" .context"); got != "Unit 19 has passed local checks; only the test environment is left.\nDeploying occupies the test environment for about 10 minutes, after which the engineer verifies the API once more." {
 		t.Errorf("waiting context = %q", got)
@@ -577,6 +590,7 @@ func TestHomepageTasksProgressSegmentsAndCounts(t *testing.T) {
 		assertContains(t, summary, want, "task summary")
 	}
 	assertNotContains(t, summary, "example/app", "single-project task summary")
+	assertNotContains(t, summary, "example/app", "task summary single-project dedupe")
 	if got := countNodes(t, ctx, rowSel+" > summary > .project"); got != 0 {
 		t.Errorf("single-project task summary .project count = %d, want 0", got)
 	}
@@ -597,12 +611,13 @@ func TestHomepageTasksProgressSegmentsAndCounts(t *testing.T) {
 
 	link := evalValue[homepageNTLink](t, ctx, fmt.Sprintf(`(() => {
 		const a = document.querySelector(%s);
-		if (!a) return { href: "", text: "", target: "", rel: "" };
+		if (!a) return { href: "", text: "", target: "", rel: "", ariaLabel: "" };
 		return {
 			href: a.getAttribute("href") || "",
 			text: a.textContent || "",
 			target: a.getAttribute("target") || "",
 			rel: a.getAttribute("rel") || "",
+			ariaLabel: a.getAttribute("aria-label") || "",
 		};
 	})()`, jsLiteral(rowSel+` > summary a.issue-link`)))
 	if link.Href != "https://github.com/example/app/issues/9" {
@@ -610,6 +625,9 @@ func TestHomepageTasksProgressSegmentsAndCounts(t *testing.T) {
 	}
 	if link.Text != "#9" {
 		t.Errorf("task issue text = %q, want #9", link.Text)
+	}
+	if link.AriaLabel != "example/app#9" {
+		t.Errorf("task issue aria-label = %q, want example/app#9", link.AriaLabel)
 	}
 	if link.Target != "_blank" || !strings.Contains(link.Rel, "noopener") {
 		t.Errorf("task issue link target=%q rel=%q", link.Target, link.Rel)
@@ -1010,6 +1028,7 @@ func TestHomepageTasksExpansionListsAllUnits(t *testing.T) {
 		assertContains(t, summary, want, "walkthrough task summary")
 	}
 	assertNotContains(t, summary, "example/app", "single-project walkthrough task summary")
+	assertNotContains(t, summary, "example/app", "walkthrough task summary single-project dedupe")
 	assertNotContains(t, summary, "6 units, 2 landed", "walkthrough task summary must ignore summary prose")
 	if got := queryText(t, ctx, rowSel+" > summary .badge.blocked-count"); got != "2 blocked" {
 		t.Errorf("walkthrough task blocked count = %q, want 2 blocked", got)
@@ -1518,6 +1537,7 @@ func TestHomepageTasksNullAndEscaping(t *testing.T) {
 		assertContains(t, summary, want, "null task summary")
 	}
 	assertNotContains(t, summary, "example/app", "single-project null task summary")
+	assertNotContains(t, summary, "example/app", "null task summary single-project dedupe")
 	if got := countNodes(t, ctx, rowSel+" > summary .blocked-count"); got != 0 {
 		t.Errorf("null task summary .blocked-count count = %d, want 0", got)
 	}
@@ -2069,5 +2089,160 @@ func TestHomepageTasksToUnitsKeyboardEnter(t *testing.T) {
 	}
 	if state.Hash != "" {
 		t.Errorf("Enter on View units changed hash to %q", state.Hash)
+	}
+}
+
+// TestHomepageNeedsTasksSingleProjectDedupe checks project badges, issue
+// prefixes and structured item references in Needs you, Tasks and wait lines.
+func TestHomepageNeedsTasksSingleProjectDedupe(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	waiting := func(project string, id int, item map[string]any) map[string]any {
+		return map[string]any{
+			"project": project, "id": id, "kind": "decision",
+			"question": fmt.Sprintf("Question %d", id), "context": "Context",
+			"options": []any{}, "recommendation": "", "raised_by": "architect",
+			"raised_at": "2026-12-17T09:00:00+08:00", "item": item,
+		}
+	}
+	unit := homepageNTUnit(70, "example/app", "In progress")
+	unit["waits"] = []any{
+		map[string]any{
+			"project": "example/app", "id": 1, "kind": "conflict",
+			"waited_session": nil,
+			"waited_item":    homepageNTItem(12, "unit", "Same project target", "example/app#12", "In progress"),
+			"reason":         "Same project conflict",
+			"started_at":     "2026-12-17T09:40:00+08:00", "work_item": nil,
+		},
+		map[string]any{
+			"project": "example/app", "id": 2, "kind": "conflict",
+			"waited_session": nil,
+			"waited_item":    homepageNTItem(13, "unit", "Other project target", "example/web#13", "In progress"),
+			"reason":         "Other project conflict",
+			"started_at":     "2026-12-17T09:40:00+08:00", "work_item": nil,
+		},
+	}
+	task := map[string]any{
+		"project": "example/app",
+		"item": homepageNTItem(
+			9, "task", "Same project task", "example/app#9", "In progress",
+		),
+		"owner": "architect", "summary": "", "waits": []any{},
+		"units": []any{unit}, "total_units": 1, "landed_units": 0, "all_units": []any{unit},
+	}
+	crossTask := map[string]any{
+		"project": "example/app",
+		"item": homepageNTItem(
+			10, "task", "Cross-project issue task", "example/web#10", "In progress",
+		),
+		"owner": "architect", "summary": "", "waits": []any{},
+		"units": []any{}, "total_units": 0, "landed_units": 0, "all_units": []any{},
+	}
+	data := homepageNTData(
+		[]any{
+			waiting("example/app", 1, homepageNTItem(19, "unit", "Same project item", "example/app#19", "In progress")),
+			waiting("example/app", 2, homepageNTItem(20, "unit", "Other project item", "example/web#20", "In progress")),
+		},
+		[]any{task, crossTask},
+		nil,
+		nil,
+	)
+
+	renderValue(t, ctx, data, "example/app")
+	expandSection(t, ctx, "needs")
+	expandSection(t, ctx, "tasks")
+
+	waitingSel := `#needs article.waiting-item[data-id="1"]`
+	if got := countNodes(t, ctx, waitingSel+" > .meta > .project"); got != 0 {
+		t.Errorf("matching waiting project badges = %d, want 0", got)
+	}
+	if got := queryText(t, ctx, waitingSel+" .item-field .item-issue"); got != "#19" {
+		t.Errorf("matching waiting item issue = %q, want #19", got)
+	}
+	if got := evalValue[string](t, ctx, fmt.Sprintf(
+		`document.querySelector(%s).getAttribute("title") || ""`, jsLiteral(waitingSel+" .item-field .item-issue"),
+	)); got != "example/app#19" {
+		t.Errorf("matching waiting item issue title = %q, want example/app#19", got)
+	}
+	otherWaiting := `#needs article.waiting-item[data-id="2"]`
+	if got := queryText(t, ctx, otherWaiting+" .item-field .item-issue"); got != "example/web#20" {
+		t.Errorf("cross-project waiting item issue = %q, want full issue", got)
+	}
+	if got := evalValue[string](t, ctx, fmt.Sprintf(
+		`document.querySelector(%s).getAttribute("title") || ""`, jsLiteral(otherWaiting+" .item-field .item-issue"),
+	)); got != "" {
+		t.Errorf("cross-project waiting item title = %q, want none", got)
+	}
+
+	taskSel := `#tasks details[data-task-key="task:example/app:9"] > summary`
+	if got := countNodes(t, ctx, taskSel+" > .project"); got != 0 {
+		t.Errorf("matching task project badges = %d, want 0", got)
+	}
+	taskLink := evalValue[homepageNTLink](t, ctx, fmt.Sprintf(`(() => {
+		const a = document.querySelector(%s);
+		if (!a) return { href: "", text: "", target: "", rel: "", ariaLabel: "" };
+		return {
+			href: a.getAttribute("href") || "",
+			text: a.textContent || "",
+			target: a.getAttribute("target") || "",
+			rel: a.getAttribute("rel") || "",
+			ariaLabel: a.getAttribute("aria-label") || "",
+		};
+	})()`, jsLiteral(taskSel+" a.issue-link")))
+	if taskLink.Href != "https://github.com/example/app/issues/9" || taskLink.Text != "#9" ||
+		taskLink.AriaLabel != "example/app#9" || taskLink.Target != "_blank" ||
+		!strings.Contains(taskLink.Rel, "noopener") {
+		t.Errorf("matching task issue link = %+v", taskLink)
+	}
+	crossSel := `#tasks details[data-task-key="task:example/app:10"] > summary`
+	crossLink := evalValue[homepageNTLink](t, ctx, fmt.Sprintf(`(() => {
+		const a = document.querySelector(%s);
+		if (!a) return { href: "", text: "", target: "", rel: "", ariaLabel: "" };
+		return {
+			href: a.getAttribute("href") || "",
+			text: a.textContent || "",
+			target: a.getAttribute("target") || "",
+			rel: a.getAttribute("rel") || "",
+			ariaLabel: a.getAttribute("aria-label") || "",
+		};
+	})()`, jsLiteral(crossSel+" a.issue-link")))
+	if crossLink.Text != "example/web#10" || crossLink.AriaLabel != "" ||
+		crossLink.Href != "https://github.com/example/web/issues/10" {
+		t.Errorf("cross-project task issue link = %+v", crossLink)
+	}
+	if got := countNodes(t, ctx, crossSel+" > .project"); got != 0 {
+		t.Errorf("cross-project issue task project badges = %d, want 0", got)
+	}
+
+	waitSel := `#units article.unit-card[data-id="70"] > .unit-card-details > .waits > .wait`
+	waitLines := attrTexts(t, ctx, waitSel)
+	wantWaitLines := []string{
+		"Waiting because of a conflict with Unit 12 Same project target #12: Same project conflict, 20 minutes",
+		"Waiting because of a conflict with Unit 13 Other project target example/web#13: Other project conflict, 20 minutes",
+	}
+	if !slices.Equal(waitLines, wantWaitLines) {
+		t.Errorf("unit wait lines = %v, want %v", waitLines, wantWaitLines)
+	}
+	if got := queryText(t, ctx, waitSel+" .item-issue"); got != "#12" {
+		t.Errorf("same-project conflict item issue = %q, want #12", got)
+	}
+	if got := evalValue[string](t, ctx, fmt.Sprintf(
+		`document.querySelector(%s).getAttribute("title") || ""`, jsLiteral(waitSel+" .item-issue"),
+	)); got != "example/app#12" {
+		t.Errorf("same-project conflict item title = %q, want example/app#12", got)
+	}
+
+	renderValue(t, ctx, data, "")
+	if got := queryText(t, ctx, `#needs article.waiting-item[data-id="1"] > .meta > .project`); got != "example/app" {
+		t.Errorf("all-project waiting project = %q, want example/app", got)
+	}
+	if got := queryText(t, ctx, `#needs article.waiting-item[data-id="1"] .item-field .item-issue`); got != "example/app#19" {
+		t.Errorf("all-project waiting item issue = %q, want full issue", got)
+	}
+	if got := queryText(t, ctx, `#tasks details[data-task-key="task:example/app:9"] > summary > .project`); got != "example/app" {
+		t.Errorf("all-project task project = %q, want example/app", got)
+	}
+	if got := queryText(t, ctx, `#tasks details[data-task-key="task:example/app:9"] > summary a.issue-link`); got != "example/app#9" {
+		t.Errorf("all-project task issue = %q, want full issue", got)
 	}
 }

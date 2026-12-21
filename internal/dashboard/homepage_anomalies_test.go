@@ -96,8 +96,8 @@ func TestHomepageAnomaliesSectionStructureAndLabels(t *testing.T) {
 	if got := countNodes(t, ctx, cardSel); got != 1 {
 		t.Fatalf("walkthrough anomaly card count = %d, want 1", got)
 	}
-	if got := queryText(t, ctx, cardSel+" > .meta > .project"); got != "example/app" {
-		t.Errorf("anomaly project = %q, want example/app", got)
+	if got := countNodes(t, ctx, cardSel+" > .meta > .project"); got != 0 {
+		t.Errorf("single-project anomaly project badges = %d, want 0", got)
 	}
 	if got := queryText(t, ctx, cardSel+" > .meta > span.kind-tag.anomaly-tag"); got != "Anomaly: issue not recorded" {
 		t.Errorf("anomaly kind tag = %q, want Anomaly: issue not recorded", got)
@@ -546,5 +546,67 @@ func TestHomepageAnomaliesSectionCollapsedCountToggleAndZero(t *testing.T) {
 			empty.textContent === "No anomalies." && note.textContent === "These anomalies are handled by agent sessions, not by you. Unassigned anomalies wait for a session to pick them up.");
 	})()`); !got {
 		t.Error("expanded zero Agent anomalies should show note before the empty line")
+	}
+}
+
+// TestHomepageAnomaliesSingleProjectDedupe checks single-project anomaly
+// badges and structured item issues while free text and cross-project issues
+// stay unchanged.
+func TestHomepageAnomaliesSingleProjectDedupe(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	data := homepageNTData(nil, nil, nil, []any{
+		map[string]any{
+			"project": "example/app", "id": 1, "kind": "overdue",
+			"item": homepageNTItem(5, "unit", "Matching item", "example/app#5", "In progress"),
+			"text": "free text example/app#5 stays literal", "since": "2026-12-17T09:00:00+08:00",
+			"recipients": []any{},
+		},
+		map[string]any{
+			"project": "example/app", "id": 2, "kind": "overdue",
+			"item": homepageNTItem(6, "unit", "Other item", "example/web#6", "In progress"),
+			"text": "other free text", "since": "2026-12-17T09:00:00+08:00",
+			"recipients": []any{},
+		},
+	})
+
+	renderValue(t, ctx, data, "example/app")
+	expandSection(t, ctx, "anomalies")
+
+	matching := `#anomalies article.anomaly[data-id="1"]`
+	if got := countNodes(t, ctx, matching+" > .meta > .project"); got != 0 {
+		t.Errorf("matching anomaly project badges = %d, want 0", got)
+	}
+	if got := queryText(t, ctx, matching+" .item-field .item-issue"); got != "#5" {
+		t.Errorf("matching anomaly item issue = %q, want #5", got)
+	}
+	if got := evalValue[string](t, ctx, fmt.Sprintf(
+		`document.querySelector(%s).getAttribute("title") || ""`, jsLiteral(matching+" .item-field .item-issue"),
+	)); got != "example/app#5" {
+		t.Errorf("matching anomaly item title = %q, want example/app#5", got)
+	}
+	if got := queryText(t, ctx, matching+" > p.text"); got != "free text example/app#5 stays literal" {
+		t.Errorf("anomaly free text = %q, want unchanged prose", got)
+	}
+	other := `#anomalies article.anomaly[data-id="2"]`
+	if got := countNodes(t, ctx, other+" > .meta > .project"); got != 0 {
+		t.Errorf("cross-project item anomaly project badges = %d, want 0", got)
+	}
+	if got := queryText(t, ctx, other+" .item-field .item-issue"); got != "example/web#6" {
+		t.Errorf("cross-project anomaly item issue = %q, want full issue", got)
+	}
+	if got := evalValue[string](t, ctx, fmt.Sprintf(
+		`document.querySelector(%s).getAttribute("title") || ""`, jsLiteral(other+" .item-field .item-issue"),
+	)); got != "" {
+		t.Errorf("cross-project anomaly item title = %q, want none", got)
+	}
+
+	renderValue(t, ctx, data, "")
+	expandSection(t, ctx, "anomalies")
+	if got := queryText(t, ctx, matching+" > .meta > .project"); got != "example/app" {
+		t.Errorf("all-project anomaly project = %q, want example/app", got)
+	}
+	if got := queryText(t, ctx, matching+" .item-field .item-issue"); got != "example/app#5" {
+		t.Errorf("all-project anomaly item issue = %q, want full issue", got)
 	}
 }

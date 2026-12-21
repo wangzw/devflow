@@ -142,11 +142,57 @@ func TestHomepageSessionsFieldsCountsWaitsNoTelemetryCompactness(t *testing.T) {
 	}
 	renderValue(t, ctx, data, "example/app")
 
-	if got := attrValues(t, ctx, "#sessions article.session-card", "name"); !slices.Equal(got, []string{"architect", "engineer-1", "engineer-off"}) {
-		t.Errorf("session card order = %v", got)
+	if got := attrValues(t, ctx, "#sessions .sessions-flagged article.session-card", "name"); !slices.Equal(got, []string{"engineer-1", "engineer-off"}) {
+		t.Errorf("flagged session card order = %v, want [engineer-1 engineer-off]", got)
 	}
-	if got := evalValue[string](t, ctx, `getComputedStyle(document.querySelector("#sessions .sessions-grid")).display`); got != "grid" {
-		t.Errorf("sessions container display = %q, want grid", got)
+	if got := attrValues(t, ctx, "#sessions .sessions-healthy-grid article.session-card", "name"); !slices.Equal(got, []string{"architect"}) {
+		t.Errorf("healthy session card order = %v, want [architect]", got)
+	}
+	if got := attrValues(t, ctx, "#sessions .sessions-flagged article.session-card", "sessionHealth"); !slices.Equal(got, []string{"flagged", "flagged"}) {
+		t.Errorf("flagged session health attrs = %v", got)
+	}
+	if got := attrValues(t, ctx, "#sessions .sessions-healthy-grid article.session-card", "sessionHealth"); !slices.Equal(got, []string{"healthy"}) {
+		t.Errorf("healthy session health attrs = %v", got)
+	}
+	if got := evalValue[string](t, ctx, `getComputedStyle(document.querySelector("#sessions .sessions-flagged")).display`); got != "grid" {
+		t.Errorf("flagged sessions container display = %q, want grid", got)
+	}
+	healthy := evalValue[struct {
+		Open     bool   `json:"open"`
+		Summary  string `json:"summary"`
+		FocusKey string `json:"focusKey"`
+		Display  string `json:"display"`
+		Visible  bool   `json:"visible"`
+	}](t, ctx, `(() => {
+		const details = document.querySelector('#sessions details[data-key="sessions-healthy"]');
+		const summary = details ? details.querySelector(":scope > summary") : null;
+		const grid = details ? details.querySelector(".sessions-healthy-grid") : null;
+		const card = document.querySelector('#sessions article[data-name="architect"]');
+		const state = {
+			open: Boolean(details && details.open),
+			summary: summary ? (summary.textContent || "") : "",
+			focusKey: summary ? (summary.dataset.focusKey || "") : "",
+			display: grid ? getComputedStyle(grid).display : "",
+			visible: Boolean(card && card.checkVisibility()),
+		};
+		if (details) details.open = true;
+		return state;
+	})()`)
+	if healthy.Open || healthy.Summary != "Healthy sessions (1)" || healthy.FocusKey != "sessions-healthy" || healthy.Display != "grid" {
+		t.Errorf("healthy sessions details = %+v", healthy)
+	}
+	if healthy.Visible {
+		t.Error("healthy session card should be hidden while its details is closed")
+	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const details = document.querySelector('#sessions details[data-key="sessions-healthy"]');
+		const card = document.querySelector('#sessions article[data-name="architect"]');
+		return Boolean(details && details.open && card && card.checkVisibility());
+	})()`); !got {
+		t.Error("healthy session card should be visible after opening healthy details")
+	}
+	if got := countNodes(t, ctx, "#sessions .sessions-healthy-note"); got != 0 {
+		t.Errorf("healthy note with flagged sessions = %d, want 0", got)
 	}
 	architect := `#sessions article[data-name="architect"]`
 	if got := queryText(t, ctx, architect+" .owner-count"); got != "owner of 2" {
@@ -208,7 +254,7 @@ func TestHomepageSessionsFieldsCountsWaitsNoTelemetryCompactness(t *testing.T) {
 	for _, unwanted := range []string{"Unit 21 title", "Unit 22 title", "Unit 23 title", "Unit 24 title", "Unit 25 title"} {
 		assertNotContains(t, sessionsText, unwanted, "sessions compact cards omit unit titles")
 	}
-	if got := countNodes(t, ctx, "#sessions details, #sessions .unit-ref, #sessions .units"); got != 0 {
+	if got := countNodes(t, ctx, "#sessions article.session-card details, #sessions .unit-ref, #sessions .units"); got != 0 {
 		t.Errorf("sessions unit listing nodes = %d, want 0", got)
 	}
 	assertNoNullish(t, ctx)
@@ -407,10 +453,13 @@ func TestHomepageDecisionsSummaryExpandedFieldsSourceCorrection(t *testing.T) {
 
 	summary2 := "#decisions details[data-key=\"decision:example/app:2\"] > summary"
 	for _, want := range []string{
-		"example/app", "Question 2?", "Deploy", "source user",
+		"Question 2?", "Deploy", "source user",
 		"decided by User", "recorded by architect-a", "2026-12-17 00:00:00 UTC+00:00",
 	} {
 		assertContains(t, queryText(t, ctx, summary2), want, "decision 2 summary")
+	}
+	if got := countNodes(t, ctx, summary2+" > .project"); got != 0 {
+		t.Errorf("single-project decision project badges = %d, want 0", got)
 	}
 	if got := queryText(t, ctx, summary2+" .decision-choice"); got != "Deploy" {
 		t.Errorf("decision 2 choice pill = %q", got)
@@ -488,8 +537,12 @@ func TestHomepageDecisionsSummaryExpandedFieldsSourceCorrection(t *testing.T) {
 	checkText(6, ".decided-by", "Agent")
 	checkLabels(6, []string{"Options", "Reason", "How to undo", "Item"})
 	itemText := queryText(t, ctx, `#decisions details[data-id="6"] .item-field`)
-	for _, want := range []string{"Unit 17", "Statistics trend chart", "example/app#17"} {
+	for _, want := range []string{"Unit 17", "Statistics trend chart", "#17"} {
 		assertContains(t, itemText, want, "decision 6 item")
+	}
+	assertNotContains(t, itemText, "example/app#17", "decision 6 single-project dedupe")
+	if got := evalValue[string](t, ctx, `document.querySelector('#decisions details[data-id="6"] .item-field .item-issue').getAttribute("title") || ""`); got != "example/app#17" {
+		t.Errorf("decision 6 item issue title = %q, want example/app#17", got)
 	}
 
 	checkLabels(7, []string{"Options", "Reason", "How to undo", "Item"})
@@ -1629,6 +1682,173 @@ func TestHomepageTrendsOpenRefreshPersistence(t *testing.T) {
 	}
 	if got := attrValues(t, ctx, `#stats details[data-key="`+ciChartKey+`"]`, "key"); !slices.Equal(got, []string{ciChartKey}) {
 		t.Errorf("CI details key = %v", got)
+	}
+	assertNoNullish(t, ctx)
+}
+
+// TestHomepageSessionsHealthGroupingAndPredicate checks the flagged predicate,
+// healthy details grouping, note-only-healthy state and refresh persistence.
+func TestHomepageSessionsHealthGroupingAndPredicate(t *testing.T) {
+	t.Parallel()
+	ctx := openHomepageLowerPage(t, "UTC")
+	const at = "2026-12-17T09:30:00+08:00"
+	wait := homepageLowerWait(31, "example/app", "2026-12-17T09:45:00+08:00")
+	flaggedWait := homepageLowerSession("flagged-wait", []any{}, []any{}, []any{wait}, at, at, false)
+	flaggedReturned := homepageLowerSession(
+		"flagged-returned", []any{}, []any{homepageLowerProjectUnit("example/app", 1, "Returned")},
+		[]any{}, at, at, false,
+	)
+	flaggedOff := homepageLowerSession("flagged-off", []any{}, []any{}, []any{}, nil, at, true)
+	flaggedUnboarded := homepageLowerSession(
+		"flagged-unboarded", []any{homepageLowerProjectUnit("example/app", 2, "Unboarded")}, []any{},
+		[]any{}, at, at, false,
+	)
+	healthyBusy := homepageLowerSession(
+		"healthy-busy", []any{homepageLowerProjectUnit("example/app", 3, "In progress")}, []any{},
+		[]any{}, at, at, false,
+	)
+	healthyOtherWarn := homepageLowerSession(
+		"healthy-other-warn", []any{}, []any{homepageLowerProjectUnit("example/web", 4, "Returned")},
+		[]any{}, at, at, false,
+	)
+	data := homepageLowerData()
+	data["projects"] = []any{"example/app", "example/web"}
+	data["sessions"] = []any{
+		healthyBusy, flaggedWait, healthyOtherWarn, flaggedReturned, flaggedOff, flaggedUnboarded,
+	}
+
+	renderValue(t, ctx, data, "example/app")
+	if got := attrValues(t, ctx, "#sessions .sessions-flagged article.session-card", "name"); !slices.Equal(got, []string{
+		"flagged-wait", "flagged-returned", "flagged-off", "flagged-unboarded",
+	}) {
+		t.Errorf("flagged sessions = %v", got)
+	}
+	if got := attrValues(t, ctx, "#sessions .sessions-healthy-grid article.session-card", "name"); !slices.Equal(got, []string{
+		"healthy-busy", "healthy-other-warn",
+	}) {
+		t.Errorf("healthy sessions = %v", got)
+	}
+	if got := attrValues(t, ctx, "#sessions .sessions-flagged article.session-card", "sessionHealth"); !slices.Equal(got, []string{"flagged", "flagged", "flagged", "flagged"}) {
+		t.Errorf("flagged health attrs = %v", got)
+	}
+	if got := attrValues(t, ctx, "#sessions .sessions-healthy-grid article.session-card", "sessionHealth"); !slices.Equal(got, []string{"healthy", "healthy"}) {
+		t.Errorf("healthy health attrs = %v", got)
+	}
+	if got := queryText(t, ctx, `#sessions details[data-key="sessions-healthy"] > summary`); got != "Healthy sessions (2)" {
+		t.Errorf("healthy summary = %q, want Healthy sessions (2)", got)
+	}
+	if got := evalValue[string](t, ctx, `document.querySelector('#sessions details[data-key="sessions-healthy"] > summary').dataset.focusKey || ""`); got != "sessions-healthy" {
+		t.Errorf("healthy summary focus key = %q, want sessions-healthy", got)
+	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const details = document.querySelector('#sessions details[data-key="sessions-healthy"]');
+		const card = document.querySelector('#sessions article[data-name="healthy-busy"]');
+		return Boolean(details && !details.open && card && !card.checkVisibility());
+	})()`); !got {
+		t.Error("healthy sessions should start collapsed and hidden")
+	}
+	if got := countNodes(t, ctx, "#sessions .sessions-healthy-note"); got != 0 {
+		t.Errorf("healthy note with flagged sessions = %d, want 0", got)
+	}
+	if got := queryText(t, ctx, `#overview [data-overview-key="sessions-flagged"] .overview-count`); got != "4" {
+		t.Errorf("overview Sessions flagged = %q, want 4", got)
+	}
+
+	before := evalValue[bool](t, ctx, `(() => {
+		const details = document.querySelector('#sessions details[data-key="sessions-healthy"]');
+		const summary = details ? details.querySelector(':scope > summary') : null;
+		if (!details || !summary) return false;
+		details.open = true;
+		summary.focus();
+		return details.open && document.activeElement === summary;
+	})()`)
+	if !before {
+		t.Fatal("failed to open and focus healthy sessions summary")
+	}
+	healthyBusy["registered_at"] = "2026-12-15T09:00:00+08:00"
+	extraHealthy := homepageLowerSession(
+		"healthy-extra", []any{homepageLowerProjectUnit("example/app", 5, "Submitted")}, []any{},
+		[]any{}, at, at, false,
+	)
+	data["sessions"] = append(data["sessions"].([]any), extraHealthy)
+	renderValue(t, ctx, data, "example/app")
+	after := evalValue[struct {
+		Open        bool     `json:"open"`
+		Summary     string   `json:"summary"`
+		ActiveFocus string   `json:"activeFocus"`
+		Names       []string `json:"names"`
+	}](t, ctx, `(() => {
+		const details = document.querySelector('#sessions details[data-key="sessions-healthy"]');
+		const summary = details ? details.querySelector(':scope > summary') : null;
+		return {
+			open: Boolean(details && details.open),
+			summary: summary ? (summary.textContent || "") : "",
+			activeFocus: document.activeElement && document.activeElement.dataset
+				? (document.activeElement.dataset.focusKey || "")
+				: "",
+			names: Array.from(document.querySelectorAll('#sessions .sessions-healthy-grid article.session-card'))
+				.map((el) => el.dataset.name || ""),
+		};
+	})()`)
+	if !after.Open || after.Summary != "Healthy sessions (3)" || after.ActiveFocus != "sessions-healthy" {
+		t.Errorf("healthy sessions after refresh = %+v", after)
+	}
+	if !slices.Equal(after.Names, []string{"healthy-busy", "healthy-other-warn", "healthy-extra"}) {
+		t.Errorf("healthy sessions after refresh = %v", after.Names)
+	}
+
+	onlyHealthyCtx := openHomepageLowerPage(t, "UTC")
+	onlyHealthy := homepageLowerData()
+	onlyHealthy["sessions"] = []any{healthyBusy, healthyOtherWarn}
+	renderValue(t, onlyHealthyCtx, onlyHealthy, "example/app")
+	if got := countNodes(t, onlyHealthyCtx, "#sessions .sessions-flagged"); got != 0 {
+		t.Errorf("only-healthy flagged grids = %d, want 0", got)
+	}
+	if got := queryText(t, onlyHealthyCtx, "#sessions .sessions-healthy-note"); got != "No sessions need attention." {
+		t.Errorf("only-healthy note = %q", got)
+	}
+	onlyHealthyState := evalValue[struct {
+		Note        bool `json:"note"`
+		NoteVisible bool `json:"noteVisible"`
+		Details     bool `json:"details"`
+		Open        bool `json:"open"`
+		Summary     bool `json:"summary"`
+		Following   bool `json:"following"`
+	}](t, onlyHealthyCtx, `(() => {
+		const note = document.querySelector('#sessions .sessions-healthy-note');
+		const details = document.querySelector('#sessions details[data-key="sessions-healthy"]');
+		const summary = details ? details.querySelector(':scope > summary') : null;
+		return {
+			note: Boolean(note),
+			noteVisible: Boolean(note && note.checkVisibility()),
+			details: Boolean(details),
+			open: Boolean(details && details.open),
+			summary: Boolean(summary),
+			following: Boolean(note && summary &&
+				(note.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0),
+		};
+	})()`)
+	if !onlyHealthyState.Note || !onlyHealthyState.NoteVisible || !onlyHealthyState.Details ||
+		onlyHealthyState.Open || !onlyHealthyState.Summary || !onlyHealthyState.Following {
+		t.Errorf("only-healthy sessions state = %+v", onlyHealthyState)
+	}
+	if got := queryText(t, onlyHealthyCtx, `#overview [data-overview-key="sessions-flagged"] .overview-count`); got != "0" {
+		t.Errorf("only-healthy overview Sessions flagged = %q, want 0", got)
+	}
+
+	onlyFlagged := homepageLowerData()
+	onlyFlagged["sessions"] = []any{flaggedWait, flaggedReturned, flaggedOff}
+	renderValue(t, ctx, onlyFlagged, "example/app")
+	if got := countNodes(t, ctx, `#sessions details[data-key="sessions-healthy"]`); got != 0 {
+		t.Errorf("only-flagged healthy details = %d, want 0", got)
+	}
+	if got := countNodes(t, ctx, "#sessions .sessions-healthy-note"); got != 0 {
+		t.Errorf("only-flagged note = %d, want 0", got)
+	}
+	if got := attrValues(t, ctx, "#sessions .sessions-flagged article.session-card", "name"); !slices.Equal(got, []string{
+		"flagged-wait", "flagged-returned", "flagged-off",
+	}) {
+		t.Errorf("only-flagged sessions = %v", got)
 	}
 	assertNoNullish(t, ctx)
 }
