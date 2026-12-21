@@ -55,142 +55,14 @@ func TestContractGeneratedFiles(t *testing.T) {
 	}
 }
 
-// TestContractNewOperations checks the metadata, annotations and closed response sets of the four new operations.
+// TestContractNewOperations runs the shared spec declaration checks for the four new operations; spec_test.go owns the declaration assertions.
 func TestContractNewOperations(t *testing.T) {
-	type expectation struct {
-		method       string
-		path         string
-		readOnly     bool
-		destructive  bool
-		idempotent   bool
-		bodyRequired bool
-		statuses     []int
-		error400Body reflect.Type
-	}
-	expected := map[string]expectation{
-		"train.retry": {
-			method: http.MethodPost, path: pathRetry,
-			readOnly: false, destructive: false, idempotent: false,
-			bodyRequired: true, statuses: []int{200, 400, 404, 409, 415, 500},
-			error400Body: reflect.TypeOf(speedhttp.ProblemDocument{}),
-		},
-		"train.accept": {
-			method: http.MethodPost, path: pathAccept,
-			readOnly: false, destructive: false, idempotent: false,
-			bodyRequired: true, statuses: []int{200, 400, 404, 409, 415, 500},
-			error400Body: reflect.TypeOf(speedhttp.ProblemDocument{}),
-		},
-		"train.report": {
-			method: http.MethodGet, path: pathReport,
-			readOnly: true, destructive: false, idempotent: true,
-			bodyRequired: false, statuses: []int{200, 400, 404, 500},
-			error400Body: reflect.TypeOf(InvalidRequestErrorBody{}),
-		},
-		"train.sync": {
-			method: http.MethodPost, path: pathSync,
-			readOnly: false, destructive: false, idempotent: true,
-			bodyRequired: false, statuses: []int{200, 400, 404, 409, 500, 502, 503, 504},
-			error400Body: reflect.TypeOf(InvalidRequestErrorBody{}),
-		},
-	}
-	descriptionNeedles := map[string][]string{
-		"train.retry":  {"rerun_failed_jobs", "GitHub", "rerun passes", "lands as usual", "train.accept is not needed"},
-		"train.accept": {"no GitHub action", "decides to land with this failure", "requiring a passing run", "intermittent failure"},
-		"train.report": {"SQLite", "no GitHub call", "end after their segment is decided", "excludes runs the service itself stopped", "cancel_run action", "conclusion cancelled", "24 hours after it started", "each check when it completes", "still-running workflow", "appear only in performance.jobs"},
-		"train.sync":   {"GitHub", "30 seconds"},
-	}
-	for id, want := range expected {
-		descriptor := operationDescriptor(t, trainOperations, id)
-		if descriptor.Method != want.method {
-			t.Errorf("%s method = %s, want %s", id, descriptor.Method, want.method)
-		}
-		if descriptor.Path != want.path {
-			t.Errorf("%s path = %s, want %s", id, descriptor.Path, want.path)
-		}
-		if descriptor.Summary == "" || descriptor.Description == "" {
-			t.Errorf("%s summary or description is empty", id)
-		}
-		for _, needle := range descriptionNeedles[id] {
-			if !strings.Contains(descriptor.Description, needle) {
-				t.Errorf("%s description lacks %q: %q", id, needle, descriptor.Description)
-			}
-		}
-		if descriptor.Access != speedhttp.AccessPublic {
-			t.Errorf("%s access = %v, want public", id, descriptor.Access)
-		}
-		if descriptor.Tool == nil {
-			t.Fatalf("%s exports no tool", id)
-		}
-		if !slices.Equal(descriptor.Tool.Servers, []string{"devflow"}) {
-			t.Errorf("%s tool servers = %v, want [devflow]", id, descriptor.Tool.Servers)
-		}
-		extension := descriptor.Tool.Extension(descriptor.Method)
-		if extension.ReadOnly != want.readOnly || extension.Destructive != want.destructive || extension.Idempotent != want.idempotent {
-			t.Errorf("%s hints = readOnly:%v destructive:%v idempotent:%v, want %v/%v/%v",
-				id, extension.ReadOnly, extension.Destructive, extension.Idempotent,
-				want.readOnly, want.destructive, want.idempotent)
-		}
-		if (descriptor.Request != nil) != want.bodyRequired {
-			t.Errorf("%s request body presence = %v, want %v", id, descriptor.Request != nil, want.bodyRequired)
-		}
-		if descriptor.Request != nil && !descriptor.Request.Required {
-			t.Errorf("%s request body is not required", id)
-		}
-		var statuses []int
-		for _, response := range descriptor.Responses {
-			statuses = append(statuses, response.Status)
-			if response.Status == http.StatusOK {
-				if response.Body == nil || baseMediaType(response.Body.MediaType) != "application/json" {
-					t.Errorf("%s 200 body = %+v, want application/json", id, response.Body)
-				}
-				continue
-			}
-			if response.Body == nil || baseMediaType(response.Body.MediaType) != "application/problem+json" {
-				t.Errorf("%s %d body = %+v, want application/problem+json", id, response.Status, response.Body)
-			}
-		}
-		slices.Sort(statuses)
-		wantStatuses := append([]int(nil), want.statuses...)
-		slices.Sort(wantStatuses)
-		if !slices.Equal(statuses, wantStatuses) {
-			t.Errorf("%s declared statuses = %v, want %v", id, statuses, wantStatuses)
-		}
-		assertResponseStructure(t, descriptor, http.StatusBadRequest, want.error400Body)
-		wantProblemType := operationInvalidArgumentProblemType(id)
-		for _, response := range descriptor.Responses {
-			if response.Status == http.StatusBadRequest && response.ProblemType != wantProblemType {
-				t.Errorf("%s 400 problem type = %q, want %q", id, response.ProblemType, wantProblemType)
-			}
-		}
-	}
+	assertSpecDeclaresOperationsByID(t, "train.retry", "train.accept", "train.report", "train.sync")
 }
 
-// TestContractStatusObservedAtDescription checks train.status and StatusResponse explain when observed_at is recorded from GitHub and what does not update it.
+// TestContractStatusObservedAtDescription runs the shared observed_at description checks; spec_test.go owns the declaration assertions.
 func TestContractStatusObservedAtDescription(t *testing.T) {
-	needles := []string{
-		"the target head in the snapshot was last recorded from GitHub",
-		"updated by the periodic tick, sync or landing",
-		"submit validation also reads GitHub but does not update it",
-		"not the time of this query",
-		"earlier than this call",
-		"accepted_at of a segment in the same response",
-	}
-	description := operationDescriptor(t, trainOperations, "train.status").Description
-	for _, needle := range needles {
-		if !strings.Contains(description, needle) {
-			t.Errorf("train.status description lacks %q: %q", needle, description)
-		}
-	}
-	observedAt, ok := reflect.TypeOf(StatusResponse{}).FieldByName("ObservedAt")
-	if !ok {
-		t.Fatal("StatusResponse has no ObservedAt field")
-	}
-	fieldDescription := observedAt.Tag.Get("description")
-	for _, needle := range needles {
-		if !strings.Contains(fieldDescription, needle) {
-			t.Errorf("StatusResponse.ObservedAt description lacks %q: %q", needle, fieldDescription)
-		}
-	}
+	assertSpecObservedAtDescription(t)
 }
 
 // TestMCPToolsNewOperationInputSchemas checks the path, query and body input schema rules of the four new tools.

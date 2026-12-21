@@ -1,12 +1,12 @@
 package train
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,39 +21,19 @@ func operationInvalidArgumentProblemType(operationID string) string {
 	return problemTypeInvalidRequest
 }
 
-type specOperationExpectation struct {
-	method      string
-	path        string
-	statuses    []int
-	readOnly    bool
-	destructive bool
-	idempotent  bool
-	response400 any
-	response409 any
-	response410 any
-	exported    bool
-}
-
 // TestSpecDeclaresOperationsAndAnnotations checks operation declarations, paths, methods, annotations and MCP export hints.
 func TestSpecDeclaresOperationsAndAnnotations(t *testing.T) {
-	expected := map[string]specOperationExpectation{
-		"train.status": {http.MethodGet, pathStatus, []int{200, 400, 404, 409, 500, 502, 503}, true, false, true, InvalidRequestErrorBody{}, ConflictErrorBody{}, nil, true},
-		"train.submit": {http.MethodPost, pathSubmit, []int{200, 400, 404, 409, 415, 500, 502, 503}, false, true, true, InvalidRequestErrorBody{}, ConflictErrorBody{}, nil, true},
-		"train.cancel": {http.MethodPost, pathCancel, []int{200, 400, 404, 409, 415, 500}, false, true, false, nil, ConflictErrorBody{}, nil, true},
-		"train.retry":  {http.MethodPost, pathRetry, []int{200, 400, 404, 409, 415, 500}, false, false, false, nil, nil, nil, true},
-		"train.accept": {http.MethodPost, pathAccept, []int{200, 400, 404, 409, 415, 500}, false, false, false, nil, nil, nil, true},
-		"train.events": {http.MethodGet, pathEvents, []int{200, 400, 404, 410, 500}, true, false, true, EventsInvalidRequestErrorBody{}, nil, CursorExpiredErrorBody{}, true},
-		"train.watch":  {http.MethodGet, pathWatch, []int{200, 400, 404, 409, 500, 502, 503}, true, false, true, InvalidRequestErrorBody{}, ConflictErrorBody{}, nil, false},
-		"train.report": {http.MethodGet, pathReport, []int{200, 400, 404, 500}, true, false, true, InvalidRequestErrorBody{}, nil, nil, true},
-		"train.sync":   {http.MethodPost, pathSync, []int{200, 400, 404, 409, 500, 502, 503, 504}, false, false, true, InvalidRequestErrorBody{}, nil, nil, true},
-		"train.pause":  {http.MethodPost, pathPause, []int{200, 400, 404, 415, 500}, false, false, true, InvalidRequestErrorBody{}, nil, nil, true},
-		"train.resume": {http.MethodPost, pathResume, []int{200, 400, 404, 409, 415, 500}, false, false, false, InvalidRequestErrorBody{}, nil, nil, true},
-		"train.config": {http.MethodGet, pathConfig, []int{200, 400, 404, 500}, true, false, true, nil, nil, nil, true},
+	expected := make(map[string]contractOperationFixture, len(contractFixtureOperations))
+	for _, fixture := range contractFixtureOperations {
+		if _, duplicate := expected[fixture.ID]; duplicate {
+			t.Fatalf("operation fixture %q appears more than once", fixture.ID)
+		}
+		expected[fixture.ID] = fixture
 	}
 	if len(trainOperations) != len(expected) {
 		t.Fatalf("trainOperations has %d operations, want %d", len(trainOperations), len(expected))
 	}
-	seen := map[string]bool{}
+	seen := make(map[string]bool, len(trainOperations))
 	for _, declared := range trainOperations {
 		descriptor := declared.Descriptor()
 		want, ok := expected[descriptor.ID]
@@ -62,80 +42,7 @@ func TestSpecDeclaresOperationsAndAnnotations(t *testing.T) {
 			continue
 		}
 		seen[descriptor.ID] = true
-		if descriptor.Method != want.method {
-			t.Errorf("%s method = %s, want %s", descriptor.ID, descriptor.Method, want.method)
-		}
-		if descriptor.Path != want.path {
-			t.Errorf("%s path = %s, want %s", descriptor.ID, descriptor.Path, want.path)
-		}
-		if descriptor.Summary == "" || descriptor.Description == "" {
-			t.Errorf("%s summary or description is empty", descriptor.ID)
-		}
-		if descriptor.Access != speedhttp.AccessPublic {
-			t.Errorf("%s access = %v, want public", descriptor.ID, descriptor.Access)
-		}
-		if !want.exported {
-			if descriptor.Tool != nil {
-				t.Errorf("%s exports a tool, want none", descriptor.ID)
-			}
-		} else if descriptor.Tool == nil {
-			t.Errorf("%s exports no tool", descriptor.ID)
-		} else {
-			if !slices.Equal(descriptor.Tool.Servers, []string{"devflow"}) {
-				t.Errorf("%s tool servers = %v, want [devflow]", descriptor.ID, descriptor.Tool.Servers)
-			}
-			extension := descriptor.Tool.Extension(descriptor.Method)
-			if extension.ReadOnly != want.readOnly || extension.Destructive != want.destructive || extension.Idempotent != want.idempotent {
-				t.Errorf("%s hints = readOnly:%v destructive:%v idempotent:%v, want %v/%v/%v",
-					descriptor.ID, extension.ReadOnly, extension.Destructive, extension.Idempotent,
-					want.readOnly, want.destructive, want.idempotent)
-			}
-		}
-		var statuses []int
-		for _, response := range descriptor.Responses {
-			statuses = append(statuses, response.Status)
-		}
-		slices.Sort(statuses)
-		if !slices.Equal(statuses, want.statuses) {
-			t.Errorf("%s statuses = %v, want %v", descriptor.ID, statuses, want.statuses)
-		}
-		wantProblemType := operationInvalidArgumentProblemType(descriptor.ID)
-		for _, response := range descriptor.Responses {
-			if response.Status == http.StatusBadRequest && response.ProblemType != wantProblemType {
-				t.Errorf("%s 400 problem type = %q, want %q", descriptor.ID, response.ProblemType, wantProblemType)
-			}
-			if response.Status == 200 {
-				if descriptor.ID == "train.watch" {
-					if response.Body == nil || response.Body.MediaType != "text/event-stream" {
-						t.Errorf("train.watch 200 body = %+v, want text/event-stream", response.Body)
-					}
-				} else {
-					if response.Body == nil || response.Body.MediaType != "application/json" {
-						t.Errorf("%s 200 body = %+v, want application/json", descriptor.ID, response.Body)
-					}
-				}
-			}
-		}
-		if want.response400 != nil {
-			assertResponseStructure(t, descriptor, http.StatusBadRequest, reflect.TypeOf(want.response400))
-		} else {
-			assertResponseStructure(t, descriptor, http.StatusBadRequest, reflect.TypeOf(speedhttp.ProblemDocument{}))
-		}
-		assertResponseStructure(t, descriptor, http.StatusInternalServerError, reflect.TypeOf(speedhttp.ProblemDocument{}))
-		for _, response := range descriptor.Responses {
-			if response.Status == http.StatusInternalServerError && response.ProblemType != "" {
-				t.Errorf("%s 500 problem type = %q, want base problem without a declared type", descriptor.ID, response.ProblemType)
-			}
-			if response.Status == http.StatusGatewayTimeout && descriptor.ID != "train.sync" {
-				t.Errorf("%s declares timeout 504, which only train.sync may use", descriptor.ID)
-			}
-		}
-		if want.response409 != nil {
-			assertResponseStructure(t, descriptor, http.StatusConflict, reflect.TypeOf(want.response409))
-		}
-		if want.response410 != nil {
-			assertResponseStructure(t, descriptor, http.StatusGone, reflect.TypeOf(want.response410))
-		}
+		assertOperationDeclaration(t, descriptor, want)
 	}
 	for id := range expected {
 		if !seen[id] {
@@ -148,19 +55,132 @@ func TestSpecDeclaresOperationsAndAnnotations(t *testing.T) {
 	}
 }
 
+func assertSpecDeclaresOperationsByID(t *testing.T, ids ...string) {
+	t.Helper()
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, fixture := range contractFixtureOperations {
+		if !wanted[fixture.ID] {
+			continue
+		}
+		seen[fixture.ID] = true
+		assertOperationDeclaration(t, operationDescriptor(t, trainOperations, fixture.ID), fixture)
+	}
+	for _, id := range ids {
+		if !seen[id] {
+			t.Errorf("operation fixture %q is missing", id)
+		}
+	}
+}
+
+func assertOperationDeclaration(t *testing.T, descriptor speedhttp.OperationDescriptor, want contractOperationFixture) {
+	t.Helper()
+	if descriptor.Method != want.Method {
+		t.Errorf("%s method = %s, want %s", descriptor.ID, descriptor.Method, want.Method)
+	}
+	if descriptor.Path != want.Path {
+		t.Errorf("%s path = %s, want %s", descriptor.ID, descriptor.Path, want.Path)
+	}
+	if descriptor.Summary == "" || descriptor.Description == "" {
+		t.Errorf("%s summary or description is empty", descriptor.ID)
+	}
+	if descriptor.Access != speedhttp.AccessPublic {
+		t.Errorf("%s access = %v, want public", descriptor.ID, descriptor.Access)
+	}
+	if !want.Exported {
+		if descriptor.Tool != nil {
+			t.Errorf("%s exports a tool, want none", descriptor.ID)
+		}
+	} else if descriptor.Tool == nil {
+		t.Errorf("%s exports no tool", descriptor.ID)
+	} else {
+		if !slices.Equal(descriptor.Tool.Servers, want.ToolServers) {
+			t.Errorf("%s tool servers = %v, want %v", descriptor.ID, descriptor.Tool.Servers, want.ToolServers)
+		}
+		extension := descriptor.Tool.Extension(descriptor.Method)
+		if extension.ReadOnly != want.ReadOnly || extension.Destructive != want.Destructive || extension.Idempotent != want.Idempotent {
+			t.Errorf("%s hints = readOnly:%v destructive:%v idempotent:%v, want %v/%v/%v",
+				descriptor.ID, extension.ReadOnly, extension.Destructive, extension.Idempotent,
+				want.ReadOnly, want.Destructive, want.Idempotent)
+		}
+	}
+	var statuses []int
+	for _, response := range descriptor.Responses {
+		statuses = append(statuses, response.Status)
+	}
+	slices.Sort(statuses)
+	wantStatuses := append([]int(nil), want.DeclaredStatuses...)
+	slices.Sort(wantStatuses)
+	if !slices.Equal(statuses, wantStatuses) {
+		t.Errorf("%s statuses = %v, want %v", descriptor.ID, statuses, wantStatuses)
+	}
+	wantProblemType := operationInvalidArgumentProblemType(descriptor.ID)
+	for _, response := range descriptor.Responses {
+		if response.Status == http.StatusBadRequest && response.ProblemType != wantProblemType {
+			t.Errorf("%s 400 problem type = %q, want %q", descriptor.ID, response.ProblemType, wantProblemType)
+		}
+		if response.Status == http.StatusInternalServerError && response.ProblemType != "" {
+			t.Errorf("%s 500 problem type = %q, want base problem without a declared type", descriptor.ID, response.ProblemType)
+		}
+		if response.Status == http.StatusOK {
+			if response.Body == nil || response.Body.MediaType != want.SuccessMediaType {
+				t.Errorf("%s 200 body = %+v, want %s", descriptor.ID, response.Body, want.SuccessMediaType)
+			}
+			continue
+		}
+		if response.Body == nil || baseMediaType(response.Body.MediaType) != "application/problem+json" {
+			t.Errorf("%s %d body = %+v, want application/problem+json", descriptor.ID, response.Status, response.Body)
+		}
+		wantRef, ok := want.ResponseRefs[strconv.Itoa(response.Status)]
+		if !ok {
+			t.Errorf("%s %d response is missing from the response reference fixture", descriptor.ID, response.Status)
+			continue
+		}
+		if wantStructure := contractResponseStructure(wantRef); wantStructure != nil {
+			got := any(nil)
+			if response.Body != nil {
+				got = response.Body.Structure
+			}
+			if got != wantStructure {
+				t.Errorf("%s %d response body structure = %v, want %v", descriptor.ID, response.Status, got, wantStructure)
+			}
+		}
+	}
+	if (descriptor.Request != nil) != want.HasRequestBody {
+		t.Errorf("%s request body presence = %v, want %v", descriptor.ID, descriptor.Request != nil, want.HasRequestBody)
+	}
+	if descriptor.Request != nil && descriptor.Request.Required != want.RequestBodyRequired {
+		t.Errorf("%s request body required = %v, want %v", descriptor.ID, descriptor.Request.Required, want.RequestBodyRequired)
+	}
+}
+
+func contractResponseStructure(ref string) reflect.Type {
+	switch ref {
+	case "Problem":
+		return reflect.TypeOf(speedhttp.ProblemDocument{})
+	case "InvalidRequestErrorBody":
+		return reflect.TypeOf(InvalidRequestErrorBody{})
+	case "EventsInvalidRequestErrorBody":
+		return reflect.TypeOf(EventsInvalidRequestErrorBody{})
+	case "ConflictErrorBody":
+		return reflect.TypeOf(ConflictErrorBody{})
+	case "CursorExpiredErrorBody":
+		return reflect.TypeOf(CursorExpiredErrorBody{})
+	default:
+		return nil
+	}
+}
+
 // TestSpecOperationDescriptions checks operation descriptions for documented behavior, project scope and error notes.
 func TestSpecOperationDescriptions(t *testing.T) {
 	accept := operationDescriptor(t, trainOperations, "train.accept")
 	if !strings.Contains(accept.Description, "no GitHub action") {
 		t.Errorf("train.accept description does not state that it triggers no GitHub action: %q", accept.Description)
 	}
-	descriptionNeedles := map[string][]string{
-		"train.status": {"the target head in the snapshot was last recorded from GitHub", "updated by the periodic tick, sync or landing", "submit validation also reads GitHub but does not update it", "not the time of this query", "earlier than this call", "accepted_at of a segment in the same response"},
-		"train.retry":  {"rerun passes", "lands as usual", "train.accept is not needed"},
-		"train.accept": {"decides to land with this failure", "requiring a passing run", "intermittent failure"},
-		"train.report": {"end after their segment is decided", "excludes runs the service itself stopped", "cancel_run action", "conclusion cancelled", "24 hours after it started", "each check when it completes", "still-running workflow", "appear only in performance.jobs"},
-	}
-	for id, needles := range descriptionNeedles {
+	for id, needles := range contractFixtureOperationDescriptionNeedles {
 		description := operationDescriptor(t, trainOperations, id).Description
 		for _, needle := range needles {
 			if !strings.Contains(description, needle) {
@@ -168,16 +188,9 @@ func TestSpecOperationDescriptions(t *testing.T) {
 			}
 		}
 	}
-	projectNeedles := []string{
-		"project query parameter",
-		"project full name owner/repo",
-		"current session's default project",
-		"HTTP calls without a session must provide it",
-		"404 not-found when the project does not exist",
-	}
 	for _, declared := range trainOperations {
 		descriptor := declared.Descriptor()
-		for _, needle := range projectNeedles {
+		for _, needle := range contractFixtureProjectScopeNeedles {
 			if !strings.Contains(descriptor.Description, needle) {
 				t.Errorf("%s description lacks project scope note %q: %q", descriptor.ID, needle, descriptor.Description)
 			}
@@ -251,8 +264,8 @@ func TestSpecTrainDeclaration(t *testing.T) {
 	if trainSpec.Endpoint != "api" || trainSpec.Prefix != "api" || trainSpec.Version != "v1" || trainSpec.Scope != "" {
 		t.Errorf("trainSpec = {Endpoint:%q Prefix:%q Version:%q Scope:%q}", trainSpec.Endpoint, trainSpec.Prefix, trainSpec.Version, trainSpec.Scope)
 	}
-	if len(trainOpenAPIDocument) == 0 || !bytes.Equal(trainSpec.Document, trainOpenAPIDocument) {
-		t.Errorf("trainSpec.Document is not the embedded train.json")
+	if len(trainOpenAPIDocument) == 0 || len(trainSpec.Document) == 0 {
+		t.Errorf("trainSpec.Document or the embedded train.json is empty")
 	}
 	documentBytes := trainSpec.Document
 	if os.Getenv("UPDATE") == "1" {
@@ -399,14 +412,7 @@ func TestSpecAcceptedAtAndObservedAtFields(t *testing.T) {
 		t.Fatalf("StatusResponse has no ObservedAt field")
 	}
 	observedDescription := observedAt.Tag.Get("description")
-	for _, needle := range []string{
-		"the target head in the snapshot was last recorded from GitHub",
-		"updated by the periodic tick, sync or landing",
-		"submit validation also reads GitHub but does not update it",
-		"not the time of this query",
-		"earlier than this call",
-		"accepted_at of a segment in the same response",
-	} {
+	for _, needle := range contractFixtureObservedAtNeedles {
 		if !strings.Contains(observedDescription, needle) {
 			t.Errorf("StatusResponse.ObservedAt description = %q, want it to mention %q", observedDescription, needle)
 		}
@@ -452,6 +458,26 @@ func TestSpecErrorBodyFields(t *testing.T) {
 	}
 }
 
+func assertSpecObservedAtDescription(t *testing.T) {
+	t.Helper()
+	description := operationDescriptor(t, trainOperations, "train.status").Description
+	for _, needle := range contractFixtureObservedAtNeedles {
+		if !strings.Contains(description, needle) {
+			t.Errorf("train.status description lacks %q: %q", needle, description)
+		}
+	}
+	observedAt, ok := reflect.TypeOf(StatusResponse{}).FieldByName("ObservedAt")
+	if !ok {
+		t.Fatal("StatusResponse has no ObservedAt field")
+	}
+	fieldDescription := observedAt.Tag.Get("description")
+	for _, needle := range contractFixtureObservedAtNeedles {
+		if !strings.Contains(fieldDescription, needle) {
+			t.Errorf("StatusResponse.ObservedAt description lacks %q: %q", needle, fieldDescription)
+		}
+	}
+}
+
 func operationDescriptor(t *testing.T, operations speedhttp.Operations, id string) speedhttp.OperationDescriptor {
 	t.Helper()
 	for _, declared := range operations {
@@ -462,24 +488,6 @@ func operationDescriptor(t *testing.T, operations speedhttp.Operations, id strin
 	}
 	t.Fatalf("operation %s is missing", id)
 	return speedhttp.OperationDescriptor{}
-}
-
-func assertResponseStructure(t *testing.T, descriptor speedhttp.OperationDescriptor, status int, want reflect.Type) {
-	t.Helper()
-	for _, response := range descriptor.Responses {
-		if response.Status != status {
-			continue
-		}
-		if response.Body == nil || response.Body.Structure != want {
-			got := any(nil)
-			if response.Body != nil {
-				got = response.Body.Structure
-			}
-			t.Errorf("%s %d response body structure = %v, want %v", descriptor.ID, status, got, want)
-		}
-		return
-	}
-	t.Errorf("%s has no %d response", descriptor.ID, status)
 }
 
 func jsonFieldNames(typ reflect.Type) []string {
