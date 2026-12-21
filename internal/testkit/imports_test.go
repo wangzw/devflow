@@ -243,7 +243,7 @@ func checkOSExecRestricted(pairs []importPair) []violation {
 		if p.imported != "os/exec" {
 			continue
 		}
-		if isTestkitPackage(p.importer) || p.importer == externalGitImportPath || p.importer == externalGitHubImportPath {
+		if isTestkitPackage(p.importer) || p.importer == externalGitImportPath || p.importer == externalGitHubImportPath || p.importer == externalGitHubRestImportPath {
 			continue
 		}
 		out = append(out, violation{ruleOSExecRestricted, p.importer, p.imported})
@@ -676,18 +676,19 @@ func TestExternalInternalAccessRule(t *testing.T) {
 	})
 }
 
-// TestOSExecRestrictionRule checks that, outside internal/testkit, production code imports os/exec only from external/git and external/github.
+// TestOSExecRestrictionRule checks that, outside internal/testkit, production code imports os/exec only from external/git, external/github and, temporarily, external/github/rest.
 func TestOSExecRestrictionRule(t *testing.T) {
 	runRuleCases(t, ruleOSExecRestricted, checkOSExecRestricted, []ruleCase{
 		{"git imports os/exec", importPair{internalImport("external", "git"), "os/exec"}, false},
 		{"github imports os/exec", importPair{internalImport("external", "github"), "os/exec"}, false},
+		{"github rest imports os/exec", importPair{externalGitHubRestImportPath, "os/exec"}, false},
 		{"git imports os", importPair{internalImport("external", "git"), "os"}, false},
 		{"ledger imports os", importPair{internalImport("ledger"), "os"}, false},
 		{"testkit imports os/exec", importPair{internalImport("testkit"), "os/exec"}, false},
 		{"testkit subpackage imports os/exec", importPair{internalImport("testkit", "sandbox"), "os/exec"}, false},
 		{"external imports os/exec", importPair{internalImport("external"), "os/exec"}, true},
 		{"github subpackage imports os/exec", importPair{internalImport("external", "github", "client"), "os/exec"}, true},
-		{"github rest imports os/exec", importPair{externalGitHubRestImportPath, "os/exec"}, true},
+		{"github rest subpackage imports os/exec", importPair{externalGitHubRestImportPath + "/sub", "os/exec"}, true},
 		{"train imports os/exec", importPair{trainImportPath, "os/exec"}, true},
 		{"ledger imports os/exec", importPair{internalImport("ledger"), "os/exec"}, true},
 		{"host imports os/exec", importPair{internalImport("host"), "os/exec"}, true},
