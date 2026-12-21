@@ -421,6 +421,7 @@ check_table_names "$architect_md" "${text_data[section_anomaly]}" "anomaly table
   previous-mismatch commit-mismatch condition-unmet content-incorrect \
   approval-content-changed \
   origin-unrecorded origin-unknown origin-conflict \
+  parallelism-imbalance shared-idle-prerequisite task-closeout-gate \
   external-unreadable rules-invalid
 
 check_table_names "$engineer_md" "${text_data[section_anomaly]}" "anomaly table" \

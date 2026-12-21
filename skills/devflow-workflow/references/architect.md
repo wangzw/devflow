@@ -293,6 +293,9 @@ engineer 一直没有答复的，先换 engineer，由接手的确认单元在�
 | `origin-unrecorded`：Bug 修复单元没有登记引入于 | 查清后用 `ledger.update` 登记引入于，查不清的登记未查明和原因，同时改 issue 的 Introduced by 一节 |
 | `origin-unknown`：Bug 修复单元送审时引入于仍为未查明 | 查清后改用 `ledger.update` 登记并同步 issue 的 Introduced by 一节；确实查不出的用 `reconcile.dismiss` 说明原因 |
 | `origin-conflict`：登记的引入于与最近一次落地的代码追溯没有共同的单元 | 对照两边和证据查清：引入于写错的用 `ledger.update` 改正并同步 issue 的 Introduced by 一节；追溯指向的提交只改了格式、移动了代码这类，或者确实查不出的，用 `reconcile.dismiss` 说明原因，引入于不变 |
+| `parallelism-imbalance`：等待开工且具备开工条件的单元达到规则文件写的数量，在途单元没有超过上限 | 复查等待开工和在途单元，决定派发、拆分、调整优先级，或者用 `reconcile.dismiss` 说明原因；条件不变时只提出一次，条件消失后清除 |
+| `shared-idle-prerequisite`：多个未结束单元被同一个没有在途工作的前置条目挡住 | 查清前置条目为什么没有在途工作，决定派发它或调整等待方的依赖；不需要处理的用 `reconcile.dismiss` 说明原因；条件不变时只提出一次，条件消失后清除 |
+| `task-closeout-gate`：任务的直接单元都已结束，多个未结束单元只等这个任务登记完成 | 查清任务是否只等收尾、收尾是否卡住，或者等待方的依赖是否写得过宽；及时收尾、调整依赖，或者用 `reconcile.dismiss` 说明原因；条件不变时只提出一次，条件消失后清除 |
 
 对象是工作项的等待异常，`owner` 指所属单元的 `owner`，由它和 engineer 一起处理；尚未交出的，engineer 在等待结束后再交给 subagent。换 architect 或换 engineer 之后接手的会话，用 `reconcile.list` 查这个条目已有的等待异常并处理，已经提出的不会重新通知。
 
