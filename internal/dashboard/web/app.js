@@ -282,9 +282,26 @@ function openAncestorDetails(node) {
   while (parent !== null) {
     if (parent.tagName === "DETAILS") {
       parent.open = true;
+    } else if (parent.classList.contains("unit-column")) {
+      expandUnitColumn(parent);
     }
     parent = parent.parentElement;
   }
+}
+
+function expandUnitColumn(column) {
+  const toggle = column.querySelector(".column-toggle[aria-controls]");
+  if (toggle === null) {
+    return;
+  }
+  const controls = toggle.getAttribute("aria-controls");
+  const body = controls === null ? null : document.getElementById(controls);
+  if (body === null || !column.contains(body) || !body.hasAttribute("data-column-body")) {
+    return;
+  }
+  toggle.setAttribute("aria-expanded", "true");
+  body.hidden = false;
+  column.dataset.expanded = "true";
 }
 
 function expandSectionElement(section) {

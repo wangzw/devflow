@@ -1229,6 +1229,7 @@ function taskRow(task, nowParsed, selectedProject) {
   unitsLink.setAttribute("href", "#units");
   setData(unitsLink, "navTarget", "units");
   setData(unitsLink, "taskKey", key);
+  unitsLink.dataset.focusKey = `task-units-link:${key}`;
   unitsLink.setAttribute("aria-label", `View units for ${issueLabel(item, "Task")}`);
   summary.append(unitsLink);
   details.append(summary);
@@ -1263,6 +1264,7 @@ function rootUnitsRow(units, nowParsed, selectedProject) {
   unitsLink.setAttribute("href", "#units");
   setData(unitsLink, "navTarget", "units");
   unitsLink.dataset.unitsRoot = "true";
+  unitsLink.dataset.focusKey = `task-units-link:${key}`;
   unitsLink.setAttribute("aria-label", "View units without a task");
   summary.append(unitsLink);
   details.append(summary);
@@ -1994,6 +1996,7 @@ function unitCard(record, nowParsed, selectedProject, usedDetailsIDs, activeTask
     viewLink.setAttribute("href", "#tasks");
     setData(viewLink, "navTarget", "tasks");
     setData(viewLink, "taskKey", owningTaskKey);
+    viewLink.dataset.focusKey = `task-view-link:${unitKey}`;
     viewLink.setAttribute("aria-label", `View task ${issueLabel(taskItem, "Task")} in Tasks`);
     details.append(viewLink);
   }
@@ -3902,6 +3905,25 @@ function optionsNodeSig(options) {
   return asArray(options).map((option) => fallbackText(option, "None"));
 }
 
+function itemText(item, selectedProject) {
+  if (item === null || item === undefined || typeof item !== "object") {
+    return "No item";
+  }
+  const kind = KIND_NAMES[item.kind] || fallbackText(item.kind, "Item");
+  const id = attrValue(item.id, "?");
+  let text = `${kind} ${id}`;
+  const title = textOf(item.title);
+  if (title !== "") {
+    text += ` ${title}`;
+  }
+  const issue = textOf(item.issue);
+  if (issue !== "") {
+    const shortened = shortenIssue(issue, selectedProject);
+    text += ` ${shortened === null ? issue : shortened.short}`;
+  }
+  return text;
+}
+
 function waitLineSig(wait, nowParsed, contextProject) {
   const kind = textOf(wait.kind);
   let phrase;
@@ -3910,7 +3932,7 @@ function waitLineSig(wait, nowParsed, contextProject) {
   } else if (kind === "load") {
     phrase = "Waiting for machine load";
   } else if (kind === "conflict") {
-    phrase = `Waiting because of a conflict with ${itemText(wait.waited_item)}`;
+    phrase = `Waiting because of a conflict with ${itemText(wait.waited_item, contextProject)}`;
   } else if (kind === "external") {
     phrase = "Waiting for an external condition";
   } else {
@@ -3920,7 +3942,7 @@ function waitLineSig(wait, nowParsed, contextProject) {
   const workItem = wait.work_item;
   if (workItem !== null && workItem !== undefined && typeof workItem === "object") {
     const title = textOf(workItem.title);
-    prefix = title === "" ? `${itemText(workItem)}: ` : `${title}: `;
+    prefix = title === "" ? `${itemText(workItem, contextProject)}: ` : `${title}: `;
   }
   const reason = fallbackText(wait.reason, "No reason");
   const elapsed = elapsedSeconds(nowParsed, wait.started_at);

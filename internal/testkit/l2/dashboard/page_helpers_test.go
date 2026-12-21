@@ -76,8 +76,10 @@ type pageIDResponse struct {
 }
 
 type pageLink struct {
-	Href string `json:"href"`
-	Text string `json:"text"`
+	Index int    `json:"index"`
+	Href  string `json:"href"`
+	Text  string `json:"text"`
+	Nav   bool   `json:"nav"`
 }
 
 type pageSection struct {
@@ -413,9 +415,11 @@ func pageNextFrames(t *testing.T, ctx context.Context) {
 
 func pageLinks(t *testing.T, ctx context.Context) []pageLink {
 	t.Helper()
-	return pageEval[[]pageLink](t, ctx, `Array.from(document.querySelectorAll("a[href]")).map((link) => ({
-		href: link.getAttribute("href"),
+	return pageEval[[]pageLink](t, ctx, `Array.from(document.querySelectorAll("a[href]")).map((link, index) => ({
+		index: index,
+		href: link.getAttribute("href") || "",
 		text: (link.textContent || "").trim(),
+		nav: link.matches("[data-overview-target], [data-nav-target]"),
 	}))`)
 }
 

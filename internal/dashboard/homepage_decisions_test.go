@@ -487,8 +487,12 @@ func TestHomepageDecisionsBatchesAndDetails(t *testing.T) {
 		assertContains(t, queryText(t, ctx, row11Summary), want, "dismissal row 11 summary")
 	}
 	row11Item := queryText(t, ctx, knownBatch+` details[data-key="decision:example/app:11"] .item-field`)
-	for _, want := range []string{"Unit 17", "Statistics trend chart", "example/app#17"} {
+	for _, want := range []string{"Unit 17", "Statistics trend chart", "#17"} {
 		assertContains(t, row11Item, want, "dismissal row 11 item")
+	}
+	assertNotContains(t, row11Item, "example/app#17", "dismissal row 11 single-project dedupe")
+	if got := evalValue[string](t, ctx, `document.querySelector(`+jsLiteral(knownBatch+` details[data-key="decision:example/app:11"] .item-field .item-issue`)+`).getAttribute("title") || ""`); got != "example/app#17" {
+		t.Errorf("dismissal row 11 item issue title = %q, want example/app#17", got)
 	}
 
 	clickDecisionSummary(t, ctx, "row 11", knownBatch+` details[data-key="decision:example/app:11"]`)

@@ -858,7 +858,7 @@ func TestPageConvergence(t *testing.T) {
 	assignedText := pageText(t, ctx, assignedCard)
 	wantLastRecorded := fmt.Sprintf("engineer-1: %s", pageLocalTime(t, *engineerResp.LastRecorded, pageBrowserTimezone))
 	for _, want := range []string{
-		"example/app", "Anomaly: overdue", activeAText, "Active, handled by session",
+		"Anomaly: overdue", activeAText, "Active, handled by session",
 		"engineer-1", wantLastRecorded, "discovered 6 hours ago", "aging",
 		"Complete the expected event or report the blocker.",
 		"The expected event is recorded or the item ends.",

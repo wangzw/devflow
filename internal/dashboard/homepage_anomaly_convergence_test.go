@@ -457,7 +457,11 @@ func TestHomepageAnomalyConvergenceGroupsDuplicatesAndCards(t *testing.T) {
 	}
 	assertContains(t, card7.Item, "Unit 17", "card 7 item")
 	assertContains(t, card7.Item, "Example unit", "card 7 item")
-	assertContains(t, card7.Item, "example/app#17", "card 7 item")
+	assertContains(t, card7.Item, "#17", "card 7 item")
+	assertNotContains(t, card7.Item, "example/app#17", "card 7 single-project dedupe")
+	if got := evalValue[string](t, ctx, `document.querySelector(`+jsLiteral(overdue+` article.anomaly[data-id="7"] .item-field .item-issue`)+`).getAttribute("title") || ""`); got != "example/app#17" {
+		t.Errorf("card 7 item issue title = %q, want example/app#17", got)
+	}
 	if card7.Recipients != "architect, engineer-1" {
 		t.Errorf("card 7 handled by = %q", card7.Recipients)
 	}

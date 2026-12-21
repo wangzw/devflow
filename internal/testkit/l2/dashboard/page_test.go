@@ -1347,16 +1347,7 @@ func TestPageReadOnlyClicks(t *testing.T) {
 		t.Fatalf("page: in-review default column = %+v, want collapsed with one hidden card", column)
 	}
 
-	type indexedLink struct {
-		Index int    `json:"index"`
-		Href  string `json:"href"`
-		Text  string `json:"text"`
-	}
-	links := pageEval[[]indexedLink](t, ctx, `Array.from(document.querySelectorAll("a[href]")).map((link, index) => ({
-		index: index,
-		href: link.getAttribute("href") || "",
-		text: (link.textContent || "").trim(),
-	}))`)
+	links := pageLinks(t, ctx)
 	hrefs := make(map[string]bool, len(links))
 	for _, link := range links {
 		hrefs[link.Href] = true
@@ -1366,12 +1357,12 @@ func TestPageReadOnlyClicks(t *testing.T) {
 			t.Fatalf("page: links = %+v, want link %q", links, want)
 		}
 	}
-	var navigationLinks []indexedLink
+	var navigationLinks []pageLink
 	var fragmentHrefs []string
 	seenFragments := map[string]bool{}
 	for _, link := range links {
 		if strings.HasPrefix(link.Href, "#") {
-			if !seenFragments[link.Href] {
+			if link.Nav && !seenFragments[link.Href] {
 				seenFragments[link.Href] = true
 				fragmentHrefs = append(fragmentHrefs, link.Href)
 			}

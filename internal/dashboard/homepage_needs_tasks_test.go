@@ -2016,6 +2016,161 @@ func TestHomepageTasksToUnitsAnchorNavigation(t *testing.T) {
 	}
 }
 
+// TestHomepageTasksToUnitsAnchorNavigationExpandsCollapsedColumns checks View
+// units expands every collapsed column containing matching cards before
+// scrolling to and focusing the first matching card.
+func TestHomepageTasksToUnitsAnchorNavigationExpandsCollapsedColumns(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(600, 250)); err != nil {
+		t.Fatalf("failed to set viewport: %v", err)
+	}
+
+	units := []any{
+		homepageNTUnit(12, "example/app", "Submitted"),
+		homepageNTUnit(13, "example/app", "Boarded"),
+		homepageNTUnit(11, "example/app", "Landed"),
+		homepageNTUnit(14, "example/app", "Mystery"),
+	}
+	task := map[string]any{
+		"project":      "example/app",
+		"item":         homepageNTItem(9, "task", "Collapsed column task", "example/app#9", "In progress"),
+		"owner":        "architect",
+		"summary":      "",
+		"waits":        []any{},
+		"units":        units,
+		"total_units":  len(units),
+		"landed_units": 0,
+		"all_units":    units,
+	}
+	renderValue(t, ctx, homepageNTData(nil, []any{task}, nil, nil), "example/app")
+	expandSection(t, ctx, "tasks")
+
+	collapsible := []string{"in-review", "ready-to-land", "done", "other"}
+	for _, key := range collapsible {
+		column := homepageUnitColumnStateFor(t, ctx, key)
+		if column.Collapsible != "true" || column.Expanded != "false" ||
+			column.ToggleExpanded != "false" || !column.BodyHidden || column.BodyVisible ||
+			column.VisibleCards != 0 {
+			t.Fatalf("%s column before View units = %+v, want collapsed with hidden cards", key, column)
+		}
+	}
+
+	if !evalValue[bool](t, ctx, `(() => {
+		const link = document.querySelector('#tasks details[data-task-key="task:example/app:9"] > summary > .task-units-link');
+		if (!link) return false;
+		link.click();
+		return true;
+	})()`) {
+		t.Fatal("failed to click task View units link")
+	}
+
+	for _, key := range collapsible {
+		column := homepageUnitColumnStateFor(t, ctx, key)
+		if column.Expanded != "true" || column.ToggleExpanded != "true" ||
+			column.BodyHidden || !column.BodyVisible || column.VisibleCards == 0 {
+			t.Errorf("%s column after View units = %+v, want expanded with visible cards", key, column)
+		}
+	}
+	for _, id := range []string{"12", "13", "11", "14"} {
+		selector := fmt.Sprintf(`#units .unit-card[data-id="%s"]`, id)
+		if rects := evalValue[int](t, ctx, fmt.Sprintf(
+			`document.querySelector(%s).getClientRects().length`, jsLiteral(selector),
+		)); rects == 0 {
+			t.Errorf("%s is not visible after View units", selector)
+		}
+	}
+	got := evalValue[struct {
+		Anchors          []string `json:"anchors"`
+		ActiveClass      string   `json:"activeClass"`
+		ActiveCard       string   `json:"activeCard"`
+		ActiveFocusKey   string   `json:"activeFocusKey"`
+		ActiveVisible    bool     `json:"activeVisible"`
+		ActiveInViewport bool     `json:"activeInViewport"`
+		ScrollY          float64  `json:"scrollY"`
+	}](t, ctx, `(() => {
+		const active = document.activeElement;
+		const activeCard = active && active.closest ? active.closest(".unit-card") : null;
+		const rect = active ? active.getBoundingClientRect() : null;
+		return {
+			anchors: Array.from(document.querySelectorAll("#units .unit-card.anchor-target"))
+				.map((card) => card.dataset.id || ""),
+			activeClass: active ? active.className : "",
+			activeCard: activeCard ? (activeCard.dataset.id || "") : "",
+			activeFocusKey: active && active.dataset ? (active.dataset.focusKey || "") : "",
+			activeVisible: Boolean(active && active.getClientRects().length > 0),
+			activeInViewport: Boolean(rect && rect.top >= 0 && rect.bottom <= window.innerHeight),
+			scrollY: window.scrollY,
+		};
+	})()`)
+	if !slices.Equal(got.Anchors, []string{"12", "13", "11", "14"}) {
+		t.Errorf("task View units anchors = %v, want cards 12, 13, 11, 14", got.Anchors)
+	}
+	if got.ActiveClass != "unit-toggle" || got.ActiveCard != "12" ||
+		got.ActiveFocusKey != "unit-toggle:unit:active:example/app:12" ||
+		!got.ActiveVisible || !got.ActiveInViewport || got.ScrollY <= 0 {
+		t.Errorf("task View units focus = %+v, want visible in-viewport card 12 toggle after scroll", got)
+	}
+
+	renderValue(t, ctx, homepageNTData(nil, []any{task}, nil, nil), "example/app")
+	for _, key := range collapsible {
+		column := homepageUnitColumnStateFor(t, ctx, key)
+		if column.Expanded != "true" || column.ToggleExpanded != "true" || column.BodyHidden || !column.BodyVisible {
+			t.Errorf("%s column after re-render = %+v, want expanded state preserved", key, column)
+		}
+	}
+}
+
+// TestHomepageRootUnitsAnchorNavigationExpandsCollapsedColumn checks the
+// root-level View units link expands a collapsed column around its card.
+func TestHomepageRootUnitsAnchorNavigationExpandsCollapsedColumn(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	rootUnit := homepageNTUnit(21, "example/app", "Boarded")
+	renderValue(t, ctx, homepageNTData(nil, nil, []any{rootUnit}, nil), "example/app")
+	expandSection(t, ctx, "tasks")
+
+	before := homepageUnitColumnStateFor(t, ctx, "ready-to-land")
+	if before.Collapsible != "true" || before.Expanded != "false" ||
+		before.ToggleExpanded != "false" || !before.BodyHidden || before.BodyVisible {
+		t.Fatalf("ready-to-land column before root View units = %+v, want collapsed", before)
+	}
+	if !evalValue[bool](t, ctx, `(() => {
+		const link = document.querySelector('#tasks details[data-units-root="true"] > summary > .task-units-link');
+		if (!link) return false;
+		link.click();
+		return true;
+	})()`) {
+		t.Fatal("failed to click root View units link")
+	}
+
+	after := homepageUnitColumnStateFor(t, ctx, "ready-to-land")
+	if after.Expanded != "true" || after.ToggleExpanded != "true" ||
+		after.BodyHidden || !after.BodyVisible || after.VisibleCards != 1 {
+		t.Errorf("ready-to-land column after root View units = %+v, want expanded with visible card", after)
+	}
+	got := evalValue[struct {
+		Anchor     bool   `json:"anchor"`
+		ActiveCard string `json:"activeCard"`
+		FocusKey   string `json:"focusKey"`
+		Visible    bool   `json:"visible"`
+	}](t, ctx, `(() => {
+		const card = document.querySelector('#units .unit-card[data-id="21"]');
+		const active = document.activeElement;
+		const activeCard = active && active.closest ? active.closest(".unit-card") : null;
+		return {
+			anchor: Boolean(card && card.classList.contains("anchor-target")),
+			activeCard: activeCard ? (activeCard.dataset.id || "") : "",
+			focusKey: active && active.dataset ? (active.dataset.focusKey || "") : "",
+			visible: Boolean(active && active.getClientRects().length > 0),
+		};
+	})()`)
+	if !got.Anchor || got.ActiveCard != "21" ||
+		got.FocusKey != "unit-toggle:unit:active:example/app:21" || !got.Visible {
+		t.Errorf("root View units state = %+v, want visible focused card 21 toggle", got)
+	}
+}
+
 // TestHomepageTasksToUnitsKeyboardEnter checks native keyboard activation of
 // View units opens collapsed details and focuses the first card toggle without
 // expanding the card itself.

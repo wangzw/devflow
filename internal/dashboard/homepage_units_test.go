@@ -3173,7 +3173,7 @@ func TestHomepageUnitsSingleProjectDedupe(t *testing.T) {
 		got.AriaLabel != "" || got.Href != "https://github.com/example/web/issues/8" {
 		t.Errorf("cross-project finished task badge = %+v", got)
 	}
-	if got := queryText(t, ctx, `#tasks details[data-task-key="task:example/app:9"] > summary`); got != "#9 Task 9owner: architect0 / 1 landedUnit status: 1 In progressView units" {
+	if got := queryText(t, ctx, `#tasks details[data-task-key="task:example/app:9"] > summary`); got != "#9 Task 9owner: architect1 In progress0 / 1 landedUnit status: 1 In progressView units" {
 		t.Errorf("matching task summary = %q", got)
 	}
 	if got := countNodes(t, ctx, `#tasks details[data-task-key="task:example/app:9"] > summary > .project`); got != 0 {
