@@ -1,15 +1,27 @@
 package observe
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/train"
 )
 
@@ -353,13 +365,19 @@ func TestChangesProjectEventsOrderingAndPayload(t *testing.T) {
 	t3 := time.Date(2026, 3, 4, 3, 0, 0, 0, time.UTC)
 	trainPage := train.EventsResponse{
 		Events: []train.Event{
-			{ID: 3, Type: "segment_landed", At: t3, Target: "main", SchemaVersion: 1,
-				SegmentID: 103, Base: "base-3", Head: "head-3", LandedAt: t3, DurationSeconds: 42},
-			{ID: 1, Type: "run_started", At: t1, Target: "main", SchemaVersion: 1,
-				SegmentID: 101, RunID: 11, RunURL: "https://example.test/runs/11", Trigger: "initial", StartedAt: t1},
+			{
+				ID: 3, Type: "segment_landed", At: t3, Target: "main", SchemaVersion: 1,
+				SegmentID: 103, Base: "base-3", Head: "head-3", LandedAt: t3, DurationSeconds: 42,
+			},
+			{
+				ID: 1, Type: "run_started", At: t1, Target: "main", SchemaVersion: 1,
+				SegmentID: 101, RunID: 11, RunURL: "https://example.test/runs/11", Trigger: "initial", StartedAt: t1,
+			},
 			{ID: 2, Type: "future_event", At: t2, Target: "main", SchemaVersion: 1, Reason: "x"},
-			{ID: 1, Type: "run_finished", At: t1, Target: "main", SchemaVersion: 1,
-				SegmentID: 101, RunID: 11, Verdict: "passed", Conclusion: "success"},
+			{
+				ID: 1, Type: "run_finished", At: t1, Target: "main", SchemaVersion: 1,
+				SegmentID: 101, RunID: 11, Verdict: "passed", Conclusion: "success",
+			},
 		},
 	}
 	page, delivered, incompatible, projectErr := projectEvents(context.Background(), "release/1", 0, 10, trainPage)
@@ -679,6 +697,1302 @@ func TestChangesEventTypesAndErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+type changesHandlerTestStatusCall struct {
+	project string
+	target  string
+}
+
+type changesHandlerTestEventsCall struct {
+	project string
+	request train.EventsRequest
+	ctx     context.Context
+}
+
+type changesHandlerTestReader struct {
+	mu sync.Mutex
+
+	statusFn func(context.Context, string, string) (train.StatusResponse, error)
+	eventsFn func(context.Context, string, train.EventsRequest) (train.EventsResponse, error)
+
+	statusCalls []changesHandlerTestStatusCall
+	eventsCalls []changesHandlerTestEventsCall
+}
+
+func (r *changesHandlerTestReader) Status(ctx context.Context, project, target string) (train.StatusResponse, error) {
+	r.mu.Lock()
+	r.statusCalls = append(r.statusCalls, changesHandlerTestStatusCall{project: project, target: target})
+	fn := r.statusFn
+	r.mu.Unlock()
+	if fn == nil {
+		return train.StatusResponse{Target: target}, nil
+	}
+	return fn(ctx, project, target)
+}
+
+func (r *changesHandlerTestReader) Config(context.Context, string) (train.ConfigResponse, error) {
+	return train.ConfigResponse{}, nil
+}
+
+func (r *changesHandlerTestReader) Report(context.Context, string, train.ReportRequest) (train.ReportResponse, error) {
+	return train.ReportResponse{}, nil
+}
+
+func (r *changesHandlerTestReader) Events(ctx context.Context, project string, in train.EventsRequest) (train.EventsResponse, error) {
+	r.mu.Lock()
+	r.eventsCalls = append(r.eventsCalls, changesHandlerTestEventsCall{project: project, request: in, ctx: ctx})
+	fn := r.eventsFn
+	r.mu.Unlock()
+	if fn == nil {
+		return train.EventsResponse{}, nil
+	}
+	return fn(ctx, project, in)
+}
+
+func (r *changesHandlerTestReader) statusSnapshot() []changesHandlerTestStatusCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]changesHandlerTestStatusCall(nil), r.statusCalls...)
+}
+
+func (r *changesHandlerTestReader) eventsSnapshot() []changesHandlerTestEventsCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]changesHandlerTestEventsCall(nil), r.eventsCalls...)
+}
+
+type changesHandlerTestRequestCall struct {
+	project string
+	op      string
+	status  int
+}
+
+type changesHandlerTestDeliveredCall struct {
+	project   string
+	eventType string
+}
+
+type changesHandlerTestIncompatibleCall struct {
+	project   string
+	target    string
+	eventType string
+}
+
+type changesHandlerTestCounters struct {
+	mu           sync.Mutex
+	requests     []changesHandlerTestRequestCall
+	delivered    []changesHandlerTestDeliveredCall
+	incompatible []changesHandlerTestIncompatibleCall
+}
+
+func (c *changesHandlerTestCounters) addRequest(project, operation string, status int) {
+	c.mu.Lock()
+	c.requests = append(c.requests, changesHandlerTestRequestCall{project: project, op: operation, status: status})
+	c.mu.Unlock()
+}
+
+func (c *changesHandlerTestCounters) addDelivered(project, eventType string) {
+	c.mu.Lock()
+	c.delivered = append(c.delivered, changesHandlerTestDeliveredCall{project: project, eventType: eventType})
+	c.mu.Unlock()
+}
+
+func (c *changesHandlerTestCounters) addIncompatible(project, target, eventType string) {
+	c.mu.Lock()
+	c.incompatible = append(c.incompatible, changesHandlerTestIncompatibleCall{project: project, target: target, eventType: eventType})
+	c.mu.Unlock()
+}
+
+func (c *changesHandlerTestCounters) snapshot() ([]changesHandlerTestDeliveredCall, []changesHandlerTestIncompatibleCall) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]changesHandlerTestDeliveredCall(nil), c.delivered...),
+		append([]changesHandlerTestIncompatibleCall(nil), c.incompatible...)
+}
+
+func changesHandlerTestNewEngine(reader trainReader, counters counterRecorder, pageSize int,
+	now func() time.Time, logger *slog.Logger,
+) *gin.Engine {
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	cfg := defaultConfig()
+	cfg.Enabled = true
+	if pageSize > 0 {
+		cfg.PageSize = pageSize
+	}
+	h := &observeHandlers{
+		cfg:    cfg,
+		train:  reader,
+		logger: logger,
+		now:    now,
+	}
+	h.changes = newChangesService(reader, logger, counters, cfg.PageSize, now)
+	return observeHandlersTestEngine(h)
+}
+
+func changesHandlerTestDo(engine *gin.Engine, path string, query url.Values,
+	ctx context.Context, accept string,
+) *httptest.ResponseRecorder {
+	target := path
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req := httptest.NewRequest(http.MethodGet, target, nil).WithContext(ctx)
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, req)
+	return recorder
+}
+
+func changesHandlerTestDecodePage(t *testing.T, recorder *httptest.ResponseRecorder) ChangePage {
+	t.Helper()
+	var page ChangePage
+	if err := json.Unmarshal(recorder.Body.Bytes(), &page); err != nil {
+		t.Fatalf("decode ChangePage: %v; body=%s", err, recorder.Body.String())
+	}
+	return page
+}
+
+func changesHandlerTestLogEntries(t *testing.T, buf *bytes.Buffer, message string) []map[string]any {
+	t.Helper()
+	var entries []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("decode log line %q: %v", line, err)
+		}
+		if entry["msg"] == message {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
+func changesHandlerTestSequenceClock(times ...time.Time) (func() time.Time, *int) {
+	calls := 0
+	return func() time.Time {
+		index := calls
+		calls++
+		if index >= len(times) {
+			return times[len(times)-1]
+		}
+		return times[index]
+	}, &calls
+}
+
+// TestObserveChangesHandlerLatestCursorNoEvents checks project and Accept
+// validation, Status error mapping and omitted-cursor pages that never call
+// Events.
+func TestObserveChangesHandlerLatestCursorNoEvents(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 30, 0, 0, time.UTC)
+	projectQuery := url.Values{"project": {"acme/app"}}
+	changesPath := "/api/v1/observe/trains/main/changes"
+
+	t.Run("project and accept validation", func(t *testing.T) {
+		reader := &changesHandlerTestReader{}
+		engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now }, nil)
+		for _, query := range []url.Values{
+			nil,
+			{"project": {""}},
+			{"project": {"bad"}},
+			{"project": {"acme/"}},
+			{"project": {"acme/a/b"}},
+			{"project": {"   "}},
+		} {
+			rec := changesHandlerTestDo(engine, changesPath, query, nil, "")
+			body := observeHandlersTestAssertProblem(t, rec, apperr.InvalidArgument, http.StatusBadRequest)
+			if !strings.Contains(body.Detail, "owner/repo") && !strings.Contains(body.Detail, "project") {
+				t.Errorf("detail = %q, want project owner/repo explanation", body.Detail)
+			}
+		}
+		rec := changesHandlerTestDo(engine, changesPath, projectQuery, nil, observeAcceptMediaType+"; version=2")
+		body := observeHandlersTestAssertProblem(t, rec, apperr.InvalidArgument, http.StatusBadRequest)
+		if !strings.Contains(body.Detail, "unsupported observe API version") {
+			t.Errorf("detail = %q, want unsupported observe API version", body.Detail)
+		}
+		if calls := reader.statusSnapshot(); len(calls) != 0 {
+			t.Errorf("Status calls = %+v, want none", calls)
+		}
+		if calls := reader.eventsSnapshot(); len(calls) != 0 {
+			t.Errorf("Events calls = %+v, want none", calls)
+		}
+	})
+
+	t.Run("status errors map apperr", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			err        error
+			wantCode   apperr.Code
+			wantStatus int
+		}{
+			{
+				name: "unknown project", err: apperr.New(apperr.UnknownProject, "project acme/app is not registered"),
+				wantCode: apperr.UnknownProject, wantStatus: http.StatusNotFound,
+			},
+			{
+				name: "unknown target", err: apperr.New(apperr.NotFound, "target is not registered"),
+				wantCode: apperr.NotFound, wantStatus: http.StatusNotFound,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				reader := &changesHandlerTestReader{
+					statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
+						return train.StatusResponse{}, tc.err
+					},
+				}
+				engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now }, nil)
+				rec := changesHandlerTestDo(engine, changesPath, projectQuery, nil, "")
+				observeHandlersTestAssertProblem(t, rec, tc.wantCode, tc.wantStatus)
+				if calls := reader.eventsSnapshot(); len(calls) != 0 {
+					t.Errorf("Events calls = %+v, want none", calls)
+				}
+			})
+		}
+	})
+
+	t.Run("omitted cursor returns latest empty page without events", func(t *testing.T) {
+		reader := &changesHandlerTestReader{
+			statusFn: func(_ context.Context, project, target string) (train.StatusResponse, error) {
+				if project != "acme/app" || target != "main" {
+					t.Errorf("Status(%q, %q), want (acme/app, main)", project, target)
+				}
+				return train.StatusResponse{Target: target, Cursor: 10}, nil
+			},
+		}
+		engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now }, nil)
+		query := url.Values{"project": {"acme/app"}, "wait": {"2"}}
+		rec := changesHandlerTestDo(engine, changesPath, query, nil, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		observeHandlersTestAssertSuccessHeaders(t, rec)
+		if got := rec.Header().Get(observeHeaderCursor); got != "10" {
+			t.Errorf("%s = %q, want 10", observeHeaderCursor, got)
+		}
+		page := changesHandlerTestDecodePage(t, rec)
+		want := ChangePage{
+			Schema:             observeChangesSchema,
+			Cursor:             10,
+			NextCursor:         10,
+			HasMore:            false,
+			EventSchema:        nil,
+			SupportedSchema:    observeEventSchema,
+			UnsupportedEventID: nil,
+			Events:             []Change{},
+		}
+		if !reflect.DeepEqual(page, want) {
+			t.Errorf("ChangePage = %+v, want %+v", page, want)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("decode raw page: %v", err)
+		}
+		if events, ok := raw["events"].([]any); !ok || len(events) != 0 {
+			t.Errorf("events = %#v, want empty array", raw["events"])
+		}
+		if raw["event_schema"] != nil || raw["unsupported_event_id"] != nil {
+			t.Errorf("nullable fields = %v/%v, want null", raw["event_schema"], raw["unsupported_event_id"])
+		}
+		if raw["supported_schema"] != observeEventSchema {
+			t.Errorf("supported_schema = %v, want %q", raw["supported_schema"], observeEventSchema)
+		}
+		if calls := reader.eventsSnapshot(); len(calls) != 0 {
+			t.Errorf("Events calls = %+v, want none", calls)
+		}
+		if calls := reader.statusSnapshot(); len(calls) != 1 || calls[0].project != "acme/app" || calls[0].target != "main" {
+			t.Errorf("Status calls = %+v, want one acme/app main call", calls)
+		}
+	})
+
+	t.Run("explicit cursor latest and wait boundaries forward to Events", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			cursor     string
+			wait       string
+			wantCursor Cursor
+			wantSince  string
+			wantWait   string
+		}{
+			{name: "cursor_latest_wait_30", cursor: "10", wait: "30", wantCursor: 10, wantSince: "10", wantWait: "30"},
+			{name: "cursor_4_wait_0", cursor: "4", wait: "0", wantCursor: 4, wantSince: "4", wantWait: "0"},
+			{name: "cursor_0_default_wait", cursor: "0", wantCursor: 0, wantSince: "0", wantWait: "0"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				reader := &changesHandlerTestReader{
+					statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
+						return train.StatusResponse{Target: "main", Cursor: 10}, nil
+					},
+					eventsFn: func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
+						return train.EventsResponse{NextCursor: 10}, nil
+					},
+				}
+				engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now }, nil)
+				query := url.Values{"project": {"acme/app"}, "cursor": {tc.cursor}}
+				if tc.wait != "" {
+					query.Set("wait", tc.wait)
+				}
+				rec := changesHandlerTestDo(engine, changesPath, query, nil, "")
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+				}
+				if got := rec.Header().Get(observeHeaderCursor); got != strconv.FormatInt(int64(tc.wantCursor), 10) {
+					t.Errorf("%s = %q, want %d", observeHeaderCursor, got, tc.wantCursor)
+				}
+				page := changesHandlerTestDecodePage(t, rec)
+				if page.Cursor != tc.wantCursor || page.NextCursor != tc.wantCursor || len(page.Events) != 0 {
+					t.Errorf("page = %+v, want empty page at cursor %d", page, tc.wantCursor)
+				}
+				calls := reader.eventsSnapshot()
+				if len(calls) != 1 {
+					t.Fatalf("Events calls = %d, want 1", len(calls))
+				}
+				wantRequest := train.EventsRequest{Target: "main", Since: tc.wantSince, Wait: tc.wantWait, Limit: "10"}
+				if calls[0].project != "acme/app" || calls[0].request != wantRequest {
+					t.Errorf("Events call = %+v, want project acme/app request %+v", calls[0], wantRequest)
+				}
+			})
+		}
+	})
+
+	t.Run("target tilde decoded", func(t *testing.T) {
+		reader := &changesHandlerTestReader{
+			statusFn: func(_ context.Context, project, target string) (train.StatusResponse, error) {
+				if project != "acme/app" || target != "feature/foo" {
+					t.Errorf("Status(%q, %q), want (acme/app, feature/foo)", project, target)
+				}
+				return train.StatusResponse{Target: target, Cursor: 2}, nil
+			},
+		}
+		engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now }, nil)
+		rec := changesHandlerTestDo(engine, "/api/v1/observe/trains/feature~foo/changes", projectQuery, nil, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get(observeHeaderCursor); got != "2" {
+			t.Errorf("%s = %q, want 2", observeHeaderCursor, got)
+		}
+		page := changesHandlerTestDecodePage(t, rec)
+		if page.Cursor != 2 || page.NextCursor != 2 || len(page.Events) != 0 {
+			t.Errorf("page = %+v, want empty cursor 2 page", page)
+		}
+	})
+
+	t.Run("invalid cursor and wait", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			cursor string
+			wait   string
+		}{
+			{"cursor_negative", "-1", ""},
+			{"cursor_nonnumeric", "abc", ""},
+			{"cursor_out_of_range", "11", ""},
+			{"cursor_decimal", "1.5", ""},
+			{"wait_negative", "", "-1"},
+			{"wait_over_max", "", "31"},
+			{"wait_nonnumeric", "", "abc"},
+			{"wait_decimal", "", "1.5"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				reader := &changesHandlerTestReader{
+					statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
+						return train.StatusResponse{Cursor: 10}, nil
+					},
+				}
+				engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now }, nil)
+				query := url.Values{"project": {"acme/app"}}
+				if tc.cursor != "" {
+					query.Set("cursor", tc.cursor)
+				}
+				if tc.wait != "" {
+					query.Set("wait", tc.wait)
+				}
+				rec := changesHandlerTestDo(engine, changesPath, query, nil, "")
+				observeHandlersTestAssertProblem(t, rec, apperr.InvalidArgument, http.StatusBadRequest)
+				if calls := reader.eventsSnapshot(); len(calls) != 0 {
+					t.Errorf("Events calls = %+v, want none", calls)
+				}
+			})
+		}
+	})
+}
+
+// TestObserveChangesLongPollProjectionAndHeaders checks long-poll Events calls,
+// event projection, truncation, incompatibility, headers, logs and per-project
+// counters.
+func TestObserveChangesLongPollProjectionAndHeaders(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 30, 0, 0, time.UTC)
+	changesPath := "/api/v1/observe/trains/main/changes"
+	t1 := time.Date(2026, 12, 20, 1, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
+
+	t.Run("sorted truncated page and projected events", func(t *testing.T) {
+		reader := &changesHandlerTestReader{
+			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
+				return train.StatusResponse{Target: "main", Cursor: 10}, nil
+			},
+			eventsFn: func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
+				return train.EventsResponse{
+					Events: []train.Event{
+						{
+							ID: 7, Type: "segment_landed", At: t3, Target: "main", SchemaVersion: 1,
+							SegmentID: 103, Base: "base-7", Head: "head-7", LandedAt: t3, DurationSeconds: 42,
+						},
+						{
+							ID: 5, Type: "run_started", At: t1, Target: "main", SchemaVersion: 1,
+							SegmentID: 101, RunID: 11, RunURL: "https://example.test/runs/11", Trigger: "initial", StartedAt: t1,
+						},
+						{ID: 6, Type: "future_event", At: t2, Target: "main", SchemaVersion: 1, Reason: "x"},
+					},
+					NextCursor: 7,
+				}, nil
+			},
+		}
+		counters := &changesHandlerTestCounters{}
+		engine := changesHandlerTestNewEngine(reader, counters, 2, func() time.Time { return now }, nil)
+		query := url.Values{"project": {"acme/app"}, "cursor": {"0"}, "wait": {"2"}}
+		rec := changesHandlerTestDo(engine, changesPath, query, nil, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		observeHandlersTestAssertSuccessHeaders(t, rec)
+		if got := rec.Header().Get(observeHeaderCursor); got != "6" {
+			t.Errorf("%s = %q, want 6", observeHeaderCursor, got)
+		}
+		page := changesHandlerTestDecodePage(t, rec)
+		if page.Schema != observeChangesSchema || page.Cursor != 0 || page.NextCursor != 6 ||
+			!page.HasMore || page.SupportedSchema != observeEventSchema ||
+			page.EventSchema != nil || page.UnsupportedEventID != nil {
+			t.Errorf("page envelope = %+v, want changes/v1 cursor 0 next 6 has_more true", page)
+		}
+		if len(page.Events) != 2 || page.Events[0].Cursor != 5 || page.Events[0].Type != "run_started" ||
+			page.Events[1].Cursor != 6 || page.Events[1].Type != "future_event" {
+			t.Fatalf("events = %+v, want cursors 5 and 6 in ascending order", page.Events)
+		}
+		if !page.Events[0].Known || page.Events[0].Schema != observeEventSchema ||
+			page.Events[0].Target != "main" || page.Events[0].SegmentID == nil ||
+			*page.Events[0].SegmentID != 101 || !page.Events[0].At.Equal(t1) {
+			t.Errorf("first event = %+v, want projected run_started for target main", page.Events[0])
+		}
+		if page.Events[1].Known {
+			t.Errorf("future_event Known = true, want false")
+		}
+		for index, event := range page.Events {
+			for _, excluded := range []string{"id", "type", "at", "segment_id", "target"} {
+				if _, exists := event.Payload[excluded]; exists {
+					t.Errorf("event[%d] payload contains excluded key %q", index, excluded)
+				}
+			}
+			if event.Payload["schema_version"] != float64(1) {
+				t.Errorf("event[%d] payload schema_version = %#v, want 1", index, event.Payload["schema_version"])
+			}
+		}
+		calls := reader.eventsSnapshot()
+		if len(calls) != 1 {
+			t.Fatalf("Events calls = %d, want 1", len(calls))
+		}
+		if calls[0].project != "acme/app" {
+			t.Errorf("Events project = %q, want acme/app", calls[0].project)
+		}
+		wantRequest := train.EventsRequest{Target: "main", Since: "0", Wait: "2", Limit: "2"}
+		if calls[0].request != wantRequest {
+			t.Errorf("Events request = %+v, want %+v", calls[0].request, wantRequest)
+		}
+		delivered, incompatible := counters.snapshot()
+		wantDelivered := []changesHandlerTestDeliveredCall{
+			{project: "acme/app", eventType: "run_started"},
+			{project: "acme/app", eventType: "future_event"},
+		}
+		if !reflect.DeepEqual(delivered, wantDelivered) {
+			t.Errorf("delivered counters = %+v, want %+v", delivered, wantDelivered)
+		}
+		if len(incompatible) != 0 {
+			t.Errorf("incompatible counters = %+v, want none", incompatible)
+		}
+	})
+
+	t.Run("train has_more merges into page", func(t *testing.T) {
+		reader := &changesHandlerTestReader{
+			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
+				return train.StatusResponse{Target: "main", Cursor: 5}, nil
+			},
+			eventsFn: func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
+				return train.EventsResponse{
+					Events: []train.Event{
+						{ID: 2, Type: "segment_accepted", At: t2, Target: "main", SchemaVersion: 1, SegmentID: 2},
+					},
+					NextCursor: 2,
+					HasMore:    true,
+				}, nil
+			},
+		}
+		engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now }, nil)
+		query := url.Values{"project": {"acme/app"}, "cursor": {"1"}}
+		rec := changesHandlerTestDo(engine, changesPath, query, nil, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		page := changesHandlerTestDecodePage(t, rec)
+		if !page.HasMore || page.Cursor != 1 || page.NextCursor != 2 || len(page.Events) != 1 {
+			t.Errorf("page = %+v, want has_more true cursor 1 next 2 one event", page)
+		}
+		if got := rec.Header().Get(observeHeaderCursor); got != "2" {
+			t.Errorf("%s = %q, want 2", observeHeaderCursor, got)
+		}
+		calls := reader.eventsSnapshot()
+		if len(calls) != 1 || calls[0].request.Wait != "0" || calls[0].request.Limit != "10" {
+			t.Errorf("Events calls = %+v, want one with wait 0 limit 10", calls)
+		}
+	})
+
+	t.Run("incompatible stops page logs and counts", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		reader := &changesHandlerTestReader{
+			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
+				return train.StatusResponse{Target: "main", Cursor: 5}, nil
+			},
+			eventsFn: func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
+				return train.EventsResponse{
+					Events: []train.Event{
+						{ID: 2, Type: "segment_passed", At: t2, Target: "main", SchemaVersion: 1, SegmentID: 2},
+						{ID: 3, Type: "run_future", At: t3, Target: "main", SchemaVersion: 2, SegmentID: 3},
+						{ID: 4, Type: "run_finished", At: t3, Target: "main", SchemaVersion: 1, SegmentID: 4},
+					},
+					NextCursor: 4,
+				}, nil
+			},
+		}
+		counters := &changesHandlerTestCounters{}
+		engine := changesHandlerTestNewEngine(reader, counters, 10, func() time.Time { return now }, logger)
+		query := url.Values{"project": {"acme/app"}, "cursor": {"1"}}
+		rec := changesHandlerTestDo(engine, changesPath, query, nil, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get(observeHeaderCursor); got != "2" {
+			t.Errorf("%s = %q, want 2", observeHeaderCursor, got)
+		}
+		page := changesHandlerTestDecodePage(t, rec)
+		if len(page.Events) != 1 || page.Events[0].Cursor != 2 || page.Events[0].Type != "segment_passed" {
+			t.Fatalf("events = %+v, want only segment_passed cursor 2", page.Events)
+		}
+		if page.Cursor != 1 || page.NextCursor != 2 || !page.HasMore ||
+			page.UnsupportedEventID == nil || *page.UnsupportedEventID != 3 ||
+			page.EventSchema == nil || *page.EventSchema != "devflow.observe.event/v2" ||
+			page.SupportedSchema != observeEventSchema {
+			t.Errorf("page = %+v, want unsupported event 3 schema v2 has_more true", page)
+		}
+		delivered, incompatible := counters.snapshot()
+		if !reflect.DeepEqual(delivered, []changesHandlerTestDeliveredCall{{project: "acme/app", eventType: "segment_passed"}}) {
+			t.Errorf("delivered counters = %+v", delivered)
+		}
+		if !reflect.DeepEqual(incompatible, []changesHandlerTestIncompatibleCall{{project: "acme/app", target: "main", eventType: "run_future"}}) {
+			t.Errorf("incompatible counters = %+v", incompatible)
+		}
+		warnings := changesHandlerTestLogEntries(t, &logBuf, "observe.schema_incompatible")
+		if len(warnings) != 1 {
+			t.Fatalf("schema_incompatible warnings = %v, want 1", warnings)
+		}
+		warning := warnings[0]
+		if warning["level"] != "WARN" || warning["target"] != "main" ||
+			warning["event_type"] != "run_future" ||
+			warning["event_schema"] != "devflow.observe.event/v2" ||
+			warning["cursor"] != float64(1) {
+			t.Errorf("schema_incompatible warning = %v", warning)
+		}
+		if logs := changesHandlerTestLogEntries(t, &logBuf, "observe.train_read_failed"); len(logs) != 0 {
+			t.Errorf("unexpected train_read_failed logs = %v", logs)
+		}
+	})
+
+	t.Run("two projects stay isolated", func(t *testing.T) {
+		reader := &changesHandlerTestReader{
+			statusFn: func(_ context.Context, project, target string) (train.StatusResponse, error) {
+				return train.StatusResponse{Target: target, Cursor: 5}, nil
+			},
+			eventsFn: func(_ context.Context, project string, in train.EventsRequest) (train.EventsResponse, error) {
+				return train.EventsResponse{
+					Events: []train.Event{
+						{ID: 1, Type: "segment_accepted", At: t1, Target: in.Target, SchemaVersion: 1, SegmentID: 1},
+					},
+					NextCursor: 1,
+				}, nil
+			},
+		}
+		counters := &changesHandlerTestCounters{}
+		engine := changesHandlerTestNewEngine(reader, counters, 10, func() time.Time { return now }, nil)
+		for _, project := range []string{"acme/a", "acme/b"} {
+			query := url.Values{"project": {project}, "cursor": {"0"}}
+			rec := changesHandlerTestDo(engine, "/api/v1/observe/trains/feature~x/changes", query, nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s status = %d, want 200: %s", project, rec.Code, rec.Body.String())
+			}
+			page := changesHandlerTestDecodePage(t, rec)
+			if len(page.Events) != 1 || page.Events[0].Target != "feature/x" ||
+				page.Events[0].Payload["schema_version"] != float64(1) {
+				t.Errorf("%s page = %+v, want event for target feature/x", project, page)
+			}
+		}
+		calls := reader.eventsSnapshot()
+		if len(calls) != 2 || calls[0].project != "acme/a" || calls[1].project != "acme/b" ||
+			calls[0].request.Target != "feature/x" || calls[1].request.Target != "feature/x" {
+			t.Errorf("Events calls = %+v, want acme/a then acme/b for feature/x", calls)
+		}
+		delivered, _ := counters.snapshot()
+		want := []changesHandlerTestDeliveredCall{
+			{project: "acme/a", eventType: "segment_accepted"},
+			{project: "acme/b", eventType: "segment_accepted"},
+		}
+		if !reflect.DeepEqual(delivered, want) {
+			t.Errorf("delivered counters = %+v, want %+v", delivered, want)
+		}
+	})
+}
+
+// TestObserveChangesCancelAndErrorMapping checks caller cancellation pages,
+// apperr mapping for Status and Events failures, and sanitized read logs.
+func TestObserveChangesCancelAndErrorMapping(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 30, 0, 0, time.UTC)
+	changesPath := "/api/v1/observe/trains/main/changes"
+
+	assertEmptyCanceledPage := func(t *testing.T, rec *httptest.ResponseRecorder, wantCursor Cursor) {
+		t.Helper()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		observeHandlersTestAssertSuccessHeaders(t, rec)
+		if got := rec.Header().Get(observeHeaderCursor); got != changesJSONCursor(wantCursor) {
+			t.Errorf("%s = %q, want %s", observeHeaderCursor, got, changesJSONCursor(wantCursor))
+		}
+		page := changesHandlerTestDecodePage(t, rec)
+		want := ChangePage{
+			Schema:          observeChangesSchema,
+			Cursor:          wantCursor,
+			NextCursor:      wantCursor,
+			SupportedSchema: observeEventSchema,
+			Events:          []Change{},
+		}
+		if !reflect.DeepEqual(page, want) {
+			t.Errorf("canceled page = %+v, want %+v", page, want)
+		}
+	}
+
+	t.Run("status canceled returns empty page with request cursor", func(t *testing.T) {
+		for _, tc := range []struct {
+			cursor     string
+			wantCursor Cursor
+		}{
+			{cursor: "4", wantCursor: 4},
+			{cursor: "", wantCursor: 0},
+			{cursor: "abc", wantCursor: 0},
+		} {
+			var logBuf bytes.Buffer
+			reader := &changesHandlerTestReader{
+				statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
+					return train.StatusResponse{}, context.Canceled
+				},
+			}
+			engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now },
+				slog.New(slog.NewJSONHandler(&logBuf, nil)))
+			query := url.Values{"project": {"acme/app"}}
+			if tc.cursor != "" {
+				query.Set("cursor", tc.cursor)
+			}
+			rec := changesHandlerTestDo(engine, changesPath, query, nil, "")
+			assertEmptyCanceledPage(t, rec, tc.wantCursor)
+			if calls := reader.eventsSnapshot(); len(calls) != 0 {
+				t.Errorf("Events calls = %+v, want none", calls)
+			}
+			if logs := changesHandlerTestLogEntries(t, &logBuf, "observe.train_read_failed"); len(logs) != 0 {
+				t.Errorf("canceled request logged read failure: %v", logs)
+			}
+		}
+	})
+
+	t.Run("request canceled before status", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		reader := &changesHandlerTestReader{
+			statusFn: func(ctx context.Context, _, _ string) (train.StatusResponse, error) {
+				return train.StatusResponse{}, ctx.Err()
+			},
+		}
+		engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now }, nil)
+		query := url.Values{"project": {"acme/app"}, "cursor": {"3"}}
+		rec := changesHandlerTestDo(engine, changesPath, query, ctx, "")
+		assertEmptyCanceledPage(t, rec, 3)
+	})
+
+	t.Run("events canceled returns empty page with base cursor", func(t *testing.T) {
+		reader := &changesHandlerTestReader{
+			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
+				return train.StatusResponse{Target: "main", Cursor: 10}, nil
+			},
+			eventsFn: func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
+				return train.EventsResponse{}, context.Canceled
+			},
+		}
+		engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now }, nil)
+		query := url.Values{"project": {"acme/app"}, "cursor": {"4"}, "wait": {"2"}}
+		rec := changesHandlerTestDo(engine, changesPath, query, nil, "")
+		assertEmptyCanceledPage(t, rec, 4)
+	})
+
+	t.Run("request canceled during events", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		reader := &changesHandlerTestReader{
+			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
+				return train.StatusResponse{Target: "main", Cursor: 10}, nil
+			},
+			eventsFn: func(ctx context.Context, _ string, _ train.EventsRequest) (train.EventsResponse, error) {
+				cancel()
+				return train.EventsResponse{}, ctx.Err()
+			},
+		}
+		engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now }, nil)
+		query := url.Values{"project": {"acme/app"}, "cursor": {"4"}, "wait": {"2"}}
+		rec := changesHandlerTestDo(engine, changesPath, query, ctx, "")
+		assertEmptyCanceledPage(t, rec, 4)
+	})
+
+	t.Run("errors map apperr and log redacted", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			stage        string
+			err          error
+			wantCode     apperr.Code
+			wantStatus   int
+			forbidden    []string
+			forbiddenLog []string
+		}{
+			{
+				name: "status_not_found", stage: "status",
+				err:      apperr.New(apperr.NotFound, "target is not registered"),
+				wantCode: apperr.NotFound, wantStatus: http.StatusNotFound,
+			},
+			{
+				name: "status_unknown_project", stage: "status",
+				err:      apperr.New(apperr.UnknownProject, "project acme/app is not registered"),
+				wantCode: apperr.UnknownProject, wantStatus: http.StatusNotFound,
+			},
+			{
+				name: "status_external_unavailable", stage: "status",
+				err:      apperr.New(apperr.ExternalUnavailable, "train dependency is unavailable"),
+				wantCode: apperr.ExternalUnavailable, wantStatus: http.StatusBadGateway,
+			},
+			{
+				name: "status_deadline_exceeded", stage: "status",
+				err:      context.DeadlineExceeded,
+				wantCode: apperr.ExternalUnavailable, wantStatus: http.StatusBadGateway,
+			},
+			{
+				name: "status_legacy_dependency", stage: "status",
+				err: collectTestLegacyProblem{
+					status:      http.StatusBadGateway,
+					problemType: "urn:merge-train:dependency-unavailable",
+					detail:      "fetch https://alice:secret@example.test/api?token=abc Authorization: Bearer tok123 failed",
+				},
+				wantCode:   apperr.ExternalUnavailable,
+				wantStatus: http.StatusBadGateway,
+				forbidden:  []string{"alice", "secret@", "token=abc", "tok123"},
+			},
+			{
+				name: "status_legacy_stopping", stage: "status",
+				err: collectTestLegacyProblem{
+					status:      http.StatusServiceUnavailable,
+					problemType: "urn:merge-train:stopping",
+					detail:      "train is stopping",
+				},
+				wantCode:   apperr.Stopping,
+				wantStatus: http.StatusServiceUnavailable,
+			},
+			{
+				name: "status_plain_error", stage: "status",
+				err:          errors.New("dial tcp 127.0.0.1:1 with password=secret-token"),
+				wantCode:     apperr.Internal,
+				wantStatus:   http.StatusInternalServerError,
+				forbidden:    []string{"secret-token", "127.0.0.1"},
+				forbiddenLog: []string{"secret-token"},
+			},
+			{
+				name: "events_external_unavailable", stage: "events",
+				err:      apperr.New(apperr.ExternalUnavailable, "train dependency is unavailable"),
+				wantCode: apperr.ExternalUnavailable, wantStatus: http.StatusBadGateway,
+			},
+			{
+				name: "events_deadline_exceeded", stage: "events",
+				err:      context.DeadlineExceeded,
+				wantCode: apperr.ExternalUnavailable, wantStatus: http.StatusBadGateway,
+			},
+			{
+				name: "events_legacy_dependency", stage: "events",
+				err: collectTestLegacyProblem{
+					status:      http.StatusBadGateway,
+					problemType: "urn:merge-train:dependency-unavailable",
+					detail:      "fetch https://alice:secret@example.test/api?token=abc Authorization: Bearer tok123 failed",
+				},
+				wantCode:   apperr.ExternalUnavailable,
+				wantStatus: http.StatusBadGateway,
+				forbidden:  []string{"alice", "secret@", "token=abc", "tok123"},
+			},
+			{
+				name: "events_plain_error", stage: "events",
+				err:          errors.New("dial tcp 127.0.0.1:1 with password=secret-token"),
+				wantCode:     apperr.Internal,
+				wantStatus:   http.StatusInternalServerError,
+				forbidden:    []string{"secret-token", "127.0.0.1"},
+				forbiddenLog: []string{"secret-token"},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var logBuf bytes.Buffer
+				reader := &changesHandlerTestReader{
+					statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
+						if tc.stage == "status" {
+							return train.StatusResponse{}, tc.err
+						}
+						return train.StatusResponse{Target: "main", Cursor: 10}, nil
+					},
+					eventsFn: func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
+						return train.EventsResponse{}, tc.err
+					},
+				}
+				engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now },
+					slog.New(slog.NewJSONHandler(&logBuf, nil)))
+				query := url.Values{"project": {"acme/app"}}
+				if tc.stage == "events" {
+					query.Set("cursor", "4")
+				}
+				rec := changesHandlerTestDo(engine, changesPath, query, nil, "")
+				observeHandlersTestAssertProblem(t, rec, tc.wantCode, tc.wantStatus)
+				raw := rec.Body.String()
+				for _, secret := range tc.forbidden {
+					if strings.Contains(raw, secret) {
+						t.Errorf("problem body leaked %q: %s", secret, raw)
+					}
+				}
+				if tc.stage == "status" {
+					if calls := reader.eventsSnapshot(); len(calls) != 0 {
+						t.Errorf("Events calls = %+v, want none", calls)
+					}
+				} else if calls := reader.eventsSnapshot(); len(calls) != 1 {
+					t.Errorf("Events calls = %d, want 1", len(calls))
+				}
+				logs := changesHandlerTestLogEntries(t, &logBuf, "observe.train_read_failed")
+				if len(logs) != 1 {
+					t.Fatalf("observe.train_read_failed logs = %v, want 1", logs)
+				}
+				entry := logs[0]
+				if entry["operation"] != "observe.changes" || entry["project"] != "acme/app" || entry["target"] != "main" {
+					t.Errorf("log entry = %+v, want observe.changes/acme/app/main", entry)
+				}
+				cause, _ := entry["cause"].(string)
+				if cause == "" {
+					t.Errorf("log cause is empty")
+				}
+				logForbidden := tc.forbiddenLog
+				if logForbidden == nil {
+					logForbidden = tc.forbidden
+				}
+				for _, secret := range logForbidden {
+					if strings.Contains(cause, secret) {
+						t.Errorf("log cause leaked %q: %q", secret, cause)
+					}
+				}
+				if strings.Contains(tc.name, "legacy_dependency") && !strings.Contains(cause, "[redacted]") {
+					t.Errorf("log cause = %q, want redacted credentials", cause)
+				}
+			})
+		}
+	})
+}
+
+func changesJSONCursor(cursor Cursor) string {
+	encoded, _ := json.Marshal(cursor)
+	return string(encoded)
+}
+
+// TestObserveChangesWaitMeterMaskingAndCounting checks the handler masks the
+// downstream WaitMeter, measures long-poll wait once from its clock and only
+// accumulates when wait is positive.
+func TestObserveChangesWaitMeterMaskingAndCounting(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 30, 0, 0, time.UTC)
+	changesPath := "/api/v1/observe/trains/main/changes"
+	at := now.Add(-time.Hour)
+
+	newReader := func(eventsFn func(context.Context, string, train.EventsRequest) (train.EventsResponse, error)) *changesHandlerTestReader {
+		return &changesHandlerTestReader{
+			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
+				return train.StatusResponse{Target: "main", Cursor: 10}, nil
+			},
+			eventsFn: eventsFn,
+		}
+	}
+
+	t.Run("wait accumulated once and downstream meter masked", func(t *testing.T) {
+		meter := metrics.NewWaitMeter()
+		ctx := metrics.WithWaitMeter(context.Background(), meter)
+		var eventsCtx context.Context
+		var innerMeter *metrics.WaitMeter
+		reader := newReader(func(inner context.Context, _ string, _ train.EventsRequest) (train.EventsResponse, error) {
+			eventsCtx = inner
+			innerMeter = metrics.WaitMeterFrom(inner)
+			if innerMeter != nil {
+				innerMeter.AddWait(2 * time.Second)
+			}
+			return train.EventsResponse{
+				Events: []train.Event{
+					{ID: 6, Type: "run_started", At: at, Target: "main", SchemaVersion: 1, SegmentID: 1},
+				},
+				NextCursor: 6,
+			}, nil
+		})
+		counters := &changesHandlerTestCounters{}
+		nowFn, nowCalls := changesHandlerTestSequenceClock(now, now.Add(2*time.Second))
+		engine := changesHandlerTestNewEngine(reader, counters, 4, nowFn, nil)
+		query := url.Values{"project": {"acme/app"}, "cursor": {"5"}, "wait": {"2"}}
+		rec := changesHandlerTestDo(engine, changesPath, query, ctx, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		page := changesHandlerTestDecodePage(t, rec)
+		if len(page.Events) != 1 || page.NextCursor != 6 {
+			t.Errorf("page = %+v, want one event next cursor 6", page)
+		}
+		if innerMeter != nil {
+			t.Errorf("downstream WaitMeter = %v, want nil and masked", innerMeter)
+		}
+		if eventsCtx == nil || metrics.WaitMeterFrom(eventsCtx) != nil {
+			t.Errorf("Events context WaitMeter = %v, want nil", metrics.WaitMeterFrom(eventsCtx))
+		}
+		if got := meter.Total(); got != 2*time.Second {
+			t.Errorf("request WaitMeter total = %v, want 2s once", got)
+		}
+		if *nowCalls != 2 {
+			t.Errorf("clock calls = %d, want 2", *nowCalls)
+		}
+		calls := reader.eventsSnapshot()
+		if len(calls) != 1 || calls[0].project != "acme/app" ||
+			calls[0].request != (train.EventsRequest{Target: "main", Since: "5", Wait: "2", Limit: "4"}) {
+			t.Errorf("Events calls = %+v", calls)
+		}
+		delivered, _ := counters.snapshot()
+		if !reflect.DeepEqual(delivered, []changesHandlerTestDeliveredCall{{project: "acme/app", eventType: "run_started"}}) {
+			t.Errorf("delivered counters = %+v", delivered)
+		}
+	})
+
+	t.Run("wait zero does not measure or add", func(t *testing.T) {
+		meter := metrics.NewWaitMeter()
+		ctx := metrics.WithWaitMeter(context.Background(), meter)
+		var innerMeter *metrics.WaitMeter
+		reader := newReader(func(inner context.Context, _ string, in train.EventsRequest) (train.EventsResponse, error) {
+			innerMeter = metrics.WaitMeterFrom(inner)
+			return train.EventsResponse{}, nil
+		})
+		nowFn, nowCalls := changesHandlerTestSequenceClock(now, now.Add(5*time.Second))
+		engine := changesHandlerTestNewEngine(reader, nil, 4, nowFn, nil)
+		query := url.Values{"project": {"acme/app"}, "cursor": {"5"}}
+		rec := changesHandlerTestDo(engine, changesPath, query, ctx, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		if innerMeter != nil {
+			t.Errorf("downstream WaitMeter = %v, want nil", innerMeter)
+		}
+		if got := meter.Total(); got != 0 {
+			t.Errorf("request WaitMeter total = %v, want 0", got)
+		}
+		if *nowCalls != 0 {
+			t.Errorf("clock calls = %d, want 0 for zero wait", *nowCalls)
+		}
+		if calls := reader.eventsSnapshot(); len(calls) != 1 || calls[0].request.Wait != "0" {
+			t.Errorf("Events calls = %+v, want one with wait 0", calls)
+		}
+	})
+
+	t.Run("instant wait return is not counted", func(t *testing.T) {
+		meter := metrics.NewWaitMeter()
+		ctx := metrics.WithWaitMeter(context.Background(), meter)
+		reader := newReader(func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
+			return train.EventsResponse{}, nil
+		})
+		nowFn, nowCalls := changesHandlerTestSequenceClock(now, now)
+		engine := changesHandlerTestNewEngine(reader, nil, 4, nowFn, nil)
+		query := url.Values{"project": {"acme/app"}, "cursor": {"5"}, "wait": {"2"}}
+		rec := changesHandlerTestDo(engine, changesPath, query, ctx, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		if got := meter.Total(); got != 0 {
+			t.Errorf("request WaitMeter total = %v, want 0 for instant return", got)
+		}
+		if *nowCalls != 2 {
+			t.Errorf("clock calls = %d, want 2", *nowCalls)
+		}
+	})
+
+	t.Run("wait accumulates on error and cancel", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			err        error
+			wantStatus int
+			wantCode   apperr.Code
+		}{
+			{
+				name: "error", err: apperr.New(apperr.ExternalUnavailable, "train dependency is unavailable"),
+				wantStatus: http.StatusBadGateway, wantCode: apperr.ExternalUnavailable,
+			},
+			{name: "cancel", err: context.Canceled, wantStatus: http.StatusOK},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				meter := metrics.NewWaitMeter()
+				ctx := metrics.WithWaitMeter(context.Background(), meter)
+				reader := newReader(func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
+					return train.EventsResponse{}, tc.err
+				})
+				nowFn, nowCalls := changesHandlerTestSequenceClock(now, now.Add(3*time.Second))
+				engine := changesHandlerTestNewEngine(reader, nil, 4, nowFn, nil)
+				query := url.Values{"project": {"acme/app"}, "cursor": {"5"}, "wait": {"2"}}
+				rec := changesHandlerTestDo(engine, changesPath, query, ctx, "")
+				if rec.Code != tc.wantStatus {
+					t.Fatalf("status = %d, want %d: %s", rec.Code, tc.wantStatus, rec.Body.String())
+				}
+				if tc.wantCode != "" {
+					observeHandlersTestAssertProblem(t, rec, tc.wantCode, tc.wantStatus)
+				} else {
+					page := changesHandlerTestDecodePage(t, rec)
+					if page.Cursor != 5 || page.NextCursor != 5 || len(page.Events) != 0 {
+						t.Errorf("canceled page = %+v, want empty cursor 5", page)
+					}
+				}
+				if got := meter.Total(); got != 3*time.Second {
+					t.Errorf("request WaitMeter total = %v, want 3s", got)
+				}
+				if *nowCalls != 2 {
+					t.Errorf("clock calls = %d, want 2", *nowCalls)
+				}
+			})
+		}
+	})
+
+	t.Run("no request meter is safe", func(t *testing.T) {
+		var innerMeter *metrics.WaitMeter
+		reader := newReader(func(inner context.Context, _ string, _ train.EventsRequest) (train.EventsResponse, error) {
+			innerMeter = metrics.WaitMeterFrom(inner)
+			return train.EventsResponse{}, nil
+		})
+		nowFn, nowCalls := changesHandlerTestSequenceClock(now, now.Add(time.Second))
+		engine := changesHandlerTestNewEngine(reader, nil, 4, nowFn, nil)
+		query := url.Values{"project": {"acme/app"}, "cursor": {"5"}, "wait": {"2"}}
+		rec := changesHandlerTestDo(engine, changesPath, query, nil, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		if innerMeter != nil {
+			t.Errorf("downstream WaitMeter = %v, want nil", innerMeter)
+		}
+		if *nowCalls != 2 {
+			t.Errorf("clock calls = %d, want 2", *nowCalls)
+		}
+	})
+
+	t.Run("validation failure does not start wait measurement", func(t *testing.T) {
+		reader := newReader(func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
+			t.Fatal("Events called on invalid cursor")
+			return train.EventsResponse{}, nil
+		})
+		nowFn, nowCalls := changesHandlerTestSequenceClock(now, now.Add(time.Second))
+		engine := changesHandlerTestNewEngine(reader, nil, 4, nowFn, nil)
+		query := url.Values{"project": {"acme/app"}, "cursor": {"abc"}, "wait": {"2"}}
+		rec := changesHandlerTestDo(engine, changesPath, query, nil, "")
+		observeHandlersTestAssertProblem(t, rec, apperr.InvalidArgument, http.StatusBadRequest)
+		if *nowCalls != 0 {
+			t.Errorf("clock calls = %d, want 0", *nowCalls)
+		}
+	})
+}
+
+type changesHandlerTestOps struct {
+	mu sync.Mutex
+
+	statusResponse train.StatusResponse
+	eventsResponse train.EventsResponse
+
+	statusRequests []train.StatusRequest
+	eventsRequests []train.EventsRequest
+}
+
+func (o *changesHandlerTestOps) Status(_ context.Context, in train.StatusRequest) (train.StatusResponse, error) {
+	o.mu.Lock()
+	o.statusRequests = append(o.statusRequests, in)
+	response := o.statusResponse
+	o.mu.Unlock()
+	return response, nil
+}
+
+func (o *changesHandlerTestOps) Config(context.Context) (train.ConfigResponse, error) {
+	return train.ConfigResponse{}, nil
+}
+
+func (o *changesHandlerTestOps) Report(context.Context, train.ReportRequest) (train.ReportResponse, error) {
+	return train.ReportResponse{}, nil
+}
+
+func (o *changesHandlerTestOps) Events(_ context.Context, in train.EventsRequest) (train.EventsResponse, error) {
+	o.mu.Lock()
+	o.eventsRequests = append(o.eventsRequests, in)
+	response := o.eventsResponse
+	o.mu.Unlock()
+	return response, nil
+}
+
+func (o *changesHandlerTestOps) snapshot() ([]train.StatusRequest, []train.EventsRequest) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]train.StatusRequest(nil), o.statusRequests...),
+		append([]train.EventsRequest(nil), o.eventsRequests...)
+}
+
+// TestObserveModuleChangesWiring checks the module wires changesService with
+// the train reader, logger, page size and clock, injects counters only when
+// metrics is enabled and keeps no extra resources.
+func TestObserveModuleChangesWiring(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	build := func(t *testing.T, options Options) (*module, *observeModuleTestEndpoint) {
+		t.Helper()
+		router, api := observeModuleTestNewRouter()
+		reg := observeModuleTestRegistry(t, router)
+		ops := &changesHandlerTestOps{
+			statusResponse: train.StatusResponse{Target: "main", Cursor: 5},
+			eventsResponse: train.EventsResponse{
+				Events: []train.Event{
+					{ID: 4, Type: "run_started", At: fixedNow, Target: "main", SchemaVersion: 1, SegmentID: 1},
+				},
+				NextCursor: 4,
+			},
+		}
+		desc := Module(options)
+		instance, err := desc.New(context.Background(), reg)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		m, ok := instance.(*module)
+		if !ok || m == nil {
+			t.Fatalf("New returned %T, want *module", instance)
+		}
+		reader, ok := m.changes.train.(*managerTrainReader)
+		if !ok || reader == nil {
+			t.Fatalf("changes train reader = %T, want *managerTrainReader", m.changes.train)
+		}
+		reader.opsFor = func(*train.Service) trainServiceOps { return ops }
+		if err := desc.Init(context.Background(), reg, instance); err != nil {
+			t.Fatalf("Init: %v", err)
+		}
+		if len(desc.Resources) != 0 || len(desc.Provides) != 0 {
+			t.Errorf("Resources/Provides = %v/%v, want empty", desc.Resources, desc.Provides)
+		}
+		engine := observeModuleTestEngine(t, api)
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet,
+			"/api/v1/observe/trains/main/changes?project=acme/app&cursor=3", nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("changes status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		if got := recorder.Header().Get(observeHeaderCursor); got != "4" {
+			t.Errorf("%s = %q, want 4", observeHeaderCursor, got)
+		}
+		page := changesHandlerTestDecodePage(t, recorder)
+		if len(page.Events) != 1 || page.Events[0].Cursor != 4 || page.NextCursor != 4 {
+			t.Errorf("changes page = %+v, want one event cursor 4", page)
+		}
+		statusRequests, eventsRequests := ops.snapshot()
+		if len(statusRequests) != 1 || statusRequests[0].Target != "main" {
+			t.Errorf("Status requests = %+v, want one main request", statusRequests)
+		}
+		if len(eventsRequests) != 1 || eventsRequests[0] != (train.EventsRequest{
+			Target: "main", Since: "3", Wait: "0", Limit: "7",
+		}) {
+			t.Errorf("Events requests = %+v, want main since 3 wait 0 limit 7", eventsRequests)
+		}
+		return m, api
+	}
+
+	t.Run("metrics disabled", func(t *testing.T) {
+		m, api := build(t, Options{
+			Enabled:  true,
+			PageSize: 7,
+			Clock:    observeModuleTestClock{now: fixedNow},
+		})
+		if m.changes == nil || m.changes.train == nil || m.changes.logger == nil || m.changes.now == nil {
+			t.Fatalf("changesService = %+v, want train, logger and clock wired", m.changes)
+		}
+		if m.changes.train != m.handlers.train {
+			t.Error("changes and handlers use different train readers")
+		}
+		if m.handlers.changes != m.changes {
+			t.Error("handlers changes service differs from module changes service")
+		}
+		if m.changes.pageSize != 7 {
+			t.Errorf("changes page size = %d, want 7", m.changes.pageSize)
+		}
+		if got := m.changes.now(); !got.Equal(fixedNow) {
+			t.Errorf("changes clock now = %v, want %v", got, fixedNow)
+		}
+		if m.changes.counters != nil {
+			t.Errorf("changes counters = %v, want nil when metrics disabled", m.changes.counters)
+		}
+		if len(api.routes) != 4 {
+			t.Errorf("routes = %d, want 4", len(api.routes))
+		}
+		for _, route := range api.routes {
+			if route.path == observeMetricsPath {
+				t.Fatalf("metrics route registered with metrics disabled: %+v", api.routes)
+			}
+		}
+	})
+
+	t.Run("metrics enabled", func(t *testing.T) {
+		m, api := build(t, Options{
+			Enabled:  true,
+			PageSize: 7,
+			Metrics:  true,
+			Clock:    observeModuleTestClock{now: fixedNow},
+		})
+		if m.changes == nil || m.changes.counters == nil {
+			t.Fatalf("changes counters = %v, want enabled counter recorder", m.changes.counters)
+		}
+		if len(api.routes) != 5 {
+			t.Errorf("routes = %d, want 5", len(api.routes))
+		}
+		counters, ok := m.changes.counters.(*moduleCounters)
+		if !ok || counters == nil {
+			t.Fatalf("changes counters type = %T, want *moduleCounters", m.changes.counters)
+		}
+		counters.mu.Lock()
+		got := counters.delivered["acme/app\x00run_started"]
+		counters.mu.Unlock()
+		if got != 1 {
+			t.Errorf("delivered counter for acme/app run_started = %d, want 1", got)
+		}
+	})
 }
 
 func changesStringPtr(value string) *string {

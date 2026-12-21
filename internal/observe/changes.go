@@ -8,14 +8,200 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
+	"net/http"
 	"slices"
 	"strconv"
 	"time"
 
+	speedhttp "github.com/vislake/speed/pkg/http"
+
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/train"
 )
+
+type counterRecorder interface {
+	addRequest(project, operation string, status int)
+	addDelivered(project, eventType string)
+	addIncompatible(project, target, eventType string)
+}
+
+type changesService struct {
+	train    trainReader
+	logger   *slog.Logger
+	counters counterRecorder
+	pageSize int
+	now      func() time.Time
+}
+
+func newChangesService(train trainReader, logger *slog.Logger, counters counterRecorder, pageSize int, now func() time.Time) *changesService {
+	if now == nil {
+		now = time.Now
+	}
+	if pageSize <= 0 {
+		pageSize = defaultPageSize
+	}
+	return &changesService{
+		train:    train,
+		logger:   logger,
+		counters: counters,
+		pageSize: pageSize,
+		now:      now,
+	}
+}
+
+func (s *changesService) currentTime() time.Time {
+	if s == nil {
+		return time.Now().UTC()
+	}
+	return currentObserveTime(s.now)
+}
+
+func (s *changesService) logReadFailed(project, target string, err error) {
+	if s == nil {
+		return
+	}
+	logObserveReadFailed(s.logger, "observe.changes", project, target, err)
+}
+
+func (s *changesService) logSchemaIncompatible(target, eventType string, eventSchema *string, cursor int64) {
+	if s == nil || s.logger == nil {
+		return
+	}
+	schema := ""
+	if eventSchema != nil {
+		schema = *eventSchema
+	}
+	s.logger.Warn("observe.schema_incompatible",
+		"target", sanitizedValue(target),
+		"event_type", sanitizedValue(eventType),
+		"event_schema", schema,
+		"cursor", cursor,
+	)
+}
+
+func (s *changesService) handleChanges(ctx context.Context, in ChangesRequest, _ *speedhttp.Meta) (speedhttp.Reply, error) {
+	if err := negotiateObserveAccept(in.Accept); err != nil {
+		return nil, err
+	}
+	if err := validateObserveProject(in.Project); err != nil {
+		return nil, err
+	}
+	if s == nil || s.train == nil {
+		return nil, errInternal(errors.New("observe: train reader is unavailable"))
+	}
+	target := decodeTargetPath(in.Target)
+	status, err := s.train.Status(ctx, in.Project, target)
+	if err != nil {
+		if callerCanceled(ctx, err) {
+			return canceledChangesReply(canceledCursor(in)), nil
+		}
+		s.logReadFailed(in.Project, target, err)
+		return nil, mapReaderError(ctx, err, mapReadError)
+	}
+	baseCursor, cursorProvided, cursorErr := parseCursor(in.Cursor, status.Cursor)
+	if cursorErr != nil {
+		return nil, cursorErr
+	}
+	wait, waitErr := parseWait(in.Wait)
+	if waitErr != nil {
+		return nil, waitErr
+	}
+	if !cursorProvided {
+		page := ChangePage{
+			Schema:          observeChangesSchema,
+			Cursor:          Cursor(status.Cursor),
+			NextCursor:      Cursor(status.Cursor),
+			SupportedSchema: observeEventSchema,
+			Events:          []Change{},
+		}
+		return withObserveCursor(speedhttp.JSONReply(http.StatusOK, page), status.Cursor), nil
+	}
+
+	downstreamCtx := ctx
+	if downstreamCtx == nil {
+		downstreamCtx = context.Background()
+	}
+	downstreamCtx = metrics.WithWaitMeter(downstreamCtx, nil)
+	var started time.Time
+	if wait > 0 {
+		started = s.currentTime()
+	}
+	trainPage, err := s.train.Events(downstreamCtx, in.Project, train.EventsRequest{
+		Target: target,
+		Since:  strconv.FormatInt(baseCursor, 10),
+		Wait:   strconv.Itoa(wait),
+		Limit:  strconv.Itoa(s.pageSize),
+	})
+	if wait > 0 {
+		if waited := s.currentTime().Sub(started); waited > 0 {
+			if meter := metrics.WaitMeterFrom(ctx); meter != nil {
+				meter.AddWait(waited)
+			}
+		}
+	}
+	if err != nil {
+		if callerCanceled(ctx, err) {
+			return canceledChangesReply(baseCursor), nil
+		}
+		s.logReadFailed(in.Project, target, err)
+		return nil, mapReaderError(ctx, err, mapReadError)
+	}
+	if callerCanceled(ctx, nil) {
+		return canceledChangesReply(baseCursor), nil
+	}
+	page, delivered, incompatible, projectErr := projectEvents(ctx, target, baseCursor, s.pageSize, trainPage)
+	if projectErr != nil {
+		if callerCanceled(ctx, projectErr) {
+			return canceledChangesReply(baseCursor), nil
+		}
+		s.logReadFailed(in.Project, target, projectErr)
+		return nil, mapReaderError(ctx, projectErr, mapReadError)
+	}
+	if s.counters != nil {
+		for _, eventType := range delivered {
+			s.counters.addDelivered(in.Project, eventType)
+		}
+		if incompatible != nil {
+			s.counters.addIncompatible(in.Project, target, incompatible.eventType)
+		}
+	}
+	if incompatible != nil {
+		s.logSchemaIncompatible(target, incompatible.eventType, page.EventSchema, baseCursor)
+	}
+	return withObserveCursor(speedhttp.JSONReply(http.StatusOK, page), int64(page.NextCursor)), nil
+}
+
+func callerCanceled(ctx context.Context, err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	return ctx != nil && ctx.Err() != nil
+}
+
+func canceledCursor(in ChangesRequest) int64 {
+	if in.Cursor == "" {
+		return 0
+	}
+	cursor, err := strconv.ParseInt(in.Cursor, 10, 64)
+	if err != nil || cursor < 0 {
+		return 0
+	}
+	return cursor
+}
+
+func canceledChangesReply(cursor int64) speedhttp.Reply {
+	page := ChangePage{
+		Schema:          observeChangesSchema,
+		Cursor:          Cursor(cursor),
+		NextCursor:      Cursor(cursor),
+		SupportedSchema: observeEventSchema,
+		Events:          []Change{},
+	}
+	return withObserveCursor(speedhttp.JSONReply(http.StatusOK, page), cursor)
+}
 
 type changesRawEvent struct {
 	fields      map[string]any
@@ -99,7 +285,7 @@ func decodeChangesRawEvent(raw json.RawMessage) (changesRawEvent, *apperr.Error)
 		return changesRawEvent{}, eventDecodeError(err, "observe event is not valid JSON")
 	}
 	var trailing json.RawMessage
-	if err := decoder.Decode(&trailing); err != io.EOF {
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		if err == nil {
 			err = errors.New("trailing data after event")
 		}

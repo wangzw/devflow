@@ -83,6 +83,7 @@ type observeHandlers struct {
 	now     func() time.Time
 	metrics *metricsService
 	report  *reportService
+	changes *changesService
 }
 
 type viewsService struct {
@@ -115,13 +116,6 @@ func logObserveReadFailed(logger *slog.Logger, operation, project, target string
 		"target", sanitizedValue(target),
 		"cause", causeText(err),
 	)
-}
-
-func (h *observeHandlers) logReadFailed(operation, project, target string, err error) {
-	if h == nil {
-		return
-	}
-	logObserveReadFailed(h.logger, operation, project, target, err)
 }
 
 func (h *observeHandlers) viewsService() *viewsService {
@@ -401,41 +395,18 @@ func trainViewETag(view TrainView) string {
 	return `W/"` + hex.EncodeToString(digest[:]) + `"`
 }
 
-func (h *observeHandlers) handleChanges(ctx context.Context, in ChangesRequest, _ *speedhttp.Meta) (speedhttp.Reply, error) {
-	if err := negotiateObserveAccept(in.Accept); err != nil {
-		return nil, err
+func (h *observeHandlers) handleChanges(ctx context.Context, in ChangesRequest, meta *speedhttp.Meta) (speedhttp.Reply, error) {
+	return h.changesService().handleChanges(ctx, in, meta)
+}
+
+func (h *observeHandlers) changesService() *changesService {
+	if h == nil {
+		return newChangesService(nil, nil, nil, defaultPageSize, nil)
 	}
-	if err := validateObserveProject(in.Project); err != nil {
-		return nil, err
+	if h.changes != nil {
+		return h.changes
 	}
-	if h == nil || h.train == nil {
-		return nil, errInternal(errors.New("observe: train reader is unavailable"))
-	}
-	target := decodeTargetPath(in.Target)
-	status, err := h.train.Status(ctx, in.Project, target)
-	if err != nil {
-		h.logReadFailed("observe.changes", in.Project, target, err)
-		return nil, mapReaderError(ctx, err, mapReadError)
-	}
-	cursor, _, cursorErr := parseCursor(in.Cursor, status.Cursor)
-	if cursorErr != nil {
-		return nil, cursorErr
-	}
-	if _, waitErr := parseWait(in.Wait); waitErr != nil {
-		return nil, waitErr
-	}
-	page := ChangePage{
-		Schema:             observeChangesSchema,
-		Cursor:             Cursor(cursor),
-		NextCursor:         Cursor(status.Cursor),
-		HasMore:            false,
-		EventSchema:        nil,
-		SupportedSchema:    observeEventSchema,
-		UnsupportedEventID: nil,
-		Events:             []Change{},
-	}
-	reply := speedhttp.JSONReply(http.StatusOK, page)
-	return withObserveCursor(reply, status.Cursor), nil
+	return newChangesService(h.train, h.logger, nil, h.cfg.PageSize, h.now)
 }
 
 func (h *observeHandlers) handleReport(ctx context.Context, in ReportRequest, meta *speedhttp.Meta) (speedhttp.Reply, error) {
