@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
-	"os"
 	"slices"
 	"testing"
 
@@ -12,44 +11,14 @@ import (
 	"github.com/vislake/speed/pkg/http/openapigen"
 )
 
-// TestToolsManifestMatchesGenerated checks that the committed MCP tool manifest matches generated output byte for byte.
+// TestToolsManifestMatchesGenerated runs the shared MCP manifest byte-for-byte check; contract_files_test.go owns the generated-artifact consistency helpers.
 func TestToolsManifestMatchesGenerated(t *testing.T) {
-	generated, err := generateToolsManifest()
-	if err != nil {
-		t.Fatalf("generating the MCP tool manifest: %v", err)
-	}
-	if os.Getenv("UPDATE") == "1" {
-		if err = os.MkdirAll("mcp", 0o755); err != nil {
-			t.Fatalf("creating mcp directory: %v", err)
-		}
-		if err = os.WriteFile("mcp/tools.json", generated, 0o644); err != nil {
-			t.Fatalf("writing mcp/tools.json: %v", err)
-		}
-		return
-	}
-	stored, err := os.ReadFile("mcp/tools.json")
-	if err != nil {
-		t.Fatalf("reading mcp/tools.json: %v", err)
-	}
-	if !bytes.Equal(generated, stored) {
-		t.Fatalf("mcp/tools.json is stale: stored file is %d bytes, generated manifest is %d bytes; run UPDATE=1 go test ./internal/train -run 'TestTools'",
-			len(stored), len(generated))
-	}
+	assertToolsManifestMatchesGenerated(t)
 }
 
-// TestToolsGenerationIsStable checks that repeated MCP manifest generation produces identical output.
+// TestToolsGenerationIsStable runs the shared MCP manifest generation stability check; contract_files_test.go owns the generated-artifact consistency helpers.
 func TestToolsGenerationIsStable(t *testing.T) {
-	first, err := generateToolsManifest()
-	if err != nil {
-		t.Fatalf("first generation: %v", err)
-	}
-	second, err := generateToolsManifest()
-	if err != nil {
-		t.Fatalf("second generation: %v", err)
-	}
-	if !bytes.Equal(first, second) {
-		t.Fatalf("two generations differ: %d and %d bytes", len(first), len(second))
-	}
+	assertToolsGenerationIsStable(t)
 }
 
 // TestToolsManifestFormatting checks the frozen manifest envelope, indentation, trailing newline and HTML escaping behavior.

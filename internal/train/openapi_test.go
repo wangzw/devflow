@@ -1,7 +1,6 @@
 package train
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,48 +15,14 @@ import (
 	speedhttp "github.com/vislake/speed/pkg/http"
 )
 
-// TestOpenAPIDocumentMatchesGenerated checks that the embedded OpenAPI document matches the generated fragment byte for byte.
+// TestOpenAPIDocumentMatchesGenerated runs the shared OpenAPI byte-for-byte check; contract_files_test.go owns the generated-artifact consistency helpers.
 func TestOpenAPIDocumentMatchesGenerated(t *testing.T) {
-	generated, err := generateOpenAPIDocument()
-	if err != nil {
-		t.Fatalf("generating the OpenAPI fragment: %v", err)
-	}
-	if os.Getenv("UPDATE") == "1" {
-		if err = os.MkdirAll("openapi", 0o755); err != nil {
-			t.Fatalf("creating openapi directory: %v", err)
-		}
-		if err = os.WriteFile("openapi/train.json", generated, 0o644); err != nil {
-			t.Fatalf("writing openapi/train.json: %v", err)
-		}
-		return
-	}
-	stored, err := os.ReadFile("openapi/train.json")
-	if err != nil {
-		t.Fatalf("reading openapi/train.json: %v", err)
-	}
-	if !bytes.Equal(generated, stored) {
-		t.Fatalf("openapi/train.json is stale: stored file is %d bytes, generated document is %d bytes; run UPDATE=1 go test ./internal/train -run 'TestOpenAPI'",
-			len(stored), len(generated))
-	}
-	if !bytes.Equal(generated, trainOpenAPIDocument) {
-		t.Fatalf("embedded openapi/train.json is stale: embedded file is %d bytes, generated document is %d bytes",
-			len(trainOpenAPIDocument), len(generated))
-	}
+	assertOpenAPIDocumentMatchesGenerated(t)
 }
 
-// TestOpenAPIGenerationIsStable checks that repeated OpenAPI generation produces identical output.
+// TestOpenAPIGenerationIsStable runs the shared OpenAPI generation stability check; contract_files_test.go owns the generated-artifact consistency helpers.
 func TestOpenAPIGenerationIsStable(t *testing.T) {
-	first, err := generateOpenAPIDocument()
-	if err != nil {
-		t.Fatalf("first generation: %v", err)
-	}
-	second, err := generateOpenAPIDocument()
-	if err != nil {
-		t.Fatalf("second generation: %v", err)
-	}
-	if !bytes.Equal(first, second) {
-		t.Fatalf("two generations differ: %d and %d bytes", len(first), len(second))
-	}
+	assertOpenAPIGenerationIsStable(t)
 }
 
 // TestOpenAPIDocumentStructure checks the OpenAPI title, version, paths, methods and operation ids.

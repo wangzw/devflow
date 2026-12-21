@@ -40,42 +40,70 @@ func contractFileSync(path string, generated []byte, update bool) (bool, error) 
 	return false, nil
 }
 
-// TestContractFilesMatchGenerated checks that the committed train OpenAPI fragment and MCP manifest match generation byte for byte.
+// TestContractFilesMatchGenerated checks that the committed train OpenAPI fragment and MCP manifest match generation byte for byte, repeated generation is stable and UPDATE=1 rewrites both files.
 func TestContractFilesMatchGenerated(t *testing.T) {
-	openAPI, err := generateOpenAPIDocument()
+	assertOpenAPIGenerationIsStable(t)
+	assertToolsGenerationIsStable(t)
+	assertOpenAPIDocumentMatchesGenerated(t)
+	assertToolsManifestMatchesGenerated(t)
+}
+
+func assertOpenAPIDocumentMatchesGenerated(t *testing.T) {
+	t.Helper()
+	generated, err := generateOpenAPIDocument()
 	if err != nil {
 		t.Fatalf("generating the OpenAPI fragment: %v", err)
 	}
-	secondOpenAPI, err := generateOpenAPIDocument()
-	if err != nil {
-		t.Fatalf("generating the OpenAPI fragment a second time: %v", err)
-	}
-	if !bytes.Equal(openAPI, secondOpenAPI) {
-		t.Fatalf("repeated OpenAPI generation differs: %d bytes then %d bytes", len(openAPI), len(secondOpenAPI))
-	}
-	manifest, err := generateToolsManifest()
-	if err != nil {
-		t.Fatalf("generating the MCP tool manifest: %v", err)
-	}
-	secondManifest, err := generateToolsManifest()
-	if err != nil {
-		t.Fatalf("generating the MCP tool manifest a second time: %v", err)
-	}
-	if !bytes.Equal(manifest, secondManifest) {
-		t.Fatalf("repeated MCP manifest generation differs: %d bytes then %d bytes", len(manifest), len(secondManifest))
-	}
 	update := os.Getenv("UPDATE") == "1"
-	if _, err := contractFileSync("openapi/train.json", openAPI, update); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := contractFileSync("mcp/tools.json", manifest, update); err != nil {
+	if _, err := contractFileSync("openapi/train.json", generated, update); err != nil {
 		t.Fatal(err)
 	}
 	if update {
 		return
 	}
-	if !bytes.Equal(trainOpenAPIDocument, openAPI) {
-		t.Fatalf("embedded openapi/train.json is stale: embedded file is %d bytes, generated document is %d bytes", len(trainOpenAPIDocument), len(openAPI))
+	if !bytes.Equal(generated, trainOpenAPIDocument) {
+		t.Fatalf("embedded openapi/train.json is stale: embedded file is %d bytes, generated document is %d bytes", len(trainOpenAPIDocument), len(generated))
+	}
+}
+
+func assertOpenAPIGenerationIsStable(t *testing.T) {
+	t.Helper()
+	first, err := generateOpenAPIDocument()
+	if err != nil {
+		t.Fatalf("first generation: %v", err)
+	}
+	second, err := generateOpenAPIDocument()
+	if err != nil {
+		t.Fatalf("second generation: %v", err)
+	}
+	if !bytes.Equal(first, second) {
+		t.Fatalf("two generations differ: %d and %d bytes", len(first), len(second))
+	}
+}
+
+func assertToolsManifestMatchesGenerated(t *testing.T) {
+	t.Helper()
+	generated, err := generateToolsManifest()
+	if err != nil {
+		t.Fatalf("generating the MCP tool manifest: %v", err)
+	}
+	if _, err := contractFileSync("mcp/tools.json", generated, os.Getenv("UPDATE") == "1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertToolsGenerationIsStable(t *testing.T) {
+	t.Helper()
+	first, err := generateToolsManifest()
+	if err != nil {
+		t.Fatalf("first generation: %v", err)
+	}
+	second, err := generateToolsManifest()
+	if err != nil {
+		t.Fatalf("second generation: %v", err)
+	}
+	if !bytes.Equal(first, second) {
+		t.Fatalf("two generations differ: %d and %d bytes", len(first), len(second))
 	}
 }
 
