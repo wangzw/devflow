@@ -55,6 +55,10 @@ const (
 	// KindDependencyNeverMet is a dependency of an unfinished item that can
 	// never be met.
 	KindDependencyNeverMet Kind = "dependency-never-met"
+	// KindUnitStartDependencyGap is a dispatched or returned unit, or a started
+	// unit with no work item started in its current lifecycle, whose active work
+	// items are all blocked from starting.
+	KindUnitStartDependencyGap Kind = "unit-start-dependency-gap"
 	// KindOverdue is an expected event that did not happen within its time
 	// limit.
 	KindOverdue Kind = "overdue"

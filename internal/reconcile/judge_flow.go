@@ -13,6 +13,7 @@ func judgeFlow(in judgeInput) judgement {
 
 	var found []candidate
 	found = append(found, flowDependencyNeverMet(in, x)...)
+	found = append(found, judgeUnitStartDependencyGap(in, x)...)
 
 	timing := judgeTiming(in, x)
 	found = append(found, timing.Found...)
