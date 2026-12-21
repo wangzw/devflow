@@ -659,7 +659,6 @@ func TestSubmitWriteTransactionOutlivesDeadlineReturnsAccepted(t *testing.T) {
 		results <- submitTimeoutOutcome{resp: resp, err: err}
 	}()
 	actorTestWaitSignal(t, started, "submit write transaction")
-	time.Sleep(50 * time.Millisecond)
 	unblock()
 	outcome := submitTimeoutAwait(t, "write transaction submit", results, 5*time.Second, unblock)
 	if outcome.err != nil {
