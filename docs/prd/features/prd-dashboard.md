@@ -6,7 +6,7 @@
 
 ## 范围
 
-- 首页从上到下分为 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics 七个区块，显示待定事项、由会话处理的异常、未结束的任务和单元、开着的[等待记录](../../glossary.md)、统计信息、最近 7 天结束的条目、最近的决策和会话，以及哪个会话没有收到[遥测](../../glossary.md)。Needs you 只列待定事项，异常单列在 Agent anomalies。Needs you、Agent anomalies、Tasks 和 Decisions 默认收起，标题显示条数，展开后显示原有内容；Units 的卡片默认显示摘要，展开后显示详情。
+- 首页从上到下分为 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics 七个区块，显示待定事项、由会话处理的异常、未结束的任务和单元、开着的[等待记录](../../glossary.md)、统计信息、最近 7 天结束的条目、最近的决策和会话，以及哪个会话没有收到[遥测](../../glossary.md)。Needs you 只列待定事项，异常单列在 Agent anomalies。Needs you、Agent anomalies、Tasks 和 Decisions 默认收起，标题显示条数，展开后显示原有内容；Units 的卡片默认显示摘要，展开后显示详情。Units 看板按优先级呈现列：Queued 和 In progress 默认展开，In review、Ready to land 和 Done, last 7 days 有卡片时默认收起，零计数列紧凑显示；看板前汇总 Top blockers，Tasks 行显示 blocked 数量，卡片上的 issue 标识保持单行，单项目视图下省略重复的项目前缀。列的次序和列内次序不变，不增加移动端专项要求。
 
 ### 范围之外
 
@@ -73,9 +73,9 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数的
 
 ### REQ-dashboard-008
 
-“Tasks”默认收起，标题显示条数，口径是过滤后的任务行数，加上存在“Units without a task”行时的 1 行；展开后按任务列出没有结束的任务，每行写明 issue 链接、标题、owner、进度条和已落地与单元总数的文字，并显示任务上开着的等待记录；每行还能展开查看任务的全部单元及各自的状态、会话、用时或被什么挡住。没有任务，也没有任务之外的未结束单元时，标题显示 `(0)`，展开后只显示“No open task.”。
+“Tasks”默认收起，标题显示条数，口径是过滤后的任务行数，加上存在“Units without a task”行时的 1 行；展开后按任务列出没有结束的任务，每行写明 issue 链接、标题、owner、进度条和已落地与单元总数的文字，并显示任务上开着的等待记录；渲染这行的单元里有 `blocked` 非空的单元时，摘要显示 `N blocked`，N 是被挡住的不同单元数，为 0 时不显示，“Units without a task”行也按 `active.units` 用同一口径显示；每行还能展开查看任务的全部单元及各自的状态、会话、用时或被什么挡住，展开后的单元行保持原有内容。没有任务，也没有任务之外的未结束单元时，标题显示 `(0)`，展开后只显示“No open task.”。
 
-- **验收**：任务有六个单元，两个已落地，Tasks 标题显示条数 1；展开后一行显示两个已落地和总数 6，进度条分成与六个单元对应的六段，并按单元在看板上所在的列着色；再展开这一行之后列出全部六个单元，包括已落地、已完成和撤回的；任务没有状态和用时。有一个没有上级的单元时 Tasks 的条数增加 1，最后一行是“Units without a task”；没有任务时标题显示 `(0)`，展开后只显示“No open task.”。
+- **验收**：任务有六个单元，两个已落地，Tasks 标题显示条数 1；展开后一行显示两个已落地和总数 6，进度条分成与六个单元对应的六段，并按单元在看板上所在的列着色；任务有被挡单元时这一行摘要显示 `N blocked`，与展开后的被挡单元数一致，没有被挡单元时不显示，“Units without a task”行也按同样口径显示；再展开这一行之后列出全部六个单元，包括已落地、已完成和撤回的；任务没有状态和用时。有一个没有上级的单元时 Tasks 的条数增加 1，最后一行是“Units without a task”；没有任务时标题显示 `(0)`，展开后只显示“No open task.”。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -97,9 +97,9 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数的
 
 ### REQ-dashboard-011
 
-下一步被依赖或待定事项挡住的单元，必须用在等什么代替用时，并在摘要里显示 blocked 数量；待定事项写明在等哪个决定，依赖在展开的 Units 看板卡片详情里从 `blocked[].item` 给出目标 issue 的链接和标题，不能靠解析说明文字里的编号；Tasks 展开的单元行写明说明文字。
+下一步被依赖或待定事项挡住的单元，必须用在等什么代替用时，并在摘要里显示 blocked 数量；待定事项写明在等哪个决定，依赖在展开的 Units 看板卡片详情里从 `blocked[].item` 给出目标 issue 的链接和标题，不能靠解析说明文字里的编号；Tasks 展开的单元行写明说明文字。Units 看板顶部的 Top blockers 从当前项目范围内看板使用的单元级 `blocked[]` 聚合：`blocked[].item` 存在时按目标条目聚合，显示目标 issue 的链接和标题；`item` 为空时按 `blocked[].text` 的原文聚合，只显示文字，不生成链接，也不从文字里解析 issue 编号；标题写不同 blocker 的数量，每项写被它挡住的不同单元数。卡片详情保留每条 blocked 明细和完整说明文字；卡片摘要、Tasks 任务行和“Units without a task”行显示被挡单元的数量，单项目视图下同项目的 issue 文案用 `#N`（REQ-dashboard-025、REQ-dashboard-043）。
 
-- **验收**：已派发、等单元 17 落地的单元在摘要里显示非零的 blocked 数量，展开详情后显示 blocked 标记和目标 issue 的链接及标题，Tasks 展开的行写明“waiting for Unit 17 to land”；展开卡片详情后，等用户决定的显示“Waiting for a decision: ”和问题；说明文字匹配不上时仍能链接到 `blocked[].item` 的目标 issue。
+- **验收**：已派发、等单元 17 落地的单元在摘要里显示非零的 blocked 数量，展开详情后显示 blocked 标记和目标 issue 的链接及标题，Tasks 展开的行写明“waiting for Unit 17 to land”；展开卡片详情后，等用户决定的显示“Waiting for a decision: ”和问题；说明文字匹配不上时仍能链接到 `blocked[].item` 的目标 issue；Top blockers 按目标条目或精确文字汇总当前项目的阻塞，显示链接或文字、标题和挡住的不同单元数，排序稳定，卡片和展开单元行仍保留完整明细；单项目视图下同项目的 issue 显示 `#N`，全部项目视图保留完整的 `owner/repo#N`。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -201,41 +201,41 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数的
 
 ### REQ-dashboard-024
 
-“Units”必须是按生命周期排列的看板，列和列内次序固定：Queued 列是 `Created`、`Dispatched`、`Reopened`，按 `Dispatched`、`Reopened`、`Created` 排列；In progress 列是 `In progress`、`Returned`，按 `Returned`、`In progress` 排列；In review 列是 `Submitted`；Ready to land 列是 `Approved`、`Boarded`、`Unboarded`，按 `Boarded`、`Unboarded`、`Approved` 排列；Done, last 7 days 列是 `Landed`、`Completed`、`Withdrawn`，按结束时间从近到远，再按项目和编号排列。未结束的列里，同一状态再按条目编号从小到大排列。
+“Units”必须是按生命周期排列的看板，列和列内次序固定：Queued 列是 `Created`、`Dispatched`、`Reopened`，按 `Dispatched`、`Reopened`、`Created` 排列；In progress 列是 `In progress`、`Returned`，按 `Returned`、`In progress` 排列；In review 列是 `Submitted`；Ready to land 列是 `Approved`、`Boarded`、`Unboarded`，按 `Boarded`、`Unboarded`、`Approved` 排列；Done, last 7 days 列是 `Landed`、`Completed`、`Withdrawn`，按结束时间从近到远，再按项目和编号排列。未结束的列里，同一状态再按条目编号从小到大排列。列次序和列内次序不因优先级或 blocked 改变；看板按优先级呈现列：Queued 和 In progress 列始终展开，In review、Ready to land 和 Done, last 7 days 列在有卡片时默认收起，可以展开和收起，零计数列不论优先级都紧凑显示列名、数量和 `None`，没有切换按钮（REQ-dashboard-043，Other 列见 REQ-dashboard-026）。
 
-- **验收**：四类未结束单元和 Done 列的已结束单元按上述列和次序出现；`Returned` 排在 `In progress` 之前，`Boarded` 排在 `Unboarded` 之前，`Unboarded` 排在 `Approved` 之前；Done 列里今天结束的排在昨天结束的前面，结束时刻相同的按项目和编号排列。
+- **验收**：四类未结束单元和 Done 列的已结束单元按上述列和次序出现；`Returned` 排在 `In progress` 之前，`Boarded` 排在 `Unboarded` 之前，`Unboarded` 排在 `Approved` 之前；Done 列里今天结束的排在昨天结束的前面，结束时刻相同的按项目和编号排列；列的次序和列内次序不因优先级或 blocked 改变，Queued 和 In progress 默认展开，In review、Ready to land 和 Done, last 7 days 有卡片时默认收起，零计数列紧凑显示列名、数量和 `None`。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-025
 
-“Units”的每张卡片默认显示摘要：issue 链接和标题、状态、负责的会话（已结束的卡片有会话时显示）、按原规则显示的时长（未结束且没有被挡住时显示已停留多久和平时用时，已结束的显示结束多久，被挡住时不显示时长），以及非零时的 `N blocked` 和 `M waiting` 计数和“Details”按钮；展开卡片后显示所属任务的链接、被什么挡住的结构化链接或说明文字，以及开着的等待记录明细；`Returned` 和 `Unboarded` 用警示样式。
+“Units”的每张卡片默认显示摘要：issue 链接和标题、状态、负责的会话（已结束的卡片有会话时显示）、按原规则显示的时长（未结束且没有被挡住时显示已停留多久和平时用时，已结束的显示结束多久，被挡住时不显示时长），以及非零时的 `N blocked` 和 `M waiting` 计数和“Details”按钮；展开卡片后显示所属任务的链接、被什么挡住的结构化链接或说明文字，以及开着的等待记录明细；`Returned` 和 `Unboarded` 用警示样式。匹配 `owner/repo#N` 的 issue 标识在卡片上保持单行；单项目视图里属于所选项目的 issue 可见文案写 `#N`，链接、`data-project` 和条目编号不变，项目不同或无法匹配时保留完整文案，全部项目视图保留完整的 `owner/repo#N`；`Details` 按钮的 `aria-label` 仍写完整 issue 标签（REQ-dashboard-043）。
 
-- **验收**：卡片摘要显示 issue 链接和标题、状态、会话、按规则显示的时长和非零的 `N blocked`、`M waiting` 计数及“Details”按钮，任务标记、blocked 明细和等待记录明细默认不可见；展开卡片后显示这些明细，卡片上的 issue 编号链接到 GitHub 的对应 issue；`Returned` 和 `Unboarded` 的卡片与普通状态样式不同；单元属于任务时，任务标记链接到任务的 issue；不属于任务时不显示任务标记；`N blocked` 和 `M waiting` 与详情中的 blocked 行和等待记录条数一致，为 0 时不显示。
+- **验收**：卡片摘要显示 issue 链接和标题、状态、会话、按规则显示的时长和非零的 `N blocked`、`M waiting` 计数及“Details”按钮，任务标记、blocked 明细和等待记录明细默认不可见；展开卡片后显示这些明细，卡片上的 issue 编号链接到 GitHub 的对应 issue；匹配 `owner/repo#N` 的 issue 标识保持单行，无法匹配的长文字照常换行不造成页面横向溢出；单项目视图下同项目的 issue 可见文案是 `#N`，跨项目和全部项目视图保留完整的 `owner/repo#N`，链接和 `data-project` 不变，`Details` 按钮仍写完整的 issue 标签；`Returned` 和 `Unboarded` 的卡片与普通状态样式不同；单元属于任务时，任务标记链接到任务的 issue；不属于任务时不显示任务标记；`N blocked` 和 `M waiting` 与详情中的 blocked 行和等待记录条数一致，为 0 时不显示。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-026
 
-不在状态映射里的状态必须放进单独的 Other 列，不得算进 Queued；没有这样的单元时 Other 列不显示，有则以灰暗色显示。
+不在状态映射里的状态必须放进单独的 Other 列，不得算进 Queued；没有这样的单元时 Other 列不显示，有则以灰暗色显示。Other 列有卡片时默认收起，列标题仍显示列名、数量和存在的 blocked 数量，点击列标题或按键盘 Enter、Space 展开后看到卡片（REQ-dashboard-043）。
 
-- **验收**：数据里出现一个不在映射里的状态时，这个单元出现在 Other 列而不是 Queued 列；去掉之后 Other 列不显示。
+- **验收**：数据里出现一个不在映射里的状态时，这个单元出现在 Other 列而不是 Queued 列；Other 列有卡片时默认收起，列名、数量和颜色可见，展开后显示卡片；去掉之后 Other 列不显示。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-027
 
-“Units”每列最多显示 5 张卡片，其余单元放在可展开的控件里，控件摘要写明剩余数量和按状态的数量。
+“Units”每列最多显示 5 张卡片，其余单元放在可展开的控件里，控件摘要写明剩余数量和按状态的数量。控件位于列正文中，默认收起的列先展开列才能看到；控件的展开状态在刷新后保持（REQ-dashboard-028、REQ-dashboard-043）。
 
-- **验收**：一列有 7 个单元，前 5 个按列内次序显示，控件摘要写明剩 2 个以及各状态的数量；展开后显示其余 2 个。
+- **验收**：一列有 7 个单元，前 5 个按列内次序显示，控件摘要写明剩 2 个以及各状态的数量；默认收起的列先展开列后看到前 5 张卡片和控件，展开控件后显示其余 2 个；刷新后列和控件的展开状态保持。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-028
 
-Tasks 的行、Decisions 的行、“Trends by day”、每张走势图的明细、Units 每列的折叠控件、四个默认收起区块和 Units 卡片的“Details”在刷新之后必须保持展开或收起的状态；每个控件有稳定的键，刷新重画时不丢失状态。
+Tasks 的行、Decisions 的行、“Trends by day”、每张走势图的明细、Units 每列的折叠控件、Units 各列的展开和收起（键 `units-column:<key>`）、四个默认收起区块和 Units 卡片的“Details”在刷新之后必须保持展开或收起的状态；每个控件有稳定的键，刷新重画时不丢失状态。
 
-- **验收**：展开一个任务行、一条决策、一个 Trends by day、一张走势图的明细、一个列的折叠控件、一个默认收起的区块和一张单元卡片，等页面自动刷新之后它们仍然保持展开；收起一个之后刷新仍保持收起；刷新后新出现的层叠行和卡片默认收起。
+- **验收**：展开一个任务行、一条决策、一个 Trends by day、一张走势图的明细、一个列的折叠控件、一列默认收起的列、一个默认收起的区块和一张单元卡片，等页面自动刷新之后它们仍然保持展开；收起一个之后刷新仍保持收起；刷新后新出现的层叠行、卡片和列默认收起。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -297,8 +297,20 @@ Dashboard 的数据接口必须直接提供页面要用的结构化字段：任�
 
 ### REQ-dashboard-040
 
-“Needs you”“Agent anomalies”“Tasks”和“Decisions”四个区块必须默认收起，标题显示条数，点击标题或按钮以及键盘 Enter、Space 可以展开和收起；Needs you、Agent anomalies 和 Decisions 的条数是过滤后的条数，Tasks 的条数是过滤后的任务行数加上存在“Units without a task”行时的 1 行，数据为空或字段缺失时显示 `(0)`，首次成功渲染之前不显示条数，展开后显示原有的内容和空状态。“Units”的每张卡片默认显示摘要，包含 issue 链接和标题、状态、负责的会话（适用时）、按原规则显示的时长（被挡住时不显示）、非零时的 `N blocked` 和 `M waiting` 计数以及“Details”按钮，展开后显示任务标记、blocked 明细和等待记录明细。四个区块的标题按钮和单元卡片的“Details”按钮的点击或触控目标高度至少 44px，有可见的 `:focus-visible` 轮廓；点击卡片内的链接和控件不触发卡片展开。标题和“Details”按钮必须写明展开状态和关联的正文或详情，区块之间和卡片之间互不影响；刷新和出错回滚之后保持展开或收起的状态，不新增请求或接口变化。
+“Needs you”“Agent anomalies”“Tasks”和“Decisions”四个区块必须默认收起，标题显示条数，点击标题或按钮以及键盘 Enter、Space 可以展开和收起；Needs you、Agent anomalies 和 Decisions 的条数是过滤后的条数，Tasks 的条数是过滤后的任务行数加上存在“Units without a task”行时的 1 行，数据为空或字段缺失时显示 `(0)`，首次成功渲染之前不显示条数，展开后显示原有的内容和空状态。“Units”的每张卡片默认显示摘要，包含 issue 链接和标题、状态、负责的会话（适用时）、按原规则显示的时长（被挡住时不显示）、非零时的 `N blocked` 和 `M waiting` 计数以及“Details”按钮，展开后显示任务标记、blocked 明细和等待记录明细。四个区块的标题按钮和单元卡片的“Details”按钮的点击或触控目标高度至少 44px，有可见的 `:focus-visible` 轮廓；点击卡片内的链接和控件不触发卡片展开。标题和“Details”按钮必须写明展开状态和关联的正文或详情，区块之间和卡片之间互不影响；刷新和出错回滚之后保持展开或收起的状态，不新增请求或接口变化。“Units”各列的展开和收起与这些区块、卡片相互独立（REQ-dashboard-043）。
 
-- **验收**：页面打开后四个区块默认收起，标题分别为 `Needs you (N)`、`Agent anomalies (N)`、`Tasks (N)`、`Decisions (N)`，正文不可见；点击标题或聚焦按钮按 Enter、Space 展开，只影响该区块，再次点击或按键收起；没有内容或字段缺失时显示 `(0)`，展开后显示原有的空状态；单元卡片默认显示摘要（issue 链接和标题、状态、会话、按规则显示的时长、非零的 `N blocked` 和 `M waiting` 计数及“Details”按钮），任务标记、blocked 明细和等待记录明细不可见，点击卡片或“Details”按钮或按键盘展开后显示这些内容，卡片之间互不影响；点击卡片内的 issue 链接或 blocked 链接不触发卡片展开；标题按钮和“Details”按钮的点击或触控目标至少 44px，有可见的焦点轮廓；等待页面自动刷新和出错恢复之后，展开的区块和卡片仍展开，收起的仍收起；展开或收起不发送新请求，数据接口和内容安全策略不变。
+- **验收**：页面打开后四个区块默认收起，标题分别为 `Needs you (N)`、`Agent anomalies (N)`、`Tasks (N)`、`Decisions (N)`，正文不可见；点击标题或聚焦按钮按 Enter、Space 展开，只影响该区块，再次点击或按键收起；没有内容或字段缺失时显示 `(0)`，展开后显示原有的空状态；单元卡片默认显示摘要（issue 链接和标题、状态、会话、按规则显示的时长、非零的 `N blocked` 和 `M waiting` 计数及“Details”按钮），任务标记、blocked 明细和等待记录明细不可见，点击卡片或“Details”按钮或按键盘展开后显示这些内容，卡片之间互不影响；点击卡片内的 issue 链接或 blocked 链接不触发卡片展开；标题按钮和“Details”按钮的点击或触控目标至少 44px，有可见的焦点轮廓；等待页面自动刷新和出错恢复之后，展开的区块和卡片仍展开，收起的仍收起；展开或收起列不改变四个区块和卡片的展开状态，反之亦然；展开或收起不发送新请求，数据接口和内容安全策略不变。
+
+### REQ-dashboard-043
+
+“Units”看板按优先级呈现列，列的次序和列内次序仍按 REQ-dashboard-024：Queued 和 In progress 列始终展开，没有切换按钮；In review、Ready to land、Done, last 7 days 列在有卡片时默认收起，Other 列有卡片时也默认收起（REQ-dashboard-026）；零计数列不论优先级都紧凑显示列名、数量和 `None`，没有切换按钮。每列标题始终显示 `.column-label` 和 `.column-count`，列内有被挡单元时再显示 `.column-blocked-count`（`N blocked`，N 是该列有 `blocked` 的单元数），收起时计数和 blocked 数量仍可见。有卡片且默认收起的列在列标题里放一个 `button.column-toggle`，写明 `aria-expanded`、`aria-controls`（指向该列正文的 `id`，即 `units-column-<key>-body`）和 `data-focus-key="units-column:<key>"`，正文放在默认 `hidden` 的 `.column-body[data-column-body][data-column-key="units-column:<key>"]` 里；展开后按钮写 `aria-expanded="true"`，正文去掉 `hidden`，列写 `data-expanded="true"`。点击列标题按钮以及聚焦按钮按键盘 Enter、Space 只切换本列；列展开状态用键 `units-column:<key>` 在刷新和出错回滚后保持，新出现的列默认收起。列切换按钮的点击或触控目标高度至少 44px，使用可见的 `:focus-visible` 轮廓；点击列头、Top blockers 链接或卡片内链接不触发卡片展开，列的切换不发送请求、不写本地存储，也不切换其他列、区块或卡片（REQ-dashboard-025、REQ-dashboard-040）。
+
+`#units [data-section-body]` 里看板之前是只读的 Top blockers 汇总：`div.top-blockers[data-top-blockers]`，带 `role="region"`，由 `#units-blockers-heading` 命名，标题写 `Top blockers (B)`，B 是不同 blocker 的条数；列表为 `ul.top-blockers-list`，每项 `li.top-blocker[data-blocker-key]` 写明 blocker 和 `.top-blocker-count`（`1 unit` 或 `N units`，N 是被它挡住的不同单元数，同一单元的重复 blocker 只计一次）。它从当前项目范围内看板使用的记录（`active.tasks[].units`、`active.units` 和已结束单元）的单元级 `blocked[]` 聚合，不改数据字段：`blocked[].item` 是结构化对象时按目标条目聚合，有 issue 时键是规范化后大小写不敏感的 issue 文本，显示 issue 链接（单项目视图下同项目 issue 用 `#N`）和标题，issue 为空时键带来源项目、条目 kind 和编号并显示 `issueLabel(item, "Item")` 和标题，`item` 存在时忽略 `blocked[].text`，不从文字里解析 issue 编号；`item` 为空时按精确的 `blocked[].text` 聚合，键带来源项目，只显示文字，文字为空时显示 `Blocked`，不生成链接；待定事项的 `pending` 和依赖的 `dependency` 都计入。排序按数量从多到少，数量相同按 `sortKey` 升序（结构化 issue 用 issue 文本的小写，结构化无 issue 用 `kind:id`，文字阻塞用文字的小写；同键按来源项目稳定区分）。前 5 项直接显示，其余放在 `details.more.blocker-collapse[data-key="units-blockers-more"]` 里，摘要写 `X more blockers`，摘要带 `data-focus-key="units-blockers-more"`，沿用刷新保持；没有 blocker 时标题仍为 `Top blockers (0)`，正文是 `.top-blockers-empty` 文字 `No blocked units.`，不使用 `data-empty`。外部链接沿用 `target="_blank" rel="noopener"`，所有动态文字作为文本节点插入；切换项目后按当前范围重算。
+
+Tasks 的任务行和“Units without a task”行按渲染这一行的单元列表统计 `blocked` 非空的单元数，大于 0 时在摘要里增加 `.badge.blocked-count`，文字为 `N blocked`，为 0 时不显示；展开后的单元行、完整 blocked 文字、等待记录和任务原有字段不变（REQ-dashboard-008、REQ-dashboard-011）。单项目视图（`render(data, project)` 的 `project` 去除首尾空白后非空）里，Units 看板卡片及其详情、Top blockers、Tasks 任务行和展开单元行中属于所选项目的 issue 可见文案写 `#N`，链接 `href`、`data-project` 和条目编号不变；项目不同或无法匹配 `owner/repo#N` 时保留完整文案，全部项目视图保留完整 `owner/repo#N` 和 `.project` 标签；任务行和展开单元行在项目匹配时省略 `.project` 标签；卡片 `Details` 按钮的 `aria-label` 仍写完整 issue 标签，任务标记在同项目时写 `task #N`，跨项目时写 `task <owner>/<repo>#N`。匹配 `owner/repo#N` 的 issue 标识带 `.issue-id` 并保持单行，无法匹配的长文字照常换行。桌面看板保持单行 flex 布局和内部横向滚动，优先级列较宽，收起列和空列较窄，展开后恢复正常宽度，窄屏保留现有横向滚动，不增加移动端断点、列标签页、scroll-snap 或触摸目标专项要求。新计数、标签和 blocked 徽标沿用现有颜色令牌，在浅色和深色主题下至少达到 AA 对比度。页面仍只读，不新增请求、字段、外部资源或本地存储，不改变 `/api/v1/dashboard`、`/api/v1/replay`、内容安全策略、`Host` 检查、登录方式和列次序（REQ-dashboard-024、REQ-dashboard-039）。
+
+- **验收**：Queued 和 In progress 列默认展开，In review、Ready to land、Done, last 7 days 和存在未知状态时的 Other 列在有卡片时默认收起，零计数列紧凑显示列名、数量和 `None`；每列标题显示数量，列内有被挡单元时显示 `N blocked`，收起时仍可见；点击列标题按钮或按键盘 Enter、Space 展开和收起该列，只影响本列，按钮有 `aria-expanded`、`aria-controls` 和唯一 id，刷新和出错回滚后展开状态保持，新列默认收起；Top blockers 按目标条目或精确文字汇总当前项目内的阻塞，按挡住的不同单元数从多到少，数量相同按 `sortKey` 升序稳定排序，前 5 项直接显示，其余在 `units-blockers-more` 里，没有 blocker 时显示 `Top blockers (0)` 和 `No blocked units.`，链接沿用 `target="_blank" rel="noopener"`；Tasks 任务行和“Units without a task”行有被挡单元时显示 `N blocked`，没有时不显示，展开后内容不变；单项目视图下同项目 issue 显示 `#N`、跨项目保留完整文案，项目匹配时省略 `.project` 标签，全部项目视图保持原样，`Details` 的 `aria-label` 仍用完整 issue 标签；列切换按钮和卡片按钮的点击或触控目标至少 44px，有可见的焦点轮廓，浅色和深色下新文字满足 AA 对比度；切换列、展开 Top blockers 和展开卡片不发送请求、不写本地存储，接口、内容安全策略、`Host` 检查和只读模型不变。
+- **状态**：已实现
+- **端到端测试**：未实现
 - **状态**：已实现
 - **端到端测试**：未实现

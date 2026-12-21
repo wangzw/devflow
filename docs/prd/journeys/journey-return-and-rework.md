@@ -12,8 +12,8 @@ architect [会话](../../glossary.md)，对验收作结论；engineer 会话，�
 
 1. architect-a 评审 C2，发现缺少超时的测试和一处命名问题。
 2. architect-a 登记退回 C2 和原因，把 issue 改回 In progress，发消息逐条列出问题。
-3. 用户在 Dashboard 上看到单元 12 的卡片摘要“Returned”、停在这个状态的时间和平时用时。
-4. engineer-1 登记开工，Dashboard 随即显示“In progress”。
+3. 用户在 Dashboard 的 Units 看板上看到 In progress 列默认展开，排在列内最前的单元 12 的卡片摘要显示“Returned”、停在这个状态的时间和平时用时。
+4. engineer-1 登记开工，In progress 列仍默认展开，单元 12 的卡片摘要随即显示“In progress”。
 5. engineer-1 修好两个问题，重新送审 C3，逐条写明怎样处理的。
 6. architect-a 再次评审，批准 C3。
 7. engineer-1 上车，C3 的内容落地。
@@ -49,6 +49,7 @@ architect [会话](../../glossary.md)，对验收作结论；engineer 会话，�
 - `REQ-dashboard-004`
 - `REQ-dashboard-013`
 - `REQ-dashboard-040`
+- `REQ-dashboard-043`
 
 ## 端到端测试
 

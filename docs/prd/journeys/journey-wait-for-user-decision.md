@@ -12,7 +12,7 @@
 
 1. engineer-1 遇到这个问题，先问 architect-a，同时继续做不受影响的工作项。
 2. architect-a 定不了，登记待定事项，写明背景、选项和建议，告诉 engineer-1 这一部分先停下。
-3. 用户打开 Dashboard，最上面的 Needs you 默认收起，标题显示待定事项条数；展开后在 Needs you 里看到这件事、建议、单元 19 在等和已经等了多久。
+3. 用户打开 Dashboard，最上面的 Needs you 默认收起，标题显示待定事项条数；展开后在 Needs you 里看到这件事、建议、单元 19 在等和已经等了多久。Units 看板的 Top blockers 也汇总了这件待定事项和它挡住的单元 19；Queued 列默认展开，展开单元 19 的卡片可以看到完整说明。
 4. 用户在 engineer-1 的会话里答复“部署”。
 5. engineer-1 登记结果，继续原来停下的部分。这件事从 Needs you 里消失，标题条数随之减少。
 6. architect-a 收到待定事项有了结果的通知，查看结果；计划受影响的，修改计划。
@@ -53,6 +53,7 @@
 - `REQ-dashboard-015`
 - `REQ-dashboard-001`
 - `REQ-dashboard-040`
+- `REQ-dashboard-043`
 
 ## 端到端测试
 

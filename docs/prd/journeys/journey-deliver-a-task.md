@@ -20,7 +20,7 @@
 8. 合并段落地，engineer-1 收到通知，清理并关闭单元的 issue。
 9. 其余单元同样落地。architect-a 收到任务的单元全部结束的通知。
 10. architect-a 确认各单元已清理，对照完成标准验收，关闭任务的 issue，登记完成。
-11. architect-a 向用户报告结果。用户在 Dashboard 的“Done, last 7 days”列里看到任务和三个单元。
+11. architect-a 向用户报告结果。Dashboard 的“Done, last 7 days”列有卡片时默认收起，用户展开该列后看到任务和三个单元的卡片。
 
 ## 结果
 
@@ -84,6 +84,7 @@
 - `REQ-dashboard-008`
 - `REQ-dashboard-010`
 - `REQ-dashboard-014`
+- `REQ-dashboard-043`
 - `REQ-operations-005`
 
 ## 端到端测试
