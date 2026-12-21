@@ -920,10 +920,10 @@ func (t *Train) targetAllowed(target string) bool {
 
 func (t *Train) allowedTargetProblem(target string) *trainProblem {
 	if target == "" {
-		return newTrainInvalidRequest("target is required", nil)
+		return newTrainInvalidArgument("target is required", nil)
 	}
 	if !t.targetAllowed(target) {
-		return newTrainInvalidRequest("target is not allowed", map[string]any{
+		return newTrainInvalidArgument("target is not allowed", map[string]any{
 			"target":          target,
 			"allowed_targets": slices.Clone(t.opts.Targets),
 		})
@@ -1063,7 +1063,7 @@ func (t *Train) wrapToolHandler(name string, fn trainToolFunc) mcpsdk.ToolHandle
 		if prob == nil {
 			body, err := json.Marshal(result)
 			if err != nil {
-				prob = newTrainProblem("internal-error", http.StatusInternalServerError, "internal error", err.Error(), nil)
+				prob = newTrainProblem("internal", http.StatusInternalServerError, "Internal Server Error", err.Error(), nil)
 			} else {
 				t.recordAction(name, args, body, true, start, t.now())
 				var structured any
@@ -1090,17 +1090,17 @@ func decodeTrainInput(raw json.RawMessage, dst any) *trainProblem {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		return newTrainInvalidRequest("invalid arguments: "+err.Error(), nil)
+		return newTrainInvalidArgument("invalid arguments: "+err.Error(), nil)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return newTrainInvalidRequest("invalid arguments: trailing data", nil)
+		return newTrainInvalidArgument("invalid arguments: trailing data", nil)
 	}
 	return nil
 }
 
 func requireTrainField(name, value string) *trainProblem {
 	if value == "" {
-		return newTrainInvalidRequest(name+" is required", nil)
+		return newTrainInvalidArgument(name+" is required", nil)
 	}
 	return nil
 }
@@ -1268,11 +1268,11 @@ func (t *Train) handleEvents(ctx context.Context, args json.RawMessage) (any, *t
 		parsed, err := strconv.ParseInt(input.Since.String(), 10, 64)
 		if err != nil {
 			t.mu.Unlock()
-			return nil, newTrainInvalidRequest("since must be an integer cursor", map[string]any{"latest_cursor": latest})
+			return nil, newTrainInvalidArgument("since must be an integer cursor", map[string]any{"latest_cursor": latest})
 		}
 		if parsed < 0 || parsed > latest {
 			t.mu.Unlock()
-			return nil, newTrainInvalidRequest("since is outside the cursor range", map[string]any{"latest_cursor": latest})
+			return nil, newTrainInvalidArgument("since is outside the cursor range", map[string]any{"latest_cursor": latest})
 		}
 		since = parsed
 	}
@@ -1281,7 +1281,7 @@ func (t *Train) handleEvents(ctx context.Context, args json.RawMessage) (any, *t
 		seconds, err := strconv.Atoi(input.Wait.String())
 		if err != nil || seconds < 0 || seconds > 30 {
 			t.mu.Unlock()
-			return nil, newTrainInvalidRequest("wait must be an integer between 0 and 30 seconds", nil)
+			return nil, newTrainInvalidArgument("wait must be an integer between 0 and 30 seconds", nil)
 		}
 		wait = time.Duration(seconds) * time.Second
 	}
@@ -1290,7 +1290,7 @@ func (t *Train) handleEvents(ctx context.Context, args json.RawMessage) (any, *t
 		parsed, err := strconv.Atoi(input.Limit.String())
 		if err != nil || parsed < 1 || parsed > 1000 {
 			t.mu.Unlock()
-			return nil, newTrainInvalidRequest("limit must be an integer between 1 and 1000", nil)
+			return nil, newTrainInvalidArgument("limit must be an integer between 1 and 1000", nil)
 		}
 		limit = parsed
 	}
@@ -1300,7 +1300,7 @@ func (t *Train) handleEvents(ctx context.Context, args json.RawMessage) (any, *t
 		parsed, err := strconv.ParseInt(input.Until.String(), 10, 64)
 		if err != nil || parsed < 0 {
 			t.mu.Unlock()
-			return nil, newTrainInvalidRequest("until must be a non-negative integer cursor", nil)
+			return nil, newTrainInvalidArgument("until must be a non-negative integer cursor", nil)
 		}
 		untilProvided = true
 		until = parsed
@@ -1414,7 +1414,7 @@ func (t *Train) handleReport(_ context.Context, args json.RawMessage) (any, *tra
 	if input.Since != "" {
 		parsed, err := time.Parse(time.RFC3339, input.Since.String())
 		if err != nil {
-			return nil, newTrainInvalidRequest("since must be an RFC3339 time", nil)
+			return nil, newTrainInvalidArgument("since must be an RFC3339 time", nil)
 		}
 		from = parsed.UTC()
 	}
@@ -1423,7 +1423,7 @@ func (t *Train) handleReport(_ context.Context, args json.RawMessage) (any, *tra
 	if input.Limit != "" {
 		parsed, err := strconv.Atoi(input.Limit.String())
 		if err != nil || parsed < 1 || parsed > 1000 {
-			return nil, newTrainInvalidRequest("limit must be an integer between 1 and 1000", nil)
+			return nil, newTrainInvalidArgument("limit must be an integer between 1 and 1000", nil)
 		}
 		limit = parsed
 	}
@@ -1725,7 +1725,7 @@ func (t *Train) handleSubmit(_ context.Context, args json.RawMessage) (any, *tra
 		return nil, prob
 	}
 	if input.Body == nil {
-		return nil, newTrainInvalidRequest("body is required", nil)
+		return nil, newTrainInvalidArgument("body is required", nil)
 	}
 	body := input.Body
 	for _, required := range []struct{ name, value string }{
@@ -1740,20 +1740,20 @@ func (t *Train) handleSubmit(_ context.Context, args json.RawMessage) (any, *tra
 		}
 	}
 	if len(body.RequestedBy) > trainMaxReasonBytes {
-		return nil, newTrainInvalidRequest("requested_by must be at most 1024 bytes", nil)
+		return nil, newTrainInvalidArgument("requested_by must be at most 1024 bytes", nil)
 	}
 	if len(body.Reason) > trainMaxReasonBytes {
-		return nil, newTrainInvalidRequest("reason must be at most 1024 bytes", nil)
+		return nil, newTrainInvalidArgument("reason must be at most 1024 bytes", nil)
 	}
 	mode := body.Mode
 	if mode == "" {
 		mode = "normal"
 	}
 	if mode != "normal" && mode != "urgent" {
-		return nil, newTrainInvalidRequest("mode must be normal or urgent", nil)
+		return nil, newTrainInvalidArgument("mode must be normal or urgent", nil)
 	}
 	if mode == "urgent" && body.Reason == "" {
-		return nil, newTrainInvalidRequest("reason is required for urgent submissions", nil)
+		return nil, newTrainInvalidArgument("reason is required for urgent submissions", nil)
 	}
 	if prob := t.allowedTargetProblem(body.Target); prob != nil {
 		return nil, prob
@@ -1785,7 +1785,7 @@ func (t *Train) handleSubmit(_ context.Context, args json.RawMessage) (any, *tra
 		if id, _, ok := t.findOpenBranch(body.Branch); ok {
 			fields = map[string]any{"branch_in_flight": id}
 		}
-		return nil, newTrainInvalidRequest("branch must start with "+prefix, fields)
+		return nil, newTrainInvalidArgument("branch must start with "+prefix, fields)
 	}
 	kind := "segment"
 	if mode == "urgent" {
@@ -1943,12 +1943,12 @@ type trainRetryInput struct {
 
 func parseTrainSegmentID(input *trainScalar) (int64, *trainProblem) {
 	if input == nil {
-		return 0, newTrainInvalidRequest("id is required", nil)
+		return 0, newTrainInvalidArgument("id is required", nil)
 	}
 	raw := strings.TrimSpace(input.String())
 	id, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
-		return 0, newTrainInvalidRequest("id must be an integer", nil)
+		return 0, newTrainInvalidArgument("id must be an integer", nil)
 	}
 	return id, nil
 }
@@ -1963,13 +1963,13 @@ func (t *Train) handleRetry(_ context.Context, args json.RawMessage) (any, *trai
 		return nil, prob
 	}
 	if input.Body == nil {
-		return nil, newTrainInvalidRequest("body is required", nil)
+		return nil, newTrainInvalidArgument("body is required", nil)
 	}
 	if prob := requireTrainField("body.requested_by", input.Body.RequestedBy); prob != nil {
 		return nil, prob
 	}
 	if len(input.Body.RequestedBy) > trainMaxReasonBytes {
-		return nil, newTrainInvalidRequest("requested_by must be at most 1024 bytes", nil)
+		return nil, newTrainInvalidArgument("requested_by must be at most 1024 bytes", nil)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -2042,7 +2042,7 @@ func (t *Train) handleAccept(_ context.Context, args json.RawMessage) (any, *tra
 		return nil, prob
 	}
 	if input.Body == nil {
-		return nil, newTrainInvalidRequest("body is required", nil)
+		return nil, newTrainInvalidArgument("body is required", nil)
 	}
 	if prob := requireTrainField("body.reason", input.Body.Reason); prob != nil {
 		return nil, prob
@@ -2051,10 +2051,10 @@ func (t *Train) handleAccept(_ context.Context, args json.RawMessage) (any, *tra
 		return nil, prob
 	}
 	if len(input.Body.Reason) > trainMaxReasonBytes {
-		return nil, newTrainInvalidRequest("reason must be at most 1024 bytes", nil)
+		return nil, newTrainInvalidArgument("reason must be at most 1024 bytes", nil)
 	}
 	if len(input.Body.RequestedBy) > trainMaxReasonBytes {
-		return nil, newTrainInvalidRequest("requested_by must be at most 1024 bytes", nil)
+		return nil, newTrainInvalidArgument("requested_by must be at most 1024 bytes", nil)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -2107,7 +2107,7 @@ func (t *Train) handleCancel(_ context.Context, args json.RawMessage) (any, *tra
 		return nil, prob
 	}
 	if input.Body == nil {
-		return nil, newTrainInvalidRequest("body is required", nil)
+		return nil, newTrainInvalidArgument("body is required", nil)
 	}
 	if prob := requireTrainField("body.reason", input.Body.Reason); prob != nil {
 		return nil, prob
@@ -2116,10 +2116,10 @@ func (t *Train) handleCancel(_ context.Context, args json.RawMessage) (any, *tra
 		return nil, prob
 	}
 	if len(input.Body.Reason) > trainMaxReasonBytes {
-		return nil, newTrainInvalidRequest("reason must be at most 1024 bytes", nil)
+		return nil, newTrainInvalidArgument("reason must be at most 1024 bytes", nil)
 	}
 	if len(input.Body.RequestedBy) > trainMaxReasonBytes {
-		return nil, newTrainInvalidRequest("requested_by must be at most 1024 bytes", nil)
+		return nil, newTrainInvalidArgument("requested_by must be at most 1024 bytes", nil)
 	}
 	heads := t.snapshotHeads()
 	t.mu.Lock()
@@ -2827,7 +2827,7 @@ type trainProblem struct {
 
 func newTrainProblem(code string, status int, title, detail string, ext map[string]any) *trainProblem {
 	return &trainProblem{
-		Type:   "urn:merge-train:" + code,
+		Type:   "urn:devflow:" + code,
 		Title:  title,
 		Status: status,
 		Detail: detail,
@@ -2835,13 +2835,13 @@ func newTrainProblem(code string, status int, title, detail string, ext map[stri
 	}
 }
 
-func newTrainInvalidRequest(detail string, ext map[string]any) *trainProblem {
-	return newTrainProblem("invalid-request", http.StatusBadRequest, "invalid request", detail, ext)
+func newTrainInvalidArgument(detail string, ext map[string]any) *trainProblem {
+	return newTrainProblem("invalid-argument", http.StatusBadRequest, "Bad Request", detail, ext)
 }
 
 func newTrainNotFound(title, detail string) *trainProblem {
 	if title == "" {
-		title = "resource not found"
+		title = "Not Found"
 	}
 	return newTrainProblem("not-found", http.StatusNotFound, title, detail, nil)
 }
@@ -2878,7 +2878,7 @@ func (p *trainProblem) encode() []byte {
 	}
 	encoded, err := json.Marshal(body)
 	if err != nil {
-		return []byte(`{"type":"urn:merge-train:internal-error","title":"internal error","status":500}`)
+		return []byte(`{"type":"urn:devflow:internal","title":"Internal Server Error","status":500}`)
 	}
 	return encoded
 }
