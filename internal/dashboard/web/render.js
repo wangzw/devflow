@@ -19,6 +19,7 @@ const ANOMALY_KIND_NAMES = {
   "landed-commit-missing": "landed commit not on target branch",
   "target-commit-unrecorded": "unrecorded commit on target branch",
   "dependency-never-met": "dependency can never be met",
+  "unit-start-dependency-gap": "unit start blocked by all work items",
   overdue: "overdue",
   "previous-mismatch": "previous event mismatch",
   "commit-mismatch": "commit mismatch",

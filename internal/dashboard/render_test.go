@@ -2381,6 +2381,40 @@ func TestRenderOverLimitAnomaly(t *testing.T) {
 	}
 }
 
+// TestRenderUnitStartDependencyGap checks that a unit-start-dependency-gap
+// anomaly shows a readable label instead of the raw kind name.
+func TestRenderUnitStartDependencyGap(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	data := map[string]any{
+		"now":      "2026-12-17T10:00:00+08:00",
+		"projects": []any{"example/app"},
+		"waiting":  []any{},
+		"active":   map[string]any{"tasks": []any{}, "units": []any{}},
+		"anomalies": []any{map[string]any{
+			"project":    "example/app",
+			"id":         9,
+			"kind":       "unit-start-dependency-gap",
+			"item":       15,
+			"text":       "Unit 15 (example/app#44 Export to CSV): no unmet start dependency; all 2 active work items have unmet start dependencies (61, 62)",
+			"since":      "2026-12-17T09:00:00+08:00",
+			"recipients": []any{"owner"},
+		}},
+		"stats":     []any{},
+		"finished":  []any{},
+		"decisions": []any{},
+		"sessions":  []any{},
+	}
+	renderValue(t, ctx, data, "example/app")
+	label := queryText(t, ctx, `#anomalies .anomaly[data-id="9"] .kind-tag`)
+	if label != "Anomaly: unit start blocked by all work items" {
+		t.Errorf("unit-start-dependency-gap label = %q, want Anomaly: unit start blocked by all work items", label)
+	}
+	if label == "Anomaly: unit-start-dependency-gap" {
+		t.Errorf("unit-start-dependency-gap label = %q, want readable label instead of raw kind name", label)
+	}
+}
+
 // TestRenderOriginAnomaly checks that the three origin anomaly kinds show
 // readable labels instead of their raw kind names.
 func TestRenderOriginAnomaly(t *testing.T) {
