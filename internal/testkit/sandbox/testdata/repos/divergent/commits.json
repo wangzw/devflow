@@ -1,0 +1,38 @@
+{
+  "description": "main and feature branches diverging from a common ancestor; heads pinned to the devflow sandbox commit baseline",
+  "default_branch": "main",
+  "operations": [
+    {
+      "kind": "commit",
+      "branch": "main",
+      "files": {
+        "README.md": "# merge-train fixture\n"
+      }
+    },
+    {
+      "kind": "commit",
+      "branch": "main",
+      "files": {
+        "src/app.txt": "shared\n"
+      }
+    },
+    {
+      "kind": "commit",
+      "branch": "feature",
+      "files": {
+        "feature.txt": "feature branch\n"
+      }
+    },
+    {
+      "kind": "commit",
+      "branch": "main",
+      "files": {
+        "main.txt": "main branch\n"
+      }
+    }
+  ],
+  "expected_heads": {
+    "main": "922189d404fe35defe30dfbcfaff52eec65f8f73",
+    "feature": "0a473675bb586eb7ebb47dc6eb4ffa5cc02439b7"
+  }
+}
