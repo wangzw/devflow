@@ -458,6 +458,15 @@ func TestLandingClaimNewAndReusedIntent(t *testing.T) {
 		env := newTickTestEnv(t)
 		env.seedTarget("main", "", "base-0", "base-0", tickTestTimePtr(tickTestBase.Add(-time.Hour)), nil)
 		seg := env.seedSegment("main", "train/main/1", "base-0", "head-1", "passed", nil)
+		env.gh.setBranch("main", "base-0")
+		env.gh.setBranch(seg.Branch, seg.Head)
+		gh := newLandingTestGitHub(env.gh)
+		env.svc.githubClient = gh
+		act := &landingTestActionRuntime{svc: env.svc}
+		env.svc.act = act
+		arb := &tickTestArbiter{}
+		env.svc.arb = arb
+		env.svc.tickExtension = newPipelineDeps(env.svc, arb, act)
 		actor := env.ensureActor("main")
 		claim, err := landingClaimWithLock(t, actor, &tickState{})
 		if err != nil || claim == nil {
@@ -465,6 +474,20 @@ func TestLandingClaimNewAndReusedIntent(t *testing.T) {
 		}
 		if claim.SegmentID != seg.ID || claim.Base != "base-0" || claim.Head != "head-1" {
 			t.Errorf("claim = %+v, want segment %d base-0 head-1", claim, seg.ID)
+		}
+		lands := landingActionsByKind(env.actions("main"), actionKindLand)
+		if len(lands) != 1 || lands[0].ID != claim.ActionID || lands[0].Status != string(actionPending) {
+			t.Fatalf("land actions = %+v, want one pending %d", lands, claim.ActionID)
+		}
+		if err := env.svc.TickNow(context.Background(), "main"); err != nil {
+			t.Fatalf("TickNow: %v", err)
+		}
+		attempts := gh.updateAttempts()
+		if len(attempts) != 1 || attempts[0].Branch != "main" || attempts[0].SHA != seg.Head {
+			t.Errorf("UpdateRef attempts = %+v, want one main %s", attempts, seg.Head)
+		}
+		if got := env.loadSegment(seg.ID); got.State != "landed" || got.Ended == nil {
+			t.Errorf("segment after tick = state %q ended %v, want landed", got.State, got.Ended)
 		}
 	})
 
@@ -537,6 +560,9 @@ func TestLandingClaimNewAndReusedIntent(t *testing.T) {
 		}
 		if claim.SegmentID != seg.ID {
 			t.Errorf("claim segment = %d, want %d", claim.SegmentID, seg.ID)
+		}
+		if lands := landingActionsByKind(env.actions("main"), actionKindLand); len(lands) != 1 {
+			t.Errorf("land actions = %+v, want one", lands)
 		}
 	})
 }
