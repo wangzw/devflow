@@ -308,7 +308,7 @@ func timingCollectUntimed(in judgeInput, r rules.Within, it *ledger.Item, start,
 			}
 		}
 		if timingIsEventName(r.After) {
-			if step, ok := timingBlockedStep(r, it.Status); ok {
+			if step, ok := timingItemBlockedStep(r, *it); ok {
 				for _, s := range in.Blocked[it.ID][step] {
 					add(s.From, s.To, false)
 				}
@@ -367,6 +367,22 @@ func timingUnitStartBlocked(in judgeInput, r rules.Within, it ledger.Item) []tim
 		spans = append(spans, timingSpan{from: iv.From, to: iv.To})
 	}
 	return spans
+}
+
+// timingItemBlockedStep selects the dependency step whose historical blocked
+// spans pause the item's current timing rule. Unit dispatch rules also pause
+// on the unit's own start dependency blocks; work items and other kinds keep
+// the rule-status selection only.
+func timingItemBlockedStep(r rules.Within, it ledger.Item) (ledger.Step, bool) {
+	if step, ok := timingBlockedStep(r, it.Status); ok {
+		return step, true
+	}
+	if it.Kind == ledger.KindUnit &&
+		(it.Status == ledger.EventCreated || it.Status == ledger.EventReopened) &&
+		timingContains(r.Expect, string(ledger.EventDispatched)) {
+		return ledger.StepStart, true
+	}
+	return "", false
 }
 
 func timingBlockedStep(r rules.Within, status ledger.Event) (ledger.Step, bool) {

@@ -865,8 +865,9 @@ func TestJudgeTimingUntimedPending(t *testing.T) {
 }
 
 // TestJudgeTimingUntimedBlocked checks blocked spans for every current status
-// in the design table, including dispatch ignoring dependency blocks and the
-// submitted status ignoring board blocks.
+// in the design table, including created and reopened dispatch deducting unit
+// start blocks, board blocks ignored there, and the submitted status ignoring
+// board blocks.
 func TestJudgeTimingUntimedBlocked(t *testing.T) {
 	t.Parallel()
 	type blockedCase struct {
@@ -886,10 +887,10 @@ func TestJudgeTimingUntimedBlocked(t *testing.T) {
 	longWin := ledger.Span{From: now.Add(time.Minute), To: now.Add(50 * time.Minute)}
 	approvedStart := ledger.Span{From: minus10, To: now.Add(40 * time.Minute)}
 	cases := []blockedCase{
-		{"created ignores dependency", ledger.EventCreated, timingTestName(ledger.EventDispatched), "created/unit/dispatched/assignee/item/1", startWin, boardWin, true},
+		{"created deducts start block", ledger.EventCreated, timingTestName(ledger.EventDispatched), "created/unit/dispatched/assignee/item/1", startWin, boardWin, false},
 		{"dispatched uses start", ledger.EventDispatched, timingTestName(ledger.EventStarted), "dispatched/unit/started/assignee/item/1", startWin, boardWin, false},
 		{"returned uses start", ledger.EventReturned, timingTestName(ledger.EventStarted), "returned/unit/started/assignee/item/1", startWin, boardWin, false},
-		{"reopened ignores dependency", ledger.EventReopened, timingTestName(ledger.EventDispatched), "reopened/unit/dispatched/assignee/item/1", startWin, boardWin, true},
+		{"reopened deducts start block", ledger.EventReopened, timingTestName(ledger.EventDispatched), "reopened/unit/dispatched/assignee/item/1", startWin, boardWin, false},
 		{"approved uses board", ledger.EventApproved, timingTestName(ledger.EventBoarded), "approved/unit/boarded/assignee/item/1", approvedStart, startWin, false},
 		{"unboarded uses board", ledger.EventUnboarded, timingTestName(ledger.EventStarted), "unboarded/unit/started/assignee/item/1", approvedStart, startWin, false},
 		{"started ignores", ledger.EventStarted, timingTestName(ledger.EventSubmitted), "started/unit/submitted/assignee/item/1", longWin, longWin, true},
@@ -962,10 +963,10 @@ func TestJudgeTimingUntimedBlocked(t *testing.T) {
 	})
 }
 
-// TestJudgeTimingDispatchIgnoresDependencyBlock checks that created and reopened
-// dispatch timers ignore dependency blocks while pending subtraction and the
-// start/board guards for later statuses remain intact.
-func TestJudgeTimingDispatchIgnoresDependencyBlock(t *testing.T) {
+// TestJudgeTimingDispatchBlockedSteps checks that created and reopened dispatch
+// timers deduct unit start blocks while board blocks stay ignored, pending
+// spans still merge, and later statuses keep their start and board protections.
+func TestJudgeTimingDispatchBlockedSteps(t *testing.T) {
 	t.Parallel()
 	now := timingTestNow()
 
@@ -982,7 +983,7 @@ func TestJudgeTimingDispatchIgnoresDependencyBlock(t *testing.T) {
 		return f, unit, f.in.Now
 	}
 
-	t.Run("start span ignored at effective limit", func(t *testing.T) {
+	t.Run("start span deducted at effective limit", func(t *testing.T) {
 		t.Parallel()
 		limits := []struct {
 			name      string
@@ -1020,7 +1021,13 @@ func TestJudgeTimingDispatchIgnoresDependencyBlock(t *testing.T) {
 							}
 							rule = timingTestTimes(status, ledger.KindUnit, timingTestNames(ledger.EventDispatched), lc.times, 30*time.Minute, lc.role)
 						}
-						f.advance(lc.wantLimit)
+						if closed {
+							f.advance(lc.wantLimit + 20*time.Minute)
+						} else {
+							f.advance(3 * time.Hour)
+							f.in.Blocked[unit][ledger.StepStart][0].To = f.in.Now
+							f.advance(lc.wantLimit)
+						}
 						if got := timingTestRun(f, rule); len(got.Found) != 0 || len(got.Frozen) != 0 {
 							t.Fatalf("at effective limit %v: got %+v, want none", lc.wantLimit, got)
 						}
@@ -1032,6 +1039,9 @@ func TestJudgeTimingDispatchIgnoresDependencyBlock(t *testing.T) {
 						}
 						if c.Basis != "from:"+start.UTC().Format(time.RFC3339Nano) {
 							t.Errorf("Basis = %q, want start %v", c.Basis, start)
+						}
+						if want := timingFormatDuration(lc.wantLimit+time.Minute) + " passed"; !strings.Contains(c.Text, want) {
+							t.Errorf("Text = %q, want substring %q", c.Text, want)
 						}
 						if want := "limit " + timingFormatDuration(lc.wantLimit); !strings.Contains(c.Text, want) {
 							t.Errorf("Text = %q, want substring %q", c.Text, want)
@@ -1048,12 +1058,12 @@ func TestJudgeTimingDispatchIgnoresDependencyBlock(t *testing.T) {
 			t.Run(string(status), func(t *testing.T) {
 				t.Parallel()
 				f, unit, start := setup(t, status)
-				f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{ledger.StepStart: {{From: start}}}
+				f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{ledger.StepStart: {{From: start, To: start.Add(5 * time.Minute)}}}
 				f.in.Pendings[unit] = []ledger.Span{{From: start.Add(10 * time.Minute), To: start.Add(20 * time.Minute)}}
 				rule := timingTestFixed(status, ledger.KindUnit, timingTestNames(ledger.EventDispatched), 30*time.Minute, rules.RoleAssignee)
-				f.advance(40 * time.Minute)
+				f.advance(45 * time.Minute)
 				if got := timingTestRun(f, rule); len(got.Found) != 0 || len(got.Frozen) != 0 {
-					t.Fatalf("40m minus 10m pending = 30m exact: got %+v", got)
+					t.Fatalf("45m minus 5m block minus 10m pending = 30m exact: got %+v", got)
 				}
 				f.advance(time.Minute)
 				c := timingTestSingle(t, timingTestRun(f, rule))
