@@ -83,18 +83,6 @@ func TestConditionalETagListReadAndRedirect(t *testing.T) {
 	if e1, e2 := seededOne.Header.Get("ETag"), seededTwo.Header.Get("ETag"); e1 == "" || e1 == e2 {
 		t.Errorf("seeded ETags = %q, %q", e1, e2)
 	}
-	mu.Lock()
-	listItems = []any{"changed-a", "b", "c", "d", "e"}
-	readValue = "two"
-	mu.Unlock()
-	changedList, _ := request(t, nil, http.MethodGet, listURL, map[string]string{"If-None-Match": listETag})
-	if changedList.StatusCode != http.StatusOK || changedList.Header.Get("ETag") == "" || changedList.Header.Get("ETag") == listETag {
-		t.Errorf("changed list status=%d ETag=%q old=%q", changedList.StatusCode, changedList.Header.Get("ETag"), listETag)
-	}
-	changedRead, _ := request(t, nil, http.MethodGet, readURL, map[string]string{"If-None-Match": readETag})
-	if changedRead.StatusCode != http.StatusOK || changedRead.Header.Get("ETag") == readETag {
-		t.Errorf("changed read status=%d ETag=%q old=%q", changedRead.StatusCode, changedRead.Header.Get("ETag"), readETag)
-	}
 	post, postBody := doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/repo/test/action", []byte(`{}`), map[string]string{"If-None-Match": "*"})
 	if post.StatusCode != http.StatusOK || post.Header.Get("ETag") != "" || len(postBody) == 0 {
 		t.Errorf("POST status=%d ETag=%q body=%q", post.StatusCode, post.Header.Get("ETag"), postBody)

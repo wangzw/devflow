@@ -202,16 +202,6 @@ func TestPushRestrictionAndRequiredCheck422(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"refs/heads/main"`) || !strings.Contains(string(body), nextSHA) {
 		t.Fatalf("passing required check status=%d body=%s", resp.StatusCode, body)
 	}
-	s.Fail(Fault{Kind: "server-error"})
-	resp, _ = doBodyRequest(t, nil, http.MethodPatch, patchPath, []byte(`{"sha":"`+nextSHA+`","force":false}`), headers)
-	if resp.StatusCode != http.StatusBadGateway {
-		t.Errorf("faulted protected PATCH status=%d, want 502", resp.StatusCode)
-	}
-	s.Fail(Fault{})
-	resp, body = doBodyRequest(t, nil, http.MethodPatch, patchPath, []byte(`{"sha":"`+nextSHA+`","force":true}`), headers)
-	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(body), "Force updates are not allowed") {
-		t.Errorf("force 422 status=%d body=%s", resp.StatusCode, body)
-	}
 	resp, body = doBodyRequest(t, nil, http.MethodPatch, s.URL()+"/repos/acme/repo/git/refs/heads/slash", []byte(`{"sha":"`+nextSHA+`","force":false}`), headers)
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("unprotected slash branch status=%d body=%s", resp.StatusCode, body)

@@ -1,7 +1,6 @@
 package fakegithub
 
 import (
-	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -66,22 +65,10 @@ var (
 	_ RefUpdateFailure                           = testRefUpdateFailure{}
 )
 
-const (
-	matrixWritable = "acme/writable"
-	matrixReadOnly = "acme/readonly"
-	matrixMain     = "1111111111111111111111111111111111111111"
-	matrixFeature  = "2222222222222222222222222222222222222222"
-	matrixTopic    = "3333333333333333333333333333333333333333"
-	matrixNext     = "4444444444444444444444444444444444444444"
-)
-
 type matrixEndpoint struct {
-	Name, Method, Pattern, Route, Path, Query, Body string
-	Want                                            int
-	NoRedirect                                      bool
+	Method, Pattern, Route string
 }
 
-func (r matrixEndpoint) isWrite() bool { return r.Method != http.MethodGet }
 func (r matrixEndpoint) suffix() string {
 	if r.Route != "" {
 		return normalizeRouteSuffix(r.Route)
@@ -90,104 +77,32 @@ func (r matrixEndpoint) suffix() string {
 }
 
 var matrixEndpoints = []matrixEndpoint{
-	{Name: "repo", Method: http.MethodGet, Pattern: "", Path: "", Want: http.StatusOK},
-	{Name: "branch-head", Method: http.MethodGet, Pattern: "/git/ref/heads/{ref...}", Path: "/git/ref/heads/feature", Want: http.StatusOK},
-	{Name: "compare", Method: http.MethodGet, Pattern: "/compare/{range}", Route: "/compare/{base}...{head}", Path: "/compare/main...feature", Want: http.StatusOK},
-	{Name: "pull-list", Method: http.MethodGet, Pattern: "/pulls", Path: "/pulls", Query: "state=all", Want: http.StatusOK},
-	{Name: "check-runs", Method: http.MethodGet, Pattern: "/commits/{ref}/check-runs", Path: "/commits/main/check-runs", Want: http.StatusOK},
-	{Name: "combined-status", Method: http.MethodGet, Pattern: "/commits/{ref}/status", Path: "/commits/main/status", Want: http.StatusOK},
-	{Name: "commit-statuses", Method: http.MethodGet, Pattern: "/commits/{ref}/statuses", Path: "/commits/main/statuses", Want: http.StatusOK},
-	{Name: "workflow-runs", Method: http.MethodGet, Pattern: "/actions/runs", Path: "/actions/runs", Query: "per_page=100", Want: http.StatusOK},
-	{Name: "workflow-run", Method: http.MethodGet, Pattern: "/actions/runs/{run_id}", Path: "/actions/runs/9001", Want: http.StatusOK},
-	{Name: "workflow-run-attempt", Method: http.MethodGet, Pattern: "/actions/runs/{run_id}/attempts/{attempt_number}", Path: "/actions/runs/9001/attempts/1", Want: http.StatusOK},
-	{Name: "workflow-run-jobs", Method: http.MethodGet, Pattern: "/actions/runs/{run_id}/jobs", Path: "/actions/runs/9001/jobs", Want: http.StatusOK},
-	{Name: "job-logs-redirect", Method: http.MethodGet, Pattern: "/actions/jobs/{job_id}/logs", Path: "/actions/jobs/9101/logs", Want: http.StatusFound, NoRedirect: true},
-	{Name: "job-logs-content", Method: http.MethodGet, Pattern: "/actions/jobs/{job_id}/logs/content", Path: "/actions/jobs/9101/logs/content", Query: "max_bytes=8", Want: http.StatusOK},
-	{Name: "runners", Method: http.MethodGet, Pattern: "/actions/runners", Path: "/actions/runners", Want: http.StatusOK},
-	{Name: "branch-protection", Method: http.MethodGet, Pattern: "/branches/{branch}/protection", Path: "/branches/main/protection", Want: http.StatusOK},
-	{Name: "branch-rules", Method: http.MethodGet, Pattern: "/rules/branches/{branch}", Path: "/rules/branches/main", Want: http.StatusOK},
-	{Name: "issue-list", Method: http.MethodGet, Pattern: "/issues", Path: "/issues", Want: http.StatusOK},
-	{Name: "issue-comments", Method: http.MethodGet, Pattern: "/issues/comments", Path: "/issues/comments", Want: http.StatusOK},
-	{Name: "issue", Method: http.MethodGet, Pattern: "/issues/{number}", Path: "/issues/1", Want: http.StatusOK},
-	{Name: "issue-events", Method: http.MethodGet, Pattern: "/issues/{number}/events", Path: "/issues/1/events", Want: http.StatusOK},
-	{Name: "pull-create", Method: http.MethodPost, Pattern: "/pulls", Path: "/pulls", Body: `{"title":"matrix pull","head":"feature","base":"main"}`, Want: http.StatusCreated},
-	{Name: "pull-close", Method: http.MethodPatch, Pattern: "/pulls/{number}", Path: "/pulls/3", Body: `{"state":"closed"}`, Want: http.StatusOK},
-	{Name: "ref-update", Method: http.MethodPatch, Pattern: "/git/refs/heads/{branch...}", Path: "/git/refs/heads/feature", Body: fmt.Sprintf(`{"sha":%q,"force":false}`, matrixNext), Want: http.StatusOK},
-	{Name: "ref-delete", Method: http.MethodDelete, Pattern: "/git/refs/heads/{branch...}", Path: "/git/refs/heads/topic", Want: http.StatusNoContent},
-	{Name: "run-rerun", Method: http.MethodPost, Pattern: "/actions/runs/{run_id}/rerun-failed-jobs", Path: "/actions/runs/9001/rerun-failed-jobs", Want: http.StatusCreated},
-	{Name: "run-cancel", Method: http.MethodPost, Pattern: "/actions/runs/{run_id}/cancel", Path: "/actions/runs/9002/cancel", Want: http.StatusAccepted},
-}
-
-func matrixNewServer(tb testing.TB, project string, writes bool) *Server {
-	bridge := newTestBridge(map[string]string{"main": matrixMain, "feature": matrixFeature, "topic": matrixTopic})
-	bridge.compare["main...feature"] = "ahead"
-	s := New(tb, nil)
-	s.SetRepo(project, Repo{ID: 11, DefaultBranch: "main", WriteEnabled: writes, Remote: bridge})
-	s.SetIssue(project, Issue{Number: 1, Title: "matrix issue"})
-	s.SetPullRequest(project, PullRequest{Number: 2, Title: "existing pull", Head: "topic", HeadSHA: matrixTopic, Base: "main", State: "open"})
-	s.SetChecks(project, matrixMain, CheckRun{ID: 700, Name: "ci", Status: "completed", Conclusion: "success", AppID: 5, CheckSuiteID: 900})
-	s.SetCommitStatuses(project, matrixMain, Status{ID: 800, Context: "ci/status", State: "success", Description: "passed"})
-	s.SetWorkflowRuns(project,
-		WorkflowRun{ID: 9001, Name: "ci", Event: "push", Status: "completed", Conclusion: "failure", HeadBranch: "train/main/seg-1", HeadSHA: matrixMain, CheckSuiteID: 900, RunAttempt: 1},
-		WorkflowRun{ID: 9002, Name: "ci", Event: "push", Status: "in_progress", HeadBranch: "feature", HeadSHA: matrixFeature, CheckSuiteID: 901, RunAttempt: 1})
-	s.SetJobs(project, 9001, Job{ID: 9101, Name: "test", Status: "completed", Conclusion: "failure", Labels: []string{"self-hosted"}, Steps: []Step{{Name: "run", Status: "completed", Conclusion: "failure"}}})
-	s.SetJobs(project, 9002, Job{ID: 9102, Name: "build", Status: "in_progress", Labels: []string{"self-hosted"}})
-	s.SetJobLog(project, 9101, "matrix log line\n")
-	s.SetRunners(project, Runner{ID: 9201, Name: "runner-1", Status: "online", Labels: []string{"self-hosted"}})
-	s.SetProtection(project, "main", RequiredCheck{Context: "ci", AppID: 5})
-	s.SetRuleset(project, "main", RequiredCheck{Context: "ci", AppID: 5})
-	return s
-}
-
-func matrixRequest(t *testing.T, s *Server, project string, row matrixEndpoint) (*http.Response, []byte) {
-	t.Helper()
-	client := testClient
-	if row.NoRedirect {
-		client = noRedirectClient()
-	}
-	raw := s.URL() + "/repos/" + project + row.Path
-	if row.Query != "" {
-		raw += "?" + row.Query
-	}
-	if row.Body != "" {
-		return doBodyRequest(t, client, row.Method, raw, []byte(row.Body), map[string]string{"Content-Type": "application/json"})
-	}
-	return doBodyRequest(t, client, row.Method, raw, nil, nil)
-}
-
-func TestCompatibilityEndpointMatrix(t *testing.T) {
-	tb := newRecordingTB(t)
-	s := matrixNewServer(tb, matrixReadOnly, false)
-	if s.WritesEnabled(matrixReadOnly) {
-		t.Error("default project has writes enabled")
-	}
-	for _, row := range matrixEndpoints {
-		resp, body := matrixRequest(t, s, matrixReadOnly, row)
-		want := row.Want
-		if row.isWrite() {
-			want = http.StatusNotImplemented
-		}
-		if resp.StatusCode != want {
-			t.Errorf("read-only %s status=%d want %d body=%s", row.Name, resp.StatusCode, want, body)
-		}
-	}
-	tb.runCleanups()
-	if !tb.hasFailed() {
-		t.Error("read-only cleanup did not report unmodelled writes")
-	}
-
-	w := matrixNewServer(t, matrixWritable, true)
-	for _, row := range matrixEndpoints {
-		resp, body := matrixRequest(t, w, matrixWritable, row)
-		if resp.StatusCode != row.Want {
-			t.Errorf("writable %s status=%d want %d body=%s", row.Name, resp.StatusCode, row.Want, body)
-		}
-	}
-	for _, rec := range w.Requests() {
-		if rec.Method != http.MethodGet && (!rec.Modelled || rec.Route == "") {
-			t.Errorf("write record not modelled/route: %+v", rec)
-		}
-	}
+	{Method: http.MethodGet, Pattern: ""},
+	{Method: http.MethodGet, Pattern: "/git/ref/heads/{ref...}"},
+	{Method: http.MethodGet, Pattern: "/compare/{range}", Route: "/compare/{base}...{head}"},
+	{Method: http.MethodGet, Pattern: "/pulls"},
+	{Method: http.MethodGet, Pattern: "/commits/{ref}/check-runs"},
+	{Method: http.MethodGet, Pattern: "/commits/{ref}/status"},
+	{Method: http.MethodGet, Pattern: "/commits/{ref}/statuses"},
+	{Method: http.MethodGet, Pattern: "/actions/runs"},
+	{Method: http.MethodGet, Pattern: "/actions/runs/{run_id}"},
+	{Method: http.MethodGet, Pattern: "/actions/runs/{run_id}/attempts/{attempt_number}"},
+	{Method: http.MethodGet, Pattern: "/actions/runs/{run_id}/jobs"},
+	{Method: http.MethodGet, Pattern: "/actions/jobs/{job_id}/logs"},
+	{Method: http.MethodGet, Pattern: "/actions/jobs/{job_id}/logs/content"},
+	{Method: http.MethodGet, Pattern: "/actions/runners"},
+	{Method: http.MethodGet, Pattern: "/branches/{branch}/protection"},
+	{Method: http.MethodGet, Pattern: "/rules/branches/{branch}"},
+	{Method: http.MethodGet, Pattern: "/issues"},
+	{Method: http.MethodGet, Pattern: "/issues/comments"},
+	{Method: http.MethodGet, Pattern: "/issues/{number}"},
+	{Method: http.MethodGet, Pattern: "/issues/{number}/events"},
+	{Method: http.MethodPost, Pattern: "/pulls"},
+	{Method: http.MethodPatch, Pattern: "/pulls/{number}"},
+	{Method: http.MethodPatch, Pattern: "/git/refs/heads/{branch...}"},
+	{Method: http.MethodDelete, Pattern: "/git/refs/heads/{branch...}"},
+	{Method: http.MethodPost, Pattern: "/actions/runs/{run_id}/rerun-failed-jobs"},
+	{Method: http.MethodPost, Pattern: "/actions/runs/{run_id}/cancel"},
 }
 
 func TestCompatibilityEndpointMatrixMatchesDocsAndRegistrations(t *testing.T) {

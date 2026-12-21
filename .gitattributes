@@ -1,3 +1,4 @@
 internal/testkit/evals/scenarios/*.go devflow-test
+internal/testkit/fakegithub/*.go devflow-test
 internal/train/openapi/train.json linguist-generated=true
 internal/train/mcp/tools.json linguist-generated=true
