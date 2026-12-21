@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +30,10 @@ func servePage(t *testing.T, api http.Handler) string {
 		}
 		switch c.Request.URL.Path {
 		case "/api/v1/dashboard", "/api/v1/replay", "/api/v1/replay/telemetry":
+			api.ServeHTTP(c.Writer, c.Request)
+			return
+		}
+		if strings.HasPrefix(c.Request.URL.Path, observePathPrefix) {
 			api.ServeHTTP(c.Writer, c.Request)
 			return
 		}

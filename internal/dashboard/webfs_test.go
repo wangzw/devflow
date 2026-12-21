@@ -126,7 +126,7 @@ func TestWebFSRootHasIndex(t *testing.T) {
 }
 
 // TestWebFSIndexStructure checks the page language, title, status element,
-// project navigation, the overview navigation, the seven homepage sections in
+// project navigation, the overview navigation, the eight homepage sections in
 // display order and the four collapsible section headings.
 func TestWebFSIndexStructure(t *testing.T) {
 	index := readIndex(t)
@@ -175,7 +175,7 @@ func TestWebFSIndexStructure(t *testing.T) {
 			}
 		}
 	}
-	wantSections := []string{"needs", "anomalies", "tasks", "units", "sessions", "decisions", "stats"}
+	wantSections := []string{"needs", "anomalies", "tasks", "units", "trains", "sessions", "decisions", "stats"}
 	if !slices.Equal(sections, wantSections) {
 		t.Errorf("section ids = %v, want %v", sections, wantSections)
 	}
@@ -317,14 +317,15 @@ func TestWebFSIndexSectionHeadings(t *testing.T) {
 	index := readIndex(t)
 	root := parseHTMLDocument(t, index)
 	sections := root.findTag("section")
-	if len(sections) != 7 {
-		t.Fatalf("found %d sections, want 7", len(sections))
+	if len(sections) != 8 {
+		t.Fatalf("found %d sections, want 8", len(sections))
 	}
 	wantHeadings := map[string]string{
 		"needs":     "Needs you",
 		"anomalies": "Agent anomalies",
 		"tasks":     "Tasks",
 		"units":     "Units",
+		"trains":    "Trains",
 		"sessions":  "Sessions",
 		"decisions": "Decisions",
 		"stats":     "Statistics",
@@ -1230,7 +1231,7 @@ func TestWebFSServePage(t *testing.T) {
 		}
 	}
 
-	for _, asset := range []string{"/replay/app.js", "/replay/style.css"} {
+	for _, asset := range []string{"/app.js", "/render.js", "/trend.js", "/trains.js", "/style.css", "/replay/app.js", "/replay/style.css"} {
 		resp, _ = get(t, http.MethodGet, asset)
 		if resp.StatusCode != http.StatusOK {
 			t.Errorf("GET %s status = %d, want 200", asset, resp.StatusCode)

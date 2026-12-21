@@ -1611,7 +1611,7 @@ func TestRenderKeepsJSONOrder(t *testing.T) {
 	check("Sessions", "#sessions [data-name]", "name", []string{"zeta", "alpha", "mike"})
 
 	gotSections := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll("main section")).map(el => el.id)`)
-	wantSections := []string{"needs", "anomalies", "tasks", "units", "sessions", "decisions", "stats"}
+	wantSections := []string{"needs", "anomalies", "tasks", "units", "trains", "sessions", "decisions", "stats"}
 	if !slices.Equal(gotSections, wantSections) {
 		t.Errorf("section order = %v, want %v", gotSections, wantSections)
 	}
@@ -2040,8 +2040,8 @@ func TestRenderSectionHeadings(t *testing.T) {
 		t.Fatal("collapsible sections should start collapsed with empty counts")
 	}
 	wantHeadings := indexHeadings(t)
-	if len(wantHeadings) != 7 {
-		t.Fatalf("index.html has %d headings, want 7", len(wantHeadings))
+	if len(wantHeadings) != 8 {
+		t.Fatalf("index.html has %d headings, want 8", len(wantHeadings))
 	}
 	check := func(sampleName string, counts map[string]string) {
 		t.Helper()
@@ -2059,8 +2059,8 @@ func TestRenderSectionHeadings(t *testing.T) {
 				content: section.textContent,
 			};
 		})`)
-		if len(states) != 7 {
-			t.Errorf("%s: section count = %d, want 7", sampleName, len(states))
+		if len(states) != 8 {
+			t.Errorf("%s: section count = %d, want 8", sampleName, len(states))
 		}
 		for _, state := range states {
 			want, ok := wantHeadings[state.Labelled]

@@ -397,7 +397,7 @@ func readHomepageUnitCard(t *testing.T, ctx context.Context, selector string) ho
 }
 
 // TestHomepageIntegrationWalkthrough exercises the whole served page with
-// walkthrough.json under an overridden browser time zone, covering all seven
+// walkthrough.json under an overridden browser time zone, covering all eight
 // sections, task and board controls, lower sections, links/favicon, CSP and
 // layout, plus 5-second refresh preservation across open controls and focus.
 func TestHomepageIntegrationWalkthrough(t *testing.T) {
@@ -423,8 +423,8 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 		t.Fatalf("overview before first render = %+v, want hidden with no items", beforeOverview)
 	}
 	beforeFirst := appSectionStates(t, ctx)
-	if len(beforeFirst) != 7 {
-		t.Fatalf("sections before first render = %d, want 7", len(beforeFirst))
+	if len(beforeFirst) != 8 {
+		t.Fatalf("sections before first render = %d, want 8", len(beforeFirst))
 	}
 	for _, state := range beforeFirst {
 		wantLabel, collapsible := collapsibleLabels[state.ID]
@@ -666,7 +666,7 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 		}
 	}
 
-	for _, id := range []string{"needs", "anomalies", "tasks", "units", "sessions", "decisions", "stats"} {
+	for _, id := range []string{"needs", "anomalies", "tasks", "units", "trains", "sessions", "decisions", "stats"} {
 		bodyText := strings.TrimSpace(queryText(t, ctx, "#"+id+" [data-section-body]"))
 		if bodyText == "" {
 			t.Errorf("section %s is empty", id)
@@ -683,8 +683,8 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	if n := countNodes(t, ctx, "#units article.unit-card"); n != 7 {
 		t.Errorf("unit cards = %d, want 7", n)
 	}
-	if n := countNodes(t, ctx, "main > section > h2"); n != 7 {
-		t.Errorf("section headings = %d, want 7", n)
+	if n := countNodes(t, ctx, "main > section > h2"); n != 8 {
+		t.Errorf("section headings = %d, want 8", n)
 	}
 	if n := countNodes(t, ctx, "#needs .waiting-item"); n != 1 {
 		t.Errorf("waiting cards = %d, want 1", n)
@@ -3158,7 +3158,7 @@ func TestHomepageIntegrationIncompleteModuleRecovery(t *testing.T) {
 	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
 		expandSection(t, ctx, id)
 	}
-	for _, id := range []string{"needs", "anomalies", "tasks", "units", "sessions", "decisions", "stats"} {
+	for _, id := range []string{"needs", "anomalies", "tasks", "units", "trains", "sessions", "decisions", "stats"} {
 		if got := strings.TrimSpace(queryText(t, ctx, "#"+id+" [data-section-body]")); got == "" {
 			t.Errorf("section %s did not recover after incomplete state", id)
 		}
@@ -3581,9 +3581,11 @@ func TestHomepageIntegrationRefreshPreservesInteractiveState(t *testing.T) {
 			},
 		},
 		{
-			name:     "project link",
+			name: "project link",
+			// Adding a registered project also refreshes the trains panel
+			// groups, while the other dashboard sections stay untouched.
 			selector: `nav#projects a[href="/?project=example%2Fapp"]`,
-			sections: nil,
+			sections: []string{"trains"},
 			waitExpr: `document.querySelectorAll("nav#projects a").length === 4 && Array.from(document.querySelectorAll("nav#projects a")).some((a) => (a.textContent || "").trim() === "example/extra")`,
 			mutate: func(doc map[string]any) {
 				doc["projects"] = append(doc["projects"].([]any), "example/extra")
