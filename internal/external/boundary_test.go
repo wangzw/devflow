@@ -127,6 +127,17 @@ func TestBoundaryErrorMapping(t *testing.T) {
 			wantRestStatus: http.StatusGone,
 		},
 		{
+			name:           "legacy status 404 with github kind",
+			ctx:            context.Background(),
+			err:            &rest.Error{Kind: rest.GitHub, Status: http.StatusNotFound, Message: "Not Found"},
+			path:           rawPath,
+			wantCode:       apperr.ExternalUnavailable,
+			wantDetail:     "the requested content does not exist on GitHub: reading /repos/o/r returned HTTP 404: Not Found",
+			wantRestErr:    true,
+			wantRestKind:   rest.GitHub,
+			wantRestStatus: http.StatusNotFound,
+		},
+		{
 			name:           "conflict 409 compatibility",
 			ctx:            context.Background(),
 			err:            &rest.Error{Kind: rest.Conflict, Status: http.StatusConflict, Message: "Conflict"},
@@ -135,6 +146,17 @@ func TestBoundaryErrorMapping(t *testing.T) {
 			wantDetail:     "the requested content does not exist on GitHub: reading /repos/o/r returned HTTP 409: Conflict",
 			wantRestErr:    true,
 			wantRestKind:   rest.Conflict,
+			wantRestStatus: http.StatusConflict,
+		},
+		{
+			name:           "legacy status 409 with github kind",
+			ctx:            context.Background(),
+			err:            &rest.Error{Kind: rest.GitHub, Status: http.StatusConflict, Message: "Conflict"},
+			path:           rawPath,
+			wantCode:       apperr.ExternalUnavailable,
+			wantDetail:     "the requested content does not exist on GitHub: reading /repos/o/r returned HTTP 409: Conflict",
+			wantRestErr:    true,
+			wantRestKind:   rest.GitHub,
 			wantRestStatus: http.StatusConflict,
 		},
 		{
@@ -330,6 +352,24 @@ func TestBoundaryErrorMapping(t *testing.T) {
 			wantCause:     customCause,
 		},
 		{
+			name:          "caller ended read prefix",
+			ctx:           context.Background(),
+			err:           fmt.Errorf("caller ended while reading %s: %w", path, customCause),
+			path:          rawPath,
+			wantUnchanged: true,
+			wantNoAppErr:  true,
+			wantCause:     customCause,
+		},
+		{
+			name:          "caller ended credential prefix",
+			ctx:           context.Background(),
+			err:           fmt.Errorf("%s: %w", githubCallerEndedCredentialPrefix, customCause),
+			path:          rawPath,
+			wantUnchanged: true,
+			wantNoAppErr:  true,
+			wantCause:     customCause,
+		},
+		{
 			name:          "context canceled",
 			ctx:           context.Background(),
 			err:           contextCanceled,
@@ -338,6 +378,15 @@ func TestBoundaryErrorMapping(t *testing.T) {
 			wantNoAppErr:  true,
 			wantCause:     context.Canceled,
 		},
+		{
+			name:          "context deadline exceeded",
+			ctx:           context.Background(),
+			err:           fmt.Errorf("wrapped: %w", context.DeadlineExceeded),
+			path:          rawPath,
+			wantUnchanged: true,
+			wantNoAppErr:  true,
+			wantCause:     context.DeadlineExceeded,
+		},
 	}
 
 	for _, tc := range cases {
@@ -345,6 +394,18 @@ func TestBoundaryErrorMapping(t *testing.T) {
 			t.Parallel()
 
 			got := githubBoundaryError(tc.ctx, tc.err, tc.path, tc.now)
+			checkText := func(err error) {
+				t.Helper()
+				if err == nil {
+					t.Fatal("error = nil")
+				}
+				if strings.Contains(err.Error(), "raw-secret") {
+					t.Errorf("error %q contains query secret", err)
+				}
+				if strings.Contains(err.Error(), "urn:merge-train") {
+					t.Errorf("error %q contains a legacy URN", err)
+				}
+			}
 			if tc.wantUnchanged {
 				if !errors.Is(got, tc.err) {
 					t.Fatalf("error = %v, want unchanged %v", got, tc.err)
@@ -359,52 +420,324 @@ func TestBoundaryErrorMapping(t *testing.T) {
 				if tc.wantCause != nil && !errors.Is(got, tc.wantCause) {
 					t.Fatalf("error %v does not preserve cause %v", got, tc.wantCause)
 				}
-				return
+				if fmt.Sprintf("%T", got) == "*apperr.Error" && tc.wantNoAppErr {
+					t.Fatalf("unchanged error %T = %v, want no apperr.Error", got, got)
+				}
+				checkText(got)
+			} else {
+				code, ok := apperr.CodeOf(got)
+				if !ok || code != tc.wantCode {
+					t.Fatalf("code = %q, %v; want %q (error %v)", code, ok, tc.wantCode, got)
+				}
+				var appErr *apperr.Error
+				if !errors.As(got, &appErr) || appErr == nil {
+					t.Fatalf("error %T = %v, want *apperr.Error", got, got)
+				}
+				if gotType := fmt.Sprintf("%T", got); gotType != "*apperr.Error" {
+					t.Errorf("error type = %s, want direct *apperr.Error", gotType)
+				}
+				if appErr.Detail != tc.wantDetail {
+					t.Errorf("detail = %q, want %q", appErr.Detail, tc.wantDetail)
+				}
+				if strings.Contains(appErr.Detail, "raw-secret") {
+					t.Errorf("detail %q contains query secret", appErr.Detail)
+				}
+				if tc.wantDetailCount != "" && strings.Count(appErr.Detail, tc.wantDetailCount) != 1 {
+					t.Errorf("detail %q has %q %d times, want once", appErr.Detail, tc.wantDetailCount, strings.Count(appErr.Detail, tc.wantDetailCount))
+				}
+				problem := apperr.Problem(got)
+				if want := apperr.ProblemTypePrefix + string(tc.wantCode); problem.Type != want {
+					t.Errorf("problem type = %q, want %q", problem.Type, want)
+				}
+				if !strings.HasPrefix(problem.Type, apperr.ProblemTypePrefix) || strings.Contains(problem.Type, "urn:merge-train") {
+					t.Errorf("problem type = %q does not use the devflow URN namespace", problem.Type)
+				}
+				if problem.Status != apperr.Status(tc.wantCode) {
+					t.Errorf("problem status = %d, want %d", problem.Status, apperr.Status(tc.wantCode))
+				}
+				if strings.Contains(problem.Detail, "raw-secret") {
+					t.Errorf("problem detail %q contains query secret", problem.Detail)
+				}
+				var restErr *rest.Error
+				if tc.wantRestErr {
+					if !errors.As(got, &restErr) || restErr == nil {
+						t.Fatalf("error %v does not preserve *rest.Error cause", got)
+					}
+					if restErr.Kind != tc.wantRestKind || restErr.Status != tc.wantRestStatus {
+						t.Errorf("rest error = kind %q status %d, want kind %q status %d", restErr.Kind, restErr.Status, tc.wantRestKind, tc.wantRestStatus)
+					}
+					if tc.wantRetryAfter != 0 && restErr.RetryAfter != tc.wantRetryAfter {
+						t.Errorf("RetryAfter = %s, want %s", restErr.RetryAfter, tc.wantRetryAfter)
+					}
+					if !tc.wantResetAt.IsZero() && !restErr.ResetAt.Equal(tc.wantResetAt) {
+						t.Errorf("ResetAt = %v, want %v", restErr.ResetAt, tc.wantResetAt)
+					}
+				} else if errors.As(got, &restErr) {
+					t.Errorf("error %v unexpectedly preserves *rest.Error %+v", got, restErr)
+				}
+				checkText(got)
 			}
 
-			code, ok := apperr.CodeOf(got)
-			if !ok || code != tc.wantCode {
-				t.Fatalf("code = %q, %v; want %q (error %v)", code, ok, tc.wantCode, got)
+			wantReadReason := got.Error()
+			var mappedAppErr *apperr.Error
+			if errors.As(got, &mappedAppErr) && mappedAppErr != nil && mappedAppErr.Detail != "" {
+				wantReadReason = mappedAppErr.Detail
 			}
-			var appErr *apperr.Error
-			if !errors.As(got, &appErr) || appErr == nil {
-				t.Fatalf("error %T = %v, want *apperr.Error", got, got)
+			readResult := readFailed("issue", got)
+			var readErr *readError
+			if !errors.As(readResult, &readErr) || readErr == nil {
+				t.Fatalf("readFailed error = %T, want *readError", readResult)
 			}
-			if appErr.Detail != tc.wantDetail {
-				t.Errorf("detail = %q, want %q", appErr.Detail, tc.wantDetail)
+			if readErr.What != "issue" || readErr.Reason != wantReadReason {
+				t.Errorf("readFailed = what %q reason %q, want issue %q", readErr.What, readErr.Reason, wantReadReason)
 			}
-			if strings.Contains(appErr.Detail, "raw-secret") {
-				t.Errorf("detail %q contains query secret", appErr.Detail)
+			if gotRead := readResult.Error(); gotRead != "cannot read issue: "+wantReadReason {
+				t.Errorf("readFailed error = %q, want %q", gotRead, "cannot read issue: "+wantReadReason)
 			}
-			if tc.wantDetailCount != "" && strings.Count(appErr.Detail, tc.wantDetailCount) != 1 {
-				t.Errorf("detail %q has %q %d times, want once", appErr.Detail, tc.wantDetailCount, strings.Count(appErr.Detail, tc.wantDetailCount))
+			if !errors.Is(readResult, got) {
+				t.Errorf("readFailed result does not unwrap to original error %v", got)
 			}
-			problem := apperr.Problem(got)
-			if want := apperr.ProblemTypePrefix + string(tc.wantCode); problem.Type != want {
-				t.Errorf("problem type = %q, want %q", problem.Type, want)
+			if tc.wantCause != nil && !errors.Is(readResult, tc.wantCause) {
+				t.Errorf("readFailed result does not preserve cause %v", tc.wantCause)
 			}
-			if strings.Contains(problem.Type, "urn:merge-train") {
-				t.Errorf("problem type = %q uses a legacy URN", problem.Type)
-			}
-			var restErr *rest.Error
-			if tc.wantRestErr {
-				if !errors.As(got, &restErr) || restErr == nil {
-					t.Fatalf("error %v does not preserve *rest.Error cause", got)
+			if code, ok := apperr.CodeOf(got); ok {
+				if gotCode, gotOK := apperr.CodeOf(readResult); !gotOK || gotCode != code {
+					t.Errorf("readFailed code = %q, %v; want %q", gotCode, gotOK, code)
 				}
-				if restErr.Kind != tc.wantRestKind || restErr.Status != tc.wantRestStatus {
-					t.Errorf("rest error = kind %q status %d, want kind %q status %d", restErr.Kind, restErr.Status, tc.wantRestKind, tc.wantRestStatus)
+			} else if code, ok := apperr.CodeOf(readResult); ok {
+				t.Errorf("readFailed code = %q, want none (original had none)", code)
+			}
+			if kind, ok := rest.KindOf(got); ok {
+				if gotKind, gotOK := rest.KindOf(readResult); !gotOK || gotKind != kind {
+					t.Errorf("readFailed rest kind = %q, %v; want %q", gotKind, gotOK, kind)
 				}
-				if tc.wantRetryAfter != 0 && restErr.RetryAfter != tc.wantRetryAfter {
-					t.Errorf("RetryAfter = %s, want %s", restErr.RetryAfter, tc.wantRetryAfter)
+			} else if kind, ok := rest.KindOf(readResult); ok {
+				t.Errorf("readFailed rest kind = %q, want none", kind)
+			}
+			checkText(readResult)
+		})
+	}
+}
+
+func TestBoundaryCredentialErrorMapping(t *testing.T) {
+	t.Parallel()
+
+	if got := githubCredentialBoundaryError(context.Background(), nil); got != nil {
+		t.Fatalf("githubCredentialBoundaryError(nil) = %v, want nil", got)
+	}
+	cause := errors.New("caller canceled token")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(cause)
+	cases := []struct {
+		name          string
+		ctx           context.Context
+		err           error
+		wantUnchanged bool
+		wantNoAppErr  bool
+		wantCause     error
+		wantDetail    string
+		wantText      string
+		wantRestAuth  bool
+	}{
+		{
+			name:          "caller ended credential prefix",
+			ctx:           context.Background(),
+			err:           fmt.Errorf("%s: %w", githubCallerEndedCredentialPrefix, cause),
+			wantUnchanged: true,
+			wantNoAppErr:  true,
+			wantCause:     cause,
+		},
+		{
+			name:         "canceled while acquiring",
+			ctx:          ctx,
+			err:          errors.New("other failure"),
+			wantNoAppErr: true,
+			wantCause:    cause,
+			wantText:     githubCallerEndedCredentialPrefix + ": " + cause.Error(),
+		},
+		{
+			name:         "auth failure redacts query",
+			ctx:          context.Background(),
+			err:          &rest.Error{Kind: rest.Auth, Message: "GitHub login problem: gh failed reading /login?access_token=raw-secret"},
+			wantDetail:   "GitHub login problem: gh failed reading /login",
+			wantRestAuth: true,
+		},
+		{
+			name:       "generic failure report",
+			ctx:        context.Background(),
+			err:        errors.New("gh failed at /login?access_token=raw-secret"),
+			wantDetail: "GitHub login problem: GitHub token unavailable",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := githubCredentialBoundaryError(tc.ctx, tc.err)
+			if got == nil {
+				t.Fatal("githubCredentialBoundaryError returned nil")
+			}
+			if tc.wantUnchanged {
+				if !errors.Is(got, tc.err) {
+					t.Fatalf("error = %v, want unchanged %v", got, tc.err)
 				}
-				if !tc.wantResetAt.IsZero() && !restErr.ResetAt.Equal(tc.wantResetAt) {
-					t.Errorf("ResetAt = %v, want %v", restErr.ResetAt, tc.wantResetAt)
+				if fmt.Sprintf("%T", got) == "*apperr.Error" {
+					t.Fatalf("unchanged error %T = %v, want no apperr.Error", got, got)
 				}
-			} else if errors.As(got, &restErr) {
-				t.Errorf("error %v unexpectedly preserves *rest.Error %+v", got, restErr)
+			}
+			if tc.wantNoAppErr {
+				if code, ok := apperr.CodeOf(got); ok {
+					t.Errorf("error %v has apperr code %q, want none", got, code)
+				}
+			} else {
+				code, ok := apperr.CodeOf(got)
+				if !ok || code != apperr.AuthError {
+					t.Fatalf("code = %q, %v; want auth-error (error %v)", code, ok, got)
+				}
+				var appErr *apperr.Error
+				if !errors.As(got, &appErr) || appErr == nil {
+					t.Fatalf("error %T = %v, want *apperr.Error", got, got)
+				}
+				if gotType := fmt.Sprintf("%T", got); gotType != "*apperr.Error" {
+					t.Errorf("error type = %s, want direct *apperr.Error", gotType)
+				}
+				if appErr.Detail != tc.wantDetail {
+					t.Errorf("detail = %q, want %q", appErr.Detail, tc.wantDetail)
+				}
+				problem := apperr.Problem(got)
+				if want := apperr.ProblemTypePrefix + string(apperr.AuthError); problem.Type != want {
+					t.Errorf("problem type = %q, want %q", problem.Type, want)
+				}
+				if problem.Status != apperr.Status(apperr.AuthError) {
+					t.Errorf("problem status = %d, want %d", problem.Status, apperr.Status(apperr.AuthError))
+				}
+				if strings.Contains(problem.Detail, "raw-secret") {
+					t.Errorf("problem detail %q contains query secret", problem.Detail)
+				}
+				if kind, ok := rest.KindOf(got); ok != tc.wantRestAuth || (tc.wantRestAuth && kind != rest.Auth) {
+					t.Errorf("rest kind = %q, %v; want auth %v", kind, ok, tc.wantRestAuth)
+				}
+			}
+			if tc.wantCause != nil && !errors.Is(got, tc.wantCause) {
+				t.Errorf("error %v does not preserve cause %v", got, tc.wantCause)
+			}
+			if tc.wantText != "" && got.Error() != tc.wantText {
+				t.Errorf("error = %q, want %q", got.Error(), tc.wantText)
 			}
 			if strings.Contains(got.Error(), "raw-secret") {
 				t.Errorf("error %q contains query secret", got)
+			}
+			if strings.Contains(got.Error(), "urn:merge-train") {
+				t.Errorf("error %q contains a legacy URN", got)
+			}
+		})
+	}
+}
+
+func TestBoundaryAuthenticateErrorMapping(t *testing.T) {
+	t.Parallel()
+
+	if got := githubAuthenticateError(context.Background(), nil); got != nil {
+		t.Fatalf("githubAuthenticateError(nil) = %v, want nil", got)
+	}
+	cause := errors.New("caller canceled authenticate")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(cause)
+	alreadyMapped := apperr.New(apperr.InvalidArgument, "already mapped")
+	cases := []struct {
+		name          string
+		ctx           context.Context
+		err           error
+		wantUnchanged bool
+		wantCause     error
+		wantCode      apperr.Code
+		wantDetail    string
+		wantRestAuth  bool
+	}{
+		{
+			name:          "caller ended",
+			ctx:           ctx,
+			err:           fmt.Errorf("caller ended before GitHub login credentials were obtained: %w", cause),
+			wantUnchanged: true,
+			wantCause:     cause,
+			wantCode:      "",
+		},
+		{
+			name:          "already mapped apperr",
+			ctx:           context.Background(),
+			err:           alreadyMapped,
+			wantUnchanged: true,
+			wantCode:      apperr.InvalidArgument,
+		},
+		{
+			name:         "auth failure redacts query",
+			ctx:          context.Background(),
+			err:          &rest.Error{Kind: rest.Auth, Status: http.StatusUnauthorized, Message: "Bad credentials at /login?access_token=raw-secret"},
+			wantCode:     apperr.ExternalUnavailable,
+			wantDetail:   "GitHub login problem: Bad credentials at /login",
+			wantRestAuth: true,
+		},
+		{
+			name:       "plain failure",
+			ctx:        context.Background(),
+			err:        errors.New("boom"),
+			wantCode:   apperr.ExternalUnavailable,
+			wantDetail: "boom",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := githubAuthenticateError(tc.ctx, tc.err)
+			if got == nil {
+				t.Fatal("githubAuthenticateError returned nil")
+			}
+			if tc.wantUnchanged {
+				if !errors.Is(got, tc.err) {
+					t.Fatalf("error = %v, want unchanged %v", got, tc.err)
+				}
+				if tc.wantCode == "" {
+					if code, ok := apperr.CodeOf(got); ok {
+						t.Errorf("error %v has apperr code %q, want none", got, code)
+					}
+				} else if code, ok := apperr.CodeOf(got); !ok || code != tc.wantCode {
+					t.Errorf("code = %q, %v; want %q", code, ok, tc.wantCode)
+				}
+			} else {
+				code, ok := apperr.CodeOf(got)
+				if !ok || code != tc.wantCode {
+					t.Fatalf("code = %q, %v; want %q (error %v)", code, ok, tc.wantCode, got)
+				}
+				var appErr *apperr.Error
+				if !errors.As(got, &appErr) || appErr == nil {
+					t.Fatalf("error %T = %v, want *apperr.Error", got, got)
+				}
+				if gotType := fmt.Sprintf("%T", got); gotType != "*apperr.Error" {
+					t.Errorf("error type = %s, want direct *apperr.Error", gotType)
+				}
+				if appErr.Detail != tc.wantDetail {
+					t.Errorf("detail = %q, want %q", appErr.Detail, tc.wantDetail)
+				}
+				problem := apperr.Problem(got)
+				if want := apperr.ProblemTypePrefix + string(tc.wantCode); problem.Type != want {
+					t.Errorf("problem type = %q, want %q", problem.Type, want)
+				}
+				if problem.Status != apperr.Status(tc.wantCode) {
+					t.Errorf("problem status = %d, want %d", problem.Status, apperr.Status(tc.wantCode))
+				}
+				if kind, ok := rest.KindOf(got); ok != tc.wantRestAuth || (tc.wantRestAuth && kind != rest.Auth) {
+					t.Errorf("rest kind = %q, %v; want auth %v", kind, ok, tc.wantRestAuth)
+				}
+			}
+			if tc.wantCause != nil && !errors.Is(got, tc.wantCause) {
+				t.Errorf("error %v does not preserve cause %v", got, tc.wantCause)
+			}
+			if strings.Contains(got.Error(), "raw-secret") {
+				t.Errorf("error %q contains query secret", got)
+			}
+			if strings.Contains(got.Error(), "urn:merge-train") {
+				t.Errorf("error %q contains a legacy URN", got)
 			}
 		})
 	}
