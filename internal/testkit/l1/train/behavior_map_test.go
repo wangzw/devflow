@@ -1,0 +1,266 @@
+package l1train
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"strings"
+	"testing"
+)
+
+// behaviorEntry records one train L1 behavior mapped for unit 3.15. Tests
+// lists the Go test names in this package that cover the behavior; PRD lists
+// requirement references using the reference feature PRD identifiers
+// (REQ-queue-*, REQ-checking-*, REQ-landing-*, REQ-targets-*,
+// REQ-observability-*, existing devflow REQ-operations-*, and
+// ref-prd-operations: for train-specific operations requirements that unit
+// 3.14 renumbers to REQ-train-operations-*).
+type behaviorEntry struct {
+	ID        string
+	WI        int
+	Tests     []string
+	PRD       []string
+	Reference string
+	Notes     string
+}
+
+// t3Absorption records ownership of the T3-marked reference cases listed in
+// task-3-gap-checklist.md. Owner is this unit ("3.7"), another Task 3 unit
+// ("3.8", "3.9", "3.11"), or "existing" when current coverage already
+// satisfies the case without copying train-package git helpers.
+type t3Absorption struct {
+	Case        string
+	Reference   string
+	Owner       string
+	PlannedTest string
+	Notes       string
+}
+
+var behaviorMap = []behaviorEntry{}
+
+var t3Absorptions = []t3Absorption{
+	{
+		Case:        "unknown_landing_responses",
+		Reference:   "reference train unknown_landing_responses_test.go",
+		Owner:       "3.9",
+		PlannedTest: "TestUnknownLanding... in internal/testkit/l2/train",
+		Notes:       "unit-level urgent/cancel/pause unknown-landing responses are absorbed by the L2 behavioral suite (3.9 WI2) using SandboxRepo; not duplicated in L1",
+	},
+	{
+		Case:        "unknown_landing_real_git_subtests",
+		Reference:   "reference train unknown_landing_test.go TestTickAncestryPrefersLocalGitAndFallsBack and similar real-git subtests",
+		Owner:       "3.9",
+		PlannedTest: "TestUnknownLanding... in internal/testkit/l2/train",
+		Notes:       "non-repo cases already migrated by local dedupe U2/WI3; remaining real-git subtests are absorbed by 3.9 WI2 via SandboxRepo",
+	},
+	{
+		Case:        "git_test_context_deadline_and_background_pipe",
+		Reference:   "reference train git_test.go TestGitFetchReturnsOnContextDeadlineWithSSHChild and TestGitCommandIgnoresBackgroundChildHoldingPipe",
+		Owner:       "existing",
+		PlannedTest: "covered by internal/external/git runner_test.go and remote_test.go",
+		Notes:       "existing TestRunTimeout, TestRunWaitDelaySuccess, TestSSHHostCancelAndTimeout, TestSSHHostWaitDelaySuccess and fetch cancellation tests cover the child-pipe and deadline cases; no train-package git helper copied",
+	},
+	{
+		Case:        "git_test_submit_canceled_during_fetch",
+		Reference:   "reference train git_test.go TestSubmitCanceledDuringFetchDoesNotBlockActor",
+		Owner:       "3.9",
+		PlannedTest: "TestCancel... or TestCallerActions... in internal/testkit/l2/train",
+		Notes:       "caller cancellation during fetch and actor availability is absorbed by 3.9 WI4 alongside given-up action coverage",
+	},
+	{
+		Case:        "linear_fetch_local_and_rejections",
+		Reference:   "reference train linear_test.go fetch, local repo, non-descendant, merge-commit, urgent metadata and git-failure cases",
+		Owner:       "existing",
+		PlannedTest: "covered by internal/external/segment_test.go and internal/train/submit_test.go",
+		Notes:       "TestValidateSegmentLinearStates/FetchReadOnly/FetchFallback, TestSubmitValidateSegmentLinearStates and submit timeout tests already cover these; train-package git helpers are not copied",
+	},
+	{
+		Case:        "linear_hostile_git_config",
+		Reference:   "reference train linear_test.go TestLinearIgnoresHostileGitConfigAndEnvironment",
+		Owner:       "3.7",
+		PlannedTest: "TestLinearHostileGitConfig in this package",
+		Notes:       "existing internal/external/git tests isolate env and hostile diff/blame config, but linear submit under hostile user/system config and ambient GIT_DIR/GIT_WORK_TREE remains a missing real-git case added to this package",
+	},
+	{
+		Case:        "linear_git_failure_maps_github_error",
+		Reference:   "reference train linear_test.go TestLinearGitFailureReturnsGitHubError",
+		Owner:       "existing",
+		PlannedTest: "covered by internal/external/segment_test.go and internal/train/submit_test.go",
+		Notes:       "fetch failure and linear state mapping are covered at the external and train boundaries; no new L1 duplicate",
+	},
+	{
+		Case:        "integration_and_mcp_dispatch",
+		Reference:   "reference train integration_test.go and mcp_dispatch_test.go",
+		Owner:       "3.8",
+		PlannedTest: "L2 train contract/dispatch tests in internal/testkit/l2/train",
+		Notes:       "MCP dispatch and HTTP/MCP integration contract cases are absorbed by unit 3.8 per its plan",
+	},
+	{
+		Case:        "integration_l3_journeys",
+		Reference:   "reference train integration_test.go L3 journey flows",
+		Owner:       "3.11",
+		PlannedTest: "TestNormalJourney... in internal/host/l3",
+		Notes:       "remaining L3 journey flows from reference integration_test.go are absorbed by 3.11 L3 normal journeys; 3.8 owns the HTTP/MCP contract and dispatch portions",
+	},
+}
+
+// TestHelperBehaviorMap checks that the behavior identifiers are unique, name
+// Go tests in this package and carry PRD references, and that the T3-marked
+// reference case ownership is recorded.
+func TestHelperBehaviorMap(t *testing.T) {
+	definedTests := packageTestFunctions(t)
+	seen := make(map[string]struct{}, len(behaviorMap))
+	testNames := make(map[string]string, len(behaviorMap))
+	prdRefs := make(map[string]struct{})
+	for _, entry := range behaviorMap {
+		if strings.TrimSpace(entry.ID) == "" {
+			t.Error("behavior entry has empty ID")
+		}
+		if _, duplicate := seen[entry.ID]; duplicate {
+			t.Errorf("behavior ID %q is duplicated", entry.ID)
+		}
+		seen[entry.ID] = struct{}{}
+		if entry.WI < 1 || entry.WI > 7 {
+			t.Errorf("behavior %s WI = %d, want 1..7", entry.ID, entry.WI)
+		}
+		if len(entry.Tests) == 0 {
+			t.Errorf("behavior %s has no tests", entry.ID)
+		}
+		for _, name := range entry.Tests {
+			if !strings.HasPrefix(name, "Test") || strings.ContainsAny(name, " /\\") {
+				t.Errorf("behavior %s test name %q is not a Go test name", entry.ID, name)
+			}
+			if _, ok := definedTests[name]; !ok {
+				t.Errorf("behavior %s test %q is not defined in this package", entry.ID, name)
+			}
+			if previous, duplicate := testNames[name]; duplicate {
+				t.Errorf("test %s is mapped to both %s and %s", name, previous, entry.ID)
+			}
+			testNames[name] = entry.ID
+		}
+		if len(entry.PRD) == 0 {
+			t.Errorf("behavior %s has no PRD references", entry.ID)
+		}
+		for _, ref := range entry.PRD {
+			if !validPRDReference(ref) {
+				t.Errorf("behavior %s has malformed PRD reference %q", entry.ID, ref)
+			}
+			prdRefs[ref] = struct{}{}
+		}
+		if strings.TrimSpace(entry.Reference) == "" {
+			t.Errorf("behavior %s has no reference", entry.ID)
+		}
+	}
+	for _, want := range []string{} {
+		if _, ok := prdRefs[want]; !ok {
+			t.Errorf("behavior map lacks expected PRD reference %q", want)
+		}
+	}
+	for _, name := range []string{} {
+		if _, ok := testNames[name]; !ok {
+			t.Errorf("behavior map lacks expected test %q", name)
+		}
+	}
+}
+
+func packageTestFunctions(t *testing.T) map[string]struct{} {
+	t.Helper()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("reading package directory: %v", err)
+	}
+	fset := token.NewFileSet()
+	defined := make(map[string]struct{})
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, parseErr := parser.ParseFile(fset, name, nil, 0)
+		if parseErr != nil {
+			t.Fatalf("parsing %s: %v", name, parseErr)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+				continue
+			}
+			defined[fn.Name.Name] = struct{}{}
+		}
+	}
+	return defined
+}
+
+func validPRDReference(ref string) bool {
+	if strings.HasPrefix(ref, "ref-prd-operations:REQ-operations-") {
+		suffix := strings.TrimPrefix(ref, "ref-prd-operations:REQ-operations-")
+		return len(suffix) == 3 && allDigits(suffix)
+	}
+	for _, prefix := range []string{
+		"REQ-queue-",
+		"REQ-checking-",
+		"REQ-landing-",
+		"REQ-targets-",
+		"REQ-observability-",
+		"REQ-operations-",
+	} {
+		if suffix, ok := strings.CutPrefix(ref, prefix); ok {
+			return len(suffix) == 3 && allDigits(suffix)
+		}
+	}
+	return false
+}
+
+func allDigits(value string) bool {
+	if value == "" {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		if value[index] < '0' || value[index] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// TestHelperT3Absorption checks that every T3-marked reference item named by
+// unit 3.7 has an explicit owner and that ownership is one of this unit, a
+// later Task 3 unit, or verified existing coverage.
+func TestHelperT3Absorption(t *testing.T) {
+	required := []string{
+		"unknown_landing_responses",
+		"unknown_landing_real_git_subtests",
+		"git_test_context_deadline_and_background_pipe",
+		"git_test_submit_canceled_during_fetch",
+		"linear_fetch_local_and_rejections",
+		"linear_hostile_git_config",
+		"linear_git_failure_maps_github_error",
+		"integration_and_mcp_dispatch",
+		"integration_l3_journeys",
+	}
+	seenCase := make(map[string]struct{}, len(t3Absorptions))
+	for _, item := range t3Absorptions {
+		seenCase[item.Case] = struct{}{}
+		if strings.TrimSpace(item.Reference) == "" || strings.TrimSpace(item.PlannedTest) == "" || strings.TrimSpace(item.Notes) == "" {
+			t.Errorf("T3 absorption %s is missing reference, planned test or notes", item.Case)
+		}
+		switch item.Owner {
+		case "3.7", "3.8", "3.9", "3.11", "existing":
+		default:
+			t.Errorf("T3 absorption %s has unexpected owner %q", item.Case, item.Owner)
+		}
+	}
+	for _, want := range required {
+		if _, ok := seenCase[want]; !ok {
+			t.Errorf("T3 absorption list lacks %q", want)
+		}
+	}
+	for _, entry := range behaviorMap {
+		if entry.ID == "L1-linear-hostile-git-config" {
+			if len(entry.Tests) != 1 || entry.Tests[0] != "TestLinearHostileGitConfig" {
+				t.Errorf("linear hostile config behavior tests = %v, want TestLinearHostileGitConfig", entry.Tests)
+			}
+		}
+	}
+}
