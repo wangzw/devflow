@@ -48,8 +48,7 @@ func fakeClaudeTestToolsDemo(d Demo) {
 	from, text := d.Recv()
 	capture.Inputs = append(capture.Inputs, launchTestInput{From: from, Text: text})
 	toolOne := d.Tool("ledger.record", map[string]any{"kind": "unit"})
-	toolTwo := d.Tool("train.status", map[string]any{"target": "main"})
-	capture.Extra = map[string]any{"tool1": string(toolOne), "tool2": string(toolTwo)}
+	capture.Extra = map[string]any{"tool1": string(toolOne)}
 	launchTestWriteJSON(launchTestCaptureFile(info.Scenario), capture)
 	for {
 		from, text = d.Recv()
@@ -67,16 +66,8 @@ func fakeClaudeTestToolWrappingDemo(d Demo) {
 	from, text := d.Recv()
 	capture.Inputs = append(capture.Inputs, launchTestInput{From: from, Text: text})
 	d.Tool("ledger.record", map[string]any{"kind": "unit"})
-	d.Tool("train.submit", map[string]any{
-		"target":       "main",
-		"branch":       "train/main/20261217T000001",
-		"head":         "1111",
-		"base":         "2222",
-		"requested_by": "engineer-1",
-	})
-	d.Tool("train.retry", map[string]any{"id": 7, "requested_by": "engineer-1"})
-	d.Tool("train.retry", map[string]any{"id": 8, "body": map[string]any{"requested_by": "engineer-2"}})
-	d.Tool("train.status", map[string]any{"target": "main"})
+	d.Tool("ledger.show", map[string]any{"id": 7, "requested_by": "engineer-1"})
+	d.Tool("ledger.show", map[string]any{"id": 8, "body": map[string]any{"requested_by": "engineer-2"}})
 	capture.Extra = map[string]any{"done": true}
 	launchTestWriteJSON(launchTestCaptureFile(info.Scenario), capture)
 	for {
@@ -373,10 +364,8 @@ func TestFakeStreamOutputEmitsTimestamp(t *testing.T) {
 func TestFakeClaudeToolCalls(t *testing.T) {
 	t.Parallel()
 	devflowServer := startFakeClaudeTestMCPServer(t, "devflow", "ledger.record", `{"saved":true,"number":41}`, true)
-	trainServer := startFakeClaudeTestMCPServer(t, "merge-train", "train.status", `{"target_head":"abc123"}`, false)
 	fixture := launchTestNewFixture(t, "fake-tools")
 	fixture.opts.DevflowURL = devflowServer.server.URL
-	fixture.opts.TrainURL = trainServer.server.URL + "/mcp"
 
 	session, err := LaunchSession(fixture.opts, RoleEngineer, "engineer-1")
 	if err != nil {
@@ -391,9 +380,6 @@ func TestFakeClaudeToolCalls(t *testing.T) {
 	if got := fmt.Sprint(capture.Extra["tool1"]); !strings.Contains(got, `"saved":true`) || !strings.Contains(got, `"number":41`) {
 		t.Errorf("ledger.record response = %q", got)
 	}
-	if got := fmt.Sprint(capture.Extra["tool2"]); !strings.Contains(got, `"target_head":"abc123"`) {
-		t.Errorf("train.status response = %q", got)
-	}
 	if err := session.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -405,13 +391,6 @@ func TestFakeClaudeToolCalls(t *testing.T) {
 	}
 	if !bytes.Contains(devflowCalls[0].Args, []byte(`"kind":"unit"`)) {
 		t.Errorf("devflow arguments = %s", devflowCalls[0].Args)
-	}
-	trainCalls := trainServer.recordedCalls()
-	if len(trainCalls) != 1 || trainCalls[0].Name != "train.status" {
-		t.Fatalf("train calls = %+v", trainCalls)
-	}
-	if !bytes.Contains(trainCalls[0].Args, []byte(`"target":"main"`)) {
-		t.Errorf("train arguments = %s", trainCalls[0].Args)
 	}
 	sessionKey := capture.Env["DEVFLOW_SESSION"]
 	if sessionKey == "" {
@@ -427,18 +406,10 @@ func TestFakeClaudeToolCalls(t *testing.T) {
 	if !foundHeader {
 		t.Errorf("devflow MCP requests did not carry Devflow-Session %q: %q", sessionKey, devflowServer.headerValues("/mcp", "Devflow-Session"))
 	}
-	for _, value := range trainServer.headerValues("/mcp", "Devflow-Session") {
-		if value != "" {
-			t.Errorf("train MCP request carried unexpected Devflow-Session %q", value)
-		}
-	}
 
 	allText := launchTestLinesText(reader.snapshot())
 	if !strings.Contains(allText, `mcp__devflow__ledger_record`) {
 		t.Errorf("output stream lacks displayed devflow tool name:\n%s", allText)
-	}
-	if !strings.Contains(allText, `mcp__merge-train__train_status`) {
-		t.Errorf("output stream lacks displayed merge-train tool name:\n%s", allText)
 	}
 	actions, unrecognized := Extract(reader.snapshot())
 	if len(unrecognized) != 0 {
@@ -459,35 +430,24 @@ func TestFakeClaudeToolCalls(t *testing.T) {
 }
 
 // TestFakeClaudeToolBodyWrapping checks that fake claude emits and sends the
-// same body-wrapped arguments as real Claude Code, keeps top-level fields for
-// mixed schemas and annotates train calls from their stream input.
+// same body-wrapped arguments as real Claude Code and keeps top-level fields
+// for mixed schemas.
 func TestFakeClaudeToolBodyWrapping(t *testing.T) {
 	t.Parallel()
-	devflowServer := startFakeClaudeTestToolServer(t, "devflow", []fakeClaudeTestTool{{
-		Name:        "ledger.record",
-		InputSchema: json.RawMessage(`{"type":"object","required":["body"],"properties":{"body":{"type":"object","properties":{"kind":{"type":"string"}}}}}`),
-		Response:    `{"saved":true}`,
-	}}, true)
-	trainServer := startFakeClaudeTestToolServer(t, "merge-train", []fakeClaudeTestTool{
+	devflowServer := startFakeClaudeTestToolServer(t, "devflow", []fakeClaudeTestTool{
 		{
-			Name:        "train.submit",
-			InputSchema: json.RawMessage(`{"type":"object","required":["body"],"properties":{"body":{"type":"object","properties":{"target":{"type":"string"},"branch":{"type":"string"},"head":{"type":"string"},"base":{"type":"string"},"requested_by":{"type":"string"}}}}}`),
-			Response:    `{}`,
+			Name:        "ledger.record",
+			InputSchema: json.RawMessage(`{"type":"object","required":["body"],"properties":{"body":{"type":"object","properties":{"kind":{"type":"string"}}}}}`),
+			Response:    `{"saved":true}`,
 		},
 		{
-			Name:        "train.retry",
+			Name:        "ledger.show",
 			InputSchema: json.RawMessage(`{"type":"object","required":["id","body"],"properties":{"id":{"type":"integer"},"body":{"type":"object","properties":{"requested_by":{"type":"string"}}}}}`),
-			Response:    `{}`,
+			Response:    `{"shown":true}`,
 		},
-		{
-			Name:        "train.status",
-			InputSchema: json.RawMessage(`{"type":"object","properties":{"target":{"type":"string"}}}`),
-			Response:    `{"target_head":"abc"}`,
-		},
-	}, false)
+	}, true)
 	fixture := launchTestNewFixture(t, "fake-tool-wrap")
 	fixture.opts.DevflowURL = devflowServer.server.URL
-	fixture.opts.TrainURL = trainServer.server.URL + "/mcp"
 
 	session, err := LaunchSession(fixture.opts, RoleEngineer, "engineer-1")
 	if err != nil {
@@ -504,34 +464,24 @@ func TestFakeClaudeToolBodyWrapping(t *testing.T) {
 	reader.waitDone(t, 5*time.Second)
 
 	ledgerArgs := json.RawMessage(`{"body":{"kind":"unit"}}`)
-	submitArgs := json.RawMessage(`{"body":{"target":"main","branch":"train/main/20261217T000001","head":"1111","base":"2222","requested_by":"engineer-1"}}`)
-	retryFlatArgs := json.RawMessage(`{"id":7,"body":{"requested_by":"engineer-1"}}`)
-	retryExplicitArgs := json.RawMessage(`{"id":8,"body":{"requested_by":"engineer-2"}}`)
-	statusArgs := json.RawMessage(`{"target":"main"}`)
+	showFlatArgs := json.RawMessage(`{"id":7,"body":{"requested_by":"engineer-1"}}`)
+	showExplicitArgs := json.RawMessage(`{"id":8,"body":{"requested_by":"engineer-2"}}`)
 
 	devflowCalls := devflowServer.recordedCalls()
-	if len(devflowCalls) != 1 || devflowCalls[0].Name != "ledger.record" {
-		t.Fatalf("devflow calls = %+v", devflowCalls)
-	}
-	if !sameJSON(devflowCalls[0].Args, ledgerArgs) {
-		t.Errorf("devflow arguments = %s, want %s", devflowCalls[0].Args, ledgerArgs)
-	}
-	trainCalls := trainServer.recordedCalls()
-	wantTrain := []struct {
+	wantCalls := []struct {
 		name string
 		args json.RawMessage
 	}{
-		{name: "train.submit", args: submitArgs},
-		{name: "train.retry", args: retryFlatArgs},
-		{name: "train.retry", args: retryExplicitArgs},
-		{name: "train.status", args: statusArgs},
+		{name: "ledger.record", args: ledgerArgs},
+		{name: "ledger.show", args: showFlatArgs},
+		{name: "ledger.show", args: showExplicitArgs},
 	}
-	if len(trainCalls) != len(wantTrain) {
-		t.Fatalf("train calls = %+v, want %d", trainCalls, len(wantTrain))
+	if len(devflowCalls) != len(wantCalls) {
+		t.Fatalf("devflow calls = %+v, want %d", devflowCalls, len(wantCalls))
 	}
-	for i, want := range wantTrain {
-		if trainCalls[i].Name != want.name || !sameJSON(trainCalls[i].Args, want.args) {
-			t.Errorf("train call %d = %s %s, want %s %s", i, trainCalls[i].Name, trainCalls[i].Args, want.name, want.args)
+	for i, want := range wantCalls {
+		if devflowCalls[i].Name != want.name || !sameJSON(devflowCalls[i].Args, want.args) {
+			t.Errorf("devflow call %d = %s %s, want %s %s", i, devflowCalls[i].Name, devflowCalls[i].Args, want.name, want.args)
 		}
 	}
 
@@ -563,30 +513,6 @@ func TestFakeClaudeToolBodyWrapping(t *testing.T) {
 	}
 	if !sameJSON(realActions[0].Args, ledgerAction.Args) || !sameJSON(realActions[0].Args, devflowCalls[0].Args) {
 		t.Errorf("real stream args = %s, fake stream args = %s, sent args = %s", realActions[0].Args, ledgerAction.Args, devflowCalls[0].Args)
-	}
-
-	tr := NewTranscript()
-	for _, line := range lines {
-		tr.Feed(line.Text, line.At)
-	}
-	doubleActions := make([]Action, 0, len(trainCalls))
-	for i, call := range trainCalls {
-		doubleActions = append(doubleActions, Action{
-			Seq:    i,
-			Start:  testBaseTime.Add(time.Duration(i) * time.Second),
-			End:    testBaseTime.Add(time.Duration(i)*time.Second + 100*time.Millisecond),
-			Kind:   KindTrain,
-			Name:   call.Name,
-			Args:   call.Args,
-			Result: json.RawMessage(`{}`),
-			OK:     true,
-		})
-	}
-	annotated := tr.AnnotateTrainActions(doubleActions)
-	for i, action := range annotated {
-		if action.Message == 0 || action.Agent != "" {
-			t.Errorf("annotated train action %d (%s) = agent %q message %d, want main session message", i, action.Name, action.Agent, action.Message)
-		}
 	}
 }
 

@@ -25,7 +25,6 @@ const (
 	sessionDefaultBudget   = 1.0
 
 	sessionSettingsFile       = "settings.json"
-	sessionMergeTrainMCPFile  = "merge-train-mcp.json"
 	sessionClaudeTargetFile   = "evals-claude-target"
 	sessionFakeConfigFile     = "evals-fake.json"
 	sessionPeerSettingsPrefix = "evals-peer-settings-"
@@ -61,7 +60,6 @@ var sessionSettingsAllow = []string{
 	"CronCreate",
 	"CronList",
 	"CronDelete",
-	"mcp__merge-train",
 }
 
 // SessionAuth holds the Anthropic credentials supplied to a session. The
@@ -91,8 +89,6 @@ type LaunchOptions struct {
 	CloneDir string
 	// DevflowURL is the devflow service base URL used for /health and MCP.
 	DevflowURL string
-	// TrainURL is the merge-train double's MCP endpoint URL.
-	TrainURL string
 	// TempDir is the run's temporary directory; derived directories live here.
 	TempDir string
 	// FakeGHDir is prepended to PATH and holds the fake gh program.
@@ -502,9 +498,6 @@ func sessionPrepareLaunch(opts *LaunchOptions, role, name string, _ bool) error 
 	if _, err := os.Stat(filepath.Join(skillDir, "scripts", "cr.sh")); err != nil {
 		return fmt.Errorf("evals: cr.sh not found under %s: %w", skillDir, err)
 	}
-	if opts.TrainURL == "" {
-		return errors.New("evals: TrainURL is required")
-	}
 	if opts.Model == "" {
 		opts.Model = sessionDefaultModel
 	}
@@ -755,11 +748,6 @@ func sessionConfigureEnvironment(opts *LaunchOptions) error {
 	if err := sessionLinkDevelopConvention(opts); err != nil {
 		return err
 	}
-	if opts.TrainURL != "" {
-		if err := sessionWriteMergeTrainConfig(opts); err != nil {
-			return err
-		}
-	}
 	if err := sessionWriteClaudeTarget(opts); err != nil {
 		return err
 	}
@@ -815,21 +803,6 @@ func sessionLinkDevelopConvention(opts *LaunchOptions) error {
 	}
 	if err := os.Symlink(target, link); err != nil {
 		return fmt.Errorf("evals: linking develop-convention: %w", err)
-	}
-	return nil
-}
-
-func sessionWriteMergeTrainConfig(opts *LaunchOptions) error {
-	doc := mcpConfigDocument{MCPServers: map[string]mcpServerConfig{
-		"merge-train": {Type: "http", URL: opts.TrainURL, Timeout: 300000},
-	}}
-	data, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return fmt.Errorf("evals: encoding merge-train MCP config: %w", err)
-	}
-	data = append(data, '\n')
-	if err := sessionWriteFile(filepath.Join(opts.ConfigDir, sessionMergeTrainMCPFile), data, 0o600); err != nil {
-		return fmt.Errorf("evals: writing merge-train MCP config: %w", err)
 	}
 	return nil
 }

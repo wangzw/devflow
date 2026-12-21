@@ -16,8 +16,8 @@ const (
 	// KindGH is a gh command served by the fake gh; Name is the subcommand,
 	// such as "issue edit".
 	KindGH Kind = "gh"
-	// KindTrain is a merge-train tool call served by the merge-train double;
-	// Name is the dotted tool name, such as train.submit.
+	// KindTrain is a merge-train tool call; Name is the dotted tool name,
+	// such as train.submit.
 	KindTrain Kind = "train"
 	// KindBash is a Bash tool call by the session; Name is its command.
 	KindBash Kind = "bash"
@@ -48,7 +48,7 @@ type Action struct {
 	// Seq is the action's 0-based position in Record.Actions.
 	Seq int
 	// Start and End are when the action was issued and when its result was
-	// obtained. For gh actions they are the time the double received the
+	// obtained. For gh actions they are the time the fake gh received the
 	// request; for train actions Start is when the request was received and
 	// End when its response was obtained.
 	Start, End time.Time

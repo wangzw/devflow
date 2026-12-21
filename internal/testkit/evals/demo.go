@@ -12,7 +12,7 @@ const (
 
 // Demo is the set of actions the fake claude performs for a scenario.
 type Demo interface {
-	// Tool calls the named devflow or merge-train tool. name is a dotted tool
+	// Tool calls the named devflow or train tool. name is a dotted tool
 	// name such as ledger.record or train.submit; args holds the tool's own
 	// fields and not body. It returns the response as JSON and fails the demo
 	// when the call fails.
