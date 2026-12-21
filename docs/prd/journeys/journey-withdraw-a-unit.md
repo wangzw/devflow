@@ -12,7 +12,7 @@
 
 1. 用户告诉 architect-a 单元 12 不做了，代码以后可能还要用。
 2. architect-a 登记计划变更，要求 engineer-1 先停下，再发消息。
-3. engineer-1 让合并段下车，登记下车，答复已不在合并列车上。
+3. engineer-1 让合并段下车，登记下车，答复已不在 devflow 的合并列车上。
 4. architect-a 登记撤回和原因，没有结束的工作项一起撤回，再关闭 issue，告诉 engineer-1 保留没有落地的提交。
 5. engineer-1 停下实施，清理 worktree 和 PR，把提交留在分支上，告诉 architect-a。之后收到单元已结束而分支还在的异常，它说明保留的原因。
 6. architect-a 收到单元 15 的依赖永远不会满足的异常，去掉这条依赖，修改单元 15 的计划。

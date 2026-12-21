@@ -23,7 +23,7 @@
 - 读取某个提交的 workflow run 与每个 run 的 job，按事件、检查请求与 check suite 过滤 run，返回状态、结论、标签、步骤与日志链接；提供 job 日志文本供 train 提取失败测试名（REQ-checking-005）。
 - 读取仓库内 queued 或 in_progress 的 job 数，供 train 计算 hosted runner 的可用并发（REQ-observability-001）。
 - 读取 target 分支的 required checks，来源为分支保护与应用于该分支的 ruleset，返回检查名与绑定的 app。
-- 读取仓库的 self-hosted runner，按 label 汇总在线与忙碌数量，供 train 计算资源（REQ-operations-008、REQ-observability-001）。
+- 读取仓库的 self-hosted runner，按 label 汇总在线与忙碌数量，供 train 计算资源（REQ-train-operations-008、REQ-observability-001）。
 - 创建 check request：以合并段分支为 head、target 为 base 打开 pull request，使项目 CI 在合并段上运行（REQ-checking-001）。
 - 关闭 check request：落地后把 pull request 置为 closed（REQ-landing-010）。
 - 删除合并段分支：落地后删除已登记的 `train/<target>/` 分支；分支已不存在视为成功（REQ-landing-010）。
@@ -173,7 +173,7 @@ func KindOf(err error) (Kind, bool)
 | train 注入的 `Config` | 仓库坐标、base URL、凭据来源、预算与超时 | 客户端不读环境变量或配置文件；凭据由 `Credentials` 懒加载 `gh auth token --hostname github.com` |
 | train 传入的指标记录接口 | 记录每次 GitHub REST 请求的耗时与结果 | 不含限流门等待；记录器缺席时跳过记录 |
 
-token 的最小权限由部署配置保证；模块不校验 scope，权限不足在请求时表现为 `auth`（REQ-operations-009）。读取提交上的 commit status 需要 Commit statuses 读；读取分支保护与 ruleset 需要 Administration 读，自动发现 self-hosted runner 也需要它；缺少这些权限时 `CommitStatuses`、`RequiredChecks` 或 `Runners` 返回 `auth`，由部署修复。依赖方向符合[架构](../architecture.md)的不变量：train 依赖 github，github 不导入 train 或 speed 的业务包，只依赖标准库与 GitHub REST。github 是依赖图的叶子。
+token 的最小权限由部署配置保证；模块不校验 scope，权限不足在请求时表现为 `auth`（REQ-train-operations-009）。读取提交上的 commit status 需要 Commit statuses 读；读取分支保护与 ruleset 需要 Administration 读，自动发现 self-hosted runner 也需要它；缺少这些权限时 `CommitStatuses`、`RequiredChecks` 或 `Runners` 返回 `auth`，由部署修复。依赖方向符合[架构](../architecture.md)的不变量：train 依赖 github，github 不导入 train 或 speed 的业务包，只依赖标准库与 GitHub REST。github 是依赖图的叶子。
 
 ## UML 图
 
@@ -448,7 +448,7 @@ commit status 只对未绑定 app 的 required check 生效：context 相同且 
 
 失败与降级：
 
-- GitHub 不可达或持续 5xx 时，模块返回 `github-error`；train 的 GET operation 仍从 SQLite 返回已持久化的快照，写 operation 的推进等到 GitHub 恢复（REQ-operations-010）。
+- GitHub 不可达或持续 5xx 时，模块返回 `github-error`；train 的 GET operation 仍从 SQLite 返回已持久化的快照，写 operation 的推进等到 GitHub 恢复（REQ-train-operations-010）。
 - 限流时不失败合并段，门记录窗口，train 的下一个 tick 重新读取；304 使恢复后的第一次轮询通常只花一次请求。
 - `EnsureCheckRequest` 在创建时收到“已存在”的 422，查回已有 open pull request 并校验 head SHA 与 base；head 或 base 不符返回 `conflict`，避免把检查建立到已移动的分支或错误目标上。
 - `CloseCheckRequest` 的 404 视为成功，因为目标状态“没有 open pull request”已经成立。

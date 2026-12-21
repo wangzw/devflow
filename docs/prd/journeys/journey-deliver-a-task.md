@@ -6,7 +6,7 @@
 
 ## 前置条件
 
-项目已登记，architect-a、engineer-1 和 engineer-2 已登记会话名，现在空闲，合并列车能接收合并段。
+项目已登记，architect-a、engineer-1 和 engineer-2 已登记会话名，现在空闲，devflow 服务已启用合并列车并能接收合并段。
 
 ## 步骤
 
@@ -16,7 +16,7 @@
 4. 两个 engineer 各自核对计划、开工，同时实施几个工作项，把 issue 改为 In progress。
 5. engineer-1 完成全部工作项，运行检查，登记送审，改 issue，发消息给 architect-a。
 6. architect-a 评审送审的提交，批准。
-7. engineer-1 马上构建合并段上车，等待期间做下一个单元。
+7. engineer-1 马上构建合并段，通过 devflow 的合并列车提交上车，等待期间做下一个单元。
 8. 合并段落地，engineer-1 收到通知，清理并关闭单元的 issue。
 9. 其余单元同样落地。任务还有未结束单元时，Tasks 的任务行摘要显示 `Unit status: ...` 状态明细和“View units”链接，点击“View units”展开 Units 看板并聚焦对应单元卡片；architect-a 收到任务的单元全部结束的通知。
 10. architect-a 确认各单元已清理，对照完成标准验收，关闭任务的 issue，登记完成。
