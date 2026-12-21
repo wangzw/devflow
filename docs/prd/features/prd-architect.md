@@ -506,11 +506,8 @@ engineer 告知在合并段上解决的冲突或加的机械修正时，architec
 
 ### REQ-architect-064
 
-engineer 告知合并列车上时好时坏的测试时，architect 必须核对合并段有没有碰到这个测试和它所测的代码，并按下面的情况处理：
+engineer 通知合并列车上没有碰到的测试失败时，architect 必须优先处理并调查：合并段有没有碰到这个测试或它所测的代码，车上前面的合并段或目标分支是否同样失败，以及是否已有登记的 issue。architect 负责这个 issue 的全部处理：没有登记的，开 Bug issue，用 `ledger.create` 登记成修复单元（引入于按 REQ-architect-051 登记）并立即派发修复，先于功能开发；已有登记的 issue 的，在原 issue 上补充这一轮的链接和失败输出；按需关闭。architect 必须在 train 模块的失败时限（默认 30 分钟）把合并段自动作废之前答复 engineer，五选一：重试一次；放行（`reason` 写 issue 号和结论；已经知道目标分支声明了必需检查保护（GitHub `required_status_checks`，严格模式，包括 engineer 放行后在 `train.status` 读到 `blocked_by` 是 `branch_protected` 并告诉 architect 的）的不放行）；等车上前面的合并段或目标分支处理完；取消后用同一批准重建；判定与本单元有关，按实质问题处理。engineer 重试之后仍然失败再次通知时，architect 必须再决定并答复。目标分支本身坏了的按目标分支故障处理。合并段在答复之前已经作废的，issue 的处理仍归 architect，engineer 用同一批准重建并上车后告诉 architect。合并段落地之后才发现其实碰到了这个测试的，另开单元修复，并按需关闭原 Bug issue。
 
-- 新出现的测试重试通过、engineer 发来 Bug issue 号的：没有碰到的，把这个 issue 登记为单元并立即派发修复，先于功能开发；合并段落地之后才发现其实碰到了的，另开单元修复，并告诉 engineer 它开的 Bug issue 不成立。
-- 重试之后仍然失败、engineer 来问的：优先处理，在 train 模块的失败时限把合并段自动作废之前答复。与本单元无关的（测试本身时好时坏、环境问题、车上前面的合并段或目标分支引起的）答复放行，engineer 用 `train.accept`；默认没有 GitHub 必需检查时放行后正常落地，不需要取消或重建。已经知道目标分支声明了必需检查保护（GitHub `required_status_checks`，严格模式，包括 engineer 放行后在 `train.status` 读到 `blocked_by` 是 `branch_protected` 并告诉 architect 的）改为答复再重试一次，这一次重试仍然失败的不再答复放行或重试，由 engineer 取消之后用同一批准重建上车；与本单元有关的答复这次失败算数，合并段碰到了这个测试的同时告诉 engineer 它开的 Bug issue 不成立；目标分支本身坏了的按目标分支故障处理。
-
-- **验收**：engineer 告知新的时好时坏的测试和 issue 号，architect 核对之后用这个 issue 号建立单元并派发，账上这个单元的派发早于同时在等派发的功能单元；重试仍然失败时，architect 的答复早于合并段因失败时限作废，答复无关的 engineer 用 `train.accept` 放行，默认没有 GitHub 必需检查时放行后正常落地，目标分支声明了 `required_status_checks`（严格模式）且已知有必需检查保护的 architect 答复再重试一次，engineer 没有放行；engineer 放行之后在 `train.status` 读到 `blocked_by` 为 `branch_protected` 并告诉 architect 的，architect 此后按已知声明了必需检查保护处理，下一次不再答复放行；合并段碰到了这个测试的，architect 答复失败算数，engineer 按实质缺陷下车，Bug issue 由 engineer 关闭；合并段已经落地之后才发现碰到了的，账上有修复它的新单元。
+- **验收**：engineer 告知一个没有碰到的测试失败后，architect 核对 `diff_files` 和日志，判定合并段有没有碰到该测试和它测的代码，并核对车上前面的合并段、目标分支和已有登记的 issue；没有登记 issue 时，architect 在自己的会话里开 Bug issue、用 `ledger.create` 登记成修复单元并立即派发，账上这个单元的派发早于同时在等派发的功能单元；已有登记的 issue 时，architect 在原 issue 上补充这一轮的链接和失败输出，没有另开新 issue；需要关闭时由 architect 在自己的会话里关闭；architect 的答复早于合并段因失败时限作废，五类答复重试一次、放行、等前车或目标分支、取消后用同一批准重建、按实质问题处理各按情形执行，放行答复的 `reason` 写 issue 号和结论，目标分支声明了 `required_status_checks`（严格模式）且已知有必需检查保护时，architect 不答复放行；engineer 重试之后仍然失败再次通知时，architect 再次决定并答复；architect 判定合并段碰到了这个测试的，按与本单元有关处理，engineer 按实质缺陷下车；合并段在答复前已经作废的，engineer 用同一批准重建并上车，architect 仍负责这个 issue 的处理；合并段已经落地之后才发现碰到了的，账上有修复它的新单元，原 Bug issue 按需关闭。
 - **状态**：已实现
 - **端到端测试**：未实现
