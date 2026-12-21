@@ -290,6 +290,20 @@ func TestStatsClientProblemDocuments(t *testing.T) {
 			code:   apperr.Stopping,
 			detail: "the service is stopping",
 		},
+		{
+			name:   "not found",
+			status: http.StatusNotFound,
+			body:   `{"type":"urn:devflow:not-found","title":"Not Found","status":404,"detail":"no such target"}`,
+			code:   apperr.NotFound,
+			detail: "no such target",
+		},
+		{
+			name:   "cursor expired",
+			status: http.StatusGone,
+			body:   `{"type":"urn:devflow:cursor-expired","title":"cursor expired","status":410,"detail":"cursor is too old"}`,
+			code:   apperr.CursorExpired,
+			detail: "cursor is too old",
+		},
 	}
 	getters := []struct {
 		name string

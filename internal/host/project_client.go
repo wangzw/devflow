@@ -7,11 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net"
 	"net/http"
 	"net/url"
-	"strings"
 	"syscall"
 	"time"
 
@@ -19,9 +17,8 @@ import (
 )
 
 const (
-	projectConnectTimeout   = 5 * time.Second
-	projectRequestTimeout   = 2 * time.Minute
-	projectProblemMediaType = "application/problem+json"
+	projectConnectTimeout = 5 * time.Second
+	projectRequestTimeout = 2 * time.Minute
 )
 
 var projectHTTPClient = newProjectClientWithTimeouts
@@ -34,13 +31,6 @@ type addProjectRequest struct {
 type addProjectReply struct {
 	Name   *string `json:"name"`
 	Target *string `json:"target"`
-}
-
-type problemDocument struct {
-	Type   string `json:"type"`
-	Title  string `json:"title"`
-	Status int    `json:"status"`
-	Detail string `json:"detail"`
 }
 
 func addProject(ctx context.Context, address, path, target string) (name, savedTarget string, err error) {
@@ -103,24 +93,21 @@ func addProjectWithTimeouts(ctx context.Context, address, path, target string, c
 		}
 		return *reply.Name, *reply.Target, nil
 	}
-	if isProblemMediaType(resp.Header.Get("Content-Type")) {
-		var problem problemDocument
-		if err := json.Unmarshal(body, &problem); err == nil && problemPresent(problem) {
-			if code, ok := apperr.FromType(problem.Type); ok {
-				return "", "", &apperr.Error{Code: code, Detail: problem.Detail}
-			}
-			return "", "", projectProblemError(dialAddr, resp.StatusCode, problem)
+	if problem, ok := apperr.ParseResponse(resp.Header.Get("Content-Type"), body); ok {
+		if code, ok := apperr.FromType(problem.Type); ok {
+			return "", "", &apperr.Error{Code: code, Detail: problem.Detail}
 		}
+		return "", "", projectProblemError(dialAddr, resp.StatusCode, problem)
 	}
 	return "", "", notDevflowError(dialAddr)
 }
 
-func projectProblemError(address string, status int, problem problemDocument) error {
+func projectProblemError(address string, status int, problem apperr.Document) error {
 	summary := problem.Detail
 	if summary == "" {
 		summary = problem.Title
 	}
-	if (status == http.StatusNotFound || status == http.StatusMethodNotAllowed) && !strings.HasPrefix(problem.Type, "urn:devflow:") {
+	if (status == http.StatusNotFound || status == http.StatusMethodNotAllowed) && !apperr.InNamespace(problem.Type) {
 		if summary != "" {
 			return fmt.Errorf("%s returned %d; it may not be the devflow service: %s", address, status, summary)
 		}
@@ -177,15 +164,6 @@ func newProjectClientWithTimeouts(connectTimeout, requestTimeout time.Duration) 
 
 func newProjectDialerWithTimeout(timeout time.Duration) *net.Dialer {
 	return &net.Dialer{Timeout: timeout}
-}
-
-func isProblemMediaType(contentType string) bool {
-	mediaType, _, err := mime.ParseMediaType(contentType)
-	return err == nil && mediaType == projectProblemMediaType
-}
-
-func problemPresent(problem problemDocument) bool {
-	return problem.Type != "" || problem.Title != "" || problem.Detail != "" || problem.Status != 0
 }
 
 func notDevflowError(address string) error {

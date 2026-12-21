@@ -261,6 +261,15 @@ func TestProjectClientFailures(t *testing.T) {
 			wantDetail:    "service returned an unknown error code",
 		},
 		{
+			name:          "converged conflict problem document",
+			status:        http.StatusConflict,
+			contentType:   "Application/Problem+JSON; charset=utf-8",
+			body:          `{"type":"urn:devflow:conflict","title":"conflict","status":409,"detail":"target moved"}`,
+			wantCode:      apperr.Conflict,
+			wantCodeFound: true,
+			wantDetail:    "target moved",
+		},
+		{
 			name:           "non-problem error response",
 			status:         http.StatusBadGateway,
 			contentType:    "text/html; charset=utf-8",
@@ -604,6 +613,12 @@ func TestProjectClientProblemDocumentMessages(t *testing.T) {
 			body:   `{"type":"about:blank","title":"Payload Too Large","status":413,"detail":"request body too large"}`,
 			wants:  []string{"request body too large"},
 			forbid: []string{"may not be the devflow service"},
+		},
+		{
+			name:   "not found outside devflow namespace",
+			status: http.StatusNotFound,
+			body:   `{"type":"urn:other:not-found","title":"Not Found","status":404,"detail":"no such route"}`,
+			wants:  []string{"may not be the devflow service", "no such route"},
 		},
 	}
 	for _, tc := range cases {

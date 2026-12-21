@@ -71,14 +71,11 @@ func getStatsFrom(ctx context.Context, path, address, project, from, to string, 
 		}
 		return body, nil
 	}
-	if isProblemMediaType(resp.Header.Get("Content-Type")) {
-		var problem problemDocument
-		if err := json.Unmarshal(body, &problem); err == nil && problemPresent(problem) {
-			if code, ok := apperr.FromType(problem.Type); ok {
-				return nil, &apperr.Error{Code: code, Detail: problem.Detail}
-			}
-			return nil, projectProblemError(label, resp.StatusCode, problem)
+	if problem, ok := apperr.ParseResponse(resp.Header.Get("Content-Type"), body); ok {
+		if code, ok := apperr.FromType(problem.Type); ok {
+			return nil, &apperr.Error{Code: code, Detail: problem.Detail}
 		}
+		return nil, projectProblemError(label, resp.StatusCode, problem)
 	}
 	return nil, notDevflowError(label)
 }
