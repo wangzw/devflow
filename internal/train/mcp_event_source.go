@@ -105,12 +105,9 @@ func (s *trainEventSource) Open(ctx context.Context, _ events.Caller, arguments 
 		}
 	}
 
-	svc, err := s.m.Resolve(ctx, project)
+	svc, err := resolveProject(ctx, s.m, project)
 	if err != nil {
 		return nil, trainEventProjectOpenError(project, target, err)
-	}
-	if svc == nil {
-		return nil, fmt.Errorf("train: opening subscription for %q: resolved service is nil", target)
 	}
 	if !svc.cfg.AllowsTarget(target) {
 		return nil, fmt.Errorf("%w: target %q is not allowed", events.ErrInvalidArguments, target)
@@ -138,8 +135,7 @@ func (s *trainEventSource) Open(ctx context.Context, _ events.Caller, arguments 
 }
 
 func trainEventProjectOpenError(project, target string, err error) error {
-	var perr *apperr.Error
-	if errors.As(err, &perr) && perr != nil {
+	if perr := problemErrorFrom(err); perr != nil {
 		switch apperr.Status(perr.Code) {
 		case http.StatusBadRequest, http.StatusNotFound:
 			detail := perr.Detail

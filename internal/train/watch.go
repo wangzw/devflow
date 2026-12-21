@@ -3,7 +3,6 @@ package train
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"sync"
@@ -186,17 +185,9 @@ func newWatchHandlerWithDraining(m *Manager, drainingFor func(context.Context) <
 	}
 	return func(c *gin.Context) {
 		ctx := c.Request.Context()
-		svc, err := m.Resolve(ctx, c.Query("project"))
+		svc, err := resolveProject(ctx, m, c.Query("project"))
 		if err != nil {
-			var perr *apperr.Error
-			if !errors.As(err, &perr) || perr == nil {
-				perr = newInternalProblem(nil, err)
-			}
-			failWatchProblem(c, perr)
-			return
-		}
-		if svc == nil {
-			failWatchProblem(c, newInternalProblem(nil, errors.New("train: resolved service is nil")))
+			failWatchProblem(c, resolveProjectProblem(err))
 			return
 		}
 		target := decodeTargetPath(c.Param("target"))

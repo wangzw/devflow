@@ -23,20 +23,31 @@ func newOperationHandler(resolver projectResolver) operationHandler {
 	return operationHandler{resolver: resolver}
 }
 
-func (h operationHandler) resolve(ctx context.Context, project string) (*Service, error) {
-	if h.resolver == nil {
+func resolveProject(ctx context.Context, resolver projectResolver, project string) (*Service, error) {
+	if resolver == nil {
 		return nil, newInternalProblem(nil, errors.New("train: project resolver is nil"))
 	}
-	svc, err := h.resolver.Resolve(ctx, project)
+	svc, err := resolver.Resolve(ctx, project)
 	if err != nil {
-		var perr *apperr.Error
-		if errors.As(err, &perr) && perr != nil {
-			return nil, perr
-		}
-		return nil, newInternalProblem(nil, err)
+		return nil, err
 	}
 	if svc == nil {
-		return nil, newInternalProblem(nil, errors.New("train: resolved service is nil"))
+		return nil, errors.New("resolved service is nil")
+	}
+	return svc, nil
+}
+
+func resolveProjectProblem(err error) *apperr.Error {
+	if perr := problemErrorFrom(err); perr != nil {
+		return perr
+	}
+	return newInternalProblem(nil, err)
+}
+
+func (h operationHandler) resolve(ctx context.Context, project string) (*Service, error) {
+	svc, err := resolveProject(ctx, h.resolver, project)
+	if err != nil {
+		return nil, resolveProjectProblem(err)
 	}
 	return svc, nil
 }
