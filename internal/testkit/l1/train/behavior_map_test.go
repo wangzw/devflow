@@ -37,7 +37,49 @@ type t3Absorption struct {
 	Notes       string
 }
 
-var behaviorMap = []behaviorEntry{}
+var behaviorMap = []behaviorEntry{
+	// WI2: checks sources and required selection.
+	{
+		ID:        "L1-checks-sources-plan-unavailable-protection",
+		WI:        2,
+		Tests:     []string{"TestChecksSourcesPlanUnavailableProtection"},
+		PRD:       []string{"REQ-checking-002", "REQ-checking-003"},
+		Reference: "reference l1 checks_sources_test.go",
+		Notes:     "plan-limited protection 403 falls back to ruleset required checks without failing the tick",
+	},
+	{
+		ID:        "L1-checks-sources-union-and-single-sources",
+		WI:        2,
+		Tests:     []string{"TestChecksSourcesUnionAndSingleSources"},
+		PRD:       []string{"REQ-checking-001", "REQ-checking-002", "REQ-checking-003"},
+		Reference: "reference l1 checks_sources_test.go",
+		Notes:     "branch protection only, ruleset only, and union in both directions",
+	},
+	{
+		ID:        "L1-checks-binding-and-commit-status-identity",
+		WI:        2,
+		Tests:     []string{"TestChecksBindingAndCommitStatusIdentity"},
+		PRD:       []string{"REQ-checking-002", "REQ-checking-003"},
+		Reference: "reference l1 checks_sources_test.go",
+		Notes:     "app-bound required checks, unbound check runs and commit status identity",
+	},
+	{
+		ID:        "L1-checks-query-latest-filter",
+		WI:        2,
+		Tests:     []string{"TestChecksQueryFilterUsesLatest"},
+		PRD:       []string{"REQ-checking-002", "REQ-checking-004"},
+		Reference: "reference l1 checks_sources_test.go",
+		Notes:     "latest check run selection by started time overrides older results",
+	},
+	{
+		ID:        "L1-checks-segment-target-rules",
+		WI:        2,
+		Tests:     []string{"TestChecksSegmentAndTargetRules"},
+		PRD:       []string{"REQ-checking-002", "REQ-targets-002"},
+		Reference: "derived from reference l1 checks_sources_test.go",
+		Notes:     "target branch rule sources and segment head selection stay target-scoped",
+	},
+}
 
 var t3Absorptions = []t3Absorption{
 	{
@@ -152,12 +194,16 @@ func TestHelperBehaviorMap(t *testing.T) {
 			t.Errorf("behavior %s has no reference", entry.ID)
 		}
 	}
-	for _, want := range []string{} {
+	for _, want := range []string{
+		"REQ-checking-002",
+	} {
 		if _, ok := prdRefs[want]; !ok {
 			t.Errorf("behavior map lacks expected PRD reference %q", want)
 		}
 	}
-	for _, name := range []string{} {
+	for _, name := range []string{
+		"TestChecksSourcesUnionAndSingleSources",
+	} {
 		if _, ok := testNames[name]; !ok {
 			t.Errorf("behavior map lacks expected test %q", name)
 		}
