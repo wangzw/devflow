@@ -355,9 +355,19 @@ func TestPageSectionOrder(t *testing.T) {
 		"why":      "The recorded export format was wrong",
 		"choice":   "JSON",
 	})
+	newestAgent := pageRecordID(t, architect, "ledger.decide", map[string]any{
+		"item":     strconv.FormatInt(unit, 10),
+		"question": "Which chart renderer should the page use?",
+		"options":  []string{"CSS", "SVG"},
+		"choice":   "CSS",
+		"reason":   "keeps the page small",
+		"undo":     "switch back to SVG",
+	})
 	dashboard := dataGetDashboard(t, h.URL(), pageProject)
-	if len(dashboard.Decisions) != 2 || dashboard.Decisions[0].ID != userDecision || dashboard.Decisions[1].ID != decision {
-		t.Fatalf("page: decision order = %+v, want user decision %d before session decision %d", dashboard.Decisions, userDecision, decision)
+	if len(dashboard.Decisions) != 3 || dashboard.Decisions[0].ID != newestAgent ||
+		dashboard.Decisions[1].ID != userDecision || dashboard.Decisions[2].ID != decision {
+		t.Fatalf("page: API decision order = %+v, want newest agent %d, user %d, agent %d",
+			dashboard.Decisions, newestAgent, userDecision, decision)
 	}
 	userResp := dataFindDecision(t, dashboard.Decisions, userDecision)
 	if userResp.Source != "user" || userResp.By != "architect-a" ||
@@ -391,9 +401,11 @@ func TestPageSectionOrder(t *testing.T) {
 		fmt.Sprintf(`#decisions details.decision-item[data-id="%d"]`, decision), "Which heading style?")
 	userSelector := fmt.Sprintf(`#decisions details.decision-item[data-id="%d"]`, userDecision)
 	decisionSelector := fmt.Sprintf(`#decisions details.decision-item[data-id="%d"]`, decision)
+	newestAgentSelector := fmt.Sprintf(`#decisions details.decision-item[data-id="%d"]`, newestAgent)
 	pageWaitTextContains(t, ctx, 10*time.Second, "user decision", userSelector, "JSON")
+	pageWaitTextContains(t, ctx, 10*time.Second, "newest agent decision", newestAgentSelector, "Which chart renderer should the page use?")
 	decisionOrder := pageEval[[]string](t, ctx, `Array.from(document.querySelectorAll("#decisions details.decision-item")).map((node) => node.dataset.id)`)
-	if got, want := strings.Join(decisionOrder, "|"), fmt.Sprintf("%d|%d", userDecision, decision); got != want {
+	if got, want := strings.Join(decisionOrder, "|"), fmt.Sprintf("%d|%d|%d", userDecision, newestAgent, decision); got != want {
 		t.Errorf("page: decision order = %q, want %q", got, want)
 	}
 	pageWaitTextContains(t, ctx, 10*time.Second, "session",
@@ -507,11 +519,27 @@ func TestPageSectionOrder(t *testing.T) {
 		t.Errorf("page: done card title = %q, want ordering finished unit", got)
 	}
 
+	if got := strings.TrimSpace(pageText(t, ctx, userSelector+" .decision-category")); got != "User decision" {
+		t.Errorf("page: user decision category = %q, want User decision", got)
+	}
+	if got := strings.TrimSpace(pageEval[string](t, ctx, fmt.Sprintf(
+		`document.querySelector(%s).dataset.category || ""`, pageJS(userSelector+" .decision-category"),
+	))); got != "user" {
+		t.Errorf("page: user decision category attribute = %q, want user", got)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, newestAgentSelector+" .decision-category")); got != "Agent decision" {
+		t.Errorf("page: newest agent decision category = %q, want Agent decision", got)
+	}
+	if got := strings.TrimSpace(pageEval[string](t, ctx, fmt.Sprintf(
+		`document.querySelector(%s).dataset.category || ""`, pageJS(newestAgentSelector+" .decision-category"),
+	))); got != "agent" {
+		t.Errorf("page: newest agent decision category attribute = %q, want agent", got)
+	}
 	userLabels := pageEval[[]string](t, ctx, fmt.Sprintf(
 		`Array.from(document.querySelectorAll(%s)).map((node) => (node.textContent || "").trim())`,
 		pageJS(userSelector+" dt"),
 	))
-	if got, want := strings.Join(userLabels, "|"), "Question|Choice|Decided by|Recorded by|Item"; got != want {
+	if got, want := strings.Join(userLabels, "|"), "Item"; got != want {
 		t.Errorf("page: user decision labels = %q, want %q", got, want)
 	}
 	if got := strings.TrimSpace(pageText(t, ctx, userSelector+" .decision-source")); got != "user" {
@@ -570,18 +598,18 @@ func TestPageSectionOrder(t *testing.T) {
 	wantIDs := []string{"needs", "anomalies", "tasks", "units", "sessions", "decisions", "stats"}
 	wantHeadings := []string{
 		"Needs you (1)",
-		"Agent anomalies (1)",
+		"Agent anomalies (active 1 · main waiting longer than the time limit)",
 		"Tasks (1)",
 		"Units",
 		"Sessions",
-		"Decisions (2)",
+		"Decisions (3 · 1 user)",
 		"Statistics",
 	}
 	wantCounts := map[string]string{
 		"needs":     "(1)",
-		"anomalies": "(1)",
+		"anomalies": "(active 1 · main waiting longer than the time limit)",
 		"tasks":     "(1)",
-		"decisions": "(2)",
+		"decisions": "(3 · 1 user)",
 	}
 	if len(sections) != len(wantIDs) {
 		t.Fatalf("page: sections = %+v, want %d sections", sections, len(wantIDs))
@@ -635,7 +663,15 @@ func TestPageSectionOrder(t *testing.T) {
 	if !pageNodeVisible(t, ctx, taskRowSelector+" > summary .blocked-count") {
 		t.Error("page: task row blocked count is not visible after expanding Tasks")
 	}
-	for _, row := range []string{decisionSelector, userSelector} {
+	categoryLabels := pageEval[[]string](t, ctx, `Array.from(document.querySelectorAll("#decisions details.decision-item .decision-category")).map((node) => (node.textContent || "").trim())`)
+	if got, want := strings.Join(categoryLabels, "|"), "User decision|Agent decision|Agent decision"; got != want {
+		t.Errorf("page: decision category labels = %q, want %q", got, want)
+	}
+	categoryAttrs := pageEval[[]string](t, ctx, `Array.from(document.querySelectorAll("#decisions details.decision-item .decision-category")).map((node) => node.dataset.category || "")`)
+	if got, want := strings.Join(categoryAttrs, "|"), "user|agent|agent"; got != want {
+		t.Errorf("page: decision category attributes = %q, want %q", got, want)
+	}
+	for _, row := range []string{decisionSelector, userSelector, newestAgentSelector} {
 		if !pageEval[bool](t, ctx, fmt.Sprintf(`(() => {
 			const details = document.querySelector(%s);
 			if (!details) return false;
@@ -644,6 +680,101 @@ func TestPageSectionOrder(t *testing.T) {
 		})()`, pageJS(row))) {
 			t.Fatalf("page: decision row %s did not open", row)
 		}
+	}
+	for _, row := range []string{decisionSelector, newestAgentSelector} {
+		labels := pageEval[[]string](t, ctx, fmt.Sprintf(
+			`Array.from(document.querySelectorAll(%s)).map((node) => (node.textContent || "").trim())`,
+			pageJS(row+" dt"),
+		))
+		if got, want := strings.Join(labels, "|"), "Options|Reason|How to undo|Item"; got != want {
+			t.Errorf("page: agent decision labels = %q, want %q", got, want)
+		}
+	}
+	if after := dataGetDashboard(t, h.URL(), pageProject); len(after.Decisions) != 3 ||
+		after.Decisions[0].ID != newestAgent || after.Decisions[1].ID != userDecision ||
+		after.Decisions[2].ID != decision {
+		t.Errorf("page: API decision order changed after expanding decisions: %+v", after.Decisions)
+	}
+
+	groupSelector := `#anomalies details[data-key="anomaly-group:example/app:wait-overdue:unassigned"]`
+	if !pageEval[bool](t, ctx, fmt.Sprintf(`(() => {
+		const group = document.querySelector(%s);
+		return Boolean(group && !group.open);
+	})()`, pageJS(groupSelector))) {
+		t.Fatal("page: anomaly group should start collapsed")
+	}
+	if !pageEval[bool](t, ctx, fmt.Sprintf(`(() => {
+		const group = document.querySelector(%s);
+		const summary = group ? group.querySelector(":scope > summary.anomaly-group-summary") : null;
+		if (!group || !summary) return false;
+		summary.click();
+		return group.open && summary.getClientRects().length > 0;
+	})()`, pageJS(groupSelector))) {
+		t.Fatal("page: anomaly group did not open when its summary was clicked")
+	}
+	groupText := pageText(t, ctx, groupSelector+" > summary.anomaly-group-summary")
+	for _, want := range []string{"1 active", "Unassigned", "oldest fresh"} {
+		if !strings.Contains(groupText, want) {
+			t.Errorf("page: anomaly group summary = %q, want %q", groupText, want)
+		}
+	}
+	assertNotContains := func(text, unwanted, context string) {
+		t.Helper()
+		if strings.Contains(text, unwanted) {
+			t.Errorf("%s should not contain %q, actual %q", context, unwanted, text)
+		}
+	}
+	anomalySelector := `#anomalies article.anomaly`
+	anomalyText := pageText(t, ctx, anomalySelector)
+	for _, want := range []string{
+		"example/app", "Anomaly: waiting longer than the time limit", "wait anomaly label test",
+		"Active, no session assigned yet", "Unassigned", "No item", "None",
+		"Assign an owner or assignee session to handle it.", "The wait ends.",
+		"First occurrence", "No repeated dismissal signal.",
+	} {
+		if !strings.Contains(anomalyText, want) {
+			t.Errorf("page: anomaly card = %q, want %q", anomalyText, want)
+		}
+	}
+	assertNotContains(anomalyText, "null", "anomaly card")
+	assertNotContains(anomalyText, "undefined", "anomaly card")
+	note := strings.TrimSpace(pageText(t, ctx, "#anomalies .anomalies-note"))
+	const wantNote = "These anomalies are handled by agent sessions, not by you. Unassigned anomalies wait for a session to pick them up."
+	if note != wantNote {
+		t.Errorf("page: anomalies note = %q, want %q", note, wantNote)
+	}
+	anomalyLabels := pageEval[[]string](t, ctx, fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).map((node) => (node.textContent || "").trim())`,
+		pageJS(anomalySelector+" dt"),
+	))
+	if got, want := strings.Join(anomalyLabels, "|"), "Item|Handled by|Last recorded|Discovered|Age grade|Next step|Close when|Recurrence|Related dismiss reason|Improvement tracker"; got != want {
+		t.Errorf("page: anomaly card labels = %q, want %q", got, want)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, anomalySelector+" dd.age-grade")); got != "fresh" {
+		t.Errorf("page: anomaly age grade = %q, want fresh", got)
+	}
+	if got := strings.TrimSpace(pageEval[string](t, ctx, fmt.Sprintf(
+		`document.querySelector(%s).dataset.age || ""`, pageJS(anomalySelector+" dd.age-grade"),
+	))); got != "fresh" {
+		t.Errorf("page: anomaly age grade attribute = %q, want fresh", got)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, anomalySelector+" dd.recipients")); got != "None" {
+		t.Errorf("page: unassigned anomaly handled by = %q, want None", got)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, anomalySelector+" dd.last-recorded")); got != "None" {
+		t.Errorf("page: unassigned anomaly last recorded = %q, want None", got)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, anomalySelector+" dd.since")); !strings.HasPrefix(got, "discovered ") || !strings.HasSuffix(got, " ago") {
+		t.Errorf("page: anomaly discovered = %q, want discovered ... ago", got)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, anomalySelector+" dd.recurrence")); got != "First occurrence" {
+		t.Errorf("page: anomaly recurrence = %q, want First occurrence", got)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, anomalySelector+" dd.related-dismiss-reason")); got != "None" {
+		t.Errorf("page: anomaly related dismiss reason = %q, want None", got)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, anomalySelector+" dd.improvement-tracker")); got != "No repeated dismissal signal." {
+		t.Errorf("page: anomaly improvement tracker = %q, want No repeated dismissal signal.", got)
 	}
 	if visible := pageEval[bool](t, ctx, fmt.Sprintf(`(() => {
 		const check = (selector) => {

@@ -880,11 +880,16 @@ func TestAppRequestCadenceAndInFlightSkip(t *testing.T) {
 		}
 	}
 
-	replyApp(t, first, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:00:00+08:00", ""))
+	replyApp(t, first, http.StatusOK, "application/json", homepageIntegrationBatchSample(t, "2026-12-17T10:00:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
 	afterFirst := appSectionStates(t, ctx)
-	wantCounts := map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"}
+	wantCounts := map[string]string{
+		"needs":     "(1)",
+		"anomalies": "(active 1 · main issue not recorded)",
+		"tasks":     "(2)",
+		"decisions": "(6 · 2 user)",
+	}
 	for _, state := range afterFirst {
 		if want, ok := wantCounts[state.ID]; ok {
 			if state.Count != want || state.Expanded != "false" || !state.BodyHidden || state.BodyDisplay != "none" {
@@ -912,13 +917,40 @@ func TestAppRequestCadenceAndInFlightSkip(t *testing.T) {
 		section.click();
 		card.click();
 		column.click();
-		return changed && section.getAttribute("aria-expanded") === "false" &&
-			document.getElementById("needs-body").hidden && card.getAttribute("aria-expanded") === "false" &&
-			details && details.hidden &&
-			column.getAttribute("aria-expanded") === "false" && columnBody.hidden &&
-			column.closest(".unit-column").dataset.expanded === "false";
+		if (!changed || section.getAttribute("aria-expanded") !== "false" ||
+			!document.getElementById("needs-body").hidden || card.getAttribute("aria-expanded") !== "false" ||
+			!details || !details.hidden ||
+			column.getAttribute("aria-expanded") !== "false" || !columnBody.hidden ||
+			column.closest(".unit-column").dataset.expanded !== "false") {
+			return false;
+		}
+		const anomalyToggle = document.querySelector("#anomalies .section-toggle");
+		const decisionToggle = document.querySelector("#decisions .section-toggle");
+		if (!anomalyToggle || !decisionToggle) return false;
+		anomalyToggle.click();
+		decisionToggle.click();
+		const filterButton = document.querySelector('#decisions .decision-filter-button[data-decision-filter="anomaly_dismissal"]');
+		const allButton = document.querySelector('#decisions .decision-filter-button[data-decision-filter="all"]');
+		const groupSummary = document.querySelector("#anomalies details.anomaly-group > summary.anomaly-group-summary");
+		const batchSummary = document.querySelector("#decisions details.decision-batch > summary");
+		const rowSummary = document.querySelector('#decisions details[data-key="decision:example/app:101"] > summary');
+		if (!filterButton || !allButton || !groupSummary || !batchSummary || !rowSummary) return false;
+		filterButton.click();
+		groupSummary.click();
+		batchSummary.click();
+		rowSummary.click();
+		const controlsChanged = filterButton.getAttribute("aria-pressed") === "true" &&
+			allButton.getAttribute("aria-pressed") === "false" &&
+			document.querySelector("#anomalies details.anomaly-group").open &&
+			document.querySelector("#decisions details.decision-batch").open &&
+			document.querySelector('#decisions details[data-key="decision:example/app:101"]').open;
+		allButton.click();
+		anomalyToggle.click();
+		decisionToggle.click();
+		return controlsChanged && allButton.getAttribute("aria-pressed") === "true" &&
+			filterButton.getAttribute("aria-pressed") === "false";
 	})()`) {
-		t.Error("clicking section and unit toggles did not toggle and restore their state")
+		t.Error("clicking section, unit, decision filter, batch, group and row controls did not toggle and restore their state")
 	}
 	assertNoAppRequest(t, ctx, before)
 	advanceApp(t, ctx, 4900*time.Millisecond)
@@ -1073,6 +1105,7 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 
 	first := waitAppRequest(t, api)
 	firstDoc := sampleDocument(t, "walkthrough")
+	firstDoc["now"] = "2026-12-17T10:00:00+08:00"
 	active := firstDoc["active"].(map[string]any)
 	rootUnits := active["units"].([]any)
 	rootUnit := rootUnits[0].(map[string]any)
@@ -1085,18 +1118,30 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 		})
 	}
 	rootUnit["blocked"] = extraBlockers
+	homepageIntegrationAddDismissalBatch(t, firstDoc)
 	replyApp(t, first, http.StatusOK, "application/json", marshalDocument(t, firstDoc))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
 	expandSection(t, ctx, "needs")
+	expandSection(t, ctx, "anomalies")
 	expandSection(t, ctx, "decisions")
 	expandUnitColumn(t, ctx, "ready-to-land")
 	expandUnitCard(t, ctx, `#units .unit-card[data-id="12"]`)
 	expandUnitCard(t, ctx, `#units .unit-card[data-id="18"]`)
+	clickDecisionFilter(t, ctx, `#decisions .decision-filter-button[data-decision-filter="anomaly_dismissal"]`)
+	clickDecisionSummary(t, ctx, "dismissal batch", `#decisions details.decision-batch`)
+	if !evalValue[bool](t, ctx, `(() => {
+		const summary = document.querySelector("#anomalies details.anomaly-group > summary.anomaly-group-summary");
+		if (!summary) return false;
+		summary.click();
+		return true;
+	})()`) {
+		t.Fatal("cannot open anomaly group before display failure")
+	}
 	opened := evalValue[bool](t, ctx, `(() => {
 		const method = document.querySelector('#stats details[data-key="stats-method:example/app"]');
 		const token = document.querySelector('#stats details[data-key="chart:example/app:tokens"]');
-		const decisions = document.querySelector("#decisions details.decision-row");
+		const decisions = document.querySelector('#decisions details[data-key="decision:example/app:101"]');
 		const blockers = document.querySelector('#units details[data-key="units-blockers-more"]');
 		const replay = document.getElementById("replay-link");
 		if (!method || !token || !decisions || !blockers || !replay) return false;
@@ -1124,6 +1169,14 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	beforeColumns := appOpenUnitColumnKeys(t, ctx)
 	if !slices.Equal(beforeColumns, []string{"ready-to-land"}) {
 		t.Fatalf("expanded unit columns before failure = %v, want [ready-to-land]", beforeColumns)
+	}
+	beforeView := readDecisionFilterView(t, ctx)
+	if !slices.Equal(beforeView.Pressed, []string{"false", "false", "false", "true"}) ||
+		!beforeView.FoldOpen || beforeView.FoldHidden || beforeView.Expanded != "true" {
+		t.Fatalf("decision filter view before failure = %+v", beforeView)
+	}
+	if !evalValue[bool](t, ctx, `Boolean(document.querySelector("#anomalies details.anomaly-group")?.open)`) {
+		t.Fatal("anomaly group not open before display failure")
 	}
 	beforeSettled := appFetch(t, ctx).Settled
 
@@ -1186,10 +1239,18 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	if !slices.Equal(afterColumns, beforeColumns) {
 		t.Errorf("expanded unit columns after display failure midway = %v, want %v", afterColumns, beforeColumns)
 	}
+	assertHomepageDecisionView(t, ctx, beforeView)
+	if !evalValue[bool](t, ctx, `(() => {
+		const group = document.querySelector("#anomalies details.anomaly-group");
+		const batch = document.querySelector("#decisions details.decision-batch");
+		return Boolean(group && group.open && batch && batch.open);
+	})()`) {
+		t.Error("anomaly group or decision batch open state changed after display failure midway")
+	}
 	if open := evalValue[bool](t, ctx, `(() => {
 		const method = document.querySelector('#stats details[data-key="stats-method:example/app"]');
 		const token = document.querySelector('#stats details[data-key="chart:example/app:tokens"]');
-		const decisions = document.querySelector("#decisions details.decision-row");
+		const decisions = document.querySelector('#decisions details[data-key="decision:example/app:101"]');
 		const blockers = document.querySelector('#units details[data-key="units-blockers-more"]');
 		const column = document.querySelector('#units .unit-column[data-column="ready-to-land"]');
 		const columnToggle = column ? column.querySelector(".column-toggle") : null;
@@ -1223,7 +1284,7 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 
 	advanceApp(t, ctx, 5*time.Second)
 	third := waitAppRequest(t, api)
-	replyApp(t, third, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:07:00+08:00", "Back to normal"))
+	replyApp(t, third, http.StatusOK, "application/json", homepageIntegrationBatchSample(t, "2026-12-17T10:07:00+08:00", "Back to normal"))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:07:00+08:00"))
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Back to normal", "content after display recovery")
@@ -1238,6 +1299,14 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	}
 	if column := homepageUnitColumnStateFor(t, ctx, "ready-to-land"); column.Expanded != "true" || column.BodyHidden || !column.BodyVisible {
 		t.Errorf("ready-to-land column after display recovery = %+v, want expanded visible", column)
+	}
+	assertHomepageDecisionView(t, ctx, beforeView)
+	if !evalValue[bool](t, ctx, `(() => {
+		const group = document.querySelector("#anomalies details.anomaly-group");
+		const batch = document.querySelector("#decisions details.decision-batch");
+		return Boolean(group && group.open && batch && batch.open);
+	})()`) {
+		t.Error("anomaly group or decision batch open state changed after display recovery")
 	}
 }
 
@@ -1319,7 +1388,12 @@ func TestAppUnknownProject(t *testing.T) {
 		if state.OuterHidden {
 			t.Errorf("section %s stayed hidden after unknown-project recovery", state.ID)
 		}
-		if want, ok := map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"}[state.ID]; ok {
+		if want, ok := map[string]string{
+			"needs":     "(1)",
+			"anomalies": "(active 1 · main issue not recorded)",
+			"tasks":     "(2)",
+			"decisions": "(4 · 2 user)",
+		}[state.ID]; ok {
 			if state.Count != want || state.Expanded != "false" || !state.BodyHidden || state.BodyDisplay != "none" {
 				t.Errorf("section %s after unknown-project recovery = %+v, want count %q collapsed", state.ID, state, want)
 			}
@@ -1799,7 +1873,7 @@ func clickAppLink(t *testing.T, ctx context.Context, selector string) {
 // and the unknown-project page and checks that the browser only sends GET.
 func TestAppClicksSendOnlyGET(t *testing.T) {
 	t.Parallel()
-	walkthrough := sample(t, "walkthrough")
+	walkthrough := homepageIntegrationBatchSample(t, "2026-12-17T10:00:00+08:00", "")
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("project") == "missing/repo" {
 			w.Header().Set("Content-Type", "application/problem+json")
@@ -1820,6 +1894,16 @@ func TestAppClicksSendOnlyGET(t *testing.T) {
 		t.Fatalf("failed to open page: %v", err)
 	}
 	waitAppState(t, ctx, "ok")
+	for _, selector := range []string{
+		`#decisions .decision-filter-button[data-decision-filter="anomaly_dismissal"]`,
+		`#decisions details.decision-batch > summary`,
+		`#anomalies details.anomaly-group > summary.anomaly-group-summary`,
+		`#decisions details.decision-row > summary`,
+	} {
+		if n := countNodes(t, ctx, selector); n == 0 {
+			t.Errorf("clickable element %s missing from page", selector)
+		}
+	}
 
 	beforeClicksFetch := appFetch(t, ctx).Count
 	beforeClicksURL := evalValue[string](t, ctx, `window.location.href`)
@@ -3317,7 +3401,12 @@ func TestAppUnknownProjectThenFailure(t *testing.T) {
 			state.BodyDisplay != before.BodyDisplay || state.Label != before.Label {
 			t.Errorf("section %s state after recovery = %+v, want collapse state of %+v", state.ID, state, before)
 		}
-		if want, ok := map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"}[state.ID]; ok && state.Count != want {
+		if want, ok := map[string]string{
+			"needs":     "(1)",
+			"anomalies": "(active 1 · main issue not recorded)",
+			"tasks":     "(2)",
+			"decisions": "(4 · 2 user)",
+		}[state.ID]; ok && state.Count != want {
 			t.Errorf("section %s count after recovery = %q, want %q", state.ID, state.Count, want)
 		}
 	}
