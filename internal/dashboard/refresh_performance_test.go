@@ -313,7 +313,7 @@ func TestRefreshPerformanceUnchangedRefresh(t *testing.T) {
 		};
 		const refs = window.__perfRefs;
 		return Boolean(refs.waiting && refs.anomaly && refs.task && refs.board && refs.collapse && refs.session &&
-			refs.decision && refs.stats && refs.chart && refs.segment && refs.breakdown && refs.bodies.length === 7);
+			refs.decision && refs.stats && refs.chart && refs.segment && refs.breakdown && refs.bodies.length === 8);
 	})()`) {
 		t.Fatal("failed to capture performance fixture references")
 	}
@@ -422,8 +422,8 @@ func TestRefreshPerformanceUnchangedRefresh(t *testing.T) {
 			t.Errorf("unchanged refresh mutated section %s %d times, want 0", id, count)
 		}
 	}
-	if len(sections) != 7 {
-		t.Errorf("observed sections = %v, want all seven", sections)
+	if len(sections) != 8 {
+		t.Errorf("observed sections = %v, want all eight", sections)
 	}
 	if !recorded.SameWaiting || !recorded.SameAnomaly || !recorded.SameTask || !recorded.SameBoard ||
 		!recorded.SameColumns || !recorded.SameCards || !recorded.SameCollapse || !recorded.SameSession ||

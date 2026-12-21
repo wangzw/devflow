@@ -30,6 +30,7 @@ type appRequest struct {
 	path     string
 	rawQuery string
 	query    url.Values
+	header   http.Header
 	replies  chan appReply
 }
 
@@ -40,15 +41,41 @@ type appReply struct {
 	abort       bool
 }
 
+const observePathPrefix = "/api/v1/observe/"
+
 type scriptedAPI struct {
-	requests chan appRequest
-	dropping atomic.Bool
+	requests        chan appRequest
+	observeRequests chan appRequest
+	cancelled       chan appRequest
+	observeScripted atomic.Bool
+	observeSeen     atomic.Int32
+	dropping        atomic.Bool
 }
 
 func newScriptedAPI() *scriptedAPI {
 	return &scriptedAPI{
-		requests: make(chan appRequest, 64),
+		requests:        make(chan appRequest, 64),
+		observeRequests: make(chan appRequest, 64),
+		cancelled:       make(chan appRequest, 64),
 	}
+}
+
+func (a *scriptedAPI) recordCancelled(req appRequest) {
+	select {
+	case a.cancelled <- req:
+	default:
+	}
+}
+
+// scriptObserve routes observe requests through observeRequests so tests can
+// script FleetView, ReportView and TrainView responses. Without it observe
+// paths return 404 immediately, matching an observe-disabled deployment.
+func (a *scriptedAPI) scriptObserve() {
+	a.observeScripted.Store(true)
+}
+
+func (a *scriptedAPI) observeRequestCount() int32 {
+	return a.observeSeen.Load()
 }
 
 func dropHTTPConnection(w http.ResponseWriter) {
@@ -62,6 +89,16 @@ func dropHTTPConnection(w http.ResponseWriter) {
 }
 
 func (a *scriptedAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	observe := strings.HasPrefix(r.URL.Path, observePathPrefix)
+	if observe {
+		a.observeSeen.Add(1)
+		if !a.observeScripted.Load() {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"type":"urn:devflow:not-found","detail":"observe is not enabled"}`))
+			return
+		}
+	}
 	if a.dropping.Load() {
 		dropHTTPConnection(w)
 		return
@@ -71,17 +108,24 @@ func (a *scriptedAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		path:     r.URL.Path,
 		rawQuery: r.URL.RawQuery,
 		query:    r.URL.Query(),
+		header:   r.Header.Clone(),
 		replies:  make(chan appReply, 1),
 	}
+	target := a.requests
+	if observe {
+		target = a.observeRequests
+	}
 	select {
-	case a.requests <- req:
+	case target <- req:
 	case <-r.Context().Done():
+		a.recordCancelled(req)
 		return
 	}
 	var reply appReply
 	select {
 	case reply = <-req.replies:
 	case <-r.Context().Done():
+		a.recordCancelled(req)
 		return
 	}
 	if reply.abort {
@@ -110,14 +154,50 @@ const fetchCounterScript = `(() => {
     return;
   }
   const original = globalThis.fetch.bind(globalThis);
-  const state = { count: 0, settled: 0 };
+  const state = { count: 0, settled: 0, observeCount: 0, observeSettled: 0, observeCalls: [] };
   globalThis.__devflowFetchCounter = state;
   globalThis.fetch = (...args) => {
-    state.count += 1;
+    const input = args[0];
+    const url = typeof input === "string" ? input : (input && input.url ? input.url : "");
+    const observe = url.includes("/api/v1/observe/");
+    if (observe) {
+      state.observeCount += 1;
+      const init = args[1] && typeof args[1] === "object" ? args[1] : {};
+      const headers = init.headers && typeof init.headers === "object" ? init.headers : {};
+      const call = {
+        url,
+        method: typeof init.method === "string" ? init.method : "",
+        cache: typeof init.cache === "string" ? init.cache : "",
+        accept: typeof headers.Accept === "string" ? headers.Accept : "",
+        headerNames: Object.keys(headers),
+        hasSignal: Boolean(init.signal && typeof init.signal === "object"),
+        aborted: Boolean(init.signal && init.signal.aborted),
+      };
+      if (init.signal && typeof init.signal.addEventListener === "function") {
+        init.signal.addEventListener("abort", () => {
+          call.aborted = true;
+        });
+      }
+      state.observeCalls.push(call);
+    } else {
+      state.count += 1;
+    }
     const pending = original(...args);
     pending.then(
-      () => { state.settled += 1; },
-      () => { state.settled += 1; },
+      () => {
+        if (observe) {
+          state.observeSettled += 1;
+        } else {
+          state.settled += 1;
+        }
+      },
+      () => {
+        if (observe) {
+          state.observeSettled += 1;
+        } else {
+          state.settled += 1;
+        }
+      },
     );
     return pending;
   };
@@ -134,14 +214,27 @@ func installFetchCounter() chromedp.Action[chromedp.Void] {
 	})
 }
 
+type appObserveCall struct {
+	URL         string   `json:"url"`
+	Method      string   `json:"method"`
+	Cache       string   `json:"cache"`
+	Accept      string   `json:"accept"`
+	HeaderNames []string `json:"headerNames"`
+	HasSignal   bool     `json:"hasSignal"`
+	Aborted     bool     `json:"aborted"`
+}
+
 type appFetchState struct {
-	Count   int `json:"count"`
-	Settled int `json:"settled"`
+	Count          int              `json:"count"`
+	Settled        int              `json:"settled"`
+	ObserveCount   int              `json:"observeCount"`
+	ObserveSettled int              `json:"observeSettled"`
+	ObserveCalls   []appObserveCall `json:"observeCalls"`
 }
 
 func appFetch(t *testing.T, ctx context.Context) appFetchState {
 	t.Helper()
-	return evalValue[appFetchState](t, ctx, `globalThis.__devflowFetchCounter || { count: 0, settled: 0 }`)
+	return evalValue[appFetchState](t, ctx, `globalThis.__devflowFetchCounter || { count: 0, settled: 0, observeCount: 0, observeSettled: 0, observeCalls: [] }`)
 }
 
 func openAppPage(t *testing.T, api http.Handler, location string, opts ...browser.Option) (context.Context, string) {
@@ -700,7 +793,7 @@ func servePageWith(t *testing.T, api http.Handler, override func(*http.Request, 
 	engine.Use(PageHeaders)
 	engine.HandleMethodNotAllowed = true
 	engine.GET("/*path", func(c *gin.Context) {
-		if c.Request.URL.Path == "/api/v1/dashboard" {
+		if c.Request.URL.Path == "/api/v1/dashboard" || strings.HasPrefix(c.Request.URL.Path, observePathPrefix) {
 			api.ServeHTTP(c.Writer, c.Request)
 			return
 		}
@@ -1118,7 +1211,7 @@ func appSectionContents(t *testing.T, ctx context.Context) []appSectionContent {
 }
 
 // TestAppDisplayFailureRestoresAllSections checks that when a later section
-// throws partway through rendering, all seven sections, their collapse and
+// throws partway through rendering, all eight sections, their collapse and
 // count state, expanded details and expanded unit cards return to their
 // previous state.
 func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
@@ -1148,6 +1241,7 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	replyApp(t, first, http.StatusOK, "application/json", marshalDocument(t, firstDoc))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
+	waitTrainsContains(t, ctx, "Trains data unavailable.")
 	expandSection(t, ctx, "needs")
 	expandSection(t, ctx, "anomalies")
 	expandSection(t, ctx, "decisions")
@@ -1204,8 +1298,8 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 		t.Fatalf("units board did not scroll or lacks scroll key: %+v", layoutBefore)
 	}
 	before := appSectionContents(t, ctx)
-	if len(before) != 7 {
-		t.Fatalf("section count = %d, want 7", len(before))
+	if len(before) != 8 {
+		t.Fatalf("section count = %d, want 8", len(before))
 	}
 	beforeStates := appSectionStates(t, ctx)
 	beforeUnits := appOpenUnitCardIDs(t, ctx)
