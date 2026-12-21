@@ -74,14 +74,14 @@ func (g *triggerTestGitHub) updateRefCalls() []triggerTestRefCall {
 
 func (g *triggerTestGitHub) setJobLog(jobID int64, text string) {
 	g.lcGitHub.mu.Lock()
-	g.lcGitHub.logs[jobID] = text
+	g.logs[jobID] = text
 	g.lcGitHub.mu.Unlock()
 }
 
 func (g *triggerTestGitHub) WorkflowRun(_ context.Context, runID int64) (github.WorkflowRun, error) {
 	g.lcGitHub.mu.Lock()
 	defer g.lcGitHub.mu.Unlock()
-	for _, runs := range g.lcGitHub.workflowRuns {
+	for _, runs := range g.workflowRuns {
 		for _, run := range runs {
 			if run.ID == runID {
 				return run, nil

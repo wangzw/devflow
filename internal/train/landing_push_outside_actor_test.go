@@ -899,14 +899,14 @@ func TestLandingStopDuringBlockedPushRestarts(t *testing.T) {
 				_ = svc2.Stop(ctx)
 			})
 			svc2.tickExtension = newPipelineDeps(svc2, nil, nil)
-			if err := svc2.Start(context.Background()); err != nil {
-				t.Fatalf("Start second service: %v", err)
+			if startErr := svc2.Start(context.Background()); startErr != nil {
+				t.Fatalf("Start second service: %v", startErr)
 			}
 			deadline := time.Now().Add(tickTestTimeout)
 			for {
-				row, found, err := svc2.store.segmentByID(env.db, env.repo, seg.ID)
-				if err != nil {
-					t.Fatalf("loading segment: %v", err)
+				row, found, loadErr := svc2.store.segmentByID(env.db, env.repo, seg.ID)
+				if loadErr != nil {
+					t.Fatalf("loading segment: %v", loadErr)
 				}
 				if found && row.State == "landed" {
 					break
