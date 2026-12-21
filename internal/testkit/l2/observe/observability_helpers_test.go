@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -430,22 +429,6 @@ func observabilityScriptOutcome(
 	return runID
 }
 
-func observabilityPassSegment(
-	t *testing.T,
-	f *observeL2Fixture,
-	project, target string,
-	id int64,
-	head string,
-	pr int,
-	started, ended time.Time,
-	ids *observabilityIDs,
-) {
-	t.Helper()
-	observabilityScriptOutcome(t, f, project, head, pr, "success", started, ended, "", ids)
-	observabilitySync(t, f, project, target)
-	observabilityWaitState(t, f, id, "landed")
-}
-
 func observabilityFailSegment(
 	t *testing.T,
 	f *observeL2Fixture,
@@ -752,19 +735,4 @@ func observabilityRequireReportHasMoreFalse(t testing.TB, raw json.RawMessage, l
 			t.Errorf("observe l2: %s[%q] = %v, want false", label, key, value)
 		}
 	}
-}
-
-func observabilityRequireStatus(t testing.TB, resp *observeL2Response, want int) {
-	t.Helper()
-	if resp.Status != want {
-		t.Fatalf("observe l2: %s %s status = %d, want %d; body %s",
-			resp.Method, resp.URL, resp.Status, want, strings.TrimSpace(resp.Text()))
-	}
-}
-
-func observabilityHTTPStatus(resp *observeL2Response) int {
-	if resp == nil {
-		return http.StatusInternalServerError
-	}
-	return resp.Status
 }

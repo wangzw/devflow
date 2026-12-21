@@ -235,8 +235,8 @@ func TestObservabilityEventsLongPoll(t *testing.T) {
 	}
 	f.H.Clock().Advance(10 * time.Second)
 	select {
-	case result := <-results:
-		t.Fatalf("observe l2: long poll returned at 10s without an event: %+v %v", result.Resp, result.Err)
+	case early := <-results:
+		t.Fatalf("observe l2: long poll returned at 10s without an event: %+v %v", early.Resp, early.Err)
 	default:
 	}
 
@@ -278,15 +278,15 @@ func TestObservabilityEventsLongPoll(t *testing.T) {
 		observeL2WithAccept(observeL2AcceptMediaType))
 	observeL2WaitForClockWaiter(t, f.H, baseline)
 	select {
-	case result := <-results:
-		t.Fatalf("observe l2: empty long poll returned immediately: %+v %v", result.Resp, result.Err)
+	case early := <-results:
+		t.Fatalf("observe l2: empty long poll returned immediately: %+v %v", early.Resp, early.Err)
 	default:
 	}
 	before := f.H.Clock().Now().UTC()
 	f.H.Clock().Advance(29 * time.Second)
 	select {
-	case result := <-results:
-		t.Fatalf("observe l2: empty long poll returned before 30s: %+v %v", result.Resp, result.Err)
+	case early := <-results:
+		t.Fatalf("observe l2: empty long poll returned before 30s: %+v %v", early.Resp, early.Err)
 	default:
 	}
 	f.H.Clock().Advance(time.Second)

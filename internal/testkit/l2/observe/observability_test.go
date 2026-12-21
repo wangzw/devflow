@@ -387,7 +387,6 @@ func TestObservabilityBlockedByPriority(t *testing.T) {
 		secondID := observabilitySubmit(t, f, f.A.Name, observeL2TargetMain, secondBranch, secondHead, firstHead, "block-prot-2")
 		observabilitySync(t, f, f.A.Name, observeL2TargetMain)
 		secondPR := observabilityWaitCheckingWithPR(t, f, secondID)
-		firstPR = observabilityWaitCheckingWithPR(t, f, firstID)
 
 		now := f.H.Clock().Now().UTC()
 		observabilityScriptOutcome(t, f, f.A.Name, secondHead, secondPR, "success",
