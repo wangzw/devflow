@@ -2,7 +2,6 @@ package train
 
 import (
 	"encoding/json"
-	"net/http"
 	"slices"
 	"testing"
 )
@@ -17,27 +16,16 @@ func TestToolsManifestEntries(t *testing.T) {
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatalf("decoding the manifest: %v", err)
 	}
-	if len(manifest.Tools) != len(trainOperations)-1 || len(manifest.Tools) != 11 {
-		t.Fatalf("manifest has %d tools, want %d", len(manifest.Tools), len(trainOperations)-1)
+	expected := make(map[string]contractOperationFixture, len(contractFixtureOperations))
+	exported := 0
+	for _, fixture := range contractFixtureOperations {
+		if fixture.Exported {
+			expected[fixture.ID] = fixture
+			exported++
+		}
 	}
-	expected := map[string]struct {
-		method      string
-		path        string
-		readOnly    bool
-		destructive bool
-		idempotent  bool
-	}{
-		"train.status": {http.MethodGet, pathStatus, true, false, true},
-		"train.submit": {http.MethodPost, pathSubmit, false, true, true},
-		"train.cancel": {http.MethodPost, pathCancel, false, true, false},
-		"train.retry":  {http.MethodPost, pathRetry, false, false, false},
-		"train.accept": {http.MethodPost, pathAccept, false, false, false},
-		"train.events": {http.MethodGet, pathEvents, true, false, true},
-		"train.report": {http.MethodGet, pathReport, true, false, true},
-		"train.sync":   {http.MethodPost, pathSync, false, false, true},
-		"train.pause":  {http.MethodPost, pathPause, false, false, true},
-		"train.resume": {http.MethodPost, pathResume, false, false, false},
-		"train.config": {http.MethodGet, pathConfig, true, false, true},
+	if len(manifest.Tools) != exported || len(manifest.Tools) != len(contractFixtureManifestOrder) {
+		t.Fatalf("manifest has %d tools, want %d", len(manifest.Tools), exported)
 	}
 	seen := map[string]bool{}
 	var gotOrder []string
@@ -49,23 +37,23 @@ func TestToolsManifestEntries(t *testing.T) {
 			continue
 		}
 		seen[tool.Name] = true
-		if tool.Method != want.method {
-			t.Errorf("%s method = %s, want %s", tool.Name, tool.Method, want.method)
+		if tool.Method != want.Method {
+			t.Errorf("%s method = %s, want %s", tool.Name, tool.Method, want.Method)
 		}
-		if tool.Path != openAPIPath(want.path) {
-			t.Errorf("%s path = %s, want %s", tool.Name, tool.Path, openAPIPath(want.path))
+		if tool.Path != want.OpenAPIPath {
+			t.Errorf("%s path = %s, want %s", tool.Name, tool.Path, want.OpenAPIPath)
 		}
 		if tool.Title == "" || tool.Description == "" {
 			t.Errorf("%s title %q or description %q is empty", tool.Name, tool.Title, tool.Description)
 		}
-		if tool.Annotations.ReadOnlyHint != want.readOnly {
-			t.Errorf("%s readOnlyHint = %v, want %v", tool.Name, tool.Annotations.ReadOnlyHint, want.readOnly)
+		if tool.Annotations.ReadOnlyHint != want.ReadOnly {
+			t.Errorf("%s readOnlyHint = %v, want %v", tool.Name, tool.Annotations.ReadOnlyHint, want.ReadOnly)
 		}
-		if tool.Annotations.IdempotentHint != want.idempotent {
-			t.Errorf("%s idempotentHint = %v, want %v", tool.Name, tool.Annotations.IdempotentHint, want.idempotent)
+		if tool.Annotations.IdempotentHint != want.Idempotent {
+			t.Errorf("%s idempotentHint = %v, want %v", tool.Name, tool.Annotations.IdempotentHint, want.Idempotent)
 		}
-		if tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint != want.destructive {
-			t.Errorf("%s destructiveHint = %v, want %v", tool.Name, tool.Annotations.DestructiveHint, want.destructive)
+		if tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint != want.Destructive {
+			t.Errorf("%s destructiveHint = %v, want %v", tool.Name, tool.Annotations.DestructiveHint, want.Destructive)
 		}
 		if tool.Annotations.OpenWorldHint != nil {
 			t.Errorf("%s openWorldHint = %v, want unset", tool.Name, *tool.Annotations.OpenWorldHint)
@@ -93,21 +81,8 @@ func TestToolsManifestEntries(t *testing.T) {
 			t.Errorf("manifest contains train.watch")
 		}
 	}
-	wantOrder := []string{
-		"train.config",
-		"train.accept",
-		"train.cancel",
-		"train.retry",
-		"train.submit",
-		"train.events",
-		"train.pause",
-		"train.report",
-		"train.resume",
-		"train.status",
-		"train.sync",
-	}
-	if !slices.Equal(gotOrder, wantOrder) {
-		t.Errorf("manifest tool order = %v, want %v", gotOrder, wantOrder)
+	if !slices.Equal(gotOrder, contractFixtureManifestOrder) {
+		t.Errorf("manifest tool order = %v, want %v", gotOrder, contractFixtureManifestOrder)
 	}
 }
 
