@@ -347,11 +347,12 @@ func (s *Server) RepoDetails(project string) (Repo, bool) {
 	}
 	repo := s.repos[id]
 	return Repo{
-		ID:            repo.id,
-		DefaultBranch: repo.defaultBranch,
-		Private:       repo.private,
-		WriteEnabled:  repo.writeEnabled,
-		Remote:        repo.remote,
+		ID:                      repo.id,
+		DefaultBranch:           repo.defaultBranch,
+		Private:                 repo.private,
+		WriteEnabled:            repo.writeEnabled,
+		Remote:                  repo.remote,
+		AbnormalPaginationAfter: repo.abnormalPaginationAfter,
 	}, true
 }
 

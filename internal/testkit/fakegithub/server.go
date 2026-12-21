@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -60,6 +61,14 @@ type Server struct {
 	fault        faultState
 	faultQueueMu sync.Mutex
 	faultQueue   []queuedFault
+
+	hooksMu sync.Mutex
+	hooks   []hookEntry
+
+	// AbnormalPaginationAfter keeps emitting a next link from this page onward
+	// for list endpoints; zero disables it. Set it before requests start or
+	// through SetAbnormalPaginationAfter.
+	AbnormalPaginationAfter int
 }
 
 // Request is one recorded HTTP request. Status is zero until the response is
@@ -115,6 +124,9 @@ type reply struct {
 	// be non-nil slices.
 	List []any
 	Wrap func(page []any, total int) any
+	// ETagSeed is mixed into the response ETag so responses with identical
+	// bodies and links can still have distinct deterministic ETags.
+	ETagSeed string
 }
 
 type rateLimit struct {
@@ -279,13 +291,34 @@ func (s *Server) routeHandler(handle func(r *repository, req *http.Request) repl
 			s.writeResponse(w, faultResponse(queued))
 			return
 		}
+		if s.runHooks(req, HookBefore) {
+			panic(http.ErrAbortHandler)
+		}
 		resp := s.buildRouteResponse(handle, byID, req, watch)
+		if routeResponseApplied(resp) && s.runHooks(req, HookAfter) {
+			status := resp.status
+			if hasQueued && queued.Status != 0 && queued.ApplyThenFail {
+				status = queued.Status
+			}
+			if sw, ok := w.(*statusWriter); ok {
+				sw.s.setRequestStatus(sw.idx, status)
+			}
+			panic(http.ErrAbortHandler)
+		}
 		if hasQueued && queued.Status != 0 && queued.ApplyThenFail {
 			s.writeResponse(w, faultResponse(queued))
 			return
 		}
 		s.writeResponse(w, resp)
 	}
+}
+
+func routeResponseApplied(resp response) bool {
+	status := resp.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	return status >= 200 && status < 400
 }
 
 func (s *Server) serveUnmodelled(w http.ResponseWriter, req *http.Request) {
@@ -408,7 +441,11 @@ func (s *Server) buildRouteResponse(read func(r *repository, req *http.Request) 
 		if req.URL.RawQuery != "" {
 			location += "?" + req.URL.RawQuery
 		}
-		return s.buildReply(req, reply{Status: http.StatusMovedPermanently, Location: location}, nil)
+		abnormalAfter := s.abnormalPaginationAfter()
+		if redirectTo.abnormalPaginationAfter > 0 {
+			abnormalAfter = redirectTo.abnormalPaginationAfter
+		}
+		return s.buildReply(req, reply{Status: http.StatusMovedPermanently, Location: location}, nil, abnormalAfter)
 	}
 	if repo == nil {
 		return errorResponse(http.StatusNotFound, "Not Found")
@@ -416,7 +453,11 @@ func (s *Server) buildRouteResponse(read func(r *repository, req *http.Request) 
 	if repo.private && req.Header.Get("Authorization") == "" {
 		return errorResponse(http.StatusNotFound, "Not Found")
 	}
-	return s.buildReply(req, read(repo, req), watch)
+	abnormalAfter := s.abnormalPaginationAfter()
+	if repo.abnormalPaginationAfter > 0 {
+		abnormalAfter = repo.abnormalPaginationAfter
+	}
+	return s.buildReply(req, read(repo, req), watch, abnormalAfter)
 }
 
 func (s *Server) lookupLocked(req *http.Request, byID bool) (repo, redirectTo *repository, rest string) {
@@ -447,35 +488,29 @@ func pathRest(path string) string {
 	return "/" + strings.Join(parts[3:], "/")
 }
 
-func (s *Server) buildReply(req *http.Request, rp reply, watch *pageWatch) response {
+func (s *Server) buildReply(req *http.Request, rp reply, watch *pageWatch, abnormalAfter int) response {
 	status := rp.Status
 	if status == 0 {
 		status = http.StatusOK
-	}
-	if status == http.StatusMovedPermanently {
-		return response{status: status, location: s.url + rp.Location}
-	}
-	if status == http.StatusFound && rp.Location != "" {
-		return response{status: status, location: rp.Location}
-	}
-	if status == http.StatusNoContent {
-		return response{status: status}
 	}
 
 	var body []byte
 	var link string
 	var contentType string
+	var location string
 	fullList := false
 	switch {
+	case status == http.StatusMovedPermanently:
+		location = s.url + rp.Location
+	case status == http.StatusFound && rp.Location != "":
+		location = rp.Location
+	case status == http.StatusNoContent:
 	case rp.List != nil:
 		total := len(rp.List)
 		page, perPage := pageParams(req.URL.Query())
-		start := (page - 1) * perPage
-		if start > total {
-			start = total
-		}
+		start := pageOffset(page, perPage, total)
 		end := start + perPage
-		if end > total {
+		if end < start || end > total {
 			end = total
 		}
 		items := rp.List[start:end]
@@ -492,7 +527,7 @@ func (s *Server) buildReply(req *http.Request, rp reply, watch *pageWatch) respo
 		if err != nil {
 			return s.encodeError(err)
 		}
-		link = linkHeader(s.url, req.URL, total, page, perPage)
+		link = linkHeader(s.url, req.URL, total, page, perPage, abnormalAfter)
 		contentType = "application/json; charset=utf-8"
 	case rp.ContentType != "":
 		body = rp.RawBody
@@ -509,29 +544,27 @@ func (s *Server) buildReply(req *http.Request, rp reply, watch *pageWatch) respo
 		contentType = "application/json; charset=utf-8"
 	}
 
-	var resp response
-	switch status {
-	case http.StatusOK:
-		etag := calcETag(body, link)
-		if etagMatches(req.Header.Get("If-None-Match"), etag) {
-			resp = response{status: http.StatusNotModified, etag: etag, link: link}
-		} else {
+	resp := response{
+		status:      status,
+		body:        body,
+		link:        link,
+		location:    location,
+		contentType: contentType,
+	}
+	if status == http.StatusNoContent || status == http.StatusNotModified {
+		resp.body = nil
+		resp.contentType = ""
+	}
+	if req.Method == http.MethodGet {
+		etag := calcETag(status, contentType, location, link, rp.ETagSeed, body)
+		resp.etag = etag
+		if (status == http.StatusOK || status == http.StatusFound) && etagMatches(req.Header.Get("If-None-Match"), etag) {
 			resp = response{
-				status:      http.StatusOK,
-				body:        body,
-				etag:        etag,
-				link:        link,
-				contentType: contentType,
+				status:   http.StatusNotModified,
+				etag:     etag,
+				link:     link,
+				location: location,
 			}
-		}
-	case http.StatusNotModified:
-		resp = response{status: status, link: link}
-	default:
-		resp = response{
-			status:      status,
-			body:        body,
-			link:        link,
-			contentType: contentType,
 		}
 	}
 	if fullList && (resp.status == http.StatusOK || resp.status == http.StatusNotModified) {
@@ -565,6 +598,20 @@ func pageParams(q url.Values) (page, perPage int) {
 	return page, perPage
 }
 
+func pageOffset(page, perPage, total int) int {
+	if page <= 1 {
+		return 0
+	}
+	if page-1 > math.MaxInt/perPage {
+		return total
+	}
+	start := (page - 1) * perPage
+	if start > total {
+		return total
+	}
+	return start
+}
+
 func positiveInt(value string, fallback int) int {
 	n, err := strconv.Atoi(value)
 	if err != nil || n < 1 {
@@ -573,10 +620,15 @@ func positiveInt(value string, fallback int) int {
 	return n
 }
 
-func linkHeader(baseURL string, reqURL *url.URL, total, page, perPage int) string {
+func linkHeader(baseURL string, reqURL *url.URL, total, page, perPage, abnormalAfter int) string {
 	pages := (total + perPage - 1) / perPage
-	if pages <= 1 {
+	forceNext := abnormalAfter > 0 && page >= abnormalAfter
+	if pages <= 1 && !forceNext {
 		return ""
+	}
+	lastPage := pages
+	if lastPage < 1 {
+		lastPage = 1
 	}
 	q := reqURL.Query()
 	linkFor := func(p int) string {
@@ -590,24 +642,19 @@ func linkHeader(baseURL string, reqURL *url.URL, total, page, perPage int) strin
 	}
 	add(1, "first")
 	if page > 1 {
-		prev := page - 1
-		if prev > pages {
-			prev = pages
-		}
-		add(prev, "prev")
+		add(page-1, "prev")
 	}
-	if page < pages {
+	if page < pages || forceNext {
 		add(page+1, "next")
 	}
-	add(pages, "last")
+	add(lastPage, "last")
 	return strings.Join(parts, ", ")
 }
 
-func calcETag(body []byte, link string) string {
+func calcETag(status int, contentType, location, link, seed string, body []byte) string {
 	h := sha256.New()
+	fmt.Fprintf(h, "%d\n%s\n%s\n%s\n%s\n", status, contentType, location, link, seed)
 	h.Write(body)
-	h.Write([]byte{'\n'})
-	h.Write([]byte(link))
 	return `"` + hex.EncodeToString(h.Sum(nil)) + `"`
 }
 
@@ -617,11 +664,32 @@ func etagMatches(header, etag string) bool {
 	}
 	for _, part := range strings.Split(header, ",") {
 		part = strings.TrimSpace(part)
-		if part == "*" || part == etag {
+		if part == "*" {
+			return true
+		}
+		if strings.HasPrefix(part, "W/") {
+			part = strings.TrimSpace(strings.TrimPrefix(part, "W/"))
+		}
+		if part == etag {
 			return true
 		}
 	}
 	return false
+}
+
+func (s *Server) abnormalPaginationAfter() int {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.AbnormalPaginationAfter
+}
+
+// SetAbnormalPaginationAfter sets the page from which list Link headers keep
+// emitting a next link even past the real last page; zero disables abnormal
+// pagination.
+func (s *Server) SetAbnormalPaginationAfter(page int) {
+	s.stateMu.Lock()
+	s.AbnormalPaginationAfter = page
+	s.stateMu.Unlock()
 }
 
 func (s *Server) currentRateLimit() rateLimit {

@@ -156,12 +156,17 @@ func (s *Server) UnconsumedFaults() []Fault {
 	return out
 }
 
-func (s *Server) consumeEndpointFault(req *http.Request) (Fault, bool) {
+func (s *Server) endpointPaths(req *http.Request) []string {
 	canonical := s.canonicalPath(req.URL.Path)
 	paths := []string{req.URL.Path}
 	if canonical != req.URL.Path {
 		paths = append(paths, canonical)
 	}
+	return paths
+}
+
+func (s *Server) consumeEndpointFault(req *http.Request) (Fault, bool) {
+	paths := s.endpointPaths(req)
 	s.faultQueueMu.Lock()
 	defer s.faultQueueMu.Unlock()
 	for i := range s.faultQueue {
@@ -200,9 +205,8 @@ func matchEndpointSegments(pattern, path []string) bool {
 		return len(path) == 0
 	}
 	segment := pattern[0]
-	if strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}") {
-		name := segment[1 : len(segment)-1]
-		if strings.HasSuffix(name, "...") {
+	if name, ok := endpointPlaceholder(segment); ok {
+		if multiSegmentEndpointPlaceholder(name) {
 			for end := 1; end <= len(path); end++ {
 				if path[end-1] == "" {
 					break
@@ -218,10 +222,115 @@ func matchEndpointSegments(pattern, path []string) bool {
 		}
 		return matchEndpointSegments(pattern[1:], path[1:])
 	}
+	if strings.ContainsAny(segment, "{}") {
+		if len(path) == 0 || path[0] == "" || !matchMixedEndpointSegment(segment, path[0]) {
+			return false
+		}
+		return matchEndpointSegments(pattern[1:], path[1:])
+	}
 	if len(path) == 0 || !strings.EqualFold(segment, path[0]) {
 		return false
 	}
 	return matchEndpointSegments(pattern[1:], path[1:])
+}
+
+func endpointPlaceholder(segment string) (string, bool) {
+	if len(segment) < 3 || segment[0] != '{' || segment[len(segment)-1] != '}' {
+		return "", false
+	}
+	name := segment[1 : len(segment)-1]
+	if name == "" || strings.ContainsAny(name, "{}") {
+		return "", false
+	}
+	return name, true
+}
+
+func multiSegmentEndpointPlaceholder(name string) bool {
+	if strings.HasSuffix(name, "...") && len(name) > 3 && !strings.ContainsAny(name[1:], "{}") {
+		return true
+	}
+	switch name {
+	case "branch", "ref", "target":
+		return true
+	default:
+		return false
+	}
+}
+
+type endpointSegmentToken struct {
+	literal string
+	name    string
+}
+
+func parseEndpointSegmentTokens(pattern string) ([]endpointSegmentToken, bool) {
+	var tokens []endpointSegmentToken
+	for i := 0; i < len(pattern); {
+		if pattern[i] == '{' {
+			rel := strings.IndexByte(pattern[i+1:], '}')
+			if rel <= 0 {
+				return nil, false
+			}
+			name := pattern[i+1 : i+1+rel]
+			if strings.ContainsAny(name, "{}") {
+				return nil, false
+			}
+			tokens = append(tokens, endpointSegmentToken{name: name})
+			i += rel + 2
+			continue
+		}
+		next := strings.IndexByte(pattern[i:], '{')
+		end := len(pattern)
+		if next >= 0 {
+			end = i + next
+		}
+		literal := pattern[i:end]
+		if literal == "" || strings.ContainsAny(literal, "{}") {
+			return nil, false
+		}
+		tokens = append(tokens, endpointSegmentToken{literal: literal})
+		i = end
+	}
+	return tokens, len(tokens) > 0
+}
+
+func matchMixedEndpointSegment(pattern, segment string) bool {
+	tokens, ok := parseEndpointSegmentTokens(pattern)
+	if !ok {
+		return false
+	}
+	hasPlaceholder := false
+	for _, token := range tokens {
+		if token.name != "" {
+			hasPlaceholder = true
+			break
+		}
+	}
+	if !hasPlaceholder {
+		return strings.EqualFold(pattern, segment)
+	}
+	return matchEndpointSegmentTokens(tokens, 0, segment)
+}
+
+func matchEndpointSegmentTokens(tokens []endpointSegmentToken, index int, rest string) bool {
+	if index == len(tokens) {
+		return rest == ""
+	}
+	token := tokens[index]
+	if token.name != "" {
+		if index == len(tokens)-1 {
+			return rest != ""
+		}
+		for cut := 1; cut <= len(rest); cut++ {
+			if matchEndpointSegmentTokens(tokens, index+1, rest[cut:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(rest) < len(token.literal) || !strings.EqualFold(rest[:len(token.literal)], token.literal) {
+		return false
+	}
+	return matchEndpointSegmentTokens(tokens, index+1, rest[len(token.literal):])
 }
 
 func faultResponse(f Fault) response {

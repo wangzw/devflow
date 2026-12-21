@@ -26,6 +26,10 @@ type Repo struct {
 	// Remote backs ref endpoints; nil makes them report missing or
 	// unconfigured refs.
 	Remote RemoteBridge
+	// AbnormalPaginationAfter keeps emitting a next link from this page onward
+	// for list endpoints of this repository; zero disables it. It overrides a
+	// positive Server.AbnormalPaginationAfter when set.
+	AbnormalPaginationAfter int
 }
 
 // Issue describes an issue in a repository.
@@ -247,13 +251,14 @@ type comment struct {
 }
 
 type repository struct {
-	id            int64
-	name          string
-	defaultBranch string
-	private       bool
-	heads         func() map[string]string
-	writeEnabled  bool
-	remote        RemoteBridge
+	id                      int64
+	name                    string
+	defaultBranch           string
+	private                 bool
+	heads                   func() map[string]string
+	writeEnabled            bool
+	remote                  RemoteBridge
+	abnormalPaginationAfter int
 
 	pushRestrictions          map[string]string
 	protection                map[string][]RequiredCheck
@@ -340,6 +345,7 @@ func (s *Server) SetRepo(project string, r Repo) {
 		repo.heads = r.Heads
 		repo.writeEnabled = r.WriteEnabled
 		repo.remote = r.Remote
+		repo.abnormalPaginationAfter = r.AbnormalPaginationAfter
 		repo.initActionState()
 		return
 	}
@@ -366,6 +372,7 @@ func (s *Server) SetRepo(project string, r Repo) {
 		heads:                     r.Heads,
 		writeEnabled:              r.WriteEnabled,
 		remote:                    r.Remote,
+		abnormalPaginationAfter:   r.AbnormalPaginationAfter,
 		pushRestrictions:          map[string]string{},
 		protection:                map[string][]RequiredCheck{},
 		rulesets:                  map[string][]RequiredCheck{},
