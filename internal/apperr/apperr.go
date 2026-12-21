@@ -317,7 +317,7 @@ func Handler[In, Out any](h func(context.Context, In) (Out, error)) func(context
 	}
 }
 
-// Responses returns one failure response for each status code in the error code table, for operation declarations; the 400 response's ProblemType is urn:devflow:invalid-argument.
+// Responses returns one failure response for each of the eight legacy generic statuses, for operation declarations; it intentionally does not cover every status in the 29-code table (410 and 504 are omitted), and the 400 response's ProblemType is urn:devflow:invalid-argument.
 func Responses() []speedhttp.Response {
 	return []speedhttp.Response{
 		speedhttp.ProblemResponseOf(http.StatusBadRequest, "Invalid request parameters or format", typeOf(InvalidArgument)),

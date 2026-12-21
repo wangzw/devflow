@@ -15,7 +15,7 @@ func Response(status int, description string, bodyShape any, problemType ...stri
 		response = speedhttp.ProblemResponse(status, description)
 	} else {
 		response = speedhttp.ErrorResponse(speedhttp.ErrorShape{
-			MediaType: "application/problem+json",
+			MediaType: MediaType,
 			Structure: reflect.TypeOf(bodyShape),
 		}, status, description)
 	}

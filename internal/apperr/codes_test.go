@@ -18,7 +18,6 @@ import (
 	"github.com/vislake/speed/pkg/log"
 
 	"github.com/wangzw/devflow/internal/apperr"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 type codeRow struct {
@@ -196,6 +195,35 @@ func TestResponsesCoverEveryStatus(t *testing.T) {
 	t.Parallel()
 
 	responses := apperr.Responses()
+	wantEntries := []struct {
+		status      int
+		description string
+		problemType string
+	}{
+		{http.StatusBadRequest, "Invalid request parameters or format", "urn:devflow:invalid-argument"},
+		{http.StatusUnauthorized, "Missing session identifier or unregistered identifier", ""},
+		{http.StatusNotFound, "The requested object does not exist", ""},
+		{http.StatusConflict, "The request conflicts with the current state", ""},
+		{http.StatusUnprocessableEntity, "Commit does not exist", ""},
+		{http.StatusInternalServerError, "Internal service error", ""},
+		{http.StatusBadGateway, "External system unavailable", ""},
+		{http.StatusServiceUnavailable, "The service is stopping", ""},
+	}
+	if len(responses) != len(wantEntries) {
+		t.Fatalf("Responses has %d entries, want %d", len(responses), len(wantEntries))
+	}
+	for i, want := range wantEntries {
+		got := responses[i]
+		if got.Status != want.status {
+			t.Errorf("Responses[%d].Status = %d, want %d", i, got.Status, want.status)
+		}
+		if got.Description != want.description {
+			t.Errorf("Responses[%d].Description = %q, want %q", i, got.Description, want.description)
+		}
+		if got.ProblemType != want.problemType {
+			t.Errorf("Responses[%d].ProblemType = %q, want %q", i, got.ProblemType, want.problemType)
+		}
+	}
 	count := make(map[int]int, len(responses))
 	var badRequest speedhttp.Response
 	for _, response := range responses {
@@ -350,7 +378,7 @@ func TestInNamespace(t *testing.T) {
 	}
 }
 
-// TestProblemTitleAndMetadataFields checks explicit titles and extension/header metadata without a *problem.Error in Cause.
+// TestProblemTitleAndMetadataFields checks explicit titles and extension/header metadata without an *apperr.Error cause.
 func TestProblemTitleAndMetadataFields(t *testing.T) {
 	t.Parallel()
 
@@ -376,19 +404,19 @@ func TestProblemTitleAndMetadataFields(t *testing.T) {
 	if !errors.Is(p.Cause, cause) {
 		t.Errorf("errors.Is(Problem(e).Cause, cause) = false, want true")
 	}
-	if got := problem.ExtensionsOf(p); !reflect.DeepEqual(got, problem.Extensions(ext)) {
+	if got := apperr.ExtensionsOf(p); !reflect.DeepEqual(got, ext) {
 		t.Errorf("ExtensionsOf() = %v, want %v", got, ext)
 	}
-	if got := problem.Headers(p); !reflect.DeepEqual(got, headers) {
+	if got := apperr.Headers(p); !reflect.DeepEqual(got, headers) {
 		t.Errorf("Headers() = %v, want %v", got, headers)
 	}
 
 	wrapped := fmt.Errorf("outer: %w", e)
 	pwrapped := apperr.Problem(wrapped)
-	if pwrapped.Title != "custom conflict" || !reflect.DeepEqual(problem.ExtensionsOf(pwrapped), problem.Extensions(ext)) ||
-		!reflect.DeepEqual(problem.Headers(pwrapped), headers) {
+	if pwrapped.Title != "custom conflict" || !reflect.DeepEqual(apperr.ExtensionsOf(pwrapped), ext) ||
+		!reflect.DeepEqual(apperr.Headers(pwrapped), headers) {
 		t.Errorf("Problem(wrapped) = %+v extensions=%v headers=%v, want metadata of e",
-			pwrapped, problem.ExtensionsOf(pwrapped), problem.Headers(pwrapped))
+			pwrapped, apperr.ExtensionsOf(pwrapped), apperr.Headers(pwrapped))
 	}
 	if !errors.Is(pwrapped.Cause, cause) {
 		t.Errorf("errors.Is(Problem(wrapped).Cause, cause) = false, want true")
@@ -416,7 +444,7 @@ func TestResponderRendersAppErrorMetadata(t *testing.T) {
 		Headers:    map[string]string{"Retry-After": "3"},
 	}
 	recorder := httptest.NewRecorder()
-	problem.Responder{}.RespondError(recorder, httptest.NewRequest(http.MethodGet, "/test", nil), apperr.Problem(e))
+	apperr.Responder{}.RespondError(recorder, httptest.NewRequest(http.MethodGet, "/test", nil), apperr.Problem(e))
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503; body %s", recorder.Code, recorder.Body.String())
 	}

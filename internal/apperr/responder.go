@@ -42,7 +42,7 @@ func (Responder) RespondError(w nethttp.ResponseWriter, _ *nethttp.Request, p sp
 	}
 
 	encoded := encodeBody(body, ext)
-	header.Set("Content-Type", "application/problem+json")
+	header.Set("Content-Type", MediaType)
 	w.WriteHeader(status)
 	_, _ = w.Write(encoded)
 }
