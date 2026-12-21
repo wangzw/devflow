@@ -214,8 +214,8 @@ limits:
 书写这份文件时遵守以下几点：
 
 - 每一种没有结束的单元状态都有时限（REQ-workflow-033）。只发给一方的单元时限，另有一条时限加倍、发给另一方（REQ-workflow-034），因为停住的往往就是收到第一条的那个会话。倍数和保底时长一起加倍。
-- 没有派发过的单元没有 assignee，加倍的那一条没有接收者，只在重新开始的单元上发给原来的 engineer。
-- 工作项的时限只发给 assignee。engineer 不在时，所属单元的加倍时限会告诉 owner。
+- 没有派发过的单元没有 assignee，`created/reopened -> dispatched` 的 3 倍时限和加倍后的 6 倍时限都发给 owner，由它查看和处理；重新开始且保留原 assignee 的单元，6 倍时限仍发给原来的 engineer。
+- 其他 `assignee` 规则在异常没有 assignee 时由 owner 接手，工作项的时限和其他单写 `assignee` 的规则同样如此；`previous` 和 `dependency-waiting` 原本就写 owner，两者相同时只算一次。engineer 不在时，所属单元的加倍时限会告诉 owner。
 - `dependency-waiting` 只写给单元。工作项登记之后要等单元开工才会动，它的等待由所属单元的时限覆盖。两个期望各对应一步：被限制开工的依赖挡住时看 `dependencies-met`，被限制上车的依赖挡住时看 `board-dependencies-met`。
 - 目标分支的两条时限不属于某个条目，`owner` 指本项目所有条目的 owner。
 - `previous` 覆盖单元的开工、送审、批准、退回、上车、落地和完成（REQ-workflow-035），三个 `require` 覆盖开工、上车和任务完成的条件（REQ-workflow-036）。重新开始的单元要先派发才能开工，所以 `reopened` 不在开工的前一件事里。
@@ -433,7 +433,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 
 | 条目 | 当前状态 | 由谁接着做 | 做什么 | 怎样得知 | 没有做时 |
 |---|---|---|---|---|---|
-| 单元 | 已建立、已重新开始 | architect | 写计划并派发 | 自己登记的；要等依赖结果的，等依赖满足的通知 | 时限，先 owner，后 assignee |
+| 单元 | 已建立、已重新开始 | architect | 写计划并派发 | 自己登记的；要等依赖结果的，等依赖满足的通知 | 时限，3 倍发给 owner；派发前的 6 倍也发给 owner，重新开始保留 assignee 时 6 倍发给原 engineer |
 | 单元 | 已派发 | engineer | 限制开工的依赖满足之后开工 | 派发的消息；依赖满足的通知 | 时限，owner 和 assignee |
 | 单元 | 进行中 | engineer | 实施并送审 | 自己登记的；提问的答复 | 时限，先 assignee，后 owner |
 | 单元 | 已送审 | architect | 批准或退回 | 送审的消息 | 时限，先 owner，后 assignee |
@@ -449,7 +449,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 任务 | 已完成 | 没有 | issue 在登记之前已经关闭 | 不用 | 登记时立即核对，没有做完的作为异常提出 |
 | 任务 | 已撤回 | architect | 关闭 issue | 自己登记的 | issue 没有关的异常，发给 owner |
 | 工作项 | 已建立、已重新开始 | engineer；单元撤回时是 architect | 开始实施；与单元一起登记撤回 | 单元的计划 | 所属单元的时限 |
-| 工作项 | 进行中 | engineer；单元撤回时是 architect | 完成并登记；与单元一起登记撤回 | 自己登记的；实施的 Workflow 运行或 subagent 交回 | 时限，assignee；所属单元的时限 |
+| 工作项 | 进行中 | engineer；单元撤回时是 architect | 完成并登记；与单元一起登记撤回 | 自己登记的；实施的 Workflow 运行或 subagent 交回 | 时限，assignee（没有 assignee 时 owner）；所属单元的时限 |
 | 工作项 | 已完成、已撤回 | engineer | 汇合之后安排 subagent 清理工作项的分支 | 自己登记的 | 单元没有结束时不再使用的分支，或者单元结束后还在的分支的异常 |
 
 任务与它的单元在同一次调用里登记，所以正常情况下任务一建立就有单元。只登记了任务而没有单元时，没有时限，由 architect 从自己负责的未结束条目里看到。
@@ -650,6 +650,7 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 |---|---|---|
 | 共用流程和角色流程 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md` |
 | 规则文件 | 已实现 | `skills/devflow-workflow/rules.yaml` |
+| 规则接收者解析和 owner fallback | 已实现 | `skills/devflow-workflow/rules.yaml`、`internal/reconcile/service.go`、`skills/devflow-workflow/references/architect.md` |
 | 等待记录的登记和规则文件的等待时限 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/rules.yaml` |
 | engineer 主会话的分工和 agent 归属的登记 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/engineer.md` |
 | 引入于的登记和三种异常的处理 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md` |

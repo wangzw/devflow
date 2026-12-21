@@ -143,7 +143,7 @@ func (s *Service) ContentQualityFingerprint(tx *gorm.DB, projects []external.Pro
 
 服务另外提供 `ContentQualityRulesVersion() string`，返回指纹里的规则快照部分。同一只读事务内的数据库快照不变，dashboard 在计算结束后用它重检内存里的规则快照，无须重复读取指纹的账本输入。
 
-`Anomaly.Recipients` 在读取时按条目现在的 owner 和 assignee 得出，换人之后查到的是新的会话；它只用于 `Current` 和 `reconcile.list`，与 `AnomalyRecord` 的提出时接收者不同。等待记录的异常另外加上等待记录的登记人，`answer` 超时的再加上被问的会话，这两个取自等待记录，重复的只算一次。
+`Anomaly.Recipients` 在读取时按条目现在的 owner 和 assignee 和当前规则的接收者解析得出，换人之后查到的是新的会话；它只用于 `Current` 和 `reconcile.list`，与 `AnomalyRecord` 的提出时接收者不同，不冻结首次解析的结果。等待记录的异常另外加上等待记录的登记人，`answer` 超时的再加上被问的会话，这两个取自等待记录，重复的只算一次。
 
 ### 规则文件的格式
 
@@ -341,8 +341,8 @@ stateDiagram-v2
 | `reconcile_positions` | 一个处理位置或时刻 | 定时核对处理到的账的变化；最近一次记下服务在运行的时刻；自报内容从哪一件事开始核对；规模上限从哪一件事开始核对 |
 
 - `key` 由种类和对象拼成，在没有消失的行里唯一。各种异常的对象见[异常的种类](#异常的种类)。
-- `since` 是第一次看到的时刻，`raised_at` 是成为异常的时刻，`notified_at` 是通知发出的时刻。`raised_to` 是成为异常时按接收者规则得出的会话，与通知的名单相同；那时名单为空、以后才通知的，写通知时的名单。回放按它把这条异常的提出、说明原因和消失归到会话上。
-- `tell` 写明接收者是条目的 owner、assignee、两者，还是本项目所有条目的 owner；`content-incorrect` 另外含登记这件事的会话，取自事件的登记人；等待记录的三种发给条目的 owner、assignee 和等待记录的登记人，`answer` 的 `wait-overdue` 另外发给被问的会话；不属于任何条目的 `answer` 只发给登记人和被问的会话。具体的会话在通知和查询时得出。
+- `since` 是第一次看到的时刻，`raised_at` 是成为异常的时刻，`notified_at` 是通知发出的时刻。`raised_to` 只在产生通知时写入当时解析出的接收者，与通知的名单相同；成为异常时名单为空、以后才通知的，写通知时的名单，历史记录不重写。下一次核对时仍未通知的异常按新解析通知并写入 `raised_to`，已经通知的异常不重复通知，历史异常的 `raised_to` 不补写也没有通知。回放按它把这条异常的提出、说明原因和消失归到会话上。
+- `tell` 写明接收者是条目的 owner、assignee、两者，还是本项目所有条目的 owner；条目作用域的 `assignee` 在条目没有 assignee 时由 owner 接手，见[接收者](#接收者)。`content-incorrect` 另外含登记这件事的会话，取自事件的登记人；等待记录的三种发给条目的 owner、assignee 和等待记录的登记人，`answer` 的 `wait-overdue` 另外发给被问的会话；不属于任何条目的 `answer` 只发给登记人和被问的会话。具体的会话在通知和查询时得出。
 - `basis` 随每次核对更新。说明原因时把它复制到 `dismissed_basis`，原因写进 `dismiss_reason`，与账上那条决策的理由相同，所以说明只覆盖清单上已经写出的情况，不覆盖还没核对到的变化。
 - 已消失的行长期保留，`reconcile.dismiss` 靠它区分 `gone` 和不存在的编号。宽限时间之内就对上的行直接删除，它的编号没有对外显示过，按不存在处理。
 
@@ -484,13 +484,21 @@ flowchart TB
 
 宽限时间要连续满足，从 `since` 算起；期间它依赖的来源恢复可读，或者服务恢复运行的，从最近一次恢复重新算起。
 
+### 接收者
+
+条目作用域的异常按规则的 `tell`、`by` 或内置种类解析接收者。要求 `assignee` 的条目作用域异常，条目有 assignee 时加入 assignee，没有 assignee 时改由条目 owner 接手；同时要求 owner 或两者相同的只算一次；owner 也为空时结果为空。项目作用域的异常只按项目所有条目的 owner 解析，`tell: [assignee]` 不展开成项目 owner，项目没有 owner 时结果为空。
+
+所有条目作用域路径共用这一解析：规则文件的 `within`、`previous`、`issue-state` 和 `content`，内置的 `issue-*`、`ref-*`、`commits-after-submit`、`branch-missing`、`landed-commit-missing`，以及自报内容、等待记录、缺陷来源和规模上限的异常；内容检查合并事件登记人和等待记录合并额外接收者时，也先调用同一解析，再合并、去重和排序。
+
+规则排查结论：`rules.yaml` 中只有 `created/reopened -> dispatched` 的 6 倍规则会在 assignee 建立前于正常流程中触发，此时由 owner 收到；其余单方 `assignee` 规则都在派发之后，但账不拒绝顺序错乱的记录，缺少 `dispatched` 时 assignee 为空，同样由 owner 接手。`previous` 和 `dependency-waiting` 已写 owner，fallback 只做去重；`issue-state` 中 `by: assignee` 的条目作用域检查、内容检查和等待类异常共用此解析。事件通知不属于异常接收者解析，不受影响。
+
 ### 通知
 
 同一次核对提出的异常，项目、种类和接收者名单都相同的，合成一条通知（REQ-reconcile-033）。接收者不同的分开，因为一条通知的全部接收者看到相同的内容。通知列出每一条的编号和说明文字，清单里仍是各自一行。合成的几条属于同一个条目时，通知写明这个条目；属于不同条目或没有条目的，通知的条目为空，由说明文字写明。事件种类是 `anomaly`，送达见 [notify](design-notify.md)（REQ-notice-011）。
 
-接收者空缺的跳过（REQ-notice-012）。名单全空的先不通知，留在清单里，以后有了接收者，在下一次核对时通知。新登记的项目因此不会漏掉：建立第一个条目之前发现的异常，在项目有了 owner 之后送到。
+接收者空缺的跳过（REQ-notice-012）。条目作用域异常要求 `assignee` 而条目没有 assignee 时由 owner 接手，有 owner 的异常不会因此空缺；owner 和 assignee 都为空，以及项目作用域没有 owner 的，名单全空的先不通知，留在清单里，以后按新的解析有了接收者，在下一次核对时通知，`raised_to` 写通知时的名单。新登记的项目因此不会漏掉：建立第一个条目之前发现的异常，在项目有了 owner 之后送到。
 
-换人之后不重新通知已经提出的异常，接手的会话用 `reconcile.list` 查看。
+已经通知的异常不重复通知，换人之后不重新通知已经提出的异常，接手的会话用 `reconcile.list` 查看；历史 `raised_to` 不重写。
 
 ### 时限
 
