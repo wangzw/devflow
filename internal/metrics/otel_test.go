@@ -12,11 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/devflow/internal/metrics"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+
+	"github.com/wangzw/devflow/internal/metrics"
 )
 
 const otelScopeName = "devflow"
@@ -559,8 +560,8 @@ func TestRecorderOTelLazyInstrumentCreation(t *testing.T) {
 		"a": {tickA, 0.5},
 		"b": {tickB, 1},
 	} {
-		p, ok := points[target]
-		if !ok {
+		p, found := points[target]
+		if !found {
 			t.Errorf("missing data point for target %q", target)
 			continue
 		}

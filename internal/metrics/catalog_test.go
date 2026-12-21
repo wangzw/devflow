@@ -1017,8 +1017,8 @@ func TestValidLabelsRejectsMissingProjectAndWrongEnums(t *testing.T) {
 		{"devflow_observe_events_delivered_total", "type", goldenEventTypeValues(), []string{"unknown", "segment_queued", ""}},
 	}
 	for _, check := range enumChecks {
-		def, ok := metrics.LookupMetric(check.metric)
-		if !ok {
+		def, found := metrics.LookupMetric(check.metric)
+		if !found {
 			t.Fatalf("metric %q not found", check.metric)
 		}
 		base := validLabelsFor(def)

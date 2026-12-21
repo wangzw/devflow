@@ -81,8 +81,9 @@ func TestWaitMeterSequentialConcurrentNilAndContext(t *testing.T) {
 	})
 
 	t.Run("context-and-shadowing", func(t *testing.T) {
-		if got := metrics.WaitMeterFrom(nil); got != nil {
-			t.Fatalf("WaitMeterFrom(nil) = %v, want nil", got)
+		var nilCtx context.Context
+		if got := metrics.WaitMeterFrom(nilCtx); got != nil {
+			t.Fatalf("WaitMeterFrom(nil context) = %v, want nil", got)
 		}
 		base := context.Background()
 		if got := metrics.WaitMeterFrom(base); got != nil {
