@@ -900,8 +900,8 @@ func TestScanRepositorySkipsTestFiles(t *testing.T) {
 	}
 }
 
-// TestRepositoryImports checks that production packages in the repository obey the import rules and every internal package is classified.
-func TestRepositoryImports(t *testing.T) {
+// TestPackageImports checks that production packages in the repository obey the import rules, including that only testkit code imports testkit, and every internal package is classified.
+func TestPackageImports(t *testing.T) {
 	root := repositoryRoot(t)
 	scan, err := scanRepository(root)
 	if err != nil {
