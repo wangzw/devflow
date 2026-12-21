@@ -62,7 +62,6 @@ previous:
     tell: [owner, assignee]
   - event: boarded
     previous: [approved, unboarded]
-    same-change: approved
     require: board-dependencies-met
     tell: [owner, assignee]
   - event: landed

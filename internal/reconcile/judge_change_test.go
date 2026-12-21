@@ -58,6 +58,47 @@ func scSetup(t *testing.T) (*judgeFixture, ledger.ItemID, ledger.EventID, ledger
 	return f, unit, approved, boarded
 }
 
+func scShippedUnit(t *testing.T) (*judgeFixture, ledger.ItemID) {
+	t.Helper()
+	f := newJudgeFixture(judgeSharedNow())
+	f.in.Rules = loadRulesFile(t)
+	unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
+	f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
+	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted})
+	return f, unit
+}
+
+func scShippedSetup(t *testing.T) (*judgeFixture, ledger.ItemID, ledger.EventID, ledger.EventID) {
+	t.Helper()
+	f, unit := scShippedUnit(t)
+	submitted := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: scTipA, Base: scBaseA})
+	if f.in.Sizes == nil {
+		f.in.Sizes = map[ledger.EventID]ledger.Size{}
+	}
+	f.in.Sizes[submitted] = ledger.Size{State: ledger.SizeReady}
+	approved := f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: scTipA, Base: scBaseA})
+	boarded := f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/unit-45", Commit: scTipB, Base: scBaseB})
+	return f, unit, approved, boarded
+}
+
+func scHasCandidate(j judgement, kind Kind) bool {
+	for _, c := range j.Found {
+		if c.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+func scHasFrozen(j judgement, kind Kind) bool {
+	for _, k := range j.Frozen {
+		if k.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
 func scKey(event ledger.EventID) string {
 	return fmt.Sprintf("event/%d", event)
 }
@@ -527,6 +568,112 @@ func TestJudgeSameChangeFlowIndependence(t *testing.T) {
 		}}}
 		j := judgeOrder(f.in, newJudgeIndex(f.in))
 		jfFindCandidate(t, j, KindCommitMismatch, scKey(approved))
+	})
+}
+
+// TestShippedRulesApprovalContentChanged checks that the shipped rules allow a rebuilt merge segment to differ from the approved change, while custom same-change rules still report it, and existing conditions stay unchanged.
+func TestShippedRulesApprovalContentChanged(t *testing.T) {
+	t.Parallel()
+
+	t.Run("changed merge segment content has no anomaly", func(t *testing.T) {
+		t.Parallel()
+		f, _, approved, boarded := scShippedSetup(t)
+		scPut(f, approved, scReadyChange(scDigestA, 3))
+		segment := scReadyChange(scDigestB, 4)
+		segment.Base, segment.Tip = scBaseB, scTipB
+		scPut(f, boarded, segment)
+		j := judgeFlow(f.in)
+		if scHasCandidate(j, KindApprovalContentChanged) || scHasFrozen(j, KindApprovalContentChanged) {
+			t.Fatalf("judgement = %+v, want no approval-content-changed", j)
+		}
+		if len(j.Found) != 0 || len(j.Frozen) != 0 {
+			t.Fatalf("judgement = %+v, want none", j)
+		}
+	})
+
+	t.Run("custom same-change still reports anomaly", func(t *testing.T) {
+		t.Parallel()
+		f, unit, approved, boarded := scShippedSetup(t)
+		r := loadRulesFile(t)
+		idx := mustFindPrevious(t, r, ledger.EventBoarded, []ledger.Kind{ledger.KindUnit})
+		r.Previous[idx].SameChange = ledger.EventApproved
+		f.in.Rules = r
+		scPut(f, approved, scReadyChange(scDigestA, 3))
+		segment := scReadyChange(scDigestB, 4)
+		segment.Base, segment.Tip = scBaseB, scTipB
+		scPut(f, boarded, segment)
+		j := judgeFlow(f.in)
+		c := jfFindCandidate(t, j, KindApprovalContentChanged, scKey(boarded))
+		if c.Item != unit {
+			t.Errorf("Item = %d, want %d", c.Item, unit)
+		}
+		if !slices.Equal(c.Tell, []rules.Role{rules.RoleOwner, rules.RoleAssignee}) {
+			t.Errorf("Tell = %+v, want owner and assignee", c.Tell)
+		}
+		if len(j.Frozen) != 0 {
+			t.Errorf("Frozen = %+v, want none", j.Frozen)
+		}
+	})
+
+	t.Run("approved still requires the submitted commit", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name         string
+			commit       string
+			wantMismatch bool
+		}{
+			{"different commits", scTipB, true},
+			{"same commit", scTipA, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f, unit := scShippedUnit(t)
+				f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: scTipA, Base: scBaseA})
+				approved := f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: tc.commit, Base: scBaseA})
+				j := judgeOrder(f.in, newJudgeIndex(f.in))
+				if tc.wantMismatch {
+					joFindCandidate(t, j, KindCommitMismatch, scKey(approved))
+					return
+				}
+				if scHasCandidate(j, KindCommitMismatch) {
+					t.Fatalf("Found = %+v, want no commit-mismatch", j.Found)
+				}
+			})
+		}
+	})
+
+	t.Run("completed unit still requires approved", func(t *testing.T) {
+		t.Parallel()
+		f, unit := scShippedUnit(t)
+		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: scTipA, Base: scBaseA})
+		completed := f.record(unit, ledger.EventRecord{Event: ledger.EventCompleted})
+		f.in.Recheck[unit] = true
+		j := judgeOrder(f.in, newJudgeIndex(f.in))
+		joFindCandidate(t, j, KindPreviousMismatch, scKey(completed))
+	})
+
+	t.Run("landed still requires boarded", func(t *testing.T) {
+		t.Parallel()
+		f, unit := scShippedUnit(t)
+		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: scTipA, Base: scBaseA})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: scTipA, Base: scBaseA})
+		landed := f.record(unit, ledger.EventRecord{Event: ledger.EventLanded, Commit: scTipB})
+		f.in.Recheck[unit] = true
+		j := judgeOrder(f.in, newJudgeIndex(f.in))
+		joFindCandidate(t, j, KindPreviousMismatch, scKey(landed))
+	})
+
+	t.Run("reboard after unboarded stays allowed", func(t *testing.T) {
+		t.Parallel()
+		f, unit, _, _ := scShippedSetup(t)
+		f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded})
+		boarded := f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/unit-45", Commit: scTipB, Base: scBaseB})
+		j := judgeOrder(f.in, newJudgeIndex(f.in))
+		for _, c := range j.Found {
+			if c.Kind == KindPreviousMismatch && c.Key == scKey(boarded) {
+				t.Fatalf("unexpected previous-mismatch for reboard: %+v", c)
+			}
+		}
 	})
 }
 

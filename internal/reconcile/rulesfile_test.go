@@ -71,7 +71,7 @@ var previousTable = []previousWant{
 	{ledger.EventSubmitted, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventStarted}, false, "", []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
 	{ledger.EventApproved, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventSubmitted}, true, "", []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
 	{ledger.EventReturned, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventSubmitted, ledger.EventApproved, ledger.EventUnboarded}, false, "", []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
-	{ledger.EventBoarded, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventApproved, ledger.EventUnboarded}, false, ledger.EventApproved, []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
+	{ledger.EventBoarded, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventApproved, ledger.EventUnboarded}, false, "", []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
 	{ledger.EventLanded, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventBoarded}, false, "", []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
 	{ledger.EventCompleted, []ledger.Kind{ledger.KindUnit}, []ledger.Event{ledger.EventApproved}, false, "", []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
 }
@@ -199,16 +199,46 @@ func checkRulesFile(r *rules.Rules) []string {
 	return problems
 }
 
-// TestRulesFileRejectsInvalidSameChange checks that the shipped rules file stays valid and rejects invalid same-change anchors.
-func TestRulesFileRejectsInvalidSameChange(t *testing.T) {
+const customSameChangeRules = `status-labels: [in-progress, needs-info, needs-acceptance]
+within: []
+previous:
+  - event: boarded
+    previous: [approved, unboarded]
+    same-change: approved
+    tell: [owner, assignee]
+issue-state: []
+`
+
+// TestShippedRulesBoardedHasNoSameChange checks that the shipped rules file does not require a same-change anchor on boarded.
+func TestShippedRulesBoardedHasNoSameChange(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(rulesFilePath)
 	if err != nil {
 		t.Fatalf("read %s: %v", rulesFilePath, err)
 	}
-	base := string(data)
-	if !strings.Contains(base, "same-change: approved") {
-		t.Fatalf("%s has no boarded same-change anchor", rulesFilePath)
+	if strings.Contains(string(data), "same-change") {
+		t.Errorf("%s contains a same-change rule, want none", rulesFilePath)
+	}
+	r := loadRulesFile(t)
+	found := false
+	for _, p := range r.Previous {
+		if p.Event == ledger.EventBoarded && (p.Kind == "" || p.Kind == ledger.KindUnit) {
+			found = true
+			if p.SameChange != "" {
+				t.Errorf("boarded rule has same-change=%q, want none", p.SameChange)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("%s has no boarded rule", rulesFilePath)
+	}
+}
+
+// TestRulesFileRejectsInvalidSameChange checks that custom rules with same-change reject invalid anchors.
+func TestRulesFileRejectsInvalidSameChange(t *testing.T) {
+	t.Parallel()
+	if _, err := rules.Parse([]byte(customSameChangeRules)); err != nil {
+		t.Fatalf("custom rules fixture: %v", err)
 	}
 	cases := []struct {
 		name string
@@ -238,7 +268,10 @@ func TestRulesFileRejectsInvalidSameChange(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			mutated := strings.Replace(base, tc.old, tc.new, 1)
+			mutated := strings.Replace(customSameChangeRules, tc.old, tc.new, 1)
+			if mutated == customSameChangeRules {
+				t.Fatalf("custom rules fixture has no %q", tc.old)
+			}
 			_, err := rules.Parse([]byte(mutated))
 			if err == nil {
 				t.Fatal("Parse accepted invalid rules file")
@@ -255,13 +288,8 @@ func TestRulesFileRejectsInvalidSameChange(t *testing.T) {
 // TestRulesFileRejectsConflictingSameChangeAnchors checks that a second boarded rule with a different anchor is rejected.
 func TestRulesFileRejectsConflictingSameChangeAnchors(t *testing.T) {
 	t.Parallel()
-	data, err := os.ReadFile(rulesFilePath)
-	if err != nil {
-		t.Fatalf("read %s: %v", rulesFilePath, err)
-	}
-	old := "  - event: boarded\n    previous: [approved, unboarded]\n    same-change: approved\n    require: board-dependencies-met\n    tell: [owner, assignee]\n"
-	if !strings.Contains(string(data), old) {
-		t.Fatalf("%s has unexpected boarded rule", rulesFilePath)
+	if !strings.Contains(customSameChangeRules, "issue-state: []\n") {
+		t.Fatal("custom rules fixture has no issue-state section")
 	}
 	for _, tc := range []struct {
 		name   string
@@ -274,7 +302,8 @@ func TestRulesFileRejectsConflictingSameChangeAnchors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			extra := fmt.Sprintf("  - event: boarded\n    previous: [approved, unboarded]\n    same-change: %s\n    tell: [owner, assignee]\n", tc.anchor)
-			_, err := rules.Parse([]byte(strings.Replace(string(data), old, old+extra, 1)))
+			mutated := strings.Replace(customSameChangeRules, "issue-state: []\n", extra+"issue-state: []\n", 1)
+			_, err := rules.Parse([]byte(mutated))
 			if err == nil {
 				t.Fatal("Parse accepted duplicate boarded rule")
 			}
@@ -475,10 +504,10 @@ func TestRulesFileContentDetectsChanges(t *testing.T) {
 			checkPreviousTable,
 		},
 		{
-			"same-change missing from boarded",
+			"same-change added to boarded",
 			func(t *testing.T, r *rules.Rules) {
 				idx := mustFindPrevious(t, r, ledger.EventBoarded, []ledger.Kind{ledger.KindUnit})
-				r.Previous[idx].SameChange = ""
+				r.Previous[idx].SameChange = ledger.EventApproved
 			},
 			checkPreviousTable,
 		},
