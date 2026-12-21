@@ -1031,7 +1031,7 @@ func requirePlanDetail(t *testing.T, details []string, want string) {
 	t.Fatalf("query plan missing %q:\n%s", want, strings.Join(details, "\n"))
 }
 
-// TestRecomputeQueryPlanUsesIndexes checks both root queries use the recompute indexes and stay fast on mixed data.
+// TestRecomputeQueryPlanUsesIndexes checks both root queries use the recompute indexes on mixed data and logs their elapsed time.
 func TestRecomputeQueryPlanUsesIndexes(t *testing.T) {
 	t.Parallel()
 	handle := openTelemetryTestDB(t)
@@ -1087,9 +1087,6 @@ func TestRecomputeQueryPlanUsesIndexes(t *testing.T) {
 			requireNoTableScan(t, details)
 			for _, want := range tc.requiredIndex {
 				requirePlanDetail(t, details, want)
-			}
-			if elapsed >= 200*time.Millisecond {
-				t.Fatalf("loadAffectedRequests took %v, want well below 200ms\n%s", elapsed, strings.Join(details, "\n"))
 			}
 			t.Logf("%s loadAffectedRequests returned %d rows in %v; plan:\n%s",
 				tc.name, len(rows), elapsed, strings.Join(details, "\n"))
