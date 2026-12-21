@@ -13,6 +13,7 @@ const ARRAY_SECTIONS = [
   "decisions",
   "sessions",
 ];
+const DECISION_FILTER_KEYS = new Set(["all", "user", "agent", "anomaly_dismissal"]);
 
 const project = new URLSearchParams(window.location.search).get("project") || "";
 
@@ -84,7 +85,42 @@ function handleSectionToggle(event) {
     }
     return;
   }
+  if (handleDecisionFilter(element)) {
+    return;
+  }
   handleUnitCardToggle(element);
+}
+
+function handleDecisionFilter(element) {
+  const button = element.closest(".decision-filter-button[data-decision-filter]");
+  if (button === null) {
+    return false;
+  }
+  const section = button.closest("#decisions");
+  if (section === null) {
+    return true;
+  }
+  const filter = button.dataset.decisionFilter || "";
+  if (!DECISION_FILTER_KEYS.has(filter)) {
+    return true;
+  }
+  for (const node of section.querySelectorAll(".decision-filter-button[data-decision-filter]")) {
+    const pressed = node.dataset.decisionFilter === filter;
+    node.setAttribute("aria-pressed", pressed ? "true" : "false");
+  }
+  for (const group of section.querySelectorAll("[data-decision-category]")) {
+    const category = group.dataset.decisionCategory || "";
+    group.hidden = filter !== "all" && category !== filter;
+  }
+  if (filter === "anomaly_dismissal") {
+    const fold = section.querySelector(
+      'details.decision-dismissals-fold[data-decision-category="anomaly_dismissal"]',
+    );
+    if (fold !== null) {
+      fold.open = true;
+    }
+  }
+  return true;
 }
 
 function handleUnitCardToggle(element) {

@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-// TestRenderDecisionSamples checks that the walkthrough decisions are ordered
-// newest first and show who decided, which session recorded them, and whether
-// and when they were corrected.
+// TestRenderDecisionSamples checks that the walkthrough decisions are grouped
+// with user decisions first and show who decided, which session recorded them,
+// whether they were corrected and only supplementary detail fields.
 func TestRenderDecisionSamples(t *testing.T) {
 	t.Parallel()
 
@@ -60,8 +60,8 @@ func TestRenderDecisionSamples(t *testing.T) {
 
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "")
-	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (4)" {
-		t.Errorf("Decisions heading = %q, want Decisions (4)", got)
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (4 · 2 user)" {
+		t.Errorf("Decisions heading = %q, want Decisions (4 · 2 user)", got)
 	}
 	if got := evalValue[bool](t, ctx, `(() => {
 		const toggle = document.querySelector("#decisions .section-toggle");
@@ -76,8 +76,9 @@ func TestRenderDecisionSamples(t *testing.T) {
 	if got := evalValue[bool](t, ctx, `Array.from(document.querySelectorAll("#decisions details.decision-row > summary")).every((el) => el.getClientRects().length > 0)`); !got {
 		t.Error("expanded Decision rows should be visible")
 	}
-	if got := attrValues(t, ctx, "#decisions details[data-id]", "id"); !slices.Equal(got, wantOrder) {
-		t.Errorf("rendered decision order = %v, want %v", got, wantOrder)
+	wantRenderedOrder := []string{"10", "11", "8", "9"}
+	if got := attrValues(t, ctx, "#decisions details[data-id]", "id"); !slices.Equal(got, wantRenderedOrder) {
+		t.Errorf("rendered decision order = %v, want %v", got, wantRenderedOrder)
 	}
 
 	assertLabels := func(id int, want []string) {
@@ -110,10 +111,7 @@ func TestRenderDecisionSamples(t *testing.T) {
 		assertNotContains(t, article, "Corrected", fmt.Sprintf("decision %d", id))
 	}
 
-	agentLabels := []string{
-		"Question", "Options", "Choice", "Reason", "How to undo",
-		"Decided by", "Recorded by", "Item",
-	}
+	agentLabels := []string{"Options", "Reason", "How to undo", "Item"}
 
 	assertLabels(9, agentLabels)
 	assertText(9, ".decided-by", "Agent")
@@ -125,7 +123,7 @@ func TestRenderDecisionSamples(t *testing.T) {
 	assertText(8, ".by", "service")
 	assertNotCorrected(8)
 
-	assertLabels(10, []string{"Question", "Choice", "Decided by", "Recorded by", "Item"})
+	assertLabels(10, []string{"Item"})
 	assertText(10, ".decided-by", "User")
 	assertText(10, ".by", "architect-a")
 	assertText(10, ".choice", "Yes, include withdrawn items")
@@ -134,7 +132,7 @@ func TestRenderDecisionSamples(t *testing.T) {
 	assertNotCorrected(10)
 	assertContains(t, queryText(t, ctx, `#decisions details[data-id="10"] .item-field`), "No item", "decision 10 item")
 
-	assertLabels(11, []string{"Question", "Choice", "Decided by", "Recorded by", "Item"})
+	assertLabels(11, []string{"Item"})
 	assertText(11, ".decided-by", "User")
 	assertText(11, ".by", "architect-a")
 	assertText(11, ".choice", "CSV export of the rows matching the current filter")
@@ -153,8 +151,8 @@ func TestRenderDecisionSamplesCollapsedCountAndZero(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "")
-	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (4)" {
-		t.Errorf("Decisions heading = %q, want Decisions (4)", got)
+	if got := queryText(t, ctx, "#decisions > h2"); got != "Decisions (4 · 2 user)" {
+		t.Errorf("Decisions heading = %q, want Decisions (4 · 2 user)", got)
 	}
 	expandSection(t, ctx, "decisions")
 	renderSample(t, ctx, "empty", "")

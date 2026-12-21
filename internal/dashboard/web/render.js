@@ -49,6 +49,19 @@ const ANOMALY_KIND_NAMES = {
   "wait-overdue": "waiting longer than the time limit",
 };
 
+const DECISION_FILTERS = [
+  { key: "all", label: "All" },
+  { key: "user", label: "User" },
+  { key: "agent", label: "Agent" },
+  { key: "anomaly_dismissal", label: "Anomaly dismissals" },
+];
+const DECISION_FILTER_KEYS = new Set(DECISION_FILTERS.map((entry) => entry.key));
+const DECISION_CATEGORY_LABELS = {
+  user: "User decision",
+  agent: "Agent decision",
+  anomaly_dismissal: "Anomaly dismissal",
+};
+
 const SECTOR_QUERY = "main section";
 
 const STATUS_COLUMNS = {
@@ -100,6 +113,7 @@ export function render(data, project) {
   const openDetails = collectOpenDetails();
   const openUnitColumns = collectOpenUnitColumns();
   const openUnitCards = collectOpenUnitCards();
+  const decisionFilter = collectDecisionFilter();
   const focusKey = captureFocusKey();
   const scrollX = window.scrollX;
   const scrollY = window.scrollY;
@@ -118,7 +132,7 @@ export function render(data, project) {
   });
   updateSectionCount(
     "decisions",
-    updateSection("decisions", (body) => renderDecisions(body, root, project)),
+    updateSection("decisions", (body) => renderDecisions(body, root, project, decisionFilter)),
   );
   updateSection("stats", (body) => {
     renderStats(body, root, project);
@@ -1130,56 +1144,224 @@ function sessionStatusCounts(owned, assigned) {
   return statuses;
 }
 
-function renderDecisions(body, data, selectedProject) {
+function renderDecisions(body, data, selectedProject, selectedFilter) {
   const decisions = validItems(data.decisions).filter((entry) => matchesProject(entry, selectedProject));
   if (decisions.length === 0) {
     appendEmpty(body);
     return 0;
   }
-  const list = makeElement("div", "decision-list");
+  const filter = DECISION_FILTER_KEYS.has(selectedFilter) ? selectedFilter : "all";
+  const byCategory = { user: [], agent: [], anomaly_dismissal: [] };
   for (const entry of decisions) {
-    list.append(decisionRow(entry));
+    byCategory[decisionCategory(entry)].push(entry);
   }
-  body.append(list);
-  return decisions.length;
+  body.append(decisionControls(filter));
+  body.append(decisionGroup("user", byCategory.user, filter));
+  body.append(decisionGroup("agent", byCategory.agent, filter));
+  body.append(decisionDismissals(byCategory.anomaly_dismissal, filter));
+  return `(${decisions.length} · ${byCategory.user.length} user)`;
+}
+
+function decisionCategory(entry) {
+  const category = textOf(entry.category);
+  if (Object.prototype.hasOwnProperty.call(DECISION_CATEGORY_LABELS, category)) {
+    return category;
+  }
+  return entry.source === "user" ? "user" : "agent";
+}
+
+function collectDecisionFilter() {
+  for (const button of document.querySelectorAll("#decisions .decision-filter-button[data-decision-filter]")) {
+    if (button.getAttribute("aria-pressed") === "true") {
+      const key = attrValue(button.dataset.decisionFilter, "");
+      if (DECISION_FILTER_KEYS.has(key)) {
+        return key;
+      }
+    }
+  }
+  return "all";
+}
+
+function decisionControls(selectedFilter) {
+  const controls = makeElement("div", "decision-controls");
+  controls.setAttribute("role", "group");
+  controls.setAttribute("aria-label", "Decision categories");
+  for (const definition of DECISION_FILTERS) {
+    const button = makeElement("button", "decision-filter-button", definition.label);
+    button.setAttribute("type", "button");
+    button.dataset.decisionFilter = definition.key;
+    button.dataset.focusKey = `decision-filter:${definition.key}`;
+    button.setAttribute("aria-pressed", definition.key === selectedFilter ? "true" : "false");
+    controls.append(button);
+  }
+  return controls;
+}
+
+function decisionGroup(category, entries, selectedFilter) {
+  const group = makeElement("div", `decision-group decision-group-${category}`);
+  group.dataset.decisionCategory = category;
+  const title = category === "user" ? "User decisions" : "Agent decisions";
+  group.append(makeElement("h3", "decision-group-heading", `${title} (${entries.length})`));
+  if (entries.length === 0) {
+    group.append(makeElement("p", "decision-none", "None"));
+  } else {
+    for (const entry of entries) {
+      group.append(decisionRow(entry));
+    }
+  }
+  group.hidden = selectedFilter !== "all" && selectedFilter !== category;
+  return group;
+}
+
+function decisionDismissals(entries, selectedFilter) {
+  const fold = keyedDetails("decision-dismissals-fold", "decision-dismissals-fold");
+  fold.dataset.decisionCategory = "anomaly_dismissal";
+  const summary = keyedSummaryNode("decision-dismissals-fold");
+  summary.textContent = `Anomaly dismissals: ${entries.length} decisions · ${anomalyIDSet(entries).size} anomalies`;
+  fold.append(summary);
+  fold.append(decisionDismissalList(entries));
+  fold.hidden = selectedFilter !== "all" && selectedFilter !== "anomaly_dismissal";
+  if (selectedFilter === "anomaly_dismissal") {
+    fold.open = true;
+  }
+  return fold;
+}
+
+function anomalyIDSet(entries) {
+  const ids = new Set();
+  for (const entry of entries) {
+    for (const raw of asArray(entry.dismiss_anomaly_ids)) {
+      const id = textOf(raw);
+      if (id !== "") {
+        ids.add(id);
+      }
+    }
+  }
+  return ids;
+}
+
+function decisionDismissalList(entries) {
+  const content = makeElement("div", "decision-dismissals-body");
+  if (entries.length === 0) {
+    content.append(makeElement("p", "decision-none", "None"));
+    return content;
+  }
+  const groups = [];
+  const byKey = new Map();
+  for (const entry of entries) {
+    const at = textOf(entry.at);
+    const reason = textOf(entry.reason);
+    const key = `${at}\u0000${reason}`;
+    let group = byKey.get(key);
+    if (!group) {
+      group = { at, reason, entries: [], atMs: decisionTimeMs(at), ids: [], minID: "" };
+      byKey.set(key, group);
+      groups.push(group);
+    }
+    group.entries.push(entry);
+  }
+  for (const group of groups) {
+    group.ids = group.entries.map((entry) => attrValue(entry.id, "?")).sort(compareDecisionIDValues);
+    group.minID = group.ids[0];
+  }
+  groups.sort(compareDecisionGroups);
+  for (const group of groups) {
+    if (group.entries.length === 1) {
+      content.append(decisionRow(group.entries[0]));
+      continue;
+    }
+    const key = `decision-batch:${group.ids.join(",")}`;
+    const batch = keyedDetails("item decision-batch", key);
+    const summary = keyedSummaryNode(key);
+    summary.textContent =
+      `${group.entries.length} decisions · ${anomalyIDSet(group.entries).size} anomalies · ` +
+      `${group.reason === "" ? "No reason" : group.reason} · ${formatLocalTime(group.at, "Time unknown")}`;
+    batch.append(summary);
+    for (const entry of group.entries) {
+      batch.append(decisionRow(entry));
+    }
+    content.append(batch);
+  }
+  return content;
+}
+
+function decisionTimeMs(value) {
+  const parsed = parseRfc3339(value);
+  return parsed === null ? null : parsed.ms;
+}
+
+function compareDecisionIDValues(a, b) {
+  const left = numericOrNull(a);
+  const right = numericOrNull(b);
+  if (left !== null && right !== null && left !== right) {
+    return left - right;
+  }
+  return compareText(a, b);
+}
+
+function compareDecisionGroups(a, b) {
+  if (a.atMs !== null && b.atMs !== null && a.atMs !== b.atMs) {
+    return b.atMs - a.atMs;
+  }
+  if (a.atMs !== null && b.atMs === null) {
+    return -1;
+  }
+  if (a.atMs === null && b.atMs !== null) {
+    return 1;
+  }
+  if (a.atMs === null && b.atMs === null) {
+    const atOrder = compareText(b.at, a.at);
+    if (atOrder !== 0) {
+      return atOrder;
+    }
+  }
+  const reasonOrder = compareText(a.reason, b.reason);
+  if (reasonOrder !== 0) {
+    return reasonOrder;
+  }
+  return compareDecisionIDValues(a.minID, b.minID);
 }
 
 function decisionRow(entry) {
   const projectKey = attrValue(entry.project, "");
   const idKey = attrValue(entry.id, "?");
   const key = `decision:${projectKey}:${idKey}`;
+  const category = decisionCategory(entry);
   const details = keyedDetails("item decision-item decision-row", key);
   setData(details, "id", entry.id);
   setData(details, "project", entry.project);
   const summary = keyedSummaryNode(key);
   summary.append(projectSpan(entry.project));
   summary.append(
-    makeElement("span", "decision-question multiline", fallbackText(entry.question, "Not specified")),
+    makeElement("span", "decision-question question multiline", fallbackText(entry.question, "Not specified")),
   );
-  summary.append(makeElement("span", "status-pill decision-choice", fallbackText(entry.choice, "No choice")));
+  summary.append(makeElement("span", "status-pill decision-choice choice", fallbackText(entry.choice, "No choice")));
   const meta = makeElement("span", "decision-summary-meta");
+  const categoryNode = makeElement("span", "decision-category", DECISION_CATEGORY_LABELS[category]);
+  setData(categoryNode, "category", category);
+  meta.append(categoryNode);
   const sourceWrap = makeElement("span", "decision-source-wrap");
   sourceWrap.append(
     document.createTextNode("source "),
     makeElement("span", "decision-source", fallbackText(entry.source, "unknown")),
   );
   meta.append(sourceWrap);
-  const userDecision = entry.source === "user";
+  const userDecision = category === "user";
   const who = userDecision ? "User" : "Agent";
   const whoWrap = makeElement("span", "decision-who-wrap");
-  whoWrap.append(document.createTextNode("decided by "), makeElement("span", "decision-who", who));
+  whoWrap.append(document.createTextNode("decided by "), makeElement("span", "decision-who decided-by", who));
   meta.append(whoWrap);
   const byWrap = makeElement("span", "decision-by-wrap");
   byWrap.append(
     document.createTextNode("recorded by "),
-    makeElement("span", "decision-by", fallbackText(entry.by, "No session")),
+    makeElement("span", "decision-by by", fallbackText(entry.by, "No session")),
   );
   meta.append(byWrap);
   meta.append(makeElement("span", "at", formatLocalTime(entry.at, "Time unknown")));
   if (textOf(entry.corrected_at) !== "") {
     const corrected = makeElement("span", "corrected-indicator");
     corrected.append(
-      document.createTextNode("corrected "),
+      document.createTextNode("Corrected "),
       makeElement("span", "corrected-at", formatLocalTime(entry.corrected_at, "Time unknown")),
     );
     meta.append(corrected);
@@ -1188,19 +1370,15 @@ function decisionRow(entry) {
   details.append(summary);
 
   const fields = makeElement("dl", "fields");
-  appendFieldText(fields, "Question", entry.question, "question multiline", "Not specified");
   if (!userDecision || asArray(entry.options).length > 0) {
     appendFieldNode(fields, "Options", optionsNode(entry.options), "options-wrap");
   }
-  appendFieldText(fields, "Choice", entry.choice, "choice multiline", "None");
   if (!userDecision || textOf(entry.reason) !== "") {
     appendFieldText(fields, "Reason", entry.reason, "reason multiline", "None");
   }
   if (!userDecision || textOf(entry.undo) !== "") {
     appendFieldText(fields, "How to undo", entry.undo, "undo multiline", "None");
   }
-  appendFieldText(fields, "Decided by", who, "decided-by");
-  appendFieldText(fields, "Recorded by", entry.by, "by multiline", "No session");
   appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
   details.append(fields);
   return details;
@@ -2286,7 +2464,7 @@ function updateSection(id, fill) {
 }
 
 function updateSectionCount(id, count) {
-  if (typeof count !== "number") {
+  if (typeof count !== "number" && typeof count !== "string") {
     return;
   }
   const section = document.getElementById(id);
@@ -2295,7 +2473,7 @@ function updateSectionCount(id, count) {
   }
   const countNode = section.querySelector(":scope > h2 [data-section-count]");
   if (countNode) {
-    countNode.textContent = `(${count})`;
+    countNode.textContent = typeof count === "string" ? count : `(${count})`;
   }
 }
 
