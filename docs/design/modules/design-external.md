@@ -54,7 +54,7 @@
 
 `rest` 自己的 `Error` 只在共享客户端内部使用，不引入 `apperr`。`BranchProtected` 由 `train` 模块在边界映射为共享的 `apperr.Error`：错误码 `branch-protected`，类型 `urn:devflow:branch-protected`，状态 409，统一目录标题 `branch protected`，`detail` 为 GitHub 返回的消息，不保留旧前缀或兼容别名。
 
-读取分支的必需检查时，保护端点返回 404，或返回的 `required_status_checks` 为 `null`、字段省略、空对象 `{}`（可以同时带有 `required_linear_history`、`enforce_admins`），以及 ruleset 没有声明 `required_status_checks` 规则，都按未声明处理；合并后没有必需检查时返回 `RequiredChecks{All: true}`，`Checks` 和 `Sources` 为空。只有 GitHub 实际以 422 因分支保护或必需检查拒绝更新引用时，才归为 `BranchProtected`；保护存在但没有声明必需检查不阻止更新引用。
+读取分支的必需检查时，保护端点返回 404，或返回的 `required_status_checks` 为 `null`、字段省略、空对象 `{}`（可以同时带有 `required_linear_history`、`enforce_admins`），以及 ruleset 没有声明 `required_status_checks` 规则，都按未声明处理；合并后没有必需检查时返回 `RequiredChecks{All: true}`，`Checks` 和 `Sources` 为空。只有 GitHub 实际以 422 因分支保护或必需检查拒绝更新引用，或以带保护标记的 403 拒绝时，才归为 `BranchProtected`；保护存在但没有声明必需检查不阻止更新引用。
 
 共享客户端为合并列车落地和清理提交提供写操作，由 `train` 模块在 `train.enabled: true` 时使用；`train` 默认关闭，未启用时服务仍只读 GitHub。对应的只读例外和使用范围随任务 2、3 修订 PRD、CLAUDE.md 和 skill 文档。
 
