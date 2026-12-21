@@ -161,7 +161,11 @@ func newHarness(tb testing.TB, opts ...Option) *Harness {
 		h.realClock = true
 		h.clk = clock.Real()
 	} else {
-		h.manual = testclock.New(time.Date(2026, 1, 5, 1, 0, 0, 0, time.UTC))
+		start := time.Date(2026, 1, 5, 1, 0, 0, 0, time.UTC)
+		if !h.opts.clockStart.IsZero() {
+			start = h.opts.clockStart
+		}
+		h.manual = testclock.NewZoned(start)
 		h.clk = h.manual
 	}
 	h.dataDir = tb.TempDir()
@@ -755,11 +759,12 @@ func (h *Harness) Config() host.Config {
 	return h.config
 }
 
-// Clock returns the manual clock starting at 2026-01-05 01:00:00 UTC. Call
-// Settle before calling Advance directly: modules measure external and git
-// time limits with this clock, so an advance while a request is in flight can
-// make it time out. Elapse performs the Settle and stepping instead. Clock
-// fails the test when the Harness uses WithRealClock.
+// Clock returns the manual clock starting at the time from WithClockStart, or
+// 2026-01-05 01:00:00 UTC by default. Call Settle before calling Advance
+// directly: modules measure external and git time limits with this clock, so
+// an advance while a request is in flight can make it time out. Elapse
+// performs the Settle and stepping instead. Clock fails the test when the
+// Harness uses WithRealClock.
 func (h *Harness) Clock() *ManualClock {
 	h.t.Helper()
 	h.mu.Lock()

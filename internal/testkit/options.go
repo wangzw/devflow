@@ -24,6 +24,7 @@ type options struct {
 	config           func(*host.Config)
 	plugins          []speeddb.Plugin
 	realClock        bool
+	clockStart       time.Time
 	train            bool
 	modules          func(host.Config, clock.Clock) []core.Module
 	timeout          time.Duration
@@ -84,6 +85,13 @@ func dedupePlugins(plugins []speeddb.Plugin) []speeddb.Plugin {
 // Elapse fail the test on such a Harness; Settle remains available.
 func WithRealClock() Option {
 	return func(o *options) { o.realClock = true }
+}
+
+// WithClockStart sets the manual clock's initial time, keeping the location of
+// start. Without it the manual clock starts at 2026-01-05 01:00:00 UTC. It has
+// no effect with WithRealClock.
+func WithClockStart(start time.Time) Option {
+	return func(o *options) { o.clockStart = start }
 }
 
 // WithTimeout sets the real-time limit for Settle and WaitFor. The default is
