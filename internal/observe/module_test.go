@@ -382,14 +382,15 @@ func TestObserveModuleRegistersFiveAPIRoutes(t *testing.T) {
 			t.Errorf("route[%d] has %d handlers, want one non-nil handler", index, len(route.handlers))
 		}
 	}
-	if len(api.uses) != 0 {
-		t.Errorf("middleware = %#v, want none", api.uses)
-	}
+	requireObserveMiddleware(t, api.uses)
 	if err := desc.Init(context.Background(), reg, instance); err != nil {
 		t.Fatalf("repeated Init: %v", err)
 	}
 	if len(api.routes) != len(wantPaths) {
 		t.Errorf("routes after repeated Init = %d, want %d", len(api.routes), len(wantPaths))
+	}
+	if len(api.uses) != 1 {
+		t.Errorf("middleware after repeated Init = %#v, want one observe middleware", api.uses)
 	}
 
 	engine := observeModuleTestEngine(t, api)
@@ -651,9 +652,7 @@ func TestObserveModuleViewsWiringNoResources(t *testing.T) {
 			t.Errorf("route[%d] handlers = %d, want one non-nil handler", index, len(route.handlers))
 		}
 	}
-	if len(api.uses) != 0 {
-		t.Errorf("middleware = %#v, want none", api.uses)
-	}
+	requireObserveMiddleware(t, api.uses)
 	if len(desc.Resources) != 0 || len(desc.Provides) != 0 {
 		t.Errorf("Resources/Provides = %v/%v, want empty", desc.Resources, desc.Provides)
 	}

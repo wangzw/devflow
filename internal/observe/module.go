@@ -47,8 +47,9 @@ type module struct {
 // Module returns the observe module descriptor. It requires the HTTP router,
 // train manager, external service and database, with optional logger, metrics
 // recorder/reader and meter provider capabilities. It registers four JSON GET
-// routes on the api endpoint and registers the metrics route and OTel callback
-// only when Options.Enabled and Options.Metrics are both true.
+// routes on the api endpoint and registers the metrics route, operation
+// middleware and OTel callback only when Options.Enabled and Options.Metrics
+// are both true.
 func Module(o Options) core.Module {
 	return core.Module{
 		Name: ModuleName,
@@ -231,6 +232,12 @@ func initModule(reg *core.Registry, instance any) error {
 	endpoint.Route(http.MethodGet, observeReportPath, reportOperation.Handle(m.handlers.handleReport))
 	if m.cfg.Enabled && m.cfg.Metrics {
 		endpoint.Route(http.MethodGet, observeMetricsPath, metricsOperation.Handle(m.metrics.handleMetrics))
+		endpoint.Use(newObserveMiddleware(middlewareOptions{
+			Operations: buildObserveOperationMap(true, reg),
+			Recorder:   m.recorder,
+			Clock:      m.clock,
+			Counters:   m.counters,
+		}))
 	}
 	if m.otel != nil {
 		if m.cfg.Enabled && m.cfg.Metrics && m.meterProvider != nil {
