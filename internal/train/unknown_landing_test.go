@@ -869,10 +869,7 @@ func TestTickHeadEqualsSegmentHeadRecordsLandedDespiteLaterBranchErrorOrPause(t 
 		if err == nil {
 			t.Fatal("TickNow = nil, want auth problem from check polling")
 		}
-		doc := unknownLandingRequireProblem(t, err, http.StatusBadGateway, "auth-error")
-		if doc.Type != "urn:merge-train:auth-error" {
-			t.Errorf("problem type = %q, want urn:merge-train:auth-error", doc.Type)
-		}
+		unknownLandingRequireProblem(t, err, http.StatusBadGateway, "auth-error")
 		if got := env.loadSegment(seg1.ID); got.State != "landed" || got.Ended == nil {
 			t.Errorf("first segment = state %q ended %v, want landed", got.State, got.Ended)
 		}
