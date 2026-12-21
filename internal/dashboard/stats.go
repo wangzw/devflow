@@ -11,8 +11,6 @@ import (
 	"github.com/wangzw/devflow/internal/telemetry"
 )
 
-const statsWindow = 30 * 24 * time.Hour
-
 var statsKindRank = map[ledger.Kind]int{
 	ledger.KindUnit:     0,
 	ledger.KindWorkItem: 1,
@@ -42,9 +40,8 @@ type statsItemData struct {
 }
 
 func buildStats(project string, metrics []ledger.Metric, tokenDays map[telemetry.Day]telemetry.Tokens, items []statsItemData, quality reconcile.Quality, now time.Time, loc *time.Location) projectStats {
-	start := now.Add(-statsWindow)
-	dates := statsTrendDates(start, now, loc)
 	periodStart, periodEnd := statsPeriod(now, loc)
+	dates := statsTrendDates(periodStart, now, loc)
 
 	result := projectStats{
 		Project: project,
@@ -62,9 +59,15 @@ func buildStats(project string, metrics []ledger.Metric, tokenDays map[telemetry
 			Mismatched: quality.Mismatched,
 			Corrected:  quality.Corrected,
 		},
+		Outcomes: outcomeStats{
+			Trend: make(wireSlice[outcomeTrendPoint], len(dates)),
+		},
 	}
+	dateIndex := make(map[string]int, len(dates))
 	for i, date := range dates {
 		result.Returned.Trend[i] = returnedTrendPoint{Date: date}
+		result.Outcomes.Trend[i] = outcomeTrendPoint{Date: date}
+		dateIndex[date] = i
 	}
 
 	phaseGroups := make(map[statsPhaseKey]*statsPhaseGroup)
@@ -74,6 +77,23 @@ func buildStats(project string, metrics []ledger.Metric, tokenDays map[telemetry
 			continue
 		}
 		day := statsDayKey(source.Item.EndedAt, loc)
+		if idx, ok := dateIndex[day]; ok {
+			outcome := &result.Outcomes.Trend[idx]
+			switch {
+			case source.Item.Kind == ledger.KindUnit && source.Item.Status == ledger.EventLanded:
+				result.Outcomes.UnitsLanded++
+				outcome.UnitsLanded++
+			case source.Item.Kind == ledger.KindUnit && source.Item.Status == ledger.EventCompleted:
+				result.Outcomes.UnitsCompleted++
+				outcome.UnitsCompleted++
+			case source.Item.Kind == ledger.KindWorkItem && source.Item.Status == ledger.EventCompleted:
+				result.Outcomes.WorkItemsCompleted++
+				outcome.WorkItemsCompleted++
+			case source.Item.Kind == ledger.KindTask && source.Item.Status == ledger.EventCompleted:
+				result.Outcomes.TasksCompleted++
+				outcome.TasksCompleted++
+			}
+		}
 		sums, counts := statsItemPhases(source)
 		for name, sum := range sums {
 			key := statsPhaseKey{kind: source.Item.Kind, name: name}
@@ -148,7 +168,7 @@ func buildStats(project string, metrics []ledger.Metric, tokenDays map[telemetry
 	ciValues := []float64{}
 	ciByDay := make(map[string][]float64)
 	for _, m := range metrics {
-		if m.Name != "target-ci" || !statsInWindow(m.At, start, now) {
+		if m.Name != "target-ci" || !statsInWindow(m.At, periodStart, now) {
 			continue
 		}
 		day := statsDayKey(m.At, loc)
@@ -346,7 +366,7 @@ func statsTrendDates(start, now time.Time, loc *time.Location) []string {
 	nowLocal := now.In(loc)
 	day := time.Date(startLocal.Year(), startLocal.Month(), startLocal.Day(), 0, 0, 0, 0, time.UTC)
 	last := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, time.UTC)
-	dates := make([]string, 0, 31)
+	dates := make([]string, 0, 30)
 	for !day.After(last) {
 		dates = append(dates, day.Format("2006-01-02"))
 		day = day.AddDate(0, 0, 1)

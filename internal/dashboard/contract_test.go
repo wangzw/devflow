@@ -215,6 +215,138 @@ func TestContractLegacyPhaseDecode(t *testing.T) {
 	if phase.Name != "" || phase.To != "" || phase.ToLabel != "" {
 		t.Errorf("legacy phase transition fields = %q/%q/%q, want empty", phase.Name, phase.To, phase.ToLabel)
 	}
+	if decoded.Stats[0].Outcomes.UnitsLanded != 0 || decoded.Stats[0].Outcomes.UnitsCompleted != 0 ||
+		decoded.Stats[0].Outcomes.WorkItemsCompleted != 0 || decoded.Stats[0].Outcomes.TasksCompleted != 0 ||
+		decoded.Stats[0].Outcomes.Trend != nil {
+		t.Errorf("legacy outcomes = %+v, want zero stats with nil trend", decoded.Stats[0].Outcomes)
+	}
+}
+
+// TestContractOutcomesRoundTrip checks strict decoding and round-trip
+// serialization of outcome totals and trend points.
+func TestContractOutcomesRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	resp := response{
+		Stats: wireSlice[projectStats]{{
+			Project: "example/app",
+			Phases:  wireSlice[phaseStats]{},
+			Returned: returnedStats{
+				Trend: wireSlice[returnedTrendPoint]{},
+			},
+			CI:     ciStats{Trend: wireSlice[ciTrendPoint]{}},
+			Tokens: tokenStats{Trend: wireSlice[tokenTrendPoint]{}},
+			Outcomes: outcomeStats{
+				UnitsLanded:        2,
+				UnitsCompleted:     1,
+				WorkItemsCompleted: 3,
+				TasksCompleted:     4,
+				Trend: wireSlice[outcomeTrendPoint]{
+					{Date: "2026-11-18", UnitsLanded: 1, UnitsCompleted: 0, WorkItemsCompleted: 0, TasksCompleted: 0},
+					{Date: "2026-12-17", UnitsLanded: 1, UnitsCompleted: 1, WorkItemsCompleted: 3, TasksCompleted: 4},
+				},
+			},
+		}},
+	}
+	encoded, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshaling response: %v", err)
+	}
+	var decoded response
+	if err = contractDecodeStrict(encoded, &decoded); err != nil {
+		t.Fatalf("strict decode of outcome response: %v", err)
+	}
+	if len(decoded.Stats) != 1 {
+		t.Fatalf("decoded stats = %+v, want one project", decoded.Stats)
+	}
+	got := decoded.Stats[0].Outcomes
+	if got.UnitsLanded != 2 || got.UnitsCompleted != 1 || got.WorkItemsCompleted != 3 || got.TasksCompleted != 4 {
+		t.Errorf("decoded outcomes = %+v, want totals 2/1/3/4", got)
+	}
+	if len(got.Trend) != 2 || got.Trend[0].Date != "2026-11-18" || got.Trend[1].Date != "2026-12-17" {
+		t.Errorf("decoded outcome trend = %+v, want two dated points", got.Trend)
+	}
+	var sum outcomeTrendPoint
+	for _, point := range got.Trend {
+		sum.UnitsLanded += point.UnitsLanded
+		sum.UnitsCompleted += point.UnitsCompleted
+		sum.WorkItemsCompleted += point.WorkItemsCompleted
+		sum.TasksCompleted += point.TasksCompleted
+	}
+	if sum.UnitsLanded != got.UnitsLanded || sum.UnitsCompleted != got.UnitsCompleted ||
+		sum.WorkItemsCompleted != got.WorkItemsCompleted || sum.TasksCompleted != got.TasksCompleted {
+		t.Errorf("outcome trend sums = %+v, want totals from %+v", sum, got)
+	}
+	roundTrip, err := json.Marshal(decoded)
+	if err != nil {
+		t.Fatalf("marshaling decoded response: %v", err)
+	}
+	wantValue, err := contractDecodeJSON(encoded)
+	if err != nil {
+		t.Fatalf("decoding original JSON: %v", err)
+	}
+	gotValue, err := contractDecodeJSON(roundTrip)
+	if err != nil {
+		t.Fatalf("decoding round-trip JSON: %v", err)
+	}
+	if diff := contractJSONDiff(wantValue, gotValue, "$"); diff != "" {
+		t.Errorf("outcome stats content changed after round-trip: %s", diff)
+	}
+}
+
+// TestContractMalformedOutcomesRejected checks strict decoding rejects
+// malformed or unknown outcome fields.
+func TestContractMalformedOutcomesRejected(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]string{
+		"wrong total type": `{"stats":[{"outcomes":{"units_landed":"three","units_completed":0,"work_items_completed":0,"tasks_completed":0,"trend":[]}}]}`,
+		"unknown field":    `{"stats":[{"outcomes":{"units_landed":0,"units_completed":0,"work_items_completed":0,"tasks_completed":0,"trend":[],"withdrawn":1}}]}`,
+		"wrong trend type": `{"stats":[{"outcomes":{"units_landed":0,"units_completed":0,"work_items_completed":0,"tasks_completed":0,"trend":{}}}]}`,
+	}
+	for name, payload := range cases {
+		t.Run(name, func(t *testing.T) {
+			var decoded response
+			if err := contractDecodeStrict([]byte(payload), &decoded); err == nil {
+				t.Errorf("strict decode of %s succeeded, want error", name)
+			}
+		})
+	}
+}
+
+// TestContractLegacyStatsWithoutOutcomes checks a stats payload from a server
+// without outcomes decodes strictly with empty outcomes.
+func TestContractLegacyStatsWithoutOutcomes(t *testing.T) {
+	t.Parallel()
+
+	const legacy = `{
+  "stats": [{
+    "project": "example/app",
+    "phases": [],
+    "returned": {"count": 1, "trend": [{"date": "2026-12-16", "count": 1}]},
+    "ci": {"median_seconds": null, "count": 0, "trend": []},
+    "tokens": {"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0,
+               "trend": [{"date": "2026-12-16", "sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0}]},
+    "reported_content": {"required": 1, "missing": 0, "mismatched": 0, "corrected": 0}
+  }]
+}`
+	var decoded response
+	if err := contractDecodeStrict([]byte(legacy), &decoded); err != nil {
+		t.Fatalf("strict decode of legacy stats: %v", err)
+	}
+	if len(decoded.Stats) != 1 {
+		t.Fatalf("decoded stats = %+v, want one project", decoded.Stats)
+	}
+	stat := decoded.Stats[0]
+	if stat.Project != "example/app" || stat.Returned.Count != 1 ||
+		len(stat.Returned.Trend) != 1 || stat.ReportedContent.Required != 1 {
+		t.Errorf("legacy stats fields = %+v, want preserved values", stat)
+	}
+	if stat.Outcomes.UnitsLanded != 0 || stat.Outcomes.UnitsCompleted != 0 ||
+		stat.Outcomes.WorkItemsCompleted != 0 || stat.Outcomes.TasksCompleted != 0 ||
+		stat.Outcomes.Trend != nil {
+		t.Errorf("legacy outcomes = %+v, want zero stats with nil trend", stat.Outcomes)
+	}
 }
 
 func TestContractFinishedTaskRoundTrip(t *testing.T) {

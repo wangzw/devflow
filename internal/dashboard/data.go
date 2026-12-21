@@ -189,13 +189,14 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 		return sortedProjects[i].ID < sortedProjects[j].ID
 	})
 
+	periodStart, _ := statsPeriod(now, r.loc)
 	d := &dataRead{
 		r:            r,
 		tx:           tx,
 		now:          now,
 		project:      project,
 		recentStart:  now.Add(-dataRecentWindow),
-		statsStart:   now.Add(-statsWindow),
+		statsStart:   periodStart,
 		loc:          r.loc,
 		projectNames: make(map[external.ProjectID]string, len(sortedProjects)),
 		items:        make(map[ledger.ItemID]ledger.Item),
@@ -1102,7 +1103,6 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 	if err != nil {
 		return nil, err
 	}
-	// Keep the stats window-start local date in the key: DST can change it within one local day.
 	statsStartDay := d.statsStart.In(d.loc).Format("2006-01-02")
 	periodStart, periodEnd := statsPeriod(d.now, d.loc)
 	windowKey := statsStartDay + "|" + periodStart.Format(time.RFC3339Nano) + "|" + periodEnd.Format(time.RFC3339Nano)
@@ -1156,7 +1156,7 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 			if metric.Name != "target-ci" {
 				continue
 			}
-			if horizon, ok := dataStatsHorizon(metric.At, d.statsStart, d.now); ok && horizon.Before(validUntil) {
+			if horizon, ok := dataStatsHorizon(metric.At, d.statsStart, d.now, d.loc); ok && horizon.Before(validUntil) {
 				validUntil = horizon
 			}
 		}
@@ -1267,14 +1267,16 @@ func (d *dataRead) statsMetricsVersion() (string, error) {
 	return version.String(), nil
 }
 
-func dataStatsHorizon(at, start, now time.Time) (time.Time, bool) {
+func dataStatsHorizon(at, start, now time.Time, loc *time.Location) (time.Time, bool) {
 	if at.After(now) {
 		return at, true
 	}
 	if at.Before(start) {
 		return time.Time{}, false
 	}
-	return at.Add(statsWindow), true
+	local := at.In(loc)
+	day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, 30)
+	return statsLocalDateStart(day, loc), true
 }
 
 func (d *dataRead) readSessions(active dataActive) (wireSlice[sessionEntry], error) {

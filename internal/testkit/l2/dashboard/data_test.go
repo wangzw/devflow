@@ -165,6 +165,22 @@ type dataReportedContentStats struct {
 	Corrected  int `json:"corrected"`
 }
 
+type dataOutcomeTrendPoint struct {
+	Date               string `json:"date"`
+	UnitsLanded        int    `json:"units_landed"`
+	UnitsCompleted     int    `json:"units_completed"`
+	WorkItemsCompleted int    `json:"work_items_completed"`
+	TasksCompleted     int    `json:"tasks_completed"`
+}
+
+type dataOutcomeStats struct {
+	UnitsLanded        int                     `json:"units_landed"`
+	UnitsCompleted     int                     `json:"units_completed"`
+	WorkItemsCompleted int                     `json:"work_items_completed"`
+	TasksCompleted     int                     `json:"tasks_completed"`
+	Trend              []dataOutcomeTrendPoint `json:"trend"`
+}
+
 type dataProjectStats struct {
 	Project         string                   `json:"project"`
 	Phases          []dataPhaseStats         `json:"phases"`
@@ -172,6 +188,7 @@ type dataProjectStats struct {
 	CI              dataCIStats              `json:"ci"`
 	Tokens          dataTokenStats           `json:"tokens"`
 	ReportedContent dataReportedContentStats `json:"reported_content"`
+	Outcomes        dataOutcomeStats         `json:"outcomes"`
 }
 
 type dataFinishedEntry struct {
@@ -435,12 +452,11 @@ func dataLocalDay(at time.Time) string {
 	return at.In(time.Local).Format("2006-01-02")
 }
 
-func dataTrendDates(start, now time.Time) []string {
-	startLocal := start.In(time.Local)
+func dataWindowDates(now time.Time) []string {
 	nowLocal := now.In(time.Local)
-	day := time.Date(startLocal.Year(), startLocal.Month(), startLocal.Day(), 0, 0, 0, 0, time.UTC)
 	last := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, time.UTC)
-	var dates []string
+	day := last.AddDate(0, 0, -29)
+	dates := make([]string, 0, 30)
 	for !day.After(last) {
 		dates = append(dates, day.Format("2006-01-02"))
 		day = day.AddDate(0, 0, 1)
@@ -1544,7 +1560,10 @@ func TestDataStats(t *testing.T) {
 	if stats.Returned.Count != 2 {
 		t.Fatalf("returned count = %d, want 2 excluding 31-day-old return", stats.Returned.Count)
 	}
-	windowDates := dataTrendDates(finalNow.Add(-30*24*time.Hour), finalNow)
+	windowDates := dataWindowDates(finalNow)
+	if len(windowDates) != 30 {
+		t.Fatalf("window dates = %v, want 30 local calendar days", windowDates)
+	}
 	if len(stats.Returned.Trend) != len(windowDates) {
 		t.Fatalf("returned trend has %d dates, want %d", len(stats.Returned.Trend), len(windowDates))
 	}
@@ -1620,6 +1639,43 @@ func TestDataStats(t *testing.T) {
 	if tokensByDate[dataLocalDay(oldMetricAt)].Sum != 0 {
 		t.Fatalf("token trend for 31-day-old date %s = %+v, want 0",
 			dataLocalDay(oldMetricAt), tokensByDate[dataLocalDay(oldMetricAt)])
+	}
+
+	if stats.Outcomes.UnitsLanded != 0 || stats.Outcomes.UnitsCompleted != 2 ||
+		stats.Outcomes.WorkItemsCompleted != 0 || stats.Outcomes.TasksCompleted != 0 {
+		t.Fatalf("outcomes = %+v, want 2 completed units excluding 31-day-old item", stats.Outcomes)
+	}
+	if len(stats.Outcomes.Trend) != len(windowDates) {
+		t.Fatalf("outcome trend has %d dates, want %d", len(stats.Outcomes.Trend), len(windowDates))
+	}
+	outcomesByDate := map[string]dataOutcomeTrendPoint{}
+	var outcomeSums dataOutcomeStats
+	for i, point := range stats.Outcomes.Trend {
+		if point.Date != windowDates[i] {
+			t.Fatalf("outcome trend[%d] date = %q, want %q", i, point.Date, windowDates[i])
+		}
+		outcomesByDate[point.Date] = point
+		outcomeSums.UnitsLanded += point.UnitsLanded
+		outcomeSums.UnitsCompleted += point.UnitsCompleted
+		outcomeSums.WorkItemsCompleted += point.WorkItemsCompleted
+		outcomeSums.TasksCompleted += point.TasksCompleted
+	}
+	for _, at := range []time.Time{metricAtA, metricAtB} {
+		point, ok := outcomesByDate[dataLocalDay(at)]
+		if !ok || point.UnitsLanded != 0 || point.UnitsCompleted != 1 ||
+			point.WorkItemsCompleted != 0 || point.TasksCompleted != 0 {
+			t.Fatalf("outcome trend for %s = %+v (present %v), want one completed unit", dataLocalDay(at), point, ok)
+		}
+	}
+	if outcomesByDate[dataLocalDay(oldMetricAt)].UnitsCompleted != 0 {
+		t.Fatalf("outcome trend for 31-day-old date %s = %+v, want zero",
+			dataLocalDay(oldMetricAt), outcomesByDate[dataLocalDay(oldMetricAt)])
+	}
+	if outcomeSums.UnitsLanded != stats.Outcomes.UnitsLanded ||
+		outcomeSums.UnitsCompleted != stats.Outcomes.UnitsCompleted ||
+		outcomeSums.WorkItemsCompleted != stats.Outcomes.WorkItemsCompleted ||
+		outcomeSums.TasksCompleted != stats.Outcomes.TasksCompleted {
+		t.Fatalf("outcome trend sums = %+v, want totals %+v", outcomeSums, stats.Outcomes)
 	}
 }
 
