@@ -1736,6 +1736,8 @@ func TestBootstrapRuntimeErrorPathsAndStartLifecycle(t *testing.T) {
 			t.Fatalf("Start: %v", err)
 		}
 		extensions := len(env.svc.extensions)
+		// Wait for the ticker and capacity poller timers before snapshotting.
+		env.clk.waitAfter(t, 2)
 		afterCalls := len(env.clk.afterSnapshot())
 		if count := pipelineTestCountPollers(env.svc); count != 1 {
 			t.Errorf("poller count after Start = %d, want 1", count)
