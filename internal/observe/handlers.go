@@ -259,12 +259,35 @@ func (h *observeHandlers) handleTrains(ctx context.Context, in TrainsRequest, _ 
 		return targets[i].Name < targets[j].Name
 	})
 	entries := make([]FleetEntry, 0, len(targets))
+	succeeded := 0
+	stopping := 0
 	for _, target := range targets {
-		entries = append(entries, FleetEntry{
-			Target: target.Name,
-			Source: target.Source,
-			Phase:  fleetPhaseUnknown,
-		})
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, mapReaderError(ctx, ctxErr, mapReadError)
+		}
+		status, statusErr := h.train.Status(ctx, in.Project, target.Name)
+		if statusErr != nil {
+			h.logReadFailed("observe.trains", in.Project, target.Name, statusErr)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, mapReaderError(ctx, ctxErr, mapReadError)
+			}
+			if errors.Is(statusErr, context.Canceled) || errors.Is(statusErr, context.DeadlineExceeded) {
+				return nil, mapReaderError(ctx, statusErr, mapReadError)
+			}
+			if mapped := mapReaderError(ctx, statusErr, mapReadError); mapped.Code == apperr.Stopping {
+				stopping++
+			}
+			entries = append(entries, unknownFleetEntry(target))
+			continue
+		}
+		succeeded++
+		entries = append(entries, fleetEntryFromStatus(target, status))
+	}
+	if len(targets) > 0 && succeeded == 0 {
+		if stopping == len(targets) {
+			return nil, errStopping("train is stopping")
+		}
+		return nil, errExternalUnavailable("train dependency is unavailable")
 	}
 	return speedhttp.JSONReply(http.StatusOK, FleetView{
 		Schema:  fleetViewSchema,

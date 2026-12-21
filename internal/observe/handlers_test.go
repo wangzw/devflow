@@ -1,6 +1,7 @@
 package observe
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -326,10 +327,12 @@ func TestObserveRoutesResolveProjectMapErrors(t *testing.T) {
 	})
 }
 
-// TestObserveTrainsMinimalFleetEnvelope checks the sorted minimal fleet view
-// built from Config targets without calling Status.
-func TestObserveTrainsMinimalFleetEnvelope(t *testing.T) {
+// TestObserveTrainsFullFleetView checks that the fleet view calls Status for
+// every configured target in name order and projects all FleetEntry fields.
+func TestObserveTrainsFullFleetView(t *testing.T) {
 	now := time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC)
+	observed := time.Date(2026, 12, 20, 10, 59, 0, 0, time.UTC)
+	broken := &train.BreakageStatus{Since: observed.Add(-time.Hour), Failing: []train.FailureCheck{}}
 	reader := &collectTestTrainReader{
 		configFn: func(_ context.Context, project string) (train.ConfigResponse, error) {
 			if project != "acme/app" {
@@ -342,6 +345,52 @@ func TestObserveTrainsMinimalFleetEnvelope(t *testing.T) {
 					{Name: "alpha", Source: "configured"},
 				},
 			}, nil
+		},
+		statusFn: func(_ context.Context, project, target string) (train.StatusResponse, error) {
+			if project != "acme/app" {
+				t.Errorf("Status project = %q, want acme/app", project)
+			}
+			switch target {
+			case "alpha":
+				return train.StatusResponse{
+					Target:     target,
+					TargetHead: "alpha-head",
+					NextBase:   "alpha-base",
+					Cursor:     7,
+					ObservedAt: observed,
+				}, nil
+			case "main":
+				return train.StatusResponse{
+					Target:     target,
+					TargetHead: "main-head",
+					NextBase:   "main-base",
+					Cursor:     42,
+					ObservedAt: observed,
+					Segments: []train.SegmentStatus{
+						{SegmentID: 1, State: "passed", BlockedBy: "none"},
+						{SegmentID: 2, State: "failed", BlockedBy: "failure_pending"},
+						{SegmentID: 3, State: "failed", BlockedBy: "failure_pending"},
+					},
+					Broken: broken,
+					Paused: train.PausedStatus{Paused: true, Since: observed.Add(-time.Minute), Reason: "maintenance"},
+				}, nil
+			case "side":
+				return train.StatusResponse{
+					Target:     target,
+					TargetHead: "side-head",
+					NextBase:   "side-base",
+					Cursor:     9,
+					ObservedAt: observed,
+					Segments: []train.SegmentStatus{
+						{SegmentID: 4, State: "failed", BlockedBy: "failure_pending"},
+						{SegmentID: 5, State: "checking", BlockedBy: "waiting_for_check"},
+					},
+					Broken: broken,
+				}, nil
+			default:
+				t.Errorf("unexpected Status target %q", target)
+				return train.StatusResponse{}, nil
+			}
 		},
 	}
 	engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
@@ -358,16 +407,34 @@ func TestObserveTrainsMinimalFleetEnvelope(t *testing.T) {
 	want := FleetView{
 		Schema: fleetViewSchema,
 		Targets: []FleetEntry{
-			{Target: "alpha", Source: "configured", Phase: "unknown"},
-			{Target: "main", Source: "configured", Phase: "unknown"},
-			{Target: "side", Source: "implicit", Phase: "unknown"},
+			{
+				Target: "alpha", Source: "configured", Phase: "idle",
+				Cursor: 7, Head: "alpha-head", NextBase: "alpha-base", ObservedAt: observed,
+			},
+			{
+				Target: "main", Source: "configured", Phase: "paused",
+				Cursor: 42, Head: "main-head", NextBase: "main-base",
+				OpenSegments: 3, FailedSegments: 2, Broken: true, Paused: true, ObservedAt: observed,
+			},
+			{
+				Target: "side", Source: "implicit", Phase: "broken",
+				Cursor: 9, Head: "side-head", NextBase: "side-base",
+				OpenSegments: 2, FailedSegments: 1, Broken: true, ObservedAt: observed,
+			},
 		},
 	}
 	if !reflect.DeepEqual(view, want) {
 		t.Errorf("FleetView = %+v, want %+v", view, want)
 	}
-	if len(reader.statusSnapshot()) != 0 {
-		t.Errorf("Status calls = %v, want none", reader.statusSnapshot())
+	statusCalls := reader.statusSnapshot()
+	wantOrder := []string{"alpha", "main", "side"}
+	if len(statusCalls) != len(wantOrder) {
+		t.Fatalf("Status calls = %+v, want %v", statusCalls, wantOrder)
+	}
+	for index, call := range statusCalls {
+		if call.project != "acme/app" || call.target != wantOrder[index] {
+			t.Errorf("Status call %d = %+v, want project acme/app target %s", index, call, wantOrder[index])
+		}
 	}
 	var raw map[string]any
 	if err := json.Unmarshal(recorder.Body.Bytes(), &raw); err != nil {
@@ -375,6 +442,13 @@ func TestObserveTrainsMinimalFleetEnvelope(t *testing.T) {
 	}
 	if _, ok := raw["project"]; ok {
 		t.Error("FleetView body contains project")
+	}
+	targets, ok := raw["targets"].([]any)
+	if !ok || len(targets) != 3 {
+		t.Fatalf("targets = %#v, want 3 entries", raw["targets"])
+	}
+	if entry, ok := targets[0].(map[string]any); !ok || entry["target"] != "alpha" {
+		t.Errorf("targets[0] = %#v, want alpha", targets[0])
 	}
 
 	t.Run("empty_targets_array", func(t *testing.T) {
@@ -395,6 +469,423 @@ func TestObserveTrainsMinimalFleetEnvelope(t *testing.T) {
 		targets, ok := raw["targets"].([]any)
 		if !ok || len(targets) != 0 {
 			t.Errorf("targets = %#v, want empty array", raw["targets"])
+		}
+		if len(emptyReader.statusSnapshot()) != 0 {
+			t.Errorf("Status calls = %+v, want none", emptyReader.statusSnapshot())
+		}
+	})
+
+	t.Run("same_target_names_isolated_by_project", func(t *testing.T) {
+		isolated := &collectTestTrainReader{
+			configFn: func(_ context.Context, project string) (train.ConfigResponse, error) {
+				if project != "acme/one" && project != "acme/two" {
+					t.Errorf("Config project = %q, want acme/one or acme/two", project)
+				}
+				return train.ConfigResponse{
+					Targets: []train.TargetConfig{{Name: "main", Source: "configured"}},
+				}, nil
+			},
+			statusFn: func(_ context.Context, project, target string) (train.StatusResponse, error) {
+				if target != "main" {
+					t.Errorf("Status target = %q, want main", target)
+				}
+				switch project {
+				case "acme/one":
+					return train.StatusResponse{Target: target, Cursor: 11, TargetHead: "one-head", ObservedAt: observed}, nil
+				case "acme/two":
+					return train.StatusResponse{Target: target, Cursor: 22, TargetHead: "two-head", ObservedAt: observed}, nil
+				default:
+					t.Errorf("Status project = %q, want acme/one or acme/two", project)
+					return train.StatusResponse{}, nil
+				}
+			},
+		}
+		isolatedEngine := observeHandlersTestEngine(observeHandlersTestNewHandlers(isolated, now))
+		for project, wantCursor := range map[string]int64{"acme/one": 11, "acme/two": 22} {
+			rec := observeHandlersTestDo(isolatedEngine, observeTrainsPath, url.Values{"project": {project}}, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("project %s status = %d, want 200: %s", project, rec.Code, rec.Body.String())
+			}
+			var got FleetView
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode FleetView: %v", err)
+			}
+			if len(got.Targets) != 1 || got.Targets[0].Target != "main" || got.Targets[0].Cursor != wantCursor {
+				t.Errorf("project %s FleetView = %+v, want main cursor %d", project, got.Targets, wantCursor)
+			}
+		}
+	})
+}
+
+// TestObserveTrainsPartialFailureUnknownEntry checks that one target's failure
+// produces an unknown entry and a redacted log without failing the fleet view.
+func TestObserveTrainsPartialFailureUnknownEntry(t *testing.T) {
+	now := time.Date(2026, 12, 20, 11, 30, 0, 0, time.UTC)
+	observed := time.Date(2026, 12, 20, 11, 29, 0, 0, time.UTC)
+	reader := &collectTestTrainReader{
+		configFn: func(context.Context, string) (train.ConfigResponse, error) {
+			return train.ConfigResponse{
+				Targets: []train.TargetConfig{
+					{Name: "side", Source: "implicit"},
+					{Name: "main", Source: "configured"},
+				},
+			}, nil
+		},
+		statusFn: func(_ context.Context, _ string, target string) (train.StatusResponse, error) {
+			switch target {
+			case "main":
+				return train.StatusResponse{
+					Target:     target,
+					TargetHead: "main-head",
+					NextBase:   "main-base",
+					Cursor:     17,
+					ObservedAt: observed,
+					Segments:   []train.SegmentStatus{{SegmentID: 1, State: "passed", BlockedBy: "none"}},
+				}, nil
+			case "side":
+				return train.StatusResponse{}, collectTestLegacyProblem{
+					status:      http.StatusBadGateway,
+					problemType: "urn:merge-train:dependency-unavailable",
+					detail:      "fetch https://alice:secret@example.test/api?token=abc Authorization: Bearer tok123 failed",
+				}
+			default:
+				t.Errorf("unexpected Status target %q", target)
+				return train.StatusResponse{}, nil
+			}
+		},
+	}
+	var logBuf bytes.Buffer
+	handlers := observeHandlersTestNewHandlers(reader, now)
+	handlers.logger = slog.New(slog.NewJSONHandler(&logBuf, nil))
+	engine := observeHandlersTestEngine(handlers)
+	recorder := observeHandlersTestDo(engine, observeTrainsPath, url.Values{"project": {"acme/app"}}, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	observeHandlersTestAssertSuccessHeaders(t, recorder)
+
+	var view FleetView
+	if err := json.Unmarshal(recorder.Body.Bytes(), &view); err != nil {
+		t.Fatalf("decode FleetView: %v; body=%s", err, recorder.Body.String())
+	}
+	want := FleetView{
+		Schema: fleetViewSchema,
+		Targets: []FleetEntry{
+			{
+				Target: "main", Source: "configured", Phase: "running",
+				Cursor: 17, Head: "main-head", NextBase: "main-base",
+				OpenSegments: 1, ObservedAt: observed,
+			},
+			{Target: "side", Source: "implicit", Phase: "unknown"},
+		},
+	}
+	if !reflect.DeepEqual(view, want) {
+		t.Errorf("FleetView = %+v, want %+v", view, want)
+	}
+	if len(reader.statusSnapshot()) != 2 {
+		t.Errorf("Status calls = %+v, want 2", reader.statusSnapshot())
+	}
+	rawBody := recorder.Body.String()
+	for _, forbidden := range []string{"alice", "secret@", "token=abc", "tok123", "dependency-unavailable", "urn:merge-train", "example.test"} {
+		if strings.Contains(rawBody, forbidden) {
+			t.Errorf("FleetView body leaked %q: %s", forbidden, rawBody)
+		}
+	}
+	var foundLog bool
+	for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("decode log line %q: %v", line, err)
+		}
+		if entry["msg"] != "observe.train_read_failed" {
+			continue
+		}
+		foundLog = true
+		if entry["operation"] != "observe.trains" {
+			t.Errorf("log operation = %v, want observe.trains", entry["operation"])
+		}
+		if entry["target"] != "side" {
+			t.Errorf("log target = %v, want side", entry["target"])
+		}
+		if entry["project"] != "acme/app" {
+			t.Errorf("log project = %v, want acme/app", entry["project"])
+		}
+		cause, _ := entry["cause"].(string)
+		if cause == "" || !strings.Contains(cause, "[redacted]") {
+			t.Errorf("log cause = %q, want redacted cause", cause)
+		}
+		for _, secret := range []string{"alice", "secret@", "token=abc", "tok123"} {
+			if strings.Contains(cause, secret) {
+				t.Errorf("log cause leaked %q: %q", secret, cause)
+			}
+		}
+	}
+	if !foundLog {
+		t.Errorf("no observe.train_read_failed log found: %s", logBuf.String())
+	}
+}
+
+// TestObserveTrainsAllFailedAndConfigErrors checks whole-fleet failures,
+// stopping propagation, cancellation and Config error mapping.
+func TestObserveTrainsAllFailedAndConfigErrors(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	projectQuery := url.Values{"project": {"acme/app"}}
+	allFailReader := func(statusErr error) *collectTestTrainReader {
+		return &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return train.ConfigResponse{
+					Targets: []train.TargetConfig{
+						{Name: "side", Source: "implicit"},
+						{Name: "main", Source: "configured"},
+					},
+				}, nil
+			},
+			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
+				return train.StatusResponse{}, statusErr
+			},
+		}
+	}
+
+	t.Run("all_targets_fail", func(t *testing.T) {
+		reader := allFailReader(errors.New("upstream failed Authorization: Bearer abc.def token=xyz"))
+		engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+		recorder := observeHandlersTestDo(engine, observeTrainsPath, projectQuery, nil)
+		body := observeHandlersTestAssertProblem(t, recorder, apperr.ExternalUnavailable, http.StatusBadGateway)
+		if body.Detail == "" {
+			t.Error("detail is empty, want safe text")
+		}
+		for _, forbidden := range []string{"abc.def", "token=xyz", "Authorization"} {
+			if strings.Contains(recorder.Body.String(), forbidden) {
+				t.Errorf("problem body leaked %q: %s", forbidden, recorder.Body.String())
+			}
+		}
+		if len(reader.statusSnapshot()) != 2 {
+			t.Errorf("Status calls = %+v, want 2", reader.statusSnapshot())
+		}
+	})
+
+	t.Run("all_targets_stopping", func(t *testing.T) {
+		reader := allFailReader(collectTestLegacyProblem{
+			status:      http.StatusServiceUnavailable,
+			problemType: "urn:merge-train:stopping",
+			detail:      "train is stopping",
+		})
+		engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+		recorder := observeHandlersTestDo(engine, observeTrainsPath, projectQuery, nil)
+		body := observeHandlersTestAssertProblem(t, recorder, apperr.Stopping, http.StatusServiceUnavailable)
+		if !strings.Contains(body.Detail, "train is stopping") {
+			t.Errorf("detail = %q, want train is stopping", body.Detail)
+		}
+		if len(reader.statusSnapshot()) != 2 {
+			t.Errorf("Status calls = %+v, want 2", reader.statusSnapshot())
+		}
+	})
+
+	t.Run("partial_success_with_stopping_target", func(t *testing.T) {
+		reader := &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return train.ConfigResponse{
+					Targets: []train.TargetConfig{{Name: "main"}, {Name: "side"}},
+				}, nil
+			},
+			statusFn: func(_ context.Context, _ string, target string) (train.StatusResponse, error) {
+				if target == "main" {
+					return train.StatusResponse{Target: target, Cursor: 4, ObservedAt: now}, nil
+				}
+				return train.StatusResponse{}, apperr.New(apperr.Stopping, "train is stopping")
+			},
+		}
+		engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+		recorder := observeHandlersTestDo(engine, observeTrainsPath, projectQuery, nil)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		var view FleetView
+		if err := json.Unmarshal(recorder.Body.Bytes(), &view); err != nil {
+			t.Fatalf("decode FleetView: %v", err)
+		}
+		if len(view.Targets) != 2 || view.Targets[1].Target != "side" || view.Targets[1].Phase != "unknown" {
+			t.Errorf("FleetView targets = %+v, want side unknown", view.Targets)
+		}
+	})
+
+	t.Run("canceled_context", func(t *testing.T) {
+		reader := allFailReader(errors.New("upstream read failed"))
+		handlers := observeHandlersTestNewHandlers(reader, now)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := handlers.handleTrains(ctx, TrainsRequest{Project: "acme/app"}, nil)
+		mapped := requireObserveAppErr(t, err, apperr.ExternalUnavailable)
+		if mapped.Detail == "" {
+			t.Error("mapped detail is empty, want cancellation explanation")
+		}
+	})
+
+	configCases := []struct {
+		name       string
+		err        error
+		wantCode   apperr.Code
+		wantStatus int
+		forbidden  []string
+	}{
+		{
+			name:       "apperr_unknown_project",
+			err:        apperr.New(apperr.UnknownProject, "project acme/app is not registered"),
+			wantCode:   apperr.UnknownProject,
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "legacy_not_found_becomes_unknown_project",
+			err:        collectTestLegacyProblem{status: http.StatusNotFound, problemType: "urn:merge-train:not-found", detail: "project missing"},
+			wantCode:   apperr.UnknownProject,
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "apperr_external_unavailable",
+			err:        apperr.New(apperr.ExternalUnavailable, "train unavailable"),
+			wantCode:   apperr.ExternalUnavailable,
+			wantStatus: http.StatusBadGateway,
+		},
+		{
+			name:       "legacy_dependency_unavailable",
+			err:        collectTestLegacyProblem{status: http.StatusBadGateway, problemType: "urn:merge-train:dependency-unavailable", detail: "train dependency down token=secret"},
+			wantCode:   apperr.ExternalUnavailable,
+			wantStatus: http.StatusBadGateway,
+			forbidden:  []string{"token=secret", "dependency-unavailable", "urn:merge-train"},
+		},
+		{
+			name:       "apperr_stopping",
+			err:        apperr.New(apperr.Stopping, "train is stopping"),
+			wantCode:   apperr.Stopping,
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name:       "legacy_stopping",
+			err:        collectTestLegacyProblem{status: http.StatusServiceUnavailable, problemType: "urn:merge-train:stopping", detail: "service is stopping"},
+			wantCode:   apperr.Stopping,
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name:       "legacy_invalid_request",
+			err:        collectTestLegacyProblem{status: http.StatusBadRequest, problemType: "urn:merge-train:invalid-request", detail: "bad request"},
+			wantCode:   apperr.InvalidArgument,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "plain_error_is_internal",
+			err:        errors.New("dial tcp 127.0.0.1:1 with secret-token"),
+			wantCode:   apperr.Internal,
+			wantStatus: http.StatusInternalServerError,
+			forbidden:  []string{"secret-token", "127.0.0.1"},
+		},
+		{
+			name:       "canceled_context_maps_external_unavailable",
+			err:        context.Canceled,
+			wantCode:   apperr.ExternalUnavailable,
+			wantStatus: http.StatusBadGateway,
+		},
+	}
+	for _, tc := range configCases {
+		t.Run("config_"+tc.name, func(t *testing.T) {
+			reader := observeHandlersTestReaderWithErr(tc.err, true)
+			engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+			recorder := observeHandlersTestDo(engine, observeTrainsPath, projectQuery, nil)
+			body := observeHandlersTestAssertProblem(t, recorder, tc.wantCode, tc.wantStatus)
+			if tc.wantCode != apperr.Internal && body.Detail == "" {
+				t.Error("detail is empty, want safe explanation")
+			}
+			for _, forbidden := range tc.forbidden {
+				if strings.Contains(recorder.Body.String(), forbidden) {
+					t.Errorf("problem body leaked %q: %s", forbidden, recorder.Body.String())
+				}
+			}
+			if len(reader.statusSnapshot()) != 0 {
+				t.Errorf("Config failure called Status: %+v", reader.statusSnapshot())
+			}
+		})
+	}
+}
+
+// TestObserveTrainsRequiresExplicitProjectAndAccept checks explicit project
+// and Accept validation happen before any train reader call.
+func TestObserveTrainsRequiresExplicitProjectAndAccept(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 30, 0, 0, time.UTC)
+	newReader := func() *collectTestTrainReader {
+		return &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return train.ConfigResponse{
+					Targets: []train.TargetConfig{{Name: "main", Source: "configured"}},
+				}, nil
+			},
+			statusFn: func(_ context.Context, _ string, target string) (train.StatusResponse, error) {
+				return train.StatusResponse{Target: target, Cursor: 3, ObservedAt: now}, nil
+			},
+		}
+	}
+
+	invalidProjects := []struct {
+		name  string
+		query url.Values
+	}{
+		{"missing", nil},
+		{"empty", url.Values{"project": {""}}},
+		{"invalid", url.Values{"project": {"bad"}}},
+		{"empty_repo", url.Values{"project": {"acme/"}}},
+		{"extra_slash", url.Values{"project": {"acme/a/b"}}},
+		{"whitespace", url.Values{"project": {"   "}}},
+	}
+	for _, tc := range invalidProjects {
+		t.Run("project_"+tc.name, func(t *testing.T) {
+			reader := newReader()
+			engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+			recorder := observeHandlersTestDo(engine, observeTrainsPath, tc.query, nil)
+			body := observeHandlersTestAssertProblem(t, recorder, apperr.InvalidArgument, http.StatusBadRequest)
+			if !strings.Contains(body.Detail, "project") {
+				t.Errorf("detail = %q, want project explanation", body.Detail)
+			}
+			if len(reader.configSnapshot()) != 0 || len(reader.statusSnapshot()) != 0 {
+				t.Errorf("invalid project called train: config=%+v status=%+v", reader.configSnapshot(), reader.statusSnapshot())
+			}
+		})
+	}
+
+	t.Run("unsupported_accept_version", func(t *testing.T) {
+		reader := newReader()
+		engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+		recorder := observeHandlersTestDo(engine, observeTrainsPath, url.Values{"project": {"acme/app"}}, map[string]string{
+			"Accept": observeAcceptMediaType + "; version=2",
+		})
+		body := observeHandlersTestAssertProblem(t, recorder, apperr.InvalidArgument, http.StatusBadRequest)
+		if !strings.Contains(body.Detail, "unsupported observe API version") {
+			t.Errorf("detail = %q, want unsupported observe API version", body.Detail)
+		}
+		if len(reader.configSnapshot()) != 0 || len(reader.statusSnapshot()) != 0 {
+			t.Errorf("unsupported Accept called train: config=%+v status=%+v", reader.configSnapshot(), reader.statusSnapshot())
+		}
+	})
+
+	t.Run("accepted_accept_versions", func(t *testing.T) {
+		for _, accept := range []string{"", "application/json", "*/*", observeAcceptMediaType, observeAcceptMediaType + "; version=1"} {
+			reader := newReader()
+			engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+			recorder := observeHandlersTestDo(engine, observeTrainsPath, url.Values{"project": {"acme/app"}}, map[string]string{
+				"Accept": accept,
+			})
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("Accept %q status = %d, want 200: %s", accept, recorder.Code, recorder.Body.String())
+			}
+			observeHandlersTestAssertSuccessHeaders(t, recorder)
+			configCalls := reader.configSnapshot()
+			if len(configCalls) != 1 || configCalls[0].project != "acme/app" {
+				t.Errorf("Accept %q Config calls = %+v, want acme/app", accept, configCalls)
+			}
+			statusCalls := reader.statusSnapshot()
+			if len(statusCalls) != 1 || statusCalls[0].project != "acme/app" || statusCalls[0].target != "main" {
+				t.Errorf("Accept %q Status calls = %+v, want acme/app main", accept, statusCalls)
+			}
 		}
 	})
 }
