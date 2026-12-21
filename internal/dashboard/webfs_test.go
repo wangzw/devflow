@@ -208,6 +208,50 @@ func TestWebFSIndexStructure(t *testing.T) {
 		t.Errorf("#content tag = %q, want main", main.tag)
 	}
 	requireAttr(t, "#content", main, "tabindex", "-1")
+	refreshGroups := root.findAll(func(node *htmlNode) bool { return node.hasClass("refresh-controls") })
+	if len(refreshGroups) != 1 {
+		t.Fatalf("found %d .refresh-controls groups, want 1", len(refreshGroups))
+	}
+	refreshGroup := refreshGroups[0]
+	requireAttr(t, ".refresh-controls", refreshGroup, "role", "group")
+	requireAttr(t, ".refresh-controls", refreshGroup, "aria-label", "Refresh controls")
+	for _, control := range []struct {
+		id   string
+		text string
+	}{
+		{"refresh-toggle", "Pause refresh"},
+		{"refresh-now", "Refresh now"},
+		{"mark-viewed", "Mark as viewed"},
+	} {
+		button := requireElementByID(t, refreshGroup, control.id)
+		if button.tag != "button" {
+			t.Errorf("#%s tag = %q, want button", control.id, button.tag)
+		}
+		requireAttr(t, "#"+control.id, button, "type", "button")
+		requireAttr(t, "#"+control.id, button, "data-focus-key", control.id)
+		requireText(t, "#"+control.id, button, control.text)
+	}
+	marker := requireElementByID(t, refreshGroup, "changed-marker")
+	if marker.tag != "div" || !marker.hasClass("changed-marker") {
+		class, _ := marker.attr("class")
+		t.Errorf("#changed-marker tag = %q class = %q, want div.changed-marker", marker.tag, class)
+	}
+	if _, hidden := marker.attr("hidden"); !hidden {
+		t.Error("#changed-marker should be hidden initially")
+	}
+	requireAttr(t, "#changed-marker", marker, "role", "status")
+	requireAttr(t, "#changed-marker", marker, "aria-live", "polite")
+	requireText(t, "#changed-marker", marker, "Changed since last viewed Mark as viewed")
+	statusLine := root.findAll(func(node *htmlNode) bool { return node.hasClass("status-line") })
+	if len(statusLine) != 1 || len(statusLine[0].children) != 2 {
+		t.Fatalf("status line = %+v, want one row with #status and #status-time", statusLine)
+	}
+	if id, _ := statusLine[0].children[0].attr("id"); id != "status" {
+		t.Errorf("status line first child id = %q, want status", id)
+	}
+	if id, _ := statusLine[0].children[1].attr("id"); id != "status-time" {
+		t.Errorf("status line second child id = %q, want status-time", id)
+	}
 	collapsibleHeadings := map[string]string{
 		"needs":     "Needs you",
 		"anomalies": "Agent anomalies",

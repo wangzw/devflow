@@ -17,6 +17,11 @@
 <p id="status" role="status" data-state="loading" aria-live="polite">Loading...</p>
 <p id="status-time" class="status-time"></p>
 </div>
+<div class="refresh-controls" role="group" aria-label="Refresh controls">
+<button type="button" id="refresh-toggle" data-focus-key="refresh-toggle">Pause refresh</button>
+<button type="button" id="refresh-now" data-focus-key="refresh-now">Refresh now</button>
+<div id="changed-marker" class="changed-marker" role="status" aria-live="polite" hidden>Changed since last viewed <button type="button" id="mark-viewed" data-focus-key="mark-viewed">Mark as viewed</button></div>
+</div>
 </header>
 <nav id="projects" aria-label="Projects"></nav>
 <main id="content" tabindex="-1">
