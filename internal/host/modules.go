@@ -15,11 +15,13 @@ import (
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/stats"
 	"github.com/wangzw/devflow/internal/telemetry"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 type moduleConstructors struct {
 	external  func(external.Options) core.Module
 	session   func(session.Options) core.Module
+	train     func(train.ModuleOptions) core.Module
 	telemetry func(telemetry.Options) core.Module
 	ledger    func(ledger.Options) core.Module
 	notify    func(notify.Options) core.Module
@@ -32,6 +34,7 @@ type moduleConstructors struct {
 var defaultModuleConstructors = moduleConstructors{
 	external:  external.Module,
 	session:   session.Module,
+	train:     train.Module,
 	telemetry: telemetry.Module,
 	ledger:    ledger.Module,
 	notify:    notify.Module,
@@ -42,9 +45,9 @@ var defaultModuleConstructors = moduleConstructors{
 }
 
 // DefaultModules returns the production modules. The business modules follow
-// the dependency order external, session, ledger, notify, reconcile, telemetry,
-// stats and dashboard; speed derives the actual startup and stop order from
-// each module's Requires.
+// the dependency order external, session, train, ledger, notify, reconcile,
+// telemetry, stats and dashboard; speed derives the actual startup and stop
+// order from each module's Requires.
 func DefaultModules(c Config, clk clock.Clock) []core.Module {
 	return buildDefaultModules(c, clk, defaultModuleConstructors)
 }
@@ -58,6 +61,11 @@ func buildDefaultModules(c Config, clk clock.Clock, ctors moduleConstructors) []
 		}),
 		ctors.session(session.Options{
 			Clock: clk,
+		}),
+		ctors.train(train.ModuleOptions{
+			Clock:     clk,
+			GitHubAPI: c.External.GitHubAPI,
+			ConfigFor: c.EffectiveTrainConfig,
 		}),
 		ctors.ledger(ledger.Options{
 			Clock: clk,

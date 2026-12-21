@@ -58,7 +58,7 @@ func (s *Server) readActionsRuns(r *repository, req *http.Request) reply {
 	if reason != "" {
 		return s.actionsBadRequest(req, reason)
 	}
-	if reason = actionsUnsupportedQuery(q, "branch", "event", "page", "per_page"); reason != "" {
+	if reason = actionsUnsupportedQuery(q, "branch", "event", "page", "per_page", "status"); reason != "" {
 		return s.actionsBadRequest(req, reason)
 	}
 	branch := q.Get("branch")
@@ -69,6 +69,10 @@ func (s *Server) readActionsRuns(r *repository, req *http.Request) reply {
 	if _, ok := q["event"]; ok && event == "" {
 		return s.actionsBadRequest(req, `query parameter "event" must not be empty`)
 	}
+	status := q.Get("status")
+	if _, ok := q["status"]; ok && status == "" {
+		return s.actionsBadRequest(req, `query parameter "status" must not be empty`)
+	}
 
 	runs := make([]WorkflowRun, 0, len(r.runs))
 	for _, run := range r.runs {
@@ -76,6 +80,9 @@ func (s *Server) readActionsRuns(r *repository, req *http.Request) reply {
 			continue
 		}
 		if event != "" && run.Event != event {
+			continue
+		}
+		if status != "" && run.Status != status {
 			continue
 		}
 		runs = append(runs, run)
