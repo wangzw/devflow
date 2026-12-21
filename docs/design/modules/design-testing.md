@@ -2,7 +2,7 @@
 
 `testing` 是 `internal/testkit` 和 `internal/clock` 的实现，为服务的测试提供时钟、GitHub 和会话的替身，以及用真实 git 建立的沙箱仓库。本文另外规定启动脚本和规则文件怎样测试、会话遵守流程的程度怎样评测，以及每条需求由哪一种测试覆盖。除了时钟接口，它的代码都不进入生产进程。推导和核对的规则写成不访问外部的函数，用随机组合检查；git 的行为用真实的 git 检查；会话会不会照流程做，只能让真实的会话面对设好的开局来看。
 
-首次阅读依次看测试分层、走查和验证方法。替身的接口、故障注入的表和覆盖映射供查阅。
+首次阅读依次看测试分层、走查和验证方法。替身的接口、故障注入的表和覆盖映射供查阅。本文已合并 train 与 observe 的统一替身/分层约定；完整的统一覆盖表在 3.15 补齐（Task 3 的 3.4–3.6、3.10 只补测试与 Harness，observe/telemetry 的生产属 #420 与 #468 的 #469–#471）。
 
 ## 职责
 
@@ -18,8 +18,41 @@
 ### 非职责
 
 - 定义规则。测试的预期来自需求和各模块的设计文档。
-- 证明 GitHub、Claude Code 和 merge-train 的实际行为。替身只按设计依据的行为应答，实际行为由验收检查。
+- 证明 GitHub、Claude Code 和 train 的实际行为。替身只按设计依据的行为应答，实际行为由验收检查。
 - 运行 CI。
+
+## 统一替身与测试分层
+
+`internal/testkit` 为 devflow 各模块提供同一套测试基础设施，train 不再有单独的测试框架：
+
+| 位置 | 提供什么 | 约束 |
+|---|---|---|
+| `internal/clock`、`internal/testkit/testclock` | 生产时钟接口、手动时钟与 `After` | 测试推进时间驱动 polling、退避、超时、保留期；L3 使用真实时间 |
+| `internal/testkit/fakegithub` | 统一 `FakeGitHub`：issue/评论/PR/CI 读取、train 的 check-run、commit status、workflow run、job、job 日志重定向、required checks/ruleset、runner、写接口与故障注入 | 默认只读；写接口只在 `train.enabled` 测试中显式打开；未建模请求 501 并在测试结束失败；保护规则按 422/带保护标记 403 应答 |
+| `internal/testkit/sandbox` | `SandboxRepo` 及仓库 fixture：bare 远端、clone、worktree、提交、合并、强推 | 使用真实 git CLI 与固定提交元数据；不保存 `.git` 二进制；只在 `t.TempDir()` 下生成 |
+| `internal/testkit/dbtest` | 临时 SQLite 数据库与迁移辅助 | 每个用例独立数据库；不在生产代码中导入 |
+| `internal/testkit`（`Harness`、`FakeSession`、`assert`） | 装配、重启、可控时钟、MCP 调用头与断言 | 支持全部模块或部分模块装配；默认关闭 observe/train 的基线可被固定测试覆盖 |
+| `internal/testkit/l2`、`scenarios` | HTTP/MCP/页面集成和固定场景 | 复用 testkit 替身，不另造第二套基础设施 |
+| `internal/testkit/evals`、`evals/scenarios` | 真实会话评测：真实 devflow + 真实 train + 单一 `devflow` MCP + 沙箱仓库 + FakeGitHub + 记录调用 `gh` | 评测内不设独立的 train 服务或工具替身；默认场景保持 observe 与 train 关闭的基线，需要 train 的场景显式启用 train |
+
+测试分层统一为 L0–L3：
+
+- **L0**：不访问外部 I/O 的规则函数和状态表驱动测试，包括 ledger 推导、notify 接收者、reconcile 判定、train 状态转换/提交校验/资源计算；随机组合与固定用例都从同一组纯数据开始。
+- **L1**：真实 SQLite、sandbox 仓库、FakeGitHub、手动时钟和模块 actor/只读投影；train 的 actor、动作队列、资源仲裁、失败证据与 observe 的视图/报告投影在这一层验证。测试不直接写 train 表，需要中间状态时走公开 operation 或注入点；需要断言表行/失败证据时只通过只读连接。
+- **L2**：加上 speed `http`、`mcp` 与网页入口，验证 operation 的请求/应答、统一 `apperr.Error` 响应、MCP 重放、ETag/cursor/schema 头、observe 默认关闭与显式启用行为；不启动真实进程，可注入手动时钟。
+- **L3**：启动真实 `devflow serve` 进程，使用临时数据目录、sandbox 仓库和 FakeGitHub；验证单例锁、配置/迁移/备份、停止与崩溃恢复、真实时间路径以及完整的单服务 MCP 和 train 旅程。需要精确控制时钟、长轮询和 observe 指标时间的用例放在 L2。
+
+train 与 observe 共用 FakeGitHub 的端点与状态机，不复制两套 fake：
+
+| 能力 | FakeGitHub 行为 |
+|---|---|
+| 读取 target head、比较提交 | 从 sandbox 仓库读取 head/关系；不存在返回 404 |
+| 检查与运行 | 脚本化 check-run、commit status、workflow run/attempt、job、job 日志（302 重定向）、required checks 与 ruleset；支持分页和条件请求 |
+| 写请求 | check request 创建/关闭、分支删除、`force=false` ref 更新、失败 job 重跑、run 取消；保护存在但无必需检查时允许更新，声明必需检查且失败/排队/未出现时返回带保护标记 422；`SetPushRestriction` 返回 422 |
+| 故障与注入 | 5xx、429/403 限流（带 `Retry-After`/重置头）、延迟、`ApplyThenFail`、`KillOn` 崩溃钩子；一次 attempt 只记录一个结果 |
+| 未建模请求 | 记录后返回 501，并在测试结束时报告为失败；只读测试因此顺带确认服务不写 GitHub |
+
+`FakeGitHub` 的 check-run 状态为 `absent`、`queued`、`in_progress`、`succeeded`、`failed`；测试推进状态，不自动前进。`rerun-failed-jobs` 只把失败 job 置回 queued。repo fixture 的固定提交图放在 `internal/testkit` 的测试数据中，L3 在临时目录初始化 bare 远端和 clone。生产代码不导入 `internal/testkit`，由导入关系测试保证。
 
 ## 外部接口契约
 
@@ -92,7 +125,7 @@ func (s *FakeSession) Export(signal string, body []byte, gzip bool) ExportResult
 
 `Elapse` 按 `external.poll-interval` 和 `reconcile.interval` 中较小的间隔一步步推进，每一步之后 `Settle`。比一步短的定时，例如重试退避和立即核对前等待的 5 秒，在步尾一并到期，不逐个发生；要精确观察短定时，用 `Clock().Advance(短时长)` 再 `Settle`。一次 `Advance` 几小时相当于电脑休眠，服务会记下这段时间没有运行。
 
-`FakeGitHub` 默认只读，应答 [external](design-external.md) 用到的读取接口和 merge-train 所需的检查、分支保护、ruleset、workflow run、更新引用与清理接口，支持分页和条件请求。测试通过项目的 `WriteEnabled` 或 `EnableWrites` 打开写接口；写接口关闭、项目未知或请求没有建模时，它返回 501 并让测试失败，服务对 GitHub 只读因此由每个只读测试顺带检查。`external` 或 `train` 增加一种请求时，在同一次改动里补上。更新引用的保护检查按项目脚本化的保护、ruleset 和检查结果应答：分支保护存在但没有必需检查，或者分支、项目没有保护时，即使新提交上有失败或排队中的检查，`PATCH` 引用仍成功返回 200；声明了必需检查且检查失败、排队或未出现时返回带保护标记的 422；推送限制先于必需检查判断。
+`FakeGitHub` 默认只读，应答 [external](design-external.md) 用到的读取接口和 train 所需的检查、分支保护、ruleset、workflow run、更新引用与清理接口，支持分页和条件请求。测试通过项目的 `WriteEnabled` 或 `EnableWrites` 打开写接口；写接口关闭、项目未知或请求没有建模时，它返回 501 并让测试失败，服务对 GitHub 只读因此由每个只读测试顺带检查。`external` 或 `train` 增加一种请求时，在同一次改动里补上。更新引用的保护检查按项目脚本化的保护、ruleset 和检查结果应答：分支保护存在但没有必需检查，或者分支、项目没有保护时，即使新提交上有失败或排队中的检查，`PATCH` 引用仍成功返回 200；声明了必需检查且检查失败、排队或未出现时返回带保护标记的 422；推送限制先于必需检查判断。
 
 `SandboxRepo` 的 `origin` 写成 GitHub 的地址，由测试专用的 git 配置用 `url.file://<目录>/.insteadOf` 指到本地的裸仓库，登记项目和抓取走的代码与生产相同。读取远端地址要用 `git config --get remote.origin.url`，`git remote get-url` 返回的是改写之后的目录。提交使用固定的作者和时间，同样的步骤得到同样的提交编号。`gh` 由一个只输出固定凭据的程序代替。
 
@@ -126,7 +159,7 @@ flowchart TB
         SC["脚本测试<br/>启动脚本"]
         EV --> SC
     end
-    AC["验收<br/>真实的服务、会话、merge-train 和 GitHub"]
+    AC["验收<br/>真实的 devflow 服务（启用 train）、会话和 GitHub"]
     AC --> L3
     AC --> EV
 ```
@@ -141,7 +174,7 @@ flowchart TB
 | L3 进程 | 单例锁、配置、监听地址、停止与崩溃、升级和数据损坏 |
 | 脚本测试 | 启动脚本给出的环境变量和命令行参数，启动和恢复时启动环境和 `--settings` 的 `env` 里同一组遥测变量及其端点、退出开关时两处都不设，以及 `OTEL_RESOURCE_ATTRIBUTES` 的追加，MCP 配置引用的变量脚本都已设定，服务没有运行、角色写错、新启动没有写会话名时报错；目录名和会话名有空格、大小写和下划线；恢复时把会话名或会话编号原样交给 Claude Code；角色说明只在恢复时写明接替原来的名字，加了 `--fork-session` 的不写 |
 | 评测 | 会话在一种开局下做了什么，次序对不对，有没有做不该做的 |
-| 验收 | 各个旅程，以及只有真实的 Claude Code、merge-train 和 GitHub 才能说明的行为 |
+| 验收 | 各个旅程，以及只有真实的 Claude Code、train 和 GitHub 才能说明的行为 |
 
 ## 核心算法与流程
 
@@ -283,7 +316,7 @@ flowchart TB
 
 ### 评测
 
-评测给一个真实的会话设好开局：角色和会话名，账上有哪些条目和通知，仓库和 issue 是什么样子。devflow 服务是真实的，配沙箱仓库和 `FakeGitHub`；会话用的 `gh` 和 merge-train 的 `train.*` 工具由记录调用的替身代替，对方会话的消息由脚本发送。替身 `gh` 除了记录调用，还通过测试的控制接口，把 issue 的建立、开关、关闭原因、标签、上下级和评论写进同一个 `FakeGitHub`，查询也从它取得，否则会话关了 issue，服务仍会当作开着。这些改动不经过 GitHub API，所以服务发出的写请求仍然一律使测试失败。`train.*` 的替身按场景给出结果，结果是落地时调用 `SandboxRepo.Land`。会话做完之后，从会话记录、账和替身的记录取出全部动作，检查做了什么、次序对不对、有没有做不该做的。
+评测给一个真实的会话设好开局：角色和会话名，账上有哪些条目和通知，仓库和 issue 是什么样子。devflow 服务是真实的，装配真实的 `train` 模块（启用 train）并只暴露单一 MCP 服务 `devflow`，配沙箱仓库和 `FakeGitHub`；会话通过同一个 `devflow` MCP 调用记账工具与 train 工具，评测内不设独立的 train 服务或工具替身。会话用的 `gh` 由记录调用的替身代替，对方会话的消息由脚本发送。替身 `gh` 除了记录调用，还通过测试的控制接口，把 issue 的建立、开关、关闭原因、标签、上下级和评论写进同一个 `FakeGitHub`，查询也从它取得，否则会话关了 issue，服务仍会当作开着；这些改动不经过 GitHub API，所以服务发出的未建模写请求仍使测试失败。train 的状态、检查与落地由真实 `train` 模块通过 `FakeGitHub` 驱动沙箱仓库；会话做完之后，从会话记录、账、train 状态与 `FakeGitHub` 的记录取出全部动作，检查做了什么、次序对不对、有没有做不该做的。
 
 同一个开局运行几次，次序和禁止性的要求每次都要满足，其余按场景写明的比例判断。skill 修改之后和更换模型时重新运行。
 
@@ -295,15 +328,15 @@ flowchart TB
 
 ### 验收
 
-在一个测试仓库里用启动脚本启动真实的会话，配合真实的 devflow、merge-train 和 GitHub，走完各个[旅程](../../prd/README.md#旅程)。下面几件只能这样验证：空闲的会话每 10 分钟自己查询一次，没有新通知时不输出文字，有通知时开始处理；名单上的名字与 Claude Code 里的会话名一致；`/clear`、压缩上下文和 subagent 的调用（[REF-claude-code-slash-commands](../../references.md)），以及清空和压缩之后定时任务只有一个，是新建立的；电脑休眠和服务停几小时之后，会话照常定时查询；恢复一个会话，包括改过名的、从选择列表里选中的和隔了很久的长会话，它带着新标识和正确的项目，自己接替原来的名字，查询通知，定时任务只有一个，是新建立的。
+在一个测试仓库里用启动脚本启动真实的会话，配合真实的 devflow（含 train）和 GitHub，走完各个[旅程](../../prd/README.md#旅程)。下面几件只能这样验证：空闲的会话每 10 分钟自己查询一次，没有新通知时不输出文字，有通知时开始处理；名单上的名字与 Claude Code 里的会话名一致；`/clear`、压缩上下文和 subagent 的调用（[REF-claude-code-slash-commands](../../references.md)），以及清空和压缩之后定时任务只有一个，是新建立的；电脑休眠和服务停几小时之后，会话照常定时查询；恢复一个会话，包括改过名的、从选择列表里选中的和隔了很久的长会话，它带着新标识和正确的项目，自己接替原来的名字，查询通知，定时任务只有一个，是新建立的。
 
 下面几件关于遥测的也只能在这一层验证：用启动脚本启动的会话、它的 subagent 和恢复之后的会话发出的遥测都归到同一个会话名下，保存的遥测里没有提示词和命令；停下服务时会话照常工作，恢复之后遥测照常到达；用户设置的 `env` 里没有遥测变量时、有同名变量时，以及另配了遥测出口时，服务都收到遥测；设了 `DEVFLOW_TELEMETRY=0` 的会话，Dashboard 标出没有收到遥测。
 
-批准后上车和新合并段的必需检查也只能在这一层确认：目标分支前进后在临时分支或临时 worktree 基于最新 `next_base` 重建合并段，解决机械性冲突后按同一批准直接上车，不重新送审、不重新评审，也不因上车变基、解决冲突或修正机械问题重新运行本地测试，随仓库规则不产生 `approval-content-changed` 或 `commits-after-submit`，新合并段仍由 merge-train 运行目标分支要求的全部检查；需要改变已批准行为或接口的实质冲突停止上车并询问 architect，必要时按返工重新送审；合并段因机械问题失败时（不论是上车引入的还是工作分支上原有的），必须先取消失败合并段、登记 `unboarded`，再从批准的提交出发、以最新 `next_base` 为基点重建并在同一批准下重新上车，修正作为单独的提交放在最上面，旧合并段分支等新合并段被接收之后再删，已批准行为缺陷按实质返工处理；显式配置自定义 `same-change` 规则时，改动身份不同仍提出 `approval-content-changed` 并要求重新评审；批准后向工作分支推送新提交仍提出 `commits-after-submit`。等待记录的限制也要在这一层确认：服务拒绝已送审、已批准、已上车等状态的单元登记 `load`、`conflict`、`external`，但接受 `Unboarded` 的状态登记，因为服务分不出下车之后是实质返工还是用同一批准重新上车；下车之后要用同一批准重新上车的单元由 skill 禁止登记，实质返工、还没有登记 `started` 的下车单元可以登记；分支保护是可选的，默认灵活模式下目标分支没有 GitHub 声明的 `required_status_checks`，merge-train 仍评估全部观察到的检查，失败合并段经 `train.accept` 放行后下一次 tick 正常落地，不出现 `blocked_by=branch_protected`；只有 GitHub 以 422 因分支保护或必需检查拒绝落地（目标分支声明并强制执行 `required_status_checks` 的严格模式下即必需检查拒绝），或以带保护标记的 403 拒绝时，才显示 `blocked_by=branch_protected`，accept 不能绕过；`RequiredChecks.All=true` 且没有关联 push workflow 检查时目标检查保持 `checking`；只有事先知道 GitHub 声明了 `required_status_checks` 或读到 `blocked_by=branch_protected`，才算已知有必需检查保护。`train.submit` 返回 `target not found`、目标不在允许列表或 `max_targets` 时，engineer 停止上车并告诉 architect，不重新构建或重新提交；放行时 `train.accept` 把失败段在本地改为 `passed`、记录 `accepted_failure` 和原因并追加 `segment_passed` 事件，但不改 GitHub 上的检查结果；落地被 GitHub 以 422 因分支保护或必需检查拒绝，或以带保护标记的 403 拒绝时不产生 `segment_landed`、失败或作废事件，等待的 subagent 每轮读 `train.status` 发现 `blocked_by` 为 `branch_protected` 并交回，engineer 取消后用同一批准重建，新合并段重新运行检查。假 claude 的评测和 L1 服务测试覆盖对应的会话动作和核对，真实 merge-train、真实会话和安装副本同步后的行为仍按 `tools/acceptance/checklist.md` 验收。
+批准后上车和新合并段的必需检查也只能在这一层确认：目标分支前进后在临时分支或临时 worktree 基于最新 `next_base` 重建合并段，解决机械性冲突后按同一批准直接上车，不重新送审、不重新评审，也不因上车变基、解决冲突或修正机械问题重新运行本地测试，随仓库规则不产生 `approval-content-changed` 或 `commits-after-submit`，新合并段仍由 train 运行目标分支要求的全部检查；需要改变已批准行为或接口的实质冲突停止上车并询问 architect，必要时按返工重新送审；合并段因机械问题失败时（不论是上车引入的还是工作分支上原有的），必须先取消失败合并段、登记 `unboarded`，再从批准的提交出发、以最新 `next_base` 为基点重建并在同一批准下重新上车，修正作为单独的提交放在最上面，旧合并段分支等新合并段被接收之后再删，已批准行为缺陷按实质返工处理；显式配置自定义 `same-change` 规则时，改动身份不同仍提出 `approval-content-changed` 并要求重新评审；批准后向工作分支推送新提交仍提出 `commits-after-submit`。等待记录的限制也要在这一层确认：服务拒绝已送审、已批准、已上车等状态的单元登记 `load`、`conflict`、`external`，但接受 `Unboarded` 的状态登记，因为服务分不出下车之后是实质返工还是用同一批准重新上车；下车之后要用同一批准重新上车的单元由 skill 禁止登记，实质返工、还没有登记 `started` 的下车单元可以登记；分支保护是可选的，默认灵活模式下目标分支没有 GitHub 声明的 `required_status_checks`，train 仍评估全部观察到的检查，失败合并段经 `train.accept` 放行后下一次 tick 正常落地，不出现 `blocked_by=branch_protected`；只有 GitHub 以 422 因分支保护或必需检查拒绝落地（目标分支声明并强制执行 `required_status_checks` 的严格模式下即必需检查拒绝），或以带保护标记的 403 拒绝时，才显示 `blocked_by=branch_protected`，accept 不能绕过；`RequiredChecks.All=true` 且没有关联 push workflow 检查时目标检查保持 `checking`；只有事先知道 GitHub 声明了 `required_status_checks` 或读到 `blocked_by=branch_protected`，才算已知有必需检查保护。`train.submit` 返回 `target not found`、目标不在允许列表或 `max_targets` 时，engineer 停止上车并告诉 architect，不重新构建或重新提交；放行时 `train.accept` 把失败段在本地改为 `passed`、记录 `accepted_failure` 和原因并追加 `segment_passed` 事件，但不改 GitHub 上的检查结果；落地被 GitHub 以 422 因分支保护或必需检查拒绝，或以带保护标记的 403 拒绝时不产生 `segment_landed`、失败或作废事件，等待的 subagent 每轮读 `train.status` 发现 `blocked_by` 为 `branch_protected` 并交回，engineer 取消后用同一批准重建，新合并段重新运行检查。假 claude 的评测和 L1 服务测试覆盖对应的会话动作和核对，真实 devflow/train、真实会话和安装副本同步后的行为仍按 `tools/acceptance/checklist.md` 验收。
 
 ### 覆盖映射
 
-每条需求恰好出现一次，写在主要覆盖它的测试上。
+下面的表是当前已落地的 devflow 需求覆盖映射，保留现有条目；train 与 observe 的统一覆盖表（包括 Task 3 的 3.4–3.6、3.10 测试归属）在 3.15 单独补齐，本单元不声称未列条目已有覆盖。每条需求恰好出现一次，写在主要覆盖它的测试上。
 
 | 测试 | 层 | 需求 |
 |---|---|---|
@@ -383,7 +416,7 @@ flowchart TB
 
 “批准后直接上车”由 `internal/testkit/evals/scenarios` 的 `approval-reuse-*` 场景、`approval_reuse_test.go`、`engineer_land*.go`、`engineer_build_flow.go`、`architect_reviews.go` 等评测和 `testdata/records/` 金样覆盖，包含机械性冲突在合并段解决后直接上车、目标推进或作废后同一批准重建、合并段检查失败后先下车再重建的机械修正与实质缺陷分流（机械失败场景在失败合并段期间推进目标，并核对重建段采用最新 `next_base`）、实质冲突返回 architect、可选自定义 `same-change` 核对以及工作分支不可变；两个新场景各自配有定向反例测试，覆盖漏取消或取消错合并段、先下车后取消、改用重试、过早删除、未删除或复用旧合并段分支、漏问 architect 就上车、缺少 `returned`、产生新的送审或批准等偏离流程的动作。换 engineer 时的机械修正交出条款由 `handed-over` 场景覆盖：合并段分支上准备两个机械修正提交，交出时合并段分支留在登记的提交，工作分支仍指向批准的提交且不含这些修正，没有下车或取消，进度消息写明工作分支、合并段分支和各修正提交的标题，场景登记这一需求；只有接手的 engineer 用同一批准重建时从保留的合并段分支取来仍需要的修正这一部分仍不由评测场景覆盖，需要补评测场景的检查或登记为待办；手工验收列在 `tools/acceptance/checklist.md` 的 C-12。“改动身份的核对与保存”由 `internal/external/identity_test.go`、`internal/ledger/changes_test.go`、`internal/ledger/changes_lifecycle_test.go`、`internal/ledger/change_worker_test.go`、`internal/ledger/show_change_test.go`、`internal/reconcile/judge_change_test.go` 和 `internal/reconcile/rulesfile_test.go` 覆盖。
 
-这两行对应的真实 merge-train 和真实会话验收列在 `tools/acceptance/checklist.md` 的“批准后上车”一节，尚未执行；现有验收记录 `tools/acceptance/records/2026-12-20.md` 早于这项功能。
+这两行对应的真实 devflow/train 和真实会话验收列在 `tools/acceptance/checklist.md` 的“批准后上车”一节，尚未执行；现有验收记录 `tools/acceptance/records/2026-12-20.md` 早于这项功能。
 
 可选的分支保护与必需检查由 L1 测试覆盖：`internal/external/github/rest/read_meta_test.go` 的 `TestRequiredChecksMergeAndSources` 覆盖保护端点 404、`required_status_checks` 为 `null`、字段省略或空对象以及 ruleset 无声明时返回 `All=true` 且无来源，声明必需检查时保留身份与来源，`TestRequiredChecksErrors` 覆盖保护端点和 ruleset 的错误传播以及 404 处理；`internal/testkit/fakegithub/write_protection_test.go` 的 `TestProtectionAndRulesetReads` 和 `TestPushRestrictionAndRequiredCheck422` 覆盖空必需检查保护或无保护时允许更新引用，声明必需检查且失败、排队或缺失时返回 422；`internal/train/landing_test.go` 的 `TestLandingRequiredStatusCheckProtected` 和 `TestLandingProtectionWithoutRequiredStatusChecks` 覆盖严格模式阻止落地与默认模式放行后正常落地；`internal/train/checks_test.go` 的 `TestEvaluateTargetChecksAllStaysCheckingWithoutPushRun` 覆盖 `All=true` 且没有关联 push workflow 检查时目标检查保持 `checking`。真实 GitHub 分支保护和两种模式的验收见 `tools/acceptance/checklist.md` 的 F-15、F-17 和 A-9。
 
@@ -405,6 +438,7 @@ flowchart TB
 |---|---|---|
 | 时钟 | 已实现 | `internal/clock`、`internal/testkit/testclock` |
 | 替身与沙箱仓库 | 已实现 | `internal/testkit`、`internal/testkit/fakegithub`、`internal/testkit/sandbox`、`internal/testkit/dbtest` |
+| train 与 observe 的测试基础设施 | 部分实现（Task 3 3.4–3.6、3.10 只补测试/Harness；生产属 #420/#468） | `internal/testkit/fakegithub`、`internal/testkit/scenarios`、`internal/testkit/l2`、`internal/train` 测试；observe 默认关闭基线与显式启用测试；完整覆盖表在 3.15 补齐 |
 | 随机组合与故障注入 | 已实现 | `internal/ledger`、`internal/notify/recipients`、`internal/reconcile`、`internal/testkit/scenarios`、`internal/testkit/l2`、`internal/host/l3` |
 | 规则文件的测试 | 已实现 | `internal/reconcile/rulesfile_test.go`、`internal/reconcile/rulesfile_flow_test.go`、`internal/reconcile/recipient_fallback_test.go`、`internal/reconcile/module_test.go` |
 | 脚本测试 | 已实现 | `skills/devflow-workflow/scripts/tests/run.sh` |
@@ -429,4 +463,4 @@ flowchart TB
 | 可选分支保护与必需检查的测试 | 已实现 | `internal/external/github/rest/read_meta_test.go`、`internal/testkit/fakegithub/write_protection_test.go`、`internal/train/landing_test.go`、`internal/train/checks_test.go` |
 | 合并列车工作流程的评测场景 | 未实现 | REQ-workflow-063、REQ-engineer-052、REQ-engineer-053、REQ-engineer-054、REQ-engineer-055、REQ-architect-063、REQ-architect-064 登记在 `internal/testkit/evals/scenarios/run_test.go` 的 `deferredEvaluationRequirements`；后续补充的目标不存在或未登记的处理、放行后读状态发现必需检查保护、已批准单元登记等待记录被服务拒绝和 `Unboarded` 下车单元同一批准重新上车不得登记的 skill 限制，以及接手的 engineer 从保留的合并段分支取来仍需要的修正，也需要补进评测场景或保持登记为待办；`handed-over` 场景已登记并检查换人时的机械修正交出要求（合并段分支留在登记提交、工作分支不含修正、进度消息写明分支和修正标题） |
 
-REQ-reconcile-040 和 REQ-operations-021 的验收包含 Dashboard 显示，这部分由 Dashboard 数据接口的测试覆盖。`tools/acceptance/checklist.md` 新增的批准后上车检查项尚未在真实 merge-train 和会话下执行，不表示已经通过。
+REQ-reconcile-040 和 REQ-operations-021 的验收包含 Dashboard 显示，这部分由 Dashboard 数据接口的测试覆盖。`tools/acceptance/checklist.md` 新增的批准后上车检查项尚未在真实 devflow/train 和会话下执行，不表示已经通过。

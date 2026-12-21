@@ -139,7 +139,7 @@
 | `event` | 是 | 事件，见下表，`created` 除外 |
 | `assignee` | 见下表 | 派给哪个会话，写会话名 |
 | `commit` | 见下表 | 提交，可以写缩写 |
-| `base` | 见下表 | 基点，可以写缩写。送审时是这一轮改动开始的提交（REQ-ledger-054）；上车时是提交给 merge-train 时写的 `base`；落地时是这次合并之前目标分支的末端 |
+| `base` | 见下表 | 基点，可以写缩写。送审时是这一轮改动开始的提交（REQ-ledger-054）；上车时是提交给 train 模块时写的 `base`；落地时是这次合并之前目标分支的末端 |
 | `branch` | 见下表 | 分支名 |
 | `note` | 见下表 | 说明或原因，任何事件都可以写 |
 | `metrics[]` | 否 | 服务看不到的统计信息，`{name, value}`（REQ-ledger-032） |
@@ -798,7 +798,7 @@ type Blocking struct {
 | [external](design-external.md) | 查找项目，查提交，计算改动规模，计算改动身份，读外部变化；快照里 issue 的类型，代码追溯的 `Blame` | 访问 git 的方法在事务之外调用 |
 | `internal/clock` | 登记的时刻 | 测试时换成可控的时钟 |
 | speed（[REF-speed](../../references.md)） | 声明工具，访问数据库，后台任务的启动和停止 | 写事务开始时就取得写锁 |
-| merge-train（[REF-merge-train](../../references.md)） | 合并段由它落地 | 运行时不调用它，只依靠它用快进方式更新目标分支、提交编号不变 |
+| train 模块（[train](design-train.md)） | 合并段由它落地 | 运行时不调用它，只依靠它用快进方式更新目标分支、提交编号不变 |
 
 ## UML 图
 

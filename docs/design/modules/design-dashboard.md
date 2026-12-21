@@ -17,7 +17,7 @@
 
 - [待定事项](../../glossary.md)的答复和[异常](../../glossary.md)的处理。用户在任意一个会话里告诉 Agent，由会话登记。
 - 推导当前状态、依赖和平时用时，由 `ledger` 负责；判断异常，由 `reconcile` 负责。
-- 合并列车的调度、检查执行、排队推进、重试、暂停和落地，由 [train](design-train.md) 和 merge-train 负责。本版 Dashboard 只在 Trains 面板里通过 observe 的只读 HTTP API 显示 target 状态、队列、最近落地和按需详情；单元卡片仍只显示已上车多久，不显示排队位置和检查结果（REQ-dashboard-017），面板不提供写操作或新的服务端聚合接口（REQ-dashboard-052）。
+- 合并列车的调度、检查执行、排队推进、重试、暂停和落地，由服务内的 [train](design-train.md) 负责。本版 Dashboard 只在 Trains 面板里通过 observe 的只读 HTTP API 显示 target 状态、队列、最近落地和按需详情；单元卡片仍只显示已上车多久，不显示排队位置和检查结果（REQ-dashboard-017），面板不提供写操作或新的服务端聚合接口（REQ-dashboard-052）。
 - 按日期范围统计单元和会话、找缺陷来源，由 [stats](design-stats.md) 负责。
 - 监听、端点和对 `Host` 请求头的检查，由 [host](design-host.md) 负责。
 - 主动提醒用户。

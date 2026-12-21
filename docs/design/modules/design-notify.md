@@ -25,7 +25,7 @@
 - 读取评论和 CI，由 [external](design-external.md) 负责。
 - 发现异常，规定异常发给谁，由 [reconcile](design-reconcile.md) 负责。
 - 传递会话之间的消息，由会话自己发送。派发、送审、退回和批准因此不产生通知（REQ-notice-013）。
-- 通知合并段的检查结果，由 merge-train 负责（REQ-notice-014）。
+- 通知合并段的检查结果，由 [train](design-train.md) 负责（REQ-notice-014）。
 - 记录会话收到或处理到哪里，由会话自己记住。
 - 会话什么时候查询、收到通知之后做什么，见 [skill](design-skill.md)。
 - 判断会话[在线](../../glossary.md)，由 [session](design-session.md) 负责。
@@ -193,7 +193,7 @@ sequenceDiagram
 2. 登记一件事的会话自己知道这件事，所以上表最后一列为“是”的去掉它（REQ-notice-015）。依赖和单元全部结束是推导出来的，登记的会话不一定想得到，所以照发（REQ-notice-016）。由服务登记的事没有登记人，不去掉任何会话。
 3. 名单只列实际发给的会话，表示发给了谁，不表示对方已经看到。去掉之后为空的不产生通知，也不占用编号。
 4. 任务已经结束的不产生 `children-ended`，由 `ledger` 保证（REQ-notice-005）。
-5. CI 的失败和恢复只表示检查的结果。合并列车能不能继续接收，以 merge-train 为准（REQ-architect-035）。
+5. CI 的失败和恢复只表示检查的结果。合并列车能不能继续接收，以 [train](design-train.md) 为准（REQ-architect-035）。
 6. 会话和用户使用同一个 GitHub 账号，分不出评论是谁写的，所以新评论一律通知 owner，包括会话自己写的。
 7. 补登的落地、完成和撤回，只有成为条目最近一件改变状态的事时，才产生 `unit-landed` 和 `unit-ended`。它之后还有别的事改变过状态的，条目不是因为它而结束，不产生。补登引起的依赖变化照常通知。
 8. 处理变化 `event` 时，这件事已经删除的，不产生通知。删除引起的依赖变化照常通知，已经保存的通知不收回。

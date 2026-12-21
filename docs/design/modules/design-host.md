@@ -12,11 +12,12 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 
 ## 职责
 
-- 解析命令行，执行 `serve`、`project add`、`stats`、`stats origins` 和 `version`。
-- 读取并校验配置，补上缺省值，交给各模块；不合法时指出是哪个键，拒绝启动（REQ-operations-014）。
-- 用文件锁保证同一个数据目录只有一个服务进程（REQ-operations-001）。
-- 启动时检查数据库，损坏的和由更新的版本写入的都拒绝启动；完好的执行新的迁移，原来的内容不变（REQ-operations-024、REQ-operations-029）。
-- 装配全部模块，注入时钟，按次序启动和停止。
+- 解析命令行，执行 `serve`、`migrate`、`project add`、`stats`、`stats origins` 和 `version`。
+- 读取并校验配置，补上缺省值，交给各模块；不合法时指出是哪个键，拒绝启动（REQ-operations-014）。`train` 与 `observe` 的键即使模块关闭也会校验，`observe.metrics=true` 必须同时设置 `observe.enabled=true`。
+- 用文件锁保证同一个数据目录只有一个服务进程或离线迁移进程（REQ-operations-001）。
+- 启动时检查数据库，损坏的和由更新的版本写入的都拒绝启动；完好的执行新的迁移，原来的内容不变（REQ-operations-024、REQ-operations-029）。数据库已有内容且 schema 指纹缺失或变化时，先保存迁移安全快照，再执行迁移；迁移成功后写入 `schema.fingerprint`。
+- 提供 `devflow migrate`，在同一把数据目录锁下离线执行迁移，不打开监听、不启动业务服务、不读取 GitHub 凭据。
+- 装配全部模块，注入时钟，按配置决定是否装配 `train`、`observe`、`metrics` 与可观测性模块，按次序启动和停止。
 - 按配置打开监听，固定端点和各项时限，拒绝 `Host` 是别的域名的请求。
 - 提供登记项目的接口，供命令行调用（REQ-operations-006）。
 
@@ -25,7 +26,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 - 识别项目、读取 GitHub 和 git，由 [external](design-external.md) 负责。`host` 只把路径交给它。
 - 各张表的结构和迁移文件的内容，由拥有这些表的模块负责。
 - 规则文件的格式和内容，由 [reconcile](design-reconcile.md) 负责。`host` 只核对文件存在。
-- 备份账，以及修复损坏的数据库。账丢失之后从空的账开始，由对账和会话重建，见[数据库损坏](#数据库损坏)。
+- 通用账备份，以及修复损坏的数据库。迁移安全快照只用于升级回退，不是通用账备份；账丢失之后从空的账开始，由对账和会话重建，见[数据库损坏](#数据库损坏)。
 - 写出 launchd 或 systemd 的配置，以及安装和更新 skill。
 - 配置的热更新。修改配置之后重启才生效；规则文件的内容例外，由 `reconcile` 重新读取。
 
@@ -36,6 +37,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 | 命令 | 参数 | 行为 |
 |---|---|---|
 | `devflow serve` | `--config` | 在前台运行服务，收到停止信号之后有序停止 |
+| `devflow migrate` | `--config` | 使用相同数据目录和单例锁离线执行全部已声明的迁移；必要时先保存迁移安全快照，不打开监听、不读 GitHub 凭据；`train.enabled` 决定是否包含 train 迁移和 schema 指纹 |
 | `devflow project add <路径>` | `--target <分支>`、`--config` | 登记或更新一个项目，输出项目名和目标分支 |
 | `devflow stats` | `--project <全名>`、`--from <日期>`、`--to <日期>`、`--format table\|json\|csv`、`--table units\|summary\|sessions`、`--config` | 输出一个项目在日期范围里的统计（REQ-stats-001） |
 | `devflow stats origins` | `--project <全名>`、`--from <日期>`、`--to <日期>`、`--format table\|json\|csv`、`--config` | 输出日期范围里落地的 [Bug 修复单元](../../glossary.md)的缺陷来源（REQ-stats-014） |
@@ -43,7 +45,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 
 发布的程序在构建时写入版本号，与标签去掉开头的 `v` 相同。自己从源码构建的，版本取自 Go 的构建信息。
 
-`--config` 缺省为 `~/.config/devflow/config.yaml`。退出码 0 表示成功，1 表示运行失败，2 表示参数或配置不合法，130 表示停止途中又收到停止信号而立即退出。失败的原因写到标准错误。服务以 `invalid-argument` 拒绝 `project add` 时，退出码也是 2。
+`--config` 缺省为 `~/.config/devflow/config.yaml`。退出码 0 表示成功，1 表示运行失败，2 表示参数或配置不合法，130 表示停止途中又收到停止信号而立即退出。失败的原因写到标准错误。服务以 `invalid-argument` 拒绝 `project add` 时，退出码也是 2。`devflow migrate` 的配置或参数错误同样以 2 结束；锁占用、数据库检查、备份或迁移失败以 1 结束。`migrate` 使用和 `serve` 相同的 `DefaultModules` 选择模块，所以只有 `train.enabled=true` 时 train 迁移才参与迁移清单和 schema 指纹。
 
 `--target` 不写时，新项目用 GitHub 的默认分支，已登记的项目保留原来的目标分支（REQ-operations-025、REQ-operations-026）。
 
@@ -58,6 +60,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 | 键 | 缺省 | 含义 |
 |---|---|---|
 | `host.data-dir` | `~/.local/share/devflow` | 数据目录，必须在本机的文件系统上 |
+| `host.backup-keep` | `5` | 迁移安全快照保留的最新份数，必须至少为 `1` |
 | `external.poll-interval` | `1m` | 观察外部系统的间隔 |
 | `external.github-api` | `https://api.github.com` | GitHub API 的地址 |
 | `reconcile.rules` | 没有，必须给出 | 规则文件的路径，文件必须存在（REQ-operations-013） |
@@ -65,13 +68,30 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 | `reconcile.grace` | `20m` | 宽限时间，要留够清理的时间，见下文 |
 | `notify.retention` | `720h` | 通知的保留期 |
 | `telemetry.retention` | `2160h` | 原始[遥测](../../glossary.md)的保留期，最短 `24h`，见 [telemetry](design-telemetry.md#清理)（REQ-telemetry-014、REQ-telemetry-015） |
-| `train.enabled` | `false` | 合并列车模块开关；关闭时不装配 `train` 模块，train 路由、MCP 工具、`train.event`、迁移和 schema 指纹都不存在；启用后所有登记项目使用 train，其余 train 配置见任务 3 文档 |
+| `observe.enabled` | `false` | observe 模块开关；关闭时不装配 observe，不注册 observe 路由、中间件、metrics 模块或 OTel 回调。部署方需要使用 observe 时必须显式设为 `true` |
+| `observe.page-size` | `200` | 变更页单次返回的最大事件数，取 `1` 到 `1000` |
+| `observe.report-window` | `24h` | `observe.report` 省略 `since` 时的默认窗口，取 `1h` 到 `696h` |
+| `observe.metrics` | `false` | 是否注册 `/api/v1/observe/metrics`、采集指标并装配观察中间件与 OTel 回调；为 `true` 时要求 `observe.enabled=true`，否则按 `config-error` 拒绝启动 |
+| `observe.metrics-timeout` | `2s` | 指标收集每次读取 train 的超时，必须大于 `0` |
+| `train.enabled` | `false` | 合并列车模块开关；关闭时不装配 `train` 模块，train 路由、MCP 工具、`train.event`、迁移和 schema 指纹都不存在；启用后所有登记项目使用 train 模块 |
+| `train.allowed-targets` | 未设置时等于项目的目标分支 | 允许的 target 分支模式列表；单独的 `*` 匹配任意分支，其余按 `path.Match`，模式不能为空且必须是合法模式；可在 `train.projects.<owner/repo>` 覆盖 |
+| `train.max-targets` | `64` | 每个项目已注册 target 上限，取 `1` 到 `1000`；可覆盖 |
+| `train.train-capacity` | `8` | 每个 target 的未落地合并段上限，至少为 `1`；可覆盖 |
+| `train.poll-interval` | `20s` | GitHub 轮询间隔，必须大于 `0`；可覆盖 |
+| `train.failure-timeout` | `30m` | 失败合并段等待动作的超时，必须大于 `0`；可覆盖 |
+| `train.max-concurrent-jobs` | 不限制 | GitHub-hosted job 并发上限，给出时必须至少为 `1`；可覆盖 |
+| `train.self-hosted-labels` | 空 | self-hosted runner 标签列表，空表示不发现；标签不能为空、不能与 `hosted` 同名（忽略大小写）且不能重复；可覆盖 |
+| `train.history-retention` | `2160h` | 已结束合并段历史的保留期，至少 `720h`（30 天）；可覆盖 |
+| `train.event-retention` | `2160h` | 事件保留期，至少 `720h`（30 天）；可覆盖 |
+| `train.cleanup-interval` | `1h` | 清理周期，至少 `1m`；可覆盖 |
+| `train.projects.<owner/repo>` | 无 | 按项目覆盖上述除 `enabled` 和 `projects` 之外的 train 键；项目键按已登记项目的 `owner/repo` 忽略大小写匹配，重复（忽略大小写）拒绝；嵌套 `projects`、未知键、`train.default-target`、`train.github.*` 和 `train.observe.*` 都按 `config-error` 拒绝 |
+| `observability.otel`、`observability.otlp`、`observability.stdout` | 未设置 | 可选的 speed 可观测性模块配置，只接受这三个映射；`otlp` 和 `stdout` 隐含 `otel`；嵌套键和类型由 speed 校验；`observability.otel.service-name` 省略或为空时由 host 注入 `devflow`，作用域名为 `devflow` |
 | `http.listeners.main.address` | `127.0.0.1:40700` | 监听地址，端口不能为 0。服务不做身份认证，改成其他机器能连上的地址之前，先看[安全边界](../architecture.md#安全边界) |
 | `http.listeners.main.write-timeout` | `5m` | 写应答的时限，要比最长的调用长，见[监听与时限](#监听与时限) |
 | `http.listeners.main.drain-timeout` | `10s` | 停止时等待请求结束的时限 |
 | `log.level` | `info` | 日志级别 |
 
-路径写绝对路径，或者以 `~/` 开头。时长都必须大于零。其余都用缺省值时，配置只有一项：
+路径写绝对路径，或者以 `~/` 开头。所有时长都必须大于零，并按各自键的范围校验。`train` 的全局和项目配置即使 `train.enabled=false` 也会解析和校验；`train` 不接受项目级的 `enabled`，有效默认 target 始终是该已登记项目的目标分支，不再有可配置的 `train.default-target`。train 的 GitHub 坐标来自项目登记，API 地址来自 `external.github-api`，凭据由共享客户端懒加载，不存在 `train.github.*` 或 `train.observe.*` 配置。observe 的配置全部位于顶层 `observe.*`，即使 `observe.enabled=false` 也会校验；`observe.metrics=true` 需要 `observe.enabled=true`。可选的 `observability` 段只接受 speed 的 `otel`、`otlp`、`stdout` 映射，默认配置不设置该段，因此不装配 OTel。其余都用缺省值时，配置只有一项：
 
 ```yaml
 reconcile:
@@ -92,7 +112,7 @@ http:
 
 数据库和日志的位置由数据目录得出，端点、MCP 服务和网页的挂载位置写在程序里，都不能配置。`host` 先从配置读出数据目录，取得锁之后用 `LoadConfig` 校验全部配置，再用校验过的值生成运行中的 speed 模块所读的配置文档，运行中的模块不读用户的文件。
 
-配置不从环境变量取值，也不设环境变量的前缀。会话的环境里有 `DEVFLOW_SESSION` 等变量，在会话里执行 `devflow` 命令时，它们不应当影响配置。
+配置不从环境变量取值，也不设环境变量的前缀，包括 GitHub 凭据；共享 GitHub 客户端只使用本机 `gh auth token --hostname github.com` 的登录，不在配置中提供 token 项。会话的环境里有 `DEVFLOW_SESSION` 等变量，在会话里执行 `devflow` 命令时，它们不应当影响配置。
 
 规则文件不存在时拒绝启动，内容不合法时照常启动，由 `reconcile` 提出 `rules-invalid` 异常。
 
@@ -127,6 +147,8 @@ http:
 
 ### 对业务模块的约定
 
+`host` 按固定次序装配业务模块：`external`、`session`，启用 train 时插入 `train`，然后是 `ledger`、`notify`、`reconcile`、`telemetry`、`stats`，启用 observe 时插入 `observe`，最后是 `dashboard` 与内嵌网页的 `webui`。未启用 train 时构造函数不会被调用，模块列表、路由、MCP 工具、事件来源、迁移、指纹和后台工作都与未接入合并列车时相同；未启用 observe 时不调用 observe 构造函数、不注册任何 observe 路由或中间件、不装配 `metrics` 模块。只有 `observe.enabled` 与 `observe.metrics` 同时为 true 时，`host` 才把共享 `internal/metrics` 的 `metrics.Module()` 加入运行，注入 observe、train，并让 train 传给共享 GitHub 客户端；只有两者同时为 true 时才注册 observe 观察中间件和 OTel 回调。`observability` 段设置后，`host` 仅装配所选 speed `otel`/`otlp`/`stdout` 模块并注入 `service.name` 缺省值 `devflow`；默认配置不设置该段。`host` 的端点路由和 `/api/v1/observe/metrics` 只在 observe/metrics 相应启用时出现，不提供 ops `/metrics`。
+
 每个业务模块登记为一个 speed 模块，名字与包名相同，用 speed 的依赖声明写出它用到的下层模块。构造函数由 `host` 调用，时钟作为参数传入。每次启动都新建一个注册表，业务模块不保存包级的可变状态，同一个测试进程里可以同时有几个服务。
 
 | 时机 | 业务模块做什么 |
@@ -153,7 +175,8 @@ http:
 | 依赖 | 用途 |
 |---|---|
 | speed 的 `config`、`log`、`db/sqlite`、`http`、`mcp`、`ops`、`webui` | 读取配置，写日志，打开数据库并执行迁移，监听，导出工具，提供探针和网页 |
-| [dashboard](design-dashboard.md)、[stats](design-stats.md)、[reconcile](design-reconcile.md)、[notify](design-notify.md)、[telemetry](design-telemetry.md)、[ledger](design-ledger.md)、[session](design-session.md)、[external](design-external.md) | 装配；登记项目时调用 `external`；统计命令用 `stats` 的渲染函数 |
+| [dashboard](design-dashboard.md)、[observe](design-observe.md)、[stats](design-stats.md)、[train](design-train.md)、[reconcile](design-reconcile.md)、[notify](design-notify.md)、[telemetry](design-telemetry.md)、[ledger](design-ledger.md)、[session](design-session.md)、[external](design-external.md) | 装配；登记项目时调用 `external`；统计命令用 `stats` 的渲染函数；train 和 observe 按配置条件装配 |
+| `internal/metrics`、speed 的 `observability` 模块 | 仅在 observe/metrics 同时启用时装配 metrics 记录器和读取器；`observability` 按配置选择 OTel、OTLP 或 stdout |
 | `internal/clock` | 取得真实时钟，传给各模块，见 [testing](design-testing.md) |
 | 操作系统的文件锁 | 单例 |
 | SQLite 的完整性检查 | 启动时检查数据库是否损坏 |
@@ -175,8 +198,9 @@ sequenceDiagram
     H->>D: 取得单例锁
     H->>H: 校验全部配置
     H->>D: 检查数据库是否完好，迁移记录是否认识
-    H->>D: 打开数据库，执行新的迁移
-    H->>B: 依次启动 external、session、ledger、notify、reconcile、telemetry、dashboard、stats
+    H->>D: 必要时保存迁移安全快照
+    H->>D: 打开数据库，执行新的迁移，写入 schema.fingerprint
+    H->>B: 按依赖启动 external、session、（train）、ledger、notify、reconcile、telemetry、stats、（observe）、dashboard、webui
     H->>W: 打开监听
     Note over H,W: 运行中
     M->>H: 停止信号
@@ -196,10 +220,13 @@ sequenceDiagram
 <数据目录>/
 ├── devflow.lock                  单例锁，内容是进程号、启动时间和监听地址
 ├── state.db                      数据库，另有 WAL 和共享内存文件
+├── schema.fingerprint            当前模块迁移集的 SHA-256 指纹
+├── backups/
+│   └── state-<UTC>.db            迁移安全快照，按 host.backup-keep 保留最新若干份
 └── logs/devflow.log              JSON 日志，按大小滚动
 ```
 
-数据目录的权限是 0700，文件是 0600，因为里面有 issue 的评论。
+数据目录和 `backups/` 的权限是 0700，文件是 0600，因为里面有 issue 的评论。备份目录不存在时不会仅因启动而创建；只有需要保存迁移安全快照时才建立。
 
 `state.db` 里也有遥测，通常占数据库的大部分（[ADR-telemetry-in-service](../../adr/adr-telemetry-in-service.md)）。过期的遥测删除之后，文件不缩小，空出的页留给以后的写入；要缩小文件，停下服务，手工整理之后再启动。文件越大，启动时的完整性检查越久。
 
@@ -227,16 +254,18 @@ sequenceDiagram
 
 ### 升级
 
-用户停止服务，替换程序，再启动。`host` 把数据库里的迁移记录与程序带的迁移比较：
+用户停止服务，替换程序，再启动；也可以在启动前先运行 `devflow migrate --config <文件>`。两条路径使用同一把数据目录锁、同一份迁移清单、同一套备份和指纹逻辑。`host` 把数据库里的迁移记录与程序带的迁移比较：
 
 | 情况 | 做什么 |
 |---|---|
-| 数据库不存在 | 建立新的数据库，执行全部迁移。首次启动和用户移走原来的文件之后都是这样 |
-| 两边相同 | 直接启动 |
-| 程序有新的迁移 | 按模块的依赖次序逐个文件执行。每个文件与它的记录在同一个事务里，所以失败的文件不留下任何内容，已经做完的不再重做（REQ-operations-024） |
-| 记录里有程序不认识的迁移 | 数据由更新的版本写入，拒绝启动 |
+| 数据库不存在或为空 | 建立新的数据库，执行全部迁移，不创建备份目录，成功之后写入 `schema.fingerprint` |
+| 两边相同且指纹一致 | 直接启动或迁移，不备份 |
+| 程序有新的迁移，或已有非空数据库的 schema 指纹缺失/不同 | 先在 `<data-dir>/backups/state-<UTC>.db` 保存一份迁移安全快照（同一秒已有快照时顺延到下一秒，不覆盖已有文件），再按模块的依赖次序逐个文件执行；每个文件与它的记录在同一个事务里，所以失败的文件不留下任何内容，已经做完的不再重做（REQ-operations-024）。成功后写入新的 `schema.fingerprint`；失败时保留快照和旧指纹，错误中写明备份路径 |
+| 记录里有程序不认识的迁移 | 数据由更新的版本写入，拒绝启动或迁移，不改动数据库 |
 
-`train.enabled` 决定 train 迁移是否声明并参与 schema 指纹：关闭时的迁移、备份和指纹与未接入合并列车时相同；启用后 train 迁移加入指纹，已有数据库会先保存备份再迁移。一旦在某个数据目录启用过 train，再关闭会把已记录的 train 迁移视为不认识的迁移而拒绝启动或迁移，不会自动删除表；完整迁移指南留待任务 3。
+迁移安全快照使用 SQLite 备份，保留 `host.backup-keep` 份最新的 `state-*.db`，它只用于升级回退，不是通用账备份。`train.enabled` 决定 train 迁移是否声明并参与 schema 指纹：关闭时的迁移、备份和指纹与未接入合并列车时相同；启用后 train 迁移加入指纹，已有数据库会先保存备份再迁移。一旦在某个数据目录启用过 train，再关闭会把已记录的 train 迁移视为不认识的迁移而拒绝启动或迁移，不会自动删除表，也不会删除或改写已有 train 表。
+
+`devflow migrate` 在配置校验、数据库完整性检查和迁移期间都不打开监听，不启动业务模块，不读取 GitHub 凭据；它只把声明了迁移的模块注册到迁移阶段。`serve` 与 `migrate` 不能同时使用同一个数据目录。旧独立服务留下的状态目录（例如 `.merge-train/state.db`）不导入，`host` 只读取 `<data-dir>/state.db`，也不从旧状态目录读取项目、配置或凭据。
 
 升级之后不能退回旧版本，旧版本的程序不认识新的迁移。规则文件用到新的写法时，先升级服务，再更新 skill；次序反了会出现 `rules-invalid` 异常，升级服务之后自动消失。
 
@@ -267,7 +296,8 @@ sequenceDiagram
 | 锁已被占用 | 写明占用者的进程号和启动时间，不改动数据目录 | 1 |
 | 数据目录或里面的文件不能读写 | 写明路径和系统给出的原因，不说成数据库损坏 | 1 |
 | 完整性检查没有通过 | 拒绝启动，不改动数据库。写明文件的位置，以及移走它可以从空的账开始 | 1 |
-| 迁移失败 | 写明哪个模块的哪个文件。下一次启动从失败的那个文件继续 | 1 |
+| 迁移失败 | 写明哪个模块的哪个文件；如果已保存迁移安全快照，写明快照路径。下一次启动或 `migrate` 从失败的那个文件继续 | 1 |
+| 迁移安全备份失败 | 拒绝启动或迁移，写明备份目录或文件的路径和原因，不改动数据库 | 1 |
 | 数据由更新的版本写入 | 拒绝启动，不改动数据库。写明要用新版本 | 1 |
 | 端口被占用 | 按次序停止已经启动的模块 | 1 |
 | 磁盘写满 | 当前的事务回滚，调用返回 `internal`，查询照常 | 继续运行 |
@@ -279,7 +309,8 @@ sequenceDiagram
 
 - 单例锁不等待，从读写数据目录之前一直持有到数据库关闭之后。锁文件只原地改写内容，不改名、不删除，否则第二个进程会锁住另一个文件。
 - 锁按数据目录计算。另一份配置指向另一个数据目录的服务不受它限制，这种用法只用于测试。
-- 完整性检查和迁移都在没有监听、没有业务模块运行时进行。
+- 完整性检查、迁移安全快照和迁移都在没有监听、没有业务模块运行时进行；`serve` 和 `devflow migrate` 都持有同一把单例锁，互斥运行。
+- 迁移安全快照只对已有内容且 schema 指纹缺失或不同的数据库创建，并保留最新 `host.backup-keep` 份；失败不删除旧备份。
 - `project add` 不取得锁，也不打开数据库。
 
 ## 实现状态
@@ -290,4 +321,8 @@ sequenceDiagram
 | 单例锁、启动与停止 | 已实现 | `internal/host` |
 | 监听、时限与登记项目的接口 | 已实现 | `internal/host` |
 | 数据库的检查与升级 | 已实现 | `internal/host` |
+| 离线迁移 `devflow migrate` | 已实现 | `internal/host/cli.go`、`internal/host/migrate.go` |
+| 迁移安全备份、schema 指纹与清理 | 已实现 | `internal/host/backup.go`、`internal/host/fingerprint.go`、`internal/host/datadir.go` |
+| train/observe 配置校验与条件装配 | 已实现 | `internal/host/config.go`、`internal/host/modules.go`、`internal/host/assembly.go` |
+| observe/metrics/observability 默认关闭与门控 | 已实现 | `internal/host/assembly.go`、`internal/host/observability.go` |
 | 统计命令 | 已实现 | `internal/host` |
