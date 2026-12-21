@@ -244,8 +244,8 @@ func TestHomepageNeedsEmptyAndSingleCategory(t *testing.T) {
 						t.Errorf("Needs you empty state = %q, want Nothing is waiting for you.", text)
 					}
 				}
-				if got := countNodes(t, ctx, "#needs > [data-section-body] > *"); got != 1 {
-					t.Errorf("empty Needs you body children = %d, want 1", got)
+				if childCount := countNodes(t, ctx, "#needs > [data-section-body] > *"); childCount != 1 {
+					t.Errorf("empty Needs you body children = %d, want 1", childCount)
 				}
 			} else if got != 0 {
 				t.Errorf("Needs you empty markers = %d, want 0", got)
@@ -259,8 +259,8 @@ func TestHomepageNeedsEmptyAndSingleCategory(t *testing.T) {
 						t.Errorf("Agent anomalies empty state = %q, want No anomalies.", text)
 					}
 				}
-				if got := countNodes(t, ctx, "#anomalies > [data-section-body] > *"); got != 2 {
-					t.Errorf("empty Agent anomalies body children = %d, want note and empty line", got)
+				if childCount := countNodes(t, ctx, "#anomalies > [data-section-body] > *"); childCount != 2 {
+					t.Errorf("empty Agent anomalies body children = %d, want note and empty line", childCount)
 				}
 			} else if got != 0 {
 				t.Errorf("Agent anomalies empty markers = %d, want 0", got)
