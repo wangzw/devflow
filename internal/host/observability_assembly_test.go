@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -63,6 +65,20 @@ func redirectObservabilityStdout(t *testing.T) {
 		_ = writer.Close()
 		<-done
 	})
+}
+
+func observabilityAssemblyOTLPEndpoint(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/traces" && r.URL.Path != "/v1/metrics" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	return strings.TrimPrefix(server.URL, "http://")
 }
 
 func observabilityAssemblyStart(t *testing.T, cfg Config, modules func(Config) []core.Module) (*Instance, string) {
@@ -223,6 +239,7 @@ func TestObservabilityDocumentIncludesRuntimeSection(t *testing.T) {
 }
 
 func TestObservabilityModuleSelectionAndParticipants(t *testing.T) {
+	otlpEndpoint := observabilityAssemblyOTLPEndpoint(t)
 	cases := []struct {
 		name string
 		body string
@@ -232,7 +249,7 @@ func TestObservabilityModuleSelectionAndParticipants(t *testing.T) {
 		{name: "otel only", body: "observability:\n  otel: {}\n", want: []string{otel.ModuleName}},
 		{
 			name: "otlp implies otel",
-			body: "observability:\n  otlp:\n    endpoint: 127.0.0.1:1\n  otel:\n    shutdown-timeout: 100ms\n    metric:\n      timeout: 100ms\n",
+			body: fmt.Sprintf("observability:\n  otlp:\n    protocol: http\n    endpoint: %s\n  otel:\n    shutdown-timeout: 2s\n    metric:\n      timeout: 2s\n", otlpEndpoint),
 			want: []string{otel.ModuleName, otlp.ModuleName},
 		},
 		{
@@ -242,7 +259,7 @@ func TestObservabilityModuleSelectionAndParticipants(t *testing.T) {
 		},
 		{
 			name: "all three",
-			body: "observability:\n  otel:\n    shutdown-timeout: 100ms\n    metric:\n      timeout: 100ms\n  otlp:\n    endpoint: 127.0.0.1:1\n  stdout: {}\n",
+			body: fmt.Sprintf("observability:\n  otel:\n    shutdown-timeout: 2s\n    metric:\n      timeout: 2s\n  otlp:\n    protocol: http\n    endpoint: %s\n  stdout: {}\n", otlpEndpoint),
 			want: []string{otel.ModuleName, otlp.ModuleName, stdout.ModuleName},
 		},
 	}
