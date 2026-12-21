@@ -84,8 +84,8 @@ func TestHomepageNeedsPendingAndAnomalyFieldsSeparated(t *testing.T) {
 	if got := queryText(t, ctx, "#needs > h2"); got != "Needs you (1)" {
 		t.Errorf("Needs you heading = %q, want Needs you (1)", got)
 	}
-	if got := queryText(t, ctx, "#anomalies > h2"); got != "Agent anomalies (1)" {
-		t.Errorf("Agent anomalies heading = %q, want Agent anomalies (1)", got)
+	if got := queryText(t, ctx, "#anomalies > h2"); got != "Agent anomalies (active 1 · main issue not recorded)" {
+		t.Errorf("Agent anomalies heading = %q, want Agent anomalies (active 1 · main issue not recorded)", got)
 	}
 	for _, id := range []string{"needs", "anomalies"} {
 		if got := evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
@@ -178,8 +178,12 @@ func TestHomepageNeedsPendingAndAnomalyFieldsSeparated(t *testing.T) {
 	} {
 		assertContains(t, anomaly, want, "anomaly card")
 	}
-	if got := attrTexts(t, ctx, anomalySel+" dt"); !slices.Equal(got, []string{"Item", "Handled by", "Discovered"}) {
-		t.Errorf("anomaly labels = %v, want [Item Handled by Discovered]", got)
+	wantAnomalyLabels := []string{
+		"Item", "Handled by", "Last recorded", "Discovered", "Age grade",
+		"Next step", "Close when", "Recurrence", "Related dismiss reason", "Improvement tracker",
+	}
+	if got := attrTexts(t, ctx, anomalySel+" dt"); !slices.Equal(got, wantAnomalyLabels) {
+		t.Errorf("anomaly labels = %v, want %v", got, wantAnomalyLabels)
 	}
 	if got := queryText(t, ctx, anomalySel+" .recipients"); got != "architect" {
 		t.Errorf("anomaly recipients = %q, want architect", got)
@@ -194,9 +198,10 @@ func TestHomepageNeedsPendingAndAnomalyFieldsSeparated(t *testing.T) {
 		t.Errorf("anomaly status = %q, want Active, handled by session", got)
 	}
 	anomaliesBodyText := queryText(t, ctx, "#anomalies > [data-section-body]")
-	if !strings.HasPrefix(anomaliesBodyText, "These anomalies are handled by agent sessions, not by you.") {
+	if !strings.HasPrefix(anomaliesBodyText, homepageAnomalyNote) {
 		t.Errorf("#anomalies body = %q, want the section note first", anomaliesBodyText)
 	}
+	openAnomalyGroup(t, ctx, `#anomalies details.anomaly-group[data-key="anomaly-group:example/app:issue-unrecorded:architect"]`)
 	if got := evalValue[bool](t, ctx, `(() => {
 		const waiting = document.querySelector("#needs article.waiting-item[data-id=\"1\"]");
 		const anomaly = document.querySelector("#anomalies article.anomaly[data-id=\"3\"]");
@@ -311,7 +316,7 @@ func TestHomepageNeedsEmptyAndSingleCategory(t *testing.T) {
 			if got := countNodes(t, ctx, "#anomalies .anomalies-note"); got != 1 {
 				t.Errorf("Agent anomalies note count = %d, want 1", got)
 			}
-			if got := queryText(t, ctx, "#anomalies .anomalies-note"); got != "These anomalies are handled by agent sessions, not by you." {
+			if got := queryText(t, ctx, "#anomalies .anomalies-note"); got != homepageAnomalyNote {
 				t.Errorf("Agent anomalies note = %q", got)
 			}
 			if got := evalValue[bool](t, ctx, `(() => {

@@ -1,11 +1,28 @@
 package dashboard
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 )
+
+const homepageAnomalyNote = "These anomalies are handled by agent sessions, not by you. Unassigned anomalies wait for a session to pick them up."
+
+func openAnomalyGroup(t *testing.T, ctx context.Context, selector string) {
+	t.Helper()
+	expr := fmt.Sprintf(`(() => {
+		const group = document.querySelector(%s);
+		const summary = group ? group.querySelector(":scope > summary.anomaly-group-summary") : null;
+		if (!group || !summary) return false;
+		if (!group.open) summary.click();
+		return group.open;
+	})()`, jsLiteral(selector))
+	if !evalValue[bool](t, ctx, expr) {
+		t.Fatalf("anomaly group %s did not open", selector)
+	}
+}
 
 // TestHomepageAnomaliesSectionStructureAndLabels checks the Agent anomalies
 // section position, heading, note, card structure and field wording.
@@ -27,8 +44,8 @@ func TestHomepageAnomaliesSectionStructureAndLabels(t *testing.T) {
 	if got := queryText(t, ctx, "#anomalies > h2#anomalies-heading .section-toggle-label"); got != "Agent anomalies" {
 		t.Errorf("#anomalies toggle label = %q, want Agent anomalies", got)
 	}
-	if got := queryText(t, ctx, "#anomalies > h2#anomalies-heading"); got != "Agent anomalies (1)" {
-		t.Errorf("#anomalies heading = %q, want Agent anomalies (1)", got)
+	if got := queryText(t, ctx, "#anomalies > h2#anomalies-heading"); got != "Agent anomalies (active 1 · main issue not recorded)" {
+		t.Errorf("#anomalies heading = %q, want Agent anomalies (active 1 · main issue not recorded)", got)
 	}
 	labelledBy := evalValue[string](t, ctx, `document.getElementById("anomalies").getAttribute("aria-labelledby") || ""`)
 	if labelledBy != "anomalies-heading" {
@@ -48,7 +65,7 @@ func TestHomepageAnomaliesSectionStructureAndLabels(t *testing.T) {
 	}
 	expandSection(t, ctx, "anomalies")
 
-	if got := queryText(t, ctx, "#anomalies .anomalies-note"); got != "These anomalies are handled by agent sessions, not by you." {
+	if got := queryText(t, ctx, "#anomalies .anomalies-note"); got != homepageAnomalyNote {
 		t.Errorf("anomalies note = %q", got)
 	}
 	if got := evalValue[bool](t, ctx, `(() => {
@@ -66,6 +83,15 @@ func TestHomepageAnomaliesSectionStructureAndLabels(t *testing.T) {
 		t.Error("anomalies note should come before cards in the section body")
 	}
 
+	groupSel := `#anomalies details.anomaly-group[data-key="anomaly-group:example/app:issue-unrecorded:architect"]`
+	if got := countNodes(t, ctx, groupSel); got != 1 {
+		t.Fatalf("walkthrough anomaly group count = %d, want 1", got)
+	}
+	if got := queryText(t, ctx, groupSel+" > summary.anomaly-group-summary"); !strings.Contains(got, "example/app") ||
+		!strings.Contains(got, "Anomaly: issue not recorded") || !strings.Contains(got, "1 active") ||
+		!strings.Contains(got, "Handled by architect") || !strings.Contains(got, "oldest aging") {
+		t.Errorf("walkthrough anomaly group summary = %q", got)
+	}
 	cardSel := `#anomalies article.item.anomaly[data-id="3"][data-project="example/app"]`
 	if got := countNodes(t, ctx, cardSel); got != 1 {
 		t.Fatalf("walkthrough anomaly card count = %d, want 1", got)
@@ -82,8 +108,12 @@ func TestHomepageAnomaliesSectionStructureAndLabels(t *testing.T) {
 	if got := queryText(t, ctx, cardSel+" > p.text.multiline"); got != "issue example/app#57 (Add CSV export) is open and has no recorded item" {
 		t.Errorf("anomaly text = %q", got)
 	}
-	if got := attrTexts(t, ctx, cardSel+" dl.fields dt"); !slices.Equal(got, []string{"Item", "Handled by", "Discovered"}) {
-		t.Errorf("anomaly field labels = %v, want [Item Handled by Discovered]", got)
+	wantLabels := []string{
+		"Item", "Handled by", "Last recorded", "Discovered", "Age grade",
+		"Next step", "Close when", "Recurrence", "Related dismiss reason", "Improvement tracker",
+	}
+	if got := attrTexts(t, ctx, cardSel+" dl.fields dt"); !slices.Equal(got, wantLabels) {
+		t.Errorf("anomaly field labels = %v, want %v", got, wantLabels)
 	}
 	if got := queryText(t, ctx, cardSel+" dd.item-field"); !strings.Contains(got, "No item") {
 		t.Errorf("anomaly item = %q, want No item", got)
@@ -91,12 +121,39 @@ func TestHomepageAnomaliesSectionStructureAndLabels(t *testing.T) {
 	if got := queryText(t, ctx, cardSel+" dd.recipients"); got != "architect" {
 		t.Errorf("anomaly handled by = %q, want architect", got)
 	}
+	if got := queryText(t, ctx, cardSel+" dd.last-recorded"); got != "architect: 2026-12-17 01:30:00 UTC+00:00" {
+		t.Errorf("anomaly last recorded = %q", got)
+	}
 	if got := queryText(t, ctx, cardSel+" dd.since"); got != "discovered 1 hour ago" {
 		t.Errorf("anomaly discovered = %q, want discovered 1 hour ago", got)
+	}
+	if got := queryText(t, ctx, cardSel+" dd.age-grade"); got != "aging" {
+		t.Errorf("anomaly age grade = %q, want aging", got)
+	}
+	if got := queryText(t, ctx, cardSel+" dd.age-grade"); evalValue[string](t, ctx, fmt.Sprintf(
+		`document.querySelector(%s).dataset.age || ""`, jsLiteral(cardSel+" dd.age-grade"),
+	)) != "aging" {
+		t.Errorf("anomaly age grade data-age = %q, want aging", got)
+	}
+	if got := queryText(t, ctx, cardSel+" dd.next-step"); got != "Record the issue as a task, or have the architect confirm it is not work." {
+		t.Errorf("anomaly next step = %q", got)
+	}
+	if got := queryText(t, ctx, cardSel+" dd.close-when"); got != "The issue is recorded or has a recorded item." {
+		t.Errorf("anomaly close when = %q", got)
+	}
+	if got := queryText(t, ctx, cardSel+" dd.recurrence"); got != "First occurrence" {
+		t.Errorf("anomaly recurrence = %q, want First occurrence", got)
+	}
+	if got := queryText(t, ctx, cardSel+" dd.related-dismiss-reason"); got != "None" {
+		t.Errorf("anomaly related dismiss reason = %q, want None", got)
+	}
+	if got := queryText(t, ctx, cardSel+" dd.improvement-tracker"); got != "No repeated dismissal signal." {
+		t.Errorf("anomaly improvement tracker = %q", got)
 	}
 	if got := countNodes(t, ctx, "#anomalies [data-empty]"); got != 0 {
 		t.Errorf("anomalies empty markers with cards = %d, want 0", got)
 	}
+	openAnomalyGroup(t, ctx, groupSel)
 	visibleExpr := fmt.Sprintf(`(() => {
 		const note = document.querySelector("#anomalies .anomalies-note");
 		const card = document.querySelector(%s);
@@ -104,6 +161,21 @@ func TestHomepageAnomaliesSectionStructureAndLabels(t *testing.T) {
 	})()`, jsLiteral(cardSel))
 	if got := evalValue[bool](t, ctx, visibleExpr); !got {
 		t.Error("expanded Agent anomalies content should be visible")
+	}
+	if got := countNodes(t, ctx, "#anomalies .anomaly-summary"); got != 1 {
+		t.Errorf("walkthrough anomaly summary count = %d, want 1", got)
+	}
+	if got := queryText(t, ctx, `#anomalies .anomaly-summary .anomaly-summary-title`); got != "Convergence" {
+		t.Errorf("anomaly summary title = %q, want Convergence", got)
+	}
+	if got := queryText(t, ctx, `#anomalies .anomaly-window[data-window="7d"] .window-raised`); got != "1" {
+		t.Errorf("7d raised = %q, want 1", got)
+	}
+	if got := queryText(t, ctx, `#anomalies .anomaly-window[data-window="30d"] .window-raised`); got != "0" {
+		t.Errorf("30d raised = %q, want 0", got)
+	}
+	if got := queryText(t, ctx, `#anomalies .improvement-signals`); got != "No repeated dismissal signal." {
+		t.Errorf("improvement signals = %q", got)
 	}
 
 	renderValue(t, ctx, homepageNTData(nil, nil, nil, []any{
@@ -125,12 +197,12 @@ func TestHomepageAnomaliesSectionStructureAndLabels(t *testing.T) {
 	if got := queryText(t, ctx, "#anomalies > h2"); got != "Agent anomalies (2)" {
 		t.Errorf("Agent anomalies heading = %q, want Agent anomalies (2)", got)
 	}
-	wantLabels := []string{
+	wantKindLabels := []string{
 		"Anomaly: reported content incorrect",
 		"Anomaly: mystery-kind",
 	}
-	if got := attrTexts(t, ctx, `#anomalies article.anomaly span.kind-tag.anomaly-tag`); !slices.Equal(got, wantLabels) {
-		t.Errorf("anomaly kind labels = %v, want %v", got, wantLabels)
+	if got := attrTexts(t, ctx, `#anomalies article.anomaly span.kind-tag.anomaly-tag`); !slices.Equal(got, wantKindLabels) {
+		t.Errorf("anomaly kind labels = %v, want %v", got, wantKindLabels)
 	}
 	if got := queryText(t, ctx, `#anomalies article.anomaly[data-id="7"] dd.recipients`); got != "architect, engineer-1" {
 		t.Errorf("multi-recipient handled by = %q", got)
@@ -138,8 +210,26 @@ func TestHomepageAnomaliesSectionStructureAndLabels(t *testing.T) {
 	if got := queryText(t, ctx, `#anomalies article.anomaly[data-id="7"] span.agent-status`); got != "Active, handled by session" {
 		t.Errorf("multi-recipient status = %q, want Active, handled by session", got)
 	}
+	if got := queryText(t, ctx, `#anomalies article.anomaly[data-id="7"] dd.last-recorded`); got != "architect: Activity unknown; engineer-1: Activity unknown" {
+		t.Errorf("multi-recipient last recorded = %q", got)
+	}
+	if got := queryText(t, ctx, `#anomalies article.anomaly[data-id="7"] dd.next-step`); got != "Correct or complete the reported content." {
+		t.Errorf("reported content next step = %q", got)
+	}
 	if got := queryText(t, ctx, `#anomalies article.anomaly[data-id="8"] span.agent-status`); got != "Active, no session assigned yet" {
 		t.Errorf("no-recipient status = %q, want Active, no session assigned yet", got)
+	}
+	if got := queryText(t, ctx, `#anomalies article.anomaly[data-id="8"] .unassigned-marker`); got != "Unassigned" {
+		t.Errorf("no-recipient unassigned marker = %q, want Unassigned", got)
+	}
+	if got := queryText(t, ctx, `#anomalies article.anomaly[data-id="8"] dd.next-step`); got != "Assign an owner or assignee session to handle it." {
+		t.Errorf("unassigned next step = %q", got)
+	}
+	if got := queryText(t, ctx, `#anomalies article.anomaly[data-id="8"] dd.close-when`); got != "The anomaly clears or is dismissed with a reason." {
+		t.Errorf("unknown kind close when = %q", got)
+	}
+	if got := queryText(t, ctx, `#anomalies article.anomaly[data-id="8"] dd.last-recorded`); got != "None" {
+		t.Errorf("unassigned last recorded = %q, want None", got)
 	}
 }
 
@@ -186,8 +276,8 @@ func TestHomepageAnomaliesOrderingProjectFilterAndEmptyState(t *testing.T) {
 	if got := countNodes(t, ctx, "#needs .anomaly"); got != 0 {
 		t.Errorf("#needs anomaly cards = %d, want 0", got)
 	}
-	if got := attrValues(t, ctx, "#anomalies article.anomaly", "id"); !slices.Equal(got, []string{"9", "4", "6"}) {
-		t.Errorf("all-project anomaly ids = %v, want API order [9 4 6]", got)
+	if got := attrValues(t, ctx, "#anomalies article.anomaly", "id"); !slices.Equal(got, []string{"4", "6", "9"}) {
+		t.Errorf("all-project anomaly ids = %v, want grouped order [4 6 9]", got)
 	}
 
 	renderValue(t, ctx, data, "b/proj")
@@ -195,8 +285,8 @@ func TestHomepageAnomaliesOrderingProjectFilterAndEmptyState(t *testing.T) {
 	if got := attrValues(t, ctx, "#needs article.waiting-item", "id"); !slices.Equal(got, []string{"1"}) {
 		t.Errorf("selected project waiting ids = %v, want [1]", got)
 	}
-	if got := attrValues(t, ctx, "#anomalies article.anomaly", "id"); !slices.Equal(got, []string{"9", "6"}) {
-		t.Errorf("selected project anomaly ids = %v, want API order [9 6]", got)
+	if got := attrValues(t, ctx, "#anomalies article.anomaly", "id"); !slices.Equal(got, []string{"6", "9"}) {
+		t.Errorf("selected project anomaly ids = %v, want grouped order [6 9]", got)
 	}
 
 	renderValue(t, ctx, data, "B/PROJ")
@@ -204,8 +294,8 @@ func TestHomepageAnomaliesOrderingProjectFilterAndEmptyState(t *testing.T) {
 	if got := attrValues(t, ctx, "#needs article.waiting-item", "id"); !slices.Equal(got, []string{"1"}) {
 		t.Errorf("case-insensitive waiting ids = %v, want [1]", got)
 	}
-	if got := attrValues(t, ctx, "#anomalies article.anomaly", "id"); !slices.Equal(got, []string{"9", "6"}) {
-		t.Errorf("case-insensitive anomaly ids = %v, want [9 6]", got)
+	if got := attrValues(t, ctx, "#anomalies article.anomaly", "id"); !slices.Equal(got, []string{"6", "9"}) {
+		t.Errorf("case-insensitive anomaly ids = %v, want [6 9]", got)
 	}
 
 	renderValue(t, ctx, data, "a/proj")
@@ -232,7 +322,7 @@ func TestHomepageAnomaliesOrderingProjectFilterAndEmptyState(t *testing.T) {
 	if got := queryText(t, ctx, "#anomalies [data-empty]"); got != "No anomalies." {
 		t.Errorf("waiting-only Agent anomalies empty = %q, want No anomalies.", got)
 	}
-	if got := queryText(t, ctx, "#anomalies .anomalies-note"); got != "These anomalies are handled by agent sessions, not by you." {
+	if got := queryText(t, ctx, "#anomalies .anomalies-note"); got != homepageAnomalyNote {
 		t.Errorf("waiting-only anomalies note = %q", got)
 	}
 	if got := countNodes(t, ctx, "#anomalies > [data-section-body] > *"); got != 2 {
@@ -425,6 +515,7 @@ func TestHomepageAnomaliesSectionCollapsedCountToggleAndZero(t *testing.T) {
 	if got := state(); got != "true:false:block" {
 		t.Errorf("expanded Agent anomalies state = %q, want true:false:block", got)
 	}
+	openAnomalyGroup(t, ctx, `#anomalies details.anomaly-group[data-key="anomaly-group:example/app:overdue:architect"]`)
 	if got := evalValue[bool](t, ctx, `(() => {
 		const card = document.querySelector("#anomalies article.anomaly[data-id=\"1\"]");
 		const note = document.querySelector("#anomalies .anomalies-note");
@@ -452,7 +543,7 @@ func TestHomepageAnomaliesSectionCollapsedCountToggleAndZero(t *testing.T) {
 		const note = document.querySelector("#anomalies .anomalies-note");
 		const empty = document.querySelector("#anomalies [data-empty]");
 		return Boolean(note && note.getClientRects().length > 0 && empty && empty.getClientRects().length > 0 &&
-			empty.textContent === "No anomalies." && note.textContent === "These anomalies are handled by agent sessions, not by you.");
+			empty.textContent === "No anomalies." && note.textContent === "These anomalies are handled by agent sessions, not by you. Unassigned anomalies wait for a session to pick them up.");
 	})()`); !got {
 		t.Error("expanded zero Agent anomalies should show note before the empty line")
 	}
