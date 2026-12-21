@@ -970,10 +970,7 @@ func TestAccessibilityProgressTextBreakdown(t *testing.T) {
 		if bar.Breakdown == "" || !bar.BreakdownVisible {
 			t.Errorf("progress bar %d breakdown = %q visible=%v, want visible text", i, bar.Breakdown, bar.BreakdownVisible)
 		}
-		wantBreakdown := bar.AriaLabel
-		if strings.HasPrefix(wantBreakdown, "Unit progress: ") {
-			wantBreakdown = strings.TrimPrefix(wantBreakdown, "Unit progress: ")
-		}
+		wantBreakdown := strings.TrimPrefix(bar.AriaLabel, "Unit progress: ")
 		if wantBreakdown == "" || bar.Breakdown != wantBreakdown {
 			t.Errorf("progress bar %d breakdown = %q, want %q from aria-label %q",
 				i, bar.Breakdown, wantBreakdown, bar.AriaLabel)
