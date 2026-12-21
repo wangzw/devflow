@@ -1,11 +1,9 @@
 package train
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,45 +12,10 @@ import (
 	speedhttp "github.com/vislake/speed/pkg/http"
 )
 
-// TestContractGeneratedFiles checks that the generated OpenAPI fragment and MCP manifest match the committed files byte for byte and writes them when UPDATE=1.
+// TestContractGeneratedFiles runs the shared byte-for-byte checks for the generated OpenAPI fragment and MCP manifest; contract_files_test.go owns the generated-artifact consistency helpers.
 func TestContractGeneratedFiles(t *testing.T) {
-	openapiDocument, err := generateOpenAPIDocument()
-	if err != nil {
-		t.Fatalf("generating the OpenAPI fragment: %v", err)
-	}
-	manifest, err := generateToolsManifest()
-	if err != nil {
-		t.Fatalf("generating the MCP tool manifest: %v", err)
-	}
-	if os.Getenv("UPDATE") == "1" {
-		if err = os.WriteFile("openapi/train.json", openapiDocument, 0o644); err != nil {
-			t.Fatalf("writing openapi/train.json: %v", err)
-		}
-		if err = os.WriteFile("mcp/tools.json", manifest, 0o644); err != nil {
-			t.Fatalf("writing mcp/tools.json: %v", err)
-		}
-		return
-	}
-	storedOpenAPI, err := os.ReadFile("openapi/train.json")
-	if err != nil {
-		t.Fatalf("reading openapi/train.json: %v", err)
-	}
-	if !bytes.Equal(openapiDocument, storedOpenAPI) {
-		t.Fatalf("openapi/train.json is stale: stored file is %d bytes, generated document is %d bytes; run UPDATE=1 go test ./internal/train -run 'TestContract'",
-			len(storedOpenAPI), len(openapiDocument))
-	}
-	if !bytes.Equal(openapiDocument, trainOpenAPIDocument) {
-		t.Fatalf("embedded openapi/train.json is stale: embedded file is %d bytes, generated document is %d bytes",
-			len(trainOpenAPIDocument), len(openapiDocument))
-	}
-	storedTools, err := os.ReadFile("mcp/tools.json")
-	if err != nil {
-		t.Fatalf("reading mcp/tools.json: %v", err)
-	}
-	if !bytes.Equal(manifest, storedTools) {
-		t.Fatalf("mcp/tools.json is stale: stored file is %d bytes, generated manifest is %d bytes; run UPDATE=1 go test ./internal/train -run 'TestContract'",
-			len(storedTools), len(manifest))
-	}
+	assertOpenAPIDocumentMatchesGenerated(t)
+	assertToolsManifestMatchesGenerated(t)
 }
 
 // TestContractNewOperations runs the shared spec declaration checks for the four new operations; spec_test.go owns the declaration assertions.
@@ -523,7 +486,7 @@ func TestContractClosedErrorStatuses(t *testing.T) {
 	}
 }
 
-// TestContractOpenAPIDocument checks all operations, the shared Problem schema, watch media type and failure, breakage, resource and pagination schemas are generated.
+// TestContractOpenAPIDocument checks the generated fragment has unique operation IDs, every operation, watch event-stream media, request bodies, component schema names and selected component properties.
 func TestContractOpenAPIDocument(t *testing.T) {
 	documentBytes, err := generateOpenAPIDocument()
 	if err != nil {
