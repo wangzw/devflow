@@ -52,7 +52,7 @@
 
 请求前从 `TokenSource` 取得凭据。取得凭据时上下文被调用方取消或到达截止时间，`context.Canceled` 和 `context.DeadlineExceeded` 按 `errors.Is` 识别，包括包装过的错误（例如父包登录凭据加载返回的 caller-ended 错误），原样返回，不归为 `Auth`，也不发送 HTTP 请求。其他取得凭据的错误，以及去掉首尾空白后为空的凭据，仍归为 `Auth`，错误文字为固定的 `GitHub token unavailable`，不含凭据或底层错误内容。`UpdateRef` 和其他读写路径把这些上下文错误原样返回；`UpdateRef` 的调用方把上下文错误视为推送结果未知。
 
-`rest` 自己的 `Error` 只在共享客户端内部使用，不引入 `apperr`。`BranchProtected` 由 `train` 模块在边界映射为共享的 `apperr.Error`：错误码 `branch-protected`，类型 `urn:devflow:branch-protected`，状态 409，统一目录标题 `branch protected`，`detail` 为 GitHub 返回的消息，不保留旧的 `urn:merge-train:` 前缀或兼容别名。
+`rest` 自己的 `Error` 只在共享客户端内部使用，不引入 `apperr`。`BranchProtected` 由 `train` 模块在边界映射为共享的 `apperr.Error`：错误码 `branch-protected`，类型 `urn:devflow:branch-protected`，状态 409，统一目录标题 `branch protected`，`detail` 为 GitHub 返回的消息，不保留旧前缀或兼容别名。
 
 共享客户端为合并列车落地和清理提交提供写操作，由 `train` 模块在 `train.enabled: true` 时使用；`train` 默认关闭，未启用时服务仍只读 GitHub。对应的只读例外和使用范围随任务 2、3 修订 PRD、CLAUDE.md 和 skill 文档。
 

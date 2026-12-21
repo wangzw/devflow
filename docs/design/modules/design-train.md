@@ -14,7 +14,7 @@ tick 读取目标分支的提交和必需检查，观察 check run、commit stat
 
 合并段的检查和清理通过 `train_actions` 中的 pending 动作完成，包括创建检查请求、关闭检查请求、删除分支和取消运行。动作执行器按创建次序处理到期的动作，失败时按退避时间重试。落地意图由目标 tick 核对，落地成功后在一个事务里更新目标分支和合并段，追加 `segment_landed`，并写入 `delete_branch` 和 `close_check_request` 两个清理动作。
 
-最终对外错误统一使用共享的 `internal/apperr.Error` 和 `urn:devflow:<code>` 命名空间，不使用 `internal/problem` 或旧的 `urn:merge-train:` 前缀，也不保留兼容别名。错误契约收敛任务负责把 train 现有的错误值迁到该契约，本文件按最终契约记录。服务停止打断 `Sync` 时返回 500，错误码 `internal`，标题 `Internal Server Error`，`detail` 为 `internal server error`；管理器停止中拒绝新操作时返回 503，错误码 `stopping`，标题 `Service Unavailable`，`detail` 为 `train is stopping`。
+最终对外错误统一使用共享的 `internal/apperr.Error` 和 `urn:devflow:<code>` 命名空间，不保留旧错误包、旧前缀或兼容别名。train 的错误值已迁到该契约，本文件按最终契约记录。每个 train 操作的响应声明都包含 `stopping` 的 503，`train.watch` 的流前失败也通过 `apperr` 的同一个响应器返回。服务停止打断 `Sync` 时返回 500，错误码 `internal`，标题 `Internal Server Error`，`detail` 为 `internal server error`；管理器停止中拒绝新操作时返回 503，错误码 `stopping`，标题 `Service Unavailable`，`detail` 为 `train is stopping`。
 
 ## 容量轮询
 
@@ -51,7 +51,7 @@ tick 读取目标分支的提交和必需检查，观察 check run、commit stat
 
 目标分支的分支保护要求必需检查通过时，GitHub 对更新引用的请求返回 422。共享 REST 客户端把以下消息以及大小写、空白差异的等价写法归类为 `BranchProtected`：`Required status check "<name>" is failing.`、`Required status check "<name>" is expected.`、`Required status check "<name>" is queued.`、`Required status checks must pass`。REST 客户端内部的 `github.Error` 不引入 `apperr`，分类细节见 [external](design-external.md)。
 
-`train` 在边界把 `BranchProtected` 映射为共享的 `apperr.Error`：错误码 `branch-protected`，类型 `urn:devflow:branch-protected`，状态 409，统一目录标题 `branch protected`，`detail` 为 GitHub 返回的消息。不沿用旧的 `urn:merge-train:` 前缀，也不提供兼容别名。失败、缺失或排队中的必需检查都仍被拒绝，落地和 `train.accept` 都不能绕过它。
+`train` 在边界把 `BranchProtected` 映射为共享的 `apperr.Error`：错误码 `branch-protected`，类型 `urn:devflow:branch-protected`，状态 409，统一目录标题 `branch protected`，`detail` 为 GitHub 返回的消息。不沿用旧前缀，也不提供兼容别名。失败、缺失或排队中的必需检查都仍被拒绝，落地和 `train.accept` 都不能绕过它。
 
 落地被必需检查保护拒绝时，land 动作记录为失败，`error_kind` 为 `branch-protected`，结果里保留 GitHub 消息；合并段保持 `passed` 且不结束；目标分支的 `target_head`、`last_landed_head` 和 `next_base` 都不变；不产生 `segment_landed` 事件；`status` 中该段显示 `blocked_by=branch_protected`，`blocked_detail` 为 GitHub 消息。保护规则修好或必需检查通过后，下一次 tick 会重新认领并创建新的落地动作。`train.accept` 只把失败段在本地改为 `passed` 并记录原因，不改变 GitHub 上的检查结果，也不绕过分支保护，之后的落地仍按目标分支的保护规则判断。服务不因保护拒绝产生新事件，流程靠等待的 subagent 读 `train.status` 发现保护：`train.accept` 之后合并段变成 `passed` 但不会再有失败或落地事件，所以 skill 要求每轮 `train.events` 返回和等候到期都读一次 `train.status`，看到仍是 `passed` 而 `blocked_by=branch_protected` 时立即交回；engineer 告诉 architect 目标分支有必需检查保护，取消合并段并用同一批准重建，新合并段重新运行必需检查。已经知道目标分支有保护的，engineer 不再放行。
 

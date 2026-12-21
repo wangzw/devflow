@@ -268,30 +268,41 @@ flowchart LR
 
 ### 错误模型
 
-工具失败时返回 problem document，MCP 客户端看到的是标为错误的工具结果。`type` 是 `urn:devflow:` 加错误码，`detail` 用英文写明原因和有关的值，例如已登记的项目有哪些。下表是全部错误码：
+工具失败时返回 problem document，MCP 客户端看到的是标为错误的工具结果。所有模块（包括 `train`）只用一种错误类型 `internal/apperr.Error`。`type` 是唯一的 `urn:devflow:` 前缀加错误码，`detail` 用英文写明原因和有关的值，例如已登记的项目有哪些。每个错误码在 `internal/apperr` 的统一目录里对应一个状态码和默认标题；没有另外指定标题的错误用这个默认标题。下表是全部 29 个错误码：
 
-| 错误码 | 状态码 | 含义 |
-|---|---|---|
-| `invalid-argument` | 400 | 参数缺少、写法不对、取值不在范围内，或者上下级不符合三层关系 |
-| `event-not-applicable` | 400 | 事件不用于这种条目 |
-| `no-session-key` | 401 | 请求没有会话标识 |
-| `not-registered` | 401 | 标识没有登记过名字，请先登记 |
-| `taken-over` | 409 | 这个名字已被别的会话登记，当前的标识失效 |
-| `name-in-use` | 409 | 名字属于在线的会话，而调用没有写明接替；或者改名的新名字已经存在 |
-| `already-registered` | 409 | 标识已经登记了名字，不能再用另一个名字登记，也不能再接回另一个会话 |
-| `project-mismatch` | 409 | 会话登记时写的目录、项目和名字互相对不上 |
-| `unknown-project` | 404 | 项目没有登记 |
-| `unknown-session` | 404 | 没有这个名字的会话 |
-| `not-recorded` | 404 | issue 没有登记过 |
-| `not-found` | 404 | 条目、事件、决策、待定事项、等待记录、agent 归属或异常的编号不存在 |
-| `commit-not-found` | 422 | 全部克隆和远端都没有这个提交 |
-| `issue-taken` | 409 | issue 已经对应另一个条目 |
-| `dependency-cycle` | 409 | 依赖成环 |
-| `already-resolved` | 409 | 待定事项已经有另一个结果 |
-| `not-dismissible` | 409 | 这种异常不能说明原因后去掉 |
-| `external-unavailable` | 502 | 必须读取外部系统才能完成，而现在读不到 |
-| `stopping` | 503 | 服务正在停止 |
-| `internal` | 500 | 服务内部出错，账没有改变 |
+`apperr.Error` 保留 `Code`、`Detail` 和 `Cause`，另外可带发生处的 `Title`、放在 problem document 顶层的扩展字段 `Extensions`，以及响应头 `Headers`。配置校验错误不单独成类型：`apperr.NewConfigError` 返回错误码为 `config-error` 的 `*apperr.Error`，`ConfigParts()` 取出键、值和原因，错误文字仍是 `config-error: <key> (<value>): <reason>`。`host` 只注册一个 `speedhttp.ErrorResponder`，由 `apperr.Module()` 提供，扩展字段、响应头和 JSON 编码都由它写出，`train` 的 watch 失败也交给它。`github.Error` 留在 GitHub 客户端内部，只在 `external` 或 `train` 的边界映射成 `*apperr.Error`，例如 `Auth` 映射到 `auth-error`，`RateLimited` 映射到 `rate-limited` 并保留 `Retry-After`，`BranchProtected` 映射到 `branch-protected`。`train` 原来的 `invalid-request` 并入 `invalid-argument`，`not-found` 统一用一个码。
+
+| 错误码 | 状态码 | 默认标题 | 含义 |
+|---|---|---|---|
+| `invalid-argument` | 400 | `Bad Request` | 参数缺少、写法不对、取值不在范围内，或者上下级不符合三层关系；也包括 `train` 原来的 `invalid-request` |
+| `event-not-applicable` | 400 | `Bad Request` | 事件不用于这种条目 |
+| `no-session-key` | 401 | `Unauthorized` | 请求没有会话标识 |
+| `not-registered` | 401 | `Unauthorized` | 标识没有登记过名字，请先登记 |
+| `taken-over` | 409 | `Conflict` | 这个名字已被别的会话登记，当前的标识失效 |
+| `name-in-use` | 409 | `Conflict` | 名字属于在线的会话，而调用没有写明接替；或者改名的新名字已经存在 |
+| `already-registered` | 409 | `Conflict` | 标识已经登记了名字，不能再用另一个名字登记，也不能再接回另一个会话 |
+| `project-mismatch` | 409 | `Conflict` | 会话登记时写的目录、项目和名字互相对不上 |
+| `unknown-project` | 404 | `Not Found` | 项目没有登记 |
+| `unknown-session` | 404 | `Not Found` | 没有这个名字的会话 |
+| `not-recorded` | 404 | `Not Found` | issue 没有登记过 |
+| `not-found` | 404 | `Not Found` | 条目、事件、决策、待定事项、等待记录、agent 归属或异常的编号不存在；`train` 找不到通用资源时也用它 |
+| `commit-not-found` | 422 | `Unprocessable Entity` | 全部克隆和远端都没有这个提交 |
+| `issue-taken` | 409 | `Conflict` | issue 已经对应另一个条目 |
+| `dependency-cycle` | 409 | `Conflict` | 依赖成环 |
+| `already-resolved` | 409 | `Conflict` | 待定事项已经有另一个结果 |
+| `not-dismissible` | 409 | `Conflict` | 这种异常不能说明原因后去掉 |
+| `external-unavailable` | 502 | `Bad Gateway` | 必须读取外部系统才能完成，而现在读不到 |
+| `stopping` | 503 | `Service Unavailable` | 服务正在停止，或者合并列车管理器正在停止 |
+| `internal` | 500 | `Internal Server Error` | 服务内部出错，账没有改变 |
+| `cursor-expired` | 410 | `cursor expired` | 事件游标已过期，扩展字段给出最早可用和最新的游标 |
+| `invalid-state` | 409 | `invalid state` | 条目当前状态不允许这次操作，扩展字段给出相关合并段 |
+| `conflict` | 409 | `conflict` | 操作与目标分支、队列或容量冲突，扩展字段说明具体冲突 |
+| `github-error` | 502 | `GitHub request failed` | 访问 GitHub 失败 |
+| `timeout` | 504 | `timeout` | 等待超时 |
+| `auth-error` | 502 | `GitHub authentication failed` | 取得 GitHub 凭据失败 |
+| `rate-limited` | 503 | `GitHub rate limited` | GitHub 限流，响应头 `Retry-After` 给出等待秒数 |
+| `branch-protected` | 409 | `branch protected` | 目标分支保护拒绝更新，例如必需检查未通过 |
+| `config-error` | 500 | `configuration error` | 配置值无效，错误文字列出键、值和原因 |
 
 一次调用要么全部生效，要么全部不生效。违反流程不是错误，照样登记，由对账提出（REQ-ledger-014）。
 
