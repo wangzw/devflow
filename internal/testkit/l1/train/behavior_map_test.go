@@ -249,6 +249,24 @@ var behaviorMap = []behaviorEntry{
 		Reference: "reference l1 github_unreachable_test.go",
 		Notes:     "read tools keep SQLite snapshots; reject/retain write actions consistently during outage",
 	},
+
+	// WI6: protection, rulesets and baseline 0912e662 required-check 422.
+	{
+		ID:        "L1-protection-rejects-landing",
+		WI:        6,
+		Tests:     []string{"TestProtectionRejectsLanding"},
+		PRD:       []string{"REQ-checking-002"},
+		Reference: "reference l1 protection_test.go",
+		Notes:     "branch protection push restriction maps to branch-protected, keeps segment passed and retries to landing; design-testing records this L1 behavior without a dedicated feature PRD requirement",
+	},
+	{
+		ID:        "L1-protection-required-check-422",
+		WI:        6,
+		Tests:     []string{"TestRequired422MapsBranchProtectedAndAcceptDoesNotBypass"},
+		PRD:       []string{"REQ-checking-002", "REQ-checking-003", "REQ-checking-007"},
+		Reference: "reference baseline 0912e662 required-check 422 behavior",
+		Notes:     "Required status check 422 messages map to branch-protected; accept does not bypass protection",
+	},
 }
 
 var t3Absorptions = []t3Absorption{
@@ -367,6 +385,7 @@ func TestHelperBehaviorMap(t *testing.T) {
 	for _, want := range []string{
 		"REQ-checking-002",
 		"REQ-checking-005",
+		"REQ-checking-007",
 		"REQ-operations-002",
 		"ref-prd-operations:REQ-operations-007",
 		"ref-prd-operations:REQ-operations-008",
@@ -381,6 +400,8 @@ func TestHelperBehaviorMap(t *testing.T) {
 		"TestDBConstraintsSchemaMetadata",
 		"TestFailureEvidenceLogFormats",
 		"TestGitHubFaults5xxRetainsAndResumes",
+		"TestProtectionRejectsLanding",
+		"TestRequired422MapsBranchProtectedAndAcceptDoesNotBypass",
 	} {
 		if _, ok := testNames[name]; !ok {
 			t.Errorf("behavior map lacks expected test %q", name)
