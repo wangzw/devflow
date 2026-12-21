@@ -198,3 +198,4 @@ go build ./cmd/devflow
 - [Architecture decision records](docs/adr/README.md)
 - [Glossary](docs/glossary.md)
 - [External references](docs/references.md)
+- [Migration from merge-train](docs/migration.md)

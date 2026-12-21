@@ -420,7 +420,7 @@ commit status 只对未绑定 app 的 required check 生效：context 相同且 
 
 ## 错误与失败语义
 
-共享客户端内部的错误类型保持为 `rest.Error`（`github.Error`），不引入 `internal/apperr`。错误种类封闭为 `Auth`、`NotFound`、`Conflict`、`BranchProtected`、`RateLimited` 与 `GitHub`；`KindOf` 从错误链中取种类。进入 `train` 边界时统一映射为 `*apperr.Error`（`urn:devflow:<code>`），其中 `Auth` → `auth-error`，`RateLimited` → `rate-limited` 并保留 `Retry-After`，`BranchProtected` → `branch-protected`，`NotFound` → `not-found`，`Conflict` → `conflict`，其余 → `github-error`。上下文取消或截止时间错误按 `errors.Is` 保留，作为推送结果未知或调用方结束处理，不归为 `Auth`，也不产生旧前缀或兼容别名。
+共享客户端内部的错误类型保持为 `rest.Error`（`github.Error`），不引入 `internal/apperr`。错误种类封闭为 `Auth`、`NotFound`、`Conflict`、`BranchProtected`、`RateLimited` 与 `GitHub`；`KindOf` 从错误链中取种类。进入 `train` 边界时统一映射为 `*apperr.Error`（`urn:devflow:<code>`），其中 `Auth` 映射到 `auth-error`，`RateLimited` 映射到 `rate-limited` 并保留 `Retry-After`，`BranchProtected` 映射到 `branch-protected`，`NotFound` 映射到 `not-found`，`Conflict` 映射到 `conflict`，其余映射到 `github-error`。上下文取消或截止时间错误按 `errors.Is` 保留，作为推送结果未知或调用方结束处理，不归为 `Auth`，也不产生旧前缀或兼容别名。
 
 共享客户端不引入参考实现自带的独立 metrics 包；请求耗时统一记录到 devflow 的共享 `internal/metrics`，指标名为 `devflow_github_request_duration_seconds`，标签包含 `project`、`method`、`outcome`，与统一指标目录一致。
 

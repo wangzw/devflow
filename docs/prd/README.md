@@ -14,6 +14,7 @@
 |---|---|
 | 准备一个项目 | [准备一个项目](journeys/journey-prepare-a-project.md) |
 | 交付一个多单元任务 | [交付一个多单元任务](journeys/journey-deliver-a-task.md) |
+| 把一个变更送上 target | [把一个变更送上 target](journeys/journey-land-a-change.md) |
 | 退回之后返工 | [退回之后返工](journeys/journey-return-and-rework.md) |
 | 在未落地的单元上叠加单元 | [在未落地的单元上叠加单元](journeys/journey-stacked-units.md) |
 | 合并段失败之后重新上车 | [合并段失败之后重新上车](journeys/journey-segment-failure.md) |
@@ -39,6 +40,12 @@
 | 对账 | [对账](features/prd-reconcile.md) |
 | Dashboard | [Dashboard](features/prd-dashboard.md) |
 | 运行与恢复 | [运行与恢复](features/prd-operations.md) |
+| 提交与队列 | [提交与队列](features/prd-queue.md) |
+| 检查与失败动作 | [检查与失败动作](features/prd-checking.md) |
+| 落地与断枝 | [落地与断枝](features/prd-landing.md) |
+| target 管理 | [target 管理](features/prd-targets.md) |
+| 观测与报告 | [观测与报告](features/prd-observability.md) |
+| 合并列车运行与部署 | [合并列车运行与部署](features/prd-train-operations.md) |
 | 遥测 | [遥测](features/prd-telemetry.md) |
 | 回放 | [回放](features/prd-replay.md) |
 | 统计 | [统计](features/prd-stats.md) |
