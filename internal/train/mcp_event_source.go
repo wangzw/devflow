@@ -313,7 +313,7 @@ func (st *trainEventStream) Read(ctx context.Context, after string, notBefore ti
 			fetched = fetched[:trainEventPageScanLimit]
 		}
 		returned := make([]events.Event, 0)
-		used := 0
+		budget := pageBudget{limit: eventsPageBudget}
 		checked := position
 		for _, event := range fetched {
 			if !st.matches(event) {
@@ -324,11 +324,7 @@ func (st *trainEventStream) Read(ctx context.Context, after string, notBefore ti
 			if err != nil {
 				return err
 			}
-			cost := len(payload)
-			if len(returned) > 0 {
-				cost++
-			}
-			if len(returned) > 0 && used+cost > eventsPageBudget {
+			if !budget.tryAppend(len(payload)) {
 				more = true
 				break
 			}
@@ -339,7 +335,6 @@ func (st *trainEventStream) Read(ctx context.Context, after string, notBefore ti
 				Time:    event.At.UTC(),
 				Payload: payload,
 			})
-			used += cost
 			checked = event.ID
 		}
 		page = events.Page{

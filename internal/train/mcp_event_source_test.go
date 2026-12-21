@@ -173,6 +173,89 @@ func trainEventTestSeed(t *testing.T, env *trainEventTestEnv, svc *Service, targ
 	return seeded
 }
 
+func trainEventTestSizedDraft(t *testing.T, id int64, at time.Time, target string, payloadSize int) EventDraft {
+	t.Helper()
+	makeEvent := func(reason string) Event {
+		return Event{
+			ID: id, Type: "segment_voided", At: at.UTC(), Target: target, SchemaVersion: 1,
+			SegmentID: 2, Branch: "train/main/test", Head: "head", Reason: reason, NextBase: "base",
+		}
+	}
+	var probeBytes int
+	var probeReason string
+	if payloadSize <= eventPayloadMaxBytes {
+		probe, err := json.Marshal(makeEvent(""))
+		if err != nil {
+			t.Fatalf("encoding sizing probe: %v", err)
+		}
+		probeBytes = len(probe)
+	} else {
+		probeReason = strings.Repeat("r", eventPayloadMaxBytes+256)
+		probe, err := trainEventPayload(makeEvent(probeReason))
+		if err != nil {
+			t.Fatalf("encoding trim sizing probe: %v", err)
+		}
+		probeBytes = len(probe)
+	}
+	pad := payloadSize - probeBytes
+	if pad < 0 {
+		t.Fatalf("requested payload size %d is below minimum %d", payloadSize, probeBytes)
+	}
+	reason := probeReason + strings.Repeat("r", pad)
+	expected, err := trainEventPayload(makeEvent(reason))
+	if err != nil {
+		t.Fatalf("encoding sized event: %v", err)
+	}
+	if len(expected) != payloadSize {
+		t.Fatalf("sized event payload length = %d, want %d", len(expected), payloadSize)
+	}
+	return EventDraft{
+		Type: "segment_voided",
+		At:   at,
+		Payload: map[string]any{
+			"segment_id": 2,
+			"branch":     "train/main/test",
+			"head":       "head",
+			"reason":     reason,
+			"next_base":  "base",
+		},
+	}
+}
+
+func trainEventTestSeedSized(t *testing.T, env *trainEventTestEnv, svc *Service, target string, at time.Time, payloadSize int) Event {
+	t.Helper()
+	existing, err := svc.store.eventsAfter(env.db, svc.repoKey(), target, 0, 0, 0)
+	if err != nil {
+		t.Fatalf("listing events before sizing: %v", err)
+	}
+	nextID := int64(1)
+	if len(existing) > 0 {
+		nextID = existing[len(existing)-1].ID + 1
+	}
+	draft := trainEventTestSizedDraft(t, nextID, at, target, payloadSize)
+	seeded := trainEventTestSeed(t, env, svc, target, draft)
+	if len(seeded) != 1 {
+		t.Fatalf("seeded %d events, want 1", len(seeded))
+	}
+	raw, err := trainEventPayload(seeded[0])
+	if err != nil {
+		t.Fatalf("encoding seeded event %d: %v", seeded[0].ID, err)
+	}
+	if len(raw) != payloadSize {
+		t.Fatalf("seeded event %d payload length = %d, want %d", seeded[0].ID, len(raw), payloadSize)
+	}
+	return seeded[0]
+}
+
+func trainEventTestPayloadLen(t *testing.T, event Event) int {
+	t.Helper()
+	raw, err := trainEventPayload(event)
+	if err != nil {
+		t.Fatalf("encoding event %d: %v", event.ID, err)
+	}
+	return len(raw)
+}
+
 func trainEventTestPaused(at time.Time, reason string) EventDraft {
 	return EventDraft{
 		Type: "target_paused",
@@ -860,6 +943,148 @@ func TestTrainEventPageBudget(t *testing.T) {
 	if !reflect.DeepEqual(collected, want) {
 		t.Errorf("collected ids = %v, want %v", collected, want)
 	}
+}
+
+// TestTrainEventPageBudgetBoundaries checks exact, one-over and separator
+// budget boundaries plus filters interleaved with budget truncation.
+func TestTrainEventPageBudgetBoundaries(t *testing.T) {
+	base := storeTestBaseTime
+
+	t.Run("exact budget admits last fitting event", func(t *testing.T) {
+		env := newTrainEventTestEnv(t)
+		svc := env.resolve(t, "acme/app")
+		first := trainEventTestSeedSized(t, env, svc, "main", base, 200000)
+		second := trainEventTestSeedSized(t, env, svc, "main", base.Add(time.Second), 200000)
+		used := trainEventTestPayloadLen(t, first) + 1 + trainEventTestPayloadLen(t, second)
+		thirdSize := eventsPageBudget - used - 1
+		third := trainEventTestSeedSized(t, env, svc, "main", base.Add(2*time.Second), thirdSize)
+		if total := used + 1 + thirdSize; total != eventsPageBudget {
+			t.Fatalf("fixture total = %d, want exact budget %d", total, eventsPageBudget)
+		}
+		stream := openTrainEventStream(t, env, `{"project":"acme/app","target":"main"}`)
+		page, err := stream.Read(context.Background(), "0", time.Time{})
+		if err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+		if got, want := trainEventTestPageIDs(t, page), []int64{first.ID, second.ID, third.ID}; !slices.Equal(got, want) {
+			t.Fatalf("page ids = %v, want %v", got, want)
+		}
+		if page.More || page.Truncated {
+			t.Errorf("page more=%v truncated=%v, want false", page.More, page.Truncated)
+		}
+		if page.Cursor != strconv.FormatInt(third.ID, 10) {
+			t.Errorf("page cursor = %q, want %d", page.Cursor, third.ID)
+		}
+	})
+
+	t.Run("one byte over budget truncates before event", func(t *testing.T) {
+		env := newTrainEventTestEnv(t)
+		svc := env.resolve(t, "acme/app")
+		first := trainEventTestSeedSized(t, env, svc, "main", base, 200000)
+		second := trainEventTestSeedSized(t, env, svc, "main", base.Add(time.Second), 200000)
+		used := trainEventTestPayloadLen(t, first) + 1 + trainEventTestPayloadLen(t, second)
+		thirdSize := eventsPageBudget - used - 1 + 1
+		third := trainEventTestSeedSized(t, env, svc, "main", base.Add(2*time.Second), thirdSize)
+		if total := used + 1 + thirdSize; total != eventsPageBudget+1 {
+			t.Fatalf("fixture total = %d, want budget+1 %d", total, eventsPageBudget+1)
+		}
+		stream := openTrainEventStream(t, env, `{"project":"acme/app","target":"main"}`)
+		page, err := stream.Read(context.Background(), "0", time.Time{})
+		if err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+		if got, want := trainEventTestPageIDs(t, page), []int64{first.ID, second.ID}; !slices.Equal(got, want) {
+			t.Fatalf("page ids = %v, want %v", got, want)
+		}
+		if !page.More || page.Truncated || page.Cursor != strconv.FormatInt(second.ID, 10) {
+			t.Errorf("page cursor=%q more=%v truncated=%v, want %d true false", page.Cursor, page.More, page.Truncated, second.ID)
+		}
+		next, err := stream.Read(context.Background(), page.Cursor, time.Time{})
+		if err != nil {
+			t.Fatalf("continuation Read: %v", err)
+		}
+		if got, want := trainEventTestPageIDs(t, next), []int64{third.ID}; !slices.Equal(got, want) {
+			t.Errorf("continuation ids = %v, want %v", got, want)
+		}
+		if next.More || next.Truncated || next.Cursor != strconv.FormatInt(third.ID, 10) {
+			t.Errorf("continuation cursor=%q more=%v truncated=%v, want %d false false", next.Cursor, next.More, next.Truncated, third.ID)
+		}
+	})
+
+	t.Run("separator byte tips page over budget", func(t *testing.T) {
+		env := newTrainEventTestEnv(t)
+		svc := env.resolve(t, "acme/app")
+		first := trainEventTestSeedSized(t, env, svc, "main", base, 200000)
+		second := trainEventTestSeedSized(t, env, svc, "main", base.Add(time.Second), 200000)
+		payloadSum := trainEventTestPayloadLen(t, first) + trainEventTestPayloadLen(t, second)
+		thirdSize := eventsPageBudget - payloadSum
+		third := trainEventTestSeedSized(t, env, svc, "main", base.Add(2*time.Second), thirdSize)
+		if payloadSum+thirdSize != eventsPageBudget {
+			t.Fatalf("payload sum = %d, want budget %d without separators", payloadSum+thirdSize, eventsPageBudget)
+		}
+		stream := openTrainEventStream(t, env, `{"project":"acme/app","target":"main"}`)
+		page, err := stream.Read(context.Background(), "0", time.Time{})
+		if err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+		if got, want := trainEventTestPageIDs(t, page), []int64{first.ID, second.ID}; !slices.Equal(got, want) {
+			t.Fatalf("page ids = %v, want %v with third %d rejected by separators", got, want, third.ID)
+		}
+		if !page.More || page.Truncated || page.Cursor != strconv.FormatInt(second.ID, 10) {
+			t.Errorf("page cursor=%q more=%v truncated=%v, want %d true false", page.Cursor, page.More, page.Truncated, second.ID)
+		}
+	})
+
+	t.Run("first oversized event allowed by page budget", func(t *testing.T) {
+		budget := pageBudget{limit: eventsPageBudget}
+		if !budget.tryAppend(eventsPageBudget + 1) {
+			t.Fatal("first oversized event was rejected")
+		}
+		if budget.used != eventsPageBudget+1 || budget.count != 1 {
+			t.Errorf("budget used=%d count=%d, want %d 1", budget.used, budget.count, eventsPageBudget+1)
+		}
+		if budget.tryAppend(0) {
+			t.Error("event after oversized first event was admitted")
+		}
+	})
+
+	t.Run("filters interleaved with budget truncation", func(t *testing.T) {
+		env := newTrainEventTestEnv(t)
+		svc := env.resolve(t, "acme/app")
+		matchedFirst := trainEventTestSeedSized(t, env, svc, "main", base, 200000)
+		filteredFirst := trainEventTestSeed(t, env, svc, "main", trainEventTestPaused(base.Add(time.Second), "skip-1"))[0]
+		matchedSecond := trainEventTestSeedSized(t, env, svc, "main", base.Add(2*time.Second), 200000)
+		filteredSecond := trainEventTestSeed(t, env, svc, "main", trainEventTestPaused(base.Add(3*time.Second), "skip-2"))[0]
+		matchedThird := trainEventTestSeedSized(t, env, svc, "main", base.Add(4*time.Second), 130000)
+		matchedFourth := trainEventTestSeedSized(t, env, svc, "main", base.Add(5*time.Second), 1000)
+
+		stream := openTrainEventStream(t, env, `{"project":"acme/app","target":"main","types":["segment_voided"]}`)
+		page, err := stream.Read(context.Background(), "0", time.Time{})
+		if err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+		if got, want := trainEventTestPageIDs(t, page), []int64{matchedFirst.ID, matchedSecond.ID}; !slices.Equal(got, want) {
+			t.Fatalf("page ids = %v, want matching ids %v", got, want)
+		}
+		if !page.More || page.Truncated || page.Cursor != strconv.FormatInt(filteredSecond.ID, 10) {
+			t.Errorf("page cursor=%q more=%v truncated=%v, want cursor at last scanned filtered event %d",
+				page.Cursor, page.More, page.Truncated, filteredSecond.ID)
+		}
+		next, err := stream.Read(context.Background(), page.Cursor, time.Time{})
+		if err != nil {
+			t.Fatalf("continuation Read: %v", err)
+		}
+		if got, want := trainEventTestPageIDs(t, next), []int64{matchedThird.ID, matchedFourth.ID}; !slices.Equal(got, want) {
+			t.Fatalf("continuation ids = %v, want %v", got, want)
+		}
+		if next.More || next.Truncated || next.Cursor != strconv.FormatInt(matchedFourth.ID, 10) {
+			t.Errorf("continuation cursor=%q more=%v truncated=%v, want %d false false",
+				next.Cursor, next.More, next.Truncated, matchedFourth.ID)
+		}
+		if filteredFirst.ID == 0 || filteredSecond.ID == 0 {
+			t.Fatalf("filtered fixture ids = %d, %d", filteredFirst.ID, filteredSecond.ID)
+		}
+	})
 }
 
 // TestTrainEventTruncationWithCleanupAndNotBefore checks truncated cursors use
