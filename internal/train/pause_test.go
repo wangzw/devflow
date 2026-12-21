@@ -2,6 +2,7 @@ package train
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -13,6 +14,31 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 )
+
+func wi1AssertAppError(t *testing.T, err error, wantCode apperr.Code, wantStatus int, wantTitle, wantDetail string) *apperr.Error {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected an *apperr.Error %s, got nil", wantCode)
+	}
+	var aerr *apperr.Error
+	if !errors.As(err, &aerr) || aerr == nil {
+		t.Fatalf("error %#v (%T) is not *apperr.Error", err, err)
+	}
+	p := apperr.Problem(err)
+	if aerr.Code != wantCode || p.Type != apperr.ProblemType(wantCode) {
+		t.Errorf("error code/type = %q/%q, want %q/%q", aerr.Code, p.Type, wantCode, apperr.ProblemType(wantCode))
+	}
+	if p.Status != wantStatus || aerr.StatusCode() != wantStatus {
+		t.Errorf("error status = %d/%d, want %d", p.Status, aerr.StatusCode(), wantStatus)
+	}
+	if p.Title != wantTitle {
+		t.Errorf("error title = %q, want %q", p.Title, wantTitle)
+	}
+	if p.Detail != wantDetail {
+		t.Errorf("error detail = %q, want %q", p.Detail, wantDetail)
+	}
+	return aerr
+}
 
 // TestPauseValidationAndTargetErrors checks pause request validation and target lookup failures without state changes.
 func TestPauseValidationAndTargetErrors(t *testing.T) {

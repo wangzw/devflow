@@ -89,8 +89,8 @@ func TestBindingProjectQuery(t *testing.T) {
 		if problem["status"] != float64(http.StatusBadRequest) {
 			t.Errorf("problem status = %v, want 400", problem["status"])
 		}
-		if problem["type"] != problemTypeInvalidArgument {
-			t.Errorf("problem type = %v, want %q", problem["type"], problemTypeInvalidArgument)
+		if problem["type"] != problemTypeInvalidRequest {
+			t.Errorf("problem type = %v, want %q", problem["type"], problemTypeInvalidRequest)
 		}
 	})
 }

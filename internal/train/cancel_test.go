@@ -16,7 +16,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/problem"
 )
@@ -174,31 +173,6 @@ func wi1AssertProblem(t *testing.T, err error, wantType string, wantStatus int, 
 	if wantDetail != "" && perr.Detail != wantDetail {
 		t.Errorf("problem detail = %q, want %q", perr.Detail, wantDetail)
 	}
-}
-
-func wi1AssertAppError(t *testing.T, err error, wantCode apperr.Code, wantStatus int, wantTitle, wantDetail string) *apperr.Error {
-	t.Helper()
-	if err == nil {
-		t.Fatalf("expected an *apperr.Error %s, got nil", wantCode)
-	}
-	var aerr *apperr.Error
-	if !errors.As(err, &aerr) || aerr == nil {
-		t.Fatalf("error %#v (%T) is not *apperr.Error", err, err)
-	}
-	p := apperr.Problem(err)
-	if aerr.Code != wantCode || p.Type != apperr.ProblemType(wantCode) {
-		t.Errorf("error code/type = %q/%q, want %q/%q", aerr.Code, p.Type, wantCode, apperr.ProblemType(wantCode))
-	}
-	if p.Status != wantStatus || aerr.StatusCode() != wantStatus {
-		t.Errorf("error status = %d/%d, want %d", p.Status, aerr.StatusCode(), wantStatus)
-	}
-	if p.Title != wantTitle {
-		t.Errorf("error title = %q, want %q", p.Title, wantTitle)
-	}
-	if p.Detail != wantDetail {
-		t.Errorf("error detail = %q, want %q", p.Detail, wantDetail)
-	}
-	return aerr
 }
 
 func wi1LoadTarget(t *testing.T, env *wi1TestEnv, target string) targetRow {
@@ -629,7 +603,7 @@ func TestCancelRequestValidation(t *testing.T) {
 			if err == nil {
 				t.Fatalf("Cancel succeeded with response %+v", resp)
 			}
-			wi1AssertAppError(t, err, apperr.InvalidArgument, http.StatusBadRequest, "Bad Request", tc.wantDetail)
+			wi1AssertProblem(t, err, problem.ProblemTypePrefix+"invalid-request", http.StatusBadRequest, "invalid request", tc.wantDetail)
 		})
 	}
 
@@ -700,7 +674,7 @@ func TestCancelReasonBoundaries(t *testing.T) {
 				if err == nil {
 					t.Fatalf("Cancel with %d byte reason succeeded: %+v", len(tc.reason), resp)
 				}
-				wi1AssertAppError(t, err, apperr.InvalidArgument, http.StatusBadRequest, "Bad Request", "reason must be at most 1024 bytes")
+				wi1AssertProblem(t, err, problem.ProblemTypePrefix+"invalid-request", http.StatusBadRequest, "invalid request", "reason must be at most 1024 bytes")
 				got, found, loadErr := env.svc.store.segmentByID(env.db, env.repo, seg.ID)
 				if loadErr != nil || !found {
 					t.Fatalf("loading segment after rejection: found=%v err=%v", found, loadErr)

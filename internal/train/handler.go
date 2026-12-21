@@ -41,6 +41,16 @@ func (h operationHandler) resolve(ctx context.Context, project string) (*Service
 	return svc, nil
 }
 
+// resolveShared resolves a request project and reports failures in the shared
+// apperr contract used by Pause and Resume.
+func (h operationHandler) resolveShared(ctx context.Context, project string) (*Service, error) {
+	svc, err := h.resolve(ctx, project)
+	if err != nil {
+		return nil, sharedErrorFrom(err)
+	}
+	return svc, nil
+}
+
 func withResolvedService[Out any](
 	ctx context.Context,
 	handler operationHandler,
@@ -49,6 +59,20 @@ func withResolvedService[Out any](
 ) (Out, error) {
 	var zero Out
 	svc, err := handler.resolve(ctx, project)
+	if err != nil {
+		return zero, err
+	}
+	return call(svc)
+}
+
+func withResolvedServiceShared[Out any](
+	ctx context.Context,
+	handler operationHandler,
+	project string,
+	call func(*Service) (Out, error),
+) (Out, error) {
+	var zero Out
+	svc, err := handler.resolveShared(ctx, project)
 	if err != nil {
 		return zero, err
 	}

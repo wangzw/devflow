@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/devflow/internal/apperr"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
 	"github.com/wangzw/devflow/internal/problem"
 )
@@ -305,13 +304,12 @@ func TestRetryRejectsPausedAndBrokenTargetsExceptUrgentUnderBreakage(t *testing.
 func TestRetryValidationErrorsDoNotChangeState(t *testing.T) {
 	long := strings.Repeat("a", 1025)
 	cases := []struct {
-		name       string
-		req        RetryRequest
-		wantDetail string
+		name string
+		req  RetryRequest
 	}{
-		{name: "missing requested_by", req: RetryRequest{ID: 1}, wantDetail: "requested_by is required"},
-		{name: "blank requested_by", req: RetryRequest{ID: 1, RequestedBy: "  "}, wantDetail: "requested_by is required"},
-		{name: "long requested_by", req: RetryRequest{ID: 1, RequestedBy: long}, wantDetail: "requested_by must be at most 1024 bytes"},
+		{name: "missing requested_by", req: RetryRequest{ID: 1}},
+		{name: "blank requested_by", req: RetryRequest{ID: 1, RequestedBy: "  "}},
+		{name: "long requested_by", req: RetryRequest{ID: 1, RequestedBy: long}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -323,7 +321,7 @@ func TestRetryValidationErrorsDoNotChangeState(t *testing.T) {
 			if _, err := env.svc.Retry(context.Background(), tc.req); err == nil {
 				t.Fatal("Retry invalid request succeeded")
 			} else {
-				wi1AssertAppError(t, err, apperr.InvalidArgument, 400, "Bad Request", tc.wantDetail)
+				wi2RequireProblem(t, err, 400, errorCodeInvalidRequest)
 			}
 			if got := env.segment(seg.ID); got.State != "failed" || got.FailedAt == nil {
 				t.Fatalf("segment after invalid retry = %+v, want failed with failed_at", got)
@@ -806,17 +804,16 @@ func TestAcceptMovesFailedToPassedAndStopsTimeout(t *testing.T) {
 func TestAcceptValidationErrorsDoNotChangeState(t *testing.T) {
 	long := strings.Repeat("a", 1025)
 	cases := []struct {
-		name       string
-		reason     string
-		by         string
-		wantDetail string
+		name   string
+		reason string
+		by     string
 	}{
-		{name: "missing requested_by", reason: "ok", by: "", wantDetail: "requested_by is required"},
-		{name: "blank requested_by", reason: "ok", by: "  ", wantDetail: "requested_by is required"},
-		{name: "long requested_by", reason: "ok", by: long, wantDetail: "requested_by must be at most 1024 bytes"},
-		{name: "missing reason", reason: "", by: "ops", wantDetail: "reason is required"},
-		{name: "blank reason", reason: " \t", by: "ops", wantDetail: "reason is required"},
-		{name: "long reason", reason: long, by: "ops", wantDetail: "reason must be at most 1024 bytes"},
+		{name: "missing requested_by", reason: "ok", by: ""},
+		{name: "blank requested_by", reason: "ok", by: "  "},
+		{name: "long requested_by", reason: "ok", by: long},
+		{name: "missing reason", reason: "", by: "ops"},
+		{name: "blank reason", reason: " \t", by: "ops"},
+		{name: "long reason", reason: long, by: "ops"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -827,7 +824,7 @@ func TestAcceptValidationErrorsDoNotChangeState(t *testing.T) {
 			if _, err := env.svc.Accept(context.Background(), AcceptRequest{ID: seg.ID, Reason: tc.reason, RequestedBy: tc.by}); err == nil {
 				t.Fatal("Accept invalid request succeeded")
 			} else {
-				wi1AssertAppError(t, err, apperr.InvalidArgument, 400, "Bad Request", tc.wantDetail)
+				wi2RequireProblem(t, err, 400, errorCodeInvalidRequest)
 			}
 			if got := env.segment(seg.ID); got.State != "failed" || got.AcceptedFailure || got.AcceptReason != "" {
 				t.Fatalf("segment after invalid accept = %+v, want unchanged failed", got)

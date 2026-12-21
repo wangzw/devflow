@@ -141,9 +141,12 @@ func (s *Service) Resume(ctx context.Context, in ResumeRequest) (ResumeResponse,
 
 func validatePauseFields(requestedBy, reason string) *apperr.Error {
 	if perr := validateRequestedByField(requestedBy); perr != nil {
-		return perr
+		return sharedError(perr)
 	}
-	return validateReasonLimitField(reason)
+	if perr := validateReasonLimitField(reason); perr != nil {
+		return sharedError(perr)
+	}
+	return nil
 }
 
 func pauseSinceOf(row targetRow) time.Time {

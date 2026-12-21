@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/problem"
 )
@@ -263,16 +264,34 @@ func TestTrainHTTPOperationsResolveProject(t *testing.T) {
 					if err == nil {
 						t.Fatal("operation succeeded, want project resolution problem")
 					}
-					var perr *problem.Error
-					if !errors.As(err, &perr) || perr == nil {
-						t.Fatalf("error = %T %v, want *problem.Error", err, err)
-					}
-					if perr.Status != projectCase.status || perr.Type != projectCase.urn || perr.Title != projectCase.title {
-						t.Errorf("problem = status %d type %q title %q, want %d/%q/%q",
-							perr.Status, perr.Type, perr.Title, projectCase.status, projectCase.urn, projectCase.title)
-					}
-					if perr.Detail == "" {
-						t.Error("problem detail is empty")
+					if operationInvalidArgumentProblemType(tc.name) == problemTypeInvalidArgument {
+						var aerr *apperr.Error
+						if !errors.As(err, &aerr) || aerr == nil {
+							t.Fatalf("error = %T %v, want *apperr.Error", err, err)
+						}
+						wantCode := sharedResolutionCode(projectCase.status)
+						p := apperr.Problem(err)
+						if aerr.Code != wantCode || p.Type != apperr.ProblemType(wantCode) ||
+							p.Status != projectCase.status || p.Title != sharedResolutionTitle(projectCase.status) {
+							t.Errorf("shared problem = code %q type %q status %d title %q, want %q/%q/%d/%q",
+								aerr.Code, p.Type, p.Status, p.Title,
+								wantCode, apperr.ProblemType(wantCode), projectCase.status, sharedResolutionTitle(projectCase.status))
+						}
+						if p.Detail == "" {
+							t.Error("problem detail is empty")
+						}
+					} else {
+						var perr *problem.Error
+						if !errors.As(err, &perr) || perr == nil {
+							t.Fatalf("error = %T %v, want *problem.Error", err, err)
+						}
+						if perr.Status != projectCase.status || perr.Type != projectCase.urn || perr.Title != projectCase.title {
+							t.Errorf("problem = status %d type %q title %q, want %d/%q/%q",
+								perr.Status, perr.Type, perr.Title, projectCase.status, projectCase.urn, projectCase.title)
+						}
+						if perr.Detail == "" {
+							t.Error("problem detail is empty")
+						}
 					}
 					if !reflect.DeepEqual(resp, tc.zero) {
 						t.Errorf("response = %#v, want zero %#v", resp, tc.zero)
@@ -383,8 +402,23 @@ func TestTrainHTTPOperationsTargetDecode(t *testing.T) {
 	})
 }
 
+func sharedResolutionCode(status int) apperr.Code {
+	if status == http.StatusNotFound {
+		return apperr.NotFound
+	}
+	return apperr.InvalidArgument
+}
+
+func sharedResolutionTitle(status int) string {
+	if status == http.StatusNotFound {
+		return "project not found"
+	}
+	return "Bad Request"
+}
+
 // TestTrainHTTPOperationsProblemPropagation checks resolver problem errors
-// including extensions and headers reach callers unchanged for every operation.
+// including extensions and headers reach callers unchanged for ordinary
+// operations and in the shared apperr contract for Pause and Resume.
 func TestTrainHTTPOperationsProblemPropagation(t *testing.T) {
 	sentinel := &problem.Error{
 		Status:  http.StatusBadRequest,
@@ -403,6 +437,17 @@ func TestTrainHTTPOperationsProblemPropagation(t *testing.T) {
 			resp, err := tc.call(context.Background(), ops, "acme/app")
 			if !reflect.DeepEqual(resp, tc.zero) {
 				t.Errorf("response = %#v, want zero %#v", resp, tc.zero)
+			}
+			if operationInvalidArgumentProblemType(tc.name) == problemTypeInvalidArgument {
+				aerr := wi1AssertAppError(t, err, apperr.InvalidArgument, http.StatusBadRequest, "Bad Request", sentinel.Detail)
+				if !reflect.DeepEqual(aerr.Extensions, apperr.Extensions(sentinel.Ext)) || !reflect.DeepEqual(aerr.Headers, sentinel.Headers) {
+					t.Errorf("shared problem metadata = %v/%v, want %v/%v", aerr.Extensions, aerr.Headers, sentinel.Ext, sentinel.Headers)
+				}
+				var perr *problem.Error
+				if errors.As(err, &perr) && perr != nil {
+					t.Errorf("shared error still carries *problem.Error %+v in its chain", perr)
+				}
+				return
 			}
 			var perr *problem.Error
 			if !errors.As(err, &perr) || perr == nil {
@@ -429,6 +474,10 @@ func TestTrainHTTPOperationsProblemPropagation(t *testing.T) {
 				resp, err := tc.call(context.Background(), ops, "acme/app")
 				if !reflect.DeepEqual(resp, tc.zero) {
 					t.Errorf("response = %#v, want zero %#v", resp, tc.zero)
+				}
+				if operationInvalidArgumentProblemType(tc.name) == problemTypeInvalidArgument {
+					wi1AssertAppError(t, err, apperr.Internal, http.StatusInternalServerError, "Internal Server Error", "internal server error")
+					return
 				}
 				var perr *problem.Error
 				if !errors.As(err, &perr) || perr == nil {

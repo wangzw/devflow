@@ -311,20 +311,6 @@ func TestManagerResolveErrorMapping(t *testing.T) {
 	}
 }
 
-func managerResolveRequireInvalidArgument(t *testing.T, err error, detail string) {
-	t.Helper()
-	if err == nil {
-		t.Fatal("error = nil, want invalid argument problem")
-	}
-	var perr *problem.Error
-	if !errors.As(err, &perr) || perr == nil {
-		t.Fatalf("error = %T %v, want *problem.Error", err, err)
-	}
-	if perr.Status != http.StatusBadRequest || perr.Detail != detail {
-		t.Errorf("problem = %+v, want status=%d detail=%q", perr, http.StatusBadRequest, detail)
-	}
-}
-
 func TestManagerResolveInvalidProjectMetadata(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -397,7 +383,7 @@ func TestManagerResolveInvalidProjectMetadata(t *testing.T) {
 			if svc != nil {
 				t.Errorf("Resolve() service = %v, want nil", svc)
 			}
-			managerResolveRequireInvalidArgument(t, err, tc.detail)
+			managerResolveRequireProblem(t, err, http.StatusBadRequest, "urn:merge-train:invalid-request", "invalid request", tc.detail)
 			if len(managerTestRuntimeSnapshot(m)) != 0 {
 				t.Error("runtime created for invalid project metadata")
 			}
@@ -440,7 +426,7 @@ func TestManagerResolveExplicitLookupPassthrough(t *testing.T) {
 	if invalidSvc != nil {
 		t.Errorf("Resolve(invalid metadata) service = %v, want nil", invalidSvc)
 	}
-	managerResolveRequireInvalidArgument(t, err, `invalid project name "acme/invalid@41"`)
+	managerResolveRequireProblem(t, err, http.StatusBadRequest, "urn:merge-train:invalid-request", "invalid request", `invalid project name "acme/invalid@41"`)
 
 	calls, explicit, nilTx, writeTx := sess.snapshot()
 	if calls != 2 || len(explicit) != 2 || explicit[0] != "acme/explicit@41" || explicit[1] != "acme/invalid@41" {

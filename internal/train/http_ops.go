@@ -89,7 +89,7 @@ func (o httpOperations) pause(ctx context.Context, in PauseRequest) (PauseRespon
 	in.Target = decodeTargetPath(in.Target)
 	project := in.Project
 	in.Project = ""
-	return withResolvedService(ctx, o.handler, project, func(svc *Service) (PauseResponse, error) {
+	return withResolvedServiceShared(ctx, o.handler, project, func(svc *Service) (PauseResponse, error) {
 		return svc.Pause(ctx, in)
 	})
 }
@@ -98,7 +98,7 @@ func (o httpOperations) resume(ctx context.Context, in ResumeRequest) (ResumeRes
 	in.Target = decodeTargetPath(in.Target)
 	project := in.Project
 	in.Project = ""
-	return withResolvedService(ctx, o.handler, project, func(svc *Service) (ResumeResponse, error) {
+	return withResolvedServiceShared(ctx, o.handler, project, func(svc *Service) (ResumeResponse, error) {
 		return svc.Resume(ctx, in)
 	})
 }

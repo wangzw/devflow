@@ -156,9 +156,10 @@ func TestContractNewOperations(t *testing.T) {
 			t.Errorf("%s declared statuses = %v, want %v", id, statuses, wantStatuses)
 		}
 		assertResponseStructure(t, descriptor, http.StatusBadRequest, want.error400Body)
+		wantProblemType := operationInvalidArgumentProblemType(id)
 		for _, response := range descriptor.Responses {
-			if response.Status == http.StatusBadRequest && response.ProblemType != problemTypeInvalidArgument {
-				t.Errorf("%s 400 problem type = %q, want %q", id, response.ProblemType, problemTypeInvalidArgument)
+			if response.Status == http.StatusBadRequest && response.ProblemType != wantProblemType {
+				t.Errorf("%s 400 problem type = %q, want %q", id, response.ProblemType, wantProblemType)
 			}
 		}
 	}
@@ -615,10 +616,11 @@ func TestContractClosedErrorStatuses(t *testing.T) {
 			wantDeclared = slices.DeleteFunc(wantDeclared, func(status string) bool { return status == "413" })
 		}
 		var gotDeclared []string
+		wantProblemType := operationInvalidArgumentProblemType(descriptor.ID)
 		for _, response := range descriptor.Responses {
 			gotDeclared = append(gotDeclared, fmt.Sprintf("%d", response.Status))
-			if response.Status == http.StatusBadRequest && response.ProblemType != problemTypeInvalidArgument {
-				t.Errorf("%s 400 problem type = %q, want %q", descriptor.ID, response.ProblemType, problemTypeInvalidArgument)
+			if response.Status == http.StatusBadRequest && response.ProblemType != wantProblemType {
+				t.Errorf("%s 400 problem type = %q, want %q", descriptor.ID, response.ProblemType, wantProblemType)
 			}
 			if response.Status != http.StatusBadRequest && response.ProblemType != "" {
 				t.Errorf("%s %d problem type = %q, want empty", descriptor.ID, response.Status, response.ProblemType)

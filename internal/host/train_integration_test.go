@@ -366,8 +366,11 @@ func trainIntegrationAssertProblem(t *testing.T, res trainIntegrationResponse, s
 	if got := trainIntegrationMediaType(res.header.Get("Content-Type")); got != "application/problem+json" {
 		t.Errorf("problem Content-Type = %q, want application/problem+json", res.header.Get("Content-Type"))
 	}
-	if strings.Contains(string(res.body), `"urn:devflow:`) {
+	if strings.HasPrefix(typ, "urn:merge-train:") && strings.Contains(string(res.body), `"urn:devflow:`) {
 		t.Errorf("problem carries devflow error shape instead of merge-train shape: %s", res.body)
+	}
+	if strings.HasPrefix(typ, "urn:devflow:") && strings.Contains(string(res.body), `"urn:merge-train:`) {
+		t.Errorf("problem carries merge-train error shape instead of devflow shape: %s", res.body)
 	}
 	body := trainIntegrationDecodeJSON(t, res)
 	if got := body["type"]; got != typ {
@@ -1197,9 +1200,15 @@ func TestTrainIntegrationHTTPProjectScope(t *testing.T) {
 		t.Fatalf("scope test lists %d endpoints, want 12", len(endpoints))
 	}
 	for _, endpoint := range endpoints {
+		missingType, missingTitle := "urn:merge-train:invalid-request", "invalid request"
+		unknownType, unknownTitle := "urn:merge-train:not-found", "project not found"
+		if endpoint.name == "pause" || endpoint.name == "resume" {
+			missingType, missingTitle = "urn:devflow:invalid-argument", "Bad Request"
+			unknownType, unknownTitle = "urn:devflow:not-found", "project not found"
+		}
 		t.Run("missing project/"+endpoint.name, func(t *testing.T) {
 			res := f.request(endpoint.method, endpoint.path, nil, endpoint.body)
-			body := trainIntegrationAssertProblem(t, res, http.StatusBadRequest, "urn:merge-train:invalid-request", "invalid request")
+			body := trainIntegrationAssertProblem(t, res, http.StatusBadRequest, missingType, missingTitle)
 			if detail, _ := body["detail"].(string); strings.Contains(detail, "urn:devflow:") {
 				t.Errorf("detail carries devflow error shape: %q", detail)
 			}
@@ -1207,7 +1216,7 @@ func TestTrainIntegrationHTTPProjectScope(t *testing.T) {
 		t.Run("unknown project/"+endpoint.name, func(t *testing.T) {
 			path := trainIntegrationProjectPath(endpoint.path, "acme/unknown")
 			res := f.request(endpoint.method, path, nil, endpoint.body)
-			body := trainIntegrationAssertProblem(t, res, http.StatusNotFound, "urn:merge-train:not-found", "project not found")
+			body := trainIntegrationAssertProblem(t, res, http.StatusNotFound, unknownType, unknownTitle)
 			if detail, _ := body["detail"].(string); detail == "" {
 				t.Errorf("unknown project detail is empty")
 			}

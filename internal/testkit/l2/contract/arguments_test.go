@@ -129,22 +129,30 @@ var trainToolByLogName = func() map[string]string {
 	return out
 }()
 
+func trainInvalidRequestContract(tool string) (wantType, wantTitle, wantCode string) {
+	if tool == "train.pause" || tool == "train.resume" {
+		return "urn:devflow:invalid-argument", "Bad Request", "invalid-argument"
+	}
+	return "urn:merge-train:invalid-request", "invalid request", ""
+}
+
 func requireTrainInvalidRequest(t *testing.T, tool string, r testkit.Result, wantDetail string) problemDocument {
 	t.Helper()
 	if r.Err != nil {
 		t.Fatalf("tool %s failed: %v", tool, r.Err)
 	}
-	if r.Status != 400 || r.Code != "" {
+	wantType, wantTitle, wantCode := trainInvalidRequestContract(tool)
+	if r.Status != 400 || r.Code != wantCode {
 		t.Fatalf("tool %s = status %d, code %q, body %s; want status 400, code %q",
-			tool, r.Status, r.Code, r.Body, "")
+			tool, r.Status, r.Code, r.Body, wantCode)
 	}
 	var problem problemDocument
 	decodeStrict(t, r.Body, &problem)
-	if problem.Type != "urn:merge-train:invalid-request" {
-		t.Fatalf("tool %s problem type = %q, want %q", tool, problem.Type, "urn:merge-train:invalid-request")
+	if problem.Type != wantType {
+		t.Fatalf("tool %s problem type = %q, want %q", tool, problem.Type, wantType)
 	}
-	if problem.Title != "invalid request" {
-		t.Fatalf("tool %s problem title = %q, want %q", tool, problem.Title, "invalid request")
+	if problem.Title != wantTitle {
+		t.Fatalf("tool %s problem title = %q, want %q", tool, problem.Title, wantTitle)
 	}
 	if problem.Status != 400 {
 		t.Fatalf("tool %s problem status = %d, want 400", tool, problem.Status)
@@ -224,9 +232,10 @@ func checkSessionHeaderRejections(t *testing.T, h *testkit.Harness, tools []*mcp
 	for _, line := range lines {
 		if tool, ok := trainToolByLogName[line.Tool]; ok {
 			seen[tool]++
+			_, _, wantCode := trainInvalidRequestContract(tool)
 			requireToolLog(t, line, toolCallRecord{
 				Session: "not registered", Project: "", Tool: line.Tool,
-				Status: 400, Code: "",
+				Status: 400, Code: wantCode,
 			})
 			continue
 		}
@@ -444,9 +453,10 @@ func checkUnregisteredSession(t *testing.T, h *testkit.Harness, tools []*mcp.Too
 	for _, line := range lines {
 		if tool, ok := trainToolByLogName[line.Tool]; ok {
 			seen[tool]++
+			_, _, wantCode := trainInvalidRequestContract(tool)
 			requireToolLog(t, line, toolCallRecord{
 				Session: "not registered", Project: "", Tool: line.Tool,
-				Status: 400, Code: "",
+				Status: 400, Code: wantCode,
 			})
 			continue
 		}

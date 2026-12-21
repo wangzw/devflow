@@ -762,22 +762,22 @@ func TestTypesErrorBodyPayloads(t *testing.T) {
 	}{
 		{
 			name:     "InvalidRequestErrorBody",
-			value:    InvalidRequestErrorBody{ErrorBody: ErrorBody{Type: "urn:devflow:invalid-argument", Status: 400}},
+			value:    InvalidRequestErrorBody{ErrorBody: ErrorBody{Type: "urn:merge-train:invalid-request", Status: 400}},
 			wantKeys: []string{"detail", "instance", "status", "title", "type"},
 		},
 		{
 			name:     "EventsInvalidRequestErrorBody",
-			value:    EventsInvalidRequestErrorBody{ErrorBody: ErrorBody{Type: "urn:devflow:invalid-argument", Status: 400}},
+			value:    EventsInvalidRequestErrorBody{ErrorBody: ErrorBody{Type: "urn:merge-train:invalid-request", Status: 400}},
 			wantKeys: []string{"detail", "instance", "status", "title", "type"},
 		},
 		{
 			name:     "ConflictErrorBody",
-			value:    ConflictErrorBody{ErrorBody: ErrorBody{Type: "urn:devflow:conflict", Status: 409}},
+			value:    ConflictErrorBody{ErrorBody: ErrorBody{Type: "urn:merge-train:conflict", Status: 409}},
 			wantKeys: []string{"detail", "instance", "status", "title", "type"},
 		},
 		{
 			name:     "CursorExpiredErrorBody",
-			value:    CursorExpiredErrorBody{ErrorBody: ErrorBody{Type: "urn:devflow:cursor-expired", Status: 410}},
+			value:    CursorExpiredErrorBody{ErrorBody: ErrorBody{Type: "urn:merge-train:cursor-expired", Status: 410}},
 			wantKeys: []string{"detail", "instance", "status", "title", "type"},
 		},
 	}
@@ -795,7 +795,7 @@ func TestTypesErrorBodyPayloads(t *testing.T) {
 	}
 
 	conflict := ConflictErrorBody{
-		ErrorBody:         ErrorBody{Type: "urn:devflow:conflict", Title: "conflict", Status: 409, Detail: "base changed"},
+		ErrorBody:         ErrorBody{Type: "urn:merge-train:conflict", Title: "conflict", Status: 409, Detail: "base changed"},
 		NextBase:          "abc",
 		CurrentTargetHead: "def",
 		InsertPoints:      []string{"def", "ghi"},
@@ -817,7 +817,7 @@ func TestTypesErrorBodyPayloads(t *testing.T) {
 	if err := json.Unmarshal(encoded, &decoded); err != nil {
 		t.Fatalf("unmarshalling ConflictErrorBody: %v", err)
 	}
-	if decoded.Type != "urn:devflow:conflict" || decoded.Status != 409 || decoded.NextBase != "abc" || len(decoded.InsertPoints) != 2 {
+	if decoded.Type != "urn:merge-train:conflict" || decoded.Status != 409 || decoded.NextBase != "abc" || len(decoded.InsertPoints) != 2 {
 		t.Errorf("ConflictErrorBody decoded = %+v", decoded)
 	}
 }

@@ -14,6 +14,13 @@ import (
 	speedhttp "github.com/vislake/speed/pkg/http"
 )
 
+func operationInvalidArgumentProblemType(operationID string) string {
+	if operationID == "train.pause" || operationID == "train.resume" {
+		return problemTypeInvalidArgument
+	}
+	return problemTypeInvalidRequest
+}
+
 type specOperationExpectation struct {
 	method      string
 	path        string
@@ -92,9 +99,10 @@ func TestSpecDeclaresOperationsAndAnnotations(t *testing.T) {
 		if !slices.Equal(statuses, want.statuses) {
 			t.Errorf("%s statuses = %v, want %v", descriptor.ID, statuses, want.statuses)
 		}
+		wantProblemType := operationInvalidArgumentProblemType(descriptor.ID)
 		for _, response := range descriptor.Responses {
-			if response.Status == http.StatusBadRequest && response.ProblemType != problemTypeInvalidArgument {
-				t.Errorf("%s 400 problem type = %q, want %q", descriptor.ID, response.ProblemType, problemTypeInvalidArgument)
+			if response.Status == http.StatusBadRequest && response.ProblemType != wantProblemType {
+				t.Errorf("%s 400 problem type = %q, want %q", descriptor.ID, response.ProblemType, wantProblemType)
 			}
 			if response.Status == 200 {
 				if descriptor.ID == "train.watch" {
@@ -201,6 +209,39 @@ func TestSpecOperationDescriptions(t *testing.T) {
 	for _, want := range []string{"requested_by is missing", "optional reason"} {
 		if !strings.Contains(badRequest, want) {
 			t.Errorf("train.resume 400 description = %q, want it to mention %q", badRequest, want)
+		}
+	}
+}
+
+// TestSpecErrorContractMatchesScope checks only Pause and Resume declare the shared invalid-argument contract while other operations keep invalid-request.
+func TestSpecErrorContractMatchesScope(t *testing.T) {
+	for _, declared := range trainOperations {
+		descriptor := declared.Descriptor()
+		wantType := operationInvalidArgumentProblemType(descriptor.ID)
+		wantText := "invalid-request"
+		unwantedText := "invalid-argument"
+		if wantType == problemTypeInvalidArgument {
+			wantText = "invalid-argument"
+			unwantedText = "invalid-request"
+		}
+		if !strings.Contains(descriptor.Description, wantText) {
+			t.Errorf("%s description lacks %q: %q", descriptor.ID, wantText, descriptor.Description)
+		}
+		if strings.Contains(descriptor.Description, unwantedText) {
+			t.Errorf("%s description contains %q: %q", descriptor.ID, unwantedText, descriptor.Description)
+		}
+		var found400 bool
+		for _, response := range descriptor.Responses {
+			if response.Status != http.StatusBadRequest {
+				continue
+			}
+			found400 = true
+			if response.ProblemType != wantType {
+				t.Errorf("%s 400 ProblemType = %q, want %q", descriptor.ID, response.ProblemType, wantType)
+			}
+		}
+		if !found400 {
+			t.Errorf("%s declares no 400 response", descriptor.ID)
 		}
 	}
 }

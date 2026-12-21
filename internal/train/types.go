@@ -591,8 +591,8 @@ type TargetConfig struct {
 
 // ErrorBody is the shared base problem document shape of error responses.
 type ErrorBody struct {
-	// Type is the machine-readable problem code, urn:devflow:<code>.
-	Type string `json:"type" required:"true" description:"Machine-readable problem code, urn:devflow:<code>."`
+	// Type is the machine-readable problem code URN.
+	Type string `json:"type" required:"true" description:"Machine-readable problem code URN."`
 	// Title is the short summary of the problem.
 	Title string `json:"title" description:"Short summary of the problem."`
 	// Status is the HTTP status code repeated in the document.

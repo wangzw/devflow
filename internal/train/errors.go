@@ -68,18 +68,30 @@ func sharedError(perr *problem.Error) *apperr.Error {
 	if len(perr.Ext) > 0 {
 		ext = apperr.Extensions(perr.Ext)
 	}
-	var cause error
-	if len(perr.Ext) > 0 || len(perr.Headers) > 0 {
-		cause = perr
-	}
 	return &apperr.Error{
 		Code:       code,
 		Detail:     perr.Detail,
-		Cause:      cause,
 		Title:      title,
 		Extensions: ext,
 		Headers:    perr.Headers,
 	}
+}
+
+// sharedErrorFrom converts a Pause or Resume path error to the shared apperr
+// contract, passing a shared error through unchanged.
+func sharedErrorFrom(err error) *apperr.Error {
+	if err == nil {
+		return nil
+	}
+	var aerr *apperr.Error
+	if errors.As(err, &aerr) && aerr != nil {
+		return aerr
+	}
+	var perr *problem.Error
+	if errors.As(err, &perr) && perr != nil {
+		return sharedError(perr)
+	}
+	return sharedError(newInternalProblem(nil, err))
 }
 
 func sharedErrorCode(perr *problem.Error) apperr.Code {

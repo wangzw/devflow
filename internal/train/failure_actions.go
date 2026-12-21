@@ -8,7 +8,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/problem"
 )
 
@@ -19,29 +18,29 @@ type failedRunRequest struct {
 	PreviousAttempt int
 }
 
-func validateRequestedByField(requestedBy string) *apperr.Error {
+func validateRequestedByField(requestedBy string) *problem.Error {
 	if strings.TrimSpace(requestedBy) == "" {
-		return apperr.New(apperr.InvalidArgument, "requested_by is required")
+		return newInvalidRequestProblem("requested_by is required", nil)
 	}
 	if len(requestedBy) > failureActionMaxTextBytes {
-		return apperr.New(apperr.InvalidArgument, "requested_by must be at most 1024 bytes")
+		return newInvalidRequestProblem("requested_by must be at most 1024 bytes", nil)
 	}
 	return nil
 }
 
-func validateReasonLimitField(reason string) *apperr.Error {
+func validateReasonLimitField(reason string) *problem.Error {
 	if len(reason) > failureActionMaxTextBytes {
-		return apperr.New(apperr.InvalidArgument, "reason must be at most 1024 bytes")
+		return newInvalidRequestProblem("reason must be at most 1024 bytes", nil)
 	}
 	return nil
 }
 
-func validateAcceptRequest(in AcceptRequest) *apperr.Error {
+func validateAcceptRequest(in AcceptRequest) *problem.Error {
 	if perr := validateRequestedByField(in.RequestedBy); perr != nil {
 		return perr
 	}
 	if strings.TrimSpace(in.Reason) == "" {
-		return apperr.New(apperr.InvalidArgument, "reason is required")
+		return newInvalidRequestProblem("reason is required", nil)
 	}
 	return validateReasonLimitField(in.Reason)
 }
