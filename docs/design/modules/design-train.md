@@ -879,7 +879,7 @@ operation 的路径、请求字段、应答字段与事件类型是对外契约�
 | speed `http` | 注册 operation 与路由 | 不直接监听 |
 | speed `mcp/events` | 声明 `train.event` 事件类型，可选依赖 `events.Registry` 登记事件来源 | Registry 缺席时跳过来源登记，服务照常运行；`events/list` 与 `events/stream` 的协议、订阅流与错误帧由 speed mcp 提供 |
 | git 命令行（经 `external` 接口） | `ls-remote`、`fetch`、`merge-base`、`rev-list`、`diff` | 只读与图关系判断；校验与对账时已 fetch `base` 与 `head`，`diff --name-only` 用于失败证据；diff 失败记日志并返回空列表，不改变失败判定；不构建合并段，不 push |
-| 共享 GitHub 客户端（`internal/external/github/rest`） | 按 required checks 过滤的 check-runs、commit statuses、workflow runs 与 job，refs、pull request、actions、runners、job 日志与 run 取消 | 由 external 提供、train 使用；写操作仅供 train；凭据懒加载并只在进程内缓存 |
+| 共享 GitHub 客户端（`internal/external/github`） | 按 required checks 过滤的 check-runs、commit statuses、workflow runs 与 job，refs、pull request、actions、runners、job 日志与 run 取消 | 由 external 提供，external 与 train 共用同一实现；写操作仅供 train；凭据懒加载并只在进程内缓存 |
 | 时钟接口 | 记录时间与退避 | 测试注入 |
 | 共享 `internal/metrics` 记录器 | 记录 tick 耗时、GitHub 请求与 operation 直方图 | 宿主在 observe/metrics 启用时注入，缺省 noop；指标名为 `devflow_*`，带 `project` 标签；不移植参考 metrics 包；不持久化，重启归零 |
 
@@ -1348,9 +1348,9 @@ tick 读取目标分支的提交和必需检查，观察 check run、commit stat
 
 ## 必需检查保护与落地
 
-分支保护是可选的：目标分支可以有分支保护但不声明 `required_status_checks`，也可以没有分支保护。未声明或不存在时，共享 REST 客户端返回 `RequiredChecks{All: true}`，`Checks` 和 `Sources` 为空（见 [external](design-external.md)）；`train` 按默认灵活模式运行，train 仍执行并评估提交上观察到的全部 check run 和 commit status，`train.accept` 之后的下一次 tick 可以正常落地，不出现 `blocked_by=branch_protected`。严格模式由 GitHub 的 `required_status_checks` 声明选择，不需要新增 train 配置项。目标分支声明并强制执行必需检查时，GitHub 对不满足要求的更新引用请求返回 422；带保护标记的 403 也归为 `BranchProtected`。
+分支保护是可选的：目标分支可以有分支保护但不声明 `required_status_checks`，也可以没有分支保护。未声明或不存在时，共享 GitHub 客户端返回 `RequiredChecks{All: true}`，`Checks` 和 `Sources` 为空（见 [external](design-external.md)）；`train` 按默认灵活模式运行，train 仍执行并评估提交上观察到的全部 check run 和 commit status，`train.accept` 之后的下一次 tick 可以正常落地，不出现 `blocked_by=branch_protected`。严格模式由 GitHub 的 `required_status_checks` 声明选择，不需要新增 train 配置项。目标分支声明并强制执行必需检查时，GitHub 对不满足要求的更新引用请求返回 422；带保护标记的 403 也归为 `BranchProtected`。
 
-共享 REST 客户端把带保护标记的 403，以及以下必需检查保护消息和大小写、空白差异的等价写法归类为 `BranchProtected`：`Required status check "<name>" is failing.`、`Required status check "<name>" is expected.`、`Required status check "<name>" is queued.`、`Required status checks must pass`。REST 客户端内部的 `github.Error` 不引入 `apperr`，分类细节见 [external](design-external.md)。
+共享 GitHub 客户端把带保护标记的 403，以及以下必需检查保护消息和大小写、空白差异的等价写法归类为 `BranchProtected`：`Required status check "<name>" is failing.`、`Required status check "<name>" is expected.`、`Required status check "<name>" is queued.`、`Required status checks must pass`。共享客户端内部的 `github.Error` 不引入 `apperr`，分类细节见 [external](design-external.md)。
 
 `train` 在边界把 `BranchProtected` 映射为共享的 `apperr.Error`：错误码 `branch-protected`，类型 `urn:devflow:branch-protected`，状态 409，统一目录标题 `branch protected`，`detail` 为 GitHub 返回的消息。不沿用旧前缀，也不提供兼容别名。目标分支声明并强制执行必需检查时，失败、缺失或排队中的必需检查都仍被拒绝，落地和 `train.accept` 都不能绕过它。
 
@@ -1380,10 +1380,10 @@ tick 读取目标分支的提交和必需检查，观察 check run、commit stat
 | 能力 | 状态 | 代码 |
 |---|---|---|
 | 合并段队列与线性校验 | 已实现 | `internal/train/queue.go` `Submit`、`internal/train/engine.go` `actorFor`、`internal/train/runtime_helpers.go`、`internal/train/migrations.go` `trainMigrations` |
-| 检查集成与失败动作 | 已实现 | `internal/train/checks.go` `evaluateSegmentChecks`、`internal/train/evidence.go` `buildSegmentFailure`、`internal/train/failure_timeout.go` `stageFailureTimeout`、`internal/train/service_failure_actions.go` `Retry`、`internal/train/service_failure_actions.go` `Accept`、`internal/external/github/rest/read_checks.go` `CheckRuns`、`internal/external/github/rest/write_checks.go` `EnsureCheckRequest` |
+| 检查集成与失败动作 | 已实现 | `internal/train/checks.go` `evaluateSegmentChecks`、`internal/train/evidence.go` `buildSegmentFailure`、`internal/train/failure_timeout.go` `stageFailureTimeout`、`internal/train/service_failure_actions.go` `Retry`、`internal/train/service_failure_actions.go` `Accept`、`internal/external/github/read_checks.go` `CheckRuns`、`internal/external/github/write_checks.go` `EnsureCheckRequest` |
 | 落地与断枝 | 已实现 | `internal/train/landing.go` `stageLanding`、`internal/train/landing.go` `claimLanding`、`internal/train/landing.go` `recordLanding`、`internal/train/breakage.go` `stageBreakage`、`internal/train/breakage.go` `applyBreakageFailure`、`internal/train/breakage.go` `applyBreakagePassed` |
 | `train.event` 事件类型与来源 | 已实现 | `internal/train/mcp_event.go` `trainEventType`、`internal/train/mcp_event.go` `trainEventPayload`、`internal/train/mcp_event_source.go` `trainEventSource`、`internal/train/mcp_event_source.go` `trainEventStream`、`internal/train/module.go` `Module` |
 | HTTP `train.watch` 事件流 | 已实现 | `internal/train/watch.go` `newWatchHandler`、`internal/train/watch.go` `writeWatchStream`、`internal/train/actor.go` `subscribeWatch`、`internal/train/watch_test.go` `TestWatchSSEHeadersReadyAndBaseline` |
 | 单服务 Manager/ManagerService、项目范围与配置 | 已实现 | `internal/train/module.go` `Module`、`internal/train/manager.go` `Manager`/`ManagerService`、`internal/train/config.go`、`internal/host/config.go` `EffectiveTrainConfig` |
-| 共享 GitHub 客户端边界与必需检查保护 | 已实现 | `internal/train/errors.go` 错误边界映射、`internal/external/github/rest/read_meta.go`、`internal/external/github/rest/write_refs.go`、`internal/train/landing.go` |
+| 共享 GitHub 客户端边界与必需检查保护 | 已实现 | `internal/train/errors.go` 错误边界映射、`internal/external/github/read_meta.go`、`internal/external/github/write_refs.go`、`internal/train/landing.go` |
 | 共享 metrics Recorder | 已实现（#420） | `internal/metrics`、`internal/train/manager.go` `projectMetricsRecorder`；缺省 noop，不引入参考 metrics 包 |

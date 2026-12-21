@@ -113,7 +113,7 @@ graph TD
     testing["testing"] -.-> host
 ```
 
-箭头从依赖的一方指向它依赖的一方。图中只画相邻的依赖，每个模块可以依赖它下面的任何一个业务模块，不能依赖上面的。业务模块都使用 speed 的 HTTP 和数据库模块，图中只画出由 `host` 装配。`external` 是唯一在本机执行 git 命令、访问项目克隆和提供共享 GitHub 客户端的模块；`train` 通过 `external` 做段校验与差异读取，并复用共享 GitHub REST 客户端读写 GitHub。共享客户端位于 `internal/external/github/rest`，写操作只供 `train` 使用；`external` 自己只读观察，也不保存 train 的目标队列、合并段或清理状态。`train` 的检查请求、落地和清理在启用时会写 GitHub，其余模块对 GitHub 只读。`train` 模块默认不装配，只有配置 `train.enabled: true` 时才由 `host` 加入，配置即使关闭也会校验；未启用时模块列表、MCP 工具、路由、迁移和 schema 指纹都与未接入合并列车时相同。`observe` 是只读投影，直接调用 `train.ManagerService` 解析项目后的 `Service` 读取视图、事件、报告与配置，也读取 `external` 的项目列表；它不持有 train 状态、不写数据库、不调用 GitHub，只被 `host` 在 `observe.enabled: true` 时装配在 `stats` 之后、`dashboard` 之前。`observe.enabled`、`observe.metrics` 默认都是 false；metrics 为 true 时要求 observe 已启用，只有两者都为 true 才装配 `internal/metrics`、观察中间件与 OTel 回调，指标只挂 `api` 端点的 `/api/v1/observe/metrics`，不提供 ops `/metrics`。`reconcile` 只读取 skill 的规则文件，服务的代码不依赖 skill。`testing` 用虚线，表示只在测试中装配。
+箭头从依赖的一方指向它依赖的一方。图中只画相邻的依赖，每个模块可以依赖它下面的任何一个业务模块，不能依赖上面的。业务模块都使用 speed 的 HTTP 和数据库模块，图中只画出由 `host` 装配。`external` 是唯一在本机执行 git 命令、访问项目克隆的模块实现，也是 GitHub 与 git 访问的唯一提供方；`internal/external/github` 是 `external` 与 `train` 共用的唯一 GitHub 客户端实现，不另设子包。`train` 通过 `external` 做段校验与差异读取，并经共享客户端读写 GitHub；共享客户端的写操作只供 `train` 在启用时用于检查请求、落地和清理，其余读取保持只读。`external` 自己只读观察，也不保存 train 的目标队列、合并段或清理状态。`train` 模块默认不装配，只有配置 `train.enabled: true` 时才由 `host` 加入，配置即使关闭也会校验；未启用时模块列表、MCP 工具、路由、迁移和 schema 指纹都与未接入合并列车时相同。`observe` 是只读投影，直接调用 `train.ManagerService` 解析项目后的 `Service` 读取视图、事件、报告与配置，也读取 `external` 的项目列表；它不持有 train 状态、不写数据库、不调用 GitHub，只被 `host` 在 `observe.enabled: true` 时装配在 `stats` 之后、`dashboard` 之前。`observe.enabled`、`observe.metrics` 默认都是 false；metrics 为 true 时要求 observe 已启用，只有两者都为 true 才装配 `internal/metrics`、观察中间件与 OTel 回调，指标只挂 `api` 端点的 `/api/v1/observe/metrics`，不提供 ops `/metrics`。`reconcile` 只读取 skill 的规则文件，服务的代码不依赖 skill。`testing` 用虚线，表示只在测试中装配。
 
 `telemetry` 在 `ledger` 之上：它调用 `ledger` 读 agent 归属，调用 `session` 认出会话，被 `dashboard` 和 `stats` 调用，与 `notify`、`reconcile` 和 `observe` 互不调用。`stats` 只被 `host` 调用，读取 `reconcile`、`ledger`、`telemetry`、`session` 和 `external`，与 `dashboard`、`notify` 和 `observe` 互不调用；它从 `reconcile` 只读冲突的异常是否说明过原因。`observe` 只读取 `train` 和 `external`，不依赖 `dashboard`，与 `stats`、`telemetry`、`ledger`、`notify`、`reconcile` 互不调用；`train` 也不依赖 `observe`。`host` 按依赖把 `telemetry` 排在 `ledger` 之后启动，`stats` 排在 `reconcile` 之后，`observe` 排在 `stats` 之后、`dashboard` 之前，`train` 在启用时排在 `session` 之后、`ledger` 之前；这只是启动的次序，不是调用。
 
@@ -151,7 +151,7 @@ devflow 是单一的服务进程：同一个进程、同一个 SQLite 数据库�
 |---|---|---|---|
 | `external` | 登记项目、加入克隆 | `host`、`session` | 按本机路径登记或更新项目；由会话所在的目录得出克隆和项目，把克隆记入项目 |
 | `external` | 查项目 | 全部业务模块 | 按名字、不分大小写地找到项目；没有登记的报错并列出已登记的 |
-| `external` | 共享 GitHub REST 客户端 | `train` | 子包 `internal/external/github/rest`；`train` 用它读取和写入检查请求、目标分支与清理，写操作只在 `train.enabled=true` 时可用；`external` 不保存任何 train 状态 |
+| `external` | 共享 GitHub 客户端 | `train` | `internal/external/github`；`external` 与 `train` 共用同一实现，`train` 用它读取和写入检查请求、目标分支与清理，写操作只在 `train.enabled=true` 时可用；`external` 不保存任何 train 状态 |
 | `external` | 外部情况 | `ledger`、`notify`、`reconcile`、`stats` | 最近一次观察的结果，以及每个来源最近读成功的那一轮开始的时刻和读不到的时段 |
 | `external` | 外部变化 | `ledger`、`notify` | 新评论、目标分支移动、目标分支 CI 的结束、失败和恢复，按次序读取 |
 | `external` | 查提交 | `ledger`、`reconcile` | 提交是否存在、是否在目标分支上，哪些提交从某个提交不可达，一个合并段含哪些提交 |
@@ -278,7 +278,7 @@ flowchart LR
 
 工具失败时返回统一错误响应（`application/problem+json`），MCP 客户端看到的是标为错误的工具结果。所有模块（包括 `train` 和 `observe`）只用一种错误类型 `internal/apperr.Error`。`type` 的唯一前缀是 `urn:devflow:` 加错误码，`detail` 用英文写明原因和有关的值，例如已登记的项目有哪些。每个错误码在 `internal/apperr` 的统一目录里对应一个状态码和默认标题；没有另外指定标题的错误用这个默认标题。下表是全部 29 个错误码：
 
-`apperr.Error` 保留 `Code`、`Detail` 和 `Cause`，另外可带发生处的 `Title`、放在错误响应顶层的扩展字段 `Extensions`，以及响应头 `Headers`。配置校验错误不单独成类型：`apperr.NewConfigError` 返回错误码为 `config-error` 的 `*apperr.Error`，`ConfigParts()` 取出键、值和原因，错误文字仍是 `config-error: <key> (<value>): <reason>`。`host` 只注册一个 `speedhttp.ErrorResponder`，由 `apperr.Module()` 提供，扩展字段、响应头和 JSON 编码都由它写出，`train` 的 watch 失败和 `observe` 的错误也交给它。`github.Error`（`internal/external/github/rest.Error`）留在共享 REST 客户端内部，只在 `train` 的边界映射成 `*apperr.Error`：`Auth` 映射到 `auth-error`，`RateLimited` 映射到 `rate-limited` 并保留 `Retry-After`，`BranchProtected` 映射到 `branch-protected`（409），`NotFound` 映射到 `not-found`，`Conflict` 映射到 `conflict`，其余映射到 `github-error`。`external` 不经过共享 REST 客户端；它自己的 GitHub 读取失败在 `external` 的边界映射为 `external-unavailable` 或 `invalid-argument`，不会产生这些错误码。依赖不可用时统一用 `external-unavailable`。
+`apperr.Error` 保留 `Code`、`Detail` 和 `Cause`，另外可带发生处的 `Title`、放在错误响应顶层的扩展字段 `Extensions`，以及响应头 `Headers`。配置校验错误不单独成类型：`apperr.NewConfigError` 返回错误码为 `config-error` 的 `*apperr.Error`，`ConfigParts()` 取出键、值和原因，错误文字仍是 `config-error: <key> (<value>): <reason>`。`host` 只注册一个 `speedhttp.ErrorResponder`，由 `apperr.Module()` 提供，扩展字段、响应头和 JSON 编码都由它写出，`train` 的 watch 失败和 `observe` 的错误也交给它。`github.Error`（`internal/external/github.Error`）留在共享客户端内部，不引入 `apperr`；在 `train` 边界映射成 `*apperr.Error`：`Auth` 映射到 `auth-error`，`RateLimited` 映射到 `rate-limited` 并保留 `Retry-After`，`BranchProtected` 映射到 `branch-protected`（409），`NotFound` 映射到 `not-found`，`Conflict` 映射到 `conflict`，其余映射到 `github-error`。`external` 也通过共享客户端读取 GitHub，它的 GitHub 读取失败在 `external` 边界映射为 `external-unavailable`（仓库或分支不存在等确定的调用输入错误映射为 `invalid-argument`），取得凭据失败映射为 `auth-error`，不会产生 train 的 `conflict`、`branch-protected` 或 `rate-limited` 等错误码。依赖不可用时统一用 `external-unavailable`。
 
 | 错误码 | 状态码 | 默认标题 | 含义 |
 |---|---|---|---|
@@ -320,7 +320,7 @@ flowchart LR
 
 - 服务不做身份认证，也不加密。缺省监听 `127.0.0.1`，只有本机能连上；用户可以改成别的地址，这时能连上的人都能看到全部内容，也能登记和删除，开放给谁由用户决定。会话标识只用来区分会话，不是密码。
 - `Host` 请求头是别的域名的请求一律拒绝，恶意网页不能把自己的域名解析到服务的地址来访问它，见 [host](modules/design-host.md#监听与时限)。改变状态的工具都要求 `Devflow-Session`，网页的跨站请求带不上它。登记项目的接口由命令行调用，不要求会话标识，所以另外拒绝带 `Origin` 请求头的请求。
-- 读取 GitHub 使用 REST API（[REF-github-rest](../references.md)）和本机 GitHub CLI 的登录（[REF-github-cli](../references.md)）。合并列车启用时，共享 GitHub REST 客户端只在 `train` 的检查请求、落地和清理中写 GitHub；这是服务对 GitHub 只读的唯一例外，其他模块仍只读。凭据由共享客户端懒加载 `gh auth token --hostname github.com`，只在内存和子进程环境里，不写进数据库、配置和日志；`external` 不保存 train 状态。
+- 读取 GitHub 使用 REST API（[REF-github-rest](../references.md)）和本机 GitHub CLI 的登录（[REF-github-cli](../references.md)）。共享 GitHub 客户端（`internal/external/github`）由 `external` 与 `train` 共用；合并列车启用时，它只在 `train` 的检查请求、落地和清理中写 GitHub，这是服务对 GitHub 只读的唯一例外，其他模块仍只读。凭据由共享客户端懒加载 `gh auth token --hostname github.com`，只在内存和子进程环境里，不写进数据库、配置和日志；`external` 不保存 train 状态。
 - Dashboard 的路由只接受读取请求。回放、统计、observe 和 observe metrics 的接口同样只读，不需要会话标识，不导出为 MCP 工具；observe 的 JSON 路由要求显式 `project`，metrics 可选 `project` 并在样本上标出项目；能连上监听地址的人都能看到会话用量、缺陷来源、合并列车视图和指标。
 - 接收遥测的地址同样没有认证，只保存带已知会话标识的记录，不认识的丢弃。监听地址不是本机回环时，会话标识随遥测和 MCP 请求一样在网络上明文传输。遥测里的提示词、回复、工具的参数和输出、费用、skill 名，以及账号和机器的信息都不保存，见 [telemetry](modules/design-telemetry.md#保存的内容)。
 - issue、评论和提交说明来自外部，通知和 Dashboard 只把它们当作文字展示。
@@ -402,7 +402,7 @@ flowchart LR
 
 1. 依赖只从上往下：`host`、`dashboard`、`observe`、`stats`、`reconcile`、`notify`、`telemetry`、`ledger`、`train`、`session`、`external`；条件装配的 `observe`、`train` 未启用时不存在。`telemetry` 只调用 `ledger` 和 `session`，只被 `dashboard` 和 `stats` 调用；`stats` 只被 `host` 调用；`observe` 只调用 `train` 和 `external`，只被 `host` 装配；`train` 只调用 `session` 和 `external`（含共享 GitHub 客户端），只被 `host`、`observe` 调用。下层不调用上层。
 2. 服务默认对 GitHub 只读；启用合并列车（`train.enabled: true`）时，共享 GitHub 客户端仅供 `train` 在检查请求、落地和清理中写 GitHub 的分支、检查和引用，这是唯一写入例外；未启用时服务仍只读 GitHub。在用户的 git 仓库里只读取和抓取目标分支，不创建提交，不改动分支和工作区。
-3. 只有 `external`（包括它提供的共享 GitHub REST 客户端）访问 GitHub 和 git；共享客户端的写操作只供 `train` 使用，`external` 不保存 train 状态，其他业务模块不直接导入 GitHub 或 git 客户端。
+3. 只有 `external` 实现和暴露 GitHub 和 git 访问；`internal/external/github` 是 `external` 与 `train` 共用的唯一 GitHub 客户端实现，共享客户端的写操作只供 `train` 使用；`train` 只经共享客户端访问 GitHub，`external` 不保存 train 状态，其他业务模块不直接导入 GitHub 或 git 客户端。
 4. 一张表只有一个模块写入。
 5. 当前状态、是否已结束和依赖是否满足不保存，只由 `ledger` 从事件推导。
 6. 服务的代码里没有流程的次序、时限和 issue 应有的状态，这些只出现在规则文件里。
@@ -422,7 +422,7 @@ flowchart LR
 | [stats](modules/design-stats.md) | 已实现 |
 | [observe](modules/design-observe.md) | 已实现（#420、#468 的 #469 至 #471；默认关闭，OpenAPI fragment 延后 phase 4） |
 | [train](modules/design-train.md) | 已实现（`train.enabled=true` 时装配） |
-| [github](modules/design-github.md) | 已实现（共享 REST 客户端，供 train 使用） |
+| [github](modules/design-github.md) | 已实现（`internal/external/github` 共享客户端，external 与 train 共用） |
 | [reconcile](modules/design-reconcile.md) | 已实现 |
 | [notify](modules/design-notify.md) | 已实现 |
 | [telemetry](modules/design-telemetry.md) | 已实现 |

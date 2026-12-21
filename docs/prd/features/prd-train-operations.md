@@ -74,7 +74,7 @@
 
 服务必须能从 GitHub 读取 required checks、runner 状态，并能重跑失败的 job；共享 GitHub 客户端只在 train 的检查请求、落地和清理中写入 GitHub。
 
-- **验收**：服务能按项目声明判定检查，能发现可用的 self-hosted runner 并按标签汇总容量，能重跑失败 job；共享 GitHub REST 客户端位于 `internal/external/github/rest`，由 external 提供并只由 train 使用，写入仅限创建/关闭 check request、更新 target ref 与删除合并段分支，其他模块仍只读。GitHub 写入遇到限流保留 `Retry-After`，结果未知的动作不自动重发而是按意图对账；未启用 train 时服务保持对 GitHub 只读，不启用任何 train 写入操作。
+- **验收**：服务能按项目声明判定检查，能发现可用的 self-hosted runner 并按标签汇总容量，能重跑失败 job；共享 GitHub 客户端位于 `internal/external/github`，由 external 提供，external 与 train 共用同一实现，写入仅限创建/关闭 check request、更新 target ref 与删除合并段分支，其他模块仍只读。GitHub 写入遇到限流保留 `Retry-After`，结果未知的动作不自动重发而是按意图对账；未启用 train 时服务保持对 GitHub 只读，不启用任何 train 写入操作。
 - **状态**：已实现
 - **端到端测试**：`internal/testkit/l1/train/github_faults_test.go` `TestGitHubFaultsRequiredChecksRunnersAndRerun`、`internal/testkit/l1/train/github_faults_test.go` `TestGitHubFaults429RateLimitRecoversToFailure`、`internal/testkit/l1/train/github_faults_test.go` `TestGitHubFaultsActionRetryBackoffWindows`、`internal/testkit/l1/train/github_faults_test.go` `TestGitHubFaults5xxRetainsAndResumes`、`internal/testkit/l1/train/github_faults_test.go` `TestGitHubFaultsTimeoutRetainsAndResumes`、`internal/testkit/l1/train/github_faults_test.go` `TestGitHubUnreachableMatrix`、`internal/testkit/l2/train/resources_test.go` `TestResourcesSelfHostedCapacity`、`internal/testkit/l2/train/performance_timeout_test.go` `TestPerformancePollInterval`、`internal/testkit/l2/train/status_availability_test.go` `TestCallerActionsWhileGitHubIsSlow`
 
@@ -160,7 +160,7 @@ devflow 既有的运行与恢复需求编号保持不变；本表只把参考基
 - 命令行：`devflow serve --config` 前台运行、`devflow migrate --config` 离线迁移、`devflow project add <路径>` 登记项目、`devflow stats` / `stats origins` 和 `devflow version`；不提供 `setup` 或守护进程安装命令，不生成 launchd systemd 配置。
 - 配置：顶层 `host.*`、`external.*`、`reconcile.*`、`notify.*`、`telemetry.*`、`observe.*`、`train.*`、`observability.*`、`http.listeners.main.*`、`log.*`；`train` 与 `observe` 键在模块关闭时也校验。`train` 配置见 [target 管理](prd-targets.md) 与 [观测与报告](prd-observability.md)，GitHub 坐标来自项目登记，API 地址来自 `external.github-api`，凭据懒加载。
 - HTTP 与 MCP：服务唯一的 HTTP 监听提供 `api`、`ops`、`otel` 和 `dashboard` 端点；train 路由在 `api` 的 `/api/v1/trains`，MCP 服务 `devflow` 在 `/mcp`；observe 路由在 `/api/v1/observe`，只读且不导出 MCP。`train.watch` 只提供 HTTP SSE；`train.event` 提供 MCP events 订阅。
-- GitHub：共享 GitHub REST 客户端由 external 提供并供 train 使用，读取 checks、required checks、workflow run、job、日志、runner 与仓库信息，写入仅限检查请求、落地 ref 更新与清理；凭据通过 `gh auth token --hostname github.com` 懒加载，去掉环境中的 `GH_TOKEN`/`GITHUB_TOKEN` 后只使用本机登录。
+- GitHub：共享 GitHub 客户端位于 `internal/external/github`，由 external 提供，external 与 train 共用同一实现；读取 checks、required checks、workflow run、job、日志、runner 与仓库信息，写入仅限检查请求、落地 ref 更新与清理；凭据通过 `gh auth token --hostname github.com` 懒加载，去掉环境中的 `GH_TOKEN`/`GITHUB_TOKEN` 后只使用本机登录。
 - 错误：统一使用 `internal/apperr.Error`、最终 29-code 目录和唯一 `urn:devflow:<code>` 前缀；`github.Error` 只在 train 边界映射，`external` 读取失败映射为 `external-unavailable` 或 `invalid-argument`；不返回旧错误类型或旧前缀。
 
 ## 约束

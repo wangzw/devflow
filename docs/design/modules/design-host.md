@@ -62,7 +62,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 | `host.data-dir` | `~/.local/share/devflow` | 数据目录，必须在本机的文件系统上 |
 | `host.backup-keep` | `5` | 迁移安全快照保留的最新份数，必须至少为 `1` |
 | `external.poll-interval` | `1m` | 观察外部系统的间隔 |
-| `external.github-api` | `https://api.github.com` | GitHub API 的地址 |
+| `external.github-api` | `https://api.github.com` | GitHub API 的地址；只接受 `https://api.github.com`（可带路径前缀）和本机回环地址（`127.0.0.0/8`、`::1`、`localhost`）的 http 或 https 地址，不支持企业版 GitHub，也不能包含用户信息、查询或片段 |
 | `reconcile.rules` | 没有，必须给出 | 规则文件的路径，文件必须存在（REQ-operations-013） |
 | `reconcile.interval` | `1m` | 核对的间隔，也用来得出服务没有运行的时段，见 [reconcile](design-reconcile.md#一次核对) |
 | `reconcile.grace` | `20m` | 宽限时间，要留够清理的时间，见下文 |

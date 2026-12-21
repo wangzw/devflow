@@ -110,7 +110,7 @@
 ## 外部接口需求
 
 - `train.status`、`train.events`、`train.retry`、`train.accept`、`train.cancel` 通过 `/api/v1/trains` 与 `devflow` MCP 工具提供；项目由可选 `project` 解析，HTTP 无会话时必须显式提供。
-- 共享 GitHub REST 客户端位于 `internal/external/github/rest`，由 train 使用；它只在启用 train 时用于检查请求、落地和清理的写入，读取 required checks、runner、workflow run、job 与日志。
+- 共享 GitHub 客户端位于 `internal/external/github`，由 external 提供，external 与 train 共用同一实现；它只在启用 train 时用于检查请求、落地和清理的写入，读取 required checks、runner、workflow run、job 与日志。
 - GitHub 客户端内部的 `github.Error` 在 train 边界映射为共享 `apperr.Error`：`Auth` 映射为 `auth-error`（502），`RateLimited` 映射为 `rate-limited`（503，保留 `Retry-After`），`BranchProtected` 映射为 `branch-protected`（409），`NotFound` 映射为 `not-found`（404），`Conflict` 映射为 `conflict`（409），其余映射为 `github-error`（502）。上下文取消和超时保留为 `timeout`/`stopping` 等最终目录错误，不出现旧错误类型或别名。
 
 ## 约束

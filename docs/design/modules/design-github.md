@@ -1,6 +1,6 @@
 # 共享 GitHub 客户端（github）
 
-共享 GitHub 客户端位于 `internal/external/github/rest`，由 [external](design-external.md) 提供、供 `train` 使用，是 train 访问 GitHub API 的唯一通道。它不承载独立的 speed 模块，也不维护任何 train 状态。它拥有与 GitHub 的 HTTP 交互、认证头、条件缓存、分页、限流等待、错误分类，以及创建 check request、更新 target 分支 ref、重跑失败 job 与关闭 check request 等写入；它不拥有合并列车状态、失败动作、rebase 或 CI 执行；`external` 也不保存 train 的目标队列、合并段或清理状态。心智模型是：所有调用经过同一条请求管线，读写结果归入一组封闭的错误类型，train 只看到 Go 类型与错误，不看到 HTTP。合并段、下一基点、落地、失败动作、断枝与作废按[术语表](../../glossary.md)的定义使用。
+共享 GitHub 客户端位于 `internal/external/github`（包 `github`），由 [external](design-external.md) 提供，是 `external` 与 `train` 共用的唯一 GitHub 客户端实现，也是 `train` 访问 GitHub API 的唯一通道。它不承载独立的 speed 模块，也不维护任何 train 状态。它拥有与 GitHub 的 HTTP 交互、认证头、条件缓存、分页、限流等待、错误分类，以及创建 check request、更新 target 分支 ref、重跑失败 job 与关闭 check request 等写入；它不拥有合并列车状态、失败动作、rebase 或 CI 执行；`external` 也不保存 train 的目标队列、合并段或清理状态。心智模型是：所有调用经过同一条请求管线，读写结果归入一组封闭的错误类型，train 只看到 Go 类型与错误，不看到 HTTP。合并段、下一基点、落地、失败动作、断枝与作废按[术语表](../../glossary.md)的定义使用。
 
 阅读顺序：开头的模块定位、核心概念、职责与外部接口契约给出边界与调用约定；依赖、UML 图、核心数据结构、核心算法与流程是实现依据；错误与失败语义、并发与事务边界留作最后自检。走查给出一次轮询在 ETag 缓存、限流门与 train 状态之间的变化。
 
@@ -12,9 +12,9 @@
 
 ## 共享边界
 
-共享客户端的读写能力只对 `train` 开放：写操作仅在 `train.enabled: true` 且 `train` 模块装配后使用，用于检查请求、落地时更新目标引用以及清理分支和检查请求。`external` 的只读观察客户端不经过本客户端，`external` 只读 GitHub 和 git 并保存外部快照与变化，不保存 train 的队列、合并段、检查或落地状态。未启用 `train` 时，服务没有任何 GitHub 写操作。客户端自身不保存任何项目状态；请求预算、ETag 缓存、限流门与凭据缓存只在进程内存在，重启后重建。
+共享客户端的读写能力只对 `train` 开放：写操作仅在 `train.enabled: true` 且 `train` 模块装配后使用，用于检查请求、落地时更新目标引用以及清理分支和检查请求。`external` 的只读观察与 `train` 使用同一包：`external` 通过 `Core` 在 `ExternalReadPolicy` 下只读观察，`train` 通过 `Factory` 和各 target 的 `Client` 视图在 `TrainPolicy` 下读写；`external` 只读 GitHub 和 git 并保存外部快照与变化，不保存 train 的队列、合并段、检查或落地状态。未启用 `train` 时，服务没有任何 GitHub 写操作。客户端自身不保存任何项目状态；请求预算、ETag 缓存、限流门与凭据缓存只在进程内存在，重启后重建。
 
-凭据从本机 GitHub CLI 懒加载：使用 `gh auth token --hostname github.com`，首次真正发送请求前不运行 `gh`；不读取 `GH_TOKEN`、`GITHUB_TOKEN` 或配置里的 token，也不从其他状态目录导入状态或配置。项目坐标取自登记项目的 `owner/repo`，GitHub API 地址取自 `external.github-api`。
+凭据从本机 GitHub CLI 懒加载：使用 `gh auth token --hostname github.com`，首次真正发送请求前不运行 `gh`；不读取 `GH_TOKEN`、`GITHUB_TOKEN` 或配置里的 token，也不从其他状态目录导入状态或配置。项目坐标取自登记项目的 `owner/repo`，GitHub API 地址取自 `external.github-api`，只接受 `https://api.github.com`（可带路径前缀）和本机回环地址的 http 或 https 地址，不支持 GitHub Enterprise。
 
 ## 职责
 
@@ -170,10 +170,10 @@ func KindOf(err error) (Kind, bool)
 | `net/http` | HTTP 客户端、连接池与超时 | 不直接监听；传输可注入以便测试 |
 | `encoding/json`、`net/url`、`io`、`time`、`sync`、`context`、`errors` | 解码、URL、读取、时间、并发与错误包装 | 仅标准库，不引入第三方限流库 |
 | GitHub REST API（[REF-github-rest](../../references.md)） | 分支、check-run、commit status、workflow run、job、分支保护、ruleset、runner、pull request 与 ref 读写 | API 版本固定为 `2022-11-28`；模块不访问 GraphQL |
-| train 注入的 `Config` | 仓库坐标、base URL、凭据来源、预算与超时 | 客户端不读环境变量或配置文件；凭据由 `Credentials` 懒加载 `gh auth token --hostname github.com` |
+| 调用方传入的 `Config` / `CoreConfig` | 仓库坐标、base URL、凭据来源、准入策略、预算与超时 | 客户端不读环境变量或配置文件；凭据由 `Credentials` 懒加载 `gh auth token --hostname github.com`；`external` 使用 `ExternalReadPolicy`，`train` 使用默认的 `TrainPolicy` |
 | train 传入的指标记录接口 | 记录每次 GitHub REST 请求的耗时与结果 | 不含限流门等待；记录器缺席时跳过记录 |
 
-token 的最小权限由部署配置保证；模块不校验 scope，权限不足在请求时表现为 `auth`（REQ-train-operations-009）。读取提交上的 commit status 需要 Commit statuses 读；读取分支保护与 ruleset 需要 Administration 读，自动发现 self-hosted runner 也需要它；缺少这些权限时 `CommitStatuses`、`RequiredChecks` 或 `Runners` 返回 `auth`，由部署修复。依赖方向符合[架构](../architecture.md)的不变量：train 依赖 github，github 不导入 train 或 speed 的业务包，只依赖标准库与 GitHub REST。github 是依赖图的叶子。
+token 的最小权限由部署配置保证；模块不校验 scope，权限不足在请求时表现为 `auth`（REQ-train-operations-009）。读取提交上的 commit status 需要 Commit statuses 读；读取分支保护与 ruleset 需要 Administration 读，自动发现 self-hosted runner 也需要它；缺少这些权限时 `CommitStatuses`、`RequiredChecks` 或 `Runners` 返回 `auth`，由部署修复。依赖方向符合[架构](../architecture.md)的不变量：`external` 与 `train` 依赖 github，github 不导入 `external`、`train` 或 speed 的业务包，只依赖标准库、`internal/clock` 与共享 `internal/metrics`。github 在业务模块依赖图中是叶子。
 
 ## UML 图
 
@@ -247,7 +247,7 @@ stateDiagram-v2
 | `Owner` | string | 必填 | 仓库所有者；取自登记项目的 `owner/repo` 全名 |
 | `Repo` | string | 必填 | 仓库名；取自登记项目的 `owner/repo` 全名 |
 | `BaseURL` | string | `https://api.github.com` | REST 根地址；取自 `external.github-api`，sandbox 测试可指向 fake |
-| `Credentials` / `TokenSource` | 凭据来源 | 二选一或由测试注入 | 缺省使用 `rest.NewCredentials` 懒加载 `gh auth token --hostname github.com`；token 附加为 `Authorization: Bearer`，不出现在日志、错误或缓存键 |
+| `Credentials` / `TokenSource` | 凭据来源 | 二选一或由测试注入 | 缺省使用 `github.NewCredentials` 懒加载 `gh auth token --hostname github.com`；token 附加为 `Authorization: Bearer`，不出现在日志、错误或缓存键原文中（缓存键只含 token 的 SHA-256 摘要） |
 | `TokenSource` | `TokenSource` | 包装固定 token | 支持轮换；每次请求取当前值 |
 | `APIVersion` | string | `2022-11-28` | 附加为 `X-GitHub-Api-Version` |
 | `UserAgent` | string | `devflow` | 附加为 `User-Agent`；GitHub 要求该头存在 |
@@ -258,6 +258,7 @@ stateDiagram-v2
 | `BackoffMax` | `time.Duration` | 20s | 5xx 与网络错误的退避上限；train 注入为 `min(poll_interval, 20s)` |
 | `Budget` | `Budget` | 见并发与事务边界 | 全局窗口速率、保留量与每 tick 上限 |
 | `ETagCapacity` | int | 512 | 缓存条目上限，超出按最近最少使用淘汰 |
+| `ETagMaxBytes` | int64 | 64 MiB | 缓存响应体总字节上限，超出按最近最少使用淘汰 |
 
 每个请求固定带 `Accept: application/vnd.github+json`、`Authorization: Bearer <token>`、`X-GitHub-Api-Version` 与 `User-Agent`；token 不进入日志与缓存键。
 
@@ -286,7 +287,7 @@ stateDiagram-v2
 
 ### ETag 缓存
 
-缓存只存 GET 的 200 响应，键为方法、路径、规范化查询串与 token 作用域哈希。条目保存 `ETag`、`Link`、原始 body 与最近使用时间；命中时发送 `If-None-Match`，304 复用 body 与 `Link` 并刷新最近使用时间，不覆盖条目，因此首面 304 时仍能按 `Link` 续页。返回给 train 的结果由缓存或新响应按过滤条件投影，过滤条件不在缓存键里的部分不改写原始 body。404 删除对应条目；其他 4xx 与 5xx 不写入。缓存是进程内内存，重启后为空，不持久化；容量按最近最少使用淘汰。
+缓存只存 GET 的 200 响应，键为 GET 方法、含 BaseURL 路径前缀的绝对路径、按字典序排列的规范化查询串与 token 的 SHA-256 摘要。条目保存 `ETag`、`Link`、原始 body 与最近使用时间；命中时发送 `If-None-Match`，304 复用 body 与 `Link` 并刷新最近使用时间，不覆盖条目，因此首面 304 时仍能按 `Link` 续页。返回给调用方的结果由缓存或新响应按过滤条件投影，过滤条件不在缓存键里的部分不改写原始 body。404 删除对应条目；其他 4xx 与 5xx 不写入。缓存是进程内内存，重启后为空，不持久化；默认最多 512 条、64 MiB 响应体，超出按最近最少使用淘汰；凭据变化切换 token 作用域而不清空缓存。
 
 ### 限流门状态
 
@@ -352,7 +353,7 @@ commit status 只对未绑定 app 的 required check 生效：context 相同且 
 
 ### 条件请求与缓存
 
-1. 条件请求只对 GET 启用。键由方法、路径、按字典序排列的查询串与 token 作用域哈希拼成。
+1. 条件请求只对 GET 启用。键由 GET 方法、含 BaseURL 路径前缀的绝对路径、按字典序排列的查询串与 token 的 SHA-256 摘要拼成。
 2. 命中条目时附加 `If-None-Match: <ETag>`。
 3. 304 时复用缓存 body，刷新最近使用时间，仍读取并更新限流门；主配额不因 304 减少。
 4. 200 时以响应的 `ETag`、`Link` 与 body 替换条目；响应无 `ETag` 时不缓存。
@@ -385,7 +386,7 @@ commit status 只对未绑定 app 的 required check 生效：context 相同且 
 5. 一次读取调用最多尝试 3 次；3 次后返回 `github-error`。train 的下一 tick 会再次尝试。
 6. 门等待受 ctx 约束；ctx 在等待中取消时返回上下文取消错误，不返回 `rate-limited`；服务自己的时限在等待限流窗口时到达 ctx 截止时间返回 `rate-limited`，`RetryAfter` 为到窗口打开的剩余时间（不足 1 秒取 1 秒），`ResetAt` 在主限流时为重置时间、只有二级限流时为零值；调用方自己的截止时间、等待退避和请求进行中到达 ctx 截止时间归 `github-error`。
 
-每次 REST 请求在门放行后开始计时，到响应体读完结束，记录到 devflow 共享的进程内直方图 `devflow_github_request_duration_seconds`，统一带 `project`（`owner/repo`）标签：`method` 为发起请求的 Client 方法名，`outcome` 为 `ok`、`error` 或 `not_declared`：2xx 与 304 记 `ok`，其他结果记 `error`，仅 `RequiredChecks` 读取分支保护或 ruleset 时被视为该来源未声明的 404 与套餐不可用 403 记 `not_declared`。分页的每一页各记一次；限流门与退避等待不计入。
+每次 REST 请求在门放行后开始计时，到响应体读完结束，记录到 devflow 共享的进程内直方图 `devflow_github_request_duration_seconds`；客户端样本带 `method` 与 `outcome`，由 train 的项目记录器包装补上 `project`（`owner/repo`）标签：`method` 为发起请求的 Client 方法名，`outcome` 为 `ok`、`error` 或 `not_declared`：2xx 与 304 记 `ok`，其他结果记 `error`，仅 `RequiredChecks` 读取分支保护或 ruleset 时被视为该来源未声明的 404 与套餐不可用 403 记 `not_declared`。分页的每一页各记一次；限流门与退避等待不计入。
 
 ### 重定向策略
 
@@ -416,13 +417,13 @@ commit status 只对未绑定 app 的 required check 生效：context 相同且 
 
 ### 复杂度
 
-条件请求的缓存查找与更新平均为常数时间，内存上限 512 条；一次列表读取的请求数与页数成正比，页数上限 50，结果拼接与条目数成正比；限流门每个响应常数时间更新，等待由定时器与 ctx 控制；令牌桶每次请求常数时间。
+条件请求的缓存查找与更新平均为常数时间，内存上限默认为 512 条、64 MiB 响应体；一次列表读取的请求数与页数成正比，页数上限 50，结果拼接与条目数成正比；限流门每个响应常数时间更新，等待由定时器与 ctx 控制；令牌桶每次请求常数时间。
 
 ## 错误与失败语义
 
-共享客户端内部的错误类型保持为 `rest.Error`（`github.Error`），不引入 `internal/apperr`。错误种类封闭为 `Auth`、`NotFound`、`Conflict`、`BranchProtected`、`RateLimited` 与 `GitHub`；`KindOf` 从错误链中取种类。进入 `train` 边界时统一映射为 `*apperr.Error`（`urn:devflow:<code>`），其中 `Auth` 映射到 `auth-error`，`RateLimited` 映射到 `rate-limited` 并保留 `Retry-After`，`BranchProtected` 映射到 `branch-protected`，`NotFound` 映射到 `not-found`，`Conflict` 映射到 `conflict`，其余映射到 `github-error`。上下文取消或截止时间错误按 `errors.Is` 保留，作为推送结果未知或调用方结束处理，不归为 `Auth`，也不产生旧前缀或兼容别名。
+共享客户端内部的错误类型是 `github.Error`，不引入 `internal/apperr`。错误种类封闭为 `Auth`、`NotFound`、`Conflict`、`BranchProtected`、`RateLimited` 与 `GitHub`；`KindOf` 从错误链中取种类。进入 `train` 边界时统一映射为 `*apperr.Error`（`urn:devflow:<code>`），其中 `Auth` 映射到 `auth-error`，`RateLimited` 映射到 `rate-limited` 并保留 `Retry-After`，`BranchProtected` 映射到 `branch-protected`，`NotFound` 映射到 `not-found`，`Conflict` 映射到 `conflict`，其余映射到 `github-error`；`external` 边界把 GitHub 读取失败映射为 `external-unavailable`（确定的调用输入错误映射为 `invalid-argument`），凭据获取失败映射为 `auth-error`。上下文取消或截止时间错误按 `errors.Is` 保留，作为推送结果未知或调用方结束处理，不归为 `Auth`，也不产生旧前缀或兼容别名。
 
-共享客户端不引入参考实现自带的独立 metrics 包；请求耗时统一记录到 devflow 的共享 `internal/metrics`，指标名为 `devflow_github_request_duration_seconds`，标签包含 `project`、`method`、`outcome`，与统一指标目录一致。
+共享客户端不引入参考实现自带的独立 metrics 包；请求耗时统一记录到 devflow 的共享 `internal/metrics`，指标名为 `devflow_github_request_duration_seconds`，客户端样本带 `method`、`outcome`，train 的项目记录器包装补上 `project`，与统一指标目录一致。
 
 | 错误类型 | 触发 | train 侧行为 | 自动重试 |
 |---|---|---|---|
@@ -469,7 +470,7 @@ commit status 只对未绑定 app 的 required check 生效：context 相同且 
 
 ## 扩展点
 
-- `Config.BaseURL` 缺省为 `https://api.github.com`，`external.github-api` 只接受该地址和本机回环地址（`127.0.0.0/8`、`::1`、`localhost`）的 http 或 https 地址，不支持 GitHub Enterprise；路径与头保持不变。
+- `Config.BaseURL` 缺省为 `https://api.github.com`，`external.github-api` 只接受 `https://api.github.com`（可带路径前缀）和本机回环地址（`127.0.0.0/8`、`::1`、`localhost`）的 http 或 https 地址，不支持 GitHub Enterprise；不能包含用户信息、查询或片段，端口必须是 1 到 65535；路径与头保持不变。
 - `Config.HTTPClient` 注入测试传输，用于构造 304、限流、5xx 与保护响应；不改变生产连接池参数。
 - `Config.TokenSource` 支持 token 轮换；缓存键包含 token 作用域哈希，轮换后键随之变化，旧条目按最近最少使用淘汰。
 - `Config.Now` 注入时钟，用于退避、重置与缓存时间的确定性测试。
@@ -478,17 +479,17 @@ commit status 只对未绑定 app 的 required check 生效：context 相同且 
 
 | 能力 | 状态 | 代码 |
 |---|---|---|
-| 读取 target 分支 head | 已实现 | `internal/external/github/rest/read_checks.go` `BranchHead` |
-| 比较两个提交的祖先关系 | 已实现 | `internal/external/github/rest/read_compare.go` `CompareCommits` |
-| 读取 check-run 与 commit status | 已实现 | `internal/external/github/rest/read_checks.go` `CheckRuns`、`internal/external/github/rest/read_checks.go` `CommitStatuses` |
-| 读取 workflow run 与 job | 已实现 | `internal/external/github/rest/read_runs.go` `WorkflowRuns`、`internal/external/github/rest/read_runs.go` `WorkflowRun`、`internal/external/github/rest/read_runs.go` `WorkflowRunAttempt`、`internal/external/github/rest/read_runs.go` `RunJobs` |
-| 读取 required checks | 已实现 | `internal/external/github/rest/read_meta.go` `RequiredChecks`、`internal/external/github/rest/filter.go` `mergeRequiredChecks` |
-| 读取 self-hosted runner 状态 | 已实现 | `internal/external/github/rest/read_meta.go` `Runners`、`internal/external/github/rest/filter.go` `summarizeRunners` |
-| 创建与关闭 check request | 已实现 | `internal/external/github/rest/write_checks.go` `EnsureCheckRequest`、`internal/external/github/rest/write_checks.go` `CloseCheckRequest` |
-| 更新 target 分支 ref | 已实现 | `internal/external/github/rest/write_refs.go` `UpdateRef` |
-| 重跑失败 job | 已实现 | `internal/external/github/rest/write_refs.go` `RerunFailedJobs` |
-| 条件请求、分页与 ETag 缓存 | 已实现 | `internal/external/github/rest/cache.go` `etagCache`、`internal/external/github/rest/pagination.go` `parseNextLink`、`internal/external/github/rest/pipeline.go` `getPage` |
-| 限流、退避与请求预算 | 已实现 | `internal/external/github/rest/limiter.go` `gate`、`internal/external/github/rest/backoff.go` `fullJitter`、`internal/external/github/rest/budget.go` `Budget` |
-| 错误分类 | 已实现 | `internal/external/github/rest/errors.go` `classifyHTTP`、`internal/external/github/rest/errors.go` `KindOf`、`internal/external/github/rest/types.go` `Kind` |
-| 删除分支与取消运行 | 已实现 | `internal/external/github/rest/`；写操作的幂等与未知结果由 `MayHaveSucceeded` 表达 |
-| 重定向策略与响应体上限 | 已实现 | `internal/external/github/rest/`；读同源、JobLog 跨源去认证、写拒绝重定向；单响应 64 MiB、最多 10 次重定向 |
+| 读取 target 分支 head | 已实现 | `internal/external/github/read_checks.go` `BranchHead` |
+| 比较两个提交的祖先关系 | 已实现 | `internal/external/github/read_compare.go` `CompareCommits` |
+| 读取 check-run 与 commit status | 已实现 | `internal/external/github/read_checks.go` `CheckRuns`、`internal/external/github/read_checks.go` `CommitStatuses` |
+| 读取 workflow run 与 job | 已实现 | `internal/external/github/read_runs.go` `WorkflowRuns`、`internal/external/github/read_runs.go` `WorkflowRun`、`internal/external/github/read_runs.go` `WorkflowRunAttempt`、`internal/external/github/read_runs.go` `RunJobs` |
+| 读取 required checks | 已实现 | `internal/external/github/read_meta.go` `RequiredChecks`、`internal/external/github/filter.go` `mergeRequiredChecks` |
+| 读取 self-hosted runner 状态 | 已实现 | `internal/external/github/read_meta.go` `Runners`、`internal/external/github/filter.go` `summarizeRunners` |
+| 创建与关闭 check request | 已实现 | `internal/external/github/write_checks.go` `EnsureCheckRequest`、`internal/external/github/write_checks.go` `CloseCheckRequest` |
+| 更新 target 分支 ref | 已实现 | `internal/external/github/write_refs.go` `UpdateRef` |
+| 重跑失败 job | 已实现 | `internal/external/github/write_refs.go` `RerunFailedJobs` |
+| 条件请求、分页与 ETag 缓存 | 已实现 | `internal/external/github/cache.go` `etagCache`、`internal/external/github/pagination.go` `parseNextLink`、`internal/external/github/pipeline.go` `getPage` |
+| 限流、退避与请求预算 | 已实现 | `internal/external/github/admission.go` `admission`、`internal/external/github/backoff.go` `fullJitter`、`internal/external/github/budget.go` `Budget` |
+| 错误分类 | 已实现 | `internal/external/github/errors.go` `classifyHTTP`、`internal/external/github/errors.go` `KindOf`、`internal/external/github/types.go` `Kind` |
+| 删除分支与取消运行 | 已实现 | `internal/external/github/`；`external` 与 `train` 共用该包，写操作的幂等与未知结果由 `MayHaveSucceeded` 表达 |
+| 重定向策略与响应体上限 | 已实现 | `internal/external/github/`；读同源、JobLog 跨源去认证、写拒绝重定向；单响应 64 MiB、最多 10 次重定向 |
