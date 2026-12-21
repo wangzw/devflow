@@ -3,11 +3,19 @@ package rest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+)
+
+const (
+	externalMinWait      = time.Minute
+	externalMaxWait      = time.Hour
+	externalMaxPause     = 65 * time.Minute
+	externalRejectWindow = 10 * time.Minute
 )
 
 // admission is the single concurrency-safe admission state machine shared by
@@ -55,6 +63,24 @@ type admission struct {
 	probeWaiter    *waiter
 	jitter         func(time.Duration) time.Duration
 
+	// ExternalRead pause and low-quota state. It is kept separate from the
+	// Train bucket and rate-limit windows so both policies share one lock and
+	// credential reset.
+	pauseEpoch     int
+	pauseStart     time.Time
+	pauseUntil     time.Time
+	pauseNextWait  time.Duration
+	pauseTurnWaits map[int]time.Duration
+	lowActive      bool
+	lowSince       time.Time
+	lowUntil       time.Time
+
+	// ExternalRead rejected-credential state.
+	rejectedToken         string
+	rejectedAt            time.Time
+	credentialProbeSeq    uint64
+	activeCredentialProbe uint64
+
 	waiters []*waiter
 	nextSeq uint64
 	notify  chan struct{}
@@ -91,6 +117,7 @@ func newAdmission(b Budget, now func() time.Time, after func(time.Duration) <-ch
 		lastRefill:          now(),
 		backoffMax:          backoffMax,
 		jitter:              fullJitter,
+		pauseTurnWaits:      make(map[int]time.Duration),
 		notify:              make(chan struct{}),
 	}
 }
@@ -98,28 +125,6 @@ func newAdmission(b Budget, now func() time.Time, after func(time.Duration) <-ch
 // newGate preserves the constructor name used by the current request pipeline.
 func newGate(b Budget, now func() time.Time, after func(time.Duration) <-chan time.Time) *gate {
 	return newAdmission(b, now, after)
-}
-
-// resetCredentialState clears quota, pause, low-quota, backoff and probe state
-// observed for the previous credential, restores the configured budget, and
-// wakes waiters blocked on the cleared windows.
-func (g *admission) resetCredentialState() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	now := g.now()
-	g.limit = g.baseLimit
-	g.reserve = g.baseReserve
-	g.refillPerSecond = g.baseRefillPerSecond
-	g.tokens = float64(g.limit)
-	g.remaining = g.limit
-	g.lastRefill = now
-	g.resetAt = time.Time{}
-	g.resetPending = false
-	g.resource = ""
-	g.secondaryUntil = time.Time{}
-	g.clearBackoffLocked()
-	g.broadcastLocked()
-	g.pumpLocked(now)
 }
 
 type waiter struct {
@@ -628,6 +633,316 @@ func (g *admission) isBlockedLocked(now time.Time) bool {
 		return true
 	}
 	return g.probeInFlight
+}
+
+// resetCredentialState clears quota, pause, low-quota, rejected-credential,
+// backoff, and probe state kept for the previous credential, restores the
+// configured budget, and wakes waiters blocked on the cleared windows.
+func (g *admission) resetCredentialState() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	g.limit = g.baseLimit
+	g.reserve = g.baseReserve
+	g.refillPerSecond = g.baseRefillPerSecond
+	g.tokens = float64(g.limit)
+	g.remaining = g.limit
+	g.lastRefill = now
+	g.resetAt = time.Time{}
+	g.resetPending = false
+	g.resource = ""
+	g.secondaryUntil = time.Time{}
+	g.clearBackoffLocked()
+	g.resetExternalLocked()
+	g.broadcastLocked()
+	g.pumpLocked(now)
+}
+
+func (g *admission) resetExternalLocked() {
+	g.pauseEpoch++
+	g.clearExternalPauseLocked()
+	g.pauseNextWait = 0
+	g.pauseTurnWaits = make(map[int]time.Duration)
+	g.lowActive = false
+	g.lowSince = time.Time{}
+	g.lowUntil = time.Time{}
+	g.rejectedToken = ""
+	g.rejectedAt = time.Time{}
+	g.activeCredentialProbe = 0
+}
+
+type externalRateLimit struct {
+	until   time.Time
+	status  int
+	message string
+}
+
+func (e *externalRateLimit) Error() string {
+	local := e.until.In(time.Local).Format(time.RFC3339)
+	switch {
+	case e.status != 0 && e.message != "":
+		return fmt.Sprintf("GitHub rate limited (HTTP %d): %s, expected to recover at %s", e.status, e.message, local)
+	case e.message != "":
+		return fmt.Sprintf("GitHub rate limited: %s, expected to recover at %s", e.message, local)
+	case e.status != 0:
+		return fmt.Sprintf("GitHub rate limited (HTTP %d), expected to recover at %s", e.status, local)
+	default:
+		return fmt.Sprintf("GitHub rate limited, expected to recover at %s", local)
+	}
+}
+
+// beginExternal returns the ExternalRead pause epoch or fails fast while a
+// pause is active. An expired pause or a clock moved before its start clears
+// the pause and advances the epoch so the next request can probe.
+func (g *admission) beginExternal() (int, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	if until, paused := g.externalPauseLocked(now); paused {
+		return 0, &externalRateLimit{until: until}
+	}
+	if g.pauseUntil.After(now) {
+		g.clearExternalPauseLocked()
+		g.pauseEpoch++
+	}
+	return g.pauseEpoch, nil
+}
+
+// observeExternalResponse applies an ExternalRead response to pause and
+// low-quota state and returns the rate-limit window when the response is
+// classified as limited. A 401 leaves pause and low-quota state unchanged.
+func (g *admission) observeExternalResponse(turn, status int, header http.Header, message string) *externalRateLimit {
+	if status == http.StatusUnauthorized {
+		return nil
+	}
+	retryAfter, hasRetryAfter := limiterHeaderValue(header, "Retry-After")
+	remaining, hasRemaining := intHeader(header, "X-RateLimit-Remaining")
+	limit, hasLimit := intHeader(header, "X-RateLimit-Limit")
+	resetSec, hasReset := intHeader(header, "X-RateLimit-Reset")
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	if hasRemaining && hasLimit && hasReset && limit > 0 {
+		resetAt := time.Unix(resetSec, 0).UTC()
+		below := externalBelowThreshold(remaining, limit)
+		if below {
+			if !g.lowActive || !g.lowUntil.Equal(resetAt) {
+				g.lowSince = now
+			}
+		} else {
+			g.lowSince = time.Time{}
+		}
+		g.lowUntil = resetAt
+		g.lowActive = below
+	}
+	limited := status == http.StatusTooManyRequests ||
+		(status == http.StatusForbidden &&
+			((hasRemaining && remaining == 0) || hasRetryAfter || externalMessageRateLimit(message)))
+	if externalSuccess(status) && turn == g.pauseEpoch {
+		g.pauseNextWait = 0
+		g.clearExternalPauseLocked()
+	}
+	if !limited && (!hasRemaining || remaining != 0) {
+		return nil
+	}
+	explicit, hasExplicit := externalExplicitUntil(retryAfter, hasRetryAfter, remaining, hasRemaining, resetSec, hasReset, now)
+	until := g.applyExternalPauseLocked(turn, explicit, hasExplicit, now)
+	if limited {
+		return &externalRateLimit{until: until, status: status, message: message}
+	}
+	return nil
+}
+
+func (g *admission) externalPause() (time.Time, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.externalPauseLocked(g.now())
+}
+
+func (g *admission) externalPauseLocked(now time.Time) (time.Time, bool) {
+	if !g.pauseUntil.After(now) || now.Before(g.pauseStart) {
+		return time.Time{}, false
+	}
+	return g.pauseUntil, true
+}
+
+func (g *admission) clearExternalPauseLocked() {
+	g.pauseStart = time.Time{}
+	g.pauseUntil = time.Time{}
+}
+
+func (g *admission) applyExternalPauseLocked(turn int, explicit time.Time, hasExplicit bool, now time.Time) time.Time {
+	if hasExplicit {
+		return g.startExternalPauseLocked(explicit, now)
+	}
+	wait, ok := g.pauseTurnWaits[turn]
+	if !ok {
+		wait = g.pauseNextWait
+		if wait <= 0 {
+			wait = externalMinWait
+		}
+		if g.pauseTurnWaits == nil {
+			g.pauseTurnWaits = make(map[int]time.Duration)
+		}
+		g.pauseTurnWaits[turn] = wait
+		g.pauseNextWait = wait * 2
+		if g.pauseNextWait > externalMaxWait {
+			g.pauseNextWait = externalMaxWait
+		}
+	}
+	return g.startExternalPauseLocked(now.Add(wait).UTC(), now)
+}
+
+func (g *admission) startExternalPauseLocked(until, now time.Time) time.Time {
+	if g.pauseUntil.After(now) && !now.Before(g.pauseStart) {
+		limit := g.pauseStart.Add(externalMaxPause)
+		if until.After(limit) {
+			until = limit
+		}
+		if until.After(g.pauseUntil) {
+			g.pauseUntil = until
+		}
+		return g.pauseUntil
+	}
+	g.pauseEpoch++
+	g.pauseStart = now
+	limit := now.Add(externalMaxPause)
+	if until.After(limit) {
+		until = limit
+	}
+	g.pauseUntil = until
+	return g.pauseUntil
+}
+
+func (g *admission) externalLow() (time.Time, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	if g.lowActive && g.lowUntil.After(now) && !now.Before(g.lowSince) {
+		return g.lowUntil, true
+	}
+	return time.Time{}, false
+}
+
+func (g *admission) credentialProbe(token string) (uint64, bool) {
+	if token == "" {
+		return 0, false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.rejectedToken == "" || g.rejectedToken != token {
+		return 0, false
+	}
+	now := g.now()
+	if now.Before(g.rejectedAt) || !now.Before(g.rejectedAt.Add(externalRejectWindow)) {
+		if g.activeCredentialProbe == 0 {
+			g.credentialProbeSeq++
+			g.activeCredentialProbe = g.credentialProbeSeq
+			return g.activeCredentialProbe, false
+		}
+	}
+	return 0, true
+}
+
+func (g *admission) releaseCredentialProbe(probe uint64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.activeCredentialProbe == probe {
+		g.activeCredentialProbe = 0
+	}
+}
+
+func (g *admission) markCredentialRejected(token string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.rejectedToken = token
+	g.rejectedAt = g.now()
+	g.activeCredentialProbe = 0
+}
+
+func (g *admission) clearCredentialRejected(token string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.rejectedToken == token {
+		g.rejectedToken = ""
+		g.rejectedAt = time.Time{}
+		g.activeCredentialProbe = 0
+	}
+}
+
+func (g *admission) observeCredentialStatus(token string, status int, probe uint64) {
+	if externalCredentialAccepted(status) {
+		g.clearCredentialRejected(token)
+		return
+	}
+	if status == http.StatusUnauthorized || probe != 0 {
+		g.markCredentialRejected(token)
+	}
+}
+
+func externalSuccess(status int) bool {
+	return status == http.StatusNotModified || (status >= http.StatusOK && status < http.StatusMultipleChoices)
+}
+
+func externalCredentialAccepted(status int) bool {
+	switch status {
+	case http.StatusOK, http.StatusNotModified, http.StatusNotFound, http.StatusGone, http.StatusConflict:
+		return true
+	default:
+		return false
+	}
+}
+
+func externalMessageRateLimit(message string) bool {
+	return strings.Contains(strings.ToLower(message), "rate limit")
+}
+
+func externalExplicitUntil(retryAfter string, hasRetryAfter bool, remaining int64, hasRemaining bool, resetSec int64, hasReset bool, now time.Time) (time.Time, bool) {
+	if hasRetryAfter {
+		if until, ok := externalRetryAfterUntil(retryAfter, now); ok {
+			return until, true
+		}
+	}
+	if hasRemaining && remaining == 0 && hasReset {
+		until := time.Unix(resetSec, 0).UTC()
+		if until.After(now) {
+			return until, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func externalRetryAfterUntil(value string, now time.Time) (time.Time, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, false
+	}
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
+		const maxDelay = time.Duration(1<<63 - 1)
+		if seconds <= 0 || seconds > int64(maxDelay/time.Second) {
+			return time.Time{}, false
+		}
+		return now.Add(time.Duration(seconds) * time.Second).UTC(), true
+	}
+	if until, err := http.ParseTime(value); err == nil {
+		until = until.UTC()
+		if until.After(now) {
+			return until, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func externalBelowThreshold(remaining, limit int64) bool {
+	if limit <= 0 {
+		return false
+	}
+	if remaining < 0 {
+		return true
+	}
+	quotient, remainder := limit/5, limit%5
+	return remaining < quotient || (remainder > 0 && remaining == quotient)
 }
 
 func limiterHeaderValue(h http.Header, key string) (string, bool) {
