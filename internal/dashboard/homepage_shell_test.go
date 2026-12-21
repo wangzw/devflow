@@ -81,7 +81,7 @@ func openHomepageShellPageInTimezone(t *testing.T, timezone string) context.Cont
 	return ctx
 }
 
-// TestHomepageShellStructure checks the overview strip, the seven homepage
+// TestHomepageShellStructure checks the overview strip, the eight homepage
 // sections, their headings and bodies, the collapsible heading structure, the
 // header elements, the favicon link and the no-inline rules.
 func TestHomepageShellStructure(t *testing.T) {
@@ -160,6 +160,7 @@ func TestHomepageShellStructure(t *testing.T) {
 		{"anomalies", "Agent anomalies"},
 		{"tasks", "Tasks"},
 		{"units", "Units"},
+		{"trains", "Trains"},
 		{"sessions", "Sessions"},
 		{"decisions", "Decisions"},
 		{"stats", "Statistics"},
@@ -827,13 +828,14 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 		ColumnToggles    int      `json:"columnToggles"`
 	}
 	type skeletonState struct {
-		Count  int               `json:"count"`
-		Filled bool              `json:"filled"`
-		Counts map[string]string `json:"counts"`
-		Hidden map[string]bool   `json:"hidden"`
-		Open   map[string]bool   `json:"open"`
-		Empty  map[string]string `json:"empty"`
-		Units  skeletonUnits     `json:"units"`
+		Count       int               `json:"count"`
+		Filled      bool              `json:"filled"`
+		TrainsEmpty bool              `json:"trainsEmpty"`
+		Counts      map[string]string `json:"counts"`
+		Hidden      map[string]bool   `json:"hidden"`
+		Open        map[string]bool   `json:"open"`
+		Empty       map[string]string `json:"empty"`
+		Units       skeletonUnits     `json:"units"`
 	}
 	if errors := appConsoleErrors(t, ctx); len(errors) != 0 {
 		t.Errorf("console errors on shell load = %v, want none", errors)
@@ -852,6 +854,8 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 				const module = await import("/render.js");
 				await module.render(JSON.parse(%s), "example/app");
 				const bodies = Array.from(document.querySelectorAll("main > section > [data-section-body]"));
+				const renderedBodies = bodies.filter((body) => !body.closest("#trains"));
+				const trainsBody = document.querySelector("#trains > [data-section-body]");
 				const ids = ["needs", "anomalies", "tasks", "decisions"];
 				const counts = {};
 				const hidden = {};
@@ -880,7 +884,8 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 				const controls = units ? Array.from(units.querySelectorAll(".column-toggle, .unit-toggle")) : [];
 				return {
 					count: bodies.length,
-					filled: bodies.length === 7 && bodies.every((body) => body.childNodes.length > 0),
+					filled: renderedBodies.length === 7 && renderedBodies.every((body) => body.childNodes.length > 0),
+					trainsEmpty: Boolean(trainsBody && trainsBody.childNodes.length === 0),
 					counts,
 					hidden,
 					open,
@@ -908,11 +913,14 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 					},
 				};
 			})()`, homepageJSString(string(data))))
-			if result.Count != 7 {
-				t.Errorf("render left %d section bodies, want 7", result.Count)
+			if result.Count != 8 {
+				t.Errorf("render left %d section bodies, want 8", result.Count)
 			}
 			if !result.Filled {
-				t.Error("render left an empty section body without an empty state")
+				t.Error("render left an empty rendered section body without an empty state")
+			}
+			if !result.TrainsEmpty {
+				t.Error("render.js should leave #trains untouched for the trains module to fill")
 			}
 			for id, want := range tc.wantCounts {
 				if got := result.Counts[id]; got != want {

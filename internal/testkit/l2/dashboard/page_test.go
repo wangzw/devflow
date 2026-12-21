@@ -306,7 +306,7 @@ func pageStatsKeyCard(t *testing.T, ctx context.Context, project, card, selector
 }
 
 // TestPageSectionOrder checks REQ-dashboard-005 and REQ-dashboard-019: with
-// real data, the page shows the seven sections in the required order, Needs
+// real data, the page shows the eight sections in the required order, Needs
 // you has no anomaly cards while Agent anomalies shows them, and Decisions
 // shows the newest decision first with its source and correction.
 func TestPageSectionOrder(t *testing.T) {
@@ -744,12 +744,13 @@ func TestPageSectionOrder(t *testing.T) {
 			count: count ? count.textContent : "",
 		};
 	})`)
-	wantIDs := []string{"needs", "anomalies", "tasks", "units", "sessions", "decisions", "stats"}
+	wantIDs := []string{"needs", "anomalies", "tasks", "units", "trains", "sessions", "decisions", "stats"}
 	wantHeadings := []string{
 		"Needs you (1)",
 		"Agent anomalies (active 1 · main waiting longer than the time limit)",
 		"Tasks (1)",
 		"Units",
+		"Trains",
 		"Sessions",
 		"Decisions (3 · 1 user)",
 		"Statistics",
