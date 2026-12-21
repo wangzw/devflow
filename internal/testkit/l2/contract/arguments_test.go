@@ -47,12 +47,49 @@ func validToolArgs(tool string) map[string]any {
 		return nil
 	case "reconcile.dismiss":
 		return map[string]any{"ids": []int64{}, "reason": "header probe"}
+	case "train.config":
+		return map[string]any{}
+	case "train.accept", "train.cancel":
+		return map[string]any{
+			"id":   1,
+			"body": map[string]any{"reason": "header probe", "requested_by": "header-probe"},
+		}
+	case "train.retry":
+		return map[string]any{
+			"id":   1,
+			"body": map[string]any{"requested_by": "header-probe"},
+		}
+	case "train.submit":
+		return map[string]any{
+			"body": map[string]any{
+				"target":       "main",
+				"branch":       "train/main/header-probe",
+				"head":         "0000000000000000000000000000000000000001",
+				"base":         "0000000000000000000000000000000000000002",
+				"requested_by": "header-probe",
+			},
+		}
+	case "train.events", "train.report", "train.status", "train.sync":
+		return map[string]any{"target": "main"}
+	case "train.pause":
+		return map[string]any{
+			"target": "main",
+			"body":   map[string]any{"reason": "header probe", "requested_by": "header-probe"},
+		}
+	case "train.resume":
+		return map[string]any{
+			"target": "main",
+			"body":   map[string]any{"requested_by": "header-probe"},
+		}
 	default:
 		return nil
 	}
 }
 
 func rawToolArguments(tool string, args map[string]any) map[string]any {
+	if isTrainTool(tool) {
+		return args
+	}
 	expect, ok := expectedToolSchemas[tool]
 	if ok && expect.Children["body"] != nil {
 		if args == nil {
@@ -61,6 +98,59 @@ func rawToolArguments(tool string, args map[string]any) map[string]any {
 		return map[string]any{"body": args}
 	}
 	return args
+}
+
+func isTrainTool(tool string) bool {
+	return strings.HasPrefix(tool, "train.")
+}
+
+// Session middleware logs the tool name derived from the HTTP route. Train
+// routes carry a module prefix or path parameters, so their logged names differ
+// from the MCP tool names.
+var trainToolLogNames = map[string]string{
+	"train.accept": "/api/v1/trains/segments/:id/accept",
+	"train.cancel": "/api/v1/trains/segments/:id/cancel",
+	"train.config": "trains.config",
+	"train.events": "/api/v1/trains/:target/events",
+	"train.pause":  "/api/v1/trains/:target/pause",
+	"train.report": "/api/v1/trains/:target/report",
+	"train.resume": "/api/v1/trains/:target/resume",
+	"train.retry":  "/api/v1/trains/segments/:id/retry",
+	"train.status": "/api/v1/trains/:target/status",
+	"train.submit": "trains.submit",
+	"train.sync":   "/api/v1/trains/:target/sync",
+}
+
+var trainToolByLogName = func() map[string]string {
+	out := make(map[string]string, len(trainToolLogNames))
+	for tool, logged := range trainToolLogNames {
+		out[logged] = tool
+	}
+	return out
+}()
+
+func requireTrainInvalidRequest(t *testing.T, tool string, r testkit.Result, wantDetail string) problemDocument {
+	t.Helper()
+	if r.Err != nil {
+		t.Fatalf("tool %s failed: %v", tool, r.Err)
+	}
+	if r.Status != 400 || r.Code != "" {
+		t.Fatalf("tool %s = status %d, code %q, body %s; want status 400, code %q",
+			tool, r.Status, r.Code, r.Body, "")
+	}
+	var problem problemDocument
+	decodeStrict(t, r.Body, &problem)
+	if problem.Type != "urn:merge-train:invalid-request" {
+		t.Fatalf("tool %s problem type = %q, want %q", tool, problem.Type, "urn:merge-train:invalid-request")
+	}
+	if problem.Title != "invalid request" {
+		t.Fatalf("tool %s problem title = %q, want %q", tool, problem.Title, "invalid request")
+	}
+	if problem.Status != 400 {
+		t.Fatalf("tool %s problem status = %d, want 400", tool, problem.Status)
+	}
+	requireDetailContains(t, problem, wantDetail)
+	return problem
 }
 
 // checkSessionHeaderRejections checks REQ-session-003 for every tool returned by tools/list.
@@ -115,6 +205,10 @@ func checkSessionHeaderRejections(t *testing.T, h *testkit.Harness, tools []*mcp
 			for _, outcome := range byMode[mode.name] {
 				outcome := outcome
 				t.Run(outcome.tool, func(t *testing.T) {
+					if isTrainTool(outcome.tool) {
+						requireTrainInvalidRequest(t, outcome.tool, outcome.r, "session has no identifier")
+						return
+					}
 					problem := requireProblem(t, outcome.tool, outcome.r, 401, "no-session-key")
 					requireDetailContains(t, problem, "session has no identifier")
 				})
@@ -128,6 +222,14 @@ func checkSessionHeaderRejections(t *testing.T, h *testkit.Harness, tools []*mcp
 	}
 	seen := make(map[string]int, len(lines))
 	for _, line := range lines {
+		if tool, ok := trainToolByLogName[line.Tool]; ok {
+			seen[tool]++
+			requireToolLog(t, line, toolCallRecord{
+				Session: "not registered", Project: "", Tool: line.Tool,
+				Status: 400, Code: "",
+			})
+			continue
+		}
 		seen[line.Tool]++
 		requireToolLog(t, line, toolCallRecord{
 			Session: "not registered", Project: "", Tool: line.Tool,
@@ -308,7 +410,12 @@ func checkUnregisteredSession(t *testing.T, h *testkit.Harness, tools []*mcp.Too
 	for _, name := range checkedTools {
 		name := name
 		go func() {
-			r := s.Call(name, validToolArgs(name))
+			var r testkit.Result
+			if isTrainTool(name) {
+				r = s.CallRaw(name, rawToolArguments(name, validToolArgs(name)))
+			} else {
+				r = s.Call(name, validToolArgs(name))
+			}
 			outcomes <- toolOutcome{tool: name, r: r}
 		}()
 	}
@@ -320,6 +427,10 @@ func checkUnregisteredSession(t *testing.T, h *testkit.Harness, tools []*mcp.Too
 	for _, name := range checkedTools {
 		name := name
 		t.Run(name, func(t *testing.T) {
+			if isTrainTool(name) {
+				requireTrainInvalidRequest(t, name, byTool[name], "register first")
+				return
+			}
 			problem := requireProblem(t, name, byTool[name], 401, "not-registered")
 			requireDetailContains(t, problem, "register first")
 		})
@@ -331,6 +442,14 @@ func checkUnregisteredSession(t *testing.T, h *testkit.Harness, tools []*mcp.Too
 	}
 	seen := make(map[string]int, len(lines))
 	for _, line := range lines {
+		if tool, ok := trainToolByLogName[line.Tool]; ok {
+			seen[tool]++
+			requireToolLog(t, line, toolCallRecord{
+				Session: "not registered", Project: "", Tool: line.Tool,
+				Status: 400, Code: "",
+			})
+			continue
+		}
 		if line.Tool == "session.register" || line.Tool == "session.rename" {
 			t.Fatalf("unregistered session log contains excluded tool %q", line.Tool)
 		}
