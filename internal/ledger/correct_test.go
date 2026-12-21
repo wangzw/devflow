@@ -2645,7 +2645,27 @@ func TestCorrectionsCount(t *testing.T) {
 	cancel()
 	since := t1
 	if got, err := e.f.svc.Corrections(e.f.db.WithContext(ctx), e.project, since); !errors.Is(err, context.Canceled) || got != 0 {
-		t.Errorf("Corrections with failed query = (%d, %v), want (0, context canceled)", got, err)
+		t.Errorf("Corrections with canceled context = (%d, %v), want (0, context canceled)", got, err)
+	}
+	if logBuf.Len() != 0 {
+		t.Errorf("canceled Corrections wrote logs: %q", logBuf.String())
+	}
+
+	const callbackName = "ledger-test-fail-corrections-count"
+	if err := e.f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+		if tx.Statement.Table == "corrections" {
+			tx.AddError(errors.New("corrections count injected failure"))
+		}
+	}); err != nil {
+		t.Fatalf("registering corrections count failure: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := e.f.db.Callback().Query().Remove(callbackName); err != nil {
+			t.Errorf("removing corrections count failure: %v", err)
+		}
+	})
+	if got, err := e.f.svc.Corrections(e.f.db, e.project, since); err == nil || got != 0 {
+		t.Errorf("Corrections with failed query = (%d, %v), want (0, error)", got, err)
 	}
 	lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
 	if len(lines) != 1 || lines[0] == "" {
@@ -2671,8 +2691,8 @@ func TestCorrectionsCount(t *testing.T) {
 		t.Errorf("Corrections log since = %q (parsed %v, err %v), want %v", sinceText, parsed, err, since.UTC())
 	}
 	errText, _ := record["error"].(string)
-	if !strings.Contains(errText, "context canceled") {
-		t.Errorf("Corrections log error = %v, want context canceled", record["error"])
+	if !strings.Contains(errText, "corrections count injected failure") {
+		t.Errorf("Corrections log error = %v, want corrections count injected failure", record["error"])
 	}
 }
 

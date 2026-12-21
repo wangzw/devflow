@@ -359,11 +359,12 @@ func (s *service) changeOf(tx *gorm.DB, id EventID) (Change, error) {
 
 // ChangeOf returns the recorded change identity of a submitted, approved or
 // boarded event. A missing row, another event kind, or a query failure gives
-// the zero Change; a query failure is logged.
+// the zero Change; a query failure is logged, unless the transaction context
+// has ended and the error is a cancellation artifact.
 func (s *service) ChangeOf(tx *gorm.DB, id EventID) Change {
 	change, err := s.changeOf(tx, id)
 	if err != nil {
-		s.logChangeOfFailure(id, err)
+		s.logChangeOfFailure(tx, id, err)
 		return Change{}
 	}
 	return change
@@ -376,7 +377,8 @@ const changeQueryChunkSize = 250
 // ChangeOfMany returns the recorded change identities of the given submitted,
 // approved or boarded events. Events without a row, of another kind, or with an
 // empty State have no entry; a query failure is logged and returned as an error
-// without a partial result.
+// without a partial result, unless the transaction context has ended and the
+// error is a cancellation artifact.
 func (s *service) ChangeOfMany(tx *gorm.DB, events []EventID) (map[EventID]Change, error) {
 	out := make(map[EventID]Change)
 	if len(events) == 0 {
@@ -399,7 +401,7 @@ func (s *service) ChangeOfMany(tx *gorm.DB, events []EventID) (map[EventID]Chang
 		}
 		var rows []eventChangeRow
 		if err := tx.Where("event_id IN ?", values).Find(&rows).Error; err != nil {
-			s.logChangeOfManyFailure(len(values), err)
+			s.logChangeOfManyFailure(tx, len(values), err)
 			return nil, fmt.Errorf("ledger: loading change identities: %w", err)
 		}
 		if len(rows) == 0 {
@@ -411,7 +413,7 @@ func (s *service) ChangeOfMany(tx *gorm.DB, events []EventID) (map[EventID]Chang
 		}
 		var eventRows []eventRow
 		if err := tx.Select("id, event, deleted_at").Where("id IN ?", eventIDs).Find(&eventRows).Error; err != nil {
-			s.logChangeOfManyFailure(len(eventIDs), err)
+			s.logChangeOfManyFailure(tx, len(eventIDs), err)
 			return nil, fmt.Errorf("ledger: loading change identity events: %w", err)
 		}
 		kinds := make(map[EventID]Event, len(eventRows))
@@ -436,7 +438,10 @@ func (s *service) ChangeOfMany(tx *gorm.DB, events []EventID) (map[EventID]Chang
 	return out, nil
 }
 
-func (s *service) logChangeOfFailure(id EventID, err error) {
+func (s *service) logChangeOfFailure(tx *gorm.DB, id EventID, err error) {
+	if transactionCanceled(tx, err) {
+		return
+	}
 	logger := s.logger
 	if logger == nil {
 		logger = log.Default()
@@ -444,7 +449,10 @@ func (s *service) logChangeOfFailure(id EventID, err error) {
 	logger.Error("ledger: loading change identity failed", "event", id, "error", err)
 }
 
-func (s *service) logChangeOfManyFailure(events int, err error) {
+func (s *service) logChangeOfManyFailure(tx *gorm.DB, events int, err error) {
+	if transactionCanceled(tx, err) {
+		return
+	}
 	logger := s.logger
 	if logger == nil {
 		logger = log.Default()

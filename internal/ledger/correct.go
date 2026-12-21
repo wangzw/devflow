@@ -943,7 +943,8 @@ func (s *service) correctedDecision(tx *gorm.DB, decisionID DecisionID) (*ledger
 }
 
 // Corrections counts the corrections recorded in the project at or after since.
-// A query failure is logged and returned.
+// A query failure is logged and returned, unless the transaction context has
+// ended and the error is a cancellation artifact.
 func (s *service) Corrections(tx *gorm.DB, project external.ProjectID, since time.Time) (int, error) {
 	query := tx.Model(&correctionRow{}).Where("project_id = ?", project)
 	if !since.IsZero() {
@@ -951,12 +952,14 @@ func (s *service) Corrections(tx *gorm.DB, project external.ProjectID, since tim
 	}
 	var count int64
 	if err := query.Count(&count).Error; err != nil {
-		logger := s.logger
-		if logger == nil {
-			logger = log.Default()
+		if !transactionCanceled(tx, err) {
+			logger := s.logger
+			if logger == nil {
+				logger = log.Default()
+			}
+			logger.Warn("ledger: counting corrections failed",
+				"project", project, "since", since, "error", err)
 		}
-		logger.Warn("ledger: counting corrections failed",
-			"project", project, "since", since, "error", err)
 		return 0, fmt.Errorf("ledger: counting corrections for project %d: %w", project, err)
 	}
 	return int(count), nil

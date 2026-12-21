@@ -320,6 +320,26 @@ func TestSizeOfManyQueryFailureLogsError(t *testing.T) {
 	if got, err := e.f.svc.SizeOfMany(e.f.db.WithContext(ctx), []EventID{submitted}); !errors.Is(err, context.Canceled) || len(got) != 0 {
 		t.Errorf("SizeOfMany with canceled context = (%+v, %v), want empty and context canceled", got, err)
 	}
+	if logBuf.Len() != 0 {
+		t.Errorf("canceled SizeOfMany wrote logs: %q", logBuf.String())
+	}
+
+	const callbackName = "ledger-test-fail-size-many-read"
+	if err := e.f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+		if tx.Statement.Table == "event_sizes" {
+			tx.AddError(errors.New("sizes read injected failure"))
+		}
+	}); err != nil {
+		t.Fatalf("registering sizes read failure: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := e.f.db.Callback().Query().Remove(callbackName); err != nil {
+			t.Errorf("removing sizes read failure: %v", err)
+		}
+	})
+	if got, err := e.f.svc.SizeOfMany(e.f.db, []EventID{submitted}); err == nil || len(got) != 0 {
+		t.Errorf("SizeOfMany with failed query = (%+v, %v), want error without entries", got, err)
+	}
 	lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
 	if len(lines) != 1 || lines[0] == "" {
 		t.Fatalf("failed SizeOfMany log lines = %q, want one ERROR record", logBuf.String())
@@ -337,8 +357,8 @@ func TestSizeOfManyQueryFailureLogsError(t *testing.T) {
 	if got, ok := record["events"].(float64); !ok || got != 1 {
 		t.Errorf("SizeOfMany log events = %v, want 1", record["events"])
 	}
-	if text, _ := record["error"].(string); !strings.Contains(text, "context canceled") {
-		t.Errorf("SizeOfMany log error = %v, want context canceled", text)
+	if text, _ := record["error"].(string); !strings.Contains(text, "sizes read injected failure") {
+		t.Errorf("SizeOfMany log error = %v, want sizes read injected failure", text)
 	}
 }
 

@@ -1,13 +1,24 @@
 package ledger
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
+	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	gosqlite "github.com/glebarez/go-sqlite"
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 )
 
@@ -172,8 +183,8 @@ func TestSizeFingerprintBaselineFilter(t *testing.T) {
 	}
 }
 
-// TestSizeFingerprintQueryFailure checks a query failure is logged and returned
-// as an error instead of an empty fingerprint.
+// TestSizeFingerprintQueryFailure checks a canceled context is returned as a
+// cancellation error instead of an empty fingerprint.
 func TestSizeFingerprintQueryFailure(t *testing.T) {
 	t.Parallel()
 	e := newSizeEnv(t)
@@ -183,6 +194,273 @@ func TestSizeFingerprintQueryFailure(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || got != "" {
 		t.Errorf("SizeFingerprint with canceled context = (%q, %v), want (empty, context canceled)", got, err)
 	}
+}
+
+func TestTransactionCanceled(t *testing.T) {
+	t.Parallel()
+	active := context.Background()
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	txWith := func(ctx context.Context) *gorm.DB {
+		return &gorm.DB{Statement: &gorm.Statement{Context: ctx}}
+	}
+	closedRows := func() error {
+		return fmt.Errorf("ledger: fingerprinting change sizes: %w", errors.New("sql: Rows are closed"))
+	}
+	cases := []struct {
+		name string
+		tx   *gorm.DB
+		err  error
+		want bool
+	}{
+		{"nil error", txWith(canceled), nil, false},
+		{"nil transaction", nil, closedRows(), false},
+		{"nil statement", &gorm.DB{}, closedRows(), false},
+		{"nil context", &gorm.DB{Statement: &gorm.Statement{}}, closedRows(), false},
+		{"active context closed rows", txWith(active), closedRows(), false},
+		{"active context cancellation error", txWith(active), context.Canceled, false},
+		{"canceled context wrapped cancellation", txWith(canceled), fmt.Errorf("ledger: loading: %w", context.Canceled), true},
+		{"canceled context cancellation", txWith(canceled), context.Canceled, true},
+		{"canceled context wrapped deadline", txWith(canceled), fmt.Errorf("ledger: loading: %w", context.DeadlineExceeded), true},
+		{"canceled context wrapped tx done", txWith(canceled), fmt.Errorf("ledger: loading: %w", sql.ErrTxDone), true},
+		{"canceled context closed rows", txWith(canceled), closedRows(), true},
+		{"canceled context plain failure", txWith(canceled), errors.New("plain failure"), false},
+		{"canceled context injected query failure", txWith(canceled), errors.New("fingerprint query injected failure"), false},
+		{"deadline context deadline exceeded", txWith(expired), fmt.Errorf("ledger: loading: %w", context.DeadlineExceeded), true},
+		{"deadline context closed rows", txWith(expired), closedRows(), true},
+		{"deadline context plain failure", txWith(expired), errors.New("plain failure"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := transactionCanceled(tc.tx, tc.err); got != tc.want {
+				t.Errorf("transactionCanceled = %v, want %v (err %v)", got, tc.want, tc.err)
+			}
+		})
+	}
+}
+
+func TestSizeFingerprintQueryFailureLogsError(t *testing.T) {
+	t.Parallel()
+	e := newSizeEnv(t)
+	other := e.f.external.addProject("example/other")
+
+	var logBuf bytes.Buffer
+	e.f.svc.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	const callbackName = "ledger-test-fail-fingerprint-query"
+	if err := e.f.db.Callback().Row().Before("gorm:row").Register(callbackName, func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), "FROM event_sizes") {
+			tx.AddError(errors.New("fingerprint query injected failure"))
+		}
+	}); err != nil {
+		t.Fatalf("registering fingerprint query failure: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := e.f.db.Callback().Row().Remove(callbackName); err != nil {
+			t.Errorf("removing fingerprint query failure: %v", err)
+		}
+	})
+	decode := func() map[string]any {
+		t.Helper()
+		lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
+		if len(lines) != 1 || lines[0] == "" {
+			t.Fatalf("failed SizeFingerprints log lines = %q, want one ERROR record", logBuf.String())
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(lines[0]), &record); err != nil {
+			t.Fatalf("decoding SizeFingerprints log %q: %v", lines[0], err)
+		}
+		return record
+	}
+	after := EventID(7)
+
+	var batch map[external.ProjectID]string
+	err := dbtx.Read(t.Context(), e.f.db, func(tx *gorm.DB) error {
+		var readErr error
+		batch, readErr = e.f.svc.SizeFingerprints(tx, []external.ProjectID{e.project, other}, after)
+		return readErr
+	})
+	if err == nil || !strings.Contains(err.Error(), "fingerprint query injected failure") || batch != nil {
+		t.Errorf("SizeFingerprints with failed query = (%+v, %v), want nil and injected failure", batch, err)
+	}
+	record := decode()
+	if record["level"] != "ERROR" || record["msg"] != "ledger: fingerprinting change sizes failed" {
+		t.Errorf("SizeFingerprints log = %v, want ERROR fingerprinting change sizes failed", record)
+	}
+	if got, ok := record["after"].(float64); !ok || got != float64(after) {
+		t.Errorf("SizeFingerprints log after = %v, want %d", record["after"], after)
+	}
+	projects, ok := record["projects"].([]any)
+	if !ok || len(projects) != 2 || projects[0] != float64(e.project) || projects[1] != float64(other) {
+		t.Errorf("SizeFingerprints log projects = %v, want [%d %d]", record["projects"], e.project, other)
+	}
+	if _, exists := record["project"]; exists {
+		t.Errorf("SizeFingerprints log has project attribute: %v", record)
+	}
+	if text, _ := record["error"].(string); !strings.Contains(text, "fingerprint query injected failure") {
+		t.Errorf("SizeFingerprints log error = %v, want fingerprint query injected failure", record["error"])
+	}
+
+	logBuf.Reset()
+	var one string
+	err = dbtx.Read(t.Context(), e.f.db, func(tx *gorm.DB) error {
+		var readErr error
+		one, readErr = e.f.svc.SizeFingerprint(tx, e.project, after)
+		return readErr
+	})
+	if err == nil || !strings.Contains(err.Error(), "fingerprint query injected failure") || one != "" {
+		t.Errorf("SizeFingerprint with failed query = (%q, %v), want empty and injected failure", one, err)
+	}
+	record = decode()
+	if record["level"] != "ERROR" || record["msg"] != "ledger: fingerprinting change sizes failed" {
+		t.Errorf("SizeFingerprint log = %v, want ERROR fingerprinting change sizes failed", record)
+	}
+	if got, ok := record["project"].(float64); !ok || got != float64(e.project) {
+		t.Errorf("SizeFingerprint log project = %v, want %d", record["project"], e.project)
+	}
+	if got, ok := record["after"].(float64); !ok || got != float64(after) {
+		t.Errorf("SizeFingerprint log after = %v, want %d", record["after"], after)
+	}
+	if _, exists := record["projects"]; exists {
+		t.Errorf("SizeFingerprint log has projects attribute: %v", record)
+	}
+	if text, _ := record["error"].(string); !strings.Contains(text, "fingerprint query injected failure") {
+		t.Errorf("SizeFingerprint log error = %v, want fingerprint query injected failure", record["error"])
+	}
+}
+
+var sizeCancelFunctionSeq atomic.Int64
+
+type sizeDeadlineContext struct {
+	done    chan struct{}
+	expired atomic.Bool
+	err     atomic.Pointer[error]
+}
+
+func newSizeDeadlineContext() *sizeDeadlineContext {
+	return &sizeDeadlineContext{done: make(chan struct{})}
+}
+
+func (*sizeDeadlineContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+func (c *sizeDeadlineContext) Done() <-chan struct{} { return c.done }
+
+func (c *sizeDeadlineContext) Err() error {
+	select {
+	case <-c.done:
+		return *c.err.Load()
+	default:
+		return nil
+	}
+}
+
+func (*sizeDeadlineContext) Value(any) any { return nil }
+
+func (c *sizeDeadlineContext) expire() {
+	if !c.expired.CompareAndSwap(false, true) {
+		return
+	}
+	err := context.DeadlineExceeded
+	c.err.Store(&err)
+	close(c.done)
+}
+
+func newReadySizeEnv(t *testing.T) *sizeEnv {
+	t.Helper()
+	e := newSizeEnv(t)
+	unit := e.item(KindUnit, "unit")
+	submitted := e.event("architect-a", newEvent{Item: unit, Event: EventSubmitted, Commit: "c1c1c1c1"})
+	if err := e.f.db.Model(&sizeRow{}).Where("event_id = ?", submitted).Updates(map[string]any{
+		"state": string(SizeReady), "base": "b0b0b0b0", "code_added": 1,
+	}).Error; err != nil {
+		t.Fatalf("making size of event %d ready: %v", submitted, err)
+	}
+	return e
+}
+
+func registerCancelSizeFunction(t *testing.T, expire *func()) string {
+	t.Helper()
+	name := fmt.Sprintf("devflow_ledger_cancel_size_%d", sizeCancelFunctionSeq.Add(1))
+	if err := gosqlite.RegisterScalarFunction(name, 0, func(*gosqlite.FunctionContext, []driver.Value) (driver.Value, error) {
+		(*expire)()
+		return int64(1), nil
+	}); err != nil {
+		t.Fatalf("registering cancel scalar function: %v", err)
+	}
+	return name
+}
+
+func installCancelSizeView(t *testing.T, e *sizeEnv, name string) {
+	t.Helper()
+	if err := e.f.db.Exec("ALTER TABLE event_sizes RENAME TO event_sizes_cancel_source").Error; err != nil {
+		t.Fatalf("renaming event_sizes: %v", err)
+	}
+	if err := e.f.db.Exec("CREATE VIEW event_sizes AS SELECT * FROM event_sizes_cancel_source WHERE " + name + "() = 1").Error; err != nil {
+		t.Fatalf("creating event_sizes view: %v", err)
+	}
+}
+
+func requireNoCanceledSizeFingerprintLog(t *testing.T, logBuf *bytes.Buffer) {
+	t.Helper()
+	if text := logBuf.String(); strings.Contains(text, `"level":"ERROR"`) ||
+		strings.Contains(text, "ledger: fingerprinting change sizes failed") {
+		t.Errorf("cancellation wrote failure log: %q", text)
+	}
+}
+
+func TestSizeFingerprintCancellationDoesNotLogError(t *testing.T) {
+	t.Parallel()
+	t.Run("canceled", func(t *testing.T) {
+		var expire func()
+		name := registerCancelSizeFunction(t, &expire)
+		e := newReadySizeEnv(t)
+		var logBuf bytes.Buffer
+		e.f.svc.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		expire = cancel
+		installCancelSizeView(t, e, name)
+
+		var got map[external.ProjectID]string
+		err := dbtx.Read(ctx, e.f.db, func(tx *gorm.DB) error {
+			var readErr error
+			got, readErr = e.f.svc.SizeFingerprints(tx, []external.ProjectID{e.project}, 0)
+			return readErr
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("SizeFingerprints read error = %v, want context.Canceled", err)
+		}
+		if got != nil {
+			t.Errorf("SizeFingerprints returned partial result %+v", got)
+		}
+		requireNoCanceledSizeFingerprintLog(t, &logBuf)
+	})
+
+	t.Run("deadline", func(t *testing.T) {
+		var expire func()
+		name := registerCancelSizeFunction(t, &expire)
+		e := newReadySizeEnv(t)
+		var logBuf bytes.Buffer
+		e.f.svc.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		ctx := newSizeDeadlineContext()
+		expire = ctx.expire
+		installCancelSizeView(t, e, name)
+
+		var got map[external.ProjectID]string
+		err := dbtx.Read(ctx, e.f.db, func(tx *gorm.DB) error {
+			var readErr error
+			got, readErr = e.f.svc.SizeFingerprints(tx, []external.ProjectID{e.project}, 0)
+			return readErr
+		})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("SizeFingerprints read error = %v, want context.DeadlineExceeded", err)
+		}
+		if got != nil {
+			t.Errorf("SizeFingerprints returned partial result %+v", got)
+		}
+		requireNoCanceledSizeFingerprintLog(t, &logBuf)
+	})
 }
 
 func seedReadySizeRows(t testing.TB, e *sizeEnv, project external.ProjectID, count int) EventID {

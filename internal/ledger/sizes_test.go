@@ -440,7 +440,8 @@ func TestSizeOfStatesAndMissingRows(t *testing.T) {
 	}
 }
 
-// TestSizeOfQueryFailureLogsError checks SizeOf returns zero and logs an error, while sizeOf returns the error.
+// TestSizeOfQueryFailureLogsError checks SizeOf returns zero and logs a genuine
+// query failure, while sizeOf returns the error and cancellation does not log.
 func TestSizeOfQueryFailureLogsError(t *testing.T) {
 	t.Parallel()
 	e := newSizeEnv(t)
@@ -466,6 +467,33 @@ func TestSizeOfQueryFailureLogsError(t *testing.T) {
 		t.Errorf("internal sizeOf wrote logs: %q", logBuf.String())
 	}
 	if got := e.f.svc.SizeOf(failed, submitted); !reflect.DeepEqual(got, Size{}) {
+		t.Errorf("SizeOf with canceled context = %+v, want zero", got)
+	}
+	if logBuf.Len() != 0 {
+		t.Errorf("canceled SizeOf wrote logs: %q", logBuf.String())
+	}
+
+	const callbackName = "ledger-test-fail-size-read"
+	if err := e.f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+		if tx.Statement.Table == "event_sizes" {
+			tx.AddError(errors.New("size read injected failure"))
+		}
+	}); err != nil {
+		t.Fatalf("registering size read failure: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := e.f.db.Callback().Query().Remove(callbackName); err != nil {
+			t.Errorf("removing size read failure: %v", err)
+		}
+	})
+
+	if _, err := e.f.svc.sizeOf(e.f.db, submitted); err == nil {
+		t.Error("internal sizeOf with failed query returned nil error")
+	}
+	if logBuf.Len() != 0 {
+		t.Errorf("internal sizeOf wrote logs: %q", logBuf.String())
+	}
+	if got := e.f.svc.SizeOf(e.f.db, submitted); !reflect.DeepEqual(got, Size{}) {
 		t.Errorf("SizeOf with failed query = %+v, want zero", got)
 	}
 
@@ -486,8 +514,8 @@ func TestSizeOfQueryFailureLogsError(t *testing.T) {
 	if got, ok := record["event"].(float64); !ok || got != float64(submitted) {
 		t.Errorf("SizeOf log event = %v, want %d", record["event"], submitted)
 	}
-	if text, _ := record["error"].(string); !strings.Contains(text, "context canceled") {
-		t.Errorf("SizeOf log error = %v, want context canceled", record["error"])
+	if text, _ := record["error"].(string); !strings.Contains(text, "size read injected failure") {
+		t.Errorf("SizeOf log error = %v, want size read injected failure", record["error"])
 	}
 }
 

@@ -949,7 +949,27 @@ func TestModuleLifecycleLogger(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if got, err := svc.Corrections(f.db.WithContext(ctx), external.ProjectID(1), f.clock.Now()); !errors.Is(err, context.Canceled) || got != 0 {
-		t.Fatalf("Corrections with failed query = (%d, %v), want (0, context canceled)", got, err)
+		t.Fatalf("Corrections with canceled context = (%d, %v), want (0, context canceled)", got, err)
+	}
+	if logBuf.Len() != 0 {
+		t.Errorf("canceled Corrections wrote logs: %q", logBuf.String())
+	}
+
+	const callbackName = "ledger-test-fail-module-corrections"
+	if err := f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+		if tx.Statement.Table == "corrections" {
+			tx.AddError(errors.New("module corrections injected failure"))
+		}
+	}); err != nil {
+		t.Fatalf("registering corrections failure: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := f.db.Callback().Query().Remove(callbackName); err != nil {
+			t.Errorf("removing corrections failure: %v", err)
+		}
+	})
+	if got, err := svc.Corrections(f.db, external.ProjectID(1), f.clock.Now()); err == nil || got != 0 {
+		t.Fatalf("Corrections with failed query = (%d, %v), want (0, error)", got, err)
 	}
 
 	line := strings.TrimSpace(logBuf.String())
@@ -965,5 +985,8 @@ func TestModuleLifecycleLogger(t *testing.T) {
 	}
 	if record["module"] != ModuleName {
 		t.Errorf("Corrections log module = %v, want %q", record["module"], ModuleName)
+	}
+	if text, _ := record["error"].(string); !strings.Contains(text, "module corrections injected failure") {
+		t.Errorf("Corrections log error = %v, want module corrections injected failure", record["error"])
 	}
 }

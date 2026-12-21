@@ -550,7 +550,7 @@ func TestChangeOfStatesAndMissingRows(t *testing.T) {
 }
 
 // TestChangeOfQueryFailureLogsError checks ChangeOf returns zero and logs on a
-// row query or event kind query failure.
+// row query or event kind query failure, while cancellation does not log.
 func TestChangeOfQueryFailureLogsError(t *testing.T) {
 	t.Parallel()
 	t.Run("row query", func(t *testing.T) {
@@ -579,6 +579,32 @@ func TestChangeOfQueryFailureLogsError(t *testing.T) {
 			t.Errorf("internal changeOf wrote logs: %q", logBuf.String())
 		}
 		if got := f.svc.ChangeOf(failedDB, submitted); !reflect.DeepEqual(got, Change{}) {
+			t.Errorf("ChangeOf with canceled context = %+v, want zero", got)
+		}
+		if logBuf.Len() != 0 {
+			t.Errorf("canceled ChangeOf wrote logs: %q", logBuf.String())
+		}
+
+		const callbackName = "ledger-test-fail-change-row-read"
+		if err := f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+			if tx.Statement.Table == "event_changes" {
+				tx.AddError(errors.New("change row read injected failure"))
+			}
+		}); err != nil {
+			t.Fatalf("registering change row read failure: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := f.db.Callback().Query().Remove(callbackName); err != nil {
+				t.Errorf("removing change row read failure: %v", err)
+			}
+		})
+		if _, readErr := f.svc.changeOf(f.db, submitted); readErr == nil {
+			t.Error("internal changeOf with failed row query returned nil error")
+		}
+		if logBuf.Len() != 0 {
+			t.Errorf("internal changeOf wrote logs: %q", logBuf.String())
+		}
+		if got := f.svc.ChangeOf(f.db, submitted); !reflect.DeepEqual(got, Change{}) {
 			t.Errorf("ChangeOf with failed query = %+v, want zero", got)
 		}
 		lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
@@ -595,8 +621,8 @@ func TestChangeOfQueryFailureLogsError(t *testing.T) {
 		if got, ok := record["event"].(float64); !ok || got != float64(submitted) {
 			t.Errorf("ChangeOf log event = %v, want %d", record["event"], submitted)
 		}
-		if text, _ := record["error"].(string); !strings.Contains(text, "context canceled") {
-			t.Errorf("ChangeOf log error = %v, want context canceled", record["error"])
+		if text, _ := record["error"].(string); !strings.Contains(text, "change row read injected failure") {
+			t.Errorf("ChangeOf log error = %v, want change row read injected failure", record["error"])
 		}
 	})
 
@@ -728,6 +754,26 @@ func TestChangeOfManyQueryFailureLogsError(t *testing.T) {
 		if got, err := f.svc.ChangeOfMany(f.db.WithContext(ctx), []EventID{submitted}); !errors.Is(err, context.Canceled) || got != nil {
 			t.Errorf("ChangeOfMany with canceled context = (%+v, %v), want nil and context canceled", got, err)
 		}
+		if logBuf.Len() != 0 {
+			t.Errorf("canceled ChangeOfMany wrote logs: %q", logBuf.String())
+		}
+
+		const callbackName = "ledger-test-fail-change-many-row-read"
+		if err := f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+			if tx.Statement.Table == "event_changes" {
+				tx.AddError(errors.New("change rows read injected failure"))
+			}
+		}); err != nil {
+			t.Fatalf("registering change rows read failure: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := f.db.Callback().Query().Remove(callbackName); err != nil {
+				t.Errorf("removing change rows read failure: %v", err)
+			}
+		})
+		if got, err := f.svc.ChangeOfMany(f.db, []EventID{submitted}); err == nil || got != nil {
+			t.Errorf("ChangeOfMany with failed row query = (%+v, %v), want nil and error", got, err)
+		}
 		lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
 		if len(lines) != 1 || lines[0] == "" {
 			t.Fatalf("failed ChangeOfMany log lines = %q, want one ERROR record", logBuf.String())
@@ -742,8 +788,8 @@ func TestChangeOfManyQueryFailureLogsError(t *testing.T) {
 		if got, ok := record["events"].(float64); !ok || got != 1 {
 			t.Errorf("ChangeOfMany log events = %v, want 1", record["events"])
 		}
-		if text, _ := record["error"].(string); !strings.Contains(text, "context canceled") {
-			t.Errorf("ChangeOfMany log error = %v, want context canceled", record["error"])
+		if text, _ := record["error"].(string); !strings.Contains(text, "change rows read injected failure") {
+			t.Errorf("ChangeOfMany log error = %v, want change rows read injected failure", record["error"])
 		}
 	})
 

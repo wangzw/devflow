@@ -38,11 +38,13 @@ func (s *service) sizeOf(tx *gorm.DB, id EventID) (Size, error) {
 func (s *service) SizeOf(tx *gorm.DB, id EventID) Size {
 	size, err := s.sizeOf(tx, id)
 	if err != nil {
-		logger := s.logger
-		if logger == nil {
-			logger = log.Default()
+		if !transactionCanceled(tx, err) {
+			logger := s.logger
+			if logger == nil {
+				logger = log.Default()
+			}
+			logger.Error("ledger: loading change size failed", "event", id, "error", err)
 		}
-		logger.Error("ledger: loading change size failed", "event", id, "error", err)
 		return Size{}
 	}
 	return size
@@ -55,7 +57,8 @@ const sizeQueryChunkSize = 250
 // SizeOfMany returns the recorded change sizes of submitted or landed events
 // keyed by event ID. Missing rows, other event kinds, and rows with an empty
 // State have no entry. A query failure is logged and returned without a
-// partial result.
+// partial result, unless the transaction context has ended and the error is a
+// cancellation artifact.
 func (s *service) SizeOfMany(tx *gorm.DB, events []EventID) (map[EventID]Size, error) {
 	out := make(map[EventID]Size)
 	if len(events) == 0 {
@@ -78,7 +81,7 @@ func (s *service) SizeOfMany(tx *gorm.DB, events []EventID) (map[EventID]Size, e
 		}
 		var rows []sizeRow
 		if err := tx.Where("event_id IN ?", values).Find(&rows).Error; err != nil {
-			s.logSizeOfManyFailure(len(values), err)
+			s.logSizeOfManyFailure(tx, len(values), err)
 			return nil, fmt.Errorf("ledger: loading change sizes: %w", err)
 		}
 		if len(rows) == 0 {
@@ -90,7 +93,7 @@ func (s *service) SizeOfMany(tx *gorm.DB, events []EventID) (map[EventID]Size, e
 		}
 		var eventRows []eventRow
 		if err := tx.Select("id, event").Where("id IN ?", eventIDs).Find(&eventRows).Error; err != nil {
-			s.logSizeOfManyFailure(len(eventIDs), err)
+			s.logSizeOfManyFailure(tx, len(eventIDs), err)
 			return nil, fmt.Errorf("ledger: loading change size events: %w", err)
 		}
 		kinds := make(map[EventID]Event, len(eventRows))
@@ -112,7 +115,10 @@ func (s *service) SizeOfMany(tx *gorm.DB, events []EventID) (map[EventID]Size, e
 	return out, nil
 }
 
-func (s *service) logSizeOfManyFailure(events int, err error) {
+func (s *service) logSizeOfManyFailure(tx *gorm.DB, events int, err error) {
+	if transactionCanceled(tx, err) {
+		return
+	}
 	logger := s.logger
 	if logger == nil {
 		logger = log.Default()
@@ -126,7 +132,7 @@ func (s *service) logSizeOfManyFailure(events int, err error) {
 func (s *service) SizeFingerprint(tx *gorm.DB, project external.ProjectID, after EventID) (string, error) {
 	got, err := s.sizeFingerprints(tx, []external.ProjectID{project}, after)
 	if err != nil {
-		s.logSizeFingerprintFailure([]external.ProjectID{project}, after, err)
+		s.logSizeFingerprintFailure(tx, []external.ProjectID{project}, after, err)
 		return "", err
 	}
 	return got[project], nil
@@ -136,11 +142,12 @@ func (s *service) SizeFingerprint(tx *gorm.DB, project external.ProjectID, after
 // each project's non-deleted events, including the fields Size exposes. Rows
 // are streamed in project and event ID order, formatted in SQLite, and hashed
 // without loading the full result into a slice. A query failure is logged and
-// returned.
+// returned, unless the transaction context has ended and the error is a
+// cancellation artifact.
 func (s *service) SizeFingerprints(tx *gorm.DB, projects []external.ProjectID, after EventID) (map[external.ProjectID]string, error) {
 	got, err := s.sizeFingerprints(tx, projects, after)
 	if err != nil {
-		s.logSizeFingerprintFailure(projects, after, err)
+		s.logSizeFingerprintFailure(tx, projects, after, err)
 		return nil, err
 	}
 	return got, nil
@@ -214,7 +221,10 @@ func (s *service) sizeFingerprints(tx *gorm.DB, projects []external.ProjectID, a
 	return out, nil
 }
 
-func (s *service) logSizeFingerprintFailure(projects []external.ProjectID, after EventID, err error) {
+func (s *service) logSizeFingerprintFailure(tx *gorm.DB, projects []external.ProjectID, after EventID, err error) {
+	if transactionCanceled(tx, err) {
+		return
+	}
 	logger := s.logger
 	if logger == nil {
 		logger = log.Default()

@@ -743,17 +743,17 @@ type Blocking struct {
 | `RegisteredBranches(tx, ProjectID)` | 登记过的分支 `{Item, Event, Branch, Use}`，`Use` 取 `work` 或 `segment`，前者来自开工，后者来自上车 |
 | `UnitOf(tx, ProjectID, commit) (ItemID, bool)` | 目标分支上的提交属于哪个单元 |
 | `SizeOf(tx, EventID) Size` | 一件送审或落地的改动规模 |
-| `ChangeOf(tx, EventID) Change` | 一件 `submitted`、`approved` 或 `boarded` 事件的改动身份；查询错误时记录日志并返回零值，与 `SizeOf` 一致；其他事件种类不返回身份 |
-| `ChangeOfMany(tx, []EventID) (map[EventID]Change, error)` | 一次读多个事件的改动身份；去重、按 250 个 ID 分块查询，缺失行和其他事件种类不进入结果；查询失败记录日志并返回错误且不返回部分结果 |
+| `ChangeOf(tx, EventID) Change` | 一件 `submitted`、`approved` 或 `boarded` 事件的改动身份；查询错误时记录日志并返回零值，与 `SizeOf` 一致，事务上下文取消引起的取消错误不记日志；其他事件种类不返回身份 |
+| `ChangeOfMany(tx, []EventID) (map[EventID]Change, error)` | 一次读多个事件的改动身份；去重、按 250 个 ID 分块查询，缺失行和其他事件种类不进入结果；查询失败记录日志并返回错误且不返回部分结果，事务上下文取消引起的取消错误不记日志 |
 | `Origins(tx, []ItemID) map[ItemID]DefectOrigin` | 一次读多个单元的引入于，没有登记的不在结果里 |
 | `Traces(tx, []ItemID) map[ItemID][]OriginTrace` | 一次读多个单元已经写入的代码追溯，按落地的次序 |
 | `OriginsFrom(tx) ItemID` | 缺陷来源从哪个条目编号之后算起，见[代码追溯](#代码追溯) |
-| `SizeOfMany(tx, []EventID) (map[EventID]Size, error)` | 一批送审或落地事件的改动规模；没有规模行、事件种类不符或 `State` 为空的都不出现；查询失败记日志并返回错误，不返回部分结果 |
-| `SizeFingerprint(tx, ProjectID, after EventID) (string, error)` | 项目里编号大于 `after` 的未删除事件中状态为就绪的改动规模指纹，包含 `Size` 给出的字段；查询失败记日志并返回错误 |
-| `SizeFingerprints(tx, []ProjectID, after EventID) (map[ProjectID]string, error)` | 一次查询返回各项目的上述指纹，给出的每个项目都有值；查询失败记日志并返回错误 |
+| `SizeOfMany(tx, []EventID) (map[EventID]Size, error)` | 一批送审或落地事件的改动规模；没有规模行、事件种类不符或 `State` 为空的都不出现；查询失败记日志并返回错误，不返回部分结果，事务上下文取消引起的取消错误不记日志 |
+| `SizeFingerprint(tx, ProjectID, after EventID) (string, error)` | 项目里编号大于 `after` 的未删除事件中状态为就绪的改动规模指纹，包含 `Size` 给出的字段；查询失败记日志并返回错误，事务上下文取消引起的取消错误不记日志 |
+| `SizeFingerprints(tx, []ProjectID, after EventID) (map[ProjectID]string, error)` | 一次查询返回各项目的上述指纹，给出的每个项目都有值；查询失败记日志并返回错误，事务上下文取消引起的取消错误不记日志 |
 | `ContentSnapshot(tx, ProjectID, after EventID) ([]Item, map[ItemID][]EventRecord)` | 项目里至少有一件编号大于 `after` 的未删除事件的条目，连同这些条目的全部未删除事件；条目按编号排列、带按事件得出的状态，事件按 `Events` 的次序排列。条目只保证 `ID`、`Kind`、`Status`、`StatusAt`、`Ended`、`Title`、`Issue`、`Parent`、`Project` 和与状态相关的字段与 `List` 一致，`Assignee`、`Dispatched`、`StepStartedAt` 和跨父条目的工作项 `Owner` 不保证。`ContentQuality` 只用这些保证的字段并且只计数；早交 base 的说明文字可能因此把 `ForeignItem` 写成 `unit %d`，不为此扩大加载 |
 | `WorkItemCounts(tx, []ItemID) map[ItemID]int` | 按父条目编号统计当前状态不是 withdrawn 的工作项个数，没有这类工作项的父条目不出现 |
-| `Corrections(tx, ProjectID, since) (int, error)` | 项目里 `since` 之后更正过几次；查询失败记日志并返回错误 |
+| `Corrections(tx, ProjectID, since) (int, error)` | 项目里 `since` 之后更正过几次；查询失败记日志并返回错误，事务上下文取消引起的取消错误不记日志 |
 | `LastRecorded(tx, SessionID) time.Time` | 会话最近一次登记或修改账的时刻，登记和结束等待记录也算；服务结束的等待记录不算在任何会话名下 |
 | `AgentLinks(tx, LinkFilter) []AgentLink` | agent 归属，按编号排列 |
 | `EventsBetween(tx, ProjectID, from, to, after *Cursor, limit) ([]EventRecord, *Cursor)` | 项目里显示时刻在 `[from, to)` 的事件，按显示时刻和编号排列，从游标 `after` 之后取最多 `limit` 件；还有没取完的，返回下一页的游标，否则为空。显示时刻是写了发生时间的用发生时间，没有写的用登记时刻；游标是 `{显示时刻, 编号}`。返回的事件的起因带着 `Text` 和 `Deleted`，写法与 `ledger.show` 的 `causes` 相同，指向的事件在时间段之外的也写出 |

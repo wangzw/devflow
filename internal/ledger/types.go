@@ -625,31 +625,37 @@ type Service interface {
 	OriginsFrom(tx *gorm.DB) (ItemID, error)
 	// SizeOf returns the recorded change size of a submitted or landed event. A
 	// missing row, another event kind or a query failure gives the zero Size; a
-	// query failure is logged.
+	// query failure is logged, unless the transaction context has ended and the
+	// error is a cancellation artifact.
 	SizeOf(tx *gorm.DB, event EventID) Size
 	// SizeOfMany returns the recorded change sizes of the given submitted or
 	// landed events. Events without a size row, of another kind, or with an
 	// empty State have no entry; a query failure is logged and returned as an
-	// error without a partial result.
+	// error without a partial result, unless the transaction context has ended
+	// and the error is a cancellation artifact.
 	SizeOfMany(tx *gorm.DB, events []EventID) (map[EventID]Size, error)
 	// ChangeOf returns the recorded change identity of a submitted, approved or
 	// boarded event. A missing row, another event kind, or a query failure gives
-	// the zero Change; a query failure is logged. Only State is set unless the
-	// state is ready, in which case all ready fields are set.
+	// the zero Change; a query failure is logged, unless the transaction context
+	// has ended and the error is a cancellation artifact. Only State is set
+	// unless the state is ready, in which case all ready fields are set.
 	ChangeOf(tx *gorm.DB, event EventID) Change
 	// ChangeOfMany returns the recorded change identities of the given
 	// submitted, approved or boarded events. Events without a row, of another
 	// kind, or with an empty State have no entry; a query failure is logged and
-	// returned as an error without a partial result. Only State is set unless
-	// the state is ready, in which case all ready fields are set.
+	// returned as an error without a partial result, unless the transaction
+	// context has ended and the error is a cancellation artifact. Only State is
+	// set unless the state is ready, in which case all ready fields are set.
 	ChangeOfMany(tx *gorm.DB, events []EventID) (map[EventID]Change, error)
 	// SizeFingerprint returns a deterministic fingerprint of the ready change
 	// sizes of the project's non-deleted events with an ID greater than after.
-	// A query failure is logged and returned as an error.
+	// A query failure is logged and returned as an error, unless the transaction
+	// context has ended and the error is a cancellation artifact.
 	SizeFingerprint(tx *gorm.DB, project external.ProjectID, after EventID) (string, error)
 	// SizeFingerprints returns the same fingerprint for each project in one
 	// query. Every requested project has an entry. A query failure is logged
-	// and returned as an error.
+	// and returned as an error, unless the transaction context has ended and the
+	// error is a cancellation artifact.
 	SizeFingerprints(tx *gorm.DB, projects []external.ProjectID, after EventID) (map[external.ProjectID]string, error)
 	// LastRecorded returns the last time the session recorded or modified the
 	// ledger, including starting or ending a wait. A wait ended by the service
@@ -662,7 +668,8 @@ type Service interface {
 	// LastSeq returns the largest existing Seq, or 0 when there are no changes.
 	LastSeq(tx *gorm.DB) (int64, error)
 	// Corrections returns the number of corrections recorded in the project at
-	// or after since. A query failure is logged and returned as an error.
+	// or after since. A query failure is logged and returned as an error, unless
+	// the transaction context has ended and the error is a cancellation artifact.
 	Corrections(tx *gorm.DB, project external.ProjectID, since time.Time) (int, error)
 	// Subscribe returns a new channel of capacity 1 on every call. Each commit
 	// of changes wakes all subscribers; a subscriber that is not receiving does
