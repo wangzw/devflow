@@ -20,6 +20,7 @@ group_targets=(
   check-go-l1
   check-go-l2
   check-go-services
+  check-go-observe
   check-go-train
   check-go-perf-notice
 )

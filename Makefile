@@ -1,5 +1,5 @@
 .PHONY: check check-skill check-docs check-repo check-go check-go-groups check-go-static \
-	check-go-external check-go-ledger check-go-scenarios check-go-l1 check-go-l2 check-go-services check-go-train check-train-contract check-go-perf-notice \
+	check-go-external check-go-ledger check-go-scenarios check-go-l1 check-go-l2 check-go-services check-go-observe check-go-train check-train-contract check-go-perf-notice \
 	perf check-commits release-binaries evals \
 	mermaid-cli-version golangci-lint-version actionlint-version shellcheck-version shellcheck-sha256
 .NOTPARALLEL: check
@@ -90,7 +90,10 @@ check-go-l2:
 	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit ./internal/testkit/l2/... ./internal/testkit/sandbox ./internal/testkit/dbtest ./internal/testkit/fakegithub ./internal/testkit/testclock ./internal/testkit/evals/...
 
 check-go-services:
-	go test -race -count=1 $(GO_TEST_FLAGS) ./cmd/devflow ./internal/apperr ./internal/clock ./internal/dashboard ./internal/host/... ./internal/metrics/... ./internal/notify/... ./internal/observe/... ./internal/session ./internal/stats/... ./internal/telemetry ./internal/testkit/browser ./internal/worker
+	go test -race -count=1 $(GO_TEST_FLAGS) ./cmd/devflow ./internal/apperr ./internal/clock ./internal/dashboard ./internal/host/... ./internal/notify/... ./internal/session ./internal/stats/... ./internal/telemetry ./internal/testkit/browser ./internal/worker
+
+check-go-observe:
+	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/observe/... ./internal/metrics/...
 
 check-go-train:
 	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/train/...
