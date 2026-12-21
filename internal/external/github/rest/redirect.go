@@ -228,6 +228,11 @@ func isRedirectStatus(status int) bool {
 	}
 }
 
+// isRedirectResponseStatus reports any 3xx response, including those not followed by a policy.
+func isRedirectResponseStatus(status int) bool {
+	return status >= 300 && status < 400
+}
+
 func redirectTarget(current *url.URL, location string) (*url.URL, error) {
 	location = strings.TrimSpace(location)
 	if location == "" {

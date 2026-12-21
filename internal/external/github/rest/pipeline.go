@@ -246,6 +246,10 @@ func (v *clientView) doWrite(ctx context.Context, method, httpMethod, path strin
 				}
 				return httpResponse{}, scrubError(tooLarge, token)
 			}
+			if isRedirectResponseStatus(resp.Status) {
+				v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
+				return httpResponse{}, sendErr
+			}
 			if resp.Status >= 200 && resp.Status < 300 {
 				v.factory.admission.recordTransportError()
 				if retryable && attempt+1 < attempts {

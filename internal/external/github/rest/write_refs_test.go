@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -924,5 +925,119 @@ func TestWriteRefsTokenRedaction(t *testing.T) {
 		}, nil)
 		err := h.view.CancelRun(context.Background(), 1)
 		assertRedacted(t, err, Auth, http.StatusForbidden)
+	})
+}
+
+// TestRedirectWriteRefs checks ref and run writes never follow or retry redirect responses.
+func TestRedirectWriteRefs(t *testing.T) {
+	const (
+		branch    = "main"
+		targetSHA = "1111111111111111111111111111111111111111"
+	)
+	statuses := []int{
+		http.StatusMovedPermanently,
+		http.StatusFound,
+		http.StatusSeeOther,
+		http.StatusTemporaryRedirect,
+		http.StatusPermanentRedirect,
+	}
+	newTarget := func(t *testing.T) (string, *atomic.Int32) {
+		t.Helper()
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			refsTestWriteJSON(w, http.StatusOK, `{}`)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL, &hits
+	}
+	assertRedirectError := func(t *testing.T, err error, status int) *Error {
+		t.Helper()
+		ghErr := refsTestError(t, err)
+		if ghErr.Kind != GitHub || ghErr.Status != status {
+			t.Fatalf("error = %+v, want github-error status %d", ghErr, status)
+		}
+		if !strings.Contains(ghErr.Message, "redirect not followed") {
+			t.Errorf("message = %q, want redirect not followed", ghErr.Message)
+		}
+		if ghErr.MayHaveSucceeded {
+			t.Error("MayHaveSucceeded = true, want false")
+		}
+		return ghErr
+	}
+
+	t.Run("UpdateRef", func(t *testing.T) {
+		for _, status := range statuses {
+			t.Run(http.StatusText(status), func(t *testing.T) {
+				targetURL, targetHits := newTarget(t)
+				rec := &refsTestRecorder{}
+				h := newRefsTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+					rec.capture(r)
+					w.Header().Set("Location", targetURL+"/moved")
+					refsTestWriteJSON(w, status, `{"message":"redirect not followed"}`)
+				}, func(cfg *Config) {
+					cfg.HTTPClient = &http.Client{}
+				})
+				err := h.view.UpdateRef(context.Background(), branch, targetSHA)
+				assertRedirectError(t, err, status)
+				if got := len(rec.matching(http.MethodPatch, "/repos/owner/repo/git/refs/heads/"+branch)); got != 1 {
+					t.Errorf("PATCH requests = %d, want 1", got)
+				}
+				if got := len(rec.matching(http.MethodGet, "/repos/owner/repo/git/ref/heads/"+branch)); got != 0 {
+					t.Errorf("head GET requests = %d, want 0", got)
+				}
+				if targetHits.Load() != 0 {
+					t.Errorf("target hits = %d, want 0", targetHits.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("RerunFailedJobs", func(t *testing.T) {
+		for _, status := range statuses {
+			t.Run(http.StatusText(status), func(t *testing.T) {
+				targetURL, targetHits := newTarget(t)
+				rec := &refsTestRecorder{}
+				h := newRefsTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+					rec.capture(r)
+					w.Header().Set("Location", targetURL+"/moved")
+					refsTestWriteJSON(w, status, `{"message":"redirect not followed"}`)
+				}, func(cfg *Config) {
+					cfg.HTTPClient = &http.Client{}
+				})
+				_, err := h.view.RerunFailedJobs(context.Background(), 5)
+				assertRedirectError(t, err, status)
+				if got := len(rec.all()); got != 1 {
+					t.Errorf("requests = %d, want 1 POST", got)
+				}
+				if targetHits.Load() != 0 {
+					t.Errorf("target hits = %d, want 0", targetHits.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("CancelRun", func(t *testing.T) {
+		for _, status := range statuses {
+			t.Run(http.StatusText(status), func(t *testing.T) {
+				targetURL, targetHits := newTarget(t)
+				rec := &refsTestRecorder{}
+				h := newRefsTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+					rec.capture(r)
+					w.Header().Set("Location", targetURL+"/moved")
+					refsTestWriteJSON(w, status, `{"message":"redirect not followed"}`)
+				}, func(cfg *Config) {
+					cfg.HTTPClient = &http.Client{}
+				})
+				err := h.view.CancelRun(context.Background(), 5)
+				assertRedirectError(t, err, status)
+				if got := len(rec.all()); got != 1 {
+					t.Errorf("requests = %d, want 1 POST", got)
+				}
+				if targetHits.Load() != 0 {
+					t.Errorf("target hits = %d, want 0", targetHits.Load())
+				}
+			})
+		}
 	})
 }

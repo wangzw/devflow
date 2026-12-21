@@ -1974,3 +1974,220 @@ func TestPipelineGetTail(t *testing.T) {
 		}
 	})
 }
+
+// TestRedirectWriteDoWrite checks write requests never follow redirects, bound
+// response bodies, observe redirect quota headers and record one error sample.
+func TestRedirectWriteDoWrite(t *testing.T) {
+	const (
+		method = "CloseCheckRequest"
+		path   = "/repos/owner/repo/pulls/7"
+	)
+	statuses := []int{
+		http.StatusMovedPermanently,
+		http.StatusFound,
+		http.StatusSeeOther,
+		http.StatusTemporaryRedirect,
+		http.StatusPermanentRedirect,
+	}
+	for _, sameOrigin := range []bool{true, false} {
+		mode := "cross-origin"
+		if sameOrigin {
+			mode = "same-origin"
+		}
+		for _, status := range statuses {
+			t.Run(mode+"/"+http.StatusText(status), func(t *testing.T) {
+				var targetHits atomic.Int32
+				target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					targetHits.Add(1)
+					pipeTestWriteJSON(w, http.StatusOK, `{"ok":true}`)
+				}))
+				t.Cleanup(target.Close)
+
+				rec := &pipeTestRecorder{}
+				var originHits atomic.Int32
+				h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+					originHits.Add(1)
+					location := "/next"
+					if !sameOrigin {
+						location = target.URL + "/next"
+					}
+					w.Header().Set("Location", location)
+					w.Header().Set("X-RateLimit-Limit", "5000")
+					w.Header().Set("X-RateLimit-Remaining", "4321")
+					w.WriteHeader(status)
+					_, _ = io.WriteString(w, `{"message":"redirect not followed"}`)
+				}, func(cfg *Config) {
+					cfg.HTTPClient = &http.Client{}
+					cfg.Recorder = rec
+				})
+
+				_, err := h.view.doWrite(context.Background(), method, http.MethodPatch,
+					path, nil, map[string]string{"state": "closed"}, true)
+				if err == nil {
+					t.Fatal("doWrite() error = nil, want redirect error")
+				}
+				var apiErr *Error
+				if !errors.As(err, &apiErr) {
+					t.Fatalf("error = %T (%v), want *Error", err, err)
+				}
+				if apiErr.Kind != GitHub || apiErr.Status != status {
+					t.Fatalf("error = %+v, want github-error status %d", apiErr, status)
+				}
+				if !strings.Contains(apiErr.Message, "redirect not followed") {
+					t.Errorf("message = %q, want redirect not followed", apiErr.Message)
+				}
+				if apiErr.MayHaveSucceeded {
+					t.Error("MayHaveSucceeded = true, want false")
+				}
+				if originHits.Load() != 1 {
+					t.Fatalf("origin hits = %d, want 1", originHits.Load())
+				}
+				if targetHits.Load() != 0 {
+					t.Fatalf("target hits = %d, want 0", targetHits.Load())
+				}
+				samples := rec.snapshot()
+				if len(samples) != 1 {
+					t.Fatalf("metric samples = %d, want 1", len(samples))
+				}
+				metricsTestAssertSample(t, samples[0], method, "error", 0)
+				h.factory.admission.mu.Lock()
+				remaining := h.factory.admission.remaining
+				h.factory.admission.mu.Unlock()
+				if remaining != 4321 {
+					t.Fatalf("gate remaining = %d, want 4321 from redirect response", remaining)
+				}
+			})
+		}
+	}
+
+	t.Run("response body limit", func(t *testing.T) {
+		for _, status := range []int{http.StatusOK, http.StatusFound} {
+			t.Run(http.StatusText(status), func(t *testing.T) {
+				body := &readRedirectStreamBody{remaining: MaxResponseBodyBytes + 1}
+				transport := &redirectTestTransport{respond: func(call int, req *http.Request) (*http.Response, error) {
+					return redirectTestResponse(req, status, "/next", body), nil
+				}}
+				h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+					t.Error("unexpected server request")
+				}, func(cfg *Config) {
+					cfg.HTTPClient = &http.Client{Transport: transport}
+				})
+				_, err := h.view.doWrite(context.Background(), method, http.MethodPatch,
+					path, nil, map[string]string{"state": "closed"}, false)
+				if err == nil {
+					t.Fatal("doWrite() error = nil, want body limit error")
+				}
+				var apiErr *Error
+				if !errors.As(err, &apiErr) {
+					t.Fatalf("error = %T (%v), want *Error", err, err)
+				}
+				if apiErr.Kind != GitHub || apiErr.Status != status {
+					t.Fatalf("error = %+v, want github-error status %d", apiErr, status)
+				}
+				for _, want := range []string{path, "too large", "limit " + strconv.FormatInt(MaxResponseBodyBytes, 10) + " bytes"} {
+					if !strings.Contains(apiErr.Message, want) {
+						t.Errorf("message %q does not contain %q", apiErr.Message, want)
+					}
+				}
+				if !body.closed || body.reads != MaxResponseBodyBytes+1 {
+					t.Fatalf("body closed/reads = %v/%d, want true/%d", body.closed, body.reads, MaxResponseBodyBytes+1)
+				}
+				if transport.calls() != 1 {
+					t.Fatalf("transport calls = %d, want 1", transport.calls())
+				}
+			})
+		}
+	})
+
+	t.Run("invalid and missing locations", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			location string
+			set      bool
+			want     string
+		}{
+			{name: "missing", set: false},
+			{name: "malformed", location: "://bad", set: true, want: "redirect URL is invalid"},
+			{name: "userinfo", location: "http://secret-token:pass@example.invalid/next", set: true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var hits atomic.Int32
+				h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+					hits.Add(1)
+					if tc.set {
+						w.Header().Set("Location", tc.location)
+					}
+					w.WriteHeader(http.StatusFound)
+					_, _ = io.WriteString(w, `{"message":"redirect not followed"}`)
+				}, func(cfg *Config) {
+					cfg.HTTPClient = &http.Client{}
+				})
+				_, err := h.view.doWrite(context.Background(), method, http.MethodPatch,
+					path, nil, map[string]string{"state": "closed"}, true)
+				if err == nil {
+					t.Fatal("doWrite() error = nil, want redirect error")
+				}
+				var apiErr *Error
+				if !errors.As(err, &apiErr) {
+					t.Fatalf("error = %T (%v), want *Error", err, err)
+				}
+				if apiErr.Kind != GitHub || apiErr.Status != http.StatusFound {
+					t.Fatalf("error = %+v, want github-error status 302", apiErr)
+				}
+				if tc.want != "" && !strings.Contains(apiErr.Message, tc.want) {
+					t.Errorf("message = %q, want %q", apiErr.Message, tc.want)
+				}
+				if strings.Contains(err.Error(), "secret-token") {
+					t.Fatalf("error %q leaked token", err.Error())
+				}
+				if hits.Load() != 1 {
+					t.Fatalf("origin hits = %d, want 1", hits.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("cancellation during response body read", func(t *testing.T) {
+		bodyStarted := make(chan struct{})
+		transport := &redirectTestTransport{respond: func(call int, req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				Status:     "200 OK",
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       &pipeTestBlockingBody{ctx: req.Context(), started: bodyStarted},
+				Request:    req,
+			}, nil
+		}}
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			t.Error("unexpected server request")
+		}, func(cfg *Config) {
+			cfg.HTTPClient = &http.Client{Transport: transport}
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := h.view.doWrite(ctx, method, http.MethodPatch,
+				path, nil, map[string]string{"state": "closed"}, false)
+			errCh <- err
+		}()
+		select {
+		case <-bodyStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("body read did not start")
+		}
+		cancel()
+		select {
+		case err := <-errCh:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("doWrite() error = %v, want context.Canceled", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("doWrite did not return after cancel")
+		}
+		if transport.calls() != 1 {
+			t.Fatalf("transport calls = %d, want 1", transport.calls())
+		}
+	})
+}

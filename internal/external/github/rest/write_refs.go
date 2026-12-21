@@ -78,6 +78,10 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 				}
 				return mayHaveSucceeded(scrubError(tooLarge, token), true)
 			}
+			if isRedirectResponseStatus(resp.Status) {
+				v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
+				return sendErr
+			}
 			if resp.Status == 0 && !retryable && (ctx == nil || ctx.Err() == nil) {
 				v.factory.admission.recordTransportError()
 				var apiErr *Error
@@ -216,7 +220,7 @@ func (v *clientView) RerunFailedJobs(ctx context.Context, runID int64) (Rerun, e
 		if !errors.As(err, &ghErr) {
 			return Rerun{}, err
 		}
-		if ghErr.Kind == Auth || ghErr.Kind == RateLimited {
+		if ghErr.Kind == Auth || ghErr.Kind == RateLimited || isRedirectResponseStatus(ghErr.Status) {
 			return Rerun{}, ghErr
 		}
 		return Rerun{}, rerunUnknownError(ghErr)

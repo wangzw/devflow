@@ -149,9 +149,10 @@ func (v *clientView) sendHTTP(ctx context.Context, client *http.Client, method, 
 	if parseErr != nil || !sameOrigin(requestURL, v.factory.baseURLParsed) {
 		return httpResponse{}, &Error{Kind: GitHub, Message: "request URL is outside the configured GitHub origin"}, false
 	}
+	// One attempt shares this deadline across redirects and body reads; a caller may wrap ctx to bound the whole operation.
 	reqCtx, cancel := context.WithTimeout(ctx, v.factory.requestTimeout)
 	defer cancel()
-	req, err := newHTTPRequest(reqCtx, method, rawURL, body)
+	req, err := newHTTPRequest(reqCtx, method, rawURL, nil)
 	if err != nil {
 		mapped := scrubError(&Error{Kind: GitHub, Message: "invalid request: " + err.Error()}, token)
 		return httpResponse{}, mapped, false
@@ -163,15 +164,29 @@ func (v *clientView) sendHTTP(ctx context.Context, client *http.Client, method, 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		if resp != nil && resp.Body != nil {
-			_ = resp.Body.Close()
+	displayPath := redirectDisplayPath(requestURL)
+	result, redirectErr := followRedirects(reqCtx, client, redirectRequest{
+		method: method,
+		url:    requestURL,
+		header: req.Header,
+		body:   body,
+	}, RedirectNone, redirectOptions{
+		origin:       v.factory.baseURLParsed,
+		displayPath:  displayPath,
+		maxRedirects: MaxRedirects,
+		maxBodyBytes: v.factory.maxResponseBodyBytes,
+		token:        token,
+	})
+	if redirectErr != nil {
+		var apiErr *Error
+		if errors.As(redirectErr, &apiErr) {
+			return httpResponse{Status: apiErr.Status, token: token}, apiErr, false
 		}
-		mapped, retryable := v.mapTransportError(ctx, reqCtx, err, token, 0)
+		mapped, retryable := v.mapTransportError(ctx, reqCtx, redirectErr, token, 0)
 		return httpResponse{}, mapped, retryable
 	}
-	bodyBytes, readErr := readBoundedResponseBody(resp, v.factory.maxResponseBodyBytes, requestURL.Path)
+	resp := result.response
+	bodyBytes, readErr := readBoundedResponseBody(resp, v.factory.maxResponseBodyBytes, displayPath)
 	if readErr != nil {
 		if responseBodyTooLarge(readErr) != nil {
 			return httpResponse{
@@ -188,12 +203,16 @@ func (v *clientView) sendHTTP(ctx context.Context, client *http.Client, method, 
 			token:  token,
 		}, mapped, retryable
 	}
-	return httpResponse{
+	response := httpResponse{
 		Status: resp.StatusCode,
 		Header: resp.Header.Clone(),
 		Body:   bodyBytes,
 		token:  token,
-	}, nil, false
+	}
+	if isRedirectResponseStatus(resp.StatusCode) {
+		return response, scrubError(classifyHTTP(resp.StatusCode, resp.Header, bodyBytes, v.factory.now()), token), false
+	}
+	return response, nil, false
 }
 
 type readSendResult struct {
@@ -227,7 +246,7 @@ func (v *clientView) sendReadHTTP(ctx context.Context, rawURL, token, ifNoneMatc
 		origin:       v.factory.baseURLParsed,
 		displayPath:  displayPath,
 		maxRedirects: MaxRedirects,
-		maxBodyBytes: MaxResponseBodyBytes,
+		maxBodyBytes: v.factory.maxResponseBodyBytes,
 		token:        token,
 		onRedirect: func(status int, header http.Header) error {
 			return v.observeReadRedirect(status, header)
@@ -397,7 +416,7 @@ func (v *clientView) attemptTail(ctx context.Context, initialURL *url.URL, token
 		origin:       initialURL,
 		displayPath:  displayPath,
 		maxRedirects: MaxRedirects,
-		maxBodyBytes: MaxResponseBodyBytes,
+		maxBodyBytes: v.factory.maxResponseBodyBytes,
 		token:        token,
 		onRedirect: func(status int, header http.Header) error {
 			return v.observeReadRedirect(status, header)

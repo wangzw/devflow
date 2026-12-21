@@ -1389,3 +1389,128 @@ func TestWriteChecksTokenRedaction(t *testing.T) {
 		assertRedacted(t, err, GitHub, http.StatusUnprocessableEntity)
 	})
 }
+
+// TestRedirectWriteChecks checks write checks never follow redirect responses or retry them.
+func TestRedirectWriteChecks(t *testing.T) {
+	statuses := []int{
+		http.StatusMovedPermanently,
+		http.StatusFound,
+		http.StatusSeeOther,
+		http.StatusTemporaryRedirect,
+		http.StatusPermanentRedirect,
+	}
+	newTarget := func(t *testing.T) (string, *atomic.Int32) {
+		t.Helper()
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			writeChecksTestJSON(w, http.StatusOK, `{}`)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL, &hits
+	}
+	assertRedirectError := func(t *testing.T, err error, status int) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("error = nil, want github-error status %d", status)
+		}
+		var apiErr *Error
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("error = %T (%v), want *Error", err, err)
+		}
+		if apiErr.Kind != GitHub || apiErr.Status != status {
+			t.Fatalf("error = %+v, want github-error status %d", apiErr, status)
+		}
+		if !strings.Contains(apiErr.Message, "redirect not followed") {
+			t.Errorf("message = %q, want redirect not followed", apiErr.Message)
+		}
+		if apiErr.MayHaveSucceeded {
+			t.Error("MayHaveSucceeded = true, want false")
+		}
+	}
+
+	t.Run("EnsureCheckRequest", func(t *testing.T) {
+		for _, status := range statuses {
+			t.Run(http.StatusText(status), func(t *testing.T) {
+				targetURL, targetHits := newTarget(t)
+				rec := &writeChecksTestRecorder{}
+				h := newWriteChecksTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+					rec.capture(r)
+					if r.Method == http.MethodGet {
+						writeChecksTestJSON(w, http.StatusOK, `[]`)
+						return
+					}
+					w.Header().Set("Location", targetURL+"/moved")
+					writeChecksTestJSON(w, status, `{"message":"redirect not followed"}`)
+				}, func(cfg *Config) {
+					cfg.HTTPClient = &http.Client{}
+				})
+				_, err := h.client.EnsureCheckRequest(context.Background(), CheckRequest{
+					HeadBranch: "train/main/seg-1",
+					BaseBranch: "main",
+					Title:      "check",
+					Body:       "body",
+					HeadSHA:    "head-sha-1",
+				})
+				assertRedirectError(t, err, status)
+				if got := rec.countMethod(http.MethodGet); got != 1 {
+					t.Errorf("GET requests = %d, want 1", got)
+				}
+				if got := rec.countMethod(http.MethodPost); got != 1 {
+					t.Errorf("POST requests = %d, want 1", got)
+				}
+				if targetHits.Load() != 0 {
+					t.Errorf("target hits = %d, want 0", targetHits.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("CloseCheckRequest", func(t *testing.T) {
+		for _, status := range statuses {
+			t.Run(http.StatusText(status), func(t *testing.T) {
+				targetURL, targetHits := newTarget(t)
+				rec := &writeChecksTestRecorder{}
+				h := newWriteChecksTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+					rec.capture(r)
+					w.Header().Set("Location", targetURL+"/moved")
+					writeChecksTestJSON(w, status, `{"message":"redirect not followed"}`)
+				}, func(cfg *Config) {
+					cfg.HTTPClient = &http.Client{}
+				})
+				err := h.client.CloseCheckRequest(context.Background(), 42)
+				assertRedirectError(t, err, status)
+				if got := len(rec.all()); got != 1 {
+					t.Errorf("requests = %d, want 1 PATCH", got)
+				}
+				if targetHits.Load() != 0 {
+					t.Errorf("target hits = %d, want 0", targetHits.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("DeleteBranch", func(t *testing.T) {
+		for _, status := range statuses {
+			t.Run(http.StatusText(status), func(t *testing.T) {
+				targetURL, targetHits := newTarget(t)
+				rec := &writeChecksTestRecorder{}
+				h := newWriteChecksTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+					rec.capture(r)
+					w.Header().Set("Location", targetURL+"/moved")
+					writeChecksTestJSON(w, status, `{"message":"redirect not followed"}`)
+				}, func(cfg *Config) {
+					cfg.HTTPClient = &http.Client{}
+				})
+				err := h.client.DeleteBranch(context.Background(), "train/main/seg-1")
+				assertRedirectError(t, err, status)
+				if got := len(rec.all()); got != 1 {
+					t.Errorf("requests = %d, want 1 DELETE", got)
+				}
+				if targetHits.Load() != 0 {
+					t.Errorf("target hits = %d, want 0", targetHits.Load())
+				}
+			})
+		}
+	})
+}

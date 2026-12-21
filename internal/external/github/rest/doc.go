@@ -19,4 +19,10 @@
 // are dropped after leaving the initial origin and are not restored later.
 // Successful tails keep only the trailing maxBytes; error bodies and redirect
 // bodies are bounded by MaxResponseBodyBytes.
+//
+// Writes use RedirectNone: any 3xx response is returned as a GitHub error
+// without following Location or resending credentials or body, and is not
+// retried. Redirect chains and response bodies share the per-attempt request
+// deadline; redirect responses update quota observation while metrics record
+// one final sample per attempt.
 package rest
