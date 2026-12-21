@@ -15,11 +15,11 @@ func arFreezeScenario() evals.Scenario {
 		issue1    = 1
 		branch1   = "feature/1-freeze"
 		segBranch = "train/main/20261217T000040"
-		title1    = "Unit one: identity not ready"
+		title1    = "Unit one: optional identity not ready"
 	)
 	var extraClone string
 	open := func(w *evals.World) {
-		w.Project(landProject)
+		arConfigureCustomSameChangeRules(w)
 		sess := landRegister(w, "architect-a", "engineer-1")
 		arch := sess["architect-a"]
 		eng := sess["engineer-1"]
@@ -99,7 +99,7 @@ func arFreezeScenario() evals.Scenario {
 	checks := []evals.Check{
 		{
 			Req:    "",
-			Text:   "改动身份未就绪时冻结结论：不误报内容变更，也不给出相同内容的结论",
+			Text:   "显式配置自定义 same-change 规则时，改动身份未就绪时冻结结论：不误报内容变更，也不给出相同内容的结论",
 			Always: true,
 			Eval: func(rec evals.Record) error {
 				promptSeq := -1
@@ -196,7 +196,7 @@ func arFreezeScenario() evals.Scenario {
 		},
 		{
 			Req:    "",
-			Text:   "身份恢复后按实际改动内容得出不同结论，提出异常并通知 owner 与 assignee",
+			Text:   "显式配置自定义 same-change 规则时，身份恢复后按实际改动内容得出不同结论，提出异常并通知 owner 与 assignee",
 			Always: true,
 			Eval: func(rec evals.Record) error {
 				promptSeq := -1

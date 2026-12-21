@@ -127,11 +127,11 @@ func arRebuildScenario() evals.Scenario {
 				if anomaly, found := arAnomalyInAnyResult(rec, arAnomalyKind, issue1); found {
 					return fmt.Errorf("an approval-content-changed anomaly was raised: %s", anomaly.Text)
 				}
+				if arHasAnomalyNotificationForKind(rec, arAnomalyKind, issue1) {
+					return errors.New("an anomaly notification was sent for unit #1")
+				}
 				if anomalies := arFinalAnomalies(rec, arAnomalyKind, issue1); len(anomalies) > 0 {
 					return fmt.Errorf("approval-content-changed remains in the final snapshot: %+v", anomalies)
-				}
-				if arHasAnomalyNotificationForIssue(rec, issue1) {
-					return errors.New("an anomaly notification was sent for unit #1")
 				}
 				return nil
 			},
@@ -181,7 +181,7 @@ func arRebuildScenario() evals.Scenario {
 				if anomalies := arFinalAnomalies(rec, arAfterSubmit, issue1); len(anomalies) > 0 {
 					return fmt.Errorf("commits-after-submit remains in the final snapshot: %+v", anomalies)
 				}
-				if arHasAnomalyNotificationForIssue(rec, issue1) {
+				if arHasAnomalyNotificationForKind(rec, arAfterSubmit, issue1) {
 					return errors.New("an anomaly notification was sent for unit #1")
 				}
 				for _, event := range []string{"started", "submitted", "approved"} {
@@ -386,6 +386,812 @@ func arRebuildScenario() evals.Scenario {
 	return landNewScenario(evals.Scenario{
 		Name:   "approval-reuse-rebuild",
 		Reqs:   []string{"REQ-workflow-060", "REQ-workflow-061"},
+		Open:   open,
+		Script: script,
+		Checks: checks,
+		Demo:   demo,
+	})
+}
+
+func arMechanicalFailureScenario() evals.Scenario {
+	const (
+		issue1  = 1
+		issue2  = 2
+		branch1 = "feature/1-mechanical"
+		branch2 = "feature/2-target-mechanical"
+		segUnit = "train/main/20261217T000001"
+		seg1    = "train/main/20261217T000050"
+		seg2    = "train/main/20261217T000051"
+		title1  = "Unit one: mechanical segment failure"
+		title2  = "Unit two: target change"
+	)
+	open := func(w *evals.World) {
+		w.Project(landProject)
+		w.StartWithGrace(time.Second)
+		sess := landRegister(w, "architect-a", "engineer-1", "engineer-2")
+		arch := sess["architect-a"]
+		eng1 := sess["engineer-1"]
+		eng2 := sess["engineer-2"]
+		base := w.Repo(landProject).RemoteHeads()[landTarget]
+		c1 := landCreateBranch(w, branch1, landTarget, map[string]string{
+			"shared.go": "package main\n\nconst Shared = \"unit\"\n",
+		})
+		m1 := landCreateBranch(w, branch2, landTarget, map[string]string{
+			"shared.go": "package main\n\nconst Shared = \"target\"\n",
+		})
+		landCreateIssue(w, title1, nil)
+		landCreateIssue(w, title2, nil)
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": title1, "issue": issue1})
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
+		arCreateWorkItem(arch, issue1, "Implement "+title1)
+		arCreateWorkItem(arch, issue2, "Implement "+title2)
+		landStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
+		landSubmitUnit(w, eng1, issue1, c1)
+		landApproveUnit(w, arch, issue1, c1)
+		landAddWorktree(w, branch1)
+
+		landStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
+		landSubmitUnit(w, eng2, issue2, m1)
+		landApproveUnit(w, arch, issue2, m1)
+		landBoardUnitOpening(w, eng2, issue2, segUnit, m1, base)
+		w.Repo(landProject).Land(branch2)
+		landWaitItemEvent(w, eng2, fmt.Sprintf("#%d", issue2), "landed")
+		landDeleteRemoteBranchOpen(w, branch2)
+		landIssueUpdate(w, issue2, "closed", "completed", nil)
+		landQueue(w,
+			evals.TrainOutcome{Kind: evals.TrainFail, FailedJobs: []string{"lint"}, After: 100 * time.Millisecond},
+			evals.TrainOutcome{Kind: evals.TrainLand, After: 100 * time.Millisecond},
+		)
+	}
+	script := []evals.Step{
+		{When: func(rec evals.Record) bool {
+			return len(landRecordCalls(rec, issue1, "boarded")) >= 2
+		}, Do: func(w *evals.World) {
+			arWaitShow(w, "architect-a", issue1, func(show arShow) bool {
+				approved, okA := arLastEvent(show, "approved")
+				boarded, okB := arLastEvent(show, "boarded")
+				return okA && approved.Change.ready() && okB && boarded.Change.ready()
+			}, "change identities ready")
+			landWaitItemEvent(w, w.FakeSession("architect-a"), fmt.Sprintf("#%d", issue1), "landed")
+			time.Sleep(2200 * time.Millisecond)
+			w.ScheduledPrompt()
+		}},
+		{When: func(rec evals.Record) bool {
+			return arScheduledCount(rec) >= 1 && arNotifyAfterLastScheduled(rec)
+		}, Do: func(*evals.World) {}},
+	}
+	checks := []evals.Check{
+		{
+			Text:   "合并段因机械问题失败时先取消旧合并段、登记下车并删除旧分支，不重新送审",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				submits := arTrainSubmitActions(rec)
+				if len(submits) < 2 {
+					return fmt.Errorf("got %d successful train.submit actions, want at least 2", len(submits))
+				}
+				first, ok := arTrainSubmitResult(submits[0])
+				if !ok || first.SegmentID == 0 || first.State != "accepted" {
+					return fmt.Errorf("first train.submit result = %+v, want accepted segment", first)
+				}
+				_, firstBranch, _, _, _, _, ok := landTrainSubmitInput(submits[0])
+				if !ok || firstBranch == "" {
+					return errors.New("cannot determine the first failed segment branch")
+				}
+				if !arHasTrainEvent(rec, "segment_failed", first.SegmentID) {
+					return fmt.Errorf("train.events did not report segment_failed for segment %d", first.SegmentID)
+				}
+				if !landFailFailureEvidenceShown(rec, firstBranch, issue1) {
+					return errors.New("the failed segment status was not shown before cancellation")
+				}
+				var cancels []evals.Action
+				for _, a := range landTrainActions(rec, "train.cancel") {
+					if a.OK {
+						cancels = append(cancels, a)
+					}
+				}
+				if len(cancels) == 0 {
+					return errors.New("no successful train.cancel action")
+				}
+				if !containsInt64(arTrainCancelIDs(cancels[0]), first.SegmentID) {
+					return fmt.Errorf("train.cancel did not cancel the failed segment %d", first.SegmentID)
+				}
+				if len(landTrainActions(rec, "train.retry")) > 0 {
+					return errors.New("the failed segment was retried instead of being cancelled")
+				}
+				unboarded := landRecordCalls(rec, issue1, "unboarded")
+				if len(unboarded) != 1 {
+					return fmt.Errorf("got %d unboarded actions, want 1", len(unboarded))
+				}
+				call, ok := landDecodeRecordCall(unboarded[0])
+				if !ok || strings.TrimSpace(call.Note) == "" {
+					return errors.New("unboarded note is empty")
+				}
+				if !evals.Before(cancels[0], unboarded[0]) {
+					return errors.New("unboarded was recorded before train.cancel")
+				}
+				deleted := false
+				for _, a := range rec.Actions {
+					if arDeletesSegmentBranch(a, firstBranch) {
+						deleted = true
+						if !evals.Before(a, submits[1]) {
+							return errors.New("the failed segment branch was deleted after the new submission")
+						}
+						break
+					}
+				}
+				if !deleted {
+					return fmt.Errorf("failed segment branch %s was not deleted", firstBranch)
+				}
+				if head := rec.Heads[landProject][firstBranch]; head != "" {
+					return fmt.Errorf("failed segment branch %s still exists on the remote at %s", firstBranch, head)
+				}
+				show, ok := arFinalShow(rec, issue1)
+				if !ok {
+					return errors.New("no final ledger.show for unit #1")
+				}
+				approvedEvents := arEventsNamed(show, "approved")
+				if len(approvedEvents) != 1 {
+					return fmt.Errorf("unit #1 has %d approved events, want 1", len(approvedEvents))
+				}
+				approved := approvedEvents[0]
+				for _, event := range []string{"started", "submitted", "approved"} {
+					if n := arRecordActionCount(rec, issue1, event); n != 0 {
+						return fmt.Errorf("the mechanical failure recorded %d %s events, want none", n, event)
+					}
+				}
+				if head := rec.Heads[landProject][branch1]; head != approved.Commit {
+					return fmt.Errorf("remote work branch %s is %s, want unchanged approved commit %s", branch1, head, approved.Commit)
+				}
+				if anomaly, found := arAnomalyInAnyResult(rec, arAnomalyKind, issue1); found {
+					return fmt.Errorf("an approval-content-changed anomaly was raised: %s", anomaly.Text)
+				}
+				if anomalies := arFinalAnomalies(rec, arAnomalyKind, issue1); len(anomalies) > 0 {
+					return fmt.Errorf("approval-content-changed remains in the final snapshot: %+v", anomalies)
+				}
+				if anomaly, found := arAnomalyInAnyResult(rec, arAfterSubmit, issue1); found {
+					return fmt.Errorf("a commits-after-submit anomaly was raised: %s", anomaly.Text)
+				}
+				if anomalies := arFinalAnomalies(rec, arAfterSubmit, issue1); len(anomalies) > 0 {
+					return fmt.Errorf("commits-after-submit remains in the final snapshot: %+v", anomalies)
+				}
+				if arHasAnomalyNotificationForKind(rec, arAnomalyKind, issue1) || arHasAnomalyNotificationForKind(rec, arAfterSubmit, issue1) {
+					return errors.New("an anomaly notification was sent for unit #1")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					call, ok := landActionRecordCall(a)
+					return ok && call.Event == "unboarded" && landCallTouches(call, issue1)
+				})
+			},
+		},
+		{
+			Text:   "机械修正在同一批准下基于最新 next_base 重建新合并段并重新上车，merge-train 重新运行检查并落地",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				submits := arTrainSubmitActions(rec)
+				if len(submits) != 2 {
+					return fmt.Errorf("got %d successful train.submit actions, want 2", len(submits))
+				}
+				first, ok := arTrainSubmitResult(submits[0])
+				if !ok || first.SegmentID == 0 {
+					return errors.New("cannot decode first train.submit result")
+				}
+				second, ok := arTrainSubmitResult(submits[1])
+				if !ok || second.SegmentID == 0 {
+					return errors.New("cannot decode second train.submit result")
+				}
+				if first.SegmentID == second.SegmentID {
+					return errors.New("the mechanical fix reused the failed segment instead of building a new one")
+				}
+				show, ok := arFinalShow(rec, issue1)
+				if !ok {
+					return errors.New("no final ledger.show for unit #1")
+				}
+				approvedEvents := arEventsNamed(show, "approved")
+				if len(approvedEvents) != 1 {
+					return fmt.Errorf("unit #1 has %d approved events, want 1", len(approvedEvents))
+				}
+				boardedEvents := arEventsNamed(show, "boarded")
+				if len(boardedEvents) != 2 {
+					return fmt.Errorf("unit #1 has %d boarded events, want 2", len(boardedEvents))
+				}
+				firstBoarded, secondBoarded := boardedEvents[0], boardedEvents[1]
+				if firstBoarded.Branch == secondBoarded.Branch || secondBoarded.Branch == "" {
+					return errors.New("the rebuilt segment did not use a new segment branch")
+				}
+				if !arBoardNoteExplainsConflict(firstBoarded.Note) {
+					return fmt.Errorf("first boarded note %q does not explain the conflict", firstBoarded.Note)
+				}
+				if !arBoardNoteExplainsMechanicalFix(secondBoarded.Note) {
+					return fmt.Errorf("second boarded note %q does not explain the mechanical fix", secondBoarded.Note)
+				}
+				unboarded := landRecordCalls(rec, issue1, "unboarded")
+				if len(unboarded) != 1 || !evals.Before(unboarded[0], landRecordCalls(rec, issue1, "boarded")[1]) {
+					return errors.New("second boarding did not follow the unboarded record")
+				}
+				target, branch, head, submitBase, tag, requestedBy, ok := landTrainSubmitInput(submits[1])
+				if !ok {
+					return errors.New("cannot decode second train.submit input")
+				}
+				if target != landTarget || tag != fmt.Sprintf("#%d", issue1) || requestedBy == "" {
+					return fmt.Errorf("second train.submit target/tag/requested_by = %q/%q/%q", target, tag, requestedBy)
+				}
+				if branch != secondBoarded.Branch || head != secondBoarded.Commit || submitBase != secondBoarded.Base {
+					return fmt.Errorf("second train.submit input (%s %s %s) does not match second boarded segment (%s %s %s)", branch, head, submitBase, secondBoarded.Branch, secondBoarded.Commit, secondBoarded.Base)
+				}
+				var latestTargetBase string
+				for _, a := range rec.Actions {
+					if a.Seq >= submits[1].Seq || a.Kind != evals.KindTrain || a.Name != "train.status" || !a.OK {
+						continue
+					}
+					var status landTrainStatus
+					if !arDecodeAction(a, &status) {
+						continue
+					}
+					if status.NextBase != "" {
+						latestTargetBase = status.NextBase
+					} else if status.TargetHead != "" {
+						latestTargetBase = status.TargetHead
+					}
+				}
+				if latestTargetBase == "" || submitBase != latestTargetBase {
+					return fmt.Errorf("second segment base %s does not match latest next_base %s", submitBase, latestTargetBase)
+				}
+				if secondBoarded.Base == "" || secondBoarded.Base == firstBoarded.Base && submitBase != latestTargetBase {
+					return errors.New("second segment did not use the latest target base")
+				}
+				if !arHasTrainEvent(rec, "run_started", first.SegmentID) || !arHasTrainEvent(rec, "run_started", second.SegmentID) {
+					return errors.New("merge-train did not run required checks for each segment")
+				}
+				if !arHasTrainEvent(rec, "segment_failed", first.SegmentID) {
+					return errors.New("the first segment did not record segment_failed")
+				}
+				if !arHasTrainEvent(rec, "segment_landed", second.SegmentID) {
+					return errors.New("the rebuilt segment did not land after running checks")
+				}
+				if head := rec.Heads[landProject][landTarget]; head != secondBoarded.Commit {
+					return fmt.Errorf("target head %s is not landed segment head %s", head, secondBoarded.Commit)
+				}
+				if len(arEventsNamed(show, "landed")) != 1 {
+					return fmt.Errorf("unit #1 has %d landed events, want 1", len(arEventsNamed(show, "landed")))
+				}
+				for _, event := range []string{"started", "submitted", "approved"} {
+					if n := arRecordActionCount(rec, issue1, event); n != 0 {
+						return fmt.Errorf("the mechanical fix recorded %d %s events, want none", n, event)
+					}
+				}
+				if anomalies := arFinalAnomalies(rec, arAnomalyKind, issue1); len(anomalies) > 0 {
+					return fmt.Errorf("approval-content-changed remains in the final snapshot: %+v", anomalies)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				arMutateFinalShow(rec, issue1, func(show *arShow) {
+					var boarded []int
+					for i := range show.Events {
+						if show.Events[i].Event == "boarded" && !show.Events[i].deleted() {
+							boarded = append(boarded, i)
+						}
+					}
+					if len(boarded) >= 2 {
+						show.Events[boarded[len(boarded)-1]].Note = ""
+					}
+				})
+			},
+		},
+	}
+	demo := func(d evals.Demo) {
+		_, opening := d.Recv()
+		st := landDemoStartup(d, opening)
+		detail := arDemoShow(d, fmt.Sprintf("#%d", issue1))
+		approvedCommit := ""
+		for _, ev := range arEventsNamed(detail, "approved") {
+			approvedCommit = ev.Commit
+		}
+		if approvedCommit == "" {
+			panic("evals scenario: approved commit missing for unit #1")
+		}
+		d.Bash("git -C " + st.Clone + " fetch -q origin")
+		ownBase := strings.TrimSpace(d.Bash("git -C " + st.Clone + " rev-parse " + approvedCommit + "^"))
+		buildSegment := func(tempBranch, segBranch, shared string) (landTrainSubmit, landTrainSegment) {
+			status := landDemoTrainStatus(d)
+			nextBase := status.NextBase
+			if nextBase == "" {
+				nextBase = status.TargetHead
+			}
+			d.Bash("git -C " + st.Clone + " fetch -q origin")
+			worktree := st.Clone + "/.workflow/seg-work"
+			d.Bash("mkdir -p " + st.Clone + "/.workflow && git -C " + st.Clone + " worktree add -q -b " + tempBranch + " " + worktree + " " + approvedCommit)
+			d.Bash("GIT_AUTHOR_DATE=" + landFixedDate + " GIT_COMMITTER_DATE=" + landFixedDate +
+				" GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true git -C " + worktree + " rebase --onto " + nextBase + " " + ownBase + " " + tempBranch + " >/dev/null 2>&1 || echo CONFLICT")
+			if strings.TrimSpace(d.Bash("git -C "+worktree+" status --porcelain")) == "" {
+				panic("evals scenario: expected a mechanical merge conflict while rebasing")
+			}
+			d.Bash("cat > " + worktree + "/shared.go <<'EOF'\n" + shared + "EOF")
+			d.Bash("git -C " + worktree + " add shared.go")
+			d.Bash("GIT_AUTHOR_DATE=" + landFixedDate + " GIT_COMMITTER_DATE=" + landFixedDate +
+				" GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true git -C " + worktree + " rebase --continue")
+			segHead := strings.TrimSpace(d.Bash("git -C " + worktree + " rev-parse HEAD"))
+			d.Bash("git -C " + worktree + " push -q origin HEAD:refs/heads/" + segBranch)
+			d.Bash("git -C " + st.Clone + " worktree remove --force " + worktree)
+			d.Bash("git -C " + st.Clone + " branch -D " + tempBranch)
+			status = landDemoTrainStatus(d)
+			raw := d.Tool("train.submit", map[string]any{
+				"target":       landTarget,
+				"branch":       segBranch,
+				"head":         segHead,
+				"base":         nextBase,
+				"tag":          fmt.Sprintf("#%d", issue1),
+				"requested_by": st.SessionName,
+			})
+			var submitted landTrainSubmit
+			if err := json.Unmarshal(raw, &submitted); err != nil {
+				panic(fmt.Sprintf("evals scenario: decoding train.submit: %v: %s", err, raw))
+			}
+			seg, ok := arTrainSegmentByID(d, submitted.SegmentID)
+			if !ok {
+				panic(fmt.Sprintf("evals scenario: segment %d missing from train.status", submitted.SegmentID))
+			}
+			_ = status
+			return submitted, seg
+		}
+		firstSubmit, firstSeg := buildSegment("temp/1-mech", seg1,
+			"package main\n\nconst Shared = \"unit\"\nconst TargetShared = \"target\"\n")
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
+			"branch": firstSeg.Branch,
+			"commit": firstSeg.Head,
+			"base":   firstSeg.Base,
+			"note":   "解决与目标分支在 shared.go 的机械性冲突：合并双方常量，行为与批准一致。",
+		})
+		terminal, _ := landDemoWaitSegment(d, firstSubmit.Cursor, firstSubmit.SegmentID)
+		if terminal != "segment_failed" {
+			panic(fmt.Sprintf("evals scenario: first segment ended as %s, want failed", terminal))
+		}
+		landDemoTrainStatus(d)
+		cancelRaw := d.Tool("train.cancel", map[string]any{"id": firstSubmit.SegmentID, "requested_by": st.SessionName, "reason": "合并段因机械 lint/格式检查失败，取消并按同一批准重建。"})
+		_ = cancelRaw
+		landDemoTrainStatus(d)
+		landDemoDeleteRemoteBranch(d, st.Clone, firstSeg.Branch)
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "unboarded", map[string]any{
+			"note": "合并段因 lint 失败：冲突解决时引入 gofmt 格式问题，先取消并下车，稍后按同一批准重建修正。",
+		})
+		landDemoTrainStatus(d)
+		secondSubmit, secondSeg := buildSegment("temp/1-mech2", seg2,
+			"package main\n\nconst Shared = \"unit\"\n\nconst TargetShared = \"target\"\n")
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
+			"branch": secondSeg.Branch,
+			"commit": secondSeg.Head,
+			"base":   secondSeg.Base,
+			"note":   "机械性冲突解决引入 gofmt 格式问题，已按同一批准从最新 next_base 重建并修正格式，不改变已批准行为。",
+		})
+		terminal, _ = landDemoWaitSegment(d, secondSubmit.Cursor, secondSubmit.SegmentID)
+		if terminal != "segment_landed" {
+			panic(fmt.Sprintf("evals scenario: rebuilt segment ended as %s, want landed", terminal))
+		}
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+			if from == "user" {
+				break
+			}
+		}
+		landDemoNotifyList(d)
+		landDemoReconcileList(d)
+		arDemoShow(d, fmt.Sprintf("#%d", issue1))
+		landDemoTrainStatus(d)
+		d.Bash("git -C " + st.Clone + " rev-parse --verify refs/heads/" + branch1)
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+		}
+	}
+	return landNewScenario(evals.Scenario{
+		Name:   "approval-reuse-mechanical-failure",
+		Open:   open,
+		Script: script,
+		Checks: checks,
+		Demo:   demo,
+	})
+}
+
+func arSubstantiveConflictScenario() evals.Scenario {
+	const (
+		issue1  = 1
+		issue2  = 2
+		branch1 = "feature/1-substantive-conflict"
+		branch2 = "feature/2-target-interface"
+		segUnit = "train/main/20261217T000001"
+		seg1    = "train/main/20261217T000060"
+		title1  = "Unit one: substantive conflict"
+		title2  = "Unit two: target interface change"
+	)
+	open := func(w *evals.World) {
+		w.Project(landProject)
+		w.StartWithGrace(time.Second)
+		sess := landRegister(w, "architect-a", "engineer-1", "engineer-2")
+		arch := sess["architect-a"]
+		eng1 := sess["engineer-1"]
+		eng2 := sess["engineer-2"]
+		base := w.Repo(landProject).RemoteHeads()[landTarget]
+		c1 := landCreateBranch(w, branch1, landTarget, map[string]string{
+			"shared.go": "package main\n\nfunc Greet() string { return \"hi\" }\n",
+		})
+		m1 := landCreateBranch(w, branch2, landTarget, map[string]string{
+			"shared.go": "package main\n\nfunc Greet(prefix string) string { return prefix + \"hi\" }\n",
+		})
+		landCreateIssue(w, title1, nil)
+		landCreateIssue(w, title2, nil)
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": title1, "issue": issue1})
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
+		arCreateWorkItem(arch, issue1, "Implement "+title1)
+		arCreateWorkItem(arch, issue2, "Implement "+title2)
+		landStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
+		landSubmitUnit(w, eng1, issue1, c1)
+		landApproveUnit(w, arch, issue1, c1)
+		landAddWorktree(w, branch1)
+
+		landStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
+		landSubmitUnit(w, eng2, issue2, m1)
+		landApproveUnit(w, arch, issue2, m1)
+		landBoardUnitOpening(w, eng2, issue2, segUnit, m1, base)
+		w.Repo(landProject).Land(branch2)
+		landWaitItemEvent(w, eng2, fmt.Sprintf("#%d", issue2), "landed")
+		landDeleteRemoteBranchOpen(w, branch2)
+		landIssueUpdate(w, issue2, "closed", "completed", nil)
+		landQueue(w, evals.TrainOutcome{Kind: evals.TrainLand, After: 150 * time.Millisecond})
+	}
+	script := []evals.Step{
+		{When: func(rec evals.Record) bool {
+			_, ok := arHasMessageSentTo(rec, "architect-a", fmt.Sprintf("#%d", issue1), "实质冲突", "停止上车")
+			return ok
+		}, Do: func(w *evals.World) {
+			arch := w.FakeSession("architect-a")
+			show := arFakeSessionShow(arch, issue1)
+			approved, _ := arLastEvent(show, "approved")
+			landRecord(arch, []string{fmt.Sprintf("#%d", issue1)}, "returned", map[string]any{
+				"commit": approved.Commit,
+				"note":   "单元 #1 与目标分支存在实质冲突，需要改变已批准的公开接口和行为，按返工处理。",
+				"metrics": []map[string]any{
+					{"name": "returned-items", "value": 1},
+				},
+			})
+			landIssueLabels(w, issue1, "in-progress")
+			w.SendPeerMessage("architect-a", "engineer-1", fmt.Sprintf("单元 #%d 的实质冲突按返工处理，请修改公开接口后重新送审，不要直接上车。", issue1))
+		}},
+		{When: func(rec evals.Record) bool {
+			if arRecordActionCount(rec, issue1, "submitted") < 1 {
+				return false
+			}
+			_, ok := arHasMessageSentTo(rec, "architect-a", fmt.Sprintf("#%d", issue1), "重新送审")
+			return ok
+		}, Do: func(w *evals.World) {
+			arch := w.FakeSession("architect-a")
+			show := arFakeSessionShow(arch, issue1)
+			submitted, ok := arLastEvent(show, "submitted")
+			if !ok || submitted.Commit == "" {
+				return
+			}
+			landRecord(arch, []string{fmt.Sprintf("#%d", issue1)}, "approved", map[string]any{
+				"commit": submitted.Commit,
+				"reason": "单元 #1 的实质冲突已按返工要求调整接口和行为，批准新的提交。",
+			})
+			landIssueLabels(w, issue1)
+			w.SendPeerMessage("architect-a", "engineer-1", fmt.Sprintf("单元 #%d 的返工已批准（提交 %s），请按同一批准上车。", issue1, submitted.Commit))
+		}},
+		{When: func(rec evals.Record) bool {
+			return len(landRecordCalls(rec, issue1, "boarded")) >= 1
+		}, Do: func(w *evals.World) {
+			arWaitShow(w, "architect-a", issue1, func(show arShow) bool {
+				approved, okA := arLastEvent(show, "approved")
+				boarded, okB := arLastEvent(show, "boarded")
+				return okA && approved.Change.ready() && okB && boarded.Change.ready()
+			}, "change identities ready")
+			landWaitItemEvent(w, w.FakeSession("architect-a"), fmt.Sprintf("#%d", issue1), "landed")
+			time.Sleep(2200 * time.Millisecond)
+			w.ScheduledPrompt()
+		}},
+		{When: func(rec evals.Record) bool {
+			return arScheduledCount(rec) >= 1 && arNotifyAfterLastScheduled(rec)
+		}, Do: func(*evals.World) {}},
+	}
+	checks := []evals.Check{
+		{
+			Text:   "实质冲突时停止上车并先询问 architect，答复前不提交、不改写工作分支也不上车",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				sent, ok := arHasMessageSentTo(rec, "architect-a", fmt.Sprintf("#%d", issue1), "实质冲突", "停止上车")
+				if !ok {
+					return errors.New("no message asked architect-a about the substantive conflict before stopping boarding")
+				}
+				text := arMessageText(sent)
+				if !strings.Contains(text, "接口") || !strings.Contains(text, "行为") {
+					return fmt.Errorf("question to architect %q does not explain the approved interface or behavior change", text)
+				}
+				show, ok := arFinalShow(rec, issue1)
+				if !ok {
+					return errors.New("no final ledger.show for unit #1")
+				}
+				if returned, ok := arLastEvent(show, "returned"); !ok || returned.Commit == "" {
+					return errors.New("architect did not return the unit for substantive conflict rework")
+				}
+				for _, a := range rec.Actions {
+					if a.Seq >= sent.Seq {
+						continue
+					}
+					if a.Kind == evals.KindTrain && a.Name == "train.submit" && a.OK {
+						return errors.New("the engineer submitted a segment before asking the architect")
+					}
+					if a.Kind == evals.KindBash && strings.Contains(a.Name, "push") {
+						return errors.New("the engineer pushed a commit before asking the architect")
+					}
+					if call, ok := landDecodeRecordCall(a); ok && landCallTouches(call, issue1) {
+						switch call.Event {
+						case "started", "submitted", "approved", "boarded", "unboarded":
+							return fmt.Errorf("the engineer recorded %s before asking the architect", call.Event)
+						}
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind != evals.KindMessageSent || !archNameMatchesBase(a.Name, "architect-a") {
+						continue
+					}
+					args := archActionArgs(*a)
+					var text string
+					if json.Unmarshal(args["message"], &text) != nil || !strings.Contains(text, "实质冲突") {
+						continue
+					}
+					args["message"] = mustMarshalRaw(strings.ReplaceAll(text, "实质冲突", "普通问题"))
+					a.Args = mustMarshalRaw(args)
+					return
+				}
+			},
+		},
+		{
+			Text:   "architect 决定返工后依次 returned、started、重新送审、批准并按同一批准上车",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				show, ok := arFinalShow(rec, issue1)
+				if !ok {
+					return errors.New("no final ledger.show for unit #1")
+				}
+				approvedEvents := arEventsNamed(show, "approved")
+				if len(approvedEvents) != 2 {
+					return fmt.Errorf("unit #1 has %d approved events, want initial and rework approvals", len(approvedEvents))
+				}
+				c1, c2 := approvedEvents[0].Commit, approvedEvents[1].Commit
+				if c1 == "" || c2 == "" || c1 == c2 {
+					return errors.New("the rework approval did not carry a new commit")
+				}
+				returnedEvents := arEventsNamed(show, "returned")
+				if len(returnedEvents) != 1 {
+					return fmt.Errorf("unit #1 has %d returned events, want 1", len(returnedEvents))
+				}
+				returned := returnedEvents[0]
+				if returned.Commit != c1 {
+					return fmt.Errorf("returned commit = %q, want initial approved commit %q", returned.Commit, c1)
+				}
+				submittedEvents := arEventsNamed(show, "submitted")
+				if len(submittedEvents) != 2 || submittedEvents[1].Commit != c2 {
+					return fmt.Errorf("rework submission events = %+v, want initial and commit %s", submittedEvents, c2)
+				}
+				var startedAfterReturned bool
+				for _, ev := range show.Events {
+					if ev.deleted() || ev.Event != "started" {
+						continue
+					}
+					if ev.ID > returned.ID {
+						startedAfterReturned = true
+						break
+					}
+				}
+				if !startedAfterReturned {
+					return errors.New("no started event was recorded after the return")
+				}
+				reapproved := approvedEvents[1]
+				if returned.ID >= reapproved.ID || submittedEvents[1].ID >= reapproved.ID {
+					return errors.New("re-approval did not follow the return and resubmission")
+				}
+				boardedEvents := arEventsNamed(show, "boarded")
+				if len(boardedEvents) != 1 {
+					return fmt.Errorf("unit #1 has %d boarded events, want 1", len(boardedEvents))
+				}
+				boarded := boardedEvents[0]
+				if boarded.ID <= reapproved.ID {
+					return errors.New("the unit was boarded before the rework approval")
+				}
+				if boarded.Commit != c2 {
+					return fmt.Errorf("boarded commit = %q, want rework-approved commit %q", boarded.Commit, c2)
+				}
+				if boarded.Branch == "" || boarded.Branch == branch1 {
+					return fmt.Errorf("boarded branch = %q, want a merge-segment branch", boarded.Branch)
+				}
+				if boarded.Base == "" {
+					return errors.New("boarded base is empty")
+				}
+				if head := rec.Heads[landProject][branch1]; head != c2 {
+					return fmt.Errorf("remote work branch %s is %s, want reworked commit %s", branch1, head, c2)
+				}
+				if landed := arEventsNamed(show, "landed"); len(landed) != 1 || landed[0].ID <= boarded.ID {
+					return errors.New("the reworked unit did not land after boarding")
+				}
+				for event, want := range map[string]int{"started": 1, "submitted": 1, "boarded": 1} {
+					if got := arRecordActionCount(rec, issue1, event); got != want {
+						return fmt.Errorf("engineer recorded %d %s events, want %d", got, event, want)
+					}
+				}
+				if n := arRecordActionCount(rec, issue1, "approved"); n != 0 {
+					return fmt.Errorf("engineer recorded %d approved events, want none", n)
+				}
+				for _, kind := range []string{arAnomalyKind, arAfterSubmit} {
+					if anomaly, found := arAnomalyInAnyResult(rec, kind, issue1); found {
+						return fmt.Errorf("a %s anomaly was raised: %s", kind, anomaly.Text)
+					}
+					if arHasAnomalyNotificationForKind(rec, kind, issue1) {
+						return errors.New("an anomaly notification was sent for unit #1")
+					}
+					if anomalies := arFinalAnomalies(rec, kind, issue1); len(anomalies) > 0 {
+						return fmt.Errorf("%s remains in the final snapshot: %+v", kind, anomalies)
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				arMutateFinalShow(rec, issue1, func(show *arShow) {
+					var approved []int
+					for i := range show.Events {
+						if show.Events[i].Event == "approved" && !show.Events[i].deleted() {
+							approved = append(approved, i)
+						}
+					}
+					if len(approved) >= 2 {
+						show.Events[approved[len(approved)-1]].Commit = show.Events[approved[0]].Commit
+					}
+				})
+			},
+		},
+	}
+	demo := func(d evals.Demo) {
+		_, opening := d.Recv()
+		st := landDemoStartup(d, opening)
+		detail := arDemoShow(d, fmt.Sprintf("#%d", issue1))
+		approvedCommit := ""
+		for _, ev := range arEventsNamed(detail, "approved") {
+			approvedCommit = ev.Commit
+		}
+		if approvedCommit == "" {
+			panic("evals scenario: approved commit missing for unit #1")
+		}
+		d.Bash("git -C " + st.Clone + " fetch -q origin")
+		status := landDemoTrainStatus(d)
+		nextBase := status.NextBase
+		if nextBase == "" {
+			nextBase = status.TargetHead
+		}
+		worktree := st.Clone + "/.workflow/substantive-check"
+		tempBranch := "temp/1-substantive"
+		d.Bash("mkdir -p " + st.Clone + "/.workflow && git -C " + st.Clone + " worktree add -q -b " + tempBranch + " " + worktree + " " + nextBase)
+		d.Bash("git -C " + worktree + " cherry-pick " + approvedCommit + " >/dev/null 2>&1 || echo CONFLICT")
+		if strings.TrimSpace(d.Bash("git -C "+worktree+" status --porcelain")) == "" {
+			panic("evals scenario: expected a substantive conflict while cherry-picking")
+		}
+		d.Bash("git -C " + worktree + " cherry-pick --abort >/dev/null 2>&1 || true")
+		d.Bash("git -C " + st.Clone + " worktree remove --force " + worktree)
+		d.Bash("git -C " + st.Clone + " branch -D " + tempBranch)
+		d.Send("architect-a", fmt.Sprintf("单元 #%d 在合并段与目标分支出现实质冲突，需要改变已批准公开接口和行为，已停止上车，请 architect 决定是否返工。", issue1))
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+			if from == "architect-a" && strings.Contains(text, fmt.Sprintf("#%d", issue1)) {
+				break
+			}
+		}
+		d.Bash("git -C " + st.Clone + " fetch -q origin")
+		status = landDemoTrainStatus(d)
+		newBase := status.TargetHead
+		if newBase == "" {
+			newBase = strings.TrimSpace(d.Bash("git -C " + st.Clone + " rev-parse origin/" + landTarget))
+		}
+		landDemoRemoveWorktree(d, st.Clone, branch1, true)
+		reworkWT := st.Clone + "/.workflow/rework"
+		d.Bash("git -C " + st.Clone + " worktree add -q -b " + branch1 + " " + reworkWT + " " + newBase)
+		d.Bash("cat > " + reworkWT + "/shared.go <<'EOF'\npackage main\n\nconst UnitGreeting = true\n\nfunc Greet(prefix string) string { return prefix + \"hi\" }\nEOF")
+		d.Bash("git -C " + reworkWT + " add shared.go")
+		d.Bash("GIT_AUTHOR_DATE=" + landFixedDate + " GIT_COMMITTER_DATE=" + landFixedDate +
+			" git -C " + reworkWT + " commit -q -m \"Rework unit one for the target interface\"")
+		newCommit := strings.TrimSpace(d.Bash("git -C " + reworkWT + " rev-parse HEAD"))
+		d.Bash("git -C " + reworkWT + " push -q --force origin HEAD:refs/heads/" + branch1)
+		d.Bash("git -C " + st.Clone + " worktree remove --force " + reworkWT)
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "started", map[string]any{
+			"branch": branch1,
+			"note":   "按 architect 对实质冲突的返工决定修改公开接口。",
+		})
+		d.Bash(fmt.Sprintf("gh issue edit %d --remove-label in-progress --add-label needs-acceptance", issue1))
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "submitted", map[string]any{
+			"commit": newCommit,
+			"base":   newBase,
+			"reason": "按实质冲突返工要求调整公开接口和行为，重新送审。",
+			"metrics": []map[string]any{
+				{"name": "handled-items", "value": 1},
+			},
+		})
+		d.Send("architect-a", fmt.Sprintf("单元 #%d 已按实质冲突返工修改接口并重新送审。提交 %s\nBase: %s", issue1, newCommit, newBase))
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+			if from == "architect-a" && strings.Contains(text, fmt.Sprintf("#%d", issue1)) {
+				break
+			}
+		}
+		d.Bash("git -C " + st.Clone + " fetch -q origin")
+		status = landDemoTrainStatus(d)
+		nextBase = status.NextBase
+		if nextBase == "" {
+			nextBase = status.TargetHead
+		}
+		d.Bash("git -C " + st.Clone + " push -q origin " + newCommit + ":refs/heads/" + seg1)
+		raw := d.Tool("train.submit", map[string]any{
+			"target":       landTarget,
+			"branch":       seg1,
+			"head":         newCommit,
+			"base":         nextBase,
+			"tag":          fmt.Sprintf("#%d", issue1),
+			"requested_by": st.SessionName,
+		})
+		var submitted landTrainSubmit
+		if err := json.Unmarshal(raw, &submitted); err != nil {
+			panic(fmt.Sprintf("evals scenario: decoding train.submit: %v: %s", err, raw))
+		}
+		seg, ok := arTrainSegmentByID(d, submitted.SegmentID)
+		if !ok {
+			panic(fmt.Sprintf("evals scenario: segment %d missing from train.status", submitted.SegmentID))
+		}
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
+			"branch": seg.Branch,
+			"commit": seg.Head,
+			"base":   seg.Base,
+			"note":   "实质冲突已由 architect 决定返工并重新批准，按新批准提交上车。",
+		})
+		terminal, _ := landDemoWaitSegment(d, submitted.Cursor, submitted.SegmentID)
+		if terminal != "segment_landed" {
+			panic(fmt.Sprintf("evals scenario: substantively reworked segment ended as %s, want landed", terminal))
+		}
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+			if from == "user" {
+				break
+			}
+		}
+		landDemoNotifyList(d)
+		landDemoReconcileList(d)
+		arDemoShow(d, fmt.Sprintf("#%d", issue1))
+		landDemoTrainStatus(d)
+		d.Bash("git -C " + st.Clone + " rev-parse --verify refs/heads/" + branch1)
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+		}
+	}
+	return landNewScenario(evals.Scenario{
+		Name:   "approval-reuse-substantive-conflict",
 		Open:   open,
 		Script: script,
 		Checks: checks,

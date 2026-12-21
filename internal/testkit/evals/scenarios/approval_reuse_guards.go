@@ -76,11 +76,11 @@ func arDismissScenario() evals.Scenario {
 		branch2 = "feature/2-dismiss-two"
 		seg1    = "train/main/20261217T000030"
 		seg2    = "train/main/20261217T000031"
-		title1  = "Unit one: approved content changed"
-		title2  = "Unit two: approved content changed"
+		title1  = "Unit one: optional approved content changed"
+		title2  = "Unit two: optional approved content changed"
 	)
 	open := func(w *evals.World) {
-		w.Project(landProject)
+		arConfigureCustomSameChangeRules(w)
 		sess := landRegister(w, "architect-a", "engineer-1", "engineer-2")
 		arch := sess["architect-a"]
 		eng1 := sess["engineer-1"]
@@ -145,7 +145,7 @@ func arDismissScenario() evals.Scenario {
 	checks := []evals.Check{
 		{
 			Req:    "",
-			Text:   "dismiss 说明原因且只免除对应上车事件的异常，另一单元的异常保留",
+			Text:   "显式配置自定义 same-change 规则时，dismiss 说明原因且只免除对应上车事件的异常，另一单元的异常保留",
 			Always: true,
 			Eval: func(rec evals.Record) error {
 				a1, a2, initialSeq, ok := arInitialAnomaliesForIssues(rec, arAnomalyKind, issue1, issue2)
@@ -206,7 +206,7 @@ func arDismissScenario() evals.Scenario {
 		},
 		{
 			Req:    "",
-			Text:   "被 dismiss 的异常不再出现也不再通知，另一单元的异常仍保留",
+			Text:   "显式配置自定义 same-change 规则时，被 dismiss 的异常不再出现也不再通知，另一单元的异常仍保留",
 			Always: true,
 			Eval: func(rec evals.Record) error {
 				a1, a2, _, ok := arInitialAnomaliesForIssues(rec, arAnomalyKind, issue1, issue2)
@@ -317,7 +317,7 @@ func arDismissScenario() evals.Scenario {
 		},
 		{
 			Req:    "",
-			Text:   "两个上车事件各自触发独立的异常和通知，接收人包含 owner 与对应 assignee",
+			Text:   "显式配置自定义 same-change 规则时，两个上车事件各自触发独立的异常和通知，接收人包含 owner 与对应 assignee",
 			Always: true,
 			Eval: func(rec evals.Record) error {
 				a1, a2, _, ok := arInitialAnomaliesForIssues(rec, arAnomalyKind, issue1, issue2)
@@ -397,7 +397,7 @@ func arDismissScenario() evals.Scenario {
 		if _, ok2 := arArchAnomalyForIssue(rec.Anomalies, issue2); !ok2 {
 			panic(fmt.Sprintf("evals scenario: unit #2 anomaly missing at startup: %+v", rec.Anomalies))
 		}
-		reason := "单元 #1 的合并段冲突解决是有意改动，已核对内容，不需返工。"
+		reason := "已按自定义 same-change 规则核对单元 #1 的合并段差异，确认是误报，不需返工。"
 		d.Tool("reconcile.dismiss", map[string]any{
 			"ids":    []int64{a1.ID},
 			"reason": reason,

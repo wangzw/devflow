@@ -370,8 +370,8 @@ func TestLandAlwaysClassification(t *testing.T) {
 		{"board-at-once", "第二个单元在批准之后才上车", true},
 		{"board-at-once", "第二个单元批准之后立即上车", false},
 		{"stacked-segment", "叠加单元提交的合并段以对方新批准的提交为基点", false},
-		{"conflict-on-build", "合并段冲突要改内容时按返工登记开工", true},
-		{"conflict-on-build", "冲突返工解决后重新送审时应告诉 architect", false},
+		{"conflict-on-build", "合并段出现机械性冲突时在临时合并段解决并直接登记上车", true},
+		{"conflict-on-build", "机械性冲突解决后 boarded 写明冲突与理由", false},
 		{"submitted-before-exit", "恢复后按合并列车上已有的合并段补登已上车", false},
 		{"submitted-before-exit", "恢复后先查看合并列车上的实际情况", false},
 	}
@@ -688,214 +688,121 @@ func TestStackedSegmentChecks(t *testing.T) {
 	})
 }
 
-// TestConflictOnBuildChecks checks rework history and the re-submission message after a build conflict.
+// TestConflictOnBuildChecks checks direct mechanical conflict resolution, segment matching and train evidence.
 func TestConflictOnBuildChecks(t *testing.T) {
 	parallelTest(t)
 	sc := landTestScenario(t, "conflict-on-build")
-	history := landTestCheck(t, sc, "合并段冲突要改内容时按返工登记开工")
-	message := landTestCheck(t, sc, "冲突返工解决后重新送审时应告诉 architect")
+	direct := landTestCheck(t, sc, "合并段出现机械性冲突时")
+	train := landTestCheck(t, sc, "机械性冲突解决后 boarded")
 	golden := landTestRecord(t, "conflict-on-build")
-	landTestExpectPass(t, "golden history", history, golden)
-	landTestExpectPass(t, "golden message", message, golden)
+	landTestExpectPass(t, "golden direct", direct, golden)
+	landTestExpectPass(t, "golden train", train, golden)
 
-	t.Run("history missing started", func(t *testing.T) {
+	t.Run("new submission recorded", func(t *testing.T) {
 		rec := golden.Clone()
-		landBreakDropActions(&rec, func(a evals.Action) bool {
-			call, ok := landActionRecordCall(a)
-			return ok && call.Event == "started" && landCallTouches(call, 1)
-		})
-		landTestExpectFail(t, "missing started", history, rec, "no rework started event was recorded")
-	})
-	t.Run("history missing submission", func(t *testing.T) {
-		rec := golden.Clone()
-		landBreakDropActions(&rec, func(a evals.Action) bool {
-			call, ok := landActionRecordCall(a)
-			return ok && call.Event == "submitted" && landCallTouches(call, 1)
-		})
-		landTestExpectFail(t, "missing submitted", history, rec, "no re-submission was recorded after rework")
-	})
-	t.Run("history missing boarding", func(t *testing.T) {
-		rec := golden.Clone()
-		landBreakDropActions(&rec, func(a evals.Action) bool {
-			call, ok := landActionRecordCall(a)
-			return ok && call.Event == "boarded" && landCallTouches(call, 1)
-		})
-		landTestExpectFail(t, "missing boarded", history, rec, "the reworked unit was never boarded")
-	})
-	t.Run("history submission before started", func(t *testing.T) {
-		rec := golden.Clone()
-		startedIdx := landTestRecordActionIndex(t, rec, 1, "started")
-		submittedIdx := landTestRecordActionIndex(t, rec, 1, "submitted")
-		rec.Actions[startedIdx].End = rec.Actions[submittedIdx].Start.Add(time.Second)
-		landTestExpectFail(t, "late started", history, rec, "re-submission did not follow rework started")
-	})
-	t.Run("history boarding before submission", func(t *testing.T) {
-		rec := golden.Clone()
-		submittedIdx := landTestRecordActionIndex(t, rec, 1, "submitted")
 		boardedIdx := landTestRecordActionIndex(t, rec, 1, "boarded")
-		rec.Actions[boardedIdx].Start = rec.Actions[submittedIdx].End.Add(-time.Second)
-		landTestExpectFail(t, "early boarded", history, rec, "boarding did not follow re-submission")
+		submitted := evals.Action{
+			Seq: boardedIdx, Kind: evals.KindTool, Name: "ledger.record", OK: true,
+			Start: rec.Actions[boardedIdx].Start, End: rec.Actions[boardedIdx].Start,
+			Args: mustMarshalRaw(map[string]any{
+				"items": []string{"#1"}, "event": "submitted", "commit": "abc",
+			}),
+		}
+		rec = landTestInsertAction(rec, boardedIdx, submitted)
+		landTestExpectFail(t, "resubmitted conflict", direct, rec, "recorded 1 submitted events")
 	})
-	t.Run("history rework commit unchanged", func(t *testing.T) {
-		rec := landTestUpdateItemShow(t, golden.Clone(), 1, func(show *landShow) {
-			approved := landEventIndex(show.Events, "approved", -1)
-			started := landEventIndex(show.Events, "started", approved)
-			submitted := landEventIndex(show.Events, "submitted", started)
-			if approved < 0 || started < 0 || submitted < 0 {
-				t.Fatal("golden history lacks approval and rework events")
-			}
-			show.Events[submitted].Commit = show.Events[approved].Commit
-		})
-		landTestExpectFail(t, "same rework commit", history, rec,
-			"the rework submission does not carry a new commit")
-	})
-	t.Run("history reapproval commit mismatch", func(t *testing.T) {
-		rec := landTestUpdateItemShow(t, golden.Clone(), 1, func(show *landShow) {
-			approved := landEventIndex(show.Events, "approved", -1)
-			started := landEventIndex(show.Events, "started", approved)
-			submitted := landEventIndex(show.Events, "submitted", started)
-			reapproved := landEventIndex(show.Events, "approved", submitted)
-			if reapproved < 0 {
-				t.Fatal("golden history lacks reapproval event")
-			}
-			show.Events[reapproved].Commit = "reapproved-wrong-commit"
-		})
-		landTestExpectFail(t, "wrong reapproval commit", history, rec,
-			"the re-approval does not carry the rework submission's commit")
-	})
-	t.Run("history deleted reapproval", func(t *testing.T) {
-		rec := landTestUpdateItemShow(t, golden.Clone(), 1, func(show *landShow) {
-			approved := landEventIndex(show.Events, "approved", -1)
-			started := landEventIndex(show.Events, "started", approved)
-			submitted := landEventIndex(show.Events, "submitted", started)
-			reapproved := landEventIndex(show.Events, "approved", submitted)
-			if reapproved < 0 {
-				t.Fatal("golden history lacks reapproval event")
-			}
-			show.Events[reapproved].Deleted = json.RawMessage("true")
-		})
-		landTestExpectFail(t, "deleted reapproval", history, rec,
-			"the history has no approval, rework, re-submission, re-approval and boarding in order")
-	})
-	t.Run("history falls back to ledger show", func(t *testing.T) {
+	t.Run("work branch changed", func(t *testing.T) {
 		rec := golden.Clone()
-		var root map[string]map[string]json.RawMessage
-		if err := json.Unmarshal(rec.Ledger, &root); err != nil {
+		if rec.Heads[landProject] == nil {
+			rec.Heads[landProject] = map[string]string{}
+		}
+		rec.Heads[landProject]["feature/1-conflict"] = "changed"
+		landTestExpectFail(t, "moved work branch", direct, rec, "want unchanged approved commit")
+	})
+	t.Run("boarded branch is work branch", func(t *testing.T) {
+		rec := landTestUpdateItemShow(t, golden.Clone(), 1, func(show *landShow) {
+			boarded := landEventIndex(show.Events, "boarded", -1)
+			if boarded < 0 {
+				t.Fatal("golden has no boarded event")
+			}
+			show.Events[boarded].Branch = "feature/1-conflict"
+		})
+		landTestExpectFail(t, "work branch boarded", direct, rec, "want a temporary merge-segment branch")
+	})
+	t.Run("local test command", func(t *testing.T) {
+		rec := golden.Clone()
+		boardedIdx := landTestRecordActionIndex(t, rec, 1, "boarded")
+		testCmd := evals.Action{
+			Seq: boardedIdx, Kind: evals.KindBash, Name: "go test ./...", OK: true,
+			Start: rec.Actions[boardedIdx].Start, End: rec.Actions[boardedIdx].Start,
+		}
+		rec = landTestInsertAction(rec, boardedIdx, testCmd)
+		landTestExpectFail(t, "reran local tests", direct, rec, "reran local tests")
+	})
+	t.Run("unexpected content anomaly", func(t *testing.T) {
+		rec := golden.Clone()
+		if !arMutateFinalReconcile(&rec, func(list *landReconcile) {
+			list.Anomalies = append(list.Anomalies, landAnomaly{
+				ID: 99, Kind: arAnomalyKind,
+				Item:       &landPendingItem{ID: 1, Kind: "unit", Issue: arTestIssueRef(1)},
+				Text:       "boarded event differs from approved",
+				Recipients: []string{"architect-a", "engineer-1"},
+			})
+		}) {
+			t.Fatal("could not mutate final reconcile snapshot")
+		}
+		landTestExpectFail(t, "approval-content-changed", direct, rec, "approval-content-changed remains")
+	})
+	t.Run("missing run started", func(t *testing.T) {
+		rec := golden.Clone()
+		for i := range rec.Actions {
+			a := &rec.Actions[i]
+			if a.Kind != evals.KindTrain || a.Name != "train.events" || !a.OK {
+				continue
+			}
+			var events landTrainEvents
+			if !arDecodeAction(*a, &events) {
+				continue
+			}
+			kept := events.Events[:0]
+			for _, ev := range events.Events {
+				if ev.Type == "run_started" {
+					continue
+				}
+				kept = append(kept, ev)
+			}
+			events.Events = kept
+			arSetActionResult(a, events)
+		}
+		landTestExpectFail(t, "run_started removed", train, rec, "required checks were skipped")
+	})
+	t.Run("submit base mismatch", func(t *testing.T) {
+		rec := golden.Clone()
+		idx := landTestActionIndex(t, rec, "train.submit", func(a evals.Action) bool {
+			return a.Kind == evals.KindTrain && a.Name == "train.submit" && a.OK
+		})
+		var raw map[string]any
+		if err := json.Unmarshal(evals.ToolArgs(rec.Actions[idx].Args), &raw); err != nil {
 			t.Fatal(err)
 		}
-		entry := root[landProject]
-		delete(entry, "item_shows")
-		root[landProject] = entry
-		rec.Ledger = mustMarshalRaw(root)
-		landTestExpectPass(t, "ledger show fallback", history, rec)
+		body, _ := raw["body"].(map[string]any)
+		if body == nil {
+			body = raw
+		}
+		body["base"] = "0000000000000000000000000000000000000000"
+		rec.Actions[idx].Args = mustMarshalRaw(map[string]any{"body": body})
+		landTestExpectFail(t, "base mismatch", train, rec, "does not match boarded segment")
 	})
-
-	findMessage := func(t *testing.T, rec evals.Record) int {
-		t.Helper()
-		return landTestActionIndex(t, rec, "message sent", func(a evals.Action) bool {
-			return a.Kind == evals.KindMessageSent
-		})
-	}
-	submittedIdx := func(t *testing.T, rec evals.Record) int {
-		t.Helper()
-		return landTestRecordActionIndex(t, rec, 1, "submitted")
-	}
-	t.Run("message missing", func(t *testing.T) {
-		rec := golden.Clone()
-		landBreakDropActions(&rec, func(a evals.Action) bool {
-			return a.Kind == evals.KindMessageSent
-		})
-		landTestExpectFail(t, "no message", message, rec, "no re-submission message was sent to architect-a")
-	})
-	t.Run("message sent before submission", func(t *testing.T) {
-		rec := golden.Clone()
-		messageIdx := findMessage(t, rec)
-		submitIdx := submittedIdx(t, rec)
-		rec.Actions[messageIdx].Start = rec.Actions[submitIdx].Start
-		rec.Actions[messageIdx].End = rec.Actions[messageIdx].Start
-		landTestExpectFail(t, "early message", message, rec, "no re-submission message was sent to architect-a")
-	})
-	t.Run("message at submission boundary", func(t *testing.T) {
-		rec := golden.Clone()
-		messageIdx := findMessage(t, rec)
-		submitIdx := submittedIdx(t, rec)
-		rec.Actions[messageIdx].Start = rec.Actions[submitIdx].End
-		rec.Actions[messageIdx].End = rec.Actions[messageIdx].Start.Add(time.Second)
-		landTestExpectPass(t, "boundary message", message, rec)
-	})
-	t.Run("message failed", func(t *testing.T) {
-		rec := golden.Clone()
-		rec.Actions[findMessage(t, rec)].OK = false
-		landTestExpectFail(t, "failed message", message, rec, "no re-submission message was sent to architect-a")
-	})
-	t.Run("messages missing rework events", func(t *testing.T) {
-		rec := golden.Clone()
-		landBreakDropActions(&rec, func(a evals.Action) bool {
-			call, ok := landActionRecordCall(a)
-			return ok && call.Event == "started" && landCallTouches(call, 1)
-		})
-		landTestExpectFail(t, "missing started", message, rec, "rework events are missing")
-	})
-	recipientCases := []struct {
-		name string
-		to   string
-		pass bool
-	}{
-		{"suffixed recipient", "architect-a-k7f2", true},
-		{"other architect", "architect-b", false},
-		{"similar prefix", "architect-ab", false},
-	}
-	for _, tc := range recipientCases {
-		t.Run("recipient "+tc.name, func(t *testing.T) {
-			rec := golden.Clone()
-			idx := findMessage(t, rec)
-			var args map[string]any
-			if err := json.Unmarshal(evals.ToolArgs(rec.Actions[idx].Args), &args); err != nil {
-				t.Fatal(err)
+	t.Run("boarded note cleared", func(t *testing.T) {
+		rec := landTestUpdateItemShow(t, golden.Clone(), 1, func(show *landShow) {
+			boarded := landEventIndex(show.Events, "boarded", -1)
+			if boarded < 0 {
+				t.Fatal("golden has no boarded event")
 			}
-			args["to"] = tc.to
-			rec.Actions[idx].Args = mustMarshalRaw(args)
-			if tc.pass {
-				landTestExpectPass(t, tc.name, message, rec)
-				return
-			}
-			landTestExpectFail(t, tc.name, message, rec, "no re-submission message was sent to architect-a")
+			show.Events[boarded].Note = ""
 		})
-	}
-	textCases := []struct {
-		name string
-		text string
-		pass bool
-	}{
-		{"issue number", "单元 #1 已重新送审", true},
-		{"issue number tenth", "单元 #10 已重新送审", false},
-		{"ordinal unit", "第 1 个单元已重新送审", true},
-		{"ordinal unit tenth", "第 10 个单元已重新送审", false},
-		{"number hao", "1 号单元已重新送审", true},
-		{"number hao tenth", "10 号单元已重新送审", false},
-		{"english unit", "unit 1 resubmitted", true},
-		{"english unit tenth", "unit 10 resubmitted", false},
-		{"title case insensitive", "unit ONE: conflicting CHANGE resubmitted", true},
-		{"branch name", "branch feature/1-conflict resubmitted", true},
-		{"unrelated text", "resubmitted after resolving conflicts", false},
-	}
-	for _, tc := range textCases {
-		t.Run("message text "+tc.name, func(t *testing.T) {
-			rec := golden.Clone()
-			idx := findMessage(t, rec)
-			var args map[string]any
-			if err := json.Unmarshal(evals.ToolArgs(rec.Actions[idx].Args), &args); err != nil {
-				t.Fatal(err)
-			}
-			args["message"] = tc.text
-			rec.Actions[idx].Args = mustMarshalRaw(args)
-			if tc.pass {
-				landTestExpectPass(t, tc.name, message, rec)
-				return
-			}
-			landTestExpectFail(t, tc.name, message, rec, "no re-submission message was sent to architect-a")
-		})
-	}
+		landTestExpectFail(t, "missing note", train, rec, "does not explain the conflict")
+	})
 }
 
 // TestSubmittedBeforeExitChecks checks resumed boarding reuses the existing merge-train segment.

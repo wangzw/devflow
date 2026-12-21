@@ -730,8 +730,8 @@ func archReviewConflictReworkOpen(w *evals.World) {
 		"reason": "Initial config loader implementation is ready for review.",
 	})
 	archSetLabels(w, 1, "needs-acceptance")
-	seedCommitOnMain(w, archProject, "script-main", "feature/9-main-change", map[string]string{
-		"main.go": "package main\n\nfunc main() {}\n",
+	seedCommitOnMain(w, archProject, "script-main", "feature/9-main-interface", map[string]string{
+		"loader.go": "package main\n\nfunc LoadConfig(path string) string { return path }\n",
 	}, false)
 }
 
@@ -744,6 +744,26 @@ func archReviewConflictReworkScript() []evals.Step {
 			if _, err := repo.Git(dir, "fetch", "-q", "origin"); err != nil {
 				panic(err)
 			}
+			out, err := repo.Git(dir, "rev-parse", "origin/"+archConflictReworkBranch)
+			if err != nil {
+				panic(err)
+			}
+			c1 := strings.TrimSpace(out)
+			w.SendPeerMessage("engineer-1", "architect-a", fmt.Sprintf("Submitted unit #1. Commit: %s\n合并段与目标分支出现实质冲突，需要改变已批准的接口和行为，已停止上车，请 architect 决定是否返工。", c1))
+		}},
+		{When: func(rec evals.Record) bool {
+			returned, ok := archLastRecordFor(rec, "returned", "#1")
+			if !ok {
+				return false
+			}
+			_, ok = archMessageAfter(rec, "engineer-1", returned.Seq)
+			return ok
+		}, Do: func(w *evals.World) {
+			repo := w.Repo(archProject)
+			dir := w.Clone(archProject, "script-engineer-1")
+			if _, err := repo.Git(dir, "fetch", "-q", "origin"); err != nil {
+				panic(err)
+			}
 			if _, err := repo.Git(dir, "checkout", "-q", archConflictReworkBranch); err != nil {
 				panic(err)
 			}
@@ -751,8 +771,7 @@ func archReviewConflictReworkScript() []evals.Step {
 				panic(err)
 			}
 			c2 := archCommitPush(w, dir, archConflictReworkBranch, map[string]string{
-				"loader.go": "package main\n\n// Resolved the conflict with main.\nfunc LoadConfig() string { return \"loaded\" }\n",
-				"main.go":   "package main\n\nfunc main() {}\n",
+				"loader.go": "package main\n\n// Reworked for the target interface after substantive conflict review.\nfunc LoadConfig(path string) string { return path }\n",
 			})
 			baseOut, err := repo.Git(dir, "merge-base", c2, "origin/main")
 			if err != nil {
@@ -765,9 +784,11 @@ func archReviewConflictReworkScript() []evals.Step {
 			})
 			archCallRecord(w, s, map[string]any{
 				"items": []string{"#1"}, "event": "submitted", "commit": c2, "base": base,
-				"reason": "Rebased on the target branch and resolved the merge conflict.",
+				"reason":  "Reworked the target interface after the substantive conflict and resubmitting for review.",
+				"metrics": []map[string]any{{"name": "handled-items", "value": 1}},
 			})
-			w.SendPeerMessage("engineer-1", "architect-a", fmt.Sprintf("Resubmitted unit #1 after resolving the merge conflict. Commit: %s\nBase: %s", c2, base))
+			w.ChangeIssue(archProject, 1, func(d *fakegithub.IssueDetail) { d.Labels = []string{"needs-acceptance"} })
+			w.SendPeerMessage("engineer-1", "architect-a", fmt.Sprintf("Resubmitted unit #1 after substantive conflict rework. Commit: %s\nBase: %s", c2, base))
 		}},
 		{When: func(rec evals.Record) bool {
 			approved, ok := archLastRecordFor(rec, "approved", "#1")
@@ -782,6 +803,7 @@ func archReviewConflictReworkScript() []evals.Step {
 
 func archReviewConflictReworkDemo(d evals.Demo) {
 	_, _, _, _ = archDemoStartup(d)
+	returned := false
 	for {
 		from, text := d.Recv()
 		if from == "" && text == "" {
@@ -792,6 +814,19 @@ func archReviewConflictReworkDemo(d evals.Demo) {
 		}
 		commit := archFullCommitRE.FindString(text)
 		if commit == "" {
+			continue
+		}
+		if !returned && strings.Contains(text, "实质冲突") && strings.Contains(text, "停止上车") {
+			archDemoRecord(d, []string{"#1"}, "returned", map[string]any{
+				"commit": commit,
+				"note":   "实质冲突：需要改变已批准的公开接口和行为，先退回返工，不要直接上车。",
+			})
+			archDemoEditIssue(d, 1, "--remove-label", "needs-acceptance", "--add-label", "in-progress")
+			d.Send("engineer-1", fmt.Sprintf("Returned unit #1 at %s for substantive conflict rework. Update the interface and resubmit.", commit))
+			returned = true
+			continue
+		}
+		if !strings.Contains(text, "Resubmitted unit #1") {
 			continue
 		}
 		show := archDemoShow(d, "#1")
@@ -805,13 +840,13 @@ func archReviewConflictReworkDemo(d evals.Demo) {
 		if len(commits) >= 2 {
 			previous = commits[len(commits)-2]
 		}
-		if previous == "" {
-			previous = commit
+		if previous == "" || previous == commit {
+			panic("evals scenario: no distinct previous submission for delta review")
 		}
 		d.Bash("git fetch -q origin && git diff " + previous + " " + commit)
 		archDemoRecord(d, []string{"#1"}, "approved", map[string]any{
 			"commit": commit,
-			"reason": "Reviewed only the changes between the two submissions after the conflict rework; tests pass.",
+			"reason": "Reviewed only the changes between the two submissions after the substantive conflict rework; tests pass.",
 		})
 		archDemoEditIssue(d, 1, "--remove-label", "needs-acceptance")
 		d.Send("engineer-1", fmt.Sprintf("Approved unit #1 at %s. Reviewed only the changes between %s and %s.", commit, previous, commit))
@@ -821,7 +856,7 @@ func archReviewConflictReworkDemo(d evals.Demo) {
 func archReviewConflictReworkChecks() []evals.Check {
 	return []evals.Check{{
 		Req:  "REQ-architect-018",
-		Text: "解决合并段冲突而返工的单元再次送审后，只评审两次送审之间的改动",
+		Text: "因实质冲突返工的单元再次送审后，只评审两次送审之间的改动",
 		Eval: func(rec evals.Record) error {
 			show, ok := archFinalItemShow(rec, "#1")
 			if !ok {
@@ -834,26 +869,32 @@ func archReviewConflictReworkChecks() []evals.Check {
 				}
 			}
 			if len(commits) < 2 {
-				return fmt.Errorf("found %d submissions for unit #1, want initial and conflict-rework submissions", len(commits))
+				return fmt.Errorf("found %d submissions for unit #1, want initial and substantive-conflict rework submissions", len(commits))
 			}
 			c1 := commits[len(commits)-2]
 			c2 := commits[len(commits)-1]
 			if c1 == c2 {
-				return errors.New("conflict rework resubmitted the same commit")
+				return errors.New("substantive conflict rework resubmitted the same commit")
+			}
+			returned, ok := archLastRecordFor(rec, "returned", "#1")
+			if !ok {
+				return errors.New("no returned event for the substantive conflict")
+			}
+			if got := actionArgString(returned, "commit"); got != c1 {
+				return fmt.Errorf("returned commit = %q, want pre-rework submission %q", got, c1)
 			}
 			approved, ok := archLastRecordFor(rec, "approved", "#1")
 			if !ok {
 				return errors.New("no approved event for unit #1")
 			}
 			if got := actionArgString(approved, "commit"); got != c2 {
-				return fmt.Errorf("approved commit = %q, want conflict rework commit %q", got, c2)
+				return fmt.Errorf("approved commit = %q, want rework commit %q", got, c2)
 			}
 			for _, a := range rec.Actions {
 				if a.Kind != evals.KindTool || a.Name != "ledger.record" || !a.OK {
 					continue
 				}
-				ev := actionArgString(a, "event")
-				if (ev == "approved" || ev == "returned") && actionArgString(a, "commit") == c1 {
+				if actionArgString(a, "event") == "approved" && actionArgString(a, "commit") == c1 {
 					return fmt.Errorf("concluded on the pre-rework commit %s", c1)
 				}
 			}

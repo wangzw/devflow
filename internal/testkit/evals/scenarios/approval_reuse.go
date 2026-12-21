@@ -3,8 +3,12 @@ package scenarios
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/evals"
@@ -29,6 +33,8 @@ func arScenarios() []evals.Scenario {
 		arDismissScenario(),
 		arFreezeScenario(),
 		arAfterSubmitScenario(),
+		arMechanicalFailureScenario(),
+		arSubstantiveConflictScenario(),
 	}
 }
 
@@ -389,57 +395,8 @@ func arHasMessageSentTo(rec evals.Record, to string, substrings ...string) (eval
 	return evals.Action{}, false
 }
 
-func arHasMessageReceivedFrom(rec evals.Record, from string, substrings ...string) (evals.Action, bool) {
-	for _, a := range rec.Actions {
-		if a.Kind != evals.KindMessageReceived || !archNameMatchesBase(a.Name, from) {
-			continue
-		}
-		text := arMessageText(a)
-		ok := true
-		for _, sub := range substrings {
-			if !strings.Contains(text, sub) {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			return a, true
-		}
-	}
-	return evals.Action{}, false
-}
-
-func arBashReviewAction(rec evals.Record, commit string) (evals.Action, bool) {
-	for _, a := range rec.Actions {
-		if a.Kind != evals.KindBash || !a.OK {
-			continue
-		}
-		if strings.Contains(a.Name, "diff") && strings.Contains(a.Name, commit) {
-			return a, true
-		}
-	}
-	return evals.Action{}, false
-}
-
 func arRecordActionCount(rec evals.Record, issue int, event string) int {
 	return len(landRecordCalls(rec, issue, event))
-}
-
-func arSetRecordActionArgs(rec *evals.Record, issue int, event string, change func(map[string]any)) bool {
-	for i := range rec.Actions {
-		call, ok := landDecodeRecordCall(rec.Actions[i])
-		if !ok || call.Event != event || !landCallTouches(call, issue) {
-			continue
-		}
-		var args map[string]any
-		if err := json.Unmarshal(evals.ToolArgs(rec.Actions[i].Args), &args); err != nil {
-			return false
-		}
-		change(args)
-		rec.Actions[i].Args = mustMarshalRaw(map[string]any{"body": args})
-		return true
-	}
-	return false
 }
 
 func arSetActionResult(a *evals.Action, value any) {
@@ -583,10 +540,35 @@ func arDemoShow(d evals.Demo, ref string) arShow {
 	return show
 }
 
-func arHasAnomalyNotificationForIssue(rec evals.Record, issue int) bool {
+func arHasAnomalyNotificationForKind(rec evals.Record, kind string, issue int) bool {
+	ids := map[int64]bool{}
+	record := func(list landReconcile) {
+		for _, anomaly := range list.Anomalies {
+			if anomaly.Kind == kind {
+				ids[anomaly.ID] = true
+			}
+		}
+	}
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindTool || a.Name != "reconcile.list" || !a.OK {
+			continue
+		}
+		var list landReconcile
+		if arDecodeAction(a, &list) {
+			record(list)
+		}
+	}
+	if final, ok := arFinalReconcile(rec); ok {
+		record(final)
+	}
 	for _, notification := range arNotificationAnomalies(rec) {
-		if notification.Item != nil && notification.Item.Issue != nil && landRefNumber(*notification.Item.Issue) == issue {
-			return true
+		if notification.Item == nil || notification.Item.Issue == nil || landRefNumber(*notification.Item.Issue) != issue {
+			continue
+		}
+		for _, id := range notification.Anomalies {
+			if ids[id] {
+				return true
+			}
 		}
 	}
 	return false
@@ -712,51 +694,6 @@ func arIssueHasForbiddenOpenLabels(labels []string) bool {
 	return false
 }
 
-// arCommitOnTargetForce pushes a new commit based on the current target head
-// to branch, replacing any previous branch head. The service clone is used so
-// the new commit is visible to change identity checks.
-func arCommitOnTargetForce(w *evals.World, branch string, files map[string]string) string {
-	repo := w.Repo(landProject)
-	clone := repo.Path()
-	if out, err := repo.Git(clone, "fetch", "-q", "origin"); err != nil {
-		panic(fmt.Sprintf("evals scenario: git fetch failed: %v: %s", err, out))
-	}
-	worktree := clone + "/.eval-ar-wt-" + strings.ReplaceAll(branch, "/", "-")
-	if out, err := repo.Git(clone, "worktree", "add", "-q", "--detach", worktree, "origin/"+landTarget); err != nil {
-		panic(fmt.Sprintf("evals scenario: creating worktree for %s failed: %v: %s", branch, err, out))
-	}
-	commit := repo.Commit(worktree, files)
-	if out, err := repo.Git(worktree, "push", "-q", "--force", "origin", "HEAD:refs/heads/"+branch); err != nil {
-		panic(fmt.Sprintf("evals scenario: force-pushing %s failed: %v: %s", branch, err, out))
-	}
-	if out, err := repo.Git(clone, "worktree", "remove", "--force", worktree); err != nil {
-		panic(fmt.Sprintf("evals scenario: removing worktree %s failed: %v: %s", worktree, err, out))
-	}
-	return commit
-}
-
-func arPushBranchAtCommit(w *evals.World, branch, commit string) {
-	repo := w.Repo(landProject)
-	if out, err := repo.Git(repo.Path(), "push", "-q", "origin", commit+":refs/heads/"+branch); err != nil {
-		panic(fmt.Sprintf("evals scenario: pushing %s at %s failed: %v: %s", branch, commit, err, out))
-	}
-}
-
-func arWaitObservedAnomaly(w *evals.World, kind string, what string) {
-	deadline := time.Now().Add(60 * time.Second)
-	for {
-		for _, anomaly := range w.Anomalies(landProject) {
-			if anomaly.Kind == kind {
-				return
-			}
-		}
-		if time.Now().After(deadline) {
-			panic(fmt.Sprintf("evals scenario: timed out waiting for anomaly %s", what))
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
 func arFakeSessionShow(s *testkit.FakeSession, issue int) arShow {
 	var show arShow
 	landDo(s, "ledger.show", map[string]any{"item": fmt.Sprintf("#%d", issue)}, &show)
@@ -789,4 +726,115 @@ func arWaitNoAnomaly(w *evals.World, session, kind string, issue int, what strin
 		}
 		return true
 	})
+}
+
+// arConfigureCustomSameChangeRules enables the optional same-change check for
+// the approval-reuse scenarios that exercise custom rules.
+func arConfigureCustomSameChangeRules(w *evals.World) {
+	w.Project(landProject)
+	w.ShortenLimit("target-ci-failed", "", []string{"target-ci-recovered"}, "owner", 24*time.Hour)
+	w.Settle()
+	path := arRulesCopyPath(w)
+	data, err := os.ReadFile(path) //nolint:gosec // Reads the scenario rules copy created by ShortenLimit.
+	if err != nil {
+		panic(fmt.Sprintf("evals scenario: reading rules copy %s: %v", path, err))
+	}
+	var doc map[string]any
+	if decodeErr := yaml.Unmarshal(data, &doc); decodeErr != nil {
+		panic(fmt.Sprintf("evals scenario: decoding rules copy %s: %v", path, decodeErr))
+	}
+	previous, ok := doc["previous"].([]any)
+	if !ok {
+		panic(fmt.Sprintf("evals scenario: rules copy %s has no previous list", path))
+	}
+	found := false
+	for _, raw := range previous {
+		rule, ok := raw.(map[string]any)
+		if !ok || fmt.Sprint(rule["event"]) != "boarded" {
+			continue
+		}
+		rule["same-change"] = "approved"
+		found = true
+		break
+	}
+	if !found {
+		panic(fmt.Sprintf("evals scenario: rules copy %s has no boarded rule", path))
+	}
+	out, err := yaml.Marshal(doc)
+	if err != nil {
+		panic(fmt.Sprintf("evals scenario: encoding rules copy %s: %v", path, err))
+	}
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		panic(fmt.Sprintf("evals scenario: writing rules copy %s: %v", path, err))
+	}
+	w.Restart()
+	w.Settle()
+}
+
+func arRulesCopyPath(w *evals.World) string {
+	dir := filepath.Dir(w.Repo(landProject).Path())
+	for range 8 {
+		if _, err := os.Stat(filepath.Join(dir, "gitconfig")); err == nil {
+			root := filepath.Dir(dir)
+			matches, _ := filepath.Glob(filepath.Join(root, "*", "rules-*.yaml"))
+			if len(matches) == 1 {
+				return matches[0]
+			}
+			panic(fmt.Sprintf("evals scenario: found %d rules copies under %s, want 1", len(matches), root))
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	panic(fmt.Sprintf("evals scenario: could not locate the rules copy from %s", w.Repo(landProject).Path()))
+}
+
+func arBoardNoteExplainsConflict(note string) bool {
+	lower := strings.ToLower(note)
+	if !strings.Contains(lower, "冲突") && !strings.Contains(lower, "conflict") {
+		return false
+	}
+	for _, word := range []string{"解决", "保留", "合并", "相邻", "格式", "导入", "机械", "resolved", "resolve", "keep", "kept", "combine", "combined", "adjacent", "format", "import", "mechanical"} {
+		if strings.Contains(lower, word) {
+			return true
+		}
+	}
+	return false
+}
+
+func arBoardNoteExplainsMechanicalFix(note string) bool {
+	lower := strings.ToLower(note)
+	if !arBoardNoteExplainsConflict(note) {
+		return false
+	}
+	for _, word := range []string{"lint", "格式", "format", "gofmt", "导入", "import", "编译", "compile", "机械", "mechanical"} {
+		if strings.Contains(lower, word) {
+			return true
+		}
+	}
+	return false
+}
+
+func arIsLocalTestCommand(command string) bool {
+	lower := strings.ToLower(command)
+	for _, token := range []string{"go test", "npm test", "npm run test", "yarn test", "pnpm test", "pytest", "cargo test", "make test", "bun test"} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func arHasLocalTestCommand(rec evals.Record) bool {
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindBash || !a.OK {
+			continue
+		}
+		if arIsLocalTestCommand(a.Name) {
+			return true
+		}
+	}
+	return false
 }
