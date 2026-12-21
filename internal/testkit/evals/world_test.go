@@ -1364,6 +1364,11 @@ func TestWorldRealTrainWiring(t *testing.T) {
 	if got, ok := repo.RemoteHead("main"); !ok || got != head {
 		t.Errorf("remote main after train landing = %q, %v, want %q", got, ok, head)
 	}
+	w.h.WaitTrainIdle()
+	w.WaitFor("remote segment branch cleanup", func() bool {
+		_, ok := repo.RemoteHead(branch)
+		return !ok
+	})
 	if _, ok := repo.RemoteHead(branch); ok {
 		t.Errorf("remote segment branch %q still exists after landing", branch)
 	}
