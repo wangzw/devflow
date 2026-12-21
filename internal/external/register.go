@@ -243,7 +243,7 @@ func (m *module) githubRepositoryByID(ctx context.Context, repoID int64) (reposi
 	if err := json.Unmarshal(page.Body, &repo); err != nil {
 		return repositoryInfo{}, false, apperr.Wrap(apperr.ExternalUnavailable, err, "cannot parse GitHub repository ID %d information", repoID)
 	}
-	if repo.ID != repoID || !validProjectName(repo.FullName) {
+	if repo.ID != repoID || !ValidProjectName(repo.FullName) {
 		return repositoryInfo{}, false, apperr.New(apperr.ExternalUnavailable, "GitHub repository ID %d information is incomplete", repoID)
 	}
 	return repo, true, nil
@@ -264,7 +264,7 @@ func (m *module) githubRepository(ctx context.Context, name string) (repositoryI
 	if err := json.Unmarshal(page.Body, &repo); err != nil {
 		return repositoryInfo{}, apperr.Wrap(apperr.ExternalUnavailable, err, "cannot parse GitHub repository %s information", name)
 	}
-	if repo.ID <= 0 || !validProjectName(repo.FullName) {
+	if repo.ID <= 0 || !ValidProjectName(repo.FullName) {
 		return repositoryInfo{}, apperr.New(apperr.ExternalUnavailable, "GitHub repository %s information is incomplete", name)
 	}
 	return repo, nil

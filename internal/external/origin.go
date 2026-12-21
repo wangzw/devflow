@@ -126,7 +126,7 @@ func ownerRepo(p string) (string, bool) {
 		if i == len(parts)-1 {
 			part = strings.TrimSuffix(part, ".git")
 		}
-		if !validNameSegment(part) {
+		if !ValidProjectSegment(part) {
 			return "", false
 		}
 	}

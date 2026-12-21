@@ -57,7 +57,7 @@ func (m *module) ValidateSegmentLinear(ctx context.Context, id ProjectID, base, 
 				return "", context.Cause(ctx)
 			}
 			if err = m.git.FetchCommits(ctx, clone, base, head); err != nil {
-				return "", segmentGitError(ctx, err, "fetch segment commits")
+				return "", segmentExternalError(ctx, err, "fetch segment commits")
 			}
 			baseExists, err = m.segmentCommitExists(ctx, clone, base)
 			if err != nil {
@@ -78,14 +78,14 @@ func (m *module) ValidateSegmentLinear(ctx context.Context, id ProjectID, base, 
 
 	ancestor, err := m.git.IsAncestor(ctx, clone, nil, base, head)
 	if err != nil {
-		return "", segmentGitError(ctx, err, "check whether base is an ancestor of head")
+		return "", segmentExternalError(ctx, err, "check whether base is an ancestor of head")
 	}
 	if !ancestor {
 		return LinearNotDescendant, nil
 	}
 	merges, err := m.git.MergeCommits(ctx, clone, base, head)
 	if err != nil {
-		return "", segmentGitError(ctx, err, "check segment merge commits")
+		return "", segmentExternalError(ctx, err, "check segment merge commits")
 	}
 	if len(merges) > 0 {
 		return LinearMergeCommit, nil
@@ -112,7 +112,7 @@ func (m *module) SegmentDiffFiles(ctx context.Context, id ProjectID, base, head 
 	}
 	files, err := m.git.DiffNames(ctx, clone, base, head)
 	if err != nil {
-		return nil, segmentGitError(ctx, err, "read segment diff")
+		return nil, segmentExternalError(ctx, err, "read segment diff")
 	}
 	if files == nil {
 		files = []string{}
@@ -156,14 +156,14 @@ func (m *module) LocalCommitRelation(ctx context.Context, id ProjectID, base, he
 	}
 	ahead, err := m.git.IsAncestor(ctx, clone, nil, base, head)
 	if err != nil {
-		return "", segmentGitError(ctx, err, "check whether head contains base")
+		return "", segmentExternalError(ctx, err, "check whether head contains base")
 	}
 	if ahead {
 		return CommitAhead, nil
 	}
 	behind, err := m.git.IsAncestor(ctx, clone, nil, head, base)
 	if err != nil {
-		return "", segmentGitError(ctx, err, "check whether base contains head")
+		return "", segmentExternalError(ctx, err, "check whether base contains head")
 	}
 	if behind {
 		return CommitBehind, nil
@@ -184,11 +184,11 @@ func (m *module) segmentClone(ctx context.Context, id ProjectID) (string, error)
 		return readErr
 	})
 	if err != nil {
-		return "", segmentBaseError(ctx, err, "read project")
+		return "", segmentExternalError(ctx, err, "read project")
 	}
 	set, err := m.registeredCloneSet(ctx, registered)
 	if err != nil {
-		return "", segmentBaseError(ctx, err, "verify registered clone")
+		return "", segmentExternalError(ctx, err, "verify registered clone")
 	}
 	if err := requireRegisteredClone(set); err != nil {
 		return "", err
@@ -199,7 +199,7 @@ func (m *module) segmentClone(ctx context.Context, id ProjectID) (string, error)
 func (m *module) segmentCommitExists(ctx context.Context, clone, sha string) (bool, error) {
 	exists, err := m.git.CommitExists(ctx, clone, sha)
 	if err != nil {
-		return false, segmentGitError(ctx, err, "check commit "+sha)
+		return false, segmentExternalError(ctx, err, "check commit "+sha)
 	}
 	return exists, nil
 }
@@ -220,20 +220,7 @@ func validateSegmentCommitIDs(base, head string) error {
 	return validateCommitID("head", head)
 }
 
-func segmentBaseError(ctx context.Context, err error, action string) error {
-	if err == nil {
-		return nil
-	}
-	if ctx.Err() != nil {
-		return context.Cause(ctx)
-	}
-	if _, ok := apperr.CodeOf(err); ok {
-		return err
-	}
-	return apperr.Wrap(apperr.ExternalUnavailable, err, "%s failed: %v", action, err)
-}
-
-func segmentGitError(ctx context.Context, err error, action string) error {
+func segmentExternalError(ctx context.Context, err error, action string) error {
 	if err == nil {
 		return nil
 	}

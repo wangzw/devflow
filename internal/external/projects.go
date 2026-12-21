@@ -73,7 +73,7 @@ func clearOtherProjectClones(tx *gorm.DB, keep ProjectID, path string) error {
 }
 
 func (m *module) Find(tx *gorm.DB, name string) (Project, error) {
-	if !validLookupName(name) {
+	if !ValidProjectLookupName(name) {
 		return Project{}, unknownProject(tx)
 	}
 	var row projectRecord
@@ -145,28 +145,10 @@ func (m *module) clonesOf(tx *gorm.DB, id ProjectID) (string, []cloneRow, error)
 	return project.Clone, all, nil
 }
 
-func validProjectName(name string) bool {
-	owner, repo, ok := strings.Cut(name, "/")
-	return ok && validNameSegment(owner) && validNameSegment(repo)
-}
-
-func validLookupName(name string) bool {
-	base, suffix, numbered := strings.Cut(name, "@")
-	if !numbered {
-		return validProjectName(base)
-	}
-	if suffix == "" {
-		return false
-	}
-	for i := 0; i < len(suffix); i++ {
-		if suffix[i] < '0' || suffix[i] > '9' {
-			return false
-		}
-	}
-	return validProjectName(base)
-}
-
-func validNameSegment(segment string) bool {
+// ValidProjectSegment reports whether segment is a valid project name segment:
+// non-empty, not "." or "..", and made only of ASCII letters, digits, "-", "_"
+// and ".".
+func ValidProjectSegment(segment string) bool {
 	if segment == "" || segment == "." || segment == ".." {
 		return false
 	}
@@ -179,6 +161,32 @@ func validNameSegment(segment string) bool {
 		return false
 	}
 	return true
+}
+
+// ValidProjectName reports whether name is a canonical project name of the form
+// owner/repo, with exactly one slash and both segments valid.
+func ValidProjectName(name string) bool {
+	owner, repo, ok := strings.Cut(name, "/")
+	return ok && ValidProjectSegment(owner) && ValidProjectSegment(repo)
+}
+
+// ValidProjectLookupName reports whether name is either a canonical project name
+// or such a name followed by a non-empty suffix of ASCII digits after "@", as
+// used by legacy renaming conflicts.
+func ValidProjectLookupName(name string) bool {
+	base, suffix, numbered := strings.Cut(name, "@")
+	if !numbered {
+		return ValidProjectName(base)
+	}
+	if suffix == "" {
+		return false
+	}
+	for i := 0; i < len(suffix); i++ {
+		if suffix[i] < '0' || suffix[i] > '9' {
+			return false
+		}
+	}
+	return ValidProjectName(base)
 }
 
 func unknownProject(tx *gorm.DB) error {

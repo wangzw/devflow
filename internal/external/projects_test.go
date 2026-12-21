@@ -121,6 +121,88 @@ func TestProjectsFindLegacyName(t *testing.T) {
 	}
 }
 
+// TestValidProjectNameAndLookup checks the canonical project segment, name and
+// legacy lookup suffix rules.
+func TestValidProjectNameAndLookup(t *testing.T) {
+	t.Parallel()
+
+	segmentCases := []struct {
+		segment string
+		want    bool
+	}{
+		{"a", true},
+		{"...", true},
+		{".hidden", true},
+		{"my-repo_1.v2", true},
+		{"", false},
+		{".", false},
+		{"..", false},
+		{"a/b", false},
+		{"a b", false},
+		{"a@b", false},
+	}
+	for _, tc := range segmentCases {
+		if got := ValidProjectSegment(tc.segment); got != tc.want {
+			t.Errorf("ValidProjectSegment(%q) = %v, want %v", tc.segment, got, tc.want)
+		}
+	}
+
+	nameCases := []struct {
+		name string
+		want bool
+	}{
+		{"owner/repo", true},
+		{"A/B", true},
+		{"my-org/my_repo.v2", true},
+		{".hidden/repo", true},
+		{"owner/...", true},
+		{"acme", false},
+		{"/repo", false},
+		{"owner/", false},
+		{"owner/repo/extra", false},
+		{"owner/repo@41", false},
+		{"./repo", false},
+		{"owner/.", false},
+		{"owner/..", false},
+		{"owner//repo", false},
+		{"owner/re po", false},
+		{"owner/repo!", false},
+	}
+	for _, tc := range nameCases {
+		if got := ValidProjectName(tc.name); got != tc.want {
+			t.Errorf("ValidProjectName(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	lookupCases := []struct {
+		name string
+		want bool
+	}{
+		{"owner/repo", true},
+		{"owner/repo@41", true},
+		{"owner/repo@0", true},
+		{"owner/repo@007", true},
+		{"owner/repo@", false},
+		{"@x", false},
+		{"owner/repo@1x", false},
+		{"owner/repo@@41", false},
+		{"owner/repo@1/2", false},
+		{"Example/@41", false},
+		{"ow@ner/App@41", false},
+		{"", false},
+		{"./repo", false},
+		{"owner/..", false},
+		{"owner/.@41", false},
+		{"owner/..@41", false},
+		{"./.@41", false},
+	}
+	for _, tc := range lookupCases {
+		if got := ValidProjectLookupName(tc.name); got != tc.want {
+			t.Errorf("ValidProjectLookupName(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestProjectsFindEmpty checks the error detail when no project is registered.
 func TestProjectsFindEmpty(t *testing.T) {
 	t.Parallel()
