@@ -1503,7 +1503,7 @@ func TestObserveChangesCancelAndErrorMapping(t *testing.T) {
 				name: "status_legacy_dependency", stage: "status",
 				err: collectTestLegacyProblem{
 					status:      http.StatusBadGateway,
-					problemType: "urn:merge-train:dependency-unavailable",
+					problemType: observeTestProblemPrefix + "dependency-unavailable",
 					detail:      "fetch https://alice:secret@example.test/api?token=abc Authorization: Bearer tok123 failed",
 				},
 				wantCode:   apperr.ExternalUnavailable,
@@ -1514,7 +1514,7 @@ func TestObserveChangesCancelAndErrorMapping(t *testing.T) {
 				name: "status_legacy_stopping", stage: "status",
 				err: collectTestLegacyProblem{
 					status:      http.StatusServiceUnavailable,
-					problemType: "urn:merge-train:stopping",
+					problemType: observeTestProblemPrefix + "stopping",
 					detail:      "train is stopping",
 				},
 				wantCode:   apperr.Stopping,
@@ -1542,7 +1542,7 @@ func TestObserveChangesCancelAndErrorMapping(t *testing.T) {
 				name: "events_legacy_dependency", stage: "events",
 				err: collectTestLegacyProblem{
 					status:      http.StatusBadGateway,
-					problemType: "urn:merge-train:dependency-unavailable",
+					problemType: observeTestProblemPrefix + "dependency-unavailable",
 					detail:      "fetch https://alice:secret@example.test/api?token=abc Authorization: Bearer tok123 failed",
 				},
 				wantCode:   apperr.ExternalUnavailable,

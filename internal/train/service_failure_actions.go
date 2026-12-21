@@ -10,7 +10,7 @@ import (
 
 // Retry moves a failed segment back to checking, appends one
 // segment_retry_requested event and queues pending rerun_failed_jobs actions
-// for each failed workflow run. It returns invalid-request for malformed input,
+// for each failed workflow run. It returns invalid-argument for malformed input,
 // not-found when the segment or target is missing, and invalid-state when the
 // segment is not failed, the target is paused, a normal segment runs under a
 // broken target, or the failure has no workflow run to retry.
@@ -139,7 +139,7 @@ func (s *Service) Retry(ctx context.Context, in RetryRequest) (RetryResponse, er
 
 // Accept marks a failed segment as passed without rerunning checks, records
 // the accepted failure and reason, and appends segment_passed. It returns
-// invalid-request for malformed input, not-found when the segment or target is
+// invalid-argument for malformed input, not-found when the segment or target is
 // missing, and invalid-state when the segment is not failed.
 func (s *Service) Accept(ctx context.Context, in AcceptRequest) (AcceptResponse, error) {
 	if ctx == nil {
