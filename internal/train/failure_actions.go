@@ -28,6 +28,13 @@ func validateRequestedByField(requestedBy string) *problem.Error {
 	return nil
 }
 
+func validateReasonLimitField(reason string) *problem.Error {
+	if len(reason) > failureActionMaxTextBytes {
+		return newInvalidRequestProblem("reason must be at most 1024 bytes", nil)
+	}
+	return nil
+}
+
 func validateAcceptRequest(in AcceptRequest) *problem.Error {
 	if perr := validateRequestedByField(in.RequestedBy); perr != nil {
 		return perr
@@ -35,10 +42,7 @@ func validateAcceptRequest(in AcceptRequest) *problem.Error {
 	if strings.TrimSpace(in.Reason) == "" {
 		return newInvalidRequestProblem("reason is required", nil)
 	}
-	if len(in.Reason) > failureActionMaxTextBytes {
-		return newInvalidRequestProblem("reason must be at most 1024 bytes", nil)
-	}
-	return nil
+	return validateReasonLimitField(in.Reason)
 }
 
 func retryableSegmentProblem(segment segmentRow) *problem.Error {

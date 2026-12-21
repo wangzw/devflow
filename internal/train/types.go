@@ -511,8 +511,8 @@ type PauseRequest struct {
 	Target string `path:"target" description:"Target branch name; a slash is written as ~ in the path."`
 	// Reason is the pause reason, at most 1024 bytes.
 	Reason string `json:"reason" required:"true" description:"Reason for pausing, at most 1024 bytes."`
-	// RequestedBy is the identifier of the caller.
-	RequestedBy string `json:"requested_by" required:"true" description:"Identifier of the caller."`
+	// RequestedBy is the identifier of the caller, at most 1024 bytes.
+	RequestedBy string `json:"requested_by" required:"true" description:"Identifier of the caller, at most 1024 bytes."`
 	// Project is the project full name owner/repo; omitted uses the current session's default project.
 	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."`
 }
@@ -535,8 +535,8 @@ type ResumeRequest struct {
 	Target string `path:"target" description:"Target branch name; a slash is written as ~ in the path."`
 	// Reason is the optional reason for resuming, at most 1024 bytes.
 	Reason string `json:"reason,omitempty" description:"Optional reason for resuming, at most 1024 bytes."`
-	// RequestedBy is the identifier of the caller.
-	RequestedBy string `json:"requested_by" required:"true" description:"Identifier of the caller."`
+	// RequestedBy is the identifier of the caller, at most 1024 bytes.
+	RequestedBy string `json:"requested_by" required:"true" description:"Identifier of the caller, at most 1024 bytes."`
 	// Project is the project full name owner/repo; omitted uses the current session's default project.
 	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."`
 }

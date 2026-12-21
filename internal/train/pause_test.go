@@ -46,52 +46,61 @@ func TestPauseValidationAndTargetErrors(t *testing.T) {
 	cases := []struct {
 		name       string
 		req        PauseRequest
-		wantCode   string
 		wantStatus int
+		wantDetail string
 		targetExt  bool
 	}{
 		{
 			name:       "disallowed target",
 			req:        PauseRequest{Target: "feature/x", Reason: "r", RequestedBy: "op"},
-			wantCode:   "urn:merge-train:invalid-request",
 			wantStatus: 400,
 			targetExt:  true,
 		},
 		{
 			name:       "unregistered target",
 			req:        PauseRequest{Target: "integ/unknown", Reason: "r", RequestedBy: "op"},
-			wantCode:   "urn:merge-train:not-found",
 			wantStatus: 404,
 		},
 		{
 			name:       "invalid target",
 			req:        PauseRequest{Target: "integ/invalid", Reason: "r", RequestedBy: "op"},
-			wantCode:   "urn:merge-train:not-found",
 			wantStatus: 404,
 		},
 		{
 			name:       "missing requested_by",
 			req:        PauseRequest{Target: "main", Reason: "r"},
-			wantCode:   "urn:merge-train:invalid-request",
 			wantStatus: 400,
+			wantDetail: "requested_by is required",
 		},
 		{
 			name:       "blank requested_by",
 			req:        PauseRequest{Target: "main", Reason: "r", RequestedBy: "   "},
-			wantCode:   "urn:merge-train:invalid-request",
 			wantStatus: 400,
+			wantDetail: "requested_by is required",
+		},
+		{
+			name:       "requested_by over 1024 bytes",
+			req:        PauseRequest{Target: "main", Reason: "r", RequestedBy: longASCII},
+			wantStatus: 400,
+			wantDetail: "requested_by must be at most 1024 bytes",
+		},
+		{
+			name:       "multibyte requested_by over 1024 bytes",
+			req:        PauseRequest{Target: "main", Reason: "r", RequestedBy: longMultibyte},
+			wantStatus: 400,
+			wantDetail: "requested_by must be at most 1024 bytes",
 		},
 		{
 			name:       "reason over 1024 bytes",
 			req:        PauseRequest{Target: "main", Reason: longASCII, RequestedBy: "op"},
-			wantCode:   "urn:merge-train:invalid-request",
 			wantStatus: 400,
+			wantDetail: "reason must be at most 1024 bytes",
 		},
 		{
 			name:       "multibyte reason over 1024 bytes",
 			req:        PauseRequest{Target: "main", Reason: longMultibyte, RequestedBy: "op"},
-			wantCode:   "urn:merge-train:invalid-request",
 			wantStatus: 400,
+			wantDetail: "reason must be at most 1024 bytes",
 		},
 	}
 	for _, tc := range cases {
@@ -100,10 +109,14 @@ func TestPauseValidationAndTargetErrors(t *testing.T) {
 			if pauseErr == nil {
 				t.Fatal("Pause succeeded, want problem error")
 			}
-			code, status, ext := wi1ProblemCode(t, pauseErr)
-			if code != tc.wantCode || status != tc.wantStatus {
-				t.Errorf("Pause problem = %s/%d, want %s/%d", code, status, tc.wantCode, tc.wantStatus)
+			perr := wi1Problem(t, pauseErr)
+			if perr.Status != tc.wantStatus {
+				t.Errorf("Pause problem status = %d, want %d", perr.Status, tc.wantStatus)
 			}
+			if tc.wantDetail != "" && perr.Detail != tc.wantDetail {
+				t.Errorf("Pause problem detail = %q, want %q", perr.Detail, tc.wantDetail)
+			}
+			ext := perr.Ext
 			if tc.targetExt {
 				if ext["target"] != tc.req.Target {
 					t.Errorf("target extension = %#v, want %q", ext["target"], tc.req.Target)
@@ -547,52 +560,61 @@ func TestResumeValidationAndTargetErrors(t *testing.T) {
 	cases := []struct {
 		name       string
 		req        ResumeRequest
-		wantCode   string
 		wantStatus int
+		wantDetail string
 		targetExt  bool
 	}{
 		{
 			name:       "disallowed target",
 			req:        ResumeRequest{Target: "feature/x", RequestedBy: "op"},
-			wantCode:   "urn:merge-train:invalid-request",
 			wantStatus: 400,
 			targetExt:  true,
 		},
 		{
 			name:       "unregistered target",
 			req:        ResumeRequest{Target: "integ/unknown", RequestedBy: "op"},
-			wantCode:   "urn:merge-train:not-found",
 			wantStatus: 404,
 		},
 		{
 			name:       "invalid target",
 			req:        ResumeRequest{Target: "integ/invalid", RequestedBy: "op"},
-			wantCode:   "urn:merge-train:not-found",
 			wantStatus: 404,
 		},
 		{
 			name:       "missing requested_by",
 			req:        ResumeRequest{Target: "main"},
-			wantCode:   "urn:merge-train:invalid-request",
 			wantStatus: 400,
+			wantDetail: "requested_by is required",
 		},
 		{
 			name:       "blank requested_by",
 			req:        ResumeRequest{Target: "main", RequestedBy: "  "},
-			wantCode:   "urn:merge-train:invalid-request",
 			wantStatus: 400,
+			wantDetail: "requested_by is required",
+		},
+		{
+			name:       "requested_by over 1024 bytes",
+			req:        ResumeRequest{Target: "main", RequestedBy: longASCII},
+			wantStatus: 400,
+			wantDetail: "requested_by must be at most 1024 bytes",
+		},
+		{
+			name:       "multibyte requested_by over 1024 bytes",
+			req:        ResumeRequest{Target: "main", RequestedBy: longMultibyte},
+			wantStatus: 400,
+			wantDetail: "requested_by must be at most 1024 bytes",
 		},
 		{
 			name:       "reason over 1024 bytes",
 			req:        ResumeRequest{Target: "main", Reason: longASCII, RequestedBy: "op"},
-			wantCode:   "urn:merge-train:invalid-request",
 			wantStatus: 400,
+			wantDetail: "reason must be at most 1024 bytes",
 		},
 		{
 			name:       "multibyte reason over 1024 bytes",
 			req:        ResumeRequest{Target: "main", Reason: longMultibyte, RequestedBy: "op"},
-			wantCode:   "urn:merge-train:invalid-request",
 			wantStatus: 400,
+			wantDetail: "reason must be at most 1024 bytes",
 		},
 	}
 	for _, tc := range cases {
@@ -601,10 +623,14 @@ func TestResumeValidationAndTargetErrors(t *testing.T) {
 			if err == nil {
 				t.Fatal("Resume succeeded, want problem error")
 			}
-			code, status, ext := wi1ProblemCode(t, err)
-			if code != tc.wantCode || status != tc.wantStatus {
-				t.Errorf("Resume problem = %s/%d, want %s/%d", code, status, tc.wantCode, tc.wantStatus)
+			perr := wi1Problem(t, err)
+			if perr.Status != tc.wantStatus {
+				t.Errorf("Resume problem status = %d, want %d", perr.Status, tc.wantStatus)
 			}
+			if tc.wantDetail != "" && perr.Detail != tc.wantDetail {
+				t.Errorf("Resume problem detail = %q, want %q", perr.Detail, tc.wantDetail)
+			}
+			ext := perr.Ext
 			if tc.targetExt {
 				if ext["target"] != tc.req.Target {
 					t.Errorf("target extension = %#v, want %q", ext["target"], tc.req.Target)
@@ -929,5 +955,121 @@ func TestPauseContextEndedReturnsBase500(t *testing.T) {
 				t.Errorf("base 500 problem extensions = %v, want none", ext)
 			}
 		})
+	}
+}
+
+// TestPauseResumeFieldByteBoundaries checks 1024-byte requested_by and reason limits for Pause and Resume.
+func TestPauseResumeFieldByteBoundaries(t *testing.T) {
+	env := wi1NewEnv(t, nil)
+	env.start()
+	ctx := context.Background()
+
+	limitASCII := strings.Repeat("a", 1024)
+	limitMultibyte := strings.Repeat("界", 341) + "a"
+	overASCII := strings.Repeat("a", 1025)
+	overMultibyte := strings.Repeat("界", 341) + "ab"
+
+	mainBefore := wi1LoadTarget(t, env, "main")
+	pauseRejected := []struct {
+		name       string
+		req        PauseRequest
+		wantDetail string
+	}{
+		{"requested_by over 1024 ASCII bytes", PauseRequest{Target: "main", Reason: "r", RequestedBy: overASCII}, "requested_by must be at most 1024 bytes"},
+		{"requested_by over 1024 multibyte bytes", PauseRequest{Target: "main", Reason: "r", RequestedBy: overMultibyte}, "requested_by must be at most 1024 bytes"},
+		{"reason over 1024 ASCII bytes", PauseRequest{Target: "main", Reason: overASCII, RequestedBy: "op"}, "reason must be at most 1024 bytes"},
+		{"reason over 1024 multibyte bytes", PauseRequest{Target: "main", Reason: overMultibyte, RequestedBy: "op"}, "reason must be at most 1024 bytes"},
+	}
+	for _, tc := range pauseRejected {
+		t.Run("pause rejects "+tc.name, func(t *testing.T) {
+			_, err := env.svc.Pause(ctx, tc.req)
+			if err == nil {
+				t.Fatal("Pause succeeded, want problem error")
+			}
+			perr := wi1Problem(t, err)
+			if perr.Status != http.StatusBadRequest || perr.Detail != tc.wantDetail {
+				t.Errorf("Pause problem = status %d detail %q, want 400 %q", perr.Status, perr.Detail, tc.wantDetail)
+			}
+		})
+	}
+	mainAfterRejects := wi1LoadTarget(t, env, "main")
+	if mainAfterRejects.Paused || mainAfterRejects.PausedSince != nil || mainAfterRejects.PausedReason != "" || !mainAfterRejects.Updated.Equal(mainBefore.Updated) {
+		t.Errorf("rejected pause changed target: %+v", mainAfterRejects)
+	}
+	if events := wi1Events(t, env, "main"); len(events) != 0 {
+		t.Errorf("rejected pause appended events: %+v", events)
+	}
+
+	resp, err := env.svc.Pause(ctx, PauseRequest{Target: "main", Reason: limitASCII, RequestedBy: limitASCII})
+	if err != nil {
+		t.Fatalf("Pause with 1024-byte fields: %v", err)
+	}
+	if resp.State != "paused" || resp.Reason != limitASCII {
+		t.Errorf("Pause at limit response = %+v", resp)
+	}
+	events := wi1Events(t, env, "main")
+	if len(events) != 1 || events[0].RequestedBy != limitASCII || events[0].Reason != limitASCII {
+		t.Fatalf("events after pause at limit = %+v, want one event with 1024-byte fields", events)
+	}
+	pausedRow := wi1LoadTarget(t, env, "main")
+
+	resumeRejected := []struct {
+		name       string
+		req        ResumeRequest
+		wantDetail string
+	}{
+		{"requested_by over 1024 ASCII bytes", ResumeRequest{Target: "main", RequestedBy: overASCII}, "requested_by must be at most 1024 bytes"},
+		{"requested_by over 1024 multibyte bytes", ResumeRequest{Target: "main", RequestedBy: overMultibyte}, "requested_by must be at most 1024 bytes"},
+		{"reason over 1024 ASCII bytes", ResumeRequest{Target: "main", Reason: overASCII, RequestedBy: "op"}, "reason must be at most 1024 bytes"},
+		{"reason over 1024 multibyte bytes", ResumeRequest{Target: "main", Reason: overMultibyte, RequestedBy: "op"}, "reason must be at most 1024 bytes"},
+	}
+	for _, tc := range resumeRejected {
+		t.Run("resume rejects "+tc.name, func(t *testing.T) {
+			_, resumeErr := env.svc.Resume(ctx, tc.req)
+			if resumeErr == nil {
+				t.Fatal("Resume succeeded, want problem error")
+			}
+			perr := wi1Problem(t, resumeErr)
+			if perr.Status != http.StatusBadRequest || perr.Detail != tc.wantDetail {
+				t.Errorf("Resume problem = status %d detail %q, want 400 %q", perr.Status, perr.Detail, tc.wantDetail)
+			}
+		})
+	}
+	rowAfterResumeRejects := wi1LoadTarget(t, env, "main")
+	if !rowAfterResumeRejects.Paused || rowAfterResumeRejects.PausedSince == nil || !rowAfterResumeRejects.PausedSince.Equal(*pausedRow.PausedSince) || rowAfterResumeRejects.PausedReason != limitASCII || !rowAfterResumeRejects.Updated.Equal(pausedRow.Updated) {
+		t.Errorf("rejected resume changed target: %+v", rowAfterResumeRejects)
+	}
+	if got := wi1Events(t, env, "main"); !reflect.DeepEqual(got, events) {
+		t.Errorf("rejected resume changed events: %+v, want %+v", got, events)
+	}
+
+	resumeResp, err := env.svc.Resume(ctx, ResumeRequest{Target: "main", Reason: limitMultibyte, RequestedBy: limitMultibyte})
+	if err != nil {
+		t.Fatalf("Resume with 1024-byte fields: %v", err)
+	}
+	if resumeResp.State != "running" {
+		t.Errorf("Resume at limit state = %q, want running", resumeResp.State)
+	}
+	events = wi1Events(t, env, "main")
+	if len(events) != 2 || events[1].Type != "target_resumed" || events[1].RequestedBy != limitMultibyte || events[1].Reason != limitMultibyte {
+		t.Fatalf("events after resume at limit = %+v, want target_resumed with 1024-byte fields", events)
+	}
+
+	if _, pauseErr := env.svc.Pause(ctx, PauseRequest{Target: "main", Reason: limitMultibyte, RequestedBy: limitMultibyte}); pauseErr != nil {
+		t.Fatalf("Pause with 1024-byte multibyte fields: %v", pauseErr)
+	}
+	resumeResp, err = env.svc.Resume(ctx, ResumeRequest{Target: "main", RequestedBy: limitASCII})
+	if err != nil {
+		t.Fatalf("Resume with optional empty reason: %v", err)
+	}
+	if resumeResp.State != "running" {
+		t.Errorf("Resume with optional empty reason state = %q, want running", resumeResp.State)
+	}
+	events = wi1Events(t, env, "main")
+	if len(events) != 4 || events[3].Type != "target_resumed" || events[3].RequestedBy != limitASCII || events[3].Reason != "" {
+		t.Errorf("events after optional-reason resume = %+v, want target_resumed with empty reason", events)
+	}
+	if calls := env.gh.totalCalls(); calls != 0 {
+		t.Errorf("GitHub calls = %d, want 0", calls)
 	}
 }

@@ -3,14 +3,11 @@ package train
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/problem"
 )
-
-const cancelMaxReasonBytes = 1024
 
 // Cancel voids an open segment together with every later open segment of its
 // target, rolling next_base back and queueing pending external actions.
@@ -110,16 +107,10 @@ func (s *Service) Cancel(ctx context.Context, in CancelRequest) (CancelResponse,
 }
 
 func validateCancelRequest(in CancelRequest) *problem.Error {
-	if strings.TrimSpace(in.RequestedBy) == "" {
-		return newInvalidRequestProblem("requested_by is required", nil)
+	if perr := validateRequestedByField(in.RequestedBy); perr != nil {
+		return perr
 	}
-	if len(in.RequestedBy) > cancelMaxReasonBytes {
-		return newInvalidRequestProblem("requested_by must be at most 1024 bytes", nil)
-	}
-	if len(in.Reason) > cancelMaxReasonBytes {
-		return newInvalidRequestProblem("reason must be at most 1024 bytes", nil)
-	}
-	return nil
+	return validateReasonLimitField(in.Reason)
 }
 
 func cancelSegmentStateProblem(segment segmentRow) *problem.Error {

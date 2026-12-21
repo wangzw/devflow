@@ -3,15 +3,12 @@ package train
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/problem"
 )
-
-const pauseReasonMaxBytes = 1024
 
 // Pause records a manual pause for an existing target; repeating while paused
 // returns the existing state, since and reason without another event.
@@ -142,13 +139,10 @@ func (s *Service) Resume(ctx context.Context, in ResumeRequest) (ResumeResponse,
 }
 
 func validatePauseFields(requestedBy, reason string) *problem.Error {
-	if strings.TrimSpace(requestedBy) == "" {
-		return newInvalidRequestProblem("requested_by is required", nil)
+	if perr := validateRequestedByField(requestedBy); perr != nil {
+		return perr
 	}
-	if len(reason) > pauseReasonMaxBytes {
-		return newInvalidRequestProblem("reason must not exceed 1024 bytes", nil)
-	}
-	return nil
+	return validateReasonLimitField(reason)
 }
 
 func pauseSinceOf(row targetRow) time.Time {

@@ -882,7 +882,7 @@
     {
       "name": "train.pause",
       "title": "Pause a target's intake and scheduling",
-      "description": "Stops accepting new segments including urgent ones and stops starting checks and landing passed segments; checks already running continue. The first pause writes the paused state and appends target_paused; pausing an already paused target is idempotent and returns the existing state, since and reason without another event. The response includes landing_segment_id when a push started before the pause still has an unknown landing result; it is recomputed on every call, including repeated pauses, and the segment may still record segment_landed after target_paused. It updates only SQLite and performs no GitHub call. Returns 400 invalid-request for a disallowed target or invalid fields, 404 not-found when the target is not registered or is invalid, and 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-request when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
+      "description": "Stops accepting new segments including urgent ones and stops starting checks and landing passed segments; checks already running continue. The first pause writes the paused state and appends target_paused; pausing an already paused target is idempotent and returns the existing state, since and reason without another event. The response includes landing_segment_id when a push started before the pause still has an unknown landing result; it is recomputed on every call, including repeated pauses, and the segment may still record segment_landed after target_paused. It updates only SQLite and performs no GitHub call. Returns 400 invalid-argument for a disallowed target, a missing or too long requested_by, or a reason longer than 1024 bytes, 404 not-found when the target is not registered or is invalid, and 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-request when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
       "method": "POST",
       "path": "/trains/{target}/pause",
       "annotations": {
@@ -904,7 +904,7 @@
                 "type": "string"
               },
               "requested_by": {
-                "description": "Identifier of the caller.",
+                "description": "Identifier of the caller, at most 1024 bytes.",
                 "type": "string"
               }
             },
@@ -1485,7 +1485,7 @@
     {
       "name": "train.resume",
       "title": "Resume a paused target",
-      "description": "Clears the manual pause, resumes intake, scheduling and landing, and appends target_resumed. It does not clear a breakage: the returned state is broken when the target is still broken, otherwise running. It updates only SQLite and performs no GitHub call. Returns 400 invalid-request for a disallowed target, a missing requested_by or an optional reason longer than 1024 bytes, 404 not-found when the target is not registered or is invalid, 409 invalid-state when the target is not paused, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-request when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
+      "description": "Clears the manual pause, resumes intake, scheduling and landing, and appends target_resumed. It does not clear a breakage: the returned state is broken when the target is still broken, otherwise running. It updates only SQLite and performs no GitHub call. Returns 400 invalid-argument for a disallowed target, a missing or too long requested_by, or an optional reason longer than 1024 bytes, 404 not-found when the target is not registered or is invalid, 409 invalid-state when the target is not paused, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-request when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
       "method": "POST",
       "path": "/trains/{target}/resume",
       "annotations": {
@@ -1507,7 +1507,7 @@
                 "type": "string"
               },
               "requested_by": {
-                "description": "Identifier of the caller.",
+                "description": "Identifier of the caller, at most 1024 bytes.",
                 "type": "string"
               }
             },
