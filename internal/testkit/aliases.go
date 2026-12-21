@@ -14,5 +14,7 @@ type ManualClock = testclock.Clock
 // fakegithub.
 type FakeGitHub = fakegithub.Server
 
-// SandboxRepo is the sandbox repository returned by Harness.Repo.
+// SandboxRepo is the sandbox repository returned by Harness.Repo. Its remote
+// bridge, writable cleanup and fixture contracts are documented in package
+// sandbox.
 type SandboxRepo = sandbox.Repo

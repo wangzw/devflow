@@ -1,5 +1,8 @@
 // Package sandbox provides a real-git test environment with an isolated git
-// configuration, a fake gh CLI, and read-only clone snapshots.
+// configuration, a fake gh CLI, read-only clone snapshots, a remote bridge for
+// fake GitHub write endpoints, and deterministic repository fixtures.
+// Writable repositories allow expected remote and remote-tracking updates while
+// still rejecting out-of-scope clone changes.
 package sandbox
 
 import (

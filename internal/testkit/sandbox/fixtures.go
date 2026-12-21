@@ -65,7 +65,9 @@ var (
 // testdata/repos/<name>/commits.json in a fresh sandbox repository, pushes
 // every expected branch and fails t when a branch head differs from
 // expected_heads or when the fixture is unknown. Supported fixture names are
-// linear, divergent and with-merge.
+// linear, divergent and with-merge. The JSON file has description, optional
+// default_branch (main when set), operations (commit with branch and files;
+// merge with branch and into) and expected_heads.
 //
 // Commit hashes are deterministic for the sandbox git environment: commits
 // start from the initial sandbox commit and use the fixed author and committer
