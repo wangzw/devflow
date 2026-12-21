@@ -69,6 +69,50 @@ func observeOtelCollect(t testing.TB, reader *sdkmetric.ManualReader) metricdata
 	return collected
 }
 
+// observeOtelWaitEntries polls the ManualReader in a bounded harness wait
+// until ready reports the observe middleware's post-response metrics have been
+// recorded.
+func observeOtelWaitEntries(t testing.TB, h *testkit.Harness, reader *sdkmetric.ManualReader,
+	what string, ready func(map[string]metricdata.Metrics) bool,
+) map[string]metricdata.Metrics {
+	t.Helper()
+	var entries map[string]metricdata.Metrics
+	h.WaitFor(what, func() bool {
+		entries = observeOtelMetricEntries(t, observeOtelCollect(t, reader))
+		return ready(entries)
+	})
+	return entries
+}
+
+func observeOtelHasCounterPoint(t testing.TB, entries map[string]metricdata.Metrics,
+	name string, labels map[string]string, want int64,
+) bool {
+	t.Helper()
+	points, ok := observeOtelPoints(t, entries, name)
+	if !ok {
+		return false
+	}
+	for _, point := range points {
+		if point.Int == want && observeMetricsSameLabels(point.Attributes, labels) {
+			return true
+		}
+	}
+	return false
+}
+
+func observeOtelMetricsHistogramRecorded(doc *observeMetricsDocument, name string, labels map[string]string) bool {
+	family, ok := doc.ByName[name]
+	if !ok {
+		return false
+	}
+	for _, sample := range family.Samples {
+		if sample.Name == name+"_count" && sample.Value >= 1 && observeMetricsSameLabels(sample.Labels, labels) {
+			return true
+		}
+	}
+	return false
+}
+
 func observeOtelAttributes(t testing.TB, set attribute.Set) map[string]string {
 	t.Helper()
 	out := make(map[string]string, set.Len())
@@ -303,8 +347,16 @@ func TestObserveOTelManualReaderContract(t *testing.T) {
 		observeL2WithQuery("cursor", "0"),
 		observeL2WithQuery("wait", "0")).RequireOK(t)
 
-	collected := observeOtelCollect(t, reader)
-	entries := observeOtelMetricEntries(t, collected)
+	entries := observeOtelWaitEntries(t, f.H, reader, "observe request counters", func(entries map[string]metricdata.Metrics) bool {
+		for _, operation := range []string{"observe.trains", "observe.report", "observe.changes"} {
+			if !observeOtelHasCounterPoint(t, entries, "devflow_observe_requests_total", map[string]string{
+				"project": f.A.Name, "operation": operation, "status": "200",
+			}, 1) {
+				return false
+			}
+		}
+		return true
+	})
 	if len(entries) == 0 {
 		t.Fatal("observe l2: ManualReader collected no OTel metrics with observe metrics enabled")
 	}
@@ -492,7 +544,17 @@ func TestObserveOTelSkipRegistrationAndUnregister(t *testing.T) {
 	t.Run("missing_provider_keeps_in_process_metrics", func(t *testing.T) {
 		f := startObserveMetricsFixture(t, nil)
 		f.Get(f.A.Name, observeL2ReportPath).RequireOK(t)
-		resp := observeMetricsGet(t, f.HTTP, observeL2WithProject(f.A.Name))
+		var resp *observeL2Response
+		f.H.WaitFor("missing-provider observe.report duration", func() bool {
+			resp = observeMetricsGet(t, f.HTTP, observeL2WithProject(f.A.Name))
+			if resp.Status != http.StatusOK {
+				return true
+			}
+			return observeOtelMetricsHistogramRecorded(parseObserveMetrics(t, resp.Body),
+				"devflow_operation_duration_seconds", map[string]string{
+					"project": f.A.Name, "operation": "observe.report", "status": "200",
+				})
+		})
 		doc := requireObserveMetricsSuccess(t, resp)
 		requireObserveMetricsCatalogOnly(t, doc)
 		requireObserveMetricsSorted(t, doc)
@@ -515,7 +577,11 @@ func TestObserveOTelSkipRegistrationAndUnregister(t *testing.T) {
 		})
 		f := startObserveMetricsFixture(t, nil, testkit.WithMeterProvider(sdkProvider))
 		f.Get(f.A.Name, observeL2ReportPath).RequireOK(t)
-		beforeEntries := observeOtelMetricEntries(t, observeOtelCollect(t, reader))
+		beforeEntries := observeOtelWaitEntries(t, f.H, reader, "observe.report request counter", func(entries map[string]metricdata.Metrics) bool {
+			return observeOtelHasCounterPoint(t, entries, "devflow_observe_requests_total", map[string]string{
+				"project": f.A.Name, "operation": "observe.report", "status": "200",
+			}, 1)
+		})
 		queuePoints, ok := observeOtelPoints(t, beforeEntries, "devflow_queue_depth")
 		if !ok || len(queuePoints) == 0 {
 			t.Fatalf("observe l2: before stop devflow_queue_depth points = %v, %v; want present", queuePoints, ok)
