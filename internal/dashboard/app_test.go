@@ -463,6 +463,16 @@ func waitAppRequestSettled(t *testing.T, ctx context.Context, before int) appFet
 	return appFetch(t, ctx)
 }
 
+func waitAppObserveSettled(t *testing.T, ctx context.Context, count int) appFetchState {
+	t.Helper()
+	expr := fmt.Sprintf(
+		`(() => { const state = globalThis.__devflowFetchCounter; return Boolean(state && state.observeCount === %d && state.observeSettled === %d); })()`,
+		count, count,
+	)
+	waitAppCondition(t, ctx, expr)
+	return appFetch(t, ctx)
+}
+
 func settleAppFrames(t *testing.T, ctx context.Context) {
 	t.Helper()
 	evalValue[bool](t, ctx, `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`)
@@ -2218,6 +2228,9 @@ func TestAppClicksSendOnlyGET(t *testing.T) {
 		t.Fatalf("failed to reopen page for fragment links: %v", err)
 	}
 	waitAppState(t, ctx, "ok")
+	// The fixture's single example/app project issues one fleet and one report
+	// observe request in the background refresh started after status turns ok.
+	waitAppObserveSettled(t, ctx, 2)
 	fragmentHrefs := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll('a[href^="#"]'))
 		.map((a) => a.getAttribute("href"))`)
 	for _, want := range []string{"#needs", "#units", "#tasks"} {
