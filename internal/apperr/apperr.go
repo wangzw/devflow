@@ -1,4 +1,4 @@
-// Package apperr defines devflow's error codes, error type and problem document responses.
+// Package apperr defines devflow's single error type, unified error code table and problem documents in the urn:devflow: namespace. Configuration errors fold into Error and problem responses share one mechanism.
 package apperr
 
 import (
@@ -58,12 +58,16 @@ const (
 	Stopping Code = "stopping"
 	// Internal indicates an internal service error and that the ledger has not changed.
 	Internal Code = "internal"
+	// CursorExpired indicates events after the requested cursor have been cleaned up.
+	CursorExpired Code = "cursor-expired"
 	// InvalidState indicates the request conflicts with the current state of the resource.
 	InvalidState Code = "invalid-state"
 	// Conflict indicates the request conflicts with the current state of another resource.
 	Conflict Code = "conflict"
 	// GitHubError indicates GitHub is unreachable or returned an error.
 	GitHubError Code = "github-error"
+	// Timeout indicates the operation did not finish within its limit.
+	Timeout Code = "timeout"
 	// AuthError indicates GitHub rejected the credentials.
 	AuthError Code = "auth-error"
 	// RateLimited indicates a GitHub rate limit is exhausted.
@@ -83,44 +87,41 @@ const (
 // Extensions holds problem extension members placed at the top level of a problem document.
 type Extensions map[string]any
 
-var statusByCode = map[Code]int{
-	InvalidArgument:     http.StatusBadRequest,
-	EventNotApplicable:  http.StatusBadRequest,
-	NoSessionKey:        http.StatusUnauthorized,
-	NotRegistered:       http.StatusUnauthorized,
-	TakenOver:           http.StatusConflict,
-	NameInUse:           http.StatusConflict,
-	AlreadyRegistered:   http.StatusConflict,
-	ProjectMismatch:     http.StatusConflict,
-	UnknownProject:      http.StatusNotFound,
-	UnknownSession:      http.StatusNotFound,
-	NotRecorded:         http.StatusNotFound,
-	NotFound:            http.StatusNotFound,
-	CommitNotFound:      http.StatusUnprocessableEntity,
-	IssueTaken:          http.StatusConflict,
-	DependencyCycle:     http.StatusConflict,
-	AlreadyResolved:     http.StatusConflict,
-	NotDismissible:      http.StatusConflict,
-	ExternalUnavailable: http.StatusBadGateway,
-	Stopping:            http.StatusServiceUnavailable,
-	Internal:            http.StatusInternalServerError,
-	InvalidState:        http.StatusConflict,
-	Conflict:            http.StatusConflict,
-	GitHubError:         http.StatusBadGateway,
-	AuthError:           http.StatusBadGateway,
-	RateLimited:         http.StatusServiceUnavailable,
-	BranchProtected:     http.StatusConflict,
-	ConfigError:         http.StatusInternalServerError,
+type codeInfo struct {
+	status int
+	title  string
 }
 
-var titleByCode = map[Code]string{
-	InvalidState:    "invalid state",
-	Conflict:        "conflict",
-	GitHubError:     "GitHub request failed",
-	AuthError:       "GitHub authentication failed",
-	RateLimited:     "GitHub rate limited",
-	BranchProtected: "branch protected",
-	ConfigError:     "configuration error",
+var codeTable = map[Code]codeInfo{
+	InvalidArgument:     {http.StatusBadRequest, "Bad Request"},
+	EventNotApplicable:  {http.StatusBadRequest, "Bad Request"},
+	NoSessionKey:        {http.StatusUnauthorized, "Unauthorized"},
+	NotRegistered:       {http.StatusUnauthorized, "Unauthorized"},
+	TakenOver:           {http.StatusConflict, "Conflict"},
+	NameInUse:           {http.StatusConflict, "Conflict"},
+	AlreadyRegistered:   {http.StatusConflict, "Conflict"},
+	ProjectMismatch:     {http.StatusConflict, "Conflict"},
+	UnknownProject:      {http.StatusNotFound, "Not Found"},
+	UnknownSession:      {http.StatusNotFound, "Not Found"},
+	NotRecorded:         {http.StatusNotFound, "Not Found"},
+	NotFound:            {http.StatusNotFound, "Not Found"},
+	CommitNotFound:      {http.StatusUnprocessableEntity, "Unprocessable Entity"},
+	IssueTaken:          {http.StatusConflict, "Conflict"},
+	DependencyCycle:     {http.StatusConflict, "Conflict"},
+	AlreadyResolved:     {http.StatusConflict, "Conflict"},
+	NotDismissible:      {http.StatusConflict, "Conflict"},
+	ExternalUnavailable: {http.StatusBadGateway, "Bad Gateway"},
+	Stopping:            {http.StatusServiceUnavailable, "Service Unavailable"},
+	Internal:            {http.StatusInternalServerError, "Internal Server Error"},
+	CursorExpired:       {http.StatusGone, "cursor expired"},
+	InvalidState:        {http.StatusConflict, "invalid state"},
+	Conflict:            {http.StatusConflict, "conflict"},
+	GitHubError:         {http.StatusBadGateway, "GitHub request failed"},
+	Timeout:             {http.StatusGatewayTimeout, "timeout"},
+	AuthError:           {http.StatusBadGateway, "GitHub authentication failed"},
+	RateLimited:         {http.StatusServiceUnavailable, "GitHub rate limited"},
+	BranchProtected:     {http.StatusConflict, "branch protected"},
+	ConfigError:         {http.StatusInternalServerError, "configuration error"},
 }
 
 // Error is the error returned to tool callers.
@@ -137,12 +138,22 @@ type Error struct {
 	Extensions Extensions
 	// Headers are response headers written before the status line.
 	Headers map[string]string
+
+	config *configParts
+}
+
+type configParts struct {
+	key   string
+	value string
 }
 
 // Error formats the code, Detail and Cause as one line for logging.
 func (e *Error) Error() string {
 	if e == nil {
 		return "<nil>"
+	}
+	if e.Code == ConfigError && e.config != nil {
+		return fmt.Sprintf("config-error: %s (%s): %s", e.config.key, e.config.value, e.Detail)
 	}
 	parts := []string{string(e.Code)}
 	if e.Detail != "" {
@@ -167,6 +178,19 @@ func New(code Code, format string, args ...any) *Error {
 	return &Error{Code: code, Detail: fmt.Sprintf(format, args...)}
 }
 
+// NewConfigError returns a config-error *Error for the rejected value of key with detail as the reason.
+func NewConfigError(key, value, detail string) *Error {
+	return &Error{Code: ConfigError, Detail: detail, config: &configParts{key: key, value: value}}
+}
+
+// ConfigParts returns the key, value and reason of a config error built by NewConfigError; ok is false for any other error.
+func (e *Error) ConfigParts() (key, value, reason string, ok bool) {
+	if e == nil || e.Code != ConfigError || e.config == nil {
+		return "", "", "", false
+	}
+	return e.config.key, e.config.value, e.Detail, true
+}
+
 // Wrap returns an error with the code, formatted Detail and cause.
 func Wrap(code Code, cause error, format string, args ...any) *Error {
 	return &Error{Code: code, Detail: fmt.Sprintf(format, args...), Cause: cause}
@@ -183,8 +207,8 @@ func CodeOf(err error) (Code, bool) {
 
 // Status returns the HTTP status code for code; a code outside the table returns 500.
 func Status(code Code) int {
-	if status, ok := statusByCode[code]; ok {
-		return status
+	if info, ok := codeTable[code]; ok {
+		return info.status
 	}
 	return http.StatusInternalServerError
 }
@@ -325,19 +349,24 @@ func ProblemType(code Code) string {
 	return typeOf(code)
 }
 
+// InNamespace reports whether problemType starts with the urn:devflow: prefix.
+func InNamespace(problemType string) bool {
+	return strings.HasPrefix(problemType, ProblemTypePrefix)
+}
+
 func typeOf(code Code) string {
 	return ProblemTypePrefix + string(code)
 }
 
 func defaultTitle(code Code) string {
-	if title, ok := titleByCode[code]; ok {
-		return title
+	if info, ok := codeTable[code]; ok {
+		return info.title
 	}
 	return http.StatusText(Status(code))
 }
 
 func knownCode(code Code) bool {
-	_, ok := statusByCode[code]
+	_, ok := codeTable[code]
 	return ok
 }
 

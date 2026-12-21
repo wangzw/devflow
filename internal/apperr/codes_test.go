@@ -49,21 +49,23 @@ var errorCodeTable = []codeRow{
 	{apperr.ExternalUnavailable, 502, "urn:devflow:external-unavailable", "Bad Gateway"},
 	{apperr.Stopping, 503, "urn:devflow:stopping", "Service Unavailable"},
 	{apperr.Internal, 500, "urn:devflow:internal", "Internal Server Error"},
+	{apperr.CursorExpired, 410, "urn:devflow:cursor-expired", "cursor expired"},
 	{apperr.InvalidState, 409, "urn:devflow:invalid-state", "invalid state"},
 	{apperr.Conflict, 409, "urn:devflow:conflict", "conflict"},
 	{apperr.GitHubError, 502, "urn:devflow:github-error", "GitHub request failed"},
+	{apperr.Timeout, 504, "urn:devflow:timeout", "timeout"},
 	{apperr.AuthError, 502, "urn:devflow:auth-error", "GitHub authentication failed"},
 	{apperr.RateLimited, 503, "urn:devflow:rate-limited", "GitHub rate limited"},
 	{apperr.BranchProtected, 409, "urn:devflow:branch-protected", "branch protected"},
 	{apperr.ConfigError, 500, "urn:devflow:config-error", "configuration error"},
 }
 
-// TestErrorCodeTable checks that each of the table's 27 codes has the expected status, problem type and default title.
+// TestErrorCodeTable checks that each of the table's 29 codes has the expected status, problem type and default title.
 func TestErrorCodeTable(t *testing.T) {
 	t.Parallel()
 
-	if len(errorCodeTable) != 27 {
-		t.Fatalf("error code table has %d entries, want 27", len(errorCodeTable))
+	if len(errorCodeTable) != 29 {
+		t.Fatalf("error code table has %d entries, want 29", len(errorCodeTable))
 	}
 	for _, row := range errorCodeTable {
 		row := row
@@ -121,6 +123,21 @@ func TestStatusUnknownCode(t *testing.T) {
 			t.Errorf("e.Problem() = %+v, want %+v", got, p)
 		}
 	}
+
+	meta := &apperr.Error{
+		Code:       "not-in-the-table",
+		Detail:     "",
+		Extensions: apperr.Extensions{"next_base": "abc"},
+		Headers:    map[string]string{"Retry-After": "2"},
+	}
+	mp := apperr.Problem(meta)
+	if mp.Type != "urn:devflow:internal" || mp.Status != http.StatusInternalServerError || mp.Title != "Internal Server Error" ||
+		mp.Detail != "Internal service error; the ledger was not changed" {
+		t.Errorf("Problem(unknown with metadata) = %+v, want 500 urn:devflow:internal with fixed detail", mp)
+	}
+	if mp.Cause != meta { //nolint:errorlint // Problem() uses e as the metadata carrier when extensions or headers exist.
+		t.Errorf("Problem(unknown with metadata).Cause = %v, want the *apperr.Error itself", mp.Cause)
+	}
 }
 
 // TestUnknownCodeLogsAndAnswersInternal checks that Handler and Fail log an error with an unknown code at Error and answer 500 urn:devflow:internal.
@@ -174,7 +191,7 @@ func TestUnknownCodeLogsAndAnswersInternal(t *testing.T) {
 	}
 }
 
-// TestResponsesCoverEveryStatus checks that Responses has one failure response for each status code in the error code table.
+// TestResponsesCoverEveryStatus checks that Responses keeps its eight legacy status entries and declares urn:devflow:invalid-argument for 400.
 func TestResponsesCoverEveryStatus(t *testing.T) {
 	t.Parallel()
 
@@ -187,9 +204,23 @@ func TestResponsesCoverEveryStatus(t *testing.T) {
 			badRequest = response
 		}
 	}
-	wantStatuses := make(map[int]bool)
+	wantStatuses := map[int]bool{
+		http.StatusBadRequest:          true,
+		http.StatusUnauthorized:        true,
+		http.StatusNotFound:            true,
+		http.StatusConflict:            true,
+		http.StatusUnprocessableEntity: true,
+		http.StatusInternalServerError: true,
+		http.StatusBadGateway:          true,
+		http.StatusServiceUnavailable:  true,
+	}
 	for _, row := range errorCodeTable {
-		wantStatuses[row.status] = true
+		if wantStatuses[row.status] {
+			continue
+		}
+		if _, known := count[row.status]; known {
+			t.Errorf("Responses declares legacy-excluded status %d from code %q", row.status, row.code)
+		}
 	}
 	for status := range wantStatuses {
 		if count[status] != 1 {
@@ -198,7 +229,7 @@ func TestResponsesCoverEveryStatus(t *testing.T) {
 	}
 	for status, n := range count {
 		if !wantStatuses[status] {
-			t.Errorf("Responses has status %d outside the table (%d entries)", status, n)
+			t.Errorf("Responses has status %d outside the legacy set (%d entries)", status, n)
 		}
 		if n != 1 {
 			t.Errorf("Responses repeats status %d %d times, want 1", status, n)
@@ -290,6 +321,32 @@ func TestFromType(t *testing.T) {
 				t.Errorf("FromType(%q) = (%q, %v), want (\"\", false)", input, code, ok)
 			}
 		})
+	}
+}
+
+// TestInNamespace checks that InNamespace accepts only the urn:devflow: prefix regardless of the code part.
+func TestInNamespace(t *testing.T) {
+	t.Parallel()
+
+	for _, input := range []string{
+		"urn:devflow:not-found",
+		"urn:devflow:",
+		"urn:devflow:no-such-code",
+	} {
+		if !apperr.InNamespace(input) {
+			t.Errorf("InNamespace(%q) = false, want true", input)
+		}
+	}
+	for _, input := range []string{
+		"",
+		"not-found",
+		"urn:merge-train:not-found",
+		"urn:speed:not-found",
+		"urn:devflow",
+	} {
+		if apperr.InNamespace(input) {
+			t.Errorf("InNamespace(%q) = true, want false", input)
+		}
 	}
 }
 
