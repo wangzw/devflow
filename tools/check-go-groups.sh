@@ -17,6 +17,7 @@ group_targets=(
   check-go-external
   check-go-ledger
   check-go-scenarios
+  check-go-l1
   check-go-l2
   check-go-services
   check-go-train

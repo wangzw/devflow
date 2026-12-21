@@ -1,5 +1,5 @@
 .PHONY: check check-skill check-docs check-repo check-go check-go-groups check-go-static \
-	check-go-external check-go-ledger check-go-scenarios check-go-l2 check-go-services check-go-train check-train-contract check-go-perf-notice \
+	check-go-external check-go-ledger check-go-scenarios check-go-l1 check-go-l2 check-go-services check-go-train check-train-contract check-go-perf-notice \
 	perf check-commits release-binaries evals \
 	mermaid-cli-version golangci-lint-version actionlint-version shellcheck-version shellcheck-sha256
 .NOTPARALLEL: check
@@ -82,6 +82,9 @@ check-go-ledger:
 
 check-go-scenarios:
 	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit/scenarios/...
+
+check-go-l1:
+	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit/l1/...
 
 check-go-l2:
 	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit ./internal/testkit/l2/... ./internal/testkit/sandbox ./internal/testkit/dbtest ./internal/testkit/fakegithub ./internal/testkit/testclock ./internal/testkit/evals/...
