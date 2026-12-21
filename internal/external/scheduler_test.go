@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"runtime"
 	"strings"
 	"sync"
@@ -747,6 +748,28 @@ func TestSchedulerLowQuotaStretchesGitHub(t *testing.T) {
 	for _, at := range wantGitHub {
 		if githubAt[at] != 1 {
 			t.Errorf("github reads at %v = %d, want 1", at, githubAt[at])
+		}
+	}
+	reqs := server.Requests()
+	if len(reqs) != len(wantGitHub) {
+		t.Fatalf("github HTTP requests = %d, want %d", len(reqs), len(wantGitHub))
+	}
+	wantStatuses := []int{http.StatusOK, http.StatusNotModified, http.StatusNotModified, http.StatusNotModified}
+	for i, req := range reqs {
+		if req.Method != http.MethodGet || req.Path != "/repos/example/app" || req.Query != "" {
+			t.Errorf("request[%d] = %s %s?%s, want GET /repos/example/app", i, req.Method, req.Path, req.Query)
+		}
+		if !req.At.Equal(wantGitHub[i]) {
+			t.Errorf("request[%d] at = %v, want %v", i, req.At, wantGitHub[i])
+		}
+		if req.Status != wantStatuses[i] {
+			t.Errorf("request[%d] status = %d, want %d", i, req.Status, wantStatuses[i])
+		}
+		if i == 0 && req.Header.Get("If-None-Match") != "" {
+			t.Errorf("request[%d] If-None-Match = %q, want empty", i, req.Header.Get("If-None-Match"))
+		}
+		if i > 0 && req.Header.Get("If-None-Match") == "" {
+			t.Errorf("request[%d] has no If-None-Match", i)
 		}
 	}
 	counts := schedulerSources(rec.snapshot())
