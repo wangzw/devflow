@@ -1,5 +1,5 @@
 .PHONY: check check-skill check-docs check-repo check-go check-go-groups check-go-static \
-	check-go-external check-go-ledger check-go-scenarios check-go-l2 check-go-services check-go-train check-go-perf-notice \
+	check-go-external check-go-ledger check-go-scenarios check-go-l2 check-go-services check-go-train check-train-contract check-go-perf-notice \
 	perf check-commits release-binaries evals \
 	mermaid-cli-version golangci-lint-version actionlint-version shellcheck-version shellcheck-sha256
 .NOTPARALLEL: check
@@ -91,6 +91,9 @@ check-go-services:
 
 check-go-train:
 	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/train/...
+
+check-train-contract:
+	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/train -run '^TestTrainContractPreflight$$'
 
 check-go-perf-notice:
 	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit/perf/...
