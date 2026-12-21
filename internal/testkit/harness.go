@@ -79,6 +79,7 @@ type Harness struct {
 	config        host.Config
 	repos         map[string]*sandbox.Repo
 	writable      map[string]struct{}
+	registered    map[string]string
 	inflight      map[int]int
 	inFlightN     int
 	nextSessionID int
@@ -129,11 +130,12 @@ func NewHarness(t testing.TB, opts ...Option) *Harness {
 func newHarness(tb testing.TB, opts ...Option) *Harness {
 	tb.Helper()
 	h := &Harness{
-		t:        tb,
-		stderr:   &lockedBuffer{},
-		repos:    make(map[string]*sandbox.Repo),
-		writable: make(map[string]struct{}),
-		inflight: make(map[int]int),
+		t:          tb,
+		stderr:     &lockedBuffer{},
+		repos:      make(map[string]*sandbox.Repo),
+		writable:   make(map[string]struct{}),
+		registered: make(map[string]string),
+		inflight:   make(map[int]int),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -369,6 +371,7 @@ func (h *Harness) modulesFor(c host.Config, clk clock.Clock, o options) []core.M
 	if o.modules != nil {
 		modules = o.modules(c, clk)
 	}
+	modules = wrapTrainModule(modules, c, clk, o)
 	if o.upTo != "" {
 		modules = h.truncateModules(modules, o.upTo)
 	}
@@ -748,6 +751,12 @@ func (h *Harness) Register(project string, target ...string) {
 		h.t.Fatalf("testkit: registering project %q returned malformed response: %s",
 			project, strings.TrimSpace(string(raw)))
 	}
+	h.mu.Lock()
+	if h.registered == nil {
+		h.registered = make(map[string]string)
+	}
+	h.registered[strings.ToLower(project)] = *reply.Target
+	h.mu.Unlock()
 }
 
 // Session generates a new session key, connects a FakeSession and registers

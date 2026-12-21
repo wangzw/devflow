@@ -8,6 +8,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/host"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 // Option configures a Harness created by NewHarness or an option change passed to Restart.
@@ -24,6 +25,7 @@ type options struct {
 	modules          func(host.Config, clock.Clock) []core.Module
 	timeout          time.Duration
 	writableProjects map[string]struct{}
+	trainConfig      func(*train.Config)
 }
 
 // UpTo limits assembly to the business modules up to and including module; an
@@ -104,6 +106,18 @@ func WithWritableProjects(projects ...string) Option {
 // TrainEnabled true after WithConfig and keeps it enabled across Restart.
 func WithTrain() Option {
 	return func(o *options) { o.train = true }
+}
+
+// WithTrainConfig adjusts each project's effective train configuration after
+// the host train defaults and any host config train section have been applied.
+// host.Config keeps its raw train section unexported, so this option is the
+// testkit way to shorten poll intervals or change capacity and allowed targets.
+// The update must leave a valid configuration; invalid values fail when the
+// project's train runtime is created. A later WithTrainConfig replaces the
+// earlier one, and Restart preserves it. The option has no effect when the
+// train module is not enabled.
+func WithTrainConfig(update func(*train.Config)) Option {
+	return func(o *options) { o.trainConfig = update }
 }
 
 // withModules replaces the production business modules with modules supplied
