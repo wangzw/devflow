@@ -55,8 +55,9 @@ flowchart TB
     result -->|失败| cause{"判断原因"}
     cause -->|与本单元无关| retry["在合并列车上重试"]
     retry --> result
-    cause -->|要下车| unboard["登记 unboarded"]
-    unboard -->|要改内容| start
+    cause -->|要下车| unboard["登记 unboarded，告诉 architect"]
+    unboard -->|要改内容| confirm["等 architect 答复；要退回时等 returned"]
+    confirm --> start
     unboard -->|内容不变| board
 ```
 
@@ -140,7 +141,7 @@ flowchart TB
 
 送审之后不再改动工作分支。确实要改的，先按返工登记 `started`，改完重新送审。
 
-送审之前自查：每个工作项和上次退回的每个问题都有对应的提交；提交照项目的提交规范整理过，整理前后文件内容没有变；项目写明的自查项逐条做过。
+送审之前自查：每个工作项和上次退回的每个问题都有对应的提交；提交照项目的提交规范整理过，整理前后文件内容没有变；新增或修改 MCP 工具、HTTP 路由、OpenAPI 或错误契约的，受影响的工具、路由和跨层契约测试已经更新并跑过对应的定向测试；项目写明的自查项逐条做过。
 
 是否符合计划、问题改得对不对，由 architect 判断。architect 要求故意改坏某处看测试能不能发现的，把结果发给它；没有发现的补测试。
 
@@ -199,7 +200,7 @@ merge-train 的 `train.event` 订阅只把事件交给订阅者，`train.events`
 | 已批准或已下车 | 目标分支不存在或没有登记（`train.status` 或 `train.report` 返回 `not-found`） | 告诉 architect，不上车 |
 | 已上车 | 还在检查 | 继续等结果 |
 | 已上车 | 仍停在失败（`failed`） | 按“合并段失败”处理 |
-| 已上车 | 自己失败之后作废（`timeout`，照 `SKILL.md`“查找单元的合并段”第 4 步确认同一 `segment_id` 的 `segment_failed`、`segment_retry_requested`、`segment_passed` 里最近的一件是 `segment_failed`） | 先登记 `unboarded`；照 `SKILL.md`“查找单元的合并段”第 4 步从 `train.events` 按 `segment_id` 从头读，取同一 `segment_id` 的 `segment_failed` 的 `failure` 读失败证据，原因与单元无关的重新构建上车，内容有问题的告诉 architect 并返工。不调用 `train.retry`、`train.accept`、`train.cancel` |
+| 已上车 | 自己失败之后作废（`timeout`，照 `SKILL.md`“查找单元的合并段”第 4 步确认同一 `segment_id` 的 `segment_failed`、`segment_retry_requested`、`segment_passed` 里最近的一件是 `segment_failed`） | 先登记 `unboarded`；照 `SKILL.md`“查找单元的合并段”第 4 步从 `train.events` 按 `segment_id` 从头读，取同一 `segment_id` 的 `segment_failed` 的 `failure` 读失败证据，原因与单元无关的重新构建上车，内容有问题的告诉 architect，等它答复后照“合并段失败”处理。不调用 `train.retry`、`train.accept`、`train.cancel` |
 | 已上车 | 受前面的合并段连累而作废（`superseded`、`urgent_insert`、`target_changed`，或者 `timeout`，照 `SKILL.md`“查找单元的合并段”第 4 步确认同一 `segment_id` 的 `segment_failed`、`segment_retry_requested`、`segment_passed` 里最近的一件不是 `segment_failed`） | 登记 `unboarded`，重新上车 |
 | 已上车 | 被人取消（`cancelled`） | 登记 `unboarded`，先问 architect 原因 |
 | 已上车 | 合并段的分支被改动或删除（`branch_changed`） | 登记 `unboarded`，重新构建后重新上车 |
@@ -242,7 +243,7 @@ merge-train 的 `train.event` 订阅只把事件交给订阅者，`train.events`
 | 原因 | 做什么 |
 |---|---|
 | 与这个单元无关，例如基础设施故障或已知的偶发失败 | 在合并列车上重试，不下车，也不登记 |
-| 这个单元的内容有问题 | 下车，登记 `unboarded` 并写明原因，删除原来的合并段分支，告诉 architect，然后按返工处理，修好后重新送审 |
+| 这个单元的内容有问题 | 下车，登记 `unboarded` 并写明原因，删除原来的合并段分支，告诉 architect，等它答复后再往下做：计划不变、可以直接返工的，按返工登记 `started`；要改计划或正式退回的，等它登记 `returned` 后再登记 `started`；修好后重新送审 |
 | 内容没有问题，但合并段要重新构建 | 下车，登记 `unboarded` 并删除原来的合并段分支，重新构建后再次上车 |
 
 怎样判断：
