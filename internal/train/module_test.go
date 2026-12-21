@@ -467,12 +467,19 @@ func TestTrainModuleOptionalMetricsRecorder(t *testing.T) {
 		if rt == nil || rt.svc == nil || !rt.svc.started {
 			t.Fatalf("runtime after Start = %+v, want started runtime", rt)
 		}
-		serviceTestRequireMetricsNoop(t, rt.svc.recorder)
+		svcWrapper, ok := rt.svc.recorder.(projectMetricsRecorder)
+		if !ok || svcWrapper.base != manager.recorder || svcWrapper.project != project.Name {
+			t.Errorf("runtime recorder = %#v, want project wrapper for %s", rt.svc.recorder, project.Name)
+		}
 		configs := hook.snapshot()
 		if len(configs) != 1 || configs[0].Recorder == nil {
 			t.Fatalf("factory configs = %+v, want one config with recorder", configs)
 		}
-		if got := rt.svc.recorder.(metrics.Reader).Histograms(); len(got) != 0 {
+		factoryWrapper, ok := configs[0].Recorder.(projectMetricsRecorder)
+		if !ok || factoryWrapper != svcWrapper {
+			t.Errorf("factory recorder = %#v, want runtime project wrapper %#v", configs[0].Recorder, svcWrapper)
+		}
+		if got := manager.recorder.(metrics.Reader).Histograms(); len(got) != 0 {
 			t.Fatalf("runtime histograms = %v, want none", got)
 		}
 		if err := desc.Stop(t.Context(), reg, instance); err != nil {

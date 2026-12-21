@@ -88,6 +88,25 @@ type managerRuntime struct {
 	svc     *Service
 }
 
+// projectMetricsRecorder labels every sample with the full project name and
+// isolates the labels map passed by callers.
+type projectMetricsRecorder struct {
+	base    metrics.Recorder
+	project string
+}
+
+func (r projectMetricsRecorder) RecordHistogram(name string, labels metrics.Labels, seconds float64) {
+	if r.base == nil {
+		return
+	}
+	cloned := make(metrics.Labels, len(labels)+1)
+	for key, value := range labels {
+		cloned[key] = value
+	}
+	cloned["project"] = r.project
+	r.base.RecordHistogram(name, cloned, seconds)
+}
+
 type managerOperation struct {
 	done   chan struct{}
 	cancel context.CancelFunc
@@ -587,7 +606,8 @@ func (m *Manager) reconcileProjectInner(ctx context.Context, project external.Pr
 	if m.managerStopping() {
 		return nil, errManagerStopping
 	}
-	factory, err := m.buildGitHubFactory(project, cfg)
+	recorder := projectMetricsRecorder{base: m.recorder, project: project.Name}
+	factory, err := m.buildGitHubFactory(project, cfg, recorder)
 	if err != nil {
 		return nil, fmt.Errorf("configuring GitHub client: %w", err)
 	}
@@ -610,7 +630,7 @@ func (m *Manager) reconcileProjectInner(ctx context.Context, project external.Pr
 		External:      m.external,
 		Logger:        m.logger,
 		Clock:         m.clock,
-		Recorder:      m.recorder,
+		Recorder:      recorder,
 		GitHubFactory: factory,
 	})
 	if err != nil {
@@ -710,7 +730,7 @@ func managerOptionalIntEqual(a, b *int) bool {
 	return *a == *b
 }
 
-func (m *Manager) buildGitHubFactory(project external.Project, cfg Config) (github.Factory, error) {
+func (m *Manager) buildGitHubFactory(project external.Project, cfg Config, recorder metrics.Recorder) (github.Factory, error) {
 	owner, repo, err := splitManagerProjectName(project.Name)
 	if err != nil {
 		return nil, err
@@ -727,7 +747,7 @@ func (m *Manager) buildGitHubFactory(project external.Project, cfg Config) (gith
 		Now:         m.clock.Now,
 		After:       m.clock.After,
 		BackoffMax:  backoffMax,
-		Recorder:    m.recorder,
+		Recorder:    recorder,
 	})
 }
 

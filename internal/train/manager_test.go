@@ -572,8 +572,8 @@ func TestManagerDefaultRecorderUsesMetricsNoop(t *testing.T) {
 }
 
 // TestManagerWithoutMetricsRecorderRecordsNoHistograms checks a started
-// Manager propagates its no-op recorder to Services and the REST factory
-// without producing readable histograms.
+// Manager propagates project wrappers around its no-op recorder to Services
+// and the REST factory without producing readable histograms.
 func TestManagerWithoutMetricsRecorderRecordsNoHistograms(t *testing.T) {
 	managerTestUseBaselineSeams(t)
 	ext := &managerTestExternal{}
@@ -591,10 +591,17 @@ func TestManagerWithoutMetricsRecorderRecordsNoHistograms(t *testing.T) {
 	if rt == nil || rt.svc == nil {
 		t.Fatal("project runtime missing after Start")
 	}
-	serviceTestRequireMetricsNoop(t, rt.svc.recorder)
 	configs := hook.snapshot()
 	if len(configs) != 1 || configs[0].Recorder == nil {
 		t.Fatalf("factory configs = %+v, want one config with recorder", configs)
+	}
+	svcWrapper, ok := rt.svc.recorder.(projectMetricsRecorder)
+	if !ok || svcWrapper.base != m.recorder || svcWrapper.project != rt.project.Name {
+		t.Errorf("Service recorder = %#v, want project wrapper for %s", rt.svc.recorder, rt.project.Name)
+	}
+	factoryWrapper, ok := configs[0].Recorder.(projectMetricsRecorder)
+	if !ok || factoryWrapper != svcWrapper {
+		t.Errorf("factory recorder = %#v, want Service project wrapper %#v", configs[0].Recorder, svcWrapper)
 	}
 	configs[0].Recorder.RecordHistogram("devflow_github_request_duration_seconds", github.Labels{
 		"method": "BranchHead", "outcome": "ok",
@@ -786,11 +793,16 @@ func TestManagerFactoryBuildsSharedRestConfig(t *testing.T) {
 		t.Error("After is nil")
 	}
 
-	first.Recorder.RecordHistogram("devflow_github_request_duration_seconds", github.Labels{"op": "get"}, 0.5)
+	requestLabels := map[string]string{"op": "get"}
+	first.Recorder.RecordHistogram("devflow_github_request_duration_seconds", requestLabels, 0.5)
 	names, labels, seconds := recorder.snapshot()
 	if len(names) != 1 || names[0] != "devflow_github_request_duration_seconds" ||
-		len(labels) != 1 || labels[0]["op"] != "get" || len(seconds) != 1 || seconds[0] != 0.5 {
-		t.Errorf("recorder adapter sample = %v/%v/%v", names, labels, seconds)
+		len(labels) != 1 || len(labels[0]) != 2 || labels[0]["op"] != "get" ||
+		labels[0]["project"] != "acme/app" || len(seconds) != 1 || seconds[0] != 0.5 {
+		t.Errorf("recorder sample = %v/%v/%v, want devflow_github_request_duration_seconds op=get project=acme/app 0.5", names, labels, seconds)
+	}
+	if _, ok := requestLabels["project"]; ok {
+		t.Errorf("caller labels mutated: %v", requestLabels)
 	}
 
 	token, err := first.TokenSource.Token(context.Background())
@@ -809,8 +821,12 @@ func TestManagerFactoryBuildsSharedRestConfig(t *testing.T) {
 		if rt.svc.githubFactory == nil {
 			t.Errorf("project %d githubFactory = nil", id)
 		}
-		if rt.svc.clock != clk || rt.svc.recorder != recorder || rt.svc.logger != logger || rt.svc.external != ext || rt.svc.db != opts.DB {
+		if rt.svc.clock != clk || rt.svc.logger != logger || rt.svc.external != ext || rt.svc.db != opts.DB {
 			t.Errorf("project %d Service options not propagated", id)
+		}
+		wrapper, ok := rt.svc.recorder.(projectMetricsRecorder)
+		if !ok || wrapper.base != recorder || wrapper.project != rt.project.Name {
+			t.Errorf("project %d Service recorder = %#v, want project wrapper for %q", id, rt.svc.recorder, rt.project.Name)
 		}
 	}
 	managerTestStop(t, m)
