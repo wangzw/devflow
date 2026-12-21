@@ -299,7 +299,7 @@ flowchart TB
 
 下面几件关于遥测的也只能在这一层验证：用启动脚本启动的会话、它的 subagent 和恢复之后的会话发出的遥测都归到同一个会话名下，保存的遥测里没有提示词和命令；停下服务时会话照常工作，恢复之后遥测照常到达；用户设置的 `env` 里没有遥测变量时、有同名变量时，以及另配了遥测出口时，服务都收到遥测；设了 `DEVFLOW_TELEMETRY=0` 的会话，Dashboard 标出没有收到遥测。
 
-批准后上车和新合并段的必需检查也只能在这一层确认：目标分支前进后在临时分支或临时 worktree 基于最新 `next_base` 重建合并段，解决机械性冲突后按同一批准直接上车，不重新送审、不重新评审，也不因上车变基重新运行本地测试，随仓库规则不产生 `approval-content-changed` 或 `commits-after-submit`，新合并段仍由 merge-train 运行目标分支要求的全部检查；需要改变已批准行为或接口的实质冲突停止上车并询问 architect，必要时按返工重新送审；合并段因上车引入的机械问题失败时必须先取消失败合并段、登记 `unboarded` 并删除其分支，再从最新 `next_base` 重建并在同一批准下重新上车，已批准行为缺陷按实质返工处理；显式配置自定义 `same-change` 规则时，改动身份不同仍提出 `approval-content-changed` 并要求重新评审；批准后向工作分支推送新提交仍提出 `commits-after-submit`。假 claude 的评测和 L1 服务测试覆盖对应的会话动作和核对，真实 merge-train、真实会话和安装副本同步后的行为仍按 `tools/acceptance/checklist.md` 验收。
+批准后上车和新合并段的必需检查也只能在这一层确认：目标分支前进后在临时分支或临时 worktree 基于最新 `next_base` 重建合并段，解决机械性冲突后按同一批准直接上车，不重新送审、不重新评审，也不因上车变基、解决冲突或修正机械问题重新运行本地测试，随仓库规则不产生 `approval-content-changed` 或 `commits-after-submit`，新合并段仍由 merge-train 运行目标分支要求的全部检查；需要改变已批准行为或接口的实质冲突停止上车并询问 architect，必要时按返工重新送审；合并段因机械问题失败时（不论是上车引入的还是工作分支上原有的），必须先取消失败合并段、登记 `unboarded`，再从批准的提交出发、以最新 `next_base` 为基点重建并在同一批准下重新上车，修正作为单独的提交放在最上面，旧合并段分支等新合并段被接收之后再删，已批准行为缺陷按实质返工处理；显式配置自定义 `same-change` 规则时，改动身份不同仍提出 `approval-content-changed` 并要求重新评审；批准后向工作分支推送新提交仍提出 `commits-after-submit`。等待记录的限制也要在这一层确认：已批准的单元和下车之后要用同一批准重新上车的单元登记 `load`、`conflict`、`external` 被服务拒绝；`train.submit` 返回 `target not found`、目标不在允许列表或 `max_targets` 时，engineer 停止上车并告诉 architect，不重新构建或重新提交；放行之后合并段仍为 `passed` 而 `blocked_by` 为 `branch_protected` 时，等待的 subagent 每轮读 `train.status` 发现并交回，engineer 取消后用同一批准重建，新合并段重新运行检查。假 claude 的评测和 L1 服务测试覆盖对应的会话动作和核对，真实 merge-train、真实会话和安装副本同步后的行为仍按 `tools/acceptance/checklist.md` 验收。
 
 ### 覆盖映射
 
@@ -375,12 +375,13 @@ flowchart TB
 | engineer 的上车、落地与失败 | 评测 | REQ-engineer-019、REQ-engineer-021、REQ-engineer-022、REQ-engineer-023、REQ-engineer-024、REQ-engineer-025、REQ-engineer-026、REQ-engineer-027、REQ-engineer-028、REQ-engineer-029、REQ-engineer-030、REQ-engineer-031 |
 | engineer 的依赖变化、撤回与换人 | 评测 | REQ-engineer-032、REQ-engineer-033、REQ-engineer-034、REQ-engineer-035、REQ-engineer-036、REQ-engineer-037、REQ-engineer-038、REQ-engineer-039、REQ-engineer-040、REQ-engineer-041 |
 | 批准后直接上车与可选 `same-change` 核对（`approval-reuse-*` 等评测场景与金样） | 评测 | REQ-workflow-060、REQ-workflow-061、REQ-engineer-050、REQ-architect-060 |
+| 合并列车的工作流程：不上车的理由和等待记录限制、提交被拒（包括目标不存在或未登记）、放行后必需检查保护的检测、时好时坏的测试、机械修正的存放和重建、冲突解决和机械修正的告知 | 评测 | REQ-workflow-063、REQ-engineer-052、REQ-engineer-053、REQ-engineer-054、REQ-engineer-055、REQ-architect-063、REQ-architect-064 |
 | 空闲时的定时查询、名字与上下文 | 验收 | REQ-session-002、REQ-session-012、REQ-session-013、REQ-workflow-042 |
 | 安装和更新 skill | 验收 | REQ-workflow-038、REQ-telemetry-021 |
 
 各旅程的端到端测试都在验收这一层。
 
-“批准后直接上车”由 `internal/testkit/evals/scenarios` 的 `approval-reuse-*` 场景、`approval_reuse_test.go`、`engineer_land*.go`、`engineer_build_flow.go`、`architect_reviews.go` 等评测和 `testdata/records/` 金样覆盖，包含机械性冲突在合并段解决后直接上车、目标推进或作废后同一批准重建、合并段检查失败后先下车再重建的机械修正与实质缺陷分流（机械失败场景在失败合并段期间推进目标，并核对重建段采用最新 `next_base`）、实质冲突返回 architect、可选自定义 `same-change` 核对以及工作分支不可变；两个新场景各自配有定向反例测试，覆盖漏取消或取消错合并段、先下车后取消、改用重试、未删除或复用旧合并段分支、漏问 architect 就上车、缺少 `returned`、产生新的送审或批准等偏离流程的动作。“改动身份的核对与保存”由 `internal/external/identity_test.go`、`internal/ledger/changes_test.go`、`internal/ledger/changes_lifecycle_test.go`、`internal/ledger/change_worker_test.go`、`internal/ledger/show_change_test.go`、`internal/reconcile/judge_change_test.go` 和 `internal/reconcile/rulesfile_test.go` 覆盖。
+“批准后直接上车”由 `internal/testkit/evals/scenarios` 的 `approval-reuse-*` 场景、`approval_reuse_test.go`、`engineer_land*.go`、`engineer_build_flow.go`、`architect_reviews.go` 等评测和 `testdata/records/` 金样覆盖，包含机械性冲突在合并段解决后直接上车、目标推进或作废后同一批准重建、合并段检查失败后先下车再重建的机械修正与实质缺陷分流（机械失败场景在失败合并段期间推进目标，并核对重建段采用最新 `next_base`）、实质冲突返回 architect、可选自定义 `same-change` 核对以及工作分支不可变；两个新场景各自配有定向反例测试，覆盖漏取消或取消错合并段、先下车后取消、改用重试、过早删除、未删除或复用旧合并段分支、漏问 architect 就上车、缺少 `returned`、产生新的送审或批准等偏离流程的动作。换 engineer 时的机械修正交出条款（换下时机械修正不放工作分支、留着最近一次上车的合并段分支，把分支名和各修正提交的标题告诉 architect，接手的从那个分支取来修正）目前不由 `handed-over` 场景覆盖，需要补评测场景的检查或登记为待办；手工验收列在 `tools/acceptance/checklist.md` 的 C-12。“改动身份的核对与保存”由 `internal/external/identity_test.go`、`internal/ledger/changes_test.go`、`internal/ledger/changes_lifecycle_test.go`、`internal/ledger/change_worker_test.go`、`internal/ledger/show_change_test.go`、`internal/reconcile/judge_change_test.go` 和 `internal/reconcile/rulesfile_test.go` 覆盖。
 
 这两行对应的真实 merge-train 和真实会话验收列在 `tools/acceptance/checklist.md` 的“批准后上车”一节，尚未执行；现有验收记录 `tools/acceptance/records/2026-12-20.md` 早于这项功能。
 
@@ -423,5 +424,6 @@ flowchart TB
 | 规模上限的测试 | 已实现 | `internal/reconcile`、`internal/testkit/scenarios/anomalies`、`internal/testkit/evals/scenarios` |
 | 复查提示的测试 | 已实现 | `internal/reconcile/rules/advisories_test.go`、`internal/reconcile/judge_advisory_test.go`、`internal/reconcile/rulesfile_test.go`、`internal/reconcile/rulesfile_flow_test.go`、`internal/dashboard/render_test.go` |
 | 改动身份与批准后上车的测试 | 已实现 | `internal/external/identity_test.go`、`internal/ledger/changes*_test.go`、`internal/ledger/change_worker_test.go`、`internal/ledger/show_change_test.go`、`internal/reconcile/judge_change_test.go`、`internal/reconcile/rulesfile_test.go`、`internal/testkit/evals/scenarios/approval_reuse_test.go` |
+| 合并列车工作流程的评测场景 | 未实现 | REQ-workflow-063、REQ-engineer-052、REQ-engineer-053、REQ-engineer-054、REQ-engineer-055、REQ-architect-063、REQ-architect-064 登记在 `internal/testkit/evals/scenarios/run_test.go` 的 `deferredEvaluationRequirements`；后续补充的目标不存在或未登记的处理、放行后读状态发现必需检查保护、已批准单元和下车后同一批准重新上车单元的等待记录限制以及 `handed-over` 场景缺少的 REQ-engineer-037 机械修正交出检查，也需要补进评测场景或保持登记为待办 |
 
 REQ-reconcile-040 和 REQ-operations-021 的验收包含 Dashboard 显示，这部分由 Dashboard 数据接口的测试覆盖。`tools/acceptance/checklist.md` 新增的批准后上车检查项尚未在真实 merge-train 和会话下执行，不表示已经通过。

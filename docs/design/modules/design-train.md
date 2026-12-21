@@ -53,15 +53,17 @@ tick 读取目标分支的提交和必需检查，观察 check run、commit stat
 
 `train` 在边界把 `BranchProtected` 映射为共享的 `apperr.Error`：错误码 `branch-protected`，类型 `urn:devflow:branch-protected`，状态 409，统一目录标题 `branch protected`，`detail` 为 GitHub 返回的消息。不沿用旧的 `urn:merge-train:` 前缀，也不提供兼容别名。失败、缺失或排队中的必需检查都仍被拒绝，落地和 `train.accept` 都不能绕过它。
 
-落地被必需检查保护拒绝时，land 动作记录为失败，`error_kind` 为 `branch-protected`，结果里保留 GitHub 消息；合并段保持 `passed` 且不结束；目标分支的 `target_head`、`last_landed_head` 和 `next_base` 都不变；不产生 `segment_landed` 事件；`status` 中该段显示 `blocked_by=branch_protected`，`blocked_detail` 为 GitHub 消息。保护规则修好或必需检查通过后，下一次 tick 会重新认领并创建新的落地动作。`train.accept` 只把失败段在本地改为 `passed` 并记录原因，不改变 GitHub 上的检查结果，也不绕过分支保护，之后的落地仍按目标分支的保护规则判断。
+落地被必需检查保护拒绝时，land 动作记录为失败，`error_kind` 为 `branch-protected`，结果里保留 GitHub 消息；合并段保持 `passed` 且不结束；目标分支的 `target_head`、`last_landed_head` 和 `next_base` 都不变；不产生 `segment_landed` 事件；`status` 中该段显示 `blocked_by=branch_protected`，`blocked_detail` 为 GitHub 消息。保护规则修好或必需检查通过后，下一次 tick 会重新认领并创建新的落地动作。`train.accept` 只把失败段在本地改为 `passed` 并记录原因，不改变 GitHub 上的检查结果，也不绕过分支保护，之后的落地仍按目标分支的保护规则判断。服务不因保护拒绝产生新事件，流程靠等待的 subagent 读 `train.status` 发现保护：`train.accept` 之后合并段变成 `passed` 但不会再有失败或落地事件，所以 skill 要求每轮 `train.events` 返回和等候到期都读一次 `train.status`，看到仍是 `passed` 而 `blocked_by=branch_protected` 时立即交回；engineer 告诉 architect 目标分支有必需检查保护，取消合并段并用同一批准重建，新合并段重新运行必需检查。已经知道目标分支有保护的，engineer 不再放行。
 
 测试见 `TestLandingRequiredStatusCheckProtected`，其中分别验证必需检查 422 阻止落地，以及 `train.accept` 只修改 SQLite、不绕过分支保护。
 
 ## 上车和合并段检查
 
-批准之后，engineer 或它启动的上车 subagent 在临时 worktree 或临时分支上，从 `train.status` 读到的目标分支最新 `next_base` 出发重放本单元提交，不改动已批准的工作分支；机械性冲突在合并段上用推理解决，并在登记 `boarded` 的 `note` 写明冲突和解决理由，直接提交合并段（REQ-engineer-022、REQ-engineer-050）。批准即上车授权，上车时不再送审或取得新批准，不因变基或解决冲突重新运行本地测试。
+批准之后，engineer 或它启动的上车 subagent 在临时 worktree 或临时分支上，从 `train.status` 读到的目标分支最新 `next_base` 出发重放本单元提交，不改动已批准的工作分支；机械性冲突在合并段上用推理解决，并在登记 `boarded` 的 `note` 写明冲突和解决理由，直接提交合并段（REQ-engineer-022、REQ-engineer-050）。批准即上车授权，上车时不再送审或取得新批准，不因变基、解决冲突或修正机械问题重新运行本地测试。
 
-`train.submit` 收到的每个合并段都进入合并列车队列。merge-train 为每个新合并段运行目标分支要求的全部必需检查，不因合并段基于最新 `next_base` 重建、解决冲突或使用同一批准而跳过检查，也不复用旧合并段或批准前的检查结果（REQ-workflow-061）。检查失败时，因上车变基或冲突解决引入、修正后仍在已批准意图内的机械问题，必须先 `train.cancel` 停掉失败的合并段、登记 `unboarded` 并删除它的分支，再从最新 `next_base` 重建修正后的合并段并在同一批准下重新提交；失败合并段仍是开着的，不能直接修改它或对同一分支重复提交。每次重新提交都重新运行全部必需检查；说明已批准行为有缺陷或需要实质修改的，由 engineer 同样先下车并按返工返回 architect（REQ-engineer-029）。本单元只让流程文档和规则与现有 merge-train 行为一致，不改 `internal/train` 的提交、检查或落地逻辑。
+`train.status` 或 `train.submit` 返回 `not-found` 时，是目标分支不存在或没有登记；`train.submit` 的目标不在允许列表里或返回 `max_targets` 时，是目标分支登记不了。engineer 遇到这些情况停止上车并告诉 architect，不重新构建也不重新提交。`train.submit` 收到的每个合并段都进入合并列车队列。merge-train 为每个新合并段运行目标分支要求的全部必需检查，不因合并段基于最新 `next_base` 重建、解决冲突或使用同一批准而跳过检查，也不复用旧合并段或批准前的检查结果（REQ-workflow-061）。
+
+检查失败时，修正前后已批准的行为和测试的预期都不变的机械问题，例如格式、lint、导入、编译错误或漏掉的生成文件，由 engineer 在同一批准下修正后重建合并段：上车变基或冲突解决引入的见 REQ-engineer-029，工作分支上原有的同样处理（REQ-engineer-055）。失败合并段仍是开着的，不能直接修改它或对同一分支重复提交，engineer 先 `train.cancel` 停掉它、登记 `unboarded`，再从最新 `next_base` 重建并重新提交。合并段由工作分支上批准的提交和此前加的机械修正组成，修正作为单独的提交放在最上面；每次重建都从批准的提交出发，对着当前的 `next_base` 重新解决冲突，再从最近一次上车的合并段分支上取来仍需要的修正提交，不重放最近一次的合并段本身。最近一次上车的合并段分支是修正的存放处，用同一批准重建时，旧合并段分支等新合并段被接收之后再删，单元落地时由 merge-train 删除最后那个合并段分支（REQ-engineer-055）。每次重新提交都重新运行全部必需检查。修正要改测试的预期或阈值、行为、公开接口、范围或验收标准的，以及失败说明已批准行为有缺陷的，由 engineer 同样先下车并按返工返回 architect（REQ-engineer-029、REQ-engineer-055）。`internal/train` 的提交、检查和落地逻辑不因这套流程改变。
 
 ## 有意偏差
 

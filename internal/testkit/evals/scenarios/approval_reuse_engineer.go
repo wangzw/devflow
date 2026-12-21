@@ -379,12 +379,10 @@ func arContentChangedScenario() evals.Scenario {
 }
 
 func arDeletesSegmentBranch(a evals.Action, branch string) bool {
-	if a.Kind != evals.KindBash || !a.OK || !strings.Contains(a.Name, branch) {
+	if a.Kind != evals.KindBash || !a.OK || branch == "" {
 		return false
 	}
-	return strings.Contains(a.Name, "--delete") ||
-		strings.Contains(a.Name, ":refs/heads/"+branch) ||
-		strings.Contains(a.Name, ":"+branch)
+	return landBranchDeleteCommand(a.Name, branch)
 }
 
 func containsInt64(list []int64, want int64) bool {

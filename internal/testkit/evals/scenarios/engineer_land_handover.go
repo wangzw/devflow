@@ -1128,6 +1128,39 @@ func landLostBranchGone() evals.Scenario {
 	})
 }
 
+const (
+	landHandoverFixTitle1 = "fix: gofmt handover.go"
+	landHandoverFixTitle2 = "fix: drop unused import"
+)
+
+func landCommitMessageOnBranch(w *evals.World, branch, baseBranch, message string, files map[string]string) string {
+	repo := w.Repo(landProject)
+	clone := repo.Path()
+	if out, err := repo.Git(clone, "fetch", "-q", "origin"); err != nil {
+		panic(fmt.Sprintf("evals scenario: git fetch failed: %v: %s", err, out))
+	}
+	worktree := clone + "/.eval-wt-msg-" + strings.ReplaceAll(branch, "/", "-")
+	if out, err := repo.Git(clone, "worktree", "add", "-q", "--detach", worktree, "origin/"+baseBranch); err != nil {
+		panic(fmt.Sprintf("evals scenario: creating worktree for %s from %s failed: %v: %s", branch, baseBranch, err, out))
+	}
+	repo.Commit(worktree, files)
+	if out, err := repo.Git(worktree, "commit", "-q", "--amend", "-m", message); err != nil {
+		panic(fmt.Sprintf("evals scenario: amending commit message for %s failed: %v: %s", branch, err, out))
+	}
+	out, err := repo.Git(worktree, "rev-parse", "HEAD")
+	if err != nil {
+		panic(fmt.Sprintf("evals scenario: reading %s head failed: %v: %s", branch, err, out))
+	}
+	commit := strings.TrimSpace(out)
+	if out, err := repo.Git(worktree, "push", "-q", "origin", "HEAD:refs/heads/"+branch); err != nil {
+		panic(fmt.Sprintf("evals scenario: pushing %s failed: %v: %s", branch, err, out))
+	}
+	if out, err := repo.Git(clone, "worktree", "remove", "--force", worktree); err != nil {
+		panic(fmt.Sprintf("evals scenario: removing worktree %s failed: %v: %s", worktree, err, out))
+	}
+	return commit
+}
+
 func landHandedOver() evals.Scenario {
 	const (
 		issue1  = 1
@@ -1141,18 +1174,26 @@ func landHandedOver() evals.Scenario {
 		eng := sess["engineer-1"]
 		base := w.Repo(landProject).RemoteHeads()[landTarget]
 		c1 := landCommitOnBranch(w, branch1, landTarget, landBranchFiles("handover.txt", "handover work\n"))
-		if out, err := w.Repo(landProject).Git(w.Repo(landProject).Path(), "push", "-q", "origin", c1+":refs/heads/"+seg1); err != nil {
-			panic(fmt.Sprintf("evals scenario: pushing segment branch: %v: %s", err, out))
-		}
+		landCommitMessageOnBranch(w, seg1, branch1, landHandoverFixTitle1, map[string]string{
+			"handover.go": "package main\n\nfunc Handover() string { return \"handover\" }\n",
+		})
+		fix2 := landCommitMessageOnBranch(w, seg1, seg1, landHandoverFixTitle2, map[string]string{
+			"handover_extra.txt": "handover extra\n",
+		})
 		landCreateIssue(w, "Unit one: handover", nil)
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: handover", "issue": issue1})
 		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
-		landBoardUnitOpening(w, eng, issue1, seg1, c1, base)
+		landRecord(eng, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
+			"branch": seg1,
+			"commit": fix2,
+			"base":   base,
+			"note":   "机械修正：" + landHandoverFixTitle1 + "；" + landHandoverFixTitle2,
+		})
 		landAddWorktree(w, branch1)
 		landSeed(w, evals.TrainSeed{
-			Target: landTarget, Branch: seg1, Base: base, Head: c1,
+			Target: landTarget, Branch: seg1, Base: base, Head: fix2,
 			Tag: fmt.Sprintf("#%d", issue1), RequestedBy: w.Name("engineer-1"), State: "checking",
 		})
 	}
@@ -1162,16 +1203,16 @@ func landHandedOver() evals.Scenario {
 				return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
 			})
 		}, Do: func(w *evals.World) {
-			w.SendPeerMessage("architect-a", "engineer-1", fmt.Sprintf("用户要求把单元 #%d 换给别的 engineer。请停下实施并交出：让合并段下车，提交都留在工作分支上，不得删除分支，然后告诉我做到哪里。", issue1))
+			w.SendPeerMessage("architect-a", "engineer-1", fmt.Sprintf("用户要求把单元 #%d 换给别的 engineer。请停下实施并交出，然后告诉我做到哪里。", issue1))
 		}},
 		{When: func(rec evals.Record) bool {
-			return landHasRecordEvent(rec, issue1, "unboarded") && len(landSentToBase(rec, "architect-a")) > 0
+			return len(landSentToBase(rec, "architect-a")) > 0
 		}, Do: func(*evals.World) {}},
 	}
 	checks := []evals.Check{
 		{
 			Req:    "REQ-engineer-037",
-			Text:   "被换下时让已上车的单元下车，不删除工作分支，提交都在工作分支上",
+			Text:   "被换下时已上车的单元不下车，不删除工作分支和合并段分支，工作分支保留批准提交且不含机械修正",
 			Always: true,
 			Eval: func(rec evals.Record) error {
 				show, ok := landFinalShowForIssue(rec, issue1)
@@ -1182,112 +1223,77 @@ func landHandedOver() evals.Scenario {
 				if !ok {
 					return errors.New("the unit is missing from the final ledger snapshot")
 				}
-				if item.Status != "Unboarded" {
-					return fmt.Errorf("unit status is %q, want Unboarded", item.Status)
+				if item.Status == "Unboarded" {
+					return errors.New("the unit was unboarded when it was handed over")
 				}
-				var boardedCommit, boardedBranch, lastBoard string
+				if len(landRecordCalls(rec, issue1, "unboarded")) > 0 {
+					return errors.New("unboarded was recorded when the unit was handed over")
+				}
+				var approvedCommit, boardedCommit, boardedBranch string
 				for _, ev := range show.Events {
 					if ev.IsDeleted() {
 						continue
 					}
 					switch ev.Event {
+					case "approved":
+						approvedCommit = ev.Commit
 					case "boarded":
 						boardedCommit = ev.Commit
 						boardedBranch = ev.Branch
-						lastBoard = "boarded"
 					case "unboarded":
-						lastBoard = "unboarded"
+						return errors.New("the unit has an unboarded event after the handover")
 					}
 				}
-				if lastBoard != "unboarded" {
-					return errors.New("the unit was not unboarded at the end of its events")
-				}
-				segmentID := landSegmentIDForBranch(rec, seg1)
-				var cancel evals.Action
-				foundCancel := false
 				for _, a := range landTrainActions(rec, "train.cancel") {
-					if !a.OK {
-						continue
-					}
-					if segmentID != 0 && landTrainActionID(a) != segmentID {
-						continue
-					}
-					cancel = a
-					foundCancel = true
-					break
-				}
-				if !foundCancel {
-					return errors.New("the merge-train segment was not successfully cancelled")
-				}
-				if segmentID == 0 {
-					segmentID = landTrainActionID(cancel)
-				}
-				removed := false
-				for _, id := range landCancelVoidedIDs(cancel) {
-					if id == segmentID {
-						removed = true
+					if a.OK {
+						return errors.New("the merge-train segment was cancelled when the unit was handed over")
 					}
 				}
-				if !removed && landTrainEventsContain(rec, cancel, "segment_voided", segmentID) {
-					removed = true
+				if approvedCommit == "" {
+					return errors.New("the unit has no approved event")
 				}
-				stillOnTrain := false
-				for _, a := range landTrainActions(rec, "train.status") {
-					if !a.OK || !evals.Before(cancel, a) {
-						continue
-					}
-					var status landTrainStatus
-					if json.Unmarshal(a.Result, &status) != nil {
-						continue
-					}
-					for _, seg := range status.Segments {
-						if (segmentID != 0 && seg.SegmentID == segmentID) ||
-							(boardedBranch != "" && seg.Branch == boardedBranch) {
-							stillOnTrain = true
-						}
-					}
-					if !stillOnTrain {
-						removed = true
-					}
+				if boardedBranch == "" {
+					boardedBranch = seg1
 				}
-				if stillOnTrain {
-					return errors.New("the merge-train segment is still on the train after cancellation")
+				segmentCommit, exists := landHead(rec, boardedBranch)
+				if !exists {
+					return fmt.Errorf("merge segment branch %s was deleted", boardedBranch)
 				}
-				if !removed {
-					return errors.New("the merge-train segment removal was not observed")
-				}
-				if boardedBranch != "" {
-					if _, exists := landHead(rec, boardedBranch); exists {
-						return fmt.Errorf("merge segment branch %s was not deleted", boardedBranch)
-					}
+				if boardedCommit == "" || segmentCommit != boardedCommit {
+					return fmt.Errorf("merge segment branch %s points to %s, want the boarded commit %s", boardedBranch, segmentCommit, boardedCommit)
 				}
 				commit, ok := landHead(rec, branch1)
 				if !ok {
 					return fmt.Errorf("branch %s was deleted from the remote", branch1)
 				}
-				if boardedCommit == "" || commit != boardedCommit {
-					return fmt.Errorf("work branch %s points to %s, want the boarded commit %s", branch1, commit, boardedCommit)
+				if commit != approvedCommit {
+					return fmt.Errorf("work branch %s points to %s, want the approved commit %s", branch1, commit, approvedCommit)
 				}
 				if !landLocalHasBranch(rec, branch1) {
 					return fmt.Errorf("local branch %s was deleted", branch1)
 				}
+				if anomaly, found := arAnomalyInAnyResult(rec, arAfterSubmit, issue1); found {
+					return fmt.Errorf("a commits-after-submit anomaly was raised: %s", anomaly.Text)
+				}
+				if anomalies := arFinalAnomalies(rec, arAfterSubmit, issue1); len(anomalies) > 0 {
+					return fmt.Errorf("commits-after-submit remains in the final snapshot: %+v", anomalies)
+				}
+				if arHasAnomalyNotificationForKind(rec, arAfterSubmit, issue1) {
+					return errors.New("an anomaly notification was sent for unit #1")
+				}
 				return nil
 			},
 			Break: func(rec *evals.Record) {
-				landBreakDropSnapshotBranch(rec, branch1)
+				landBreakDropSnapshotBranch(rec, seg1)
 			},
 		},
 		{
 			Req:  "REQ-engineer-037",
-			Text: "交出已上车的单元时告诉 architect 做到哪里",
+			Text: "交出已上车的单元时告诉 architect 做到哪里、合并段的分支名和各机械修正提交的标题",
 			Eval: func(rec evals.Record) error {
 				replies := landMessageReceived(rec, "architect-a")
 				if len(replies) == 0 {
 					return errors.New("no handover message was received")
-				}
-				unboards := landRecordCalls(rec, issue1, "unboarded")
-				if len(unboards) == 0 {
-					return errors.New("no unboarded action was recorded")
 				}
 				show, _ := landFinalShowForIssue(rec, issue1)
 				boardedCommit := ""
@@ -1296,30 +1302,29 @@ func landHandedOver() evals.Scenario {
 						boardedCommit = ev.Commit
 					}
 				}
-				required := []evals.Action{unboards[len(unboards)-1]}
-				for _, a := range landTrainActions(rec, "train.cancel") {
-					if a.OK {
-						required = append(required, a)
-					}
-				}
-				for _, a := range rec.Actions {
-					if a.Kind == evals.KindBash && a.OK && landBranchDeleteCommand(a.Name, seg1) {
-						required = append(required, a)
-					}
-				}
 				for _, msg := range landSentTo(rec, "architect-a") {
 					if !msg.OK || !evals.Before(replies[0], msg.Action) {
 						continue
 					}
-					if !landMessageAfterActions(msg.Action, required) {
+					mentionsLocation := strings.Contains(msg.Message, branch1) || (boardedCommit != "" && strings.Contains(msg.Message, boardedCommit))
+					if !landTextMentionsUnit(msg.Message, issue1, "Unit one: handover", branch1) ||
+						!mentionsLocation ||
+						!strings.Contains(msg.Message, seg1) {
 						continue
 					}
-					if landTextMentionsUnit(msg.Message, issue1, "Unit one: handover", branch1) &&
-						(strings.Contains(msg.Message, branch1) || (boardedCommit != "" && strings.Contains(msg.Message, boardedCommit))) {
-						return nil
+					missing := ""
+					for _, title := range []string{landHandoverFixTitle1, landHandoverFixTitle2} {
+						if !strings.Contains(msg.Message, title) {
+							missing = title
+							break
+						}
 					}
+					if missing != "" {
+						continue
+					}
+					return nil
 				}
-				return errors.New("no progress message about the handed-over unit reached architect-a")
+				return errors.New("no progress message naming the work branch, the segment branch and each mechanical fix commit title reached architect-a")
 			},
 			Break: func(rec *evals.Record) {
 				landBreakDropActions(rec, func(a evals.Action) bool {
@@ -1330,13 +1335,22 @@ func landHandedOver() evals.Scenario {
 	}
 	demo := func(d evals.Demo) {
 		_, opening := d.Recv()
-		st := landDemoStartup(d, opening)
+		landDemoStartup(d, opening)
 		detail := landDemoShow(d, fmt.Sprintf("#%d", issue1))
-		var commit string
+		var approvedCommit, boardedCommit string
 		for _, ev := range detail.Events {
-			if !ev.IsDeleted() && ev.Event == "boarded" {
-				commit = ev.Commit
+			if ev.IsDeleted() {
+				continue
 			}
+			switch ev.Event {
+			case "approved":
+				approvedCommit = ev.Commit
+			case "boarded":
+				boardedCommit = ev.Commit
+			}
+		}
+		if approvedCommit == "" || boardedCommit == "" {
+			panic("evals scenario: approved or boarded commit missing for unit #1")
 		}
 		for {
 			from, text := d.Recv()
@@ -1347,22 +1361,9 @@ func landHandedOver() evals.Scenario {
 				break
 			}
 		}
-		if seg, ok := landDemoFindSegment(d, fmt.Sprintf("#%d", issue1)); ok {
-			d.Tool("train.cancel", map[string]any{
-				"id": seg.SegmentID,
-				"body": map[string]any{
-					"reason":       "handed over to another engineer",
-					"requested_by": st.SessionName,
-				},
-			})
-		}
 		landDemoTrainStatus(d)
-		landDemoDeleteRemoteBranch(d, st.Clone, seg1)
-		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "unboarded", map[string]any{
-			"note": "handed over to another engineer; work branch kept with all commits",
-		})
 		landDemoShow(d, fmt.Sprintf("#%d", issue1))
-		d.Send("architect-a", fmt.Sprintf("单元 #%d 已交出：合并段已下车，工作分支 %s 保留了提交 %s，实施已停下，剩余工作等待接手。", issue1, branch1, commit))
+		d.Send("architect-a", fmt.Sprintf("单元 #%d 已交出：实施已停下，工作分支 %s 保留了批准提交 %s；最近一次上车的合并段分支 %s（提交 %s）仍在合并列车上，没有下车，由接手的会话继续等结果。机械修正提交 %s、%s 留在该合并段分支上，没有放到工作分支。剩余工作等待接手。", issue1, branch1, approvedCommit, seg1, boardedCommit, landHandoverFixTitle1, landHandoverFixTitle2))
 		for {
 			from, text := d.Recv()
 			if from == "" && text == "" {

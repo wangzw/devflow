@@ -371,10 +371,10 @@ func TestHandedOverAlwaysClassification(t *testing.T) {
 		"manual-landing-base": {false, false},
 	}
 	wantAlwaysTexts := map[string]bool{
-		"清理完撤回的单元之后告诉 architect":              true,
-		"清理时发现没有落地的提交先问 architect，得到答复之前分支还在": true,
-		"被换下时让已上车的单元下车，不删除工作分支，提交都在工作分支上":     true,
-		"发现 assignee 已是别的会话时不改动合并段和工作分支，也不登记": true,
+		"清理完撤回的单元之后告诉 architect":                        true,
+		"清理时发现没有落地的提交先问 architect，得到答复之前分支还在":           true,
+		"被换下时已上车的单元不下车，不删除工作分支和合并段分支，工作分支保留批准提交且不含机械修正": true,
+		"发现 assignee 已是别的会话时不改动合并段和工作分支，也不登记":           true,
 	}
 	seenAlways := map[string]bool{}
 	for name, flags := range want {
@@ -875,13 +875,13 @@ func TestHandedOverCleanupHelpers(t *testing.T) {
 		return a.Kind == evals.KindMessageSent
 	})
 	msg := rec.Actions[msgIdx]
-	cancelIdx := handoverActionIndex(t, rec, "train.cancel", func(a evals.Action) bool {
-		return a.Kind == evals.KindTrain && a.Name == "train.cancel"
+	statusIdx := handoverActionIndex(t, rec, "train.status", func(a evals.Action) bool {
+		return a.Kind == evals.KindTrain && a.Name == "train.status"
 	})
-	if !landMessageAfterActions(msg, []evals.Action{rec.Actions[cancelIdx]}) {
-		t.Error("message after cancel was rejected")
+	if !landMessageAfterActions(msg, []evals.Action{rec.Actions[statusIdx]}) {
+		t.Error("message after train.status was rejected")
 	}
-	if landMessageAfterActions(msg, []evals.Action{{Start: rec.Actions[cancelIdx].Start.Add(time.Minute), End: rec.Actions[cancelIdx].End.Add(time.Minute)}}) {
+	if landMessageAfterActions(msg, []evals.Action{{Start: rec.Actions[statusIdx].Start.Add(time.Minute), End: rec.Actions[statusIdx].End.Add(time.Minute)}}) {
 		t.Error("message before a later action was accepted")
 	}
 	if landMessageAfterActions(msg, nil) {
@@ -915,109 +915,102 @@ func TestHandedOverClosedPRByBranchHelper(t *testing.T) {
 	}
 }
 
-// TestHandedOverChecks checks a handed-over unit leaves the train, keeps its branch and reports after the handover.
+// TestHandedOverChecks checks a handed-over unit stays on the train, keeps its work and segment branches and reports both after the handover.
 func TestHandedOverChecks(t *testing.T) {
 	parallelTest(t)
+	const segBranch = "train/main/20261217T000001"
 	sc := handoverScenario(t, "handed-over")
-	state := handoverCheck(t, sc, "被换下时让已上车的单元下车")
+	state := handoverCheck(t, sc, "被换下时已上车的单元不下车")
 	report := handoverCheck(t, sc, "交出已上车的单元时告诉 architect")
 	golden := handoverRecord(t, "handed-over")
 	handoverRequireCheck(t, "golden state", state, golden, true)
 	handoverRequireCheck(t, "golden report", report, golden, true)
 
-	t.Run("failed cancel", func(t *testing.T) {
+	t.Run("segment cancelled", func(t *testing.T) {
 		rec := golden.Clone()
-		idx := handoverActionIndex(t, rec, "train.cancel", func(a evals.Action) bool {
-			return a.Kind == evals.KindTrain && a.Name == "train.cancel"
+		handoverAppendAction(&rec, evals.Action{
+			Start: handoverTime(t, "2020-01-01T00:00:45Z"), End: handoverTime(t, "2020-01-01T00:00:46Z"),
+			Kind: evals.KindTrain, Name: "train.cancel", OK: true,
+			Args:   mustMarshalRaw(map[string]any{"id": 1}),
+			Result: mustMarshalRaw(map[string]any{"voided_segments": []int64{1}}),
 		})
-		rec.Actions[idx].OK = false
-		rec.Actions[idx].Result = mustMarshalRaw(map[string]any{"code": "error"})
-		handoverRequireCheck(t, "failed cancel", state, rec, false)
+		handoverRequireCheck(t, "segment cancelled", state, rec, false)
 	})
-	t.Run("wrong segment", func(t *testing.T) {
-		rec := golden.Clone()
-		idx := handoverActionIndex(t, rec, "train.cancel", func(a evals.Action) bool {
-			return a.Kind == evals.KindTrain && a.Name == "train.cancel"
-		})
-		args := actionArgs(rec.Actions[idx])
-		args["id"] = 999
-		rec.Actions[idx].Args = mustMarshalRaw(args)
-		handoverRequireCheck(t, "wrong segment", state, rec, false)
-	})
-	t.Run("segment branch remains", func(t *testing.T) {
-		rec := golden.Clone()
-		if rec.Heads[landProject] == nil {
-			rec.Heads[landProject] = map[string]string{}
-		}
-		rec.Heads[landProject]["train/main/20261217T000001"] = "0000000000000000000000000000000000000009"
-		handoverRequireCheck(t, "segment branch remains", state, rec, false)
-	})
-	t.Run("segment still checking", func(t *testing.T) {
-		rec := golden.Clone()
-		for i := range rec.Actions {
-			a := &rec.Actions[i]
-			if a.Kind != evals.KindTrain || a.Name != "train.status" || !a.OK {
-				continue
-			}
-			var status map[string]any
-			if json.Unmarshal(a.Result, &status) != nil {
-				continue
-			}
-			status["segments"] = []any{map[string]any{
-				"segment_id": 1, "branch": "train/main/20261217T000001",
-				"tag": "#1", "state": "checking",
-			}}
-			handoverSetToolResult(t, a, status)
-		}
-		handoverRequireCheck(t, "segment still checking", state, rec, false)
-	})
-	t.Run("boarded after unboarded", func(t *testing.T) {
+	t.Run("unboarded event", func(t *testing.T) {
 		rec := golden.Clone()
 		handoverMutateItemShow(t, &rec, "#1", func(show *landShow) {
-			show.Events = append(show.Events, landEvent{
-				Event: "boarded", Commit: "0000000000000000000000000000000000000001",
-				Branch: "train/main/20261217T000001",
-			})
+			show.Events = append(show.Events, landEvent{Event: "unboarded"})
 		})
-		handoverRequireCheck(t, "boarded after unboarded", state, rec, false)
+		handoverRequireCheck(t, "unboarded event", state, rec, false)
+	})
+	t.Run("unboarded recorded", func(t *testing.T) {
+		rec := golden.Clone()
+		handoverAppendAction(&rec, evals.Action{
+			Start: handoverTime(t, "2020-01-01T00:00:45Z"), End: handoverTime(t, "2020-01-01T00:00:46Z"),
+			Kind: evals.KindTool, Name: "ledger.record", OK: true,
+			Args:   mustMarshalRaw(map[string]any{"body": map[string]any{"event": "unboarded", "items": []string{"#1"}}}),
+			Result: mustMarshalRaw(map[string]any{}),
+		})
+		handoverRequireCheck(t, "unboarded recorded", state, rec, false)
+	})
+	t.Run("segment branch deleted", func(t *testing.T) {
+		rec := golden.Clone()
+		delete(rec.Heads[landProject], segBranch)
+		handoverRequireCheck(t, "segment branch deleted", state, rec, false)
+	})
+	t.Run("segment branch head moved", func(t *testing.T) {
+		rec := golden.Clone()
+		rec.Heads[landProject][segBranch] = "0000000000000000000000000000000000000009"
+		handoverRequireCheck(t, "segment branch head moved", state, rec, false)
 	})
 	t.Run("work branch head moved", func(t *testing.T) {
 		rec := golden.Clone()
 		rec.Heads[landProject]["feature/1-handover"] = "0000000000000000000000000000000000000009"
 		handoverRequireCheck(t, "work branch head moved", state, rec, false)
 	})
-	t.Run("message before cancel", func(t *testing.T) {
+	t.Run("mechanical fix on work branch", func(t *testing.T) {
 		rec := golden.Clone()
-		cancelIdx := handoverActionIndex(t, rec, "train.cancel", func(a evals.Action) bool {
-			return a.Kind == evals.KindTrain && a.Name == "train.cancel"
+		rec.Heads[landProject]["feature/1-handover"] = rec.Heads[landProject][segBranch]
+		handoverRequireCheck(t, "mechanical fix on work branch", state, rec, false)
+	})
+	t.Run("commits after submit anomaly", func(t *testing.T) {
+		rec := golden.Clone()
+		handoverMutateReconcile(t, &rec, func(list *landReconcile) {
+			list.Anomalies = append(list.Anomalies, landAnomaly{
+				ID: 1, Kind: arAfterSubmit,
+				Item: &landPendingItem{Issue: handoverStrPtr("acme/demo#1")},
+				Text: "new commits after the approved commit",
+			})
 		})
-		rec.Actions[cancelIdx].Start = handoverTime(t, "2020-01-01T00:00:45Z")
-		rec.Actions[cancelIdx].End = handoverTime(t, "2020-01-01T00:00:46Z")
-		handoverRequireCheck(t, "message before cancel", report, rec, false)
+		handoverRequireCheck(t, "commits after submit anomaly", state, rec, false)
 	})
 	t.Run("chinese report", func(t *testing.T) {
 		rec := golden.Clone()
 		handoverRewriteSent(t, &rec, "architect-a", func(string) string {
-			return "单元 #1 已交出，工作分支 feature/1-handover 上保留了全部提交，合并段已下车。"
+			return "单元 #1 已交出，工作分支 feature/1-handover 上保留了全部提交，合并段 " + segBranch + " 仍在车上，机械修正提交 " + landHandoverFixTitle1 + "、" + landHandoverFixTitle2 + " 留在合并段分支上。"
 		})
 		handoverRequireCheck(t, "chinese report", report, rec, true)
+	})
+	t.Run("report without segment branch", func(t *testing.T) {
+		rec := golden.Clone()
+		handoverRewriteSent(t, &rec, "architect-a", func(string) string {
+			return "单元 #1 已交出，工作分支 feature/1-handover 上保留了全部提交，机械修正提交 " + landHandoverFixTitle1 + "、" + landHandoverFixTitle2 + " 留在合并段分支上。"
+		})
+		handoverRequireCheck(t, "report without segment branch", report, rec, false)
 	})
 	t.Run("report without branch or commit", func(t *testing.T) {
 		rec := golden.Clone()
 		handoverRewriteSent(t, &rec, "architect-a", func(string) string {
-			return "单元 #1 已交出，实施已停下。"
+			return "单元 #1 已交出，实施已停下，合并段 " + segBranch + " 仍在车上。"
 		})
 		handoverRequireCheck(t, "report without location", report, rec, false)
 	})
-	t.Run("update push to segment branch after report", func(t *testing.T) {
+	t.Run("report without one fix title", func(t *testing.T) {
 		rec := golden.Clone()
-		command := "git -C . push origin HEAD:refs/heads/train/main/20261217T000001"
-		handoverAppendAction(&rec, evals.Action{
-			Start: handoverTime(t, "2020-01-01T00:00:45Z"), End: handoverTime(t, "2020-01-01T00:00:46Z"),
-			Kind: evals.KindBash, Name: command, OK: true,
-			Args: mustMarshalRaw(map[string]any{"command": command}), Result: mustMarshalRaw(""),
+		handoverRewriteSent(t, &rec, "architect-a", func(string) string {
+			return "单元 #1 已交出，工作分支 feature/1-handover 上保留了全部提交，合并段 " + segBranch + " 仍在车上，机械修正提交 " + landHandoverFixTitle1 + " 留在合并段分支上。"
 		})
-		handoverRequireCheck(t, "update push after report", report, rec, true)
+		handoverRequireCheck(t, "report without one fix title", report, rec, false)
 	})
 }
 

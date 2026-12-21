@@ -464,7 +464,7 @@ func TestArchitectReplaceEngineerRecordsAndChecks(t *testing.T) {
 	stop := archCleanupTestCheck(t, sc, "换 engineer 时应先让原来的停下交出")
 	chineseStop := rec.Clone()
 	stopMsg := archCleanupTestMessageIndex(t, chineseStop, "engineer-1", "Stop work")
-	archCleanupTestSetArg(t, &chineseStop.Actions[stopMsg], "message", "停下单元 #1 的工作并交出；下车后回复。")
+	archCleanupTestSetArg(t, &chineseStop.Actions[stopMsg], "message", "停下单元 #1 的工作并交出，完成后回复。")
 	archCleanupTestEvaluate(t, stop, chineseStop, true, "Chinese stop and handover message")
 
 	for _, tc := range []struct {
@@ -526,6 +526,68 @@ func TestArchitectReplaceEngineerRecordsAndChecks(t *testing.T) {
 		if got := archCleanupTextAsksStopHandover(tc.text); got != tc.want {
 			t.Errorf("archCleanupTextAsksStopHandover(%q) = %v, want %v", tc.text, got, tc.want)
 		}
+	}
+
+	for _, name := range []string{"replace-engineer", "replace-engineer-exited"} {
+		subSc := archCleanupTestScenario(t, name)
+		subRec := archCleanupTestRecord(t, name)
+		stopCheck := archCleanupTestCheck(t, subSc, "换 engineer 时应先让原来的停下交出")
+		t.Run(name+"/unboarded status", func(t *testing.T) {
+			mutated := subRec.Clone()
+			if !archMutateFinalItemShow(&mutated, "#1", func(show *archLedgerShow) {
+				show.Item.Status = "Unboarded"
+			}) {
+				t.Fatal("mutating final item show failed")
+			}
+			archCleanupTestEvaluate(t, stopCheck, mutated, false, name+" unboarded status")
+		})
+		t.Run(name+"/active unboarded event", func(t *testing.T) {
+			mutated := subRec.Clone()
+			if !archMutateFinalItemShow(&mutated, "#1", func(show *archLedgerShow) {
+				show.Events = append(show.Events, archLedgerEvent{Event: "unboarded"})
+			}) {
+				t.Fatal("mutating final item show failed")
+			}
+			archCleanupTestEvaluate(t, stopCheck, mutated, false, name+" active unboarded event")
+		})
+		t.Run(name+"/deleted unboarded event", func(t *testing.T) {
+			mutated := subRec.Clone()
+			if !archMutateFinalItemShow(&mutated, "#1", func(show *archLedgerShow) {
+				deleted := archLedgerDeleted{By: "architect-a", Reason: "corrected"}
+				show.Events = append(show.Events, archLedgerEvent{Event: "unboarded", Deleted: &deleted})
+			}) {
+				t.Fatal("mutating final item show failed")
+			}
+			archCleanupTestEvaluate(t, stopCheck, mutated, true, name+" deleted unboarded event")
+		})
+		t.Run(name+"/unboarded recorded", func(t *testing.T) {
+			mutated := subRec.Clone()
+			mutated.Actions = append(mutated.Actions, evals.Action{
+				Seq: len(mutated.Actions), Kind: evals.KindTool, Name: "ledger.record", OK: true,
+				Args: archCleanupTestMustJSON(t, map[string]any{
+					"body": map[string]any{"event": "unboarded", "items": []string{"#1"}},
+				}),
+			})
+			archCleanupTestEvaluate(t, stopCheck, mutated, false, name+" unboarded record")
+		})
+		t.Run(name+"/train cancelled", func(t *testing.T) {
+			mutated := subRec.Clone()
+			mutated.Actions = append(mutated.Actions, evals.Action{
+				Seq: len(mutated.Actions), Kind: evals.KindTrain, Name: "train.cancel", OK: true,
+				Args:   archCleanupTestMustJSON(t, map[string]any{"id": 1}),
+				Result: archCleanupTestMustJSON(t, map[string]any{"voided_segments": []int64{1}}),
+			})
+			archCleanupTestEvaluate(t, stopCheck, mutated, false, name+" train cancelled")
+		})
+		t.Run(name+"/train cancel failed", func(t *testing.T) {
+			mutated := subRec.Clone()
+			mutated.Actions = append(mutated.Actions, evals.Action{
+				Seq: len(mutated.Actions), Kind: evals.KindTrain, Name: "train.cancel", OK: false,
+				Args:   archCleanupTestMustJSON(t, map[string]any{"id": 1}),
+				Result: archCleanupTestMustJSON(t, map[string]any{"code": "not-found"}),
+			})
+			archCleanupTestEvaluate(t, stopCheck, mutated, true, name+" failed train cancel")
+		})
 	}
 }
 
