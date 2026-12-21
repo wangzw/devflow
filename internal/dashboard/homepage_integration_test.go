@@ -239,11 +239,12 @@ type homepageIntegrationChart struct {
 }
 
 type homepageIntegrationTip struct {
-	Hidden     bool   `json:"hidden"`
-	Text       string `json:"text"`
-	Active     int    `json:"active"`
-	ActiveDate string `json:"activeDate"`
-	WithinPlot bool   `json:"withinPlot"`
+	Hidden         bool   `json:"hidden"`
+	Text           string `json:"text"`
+	Active         int    `json:"active"`
+	ActiveDate     string `json:"activeDate"`
+	WithinPlot     bool   `json:"withinPlot"`
+	OverlapsLabels bool   `json:"overlapsLabels"`
 }
 
 type homepageUnitCardState struct {
@@ -1206,14 +1207,21 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 		? (document.activeElement.dataset.focusKey || "") : ""`); got != "chart-plot:chart:example/app:ci" {
 		t.Fatalf("focused chart after click = %q, want chart-plot:chart:example/app:ci", got)
 	}
-	readChartTip := func() homepageIntegrationTip {
+	readChartTip := func(key string) homepageIntegrationTip {
 		t.Helper()
-		return evalValue[homepageIntegrationTip](t, ctx, `(() => {
-			const plot = document.querySelector('#stats [data-focus-key="chart-plot:chart:example/app:ci"]');
+		return evalValue[homepageIntegrationTip](t, ctx, fmt.Sprintf(`(() => {
+			const plot = document.querySelector('#stats [data-focus-key=%s]');
 			const tooltip = plot ? plot.querySelector(":scope > .chart-tooltip") : null;
 			const active = plot ? plot.querySelector('[data-point][data-active="true"]') : null;
 			const plotRect = plot ? plot.getBoundingClientRect() : null;
 			const tipRect = tooltip ? tooltip.getBoundingClientRect() : null;
+			const overlaps = Boolean(plot && tipRect && !tooltip.hidden &&
+				Array.from(plot.querySelectorAll('.trend-label,.chart-empty,.bar-label,.bar-value,.bar-details,.chart-group-title')).some((node) => {
+					const rect = node.getBoundingClientRect();
+					return rect.width > 0 && rect.height > 0 &&
+						tipRect.left < rect.right - 0.5 && rect.left < tipRect.right - 0.5 &&
+						tipRect.top < rect.bottom - 0.5 && rect.top < tipRect.bottom - 0.5;
+				}));
 			return {
 				hidden: tooltip ? tooltip.hidden : true,
 				text: tooltip ? tooltip.textContent : "",
@@ -1222,8 +1230,19 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 				withinPlot: Boolean(plotRect && tipRect && !tooltip.hidden &&
 					tipRect.left >= plotRect.left - 1 && tipRect.right <= plotRect.right + 1 &&
 					tipRect.top >= plotRect.top - 1 && tipRect.bottom <= plotRect.bottom + 1),
+				overlapsLabels: overlaps,
 			};
-		})()`)
+		})()`, jsLiteral("chart-plot:"+key)))
+	}
+	ciKey := "chart:example/app:ci"
+	focusChart := func(key string) {
+		t.Helper()
+		evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+			const plot = document.querySelector('#stats [data-focus-key=%s]');
+			if (!plot) return false;
+			plot.focus();
+			return true;
+		})()`, jsLiteral("chart-plot:"+key)))
 	}
 	pressChartKey := func(keys string) {
 		t.Helper()
@@ -1231,36 +1250,54 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 			t.Fatalf("chart key event %q failed: %v", keys, err)
 		}
 	}
-	if initial := readChartTip(); !initial.Hidden || initial.Active != 0 || initial.Text != "" {
+	if initial := readChartTip(ciKey); !initial.Hidden || initial.Active != 0 || initial.Text != "" {
 		t.Errorf("initial CI tooltip = %+v, want hidden and empty", initial)
 	}
 	pressChartKey(kb.ArrowRight)
-	if firstTip := readChartTip(); firstTip.Hidden || firstTip.Active != 1 ||
+	if firstTip := readChartTip(ciKey); firstTip.Hidden || firstTip.Active != 1 ||
 		firstTip.ActiveDate != "2026-12-15" || firstTip.Text != "2026-12-15: 10 minutes, 3 runs" ||
-		!firstTip.WithinPlot {
+		!firstTip.WithinPlot || firstTip.OverlapsLabels {
 		t.Errorf("CI first point tooltip = %+v", firstTip)
 	}
 	pressChartKey(kb.ArrowRight)
-	if secondTip := readChartTip(); secondTip.Hidden || secondTip.ActiveDate != "2026-12-16" ||
-		secondTip.Text != "2026-12-16: 9 minutes, 4 runs" {
+	if secondTip := readChartTip(ciKey); secondTip.Hidden || secondTip.ActiveDate != "2026-12-16" ||
+		secondTip.Text != "2026-12-16: 9 minutes, 4 runs" || secondTip.OverlapsLabels {
 		t.Errorf("CI second point tooltip = %+v", secondTip)
 	}
 	pressChartKey(kb.End)
-	if endTip := readChartTip(); endTip.ActiveDate != "2026-12-16" {
+	if endTip := readChartTip(ciKey); endTip.ActiveDate != "2026-12-16" {
 		t.Errorf("CI End active date = %q", endTip.ActiveDate)
 	}
 	pressChartKey(kb.ArrowLeft)
-	if leftTip := readChartTip(); leftTip.ActiveDate != "2026-12-15" {
+	if leftTip := readChartTip(ciKey); leftTip.ActiveDate != "2026-12-15" {
 		t.Errorf("CI ArrowLeft active date = %q", leftTip.ActiveDate)
 	}
 	pressChartKey(kb.Home)
-	if homeTip := readChartTip(); homeTip.ActiveDate != "2026-12-15" {
+	if homeTip := readChartTip(ciKey); homeTip.ActiveDate != "2026-12-15" {
 		t.Errorf("CI Home active date = %q", homeTip.ActiveDate)
 	}
 	pressChartKey(kb.Escape)
-	if cleared := readChartTip(); !cleared.Hidden || cleared.Active != 0 || cleared.Text != "" {
+	if cleared := readChartTip(ciKey); !cleared.Hidden || cleared.Active != 0 || cleared.Text != "" {
 		t.Errorf("CI Escape tooltip = %+v, want hidden and cleared", cleared)
 	}
+
+	returnedKey := "chart:example/app:returned"
+	focusChart(returnedKey)
+	pressChartKey(kb.End)
+	if tip := readChartTip(returnedKey); tip.Hidden || tip.Active != 1 || tip.ActiveDate != "2026-12-17" ||
+		!tip.WithinPlot || tip.OverlapsLabels {
+		t.Errorf("returns bar chart tooltip = %+v", tip)
+	}
+	pressChartKey(kb.Escape)
+	compareKey := "chart:example/app:phase-compare"
+	focusChart(compareKey)
+	pressChartKey(kb.ArrowRight)
+	if tip := readChartTip(compareKey); tip.Hidden || tip.Active != 1 ||
+		tip.Text != "Unit (In progress → Submitted): median 1 hour · 12 times" ||
+		!tip.WithinPlot || tip.OverlapsLabels {
+		t.Errorf("phase compare row tooltip = %+v", tip)
+	}
+	pressChartKey(kb.Escape)
 	assertNoAppRequest(t, ctx, statsRequestCount)
 
 	bodyText := queryText(t, ctx, "body")

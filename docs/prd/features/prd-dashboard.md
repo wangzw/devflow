@@ -115,7 +115,7 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数的
 
 “Statistics”必须按项目用关键数字卡片和分组图表给出本机时区最近 30 个日历日各阶段用时、退回次数、CI 耗时、完成数量和 token 用量，每张图下面有默认收起的 `Data table`。阶段用时必须按完整的 `from..to` 转移分别给出，同一个出发点去往不同状态的转移不得合并；阶段用时和退回次数按本机时区最近 30 个日历日、条目结束时刻在这个周期内的已结束条目统计：单元只计 `Landed` 和 `Completed`，不计 `Withdrawn` 和未结束的；工作项和任务只计 `Completed`，不计 `Withdrawn` 和未结束的，其中只有单元与 `/api/v1/stats` 对齐比较。CI、token 和自报内容也使用这个统一的本机最近 30 个日历日窗口。
 
-- **验收**：有 30 天的记录时，关键数字卡片、分组图表和每张图默认收起的 `Data table` 都显示对应内容；周期内结束的条目计入，周期前结束的、未结束的和已撤回的条目不计入；同一单元内同一转移出现多次时，用时先相加再参与中位数，次数按出现次数累加，且 `approved..boarded` 与 `approved..started` 分别成条、各有走势；退回次数只计周期内结束的单元上的 `returned` 事件，包括补登的事件；阶段用时和退回的趋势都按条目结束时刻的本机日期分天；31 天前的 CI、token 和自报内容记录都不计入；Reported content 只有四个数值卡片，没有走势图、SVG 或 canvas。
+- **验收**：有 30 天的记录时，关键数字卡片、分组图表和每张图默认收起的 `Data table` 都显示对应内容；周期内结束的条目计入，周期前结束的、未结束的和已撤回的条目不计入；同一单元内同一转移出现多次时，用时先相加再参与中位数，次数按出现次数累加，且 `approved..boarded` 与 `approved..started` 分别成条、各有走势；退回次数只计周期内结束的单元上的 `returned` 事件，包括补登的事件；阶段用时和退回的趋势都按条目结束时刻的本机日期分天；早于今天-29 天本机 00:00 的 CI、token 和自报内容记录都不计入；Reported content 只有四个数值卡片，没有走势图、SVG 或 canvas。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -155,7 +155,7 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数的
 
 “Statistics”必须给出本机时区最近 30 个日历日自报内容的质量：应当写的有多少处，现在仍漏写多少处，仍不一致多少处，更正过多少次。
 
-- **验收**：最近 30 个日历日内有 40 处应当写，漏写 3 处、不一致 1 处、更正过 5 次，Statistics 的 `Reported content` 用 `Required`、`Missing`、`Mismatched`、`Corrected` 四个数值卡片显示这四个数；31 天前的不计入；这四个数没有走势图、SVG 或 canvas。
+- **验收**：最近 30 个日历日内有 40 处应当写，漏写 3 处、不一致 1 处、更正过 5 次，Statistics 的 `Reported content` 用 `Required`、`Missing`、`Mismatched`、`Corrected` 四个数值卡片显示这四个数；早于今天-29 天本机 00:00 的不计入；这四个数没有走势图、SVG 或 canvas。
 - **状态**：已实现
 - **端到端测试**：未实现
 

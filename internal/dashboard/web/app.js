@@ -220,8 +220,8 @@ function positionChartTooltip(plot, tooltip, point) {
   if (tooltip.hidden) {
     return;
   }
+  tooltip.removeAttribute("style");
   const plotRect = plot.getBoundingClientRect();
-  const pointRect = point.getBoundingClientRect();
   const tooltipRect = tooltip.getBoundingClientRect();
   if (plotRect.width <= 0 || plotRect.height <= 0) {
     return;
@@ -229,15 +229,123 @@ function positionChartTooltip(plot, tooltip, point) {
   const padding = 4;
   const maxLeft = Math.max(padding, plotRect.width - tooltipRect.width - padding);
   const maxTop = Math.max(padding, plotRect.height - tooltipRect.height - padding);
-  let left = pointRect.left - plotRect.left + pointRect.width / 2 - tooltipRect.width / 2;
-  let top = pointRect.top - plotRect.top - tooltipRect.height - 6;
-  if (top < padding) {
-    top = pointRect.bottom - plotRect.top + 6;
+  const anchor = chartPointAnchor(point);
+  const preferredLeft = clamp(anchor.centerX - plotRect.left - tooltipRect.width / 2, padding, maxLeft);
+  const targets = point.dataset.tooltipAnchor === "row"
+    ? [anchor.top - plotRect.top + 2]
+    : [
+        anchor.top - plotRect.top - tooltipRect.height - 6,
+        anchor.bottom - plotRect.top + 6,
+      ];
+  const labels = chartLabelRects(plot);
+  const lefts = uniqueNumbers([preferredLeft, padding, maxLeft]);
+  let best = null;
+  for (const left of lefts) {
+    const intervals = safeTopIntervals(
+      padding,
+      maxTop,
+      labelTopBlocks(labels, plotRect, left, tooltipRect.width, tooltipRect.height),
+    );
+    for (let index = 0; index < targets.length; index += 1) {
+      for (const interval of intervals) {
+        const top = clamp(targets[index], interval[0], interval[1]);
+        const score =
+          Math.abs(top - targets[index]) + Math.abs(left - preferredLeft) * 0.2 + index * 0.5;
+        if (best === null || score < best.score) {
+          best = { left, top, score };
+        }
+      }
+    }
   }
-  left = Math.min(Math.max(left, padding), maxLeft);
-  top = Math.min(Math.max(top, padding), maxTop);
+  const left = best === null ? preferredLeft : best.left;
+  const top = best === null ? clamp(targets[0], padding, maxTop) : best.top;
   tooltip.style.left = `${Math.round(left)}px`;
   tooltip.style.top = `${Math.round(top)}px`;
+}
+
+function chartPointAnchor(point) {
+  const rect = point.getBoundingClientRect();
+  const centerX = rect.left + rect.width / 2;
+  const anchorY = Number(point.dataset.anchorY);
+  const svg = point.closest("svg");
+  if (point.dataset.tooltipAnchor !== "row" && svg !== null && Number.isFinite(anchorY)) {
+    const svgRect = svg.getBoundingClientRect();
+    const viewBox = svg.viewBox && svg.viewBox.baseVal;
+    const vx = viewBox && viewBox.width > 0 ? viewBox.x : 0;
+    const vy = viewBox && viewBox.height > 0 ? viewBox.y : 0;
+    const vw = viewBox && viewBox.width > 0 ? viewBox.width : 320;
+    const vh = viewBox && viewBox.height > 0 ? viewBox.height : 116;
+    const scale = Math.min(svgRect.width / vw, svgRect.height / vh);
+    const offsetY = (svgRect.height - vh * scale) / 2;
+    const top = svgRect.top + offsetY + (anchorY - vy) * scale;
+    return { top, bottom: top, centerX };
+  }
+  return { top: rect.top, bottom: rect.bottom, centerX };
+}
+
+function chartLabelRects(plot) {
+  const rects = [];
+  const nodes = plot.querySelectorAll(
+    ".trend-label, .chart-empty, .bar-label, .bar-value, .bar-details, .chart-group-title",
+  );
+  for (const node of nodes) {
+    const rect = node.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      rects.push(rect);
+    }
+  }
+  return rects;
+}
+
+function labelTopBlocks(labels, plotRect, left, width, height) {
+  const blocks = [];
+  for (const rect of labels) {
+    const labelLeft = rect.left - plotRect.left;
+    const labelRight = rect.right - plotRect.left;
+    if (left >= labelRight || left + width <= labelLeft) {
+      continue;
+    }
+    blocks.push({
+      start: rect.top - plotRect.top - height - 1,
+      end: rect.bottom - plotRect.top + 1,
+    });
+  }
+  return blocks;
+}
+
+function safeTopIntervals(minTop, maxTop, blocks) {
+  let intervals = [[minTop, maxTop]];
+  for (const block of blocks) {
+    const next = [];
+    for (const [start, end] of intervals) {
+      if (block.end <= start || block.start >= end) {
+        next.push([start, end]);
+        continue;
+      }
+      if (block.start > start) {
+        next.push([start, Math.min(end, block.start)]);
+      }
+      if (block.end < end) {
+        next.push([Math.max(start, block.end), end]);
+      }
+    }
+    intervals = next;
+  }
+  return intervals.filter(([start, end]) => end >= start);
+}
+
+function uniqueNumbers(values) {
+  const result = [];
+  for (const value of values) {
+    if (!result.some((candidate) => Math.abs(candidate - value) < 0.5)) {
+      result.push(value);
+    }
+  }
+  return result;
+}
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max);
 }
 
 function handleChartKeydown(event) {
