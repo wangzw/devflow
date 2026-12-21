@@ -224,7 +224,8 @@ func TestEventsNilMeterAndNilContextSafe(t *testing.T) {
 		env := newEventsTestEnv(t, nil)
 		seeded := eventsTestSeed(t, env, 1)
 
-		resp, err := env.svc.Events(nil, EventsRequest{Target: "main", Since: "0", Wait: "30"})
+		var nilCtx context.Context
+		resp, err := env.svc.Events(nilCtx, EventsRequest{Target: "main", Since: "0", Wait: "30"})
 		if err != nil {
 			t.Fatalf("Events with nil context: %v", err)
 		}
@@ -232,7 +233,7 @@ func TestEventsNilMeterAndNilContextSafe(t *testing.T) {
 			t.Errorf("events ids = %v, want %v", got, want)
 		}
 
-		resp, err = env.svc.Events(nil, EventsRequest{Target: "main", Wait: "0"})
+		resp, err = env.svc.Events(nilCtx, EventsRequest{Target: "main", Wait: "0"})
 		if err != nil {
 			t.Fatalf("Events with nil context and zero wait: %v", err)
 		}

@@ -150,7 +150,7 @@ func TestManagerRuntimeRecorderInjectsProjectForServiceAndGitHub(t *testing.T) {
 		}
 		labels := map[string]string{"method": "BranchHead", "outcome": "ok"}
 		cfg.Recorder.RecordHistogram("devflow_github_request_duration_seconds", labels, 0.3)
-		if _, ok := labels["project"]; ok {
+		if _, exists := labels["project"]; exists {
 			t.Errorf("factory caller labels mutated for %s: %v", project.name, labels)
 		}
 		rt := runtimes[project.id]
