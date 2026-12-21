@@ -255,6 +255,7 @@ func (s *Server) route(path string, read func(r *repository, req *http.Request) 
 func (s *Server) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	body := captureRequestBody(req)
 	rewriteCommitRefPath(req)
+	rewriteBranchMetaPath(req)
 	modelled, route := s.matchRequest(req)
 	idx := s.recordRequest(req, body, modelled, route)
 	sw := &statusWriter{ResponseWriter: w, s: s, idx: idx}
