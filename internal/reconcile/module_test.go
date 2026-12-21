@@ -335,11 +335,18 @@ func TestModuleRecipients(t *testing.T) {
 		{name: "owner and assignee sorted", project: 1, item: 100, tell: []rules.Role{rules.RoleOwner, rules.RoleAssignee}, want: []session.SessionID{3, 7}},
 		{name: "owner and assignee same session", project: 1, item: 101, tell: []rules.Role{rules.RoleOwner, rules.RoleAssignee}, want: []session.SessionID{5}},
 		{name: "unit without assignee", project: 1, item: 102, tell: []rules.Role{rules.RoleOwner, rules.RoleAssignee}, want: []session.SessionID{4}},
+		{name: "assignee falls back to owner", project: 1, item: 102, tell: []rules.Role{rules.RoleAssignee}, want: []session.SessionID{4}},
+		{name: "owner and assignee fallback to owner once", project: 1, item: 102, tell: []rules.Role{rules.RoleOwner, rules.RoleAssignee}, want: []session.SessionID{4}},
+		{name: "assignee present excludes owner", project: 1, item: 100, tell: []rules.Role{rules.RoleAssignee}, want: []session.SessionID{3}},
+		{name: "assignee same as owner once", project: 1, item: 101, tell: []rules.Role{rules.RoleAssignee}, want: []session.SessionID{5}},
+		{name: "assignee fallback with no owner", project: 1, item: 104, tell: []rules.Role{rules.RoleAssignee}, want: []session.SessionID{}},
 		{name: "missing owner", project: 1, item: 103, tell: []rules.Role{rules.RoleOwner, rules.RoleAssignee}, want: []session.SessionID{6}},
 		{name: "no owner or assignee", project: 1, item: 104, tell: []rules.Role{rules.RoleOwner, rules.RoleAssignee}, want: []session.SessionID{}},
 		{name: "empty tell", project: 1, item: 100, tell: nil, want: []session.SessionID{}},
 		{name: "unknown role", project: 1, item: 100, tell: []rules.Role{"other"}, want: []session.SessionID{}},
 		{name: "project owners sorted and deduplicated", project: 1, tell: []rules.Role{rules.RoleOwner}, want: []session.SessionID{2, 4, 9}},
+		{name: "project scope assignee only", project: 1, tell: []rules.Role{rules.RoleAssignee}, want: []session.SessionID{}},
+		{name: "project scope owner only", project: 1, tell: []rules.Role{rules.RoleOwner}, want: []session.SessionID{2, 4, 9}},
 		{name: "project with no items", project: 2, tell: []rules.Role{rules.RoleOwner}, want: []session.SessionID{}},
 	}
 	for _, tc := range cases {

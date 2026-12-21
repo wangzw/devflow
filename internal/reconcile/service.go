@@ -110,7 +110,12 @@ func (s *service) recipients(tx *gorm.DB, project external.ProjectID, item ledge
 			case rules.RoleOwner:
 				add(it.Owner)
 			case rules.RoleAssignee:
-				add(it.Assignee)
+				if it.Assignee != 0 {
+					add(it.Assignee)
+				} else {
+					// Item-scoped only: an item without an assignee is handled by its owner.
+					add(it.Owner)
+				}
 			}
 		}
 	} else {
