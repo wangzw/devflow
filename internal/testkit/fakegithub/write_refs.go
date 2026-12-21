@@ -75,13 +75,6 @@ func (r *repository) pushRestrictionFor(branch string) string {
 	return r.pushRestrictions[branch]
 }
 
-func (r *repository) pushRequiredCheckFailureFor(branch string) string {
-	if r.pushRequiredCheckFailures == nil {
-		return ""
-	}
-	return r.pushRequiredCheckFailures[branch]
-}
-
 type updateRefPayload struct {
 	SHA   string `json:"sha"`
 	Force bool   `json:"force"`
@@ -91,9 +84,6 @@ func (s *Server) patchRef(r *repository, req *http.Request) reply {
 	branch := req.PathValue("branch")
 	if rule := r.pushRestrictionFor(branch); rule != "" {
 		return refsProtectedBranchReply(rule)
-	}
-	if message := r.pushRequiredCheckFailureFor(branch); message != "" {
-		return requiredCheckFailureReply(message)
 	}
 	var payload updateRefPayload
 	if err := decodeJSONRequest(req, &payload); err != nil {
@@ -117,6 +107,9 @@ func (s *Server) patchRef(r *repository, req *http.Request) reply {
 	}
 	if r.remote == nil {
 		return fakeErrorReply(http.StatusInternalServerError, "remote repository is not configured")
+	}
+	if message := r.requiredCheckFailureFor(branch, sha); message != "" {
+		return requiredCheckFailureReply(message)
 	}
 	if err := r.remote.UpdateRemoteRef(branch, sha); err != nil {
 		var failure RefUpdateFailure

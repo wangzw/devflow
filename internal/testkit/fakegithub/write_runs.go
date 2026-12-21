@@ -114,14 +114,15 @@ func (s *Server) readJobLogsRedirect(r *repository, req *http.Request) reply {
 	if err != nil {
 		return fakeErrorReply(http.StatusGone, "Gone")
 	}
-	if _, ok := r.jobLogs[jobID]; !ok {
+	text, ok := r.jobLogs[jobID]
+	if !ok {
 		return fakeErrorReply(http.StatusGone, "Gone")
 	}
 	location := "/repos/" + r.name + "/actions/jobs/" + strconv.FormatInt(jobID, 10) + "/logs/content"
 	if req.URL.RawQuery != "" {
 		location += "?" + req.URL.RawQuery
 	}
-	return reply{Status: http.StatusFound, Location: location}
+	return reply{Status: http.StatusFound, Location: location, ETagSeed: text}
 }
 
 func (s *Server) readJobLogsContent(r *repository, req *http.Request) reply {

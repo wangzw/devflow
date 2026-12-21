@@ -65,8 +65,7 @@ type Server struct {
 	hooks   []hookEntry
 
 	// AbnormalPaginationAfter keeps emitting a next link from this page onward
-	// for list endpoints; zero disables it. Set it before requests start or
-	// through SetAbnormalPaginationAfter.
+	// for list endpoints; zero disables it. Set it before issuing requests.
 	AbnormalPaginationAfter int
 }
 
@@ -440,11 +439,7 @@ func (s *Server) buildRouteResponse(read func(r *repository, req *http.Request) 
 		if req.URL.RawQuery != "" {
 			location += "?" + req.URL.RawQuery
 		}
-		abnormalAfter := s.abnormalPaginationAfter()
-		if redirectTo.abnormalPaginationAfter > 0 {
-			abnormalAfter = redirectTo.abnormalPaginationAfter
-		}
-		return s.buildReply(req, reply{Status: http.StatusMovedPermanently, Location: location}, nil, abnormalAfter)
+		return s.buildReply(req, reply{Status: http.StatusMovedPermanently, Location: location}, nil, s.AbnormalPaginationAfter)
 	}
 	if repo == nil {
 		return errorResponse(http.StatusNotFound, "Not Found")
@@ -452,11 +447,7 @@ func (s *Server) buildRouteResponse(read func(r *repository, req *http.Request) 
 	if repo.private && req.Header.Get("Authorization") == "" {
 		return errorResponse(http.StatusNotFound, "Not Found")
 	}
-	abnormalAfter := s.abnormalPaginationAfter()
-	if repo.abnormalPaginationAfter > 0 {
-		abnormalAfter = repo.abnormalPaginationAfter
-	}
-	return s.buildReply(req, read(repo, req), watch, abnormalAfter)
+	return s.buildReply(req, read(repo, req), watch, s.AbnormalPaginationAfter)
 }
 
 func (s *Server) lookupLocked(req *http.Request, byID bool) (repo, redirectTo *repository, rest string) {
@@ -641,7 +632,11 @@ func linkHeader(baseURL string, reqURL *url.URL, total, page, perPage, abnormalA
 	}
 	add(1, "first")
 	if page > 1 {
-		add(page-1, "prev")
+		prev := page - 1
+		if prev > lastPage {
+			prev = lastPage
+		}
+		add(prev, "prev")
 	}
 	if page < pages || forceNext {
 		add(page+1, "next")
@@ -674,21 +669,6 @@ func etagMatches(header, etag string) bool {
 		}
 	}
 	return false
-}
-
-func (s *Server) abnormalPaginationAfter() int {
-	s.stateMu.Lock()
-	defer s.stateMu.Unlock()
-	return s.AbnormalPaginationAfter
-}
-
-// SetAbnormalPaginationAfter sets the page from which list Link headers keep
-// emitting a next link even past the real last page; zero disables abnormal
-// pagination.
-func (s *Server) SetAbnormalPaginationAfter(page int) {
-	s.stateMu.Lock()
-	s.AbnormalPaginationAfter = page
-	s.stateMu.Unlock()
 }
 
 func (s *Server) currentRateLimit() rateLimit {

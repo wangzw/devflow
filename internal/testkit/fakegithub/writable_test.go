@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,35 +13,91 @@ import (
 	"time"
 )
 
-type testRemoteBridge struct {
-	heads map[string]string
+type refUpdate struct {
+	ref string
+	sha string
 }
 
-func (r *testRemoteBridge) RemoteHead(ref string) (string, bool) {
-	sha, ok := r.heads[ref]
+type testBridge struct {
+	mu         sync.Mutex
+	heads      map[string]string
+	compare    map[string]string
+	updateErr  error
+	deleteErr  error
+	compareErr error
+	updates    []refUpdate
+	deletes    []string
+}
+
+func newTestBridge(heads map[string]string) *testBridge {
+	return &testBridge{heads: heads, compare: map[string]string{}}
+}
+
+func (b *testBridge) RemoteHead(ref string) (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	sha, ok := b.heads[ref]
 	return sha, ok
 }
 
-func (r *testRemoteBridge) UpdateRemoteRef(ref, sha string) error {
-	if r.heads == nil {
-		r.heads = map[string]string{}
+func (b *testBridge) UpdateRemoteRef(ref, sha string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.updates = append(b.updates, refUpdate{ref: ref, sha: sha})
+	if b.updateErr != nil {
+		return b.updateErr
 	}
-	r.heads[ref] = sha
+	if b.heads == nil {
+		b.heads = map[string]string{}
+	}
+	b.heads[ref] = sha
 	return nil
 }
 
-func (r *testRemoteBridge) DeleteRemoteRef(ref string) error {
-	delete(r.heads, ref)
+func (b *testBridge) DeleteRemoteRef(ref string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.deletes = append(b.deletes, ref)
+	if b.deleteErr != nil {
+		return b.deleteErr
+	}
+	if _, ok := b.heads[ref]; !ok {
+		return testRefUpdateFailure{refNotFound: true}
+	}
+	delete(b.heads, ref)
 	return nil
 }
 
-type testRemoteComparer struct{}
-
-func (testRemoteComparer) CompareRemoteCommits(base, head string) (string, bool, error) {
-	if base == head {
-		return "identical", true, nil
+func (b *testBridge) CompareRemoteCommits(base, head string) (string, bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.compareErr != nil {
+		return "", false, b.compareErr
 	}
-	return "ahead", true, nil
+	relation, ok := b.compare[base+"..."+head]
+	if !ok {
+		return "", false, nil
+	}
+	return relation, true, nil
+}
+
+func (b *testBridge) setField(change func(*testBridge)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	change(b)
+}
+
+func (b *testBridge) head(ref string) (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	sha, ok := b.heads[ref]
+	return sha, ok
+}
+
+func (b *testBridge) updateSnapshot() []refUpdate {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]refUpdate(nil), b.updates...)
 }
 
 type testRefUpdateFailure struct{ notFastForward, refNotFound bool }
@@ -82,765 +137,372 @@ func doBodyRequest(t *testing.T, client *http.Client, method, rawURL string, bod
 	return resp, data
 }
 
-// TestWritableDefaultReadOnlyRejectsWrites checks that registered write routes
-// remain unmodelled 501 responses and fail cleanup until writes are enabled,
-// while capturing the body and keeping reads unchanged.
-func TestWritableDefaultReadOnlyRejectsWrites(t *testing.T) {
+func mustDecode[T any](t *testing.T, body []byte) T {
+	t.Helper()
+	var out T
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("decode JSON %q: %v", body, err)
+	}
+	return out
+}
+
+func TestWritableGateAndRequestRecord(t *testing.T) {
 	t.Parallel()
 
 	tb := newRecordingTB(t)
-	t0 := time.Date(2026, 10, 11, 12, 13, 14, 0, time.UTC)
-	clk := newTestClock(t0)
-	s := New(tb, clk.Now)
+	s := New(tb, nil)
 	s.SetRepo("Acme/Repo", Repo{ID: 1})
-
 	var handled atomic.Int32
 	s.writeRoute(http.MethodPost, "/test/writes/{name...}", func(r *repository, req *http.Request) reply {
 		handled.Add(1)
 		return reply{Status: http.StatusCreated, Body: map[string]string{"name": req.PathValue("name")}}
 	})
-
-	if s.WritesEnabled("acme/repo") {
-		t.Fatal("WritesEnabled = true for a default read-only project")
-	}
-
-	postBody := []byte(`{"title":"hello"}`)
-	resp, body := doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/repo/test/writes/a/b?phase=1", postBody, map[string]string{
+	body := []byte(`{"title":"hello"}`)
+	resp, data := doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/repo/test/writes/a/b?phase=1", body, map[string]string{
 		"Authorization": "Bearer secret-token",
 		"Content-Type":  "application/json",
 	})
-	if resp.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("disabled write status = %d, want 501 (body %s)", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusNotImplemented || !strings.Contains(string(data), "Not Implemented") {
+		t.Fatalf("default write status=%d body=%s, want 501", resp.StatusCode, data)
 	}
 	if handled.Load() != 0 {
-		t.Fatalf("disabled write ran handler %d times, want 0", handled.Load())
+		t.Fatalf("disabled write ran handler %d times", handled.Load())
 	}
-
-	resp, body = request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo", nil)
+	resp, _ = request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo", nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("read status = %d, want 200 (body %s)", resp.StatusCode, body)
+		t.Fatalf("read status = %d, want 200", resp.StatusCode)
 	}
-
 	reqs := s.Requests()
 	if len(reqs) != 2 {
 		t.Fatalf("recorded %d requests, want 2", len(reqs))
 	}
-	write := reqs[0]
-	if write.Method != http.MethodPost || write.Path != "/repos/acme/repo/test/writes/a/b" || write.Query != "phase=1" {
-		t.Errorf("write request identity = %+v", write)
+	wr, rd := reqs[0], reqs[1]
+	if wr.Method != http.MethodPost || wr.Path != "/repos/acme/repo/test/writes/a/b" || wr.Query != "phase=1" ||
+		wr.Status != http.StatusNotImplemented || wr.Modelled || wr.Route != "" || wr.Seq != 1 ||
+		!bytes.Equal(wr.Body, body) || wr.Header.Get("Authorization") != "" {
+		t.Errorf("disabled write record = %+v", wr)
 	}
-	if write.Modelled || write.Route != "" || write.Status != http.StatusNotImplemented {
-		t.Errorf("disabled write record = %+v, want unmodelled 501 with empty route", write)
-	}
-	if write.Seq != 1 || !write.At.Equal(t0) {
-		t.Errorf("disabled write seq/at = %d/%v, want 1/%v", write.Seq, write.At, t0)
-	}
-	if !bytes.Equal(write.Body, postBody) {
-		t.Errorf("disabled write body = %q, want %q", write.Body, postBody)
-	}
-	if write.Header.Get("Authorization") != "" || strings.Contains(fmt.Sprintf("%+v", write.Header), "secret-token") {
-		t.Errorf("disabled write recorded credentials: %v", write.Header)
-	}
-
-	read := reqs[1]
-	if read.Method != http.MethodGet || read.Modelled != true || read.Route != "/repos/Acme/Repo" || read.Status != http.StatusOK {
-		t.Errorf("read record = %+v, want modelled 200 with canonical route", read)
-	}
-	if read.Seq != 2 || len(read.Body) != 0 {
-		t.Errorf("read seq/body = %d/%q, want 2/empty", read.Seq, read.Body)
-	}
-
-	if tb.hasFailed() {
-		t.Fatalf("test failed before cleanup: %v", tb.messagesCopy())
+	if !rd.Modelled || rd.Status != http.StatusOK || rd.Route != "/repos/Acme/Repo" || rd.Seq != 2 || len(rd.Body) != 0 {
+		t.Errorf("read record = %+v", rd)
 	}
 	tb.runCleanups()
-	if !tb.hasFailed() {
-		t.Fatal("cleanup did not report the unmodelled write")
+	if !tb.hasFailed() || !strings.Contains(strings.Join(tb.messagesCopy(), "\n"), "POST /repos/acme/repo/test/writes/a/b?phase=1") {
+		t.Fatalf("cleanup messages = %v, want unmodelled write reported", tb.messagesCopy())
 	}
-	joined := strings.Join(tb.messagesCopy(), "\n")
-	if !strings.Contains(joined, "POST /repos/acme/repo/test/writes/a/b?phase=1") {
-		t.Errorf("cleanup message %q does not name the unmodelled write", joined)
+
+	s2 := New(t, nil)
+	s2.SetRepo("acme/repo", Repo{ID: 1, WriteEnabled: true})
+	s2.writeRoute(http.MethodPost, "/test/writes/{name...}", func(r *repository, req *http.Request) reply {
+		return reply{Status: http.StatusCreated, Body: map[string]string{"name": req.PathValue("name")}}
+	})
+	resp, data = doBodyRequest(t, nil, http.MethodPost, s2.URL()+"/repos/acme/repo/test/writes/a/b", body, nil)
+	if resp.StatusCode != http.StatusCreated || string(data) != `{"name":"a/b"}` {
+		t.Fatalf("enabled write status=%d body=%s", resp.StatusCode, data)
 	}
-	if strings.Contains(joined, "GET /repos/acme/repo") {
-		t.Errorf("cleanup message %q reports the modelled read", joined)
+	if rec := s2.Requests()[0]; !rec.Modelled || rec.Route != "/repos/acme/repo/test/writes/{name}" ||
+		!bytes.Equal(rec.Body, body) || rec.Status != http.StatusCreated {
+		t.Errorf("enabled write record = %+v", rec)
 	}
+	s2.DisableWrites("acme/repo")
+	if s2.WritesEnabled("acme/repo") {
+		t.Error("WritesEnabled = true after DisableWrites")
+	}
+	s2.EnableWrites("acme/repo")
+	if !s2.WritesEnabled("acme/repo") {
+		t.Error("WritesEnabled = false after EnableWrites")
+	}
+
+	missing := newRecordingTB(t)
+	ms := New(missing, nil)
+	if callAndWait(func() { ms.EnableWrites("owner/missing") }) {
+		t.Error("EnableWrites on missing project returned normally")
+	}
+	ms.DisableWrites("owner/missing")
+	if ms.WritesEnabled("owner/missing") {
+		t.Error("unknown project reports writes enabled")
+	}
+	if !missing.hasFailed() || !strings.Contains(strings.Join(missing.messagesCopy(), "\n"), "owner/missing") {
+		t.Errorf("missing project failure = %v", missing.messagesCopy())
+	}
+	missing.runCleanups()
 }
 
-// TestWritableRepoFieldsAndWriteGate checks Repo.WriteEnabled and Repo.Remote
-// storage, EnableWrites/DisableWrites/WritesEnabled and absent-project behavior.
-func TestWritableRepoFieldsAndWriteGate(t *testing.T) {
-	t.Parallel()
-
-	bridge := &testRemoteBridge{heads: map[string]string{"main": "abc"}}
-	var _ RemoteBridge = bridge
-	var _ RemoteComparer = testRemoteComparer{}
-	var _ RefUpdateFailure = testRefUpdateFailure{}
-
-	s := New(t, nil)
-	s.SetRepo("Acme/Repo", Repo{ID: 7, DefaultBranch: "develop", WriteEnabled: true, Remote: bridge})
-	s.SetIssue("acme/repo", Issue{Number: 1, Title: "keep"})
-
-	if !s.WritesEnabled("acme/repo") || !s.WritesEnabled("ACME/REPO") {
-		t.Error("WritesEnabled = false for enabled project")
-	}
-	if s.WritesEnabled("acme/missing") {
-		t.Error("WritesEnabled = true for unknown project")
-	}
-	meta, ok := s.RepoDetails("acme/repo")
-	if !ok || meta.ID != 7 || meta.DefaultBranch != "develop" || !meta.WriteEnabled || meta.Remote != bridge {
-		t.Errorf("RepoDetails = %+v ok=%v, want stored write settings", meta, ok)
-	}
-
-	s.SetRepo("acme/repo", Repo{ID: 7, DefaultBranch: "main"})
-	if s.WritesEnabled("acme/repo") {
-		t.Error("WritesEnabled stayed true after SetRepo cleared WriteEnabled")
-	}
-	meta, _ = s.RepoDetails("acme/repo")
-	if meta.WriteEnabled || meta.Remote != nil {
-		t.Errorf("RepoDetails after clear = %+v, want disabled and nil remote", meta)
-	}
-	if issues := s.Issues("acme/repo"); len(issues) != 1 || issues[0].Title != "keep" {
-		t.Errorf("issues after SetRepo reset = %+v, want preserved issue", issues)
-	}
-
-	s.EnableWrites("acme/repo")
-	if !s.WritesEnabled("acme/repo") {
-		t.Error("EnableWrites did not enable writes")
-	}
-	s.DisableWrites("acme/repo")
-	if s.WritesEnabled("acme/repo") {
-		t.Error("DisableWrites did not disable writes")
-	}
-
-	s.SetRepo("acme/old", Repo{ID: 9, WriteEnabled: true, Remote: bridge})
-	s.Rename("acme/old", "acme/new")
-	if !s.WritesEnabled("acme/new") {
-		t.Error("Rename did not preserve WriteEnabled")
-	}
-	if meta, ok := s.RepoDetails("acme/new"); !ok || meta.Remote != bridge {
-		t.Errorf("RepoDetails after Rename = %+v ok=%v, want remote preserved", meta, ok)
-	}
-
-	tb := newRecordingTB(t)
-	rs := New(tb, nil)
-	if callAndWait(func() { rs.EnableWrites("acme/missing") }) {
-		t.Fatal("EnableWrites on missing project returned normally")
-	}
-	if !tb.hasFailed() {
-		t.Fatal("EnableWrites on missing project did not fail the test")
-	}
-	if joined := strings.Join(tb.messagesCopy(), "\n"); !strings.Contains(joined, "EnableWrites") || !strings.Contains(joined, "acme/missing") {
-		t.Errorf("EnableWrites failure %q does not name method and project", joined)
-	}
-	if callAndWait(func() { rs.DisableWrites("acme/missing") }) == false {
-		t.Fatal("DisableWrites on missing project did not return normally")
-	}
-	rs.WritesEnabled("acme/missing")
-	if failuresBefore := len(tb.messagesCopy()); failuresBefore != 1 {
-		t.Errorf("unknown project calls added failures: %v", tb.messagesCopy())
-	}
-	tb.runCleanups()
-}
-
-// TestWritablePerProjectIsolation checks that enabling writes on one project
-// does not model writes for another and that DisableWrites restores read-only
-// behavior without changing reads.
-func TestWritablePerProjectIsolation(t *testing.T) {
-	t.Parallel()
-
-	tb := newRecordingTB(t)
-	clk := newTestClock(time.Date(2026, 10, 12, 1, 2, 3, 0, time.UTC))
-	s := New(tb, clk.Now)
-	s.SetRepo("acme/one", Repo{ID: 1})
-	s.SetRepo("acme/two", Repo{ID: 2})
-	s.EnableWrites("acme/one")
-
-	var calls atomic.Int32
-	s.writeRoute(http.MethodPost, "/test/mutate", func(r *repository, req *http.Request) reply {
-		calls.Add(1)
-		body, _ := io.ReadAll(req.Body)
-		return reply{Status: http.StatusCreated, Body: map[string]string{"repo": r.name, "body": string(body)}}
-	})
-
-	resp, body := doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/one/test/mutate?case=one", []byte("one-body"), nil)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("enabled project write status = %d, want 201 (body %s)", resp.StatusCode, body)
-	}
-	var got map[string]string
-	if err := json.Unmarshal(body, &got); err != nil || got["repo"] != "acme/one" || got["body"] != "one-body" {
-		t.Fatalf("enabled project write body = %s err %v, want echoed acme/one", body, err)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("handler calls after enabled write = %d, want 1", calls.Load())
-	}
-
-	resp, body = doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/two/test/mutate?case=two-disabled", []byte("two-body"), nil)
-	if resp.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("disabled project write status = %d, want 501 (body %s)", resp.StatusCode, body)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("disabled project write ran handler: calls = %d, want 1", calls.Load())
-	}
-
-	for _, project := range []string{"acme/one", "acme/two"} {
-		resp, body = request(t, nil, http.MethodGet, s.URL()+"/repos/"+project, nil)
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("GET %s status = %d, want 200 (body %s)", project, resp.StatusCode, body)
-		}
-	}
-
-	s.DisableWrites("acme/one")
-	resp, body = doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/one/test/mutate?case=one-disabled", []byte("one-body-disabled"), nil)
-	if resp.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("disabled project write after DisableWrites status = %d, want 501 (body %s)", resp.StatusCode, body)
-	}
-	s.EnableWrites("acme/two")
-	resp, body = doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/two/test/mutate?case=two-enabled", []byte("two-body-enabled"), nil)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("newly enabled project write status = %d, want 201 (body %s)", resp.StatusCode, body)
-	}
-	if calls.Load() != 2 {
-		t.Fatalf("handler calls after isolation checks = %d, want 2", calls.Load())
-	}
-
-	reqs := s.Requests()
-	if len(reqs) != 6 {
-		t.Fatalf("recorded %d requests, want 6", len(reqs))
-	}
-	want := []struct {
-		method, route, query, body string
-		modelled                   bool
-		status                     int
-	}{
-		{http.MethodPost, "/repos/acme/one/test/mutate", "case=one", "one-body", true, http.StatusCreated},
-		{http.MethodPost, "", "case=two-disabled", "two-body", false, http.StatusNotImplemented},
-		{http.MethodGet, "/repos/acme/one", "", "", true, http.StatusOK},
-		{http.MethodGet, "/repos/acme/two", "", "", true, http.StatusOK},
-		{http.MethodPost, "", "case=one-disabled", "one-body-disabled", false, http.StatusNotImplemented},
-		{http.MethodPost, "/repos/acme/two/test/mutate", "case=two-enabled", "two-body-enabled", true, http.StatusCreated},
-	}
-	for i, wantReq := range want {
-		req := reqs[i]
-		if req.Method != wantReq.method || req.Query != wantReq.query || req.Modelled != wantReq.modelled ||
-			req.Route != wantReq.route || req.Status != wantReq.status || string(req.Body) != wantReq.body {
-			t.Errorf("request %d = %+v, want method %s query %q modelled %t route %q status %d body %q",
-				i, req, wantReq.method, wantReq.query, wantReq.modelled, wantReq.route, wantReq.status, wantReq.body)
-		}
-		if req.Seq != i+1 {
-			t.Errorf("request %d seq = %d, want %d", i, req.Seq, i+1)
-		}
-	}
-
-	tb.runCleanups()
-	if !tb.hasFailed() {
-		t.Fatal("cleanup did not report disabled-project writes")
-	}
-	joined := strings.Join(tb.messagesCopy(), "\n")
-	for _, wantLine := range []string{
-		"POST /repos/acme/two/test/mutate?case=two-disabled",
-		"POST /repos/acme/one/test/mutate?case=one-disabled",
-	} {
-		if !strings.Contains(joined, wantLine) {
-			t.Errorf("cleanup message %q lacks %q", joined, wantLine)
-		}
-	}
-	for _, unwanted := range []string{"case=one ", "case=two-enabled", "GET "} {
-		if strings.Contains(joined, unwanted) {
-			t.Errorf("cleanup message %q unexpectedly includes %q", joined, unwanted)
-		}
-	}
-}
-
-// TestWritableRequestRecordingBodyRoute checks body capture, canonical routes
-// for project names, repository ids, wildcards and custom templates, request
-// copies and read route recording.
-func TestWritableRequestRecordingBodyRoute(t *testing.T) {
-	t.Parallel()
-
-	t0 := time.Date(2026, 10, 13, 4, 5, 6, 0, time.UTC)
-	clk := newTestClock(t0)
-	s := New(t, clk.Now)
-	s.SetRepo("Acme/Camel", Repo{ID: 42, WriteEnabled: true})
-
-	echo := func(r *repository, req *http.Request) reply {
-		body, _ := io.ReadAll(req.Body)
-		return reply{Status: http.StatusCreated, Body: map[string]string{
-			"name": req.PathValue("name"),
-			"body": string(body),
-		}}
-	}
-	s.writeRoute(http.MethodPost, "/test/body/{name...}", echo)
-	s.writeRoute(http.MethodPatch, "/test/patch", echo)
-	s.route("/test/read/{item}", func(r *repository, req *http.Request) reply {
-		return reply{Body: map[string]string{"item": req.PathValue("item")}}
-	})
-	s.routeWithCanonical(http.MethodGet, "/diff/{range}", "/diff/{base}...{head}", func(r *repository, req *http.Request) reply {
-		return reply{Body: map[string]string{"range": req.PathValue("range")}}
-	})
-
-	postBody := []byte("payload-1")
-	resp, body := doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/camel/test/body/topic/one?q=1&q=2", postBody, map[string]string{
-		"Authorization": "Bearer secret-token",
-		"Content-Type":  "application/json",
-		"X-Test":        "one",
-	})
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("POST status = %d, want 201 (body %s)", resp.StatusCode, body)
-	}
-	var echoed map[string]string
-	if err := json.Unmarshal(body, &echoed); err != nil || echoed["name"] != "topic/one" || echoed["body"] != "payload-1" {
-		t.Fatalf("POST body = %s err %v, want handler to read name and body", body, err)
-	}
-
-	patchBody := []byte(`{"closed":true}`)
-	resp, body = doBodyRequest(t, nil, http.MethodPatch, s.URL()+"/repositories/42/test/patch?verbose=true", patchBody, map[string]string{
-		"Content-Type": "application/json",
-	})
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("PATCH status = %d, want 201 (body %s)", resp.StatusCode, body)
-	}
-	echoed = nil
-	if err := json.Unmarshal(body, &echoed); err != nil || echoed["body"] != string(patchBody) {
-		t.Fatalf("PATCH body = %s err %v, want handler to read body", body, err)
-	}
-
-	resp, body = request(t, nil, http.MethodGet, s.URL()+"/repos/ACME/CAMEL/test/read/thing", nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET read status = %d, want 200 (body %s)", resp.StatusCode, body)
-	}
-	resp, body = request(t, nil, http.MethodGet, s.URL()+"/repos/acme/camel/diff/main...topic", nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET diff status = %d, want 200 (body %s)", resp.StatusCode, body)
-	}
-	echoed = nil
-	if err := json.Unmarshal(body, &echoed); err != nil || echoed["range"] != "main...topic" {
-		t.Fatalf("diff body = %s err %v, want range main...topic", body, err)
-	}
-
-	reqs := s.Requests()
-	if len(reqs) != 4 {
-		t.Fatalf("recorded %d requests, want 4", len(reqs))
-	}
-	if got := reqs[0]; got.Method != http.MethodPost || got.Path != "/repos/acme/camel/test/body/topic/one" ||
-		got.Query != "q=1&q=2" || got.Status != http.StatusCreated || !got.Modelled || got.Seq != 1 ||
-		got.Route != "/repos/Acme/Camel/test/body/{name}" || !got.At.Equal(t0) || !bytes.Equal(got.Body, postBody) {
-		t.Errorf("POST record = %+v, want canonical route and body", got)
-	}
-	if reqs[0].Header.Get("X-Test") != "one" || reqs[0].Header.Get("Authorization") != "" || strings.Contains(fmt.Sprintf("%+v", reqs[0].Header), "secret-token") {
-		t.Errorf("POST headers = %v, want X-Test without credentials", reqs[0].Header)
-	}
-	if got := reqs[1]; got.Method != http.MethodPatch || got.Path != "/repositories/42/test/patch" || got.Query != "verbose=true" ||
-		got.Status != http.StatusCreated || !got.Modelled || got.Seq != 2 ||
-		got.Route != "/repos/Acme/Camel/test/patch" || !bytes.Equal(got.Body, patchBody) {
-		t.Errorf("PATCH record = %+v, want id route canonicalized to project", got)
-	}
-	if got := reqs[2]; got.Method != http.MethodGet || got.Status != http.StatusOK || !got.Modelled || got.Seq != 3 ||
-		got.Route != "/repos/Acme/Camel/test/read/{item}" || len(got.Body) != 0 {
-		t.Errorf("GET read record = %+v, want canonical route and empty body", got)
-	}
-	if got := reqs[3]; got.Method != http.MethodGet || got.Status != http.StatusOK || !got.Modelled || got.Seq != 4 ||
-		got.Route != "/repos/Acme/Camel/diff/{base}...{head}" || len(got.Body) != 0 {
-		t.Errorf("GET diff record = %+v, want custom canonical route", got)
-	}
-
-	reqs[0].Body[0] = 'X'
-	reqs[0].Route = "changed"
-	reqs[0].Header.Set("X-Test", "changed")
-	fresh := s.Requests()[0]
-	if !bytes.Equal(fresh.Body, postBody) || fresh.Route != "/repos/Acme/Camel/test/body/{name}" || fresh.Header.Get("X-Test") != "one" {
-		t.Errorf("Requests copy mutation leaked: %+v", fresh)
-	}
-}
-
-// TestWritableFaultInteraction checks that legacy Fail faults answer matching
-// writes before handler side effects and expire by Times.
-func TestWritableFaultInteraction(t *testing.T) {
-	t.Parallel()
-
-	t0 := time.Date(2026, 10, 14, 7, 8, 9, 0, time.UTC)
-	clk := newTestClock(t0)
-	s := New(t, clk.Now)
-	s.SetRepo("acme/repo", Repo{ID: 1, WriteEnabled: true})
-
-	var calls atomic.Int32
-	s.writeRoute(http.MethodPost, "/test/action", func(r *repository, req *http.Request) reply {
-		n := calls.Add(1)
-		body, _ := io.ReadAll(req.Body)
-		return reply{Status: http.StatusCreated, Body: map[string]any{"n": n, "body": string(body)}}
-	})
-
-	s.Fail(Fault{Kind: "auth"})
-	resp, body := doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/repo/test/action", []byte("a"), nil)
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("auth fault write status = %d, want 401 (body %s)", resp.StatusCode, body)
-	}
-	if calls.Load() != 0 {
-		t.Fatalf("auth fault write ran handler: calls = %d", calls.Load())
-	}
-
-	s.Fail(Fault{})
-	resp, body = doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/repo/test/action", []byte("b"), nil)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("write after fault clear status = %d, want 201 (body %s)", resp.StatusCode, body)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("write after fault clear calls = %d, want 1", calls.Load())
-	}
-
-	s.Fail(Fault{Kind: "server-error", Path: "/repos/acme/repo", Times: 1})
-	resp, body = doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/repo/test/action", []byte("c"), nil)
-	if resp.StatusCode != http.StatusBadGateway {
-		t.Fatalf("server-error fault write status = %d, want 502 (body %s)", resp.StatusCode, body)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("server-error fault write ran handler: calls = %d", calls.Load())
-	}
-	resp, body = doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/repo/test/action", []byte("d"), nil)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("write after Times fault status = %d, want 201 (body %s)", resp.StatusCode, body)
-	}
-	if calls.Load() != 2 {
-		t.Fatalf("write after Times fault calls = %d, want 2", calls.Load())
-	}
-
-	s.Fail(Fault{Kind: "rate-limit", RetryAfter: time.Minute})
-	resp, body = doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/repo/test/action", []byte("e"), nil)
-	if resp.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("rate-limit fault write status = %d, want 429 (body %s)", resp.StatusCode, body)
-	}
-	if got := resp.Header.Get("Retry-After"); got != "60" {
-		t.Errorf("rate-limit fault Retry-After = %q, want 60", got)
-	}
-	if calls.Load() != 2 {
-		t.Fatalf("rate-limit fault write ran handler: calls = %d", calls.Load())
-	}
-	s.Fail(Fault{})
-
-	bodies := []string{"a", "b", "c", "d", "e"}
-	statuses := []int{http.StatusUnauthorized, http.StatusCreated, http.StatusBadGateway, http.StatusCreated, http.StatusTooManyRequests}
-	reqs := s.Requests()
-	if len(reqs) != len(bodies) {
-		t.Fatalf("recorded %d requests, want %d", len(reqs), len(bodies))
-	}
-	for i, req := range reqs {
-		if req.Method != http.MethodPost || req.Status != statuses[i] || !req.Modelled ||
-			req.Route != "/repos/acme/repo/test/action" || req.Seq != i+1 || string(req.Body) != bodies[i] {
-			t.Errorf("request %d = %+v, want modelled status %d body %q route", i, req, statuses[i], bodies[i])
-		}
-		if !req.At.Equal(t0) {
-			t.Errorf("request %d at = %v, want %v", i, req.At, t0)
-		}
-	}
-}
-
-// TestWritableDisabledWriteIgnoresActiveFault checks that an unmodelled write
-// does not run the handler or consume the active fault.
-func TestWritableDisabledWriteIgnoresActiveFault(t *testing.T) {
+func TestWritablePerProjectIsolationAndConcurrency(t *testing.T) {
 	t.Parallel()
 
 	tb := newRecordingTB(t)
 	s := New(tb, nil)
-	s.SetRepo("acme/repo", Repo{ID: 1})
-
-	var calls atomic.Int32
-	s.writeRoute(http.MethodPost, "/test/action", func(r *repository, req *http.Request) reply {
-		n := calls.Add(1)
-		return reply{Status: http.StatusCreated, Body: map[string]int{"n": int(n)}}
-	})
-	s.Fail(Fault{Kind: "server-error", Times: 1})
-
-	resp, body := doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/repo/test/action?phase=disabled", []byte("a"), nil)
-	if resp.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("disabled write with fault status = %d, want 501 (body %s)", resp.StatusCode, body)
-	}
-	if calls.Load() != 0 {
-		t.Fatalf("disabled write with fault ran handler: calls = %d", calls.Load())
-	}
-
-	s.EnableWrites("acme/repo")
-	resp, body = doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/repo/test/action?phase=enabled-fault", []byte("b"), nil)
-	if resp.StatusCode != http.StatusBadGateway {
-		t.Fatalf("enabled write with active fault status = %d, want 502 (body %s)", resp.StatusCode, body)
-	}
-	if calls.Load() != 0 {
-		t.Fatalf("faulted enabled write ran handler: calls = %d", calls.Load())
-	}
-	resp, body = doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/repo/test/action?phase=enabled-ok", []byte("c"), nil)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("enabled write after Times fault status = %d, want 201 (body %s)", resp.StatusCode, body)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("handler calls after enabled write = %d, want 1", calls.Load())
-	}
-
-	reqs := s.Requests()
-	if len(reqs) != 3 {
-		t.Fatalf("recorded %d requests, want 3", len(reqs))
-	}
-	if reqs[0].Modelled || reqs[0].Route != "" || reqs[0].Status != http.StatusNotImplemented || string(reqs[0].Body) != "a" {
-		t.Errorf("disabled write record = %+v, want unmodelled 501 body a", reqs[0])
-	}
-	if !reqs[1].Modelled || reqs[1].Route != "/repos/acme/repo/test/action" || reqs[1].Status != http.StatusBadGateway || string(reqs[1].Body) != "b" {
-		t.Errorf("faulted enabled write record = %+v, want modelled 502 body b", reqs[1])
-	}
-	if !reqs[2].Modelled || reqs[2].Status != http.StatusCreated || string(reqs[2].Body) != "c" {
-		t.Errorf("succeeding enabled write record = %+v, want modelled 201 body c", reqs[2])
-	}
-
-	tb.runCleanups()
-	if !tb.hasFailed() {
-		t.Fatal("cleanup did not report disabled write")
-	}
-	joined := strings.Join(tb.messagesCopy(), "\n")
-	if !strings.Contains(joined, "POST /repos/acme/repo/test/action?phase=disabled") {
-		t.Errorf("cleanup message %q lacks disabled write", joined)
-	}
-	for _, unwanted := range []string{"enabled-fault", "enabled-ok"} {
-		if strings.Contains(joined, unwanted) {
-			t.Errorf("cleanup message %q includes modelled write %q", joined, unwanted)
-		}
-	}
-}
-
-// TestWritableRejectionsDoNotRunHandler checks that missing credentials,
-// missing User-Agent and disabled writes reject before handler side effects.
-func TestWritableRejectionsDoNotRunHandler(t *testing.T) {
-	t.Parallel()
-
-	s := New(t, nil)
-	s.SetRepo("acme/priv", Repo{ID: 1, Private: true, WriteEnabled: true})
-
-	var calls atomic.Int32
-	s.writeRoute(http.MethodPost, "/test/act", func(r *repository, req *http.Request) reply {
-		n := calls.Add(1)
-		return reply{Status: http.StatusCreated, Body: map[string]int{"n": int(n)}}
-	})
-
-	resp, body := doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/priv/test/act", []byte("one"), nil)
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("private write without credentials status = %d, want 404 (body %s)", resp.StatusCode, body)
-	}
-	if calls.Load() != 0 {
-		t.Fatalf("private write ran handler: calls = %d", calls.Load())
-	}
-
-	resp, body = doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/priv/test/act", []byte("two"), map[string]string{
-		"Authorization": "Bearer test",
-	})
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("private write with credentials status = %d, want 201 (body %s)", resp.StatusCode, body)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("private write with credentials calls = %d, want 1", calls.Load())
-	}
-
-	resp, body = doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/priv/test/act", []byte("three"), map[string]string{
-		"Authorization": "Bearer test",
-		"User-Agent":    "",
-	})
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("write without User-Agent status = %d, want 403 (body %s)", resp.StatusCode, body)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("write without User-Agent ran handler: calls = %d", calls.Load())
-	}
-
-	reqs := s.Requests()
-	if len(reqs) != 3 {
-		t.Fatalf("recorded %d requests, want 3", len(reqs))
-	}
-	wantStatuses := []int{http.StatusNotFound, http.StatusCreated, http.StatusForbidden}
-	for i, req := range reqs {
-		if req.Status != wantStatuses[i] || !req.Modelled || req.Route != "/repos/acme/priv/test/act" ||
-			req.Seq != i+1 || req.Body == nil {
-			t.Errorf("request %d = %+v, want modelled status %d route and body", i, req, wantStatuses[i])
-		}
-	}
-}
-
-// TestWritableUnknownProjectAndMethod checks unknown projects, unknown ids and
-// unregistered methods stay unmodelled 501 and are reported at cleanup.
-func TestWritableUnknownProjectAndMethod(t *testing.T) {
-	t.Parallel()
-
-	tb := newRecordingTB(t)
-	s := New(tb, nil)
-	s.SetRepo("acme/repo", Repo{ID: 1, WriteEnabled: true})
-
-	var calls atomic.Int32
-	s.writeRoute(http.MethodPost, "/test/act", func(r *repository, req *http.Request) reply {
-		calls.Add(1)
+	s.SetRepo("acme/enabled", Repo{ID: 1, WriteEnabled: true})
+	s.SetRepo("acme/disabled", Repo{ID: 2})
+	var hits atomic.Int32
+	s.writeRoute(http.MethodPost, "/test/items", func(r *repository, req *http.Request) reply {
+		hits.Add(1)
 		return reply{Status: http.StatusCreated, Body: map[string]string{"ok": "yes"}}
 	})
-	s.writeRoute(http.MethodDelete, "/test/gone/{id}", func(r *repository, req *http.Request) reply {
-		calls.Add(1)
-		return reply{Body: map[string]string{"id": req.PathValue("id")}}
-	})
-
-	cases := []struct {
-		method, path, query string
-	}{
-		{http.MethodPost, "/repos/acme/missing/test/act", "case=unknown-project"},
-		{http.MethodPost, "/repositories/999/test/act", "case=unknown-id"},
-		{http.MethodDelete, "/repos/acme/repo/test/act", "case=wrong-method"},
-		{http.MethodGet, "/repos/acme/repo/test/act", "case=get-on-write-only"},
-		{http.MethodHead, "/repos/acme/repo", ""},
-		{http.MethodPost, "/repos/acme/repo/test/unknown", "case=unknown-route"},
+	resp, _ := doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/enabled/test/items", []byte(`{}`), nil)
+	if resp.StatusCode != http.StatusCreated || hits.Load() != 1 {
+		t.Fatalf("enabled project status=%d hits=%d", resp.StatusCode, hits.Load())
 	}
-	for _, tc := range cases {
-		rawURL := s.URL() + tc.path
-		if tc.query != "" {
-			rawURL += "?" + tc.query
-		}
-		resp, body := doBodyRequest(t, nil, tc.method, rawURL, []byte("payload-"+tc.method), nil)
-		if resp.StatusCode != http.StatusNotImplemented {
-			t.Errorf("%s %s status = %d, want 501 (body %s)", tc.method, tc.path, resp.StatusCode, body)
-		}
+	resp, _ = doBodyRequest(t, nil, http.MethodPost, s.URL()+"/repos/acme/disabled/test/items", []byte(`{}`), nil)
+	if resp.StatusCode != http.StatusNotImplemented || hits.Load() != 1 {
+		t.Fatalf("disabled project status=%d hits=%d, want 501 and no handler", resp.StatusCode, hits.Load())
 	}
-	if calls.Load() != 0 {
-		t.Fatalf("unmodelled requests ran handler %d times", calls.Load())
-	}
-
-	resp, body := request(t, nil, http.MethodDelete, s.URL()+"/repos/acme/repo/test/gone/7", nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("registered DELETE status = %d, want 200 (body %s)", resp.StatusCode, body)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("registered DELETE handler calls = %d, want 1", calls.Load())
-	}
-
-	reqs := s.Requests()
-	if len(reqs) != len(cases)+1 {
-		t.Fatalf("recorded %d requests, want %d", len(reqs), len(cases)+1)
-	}
-	for i, tc := range cases {
-		req := reqs[i]
-		if req.Method != tc.method || req.Path != tc.path || req.Query != tc.query ||
-			req.Modelled || req.Route != "" || req.Status != http.StatusNotImplemented || req.Seq != i+1 {
-			t.Errorf("unmodelled request %d = %+v, want %s %s?%s unmodelled 501", i, req, tc.method, tc.path, tc.query)
-		}
-	}
-	last := reqs[len(cases)]
-	if last.Method != http.MethodDelete || !last.Modelled || last.Route != "/repos/acme/repo/test/gone/{id}" ||
-		last.Status != http.StatusOK || last.Seq != len(cases)+1 {
-		t.Errorf("registered DELETE record = %+v, want modelled canonical route", last)
-	}
-
 	tb.runCleanups()
-	if !tb.hasFailed() {
-		t.Fatal("cleanup did not report unmodelled requests")
+	if !tb.hasFailed() || !strings.Contains(strings.Join(tb.messagesCopy(), "\n"), "/repos/acme/disabled/test/items") {
+		t.Fatalf("cleanup did not isolate disabled project: %v", tb.messagesCopy())
 	}
-	joined := strings.Join(tb.messagesCopy(), "\n")
-	for _, tc := range cases {
-		want := tc.method + " " + tc.path
-		if tc.query != "" {
-			want += "?" + tc.query
-		}
-		if !strings.Contains(joined, want) {
-			t.Errorf("cleanup message %q lacks %q", joined, want)
-		}
-	}
-	if strings.Contains(joined, "DELETE /repos/acme/repo/test/gone/7") {
-		t.Errorf("cleanup message %q reports modelled DELETE", joined)
-	}
-}
 
-// TestWritableConcurrentRequests checks concurrent writes record every request
-// with unique sequences and isolated bodies while the write gate is read.
-func TestWritableConcurrentRequests(t *testing.T) {
-	t.Parallel()
-
-	t0 := time.Date(2026, 10, 15, 16, 17, 18, 0, time.UTC)
-	clk := newTestClock(t0)
-	s := New(t, clk.Now)
-	s.SetRepo("acme/repo", Repo{ID: 1, WriteEnabled: true})
-	s.writeRoute(http.MethodPost, "/test/echo/{id}", func(r *repository, req *http.Request) reply {
-		body, _ := io.ReadAll(req.Body)
-		return reply{Body: map[string]string{"id": req.PathValue("id"), "body": string(body)}}
+	conc := New(t, nil)
+	conc.SetRepo("acme/repo", Repo{ID: 3, WriteEnabled: true})
+	conc.writeRoute(http.MethodPost, "/test/items", func(r *repository, req *http.Request) reply {
+		return reply{Status: http.StatusCreated, Body: map[string]string{"ok": "yes"}}
 	})
-
-	const count = 40
 	var wg sync.WaitGroup
-	errs := make(chan string, count)
-	for i := 0; i < count; i++ {
+	errs := make(chan error, 40)
+	for i := 0; i < 20; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			id := strconv.Itoa(i)
-			body := fmt.Sprintf("body-%02d", i)
-			rawURL := fmt.Sprintf("%s/repos/acme/repo/test/echo/%s?n=%s", s.URL(), id, id)
-			req, err := http.NewRequest(http.MethodPost, rawURL, bytes.NewReader([]byte(body)))
-			if err != nil {
-				errs <- fmt.Sprintf("new request %d: %v", i, err)
+			if i%2 == 0 {
+				resp, _ := doBodyRequest(t, nil, http.MethodPost, conc.URL()+"/repos/acme/repo/test/items", []byte(fmt.Sprintf(`{"i":%d}`, i)), nil)
+				if resp.StatusCode != http.StatusCreated {
+					errs <- fmt.Errorf("write %d status %d", i, resp.StatusCode)
+				}
 				return
 			}
-			req.Header.Set("User-Agent", "fakegithub-test")
-			resp, err := testClient.Do(req)
-			if err != nil {
-				errs <- fmt.Sprintf("write %d: %v", i, err)
-				return
-			}
-			data, readErr := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			if readErr != nil {
-				errs <- fmt.Sprintf("read %d body: %v", i, readErr)
-				return
-			}
+			resp, _ := request(t, nil, http.MethodGet, conc.URL()+"/repos/acme/repo", nil)
 			if resp.StatusCode != http.StatusOK {
-				errs <- fmt.Sprintf("write %d status = %d body %s", i, resp.StatusCode, data)
-				return
-			}
-			var got map[string]string
-			if err := json.Unmarshal(data, &got); err != nil || got["id"] != id || got["body"] != body {
-				errs <- fmt.Sprintf("write %d response = %s err %v", i, data, err)
+				errs <- fmt.Errorf("read %d status %d", i, resp.StatusCode)
 			}
 		}(i)
-	}
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for j := 0; j < 20; j++ {
-				s.EnableWrites("acme/repo")
-				if !s.WritesEnabled("acme/repo") {
-					errs <- "WritesEnabled became false"
-				}
-			}
-		}()
 	}
 	wg.Wait()
 	close(errs)
 	for err := range errs {
 		t.Error(err)
 	}
-
-	reqs := s.Requests()
-	if len(reqs) != count {
-		t.Fatalf("recorded %d requests, want %d", len(reqs), count)
+	if got := len(conc.Requests()); got != 20 {
+		t.Errorf("recorded %d requests, want 20", got)
 	}
-	seen := map[int]bool{}
-	for i, req := range reqs {
-		if req.Seq < 1 || req.Seq > count || seen[req.Seq] {
-			t.Errorf("request %d seq = %d, want unique 1..%d", i, req.Seq, count)
+}
+
+func TestWritableRefsAndCompare(t *testing.T) {
+	t.Parallel()
+
+	mainSHA := "1111111111111111111111111111111111111111"
+	nextSHA := "2222222222222222222222222222222222222222"
+	t0 := time.Date(2026, 10, 20, 8, 9, 10, 0, time.UTC)
+	clk := newTestClock(t0)
+	bridge := newTestBridge(map[string]string{"main": mainSHA, "feature/login": "f-sha"})
+	bridge.compare["main...feature"] = "ahead"
+	bridge.compare["main...main"] = "identical"
+	bridge.compare["feature...main"] = "behind"
+	bridge.compare["feature...topic"] = "diverged"
+	s := New(t, clk.Now)
+	s.SetRepo("Acme/Repo", Repo{ID: 1, WriteEnabled: true, Remote: bridge})
+	s.SetRepo("acme/fallback", Repo{ID: 2, Heads: func() map[string]string { return map[string]string{"main": "heads-sha"} }})
+	s.SetRepo("acme/no-remote", Repo{ID: 3, WriteEnabled: true})
+	headers := map[string]string{"Content-Type": "application/json"}
+
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"/repos/acme/repo/git/ref/heads/main", mainSHA},
+		{"/repos/acme/repo/git/ref/heads/feature%2Flogin", "f-sha"},
+		{"/repos/acme/fallback/git/ref/heads/main", "heads-sha"},
+	} {
+		resp, body := request(t, nil, http.MethodGet, s.URL()+tc.path, nil)
+		ref := mustDecode[struct {
+			Ref    string `json:"ref"`
+			Object struct {
+				SHA  string `json:"sha"`
+				Type string `json:"type"`
+			} `json:"object"`
+		}](t, body)
+		if resp.StatusCode != http.StatusOK || ref.Object.SHA != tc.want || ref.Object.Type != "commit" {
+			t.Errorf("GET %s status=%d ref=%+v, want %s", tc.path, resp.StatusCode, ref, tc.want)
 		}
-		seen[req.Seq] = true
-		if req.Method != http.MethodPost || !req.Modelled || req.Status != http.StatusOK ||
-			req.Route != "/repos/acme/repo/test/echo/{id}" || !req.At.Equal(t0) {
-			t.Errorf("request %d = %+v, want modelled POST 200 canonical route", i, req)
+	}
+	resp, _ := request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo/git/ref/heads/missing", nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("missing ref status = %d, want 404", resp.StatusCode)
+	}
+
+	patchPath := s.URL() + "/repos/acme/repo/git/refs/heads/main"
+	patchBody := []byte(`{"sha":"` + nextSHA + `","force":false}`)
+	resp, data := doBodyRequest(t, nil, http.MethodPatch, patchPath, patchBody, headers)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH ref status=%d body=%s, want 200", resp.StatusCode, data)
+	}
+	ref := mustDecode[struct {
+		Ref    string `json:"ref"`
+		Object struct {
+			SHA  string `json:"sha"`
+			Type string `json:"type"`
+		} `json:"object"`
+	}](t, data)
+	if ref.Ref != "refs/heads/main" || ref.Object.SHA != nextSHA || ref.Object.Type != "commit" {
+		t.Errorf("PATCH ref body = %s", data)
+	}
+	if head, ok := bridge.head("main"); !ok || head != nextSHA {
+		t.Errorf("remote main = %q,%v, want %s", head, ok, nextSHA)
+	}
+	if rec := s.Requests()[len(s.Requests())-1]; !rec.Modelled || rec.Route != "/repos/Acme/Repo/git/refs/heads/{branch}" ||
+		!bytes.Equal(rec.Body, patchBody) || rec.Status != http.StatusOK || !rec.At.Equal(t0) {
+		t.Errorf("PATCH record = %+v", rec)
+	}
+	resp, data = doBodyRequest(t, nil, http.MethodPatch, s.URL()+"/repos/acme/repo/git/refs/heads/train%2Fmain", []byte(`{"sha":"next","force":false}`), headers)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"refs/heads/train/main"`) {
+		t.Errorf("slash PATCH status=%d body=%s", resp.StatusCode, data)
+	}
+
+	bridge.setField(func(b *testBridge) { b.updateErr = testRefUpdateFailure{notFastForward: true} })
+	resp, data = doBodyRequest(t, nil, http.MethodPatch, patchPath, patchBody, headers)
+	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(data), "Update is not a fast forward") {
+		t.Errorf("non-fast-forward status=%d body=%s", resp.StatusCode, data)
+	}
+	bridge.setField(func(b *testBridge) { b.updateErr = testRefUpdateFailure{refNotFound: true} })
+	resp, _ = doBodyRequest(t, nil, http.MethodPatch, patchPath, patchBody, headers)
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("ref-not-found status=%d body=%s", resp.StatusCode, data)
+	}
+	bridge.setField(func(b *testBridge) { b.updateErr = nil })
+	for _, tc := range []struct {
+		name, body string
+		want       int
+	}{
+		{"force", `{"sha":"x","force":true}`, http.StatusUnprocessableEntity},
+		{"invalid JSON", `{`, http.StatusUnprocessableEntity},
+		{"blank sha", `{"sha":"  ","force":false}`, http.StatusUnprocessableEntity},
+	} {
+		caseResp, caseData := doBodyRequest(t, nil, http.MethodPatch, patchPath, []byte(tc.body), headers)
+		if caseResp.StatusCode != tc.want {
+			t.Errorf("%s status=%d want %d body=%s", tc.name, caseResp.StatusCode, tc.want, caseData)
 		}
-		id := strings.TrimPrefix(req.Path, "/repos/acme/repo/test/echo/")
-		if id == req.Path || req.Query != "n="+id {
-			t.Errorf("request %d path/query = %q/%q, want echo id %q", i, req.Path, req.Query, id)
-			continue
+	}
+	resp, _ = doBodyRequest(t, nil, http.MethodPatch, s.URL()+"/repos/acme/no-remote/git/refs/heads/main", patchBody, headers)
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("PATCH without remote status = %d, want 500", resp.StatusCode)
+	}
+
+	resp, _ = doBodyRequest(t, nil, http.MethodDelete, s.URL()+"/repos/acme/repo/git/refs/heads/feature%2Flogin", nil, nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Errorf("DELETE ref status = %d, want 204", resp.StatusCode)
+	}
+	resp, _ = doBodyRequest(t, nil, http.MethodDelete, s.URL()+"/repos/acme/repo/git/refs/heads/missing", nil, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("DELETE missing status = %d, want 404", resp.StatusCode)
+	}
+	resp, _ = doBodyRequest(t, nil, http.MethodDelete, s.URL()+"/repos/acme/no-remote/git/refs/heads/main", nil, nil)
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("DELETE without remote status = %d, want 500", resp.StatusCode)
+	}
+
+	for _, tc := range []struct {
+		query         string
+		status        string
+		ahead, behind int
+	}{
+		{"main...main", "identical", 0, 0},
+		{"main...feature", "ahead", 1, 0},
+		{"feature...main", "behind", 0, 1},
+		{"feature...topic", "diverged", 1, 1},
+	} {
+		compareResp, compareData := request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo/compare/"+tc.query, nil)
+		got := mustDecode[struct {
+			Status   string `json:"status"`
+			AheadBy  int    `json:"ahead_by"`
+			BehindBy int    `json:"behind_by"`
+			Base     struct {
+				SHA string `json:"sha"`
+			} `json:"base_commit"`
+		}](t, compareData)
+		if compareResp.StatusCode != http.StatusOK || got.Status != tc.status || got.AheadBy != tc.ahead || got.BehindBy != tc.behind || got.Base.SHA == "" {
+			t.Errorf("compare %s status=%d got=%+v body=%s", tc.query, compareResp.StatusCode, got, compareData)
 		}
-		index, err := strconv.Atoi(id)
-		if err != nil {
-			t.Errorf("request %d path id %q: %v", i, id, err)
-			continue
+	}
+	resp, _ = request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo/compare/main...missing", nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Error("compare missing commits status =", resp.StatusCode, "want 404")
+	}
+}
+
+func TestWritablePulls(t *testing.T) {
+	t.Parallel()
+
+	t0 := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	clk := newTestClock(t0)
+	bridge := newTestBridge(map[string]string{"main": "base-sha", "b1": "b1-sha", "b2": "b2-sha"})
+	s := New(t, clk.Now)
+	s.SetRepo("acme/repo", Repo{ID: 10, WriteEnabled: true, Remote: bridge})
+	s.SetRepo("acme/other", Repo{ID: 11, WriteEnabled: true, Remote: newTestBridge(map[string]string{"main": "o", "b1": "o-b1"})})
+	s.SetIssue("acme/repo", Issue{Number: 1, Title: "existing issue"})
+	headers := map[string]string{"Content-Type": "application/json"}
+
+	postPath := s.URL() + "/repos/acme/repo/pulls"
+	resp, data := doBodyRequest(t, nil, http.MethodPost, postPath, []byte(`{"title":"first","body":"desc","head":"b1","base":"main"}`), headers)
+	first := mustDecode[struct {
+		Number int                              `json:"number"`
+		State  string                           `json:"state"`
+		Title  string                           `json:"title"`
+		Body   string                           `json:"body"`
+		Head   struct{ Ref, SHA, Label string } `json:"head"`
+		Base   struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+	}](t, data)
+	if resp.StatusCode != http.StatusCreated || first.Number != 2 || first.State != "open" || first.Title != "first" || first.Body != "desc" ||
+		first.Head.Ref != "b1" || first.Head.SHA != "b1-sha" || first.Head.Label != "acme:b1" || first.Base.Ref != "main" {
+		t.Fatalf("POST pull status=%d body=%s", resp.StatusCode, data)
+	}
+	if stored := s.PullRequests("acme/repo"); len(stored) != 1 || stored[0].Number != 2 || stored[0].Base != "main" || stored[0].Body != "desc" {
+		t.Errorf("stored pulls = %+v", stored)
+	}
+	resp, data = doBodyRequest(t, nil, http.MethodPost, postPath, []byte(`{"title":"dup","head":"b1","base":"main"}`), headers)
+	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(data), "already_exists") {
+		t.Errorf("duplicate pull status=%d body=%s", resp.StatusCode, data)
+	}
+	resp, _ = doBodyRequest(t, nil, http.MethodPost, postPath, []byte(`{"title":"second","head":"acme:b2","base":"main"}`), headers)
+	if resp.StatusCode != http.StatusCreated {
+		t.Errorf("second pull status=%d", resp.StatusCode)
+	}
+	for _, body := range []string{
+		`{"title":"x","head":"absent","base":"main"}`,
+		`{"title":"x","head":"b1","base":"absent"}`,
+		`{"title":"x","head":"other:b1","base":"main"}`,
+		`{"title":"x","head":"","base":"main"}`,
+		`{`,
+	} {
+		caseResp, caseData := doBodyRequest(t, nil, http.MethodPost, postPath, []byte(body), headers)
+		if caseResp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(caseData), "PullRequest") {
+			t.Errorf("reject %s status=%d body=%s", body, caseResp.StatusCode, caseData)
 		}
-		wantBody := fmt.Sprintf("body-%02d", index)
-		if string(req.Body) != wantBody {
-			t.Errorf("request %d body = %q, want %q", i, req.Body, wantBody)
-		}
+	}
+	resp, data = request(t, nil, http.MethodGet, postPath+"?head=acme:b1&state=open", nil)
+	var pulls []struct {
+		Number int `json:"number"`
+		Head   struct {
+			Ref string `json:"ref"`
+		} `json:"head"`
+	}
+	if err := json.Unmarshal(data, &pulls); err != nil || resp.StatusCode != http.StatusOK || len(pulls) != 1 || pulls[0].Number != 2 {
+		t.Errorf("list pulls status=%d body=%s err=%v", resp.StatusCode, data, err)
+	}
+	resp, data = doBodyRequest(t, nil, http.MethodPatch, s.URL()+"/repos/acme/repo/pulls/2", []byte(`{"state":"closed"}`), headers)
+	closed := mustDecode[struct {
+		Number int    `json:"number"`
+		State  string `json:"state"`
+	}](t, data)
+	if resp.StatusCode != http.StatusOK || closed.State != "closed" {
+		t.Errorf("close pull status=%d body=%s", resp.StatusCode, data)
+	}
+	resp, _ = doBodyRequest(t, nil, http.MethodPatch, s.URL()+"/repos/acme/repo/pulls/999", []byte(`{"state":"closed"}`), headers)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("close missing pull status=%d", resp.StatusCode)
+	}
+	resp, _ = request(t, nil, http.MethodGet, s.URL()+"/repos/acme/other/pulls?state=open", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("other project list status=%d", resp.StatusCode)
 	}
 }

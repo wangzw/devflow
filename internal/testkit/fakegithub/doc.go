@@ -51,10 +51,11 @@
 //	| POST /repos/{owner}/{repo}/actions/runs/{run_id}/cancel | cancel in-progress jobs and the run; 409 when completed |
 //
 // Paths with slash-containing branch names are accepted on ref, compare and
-// branch routes. Reads support deterministic ETag with If-None-Match 304, and
-// list responses support Link first/prev/next/last pagination plus
-// Server.SetAbnormalPaginationAfter and Repo.AbnormalPaginationAfter for
-// intentionally abnormal pagination.
+// branch routes. Reads support deterministic ETag with If-None-Match 304; job
+// log redirects include the log text in their ETag so conditional requests
+// follow SetJobLog changes. List responses support Link first/prev/next/last
+// pagination with prev clamped to the last page, plus Server.AbnormalPaginationAfter
+// for intentionally abnormal pagination.
 //
 // # Scripted state and setters
 //
@@ -67,10 +68,12 @@
 // CompleteCheck script CheckRun values; SetCommitStatuses scripts Status
 // values. SetWorkflowRuns, SetJobs, SetJobLog, SetInProgressJobs and SetRunners
 // script Actions runs, jobs, logs, synthetic in-progress work and runners.
-// SetProtection, SetRuleset, SetPushRestriction and SetRequiredCheckFailure
-// script branch protection, ruleset checks, push restriction 422 ProtectedBranch
-// responses and message-only required-check 422 responses. SetPullRequest and
-// SetRun remain available for legacy fixtures.
+// SetProtection, SetRuleset and SetPushRestriction script branch protection,
+// ruleset checks and push restriction 422 ProtectedBranch responses. Ref
+// updates also answer message-only 422 required-check responses derived from
+// the branch protection and ruleset required checks and the CheckRun or Status
+// entries scripted for the pushed SHA (push restrictions take precedence).
+// SetPullRequest and SetRun remain available for legacy fixtures.
 //
 // Writable ref paths use RemoteBridge for RemoteHead, UpdateRemoteRef and
 // DeleteRemoteRef. Compare uses RemoteComparer when the bridge implements it.

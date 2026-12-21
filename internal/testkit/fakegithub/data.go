@@ -26,10 +26,6 @@ type Repo struct {
 	// Remote backs ref endpoints; nil makes them report missing or
 	// unconfigured refs.
 	Remote RemoteBridge
-	// AbnormalPaginationAfter keeps emitting a next link from this page onward
-	// for list endpoints of this repository; zero disables it. It overrides a
-	// positive Server.AbnormalPaginationAfter when set.
-	AbnormalPaginationAfter int
 }
 
 // Issue describes an issue in a repository.
@@ -251,19 +247,17 @@ type comment struct {
 }
 
 type repository struct {
-	id                      int64
-	name                    string
-	defaultBranch           string
-	private                 bool
-	heads                   func() map[string]string
-	writeEnabled            bool
-	remote                  RemoteBridge
-	abnormalPaginationAfter int
+	id            int64
+	name          string
+	defaultBranch string
+	private       bool
+	heads         func() map[string]string
+	writeEnabled  bool
+	remote        RemoteBridge
 
-	pushRestrictions          map[string]string
-	protection                map[string][]RequiredCheck
-	rulesets                  map[string][]RequiredCheck
-	pushRequiredCheckFailures map[string]string
+	pushRestrictions map[string]string
+	protection       map[string][]RequiredCheck
+	rulesets         map[string][]RequiredCheck
 
 	issues         map[int]Issue
 	closedEvents   map[int][]time.Time
@@ -345,7 +339,6 @@ func (s *Server) SetRepo(project string, r Repo) {
 		repo.heads = r.Heads
 		repo.writeEnabled = r.WriteEnabled
 		repo.remote = r.Remote
-		repo.abnormalPaginationAfter = r.AbnormalPaginationAfter
 		repo.initActionState()
 		return
 	}
@@ -365,28 +358,26 @@ func (s *Server) SetRepo(project string, r Repo) {
 	delete(s.redirects, key)
 	s.byName[key] = id
 	s.repos[id] = &repository{
-		id:                        id,
-		name:                      project,
-		defaultBranch:             defaultBranch,
-		private:                   r.Private,
-		heads:                     r.Heads,
-		writeEnabled:              r.WriteEnabled,
-		remote:                    r.Remote,
-		abnormalPaginationAfter:   r.AbnormalPaginationAfter,
-		pushRestrictions:          map[string]string{},
-		protection:                map[string][]RequiredCheck{},
-		rulesets:                  map[string][]RequiredCheck{},
-		pushRequiredCheckFailures: map[string]string{},
-		issues:                    map[int]Issue{},
-		closedEvents:              map[int][]time.Time{},
-		comments:                  map[int][]comment{},
-		pulls:                     map[int]PullRequest{},
-		runs:                      map[int64]WorkflowRun{},
-		runAttempts:               map[int64]map[int]WorkflowRun{},
-		jobs:                      map[int64][]Job{},
-		jobLogs:                   map[int64]string{},
-		checks:                    map[string][]CheckRun{},
-		statuses:                  map[string][]Status{},
+		id:               id,
+		name:             project,
+		defaultBranch:    defaultBranch,
+		private:          r.Private,
+		heads:            r.Heads,
+		writeEnabled:     r.WriteEnabled,
+		remote:           r.Remote,
+		pushRestrictions: map[string]string{},
+		protection:       map[string][]RequiredCheck{},
+		rulesets:         map[string][]RequiredCheck{},
+		issues:           map[int]Issue{},
+		closedEvents:     map[int][]time.Time{},
+		comments:         map[int][]comment{},
+		pulls:            map[int]PullRequest{},
+		runs:             map[int64]WorkflowRun{},
+		runAttempts:      map[int64]map[int]WorkflowRun{},
+		jobs:             map[int64][]Job{},
+		jobLogs:          map[int64]string{},
+		checks:           map[string][]CheckRun{},
+		statuses:         map[string][]Status{},
 	}
 }
 

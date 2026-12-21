@@ -1,6 +1,7 @@
 package fakegithub
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 )
@@ -51,31 +52,6 @@ func (s *Server) SetRuleset(project, branch string, checks ...RequiredCheck) {
 // restricted ref update answers 422 with a ProtectedBranch marker naming rule.
 func (s *Server) SetPushRestriction(project, branch, rule string) {
 	s.setPushRestriction(project, branch, rule)
-}
-
-// SetRequiredCheckFailure makes ref updates for branch in project fail with a
-// message-only 422 carrying message, matching GitHub required status check
-// protection rejections such as `Required status check "<name>" is failing.`,
-// `Required status check "<name>" is expected.`, `Required status check
-// "<name>" is queued.` and `Required status checks must pass` (baseline
-// 0912e662). An empty message clears the failure; push restrictions take
-// precedence when both are set.
-func (s *Server) SetRequiredCheckFailure(project, branch, message string) {
-	s.repoMu.Lock()
-	defer s.repoMu.Unlock()
-
-	repo := s.repoForSet(project, "SetRequiredCheckFailure")
-	if repo == nil {
-		return
-	}
-	if message == "" {
-		delete(repo.pushRequiredCheckFailures, branch)
-		return
-	}
-	if repo.pushRequiredCheckFailures == nil {
-		repo.pushRequiredCheckFailures = map[string]string{}
-	}
-	repo.pushRequiredCheckFailures[branch] = message
 }
 
 func cloneRequiredChecks(in []RequiredCheck) []RequiredCheck {
@@ -163,4 +139,108 @@ func readBranchRules(r *repository, req *http.Request) reply {
 
 func requiredCheckFailureReply(message string) reply {
 	return reply{Status: http.StatusUnprocessableEntity, Body: messageBody{Message: message}}
+}
+
+func (r *repository) requiredChecksFor(branch string) []RequiredCheck {
+	var out []RequiredCheck
+	seen := map[RequiredCheck]bool{}
+	add := func(checks []RequiredCheck) {
+		for _, check := range checks {
+			if seen[check] {
+				continue
+			}
+			seen[check] = true
+			out = append(out, check)
+		}
+	}
+	add(r.protection[branch])
+	add(r.rulesets[branch])
+	return out
+}
+
+// requiredCheckFailureFor reports the message-only 422 GitHub returns when a
+// ref update target SHA does not satisfy the required checks of protection and
+// rulesets for branch. Push restrictions take precedence.
+func (r *repository) requiredCheckFailureFor(branch, sha string) string {
+	required := r.requiredChecksFor(branch)
+	if len(required) == 0 {
+		return ""
+	}
+	var failing, queued, expected []string
+	for _, check := range required {
+		switch requiredCheckOutcome(check, r.checks[sha], r.statuses[sha]) {
+		case "failing":
+			failing = append(failing, check.Context)
+		case "queued":
+			queued = append(queued, check.Context)
+		case "expected":
+			expected = append(expected, check.Context)
+		}
+	}
+	unmet := len(failing) + len(queued) + len(expected)
+	if unmet == 0 {
+		return ""
+	}
+	if unmet > 1 {
+		return "Required status checks must pass"
+	}
+	switch {
+	case len(failing) > 0:
+		return fmt.Sprintf("Required status check %q is failing.", failing[0])
+	case len(queued) > 0:
+		return fmt.Sprintf("Required status check %q is queued.", queued[0])
+	default:
+		return fmt.Sprintf("Required status check %q is expected.", expected[0])
+	}
+}
+
+func requiredCheckOutcome(required RequiredCheck, runs []CheckRun, statuses []Status) string {
+	var latest *CheckRun
+	for i := range runs {
+		run := runs[i]
+		if run.Name != required.Context {
+			continue
+		}
+		if required.AppID > 0 && run.AppID != required.AppID {
+			continue
+		}
+		if latest == nil || run.StartedAt.After(latest.StartedAt) ||
+			(run.StartedAt.Equal(latest.StartedAt) && run.ID > latest.ID) {
+			copied := run
+			latest = &copied
+		}
+	}
+	if latest != nil {
+		if latest.Status == "completed" {
+			if latest.Conclusion == "success" {
+				return "pass"
+			}
+			return "failing"
+		}
+		return "queued"
+	}
+	if required.AppID <= 0 {
+		var latestStatus *Status
+		for i := range statuses {
+			status := statuses[i]
+			if status.Context != required.Context {
+				continue
+			}
+			if latestStatus == nil || status.CreatedAt.After(latestStatus.CreatedAt) {
+				copied := status
+				latestStatus = &copied
+			}
+		}
+		if latestStatus != nil {
+			switch latestStatus.State {
+			case "success":
+				return "pass"
+			case "failure", "error":
+				return "failing"
+			default:
+				return "queued"
+			}
+		}
+	}
+	return "expected"
 }
