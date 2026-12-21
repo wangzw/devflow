@@ -23,10 +23,14 @@ import (
 	speedhttp "github.com/vislake/speed/pkg/http"
 	speedlog "github.com/vislake/speed/pkg/log"
 	speedmcp "github.com/vislake/speed/pkg/mcp"
+	"github.com/vislake/speed/pkg/observability/otel"
+	"github.com/vislake/speed/pkg/observability/otlp"
+	"github.com/vislake/speed/pkg/observability/stdout"
 	speedops "github.com/vislake/speed/pkg/ops"
 	"github.com/vislake/speed/pkg/webui"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/problem"
 )
 
@@ -53,7 +57,30 @@ func speedConfigDocument(c Config, paths dataPaths, modules []core.Module) ([]by
 	for section, value := range runtimeDataSections(c, paths) {
 		document[section] = value
 	}
+	if section, ok := c.observabilityRuntimeSection(); ok {
+		document["observability"] = section
+	}
 	return json.Marshal(document)
+}
+
+func metricsModuleEnabled(c Config) bool {
+	return c.Observe.Enabled && c.Observe.Metrics
+}
+
+func observabilitySpeedModules(c Config) []core.Module {
+	names := c.observabilityModules()
+	modules := make([]core.Module, 0, len(names))
+	for _, name := range names {
+		switch name {
+		case otel.ModuleName:
+			modules = append(modules, otel.Module())
+		case otlp.ModuleName:
+			modules = append(modules, otlp.Module())
+		case stdout.ModuleName:
+			modules = append(modules, stdout.Module())
+		}
+	}
+	return modules
 }
 
 // runtimeDataSections builds the configuration sections the log and database
@@ -117,6 +144,12 @@ func startRegistry(
 	reg.Register(guardModulePanics(speedmcp.Module()))
 	reg.Register(guardModulePanics(speedops.Module()))
 	reg.Register(guardModulePanics(webModule(webuiPresent)))
+	for _, module := range observabilitySpeedModules(c) {
+		reg.Register(guardModulePanics(module))
+	}
+	if metricsModuleEnabled(c) {
+		reg.Register(guardModulePanics(metrics.Module()))
+	}
 	for _, module := range modules {
 		reg.Register(guardModulePanics(module))
 	}
