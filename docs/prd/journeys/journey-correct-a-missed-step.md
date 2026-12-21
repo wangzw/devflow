@@ -15,7 +15,7 @@ architect-a 开了 issue #51 忘记登记，用户自己开了 #52；engineer-1 
 3. architect-a 问用户 #52 要不要做，用户说暂时不做，architect-a 说明原因。
 4. architect-a 和 engineer-1 都收到单元 12 次序不对的异常。engineer-1 补登开工，写明在送审之前，单元 12 仍是“Submitted”，异常消失。
 5. engineer-1 收到单元 11 的 issue 一直没有关的异常，关闭 issue，异常消失。
-6. 用户在 Dashboard 上看到 Needs you 里的异常清单为空，在 Decisions 里看到 #52 暂时不做的原因。
+6. 用户在 Dashboard 上看到 Agent anomalies 区块里的异常清单为空，在 Decisions 里看到 #52 暂时不做的原因。
 
 ## 结果
 

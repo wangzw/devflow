@@ -165,7 +165,7 @@
 
 服务读不到外部系统期间，Dashboard 必须显示这条异常。
 
-- **验收**：GitHub 登录失效，没有任何会话在运行，用户在 Dashboard 的 Needs you 里看到。
+- **验收**：GitHub 登录失效，没有任何会话在运行，用户在 Dashboard 的 Agent anomalies 区块里看到这条异常，并标明由会话处理。
 - **状态**：已实现
 - **端到端测试**：未实现
 
