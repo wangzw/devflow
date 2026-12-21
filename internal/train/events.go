@@ -222,6 +222,27 @@ func (s *Service) eventsReadProblem(ctx context.Context, action string, err erro
 	return newStoreProblem(s, action, err)
 }
 
+// pageBudget tracks the serialized bytes of events on one page, charging a
+// separator byte between events while always admitting the first event.
+type pageBudget struct {
+	limit int
+	used  int
+	count int
+}
+
+func (b *pageBudget) tryAppend(size int) bool {
+	cost := size
+	if b.count > 0 {
+		cost++
+		if b.used+cost > b.limit {
+			return false
+		}
+	}
+	b.used += cost
+	b.count++
+	return true
+}
+
 func (s *Service) eventsPage(ctx context.Context, db *gorm.DB, target string, params eventsParams) (EventsResponse, *problem.Error) {
 	empty := EventsResponse{Events: []Event{}, NextCursor: params.since, HasMore: false}
 	var fetched []Event
@@ -241,7 +262,7 @@ func (s *Service) eventsPage(ctx context.Context, db *gorm.DB, target string, pa
 	}
 
 	returned := make([]Event, 0, len(fetched))
-	used := 0
+	budget := pageBudget{limit: eventsPageBudget}
 	for _, event := range fetched {
 		if len(returned) >= params.limit {
 			break
@@ -250,15 +271,10 @@ func (s *Service) eventsPage(ctx context.Context, db *gorm.DB, target string, pa
 		if err != nil {
 			return empty, newStoreProblem(s, "encoding event", err)
 		}
-		cost := len(raw)
-		if len(returned) > 0 {
-			cost++
-		}
-		if len(returned) > 0 && used+cost > eventsPageBudget {
+		if !budget.tryAppend(len(raw)) {
 			break
 		}
 		returned = append(returned, event)
-		used += cost
 	}
 	next := params.since
 	if len(returned) > 0 {

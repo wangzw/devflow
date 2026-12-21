@@ -520,6 +520,64 @@ func TestEventsPageByteBudget(t *testing.T) {
 	}
 }
 
+func TestPageBudget(t *testing.T) {
+	t.Run("first event allowed over budget", func(t *testing.T) {
+		budget := pageBudget{limit: 8}
+		if !budget.tryAppend(10) {
+			t.Fatal("first oversized event was rejected")
+		}
+		if budget.used != 10 || budget.count != 1 {
+			t.Errorf("used=%d count=%d, want 10 1", budget.used, budget.count)
+		}
+		if budget.tryAppend(1) {
+			t.Fatal("event after oversized first event was admitted")
+		}
+		if budget.used != 10 || budget.count != 1 {
+			t.Errorf("rejected append changed used=%d count=%d, want 10 1", budget.used, budget.count)
+		}
+	})
+
+	t.Run("separator accounting at boundary", func(t *testing.T) {
+		budget := pageBudget{limit: 10}
+		if !budget.tryAppend(5) {
+			t.Fatal("first event rejected")
+		}
+		if budget.tryAppend(5) {
+			t.Fatal("5+1+5 exceeded budget but was admitted")
+		}
+		if !budget.tryAppend(4) {
+			t.Fatal("5+1+4 fits budget but was rejected")
+		}
+		if budget.used != 10 || budget.count != 2 {
+			t.Errorf("used=%d count=%d, want 10 2", budget.used, budget.count)
+		}
+		if budget.tryAppend(0) {
+			t.Fatal("separator-only append over budget was admitted")
+		}
+	})
+
+	t.Run("cumulative separators", func(t *testing.T) {
+		budget := pageBudget{limit: 10}
+		for i := 0; i < 3; i++ {
+			if !budget.tryAppend(2) {
+				t.Fatalf("event %d rejected", i+1)
+			}
+		}
+		if budget.used != 8 {
+			t.Fatalf("used=%d, want 8", budget.used)
+		}
+		if budget.tryAppend(2) {
+			t.Fatal("event exceeding cumulative budget was admitted")
+		}
+		if !budget.tryAppend(1) {
+			t.Fatal("event fitting cumulative budget was rejected")
+		}
+		if budget.used != 10 || budget.count != 4 {
+			t.Errorf("used=%d count=%d, want 10 4", budget.used, budget.count)
+		}
+	})
+}
+
 // TestEventsParameterValidation checks that invalid wait, limit, until and
 // since values are rejected with invalid-request.
 func TestEventsParameterValidation(t *testing.T) {
