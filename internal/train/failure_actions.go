@@ -130,23 +130,41 @@ func failedRunsForSegment(st *store, db *gorm.DB, repo string, segmentID int64) 
 	return result, nil
 }
 
-func failureActionProblem(s *Service, action string, err error) *apperr.Error {
+func problemErrorFrom(err error) *apperr.Error {
 	var perr *apperr.Error
 	if errors.As(err, &perr) && perr != nil {
+		return perr
+	}
+	return nil
+}
+
+func actorStoppedProblem(s *Service, err error) *apperr.Error {
+	if !errors.Is(err, errActorStopped) {
+		return nil
+	}
+	return newInternalProblem(s, err)
+}
+
+func operationProblemFromError(s *Service, action string, err error) *apperr.Error {
+	if perr := problemErrorFrom(err); perr != nil {
 		return perr
 	}
 	if isContextError(err) {
 		return contextProblem(s, err)
 	}
-	if errors.Is(err, errActorStopped) {
-		return newInternalProblem(s, err)
+	if perr := actorStoppedProblem(s, err); perr != nil {
+		return perr
 	}
 	return newStoreProblem(s, action, err)
 }
 
+func failureActionProblem(s *Service, action string, err error) *apperr.Error {
+	return operationProblemFromError(s, action, err)
+}
+
 func failureActionActorProblem(s *Service, err error) *apperr.Error {
-	if errors.Is(err, errActorStopped) {
-		return newInternalProblem(s, err)
+	if perr := actorStoppedProblem(s, err); perr != nil {
+		return perr
 	}
 	return newStoreProblem(s, "resolving target actor", err)
 }

@@ -331,12 +331,11 @@ func syncTargetProblem(s *Service, ctx context.Context, err error) error {
 	if errors.Is(err, errServiceStopping) {
 		return baseServerProblem()
 	}
-	var perr *apperr.Error
-	if errors.As(err, &perr) && perr != nil {
+	if perr := problemErrorFrom(err); perr != nil {
 		return perr
 	}
-	if errors.Is(err, errActorStopped) {
-		return newInternalProblem(s, err)
+	if perr := actorStoppedProblem(s, err); perr != nil {
+		return perr
 	}
 	var ghErr *github.Error
 	if errors.As(err, &ghErr) && ghErr != nil {

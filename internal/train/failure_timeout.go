@@ -2,7 +2,6 @@ package train
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"gorm.io/gorm"
@@ -104,15 +103,5 @@ func stageFailureTimeout(ctx context.Context, s *Service, _ failureArbiterRuntim
 }
 
 func failureTimeoutProblem(s *Service, err error) *apperr.Error {
-	var perr *apperr.Error
-	if errors.As(err, &perr) && perr != nil {
-		return perr
-	}
-	if isContextError(err) {
-		return contextProblem(s, err)
-	}
-	if errors.Is(err, errActorStopped) {
-		return newInternalProblem(s, err)
-	}
-	return newStoreProblem(s, "voiding timed out segment", err)
+	return operationProblemFromError(s, "voiding timed out segment", err)
 }

@@ -1734,3 +1734,82 @@ func TestCancelContextEndedReturnsBase500(t *testing.T) {
 		})
 	}
 }
+
+// TestCancelProblemFromErrorMapping checks Cancel error mapping and logging preserve the base cancel contract.
+func TestCancelProblemFromErrorMapping(t *testing.T) {
+	t.Run("problem passthrough", func(t *testing.T) {
+		capture := &runtimeErrorsTestHandler{}
+		svc := &Service{logger: slog.New(capture)}
+		original := newConflictProblem("conflict title", "conflict detail", nil)
+		cases := map[string]error{
+			"direct":  original,
+			"wrapped": errors.Join(errors.New("outer"), original),
+		}
+		for name, err := range cases {
+			t.Run(name, func(t *testing.T) {
+				got := cancelProblemFromError(svc, err)
+				if got != original {
+					t.Errorf("cancelProblemFromError() = %+v, want original problem %+v", got, original)
+				}
+				if records := capture.snapshot(); len(records) != 0 {
+					t.Errorf("logged %+v, want no log for problem passthrough", records)
+				}
+			})
+		}
+	})
+
+	t.Run("context", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			err       error
+			wantLevel slog.Level
+			wantMsg   string
+		}{
+			{name: "canceled", err: context.Canceled, wantLevel: slog.LevelInfo, wantMsg: "train request canceled by caller"},
+			{name: "deadline exceeded", err: context.DeadlineExceeded, wantLevel: slog.LevelError, wantMsg: "train request context ended"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				capture := &runtimeErrorsTestHandler{}
+				svc := &Service{logger: slog.New(capture)}
+				got := cancelProblemFromError(svc, tc.err)
+				runtimeErrorsTestRequireBaseProblem(t, got)
+				records := capture.snapshot()
+				if len(records) != 1 || records[0].level != tc.wantLevel || records[0].msg != tc.wantMsg ||
+					!runtimeErrorsTestErrorAttr(records[0].attrs, tc.err) {
+					t.Errorf("context log = %+v, want %s %q", records, tc.wantLevel, tc.wantMsg)
+				}
+				if len(records) == 1 {
+					if _, ok := records[0].attrs["action"]; ok {
+						t.Errorf("context log has action attribute: %+v", records[0])
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("actor stopped uses store logging", func(t *testing.T) {
+		capture := &runtimeErrorsTestHandler{}
+		svc := &Service{logger: slog.New(capture)}
+		got := cancelProblemFromError(svc, errActorStopped)
+		runtimeErrorsTestRequireBaseProblem(t, got)
+		records := capture.snapshot()
+		if len(records) != 1 || records[0].level != slog.LevelError || records[0].msg != "train storage error" ||
+			records[0].attrs["action"] != "cancelling segment" || !runtimeErrorsTestErrorAttr(records[0].attrs, errActorStopped) {
+			t.Errorf("actor stopped log = %+v, want storage error action cancelling segment", records)
+		}
+	})
+
+	t.Run("store error", func(t *testing.T) {
+		capture := &runtimeErrorsTestHandler{}
+		svc := &Service{logger: slog.New(capture)}
+		sentinel := errors.New("disk full")
+		got := cancelProblemFromError(svc, sentinel)
+		runtimeErrorsTestRequireBaseProblem(t, got)
+		records := capture.snapshot()
+		if len(records) != 1 || records[0].level != slog.LevelError || records[0].msg != "train storage error" ||
+			records[0].attrs["action"] != "cancelling segment" || !runtimeErrorsTestErrorAttr(records[0].attrs, sentinel) {
+			t.Errorf("store log = %+v, want storage error action cancelling segment", records)
+		}
+	})
+}

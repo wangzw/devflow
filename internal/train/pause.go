@@ -164,11 +164,5 @@ func pauseOperationProblem(s *Service, err error) *apperr.Error {
 	if errors.As(err, &aerr) && aerr != nil {
 		return aerr
 	}
-	if isContextError(err) {
-		return sharedError(contextProblem(s, err))
-	}
-	if errors.Is(err, errActorStopped) {
-		return sharedError(newInternalProblem(s, err))
-	}
-	return sharedError(newStoreProblem(s, "updating target pause state", err))
+	return sharedError(operationProblemFromError(s, "updating target pause state", err))
 }

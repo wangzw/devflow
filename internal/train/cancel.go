@@ -130,8 +130,7 @@ func cancelSegmentStateProblem(segment segmentRow) *apperr.Error {
 }
 
 func cancelProblemFromError(s *Service, err error) *apperr.Error {
-	var perr *apperr.Error
-	if errors.As(err, &perr) && perr != nil {
+	if perr := problemErrorFrom(err); perr != nil {
 		return perr
 	}
 	if isContextError(err) {
