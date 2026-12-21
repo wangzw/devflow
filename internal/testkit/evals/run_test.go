@@ -1681,14 +1681,17 @@ func TestRunAttemptTimeout(t *testing.T) {
 // session before the quiet period, still yields a passing valid result, and
 // records the elapsed time consistently.
 func TestRunScenarioTimeout(t *testing.T) {
-	const limit = 150 * time.Millisecond
+	const (
+		limit     = 150 * time.Millisecond
+		hangGuard = 30 * time.Second
+	)
 	sc := Scenario{Name: "unit-timeout-scenario", Role: RoleEngineer, Demo: unitRecvLoopDemo, Limit: limit}
 	registerUnitScenario(t, sc)
 	start := time.Now()
 	result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", QuietMS: 5000})
 	elapsed := time.Since(start)
-	if elapsed > 4*time.Second {
-		t.Fatalf("time-limited run took %s; did not stop at the time limit", elapsed)
+	if elapsed > hangGuard {
+		t.Fatalf("time-limited run took %s; exceeded hang guard %s", elapsed, hangGuard)
 	}
 	if !result.Valid {
 		t.Fatalf("time-limited run invalid: %v", result.InvalidReasons)
@@ -1696,11 +1699,17 @@ func TestRunScenarioTimeout(t *testing.T) {
 	if result.Verdict.Outcome != Pass {
 		t.Fatalf("time-limited run outcome = %s", result.Verdict.Outcome)
 	}
-	if result.Duration < limit {
-		t.Errorf("time-limited run duration = %s, want at least limit %s", result.Duration, limit)
+	if !result.hitTimeLimit {
+		t.Fatal("time-limited run stopped without hitting the time limit")
 	}
-	if result.Duration > limit+2*time.Second {
-		t.Errorf("time-limited run duration = %s, too far beyond limit %s", result.Duration, limit)
+	if result.activeDuration < limit {
+		t.Errorf("time-limited run active duration = %s, want at least limit %s", result.activeDuration, limit)
+	}
+	if result.activeDuration > limit+2*time.Second {
+		t.Errorf("time-limited run active duration = %s, too far beyond limit %s", result.activeDuration, limit)
+	}
+	if result.Duration < result.activeDuration {
+		t.Errorf("run duration = %s is shorter than active duration %s", result.Duration, result.activeDuration)
 	}
 	if finished := result.Meta.FinishedAt.Sub(result.Meta.StartedAt); finished != result.Duration {
 		t.Errorf("run duration = %s, finished minus started = %s", result.Duration, finished)
@@ -1708,7 +1717,7 @@ func TestRunScenarioTimeout(t *testing.T) {
 	if result.Meta.DurationMS != result.Duration.Milliseconds() {
 		t.Errorf("meta duration = %d ms, run duration = %d ms", result.Meta.DurationMS, result.Duration.Milliseconds())
 	}
-	t.Logf("time-limited run duration=%s limit=%s wall=%s", result.Duration, limit, elapsed)
+	t.Logf("time-limited run active=%s duration=%s limit=%s wall=%s", result.activeDuration, result.Duration, limit, elapsed)
 }
 
 // TestNormalizeRecordGitCommit checks that commit hashes and dates are

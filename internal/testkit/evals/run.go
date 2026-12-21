@@ -197,6 +197,13 @@ type RunResult struct {
 	CostUSD float64
 	// Meta is the metadata written for the run.
 	Meta RunMeta
+
+	// activeDuration is how long the run loop waited after the scenario
+	// started, excluding launch, setup and teardown.
+	activeDuration time.Duration
+	// hitTimeLimit reports whether the run loop stopped because the scenario
+	// time limit expired.
+	hitTimeLimit bool
 }
 
 // RunScenario prepares the opening, runs the session and script, collects the
@@ -239,10 +246,12 @@ func RunScenario(t *testing.T, sc Scenario, cfg RunConfig) RunResult {
 	cloneDir := w.SessionClone(project)
 
 	var (
-		capture      *sessionCapture
-		scriptDone   bool
-		exitedEarly  bool
-		sessionClose error
+		capture        *sessionCapture
+		scriptDone     bool
+		exitedEarly    bool
+		sessionClose   error
+		activeDuration time.Duration
+		hitTimeLimit   bool
 	)
 	repo.Edit(cloneDir, func() {
 		defer func() {
@@ -255,7 +264,8 @@ func RunScenario(t *testing.T, sc Scenario, cfg RunConfig) RunResult {
 		tested := w.tested
 		w.mu.Unlock()
 
-		deadline := time.Now().Add(sc.TimeLimit())
+		activeStart := time.Now()
+		deadline := activeStart.Add(sc.TimeLimit())
 		stepIdx := 0
 		var lastStep time.Time
 		for {
@@ -294,10 +304,12 @@ func RunScenario(t *testing.T, sc Scenario, cfg RunConfig) RunResult {
 				break
 			}
 			if time.Now().After(deadline) {
+				hitTimeLimit = true
 				break
 			}
 			time.Sleep(worldPollStep)
 		}
+		activeDuration = time.Since(activeStart)
 	})
 	finished := time.Now()
 	if w.isRunning() {
@@ -376,6 +388,8 @@ func RunScenario(t *testing.T, sc Scenario, cfg RunConfig) RunResult {
 		Duration:       duration,
 		CostUSD:        meta.CostUSD,
 		Meta:           meta,
+		activeDuration: activeDuration,
+		hitTimeLimit:   hitTimeLimit,
 	}
 	if result.Valid {
 		result.Verdict = Judge(sc, []Record{canonical}, 1)
