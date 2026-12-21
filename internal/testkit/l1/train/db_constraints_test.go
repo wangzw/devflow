@@ -15,6 +15,9 @@ import (
 )
 
 const (
+	// dbConstraintCleanupInterval is distinct from the harness poll interval and
+	// other fixture timers so exact waiter counts identify the cleanup timer.
+	dbConstraintCleanupInterval    = 90 * time.Second
 	dbConstraintIsolationBranch    = "train/main/shared"
 	dbConstraintIsolationCheckRun  = int64(9301)
 	dbConstraintIsolationSuite     = int64(9401)
@@ -252,15 +255,34 @@ func dbConstraintWait(t *testing.T, f *Fixture, what string, cond func() bool) {
 	f.Harness.WaitFor(what, cond)
 }
 
+func dbConstraintWaitCleanupTimer(t *testing.T, f *Fixture, what string) {
+	t.Helper()
+	f.Harness.WaitFor(what, func() bool {
+		deadline := f.Clock().Now().Add(dbConstraintCleanupInterval)
+		return f.Clock().WaitersFor(dbConstraintCleanupInterval) == 1 &&
+			f.Clock().WaitersAt(deadline) == 1
+	})
+}
+
+func dbConstraintAdvanceCleanup(t *testing.T, f *Fixture, d time.Duration) {
+	t.Helper()
+	f.Harness.WaitTrainIdle()
+	dbConstraintWaitCleanupTimer(t, f, "train cleanup timer armed")
+	f.Clock().Advance(d)
+	dbConstraintWaitCleanupTimer(t, f, "train cleanup timer re-armed")
+	f.Harness.WaitTrainIdle()
+}
+
 func dbConstraintRetentionOptions() []FixtureOption {
-	// The poll interval is also the harness manual clock elapse step, so a
-	// multi-week retention advance takes a few steps while cleanup stays at 1m.
+	// The long poll interval keeps periodic train ticks quiet on the manual
+	// clock; cleanup runs on its own distinct shorter interval so timer counts
+	// identify it exactly.
 	return []FixtureOption{
 		WithPollInterval(7 * 24 * time.Hour),
 		WithTrainConfig(func(c *train.Config) {
 			c.HistoryRetention = 30 * 24 * time.Hour
 			c.EventRetention = 30 * 24 * time.Hour
-			c.CleanupInterval = time.Minute
+			c.CleanupInterval = dbConstraintCleanupInterval
 		}),
 	}
 }
@@ -690,7 +712,7 @@ func TestDBCascadeCleanupDeletesChildren(t *testing.T) {
 	dbConstraintCancel(t, f.ProjectFixture, segmentID, "cleanup cascade")
 	f.RequireState(segmentID, "voided")
 
-	f.Advance(31 * 24 * time.Hour)
+	dbConstraintAdvanceCleanup(t, f, 31*24*time.Hour)
 	dbConstraintWait(t, f, "expired segment cleanup", func() bool {
 		return dbConstraintCount(t, db, "SELECT COUNT(*) FROM train_segments WHERE id = ?", segmentID) == 0
 	})
@@ -748,7 +770,7 @@ func TestDBEventSequenceSurvivesCleanup(t *testing.T) {
 		t.Fatalf("l1train: events sqlite_sequence = %d, want %d", seqBefore, maxID)
 	}
 
-	f.Advance(31 * 24 * time.Hour)
+	dbConstraintAdvanceCleanup(t, f, 31*24*time.Hour)
 	dbConstraintWait(t, f, "expired event cleanup", func() bool {
 		return dbConstraintCount(t, db, "SELECT COUNT(*) FROM train_events") == 0
 	})
