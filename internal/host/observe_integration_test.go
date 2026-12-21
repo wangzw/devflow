@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"sort"
@@ -20,6 +21,8 @@ import (
 	"github.com/vislake/speed/pkg/observability/stdout"
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dashboard"
@@ -54,6 +57,9 @@ const (
 
 	observeIntegrationTrainReportMetrics = "train:\n  enabled: true\n  allowed-targets: [\"main\"]\n" +
 		"observe:\n  enabled: true\n  metrics: true\n"
+
+	observeIntegrationObserveChangesPageTwo = "train:\n  enabled: true\n  allowed-targets: [\"*\"]\n" +
+		"observe:\n  enabled: true\n  metrics: true\n  page-size: 2\n"
 
 	observeIntegrationObserveJSONContentType    = "application/json; charset=utf-8"
 	observeIntegrationObserveMetricsContentType = "text/plain; version=0.0.4; charset=utf-8"
@@ -272,6 +278,240 @@ func observeIntegrationAssertNoObserveExport(t *testing.T, f *trainIntegrationFi
 	}
 	if strings.Contains(string(opsMetrics.body), "devflow_") {
 		t.Errorf("ops /metrics exposes devflow metrics: status %d body %s", opsMetrics.status, opsMetrics.body)
+	}
+}
+
+func observeIntegrationDecodeChangePage(t *testing.T, res trainIntegrationResponse) observe.ChangePage {
+	t.Helper()
+	observeIntegrationAssertJSONSuccess(t, res, "devflow.observe.changes/v1")
+	var page observe.ChangePage
+	if err := json.Unmarshal(res.body, &page); err != nil {
+		t.Fatalf("decode changes page %s: %v", res.body, err)
+	}
+	if page.SupportedSchema != "devflow.observe.event/v1" {
+		t.Errorf("supported_schema = %q, want devflow.observe.event/v1", page.SupportedSchema)
+	}
+	if page.Events == nil {
+		t.Errorf("changes events = null, want array; body %s", res.body)
+	}
+	if got, want := res.header.Get("X-Devflow-Observe-Cursor"), strconv.FormatInt(int64(page.NextCursor), 10); got != want {
+		t.Errorf("X-Devflow-Observe-Cursor = %q, want next cursor %q", got, want)
+	}
+	return page
+}
+
+type observeIntegrationEventSeed struct {
+	Type    string
+	At      time.Time
+	Payload map[string]any
+}
+
+func observeIntegrationSeedEvents(
+	t *testing.T, dataDir, project, target, head string, events []observeIntegrationEventSeed,
+) []int64 {
+	t.Helper()
+	repo := observeIntegrationReportRepoKey(t, dataDir, project)
+	if head == "" {
+		head = "head-" + strings.ReplaceAll(target, "/", "-")
+	}
+	conn := backupTestOpen(t, pathsOf(dataDir).Database, "busy_timeout(5000)")
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close seeded event database: %v", err)
+		}
+	}()
+	if _, err := conn.Exec(`INSERT OR IGNORE INTO train_targets
+		(repo, target, target_head, next_base, last_landed_head, observed_at, updated)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		repo, target, head, head, head, startTestFixedTime.UTC(), startTestFixedTime.UTC()); err != nil {
+		t.Fatalf("seed target %s/%s: %v", project, target, err)
+	}
+	ids := make([]int64, 0, len(events))
+	for _, event := range events {
+		payload := event.Payload
+		if payload == nil {
+			payload = map[string]any{}
+		}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("encode seeded event %s payload: %v", event.Type, err)
+		}
+		at := event.At
+		if at.IsZero() {
+			at = startTestFixedTime
+		}
+		result, err := conn.Exec(`INSERT INTO train_events (repo, target, at, type, payload)
+			VALUES (?, ?, ?, ?, ?)`, repo, target, at.UTC(), event.Type, string(raw))
+		if err != nil {
+			t.Fatalf("insert seeded event %s: %v", event.Type, err)
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			t.Fatalf("seeded event %s id: %v", event.Type, err)
+		}
+		ids = append(ids, id)
+	}
+	if _, err := conn.Exec(`UPDATE train_targets
+		SET last_cursor = (SELECT COALESCE(MAX(id), 0) FROM train_events WHERE repo = ? AND target = ?),
+		    updated = ?
+		WHERE repo = ? AND target = ?`,
+		repo, target, startTestFixedTime.UTC(), repo, target); err != nil {
+		t.Fatalf("update seeded target cursor %s/%s: %v", project, target, err)
+	}
+	return ids
+}
+
+type observeIntegrationAsyncResult struct {
+	res trainIntegrationResponse
+	err error
+}
+
+func (f *trainIntegrationFixture) asyncGet(ctx context.Context, path string, headers map[string]string) observeIntegrationAsyncResult {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.url()+path, nil)
+	if err != nil {
+		return observeIntegrationAsyncResult{err: err}
+	}
+	for name, value := range headers {
+		req.Header.Set(name, value)
+	}
+	resp, err := f.client.Do(req)
+	if err != nil {
+		return observeIntegrationAsyncResult{err: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return observeIntegrationAsyncResult{err: err}
+	}
+	header := make(http.Header, len(resp.Header))
+	for name, values := range resp.Header {
+		header[name] = slices.Clone(values)
+	}
+	return observeIntegrationAsyncResult{res: trainIntegrationResponse{
+		status: resp.StatusCode,
+		header: header,
+		body:   raw,
+	}}
+}
+
+func observeIntegrationWaitForClockWaiter(t *testing.T, clk *testclock.Clock, baseline int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for clk.Waiters() <= baseline {
+		if time.Now().After(deadline) {
+			t.Fatalf("clock waiters = %d, want more than baseline %d", clk.Waiters(), baseline)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func observeIntegrationEndpointChains(t *testing.T, dataDir string) map[string]string {
+	t.Helper()
+	chains := map[string]string{}
+	for _, record := range startTestLogRecords(t, dataDir) {
+		message, _ := record["msg"].(string)
+		if !strings.Contains(message, "chain is assembled") {
+			continue
+		}
+		endpoint, _ := record["endpoint"].(string)
+		chain, _ := record["chain"].(string)
+		if endpoint != "" && chain != "" {
+			chains[endpoint] = chain
+		}
+	}
+	return chains
+}
+
+func observeIntegrationChainHasObserveMiddleware(chain string) bool {
+	for _, part := range strings.Split(chain, " -> ") {
+		part = strings.TrimSpace(part)
+		part = strings.TrimPrefix(part, "[observe] ")
+		if part == "observe" {
+			return true
+		}
+	}
+	return false
+}
+
+type observeIntegrationOTelCounter struct {
+	name  string
+	attrs map[string]string
+	value int64
+}
+
+func observeIntegrationCollectOTelCounters(
+	t *testing.T, reader *sdkmetric.ManualReader,
+) ([]string, []observeIntegrationOTelCounter) {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("collect OTel metrics: %v", err)
+	}
+	scopes := make([]string, 0, len(rm.ScopeMetrics))
+	var counters []observeIntegrationOTelCounter
+	for _, scope := range rm.ScopeMetrics {
+		scopes = append(scopes, scope.Scope.Name)
+		for _, metric := range scope.Metrics {
+			if !strings.HasPrefix(metric.Name, "devflow_observe_") {
+				continue
+			}
+			sum, ok := metric.Data.(metricdata.Sum[int64])
+			if !ok {
+				t.Errorf("OTel metric %s data type = %T, want Sum[int64]", metric.Name, metric.Data)
+				continue
+			}
+			for _, point := range sum.DataPoints {
+				attrs := make(map[string]string)
+				for _, kv := range point.Attributes.ToSlice() {
+					attrs[string(kv.Key)] = kv.Value.AsString()
+				}
+				counters = append(counters, observeIntegrationOTelCounter{
+					name:  metric.Name,
+					attrs: attrs,
+					value: point.Value,
+				})
+			}
+		}
+	}
+	return scopes, counters
+}
+
+func observeIntegrationFindOTelCounter(
+	counters []observeIntegrationOTelCounter, name string, want map[string]string,
+) (int64, bool) {
+	for _, counter := range counters {
+		if counter.name != name || len(counter.attrs) != len(want) {
+			continue
+		}
+		matched := true
+		for key, value := range want {
+			if counter.attrs[key] != value {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return counter.value, true
+		}
+	}
+	return 0, false
+}
+
+func observeIntegrationWaitMetricsBody(
+	t *testing.T, f *trainIntegrationFixture, path, want string,
+) string {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		res := f.request(http.MethodGet, path, nil, nil)
+		body := observeIntegrationAssertMetricsSuccess(t, res)
+		if strings.Contains(body, want) {
+			return body
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("metrics body lacks %q:\n%s", want, body)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -2085,6 +2325,669 @@ func TestObserveIntegrationObserveRequiresTrainManagerService(t *testing.T) {
 	})
 }
 
+// TestObserveIntegrationChangesLongPollAndCursors checks the full changes
+// contract through a real host and train service: latest empty pages, cursor
+// increments, page-size truncation, incompatible schema handling, tilde target
+// paths, long-poll timeout and wake-up, headers and sanitized logs.
+func TestObserveIntegrationChangesLongPollAndCursors(t *testing.T) {
+	f := newTrainIntegrationFixture(t, observeIntegrationObserveChangesPageTwo)
+	alphaRepo := f.repo(trainIntegrationAlpha)
+	alphaHead := alphaRepo.RemoteHeads()["main"]
+	if alphaHead == "" {
+		t.Fatal("alpha repository has no main head")
+	}
+	f.start()
+	f.registerProject(trainIntegrationAlpha)
+
+	mainIDs := observeIntegrationSeedEvents(t, f.dataDir, trainIntegrationAlpha, "main", alphaHead,
+		[]observeIntegrationEventSeed{
+			{
+				Type: "segment_accepted",
+				Payload: map[string]any{
+					"schema_version": 1, "segment_id": 101, "kind": "segment",
+					"branch": "train/main/feature", "head": "head-1",
+					"tag": "alpha-tag-1", "requested_by": "tester-alpha",
+				},
+			},
+			{
+				Type:    "segment_passed",
+				Payload: map[string]any{"schema_version": 1, "segment_id": 101},
+			},
+			{
+				Type: "segment_landed",
+				Payload: map[string]any{
+					"schema_version": 1, "segment_id": 101, "branch": "train/main/feature",
+					"head": "head-3", "tag": "alpha-tag-3",
+					"landed_at": startTestFixedTime, "duration_seconds": 42,
+				},
+			},
+		})
+	if len(mainIDs) != 3 {
+		t.Fatalf("seeded main events = %d, want 3", len(mainIDs))
+	}
+	accept := map[string]string{"Accept": observeIntegrationObserveACCEPTMedia + "; version=1"}
+	base := "/api/v1/observe/trains/main/changes?project=" + trainIntegrationAlpha
+
+	latestRes := f.request(http.MethodGet, base, accept, nil)
+	latest := observeIntegrationDecodeChangePage(t, latestRes)
+	if latest.Cursor != observe.Cursor(mainIDs[2]) || latest.NextCursor != observe.Cursor(mainIDs[2]) ||
+		latest.HasMore || len(latest.Events) != 0 || latest.EventSchema != nil || latest.UnsupportedEventID != nil {
+		t.Errorf("latest page = %+v, want empty page at cursor %d", latest, mainIDs[2])
+	}
+	if got := latestRes.header.Get("X-Devflow-Observe-Cursor"); got != strconv.FormatInt(mainIDs[2], 10) {
+		t.Errorf("latest cursor header = %q, want %d", got, mainIDs[2])
+	}
+
+	firstRes := f.request(http.MethodGet, base+"&cursor=0&wait=0", accept, nil)
+	first := observeIntegrationDecodeChangePage(t, firstRes)
+	if first.Cursor != 0 || first.NextCursor != observe.Cursor(mainIDs[1]) || !first.HasMore ||
+		len(first.Events) != 2 || first.EventSchema != nil || first.UnsupportedEventID != nil {
+		t.Fatalf("first page = %+v, want truncated page at cursor %d", first, mainIDs[1])
+	}
+	if got := firstRes.header.Get("X-Devflow-Observe-Cursor"); got != strconv.FormatInt(mainIDs[1], 10) {
+		t.Errorf("first page cursor header = %q, want %d", got, mainIDs[1])
+	}
+	event0 := first.Events[0]
+	if event0.Cursor != observe.Cursor(mainIDs[0]) || event0.Type != "segment_accepted" ||
+		event0.Schema != "devflow.observe.event/v1" || event0.Target != "main" || !event0.Known ||
+		event0.SegmentID == nil || *event0.SegmentID != 101 {
+		t.Errorf("first event = %+v, want segment_accepted cursor %d", event0, mainIDs[0])
+	}
+	for _, excluded := range []string{"id", "type", "at", "segment_id", "target"} {
+		if _, present := event0.Payload[excluded]; present {
+			t.Errorf("first event payload contains excluded %q: %v", excluded, event0.Payload)
+		}
+	}
+	if event0.Payload["schema_version"] != float64(1) ||
+		event0.Payload["branch"] != "train/main/feature" ||
+		event0.Payload["tag"] != "alpha-tag-1" ||
+		event0.Payload["requested_by"] != "tester-alpha" {
+		t.Errorf("first event payload = %#v, want schema_version 1 and projected fields", event0.Payload)
+	}
+	if first.Events[1].Cursor != observe.Cursor(mainIDs[1]) || first.Events[1].Type != "segment_passed" {
+		t.Errorf("second event = %+v, want segment_passed cursor %d", first.Events[1], mainIDs[1])
+	}
+
+	secondRes := f.request(http.MethodGet, base+"&cursor="+strconv.FormatInt(mainIDs[1], 10), accept, nil)
+	second := observeIntegrationDecodeChangePage(t, secondRes)
+	if second.Cursor != observe.Cursor(mainIDs[1]) || second.NextCursor != observe.Cursor(mainIDs[2]) ||
+		second.HasMore || len(second.Events) != 1 || second.Events[0].Type != "segment_landed" ||
+		second.Events[0].Cursor != observe.Cursor(mainIDs[2]) {
+		t.Errorf("second page = %+v, want landing cursor %d", second, mainIDs[2])
+	}
+
+	featureIDs := observeIntegrationSeedEvents(t, f.dataDir, trainIntegrationAlpha, "feature/x", "",
+		[]observeIntegrationEventSeed{
+			{
+				Type: "segment_accepted",
+				Payload: map[string]any{
+					"schema_version": 1, "segment_id": 201, "kind": "segment",
+					"branch": "train/feature/x/feature", "head": "feature-head-1",
+					"tag": "feature-tag", "requested_by": "feature-requester",
+				},
+			},
+			{
+				Type:    "run_finished",
+				Payload: map[string]any{"schema_version": 2, "segment_id": 201, "verdict": "passed"},
+			},
+			{
+				Type: "segment_landed",
+				Payload: map[string]any{
+					"schema_version": 1, "segment_id": 201, "branch": "train/feature/x/feature",
+					"landed_at": startTestFixedTime, "duration_seconds": 1,
+				},
+			},
+		})
+	if len(featureIDs) != 3 {
+		t.Fatalf("seeded feature/x events = %d, want 3", len(featureIDs))
+	}
+	featureBase := "/api/v1/observe/trains/feature~x/changes?project=" + trainIntegrationAlpha
+	incompatibleRes := f.request(http.MethodGet, featureBase+"&cursor=0", accept, nil)
+	incompatible := observeIntegrationDecodeChangePage(t, incompatibleRes)
+	if incompatible.Cursor != 0 || incompatible.NextCursor != observe.Cursor(featureIDs[0]) ||
+		!incompatible.HasMore || len(incompatible.Events) != 1 ||
+		incompatible.Events[0].Type != "segment_accepted" || incompatible.Events[0].Target != "feature/x" ||
+		incompatible.Events[0].Payload["branch"] != "train/feature/x/feature" ||
+		incompatible.UnsupportedEventID == nil || *incompatible.UnsupportedEventID != featureIDs[1] ||
+		incompatible.EventSchema == nil || *incompatible.EventSchema != "devflow.observe.event/v2" {
+		t.Errorf("feature/x incompatible page = %+v, want one event then unsupported id %d v2", incompatible, featureIDs[1])
+	}
+	if got := incompatibleRes.header.Get("X-Devflow-Observe-Cursor"); got != strconv.FormatInt(featureIDs[0], 10) {
+		t.Errorf("incompatible cursor header = %q, want %d", got, featureIDs[0])
+	}
+	foundIncompatibleLog := false
+	for _, record := range startTestLogRecords(t, f.dataDir) {
+		msg, _ := record["msg"].(string)
+		if msg != "observe.schema_incompatible" {
+			continue
+		}
+		if record["target"] == "feature/x" && record["event_type"] == "run_finished" &&
+			record["event_schema"] == "devflow.observe.event/v2" {
+			foundIncompatibleLog = true
+		}
+	}
+	if !foundIncompatibleLog {
+		t.Errorf("log lacks observe.schema_incompatible for feature/x run_finished v2: %s", f.logText())
+	}
+
+	baseline := f.clk.Waiters()
+	timeoutCh := make(chan observeIntegrationAsyncResult, 1)
+	go func() {
+		timeoutCh <- f.asyncGet(context.Background(),
+			featureBase+"&cursor="+strconv.FormatInt(featureIDs[2], 10)+"&wait=2", accept)
+	}()
+	observeIntegrationWaitForClockWaiter(t, f.clk, baseline)
+	f.clk.Advance(2 * time.Second)
+	timeoutResult := <-timeoutCh
+	if timeoutResult.err != nil {
+		t.Fatalf("long-poll timeout GET: %v", timeoutResult.err)
+	}
+	timeoutPage := observeIntegrationDecodeChangePage(t, timeoutResult.res)
+	if timeoutPage.Cursor != observe.Cursor(featureIDs[2]) || timeoutPage.NextCursor != observe.Cursor(featureIDs[2]) ||
+		timeoutPage.HasMore || len(timeoutPage.Events) != 0 {
+		t.Errorf("long-poll timeout page = %+v, want empty page at cursor %d", timeoutPage, featureIDs[2])
+	}
+
+	baseline = f.clk.Waiters()
+	wakeCh := make(chan observeIntegrationAsyncResult, 1)
+	go func() {
+		wakeCh <- f.asyncGet(context.Background(),
+			base+"&cursor="+strconv.FormatInt(mainIDs[2], 10)+"&wait=5", accept)
+	}()
+	observeIntegrationWaitForClockWaiter(t, f.clk, baseline)
+	pauseRes := f.request(http.MethodPost,
+		trainIntegrationProjectPath("/api/v1/trains/main/pause", trainIntegrationAlpha), nil,
+		map[string]any{"reason": "hold changes", "requested_by": "tester-alpha"})
+	if pauseRes.status != http.StatusOK {
+		t.Fatalf("pause alpha main: status %d, body %s", pauseRes.status, pauseRes.body)
+	}
+	wakeResult := <-wakeCh
+	if wakeResult.err != nil {
+		t.Fatalf("long-poll wake-up GET: %v", wakeResult.err)
+	}
+	wakePage := observeIntegrationDecodeChangePage(t, wakeResult.res)
+	if wakePage.Cursor != observe.Cursor(mainIDs[2]) || wakePage.HasMore || len(wakePage.Events) != 1 ||
+		wakePage.Events[0].Type != "target_paused" || wakePage.Events[0].Target != "main" ||
+		!wakePage.Events[0].Known || wakePage.Events[0].Payload["reason"] != "hold changes" ||
+		wakePage.Events[0].Payload["requested_by"] != "tester-alpha" ||
+		wakePage.NextCursor <= observe.Cursor(mainIDs[2]) {
+		t.Errorf("long-poll wake-up page = %+v, want target_paused after cursor %d", wakePage, mainIDs[2])
+	}
+}
+
+// TestObserveIntegrationObserveCountersAndMiddleware checks Prometheus counter
+// families, operation/events-wait histograms, OTel counter observations and
+// observe middleware attribution through a real host with metrics enabled.
+func TestObserveIntegrationObserveCountersAndMiddleware(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() {
+		if err := meterProvider.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown meter provider: %v", err)
+		}
+	})
+	f := newTrainIntegrationFixture(t, observeIntegrationObserveChangesPageTwo)
+	clk := testclock.New(startTestFixedTime)
+	modules := func(c Config) []core.Module {
+		return append(DefaultModules(c, clk), observeIntegrationMeterProviderModule(meterProvider))
+	}
+	observeIntegrationStartWithModules(t, f, clk, modules)
+	alphaRepo := f.registerProject(trainIntegrationAlpha)
+	alphaHead := alphaRepo.RemoteHeads()["main"]
+	if alphaHead == "" {
+		t.Fatal("alpha repository has no main head")
+	}
+
+	ids := observeIntegrationSeedEvents(t, f.dataDir, trainIntegrationAlpha, "main", alphaHead,
+		[]observeIntegrationEventSeed{
+			{
+				Type: "segment_accepted",
+				Payload: map[string]any{
+					"schema_version": 1, "segment_id": 101, "kind": "segment",
+					"branch": "train/main/feature", "head": "head-1",
+					"tag": "alpha-tag-1", "requested_by": "tester-alpha",
+				},
+			},
+			{
+				Type:    "segment_passed",
+				Payload: map[string]any{"schema_version": 1, "segment_id": 101},
+			},
+			{
+				Type:    "run_finished",
+				Payload: map[string]any{"schema_version": 2, "segment_id": 101, "verdict": "passed"},
+			},
+		})
+	if len(ids) != 3 {
+		t.Fatalf("seeded events = %d, want 3", len(ids))
+	}
+	accept := map[string]string{"Accept": observeIntegrationObserveACCEPTMedia + "; version=1"}
+
+	trainRes := f.request(http.MethodGet, "/api/v1/observe/trains/main?project="+trainIntegrationAlpha, accept, nil)
+	observeIntegrationDecodeTrainView(t, trainRes)
+
+	base := "/api/v1/observe/trains/main/changes?project=" + trainIntegrationAlpha
+	pageOneRes := f.request(http.MethodGet, base+"&cursor=0&wait=0", accept, nil)
+	pageOne := observeIntegrationDecodeChangePage(t, pageOneRes)
+	if len(pageOne.Events) != 2 || !pageOne.HasMore || pageOne.NextCursor != observe.Cursor(ids[1]) {
+		t.Fatalf("page one = %+v, want two events with has_more true", pageOne)
+	}
+	pageTwoRes := f.request(http.MethodGet, base+"&cursor="+strconv.FormatInt(ids[1], 10)+"&wait=0", accept, nil)
+	pageTwo := observeIntegrationDecodeChangePage(t, pageTwoRes)
+	if len(pageTwo.Events) != 0 || !pageTwo.HasMore ||
+		pageTwo.UnsupportedEventID == nil || *pageTwo.UnsupportedEventID != ids[2] ||
+		pageTwo.EventSchema == nil || *pageTwo.EventSchema != "devflow.observe.event/v2" ||
+		pageTwo.NextCursor != observe.Cursor(ids[1]) {
+		t.Fatalf("page two = %+v, want incompatible event %d schema v2", pageTwo, ids[2])
+	}
+
+	baseline := f.clk.Waiters()
+	longPollCh := make(chan observeIntegrationAsyncResult, 1)
+	go func() {
+		longPollCh <- f.asyncGet(context.Background(),
+			base+"&cursor="+strconv.FormatInt(ids[2], 10)+"&wait=2", accept)
+	}()
+	observeIntegrationWaitForClockWaiter(t, f.clk, baseline)
+	f.clk.Advance(2 * time.Second)
+	longPoll := <-longPollCh
+	if longPoll.err != nil {
+		t.Fatalf("long-poll GET: %v", longPoll.err)
+	}
+	longPollPage := observeIntegrationDecodeChangePage(t, longPoll.res)
+	if len(longPollPage.Events) != 0 || longPollPage.HasMore ||
+		longPollPage.Cursor != observe.Cursor(ids[2]) || longPollPage.NextCursor != observe.Cursor(ids[2]) {
+		t.Fatalf("long-poll page = %+v, want empty page at cursor %d", longPollPage, ids[2])
+	}
+
+	sessionKey := f.registerSession("observe-metrics-alpha", trainIntegrationAlpha)
+	trainEventsRes := f.request(http.MethodGet, "/api/v1/trains/main/events?since=0",
+		map[string]string{"Devflow-Session": sessionKey}, nil)
+	trainIntegrationExpectSuccess(t, trainEventsRes)
+
+	chains := observeIntegrationEndpointChains(t, f.dataDir)
+	if !observeIntegrationChainHasObserveMiddleware(chains["api"]) {
+		t.Errorf("api endpoint chain = %q, want observe middleware", chains["api"])
+	}
+
+	scopes, otelCounters := observeIntegrationCollectOTelCounters(t, reader)
+	if len(scopes) == 0 {
+		t.Fatal("OTel collection has no scopes")
+	}
+	for _, scope := range scopes {
+		if scope != metrics.MeterScopeName {
+			t.Errorf("OTel scope = %q, want %q", scope, metrics.MeterScopeName)
+		}
+	}
+	for _, want := range []struct {
+		name  string
+		attrs map[string]string
+		value int64
+	}{
+		{
+			name: "devflow_observe_requests_total",
+			attrs: map[string]string{
+				"project": trainIntegrationAlpha, "operation": "observe.changes", "status": "200",
+			},
+			value: 3,
+		},
+		{
+			name: "devflow_observe_requests_total",
+			attrs: map[string]string{
+				"project": trainIntegrationAlpha, "operation": "observe.train", "status": "200",
+			},
+			value: 1,
+		},
+		{
+			name: "devflow_observe_events_delivered_total",
+			attrs: map[string]string{
+				"project": trainIntegrationAlpha, "type": "segment_accepted",
+			},
+			value: 1,
+		},
+		{
+			name: "devflow_observe_events_delivered_total",
+			attrs: map[string]string{
+				"project": trainIntegrationAlpha, "type": "segment_passed",
+			},
+			value: 1,
+		},
+		{
+			name: "devflow_observe_schema_incompatible_total",
+			attrs: map[string]string{
+				"project": trainIntegrationAlpha, "target": "main", "event_type": "run_finished",
+			},
+			value: 1,
+		},
+	} {
+		value, found := observeIntegrationFindOTelCounter(otelCounters, want.name, want.attrs)
+		if !found {
+			t.Errorf("OTel counters lack %s %v", want.name, want.attrs)
+			continue
+		}
+		if value != want.value {
+			t.Errorf("OTel counter %s %v = %d, want %d", want.name, want.attrs, value, want.value)
+		}
+	}
+
+	metricsRes := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+trainIntegrationAlpha, nil, nil)
+	body := observeIntegrationAssertMetricsSuccess(t, metricsRes)
+	for _, want := range []string{
+		"# TYPE devflow_observe_requests_total counter",
+		`devflow_observe_requests_total{operation="observe.changes",project="acme/alpha",status="200"} 3`,
+		`devflow_observe_requests_total{operation="observe.train",project="acme/alpha",status="200"} 1`,
+		"# TYPE devflow_observe_events_delivered_total counter",
+		`devflow_observe_events_delivered_total{project="acme/alpha",type="segment_accepted"} 1`,
+		`devflow_observe_events_delivered_total{project="acme/alpha",type="segment_passed"} 1`,
+		"# TYPE devflow_observe_schema_incompatible_total counter",
+		`devflow_observe_schema_incompatible_total{event_type="run_finished",project="acme/alpha",target="main"} 1`,
+		"# TYPE devflow_operation_duration_seconds histogram",
+		`devflow_operation_duration_seconds_count{operation="observe.changes",project="acme/alpha",status="200"} 3`,
+		`devflow_operation_duration_seconds_count{operation="observe.train",project="acme/alpha",status="200"} 1`,
+		"# TYPE devflow_events_wait_seconds histogram",
+		`devflow_operation_duration_seconds_count{operation="train.events",project="acme/alpha",status="200"} 1`,
+		`devflow_events_wait_seconds_count{operation="train.events",project="acme/alpha"} 1`,
+		`devflow_events_wait_seconds_count{operation="observe.changes",project="acme/alpha"} 3`,
+		`devflow_events_wait_seconds_sum{operation="observe.changes",project="acme/alpha"} 2`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics body missing %q:\n%s", want, body)
+		}
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, "devflow_") || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if !strings.Contains(line, `project="`+trainIntegrationAlpha+`"`) {
+			t.Errorf("metrics sample lacks project label: %s", line)
+		}
+		if strings.HasPrefix(line, "devflow_observe_requests_total{") &&
+			strings.Contains(line, `operation="train.events"`) {
+			t.Errorf("train events request counted as observe request: %s", line)
+		}
+	}
+	foundLog := false
+	for _, record := range startTestLogRecords(t, f.dataDir) {
+		msg, _ := record["msg"].(string)
+		if msg == "observe.schema_incompatible" && record["target"] == "main" &&
+			record["event_type"] == "run_finished" {
+			foundLog = true
+		}
+	}
+	if !foundLog {
+		t.Errorf("log lacks observe.schema_incompatible for main run_finished: %s", f.logText())
+	}
+}
+
+// TestObserveIntegrationChangesCancelAndIsolation checks canceled long polls,
+// two-project isolation with identical target and branch names, and
+// project-filtered counters.
+func TestObserveIntegrationChangesCancelAndIsolation(t *testing.T) {
+	f := newTrainIntegrationFixture(t, observeIntegrationTrainWildcardObserveMetrics)
+	alphaRepo := f.repo(trainIntegrationAlpha)
+	betaRepo := f.repo(trainIntegrationBeta)
+	alphaHead := alphaRepo.RemoteHeads()["main"]
+	betaHead := betaRepo.RemoteHeads()["main"]
+	if alphaHead == "" || betaHead == "" {
+		t.Fatalf("project heads = alpha %q beta %q, want non-empty", alphaHead, betaHead)
+	}
+	f.start()
+	f.registerProject(trainIntegrationAlpha)
+	f.registerProject(trainIntegrationBeta)
+
+	alphaIDs := observeIntegrationSeedEvents(t, f.dataDir, trainIntegrationAlpha, "main", alphaHead,
+		[]observeIntegrationEventSeed{
+			{
+				Type: "segment_accepted",
+				Payload: map[string]any{
+					"schema_version": 1, "segment_id": 111, "kind": "segment",
+					"branch": "train/main/feature", "head": "alpha-head-1",
+					"tag": "alpha-tag-1", "requested_by": "tester-alpha",
+				},
+			},
+			{
+				Type:    "segment_passed",
+				Payload: map[string]any{"schema_version": 1, "segment_id": 111},
+			},
+		})
+	betaIDs := observeIntegrationSeedEvents(t, f.dataDir, trainIntegrationBeta, "main", betaHead,
+		[]observeIntegrationEventSeed{
+			{
+				Type: "segment_accepted",
+				Payload: map[string]any{
+					"schema_version": 1, "segment_id": 222, "kind": "segment",
+					"branch": "train/main/feature", "head": "beta-head-1",
+					"tag": "beta-tag-1", "requested_by": "tester-beta",
+				},
+			},
+			{
+				Type:    "segment_passed",
+				Payload: map[string]any{"schema_version": 1, "segment_id": 222},
+			},
+		})
+	if len(alphaIDs) != 2 || len(betaIDs) != 2 {
+		t.Fatalf("seeded event counts = alpha %d beta %d, want 2 each", len(alphaIDs), len(betaIDs))
+	}
+	accept := map[string]string{"Accept": observeIntegrationObserveACCEPTMedia + "; version=1"}
+	alphaBase := "/api/v1/observe/trains/main/changes?project=" + trainIntegrationAlpha
+	betaBase := "/api/v1/observe/trains/main/changes?project=" + trainIntegrationBeta
+
+	alphaLatestRes := f.request(http.MethodGet, alphaBase, accept, nil)
+	alphaLatest := observeIntegrationDecodeChangePage(t, alphaLatestRes)
+	if alphaLatest.Cursor != observe.Cursor(alphaIDs[1]) || alphaLatest.NextCursor != observe.Cursor(alphaIDs[1]) ||
+		len(alphaLatest.Events) != 0 {
+		t.Errorf("alpha latest page = %+v, want empty cursor %d", alphaLatest, alphaIDs[1])
+	}
+	alphaRes := f.request(http.MethodGet, alphaBase+"&cursor=0", accept, nil)
+	alphaPage := observeIntegrationDecodeChangePage(t, alphaRes)
+	if alphaPage.NextCursor != observe.Cursor(alphaIDs[1]) || len(alphaPage.Events) != 2 ||
+		alphaPage.Events[0].Cursor != observe.Cursor(alphaIDs[0]) ||
+		alphaPage.Events[1].Cursor != observe.Cursor(alphaIDs[1]) {
+		t.Fatalf("alpha page = %+v, want alpha cursors %v", alphaPage, alphaIDs)
+	}
+	if strings.Contains(string(alphaRes.body), "beta-tag-1") || strings.Contains(string(alphaRes.body), "tester-beta") {
+		t.Errorf("alpha changes leak beta events: %s", alphaRes.body)
+	}
+	betaRes := f.request(http.MethodGet, betaBase+"&cursor=0", accept, nil)
+	betaPage := observeIntegrationDecodeChangePage(t, betaRes)
+	if betaPage.NextCursor != observe.Cursor(betaIDs[1]) || len(betaPage.Events) != 2 ||
+		betaPage.Events[0].Cursor != observe.Cursor(betaIDs[0]) ||
+		betaPage.Events[1].Cursor != observe.Cursor(betaIDs[1]) {
+		t.Fatalf("beta page = %+v, want beta cursors %v", betaPage, betaIDs)
+	}
+	if strings.Contains(string(betaRes.body), "alpha-tag-1") || strings.Contains(string(betaRes.body), "tester-alpha") {
+		t.Errorf("beta changes leak alpha events: %s", betaRes.body)
+	}
+
+	baseline := f.clk.Waiters()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cancelCh := make(chan observeIntegrationAsyncResult, 1)
+	go func() {
+		cancelCh <- f.asyncGet(ctx,
+			alphaBase+"&cursor="+strconv.FormatInt(alphaIDs[1], 10)+"&wait=5", accept)
+	}()
+	observeIntegrationWaitForClockWaiter(t, f.clk, baseline)
+	cancel()
+	canceledResult := <-cancelCh
+	if canceledResult.err == nil {
+		t.Errorf("canceled long poll returned status %d, want client context cancellation", canceledResult.res.status)
+	} else if !errors.Is(canceledResult.err, context.Canceled) {
+		t.Errorf("canceled long poll error = %v, want context.Canceled", canceledResult.err)
+	}
+
+	alphaMetricsPath := "/api/v1/observe/metrics?project=" + trainIntegrationAlpha
+	alphaBody := observeIntegrationWaitMetricsBody(t, f,
+		alphaMetricsPath,
+		`devflow_observe_requests_total{operation="observe.changes",project="acme/alpha",status="200"} 3`)
+	if strings.Contains(alphaBody, trainIntegrationBeta) {
+		t.Errorf("alpha metrics body leaks beta project:\n%s", alphaBody)
+	}
+	betaResMetrics := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+trainIntegrationBeta, nil, nil)
+	betaBody := observeIntegrationAssertMetricsSuccess(t, betaResMetrics)
+	for _, want := range []string{
+		`devflow_observe_requests_total{operation="observe.changes",project="acme/beta",status="200"} 1`,
+		`devflow_observe_events_delivered_total{project="acme/beta",type="segment_accepted"} 1`,
+		`devflow_observe_events_delivered_total{project="acme/beta",type="segment_passed"} 1`,
+	} {
+		if !strings.Contains(betaBody, want) {
+			t.Errorf("beta metrics body missing %q:\n%s", want, betaBody)
+		}
+	}
+	if strings.Contains(betaBody, trainIntegrationAlpha) {
+		t.Errorf("beta metrics body leaks alpha project:\n%s", betaBody)
+	}
+	for _, record := range startTestLogRecords(t, f.dataDir) {
+		msg, _ := record["msg"].(string)
+		if msg == "observe.train_read_failed" && record["operation"] == "observe.changes" {
+			t.Errorf("canceled changes request logged read failure: %v", record)
+		}
+	}
+}
+
+// TestObserveIntegrationDefaultDisabledAndMetricsOffGating checks the default
+// disabled baseline and the observe.enabled=true, metrics=false gate for
+// changes behavior, middleware, counters, histograms and OTel.
+func TestObserveIntegrationDefaultDisabledAndMetricsOffGating(t *testing.T) {
+	t.Run("default disabled has no observe surface or middleware", func(t *testing.T) {
+		f := newTrainIntegrationFixtureWithSandbox(t, "", false)
+		f.start()
+		observeIntegrationAssertModulesAbsent(t, f.inst,
+			append([]string{observe.ModuleName, metrics.ModuleName}, allObservabilityModuleNames...)...)
+		observeIntegrationAssertMissingProvider[metrics.Recorder](t, f.inst, "Recorder")
+		observeIntegrationAssertMissingProvider[metrics.Reader](t, f.inst, "Reader")
+		observeIntegrationAssertMissingProvider[observability.MeterProvider](t, f.inst, "MeterProvider")
+		observeIntegrationAssertMissingProvider[observability.TracerProvider](t, f.inst, "TracerProvider")
+
+		for _, path := range []string{
+			"/api/v1/observe/trains?project=" + trainIntegrationAlpha,
+			"/api/v1/observe/trains/main?project=" + trainIntegrationAlpha,
+			"/api/v1/observe/trains/main/changes?project=" + trainIntegrationAlpha,
+			"/api/v1/observe/trains/main/changes?project=" + trainIntegrationAlpha + "&cursor=0&wait=1",
+			"/api/v1/observe/trains/feature~x/changes?project=" + trainIntegrationAlpha + "&cursor=0",
+			"/api/v1/observe/report?project=" + trainIntegrationAlpha,
+			"/api/v1/observe/metrics?project=" + trainIntegrationAlpha,
+		} {
+			res := f.request(http.MethodGet, path, nil, nil)
+			if res.status != http.StatusNotFound {
+				t.Errorf("GET %s status = %d, want 404; body %s", path, res.status, res.body)
+			}
+		}
+		startTestAssertHealthy(t, f.client, f.inst)
+		chains := observeIntegrationEndpointChains(t, f.dataDir)
+		apiChain := strings.ToLower(chains["api"])
+		if apiChain == "" {
+			t.Fatal("api endpoint chain was not logged")
+		}
+		if observeIntegrationChainHasObserveMiddleware(chains["api"]) {
+			t.Errorf("default api endpoint chain %q includes observe middleware", chains["api"])
+		}
+		for _, forbidden := range []string{"observability.", "otel"} {
+			if strings.Contains(apiChain, forbidden) {
+				t.Errorf("default api endpoint chain %q includes %q", chains["api"], forbidden)
+			}
+		}
+		router, err := core.Resolve[speedhttp.Router](f.inst.registry)
+		if err != nil {
+			t.Fatalf("Resolve Router: %v", err)
+		}
+		wantEndpoints := []string{endpointAPIName, endpointDashboardName, endpointOpsName, endpointOtelName}
+		if got := router.Endpoints(); !slices.Equal(got, wantEndpoints) {
+			t.Errorf("endpoints = %v, want %v", got, wantEndpoints)
+		}
+		for _, module := range DefaultModules(Config{}, testclock.New(startTestFixedTime)) {
+			if module.Name == observe.ModuleName || module.Name == metrics.ModuleName ||
+				slices.Contains(allObservabilityModuleNames, module.Name) {
+				t.Errorf("default modules include %s", module.Name)
+			}
+		}
+		observeIntegrationAssertNoObserveExport(t, f)
+	})
+
+	t.Run("enabled with metrics off serves changes without middleware or collection", func(t *testing.T) {
+		provider := newObserveIntegrationMeterProvider()
+		f := newTrainIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveEnabled, true)
+		clk := testclock.New(startTestFixedTime)
+		modules := func(c Config) []core.Module {
+			return append(DefaultModules(c, clk), observeIntegrationMeterProviderModule(provider))
+		}
+		observeIntegrationStartWithModules(t, f, clk, modules)
+		observeIntegrationAssertModulesPresent(t, f.inst, observe.ModuleName)
+		observeIntegrationAssertModulesAbsent(t, f.inst,
+			append([]string{metrics.ModuleName}, allObservabilityModuleNames...)...)
+		observeIntegrationAssertMissingProvider[metrics.Recorder](t, f.inst, "Recorder")
+		observeIntegrationAssertMissingProvider[metrics.Reader](t, f.inst, "Reader")
+		if got, err := core.Resolve[observability.MeterProvider](f.inst.registry); err != nil || got == nil {
+			t.Fatalf("Resolve test MeterProvider = %v, %v; want the test provider", got, err)
+		}
+		alphaRepo := f.registerProject(trainIntegrationAlpha)
+		alphaHead := alphaRepo.RemoteHeads()["main"]
+		if alphaHead == "" {
+			t.Fatal("alpha repository has no main head")
+		}
+		ids := observeIntegrationSeedEvents(t, f.dataDir, trainIntegrationAlpha, "main", alphaHead,
+			[]observeIntegrationEventSeed{
+				{
+					Type: "segment_accepted",
+					Payload: map[string]any{
+						"schema_version": 1, "segment_id": 101, "kind": "segment",
+						"branch": "train/main/feature", "head": "head-1",
+						"tag": "alpha-tag-1", "requested_by": "tester-alpha",
+					},
+				},
+				{
+					Type:    "segment_passed",
+					Payload: map[string]any{"schema_version": 1, "segment_id": 101},
+				},
+			})
+		if len(ids) != 2 {
+			t.Fatalf("seeded events = %d, want 2", len(ids))
+		}
+		accept := map[string]string{"Accept": observeIntegrationObserveACCEPTMedia + "; version=1"}
+		base := "/api/v1/observe/trains/main/changes?project=" + trainIntegrationAlpha
+		latestRes := f.request(http.MethodGet, base, accept, nil)
+		latest := observeIntegrationDecodeChangePage(t, latestRes)
+		if latest.Cursor != observe.Cursor(ids[1]) || latest.NextCursor != observe.Cursor(ids[1]) ||
+			len(latest.Events) != 0 {
+			t.Errorf("metrics-off latest page = %+v, want empty cursor %d", latest, ids[1])
+		}
+		pageRes := f.request(http.MethodGet, base+"&cursor=0", accept, nil)
+		page := observeIntegrationDecodeChangePage(t, pageRes)
+		if page.Cursor != 0 || page.NextCursor != observe.Cursor(ids[1]) || page.HasMore ||
+			len(page.Events) != 2 || page.Events[0].Type != "segment_accepted" ||
+			page.Events[1].Type != "segment_passed" {
+			t.Errorf("metrics-off cursor page = %+v, want two events", page)
+		}
+		for _, path := range []string{
+			"/api/v1/observe/metrics",
+			"/api/v1/observe/metrics?project=" + trainIntegrationAlpha,
+			"/api/v1/observe/metrics?project=" + trainIntegrationAlpha + "&target=main",
+		} {
+			res := f.request(http.MethodGet, path, nil, nil)
+			if res.status != http.StatusNotFound {
+				t.Errorf("GET %s status = %d, want 404 while metrics off; body %s", path, res.status, res.body)
+			}
+		}
+		snapshot := provider.snapshot()
+		if len(snapshot.scopes) != 0 || len(snapshot.gauges) != 0 || len(snapshot.counters) != 0 ||
+			snapshot.registerCalls != 0 || snapshot.histogramCalls != 0 {
+			t.Errorf("MeterProvider was used while metrics off: %+v", snapshot)
+		}
+		chains := observeIntegrationEndpointChains(t, f.dataDir)
+		if chains["api"] == "" {
+			t.Fatal("api endpoint chain was not logged")
+		}
+		if observeIntegrationChainHasObserveMiddleware(chains["api"]) {
+			t.Errorf("metrics-off api endpoint chain %q includes observe middleware", chains["api"])
+		}
+		for _, record := range startTestLogRecords(t, f.dataDir) {
+			msg, _ := record["msg"].(string)
+			if msg == "observe.metrics_collect_failed" {
+				t.Errorf("metrics collection ran while metrics off: %v", record)
+			}
+		}
+		observeIntegrationAssertNoObserveExport(t, f)
+	})
+}
+
 func TestObserveIntegrationNoObserveMCPOrOpenAPI(t *testing.T) {
 	f := newTrainIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveMetrics, false)
 	f.start()
@@ -2321,7 +3224,7 @@ func (m *observeIntegrationMeter) Float64Histogram(name string, opts ...metric.F
 	return m.Meter.Float64Histogram(name, opts...)
 }
 
-func observeIntegrationMeterProviderModule(provider *observeIntegrationMeterProvider) core.Module {
+func observeIntegrationMeterProviderModule(provider observability.MeterProvider) core.Module {
 	return core.Module{
 		Name: "host-test-meter-provider",
 		Provides: []core.Provision{
