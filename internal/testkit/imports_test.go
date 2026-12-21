@@ -32,7 +32,7 @@ const (
 // businessPackages lists the business packages from highest to lowest in the dependency order.
 var businessPackages = []string{"host", "dashboard", "observe", "stats", "telemetry", "reconcile", "notify", "ledger", "train", "session", "external"}
 
-var commonPackages = []string{"clock", "apperr", "dbtx", "metrics", "problem", "worker"}
+var commonPackages = []string{"clock", "apperr", "dbtx", "metrics", "worker"}
 
 const (
 	ruleTestkitTestOnly        = "testkit-test-only"
@@ -540,7 +540,7 @@ func TestBusinessOrderRule(t *testing.T) {
 		{"stats imports observe", importPair{internalImport("stats"), internalImport("observe")}, true},
 		{"train imports session", importPair{trainImportPath, internalImport("session")}, false},
 		{"train imports external", importPair{trainImportPath, internalImport("external")}, false},
-		{"train imports problem", importPair{trainImportPath, internalImport("problem")}, false},
+		{"train imports apperr", importPair{trainImportPath, internalImport("apperr")}, false},
 		{"train imports github rest", importPair{trainImportPath, externalGitHubRestImportPath}, false},
 		{"train imports ledger", importPair{trainImportPath, internalImport("ledger")}, true},
 		{"train subpackage imports ledger", importPair{trainImportPath + "/store", internalImport("ledger")}, true},
@@ -765,8 +765,8 @@ func TestClassifyInternalPackage(t *testing.T) {
 		{internalImport("external", "github"), packageBusiness, "external"},
 		{externalGitHubRestImportPath, packageBusiness, "external"},
 		{internalImport("clock"), packageCommon, "clock"},
+		{internalImport("apperr"), packageCommon, "apperr"},
 		{internalImport("metrics"), packageCommon, "metrics"},
-		{internalImport("problem"), packageCommon, "problem"},
 		{internalImport("testkit"), packageTestkit, "testkit"},
 		{internalImport("testkit", "harness"), packageTestkit, "testkit"},
 		{internalImport("billing"), packageUnknown, "billing"},
