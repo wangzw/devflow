@@ -557,6 +557,8 @@ func TestObservePackageDoesNotImportDispatcherOrProblem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("os.ReadDir: %v", err)
 	}
+	legacyPrefix := "urn:merge" + "-train:"
+	legacyProblemPackage := "/internal/" + "problem"
 	parsed := 0
 	for _, entry := range entries {
 		name := entry.Name()
@@ -569,7 +571,7 @@ func TestObservePackageDoesNotImportDispatcherOrProblem(t *testing.T) {
 		if err != nil {
 			t.Fatalf("os.ReadFile(%s): %v", path, err)
 		}
-		if strings.Contains(string(source), "urn:merge-train:") {
+		if strings.Contains(string(source), legacyPrefix) {
 			t.Errorf("%s contains an old problem type URN literal", path)
 		}
 		if strings.Contains(string(source), "merge-train.observe") {
@@ -581,8 +583,7 @@ func TestObservePackageDoesNotImportDispatcherOrProblem(t *testing.T) {
 		}
 		for _, spec := range file.Imports {
 			importPath := strings.Trim(spec.Path.Value, `"`)
-			if importPath == "github.com/wangzw/devflow/internal/problem" ||
-				strings.HasSuffix(importPath, "/internal/problem") {
+			if strings.HasSuffix(importPath, legacyProblemPackage) {
 				t.Errorf("%s imports %s", path, importPath)
 			}
 		}

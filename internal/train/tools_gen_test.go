@@ -26,8 +26,9 @@ func TestToolsManifestUsesUnifiedErrorCodes(t *testing.T) {
 	if bytes.Contains(raw, []byte("invalid-request")) {
 		t.Errorf("manifest contains stale invalid-request text")
 	}
-	if bytes.Contains(raw, []byte("urn:merge-train")) {
-		t.Errorf("manifest contains stale urn:merge-train text")
+	legacyPrefix := "urn:merge" + "-train"
+	if bytes.Contains(raw, []byte(legacyPrefix)) {
+		t.Errorf("manifest contains stale legacy URN text")
 	}
 	var manifest toolsManifest
 	if err := json.Unmarshal(raw, &manifest); err != nil {

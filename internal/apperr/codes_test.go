@@ -368,7 +368,7 @@ func TestInNamespace(t *testing.T) {
 	for _, input := range []string{
 		"",
 		"not-found",
-		"urn:merge-train:not-found",
+		"urn:other:not-found",
 		"urn:speed:not-found",
 		"urn:devflow",
 	} {

@@ -18,33 +18,18 @@ import (
 const preflightMCPPrefix = "mcp__devflow__"
 
 type preflightErrorContractFixture struct {
-	LegacyPrefix        string
 	SharedPrefix        string
-	InvalidRequestCode  string
 	InvalidArgumentCode string
 }
 
-// preflightErrorContract is the single transition point for the error-contract
-// convergence task (#428). Base 5920557 still declares non-Pause/Resume 400
-// responses through internal/problem as urn:merge-train:invalid-request, while
-// Pause and Resume already declare the shared internal/apperr.Error contract as
-// urn:devflow:invalid-argument. When #428 deletes internal/problem and moves
-// every problem type to the final 29-code urn:devflow: catalog (invalid-request
-// merges into invalid-argument), clear LegacyPrefix here; every operation is
-// then expected to use SharedPrefix+InvalidArgumentCode.
+// preflightErrorContract pins the shared apperr error contract checked by this
+// preflight test for every train operation's 400 response.
 var preflightErrorContract = preflightErrorContractFixture{
 	SharedPrefix:        apperr.ProblemTypePrefix,
-	InvalidRequestCode:  "invalid-request",
 	InvalidArgumentCode: string(apperr.InvalidArgument),
 }
 
-func (f preflightErrorContractFixture) expected400ProblemType(operationID string) string {
-	if operationID == "train.pause" || operationID == "train.resume" {
-		return f.SharedPrefix + f.InvalidArgumentCode
-	}
-	if f.LegacyPrefix != "" {
-		return f.LegacyPrefix + f.InvalidRequestCode
-	}
+func (f preflightErrorContractFixture) expected400ProblemType() string {
 	return f.SharedPrefix + f.InvalidArgumentCode
 }
 
@@ -409,7 +394,7 @@ func preflightCheckDeclarationAndErrors(t *testing.T, fixture contractOperationF
 		}
 		if response.Status == http.StatusBadRequest {
 			found400 = true
-			wantType := preflightErrorContract.expected400ProblemType(fixture.ID)
+			wantType := preflightErrorContract.expected400ProblemType()
 			if response.ProblemType != wantType {
 				t.Errorf("%s 400 problem type = %q, want %q", fixture.ID, response.ProblemType, wantType)
 			}

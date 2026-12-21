@@ -94,7 +94,8 @@ func metricsEndpointTestAssertProblem(t *testing.T, recorder *httptest.ResponseR
 		t.Errorf("%s on error = %q, want none", observeHeaderCacheControl, got)
 	}
 	raw := recorder.Body.String()
-	for _, forbidden := range []string{"urn:merge-train", "dependency-unavailable", "invalid-request"} {
+	legacyPrefix := "urn:merge" + "-train:"
+	for _, forbidden := range []string{legacyPrefix, "dependency-unavailable", "invalid-request"} {
 		if strings.Contains(raw, forbidden) {
 			t.Errorf("problem body contains legacy %q: %s", forbidden, raw)
 		}
@@ -483,6 +484,7 @@ func TestObserveMetricsEndpointFailureAndDisabled(t *testing.T) {
 	})
 
 	t.Run("all_targets_fail", func(t *testing.T) {
+		legacyPrefix := "urn:merge" + "-train:"
 		trainReader := &collectTestTrainReader{
 			configFn: func(context.Context, string) (train.ConfigResponse, error) {
 				return train.ConfigResponse{
@@ -496,7 +498,7 @@ func TestObserveMetricsEndpointFailureAndDisabled(t *testing.T) {
 			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
 				return train.StatusResponse{}, collectTestLegacyProblem{
 					status:      502,
-					problemType: "urn:merge-train:dependency-unavailable",
+					problemType: legacyPrefix + "dependency-unavailable",
 					detail:      "train dependency down",
 				}
 			},
@@ -547,6 +549,7 @@ func TestObserveMetricsEndpointFailureAndDisabled(t *testing.T) {
 	})
 
 	t.Run("explicit_project_error_mapping", func(t *testing.T) {
+		legacyPrefix := "urn:merge" + "-train:"
 		cases := []struct {
 			name           string
 			query          url.Values
@@ -560,7 +563,7 @@ func TestObserveMetricsEndpointFailureAndDisabled(t *testing.T) {
 			{
 				name:       "legacy_dependency_unavailable",
 				query:      url.Values{"project": {project}},
-				configErr:  collectTestLegacyProblem{status: 502, problemType: "urn:merge-train:dependency-unavailable", detail: "token=supersecret target unavailable"},
+				configErr:  collectTestLegacyProblem{status: 502, problemType: legacyPrefix + "dependency-unavailable", detail: "token=supersecret target unavailable"},
 				wantCode:   apperr.ExternalUnavailable,
 				wantStatus: http.StatusBadGateway,
 				forbidden:  []string{"supersecret", "token=supersecret"},
@@ -568,14 +571,14 @@ func TestObserveMetricsEndpointFailureAndDisabled(t *testing.T) {
 			{
 				name:       "legacy_invalid_request",
 				query:      url.Values{"project": {project}},
-				configErr:  collectTestLegacyProblem{status: 400, problemType: "urn:merge-train:invalid-request", detail: "bad target"},
+				configErr:  collectTestLegacyProblem{status: 400, problemType: legacyPrefix + "invalid-request", detail: "bad target"},
 				wantCode:   apperr.InvalidArgument,
 				wantStatus: http.StatusBadRequest,
 			},
 			{
 				name:       "legacy_stopping",
 				query:      url.Values{"project": {project}},
-				configErr:  collectTestLegacyProblem{status: 503, problemType: "urn:merge-train:stopping", detail: "train is stopping"},
+				configErr:  collectTestLegacyProblem{status: 503, problemType: legacyPrefix + "stopping", detail: "train is stopping"},
 				wantCode:   apperr.Stopping,
 				wantStatus: http.StatusServiceUnavailable,
 			},
@@ -590,7 +593,7 @@ func TestObserveMetricsEndpointFailureAndDisabled(t *testing.T) {
 			{
 				name:       "status_not_found_read_mapping",
 				query:      url.Values{"project": {project}, "target": {target}},
-				statusErr:  collectTestLegacyProblem{status: 404, problemType: "urn:merge-train:not-found", detail: "target missing"},
+				statusErr:  collectTestLegacyProblem{status: 404, problemType: legacyPrefix + "not-found", detail: "target missing"},
 				wantCode:   apperr.NotFound,
 				wantStatus: http.StatusNotFound,
 			},

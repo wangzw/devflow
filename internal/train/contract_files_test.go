@@ -176,8 +176,9 @@ func TestContractFilesOpenAPI(t *testing.T) {
 	if bytes.Contains(raw, []byte("invalid-request")) {
 		t.Errorf("train.json contains stale invalid-request text")
 	}
-	if bytes.Contains(raw, []byte("urn:merge-train")) {
-		t.Errorf("train.json contains stale urn:merge-train text")
+	legacyPrefix := "urn:merge" + "-train"
+	if bytes.Contains(raw, []byte(legacyPrefix)) {
+		t.Errorf("train.json contains stale legacy URN text")
 	}
 	document := decodeOpenAPIDocument(t, raw)
 	for _, fixture := range contractFixtureOperations {

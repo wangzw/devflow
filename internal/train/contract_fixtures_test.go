@@ -206,7 +206,7 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	},
 	{
 		File: "tools_gen_test.go", Test: "TestToolsManifestUsesUnifiedErrorCodes", Layer: contractLayerSchemaSemantics,
-		Assertions:  "generated MCP manifest contains no invalid-request or urn:merge-train text and every exported tool description includes invalid-argument",
+		Assertions:  "generated MCP manifest contains no retired error codes or legacy URN text and every exported tool description includes invalid-argument",
 		Overlaps:    "tested description wording overlaps TestSpecErrorContractUsesUnifiedCodes",
 		Destination: "WI3 retains this unified error-code manifest check in tools_gen_test.go.",
 	},

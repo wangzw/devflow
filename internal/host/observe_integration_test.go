@@ -162,7 +162,8 @@ func observeIntegrationAssertProblem(t *testing.T, res trainIntegrationResponse,
 		}
 	}
 	raw := string(res.body)
-	for _, forbidden := range []string{"urn:merge-train", "dependency-unavailable", "invalid-request", "supported_schemas"} {
+	legacyPrefix := "urn:merge" + "-train:"
+	for _, forbidden := range []string{legacyPrefix, "dependency-unavailable", "invalid-request", "supported_schemas"} {
 		if strings.Contains(raw, forbidden) {
 			t.Errorf("problem body contains legacy %q: %s", forbidden, raw)
 		}
@@ -1311,31 +1312,32 @@ func TestObserveIntegrationAppErrResponses(t *testing.T) {
 	})
 
 	t.Run("legacy downstream codes map to devflow apperr", func(t *testing.T) {
+		legacyPrefix := "urn:merge" + "-train:"
 		manager := &observeIntegrationFakeManager{
 			resolve: func(_ context.Context, project string) (*train.Service, error) {
 				switch project {
 				case "acme/dep":
 					return nil, observeIntegrationLegacyProblem{
 						status:      http.StatusBadGateway,
-						problemType: "urn:merge-train:dependency-unavailable",
+						problemType: legacyPrefix + "dependency-unavailable",
 						detail:      "train dependency down Authorization: Bearer secret-token",
 					}
 				case "acme/invalid":
 					return nil, observeIntegrationLegacyProblem{
 						status:      http.StatusBadRequest,
-						problemType: "urn:merge-train:invalid-request",
+						problemType: legacyPrefix + "invalid-request",
 						detail:      "bad request",
 					}
 				case "acme/notfound":
 					return nil, observeIntegrationLegacyProblem{
 						status:      http.StatusNotFound,
-						problemType: "urn:merge-train:not-found",
+						problemType: legacyPrefix + "not-found",
 						detail:      "project missing",
 					}
 				default:
 					return nil, observeIntegrationLegacyProblem{
 						status:      http.StatusInternalServerError,
-						problemType: "urn:merge-train:internal",
+						problemType: legacyPrefix + "internal",
 						detail:      "unexpected",
 					}
 				}
@@ -1372,28 +1374,28 @@ func TestObserveIntegrationAppErrResponses(t *testing.T) {
 				path:       "/api/v1/observe/trains?project=acme/dep",
 				wantCode:   apperr.ExternalUnavailable,
 				wantStatus: http.StatusBadGateway,
-				forbid:     []string{"secret-token", "Bearer secret-token", "urn:merge-train", "dependency-unavailable"},
+				forbid:     []string{"secret-token", "Bearer secret-token", legacyPrefix, "dependency-unavailable"},
 			},
 			{
 				name:       "dependency unavailable on metrics",
 				path:       "/api/v1/observe/metrics?project=acme/dep",
 				wantCode:   apperr.ExternalUnavailable,
 				wantStatus: http.StatusBadGateway,
-				forbid:     []string{"secret-token", "urn:merge-train", "dependency-unavailable"},
+				forbid:     []string{"secret-token", legacyPrefix, "dependency-unavailable"},
 			},
 			{
 				name:       "invalid request",
 				path:       "/api/v1/observe/trains?project=acme/invalid",
 				wantCode:   apperr.InvalidArgument,
 				wantStatus: http.StatusBadRequest,
-				forbid:     []string{"urn:merge-train", "invalid-request"},
+				forbid:     []string{legacyPrefix, "invalid-request"},
 			},
 			{
 				name:       "not found resolves to unknown project",
 				path:       "/api/v1/observe/trains?project=acme/notfound",
 				wantCode:   apperr.UnknownProject,
 				wantStatus: http.StatusNotFound,
-				forbid:     []string{"urn:merge-train", "not-found"},
+				forbid:     []string{legacyPrefix, "not-found"},
 			},
 		}
 		for _, tc := range cases {

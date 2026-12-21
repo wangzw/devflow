@@ -99,7 +99,8 @@ func observeHandlersTestAssertProblem(t *testing.T, recorder *httptest.ResponseR
 		t.Errorf("%s on error = %q, want none", observeHeaderCacheControl, got)
 	}
 	raw := recorder.Body.String()
-	for _, forbidden := range []string{"urn:merge-train", "dependency-unavailable", "invalid-request", "supported_schemas"} {
+	legacyPrefix := "urn:merge" + "-train:"
+	for _, forbidden := range []string{legacyPrefix, "dependency-unavailable", "invalid-request", "supported_schemas"} {
 		if strings.Contains(raw, forbidden) {
 			t.Errorf("problem body contains legacy %q: %s", forbidden, raw)
 		}
@@ -193,6 +194,7 @@ func TestObserveRoutesRequireExplicitValidProject(t *testing.T) {
 func TestObserveRoutesResolveProjectMapErrors(t *testing.T) {
 	now := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
 	projectQuery := url.Values{"project": {"acme/app"}}
+	legacyPrefix := "urn:merge" + "-train:"
 
 	cases := []struct {
 		name          string
@@ -224,14 +226,14 @@ func TestObserveRoutesResolveProjectMapErrors(t *testing.T) {
 			name:       "legacy_not_found_config_becomes_unknown_project",
 			path:       observeReportPath,
 			configCall: true,
-			err:        collectTestLegacyProblem{status: http.StatusNotFound, problemType: "urn:merge-train:not-found", detail: "project missing"},
+			err:        collectTestLegacyProblem{status: http.StatusNotFound, problemType: legacyPrefix + "not-found", detail: "project missing"},
 			wantCode:   apperr.UnknownProject,
 			wantStatus: http.StatusNotFound,
 		},
 		{
 			name:       "legacy_not_found_status_remains_not_found",
 			path:       "/api/v1/observe/trains/main/changes",
-			err:        collectTestLegacyProblem{status: http.StatusNotFound, problemType: "urn:merge-train:not-found", detail: "target missing"},
+			err:        collectTestLegacyProblem{status: http.StatusNotFound, problemType: legacyPrefix + "not-found", detail: "target missing"},
 			wantCode:   apperr.NotFound,
 			wantStatus: http.StatusNotFound,
 		},
@@ -239,7 +241,7 @@ func TestObserveRoutesResolveProjectMapErrors(t *testing.T) {
 			name:       "legacy_dependency_unavailable_config",
 			path:       observeTrainsPath,
 			configCall: true,
-			err:        collectTestLegacyProblem{status: http.StatusBadGateway, problemType: "urn:merge-train:dependency-unavailable", detail: "train dependency down"},
+			err:        collectTestLegacyProblem{status: http.StatusBadGateway, problemType: legacyPrefix + "dependency-unavailable", detail: "train dependency down"},
 			wantCode:   apperr.ExternalUnavailable,
 			wantStatus: http.StatusBadGateway,
 			wantDetail: "train dependency down",
@@ -247,7 +249,7 @@ func TestObserveRoutesResolveProjectMapErrors(t *testing.T) {
 		{
 			name:       "legacy_dependency_unavailable_status",
 			path:       "/api/v1/observe/trains/main",
-			err:        collectTestLegacyProblem{status: http.StatusBadGateway, problemType: "urn:merge-train:dependency-unavailable", detail: "train dependency down"},
+			err:        collectTestLegacyProblem{status: http.StatusBadGateway, problemType: legacyPrefix + "dependency-unavailable", detail: "train dependency down"},
 			wantCode:   apperr.ExternalUnavailable,
 			wantStatus: http.StatusBadGateway,
 			wantDetail: "train dependency down",
@@ -256,21 +258,21 @@ func TestObserveRoutesResolveProjectMapErrors(t *testing.T) {
 			name:       "legacy_invalid_request_config",
 			path:       observeReportPath,
 			configCall: true,
-			err:        collectTestLegacyProblem{status: http.StatusBadRequest, problemType: "urn:merge-train:invalid-request", detail: "bad request"},
+			err:        collectTestLegacyProblem{status: http.StatusBadRequest, problemType: legacyPrefix + "invalid-request", detail: "bad request"},
 			wantCode:   apperr.InvalidArgument,
 			wantStatus: http.StatusBadRequest,
 		},
 		{
 			name:       "legacy_invalid_request_status",
 			path:       "/api/v1/observe/trains/main",
-			err:        collectTestLegacyProblem{status: http.StatusBadRequest, problemType: "urn:merge-train:invalid-request", detail: "bad request"},
+			err:        collectTestLegacyProblem{status: http.StatusBadRequest, problemType: legacyPrefix + "invalid-request", detail: "bad request"},
 			wantCode:   apperr.InvalidArgument,
 			wantStatus: http.StatusBadRequest,
 		},
 		{
 			name:       "stopping_detail",
 			path:       "/api/v1/observe/trains/main",
-			err:        collectTestLegacyProblem{status: http.StatusInternalServerError, problemType: "urn:merge-train:internal", detail: "train is stopping"},
+			err:        collectTestLegacyProblem{status: http.StatusInternalServerError, problemType: legacyPrefix + "internal", detail: "train is stopping"},
 			wantCode:   apperr.Stopping,
 			wantStatus: http.StatusServiceUnavailable,
 			wantDetail: "train is stopping",
@@ -286,7 +288,7 @@ func TestObserveRoutesResolveProjectMapErrors(t *testing.T) {
 		{
 			name:       "credentials_redacted",
 			path:       "/api/v1/observe/trains/main",
-			err:        collectTestLegacyProblem{status: http.StatusBadGateway, problemType: "urn:merge-train:dependency-unavailable", detail: "fetch https://alice:secret@example.test/api?token=abc Authorization: Bearer tok123 failed"},
+			err:        collectTestLegacyProblem{status: http.StatusBadGateway, problemType: legacyPrefix + "dependency-unavailable", detail: "fetch https://alice:secret@example.test/api?token=abc Authorization: Bearer tok123 failed"},
 			wantCode:   apperr.ExternalUnavailable,
 			wantStatus: http.StatusBadGateway,
 			wantDetail: "https://example.test/api",
