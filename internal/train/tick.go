@@ -16,7 +16,7 @@ import (
 	github "github.com/wangzw/devflow/internal/external/github/rest"
 )
 
-const tickDurationMetricName = "merge_train_tick_duration_seconds"
+const tickDurationMetricName = "devflow_tick_duration_seconds"
 
 func (a *targetActor) runActorTick(ctx context.Context) error {
 	if ctx == nil {

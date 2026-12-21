@@ -52,6 +52,20 @@ func (r *serviceTestRecorder) RecordHistogram(name string, labels map[string]str
 
 var _ metrics.Recorder = (*serviceTestRecorder)(nil)
 
+type serviceTestProjectRecorder struct {
+	metrics.Recorder
+	project string
+}
+
+func (r *serviceTestProjectRecorder) RecordHistogram(name string, labels map[string]string, seconds float64) {
+	cloned := make(map[string]string, len(labels)+1)
+	for k, v := range labels {
+		cloned[k] = v
+	}
+	cloned["project"] = r.project
+	r.Recorder.RecordHistogram(name, cloned, seconds)
+}
+
 func serviceTestRequireMetricsNoop(t *testing.T, rec metrics.Recorder) metrics.Reader {
 	t.Helper()
 	if rec == nil {
@@ -244,14 +258,39 @@ func TestServiceTickRecordsWithMetricsRecorder(t *testing.T) {
 	t.Cleanup(svc.workCancel)
 	clk.now = base.Add(250 * time.Millisecond)
 	svc.recordTickDuration("main", base)
-	if len(rec.names) != 1 || rec.names[0] != tickDurationMetricName {
-		t.Fatalf("recorded names = %v, want [%s]", rec.names, tickDurationMetricName)
+	if len(rec.names) != 1 || rec.names[0] != "devflow_tick_duration_seconds" {
+		t.Fatalf("recorded names = %v, want [devflow_tick_duration_seconds]", rec.names)
 	}
 	if len(rec.labels) != 1 || len(rec.labels[0]) != 1 || rec.labels[0]["target"] != "main" {
 		t.Fatalf("recorded labels = %v, want target=main only", rec.labels)
 	}
 	if len(rec.seconds) != 1 || rec.seconds[0] != 0.25 {
 		t.Fatalf("recorded seconds = %v, want [0.25]", rec.seconds)
+	}
+
+	realRecorder, reader := metrics.NewWithMeterProvider(nil)
+	wrapped := &serviceTestProjectRecorder{Recorder: realRecorder, project: serviceTestProject().Name}
+	recordedSvc, err := New(Options{
+		Project:  serviceTestProject(),
+		Config:   serviceTestValidConfig(),
+		Clock:    clk,
+		Recorder: wrapped,
+	})
+	if err != nil {
+		t.Fatalf("New() with metrics recorder error = %v", err)
+	}
+	t.Cleanup(recordedSvc.workCancel)
+	recordedSvc.recordTickDuration("main", base)
+	histograms := reader.Histograms()
+	if len(histograms) != 1 {
+		t.Fatalf("histograms = %+v, want one tick histogram", histograms)
+	}
+	got := histograms[0]
+	if got.Name != "devflow_tick_duration_seconds" || got.Count != 1 || got.Sum != 0.25 {
+		t.Fatalf("tick histogram name=%q count=%d sum=%v, want devflow_tick_duration_seconds 1 0.25", got.Name, got.Count, got.Sum)
+	}
+	if !reflect.DeepEqual(got.Labels, map[string]string{"target": "main", "project": "acme/app"}) {
+		t.Fatalf("tick histogram labels = %v, want target=main project=acme/app", got.Labels)
 	}
 }
 
