@@ -465,3 +465,48 @@ func TestCancelWhileWaitingRateLimitReturnsCanceled(t *testing.T) {
 		t.Errorf("HTTP requests = %d, want 0", got)
 	}
 }
+
+func TestRateLimitDeadlineExternalReadFailsFastWithoutWait(t *testing.T) {
+	clk := newFakeClock()
+	after := newDeadlineAfter()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-RateLimit-Limit", "5000")
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(clk.Now().Add(time.Hour).Unix(), 10))
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+	}))
+	t.Cleanup(server.Close)
+	f, err := New(Config{
+		Owner:   "owner",
+		Repo:    "repo",
+		BaseURL: server.URL,
+		Token:   "secret-token",
+		Policy:  ExternalReadPolicy(),
+		Now:     clk.Now,
+		After:   after.After,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v, want nil", err)
+	}
+	view := f.View("main")
+	_, err = view.BranchHead(context.Background(), "main")
+	if kind, ok := KindOf(err); !ok || kind != RateLimited {
+		t.Fatalf("first BranchHead error = %v, want rate-limited", err)
+	}
+	_, err = view.BranchHead(context.Background(), "main")
+	if kind, ok := KindOf(err); !ok || kind != RateLimited {
+		t.Fatalf("paused BranchHead error = %v, want rate-limited", err)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("requests = %d, want 1", requests.Load())
+	}
+	select {
+	case d := <-after.calls:
+		t.Fatalf("ExternalRead waited %v, want immediate fast fail", d)
+	default:
+	}
+}

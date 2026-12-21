@@ -73,7 +73,7 @@ func New(cfg Config) (Factory, error) {
 		requestTimeout:       resolved.requestTimeout,
 		policy:               resolved.policy,
 		cache:                newETagCache(resolved.etagCapacity, resolved.now),
-		admission:            newAdmission(resolved.budget, resolved.now, resolved.after),
+		admission:            newAdmissionPolicy(resolved.policy, resolved.now, resolved.after),
 		recorder:             resolved.recorder,
 		maxResponseBodyBytes: resolved.maxResponseBodyBytes,
 	}
@@ -111,12 +111,17 @@ func (f *factory) resetCredentialState() {
 	}
 }
 
-// View returns a Client bound to target with a fresh per-tick budget counter.
+// View returns a Client bound to target with a fresh per-tick budget counter
+// when the selected policy enables ticks.
 func (f *factory) View(target string) Client {
+	var tick *tickCounter
+	if f.policy.tickEnabled {
+		tick = newTickCounter(f.admission.perTick)
+	}
 	return &clientView{
 		factory: f,
 		target:  target,
-		tick:    newTickCounter(f.admission.perTick),
+		tick:    tick,
 	}
 }
 

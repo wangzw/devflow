@@ -50,7 +50,8 @@ type Config struct {
 	// GH is the gh executable for shared client configuration; empty uses gh
 	// from PATH.
 	GH string
-	// Clock times credential acquisition and policy waits; nil uses clock.Real.
+	// Clock times credential acquisition and the ExternalRead total request
+	// limit; nil uses clock.Real.
 	Clock clock.Clock
 	// APIVersion is sent as X-GitHub-Api-Version; empty uses 2022-11-28.
 	APIVersion string
@@ -106,8 +107,6 @@ type resolvedConfig struct {
 	now                  func() time.Time
 	after                func(time.Duration) <-chan time.Time
 	requestTimeout       time.Duration
-	backoffMax           time.Duration
-	budget               Budget
 	etagCapacity         int
 	policy               Policy
 	recorder             Recorder
@@ -154,7 +153,6 @@ func resolveConfig(cfg Config) (resolvedConfig, error) {
 	}
 	policy := resolvePolicy(cfg)
 	requestTimeout := policy.requestTimeout
-	backoffMax := policy.backoffMax
 	etagCapacity := cfg.ETagCapacity
 	if etagCapacity <= 0 {
 		etagCapacity = defaultETagCapacity
@@ -171,8 +169,6 @@ func resolveConfig(cfg Config) (resolvedConfig, error) {
 	if httpClient == nil {
 		httpClient = defaultHTTPClient()
 	}
-	budget := cfg.Budget
-	budget.backoffMax = backoffMax
 	maxResponseBodyBytes := cfg.maxResponseBodyBytes
 	if maxResponseBodyBytes <= 0 {
 		maxResponseBodyBytes = MaxResponseBodyBytes
@@ -190,8 +186,6 @@ func resolveConfig(cfg Config) (resolvedConfig, error) {
 		now:                  now,
 		after:                after,
 		requestTimeout:       requestTimeout,
-		backoffMax:           backoffMax,
-		budget:               budget,
 		etagCapacity:         etagCapacity,
 		policy:               policy,
 		recorder:             cfg.Recorder,

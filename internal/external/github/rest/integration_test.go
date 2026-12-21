@@ -1298,3 +1298,82 @@ func TestIntegrationReadRedirects(t *testing.T) {
 		integrationAssertSample(t, samples[0], "BranchHead", "error", 0)
 	})
 }
+
+func TestIntegrationExternalReadPolicyIgnoresBudgetAndFailsFast(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("ignores train budget and ticks across views", func(t *testing.T) {
+		const headPath = "/repos/owner/repo/git/ref/heads/main"
+		clock := newIntegrationClock()
+		after := newIntegrationAfter(clock, false)
+		resetAt := clock.Now().Add(time.Hour)
+		srv := newIntegrationServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != headPath {
+				integrationWriteJSON(w, http.StatusNotFound, `{"message":"unexpected path"}`)
+				return
+			}
+			w.Header().Set("X-RateLimit-Limit", "5000")
+			w.Header().Set("X-RateLimit-Remaining", "1")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+			integrationWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		})
+		f := newIntegrationFactory(t, srv, clock, after, func(cfg *Config) {
+			cfg.Policy = ExternalReadPolicy()
+			cfg.Budget = Budget{perTick: 1, limit: 2, reserve: 1}
+		})
+		for _, target := range []string{"a", "b", "c", "d"} {
+			view := f.View(target)
+			sha, err := view.BranchHead(ctx, "main")
+			if err != nil || sha != "ok" {
+				t.Fatalf("view %s BranchHead() = (%q, %v), want (ok, nil)", target, sha, err)
+			}
+		}
+		if srv.count() != 4 {
+			t.Fatalf("requests = %d, want 4", srv.count())
+		}
+		if waits := after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+		if fac := f.(*factory); fac.View("fresh").(*clientView).tick != nil {
+			t.Fatal("ExternalRead view has a tick counter, want nil")
+		}
+	})
+
+	t.Run("paused reads fail fast without waiting", func(t *testing.T) {
+		const headPath = "/repos/owner/repo/git/ref/heads/main"
+		clock := newIntegrationClock()
+		after := newIntegrationAfter(clock, false)
+		resetAt := clock.Now().Add(time.Hour)
+		srv := newIntegrationServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != headPath {
+				integrationWriteJSON(w, http.StatusNotFound, `{"message":"unexpected path"}`)
+				return
+			}
+			w.Header().Set("X-RateLimit-Limit", "5000")
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+			integrationWriteJSON(w, http.StatusForbidden, `{"message":"API rate limit exceeded"}`)
+		})
+		f := newIntegrationFactory(t, srv, clock, after, func(cfg *Config) {
+			cfg.Policy = ExternalReadPolicy()
+		})
+		_, err := f.View("a").BranchHead(ctx, "main")
+		if kind, ok := KindOf(err); !ok || kind != RateLimited {
+			t.Fatalf("first view BranchHead() error = %v, want rate-limited", err)
+		}
+		_, err = f.View("b").BranchHead(ctx, "main")
+		if kind, ok := KindOf(err); !ok || kind != RateLimited {
+			t.Fatalf("second view BranchHead() error = %v, want rate-limited", err)
+		}
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || !apiErr.ResetAt.Equal(resetAt) {
+			t.Fatalf("second view error = %#v, want rate-limited reset at %v", err, resetAt)
+		}
+		if srv.count() != 1 {
+			t.Fatalf("requests = %d, want 1", srv.count())
+		}
+		if waits := after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+	})
+}

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -95,27 +97,154 @@ func isNetTimeout(err error) bool {
 	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
-func (v *clientView) mapTransportError(ctx, reqCtx context.Context, err error, token string, status int) (error, bool) {
-	if errors.Is(ctx.Err(), context.Canceled) {
-		return ctx.Err(), false
+func checkExternalCallerContext(ctx context.Context, path string) error {
+	if ctx == nil || ctx.Err() == nil {
+		return nil
 	}
-	if errors.Is(err, context.Canceled) && ctx.Err() == nil {
+	return callerEndedReadError(ctx, path)
+}
+
+func callerEndedReadError(ctx context.Context, path string) error {
+	cause := context.Cause(ctx)
+	if cause == nil && ctx != nil {
+		cause = ctx.Err()
+	}
+	if cause == nil {
+		cause = context.Canceled
+	}
+	if path != "" {
+		return fmt.Errorf("caller ended while reading %s: %w", path, cause)
+	}
+	return fmt.Errorf("caller ended while reading GitHub: %w", cause)
+}
+
+func (v *clientView) mapTransportError(ctx, reqCtx context.Context, err error, token string, status int, path string) (error, bool) {
+	var ctxErr, reqErr error
+	if ctx != nil {
+		ctxErr = ctx.Err()
+	}
+	if reqCtx != nil {
+		reqErr = reqCtx.Err()
+	}
+	timeoutErr := func() error {
+		return scrubError(&Error{Kind: GitHub, Status: status, Message: "GitHub request timed out"}, token)
+	}
+	if ctxErr != nil {
+		if v.factory.policy.callerEndedContext {
+			return callerEndedReadError(ctx, path), false
+		}
+		if errors.Is(ctxErr, context.Canceled) {
+			return ctxErr, false
+		}
+		if errors.Is(ctxErr, context.DeadlineExceeded) {
+			if v.factory.policy.deadlineToGitHubTimeout {
+				return timeoutErr(), false
+			}
+			return ctxErr, false
+		}
+	}
+	if !v.factory.policy.callerEndedContext && errors.Is(err, context.Canceled) && ctxErr == nil {
 		return context.Canceled, false
 	}
-	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded) ||
-		errors.Is(reqCtx.Err(), context.DeadlineExceeded) ||
+	timedOut := errors.Is(reqErr, context.DeadlineExceeded) ||
 		errors.Is(err, context.DeadlineExceeded) ||
 		isNetTimeout(err)
 	if timedOut {
-		mapped := scrubError(&Error{Kind: GitHub, Status: status, Message: "GitHub request timed out"}, token)
-		return mapped, ctx.Err() == nil
+		return timeoutErr(), ctxErr == nil
 	}
 	message := "GitHub request failed"
 	if err != nil {
 		message = err.Error()
 	}
 	mapped := scrubError(&Error{Kind: GitHub, Status: status, Message: message}, token)
-	return mapped, ctx.Err() == nil
+	return mapped, ctxErr == nil
+}
+
+func (v *clientView) requireWrites() error {
+	if v.factory.policy.writesEnabled {
+		return nil
+	}
+	return &Error{Kind: GitHub, Message: "write operations are disabled by policy"}
+}
+
+// requestContext bounds one request attempt. ExternalRead applies its total
+// limit with the injected clock so redirect chains and response bodies share
+// one deadline; Train uses the caller's real-time per-attempt timeout.
+func (v *clientView) requestContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if v.factory.policy.timeoutMode == policyTimeoutTotal {
+		return newClockTimeoutContext(ctx, v.factory.clock.After, v.factory.requestTimeout)
+	}
+	return context.WithTimeout(ctx, v.factory.requestTimeout)
+}
+
+type clockTimeoutContext struct {
+	context.Context
+
+	done chan struct{}
+	stop chan struct{}
+	once sync.Once
+	mu   sync.Mutex
+	err  error
+}
+
+func newClockTimeoutContext(parent context.Context, after func(time.Duration) <-chan time.Time, timeout time.Duration) (*clockTimeoutContext, context.CancelFunc) {
+	c := &clockTimeoutContext{
+		Context: parent,
+		done:    make(chan struct{}),
+		stop:    make(chan struct{}),
+	}
+	timer := after(timeout)
+	go func() {
+		select {
+		case <-c.stop:
+			return
+		case <-parent.Done():
+			c.finish()
+			return
+		case <-timer:
+		}
+		if parent.Err() != nil {
+			c.finish()
+			return
+		}
+		c.mu.Lock()
+		if c.err == nil {
+			c.err = context.DeadlineExceeded
+		}
+		c.mu.Unlock()
+		c.finish()
+	}()
+	return c, c.cancel
+}
+
+func (c *clockTimeoutContext) Done() <-chan struct{} { return c.done }
+
+func (c *clockTimeoutContext) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err != nil {
+		return c.err
+	}
+	return c.Context.Err()
+}
+
+func (c *clockTimeoutContext) finish() {
+	c.once.Do(func() {
+		close(c.done)
+		close(c.stop)
+	})
+}
+
+func (c *clockTimeoutContext) cancel() {
+	c.mu.Lock()
+	if c.err == nil {
+		c.err = context.Canceled
+	}
+	c.mu.Unlock()
+	c.finish()
 }
 
 func scrubError(err *Error, token string) *Error {
@@ -150,7 +279,7 @@ func (v *clientView) sendHTTP(ctx context.Context, client *http.Client, method, 
 		return httpResponse{}, &Error{Kind: GitHub, Message: "request URL is outside the configured GitHub origin"}, false
 	}
 	// One attempt shares this deadline across redirects and body reads; a caller may wrap ctx to bound the whole operation.
-	reqCtx, cancel := context.WithTimeout(ctx, v.factory.requestTimeout)
+	reqCtx, cancel := v.requestContext(ctx)
 	defer cancel()
 	req, err := newHTTPRequest(reqCtx, method, rawURL, nil)
 	if err != nil {
@@ -171,10 +300,10 @@ func (v *clientView) sendHTTP(ctx context.Context, client *http.Client, method, 
 		url:    requestURL,
 		header: req.Header,
 		body:   body,
-	}, RedirectNone, redirectOptions{
+	}, redirectPolicyFor(v.factory.policy.writeRedirect), redirectOptions{
 		origin:       v.factory.baseURLParsed,
 		displayPath:  displayPath,
-		maxRedirects: MaxRedirects,
+		maxRedirects: v.factory.policy.maxRedirects,
 		maxBodyBytes: v.factory.maxResponseBodyBytes,
 		token:        token,
 		onRedirect: func(_ int, header http.Header) error {
@@ -187,7 +316,7 @@ func (v *clientView) sendHTTP(ctx context.Context, client *http.Client, method, 
 		if errors.As(redirectErr, &apiErr) {
 			return httpResponse{Status: apiErr.Status, Header: redirectHeader, token: token}, apiErr, false
 		}
-		mapped, retryable := v.mapTransportError(ctx, reqCtx, redirectErr, token, 0)
+		mapped, retryable := v.mapTransportError(ctx, reqCtx, redirectErr, token, 0, requestURL.Path)
 		return httpResponse{}, mapped, retryable
 	}
 	resp := result.response
@@ -200,7 +329,7 @@ func (v *clientView) sendHTTP(ctx context.Context, client *http.Client, method, 
 				token:  token,
 			}, readErr, false
 		}
-		mapped, retryable := v.mapTransportError(ctx, reqCtx, readErr, token, resp.StatusCode)
+		mapped, retryable := v.mapTransportError(ctx, reqCtx, readErr, token, resp.StatusCode, requestURL.Path)
 		return httpResponse{
 			Status: resp.StatusCode,
 			Header: resp.Header.Clone(),
@@ -227,12 +356,12 @@ type readSendResult struct {
 	redirectErr bool
 }
 
-func (v *clientView) sendReadHTTP(ctx context.Context, rawURL, token, ifNoneMatch string) readSendResult {
+func (v *clientView) sendReadHTTP(ctx context.Context, rawURL, token, ifNoneMatch string, onRedirect func(int, http.Header) error) readSendResult {
 	requestURL, parseErr := url.Parse(rawURL)
 	if parseErr != nil || !sameOrigin(requestURL, v.factory.baseURLParsed) {
 		return readSendResult{err: &Error{Kind: GitHub, Message: "request URL is outside the configured GitHub origin"}}
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, v.factory.requestTimeout)
+	reqCtx, cancel := v.requestContext(ctx)
 	defer cancel()
 	req, err := newHTTPRequest(reqCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -247,14 +376,17 @@ func (v *clientView) sendReadHTTP(ctx context.Context, rawURL, token, ifNoneMatc
 		method: http.MethodGet,
 		url:    requestURL,
 		header: req.Header,
-	}, RedirectSameOrigin, redirectOptions{
+	}, redirectPolicyFor(v.factory.policy.readRedirect), redirectOptions{
 		origin:       v.factory.baseURLParsed,
 		displayPath:  displayPath,
-		maxRedirects: MaxRedirects,
+		maxRedirects: v.factory.policy.maxRedirects,
 		maxBodyBytes: v.factory.maxResponseBodyBytes,
 		token:        token,
 		onRedirect: func(status int, header http.Header) error {
-			return v.observeReadRedirect(status, header)
+			if onRedirect != nil {
+				return onRedirect(status, header)
+			}
+			return nil
 		},
 	})
 	if redirectErr != nil {
@@ -262,7 +394,7 @@ func (v *clientView) sendReadHTTP(ctx context.Context, rawURL, token, ifNoneMatc
 		if errors.As(redirectErr, &apiErr) {
 			return readSendResult{err: apiErr, redirectErr: apiErr.Status != 0}
 		}
-		mapped, retryable := v.mapTransportError(ctx, reqCtx, redirectErr, token, 0)
+		mapped, retryable := v.mapTransportError(ctx, reqCtx, redirectErr, token, 0, requestURL.Path)
 		return readSendResult{err: mapped, retryable: retryable}
 	}
 	resp := result.response
@@ -274,7 +406,7 @@ func (v *clientView) sendReadHTTP(ctx context.Context, rawURL, token, ifNoneMatc
 				err:      readErr,
 			}
 		}
-		mapped, retryable := v.mapTransportError(ctx, reqCtx, readErr, token, resp.StatusCode)
+		mapped, retryable := v.mapTransportError(ctx, reqCtx, readErr, token, resp.StatusCode, requestURL.Path)
 		return readSendResult{
 			response:  httpResponse{Status: resp.StatusCode, Header: resp.Header.Clone(), Body: bodyBytes, token: token},
 			err:       mapped,
@@ -287,15 +419,6 @@ func (v *clientView) sendReadHTTP(ctx context.Context, rawURL, token, ifNoneMatc
 		Body:   bodyBytes,
 		token:  token,
 	}}
-}
-
-func (v *clientView) observeReadRedirect(status int, header http.Header) error {
-	now := v.factory.now()
-	v.factory.admission.observeResponse(status, header, nil, now)
-	if err := v.redirectRateLimitError(status, now); err != nil {
-		return err
-	}
-	return nil
 }
 
 func (v *clientView) redirectRateLimitError(status int, now time.Time) *Error {
@@ -333,7 +456,9 @@ type tailResult struct {
 	status    int
 	outcomeOK bool
 	err       error
-	retryable bool
+
+	retryableTransport bool
+	retryableServer    bool
 }
 
 func (v *clientView) getTail(ctx context.Context, method, path string, maxBytes int64) (string, error) {
@@ -344,26 +469,32 @@ func (v *clientView) getTail(ctx context.Context, method, path string, maxBytes 
 	if err != nil {
 		return "", err
 	}
-	for attempt := 0; attempt < maxRequestAttempts; attempt++ {
-		token, err := v.token(ctx)
-		if err != nil {
-			return "", err
-		}
-		probe, err := v.acquire(ctx, method)
+	attempts := v.factory.policy.maxAttempts
+	if attempts <= 0 {
+		attempts = 1
+	}
+	for attempt := 0; attempt < attempts; attempt++ {
+		ac, err := v.beginRequestAttempt(ctx, method, initialURL.Path)
 		if err != nil {
 			return "", err
 		}
 		timer := v.beginRequest(method)
-		result := v.attemptTail(ctx, initialURL, token, maxBytes, probe)
+		result := v.attemptTail(ctx, initialURL, maxBytes, ac)
 		end := v.factory.now()
 		timer.finish(result.outcomeOK, end)
+		if ac.credentialProbe != 0 {
+			v.factory.admission.releaseCredentialProbe(ac.credentialProbe)
+		}
 		if result.err == nil {
 			return result.text, nil
 		}
 		if errors.Is(result.err, context.Canceled) {
 			return "", result.err
 		}
-		if result.retryable && attempt+1 < maxRequestAttempts {
+		if result.retryableTransport && v.factory.policy.retryTransportError && attempt+1 < attempts {
+			continue
+		}
+		if result.retryableServer && v.factory.policy.retryServerError && attempt+1 < attempts {
 			continue
 		}
 		return "", result.err
@@ -403,49 +534,55 @@ func sameOrigin(a, b *url.URL) bool {
 	return canonicalOrigin(a) == canonicalOrigin(b)
 }
 
-func (v *clientView) attemptTail(ctx context.Context, initialURL *url.URL, token string, maxBytes int64, probe *waiter) tailResult {
-	reqCtx, cancel := context.WithTimeout(ctx, v.factory.requestTimeout)
+func (v *clientView) attemptTail(ctx context.Context, initialURL *url.URL, maxBytes int64, ac requestAttempt) tailResult {
+	reqCtx, cancel := v.requestContext(ctx)
 	req, err := newHTTPRequest(reqCtx, http.MethodGet, initialURL.String(), nil)
 	if err != nil {
 		cancel()
-		mapped := scrubError(&Error{Kind: GitHub, Message: "invalid request: " + err.Error()}, token)
+		mapped := scrubError(&Error{Kind: GitHub, Message: "invalid request: " + err.Error()}, ac.token)
 		return tailResult{err: mapped}
 	}
-	v.factory.applyHeaders(req, token, true)
+	v.factory.applyHeaders(req, ac.token, true)
 	displayPath := redirectDisplayPath(initialURL)
 	result, redirectErr := followRedirects(reqCtx, v.factory.httpClient, redirectRequest{
 		method: http.MethodGet,
 		url:    initialURL,
 		header: req.Header,
-	}, RedirectCrossOriginStripAuth, redirectOptions{
+	}, redirectPolicyFor(v.factory.policy.jobLogRedirect), redirectOptions{
 		origin:       initialURL,
 		displayPath:  displayPath,
-		maxRedirects: MaxRedirects,
+		maxRedirects: v.factory.policy.maxRedirects,
 		maxBodyBytes: v.factory.maxResponseBodyBytes,
-		token:        token,
+		token:        ac.token,
 		onRedirect: func(status int, header http.Header) error {
-			return v.observeReadRedirect(status, header)
+			return v.observeRedirectAttempt(ac, status, header)
 		},
 	})
 	if redirectErr != nil {
 		var apiErr *Error
 		if errors.As(redirectErr, &apiErr) {
 			cancel()
+			if rlErr := v.observeAttemptPartial(ac, apiErr.Status, nil, nil, v.factory.now(), true); rlErr != nil {
+				return tailResult{status: apiErr.Status, outcomeOK: false, err: rlErr}
+			}
 			return tailResult{status: apiErr.Status, outcomeOK: false, err: apiErr}
 		}
-		mapped, retryable := v.mapTransportError(ctx, reqCtx, redirectErr, token, 0)
+		mapped, transportRetryable := v.mapTransportError(ctx, reqCtx, redirectErr, ac.token, 0, initialURL.Path)
 		cancel()
-		if errors.Is(mapped, context.Canceled) {
-			v.factory.admission.recordAborted(probe)
+		if rlErr := v.observeAttempt(ac, 0, nil, nil, v.factory.now(), true); rlErr != nil {
+			return tailResult{err: rlErr}
+		}
+		if errors.Is(mapped, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+			v.factory.admission.recordAborted(ac.probe)
 		} else {
 			v.factory.admission.recordTransportError()
 		}
-		return tailResult{err: mapped, retryable: retryable}
+		return tailResult{err: mapped, retryableTransport: transportRetryable}
 	}
-	return v.finishTailResponse(ctx, reqCtx, cancel, result.response, token, maxBytes, probe, displayPath)
+	return v.finishTailResponse(ctx, reqCtx, cancel, result.response, maxBytes, displayPath, ac)
 }
 
-func (v *clientView) finishTailResponse(ctx, reqCtx context.Context, cancel context.CancelFunc, resp *http.Response, token string, maxBytes int64, probe *waiter, displayPath string) tailResult {
+func (v *clientView) finishTailResponse(ctx, reqCtx context.Context, cancel context.CancelFunc, resp *http.Response, maxBytes int64, displayPath string, ac requestAttempt) tailResult {
 	status := resp.StatusCode
 	var (
 		text           string
@@ -462,51 +599,71 @@ func (v *clientView) finishTailResponse(ctx, reqCtx context.Context, cancel cont
 		if tooLarge := responseBodyTooLarge(readErr); tooLarge != nil {
 			cancel()
 			now := v.factory.now()
-			v.factory.admission.observeResponse(status, resp.Header, nil, now)
+			rlErr := v.observeAttemptPartial(ac, status, resp.Header, nil, now, true)
+			if v.factory.policy.callerEndedContext && ctx != nil && ctx.Err() != nil {
+				return tailResult{status: status, outcomeOK: false, err: callerEndedReadError(ctx, displayPath)}
+			}
+			if rlErr != nil {
+				return tailResult{status: status, outcomeOK: false, err: rlErr}
+			}
 			return tailResult{
 				status:    status,
 				outcomeOK: false,
-				err:       scrubError(tooLarge, token),
+				err:       scrubError(tooLarge, ac.token),
 			}
 		}
-		mapped, transportRetryable := v.mapTransportError(ctx, reqCtx, readErr, token, status)
+		mapped, transportRetryable := v.mapTransportError(ctx, reqCtx, readErr, ac.token, status, displayPath)
 		cancel()
-		if errors.Is(mapped, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-			v.factory.admission.recordAborted(probe)
+		if v.factory.policy.callerEndedContext && ctx != nil && ctx.Err() != nil {
+			_ = v.observeAttemptPartial(ac, status, resp.Header, bodyForObserve, v.factory.now(), true)
+			return tailResult{status: status, outcomeOK: false, err: mapped}
+		}
+		now := v.factory.now()
+		rlErr := v.observeAttemptPartial(ac, status, resp.Header, bodyForObserve, now, true)
+		if rlErr != nil {
+			return tailResult{status: status, outcomeOK: false, err: rlErr}
+		}
+		if errors.Is(mapped, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+			v.factory.admission.recordAborted(ac.probe)
 			return tailResult{status: status, outcomeOK: false, err: mapped}
 		}
 		if status >= 200 && status < 300 {
 			v.factory.admission.recordTransportError()
 			return tailResult{
-				status:    status,
-				outcomeOK: false,
-				err:       mapped,
-				retryable: transportRetryable,
+				status:             status,
+				outcomeOK:          false,
+				err:                mapped,
+				retryableTransport: transportRetryable,
 			}
 		}
-		now := v.factory.now()
-		v.factory.admission.observeResponse(status, resp.Header, bodyForObserve, now)
-		classified := scrubError(classifyHTTP(status, resp.Header, bodyForObserve, now), token)
+		classified := scrubError(classifyHTTP(status, resp.Header, bodyForObserve, now), ac.token)
 		return tailResult{
-			status:    status,
-			outcomeOK: false,
-			err:       classified,
-			retryable: status >= 500 && transportRetryable,
+			status:          status,
+			outcomeOK:       false,
+			err:             classified,
+			retryableServer: status >= 500 && transportRetryable,
 		}
 	}
 	now := v.factory.now()
 	cancel()
-	v.factory.admission.observeResponse(status, resp.Header, bodyForObserve, now)
+	rlErr := v.observeAttempt(ac, status, resp.Header, bodyForObserve, now, true)
+	if rlErr != nil {
+		return tailResult{
+			status:    status,
+			outcomeOK: false,
+			err:       rlErr,
+		}
+	}
 	outcomeOK := requestOutcomeOK(status)
 	if status >= 200 && status < 300 {
 		return tailResult{text: text, status: status, outcomeOK: true}
 	}
-	classified := scrubError(classifyHTTP(status, resp.Header, bodyForObserve, now), token)
+	classified := scrubError(classifyHTTP(status, resp.Header, bodyForObserve, now), ac.token)
 	return tailResult{
-		status:    status,
-		outcomeOK: outcomeOK,
-		err:       classified,
-		retryable: status >= 500,
+		status:          status,
+		outcomeOK:       outcomeOK,
+		err:             classified,
+		retryableServer: status >= 500,
 	}
 }
 

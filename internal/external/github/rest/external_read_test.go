@@ -38,7 +38,7 @@ func externalTestBegin(t *testing.T, g *admission) int {
 func newExternalTestGate() (*admission, *fakeClock) {
 	clk := newFakeClock()
 	after := newFakeAfter()
-	return newAdmission(Budget{}, clk.Now, after.After), clk
+	return newAdmissionPolicy(ExternalReadPolicy(), clk.Now, after.After), clk
 }
 
 func TestQuotaRetryAfter(t *testing.T) {

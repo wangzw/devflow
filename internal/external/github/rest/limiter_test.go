@@ -1447,3 +1447,48 @@ func TestBackoffProbeCancellationReleasesState(t *testing.T) {
 		}
 	})
 }
+
+func TestPolicyLimiterExternalReadFastFailUsesPauseState(t *testing.T) {
+	var (
+		requests atomic.Int32
+		h        *pipeTestHarness
+	)
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			w.Header().Set("Retry-After", "60")
+			pipeTestWriteJSON(w, http.StatusTooManyRequests, `{"message":"secondary rate limit"}`)
+			return
+		}
+		pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+	}
+	h = newPipeTestHarness(t, handler, func(cfg *Config) {
+		cfg.Policy = ExternalReadPolicy()
+	})
+	_, err := h.view.BranchHead(context.Background(), "main")
+	if kind, ok := KindOf(err); !ok || kind != RateLimited {
+		t.Fatalf("first BranchHead error = %v, want rate-limited", err)
+	}
+	_, err = h.view.BranchHead(context.Background(), "main")
+	if kind, ok := KindOf(err); !ok || kind != RateLimited {
+		t.Fatalf("paused BranchHead error = %v, want rate-limited", err)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("requests = %d, want 1", requests.Load())
+	}
+	if waits := h.after.recorded(); len(waits) != 0 {
+		t.Fatalf("waits = %v, want none", waits)
+	}
+	h.factory.admission.mu.Lock()
+	waiters := len(h.factory.admission.waiters)
+	resetPending := h.factory.admission.resetPending
+	secondaryUntil := h.factory.admission.secondaryUntil
+	backoffAttempt := h.factory.admission.backoffAttempt
+	h.factory.admission.mu.Unlock()
+	if waiters != 0 || resetPending || !secondaryUntil.IsZero() || backoffAttempt != 0 {
+		t.Fatalf("Train admission state changed: waiters=%d resetPending=%v secondaryUntil=%v backoffAttempt=%d", waiters, resetPending, secondaryUntil, backoffAttempt)
+	}
+	until, paused := h.factory.admission.externalPause()
+	if !paused || !until.Equal(h.clock.Now().Add(time.Minute)) {
+		t.Fatalf("externalPause() = (%v, %v), want (%v, true)", until, paused, h.clock.Now().Add(time.Minute))
+	}
+}

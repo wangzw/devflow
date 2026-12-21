@@ -2199,3 +2199,728 @@ func TestRedirectWriteDoWrite(t *testing.T) {
 		}
 	})
 }
+
+func TestPolicyPipelineRetryBackoffMatrix(t *testing.T) {
+	cases := []struct {
+		name             string
+		policy           Policy
+		failure          string
+		wantAttempts     int
+		wantWaits        []time.Duration
+		wantBackoffCount int
+		wantStatus       int
+	}{
+		{
+			name:         "external read 5xx single request",
+			policy:       ExternalReadPolicy(),
+			failure:      "5xx",
+			wantAttempts: 1,
+			wantStatus:   http.StatusBadGateway,
+		},
+		{
+			name:             "train 5xx retries with backoff",
+			policy:           TrainPolicy(),
+			failure:          "5xx",
+			wantAttempts:     3,
+			wantWaits:        []time.Duration{time.Second, 2 * time.Second},
+			wantBackoffCount: 3,
+			wantStatus:       http.StatusBadGateway,
+		},
+		{
+			name:         "external read transport failure single request",
+			policy:       ExternalReadPolicy(),
+			failure:      "transport",
+			wantAttempts: 1,
+			wantStatus:   0,
+		},
+		{
+			name:             "train transport failure retries with backoff",
+			policy:           TrainPolicy(),
+			failure:          "transport",
+			wantAttempts:     3,
+			wantWaits:        []time.Duration{time.Second, 2 * time.Second},
+			wantBackoffCount: 3,
+			wantStatus:       0,
+		},
+		{
+			name:         "external read timeout single request",
+			policy:       ExternalReadPolicy(),
+			failure:      "timeout",
+			wantAttempts: 1,
+			wantStatus:   0,
+		},
+		{
+			name:             "train timeout retries with backoff",
+			policy:           TrainPolicy(),
+			failure:          "timeout",
+			wantAttempts:     3,
+			wantWaits:        []time.Duration{time.Second, 2 * time.Second},
+			wantBackoffCount: 3,
+			wantStatus:       0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int32
+			handler := func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				pipeTestWriteJSON(w, http.StatusBadGateway, `{"message":"upstream failure"}`)
+			}
+			h := newPipeTestHarness(t, handler, func(cfg *Config) {
+				cfg.Policy = tc.policy
+				switch tc.failure {
+				case "transport":
+					cfg.HTTPClient = &http.Client{Transport: pipeTestRoundTripper(func(*http.Request) (*http.Response, error) {
+						attempts.Add(1)
+						return nil, errors.New("dial refused")
+					})}
+				case "timeout":
+					cfg.HTTPClient = &http.Client{Transport: pipeTestRoundTripper(func(*http.Request) (*http.Response, error) {
+						attempts.Add(1)
+						return nil, pipeTestTimeoutError{}
+					})}
+				}
+			})
+			h.factory.admission.mu.Lock()
+			h.factory.admission.jitter = func(limit time.Duration) time.Duration { return limit }
+			h.factory.admission.mu.Unlock()
+
+			var out map[string]any
+			err := h.view.getJSON(context.Background(), "CheckRuns", "/repos/owner/repo/commits/abc/check-runs", nil, false, &out)
+			if kind, ok := KindOf(err); !ok || kind != GitHub {
+				t.Fatalf("error = %v, want github-error", err)
+			}
+			var apiErr *Error
+			if !errors.As(err, &apiErr) || apiErr.Status != tc.wantStatus {
+				t.Fatalf("error = %v, want *Error with status %d", err, tc.wantStatus)
+			}
+			if got := int(attempts.Load()); got != tc.wantAttempts {
+				t.Fatalf("attempts = %d, want %d", got, tc.wantAttempts)
+			}
+			waits := h.after.recorded()
+			if len(waits) != len(tc.wantWaits) {
+				t.Fatalf("waits = %v, want %v", waits, tc.wantWaits)
+			}
+			for i, want := range tc.wantWaits {
+				if waits[i] != want {
+					t.Fatalf("waits = %v, want %v", waits, tc.wantWaits)
+				}
+			}
+			h.factory.admission.mu.Lock()
+			backoffAttempt := h.factory.admission.backoffAttempt
+			h.factory.admission.mu.Unlock()
+			if backoffAttempt != tc.wantBackoffCount {
+				t.Fatalf("backoffAttempt = %d, want %d", backoffAttempt, tc.wantBackoffCount)
+			}
+		})
+	}
+}
+
+func TestPolicyPipelineRateLimitWaitAndFastFail(t *testing.T) {
+	t.Run("external read paused fast fails without request or wait", func(t *testing.T) {
+		var (
+			requests atomic.Int32
+			h        *pipeTestHarness
+		)
+		resetAt := time.Unix(1700000000, 0).Add(30 * time.Second)
+		handler := func(w http.ResponseWriter, r *http.Request) {
+			if requests.Add(1) == 1 {
+				w.Header().Set("X-RateLimit-Limit", "5000")
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+				pipeTestWriteJSON(w, http.StatusForbidden, `{"message":"API rate limit exceeded"}`)
+				return
+			}
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		}
+		h = newPipeTestHarness(t, handler, func(cfg *Config) {
+			cfg.Policy = ExternalReadPolicy()
+		})
+		_, err := h.view.BranchHead(context.Background(), "main")
+		if kind, ok := KindOf(err); !ok || kind != RateLimited {
+			t.Fatalf("first BranchHead error = %v, want rate-limited", err)
+		}
+		if requests.Load() != 1 {
+			t.Fatalf("requests after rate limit = %d, want 1", requests.Load())
+		}
+		_, err = h.view.BranchHead(context.Background(), "main")
+		if kind, ok := KindOf(err); !ok || kind != RateLimited {
+			t.Fatalf("paused BranchHead error = %v, want rate-limited", err)
+		}
+		var apiErr *Error
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("paused error %T does not contain *Error", err)
+		}
+		if apiErr.Status != 0 {
+			t.Fatalf("paused error Status = %d, want 0", apiErr.Status)
+		}
+		if apiErr.RetryAfter != 30*time.Second {
+			t.Fatalf("paused error RetryAfter = %v, want 30s", apiErr.RetryAfter)
+		}
+		if !apiErr.ResetAt.Equal(resetAt) {
+			t.Fatalf("paused error ResetAt = %v, want %v", apiErr.ResetAt, resetAt)
+		}
+		if requests.Load() != 1 {
+			t.Fatalf("requests while paused = %d, want 1", requests.Load())
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+		if _, paused := h.factory.admission.externalPause(); !paused {
+			t.Fatal("external pause = false, want true")
+		}
+
+		h.clock.Advance(30 * time.Second)
+		sha, err := h.view.BranchHead(context.Background(), "main")
+		if err != nil || sha != "ok" {
+			t.Fatalf("BranchHead after pause = (%q, %v), want (ok, nil)", sha, err)
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("requests after resume = %d, want 2", requests.Load())
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits after resume = %v, want none", waits)
+		}
+	})
+
+	t.Run("train waits for rate limit reset", func(t *testing.T) {
+		var (
+			requests atomic.Int32
+			h        *pipeTestHarness
+		)
+		resetAt := time.Unix(1700000000, 0).Add(30 * time.Second)
+		handler := func(w http.ResponseWriter, r *http.Request) {
+			if requests.Add(1) == 1 {
+				w.Header().Set("X-RateLimit-Limit", "5000")
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+				pipeTestWriteJSON(w, http.StatusForbidden, `{"message":"API rate limit exceeded"}`)
+				return
+			}
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		}
+		h = newPipeTestHarness(t, handler, func(cfg *Config) {
+			cfg.Policy = TrainPolicy()
+		})
+		_, err := h.view.BranchHead(context.Background(), "main")
+		if kind, ok := KindOf(err); !ok || kind != RateLimited {
+			t.Fatalf("first BranchHead error = %v, want rate-limited", err)
+		}
+		if requests.Load() != 1 {
+			t.Fatalf("requests after rate limit = %d, want 1", requests.Load())
+		}
+		sha, err := h.view.BranchHead(context.Background(), "main")
+		if err != nil || sha != "ok" {
+			t.Fatalf("waited BranchHead = (%q, %v), want (ok, nil)", sha, err)
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("requests after wait = %d, want 2", requests.Load())
+		}
+		waits := h.after.recorded()
+		if len(waits) != 1 || waits[0] != 30*time.Second {
+			t.Fatalf("waits = %v, want [30s]", waits)
+		}
+	})
+}
+
+func TestPolicyPipelineBudgetTickAndReserve(t *testing.T) {
+	t.Run("external read ignores tick budget and quota reserve", func(t *testing.T) {
+		var requests atomic.Int32
+		var h *pipeTestHarness
+		resetAt := time.Unix(1700000000, 0).Add(time.Hour)
+		handler := func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			w.Header().Set("X-RateLimit-Limit", "5000")
+			w.Header().Set("X-RateLimit-Remaining", "1")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		}
+		h = newPipeTestHarness(t, handler, func(cfg *Config) {
+			cfg.Policy = ExternalReadPolicy()
+			cfg.Budget = Budget{perTick: 1, limit: 2, reserve: 1}
+		})
+		for i := 0; i < 66; i++ {
+			sha, err := h.view.BranchHead(context.Background(), "branch-"+strconv.Itoa(i))
+			if err != nil || sha != "ok" {
+				t.Fatalf("BranchHead call %d = (%q, %v), want (ok, nil)", i+1, sha, err)
+			}
+		}
+		if requests.Load() != 66 {
+			t.Fatalf("requests = %d, want 66", requests.Load())
+		}
+		if h.view.tick != nil {
+			t.Fatalf("external read view tick = %+v, want nil", h.view.tick)
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+		until, low := h.factory.admission.externalLow()
+		if !low || !until.Equal(resetAt) {
+			t.Fatalf("externalLow() = (%v, %v), want (%v, true)", until, low, resetAt)
+		}
+	})
+
+	t.Run("train enforces per-tick budget", func(t *testing.T) {
+		var requests atomic.Int32
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		}, func(cfg *Config) {
+			cfg.Policy = TrainPolicy()
+			cfg.Budget = Budget{perTick: 2, limit: 5000, reserve: 10}
+		})
+		for _, branch := range []string{"a", "b"} {
+			if _, err := h.view.BranchHead(context.Background(), branch); err != nil {
+				t.Fatalf("BranchHead(%q) error = %v, want nil", branch, err)
+			}
+		}
+		_, err := h.view.BranchHead(context.Background(), "c")
+		if kind, ok := KindOf(err); !ok || kind != RateLimited {
+			t.Fatalf("over-tick BranchHead error = %v, want rate-limited", err)
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("requests = %d, want 2", requests.Load())
+		}
+		if got := h.view.tick.count(); got != 2 {
+			t.Fatalf("tick count = %d, want 2", got)
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+	})
+
+	t.Run("train rejects optional reads at reserve", func(t *testing.T) {
+		var requests atomic.Int32
+		var h *pipeTestHarness
+		resetAt := time.Unix(1700000000, 0).Add(time.Hour)
+		handler := func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			w.Header().Set("X-RateLimit-Limit", "5000")
+			w.Header().Set("X-RateLimit-Remaining", "3")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		}
+		h = newPipeTestHarness(t, handler, func(cfg *Config) {
+			cfg.Policy = TrainPolicy()
+			cfg.Budget = Budget{perTick: 10, limit: 5000, reserve: 2}
+		})
+		for _, branch := range []string{"a", "b"} {
+			if _, err := h.view.BranchHead(context.Background(), branch); err != nil {
+				t.Fatalf("BranchHead(%q) error = %v, want nil", branch, err)
+			}
+		}
+		_, err := h.view.BranchHead(context.Background(), "c")
+		if kind, ok := KindOf(err); !ok || kind != RateLimited {
+			t.Fatalf("at-reserve BranchHead error = %v, want rate-limited", err)
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("requests = %d, want 2", requests.Load())
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+	})
+}
+
+func TestPolicyPipelineAuthBlockAndProbe(t *testing.T) {
+	t.Run("external read blocks 401 and probes once after ten minutes", func(t *testing.T) {
+		var (
+			requests atomic.Int32
+			h        *pipeTestHarness
+		)
+		handler := func(w http.ResponseWriter, r *http.Request) {
+			if requests.Add(1) <= 2 {
+				pipeTestWriteJSON(w, http.StatusUnauthorized, `{"message":"Bad credentials"}`)
+				return
+			}
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		}
+		h = newPipeTestHarness(t, handler, func(cfg *Config) {
+			cfg.Policy = ExternalReadPolicy()
+		})
+		_, err := h.view.BranchHead(context.Background(), "main")
+		if kind, ok := KindOf(err); !ok || kind != Auth {
+			t.Fatalf("first 401 error = %v, want auth", err)
+		}
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized {
+			t.Fatalf("first 401 error = %v, want status 401", err)
+		}
+		if _, paused := h.factory.admission.externalPause(); paused {
+			t.Fatal("401 started an external pause")
+		}
+		if _, low := h.factory.admission.externalLow(); low {
+			t.Fatal("401 started external low quota")
+		}
+		if requests.Load() != 1 {
+			t.Fatalf("requests after first 401 = %d, want 1", requests.Load())
+		}
+
+		_, err = h.view.BranchHead(context.Background(), "main")
+		if kind, ok := KindOf(err); !ok || kind != Auth {
+			t.Fatalf("blocked BranchHead error = %v, want auth", err)
+		}
+		if requests.Load() != 1 {
+			t.Fatalf("requests while blocked = %d, want 1", requests.Load())
+		}
+
+		h.clock.Advance(9 * time.Minute)
+		_, err = h.view.BranchHead(context.Background(), "main")
+		if kind, ok := KindOf(err); !ok || kind != Auth {
+			t.Fatalf("blocked before probe error = %v, want auth", err)
+		}
+		if requests.Load() != 1 {
+			t.Fatalf("requests before ten minutes = %d, want 1", requests.Load())
+		}
+
+		h.clock.Advance(time.Minute)
+		_, err = h.view.BranchHead(context.Background(), "main")
+		if kind, ok := KindOf(err); !ok || kind != Auth {
+			t.Fatalf("rejected probe error = %v, want auth", err)
+		}
+		var probeErr *Error
+		if !errors.As(err, &probeErr) || probeErr.Status != http.StatusUnauthorized {
+			t.Fatalf("rejected probe error = %v, want status 401", err)
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("requests after rejected probe = %d, want 2", requests.Load())
+		}
+		_, err = h.view.BranchHead(context.Background(), "main")
+		if kind, ok := KindOf(err); !ok || kind != Auth {
+			t.Fatalf("blocked after rejected probe error = %v, want auth", err)
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("requests after rejected probe block = %d, want 2", requests.Load())
+		}
+
+		h.clock.Advance(10 * time.Minute)
+		sha, err := h.view.BranchHead(context.Background(), "main")
+		if err != nil || sha != "ok" {
+			t.Fatalf("accepted probe BranchHead = (%q, %v), want (ok, nil)", sha, err)
+		}
+		if requests.Load() != 3 {
+			t.Fatalf("requests after accepted probe = %d, want 3", requests.Load())
+		}
+		sha, err = h.view.BranchHead(context.Background(), "main")
+		if err != nil || sha != "ok" {
+			t.Fatalf("post-probe BranchHead = (%q, %v), want (ok, nil)", sha, err)
+		}
+		if requests.Load() != 4 {
+			t.Fatalf("requests after probe cleared block = %d, want 4", requests.Load())
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+	})
+
+	t.Run("train 401 returns auth without blocking", func(t *testing.T) {
+		var requests atomic.Int32
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			pipeTestWriteJSON(w, http.StatusUnauthorized, `{"message":"Bad credentials"}`)
+		}, func(cfg *Config) {
+			cfg.Policy = TrainPolicy()
+		})
+		for i := 0; i < 2; i++ {
+			_, err := h.view.BranchHead(context.Background(), "main")
+			if kind, ok := KindOf(err); !ok || kind != Auth {
+				t.Fatalf("BranchHead call %d error = %v, want auth", i+1, err)
+			}
+			var apiErr *Error
+			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized {
+				t.Fatalf("BranchHead call %d error = %v, want status 401", i+1, err)
+			}
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("requests = %d, want 2", requests.Load())
+		}
+		h.factory.admission.mu.Lock()
+		rejectedToken := h.factory.admission.rejectedToken
+		h.factory.admission.mu.Unlock()
+		if rejectedToken != "" {
+			t.Fatalf("rejectedToken = %q, want empty for Train", rejectedToken)
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+	})
+}
+
+func TestPolicyPipelineCallerContextMapping(t *testing.T) {
+	newBlockingTransport := func(attempts *atomic.Int32, started chan<- struct{}) *http.Client {
+		return &http.Client{Transport: pipeTestRoundTripper(func(req *http.Request) (*http.Response, error) {
+			attempts.Add(1)
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		})}
+	}
+
+	t.Run("external read cancel preserves cause", func(t *testing.T) {
+		var attempts atomic.Int32
+		started := make(chan struct{}, 1)
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		}, func(cfg *Config) {
+			cfg.Policy = ExternalReadPolicy()
+			cfg.HTTPClient = newBlockingTransport(&attempts, started)
+		})
+		ctx, cancel := context.WithCancelCause(context.Background())
+		cause := errors.New("custom stop")
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := h.view.BranchHead(ctx, "main")
+			errCh <- err
+		}()
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("request did not start")
+		}
+		cancel(cause)
+		err := recvErr(t, errCh)
+		if !errors.Is(err, cause) {
+			t.Fatalf("error = %v, want cause %v", err, cause)
+		}
+		var apiErr *Error
+		if errors.As(err, &apiErr) {
+			t.Fatalf("error = %#v, want no *Error", apiErr)
+		}
+		if kind, ok := KindOf(err); ok {
+			t.Fatalf("KindOf(%v) = (%q, true), want no rest error kind", err, kind)
+		}
+		if !strings.Contains(err.Error(), "caller ended") {
+			t.Fatalf("error = %q, want caller ended message", err.Error())
+		}
+		if attempts.Load() != 1 {
+			t.Fatalf("attempts = %d, want 1", attempts.Load())
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+	})
+
+	t.Run("external read deadline preserves caller cause", func(t *testing.T) {
+		var attempts atomic.Int32
+		started := make(chan struct{}, 1)
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		}, func(cfg *Config) {
+			cfg.Policy = ExternalReadPolicy()
+			cfg.HTTPClient = newBlockingTransport(&attempts, started)
+		})
+		ctx := newPipeTestDeadlineContext()
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := h.view.BranchHead(ctx, "main")
+			errCh <- err
+		}()
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("request did not start")
+		}
+		ctx.expire()
+		err := recvErr(t, errCh)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want deadline exceeded cause", err)
+		}
+		var apiErr *Error
+		if errors.As(err, &apiErr) {
+			t.Fatalf("error = %#v, want no *Error", apiErr)
+		}
+		if kind, ok := KindOf(err); ok {
+			t.Fatalf("KindOf(%v) = (%q, true), want no rest error kind", err, kind)
+		}
+		if attempts.Load() != 1 {
+			t.Fatalf("attempts = %d, want 1", attempts.Load())
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+	})
+
+	t.Run("external read pre-canceled context sends no request", func(t *testing.T) {
+		var requests atomic.Int32
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		}, func(cfg *Config) {
+			cfg.Policy = ExternalReadPolicy()
+		})
+		ctx, cancel := context.WithCancelCause(context.Background())
+		cause := errors.New("already stopped")
+		cancel(cause)
+		_, err := h.view.BranchHead(ctx, "main")
+		if !errors.Is(err, cause) {
+			t.Fatalf("error = %v, want cause %v", err, cause)
+		}
+		var apiErr *Error
+		if errors.As(err, &apiErr) {
+			t.Fatalf("error = %#v, want no *Error", apiErr)
+		}
+		if requests.Load() != 0 {
+			t.Fatalf("requests = %d, want 0", requests.Load())
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+	})
+
+	t.Run("train cancel returns context canceled", func(t *testing.T) {
+		var attempts atomic.Int32
+		started := make(chan struct{}, 1)
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		}, func(cfg *Config) {
+			cfg.Policy = TrainPolicy()
+			cfg.HTTPClient = newBlockingTransport(&attempts, started)
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := h.view.BranchHead(ctx, "main")
+			errCh <- err
+		}()
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("request did not start")
+		}
+		cancel()
+		err := recvErr(t, errCh)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %v, want context.Canceled unchanged", err)
+		}
+		var apiErr *Error
+		if errors.As(err, &apiErr) {
+			t.Fatalf("error = %#v, want no *Error", apiErr)
+		}
+		if attempts.Load() != 1 {
+			t.Fatalf("attempts = %d, want 1", attempts.Load())
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+	})
+
+	t.Run("train deadline maps to github timeout", func(t *testing.T) {
+		var attempts atomic.Int32
+		started := make(chan struct{}, 1)
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		}, func(cfg *Config) {
+			cfg.Policy = TrainPolicy()
+			cfg.HTTPClient = newBlockingTransport(&attempts, started)
+		})
+		ctx := newPipeTestDeadlineContext()
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := h.view.BranchHead(ctx, "main")
+			errCh <- err
+		}()
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("request did not start")
+		}
+		ctx.expire()
+		err := recvErr(t, errCh)
+		if errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want *Error rather than raw deadline", err)
+		}
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Kind != GitHub || apiErr.Status != 0 || apiErr.Message != "GitHub request timed out" {
+			t.Fatalf("error = %#v, want GitHub timeout", err)
+		}
+		if attempts.Load() != 1 {
+			t.Fatalf("attempts = %d, want 1", attempts.Load())
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+	})
+}
+
+func TestPolicyPipelineObservesConditionalResponses(t *testing.T) {
+	var (
+		requests atomic.Int32
+		h        *pipeTestHarness
+	)
+	resetAt := time.Unix(1700000000, 0).Add(time.Hour)
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Limit", "100")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+		if requests.Add(1) == 1 {
+			w.Header().Set("ETag", `"e1"`)
+			w.Header().Set("X-RateLimit-Remaining", "50")
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+			return
+		}
+		w.Header().Set("X-RateLimit-Remaining", "19")
+		w.WriteHeader(http.StatusNotModified)
+	}
+	h = newPipeTestHarness(t, handler, func(cfg *Config) {
+		cfg.Policy = ExternalReadPolicy()
+	})
+	for i := 0; i < 2; i++ {
+		sha, err := h.view.BranchHead(context.Background(), "main")
+		if err != nil || sha != "ok" {
+			t.Fatalf("BranchHead call %d = (%q, %v), want (ok, nil)", i+1, sha, err)
+		}
+	}
+	if requests.Load() != 2 {
+		t.Fatalf("requests = %d, want 2", requests.Load())
+	}
+	until, low := h.factory.admission.externalLow()
+	if !low || !until.Equal(resetAt) {
+		t.Fatalf("externalLow() = (%v, %v), want (%v, true)", until, low, resetAt)
+	}
+	if waits := h.after.recorded(); len(waits) != 0 {
+		t.Fatalf("waits = %v, want none", waits)
+	}
+}
+
+func TestPolicyPipelineJobLogAttempts(t *testing.T) {
+	t.Run("external read 500 sends once without wait", func(t *testing.T) {
+		var requests atomic.Int32
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			pipeTestWriteJSON(w, http.StatusInternalServerError, `{"message":"boom"}`)
+		}, func(cfg *Config) {
+			cfg.Policy = ExternalReadPolicy()
+		})
+		_, err := h.view.getTail(context.Background(), "JobLog", "/repos/owner/repo/actions/jobs/1/logs", 100)
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Kind != GitHub || apiErr.Status != http.StatusInternalServerError {
+			t.Fatalf("getTail() error = %#v, want github-error with status 500", err)
+		}
+		if requests.Load() != 1 {
+			t.Fatalf("requests = %d, want 1", requests.Load())
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+	})
+
+	t.Run("external read returns tail", func(t *testing.T) {
+		var requests atomic.Int32
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			_, _ = io.WriteString(w, "logtail")
+		}, func(cfg *Config) {
+			cfg.Policy = ExternalReadPolicy()
+		})
+		text, err := h.view.getTail(context.Background(), "JobLog", "/repos/owner/repo/actions/jobs/1/logs", 4)
+		if err != nil || text != "tail" {
+			t.Fatalf("getTail() = (%q, %v), want (tail, nil)", text, err)
+		}
+		if requests.Load() != 1 {
+			t.Fatalf("requests = %d, want 1", requests.Load())
+		}
+	})
+}

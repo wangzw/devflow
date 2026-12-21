@@ -5,8 +5,6 @@ import (
 	"time"
 )
 
-const backoffBase = time.Second
-
 func fullJitter(limit time.Duration) time.Duration {
 	if limit <= 0 {
 		return 0
@@ -15,7 +13,7 @@ func fullJitter(limit time.Duration) time.Duration {
 }
 
 func (g *admission) backoffCapLocked() time.Duration {
-	d := backoffBase
+	d := g.backoffBase
 	for i := 0; i < g.backoffAttempt; i++ {
 		if d >= g.backoffMax {
 			return g.backoffMax
@@ -32,6 +30,9 @@ func (g *admission) backoffCapLocked() time.Duration {
 }
 
 func (g *admission) enterBackoffLocked(at time.Time) {
+	if !g.backoffEnabled {
+		return
+	}
 	if at.IsZero() {
 		at = g.now()
 	}

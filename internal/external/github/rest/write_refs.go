@@ -19,6 +19,9 @@ import (
 // context errors, which are returned as-is without that flag and must be
 // treated as an unknown outcome.
 func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
+	if err := v.requireWrites(); err != nil {
+		return err
+	}
 	branchPath := writeChecksEncodeBranchPath(branch)
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/git/refs/heads/" + branchPath
 	payload := struct {
@@ -34,7 +37,11 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 		lastUnknown    bool
 		lastUnknownErr *Error
 	)
-	for attempt := 0; attempt < maxRequestAttempts; attempt++ {
+	attempts := v.factory.policy.updateRefAttempts
+	if attempts <= 0 {
+		attempts = 1
+	}
+	for attempt := 0; attempt < attempts; attempt++ {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
 				// Context errors are returned as-is; callers treat them as unknown.
@@ -43,7 +50,7 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 		}
 		token, err := v.token(ctx)
 		if err != nil {
-			return mayHaveSucceeded(err, anyUnknown)
+			return v.policyMayHaveSucceeded(err, anyUnknown)
 		}
 		probe, err := v.acquire(ctx, "UpdateRef")
 		if err != nil {
@@ -53,9 +60,9 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 			}
 			var apiErr *Error
 			if errors.As(err, &apiErr) && apiErr != nil {
-				return mayHaveSucceeded(apiErr, anyUnknown)
+				return v.policyMayHaveSucceeded(apiErr, anyUnknown)
 			}
-			return mayHaveSucceeded(&Error{Kind: GitHub, Status: 0, Message: err.Error()}, anyUnknown)
+			return v.policyMayHaveSucceeded(&Error{Kind: GitHub, Status: 0, Message: err.Error()}, anyUnknown)
 		}
 		timer := v.beginRequest("UpdateRef")
 		resp, sendErr, retryable := v.sendHTTP(ctx, v.factory.httpClient, http.MethodPatch, rawURL, bodyBytes, token, "")
@@ -76,11 +83,11 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 				} else {
 					v.factory.admission.recordTransportError()
 				}
-				return mayHaveSucceeded(scrubError(tooLarge, token), true)
+				return v.policyMayHaveSucceeded(scrubError(tooLarge, token), true)
 			}
 			if isRedirectResponseStatus(resp.Status) {
 				v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
-				return mayHaveSucceeded(sendErr, anyUnknown)
+				return v.policyMayHaveSucceeded(sendErr, anyUnknown)
 			}
 			if resp.Status == 0 && !retryable && (ctx == nil || ctx.Err() == nil) {
 				v.factory.admission.recordTransportError()
@@ -88,7 +95,7 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 				if !errors.As(sendErr, &apiErr) || apiErr == nil {
 					apiErr = &Error{Kind: GitHub, Status: 0, Message: sendErr.Error()}
 				}
-				return mayHaveSucceeded(apiErr, anyUnknown)
+				return v.policyMayHaveSucceeded(apiErr, anyUnknown)
 			}
 			if resp.Status != 0 {
 				v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
@@ -99,8 +106,10 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 			anyUnknown = true
 			lastUnknown = true
 			lastUnknownErr = unknownErr
-			if retryable && attempt+1 < maxRequestAttempts &&
-				(resp.Status == 0 || resp.Status >= 500 || (resp.Status >= 200 && resp.Status < 300)) {
+			allowedRetry := (resp.Status == 0 && v.factory.policy.retryTransportError) ||
+				(resp.Status >= 500 && v.factory.policy.retryServerError) ||
+				(resp.Status >= 200 && resp.Status < 300 && v.factory.policy.retryTransportError)
+			if retryable && attempt+1 < attempts && allowedRetry {
 				continue
 			}
 			return v.resolveUnknownUpdateRef(ctx, branch, branchPath, sha, lastUnknownErr)
@@ -114,7 +123,7 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 			anyUnknown = true
 			lastUnknown = true
 			lastUnknownErr = scrubError(classifyHTTP(resp.Status, resp.Header, resp.Body, v.factory.now()), token)
-			if attempt+1 < maxRequestAttempts {
+			if v.factory.policy.retryServerError && attempt+1 < attempts {
 				continue
 			}
 			return v.resolveUnknownUpdateRef(ctx, branch, branchPath, sha, lastUnknownErr)
@@ -124,17 +133,17 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 		case http.StatusUnprocessableEntity:
 			classified := scrubError(classifyHTTP(resp.Status, resp.Header, resp.Body, now), token)
 			if classified.Kind != Conflict {
-				return mayHaveSucceeded(classified, anyUnknown)
+				return v.policyMayHaveSucceeded(classified, anyUnknown)
 			}
 			head, headToken, readErr := v.updateRefHead(ctx, branch, branchPath)
 			if readErr != nil {
-				return mayHaveSucceeded(classified, anyUnknown)
+				return v.policyMayHaveSucceeded(classified, anyUnknown)
 			}
 			if head == sha {
 				return nil
 			}
 			classified.CurrentHead = head
-			return mayHaveSucceeded(scrubTokens(classified, resp.token, headToken), anyUnknown)
+			return v.policyMayHaveSucceeded(scrubTokens(classified, resp.token, headToken), anyUnknown)
 		case http.StatusConflict:
 			classified := scrubError(classifyHTTP(resp.Status, resp.Header, resp.Body, now), token)
 			head, headToken, readErr := v.updateRefHead(ctx, branch, branchPath)
@@ -145,9 +154,9 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 				classified.CurrentHead = head
 				classified = scrubTokens(classified, resp.token, headToken)
 			}
-			return mayHaveSucceeded(classified, anyUnknown)
+			return v.policyMayHaveSucceeded(classified, anyUnknown)
 		default:
-			return mayHaveSucceeded(scrubError(classifyHTTP(resp.Status, resp.Header, resp.Body, now), token), anyUnknown)
+			return v.policyMayHaveSucceeded(scrubError(classifyHTTP(resp.Status, resp.Header, resp.Body, now), token), anyUnknown)
 		}
 	}
 	if lastUnknown && lastUnknownErr != nil {
@@ -165,7 +174,7 @@ func (v *clientView) resolveUnknownUpdateRef(ctx context.Context, branch, branch
 		// Context errors are returned as-is; callers treat them as unknown.
 		return readErr
 	}
-	return mayHaveSucceeded(lastErr, true)
+	return v.policyMayHaveSucceeded(lastErr, true)
 }
 
 func asUnknownOutcomeError(err error, status int) *Error {
@@ -174,6 +183,10 @@ func asUnknownOutcomeError(err error, status int) *Error {
 		return apiErr
 	}
 	return &Error{Kind: GitHub, Status: status, Message: err.Error()}
+}
+
+func (v *clientView) policyMayHaveSucceeded(err error, unknown bool) error {
+	return mayHaveSucceeded(err, unknown && v.factory.policy.writeUnknownResult)
 }
 
 func mayHaveSucceeded(err error, unknown bool) error {
@@ -212,6 +225,9 @@ func (v *clientView) updateRefHead(ctx context.Context, branch, branchPath strin
 // failures, timeouts, 5xx responses and unreadable bodies report an unknown
 // outcome with MayHaveSucceeded; the request is never resent.
 func (v *clientView) RerunFailedJobs(ctx context.Context, runID int64) (Rerun, error) {
+	if err := v.requireWrites(); err != nil {
+		return Rerun{}, err
+	}
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/actions/runs/" +
 		strconv.FormatInt(runID, 10) + "/rerun-failed-jobs"
 	resp, err := v.doWrite(ctx, "RerunFailedJobs", http.MethodPost, path, nil, nil, false)
@@ -223,13 +239,16 @@ func (v *clientView) RerunFailedJobs(ctx context.Context, runID int64) (Rerun, e
 		if ghErr.Kind == Auth || ghErr.Kind == RateLimited || isRedirectResponseStatus(ghErr.Status) {
 			return Rerun{}, ghErr
 		}
+		if !v.factory.policy.writeUnknownResult {
+			return Rerun{}, ghErr
+		}
 		return Rerun{}, rerunUnknownError(ghErr)
 	}
 	if resp.Status >= 200 && resp.Status < 300 {
 		return Rerun{RunID: runID}, nil
 	}
 	classified := scrubError(classifyHTTP(resp.Status, resp.Header, resp.Body, v.factory.now()), resp.token)
-	if resp.Status >= 500 {
+	if resp.Status >= 500 && v.factory.policy.writeUnknownResult {
 		classified.MayHaveSucceeded = true
 	}
 	return Rerun{}, classified
@@ -250,6 +269,9 @@ func rerunUnknownError(err *Error) *Error {
 
 // CancelRun cancels runID. A 2xx response, 404 and 409 succeed.
 func (v *clientView) CancelRun(ctx context.Context, runID int64) error {
+	if err := v.requireWrites(); err != nil {
+		return err
+	}
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/actions/runs/" +
 		strconv.FormatInt(runID, 10) + "/cancel"
 	resp, err := v.doWrite(ctx, "CancelRun", http.MethodPost, path, nil, nil, true)

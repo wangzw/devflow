@@ -9,8 +9,6 @@ import (
 	"strings"
 )
 
-const maxCheckRequestCreateAttempts = 3
-
 type writeChecksCreatePullRequestPayload struct {
 	Title string `json:"title"`
 	Head  string `json:"head"`
@@ -23,13 +21,20 @@ type writeChecksClosePullRequestPayload struct {
 }
 
 func (v *clientView) EnsureCheckRequest(ctx context.Context, req CheckRequest) (CheckRequestRef, error) {
+	if err := v.requireWrites(); err != nil {
+		return CheckRequestRef{}, err
+	}
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/pulls"
 	query := url.Values{}
 	query.Set("state", "open")
 	query.Set("head", v.factory.owner+":"+req.HeadBranch)
 
 	var lastUnknown *Error
-	for attempt := 0; attempt < maxCheckRequestCreateAttempts; attempt++ {
+	attempts := v.factory.policy.maxAttempts
+	if attempts <= 0 {
+		attempts = 1
+	}
+	for attempt := 0; attempt < attempts; attempt++ {
 		prs, tokens, err := v.writeChecksListOpenPullRequests(ctx, path, query)
 		if err != nil {
 			return CheckRequestRef{}, err
@@ -107,6 +112,9 @@ func (v *clientView) EnsureCheckRequest(ctx context.Context, req CheckRequest) (
 }
 
 func (v *clientView) CloseCheckRequest(ctx context.Context, number int) error {
+	if err := v.requireWrites(); err != nil {
+		return err
+	}
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/pulls/" + strconv.Itoa(number)
 	payload := writeChecksClosePullRequestPayload{State: "closed"}
 	resp, err := v.doWrite(ctx, "CloseCheckRequest", http.MethodPatch, path, nil, payload, true)
@@ -120,6 +128,9 @@ func (v *clientView) CloseCheckRequest(ctx context.Context, number int) error {
 }
 
 func (v *clientView) DeleteBranch(ctx context.Context, branch string) error {
+	if err := v.requireWrites(); err != nil {
+		return err
+	}
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/git/refs/heads/" + writeChecksEncodeBranchPath(branch)
 	resp, err := v.doWrite(ctx, "DeleteBranch", http.MethodDelete, path, nil, nil, true)
 	if err != nil {
