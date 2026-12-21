@@ -17,8 +17,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 const eventsTestHangTimeout = 5 * time.Second
@@ -259,32 +259,37 @@ func eventsTestIDs(events []Event) []int64 {
 	return ids
 }
 
-func eventsTestProblem(t *testing.T, err error) (string, int, problem.Extensions) {
+func eventsTestProblem(t *testing.T, err error) (string, int, apperr.Extensions) {
 	t.Helper()
 	if err == nil {
-		t.Fatal("error = nil, want *problem.Error")
+		t.Fatal("error = nil, want *apperr.Error")
 	}
-	var perr *problem.Error
+	var perr *apperr.Error
 	if !errors.As(err, &perr) || perr == nil {
-		t.Fatalf("error %v (%T) is not *problem.Error", err, err)
+		t.Fatalf("error %v (%T) is not *apperr.Error", err, err)
 	}
-	return perr.Type, perr.Status, perr.Ext
+	wire := apperr.Problem(perr)
+	return wire.Type, wire.Status, perr.Extensions
 }
 
-func eventsTestRequireBaseProblem(t *testing.T, err error) *problem.Error {
+func eventsTestRequireBaseProblem(t *testing.T, err error) *apperr.Error {
 	t.Helper()
 	if err == nil {
 		t.Fatal("error = nil, want base internal server problem")
 	}
-	var perr *problem.Error
+	var perr *apperr.Error
 	if !errors.As(err, &perr) || perr == nil {
-		t.Fatalf("error %v (%T) is not *problem.Error", err, err)
+		t.Fatalf("error %v (%T) is not *apperr.Error", err, err)
 	}
-	if perr.Status != http.StatusInternalServerError ||
+	wire := apperr.Problem(perr)
+	if perr.Code != apperr.Internal ||
+		wire.Status != http.StatusInternalServerError ||
+		wire.Type != "urn:devflow:internal" ||
 		perr.Title != http.StatusText(http.StatusInternalServerError) ||
+		wire.Title != http.StatusText(http.StatusInternalServerError) ||
 		perr.Detail != "internal server error" ||
-		perr.Type != "" || perr.Ext != nil || perr.Headers != nil {
-		t.Errorf("problem = %+v, want base internal server problem", *perr)
+		perr.Extensions != nil || perr.Headers != nil {
+		t.Errorf("problem = %+v (problem %+v), want base internal server problem", perr, wire)
 	}
 	return perr
 }
@@ -579,7 +584,7 @@ func TestPageBudget(t *testing.T) {
 }
 
 // TestEventsParameterValidation checks that invalid wait, limit, until and
-// since values are rejected with invalid-request.
+// since values are rejected with invalid-argument.
 func TestEventsParameterValidation(t *testing.T) {
 	env := newEventsTestEnv(t, nil)
 	seeded := eventsTestSeed(t, env, 2)
@@ -618,8 +623,8 @@ func TestEventsParameterValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := env.svc.Events(context.Background(), tc.req)
 			code, status, ext := eventsTestProblem(t, err)
-			if code != "urn:merge-train:invalid-request" || status != 400 {
-				t.Fatalf("error = %s status %d, want invalid-request 400", code, status)
+			if code != "urn:devflow:invalid-argument" || status != 400 {
+				t.Fatalf("error = %s status %d, want invalid-argument 400", code, status)
 			}
 			if tc.check != nil {
 				tc.check(t, map[string]any(ext))
@@ -653,8 +658,8 @@ func TestEventsTargetValidation(t *testing.T) {
 
 	_, err := env.svc.Events(context.Background(), EventsRequest{Target: "dev"})
 	code, status, ext := eventsTestProblem(t, err)
-	if code != "urn:merge-train:invalid-request" || status != 400 {
-		t.Fatalf("disallowed target error = %s status %d, want invalid-request 400", code, status)
+	if code != "urn:devflow:invalid-argument" || status != 400 {
+		t.Fatalf("disallowed target error = %s status %d, want invalid-argument 400", code, status)
 	}
 	if ext["target"] != "dev" {
 		t.Errorf("target ext = %v, want dev", ext["target"])
@@ -666,7 +671,7 @@ func TestEventsTargetValidation(t *testing.T) {
 
 	_, err = env.svc.Events(context.Background(), EventsRequest{Target: "integ/unregistered"})
 	code, status, _ = eventsTestProblem(t, err)
-	if code != "urn:merge-train:not-found" || status != 404 {
+	if code != "urn:devflow:not-found" || status != 404 {
 		t.Errorf("unregistered target error = %s status %d, want not-found 404", code, status)
 	}
 
@@ -682,7 +687,7 @@ func TestEventsTargetValidation(t *testing.T) {
 	}
 	_, err = env.svc.Events(context.Background(), EventsRequest{Target: "main"})
 	code, status, _ = eventsTestProblem(t, err)
-	if code != "urn:merge-train:not-found" || status != 404 {
+	if code != "urn:devflow:not-found" || status != 404 {
 		t.Errorf("invalid target error = %s status %d, want not-found 404", code, status)
 	}
 }
@@ -704,7 +709,7 @@ func TestEventsCursorExpired(t *testing.T) {
 			Since:  strconv.FormatInt(since, 10),
 		})
 		code, status, ext := eventsTestProblem(t, err)
-		if code != "urn:merge-train:cursor-expired" || status != 410 {
+		if code != "urn:devflow:cursor-expired" || status != 410 {
 			t.Fatalf("since %d error = %s status %d, want cursor-expired 410", since, code, status)
 		}
 		if ext["oldest_supported_cursor"] != oldestSupported || ext["latest_cursor"] != latest {
@@ -743,7 +748,7 @@ func TestEventsCursorExpired(t *testing.T) {
 		Since:  strconv.FormatInt(latest-1, 10),
 	})
 	code, status, ext := eventsTestProblem(t, err)
-	if code != "urn:merge-train:cursor-expired" || status != 410 {
+	if code != "urn:devflow:cursor-expired" || status != 410 {
 		t.Fatalf("no retained events error = %s status %d, want cursor-expired 410", code, status)
 	}
 	if ext["oldest_supported_cursor"] != latest || ext["latest_cursor"] != latest {
@@ -1035,7 +1040,7 @@ func TestEventsProjectIsolation(t *testing.T) {
 	eventsTestDeleteEventsThrough(t, db, envA.svc.store, envA.repo, "main", a2[0].ID)
 	_, err := envA.svc.Events(context.Background(), EventsRequest{Target: "main", Since: "0"})
 	code, status, ext := eventsTestProblem(t, err)
-	if code != "urn:merge-train:cursor-expired" || status != 410 {
+	if code != "urn:devflow:cursor-expired" || status != 410 {
 		t.Fatalf("project A expired cursor error = %s status %d, want cursor-expired 410", code, status)
 	}
 	if ext["oldest_supported_cursor"] != a2[0].ID || ext["latest_cursor"] != a2[0].ID {

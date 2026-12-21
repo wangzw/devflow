@@ -25,9 +25,9 @@ import (
 	"github.com/vislake/speed/pkg/mcp/events"
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/metrics"
-	"github.com/wangzw/devflow/internal/problem"
 	"github.com/wangzw/devflow/internal/session"
 )
 
@@ -764,9 +764,11 @@ func TestTrainModuleInvalidProjectConfig(t *testing.T) {
 		if !strings.Contains(err.Error(), "acme/broken") || !strings.Contains(err.Error(), "train.poll-interval") {
 			t.Errorf("Module.Start error = %v, want project name and key train.poll-interval", err)
 		}
-		var configErr *problem.ConfigError
-		if !errors.As(err, &configErr) || configErr.Key != "train.poll-interval" {
-			t.Errorf("Module.Start error does not wrap *problem.ConfigError with key train.poll-interval: %v", err)
+		var configErr *apperr.Error
+		if !errors.As(err, &configErr) || configErr == nil || configErr.Code != apperr.ConfigError {
+			t.Errorf("Module.Start error does not wrap *apperr.Error with code config-error: %v", err)
+		} else if key, _, _, ok := configErr.ConfigParts(); !ok || key != "train.poll-interval" {
+			t.Errorf("Module.Start config error key = %q (ok=%v), want train.poll-interval", key, ok)
 		}
 		manager.mu.Lock()
 		state := manager.state
@@ -787,7 +789,7 @@ func TestTrainModuleInvalidProjectConfig(t *testing.T) {
 		reg := trainModuleTestBaseRegistry(t, handle, router, ext, &managerResolveSessions{})
 		opts := trainModuleTestOptions(nil)
 		opts.ConfigFor = func(external.Project) (Config, error) {
-			return Config{}, &problem.ConfigError{Key: "train.cleanup-interval", Value: "1s", Detail: "must be at least 1m"}
+			return Config{}, apperr.NewConfigError("train.cleanup-interval", "1s", "must be at least 1m")
 		}
 		desc := Module(opts)
 		instance, err := desc.New(t.Context(), reg)
@@ -801,9 +803,11 @@ func TestTrainModuleInvalidProjectConfig(t *testing.T) {
 		if !strings.Contains(err.Error(), "acme/provider") || !strings.Contains(err.Error(), "train.cleanup-interval") {
 			t.Errorf("Module.Start error = %v, want project name and key train.cleanup-interval", err)
 		}
-		var configErr *problem.ConfigError
-		if !errors.As(err, &configErr) || configErr.Key != "train.cleanup-interval" {
-			t.Errorf("Module.Start error does not wrap *problem.ConfigError with key train.cleanup-interval: %v", err)
+		var configErr *apperr.Error
+		if !errors.As(err, &configErr) || configErr == nil || configErr.Code != apperr.ConfigError {
+			t.Errorf("Module.Start error does not wrap *apperr.Error with code config-error: %v", err)
+		} else if key, _, _, ok := configErr.ConfigParts(); !ok || key != "train.cleanup-interval" {
+			t.Errorf("Module.Start config error key = %q (ok=%v), want train.cleanup-interval", key, ok)
 		}
 	})
 
@@ -845,7 +849,7 @@ func TestTrainModuleInvalidProjectConfig(t *testing.T) {
 			t.Errorf("Resolve() service = %v, want nil", svc)
 		}
 		managerResolveRequireProblem(t, err, http.StatusInternalServerError,
-			"urn:merge-train:config-error", "configuration error",
+			"urn:devflow:config-error", "configuration error",
 			"config-error: train.max-targets (0): must be between 1 and 1000")
 		if remaining := managerTestRuntimeSnapshot(manager); len(remaining) != 0 {
 			t.Errorf("runtimes after invalid config = %d, want 0", len(remaining))

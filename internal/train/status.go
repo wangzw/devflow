@@ -11,7 +11,6 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/dbtx"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 const (
@@ -90,8 +89,7 @@ func (s *Service) Status(ctx context.Context, in StatusRequest) (StatusResponse,
 	}
 	response, err := s.statusSnapshotContext(ctx, target)
 	if err != nil {
-		var pe *problem.Error
-		if errors.As(err, &pe) && pe != nil {
+		if pe := passThroughProblem(err); pe != nil {
 			return StatusResponse{}, pe
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {

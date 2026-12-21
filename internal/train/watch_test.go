@@ -955,9 +955,9 @@ func TestWatchErrorResponses(t *testing.T) {
 		ctx, _ := watchTestContext(t)
 		srv := newWatchTestServer(t, newWatchHandler(env.manager))
 		resp := srv.open(t, ctx, "main")
-		doc := assertWatchProblem(t, resp, http.StatusBadRequest, "urn:merge-train:invalid-request")
-		if doc["title"] != "invalid request" {
-			t.Errorf("problem title = %v, want invalid request", doc["title"])
+		doc := assertWatchProblem(t, resp, http.StatusBadRequest, "urn:devflow:invalid-argument")
+		if doc["title"] != "Bad Request" {
+			t.Errorf("problem title = %v, want Bad Request", doc["title"])
 		}
 		srv.waitDone(t)
 	})
@@ -967,7 +967,7 @@ func TestWatchErrorResponses(t *testing.T) {
 		ctx, _ := watchTestContext(t)
 		srv := newWatchTestServer(t, newWatchHandler(env.manager))
 		resp := srv.openProject(t, ctx, "main", "invalid")
-		assertWatchProblem(t, resp, http.StatusBadRequest, "urn:merge-train:invalid-request")
+		assertWatchProblem(t, resp, http.StatusBadRequest, "urn:devflow:invalid-argument")
 		srv.waitDone(t)
 	})
 
@@ -976,7 +976,7 @@ func TestWatchErrorResponses(t *testing.T) {
 		ctx, _ := watchTestContext(t)
 		srv := newWatchTestServer(t, newWatchHandler(env.manager))
 		resp := srv.openProject(t, ctx, "main", "acme/unknown")
-		doc := assertWatchProblem(t, resp, http.StatusNotFound, "urn:merge-train:not-found")
+		doc := assertWatchProblem(t, resp, http.StatusNotFound, "urn:devflow:not-found")
 		if doc["title"] != "project not found" {
 			t.Errorf("problem title = %v, want project not found", doc["title"])
 		}
@@ -988,7 +988,7 @@ func TestWatchErrorResponses(t *testing.T) {
 		ctx, _ := watchTestContext(t)
 		srv := newWatchTestServer(t, newWatchHandler(env.manager))
 		resp := srv.open(t, ctx, "feature~x")
-		assertWatchProblem(t, resp, http.StatusBadRequest, "urn:merge-train:invalid-request")
+		assertWatchProblem(t, resp, http.StatusBadRequest, "urn:devflow:invalid-argument")
 		srv.waitDone(t)
 	})
 
@@ -997,7 +997,7 @@ func TestWatchErrorResponses(t *testing.T) {
 		ctx, _ := watchTestContext(t)
 		srv := newWatchTestServer(t, newWatchHandler(env.manager))
 		resp := srv.open(t, ctx, "integ~missing")
-		assertWatchProblem(t, resp, http.StatusNotFound, "urn:merge-train:not-found")
+		assertWatchProblem(t, resp, http.StatusNotFound, "urn:devflow:not-found")
 		if calls := env.gh.branchHeadCallCount("integ/missing"); calls != 1 {
 			t.Errorf("BranchHead calls for integ/missing = %d, want 1", calls)
 		}
@@ -1015,7 +1015,10 @@ func TestWatchErrorResponses(t *testing.T) {
 		ctx, _ := watchTestContext(t)
 		srv := newWatchTestServer(t, newWatchHandler(env.manager))
 		resp := srv.open(t, ctx, "integ~release-1")
-		assertWatchProblem(t, resp, http.StatusConflict, "urn:merge-train:conflict")
+		doc := assertWatchProblem(t, resp, http.StatusConflict, "urn:devflow:conflict")
+		if doc["max_targets"] != float64(1) {
+			t.Errorf("problem max_targets = %v, want 1", doc["max_targets"])
+		}
 		if calls := env.gh.branchHeadCallCount("integ/release-1"); calls != 0 {
 			t.Errorf("BranchHead calls for over-limit target = %d, want 0", calls)
 		}
@@ -1034,14 +1037,14 @@ func TestWatchErrorResponses(t *testing.T) {
 		srv := newWatchTestServer(t, newWatchHandler(env.manager))
 
 		respAuth := srv.open(t, ctx, "integ~auth")
-		assertWatchProblem(t, respAuth, http.StatusBadGateway, "urn:merge-train:auth-error")
+		assertWatchProblem(t, respAuth, http.StatusBadGateway, "urn:devflow:auth-error")
 		srv.waitDone(t)
 
 		respRate := srv.open(t, ctx, "integ~rate")
 		if got := respRate.Header.Get("Retry-After"); got != "2" {
 			t.Errorf("Retry-After = %q, want 2", got)
 		}
-		assertWatchProblem(t, respRate, http.StatusServiceUnavailable, "urn:merge-train:rate-limited")
+		assertWatchProblem(t, respRate, http.StatusServiceUnavailable, "urn:devflow:rate-limited")
 		srv.waitDone(t)
 	})
 
@@ -1074,17 +1077,18 @@ func TestWatchErrorResponses(t *testing.T) {
 				if perr == nil {
 					t.Fatal("watchSubscribeProblem returned nil")
 				}
-				if perr.Status != http.StatusInternalServerError || perr.Type != "" ||
-					perr.Title != "Internal Server Error" || perr.Detail != "internal server error" {
+				wire := apperr.Problem(perr)
+				if wire.Status != http.StatusInternalServerError || wire.Type != "urn:devflow:internal" ||
+					wire.Title != "Internal Server Error" || wire.Detail != "internal server error" {
 					t.Errorf("problem = status %d type %q title %q detail %q, want base 500",
-						perr.Status, perr.Type, perr.Title, perr.Detail)
+						wire.Status, wire.Type, wire.Title, wire.Detail)
 				}
 			})
 		}
-		if perr := env.svc.watchSubscribeProblem(context.Background(), "integ/missing"); perr == nil || perr.Status != http.StatusNotFound {
+		if perr := env.svc.watchSubscribeProblem(context.Background(), "integ/missing"); perr == nil || apperr.Problem(perr).Status != http.StatusNotFound {
 			t.Errorf("missing target subscribe problem = %+v, want 404", perr)
 		}
-		if perr := (&Service{}).watchSubscribeProblem(context.Background(), "main"); perr == nil || perr.Status != http.StatusInternalServerError {
+		if perr := (&Service{}).watchSubscribeProblem(context.Background(), "main"); perr == nil || apperr.Problem(perr).Status != http.StatusInternalServerError {
 			t.Errorf("nil service subscribe problem = %+v, want 500", perr)
 		}
 	})
@@ -1101,9 +1105,13 @@ func TestWatchErrorResponses(t *testing.T) {
 		}
 		ctx, _ := watchTestContext(t)
 		perr := svc.watchSubscribeProblem(ctx, "main")
-		if perr == nil || perr.Status != http.StatusInternalServerError || perr.Type != "" ||
-			perr.Title != "Internal Server Error" || perr.Detail != "internal server error" {
-			t.Errorf("problem = %+v, want base 500", perr)
+		if perr == nil {
+			t.Fatal("watchSubscribeProblem returned nil")
+		}
+		wire := apperr.Problem(perr)
+		if wire.Status != http.StatusInternalServerError || wire.Type != "urn:devflow:internal" ||
+			wire.Title != "Internal Server Error" || wire.Detail != "internal server error" {
+			t.Errorf("problem = %+v (problem %+v), want base 500", perr, wire)
 		}
 	})
 }
@@ -1454,7 +1462,7 @@ func TestWatchTargetInvalidEndsStream(t *testing.T) {
 
 	ctx2, _ := watchTestContext(t)
 	resp2 := srv.open(t, ctx2, "main")
-	assertWatchProblem(t, resp2, http.StatusNotFound, "urn:merge-train:not-found")
+	assertWatchProblem(t, resp2, http.StatusNotFound, "urn:devflow:not-found")
 	srv.waitDone(t)
 }
 

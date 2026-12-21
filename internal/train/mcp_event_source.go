@@ -15,9 +15,9 @@ import (
 
 	"github.com/vislake/speed/pkg/mcp/events"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 const trainEventPageScanLimit = 200
@@ -118,7 +118,7 @@ func (s *trainEventSource) Open(ctx context.Context, _ events.Caller, arguments 
 
 	actor, perr := svc.actorFor(ctx, target, targetExistingOnly)
 	if perr != nil {
-		switch perr.Status {
+		switch apperr.Status(perr.Code) {
 		case http.StatusNotFound:
 			return nil, fmt.Errorf("%w: target %q is not registered or is invalid", events.ErrEnded, target)
 		case http.StatusBadRequest:
@@ -138,13 +138,17 @@ func (s *trainEventSource) Open(ctx context.Context, _ events.Caller, arguments 
 }
 
 func trainEventProjectOpenError(project, target string, err error) error {
-	var perr *problem.Error
+	var perr *apperr.Error
 	if errors.As(err, &perr) && perr != nil {
-		switch perr.Status {
+		switch apperr.Status(perr.Code) {
 		case http.StatusBadRequest, http.StatusNotFound:
 			detail := perr.Detail
 			if detail == "" {
-				detail = perr.Title
+				if perr.Title != "" {
+					detail = perr.Title
+				} else {
+					detail = apperr.Problem(perr).Title
+				}
 			}
 			return fmt.Errorf("%w: project %q: %s", events.ErrInvalidArguments, project, detail)
 		}

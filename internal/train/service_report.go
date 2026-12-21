@@ -11,8 +11,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 // Report returns the landed and voided segment history, check statistics,
@@ -53,8 +53,7 @@ func (s *Service) Report(ctx context.Context, in ReportRequest) (ReportResponse,
 		return nil
 	})
 	if err != nil {
-		var pe *problem.Error
-		if errors.As(err, &pe) && pe != nil {
+		if pe := passThroughProblem(err); pe != nil {
 			return ReportResponse{}, pe
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -68,18 +67,18 @@ func (s *Service) Report(ctx context.Context, in ReportRequest) (ReportResponse,
 	return response, nil
 }
 
-func validateReportRequest(in ReportRequest, cfg Config, now time.Time) (time.Time, time.Time, int, *problem.Error) {
+func validateReportRequest(in ReportRequest, cfg Config, now time.Time) (time.Time, time.Time, int, *apperr.Error) {
 	target := in.Target
 	if target == "" {
 		allowed := append([]string(nil), cfg.AllowedTargets...)
-		return time.Time{}, time.Time{}, 0, newInvalidRequestProblem("target must be a non-empty branch name", problem.Extensions{
+		return time.Time{}, time.Time{}, 0, newInvalidRequestProblem("target must be a non-empty branch name", apperr.Extensions{
 			"target":          target,
 			"allowed_targets": allowed,
 		})
 	}
 	if !cfg.AllowsTarget(target) {
 		allowed := append([]string(nil), cfg.AllowedTargets...)
-		return time.Time{}, time.Time{}, 0, newInvalidRequestProblem("target is not allowed", problem.Extensions{
+		return time.Time{}, time.Time{}, 0, newInvalidRequestProblem("target is not allowed", apperr.Extensions{
 			"target":          target,
 			"allowed_targets": allowed,
 		})

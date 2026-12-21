@@ -236,7 +236,7 @@ func TestTrainHandlerWatchUsesManager(t *testing.T) {
 		defer cancel()
 		srv := newWatchTestServer(t, handler)
 		resp := srv.openProject(t, ctx, "main", "acme/unknown")
-		doc := assertWatchProblem(t, resp, http.StatusNotFound, "urn:merge-train:not-found")
+		doc := assertWatchProblem(t, resp, http.StatusNotFound, "urn:devflow:not-found")
 		if doc["title"] != "project not found" {
 			t.Errorf("problem title = %v, want project not found", doc["title"])
 		}
@@ -250,7 +250,7 @@ func TestTrainHandlerWatchUsesManager(t *testing.T) {
 		defer cancel()
 		srv := newWatchTestServer(t, handler)
 		resp := srv.openProject(t, ctx, "main", "invalid")
-		assertWatchProblem(t, resp, http.StatusBadRequest, "urn:merge-train:invalid-request")
+		assertWatchProblem(t, resp, http.StatusBadRequest, "urn:devflow:invalid-argument")
 		srv.waitDone(t)
 	})
 
