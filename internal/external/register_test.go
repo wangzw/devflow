@@ -26,6 +26,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external/git"
+	"github.com/wangzw/devflow/internal/external/github/rest"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/sandbox"
@@ -2044,4 +2045,54 @@ func registerShallowClone(t *testing.T, f *fixture, project string) string {
 		t.Fatalf("create shallow clone: %v\n%s", err, out)
 	}
 	return dir
+}
+
+// TestRegisterReadMissingPredicate checks that repository reads treat HTTP 409
+// as a missing repository while HTTP 422 non-fast-forward Conflict stays a read
+// failure.
+func TestRegisterReadMissingPredicate(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		status     int
+		body       string
+		want       apperr.Code
+		wantDetail string
+	}{
+		{
+			name:       "409 treated as missing repository",
+			status:     http.StatusConflict,
+			body:       `{"message":"Git Repository is empty."}`,
+			want:       apperr.InvalidArgument,
+			wantDetail: "repository example/app is not visible on GitHub",
+		},
+		{
+			name:       "422 non-fast-forward conflict is read failure",
+			status:     http.StatusUnprocessableEntity,
+			body:       `{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"not fast forward"}]}`,
+			want:       apperr.ExternalUnavailable,
+			wantDetail: "422",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			transport := issueRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return issueJSONResponse(req, tc.status, tc.body), nil
+			})
+			core := newTestGitHubCore(t, Options{
+				GitHubAPI: "http://127.0.0.1:1",
+				GH:        testdataGH(t),
+				Clock:     testclock.New(fixtureStart),
+			}, func(cfg *rest.CoreConfig) {
+				cfg.HTTPClient = &http.Client{Transport: transport}
+			})
+			m := &module{gh: core}
+			_, err := m.githubRepository(t.Context(), "example/app")
+			appErr := registerRequireCode(t, err, tc.want)
+			if !strings.Contains(appErr.Detail, tc.wantDetail) {
+				t.Errorf("detail = %q, want mention of %q", appErr.Detail, tc.wantDetail)
+			}
+		})
+	}
 }

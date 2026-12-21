@@ -2,6 +2,8 @@ package external
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -151,5 +153,35 @@ func TestModuleCoreStateDelegation(t *testing.T) {
 	}
 	if tok, err := f.M.Token(t.Context()); err != nil || tok == "" {
 		t.Errorf("Token = (%q, %v), want non-empty credential", tok, err)
+	}
+}
+
+// TestGitHubReadMissingPredicate checks that reads treat NotFound and HTTP 409
+// as missing while an HTTP 422 non-fast-forward Conflict remains a read failure.
+func TestGitHubReadMissingPredicate(t *testing.T) {
+	t.Parallel()
+	apiErr := func(kind rest.Kind, status int) error {
+		return &rest.Error{Kind: kind, Status: status}
+	}
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil},
+		{name: "unrelated", err: errors.New("boom")},
+		{name: "not found 404", err: apiErr(rest.NotFound, http.StatusNotFound), want: true},
+		{name: "not found 410", err: apiErr(rest.NotFound, http.StatusGone), want: true},
+		{name: "conflict 409", err: apiErr(rest.Conflict, http.StatusConflict), want: true},
+		{name: "wrapped conflict 409", err: fmt.Errorf("read failed: %w", apiErr(rest.Conflict, http.StatusConflict)), want: true},
+		{name: "conflict 422 non-fast-forward", err: apiErr(rest.Conflict, http.StatusUnprocessableEntity)},
+		{name: "github 422", err: apiErr(rest.GitHub, http.StatusUnprocessableEntity)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := githubReadMissing(tc.err); got != tc.want {
+				t.Errorf("githubReadMissing(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
 	}
 }

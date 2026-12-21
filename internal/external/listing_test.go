@@ -2,12 +2,14 @@ package external
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -812,5 +814,243 @@ func TestListAllPageFailure(t *testing.T) {
 	}
 	if reqs[0].Status != http.StatusNotModified || reqs[1].Status != http.StatusBadGateway {
 		t.Errorf("statuses = [%d, %d], want [304, 502]", reqs[0].Status, reqs[1].Status)
+	}
+}
+
+type listTransportRequest struct {
+	url         string
+	ifNoneMatch string
+}
+
+type listResponseTransport struct {
+	mu       sync.Mutex
+	requests []listTransportRequest
+	etag     string
+	body     []byte
+	link     string
+	cached   bool
+}
+
+func (tr *listResponseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	tr.mu.Lock()
+	tr.requests = append(tr.requests, listTransportRequest{
+		url:         req.URL.String(),
+		ifNoneMatch: req.Header.Get("If-None-Match"),
+	})
+	cached := tr.cached && tr.etag != "" && req.Header.Get("If-None-Match") == tr.etag
+	etag := tr.etag
+	body := tr.body
+	link := tr.link
+	tr.mu.Unlock()
+	if cached {
+		return &http.Response{
+			StatusCode: http.StatusNotModified,
+			Status:     "304 Not Modified",
+			Header:     make(http.Header),
+			Body:       io.NopCloser(bytes.NewReader(nil)),
+			Request:    req,
+		}, nil
+	}
+	header := http.Header{"Content-Type": {"application/json"}}
+	if etag != "" {
+		header.Set("ETag", etag)
+	}
+	if link != "" {
+		header.Set("Link", link)
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Status:     "200 OK",
+		Header:     header,
+		Body:       io.NopCloser(bytes.NewReader(body)),
+		Request:    req,
+	}, nil
+}
+
+func (tr *listResponseTransport) snapshot() []listTransportRequest {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return append([]listTransportRequest(nil), tr.requests...)
+}
+
+func newListTestCore(t *testing.T, transport http.RoundTripper) *rest.Core {
+	t.Helper()
+	core := newTestGitHubCore(t, Options{
+		GitHubAPI: "http://127.0.0.1:1",
+		GH:        testdataGH(t),
+		Clock:     testclock.New(listStart),
+	}, func(cfg *rest.CoreConfig) {
+		cfg.HTTPClient = &http.Client{Transport: transport}
+	})
+	if err := core.Authenticate(t.Context()); err != nil {
+		t.Fatalf("Authenticate: %v", err)
+	}
+	return core
+}
+
+// TestListUpdatedConditionalDecode checks that a repeated list read sends the
+// cached ETag and decodes the 304 cached body into the same entries.
+func TestListUpdatedConditionalDecode(t *testing.T) {
+	t.Parallel()
+	f := newListFixture(t)
+	addListIssues(t, f.server, secondsFrom(listStart, 3))
+	query := url.Values{"state": {"all"}}
+
+	first, err := listUpdated(t.Context(), f.m.gh, listIssuePath, query, listStart, issueUpdated)
+	if err != nil {
+		t.Fatalf("first listUpdated: %v", err)
+	}
+	if len(first) != 3 {
+		t.Fatalf("first len(result) = %d, want 3", len(first))
+	}
+	before := len(f.server.Requests())
+	second, err := listUpdated(t.Context(), f.m.gh, listIssuePath, query, listStart, issueUpdated)
+	if err != nil {
+		t.Fatalf("second listUpdated: %v", err)
+	}
+	if !reflect.DeepEqual(second, first) {
+		t.Errorf("second result = %+v, want cached %+v", second, first)
+	}
+	reqs := f.server.Requests()[before:]
+	if len(reqs) != 1 {
+		t.Fatalf("second requests = %d, want 1", len(reqs))
+	}
+	if reqs[0].Status != http.StatusNotModified {
+		t.Errorf("second status = %d, want 304", reqs[0].Status)
+	}
+	if reqs[0].Header.Get("If-None-Match") == "" {
+		t.Error("second request has no If-None-Match header")
+	}
+	checkAllIssuesSeen(t, second, 3)
+	checkIssueOrder(t, second)
+}
+
+// TestListUpdatedCursorQueryStopsProbe checks that a cached full page with a
+// cursor query stops without probing a numeric next page, while decoding the
+// cached body from the conditional 304 response.
+func TestListUpdatedCursorQueryStopsProbe(t *testing.T) {
+	t.Parallel()
+	at := listStart.Add(time.Minute)
+	items := make([]listedIssue, listPageSize)
+	for i := range items {
+		items[i] = listedIssue{Number: i + 1, UpdatedAt: at}
+	}
+	body, err := json.Marshal(items)
+	if err != nil {
+		t.Fatalf("marshal list body: %v", err)
+	}
+	const etag = `"cursor-page-etag"`
+	transport := &listResponseTransport{etag: etag, body: body, cached: true}
+	core := newListTestCore(t, transport)
+	query := url.Values{"after": {"cursor-1"}}
+
+	first, err := listUpdated(t.Context(), core, listIssuePath, query, at, issueUpdated)
+	if err != nil {
+		t.Fatalf("first listUpdated: %v", err)
+	}
+	if len(first) != listPageSize {
+		t.Fatalf("first len(result) = %d, want %d", len(first), listPageSize)
+	}
+	second, err := listUpdated(t.Context(), core, listIssuePath, query, at, issueUpdated)
+	if err != nil {
+		t.Fatalf("second listUpdated: %v", err)
+	}
+	if !reflect.DeepEqual(second, first) {
+		t.Error("second result differs from first after cached 304 decode")
+	}
+	reqs := transport.snapshot()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want 2 (cursor query must not probe page 2)", len(reqs))
+	}
+	if reqs[1].ifNoneMatch != etag {
+		t.Errorf("second If-None-Match = %q, want %q", reqs[1].ifNoneMatch, etag)
+	}
+	for i, raw := range []string{reqs[0].url, reqs[1].url} {
+		u, parseErr := url.Parse(raw)
+		if parseErr != nil {
+			t.Fatalf("parse request %d URL %q: %v", i, raw, parseErr)
+		}
+		q := u.Query()
+		if q.Get("after") != "cursor-1" || q.Get("page") != "" {
+			t.Errorf("request[%d] query = %q, want after=cursor-1 and no page", i, u.RawQuery)
+		}
+		if q.Get("per_page") != "100" || q.Get("sort") != "updated" || q.Get("direction") != "asc" {
+			t.Errorf("request[%d] query = %q, want page parameters", i, u.RawQuery)
+		}
+		if q.Get("since") != at.Format(time.RFC3339) {
+			t.Errorf("request[%d] since = %q, want %q", i, q.Get("since"), at.Format(time.RFC3339))
+		}
+	}
+}
+
+// TestListAllRejectsCrossOriginLink checks that a next link on another origin
+// fails without requesting that host.
+func TestListAllRejectsCrossOriginLink(t *testing.T) {
+	t.Parallel()
+	transport := &listResponseTransport{
+		body: []byte(`[{"number":1,"created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}]`),
+		link: `<https://evil.example/repos/example/app/pulls?page=2>; rel="next"`,
+	}
+	core := newListTestCore(t, transport)
+	got, err := listAll[listedPull](t.Context(), core, listPullPath, url.Values{"state": {"open"}, "per_page": {"100"}})
+	if err == nil {
+		t.Fatal("listAll succeeded, want cross-origin Link error")
+	}
+	if got != nil {
+		t.Errorf("result = %d entries, want nil", len(got))
+	}
+	if kind, ok := rest.KindOf(err); !ok || kind != rest.GitHub {
+		t.Errorf("error = %v, want github-error", err)
+	}
+	if !strings.Contains(err.Error(), "cross-origin Link") {
+		t.Errorf("error = %q, want cross-origin Link", err)
+	}
+	if reqs := transport.snapshot(); len(reqs) != 1 {
+		t.Fatalf("requests = %d, want 1", len(reqs))
+	}
+}
+
+// TestListHelpersCursorAndFollowingPage checks cursor query detection, next-page
+// request construction and page number parsing.
+func TestListHelpersCursorAndFollowingPage(t *testing.T) {
+	t.Parallel()
+	cursorCases := []struct {
+		name  string
+		path  string
+		query url.Values
+		want  bool
+	}{
+		{name: "relative after", path: listIssuePath, query: url.Values{"after": {"c1"}}, want: true},
+		{name: "relative before", path: listIssuePath, query: url.Values{"before": {"c1"}}, want: true},
+		{name: "relative page", path: listIssuePath, query: url.Values{"page": {"2"}}, want: false},
+		{name: "relative nil query", path: listIssuePath, want: false},
+		{name: "absolute after", path: "https://api.github.com" + listIssuePath + "?after=c1", want: true},
+		{name: "absolute page", path: "https://api.github.com" + listIssuePath + "?page=2", want: false},
+	}
+	for _, tc := range cursorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasCursorQuery(tc.path, tc.query); got != tc.want {
+				t.Errorf("hasCursorQuery(%q, %v) = %v, want %v", tc.path, tc.query, got, tc.want)
+			}
+		})
+	}
+
+	path, query, ok := followingPageRequest(listIssuePath, url.Values{"page": {"2"}, "state": {"all"}})
+	if !ok || path != listIssuePath || !reflect.DeepEqual(query, url.Values{"page": {"3"}, "state": {"all"}}) {
+		t.Errorf("followingPageRequest(relative) = (%q, %v, %v)", path, query, ok)
+	}
+	const absolute = "https://api.github.com" + listIssuePath + "?page=2&state=all"
+	path, query, ok = followingPageRequest(absolute, nil)
+	wantAbsolute := "https://api.github.com" + listIssuePath + "?page=3&state=all"
+	if !ok || query != nil || path != wantAbsolute {
+		t.Errorf("followingPageRequest(absolute) = (%q, %v, %v), want %q", path, query, ok, wantAbsolute)
+	}
+	if _, _, ok := followingPageRequest("://bad", nil); ok {
+		t.Error("followingPageRequest(invalid URL) ok = true, want false")
+	}
+	for raw, want := range map[string]int{"": 1, "0": 1, "bad": 1, "2": 2} {
+		if got := pageNumber(url.Values{"page": {raw}}); got != want {
+			t.Errorf("pageNumber(%q) = %d, want %d", raw, got, want)
+		}
 	}
 }

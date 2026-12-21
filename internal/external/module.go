@@ -34,9 +34,8 @@ type Options struct {
 var migrationFiles embed.FS
 
 var (
-	_ Service          = (*module)(nil)
-	_ worker.Idler     = (*module)(nil)
-	_ rest.TokenSource = (*module)(nil)
+	_ Service      = (*module)(nil)
+	_ worker.Idler = (*module)(nil)
 )
 
 type module struct {

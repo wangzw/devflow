@@ -15,7 +15,7 @@ import (
 
 const listPageSize = 100
 
-func listUpdated[T any](ctx context.Context, c *rest.Core, path string, query url.Values, since time.Time, updated func(T) time.Time) ([]T, error) {
+func listUpdated[T any](ctx context.Context, c pageReader, path string, query url.Values, since time.Time, updated func(T) time.Time) ([]T, error) {
 	base := cloneQuery(query)
 	base.Set("per_page", strconv.Itoa(listPageSize))
 	base.Set("sort", "updated")
@@ -77,7 +77,7 @@ func listUpdated[T any](ctx context.Context, c *rest.Core, path string, query ur
 	}
 }
 
-func listAll[T any](ctx context.Context, c *rest.Core, path string, query url.Values) ([]T, error) {
+func listAll[T any](ctx context.Context, c pageReader, path string, query url.Values) ([]T, error) {
 	out := make([]T, 0)
 	currentPath := path
 	currentQuery := cloneQuery(query)
@@ -106,7 +106,7 @@ func listAll[T any](ctx context.Context, c *rest.Core, path string, query url.Va
 	}
 }
 
-func readListPage[T any](ctx context.Context, c *rest.Core, path string, query url.Values) ([]T, rest.Page, error) {
+func readListPage[T any](ctx context.Context, c pageReader, path string, query url.Values) ([]T, rest.Page, error) {
 	page, err := readGitHubPage(ctx, c, path, query)
 	if err != nil {
 		return nil, page, err
