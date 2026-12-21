@@ -3412,10 +3412,17 @@ func TestHomepageIntegrationRefreshPreservesInteractiveState(t *testing.T) {
 	}
 	units = append(units, homepageIntegrationExtraUnit(41, "example/app", "Mystery"))
 	active["units"] = units
+	waitTrainsRefresh := func(t *testing.T, observeBefore, projects int) {
+		t.Helper()
+		waitAppObserveSettled(t, ctx, observeBefore+2*projects)
+		waitHomepageIntegrationCondition(t, ctx, `document.querySelector('#trains [data-section-body]')?.textContent === "Trains data unavailable."`)
+	}
 	first := waitAppRequest(t, api)
 	assertDashboardRequest(t, first, "")
+	observeBefore := appFetch(t, ctx).ObserveCount
 	replyApp(t, first, http.StatusOK, "application/json", marshalDocument(t, doc))
 	waitAppState(t, ctx, "ok")
+	waitTrainsRefresh(t, observeBefore, len(doc["projects"].([]any)))
 	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
 		expandSection(t, ctx, id)
 	}
@@ -3618,10 +3625,12 @@ func TestHomepageIntegrationRefreshPreservesInteractiveState(t *testing.T) {
 			advanceApp(t, ctx, 5*time.Second)
 			req := waitAppRequest(t, api)
 			assertDashboardRequest(t, req, "")
+			observeBefore := appFetch(t, ctx).ObserveCount
 			step.mutate(doc)
 			replyApp(t, req, http.StatusOK, "application/json", marshalDocument(t, doc))
 			waitHomepageIntegrationCondition(t, ctx, step.waitExpr)
 			waitAppState(t, ctx, "ok")
+			waitTrainsRefresh(t, observeBefore, len(doc["projects"].([]any)))
 			state := captureState()
 			if state.Focus != wantKey {
 				t.Errorf("focus after refresh = %q, want %q", state.Focus, wantKey)
