@@ -7,6 +7,15 @@
     "units": []
   },
   "anomalies": [],
+  "anomaly_summary": {
+    "active": 0,
+    "windows": {
+      "7d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []},
+      "30d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []}
+    },
+    "improvement_signals": [],
+    "active_details": []
+  },
   "stats": [],
   "finished": [],
   "decisions": [],

@@ -28,15 +28,16 @@ const (
 )
 
 type response struct {
-	Now       time.Time                `json:"now"`
-	Projects  wireSlice[string]        `json:"projects"`
-	Waiting   wireSlice[waitingEntry]  `json:"waiting"`
-	Active    activeView               `json:"active"`
-	Anomalies wireSlice[anomalyEntry]  `json:"anomalies"`
-	Stats     wireSlice[projectStats]  `json:"stats"`
-	Finished  wireSlice[finishedEntry] `json:"finished"`
-	Decisions wireSlice[decisionEntry] `json:"decisions"`
-	Sessions  wireSlice[sessionEntry]  `json:"sessions"`
+	Now            time.Time                `json:"now"`
+	Projects       wireSlice[string]        `json:"projects"`
+	Waiting        wireSlice[waitingEntry]  `json:"waiting"`
+	Active         activeView               `json:"active"`
+	Anomalies      wireSlice[anomalyEntry]  `json:"anomalies"`
+	AnomalySummary anomalySummary           `json:"anomaly_summary"`
+	Stats          wireSlice[projectStats]  `json:"stats"`
+	Finished       wireSlice[finishedEntry] `json:"finished"`
+	Decisions      wireSlice[decisionEntry] `json:"decisions"`
+	Sessions       wireSlice[sessionEntry]  `json:"sessions"`
 }
 
 type waitingEntry struct {
@@ -114,6 +115,57 @@ type anomalyEntry struct {
 	Text       string              `json:"text"`
 	Since      time.Time           `json:"since"`
 	Recipients wireSlice[string]   `json:"recipients"`
+}
+
+type anomalySummary struct {
+	Active             int                                 `json:"active"`
+	Windows            anomalyWindows                      `json:"windows"`
+	ImprovementSignals wireSlice[anomalyImprovementSignal] `json:"improvement_signals"`
+	ActiveDetails      wireSlice[anomalyActiveDetail]      `json:"active_details"`
+}
+
+type anomalyWindows struct {
+	Days7  anomalyWindow `json:"7d"`
+	Days30 anomalyWindow `json:"30d"`
+}
+
+type anomalyWindow struct {
+	Raised            int                             `json:"raised"`
+	Cleared           int                             `json:"cleared"`
+	Dismissed         int                             `json:"dismissed"`
+	Recurring         int                             `json:"recurring"`
+	ByKind            wireSlice[anomalyKindSummary]   `json:"by_kind"`
+	TopDismissReasons wireSlice[anomalyReasonSummary] `json:"top_dismiss_reasons"`
+}
+
+type anomalyKindSummary struct {
+	Kind      reconcile.Kind `json:"kind"`
+	Raised    int            `json:"raised"`
+	Cleared   int            `json:"cleared"`
+	Dismissed int            `json:"dismissed"`
+	Recurring int            `json:"recurring"`
+}
+
+type anomalyReasonSummary struct {
+	Reason    string                    `json:"reason"`
+	Dismissed int                       `json:"dismissed"`
+	Kinds     wireSlice[reconcile.Kind] `json:"kinds"`
+}
+
+type anomalyImprovementSignal struct {
+	Reason    string                    `json:"reason"`
+	Dismissed int                       `json:"dismissed"`
+	Kinds     wireSlice[reconcile.Kind] `json:"kinds"`
+	LastAt    time.Time                 `json:"last_at"`
+}
+
+type anomalyActiveDetail struct {
+	ID                   reconcile.AnomalyID `json:"id"`
+	Recurrence           int                 `json:"recurrence"`
+	RelatedDismissReason string              `json:"related_dismiss_reason"`
+	RelatedDismissCount  int                 `json:"related_dismiss_count"`
+	ImprovementReason    string              `json:"improvement_reason"`
+	ImprovementDismissed int                 `json:"improvement_dismissed"`
 }
 
 type projectStats struct {

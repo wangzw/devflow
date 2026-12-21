@@ -100,6 +100,57 @@ type dataAnomalyEntry struct {
 	Recipients []string      `json:"recipients"`
 }
 
+type dataAnomalyKindSummary struct {
+	Kind      string `json:"kind"`
+	Raised    int    `json:"raised"`
+	Cleared   int    `json:"cleared"`
+	Dismissed int    `json:"dismissed"`
+	Recurring int    `json:"recurring"`
+}
+
+type dataAnomalyReasonSummary struct {
+	Reason    string   `json:"reason"`
+	Dismissed int      `json:"dismissed"`
+	Kinds     []string `json:"kinds"`
+}
+
+type dataAnomalyWindow struct {
+	Raised            int                        `json:"raised"`
+	Cleared           int                        `json:"cleared"`
+	Dismissed         int                        `json:"dismissed"`
+	Recurring         int                        `json:"recurring"`
+	ByKind            []dataAnomalyKindSummary   `json:"by_kind"`
+	TopDismissReasons []dataAnomalyReasonSummary `json:"top_dismiss_reasons"`
+}
+
+type dataAnomalyWindows struct {
+	Days7  dataAnomalyWindow `json:"7d"`
+	Days30 dataAnomalyWindow `json:"30d"`
+}
+
+type dataAnomalyImprovementSignal struct {
+	Reason    string    `json:"reason"`
+	Dismissed int       `json:"dismissed"`
+	Kinds     []string  `json:"kinds"`
+	LastAt    time.Time `json:"last_at"`
+}
+
+type dataAnomalyActiveDetail struct {
+	ID                   int64  `json:"id"`
+	Recurrence           int    `json:"recurrence"`
+	RelatedDismissReason string `json:"related_dismiss_reason"`
+	RelatedDismissCount  int    `json:"related_dismiss_count"`
+	ImprovementReason    string `json:"improvement_reason"`
+	ImprovementDismissed int    `json:"improvement_dismissed"`
+}
+
+type dataAnomalySummary struct {
+	Active             int                            `json:"active"`
+	Windows            dataAnomalyWindows             `json:"windows"`
+	ImprovementSignals []dataAnomalyImprovementSignal `json:"improvement_signals"`
+	ActiveDetails      []dataAnomalyActiveDetail      `json:"active_details"`
+}
+
 type dataPhaseTrendPoint struct {
 	Date          string `json:"date"`
 	MedianSeconds int64  `json:"median_seconds"`
@@ -230,15 +281,16 @@ type dataSessionEntry struct {
 }
 
 type dataDashboard struct {
-	Now       time.Time           `json:"now"`
-	Projects  []string            `json:"projects"`
-	Waiting   []dataWaitingEntry  `json:"waiting"`
-	Active    dataActiveView      `json:"active"`
-	Anomalies []dataAnomalyEntry  `json:"anomalies"`
-	Stats     []dataProjectStats  `json:"stats"`
-	Finished  []dataFinishedEntry `json:"finished"`
-	Decisions []dataDecisionEntry `json:"decisions"`
-	Sessions  []dataSessionEntry  `json:"sessions"`
+	Now            time.Time           `json:"now"`
+	Projects       []string            `json:"projects"`
+	Waiting        []dataWaitingEntry  `json:"waiting"`
+	Active         dataActiveView      `json:"active"`
+	Anomalies      []dataAnomalyEntry  `json:"anomalies"`
+	AnomalySummary dataAnomalySummary  `json:"anomaly_summary"`
+	Stats          []dataProjectStats  `json:"stats"`
+	Finished       []dataFinishedEntry `json:"finished"`
+	Decisions      []dataDecisionEntry `json:"decisions"`
+	Sessions       []dataSessionEntry  `json:"sessions"`
 }
 
 type dataShowEvent struct {

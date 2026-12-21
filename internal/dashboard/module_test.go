@@ -249,7 +249,7 @@ func moduleAssertNoSections(t *testing.T, body []byte) {
 	if err := json.Unmarshal(body, &raw); err != nil {
 		t.Fatalf("decode body %q: %v", string(body), err)
 	}
-	for _, key := range []string{"now", "projects", "waiting", "active", "anomalies", "stats", "finished", "decisions", "sessions"} {
+	for _, key := range []string{"now", "projects", "waiting", "active", "anomalies", "anomaly_summary", "stats", "finished", "decisions", "sessions"} {
 		if _, ok := raw[key]; ok {
 			t.Errorf("response contains section %q: %s", key, string(body))
 		}
@@ -262,7 +262,7 @@ func moduleAssertTopLevelKeys(t *testing.T, body []byte) map[string]json.RawMess
 	if err := json.Unmarshal(body, &raw); err != nil {
 		t.Fatalf("decode body %q: %v", string(body), err)
 	}
-	want := []string{"now", "projects", "waiting", "active", "anomalies", "stats", "finished", "decisions", "sessions"}
+	want := []string{"now", "projects", "waiting", "active", "anomalies", "anomaly_summary", "stats", "finished", "decisions", "sessions"}
 	if len(raw) != len(want) {
 		t.Errorf("top-level keys = %d, want %d: %s", len(raw), len(want), string(body))
 	}

@@ -131,6 +131,9 @@ type dataFakeReconcile struct {
 	errCurrent       error
 	currentProjects  [][]external.ProjectID
 	currentItems     []*ledger.ItemID
+	history          map[external.ProjectID][]reconcile.AnomalyRecord
+	errHistory       error
+	historyCalls     []dataHistoryCall
 	qualities        map[external.ProjectID]reconcile.Quality
 	qualityFn        func(external.ProjectID, time.Time) reconcile.Quality
 	errQuality       error
@@ -139,6 +142,21 @@ type dataFakeReconcile struct {
 	fingerprintFn    func([]external.ProjectID, time.Time) string
 	errFingerprint   error
 	fingerprintCalls []dataFingerprintCall
+}
+
+type dataHistoryCall struct {
+	project external.ProjectID
+	from    time.Time
+	to      time.Time
+}
+
+func (f *dataFakeReconcile) History(tx *gorm.DB, project external.ProjectID, from, to time.Time) ([]reconcile.AnomalyRecord, error) {
+	f.log.add("reconcile.History", tx)
+	f.historyCalls = append(f.historyCalls, dataHistoryCall{project: project, from: from, to: to})
+	if f.errHistory != nil {
+		return nil, f.errHistory
+	}
+	return append([]reconcile.AnomalyRecord(nil), f.history[project]...), nil
 }
 
 type dataQualityCall struct {
@@ -2465,6 +2483,260 @@ func TestDataAnomalies(t *testing.T) {
 	}
 }
 
+// TestDataAnomalySummary checks anomaly history windows, recurrence, dismissal
+// reasons, improvement signals, and active anomaly details.
+func TestDataAnomalySummary(t *testing.T) {
+	t.Parallel()
+
+	t.Run("windows kinds reasons and details", func(t *testing.T) {
+		t.Parallel()
+
+		now := dataNow
+		app := external.Project{ID: 1, Name: "example/app"}
+		other := external.Project{ID: 2, Name: "owner/other"}
+		f := dataNewFixture(t, []external.Project{app, other})
+		item50 := ledger.ItemID(50)
+		f.led.items = []ledger.Item{{
+			ID: 50, Project: app.ID, Kind: ledger.KindUnit, Title: "unit 50", Issue: 50,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: now.Add(-time.Hour),
+		}}
+		shortStart := now.Add(-7 * 24 * time.Hour)
+		longStart := now.Add(-30 * 24 * time.Hour)
+		oldRaised := now.Add(-40 * 24 * time.Hour)
+		makeRecord := func(id reconcile.AnomalyID, kind reconcile.Kind, item *ledger.ItemID, raised, dismissed, cleared time.Time, reason string) reconcile.AnomalyRecord {
+			return reconcile.AnomalyRecord{
+				ID: id, Kind: kind, Item: item, Text: "text",
+				RaisedAt: raised, DismissedAt: dismissed, ClearedAt: cleared, DismissReason: reason,
+			}
+		}
+		f.rec.history = map[external.ProjectID][]reconcile.AnomalyRecord{
+			app.ID: {
+				makeRecord(1, reconcile.KindOverdue, nil, shortStart, time.Time{}, time.Time{}, ""),
+				makeRecord(2, reconcile.KindOverdue, nil, now.Add(-36*time.Hour), time.Time{}, time.Time{}, ""),
+				makeRecord(3, reconcile.KindOverdue, nil, shortStart.Add(-time.Nanosecond), time.Time{}, time.Time{}, ""),
+				makeRecord(4, reconcile.KindRefLeftBehind, nil, longStart, time.Time{}, time.Time{}, ""),
+				makeRecord(5, reconcile.KindRefLeftBehind, nil, longStart.Add(-time.Nanosecond), time.Time{}, time.Time{}, ""),
+				makeRecord(6, reconcile.KindIssueUnrecorded, nil, now, time.Time{}, time.Time{}, ""),
+				makeRecord(7, reconcile.KindOverdue, &item50, now.Add(-3*time.Hour), now.Add(-time.Hour), time.Time{}, "known upstream"),
+				makeRecord(8, reconcile.KindOverdue, &item50, now.Add(-30*time.Minute), now.Add(-10*time.Minute), time.Time{}, "known upstream"),
+				makeRecord(9, reconcile.KindIssueUnrecorded, &item50, now.Add(-20*time.Minute), time.Time{}, time.Time{}, ""),
+				makeRecord(10, reconcile.KindRefUnrecorded, nil, oldRaised, time.Time{}, now.Add(-2*time.Hour), ""),
+				makeRecord(11, reconcile.KindCommitMismatch, nil, oldRaised, now.Add(-10*24*time.Hour), now.Add(-2*time.Hour), "old dismissed"),
+				makeRecord(12, reconcile.KindPreviousMismatch, nil, now.Add(-2*time.Hour), now.Add(-time.Hour), now.Add(-30*time.Minute), "known upstream"),
+				makeRecord(13, reconcile.KindRulesInvalid, nil, now.Add(-3*time.Hour), now.Add(-2*time.Hour), time.Time{}, "alpha reason"),
+				makeRecord(14, reconcile.KindOriginConflict, nil, now.Add(-3*time.Hour), now.Add(-2*time.Hour), time.Time{}, "beta reason"),
+				makeRecord(15, reconcile.KindOriginUnrecorded, nil, oldRaised, now.Add(-10*24*time.Hour), time.Time{}, "old repeated"),
+				makeRecord(16, reconcile.KindOriginUnrecorded, nil, oldRaised, now.Add(-9*24*time.Hour), time.Time{}, "old repeated"),
+				makeRecord(18, reconcile.KindOverdue, &item50, now.Add(-time.Hour), time.Time{}, time.Time{}, ""),
+			},
+			other.ID: {
+				makeRecord(30, reconcile.KindOverdue, nil, now.Add(-2*time.Hour), now.Add(-time.Hour), time.Time{}, "other reason"),
+			},
+		}
+		f.rec.anomalies = []reconcile.Anomaly{
+			{ID: 18, Project: app.ID, Kind: reconcile.KindOverdue, Item: &item50, Text: "overdue", Since: now.Add(-time.Hour)},
+			{ID: 6, Project: app.ID, Kind: reconcile.KindIssueUnrecorded, Text: "issue", Since: now},
+			{ID: 30, Project: other.ID, Kind: reconcile.KindOverdue, Text: "other", Since: now.Add(-2 * time.Hour)},
+		}
+
+		resp := f.readOK(t, app.Name)
+		if len(f.rec.historyCalls) != 1 {
+			t.Fatalf("History calls = %+v, want one", f.rec.historyCalls)
+		}
+		call := f.rec.historyCalls[0]
+		if call.project != app.ID || !call.from.Equal(longStart) || !call.to.Equal(now.Add(time.Nanosecond)) {
+			t.Errorf("History call = %+v, want project %d from %v to %v", call, app.ID, longStart, now.Add(time.Nanosecond))
+		}
+
+		want := anomalySummary{
+			Active: 2,
+			Windows: anomalyWindows{
+				Days7: anomalyWindow{
+					Raised: 10, Cleared: 2, Dismissed: 5, Recurring: 4,
+					ByKind: wireSlice[anomalyKindSummary]{
+						{Kind: reconcile.KindCommitMismatch, Cleared: 1},
+						{Kind: reconcile.KindIssueUnrecorded, Raised: 2},
+						{Kind: reconcile.KindOriginConflict, Raised: 1, Dismissed: 1},
+						{Kind: reconcile.KindOverdue, Raised: 5, Dismissed: 2, Recurring: 4},
+						{Kind: reconcile.KindPreviousMismatch, Raised: 1, Dismissed: 1},
+						{Kind: reconcile.KindRefUnrecorded, Cleared: 1},
+						{Kind: reconcile.KindRulesInvalid, Raised: 1, Dismissed: 1},
+					},
+					TopDismissReasons: wireSlice[anomalyReasonSummary]{
+						{Reason: "known upstream", Dismissed: 3, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue, reconcile.KindPreviousMismatch}},
+						{Reason: "alpha reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindRulesInvalid}},
+						{Reason: "beta reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOriginConflict}},
+					},
+				},
+				Days30: anomalyWindow{
+					Raised: 12, Cleared: 1, Dismissed: 8, Recurring: 5,
+					ByKind: wireSlice[anomalyKindSummary]{
+						{Kind: reconcile.KindCommitMismatch, Dismissed: 1},
+						{Kind: reconcile.KindIssueUnrecorded, Raised: 2},
+						{Kind: reconcile.KindOriginConflict, Raised: 1, Dismissed: 1},
+						{Kind: reconcile.KindOriginUnrecorded, Dismissed: 2},
+						{Kind: reconcile.KindOverdue, Raised: 6, Dismissed: 2, Recurring: 4},
+						{Kind: reconcile.KindPreviousMismatch, Raised: 1, Dismissed: 1},
+						{Kind: reconcile.KindRefLeftBehind, Raised: 1, Recurring: 1},
+						{Kind: reconcile.KindRefUnrecorded, Cleared: 1},
+						{Kind: reconcile.KindRulesInvalid, Raised: 1, Dismissed: 1},
+					},
+					TopDismissReasons: wireSlice[anomalyReasonSummary]{
+						{Reason: "known upstream", Dismissed: 3, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue, reconcile.KindPreviousMismatch}},
+						{Reason: "old repeated", Dismissed: 2, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOriginUnrecorded}},
+						{Reason: "alpha reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindRulesInvalid}},
+						{Reason: "beta reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOriginConflict}},
+						{Reason: "old dismissed", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindCommitMismatch}},
+					},
+				},
+			},
+			ImprovementSignals: wireSlice[anomalyImprovementSignal]{
+				{
+					Reason: "known upstream", Dismissed: 3,
+					Kinds:  wireSlice[reconcile.Kind]{reconcile.KindOverdue, reconcile.KindPreviousMismatch},
+					LastAt: clock.Local(now.Add(-10 * time.Minute)),
+				},
+				{
+					Reason: "old repeated", Dismissed: 2,
+					Kinds:  wireSlice[reconcile.Kind]{reconcile.KindOriginUnrecorded},
+					LastAt: clock.Local(now.Add(-9 * 24 * time.Hour)),
+				},
+			},
+			ActiveDetails: wireSlice[anomalyActiveDetail]{
+				{ID: 6},
+				{ID: 18, Recurrence: 1, RelatedDismissReason: "known upstream", RelatedDismissCount: 2, ImprovementReason: "known upstream", ImprovementDismissed: 3},
+			},
+		}
+		if !reflect.DeepEqual(resp.AnomalySummary, want) {
+			t.Errorf("anomaly summary mismatch\n got: %#v\nwant: %#v", resp.AnomalySummary, want)
+		}
+
+		all := f.readOK(t, "")
+		if len(f.rec.historyCalls) != 3 {
+			t.Fatalf("History calls after all-project read = %+v, want project plus two more", f.rec.historyCalls)
+		}
+		if all.AnomalySummary.Active != 3 {
+			t.Errorf("all active = %d, want 3", all.AnomalySummary.Active)
+		}
+		if got := all.AnomalySummary.Windows.Days7; got.Raised != 11 || got.Cleared != 2 || got.Dismissed != 6 || got.Recurring != 4 {
+			t.Errorf("all 7d summary = %+v, want raised 11 cleared 2 dismissed 6 recurring 4", got)
+		}
+		if got := all.AnomalySummary.Windows.Days30; got.Raised != 13 || got.Cleared != 1 || got.Dismissed != 9 || got.Recurring != 5 {
+			t.Errorf("all 30d summary = %+v, want raised 13 cleared 1 dismissed 9 recurring 5", got)
+		}
+		wantAllDetails := wireSlice[anomalyActiveDetail]{
+			{ID: 6},
+			{ID: 18, Recurrence: 1, RelatedDismissReason: "known upstream", RelatedDismissCount: 2, ImprovementReason: "known upstream", ImprovementDismissed: 3},
+			{ID: 30, RelatedDismissReason: "other reason", RelatedDismissCount: 1, ImprovementReason: "known upstream", ImprovementDismissed: 3},
+		}
+		if !reflect.DeepEqual(all.AnomalySummary.ActiveDetails, wantAllDetails) {
+			t.Errorf("all active details = %#v, want %#v", all.AnomalySummary.ActiveDetails, wantAllDetails)
+		}
+	})
+
+	t.Run("top dismiss reasons limit", func(t *testing.T) {
+		t.Parallel()
+
+		now := dataNow
+		app := external.Project{ID: 1, Name: "example/app"}
+		f := dataNewFixture(t, []external.Project{app})
+		raised := now.Add(-2 * time.Hour)
+		dismissed := now.Add(-time.Hour)
+		records := []reconcile.AnomalyRecord{
+			{ID: 1, Kind: reconcile.KindOverdue, RaisedAt: raised, DismissedAt: dismissed, DismissReason: "a"},
+			{ID: 2, Kind: reconcile.KindRulesInvalid, RaisedAt: raised, DismissedAt: dismissed, DismissReason: "a"},
+			{ID: 3, Kind: reconcile.KindPreviousMismatch, RaisedAt: raised, DismissedAt: dismissed, DismissReason: "b"},
+			{ID: 4, Kind: reconcile.KindCommitMismatch, RaisedAt: raised, DismissedAt: dismissed, DismissReason: "b"},
+			{ID: 5, Kind: reconcile.KindOverdue, RaisedAt: raised, DismissedAt: dismissed, DismissReason: "c"},
+			{ID: 6, Kind: reconcile.KindOverdue, RaisedAt: raised, DismissedAt: dismissed, DismissReason: "d"},
+			{ID: 7, Kind: reconcile.KindOverdue, RaisedAt: raised, DismissedAt: dismissed, DismissReason: "e"},
+			{ID: 8, Kind: reconcile.KindOverdue, RaisedAt: raised, DismissedAt: dismissed, DismissReason: "f"},
+		}
+		f.rec.history = map[external.ProjectID][]reconcile.AnomalyRecord{app.ID: records}
+
+		resp := f.readOK(t, app.Name)
+		wantReasons := wireSlice[anomalyReasonSummary]{
+			{Reason: "a", Dismissed: 2, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue, reconcile.KindRulesInvalid}},
+			{Reason: "b", Dismissed: 2, Kinds: wireSlice[reconcile.Kind]{reconcile.KindCommitMismatch, reconcile.KindPreviousMismatch}},
+			{Reason: "c", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}},
+			{Reason: "d", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}},
+			{Reason: "e", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}},
+		}
+		if !reflect.DeepEqual(resp.AnomalySummary.Windows.Days7.TopDismissReasons, wantReasons) {
+			t.Errorf("top reasons = %#v, want %#v", resp.AnomalySummary.Windows.Days7.TopDismissReasons, wantReasons)
+		}
+		wantSignals := wireSlice[anomalyImprovementSignal]{
+			{
+				Reason: "a", Dismissed: 2,
+				Kinds:  wireSlice[reconcile.Kind]{reconcile.KindOverdue, reconcile.KindRulesInvalid},
+				LastAt: clock.Local(dismissed),
+			},
+			{
+				Reason: "b", Dismissed: 2,
+				Kinds:  wireSlice[reconcile.Kind]{reconcile.KindCommitMismatch, reconcile.KindPreviousMismatch},
+				LastAt: clock.Local(dismissed),
+			},
+		}
+		if !reflect.DeepEqual(resp.AnomalySummary.ImprovementSignals, wantSignals) {
+			t.Errorf("improvement signals = %#v, want %#v", resp.AnomalySummary.ImprovementSignals, wantSignals)
+		}
+	})
+
+	t.Run("recurrence ordering", func(t *testing.T) {
+		t.Parallel()
+
+		app := external.Project{ID: 1, Name: "example/app"}
+		other := external.Project{ID: 2, Name: "owner/other"}
+		f := dataNewFixture(t, []external.Project{app, other})
+		item50 := ledger.ItemID(50)
+		at := dataNow.Add(-time.Hour)
+		f.rec.history = map[external.ProjectID][]reconcile.AnomalyRecord{
+			app.ID: {
+				{ID: 10, Kind: reconcile.KindOverdue, RaisedAt: at},
+				{ID: 11, Kind: reconcile.KindOverdue, RaisedAt: at},
+				{ID: 12, Kind: reconcile.KindOverdue, Item: &item50, RaisedAt: at},
+				{ID: 13, Kind: reconcile.KindRulesInvalid, RaisedAt: at},
+			},
+			other.ID: {
+				{ID: 14, Kind: reconcile.KindOverdue, RaisedAt: at},
+			},
+		}
+
+		resp := f.readOK(t, "")
+		if resp.AnomalySummary.Active != 0 {
+			t.Errorf("active = %d, want 0", resp.AnomalySummary.Active)
+		}
+		for name, window := range map[string]anomalyWindow{
+			"7d":  resp.AnomalySummary.Windows.Days7,
+			"30d": resp.AnomalySummary.Windows.Days30,
+		} {
+			if window.Raised != 5 || window.Recurring != 1 {
+				t.Errorf("%s raised/recurring = %d/%d, want 5/1", name, window.Raised, window.Recurring)
+			}
+			wantKinds := wireSlice[anomalyKindSummary]{
+				{Kind: reconcile.KindOverdue, Raised: 4, Recurring: 1},
+				{Kind: reconcile.KindRulesInvalid, Raised: 1},
+			}
+			if !reflect.DeepEqual(window.ByKind, wantKinds) {
+				t.Errorf("%s by kind = %#v, want %#v", name, window.ByKind, wantKinds)
+			}
+		}
+	})
+
+	t.Run("history error", func(t *testing.T) {
+		t.Parallel()
+
+		f := dataNewFixture(t, []external.Project{{ID: 1, Name: "example/app"}})
+		sentinel := errors.New("fake failure: reconcile.History")
+		f.rec.errHistory = sentinel
+		_, err := f.tryRead(t, "example/app")
+		if err == nil || !errors.Is(err, sentinel) || err.Error() != sentinel.Error() {
+			t.Errorf("error = %v, want sentinel unchanged", err)
+		}
+	})
+}
+
 // TestDataFinishedAndDecisions checks the seven-day boundaries, withdrawn and
 // reopened finished items, decision ordering, and the service decision author.
 func TestDataFinishedAndDecisions(t *testing.T) {
@@ -4177,6 +4449,7 @@ func TestDataBatchReads(t *testing.T) {
 		"ledger.EventsSince":                  0,
 		"reconcile.ContentQuality":            0,
 		"reconcile.ContentQualityFingerprint": 1,
+		"reconcile.History":                   1,
 	}
 	counts := f.log.counts()
 	for method, want := range wantCounts {
@@ -4212,6 +4485,7 @@ func TestDataErrorPropagation(t *testing.T) {
 		{"ledger.LastRecorded", func(f *dataFixture, err error) { f.led.errLastRecord = err }},
 		{"ledger.LastSeq", func(f *dataFixture, err error) { f.led.errLastSeq = err }},
 		{"reconcile.Current", func(f *dataFixture, err error) { f.rec.errCurrent = err }},
+		{"reconcile.History", func(f *dataFixture, err error) { f.rec.errHistory = err }},
 		{"reconcile.ContentQuality", func(f *dataFixture, err error) { f.rec.errQuality = err }},
 		{"reconcile.ContentQualityFingerprint", func(f *dataFixture, err error) { f.rec.errFingerprint = err }},
 		{"telemetry.LastReceived", func(f *dataFixture, err error) { f.tel.errLastReceived = err }},
@@ -4310,6 +4584,21 @@ func TestDataNoProjects(t *testing.T) {
 	}
 	if len(f.rec.currentProjects) != 1 || len(f.rec.currentProjects[0]) != 0 {
 		t.Errorf("Current projects = %v, want one empty call", f.rec.currentProjects)
+	}
+	if len(f.rec.historyCalls) != 0 {
+		t.Errorf("History calls = %+v, want none without projects", f.rec.historyCalls)
+	}
+	emptyWindow := anomalyWindow{
+		ByKind:            wireSlice[anomalyKindSummary]{},
+		TopDismissReasons: wireSlice[anomalyReasonSummary]{},
+	}
+	wantSummary := anomalySummary{
+		Windows:            anomalyWindows{Days7: emptyWindow, Days30: emptyWindow},
+		ImprovementSignals: wireSlice[anomalyImprovementSignal]{},
+		ActiveDetails:      wireSlice[anomalyActiveDetail]{},
+	}
+	if !reflect.DeepEqual(resp.AnomalySummary, wantSummary) {
+		t.Errorf("anomaly summary = %+v, want %+v", resp.AnomalySummary, wantSummary)
 	}
 }
 
