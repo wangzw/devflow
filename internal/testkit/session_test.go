@@ -48,6 +48,7 @@ type sessionTestMCP struct {
 	tools    []func(*mcp.Server)
 	wrapper  func(http.ResponseWriter, []byte) http.ResponseWriter
 	stateful bool
+	pageSize int
 }
 
 func (s *sessionTestMCP) add(name string, schema map[string]any, handler mcp.ToolHandler) {
@@ -64,10 +65,15 @@ func (s *sessionTestMCP) add(name string, schema map[string]any, handler mcp.Too
 func (s *sessionTestMCP) handler() http.Handler {
 	s.mu.Lock()
 	adds := append([]func(*mcp.Server){}, s.tools...)
+	pageSize := s.pageSize
 	s.mu.Unlock()
 
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
-		server := mcp.NewServer(&mcp.Implementation{Name: "fake-devflow", Version: "1"}, nil)
+		var serverOpts *mcp.ServerOptions
+		if pageSize > 0 {
+			serverOpts = &mcp.ServerOptions{PageSize: pageSize}
+		}
+		server := mcp.NewServer(&mcp.Implementation{Name: "fake-devflow", Version: "1"}, serverOpts)
 		for _, add := range adds {
 			add(server)
 		}

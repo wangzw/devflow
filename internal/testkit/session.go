@@ -108,14 +108,30 @@ type Item struct {
 	Status string `json:"status"`
 }
 
+// Tool is one MCP tool declared by tools/list.
+type Tool struct {
+	// Name is the tool's MCP name, such as "train.status".
+	Name string
+	// Title is the human-readable title, or empty when the server declares none.
+	Title string
+	// Description is the tool's description, or empty when the server declares none.
+	Description string
+	// InputSchema is the tool's input JSON Schema as returned by tools/list.
+	InputSchema json.RawMessage
+	// OutputSchema is the tool's output JSON Schema as returned by tools/list,
+	// or nil when the tool declares none.
+	OutputSchema json.RawMessage
+}
+
 // FakeSession is an MCP client that calls devflow tools as one session.
 //
 // Call and CallRaw are safe for concurrent use and may be called from other
 // goroutines; they do not fail the test, returning connection failures and use
 // after Exit in Result.Err. They return within a fixed timeout when the service
 // does not answer and reconnect after the service restarts on the same
-// address; Call reloads the tool schemas on every call. Do and Notifications
-// report failures through the test, including use after Exit.
+// address; Call reloads the tool schemas on every call. ListTools, Tools and
+// Tool are also safe for concurrent use and return failures as errors. Do and
+// Notifications report failures through the test, including use after Exit.
 type FakeSession struct {
 	t           testing.TB
 	key         string
@@ -282,6 +298,79 @@ func (s *FakeSession) call(tool string, args any, raw bool) Result {
 		}
 	}
 	return Result{Err: fmt.Errorf("testkit: tool %s failed", tool)}
+}
+
+// ListTools returns every tool declared by the server's MCP tools/list across
+// pages, with each tool's input and output JSON Schema kept as raw JSON. It
+// does not fail the test, returns errSessionExited after Exit, and reconnects
+// once when the server no longer knows the MCP session.
+func (s *FakeSession) ListTools(ctx context.Context) ([]Tool, error) {
+	if s.exited.Load() {
+		return nil, errSessionExited
+	}
+	done := s.startRequest()
+	defer done()
+
+	for attempt := range 2 {
+		if s.exited.Load() {
+			return nil, errSessionExited
+		}
+		cs, err := s.connection(ctx)
+		if err != nil {
+			return nil, err
+		}
+		sdkTools, listErr := listToolPages(ctx, cs)
+		if listErr == nil {
+			tools, convertErr := convertTools(sdkTools)
+			if convertErr != nil {
+				return nil, convertErr
+			}
+			return tools, nil
+		}
+		s.dropSession(cs)
+		if s.exited.Load() {
+			return nil, listErr
+		}
+		listErr = fmt.Errorf("testkit: listing tools at %s: %w", s.endpoint, listErr)
+		if errors.Is(listErr, mcp.ErrSessionMissing) && attempt == 0 &&
+			ctx.Err() == nil && beforeCallDeadline(ctx) {
+			continue
+		}
+		return nil, listErr
+	}
+	return nil, fmt.Errorf("testkit: listing tools at %s failed", s.endpoint)
+}
+
+// Tools calls ListTools with the session's call timeout and returns every
+// tool. It does not fail the test; failures are returned as errors.
+func (s *FakeSession) Tools() ([]Tool, error) {
+	timeout := s.callTimeout
+	if timeout <= 0 {
+		timeout = defaultCallTimeout
+	}
+	ctx, _ := withCallDeadline(context.Background(), timeout)
+	return s.ListTools(ctx)
+}
+
+// Tool returns the tool with the given MCP name and whether tools/list
+// declared it. A missing tool returns false with no error. It does not fail
+// the test; failures are returned as errors.
+func (s *FakeSession) Tool(ctx context.Context, name string) (Tool, bool, error) {
+	tools, err := s.ListTools(ctx)
+	if err != nil {
+		return Tool{}, false, err
+	}
+	for _, tool := range tools {
+		if tool.Name == name {
+			return tool, true, nil
+		}
+	}
+	return Tool{}, false, nil
+}
+
+func beforeCallDeadline(ctx context.Context) bool {
+	deadline, ok := callDeadline(ctx)
+	return !ok || time.Now().Before(deadline)
 }
 
 // Do calls tool and fails t unless the call succeeds with status 200, then
@@ -496,23 +585,83 @@ func (s *FakeSession) dropSession(cs *mcp.ClientSession) {
 }
 
 func listPostTools(ctx context.Context, cs *mcp.ClientSession) (map[string]bool, error) {
+	tools, err := listToolPages(ctx, cs)
+	if err != nil {
+		return nil, err
+	}
 	out := map[string]bool{}
+	for _, tool := range tools {
+		if schemaDeclaresBody(tool.InputSchema) {
+			out[tool.Name] = true
+		}
+	}
+	return out, nil
+}
+
+func listToolPages(ctx context.Context, cs *mcp.ClientSession) ([]*mcp.Tool, error) {
+	var out []*mcp.Tool
 	params := &mcp.ListToolsParams{}
 	for {
 		res, err := cs.ListTools(ctx, params)
 		if err != nil {
 			return nil, err
 		}
-		for _, tool := range res.Tools {
-			if schemaDeclaresBody(tool.InputSchema) {
-				out[tool.Name] = true
-			}
-		}
+		out = append(out, res.Tools...)
 		if res.NextCursor == "" {
 			return out, nil
 		}
 		params = &mcp.ListToolsParams{Cursor: res.NextCursor}
 	}
+}
+
+func convertTools(sdkTools []*mcp.Tool) ([]Tool, error) {
+	out := make([]Tool, 0, len(sdkTools))
+	for _, sdkTool := range sdkTools {
+		tool, err := convertTool(sdkTool)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, tool)
+	}
+	return out, nil
+}
+
+func convertTool(sdkTool *mcp.Tool) (Tool, error) {
+	if sdkTool == nil {
+		return Tool{}, errors.New("testkit: tools/list returned a null tool")
+	}
+	inputSchema, err := toolSchemaJSON(sdkTool.InputSchema)
+	if err != nil {
+		return Tool{}, fmt.Errorf("testkit: encoding input schema of tool %s: %w", sdkTool.Name, err)
+	}
+	outputSchema, err := toolSchemaJSON(sdkTool.OutputSchema)
+	if err != nil {
+		return Tool{}, fmt.Errorf("testkit: encoding output schema of tool %s: %w", sdkTool.Name, err)
+	}
+	return Tool{
+		Name:         sdkTool.Name,
+		Title:        sdkTool.Title,
+		Description:  sdkTool.Description,
+		InputSchema:  inputSchema,
+		OutputSchema: outputSchema,
+	}, nil
+}
+
+func toolSchemaJSON(schema any) (json.RawMessage, error) {
+	if schema == nil {
+		return nil, nil
+	}
+	if raw, ok := schema.(json.RawMessage); ok {
+		if len(raw) == 0 {
+			return nil, nil
+		}
+		return append(json.RawMessage(nil), raw...), nil
+	}
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
 func schemaDeclaresBody(schema any) bool {
