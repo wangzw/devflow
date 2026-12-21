@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -22,17 +23,19 @@ import (
 	"github.com/wangzw/devflow/internal/stats"
 	"github.com/wangzw/devflow/internal/telemetry"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 // TestDefaultModulesOrder checks that the production module list follows the
-// business dependency order external, session, ledger, notify, reconcile,
-// telemetry, stats and dashboard, followed by webui.
+// business dependency order external, session, train, ledger, notify,
+// reconcile, telemetry, stats and dashboard, followed by webui.
 func TestDefaultModulesOrder(t *testing.T) {
 	clk := testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	modules := DefaultModules(Config{}, clk)
 	want := []string{
 		external.ModuleName,
 		session.ModuleName,
+		train.ModuleName,
 		ledger.ModuleName,
 		notify.ModuleName,
 		reconcile.ModuleName,
@@ -77,6 +80,7 @@ func TestDefaultModulesOptions(t *testing.T) {
 
 	var gotExternal external.Options
 	var gotSession session.Options
+	var gotTrain train.ModuleOptions
 	var gotTelemetry telemetry.Options
 	var gotLedger ledger.Options
 	var gotNotify notify.Options
@@ -95,6 +99,11 @@ func TestDefaultModulesOptions(t *testing.T) {
 			calls["session"]++
 			gotSession = o
 			return core.Module{Name: session.ModuleName}
+		},
+		train: func(o train.ModuleOptions) core.Module {
+			calls["train"]++
+			gotTrain = o
+			return core.Module{Name: train.ModuleName}
 		},
 		telemetry: func(o telemetry.Options) core.Module {
 			calls["telemetry"]++
@@ -141,6 +150,7 @@ func TestDefaultModulesOptions(t *testing.T) {
 	wantNames := []string{
 		external.ModuleName,
 		session.ModuleName,
+		train.ModuleName,
 		ledger.ModuleName,
 		notify.ModuleName,
 		reconcile.ModuleName,
@@ -176,6 +186,30 @@ func TestDefaultModulesOptions(t *testing.T) {
 
 	if gotSession.Clock != clock.Clock(clk) {
 		t.Errorf("session.Clock is not the supplied clock")
+	}
+	if gotTrain.Clock != clock.Clock(clk) {
+		t.Errorf("train.Clock is not the supplied clock")
+	}
+	if gotTrain.GitHubAPI != wantGitHubAPI {
+		t.Errorf("train.GitHubAPI = %q, want %q", gotTrain.GitHubAPI, wantGitHubAPI)
+	}
+	if gotTrain.ProjectSyncInterval != 0 {
+		t.Errorf("train.ProjectSyncInterval = %s, want 0 for the default", gotTrain.ProjectSyncInterval)
+	}
+	if gotTrain.ConfigFor == nil {
+		t.Fatal("train.ConfigFor = nil, want the effective config method")
+	}
+	project := external.Project{ID: 7, Name: "owner/repo", Target: "main"}
+	gotTrainConfig, err := gotTrain.ConfigFor(project)
+	if err != nil {
+		t.Fatalf("train.ConfigFor: %v", err)
+	}
+	wantTrainConfig, err := c.EffectiveTrainConfig(project)
+	if err != nil {
+		t.Fatalf("EffectiveTrainConfig: %v", err)
+	}
+	if !reflect.DeepEqual(gotTrainConfig, wantTrainConfig) {
+		t.Errorf("train.ConfigFor = %+v, want %+v", gotTrainConfig, wantTrainConfig)
 	}
 	if gotTelemetry.Clock != clock.Clock(clk) {
 		t.Errorf("telemetry.Clock is not the supplied clock")
@@ -230,6 +264,7 @@ func businessLifecycleEvents(events []string, stage string) []string {
 	business := []string{
 		external.ModuleName,
 		session.ModuleName,
+		train.ModuleName,
 		ledger.ModuleName,
 		notify.ModuleName,
 		reconcile.ModuleName,
@@ -304,6 +339,7 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 		"start " + telemetry.ModuleName,
 		"start " + dashboard.ModuleName,
 		"start " + stats.ModuleName,
+		"start " + train.ModuleName,
 	}
 	if got := businessLifecycleEvents(recorder.snapshot(), "start"); !slices.Equal(got, wantStart) {
 		t.Fatalf("module start order = %v, want %v", got, wantStart)
@@ -315,6 +351,7 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 		t.Fatalf("Stop: %v", err)
 	}
 	wantStop := []string{
+		"stop " + train.ModuleName,
 		"stop " + stats.ModuleName,
 		"stop " + dashboard.ModuleName,
 		"stop " + telemetry.ModuleName,

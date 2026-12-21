@@ -172,12 +172,12 @@ func TestMigrateFreshDataDir(t *testing.T) {
 	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations"); got != len(declared) {
 		t.Errorf("db_migrations rows = %d, want %d", got, len(declared))
 	}
-	for _, module := range []string{"external", "session", "ledger", "notify", "reconcile", "telemetry"} {
+	for _, module := range []string{"external", "session", "train", "ledger", "notify", "reconcile", "telemetry"} {
 		if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations WHERE module = ?", module); got == 0 {
 			t.Errorf("db_migrations has no records for module %q", module)
 		}
 	}
-	for _, table := range []string{"projects", "sessions", "items", "notifications", "anomalies", "telemetry_runs"} {
+	for _, table := range []string{"projects", "sessions", "items", "notifications", "anomalies", "telemetry_runs", "train_targets"} {
 		if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table); got != 1 {
 			t.Errorf("table %q count = %d, want 1", table, got)
 		}
@@ -679,7 +679,7 @@ func TestMigrateDeclaredModulesMatchStart(t *testing.T) {
 		}
 	}
 	sort.Strings(names)
-	want := []string{"external", "ledger", "notify", "reconcile", "session", "telemetry"}
+	want := []string{"external", "ledger", "notify", "reconcile", "session", "telemetry", "train"}
 	if !slices.Equal(names, want) {
 		t.Errorf("migration-declaring modules = %v, want %v", names, want)
 	}

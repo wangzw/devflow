@@ -101,6 +101,24 @@ func TestActionsRunsSameCreatedAtOrderedByIDDescending(t *testing.T) {
 	}
 }
 
+// TestActionsRunsFilterByStatus checks that the status query selects only
+// runs with that status.
+func TestActionsRunsFilterByStatus(t *testing.T) {
+	t.Parallel()
+
+	s := New(t, nil)
+	s.SetRepo("acme/repo", Repo{ID: 1})
+	base := time.Date(2026, 9, 13, 14, 15, 16, 0, time.UTC)
+	s.SetRun("acme/repo", WorkflowRun{ID: 1, Name: "CI", Status: "queued", CreatedAt: base, UpdatedAt: base})
+	s.SetRun("acme/repo", WorkflowRun{ID: 2, Name: "CI", Status: "in_progress", CreatedAt: base.Add(time.Minute), UpdatedAt: base.Add(time.Minute)})
+	s.SetRun("acme/repo", WorkflowRun{ID: 3, Name: "CI", Status: "completed", CreatedAt: base.Add(2 * time.Minute), UpdatedAt: base.Add(2 * time.Minute)})
+
+	payload, _ := fetchActionsRuns(t, s.URL()+"/repos/acme/repo/actions/runs?status=queued")
+	if payload.TotalCount != 1 || !slices.Equal(actionsRunIDs(payload), []int64{1}) {
+		t.Errorf("queued runs = total %d ids %v, want total 1 ids [1]", payload.TotalCount, actionsRunIDs(payload))
+	}
+}
+
 // TestActionsTimesTruncatedToSeconds checks that run and job timestamps drop
 // sub-second precision, unset start times use the run creation time and
 // nullable fields stay null.
@@ -707,6 +725,7 @@ func TestActionsUnsupportedQuery(t *testing.T) {
 		{"unknown runs parameter", "/repos/acme/repo/actions/runs?state=open", "state"},
 		{"empty branch", "/repos/acme/repo/actions/runs?branch=", "branch"},
 		{"empty event", "/repos/acme/repo/actions/runs?event=", "event"},
+		{"empty status", "/repos/acme/repo/actions/runs?status=", "status"},
 		{"repeated branch", "/repos/acme/repo/actions/runs?branch=main&branch=develop", "branch"},
 		{"unsupported jobs filter", "/repos/acme/repo/actions/runs/10/jobs?filter=all", "all"},
 		{"empty jobs filter", "/repos/acme/repo/actions/runs/10/jobs?filter=", "filter"},
