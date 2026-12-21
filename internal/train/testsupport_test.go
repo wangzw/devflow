@@ -3,14 +3,12 @@ package train
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
 	"github.com/vislake/speed/pkg/config"
 	"github.com/vislake/speed/pkg/core"
@@ -18,6 +16,7 @@ import (
 	"github.com/vislake/speed/pkg/db/sqlite"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 const trainMigrationModuleName = "train"
@@ -99,22 +98,7 @@ func openTrainMigrationsAt(t *testing.T, path string, mod core.Module) (*gorm.DB
 
 func newStoreTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := filepath.Join(t.TempDir(), "train.db")
-	openTrainMigrationsAt(t, dsn, trainMigrationsModule())
-	opened, err := gorm.Open(sqlite.Dialector(dbtx.DSN(dsn)), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatalf("opening the test SQLite database: %v", err)
-	}
-	pool, err := opened.DB()
-	if err != nil {
-		t.Fatalf("reaching the test connection pool: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := pool.Close(); err != nil {
-			t.Errorf("closing the test connection pool: %v", err)
-		}
-	})
-	return opened
+	return dbtest.Open(t, trainMigrationsModule())
 }
 
 func newWALStoreTestDB(t *testing.T) *gorm.DB {
