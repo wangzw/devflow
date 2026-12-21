@@ -2370,3 +2370,546 @@ func collectTestCompareLabels(a, b map[string]string) int {
 		return 0
 	}
 }
+
+// TestMetricsCollectReportGaugesAndGate checks report gauge values, the
+// hasLanded gate, ratio/median clamping, sorted voided reasons, project and
+// target labels, absence of observe counters and the disabled metrics gate.
+func TestMetricsCollectReportGaugesAndGate(t *testing.T) {
+	const project = "acme/app"
+	const target = "main"
+	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+
+	collectReport := func(t *testing.T, report train.ReportResponse) []MetricSample {
+		t.Helper()
+		trainReader := &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return train.ConfigResponse{Targets: []train.TargetConfig{{Name: target}}}, nil
+			},
+			statusFn: func(_ context.Context, _, gotTarget string) (train.StatusResponse, error) {
+				return train.StatusResponse{Target: gotTarget, ObservedAt: now}, nil
+			},
+			reportFn: func(context.Context, string, train.ReportRequest) (train.ReportResponse, error) {
+				return report, nil
+			},
+		}
+		svc := collectTestNewService(collectTestDefaultConfig(), trainReader, nil, nil, nil, now)
+		result := svc.collect(context.Background(), project, target)
+		if result.immediateError != nil || result.targetCount != 1 || result.succeeded != 1 || result.allFailed {
+			t.Fatalf("collect result = %+v, want one successful target", result)
+		}
+		collectTestRequireValidSamples(t, result.samples)
+		for _, sample := range result.samples {
+			if sample.Labels["target"] != target {
+				t.Errorf("sample %s target = %q, want %s", sample.Name, sample.Labels["target"], target)
+			}
+			if sample.Type == metrics.MetricTypeCounter || strings.HasPrefix(sample.Name, "devflow_observe_") {
+				t.Errorf("unexpected counter sample: %+v", sample)
+			}
+		}
+		return result.samples
+	}
+
+	t.Run("full_report_gauges", func(t *testing.T) {
+		samples := collectReport(t, train.ReportResponse{
+			Target: target,
+			Landed: []train.ReportLanded{{SegmentID: 1}, {SegmentID: 2}},
+			Voided: []train.ReportVoided{
+				{SegmentID: 3, Reason: "timeout"},
+				{SegmentID: 4, Reason: "cancelled"},
+				{SegmentID: 5, Reason: "cancelled"},
+			},
+			Checks: train.ReportChecks{Runs: 8, Passed: 6, Failed: 1},
+			Rates: train.ReportRates{
+				FirstPass:               collectTestFloatPtr(0.75),
+				FirstPassNumerator:      3,
+				FirstPassDenominator:    4,
+				MedianTimeToLandSeconds: 900,
+			},
+			Retries:       2,
+			UrgentInserts: 1,
+		})
+		collectTestRequireScalar(t, samples, metricsNameFirstPassRatio, collectTestLabels(project, target), 0.75)
+		collectTestRequireScalar(t, samples, metricsNameTimeToLandSeconds, collectTestLabels(project, target), 900)
+		collectTestRequireScalar(t, samples, metricsNameLanded30d, collectTestLabels(project, target), 2)
+		collectTestRequireScalar(t, samples, metricsNameVoided30d,
+			collectTestLabels(project, target, "reason", "cancelled"), 2)
+		collectTestRequireScalar(t, samples, metricsNameVoided30d,
+			collectTestLabels(project, target, "reason", "timeout"), 1)
+		collectTestRequireNoSample(t, samples, metricsNameVoided30d,
+			collectTestLabels(project, target, "reason", "superseded"))
+		for resultValue, want := range map[string]float64{"passed": 6, "failed": 1, "other": 1} {
+			collectTestRequireScalar(t, samples, metricsNameCheckRuns30d,
+				collectTestLabels(project, target, "result", resultValue), want)
+		}
+		collectTestRequireScalar(t, samples, metricsNameRetries30d, collectTestLabels(project, target), 2)
+		collectTestRequireScalar(t, samples, metricsNameUrgentInserts30d, collectTestLabels(project, target), 1)
+
+		var voidedReasons []string
+		for _, sample := range samples {
+			if sample.Name == metricsNameVoided30d {
+				voidedReasons = append(voidedReasons, sample.Labels["reason"])
+			}
+		}
+		if !slices.Equal(voidedReasons, []string{"cancelled", "timeout"}) {
+			t.Errorf("voided sample order = %v, want [cancelled timeout]", voidedReasons)
+		}
+	})
+
+	t.Run("has_landed_gate", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			landed     []train.ReportLanded
+			rates      train.ReportRates
+			wantGauges bool
+			wantRatio  float64
+			wantMedian float64
+		}{
+			{name: "all_zero", rates: train.ReportRates{}, wantGauges: false},
+			{name: "landed_list", landed: []train.ReportLanded{{SegmentID: 1}}, wantGauges: true},
+			{name: "denominator", rates: train.ReportRates{FirstPassDenominator: 1}, wantGauges: true},
+			{name: "first_pass_nonzero", rates: train.ReportRates{FirstPass: collectTestFloatPtr(0.5)}, wantGauges: true, wantRatio: 0.5},
+			{name: "median_nonzero", rates: train.ReportRates{MedianTimeToLandSeconds: 12}, wantGauges: true, wantMedian: 12},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				samples := collectReport(t, train.ReportResponse{
+					Target: target,
+					Landed: tc.landed,
+					Rates:  tc.rates,
+				})
+				if !tc.wantGauges {
+					collectTestRequireNoMetric(t, samples, metricsNameFirstPassRatio)
+					collectTestRequireNoMetric(t, samples, metricsNameTimeToLandSeconds)
+					return
+				}
+				collectTestRequireScalar(t, samples, metricsNameFirstPassRatio,
+					collectTestLabels(project, target), tc.wantRatio)
+				collectTestRequireScalar(t, samples, metricsNameTimeToLandSeconds,
+					collectTestLabels(project, target), tc.wantMedian)
+			})
+		}
+	})
+
+	t.Run("normalization", func(t *testing.T) {
+		samples := collectReport(t, train.ReportResponse{
+			Target: target,
+			Landed: []train.ReportLanded{{SegmentID: 1}},
+			Checks: train.ReportChecks{Runs: 2, Passed: -3, Failed: 4},
+			Rates: train.ReportRates{
+				FirstPass:               collectTestFloatPtr(1.5),
+				FirstPassDenominator:    2,
+				MedianTimeToLandSeconds: -10,
+			},
+			Retries:       -1,
+			UrgentInserts: -2,
+		})
+		collectTestRequireScalar(t, samples, metricsNameFirstPassRatio, collectTestLabels(project, target), 1)
+		collectTestRequireScalar(t, samples, metricsNameTimeToLandSeconds, collectTestLabels(project, target), 0)
+		collectTestRequireScalar(t, samples, metricsNameCheckRuns30d,
+			collectTestLabels(project, target, "result", "passed"), 0)
+		collectTestRequireScalar(t, samples, metricsNameCheckRuns30d,
+			collectTestLabels(project, target, "result", "failed"), 4)
+		collectTestRequireScalar(t, samples, metricsNameCheckRuns30d,
+			collectTestLabels(project, target, "result", "other"), 0)
+		collectTestRequireScalar(t, samples, metricsNameRetries30d, collectTestLabels(project, target), 0)
+		collectTestRequireScalar(t, samples, metricsNameUrgentInserts30d, collectTestLabels(project, target), 0)
+
+		lower := metricsReportGaugeSamples(project, target, train.ReportResponse{
+			Target: target,
+			Landed: []train.ReportLanded{{SegmentID: 1}},
+			Rates: train.ReportRates{
+				FirstPass:            collectTestFloatPtr(-0.5),
+				FirstPassDenominator: 1,
+			},
+		})
+		collectTestRequireScalar(t, lower, metricsNameFirstPassRatio, collectTestLabels(project, target), 0)
+		nonNumeric := metricsReportGaugeSamples(project, target, train.ReportResponse{
+			Target: target,
+			Landed: []train.ReportLanded{{SegmentID: 1}},
+			Rates: train.ReportRates{
+				FirstPass:            collectTestFloatPtr(math.NaN()),
+				FirstPassDenominator: 1,
+			},
+		})
+		collectTestRequireScalar(t, nonNumeric, metricsNameFirstPassRatio, collectTestLabels(project, target), 0)
+	})
+
+	t.Run("metrics_gate", func(t *testing.T) {
+		enabledWithoutMetrics := collectTestDefaultConfig()
+		enabledWithoutMetrics.Metrics = false
+		cases := []struct {
+			name string
+			cfg  config
+		}{
+			{name: "default_disabled", cfg: defaultConfig()},
+			{name: "enabled_without_metrics", cfg: enabledWithoutMetrics},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				trainReader := &collectTestTrainReader{}
+				svc := collectTestNewService(tc.cfg, trainReader, nil, nil, nil, now)
+				recorder := metricsEndpointTestRequest(t, svc, nil, "")
+				metricsEndpointTestAssertProblem(t, recorder, apperr.NotFound, http.StatusNotFound)
+				if len(trainReader.configSnapshot()) != 0 || len(trainReader.statusSnapshot()) != 0 ||
+					len(trainReader.reportSnapshot()) != 0 {
+					t.Errorf("disabled metrics endpoint called train reader")
+				}
+			})
+		}
+	})
+}
+
+// TestMetricsCollectReportHistogramsValidated checks every report histogram
+// name and label rule, catalog bounds/count/sum validation, skipped invalid
+// entries with sanitized logs and preservation of valid entries in the batch.
+func TestMetricsCollectReportHistogramsValidated(t *testing.T) {
+	const project = "acme/app"
+	const target = "main"
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+
+	newService := func(logger *slog.Logger, histograms ...train.ReportHistogram) *metricsService {
+		trainReader := &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return train.ConfigResponse{Targets: []train.TargetConfig{{Name: target}}}, nil
+			},
+			statusFn: func(_ context.Context, _, gotTarget string) (train.StatusResponse, error) {
+				return train.StatusResponse{Target: gotTarget, ObservedAt: now}, nil
+			},
+			reportFn: func(context.Context, string, train.ReportRequest) (train.ReportResponse, error) {
+				return train.ReportResponse{
+					Target:      target,
+					Performance: train.ReportPerformance{Histograms: histograms},
+				}, nil
+			},
+		}
+		return collectTestNewService(collectTestDefaultConfig(), trainReader, nil, nil, logger, now)
+	}
+	newValid := func(name string, labels map[string]string) train.ReportHistogram {
+		return collectTestReportHistogram(t, name, labels,
+			collectTestFlatCounts(t, name, 1), 1)
+	}
+
+	t.Run("valid_all_report_histograms", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			labels map[string]string
+			sum    float64
+		}{
+			{name: "devflow_check_run_duration_seconds", labels: map[string]string{"result": "passed"}, sum: 12},
+			{name: "devflow_check_duration_seconds", labels: map[string]string{"result": "failed"}, sum: 13},
+			{name: "devflow_check_wait_seconds", labels: map[string]string{"kind": "urgent"}, sum: 14},
+			{name: "devflow_land_wait_seconds", labels: map[string]string{}, sum: 15},
+			{name: "devflow_failure_wait_seconds", labels: map[string]string{"action": "retry"}, sum: 16},
+			{
+				name:   "devflow_segment_duration_seconds",
+				labels: map[string]string{"kind": "segment", "outcome": "landed"},
+				sum:    17,
+			},
+			{name: "devflow_breakage_duration_seconds", labels: map[string]string{}, sum: 18},
+		}
+		histograms := make([]train.ReportHistogram, 0, len(cases))
+		for _, tc := range cases {
+			counts := collectTestFlatCounts(t, tc.name, 2)
+			histograms = append(histograms, collectTestReportHistogram(t, tc.name, tc.labels, counts, tc.sum))
+		}
+		originalLabels := maps.Clone(histograms[0].Labels)
+		logger, buf := collectTestNewLogCapture()
+		svc := newService(logger, histograms...)
+		result := svc.collect(context.Background(), project, target)
+		if result.immediateError != nil || result.targetCount != 1 || result.succeeded != 1 || result.allFailed {
+			t.Fatalf("collect result = %+v, want one successful target", result)
+		}
+		if records := collectTestLogRecords(t, buf); len(records) != 0 {
+			t.Errorf("logs = %v, want none", records)
+		}
+		collectTestRequireValidSamples(t, result.samples)
+		if !maps.Equal(histograms[0].Labels, originalLabels) || len(histograms[0].Labels) != 1 {
+			t.Errorf("input report histogram labels mutated: %v", histograms[0].Labels)
+		}
+		for _, tc := range cases {
+			labels := collectTestLabels(project, target)
+			for key, value := range tc.labels {
+				labels[key] = value
+			}
+			sample := collectTestRequireHistogram(t, result.samples, tc.name, labels)
+			def, _ := metrics.LookupMetric(tc.name)
+			if !slices.Equal(sample.Histogram.Bounds, def.Bounds) {
+				t.Errorf("%s bounds = %v, want %v", tc.name, sample.Histogram.Bounds, def.Bounds)
+			}
+			if !slices.Equal(sample.Histogram.Counts, collectTestFlatCounts(t, tc.name, 2)) {
+				t.Errorf("%s counts = %v, want flat 2", tc.name, sample.Histogram.Counts)
+			}
+			if sample.Histogram.Sum != tc.sum || sample.Histogram.Count != 2 {
+				t.Errorf("%s sum=%v count=%d, want %v and 2", tc.name, sample.Histogram.Sum, sample.Histogram.Count, tc.sum)
+			}
+		}
+		for _, sample := range result.samples {
+			if sample.Type == metrics.MetricTypeCounter || strings.HasPrefix(sample.Name, "devflow_observe_") {
+				t.Errorf("unexpected counter sample: %+v", sample)
+			}
+		}
+	})
+
+	invalidCases := []struct {
+		name      string
+		build     func() train.ReportHistogram
+		causePart string
+		secrets   []string
+	}{
+		{
+			name: "unknown metric",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.Name = "devflow_unknown_histogram"
+				return h
+			},
+			causePart: "not a report histogram metric",
+		},
+		{
+			name: "unknown metric with bearer secret",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.Name = "unknown-Bearer abc.def"
+				return h
+			},
+			causePart: "not a report histogram metric",
+			secrets:   []string{"abc.def"},
+		},
+		{
+			name: "gauge metric name",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.Name = metricsNameLanded30d
+				h.Labels = map[string]string{}
+				return h
+			},
+			causePart: "not a report histogram metric",
+		},
+		{
+			name: "counter metric name",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.Name = "devflow_observe_requests_total"
+				h.Labels = map[string]string{}
+				return h
+			},
+			causePart: "not a report histogram metric",
+		},
+		{
+			name: "process histogram name",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.Name = metricsNameOperationDuration
+				h.Labels = map[string]string{"operation": "observe.train", "status": "200"}
+				return h
+			},
+			causePart: "not a report histogram metric",
+		},
+		{
+			name: "missing label",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.Labels = map[string]string{}
+				return h
+			},
+			causePart: "labels do not match the catalog",
+		},
+		{
+			name: "extra label",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.Labels = map[string]string{"result": "passed", "extra": "x"}
+				return h
+			},
+			causePart: "labels do not match the catalog",
+		},
+		{
+			name: "target label supplied by report",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.Labels = map[string]string{"result": "passed", "target": target}
+				return h
+			},
+			causePart: "labels do not match the catalog",
+		},
+		{
+			name: "invalid result enum",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.Labels = map[string]string{"result": "weird"}
+				return h
+			},
+			causePart: "not in the catalog",
+		},
+		{
+			name: "invalid kind enum",
+			build: func() train.ReportHistogram {
+				return newValid("devflow_check_wait_seconds", map[string]string{"kind": "landed"})
+			},
+			causePart: "not in the catalog",
+		},
+		{
+			name: "invalid action enum",
+			build: func() train.ReportHistogram {
+				return newValid("devflow_failure_wait_seconds", map[string]string{"action": "pause"})
+			},
+			causePart: "not in the catalog",
+		},
+		{
+			name: "invalid outcome enum",
+			build: func() train.ReportHistogram {
+				return newValid("devflow_segment_duration_seconds",
+					map[string]string{"kind": "segment", "outcome": "passed"})
+			},
+			causePart: "not in the catalog",
+		},
+		{
+			name: "wrong bounds",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.Bounds[0] = 6
+				return h
+			},
+			causePart: "bounds do not match the catalog",
+		},
+		{
+			name: "extra bound",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.Bounds = append(h.Bounds, 9999)
+				return h
+			},
+			causePart: "bounds do not match the catalog",
+		},
+		{
+			name: "wrong counts length",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.Counts = []uint64{0, 1}
+				return h
+			},
+			causePart: "counts length does not match bounds",
+		},
+		{
+			name: "non cumulative counts",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.Counts = collectTestFlatCounts(t, h.Name, 3)
+				h.Counts[3] = 2
+				h.Count = int64(h.Counts[len(h.Counts)-1])
+				return h
+			},
+			causePart: "counts are not cumulative",
+		},
+		{
+			name: "count mismatch",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.Count = 7
+				return h
+			},
+			causePart: "count does not match the +Inf bucket",
+		},
+		{
+			name: "negative count",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.Count = -1
+				return h
+			},
+			causePart: "count does not match the +Inf bucket",
+		},
+		{
+			name: "negative sum",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.SumSeconds = -1
+				return h
+			},
+			causePart: "sum_seconds is invalid",
+		},
+		{
+			name: "nan sum",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.SumSeconds = math.NaN()
+				return h
+			},
+			causePart: "sum_seconds is invalid",
+		},
+		{
+			name: "positive inf sum",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.SumSeconds = math.Inf(1)
+				return h
+			},
+			causePart: "sum_seconds is invalid",
+		},
+		{
+			name: "negative inf sum",
+			build: func() train.ReportHistogram {
+				h := collectTestValidReportHistogram()
+				h.SumSeconds = math.Inf(-1)
+				return h
+			},
+			causePart: "sum_seconds is invalid",
+		},
+	}
+	for _, tc := range invalidCases {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			logger, buf := collectTestNewLogCapture()
+			svc := newService(logger, tc.build())
+			result := svc.collect(context.Background(), project, target)
+			if result.immediateError != nil || result.targetCount != 1 || result.succeeded != 1 || result.allFailed {
+				t.Fatalf("collect result = %+v, want one successful target", result)
+			}
+			for _, sample := range result.samples {
+				if sample.Type == metrics.MetricTypeHistogram {
+					t.Errorf("invalid histogram emitted sample %+v", sample)
+				}
+			}
+			records := collectTestLogRecords(t, buf)
+			if len(records) != 1 || collectTestLogString(t, records[0], "msg") != metricsCollectFailedLogMessage {
+				t.Fatalf("logs = %v, want one %s record", records, metricsCollectFailedLogMessage)
+			}
+			if collectTestLogString(t, records[0], "project") != project ||
+				collectTestLogString(t, records[0], "target") != target {
+				t.Errorf("log fields = %v, want project %s and target %s", records[0], project, target)
+			}
+			cause := collectTestLogString(t, records[0], "cause")
+			if !strings.Contains(cause, "histogram[0]") || !strings.Contains(cause, tc.causePart) {
+				t.Errorf("log cause = %q, want histogram[0] and %q", cause, tc.causePart)
+			}
+			collectTestRequireNoSecrets(t, cause, tc.secrets...)
+		})
+	}
+
+	t.Run("mixed_valid_and_invalid_entries", func(t *testing.T) {
+		validFirst := collectTestValidReportHistogram()
+		validLast := newValid("devflow_land_wait_seconds", map[string]string{})
+		invalidName := collectTestValidReportHistogram()
+		invalidName.Name = "devflow_unknown_histogram"
+		invalidLabel := newValid("devflow_check_wait_seconds", map[string]string{"kind": "bad"})
+		logger, buf := collectTestNewLogCapture()
+		svc := newService(logger, validFirst, invalidName, invalidLabel, validLast)
+		result := svc.collect(context.Background(), project, target)
+		if result.immediateError != nil || result.succeeded != 1 || result.allFailed {
+			t.Fatalf("collect result = %+v, want success with invalid histograms skipped", result)
+		}
+		collectTestRequireHistogram(t, result.samples, "devflow_check_run_duration_seconds",
+			collectTestLabels(project, target, "result", "passed"))
+		collectTestRequireHistogram(t, result.samples, "devflow_land_wait_seconds",
+			collectTestLabels(project, target))
+		records := collectTestLogRecords(t, buf)
+		if len(records) != 1 || collectTestLogString(t, records[0], "msg") != metricsCollectFailedLogMessage {
+			t.Fatalf("logs = %v, want one %s record", records, metricsCollectFailedLogMessage)
+		}
+		cause := collectTestLogString(t, records[0], "cause")
+		for _, part := range []string{"histogram[1]", "histogram[2]", "not a report histogram metric", "not in the catalog"} {
+			if !strings.Contains(cause, part) {
+				t.Errorf("log cause = %q, want %q", cause, part)
+			}
+		}
+	})
+}

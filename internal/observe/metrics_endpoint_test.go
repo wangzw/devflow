@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -705,4 +706,199 @@ func TestObserveMetricsEndpointAcceptNegotiation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestObserveMetricsReportSamplesPrometheusAndFilters checks report gauges and
+// validated report histograms in Prometheus text with sorted labels, HELP/TYPE
+// lines, histogram buckets, project/target filtering, project isolation and no
+// observe counter samples.
+func TestObserveMetricsReportSamplesPrometheusAndFilters(t *testing.T) {
+	const (
+		projectA   = "acme/app"
+		projectB   = "beta/repo"
+		targetMain = "main"
+		targetSide = "side"
+	)
+	observedAt := time.Date(2026, 12, 15, 11, 0, 0, 0, time.UTC)
+	countsA := []uint64{0, 1, 2, 3, 3, 4, 4, 4, 4, 4, 4, 4}
+	countsB := []uint64{0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1}
+
+	trainReader := &collectTestTrainReader{
+		configFn: func(_ context.Context, project string) (train.ConfigResponse, error) {
+			if project != projectA && project != projectB {
+				return train.ConfigResponse{}, apperr.New(apperr.UnknownProject, "project %s not registered", project)
+			}
+			return train.ConfigResponse{
+				AllowedTargets: []string{"*"},
+				Targets: []train.TargetConfig{
+					{Name: targetMain, Source: "configured"},
+					{Name: targetSide, Source: "configured"},
+				},
+			}, nil
+		},
+		statusFn: func(_ context.Context, _, target string) (train.StatusResponse, error) {
+			return train.StatusResponse{Target: target, ObservedAt: observedAt}, nil
+		},
+		reportFn: func(_ context.Context, project string, in train.ReportRequest) (train.ReportResponse, error) {
+			validHistogram := collectTestReportHistogram(t, "devflow_check_run_duration_seconds",
+				map[string]string{"result": "passed"}, countsA, 42.5)
+			switch {
+			case project == projectA && in.Target == targetMain:
+				invalidHistogram := collectTestReportHistogram(t, "devflow_check_run_duration_seconds",
+					map[string]string{"result": "passed"}, countsA, 42.5)
+				invalidHistogram.Name = "devflow_unknown_histogram"
+				return train.ReportResponse{
+					Target: in.Target,
+					Landed: []train.ReportLanded{{SegmentID: 1}, {SegmentID: 2}},
+					Voided: []train.ReportVoided{{SegmentID: 3, Reason: "cancelled"}},
+					Checks: train.ReportChecks{Runs: 4, Passed: 3, Failed: 1},
+					Rates: train.ReportRates{
+						FirstPass:               collectTestFloatPtr(0.5),
+						FirstPassDenominator:    2,
+						MedianTimeToLandSeconds: 120,
+					},
+					Retries:       1,
+					UrgentInserts: 2,
+					Performance: train.ReportPerformance{Histograms: []train.ReportHistogram{
+						validHistogram, invalidHistogram,
+					}},
+				}, nil
+			case project == projectA && in.Target == targetSide:
+				return train.ReportResponse{
+					Target: in.Target,
+					Landed: []train.ReportLanded{{SegmentID: 4}},
+					Rates: train.ReportRates{
+						FirstPass:               collectTestFloatPtr(1),
+						FirstPassDenominator:    1,
+						MedianTimeToLandSeconds: 30,
+					},
+				}, nil
+			default:
+				betaHistogram := validHistogram
+				betaHistogram.Counts = slices.Clone(countsB)
+				betaHistogram.Count = int64(countsB[len(countsB)-1])
+				betaHistogram.SumSeconds = 7.5
+				return train.ReportResponse{
+					Target: in.Target,
+					Landed: []train.ReportLanded{{SegmentID: 5}},
+					Checks: train.ReportChecks{Runs: 1, Passed: 1},
+					Rates: train.ReportRates{
+						FirstPass:               collectTestFloatPtr(1),
+						FirstPassDenominator:    1,
+						MedianTimeToLandSeconds: 60,
+					},
+					Performance: train.ReportPerformance{Histograms: []train.ReportHistogram{
+						betaHistogram,
+					}},
+				}, nil
+			}
+		},
+	}
+	projects := &collectTestProjectLister{projects: []external.Project{
+		{ID: 1, Name: projectB},
+		{ID: 2, Name: projectA},
+	}}
+	svc := metricsEndpointTestNewService(t, projects, trainReader, nil, observedAt)
+	histDef, _ := metrics.LookupMetric("devflow_check_run_duration_seconds")
+
+	t.Run("all_projects_prometheus_text", func(t *testing.T) {
+		recorder := metricsEndpointTestRequest(t, svc, nil, "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		metricsEndpointTestAssertSuccessHeaders(t, recorder)
+		body := recorder.Body.String()
+		for _, want := range []string{
+			"# HELP devflow_first_pass_ratio First-pass success ratio over the 30-day window.",
+			"# TYPE devflow_first_pass_ratio gauge",
+			`devflow_first_pass_ratio{project="acme/app",target="main"} 0.5`,
+			`devflow_time_to_land_seconds{project="acme/app",target="main"} 120`,
+			`devflow_landed_30d{project="acme/app",target="main"} 2`,
+			`devflow_landed_30d{project="beta/repo",target="main"} 1`,
+			`devflow_voided_30d{project="acme/app",reason="cancelled",target="main"} 1`,
+			`devflow_check_runs_30d{project="acme/app",result="failed",target="main"} 1`,
+			`devflow_check_runs_30d{project="acme/app",result="other",target="main"} 0`,
+			`devflow_check_runs_30d{project="acme/app",result="passed",target="main"} 3`,
+			`devflow_check_runs_30d{project="beta/repo",result="passed",target="main"} 1`,
+			`devflow_retries_30d{project="acme/app",target="main"} 1`,
+			`devflow_urgent_inserts_30d{project="acme/app",target="main"} 2`,
+			"# HELP devflow_check_run_duration_seconds " + histDef.Help,
+			"# TYPE devflow_check_run_duration_seconds histogram",
+			`devflow_check_run_duration_seconds_bucket{project="acme/app",result="passed",target="main",le="5"} 0`,
+			`devflow_check_run_duration_seconds_bucket{project="acme/app",result="passed",target="main",le="15"} 1`,
+			`devflow_check_run_duration_seconds_bucket{project="acme/app",result="passed",target="main",le="60"} 3`,
+			`devflow_check_run_duration_seconds_bucket{project="acme/app",result="passed",target="main",le="+Inf"} 4`,
+			`devflow_check_run_duration_seconds_sum{project="acme/app",result="passed",target="main"} 42.5`,
+			`devflow_check_run_duration_seconds_count{project="acme/app",result="passed",target="main"} 4`,
+			`devflow_check_run_duration_seconds_bucket{project="beta/repo",result="passed",target="main",le="+Inf"} 1`,
+			`devflow_check_run_duration_seconds_sum{project="beta/repo",result="passed",target="main"} 7.5`,
+			`devflow_check_run_duration_seconds_count{project="beta/repo",result="passed",target="main"} 1`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("body missing %q\n%s", want, body)
+			}
+		}
+		for _, forbidden := range []string{"devflow_unknown_histogram", "devflow_observe_", "merge_train"} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("body contains %q:\n%s", forbidden, body)
+			}
+		}
+		if strings.Index(body, `project="acme/app"`) > strings.Index(body, `project="beta/repo"`) {
+			t.Errorf("projects are not ordered by name:\n%s", body)
+		}
+	})
+
+	t.Run("project_filter", func(t *testing.T) {
+		before := len(trainReader.configSnapshot())
+		recorder := metricsEndpointTestRequest(t, svc, url.Values{"project": {projectA}}, "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		for _, want := range []string{
+			`devflow_landed_30d{project="acme/app",target="main"} 2`,
+			`devflow_landed_30d{project="acme/app",target="side"} 1`,
+			`devflow_check_run_duration_seconds_count{project="acme/app",result="passed",target="main"} 4`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("body missing %q\n%s", want, body)
+			}
+		}
+		if strings.Contains(body, projectB) {
+			t.Errorf("body leaked %s:\n%s", projectB, body)
+		}
+		calls := trainReader.configSnapshot()[before:]
+		if len(calls) != 1 || calls[0].project != projectA {
+			t.Errorf("Config calls = %+v, want only %s", calls, projectA)
+		}
+	})
+
+	t.Run("target_filter", func(t *testing.T) {
+		before := len(trainReader.reportSnapshot())
+		query := url.Values{"project": {projectA}, "target": {targetSide}}
+		recorder := metricsEndpointTestRequest(t, svc, query, "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		for _, want := range []string{
+			`devflow_first_pass_ratio{project="acme/app",target="side"} 1`,
+			`devflow_time_to_land_seconds{project="acme/app",target="side"} 30`,
+			`devflow_landed_30d{project="acme/app",target="side"} 1`,
+			`devflow_check_runs_30d{project="acme/app",result="passed",target="side"} 0`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("body missing %q\n%s", want, body)
+			}
+		}
+		for _, forbidden := range []string{`target="main"`, projectB, "devflow_check_run_duration_seconds"} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("body contains %q:\n%s", forbidden, body)
+			}
+		}
+		calls := trainReader.reportSnapshot()[before:]
+		if len(calls) != 1 || calls[0].project != projectA || calls[0].request.Target != targetSide {
+			t.Errorf("Report calls = %+v, want one for %s/%s", calls, projectA, targetSide)
+		}
+	})
 }

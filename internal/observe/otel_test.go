@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -585,6 +586,218 @@ func TestObserveOTelUnregisterOnStopAndNoRegisterWhenDisabled(t *testing.T) {
 		}
 		if err := failingOtel.unregisterOTel(); err != nil {
 			t.Errorf("second unregisterOTel() = %v, want nil", err)
+		}
+	})
+}
+
+// TestObserveOTelReportGaugesProjectAndTarget checks that the OTel callback
+// observes report gauges with project and target attributes under the devflow
+// scope, skips report histograms and observe counter samples, keeps sorted
+// attributes, and stays disabled when metrics are off.
+func TestObserveOTelReportGaugesProjectAndTarget(t *testing.T) {
+	const (
+		projectA   = "acme/app"
+		projectB   = "beta/repo"
+		targetMain = "main"
+		targetSide = "side"
+	)
+	observedAt := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	reportHistogram := collectTestValidReportHistogram()
+	trainReader := &collectTestTrainReader{
+		configFn: func(_ context.Context, project string) (train.ConfigResponse, error) {
+			targets := []train.TargetConfig{{Name: targetMain, Source: "configured"}}
+			if project == projectA {
+				targets = append(targets, train.TargetConfig{Name: targetSide, Source: "configured"})
+			}
+			return train.ConfigResponse{AllowedTargets: []string{"*"}, Targets: targets}, nil
+		},
+		statusFn: func(_ context.Context, _, target string) (train.StatusResponse, error) {
+			return train.StatusResponse{Target: target, ObservedAt: observedAt}, nil
+		},
+		reportFn: func(_ context.Context, project string, in train.ReportRequest) (train.ReportResponse, error) {
+			switch {
+			case project == projectA && in.Target == targetMain:
+				return train.ReportResponse{
+					Target:        in.Target,
+					Landed:        []train.ReportLanded{{SegmentID: 1}, {SegmentID: 2}},
+					Voided:        []train.ReportVoided{{SegmentID: 3, Reason: "superseded"}},
+					Checks:        train.ReportChecks{Runs: 3, Passed: 2, Failed: 1},
+					Rates:         train.ReportRates{FirstPass: collectTestFloatPtr(0.5), FirstPassDenominator: 2, MedianTimeToLandSeconds: 45},
+					Retries:       2,
+					UrgentInserts: 1,
+					Performance:   train.ReportPerformance{Histograms: []train.ReportHistogram{reportHistogram}},
+				}, nil
+			case project == projectA && in.Target == targetSide:
+				return train.ReportResponse{Target: in.Target}, nil
+			default:
+				return train.ReportResponse{
+					Target:      in.Target,
+					Landed:      []train.ReportLanded{{SegmentID: 4}},
+					Rates:       train.ReportRates{FirstPass: collectTestFloatPtr(1), FirstPassDenominator: 1, MedianTimeToLandSeconds: 15},
+					Performance: train.ReportPerformance{Histograms: []train.ReportHistogram{reportHistogram}},
+				}, nil
+			}
+		},
+	}
+	projects := &collectTestProjectLister{projects: []external.Project{
+		{ID: 1, Name: projectB},
+		{ID: 2, Name: projectA},
+	}}
+	svc := observeOTelTestNewService(collectTestDefaultConfig(), trainReader, projects, nil, observedAt)
+	provider := &observeOTelTestProvider{}
+	otel := newOTelMetrics(svc, provider)
+	if err := otel.registerOTel(); err != nil {
+		t.Fatalf("registerOTel() = %v, want nil", err)
+	}
+
+	var wantGaugeCount, wantCounterCount int
+	histogramNames := make(map[string]bool)
+	for _, def := range metrics.Catalog() {
+		switch def.Type {
+		case metrics.MetricTypeGauge:
+			wantGaugeCount++
+		case metrics.MetricTypeCounter:
+			wantCounterCount++
+		case metrics.MetricTypeHistogram:
+			histogramNames[def.Name] = true
+		}
+	}
+	provider.mu.Lock()
+	meterNames := slices.Clone(provider.meterNames)
+	createdGauges := slices.Clone(provider.createdGauges)
+	histogramCalls := provider.histogramCalls
+	registerCalls := provider.registerCalls
+	registeredInstrs := len(provider.registeredInstrs)
+	provider.mu.Unlock()
+	if !slices.Equal(meterNames, []string{metrics.MeterScopeName}) {
+		t.Errorf("meter names = %v, want [%s]", meterNames, metrics.MeterScopeName)
+	}
+	if histogramCalls != 0 {
+		t.Errorf("Float64Histogram calls = %d, want 0", histogramCalls)
+	}
+	if registerCalls != 1 || registeredInstrs != wantGaugeCount+wantCounterCount {
+		t.Errorf("register calls = %d, registered instruments = %d, want 1 and %d",
+			registerCalls, registeredInstrs, wantGaugeCount+wantCounterCount)
+	}
+	createdGaugeNames := make(map[string]bool, len(createdGauges))
+	for _, gauge := range createdGauges {
+		createdGaugeNames[gauge.name] = true
+	}
+	for _, name := range []string{
+		metricsNameFirstPassRatio, metricsNameTimeToLandSeconds, metricsNameLanded30d,
+		metricsNameVoided30d, metricsNameCheckRuns30d, metricsNameRetries30d, metricsNameUrgentInserts30d,
+	} {
+		if !createdGaugeNames[name] {
+			t.Errorf("missing report gauge instrument %s", name)
+		}
+	}
+
+	callback := observeOTelTestCallback(t, provider)
+	observer := &observeOTelTestObserver{}
+	if err := callback(context.Background(), observer); err != nil {
+		t.Fatalf("callback returned %v, want nil", err)
+	}
+	observations := observeOTelTestObservations(t, observer)
+
+	expected := svc.collect(context.Background(), "", "")
+	var wantSamples []MetricSample
+	for _, sample := range expected.samples {
+		if sample.Type == metrics.MetricTypeGauge || sample.Type == metrics.MetricTypeCounter {
+			wantSamples = append(wantSamples, sample)
+		}
+	}
+	if len(observations) != len(wantSamples) {
+		t.Fatalf("observations = %d, want %d gauge/counter samples", len(observations), len(wantSamples))
+	}
+	for _, observation := range observations {
+		if observation.kind != metrics.MetricTypeGauge {
+			t.Errorf("unexpected non-gauge observation: %+v", observation)
+		}
+		if histogramNames[observation.name] {
+			t.Errorf("callback observed histogram metric %s", observation.name)
+		}
+		if strings.HasPrefix(observation.name, "devflow_observe_") {
+			t.Errorf("callback observed phase-3 counter metric %s", observation.name)
+		}
+		if observation.labels["project"] == "" || observation.labels["target"] == "" {
+			t.Errorf("observation %s lacks project or target label: %v", observation.name, observation.labels)
+		}
+		if !slices.IsSorted(observation.labelKeys) {
+			t.Errorf("observation %s label keys = %v, want sorted", observation.name, observation.labelKeys)
+		}
+	}
+
+	findObservation := func(name string, labels map[string]string) []observeOTelTestObserved {
+		var matches []observeOTelTestObserved
+		for _, observation := range observations {
+			if observation.name == name && maps.Equal(observation.labels, labels) {
+				matches = append(matches, observation)
+			}
+		}
+		return matches
+	}
+	wantReport := []struct {
+		name   string
+		labels map[string]string
+		value  float64
+	}{
+		{metricsNameFirstPassRatio, collectTestLabels(projectA, targetMain), 0.5},
+		{metricsNameTimeToLandSeconds, collectTestLabels(projectA, targetMain), 45},
+		{metricsNameLanded30d, collectTestLabels(projectA, targetMain), 2},
+		{metricsNameVoided30d, collectTestLabels(projectA, targetMain, "reason", "superseded"), 1},
+		{metricsNameCheckRuns30d, collectTestLabels(projectA, targetMain, "result", "passed"), 2},
+		{metricsNameCheckRuns30d, collectTestLabels(projectA, targetMain, "result", "failed"), 1},
+		{metricsNameCheckRuns30d, collectTestLabels(projectA, targetMain, "result", "other"), 0},
+		{metricsNameRetries30d, collectTestLabels(projectA, targetMain), 2},
+		{metricsNameUrgentInserts30d, collectTestLabels(projectA, targetMain), 1},
+		{metricsNameLanded30d, collectTestLabels(projectA, targetSide), 0},
+		{metricsNameFirstPassRatio, collectTestLabels(projectB, targetMain), 1},
+		{metricsNameTimeToLandSeconds, collectTestLabels(projectB, targetMain), 15},
+	}
+	for _, want := range wantReport {
+		matches := findObservation(want.name, want.labels)
+		if len(matches) != 1 {
+			t.Errorf("observations for %s %v = %d, want 1", want.name, want.labels, len(matches))
+			continue
+		}
+		if matches[0].floatValue != want.value {
+			t.Errorf("%s %v = %v, want %v", want.name, want.labels, matches[0].floatValue, want.value)
+		}
+	}
+	for _, name := range []string{metricsNameFirstPassRatio, metricsNameTimeToLandSeconds} {
+		if matches := findObservation(name, collectTestLabels(projectA, targetSide)); len(matches) != 0 {
+			t.Errorf("hasLanded=false target observed %s: %+v", name, matches)
+		}
+	}
+
+	t.Run("metrics_disabled", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			mutate func(*config)
+		}{
+			{name: "metrics_false", mutate: func(cfg *config) { cfg.Metrics = false }},
+			{name: "enabled_false", mutate: func(cfg *config) { cfg.Enabled = false }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg := collectTestDefaultConfig()
+				tc.mutate(&cfg)
+				disabledSvc := observeOTelTestNewService(cfg, trainReader, projects, nil, observedAt)
+				disabledProvider := &observeOTelTestProvider{}
+				disabledOtel := newOTelMetrics(disabledSvc, disabledProvider)
+				if err := disabledOtel.registerOTel(); err != nil {
+					t.Fatalf("registerOTel() = %v, want nil", err)
+				}
+				disabledProvider.mu.Lock()
+				meterNames := slices.Clone(disabledProvider.meterNames)
+				registerCalls := disabledProvider.registerCalls
+				histogramCalls := disabledProvider.histogramCalls
+				disabledProvider.mu.Unlock()
+				if len(meterNames) != 0 || registerCalls != 0 || histogramCalls != 0 {
+					t.Errorf("disabled metrics registered OTel: meters=%v registerCalls=%d histogramCalls=%d",
+						meterNames, registerCalls, histogramCalls)
+				}
+			})
 		}
 	})
 }
