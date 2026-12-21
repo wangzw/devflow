@@ -125,6 +125,21 @@ func (f *factory) View(target string) Client {
 	}
 }
 
+// Pause reports whether the selected policy currently pauses requests and
+// until when.
+func (f *factory) Pause() (time.Time, bool) {
+	return f.admission.pause()
+}
+
+// Low reports whether remaining quota is below the policy threshold and until
+// when the quota resets. It does not change request scheduling.
+func (f *factory) Low() (time.Time, bool) {
+	if !f.policy.lowQuotaEnabled {
+		return time.Time{}, false
+	}
+	return f.admission.externalLow()
+}
+
 // Token returns the current GitHub token from the configured credential
 // source. Caller-ended contexts preserve context.Cause; real credential
 // failures and empty tokens are reported as *Error{Kind: Auth}.
@@ -199,6 +214,18 @@ func credentialError(ctx context.Context, err error) error {
 		return apiErr
 	}
 	return &Error{Kind: Auth, Message: "GitHub token unavailable"}
+}
+
+// Pause reports whether the selected policy currently pauses requests and
+// until when; see factory.Pause.
+func (v *clientView) Pause() (time.Time, bool) {
+	return v.factory.Pause()
+}
+
+// Low reports whether remaining quota is below the policy threshold and until
+// when the quota resets; see factory.Low.
+func (v *clientView) Low() (time.Time, bool) {
+	return v.factory.Low()
 }
 
 // Token returns the current GitHub token; see factory.Token.

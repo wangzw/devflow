@@ -229,3 +229,284 @@ func TestFactoryConcurrentViews(t *testing.T) {
 		t.Fatalf("requests = %d, want %d", requests.Load(), workers)
 	}
 }
+
+// TestFactoryExternalReadPauseAndLow checks ExternalRead reports global
+// rate-limit pauses until recovery, low quota below 20 percent until reset,
+// and quota exhaustion as both pause and low quota.
+func TestFactoryExternalReadPauseAndLow(t *testing.T) {
+	t.Run("pause until recovery", func(t *testing.T) {
+		var (
+			mode     atomic.Int32
+			requests atomic.Int32
+		)
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			if mode.Load() == 0 {
+				w.Header().Set("Retry-After", "120")
+				pipeTestWriteJSON(w, http.StatusTooManyRequests, `{"message":"secondary rate limit"}`)
+				return
+			}
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		}, func(cfg *Config) {
+			cfg.Policy = ExternalReadPolicy()
+		})
+		start := h.clock.Now()
+		wantUntil := start.Add(2 * time.Minute)
+		_, err := h.view.BranchHead(context.Background(), "main")
+		if kind, ok := KindOf(err); !ok || kind != RateLimited {
+			t.Fatalf("rate-limited BranchHead error = %v, want rate-limited", err)
+		}
+		if until, paused := h.factory.Pause(); !paused || !until.Equal(wantUntil) {
+			t.Fatalf("factory Pause() = (%v, %v), want (%v, true)", until, paused, wantUntil)
+		}
+		if until, paused := h.view.Pause(); !paused || !until.Equal(wantUntil) {
+			t.Fatalf("view Pause() = (%v, %v), want (%v, true)", until, paused, wantUntil)
+		}
+		_, err = h.factory.View("other").BranchHead(context.Background(), "main")
+		if kind, ok := KindOf(err); !ok || kind != RateLimited {
+			t.Fatalf("paused BranchHead error = %v, want rate-limited", err)
+		}
+		if requests.Load() != 1 {
+			t.Fatalf("requests while paused = %d, want 1", requests.Load())
+		}
+		h.clock.Advance(2*time.Minute - time.Second)
+		if _, paused := h.factory.Pause(); !paused {
+			t.Fatal("Pause() = false before recovery")
+		}
+		h.clock.Advance(time.Second)
+		if until, paused := h.factory.Pause(); paused || !until.IsZero() {
+			t.Fatalf("Pause() at recovery = (%v, %v), want (zero, false)", until, paused)
+		}
+		mode.Store(1)
+		sha, err := h.view.BranchHead(context.Background(), "main")
+		if err != nil || sha != "ok" {
+			t.Fatalf("BranchHead() after recovery = (%q, %v), want (ok, nil)", sha, err)
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("requests after recovery = %d, want 2", requests.Load())
+		}
+		if _, paused := h.factory.Pause(); paused {
+			t.Fatal("Pause() = true after recovery")
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+	})
+
+	t.Run("low quota until reset and exhaustion pauses", func(t *testing.T) {
+		var (
+			mu        sync.Mutex
+			limit     int64
+			remaining int64
+			reset     time.Time
+		)
+		setQuota := func(l, r int64, at time.Time) {
+			mu.Lock()
+			limit, remaining, reset = l, r, at
+			mu.Unlock()
+		}
+		var requests atomic.Int32
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			mu.Lock()
+			l, rem, at := limit, remaining, reset
+			mu.Unlock()
+			w.Header().Set("X-RateLimit-Limit", fmt.Sprintf("%d", l))
+			w.Header().Set("X-RateLimit-Remaining", fmt.Sprintf("%d", rem))
+			w.Header().Set("X-RateLimit-Reset", fmt.Sprintf("%d", at.Unix()))
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		}, func(cfg *Config) {
+			cfg.Policy = ExternalReadPolicy()
+		})
+		start := h.clock.Now()
+		resetAt := start.Add(5 * time.Minute)
+		setQuota(100, 20, resetAt)
+		if _, err := h.view.BranchHead(context.Background(), "main"); err != nil {
+			t.Fatalf("BranchHead() at 20 percent error = %v, want nil", err)
+		}
+		if until, low := h.factory.Low(); low || !until.IsZero() {
+			t.Fatalf("Low() at 20 percent = (%v, %v), want (zero, false)", until, low)
+		}
+		setQuota(100, 19, resetAt)
+		if _, err := h.view.BranchHead(context.Background(), "main"); err != nil {
+			t.Fatalf("BranchHead() at 19 percent error = %v, want nil", err)
+		}
+		if until, low := h.factory.Low(); !low || !until.Equal(resetAt) {
+			t.Fatalf("factory Low() at 19 percent = (%v, %v), want (%v, true)", until, low, resetAt)
+		}
+		if until, low := h.view.Low(); !low || !until.Equal(resetAt) {
+			t.Fatalf("view Low() at 19 percent = (%v, %v), want (%v, true)", until, low, resetAt)
+		}
+		h.clock.Advance(resetAt.Sub(h.clock.Now()))
+		if until, low := h.factory.Low(); low || !until.IsZero() {
+			t.Fatalf("Low() at reset = (%v, %v), want (zero, false)", until, low)
+		}
+
+		exhaustedReset := h.clock.Now().Add(3 * time.Minute)
+		setQuota(100, 0, exhaustedReset)
+		if _, err := h.view.BranchHead(context.Background(), "main"); err != nil {
+			t.Fatalf("BranchHead() exhausting quota error = %v, want nil", err)
+		}
+		if until, paused := h.factory.Pause(); !paused || !until.Equal(exhaustedReset) {
+			t.Fatalf("Pause() after exhaustion = (%v, %v), want (%v, true)", until, paused, exhaustedReset)
+		}
+		if until, low := h.factory.Low(); !low || !until.Equal(exhaustedReset) {
+			t.Fatalf("Low() after exhaustion = (%v, %v), want (%v, true)", until, low, exhaustedReset)
+		}
+		before := requests.Load()
+		_, err := h.view.BranchHead(context.Background(), "main")
+		if kind, ok := KindOf(err); !ok || kind != RateLimited {
+			t.Fatalf("paused BranchHead error = %v, want rate-limited", err)
+		}
+		if requests.Load() != before {
+			t.Fatalf("requests while paused = %d, want %d", requests.Load(), before)
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+	})
+}
+
+// TestFactoryTrainPauseAndLow checks Train reports primary and secondary block
+// windows while requests wait, and tracks low quota without changing scheduling.
+func TestFactoryTrainPauseAndLow(t *testing.T) {
+	t.Run("secondary pause waits while blocking", func(t *testing.T) {
+		var requests atomic.Int32
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			if requests.Add(1) == 1 {
+				w.Header().Set("Retry-After", "30")
+				pipeTestWriteJSON(w, http.StatusTooManyRequests, `{"message":"secondary rate limit"}`)
+				return
+			}
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		}, func(cfg *Config) {
+			cfg.Policy = TrainPolicy()
+		})
+		start := h.clock.Now()
+		wantUntil := start.Add(30 * time.Second)
+		_, err := h.view.BranchHead(context.Background(), "main")
+		if kind, ok := KindOf(err); !ok || kind != RateLimited {
+			t.Fatalf("rate-limited BranchHead error = %v, want rate-limited", err)
+		}
+		if until, paused := h.factory.Pause(); !paused || !until.Equal(wantUntil) {
+			t.Fatalf("Pause() = (%v, %v), want (%v, true)", until, paused, wantUntil)
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits before next request = %v, want none", waits)
+		}
+		sha, err := h.factory.View("other").BranchHead(context.Background(), "main")
+		if err != nil || sha != "ok" {
+			t.Fatalf("BranchHead() after wait = (%q, %v), want (ok, nil)", sha, err)
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("requests = %d, want 2", requests.Load())
+		}
+		foundWait := false
+		for _, wait := range h.after.recorded() {
+			if wait == 30*time.Second {
+				foundWait = true
+			}
+		}
+		if !foundWait {
+			t.Fatalf("waits = %v, want 30s", h.after.recorded())
+		}
+		if _, paused := h.factory.Pause(); paused {
+			t.Fatal("Pause() = true after successful response")
+		}
+	})
+
+	t.Run("primary exhaustion blocks until reset", func(t *testing.T) {
+		var (
+			mu        sync.Mutex
+			remaining int64
+			requests  atomic.Int32
+		)
+		start := time.Unix(1700000000, 0)
+		resetAt := start.Add(5 * time.Minute)
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			mu.Lock()
+			rem := remaining
+			mu.Unlock()
+			w.Header().Set("X-RateLimit-Limit", "5000")
+			w.Header().Set("X-RateLimit-Remaining", fmt.Sprintf("%d", rem))
+			w.Header().Set("X-RateLimit-Reset", fmt.Sprintf("%d", resetAt.Unix()))
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		}, func(cfg *Config) {
+			cfg.Policy = TrainPolicy()
+		})
+		if _, err := h.view.BranchHead(context.Background(), "main"); err != nil {
+			t.Fatalf("BranchHead() exhausting quota error = %v, want nil", err)
+		}
+		if until, paused := h.factory.Pause(); !paused || !until.Equal(resetAt) {
+			t.Fatalf("Pause() = (%v, %v), want (%v, true)", until, paused, resetAt)
+		}
+		if until, low := h.factory.Low(); !low || !until.Equal(resetAt) {
+			t.Fatalf("Low() = (%v, %v), want (%v, true)", until, low, resetAt)
+		}
+		mu.Lock()
+		remaining = 4999
+		mu.Unlock()
+		sha, err := h.factory.View("other").BranchHead(context.Background(), "main")
+		if err != nil || sha != "ok" {
+			t.Fatalf("BranchHead() after reset = (%q, %v), want (ok, nil)", sha, err)
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("requests = %d, want 2", requests.Load())
+		}
+		if _, paused := h.factory.Pause(); paused {
+			t.Fatal("Pause() = true after reset")
+		}
+		if _, low := h.factory.Low(); low {
+			t.Fatal("Low() = true after reset")
+		}
+	})
+
+	t.Run("low quota tracked without changing scheduling", func(t *testing.T) {
+		var (
+			mu        sync.Mutex
+			remaining int64
+		)
+		start := time.Unix(1700000000, 0)
+		resetAt := start.Add(5 * time.Minute)
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			rem := remaining
+			mu.Unlock()
+			w.Header().Set("X-RateLimit-Limit", "5000")
+			w.Header().Set("X-RateLimit-Remaining", fmt.Sprintf("%d", rem))
+			w.Header().Set("X-RateLimit-Reset", fmt.Sprintf("%d", resetAt.Unix()))
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+		}, func(cfg *Config) {
+			cfg.Policy = TrainPolicy()
+		})
+		mu.Lock()
+		remaining = 1000
+		mu.Unlock()
+		if _, err := h.view.BranchHead(context.Background(), "main"); err != nil {
+			t.Fatalf("BranchHead() at 20 percent error = %v, want nil", err)
+		}
+		if until, low := h.factory.Low(); low || !until.IsZero() {
+			t.Fatalf("Low() at 20 percent = (%v, %v), want (zero, false)", until, low)
+		}
+		mu.Lock()
+		remaining = 999
+		mu.Unlock()
+		if _, err := h.view.BranchHead(context.Background(), "main"); err != nil {
+			t.Fatalf("BranchHead() at 19 percent error = %v, want nil", err)
+		}
+		if until, low := h.view.Low(); !low || !until.Equal(resetAt) {
+			t.Fatalf("view Low() at 19 percent = (%v, %v), want (%v, true)", until, low, resetAt)
+		}
+		if _, err := h.factory.View("other").BranchHead(context.Background(), "main"); err != nil {
+			t.Fatalf("BranchHead() while low error = %v, want nil", err)
+		}
+		if waits := h.after.recorded(); len(waits) != 0 {
+			t.Fatalf("waits = %v, want none", waits)
+		}
+		h.clock.Advance(5 * time.Minute)
+		if until, low := h.factory.Low(); low || !until.IsZero() {
+			t.Fatalf("Low() at reset = (%v, %v), want (zero, false)", until, low)
+		}
+	})
+}

@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -89,6 +90,9 @@ func TestCredentialNewCredentialClearsState(t *testing.T) {
 		if before.limit != 100 || before.remaining != 0 {
 			t.Fatalf("gate quota = (%d/%d), want exhausted 0/100", before.remaining, before.limit)
 		}
+		if until, low := h.factory.Low(); !low || !until.Equal(resetAt) {
+			t.Fatalf("Low() before credential change = (%v, %v), want (%v, true)", until, low, resetAt)
+		}
 		resets := credentialResetCounter(h.factory)
 
 		creds.mu.Lock()
@@ -112,6 +116,9 @@ func TestCredentialNewCredentialClearsState(t *testing.T) {
 		}
 		if after.backoffAttempt != 0 || after.backoff != 0 || !after.backoffUntil.IsZero() || after.probeInFlight {
 			t.Fatalf("gate backoff after new credential = %+v, want cleared", after)
+		}
+		if until, low := h.factory.Low(); low || !until.IsZero() {
+			t.Fatalf("Low() after new credential = (%v, %v), want (zero, false)", until, low)
 		}
 
 		sha, err := view.BranchHead(context.Background(), "main")
@@ -156,6 +163,9 @@ func TestCredentialNewCredentialClearsState(t *testing.T) {
 		if snap := integrationGateSnapshot(h.factory); !snap.resetPending {
 			t.Fatalf("gate resetPending = false, want true before refresh")
 		}
+		if until, low := h.factory.Low(); !low || !until.Equal(resetAt) {
+			t.Fatalf("Low() before refresh = (%v, %v), want (%v, true)", until, low, resetAt)
+		}
 		resets := credentialResetCounter(h.factory)
 
 		writeCredentialsFile(t, f.tokenFile, credentialFreshToken+"\n")
@@ -169,6 +179,9 @@ func TestCredentialNewCredentialClearsState(t *testing.T) {
 		after := integrationGateSnapshot(h.factory)
 		if after.resetPending || !after.resetAt.IsZero() || after.limit != defaultQuotaLimit || after.remaining != defaultQuotaLimit || after.tokens != float64(defaultQuotaLimit) {
 			t.Fatalf("gate state after refresh = %+v, want cleared defaults", after)
+		}
+		if until, low := h.factory.Low(); low || !until.IsZero() {
+			t.Fatalf("Low() after refresh = (%v, %v), want (zero, false)", until, low)
 		}
 		sha, err := view.BranchHead(context.Background(), "main")
 		if err != nil || sha != "fresh-sha" {
@@ -530,5 +543,307 @@ func TestCredentialChangeKeepsCacheEntries(t *testing.T) {
 	}
 	if !hasOld || !hasFresh {
 		t.Fatalf("cache keys %v want both old and fresh token digest scopes retained", keys)
+	}
+}
+
+// TestCredentialExternalReadNewCredentialClearsState checks that a changed
+// ExternalRead credential clears pause, low quota, and 401 rejection/probe
+// state through both refresh and lazy loading while an unchanged credential
+// keeps them.
+func TestCredentialExternalReadNewCredentialClearsState(t *testing.T) {
+	t.Parallel()
+
+	t.Run("refresh clears pause low and rejected state", func(t *testing.T) {
+		t.Parallel()
+
+		start := time.Unix(1700000000, 0)
+		resetAt := start.Add(time.Hour)
+		var (
+			mu       sync.Mutex
+			auths    []string
+			requests atomic.Int32
+		)
+		handler := func(w http.ResponseWriter, r *http.Request) {
+			auth := r.Header.Get("Authorization")
+			mu.Lock()
+			auths = append(auths, auth)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if auth != "Bearer "+credentialOldToken {
+				w.Header().Set("X-RateLimit-Limit", "5000")
+				w.Header().Set("X-RateLimit-Remaining", "4999")
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+				_, _ = io.WriteString(w, `{"object":{"sha":"fresh-sha"}}`)
+				return
+			}
+			if requests.Add(1) == 1 {
+				w.Header().Set("Retry-After", "600")
+				w.Header().Set("X-RateLimit-Limit", "100")
+				w.Header().Set("X-RateLimit-Remaining", "19")
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"message":"secondary rate limit"}`)
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"message":"Bad credentials"}`)
+		}
+		f := newCredentialsFixture(t, "ok", credentialOldToken+"\n")
+		h, _ := credentialTestHarness(t, f, handler, func(cfg *Config) {
+			cfg.Policy = ExternalReadPolicy()
+		})
+		fac := h.factory
+		view := fac.View("main")
+		ctx := context.Background()
+
+		_, err := view.BranchHead(ctx, "main")
+		if kind, ok := KindOf(err); !ok || kind != RateLimited {
+			t.Fatalf("first BranchHead() error = %v, want rate-limited", err)
+		}
+		if until, paused := fac.Pause(); !paused || !until.Equal(start.Add(10*time.Minute)) {
+			t.Fatalf("Pause() = (%v, %v), want (%v, true)", until, paused, start.Add(10*time.Minute))
+		}
+		if until, low := fac.Low(); !low || !until.Equal(resetAt) {
+			t.Fatalf("Low() = (%v, %v), want (%v, true)", until, low, resetAt)
+		}
+		_, err = view.BranchHead(ctx, "main")
+		if kind, ok := KindOf(err); !ok || kind != RateLimited {
+			t.Fatalf("paused BranchHead() error = %v, want rate-limited", err)
+		}
+		if requests.Load() != 1 {
+			t.Fatalf("requests while paused = %d, want 1", requests.Load())
+		}
+
+		h.clock.Advance(10 * time.Minute)
+		_, err = view.BranchHead(ctx, "main")
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized {
+			t.Fatalf("401 BranchHead() error = %v, want status 401", err)
+		}
+		if probe, blocked := fac.admission.credentialProbe(credentialOldToken); probe != 0 || !blocked {
+			t.Fatalf("credentialProbe(old-token) = (%d, %v), want (0, true)", probe, blocked)
+		}
+		if _, low := fac.Low(); !low {
+			t.Fatal("Low() after 401 = false, want true")
+		}
+		h.clock.Advance(10 * time.Minute)
+		if probe, blocked := fac.admission.credentialProbe(credentialOldToken); probe == 0 || blocked {
+			t.Fatalf("credentialProbe(old-token) after window = (%d, %v), want active probe", probe, blocked)
+		}
+
+		resets := credentialResetCounter(fac)
+		writeCredentialsFile(t, f.tokenFile, credentialFreshToken+"\n")
+		if authErr := fac.Authenticate(ctx); authErr != nil {
+			t.Fatalf("Authenticate() error = %v, want nil", authErr)
+		}
+		if got := resets.Load(); got != 1 {
+			t.Fatalf("credential reset hooks after change = %d, want 1", got)
+		}
+		if until, paused := fac.Pause(); paused || !until.IsZero() {
+			t.Fatalf("Pause() after new credential = (%v, %v), want (zero, false)", until, paused)
+		}
+		if until, low := fac.Low(); low || !until.IsZero() {
+			t.Fatalf("Low() after new credential = (%v, %v), want (zero, false)", until, low)
+		}
+		if probe, blocked := fac.admission.credentialProbe(credentialOldToken); probe != 0 || blocked {
+			t.Fatalf("credentialProbe(old-token) after new credential = (%d, %v), want (0, false)", probe, blocked)
+		}
+		if probe, blocked := fac.admission.credentialProbe(credentialFreshToken); probe != 0 || blocked {
+			t.Fatalf("credentialProbe(fresh-token) after new credential = (%d, %v), want (0, false)", probe, blocked)
+		}
+		fac.admission.mu.Lock()
+		rejected, activeProbe := fac.admission.rejectedToken, fac.admission.activeCredentialProbe
+		fac.admission.mu.Unlock()
+		if rejected != "" || activeProbe != 0 {
+			t.Fatalf("rejected state after new credential = (%q, %d), want empty and zero", rejected, activeProbe)
+		}
+
+		sha, err := view.BranchHead(ctx, "main")
+		if err != nil || sha != "fresh-sha" {
+			t.Fatalf("BranchHead() with fresh credential = (%q, %v), want fresh-sha", sha, err)
+		}
+		mu.Lock()
+		gotAuths := append([]string(nil), auths...)
+		mu.Unlock()
+		wantAuths := []string{"Bearer " + credentialOldToken, "Bearer " + credentialOldToken, "Bearer " + credentialFreshToken}
+		if strings.Join(gotAuths, ",") != strings.Join(wantAuths, ",") {
+			t.Fatalf("Authorization values = %v, want %v", gotAuths, wantAuths)
+		}
+	})
+
+	t.Run("lazy load clears pause and low quota", func(t *testing.T) {
+		t.Parallel()
+
+		start := time.Unix(1700000000, 0)
+		resetAt := start.Add(time.Hour)
+		var newMode atomic.Bool
+		handler := func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if newMode.Load() {
+				w.Header().Set("X-RateLimit-Limit", "5000")
+				w.Header().Set("X-RateLimit-Remaining", "4999")
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+				_, _ = io.WriteString(w, `{"object":{"sha":"fresh-sha"}}`)
+				return
+			}
+			w.Header().Set("Retry-After", "600")
+			w.Header().Set("X-RateLimit-Limit", "100")
+			w.Header().Set("X-RateLimit-Remaining", "19")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"message":"secondary rate limit"}`)
+		}
+		f := newCredentialsFixture(t, "ok", credentialOldToken+"\n")
+		h, creds := credentialTestHarness(t, f, handler, func(cfg *Config) {
+			cfg.Policy = ExternalReadPolicy()
+		})
+		fac := h.factory
+		view := fac.View("main")
+		ctx := context.Background()
+		if _, err := view.BranchHead(ctx, "main"); err == nil {
+			t.Fatal("BranchHead() error = nil, want rate-limited error")
+		}
+		if until, paused := fac.Pause(); !paused || !until.Equal(start.Add(10*time.Minute)) {
+			t.Fatalf("Pause() = (%v, %v), want (%v, true)", until, paused, start.Add(10*time.Minute))
+		}
+		if until, low := fac.Low(); !low || !until.Equal(resetAt) {
+			t.Fatalf("Low() = (%v, %v), want (%v, true)", until, low, resetAt)
+		}
+		resets := credentialResetCounter(fac)
+
+		creds.mu.Lock()
+		creds.tok = ""
+		creds.mu.Unlock()
+		writeCredentialsFile(t, f.tokenFile, credentialFreshToken+"\n")
+		newMode.Store(true)
+		tok, err := fac.Token(ctx)
+		if err != nil || tok != credentialFreshToken {
+			t.Fatalf("Token() after lazy reload = (%q, %v), want %q", tok, err, credentialFreshToken)
+		}
+		if got := resets.Load(); got != 1 {
+			t.Fatalf("credential reset hooks after lazy change = %d, want 1", got)
+		}
+		if until, paused := fac.Pause(); paused || !until.IsZero() {
+			t.Fatalf("Pause() after lazy change = (%v, %v), want (zero, false)", until, paused)
+		}
+		if until, low := fac.Low(); low || !until.IsZero() {
+			t.Fatalf("Low() after lazy change = (%v, %v), want (zero, false)", until, low)
+		}
+		sha, err := view.BranchHead(ctx, "main")
+		if err != nil || sha != "fresh-sha" {
+			t.Fatalf("BranchHead() after lazy change = (%q, %v), want fresh-sha", sha, err)
+		}
+	})
+
+	t.Run("unchanged credential keeps pause and low quota", func(t *testing.T) {
+		t.Parallel()
+
+		start := time.Unix(1700000000, 0)
+		resetAt := start.Add(time.Hour)
+		handler := func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "600")
+			w.Header().Set("X-RateLimit-Limit", "100")
+			w.Header().Set("X-RateLimit-Remaining", "19")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"message":"secondary rate limit"}`)
+		}
+		f := newCredentialsFixture(t, "ok", credentialOldToken+"\n")
+		h, _ := credentialTestHarness(t, f, handler, func(cfg *Config) {
+			cfg.Policy = ExternalReadPolicy()
+		})
+		fac := h.factory
+		view := fac.View("main")
+		ctx := context.Background()
+		if _, err := view.BranchHead(ctx, "main"); err == nil {
+			t.Fatal("BranchHead() error = nil, want rate-limited error")
+		}
+		resets := credentialResetCounter(fac)
+		writeCredentialsFile(t, f.tokenFile, credentialOldToken+"\n")
+		if err := fac.Authenticate(ctx); err != nil {
+			t.Fatalf("Authenticate() with same token error = %v, want nil", err)
+		}
+		if got := resets.Load(); got != 0 {
+			t.Fatalf("credential reset hooks after unchanged refresh = %d, want 0", got)
+		}
+		if until, paused := fac.Pause(); !paused || !until.Equal(start.Add(10*time.Minute)) {
+			t.Fatalf("Pause() after unchanged refresh = (%v, %v), want (%v, true)", until, paused, start.Add(10*time.Minute))
+		}
+		if until, low := fac.Low(); !low || !until.Equal(resetAt) {
+			t.Fatalf("Low() after unchanged refresh = (%v, %v), want (%v, true)", until, low, resetAt)
+		}
+	})
+}
+
+// TestCredentialExternalReadConcurrentAuthenticateKeepsNewPause checks that
+// two Authenticate calls yielding the same ExternalRead credential do not clear
+// a pause started between them.
+func TestCredentialExternalReadConcurrentAuthenticateKeepsNewPause(t *testing.T) {
+	t.Parallel()
+
+	var requests atomic.Int32
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"message":"secondary rate limit"}`)
+	}
+	f := newCredentialsFixture(t, "ok", credentialOldToken+"\n")
+	gate := filepath.Join(f.dir, "gate")
+	if err := syscall.Mkfifo(gate, 0o600); err != nil {
+		t.Fatalf("mkfifo gate: %v", err)
+	}
+	h, creds := credentialTestHarness(t, f, handler, func(cfg *Config) {
+		cfg.Policy = ExternalReadPolicy()
+	})
+	fac := h.factory
+	ctx := context.Background()
+	if err := fac.Authenticate(ctx); err != nil {
+		t.Fatalf("Authenticate() old token error = %v, want nil", err)
+	}
+
+	writeCredentialsFile(t, f.control, "gated")
+	writeCredentialsFile(t, f.tokenFile, credentialFreshToken+"\n")
+	firstResult := make(chan error, 1)
+	go func() { firstResult <- fac.Authenticate(ctx) }()
+	credentialsWaitFile(t, f.markerFile)
+
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() { credentialsReleaseGate(t, gate) })
+	}
+	defer release()
+
+	writeCredentialsFile(t, f.control, "ok")
+	if err := fac.Authenticate(ctx); err != nil {
+		t.Fatalf("Authenticate() new token error = %v, want nil", err)
+	}
+	if got := creds.Current(); got != credentialFreshToken {
+		t.Fatalf("Current() = %q, want %q", got, credentialFreshToken)
+	}
+	view := fac.View("main")
+	if _, err := view.BranchHead(ctx, "main"); err == nil {
+		t.Fatal("BranchHead() error = nil, want rate-limited error")
+	}
+	wantUntil := h.clock.Now().Add(time.Minute)
+	if until, paused := fac.Pause(); !paused || !until.Equal(wantUntil) {
+		t.Fatalf("Pause() = (%v, %v), want (%v, true)", until, paused, wantUntil)
+	}
+	resets := credentialResetCounter(fac)
+
+	release()
+	if err := credentialsWaitResult(t, firstResult, "gated Authenticate"); err != nil {
+		t.Fatalf("gated Authenticate() error = %v, want nil", err)
+	}
+	if got := resets.Load(); got != 0 {
+		t.Fatalf("credential reset hooks after same-token Authenticate = %d, want 0", got)
+	}
+	if until, paused := fac.Pause(); !paused || !until.Equal(wantUntil) {
+		t.Fatalf("Pause() after gated Authenticate = (%v, %v), want (%v, true)", until, paused, wantUntil)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("HTTP requests = %d, want 1", got)
 	}
 }

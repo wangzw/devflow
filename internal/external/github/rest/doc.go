@@ -4,8 +4,10 @@
 //
 // Every view shares one concurrency-safe admission state machine that owns the
 // quota token bucket, per-tick budget, purpose priority and wait queues,
-// primary and secondary rate-limit windows, backoff probes, and ExternalRead
-// pause, low-quota, and rejected-credential state.
+// primary and secondary rate-limit windows, backoff probes, and low-quota and
+// rejected-credential state. Policy selects TrainPolicy or ExternalReadPolicy
+// behavior; Pause and Low expose admission state, and Token and Authenticate
+// resolve credentials while credential changes clear admission state.
 //
 // Credentials come from Config.TokenSource. Errors are redacted through the
 // package Redact helper using the shared "[masked]" placeholder.
