@@ -60,3 +60,22 @@ func (g *admission) clearBackoffLocked() {
 	g.probeInFlight = false
 	g.probeWaiter = nil
 }
+
+func (g *admission) releaseProbeWaiterLocked(w *waiter) {
+	if !g.probeInFlight || w == nil || g.probeWaiter != w {
+		return
+	}
+	g.releaseProbeLocked()
+}
+
+func (g *admission) releaseProbeLocked() {
+	if !g.probeInFlight {
+		return
+	}
+	now := g.now()
+	g.refreshLocked(now)
+	g.probeInFlight = false
+	g.probeWaiter = nil
+	g.broadcastLocked()
+	g.pumpLocked(now)
+}

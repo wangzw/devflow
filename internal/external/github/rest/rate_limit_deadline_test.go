@@ -294,6 +294,33 @@ func TestRateLimitDeadlineReturnsRateLimited(t *testing.T) {
 		}
 	})
 
+	t.Run("service deadline during backoff stays GitHub timeout", func(t *testing.T) {
+		clk := newFakeClock()
+		fac, view, requests, after := newDeadlineGateHarness(t, clk)
+		fac.gate.mu.Lock()
+		fac.gate.jitter = func(time.Duration) time.Duration { return time.Second }
+		fac.gate.mu.Unlock()
+		fac.gate.observeResponse(http.StatusBadGateway, nil, nil, clk.Now())
+
+		ctx := newManualDeadlineContext()
+		defer ctx.expire(serviceDeadlineCause{})
+		errCh := startBlockedBranchHead(view, ctx)
+		waitForGateWait(t, fac.gate, after)
+		ctx.expire(serviceDeadlineCause{})
+		err := recvErr(t, errCh)
+
+		ghErr := rateLimitError(t, err)
+		if ghErr.Kind != GitHub || ghErr.Status != 0 || ghErr.Message != "GitHub request timed out" {
+			t.Errorf("error = %+v, want GitHub timeout", ghErr)
+		}
+		if ghErr.RetryAfter != 0 || !ghErr.ResetAt.IsZero() {
+			t.Errorf("wait fields = (%v, %v), want zero", ghErr.RetryAfter, ghErr.ResetAt)
+		}
+		if got := requests.Load(); got != 0 {
+			t.Errorf("HTTP requests = %d, want 0", got)
+		}
+	})
+
 	t.Run("context ended before wait stays GitHub timeout", func(t *testing.T) {
 		clk := newFakeClock()
 		fac, view, requests, _ := newDeadlineGateHarness(t, clk)

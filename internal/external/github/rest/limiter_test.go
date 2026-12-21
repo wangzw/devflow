@@ -617,6 +617,83 @@ func TestGateNonRateLimit403DoesNotWait(t *testing.T) {
 	}
 }
 
+// TestGateLateSuccessKeepsPause checks that a success observed after a rate-limit
+// pause starts does not clear the primary or secondary wait window.
+func TestGateLateSuccessKeepsPause(t *testing.T) {
+	t.Run("secondary pause", func(t *testing.T) {
+		clk := newFakeClock()
+		after := newFakeAfter()
+		g := newGate(Budget{}, clk.Now, after.After)
+		h := http.Header{}
+		h.Set("Retry-After", "60")
+		g.observeResponse(http.StatusTooManyRequests, h, []byte(`{"message":"secondary rate limit"}`), clk.Now())
+		clk.Advance(10 * time.Second)
+
+		late := http.Header{}
+		late.Set("X-RateLimit-Limit", "5000")
+		late.Set("X-RateLimit-Remaining", "4000")
+		g.observeResponse(http.StatusOK, late, nil, clk.Now())
+		g.mu.Lock()
+		secondaryUntil := g.secondaryUntil
+		g.mu.Unlock()
+		if want := clk.Now().Add(50 * time.Second); !secondaryUntil.Equal(want) {
+			t.Fatalf("secondaryUntil = %v, want %v", secondaryUntil, want)
+		}
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- g.acquire(context.Background(), judgment, newTickCounter(64))
+		}()
+		call := after.next(t)
+		if call.d != 50*time.Second {
+			t.Fatalf("After duration = %v, want 50s", call.d)
+		}
+		clk.Advance(50 * time.Second)
+		call.fire(clk.Now())
+		if err := recvErr(t, errCh); err != nil {
+			t.Fatalf("acquire error = %v, want nil", err)
+		}
+	})
+
+	t.Run("primary pause", func(t *testing.T) {
+		clk := newFakeClock()
+		after := newFakeAfter()
+		g := newGate(Budget{}, clk.Now, after.After)
+		resetAt := clk.Now().Add(60 * time.Second)
+		h := http.Header{}
+		h.Set("X-RateLimit-Remaining", "0")
+		h.Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+		g.observe(http.StatusForbidden, h, clk.Now())
+		clk.Advance(10 * time.Second)
+
+		g.observeResponse(http.StatusOK, nil, nil, clk.Now())
+		g.mu.Lock()
+		resetPending := g.resetPending
+		gotResetAt := g.resetAt
+		g.mu.Unlock()
+		if !resetPending {
+			t.Fatal("late success cleared resetPending")
+		}
+		if !gotResetAt.Equal(resetAt) {
+			t.Fatalf("resetAt = %v, want %v", gotResetAt, resetAt)
+		}
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- g.acquire(context.Background(), judgment, newTickCounter(64))
+		}()
+		call := after.next(t)
+		if call.d != 50*time.Second {
+			t.Fatalf("After duration = %v, want 50s", call.d)
+		}
+		clk.Advance(50 * time.Second)
+		call.fire(clk.Now())
+		if err := recvErr(t, errCh); err != nil {
+			t.Fatalf("acquire error = %v, want nil", err)
+		}
+	})
+}
+
 // TestBackoffExponentialCapAndReset checks that backoff starts at 1s, doubles,
 // caps at the maximum, and resets on success.
 func TestBackoffExponentialCapAndReset(t *testing.T) {
