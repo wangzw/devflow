@@ -33,7 +33,6 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/sandbox"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
-	"github.com/wangzw/devflow/internal/train"
 	"github.com/wangzw/devflow/internal/worker"
 )
 
@@ -140,8 +139,7 @@ func startStatsHarness(t *testing.T, start time.Time, configure func(*host.Confi
 		Load:    func() (host.Config, error) { return cfg, nil },
 		Clock:   clk,
 		Modules: func(c host.Config) []core.Module {
-			modules := testkit.WithoutModule(host.DefaultModules(c, clk), train.ModuleName)
-			return append(modules, capture)
+			return append(host.DefaultModules(c, clk), capture)
 		},
 		Stderr: h.stderr,
 	})

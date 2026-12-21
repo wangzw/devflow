@@ -30,16 +30,22 @@ import (
 func TestModulesAllRegisterAndSettle(t *testing.T) {
 	h := NewHarness(t, WithTrain())
 	h.Start()
+	if !h.Config().TrainEnabled {
+		t.Fatal("WithTrain did not enable train in the production configuration")
+	}
 	h.Register("acme/widget")
 	h.Settle()
 	h.Stop()
 }
 
-// TestHarnessDefaultExcludesTrain checks the default Harness omits the train
-// module and its tools.
+// TestHarnessDefaultExcludesTrain checks the default Harness leaves train
+// disabled in the production configuration and omits its tools.
 func TestHarnessDefaultExcludesTrain(t *testing.T) {
 	h := NewHarness(t)
 	h.Start()
+	if h.Config().TrainEnabled {
+		t.Fatal("default Harness enabled train in the production configuration")
+	}
 	got := listMCPTools(t, h)
 	if extra := overlappingTools(got, trainTools(t)); len(extra) > 0 {
 		t.Fatalf("default Harness exposed train tools %v", extra)
@@ -47,11 +53,14 @@ func TestHarnessDefaultExcludesTrain(t *testing.T) {
 	h.Stop()
 }
 
-// TestHarnessWithTrainIncludesTrain checks WithTrain includes the train module
-// and its tools, and survives Restart.
+// TestHarnessWithTrainIncludesTrain checks WithTrain enables the production
+// train configuration gate, includes its tools, and survives Restart.
 func TestHarnessWithTrainIncludesTrain(t *testing.T) {
 	h := NewHarness(t, WithTrain())
 	h.Start()
+	if !h.Config().TrainEnabled {
+		t.Fatal("WithTrain did not set TrainEnabled in the production configuration")
+	}
 	want := trainTools(t)
 	if len(want) == 0 {
 		t.Fatal("trainTools returned no train tools")
@@ -60,8 +69,33 @@ func TestHarnessWithTrainIncludesTrain(t *testing.T) {
 		t.Fatalf("Harness with train missing tools %v", missing)
 	}
 	h.Restart()
+	if !h.Config().TrainEnabled {
+		t.Fatal("WithTrain did not keep TrainEnabled across Restart")
+	}
 	if missing := missingTools(listMCPTools(t, h), want); len(missing) > 0 {
 		t.Fatalf("Harness after Restart with train missing tools %v", missing)
+	}
+	h.Stop()
+}
+
+// TestHarnessWithConfigTrainEnabledIncludesTrain checks WithConfig enabling
+// TrainEnabled exercises the same production configuration path as WithTrain.
+func TestHarnessWithConfigTrainEnabledIncludesTrain(t *testing.T) {
+	h := NewHarness(t, WithConfig(func(c *host.Config) { c.TrainEnabled = true }))
+	h.Start()
+	if !h.Config().TrainEnabled {
+		t.Fatal("WithConfig did not set TrainEnabled in the production configuration")
+	}
+	want := trainTools(t)
+	if missing := missingTools(listMCPTools(t, h), want); len(missing) > 0 {
+		t.Fatalf("Harness with TrainEnabled via WithConfig missing tools %v", missing)
+	}
+	h.Restart()
+	if !h.Config().TrainEnabled {
+		t.Fatal("WithConfig did not keep TrainEnabled across Restart")
+	}
+	if missing := missingTools(listMCPTools(t, h), want); len(missing) > 0 {
+		t.Fatalf("Harness after Restart with TrainEnabled via WithConfig missing tools %v", missing)
 	}
 	h.Stop()
 }
@@ -69,13 +103,13 @@ func TestHarnessWithTrainIncludesTrain(t *testing.T) {
 func trainTools(t *testing.T) []string {
 	t.Helper()
 	var modules []core.Module
-	for _, module := range host.DefaultModules(host.Config{}, clock.Real()) {
+	for _, module := range host.DefaultModules(host.Config{TrainEnabled: true}, clock.Real()) {
 		if module.Name == train.ModuleName {
 			modules = append(modules, module)
 		}
 	}
 	if len(modules) == 0 {
-		t.Fatal("train module is not in DefaultModules")
+		t.Fatal("train module is not in DefaultModules with TrainEnabled")
 	}
 	return moduleTools(modules)
 }
@@ -84,7 +118,7 @@ func trainTools(t *testing.T) []string {
 // starts, exposes the tools of the modules within the cutoff, and exposes none
 // of the tools of modules beyond it.
 func TestModulesUpToStartsAndToolsFollowCutoff(t *testing.T) {
-	modules := host.DefaultModules(host.Config{}, clock.Real())
+	modules := host.DefaultModules(host.Config{TrainEnabled: true}, clock.Real())
 	cuts := []string{
 		external.ModuleName,
 		session.ModuleName,
@@ -95,6 +129,9 @@ func TestModulesUpToStartsAndToolsFollowCutoff(t *testing.T) {
 
 	h := NewHarness(t, WithTrain(), UpTo(cuts[0]))
 	h.Start()
+	if !h.Config().TrainEnabled {
+		t.Fatal("WithTrain did not set TrainEnabled in the production configuration")
+	}
 	for i, cut := range cuts {
 		if i > 0 {
 			h.Restart(UpTo(cut))
