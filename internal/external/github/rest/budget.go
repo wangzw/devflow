@@ -77,6 +77,10 @@ func (t *tickCounter) count() int {
 	return t.used
 }
 
+func quotaRefillRate(limit int64) float64 {
+	return quotaRefillShare * float64(limit) / quotaWindowSeconds
+}
+
 func resolveBudget(b Budget) (perTick int, limit, reserve int64, refillPerSecond float64, backoffMax time.Duration) {
 	perTick = b.perTick
 	if perTick <= 0 {
@@ -90,7 +94,7 @@ func resolveBudget(b Budget) (perTick int, limit, reserve int64, refillPerSecond
 	if reserve <= 0 {
 		reserve = defaultReserve(limit)
 	}
-	refillPerSecond = quotaRefillShare * float64(limit) / quotaWindowSeconds
+	refillPerSecond = quotaRefillRate(limit)
 	backoffMax = b.backoffMax
 	if backoffMax <= 0 {
 		backoffMax = defaultBackoffMax

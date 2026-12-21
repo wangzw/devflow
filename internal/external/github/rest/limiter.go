@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
-	"strings"
-	"sync"
 	"time"
 )
 
@@ -19,42 +16,6 @@ func (e *rateLimitDeadlineError) Error() string { return context.DeadlineExceede
 
 func (e *rateLimitDeadlineError) Unwrap() error { return context.DeadlineExceeded }
 
-type gate struct {
-	mu sync.Mutex
-
-	now   func() time.Time
-	after func(time.Duration) <-chan time.Time
-
-	perTick             int
-	limit               int64
-	reserve             int64
-	reserveOverride     bool
-	baseLimit           int64
-	baseReserve         int64
-	baseRefillPerSecond float64
-	tokens              float64
-	remaining           int64
-	refillPerSecond     float64
-	lastRefill          time.Time
-
-	resetAt        time.Time
-	resetPending   bool
-	resource       string
-	secondaryUntil time.Time
-
-	backoffMax     time.Duration
-	backoffAttempt int
-	backoff        time.Duration
-	backoffUntil   time.Time
-	probeInFlight  bool
-	probeWaiter    *waiter
-	jitter         func(time.Duration) time.Duration
-
-	waiters []*waiter
-	nextSeq uint64
-	notify  chan struct{}
-}
-
 type waiter struct {
 	seq     uint64
 	purpose requestPurpose
@@ -65,62 +26,12 @@ type waiter struct {
 	probe   bool
 }
 
-func newGate(b Budget, now func() time.Time, after func(time.Duration) <-chan time.Time) *gate {
-	if now == nil {
-		now = time.Now
-	}
-	if after == nil {
-		after = time.After
-	}
-	perTick, limit, reserve, refillPerSecond, backoffMax := resolveBudget(b)
-	return &gate{
-		now:                 now,
-		after:               after,
-		perTick:             perTick,
-		limit:               limit,
-		reserve:             reserve,
-		reserveOverride:     b.reserve > 0,
-		baseLimit:           limit,
-		baseReserve:         reserve,
-		baseRefillPerSecond: refillPerSecond,
-		tokens:              float64(limit),
-		remaining:           limit,
-		refillPerSecond:     refillPerSecond,
-		lastRefill:          now(),
-		backoffMax:          backoffMax,
-		jitter:              fullJitter,
-		notify:              make(chan struct{}),
-	}
-}
-
-// resetCredentialState clears quota, pause, low-quota, backoff and probe state
-// observed for the previous credential, restores the configured budget, and
-// wakes waiters blocked on the cleared windows.
-func (g *gate) resetCredentialState() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	now := g.now()
-	g.limit = g.baseLimit
-	g.reserve = g.baseReserve
-	g.refillPerSecond = g.baseRefillPerSecond
-	g.tokens = float64(g.limit)
-	g.remaining = g.limit
-	g.lastRefill = now
-	g.resetAt = time.Time{}
-	g.resetPending = false
-	g.resource = ""
-	g.secondaryUntil = time.Time{}
-	g.clearBackoffLocked()
-	g.broadcastLocked()
-	g.pumpLocked(now)
-}
-
-func (g *gate) acquire(ctx context.Context, p requestPurpose, tick *tickCounter) error {
+func (g *admission) acquire(ctx context.Context, p requestPurpose, tick *tickCounter) error {
 	_, err := g.acquireProbe(ctx, p, tick)
 	return err
 }
 
-func (g *gate) acquireProbe(ctx context.Context, p requestPurpose, tick *tickCounter) (*waiter, error) {
+func (g *admission) acquireProbe(ctx context.Context, p requestPurpose, tick *tickCounter) (*waiter, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -159,7 +70,7 @@ func (g *gate) acquireProbe(ctx context.Context, p requestPurpose, tick *tickCou
 	return nil, nil
 }
 
-func (g *gate) waitFor(ctx context.Context, w *waiter) error {
+func (g *admission) waitFor(ctx context.Context, w *waiter) error {
 	for {
 		g.mu.Lock()
 		if w.decided {
@@ -243,11 +154,11 @@ func (g *gate) waitFor(ctx context.Context, w *waiter) error {
 	}
 }
 
-func (g *gate) observe(status int, header http.Header, at time.Time) {
+func (g *admission) observe(status int, header http.Header, at time.Time) {
 	g.observeResponse(status, header, nil, at)
 }
 
-func (g *gate) observeResponse(status int, header http.Header, body []byte, at time.Time) {
+func (g *admission) observeResponse(status int, header http.Header, body []byte, at time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
@@ -263,41 +174,7 @@ func (g *gate) observeResponse(status int, header http.Header, body []byte, at t
 	oldBackoffUntil := g.backoffUntil
 	oldProbe := g.probeInFlight
 
-	remainingVal, hasRemaining := intHeader(header, "x-ratelimit-remaining")
-	limitVal, hasLimit := intHeader(header, "x-ratelimit-limit")
-	resetVal, hasReset := intHeader(header, "x-ratelimit-reset")
-
-	if hasLimit && limitVal > 0 {
-		g.limit = limitVal
-		g.refillPerSecond = quotaRefillShare * float64(g.limit) / quotaWindowSeconds
-		if !g.reserveOverride {
-			g.reserve = defaultReserve(g.limit)
-		}
-		if g.tokens > float64(g.limit) {
-			g.tokens = float64(g.limit)
-		}
-		if g.remaining > g.limit {
-			g.remaining = g.limit
-		}
-	}
-	if hasRemaining {
-		if remainingVal < 0 {
-			remainingVal = 0
-		}
-		if remainingVal > g.limit {
-			remainingVal = g.limit
-		}
-		g.remaining = remainingVal
-		if float64(remainingVal) < g.tokens {
-			g.tokens = float64(remainingVal)
-		}
-	}
-	if hasReset && resetVal > 0 {
-		g.resetAt = time.Unix(resetVal, 0)
-	}
-	if v, ok := limiterHeaderValue(header, "x-ratelimit-resource"); ok && strings.TrimSpace(v) != "" {
-		g.resource = strings.TrimSpace(v)
-	}
+	remainingVal, hasRemaining := g.observeQuotaHeadersLocked(header)
 
 	var message string
 	var entries []apiErrorEntry
@@ -340,7 +217,7 @@ func (g *gate) observeResponse(status int, header http.Header, body []byte, at t
 	}
 }
 
-func (g *gate) recordTransportError() {
+func (g *admission) recordTransportError() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
@@ -350,7 +227,7 @@ func (g *gate) recordTransportError() {
 	g.pumpLocked(now)
 }
 
-func (g *gate) recordSuccess() {
+func (g *admission) recordSuccess() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
@@ -363,20 +240,20 @@ func (g *gate) recordSuccess() {
 	}
 }
 
-func (g *gate) recordAborted(probe *waiter) {
+func (g *admission) recordAborted(probe *waiter) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.releaseProbeWaiterLocked(probe)
 }
 
-func (g *gate) releaseProbeWaiterLocked(w *waiter) {
+func (g *admission) releaseProbeWaiterLocked(w *waiter) {
 	if !g.probeInFlight || w == nil || g.probeWaiter != w {
 		return
 	}
 	g.releaseProbeLocked()
 }
 
-func (g *gate) releaseProbeLocked() {
+func (g *admission) releaseProbeLocked() {
 	if !g.probeInFlight {
 		return
 	}
@@ -388,28 +265,14 @@ func (g *gate) releaseProbeLocked() {
 	g.pumpLocked(now)
 }
 
-func (g *gate) refreshLocked(now time.Time) {
-	if g.lastRefill.IsZero() {
-		g.lastRefill = now
-	} else if now.After(g.lastRefill) {
-		elapsed := now.Sub(g.lastRefill).Seconds()
-		g.tokens += elapsed * g.refillPerSecond
-		if g.tokens > float64(g.limit) {
-			g.tokens = float64(g.limit)
-		}
-		g.lastRefill = now
-	}
-	if g.resetPending && !now.Before(g.resetAt) {
-		g.resetPending = false
-		g.remaining = g.limit
-		g.tokens = float64(g.limit)
-	}
+func (g *admission) refreshLocked(now time.Time) {
+	g.refillQuotaLocked(now)
 	if !g.secondaryUntil.IsZero() && !now.Before(g.secondaryUntil) {
 		g.secondaryUntil = time.Time{}
 	}
 }
 
-func (g *gate) blockedDurationLocked(now time.Time) (time.Duration, bool) {
+func (g *admission) blockedDurationLocked(now time.Time) (time.Duration, bool) {
 	var until time.Time
 	if g.resetPending && now.Before(g.resetAt) {
 		until = g.resetAt
@@ -429,7 +292,7 @@ func (g *gate) blockedDurationLocked(now time.Time) (time.Duration, bool) {
 	return 0, false
 }
 
-func (g *gate) deadlineWaitErrorLocked(ctx context.Context, err error) error {
+func (g *admission) deadlineWaitErrorLocked(ctx context.Context, err error) error {
 	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return err
 	}
@@ -462,7 +325,7 @@ func (g *gate) deadlineWaitErrorLocked(ctx context.Context, err error) error {
 	return &rateLimitDeadlineError{retryAfter: retryAfter, resetAt: resetAt}
 }
 
-func (g *gate) isBlockedLocked(now time.Time) bool {
+func (g *admission) isBlockedLocked(now time.Time) bool {
 	if g.resetPending && now.Before(g.resetAt) {
 		return true
 	}
@@ -475,7 +338,7 @@ func (g *gate) isBlockedLocked(now time.Time) bool {
 	return g.probeInFlight
 }
 
-func (g *gate) pumpLocked(now time.Time) {
+func (g *admission) pumpLocked(now time.Time) {
 	g.refreshLocked(now)
 	for {
 		if len(g.waiters) == 0 {
@@ -508,7 +371,7 @@ func (g *gate) pumpLocked(now time.Time) {
 	}
 }
 
-func (g *gate) canAdmitLocked(w *waiter) bool {
+func (g *admission) canAdmitLocked(w *waiter) bool {
 	switch w.purpose {
 	case emergency:
 		return true
@@ -523,7 +386,7 @@ func (g *gate) canAdmitLocked(w *waiter) bool {
 	}
 }
 
-func (g *gate) rejectableNowLocked(w *waiter, now time.Time) bool {
+func (g *admission) rejectableNowLocked(w *waiter, now time.Time) bool {
 	if g.resetPending && now.Before(g.resetAt) {
 		if w.purpose == judgment && w.tick != nil && !w.tick.allows() {
 			return true
@@ -533,7 +396,7 @@ func (g *gate) rejectableNowLocked(w *waiter, now time.Time) bool {
 	return true
 }
 
-func (g *gate) selectWaiterLocked(probe bool) *waiter {
+func (g *admission) selectWaiterLocked(probe bool) *waiter {
 	scarce := probe || g.tokens < 2
 	var best *waiter
 	for _, w := range g.waiters {
@@ -552,7 +415,7 @@ func (g *gate) selectWaiterLocked(probe bool) *waiter {
 	return best
 }
 
-func (g *gate) admitWaiterLocked(w *waiter, now time.Time, probe bool) {
+func (g *admission) admitWaiterLocked(w *waiter, now time.Time, probe bool) {
 	if g.tokens >= 1 {
 		g.tokens--
 	}
@@ -568,7 +431,7 @@ func (g *gate) admitWaiterLocked(w *waiter, now time.Time, probe bool) {
 	g.decideWaiterLocked(w, nil)
 }
 
-func (g *gate) decideWaiterLocked(w *waiter, err error) {
+func (g *admission) decideWaiterLocked(w *waiter, err error) {
 	if w.decided {
 		return
 	}
@@ -577,7 +440,7 @@ func (g *gate) decideWaiterLocked(w *waiter, err error) {
 	w.result <- err
 }
 
-func (g *gate) removeWaiterLocked(w *waiter) {
+func (g *admission) removeWaiterLocked(w *waiter) {
 	for i, queued := range g.waiters {
 		if queued == w {
 			g.removeWaiterAtLocked(i)
@@ -586,50 +449,13 @@ func (g *gate) removeWaiterLocked(w *waiter) {
 	}
 }
 
-func (g *gate) removeWaiterAtLocked(i int) {
+func (g *admission) removeWaiterAtLocked(i int) {
 	copy(g.waiters[i:], g.waiters[i+1:])
 	g.waiters[len(g.waiters)-1] = nil
 	g.waiters = g.waiters[:len(g.waiters)-1]
 }
 
-func (g *gate) broadcastLocked() {
+func (g *admission) broadcastLocked() {
 	close(g.notify)
 	g.notify = make(chan struct{})
-}
-
-func limiterHeaderValue(h http.Header, key string) (string, bool) {
-	if h == nil {
-		return "", false
-	}
-	if vals, ok := h[http.CanonicalHeaderKey(key)]; ok {
-		if len(vals) == 0 {
-			return "", true
-		}
-		return vals[0], true
-	}
-	for k, vals := range h {
-		if strings.EqualFold(k, key) {
-			if len(vals) == 0 {
-				return "", true
-			}
-			return vals[0], true
-		}
-	}
-	return "", false
-}
-
-func intHeader(h http.Header, key string) (int64, bool) {
-	v, ok := limiterHeaderValue(h, key)
-	if !ok {
-		return 0, false
-	}
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return 0, false
-	}
-	n, err := strconv.ParseInt(v, 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return n, true
 }

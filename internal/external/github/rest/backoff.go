@@ -14,7 +14,7 @@ func fullJitter(limit time.Duration) time.Duration {
 	return time.Duration(rand.Int64N(int64(limit) + 1)) //nolint:gosec // Retry jitter only spreads request timing and is not security-sensitive.
 }
 
-func (g *gate) backoffCapLocked() time.Duration {
+func (g *admission) backoffCapLocked() time.Duration {
 	d := backoffBase
 	for i := 0; i < g.backoffAttempt; i++ {
 		if d >= g.backoffMax {
@@ -31,7 +31,7 @@ func (g *gate) backoffCapLocked() time.Duration {
 	return d
 }
 
-func (g *gate) enterBackoffLocked(at time.Time) {
+func (g *admission) enterBackoffLocked(at time.Time) {
 	if at.IsZero() {
 		at = g.now()
 	}
@@ -53,7 +53,7 @@ func (g *gate) enterBackoffLocked(at time.Time) {
 	g.probeWaiter = nil
 }
 
-func (g *gate) clearBackoffLocked() {
+func (g *admission) clearBackoffLocked() {
 	g.backoffAttempt = 0
 	g.backoff = 0
 	g.backoffUntil = time.Time{}
