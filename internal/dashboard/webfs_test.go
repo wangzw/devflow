@@ -188,6 +188,26 @@ func TestWebFSIndexStructure(t *testing.T) {
 		t.Errorf("found %d nav elements with id projects, want 1", projectsNavCount)
 	}
 	root := parseHTMLDocument(t, index)
+	bodies := root.findTag("body")
+	if len(bodies) != 1 {
+		t.Fatalf("found %d body elements, want 1", len(bodies))
+	}
+	body := bodies[0]
+	if len(body.children) == 0 {
+		t.Fatal("body has no skip link")
+	}
+	skipLink := body.children[0]
+	if skipLink.tag != "a" || !skipLink.hasClass("skip-link") {
+		class, _ := skipLink.attr("class")
+		t.Errorf("body first element = <%s class=%q>, want skip link anchor", skipLink.tag, class)
+	}
+	requireAttr(t, ".skip-link", skipLink, "href", "#content")
+	requireAttr(t, ".skip-link", skipLink, "data-focus-key", "skip-link")
+	main := requireElementByID(t, root, "content")
+	if main.tag != "main" {
+		t.Errorf("#content tag = %q, want main", main.tag)
+	}
+	requireAttr(t, "#content", main, "tabindex", "-1")
 	collapsibleHeadings := map[string]string{
 		"needs":     "Needs you",
 		"anomalies": "Agent anomalies",
@@ -200,6 +220,7 @@ func TestWebFSIndexStructure(t *testing.T) {
 		requireAttr(t, "section "+id+" toggle", toggle, "type", "button")
 		requireAttr(t, "section "+id+" toggle", toggle, "aria-expanded", "false")
 		requireAttr(t, "section "+id+" toggle", toggle, "aria-controls", id+"-body")
+		requireAttr(t, "section "+id+" toggle", toggle, "data-focus-key", "section-toggle:"+id)
 		label := requireUniqueAttrElement(t, toggle, "section "+id+" label", "span", "class", "section-toggle-label")
 		requireText(t, "section "+id+" label", label, heading)
 		count := requireUniqueAttrElement(t, toggle, "section "+id+" count", "span", "class", "section-count")
@@ -363,17 +384,20 @@ func TestWebFSIndexSectionHeadings(t *testing.T) {
 	}
 }
 
-// TestWebFSIndexReferences checks that index.html references only app.js,
-// the favicon, the replay page and style.css at the WebFS root and points to
-// no other address.
+// TestWebFSIndexReferences checks that index.html references only the skip
+// target, app.js, the favicon, the replay page and style.css at the WebFS root
+// and points to no other address.
 func TestWebFSIndexReferences(t *testing.T) {
 	index := readIndex(t)
 	refs := pageReferences(index)
-	want := []string{"/app.js", "/favicon.ico", "/replay/", "/style.css"}
+	want := []string{"#content", "/app.js", "/favicon.ico", "/replay/", "/style.css"}
 	if !slices.Equal(refs, want) {
 		t.Errorf("index.html references = %v, want %v", refs, want)
 	}
 	for _, ref := range refs {
+		if ref == "#content" {
+			continue
+		}
 		if !strings.HasPrefix(ref, "/") || strings.HasPrefix(ref, "//") {
 			t.Errorf("reference %q is not a root-relative local path", ref)
 		}
@@ -388,6 +412,9 @@ func TestWebFSIndexReferences(t *testing.T) {
 func TestWebFSIndexReferencedFilesExist(t *testing.T) {
 	fsys := WebFS()
 	for _, ref := range pageReferences(readIndex(t)) {
+		if strings.HasPrefix(ref, "#") {
+			continue
+		}
 		path := strings.TrimPrefix(ref, "/")
 		if strings.HasSuffix(path, "/") {
 			path += "index.html"
@@ -422,6 +449,9 @@ func TestWebFSIndexReplayLink(t *testing.T) {
 	}
 	if text := strings.TrimSpace(match[1]); text != "Replay" {
 		t.Errorf("#replay-link text = %q, want Replay", text)
+	}
+	if key, _ := attrValue(attrs, "data-focus-key"); key != "replay-link" {
+		t.Errorf("#replay-link data-focus-key = %q, want replay-link", key)
 	}
 	linkAt := strings.Index(index, match[0])
 	navAt := strings.Index(index, `<nav id="projects"`)

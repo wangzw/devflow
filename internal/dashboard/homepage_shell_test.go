@@ -103,10 +103,28 @@ func TestHomepageShellStructure(t *testing.T) {
 		}
 	}
 
+	bodies := root.findTag("body")
+	if len(bodies) != 1 {
+		t.Fatalf("found %d body elements, want 1", len(bodies))
+	}
+	if len(bodies[0].children) == 0 {
+		t.Fatal("body has no skip link")
+	}
+	skipLink := bodies[0].children[0]
+	if skipLink.tag != "a" || !skipLink.hasClass("skip-link") {
+		class, _ := skipLink.attr("class")
+		t.Errorf("body first element = <%s class=%q>, want skip link anchor", skipLink.tag, class)
+	}
+	requireAttr(t, ".skip-link", skipLink, "href", "#content")
+	requireAttr(t, ".skip-link", skipLink, "data-focus-key", "skip-link")
+	requireText(t, ".skip-link", skipLink, "Skip to content")
+
 	mains := root.findTag("main")
 	if len(mains) != 1 {
 		t.Fatalf("found %d main elements, want 1", len(mains))
 	}
+	requireAttr(t, "main", mains[0], "id", "content")
+	requireAttr(t, "main", mains[0], "tabindex", "-1")
 	var sections []*htmlNode
 	for _, child := range mains[0].children {
 		if child.tag == "section" {
@@ -180,6 +198,7 @@ func TestHomepageShellStructure(t *testing.T) {
 			}
 			requireAttr(t, "#"+id+" .section-toggle", toggle, "type", "button")
 			requireAttr(t, "#"+id+" .section-toggle", toggle, "aria-expanded", "false")
+			requireAttr(t, "#"+id+" .section-toggle", toggle, "data-focus-key", "section-toggle:"+id)
 			controls, ok := toggle.attr("aria-controls")
 			if !ok || controls != id+"-body" {
 				t.Errorf("section %q toggle aria-controls = %q, want %q", id, controls, id+"-body")
@@ -243,9 +262,14 @@ func TestHomepageShellStructure(t *testing.T) {
 		t.Errorf("#replay-link tag = %q, want a", header.tag)
 	}
 	requireAttr(t, "#replay-link", header, "href", "/replay/")
+	requireAttr(t, "#replay-link", header, "data-focus-key", "replay-link")
+	requireText(t, "#replay-link", header, "Replay")
 	projects := requireElementByID(t, root, "projects")
 	if projects.tag != "nav" {
 		t.Errorf("#projects tag = %q, want nav", projects.tag)
+	}
+	if links := projects.findTag("a"); len(links) != 0 {
+		t.Errorf("static #projects has %d links, want none before projects load", len(links))
 	}
 	status := requireElementByID(t, root, "status")
 	requireAttr(t, "#status", status, "role", "status")

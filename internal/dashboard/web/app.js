@@ -548,10 +548,6 @@ function updateReplayLink() {
   }
 }
 
-function replayProjectHref(name) {
-  return `/replay/?project=${encodeURIComponent(name)}`;
-}
-
 async function readResponse(response, request) {
   if (response.status === 404) {
     const body = await parseJSON(response);
@@ -811,20 +807,14 @@ function renderProjects(projects) {
       ? document.activeElement.getAttribute("href")
       : null;
 
-  const desired = [{ href: "/", label: "All projects", current: project === "", replayProject: null }];
+  const desired = [{ href: "/", label: "All projects", current: project === "", focusKey: "project:all" }];
   const currentKey = project.toLowerCase();
   for (const name of projects) {
     desired.push({
       href: `/?project=${encodeURIComponent(name)}`,
       label: name,
       current: currentKey !== "" && name.toLowerCase() === currentKey,
-      replayProject: null,
-    });
-    desired.push({
-      href: replayProjectHref(name),
-      label: "Replay",
-      current: false,
-      replayProject: name,
+      focusKey: `project:${name}`,
     });
   }
 
@@ -853,23 +843,15 @@ function renderProjects(projects) {
     if (link.textContent !== item.label) {
       link.textContent = item.label;
     }
+    if (link.dataset.focusKey !== item.focusKey) {
+      link.dataset.focusKey = item.focusKey;
+    }
     if (item.current) {
       if (link.getAttribute("aria-current") !== "page") {
         link.setAttribute("aria-current", "page");
       }
     } else if (link.hasAttribute("aria-current")) {
       link.removeAttribute("aria-current");
-    }
-    if (item.replayProject !== null) {
-      if (link.getAttribute("class") !== "replay-link") {
-        link.setAttribute("class", "replay-link");
-      }
-      if (link.getAttribute("data-project") !== item.replayProject) {
-        link.setAttribute("data-project", item.replayProject);
-      }
-    } else if (link.getAttribute("class") === "replay-link") {
-      link.removeAttribute("class");
-      link.removeAttribute("data-project");
     }
     nodes.push(link);
   });

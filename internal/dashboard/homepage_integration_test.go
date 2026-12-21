@@ -1095,6 +1095,23 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	if n := countNodes(t, ctx, `#stats > .section-toggle, #stats [data-section-body][hidden]`); n != 0 {
 		t.Errorf("#stats collapsed controls = %d, want 0", n)
 	}
+	chartDetailLabels := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll('#stats figure.stat-chart details.trend-details > summary')).map((summary) => summary.getAttribute('aria-label') || '')`)
+	if len(chartDetailLabels) == 0 {
+		t.Fatal("no chart detail summaries")
+	}
+	seenLabels := map[string]bool{}
+	for _, label := range chartDetailLabels {
+		if !strings.HasPrefix(label, "Data table: ") || len(label) <= len("Data table: ") {
+			t.Errorf("chart detail summary aria-label = %q, want chart label context", label)
+		}
+		if seenLabels[label] {
+			t.Errorf("chart detail summary aria-label %q is not distinct", label)
+		}
+		seenLabels[label] = true
+	}
+	if !slices.Contains(chartDetailLabels, "Data table: Token usage by day (chart:example/app:tokens)") {
+		t.Errorf("chart detail summary labels = %v, want token usage chart label", chartDetailLabels)
+	}
 	if n := countNodes(t, ctx, `#stats .phases .tile, #stats .phase.tile`); n != 0 {
 		t.Errorf("old phase tile wall elements = %d, want 0", n)
 	}
@@ -1447,11 +1464,46 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 		t.Errorf("top replay link = %+v", got)
 	}
 	if got := navLinks(t, ctx); !slices.Equal(got, []appLink{
-		{Href: "/", Text: "All projects", Current: "page"},
-		{Href: "/?project=example%2Fapp", Text: "example/app", Current: ""},
-		{Href: "/replay/?project=example%2Fapp", Text: "Replay", Current: ""},
+		{Href: "/", Text: "All projects", Current: "page", FocusKey: "project:all"},
+		{Href: "/?project=example%2Fapp", Text: "example/app", Current: "", FocusKey: "project:example/app"},
 	}) {
 		t.Errorf("project nav = %+v", got)
+	}
+	shell := evalValue[struct {
+		SkipFirst        bool    `json:"skipFirst"`
+		SkipText         string  `json:"skipText"`
+		SkipHref         string  `json:"skipHref"`
+		SkipKey          string  `json:"skipKey"`
+		MainTag          string  `json:"mainTag"`
+		MainTabIndex     string  `json:"mainTabIndex"`
+		MainScrollMargin float64 `json:"mainScrollMargin"`
+		ReplayKey        string  `json:"replayKey"`
+		ReplayCount      int     `json:"replayCount"`
+		NavReplayLinks   int     `json:"navReplayLinks"`
+	}](t, ctx, `(() => {
+		const skip = document.querySelector('.skip-link');
+		const main = document.getElementById('content');
+		return {
+			skipFirst: Boolean(skip) && document.body.firstElementChild === skip,
+			skipText: skip ? skip.textContent.trim() : '',
+			skipHref: skip ? (skip.getAttribute('href') || '') : '',
+			skipKey: skip ? (skip.dataset.focusKey || '') : '',
+			mainTag: main ? main.tagName : '',
+			mainTabIndex: main ? (main.getAttribute('tabindex') || '') : '',
+			mainScrollMargin: main ? (parseFloat(getComputedStyle(main).scrollMarginTop) || 0) : 0,
+			replayKey: document.getElementById('replay-link')?.dataset.focusKey || '',
+			replayCount: Array.from(document.querySelectorAll('a')).filter((a) => a.textContent.trim() === 'Replay').length,
+			navReplayLinks: document.querySelectorAll('nav#projects a.replay-link[data-project]').length,
+		};
+	})()`)
+	if !shell.SkipFirst || shell.SkipText != "Skip to content" || shell.SkipHref != "#content" || shell.SkipKey != "skip-link" {
+		t.Errorf("skip link = %+v", shell)
+	}
+	if shell.MainTag != "MAIN" || shell.MainTabIndex != "-1" || shell.MainScrollMargin <= 0 {
+		t.Errorf("main content target = %+v", shell)
+	}
+	if shell.ReplayKey != "replay-link" || shell.ReplayCount != 1 || shell.NavReplayLinks != 0 {
+		t.Errorf("replay link uniqueness = %+v", shell)
 	}
 	favicon := evalValue[struct {
 		Status int `json:"status"`
@@ -1564,6 +1616,30 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	}
 	if opened.ScrollY <= 0 {
 		t.Fatalf("page did not scroll, scrollY = %v", opened.ScrollY)
+	}
+	sticky := evalValue[struct {
+		HeaderPosition string  `json:"headerPosition"`
+		ScrollY        float64 `json:"scrollY"`
+		StatusTop      float64 `json:"statusTop"`
+		StatusBottom   float64 `json:"statusBottom"`
+		StatusVisible  bool    `json:"statusVisible"`
+		InnerHeight    float64 `json:"innerHeight"`
+	}](t, ctx, `(() => {
+		const header = document.querySelector('header');
+		const status = document.getElementById('status');
+		const rect = status ? status.getBoundingClientRect() : null;
+		return {
+			headerPosition: header ? getComputedStyle(header).position : '',
+			scrollY: window.scrollY,
+			statusTop: rect ? rect.top : -1,
+			statusBottom: rect ? rect.bottom : -1,
+			statusVisible: Boolean(status && status.getClientRects().length > 0),
+			innerHeight: window.innerHeight,
+		};
+	})()`)
+	if sticky.HeaderPosition != "sticky" || sticky.ScrollY <= 0 || !sticky.StatusVisible ||
+		sticky.StatusTop < 0 || sticky.StatusBottom > sticky.InnerHeight {
+		t.Errorf("sticky status after scroll = %+v, want visible inside viewport", sticky)
 	}
 
 	beforeRefresh := appFetch(t, ctx).Count
@@ -1705,6 +1781,9 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	assertContains(t, queryText(t, ctx, `#units [data-column="in-progress"] .column-count`), "7", "in-progress count")
 	collapse := `#units details[data-key="units-collapse:in-progress"]`
 	assertContains(t, queryText(t, ctx, collapse+" > summary"), "2 more: 2 In progress", "collapse summary")
+	if got := evalValue[string](t, ctx, `document.querySelector('#units details[data-key="units-collapse:in-progress"] > summary')?.getAttribute("aria-label") || ""`); got != "More in In progress: 2 more: 2 In progress" {
+		t.Errorf("collapse summary aria-label = %q", got)
+	}
 	if got := attrValues(t, ctx, collapse+" .unit-card", "id"); !slices.Equal(got, []string{"33", "34"}) {
 		t.Errorf("collapsed in-progress cards = %v, want [33 34]", got)
 	}
@@ -2526,8 +2605,8 @@ func TestHomepageIntegrationUnknownProjectAndNoProjects(t *testing.T) {
 		if n := evalValue[int](t, ctx, `document.querySelector('#needs .waiting-item[data-id="1"]').getClientRects().length`); n == 0 {
 			t.Error("Needs you content should stay visible after projects recover")
 		}
-		if got := navLinks(t, ctx); len(got) != 3 {
-			t.Errorf("project nav after projects recover = %+v, want All projects, project and Replay links", got)
+		if got := navLinks(t, ctx); len(got) != 2 {
+			t.Errorf("project nav after projects recover = %+v, want All projects and project links", got)
 		}
 		if top := readHomepageTopBlockers(t, ctx); top.Heading != "Top blockers (2)" || top.MainItems != 2 {
 			t.Errorf("Top blockers after projects recover = %+v, want two items", top)
