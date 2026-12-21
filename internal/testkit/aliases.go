@@ -9,7 +9,9 @@ import (
 // ManualClock is the manual clock returned by Harness.Clock.
 type ManualClock = testclock.Clock
 
-// FakeGitHub is the fake GitHub server returned by Harness.GitHub.
+// FakeGitHub is the fake GitHub server returned by Harness.GitHub. Its read,
+// write, scripted-state, fault and hook methods are documented in package
+// fakegithub.
 type FakeGitHub = fakegithub.Server
 
 // SandboxRepo is the sandbox repository returned by Harness.Repo.

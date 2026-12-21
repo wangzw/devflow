@@ -25,15 +25,18 @@ type RemoteBridge interface {
 // "identical", "ahead", "behind" or "diverged"; found is false when either
 // commit is missing.
 type RemoteComparer interface {
+	// CompareRemoteCommits returns relation relative to base, whether both
+	// commits exist, and any remote error.
 	CompareRemoteCommits(base, head string) (relation string, found bool, err error)
 }
 
 // RefUpdateFailure is a RemoteBridge ref-update error that classifies the
-// rejection. IsNotFastForward reports a non-fast-forward update; IsRefNotFound
-// reports a missing ref.
+// rejection.
 type RefUpdateFailure interface {
 	error
+	// IsNotFastForward reports a non-fast-forward update.
 	IsNotFastForward() bool
+	// IsRefNotFound reports a missing ref.
 	IsRefNotFound() bool
 }
 

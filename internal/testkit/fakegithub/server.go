@@ -1,4 +1,3 @@
-// Package fakegithub provides a fake GitHub REST API for tests.
 package fakegithub
 
 import (

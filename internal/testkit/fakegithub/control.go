@@ -12,6 +12,7 @@ import (
 // writes. It is used only by evaluation control methods and is not part of
 // GitHub API read responses.
 type IssueDetail struct {
+	// Issue embeds the base issue fields.
 	Issue
 	// ID is the numeric issue id used when adding a sub-issue through the API.
 	ID int64
