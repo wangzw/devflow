@@ -1308,6 +1308,11 @@ func TestRenderLongTextAt360(t *testing.T) {
 		}},
 	}
 	renderValue(t, ctx, data, "example/app")
+	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
+		expandSection(t, ctx, id)
+	}
+	expandUnitCard(t, ctx, `#units article.unit-card[data-id="12"]`)
+	expandUnitCard(t, ctx, `#units article.unit-card[data-id="13"]`)
 
 	metrics := evalValue[viewportMetrics](t, ctx, `(() => ({
 		scrollWidth: document.documentElement.scrollWidth,
