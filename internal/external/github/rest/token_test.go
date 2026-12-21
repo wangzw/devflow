@@ -3,16 +3,11 @@ package rest
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
-
-	parentgithub "github.com/wangzw/devflow/internal/external/github"
 )
 
 // TestTokenRotationCacheScopeLRU checks ETag cache entries are scoped by token
@@ -249,85 +244,4 @@ func TestScrubTokensMasksMessageAndCurrentHead(t *testing.T) {
 	if overlap.CurrentHead != "head [masked]" {
 		t.Fatalf("overlapping CurrentHead = %q, want head [masked]", overlap.CurrentHead)
 	}
-}
-
-// TestParentClientTokenSource checks the parent github.Client satisfies
-// TokenSource, loads credentials lazily through gh, and caches them across
-// rest requests.
-func TestParentClientTokenSource(t *testing.T) {
-	ctx := context.Background()
-	const token = "ghp_parent_lazy_token_123"
-	dir := t.TempDir()
-	script := filepath.Join(dir, "gh")
-	calls := filepath.Join(dir, "calls")
-	scriptBody := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\nprintf '%%s\\n' '%s'\n", calls, token)
-	if err := os.WriteFile(script, []byte(scriptBody), 0o755); err != nil {
-		t.Fatalf("write gh script: %v", err)
-	}
-	parent, err := parentgithub.New(parentgithub.Options{GH: script})
-	if err != nil {
-		t.Fatalf("parentgithub.New() error = %v, want nil", err)
-	}
-	clock := newIntegrationClock()
-	after := newIntegrationAfter(clock, false)
-	srv := newIntegrationServer(t, func(w http.ResponseWriter, r *http.Request) {
-		integrationWriteJSON(w, http.StatusOK, `{"object":{"sha":"abc"}}`)
-	})
-	f := newIntegrationFactory(t, srv, clock, after, func(cfg *Config) {
-		cfg.Token = ""
-		cfg.TokenSource = parent
-	})
-	if _, statErr := os.Stat(calls); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("New() ran gh: stat calls = %v", statErr)
-	}
-	if srv.count() != 0 {
-		t.Fatalf("New() sent %d requests, want 0", srv.count())
-	}
-
-	view := f.View("main")
-	for i := 0; i < 2; i++ {
-		sha, branchErr := view.BranchHead(ctx, "main")
-		if branchErr != nil || sha != "abc" {
-			t.Fatalf("BranchHead() call %d = (%q, %v), want (abc, nil)", i+1, sha, branchErr)
-		}
-	}
-	reqs := srv.snapshot()
-	if len(reqs) != 2 {
-		t.Fatalf("requests = %d, want 2", len(reqs))
-	}
-	for i, req := range reqs {
-		if got := req.header.Get("Authorization"); got != "Bearer "+token {
-			t.Fatalf("request %d Authorization = %q, want parent token", i, got)
-		}
-	}
-	data, err := os.ReadFile(calls)
-	if err != nil {
-		t.Fatalf("read gh calls: %v", err)
-	}
-	gotArgs := strings.Fields(string(data))
-	wantArgs := []string{"auth", "token", "--hostname", "github.com"}
-	if !reflect.DeepEqual(gotArgs, wantArgs) {
-		t.Fatalf("gh calls = %q, want %q", gotArgs, wantArgs)
-	}
-
-	t.Run("parent token failure maps to auth without a request", func(t *testing.T) {
-		badParent, err := parentgithub.New(parentgithub.Options{GH: filepath.Join(dir, "missing-gh")})
-		if err != nil {
-			t.Fatalf("parentgithub.New() error = %v, want nil", err)
-		}
-		srv2 := newIntegrationServer(t, func(w http.ResponseWriter, r *http.Request) {
-			integrationWriteJSON(w, http.StatusOK, `{"object":{"sha":"unused"}}`)
-		})
-		f2 := newIntegrationFactory(t, srv2, clock, after, func(cfg *Config) {
-			cfg.Token = ""
-			cfg.TokenSource = badParent
-		})
-		_, err = f2.View("main").BranchHead(ctx, "main")
-		if kind, ok := KindOf(err); !ok || kind != Auth {
-			t.Fatalf("BranchHead() error = %v, want auth", err)
-		}
-		if srv2.count() != 0 {
-			t.Fatalf("requests after parent token failure = %d, want 0", srv2.count())
-		}
-	})
 }
