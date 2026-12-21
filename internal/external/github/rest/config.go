@@ -44,7 +44,9 @@ type Config struct {
 	APIVersion string
 	// UserAgent is sent as User-Agent; empty uses devflow.
 	UserAgent string
-	// HTTPClient is the HTTP client to use; nil builds one with the design connection pool.
+	// HTTPClient is the HTTP client to use; nil builds one with the design
+	// connection pool, HTTP/2 health checks, no overall timeout and no
+	// automatic redirects.
 	HTTPClient *http.Client
 	// Now returns the current time; nil uses time.Now.
 	Now func() time.Time
@@ -161,20 +163,4 @@ func resolveConfig(cfg Config) (resolvedConfig, error) {
 		etagCapacity:   etagCapacity,
 		recorder:       cfg.Recorder,
 	}, nil
-}
-
-func defaultHTTPClient() *http.Client {
-	base, ok := http.DefaultTransport.(*http.Transport)
-	var transport *http.Transport
-	if ok {
-		transport = base.Clone()
-	} else {
-		transport = &http.Transport{Proxy: http.ProxyFromEnvironment}
-	}
-	transport.MaxIdleConns = 64
-	transport.MaxIdleConnsPerHost = 32
-	transport.IdleConnTimeout = 90 * time.Second
-	transport.TLSHandshakeTimeout = 10 * time.Second
-	transport.ResponseHeaderTimeout = 15 * time.Second
-	return &http.Client{Transport: transport}
 }
