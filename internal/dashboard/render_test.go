@@ -2676,6 +2676,51 @@ func TestRenderUnitStartDependencyGap(t *testing.T) {
 	}
 }
 
+// TestRenderAdvisoryAnomalyLabels checks that the three advisory anomaly kinds
+// show readable labels instead of their raw kind names.
+func TestRenderAdvisoryAnomalyLabels(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	kinds := []string{
+		"parallelism-imbalance",
+		"shared-idle-prerequisite",
+		"task-closeout-gate",
+	}
+	labels := []string{
+		"low parallel throughput",
+		"units waiting on idle prerequisite",
+		"units waiting on task closeout",
+	}
+	anomalies := make([]any, 0, len(kinds))
+	for i, kind := range kinds {
+		anomalies = append(anomalies, map[string]any{
+			"project": "example/app", "id": i + 1, "kind": kind, "item": nil,
+			"text":       "advisory anomaly " + kind,
+			"since":      "2026-12-17T09:00:00+08:00",
+			"recipients": []any{"owner"},
+		})
+	}
+	renderValue(t, ctx, map[string]any{
+		"now": "2026-12-17T10:00:00+08:00", "projects": []any{"example/app"},
+		"waiting": []any{}, "active": map[string]any{"tasks": []any{}, "units": []any{}},
+		"anomalies": anomalies, "stats": []any{}, "finished": []any{},
+		"decisions": []any{}, "sessions": []any{},
+	}, "example/app")
+
+	for i, kind := range kinds {
+		want := "Anomaly: " + labels[i]
+		selector := fmt.Sprintf(`#anomalies .anomaly[data-id="%d"] .kind-tag`, i+1)
+		got := queryText(t, ctx, selector)
+		if got != want {
+			t.Errorf("anomaly %s label = %q, want %q", kind, got, want)
+		}
+		if got == "Anomaly: "+kind {
+			t.Errorf("anomaly %s label = %q, want readable label instead of raw kind name", kind, got)
+		}
+	}
+	assertNoNullish(t, ctx)
+}
+
 // TestRenderOriginAnomaly checks that the three origin anomaly kinds show
 // readable labels instead of their raw kind names.
 func TestRenderOriginAnomaly(t *testing.T) {
