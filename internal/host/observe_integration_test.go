@@ -70,7 +70,7 @@ const (
 
 func observeIntegrationStartWithModules(
 	t *testing.T,
-	f *trainIntegrationFixture,
+	f *observeIntegrationFixture,
 	clk *testclock.Clock,
 	modules func(Config) []core.Module,
 ) {
@@ -143,12 +143,12 @@ type observeIntegrationProblemBody struct {
 	Detail string `json:"detail"`
 }
 
-func observeIntegrationAssertProblem(t *testing.T, res trainIntegrationResponse, wantCode apperr.Code, wantStatus int) observeIntegrationProblemBody {
+func observeIntegrationAssertProblem(t *testing.T, res observeIntegrationResponse, wantCode apperr.Code, wantStatus int) observeIntegrationProblemBody {
 	t.Helper()
 	if res.status != wantStatus {
 		t.Fatalf("status = %d, want %d; body %s", res.status, wantStatus, res.body)
 	}
-	if got := trainIntegrationMediaType(res.header.Get("Content-Type")); got != "application/problem+json" {
+	if got := observeIntegrationMediaType(res.header.Get("Content-Type")); got != "application/problem+json" {
 		t.Errorf("Content-Type = %q, want application/problem+json", res.header.Get("Content-Type"))
 	}
 	var body observeIntegrationProblemBody
@@ -196,7 +196,7 @@ func observeIntegrationAssertProblem(t *testing.T, res trainIntegrationResponse,
 	return body
 }
 
-func observeIntegrationAssertJSONSuccess(t *testing.T, res trainIntegrationResponse, wantSchema string) map[string]any {
+func observeIntegrationAssertJSONSuccess(t *testing.T, res observeIntegrationResponse, wantSchema string) map[string]any {
 	t.Helper()
 	if res.status != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body %s", res.status, res.body)
@@ -223,7 +223,7 @@ func observeIntegrationAssertJSONSuccess(t *testing.T, res trainIntegrationRespo
 	return body
 }
 
-func observeIntegrationAssertMetricsSuccess(t *testing.T, res trainIntegrationResponse) string {
+func observeIntegrationAssertMetricsSuccess(t *testing.T, res observeIntegrationResponse) string {
 	t.Helper()
 	if res.status != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body %s", res.status, res.body)
@@ -243,16 +243,16 @@ func observeIntegrationAssertMetricsSuccess(t *testing.T, res trainIntegrationRe
 	return string(res.body)
 }
 
-func observeIntegrationAssertNoObserveExport(t *testing.T, f *trainIntegrationFixture) {
+func observeIntegrationAssertNoObserveExport(t *testing.T, f *observeIntegrationFixture) {
 	t.Helper()
-	doc := trainIntegrationExpectSuccess(t, f.request(http.MethodGet, "/openapi.json", nil, nil))
+	doc := observeIntegrationExpectSuccess(t, f.request(http.MethodGet, "/openapi.json", nil, nil))
 	paths, _ := doc["paths"].(map[string]any)
 	for path := range paths {
 		if strings.Contains(strings.ToLower(path), "observe") {
 			t.Errorf("OpenAPI declares observe path %s", path)
 		}
 	}
-	for id := range trainIntegrationOpenAPIOperations(t, doc) {
+	for id := range observeIntegrationOpenAPIOperations(t, doc) {
 		if strings.HasPrefix(id, "observe.") {
 			t.Errorf("OpenAPI declares observe operation %s", id)
 		}
@@ -281,7 +281,7 @@ func observeIntegrationAssertNoObserveExport(t *testing.T, f *trainIntegrationFi
 	}
 }
 
-func observeIntegrationDecodeChangePage(t *testing.T, res trainIntegrationResponse) observe.ChangePage {
+func observeIntegrationDecodeChangePage(t *testing.T, res observeIntegrationResponse) observe.ChangePage {
 	t.Helper()
 	observeIntegrationAssertJSONSuccess(t, res, "devflow.observe.changes/v1")
 	var page observe.ChangePage
@@ -362,11 +362,11 @@ func observeIntegrationSeedEvents(
 }
 
 type observeIntegrationAsyncResult struct {
-	res trainIntegrationResponse
+	res observeIntegrationResponse
 	err error
 }
 
-func (f *trainIntegrationFixture) asyncGet(ctx context.Context, path string, headers map[string]string) observeIntegrationAsyncResult {
+func (f *observeIntegrationFixture) asyncGet(ctx context.Context, path string, headers map[string]string) observeIntegrationAsyncResult {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.url()+path, nil)
 	if err != nil {
 		return observeIntegrationAsyncResult{err: err}
@@ -387,7 +387,7 @@ func (f *trainIntegrationFixture) asyncGet(ctx context.Context, path string, hea
 	for name, values := range resp.Header {
 		header[name] = slices.Clone(values)
 	}
-	return observeIntegrationAsyncResult{res: trainIntegrationResponse{
+	return observeIntegrationAsyncResult{res: observeIntegrationResponse{
 		status: resp.StatusCode,
 		header: header,
 		body:   raw,
@@ -498,7 +498,7 @@ func observeIntegrationFindOTelCounter(
 }
 
 func observeIntegrationWaitMetricsBody(
-	t *testing.T, f *trainIntegrationFixture, path, want string,
+	t *testing.T, f *observeIntegrationFixture, path, want string,
 ) string {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -516,7 +516,7 @@ func observeIntegrationWaitMetricsBody(
 }
 
 func TestObserveIntegrationViewsDefaultDisabledNoObserveSurface(t *testing.T) {
-	f := newTrainIntegrationFixtureWithSandbox(t, "", false)
+	f := newObserveIntegrationFixtureWithSandbox(t, "", false)
 	f.start()
 
 	observeIntegrationAssertModulesAbsent(t, f.inst,
@@ -623,7 +623,7 @@ func TestObserveIntegrationBaselineModulesAndLifecycleUnchanged(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newTrainIntegrationFixtureWithSandbox(t, tc.config, tc.sandbox)
+			f := newObserveIntegrationFixtureWithSandbox(t, tc.config, tc.sandbox)
 			clk := testclock.New(startTestFixedTime)
 			recorder := &startTestRecorder{}
 			modules := func(c Config) []core.Module {
@@ -669,7 +669,7 @@ func TestObserveIntegrationBaselineModulesAndLifecycleUnchanged(t *testing.T) {
 }
 
 func TestObserveIntegrationEnabledJSONRoutesWithoutMetrics(t *testing.T) {
-	f := newTrainIntegrationFixture(t, observeIntegrationTrainObserveEnabled)
+	f := newObserveIntegrationFixture(t, observeIntegrationTrainObserveEnabled)
 	f.start()
 	observeIntegrationAssertModulesPresent(t, f.inst, observe.ModuleName)
 	observeIntegrationAssertModulesAbsent(t, f.inst,
@@ -679,17 +679,17 @@ func TestObserveIntegrationEnabledJSONRoutesWithoutMetrics(t *testing.T) {
 	observeIntegrationAssertMissingProvider[observability.MeterProvider](t, f.inst, "MeterProvider")
 	observeIntegrationAssertMissingProvider[observability.TracerProvider](t, f.inst, "TracerProvider")
 
-	f.registerProject(trainIntegrationAlpha)
+	f.registerProject(observeIntegrationAlpha)
 	accept := map[string]string{"Accept": observeIntegrationObserveACCEPTMedia + "; version=1"}
 	routes := []struct {
 		name       string
 		path       string
 		wantSchema string
 	}{
-		{"trains", "/api/v1/observe/trains?project=" + trainIntegrationAlpha, "devflow.observe.fleet/v1"},
-		{"train", "/api/v1/observe/trains/main?project=" + trainIntegrationAlpha, "devflow.observe.train/v1"},
-		{"changes", "/api/v1/observe/trains/main/changes?project=" + trainIntegrationAlpha, "devflow.observe.changes/v1"},
-		{"report", "/api/v1/observe/report?project=" + trainIntegrationAlpha, "devflow.observe.report/v1"},
+		{"trains", "/api/v1/observe/trains?project=" + observeIntegrationAlpha, "devflow.observe.fleet/v1"},
+		{"train", "/api/v1/observe/trains/main?project=" + observeIntegrationAlpha, "devflow.observe.train/v1"},
+		{"changes", "/api/v1/observe/trains/main/changes?project=" + observeIntegrationAlpha, "devflow.observe.changes/v1"},
+		{"report", "/api/v1/observe/report?project=" + observeIntegrationAlpha, "devflow.observe.report/v1"},
 	}
 	bodyByRoute := map[string]map[string]any{}
 	for _, route := range routes {
@@ -809,7 +809,7 @@ func TestObserveIntegrationEnabledJSONRoutesWithoutMetrics(t *testing.T) {
 
 	for _, path := range []string{
 		"/api/v1/observe/metrics",
-		"/api/v1/observe/metrics?project=" + trainIntegrationAlpha,
+		"/api/v1/observe/metrics?project=" + observeIntegrationAlpha,
 		"/api/v1/observe/metrics?project=acme/missing",
 	} {
 		res := f.request(http.MethodGet, path, nil, nil)
@@ -983,7 +983,7 @@ func observeIntegrationInsertReportEvent(
 		VALUES (?, ?, ?, ?, ?)`, repo, target, at.UTC(), eventType, string(raw))
 }
 
-func observeIntegrationDecodeReportView(t *testing.T, res trainIntegrationResponse) observe.ReportView {
+func observeIntegrationDecodeReportView(t *testing.T, res observeIntegrationResponse) observe.ReportView {
 	t.Helper()
 	observeIntegrationAssertJSONSuccess(t, res, "devflow.observe.report/v1")
 	var view observe.ReportView
@@ -993,7 +993,7 @@ func observeIntegrationDecodeReportView(t *testing.T, res trainIntegrationRespon
 	return view
 }
 
-func observeIntegrationDecodeFleetView(t *testing.T, res trainIntegrationResponse) observe.FleetView {
+func observeIntegrationDecodeFleetView(t *testing.T, res observeIntegrationResponse) observe.FleetView {
 	t.Helper()
 	observeIntegrationAssertJSONSuccess(t, res, "devflow.observe.fleet/v1")
 	var view observe.FleetView
@@ -1003,7 +1003,7 @@ func observeIntegrationDecodeFleetView(t *testing.T, res trainIntegrationRespons
 	return view
 }
 
-func observeIntegrationDecodeTrainView(t *testing.T, res trainIntegrationResponse) observe.TrainView {
+func observeIntegrationDecodeTrainView(t *testing.T, res observeIntegrationResponse) observe.TrainView {
 	t.Helper()
 	observeIntegrationAssertJSONSuccess(t, res, "devflow.observe.train/v1")
 	var view observe.TrainView
@@ -1053,9 +1053,9 @@ func observeIntegrationAssertRawNull(t *testing.T, raw json.RawMessage, field st
 // TrainView projections through a real host with two projects sharing the same
 // target and segment branch names.
 func TestObserveIntegrationFleetAndTrainViews(t *testing.T) {
-	f := newTrainIntegrationFixture(t, observeIntegrationTrainObserveEnabled)
-	alphaRepo := f.repo(trainIntegrationAlpha)
-	betaRepo := f.repo(trainIntegrationBeta)
+	f := newObserveIntegrationFixture(t, observeIntegrationTrainObserveEnabled)
+	alphaRepo := f.repo(observeIntegrationAlpha)
+	betaRepo := f.repo(observeIntegrationBeta)
 	betaClone := betaRepo.Path()
 	betaHead := betaRepo.Commit(betaClone, map[string]string{"beta.txt": "beta\n"})
 	betaRepo.Push(betaClone, "main")
@@ -1064,14 +1064,14 @@ func TestObserveIntegrationFleetAndTrainViews(t *testing.T) {
 		t.Fatalf("project main heads = alpha %q beta %q, want distinct non-empty heads", alphaHead, betaHead)
 	}
 	f.start()
-	f.registerProject(trainIntegrationAlpha)
-	f.registerProject(trainIntegrationBeta)
+	f.registerProject(observeIntegrationAlpha)
+	f.registerProject(observeIntegrationBeta)
 
-	for _, project := range []string{trainIntegrationAlpha, trainIntegrationBeta} {
+	for _, project := range []string{observeIntegrationAlpha, observeIntegrationBeta} {
 		res := f.request(http.MethodGet, "/api/v1/observe/trains/main?project="+project, nil, nil)
 		observeIntegrationDecodeTrainView(t, res)
 	}
-	pauseRes := f.request(http.MethodPost, trainIntegrationProjectPath("/api/v1/trains/main/pause", trainIntegrationBeta), nil,
+	pauseRes := f.request(http.MethodPost, observeIntegrationProjectPath("/api/v1/trains/main/pause", observeIntegrationBeta), nil,
 		map[string]any{"reason": "beta hold", "requested_by": "tester-beta"})
 	if pauseRes.status != http.StatusOK {
 		t.Fatalf("pause beta: status %d, body %s", pauseRes.status, pauseRes.body)
@@ -1109,7 +1109,7 @@ func TestObserveIntegrationFleetAndTrainViews(t *testing.T) {
 
 	accept := map[string]string{"Accept": observeIntegrationObserveACCEPTMedia + "; version=1"}
 
-	alphaFleetRes := f.request(http.MethodGet, "/api/v1/observe/trains?project="+trainIntegrationAlpha, accept, nil)
+	alphaFleetRes := f.request(http.MethodGet, "/api/v1/observe/trains?project="+observeIntegrationAlpha, accept, nil)
 	alphaFleet := observeIntegrationDecodeFleetView(t, alphaFleetRes)
 	if len(alphaFleet.Targets) != 1 {
 		t.Fatalf("alpha fleet targets = %+v, want one", alphaFleet.Targets)
@@ -1122,7 +1122,7 @@ func TestObserveIntegrationFleetAndTrainViews(t *testing.T) {
 		t.Errorf("alpha fleet entry = %+v, want broken main with three open segments", alphaEntry)
 	}
 
-	betaFleetRes := f.request(http.MethodGet, "/api/v1/observe/trains?project="+trainIntegrationBeta, accept, nil)
+	betaFleetRes := f.request(http.MethodGet, "/api/v1/observe/trains?project="+observeIntegrationBeta, accept, nil)
 	betaFleet := observeIntegrationDecodeFleetView(t, betaFleetRes)
 	if len(betaFleet.Targets) != 1 {
 		t.Fatalf("beta fleet targets = %+v, want one", betaFleet.Targets)
@@ -1135,7 +1135,7 @@ func TestObserveIntegrationFleetAndTrainViews(t *testing.T) {
 		t.Errorf("beta fleet entry = %+v, want paused main with one open segment", betaEntry)
 	}
 
-	alphaRes := f.request(http.MethodGet, "/api/v1/observe/trains/main?project="+trainIntegrationAlpha, accept, nil)
+	alphaRes := f.request(http.MethodGet, "/api/v1/observe/trains/main?project="+observeIntegrationAlpha, accept, nil)
 	alphaView := observeIntegrationDecodeTrainView(t, alphaRes)
 	if alphaView.Target != "main" || alphaView.Phase != "broken" || alphaView.Cursor != 17 ||
 		alphaView.Head != alphaHead || alphaView.NextBase != alphaSeg3Head ||
@@ -1190,7 +1190,7 @@ func TestObserveIntegrationFleetAndTrainViews(t *testing.T) {
 		t.Errorf("alpha cursor header = %q, want 17", got)
 	}
 
-	betaRes := f.request(http.MethodGet, "/api/v1/observe/trains/main?project="+trainIntegrationBeta, accept, nil)
+	betaRes := f.request(http.MethodGet, "/api/v1/observe/trains/main?project="+observeIntegrationBeta, accept, nil)
 	betaView := observeIntegrationDecodeTrainView(t, betaRes)
 	if betaView.Target != "main" || betaView.Phase != "paused" || betaView.Cursor != 9 ||
 		betaView.Head != betaHead || betaView.NextBase != betaSegHead ||
@@ -1230,14 +1230,14 @@ func TestObserveIntegrationFleetAndTrainViews(t *testing.T) {
 
 func TestObserveIntegrationViewsETagAndPartialFailures(t *testing.T) {
 	t.Run("weak etag ignores age and reflects content changes", func(t *testing.T) {
-		f := newTrainIntegrationFixture(t, observeIntegrationTrainObserveEnabled)
+		f := newObserveIntegrationFixture(t, observeIntegrationTrainObserveEnabled)
 		f.start()
-		alphaRepo := f.registerProject(trainIntegrationAlpha)
+		alphaRepo := f.registerProject(observeIntegrationAlpha)
 		alphaHead := alphaRepo.RemoteHeads()["main"]
 		if alphaHead == "" {
 			t.Fatal("alpha repository has no main head")
 		}
-		path := "/api/v1/observe/trains/main?project=" + trainIntegrationAlpha
+		path := "/api/v1/observe/trains/main?project=" + observeIntegrationAlpha
 		observeIntegrationDecodeTrainView(t, f.request(http.MethodGet, path, nil, nil))
 		segmentHead := strings.Repeat("5", 40)
 		segmentIDs := observeIntegrationSeedTargetState(t, f.dataDir, alphaHead, segmentHead, 5, nil, "",
@@ -1313,15 +1313,15 @@ func TestObserveIntegrationViewsETagAndPartialFailures(t *testing.T) {
 
 	t.Run("partial target failure yields unknown entry", func(t *testing.T) {
 		config := "train:\n  enabled: true\n  allowed-targets: [\"main\", \"release\"]\nobserve:\n  enabled: true\n"
-		f := newTrainIntegrationFixture(t, config)
+		f := newObserveIntegrationFixture(t, config)
 		f.start()
-		f.registerProject(trainIntegrationAlpha)
+		f.registerProject(observeIntegrationAlpha)
 		observeIntegrationDecodeTrainView(t, f.request(http.MethodGet,
-			"/api/v1/observe/trains/main?project="+trainIntegrationAlpha, nil, nil))
+			"/api/v1/observe/trains/main?project="+observeIntegrationAlpha, nil, nil))
 		f.github.Fail(fakegithub.Fault{Kind: "auth"})
 		t.Cleanup(func() { f.github.Fail(fakegithub.Fault{}) })
 
-		res := f.request(http.MethodGet, "/api/v1/observe/trains?project="+trainIntegrationAlpha, nil, nil)
+		res := f.request(http.MethodGet, "/api/v1/observe/trains?project="+observeIntegrationAlpha, nil, nil)
 		fleet := observeIntegrationDecodeFleetView(t, res)
 		if len(fleet.Targets) != 2 {
 			t.Fatalf("fleet targets = %+v, want main and release", fleet.Targets)
@@ -1350,7 +1350,7 @@ func TestObserveIntegrationViewsETagAndPartialFailures(t *testing.T) {
 				continue
 			}
 			if record["operation"] != "observe.trains" || record["target"] != "release" ||
-				record["project"] != trainIntegrationAlpha {
+				record["project"] != observeIntegrationAlpha {
 				continue
 			}
 			if cause, _ := record["cause"].(string); strings.TrimSpace(cause) == "" {
@@ -1364,22 +1364,22 @@ func TestObserveIntegrationViewsETagAndPartialFailures(t *testing.T) {
 	})
 
 	t.Run("all target failures map to external unavailable", func(t *testing.T) {
-		f := newTrainIntegrationFixture(t, observeIntegrationTrainObserveEnabled)
+		f := newObserveIntegrationFixture(t, observeIntegrationTrainObserveEnabled)
 		f.start()
-		alphaRepo := f.registerProject(trainIntegrationAlpha)
+		alphaRepo := f.registerProject(observeIntegrationAlpha)
 		alphaHead := alphaRepo.RemoteHeads()["main"]
 		if alphaHead == "" {
 			t.Fatal("alpha repository has no main head")
 		}
 		observeIntegrationDecodeTrainView(t, f.request(http.MethodGet,
-			"/api/v1/observe/trains/main?project="+trainIntegrationAlpha, nil, nil))
+			"/api/v1/observe/trains/main?project="+observeIntegrationAlpha, nil, nil))
 		observeIntegrationExec(t, f.dataDir,
 			`UPDATE train_targets SET invalid_at = ?, updated = ? WHERE target_head = ?`,
 			startTestFixedTime, startTestFixedTime, alphaHead)
 		f.github.Fail(fakegithub.Fault{Kind: "auth"})
 		t.Cleanup(func() { f.github.Fail(fakegithub.Fault{}) })
 
-		res := f.request(http.MethodGet, "/api/v1/observe/trains?project="+trainIntegrationAlpha, nil, nil)
+		res := f.request(http.MethodGet, "/api/v1/observe/trains?project="+observeIntegrationAlpha, nil, nil)
 		observeIntegrationAssertProblem(t, res, apperr.ExternalUnavailable, http.StatusBadGateway)
 		raw := strings.ToLower(string(res.body))
 		if strings.Contains(raw, "github") {
@@ -1392,11 +1392,11 @@ func TestObserveIntegrationViewsETagAndPartialFailures(t *testing.T) {
 // projection, partial and total failures, validation errors and log redaction
 // through a real host and train service.
 func TestObserveIntegrationReportViewsAndErrors(t *testing.T) {
-	f := newTrainIntegrationFixture(t, observeIntegrationTrainReportTargets)
+	f := newObserveIntegrationFixture(t, observeIntegrationTrainReportTargets)
 	f.start()
-	f.registerProject(trainIntegrationAlpha)
-	f.registerProject(trainIntegrationBeta)
-	alphaRepo := observeIntegrationReportRepoKey(t, f.dataDir, trainIntegrationAlpha)
+	f.registerProject(observeIntegrationAlpha)
+	f.registerProject(observeIntegrationBeta)
+	alphaRepo := observeIntegrationReportRepoKey(t, f.dataDir, observeIntegrationAlpha)
 	observeIntegrationSeedReportTarget(t, f.dataDir, alphaRepo, "main")
 
 	now := startTestFixedTime
@@ -1442,7 +1442,7 @@ func TestObserveIntegrationReportViewsAndErrors(t *testing.T) {
 		map[string]any{"since": openSince, "failing": []any{}})
 
 	accept := map[string]string{"Accept": observeIntegrationObserveACCEPTMedia + "; version=1"}
-	base := "/api/v1/observe/report?project=" + trainIntegrationAlpha
+	base := "/api/v1/observe/report?project=" + observeIntegrationAlpha
 
 	allRes := f.request(http.MethodGet, base, accept, nil)
 	view := observeIntegrationDecodeReportView(t, allRes)
@@ -1588,23 +1588,23 @@ func TestObserveIntegrationReportViewsAndErrors(t *testing.T) {
 	})
 
 	t.Run("all target failures map to external unavailable", func(t *testing.T) {
-		betaRepo := observeIntegrationReportRepoKey(t, f.dataDir, trainIntegrationBeta)
+		betaRepo := observeIntegrationReportRepoKey(t, f.dataDir, observeIntegrationBeta)
 		observeIntegrationSeedReportTarget(t, f.dataDir, betaRepo, "main")
 		observeIntegrationSeedReportTarget(t, f.dataDir, betaRepo, "release")
 		observeIntegrationExec(t, f.dataDir,
 			`UPDATE train_targets SET invalid_at = ?, updated = ? WHERE repo = ?`,
 			now.UTC(), now.UTC(), betaRepo)
-		res := f.request(http.MethodGet, "/api/v1/observe/report?project="+trainIntegrationBeta, accept, nil)
+		res := f.request(http.MethodGet, "/api/v1/observe/report?project="+observeIntegrationBeta, accept, nil)
 		observeIntegrationAssertProblem(t, res, apperr.ExternalUnavailable, http.StatusBadGateway)
 	})
 
 	t.Run("target with empty report data", func(t *testing.T) {
-		empty := newTrainIntegrationFixture(t, observeIntegrationTrainObserveEnabled)
+		empty := newObserveIntegrationFixture(t, observeIntegrationTrainObserveEnabled)
 		empty.start()
-		empty.registerProject(trainIntegrationAlpha)
-		repo := observeIntegrationReportRepoKey(t, empty.dataDir, trainIntegrationAlpha)
+		empty.registerProject(observeIntegrationAlpha)
+		repo := observeIntegrationReportRepoKey(t, empty.dataDir, observeIntegrationAlpha)
 		observeIntegrationSeedReportTarget(t, empty.dataDir, repo, "main")
-		res := empty.request(http.MethodGet, "/api/v1/observe/report?project="+trainIntegrationAlpha+"&target=main", accept, nil)
+		res := empty.request(http.MethodGet, "/api/v1/observe/report?project="+observeIntegrationAlpha+"&target=main", accept, nil)
 		view := observeIntegrationDecodeReportView(t, res)
 		if !view.From.Equal(now.Add(-24*time.Hour)) || !view.To.Equal(now) ||
 			len(view.Targets) != 1 || view.Targets[0].Target != "main" ||
@@ -1622,12 +1622,12 @@ func TestObserveIntegrationReportViewsAndErrors(t *testing.T) {
 // labels, absence of collection failure logs and two-project isolation through
 // a real host and train service.
 func TestObserveIntegrationReportMetricsAndIsolation(t *testing.T) {
-	f := newTrainIntegrationFixture(t, observeIntegrationTrainReportMetrics)
+	f := newObserveIntegrationFixture(t, observeIntegrationTrainReportMetrics)
 	f.start()
-	f.registerProject(trainIntegrationAlpha)
-	f.registerProject(trainIntegrationBeta)
-	alphaRepo := observeIntegrationReportRepoKey(t, f.dataDir, trainIntegrationAlpha)
-	betaRepo := observeIntegrationReportRepoKey(t, f.dataDir, trainIntegrationBeta)
+	f.registerProject(observeIntegrationAlpha)
+	f.registerProject(observeIntegrationBeta)
+	alphaRepo := observeIntegrationReportRepoKey(t, f.dataDir, observeIntegrationAlpha)
+	betaRepo := observeIntegrationReportRepoKey(t, f.dataDir, observeIntegrationBeta)
 	now := startTestFixedTime
 
 	observeIntegrationSeedReportTarget(t, f.dataDir, alphaRepo, "main")
@@ -1671,7 +1671,7 @@ func TestObserveIntegrationReportMetricsAndIsolation(t *testing.T) {
 		map[string]any{"segment_id": betaSeg + 1, "reason": "timeout", "reason_detail": "timed out", "by": "tester-beta"})
 
 	t.Run("alpha project metrics text and seeded histograms", func(t *testing.T) {
-		res := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+trainIntegrationAlpha, nil, nil)
+		res := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+observeIntegrationAlpha, nil, nil)
 		body := observeIntegrationAssertMetricsSuccess(t, res)
 		for _, want := range []string{
 			"# TYPE devflow_first_pass_ratio gauge",
@@ -1715,7 +1715,7 @@ func TestObserveIntegrationReportMetricsAndIsolation(t *testing.T) {
 				t.Errorf("metrics sample lacks project label: %s", line)
 			}
 		}
-		for _, forbidden := range []string{trainIntegrationBeta, "merge_train", "devflow_observe_"} {
+		for _, forbidden := range []string{observeIntegrationBeta, "merge_train", "devflow_observe_"} {
 			if strings.Contains(body, forbidden) {
 				t.Errorf("metrics body contains %q:\n%s", forbidden, body)
 			}
@@ -1747,7 +1747,7 @@ func TestObserveIntegrationReportMetricsAndIsolation(t *testing.T) {
 				t.Errorf("all-project metrics body missing %q:\n%s", want, body)
 			}
 		}
-		filtered := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+trainIntegrationBeta, nil, nil)
+		filtered := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+observeIntegrationBeta, nil, nil)
 		filteredBody := observeIntegrationAssertMetricsSuccess(t, filtered)
 		for _, want := range []string{
 			`devflow_landed_30d{project="acme/beta",target="main"} 1`,
@@ -1760,7 +1760,7 @@ func TestObserveIntegrationReportMetricsAndIsolation(t *testing.T) {
 				t.Errorf("beta metrics body missing %q:\n%s", want, filteredBody)
 			}
 		}
-		for _, forbidden := range []string{trainIntegrationAlpha, "merge_train", "devflow_observe_"} {
+		for _, forbidden := range []string{observeIntegrationAlpha, "merge_train", "devflow_observe_"} {
 			if strings.Contains(filteredBody, forbidden) {
 				t.Errorf("beta metrics body contains %q:\n%s", forbidden, filteredBody)
 			}
@@ -1768,14 +1768,14 @@ func TestObserveIntegrationReportMetricsAndIsolation(t *testing.T) {
 	})
 
 	t.Run("report views stay isolated by project", func(t *testing.T) {
-		alphaRes := f.request(http.MethodGet, "/api/v1/observe/report?project="+trainIntegrationAlpha, nil, nil)
+		alphaRes := f.request(http.MethodGet, "/api/v1/observe/report?project="+observeIntegrationAlpha, nil, nil)
 		alpha := observeIntegrationDecodeReportView(t, alphaRes)
 		if len(alpha.Targets) != 1 || len(alpha.Targets[0].Landed) != 2 ||
 			alpha.Targets[0].Landed[0].Tag != "alpha-landed-2" ||
 			alpha.Targets[0].Landed[1].Tag != "alpha-landed-1" {
 			t.Errorf("alpha report landed = %+v, want alpha tags", alpha.Targets)
 		}
-		betaRes := f.request(http.MethodGet, "/api/v1/observe/report?project="+trainIntegrationBeta, nil, nil)
+		betaRes := f.request(http.MethodGet, "/api/v1/observe/report?project="+observeIntegrationBeta, nil, nil)
 		beta := observeIntegrationDecodeReportView(t, betaRes)
 		if len(beta.Targets) != 1 || len(beta.Targets[0].Landed) != 1 ||
 			beta.Targets[0].Landed[0].Tag != "beta-landed-1" ||
@@ -1792,7 +1792,7 @@ func TestObserveIntegrationReportMetricsAndIsolation(t *testing.T) {
 // default-disabled baseline and the observe.enabled=true, metrics=false gate.
 func TestObserveIntegrationReportDefaultDisabledAndMetricsGate(t *testing.T) {
 	t.Run("default config has no observe report or metrics surface", func(t *testing.T) {
-		f := newTrainIntegrationFixtureWithSandbox(t, "", false)
+		f := newObserveIntegrationFixtureWithSandbox(t, "", false)
 		f.start()
 		observeIntegrationAssertModulesAbsent(t, f.inst,
 			append([]string{observe.ModuleName, metrics.ModuleName}, allObservabilityModuleNames...)...)
@@ -1801,10 +1801,10 @@ func TestObserveIntegrationReportDefaultDisabledAndMetricsGate(t *testing.T) {
 		observeIntegrationAssertMissingProvider[observability.MeterProvider](t, f.inst, "MeterProvider")
 		for _, path := range []string{
 			"/api/v1/observe/report",
-			"/api/v1/observe/report?project=" + trainIntegrationAlpha,
-			"/api/v1/observe/report?project=" + trainIntegrationAlpha + "&target=main",
+			"/api/v1/observe/report?project=" + observeIntegrationAlpha,
+			"/api/v1/observe/report?project=" + observeIntegrationAlpha + "&target=main",
 			"/api/v1/observe/metrics",
-			"/api/v1/observe/metrics?project=" + trainIntegrationAlpha,
+			"/api/v1/observe/metrics?project=" + observeIntegrationAlpha,
 		} {
 			res := f.request(http.MethodGet, path, nil, nil)
 			if res.status != http.StatusNotFound {
@@ -1823,7 +1823,7 @@ func TestObserveIntegrationReportDefaultDisabledAndMetricsGate(t *testing.T) {
 
 	t.Run("enabled without metrics serves report but disables metrics collection", func(t *testing.T) {
 		provider := newObserveIntegrationMeterProvider()
-		f := newTrainIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveEnabled, true)
+		f := newObserveIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveEnabled, true)
 		clk := testclock.New(startTestFixedTime)
 		modules := func(c Config) []core.Module {
 			return append(DefaultModules(c, clk), observeIntegrationMeterProviderModule(provider))
@@ -1842,18 +1842,18 @@ func TestObserveIntegrationReportDefaultDisabledAndMetricsGate(t *testing.T) {
 			t.Errorf("MeterProvider was used while observe.metrics=false: %+v", snapshot)
 		}
 
-		f.registerProject(trainIntegrationAlpha)
-		repo := observeIntegrationReportRepoKey(t, f.dataDir, trainIntegrationAlpha)
+		f.registerProject(observeIntegrationAlpha)
+		repo := observeIntegrationReportRepoKey(t, f.dataDir, observeIntegrationAlpha)
 		observeIntegrationSeedReportTarget(t, f.dataDir, repo, "main")
-		reportRes := f.request(http.MethodGet, "/api/v1/observe/report?project="+trainIntegrationAlpha, nil, nil)
+		reportRes := f.request(http.MethodGet, "/api/v1/observe/report?project="+observeIntegrationAlpha, nil, nil)
 		view := observeIntegrationDecodeReportView(t, reportRes)
 		if len(view.Targets) != 1 || view.Targets[0].Target != "main" || len(view.Errors) != 0 ||
 			view.Total.VoidedByReason == nil {
 			t.Errorf("report while metrics disabled = %+v, want one empty main target", view)
 		}
 		for _, path := range []string{
-			"/api/v1/observe/metrics?project=" + trainIntegrationAlpha,
-			"/api/v1/observe/metrics?project=" + trainIntegrationAlpha + "&target=main",
+			"/api/v1/observe/metrics?project=" + observeIntegrationAlpha,
+			"/api/v1/observe/metrics?project=" + observeIntegrationAlpha + "&target=main",
 		} {
 			res := f.request(http.MethodGet, path, nil, nil)
 			if res.status != http.StatusNotFound {
@@ -1875,7 +1875,7 @@ func TestObserveIntegrationReportDefaultDisabledAndMetricsGate(t *testing.T) {
 
 func TestObserveIntegrationMetricsDisabledNoOTelOrCollection(t *testing.T) {
 	provider := newObserveIntegrationMeterProvider()
-	f := newTrainIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveEnabled, false)
+	f := newObserveIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveEnabled, false)
 	clk := testclock.New(startTestFixedTime)
 	modules := func(c Config) []core.Module {
 		return append(DefaultModules(c, clk), observeIntegrationMeterProviderModule(provider))
@@ -1898,14 +1898,14 @@ func TestObserveIntegrationMetricsDisabledNoOTelOrCollection(t *testing.T) {
 	}
 	for _, path := range []string{
 		"/api/v1/observe/metrics",
-		"/api/v1/observe/metrics?project=" + trainIntegrationAlpha,
+		"/api/v1/observe/metrics?project=" + observeIntegrationAlpha,
 	} {
 		res := f.request(http.MethodGet, path, nil, nil)
 		if res.status != http.StatusNotFound {
 			t.Errorf("GET %s status = %d, want 404; body %s", path, res.status, res.body)
 		}
 	}
-	res := f.request(http.MethodGet, "/api/v1/observe/trains?project="+trainIntegrationAlpha, nil, nil)
+	res := f.request(http.MethodGet, "/api/v1/observe/trains?project="+observeIntegrationAlpha, nil, nil)
 	observeIntegrationAssertProblem(t, res, apperr.UnknownProject, http.StatusNotFound)
 	if after := provider.snapshot(); after.registerCalls != 0 || len(after.gauges) != 0 || len(after.counters) != 0 {
 		t.Errorf("MeterProvider was used while metrics disabled after JSON route: %+v", after)
@@ -1914,7 +1914,7 @@ func TestObserveIntegrationMetricsDisabledNoOTelOrCollection(t *testing.T) {
 
 func TestObserveIntegrationEnabledWithMetrics(t *testing.T) {
 	t.Run("empty and real recorder reader pipeline", func(t *testing.T) {
-		f := newTrainIntegrationFixture(t, observeIntegrationTrainObserveMetrics)
+		f := newObserveIntegrationFixture(t, observeIntegrationTrainObserveMetrics)
 		f.start()
 		observeIntegrationAssertModulesPresent(t, f.inst, observe.ModuleName, metrics.ModuleName)
 		observeIntegrationAssertMissingProvider[observability.MeterProvider](t, f.inst, "MeterProvider")
@@ -1931,13 +1931,13 @@ func TestObserveIntegrationEnabledWithMetrics(t *testing.T) {
 			t.Errorf("metrics with no registered projects body = %q, want empty", body)
 		}
 
-		f.registerProject(trainIntegrationAlpha)
+		f.registerProject(observeIntegrationAlpha)
 		recorder, err := core.Resolve[metrics.Recorder](f.inst.registry)
 		if err != nil {
 			t.Fatalf("Resolve Recorder: %v", err)
 		}
 		recorder.RecordHistogram("devflow_tick_duration_seconds", metrics.Labels{
-			"project": trainIntegrationAlpha,
+			"project": observeIntegrationAlpha,
 			"target":  "main",
 		}, 0.5)
 		reader, err := core.Resolve[metrics.Reader](f.inst.registry)
@@ -1949,19 +1949,19 @@ func TestObserveIntegrationEnabledWithMetrics(t *testing.T) {
 			t.Fatalf("Reader histograms = %+v, want one devflow_tick_duration_seconds sample", histograms)
 		}
 
-		res := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+trainIntegrationAlpha, nil, nil)
+		res := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+observeIntegrationAlpha, nil, nil)
 		body := observeIntegrationAssertMetricsSuccess(t, res)
 		if !strings.Contains(body, "devflow_tick_duration_seconds") {
 			t.Errorf("metrics body lacks recorded tick histogram:\n%s", body)
 		}
-		if !strings.Contains(body, `project="`+trainIntegrationAlpha+`"`) {
-			t.Errorf("metrics body lacks project label %q:\n%s", trainIntegrationAlpha, body)
+		if !strings.Contains(body, `project="`+observeIntegrationAlpha+`"`) {
+			t.Errorf("metrics body lacks project label %q:\n%s", observeIntegrationAlpha, body)
 		}
 		if !strings.Contains(body, "devflow_open_segments") {
 			t.Errorf("metrics body lacks status gauge devflow_open_segments:\n%s", body)
 		}
 		for _, line := range strings.Split(body, "\n") {
-			if strings.HasPrefix(line, "devflow_") && !strings.Contains(line, "#") && !strings.Contains(line, `project="`+trainIntegrationAlpha+`"`) {
+			if strings.HasPrefix(line, "devflow_") && !strings.Contains(line, "#") && !strings.Contains(line, `project="`+observeIntegrationAlpha+`"`) {
 				t.Errorf("metrics sample lacks project label: %s", line)
 			}
 		}
@@ -1970,10 +1970,10 @@ func TestObserveIntegrationEnabledWithMetrics(t *testing.T) {
 			path       string
 			wantSchema string
 		}{
-			{"/api/v1/observe/trains?project=" + trainIntegrationAlpha, "devflow.observe.fleet/v1"},
-			{"/api/v1/observe/trains/main?project=" + trainIntegrationAlpha, "devflow.observe.train/v1"},
-			{"/api/v1/observe/trains/main/changes?project=" + trainIntegrationAlpha, "devflow.observe.changes/v1"},
-			{"/api/v1/observe/report?project=" + trainIntegrationAlpha, "devflow.observe.report/v1"},
+			{"/api/v1/observe/trains?project=" + observeIntegrationAlpha, "devflow.observe.fleet/v1"},
+			{"/api/v1/observe/trains/main?project=" + observeIntegrationAlpha, "devflow.observe.train/v1"},
+			{"/api/v1/observe/trains/main/changes?project=" + observeIntegrationAlpha, "devflow.observe.changes/v1"},
+			{"/api/v1/observe/report?project=" + observeIntegrationAlpha, "devflow.observe.report/v1"},
 		} {
 			res := f.request(http.MethodGet, route.path, nil, nil)
 			if route.wantSchema == "devflow.observe.report/v1" {
@@ -2000,9 +2000,9 @@ func TestObserveIntegrationEnabledWithMetrics(t *testing.T) {
 	})
 
 	t.Run("all failure maps to external unavailable", func(t *testing.T) {
-		f := newTrainIntegrationFixture(t, observeIntegrationTrainObserveMetrics)
+		f := newObserveIntegrationFixture(t, observeIntegrationTrainObserveMetrics)
 		f.start()
-		f.registerProject(trainIntegrationAlpha)
+		f.registerProject(observeIntegrationAlpha)
 		f.github.Fail(fakegithub.Fault{Kind: "server-error"})
 		t.Cleanup(func() { f.github.Fail(fakegithub.Fault{}) })
 
@@ -2012,9 +2012,9 @@ func TestObserveIntegrationEnabledWithMetrics(t *testing.T) {
 }
 
 func TestObserveIntegrationRoutesAndProjectRequirements(t *testing.T) {
-	f := newTrainIntegrationFixture(t, observeIntegrationTrainWildcardObserveMetrics)
+	f := newObserveIntegrationFixture(t, observeIntegrationTrainWildcardObserveMetrics)
 	f.start()
-	f.registerProject(trainIntegrationAlpha)
+	f.registerProject(observeIntegrationAlpha)
 
 	jsonRoutes := []string{
 		"/api/v1/observe/trains",
@@ -2043,7 +2043,7 @@ func TestObserveIntegrationRoutesAndProjectRequirements(t *testing.T) {
 	observeIntegrationAssertProblem(t, res, apperr.UnknownProject, http.StatusNotFound)
 
 	t.Run("accept version rejected", func(t *testing.T) {
-		res := f.request(http.MethodGet, "/api/v1/observe/trains?project="+trainIntegrationAlpha,
+		res := f.request(http.MethodGet, "/api/v1/observe/trains?project="+observeIntegrationAlpha,
 			map[string]string{"Accept": observeIntegrationObserveACCEPTMedia + "; version=2"}, nil)
 		body := observeIntegrationAssertProblem(t, res, apperr.InvalidArgument, http.StatusBadRequest)
 		if !strings.Contains(body.Detail, "unsupported observe API version") {
@@ -2052,7 +2052,7 @@ func TestObserveIntegrationRoutesAndProjectRequirements(t *testing.T) {
 	})
 
 	t.Run("etag conditional requests", func(t *testing.T) {
-		path := "/api/v1/observe/trains/main?project=" + trainIntegrationAlpha
+		path := "/api/v1/observe/trains/main?project=" + observeIntegrationAlpha
 		first := f.request(http.MethodGet, path, nil, nil)
 		observeIntegrationAssertJSONSuccess(t, first, "devflow.observe.train/v1")
 		etag := first.header.Get("ETag")
@@ -2091,7 +2091,7 @@ func TestObserveIntegrationRoutesAndProjectRequirements(t *testing.T) {
 	})
 
 	t.Run("changes cursor and wait validation", func(t *testing.T) {
-		base := "/api/v1/observe/trains/main/changes?project=" + trainIntegrationAlpha
+		base := "/api/v1/observe/trains/main/changes?project=" + observeIntegrationAlpha
 		for _, suffix := range []string{"&cursor=abc", "&cursor=-1", "&wait=-1", "&wait=31", "&wait=abc"} {
 			res := f.request(http.MethodGet, base+suffix, nil, nil)
 			observeIntegrationAssertProblem(t, res, apperr.InvalidArgument, http.StatusBadRequest)
@@ -2101,7 +2101,7 @@ func TestObserveIntegrationRoutesAndProjectRequirements(t *testing.T) {
 	})
 
 	t.Run("report since and target validation", func(t *testing.T) {
-		base := "/api/v1/observe/report?project=" + trainIntegrationAlpha
+		base := "/api/v1/observe/report?project=" + observeIntegrationAlpha
 		for _, suffix := range []string{"&since=bad", "&since=2020-01-01T00:00:00Z"} {
 			res := f.request(http.MethodGet, base+suffix, nil, nil)
 			observeIntegrationAssertProblem(t, res, apperr.InvalidArgument, http.StatusBadRequest)
@@ -2111,16 +2111,16 @@ func TestObserveIntegrationRoutesAndProjectRequirements(t *testing.T) {
 	})
 
 	t.Run("target tilde decoding", func(t *testing.T) {
-		res := f.request(http.MethodGet, "/api/v1/observe/trains/feature~missing?project="+trainIntegrationAlpha, nil, nil)
+		res := f.request(http.MethodGet, "/api/v1/observe/trains/feature~missing?project="+observeIntegrationAlpha, nil, nil)
 		observeIntegrationAssertProblem(t, res, apperr.NotFound, http.StatusNotFound)
 	})
 }
 
 func TestObserveIntegrationAppErrResponses(t *testing.T) {
 	t.Run("real host errors use devflow apperr", func(t *testing.T) {
-		f := newTrainIntegrationFixture(t, observeIntegrationTrainWildcardObserveMetrics)
+		f := newObserveIntegrationFixture(t, observeIntegrationTrainWildcardObserveMetrics)
 		f.start()
-		f.registerProject(trainIntegrationAlpha)
+		f.registerProject(observeIntegrationAlpha)
 
 		cases := []struct {
 			name       string
@@ -2143,7 +2143,7 @@ func TestObserveIntegrationAppErrResponses(t *testing.T) {
 			},
 			{
 				name:       "unsupported accept version",
-				path:       "/api/v1/observe/trains?project=" + trainIntegrationAlpha,
+				path:       "/api/v1/observe/trains?project=" + observeIntegrationAlpha,
 				headers:    map[string]string{"Accept": observeIntegrationObserveACCEPTMedia + "; version=2"},
 				wantCode:   apperr.InvalidArgument,
 				wantStatus: http.StatusBadRequest,
@@ -2162,13 +2162,13 @@ func TestObserveIntegrationAppErrResponses(t *testing.T) {
 			},
 			{
 				name:       "missing target",
-				path:       "/api/v1/observe/trains/missing?project=" + trainIntegrationAlpha,
+				path:       "/api/v1/observe/trains/missing?project=" + observeIntegrationAlpha,
 				wantCode:   apperr.NotFound,
 				wantStatus: http.StatusNotFound,
 			},
 			{
 				name:       "invalid cursor",
-				path:       "/api/v1/observe/trains/main/changes?project=" + trainIntegrationAlpha + "&cursor=abc",
+				path:       "/api/v1/observe/trains/main/changes?project=" + observeIntegrationAlpha + "&cursor=abc",
 				wantCode:   apperr.InvalidArgument,
 				wantStatus: http.StatusBadRequest,
 			},
@@ -2228,7 +2228,7 @@ func TestObserveIntegrationAppErrResponses(t *testing.T) {
 		defaultModuleConstructors = ctors
 		t.Cleanup(func() { defaultModuleConstructors = original })
 
-		f := newTrainIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveMetrics, false)
+		f := newObserveIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveMetrics, false)
 		f.start()
 
 		cases := []struct {
@@ -2284,7 +2284,7 @@ func TestObserveIntegrationAppErrResponses(t *testing.T) {
 
 func TestObserveIntegrationObserveRequiresTrainManagerService(t *testing.T) {
 	t.Run("missing train manager provider fails start", func(t *testing.T) {
-		f := newTrainIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveMetrics, false)
+		f := newObserveIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveMetrics, false)
 		c, err := LoadConfig(f.configPath)
 		if err != nil {
 			t.Fatalf("LoadConfig: %v", err)
@@ -2330,16 +2330,16 @@ func TestObserveIntegrationObserveRequiresTrainManagerService(t *testing.T) {
 // increments, page-size truncation, incompatible schema handling, tilde target
 // paths, long-poll timeout and wake-up, headers and sanitized logs.
 func TestObserveIntegrationChangesLongPollAndCursors(t *testing.T) {
-	f := newTrainIntegrationFixture(t, observeIntegrationObserveChangesPageTwo)
-	alphaRepo := f.repo(trainIntegrationAlpha)
+	f := newObserveIntegrationFixture(t, observeIntegrationObserveChangesPageTwo)
+	alphaRepo := f.repo(observeIntegrationAlpha)
 	alphaHead := alphaRepo.RemoteHeads()["main"]
 	if alphaHead == "" {
 		t.Fatal("alpha repository has no main head")
 	}
 	f.start()
-	f.registerProject(trainIntegrationAlpha)
+	f.registerProject(observeIntegrationAlpha)
 
-	mainIDs := observeIntegrationSeedEvents(t, f.dataDir, trainIntegrationAlpha, "main", alphaHead,
+	mainIDs := observeIntegrationSeedEvents(t, f.dataDir, observeIntegrationAlpha, "main", alphaHead,
 		[]observeIntegrationEventSeed{
 			{
 				Type: "segment_accepted",
@@ -2366,7 +2366,7 @@ func TestObserveIntegrationChangesLongPollAndCursors(t *testing.T) {
 		t.Fatalf("seeded main events = %d, want 3", len(mainIDs))
 	}
 	accept := map[string]string{"Accept": observeIntegrationObserveACCEPTMedia + "; version=1"}
-	base := "/api/v1/observe/trains/main/changes?project=" + trainIntegrationAlpha
+	base := "/api/v1/observe/trains/main/changes?project=" + observeIntegrationAlpha
 
 	latestRes := f.request(http.MethodGet, base, accept, nil)
 	latest := observeIntegrationDecodeChangePage(t, latestRes)
@@ -2416,7 +2416,7 @@ func TestObserveIntegrationChangesLongPollAndCursors(t *testing.T) {
 		t.Errorf("second page = %+v, want landing cursor %d", second, mainIDs[2])
 	}
 
-	featureIDs := observeIntegrationSeedEvents(t, f.dataDir, trainIntegrationAlpha, "feature/x", "",
+	featureIDs := observeIntegrationSeedEvents(t, f.dataDir, observeIntegrationAlpha, "feature/x", "",
 		[]observeIntegrationEventSeed{
 			{
 				Type: "segment_accepted",
@@ -2441,7 +2441,7 @@ func TestObserveIntegrationChangesLongPollAndCursors(t *testing.T) {
 	if len(featureIDs) != 3 {
 		t.Fatalf("seeded feature/x events = %d, want 3", len(featureIDs))
 	}
-	featureBase := "/api/v1/observe/trains/feature~x/changes?project=" + trainIntegrationAlpha
+	featureBase := "/api/v1/observe/trains/feature~x/changes?project=" + observeIntegrationAlpha
 	incompatibleRes := f.request(http.MethodGet, featureBase+"&cursor=0", accept, nil)
 	incompatible := observeIntegrationDecodeChangePage(t, incompatibleRes)
 	if incompatible.Cursor != 0 || incompatible.NextCursor != observe.Cursor(featureIDs[0]) ||
@@ -2496,7 +2496,7 @@ func TestObserveIntegrationChangesLongPollAndCursors(t *testing.T) {
 	}()
 	observeIntegrationWaitForClockWaiter(t, f.clk, baseline)
 	pauseRes := f.request(http.MethodPost,
-		trainIntegrationProjectPath("/api/v1/trains/main/pause", trainIntegrationAlpha), nil,
+		observeIntegrationProjectPath("/api/v1/trains/main/pause", observeIntegrationAlpha), nil,
 		map[string]any{"reason": "hold changes", "requested_by": "tester-alpha"})
 	if pauseRes.status != http.StatusOK {
 		t.Fatalf("pause alpha main: status %d, body %s", pauseRes.status, pauseRes.body)
@@ -2526,19 +2526,19 @@ func TestObserveIntegrationObserveCountersAndMiddleware(t *testing.T) {
 			t.Errorf("shutdown meter provider: %v", err)
 		}
 	})
-	f := newTrainIntegrationFixture(t, observeIntegrationObserveChangesPageTwo)
+	f := newObserveIntegrationFixture(t, observeIntegrationObserveChangesPageTwo)
 	clk := testclock.New(startTestFixedTime)
 	modules := func(c Config) []core.Module {
 		return append(DefaultModules(c, clk), observeIntegrationMeterProviderModule(meterProvider))
 	}
 	observeIntegrationStartWithModules(t, f, clk, modules)
-	alphaRepo := f.registerProject(trainIntegrationAlpha)
+	alphaRepo := f.registerProject(observeIntegrationAlpha)
 	alphaHead := alphaRepo.RemoteHeads()["main"]
 	if alphaHead == "" {
 		t.Fatal("alpha repository has no main head")
 	}
 
-	ids := observeIntegrationSeedEvents(t, f.dataDir, trainIntegrationAlpha, "main", alphaHead,
+	ids := observeIntegrationSeedEvents(t, f.dataDir, observeIntegrationAlpha, "main", alphaHead,
 		[]observeIntegrationEventSeed{
 			{
 				Type: "segment_accepted",
@@ -2562,10 +2562,10 @@ func TestObserveIntegrationObserveCountersAndMiddleware(t *testing.T) {
 	}
 	accept := map[string]string{"Accept": observeIntegrationObserveACCEPTMedia + "; version=1"}
 
-	trainRes := f.request(http.MethodGet, "/api/v1/observe/trains/main?project="+trainIntegrationAlpha, accept, nil)
+	trainRes := f.request(http.MethodGet, "/api/v1/observe/trains/main?project="+observeIntegrationAlpha, accept, nil)
 	observeIntegrationDecodeTrainView(t, trainRes)
 
-	base := "/api/v1/observe/trains/main/changes?project=" + trainIntegrationAlpha
+	base := "/api/v1/observe/trains/main/changes?project=" + observeIntegrationAlpha
 	pageOneRes := f.request(http.MethodGet, base+"&cursor=0&wait=0", accept, nil)
 	pageOne := observeIntegrationDecodeChangePage(t, pageOneRes)
 	if len(pageOne.Events) != 2 || !pageOne.HasMore || pageOne.NextCursor != observe.Cursor(ids[1]) {
@@ -2598,10 +2598,10 @@ func TestObserveIntegrationObserveCountersAndMiddleware(t *testing.T) {
 		t.Fatalf("long-poll page = %+v, want empty page at cursor %d", longPollPage, ids[2])
 	}
 
-	sessionKey := f.registerSession("observe-metrics-alpha", trainIntegrationAlpha)
+	sessionKey := f.registerSession("observe-metrics-alpha", observeIntegrationAlpha)
 	trainEventsRes := f.request(http.MethodGet, "/api/v1/trains/main/events?since=0",
 		map[string]string{"Devflow-Session": sessionKey}, nil)
-	trainIntegrationExpectSuccess(t, trainEventsRes)
+	observeIntegrationExpectSuccess(t, trainEventsRes)
 
 	chains := observeIntegrationEndpointChains(t, f.dataDir)
 	if !observeIntegrationChainHasObserveMiddleware(chains["api"]) {
@@ -2625,35 +2625,35 @@ func TestObserveIntegrationObserveCountersAndMiddleware(t *testing.T) {
 		{
 			name: "devflow_observe_requests_total",
 			attrs: map[string]string{
-				"project": trainIntegrationAlpha, "operation": "observe.changes", "status": "200",
+				"project": observeIntegrationAlpha, "operation": "observe.changes", "status": "200",
 			},
 			value: 3,
 		},
 		{
 			name: "devflow_observe_requests_total",
 			attrs: map[string]string{
-				"project": trainIntegrationAlpha, "operation": "observe.train", "status": "200",
+				"project": observeIntegrationAlpha, "operation": "observe.train", "status": "200",
 			},
 			value: 1,
 		},
 		{
 			name: "devflow_observe_events_delivered_total",
 			attrs: map[string]string{
-				"project": trainIntegrationAlpha, "type": "segment_accepted",
+				"project": observeIntegrationAlpha, "type": "segment_accepted",
 			},
 			value: 1,
 		},
 		{
 			name: "devflow_observe_events_delivered_total",
 			attrs: map[string]string{
-				"project": trainIntegrationAlpha, "type": "segment_passed",
+				"project": observeIntegrationAlpha, "type": "segment_passed",
 			},
 			value: 1,
 		},
 		{
 			name: "devflow_observe_schema_incompatible_total",
 			attrs: map[string]string{
-				"project": trainIntegrationAlpha, "target": "main", "event_type": "run_finished",
+				"project": observeIntegrationAlpha, "target": "main", "event_type": "run_finished",
 			},
 			value: 1,
 		},
@@ -2668,7 +2668,7 @@ func TestObserveIntegrationObserveCountersAndMiddleware(t *testing.T) {
 		}
 	}
 
-	metricsRes := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+trainIntegrationAlpha, nil, nil)
+	metricsRes := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+observeIntegrationAlpha, nil, nil)
 	body := observeIntegrationAssertMetricsSuccess(t, metricsRes)
 	for _, want := range []string{
 		"# TYPE devflow_observe_requests_total counter",
@@ -2696,7 +2696,7 @@ func TestObserveIntegrationObserveCountersAndMiddleware(t *testing.T) {
 		if !strings.HasPrefix(line, "devflow_") || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if !strings.Contains(line, `project="`+trainIntegrationAlpha+`"`) {
+		if !strings.Contains(line, `project="`+observeIntegrationAlpha+`"`) {
 			t.Errorf("metrics sample lacks project label: %s", line)
 		}
 		if strings.HasPrefix(line, "devflow_observe_requests_total{") &&
@@ -2721,19 +2721,19 @@ func TestObserveIntegrationObserveCountersAndMiddleware(t *testing.T) {
 // two-project isolation with identical target and branch names, and
 // project-filtered counters.
 func TestObserveIntegrationChangesCancelAndIsolation(t *testing.T) {
-	f := newTrainIntegrationFixture(t, observeIntegrationTrainWildcardObserveMetrics)
-	alphaRepo := f.repo(trainIntegrationAlpha)
-	betaRepo := f.repo(trainIntegrationBeta)
+	f := newObserveIntegrationFixture(t, observeIntegrationTrainWildcardObserveMetrics)
+	alphaRepo := f.repo(observeIntegrationAlpha)
+	betaRepo := f.repo(observeIntegrationBeta)
 	alphaHead := alphaRepo.RemoteHeads()["main"]
 	betaHead := betaRepo.RemoteHeads()["main"]
 	if alphaHead == "" || betaHead == "" {
 		t.Fatalf("project heads = alpha %q beta %q, want non-empty", alphaHead, betaHead)
 	}
 	f.start()
-	f.registerProject(trainIntegrationAlpha)
-	f.registerProject(trainIntegrationBeta)
+	f.registerProject(observeIntegrationAlpha)
+	f.registerProject(observeIntegrationBeta)
 
-	alphaIDs := observeIntegrationSeedEvents(t, f.dataDir, trainIntegrationAlpha, "main", alphaHead,
+	alphaIDs := observeIntegrationSeedEvents(t, f.dataDir, observeIntegrationAlpha, "main", alphaHead,
 		[]observeIntegrationEventSeed{
 			{
 				Type: "segment_accepted",
@@ -2748,7 +2748,7 @@ func TestObserveIntegrationChangesCancelAndIsolation(t *testing.T) {
 				Payload: map[string]any{"schema_version": 1, "segment_id": 111},
 			},
 		})
-	betaIDs := observeIntegrationSeedEvents(t, f.dataDir, trainIntegrationBeta, "main", betaHead,
+	betaIDs := observeIntegrationSeedEvents(t, f.dataDir, observeIntegrationBeta, "main", betaHead,
 		[]observeIntegrationEventSeed{
 			{
 				Type: "segment_accepted",
@@ -2767,8 +2767,8 @@ func TestObserveIntegrationChangesCancelAndIsolation(t *testing.T) {
 		t.Fatalf("seeded event counts = alpha %d beta %d, want 2 each", len(alphaIDs), len(betaIDs))
 	}
 	accept := map[string]string{"Accept": observeIntegrationObserveACCEPTMedia + "; version=1"}
-	alphaBase := "/api/v1/observe/trains/main/changes?project=" + trainIntegrationAlpha
-	betaBase := "/api/v1/observe/trains/main/changes?project=" + trainIntegrationBeta
+	alphaBase := "/api/v1/observe/trains/main/changes?project=" + observeIntegrationAlpha
+	betaBase := "/api/v1/observe/trains/main/changes?project=" + observeIntegrationBeta
 
 	alphaLatestRes := f.request(http.MethodGet, alphaBase, accept, nil)
 	alphaLatest := observeIntegrationDecodeChangePage(t, alphaLatestRes)
@@ -2814,14 +2814,14 @@ func TestObserveIntegrationChangesCancelAndIsolation(t *testing.T) {
 		t.Errorf("canceled long poll error = %v, want context.Canceled", canceledResult.err)
 	}
 
-	alphaMetricsPath := "/api/v1/observe/metrics?project=" + trainIntegrationAlpha
+	alphaMetricsPath := "/api/v1/observe/metrics?project=" + observeIntegrationAlpha
 	alphaBody := observeIntegrationWaitMetricsBody(t, f,
 		alphaMetricsPath,
 		`devflow_observe_requests_total{operation="observe.changes",project="acme/alpha",status="200"} 3`)
-	if strings.Contains(alphaBody, trainIntegrationBeta) {
+	if strings.Contains(alphaBody, observeIntegrationBeta) {
 		t.Errorf("alpha metrics body leaks beta project:\n%s", alphaBody)
 	}
-	betaResMetrics := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+trainIntegrationBeta, nil, nil)
+	betaResMetrics := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+observeIntegrationBeta, nil, nil)
 	betaBody := observeIntegrationAssertMetricsSuccess(t, betaResMetrics)
 	for _, want := range []string{
 		`devflow_observe_requests_total{operation="observe.changes",project="acme/beta",status="200"} 1`,
@@ -2832,7 +2832,7 @@ func TestObserveIntegrationChangesCancelAndIsolation(t *testing.T) {
 			t.Errorf("beta metrics body missing %q:\n%s", want, betaBody)
 		}
 	}
-	if strings.Contains(betaBody, trainIntegrationAlpha) {
+	if strings.Contains(betaBody, observeIntegrationAlpha) {
 		t.Errorf("beta metrics body leaks alpha project:\n%s", betaBody)
 	}
 	for _, record := range startTestLogRecords(t, f.dataDir) {
@@ -2848,7 +2848,7 @@ func TestObserveIntegrationChangesCancelAndIsolation(t *testing.T) {
 // changes behavior, middleware, counters, histograms and OTel.
 func TestObserveIntegrationDefaultDisabledAndMetricsOffGating(t *testing.T) {
 	t.Run("default disabled has no observe surface or middleware", func(t *testing.T) {
-		f := newTrainIntegrationFixtureWithSandbox(t, "", false)
+		f := newObserveIntegrationFixtureWithSandbox(t, "", false)
 		f.start()
 		observeIntegrationAssertModulesAbsent(t, f.inst,
 			append([]string{observe.ModuleName, metrics.ModuleName}, allObservabilityModuleNames...)...)
@@ -2858,13 +2858,13 @@ func TestObserveIntegrationDefaultDisabledAndMetricsOffGating(t *testing.T) {
 		observeIntegrationAssertMissingProvider[observability.TracerProvider](t, f.inst, "TracerProvider")
 
 		for _, path := range []string{
-			"/api/v1/observe/trains?project=" + trainIntegrationAlpha,
-			"/api/v1/observe/trains/main?project=" + trainIntegrationAlpha,
-			"/api/v1/observe/trains/main/changes?project=" + trainIntegrationAlpha,
-			"/api/v1/observe/trains/main/changes?project=" + trainIntegrationAlpha + "&cursor=0&wait=1",
-			"/api/v1/observe/trains/feature~x/changes?project=" + trainIntegrationAlpha + "&cursor=0",
-			"/api/v1/observe/report?project=" + trainIntegrationAlpha,
-			"/api/v1/observe/metrics?project=" + trainIntegrationAlpha,
+			"/api/v1/observe/trains?project=" + observeIntegrationAlpha,
+			"/api/v1/observe/trains/main?project=" + observeIntegrationAlpha,
+			"/api/v1/observe/trains/main/changes?project=" + observeIntegrationAlpha,
+			"/api/v1/observe/trains/main/changes?project=" + observeIntegrationAlpha + "&cursor=0&wait=1",
+			"/api/v1/observe/trains/feature~x/changes?project=" + observeIntegrationAlpha + "&cursor=0",
+			"/api/v1/observe/report?project=" + observeIntegrationAlpha,
+			"/api/v1/observe/metrics?project=" + observeIntegrationAlpha,
 		} {
 			res := f.request(http.MethodGet, path, nil, nil)
 			if res.status != http.StatusNotFound {
@@ -2904,7 +2904,7 @@ func TestObserveIntegrationDefaultDisabledAndMetricsOffGating(t *testing.T) {
 
 	t.Run("enabled with metrics off serves changes without middleware or collection", func(t *testing.T) {
 		provider := newObserveIntegrationMeterProvider()
-		f := newTrainIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveEnabled, true)
+		f := newObserveIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveEnabled, true)
 		clk := testclock.New(startTestFixedTime)
 		modules := func(c Config) []core.Module {
 			return append(DefaultModules(c, clk), observeIntegrationMeterProviderModule(provider))
@@ -2918,12 +2918,12 @@ func TestObserveIntegrationDefaultDisabledAndMetricsOffGating(t *testing.T) {
 		if got, err := core.Resolve[observability.MeterProvider](f.inst.registry); err != nil || got == nil {
 			t.Fatalf("Resolve test MeterProvider = %v, %v; want the test provider", got, err)
 		}
-		alphaRepo := f.registerProject(trainIntegrationAlpha)
+		alphaRepo := f.registerProject(observeIntegrationAlpha)
 		alphaHead := alphaRepo.RemoteHeads()["main"]
 		if alphaHead == "" {
 			t.Fatal("alpha repository has no main head")
 		}
-		ids := observeIntegrationSeedEvents(t, f.dataDir, trainIntegrationAlpha, "main", alphaHead,
+		ids := observeIntegrationSeedEvents(t, f.dataDir, observeIntegrationAlpha, "main", alphaHead,
 			[]observeIntegrationEventSeed{
 				{
 					Type: "segment_accepted",
@@ -2942,7 +2942,7 @@ func TestObserveIntegrationDefaultDisabledAndMetricsOffGating(t *testing.T) {
 			t.Fatalf("seeded events = %d, want 2", len(ids))
 		}
 		accept := map[string]string{"Accept": observeIntegrationObserveACCEPTMedia + "; version=1"}
-		base := "/api/v1/observe/trains/main/changes?project=" + trainIntegrationAlpha
+		base := "/api/v1/observe/trains/main/changes?project=" + observeIntegrationAlpha
 		latestRes := f.request(http.MethodGet, base, accept, nil)
 		latest := observeIntegrationDecodeChangePage(t, latestRes)
 		if latest.Cursor != observe.Cursor(ids[1]) || latest.NextCursor != observe.Cursor(ids[1]) ||
@@ -2958,8 +2958,8 @@ func TestObserveIntegrationDefaultDisabledAndMetricsOffGating(t *testing.T) {
 		}
 		for _, path := range []string{
 			"/api/v1/observe/metrics",
-			"/api/v1/observe/metrics?project=" + trainIntegrationAlpha,
-			"/api/v1/observe/metrics?project=" + trainIntegrationAlpha + "&target=main",
+			"/api/v1/observe/metrics?project=" + observeIntegrationAlpha,
+			"/api/v1/observe/metrics?project=" + observeIntegrationAlpha + "&target=main",
 		} {
 			res := f.request(http.MethodGet, path, nil, nil)
 			if res.status != http.StatusNotFound {
@@ -2989,23 +2989,23 @@ func TestObserveIntegrationDefaultDisabledAndMetricsOffGating(t *testing.T) {
 }
 
 func TestObserveIntegrationNoObserveMCPOrOpenAPI(t *testing.T) {
-	f := newTrainIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveMetrics, false)
+	f := newObserveIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveMetrics, false)
 	f.start()
 	startTestAssertHealthy(t, f.client, f.inst)
 	observeIntegrationAssertNoObserveExport(t, f)
 }
 
 func TestObserveIntegrationLegacyTrainStatsDashboardSmoke(t *testing.T) {
-	f := newTrainIntegrationFixture(t, observeIntegrationTrainObserveMetrics)
+	f := newObserveIntegrationFixture(t, observeIntegrationTrainObserveMetrics)
 	f.start()
-	f.registerProject(trainIntegrationAlpha)
+	f.registerProject(observeIntegrationAlpha)
 	startTestAssertHealthy(t, f.client, f.inst)
 
-	statusRes := f.request(http.MethodGet, "/api/v1/trains/main/status?project="+trainIntegrationAlpha, nil, nil)
+	statusRes := f.request(http.MethodGet, "/api/v1/trains/main/status?project="+observeIntegrationAlpha, nil, nil)
 	if statusRes.status != http.StatusOK {
 		t.Fatalf("train status status = %d, want 200; body %s", statusRes.status, statusRes.body)
 	}
-	statsRes := f.request(http.MethodGet, "/api/v1/stats?project="+trainIntegrationAlpha, nil, nil)
+	statsRes := f.request(http.MethodGet, "/api/v1/stats?project="+observeIntegrationAlpha, nil, nil)
 	if statsRes.status != http.StatusOK {
 		t.Fatalf("stats status = %d, want 200; body %s", statsRes.status, statsRes.body)
 	}
@@ -3016,21 +3016,21 @@ func TestObserveIntegrationLegacyTrainStatsDashboardSmoke(t *testing.T) {
 	if dashboardRes.status != http.StatusOK {
 		t.Fatalf("dashboard status = %d, want 200; body %s", dashboardRes.status, dashboardRes.body)
 	}
-	if got := trainIntegrationMediaType(dashboardRes.header.Get("Content-Type")); got != "application/json" {
+	if got := observeIntegrationMediaType(dashboardRes.header.Get("Content-Type")); got != "application/json" {
 		t.Errorf("dashboard Content-Type = %q, want application/json", dashboardRes.header.Get("Content-Type"))
 	}
 	rootRes := f.request(http.MethodGet, "/", nil, nil)
 	if rootRes.status != http.StatusOK {
 		t.Fatalf("dashboard root status = %d, want 200; body %s", rootRes.status, rootRes.body)
 	}
-	observeRes := f.request(http.MethodGet, "/api/v1/observe/trains?project="+trainIntegrationAlpha, nil, nil)
+	observeRes := f.request(http.MethodGet, "/api/v1/observe/trains?project="+observeIntegrationAlpha, nil, nil)
 	observeIntegrationAssertJSONSuccess(t, observeRes, "devflow.observe.fleet/v1")
 }
 
 func TestObserveIntegrationObservabilityWiring(t *testing.T) {
 	t.Run("stdout observability startup and real pipeline", func(t *testing.T) {
 		redirectObservabilityStdout(t)
-		f := newTrainIntegrationFixture(t, `train:
+		f := newObserveIntegrationFixture(t, `train:
   enabled: true
 observe:
   enabled: true
@@ -3049,19 +3049,19 @@ observability:
 		if provider, err := core.Resolve[observability.TracerProvider](f.inst.registry); err != nil || provider == nil {
 			t.Fatalf("Resolve TracerProvider = %v, %v; want a provider", provider, err)
 		}
-		f.registerProject(trainIntegrationAlpha)
-		res := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+trainIntegrationAlpha, nil, nil)
+		f.registerProject(observeIntegrationAlpha)
+		res := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+observeIntegrationAlpha, nil, nil)
 		body := observeIntegrationAssertMetricsSuccess(t, res)
-		if len(body) > 0 && !strings.Contains(body, `project="`+trainIntegrationAlpha+`"`) {
-			t.Errorf("metrics body lacks project label %q:\n%s", trainIntegrationAlpha, body)
+		if len(body) > 0 && !strings.Contains(body, `project="`+observeIntegrationAlpha+`"`) {
+			t.Errorf("metrics body lacks project label %q:\n%s", observeIntegrationAlpha, body)
 		}
-		jsonRes := f.request(http.MethodGet, "/api/v1/observe/trains?project="+trainIntegrationAlpha, nil, nil)
+		jsonRes := f.request(http.MethodGet, "/api/v1/observe/trains?project="+observeIntegrationAlpha, nil, nil)
 		observeIntegrationAssertJSONSuccess(t, jsonRes, "devflow.observe.fleet/v1")
 	})
 
 	t.Run("observe registers OTel callback on supplied provider", func(t *testing.T) {
 		provider := newObserveIntegrationMeterProvider()
-		f := newTrainIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveMetrics, false)
+		f := newObserveIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveMetrics, false)
 		clk := testclock.New(startTestFixedTime)
 		modules := func(c Config) []core.Module {
 			return append(DefaultModules(c, clk), observeIntegrationMeterProviderModule(provider))
