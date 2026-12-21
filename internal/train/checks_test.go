@@ -2663,3 +2663,323 @@ func TestCheckObservationDataShape(t *testing.T) {
 		t.Errorf("checkObservationData failures = jobs %v tests %v", data.failedJobs, data.failedTests)
 	}
 }
+
+// TestL0CheckConclusionPasses checks the case-sensitive passing conclusion boundaries.
+func TestL0CheckConclusionPasses(t *testing.T) {
+	cases := []struct {
+		conclusion string
+		want       bool
+	}{
+		{conclusion: "stale", want: false},
+		{conclusion: "SUCCESS", want: false},
+		{conclusion: "successful", want: false},
+	}
+	for _, tc := range cases {
+		if got := checkConclusionPasses(tc.conclusion); got != tc.want {
+			t.Errorf("checkConclusionPasses(%q) = %v, want %v", tc.conclusion, got, tc.want)
+		}
+	}
+}
+
+// TestL0CheckOutcomeVerdict checks outcome aggregation across pending, passing,
+// failing, timed-out, and empty-conclusion runs and commit statuses.
+func TestL0CheckOutcomeVerdict(t *testing.T) {
+	passingRun := checkOutcome{hasRun: true, run: github.CheckRun{ID: 1, Name: "unit", Status: "completed", Conclusion: "success"}}
+	neutralRun := checkOutcome{hasRun: true, run: github.CheckRun{ID: 2, Name: "lint", Status: "completed", Conclusion: "neutral"}}
+	skippedRun := checkOutcome{hasRun: true, run: github.CheckRun{ID: 3, Name: "docs", Status: "completed", Conclusion: "skipped"}}
+	failingRun := checkOutcome{hasRun: true, run: github.CheckRun{ID: 11, Name: "unit", Status: "completed", Conclusion: "failure", AppID: 501}}
+	timedOutRun := checkOutcome{hasRun: true, run: github.CheckRun{ID: 12, Name: "integration", Status: "completed", Conclusion: "timed_out", AppID: 502}}
+	emptyConclusionRun := checkOutcome{hasRun: true, run: github.CheckRun{ID: 13, Name: "odd", Status: "completed", Conclusion: ""}}
+	inProgressRun := checkOutcome{hasRun: true, run: github.CheckRun{ID: 14, Name: "slow", Status: "in_progress", Conclusion: ""}}
+	failedStatus := checkOutcome{hasStatus: true, status: github.CommitStatus{Context: "ci/context", State: "failure", TargetURL: "https://example.test/status"}}
+	erroredStatus := checkOutcome{hasStatus: true, status: github.CommitStatus{Context: "ci/error", State: "error"}}
+	pendingStatus := checkOutcome{hasStatus: true, status: github.CommitStatus{Context: "ci/pending", State: "pending"}}
+	successStatus := checkOutcome{hasStatus: true, status: github.CommitStatus{Context: "ci/ok", State: "success"}}
+
+	type wantFailure struct {
+		source     string
+		checkName  string
+		appID      int64
+		checkRunID int64
+		context    string
+		state      string
+		conclusion string
+	}
+	cases := []struct {
+		name        string
+		outcomes    []checkOutcome
+		wantState   string
+		wantPending []string
+		wantFailed  []wantFailure
+	}{
+		{name: "all passing runs", outcomes: []checkOutcome{passingRun, neutralRun, skippedRun}, wantState: checkStatePassed},
+		{name: "empty outcomes", outcomes: nil, wantState: checkStateChecking},
+		{name: "named pending check", outcomes: []checkOutcome{{pendingName: "lint"}}, wantState: checkStateChecking, wantPending: []string{"lint"}},
+		{name: "incomplete run", outcomes: []checkOutcome{inProgressRun}, wantState: checkStateChecking, wantPending: []string{"slow"}},
+		{name: "completed failure run", outcomes: []checkOutcome{failingRun}, wantState: checkStateFailed, wantFailed: []wantFailure{{source: "check_run", checkName: "unit", appID: 501, checkRunID: 11, conclusion: "failure"}}},
+		{name: "completed timed out run", outcomes: []checkOutcome{timedOutRun}, wantState: checkStateFailed, wantFailed: []wantFailure{{source: "check_run", checkName: "integration", appID: 502, checkRunID: 12, conclusion: "timed_out"}}},
+		{name: "completed empty conclusion", outcomes: []checkOutcome{emptyConclusionRun}, wantState: checkStateFailed, wantFailed: []wantFailure{{source: "check_run", checkName: "odd", checkRunID: 13, conclusion: ""}}},
+		{name: "successful commit status", outcomes: []checkOutcome{successStatus}, wantState: checkStatePassed},
+		{name: "pending commit status", outcomes: []checkOutcome{pendingStatus}, wantState: checkStateChecking, wantPending: []string{"ci/pending"}},
+		{name: "failed commit status", outcomes: []checkOutcome{failedStatus}, wantState: checkStateFailed, wantFailed: []wantFailure{{source: "commit_status", checkName: "ci/context", context: "ci/context", state: "failure"}}},
+		{name: "errored commit status", outcomes: []checkOutcome{erroredStatus}, wantState: checkStateFailed, wantFailed: []wantFailure{{source: "commit_status", checkName: "ci/error", context: "ci/error", state: "error"}}},
+		{name: "pending dominates failure", outcomes: []checkOutcome{failingRun, pendingStatus}, wantState: checkStateChecking, wantPending: []string{"ci/pending"}, wantFailed: []wantFailure{{source: "check_run", checkName: "unit", appID: 501, checkRunID: 11, conclusion: "failure"}}},
+		{name: "failure dominates pass", outcomes: []checkOutcome{passingRun, failedStatus}, wantState: checkStateFailed, wantFailed: []wantFailure{{source: "commit_status", checkName: "ci/context", context: "ci/context", state: "failure"}}},
+		{name: "both failure sources kept", outcomes: []checkOutcome{failingRun, erroredStatus}, wantState: checkStateFailed, wantFailed: []wantFailure{
+			{source: "check_run", checkName: "unit", appID: 501, checkRunID: 11, conclusion: "failure"},
+			{source: "commit_status", checkName: "ci/error", context: "ci/error", state: "error"},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := checkEvaluation{}
+			evaluateOutcomes(&ev, tc.outcomes, nil, false)
+			if ev.State != tc.wantState {
+				t.Fatalf("evaluateOutcomes() state = %q, want %q", ev.State, tc.wantState)
+			}
+			if ev.PendingCount != len(ev.PendingNames) {
+				t.Fatalf("PendingCount = %d, len(PendingNames) = %d", ev.PendingCount, len(ev.PendingNames))
+			}
+			if !slices.Equal(ev.PendingNames, tc.wantPending) {
+				t.Fatalf("PendingNames = %v, want %v", ev.PendingNames, tc.wantPending)
+			}
+			if len(ev.Failures) != len(tc.wantFailed) {
+				t.Fatalf("Failures = %+v, want %d entries", ev.Failures, len(tc.wantFailed))
+			}
+			for i, want := range tc.wantFailed {
+				got := ev.Failures[i]
+				if got.Source != want.source || got.CheckName != want.checkName || got.AppID != want.appID ||
+					got.CheckRunID != want.checkRunID || got.CommitContext != want.context ||
+					got.State != want.state || got.Conclusion != want.conclusion {
+					t.Fatalf("Failures[%d] = %+v, want %+v", i, got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestL0RequiredCheckIdentity checks the missing required-check identity
+// boundaries: unbound/bound same context, nil, only-bound, and empty context.
+func TestL0RequiredCheckIdentity(t *testing.T) {
+	t.Run("unique", func(t *testing.T) {
+		cases := []struct {
+			name string
+			in   []github.RequiredCheck
+			want []github.RequiredCheck
+		}{
+			{name: "unbound and bound same context kept", in: []github.RequiredCheck{{Context: "test"}, {Context: "test", AppID: 3}}, want: []github.RequiredCheck{{Context: "test"}, {Context: "test", AppID: 3}}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := uniqueRequiredChecks(tc.in)
+				if !slices.Equal(got, tc.want) {
+					t.Fatalf("uniqueRequiredChecks() = %v, want %v", got, tc.want)
+				}
+			})
+		}
+	})
+	t.Run("unbound", func(t *testing.T) {
+		cases := []struct {
+			name string
+			in   []github.RequiredCheck
+			want []string
+		}{
+			{name: "nil", in: nil, want: nil},
+			{name: "only bound", in: []github.RequiredCheck{{Context: "test", AppID: 7}}, want: nil},
+			{name: "mixed order and dedupe", in: []github.RequiredCheck{{Context: "ci", AppID: 7}, {Context: "test"}, {Context: "lint"}, {Context: "test"}}, want: []string{"test", "lint"}},
+			{name: "empty context unbound kept", in: []github.RequiredCheck{{Context: "", AppID: 0}}, want: []string{""}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := unboundRequiredContexts(tc.in)
+				if !slices.Equal(got, tc.want) {
+					t.Fatalf("unboundRequiredContexts() = %v, want %v", got, tc.want)
+				}
+			})
+		}
+	})
+}
+
+// TestL0LatestCheckRunSelection checks latest check-run selection by name, app, start time, and id.
+func TestL0LatestCheckRunSelection(t *testing.T) {
+	start := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	runs := []github.CheckRun{
+		{ID: 10, Name: "test", AppID: 1, StartedAt: start},
+		{ID: 11, Name: "test", AppID: 2, StartedAt: start.Add(2 * time.Minute)},
+		{ID: 12, Name: "test", AppID: 1, StartedAt: start.Add(time.Minute)},
+		{ID: 13, Name: "lint", AppID: 1, StartedAt: start.Add(3 * time.Minute)},
+		{ID: 14, Name: "lint", AppID: 1, StartedAt: start.Add(3 * time.Minute)},
+	}
+	forCases := []struct {
+		name      string
+		req       github.RequiredCheck
+		wantFound bool
+		wantID    int64
+	}{
+		{name: "bound app picks latest for app", req: github.RequiredCheck{Context: "test", AppID: 1}, wantFound: true, wantID: 12},
+		{name: "bound app excludes other apps", req: github.RequiredCheck{Context: "test", AppID: 3}},
+		{name: "unbound picks latest across apps", req: github.RequiredCheck{Context: "test"}, wantFound: true, wantID: 11},
+		{name: "name mismatch", req: github.RequiredCheck{Context: "missing"}},
+		{name: "start time tie prefers higher id", req: github.RequiredCheck{Context: "lint", AppID: 1}, wantFound: true, wantID: 14},
+	}
+	for _, tc := range forCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := latestCheckRunFor(runs, tc.req)
+			if ok != tc.wantFound {
+				t.Fatalf("latestCheckRunFor() found = %v, want %v (run %+v)", ok, tc.wantFound, got)
+			}
+			if ok && got.ID != tc.wantID {
+				t.Fatalf("latestCheckRunFor() id = %d, want %d", got.ID, tc.wantID)
+			}
+		})
+	}
+
+	byNameCases := []struct {
+		name string
+		in   []github.CheckRun
+		want []int64
+	}{
+		{name: "nil", in: nil, want: nil},
+		{name: "unique preserve order", in: []github.CheckRun{{ID: 3, Name: "b", StartedAt: start}, {ID: 1, Name: "a", StartedAt: start}}, want: []int64{3, 1}},
+		{name: "duplicate latest keeps first position", in: []github.CheckRun{{ID: 1, Name: "a", StartedAt: start}, {ID: 2, Name: "b", StartedAt: start}, {ID: 3, Name: "a", StartedAt: start.Add(time.Minute)}}, want: []int64{3, 2}},
+		{name: "older duplicate ignored", in: []github.CheckRun{{ID: 1, Name: "a", StartedAt: start.Add(time.Minute)}, {ID: 2, Name: "a", StartedAt: start}}, want: []int64{1}},
+		{name: "tie prefers higher id", in: []github.CheckRun{{ID: 1, Name: "a", StartedAt: start}, {ID: 2, Name: "a", StartedAt: start}}, want: []int64{2}},
+	}
+	for _, tc := range byNameCases {
+		t.Run("by name "+tc.name, func(t *testing.T) {
+			got := latestCheckRunsByName(tc.in)
+			if !slices.Equal(checkTestInt64sFromRuns(got), tc.want) {
+				t.Fatalf("latestCheckRunsByName() = %+v, want ids %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestL0CommitStatusSelection checks latest commit status selection, ordering, and allowed-context filtering.
+func TestL0CommitStatusSelection(t *testing.T) {
+	start := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	statuses := []github.CommitStatus{
+		{Context: "ci/lint", State: "pending", CreatedAt: start},
+		{Context: "ci/test", State: "failure", CreatedAt: start.Add(2 * time.Minute)},
+		{Context: "ci/lint", State: "success", CreatedAt: start.Add(time.Minute)},
+		{Context: "ci/test", State: "success", CreatedAt: start.Add(2 * time.Minute)},
+	}
+	cases := []struct {
+		name        string
+		in          []github.CommitStatus
+		allowed     map[string]bool
+		wantOrdered []string
+		wantStates  map[string]string
+	}{
+		{name: "nil", in: nil, wantOrdered: nil},
+		{name: "newest per context", in: statuses, wantOrdered: []string{"ci/lint", "ci/test"}, wantStates: map[string]string{"ci/lint": "success", "ci/test": "success"}},
+		{name: "allowed filter excludes", in: statuses, allowed: map[string]bool{"ci/lint": true}, wantOrdered: []string{"ci/lint"}, wantStates: map[string]string{"ci/lint": "success"}},
+		{name: "empty allowed filters all", in: statuses, allowed: map[string]bool{}, wantOrdered: nil},
+		{name: "unknown allowed none", in: statuses, allowed: map[string]bool{"other": true}, wantOrdered: nil},
+		{name: "tie prefers later input", in: []github.CommitStatus{{Context: "ci/x", State: "failure", CreatedAt: start}, {Context: "ci/x", State: "success", CreatedAt: start}}, wantOrdered: []string{"ci/x"}, wantStates: map[string]string{"ci/x": "success"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			latest, ordered := selectLatestCommitStatuses(tc.in, tc.allowed)
+			if len(ordered) != len(tc.wantOrdered) || len(latest) != len(tc.wantStates) {
+				t.Fatalf("selectLatestCommitStatuses() = ordered %v latest %v, want ordered %v latest %v", ordered, latest, tc.wantOrdered, tc.wantStates)
+			}
+			if !slices.Equal(checkTestContexts(ordered), tc.wantOrdered) {
+				t.Fatalf("ordered contexts = %v, want %v", checkTestContexts(ordered), tc.wantOrdered)
+			}
+			for context, wantState := range tc.wantStates {
+				if latest[context].State != wantState {
+					t.Fatalf("latest[%q].State = %q, want %q", context, latest[context].State, wantState)
+				}
+			}
+		})
+	}
+}
+
+// TestL0WorkflowRunPullRequestMatch checks workflow run pull request association boundaries.
+func TestL0WorkflowRunPullRequestMatch(t *testing.T) {
+	cases := []struct {
+		name string
+		run  github.WorkflowRun
+		pr   int
+		want bool
+	}{
+		{name: "single match", run: github.WorkflowRun{PullRequests: []int{7}}, pr: 7, want: true},
+		{name: "among several", run: github.WorkflowRun{PullRequests: []int{3, 7, 9}}, pr: 7, want: true},
+		{name: "missing", run: github.WorkflowRun{PullRequests: []int{3, 9}}, pr: 7, want: false},
+		{name: "empty list", run: github.WorkflowRun{}, pr: 7, want: false},
+		{name: "zero pr not associated", run: github.WorkflowRun{}, pr: 0, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := workflowRunHasPullRequest(tc.run, tc.pr); got != tc.want {
+				t.Errorf("workflowRunHasPullRequest() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestL0FailureDedup checks failure deduplication preserves first-seen contents and source order.
+func TestL0FailureDedup(t *testing.T) {
+	base := []failedCheck{{Source: "check_run", CheckRunID: 10, CheckName: "unit"}}
+	cases := []struct {
+		name string
+		in   []failedCheck
+		add  failedCheck
+		want []failedCheck
+	}{
+		{
+			name: "same check run id deduped",
+			in:   base,
+			add:  failedCheck{Source: "check_run", CheckRunID: 10, CheckName: "other"},
+			want: []failedCheck{{Source: "check_run", CheckRunID: 10, CheckName: "unit"}},
+		},
+		{
+			name: "new check run id appended",
+			in:   base,
+			add:  failedCheck{Source: "check_run", CheckRunID: 11, CheckName: "unit"},
+			want: []failedCheck{
+				{Source: "check_run", CheckRunID: 10, CheckName: "unit"},
+				{Source: "check_run", CheckRunID: 11, CheckName: "unit"},
+			},
+		},
+		{
+			name: "same status context deduped",
+			in:   []failedCheck{{Source: "commit_status", CommitContext: "ci/x"}},
+			add:  failedCheck{Source: "commit_status", CommitContext: "ci/x"},
+			want: []failedCheck{{Source: "commit_status", CommitContext: "ci/x"}},
+		},
+		{
+			name: "different status context appended",
+			in:   []failedCheck{{Source: "commit_status", CommitContext: "ci/x"}},
+			add:  failedCheck{Source: "commit_status", CommitContext: "ci/y"},
+			want: []failedCheck{
+				{Source: "commit_status", CommitContext: "ci/x"},
+				{Source: "commit_status", CommitContext: "ci/y"},
+			},
+		},
+		{
+			name: "same identity across sources kept",
+			in:   base,
+			add:  failedCheck{Source: "commit_status", CheckRunID: 10, CommitContext: "unit"},
+			want: []failedCheck{
+				{Source: "check_run", CheckRunID: 10, CheckName: "unit"},
+				{Source: "commit_status", CheckRunID: 10, CommitContext: "unit"},
+			},
+		},
+		{
+			name: "empty input appends",
+			in:   nil,
+			add:  failedCheck{Source: "check_run", CheckRunID: 1},
+			want: []failedCheck{{Source: "check_run", CheckRunID: 1}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := appendFailureUnique(append([]failedCheck(nil), tc.in...), tc.add)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("appendFailureUnique() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
