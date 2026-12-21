@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -68,6 +69,8 @@ type accessibilityFocusState struct {
 	FocusVisible bool    `json:"focusVisible"`
 	OutlineStyle string  `json:"outlineStyle"`
 	OutlineWidth float64 `json:"outlineWidth"`
+	OutlineColor string  `json:"outlineColor"`
+	Background   string  `json:"background"`
 	Rects        int     `json:"rects"`
 }
 
@@ -226,6 +229,16 @@ func TestAccessibilitySkipLinkAndKeyboardFocus(t *testing.T) {
 		focus := evalValue[accessibilityFocusState](t, ctx, `(() => {
 			const el = document.activeElement;
 			if (!el) return {};
+			const transparent = (value) => !value || value === "rgba(0, 0, 0, 0)" || value === "transparent";
+			const effectiveBg = (node) => {
+				let current = node;
+				while (current) {
+					const bg = getComputedStyle(current).backgroundColor;
+					if (!transparent(bg)) return bg;
+					current = current.parentElement;
+				}
+				return getComputedStyle(document.body).backgroundColor;
+			};
 			const style = getComputedStyle(el);
 			return {
 				tag: el.tagName || "",
@@ -234,11 +247,19 @@ func TestAccessibilitySkipLinkAndKeyboardFocus(t *testing.T) {
 				focusVisible: el.matches(":focus-visible"),
 				outlineStyle: style.outlineStyle,
 				outlineWidth: parseFloat(style.outlineWidth) || 0,
+				outlineColor: style.outlineColor,
+				background: effectiveBg(el),
 				rects: el.getClientRects().length,
 			};
 		})()`)
 		if !focus.FocusVisible || focus.OutlineStyle == "none" || focus.OutlineWidth < 2 {
 			t.Errorf("Tab stop %d <%s key=%q> lacks a visible focus outline: %+v", i+1, focus.Tag, focus.Key, focus)
+		}
+		if focus.OutlineColor != "" && focus.Background != "" {
+			if ratio := contrastRatio(parseRGB(t, focus.OutlineColor), parseRGB(t, focus.Background)); ratio < 3 {
+				t.Errorf("Tab stop %d <%s key=%q> focus outline contrast = %.2f (outline %s, bg %s), want at least 3",
+					i+1, focus.Tag, focus.Key, ratio, focus.OutlineColor, focus.Background)
+			}
 		}
 		if focus.Key == "" || focus.Rects == 0 {
 			t.Errorf("Tab stop %d <%s id=%q> not focusable with a focus key: %+v", i+1, focus.Tag, focus.ID, focus)
@@ -850,13 +871,22 @@ func TestAccessibilityReducedMotionAndStickyStatus(t *testing.T) {
 		StatusRight   float64 `json:"statusRight"`
 		StatusVisible bool    `json:"statusVisible"`
 		InHeader      bool    `json:"inHeader"`
+		ToggleTop     float64 `json:"toggleTop"`
+		ToggleBottom  float64 `json:"toggleBottom"`
+		NowTop        float64 `json:"nowTop"`
+		NowBottom     float64 `json:"nowBottom"`
+		ControlsVis   bool    `json:"controlsVisible"`
 		InnerWidth    float64 `json:"innerWidth"`
 		InnerHeight   float64 `json:"innerHeight"`
 	}](t, ctx, `(() => {
 		const header = document.querySelector("header");
 		const status = document.getElementById("status");
+		const toggle = document.getElementById("refresh-toggle");
+		const now = document.getElementById("refresh-now");
 		const headerRect = header ? header.getBoundingClientRect() : null;
 		const rect = status ? status.getBoundingClientRect() : null;
+		const toggleRect = toggle ? toggle.getBoundingClientRect() : null;
+		const nowRect = now ? now.getBoundingClientRect() : null;
 		return {
 			scrollY: window.scrollY,
 			maxScroll: document.documentElement.scrollHeight - window.innerHeight,
@@ -868,6 +898,11 @@ func TestAccessibilityReducedMotionAndStickyStatus(t *testing.T) {
 			statusRight: rect ? rect.right : -1,
 			statusVisible: Boolean(status && status.getClientRects().length > 0),
 			inHeader: Boolean(header && status && header.contains(status)),
+			toggleTop: toggleRect ? toggleRect.top : -1,
+			toggleBottom: toggleRect ? toggleRect.bottom : -1,
+			nowTop: nowRect ? nowRect.top : -1,
+			nowBottom: nowRect ? nowRect.bottom : -1,
+			controlsVisible: Boolean(toggle && now && toggle.getClientRects().length > 0 && now.getClientRects().length > 0),
 			innerWidth: window.innerWidth,
 			innerHeight: window.innerHeight,
 		};
@@ -882,4 +917,217 @@ func TestAccessibilityReducedMotionAndStickyStatus(t *testing.T) {
 		sticky.StatusLeft < 0 || sticky.StatusRight > sticky.InnerWidth {
 		t.Errorf("status while scrolled to bottom = %+v, want visible inside viewport", sticky)
 	}
+	if !sticky.ControlsVis || sticky.ToggleTop < 0 || sticky.ToggleBottom > sticky.InnerHeight ||
+		sticky.NowTop < 0 || sticky.NowBottom > sticky.InnerHeight {
+		t.Errorf("refresh controls while scrolled to bottom = %+v, want visible inside viewport", sticky)
+	}
+}
+
+type accessibilityProgressBar struct {
+	Role             string `json:"role"`
+	AriaLabel        string `json:"ariaLabel"`
+	Title            string `json:"title"`
+	Breakdown        string `json:"breakdown"`
+	BreakdownVisible bool   `json:"breakdownVisible"`
+	Segments         int    `json:"segments"`
+	SegmentTitles    bool   `json:"segmentTitles"`
+	SummaryText      string `json:"summaryText"`
+}
+
+// TestAccessibilityProgressTextBreakdown checks that every progress bar has a
+// visible text breakdown matching its aria-label, so progress is not conveyed
+// by color alone.
+func TestAccessibilityProgressTextBreakdown(t *testing.T) {
+	t.Parallel()
+	ctx, _, _ := openAccessibilityPage(t)
+	expandAccessibilityControls(t, ctx)
+
+	bars := evalValue[[]accessibilityProgressBar](t, ctx, `(() => Array.from(document.querySelectorAll("main .progress-bar")).map((bar) => {
+		const summary = bar.closest("summary");
+		const breakdown = summary ? summary.querySelector(".progress-breakdown") : null;
+		const segments = Array.from(bar.querySelectorAll(".progress-segment"));
+		return {
+			role: bar.getAttribute("role") || "",
+			ariaLabel: bar.getAttribute("aria-label") || "",
+			title: bar.getAttribute("title") || "",
+			breakdown: breakdown ? (breakdown.textContent || "") : "",
+			breakdownVisible: Boolean(breakdown && breakdown.getClientRects().length > 0 &&
+				!breakdown.closest("[hidden]") && getComputedStyle(breakdown).display !== "none"),
+			segments: segments.length,
+			segmentTitles: segments.every((segment) => (segment.getAttribute("title") || "") !== ""),
+			summaryText: summary ? (summary.textContent || "") : "",
+		};
+	}))()`)
+	if len(bars) < 2 {
+		t.Fatalf("progress bars = %d, want task and units-without-task bars", len(bars))
+	}
+	sawOther := false
+	sawDone := false
+	for i, bar := range bars {
+		if bar.Role != "img" || bar.AriaLabel == "" || bar.Title != bar.AriaLabel {
+			t.Errorf("progress bar %d role/aria/title = %q/%q/%q", i, bar.Role, bar.AriaLabel, bar.Title)
+		}
+		if bar.Breakdown == "" || !bar.BreakdownVisible {
+			t.Errorf("progress bar %d breakdown = %q visible=%v, want visible text", i, bar.Breakdown, bar.BreakdownVisible)
+		}
+		wantBreakdown := bar.AriaLabel
+		if strings.HasPrefix(wantBreakdown, "Unit progress: ") {
+			wantBreakdown = strings.TrimPrefix(wantBreakdown, "Unit progress: ")
+		}
+		if wantBreakdown == "" || bar.Breakdown != wantBreakdown {
+			t.Errorf("progress bar %d breakdown = %q, want %q from aria-label %q",
+				i, bar.Breakdown, wantBreakdown, bar.AriaLabel)
+		}
+		if !strings.Contains(bar.SummaryText, bar.Breakdown) {
+			t.Errorf("progress bar %d summary text %q omits breakdown %q", i, bar.SummaryText, bar.Breakdown)
+		}
+		if bar.Segments == 0 || !bar.SegmentTitles {
+			t.Errorf("progress bar %d segments = %d with titles=%v, want titled segments", i, bar.Segments, bar.SegmentTitles)
+		}
+		sawOther = sawOther || strings.Contains(bar.Breakdown, "Other")
+		sawDone = sawDone || strings.Contains(bar.Breakdown, "Done")
+	}
+	if !sawOther || !sawDone {
+		t.Errorf("progress breakdowns missing Done=%v Other=%v coverage", sawDone, sawOther)
+	}
+}
+
+// TestAccessibilityKeyboardOperations checks that section toggles, unit card
+// toggles, task and decision summaries, Trends by day and nested chart details
+// all work with real Tab/Enter/Space keyboard input without trapping focus.
+func TestAccessibilityKeyboardOperations(t *testing.T) {
+	t.Parallel()
+	ctx, _, _ := openAccessibilityPage(t)
+	if !evalValue[bool](t, ctx, `(() => {
+		if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+		return true;
+	})()`) {
+		t.Fatal("failed to clear initial focus")
+	}
+	visited := map[string]int{}
+	activeKey := func() string {
+		return evalValue[string](t, ctx, `document.activeElement && document.activeElement.dataset
+			? (document.activeElement.dataset.focusKey || "") : ""`)
+	}
+	tabUntil := func(what string, match func(string) bool) string {
+		t.Helper()
+		for step := 0; step < 500; step++ {
+			pressAccessibilityKey(t, ctx, "\t")
+			key := activeKey()
+			if key == "" {
+				t.Fatalf("Tab step %d for %s left focus on an element without a focus key", step+1, what)
+			}
+			visited[key] += 1
+			if visited[key] > 2 {
+				t.Fatalf("keyboard focus trapped on %q while looking for %s", key, what)
+			}
+			if match(key) {
+				return key
+			}
+		}
+		t.Fatalf("keyboard Tab never reached %s", what)
+		return ""
+	}
+	requireKey := func(want, what string) {
+		t.Helper()
+		if got := activeKey(); got != want {
+			t.Fatalf("focus after %s = %q, want %q", what, got, want)
+		}
+	}
+
+	tabUntil("Needs you toggle", func(key string) bool { return key == "section-toggle:needs" })
+	pressAccessibilityKey(t, ctx, " ")
+	if !evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector("#needs > h2 > .section-toggle");
+		const body = document.getElementById("needs-body");
+		return Boolean(toggle && toggle.getAttribute("aria-expanded") === "true" && body && !body.hidden &&
+			document.getElementById("needs").querySelector(".waiting-item").getClientRects().length > 0);
+	})()`) {
+		t.Error("Space did not expand Needs you")
+	}
+	requireKey("section-toggle:needs", "Space on Needs you")
+	pressAccessibilityKey(t, ctx, " ")
+	if !evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector("#needs > h2 > .section-toggle");
+		const body = document.getElementById("needs-body");
+		return Boolean(toggle && toggle.getAttribute("aria-expanded") === "false" && body && body.hidden);
+	})()`) {
+		t.Error("Space did not collapse Needs you")
+	}
+
+	tabUntil("Tasks toggle", func(key string) bool { return key == "section-toggle:tasks" })
+	pressAccessibilityKey(t, ctx, "\r")
+	if !evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector("#tasks > h2 > .section-toggle");
+		const body = document.getElementById("tasks-body");
+		return Boolean(toggle && toggle.getAttribute("aria-expanded") === "true" && body && !body.hidden);
+	})()`) {
+		t.Error("Enter did not expand Tasks")
+	}
+	requireKey("section-toggle:tasks", "Enter on Tasks")
+
+	tabUntil("task summary", func(key string) bool { return strings.HasPrefix(key, "task:") })
+	taskKey := activeKey()
+	pressAccessibilityKey(t, ctx, "\r")
+	if !evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+		const summary = document.querySelector('[data-focus-key=%s]');
+		const details = summary ? summary.closest("details") : null;
+		return Boolean(details && details.open);
+	})()`, jsLiteral(taskKey))) {
+		t.Errorf("Enter did not open task details for %q", taskKey)
+	}
+	requireKey(taskKey, "Enter on task summary")
+
+	tabUntil("unit card toggle", func(key string) bool { return strings.HasPrefix(key, "unit-toggle:") })
+	unitKey := activeKey()
+	pressAccessibilityKey(t, ctx, "\r")
+	if !evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+		const button = document.querySelector('[data-focus-key=%s]');
+		const details = button ? document.getElementById(button.getAttribute("aria-controls") || "") : null;
+		return Boolean(button && button.getAttribute("aria-expanded") === "true" && details && !details.hidden);
+	})()`, jsLiteral(unitKey))) {
+		t.Errorf("Enter did not expand unit card %q", unitKey)
+	}
+	requireKey(unitKey, "Enter on unit card toggle")
+	pressAccessibilityKey(t, ctx, " ")
+	if !evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+		const button = document.querySelector('[data-focus-key=%s]');
+		const details = button ? document.getElementById(button.getAttribute("aria-controls") || "") : null;
+		return Boolean(button && button.getAttribute("aria-expanded") === "false" && details && details.hidden);
+	})()`, jsLiteral(unitKey))) {
+		t.Errorf("Space did not collapse unit card %q", unitKey)
+	}
+
+	tabUntil("Decisions toggle", func(key string) bool { return key == "section-toggle:decisions" })
+	pressAccessibilityKey(t, ctx, "\r")
+	if !evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector("#decisions > h2 > .section-toggle");
+		const body = document.getElementById("decisions-body");
+		return Boolean(toggle && toggle.getAttribute("aria-expanded") === "true" && body && !body.hidden);
+	})()`) {
+		t.Error("Enter did not expand Decisions")
+	}
+	tabUntil("decision summary", func(key string) bool { return strings.HasPrefix(key, "decision:") })
+	decisionKey := activeKey()
+	pressAccessibilityKey(t, ctx, "\r")
+	if !evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+		const summary = document.querySelector('[data-focus-key=%s]');
+		const details = summary ? summary.closest("details") : null;
+		return Boolean(details && details.open);
+	})()`, jsLiteral(decisionKey))) {
+		t.Errorf("Enter did not open decision details for %q", decisionKey)
+	}
+
+	tabUntil("Trends by day summary", func(key string) bool { return key == "stats-trends:example/app" })
+	pressAccessibilityKey(t, ctx, "\r")
+	if !evalValue[bool](t, ctx, `document.querySelector('#stats details[data-key="stats-trends:example/app"]').open`) {
+		t.Error("Enter did not open Trends by day")
+	}
+	tabUntil("chart details summary", func(key string) bool { return strings.HasPrefix(key, "chart:") })
+	chartKey := activeKey()
+	pressAccessibilityKey(t, ctx, "\r")
+	if !evalValue[bool](t, ctx, fmt.Sprintf(`document.querySelector('[data-focus-key=%s]').closest("details").open`, jsLiteral(chartKey))) {
+		t.Errorf("Enter did not open chart details for %q", chartKey)
+	}
+	requireKey(chartKey, "Enter on chart details summary")
 }
