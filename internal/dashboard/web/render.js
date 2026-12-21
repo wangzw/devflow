@@ -86,6 +86,7 @@ export function render(data, project) {
   const root = data !== null && typeof data === "object" && !Array.isArray(data) ? data : {};
   const nowParsed = parseRfc3339(root.now);
   const openDetails = collectOpenDetails();
+  const openUnitCards = collectOpenUnitCards();
   const focusKey = captureFocusKey();
   const scrollX = window.scrollX;
   const scrollY = window.scrollY;
@@ -111,6 +112,7 @@ export function render(data, project) {
   });
 
   restoreOpenDetails(openDetails);
+  restoreOpenUnitCards(openUnitCards);
   restoreFocus(focusKey);
   restoreScroll(scrollX, scrollY);
   return Promise.resolve();
@@ -522,9 +524,10 @@ function renderUnits(body, data, nowParsed, selectedProject) {
   if (buckets.get("other").length > 0) {
     columns.push(OTHER_UNIT_COLUMN);
   }
+  const usedDetailsIDs = new Set();
   const board = makeElement("div", `board units-board${columns.length > UNIT_COLUMNS.length ? " has-other" : ""}`);
   for (const column of columns) {
-    board.append(unitColumn(column, buckets.get(column.key), nowParsed, selectedProject));
+    board.append(unitColumn(column, buckets.get(column.key), nowParsed, selectedProject, usedDetailsIDs));
   }
   body.append(board);
 }
@@ -606,7 +609,7 @@ function compareDoneRecords(recordA, recordB) {
   return compareItemIDs(recordA, recordB);
 }
 
-function unitColumn(column, records, nowParsed, selectedProject) {
+function unitColumn(column, records, nowParsed, selectedProject, usedDetailsIDs) {
   const node = makeElement("div", `column unit-column column-${column.key}`);
   setData(node, "column", column.key);
   const header = makeElement("h3", "column-header");
@@ -617,11 +620,11 @@ function unitColumn(column, records, nowParsed, selectedProject) {
   );
   node.append(header);
   for (const record of records.slice(0, UNITS_CARDS_SHOWN)) {
-    node.append(unitCard(record, nowParsed, selectedProject));
+    node.append(unitCard(record, nowParsed, selectedProject, usedDetailsIDs));
   }
   const rest = records.slice(UNITS_CARDS_SHOWN);
   if (rest.length > 0) {
-    node.append(unitCollapse(column, rest, nowParsed, selectedProject));
+    node.append(unitCollapse(column, rest, nowParsed, selectedProject, usedDetailsIDs));
   }
   if (records.length === 0) {
     appendEmpty(node, "None");
@@ -629,14 +632,14 @@ function unitColumn(column, records, nowParsed, selectedProject) {
   return node;
 }
 
-function unitCollapse(column, rest, nowParsed, selectedProject) {
+function unitCollapse(column, rest, nowParsed, selectedProject, usedDetailsIDs) {
   const key = `units-collapse:${column.key}`;
   const details = keyedDetails("more unit-collapse", key);
   const summary = keyedSummaryNode(key);
   summary.textContent = `${rest.length} more: ${statusCountsText(rest)}`;
   details.append(summary);
   for (const record of rest) {
-    details.append(unitCard(record, nowParsed, selectedProject));
+    details.append(unitCard(record, nowParsed, selectedProject, usedDetailsIDs));
   }
   return details;
 }
@@ -658,7 +661,7 @@ function statusCountsText(records) {
   return statuses.map((status) => `${tally.get(status)} ${status}`).join(", ");
 }
 
-function unitCard(record, nowParsed, selectedProject) {
+function unitCard(record, nowParsed, selectedProject, usedDetailsIDs) {
   const entry = record.entry;
   const item = recordItem(record);
   const project = unitRecordProject(record);
@@ -681,6 +684,9 @@ function unitCard(record, nowParsed, selectedProject) {
   setData(card, "project", project);
   setData(card, "status", status);
 
+  const unitKey = unitRecordKey(record);
+  const detailsID = allocateUnitDetailsID(project, item && item.id, usedDetailsIDs);
+
   const titleWrap = makeElement("div", "unit-title");
   titleWrap.append(issueLinkNode(project, item, "Unit"));
   const title = textOf(item && item.title);
@@ -701,26 +707,72 @@ function unitCard(record, nowParsed, selectedProject) {
     meta.append(makeElement("span", "session", fallbackText(entry.session, "No session")));
   }
   const blocked = validItems(entry.blocked);
+  const waits = validItems(entry.waits);
   if (finished) {
     meta.append(makeElement("span", "timing", endedTimingText(entry, nowParsed)));
   } else if (blocked.length === 0) {
     meta.append(makeElement("span", "timing", activeTimingText(entry, nowParsed)));
   }
+  if (blocked.length > 0) {
+    meta.append(makeElement("span", "summary-blocked", `${blocked.length} blocked`));
+  }
+  if (waits.length > 0) {
+    meta.append(makeElement("span", "summary-waits", `${waits.length} waiting`));
+  }
+  const toggle = makeElement("button", "unit-toggle", "Details");
+  toggle.setAttribute("type", "button");
+  toggle.setAttribute("aria-label", `Details for ${issueLabel(item, "Unit")}`);
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.setAttribute("aria-controls", detailsID);
+  toggle.dataset.focusKey = `unit-toggle:${unitKey}`;
+  meta.append(toggle);
+  card.append(meta);
+
+  const details = makeElement("div", "unit-card-details");
+  details.id = detailsID;
+  details.dataset.unitKey = unitKey;
+  details.dataset.unitDetails = unitKey;
+  details.hidden = true;
   const taskItem = finished
     ? objectItem(entry.task)
     : record.task || objectItem(entry.task);
   if (taskItem !== null) {
-    meta.append(taskBadge(taskItem, project));
+    details.append(taskBadge(taskItem, project));
   } else if (finished && item && item.kind === "task") {
-    meta.append(taskBadge(null, project));
+    details.append(taskBadge(null, project));
   }
-  card.append(meta);
-
   for (const blockedEntry of blocked) {
-    card.append(blockedRow(blockedEntry, project));
+    details.append(blockedRow(blockedEntry, project));
   }
-  appendWaits(card, entry.waits, nowParsed, selectedProject);
+  appendWaits(details, waits, nowParsed, selectedProject);
+  card.append(details);
   return card;
+}
+
+function unitRecordKey(record) {
+  const project = attrValue(unitRecordProject(record), "");
+  const item = recordItem(record);
+  const itemID = attrValue(item && item.id, "?");
+  return `unit:${record.source}:${project}:${itemID}`;
+}
+
+function allocateUnitDetailsID(project, itemID, used) {
+  const base = `unit-details-${sanitizeIDPart(project)}-${sanitizeIDPart(itemID)}`;
+  let id = base;
+  let suffix = 2;
+  while (used.has(id)) {
+    id = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  used.add(id);
+  return id;
+}
+
+function sanitizeIDPart(value) {
+  const cleaned = textOf(value)
+    .replace(/[^A-Za-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return cleaned === "" ? "x" : cleaned;
 }
 
 function activeTimingText(entry, nowParsed) {
@@ -1376,6 +1428,33 @@ function restoreOpenDetails(open) {
   for (const details of document.querySelectorAll(`${SECTOR_QUERY} details[data-key]`)) {
     if (open.has(details.dataset.key)) {
       details.open = true;
+    }
+  }
+}
+
+function collectOpenUnitCards() {
+  const open = new Set();
+  for (const details of document.querySelectorAll("#units [data-unit-details][data-unit-key]")) {
+    if (!details.hidden) {
+      open.add(details.dataset.unitKey);
+    }
+  }
+  return open;
+}
+
+function restoreOpenUnitCards(open) {
+  if (open.size === 0) {
+    return;
+  }
+  for (const details of document.querySelectorAll("#units [data-unit-details][data-unit-key]")) {
+    if (!open.has(details.dataset.unitKey)) {
+      continue;
+    }
+    details.hidden = false;
+    const card = details.parentElement;
+    const toggle = card === null ? null : card.querySelector(".unit-toggle[aria-controls]");
+    if (toggle !== null && toggle.getAttribute("aria-controls") === details.id) {
+      toggle.setAttribute("aria-expanded", "true");
     }
   }
 }

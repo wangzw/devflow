@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/chromedp/chromedp"
 )
 
 type homepageUnitsLink struct {
@@ -468,6 +470,9 @@ func TestHomepageUnitsStructuredBlockedAndProseIgnored(t *testing.T) {
 	normal := homepageUnitsUnit(34, "example/app", "In progress")
 
 	renderValue(t, ctx, homepageUnitsData(nil, []any{structured, nullItem, pending, noIssueTarget, normal}, nil), "example/app")
+	for _, id := range []string{"30", "31", "32", "33", "34"} {
+		expandUnitCard(t, ctx, fmt.Sprintf(`#units .unit-card[data-id="%s"]`, id))
+	}
 
 	structuredRow := `#units .unit-card[data-id="30"] .blocked-row`
 	link := evalValue[homepageUnitsLink](t, ctx, fmt.Sprintf(`(() => {
@@ -553,6 +558,9 @@ func TestHomepageUnitsFinishedTaskBadgesAndDoneCards(t *testing.T) {
 	noIssue := homepageUnitsFinished("example/app", 44, "Landed", "2026-12-17T07:30:00+08:00")
 	noIssue["task"] = homepageUnitsItem(10, "task", "Task without issue", "", "In progress")
 	renderValue(t, ctx, homepageUnitsData(nil, nil, []any{withTask, withoutTask, finishedTask, noIssue}), "example/app")
+	for _, id := range []string{"41", "42", "43", "44"} {
+		expandUnitCard(t, ctx, fmt.Sprintf(`#units .unit-card[data-id="%s"]`, id))
+	}
 
 	cardSel := `#units .unit-card[data-id="41"]`
 	badge := evalValue[homepageUnitsLink](t, ctx, fmt.Sprintf(`(() => {
@@ -613,6 +621,9 @@ func TestHomepageUnitsActiveTaskBadge(t *testing.T) {
 	task := homepageUnitsTask("example/app", 9, []any{taskUnit})
 	rootUnit := homepageUnitsUnit(71, "example/app", "In progress")
 	renderValue(t, ctx, homepageUnitsData([]any{task}, []any{rootUnit}, nil), "example/app")
+	for _, id := range []string{"70", "71"} {
+		expandUnitCard(t, ctx, fmt.Sprintf(`#units .unit-card[data-id="%s"]`, id))
+	}
 
 	badge := evalValue[homepageUnitsLink](t, ctx, `(() => {
 		const a = document.querySelector('#units .unit-card[data-id="70"] .task-badge');
@@ -650,6 +661,9 @@ func TestHomepageUnitsWarningStyles(t *testing.T) {
 		homepageUnitsUnit(52, "example/app", "In progress"),
 	}
 	renderValue(t, ctx, homepageUnitsData(nil, rootUnits, nil), "example/app")
+	for _, id := range []string{"50", "51", "52"} {
+		expandUnitCard(t, ctx, fmt.Sprintf(`#units .unit-card[data-id="%s"]`, id))
+	}
 
 	for _, id := range []string{"50", "51"} {
 		selector := fmt.Sprintf(`#units .unit-card[data-id="%s"]`, id)
@@ -730,6 +744,7 @@ func TestHomepageUnitsCardFieldsAndWaits(t *testing.T) {
 		},
 	}
 	renderValue(t, ctx, homepageUnitsData(nil, []any{unit}, nil), "example/app")
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="60"]`)
 
 	cardSel := `#units .unit-card[data-id="60"]`
 	link := evalValue[homepageUnitsLink](t, ctx, fmt.Sprintf(`(() => {
@@ -868,6 +883,23 @@ func TestHomepageUnitsNullAndEscaping(t *testing.T) {
 	} {
 		assertContains(t, cards, want, "null unit cards")
 	}
+	if !evalValue[bool](t, ctx, `(() => {
+		const cards = Array.from(document.querySelectorAll("#units .unit-card"));
+		if (cards.length === 0) return false;
+		const ids = new Set();
+		return cards.every((card) => {
+			const toggle = card.querySelector(".unit-toggle");
+			if (!toggle) return false;
+			const details = document.getElementById(toggle.getAttribute("aria-controls") || "");
+			if (!details || !details.hidden || ids.has(details.id)) return false;
+			ids.add(details.id);
+			return toggle.textContent === "Details" &&
+				(toggle.getAttribute("aria-label") || "") === "Details for Unit ?" &&
+				toggle.getAttribute("aria-expanded") === "false";
+		});
+	})()`) {
+		t.Error("null unit cards should have collapsed unique details controls with Unit ? label")
+	}
 	assertNoNullish(t, ctx)
 
 	renderValue(t, ctx, homepageUnitsData(nil, nil, nil), "")
@@ -929,4 +961,602 @@ func TestHomepageUnitsNullAndEscaping(t *testing.T) {
 		t.Error("Units rendered an unsafe or prose-derived anchor href")
 	}
 	assertNoNullish(t, ctx)
+}
+
+type homepageUnitCardSummaryState struct {
+	Project               string `json:"project"`
+	CardID                string `json:"cardId"`
+	Key                   string `json:"key"`
+	DetailsKey            string `json:"detailsKey"`
+	DetailsData           string `json:"detailsData"`
+	DetailsID             string `json:"detailsId"`
+	Controls              string `json:"controls"`
+	ToggleText            string `json:"toggleText"`
+	ToggleType            string `json:"toggleType"`
+	ToggleLabel           string `json:"toggleLabel"`
+	Expanded              string `json:"expanded"`
+	FocusKey              string `json:"focusKey"`
+	Hidden                bool   `json:"hidden"`
+	Display               string `json:"display"`
+	TimingText            string `json:"timingText"`
+	TimingVisible         bool   `json:"timingVisible"`
+	SummaryBlocked        string `json:"summaryBlocked"`
+	SummaryBlockedVisible bool   `json:"summaryBlockedVisible"`
+	SummaryWaits          string `json:"summaryWaits"`
+	SummaryWaitsVisible   bool   `json:"summaryWaitsVisible"`
+	TaskBadgeCount        int    `json:"taskBadgeCount"`
+	BlockedCount          int    `json:"blockedCount"`
+	WaitsCount            int    `json:"waitsCount"`
+	HiddenDetailNodes     int    `json:"hiddenDetailNodes"`
+	MetaDetailNodes       int    `json:"metaDetailNodes"`
+	DetailsSummaryNodes   int    `json:"detailsSummaryNodes"`
+	HiddenSummaryChilds   int    `json:"hiddenSummaryChilds"`
+	Session               string `json:"session"`
+	HasSession            bool   `json:"hasSession"`
+	TitleText             string `json:"titleText"`
+	StatusText            string `json:"statusText"`
+	CardVisible           bool   `json:"cardVisible"`
+}
+
+// TestHomepageUnitsCardSummaryAndDetails checks every card starts with a
+// visible summary, collapsed hidden details, unique detail ids and stable keys.
+func TestHomepageUnitsCardSummaryAndDetails(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+
+	unit60 := homepageUnitsUnit(60, "example/app", "In progress")
+	unit60["waits"] = []any{map[string]any{
+		"project": "example/app", "id": 1, "kind": "load",
+		"waited_session": nil, "waited_item": nil,
+		"reason": "full load", "started_at": "2026-12-17T09:50:00+08:00", "work_item": nil,
+	}}
+	unit61 := homepageUnitsUnit(61, "example/app", "Dispatched")
+	unit61["blocked"] = []any{map[string]any{
+		"kind": "dependency", "text": "waiting for example/app#17",
+		"item": homepageUnitsItem(17, "unit", "Target", "example/app#17", "In progress"),
+	}}
+	unit61["waits"] = []any{map[string]any{
+		"project": "example/app", "id": 2, "kind": "external",
+		"waited_session": nil, "waited_item": nil,
+		"reason": "CI queue", "started_at": "2026-12-17T09:40:00+08:00", "work_item": nil,
+	}}
+	taskUnit70 := homepageUnitsUnit(70, "example/app", "In progress")
+	taskUnit70["waits"] = []any{map[string]any{
+		"project": "example/app", "id": 3, "kind": "external",
+		"waited_session": nil, "waited_item": nil,
+		"reason": "task wait", "started_at": "2026-12-17T09:30:00+08:00", "work_item": nil,
+	}}
+	task := homepageUnitsTask("example/app", 9, []any{taskUnit70})
+	finished62 := homepageUnitsFinished("example/app", 62, "Landed", "2026-12-17T07:00:00+08:00")
+	finished63 := homepageUnitsFinished("example/app", 63, "Landed", "2026-12-17T08:00:00+08:00")
+	finished63["session"] = "engineer-2"
+	finished63["task"] = homepageUnitsItem(9, "task", "Owning task", "example/app#9", "In progress")
+	collisionA := homepageUnitsUnit(1, "a-b", "In progress")
+	collisionB := homepageUnitsUnit(1, "a/b", "In progress")
+
+	renderValue(t, ctx, homepageUnitsData(
+		[]any{task},
+		[]any{unit60, unit61, collisionA, collisionB},
+		[]any{finished62, finished63},
+	), "")
+
+	cards := evalValue[[]homepageUnitCardSummaryState](t, ctx, `Array.from(document.querySelectorAll("#units .unit-card")).map((card) => {
+		const meta = card.querySelector(":scope > .row.meta");
+		const toggle = meta ? meta.querySelector(":scope > .unit-toggle") : null;
+		const controls = toggle ? (toggle.getAttribute("aria-controls") || "") : "";
+		const details = controls ? document.getElementById(controls) : null;
+		const session = meta ? meta.querySelector(":scope > .session") : null;
+		const timing = meta ? meta.querySelector(":scope > .timing") : null;
+		const summaryBlocked = meta ? meta.querySelector(":scope > .summary-blocked") : null;
+		const summaryWaits = meta ? meta.querySelector(":scope > .summary-waits") : null;
+		const visible = (el) => Boolean(el && el.getClientRects().length > 0);
+		const detailNodes = details
+			? Array.from(details.querySelectorAll(".task-badge, .blocked-row, .waits"))
+			: [];
+		return {
+			project: card.dataset.project || "",
+			cardId: card.dataset.id || "",
+			key: details ? (details.dataset.unitKey || "") : "",
+			detailsKey: details ? (details.dataset.unitKey || "") : "",
+			detailsData: details ? (details.dataset.unitDetails || "") : "",
+			detailsId: details ? details.id : "",
+			controls: controls,
+			toggleText: toggle ? toggle.textContent : "",
+			toggleType: toggle ? (toggle.getAttribute("type") || "") : "",
+			toggleLabel: toggle ? (toggle.getAttribute("aria-label") || "") : "",
+			expanded: toggle ? (toggle.getAttribute("aria-expanded") || "") : "",
+			focusKey: toggle ? (toggle.dataset.focusKey || "") : "",
+			hidden: details ? details.hidden : false,
+			display: details ? getComputedStyle(details).display : "",
+			timingText: timing ? timing.textContent : "",
+			timingVisible: visible(timing),
+			summaryBlocked: summaryBlocked ? summaryBlocked.textContent : "",
+			summaryBlockedVisible: visible(summaryBlocked),
+			summaryWaits: summaryWaits ? summaryWaits.textContent : "",
+			summaryWaitsVisible: visible(summaryWaits),
+			taskBadgeCount: details ? details.querySelectorAll(".task-badge").length : 0,
+			blockedCount: details ? details.querySelectorAll(".blocked-row").length : 0,
+			waitsCount: details ? details.querySelectorAll(".waits").length : 0,
+			hiddenDetailNodes: detailNodes.filter((el) => el.getClientRects().length === 0).length,
+			metaDetailNodes: meta
+				? meta.querySelectorAll(".task-badge, .blocked-row, .waits").length
+				: 0,
+			detailsSummaryNodes: details
+				? details.querySelectorAll(".timing, .summary-blocked, .summary-waits").length
+				: 0,
+			hiddenSummaryChilds: Array.from(card.children)
+				.filter((el) => el !== details && getComputedStyle(el).display === "none").length,
+			session: session ? session.textContent : "",
+			hasSession: session !== null,
+			titleText: card.querySelector(".unit-title") ? card.querySelector(".unit-title").textContent : "",
+			statusText: meta && meta.querySelector(".status-pill") ? meta.querySelector(".status-pill").textContent : "",
+			cardVisible: card.getClientRects().length > 0,
+		};
+	})`)
+	if len(cards) != 7 {
+		t.Fatalf("unit cards = %d, want 7", len(cards))
+	}
+	expected := map[string]struct {
+		label          string
+		timing         string
+		summaryBlocked string
+		summaryWaits   string
+		taskBadge      int
+		blocked        int
+		waits          int
+		hasSession     bool
+	}{
+		"unit:active:example/app:70":   {"Details for example/app#70", "1 hour, usual 1 hour", "", "1 waiting", 1, 0, 1, true},
+		"unit:active:example/app:60":   {"Details for example/app#60", "1 hour, usual 1 hour", "", "1 waiting", 0, 0, 1, true},
+		"unit:active:example/app:61":   {"Details for example/app#61", "", "1 blocked", "1 waiting", 0, 1, 1, true},
+		"unit:active:a-b:1":            {"Details for a-b#1", "1 hour, usual 1 hour", "", "", 0, 0, 0, true},
+		"unit:active:a/b:1":            {"Details for a/b#1", "1 hour, usual 1 hour", "", "", 0, 0, 0, true},
+		"unit:finished:example/app:62": {"Details for example/app#62", "ended 3 hours ago", "", "", 0, 0, 0, false},
+		"unit:finished:example/app:63": {"Details for example/app#63", "ended 2 hours ago", "", "", 1, 0, 0, true},
+	}
+	seenKeys := map[string]bool{}
+	seenIDs := map[string]bool{}
+	collisionIDs := []string{}
+	for _, card := range cards {
+		want, ok := expected[card.Key]
+		if !ok {
+			t.Errorf("unexpected unit key %q on card %s:%s", card.Key, card.Project, card.CardID)
+			continue
+		}
+		seenKeys[card.Key] = true
+		if card.DetailsKey != card.Key || card.DetailsData != card.Key {
+			t.Errorf("card %s details key/data = %q/%q, want %q", card.Key, card.DetailsKey, card.DetailsData, card.Key)
+		}
+		if card.ToggleText != "Details" || card.ToggleType != "button" || card.ToggleLabel != want.label {
+			t.Errorf("card %s toggle text/type/label = %q/%q/%q, want Details/button/%q",
+				card.Key, card.ToggleText, card.ToggleType, card.ToggleLabel, want.label)
+		}
+		if card.Expanded != "false" || !card.Hidden || card.Display != "none" {
+			t.Errorf("card %s initial details state = expanded %q hidden %v display %q",
+				card.Key, card.Expanded, card.Hidden, card.Display)
+		}
+		if !card.CardVisible || card.HiddenSummaryChilds != 0 || card.MetaDetailNodes != 0 || card.DetailsSummaryNodes != 0 {
+			t.Errorf("card %s summary visibility = visible %v hidden children %d meta details %d details summary %d",
+				card.Key, card.CardVisible, card.HiddenSummaryChilds, card.MetaDetailNodes, card.DetailsSummaryNodes)
+		}
+		detailCount := card.TaskBadgeCount + card.BlockedCount + card.WaitsCount
+		if card.HiddenDetailNodes != detailCount {
+			t.Errorf("card %s hidden detail nodes = %d, want %d", card.Key, card.HiddenDetailNodes, detailCount)
+		}
+		if card.TimingText != want.timing || card.TimingVisible != (want.timing != "") {
+			t.Errorf("card %s summary timing = %q visible %v, want %q", card.Key, card.TimingText, card.TimingVisible, want.timing)
+		}
+		if card.SummaryBlocked != want.summaryBlocked || card.SummaryBlockedVisible != (want.summaryBlocked != "") {
+			t.Errorf("card %s summary blocked = %q visible %v, want %q",
+				card.Key, card.SummaryBlocked, card.SummaryBlockedVisible, want.summaryBlocked)
+		}
+		if card.SummaryWaits != want.summaryWaits || card.SummaryWaitsVisible != (want.summaryWaits != "") {
+			t.Errorf("card %s summary waits = %q visible %v, want %q",
+				card.Key, card.SummaryWaits, card.SummaryWaitsVisible, want.summaryWaits)
+		}
+		if card.TaskBadgeCount != want.taskBadge || card.BlockedCount != want.blocked || card.WaitsCount != want.waits {
+			t.Errorf("card %s detail counts = task %d blocked %d waits %d, want %d/%d/%d",
+				card.Key, card.TaskBadgeCount, card.BlockedCount, card.WaitsCount,
+				want.taskBadge, want.blocked, want.waits)
+		}
+		if card.HasSession != want.hasSession {
+			t.Errorf("card %s hasSession = %v, want %v", card.Key, card.HasSession, want.hasSession)
+		}
+		if !strings.HasPrefix(card.DetailsID, "unit-details-") || card.Controls != card.DetailsID {
+			t.Errorf("card %s details id/controls = %q/%q", card.Key, card.DetailsID, card.Controls)
+		}
+		if seenIDs[card.DetailsID] {
+			t.Errorf("card %s duplicate details id %q", card.Key, card.DetailsID)
+		}
+		seenIDs[card.DetailsID] = true
+		if card.FocusKey != "unit-toggle:"+card.Key {
+			t.Errorf("card %s focus key = %q, want %q", card.Key, card.FocusKey, "unit-toggle:"+card.Key)
+		}
+		if card.Key == "unit:active:a-b:1" || card.Key == "unit:active:a/b:1" {
+			collisionIDs = append(collisionIDs, card.DetailsID)
+		}
+	}
+	if len(seenKeys) != len(expected) {
+		t.Errorf("rendered keys = %d, want %d", len(seenKeys), len(expected))
+	}
+	slices.Sort(collisionIDs)
+	if !slices.Equal(collisionIDs, []string{"unit-details-a-b-1", "unit-details-a-b-1-2"}) {
+		t.Errorf("colliding sanitized details ids = %v, want base and -2 suffix", collisionIDs)
+	}
+}
+
+type homepageUnitToggleState struct {
+	Expanded              string `json:"expanded"`
+	Hidden                bool   `json:"hidden"`
+	Display               string `json:"display"`
+	TimingVisible         bool   `json:"timingVisible"`
+	SummaryBlocked        string `json:"summaryBlocked"`
+	SummaryBlockedVisible bool   `json:"summaryBlockedVisible"`
+	SummaryWaits          string `json:"summaryWaits"`
+	SummaryWaitsVisible   bool   `json:"summaryWaitsVisible"`
+	TaskBadgeVisible      bool   `json:"taskBadgeVisible"`
+	BlockedVisible        bool   `json:"blockedVisible"`
+	WaitsVisible          bool   `json:"waitsVisible"`
+}
+
+// TestHomepageUnitsCardToggleInteraction checks button, card-area, link and
+// keyboard toggles along with independence between cards and sections.
+func TestHomepageUnitsCardToggleInteraction(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+
+	taskUnit := homepageUnitsUnit(70, "example/app", "In progress")
+	taskUnit["waits"] = []any{map[string]any{
+		"project": "example/app", "id": 1, "kind": "load",
+		"waited_session": nil, "waited_item": nil,
+		"reason": "full load", "started_at": "2026-12-17T09:50:00+08:00", "work_item": nil,
+	}}
+	task := homepageUnitsTask("example/app", 9, []any{taskUnit})
+	blocked := homepageUnitsUnit(71, "example/app", "Dispatched")
+	blocked["blocked"] = []any{map[string]any{
+		"kind": "dependency", "text": "waiting for example/app#17",
+		"item": homepageUnitsItem(17, "unit", "Target", "example/app#17", "In progress"),
+	}}
+	blocked["waits"] = []any{map[string]any{
+		"project": "example/app", "id": 2, "kind": "external",
+		"waited_session": nil, "waited_item": nil,
+		"reason": "CI queue", "started_at": "2026-12-17T09:40:00+08:00", "work_item": nil,
+	}}
+	finished := homepageUnitsFinished("example/app", 13, "Landed", "2026-12-16T15:45:00+08:00")
+	finished["task"] = homepageUnitsItem(9, "task", "Owning task", "example/app#9", "In progress")
+	renderValue(t, ctx, homepageUnitsData([]any{task}, []any{blocked}, []any{finished}), "example/app")
+
+	readState := func(selector string) homepageUnitToggleState {
+		t.Helper()
+		expr := fmt.Sprintf(`(() => {
+			const card = document.querySelector(%s);
+			const meta = card ? card.querySelector(":scope > .row.meta") : null;
+			const toggle = card ? card.querySelector(".unit-toggle") : null;
+			const details = toggle ? document.getElementById(toggle.getAttribute("aria-controls") || "") : null;
+			const visible = (el) => Boolean(el && el.getClientRects().length > 0);
+			const timing = meta ? meta.querySelector(":scope > .timing") : null;
+			const summaryBlocked = meta ? meta.querySelector(":scope > .summary-blocked") : null;
+			const summaryWaits = meta ? meta.querySelector(":scope > .summary-waits") : null;
+			return {
+				expanded: toggle ? (toggle.getAttribute("aria-expanded") || "") : "",
+				hidden: details ? details.hidden : true,
+				display: details ? getComputedStyle(details).display : "",
+				timingVisible: visible(timing),
+				summaryBlocked: summaryBlocked ? summaryBlocked.textContent : "",
+				summaryBlockedVisible: visible(summaryBlocked),
+				summaryWaits: summaryWaits ? summaryWaits.textContent : "",
+				summaryWaitsVisible: visible(summaryWaits),
+				taskBadgeVisible: visible(details && details.querySelector(".task-badge")),
+				blockedVisible: visible(details && details.querySelector(".blocked-row")),
+				waitsVisible: visible(details && details.querySelector(".waits")),
+			};
+		})()`, jsLiteral(selector))
+		return evalValue[homepageUnitToggleState](t, ctx, expr)
+	}
+	requireCollapsed := func(selector, what string) {
+		t.Helper()
+		got := readState(selector)
+		if got.Expanded != "false" || !got.Hidden || got.Display != "none" ||
+			got.TaskBadgeVisible || got.BlockedVisible || got.WaitsVisible {
+			t.Errorf("%s should be collapsed with hidden detail nodes: %+v", what, got)
+		}
+	}
+	requireOpen := func(selector, what string, taskBadge, blockedRow, waits bool) {
+		t.Helper()
+		got := readState(selector)
+		if got.Expanded != "true" || got.Hidden || got.Display == "none" {
+			t.Errorf("%s should be expanded: %+v", what, got)
+		}
+		if got.TaskBadgeVisible != taskBadge || got.BlockedVisible != blockedRow || got.WaitsVisible != waits {
+			t.Errorf("%s detail visibility = task %v blocked %v waits %v, want %v/%v/%v",
+				what, got.TaskBadgeVisible, got.BlockedVisible, got.WaitsVisible, taskBadge, blockedRow, waits)
+		}
+	}
+	checkSummary := func(selector, what string, timing bool, blocked, waits string) {
+		t.Helper()
+		got := readState(selector)
+		if got.TimingVisible != timing {
+			t.Errorf("%s summary timing visibility = %v, want %v", what, got.TimingVisible, timing)
+		}
+		if got.SummaryBlocked != blocked || got.SummaryBlockedVisible != (blocked != "") {
+			t.Errorf("%s summary blocked = %q visible %v, want %q", what, got.SummaryBlocked, got.SummaryBlockedVisible, blocked)
+		}
+		if got.SummaryWaits != waits || got.SummaryWaitsVisible != (waits != "") {
+			t.Errorf("%s summary waits = %q visible %v, want %q", what, got.SummaryWaits, got.SummaryWaitsVisible, waits)
+		}
+	}
+	clickCard := func(selector, part string) {
+		t.Helper()
+		expr := fmt.Sprintf(`(() => {
+			const card = document.querySelector(%s);
+			const target = card ? card.querySelector(%s) : null;
+			if (!target) return false;
+			target.click();
+			return true;
+		})()`, jsLiteral(selector), jsLiteral(part))
+		if !evalValue[bool](t, ctx, expr) {
+			t.Fatalf("cannot click %s in %s", part, selector)
+		}
+	}
+	clickLinkWithoutNavigation := func(selector string) {
+		t.Helper()
+		expr := fmt.Sprintf(`(() => {
+			const link = document.querySelector(%s);
+			if (!link) return false;
+			const prevent = (event) => event.preventDefault();
+			link.addEventListener("click", prevent);
+			link.click();
+			link.removeEventListener("click", prevent);
+			return true;
+		})()`, jsLiteral(selector))
+		if !evalValue[bool](t, ctx, expr) {
+			t.Fatalf("cannot click link %s", selector)
+		}
+	}
+	card70 := `#units .unit-card[data-id="70"]`
+	card71 := `#units .unit-card[data-id="71"]`
+	card13 := `#units .unit-card[data-id="13"]`
+	for _, selector := range []string{card70, card71, card13} {
+		requireCollapsed(selector, selector)
+	}
+	checkSummary(card70, "card 70 summary", true, "", "1 waiting")
+	checkSummary(card71, "card 71 summary", false, "1 blocked", "1 waiting")
+	checkSummary(card13, "card 13 summary", true, "", "")
+
+	clickCard(card70, ".unit-toggle")
+	requireOpen(card70, "card 70 after toggle click", true, false, true)
+	requireCollapsed(card71, "card 71 after card 70 expanded")
+	requireCollapsed(card13, "card 13 after card 70 expanded")
+	if got := evalValue[string](t, ctx, `document.querySelector("#needs .section-toggle").getAttribute("aria-expanded") || ""`); got != "false" {
+		t.Errorf("Needs you toggle changed to %q after unit card click", got)
+	}
+	clickCard(card70, ".unit-toggle")
+	requireCollapsed(card70, "card 70 after second toggle click")
+
+	clickCard(card70, ".row.meta .session")
+	requireOpen(card70, "card 70 after session click", true, false, true)
+	checkSummary(card70, "card 70 summary after session click", true, "", "1 waiting")
+	clickCard(card70, ".row.meta .session")
+	requireCollapsed(card70, "card 70 after second session click")
+	clickCard(card70, ".unit-title .title")
+	requireOpen(card70, "card 70 after title click", true, false, true)
+	clickCard(card70, ".unit-title .title")
+	requireCollapsed(card70, "card 70 after second title click")
+
+	clickLinkWithoutNavigation(card70 + " .unit-title a.issue-link")
+	requireCollapsed(card70, "card 70 after issue link click")
+	clickCard(card70, ".unit-toggle")
+	requireOpen(card70, "card 70 reopened before link click", true, false, true)
+	clickLinkWithoutNavigation(card70 + " .unit-card-details a.task-badge")
+	requireOpen(card70, "card 70 after task badge link click", true, false, true)
+
+	clickCard(card71, ".row.meta .status-pill")
+	requireOpen(card71, "card 71 after status click", false, true, true)
+	clickLinkWithoutNavigation(card71 + " .unit-card-details .blocked-row a.issue-link")
+	requireOpen(card71, "card 71 after blocked link click", false, true, true)
+	clickCard(card71, ".unit-toggle")
+	requireCollapsed(card71, "card 71 after collapse")
+	clickLinkWithoutNavigation(card71 + " .unit-card-details .blocked-row a.issue-link")
+	requireCollapsed(card71, "card 71 after collapsed blocked link click")
+
+	clickCard(card13, ".unit-toggle")
+	requireOpen(card13, "finished card 13 after toggle click", true, false, false)
+
+	// Keyboard activation uses the native button behavior and keeps focus.
+	clickCard(card70, ".unit-toggle")
+	requireCollapsed(card70, "card 70 before keyboard test")
+	focusExpr := fmt.Sprintf(`(() => {
+		const button = document.querySelector(%s);
+		if (!button) return false;
+		button.focus();
+		return document.activeElement === button;
+	})()`, jsLiteral(card70+" .unit-toggle"))
+	if !evalValue[bool](t, ctx, focusExpr) {
+		t.Fatal("failed to focus unit Details button")
+	}
+	key := func(keys string) {
+		t.Helper()
+		if _, err := chromedp.Run(ctx, chromedp.KeyEvent(keys)); err != nil {
+			t.Fatalf("key event %q failed: %v", keys, err)
+		}
+	}
+	key("\r")
+	requireOpen(card70, "card 70 after Enter", true, false, true)
+	key(" ")
+	requireCollapsed(card70, "card 70 after Space")
+	key(" ")
+	requireOpen(card70, "card 70 after second Space", true, false, true)
+	key("\r")
+	requireCollapsed(card70, "card 70 after second Enter")
+	if got := evalValue[string](t, ctx,
+		`document.activeElement && document.activeElement.dataset ? (document.activeElement.dataset.focusKey || "") : ""`,
+	); got != "unit-toggle:unit:active:example/app:70" {
+		t.Errorf("focus key after keyboard toggles = %q, want unit-toggle:unit:active:example/app:70", got)
+	}
+}
+
+type homepageUnitExpansionState struct {
+	Expanded  string `json:"expanded"`
+	Hidden    bool   `json:"hidden"`
+	Title     string `json:"title"`
+	FocusKey  string `json:"focusKey"`
+	FocusCard string `json:"focusCard"`
+}
+
+// TestHomepageUnitsCardExpansionPersistence checks expanded unit cards and
+// their focus survive refresh, while collapsed and new cards stay collapsed.
+func TestHomepageUnitsCardExpansionPersistence(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+
+	unit10 := homepageUnitsUnit(10, "example/app", "In progress")
+	unit11 := homepageUnitsUnit(11, "example/app", "In progress")
+	unit12 := homepageUnitsUnit(12, "example/app", "In progress")
+	finished14 := homepageUnitsFinished("example/app", 14, "Landed", "2026-12-17T07:00:00+08:00")
+	finished14["task"] = homepageUnitsItem(9, "task", "Owning task", "example/app#9", "In progress")
+	data := homepageUnitsData(nil, []any{unit10, unit11, unit12}, []any{finished14})
+	renderValue(t, ctx, data, "example/app")
+
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="11"]`)
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="14"]`)
+	if !evalValue[bool](t, ctx, `(() => {
+		const button = document.querySelector('#units .unit-card[data-id="11"] .unit-toggle');
+		if (!button) return false;
+		button.focus();
+		return document.activeElement === button;
+	})()`) {
+		t.Fatal("failed to focus expanded card 11 toggle")
+	}
+	read := func(selector string) homepageUnitExpansionState {
+		t.Helper()
+		expr := fmt.Sprintf(`(() => {
+			const card = document.querySelector(%s);
+			const toggle = card ? card.querySelector(".unit-toggle") : null;
+			const details = toggle ? document.getElementById(toggle.getAttribute("aria-controls") || "") : null;
+			const title = card ? card.querySelector(".unit-title .title") : null;
+			const active = document.activeElement;
+			const activeCard = active && active.closest ? active.closest(".unit-card") : null;
+			return {
+				expanded: toggle ? (toggle.getAttribute("aria-expanded") || "") : "",
+				hidden: details ? details.hidden : true,
+				title: title ? title.textContent : "",
+				focusKey: active && active.dataset ? (active.dataset.focusKey || "") : "",
+				focusCard: activeCard ? (activeCard.dataset.id || "") : "",
+			};
+		})()`, jsLiteral(selector))
+		return evalValue[homepageUnitExpansionState](t, ctx, expr)
+	}
+	before11 := read(`#units .unit-card[data-id="11"]`)
+	before14 := read(`#units .unit-card[data-id="14"]`)
+	if before11.Expanded != "true" || before11.Hidden || before14.Expanded != "true" || before14.Hidden {
+		t.Fatalf("cards before refresh = 11 %+v, 14 %+v", before11, before14)
+	}
+	if before11.FocusKey != "unit-toggle:unit:active:example/app:11" || before11.FocusCard != "11" {
+		t.Fatalf("focus before refresh = %+v", before11)
+	}
+
+	unit11["item"].(map[string]any)["title"] = "Changed expanded title"
+	finished14["item"].(map[string]any)["title"] = "Changed finished title"
+	unit13 := homepageUnitsUnit(13, "example/app", "In progress")
+	data = homepageUnitsData(nil, []any{unit10, unit11, unit12, unit13}, []any{finished14})
+	renderValue(t, ctx, data, "example/app")
+
+	after11 := read(`#units .unit-card[data-id="11"]`)
+	after14 := read(`#units .unit-card[data-id="14"]`)
+	if after11.Expanded != "true" || after11.Hidden || after11.Title != "Changed expanded title" {
+		t.Errorf("card 11 after refresh = %+v", after11)
+	}
+	if after14.Expanded != "true" || after14.Hidden || after14.Title != "Changed finished title" {
+		t.Errorf("finished card 14 after refresh = %+v", after14)
+	}
+	if after11.FocusKey != "unit-toggle:unit:active:example/app:11" || after11.FocusCard != "11" {
+		t.Errorf("focus after refresh = %+v", after11)
+	}
+	for _, id := range []string{"10", "12", "13"} {
+		got := read(fmt.Sprintf(`#units .unit-card[data-id="%s"]`, id))
+		if got.Expanded != "false" || !got.Hidden {
+			t.Errorf("collapsed or new card %s after refresh = %+v", id, got)
+		}
+	}
+}
+
+// TestHomepageUnitsToggleTouchTargetsAndFocus checks section and unit Details
+// controls meet the 44px touch target, fit at 360px and show focus-visible.
+func TestHomepageUnitsToggleTouchTargetsAndFocus(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	renderSample(t, ctx, "walkthrough", "example/app")
+
+	for _, width := range []int64{1280, 360} {
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(width, 800)); err != nil {
+			t.Fatalf("failed to set viewport width %d: %v", width, err)
+		}
+		metrics := evalValue[struct {
+			InnerWidth  int       `json:"innerWidth"`
+			ScrollWidth int       `json:"scrollWidth"`
+			Heights     []float64 `json:"heights"`
+			Classes     []string  `json:"classes"`
+		}](t, ctx, `(() => {
+			const toggles = Array.from(document.querySelectorAll(".section-toggle, .unit-toggle"));
+			return {
+				innerWidth: window.innerWidth,
+				scrollWidth: document.documentElement.scrollWidth,
+				heights: toggles.map((el) => el.getBoundingClientRect().height),
+				classes: toggles.map((el) => el.className),
+			};
+		})()`)
+		if metrics.ScrollWidth > metrics.InnerWidth {
+			t.Errorf("at %dpx scrollWidth = %d, greater than viewport %d", width, metrics.ScrollWidth, metrics.InnerWidth)
+		}
+		sectionCount, unitCount := 0, 0
+		for i, height := range metrics.Heights {
+			if strings.Contains(metrics.Classes[i], "section-toggle") {
+				sectionCount++
+			}
+			if strings.Contains(metrics.Classes[i], "unit-toggle") {
+				unitCount++
+			}
+			if height < 44 {
+				t.Errorf("at %dpx %s height = %.1fpx, want at least 44px", width, metrics.Classes[i], height)
+			}
+		}
+		if sectionCount != 4 || unitCount == 0 {
+			t.Errorf("at %dpx toggle counts = section %d unit %d, want 4 and nonzero", width, sectionCount, unitCount)
+		}
+	}
+
+	focus := evalValue[map[string]struct {
+		FocusVisible bool    `json:"focusVisible"`
+		OutlineStyle string  `json:"outlineStyle"`
+		OutlineWidth float64 `json:"outlineWidth"`
+		OutlineColor string  `json:"outlineColor"`
+	}](t, ctx, `(() => {
+		const out = {};
+		for (const [name, selector] of [
+			["section", "#needs .section-toggle"],
+			["unit", "#units .unit-toggle"],
+		]) {
+			const el = document.querySelector(selector);
+			if (!el) continue;
+			el.focus();
+			const style = getComputedStyle(el);
+			out[name] = {
+				focusVisible: el.matches(":focus-visible"),
+				outlineStyle: style.outlineStyle,
+				outlineWidth: parseFloat(style.outlineWidth) || 0,
+				outlineColor: style.outlineColor,
+			};
+		}
+		return out;
+	})()`)
+	for _, name := range []string{"section", "unit"} {
+		got, ok := focus[name]
+		if !ok {
+			t.Errorf("%s toggle not found for focus check", name)
+			continue
+		}
+		if !got.FocusVisible || got.OutlineStyle == "none" || got.OutlineWidth < 2 || got.OutlineColor == "" {
+			t.Errorf("%s toggle focus-visible outline = %+v", name, got)
+		}
+	}
 }

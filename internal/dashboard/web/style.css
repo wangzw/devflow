@@ -187,11 +187,12 @@ main > section > h2 {
 
 .section-toggle {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
   gap: 0 0.35rem;
   width: 100%;
   max-width: 100%;
+  min-height: 44px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -690,6 +691,70 @@ details.task-row[open] > summary::before {
 .unit-card .task-badge {
   margin-left: auto;
   text-decoration: none;
+}
+
+.unit-toggle {
+  margin-left: auto;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 0.05rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.unit-toggle:focus {
+  outline: none;
+}
+
+.unit-toggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.unit-card-details {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.45rem;
+  margin-top: 0.35rem;
+  min-width: 0;
+  font-size: 0.85rem;
+}
+
+.unit-card-details > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.unit-card-details > .task-badge {
+  margin-left: 0;
+}
+
+.unit-card-details > .blocked-row,
+.unit-card-details > .waits {
+  flex-basis: 100%;
+  margin-top: 0;
+}
+
+.summary-blocked {
+  color: var(--warn-fg);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.summary-waits {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .unit-card.ended .unit-title {

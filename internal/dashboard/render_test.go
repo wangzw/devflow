@@ -95,6 +95,21 @@ func expandSection(t *testing.T, ctx context.Context, id string) {
 	}
 }
 
+func expandUnitCard(t *testing.T, ctx context.Context, selector string) {
+	t.Helper()
+	expr := fmt.Sprintf(`(() => {
+		const card = document.querySelector(%s);
+		const button = card ? card.querySelector(".unit-toggle") : null;
+		if (!button) return false;
+		if (button.getAttribute("aria-expanded") !== "true") button.click();
+		const details = document.getElementById(button.getAttribute("aria-controls") || "");
+		return button.getAttribute("aria-expanded") === "true" && details !== null && !details.hidden;
+	})()`, jsLiteral(selector))
+	if !evalValue[bool](t, ctx, expr) {
+		t.Fatalf("unit card %s did not expand", selector)
+	}
+}
+
 func evalValue[T any](t *testing.T, ctx context.Context, expr string) T {
 	t.Helper()
 	evalCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -258,6 +273,7 @@ func TestRenderWalkthrough(t *testing.T) {
 	}
 	assertNotContains(t, stats, "after In progress", "Statistics")
 
+	expandUnitCard(t, ctx, `#units article.unit-card[data-id="13"]`)
 	finished := queryText(t, ctx, `#units article.unit-card[data-id="13"]`)
 	for _, want := range []string{
 		"example/app#13", "Browser test harness", "Landed",
@@ -313,6 +329,7 @@ func TestRenderBoardedUnit(t *testing.T) {
 	for _, forbidden := range []string{"merge train", "queue", "check result", "merge-train"} {
 		assertNotContains(t, unit, forbidden, "boarded unit")
 	}
+	expandUnitCard(t, ctx, `#units article.unit-card[data-id="12"]`)
 	card := queryText(t, ctx, `#units article.unit-card[data-id="12"]`)
 	for _, want := range []string{"Boarded", "engineer-1", "40 minutes, usual 45 minutes"} {
 		assertContains(t, card, want, "boarded unit card")
@@ -409,7 +426,8 @@ func TestRenderWaitLines(t *testing.T) {
 			t.Errorf("%s = %q, want %q", selector, got, want)
 		}
 	}
-	unitWaits := attrTexts(t, ctx, `#units article.unit-card[data-id="12"] > .waits > .wait`)
+	expandUnitCard(t, ctx, `#units article.unit-card[data-id="12"]`)
+	unitWaits := attrTexts(t, ctx, `#units article.unit-card[data-id="12"] > .unit-card-details > .waits > .wait`)
 	wantUnitWaits := []string{
 		"Waiting for machine load: two end-to-end tests use all cores, 25 minutes",
 		"Verify deployment checklist: Waiting for an answer from architect-a: Which environment?, 15 minutes",
@@ -419,7 +437,7 @@ func TestRenderWaitLines(t *testing.T) {
 	if !slices.Equal(unitWaits, wantUnitWaits) {
 		t.Errorf("unit waits = %v, want %v", unitWaits, wantUnitWaits)
 	}
-	if got := attrValues(t, ctx, `#units article.unit-card[data-id="12"] > .waits > .wait`, "waitId"); !slices.Equal(got, []string{"2", "3", "4", "5"}) {
+	if got := attrValues(t, ctx, `#units article.unit-card[data-id="12"] > .unit-card-details > .waits > .wait`, "waitId"); !slices.Equal(got, []string{"2", "3", "4", "5"}) {
 		t.Errorf("unit wait ids = %v, want [2 3 4 5]", got)
 	}
 	sessionWait := queryText(t, ctx, `#sessions [data-name="engineer-wait"] .session-waits .wait`)
@@ -594,7 +612,7 @@ func TestRenderWaitProjectLabels(t *testing.T) {
 		[]string{"example/web Waiting for an external condition: Web task wait, 10 minutes"},
 	)
 	checkWaitLabels(
-		"all-project unit waits", `#units article.unit-card[data-id="12"] > .waits > .wait`,
+		"all-project unit waits", `#units article.unit-card[data-id="12"] > .unit-card-details > .waits > .wait`,
 		[]string{"example/app", "example/app"},
 		[]string{
 			"example/app Waiting for machine load: Unit load, 25 minutes",
@@ -602,7 +620,7 @@ func TestRenderWaitProjectLabels(t *testing.T) {
 		},
 	)
 	checkWaitLabels(
-		"all-project other-project unit wait", `#units article.unit-card[data-id="22"] > .waits > .wait`,
+		"all-project other-project unit wait", `#units article.unit-card[data-id="22"] > .unit-card-details > .waits > .wait`,
 		[]string{"example/web"},
 		[]string{"example/web Waiting for machine load: Web unit load, 8 minutes"},
 	)
@@ -623,7 +641,7 @@ func TestRenderWaitProjectLabels(t *testing.T) {
 		[]string{"Waiting for an answer from architect-a: App task wait, 20 minutes"},
 	)
 	checkNoWaitLabels(
-		"selected-project unit waits", `#units article.unit-card[data-id="12"] > .waits > .wait`,
+		"selected-project unit waits", `#units article.unit-card[data-id="12"] > .unit-card-details > .waits > .wait`,
 		[]string{
 			"Waiting for machine load: Unit load, 25 minutes",
 			"App work item: Waiting for an answer from architect-a: Which column?, 15 minutes",
@@ -1004,7 +1022,8 @@ func TestRenderEscapesUntrustedText(t *testing.T) {
 	if got := queryText(t, ctx, `#anomalies .anomaly[data-id="1"] .text`); got != evilScript {
 		t.Errorf("anomaly text displayed literally = %q, want %q", got, evilScript)
 	}
-	unitWait := queryText(t, ctx, `#units article.unit-card[data-id="12"] > .waits > .wait`)
+	expandUnitCard(t, ctx, `#units article.unit-card[data-id="12"]`)
+	unitWait := queryText(t, ctx, `#units article.unit-card[data-id="12"] > .unit-card-details > .waits > .wait`)
 	for _, want := range []string{evilScript, evilImg, quoted} {
 		assertContains(t, unitWait, want, "unit wait text")
 	}
@@ -1203,6 +1222,7 @@ func TestRenderLocalTimes(t *testing.T) {
 	if got := queryText(t, ctx, `#decisions details[data-id="9"] .corrected-at`); got != "2026-12-16 19:30:00 UTC-07:00" {
 		t.Errorf("decision corrected time = %q, want local date and time with zone", got)
 	}
+	expandUnitCard(t, ctx, `#units article.unit-card[data-id="13"]`)
 	finished := queryText(t, ctx, `#units article.unit-card[data-id="13"]`)
 	assertContains(t, finished, "ended 18 hours 15 minutes ago", "done card")
 	assertNotContains(t, finished, "2026-12-16 15:45:00", "done card")
@@ -2942,6 +2962,7 @@ func TestRenderCardStylesAndFieldAlignment(t *testing.T) {
 	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
 		expandSection(t, ctx, id)
 	}
+	expandUnitCard(t, ctx, `#units article.unit-card[data-id="13"]`)
 	styles := evalValue[cardStyleState](t, ctx, `(() => {
 		const waiting = document.querySelector('#needs .waiting-item');
 		const anomaly = document.querySelector('#anomalies .anomaly');

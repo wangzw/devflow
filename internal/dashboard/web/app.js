@@ -45,18 +45,63 @@ setInterval(tick, REFRESH_INTERVAL_MS);
 tick();
 
 function handleSectionToggle(event) {
-  const target = event.target instanceof Element ? event.target.closest(".section-toggle") : null;
-  if (target === null) {
+  const element = event.target instanceof Element ? event.target : null;
+  if (element === null) {
     return;
   }
-  const controls = target.getAttribute("aria-controls");
-  const body = controls === null ? null : document.getElementById(controls);
-  if (body === null) {
+  const sectionToggle = element.closest(".section-toggle");
+  if (sectionToggle !== null) {
+    const controls = sectionToggle.getAttribute("aria-controls");
+    const body = controls === null ? null : document.getElementById(controls);
+    if (body !== null) {
+      const expanded = sectionToggle.getAttribute("aria-expanded") === "true";
+      sectionToggle.setAttribute("aria-expanded", expanded ? "false" : "true");
+      body.hidden = expanded;
+    }
     return;
   }
-  const expanded = target.getAttribute("aria-expanded") === "true";
-  target.setAttribute("aria-expanded", expanded ? "false" : "true");
-  body.hidden = expanded;
+  handleUnitCardToggle(element);
+}
+
+function handleUnitCardToggle(element) {
+  const button = element.closest(".unit-toggle");
+  if (button !== null) {
+    const card = button.closest("#units .unit-card");
+    const details = unitDetailsFor(button, card);
+    if (details !== null) {
+      setUnitExpanded(button, details, button.getAttribute("aria-expanded") !== "true");
+    }
+    return;
+  }
+  const card = element.closest("#units .unit-card");
+  if (card === null) {
+    return;
+  }
+  if (element.closest("a, button, input, select, textarea, summary, label") !== null) {
+    return;
+  }
+  const toggle = card.querySelector(".unit-toggle");
+  const details = unitDetailsFor(toggle, card);
+  if (details !== null) {
+    setUnitExpanded(toggle, details, toggle.getAttribute("aria-expanded") !== "true");
+  }
+}
+
+function unitDetailsFor(button, card) {
+  if (button === null || card === null) {
+    return null;
+  }
+  const controls = button.getAttribute("aria-controls");
+  const details = controls === null ? null : document.getElementById(controls);
+  if (details === null || details.parentElement !== card) {
+    return null;
+  }
+  return details;
+}
+
+function setUnitExpanded(button, details, expanded) {
+  button.setAttribute("aria-expanded", expanded ? "true" : "false");
+  details.hidden = !expanded;
 }
 
 function tick() {
