@@ -565,12 +565,12 @@ func convertResult(tool string, res *mcp.CallToolResult) Result {
 		}
 		return Result{Status: http.StatusOK, Body: json.RawMessage(text)}
 	}
-	if status, problemType, ok := parseProblem(text); ok {
+	if doc, ok := apperr.DecodeDocument([]byte(text)); ok && doc.Type != "" && doc.Status != 0 {
 		code := ""
-		if c, known := apperr.FromType(problemType); known {
+		if c, known := apperr.FromType(doc.Type); known {
 			code = string(c)
 		}
-		return Result{Status: status, Code: code, Body: json.RawMessage(text)}
+		return Result{Status: doc.Status, Code: code, Body: json.RawMessage(text)}
 	}
 	if text == "" {
 		return Result{Err: fmt.Errorf("testkit: tool %s returned an error without text", tool)}
@@ -590,20 +590,6 @@ func toolResultText(res *mcp.CallToolResult) string {
 		}
 	}
 	return ""
-}
-
-func parseProblem(text string) (status int, problemType string, ok bool) {
-	var problem struct {
-		Type   string `json:"type"`
-		Status int    `json:"status"`
-	}
-	if err := json.Unmarshal([]byte(text), &problem); err != nil {
-		return 0, "", false
-	}
-	if problem.Type == "" || problem.Status == 0 {
-		return 0, "", false
-	}
-	return problem.Status, problem.Type, true
 }
 
 type sessionHeaderTransport struct {

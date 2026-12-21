@@ -617,6 +617,75 @@ func TestFakeSessionCallResults(t *testing.T) {
 	})
 }
 
+// TestFakeSessionProblemDocuments checks that Call decodes problem documents with
+// extensions, preserves the status and type of unknown codes, and treats
+// incomplete or malformed documents as plain tool errors.
+func TestFakeSessionProblemDocuments(t *testing.T) {
+	t.Parallel()
+	const tool = "test.problem"
+	for _, tc := range []struct {
+		name       string
+		body       string
+		wantStatus int
+		wantCode   string
+		wantErr    bool
+	}{
+		{
+			name:       "valid with extensions",
+			body:       `{"type":"urn:devflow:taken-over","title":"Conflict","status":409,"detail":"taken over","retry_after":5,"errors":[{"field":"name"}]}`,
+			wantStatus: http.StatusConflict,
+			wantCode:   "taken-over",
+		},
+		{
+			name:       "unknown code",
+			body:       `{"type":"urn:devflow:future-code","title":"Teapot","status":418,"detail":"future code"}`,
+			wantStatus: http.StatusTeapot,
+			wantCode:   "",
+		},
+		{
+			name:    "missing type",
+			body:    `{"title":"Conflict","status":409,"detail":"missing type"}`,
+			wantErr: true,
+		},
+		{
+			name:    "missing status",
+			body:    `{"type":"urn:devflow:taken-over","title":"Conflict","detail":"missing status"}`,
+			wantErr: true,
+		},
+		{
+			name:    "malformed JSON",
+			body:    `{"type":"urn:devflow:taken-over",`,
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			state := &sessionTestMCP{}
+			state.add(tool, nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return sessionTestError(tc.body), nil
+			})
+			srv := state.start(t, "")
+			s := Connect(t, srv.URL, "problem-document-key")
+			t.Cleanup(s.Exit)
+
+			r := s.Call(tool, nil)
+			if tc.wantErr {
+				wantErr := fmt.Sprintf("testkit: tool %s: %s", tool, tc.body)
+				if r.Status != 0 || r.Code != "" || r.Body != nil || r.Err == nil || r.Err.Error() != wantErr {
+					t.Fatalf("Call = status %d code %q body %s err %v, want error %q", r.Status, r.Code, r.Body, r.Err, wantErr)
+				}
+				return
+			}
+			if r.Status != tc.wantStatus || r.Code != tc.wantCode || r.Err != nil {
+				t.Fatalf("Call = status %d code %q err %v, want %d and code %q", r.Status, r.Code, r.Err, tc.wantStatus, tc.wantCode)
+			}
+			if string(r.Body) != tc.body {
+				t.Errorf("Body = %s, want the original problem document", r.Body)
+			}
+		})
+	}
+}
+
 func assertSessionTestRefusedResult(t *testing.T, r Result) {
 	t.Helper()
 	if r.Status != 0 || r.Code != "" || r.Body != nil {
