@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/wangzw/devflow/internal/clock"
 )
 
 const (
@@ -36,10 +38,20 @@ type Config struct {
 	// https://api.github.com with an optional path prefix and http or https
 	// loopback addresses are accepted.
 	BaseURL string
-	// Token is the bearer token used when TokenSource is nil.
+	// Token is the bearer token used when Credentials and TokenSource are nil.
 	Token string
 	// TokenSource supplies a fresh token for each request; nil uses Token.
+	// Credentials takes precedence over TokenSource.
 	TokenSource TokenSource
+	// Credentials obtains and caches the GitHub token through gh and also
+	// supports refresh; when non-nil it takes precedence over TokenSource and
+	// Token. New does not run gh.
+	Credentials *Credentials
+	// GH is the gh executable for shared client configuration; empty uses gh
+	// from PATH.
+	GH string
+	// Clock times credential acquisition and policy waits; nil uses clock.Real.
+	Clock clock.Clock
 	// APIVersion is sent as X-GitHub-Api-Version; empty uses 2022-11-28.
 	APIVersion string
 	// UserAgent is sent as User-Agent; empty uses devflow.
@@ -81,6 +93,8 @@ type resolvedConfig struct {
 	repo                 string
 	baseURL              string
 	tokenSource          TokenSource
+	gh                   string
+	clock                clock.Clock
 	apiVersion           string
 	userAgent            string
 	httpClient           *http.Client
@@ -107,13 +121,22 @@ func resolveConfig(cfg Config) (resolvedConfig, error) {
 	if err != nil {
 		return resolvedConfig{}, fmt.Errorf("github: invalid BaseURL: %w", err)
 	}
-	tokenSource := cfg.TokenSource
-	if tokenSource == nil {
+	var tokenSource TokenSource
+	switch {
+	case cfg.Credentials != nil:
+		tokenSource = cfg.Credentials
+	case cfg.TokenSource != nil:
+		tokenSource = cfg.TokenSource
+	default:
 		token := strings.TrimSpace(cfg.Token)
 		if token == "" {
 			return resolvedConfig{}, errors.New("github: Token or TokenSource is required")
 		}
 		tokenSource = fixedTokenSource{token: token}
+	}
+	credentialClock := cfg.Clock
+	if credentialClock == nil {
+		credentialClock = clock.Real()
 	}
 	apiVersion := strings.TrimSpace(cfg.APIVersion)
 	if apiVersion == "" {
@@ -161,6 +184,8 @@ func resolveConfig(cfg Config) (resolvedConfig, error) {
 		repo:                 repo,
 		baseURL:              baseURL,
 		tokenSource:          tokenSource,
+		gh:                   strings.TrimSpace(cfg.GH),
+		clock:                credentialClock,
 		apiVersion:           apiVersion,
 		userAgent:            userAgent,
 		httpClient:           httpClient,
