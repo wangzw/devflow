@@ -19,6 +19,7 @@ import (
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify"
+	"github.com/wangzw/devflow/internal/observe"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/stats"
@@ -28,8 +29,9 @@ import (
 )
 
 // TestDefaultModulesOrder checks that the production module list matches the
-// pre-train baseline order when train is disabled by default and inserts train
-// between session and ledger when train.enabled is true.
+// pre-train baseline order when train is disabled by default, inserts train
+// between session and ledger when train.enabled is true, and inserts observe
+// between stats and dashboard only when observe.enabled is true.
 func TestDefaultModulesOrder(t *testing.T) {
 	clk := testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	baseline := []string{
@@ -55,6 +57,38 @@ func TestDefaultModulesOrder(t *testing.T) {
 		dashboard.ModuleName,
 		speedwebui.ModuleName,
 	}
+	withObserve := []string{
+		external.ModuleName,
+		session.ModuleName,
+		ledger.ModuleName,
+		notify.ModuleName,
+		reconcile.ModuleName,
+		telemetry.ModuleName,
+		stats.ModuleName,
+		observe.ModuleName,
+		dashboard.ModuleName,
+		speedwebui.ModuleName,
+	}
+	withTrainAndObserve := []string{
+		external.ModuleName,
+		session.ModuleName,
+		train.ModuleName,
+		ledger.ModuleName,
+		notify.ModuleName,
+		reconcile.ModuleName,
+		telemetry.ModuleName,
+		stats.ModuleName,
+		observe.ModuleName,
+		dashboard.ModuleName,
+		speedwebui.ModuleName,
+	}
+	observeOnly := Config{}
+	observeOnly.Observe.Enabled = true
+	observeMetrics := Config{TrainEnabled: true}
+	observeMetrics.Observe.Enabled = true
+	observeMetrics.Observe.Metrics = true
+	observeMetricsOff := Config{TrainEnabled: true}
+	observeMetricsOff.Observe.Enabled = true
 	cases := []struct {
 		name string
 		c    Config
@@ -62,6 +96,9 @@ func TestDefaultModulesOrder(t *testing.T) {
 	}{
 		{name: "disabled default", c: Config{}, want: baseline},
 		{name: "enabled", c: Config{TrainEnabled: true}, want: withTrain},
+		{name: "observe enabled", c: observeOnly, want: withObserve},
+		{name: "observe enabled metrics false", c: observeMetricsOff, want: withTrainAndObserve},
+		{name: "observe enabled metrics true", c: observeMetrics, want: withTrainAndObserve},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -81,8 +118,90 @@ func TestDefaultModulesOrder(t *testing.T) {
 	}
 }
 
+type defaultModulesOptionsCapture struct {
+	calls       map[string]int
+	external    external.Options
+	session     session.Options
+	train       train.ModuleOptions
+	telemetry   telemetry.Options
+	ledger      ledger.Options
+	notify      notify.Options
+	reconcile   reconcile.Options
+	stats       stats.Options
+	observe     observe.Options
+	dashboard   dashboard.Options
+	webuiAssets fs.FS
+}
+
+func installDefaultModulesOptionsCapture(t *testing.T) *defaultModulesOptionsCapture {
+	t.Helper()
+	captured := &defaultModulesOptionsCapture{calls: map[string]int{}}
+	ctors := moduleConstructors{
+		external: func(o external.Options) core.Module {
+			captured.calls["external"]++
+			captured.external = o
+			return core.Module{Name: external.ModuleName}
+		},
+		session: func(o session.Options) core.Module {
+			captured.calls["session"]++
+			captured.session = o
+			return core.Module{Name: session.ModuleName}
+		},
+		train: func(o train.ModuleOptions) core.Module {
+			captured.calls["train"]++
+			captured.train = o
+			return core.Module{Name: train.ModuleName}
+		},
+		telemetry: func(o telemetry.Options) core.Module {
+			captured.calls["telemetry"]++
+			captured.telemetry = o
+			return core.Module{Name: telemetry.ModuleName}
+		},
+		ledger: func(o ledger.Options) core.Module {
+			captured.calls["ledger"]++
+			captured.ledger = o
+			return core.Module{Name: ledger.ModuleName}
+		},
+		notify: func(o notify.Options) core.Module {
+			captured.calls["notify"]++
+			captured.notify = o
+			return core.Module{Name: notify.ModuleName}
+		},
+		reconcile: func(o reconcile.Options) core.Module {
+			captured.calls["reconcile"]++
+			captured.reconcile = o
+			return core.Module{Name: reconcile.ModuleName}
+		},
+		stats: func(o stats.Options) core.Module {
+			captured.calls["stats"]++
+			captured.stats = o
+			return core.Module{Name: stats.ModuleName}
+		},
+		observe: func(o observe.Options) core.Module {
+			captured.calls["observe"]++
+			captured.observe = o
+			return core.Module{Name: observe.ModuleName}
+		},
+		dashboard: func(o dashboard.Options) core.Module {
+			captured.calls["dashboard"]++
+			captured.dashboard = o
+			return core.Module{Name: dashboard.ModuleName}
+		},
+		webui: func(assets fs.FS) core.Module {
+			captured.calls[speedwebui.ModuleName]++
+			captured.webuiAssets = assets
+			return core.Module{Name: speedwebui.ModuleName}
+		},
+	}
+	original := defaultModuleConstructors
+	defaultModuleConstructors = ctors
+	t.Cleanup(func() { defaultModuleConstructors = original })
+	return captured
+}
+
 // TestDefaultModulesOptions checks through DefaultModules that every module
-// Options field comes from the matching Config field and receives the clock.
+// Options field comes from the matching Config field and receives the clock,
+// and that observe is constructed only when observe.enabled is true.
 func TestDefaultModulesOptions(t *testing.T) {
 	clk := testclock.New(time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC))
 	wantPollInterval := 17 * time.Second
@@ -92,199 +211,285 @@ func TestDefaultModulesOptions(t *testing.T) {
 	wantGrace := 29 * time.Minute
 	wantRetention := 31 * time.Hour
 	wantTelemetryRetention := 43 * time.Hour
+	wantObservePageSize := 123
+	wantObserveReportWindow := 56 * time.Hour
+	wantObserveMetricsTimeout := 4 * time.Second
 
-	c := Config{TrainEnabled: true}
-	c.External.PollInterval = wantPollInterval
-	c.External.GitHubAPI = wantGitHubAPI
-	c.Reconcile.Rules = wantRules
-	c.Reconcile.Interval = wantInterval
-	c.Reconcile.Grace = wantGrace
-	c.Notify.Retention = wantRetention
-	c.Telemetry.Retention = wantTelemetryRetention
-
-	var gotExternal external.Options
-	var gotSession session.Options
-	var gotTrain train.ModuleOptions
-	var gotTelemetry telemetry.Options
-	var gotLedger ledger.Options
-	var gotNotify notify.Options
-	var gotReconcile reconcile.Options
-	var gotStats stats.Options
-	var gotDashboard dashboard.Options
-	var gotWebUIFS fs.FS
-	calls := map[string]int{}
-	ctors := moduleConstructors{
-		external: func(o external.Options) core.Module {
-			calls["external"]++
-			gotExternal = o
-			return core.Module{Name: external.ModuleName}
-		},
-		session: func(o session.Options) core.Module {
-			calls["session"]++
-			gotSession = o
-			return core.Module{Name: session.ModuleName}
-		},
-		train: func(o train.ModuleOptions) core.Module {
-			calls["train"]++
-			gotTrain = o
-			return core.Module{Name: train.ModuleName}
-		},
-		telemetry: func(o telemetry.Options) core.Module {
-			calls["telemetry"]++
-			gotTelemetry = o
-			return core.Module{Name: telemetry.ModuleName}
-		},
-		ledger: func(o ledger.Options) core.Module {
-			calls["ledger"]++
-			gotLedger = o
-			return core.Module{Name: ledger.ModuleName}
-		},
-		notify: func(o notify.Options) core.Module {
-			calls["notify"]++
-			gotNotify = o
-			return core.Module{Name: notify.ModuleName}
-		},
-		reconcile: func(o reconcile.Options) core.Module {
-			calls["reconcile"]++
-			gotReconcile = o
-			return core.Module{Name: reconcile.ModuleName}
-		},
-		stats: func(o stats.Options) core.Module {
-			calls["stats"]++
-			gotStats = o
-			return core.Module{Name: stats.ModuleName}
-		},
-		dashboard: func(o dashboard.Options) core.Module {
-			calls["dashboard"]++
-			gotDashboard = o
-			return core.Module{Name: dashboard.ModuleName}
-		},
-		webui: func(assets fs.FS) core.Module {
-			calls[speedwebui.ModuleName]++
-			gotWebUIFS = assets
-			return core.Module{Name: speedwebui.ModuleName}
-		},
-	}
-
-	original := defaultModuleConstructors
-	defaultModuleConstructors = ctors
-	t.Cleanup(func() { defaultModuleConstructors = original })
-
-	modules := DefaultModules(c, clk)
-	wantNames := []string{
-		external.ModuleName,
-		session.ModuleName,
-		train.ModuleName,
-		ledger.ModuleName,
-		notify.ModuleName,
-		reconcile.ModuleName,
-		telemetry.ModuleName,
-		stats.ModuleName,
-		dashboard.ModuleName,
-		speedwebui.ModuleName,
-	}
-	if len(modules) != len(wantNames) {
-		t.Fatalf("module count = %d, want %d", len(modules), len(wantNames))
-	}
-	for i, module := range modules {
-		if module.Name != wantNames[i] {
-			t.Errorf("module %d name = %q, want %q", i, module.Name, wantNames[i])
+	t.Run("default config omits observe", func(t *testing.T) {
+		captured := installDefaultModulesOptionsCapture(t)
+		modules := DefaultModules(Config{}, clk)
+		wantNames := []string{
+			external.ModuleName,
+			session.ModuleName,
+			ledger.ModuleName,
+			notify.ModuleName,
+			reconcile.ModuleName,
+			telemetry.ModuleName,
+			stats.ModuleName,
+			dashboard.ModuleName,
+			speedwebui.ModuleName,
 		}
-		if calls[wantNames[i]] != 1 {
-			t.Errorf("module %s constructor called %d times, want 1", wantNames[i], calls[wantNames[i]])
+		if len(modules) != len(wantNames) {
+			t.Fatalf("module count = %d, want %d", len(modules), len(wantNames))
 		}
-	}
+		for i, module := range modules {
+			if module.Name != wantNames[i] {
+				t.Errorf("module %d name = %q, want %q", i, module.Name, wantNames[i])
+			}
+			if captured.calls[wantNames[i]] != 1 {
+				t.Errorf("module %s constructor called %d times, want 1", wantNames[i], captured.calls[wantNames[i]])
+			}
+		}
+		if captured.calls[observe.ModuleName] != 0 {
+			t.Errorf("observe constructor called %d times while disabled, want 0", captured.calls[observe.ModuleName])
+		}
+		if captured.calls[train.ModuleName] != 0 {
+			t.Errorf("train constructor called %d times while disabled, want 0", captured.calls[train.ModuleName])
+		}
+	})
 
-	if gotExternal.Clock != clock.Clock(clk) {
-		t.Errorf("external.Clock is not the supplied clock")
-	}
-	if gotExternal.PollInterval != wantPollInterval {
-		t.Errorf("external.PollInterval = %s, want %s", gotExternal.PollInterval, wantPollInterval)
-	}
-	if gotExternal.GitHubAPI != wantGitHubAPI {
-		t.Errorf("external.GitHubAPI = %q, want %q", gotExternal.GitHubAPI, wantGitHubAPI)
-	}
-	if gotExternal.GH != "" || gotExternal.Git != "" {
-		t.Errorf("external.GH = %q, external.Git = %q, want both empty to look them up from PATH", gotExternal.GH, gotExternal.Git)
-	}
+	t.Run("enabled maps all options", func(t *testing.T) {
+		c := Config{TrainEnabled: true}
+		c.External.PollInterval = wantPollInterval
+		c.External.GitHubAPI = wantGitHubAPI
+		c.Reconcile.Rules = wantRules
+		c.Reconcile.Interval = wantInterval
+		c.Reconcile.Grace = wantGrace
+		c.Notify.Retention = wantRetention
+		c.Telemetry.Retention = wantTelemetryRetention
+		c.Observe.Enabled = true
+		c.Observe.PageSize = wantObservePageSize
+		c.Observe.ReportWindow = wantObserveReportWindow
+		c.Observe.Metrics = true
+		c.Observe.MetricsTimeout = wantObserveMetricsTimeout
 
-	if gotSession.Clock != clock.Clock(clk) {
-		t.Errorf("session.Clock is not the supplied clock")
+		captured := installDefaultModulesOptionsCapture(t)
+		modules := DefaultModules(c, clk)
+		wantNames := []string{
+			external.ModuleName,
+			session.ModuleName,
+			train.ModuleName,
+			ledger.ModuleName,
+			notify.ModuleName,
+			reconcile.ModuleName,
+			telemetry.ModuleName,
+			stats.ModuleName,
+			observe.ModuleName,
+			dashboard.ModuleName,
+			speedwebui.ModuleName,
+		}
+		if len(modules) != len(wantNames) {
+			t.Fatalf("module count = %d, want %d", len(modules), len(wantNames))
+		}
+		for i, module := range modules {
+			if module.Name != wantNames[i] {
+				t.Errorf("module %d name = %q, want %q", i, module.Name, wantNames[i])
+			}
+			if captured.calls[wantNames[i]] != 1 {
+				t.Errorf("module %s constructor called %d times, want 1", wantNames[i], captured.calls[wantNames[i]])
+			}
+		}
+
+		if captured.external.Clock != clock.Clock(clk) {
+			t.Errorf("external.Clock is not the supplied clock")
+		}
+		if captured.external.PollInterval != wantPollInterval {
+			t.Errorf("external.PollInterval = %s, want %s", captured.external.PollInterval, wantPollInterval)
+		}
+		if captured.external.GitHubAPI != wantGitHubAPI {
+			t.Errorf("external.GitHubAPI = %q, want %q", captured.external.GitHubAPI, wantGitHubAPI)
+		}
+		if captured.external.GH != "" || captured.external.Git != "" {
+			t.Errorf("external.GH = %q, external.Git = %q, want both empty to look them up from PATH", captured.external.GH, captured.external.Git)
+		}
+
+		if captured.session.Clock != clock.Clock(clk) {
+			t.Errorf("session.Clock is not the supplied clock")
+		}
+		if captured.train.Clock != clock.Clock(clk) {
+			t.Errorf("train.Clock is not the supplied clock")
+		}
+		if captured.train.GitHubAPI != wantGitHubAPI {
+			t.Errorf("train.GitHubAPI = %q, want %q", captured.train.GitHubAPI, wantGitHubAPI)
+		}
+		if captured.train.ProjectSyncInterval != 0 {
+			t.Errorf("train.ProjectSyncInterval = %s, want 0 for the default", captured.train.ProjectSyncInterval)
+		}
+		if captured.train.ConfigFor == nil {
+			t.Fatal("train.ConfigFor = nil, want the effective config method")
+		}
+		project := external.Project{ID: 7, Name: "owner/repo", Target: "main"}
+		gotTrainConfig, err := captured.train.ConfigFor(project)
+		if err != nil {
+			t.Fatalf("train.ConfigFor: %v", err)
+		}
+		wantTrainConfig, err := c.EffectiveTrainConfig(project)
+		if err != nil {
+			t.Fatalf("EffectiveTrainConfig: %v", err)
+		}
+		if !reflect.DeepEqual(gotTrainConfig, wantTrainConfig) {
+			t.Errorf("train.ConfigFor = %+v, want %+v", gotTrainConfig, wantTrainConfig)
+		}
+		if captured.telemetry.Clock != clock.Clock(clk) {
+			t.Errorf("telemetry.Clock is not the supplied clock")
+		}
+		if captured.telemetry.Retention != wantTelemetryRetention {
+			t.Errorf("telemetry.Retention = %s, want %s", captured.telemetry.Retention, wantTelemetryRetention)
+		}
+		if captured.ledger.Clock != clock.Clock(clk) {
+			t.Errorf("ledger.Clock is not the supplied clock")
+		}
+		if captured.notify.Clock != clock.Clock(clk) {
+			t.Errorf("notify.Clock is not the supplied clock")
+		}
+		if captured.notify.Retention != wantRetention {
+			t.Errorf("notify.Retention = %s, want %s", captured.notify.Retention, wantRetention)
+		}
+		if captured.reconcile.Clock != clock.Clock(clk) {
+			t.Errorf("reconcile.Clock is not the supplied clock")
+		}
+		if captured.reconcile.Rules != wantRules {
+			t.Errorf("reconcile.Rules = %q, want %q", captured.reconcile.Rules, wantRules)
+		}
+		if captured.reconcile.Interval != wantInterval {
+			t.Errorf("reconcile.Interval = %s, want %s", captured.reconcile.Interval, wantInterval)
+		}
+		if captured.reconcile.Grace != wantGrace {
+			t.Errorf("reconcile.Grace = %s, want %s", captured.reconcile.Grace, wantGrace)
+		}
+		if captured.stats.Clock != clock.Clock(clk) {
+			t.Errorf("stats.Clock is not the supplied clock")
+		}
+		if captured.dashboard.Clock != clock.Clock(clk) {
+			t.Errorf("dashboard.Clock is not the supplied clock")
+		}
+		wantObserve := observe.Options{
+			Enabled:        true,
+			PageSize:       wantObservePageSize,
+			ReportWindow:   wantObserveReportWindow,
+			Metrics:        true,
+			MetricsTimeout: wantObserveMetricsTimeout,
+			Clock:          clk,
+		}
+		if !reflect.DeepEqual(captured.observe, wantObserve) {
+			t.Errorf("observe options = %+v, want %+v", captured.observe, wantObserve)
+		}
+		if captured.webuiAssets == nil {
+			t.Fatal("webui constructor received no file system")
+		}
+		gotIndex, err := fs.ReadFile(captured.webuiAssets, "index.html")
+		if err != nil {
+			t.Fatalf("webui file system has no index.html at its root: %v", err)
+		}
+		wantIndex, err := fs.ReadFile(dashboard.WebFS(), "index.html")
+		if err != nil {
+			t.Fatalf("dashboard.WebFS has no index.html: %v", err)
+		}
+		if string(gotIndex) != string(wantIndex) {
+			t.Error("webui file system does not serve dashboard.WebFS content")
+		}
+	})
+
+	t.Run("observe metrics false maps enabled", func(t *testing.T) {
+		c := Config{TrainEnabled: true}
+		c.Observe.Enabled = true
+		c.Observe.PageSize = wantObservePageSize
+		c.Observe.ReportWindow = wantObserveReportWindow
+		c.Observe.Metrics = false
+		c.Observe.MetricsTimeout = wantObserveMetricsTimeout
+
+		captured := installDefaultModulesOptionsCapture(t)
+		DefaultModules(c, clk)
+		if captured.calls[observe.ModuleName] != 1 {
+			t.Fatalf("observe constructor called %d times while enabled, want 1", captured.calls[observe.ModuleName])
+		}
+		wantObserve := observe.Options{
+			Enabled:        true,
+			PageSize:       wantObservePageSize,
+			ReportWindow:   wantObserveReportWindow,
+			Metrics:        false,
+			MetricsTimeout: wantObserveMetricsTimeout,
+			Clock:          clk,
+		}
+		if !reflect.DeepEqual(captured.observe, wantObserve) {
+			t.Errorf("observe options = %+v, want %+v", captured.observe, wantObserve)
+		}
+	})
+}
+
+// TestHostObserveModuleGatedInDefaultModules checks that observe is constructed
+// and placed between stats and dashboard only when observe.enabled is true.
+func TestHostObserveModuleGatedInDefaultModules(t *testing.T) {
+	clk := testclock.New(time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC))
+	cases := []struct {
+		name        string
+		metrics     bool
+		wantObserve bool
+	}{
+		{name: "default disabled"},
+		{name: "enabled metrics false", wantObserve: true},
+		{name: "enabled metrics true", metrics: true, wantObserve: true},
 	}
-	if gotTrain.Clock != clock.Clock(clk) {
-		t.Errorf("train.Clock is not the supplied clock")
-	}
-	if gotTrain.GitHubAPI != wantGitHubAPI {
-		t.Errorf("train.GitHubAPI = %q, want %q", gotTrain.GitHubAPI, wantGitHubAPI)
-	}
-	if gotTrain.ProjectSyncInterval != 0 {
-		t.Errorf("train.ProjectSyncInterval = %s, want 0 for the default", gotTrain.ProjectSyncInterval)
-	}
-	if gotTrain.ConfigFor == nil {
-		t.Fatal("train.ConfigFor = nil, want the effective config method")
-	}
-	project := external.Project{ID: 7, Name: "owner/repo", Target: "main"}
-	gotTrainConfig, err := gotTrain.ConfigFor(project)
-	if err != nil {
-		t.Fatalf("train.ConfigFor: %v", err)
-	}
-	wantTrainConfig, err := c.EffectiveTrainConfig(project)
-	if err != nil {
-		t.Fatalf("EffectiveTrainConfig: %v", err)
-	}
-	if !reflect.DeepEqual(gotTrainConfig, wantTrainConfig) {
-		t.Errorf("train.ConfigFor = %+v, want %+v", gotTrainConfig, wantTrainConfig)
-	}
-	if gotTelemetry.Clock != clock.Clock(clk) {
-		t.Errorf("telemetry.Clock is not the supplied clock")
-	}
-	if gotTelemetry.Retention != wantTelemetryRetention {
-		t.Errorf("telemetry.Retention = %s, want %s", gotTelemetry.Retention, wantTelemetryRetention)
-	}
-	if gotLedger.Clock != clock.Clock(clk) {
-		t.Errorf("ledger.Clock is not the supplied clock")
-	}
-	if gotNotify.Clock != clock.Clock(clk) {
-		t.Errorf("notify.Clock is not the supplied clock")
-	}
-	if gotNotify.Retention != wantRetention {
-		t.Errorf("notify.Retention = %s, want %s", gotNotify.Retention, wantRetention)
-	}
-	if gotReconcile.Clock != clock.Clock(clk) {
-		t.Errorf("reconcile.Clock is not the supplied clock")
-	}
-	if gotReconcile.Rules != wantRules {
-		t.Errorf("reconcile.Rules = %q, want %q", gotReconcile.Rules, wantRules)
-	}
-	if gotReconcile.Interval != wantInterval {
-		t.Errorf("reconcile.Interval = %s, want %s", gotReconcile.Interval, wantInterval)
-	}
-	if gotReconcile.Grace != wantGrace {
-		t.Errorf("reconcile.Grace = %s, want %s", gotReconcile.Grace, wantGrace)
-	}
-	if gotStats.Clock != clock.Clock(clk) {
-		t.Errorf("stats.Clock is not the supplied clock")
-	}
-	if gotDashboard.Clock != clock.Clock(clk) {
-		t.Errorf("dashboard.Clock is not the supplied clock")
-	}
-	if gotWebUIFS == nil {
-		t.Fatal("webui constructor received no file system")
-	}
-	gotIndex, err := fs.ReadFile(gotWebUIFS, "index.html")
-	if err != nil {
-		t.Fatalf("webui file system has no index.html at its root: %v", err)
-	}
-	wantIndex, err := fs.ReadFile(dashboard.WebFS(), "index.html")
-	if err != nil {
-		t.Fatalf("dashboard.WebFS has no index.html: %v", err)
-	}
-	if string(gotIndex) != string(wantIndex) {
-		t.Error("webui file system does not serve dashboard.WebFS content")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{}
+			if tc.wantObserve {
+				cfg.Observe.Enabled = true
+				cfg.Observe.Metrics = tc.metrics
+				cfg.Observe.PageSize = 321
+				cfg.Observe.ReportWindow = 12 * time.Hour
+				cfg.Observe.MetricsTimeout = 750 * time.Millisecond
+			}
+			captured := installDefaultModulesOptionsCapture(t)
+			modules := DefaultModules(cfg, clk)
+			index := slices.IndexFunc(modules, func(module core.Module) bool {
+				return module.Name == observe.ModuleName
+			})
+			if !tc.wantObserve {
+				if index != -1 {
+					t.Fatalf("default modules include observe at index %d: %v", index, moduleNamesOf(modules))
+				}
+				if captured.calls[observe.ModuleName] != 0 {
+					t.Errorf("observe constructor called %d times while disabled, want 0", captured.calls[observe.ModuleName])
+				}
+				return
+			}
+			if index == -1 {
+				t.Fatalf("enabled modules do not include observe: %v", moduleNamesOf(modules))
+			}
+			if index == 0 || modules[index-1].Name != stats.ModuleName {
+				t.Errorf("observe is not directly after stats: %v", moduleNamesOf(modules))
+			}
+			if index+1 >= len(modules) || modules[index+1].Name != dashboard.ModuleName {
+				t.Errorf("observe is not directly before dashboard: %v", moduleNamesOf(modules))
+			}
+			if captured.calls[observe.ModuleName] != 1 {
+				t.Errorf("observe constructor called %d times while enabled, want 1", captured.calls[observe.ModuleName])
+			}
+			want := observe.Options{
+				Enabled:        true,
+				PageSize:       321,
+				ReportWindow:   12 * time.Hour,
+				Metrics:        tc.metrics,
+				MetricsTimeout: 750 * time.Millisecond,
+				Clock:          clk,
+			}
+			if !reflect.DeepEqual(captured.observe, want) {
+				t.Errorf("observe options = %+v, want %+v", captured.observe, want)
+			}
+		})
 	}
 }
 
-func businessLifecycleEvents(events []string, stage string) []string {
+func moduleNamesOf(modules []core.Module) []string {
+	names := make([]string, len(modules))
+	for i, module := range modules {
+		names[i] = module.Name
+	}
+	return names
+}
+
+func businessLifecycleEvents(events []string, stage string, observeEnabled bool) []string {
 	business := []string{
 		external.ModuleName,
 		session.ModuleName,
@@ -295,6 +500,9 @@ func businessLifecycleEvents(events []string, stage string) []string {
 		telemetry.ModuleName,
 		stats.ModuleName,
 		dashboard.ModuleName,
+	}
+	if observeEnabled {
+		business = append(business, observe.ModuleName)
 	}
 	out := make([]string, 0, len(business))
 	for _, event := range events {
@@ -310,12 +518,16 @@ func businessLifecycleEvents(events []string, stage string) []string {
 
 // TestDefaultModulesStartAndStopOrder checks the order speed drives the real
 // production modules through Start and Stop, derived from their Requires.
+// Observe requires the train manager service, so it starts after train and
+// stops before train without changing the baseline order when disabled.
 func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 	cases := []struct {
-		name      string
-		train     bool
-		wantStart []string
-		wantStop  []string
+		name           string
+		train          bool
+		observeEnabled bool
+		observeMetrics bool
+		wantStart      []string
+		wantStop       []string
 	}{
 		{
 			name:  "disabled baseline",
@@ -367,12 +579,73 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				"stop " + external.ModuleName,
 			},
 		},
+		{
+			name:           "observe enabled metrics false",
+			train:          true,
+			observeEnabled: true,
+			wantStart: []string{
+				"start " + external.ModuleName,
+				"start " + session.ModuleName,
+				"start " + ledger.ModuleName,
+				"start " + notify.ModuleName,
+				"start " + reconcile.ModuleName,
+				"start " + telemetry.ModuleName,
+				"start " + dashboard.ModuleName,
+				"start " + stats.ModuleName,
+				"start " + train.ModuleName,
+				"start " + observe.ModuleName,
+			},
+			wantStop: []string{
+				"stop " + observe.ModuleName,
+				"stop " + train.ModuleName,
+				"stop " + stats.ModuleName,
+				"stop " + dashboard.ModuleName,
+				"stop " + telemetry.ModuleName,
+				"stop " + reconcile.ModuleName,
+				"stop " + notify.ModuleName,
+				"stop " + ledger.ModuleName,
+				"stop " + session.ModuleName,
+				"stop " + external.ModuleName,
+			},
+		},
+		{
+			name:           "observe enabled metrics true",
+			train:          true,
+			observeEnabled: true,
+			observeMetrics: true,
+			wantStart: []string{
+				"start " + external.ModuleName,
+				"start " + session.ModuleName,
+				"start " + ledger.ModuleName,
+				"start " + notify.ModuleName,
+				"start " + reconcile.ModuleName,
+				"start " + telemetry.ModuleName,
+				"start " + dashboard.ModuleName,
+				"start " + stats.ModuleName,
+				"start " + train.ModuleName,
+				"start " + observe.ModuleName,
+			},
+			wantStop: []string{
+				"stop " + observe.ModuleName,
+				"stop " + train.ModuleName,
+				"stop " + stats.ModuleName,
+				"stop " + dashboard.ModuleName,
+				"stop " + telemetry.ModuleName,
+				"stop " + reconcile.ModuleName,
+				"stop " + notify.ModuleName,
+				"stop " + ledger.ModuleName,
+				"stop " + session.ModuleName,
+				"stop " + external.ModuleName,
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			cfg := startTestConfig(dir)
 			cfg.TrainEnabled = tc.train
+			cfg.Observe.Enabled = tc.observeEnabled
+			cfg.Observe.Metrics = tc.observeMetrics
 			cfg.External.PollInterval = 24 * time.Hour
 			cfg.External.GitHubAPI = "http://127.0.0.1:1"
 			rulesPath := filepath.Join(dir, "rules.yaml")
@@ -413,8 +686,15 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 			opts.Clock = clk
 			inst := startTestStart(t, context.Background(), opts)
 
-			if got := businessLifecycleEvents(recorder.snapshot(), "start"); !slices.Equal(got, tc.wantStart) {
+			if got := businessLifecycleEvents(recorder.snapshot(), "start", tc.observeEnabled); !slices.Equal(got, tc.wantStart) {
 				t.Fatalf("module start order = %v, want %v", got, tc.wantStart)
+			}
+			if !tc.observeEnabled {
+				for _, event := range recorder.snapshot() {
+					if event == "start "+observe.ModuleName {
+						t.Errorf("disabled observe module started: %q", event)
+					}
+				}
 			}
 
 			stopCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -422,8 +702,15 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 			if err := inst.Stop(stopCtx); err != nil {
 				t.Fatalf("Stop: %v", err)
 			}
-			if got := businessLifecycleEvents(recorder.snapshot(), "stop"); !slices.Equal(got, tc.wantStop) {
+			if got := businessLifecycleEvents(recorder.snapshot(), "stop", tc.observeEnabled); !slices.Equal(got, tc.wantStop) {
 				t.Fatalf("module stop order = %v, want %v", got, tc.wantStop)
+			}
+			if !tc.observeEnabled {
+				for _, event := range recorder.snapshot() {
+					if event == "stop "+observe.ModuleName {
+						t.Errorf("disabled observe module stopped: %q", event)
+					}
+				}
 			}
 		})
 	}

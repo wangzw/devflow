@@ -30,7 +30,7 @@ const (
 )
 
 // businessPackages lists the business packages from highest to lowest in the dependency order.
-var businessPackages = []string{"host", "dashboard", "stats", "telemetry", "reconcile", "notify", "ledger", "train", "session", "external"}
+var businessPackages = []string{"host", "dashboard", "observe", "stats", "telemetry", "reconcile", "notify", "ledger", "train", "session", "external"}
 
 var commonPackages = []string{"clock", "apperr", "dbtx", "metrics", "problem", "worker"}
 
@@ -164,7 +164,7 @@ func checkBusinessOrder(pairs []importPair) []violation {
 }
 
 // statsForbiddenDependencies lists the business packages stats does not import: the layers above it and the modules it does not call.
-var statsForbiddenDependencies = []string{"host", "dashboard", "notify"}
+var statsForbiddenDependencies = []string{"host", "dashboard", "observe", "notify"}
 
 func checkStatsDependencies(pairs []importPair) []violation {
 	var out []violation
@@ -183,7 +183,7 @@ func checkStatsDependencies(pairs []importPair) []violation {
 }
 
 // telemetryForbiddenDependencies lists the business packages telemetry does not import: the layers above it and the modules it does not call.
-var telemetryForbiddenDependencies = []string{"host", "dashboard", "reconcile", "notify", "external"}
+var telemetryForbiddenDependencies = []string{"host", "dashboard", "observe", "reconcile", "notify", "external"}
 
 func checkTelemetryDependencies(pairs []importPair) []violation {
 	var out []violation
@@ -530,6 +530,14 @@ func TestBusinessOrderRule(t *testing.T) {
 		{"telemetry imports stats", importPair{internalImport("telemetry"), internalImport("stats")}, true},
 		{"reconcile imports telemetry", importPair{internalImport("reconcile"), internalImport("telemetry")}, true},
 		{"host imports train", importPair{internalImport("host"), trainImportPath}, false},
+		{"host imports observe", importPair{internalImport("host"), internalImport("observe")}, false},
+		{"dashboard imports observe", importPair{internalImport("dashboard"), internalImport("observe")}, false},
+		{"observe imports stats", importPair{internalImport("observe"), internalImport("stats")}, false},
+		{"observe imports train", importPair{internalImport("observe"), trainImportPath}, false},
+		{"observe imports external", importPair{internalImport("observe"), internalImport("external")}, false},
+		{"observe imports dashboard", importPair{internalImport("observe"), internalImport("dashboard")}, true},
+		{"observe imports host", importPair{internalImport("observe"), internalImport("host")}, true},
+		{"stats imports observe", importPair{internalImport("stats"), internalImport("observe")}, true},
 		{"train imports session", importPair{trainImportPath, internalImport("session")}, false},
 		{"train imports external", importPair{trainImportPath, internalImport("external")}, false},
 		{"train imports problem", importPair{trainImportPath, internalImport("problem")}, false},
@@ -559,6 +567,7 @@ func TestStatsDependenciesRule(t *testing.T) {
 		{"command imports ledger", importPair{modulePath + "/cmd/devflow", internalImport("ledger")}, false},
 		{"stats imports host", importPair{internalImport("stats"), internalImport("host")}, true},
 		{"stats imports dashboard", importPair{internalImport("stats"), internalImport("dashboard")}, true},
+		{"stats imports observe", importPair{internalImport("stats"), internalImport("observe")}, true},
 		{"stats imports notify", importPair{internalImport("stats"), internalImport("notify")}, true},
 		{"stats subpackage imports notify", importPair{internalImport("stats", "store"), internalImport("notify")}, true},
 	})
@@ -590,6 +599,7 @@ func TestTelemetryDependenciesRule(t *testing.T) {
 		{"command imports ledger", importPair{modulePath + "/cmd/devflow", internalImport("ledger")}, false},
 		{"telemetry imports host", importPair{internalImport("telemetry"), internalImport("host")}, true},
 		{"telemetry imports dashboard", importPair{internalImport("telemetry"), internalImport("dashboard")}, true},
+		{"telemetry imports observe", importPair{internalImport("telemetry"), internalImport("observe")}, true},
 		{"telemetry imports reconcile", importPair{internalImport("telemetry"), internalImport("reconcile")}, true},
 		{"telemetry imports notify", importPair{internalImport("telemetry"), internalImport("notify")}, true},
 		{"telemetry imports ledger", importPair{internalImport("telemetry"), internalImport("ledger")}, false},
@@ -626,6 +636,9 @@ func TestCommonPackagesNoBusinessRule(t *testing.T) {
 		{"dbtx imports session", importPair{internalImport("dbtx"), internalImport("session")}, true},
 		{"metrics imports standard library", importPair{internalImport("metrics"), "time"}, false},
 		{"business imports metrics", importPair{internalImport("host"), internalImport("metrics")}, false},
+		{"observe imports metrics", importPair{internalImport("observe"), internalImport("metrics")}, false},
+		{"metrics imports observe", importPair{internalImport("metrics"), internalImport("observe")}, true},
+		{"observe imports dbtx", importPair{internalImport("observe"), internalImport("dbtx")}, false},
 		{"metrics imports ledger", importPair{internalImport("metrics"), internalImport("ledger")}, true},
 		{"worker imports reconcile", importPair{internalImport("worker"), internalImport("reconcile")}, true},
 	})
@@ -642,6 +655,7 @@ func TestExternalInternalAccessRule(t *testing.T) {
 		{"ledger imports external", importPair{internalImport("ledger"), internalImport("external")}, false},
 		{"train imports github rest", importPair{trainImportPath, externalGitHubRestImportPath}, false},
 		{"train subpackage imports github rest", importPair{trainImportPath + "/github", externalGitHubRestImportPath}, false},
+		{"observe imports external", importPair{internalImport("observe"), internalImport("external")}, false},
 		{"testkit imports github", importPair{internalImport("testkit"), internalImport("external", "github")}, false},
 		{"testkit subpackage imports git", importPair{internalImport("testkit", "harness"), internalImport("external", "git")}, false},
 		{"ledger imports github", importPair{internalImport("ledger"), internalImport("external", "github")}, true},
@@ -651,6 +665,9 @@ func TestExternalInternalAccessRule(t *testing.T) {
 		{"train imports git", importPair{trainImportPath, externalGitImportPath}, true},
 		{"train subpackage imports git", importPair{trainImportPath + "/github", externalGitImportPath}, true},
 		{"ledger imports github rest", importPair{internalImport("ledger"), externalGitHubRestImportPath}, true},
+		{"observe imports github", importPair{internalImport("observe"), externalGitHubImportPath}, true},
+		{"observe imports github rest", importPair{internalImport("observe"), externalGitHubRestImportPath}, true},
+		{"observe imports git", importPair{internalImport("observe"), externalGitImportPath}, true},
 		{"host imports github rest", importPair{internalImport("host"), externalGitHubRestImportPath}, true},
 		{"clock imports github rest", importPair{internalImport("clock"), externalGitHubRestImportPath}, true},
 		{"command imports github rest", importPair{modulePath + "/cmd/devflow", externalGitHubRestImportPath}, true},
@@ -741,6 +758,7 @@ func TestClassifyInternalPackage(t *testing.T) {
 	}{
 		{internalImport("host"), packageBusiness, "host"},
 		{internalImport("stats"), packageBusiness, "stats"},
+		{internalImport("observe"), packageBusiness, "observe"},
 		{internalImport("telemetry"), packageBusiness, "telemetry"},
 		{trainImportPath, packageBusiness, "train"},
 		{internalImport("external", "github"), packageBusiness, "external"},

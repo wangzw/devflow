@@ -87,7 +87,7 @@ check-go-l2:
 	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit ./internal/testkit/l2/... ./internal/testkit/sandbox ./internal/testkit/dbtest ./internal/testkit/fakegithub ./internal/testkit/testclock ./internal/testkit/evals/...
 
 check-go-services:
-	go test -race -count=1 $(GO_TEST_FLAGS) ./cmd/devflow ./internal/apperr ./internal/clock ./internal/dashboard ./internal/host/... ./internal/metrics/... ./internal/notify/... ./internal/problem ./internal/session ./internal/stats/... ./internal/telemetry ./internal/testkit/browser ./internal/worker
+	go test -race -count=1 $(GO_TEST_FLAGS) ./cmd/devflow ./internal/apperr ./internal/clock ./internal/dashboard ./internal/host/... ./internal/metrics/... ./internal/notify/... ./internal/observe/... ./internal/problem ./internal/session ./internal/stats/... ./internal/telemetry ./internal/testkit/browser ./internal/worker
 
 check-go-train:
 	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/train/...
