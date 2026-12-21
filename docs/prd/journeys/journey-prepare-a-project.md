@@ -11,7 +11,7 @@
 ## 步骤
 
 1. 用户安装服务和 devflow-workflow，在服务的配置里写明规则文件的位置。
-2. 用户启动服务，打开 Dashboard，看到没有[项目](../../glossary.md)。
+2. 用户启动服务，打开 Dashboard，看到没有[项目](../../glossary.md)；四个默认收起的区块标题都显示 `(0)`，展开后 Needs you、Agent anomalies、Tasks 和 Decisions 各自显示空状态。
 3. 用户给出克隆的路径登记项目，得到项目名 `example/app` 和目标分支，目标分支是 GitHub 的默认分支。
 4. 用户在克隆的目录里用启动脚本启动 architect-a。
 5. architect-a 自己登记会话名，与用户确认预授权，然后查询通知。
@@ -50,6 +50,7 @@
 - `REQ-session-004`
 - `REQ-dashboard-002`
 - `REQ-dashboard-016`
+- `REQ-dashboard-040`
 
 ## 端到端测试
 
