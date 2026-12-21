@@ -258,19 +258,24 @@ architect 只在没有 engineer 可换时操作合并列车。使用 `train` 工
 3. 是修好还是先把引起问题的改动退掉，项目没有规定的由 architect 定，登记 `ledger.decide`。退掉的改动要重新做的，按“撤回和重新开始”重新开始原来的单元。
 4. 收到 CI 恢复的通知，先用 `train.status` 确认合并列车已经恢复接收，再继续因它停下的工作。只是重跑通过的，列车可能仍不接收，这时还要派发修复的单元，即使原因是时好时坏的测试。
 
-合并列车上出现新的时好时坏的测试时，engineer 先开 Bug issue 记录它，再重试一次：重试一通过合并段就会落地，issue 要先开好。
+合并列车因没有碰到的测试失败时，engineer 只通知 architect，写明失败的检查和测试、日志链接、`diff_files`、车上前面的合并段或目标分支是否同样失败，登记 `answer` 等待记录；不判断是否时好时坏，不开 issue、不在已有 issue 上补记录，也不调用 `train.retry`、`train.accept`、`train.cancel`。architect 收到通知后优先处理，赶在 train 模块的失败时限（默认 30 分钟）把合并段自动作废之前答复：
 
-- 重试通过的，engineer 把 issue 号、失败输出和合并段没有碰到这个测试的理由发来。对照合并段的改动，看它碰没碰到这个测试或测试所用的代码。没有碰到的，用 `ledger.create` 把这个 issue 登记为单元，修复的单元立即派发，先于功能开发，照常上车。合并段这时已经落地，之后才发现其实碰到了的，另开单元修复，并告诉 engineer 它开的 Bug issue 不成立，由它关闭。
-- 重试之后仍然失败的，不论测试是新出现的还是已登记的，engineer 先不取消合并段，把证据和 issue 号发来等答复。失败的合并段挡住后面整列车，优先处理，赶在 train 模块的失败时限把它自动作废之前答复。分析失败原因，按三种情况答复：
-  - 与本单元无关，例如测试本身时好时坏、环境问题、车上前面的合并段或目标分支引起的：答复放行，engineer 用 `train.accept`，`reason` 写 issue 号和这个结论；默认没有 GitHub 必需检查时，放行之后正常落地，不需要取消或重建。新出现的测试照上一条登记成单元并派发修复。已经知道目标分支声明了必需检查保护的（GitHub `required_status_checks`，严格模式，包括 engineer 放行后在 `train.status` 看到 `blocked_by` 是 `branch_protected` 并发消息告诉你的），不答复放行，改为让 engineer 再重试一次：`train.accept` 只改 train 模块的记录，不改 GitHub 上的检查结果，放行了也落不了地。这一次重试仍然失败的，不再放行也不再重试，engineer 用 `train.cancel` 取消，用同一批准重建上车，让新合并段重新跑检查。
-  - 与本单元有关：答复这次失败算数，按实质问题处理。合并段碰到了这个测试的，告诉 engineer 它开的 Bug issue 不成立，由它关闭。
-  - 目标分支本身坏了：按本节前面的步骤处理。
+1. 调查：对照合并段的改动，看它有没有碰到失败的测试或这个测试所测的代码；看车上前面的合并段或目标分支是否同样失败（`train.status` 的 `broken` 不为空、前车同一检查失败）；用 `ledger.show` 和 issue 查有没有已登记的 issue。要读代码、日志或事件才能查清的，交给后台 subagent 查，先告诉 engineer 正在查。
+2. 处理 issue：新出现的时好时坏的测试用 `gh issue create` 开 Bug issue，附上这一轮的链接和失败输出，再用 `ledger.create` 登记成修复单元，在 `items[].introduced_by` 里登记引入于（查不清的写未查明和原因），立即派发，先于功能开发；已经登记的，在原 issue 上补这一轮的链接和失败输出，不重复登记单元；合并段已经落地之后才发现其实碰到了的，另开单元修复；已经登记或新开的 issue 不再需要的，按需关闭。开、登记、派发和关闭都在 architect 会话完成。
+3. 答复 engineer，五选一，同时用消息里的编号或自己查到的编号结束 `answer` 等待记录：
+   - 重试一次：与本单元无关，让 engineer 用 `train.retry` 再试一次；重试之后仍失败的，engineer 会再通知，由 architect 再决定。
+   - 放行：与本单元无关（测试本身时好时坏、环境问题、车上前面的合并段或目标分支引起的），让 engineer 用 `train.accept`，`reason` 写 issue 号和结论；默认没有 GitHub 必需检查时放行之后正常落地，不需要取消或重建。已经知道目标分支声明了必需检查保护的（GitHub `required_status_checks`，严格模式，包括 engineer 放行后在 `train.status` 看到 `blocked_by` 是 `branch_protected` 并发消息告诉你的），不答复放行，改为答复重试一次或取消后用同一批准重建：`train.accept` 只改 train 模块的记录，不改 GitHub 上的检查结果，放行了也落不了地。
+   - 等前车或目标分支处理完：车上前面的合并段或目标分支也开始失败、还要等它们处理的，让 engineer 先等，不重试也不取消。
+   - 取消后用同一批准重建：与本单元无关，但需要让新合并段重新跑检查（已知有必需检查保护，或者失败只来自 commit status 而重试被拒），让 engineer 用 `train.cancel` 取消，登记 `unboarded`，用同一批准从最新 `next_base` 重建上车，不重新送审。
+   - 判定与本单元有关：这次失败算数，按实质问题处理，让 engineer 用 `train.cancel` 下车返工；计划不变、可以直接返工的，答复按返工登记 `started`，要改计划或正式退回的，按“批准之后发现问题”处理。合并段碰到了这个测试、原来开的 Bug issue 不成立的，由 architect 关闭那个 issue。
+
+答复之前合并段已经被 train 模块的失败时限自动作废的，engineer 会用同一批准重建上车并告诉 architect；issue 处理仍归 architect，照常调查、开或补 issue、登记修复单元并派发，再按新合并段的情况答复。
 
 ## 收到异常
 
 | 异常 | 做什么 |
 |---|---|
-| `issue-unrecorded`：issue 开着，账上没有登记 | 自己漏登记的，用 `ledger.create` 补登；engineer 为合并列车上新出现的时好时坏的测试开的，照“目标分支故障”里时好时坏的测试那一段登记为单元；用户开的，问用户要不要做，暂时不做的说明原因 |
+| `issue-unrecorded`：issue 开着，账上没有登记 | 自己漏登记的，用 `ledger.create` 补登；合并列车上时好时坏的测试的 Bug issue，是 architect 该开而漏登记成单元的，照“目标分支故障”里时好时坏的测试那一段用 `ledger.create` 登记为单元并先于功能开发派发；以前 engineer 按旧规则开的这类 issue，也由 architect 照这一段登记，已经登记过的不重复；用户开的，问用户要不要做，暂时不做的说明原因 |
 | `issue-closed-early`：issue 已关，条目没有结束 | 查清是谁、为什么关的：误关的重新打开；确实不做了的按“撤回”处理 |
 | `issue-left-open`：任务或撤回的单元已结束，issue 一直没有关 | 按对应表写的原因关闭 |
 | `issue-reopened`：条目已结束，issue 又被打开 | 问用户要不要继续做：要做的按“重新开始”处理，不做的说明原因再关闭 |

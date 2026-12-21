@@ -26,7 +26,7 @@
 - 决定来自条目的 `owner`。每个提问写明涉及哪个单元或哪件事；别的 architect 的答复只对它自己的条目有效。
 - 除了启动时的预授权，以及名字正在使用或名下已有条目时的确认，不问用户。
 - 计划含糊、有矛盾、与约束冲突的，一律先问。`owner` 让自己定的就自己定，有几种做法可选的登记 `ledger.decide`。
-- 工作项之内的实现方式，判断合并段为什么失败，因基础设施故障重试，都是照规则做事，不问也不登记决策。
+- 工作项之内的实现方式，判断合并段失败属于基础设施故障、没碰到的测试还是碰到了的测试或代码，因基础设施故障重试，都是照规则做事，不问也不登记决策；合并段有没有碰到失败的测试、是否时好时坏，由 architect 判断，见“合并段失败”。
 - 向 `owner` 或其他会话提问，要等答复才能继续的，登记 `answer` 等待记录，写明被问的会话和原因：问题涉及某个单元或工作项的，`item` 写那个条目；问题不属于任何条目的，不写 `item`，`project` 写提问所在的项目，跨项目时不能省。登记后发消息提问，写明等待记录的编号和它所在的项目。受影响的部分停下，其余照常，不把问题转给别的 architect。收到答复后结束等待记录，回答方也可以结束。
 
 ## 答复提问
@@ -177,15 +177,24 @@ flowchart TB
     wait -->|落地| landed(["清理，关 issue"])
     wait -->|受前面的合并段连累而作废| unboard["登记 unboarded；旧分支留到新合并段被接收"]
     unboard --> base
-    wait -->|失败| judge{"判断原因"}
-    judge -->|与本单元无关| retry["train.retry"]
+    wait -->|失败| judge{"失败原因"}
+    judge -->|基础设施故障| retry["train.retry"]
     retry --> wait
+    judge -->|没碰到的测试| notify["告诉 architect，登记 answer 等待记录"]
+    notify --> reply{"architect 的五类答复"}
+    reply -->|重试一次| retry
+    reply -->|放行| accept["train.accept"]
+    accept --> wait
+    reply -->|等前车或目标分支| waitFormer(["等它处理完"])
+    reply -->|取消后重建| rebuild["train.cancel，登记 unboarded，用同一批准重建"]
+    rebuild --> base
+    reply -->|与本单元有关| back
     judge -->|机械问题| fix["train.cancel，登记 unboarded，加上修正；旧分支留到新合并段被接收"]
     fix --> base
     judge -->|实质问题| back(["train.cancel，登记 unboarded，告诉 architect"])
 ```
 
-图里只画了常见的路径；作废的其他原因和会话恢复之后的情况见“恢复之后的合并段”，失败的判断见“合并段失败”。
+图里只画了常见的路径；作废的其他原因和会话恢复之后的情况见“恢复之后的合并段”，失败的判断、五类答复的执行见“合并段失败”。
 
 1. 交给 subagent 照 devflow train 模块的接口构建合并段并推送，分支的名字是 `train/<目标分支>/<UTC 时间>`，时间写成 `20261217T073822` 这种格式。构建前读取 `train.status` 的最新 `next_base`；返回 `not-found`，或者 400 `invalid-argument` 里带 `target` 和 `allowed_targets` 的，或者 409 带 `max_targets` 的，是目标分支不存在、没有登记或登记不了：停止上车，告诉 architect，不构建也不提交。目标分支能用的，以最新 `next_base` 为基点在临时 worktree 或临时分支上重放这个单元的提交并推送，不 rebase 或 amend 工作分支。`next_base` 是车上最后一个还没落地的合并段的末端时，就叠在它上面。只放单元自己的提交：从对方分支切出来的单元，对方的提交应当已经在目标分支上，带进去就会带入对方已经改掉的旧提交。每次重建都从批准的提交出发，对着当前的 `next_base` 重新解决冲突，再从最近一次上车的合并段分支上取来此前加上的机械修正提交，放在最上面；在新基点上不再需要的修正不带，交回的结果写明各修正提交的标题和没带的修正。不重放最近一次的合并段本身，它里面的冲突解决是针对当时的基点做的。批准后上车不产生新的 `submitted` 或 `approved`，不重新送审，也不因为上车变基、解决冲突或修正机械问题重新运行本地测试。
 2. 重放时遇到冲突，按性质分流：
@@ -236,9 +245,9 @@ devflow 的 `train.event` 事件来源和 `train.events` 的等待都叫不醒�
 | 已批准或已下车 | 有还没结束的合并段 | 补登 `boarded`，不再构建：`branch` 取 `train.status` 里的 `branch`，末端 `commit` 取 `head`，`base` 取 `base` |
 | 已批准或已下车 | 已经落地 | 补登 `boarded`，不再构建：`branch` 按 `SKILL.md`“查找单元的合并段”第 4 步从 `train.events` 的 `segment_accepted` 取，末端 `commit` 取 `train.report` 的 `landed` 的 `head`，`base` 取 `base` |
 | 已批准或已下车 | 目标分支不存在、没有登记或登记不了（`train.status` 或 `train.report` 返回 `not-found`，`train.submit` 返回 `target not found`，目标不在允许列表里，或者目标数达到上限） | 告诉 architect，不上车，不重新构建也不重新提交 |
-| 已上车 | 还在检查，或者已是 `passed` 而 `blocked_by` 是 `branch_protected` | 还在检查的继续等结果；`passed` 而 `blocked_by` 是 `branch_protected` 的（只在目标分支声明 `required_status_checks` 的严格模式下出现），放行落不了地，按“合并段失败”的说明用 `train.cancel` 取消，登记 `unboarded`，用同一批准从最新 `next_base` 重建上车，并告诉 architect 目标分支声明了必需检查保护；默认没有 GitHub 必需检查时放行之后会正常落地 |
+| 已上车 | 还在检查，或者已是 `passed` 而 `blocked_by` 是 `branch_protected` | 还在检查的继续等结果；`passed` 而 `blocked_by` 是 `branch_protected` 的（只在目标分支声明 `required_status_checks` 的严格模式下出现），放行落不了地，告诉 architect 目标分支声明了必需检查保护（严格模式）并登记 `answer` 等待记录，不调用 `train.accept` 也不自行取消，等它按“合并段失败”的说明答复，照答复用 `train.retry` 重试，或取消后用同一批准从最新 `next_base` 重建上车，重试之后仍失败再次通知 architect；默认没有 GitHub 必需检查时放行之后会正常落地 |
 | 已上车 | 仍停在失败（`failed`） | 按“合并段失败”处理 |
-| 已上车 | 自己失败之后作废（`timeout`，照 `SKILL.md`“查找单元的合并段”第 4 步确认同一 `segment_id` 的 `segment_failed`、`segment_retry_requested`、`segment_passed` 里最近的一件是 `segment_failed`） | 先登记 `unboarded`；照 `SKILL.md`“查找单元的合并段”第 4 步从 `train.events` 按 `segment_id` 从头读，取同一 `segment_id` 的 `segment_failed` 的 `failure` 读失败证据，原因与单元无关的重新构建上车，其中时好时坏的测试照“合并段失败”开 issue 或补到已有的 issue 上，是已批准意图之内的机械问题的加上修正、用同一批准从最新 `next_base` 重建新合并段并重新上车，是实质问题的告诉 architect，等它答复后照“合并段失败”处理。不调用 `train.retry`、`train.accept`、`train.cancel` |
+| 已上车 | 自己失败之后作废（`timeout`，照 `SKILL.md`“查找单元的合并段”第 4 步确认同一 `segment_id` 的 `segment_failed`、`segment_retry_requested`、`segment_passed` 里最近的一件是 `segment_failed`） | 先登记 `unboarded`；照 `SKILL.md`“查找单元的合并段”第 4 步从 `train.events` 按 `segment_id` 从头读，取同一 `segment_id` 的 `segment_failed` 的 `failure` 读失败证据：基础设施故障的直接重新构建上车；合并段没有碰到的测试失败，照“合并段失败”通知 architect 并登记 `answer` 等待记录，不判断是否时好时坏，不开 issue、不在已有 issue 上补记录，合并段已经作废，用同一批准从最新 `next_base` 重建并重新上车，同时告诉 architect，issue 处理仍归 architect；是已批准意图之内的机械问题的加上修正、用同一批准从最新 `next_base` 重建新合并段并重新上车；是实质问题的告诉 architect，等它答复后照“合并段失败”处理。不调用 `train.retry`、`train.accept`、`train.cancel` |
 | 已上车 | 受前面的合并段连累而作废（`superseded`、`urgent_insert`、`target_changed`，或者 `timeout`，照 `SKILL.md`“查找单元的合并段”第 4 步确认同一 `segment_id` 的 `segment_failed`、`segment_retry_requested`、`segment_passed` 里最近的一件不是 `segment_failed`） | 登记 `unboarded`，用同一批准从最新 `next_base` 重新构建合并段后重新上车 |
 | 已上车 | 被人取消（`cancelled`） | 登记 `unboarded`，先问 architect 原因 |
 | 已上车 | 合并段的分支被改动或删除（`branch_changed`） | 登记 `unboarded`，用同一批准重新构建后重新上车 |
@@ -276,27 +285,33 @@ devflow 的 `train.event` 事件来源和 `train.events` 的等待都叫不醒�
 
 这一节只用于仍停在 `failed` 的合并段；已经作废的，照“恢复之后的合并段”表里对应 `reason` 的一行处理。
 
-收到 train 模块的失败结果，先看 `train.status` 里这个合并段的失败证据，判断是机械问题还是实质问题：
+收到 train 模块的失败结果，先看 `train.status` 里这个合并段的失败证据，按下面的表处理：
 
 | 原因 | 做什么 |
 |---|---|
-| 与这个单元无关，例如基础设施故障或时好时坏的测试 | 在合并列车上重试，不下车，不登记事件；时好时坏的测试先开 issue 或补到已有的 issue，重试仍然失败的照下面的说明交 architect |
-| 修正后仍在已批准意图之内的机械问题，例如格式、lint、导入、编译错误或漏掉的生成文件，不论是上车时引入的还是工作分支上原有的。判断标准是修正前后已批准的行为和测试的预期都不变 | 先用 `train.cancel` 取消失败的合并段，登记 `unboarded` 并写明原因，旧合并段分支留到新合并段被接收之后再删；再从最新 `next_base` 重建合并段：批准的提交，加上此前的修正中仍需要的和这次的修正，修正各作为单独的提交放在最上面。提交之后以同一批准登记 `boarded`，并照“上车”第 4 步告诉 architect 修正了什么；不动工作分支，不重新送审，也不重新运行本地测试。失败的合并段仍是开着的，不能直接修改它，也不能用同一分支重复提交 |
-| 已批准的行为有缺陷，修正要改测试的预期或阈值、行为、公开接口、范围或验收标准，或者失败说明合并段超出了已批准的范围；拿不准是不是机械问题的也按这一行处理 | 先用 `train.cancel` 下车，登记 `unboarded` 并写明原因，告诉 architect，等它答复后再往下做：计划不变、可以直接返工的，按返工登记 `started`；要改计划或正式退回的，等它登记 `returned` 后再登记 `started`；修好后重新送审。原来的合并段分支照“上车”里下车的规则删除，上面有机械修正的，留到修正随返工在工作分支上改掉之后再删 |
-| 内容没有问题，但合并段要重新构建 | 先用 `train.cancel` 下车，登记 `unboarded`，在同一批准下从最新 `next_base` 重新构建后再次上车，旧合并段分支留到新合并段被接收之后再删 |
+| 基础设施故障：检查被取消、超时或没能启动，原因不在内容上 | 用 `train.retry` 重试，不下车，不登记事件；一直不恢复的，告诉 architect |
+| 合并段没有碰到的测试失败，包括疑似时好时坏、车上前面的合并段或目标分支引起、环境问题 | 只通知 architect，写明失败的检查和测试、日志链接、`diff_files`、车上前面的合并段或目标分支是否同样失败，并登记 `answer` 等待记录；不判断是否时好时坏，不开 issue、不在已有 issue 上补记录，不调用 `train.retry`、`train.accept`、`train.cancel`。照 architect 的五类答复执行并回报结果，重试之后仍失败再次通知它；答复之前合并段已经作废的，照“恢复之后的合并段”里自己失败之后作废的一行处理 |
+| 合并段碰到的测试或代码失败，修正后仍在已批准意图之内的机械问题，例如格式、lint、导入、编译错误或漏掉的生成文件，不论是上车时引入的还是工作分支上原有的。判断标准是修正前后已批准的行为和测试的预期都不变 | 先用 `train.cancel` 取消失败的合并段，登记 `unboarded` 并写明原因，旧合并段分支留到新合并段被接收之后再删；再从最新 `next_base` 重建合并段：批准的提交，加上此前的修正中仍需要的和这次的修正，修正各作为单独的提交放在最上面。提交之后以同一批准登记 `boarded`，并照“上车”第 4 步告诉 architect 修正了什么；不动工作分支，不重新送审，也不重新运行本地测试。失败的合并段仍是开着的，不能直接修改它，也不能用同一分支重复提交 |
+| 合并段碰到的测试或代码失败，已批准的行为有缺陷，修正要改测试的预期或阈值、行为、公开接口、范围或验收标准，或者失败说明合并段超出了已批准的范围；拿不准是不是机械问题的也按这一行处理 | 先用 `train.cancel` 下车，登记 `unboarded` 并写明原因，告诉 architect，等它答复后再往下做：计划不变、可以直接返工的，按返工登记 `started`；要改计划或正式退回的，等它登记 `returned` 后再登记 `started`；修好后重新送审。原来的合并段分支照“上车”里下车的规则删除，上面有机械修正的，留到修正随返工在工作分支上改掉之后再删 |
 
 怎样判断：
 
-- 同一个检查在车上前面的合并段上也失败了，或者目标分支坏了（`train.status` 的 `broken` 不为空），失败多半不是本单元的：不开 issue，不取消，先等前面的合并段或目标分支的故障处理。前面的合并段被取消的，本单元的合并段跟着作废，照“恢复之后的合并段”里作废的一行重建；前面的合并段重试通过的，本单元也重试；目标分支坏了期间，普通合并段的重试会被拒，照“目标分支故障”处理。
 - 检查被取消、超时或没能启动，原因不在内容上的，是基础设施故障，用 `train.retry`。一直不恢复的，告诉 architect。
-- 已登记的时好时坏的测试：失败的测试有开着的 issue 记录它时好时坏，合并段又没有碰到它和它所测的代码，用 `train.retry`，并把这一轮的链接和失败输出补到那个 issue 上。
-- 新出现的时好时坏的测试：没有 issue 记录而合并段没有碰到它和它所测的代码的，先开一个 Bug issue 记录这个测试时好时坏，附上这一轮的链接和失败输出：重试一通过合并段就会落地，issue 要在那之前开好。再用 `train.retry` 重试一次。通过了的，把 issue 号、失败输出和合并段没有碰到它的理由告诉 architect，由它登记成单元，先于功能开发派发修复。architect 答复合并段其实碰到了这个测试、这个 Bug issue 不成立的，由自己关闭它。
-- 重试之后仍然失败的，不论是新出现的还是已登记的：先不取消，把证据和 issue 号发给 architect，登记 `answer` 等待记录。失败的合并段挡住后面整列车，architect 会优先处理，赶在 train 模块的失败时限把它自动作废之前答复。它答复与本单元无关、放行的，用 `train.accept`，`reason` 写 issue 号和 architect 的结论；默认没有 GitHub 必需检查时放行之后正常落地，只有目标分支声明了必需检查保护时才照下面检查 `train.status` 的 `blocked_by`；答复与本单元有关的，按实质问题处理，它说自己开的 Bug issue 不成立的，由自己关闭；答复目标分支本身坏了的，照“目标分支故障”处理。答复之前合并段已经作废的，照“恢复之后的合并段”里自己失败之后作废的一行处理。
-- `train.retry` 返回 `invalid-state`，而 `train.status` 的 `paused` 不是 false 的，是目标分支暂停：不放行也不取消，派后台 subagent 从 `train.status` 的 `cursor` 开始用 `train.events` 等 `target_resumed`，再重试。
-- 目标分支没有暂停也没有坏，`train.retry` 仍返回 `invalid-state`，而失败只来自 commit status、没有可以重跑的作业的：已经知道目标分支声明了必需检查保护（GitHub `required_status_checks`，严格模式，或者读到过 `blocked_by=branch_protected`）的，不放行，按下面说明用 `train.cancel` 取消，再用同一批准重建上车。不知道目标分支声明必需检查保护的，不算数的（例如基础设施故障或时好时坏的测试）用 `train.accept` 放行，`reason` 写原因或 issue 号，放行之后照下面继续检查 `train.status` 的 `blocked_by`；算数的，用 `train.cancel` 下车，按上表处理。
-- 合并段碰到的测试或代码失败的，算这个单元的失败，用失败证据按上表的第二行和第三行区分：修正后仍在已批准意图之内的机械问题，在同一批准下修正后重建；涉及已批准的行为、逻辑或测试预期，或者修正需要改变已批准意图的，是实质问题。
+- 失败的检查测试是合并段没有碰到的，包括疑似时好时坏、车上前面的合并段或目标分支引起、环境问题，只通知 architect：写明失败的检查和测试、日志链接、`diff_files`、车上前面的合并段或目标分支是否同样失败，登记 `answer` 等待记录，`waited_session` 写条目的 `owner`，`item` 写这个单元，`reason` 写明为什么等；发消息时写明等待记录的编号和它所在的项目。不判断是否时好时坏，不开 issue、不在已有 issue 上补记录，也不调用 `train.retry`、`train.accept`、`train.cancel`。不采用“通知同时先重试一次”的折中：重试一旦通过，合并段就会落地，issue 还没开好。
+- 同一个检查在车上前面的合并段上也失败了，或者目标分支坏了（`train.status` 的 `broken` 不为空）的，也照上一条只通知 architect 并登记 `answer` 等待记录，不在答复之前重试或取消。前面的合并段被取消的，本单元的合并段跟着作废，照“恢复之后的合并段”里作废的一行重建；前面的合并段重试通过的，按 architect 的答复用 `train.retry`；目标分支坏了期间，普通合并段的重试会被拒，照“目标分支故障”处理。
+- 合并段有没有碰到失败的测试或它测的代码，由 architect 判断；engineer 拿不准的，按没有碰到通知 architect，不自行开 issue、评论或放行。合并段碰到的测试或代码失败的，算这个单元的失败，用失败证据按上表的机械问题和实质问题两行区分：修正后仍在已批准意图之内的是机械问题，在同一批准下修正后重建；涉及已批准的行为、逻辑或测试预期，或者修正需要改变已批准意图的，是实质问题。
+- `train.retry` 返回 `invalid-state`，而 `train.status` 的 `paused` 不是 false 的，是目标分支暂停：不放行也不取消，派后台 subagent 从 `train.status` 的 `cursor` 开始用 `train.events` 等 `target_resumed`，再重试。目标分支暂停不是合并段内容失败，engineer 直接照这一条处理，不等 architect 答复。
+- 目标分支没有暂停也没有坏，`train.retry` 仍返回 `invalid-state`，而失败只来自 commit status、没有可以重跑的作业的：已经知道目标分支声明了必需检查保护（GitHub `required_status_checks`，严格模式，或者读到过 `blocked_by=branch_protected`）的，不放行，告诉 architect，按它的答复用 `train.cancel` 取消并用同一批准重建上车，或按它的其他答复处理；重试仍失败时再次通知 architect。不知道目标分支声明必需检查保护的，基础设施故障按上表用 `train.accept` 放行，`reason` 写原因，放行之后照下面继续检查 `train.status` 的 `blocked_by`；合并段没有碰到的测试不自行放行，按 architect 的答复处理；算数的（合并段碰到的测试或代码失败）用 `train.cancel` 下车，按上表处理。
 
-`train.accept` 只改 train 模块的记录，不改 GitHub 上的检查结果：它把失败段在本地改为 `passed`、记录 `accepted_failure` 和 `reason`，并追加 `segment_passed` 事件（payload 带 `accepted_failure=true` 和 `reason`）。默认没有 GitHub 必需检查时，下一次 tick 正常落地，不出现 `blocked_by=branch_protected`，不需要取消或重建。只有 GitHub 以 422 因分支保护或必需检查拒绝落地（目标分支声明并强制执行必需检查，GitHub `required_status_checks`，严格模式时即必需检查拒绝），或以带保护标记的 403 拒绝时，合并段才仍是 `passed`，`train.status` 里 `blocked_by` 是 `branch_protected` 并带 `blocked_detail`，不产生 `segment_landed`，也不会产生失败或作废事件，保护只能从 `train.status` 看到。所以等待的 subagent 放行之后每次 `train.events` 返回（包括等到超时没有新事件）都要读一次 `train.status`，看到这个合并段仍是 `passed` 而 `blocked_by` 是 `branch_protected`，就立刻交回主会话和 `blocked_detail`，不再继续等事件。主会话收到后告诉 architect 目标分支声明了必需检查保护（严格模式），之后按已知有保护处理；然后用 `train.cancel` 取消，登记 `unboarded`，用同一批准从最新 `next_base` 重建上车，让新合并段重新跑检查。已经知道目标分支声明了必需检查保护的（事先知道 GitHub 声明了 `required_status_checks`，或者读到过 `blocked_by=branch_protected`），architect 判定与本单元无关时不会答复放行，而是答复再重试一次，照它的答复用 `train.retry`；失败只来自 commit status 而重试被拒的，也不放行，取消之后用同一批准重建上车。这一次重试仍然失败的，不再放行也不再重试，用 `train.cancel` 取消，用同一批准重建上车，让新合并段重新跑检查。
+architect 的答复五选一，engineer 照答复执行并回报结果：
+
+- 重试一次：与本单元无关的，用 `train.retry` 重试，等合并段的结果；重试之后仍失败，先不取消，再次把证据发给 architect，登记新的 `answer` 等待记录，由它再决定，不自行再重试或放行。
+- 放行：用 `train.accept`，`reason` 写 issue 号和 architect 的结论；默认没有 GitHub 必需检查时放行之后正常落地，只有目标分支声明了必需检查保护时才照下面检查 `train.status` 的 `blocked_by`。architect 已经知道有必需检查保护的不会答复放行。
+- 等前车或目标分支处理完：不重试也不取消，等前面的合并段或目标分支处理完；前面的合并段被取消的，本单元的合并段跟着作废，照“恢复之后的合并段”里作废的一行重建；前面的合并段重试通过或目标分支恢复接收的，按 architect 的答复再重试一次；目标分支暂停的照上面等 `target_resumed`。
+- 取消后用同一批准重建：用 `train.cancel` 取消，登记 `unboarded` 并写明原因，用同一批准从最新 `next_base` 重建后重新上车，旧合并段分支留到新合并段被接收之后再删，并告诉 architect；不动工作分支，不重新送审，也不重新运行本地测试。
+- 判定与本单元有关：按上表的实质问题一行处理，用 `train.cancel` 下车，登记 `unboarded`，告诉 architect，等它答复后再往下做。原来的合并段分支照“上车”里下车的规则删除，上面有机械修正的，留到修正随返工在工作分支上改掉之后再删。
+
+`train.accept` 只改 train 模块的记录，不改 GitHub 上的检查结果：它把失败段在本地改为 `passed`、记录 `accepted_failure` 和 `reason`，并追加 `segment_passed` 事件（payload 带 `accepted_failure=true` 和 `reason`）。默认没有 GitHub 必需检查时，下一次 tick 正常落地，不出现 `blocked_by=branch_protected`，不需要取消或重建。只有 GitHub 以 422 因分支保护或必需检查拒绝落地（目标分支声明并强制执行必需检查，GitHub `required_status_checks`，严格模式时即必需检查拒绝），或以带保护标记的 403 拒绝时，合并段才仍是 `passed`，`train.status` 里 `blocked_by` 是 `branch_protected` 并带 `blocked_detail`，不产生 `segment_landed`，也不会产生失败或作废事件，保护只能从 `train.status` 看到。所以等待的 subagent 放行之后每次 `train.events` 返回（包括等到超时没有新事件）都要读一次 `train.status`，看到这个合并段仍是 `passed` 而 `blocked_by` 是 `branch_protected`，就立刻交回主会话和 `blocked_detail`，不再继续等事件。主会话收到后告诉 architect 目标分支声明了必需检查保护（严格模式），登记 `answer` 等待记录，不调用 `train.accept` 也不自行取消，之后按已知有保护处理；等 architect 按“合并段失败”的说明答复，照答复用 `train.retry` 重试，或用 `train.cancel` 取消后登记 `unboarded`，用同一批准从最新 `next_base` 重建上车，让新合并段重新跑检查。已经知道目标分支声明了必需检查保护的（事先知道 GitHub 声明了 `required_status_checks`，或者读到过 `blocked_by=branch_protected`），architect 不会答复放行，而是答复重试一次或取消后用同一批准重建，照它的答复用 `train.retry`，或先用 `train.cancel` 取消再重建上车；失败只来自 commit status 而重试被拒的，也不放行，告诉 architect，按它的答复处理。重试之后仍失败的，再次通知 architect，由它再决定。
 
 用 `train.cancel` 下车的，合并段分支照“上车”里下车的规则删除。
 
