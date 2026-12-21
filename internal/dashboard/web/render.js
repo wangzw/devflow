@@ -3414,7 +3414,7 @@ function restoreOpenDetails(open) {
     return;
   }
   for (const details of document.querySelectorAll(`${SECTOR_QUERY} details[data-key]`)) {
-    if (open.has(details.dataset.key)) {
+    if (open.has(details.dataset.key) && !details.open) {
       details.open = true;
     }
   }
@@ -3471,10 +3471,13 @@ function restoreOpenUnitCards(open) {
     if (!open.has(details.dataset.unitKey)) {
       continue;
     }
-    details.hidden = false;
+    if (details.hidden) {
+      details.hidden = false;
+    }
     const card = details.parentElement;
     const toggle = card === null ? null : card.querySelector(".unit-toggle[aria-controls]");
-    if (toggle !== null && toggle.getAttribute("aria-controls") === details.id) {
+    if (toggle !== null && toggle.getAttribute("aria-controls") === details.id &&
+      toggle.getAttribute("aria-expanded") !== "true") {
       toggle.setAttribute("aria-expanded", "true");
     }
   }

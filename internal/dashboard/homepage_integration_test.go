@@ -13,6 +13,7 @@ import (
 
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
+	"github.com/wangzw/devflow/internal/testkit/browser"
 )
 
 func homepageIntegrationExtraUnit(id int, project, status string) map[string]any {
@@ -2864,5 +2865,397 @@ func TestHomepageIntegrationRefreshControls(t *testing.T) {
 		sticky.StatusLeft < 0 || sticky.StatusRight > sticky.InnerWidth ||
 		sticky.ToggleBottom > sticky.InnerHeight || sticky.NowBottom > sticky.InnerHeight {
 		t.Errorf("status or refresh controls hidden while scrolled = %+v", sticky)
+	}
+}
+
+type homepageIntegrationRefreshState struct {
+	Focus         string         `json:"focus"`
+	Selection     string         `json:"selection"`
+	BoardScroll   float64        `json:"boardScroll"`
+	ScrollY       float64        `json:"scrollY"`
+	OpenTask      bool           `json:"openTask"`
+	OpenDecision  bool           `json:"openDecision"`
+	OpenTrends    bool           `json:"openTrends"`
+	OpenChart     bool           `json:"openChart"`
+	OpenCollapse  bool           `json:"openCollapse"`
+	OpenCard      bool           `json:"openCard"`
+	SegmentTitle  string         `json:"segmentTitle"`
+	Breakdown     string         `json:"breakdown"`
+	Mutations     map[string]int `json:"mutations"`
+	MainMutations int            `json:"mainMutations"`
+}
+
+func installHomepageIntegrationObservers(t *testing.T, ctx context.Context) {
+	t.Helper()
+	if !evalValue[bool](t, ctx, `(() => {
+		for (const observer of window.__integrationObservers || []) observer.disconnect();
+		window.__integrationObservers = [];
+		window.__integrationMutations = {};
+		window.__integrationMainMutations = 0;
+		for (const section of document.querySelectorAll("main > section")) {
+			const body = section.querySelector("[data-section-body]");
+			if (!body) continue;
+			window.__integrationMutations[section.id] = 0;
+			const observer = new MutationObserver((records) => {
+				window.__integrationMutations[section.id] += records.length;
+			});
+			observer.observe(body, { subtree: true, childList: true, attributes: true, characterData: true });
+			window.__integrationObservers.push(observer);
+		}
+		const main = document.querySelector("main");
+		if (main) {
+			const observer = new MutationObserver((records) => {
+				window.__integrationMainMutations += records.length;
+			});
+			observer.observe(main, { subtree: true, childList: true, attributes: true, characterData: true });
+			window.__integrationObservers.push(observer);
+		}
+		return Boolean(main);
+	})()`) {
+		t.Fatal("failed to install integration mutation observers")
+	}
+}
+
+func resetHomepageIntegrationMutations(t *testing.T, ctx context.Context) {
+	t.Helper()
+	if !evalValue[bool](t, ctx, `(() => {
+		for (const key of Object.keys(window.__integrationMutations || {})) window.__integrationMutations[key] = 0;
+		window.__integrationMainMutations = 0;
+		return true;
+	})()`) {
+		t.Fatal("failed to reset integration mutation counts")
+	}
+}
+
+func waitHomepageIntegrationCondition(t *testing.T, ctx context.Context, expr string) {
+	t.Helper()
+	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	err := browser.WaitFor(waitCtx, func(ctx context.Context) (bool, error) {
+		return chromedp.Run(ctx, chromedp.Evaluate[bool](expr))
+	})
+	if err != nil {
+		t.Fatalf("failed waiting for page condition: %v", err)
+	}
+}
+
+// TestHomepageIntegrationRefreshPreservesInteractiveState checks that 5-second
+// refreshes keep focus, selection, inner and window scroll, open details,
+// #486 section and card state and tooltips for every interactive control kind
+// while changed data updates only its own section.
+func TestHomepageIntegrationRefreshPreservesInteractiveState(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	ctx, _ := openAppPage(t, api, "/")
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(700, 800)); err != nil {
+		t.Fatalf("set viewport: %v", err)
+	}
+	doc := sampleDocument(t, "walkthrough")
+	doc["projects"] = []any{"example/app", "example/web"}
+	active := doc["active"].(map[string]any)
+	units := append([]any{}, active["units"].([]any)...)
+	for id := 30; id <= 34; id++ {
+		units = append(units, homepageIntegrationExtraUnit(id, "example/app", "In progress"))
+	}
+	units = append(units, homepageIntegrationExtraUnit(41, "example/app", "Mystery"))
+	active["units"] = units
+	first := waitAppRequest(t, api)
+	assertDashboardRequest(t, first, "")
+	replyApp(t, first, http.StatusOK, "application/json", marshalDocument(t, doc))
+	waitAppState(t, ctx, "ok")
+	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
+		expandSection(t, ctx, id)
+	}
+	expandUnitColumn(t, ctx, "ready-to-land")
+	setup := evalValue[struct {
+		BoardScroll float64 `json:"boardScroll"`
+		ScrollY     float64 `json:"scrollY"`
+		Selection   string  `json:"selection"`
+		Segment     string  `json:"segment"`
+		Breakdown   string  `json:"breakdown"`
+	}](t, ctx, `(() => {
+		for (const key of [
+			"task:example/app:9",
+			"decision:example/app:10",
+			"stats-trends:example/app",
+			"chart:example/app:tokens",
+			"units-collapse:in-progress",
+		]) {
+			const details = document.querySelector('main details[data-key="' + key + '"]');
+			if (details) details.open = true;
+		}
+		const toggle18 = document.querySelector('#units .unit-card[data-id="18"] .unit-toggle');
+		if (toggle18) toggle18.click();
+		const board = document.querySelector('#units .units-board');
+		board.scrollLeft = 140;
+		window.scrollTo(0, 260);
+		const title = document.querySelector('#units .unit-card[data-id="18"] .title');
+		let selection = "";
+		if (title && title.firstChild) {
+			const range = document.createRange();
+			range.setStart(title.firstChild, 0);
+			range.setEnd(title.firstChild, Math.min(5, title.firstChild.textContent.length));
+			const current = window.getSelection();
+			current.removeAllRanges();
+			current.addRange(range);
+			selection = current.toString();
+		}
+		const segment = document.querySelector('#tasks details[data-key="task:example/app:9"] .progress-segment');
+		const breakdown = document.querySelector('#tasks details[data-key="task:example/app:9"] .progress-breakdown');
+		return {
+			boardScroll: board.scrollLeft,
+			scrollY: window.scrollY,
+			selection,
+			segment: segment ? (segment.getAttribute("title") || "") : "",
+			breakdown: breakdown ? (breakdown.textContent || "") : "",
+		};
+	})()`)
+	if setup.BoardScroll <= 0 || setup.ScrollY <= 0 || setup.Selection == "" ||
+		setup.Segment == "" || setup.Breakdown == "" {
+		t.Fatalf("integration refresh setup = %+v", setup)
+	}
+	setUnitTitle := func(doc map[string]any, id int, title string) {
+		for _, raw := range doc["active"].(map[string]any)["units"].([]any) {
+			entry := raw.(map[string]any)
+			item := entry["item"].(map[string]any)
+			if fmt.Sprint(item["id"]) == fmt.Sprint(id) {
+				item["title"] = title
+			}
+		}
+	}
+	captureState := func() homepageIntegrationRefreshState {
+		t.Helper()
+		return evalValue[homepageIntegrationRefreshState](t, ctx, `(async () => {
+			await new Promise((resolve) => requestAnimationFrame(() => resolve(true)));
+			const toggle18 = document.querySelector('#units .unit-card[data-id="18"] .unit-toggle');
+			const details18 = toggle18 ? document.getElementById(toggle18.getAttribute("aria-controls") || "") : null;
+			const segment = document.querySelector('#tasks details[data-key="task:example/app:9"] .progress-segment');
+			const breakdown = document.querySelector('#tasks details[data-key="task:example/app:9"] .progress-breakdown');
+			return {
+				focus: document.activeElement && document.activeElement.dataset
+					? (document.activeElement.dataset.focusKey || "") : "",
+				selection: window.getSelection().toString(),
+				boardScroll: (document.querySelector("#units .units-board") || {}).scrollLeft || 0,
+				scrollY: window.scrollY,
+				openTask: Boolean(document.querySelector('#tasks details[data-key="task:example/app:9"]')?.open),
+				openDecision: Boolean(document.querySelector('#decisions details[data-key="decision:example/app:10"]')?.open),
+				openTrends: Boolean(document.querySelector('#stats details[data-key="stats-trends:example/app"]')?.open),
+				openChart: Boolean(document.querySelector('#stats details[data-key="chart:example/app:tokens"]')?.open),
+				openCollapse: Boolean(document.querySelector('#units details[data-key="units-collapse:in-progress"]')?.open),
+				openCard: Boolean(toggle18 && toggle18.getAttribute("aria-expanded") === "true" &&
+					details18 && !details18.hidden),
+				segmentTitle: segment ? (segment.getAttribute("title") || "") : "",
+				breakdown: breakdown ? (breakdown.textContent || "") : "",
+				mutations: Object.assign({}, window.__integrationMutations || {}),
+				mainMutations: window.__integrationMainMutations || 0,
+			};
+		})()`)
+	}
+	focusSelector := func(selector string) string {
+		t.Helper()
+		key := evalValue[string](t, ctx, fmt.Sprintf(`(() => {
+			const node = document.querySelector(%s);
+			if (!node) return "";
+			node.focus({ preventScroll: true });
+			if (document.activeElement !== node) return "";
+			return node.dataset.focusKey || "";
+		})()`, jsLiteral(selector)))
+		if key == "" {
+			t.Fatalf("could not focus %s", selector)
+		}
+		return key
+	}
+
+	steps := []struct {
+		name     string
+		selector string
+		sections []string
+		waitExpr string
+		mutate   func(map[string]any)
+	}{
+		{
+			name:     "chart details summary",
+			selector: `#stats details[data-key="chart:example/app:tokens"] > summary`,
+			sections: []string{"stats"},
+			waitExpr: `document.querySelector('#stats .stats-tokens .stat-value')?.textContent === "17000"`,
+			mutate: func(doc map[string]any) {
+				tokens := doc["stats"].([]any)[0].(map[string]any)["tokens"].(map[string]any)
+				tokens["sum"] = 17000
+				trend := tokens["trend"].([]any)
+				trend[len(trend)-1].(map[string]any)["sum"] = 7000
+			},
+		},
+		{
+			name:     "task summary",
+			selector: `#tasks details[data-key="task:example/app:9"] > summary`,
+			sections: []string{"tasks"},
+			waitExpr: `(document.querySelector('#tasks details[data-key="task:example/app:9"] .title')?.textContent || "").includes("Refreshed task title")`,
+			mutate: func(doc map[string]any) {
+				tasks := doc["active"].(map[string]any)["tasks"].([]any)
+				tasks[0].(map[string]any)["item"].(map[string]any)["title"] = "Refreshed task title"
+			},
+		},
+		{
+			name:     "decision summary",
+			selector: `#decisions details[data-key="decision:example/app:10"] > summary`,
+			sections: []string{"decisions"},
+			waitExpr: `(document.querySelector('#decisions details[data-key="decision:example/app:10"] .decision-question')?.textContent || "").includes("Refreshed decision question?")`,
+			mutate: func(doc map[string]any) {
+				for _, raw := range doc["decisions"].([]any) {
+					entry := raw.(map[string]any)
+					if entry["id"] == float64(10) {
+						entry["question"] = "Refreshed decision question?"
+					}
+				}
+			},
+		},
+		{
+			name:     "units collapse summary",
+			selector: `#units details[data-key="units-collapse:in-progress"] > summary`,
+			sections: []string{"tasks", "units"},
+			waitExpr: `document.querySelector('#units .unit-card[data-id="30"] .title')?.textContent === "Refreshed unit 30"`,
+			mutate: func(doc map[string]any) {
+				setUnitTitle(doc, 30, "Refreshed unit 30")
+			},
+		},
+		{
+			name:     "unit card toggle",
+			selector: `#units .unit-card[data-id="18"] .unit-toggle`,
+			sections: []string{"tasks", "units"},
+			waitExpr: `document.querySelector('#units .unit-card[data-id="31"] .title')?.textContent === "Refreshed unit 31"`,
+			mutate: func(doc map[string]any) {
+				setUnitTitle(doc, 31, "Refreshed unit 31")
+			},
+		},
+		{
+			name:     "project link",
+			selector: `nav#projects a[href="/?project=example%2Fapp"]`,
+			sections: nil,
+			waitExpr: `document.querySelectorAll("nav#projects a").length === 4 && Array.from(document.querySelectorAll("nav#projects a")).some((a) => (a.textContent || "").trim() === "example/extra")`,
+			mutate: func(doc map[string]any) {
+				doc["projects"] = append(doc["projects"].([]any), "example/extra")
+			},
+		},
+		{
+			name:     "section toggle",
+			selector: `#needs > h2 > .section-toggle`,
+			sections: []string{"needs"},
+			waitExpr: `(document.querySelector('#needs .waiting-item[data-id="1"]')?.textContent || "").includes("Refreshed waiting question")`,
+			mutate: func(doc map[string]any) {
+				doc["waiting"].([]any)[0].(map[string]any)["question"] = "Refreshed waiting question"
+			},
+		},
+		{
+			name:     "unit issue link",
+			selector: `#units .unit-card[data-id="12"] .issue-link`,
+			sections: []string{"tasks", "units"},
+			waitExpr: `document.querySelector('#units .unit-card[data-id="32"] .title')?.textContent === "Refreshed unit 32"`,
+			mutate: func(doc map[string]any) {
+				setUnitTitle(doc, 32, "Refreshed unit 32")
+			},
+		},
+	}
+	installHomepageIntegrationObservers(t, ctx)
+	for _, step := range steps {
+		t.Run(step.name, func(t *testing.T) {
+			wantKey := focusSelector(step.selector)
+			resetHomepageIntegrationMutations(t, ctx)
+			advanceApp(t, ctx, 5*time.Second)
+			req := waitAppRequest(t, api)
+			assertDashboardRequest(t, req, "")
+			step.mutate(doc)
+			replyApp(t, req, http.StatusOK, "application/json", marshalDocument(t, doc))
+			waitHomepageIntegrationCondition(t, ctx, step.waitExpr)
+			waitAppState(t, ctx, "ok")
+			state := captureState()
+			if state.Focus != wantKey {
+				t.Errorf("focus after refresh = %q, want %q", state.Focus, wantKey)
+			}
+			if state.Selection != setup.Selection {
+				t.Errorf("selection after refresh = %q, want %q", state.Selection, setup.Selection)
+			}
+			if state.BoardScroll != setup.BoardScroll || state.ScrollY != setup.ScrollY {
+				t.Errorf("scroll after refresh = %v/%v, want %v/%v",
+					state.BoardScroll, state.ScrollY, setup.BoardScroll, setup.ScrollY)
+			}
+			if !state.OpenTask || !state.OpenDecision || !state.OpenTrends || !state.OpenChart ||
+				!state.OpenCollapse || !state.OpenCard {
+				t.Errorf("open state after refresh = %+v, want all sessions/details open", state)
+			}
+			if state.SegmentTitle != setup.Segment || state.Breakdown != setup.Breakdown {
+				t.Errorf("progress tooltip/breakdown after refresh = %q/%q, want %q/%q",
+					state.SegmentTitle, state.Breakdown, setup.Segment, setup.Breakdown)
+			}
+			expected := map[string]bool{}
+			for _, id := range step.sections {
+				expected[id] = true
+				if state.Mutations[id] == 0 {
+					t.Errorf("refresh did not mutate changed section %s: %v", id, state.Mutations)
+				}
+			}
+			if len(step.sections) == 0 {
+				if state.MainMutations != 0 {
+					t.Errorf("project nav refresh mutated main %d times, want 0", state.MainMutations)
+				}
+			} else if state.MainMutations == 0 {
+				t.Error("refresh recorded no mutations in main")
+			}
+			for id, count := range state.Mutations {
+				if !expected[id] && count != 0 {
+					t.Errorf("refresh mutated unchanged section %s %d times, want 0", id, count)
+				}
+			}
+		})
+	}
+}
+
+// TestHomepageIntegrationChangedMarkerFallback checks that the
+// changed-since-last-viewed marker still works with unavailable localStorage,
+// without console errors or extra requests.
+func TestHomepageIntegrationChangedMarkerFallback(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	base := servePage(t, api)
+	ctx, _ := openAppPageAtWithSetup(t, base, "/", nil, installPersistentConsoleErrorCapture(), disableAppLocalStorage())
+	first := waitAppRequest(t, api)
+	assertDashboardRequest(t, first, "")
+	replySample(t, first, "walkthrough")
+	waitAppState(t, ctx, "ok")
+	if got := readAppRefreshControls(t, ctx); !got.MarkerHidden {
+		t.Errorf("changed marker on first load with unavailable storage = %+v", got)
+	}
+
+	advanceApp(t, ctx, 5*time.Second)
+	second := waitAppRequest(t, api)
+	assertDashboardRequest(t, second, "")
+	doc := sampleDocument(t, "walkthrough")
+	doc["now"] = "2026-12-17T10:05:00+08:00"
+	doc["waiting"].([]any)[0].(map[string]any)["question"] = "Fallback integration question"
+	replyApp(t, second, http.StatusOK, "application/json", marshalDocument(t, doc))
+	waitHomepageIntegrationCondition(t, ctx, `(() => {
+		const marker = document.getElementById("changed-marker");
+		return Boolean(marker && !marker.hidden);
+	})()`)
+	waitAppState(t, ctx, "ok")
+	fetchBefore := appFetch(t, ctx).Count
+	appToggleSelector(t, ctx, "#mark-viewed")
+	if got := readAppRefreshControls(t, ctx); !got.MarkerHidden {
+		t.Errorf("changed marker after Mark as viewed with unavailable storage = %+v", got)
+	}
+	assertNoAppRequest(t, ctx, fetchBefore)
+
+	advanceApp(t, ctx, 5*time.Second)
+	third := waitAppRequest(t, api)
+	assertDashboardRequest(t, third, "")
+	doc["now"] = "2026-12-17T10:10:00+08:00"
+	doc["waiting"].([]any)[0].(map[string]any)["question"] = "Fallback integration question two"
+	replyApp(t, third, http.StatusOK, "application/json", marshalDocument(t, doc))
+	waitHomepageIntegrationCondition(t, ctx, `(() => {
+		const marker = document.getElementById("changed-marker");
+		return Boolean(marker && !marker.hidden);
+	})()`)
+	waitAppState(t, ctx, "ok")
+	if errors := appConsoleErrors(t, ctx); len(errors) != 0 {
+		t.Errorf("unavailable storage logged console errors: %v", errors)
 	}
 }

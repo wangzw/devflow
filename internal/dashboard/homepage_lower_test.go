@@ -568,7 +568,7 @@ func TestHomepageDecisionsOpenPersistenceAndFiltering(t *testing.T) {
 	renderValue(t, ctx, data, "example/app")
 	after := evalValue[struct {
 		Open        bool   `json:"open"`
-		Replaced    bool   `json:"replaced"`
+		Reused      bool   `json:"reused"`
 		ActiveFocus string `json:"activeFocus"`
 		Question    string `json:"question"`
 	}](t, ctx, `(() => {
@@ -576,7 +576,7 @@ func TestHomepageDecisionsOpenPersistenceAndFiltering(t *testing.T) {
 		const question = details ? details.querySelector(".decision-question") : null;
 		return {
 			open: Boolean(details && details.open),
-			replaced: details !== window.__decisionDetails,
+			reused: details === window.__decisionDetails,
 			activeFocus: document.activeElement && document.activeElement.dataset
 				? (document.activeElement.dataset.focusKey || "")
 				: "",
@@ -586,8 +586,8 @@ func TestHomepageDecisionsOpenPersistenceAndFiltering(t *testing.T) {
 	if after.Question != "Changed decision question?" {
 		t.Errorf("decision question after refresh = %q", after.Question)
 	}
-	if !after.Replaced {
-		t.Error("decision details was not rebuilt after content changed")
+	if !after.Reused {
+		t.Error("decision details was replaced instead of patched in place after content changed")
 	}
 	if !after.Open {
 		t.Error("decision details closed after refresh")
@@ -1402,6 +1402,12 @@ func TestHomepageTrendsCollapsedChartsAndDetails(t *testing.T) {
 		}) {
 		t.Errorf("phase compare chart = %+v", compare)
 	}
+	if charts[0].DetailAria != "Date and value for each point: Time for Unit (In progress → Submitted)" {
+		t.Errorf("first chart detail aria-label = %q", charts[0].DetailAria)
+	}
+	if charts[7].DetailAria != "Date and value for each point: Token usage" {
+		t.Errorf("token chart detail aria-label = %q", charts[7].DetailAria)
+	}
 
 	chartDetailsKey := "chart:example/app:phase:unit:started..submitted"
 	opened := evalValue[struct {
@@ -1603,8 +1609,8 @@ func TestHomepageTrendsOpenRefreshPersistence(t *testing.T) {
 	if !slices.Equal(after.LastTableRow, []string{"2026-12-17", "7,000", "5,000", "2,000", "3,000", "0"}) {
 		t.Errorf("refreshed token table last row = %v", after.LastTableRow)
 	}
-	if !after.MethodReplaced || !after.ChartReplaced || !after.CiReplaced {
-		t.Errorf("statistics details not rebuilt after content changed: method=%v token=%v ci=%v",
+	if after.MethodReplaced || after.ChartReplaced || after.CiReplaced {
+		t.Errorf("statistics details were replaced instead of patched in place: method=%v token=%v ci=%v",
 			after.MethodReplaced, after.ChartReplaced, after.CiReplaced)
 	}
 	if !after.MethodOpen || !after.ChartOpen || !after.CiOpen {

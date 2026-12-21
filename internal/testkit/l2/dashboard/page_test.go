@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/chromedp"
+
 	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/browser"
@@ -415,6 +417,108 @@ func TestPageSectionOrder(t *testing.T) {
 	if n := pageEval[int](t, ctx, `document.querySelectorAll("#needs article.anomaly").length`); n != 0 {
 		t.Errorf("page: Needs you shows %d anomaly cards, want 0", n)
 	}
+
+	structure := pageEval[struct {
+		SkipFirst     bool   `json:"skipFirst"`
+		SkipHref      string `json:"skipHref"`
+		SkipKey       string `json:"skipKey"`
+		SkipText      string `json:"skipText"`
+		MainID        string `json:"mainId"`
+		MainTabIndex  string `json:"mainTabIndex"`
+		ReplayCount   int    `json:"replayCount"`
+		TopSame       bool   `json:"topSame"`
+		TopKey        string `json:"topKey"`
+		NavReplay     int    `json:"navReplay"`
+		FocusKeysOK   bool   `json:"focusKeysOK"`
+		ToggleText    string `json:"toggleText"`
+		ToggleKey     string `json:"toggleKey"`
+		NowText       string `json:"nowText"`
+		NowKey        string `json:"nowKey"`
+		MarkerHidden  bool   `json:"markerHidden"`
+		MarkerRole    string `json:"markerRole"`
+		MarkerLive    string `json:"markerLive"`
+		MarkText      string `json:"markText"`
+		MarkKey       string `json:"markKey"`
+		ProgressCount int    `json:"progressCount"`
+		ProgressOK    bool   `json:"progressOK"`
+	}](t, ctx, `(() => {
+		const skip = document.body.firstElementChild;
+		const main = document.getElementById("content");
+		const replay = document.getElementById("replay-link");
+		const replayNamed = Array.from(document.querySelectorAll("a")).filter((a) => a.textContent.trim() === "Replay");
+		const keys = Array.from(document.querySelectorAll("[data-focus-key]")).map((node) => node.dataset.focusKey || "");
+		const bars = Array.from(document.querySelectorAll("main .progress-bar")).map((bar) => {
+			const summary = bar.closest("summary");
+			const breakdown = summary ? summary.querySelector(".progress-breakdown") : null;
+			const aria = bar.getAttribute("aria-label") || "";
+			const want = aria === "No units" ? "No units" : aria.replace(/^Unit progress: /, "");
+			return {
+				aria,
+				match: Boolean(breakdown && breakdown.textContent === want && want !== ""),
+				role: bar.getAttribute("role") || "",
+				title: bar.getAttribute("title") || "",
+			};
+		});
+		const toggle = document.getElementById("refresh-toggle");
+		const now = document.getElementById("refresh-now");
+		const marker = document.getElementById("changed-marker");
+		const mark = document.getElementById("mark-viewed");
+		return {
+			skipFirst: Boolean(skip && skip.matches("a.skip-link")),
+			skipHref: skip ? (skip.getAttribute("href") || "") : "",
+			skipKey: skip ? (skip.dataset.focusKey || "") : "",
+			skipText: skip ? (skip.textContent || "").trim() : "",
+			mainId: main ? (main.id || "") : "",
+			mainTabIndex: main ? (main.getAttribute("tabindex") || "") : "",
+			replayCount: replayNamed.length,
+			topSame: replayNamed.length === 1 && replayNamed[0] === replay && Boolean(replay),
+			topKey: replay ? (replay.dataset.focusKey || "") : "",
+			navReplay: document.querySelectorAll("nav#projects a.replay-link[data-project]").length,
+			focusKeysOK: keys.length > 0 && new Set(keys).size === keys.length && keys.every((key) => key !== ""),
+			toggleText: toggle ? (toggle.textContent || "").trim() : "",
+			toggleKey: toggle ? (toggle.dataset.focusKey || "") : "",
+			nowText: now ? (now.textContent || "").trim() : "",
+			nowKey: now ? (now.dataset.focusKey || "") : "",
+			markerHidden: Boolean(marker && marker.hidden),
+			markerRole: marker ? (marker.getAttribute("role") || "") : "",
+			markerLive: marker ? (marker.getAttribute("aria-live") || "") : "",
+			markText: mark ? (mark.textContent || "").trim() : "",
+			markKey: mark ? (mark.dataset.focusKey || "") : "",
+			progressCount: bars.length,
+			progressOK: bars.length > 0 && bars.every((bar) =>
+				bar.match && bar.role === "img" && bar.title === bar.aria && bar.aria !== ""),
+		};
+	})()`)
+	if !structure.SkipFirst || structure.SkipHref != "#content" || structure.SkipKey != "skip-link" ||
+		structure.SkipText != "Skip to content" || structure.MainID != "content" || structure.MainTabIndex != "-1" {
+		t.Errorf("page: skip link/main = %+v", structure)
+	}
+	if structure.ReplayCount != 1 || !structure.TopSame || structure.TopKey != "replay-link" || structure.NavReplay != 0 {
+		t.Errorf("page: replay links = %+v, want only the header replay link", structure)
+	}
+	if !structure.FocusKeysOK {
+		t.Error("page: data-focus-key values are empty or duplicated")
+	}
+	if structure.ToggleText != "Pause refresh" || structure.ToggleKey != "refresh-toggle" ||
+		structure.NowText != "Refresh now" || structure.NowKey != "refresh-now" ||
+		!structure.MarkerHidden || structure.MarkerRole != "status" || structure.MarkerLive != "polite" ||
+		structure.MarkText != "Mark as viewed" || structure.MarkKey != "mark-viewed" {
+		t.Errorf("page: refresh controls = %+v", structure)
+	}
+	if structure.ProgressCount == 0 || !structure.ProgressOK {
+		t.Errorf("page: progress bars = %d ok=%v, want bars with matching breakdowns", structure.ProgressCount, structure.ProgressOK)
+	}
+	if _, err := chromedp.Run(ctx, chromedp.KeyEvent("\t")); err != nil {
+		t.Fatalf("page: pressing Tab: %v", err)
+	}
+	if key := pageEval[string](t, ctx, `document.activeElement && document.activeElement.dataset ? (document.activeElement.dataset.focusKey || "") : ""`); key != "skip-link" {
+		t.Errorf("page: first Tab stop = %q, want skip-link", key)
+	}
+	if _, err := chromedp.Run(ctx, chromedp.KeyEvent("\r")); err != nil {
+		t.Fatalf("page: pressing Enter on skip link: %v", err)
+	}
+	pageWait(t, ctx, 10*time.Second, "skip link moves focus to main",
+		`window.location.hash === "#content" && document.activeElement === document.getElementById("content")`)
 
 	reviewCardSelector := fmt.Sprintf(`#units .column-in-review article.unit-card[data-id="%d"]`, unit)
 	doneCardSelector := fmt.Sprintf(`#units .column-done article.unit-card[data-id="%d"]`, finished)
@@ -1071,6 +1175,15 @@ func TestPageSectionOrder(t *testing.T) {
 		pageJS(otherArticle+" .stat-chart > details.trend-details[open]"))); got != 0 {
 		t.Errorf("page: other project open data tables = %d, want 0", got)
 	}
+	if !pageEval[bool](t, ctx, `Array.from(document.querySelectorAll("main .progress-bar")).every((bar) => {
+		const summary = bar.closest("summary");
+		const breakdown = summary ? summary.querySelector(".progress-breakdown") : null;
+		const aria = bar.getAttribute("aria-label") || "";
+		const want = aria === "No units" ? "No units" : aria.replace(/^Unit progress: /, "");
+		return Boolean(breakdown && breakdown.getClientRects().length > 0 && breakdown.textContent === want && want !== "");
+	})`) {
+		t.Error("page: visible progress bars are missing matching text breakdowns")
+	}
 }
 
 // TestPageBoardedUnit checks REQ-dashboard-017: a boarded unit shows its
@@ -1246,6 +1359,29 @@ func TestPageReadOnlyClicks(t *testing.T) {
 	pageWaitStatus(t, ctx, 10*time.Second, "unknown-project")
 	pageClickSelector(t, ctx, `#status a[href="/"]`)
 	pageWaitAfterClick(t, ctx, 10*time.Second, "ok")
+
+	pageNavigate(t, ctx, base+"/")
+	pageWaitStatus(t, ctx, 10*time.Second, "ok")
+	if got := strings.TrimSpace(pageText(t, ctx, "#refresh-toggle")); got != "Pause refresh" {
+		t.Errorf("page: refresh toggle after reload = %q, want Pause refresh", got)
+	}
+	beforeAutoRefresh := len(requests.snapshot())
+	if err := browser.Advance(ctx, 5*time.Second); err != nil {
+		t.Fatalf("page: advancing timers after reload: %v", err)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := browser.WaitFor(waitCtx, func(context.Context) (bool, error) {
+		for _, entry := range requests.snapshot()[beforeAutoRefresh:] {
+			parsed, err := url.Parse(entry.URL)
+			if err == nil && entry.Method == http.MethodGet && parsed.Path == "/api/v1/dashboard" {
+				return true, nil
+			}
+		}
+		return false, nil
+	}); err != nil {
+		t.Fatalf("page: automatic refresh did not resume after reload: %v", err)
+	}
 
 	entries := requests.snapshot()
 	if len(entries) == 0 {
