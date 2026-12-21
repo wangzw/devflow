@@ -1,6 +1,6 @@
 # dashboard 模块
 
-`dashboard` 给用户看三件事：有什么在等人处理，工作进展到哪里，大概还要多久。它是最上层的业务模块，从 [ledger](design-ledger.md)、[reconcile](design-reconcile.md)、[telemetry](design-telemetry.md)、[session](design-session.md) 和 [external](design-external.md) 读取数据，拼成一份 JSON，再由一个静态网页显示。首页从上到下是 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics 七个区块；Needs you、Agent anomalies、Tasks 和 Decisions 默认收起并显示条数，Units 的卡片默认显示带时长和 blocked、等待数量的摘要，展开显示任务标记和明细（REQ-dashboard-040）。Units 看板按优先级默认展开 Queued 和 In progress、收起低优先级列，看板前汇总 Top blockers（REQ-dashboard-043）。它没有自己的表，也没有任何修改的接口。心智模型是：近 30 天统计按查询范围、最大变化序号、本机日期、窗口边界、窗口起点本机日期、按结束时刻选取条目的统计周期起止时刻、各项目 target-ci 指标中位数、次数指纹和各项目自报内容的指纹缓存，最近完成按查询范围、最大变化序号、本机日期和窗口边界缓存，未结束条目和挡住它们的依赖按查询范围、最大变化序号、本机日期和窗口边界缓存，平时用时按项目、条目种类、离开的状态和最大变化序号缓存，其余内容每次刷新都重新拍一张全景照片。
+`dashboard` 给用户看三件事：有什么在等人处理，工作进展到哪里，大概还要多久。它是最上层的业务模块，从 [ledger](design-ledger.md)、[reconcile](design-reconcile.md)、[telemetry](design-telemetry.md)、[session](design-session.md) 和 [external](design-external.md) 读取数据，拼成一份 JSON，再由一个静态网页显示。首页从上到下是 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics 七个区块；Needs you、Agent anomalies、Tasks 和 Decisions 默认收起并显示条数，Units 的卡片默认显示带时长和 blocked、等待数量的摘要，展开显示任务标记和明细（REQ-dashboard-040）。Units 看板按优先级默认展开 Queued 和 In progress、收起低优先级列，看板前汇总 Top blockers（REQ-dashboard-043）。它没有自己的表，也没有任何修改的接口。心智模型是：本机最近 30 个日历日的统计按查询范围、最大变化序号、本机日期、窗口边界、窗口起点本机日期、按结束时刻选取条目的统计周期起止时刻、各项目 target-ci 指标中位数、次数指纹和各项目自报内容的指纹缓存，有效期为下一个本机午夜、周期结束时刻和最早离开窗口的 CI 记录时刻中的最早者；最近完成按查询范围、最大变化序号、本机日期和窗口边界缓存，未结束条目和挡住它们的依赖按查询范围、最大变化序号、本机日期和窗口边界缓存，平时用时按项目、条目种类、离开的状态和最大变化序号缓存，其余内容每次刷新都重新拍一张全景照片。
 
 另有一个[回放](../../glossary.md)页面，按时间播放一个项目一段时间里的经过。它的数据取自同样几个模块，外加 `telemetry` 按时间段的活动和明细、`reconcile` 的异常历史和停机时段；单元的阶段和会话没有活动时的说明由本模块算出，起因只显示账上登记的，播放在浏览器里进行。
 
@@ -8,7 +8,7 @@
 
 - 提供一个网页，在一页里显示全部项目，也可以只看一个。首页按 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics 七个区块排列，Needs you 排在最前面，Agent anomalies 紧跟其后；Needs you、Agent anomalies、Tasks 和 Decisions 默认收起，标题显示条数，Units 卡片默认显示带时长和 blocked、等待数量的摘要，展开显示任务标记和明细（REQ-dashboard-040）；Units 看板默认展开 Queued 和 In progress、收起低优先级列，并汇总 Top blockers（REQ-dashboard-043）。
 - 提供网页用的数据接口，在一个只读事务里读出全部区块的内容和页面用的结构化字段。
-- 计算近 30 天统计的数值和走势。
+- 计算本机最近 30 个日历日统计的数值、完成数量和走势。
 - 提供回放页面、它的数据接口和遥测明细接口，为回放算出单元的阶段和会话没有活动时的说明（REQ-replay-001 至 REQ-replay-021）。
 - 把网页文件（包括 `favicon.ico`）嵌入二进制，交给 `host` 装配。
 
@@ -31,7 +31,7 @@
 
 页头保留读取状态 `#status`、状态时间 `#status-time`、项目导航 `#projects` 和进入回放的链接 `#replay-link`。项目导航列出全部已登记项目，页面顶部和每个项目都有带项目的回放入口（REQ-replay-020）。
 
-主内容从上到下是七个区块，依次是 `#needs`（Needs you）、`#anomalies`（Agent anomalies）、`#tasks`（Tasks）、`#units`（Units）、`#sessions`（Sessions）、`#decisions`（Decisions）和 `#stats`（Statistics）；每个区块有一个 `h2`，由 `aria-labelledby` 引用，正文放在 `[data-section-body]` 里。`#needs`、`#anomalies`、`#tasks`、`#decisions` 的 `h2` 里放一个 `button.section-toggle`，写明 `aria-expanded` 和 `aria-controls`，指向带 `id`（`needs-body`、`anomalies-body`、`tasks-body`、`decisions-body`）和 `hidden` 的正文；标题旁的 `[data-section-count]` 在每次成功渲染后写 `(N)`，首次成功渲染前为空；`#units`、`#sessions`、`#stats` 保持直接 `h2`。四个区块默认收起，点击标题或按钮以及键盘 Enter、Space 展开或收起，只影响本区块；刷新替换正文内容时不改变 `hidden` 和 `aria-expanded`（REQ-dashboard-040）。
+主内容从上到下是七个区块，依次是 `#needs`（Needs you）、`#anomalies`（Agent anomalies）、`#tasks`（Tasks）、`#units`（Units）、`#sessions`（Sessions）、`#decisions`（Decisions）和 `#stats`（Statistics）；每个区块有一个 `h2`，由 `aria-labelledby` 引用，正文放在 `[data-section-body]` 里。`#needs`、`#anomalies`、`#tasks`、`#decisions` 的 `h2` 里放一个 `button.section-toggle`，写明 `aria-expanded` 和 `aria-controls`，指向带 `id`（`needs-body`、`anomalies-body`、`tasks-body`、`decisions-body`）和 `hidden` 的正文；标题旁的 `[data-section-count]` 在每次成功渲染后写 `(N)`，首次成功渲染前为空；`#units`、`#sessions`、`#stats` 保持直接 `h2`；`#stats` 保持展开，不添加 `.section-toggle`、`hidden` 或计数，内部按项目渲染的口径说明、关键数字和图表见下面“统计”一节（REQ-dashboard-041）。四个区块默认收起，点击标题或按钮以及键盘 Enter、Space 展开或收起，只影响本区块；刷新替换正文内容时不改变 `hidden` 和 `aria-expanded`（REQ-dashboard-040）。
 
 没有内容的区块显示空状态，Needs you 没有待定事项时只显示一行“Nothing is waiting for you.”，Agent anomalies 没有异常时显示说明“These anomalies are handled by agent sessions, not by you.”和一行“No anomalies.”，Tasks 显示“No open task.”，其余区块显示“None”（REQ-dashboard-005、REQ-dashboard-006、REQ-dashboard-012）；空状态在区块展开后可见，标题计数为 `(0)`（REQ-dashboard-040）。
 
@@ -56,7 +56,7 @@ Tasks 的任务行和“Units without a task”行在对应单元列表里有被
 | `waiting[]` | 等人处理的待定事项，显示在 Needs you |
 | `active` | 正在进行，`{tasks[], units[]}` |
 | `anomalies[]` | 当前的异常，显示在 Agent anomalies |
-| `stats[]` | 统计，每个项目一项 |
+| `stats[]` | 统计，每个项目一项，末尾追加 `outcomes` |
 | `finished[]` | 最近完成 |
 | `decisions[]` | 最近决策 |
 | `sessions[]` | 会话 |
@@ -72,17 +72,18 @@ Tasks 的任务行和“Units without a task”行在对应单元列表里有被
 | `active.tasks[].all_units` | 任务的全部单元，每项写法与 `active.tasks[].units[]` 的单元项相同，按项目名和条目编号排列；已结束的单元 `blocked` 和 `waits` 为空，其他字段照常给出。`active.tasks[].units` 仍只含未结束的单元 |
 | `finished[].task` | 已完成单元所属的任务，任务已经结束也能给出；条目本身不是单元或没有上级时为 `null` |
 | `active.tasks[].units[].blocked[].item`、`active.units[].blocked[].item` | `kind` 是 `dependency` 时是未满足依赖的目标条目；`kind` 是 `pending` 时是 `null`。原来的 `kind` 和 `text` 不变 |
-| `stats[].phases[]` | 原有 `kind`、`from`、`from_label`、`median_seconds`、`count` 和 `trend` 保留字段名和类型，统计口径改为下面“统计”一节（REQ-dashboard-013）；另加 `name`（完整的 `from..to` 转移名，例如 `started..submitted`）、`to`（目的状态）和 `to_label`（目的状态的显示名）；`from` 仍是出发状态 |
+| `stats[].phases[]` | 原有 `kind`、`from`、`from_label`、`median_seconds`、`count` 和 `trend` 保留字段名和类型，统计口径改为下面“统计”一节（REQ-dashboard-013、REQ-dashboard-041）；另加 `name`（完整的 `from..to` 转移名，例如 `started..submitted`）、`to`（目的状态）和 `to_label`（目的状态的显示名）；`from` 仍是出发状态 |
+| `stats[].outcomes` | 本机最近 30 个日历日内结束的条目数量，固定包含 `units_landed`、`units_completed`、`work_items_completed`、`tasks_completed` 和 30 个本机日期桶的 `trend[]`；只计周期内已结束且状态匹配的条目，撤回和未结束的不计，四个总数等于 `trend[]` 对应字段之和；`trend[]` 的日期与 `returned.trend`、`tokens.trend` 相同，零值写 0；旧服务端响应缺少这个对象时页面写 `Unavailable`。见下面“统计”一节（REQ-dashboard-041） |
 
-原有字段不重命名、不删除，旧页面忽略新增字段也能照常显示。任务计数、进度条、已完成条目的任务标记和依赖目标的 issue 链接都取自这些字段，不从 `summary` 或 `blocked[].text` 里解析（REQ-dashboard-031）。
+原有字段不重命名、不删除，旧页面忽略新增字段也能照常显示；`stats[]` 只在末尾追加 `outcomes`，CI、token 和自报内容与统一的本机最近 30 个日历日窗口一致（REQ-dashboard-041）。任务计数、进度条、已完成条目的任务标记和依赖目标的 issue 链接都取自这些字段，不从 `summary` 或 `blocked[].text` 里解析（REQ-dashboard-031）。
 
-Needs you 与 Agent anomalies 的分开完全在前端完成：`/api/v1/dashboard` 的顶层字段以及 `waiting[]`、`anomalies[]` 每一项的字段和含义不变，`/api/v1/replay` 不变，页面只从已有的 `waiting`、`anomalies` 分区，不请求新接口、不解析说明文字（REQ-dashboard-039）。`anomalies[]` 仍由 `reconcile.Current` 提供，只包含已提出、未说明原因、未清除的当前异常；已说明或用 `reconcile.dismiss` 消除的异常不在主页面，历史在回放页面里。
+Needs you 与 Agent anomalies 的分开完全在前端完成：`/api/v1/dashboard` 的顶层字段以及 `waiting[]`、`anomalies[]` 每一项的字段和含义不变，`/api/v1/replay` 和 `/api/v1/stats` 不变，页面只从已有的 `waiting`、`anomalies` 分区，不请求新接口、不解析说明文字（REQ-dashboard-039）。`anomalies[]` 仍由 `reconcile.Current` 提供，只包含已提出、未说明原因、未清除的当前异常；已说明或用 `reconcile.dismiss` 消除的异常不在主页面，历史在回放页面里。Statistics 改版不改变接口的顶层字段、路由、CSP、`Host` 检查、只读模型和旧页面兼容（REQ-dashboard-039、REQ-dashboard-041）。
 
 这份数据只供网页使用，字段随网页一起改变，不对其他程序保证稳定。
 
 ### 只读
 
-数据接口只登记 GET，网页的端点只应答 GET 和 HEAD，其他方法返回 405（REQ-dashboard-001）。页面上没有表单和按钮能改变账、异常或外部系统，只有切换项目、展开或收起内容以及跳到 issue 和回放的链接；四个默认折叠区块、单元卡片和看板列只切换 DOM 的 `hidden` 与 `aria-expanded`，Top blockers 的余项沿用 `details` 展开，不发送请求、不写本地存储（REQ-dashboard-040、REQ-dashboard-043）。页面只加载随页面提供的文件，不从其他地址加载资源，也不执行页面文件之外的脚本；来自会话和外部系统的文字一律作为文字插入（REQ-dashboard-034）。Top blockers 和看板列的聚合只在浏览器内从现有字段计算，不新增字段或请求；分开 Needs you 和 Agent anomalies 不新增请求、路由、字段或外部依赖，内容安全策略、`Host` 检查、不需登录和只读模型都不变（REQ-dashboard-039、REQ-dashboard-043）。
+数据接口只登记 GET，网页的端点只应答 GET 和 HEAD，其他方法返回 405（REQ-dashboard-001）。页面上没有表单和按钮能改变账、异常或外部系统，只有切换项目、展开或收起内容、操作图表以及跳到 issue 和回放的链接；四个默认折叠区块、单元卡片和看板列只切换 DOM 的 `hidden` 与 `aria-expanded`，Top blockers 的余项沿用 `details` 展开，图表的键盘遍历和提示只更新当前点与提示层，`Data table` 和 `How these numbers are counted` 只切换收起的正文，都不发送请求、不写本地存储（REQ-dashboard-040、REQ-dashboard-041、REQ-dashboard-043）。页面只加载随页面提供的文件，不从其他地址加载资源，也不执行页面文件之外的脚本；来自会话和外部系统的文字一律作为文字插入（REQ-dashboard-034）。Top blockers 和看板列的聚合只在浏览器内从现有字段计算，不新增字段或请求；分开 Needs you 和 Agent anomalies 不新增请求、路由、字段或外部依赖，内容安全策略、`Host` 检查、不需登录和只读模型都不变（REQ-dashboard-039、REQ-dashboard-043）。
 
 网页不需要登录，能连上监听地址的人都能打开，见[安全边界](../architecture.md#安全边界)。
 
@@ -181,7 +182,7 @@ sequenceDiagram
 | 没有任务的单元 21 进行中 2 小时，engineer-1 登记了等本机负载，原因是两个单元的端到端测试占满了核数 | Units 的 In progress 列，默认展开；Tasks 最后一行“Units without a task” | 看板卡片摘要：`#21`、In progress、engineer-1、2 hours、usual 1 hour、1 waiting、Details；展开详情后：Waiting for machine load: two end-to-end test runs use all cores, 25 minutes；Tasks 展开行同左 |
 | engineer-1 作为 assignee 负责 3 个未结束单元，登记了一条等待，5 分钟之前最近一次登记 | Sessions | 紧凑卡片：名字、owner 和 assignee 的数量、各状态的数量、这条等待、Last recorded 按浏览器本地时间格式显示 |
 | architect 在 2 小时之前登记决策“What should the statistics trend chart be drawn with?”，选择是“Inline SVG”；architect-a 登记的用户决策在 20 分钟之前更正过 | Decisions，标题 Decisions (2)，默认收起 | 展开区块后：可展开的一行，问题、选择、来源、Decided by、Recorded by 和登记时间，更正过的另写“Corrected”和最近一次更正的时间；再展开该行显示 Question、Options、Choice、Reason、How to undo、Decided by、Recorded by 和 Item |
-| 近 30 天有用时、退回、CI、token 和自报内容的记录 | Statistics | 每个项目的数值块；“Trends by day”默认收起，展开后显示各项的按日走势 |
+| 近 30 天有用时、退回、CI、token、完成数量和自报内容的记录 | Statistics | 每个项目一个面板：项目标题和 `Window: <first> to <last> (last 30 local calendar days)`，默认收起的 `How these numbers are counted`；`Key numbers` 的 `Returns`、`CI duration`、`Token usage`、`Units finished` 四张卡片；`Cycle time` 的阶段用时比较条、阶段走势小多图和 CI 折线，`Flow and quality` 的完成数量四张柱图、退回柱图和 `Reported content` 四个数值卡片，`Token usage` 的 token 总量折线和四类排名条；每张图的标题、单位、当前或最新值、日期范围和默认收起的 `Data table` |
 
 ### 各区块的内容
 
@@ -195,7 +196,7 @@ sequenceDiagram
 | Units | 看板：未结束的单元按状态分列，`finished[]` 里 7 天以内结束的单元和任务进 Done, last 7 days 列，未知状态进 Other 列 | 列和列内次序见下文；Done 按结束时间从近到远，再按项目和编号（REQ-dashboard-014、REQ-dashboard-024、REQ-dashboard-026） |
 | Sessions | 负责没有结束的任务或单元的会话，在所看的项目里登记了不属于任何条目、还开着的等待记录的会话，以及 7 天以内在所看的项目里登记过名字的会话；看全部项目时，加上 7 天以内登记过名字或者登记过账的 | 按名字 |
 | Decisions | 7 天以内的 `ledger.Decisions`，包括说明异常原因得到的（REQ-dashboard-015） | 最近的在前 |
-| Statistics | 近 30 天的用时、退回、CI、token 和自报内容的质量 | 按项目，再按单元经过的次序（REQ-dashboard-013） |
+| Statistics | 本机最近 30 个日历日的用时、退回、CI、token、完成数量和自报内容的质量 | 按项目；项目内是口径说明、关键数字和三组图表，阶段按 `Unit`、`Work item`、`Task` 再按组内次序排列（REQ-dashboard-013、REQ-dashboard-041） |
 
 #### Needs you
 
@@ -273,27 +274,57 @@ Decisions 默认收起，标题显示决策条数；展开后每条是一行可�
 
 ### 统计
 
-各统计的时间范围按用途分开（REQ-dashboard-013）。Time per phase 和 Returns 取配置的本机时区里最近 30 个日历日，即从今天往前数第 29 天 00:00 到明天 00:00（`[今天-29 天 00:00, 明天 00:00)`），按条目的结束时刻 `EndedAt` 选择在这个周期内结束的条目，不看指标或事件写入的时刻。周期内的单元只取 `Landed` 和 `Completed`，不含 `Withdrawn` 和没有结束的；工作项和任务只取 `Completed`，不含 `Withdrawn` 和没有结束的。只有单元与 [stats](design-stats.md) 的 `/api/v1/stats` 对齐比较；工作项和任务只在 Dashboard 里统计。CI duration 仍按 `target-ci` 指标的写入时刻取从现在往回 30 天且不晚于查询时刻的记录；Token usage 仍按遥测归属的本机日期取 30 天走势范围内的每日用量；Reported content 仍用 `reconcile.ContentQuality` 按窗口起点计算。每个项目分开计算，不同项目的中位数合在一起没有意义。
-
-Statistics 按项目显示数值块：每个项目一组，显示下表各项的数值；下面放一个默认收起的“Trends by day”，展开后显示每项有走势的统计的图，用 `trend.js` 画成（REQ-dashboard-013）。没有走势的 Reported content 只在数值块里显示。Trends by day 和每张走势图下面的数据明细都用稳定的键在刷新之后保留展开状态（REQ-dashboard-028）；展开和重新绘制之后图照常显示。`stats[].phases[]` 保留 `kind`、`from`、`from_label`、`median_seconds`、`count` 和 `trend`，另加 `name`（完整的 `from..to` 转移名，例如 `started..submitted`）、`to`（目的状态）和 `to_label`（目的状态的显示名）；`from` 和 `from_label` 仍给出出发状态。数值块写成条目种类，后面括号里依次是出发状态和目的状态，中间是向右的箭头，例如单元从 `In progress` 到 `Submitted` 时显示为条目种类加括号里的出发状态、右箭头和目的状态；没有新字段的旧数据只在括号里写 `from_label`，例如 `Unit (Approved)` 这种只有出发状态的写法。每张阶段用时走势图的键使用 `chart:<项目>:phase:<kind>:<name>`；旧数据缺少 `name` 时依次退回 `from..to`、`from` 加序号或序号，所以同一个出发状态到不同去向的转移各有自己的数值块、走势图和明细折叠键。
+所有统计使用同一个窗口：配置的本机时区里最近 30 个日历日，即 `[今天-29 天 00:00, 明天 00:00)`，共 30 个本机日期桶（REQ-dashboard-013、REQ-dashboard-041）。阶段用时、退回和完成数量按条目的结束时刻 `EndedAt` 选择在这个周期内结束的条目，不看指标或事件写入的时刻；周期内的单元只取 `Landed` 和 `Completed`，不含 `Withdrawn` 和没有结束的；工作项和任务只取 `Completed`，不含 `Withdrawn` 和没有结束的。只有单元与 [stats](design-stats.md) 的 `/api/v1/stats` 对齐比较；工作项和任务只在 Dashboard 里统计。CI duration 按 `target-ci` 指标的写入时刻 `At` 取 `[periodStart, now]` 内且不晚于查询时刻的记录，按写入时刻的本机日期分天；Token usage 读取同一组 30 个日期，按遥测归属的本机日期分天；Reported content 用 `reconcile.ContentQuality` 按窗口起点计算。每个项目分开计算，不同项目的中位数合在一起没有意义。
 
 | 统计 | 数值 | 数据 |
 |---|---|---|
 | Time per phase | 中位数和次数 | 对周期内选中的条目，批量读取全部的事件历史（`ledger.EventsMany`）和这些条目的指标（`ledger.Metrics` 带 `Items`），把事件携带的指标和不挂在事件上的条目级指标中名字是 `<前一件事>..<这件事>` 的数值按完整转移名累加，同一条目内同一转移出现多次时相加；不同去向不合并，例如 `approved..boarded` 和 `approved..started` 分开。中位数是各贡献条目求和结果的中位数，次数是所有贡献条目上的总次数；按条目种类分开，所以单元、工作项和任务分开 |
 | Returns | 次数 | 周期内选中的单元（`Landed` 和 `Completed`）的全部事件里的 `returned` 事件，包括写入时刻在窗口之前或补登的事件；按单元的 `EndedAt` 本机日期归入当天。没有结束或 `Withdrawn` 的单元和工作项的退回不计入 |
-| CI duration | 中位数和次数 | 名字是 `target-ci` 的，按写入时刻取 30 天内且不晚于查询时刻的 |
+| CI duration | 中位数和次数 | 名字是 `target-ci` 的，按写入时刻取 `[periodStart, now]` 内且不晚于查询时刻的 |
 | Token usage | 总和，另按四类分开 | `ledger.AgentLinks` 取这个项目各条目上的全部 agent 归属，包括撤销了的，`telemetry.LinkTokensByDay` 按天相加（REQ-dashboard-023）。撤销了的归属只剩过了保留期、没有改算走的那部分。会话登记事件时上报的 `tokens` 不用 |
+| Outcomes | `units_landed`、`units_completed`、`work_items_completed`、`tasks_completed` 和 30 天 `trend[]` | 在 `buildStats` 已经遍历的选中条目循环里按 `EndedAt` 本机日期和条目种类、状态累计，不新增查询：`units_landed` 只计 `Landed` 的单元，`units_completed` 只计 `Completed` 的单元，工作项和任务只计 `Completed`，`Withdrawn` 和未结束的不计；四个总数等于趋势对应字段之和（REQ-dashboard-041） |
 | Reported content | 应当写的、漏写的、不一致的处数和更正的次数（REQ-dashboard-018） | `reconcile.ContentQuality` |
 
-走势按本机时区的日期分成每天一个点，用同样的算法得出当天的数值。Time per phase 和 Returns 按条目 `EndedAt` 在本机时区的日期分天，用周期内的条目按同样的逐条目求和、中位数和计数算法算出当天的数值；CI duration 按指标写入时刻的本机日期分天；Token usage 按遥测归属的本机日期分天。没有记录的日子没有点，Returns 和 Token usage 写零。Reported content 只有数值，没有走势，因为漏写和不一致说的是现在的情况，过去某一天还差几处没有保存。
+走势按本机时区的日期分成每天一个点，用同样的算法得出当天的数值。Time per phase 和 Returns 按条目 `EndedAt` 在本机时区的日期分天，用周期内的条目按同样的逐条目求和、中位数和计数算法算出当天的数值；CI duration 按指标写入时刻的本机日期分天；Token usage 按遥测归属的本机日期分天。阶段用时和 CI 在没有记录的日子没有点；Returns、Token usage 和 `outcomes.trend` 固定 30 个本机日期，没有记录的日子写 0。Reported content 只有数值，没有走势，因为漏写和不一致说的是现在的情况，过去某一天还差几处没有保存。
 
-读取 Time per phase 和 Returns 的数据时，用 `ledger.List` 的 `Ended`、`EndedSince` 和 `EndedUntil` 取出周期内结束的任务、单元和工作项，对选中的条目批量读取完整的事件历史和条目级指标。CI duration 用的项目级指标从统计窗口起点起按名字 `target-ci` 读取；Token usage 仍每次从遥测读取。
+读取 Time per phase、Returns 和 Outcomes 的数据时，用 `ledger.List` 的 `Ended`、`EndedSince` 和 `EndedUntil` 取出周期内结束的任务、单元和工作项，对选中的条目批量读取完整的事件历史和条目级指标。CI duration 用的项目级指标从统计窗口起点起按名字 `target-ci` 读取，并只取不晚于查询时刻的记录；Token usage 仍每次从遥测读取。
 
 Time per phase 与“平时要多久”都取自阶段用时，但范围不同：前者只统计周期内结束的条目、按完整转移分开，用来看变化；后者用全部记录、只按离开的状态，用来判断这一次是快是慢。
 
+页面上 `#stats` 仍是首页最后一个区块，保持展开，不新增整区折叠；项目筛选继续用 `?project=`，所有项目视图按接口顺序逐项目显示独立面板，不同项目不合并中位数（REQ-dashboard-041）。每个项目一个 `article.item.stats[data-project]`，从上到下是：
+
+1. 项目标题 `h3.stats-project`、窗口说明 `p.stats-window`（`Window: <first> to <last> (last 30 local calendar days)`，日期取 30 个日期桶的首尾，优先 `outcomes.trend`，依次回退 `returned.trend`、`tokens.trend`，都缺失时写 `Window: None`）和默认收起的 `details.stats-method`（摘要为 `How these numbers are counted`，正文说明各指标的窗口、计入的结束状态、token 归属、CI 的 `target-ci` 口径和 Reported content 是当前快照、没有历史）。
+2. `Key numbers`（`div.stat-group.stats-key-numbers`），四张卡片 `div.tile.key-card[data-card]`：`Returns`（`<N> time` 或 `<N> times`，零写 `0 times`，字段缺失写 `Unavailable`）、`CI duration`（有记录写 `median <formatDuration>` 和 `<N> runs`；`ci` 对象存在但没有记录写 `None` 和 `No CI records in the last 30 days`；`ci` 缺失两句都写 `Unavailable`）、`Token usage`（紧凑值和 `Exact: <exact> tokens`，缺失写 `Unavailable`，存在且为 0 写 `0 tokens` 和 `Exact: 0 tokens`）和 `Units finished`（`units_landed + units_completed` 和 `<landed> landed · <completed> completed`；`outcomes` 缺失写 `Unavailable`，不能以 0 冒充；存在且为 0 写 `0` 和 `0 landed · 0 completed`）。
+3. `Cycle time`（`div.stat-group.stats-cycle-time`）：阶段用时对比、阶段按日走势小多图、CI 耗时折线。
+4. `Flow and quality`（`div.stat-group.stats-flow-quality`）：完成数量按日小多图四张、退回柱图、`Reported content` 四个数值卡片。
+5. `Token usage`（`div.stat-group.stats-tokens`）：token 按日总量折线、token 四类构成排名条。
+
+每张图是 `figure.stat-chart[data-chart][data-chart-key]`，含 `figcaption` 里的 `.chart-title`、`.chart-unit`、`.chart-current` 和 `.chart-range`，可聚焦的 `.chart-plot[tabindex="0"][role="img"][data-focus-key="chart-plot:<chart key>"]`，以及默认收起的 `details.trend-details[data-key="<chart key>"]`，摘要固定写 `Data table`，表格有等于图标题的 `caption`、`<th scope="col">` 和可横向滚动的 `.table-scroll`。`Date range` 对所有图使用项目窗口首尾日期，没有日期桶时写 `Date range: None`。每张图的键、标题、单位、当前值、图形、数据表列和空状态如下：
+
+| 图表键 | 标题和单位 | 当前或最新值 | 图形和数据表 | 空状态或缺失 |
+|---|---|---|---|---|
+| `chart:<project>:phase-compare` | `Phase duration` / `Median time per transition` | `Slowest: <duration> (<phase label>)`，无阶段时 `None` | 按种类分组的横向比较条，每行写完整阶段标签和 `median <duration> · <N> times`；表列为 `Phase`、`Median`、`Median (seconds)`、`Count` | `phases` 为空数组写 `No completed items in the last 30 days`；缺失或不是数组写 `Unavailable` |
+| `chart:<project>:phase:<kind>:<name>`（旧数据回退规则保留） | `Time for <phase label>` / `Median duration` | `Latest: <duration> (<date>)` | 每阶段按日折线小多图，缺日不连线；表列为 `Date`、`Median`、`Median (seconds)`、`Count` | 单阶段无走势写 `No daily data for this phase`；全部阶段无走势写 `No phase trends in the last 30 days` |
+| `chart:<project>:ci` | `CI duration` / `Median duration` | 有记录写 `Latest: <duration> (<date>)`；无记录写 `Latest: None`；缺失写 `Unavailable` | 按日中位数折线，次数只在提示和表格里，不做双 y 轴；表列为 `Date`、`Median`、`Median (seconds)`、`Runs` | 无记录写 `No CI records in the last 30 days` 并保留零基线；缺失写 `Unavailable` |
+| `chart:<project>:outcomes:units_landed` | `Units landed` / `Count per day` | `Latest: <N> (<date>)` | 按日纵向柱图；表列为 `Date`、`Count` | 全零写 `No units landed in the last 30 days` 并保留零基线；缺失写 `Unavailable` |
+| `chart:<project>:outcomes:units_completed` | `Units completed` / `Count per day` | `Latest: <N> (<date>)` | 按日纵向柱图；表列为 `Date`、`Count` | 全零写 `No units completed in the last 30 days` 并保留零基线；缺失写 `Unavailable` |
+| `chart:<project>:outcomes:work_items_completed` | `Work items completed` / `Count per day` | `Latest: <N> (<date>)` | 按日纵向柱图；表列为 `Date`、`Count` | 全零写 `No work items completed in the last 30 days` 并保留零基线；缺失写 `Unavailable` |
+| `chart:<project>:outcomes:tasks_completed` | `Tasks completed` / `Count per day` | `Latest: <N> (<date>)` | 按日纵向柱图；表列为 `Date`、`Count` | 全零写 `No tasks completed in the last 30 days` 并保留零基线；缺失写 `Unavailable` |
+| `chart:<project>:returned` | `Returns` / `Returns per day` | `Latest: <N> (<date>)` | 按日纵向柱图，总数取自 `returned.count`，日期桶 30 个；表列为 `Date`、`Returns` | 总数 0 且 30 天全零写 `No returns in the last 30 days` 并保留零基线；缺失写 `Unavailable` |
+| `chart:<project>:tokens` | `Token usage by day` / `Tokens` | `Latest: <compact> tokens (exact <exact>)` | 按日总量折线，提示给四类分项，不做双轴；表列为 `Date`、`Total`、`Input`、`Output`、`Cache read`、`Cache creation`，全部用精确千分位 | 合计 0 写 `No attributed tokens in the last 30 days` 并保留零基线；缺失写 `Unavailable` |
+| `chart:<project>:token-classes` | `Token usage by class` / `Tokens` | `Total: <compact> tokens (exact <exact>)` | 四类横向排名条，按值从大到小，并列按 `Input`、`Output`、`Cache read`、`Cache creation` 固定顺序，每行写类别、紧凑值、`Exact: <exact>` 和 `<share>%`；表列为 `Class`、`Tokens`、`Share` | 合计 0 写 `No attributed tokens in the last 30 days`，不计算百分比；缺失写 `Unavailable` |
+
+阶段用时对比和阶段按日走势小多图使用相同的分组和排序：先按条目种类分 `Unit`、`Work item`、`Task`，组内按 `median_seconds` 从大到小，其次按 `count` 从大到小，再按完整 `name` 字符串升序；标签保留完整形式，例如 `Unit (In progress → Submitted)`，每个阶段分别显示，不合并不同去向。`stats[].phases[]` 的 `name` 是完整的 `from..to` 转移名，`from` 和 `from_label` 给出出发状态，`to` 和 `to_label` 给出目的状态；旧数据缺少 `name` 时阶段图表的键依次退回 `from..to`、`from` 加序号或序号，同一个出发状态到不同去向的转移各有自己的条目、走势图和数据表键。原来的 `.phases .tile` 平铺阶段块不再渲染，页面平铺卡片只剩关键数字 4 张和 Reported content 4 张。
+
+时长沿用现有 `formatDuration`，`Median (seconds)` 列给精确整数秒。精确计数用 `en-US` 千分位，例如 `120,000`；token 卡片和图表当前值用紧凑写法，0 到 999 原样，1000 起按 `K`、`M`、`B` 取最大单位，保留 1 位小数并在四舍五入后去掉末尾 `.0`，例如 `120000` 写作 `120K`、`1250` 写作 `1.3K`、`1500000` 写作 `1.5M`，同时始终显示或提供精确值；图表提示和表格用精确值。token 四类占比在合计大于 0 时计算，保留 1 位小数加 `%`，合计为 0 时不除零、不显示占比条。
+
+折线图、柱图和比较条都有可见零基线，单位写在 `.chart-unit` 和表格列名里；全零数据仍保留基线并显示上面的无数据文案，缺失对象或字段写 `Unavailable`，不静默当作 0。每个 `.chart-plot` 可用 Tab 聚焦，`aria-label` 包含图表标题、单位、日期范围、最新或当前值和完整摘要，无数据时包含对应无数据文案；聚焦后用 `ArrowLeft`、`ArrowRight` 在数据点或条形之间移动，`Home`、`End` 到第一个或最后一个，`Escape` 清除当前点并隐藏提示。指针悬停显示 `.chart-tooltip[role="tooltip"]`，隐藏时带 `hidden`，位置限制在图内或视口内，提示显示日期或类别、精确值、次数或占比，只在悬停或聚焦时出现，不作为唯一信息。所有序列和类别使用同一色相和直接文字标签，不用颜色单独表达状态；浅色和深色主题下文字与数据标记的对比度分别达到 4.5:1 和 3:1，强制颜色模式下文字、边框和标签仍可读；默认不播放动画，需要过渡时只在 `prefers-reduced-motion: no-preference` 下启用，`reduce` 时关闭。所有图形用纯 SVG、DOM 文本和 CSS，动态文字用文本节点插入，不使用 `innerHTML` 或 inline style 属性，不引入图表库或外部资源；事件委托挂在 `document` 上，不新增请求、全局可变状态或本地存储。
+
+`Reported content` 仍是 `div.stat-group.reported-content`，保留 `dl.reported-content-values` 中四个 `div.field.tile`，`dt` 依次为 `Required`、`Missing`、`Mismatched`、`Corrected`，`dd.reported-content-value[data-field]`；字段存在且为 0 时显示 `0`，字段或对象缺失时显示 `Unavailable`。组内不生成任何 SVG、canvas、图表或趋势，也不放进任何 `stat-chart`。
+
 ### 刷新
 
-刷新重画时保留 Tasks 的行、Decisions 的行、Trends by day、每张走势图的明细、Units 每列折叠控件、Units 默认收起列的展开状态（键 `units-column:<key>`），以及 Needs you、Agent anomalies、Tasks、Decisions 四个区块和 Units 卡片详情的展开状态；每个控件用稳定的键对应，刷新之后不会合上（REQ-dashboard-028、REQ-dashboard-043）。四个区块的状态保存在按钮和正文的 DOM 属性上，刷新替换正文内容时不改变 `hidden` 和 `aria-expanded`；Units 卡片按 `unit:<source>:<project>:<item-id>` 收集和恢复，新出现的卡片默认收起；列在更新 `#units` 前收集所有 `#units [data-column-body][data-column-key]` 中未 `hidden` 的键，更新后恢复对应列正文的 `hidden=false`、按钮的 `aria-expanded="true"` 和列的 `data-expanded="true"`，新出现的列默认收起。Top blockers 余项沿用 `details[data-key="units-blockers-more"]` 的展开保持。每次刷新按新数据重算 Top blockers、列数量和 blocked 数、单元卡片摘要中的时长和 `N blocked`、`M waiting` 数量以及 Tasks 行的 `N blocked`；出错回滚恢复快照时，区块的展开状态、标题计数、列的展开状态、Top blockers 余项和卡片详情状态一并保留（REQ-dashboard-040、REQ-dashboard-043）。
+刷新重画时保留 Tasks 的行、Decisions 的行、`How these numbers are counted`、每张图的 `Data table`、图表焦点和滚动位置、Units 每列折叠控件、Units 默认收起列的展开状态（键 `units-column:<key>`），以及 Needs you、Agent anomalies、Tasks、Decisions 四个区块和 Units 卡片详情的展开状态；每个控件用稳定的键对应，阶段、CI、退回和 token 的旧图表键保留，阶段对比、完成数量和 token 四类排名条各有稳定键，刷新之后不会合上（REQ-dashboard-028、REQ-dashboard-041、REQ-dashboard-043）。四个区块的状态保存在按钮和正文的 DOM 属性上，刷新替换正文内容时不改变 `hidden` 和 `aria-expanded`；Units 卡片按 `unit:<source>:<project>:<item-id>` 收集和恢复，新出现的卡片默认收起；列在更新 `#units` 前收集所有 `#units [data-column-body][data-column-key]` 中未 `hidden` 的键，更新后恢复对应列正文的 `hidden=false`、按钮的 `aria-expanded="true"` 和列的 `data-expanded="true"`，新出现的列默认收起。Top blockers 余项沿用 `details[data-key="units-blockers-more"]` 的展开保持。每次刷新按新数据重算 Top blockers、列数量和 blocked 数、单元卡片摘要中的时长和 `N blocked`、`M waiting` 数量以及 Tasks 行的 `N blocked`，Statistics 的图形和数值随之更新，提示和当前键盘点可以在刷新后收起；内容相同不重画；出错回滚恢复快照时，区块的展开状态、标题计数、列的展开状态、Top blockers 余项和卡片详情状态一并保留，`How these numbers are counted`、`Data table` 和 Statistics 的内容一并保留或回滚（REQ-dashboard-040、REQ-dashboard-041、REQ-dashboard-043）。
 
 网页每 5 秒取一次数据（REQ-dashboard-004），上一次没有返回时不发下一次。一次读取 10 秒没有返回，按读取失败处理。读取失败时保留已经显示的内容，在页面顶部写明“Cannot reach the service”和内容是什么时候的，继续按间隔重试，恢复之后自动更新。数据已经读到、只有网页文件 `/trend.js` 或 `/render.js` 加载失败时，页面写明“The page did not load completely; it will reload automatically”（状态 `incomplete`，样式同 `stale`）；第一次失败只显示提示，下一次读到数据时再试一次加载，仍然失败才重新载入。地址不变，选中的项目因此保留；加载成功后重新计数。两次重新载入至少间隔 60 秒，上一次的时刻记在 `sessionStorage`，记录的时刻晚于现在时当作没有记录；`sessionStorage` 不可用时只显示提示，不自动重新载入。期间数据也没有读到的，仍按“Cannot reach the service”处理，等服务恢复之后再判断，不自动重新载入。
 
@@ -366,15 +397,16 @@ Time per phase 与“平时要多久”都取自阶段用时，但范围不同�
 | `project` 没有登记 | 数据接口返回 `unknown-project`，页面写明“Project is not registered”或“Project <名称> is not registered”，并列出可选的项目 |
 | 服务停着 | 已经打开的页面保留上一次的内容，写明“Cannot reach the service”和时间；新打开的连接失败 |
 | 读取数据库失败 | 数据接口返回 `internal`，处理与服务停着相同 |
-| 没有登记过项目 | 各区块都为空；四个默认收起的区块标题计数都是 `(0)`，展开后 Needs you 和 Agent anomalies 各显示自己的空行（“Nothing is waiting for you.”和说明之后的“No anomalies.”），Tasks 显示“No open task.”，Decisions 显示“None”；Units 看板五列均紧凑显示列名、数量和 `None`，Top blockers 标题为 `Top blockers (0)`、正文为 `No blocked units.`；页面顶部状态写明“No projects registered” |
+| 没有登记过项目 | 各区块都为空；四个默认收起的区块标题计数都是 `(0)`，展开后 Needs you 和 Agent anomalies 各显示自己的空行（“Nothing is waiting for you.”和说明之后的“No anomalies.”），Tasks 显示“No open task.”，Decisions 显示“None”，Statistics 显示“None”；Units 看板五列均紧凑显示列名、数量和 `None`，Top blockers 标题为 `Top blockers (0)`、正文为 `No blocked units.`；页面顶部状态写明“No projects registered” |
+| 统计记录全部为零 | 关键数字显示 0 和对应的精确值，图表保留零基线并显示各图的无数据文案，例如 `No returns in the last 30 days`（REQ-dashboard-041） |
 
-一次读取要么返回全部区块，要么整个失败，不返回缺少一部分的内容，否则空的区块会被误认为没有事情。首次读取成功之前，四个区块的标题不显示条数，避免在加载中或读取失败时误报 `(0)`；已经显示内容之后读取失败时保留原来的内容、折叠状态和已显示的条数（REQ-dashboard-040）。
+一次读取要么返回全部区块，要么整个失败，不返回缺少一部分的内容，否则空的区块会被误认为没有事情。首次读取成功之前，四个区块的标题不显示条数，避免在加载中或读取失败时误报 `(0)`；Statistics 也不显示假 0 或占位图表；已经显示内容之后读取失败时保留原来的内容、折叠状态、已显示的条数、已打开的 `How these numbers are counted` 和 `Data table` 以及 Statistics 图表和焦点（REQ-dashboard-040、REQ-dashboard-041）。
 
 回放的数据接口另有：没有 `project`、时间段倒置或超过 31 天，返回 `invalid-argument`；项目没有登记，返回 `unknown-project`。这两种错误的应答都带 `projects[]`，页面靠它显示项目的选择；遥测明细接口的会话没有登记过，返回 `unknown-session`；`to` 不晚于 `from`，或者跨度超过一天，返回 `invalid-argument`。回放页面在这些情况下的显示见[回放页面](#回放页面)；读取失败时写明原因，不播放。
 
 ## 并发与事务边界
 
-全部区块在同一个只读事务里读取，内容是同一时刻的：同一个单元不会既在 Units 的 In progress 列又在 Done, last 7 days 列。任务的全部单元、已完成条目的上级任务和被挡单元的依赖目标也在同一个事务里读，任务计数、进度条、已完成条目的任务标记和展开内容因此一致。只读事务不取写锁，不挡住会话的登记。近 30 天统计、最近完成、未结束条目、挡住未结束单元的依赖和平时用时缓存在内存里。最近完成的缓存键包括查询范围、账的最大变化序号、本机日期和窗口边界；近 30 天统计的缓存键在它们之外，还包括窗口起点的本机日期、按 `EndedAt` 选取条目的周期起止时刻、各项目 target-ci 指标中位数、次数的指纹和各项目自报内容的指纹，指纹由 `reconcile.ContentQualityFingerprint` 给出；查缓存前只算指纹，命中时跳过 `ContentQuality`，指纹变化或缓存过期时才重新计算自报内容的质量；未命中时先算指纹再计算统计，写缓存前用 reconcile 服务的 `ContentQualityRulesVersion` 重检内存里的规则快照，查询失败不写缓存；统计缓存的有效期取下一个本机午夜、这个周期的结束时刻和各项目 `target-ci` 指标离开或进入统计窗口的最早时刻中的最早者；未结束条目和挡住它们的依赖使用同样的查询范围、最大变化序号、本机日期和窗口边界；平时用时的缓存键是项目、条目种类、离开的状态和账的最大变化序号。键一致、当前时刻仍在有效期内的，直接使用上次的结果，平时用时只看最大变化序号；其余区块每次请求都重新读取。Token usage 取自遥测，遥测写入时账的变化序号不变，所以它不进这份缓存，每次重新读取。几个页面同时打开互不影响。用时的目标见[性能与容量目标](../architecture.md#性能与容量目标)。
+全部区块在同一个只读事务里读取，内容是同一时刻的：同一个单元不会既在 Units 的 In progress 列又在 Done, last 7 days 列。任务的全部单元、已完成条目的上级任务和被挡单元的依赖目标也在同一个事务里读，任务计数、进度条、已完成条目的任务标记和展开内容因此一致。只读事务不取写锁，不挡住会话的登记。本机最近 30 个日历日统计、最近完成、未结束条目、挡住未结束单元的依赖和平时用时缓存在内存里。最近完成的缓存键包括查询范围、账的最大变化序号、本机日期和窗口边界；本机最近 30 个日历日统计的缓存键在它们之外，还包括窗口起点的本机日期、按 `EndedAt` 选取条目的周期起止时刻、各项目 `target-ci` 指标中位数、次数的指纹和各项目自报内容的指纹，指纹由 `reconcile.ContentQualityFingerprint` 给出；统计窗口起点与统计周期起点相同，也是 `reconcile.ContentQuality` 和指纹的起点；查缓存前只算指纹，命中时跳过 `ContentQuality`，指纹变化或缓存过期时才重新计算自报内容的质量；未命中时先算指纹再计算统计，写缓存前用 reconcile 服务的 `ContentQualityRulesVersion` 重检内存里的规则快照，查询失败不写缓存；统计缓存的有效期取下一个本机午夜、这个周期的结束时刻和各项目 `target-ci` 指标最早离开窗口的时刻中的最早者，一条 CI 记录离开窗口的时刻是它写入时刻的本机日期加 30 天的本地 00:00；未结束条目和挡住它们的依赖使用同样的查询范围、最大变化序号、本机日期和窗口边界；平时用时的缓存键是项目、条目种类、离开的状态和账的最大变化序号。键一致、当前时刻仍在有效期内的，直接使用上次的结果，平时用时只看最大变化序号；其余区块每次请求都重新读取。Token usage 取自遥测，遥测写入时账的变化序号不变，所以它不进这份缓存，每次重新读取。几个页面同时打开互不影响。用时的目标见[性能与容量目标](../architecture.md#性能与容量目标)。
 
 回放的每次读取也在一个只读事务里，不缓存。续取的几页各在自己的事务里，时间段的结束晚于读取时刻的，后几页可能多出之后登记的事。
 
@@ -389,7 +421,8 @@ Time per phase 与“平时要多久”都取自阶段用时，但范围不同�
 | 默认折叠区块与单元卡片摘要 | 已实现 | `internal/dashboard/web/index.html`、`internal/dashboard/web/render.js`、`internal/dashboard/web/app.js`、`internal/dashboard/web/style.css`、`internal/dashboard/homepage_needs_tasks_test.go`、`internal/dashboard/homepage_anomalies_test.go`、`internal/dashboard/homepage_units_test.go`、`internal/dashboard/homepage_lower_test.go`、`internal/dashboard/homepage_integration_test.go`、`internal/dashboard/homepage_shell_test.go`、`internal/dashboard/app_test.go`、`internal/testkit/l2/dashboard/page_test.go` |
 | Units 看板优先级、列折叠与 Top blockers | 已实现 | `internal/dashboard/web/render.js`、`internal/dashboard/web/app.js`、`internal/dashboard/web/style.css`、`internal/dashboard/homepage_units_test.go`、`internal/dashboard/homepage_needs_tasks_test.go`、`internal/dashboard/homepage_shell_test.go`、`internal/dashboard/homepage_integration_test.go`、`internal/dashboard/app_test.go`、`internal/dashboard/render_test.go`、`internal/testkit/l2/dashboard/page_test.go` |
 | 本地时间格式和 favicon | 已实现 | `internal/dashboard/web/app.js`、`internal/dashboard/web/index.html`、`internal/dashboard/web/favicon.ico`、`internal/dashboard/webfs.go` |
-| 会话、决策和统计的紧凑显示与折叠走势 | 已实现 | `internal/dashboard/web/render.js`、`internal/dashboard/web/style.css`、`internal/dashboard/web/trend.js` |
+| 会话、决策和统计的紧凑显示 | 已实现 | `internal/dashboard/web/render.js`、`internal/dashboard/web/style.css`、`internal/dashboard/web/trend.js` |
+| Statistics 图表与 `outcomes` | 已实现 | `internal/dashboard/stats.go`、`internal/dashboard/data.go`、`internal/dashboard/wire.go`、`internal/dashboard/web/trend.js`、`internal/dashboard/web/render.js`、`internal/dashboard/web/style.css`、`internal/dashboard/web/app.js`、`internal/dashboard/stats_test.go`、`internal/dashboard/data_test.go`、`internal/dashboard/wire_test.go`、`internal/dashboard/contract_test.go`、`internal/dashboard/trend_test.go`、`internal/dashboard/render_test.go`、`internal/dashboard/homepage_lower_test.go`、`internal/dashboard/homepage_integration_test.go`、`internal/dashboard/app_test.go`、`internal/testkit/l2/dashboard/data_test.go`、`internal/testkit/l2/dashboard/page_test.go`、`internal/testkit/l2/dashboard/reported_content_test.go` |
 | 首页数据和页面测试 | 已实现 | `internal/dashboard/data_test.go`、`internal/dashboard/contract_test.go`、`internal/dashboard/render_test.go`、`internal/dashboard/render_decisions_test.go`、`internal/dashboard/app_test.go`、`internal/dashboard/webfs_test.go`、`internal/dashboard/pageserver_test.go`、`internal/dashboard/trend_test.go` |
 | 统计 | 已实现 | `internal/dashboard/stats.go` |
 | 自报内容的质量 | 已实现 | `internal/reconcile/quality.go`、`internal/dashboard/data.go`、`internal/dashboard/stats.go`、`internal/dashboard/wire.go`、`internal/dashboard/web/render.js`、`internal/reconcile/content_fingerprint.go` |
