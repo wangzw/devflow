@@ -1382,6 +1382,28 @@ func TestDataOverview(t *testing.T) {
 				dismissDec, wantQuestion, dismissAnomaly)
 		}
 		dataRequireTime(t, "dismiss decision at", dismissDec.At, dismissDecAt)
+		for _, window := range []struct {
+			name string
+			data dataAnomalyWindow
+		}{
+			{"7d", resp.AnomalySummary.Windows.Days7},
+			{"30d", resp.AnomalySummary.Windows.Days30},
+		} {
+			if len(window.data.TopDismissReasons) != 1 {
+				t.Fatalf("%s top dismiss reasons = %+v, want one Known issue reason", window.name, window.data.TopDismissReasons)
+			}
+			reason := window.data.TopDismissReasons[0]
+			if reason.Reason != "Known issue for 015" || reason.Dismissed != 1 ||
+				!reflect.DeepEqual(reason.Kinds, []string{"issue-unrecorded"}) {
+				t.Fatalf("%s top dismiss reason = %+v, want Known issue for 015 with one issue-unrecorded dismissal", window.name, reason)
+			}
+			if len(window.data.ByKind) == 0 {
+				t.Fatalf("%s by kind = %+v, want dismissed issue-unrecorded", window.name, window.data.ByKind)
+			}
+		}
+		if len(resp.AnomalySummary.ImprovementSignals) != 0 {
+			t.Fatalf("improvement signals = %+v, want none for one dismissal", resp.AnomalySummary.ImprovementSignals)
+		}
 
 		dec := dataFindDecision(t, resp.Decisions, sessionDecID)
 		if dec.Project != dataApp || dec.Source != "session" ||
@@ -1441,6 +1463,40 @@ func TestDataOverview(t *testing.T) {
 		}
 		dataRequireTime(t, "user decision corrected_at", *correctedDec.CorrectedAt, correctedAt)
 	})
+}
+
+// TestDataNoProjects checks that a fresh service without projects returns
+// empty sections and a zero anomaly summary with empty arrays.
+func TestDataNoProjects(t *testing.T) {
+	h := testkit.NewHarness(t, testkit.WithConfig(func(c *host.Config) {
+		c.External.PollInterval = time.Hour
+		c.Reconcile.Interval = time.Hour
+	}))
+	h.Start()
+	h.Settle()
+
+	resp := dataGetDashboard(t, h.URL(), "")
+	if len(resp.Projects) != 0 || len(resp.Waiting) != 0 || len(resp.Active.Tasks) != 0 ||
+		len(resp.Active.Units) != 0 || len(resp.Anomalies) != 0 || len(resp.Stats) != 0 ||
+		len(resp.Finished) != 0 || len(resp.Decisions) != 0 || len(resp.Sessions) != 0 {
+		t.Fatalf("no-project dashboard = %+v, want every section empty", resp)
+	}
+	if resp.Projects == nil || resp.Waiting == nil || resp.Anomalies == nil ||
+		resp.Stats == nil || resp.Finished == nil || resp.Decisions == nil || resp.Sessions == nil {
+		t.Fatalf("no-project dashboard has null lists: %+v", resp)
+	}
+	emptyWindow := dataAnomalyWindow{
+		ByKind:            []dataAnomalyKindSummary{},
+		TopDismissReasons: []dataAnomalyReasonSummary{},
+	}
+	wantSummary := dataAnomalySummary{
+		Windows:            dataAnomalyWindows{Days7: emptyWindow, Days30: emptyWindow},
+		ImprovementSignals: []dataAnomalyImprovementSignal{},
+		ActiveDetails:      []dataAnomalyActiveDetail{},
+	}
+	if !reflect.DeepEqual(resp.AnomalySummary, wantSummary) {
+		t.Fatalf("no-project anomaly summary = %+v, want %+v", resp.AnomalySummary, wantSummary)
+	}
 }
 
 // TestDataStats checks REQ-dashboard-013 with thirty-day values, trends, and cutoff.

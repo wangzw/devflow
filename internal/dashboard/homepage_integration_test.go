@@ -93,7 +93,80 @@ func homepageIntegrationMutatedWalkthrough(t *testing.T, now, question string, e
 	lastPoint["output"] = float64(6000)
 	lastPoint["cache_read"] = float64(12000)
 	lastPoint["cache_creation"] = float64(2000)
+	summary := doc["anomaly_summary"].(map[string]any)
+	summary["active"] = 2
+	windows := summary["windows"].(map[string]any)
+	days7 := windows["7d"].(map[string]any)
+	days7["raised"] = 2
+	byKind := days7["by_kind"].([]any)
+	byKind[0].(map[string]any)["raised"] = 2
+	activeDetails := summary["active_details"].([]any)
+	summary["active_details"] = append(activeDetails, map[string]any{
+		"id": 4, "recurrence": 0,
+		"related_dismiss_reason": "", "related_dismiss_count": 0,
+		"improvement_reason": "", "improvement_dismissed": 0,
+	})
+	homepageIntegrationAddDismissalBatch(t, doc)
 	return doc
+}
+
+func homepageIntegrationAddDismissalBatch(t *testing.T, doc map[string]any) {
+	t.Helper()
+	decisions, ok := doc["decisions"].([]any)
+	if !ok {
+		t.Fatal("sample decisions is not an array")
+	}
+	const at = "2026-12-17T09:45:00+08:00"
+	for i, anomalyID := range []int{3, 4} {
+		decisions = append(decisions, map[string]any{
+			"project":             "example/app",
+			"id":                  101 + i,
+			"source":              "session",
+			"question":            fmt.Sprintf("%d issue dismissed as known upstream", anomalyID),
+			"options":             []any{"Handle", "Do not handle"},
+			"choice":              "Do not handle",
+			"reason":              "known upstream issue",
+			"undo":                "No undo is needed after correcting it",
+			"by":                  "architect-a",
+			"at":                  at,
+			"corrected_at":        nil,
+			"item":                nil,
+			"category":            "anomaly_dismissal",
+			"dismiss_anomaly_ids": []any{anomalyID},
+		})
+	}
+	doc["decisions"] = decisions
+}
+
+func homepageIntegrationBatchSample(t *testing.T, now, question string) []byte {
+	t.Helper()
+	doc := sampleDocument(t, "walkthrough")
+	doc["now"] = now
+	if question != "" {
+		waiting := doc["waiting"].([]any)
+		waiting[0].(map[string]any)["question"] = question
+	}
+	homepageIntegrationAddDismissalBatch(t, doc)
+	return marshalDocument(t, doc)
+}
+
+func homepageAnomalyGroupOpen(t *testing.T, ctx context.Context, key string) bool {
+	t.Helper()
+	return evalValue[bool](t, ctx, fmt.Sprintf(
+		`Boolean(document.querySelector('#anomalies details[data-key=%s]')?.open)`,
+		jsLiteral(key),
+	))
+}
+
+func assertHomepageDecisionView(t *testing.T, ctx context.Context, want decisionFilterView) {
+	t.Helper()
+	got := readDecisionFilterView(t, ctx)
+	if !slices.Equal(got.Pressed, want.Pressed) || !slices.Equal(got.Hidden, want.Hidden) ||
+		!slices.Equal(got.VisibleRows, want.VisibleRows) || got.VisibleBatches != want.VisibleBatches ||
+		got.FoldOpen != want.FoldOpen || got.FoldHidden != want.FoldHidden ||
+		got.Expanded != want.Expanded || got.BodyHidden != want.BodyHidden {
+		t.Errorf("decision filter view = %+v, want %+v", got, want)
+	}
 }
 
 type homepageControlState struct {
@@ -370,7 +443,12 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	}
 	settleAppFrames(t, ctx)
 
-	wantInitialCounts := map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"}
+	wantInitialCounts := map[string]string{
+		"needs":     "(1)",
+		"anomalies": "(active 1 · main issue not recorded)",
+		"tasks":     "(2)",
+		"decisions": "(4 · 2 user)",
+	}
 	for _, state := range appSectionStates(t, ctx) {
 		wantLabel, collapsible := collapsibleLabels[state.ID]
 		if state.OuterHidden {
@@ -517,19 +595,40 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	if n := countNodes(t, ctx, "#needs .anomaly"); n != 0 {
 		t.Errorf("#needs anomaly cards = %d, want 0", n)
 	}
-	if n := countNodes(t, ctx, "#anomalies .anomaly"); n != 1 {
+	if n := countNodes(t, ctx, "#anomalies article.anomaly"); n != 1 {
 		t.Errorf("#anomalies anomaly cards = %d, want 1", n)
+	}
+	anomalyGroupKey := "anomaly-group:example/app:issue-unrecorded:architect"
+	if got := evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+		const group = document.querySelector(%s);
+		const summary = group ? group.querySelector(":scope > summary.anomaly-group-summary") : null;
+		if (!group || !summary) return false;
+		summary.click();
+		return group.open && summary.getClientRects().length > 0;
+	})()`, jsLiteral(`#anomalies details[data-key="`+anomalyGroupKey+`"]`))); !got {
+		t.Fatal("anomaly group did not open")
 	}
 	anomalyCard := `#anomalies .anomaly[data-id="3"]`
 	for _, want := range []string{
 		"example/app", "Anomaly: issue not recorded",
 		"issue example/app#57 (Add CSV export) is open and has no recorded item",
 		"Active, handled by session", "No item", "architect", "discovered 1 hour ago",
+		"architect: 2026-12-16 18:30:00 UTC-07:00", "aging",
+		"Record the issue as a task, or have the architect confirm it is not work.",
+		"The issue is recorded or has a recorded item.", "First occurrence",
+		"No repeated dismissal signal.",
 	} {
 		assertContains(t, queryText(t, ctx, anomalyCard), want, "Agent anomalies card")
 	}
-	if got := attrTexts(t, ctx, anomalyCard+" dt"); !slices.Equal(got, []string{"Item", "Handled by", "Discovered"}) {
-		t.Errorf("Agent anomalies card labels = %v, want [Item Handled by Discovered]", got)
+	wantAnomalyLabels := []string{
+		"Item", "Handled by", "Last recorded", "Discovered", "Age grade",
+		"Next step", "Close when", "Recurrence", "Related dismiss reason", "Improvement tracker",
+	}
+	if got := attrTexts(t, ctx, anomalyCard+" dt"); !slices.Equal(got, wantAnomalyLabels) {
+		t.Errorf("Agent anomalies card labels = %v, want %v", got, wantAnomalyLabels)
+	}
+	if got := attrValues(t, ctx, anomalyCard+" dd.age-grade", "age"); !slices.Equal(got, []string{"aging"}) {
+		t.Errorf("Agent anomalies card age grade = %v, want [aging]", got)
 	}
 	if got := queryText(t, ctx, anomalyCard+" .recipients"); got != "architect" {
 		t.Errorf("Agent anomalies card Handled by = %q, want architect", got)
@@ -537,8 +636,11 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	if got := queryText(t, ctx, anomalyCard+" .agent-status"); got != "Active, handled by session" {
 		t.Errorf("Agent anomalies card status = %q, want Active, handled by session", got)
 	}
+	if got := queryText(t, ctx, anomalyCard+" .related-dismiss-reason"); got != "None" {
+		t.Errorf("Agent anomalies card Related dismiss reason = %q, want None", got)
+	}
 	assertContains(t, queryText(t, ctx, "#anomalies .anomalies-note"),
-		"These anomalies are handled by agent sessions, not by you.", "Agent anomalies note")
+		"These anomalies are handled by agent sessions, not by you. Unassigned anomalies wait for a session to pick them up.", "Agent anomalies note")
 
 	// Task progress bar, all-unit expansion and the trailing root-unit row.
 	taskRow := `#tasks details[data-key="task:example/app:9"]`
@@ -937,8 +1039,17 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	}
 	assertNotContains(t, session, "Embed web files", "engineer-1 session compactness")
 
-	if got := attrValues(t, ctx, "#decisions details.decision-row", "id"); !slices.Equal(got, []string{"10", "8", "9", "11"}) {
+	if got := attrValues(t, ctx, "#decisions details.decision-row", "id"); !slices.Equal(got, []string{"10", "11", "8", "9"}) {
 		t.Errorf("decision order = %v", got)
+	}
+	if got := attrTexts(t, ctx, "#decisions details.decision-row .decision-category"); !slices.Equal(got, []string{"User decision", "User decision", "Agent decision", "Agent decision"}) {
+		t.Errorf("decision categories = %v", got)
+	}
+	if got := attrValues(t, ctx, "#decisions details.decision-row .decision-category", "category"); !slices.Equal(got, []string{"user", "user", "agent", "agent"}) {
+		t.Errorf("decision category attributes = %v", got)
+	}
+	if got := attrTexts(t, ctx, `#decisions details[data-key="decision:example/app:11"] dt`); !slices.Equal(got, []string{"Item"}) {
+		t.Errorf("user decision 11 labels = %v, want [Item]", got)
 	}
 	if !evalValue[bool](t, ctx, `(() => {
 		const row = document.querySelector('#decisions details[data-key="decision:example/app:9"]');
@@ -953,10 +1064,13 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	for _, want := range []string{
 		"What should the statistics trend chart be drawn with?", "Inline SVG", "source session",
 		"decided by Agent", "recorded by architect", "2026-12-16 17:00:00 UTC-07:00", "Unit 17",
-		"Question", "Options", "Choice", "Reason", "How to undo", "Decided by", "Recorded by", "Item",
-		"It also needs no extra dependencies.",
+		"Agent decision", "It also needs no extra dependencies.",
 	} {
 		assertContains(t, decision, want, "decision 9")
+	}
+	wantDecisionLabels := []string{"Options", "Reason", "How to undo", "Item"}
+	if got := attrTexts(t, ctx, `#decisions details[data-key="decision:example/app:9"] dt`); !slices.Equal(got, wantDecisionLabels) {
+		t.Errorf("decision 9 labels = %v, want %v", got, wantDecisionLabels)
 	}
 	corrected := queryText(t, ctx, `#decisions details[data-id="11"] .corrected-indicator`)
 	assertContains(t, corrected, "2026-12-16 18:40:00 UTC-07:00", "corrected decision 11")
@@ -1500,7 +1614,12 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	})()`); !slices.Equal(got, []string{"2026-12-17", "40,000", "20,000", "6,000", "12,000", "2,000"}) {
 		t.Errorf("token data table last row after refresh = %v", got)
 	}
-	wantRefreshedCounts := map[string]string{"needs": "(2)", "anomalies": "(2)", "tasks": "(2)", "decisions": "(4)"}
+	wantRefreshedCounts := map[string]string{
+		"needs":     "(2)",
+		"anomalies": "(active 2 · main issue not recorded)",
+		"tasks":     "(2)",
+		"decisions": "(6 · 2 user)",
+	}
 	for _, state := range appSectionStates(t, ctx) {
 		before, collapsible := findSectionState(beforeRefreshStates, state.ID)
 		if !collapsible {
@@ -1526,8 +1645,36 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	if newCard := readHomepageUnitCard(t, ctx, `#units .unit-card[data-id="41"]`); newCard.Expanded != "false" || !newCard.DetailsHidden {
 		t.Errorf("new unit card 41 after refresh = %+v, want collapsed", newCard)
 	}
+	if n := countNodes(t, ctx, "#anomalies article.anomaly"); n != 2 {
+		t.Errorf("#anomalies anomaly cards after refresh = %d, want 2", n)
+	}
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Updated integration question", "content after refresh")
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="2"]`), "Additional question after refresh", "second waiting item after refresh")
+
+	// The refreshed sample adds an anomaly dismissal batch: selecting the
+	// dismissal filter and opening the batch must not send requests.
+	beforeFilterClick := appFetch(t, ctx)
+	clickDecisionFilter(t, ctx, `#decisions .decision-filter-button[data-decision-filter="anomaly_dismissal"]`)
+	clickDecisionSummary(t, ctx, "dismissal batch", `#decisions details.decision-batch`)
+	if after := appFetch(t, ctx); after.Count != beforeFilterClick.Count {
+		t.Errorf("decision filter and batch clicks made %d new fetches, want 0", after.Count-beforeFilterClick.Count)
+	}
+	beforeView := readDecisionFilterView(t, ctx)
+	if !slices.Equal(beforeView.Pressed, []string{"false", "false", "false", "true"}) ||
+		!slices.Equal(beforeView.Hidden, []string{"user", "agent"}) ||
+		!beforeView.FoldOpen || beforeView.FoldHidden || beforeView.Expanded != "true" {
+		t.Errorf("decision filter view after clicks = %+v", beforeView)
+	}
+	batchSummary := queryText(t, ctx, `#decisions details[data-key="decision-batch:101,102"] > summary`)
+	if want := "2 decisions · 2 anomalies · known upstream issue · 2026-12-16 18:45:00 UTC-07:00"; batchSummary != want {
+		t.Errorf("dismissal batch summary = %q, want %q", batchSummary, want)
+	}
+	if got := attrValues(t, ctx, `#decisions details[data-key="decision-batch:101,102"] details.decision-row`, "id"); !slices.Equal(got, []string{"101", "102"}) {
+		t.Errorf("dismissal batch row ids = %v, want [101 102]", got)
+	}
+	if got := queryText(t, ctx, `#decisions details[data-key="decision:example/app:101"] .decision-category`); got != "Anomaly dismissal" {
+		t.Errorf("dismissal decision category = %q, want Anomaly dismissal", got)
+	}
 
 	// The refreshed sample adds unknown-status and overflowing-column units:
 	// Other appears, and the in-progress remainder sits in a collapse control.
@@ -1599,10 +1746,15 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	for _, want := range []string{
 		"task:example/app:9", "decision:example/app:9",
 		"stats-method:example/app", "chart:example/app:tokens", "units-collapse:in-progress",
+		"decision-batch:101,102", anomalyGroupKey,
 	} {
 		if !slices.Contains(thirdState.OpenKeys, want) {
 			t.Errorf("open controls after second refresh = %v, missing %q", thirdState.OpenKeys, want)
 		}
+	}
+	assertHomepageDecisionView(t, ctx, beforeView)
+	if !homepageAnomalyGroupOpen(t, ctx, anomalyGroupKey) {
+		t.Error("anomaly group closed after second refresh")
 	}
 	if thirdState.Focus != secondState.Focus {
 		t.Errorf("focus after second refresh = %q, want %q", thirdState.Focus, secondState.Focus)
@@ -1650,10 +1802,15 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	for _, want := range []string{
 		"task:example/app:9", "decision:example/app:9",
 		"stats-method:example/app", "chart:example/app:tokens", "units-collapse:in-progress",
+		"decision-batch:101,102", anomalyGroupKey,
 	} {
 		if !slices.Contains(fourthState.OpenKeys, want) {
 			t.Errorf("open controls after third refresh = %v, missing %q", fourthState.OpenKeys, want)
 		}
+	}
+	assertHomepageDecisionView(t, ctx, beforeView)
+	if !homepageAnomalyGroupOpen(t, ctx, anomalyGroupKey) {
+		t.Error("anomaly group closed after third refresh")
 	}
 	if fourthState.Focus != beforeThird.Focus {
 		t.Errorf("focus after third refresh = %q, want %q", fourthState.Focus, beforeThird.Focus)
@@ -1966,11 +2123,16 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 
 	first := waitAppRequest(t, api)
 	assertDashboardRequest(t, first, "")
-	replySample(t, first, "walkthrough")
+	replyApp(t, first, http.StatusOK, "application/json", homepageIntegrationBatchSample(t, "2026-12-17T10:00:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
 	for _, state := range appSectionStates(t, ctx) {
-		if want, ok := map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"}[state.ID]; ok {
+		if want, ok := map[string]string{
+			"needs":     "(1)",
+			"anomalies": "(active 1 · main issue not recorded)",
+			"tasks":     "(2)",
+			"decisions": "(6 · 2 user)",
+		}[state.ID]; ok {
 			if state.Count != want || state.Expanded != "false" || !state.BodyHidden || state.BodyDisplay != "none" {
 				t.Errorf("section %s after initial load = %+v, want count %q collapsed", state.ID, state, want)
 			}
@@ -1991,6 +2153,23 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 	}
 	expandUnitColumn(t, ctx, "ready-to-land")
 	expandUnitCard(t, ctx, `#units .unit-card[data-id="12"]`)
+	clickDecisionFilter(t, ctx, `#decisions .decision-filter-button[data-decision-filter="anomaly_dismissal"]`)
+	clickDecisionSummary(t, ctx, "dismissal batch", `#decisions details.decision-batch`)
+	anomalyGroupKey := "anomaly-group:example/app:issue-unrecorded:architect"
+	if !evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+		const summary = document.querySelector(%s);
+		if (!summary) return false;
+		summary.click();
+		return true;
+	})()`, jsLiteral(`#anomalies details[data-key="`+anomalyGroupKey+`"] > summary`))) {
+		t.Fatal("cannot open anomaly group before error")
+	}
+	beforeView := readDecisionFilterView(t, ctx)
+	if !slices.Equal(beforeView.Pressed, []string{"false", "false", "false", "true"}) ||
+		!beforeView.FoldOpen || beforeView.FoldHidden ||
+		!homepageAnomalyGroupOpen(t, ctx, anomalyGroupKey) {
+		t.Fatalf("state before refresh error = view %+v groupOpen %v", beforeView, homepageAnomalyGroupOpen(t, ctx, anomalyGroupKey))
+	}
 	before := appSectionStates(t, ctx)
 	beforeColumns := appOpenUnitColumnKeys(t, ctx)
 	if !slices.Equal(beforeColumns, []string{"ready-to-land"}) {
@@ -2054,6 +2233,13 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 	if got := appSectionStates(t, ctx); !slices.Equal(got, before) {
 		t.Errorf("section states after refresh error = %+v, want %+v", got, before)
 	}
+	assertHomepageDecisionView(t, ctx, beforeView)
+	if !homepageAnomalyGroupOpen(t, ctx, anomalyGroupKey) {
+		t.Error("anomaly group closed after refresh error")
+	}
+	if got := attrValues(t, ctx, `#decisions details.decision-batch details.decision-row`, "id"); !slices.Equal(got, []string{"101", "102"}) {
+		t.Errorf("dismissal batch rows after refresh error = %v, want [101 102]", got)
+	}
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "content after error")
 	assertContains(t, queryText(t, ctx, "#tasks"), "Deliver the Dashboard web page", "content after error")
 	if n := evalValue[int](t, ctx, `document.querySelector('#needs .waiting-item[data-id="1"]').getClientRects().length`); n == 0 {
@@ -2086,6 +2272,7 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 	doc := sampleDocument(t, "walkthrough")
 	doc["now"] = "2026-12-17T11:00:00+08:00"
 	delete(doc, "stats")
+	homepageIntegrationAddDismissalBatch(t, doc)
 	replyApp(t, third, http.StatusOK, "application/json", marshalDocument(t, doc))
 	waitAppState(t, ctx, "stale")
 	status = queryStatusText(t, ctx)
@@ -2094,6 +2281,10 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 	assertNotContains(t, status, appLocalTime("2026-12-17T11:00:00+08:00"), "stale after missing sections")
 	if got := appSectionStates(t, ctx); !slices.Equal(got, before) {
 		t.Errorf("section states after missing sections = %+v, want %+v", got, before)
+	}
+	assertHomepageDecisionView(t, ctx, beforeView)
+	if !homepageAnomalyGroupOpen(t, ctx, anomalyGroupKey) {
+		t.Error("anomaly group closed after missing sections")
 	}
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "content after missing sections")
 	if got := appOpenUnitColumnKeys(t, ctx); !slices.Equal(got, beforeColumns) {
@@ -2107,11 +2298,15 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 	advanceApp(t, ctx, 5*time.Second)
 	fourth := waitAppRequest(t, api)
 	assertDashboardRequest(t, fourth, "")
-	replyApp(t, fourth, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:05:00+08:00", "Recovered integration question"))
+	replyApp(t, fourth, http.StatusOK, "application/json", homepageIntegrationBatchSample(t, "2026-12-17T10:05:00+08:00", "Recovered integration question"))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:05:00+08:00"))
 	if got := appSectionStates(t, ctx); !slices.Equal(got, before) {
 		t.Errorf("section states after stale recovery = %+v, want %+v", got, before)
+	}
+	assertHomepageDecisionView(t, ctx, beforeView)
+	if !homepageAnomalyGroupOpen(t, ctx, anomalyGroupKey) {
+		t.Error("anomaly group closed after stale recovery")
 	}
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Recovered integration question", "content after stale recovery")
 	if n := evalValue[int](t, ctx, `document.querySelector('#needs .waiting-item[data-id="1"]').getClientRects().length`); n == 0 {
@@ -2183,7 +2378,12 @@ func TestHomepageIntegrationUnknownProjectAndNoProjects(t *testing.T) {
 			t.Errorf("section hidden states after recovery = %v, want all visible", hidden)
 		}
 		for _, state := range appSectionStates(t, ctx) {
-			want, collapsible := map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"}[state.ID]
+			want, collapsible := map[string]string{
+				"needs":     "(1)",
+				"anomalies": "(active 1 · main issue not recorded)",
+				"tasks":     "(2)",
+				"decisions": "(4 · 2 user)",
+			}[state.ID]
 			if !collapsible {
 				if state.HasToggle || state.BodyHidden || state.Count != "" {
 					t.Errorf("section %s after unknown-project recovery = %+v, want open without a count", state.ID, state)
@@ -2313,7 +2513,12 @@ func TestHomepageIntegrationUnknownProjectAndNoProjects(t *testing.T) {
 			if state.Expanded != prev.Expanded || state.BodyHidden != prev.BodyHidden || state.BodyDisplay != prev.BodyDisplay {
 				t.Errorf("section %s state after projects recover = %+v, want %+v", state.ID, state, prev)
 			}
-			if want, ok := map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"}[state.ID]; ok && state.Count != want {
+			if want, ok := map[string]string{
+				"needs":     "(1)",
+				"anomalies": "(active 1 · main issue not recorded)",
+				"tasks":     "(2)",
+				"decisions": "(4 · 2 user)",
+			}[state.ID]; ok && state.Count != want {
 				t.Errorf("section %s count after projects recover = %q, want %q", state.ID, state.Count, want)
 			}
 		}
@@ -2403,7 +2608,12 @@ func TestHomepageIntegrationIncompleteModuleRecovery(t *testing.T) {
 		t.Errorf("page reloaded during incomplete recovery: load count = %d, want 1", got)
 	}
 	for _, state := range appSectionStates(t, ctx) {
-		if want, ok := map[string]string{"needs": "(1)", "anomalies": "(1)", "tasks": "(2)", "decisions": "(4)"}[state.ID]; ok {
+		if want, ok := map[string]string{
+			"needs":     "(1)",
+			"anomalies": "(active 1 · main issue not recorded)",
+			"tasks":     "(2)",
+			"decisions": "(4 · 2 user)",
+		}[state.ID]; ok {
 			if state.Count != want || state.Expanded != "false" || !state.BodyHidden || state.BodyDisplay != "none" {
 				t.Errorf("section %s after incomplete recovery = %+v, want count %q collapsed", state.ID, state, want)
 			}
