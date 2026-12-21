@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-
-	github "github.com/wangzw/devflow/internal/external/github"
 )
 
 const (
@@ -143,10 +141,10 @@ func scrubError(err *Error, token string) *Error {
 		return err
 	}
 	if err.Message != "" {
-		err.Message = github.Redact(err.Message, token)
+		err.Message = Redact(err.Message, token)
 	}
 	if err.CurrentHead != "" {
-		err.CurrentHead = github.Redact(err.CurrentHead, token)
+		err.CurrentHead = Redact(err.CurrentHead, token)
 	}
 	return err
 }
@@ -156,10 +154,10 @@ func scrubTokens(err *Error, tokens ...string) *Error {
 		return nil
 	}
 	if err.Message != "" {
-		err.Message = github.Redact(err.Message, tokens...)
+		err.Message = Redact(err.Message, tokens...)
 	}
 	if err.CurrentHead != "" {
-		err.CurrentHead = github.Redact(err.CurrentHead, tokens...)
+		err.CurrentHead = Redact(err.CurrentHead, tokens...)
 	}
 	return err
 }
