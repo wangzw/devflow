@@ -998,9 +998,13 @@ func (r *Repo) refExists(dir, date, ref string) (bool, error) {
 	return false, repoGitErr(args, dir, err, stderr)
 }
 
+// errRemoteUnavailable reports a remote operation attempted while Break keeps
+// the bare remote out of place.
+var errRemoteUnavailable = errors.New("sandbox.Repo: remote is unavailable until Break is called again")
+
 func (r *Repo) requireRemote() {
 	if r.broken {
-		r.env.t.Fatalf("sandbox.Repo: remote is unavailable until Break is called again")
+		r.env.t.Fatalf("%v", errRemoteUnavailable)
 	}
 }
 
