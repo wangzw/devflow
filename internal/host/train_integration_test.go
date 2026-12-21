@@ -26,9 +26,11 @@ import (
 	"github.com/vislake/speed/pkg/mcp/events"
 
 	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/sandbox"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 const (
@@ -39,6 +41,8 @@ const (
 	trainIntegrationProjectDescription = "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."
 
 	trainIntegrationSecret = "gho_train_integration_secret_do_not_leak_9f3a"
+
+	trainIntegrationEnabledConfig = "train:\n  enabled: true\n"
 )
 
 var trainIntegrationTrainTableNames = []string{
@@ -733,7 +737,7 @@ func trainIntegrationRequiredStrings(t *testing.T, raw any) []string {
 // the MCP devflow tool schemas, the train.event registration and the absence
 // of legacy merge-train MCP or HTTP routes.
 func TestTrainIntegrationOpenAPIAndMCPTools(t *testing.T) {
-	f := newTrainIntegrationFixture(t, "")
+	f := newTrainIntegrationFixture(t, trainIntegrationEnabledConfig)
 	f.start()
 
 	docRes := f.request(http.MethodGet, "/openapi.json", nil, nil)
@@ -1093,7 +1097,7 @@ func TestTrainIntegrationOpenAPIAndMCPTools(t *testing.T) {
 	}
 }
 
-func (f *trainIntegrationFixture) eventsList() map[string]any {
+func (f *trainIntegrationFixture) eventsListRaw() trainIntegrationResponse {
 	f.t.Helper()
 	body := map[string]any{
 		"jsonrpc": "2.0",
@@ -1107,11 +1111,15 @@ func (f *trainIntegrationFixture) eventsList() map[string]any {
 			},
 		},
 	}
-	res := f.mcpPost(body, "", map[string]string{
+	return f.mcpPost(body, "", map[string]string{
 		"Mcp-Protocol-Version": "2026-07-28",
 		"Mcp-Method":           "events/list",
 	})
-	resultRaw, _ := trainIntegrationMCPEnvelope(f.t, res)
+}
+
+func (f *trainIntegrationFixture) eventsList() map[string]any {
+	f.t.Helper()
+	resultRaw, _ := trainIntegrationMCPEnvelope(f.t, f.eventsListRaw())
 	var result map[string]any
 	if err := json.Unmarshal(resultRaw, &result); err != nil {
 		f.t.Fatalf("decode events/list result %s: %v", resultRaw, err)
@@ -1171,6 +1179,7 @@ func trainIntegrationScopeEndpoints() []trainIntegrationEndpointCase {
 // and explicit MCP project selection.
 func TestTrainIntegrationHTTPProjectScope(t *testing.T) {
 	f := newTrainIntegrationFixture(t, `train:
+  enabled: true
   projects:
     acme/beta:
       max-targets: 7
@@ -1420,6 +1429,7 @@ func trainIntegrationAssertConfigIsolation(t *testing.T, f *trainIntegrationFixt
 // separate state, events and effective configuration.
 func TestTrainIntegrationTwoProjectsIsolation(t *testing.T) {
 	f := newTrainIntegrationFixture(t, `train:
+  enabled: true
   projects:
     acme/beta:
       max-targets: 7
@@ -1609,7 +1619,7 @@ func trainIntegrationGHMarkerCount(t *testing.T, marker string) int {
 func TestTrainIntegrationMigrateAndBackup(t *testing.T) {
 	_, ghMarker := trainIntegrationInstallFailingGH(t)
 	dir := t.TempDir()
-	configPath, dataDir := migrateTestWriteConfig(t, dir, "")
+	configPath, dataDir := migrateTestWriteConfig(t, dir, trainIntegrationEnabledConfig)
 	paths := pathsOf(dataDir)
 
 	result := serveTestRun("migrate", "--config", configPath)
@@ -1708,7 +1718,7 @@ func TestTrainIntegrationMigrateAndBackup(t *testing.T) {
 // auth-error problem without leaking secrets when a train GitHub operation runs.
 func TestTrainIntegrationLazyAuth(t *testing.T) {
 	_, ghMarker := trainIntegrationInstallFailingGH(t)
-	f := newTrainIntegrationFixtureWithSandbox(t, "", false)
+	f := newTrainIntegrationFixtureWithSandbox(t, trainIntegrationEnabledConfig, false)
 	f.start()
 
 	res := f.request(http.MethodGet, "/health", nil, nil)
@@ -1785,7 +1795,7 @@ func TestTrainIntegrationLazyAuth(t *testing.T) {
 // and that legacy devflow session, ledger and notify tools remain registered
 // and usable alongside train.
 func TestTrainIntegrationHealthReadyAndLegacyTools(t *testing.T) {
-	f := newTrainIntegrationFixture(t, "")
+	f := newTrainIntegrationFixture(t, trainIntegrationEnabledConfig)
 	f.start()
 	f.registerProject(trainIntegrationAlpha)
 
@@ -1891,4 +1901,456 @@ func TestTrainIntegrationHealthReadyAndLegacyTools(t *testing.T) {
 	if len(notifications.Notifications) != 0 {
 		t.Errorf("notify.list returned %d notifications for a new session, want 0", len(notifications.Notifications))
 	}
+}
+
+// trainIntegrationAssertDisabledBaseline checks that a running service with
+// train disabled matches the pre-train baseline: no train module, routes, MCP
+// tools, OpenAPI paths/schemas or train.event, no train migrations or schema
+// fingerprint change, no GitHub/token requests and a prompt Stop without the
+// train drain wait.
+func trainIntegrationAssertDisabledBaseline(t *testing.T, f *trainIntegrationFixture, ghMarker string) {
+	t.Helper()
+	if f.config.TrainEnabled {
+		t.Fatal("TrainEnabled = true, want false for disabled configuration")
+	}
+	if _, ok := f.inst.registry.Lookup(train.ModuleName); ok {
+		t.Errorf("registered modules include %q, want no train module", train.ModuleName)
+	}
+	if _, err := core.Resolve[train.ManagerService](f.inst.registry); !errors.Is(err, core.ErrMissingProvider) {
+		t.Errorf("resolve train.ManagerService while disabled: err = %v, want ErrMissingProvider", err)
+	}
+
+	for _, probe := range []string{"/health", "/ready"} {
+		res := f.request(http.MethodGet, probe, nil, nil)
+		if res.status != http.StatusOK {
+			t.Errorf("GET %s answered %d, want 200; body %s", probe, res.status, res.body)
+		}
+	}
+
+	for _, endpoint := range trainIntegrationScopeEndpoints() {
+		res := f.request(endpoint.method, endpoint.path, nil, endpoint.body)
+		if res.status != http.StatusNotFound {
+			t.Errorf("%s %s answered %d while train disabled, want 404; body %s",
+				endpoint.method, endpoint.path, res.status, res.body)
+		}
+	}
+	for _, legacy := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/mcp/train"},
+		{http.MethodPost, "/mcp/train"},
+		{http.MethodGet, "/api/v1/status"},
+		{http.MethodPost, "/api/v1/submit"},
+	} {
+		res := f.request(legacy.method, legacy.path, map[string]string{
+			"Content-Type": "application/json",
+			"Accept":       "application/json, text/event-stream",
+		}, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
+		if res.status != http.StatusNotFound {
+			t.Errorf("%s %s answered %d while train disabled, want 404; body %s",
+				legacy.method, legacy.path, res.status, res.body)
+		}
+	}
+
+	docRes := f.request(http.MethodGet, "/openapi.json", nil, nil)
+	doc := trainIntegrationExpectSuccess(t, docRes)
+	paths, ok := doc["paths"].(map[string]any)
+	if !ok {
+		t.Fatalf("OpenAPI document has no paths object: %v", doc["paths"])
+	}
+	for path := range paths {
+		if strings.HasPrefix(path, "/api/v1/trains") {
+			t.Errorf("disabled OpenAPI declares train path %s", path)
+		}
+	}
+	operations := trainIntegrationOpenAPIOperations(t, doc)
+	for id := range operations {
+		if strings.HasPrefix(id, "train.") {
+			t.Errorf("disabled OpenAPI declares train operation %s", id)
+		}
+	}
+	for _, id := range trainIntegrationLegacyOperations {
+		if _, ok := operations[id]; !ok {
+			t.Errorf("disabled OpenAPI is missing legacy operation %s", id)
+		}
+	}
+	components, _ := doc["components"].(map[string]any)
+	schemas, _ := components["schemas"].(map[string]any)
+	if problem, _ := schemas["Problem"].(map[string]any); problem == nil {
+		t.Error("disabled OpenAPI lacks the shared Problem schema")
+	}
+	for _, name := range trainIntegrationExpectedSchemas {
+		if name == "Problem" {
+			continue
+		}
+		if _, ok := schemas[name]; ok {
+			t.Errorf("disabled OpenAPI declares train schema %q", name)
+		}
+	}
+
+	tools := f.toolsList()
+	gotTools := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		gotTools = append(gotTools, tool.Name)
+	}
+	sort.Strings(gotTools)
+	wantTools := slices.Clone(trainIntegrationLegacyOperations)
+	sort.Strings(wantTools)
+	if !slices.Equal(gotTools, wantTools) {
+		t.Errorf("disabled MCP tools = %v, want legacy tools %v", gotTools, wantTools)
+	}
+	for _, name := range gotTools {
+		if strings.HasPrefix(name, "train.") {
+			t.Errorf("disabled MCP tools include %s", name)
+		}
+	}
+
+	eventsRes := f.eventsListRaw()
+	var eventsEnvelope struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(eventsRes.body, &eventsEnvelope); err != nil {
+		t.Fatalf("decode disabled events/list envelope %s: %v", eventsRes.body, err)
+	}
+	if eventsEnvelope.Error != nil {
+		if eventsEnvelope.Error.Code != -32601 || !strings.Contains(eventsEnvelope.Error.Message, "events/list") {
+			t.Errorf("disabled events/list error = %+v, want method-not-found without event types", eventsEnvelope.Error)
+		}
+	} else {
+		var listed map[string]any
+		if err := json.Unmarshal(eventsEnvelope.Result, &listed); err != nil {
+			t.Fatalf("decode disabled events/list result %s: %v", eventsEnvelope.Result, err)
+		}
+		rawEvents, ok := listed["events"].([]any)
+		if !ok {
+			t.Fatalf("events/list has no events array while disabled: %v", listed)
+		}
+		for _, rawEvent := range rawEvents {
+			event, _ := rawEvent.(map[string]any)
+			if event["name"] == "train.event" {
+				t.Errorf("disabled events/list declares train.event")
+			}
+		}
+	}
+	for _, resource := range core.Resources[events.Type](f.inst.registry) {
+		if resource.Value.Name == "train.event" {
+			t.Errorf("disabled registry declares train.event")
+		}
+	}
+
+	dbPath := pathsOf(f.dataDir).Database
+	if tables := trainIntegrationTrainTables(t, dbPath); len(tables) != 0 {
+		t.Errorf("disabled database has train tables %v, want none", tables)
+	}
+	if rows := startTestQueryInt(t, dbPath, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 0 {
+		t.Errorf("disabled database has %d train migration rows, want 0", rows)
+	}
+	wantFingerprint := migrateTestFingerprint(t, DefaultModules(f.config, f.clk))
+	stored := dbCheckTestRead(t, pathsOf(f.dataDir).Fingerprint)
+	if string(stored) != wantFingerprint+"\n" {
+		t.Errorf("disabled schema fingerprint = %q, want baseline %q", string(stored), wantFingerprint+"\n")
+	}
+	enabledConfig := f.config
+	enabledConfig.TrainEnabled = true
+	enabledModules := DefaultModules(enabledConfig, f.clk)
+	withoutTrain := slices.DeleteFunc(slices.Clone(enabledModules), func(module core.Module) bool {
+		return module.Name == train.ModuleName
+	})
+	if baseline := migrateTestFingerprint(t, withoutTrain); baseline != wantFingerprint {
+		t.Errorf("disabled fingerprint = %s, want pre-train baseline fingerprint %s", wantFingerprint, baseline)
+	}
+
+	if requests := f.github.Requests(); len(requests) != 0 {
+		t.Errorf("disabled service made %d GitHub requests, want none", len(requests))
+	}
+	if count := trainIntegrationGHMarkerCount(t, ghMarker); count != 0 {
+		t.Errorf("disabled service invoked gh %d times, want no token request", count)
+	}
+
+	const stopBound = 2 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), stopBound)
+	defer cancel()
+	stoppedAt := time.Now()
+	if err := f.inst.Stop(ctx); err != nil {
+		t.Errorf("disabled Stop: %v", err)
+	}
+	if elapsed := time.Since(stoppedAt); elapsed >= stopBound {
+		t.Errorf("disabled Stop took %s, want under %s with no train drain wait", elapsed, stopBound)
+	}
+}
+
+// TestTrainIntegrationDisabledDefaultBaseline checks that a configuration with
+// no train section leaves devflow on the pre-train baseline.
+func TestTrainIntegrationDisabledDefaultBaseline(t *testing.T) {
+	_, ghMarker := trainIntegrationInstallFailingGH(t)
+	f := newTrainIntegrationFixtureWithSandbox(t, "", false)
+	f.start()
+	trainIntegrationAssertDisabledBaseline(t, f, ghMarker)
+}
+
+// TestTrainIntegrationDisabledWithOverrides checks that explicit
+// train.enabled: false with valid overrides behaves like the baseline while
+// LoadConfig still validates those overrides.
+func TestTrainIntegrationDisabledWithOverrides(t *testing.T) {
+	_, ghMarker := trainIntegrationInstallFailingGH(t)
+	f := newTrainIntegrationFixtureWithSandbox(t, `train:
+  enabled: false
+  max-targets: 7
+  poll-interval: 30s
+  projects:
+    acme/beta:
+      max-targets: 3
+      allowed-targets: [main, develop]
+`, false)
+	f.start()
+	if f.config.TrainEnabled {
+		t.Fatal("TrainEnabled = true, want false for explicit train.enabled: false")
+	}
+	beta, err := f.config.EffectiveTrainConfig(external.Project{Name: trainIntegrationBeta, Target: "main"})
+	if err != nil {
+		t.Fatalf("EffectiveTrainConfig(beta) while disabled: %v", err)
+	}
+	if beta.MaxTargets != 3 || beta.PollInterval != 30*time.Second ||
+		!slices.Equal(beta.AllowedTargets, []string{"main", "develop"}) {
+		t.Errorf("disabled beta EffectiveTrainConfig = %+v, want stored override", beta)
+	}
+	other, err := f.config.EffectiveTrainConfig(external.Project{Name: "acme/other", Target: "main"})
+	if err != nil {
+		t.Fatalf("EffectiveTrainConfig(other) while disabled: %v", err)
+	}
+	if other.MaxTargets != 7 || other.PollInterval != 30*time.Second ||
+		!slices.Equal(other.AllowedTargets, []string{"main"}) {
+		t.Errorf("disabled other EffectiveTrainConfig = %+v, want global overrides", other)
+	}
+	trainIntegrationAssertDisabledBaseline(t, f, ghMarker)
+
+	for _, tc := range []struct {
+		name  string
+		block string
+		wants []string
+	}{
+		{
+			name:  "invalid global value",
+			block: "train:\n  enabled: false\n  max-targets: 0\n",
+			wants: []string{"train.max-targets", "between 1 and 1000"},
+		},
+		{
+			name:  "invalid project override",
+			block: "train:\n  enabled: false\n  projects:\n    acme/beta:\n      max-targets: 0\n",
+			wants: []string{"train.projects.acme/beta.max-targets", "between 1 and 1000"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			configPath, _ := migrateTestWriteConfig(t, dir, tc.block)
+			_, err := LoadConfig(configPath)
+			if err == nil {
+				t.Fatal("LoadConfig accepted invalid train override while disabled")
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("LoadConfig error %q does not contain %q", err.Error(), want)
+				}
+			}
+		})
+	}
+}
+
+// TestTrainIntegrationDisabledMigrateAndFingerprint checks disabled migrate
+// creates only baseline tables and fingerprint, explicit false with overrides
+// yields the same fingerprint, and enabling train against an existing baseline
+// database changes the fingerprint and takes a safety backup before applying
+// train migrations.
+func TestTrainIntegrationDisabledMigrateAndFingerprint(t *testing.T) {
+	_, ghMarker := trainIntegrationInstallFailingGH(t)
+	dir := t.TempDir()
+	configPath, dataDir := migrateTestWriteConfig(t, dir, "")
+	paths := pathsOf(dataDir)
+
+	result := serveTestRun("migrate", "--config", configPath)
+	if result.code != cliExitSuccess || result.stdout != "" || result.stderr != "" {
+		t.Fatalf("disabled devflow migrate = exit %d stdout %q stderr %q, want exit 0 with empty output",
+			result.code, result.stdout, result.stderr)
+	}
+	c, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if c.TrainEnabled {
+		t.Fatal("TrainEnabled = true, want default false without train section")
+	}
+	disabledFingerprint := migrateTestFingerprint(t, DefaultModules(c, clock.Real()))
+	dataDirTestCheckFile(t, paths.Fingerprint, 0o600, disabledFingerprint+"\n")
+	if tables := trainIntegrationTrainTables(t, paths.Database); len(tables) != 0 {
+		t.Errorf("disabled migrate created train tables %v, want none", tables)
+	}
+	if rows := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 0 {
+		t.Errorf("disabled migrate recorded %d train migrations, want 0", rows)
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
+		t.Errorf("disabled migrate backups = %v, want none", backups)
+	}
+	if count := trainIntegrationGHMarkerCount(t, ghMarker); count != 0 {
+		t.Errorf("disabled migrate invoked gh %d times, want none", count)
+	}
+	startTestAssertLockFree(t, dataDir)
+
+	enabledConfig := c
+	enabledConfig.TrainEnabled = true
+	enabledModules := DefaultModules(enabledConfig, clock.Real())
+	enabledFingerprint := migrateTestFingerprint(t, enabledModules)
+	if enabledFingerprint == disabledFingerprint {
+		t.Errorf("enabled fingerprint = disabled fingerprint %s, want train migrations included", disabledFingerprint)
+	}
+	withoutTrain := slices.DeleteFunc(slices.Clone(enabledModules), func(module core.Module) bool {
+		return module.Name == train.ModuleName
+	})
+	if baseline := migrateTestFingerprint(t, withoutTrain); baseline != disabledFingerprint {
+		t.Errorf("disabled fingerprint = %s, want pre-train baseline fingerprint %s", disabledFingerprint, baseline)
+	}
+
+	overridesDir := t.TempDir()
+	overridesConfigPath, overridesDataDir := migrateTestWriteConfig(t, overridesDir, `train:
+  enabled: false
+  max-targets: 7
+  projects:
+    acme/beta:
+      max-targets: 3
+`)
+	result = serveTestRun("migrate", "--config", overridesConfigPath)
+	if result.code != cliExitSuccess || result.stdout != "" || result.stderr != "" {
+		t.Fatalf("disabled-with-overrides migrate = exit %d stdout %q stderr %q, want exit 0 with empty output",
+			result.code, result.stdout, result.stderr)
+	}
+	overridesPaths := pathsOf(overridesDataDir)
+	dataDirTestCheckFile(t, overridesPaths.Fingerprint, 0o600, disabledFingerprint+"\n")
+	if tables := trainIntegrationTrainTables(t, overridesPaths.Database); len(tables) != 0 {
+		t.Errorf("disabled-with-overrides migrate created train tables %v, want none", tables)
+	}
+	if rows := startTestQueryInt(t, overridesPaths.Database, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 0 {
+		t.Errorf("disabled-with-overrides migrate recorded %d train migrations, want 0", rows)
+	}
+	if backups := migrateTestBackupNames(t, overridesPaths.Backups); len(backups) != 0 {
+		t.Errorf("disabled-with-overrides migrate backups = %v, want none", backups)
+	}
+	startTestAssertLockFree(t, overridesDataDir)
+
+	// Enabling train against the existing baseline database changes the schema
+	// fingerprint and takes a safety backup before applying train migrations.
+	configPath, dataDir = migrateTestWriteConfig(t, dir, trainIntegrationEnabledConfig)
+	result = serveTestRun("migrate", "--config", configPath)
+	if result.code != cliExitSuccess || result.stdout != "" || result.stderr != "" {
+		t.Fatalf("enabled migrate over baseline = exit %d stdout %q stderr %q, want exit 0 with empty output",
+			result.code, result.stdout, result.stderr)
+	}
+	trainIntegrationAssertTrainTables(t, paths.Database)
+	if rows := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows == 0 {
+		t.Error("enabled migrate over baseline recorded no train migrations")
+	}
+	dataDirTestCheckFile(t, paths.Fingerprint, 0o600, enabledFingerprint+"\n")
+	backupPath := migrateTestBackupPath(t, paths.Backups)
+	if tables := trainIntegrationTrainTables(t, backupPath); len(tables) != 0 {
+		t.Errorf("safety backup contains train tables %v, want baseline tables only", tables)
+	}
+	if rows := startTestQueryInt(t, backupPath, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 0 {
+		t.Errorf("safety backup has %d train migration rows, want baseline only", rows)
+	}
+	if got := startTestQueryInt(t, backupPath, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'projects'"); got != 1 {
+		t.Errorf("safety backup projects table count = %d, want baseline schema", got)
+	}
+	if count := trainIntegrationGHMarkerCount(t, ghMarker); count != 0 {
+		t.Errorf("enabled migrate over baseline invoked gh %d times, want none", count)
+	}
+	startTestAssertLockFree(t, dataDir)
+
+	result = serveTestRun("migrate", "--config", configPath)
+	if result.code != cliExitSuccess || result.stdout != "" || result.stderr != "" {
+		t.Fatalf("repeat enabled migrate = exit %d stdout %q stderr %q, want exit 0 with empty output",
+			result.code, result.stdout, result.stderr)
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 1 {
+		t.Errorf("repeat enabled migrate backups = %v, want the single baseline backup", backups)
+	}
+	dataDirTestCheckFile(t, paths.Fingerprint, 0o600, enabledFingerprint+"\n")
+	startTestAssertLockFree(t, dataDir)
+}
+
+// TestTrainIntegrationEnabledThenDisabledMigrationError checks that disabling
+// train after its migrations were recorded is rejected as an unknown migration
+// by migrate and start without modifying the database or taking a backup.
+func TestTrainIntegrationEnabledThenDisabledMigrationError(t *testing.T) {
+	dir := t.TempDir()
+	configPath, dataDir := migrateTestWriteConfig(t, dir, trainIntegrationEnabledConfig)
+	paths := pathsOf(dataDir)
+	if err := runMigrateWithModules(context.Background(), configPath, DefaultModules); err != nil {
+		t.Fatalf("enabled migrate: %v", err)
+	}
+	trainIntegrationAssertTrainTables(t, paths.Database)
+	if rows := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows == 0 {
+		t.Fatal("enabled migrate recorded no train migrations")
+	}
+
+	beforeDB := dbCheckTestRead(t, paths.Database)
+	beforeFingerprint := dbCheckTestRead(t, paths.Fingerprint)
+
+	configPath, _ = migrateTestWriteConfig(t, dir, "train:\n  enabled: false\n")
+	c, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig disabled: %v", err)
+	}
+	if c.TrainEnabled {
+		t.Fatal("TrainEnabled = true, want false after disabling train")
+	}
+
+	err = runMigrateWithModules(context.Background(), configPath, DefaultModules)
+	startErr := startTestExpectStartError(t, err, StartUnknownMigration)
+	for _, want := range []string{paths.Database, train.ModuleName, "newer version"} {
+		if !strings.Contains(startErr.Detail, want) {
+			t.Errorf("unknown-migration detail %q does not contain %q", startErr.Detail, want)
+		}
+	}
+	if after := dbCheckTestRead(t, paths.Database); !bytes.Equal(beforeDB, after) {
+		t.Error("disabled migrate changed the database with recorded train migrations")
+	}
+	if after := dbCheckTestRead(t, paths.Fingerprint); !bytes.Equal(beforeFingerprint, after) {
+		t.Error("disabled migrate changed the schema fingerprint")
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
+		t.Errorf("disabled migrate backups = %v, want none", backups)
+	}
+	startTestAssertLockFree(t, dataDir)
+
+	result := serveTestRun("migrate", "--config", configPath)
+	serveTestAssertError(t, result, cliExitRuntime, paths.Database, train.ModuleName, "newer version")
+	if after := dbCheckTestRead(t, paths.Database); !bytes.Equal(beforeDB, after) {
+		t.Error("devflow migrate changed the database with recorded train migrations")
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
+		t.Errorf("devflow migrate backups = %v, want none", backups)
+	}
+	startTestAssertLockFree(t, dataDir)
+
+	_, startErrRaw := Start(context.Background(), StartOptions{
+		DataDir: dataDir,
+		Clock:   clock.Real(),
+		Load:    func() (Config, error) { return LoadConfig(configPath) },
+		Modules: func(loaded Config) []core.Module { return DefaultModules(loaded, clock.Real()) },
+		Stderr:  io.Discard,
+	})
+	startTestExpectStartError(t, startErrRaw, StartUnknownMigration)
+	if after := dbCheckTestRead(t, paths.Database); !bytes.Equal(beforeDB, after) {
+		t.Error("Start changed the database with recorded train migrations")
+	}
+	if after := dbCheckTestRead(t, paths.Fingerprint); !bytes.Equal(beforeFingerprint, after) {
+		t.Error("Start changed the schema fingerprint")
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
+		t.Errorf("Start backups = %v, want none", backups)
+	}
+	startTestAssertLockFree(t, dataDir)
 }
