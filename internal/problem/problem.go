@@ -6,6 +6,8 @@ import (
 	"net/http"
 
 	speedhttp "github.com/vislake/speed/pkg/http"
+
+	"github.com/wangzw/devflow/internal/apperr"
 )
 
 // Extensions holds problem extension members placed at the top level of a problem document.
@@ -49,31 +51,31 @@ func (e *Error) Problem() speedhttp.Problem {
 	}
 }
 
-// ExtensionsOf returns the extension map of the *Error in p.Cause, or nil.
+// ExtensionsOf returns the extension map of the *Error or *apperr.Error in p.Cause, or nil.
 func ExtensionsOf(p speedhttp.Problem) Extensions {
-	if e := errorOf(p); e != nil {
-		return e.Ext
-	}
-	return nil
+	ext, _ := metadataOf(p)
+	return ext
 }
 
-// Headers returns the response headers of the *Error in p.Cause, or nil.
+// Headers returns the response headers of the *Error or *apperr.Error in p.Cause, or nil.
 func Headers(p speedhttp.Problem) map[string]string {
-	if e := errorOf(p); e != nil {
-		return e.Headers
-	}
-	return nil
+	_, headers := metadataOf(p)
+	return headers
 }
 
-func errorOf(p speedhttp.Problem) *Error {
+func metadataOf(p speedhttp.Problem) (Extensions, map[string]string) {
 	if p.Cause == nil {
-		return nil
+		return nil, nil
 	}
-	var e *Error
-	if errors.As(p.Cause, &e) && e != nil {
-		return e
+	var appErr *apperr.Error
+	if errors.As(p.Cause, &appErr) && appErr != nil && (len(appErr.Extensions) > 0 || len(appErr.Headers) > 0) {
+		return Extensions(appErr.Extensions), appErr.Headers
 	}
-	return nil
+	var problemErr *Error
+	if errors.As(p.Cause, &problemErr) && problemErr != nil {
+		return problemErr.Ext, problemErr.Headers
+	}
+	return nil, nil
 }
 
 // ConfigError reports an invalid configuration value with its key path and detail.

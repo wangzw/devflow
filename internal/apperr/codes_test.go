@@ -2,11 +2,14 @@ package apperr_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -15,43 +18,54 @@ import (
 	"github.com/vislake/speed/pkg/log"
 
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/problem"
 )
 
 type codeRow struct {
 	code        apperr.Code
 	status      int
 	problemType string
+	title       string
 }
 
 var errorCodeTable = []codeRow{
-	{apperr.InvalidArgument, 400, "urn:devflow:invalid-argument"},
-	{apperr.EventNotApplicable, 400, "urn:devflow:event-not-applicable"},
-	{apperr.NoSessionKey, 401, "urn:devflow:no-session-key"},
-	{apperr.NotRegistered, 401, "urn:devflow:not-registered"},
-	{apperr.TakenOver, 409, "urn:devflow:taken-over"},
-	{apperr.NameInUse, 409, "urn:devflow:name-in-use"},
-	{apperr.AlreadyRegistered, 409, "urn:devflow:already-registered"},
-	{apperr.ProjectMismatch, 409, "urn:devflow:project-mismatch"},
-	{apperr.UnknownProject, 404, "urn:devflow:unknown-project"},
-	{apperr.UnknownSession, 404, "urn:devflow:unknown-session"},
-	{apperr.NotRecorded, 404, "urn:devflow:not-recorded"},
-	{apperr.NotFound, 404, "urn:devflow:not-found"},
-	{apperr.CommitNotFound, 422, "urn:devflow:commit-not-found"},
-	{apperr.IssueTaken, 409, "urn:devflow:issue-taken"},
-	{apperr.DependencyCycle, 409, "urn:devflow:dependency-cycle"},
-	{apperr.AlreadyResolved, 409, "urn:devflow:already-resolved"},
-	{apperr.NotDismissible, 409, "urn:devflow:not-dismissible"},
-	{apperr.ExternalUnavailable, 502, "urn:devflow:external-unavailable"},
-	{apperr.Stopping, 503, "urn:devflow:stopping"},
-	{apperr.Internal, 500, "urn:devflow:internal"},
+	{apperr.InvalidArgument, 400, "urn:devflow:invalid-argument", "Bad Request"},
+	{apperr.EventNotApplicable, 400, "urn:devflow:event-not-applicable", "Bad Request"},
+	{apperr.NoSessionKey, 401, "urn:devflow:no-session-key", "Unauthorized"},
+	{apperr.NotRegistered, 401, "urn:devflow:not-registered", "Unauthorized"},
+	{apperr.TakenOver, 409, "urn:devflow:taken-over", "Conflict"},
+	{apperr.NameInUse, 409, "urn:devflow:name-in-use", "Conflict"},
+	{apperr.AlreadyRegistered, 409, "urn:devflow:already-registered", "Conflict"},
+	{apperr.ProjectMismatch, 409, "urn:devflow:project-mismatch", "Conflict"},
+	{apperr.UnknownProject, 404, "urn:devflow:unknown-project", "Not Found"},
+	{apperr.UnknownSession, 404, "urn:devflow:unknown-session", "Not Found"},
+	{apperr.NotRecorded, 404, "urn:devflow:not-recorded", "Not Found"},
+	{apperr.NotFound, 404, "urn:devflow:not-found", "Not Found"},
+	{apperr.CommitNotFound, 422, "urn:devflow:commit-not-found", "Unprocessable Entity"},
+	{apperr.IssueTaken, 409, "urn:devflow:issue-taken", "Conflict"},
+	{apperr.DependencyCycle, 409, "urn:devflow:dependency-cycle", "Conflict"},
+	{apperr.AlreadyResolved, 409, "urn:devflow:already-resolved", "Conflict"},
+	{apperr.NotDismissible, 409, "urn:devflow:not-dismissible", "Conflict"},
+	{apperr.ExternalUnavailable, 502, "urn:devflow:external-unavailable", "Bad Gateway"},
+	{apperr.Stopping, 503, "urn:devflow:stopping", "Service Unavailable"},
+	{apperr.Internal, 500, "urn:devflow:internal", "Internal Server Error"},
+	{apperr.CursorExpired, 410, "urn:devflow:cursor-expired", "cursor expired"},
+	{apperr.InvalidState, 409, "urn:devflow:invalid-state", "invalid state"},
+	{apperr.Conflict, 409, "urn:devflow:conflict", "conflict"},
+	{apperr.GitHubError, 502, "urn:devflow:github-error", "GitHub request failed"},
+	{apperr.Timeout, 504, "urn:devflow:timeout", "timeout"},
+	{apperr.AuthError, 502, "urn:devflow:auth-error", "GitHub authentication failed"},
+	{apperr.RateLimited, 503, "urn:devflow:rate-limited", "GitHub rate limited"},
+	{apperr.BranchProtected, 409, "urn:devflow:branch-protected", "branch protected"},
+	{apperr.ConfigError, 500, "urn:devflow:config-error", "configuration error"},
 }
 
-// TestErrorCodeTable checks that each of the table's 20 codes has the expected status and problem type.
+// TestErrorCodeTable checks that each of the table's 29 codes has the expected status, problem type and default title.
 func TestErrorCodeTable(t *testing.T) {
 	t.Parallel()
 
-	if len(errorCodeTable) != 20 {
-		t.Fatalf("error code table has %d entries, want 20", len(errorCodeTable))
+	if len(errorCodeTable) != 29 {
+		t.Fatalf("error code table has %d entries, want 29", len(errorCodeTable))
 	}
 	for _, row := range errorCodeTable {
 		row := row
@@ -76,10 +90,13 @@ func TestErrorCodeTable(t *testing.T) {
 			if p.Detail != wantDetail {
 				t.Errorf("Problem.Detail = %q, want %q", p.Detail, wantDetail)
 			}
+			if p.Title != row.title {
+				t.Errorf("Problem.Title = %q, want %q", p.Title, row.title)
+			}
 			if p.Cause != nil {
 				t.Errorf("Problem.Cause = %v, want nil", p.Cause)
 			}
-			if got := e.Problem(); got.Type != p.Type || got.Status != p.Status || got.Detail != p.Detail || !errors.Is(got.Cause, p.Cause) {
+			if got := e.Problem(); got.Type != p.Type || got.Status != p.Status || got.Title != p.Title || got.Detail != p.Detail || !errors.Is(got.Cause, p.Cause) {
 				t.Errorf("e.Problem() = %+v, want %+v", got, p)
 			}
 		})
@@ -159,7 +176,7 @@ func TestUnknownCodeLogsAndAnswersInternal(t *testing.T) {
 	}
 }
 
-// TestResponsesCoverEveryStatus checks that Responses has one failure response for each status code in the error code table.
+// TestResponsesCoverEveryStatus checks that Responses keeps its eight legacy status entries and declares urn:devflow:invalid-argument for 400.
 func TestResponsesCoverEveryStatus(t *testing.T) {
 	t.Parallel()
 
@@ -172,9 +189,23 @@ func TestResponsesCoverEveryStatus(t *testing.T) {
 			badRequest = response
 		}
 	}
-	wantStatuses := make(map[int]bool)
+	wantStatuses := map[int]bool{
+		http.StatusBadRequest:          true,
+		http.StatusUnauthorized:        true,
+		http.StatusNotFound:            true,
+		http.StatusConflict:            true,
+		http.StatusUnprocessableEntity: true,
+		http.StatusInternalServerError: true,
+		http.StatusBadGateway:          true,
+		http.StatusServiceUnavailable:  true,
+	}
 	for _, row := range errorCodeTable {
-		wantStatuses[row.status] = true
+		if wantStatuses[row.status] {
+			continue
+		}
+		if _, known := count[row.status]; known {
+			t.Errorf("Responses declares legacy-excluded status %d from code %q", row.status, row.code)
+		}
 	}
 	for status := range wantStatuses {
 		if count[status] != 1 {
@@ -275,5 +306,98 @@ func TestFromType(t *testing.T) {
 				t.Errorf("FromType(%q) = (%q, %v), want (\"\", false)", input, code, ok)
 			}
 		})
+	}
+}
+
+// TestProblemTitleAndMetadataFields checks explicit titles and extension/header metadata without a *problem.Error in Cause.
+func TestProblemTitleAndMetadataFields(t *testing.T) {
+	t.Parallel()
+
+	cause := errors.New("secret cause")
+	ext := apperr.Extensions{"next_base": "abc", "latest_cursor": 42}
+	headers := map[string]string{"Retry-After": "5"}
+	e := &apperr.Error{
+		Code:       apperr.Conflict,
+		Detail:     "head moved",
+		Cause:      cause,
+		Title:      "custom conflict",
+		Extensions: ext,
+		Headers:    headers,
+	}
+	p := apperr.Problem(e)
+	if p.Type != "urn:devflow:conflict" || p.Status != http.StatusConflict || p.Title != "custom conflict" ||
+		p.Detail != "head moved" {
+		t.Errorf("Problem(e) = %+v, want conflict with custom title and detail", p)
+	}
+	if p.Cause != e { //nolint:errorlint // Problem() uses e as the metadata carrier when extensions or headers exist.
+		t.Errorf("Problem(e).Cause = %v, want the *apperr.Error itself", p.Cause)
+	}
+	if !errors.Is(p.Cause, cause) {
+		t.Errorf("errors.Is(Problem(e).Cause, cause) = false, want true")
+	}
+	if got := problem.ExtensionsOf(p); !reflect.DeepEqual(got, problem.Extensions(ext)) {
+		t.Errorf("ExtensionsOf() = %v, want %v", got, ext)
+	}
+	if got := problem.Headers(p); !reflect.DeepEqual(got, headers) {
+		t.Errorf("Headers() = %v, want %v", got, headers)
+	}
+
+	wrapped := fmt.Errorf("outer: %w", e)
+	pwrapped := apperr.Problem(wrapped)
+	if pwrapped.Title != "custom conflict" || !reflect.DeepEqual(problem.ExtensionsOf(pwrapped), problem.Extensions(ext)) ||
+		!reflect.DeepEqual(problem.Headers(pwrapped), headers) {
+		t.Errorf("Problem(wrapped) = %+v extensions=%v headers=%v, want metadata of e",
+			pwrapped, problem.ExtensionsOf(pwrapped), problem.Headers(pwrapped))
+	}
+	if !errors.Is(pwrapped.Cause, cause) {
+		t.Errorf("errors.Is(Problem(wrapped).Cause, cause) = false, want true")
+	}
+
+	titleOnly := &apperr.Error{Code: apperr.InvalidState, Title: "target is not paused", Detail: "target is not paused"}
+	ptitle := apperr.Problem(titleOnly)
+	if ptitle.Title != "target is not paused" || ptitle.Type != "urn:devflow:invalid-state" || ptitle.Cause != nil {
+		t.Errorf("Problem(titleOnly) = %+v, want custom title with nil Cause", ptitle)
+	}
+	if got := apperr.Problem(apperr.New(apperr.Timeout, "slow")); got.Title != "timeout" {
+		t.Errorf("Problem(timeout).Title = %q, want timeout", got.Title)
+	}
+}
+
+// TestResponderRendersAppErrorMetadata checks the HTTP responder writes title, extensions and headers of an *apperr.Error directly.
+func TestResponderRendersAppErrorMetadata(t *testing.T) {
+	t.Parallel()
+
+	e := &apperr.Error{
+		Code:       apperr.RateLimited,
+		Detail:     "slow down",
+		Title:      "rate limit occurrence",
+		Extensions: apperr.Extensions{"latest_cursor": 7, "allowed_targets": []string{"main"}},
+		Headers:    map[string]string{"Retry-After": "3"},
+	}
+	recorder := httptest.NewRecorder()
+	problem.Responder{}.RespondError(recorder, httptest.NewRequest(http.MethodGet, "/test", nil), apperr.Problem(e))
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503; body %s", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("Content-Type"); got != "application/problem+json" {
+		t.Errorf("Content-Type = %q, want application/problem+json", got)
+	}
+	if got := recorder.Header().Get("Retry-After"); got != "3" {
+		t.Errorf("Retry-After = %q, want 3", got)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("response is not JSON: %v; body %s", err, recorder.Body.String())
+	}
+	want := map[string]any{
+		"type":            "urn:devflow:rate-limited",
+		"title":           "rate limit occurrence",
+		"status":          float64(http.StatusServiceUnavailable),
+		"detail":          "slow down",
+		"latest_cursor":   float64(7),
+		"allowed_targets": []any{"main"},
+	}
+	if !reflect.DeepEqual(body, want) {
+		t.Errorf("body = %v, want %v", body, want)
 	}
 }

@@ -22,12 +22,10 @@ type problemBody struct {
 
 // RespondError writes p to w with the default problem shape, merged extensions and headers.
 func (Responder) RespondError(w nethttp.ResponseWriter, _ *nethttp.Request, p speedhttp.Problem) {
-	e := errorOf(p)
+	ext, headers := metadataOf(p)
 	header := w.Header()
-	if e != nil {
-		for name, value := range e.Headers {
-			header.Set(name, value)
-		}
+	for name, value := range headers {
+		header.Set(name, value)
 	}
 	header.Del("Content-Length")
 	header.Del("Content-Encoding")
@@ -44,17 +42,13 @@ func (Responder) RespondError(w nethttp.ResponseWriter, _ *nethttp.Request, p sp
 		body.Title = nethttp.StatusText(status)
 	}
 
-	encoded := encodeBody(body, e)
+	encoded := encodeBody(body, ext)
 	header.Set("Content-Type", problemMediaType)
 	w.WriteHeader(status)
 	_, _ = w.Write(encoded)
 }
 
-func encodeBody(body problemBody, e *Error) []byte {
-	var ext Extensions
-	if e != nil {
-		ext = e.Ext
-	}
+func encodeBody(body problemBody, ext Extensions) []byte {
 	merged := make(map[string]any, 5+len(ext))
 	hasExtension := false
 	for key, value := range ext {
