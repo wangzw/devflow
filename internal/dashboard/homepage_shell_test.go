@@ -71,6 +71,9 @@ func openHomepageShellPageInTimezone(t *testing.T, timezone string) context.Cont
 		http.Error(w, "unavailable", http.StatusInternalServerError)
 	}))
 	ctx := browser.New(t, browser.WithManualTimers())
+	if _, err := chromedp.Run(ctx, installPersistentConsoleErrorCapture()); err != nil {
+		t.Fatalf("failed to install console error capture: %v", err)
+	}
 	setHomepageBrowserTimezone(t, ctx, timezone)
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
 		t.Fatalf("failed to open page: %v", err)
@@ -707,6 +710,19 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 		"tasks":     "No open task.",
 		"decisions": "None",
 	}
+	type skeletonUnits struct {
+		TopPresent       bool     `json:"topPresent"`
+		TopHeading       string   `json:"topHeading"`
+		TopCount         string   `json:"topCount"`
+		TopEmpty         string   `json:"topEmpty"`
+		TopEmptyData     bool     `json:"topEmptyData"`
+		OrderOK          bool     `json:"orderOk"`
+		Columns          []string `json:"columns"`
+		ColumnCounts     []string `json:"columnCounts"`
+		EmptyMarkers     []string `json:"emptyMarkers"`
+		ExpandedControls int      `json:"expandedControls"`
+		ColumnToggles    int      `json:"columnToggles"`
+	}
 	type skeletonState struct {
 		Count  int               `json:"count"`
 		Filled bool              `json:"filled"`
@@ -714,7 +730,15 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 		Hidden map[string]bool   `json:"hidden"`
 		Open   map[string]bool   `json:"open"`
 		Empty  map[string]string `json:"empty"`
+		Units  skeletonUnits     `json:"units"`
 	}
+	if errors := appConsoleErrors(t, ctx); len(errors) != 0 {
+		t.Errorf("console errors on shell load = %v, want none", errors)
+	}
+	evalValue[bool](t, ctx, `(() => { window.__appConsoleErrors.length = 0; return true; })()`)
+	wantColumns := []string{"queued", "in-progress", "in-review", "ready-to-land", "done"}
+	wantColumnCounts := []string{"0", "0", "0", "0", "0"}
+	wantEmptyMarkers := []string{"None", "None", "None", "None", "None"}
 	for _, tc := range payloads {
 		t.Run(tc.name, func(t *testing.T) {
 			data, err := json.Marshal(tc.value)
@@ -741,6 +765,16 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 					open[id] = Boolean(toggle && toggle.getAttribute("aria-expanded") === "true");
 					empty[id] = marker ? marker.textContent : "";
 				}
+				const units = document.getElementById("units");
+				const top = units ? units.querySelector(".top-blockers") : null;
+				const topHeading = top ? top.querySelector(".top-blockers-heading") : null;
+				const topCount = top ? top.querySelector(".top-blockers-count") : null;
+				const topEmpty = top ? top.querySelector(".top-blockers-empty") : null;
+				const body = units ? units.querySelector(":scope > [data-section-body]") : null;
+				const first = body ? body.firstElementChild : null;
+				const second = first ? first.nextElementSibling : null;
+				const columns = units ? Array.from(units.querySelectorAll(".unit-column")) : [];
+				const controls = units ? Array.from(units.querySelectorAll(".column-toggle, .unit-toggle")) : [];
 				return {
 					count: bodies.length,
 					filled: bodies.length === 7 && bodies.every((body) => body.childNodes.length > 0),
@@ -748,6 +782,27 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 					hidden,
 					open,
 					empty,
+					units: {
+						topPresent: Boolean(top),
+						topHeading: topHeading ? topHeading.textContent : "",
+						topCount: topCount ? topCount.textContent : "",
+						topEmpty: topEmpty ? topEmpty.textContent : "",
+						topEmptyData: Boolean(topEmpty && topEmpty.hasAttribute("data-empty")),
+						orderOk: Boolean(first && first.classList.contains("top-blockers") &&
+							second && second.classList.contains("units-board")),
+						columns: columns.map((column) => column.dataset.column || ""),
+						columnCounts: columns.map((column) => {
+							const count = column.querySelector(":scope > h3 .column-count");
+							return count ? count.textContent : "";
+						}),
+						emptyMarkers: units ? Array.from(units.querySelectorAll(".unit-column > [data-empty]")).map((node) => node.textContent) : [],
+						expandedControls: controls.filter((control) => {
+							if (control.getAttribute("aria-expanded") === "true") return true;
+							const target = document.getElementById(control.getAttribute("aria-controls") || "");
+							return Boolean(target && !target.hidden);
+						}).length,
+						columnToggles: units ? units.querySelectorAll(".column-toggle").length : 0,
+					},
 				};
 			})()`, homepageJSString(string(data))))
 			if result.Count != 7 {
@@ -771,6 +826,30 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 						t.Errorf("section %s empty state = %q, want %q", id, got, wantEmpties[id])
 					}
 				}
+			}
+			units := result.Units
+			if !units.TopPresent || units.TopHeading != "Top blockers (0)" || units.TopCount != "(0)" ||
+				units.TopEmpty != "No blocked units." || units.TopEmptyData {
+				t.Errorf("units Top blockers = %+v, want (0) with No blocked units. and no data-empty", units)
+			}
+			if !units.OrderOK {
+				t.Error("units body should place Top blockers before the board")
+			}
+			if !slices.Equal(units.Columns, wantColumns) {
+				t.Errorf("units columns = %v, want %v", units.Columns, wantColumns)
+			}
+			if !slices.Equal(units.ColumnCounts, wantColumnCounts) {
+				t.Errorf("units column counts = %v, want %v", units.ColumnCounts, wantColumnCounts)
+			}
+			if !slices.Equal(units.EmptyMarkers, wantEmptyMarkers) {
+				t.Errorf("units empty markers = %v, want %v", units.EmptyMarkers, wantEmptyMarkers)
+			}
+			if units.ExpandedControls != 0 || units.ColumnToggles != 0 {
+				t.Errorf("units has expanded controls=%d toggles=%d, want none for an empty board", units.ExpandedControls, units.ColumnToggles)
+			}
+			assertNoNullish(t, ctx)
+			if errors := appConsoleErrors(t, ctx); len(errors) != 0 {
+				t.Errorf("console errors after rendering %s = %v, want none", tc.name, errors)
 			}
 		})
 	}

@@ -2,9 +2,11 @@ package dashboard
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +16,158 @@ import (
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/browser"
 )
+
+type pageUnitColumnState struct {
+	Key            string   `json:"key"`
+	Classes        []string `json:"classes"`
+	Priority       string   `json:"priority"`
+	Collapsible    string   `json:"collapsible"`
+	Expanded       string   `json:"expanded"`
+	Label          string   `json:"label"`
+	LabelVisible   bool     `json:"labelVisible"`
+	Count          string   `json:"count"`
+	CountVisible   bool     `json:"countVisible"`
+	Blocked        string   `json:"blocked"`
+	BlockedVisible bool     `json:"blockedVisible"`
+	TogglePresent  bool     `json:"togglePresent"`
+	ToggleExpanded string   `json:"toggleExpanded"`
+	ToggleControls string   `json:"toggleControls"`
+	ToggleFocusKey string   `json:"toggleFocusKey"`
+	BodyID         string   `json:"bodyId"`
+	BodyHidden     bool     `json:"bodyHidden"`
+	BodyVisible    bool     `json:"bodyVisible"`
+	Cards          int      `json:"cards"`
+	VisibleCards   int      `json:"visibleCards"`
+	EmptyText      string   `json:"emptyText"`
+	EmptyData      bool     `json:"emptyData"`
+}
+
+func pageUnitColumnStates(t *testing.T, ctx context.Context) []pageUnitColumnState {
+	t.Helper()
+	return pageEval[[]pageUnitColumnState](t, ctx, `Array.from(document.querySelectorAll("#units .unit-column")).map((column) => {
+		const visible = (node) => Boolean(node && node.getClientRects().length > 0);
+		const header = column.querySelector(":scope > h3");
+		const toggle = header ? header.querySelector(":scope > .column-toggle") : null;
+		const controls = toggle ? (toggle.getAttribute("aria-controls") || "") : "";
+		const body = controls === "" ? null : document.getElementById(controls);
+		const cards = Array.from(column.querySelectorAll(".unit-card"));
+		const label = header ? header.querySelector(".column-label") : null;
+		const count = header ? header.querySelector(".column-count") : null;
+		const blocked = header ? header.querySelector(".column-blocked-count") : null;
+		const empty = column.querySelector(":scope > p.empty[data-empty]");
+		return {
+			key: column.dataset.column || "",
+			classes: Array.from(column.classList),
+			priority: column.dataset.priority || "",
+			collapsible: column.dataset.collapsible || "",
+			expanded: column.dataset.expanded || "",
+			label: label ? label.textContent : "",
+			labelVisible: visible(label),
+			count: count ? count.textContent : "",
+			countVisible: visible(count),
+			blocked: blocked ? blocked.textContent : "",
+			blockedVisible: visible(blocked),
+			togglePresent: Boolean(toggle),
+			toggleExpanded: toggle ? (toggle.getAttribute("aria-expanded") || "") : "",
+			toggleControls: controls,
+			toggleFocusKey: toggle ? (toggle.dataset.focusKey || "") : "",
+			bodyId: body ? body.id : "",
+			bodyHidden: body ? body.hidden : false,
+			bodyVisible: visible(body),
+			cards: cards.length,
+			visibleCards: cards.filter(visible).length,
+			emptyText: empty ? empty.textContent : "",
+			emptyData: Boolean(empty),
+		};
+	})`)
+}
+
+func pageFindUnitColumn(t *testing.T, ctx context.Context, key string) pageUnitColumnState {
+	t.Helper()
+	for _, column := range pageUnitColumnStates(t, ctx) {
+		if column.Key == key {
+			return column
+		}
+	}
+	t.Fatalf("page: unit column %q not found", key)
+	return pageUnitColumnState{}
+}
+
+func pageExpandUnitColumn(t *testing.T, ctx context.Context, key string) {
+	t.Helper()
+	expr := fmt.Sprintf(`(() => {
+		const column = document.querySelector(%s);
+		const toggle = column ? column.querySelector(".column-toggle") : null;
+		const body = document.getElementById(%s);
+		if (!column || !toggle || !body) return false;
+		if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
+		return toggle.getAttribute("aria-expanded") === "true" &&
+			!body.hidden &&
+			column.dataset.expanded === "true" &&
+			body.getClientRects().length > 0;
+	})()`, pageJS(fmt.Sprintf(`#units .unit-column[data-column="%s"]`, key)), pageJS("units-column-"+key+"-body"))
+	if !pageEval[bool](t, ctx, expr) {
+		t.Fatalf("page: unit column %s did not expand", key)
+	}
+}
+
+func pageNodeVisible(t *testing.T, ctx context.Context, selector string) bool {
+	t.Helper()
+	return pageEval[bool](t, ctx, fmt.Sprintf(`(() => {
+		const node = document.querySelector(%s);
+		return Boolean(node && node.getClientRects().length > 0);
+	})()`, pageJS(selector)))
+}
+
+type pageTopBlockerItem struct {
+	Text   string `json:"text"`
+	Count  string `json:"count"`
+	Href   string `json:"href"`
+	Title  string `json:"title"`
+	IsLink bool   `json:"isLink"`
+}
+
+type pageTopBlockersState struct {
+	Heading  string               `json:"heading"`
+	Count    string               `json:"count"`
+	Empty    string               `json:"empty"`
+	EmptySet bool                 `json:"emptySet"`
+	Items    []pageTopBlockerItem `json:"items"`
+	More     string               `json:"more"`
+}
+
+func pageReadTopBlockers(t *testing.T, ctx context.Context) pageTopBlockersState {
+	t.Helper()
+	return pageEval[pageTopBlockersState](t, ctx, `(() => {
+		const section = document.querySelector("#units .top-blockers");
+		if (!section) return null;
+		const heading = section.querySelector(".top-blockers-heading");
+		const count = section.querySelector(".top-blockers-count");
+		const empty = section.querySelector(".top-blockers-empty");
+		const main = section.querySelector(":scope > ul.top-blockers-list");
+		const more = section.querySelector("details.blocker-collapse");
+		return {
+			heading: heading ? heading.textContent : "",
+			count: count ? count.textContent : "",
+			empty: empty ? empty.textContent : "",
+			emptySet: Boolean(empty),
+			items: main ? Array.from(main.querySelectorAll(":scope > li.top-blocker")).map((item) => {
+				const link = item.querySelector(":scope > a.issue-link");
+				const label = link || item.querySelector(":scope > .top-blocker-text") || item.querySelector(":scope > span.issue-ref");
+				const title = item.querySelector(":scope > .top-blocker-title");
+				const itemCount = item.querySelector(":scope > .top-blocker-count");
+				return {
+					text: label ? label.textContent : "",
+					count: itemCount ? itemCount.textContent : "",
+					href: link ? (link.getAttribute("href") || "") : "",
+					title: title ? title.textContent : "",
+					isLink: Boolean(link),
+				};
+			}) : [],
+			more: more ? (more.querySelector(":scope > summary")?.textContent || "") : "",
+		};
+	})()`)
+}
 
 // TestPageAutoRefresh checks REQ-dashboard-004: an open page refreshes on its
 // own with real timers and shows Submitted after a session records submission.
@@ -32,12 +186,40 @@ func TestPageAutoRefresh(t *testing.T) {
 	cardSelector := fmt.Sprintf(`article.unit-card[data-id="%d"]`, unit)
 	pageWaitTextContains(t, ctx, 10*time.Second, "initial unit status",
 		fmt.Sprintf(`#units .column-in-progress %s .status-pill`, cardSelector), "In progress")
+	inProgress := pageFindUnitColumn(t, ctx, "in-progress")
+	if inProgress.Priority != "true" || inProgress.TogglePresent || inProgress.Expanded != "" ||
+		inProgress.Count != "1" || inProgress.VisibleCards != 1 ||
+		!pageNodeVisible(t, ctx, fmt.Sprintf(`#units .column-in-progress %s .status-pill`, cardSelector)) {
+		t.Fatalf("page: in-progress column = %+v, want expanded priority column with visible card", inProgress)
+	}
 
 	pageRecordEvents(t, engineer, "submitted", []int64{unit}, map[string]any{"note": "ready for review"})
 	h.Settle()
 
-	pageWaitTextContains(t, ctx, 20*time.Second, "page refresh to Submitted",
-		fmt.Sprintf(`#units .column-in-review %s .status-pill`, cardSelector), "Submitted")
+	reviewStatusSelector := fmt.Sprintf(`#units .column-in-review %s .status-pill`, cardSelector)
+	pageWaitTextContains(t, ctx, 20*time.Second, "page refresh to Submitted", reviewStatusSelector, "Submitted")
+	inReview := pageFindUnitColumn(t, ctx, "in-review")
+	if inReview.Collapsible != "true" || inReview.Expanded != "false" || !inReview.TogglePresent ||
+		inReview.ToggleExpanded != "false" || inReview.ToggleControls != "units-column-in-review-body" ||
+		inReview.ToggleFocusKey != "units-column:in-review" || inReview.BodyID != "units-column-in-review-body" ||
+		!inReview.BodyHidden || inReview.BodyVisible || inReview.VisibleCards != 0 || inReview.Cards != 1 ||
+		inReview.Count != "1" || !inReview.CountVisible {
+		t.Fatalf("page: new in-review column = %+v, want collapsed by default with visible count", inReview)
+	}
+	if pageNodeVisible(t, ctx, reviewStatusSelector) {
+		t.Error("page: Submitted card is visible before expanding the in-review column")
+	}
+	pageExpandUnitColumn(t, ctx, "in-review")
+	expanded := pageFindUnitColumn(t, ctx, "in-review")
+	if expanded.Expanded != "true" || expanded.ToggleExpanded != "true" || expanded.BodyHidden ||
+		!expanded.BodyVisible || expanded.VisibleCards != 1 || !pageNodeVisible(t, ctx, reviewStatusSelector) {
+		t.Errorf("page: in-review after expansion = %+v, want visible Submitted card", expanded)
+	}
+	emptyInProgress := pageFindUnitColumn(t, ctx, "in-progress")
+	if !slices.Contains(emptyInProgress.Classes, "is-empty") || emptyInProgress.TogglePresent ||
+		emptyInProgress.Cards != 0 || emptyInProgress.EmptyText != "None" || !emptyInProgress.EmptyData {
+		t.Errorf("page: in-progress after submission = %+v, want compact empty column", emptyInProgress)
+	}
 }
 
 type pageSectionWithCollapse struct {
@@ -147,6 +329,109 @@ func TestPageSectionOrder(t *testing.T) {
 		`#anomalies article.anomaly .kind-tag`, "Anomaly: waiting longer than the time limit")
 	if n := pageEval[int](t, ctx, `document.querySelectorAll("#needs article.anomaly").length`); n != 0 {
 		t.Errorf("page: Needs you shows %d anomaly cards, want 0", n)
+	}
+
+	reviewCardSelector := fmt.Sprintf(`#units .column-in-review article.unit-card[data-id="%d"]`, unit)
+	doneCardSelector := fmt.Sprintf(`#units .column-done article.unit-card[data-id="%d"]`, finished)
+	unitColumns := pageUnitColumnStates(t, ctx)
+	gotColumnKeys := make([]string, len(unitColumns))
+	for i, column := range unitColumns {
+		gotColumnKeys[i] = column.Key
+	}
+	wantColumnKeys := []string{"queued", "in-progress", "in-review", "ready-to-land", "done"}
+	if !slices.Equal(gotColumnKeys, wantColumnKeys) {
+		t.Fatalf("page: unit columns = %v, want %v", gotColumnKeys, wantColumnKeys)
+	}
+	for _, key := range []string{"queued", "in-progress", "ready-to-land"} {
+		column := pageFindUnitColumn(t, ctx, key)
+		if !slices.Contains(column.Classes, "is-empty") || column.TogglePresent || column.BodyID != "" ||
+			column.Count != "0" || !column.CountVisible || column.EmptyText != "None" || !column.EmptyData ||
+			column.Cards != 0 || column.VisibleCards != 0 {
+			t.Errorf("page: %s default column = %+v, want compact empty column", key, column)
+		}
+	}
+	inReviewColumn := pageFindUnitColumn(t, ctx, "in-review")
+	if inReviewColumn.Collapsible != "true" || inReviewColumn.Priority != "" || inReviewColumn.Expanded != "false" ||
+		!slices.Contains(inReviewColumn.Classes, "is-collapsible") || inReviewColumn.Label != "In review" ||
+		!inReviewColumn.LabelVisible || inReviewColumn.Count != "1" || !inReviewColumn.CountVisible ||
+		inReviewColumn.Blocked != "1 blocked" || !inReviewColumn.BlockedVisible ||
+		!inReviewColumn.TogglePresent || inReviewColumn.ToggleExpanded != "false" ||
+		inReviewColumn.ToggleControls != "units-column-in-review-body" ||
+		inReviewColumn.ToggleFocusKey != "units-column:in-review" ||
+		inReviewColumn.BodyID != "units-column-in-review-body" || !inReviewColumn.BodyHidden ||
+		inReviewColumn.BodyVisible || inReviewColumn.Cards != 1 || inReviewColumn.VisibleCards != 0 {
+		t.Errorf("page: in-review default column = %+v, want collapsed column with visible count and blocked count", inReviewColumn)
+	}
+	if pageNodeVisible(t, ctx, reviewCardSelector) {
+		t.Error("page: in-review card is visible while its column is collapsed")
+	}
+	doneColumn := pageFindUnitColumn(t, ctx, "done")
+	if doneColumn.Collapsible != "true" || doneColumn.Expanded != "false" || !doneColumn.TogglePresent ||
+		doneColumn.ToggleExpanded != "false" || doneColumn.ToggleControls != "units-column-done-body" ||
+		doneColumn.ToggleFocusKey != "units-column:done" || doneColumn.BodyID != "units-column-done-body" ||
+		!doneColumn.BodyHidden || doneColumn.BodyVisible || doneColumn.Cards != 1 || doneColumn.VisibleCards != 0 ||
+		doneColumn.Count != "1" || !doneColumn.CountVisible {
+		t.Errorf("page: done default column = %+v, want collapsed column with visible count", doneColumn)
+	}
+	if pageNodeVisible(t, ctx, doneCardSelector) {
+		t.Error("page: done card is visible while its column is collapsed")
+	}
+	top := pageReadTopBlockers(t, ctx)
+	if top.Heading != "Top blockers (1)" || top.Count != "(1)" || top.EmptySet || top.More != "" || len(top.Items) != 1 {
+		t.Errorf("page: Top blockers = %+v, want Top blockers (1) with one text item", top)
+	}
+	if len(top.Items) == 1 {
+		item := top.Items[0]
+		if item.IsLink || item.Text != "Waiting for a decision: Which layout should the page use?" ||
+			item.Title != "" || item.Count != "1 unit" || item.Href != "" {
+			t.Errorf("page: Top blocker item = %+v, want pending decision text counted once", item)
+		}
+	}
+
+	pageExpandUnitColumn(t, ctx, "in-review")
+	expandedReview := pageFindUnitColumn(t, ctx, "in-review")
+	if expandedReview.Expanded != "true" || expandedReview.ToggleExpanded != "true" ||
+		expandedReview.BodyHidden || !expandedReview.BodyVisible || expandedReview.VisibleCards != 1 ||
+		!pageNodeVisible(t, ctx, reviewCardSelector) || !pageNodeVisible(t, ctx, reviewCardSelector+" .status-pill") {
+		t.Errorf("page: in-review after expansion = %+v, want visible Submitted card", expandedReview)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, reviewCardSelector+" .status-pill")); got != "Submitted" {
+		t.Errorf("page: in-review status = %q, want Submitted", got)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, reviewCardSelector+" .summary-blocked")); got != "1 blocked" ||
+		!pageNodeVisible(t, ctx, reviewCardSelector+" .summary-blocked") {
+		t.Errorf("page: in-review summary blocked = %q (visible=%v), want visible 1 blocked",
+			got, pageNodeVisible(t, ctx, reviewCardSelector+" .summary-blocked"))
+	}
+	if !pageEval[bool](t, ctx, fmt.Sprintf(`(() => {
+		const card = document.querySelector(%s);
+		const toggle = card ? card.querySelector(".unit-toggle") : null;
+		if (!toggle) return false;
+		toggle.click();
+		const details = document.getElementById(toggle.getAttribute("aria-controls") || "");
+		return Boolean(toggle.getAttribute("aria-expanded") === "true" && details && !details.hidden &&
+			details.getClientRects().length > 0);
+	})()`, pageJS(reviewCardSelector))) {
+		t.Fatal("page: in-review card details did not expand")
+	}
+	pageWaitTextContains(t, ctx, 10*time.Second, "blocked detail",
+		reviewCardSelector+" .blocked-row", "Waiting for a decision: Which layout should the page use?")
+	if !pageNodeVisible(t, ctx, reviewCardSelector+" .blocked-row") {
+		t.Error("page: expanded in-review card blocked detail is not visible")
+	}
+
+	pageExpandUnitColumn(t, ctx, "done")
+	expandedDone := pageFindUnitColumn(t, ctx, "done")
+	if expandedDone.Expanded != "true" || expandedDone.ToggleExpanded != "true" ||
+		expandedDone.BodyHidden || !expandedDone.BodyVisible || expandedDone.VisibleCards != 1 ||
+		!pageNodeVisible(t, ctx, doneCardSelector) || !pageNodeVisible(t, ctx, doneCardSelector+" .status-pill") {
+		t.Errorf("page: done after expansion = %+v, want visible finished card", expandedDone)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, doneCardSelector+" .status-pill")); got != "Completed" {
+		t.Errorf("page: done card status = %q, want Completed", got)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, doneCardSelector+" .title")); got != "ordering finished unit" {
+		t.Errorf("page: done card title = %q, want ordering finished unit", got)
 	}
 
 	userLabels := pageEval[[]string](t, ctx, fmt.Sprintf(
@@ -270,6 +555,13 @@ func TestPageSectionOrder(t *testing.T) {
 	})()`); !expanded {
 		t.Fatal("page: collapsible sections did not expand")
 	}
+	taskRowSelector := fmt.Sprintf(`#tasks details.task-row[data-id="%d"]`, task)
+	if got := strings.TrimSpace(pageText(t, ctx, taskRowSelector+" > summary .blocked-count")); got != "1 blocked" {
+		t.Errorf("page: task row blocked count = %q, want 1 blocked", got)
+	}
+	if !pageNodeVisible(t, ctx, taskRowSelector+" > summary .blocked-count") {
+		t.Error("page: task row blocked count is not visible after expanding Tasks")
+	}
 	for _, row := range []string{decisionSelector, userSelector} {
 		if !pageEval[bool](t, ctx, fmt.Sprintf(`(() => {
 			const details = document.querySelector(%s);
@@ -338,6 +630,30 @@ func TestPageBoardedUnit(t *testing.T) {
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
 	articleSelector := fmt.Sprintf(`#units .column-ready-to-land article.unit-card[data-id="%d"]`, unit)
 	pageWaitTextContains(t, ctx, 10*time.Second, "boarded unit", articleSelector+` .status-pill`, "Boarded")
+	readyColumn := pageFindUnitColumn(t, ctx, "ready-to-land")
+	if readyColumn.Collapsible != "true" || readyColumn.Expanded != "false" || !readyColumn.TogglePresent ||
+		readyColumn.ToggleExpanded != "false" || readyColumn.ToggleControls != "units-column-ready-to-land-body" ||
+		readyColumn.ToggleFocusKey != "units-column:ready-to-land" ||
+		readyColumn.BodyID != "units-column-ready-to-land-body" || !readyColumn.BodyHidden ||
+		readyColumn.BodyVisible || readyColumn.Cards != 1 || readyColumn.VisibleCards != 0 ||
+		readyColumn.Count != "1" || !readyColumn.CountVisible {
+		t.Fatalf("page: ready-to-land default column = %+v, want collapsed with visible count", readyColumn)
+	}
+	if pageNodeVisible(t, ctx, articleSelector) {
+		t.Error("page: boarded card is visible while ready-to-land is collapsed")
+	}
+	top := pageReadTopBlockers(t, ctx)
+	if top.Heading != "Top blockers (0)" || top.Count != "(0)" || !top.EmptySet ||
+		top.Empty != "No blocked units." || len(top.Items) != 0 || top.More != "" {
+		t.Errorf("page: Top blockers for unblocked unit = %+v, want empty state", top)
+	}
+	pageExpandUnitColumn(t, ctx, "ready-to-land")
+	expandedReady := pageFindUnitColumn(t, ctx, "ready-to-land")
+	if expandedReady.Expanded != "true" || expandedReady.ToggleExpanded != "true" ||
+		expandedReady.BodyHidden || !expandedReady.BodyVisible || expandedReady.VisibleCards != 1 ||
+		!pageNodeVisible(t, ctx, articleSelector) || !pageNodeVisible(t, ctx, articleSelector+` .status-pill`) {
+		t.Errorf("page: ready-to-land after expansion = %+v, want visible boarded card", expandedReady)
+	}
 
 	status := strings.TrimSpace(pageText(t, ctx, articleSelector+` .status-pill`))
 	session := strings.TrimSpace(pageText(t, ctx, articleSelector+` .session`))
@@ -366,6 +682,10 @@ func TestPageReadOnlyClicks(t *testing.T) {
 	unit := pageCreateUnit(t, architect, "read only unit")
 	pageRecordEvents(t, architect, "dispatched", []int64{unit}, map[string]any{"assignee": "engineer-1"})
 	pageRecordEvents(t, engineer, "started", []int64{unit}, nil)
+	reviewUnit := pageCreateUnit(t, architect, "read only review unit")
+	pageRecordEvents(t, architect, "dispatched", []int64{reviewUnit}, map[string]any{"assignee": "engineer-1"})
+	pageRecordEvents(t, engineer, "started", []int64{reviewUnit}, nil)
+	pageRecordEvents(t, engineer, "submitted", []int64{reviewUnit}, map[string]any{"note": "ready for review"})
 	h.Settle()
 	before := pageShowRaw(t, architect)
 
@@ -376,6 +696,13 @@ func TestPageReadOnlyClicks(t *testing.T) {
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
 	pageWaitTextContains(t, ctx, 10*time.Second, "read only unit",
 		fmt.Sprintf(`#units .column-in-progress article.unit-card[data-id="%d"]`, unit), "In progress")
+	reviewCardSelector := fmt.Sprintf(`#units .column-in-review article.unit-card[data-id="%d"]`, reviewUnit)
+	pageWaitTextContains(t, ctx, 10*time.Second, "read only review unit", reviewCardSelector, "read only review unit")
+	if column := pageFindUnitColumn(t, ctx, "in-review"); column.Collapsible != "true" || column.Expanded != "false" ||
+		!column.TogglePresent || column.ToggleExpanded != "false" || !column.BodyHidden || column.VisibleCards != 0 ||
+		column.Cards != 1 {
+		t.Fatalf("page: in-review default column = %+v, want collapsed with one hidden card", column)
+	}
 
 	links := pageLinks(t, ctx)
 	hrefs := make(map[string]bool, len(links))
@@ -387,12 +714,41 @@ func TestPageReadOnlyClicks(t *testing.T) {
 			t.Fatalf("page: links = %+v, want link %q", links, want)
 		}
 	}
-	for i := range links {
+	for i, link := range links {
+		if !strings.HasPrefix(link.Href, "/") {
+			continue
+		}
 		pageNavigate(t, ctx, base+"/")
 		pageWaitStatus(t, ctx, 10*time.Second, "ok")
 		pageClickLinkByIndex(t, ctx, i)
 		pageWaitAfterClick(t, ctx, 10*time.Second, "ok")
 	}
+
+	pageNavigate(t, ctx, base+"/")
+	pageWaitStatus(t, ctx, 10*time.Second, "ok")
+	pageWaitTextContains(t, ctx, 10*time.Second, "read only review unit", reviewCardSelector, "read only review unit")
+	if !pageEval[bool](t, ctx, fmt.Sprintf(`(() => {
+		const toggle = document.querySelector(%s);
+		if (!toggle) return false;
+		toggle.click();
+		const body = document.getElementById(toggle.getAttribute("aria-controls") || "");
+		return Boolean(body && toggle.getAttribute("aria-expanded") === "true" && !body.hidden);
+	})()`, pageJS(`#units .unit-column[data-column="in-review"] .column-toggle`))) {
+		t.Fatal("page: column toggle did not expand in-review")
+	}
+	if !pageEval[bool](t, ctx, fmt.Sprintf(`(() => {
+		const card = document.querySelector(%s);
+		if (!card || card.getClientRects().length === 0) return false;
+		const toggle = card.querySelector(".unit-toggle");
+		if (!toggle) return false;
+		toggle.click();
+		const details = document.getElementById(toggle.getAttribute("aria-controls") || "");
+		return Boolean(details && toggle.getAttribute("aria-expanded") === "true" && !details.hidden &&
+			details.getClientRects().length > 0);
+	})()`, pageJS(reviewCardSelector))) {
+		t.Fatal("page: Details button did not expand the in-review card")
+	}
+	pageNextFrames(t, ctx)
 
 	pageNavigate(t, ctx, base+"/")
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
@@ -456,6 +812,11 @@ func TestPageServiceStopped(t *testing.T) {
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
 	articleSelector := fmt.Sprintf(`#units .column-in-progress article.unit-card[data-id="%d"]`, unit)
 	pageWaitTextContains(t, ctx, 10*time.Second, "unit content", articleSelector, "In progress")
+	inProgressColumn := pageFindUnitColumn(t, ctx, "in-progress")
+	if inProgressColumn.Priority != "true" || inProgressColumn.TogglePresent || inProgressColumn.VisibleCards != 1 ||
+		!pageNodeVisible(t, ctx, articleSelector) {
+		t.Errorf("page: in-progress column = %+v, want visible priority card", inProgressColumn)
+	}
 	contentBefore := pageText(t, ctx, articleSelector)
 	timeBefore := strings.TrimSpace(pageText(t, ctx, "#status-time"))
 	if !strings.HasPrefix(timeBefore, "content as of ") {

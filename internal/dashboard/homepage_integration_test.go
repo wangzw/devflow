@@ -86,6 +86,126 @@ type homepageControlState struct {
 	ScrollY  float64  `json:"scrollY"`
 }
 
+type homepageTopBlockerRow struct {
+	Key         string `json:"key"`
+	LinkPresent bool   `json:"linkPresent"`
+	RefPresent  bool   `json:"refPresent"`
+	LinkText    string `json:"linkText"`
+	LinkHref    string `json:"linkHref"`
+	LinkClass   string `json:"linkClass"`
+	LinkTarget  string `json:"linkTarget"`
+	LinkRel     string `json:"linkRel"`
+	Title       string `json:"title"`
+	Text        string `json:"text"`
+	Count       string `json:"count"`
+}
+
+type homepageTopBlockersState struct {
+	Role        string                  `json:"role"`
+	LabelledBy  string                  `json:"labelledBy"`
+	HeadingID   string                  `json:"headingId"`
+	Heading     string                  `json:"heading"`
+	Count       string                  `json:"count"`
+	Empty       string                  `json:"empty"`
+	EmptyData   bool                    `json:"emptyData"`
+	MainItems   int                     `json:"mainItems"`
+	MorePresent bool                    `json:"morePresent"`
+	MoreKey     string                  `json:"moreKey"`
+	MoreSummary string                  `json:"moreSummary"`
+	MoreFocus   string                  `json:"moreFocusKey"`
+	MoreOpen    bool                    `json:"moreOpen"`
+	MainRows    []homepageTopBlockerRow `json:"mainRows"`
+	MoreRows    []homepageTopBlockerRow `json:"moreRows"`
+}
+
+func readHomepageTopBlockers(t *testing.T, ctx context.Context) homepageTopBlockersState {
+	t.Helper()
+	const expr = `(() => {
+		const section = document.querySelector("#units .top-blockers");
+		if (!section) return null;
+		const readRows = (root) => Array.from(root.querySelectorAll(":scope > ul.top-blockers-list > li.top-blocker")).map((item) => {
+			const link = item.querySelector(":scope > a.issue-link");
+			const ref = item.querySelector(":scope > span.issue-ref");
+			const label = link || ref;
+			const title = item.querySelector(":scope > .top-blocker-title");
+			const text = item.querySelector(":scope > .top-blocker-text");
+			const count = item.querySelector(":scope > .top-blocker-count");
+			return {
+				key: item.dataset.blockerKey || "",
+				linkPresent: Boolean(link),
+				refPresent: Boolean(ref),
+				linkText: label ? label.textContent : "",
+				linkHref: link ? (link.getAttribute("href") || "") : "",
+				linkClass: label ? (label.className || "") : "",
+				linkTarget: link ? (link.getAttribute("target") || "") : "",
+				linkRel: link ? (link.getAttribute("rel") || "") : "",
+				title: title ? title.textContent : "",
+				text: text ? text.textContent : "",
+				count: count ? count.textContent : "",
+			};
+		});
+		const heading = section.querySelector(".top-blockers-heading");
+		const count = section.querySelector(".top-blockers-count");
+		const empty = section.querySelector(".top-blockers-empty");
+		const main = section.querySelector(":scope > ul.top-blockers-list");
+		const more = section.querySelector("details.blocker-collapse[data-key='units-blockers-more']");
+		const moreSummary = more ? more.querySelector(":scope > summary") : null;
+		return {
+			role: section.getAttribute("role") || "",
+			labelledBy: section.getAttribute("aria-labelledby") || "",
+			headingId: heading ? heading.id : "",
+			heading: heading ? heading.textContent : "",
+			count: count ? count.textContent : "",
+			empty: empty ? empty.textContent : "",
+			emptyData: Boolean(empty && empty.hasAttribute("data-empty")),
+			mainItems: main ? main.querySelectorAll(":scope > li.top-blocker").length : 0,
+			morePresent: Boolean(more),
+			moreKey: more ? (more.dataset.key || "") : "",
+			moreSummary: moreSummary ? moreSummary.textContent : "",
+			moreFocusKey: moreSummary ? (moreSummary.dataset.focusKey || "") : "",
+			moreOpen: Boolean(more && more.open),
+			mainRows: main ? readRows(section) : [],
+			moreRows: more ? readRows(more) : [],
+		};
+	})()`
+	return evalValue[homepageTopBlockersState](t, ctx, expr)
+}
+
+func appOpenUnitColumnKeys(t *testing.T, ctx context.Context) []string {
+	t.Helper()
+	return evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll("#units .unit-column[data-collapsible='true']")).filter((column) => {
+		if (column.dataset.expanded !== "true") return false;
+		const toggle = column.querySelector(":scope > h3 .column-toggle");
+		const body = toggle ? document.getElementById(toggle.getAttribute("aria-controls") || "") : null;
+		return Boolean(toggle && toggle.getAttribute("aria-expanded") === "true" && body && !body.hidden && body.getClientRects().length > 0);
+	}).map((column) => column.dataset.column || "")`)
+}
+
+func homepageIntegrationClick(t *testing.T, ctx context.Context, selector string) {
+	t.Helper()
+	point := evalValue[struct {
+		X float64 `json:"x"`
+		Y float64 `json:"y"`
+	}](t, ctx, fmt.Sprintf(`(() => {
+		const button = document.querySelector(%s);
+		if (!button) return { x: 0, y: 0 };
+		button.scrollIntoView({ block: "center", inline: "center" });
+		const rect = button.getBoundingClientRect();
+		const x = rect.left + rect.width / 2;
+		const y = rect.top + rect.height / 2;
+		const hit = document.elementFromPoint(x, y);
+		if (x <= 0 || y <= 0 || x >= window.innerWidth || y >= window.innerHeight) return { x: 0, y: 0 };
+		if (!hit || !button.contains(hit)) return { x: 0, y: 0 };
+		return { x, y };
+	})()`, jsLiteral(selector)))
+	if point.X <= 0 || point.Y <= 0 {
+		t.Fatalf("%s is not clickable in the viewport", selector)
+	}
+	if _, err := chromedp.Run(ctx, chromedp.MouseClickXY(point.X, point.Y)); err != nil {
+		t.Fatalf("mouse click on %s failed: %v", selector, err)
+	}
+}
+
 type homepageUnitCardState struct {
 	ID                    string `json:"id"`
 	ToggleText            string `json:"toggleText"`
@@ -411,6 +531,18 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 		t.Error("Units without a task is not the last Tasks row")
 	}
 	assertContains(t, queryText(t, ctx, rootRow+" .task-landed"), "1 open", "root unit row")
+	if got := queryText(t, ctx, taskRow+" > summary .blocked-count"); got != "2 blocked" {
+		t.Errorf("task row blocked count = %q, want 2 blocked", got)
+	}
+	if !evalValue[bool](t, ctx, `(() => {
+		const badge = document.querySelector(`+jsLiteral(taskRow+" > summary .badge.blocked-count")+`);
+		return Boolean(badge && badge.getClientRects().length > 0);
+	})()`) {
+		t.Error("task row blocked count should be visible")
+	}
+	if n := countNodes(t, ctx, rootRow+" > summary .blocked-count"); n != 0 {
+		t.Errorf("root units row has %d blocked badges, want 0", n)
+	}
 
 	// Board columns and ordering from the real sample.
 	wantColumns := []string{"queued", "in-progress", "in-review", "ready-to-land", "done"}
@@ -437,6 +569,143 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	}
 	if n := countNodes(t, ctx, `#units [data-column="other"]`); n != 0 {
 		t.Errorf("Other column rendered without unknown units: %d", n)
+	}
+
+	order := evalValue[[]string](t, ctx, `Array.from(document.querySelector('#units > [data-section-body]').children).map((child) => child.className)`)
+	if !slices.Equal(order, []string{"top-blockers", "board units-board"}) {
+		t.Errorf("units body children = %v, want Top blockers before the board", order)
+	}
+	top := readHomepageTopBlockers(t, ctx)
+	if top.Role != "region" || top.LabelledBy != "units-blockers-heading" || top.HeadingID != "units-blockers-heading" ||
+		top.Heading != "Top blockers (2)" || top.Count != "(2)" || top.MainItems != 2 || top.MorePresent || top.Empty != "" {
+		t.Errorf("Top blockers summary = %+v, want region with Top blockers (2) and two items", top)
+	}
+	if len(top.MainRows) != 2 {
+		t.Fatalf("Top blocker rows = %d, want 2", len(top.MainRows))
+	}
+	firstBlocker := top.MainRows[0]
+	if firstBlocker.Key != "issue:example/app#17" || !firstBlocker.LinkPresent || firstBlocker.RefPresent ||
+		firstBlocker.LinkText != "example/app#17" || !strings.Contains(firstBlocker.LinkClass, "issue-id") ||
+		firstBlocker.LinkHref != "https://github.com/example/app/issues/17" ||
+		firstBlocker.LinkTarget != "_blank" || !strings.Contains(firstBlocker.LinkRel, "noopener") ||
+		firstBlocker.Title != "Statistics trend chart" || firstBlocker.Text != "" || firstBlocker.Count != "1 unit" {
+		t.Errorf("first Top blocker = %+v, want issue #17 link with one unit", firstBlocker)
+	}
+	secondBlocker := top.MainRows[1]
+	if !strings.HasPrefix(secondBlocker.Key, "text:example/app:") || secondBlocker.LinkPresent || secondBlocker.RefPresent ||
+		secondBlocker.Text != "Waiting for a decision: Deploy to the test environment?" ||
+		secondBlocker.Title != "" || secondBlocker.Count != "1 unit" {
+		t.Errorf("second Top blocker = %+v, want pending decision text with one unit", secondBlocker)
+	}
+
+	queuedCol := homepageUnitColumnStateFor(t, ctx, "queued")
+	if !slices.Contains(queuedCol.Classes, "is-priority") || queuedCol.Priority != "true" || queuedCol.Collapsible != "" ||
+		queuedCol.TogglePresent || queuedCol.BodyPresent || queuedCol.Expanded != "" ||
+		queuedCol.Count != "2" || !queuedCol.CountVisible || queuedCol.Blocked != "2 blocked" || !queuedCol.BlockedVisible ||
+		queuedCol.VisibleCards != 2 || queuedCol.DirectCards != 2 {
+		t.Errorf("queued default column = %+v, want priority with two visible cards and two blocked", queuedCol)
+	}
+	inProgressCol := homepageUnitColumnStateFor(t, ctx, "in-progress")
+	if !slices.Contains(inProgressCol.Classes, "is-priority") || inProgressCol.Priority != "true" || inProgressCol.Collapsible != "" ||
+		inProgressCol.TogglePresent || inProgressCol.BodyPresent || inProgressCol.Expanded != "" ||
+		inProgressCol.Count != "2" || !inProgressCol.CountVisible || inProgressCol.Blocked != "" ||
+		inProgressCol.VisibleCards != 2 || inProgressCol.DirectCards != 2 {
+		t.Errorf("in-progress default column = %+v, want priority with two visible cards", inProgressCol)
+	}
+	inReviewCol := homepageUnitColumnStateFor(t, ctx, "in-review")
+	if !slices.Contains(inReviewCol.Classes, "is-empty") || inReviewCol.Priority != "" || inReviewCol.Collapsible != "" ||
+		inReviewCol.TogglePresent || inReviewCol.BodyPresent || inReviewCol.Count != "0" || !inReviewCol.CountVisible ||
+		inReviewCol.Blocked != "" || inReviewCol.EmptyText != "None" || !inReviewCol.EmptyData || inReviewCol.Cards != 0 {
+		t.Errorf("empty in-review column = %+v, want compact None without a toggle", inReviewCol)
+	}
+	readyCol := homepageUnitColumnStateFor(t, ctx, "ready-to-land")
+	if !slices.Contains(readyCol.Classes, "is-collapsible") || readyCol.Collapsible != "true" || readyCol.Priority != "" ||
+		readyCol.Expanded != "false" || !readyCol.TogglePresent || readyCol.ToggleType != "button" ||
+		readyCol.ToggleExpanded != "false" || readyCol.ToggleControls != "units-column-ready-to-land-body" ||
+		readyCol.ToggleFocusKey != "units-column:ready-to-land" || readyCol.BodyID != "units-column-ready-to-land-body" ||
+		readyCol.BodyColumnKey != "units-column:ready-to-land" || !readyCol.BodyHidden || readyCol.BodyVisible ||
+		readyCol.VisibleCards != 0 || readyCol.Cards != 1 || readyCol.DirectCards != 0 ||
+		readyCol.Count != "1" || !readyCol.CountVisible || readyCol.Blocked != "" {
+		t.Errorf("ready-to-land default column = %+v, want collapsed column with hidden card", readyCol)
+	}
+	doneCol := homepageUnitColumnStateFor(t, ctx, "done")
+	if !slices.Contains(doneCol.Classes, "is-collapsible") || doneCol.Collapsible != "true" || doneCol.Priority != "" ||
+		doneCol.Expanded != "false" || !doneCol.TogglePresent || doneCol.ToggleExpanded != "false" ||
+		doneCol.ToggleControls != "units-column-done-body" || doneCol.ToggleFocusKey != "units-column:done" ||
+		doneCol.BodyID != "units-column-done-body" || doneCol.BodyColumnKey != "units-column:done" ||
+		!doneCol.BodyHidden || doneCol.BodyVisible || doneCol.VisibleCards != 0 || doneCol.Cards != 2 ||
+		doneCol.Count != "2" || !doneCol.CountVisible || doneCol.Blocked != "" {
+		t.Errorf("done default column = %+v, want collapsed column with hidden cards", doneCol)
+	}
+	for _, selector := range []string{
+		`#units .unit-card[data-id="12"]`,
+		`#units .unit-card[data-id="13"]`,
+		`#units .unit-card[data-id="11"]`,
+	} {
+		if rects := evalValue[int](t, ctx, fmt.Sprintf(`document.querySelector(%s).getClientRects().length`, jsLiteral(selector))); rects != 0 {
+			t.Errorf("%s has %d client rects in a collapsed column, want 0", selector, rects)
+		}
+	}
+
+	// Real mouse and keyboard clicks toggle columns independently.
+	homepageIntegrationClick(t, ctx, `#units .unit-column[data-column="ready-to-land"] .column-toggle`)
+	readyOpen := homepageUnitColumnStateFor(t, ctx, "ready-to-land")
+	if readyOpen.Expanded != "true" || readyOpen.ToggleExpanded != "true" || readyOpen.BodyHidden || !readyOpen.BodyVisible ||
+		readyOpen.VisibleCards != 1 || !readyOpen.CountVisible {
+		t.Errorf("ready-to-land after click = %+v, want expanded column with visible card and header", readyOpen)
+	}
+	if doneStill := homepageUnitColumnStateFor(t, ctx, "done"); doneStill.Expanded != "false" || !doneStill.BodyHidden || doneStill.VisibleCards != 0 {
+		t.Errorf("done changed while ready-to-land opened: %+v", doneStill)
+	}
+	if queuedStill := homepageUnitColumnStateFor(t, ctx, "queued"); queuedStill.VisibleCards != 2 {
+		t.Errorf("queued cards changed while ready-to-land opened: %+v", queuedStill)
+	}
+	homepageIntegrationClick(t, ctx, `#units .unit-column[data-column="ready-to-land"] .column-toggle`)
+	if collapsedReady := homepageUnitColumnStateFor(t, ctx, "ready-to-land"); collapsedReady.Expanded != "false" ||
+		collapsedReady.ToggleExpanded != "false" || !collapsedReady.BodyHidden || collapsedReady.BodyVisible || collapsedReady.VisibleCards != 0 {
+		t.Errorf("ready-to-land after second click = %+v, want collapsed", collapsedReady)
+	}
+	homepageIntegrationClick(t, ctx, `#units .unit-column[data-column="ready-to-land"] .column-toggle`)
+	if reopenedReady := homepageUnitColumnStateFor(t, ctx, "ready-to-land"); reopenedReady.Expanded != "true" || reopenedReady.BodyHidden {
+		t.Fatalf("ready-to-land did not reopen before card checks: %+v", reopenedReady)
+	}
+
+	activeFocusKey := func() string {
+		t.Helper()
+		return evalValue[string](t, ctx, `document.activeElement && document.activeElement.dataset ? (document.activeElement.dataset.focusKey || "") : ""`)
+	}
+	if !evalValue[bool](t, ctx, `(() => {
+		const button = document.querySelector('#units .unit-column[data-column="done"] .column-toggle');
+		if (!button) return false;
+		button.scrollIntoView({ block: "center", inline: "center" });
+		button.focus();
+		return document.activeElement === button;
+	})()`) {
+		t.Fatal("could not focus Done column toggle")
+	}
+	pressKey("\r")
+	if doneOpen := homepageUnitColumnStateFor(t, ctx, "done"); doneOpen.Expanded != "true" || doneOpen.ToggleExpanded != "true" ||
+		doneOpen.BodyHidden || !doneOpen.BodyVisible || doneOpen.VisibleCards != 2 {
+		t.Errorf("done after Enter = %+v, want expanded with two visible cards", doneOpen)
+	}
+	if got := activeFocusKey(); got != "units-column:done" {
+		t.Errorf("focus after Done column Enter = %q, want units-column:done", got)
+	}
+	pressKey(" ")
+	if doneClosed := homepageUnitColumnStateFor(t, ctx, "done"); doneClosed.Expanded != "false" || doneClosed.ToggleExpanded != "false" ||
+		!doneClosed.BodyHidden || doneClosed.BodyVisible || doneClosed.VisibleCards != 0 {
+		t.Errorf("done after Space = %+v, want collapsed", doneClosed)
+	}
+	if got := activeFocusKey(); got != "units-column:done" {
+		t.Errorf("focus after Done column Space = %q, want units-column:done", got)
+	}
+	pressKey("\r")
+	if doneReopened := homepageUnitColumnStateFor(t, ctx, "done"); doneReopened.Expanded != "true" || doneReopened.ToggleExpanded != "true" ||
+		doneReopened.BodyHidden || !doneReopened.BodyVisible || doneReopened.VisibleCards != 2 {
+		t.Fatalf("done after second Enter = %+v, want expanded before card checks", doneReopened)
+	}
+	if readyAfterDone := homepageUnitColumnStateFor(t, ctx, "ready-to-land"); readyAfterDone.Expanded != "true" || readyAfterDone.VisibleCards != 1 {
+		t.Errorf("ready-to-land changed while Done was keyboard-toggled: %+v", readyAfterDone)
 	}
 
 	// Unit cards start compact and expose their details through .unit-toggle.
@@ -542,7 +811,8 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 			Heights     []float64 `json:"heights"`
 			Classes     []string  `json:"classes"`
 		}](t, ctx, `(() => {
-			const toggles = Array.from(document.querySelectorAll(".section-toggle, .unit-toggle"));
+			const toggles = Array.from(document.querySelectorAll(".section-toggle, .column-toggle, .unit-toggle"))
+				.filter((node) => node.getClientRects().length > 0);
 			return {
 				innerWidth: window.innerWidth,
 				scrollWidth: document.documentElement.scrollWidth,
@@ -556,10 +826,13 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 		if metrics.ScrollWidth > metrics.InnerWidth {
 			t.Errorf("at %dpx scrollWidth = %d, greater than viewport %d", width, metrics.ScrollWidth, metrics.InnerWidth)
 		}
-		sectionCount, unitCount := 0, 0
+		sectionCount, columnCount, unitCount := 0, 0, 0
 		for i, height := range metrics.Heights {
 			if strings.Contains(metrics.Classes[i], "section-toggle") {
 				sectionCount++
+			}
+			if strings.Contains(metrics.Classes[i], "column-toggle") {
+				columnCount++
 			}
 			if strings.Contains(metrics.Classes[i], "unit-toggle") {
 				unitCount++
@@ -568,8 +841,9 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 				t.Errorf("at %dpx %s height = %.1fpx, want at least 44px", width, metrics.Classes[i], height)
 			}
 		}
-		if sectionCount != 4 || unitCount < 7 {
-			t.Errorf("at %dpx toggle counts = section %d unit %d, want 4 and at least 7", width, sectionCount, unitCount)
+		if sectionCount != 4 || columnCount < 2 || unitCount < 7 {
+			t.Errorf("at %dpx toggle counts = section %d column %d unit %d, want 4, at least 2 and at least 7",
+				width, sectionCount, columnCount, unitCount)
 		}
 	}
 	checkToggleMetrics(1280)
@@ -579,7 +853,11 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 		OutlineWidth float64 `json:"outlineWidth"`
 	}](t, ctx, `(() => {
 		const out = {};
-		for (const [name, selector] of [["section", "#needs .section-toggle"], ["unit", "#units .unit-toggle"]]) {
+		for (const [name, selector] of [
+			["section", "#needs .section-toggle"],
+			["column", "#units .column-toggle"],
+			["unit", "#units .unit-toggle"],
+		]) {
 			const node = document.querySelector(selector);
 			if (!node) continue;
 			node.focus();
@@ -592,7 +870,7 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 		}
 		return out;
 	})()`)
-	for _, name := range []string{"section", "unit"} {
+	for _, name := range []string{"section", "column", "unit"} {
 		got, ok := focusStyles[name]
 		if !ok || !got.FocusVisible || got.OutlineStyle == "none" || got.OutlineWidth < 2 {
 			t.Errorf("%s toggle focus-visible style = %+v", name, got)
@@ -801,6 +1079,10 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	if !slices.Equal(beforeRefreshUnits, []string{"18", "13"}) {
 		t.Fatalf("expanded unit cards before refresh = %v, want [18 13]", beforeRefreshUnits)
 	}
+	beforeRefreshColumns := appOpenUnitColumnKeys(t, ctx)
+	if !slices.Equal(beforeRefreshColumns, []string{"ready-to-land", "done"}) {
+		t.Fatalf("expanded unit columns before refresh = %v, want [ready-to-land done]", beforeRefreshColumns)
+	}
 	opened := evalValue[homepageControlState](t, ctx, `(() => {
 		const task = document.querySelector('#tasks details[data-key="task:example/app:9"]');
 		const decision = document.querySelector('#decisions details[data-key="decision:example/app:9"]');
@@ -875,6 +1157,9 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	if afterUnits := appOpenUnitCardIDs(t, ctx); !slices.Equal(afterUnits, beforeRefreshUnits) {
 		t.Errorf("expanded unit cards after refresh = %v, want %v", afterUnits, beforeRefreshUnits)
 	}
+	if afterColumns := appOpenUnitColumnKeys(t, ctx); !slices.Equal(afterColumns, beforeRefreshColumns) {
+		t.Errorf("expanded unit columns after refresh = %v, want %v", afterColumns, beforeRefreshColumns)
+	}
 	if newCard := readHomepageUnitCard(t, ctx, `#units .unit-card[data-id="41"]`); newCard.Expanded != "false" || !newCard.DetailsHidden {
 		t.Errorf("new unit card 41 after refresh = %+v, want collapsed", newCard)
 	}
@@ -886,12 +1171,26 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	if got := attrValues(t, ctx, "#units .unit-column", "column"); !slices.Equal(got, []string{"queued", "in-progress", "in-review", "ready-to-land", "done", "other"}) {
 		t.Errorf("board columns after refresh = %v", got)
 	}
-	if got := queryText(t, ctx, `#units [data-column="other"] .column-count`); got != "1" {
-		t.Errorf("Other column count = %q, want 1", got)
+	otherCol := homepageUnitColumnStateFor(t, ctx, "other")
+	if otherCol.Collapsible != "true" || otherCol.Expanded != "false" || !otherCol.TogglePresent ||
+		otherCol.ToggleExpanded != "false" || otherCol.ToggleControls != "units-column-other-body" ||
+		otherCol.ToggleFocusKey != "units-column:other" || otherCol.BodyID != "units-column-other-body" ||
+		!otherCol.BodyHidden || otherCol.BodyVisible || otherCol.VisibleCards != 0 || otherCol.Cards != 1 ||
+		otherCol.Count != "1" || !otherCol.CountVisible {
+		t.Errorf("new Other column after refresh = %+v, want collapsed by default with visible header count", otherCol)
 	}
 	otherCard := queryText(t, ctx, `#units [data-column="other"] .unit-card[data-id="41"]`)
 	for _, want := range []string{"example/app#41", "Unknown status unit", "Mystery"} {
 		assertContains(t, otherCard, want, "Other column card")
+	}
+	homepageIntegrationClick(t, ctx, `#units .unit-column[data-column="other"] .column-toggle`)
+	if openedOther := homepageUnitColumnStateFor(t, ctx, "other"); openedOther.Expanded != "true" || openedOther.ToggleExpanded != "true" ||
+		openedOther.BodyHidden || !openedOther.BodyVisible || openedOther.VisibleCards != 1 {
+		t.Errorf("Other column after click = %+v, want expanded with visible card", openedOther)
+	}
+	expandedWithOther := appOpenUnitColumnKeys(t, ctx)
+	if !slices.Equal(expandedWithOther, []string{"ready-to-land", "done", "other"}) {
+		t.Errorf("expanded unit columns after opening Other = %v, want [ready-to-land done other]", expandedWithOther)
 	}
 	assertContains(t, queryText(t, ctx, `#units [data-column="in-progress"] .column-count`), "7", "in-progress count")
 	collapse := `#units details[data-key="units-collapse:in-progress"]`
@@ -950,6 +1249,9 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	if afterUnits := appOpenUnitCardIDs(t, ctx); !slices.Equal(afterUnits, beforeRefreshUnits) {
 		t.Errorf("expanded unit cards after second refresh = %v, want %v", afterUnits, beforeRefreshUnits)
 	}
+	if afterColumns := appOpenUnitColumnKeys(t, ctx); !slices.Equal(afterColumns, expandedWithOther) {
+		t.Errorf("expanded unit columns after second refresh = %v, want %v", afterColumns, expandedWithOther)
+	}
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Refreshed integration question", "content after second refresh")
 
 	if !evalValue[bool](t, ctx, `(() => {
@@ -996,6 +1298,9 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	}
 	if afterUnits := appOpenUnitCardIDs(t, ctx); !slices.Equal(afterUnits, beforeRefreshUnits) {
 		t.Errorf("expanded unit cards after third refresh = %v, want %v", afterUnits, beforeRefreshUnits)
+	}
+	if afterColumns := appOpenUnitColumnKeys(t, ctx); !slices.Equal(afterColumns, expandedWithOther) {
+		t.Errorf("expanded unit columns after third refresh = %v, want %v", afterColumns, expandedWithOther)
 	}
 	if after19 := readHomepageUnitCard(t, ctx, `#units .unit-card[data-id="19"]`); after19.Expanded != "false" || !after19.DetailsHidden {
 		t.Errorf("collapsed unit card 19 after third refresh = %+v, want collapsed", after19)
@@ -1054,6 +1359,229 @@ func TestHomepageIntegrationWalkthrough(t *testing.T) {
 	checkToggleMetrics(360)
 }
 
+func homepageIntegrationSingleProjectSample(t *testing.T) map[string]any {
+	t.Helper()
+	doc := sampleDocument(t, "walkthrough")
+	active, ok := doc["active"].(map[string]any)
+	if !ok {
+		t.Fatal("walkthrough sample active section is invalid")
+	}
+	units, ok := active["units"].([]any)
+	if !ok || len(units) == 0 {
+		t.Fatal("walkthrough sample has no root units")
+	}
+	unit, ok := units[0].(map[string]any)
+	if !ok {
+		t.Fatal("walkthrough sample root unit is invalid")
+	}
+	unit["blocked"] = []any{map[string]any{
+		"kind": "dependency",
+		"text": "waiting for Unit 5 in example/web to land",
+		"item": map[string]any{
+			"id": 5, "kind": "unit", "title": "Web shared component",
+			"issue": "example/web#5", "status": "In progress",
+		},
+	}}
+	return doc
+}
+
+type homepageCardLinkState struct {
+	ID          string `json:"id"`
+	Project     string `json:"project"`
+	Text        string `json:"text"`
+	Href        string `json:"href"`
+	Class       string `json:"class"`
+	ToggleLabel string `json:"toggleLabel"`
+}
+
+func readHomepageCardLinks(t *testing.T, ctx context.Context) []homepageCardLinkState {
+	t.Helper()
+	return evalValue[[]homepageCardLinkState](t, ctx, `Array.from(document.querySelectorAll("#units .unit-card")).map((card) => {
+		const link = card.querySelector(":scope > .unit-title a.issue-link");
+		const toggle = card.querySelector(".unit-toggle");
+		return {
+			id: card.dataset.id || "",
+			project: card.dataset.project || "",
+			text: link ? link.textContent : "",
+			href: link ? (link.getAttribute("href") || "") : "",
+			class: link ? (link.className || "") : "",
+			toggleLabel: toggle ? (toggle.getAttribute("aria-label") || "") : "",
+		};
+	})`)
+}
+
+// TestHomepageIntegrationSingleProjectDedup checks that a selected project
+// shortens same-project issue text and omits row project labels while keeping
+// cross-project labels, data attributes, hrefs and all-project rendering.
+func TestHomepageIntegrationSingleProjectDedup(t *testing.T) {
+	t.Parallel()
+
+	t.Run("selected project", func(t *testing.T) {
+		t.Parallel()
+		api := newScriptedAPI()
+		ctx, _ := openAppPage(t, api, "/?project=example%2Fapp")
+		first := waitAppRequest(t, api)
+		assertDashboardRequest(t, first, "project=example%2Fapp")
+		replyApp(t, first, http.StatusOK, "application/json", marshalDocument(t, homepageIntegrationSingleProjectSample(t)))
+		waitAppState(t, ctx, "ok")
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1280, 800)); err != nil {
+			t.Fatalf("set desktop viewport: %v", err)
+		}
+		settleAppFrames(t, ctx)
+		expandSection(t, ctx, "tasks")
+		expandUnitColumn(t, ctx, "ready-to-land")
+		expandUnitColumn(t, ctx, "done")
+		expandUnitCard(t, ctx, `#units .unit-card[data-id="13"]`)
+		expandUnitCard(t, ctx, `#units .unit-card[data-id="18"]`)
+		expandUnitCard(t, ctx, `#units .unit-card[data-id="21"]`)
+
+		top := readHomepageTopBlockers(t, ctx)
+		if top.Heading != "Top blockers (3)" || top.Count != "(3)" || top.MainItems != 3 {
+			t.Errorf("single-project Top blockers = %+v, want Top blockers (3)", top)
+		}
+		if len(top.MainRows) != 3 {
+			t.Fatalf("single-project Top blocker rows = %d, want 3", len(top.MainRows))
+		}
+		if got := top.MainRows[0]; !got.LinkPresent || got.LinkText != "#17" || !strings.Contains(got.LinkClass, "issue-id") ||
+			got.LinkHref != "https://github.com/example/app/issues/17" || got.Title != "Statistics trend chart" || got.Count != "1 unit" {
+			t.Errorf("single-project first Top blocker = %+v, want shortened #17 link", got)
+		}
+		if got := top.MainRows[1]; !got.LinkPresent || got.LinkText != "example/web#5" ||
+			got.LinkHref != "https://github.com/example/web/issues/5" || got.Title != "Web shared component" || got.Count != "1 unit" {
+			t.Errorf("single-project cross-project Top blocker = %+v, want full example/web#5 link", got)
+		}
+		if got := top.MainRows[2]; got.LinkPresent || got.Text != "Waiting for a decision: Deploy to the test environment?" || got.Count != "1 unit" {
+			t.Errorf("single-project pending Top blocker = %+v, want pending decision text", got)
+		}
+
+		links := readHomepageCardLinks(t, ctx)
+		if len(links) != 7 {
+			t.Fatalf("card links = %d, want 7", len(links))
+		}
+		for _, link := range links {
+			if link.Project != "example/app" || link.Text != "#"+link.ID || !strings.Contains(link.Class, "issue-id") ||
+				link.Href != "https://github.com/example/app/issues/"+link.ID ||
+				link.ToggleLabel != "Details for example/app#"+link.ID {
+				t.Errorf("single-project card link = %+v, want shortened #%s with full details label", link, link.ID)
+			}
+		}
+		if got := queryText(t, ctx, `#units .unit-card[data-id="13"] .task-badge`); got != "task #9" {
+			t.Errorf("single-project task badge = %q, want task #9", got)
+		}
+		if got := evalValue[string](t, ctx, `document.querySelector('#units .unit-card[data-id="13"] .task-badge').getAttribute('href') || ''`); got != "https://github.com/example/app/issues/9" {
+			t.Errorf("single-project task badge href = %q, want example/app issue 9", got)
+		}
+		if got := queryText(t, ctx, `#units .unit-card[data-id="18"] .blocked-row a.issue-link`); got != "#17" {
+			t.Errorf("single-project blocked link = %q, want #17", got)
+		}
+		if got := evalValue[string](t, ctx, `document.querySelector('#units .unit-card[data-id="18"] .blocked-row a.issue-link').getAttribute('href') || ''`); got != "https://github.com/example/app/issues/17" {
+			t.Errorf("single-project blocked link href = %q, want example/app issue 17", got)
+		}
+		if got := queryText(t, ctx, `#units .unit-card[data-id="21"] .blocked-row a.issue-link`); got != "example/web#5" {
+			t.Errorf("single-project cross-project blocked link = %q, want example/web#5", got)
+		}
+		if got := queryText(t, ctx, `#units .unit-card[data-id="21"] .summary-blocked`); got != "1 blocked" {
+			t.Errorf("single-project card 21 blocked summary = %q, want 1 blocked", got)
+		}
+
+		taskRow := `#tasks details[data-key="task:example/app:9"]`
+		if n := countNodes(t, ctx, taskRow+" > summary > .project"); n != 0 {
+			t.Errorf("single-project task summary has %d project labels, want 0", n)
+		}
+		if got := queryText(t, ctx, taskRow+" > summary a.issue-link"); got != "#9" {
+			t.Errorf("single-project task issue link = %q, want #9", got)
+		}
+		if got := queryText(t, ctx, taskRow+" > summary .blocked-count"); got != "2 blocked" {
+			t.Errorf("single-project task blocked count = %q, want 2 blocked", got)
+		}
+		if evalValue[bool](t, ctx, `(() => {
+			const row = document.querySelector(`+jsLiteral(taskRow)+`);
+			const summary = row ? row.querySelector(":scope > summary") : null;
+			if (!summary) return false;
+			summary.click();
+			return row.open;
+		})()`) != true {
+			t.Fatal("single-project task row did not expand")
+		}
+		if n := countNodes(t, ctx, taskRow+" .task-unit .project"); n != 0 {
+			t.Errorf("single-project expanded task units have %d project labels, want 0", n)
+		}
+		unitLinks := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll(`+jsLiteral(taskRow+` .task-unit > .meta > a.issue-link`)+`)).map((node) => node.textContent || "")`)
+		if len(unitLinks) == 0 {
+			t.Fatal("single-project expanded task has no unit links")
+		}
+		for i, text := range unitLinks {
+			if !strings.HasPrefix(text, "#") {
+				t.Errorf("single-project expanded task unit link %d = %q, want shortened #N", i, text)
+			}
+		}
+		rootRow := `#tasks details[data-key="units-without-task"]`
+		if got := queryText(t, ctx, rootRow+" > summary .blocked-count"); got != "1 blocked" {
+			t.Errorf("single-project root units blocked count = %q, want 1 blocked", got)
+		}
+		if got := queryText(t, ctx, rootRow+` .task-unit[data-id="21"] > .meta > a.issue-link`); got != "#21" {
+			t.Errorf("single-project root unit issue link = %q, want #21", got)
+		}
+		if n := countNodes(t, ctx, rootRow+` .task-unit[data-id="21"] > .meta > .project`); n != 0 {
+			t.Errorf("single-project root unit has %d project labels, want 0", n)
+		}
+	})
+
+	t.Run("all projects", func(t *testing.T) {
+		t.Parallel()
+		api := newScriptedAPI()
+		ctx, _ := openAppPage(t, api, "/")
+		first := waitAppRequest(t, api)
+		assertDashboardRequest(t, first, "")
+		replyApp(t, first, http.StatusOK, "application/json", marshalDocument(t, homepageIntegrationSingleProjectSample(t)))
+		waitAppState(t, ctx, "ok")
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1280, 800)); err != nil {
+			t.Fatalf("set desktop viewport: %v", err)
+		}
+		settleAppFrames(t, ctx)
+		expandSection(t, ctx, "tasks")
+		expandUnitColumn(t, ctx, "ready-to-land")
+		expandUnitColumn(t, ctx, "done")
+		expandUnitCard(t, ctx, `#units .unit-card[data-id="13"]`)
+
+		top := readHomepageTopBlockers(t, ctx)
+		if top.Heading != "Top blockers (3)" || len(top.MainRows) != 3 {
+			t.Fatalf("all-project Top blockers = %+v, want Top blockers (3)", top)
+		}
+		if got := top.MainRows[0]; got.LinkText != "example/app#17" || got.LinkHref != "https://github.com/example/app/issues/17" {
+			t.Errorf("all-project first Top blocker = %+v, want full example/app#17", got)
+		}
+		if got := top.MainRows[1]; got.LinkText != "example/web#5" || got.LinkHref != "https://github.com/example/web/issues/5" {
+			t.Errorf("all-project second Top blocker = %+v, want full example/web#5", got)
+		}
+		for _, link := range readHomepageCardLinks(t, ctx) {
+			if link.Text != "example/app#"+link.ID || link.Href != "https://github.com/example/app/issues/"+link.ID ||
+				link.Project != "example/app" || link.ToggleLabel != "Details for example/app#"+link.ID {
+				t.Errorf("all-project card link = %+v, want full example/app#%s", link, link.ID)
+			}
+		}
+		if got := queryText(t, ctx, `#units .unit-card[data-id="13"] .task-badge`); got != "task example/app#9" {
+			t.Errorf("all-project task badge = %q, want task example/app#9", got)
+		}
+		taskRow := `#tasks details[data-key="task:example/app:9"]`
+		if got := queryText(t, ctx, taskRow+" > summary > .project"); got != "example/app" {
+			t.Errorf("all-project task summary project = %q, want example/app", got)
+		}
+		if got := queryText(t, ctx, taskRow+" > summary a.issue-link"); got != "example/app#9" {
+			t.Errorf("all-project task issue link = %q, want example/app#9", got)
+		}
+		if got := queryText(t, ctx, taskRow+` .task-unit[data-id="12"] > .meta > .project`); got != "example/app" {
+			t.Errorf("all-project task unit project = %q, want example/app", got)
+		}
+		if got := queryText(t, ctx, taskRow+` .task-unit[data-id="12"] > .meta > a.issue-link`); got != "example/app#12" {
+			t.Errorf("all-project task unit issue link = %q, want example/app#12", got)
+		}
+		if got := queryText(t, ctx, `#units .unit-card[data-id="21"] .blocked-row a.issue-link`); got != "example/web#5" {
+			t.Errorf("all-project cross-project blocked link = %q, want example/web#5", got)
+		}
+	})
+}
+
 func findSectionState(states []appSectionState, id string) (appSectionState, bool) {
 	for _, state := range states {
 		if state.ID == id {
@@ -1083,10 +1611,30 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 			}
 		}
 	}
+	readyBefore := homepageUnitColumnStateFor(t, ctx, "ready-to-land")
+	if readyBefore.Collapsible != "true" || readyBefore.Expanded != "false" || readyBefore.ToggleExpanded != "false" ||
+		!readyBefore.BodyHidden || readyBefore.VisibleCards != 0 || readyBefore.Count != "1" || !readyBefore.CountVisible {
+		t.Errorf("ready-to-land after initial load = %+v, want collapsed with visible header count", readyBefore)
+	}
+	doneBefore := homepageUnitColumnStateFor(t, ctx, "done")
+	if doneBefore.Collapsible != "true" || doneBefore.Expanded != "false" || !doneBefore.BodyHidden ||
+		doneBefore.VisibleCards != 0 || doneBefore.Count != "2" || !doneBefore.CountVisible {
+		t.Errorf("done after initial load = %+v, want collapsed with visible header count", doneBefore)
+	}
 	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
 		expandSection(t, ctx, id)
 	}
+	expandUnitColumn(t, ctx, "ready-to-land")
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="12"]`)
 	before := appSectionStates(t, ctx)
+	beforeColumns := appOpenUnitColumnKeys(t, ctx)
+	if !slices.Equal(beforeColumns, []string{"ready-to-land"}) {
+		t.Fatalf("expanded unit columns before error = %v, want [ready-to-land]", beforeColumns)
+	}
+	beforeCards := appOpenUnitCardIDs(t, ctx)
+	if !slices.Equal(beforeCards, []string{"12"}) {
+		t.Fatalf("expanded unit cards before error = %v, want [12]", beforeCards)
+	}
 
 	advanceApp(t, ctx, 5*time.Second)
 	second := waitAppRequest(t, api)
@@ -1107,6 +1655,22 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 	if n := appUnexpectedEmptyMarkers(t, ctx); n != 0 {
 		t.Errorf("error wrote %d unexpected empty section markers", n)
 	}
+	if got := appOpenUnitColumnKeys(t, ctx); !slices.Equal(got, beforeColumns) {
+		t.Errorf("expanded unit columns after refresh error = %v, want %v", got, beforeColumns)
+	}
+	if got := appOpenUnitCardIDs(t, ctx); !slices.Equal(got, beforeCards) {
+		t.Errorf("expanded unit cards after refresh error = %v, want %v", got, beforeCards)
+	}
+	if got := homepageUnitColumnStateFor(t, ctx, "ready-to-land"); got.Expanded != "true" || got.BodyHidden ||
+		!got.BodyVisible || got.VisibleCards != 1 || !got.CountVisible {
+		t.Errorf("ready-to-land after refresh error = %+v, want expanded with visible card", got)
+	}
+	if got := homepageUnitColumnStateFor(t, ctx, "done"); got.Expanded != "false" || !got.BodyHidden || got.VisibleCards != 0 {
+		t.Errorf("done after refresh error = %+v, want collapsed hidden cards", got)
+	}
+	if top := readHomepageTopBlockers(t, ctx); top.Heading != "Top blockers (2)" || top.MainItems != 2 {
+		t.Errorf("Top blockers after refresh error = %+v, want two items", top)
+	}
 
 	advanceApp(t, ctx, 5*time.Second)
 	third := waitAppRequest(t, api)
@@ -1124,6 +1688,12 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 		t.Errorf("section states after missing sections = %+v, want %+v", got, before)
 	}
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "content after missing sections")
+	if got := appOpenUnitColumnKeys(t, ctx); !slices.Equal(got, beforeColumns) {
+		t.Errorf("expanded unit columns after missing sections = %v, want %v", got, beforeColumns)
+	}
+	if got := appOpenUnitCardIDs(t, ctx); !slices.Equal(got, beforeCards) {
+		t.Errorf("expanded unit cards after missing sections = %v, want %v", got, beforeCards)
+	}
 
 	advanceApp(t, ctx, 5*time.Second)
 	fourth := waitAppRequest(t, api)
@@ -1140,6 +1710,22 @@ func TestHomepageIntegrationErrorAndStaleRecovery(t *testing.T) {
 	}
 	if hidden := sectionHiddenStates(t, ctx); !allFalse(hidden) {
 		t.Errorf("section hidden states after recovery = %v, want all visible", hidden)
+	}
+	if got := appOpenUnitColumnKeys(t, ctx); !slices.Equal(got, beforeColumns) {
+		t.Errorf("expanded unit columns after stale recovery = %v, want %v", got, beforeColumns)
+	}
+	if got := appOpenUnitCardIDs(t, ctx); !slices.Equal(got, beforeCards) {
+		t.Errorf("expanded unit cards after stale recovery = %v, want %v", got, beforeCards)
+	}
+	if got := homepageUnitColumnStateFor(t, ctx, "ready-to-land"); got.Expanded != "true" || got.BodyHidden ||
+		!got.BodyVisible || got.VisibleCards != 1 {
+		t.Errorf("ready-to-land after stale recovery = %+v, want expanded with visible card", got)
+	}
+	if got := homepageUnitColumnStateFor(t, ctx, "done"); got.Expanded != "false" || !got.BodyHidden || got.VisibleCards != 0 {
+		t.Errorf("done after stale recovery = %+v, want collapsed hidden cards", got)
+	}
+	if top := readHomepageTopBlockers(t, ctx); top.Heading != "Top blockers (2)" || top.MainItems != 2 {
+		t.Errorf("Top blockers after stale recovery = %+v, want two items", top)
 	}
 }
 
@@ -1197,6 +1783,26 @@ func TestHomepageIntegrationUnknownProjectAndNoProjects(t *testing.T) {
 				t.Errorf("section %s after unknown-project recovery = %+v, want outer visible with count %q collapsed", state.ID, state, want)
 			}
 		}
+		queuedCol := homepageUnitColumnStateFor(t, ctx, "queued")
+		if queuedCol.Priority != "true" || queuedCol.Count != "2" || !queuedCol.CountVisible ||
+			queuedCol.Blocked != "2 blocked" || !queuedCol.BlockedVisible || queuedCol.VisibleCards != 2 {
+			t.Errorf("queued column after unknown-project recovery = %+v, want priority with two visible cards", queuedCol)
+		}
+		inProgressCol := homepageUnitColumnStateFor(t, ctx, "in-progress")
+		if inProgressCol.Priority != "true" || inProgressCol.VisibleCards != 2 {
+			t.Errorf("in-progress column after unknown-project recovery = %+v, want priority with two visible cards", inProgressCol)
+		}
+		readyCol := homepageUnitColumnStateFor(t, ctx, "ready-to-land")
+		if readyCol.Expanded != "false" || !readyCol.BodyHidden || readyCol.VisibleCards != 0 || readyCol.Count != "1" {
+			t.Errorf("ready-to-land column after unknown-project recovery = %+v, want collapsed hidden card", readyCol)
+		}
+		doneCol := homepageUnitColumnStateFor(t, ctx, "done")
+		if doneCol.Expanded != "false" || !doneCol.BodyHidden || doneCol.VisibleCards != 0 || doneCol.Count != "2" {
+			t.Errorf("done column after unknown-project recovery = %+v, want collapsed hidden cards", doneCol)
+		}
+		if top := readHomepageTopBlockers(t, ctx); top.Heading != "Top blockers (2)" || top.MainItems != 2 {
+			t.Errorf("Top blockers after unknown-project recovery = %+v, want two items", top)
+		}
 		assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Decision needed", "content after unknown-project recovery")
 		expandSection(t, ctx, "needs")
 		if n := evalValue[int](t, ctx, `document.querySelector('#needs .waiting-item[data-id="1"]').getClientRects().length`); n == 0 {
@@ -1226,6 +1832,19 @@ func TestHomepageIntegrationUnknownProjectAndNoProjects(t *testing.T) {
 		for id, want := range wantEmpties {
 			if got := attrTexts(t, ctx, fmt.Sprintf("#%s [data-empty]", id)); !slices.Equal(got, want) {
 				t.Errorf("section %s empty markers = %v, want %v", id, got, want)
+			}
+		}
+		top := readHomepageTopBlockers(t, ctx)
+		if top.Heading != "Top blockers (0)" || top.Count != "(0)" || top.Empty != "No blocked units." ||
+			top.EmptyData || top.MainItems != 0 || top.MorePresent {
+			t.Errorf("no-projects Top blockers = %+v, want empty state without fake counts", top)
+		}
+		for _, key := range []string{"queued", "in-progress", "in-review", "ready-to-land", "done"} {
+			column := homepageUnitColumnStateFor(t, ctx, key)
+			if !slices.Contains(column.Classes, "is-empty") || column.Count != "0" || !column.CountVisible ||
+				column.EmptyText != "None" || !column.EmptyData || column.TogglePresent || column.BodyPresent ||
+				column.Cards != 0 || column.VisibleCards != 0 || column.Priority != "" || column.Collapsible != "" {
+				t.Errorf("no-projects %s column = %+v, want compact empty column", key, column)
 			}
 		}
 		for _, state := range appSectionStates(t, ctx) {
@@ -1290,6 +1909,21 @@ func TestHomepageIntegrationUnknownProjectAndNoProjects(t *testing.T) {
 		}
 		if got := navLinks(t, ctx); len(got) != 3 {
 			t.Errorf("project nav after projects recover = %+v, want All projects, project and Replay links", got)
+		}
+		if top := readHomepageTopBlockers(t, ctx); top.Heading != "Top blockers (2)" || top.MainItems != 2 {
+			t.Errorf("Top blockers after projects recover = %+v, want two items", top)
+		}
+		if column := homepageUnitColumnStateFor(t, ctx, "queued"); column.Priority != "true" || column.VisibleCards != 2 {
+			t.Errorf("queued column after projects recover = %+v, want priority with two visible cards", column)
+		}
+		if column := homepageUnitColumnStateFor(t, ctx, "in-progress"); column.Priority != "true" || column.VisibleCards != 2 {
+			t.Errorf("in-progress column after projects recover = %+v, want priority with two visible cards", column)
+		}
+		if column := homepageUnitColumnStateFor(t, ctx, "ready-to-land"); column.Expanded != "false" || !column.BodyHidden || column.VisibleCards != 0 {
+			t.Errorf("ready-to-land column after projects recover = %+v, want collapsed hidden card", column)
+		}
+		if column := homepageUnitColumnStateFor(t, ctx, "done"); column.Expanded != "false" || !column.BodyHidden || column.VisibleCards != 0 {
+			t.Errorf("done column after projects recover = %+v, want collapsed hidden cards", column)
 		}
 	})
 }
@@ -1373,6 +2007,27 @@ func TestHomepageIntegrationIncompleteModuleRecovery(t *testing.T) {
 		if n := evalValue[int](t, ctx, fmt.Sprintf(`document.querySelector(%s).getClientRects().length`, jsLiteral("#"+id+" [data-section-body]"))); n == 0 {
 			t.Errorf("section %s body did not recover visibly after incomplete state", id)
 		}
+	}
+	top := readHomepageTopBlockers(t, ctx)
+	if top.Heading != "Top blockers (2)" || top.MainItems != 2 {
+		t.Errorf("Top blockers after incomplete recovery = %+v, want two items", top)
+	}
+	if column := homepageUnitColumnStateFor(t, ctx, "queued"); column.Priority != "true" || column.VisibleCards != 2 || column.Blocked != "2 blocked" {
+		t.Errorf("queued column after incomplete recovery = %+v, want priority with two visible blocked cards", column)
+	}
+	if column := homepageUnitColumnStateFor(t, ctx, "in-progress"); column.Priority != "true" || column.VisibleCards != 2 {
+		t.Errorf("in-progress column after incomplete recovery = %+v, want priority with two visible cards", column)
+	}
+	if column := homepageUnitColumnStateFor(t, ctx, "ready-to-land"); column.Expanded != "false" || !column.BodyHidden || column.VisibleCards != 0 {
+		t.Errorf("ready-to-land column after incomplete recovery = %+v, want collapsed hidden card", column)
+	}
+	if column := homepageUnitColumnStateFor(t, ctx, "done"); column.Expanded != "false" || !column.BodyHidden || column.VisibleCards != 0 {
+		t.Errorf("done column after incomplete recovery = %+v, want collapsed hidden cards", column)
+	}
+	expandUnitColumn(t, ctx, "ready-to-land")
+	if card := readHomepageUnitCard(t, ctx, `#units .unit-card[data-id="12"]`); card.StatusText != "Boarded" || !card.TimingVisible ||
+		!strings.Contains(card.Timing, "45 minutes") {
+		t.Errorf("ready-to-land card 12 after incomplete recovery = %+v, want visible Boarded timing", card)
 	}
 	assertContains(t, queryText(t, ctx, `#needs .waiting-item[data-id="1"]`), "Restored after incomplete", "content after incomplete recovery")
 	if n := evalValue[int](t, ctx, `document.querySelector('#needs .waiting-item[data-id="1"]').getClientRects().length`); n == 0 {

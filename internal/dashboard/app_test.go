@@ -865,17 +865,26 @@ func TestAppRequestCadenceAndInFlightSkip(t *testing.T) {
 	if !evalValue[bool](t, ctx, `(() => {
 		const section = document.querySelector("#needs .section-toggle");
 		const card = document.querySelector("#units .unit-card .unit-toggle");
-		if (!section || !card) return false;
+		const column = document.querySelector('#units .unit-column[data-column="ready-to-land"] .column-toggle');
+		if (!section || !card || !column) return false;
+		const columnBody = document.getElementById(column.getAttribute("aria-controls") || "");
+		if (!columnBody) return false;
 		section.click();
 		card.click();
+		column.click();
 		const details = document.getElementById(card.getAttribute("aria-controls") || "");
 		const changed = section.getAttribute("aria-expanded") === "true" && !document.getElementById("needs-body").hidden &&
-			card.getAttribute("aria-expanded") === "true" && details && !details.hidden;
+			card.getAttribute("aria-expanded") === "true" && details && !details.hidden &&
+			column.getAttribute("aria-expanded") === "true" && !columnBody.hidden &&
+			column.closest(".unit-column").dataset.expanded === "true";
 		section.click();
 		card.click();
+		column.click();
 		return changed && section.getAttribute("aria-expanded") === "false" &&
 			document.getElementById("needs-body").hidden && card.getAttribute("aria-expanded") === "false" &&
-			details && details.hidden;
+			details && details.hidden &&
+			column.getAttribute("aria-expanded") === "false" && columnBody.hidden &&
+			column.closest(".unit-column").dataset.expanded === "false";
 	})()`) {
 		t.Error("clicking section and unit toggles did not toggle and restore their state")
 	}
@@ -1030,21 +1039,40 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	ctx, _ := openAppPage(t, api, "/")
 
 	first := waitAppRequest(t, api)
-	replySample(t, first, "walkthrough")
+	firstDoc := sampleDocument(t, "walkthrough")
+	active := firstDoc["active"].(map[string]any)
+	rootUnits := active["units"].([]any)
+	rootUnit := rootUnits[0].(map[string]any)
+	extraBlockers := make([]any, 0, 5)
+	for i := 1; i <= 5; i++ {
+		extraBlockers = append(extraBlockers, map[string]any{
+			"kind": "pending",
+			"text": fmt.Sprintf("Extra blocker %d", i),
+			"item": nil,
+		})
+	}
+	rootUnit["blocked"] = extraBlockers
+	replyApp(t, first, http.StatusOK, "application/json", marshalDocument(t, firstDoc))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, appLocalTime("2026-12-17T10:00:00+08:00"))
 	expandSection(t, ctx, "needs")
 	expandSection(t, ctx, "decisions")
+	expandUnitColumn(t, ctx, "ready-to-land")
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="12"]`)
 	expandUnitCard(t, ctx, `#units .unit-card[data-id="18"]`)
 	opened := evalValue[bool](t, ctx, `(() => {
 		const stats = document.querySelector("#stats details.trends");
 		const decisions = document.querySelector("#decisions details.decision-row");
+		const blockers = document.querySelector('#units details[data-key="units-blockers-more"]');
 		const replay = document.getElementById("replay-link");
-		if (!stats || !decisions || !replay) return false;
+		if (!stats || !decisions || !blockers || !replay) return false;
 		stats.open = true;
 		decisions.open = true;
+		const summary = blockers.querySelector(":scope > summary");
+		if (!summary) return false;
+		summary.click();
 		replay.focus();
-		return document.activeElement === replay;
+		return blockers.open && document.activeElement === replay;
 	})()`)
 	if !opened {
 		t.Fatal("no expandable details in sample")
@@ -1055,8 +1083,12 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	}
 	beforeStates := appSectionStates(t, ctx)
 	beforeUnits := appOpenUnitCardIDs(t, ctx)
-	if !slices.Equal(beforeUnits, []string{"18"}) {
-		t.Fatalf("expanded unit cards before failure = %v, want [18]", beforeUnits)
+	if !slices.Equal(beforeUnits, []string{"18", "12"}) {
+		t.Fatalf("expanded unit cards before failure = %v, want [18 12]", beforeUnits)
+	}
+	beforeColumns := appOpenUnitColumnKeys(t, ctx)
+	if !slices.Equal(beforeColumns, []string{"ready-to-land"}) {
+		t.Fatalf("expanded unit columns before failure = %v, want [ready-to-land]", beforeColumns)
 	}
 	beforeSettled := appFetch(t, ctx).Settled
 
@@ -1115,18 +1147,32 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	if !slices.Equal(afterUnits, beforeUnits) {
 		t.Errorf("expanded unit cards after display failure midway = %v, want %v", afterUnits, beforeUnits)
 	}
+	afterColumns := appOpenUnitColumnKeys(t, ctx)
+	if !slices.Equal(afterColumns, beforeColumns) {
+		t.Errorf("expanded unit columns after display failure midway = %v, want %v", afterColumns, beforeColumns)
+	}
 	if open := evalValue[bool](t, ctx, `(() => {
 		const stats = document.querySelector("#stats details.trends");
 		const decisions = document.querySelector("#decisions details.decision-row");
-		const card = document.querySelector('#units .unit-card[data-id="18"]');
-		const toggle = card ? card.querySelector(".unit-toggle") : null;
-		const details = toggle ? document.getElementById(toggle.getAttribute("aria-controls") || "") : null;
+		const blockers = document.querySelector('#units details[data-key="units-blockers-more"]');
+		const column = document.querySelector('#units .unit-column[data-column="ready-to-land"]');
+		const columnToggle = column ? column.querySelector(".column-toggle") : null;
+		const columnBody = columnToggle ? document.getElementById(columnToggle.getAttribute("aria-controls") || "") : null;
+		const openCard = (id) => {
+			const card = document.querySelector('#units .unit-card[data-id="' + id + '"]');
+			const toggle = card ? card.querySelector(".unit-toggle") : null;
+			const details = toggle ? document.getElementById(toggle.getAttribute("aria-controls") || "") : null;
+			return Boolean(toggle && toggle.getAttribute("aria-expanded") === "true" && details && !details.hidden);
+		};
 		const focused = document.getElementById("replay-link");
 		return Boolean(stats && decisions && stats.open && decisions.open &&
-			toggle && toggle.getAttribute("aria-expanded") === "true" && details && !details.hidden &&
+			blockers && blockers.open &&
+			column && column.dataset.expanded === "true" && columnToggle &&
+			columnToggle.getAttribute("aria-expanded") === "true" && columnBody && !columnBody.hidden &&
+			openCard("12") && openCard("18") &&
 			focused && document.activeElement === focused);
 	})()`); !open {
-		t.Error("expanded details, section state or focus did not stay unchanged after display failure midway")
+		t.Error("expanded details, section, column, card state or focus did not stay unchanged after display failure midway")
 	}
 	errors := appConsoleErrors(t, ctx)
 	if len(errors) == 0 || !strings.Contains(strings.Join(errors, "\n"), "display failed midway") {
@@ -1150,6 +1196,12 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	}
 	if units := appOpenUnitCardIDs(t, ctx); !slices.Equal(units, beforeUnits) {
 		t.Errorf("expanded unit cards after display recovery = %v, want %v", units, beforeUnits)
+	}
+	if columns := appOpenUnitColumnKeys(t, ctx); !slices.Equal(columns, beforeColumns) {
+		t.Errorf("expanded unit columns after display recovery = %v, want %v", columns, beforeColumns)
+	}
+	if column := homepageUnitColumnStateFor(t, ctx, "ready-to-land"); column.Expanded != "true" || column.BodyHidden || !column.BodyVisible {
+		t.Errorf("ready-to-land column after display recovery = %+v, want expanded visible", column)
 	}
 }
 
@@ -1302,6 +1354,19 @@ func TestAppNoProjects(t *testing.T) {
 		empties := attrTexts(t, ctx, fmt.Sprintf("#%s [data-empty]", id))
 		if !slices.Equal(empties, want) {
 			t.Errorf("section %s empty markers = %v, want %v", id, empties, want)
+		}
+	}
+	top := readHomepageTopBlockers(t, ctx)
+	if top.Heading != "Top blockers (0)" || top.Count != "(0)" || top.Empty != "No blocked units." ||
+		top.EmptyData || top.MainItems != 0 || top.MorePresent {
+		t.Errorf("no-projects Top blockers = %+v, want empty state without fake counts", top)
+	}
+	for _, key := range []string{"queued", "in-progress", "in-review", "ready-to-land", "done"} {
+		column := homepageUnitColumnStateFor(t, ctx, key)
+		if !slices.Contains(column.Classes, "is-empty") || column.Count != "0" || !column.CountVisible ||
+			column.EmptyText != "None" || !column.EmptyData || column.TogglePresent || column.BodyPresent ||
+			column.Cards != 0 || column.VisibleCards != 0 {
+			t.Errorf("no-projects %s column = %+v, want compact empty column", key, column)
 		}
 	}
 	assertNoNullish(t, ctx)
@@ -1707,11 +1772,46 @@ func TestAppClicksSendOnlyGET(t *testing.T) {
 	})
 	base, log := serveRecordedPage(t, api)
 	ctx := browser.New(t, browser.WithManualTimers())
+	if _, err := chromedp.Run(ctx, installFetchCounter()); err != nil {
+		t.Fatalf("failed to install fetch counter: %v", err)
+	}
 
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
 		t.Fatalf("failed to open page: %v", err)
 	}
 	waitAppState(t, ctx, "ok")
+
+	beforeClicksFetch := appFetch(t, ctx).Count
+	beforeClicksURL := evalValue[string](t, ctx, `window.location.href`)
+	if !evalValue[bool](t, ctx, `(() => {
+		const column = document.querySelector('#units .unit-column[data-column="ready-to-land"] .column-toggle');
+		const card = document.querySelector('#units .unit-card[data-id="18"]');
+		const toggle = card ? card.querySelector(".unit-toggle") : null;
+		const title = card ? card.querySelector(".unit-title .title") : null;
+		if (!column || !toggle || !title) return false;
+		const columnBody = document.getElementById(column.getAttribute("aria-controls") || "");
+		const details = document.getElementById(toggle.getAttribute("aria-controls") || "");
+		if (!columnBody || !details) return false;
+		column.click();
+		const columnOpened = column.getAttribute("aria-expanded") === "true" && !columnBody.hidden &&
+			column.closest(".unit-column").dataset.expanded === "true";
+		toggle.click();
+		const detailsOpened = toggle.getAttribute("aria-expanded") === "true" && !details.hidden;
+		title.click();
+		const cardCollapsed = toggle.getAttribute("aria-expanded") === "false" && details.hidden;
+		title.click();
+		const cardReopened = toggle.getAttribute("aria-expanded") === "true" && !details.hidden;
+		return columnOpened && detailsOpened && cardCollapsed && cardReopened;
+	})()`) {
+		t.Fatal("column toggle, card and Details clicks did not toggle their state")
+	}
+	settleAppFrames(t, ctx)
+	if after := appFetch(t, ctx).Count; after != beforeClicksFetch {
+		t.Errorf("column/card/details clicks changed fetch count from %d to %d", beforeClicksFetch, after)
+	}
+	if afterURL := evalValue[string](t, ctx, `window.location.href`); afterURL != beforeClicksURL {
+		t.Errorf("column/card/details clicks navigated from %q to %q", beforeClicksURL, afterURL)
+	}
 
 	links := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll("a[href]"))
 		.filter((a) => (a.getAttribute("href") || "").startsWith("/"))
