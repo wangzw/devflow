@@ -60,6 +60,7 @@ type changeWorker struct {
 	scheduleCh   chan struct{}
 	stopCh       chan struct{}
 	stopOnce     sync.Once
+	schedWG      sync.WaitGroup
 }
 
 func newChangeWorker(s *service) *changeWorker {
@@ -88,7 +89,11 @@ func (w *changeWorker) start(ctx context.Context) error {
 	}
 	w.started = true
 	w.loop.Start(ctx)
-	go w.scheduleLoop(ctx)
+	w.schedWG.Add(1)
+	go func() {
+		defer w.schedWG.Done()
+		w.scheduleLoop(ctx)
+	}()
 	w.mu.Unlock()
 	return nil
 }
@@ -99,6 +104,7 @@ func (w *changeWorker) stop() {
 	w.mu.Unlock()
 	w.stopOnce.Do(func() { close(w.stopCh) })
 	w.loop.Stop()
+	w.schedWG.Wait()
 }
 
 // scheduleNextRetry asks the scheduler to arm a wake at the earliest retry
@@ -122,6 +128,9 @@ func (w *changeWorker) scheduleLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-w.scheduleCh:
+			if w.stopping() {
+				return
+			}
 			dueAt, found, err := w.nextRetryDue(ctx)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -151,6 +160,15 @@ func (w *changeWorker) scheduleLoop(ctx context.Context) {
 			timerAt = time.Time{}
 			w.loop.Wake()
 		}
+	}
+}
+
+func (w *changeWorker) stopping() bool {
+	select {
+	case <-w.stopCh:
+		return true
+	default:
+		return false
 	}
 }
 
