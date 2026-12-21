@@ -56,15 +56,9 @@ func assertDevflowOTelMetrics(t *testing.T, rm metricdata.ResourceMetrics) {
 	if metrics.MeterScopeName != "devflow" {
 		t.Errorf("MeterScopeName = %q, want %q", metrics.MeterScopeName, "devflow")
 	}
-	if metrics.MeterScopeName == legacyScopeName() {
-		t.Errorf("MeterScopeName = %q uses a legacy scope", metrics.MeterScopeName)
-	}
 	for _, sm := range rm.ScopeMetrics {
 		if sm.Scope.Name != "devflow" {
 			t.Errorf("scope = %q, want %q", sm.Scope.Name, "devflow")
-		}
-		if sm.Scope.Name == legacyScopeName() {
-			t.Errorf("scope = %q uses a legacy scope", sm.Scope.Name)
 		}
 		for _, m := range sm.Metrics {
 			assertDevflowMetricName(t, m.Name)

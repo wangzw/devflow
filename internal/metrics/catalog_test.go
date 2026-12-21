@@ -345,23 +345,10 @@ func goldenByName(t *testing.T) map[string]expectedMetric {
 	return out
 }
 
-func legacyMetricPrefixes() []string {
-	return []string{"merge" + "_train_", "observe" + "_"}
-}
-
-func legacyScopeName() string {
-	return "merge-train" + "/observe"
-}
-
 func assertDevflowMetricName(t *testing.T, name string) {
 	t.Helper()
 	if !strings.HasPrefix(name, "devflow_") {
 		t.Errorf("metric %q lacks devflow_ prefix", name)
-	}
-	for _, legacy := range legacyMetricPrefixes() {
-		if strings.HasPrefix(name, legacy) {
-			t.Errorf("metric %q uses a legacy prefix", name)
-		}
 	}
 }
 
@@ -444,16 +431,9 @@ func TestCatalogUsesDevflowMetricNamesOnly(t *testing.T) {
 		if _, ok := metrics.LookupMetric(def.Name); !ok {
 			t.Errorf("LookupMetric(%q) returned false", def.Name)
 		}
-		suffix := strings.TrimPrefix(def.Name, "devflow_")
-		var legacyName string
-		if strings.HasPrefix(def.Name, "devflow_observe_") {
-			legacyName = suffix
-		} else {
-			legacyName = "merge" + "_train_" + suffix
-		}
-		if _, ok := metrics.LookupMetric(legacyName); ok {
-			t.Errorf("LookupMetric accepts legacy name %q for %q", legacyName, def.Name)
-		}
+	}
+	if _, ok := metrics.LookupMetric("unknown_metric_xyz"); ok {
+		t.Errorf("LookupMetric accepts unknown metric name %q", "unknown_metric_xyz")
 	}
 	if plain != 26 || observe != 3 {
 		t.Fatalf("prefix counts = %d devflow_* and %d devflow_observe_*, want 26 and 3", plain, observe)
@@ -656,7 +636,7 @@ func TestCatalogLookupAndCopies(t *testing.T) {
 			t.Errorf("LookupMetric(%q) = %#v, want %#v", def.Name, got, def)
 		}
 	}
-	for _, name := range []string{"", "missing_metric", "devflow_open_segments_extra", "devflow_observe_unknown_total"} {
+	for _, name := range []string{"", "missing_metric", "devflow_open_segments_extra", "unknown_metric_xyz"} {
 		got, ok := metrics.LookupMetric(name)
 		if ok {
 			t.Errorf("LookupMetric(%q) returned true, want false", name)

@@ -207,9 +207,6 @@ func TestMetricsModuleUsesMeterProvider(t *testing.T) {
 	if got := tracker.meterScopes(); !slices.Equal(got, []string{"devflow"}) {
 		t.Errorf("Meter scopes = %v, want [%q]", got, "devflow")
 	}
-	if got := tracker.meterScopes(); len(got) == 0 || got[0] == legacyScopeName() {
-		t.Errorf("Meter scopes = %v use a legacy scope", got)
-	}
 	wantOrder := []string{providerName, metrics.ModuleName}
 	if !slices.Equal(order, wantOrder) {
 		t.Errorf("construction order = %v, want %v", order, wantOrder)
