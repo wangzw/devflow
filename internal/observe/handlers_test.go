@@ -280,7 +280,7 @@ func TestObserveRoutesResolveProjectMapErrors(t *testing.T) {
 		{
 			name:       "plain_error_becomes_internal_without_cause",
 			path:       "/api/v1/observe/trains/main",
-			err:        errors.New("dial tcp 127.0.0.1:1 with secret-token"),
+			err:        errors.New("dial tcp 127.0.0.1:1 with password=secret-token"),
 			wantCode:   apperr.Internal,
 			wantStatus: http.StatusInternalServerError,
 			forbidden:  []string{"secret-token", "127.0.0.1"},
@@ -778,7 +778,7 @@ func TestObserveTrainsAllFailedAndConfigErrors(t *testing.T) {
 		},
 		{
 			name:       "plain_error_is_internal",
-			err:        errors.New("dial tcp 127.0.0.1:1 with secret-token"),
+			err:        errors.New("dial tcp 127.0.0.1:1 with password=secret-token"),
 			wantCode:   apperr.Internal,
 			wantStatus: http.StatusInternalServerError,
 			forbidden:  []string{"secret-token", "127.0.0.1"},
@@ -1315,7 +1315,7 @@ func TestObserveTrainTargetDecodeAndErrors(t *testing.T) {
 		},
 		{
 			name:       "plain_error_is_internal",
-			err:        errors.New("dial tcp 127.0.0.1:1 with secret-token"),
+			err:        errors.New("dial tcp 127.0.0.1:1 with password=secret-token"),
 			wantCode:   apperr.Internal,
 			wantStatus: http.StatusInternalServerError,
 			forbidden:  []string{"secret-token", "127.0.0.1"},
@@ -1560,10 +1560,6 @@ func TestObserveReportMinimalContractAndSinceValidation(t *testing.T) {
 
 	reader := newReader(train.ConfigResponse{
 		AllowedTargets: []string{"*"},
-		Targets: []train.TargetConfig{
-			{Name: "main", Source: "configured"},
-			{Name: "side", Source: "implicit"},
-		},
 	}, nil)
 	engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
 	recorder := observeHandlersTestDo(engine, observeReportPath, url.Values{"project": {"acme/app"}}, nil)
@@ -1717,19 +1713,28 @@ func TestObserveReportMinimalContractAndSinceValidation(t *testing.T) {
 	}
 	for _, tc := range targetCases {
 		t.Run("target_"+tc.name, func(t *testing.T) {
-			reader := newReader(tc.cfg, tc.configErr)
+			reader := &collectTestTrainReader{
+				configFn: func(context.Context, string) (train.ConfigResponse, error) {
+					return tc.cfg, tc.configErr
+				},
+				reportFn: func(_ context.Context, _ string, in train.ReportRequest) (train.ReportResponse, error) {
+					return train.ReportResponse{Target: in.Target, From: now.Add(-time.Hour), To: now}, nil
+				},
+			}
 			engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
 			query := url.Values{"project": {"acme/app"}, "target": {tc.target}}
 			rec := observeHandlersTestDo(engine, observeReportPath, query, nil)
+			wantCalls := 0
 			if tc.wantStatus == http.StatusOK {
+				wantCalls = 1
 				if rec.Code != http.StatusOK {
 					t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 				}
 			} else {
 				observeHandlersTestAssertProblem(t, rec, tc.wantCode, tc.wantStatus)
 			}
-			if calls := reader.reportSnapshot(); len(calls) != 0 {
-				t.Errorf("Report calls = %+v, want none", calls)
+			if calls := reader.reportSnapshot(); len(calls) != wantCalls {
+				t.Errorf("Report calls = %+v, want %d", calls, wantCalls)
 			}
 		})
 	}
@@ -1870,4 +1875,1004 @@ func TestObserveNoMCPToolsOrOperationsResources(t *testing.T) {
 			t.Errorf("%s exports MCP tool %+v, want none", op.name, op.desc.Tool)
 		}
 	}
+}
+
+func observeHandlersTestReportFixtures(now time.Time) (train.ReportResponse, train.ReportResponse) {
+	closedA := now.Add(-90 * time.Minute)
+	closedB := now.Add(-20 * time.Minute)
+	mainReport := train.ReportResponse{
+		Target: "main",
+		From:   now.Add(-20 * time.Hour),
+		To:     now.Add(-time.Hour),
+		Landed: []train.ReportLanded{{
+			SegmentID:       1,
+			Tag:             "tag-landed",
+			Base:            "base-1",
+			Head:            "head-1",
+			LandedAt:        now.Add(-3 * time.Hour),
+			DurationSeconds: 10,
+		}},
+		Voided: []train.ReportVoided{{
+			SegmentID:    2,
+			Tag:          "tag-voided",
+			Reason:       "cancelled",
+			ReasonDetail: "cancelled by caller",
+			VoidedAt:     now.Add(-4 * time.Hour),
+		}},
+		Checks: train.ReportChecks{Runs: 2, Passed: 1, Failed: 1, MedianRunSeconds: 5},
+		Rates: train.ReportRates{
+			FirstPass:               reportFloatPtr(0.5),
+			FirstPassNumerator:      1,
+			FirstPassDenominator:    2,
+			MedianTimeToLandSeconds: 10,
+		},
+		Breakages: []train.ReportBreakage{
+			{
+				Since:    now.Add(-2 * time.Hour),
+				Failing:  []train.FailureCheck{{Check: "ci"}},
+				ClosedAt: &closedA,
+			},
+			{
+				Since:   now.Add(-time.Hour),
+				Failing: []train.FailureCheck{},
+			},
+		},
+		Retries:       1,
+		UrgentInserts: 2,
+		Performance: train.ReportPerformance{
+			Histograms: []train.ReportHistogram{{
+				Name:       "devflow_check_run_duration_seconds",
+				Labels:     map[string]string{"result": "passed"},
+				Bounds:     []float64{1, 5},
+				Counts:     []uint64{1, 2, 2},
+				SumSeconds: 1.5,
+				Count:      2,
+				P50Seconds: 1,
+				P90Seconds: 5,
+				P99Seconds: 5,
+			}},
+			Jobs: []train.ReportJob{{
+				Name:          "ci",
+				Runs:          2,
+				Passed:        1,
+				Failed:        1,
+				MedianSeconds: 5,
+				P90Seconds:    6,
+			}},
+		},
+		HasMore: train.ReportHasMore{Landed: true},
+	}
+	sideReport := train.ReportResponse{
+		Target: "side",
+		From:   now.Add(-22 * time.Hour),
+		To:     now.Add(-30 * time.Minute),
+		Landed: []train.ReportLanded{
+			{SegmentID: 3, LandedAt: now.Add(-5 * time.Hour), DurationSeconds: 40},
+			{SegmentID: 4, LandedAt: now.Add(-4 * time.Hour), DurationSeconds: 20},
+		},
+		Voided: []train.ReportVoided{{
+			SegmentID: 5,
+			Reason:    "superseded",
+			VoidedAt:  now.Add(-3 * time.Hour),
+		}},
+		Checks: train.ReportChecks{Runs: 3, Passed: 3, MedianRunSeconds: 15},
+		Rates: train.ReportRates{
+			FirstPass:               reportFloatPtr(1),
+			FirstPassNumerator:      3,
+			FirstPassDenominator:    3,
+			MedianTimeToLandSeconds: 30,
+		},
+		Breakages: []train.ReportBreakage{{
+			Since:    now.Add(-time.Hour),
+			Failing:  []train.FailureCheck{},
+			ClosedAt: &closedB,
+		}},
+		Retries:     2,
+		Performance: train.ReportPerformance{Histograms: []train.ReportHistogram{}, Jobs: []train.ReportJob{}},
+		HasMore:     train.ReportHasMore{},
+	}
+	return mainReport, sideReport
+}
+
+// TestObserveReportFullViewSingleAndCrossTarget checks complete single-target
+// and cross-target report views, bound aggregation, empty targets and project
+// isolation.
+func TestObserveReportFullViewSingleAndCrossTarget(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	defaultSince := now.Add(-defaultReportWindow)
+	mainReport, sideReport := observeHandlersTestReportFixtures(now)
+	reports := map[string]train.ReportResponse{"main": mainReport, "side": sideReport}
+	newReader := func() *collectTestTrainReader {
+		return &collectTestTrainReader{
+			configFn: func(_ context.Context, project string) (train.ConfigResponse, error) {
+				if project != "acme/app" {
+					t.Errorf("Config project = %q, want acme/app", project)
+				}
+				return train.ConfigResponse{
+					AllowedTargets: []string{"*"},
+					Targets: []train.TargetConfig{
+						{Name: "side", Source: "implicit"},
+						{Name: "main", Source: "configured"},
+					},
+				}, nil
+			},
+			reportFn: func(_ context.Context, project string, in train.ReportRequest) (train.ReportResponse, error) {
+				if project != "acme/app" {
+					t.Errorf("Report project = %q, want acme/app", project)
+				}
+				if in.Project != "" {
+					t.Errorf("Report request project = %q, want empty", in.Project)
+				}
+				report, ok := reports[in.Target]
+				if !ok {
+					t.Errorf("unexpected Report target %q", in.Target)
+					return train.ReportResponse{}, errors.New("unexpected target")
+				}
+				return report, nil
+			},
+		}
+	}
+	projectQuery := url.Values{"project": {"acme/app"}}
+
+	t.Run("single_target_full_projection", func(t *testing.T) {
+		reader := newReader()
+		engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+		query := url.Values{"project": {"acme/app"}, "target": {"main"}}
+		recorder := observeHandlersTestDo(engine, observeReportPath, query, nil)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		observeHandlersTestAssertSuccessHeaders(t, recorder)
+		var view ReportView
+		if err := json.Unmarshal(recorder.Body.Bytes(), &view); err != nil {
+			t.Fatalf("decode ReportView: %v; body=%s", err, recorder.Body.String())
+		}
+		wantTargets := []TargetReport{projectTargetReport("main", mainReport)}
+		want := ReportView{
+			Schema:  observeReportSchema,
+			From:    mainReport.From,
+			To:      mainReport.To,
+			Targets: wantTargets,
+			Total:   computeReportTotals(wantTargets),
+			Errors:  []ReportError{},
+		}
+		if !reflect.DeepEqual(view, want) {
+			t.Errorf("ReportView = %+v, want %+v", view, want)
+		}
+		if view.Targets[0].Rates.FirstPass == nil || *view.Targets[0].Rates.FirstPass != 0.5 {
+			t.Errorf("single target first_pass = %v, want 0.5", view.Targets[0].Rates.FirstPass)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("decode raw body: %v", err)
+		}
+		if _, ok := raw["project"]; ok {
+			t.Error("ReportView body contains project")
+		}
+		if raw["schema"] != observeReportSchema {
+			t.Errorf("schema = %v, want %q", raw["schema"], observeReportSchema)
+		}
+		if reportErrors, ok := raw["errors"].([]any); !ok || len(reportErrors) != 0 {
+			t.Errorf("errors = %#v, want empty array", raw["errors"])
+		}
+		targets, ok := raw["targets"].([]any)
+		if !ok || len(targets) != 1 {
+			t.Fatalf("targets = %#v, want one target", raw["targets"])
+		}
+		first, ok := targets[0].(map[string]any)
+		if !ok {
+			t.Fatalf("targets[0] = %#v, want object", targets[0])
+		}
+		for _, key := range []string{"landed", "voided", "checks", "rates", "breakages", "retries", "urgent_inserts", "performance", "has_more"} {
+			if _, present := first[key]; !present {
+				t.Errorf("target report lacks %q: %#v", key, first)
+			}
+		}
+		total, ok := raw["total"].(map[string]any)
+		if !ok {
+			t.Fatalf("total = %#v, want object", raw["total"])
+		}
+		if _, present := total["voided_by_reason"]; !present {
+			t.Errorf("total lacks voided_by_reason: %#v", total)
+		}
+		if _, present := total["first_pass"]; !present {
+			t.Errorf("total lacks first_pass: %#v", total)
+		}
+		calls := reader.reportSnapshot()
+		if len(calls) != 1 || calls[0].project != "acme/app" || calls[0].request.Target != "main" ||
+			calls[0].request.Since != defaultSince.Format(time.RFC3339Nano) || calls[0].request.Limit != "" {
+			t.Errorf("Report calls = %+v, want one main default-window call", calls)
+		}
+		if calls := reader.eventsCallCount(); calls != 0 {
+			t.Errorf("events calls = %d, want 0", calls)
+		}
+	})
+
+	t.Run("cross_target_projection_and_bounds", func(t *testing.T) {
+		reader := newReader()
+		engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+		recorder := observeHandlersTestDo(engine, observeReportPath, projectQuery, nil)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		observeHandlersTestAssertSuccessHeaders(t, recorder)
+		var view ReportView
+		if err := json.Unmarshal(recorder.Body.Bytes(), &view); err != nil {
+			t.Fatalf("decode ReportView: %v; body=%s", err, recorder.Body.String())
+		}
+		wantTargets := []TargetReport{
+			projectTargetReport("main", mainReport),
+			projectTargetReport("side", sideReport),
+		}
+		want := ReportView{
+			Schema:  observeReportSchema,
+			From:    sideReport.From,
+			To:      sideReport.To,
+			Targets: wantTargets,
+			Total:   computeReportTotals(wantTargets),
+			Errors:  []ReportError{},
+		}
+		if !reflect.DeepEqual(view, want) {
+			t.Errorf("ReportView = %+v, want %+v", view, want)
+		}
+		if view.Total.Landed != 3 || view.Total.Retries != 3 || view.Total.UrgentInserts != 2 {
+			t.Errorf("totals = %+v, want landed 3 retries 3 urgent 2", view.Total)
+		}
+		if view.Total.MedianTimeToLandSeconds != 20 {
+			t.Errorf("median_time_to_land_seconds = %d, want 20", view.Total.MedianTimeToLandSeconds)
+		}
+		calls := reader.reportSnapshot()
+		if len(calls) != 2 {
+			t.Fatalf("Report calls = %+v, want 2", calls)
+		}
+		for index, target := range []string{"main", "side"} {
+			if calls[index].project != "acme/app" || calls[index].request.Target != target ||
+				calls[index].request.Since != defaultSince.Format(time.RFC3339Nano) ||
+				calls[index].request.Project != "" {
+				t.Errorf("Report call %d = %+v, want acme/app %s default since", index, calls[index], target)
+			}
+		}
+	})
+
+	t.Run("empty_targets_yield_empty_view", func(t *testing.T) {
+		reader := &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return train.ConfigResponse{AllowedTargets: []string{"*"}}, nil
+			},
+			reportFn: func(context.Context, string, train.ReportRequest) (train.ReportResponse, error) {
+				return train.ReportResponse{}, errors.New("unexpected Report call")
+			},
+		}
+		engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+		recorder := observeHandlersTestDo(engine, observeReportPath, projectQuery, nil)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		observeHandlersTestAssertSuccessHeaders(t, recorder)
+		var view ReportView
+		if err := json.Unmarshal(recorder.Body.Bytes(), &view); err != nil {
+			t.Fatalf("decode ReportView: %v; body=%s", err, recorder.Body.String())
+		}
+		want := emptyReportView(defaultSince, now)
+		if !reflect.DeepEqual(view, want) {
+			t.Errorf("ReportView = %+v, want %+v", view, want)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("decode raw body: %v", err)
+		}
+		if targets, ok := raw["targets"].([]any); !ok || len(targets) != 0 {
+			t.Errorf("targets = %#v, want empty array", raw["targets"])
+		}
+		if reportErrors, ok := raw["errors"].([]any); !ok || len(reportErrors) != 0 {
+			t.Errorf("errors = %#v, want empty array", raw["errors"])
+		}
+		if len(reader.reportSnapshot()) != 0 {
+			t.Errorf("Report calls = %+v, want none", reader.reportSnapshot())
+		}
+	})
+
+	t.Run("same_target_isolated_by_project", func(t *testing.T) {
+		reader := &collectTestTrainReader{
+			configFn: func(_ context.Context, project string) (train.ConfigResponse, error) {
+				if project != "acme/one" && project != "acme/two" {
+					t.Errorf("Config project = %q, want acme/one or acme/two", project)
+				}
+				return train.ConfigResponse{
+					AllowedTargets: []string{"*"},
+					Targets:        []train.TargetConfig{{Name: "main", Source: "configured"}},
+				}, nil
+			},
+			reportFn: func(_ context.Context, project string, in train.ReportRequest) (train.ReportResponse, error) {
+				if in.Target != "main" || in.Project != "" {
+					t.Errorf("Report request = %+v, want main with empty project", in)
+				}
+				segmentID := int64(11)
+				if project == "acme/two" {
+					segmentID = 22
+				} else if project != "acme/one" {
+					t.Errorf("Report project = %q, want acme/one or acme/two", project)
+				}
+				return train.ReportResponse{
+					Target: "main",
+					From:   now.Add(-time.Hour),
+					To:     now,
+					Landed: []train.ReportLanded{{SegmentID: segmentID, LandedAt: now.Add(-time.Minute), DurationSeconds: 5}},
+				}, nil
+			},
+		}
+		engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+		for project, wantSegment := range map[string]int64{"acme/one": 11, "acme/two": 22} {
+			rec := observeHandlersTestDo(engine, observeReportPath, url.Values{"project": {project}}, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("project %s status = %d, want 200: %s", project, rec.Code, rec.Body.String())
+			}
+			var view ReportView
+			if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+				t.Fatalf("decode ReportView: %v", err)
+			}
+			if len(view.Targets) != 1 || len(view.Targets[0].Landed) != 1 ||
+				view.Targets[0].Landed[0].SegmentID != wantSegment {
+				t.Errorf("project %s view = %+v, want landed segment %d", project, view.Targets, wantSegment)
+			}
+		}
+		for _, call := range reader.reportSnapshot() {
+			if call.project != "acme/one" && call.project != "acme/two" {
+				t.Errorf("Report call project = %q, want explicit project", call.project)
+			}
+			if call.request.Project != "" {
+				t.Errorf("Report call request project = %q, want empty", call.request.Project)
+			}
+		}
+	})
+}
+
+// TestObserveReportPartialFailureErrors checks that one failing target in a
+// cross-target report yields a sanitized errors entry while other targets
+// still succeed and aggregate.
+func TestObserveReportPartialFailureErrors(t *testing.T) {
+	now := time.Date(2026, 12, 20, 13, 0, 0, 0, time.UTC)
+	mainReport, sideReport := observeHandlersTestReportFixtures(now)
+	secretDetail := "fetch https://alice:secret@example.test/api?token=abc Authorization: Bearer tok123 failed"
+	reader := &collectTestTrainReader{
+		configFn: func(context.Context, string) (train.ConfigResponse, error) {
+			return train.ConfigResponse{
+				AllowedTargets: []string{"*"},
+				Targets: []train.TargetConfig{
+					{Name: "side", Source: "implicit"},
+					{Name: "alpha", Source: "implicit"},
+					{Name: "main", Source: "configured"},
+				},
+			}, nil
+		},
+		reportFn: func(_ context.Context, _ string, in train.ReportRequest) (train.ReportResponse, error) {
+			switch in.Target {
+			case "alpha":
+				return train.ReportResponse{}, collectTestLegacyProblem{
+					status:      http.StatusBadGateway,
+					problemType: "urn:merge-train:dependency-unavailable",
+					detail:      secretDetail,
+				}
+			case "main":
+				return mainReport, nil
+			case "side":
+				return sideReport, nil
+			default:
+				t.Errorf("unexpected Report target %q", in.Target)
+				return train.ReportResponse{}, errors.New("unexpected target")
+			}
+		},
+	}
+	logger, logBuf := collectTestNewLogCapture()
+	handlers := observeHandlersTestNewHandlers(reader, now)
+	handlers.logger = logger
+	engine := observeHandlersTestEngine(handlers)
+	recorder := observeHandlersTestDo(engine, observeReportPath, url.Values{"project": {"acme/app"}}, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	observeHandlersTestAssertSuccessHeaders(t, recorder)
+	var view ReportView
+	if err := json.Unmarshal(recorder.Body.Bytes(), &view); err != nil {
+		t.Fatalf("decode ReportView: %v; body=%s", err, recorder.Body.String())
+	}
+	wantCause := causeText(errors.New(secretDetail))
+	wantTargets := []TargetReport{
+		projectTargetReport("main", mainReport),
+		projectTargetReport("side", sideReport),
+	}
+	want := ReportView{
+		Schema:  observeReportSchema,
+		From:    sideReport.From,
+		To:      sideReport.To,
+		Targets: wantTargets,
+		Total:   computeReportTotals(wantTargets),
+		Errors:  []ReportError{{Target: "alpha", Cause: wantCause}},
+	}
+	if !reflect.DeepEqual(view, want) {
+		t.Errorf("ReportView = %+v, want %+v", view, want)
+	}
+	if view.Errors[0].Cause == "" || strings.Contains(view.Errors[0].Cause, "alice") {
+		t.Errorf("error cause = %q, want sanitized cause", view.Errors[0].Cause)
+	}
+	collectTestRequireNoSecrets(t, recorder.Body.String(), "alice", "secret@", "token=abc", "tok123", "urn:merge-train", "dependency-unavailable")
+	calls := reader.reportSnapshot()
+	if len(calls) != 3 {
+		t.Fatalf("Report calls = %+v, want 3", calls)
+	}
+	for index, target := range []string{"alpha", "main", "side"} {
+		if calls[index].project != "acme/app" || calls[index].request.Target != target {
+			t.Errorf("Report call %d = %+v, want acme/app %s", index, calls[index], target)
+		}
+	}
+	records := collectTestLogRecords(t, logBuf)
+	var failedRecords int
+	for _, record := range records {
+		if record["msg"] != "observe.report_target_failed" {
+			continue
+		}
+		failedRecords++
+		if record["target"] != "alpha" {
+			t.Errorf("log target = %v, want alpha", record["target"])
+		}
+		cause, _ := record["cause"].(string)
+		if !strings.Contains(cause, "example.test") || !strings.Contains(cause, "[redacted]") {
+			t.Errorf("log cause = %q, want sanitized cause", cause)
+		}
+	}
+	if failedRecords != 1 {
+		t.Errorf("observe.report_target_failed records = %d, want 1: %s", failedRecords, logBuf.String())
+	}
+	collectTestRequireNoSecrets(t, logBuf.String(), "alice", "secret@", "token=abc", "tok123")
+}
+
+// TestObserveReportAllFailedAndConfigErrors checks all-target failures,
+// single-target error mapping, Config failures and cancellation.
+func TestObserveReportAllFailedAndConfigErrors(t *testing.T) {
+	now := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
+	projectQuery := url.Values{"project": {"acme/app"}}
+
+	t.Run("all_targets_fail", func(t *testing.T) {
+		secretDetail := "fetch https://alice:secret@example.test/api?token=abc Authorization: Bearer tok123 failed"
+		reader := &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return train.ConfigResponse{
+					AllowedTargets: []string{"*"},
+					Targets: []train.TargetConfig{
+						{Name: "side", Source: "implicit"},
+						{Name: "main", Source: "configured"},
+					},
+				}, nil
+			},
+			reportFn: func(context.Context, string, train.ReportRequest) (train.ReportResponse, error) {
+				return train.ReportResponse{}, collectTestLegacyProblem{
+					status:      http.StatusBadGateway,
+					problemType: "urn:merge-train:dependency-unavailable",
+					detail:      secretDetail,
+				}
+			},
+		}
+		logger, logBuf := collectTestNewLogCapture()
+		handlers := observeHandlersTestNewHandlers(reader, now)
+		handlers.logger = logger
+		engine := observeHandlersTestEngine(handlers)
+		recorder := observeHandlersTestDo(engine, observeReportPath, projectQuery, nil)
+		body := observeHandlersTestAssertProblem(t, recorder, apperr.ExternalUnavailable, http.StatusBadGateway)
+		if body.Detail == "" {
+			t.Error("detail is empty, want safe text")
+		}
+		collectTestRequireNoSecrets(t, recorder.Body.String(), "alice", "secret@", "token=abc", "tok123", "example.test")
+		var raw map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("decode problem body: %v", err)
+		}
+		if _, present := raw["errors"]; present {
+			t.Errorf("problem body contains errors extension: %v", raw)
+		}
+		if len(reader.reportSnapshot()) != 2 {
+			t.Errorf("Report calls = %+v, want 2", reader.reportSnapshot())
+		}
+		records := collectTestLogRecords(t, logBuf)
+		var warnCount int
+		for _, record := range records {
+			if record["msg"] == "observe.report_target_failed" {
+				warnCount++
+			}
+		}
+		if warnCount != 2 {
+			t.Errorf("observe.report_target_failed records = %d, want 2: %s", warnCount, logBuf.String())
+		}
+		collectTestRequireNoSecrets(t, logBuf.String(), "alice", "secret@", "token=abc", "tok123")
+	})
+
+	t.Run("all_targets_stopping_maps_external_unavailable", func(t *testing.T) {
+		reader := &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return train.ConfigResponse{
+					AllowedTargets: []string{"*"},
+					Targets:        []train.TargetConfig{{Name: "main"}, {Name: "side"}},
+				}, nil
+			},
+			reportFn: func(context.Context, string, train.ReportRequest) (train.ReportResponse, error) {
+				return train.ReportResponse{}, apperr.New(apperr.Stopping, "train is stopping")
+			},
+		}
+		engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+		recorder := observeHandlersTestDo(engine, observeReportPath, projectQuery, nil)
+		observeHandlersTestAssertProblem(t, recorder, apperr.ExternalUnavailable, http.StatusBadGateway)
+		if len(reader.reportSnapshot()) != 2 {
+			t.Errorf("Report calls = %+v, want 2", reader.reportSnapshot())
+		}
+	})
+
+	t.Run("single_target_direct_error_mapping", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			err        error
+			wantCode   apperr.Code
+			wantStatus int
+			wantDetail string
+			forbidden  []string
+		}{
+			{
+				name:       "apperr_not_found",
+				err:        apperr.New(apperr.NotFound, "target main is not registered"),
+				wantCode:   apperr.NotFound,
+				wantStatus: http.StatusNotFound,
+				wantDetail: "not registered",
+			},
+			{
+				name:       "legacy_not_found",
+				err:        collectTestLegacyProblem{status: http.StatusNotFound, problemType: "urn:merge-train:not-found", detail: "target missing"},
+				wantCode:   apperr.NotFound,
+				wantStatus: http.StatusNotFound,
+				wantDetail: "target missing",
+			},
+			{
+				name:       "apperr_unknown_project",
+				err:        apperr.New(apperr.UnknownProject, "project acme/app is not registered"),
+				wantCode:   apperr.UnknownProject,
+				wantStatus: http.StatusNotFound,
+			},
+			{
+				name:       "apperr_external_unavailable",
+				err:        apperr.New(apperr.ExternalUnavailable, "train dependency is unavailable"),
+				wantCode:   apperr.ExternalUnavailable,
+				wantStatus: http.StatusBadGateway,
+				wantDetail: "unavailable",
+			},
+			{
+				name:       "legacy_dependency_unavailable",
+				err:        collectTestLegacyProblem{status: http.StatusBadGateway, problemType: "urn:merge-train:dependency-unavailable", detail: "train dependency down token=secret"},
+				wantCode:   apperr.ExternalUnavailable,
+				wantStatus: http.StatusBadGateway,
+				wantDetail: "train dependency down",
+				forbidden:  []string{"token=secret", "dependency-unavailable", "urn:merge-train"},
+			},
+			{
+				name:       "apperr_stopping",
+				err:        apperr.New(apperr.Stopping, "train is stopping"),
+				wantCode:   apperr.Stopping,
+				wantStatus: http.StatusServiceUnavailable,
+				wantDetail: "train is stopping",
+			},
+			{
+				name:       "legacy_stopping",
+				err:        collectTestLegacyProblem{status: http.StatusServiceUnavailable, problemType: "urn:merge-train:stopping", detail: "service is stopping"},
+				wantCode:   apperr.Stopping,
+				wantStatus: http.StatusServiceUnavailable,
+			},
+			{
+				name:       "apperr_invalid_argument",
+				err:        apperr.New(apperr.InvalidArgument, "target is invalid"),
+				wantCode:   apperr.InvalidArgument,
+				wantStatus: http.StatusBadRequest,
+			},
+			{
+				name:       "deadline_exceeded",
+				err:        context.DeadlineExceeded,
+				wantCode:   apperr.ExternalUnavailable,
+				wantStatus: http.StatusBadGateway,
+			},
+			{
+				name:       "plain_error_is_internal",
+				err:        errors.New("dial tcp 127.0.0.1:1 with password=secret-token"),
+				wantCode:   apperr.Internal,
+				wantStatus: http.StatusInternalServerError,
+				forbidden:  []string{"secret-token", "127.0.0.1"},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				reader := &collectTestTrainReader{
+					configFn: func(context.Context, string) (train.ConfigResponse, error) {
+						return train.ConfigResponse{
+							AllowedTargets: []string{"*"},
+							Targets:        []train.TargetConfig{{Name: "main", Source: "configured"}},
+						}, nil
+					},
+					reportFn: func(context.Context, string, train.ReportRequest) (train.ReportResponse, error) {
+						return train.ReportResponse{}, tc.err
+					},
+				}
+				logger, logBuf := collectTestNewLogCapture()
+				handlers := observeHandlersTestNewHandlers(reader, now)
+				handlers.logger = logger
+				engine := observeHandlersTestEngine(handlers)
+				query := url.Values{"project": {"acme/app"}, "target": {"main"}}
+				recorder := observeHandlersTestDo(engine, observeReportPath, query, nil)
+				body := observeHandlersTestAssertProblem(t, recorder, tc.wantCode, tc.wantStatus)
+				if tc.wantDetail != "" && !strings.Contains(body.Detail, tc.wantDetail) {
+					t.Errorf("detail = %q, want substring %q", body.Detail, tc.wantDetail)
+				}
+				for _, forbidden := range tc.forbidden {
+					if strings.Contains(recorder.Body.String(), forbidden) {
+						t.Errorf("problem body leaked %q: %s", forbidden, recorder.Body.String())
+					}
+				}
+				var raw map[string]any
+				if err := json.Unmarshal(recorder.Body.Bytes(), &raw); err != nil {
+					t.Fatalf("decode problem body: %v", err)
+				}
+				if _, present := raw["errors"]; present {
+					t.Errorf("problem body contains errors extension: %v", raw)
+				}
+				calls := reader.reportSnapshot()
+				if len(calls) != 1 || calls[0].project != "acme/app" || calls[0].request.Target != "main" {
+					t.Errorf("Report calls = %+v, want one acme/app main call", calls)
+				}
+				records := collectTestLogRecords(t, logBuf)
+				var readFailed bool
+				for _, record := range records {
+					if record["msg"] != "observe.train_read_failed" {
+						continue
+					}
+					readFailed = true
+					if record["operation"] != "observe.report" || record["project"] != "acme/app" || record["target"] != "main" {
+						t.Errorf("log = %+v, want observe.report/acme/app/main", record)
+					}
+				}
+				if !readFailed {
+					t.Errorf("no observe.train_read_failed log: %s", logBuf.String())
+				}
+				collectTestRequireNoSecrets(t, logBuf.String(), "secret-token", "token=secret")
+			})
+		}
+	})
+
+	t.Run("config_errors", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			err        error
+			wantCode   apperr.Code
+			wantStatus int
+			forbidden  []string
+		}{
+			{
+				name:       "apperr_unknown_project",
+				err:        apperr.New(apperr.UnknownProject, "project acme/app is not registered"),
+				wantCode:   apperr.UnknownProject,
+				wantStatus: http.StatusNotFound,
+			},
+			{
+				name:       "legacy_not_found_becomes_unknown_project",
+				err:        collectTestLegacyProblem{status: http.StatusNotFound, problemType: "urn:merge-train:not-found", detail: "project missing"},
+				wantCode:   apperr.UnknownProject,
+				wantStatus: http.StatusNotFound,
+			},
+			{
+				name:       "legacy_dependency_unavailable",
+				err:        collectTestLegacyProblem{status: http.StatusBadGateway, problemType: "urn:merge-train:dependency-unavailable", detail: "fetch https://alice:secret@example.test/api?token=abc failed"},
+				wantCode:   apperr.ExternalUnavailable,
+				wantStatus: http.StatusBadGateway,
+				forbidden:  []string{"alice", "secret@", "token=abc"},
+			},
+			{
+				name:       "apperr_stopping",
+				err:        apperr.New(apperr.Stopping, "train is stopping"),
+				wantCode:   apperr.Stopping,
+				wantStatus: http.StatusServiceUnavailable,
+			},
+			{
+				name:       "plain_error_is_internal",
+				err:        errors.New("dial tcp 127.0.0.1:1 with password=secret-token"),
+				wantCode:   apperr.Internal,
+				wantStatus: http.StatusInternalServerError,
+				forbidden:  []string{"secret-token", "127.0.0.1"},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				reader := &collectTestTrainReader{
+					configFn: func(context.Context, string) (train.ConfigResponse, error) {
+						return train.ConfigResponse{}, tc.err
+					},
+					reportFn: func(context.Context, string, train.ReportRequest) (train.ReportResponse, error) {
+						return train.ReportResponse{}, errors.New("unexpected Report call")
+					},
+				}
+				logger, logBuf := collectTestNewLogCapture()
+				handlers := observeHandlersTestNewHandlers(reader, now)
+				handlers.logger = logger
+				engine := observeHandlersTestEngine(handlers)
+				recorder := observeHandlersTestDo(engine, observeReportPath, projectQuery, nil)
+				observeHandlersTestAssertProblem(t, recorder, tc.wantCode, tc.wantStatus)
+				for _, forbidden := range tc.forbidden {
+					if strings.Contains(recorder.Body.String(), forbidden) {
+						t.Errorf("problem body leaked %q: %s", forbidden, recorder.Body.String())
+					}
+				}
+				if len(reader.reportSnapshot()) != 0 {
+					t.Errorf("Report calls = %+v, want none", reader.reportSnapshot())
+				}
+				records := collectTestLogRecords(t, logBuf)
+				var logged bool
+				for _, record := range records {
+					if record["msg"] != "observe.train_read_failed" {
+						continue
+					}
+					logged = true
+					if record["operation"] != "observe.report" {
+						t.Errorf("log operation = %v, want observe.report", record["operation"])
+					}
+				}
+				if !logged {
+					t.Errorf("no observe.train_read_failed log: %s", logBuf.String())
+				}
+				collectTestRequireNoSecrets(t, logBuf.String(), "alice", "secret@", "token=abc", "secret-token")
+			})
+		}
+	})
+
+	t.Run("canceled_context", func(t *testing.T) {
+		reader := &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return train.ConfigResponse{
+					AllowedTargets: []string{"*"},
+					Targets:        []train.TargetConfig{{Name: "main", Source: "configured"}},
+				}, nil
+			},
+		}
+		handlers := observeHandlersTestNewHandlers(reader, now)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := handlers.handleReport(ctx, ReportRequest{Project: "acme/app"}, nil)
+		mapped := requireObserveAppErr(t, err, apperr.ExternalUnavailable)
+		if mapped.Detail == "" {
+			t.Error("mapped detail is empty, want cancellation explanation")
+		}
+		if len(reader.reportSnapshot()) != 0 {
+			t.Errorf("Report calls = %+v, want none", reader.reportSnapshot())
+		}
+	})
+}
+
+// TestObserveReportSinceTargetAndProjectValidation checks request validation,
+// since resolution, report windows, target selection and no-reader rejects.
+func TestObserveReportSinceTargetAndProjectValidation(t *testing.T) {
+	now := time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
+	defaultSince := now.Add(-defaultReportWindow)
+	projectQuery := url.Values{"project": {"acme/app"}}
+	newReader := func(cfg train.ConfigResponse) *collectTestTrainReader {
+		return &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return cfg, nil
+			},
+			reportFn: func(_ context.Context, _ string, in train.ReportRequest) (train.ReportResponse, error) {
+				return train.ReportResponse{
+					Target: in.Target,
+					From:   now.Add(-time.Hour),
+					To:     now,
+				}, nil
+			},
+		}
+	}
+	singleTargetConfig := train.ConfigResponse{
+		AllowedTargets: []string{"*"},
+		Targets:        []train.TargetConfig{{Name: "main", Source: "configured"}},
+	}
+
+	t.Run("request_rejections_without_reader", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			query  url.Values
+			header map[string]string
+			detail string
+		}{
+			{"missing_project", nil, nil, "project"},
+			{"empty_project", url.Values{"project": {""}}, nil, "project"},
+			{"invalid_project", url.Values{"project": {"bad"}}, nil, "owner/repo"},
+			{"unsupported_accept", projectQuery, map[string]string{
+				"Accept": observeAcceptMediaType + "; version=2",
+			}, "unsupported observe API version"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				reader := newReader(singleTargetConfig)
+				engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+				rec := observeHandlersTestDo(engine, observeReportPath, tc.query, tc.header)
+				body := observeHandlersTestAssertProblem(t, rec, apperr.InvalidArgument, http.StatusBadRequest)
+				if !strings.Contains(body.Detail, tc.detail) {
+					t.Errorf("detail = %q, want substring %q", body.Detail, tc.detail)
+				}
+				if len(reader.configSnapshot()) != 0 || len(reader.reportSnapshot()) != 0 {
+					t.Errorf("rejected request called reader: config=%+v report=%+v",
+						reader.configSnapshot(), reader.reportSnapshot())
+				}
+			})
+		}
+	})
+
+	t.Run("since_default_explicit_and_boundaries", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			raw      string
+			want     string
+			wantFrom time.Time
+		}{
+			{"default", "", defaultSince.Format(time.RFC3339Nano), now.Add(-time.Hour)},
+			{"explicit_utc", now.Add(-2 * time.Hour).Format(time.RFC3339Nano), now.Add(-2 * time.Hour).Format(time.RFC3339Nano), now.Add(-time.Hour)},
+			{"explicit_offset", "2026-12-20T14:00:00+01:00", "2026-12-20T14:00:00+01:00", now.Add(-time.Hour)},
+			{"exact_30_days", now.Add(-reportMaxSinceAge).Format(time.RFC3339Nano), now.Add(-reportMaxSinceAge).Format(time.RFC3339Nano), now.Add(-time.Hour)},
+			{"exact_now", now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), now.Add(-time.Hour)},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				reader := newReader(singleTargetConfig)
+				engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+				query := url.Values{"project": {"acme/app"}}
+				if tc.raw != "" {
+					query.Set("since", tc.raw)
+				}
+				rec := observeHandlersTestDo(engine, observeReportPath, query, nil)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+				}
+				observeHandlersTestAssertSuccessHeaders(t, rec)
+				var view ReportView
+				if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+					t.Fatalf("decode ReportView: %v; body=%s", err, rec.Body.String())
+				}
+				if !view.From.Equal(tc.wantFrom) || !view.To.Equal(now) {
+					t.Errorf("from/to = %v/%v, want %v/%v", view.From, view.To, tc.wantFrom, now)
+				}
+				calls := reader.reportSnapshot()
+				if len(calls) != 1 || calls[0].project != "acme/app" ||
+					calls[0].request.Target != "main" || calls[0].request.Since != tc.want ||
+					calls[0].request.Project != "" {
+					t.Errorf("Report calls = %+v, want since %q", calls, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("custom_report_window", func(t *testing.T) {
+		reader := newReader(singleTargetConfig)
+		engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now, func(cfg *config) {
+			cfg.ReportWindow = 48 * time.Hour
+		}))
+		rec := observeHandlersTestDo(engine, observeReportPath, projectQuery, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		calls := reader.reportSnapshot()
+		want := now.Add(-48 * time.Hour).Format(time.RFC3339Nano)
+		if len(calls) != 1 || calls[0].request.Since != want {
+			t.Errorf("Report calls = %+v, want since %q", calls, want)
+		}
+	})
+
+	t.Run("invalid_since_rejected_before_reader", func(t *testing.T) {
+		cases := []struct {
+			name string
+			raw  string
+		}{
+			{"one_nanosecond_too_old", now.Add(-reportMaxSinceAge - time.Nanosecond).Format(time.RFC3339Nano)},
+			{"future", now.Add(time.Nanosecond).Format(time.RFC3339Nano)},
+			{"bad_format", "not-a-time"},
+			{"date_only", "2026-12-20"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				reader := newReader(singleTargetConfig)
+				engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+				query := url.Values{"project": {"acme/app"}, "since": {tc.raw}}
+				rec := observeHandlersTestDo(engine, observeReportPath, query, nil)
+				body := observeHandlersTestAssertProblem(t, rec, apperr.InvalidArgument, http.StatusBadRequest)
+				if !strings.Contains(body.Detail, "since") {
+					t.Errorf("detail = %q, want since explanation", body.Detail)
+				}
+				if len(reader.configSnapshot()) != 0 || len(reader.reportSnapshot()) != 0 {
+					t.Errorf("invalid since called reader: config=%+v report=%+v",
+						reader.configSnapshot(), reader.reportSnapshot())
+				}
+			})
+		}
+	})
+
+	t.Run("target_validation", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			cfg        train.ConfigResponse
+			target     string
+			wantStatus int
+			wantCode   apperr.Code
+			wantCalls  int
+		}{
+			{
+				name:       "valid",
+				cfg:        singleTargetConfig,
+				target:     "main",
+				wantStatus: http.StatusOK,
+				wantCalls:  1,
+			},
+			{
+				name:       "not_allowed",
+				cfg:        train.ConfigResponse{AllowedTargets: []string{"main"}, Targets: []train.TargetConfig{{Name: "main", Source: "configured"}}},
+				target:     "side",
+				wantStatus: http.StatusBadRequest,
+				wantCode:   apperr.InvalidArgument,
+			},
+			{
+				name:       "allowed_but_not_registered",
+				cfg:        singleTargetConfig,
+				target:     "side",
+				wantStatus: http.StatusNotFound,
+				wantCode:   apperr.NotFound,
+			},
+			{
+				name:       "pattern_allowed_but_not_registered",
+				cfg:        train.ConfigResponse{AllowedTargets: []string{"integ/*"}, Targets: []train.TargetConfig{{Name: "main", Source: "configured"}}},
+				target:     "integ/foo",
+				wantStatus: http.StatusNotFound,
+				wantCode:   apperr.NotFound,
+			},
+			{
+				name:       "invalid_format_whitespace",
+				cfg:        singleTargetConfig,
+				target:     " ",
+				wantStatus: http.StatusBadRequest,
+				wantCode:   apperr.InvalidArgument,
+			},
+			{
+				name:       "invalid_format_inner_space",
+				cfg:        singleTargetConfig,
+				target:     "bad target",
+				wantStatus: http.StatusBadRequest,
+				wantCode:   apperr.InvalidArgument,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				reader := newReader(tc.cfg)
+				engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+				query := url.Values{"project": {"acme/app"}, "target": {tc.target}}
+				rec := observeHandlersTestDo(engine, observeReportPath, query, nil)
+				if tc.wantStatus == http.StatusOK {
+					if rec.Code != http.StatusOK {
+						t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+					}
+					observeHandlersTestAssertSuccessHeaders(t, rec)
+					var raw map[string]any
+					if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+						t.Fatalf("decode body: %v", err)
+					}
+					if raw["schema"] != observeReportSchema {
+						t.Errorf("schema = %v, want %q", raw["schema"], observeReportSchema)
+					}
+					if _, present := raw["project"]; present {
+						t.Error("ReportView body contains project")
+					}
+				} else {
+					observeHandlersTestAssertProblem(t, rec, tc.wantCode, tc.wantStatus)
+				}
+				if calls := reader.configSnapshot(); len(calls) != 1 || calls[0].project != "acme/app" {
+					t.Errorf("Config calls = %+v, want one acme/app", calls)
+				}
+				if calls := reader.reportSnapshot(); len(calls) != tc.wantCalls {
+					t.Errorf("Report calls = %+v, want %d", calls, tc.wantCalls)
+				}
+			})
+		}
+	})
 }

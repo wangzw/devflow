@@ -82,6 +82,7 @@ type observeHandlers struct {
 	logger  *slog.Logger
 	now     func() time.Time
 	metrics *metricsService
+	report  *reportService
 }
 
 type viewsService struct {
@@ -114,13 +115,6 @@ func logObserveReadFailed(logger *slog.Logger, operation, project, target string
 		"target", causeText(errors.New(target)),
 		"cause", causeText(err),
 	)
-}
-
-func (h *observeHandlers) currentTime() time.Time {
-	if h == nil {
-		return time.Now().UTC()
-	}
-	return currentObserveTime(h.now)
 }
 
 func (h *observeHandlers) logReadFailed(operation, project, target string, err error) {
@@ -428,41 +422,18 @@ func (h *observeHandlers) handleChanges(ctx context.Context, in ChangesRequest, 
 	return withObserveCursor(reply, status.Cursor), nil
 }
 
-func (h *observeHandlers) handleReport(ctx context.Context, in ReportRequest, _ *speedhttp.Meta) (speedhttp.Reply, error) {
-	if err := negotiateObserveAccept(in.Accept); err != nil {
-		return nil, err
+func (h *observeHandlers) handleReport(ctx context.Context, in ReportRequest, meta *speedhttp.Meta) (speedhttp.Reply, error) {
+	return h.reportService().handleReport(ctx, in, meta)
+}
+
+func (h *observeHandlers) reportService() *reportService {
+	if h == nil {
+		return newReportService(nil, nil, nil, defaultReportWindow)
 	}
-	if err := validateObserveProject(in.Project); err != nil {
-		return nil, err
+	if h.report != nil {
+		return h.report
 	}
-	if h == nil || h.train == nil {
-		return nil, errInternal(errors.New("observe: train reader is unavailable"))
-	}
-	now := h.currentTime()
-	since, sinceErr := resolveSince(in.Since, now, h.cfg.ReportWindow)
-	if sinceErr != nil {
-		return nil, sinceErr
-	}
-	cfg, err := h.train.Config(ctx, in.Project)
-	if err != nil {
-		h.logReadFailed("observe.report", in.Project, in.Target, err)
-		return nil, mapReaderError(ctx, err, mapResolveError)
-	}
-	if in.Target != "" {
-		if targetErr := validateReportTarget(cfg, in.Target); targetErr != nil {
-			return nil, targetErr
-		}
-	}
-	return speedhttp.JSONReply(http.StatusOK, ReportView{
-		Schema:  observeReportSchema,
-		From:    since,
-		To:      now,
-		Targets: []TargetReport{},
-		Total: ReportTotals{
-			VoidedByReason: map[string]int{},
-		},
-		Errors: []ReportError{},
-	}), nil
+	return newReportService(h.train, h.logger, h.now, h.cfg.ReportWindow)
 }
 
 func validateReportTarget(cfg train.ConfigResponse, target string) *apperr.Error {

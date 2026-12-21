@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
+
+	speedhttp "github.com/vislake/speed/pkg/http"
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/train"
@@ -32,6 +35,77 @@ func newReportService(train trainReader, logger *slog.Logger, now func() time.Ti
 		now:    now,
 		window: window,
 	}
+}
+
+func (s *reportService) currentTime() time.Time {
+	if s == nil {
+		return time.Now().UTC()
+	}
+	return currentObserveTime(s.now)
+}
+
+func (s *reportService) handleReport(ctx context.Context, in ReportRequest, _ *speedhttp.Meta) (speedhttp.Reply, error) {
+	if err := negotiateObserveAccept(in.Accept); err != nil {
+		return nil, err
+	}
+	if err := validateObserveProject(in.Project); err != nil {
+		return nil, err
+	}
+	if s == nil || s.train == nil {
+		return nil, errInternal(errors.New("observe: train reader is unavailable"))
+	}
+	now := s.currentTime()
+	since, sinceErr := s.resolveSince(in.Since, now)
+	if sinceErr != nil {
+		return nil, sinceErr
+	}
+	targets, targetErr := s.reportTargets(ctx, in.Project, in.Target)
+	if targetErr != nil {
+		return nil, targetErr
+	}
+	view := emptyReportView(since, now)
+	if len(targets) == 0 {
+		return speedhttp.JSONReply(http.StatusOK, view), nil
+	}
+	singleTarget := in.Target != ""
+	haveBounds := false
+	for _, target := range targets {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, mapReaderError(ctx, ctxErr, mapReadError)
+		}
+		report, err := s.train.Report(ctx, in.Project, train.ReportRequest{
+			Target: target,
+			Since:  since.Format(time.RFC3339Nano),
+		})
+		if err != nil {
+			if singleTarget {
+				s.logReadFailed("observe.report", in.Project, target, err)
+				return nil, mapReaderError(ctx, err, mapReadError)
+			}
+			cause := causeText(err)
+			s.warnTargetFailed(target, cause)
+			view.Errors = append(view.Errors, ReportError{Target: target, Cause: cause})
+			continue
+		}
+		if !haveBounds {
+			view.From = report.From
+			view.To = report.To
+			haveBounds = true
+		} else {
+			if report.From.Before(view.From) {
+				view.From = report.From
+			}
+			if report.To.After(view.To) {
+				view.To = report.To
+			}
+		}
+		view.Targets = append(view.Targets, projectTargetReport(target, report))
+	}
+	if len(view.Targets) == 0 {
+		return nil, errExternalUnavailable("report failed for all targets")
+	}
+	view.Total = computeReportTotals(view.Targets)
+	return speedhttp.JSONReply(http.StatusOK, view), nil
 }
 
 func (s *reportService) resolveSince(raw string, now time.Time) (time.Time, *apperr.Error) {

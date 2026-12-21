@@ -690,3 +690,82 @@ func TestObserveModuleViewsWiringNoResources(t *testing.T) {
 		}
 	}
 }
+
+// TestObserveModuleReportWiring checks that the report service is constructed
+// with the injected reader, logger, clock and report window and serves /report.
+func TestObserveModuleReportWiring(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	router, api := observeModuleTestNewRouter()
+	manager := &observeModuleTestManager{
+		resolve: func(context.Context, string) (*train.Service, error) {
+			return nil, apperr.New(apperr.UnknownProject, "project is not registered")
+		},
+	}
+	reg := core.New()
+	supply := func(name string, token, instance any) {
+		reg.Register(core.Module{Name: name, Provides: []core.Provision{{Token: token}}})
+		reg.Supply(instance, name)
+	}
+	supply("test-router", (*speedhttp.Router)(nil), router)
+	supply("test-train", (*train.ManagerService)(nil), manager)
+	supply("test-external", (*external.Service)(nil), &observeModuleTestExternal{})
+	supply("test-db", (*db.Database)(nil), &observeModuleTestDatabase{})
+
+	desc := Module(Options{
+		Enabled:      true,
+		ReportWindow: 48 * time.Hour,
+		Clock:        observeModuleTestClock{now: fixedNow},
+	})
+	instance, err := desc.New(context.Background(), reg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	m, ok := instance.(*module)
+	if !ok || m == nil {
+		t.Fatalf("New returned %T, want *module", instance)
+	}
+	if m.report == nil || m.report.train == nil || m.report.logger == nil || m.report.now == nil {
+		t.Fatalf("reportService = %+v, want train, logger and clock wired", m.report)
+	}
+	if m.handlers.report != m.report {
+		t.Error("handlers and module use different report services")
+	}
+	if m.report.train != m.handlers.train {
+		t.Error("report and handlers use different train readers")
+	}
+	if m.report.logger != m.logger {
+		t.Error("report logger differs from module logger")
+	}
+	if got := m.report.now(); !got.Equal(fixedNow) {
+		t.Errorf("report clock now = %v, want %v", got, fixedNow)
+	}
+	if m.report.window != 48*time.Hour {
+		t.Errorf("report window = %v, want 48h", m.report.window)
+	}
+	if since, sinceErr := m.report.resolveSince("", fixedNow); sinceErr != nil || !since.Equal(fixedNow.Add(-48*time.Hour)) {
+		t.Errorf("report resolveSince default = (%v, %v), want %v", since, sinceErr, fixedNow.Add(-48*time.Hour))
+	}
+	if err := desc.Init(context.Background(), reg, instance); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	var reportRoute *observeModuleTestRoute
+	for index := range api.routes {
+		if api.routes[index].path == observeReportPath {
+			reportRoute = &api.routes[index]
+		}
+	}
+	if reportRoute == nil || reportRoute.method != http.MethodGet ||
+		len(reportRoute.handlers) != 1 || reportRoute.handlers[0] == nil {
+		t.Fatalf("report route = %+v, want GET with one handler", reportRoute)
+	}
+	engine := observeModuleTestEngine(t, api)
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, observeReportPath+"?project=acme/app", nil))
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("/report status = %d, want 404: %s", recorder.Code, recorder.Body.String())
+	}
+	body := observeModuleTestDecodeProblem(t, recorder)
+	if body.Type != apperr.ProblemTypePrefix+string(apperr.UnknownProject) {
+		t.Errorf("/report problem type = %q, want unknown-project", body.Type)
+	}
+}
