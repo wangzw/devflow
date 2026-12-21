@@ -220,10 +220,14 @@ func TestRenderWalkthrough(t *testing.T) {
 		t.Error("Units without a task should be the last Tasks row, after Task 9")
 	}
 
-	anomaly := queryText(t, ctx, `#needs .anomaly[data-id="3"]`)
-	for _, want := range []string{"issue example/app#57 (Add CSV export) is open and has no recorded item", "discovered 1 hour ago", "Anomaly: issue not recorded"} {
-		assertContains(t, anomaly, want, "Anomalies")
+	anomaly := queryText(t, ctx, `#anomalies .anomaly[data-id="3"]`)
+	for _, want := range []string{"issue example/app#57 (Add CSV export) is open and has no recorded item", "discovered 1 hour ago", "Anomaly: issue not recorded", "Handled by", "architect", "Active, handled by session"} {
+		assertContains(t, anomaly, want, "Agent anomalies")
 	}
+	if n := countNodes(t, ctx, "#needs .anomaly"); n != 0 {
+		t.Errorf("#needs anomaly cards = %d, want 0", n)
+	}
+	assertContains(t, queryText(t, ctx, "#anomalies"), "These anomalies are handled by agent sessions, not by you.", "Agent anomalies")
 
 	stats := queryText(t, ctx, `#stats [data-project="example/app"]`)
 	for _, want := range []string{
@@ -654,7 +658,8 @@ func TestRenderEmptyBlocks(t *testing.T) {
 		title   string
 		empties []string
 	}{
-		"needs":     {"Needs you", []string{"Nothing is waiting for you. No anomalies."}},
+		"needs":     {"Needs you", []string{"Nothing is waiting for you."}},
+		"anomalies": {"Agent anomalies", []string{"No anomalies."}},
 		"tasks":     {"Tasks", []string{"No open task."}},
 		"units":     {"Units", []string{"None", "None", "None", "None", "None"}},
 		"sessions":  {"Sessions", []string{"None"}},
@@ -671,6 +676,11 @@ func TestRenderEmptyBlocks(t *testing.T) {
 		if n := countNodes(t, ctx, fmt.Sprintf("#%s [data-id], #%s [data-name], #%s [data-project]", id, id, id)); n != 0 {
 			t.Errorf("section %s should have no items, actual %d", id, n)
 		}
+	}
+	anomaliesText := queryText(t, ctx, "#anomalies")
+	assertContains(t, anomaliesText, "These anomalies are handled by agent sessions, not by you.", "Agent anomalies note")
+	if got := queryText(t, ctx, "#anomalies .anomalies-note"); got != "These anomalies are handled by agent sessions, not by you." {
+		t.Errorf("anomalies note = %q", got)
 	}
 	assertNoNullish(t, ctx)
 }
@@ -752,9 +762,13 @@ func TestRenderNullFields(t *testing.T) {
 	if unitLine != wantLine {
 		t.Errorf("unit 6 line = %q, want %q", unitLine, wantLine)
 	}
-	anomaly := queryText(t, ctx, `#needs .anomaly[data-id="1"]`)
-	for _, want := range []string{"No item", "Recipients", "None", "discovered 1 hour ago"} {
-		assertContains(t, anomaly, want, "Anomalies")
+	anomaly := queryText(t, ctx, `#anomalies .anomaly[data-id="1"]`)
+	for _, want := range []string{"No item", "Handled by", "None", "discovered 1 hour ago", "Active, no session assigned yet"} {
+		assertContains(t, anomaly, want, "Agent anomalies")
+	}
+	assertNotContains(t, anomaly, "Recipients", "Agent anomalies")
+	if got := attrTexts(t, ctx, `#anomalies .anomaly[data-id="1"] dt`); !slices.Equal(got, []string{"Item", "Handled by", "Discovered"}) {
+		t.Errorf("anomaly field labels = %v, want [Item Handled by Discovered]", got)
 	}
 	decision := queryText(t, ctx, `#decisions details[data-id="2"]`)
 	for _, want := range []string{"Decided by", "Agent", "No options", "No session", "No item", "2026-12-17 01:30:00 UTC+00:00"} {
@@ -819,8 +833,11 @@ func TestRenderSessionNoTelemetry(t *testing.T) {
 	if got := countNodes(t, ctx, `#sessions [data-name="engineer-on"] .no-telemetry`); got != 0 {
 		t.Errorf("engineer-on has %d no-telemetry markers, want 0", got)
 	}
-	if got := countNodes(t, ctx, "#needs .anomaly"); got != 0 {
+	if got := countNodes(t, ctx, "#anomalies .anomaly"); got != 0 {
 		t.Errorf("anomalies = %d, want none for missing telemetry", got)
+	}
+	if got := countNodes(t, ctx, "#needs .anomaly"); got != 0 {
+		t.Errorf("#needs anomalies = %d, want none", got)
 	}
 	assertNoNullish(t, ctx)
 }
@@ -924,6 +941,13 @@ func TestRenderEscapesUntrustedText(t *testing.T) {
 	}
 	if got := queryText(t, ctx, "#needs .waiting-item[data-id=\"1\"] .context"); got != evilImg+"\nsecond line" {
 		t.Errorf("context displayed literally = %q, want %q", got, evilImg+"\nsecond line")
+	}
+	anomalyText := queryText(t, ctx, `#anomalies .anomaly[data-id="1"]`)
+	for _, want := range []string{evilScript, evilImg} {
+		assertContains(t, anomalyText, want, "anomaly escaped text")
+	}
+	if got := queryText(t, ctx, `#anomalies .anomaly[data-id="1"] .text`); got != evilScript {
+		t.Errorf("anomaly text displayed literally = %q, want %q", got, evilScript)
 	}
 	unitWait := queryText(t, ctx, `#units article.unit-card[data-id="12"] > .waits > .wait`)
 	for _, want := range []string{evilScript, evilImg, quoted} {
@@ -1073,14 +1097,14 @@ func TestRenderDurationTiers(t *testing.T) {
 	}, "example/app")
 
 	for i, tc := range cases {
-		selector := fmt.Sprintf(`#needs .anomaly[data-id="%d"] .since`, i+1)
+		selector := fmt.Sprintf(`#anomalies .anomaly[data-id="%d"] .since`, i+1)
 		got := queryText(t, ctx, selector)
 		if want := "discovered " + tc.want + " ago"; got != want {
 			t.Errorf("duration %d seconds: displayed %q, want %q", tc.seconds, got, want)
 		}
 	}
 	for i, tc := range offsetCases {
-		selector := fmt.Sprintf(`#needs .anomaly[data-id="%d"] .since`, len(cases)+i+1)
+		selector := fmt.Sprintf(`#anomalies .anomaly[data-id="%d"] .since`, len(cases)+i+1)
 		if got := queryText(t, ctx, selector); got != tc.want {
 			t.Errorf("time with different offset %s: displayed %q, want %q", tc.since, got, tc.want)
 		}
@@ -1226,6 +1250,12 @@ func TestRenderLongTextAt360(t *testing.T) {
 	if got := queryText(t, ctx, "#needs .waiting-item .question"); got != long {
 		t.Errorf("long title was not displayed literally")
 	}
+	if got := queryText(t, ctx, "#anomalies .anomaly .text"); got != longURL {
+		t.Errorf("long anomaly text was not displayed literally")
+	}
+	if got := queryText(t, ctx, "#anomalies .anomaly .recipients"); got != long {
+		t.Errorf("long anomaly recipients were not displayed literally")
+	}
 }
 
 // TestRenderKeepsJSONOrder checks that sections and entries are displayed in
@@ -1306,7 +1336,10 @@ func TestRenderKeepsJSONOrder(t *testing.T) {
 		}
 	}
 	check("Waiting for someone", "#needs .waiting-item[data-id]", "id", []string{"5", "2", "9"})
-	check("Anomalies", "#needs .anomaly[data-id]", "id", []string{"9", "4", "6"})
+	if got := countNodes(t, ctx, "#needs .anomaly"); got != 0 {
+		t.Errorf("#needs anomalies = %d, want 0", got)
+	}
+	check("Anomalies", "#anomalies .anomaly[data-id]", "id", []string{"9", "4", "6"})
 	check("Tasks", "#tasks details.task-row:not(.root-units-row)[data-id]", "id", []string{"8", "3"})
 	check("Units without a task", `#tasks details[data-key='units-without-task'] .task-unit[data-id]`, "id", []string{"7", "1"})
 	check("Statistics", "#stats [data-project]", "project", []string{"z/proj", "a/proj"})
@@ -1315,7 +1348,7 @@ func TestRenderKeepsJSONOrder(t *testing.T) {
 	check("Sessions", "#sessions [data-name]", "name", []string{"zeta", "alpha", "mike"})
 
 	gotSections := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll("main section")).map(el => el.id)`)
-	wantSections := []string{"needs", "tasks", "units", "sessions", "decisions", "stats"}
+	wantSections := []string{"needs", "anomalies", "tasks", "units", "sessions", "decisions", "stats"}
 	if !slices.Equal(gotSections, wantSections) {
 		t.Errorf("section order = %v, want %v", gotSections, wantSections)
 	}
@@ -1354,7 +1387,7 @@ func TestRenderWritesProjectOnEveryItem(t *testing.T) {
 	renderSample(t, ctx, "walkthrough", "example/app")
 
 	items := evalValue[[]projectItemText](t, ctx, `Array.from(document.querySelectorAll(
-		'#needs [data-project], #tasks details.task-row[data-project], #tasks .task-unit[data-project], #decisions details[data-project]'
+		'#needs [data-project], #anomalies [data-project], #tasks details.task-row[data-project], #tasks .task-unit[data-project], #decisions details[data-project]'
 	)).map(el => {
 		let project = null;
 		if (el.matches('details.task-row, details.decision-row')) {
@@ -1474,9 +1507,15 @@ func TestRenderWaitingAndDecisionsShowRequiredFields(t *testing.T) {
 		t.Errorf("service decision .decided-by = %q, want Agent", got)
 	}
 
-	recipients := queryText(t, ctx, `#needs .anomaly[data-id="3"] .recipients`)
+	recipients := queryText(t, ctx, `#anomalies .anomaly[data-id="3"] .recipients`)
 	if recipients != "architect" {
 		t.Errorf("anomaly recipients = %q, want %q", recipients, "architect")
+	}
+	if got := attrTexts(t, ctx, `#anomalies .anomaly[data-id="3"] dt`); !slices.Equal(got, []string{"Item", "Handled by", "Discovered"}) {
+		t.Errorf("anomaly field labels = %v, want [Item Handled by Discovered]", got)
+	}
+	if got := queryText(t, ctx, `#anomalies .anomaly[data-id="3"] .agent-status`); got != "Active, handled by session" {
+		t.Errorf("anomaly status = %q, want Active, handled by session", got)
 	}
 }
 
@@ -1638,8 +1677,8 @@ func TestRenderSectionHeadings(t *testing.T) {
 		t.Fatal("cannot record heading elements")
 	}
 	wantHeadings := indexHeadings(t)
-	if len(wantHeadings) != 6 {
-		t.Fatalf("index.html has %d headings, want 6", len(wantHeadings))
+	if len(wantHeadings) != 7 {
+		t.Fatalf("index.html has %d headings, want 7", len(wantHeadings))
 	}
 	check := func(sampleName string) {
 		t.Helper()
@@ -1657,8 +1696,8 @@ func TestRenderSectionHeadings(t *testing.T) {
 				content: section.textContent,
 			};
 		})`)
-		if len(states) != 6 {
-			t.Errorf("%s: section count = %d, want 6", sampleName, len(states))
+		if len(states) != 7 {
+			t.Errorf("%s: section count = %d, want 7", sampleName, len(states))
 		}
 		for _, state := range states {
 			want, ok := wantHeadings[state.Labelled]
@@ -2301,7 +2340,7 @@ func TestRenderContentIncorrectAnomaly(t *testing.T) {
 		"sessions":  []any{},
 	}
 	renderValue(t, ctx, data, "example/app")
-	label := queryText(t, ctx, `#needs .anomaly[data-id="9"] .kind-tag`)
+	label := queryText(t, ctx, `#anomalies .anomaly[data-id="9"] .kind-tag`)
 	if label != "Anomaly: reported content incorrect" {
 		t.Errorf("content-incorrect label = %q, want Anomaly: reported content incorrect", label)
 	}
@@ -2333,7 +2372,7 @@ func TestRenderOverLimitAnomaly(t *testing.T) {
 		"sessions":  []any{},
 	}
 	renderValue(t, ctx, data, "example/app")
-	label := queryText(t, ctx, `#needs .anomaly[data-id="9"] .kind-tag`)
+	label := queryText(t, ctx, `#anomalies .anomaly[data-id="9"] .kind-tag`)
 	if label != "Anomaly: unit over the size limit" {
 		t.Errorf("over-limit label = %q, want Anomaly: unit over the size limit", label)
 	}
@@ -2371,7 +2410,7 @@ func TestRenderOriginAnomaly(t *testing.T) {
 
 	for i, kind := range kinds {
 		want := "Anomaly: " + labels[i]
-		selector := fmt.Sprintf(`#needs .anomaly[data-id="%d"] .kind-tag`, i+1)
+		selector := fmt.Sprintf(`#anomalies .anomaly[data-id="%d"] .kind-tag`, i+1)
 		got := queryText(t, ctx, selector)
 		if got != want {
 			t.Errorf("anomaly %s label = %q, want %q", kind, got, want)
@@ -2412,7 +2451,7 @@ func TestRenderWaitAnomalyLabels(t *testing.T) {
 		"Anomaly: wait-unknown",
 	}
 	for i, label := range want {
-		selector := fmt.Sprintf(`#needs .anomaly[data-id="%d"] .kind-tag`, i+1)
+		selector := fmt.Sprintf(`#anomalies .anomaly[data-id="%d"] .kind-tag`, i+1)
 		if got := queryText(t, ctx, selector); got != label {
 			t.Errorf("anomaly %s label = %q, want %q", kinds[i], got, label)
 		}
@@ -2632,7 +2671,7 @@ func TestRenderCardStylesAndFieldAlignment(t *testing.T) {
 	renderSample(t, ctx, "walkthrough", "example/app")
 	styles := evalValue[cardStyleState](t, ctx, `(() => {
 		const waiting = document.querySelector('#needs .waiting-item');
-		const anomaly = document.querySelector('#needs .anomaly');
+		const anomaly = document.querySelector('#anomalies .anomaly');
 		const finished = document.querySelector('#units article.unit-card.ended[data-id="13"]');
 		for (const row of document.querySelectorAll('#decisions details.decision-row')) row.open = true;
 		const trends = document.querySelector('#stats details.trends');

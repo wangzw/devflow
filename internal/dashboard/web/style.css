@@ -187,6 +187,13 @@ main > section > h2 {
   font-size: 0.85rem;
 }
 
+.anomalies-note {
+  margin: -0.35rem 0 0.5rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
 article.item {
   border: 1px solid var(--border);
   border-radius: 0.4rem;
@@ -246,6 +253,20 @@ article.item.anomaly {
 .anomaly .anomaly-tag {
   color: var(--danger-fg);
   border-color: var(--danger-border);
+}
+
+.agent-status {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0 0.35rem;
+  border-radius: 0.25rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .item {

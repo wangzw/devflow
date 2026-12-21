@@ -77,7 +77,7 @@ const REPO_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const ISSUE_REF_RE = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9]\d*)$/;
 
 /**
- * Renders the dashboard data into the six homepage sections, keeping open
+ * Renders the dashboard data into the seven homepage sections, keeping open
  * details, keyboard focus and scroll position. Returns a promise for callers
  * that await it.
  */
@@ -91,6 +91,9 @@ export function render(data, project) {
 
   updateSection("needs", (body) => {
     renderNeeds(body, root, nowParsed, project);
+  });
+  updateSection("anomalies", (body) => {
+    renderAnomalies(body, root, nowParsed, project);
   });
   updateSection("tasks", (body) => {
     renderTasks(body, root, nowParsed, project);
@@ -169,13 +172,21 @@ export function issueHref(project, item) {
 
 function renderNeeds(body, data, nowParsed, project) {
   const waiting = validItems(data.waiting).filter((entry) => matchesProject(entry, project));
-  const anomalies = validItems(data.anomalies).filter((entry) => matchesProject(entry, project));
-  if (waiting.length === 0 && anomalies.length === 0) {
-    appendEmpty(body, "Nothing is waiting for you. No anomalies.");
+  if (waiting.length === 0) {
+    appendEmpty(body, "Nothing is waiting for you.");
     return;
   }
   for (const entry of waiting) {
     body.append(waitingCard(entry, nowParsed));
+  }
+}
+
+function renderAnomalies(body, data, nowParsed, project) {
+  body.append(makeElement("p", "anomalies-note", "These anomalies are handled by agent sessions, not by you."));
+  const anomalies = validItems(data.anomalies).filter((entry) => matchesProject(entry, project));
+  if (anomalies.length === 0) {
+    appendEmpty(body, "No anomalies.");
+    return;
   }
   for (const entry of anomalies) {
     body.append(anomalyCard(entry, nowParsed));
@@ -214,19 +225,21 @@ function anomalyCard(entry, nowParsed) {
   const article = makeElement("article", "item anomaly");
   setData(article, "id", entry.id);
   setData(article, "project", entry.project);
-  const meta = makeElement("div", "meta");
-  meta.append(projectSpan(entry.project));
-  const kind = ANOMALY_KIND_NAMES[entry.kind] || fallbackText(entry.kind, "Anomaly");
-  meta.append(makeElement("span", "kind-tag anomaly-tag multiline", `Anomaly: ${kind}`));
-  article.append(meta);
-  article.append(makeElement("p", "text multiline", fallbackText(entry.text, "No description")));
-  const fields = makeElement("dl", "fields");
-  appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
   const recipients = asArray(entry.recipients)
     .map((recipient) => textOf(recipient))
     .filter((text) => text !== "")
     .join(", ");
-  appendFieldText(fields, "Recipients", recipients, "recipients multiline", "None");
+  const status = recipients === "" ? "Active, no session assigned yet" : "Active, handled by session";
+  const meta = makeElement("div", "meta");
+  meta.append(projectSpan(entry.project));
+  const kind = ANOMALY_KIND_NAMES[entry.kind] || fallbackText(entry.kind, "Anomaly");
+  meta.append(makeElement("span", "kind-tag anomaly-tag multiline", `Anomaly: ${kind}`));
+  meta.append(makeElement("span", "agent-status", status));
+  article.append(meta);
+  article.append(makeElement("p", "text multiline", fallbackText(entry.text, "No description")));
+  const fields = makeElement("dl", "fields");
+  appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
+  appendFieldText(fields, "Handled by", recipients, "recipients multiline", "None");
   const elapsed = elapsedSeconds(nowParsed, entry.since);
   const since = elapsed === null ? "Discovery time unknown" : `discovered ${formatDuration(elapsed)} ago`;
   appendFieldText(fields, "Discovered", since, "since", since);
