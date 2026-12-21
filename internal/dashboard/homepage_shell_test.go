@@ -78,7 +78,7 @@ func openHomepageShellPageInTimezone(t *testing.T, timezone string) context.Cont
 	return ctx
 }
 
-// TestHomepageShellStructure checks the six homepage sections, their headings
+// TestHomepageShellStructure checks the seven homepage sections, their headings
 // and bodies, the header elements, the favicon link and the no-inline rules.
 func TestHomepageShellStructure(t *testing.T) {
 	t.Parallel()
@@ -100,6 +100,7 @@ func TestHomepageShellStructure(t *testing.T) {
 		heading string
 	}{
 		{"needs", "Needs you"},
+		{"anomalies", "Agent anomalies"},
 		{"tasks", "Tasks"},
 		{"units", "Units"},
 		{"sessions", "Sessions"},
@@ -545,7 +546,7 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 
 	order := homepageEval[[]string](t, ctx, `(async () => {
 		const module = await import("/render.js");
-		const want = ["needs", "tasks", "units", "sessions", "decisions", "stats"];
+		const want = ["needs", "anomalies", "tasks", "units", "sessions", "decisions", "stats"];
 		const calls = [];
 		const original = document.getElementById.bind(document);
 		document.getElementById = (id) => {
@@ -565,7 +566,7 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 		}
 		return order;
 	})()`)
-	wantOrder := []string{"needs", "tasks", "units", "sessions", "decisions", "stats"}
+	wantOrder := []string{"needs", "anomalies", "tasks", "units", "sessions", "decisions", "stats"}
 	if !slices.Equal(order, wantOrder) {
 		t.Errorf("render section dispatch order = %v, want %v", order, wantOrder)
 	}
@@ -629,11 +630,11 @@ func TestHomepageSharedRenderSkeleton(t *testing.T) {
 				const bodies = Array.from(document.querySelectorAll("main > section > [data-section-body]"));
 				return {
 					count: bodies.length,
-					filled: bodies.length === 6 && bodies.every((body) => body.childNodes.length > 0),
+					filled: bodies.length === 7 && bodies.every((body) => body.childNodes.length > 0),
 				};
 			})()`, homepageJSString(string(data))))
-			if result.Count != 6 {
-				t.Errorf("render left %d section bodies, want 6", result.Count)
+			if result.Count != 7 {
+				t.Errorf("render left %d section bodies, want 7", result.Count)
 			}
 			if !result.Filled {
 				t.Error("render left an empty section body without an empty state")

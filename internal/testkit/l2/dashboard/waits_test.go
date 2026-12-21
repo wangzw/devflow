@@ -442,8 +442,11 @@ func TestPageWaits(t *testing.T) {
 		t.Errorf("single-project page shows %d project labels on wait lines, want 0", n)
 	}
 
-	pageWait(t, ctx, 10*time.Second, "wait anomaly labels", `document.querySelectorAll("#needs article.anomaly .kind-tag").length >= 3`)
-	labels := pageEval[[]string](t, ctx, `Array.from(document.querySelectorAll("#needs article.anomaly .kind-tag")).map((node) => (node.textContent || "").trim())`)
+	pageWait(t, ctx, 10*time.Second, "wait anomaly labels", `document.querySelectorAll("#anomalies article.anomaly .kind-tag").length >= 3`)
+	labels := pageEval[[]string](t, ctx, `Array.from(document.querySelectorAll("#anomalies article.anomaly .kind-tag")).map((node) => (node.textContent || "").trim())`)
+	if n := pageEval[int](t, ctx, `document.querySelectorAll("#needs article.anomaly").length`); n != 0 {
+		t.Errorf("Needs you shows %d anomaly cards, want 0", n)
+	}
 	wantLabels := []string{
 		"Anomaly: waiting for a conflicting item that has ended",
 		"Anomaly: waiting for machine load with nothing in progress",

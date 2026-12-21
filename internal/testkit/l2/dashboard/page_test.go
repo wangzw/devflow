@@ -41,8 +41,9 @@ func TestPageAutoRefresh(t *testing.T) {
 }
 
 // TestPageSectionOrder checks REQ-dashboard-005 and REQ-dashboard-019: with
-// real data, the page shows the six sections in the required order, and
-// Decisions shows the newest decision first with its source and correction.
+// real data, the page shows the seven sections in the required order, Needs
+// you has no anomaly cards while Agent anomalies shows them, and Decisions
+// shows the newest decision first with its source and correction.
 func TestPageSectionOrder(t *testing.T) {
 	h := pageStartHarness(t)
 	architect := h.Session(pageProject, "architect-a")
@@ -107,6 +108,7 @@ func TestPageSectionOrder(t *testing.T) {
 	}
 	finished := pageCreateUnit(t, architect, "ordering finished unit")
 	pageRecordEvents(t, architect, "completed", []int64{finished}, nil)
+	waitsInsertAnomaly(t, h, pageProject, "wait-overdue", h.Clock().Now())
 	h.Settle()
 
 	ctx := browser.New(t, browser.WithManualTimers())
@@ -129,6 +131,11 @@ func TestPageSectionOrder(t *testing.T) {
 	}
 	pageWaitTextContains(t, ctx, 10*time.Second, "session",
 		`#sessions article.item.session[data-name="architect-a"]`, "architect-a")
+	pageWaitTextContains(t, ctx, 10*time.Second, "agent anomaly",
+		`#anomalies article.anomaly .kind-tag`, "Anomaly: waiting longer than the time limit")
+	if n := pageEval[int](t, ctx, `document.querySelectorAll("#needs article.anomaly").length`); n != 0 {
+		t.Errorf("page: Needs you shows %d anomaly cards, want 0", n)
+	}
 
 	userLabels := pageEval[[]string](t, ctx, fmt.Sprintf(
 		`Array.from(document.querySelectorAll(%s)).map((node) => (node.textContent || "").trim())`,
@@ -176,9 +183,10 @@ func TestPageSectionOrder(t *testing.T) {
 		top: section.getBoundingClientRect().top,
 		hidden: section.hidden,
 	}))`)
-	wantIDs := []string{"needs", "tasks", "units", "sessions", "decisions", "stats"}
+	wantIDs := []string{"needs", "anomalies", "tasks", "units", "sessions", "decisions", "stats"}
 	wantHeadings := []string{
 		"Needs you",
+		"Agent anomalies",
 		"Tasks",
 		"Units",
 		"Sessions",

@@ -530,7 +530,7 @@ func TestPageTelemetryMarker(t *testing.T) {
 		}
 	}
 	pageWaitTextContains(t, ctx, 10*time.Second, "telemetry unit", fmt.Sprintf(`#units article.unit-card[data-id="%d"]`, unit), "page telemetry unit")
-	if n := pageEval[int](t, ctx, `document.querySelectorAll("#needs article.anomaly").length`); n != 0 {
+	if n := pageEval[int](t, ctx, `document.querySelectorAll("#anomalies article.anomaly").length`); n != 0 {
 		t.Errorf("anomalies = %d, want none for missing telemetry", n)
 	}
 
@@ -550,7 +550,7 @@ func TestPageTelemetryMarker(t *testing.T) {
 	pageWait(t, ctx, 10*time.Second, "missing telemetry marker removed",
 		fmt.Sprintf(`document.querySelectorAll(%s).length === 0`, pageJS(offSelector+" .no-telemetry")))
 	pageWaitTextContains(t, ctx, 10*time.Second, "restored session remains", offSelector, "engineer-page-off")
-	if n := pageEval[int](t, ctx, `document.querySelectorAll("#needs article.anomaly").length`); n != 0 {
+	if n := pageEval[int](t, ctx, `document.querySelectorAll("#anomalies article.anomaly").length`); n != 0 {
 		t.Errorf("anomalies after recovery = %d, want none", n)
 	}
 }
