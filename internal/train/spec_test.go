@@ -1,6 +1,7 @@
 package train
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -264,8 +265,8 @@ func TestSpecTrainDeclaration(t *testing.T) {
 	if trainSpec.Endpoint != "api" || trainSpec.Prefix != "api" || trainSpec.Version != "v1" || trainSpec.Scope != "" {
 		t.Errorf("trainSpec = {Endpoint:%q Prefix:%q Version:%q Scope:%q}", trainSpec.Endpoint, trainSpec.Prefix, trainSpec.Version, trainSpec.Scope)
 	}
-	if len(trainOpenAPIDocument) == 0 || len(trainSpec.Document) == 0 {
-		t.Errorf("trainSpec.Document or the embedded train.json is empty")
+	if len(trainOpenAPIDocument) == 0 || !bytes.Equal(trainSpec.Document, trainOpenAPIDocument) {
+		t.Errorf("trainSpec.Document is not the embedded train.json")
 	}
 	documentBytes := trainSpec.Document
 	if os.Getenv("UPDATE") == "1" {
