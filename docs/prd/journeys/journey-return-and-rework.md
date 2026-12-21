@@ -16,17 +16,18 @@ architect [会话](../../glossary.md)，对验收作结论；engineer 会话，�
 4. engineer-1 登记开工，In progress 列仍默认展开，Dashboard 随即只更新变化的单元卡片并显示“In progress”，已打开的卡片详情、焦点和滚动位置保持不变。
 5. engineer-1 修好两个问题，重新送审 C3，逐条写明怎样处理的。
 6. architect-a 再次评审，批准 C3。
-7. engineer-1 上车，C3 的内容落地。
+7. engineer-1 基于最新 `next_base` 构建合并段并上车，C3 的改动落地；上车不重新送审，也不因变基重新运行本地测试。
 
 ## 结果
 
-落地的内容就是批准的 C3 的内容。账上依次有送审 C2、退回 C2、开工、送审 C3 和批准 C3。Dashboard 的 Statistics 在最近 30 个本机日历日的窗口里显示：`Cycle time` 的阶段用时对比和阶段走势小多图里，`Unit (In progress → Submitted)` 的中位数是两次开工到送审之和、次数为 2，`Unit (Submitted → Returned)` 的次数为 1；`Key numbers` 的 `Returns` 卡片和 `Flow and quality` 的退回按日柱图显示 1 次退回；每张图下面有默认收起的 `Data table`。
+落地的内容包含批准的 C3 的内容；如果上车时目标分支前进或为解决机械性冲突改了合并段，解决结果和理由写在 `boarded` 的 `note` 里，不产生新的送审或批准。账上依次有送审 C2、退回 C2、开工、送审 C3 和批准 C3。Dashboard 的 Statistics 在最近 30 个本机日历日的窗口里显示：`Cycle time` 的阶段用时对比和阶段走势小多图里，`Unit (In progress → Submitted)` 的中位数是两次开工到送审之和、次数为 2，`Unit (Submitted → Returned)` 的次数为 1；`Key numbers` 的 `Returns` 卡片和 `Flow and quality` 的退回按日柱图显示 1 次退回；每张图下面有默认收起的 `Data table`。
 
 ## 备选路径
 
 - 只有小问题：architect-a 照样退回并写明都是小问题，再次送审时只评审改动的部分。
 - engineer-1 在等结论时自己发现问题：先登记开工，改完重新送审，不在送审之后直接改动工作分支。
 - 批准之后 architect-a 才发现问题：先登记计划变更要求停下，engineer-1 确认单元不在合并列车上，再登记退回。单元已经落地的，另开单元修复。
+- 批准后上车遇到机械性冲突：在合并段上解决并写明理由，不按返工处理，不重新送审；需要改变已批准行为或范围的实质冲突停止上车，先问 architect-a，必要时按返工重新送审。
 
 ## 覆盖的需求
 

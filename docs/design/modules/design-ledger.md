@@ -27,7 +27,7 @@
 - 观察到登记过的合并段进入目标分支时登记落地，写入 CI 的耗时（[ADR-landing-from-target](../../adr/adr-landing-from-target.md)）。
 - 在登记事件时写入各段用时，计算平时用时。
 - 送审和落地之后得出改动规模，派发和计划变更时得出计划规模，都记在这件事上。
-- 异步保存 `submitted`、`approved` 和 `boarded` 事件的改动身份，供对账按规则比较（REQ-ledger-098）。
+- 异步保存 `submitted`、`approved` 和 `boarded` 事件的改动身份，作为可选的比较和审计能力，供对账在规则文件配置 `same-change` 时比较（REQ-ledger-098）。
 - 把条目编号和 issue 的写法换成条目。
 - 追加账的变化，供 `notify` 和 `reconcile` 按次序读取。
 
@@ -40,7 +40,7 @@
 - 提示会话下一步该做什么（REQ-ledger-041）。
 - 推断缘由和起因（REQ-ledger-050）。服务只写自己确知的一种：它登记的落地由哪次上车引起（REQ-ledger-051）。
 - 判断自报内容有没有漏写、前后是否一致，由 [reconcile](design-reconcile.md#自报内容) 负责。
-- 判断两个事件的改动内容是否相同、是否沿用批准，由 [reconcile](design-reconcile.md) 按规则文件核对。
+- 判断两个事件的改动内容是否相同、是否按可选的 `same-change` 规则提出异常，由 [reconcile](design-reconcile.md) 按规则文件核对。随仓库规则不在上车时用改动身份要求合并段与批准相同。
 - 判断开着的等待记录是否还成立、开得是否太久，由 [reconcile](design-reconcile.md#等待记录) 负责。
 - 判断引入于是否登记、是否与代码追溯一致，由 [reconcile](design-reconcile.md#缺陷来源) 负责；按日期列出缺陷来源，由 [stats](design-stats.md#缺陷来源) 负责。
 - 记录会话之间提问和答复的内容、issue 的打开和关闭、分支和 worktree 的清理、CI 的结果。要等答复的提问只有一条等待记录，写明谁在等谁、为什么。
@@ -1137,7 +1137,7 @@ sequenceDiagram
 
 ### 改动身份
 
-`event_changes` 保存 `submitted`、`approved` 和 `boarded` 事件的改动身份（REQ-ledger-098）。它异步计算，不阻塞事件登记、`event_sizes` 和场景核对；旧事件不回溯补算，没有行的既有事件在查询时不显示身份。
+`event_changes` 保存 `submitted`、`approved` 和 `boarded` 事件的改动身份（REQ-ledger-098），作为可选的改动身份比较和审计能力。随仓库规则不在上车时用改动身份要求合并段与批准相同；是否由对账比较由规则文件可选的 `same-change` 决定。它异步计算，不阻塞事件登记、`event_sizes` 和场景核对；旧事件不回溯补算，没有行的既有事件在查询时不显示身份。
 
 输入这样选择：
 

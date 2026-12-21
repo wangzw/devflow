@@ -13,7 +13,8 @@
 
 ## 批准与上车
 
-- [内容相同的合并段沿用批准](adr-approval-reuse-by-change-identity.md)
+- [批准即上车授权](adr-approval-authorizes-boarding.md)
+- [内容相同的合并段沿用批准（已被取代）](adr-approval-reuse-by-change-identity.md)
 
 ## 数据的保存
 

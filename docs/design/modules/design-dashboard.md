@@ -297,7 +297,7 @@ Agent anomalies 是独立的区块，元素是 `<section id="anomalies" aria-lab
 | `overdue` | Complete the expected event or report the blocker. | The expected event is recorded or the item ends. |
 | `previous-mismatch` | Correct the event order or record the missing previous event. | The event follows an allowed previous event. |
 | `commit-mismatch` | Align the recorded commit with the previous event. | The commit matches under the same-commit rule. |
-| `approval-content-changed` | Re-approve the changed segment or restore the approved tree. | The boarded segment matches the approved tree. |
+| `approval-content-changed` | Review the segment against the anchor event; cancel and rework it if substantive content changed. | The boarded segment matches the anchor event's change identity under the configured same-change rule. |
 | `condition-unmet` | Meet the condition or withdraw the event. | The condition holds at the recorded event. |
 | `content-incorrect` | Correct or complete the reported content. | The reported content matches the ledger. |
 | `over-limit` | Split the unit or explain why the split is not needed. | The unit fits the size limit or its explanation is recorded. |

@@ -22,7 +22,7 @@
 - 核对单元的规模：最近一次派发或计划变更时计划的工作项数、计划预计的代码行数，以及最近一次送审的代码行数，是否超过规则文件的上限（REQ-reconcile-063 至 REQ-reconcile-069）。只提示，不拒绝登记，再拆还是保留由 owner 决定。
 - 按规则文件 `advisories` 给出复查提示：并行度不足（`parallelism-imbalance`）、多个单元等同一个没有在途工作的前置条目（`shared-idle-prerequisite`）、多个单元只等任务收尾（`task-closeout-gate`），只提示 owner 复查依赖、拆分和派发，不自动修改（REQ-reconcile-075 至 REQ-reconcile-077）。
 - 核对单元开工依赖缺口：已派发或已退回、尚未开工的单元自身没有未满足开工依赖，或者已登记 `Started` 但当前生命周期内还没有工作项开工，且所有活动工作项都未开工并被未满足的开工依赖挡住时，提出 `unit-start-dependency-gap`（REQ-reconcile-072）；计算单元这一步的时限时，按当前单元生命周期的历史时间线扣除工作项有效开工阻塞的时段（REQ-reconcile-073）。
-- 按规则文件的 `same-change` 核对上车合并段与锚点事件（当前为最近一次批准）的改动身份，不同时提出 `approval-content-changed`（REQ-reconcile-070、REQ-reconcile-071）。
+- 规则文件显式配置可选的 `same-change` 时，按它核对上车合并段与锚点事件的改动身份，不同时提出 `approval-content-changed`（REQ-reconcile-070、REQ-reconcile-071）。随仓库规则不在 `boarded` 上配置这项核对，默认流程不因合并段树内容变化要求重新评审。
 - 任务登记完成时，立即核对这个任务和它的单元。
 - 把读不到外部系统和规则文件无效作为异常提出，期间暂停依赖它们的核对。
 - 保管异常从发现到消失的全过程，新出现的只通知一次；给回放提供异常的历史和服务没有运行的时段（REQ-replay-014、REQ-replay-016）。
@@ -43,7 +43,7 @@
 | 术语 | English | 适用范围 | 定义 |
 |---|---|---|---|
 | 依据 | basis | 本模块 | 判定一条异常时的关键事实，说明原因之后用来判断情况是否变了。 |
-| 锚点事件 | anchor event | 本模块 | `same-change` 规则指定的 previous 事件；在被核对的 `boarded` 事件之前、当前生命周期内最近的未删除同类事件。 |
+| 锚点事件 | anchor event | 本模块 | 规则文件显式用 `same-change` 指定的 previous 事件；在被核对的 `boarded` 事件之前、当前生命周期内最近的未删除同类事件。随仓库规则不配置 `same-change`。 |
 | 冻结 | freeze | 本模块 | 一种核对暂时没有答案时的处理：不新增、不消失；来源恢复或服务恢复时宽限时间重新起算，其他原因的冻结不影响宽限。 |
 
 ## 外部接口契约
@@ -200,7 +200,6 @@ previous:
 
   - event: boarded
     previous: [approved, unboarded]
-    same-change: approved      # 与锚点事件的改动身份相同
     require: board-dependencies-met
     tell: [owner, assignee]
 
@@ -271,7 +270,7 @@ advisories:
 | `previous` | `event` | 是 | 受核对的事。不能是 `created` 和 `replanned` |
 | `previous` | `previous` | 与 `require` 至少有一个 | 允许的前一件事 |
 | `previous` | `same-commit` | 否 | 为真时，要求与前一件事的提交相同，两件都没有写提交也算相同。写了它就必须有 `previous` |
-| `previous` | `same-change` | 否 | 值为一个规范事件名，作为锚点事件；该事件必须出现在同一规则的 `previous` 列表中。同一规则不能同时写 `same-commit` 和 `same-change`，`same-change` 只能出现一次且值非空；未知事件名、空值、未在 `previous` 中列出、与 `same-commit` 并存都使规则文件无效（`rules-invalid`），不静默忽略。规则键本身不写死 `boarded` 或 `approved`，服务按配置的锚点事件执行；仓库在本任务中只在 `boarded` 规则上启用 `same-change: approved` |
+| `previous` | `same-change` | 否 | 值为一个规范事件名，作为锚点事件；该事件必须出现在同一规则的 `previous` 列表中。同一规则不能同时写 `same-commit` 和 `same-change`，`same-change` 只能出现一次且值非空；未知事件名、空值、未在 `previous` 中列出、与 `same-commit` 并存都使规则文件无效（`rules-invalid`），不静默忽略。规则键本身不写死 `boarded` 或 `approved`，服务按配置的锚点事件执行；随仓库规则不在 `boarded` 规则上启用 `same-change`，显式配置的自定义规则仍可按这个键执行 |
 | `previous` | `require` | 与 `previous` 至少有一个 | 登记这件事时应当成立的条件 |
 | `issue-state` | `event` | 是 | 条目最近的一件事，或 `unit-dispatched` |
 | `issue-state` | `state` | 是 | 允许的状态标签，取自 `status-labels`；`none` 表示没有状态标签 |
@@ -302,7 +301,7 @@ advisories:
 
 `target-ci-*` 不属于任何条目，`tell` 只能写 `owner`，指本项目所有条目的 owner，规则里也不能写 `kind`。
 
-`same-change` 是可选键。只有规则文件写了它，服务才核对合并段与锚点的改动身份；没有写时不执行这项核对。服务不认识流程，不内置 `boarded` 应该沿用哪件事的批准，只按规则配置的锚点事件执行（REQ-reconcile-070、REQ-reconcile-071）。
+`same-change` 是可选键。只有规则文件写了它，服务才核对合并段与锚点的改动身份；没有写时不执行这项核对。随仓库规则不配置它，默认流程不执行这项核对，批准后的合并段可以基于最新 `next_base` 变基或解决机械性冲突而不提出内容不同的异常。服务不认识流程，不内置 `boarded` 应该沿用哪件事的批准，只按规则配置的锚点事件执行（REQ-reconcile-070、REQ-reconcile-071）。
 
 以下情况使整份文件无效，其中任何一条规则都不采用：
 
@@ -427,13 +426,13 @@ flowchart TB
 | 3 | `issue-left-open` | 条目已结束，issue 开着，而且不属于第 10 种（REQ-reconcile-007） | 落地或完成的单元是 assignee，任务和撤回的单元是 owner |
 | 4 | `ref-unrecorded` | 有分支、worktree 或 PR，它的分支不是目标分支，也没有登记在任何 `started` 或 `boarded` 里（REQ-reconcile-008） | 本项目所有条目的 owner |
 | 5 | `ref-left-behind` | 单元已结束，它或它的工作项登记过的分支还在；或者单元没有结束，离开合并列车的合并段的分支还在，或者当前状态是已送审、已批准、已上车或已下车时，旧的工作分支和已经结束的工作项的分支还在。分支还在指远端或克隆里有这个分支、有检出这个分支的 worktree，或者有用它的开着的 PR（REQ-reconcile-009、REQ-reconcile-042） | assignee |
-| 6 | `commits-after-submit` | 单元的当前状态是已送审或已批准，工作分支上有送审或批准的提交之后的新提交（REQ-reconcile-010）；只看工作分支，合并段在 merge-train 中机械重建不改变这一种（REQ-reconcile-071） | owner、assignee |
+| 6 | `commits-after-submit` | 单元的当前状态是已送审或已批准，工作分支上有送审或批准的提交之后的新提交（REQ-reconcile-010）；只看工作分支，合并段在 merge-train 中机械重建、基于最新 `next_base` 变基或解决冲突不改变这一种（REQ-reconcile-071） | owner、assignee |
 | 7 | `branch-missing` | 条目没有结束，最近一次写了分支的开工之后，它和所属单元都没有结束过，而这个分支在远端和全部克隆里都没有（REQ-reconcile-011） | assignee |
 | 8 | `landed-commit-missing` | 单元的当前状态是已落地，登记的提交不在目标分支上（REQ-reconcile-012） | owner、assignee |
 | 9 | `issue-state-mismatch` | 条目没有结束，issue 也开着，状态标签与规则文件不符（REQ-reconcile-013） | 规则的 `by` |
 | 10 | `issue-reopened` | 条目已结束，issue 开着，而且最近一次重开晚于条目结束；落地和完成的单元、完成的任务改用更早的时刻比较，见下文（REQ-reconcile-014） | owner |
 | 11 | `target-commit-unrecorded` | 项目登记之后进入目标分支的提交，不属于任何登记过的合并段，也不属于会话登记过的落地（REQ-reconcile-015） | 本项目所有条目的 owner |
-| 12 | `approval-content-changed` | 匹配 `same-change` 规则的 `boarded` 事件与锚点事件均为 `ready`，`Version`、`Rules`、`ObjectFormat` 相同，而 `Digest` 或 `Files` 任一不同（REQ-reconcile-070）；详见[批准内容](#批准内容) | 规则的 `tell`：owner、assignee |
+| 12 | `approval-content-changed` | 规则文件显式配置 `same-change` 时，匹配该规则的 `boarded` 事件与锚点事件均为 `ready`，`Version`、`Rules`、`ObjectFormat` 相同，而 `Digest` 或 `Files` 任一不同（REQ-reconcile-070）；随仓库规则不配置 `same-change`，默认流程不提出；详见[批准内容](#批准内容) | 规则的 `tell`：owner、assignee |
 | 13 | `parallelism-imbalance` | 项目里等待开工且具备开工条件的单元达到 `min-ready`、各自空闲达到 `min-age`，同时在途单元不超过 `max-active`（REQ-reconcile-075）；详见[复查提示](#复查提示) | 本项目所有条目的 owner |
 | 14 | `shared-idle-prerequisite` | 至少 `min-waiters` 个未结束单元被同一个未结束、没有在途工作的前置条目挡住，前置条目和等待方的当前阻塞都持续达到 `min-age`（REQ-reconcile-076）；详见[复查提示](#复查提示) | 本项目所有条目的 owner |
 | 15 | `task-closeout-gate` | 任务的直接下级单元全部已结束、至少一个已落地或完成满 `min-age`，至少 `min-waiters` 个未结束单元只等它 `completed` 才解除阻塞（REQ-reconcile-077）；详见[复查提示](#复查提示) | 本项目所有条目的 owner |
@@ -442,7 +441,7 @@ flowchart TB
 
 - 第 4 种按分支名合并，一个分支和它的 worktree、PR 是一条。没有检出分支的 worktree 按路径单独算，PR 的分支不在本仓库里的按 PR 单独算。
 - 第 5 种每个分支一条，单元结束前后用同一个标识。单元已结束的，核对它或它的工作项登记过的分支，登记在另一个没有结束的单元上的不算。单元没有结束的，核对两种：已经离开合并列车的合并段分支，以及当前状态是已送审、已批准、已上车或已下车时，旧的工作分支和已经结束的工作项的分支。离开指单元现在不是已上车，或者已上车而最近一次上车写的是另一个分支，单元返工期间也算。正在使用的不算：单元的当前工作分支，不论工作项是否也登记过同一个分支；已上车时最近一次上车写的分支；另一个没有结束的条目当前正在用的分支，也就是那个单元的当前工作分支（最近一次登记的工作分支），或者它已上车时最近一次登记的合并段分支，或者另一个没有结束的工作项自己当前的工作分支，历史上登记过、已经不再用的不算；目标分支。两个没有结束的单元都登记过同一分支、又都换走了的，两个都报。单元在实施或返工（已派发、进行中、已退回、已重新开始）时，不核对工作项和旧的工作分支，skill 规定工作项汇合之后、送审之前清理。
-- 第 6 种不能只比较末端是否相同：没有推送时，远端的末端比送审的提交旧，这不是新提交。末端从送审的提交不可达，从目标分支的末端也不可达，才算有新提交，都用 `external.NotReachable` 判断。每一处的末端各判断一次。已批准的单元用批准的提交代替送审的提交，批准时没有写提交的仍用送审的；没有提交的单元不核对。这一种仍只看工作分支上的新提交，不因合并段在 merge-train 中机械重建、内容相同时沿用批准而改变或跳过；批准之后工作分支又有新提交的照常提出。
+- 第 6 种不能只比较末端是否相同：没有推送时，远端的末端比送审的提交旧，这不是新提交。末端从送审的提交不可达，从目标分支的末端也不可达，才算有新提交，都用 `external.NotReachable` 判断。每一处的末端各判断一次。已批准的单元用批准的提交代替送审的提交，批准时没有写提交的仍用送审的；没有提交的单元不核对。这一种仍只看工作分支上的新提交，不因合并段在 merge-train 中机械重建、基于最新 `next_base` 变基或解决冲突而改变或跳过；批准之后工作分支又有新提交的照常提出。
 - 工作分支改写过历史、重新送审时又没有推送的，远端和别的克隆里还留着改写之前的末端，它也不是新提交。因此第 6 种另外要求，这一处的末端变为现在的提交的时刻（`Place.ChangedAt`）晚于单元最近一次送审的登记时刻。已批准的单元也与送审的时刻比较，否则送审与批准之间的新提交会漏掉。最近一次送审是补登的，登记的时刻不可靠，不加这个条件。改写之前的推送与重新送审落在同一个观察间隔里的，仍会提出，由会话说明原因。
 - 工作项的所属单元已结束的，工作项按已结束处理，第 7 种和[时限](#时限)都不核对它，`dependency-never-met` 不把它作为等待的一方核对，已经提出的随之消失；它留下的分支由第 5 种在单元上核对。单元重新开始之后，工作项自己还没有登记过新的改变状态的事的，同样处理，因为它停在单元上一次结束之前的状态。
 - 第 8 种把核对范围内当前状态是已落地的单元登记的提交，一次交给 `external.NotReachable`，`from` 取快照里的 `TargetHead`。每次核对都重新判断，所以误强推之后把目标分支推回原处，异常随即消失。
@@ -572,7 +571,7 @@ flowchart TB
 | `previous-mismatch` | 前一件事不在规则的 `previous` 里（REQ-reconcile-027） |
 | `commit-mismatch` | 规则写了 `same-commit`，前一件事在 `previous` 里，而 `ledger.SameCommit` 认为两件事的提交不同，或者只有一件写了提交（REQ-reconcile-029）。两件都没有写的算相同。说明文字写明两个提交，缺少的写明是哪一件事没有写 |
 | `condition-unmet` | 条件在登记这件事时不成立，现在仍不成立（REQ-reconcile-030） |
-| `approval-content-changed` | 匹配 `same-change` 规则的 `boarded` 事件与锚点的改动身份均为 `ready`，`Version`、`Rules`、`ObjectFormat` 相同，而 `Digest` 或 `Files` 任一不同（REQ-reconcile-070）。锚点选取、冻结和无宽限时间见[批准内容](#批准内容) |
+| `approval-content-changed` | 规则文件显式配置 `same-change` 时，匹配该规则的 `boarded` 事件与锚点的改动身份均为 `ready`，`Version`、`Rules`、`ObjectFormat` 相同，而 `Digest` 或 `Files` 任一不同（REQ-reconcile-070）。锚点选取、冻结和无宽限时间见[批准内容](#批准内容) |
 
 条件只看条目最近一次这种事，登记时是否成立取事件里保存的结果。补登的事没有这个结果，不核对条件，只核对次序。上车之后又登记了下车的，任务完成之后又重新开始的，算已经改正，不再核对那一次的条件。
 
@@ -580,11 +579,11 @@ flowchart TB
 
 ### 批准内容
 
-`previous` 规则可以写 `same-change: <anchor-event>`，指定一个 ledger 事件名作为锚点事件（REQ-reconcile-070）。只有规则文件配置了这个键才执行这项核对；服务不认识流程，不内置 `boarded` 应该沿用哪件事的批准，只按配置的锚点事件执行。仓库在本任务中只在 `boarded` 规则上配置 `same-change: approved`。
+`previous` 规则可以写 `same-change: <anchor-event>`，作为可选的改动身份比对能力，指定一个 ledger 事件名作为锚点事件（REQ-reconcile-070）。只有规则文件配置了这个键才执行这项核对；服务不认识流程，不内置 `boarded` 应该沿用哪件事的批准，只按配置的锚点事件执行。随仓库规则不在 `boarded` 规则上配置 `same-change: approved`：批准即上车授权，engineer 基于最新 `next_base` 变基或解决机械性冲突直接上车，不因合并段树内容变化默认提出 `approval-content-changed`。显式配置 `same-change` 属于自定义规则的可选路径，用于审计或保留严格树内容要求。
 
 对每个匹配 `same-change` 规则的 `boarded` 事件 B（所属事项 I）：
 
-1. 锚点事件类型为规则中的 A（当前为 `approved`）。在事项 I 的事件序列中，找到 B 之前最近一次未删除的生命周期起点（`created` 或 `reopened`），再找它之后、B 之前最新的未删除 A 类事件。生命周期起点之前的事件不参与。没有锚点事件时不提出该异常，次序问题由现有 `previous` 检查负责。
+1. 锚点事件类型为规则中的 A。在事项 I 的事件序列中，找到 B 之前最近一次未删除的生命周期起点（`created` 或 `reopened`），再找它之后、B 之前最新的未删除 A 类事件。生命周期起点之前的事件不参与。没有锚点事件时不提出该异常，次序问题由现有 `previous` 检查负责。
 2. 读取 B 和锚点事件的身份行。B 或锚点任一为 `no-commits` 时，没有可比较的提交或基点，不做内容断言，也不冻结。存在事件但没有身份行（旧事件或尚未初始化）时，冻结该检查。
 3. 任一身份为 `pending` 或 `unavailable` 时，冻结 `approval-content-changed` 的候选键，等待 ledger 后台结果；不得提出异常，也不得当作相等放行后清掉原有异常。
 4. 两者均为 `ready` 时，先比较 `Version`、`Rules`、`ObjectFormat`。任一不同表示身份不可比较或算法已过期：冻结候选键，不提出异常，等待 ledger 重算或修复；不得直接判为相等。三者相同后比较 `Digest` 与 `Files`：两者都相同则不产生候选；任一不同则提出 `approval-content-changed`。`Base`、`Tip` 不同本身不构成异常。

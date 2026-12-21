@@ -28,7 +28,7 @@
 - 判断目标分支 CI 的开始、结束、失败和恢复（REQ-ledger-031、REQ-notice-010）。
 - 回答关于提交的问题：是否存在，是否在目标分支上，一个合并段含哪些提交（REQ-ledger-013、REQ-ledger-033、REQ-reconcile-015）。
 - 计算一段改动有多大，分代码、测试、文档和生成的文件（REQ-ledger-055、REQ-ledger-059）。
-- 计算两个提交之间完整的严格树变化，得到与克隆无关的改动身份（REQ-workflow-060、REQ-ledger-098）。
+- 计算两个提交之间完整的严格树变化，得到与克隆无关的改动身份，供可选的 `same-change` 核对和审计（REQ-ledger-098）。
 - 找出一个提交改掉和删掉的行由哪些提交写入，供代码追溯使用（REQ-ledger-092）。
 - 记录每个来源读不到的时段和原因（REQ-operations-018、REQ-operations-020）。
 
@@ -256,7 +256,7 @@ func Blame(ctx context.Context, id ProjectID, commit string) ([]Blamed, error)
 
 ### 改动身份
 
-`ChangeIdentityService` 是 `external` 提供的只读能力，由 `ledger` 异步计算并保存 `submitted`、`approved` 和 `boarded` 事件的改动身份。它不修改 `external.Service`：正式模块始终实现该接口，只用到项目、会话方法的调用方和既有测试替身不必实现；任务装配和测试装配用类型断言或窄接口取得该能力，正式模块缺少它时装配报错，不静默跳过。它也不依赖 #345 的合并段接口（`ValidateSegmentLinear`、`SegmentDiffFiles`、`LocalCommitRelation`）或 #345 新增的 git 段原语，两者互不调用；merge-train 不感知批准沿用，devflow 也不在 merge-train 中强制批准。
+`ChangeIdentityService` 是 `external` 提供的只读能力，由 `ledger` 异步计算并保存 `submitted`、`approved` 和 `boarded` 事件的改动身份，作为可选的改动身份比较和审计能力。随仓库规则不在上车时用改动身份要求合并段与批准相同；是否比较由规则文件可选的 `same-change` 决定。它不修改 `external.Service`：正式模块始终实现该接口，只用到项目、会话方法的调用方和既有测试替身不必实现；任务装配和测试装配用类型断言或窄接口取得该能力，正式模块缺少它时装配报错，不静默跳过。它也不依赖 #345 的合并段接口（`ValidateSegmentLinear`、`SegmentDiffFiles`、`LocalCommitRelation`）或 #345 新增的 git 段原语，两者互不调用；merge-train 不感知批准沿用，devflow 也不在 merge-train 中强制批准。
 
 ```go
 const (
@@ -533,7 +533,7 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 
 ### 改动身份
 
-改动身份是 `base..tip` 的严格树变化（REQ-workflow-060）。它只由两棵完整文件树的差异决定：包含每个变化项的状态、旧/新文件模式、旧/新对象 ID 和路径的原始字节；不比较提交号、提交数、提交信息、作者、时间、父提交、reflog 或补丁文本，不做重命名或复制检测、textconv、外部 diff、空白归一化或语言级归一化。模式包含普通文件、可执行文件、符号链接和 gitlink（子模块），gitlink 的对象 ID 按原样比较。
+改动身份是 `base..tip` 的严格树变化，作为可选的比较和审计能力（REQ-ledger-098）。它只由两棵完整文件树的差异决定：包含每个变化项的状态、旧/新文件模式、旧/新对象 ID 和路径的原始字节；不比较提交号、提交数、提交信息、作者、时间、父提交、reflog 或补丁文本，不做重命名或复制检测、textconv、外部 diff、空白归一化或语言级归一化。模式包含普通文件、可执行文件、符号链接和 gitlink（子模块），gitlink 的对象 ID 按原样比较。
 
 只使用项目已有的本地克隆和对象，不 fetch、不访问网络、不写引用、不改工作区，也不更新 git 索引或 `FETCH_HEAD`。在克隆集合里选择一个可读、非浅、同时含两个提交的克隆；其他可读克隆可作为 alternates，但对象格式以选中的克隆为准。找不到这样的克隆时返回 `external-unavailable`，不把缺失的提交当作空差异或内容不同。摘要与克隆无关，查找多个克隆不改变结果。时间限制沿用 30 秒上限；调用方取消时返回 `context.Cause(ctx)`，不改写成 `external-unavailable`。
 

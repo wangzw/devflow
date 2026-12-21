@@ -42,7 +42,7 @@ skill 模块是名为 devflow-workflow 的 skill，源文件在 `skills/devflow-
 
 | 文件 | 内容 | 谁在什么时候读 |
 |---|---|---|
-| `SKILL.md` | devflow 是什么、角色和分工、总流程、启动和恢复、预授权、动作的次序、事件与 issue 状态、等待记录、查询通知的时机和办法、通知和异常的总规则、待定事项和决策、agent 归属的登记、合并段重建和沿用批准、查找单元的合并段、服务连不上时的办法、账重新建立之后的办法、工作文件的位置 | 两种会话在启动、恢复、清空和压缩上下文之后 |
+| `SKILL.md` | devflow 是什么、角色和分工、总流程、启动和恢复、预授权、动作的次序、事件与 issue 状态、等待记录、查询通知的时机和办法、通知和异常的总规则、待定事项和决策、agent 归属的登记、批准后上车、查找单元的合并段、服务连不上时的办法、账重新建立之后的办法、工作文件的位置 | 两种会话在启动、恢复、清空和压缩上下文之后 |
 | `references/architect.md` | architect 的步骤，它收到每种通知和异常之后做什么 | 只有 architect，与 `SKILL.md` 同时 |
 | `references/engineer.md` | engineer 的步骤、主会话与它启动的 Workflow 和 subagent 的分工，它收到每种通知和异常之后做什么 | 只有 engineer，与 `SKILL.md` 同时 |
 | `references/setup.md` | 项目的准备 | architect，在项目第一次使用时 |
@@ -87,7 +87,7 @@ skill 安装之后读不到本仓库的设计文档，所以正文不链接 `doc
 
 发给一个角色的每一种通知和异常，在它的角色文件里都必须有一行处理办法。服务增加一种通知或异常，或者 `rules.yaml` 的 `tell` 增加一个接收者，角色文件在同一次修改里补上。读不到外部系统和规则文件无效这两种异常不能说明原因，处理办法写明告诉用户，恢复之后自动消失。
 
-`approval-content-changed` 按规则 `tell` 发给 `owner` 和 `assignee`：`references/architect.md` 的“收到异常”写明核对 boarded 合并段与最近一次批准的内容，确属真实变化时要求 engineer 取消还在车上的合并段、删除原合并段分支并登记 `unboarded`，然后重新送审并评审，内容相同或已纠正按常规处理，不为相同内容再次批准；合理情况可用 `reconcile.dismiss` 说明，之后不再为同一个上车事件提出（REQ-architect-060）。`references/engineer.md` 写明核对合并段与批准内容，内容变化时先取消还在车上的合并段、删除原合并段分支并登记 `unboarded`，再登记 `started` 并重新送审取得新批准，属于误报或已纠正按常规处理或说明原因；内容相同的机械重建可以直接上车，但新合并段仍须由 merge-train 运行全部必需检查（REQ-engineer-050）。
+批准即上车授权：`references/engineer.md` 写明批准之后在临时 worktree 或临时分支上基于最新 `next_base` 构建合并段，机械性冲突在合并段上用推理解决并写明理由，直接上车，不重新送审、不因上车变基或解决冲突重新运行本地测试；实质冲突停止上车并先问 architect（REQ-engineer-022、REQ-engineer-050）。`approval-content-changed` 是可选规则能力，只在规则文件显式配置 `same-change` 时由服务按规则 `tell` 发给 `owner` 和 `assignee`；随仓库规则不在 `boarded` 上配置 `same-change`，默认流程不提出。`references/architect.md` 的“收到异常”写明确属需要改变的实质内容变化时要求 engineer 取消还在车上的合并段、删除原合并段分支并登记 `unboarded`，然后按返工重新送审并评审，内容相同或已纠正按常规处理，不为相同内容再次批准；合理情况可用 `reconcile.dismiss` 说明，之后不再为同一个上车事件提出（REQ-architect-060）。`references/engineer.md` 写明核对合并段与锚点内容，确属实质变化时先取消还在车上的合并段、删除原合并段分支并登记 `unboarded`，再登记 `started` 并重新送审取得新批准，属于误报或已纠正按常规处理或说明原因（REQ-engineer-050）。
 
 同一单元内后做的工作项要等另一个工作项开工或完成才能开始时，architect 必须把这条会挡住开工的内部顺序登记为该工作项的限制开工依赖：`on` 写被等的工作项，`until` 写 `started` 或 `completed`，`blocks` 为 `start`，并写明原因，不能只把先后写在计划里（REQ-architect-050）。服务只按账上的依赖判断，计划里的顺序不算；例如 #351 中工作项 58（WI6）在计划里排在 WI5 后面，但账上没有依赖，就不算被挡住。WI6 等 WI5 的依赖由 owner 在 #351 收尾后补登，本任务不修改 #351 的账。
 
@@ -160,7 +160,6 @@ previous:
     tell: [owner, assignee]
   - event: boarded
     previous: [approved, unboarded]
-    same-change: approved
     require: board-dependencies-met
     tell: [owner, assignee]
   - event: landed
@@ -230,8 +229,8 @@ advisories:
 - `created`、`reopened` 到 `dispatched` 的单元时限按单元自己的限制开工依赖历史阻塞时段扣除：依赖满足前不计时，依赖满足后从满足时恢复，满足后再次不满足的再次暂停；工作项上的限制开工依赖和单元的限制上车依赖不扣除，没有单元限制开工依赖的单元照原规则计时（REQ-reconcile-023、REQ-reconcile-074）。
 - 目标分支的两条时限不属于某个条目，`owner` 指本项目所有条目的 owner。
 - `previous` 覆盖单元的开工、送审、批准、退回、上车、落地和完成（REQ-workflow-035），三个 `require` 覆盖开工、上车和任务完成的条件（REQ-workflow-036）。重新开始的单元要先派发才能开工，所以 `reopened` 不在开工的前一件事里。
-- `previous` 的可选键 `same-change: <anchor-event>` 指定锚点事件（REQ-reconcile-070）。本任务在 `boarded` 规则上写 `same-change: approved`：比较 boarded 合并段与最近一次批准的严格树变化，相同则沿用批准，不产生异常、不需要重新评审；不同则提出 `approval-content-changed` 并要求重新评审（REQ-workflow-060）。服务不认识流程，只在 `rules.yaml` 配置了 `same-change` 时核对，不内置这个判断。沿用批准只减少重复评审，不跳过 merge-train 为新合并段设置的必需检查，新段仍须按目标分支要求完成检查（REQ-workflow-061）。
-- 没有提交的单元送审和批准时都不写提交，`same-commit` 视为相同；`same-change` 遇到 `no-commits` 不做内容断言，也不冻结（REQ-reconcile-071）。
+- `previous` 的可选键 `same-change: <anchor-event>` 是通用的改动身份比对能力，指定锚点事件（REQ-reconcile-070）。随仓库规则不在 `boarded` 规则上配置这个键：批准即上车授权，批准后基于最新 `next_base` 变基或解决机械性冲突直接上车，不要求重新送审、重新评审或重新运行本地测试（REQ-workflow-060、REQ-engineer-050）。服务不认识流程，只在 `rules.yaml` 配置了 `same-change` 时核对，不内置这个判断；显式配置时比较 boarded 合并段与最近一次批准的严格树变化，相同则沿用批准，不产生异常、不需要重新评审，不同则提出 `approval-content-changed` 并要求重新评审。无论是否配置，merge-train 仍为新合并段运行全部必需检查，不沿用旧检查结果（REQ-workflow-061）。
+- 没有提交的单元送审和批准时都不写提交，`same-commit` 视为相同；显式配置的 `same-change` 遇到 `no-commits` 不做内容断言，也不冻结（REQ-reconcile-071）。
 - `issue-state` 只写 issue 应当开着的状态（REQ-workflow-037）。落地、完成和撤回之后 issue 应当关闭，由服务内置的核对负责。派发、上车和下车不改变 issue 状态，所以写的是它们之前的状态，`by` 也取当时负责改的一方。
 - 任务的 `unit-dispatched` 成立之后，以它为准，不再看 `created` 和 `reopened`。
 - `content` 只要求服务得不出、事后又补不准的内容（REQ-workflow-051）。退回、下车、撤回和重新开始的原因本来就必须写在 `note` 里，不再要求缘由；计划变更每次都报三个数，没有变的照报，这样才看得出是没有变还是忘了报；开工和上车的缘由多半就是前一件事，不要求写，会话知道另有原因时自己写。开工使条目上开着的等待记录结束的，起因写这些等待记录，可以有几条；已经结束的等答复记录，答复正是开工原因的也可以写上；还开着的等答复记录不写。等待的原因只写在等待记录里，缘由不再重复（REQ-workflow-054）。`causes` 不列入要求，因为有的事没有账上的起因。
@@ -391,7 +390,7 @@ architect-a 把单元 12 派发给 engineer-1，退回一次之后落地。初�
 | 合并列车落地 D4 | 服务登记 `landed` | 没有 | 服务通知 engineer-1 | 单元已结束，不再计时 |
 | engineer-1 安排 subagent 清理分支和 worktree，自己关闭 issue | 不登记 | issue 关闭 | 任务的单元都已结束时发消息 | 超过宽限时间没有做的，提出异常 |
 
-D4 与 C4 是不同的提交，因为合并段要从合并列车当前的基点重新构建。D4 的严格树变化与 C4 相同时，规则配置了 `same-change` 就沿用对 C4 的批准，不重新评审，也不产生 `approval-content-changed`；内容不同时提出异常，要求取消旧合并段、删除其分支、登记 `unboarded` 后重新送审评审。沿用批准只减少重复评审，不跳过 merge-train 对新合并段的必需检查，D4 仍须按目标分支要求完成检查（REQ-engineer-050、REQ-workflow-061）。每一行都先登记，再改 issue，最后发消息（REQ-workflow-010、REQ-workflow-011）。会话在一行的中途退出时，恢复之后从账上看到最近一件事是自己登记的，补做这一行剩下的部分（REQ-workflow-006）。
+D4 与 C4 是不同的提交，因为合并段要从合并列车当前的基点重新构建。批准之后，engineer-1 在临时分支或临时 worktree 上基于最新 `next_base` 重放 C4；遇到机械性冲突时在合并段上用推理解决，并在登记 `boarded` 的 `note` 写明冲突和解决理由，直接上车，不重新送审，也不因变基或解决冲突重新运行本地测试（REQ-engineer-022、REQ-engineer-050）。随仓库规则不配置 `same-change`，不因 D4 的树内容与 C4 不同提出 `approval-content-changed`；只有规则文件显式配置了 `same-change` 时，才比较 D4 与最近一次批准的改动身份，不同则提出异常并要求按返工处理（REQ-reconcile-070）。D4 仍须由 merge-train 运行目标分支要求的全部必需检查，不沿用旧检查结果（REQ-workflow-061）。每一行都先登记，再改 issue，最后发消息（REQ-workflow-010、REQ-workflow-011）。会话在一行的中途退出时，恢复之后从账上看到最近一件事是自己登记的，补做这一行剩下的部分（REQ-workflow-006）。
 
 ### 查询通知
 
@@ -500,7 +499,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 规则文件为四种等待记录写明最长时限（REQ-workflow-056） | `rules.yaml` 的 `waits` 段 | 规则文件没有这种等待的时限时，不提出 `wait-overdue` |
 | 规则文件写明三种规模上限（REQ-workflow-058） | `rules.yaml` 的 `limits` 段 | 规则文件没有写的那一种不核对 |
 | 规则文件为三种复查提示写明阈值和持续时长（REQ-workflow-062） | `rules.yaml` 的 `advisories` 段 | 规则文件没有写的那一种不核对；写错整份规则文件无效，依赖规则文件的核对冻结 |
-| 规则配置 `same-change` 时，`boarded` 与锚点批准的改动身份相同则沿用批准，不同则提出异常要求重新评审；沿用批准不跳过新合并段的必需检查（REQ-workflow-060、REQ-workflow-061） | `rules.yaml` 的 `previous` 段；“收到异常”；“合并段重建和沿用批准” | 内容不同时提出 `approval-content-changed`；新段检查仍由 merge-train 执行 |
+| 批准即上车授权，批准后基于最新 `next_base` 构建合并段、解决机械性冲突后直接上车，不重新送审，不因上车变基重新运行本地测试；新合并段仍由 merge-train 运行全部必需检查（REQ-workflow-060、REQ-workflow-061、REQ-engineer-050） | `rules.yaml` 的 `previous` 段；“上车”“批准后上车” | 不重新送审也上车；新段检查由 merge-train 执行；显式配置 `same-change` 时才可能提出 `approval-content-changed` |
 | 收到规模超过上限的异常，再拆单元并登记计划变更，或者说明保留现状的原因（REQ-workflow-059） | “收到异常”；拆分的做法在 `references/architect.md` 的“讨论和拆解” | 异常留在清单和 Dashboard 上，直到回到上限以内或者说明了原因 |
 | 启动 Workflow 或派出 subagent 之后登记 agent 归属，登错的撤销再登记（REQ-workflow-057） | “agent 归属” | 漏登记的看不出，统计里这个会话没有归属的 token 偏多 |
 | 做完一件事就查询，空闲时定时查询，没有新通知时不输出，只由主会话查询（REQ-workflow-020、REQ-workflow-042、REQ-workflow-043、REQ-workflow-044） | “查询通知” | 会话得知得晚或者不再得知，由时限发现 |
@@ -555,7 +554,7 @@ architect 的要求，章节名指 `references/architect.md`：
 | 派发后新增需求或范围默认另开单元，只有属于已有工作项且加完仍在上限内才可加入；每次计划变更按两个上限重新核对（REQ-architect-057） | “计划和派发” | 评审时发现 |
 | 单元间依赖链超过 3 个（跨任务一起算）先定接口并行，或写明不能拆的理由（REQ-architect-058） | “讨论和拆解” | 看不出 |
 | 送审改动超过 2,000 行代码时按工作项分段评审，每千行返回不到 2 项时换未参与 agent 重审，机械改动豁免（REQ-architect-059） | “怎样评审” | 看不出 |
-| 收到 `approval-content-changed` 时核对差异，确属内容变化要求取消旧合并段、登记 `unboarded` 后重新送审并评审，内容相同或已纠正按常规消失或说明，不为相同内容再次批准（REQ-architect-060） | “收到异常” | 异常留在清单和 Dashboard 上 |
+| 规则文件显式配置 `same-change` 并收到 `approval-content-changed` 时核对差异，确属需要改变的实质内容变化要求取消旧合并段、登记 `unboarded` 后按返工重新送审并评审，内容相同或已纠正按常规消失或说明，不为相同内容再次批准；随仓库规则不配置 `same-change`，不因机械冲突重新评审（REQ-architect-060） | “收到异常” | 异常留在清单和 Dashboard 上 |
 | 收到 `unit-start-dependency-gap` 时先看计划：整个单元等待就补或改单元的限制开工依赖并调整计划，部分工作项等待而没有可先开工的就调整工作项依赖或计划或补单元依赖，确有原因保持现状的说明原因（REQ-reconcile-072） | “收到异常” | 异常留在清单和 Dashboard 上，直到调整依赖或说明原因 |
 
 engineer 的要求，章节名指 `references/engineer.md`：
@@ -577,8 +576,8 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 送审之后不改动工作分支（REQ-engineer-016） | “送审” | 送审之后又有新提交的异常 |
 | 逐条说明怎样处理退回的问题；要求停下时确认并答复（REQ-engineer-017、REQ-engineer-018） | “退回和返工” | 评审时发现；单元超过时限 |
 | 批准之后马上上车，只带自己的提交（REQ-engineer-019、REQ-engineer-021） | “上车” | 已批准的时限；合并段里出现不属于本单元的改动 |
-| merge-train 机械重建的合并段改动身份与批准相同时可以直接上车，不重新送审；冲突解决等改变内容时先取消旧合并段、删除其分支并登记 `unboarded`，再重新送审取得批准（REQ-engineer-050） | “上车”“收到异常” | `approval-content-changed` 异常；评审时发现 |
-| 要改内容的冲突重新送审（REQ-engineer-022） | “上车” | 看不出 |
+| 批准后直接基于最新 `next_base` 构建合并段并上车，不重新送审；上车变基或解决机械性冲突改变合并段内容不触发重新评审或本地测试；实质冲突停止上车并先问 architect，必要时按返工重新送审（REQ-engineer-050、REQ-engineer-022） | “上车”“收到异常” | 评审时发现；显式配置 `same-change` 时才可能提出 `approval-content-changed` |
+| 合并段检查失败时区分机械问题和实质缺陷：机械问题先 `train.cancel`、登记 `unboarded` 并删除旧合并段分支，再从最新 `next_base` 重建修正后的合并段并在同一批准下重新上车；实质缺陷下车并返工重新送审（REQ-engineer-029） | “合并段失败”“恢复之后的合并段” | 已上车和已下车的时限 |
 | 没有提交的单元批准之后清理，直接完成（REQ-engineer-023） | “上车” | 已批准的时限；分支还在、issue 没有关的异常 |
 | 恢复或接手之后先看合并列车（REQ-engineer-024） | “恢复之后的合并段” | 已批准的时限；目标分支上有不属于任何单元的提交的异常 |
 | 落地之后清理、关闭 issue、告诉 architect（REQ-engineer-025、REQ-engineer-026） | “落地” | 分支还在、issue 没有关的异常 |
@@ -670,7 +669,7 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | 引入于的登记和三种异常的处理 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md` |
 | 规则文件的规模上限和超限异常的处理 | 已实现 | `skills/devflow-workflow/rules.yaml`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md` |
 | 规则文件的复查提示配置和处理办法 | 已实现 | `skills/devflow-workflow/rules.yaml`、`skills/devflow-workflow/references/architect.md`、`internal/reconcile/rules` |
-| 合并段重建和沿用批准，以及 `approval-content-changed` 的处理 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/rules.yaml` |
+| 批准后上车，以及可选的 `same-change` 核对和 `approval-content-changed` 的处理 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/rules.yaml` |
 | 自报内容的填写、更正和计划的留存 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/rules.yaml`、`skills/devflow-workflow/scripts/plan-history.sh` |
 | 启动脚本和 MCP 配置 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/assets/mcp.json` |
 | 启动脚本打开遥测，安装说明里的遥测出口 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/references/setup.md` |

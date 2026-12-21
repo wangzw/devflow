@@ -57,6 +57,12 @@ tick 读取目标分支的提交和必需检查，观察 check run、commit stat
 
 测试见 `TestLandingRequiredStatusCheckProtected`，其中分别验证必需检查 422 阻止落地，以及 `train.accept` 只修改 SQLite、不绕过分支保护。
 
+## 上车和合并段检查
+
+批准之后，engineer 或它启动的上车 subagent 在临时 worktree 或临时分支上，从 `train.status` 读到的目标分支最新 `next_base` 出发重放本单元提交，不改动已批准的工作分支；机械性冲突在合并段上用推理解决，并在登记 `boarded` 的 `note` 写明冲突和解决理由，直接提交合并段（REQ-engineer-022、REQ-engineer-050）。批准即上车授权，上车时不再送审或取得新批准，不因变基或解决冲突重新运行本地测试。
+
+`train.submit` 收到的每个合并段都进入合并列车队列。merge-train 为每个新合并段运行目标分支要求的全部必需检查，不因合并段基于最新 `next_base` 重建、解决冲突或使用同一批准而跳过检查，也不复用旧合并段或批准前的检查结果（REQ-workflow-061）。检查失败时，因上车变基或冲突解决引入、修正后仍在已批准意图内的机械问题，必须先 `train.cancel` 停掉失败的合并段、登记 `unboarded` 并删除它的分支，再从最新 `next_base` 重建修正后的合并段并在同一批准下重新提交；失败合并段仍是开着的，不能直接修改它或对同一分支重复提交。每次重新提交都重新运行全部必需检查；说明已批准行为有缺陷或需要实质修改的，由 engineer 同样先下车并按返工返回 architect（REQ-engineer-029）。本单元只让流程文档和规则与现有 merge-train 行为一致，不改 `internal/train` 的提交、检查或落地逻辑。
+
 ## 有意偏差
 
 下面两条是宿主有意保留的偏差，不是遗漏。除非宿主重新决定，不应改回参考实现的行为；任务 3 的完整设计文档会保留并展开这两条。
