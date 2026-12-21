@@ -78,6 +78,7 @@ type Harness struct {
 	db            *gorm.DB
 	config        host.Config
 	repos         map[string]*sandbox.Repo
+	writable      map[string]struct{}
 	inflight      map[int]int
 	inFlightN     int
 	nextSessionID int
@@ -131,12 +132,20 @@ func newHarness(tb testing.TB, opts ...Option) *Harness {
 		t:        tb,
 		stderr:   &lockedBuffer{},
 		repos:    make(map[string]*sandbox.Repo),
+		writable: make(map[string]struct{}),
 		inflight: make(map[int]int),
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&h.opts)
 		}
+	}
+	for project := range h.opts.writableProjects {
+		if err := validateWritableProject(project); err != nil {
+			tb.Fatalf("testkit: %v", err)
+			return nil
+		}
+		h.writable[project] = struct{}{}
 	}
 	if h.opts.realClock {
 		h.realClock = true
@@ -526,14 +535,43 @@ func (h *Harness) Restart(opts ...Option) {
 			opt(&o)
 		}
 	}
+	for project := range o.writableProjects {
+		if err := validateWritableProject(project); err != nil {
+			h.t.Fatalf("testkit: %v", err)
+			return
+		}
+	}
 	h.mu.Lock()
 	h.opts = o
 	if o.realClock && !h.realClock {
 		h.realClock = true
 		h.clk = clock.Real()
 	}
+	var newlyWritable []string
+	if h.writable == nil {
+		h.writable = make(map[string]struct{})
+	}
+	for project := range o.writableProjects {
+		if _, ok := h.writable[project]; ok {
+			continue
+		}
+		h.writable[project] = struct{}{}
+		if _, exists := h.repos[project]; exists {
+			newlyWritable = append(newlyWritable, project)
+		}
+	}
 	h.mu.Unlock()
+	for _, project := range newlyWritable {
+		h.linkWritableProject(project)
+	}
 	h.start()
+}
+
+func validateWritableProject(project string) error {
+	if strings.TrimSpace(project) == "" {
+		return errors.New("WithWritableProjects and EnableWrites require a non-empty project")
+	}
+	return nil
 }
 
 // URL returns the base HTTP address of the running service, such as
@@ -594,9 +632,61 @@ func (h *Harness) Repo(project string) *SandboxRepo {
 		return repo
 	}
 	repo := h.env.Repo(project)
-	h.github.SetRepo(project, fakegithub.Repo{Heads: repo.RemoteHeads})
+	_, writable := h.writable[project]
+	if writable {
+		repo.SetWritable(true)
+	}
+	h.github.SetRepo(project, h.fakeRepo(project, repo, writable))
 	h.repos[project] = repo
 	return repo
+}
+
+// EnableWrites enables writes for project in the fake GitHub server and links
+// its sandbox repository as the remote bridge. It may be called before or after
+// Repo(project); repeated calls are idempotent and preserve stored fake GitHub
+// state. It fails the test when project is empty.
+func (h *Harness) EnableWrites(project string) {
+	h.t.Helper()
+	if err := validateWritableProject(project); err != nil {
+		h.t.Fatalf("testkit: %v", err)
+		return
+	}
+	h.mu.Lock()
+	if h.writable == nil {
+		h.writable = make(map[string]struct{})
+	}
+	h.writable[project] = struct{}{}
+	_, exists := h.repos[project]
+	h.mu.Unlock()
+	if !exists {
+		h.Repo(project)
+	}
+	h.linkWritableProject(project)
+}
+
+func (h *Harness) linkWritableProject(project string) {
+	h.mu.Lock()
+	repo := h.repos[project]
+	h.mu.Unlock()
+	if repo == nil {
+		return
+	}
+	repo.SetWritable(true)
+	h.github.SetRepo(project, h.fakeRepo(project, repo, true))
+}
+
+func (h *Harness) fakeRepo(project string, repo *sandbox.Repo, writable bool) fakegithub.Repo {
+	spec := fakegithub.Repo{Heads: repo.RemoteHeads}
+	if details, ok := h.github.RepoDetails(project); ok {
+		spec.ID = details.ID
+		spec.DefaultBranch = details.DefaultBranch
+		spec.Private = details.Private
+	}
+	if writable {
+		spec.WriteEnabled = true
+		spec.Remote = repo
+	}
+	return spec
 }
 
 // Register registers project with the running service through

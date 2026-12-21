@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -52,6 +53,17 @@ type Repo struct {
 	nextWorktree int
 	broken       bool
 	lastHeads    map[string]string
+	writable     atomic.Bool
+}
+
+// SetWritable marks the repository as a writable train project for clone
+// read-only checks. Writable repositories allow remote-tracking updates under
+// refs/remotes/origin/ for the target branch and branches present on the bare
+// remote, along with the reflogs and the objects reachable from those branches.
+// Worktree files, the index, local branches, tags, FETCH_HEAD and other changes
+// still fail.
+func (r *Repo) SetWritable(writable bool) {
+	r.writable.Store(writable)
 }
 
 // Repo returns the repository for project, creating its bare remote and first
@@ -262,6 +274,39 @@ func (r *Repo) Land(segment string) {
 	r.refreshHeads()
 }
 
+// FetchRemote refreshes refs/remotes/origin/<branch> in every clone of this
+// repository from the bare remote without changing the bare remote, local
+// branches or worktrees. ref accepts a branch name or refs/heads/<branch>. It
+// records the resulting state in each clone's snapshot baseline and fails the
+// test when ref is invalid, the remote is broken or git fetch fails. It is safe
+// for concurrent use.
+func (r *Repo) FetchRemote(ref string) {
+	r.env.t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.requireRemote()
+	date := repoDate(r.seq)
+	_, branch, ok := r.remoteRefName(ref, date)
+	if !ok {
+		r.env.t.Fatalf("sandbox.Repo: FetchRemote: invalid ref %q", ref)
+		return
+	}
+	fetched := false
+	for _, clone := range r.cloneRecordsForSelf() {
+		if _, err := os.Stat(clone.root); err != nil {
+			continue
+		}
+		fetched = true
+		r.env.editAt(r, clone.root, func() {
+			r.mustGit(clone.root, date, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+				"origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
+		})
+	}
+	if !fetched {
+		r.env.t.Fatalf("sandbox.Repo: FetchRemote(%s): no clone found", ref)
+	}
+}
+
 // ResetTarget forces the remote main branch to commit. It fails the test while
 // the remote is broken by Break or when commit resolves to different commits
 // in different clones. ResetTarget does not take a clone snapshot and may be
@@ -448,9 +493,161 @@ func (e *Env) assertCloneUnchanged(clone *repoClone) (bool, error) {
 		rec.Errorf("read-only check: clone %s: before unopenable, after openable", clone.root)
 	default:
 		rec = e.cloneDiffTB(clone.root)
-		AssertReadOnly(rec, base, current, repoMainBranch)
+		assertCloneReadOnly(rec, base, current, repoMainBranch, clone)
 	}
 	return !rec.failed, nil
+}
+
+func assertCloneReadOnly(t testing.TB, before, after Snapshot, target string, clone *repoClone) {
+	t.Helper()
+	if clone.owner != nil && clone.owner.writable.Load() {
+		branches, roots := clone.owner.allowedRemoteTrackingBranches()
+		assertWritableReadOnly(t, before, after, target, branches, roots)
+		return
+	}
+	AssertReadOnly(t, before, after, target)
+}
+
+func assertWritableReadOnly(t testing.TB, before, after Snapshot, target string, allowedBranches map[string]struct{}, extraRoots []string) {
+	t.Helper()
+	commonDir := after[snapshotKeyID(snapshotKeyMeta, "common_dir")]
+	if commonDir == "" {
+		commonDir = before[snapshotKeyID(snapshotKeyMeta, "common_dir")]
+	}
+	beforeCopy := copySnapshot(before)
+	afterCopy := copySnapshot(after)
+	addRoot := func(sha string) {
+		sha = strings.TrimSpace(sha)
+		if snapshotIsHexSHA(sha) {
+			extraRoots = append(extraRoots, sha)
+		}
+	}
+	for _, key := range snapshotUnionKeys(before, after) {
+		parts := snapshotKeyParts(key)
+		switch parts[0] {
+		case snapshotKeyRef:
+			if len(parts) != 2 {
+				continue
+			}
+			branch, ok := strings.CutPrefix(parts[1], "refs/remotes/origin/")
+			if !ok || branch == "" || branch == "HEAD" || branch == target {
+				continue
+			}
+			if _, ok := allowedBranches[branch]; !ok {
+				continue
+			}
+			bv, bok := before[key]
+			av, aok := after[key]
+			if bok == aok && bv == av {
+				continue
+			}
+			if !aok || strings.HasPrefix(av, "symref:") {
+				continue
+			}
+			addRoot(av)
+			if bok {
+				afterCopy[key] = bv
+			} else {
+				delete(afterCopy, key)
+			}
+		case snapshotKeyGitFile:
+			if len(parts) != 2 || commonDir == "" {
+				continue
+			}
+			path := filepath.Clean(parts[1])
+			refBranch, isRef := repoRemoteTrackingGitPath(commonDir, path, "refs/remotes/origin")
+			logBranch, isLog := repoRemoteTrackingGitPath(commonDir, path, "logs/refs/remotes/origin")
+			branch := refBranch
+			if !isRef {
+				branch = logBranch
+			}
+			if (!isRef && !isLog) || branch == "HEAD" || branch == target {
+				continue
+			}
+			if _, ok := allowedBranches[branch]; !ok {
+				continue
+			}
+			bv, bok := before[key]
+			av, aok := after[key]
+			if bok == aok && bv == av {
+				continue
+			}
+			if !aok {
+				continue
+			}
+			if content, ok := snapshotRegularContent(av); ok {
+				if isRef {
+					addRoot(content)
+				} else {
+					addReflogRoots(content, addRoot)
+				}
+			}
+			if bok {
+				afterCopy[key] = bv
+			} else {
+				delete(afterCopy, key)
+			}
+		}
+	}
+	if len(extraRoots) > 0 && commonDir != "" {
+		targetReflog := filepath.Clean(filepath.Join(commonDir, "logs", "refs", "remotes", "origin", filepath.FromSlash(target)))
+		key := snapshotKeyID(snapshotKeyGitFile, targetReflog)
+		content := ""
+		if state, ok := afterCopy[key]; ok {
+			if parsed, ok := snapshotRegularContent(state); ok {
+				content = parsed
+			}
+		}
+		var b strings.Builder
+		b.WriteString(content)
+		newline := strings.HasSuffix(content, "\n")
+		for _, sha := range extraRoots {
+			if b.Len() > 0 && !newline {
+				b.WriteByte('\n')
+			}
+			b.WriteString("0000000000000000000000000000000000000000 ")
+			b.WriteString(sha)
+			b.WriteString("\tfake\t\n")
+			newline = true
+		}
+		afterCopy[key] = "file:0644:" + b.String()
+	}
+	AssertReadOnly(t, beforeCopy, afterCopy, target)
+}
+
+func copySnapshot(s Snapshot) Snapshot {
+	copied := make(Snapshot, len(s))
+	for key, value := range s {
+		copied[key] = value
+	}
+	return copied
+}
+
+func repoRemoteTrackingGitPath(commonDir, path, prefixDir string) (string, bool) {
+	base := filepath.Clean(filepath.Join(commonDir, filepath.FromSlash(prefixDir)))
+	rel, err := filepath.Rel(base, filepath.Clean(path))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	branch := filepath.ToSlash(rel)
+	if branch == "" || branch == "HEAD" {
+		return "", false
+	}
+	return branch, true
+}
+
+func addReflogRoots(content string, add func(string)) {
+	for _, line := range strings.Split(content, "\n") {
+		if line == "" {
+			continue
+		}
+		beforeTab, _, _ := strings.Cut(line, "\t")
+		fields := strings.Fields(beforeTab)
+		if len(fields) >= 2 {
+			add(fields[0])
+			add(fields[1])
+		}
+	}
 }
 
 func (e *Env) cloneDiffTB(root string) *repoDiffTB {
@@ -501,7 +698,7 @@ func (e *Env) checkClone(clone *repoClone) {
 	case gone || base == nil:
 		e.t.Errorf("sandbox: clone %s reappeared after being removed", clone.root)
 	case !baseUnopenable && currentOpenable, baseUnopenable && !currentOpenable:
-		AssertReadOnly(&repoCloneTB{TB: e.t, root: clone.root}, base, current, repoMainBranch)
+		assertCloneReadOnly(&repoCloneTB{TB: e.t, root: clone.root}, base, current, repoMainBranch, clone)
 	case baseUnopenable && currentOpenable:
 		e.t.Errorf("sandbox: clone %s was unopenable at baseline and is now a git repository", clone.root)
 	case !baseUnopenable && !currentOpenable:
@@ -1006,6 +1203,37 @@ func (r *Repo) requireRemote() {
 	if r.broken {
 		r.env.t.Fatalf("%v", errRemoteUnavailable)
 	}
+}
+
+func (r *Repo) allowedRemoteTrackingBranches() (map[string]struct{}, []string) {
+	allowed := map[string]struct{}{repoMainBranch: {}}
+	var roots []string
+	for _, dir := range []string{r.barePath, r.hiddenBarePath} {
+		if _, err := os.Stat(dir); err != nil {
+			continue
+		}
+		cmd := exec.Command(r.env.gitBin(), "--git-dir", dir, "for-each-ref", "--format=%(refname)%09%(objectname)", "refs/heads") //nolint:gosec // Reads a test repository.
+		cmd.Env = repoGitEnv(repoDate(1))
+		out, _, err := repoRunCmd(cmd)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(out, "\n") {
+			line = strings.TrimSpace(line)
+			ref, object, ok := strings.Cut(line, "\t")
+			if !ok {
+				continue
+			}
+			if branch, ok := strings.CutPrefix(ref, "refs/heads/"); ok && branch != "" {
+				allowed[branch] = struct{}{}
+				if snapshotIsHexSHA(object) {
+					roots = append(roots, object)
+				}
+			}
+		}
+		break
+	}
+	return allowed, roots
 }
 
 func (r *Repo) refreshHeads() {

@@ -14,15 +14,16 @@ import (
 type Option func(*options)
 
 type options struct {
-	upTo      string
-	rules     string
-	rulesSet  bool
-	config    func(*host.Config)
-	plugins   []speeddb.Plugin
-	realClock bool
-	train     bool
-	modules   func(host.Config, clock.Clock) []core.Module
-	timeout   time.Duration
+	upTo             string
+	rules            string
+	rulesSet         bool
+	config           func(*host.Config)
+	plugins          []speeddb.Plugin
+	realClock        bool
+	train            bool
+	modules          func(host.Config, clock.Clock) []core.Module
+	timeout          time.Duration
+	writableProjects map[string]struct{}
 }
 
 // UpTo limits assembly to the business modules up to and including module; an
@@ -83,6 +84,20 @@ func WithTimeout(limit time.Duration) Option {
 	return func(o *options) { o.timeout = limit }
 }
 
+// WithWritableProjects enables writes for the named projects in the fake GitHub
+// server and links each sandbox repository as its remote bridge. Projects not
+// named stay read-only. Repeated options add projects.
+func WithWritableProjects(projects ...string) Option {
+	return func(o *options) {
+		if o.writableProjects == nil {
+			o.writableProjects = make(map[string]struct{}, len(projects))
+		}
+		for _, project := range projects {
+			o.writableProjects[project] = struct{}{}
+		}
+	}
+}
+
 // WithTrain enables the train module through the production train.enabled
 // configuration gate. The default Harness leaves TrainEnabled false, so
 // DefaultModules omits train exactly as production does; WithTrain sets
@@ -99,5 +114,12 @@ func withModules(f func(host.Config, clock.Clock) []core.Module) Option {
 
 func (o options) clone() options {
 	o.plugins = append([]speeddb.Plugin(nil), o.plugins...)
+	if o.writableProjects != nil {
+		writable := make(map[string]struct{}, len(o.writableProjects))
+		for project := range o.writableProjects {
+			writable[project] = struct{}{}
+		}
+		o.writableProjects = writable
+	}
 	return o
 }
