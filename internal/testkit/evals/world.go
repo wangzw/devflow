@@ -223,6 +223,9 @@ func newWorld(t *testing.T, sc Scenario, cfg RunConfig) *World {
 		testkit.WithTrain(),
 		testkit.WithTrainConfig(func(c *train.Config) {
 			c.PollInterval = evalTrainPollInterval
+			if sc.TrainFailureTimeout > 0 {
+				c.FailureTimeout = sc.TrainFailureTimeout
+			}
 		}),
 		testkit.WithConfig(func(c *host.Config) {
 			c.External.PollInterval = evalPollInterval
