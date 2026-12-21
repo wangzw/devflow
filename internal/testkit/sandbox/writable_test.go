@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -254,6 +255,23 @@ func TestRepoWriteCleanupRejectsOutOfScopeChanges(t *testing.T) {
 				repoMustRawGit(t, r.Path(), "update-ref", "refs/remotes/origin/rogue", head)
 			},
 		},
+		{
+			name: "tag",
+			want: "refs/tags/v1",
+			change: func(t *testing.T, r *Repo, head string) {
+				repoMustRawGit(t, r.Path(), "tag", "v1", head)
+			},
+		},
+		{
+			name: "index",
+			want: "stage 0 README.md",
+			change: func(t *testing.T, r *Repo, _ string) {
+				path := filepath.Join(r.Path(), "README.md")
+				repoWriteFile(t, path, "staged\n")
+				repoMustRawGit(t, r.Path(), "add", "README.md")
+				repoWriteFile(t, path, "initial\n")
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -274,4 +292,151 @@ func TestRepoWriteCleanupRejectsOutOfScopeChanges(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRepoWriteCleanupAllowsDeletedRemoteBranchTracking checks that a
+// remote-tracking ref fetched for a branch that was later deleted from the bare
+// remote is still accepted during writable cleanup.
+func TestRepoWriteCleanupAllowsDeletedRemoteBranchTracking(t *testing.T) {
+	obs, env := repoSetupObserved(t)
+	r := env.Repo("writable/deleted-branch")
+	r.SetWritable(true)
+	clone := r.Path()
+	var segment string
+	repoRun(func() {
+		if _, err := r.Git(clone, "checkout", "-q", "-b", "segment"); err != nil {
+			t.Fatalf("checkout segment: %v", err)
+		}
+		segment = r.Commit(clone, map[string]string{"segment.txt": "segment\n"})
+		r.Push(clone, "segment")
+	})
+	repoMustRawGit(t, clone, "fetch", "-q", "--no-tags", "--no-write-fetch-head",
+		"origin", "+refs/heads/*:refs/remotes/origin/*")
+	if got := repoMustRawGit(t, clone, "rev-parse", "refs/remotes/origin/segment"); got != segment {
+		t.Fatalf("origin/segment after fetch = %s, want %s", got, segment)
+	}
+	if err := r.DeleteRemoteRef("segment"); err != nil {
+		t.Fatalf("DeleteRemoteRef(segment): %v", err)
+	}
+	if got := repoMustRawGit(t, clone, "rev-parse", "refs/remotes/origin/segment"); got != segment {
+		t.Fatalf("origin/segment after remote delete = %s, want %s", got, segment)
+	}
+	if _, ok := r.RemoteHead("segment"); ok {
+		t.Fatalf("remote segment still exists after delete")
+	}
+	repoRun(func() { obs.runCleanups() })
+	if obs.didFail() {
+		t.Fatalf("writable cleanup rejected a tracking ref for a deleted remote branch: %v", obs.failureMessages())
+	}
+}
+
+// TestRepoWriteCleanupStrictRemoteTrackingHead checks that writable cleanup
+// only accepts remote-tracking commits that were heads on the bare remote.
+func TestRepoWriteCleanupStrictRemoteTrackingHead(t *testing.T) {
+	t.Run("non-bare commit rejected", func(t *testing.T) {
+		obs, env := repoSetupObserved(t)
+		r := env.Repo("writable/strict-head")
+		r.SetWritable(true)
+		clone := r.Path()
+		var segment string
+		repoRun(func() {
+			if _, err := r.Git(clone, "checkout", "-q", "-b", "segment"); err != nil {
+				t.Fatalf("checkout segment: %v", err)
+			}
+			segment = r.Commit(clone, map[string]string{"segment.txt": "segment\n"})
+			r.Push(clone, "segment")
+		})
+		tree := repoMustRawGit(t, clone, "rev-parse", "HEAD^{tree}")
+		local := repoMustRawGit(t, clone, "commit-tree", tree, "-p", segment, "-m", "local only")
+		repoMustRawGit(t, clone, "update-ref", "refs/remotes/origin/segment", local)
+		repoRun(func() { obs.runCleanups() })
+		if !obs.didFail() {
+			t.Fatalf("writable cleanup accepted a tracking ref at a commit that was not a bare branch head")
+		}
+		if joined := strings.Join(obs.failureMessages(), "\n"); !strings.Contains(joined, "refs/remotes/origin/segment") {
+			t.Errorf("cleanup report %q does not mention refs/remotes/origin/segment", joined)
+		}
+	})
+
+	t.Run("reflog non-bare commit rejected", func(t *testing.T) {
+		obs, env := repoSetupObserved(t)
+		r := env.Repo("writable/strict-reflog")
+		r.SetWritable(true)
+		clone := r.Path()
+		var segment string
+		repoRun(func() {
+			if _, err := r.Git(clone, "checkout", "-q", "-b", "segment"); err != nil {
+				t.Fatalf("checkout segment: %v", err)
+			}
+			segment = r.Commit(clone, map[string]string{"segment.txt": "segment\n"})
+			r.Push(clone, "segment")
+		})
+		repoMustRawGit(t, clone, "fetch", "-q", "--no-tags", "--no-write-fetch-head",
+			"origin", "+refs/heads/segment:refs/remotes/origin/segment")
+		tree := repoMustRawGit(t, clone, "rev-parse", "HEAD^{tree}")
+		local := repoMustRawGit(t, clone, "commit-tree", tree, "-p", segment, "-m", "local only")
+		reflog := filepath.Join(clone, ".git", "logs", "refs", "remotes", "origin", "segment")
+		file, err := os.OpenFile(reflog, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatalf("open reflog %s: %v", reflog, err)
+		}
+		if _, err := fmt.Fprintf(file, "%s %s Devflow Sandbox <sandbox@devflow.invalid> 0 +0000\tfetch origin\n", segment, local); err != nil {
+			_ = file.Close()
+			t.Fatalf("append reflog: %v", err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatalf("close reflog: %v", err)
+		}
+		repoRun(func() { obs.runCleanups() })
+		if !obs.didFail() {
+			t.Fatalf("writable cleanup accepted a reflog entry for a commit that was not a bare branch head")
+		}
+		if joined := strings.Join(obs.failureMessages(), "\n"); !strings.Contains(joined, "logs/refs/remotes/origin/segment") {
+			t.Errorf("cleanup report %q does not mention the segment reflog", joined)
+		}
+	})
+
+	t.Run("second clone commit fetch accepted", func(t *testing.T) {
+		obs, env := repoSetupObserved(t)
+		r := env.Repo("writable/second-clone-fetch")
+		r.SetWritable(true)
+		first := r.Path()
+		second := r.Clone("second")
+		var segment string
+		repoRun(func() {
+			if _, err := r.Git(first, "checkout", "-q", "-b", "segment"); err != nil {
+				t.Fatalf("checkout segment: %v", err)
+			}
+			segment = r.Commit(first, map[string]string{"segment.txt": "segment\n"})
+			r.Push(first, "segment")
+		})
+		repoMustRawGit(t, second, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "origin", segment)
+		if out, _, err := repoRawGit(t, second, "cat-file", "-t", segment); err != nil || strings.TrimSpace(out) != "commit" {
+			t.Fatalf("second clone fetch segment commit: type=%q err=%v", out, err)
+		}
+		repoRun(func() { obs.runCleanups() })
+		if obs.didFail() {
+			t.Fatalf("writable cleanup rejected reachable fetch in second clone: %v", obs.failureMessages())
+		}
+	})
+
+	t.Run("second clone unreachable commit rejected", func(t *testing.T) {
+		obs, env := repoSetupObserved(t)
+		r := env.Repo("writable/second-clone-unreachable")
+		r.SetWritable(true)
+		first := r.Path()
+		second := r.Clone("second")
+		var local string
+		repoRun(func() {
+			local = r.Commit(first, map[string]string{"local.txt": "local\n"})
+		})
+		repoMustRawGit(t, second, "fetch", "-q", "--no-tags", "--no-write-fetch-head", first, local)
+		repoRun(func() { obs.runCleanups() })
+		if !obs.didFail() {
+			t.Fatalf("writable cleanup accepted an unreachable commit fetched into the second clone")
+		}
+		if joined := strings.Join(obs.failureMessages(), "\n"); !strings.Contains(joined, local) {
+			t.Errorf("cleanup report %q does not mention unreachable commit %s", joined, local)
+		}
+	})
 }

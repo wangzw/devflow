@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -58,9 +57,11 @@ func (e *RefUpdateError) IsRefNotFound() bool {
 }
 
 // UpdateRemoteRef fast-forwards the branch ref in the bare remote to sha. ref
-// accepts a branch name or refs/heads/<branch>. A missing branch or commit
-// returns a *RefUpdateError with IsRefNotFound, a non-fast-forward update one
-// with IsNotFastForward, and other failures one with neither classification.
+// accepts a valid branch name or refs/heads/<branch>; sha must be a full
+// hexadecimal commit ID, not a revision expression or branch name. A missing
+// branch or commit returns a *RefUpdateError with IsRefNotFound, a
+// non-fast-forward update one with IsNotFastForward, and other failures one
+// with neither classification.
 // It is safe for concurrent use; clones and their snapshots are not touched.
 // While the remote is broken it returns an error without changing state.
 func (r *Repo) UpdateRemoteRef(ref, sha string) error {
@@ -75,19 +76,24 @@ func (r *Repo) UpdateRemoteRef(ref, sha string) error {
 	if r.broken {
 		return &RefUpdateError{ref: full, sha: sha, kind: refUpdateFailed, detail: errRemoteUnavailable.Error()}
 	}
-	current, ok, err := r.resolveRemoteCommit(full, date)
+	current, ok, err := r.lookupExactBranchRef(full, date)
 	if err != nil {
 		return &RefUpdateError{ref: full, sha: sha, kind: refUpdateFailed, detail: err.Error()}
 	}
 	if !ok {
 		return &RefUpdateError{ref: full, sha: sha, kind: refUpdateNotFound, detail: "branch does not exist"}
 	}
+	r.recordRemoteBranchHead(branch, current)
 	if sha != "" && !validRemoteCommitArg(sha) {
 		return &RefUpdateError{ref: full, current: current, sha: sha, kind: refUpdateFailed, detail: "invalid commit"}
 	}
-	target, found, err := r.resolveRemoteCommit(sha, date)
-	if err != nil {
-		return &RefUpdateError{ref: full, current: current, sha: sha, kind: refUpdateFailed, detail: err.Error()}
+	var target string
+	found := false
+	if sha != "" {
+		target, found, err = r.lookupExactCommitID(sha, date)
+		if err != nil {
+			return &RefUpdateError{ref: full, current: current, sha: sha, kind: refUpdateFailed, detail: err.Error()}
+		}
 	}
 	if !found {
 		target, found, err = r.fetchRemoteCommitFromProject(sha, date)
@@ -140,13 +146,14 @@ func (r *Repo) DeleteRemoteRef(ref string) error {
 	if r.broken {
 		return &RefUpdateError{ref: full, kind: refUpdateFailed, detail: errRemoteUnavailable.Error()}
 	}
-	current, found, err := r.resolveRemoteCommit(full, date)
+	current, found, err := r.lookupExactBranchRef(full, date)
 	if err != nil {
 		return &RefUpdateError{ref: full, kind: refUpdateFailed, detail: err.Error()}
 	}
 	if !found {
 		return &RefUpdateError{ref: full, kind: refUpdateNotFound, detail: "branch does not exist"}
 	}
+	r.recordRemoteBranchHead(branch, current)
 	args := []string{"update-ref", "-d", full, current}
 	if _, stderr, err := r.execGitBare(date, args...); err != nil {
 		return &RefUpdateError{
@@ -188,39 +195,6 @@ func remoteRefErrorDetail(ref string) string {
 	return "invalid ref"
 }
 
-func validRemoteCommitArg(sha string) bool {
-	if strings.HasPrefix(sha, "-") {
-		return false
-	}
-	for _, ch := range sha {
-		if ch <= ' ' || ch == 0x7f {
-			return false
-		}
-	}
-	return true
-}
-
-func (r *Repo) resolveRemoteCommit(rev, date string) (string, bool, error) {
-	rev = strings.TrimSpace(rev)
-	if rev == "" {
-		return "", false, nil
-	}
-	arg := rev + "^{commit}"
-	out, stderr, err := r.execGitBare(date, "rev-parse", "--verify", "--quiet", "--end-of-options", arg)
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			return "", false, nil
-		}
-		return "", false, repoGitErr([]string{"rev-parse", arg}, r.barePath, err, stderr)
-	}
-	sha := strings.TrimSpace(out)
-	if sha == "" {
-		return "", false, nil
-	}
-	return sha, true, nil
-}
-
 func (r *Repo) fetchRemoteCommitFromProject(sha, date string) (string, bool, error) {
 	sha = strings.TrimSpace(sha)
 	if sha == "" {
@@ -240,7 +214,7 @@ func (r *Repo) fetchRemoteCommitFromProject(sha, date string) (string, bool, err
 			continue
 		}
 		commit := strings.TrimSpace(out)
-		if commit == "" {
+		if commit == "" || !strings.EqualFold(commit, sha) {
 			continue
 		}
 		for _, other := range candidates {
@@ -296,6 +270,7 @@ func (r *Repo) recordRemoteHead(branch, sha, date string) {
 		r.lastHeads = make(map[string]string)
 	}
 	r.lastHeads[branch] = sha
+	r.recordRemoteBranchHead(branch, sha)
 	r.refreshRemoteHeadsCache(date)
 }
 
@@ -314,4 +289,5 @@ func (r *Repo) refreshRemoteHeadsCache(date string) {
 		return
 	}
 	r.lastHeads = heads
+	r.recordRemoteBranchHeads(heads)
 }

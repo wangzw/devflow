@@ -49,6 +49,19 @@ func TestRemoteHead(t *testing.T) {
 		t.Errorf("RemoteHead(main) after external update = %q, %v, want %s, true", sha, ok, feature)
 	}
 
+	tree := repoMustRawGit(t, env.root, "--git-dir", r.barePath, "rev-parse", "main^{tree}")
+	for _, ref := range []string{
+		"main~1", "main^", "main^{tree}", "refs/heads/main~1", "refs/heads/main^{tree}",
+		"feature~1", "HEAD", "refs/tags/main", "bad..name", "-main", "main@{0}",
+	} {
+		if sha, ok := r.RemoteHead(ref); ok || sha != "" {
+			t.Errorf("RemoteHead(%q) = %q, %v, want \"\", false", ref, sha, ok)
+		}
+	}
+	if _, ok := r.RemoteHead("main^{tree}"); ok {
+		t.Errorf("RemoteHead(main^{tree}) resolved tree %s", tree)
+	}
+
 	r.Break()
 	if sha, ok := r.RemoteHead("main"); !ok || sha != feature {
 		t.Errorf("RemoteHead(main) while broken = %q, %v, want %s, true", sha, ok, feature)
@@ -58,6 +71,11 @@ func TestRemoteHead(t *testing.T) {
 	}
 	if sha, ok := r.RemoteHead("missing"); ok || sha != "" {
 		t.Errorf("RemoteHead(missing) while broken = %q, %v, want \"\", false", sha, ok)
+	}
+	for _, ref := range []string{"main~1", "main^{tree}", "refs/heads/main~1"} {
+		if sha, ok := r.RemoteHead(ref); ok || sha != "" {
+			t.Errorf("RemoteHead(%q) while broken = %q, %v, want \"\", false", ref, sha, ok)
+		}
 	}
 	r.Break()
 	if sha, ok := r.RemoteHead("main"); !ok || sha != feature {
@@ -98,7 +116,7 @@ func TestRemoteHeadCommitExists(t *testing.T) {
 	if !r.RemoteCommitExists(initial) {
 		t.Errorf("RemoteCommitExists(initial) = false, want true")
 	}
-	for _, sha := range []string{"", strings.Repeat("0", 40)} {
+	for _, sha := range []string{"", strings.Repeat("0", 40), "main", "refs/heads/main", "main~1", "main^{tree}", "HEAD"} {
 		if r.RemoteCommitExists(sha) {
 			t.Errorf("RemoteCommitExists(%q) = true, want false", sha)
 		}
@@ -229,6 +247,12 @@ func TestCompareRemoteCommits(t *testing.T) {
 		{"missing head", mainA, strings.Repeat("1", 40), "", false},
 		{"empty base", "", mainA, "", false},
 		{"empty head", mainA, "", "", false},
+		{"revision base", "main~1", "main", "", false},
+		{"revision head", "main", "feature~1", "", false},
+		{"tree expression base", "main^{tree}", "main", "", false},
+		{"tree expression head", "main", "feature^{tree}", "", false},
+		{"full revision ref", "refs/heads/main~1", "main", "", false},
+		{"invalid ref", "bad..name", "main", "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

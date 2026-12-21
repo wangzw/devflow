@@ -142,10 +142,17 @@ func TestUpdateRemoteRef(t *testing.T) {
 			t.Errorf("UpdateRemoteRef(%q) flags = (notFF=%v, notFound=%v), want both false", ref, got.IsNotFastForward(), got.IsRefNotFound())
 		}
 	}
-	for _, sha := range []string{"-main", "--help", "bad sha", "main\n--help"} {
+	for _, sha := range []string{
+		"-main", "--help", "bad sha", "main\n--help",
+		"main~1", "main^", "main^{tree}", "refs/heads/main~1",
+		"feature", "HEAD", "refs/heads/main", feature[:12],
+	} {
 		got := requireRefUpdateError(t, r.UpdateRemoteRef("main", sha))
 		if got.IsNotFastForward() || got.IsRefNotFound() {
 			t.Errorf("UpdateRemoteRef(main, %q) flags = (notFF=%v, notFound=%v), want both false", sha, got.IsNotFastForward(), got.IsRefNotFound())
+		}
+		if !strings.Contains(got.Error(), "invalid commit") {
+			t.Errorf("UpdateRemoteRef(main, %q) error = %q, want invalid commit", sha, got.Error())
 		}
 	}
 	if sha, ok := r.RemoteHead("main"); !ok || sha != feature {
@@ -162,6 +169,13 @@ func TestUpdateRemoteRef(t *testing.T) {
 		t.Errorf("RemoteCommitExists(local-only) = true, want false before update")
 	}
 	beforeLocal := remoteSnapshot(t, env, clone)
+	branchName := requireRefUpdateError(t, r.UpdateRemoteRef("main", "local-only"))
+	if branchName.IsNotFastForward() || branchName.IsRefNotFound() {
+		t.Errorf("UpdateRemoteRef(main, local-only) flags = (notFF=%v, notFound=%v), want both false", branchName.IsNotFastForward(), branchName.IsRefNotFound())
+	}
+	if sha, ok := r.RemoteHead("main"); !ok || sha != feature {
+		t.Errorf("RemoteHead(main) after branch-name sha = %q, %v, want %s, true", sha, ok, feature)
+	}
 	if err := r.UpdateRemoteRef("main", localOnly); err != nil {
 		t.Fatalf("UpdateRemoteRef from project-local commit failed: %v", err)
 	}

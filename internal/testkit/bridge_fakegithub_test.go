@@ -160,10 +160,19 @@ func TestBridgeFakeGitHubRefsAndCompare(t *testing.T) {
 			t.Errorf("compare %s status=%d got=%+v body=%s", tc.query, compareStatus, got, compareBody)
 		}
 	}
-	for _, query := range []string{"main...missing", "missing...main", "main..." + strings.Repeat("0", 40)} {
+	for _, query := range []string{
+		"main...missing", "missing...main", "main..." + strings.Repeat("0", 40),
+		"main~1...main", "main...feature~1", "main%5E%7Btree%7D...main",
+	} {
 		compareStatus, compareBody := writableRequest(t, http.MethodGet, baseURL+"/compare/"+query, "")
 		if compareStatus != http.StatusNotFound {
 			t.Errorf("compare %s status=%d body=%s, want 404", query, compareStatus, compareBody)
+		}
+	}
+	for _, ref := range []string{"main~1", "main%5E%7Btree%7D", "feature~1", "refs%2Fheads%2Fmain~1"} {
+		refStatus, refBody := writableRequest(t, http.MethodGet, baseURL+"/git/ref/heads/"+ref, "")
+		if refStatus != http.StatusNotFound {
+			t.Errorf("GET revision ref %s status=%d body=%s, want 404", ref, refStatus, refBody)
 		}
 	}
 
@@ -213,6 +222,16 @@ func TestBridgeFakeGitHubScriptedStateAndChecks(t *testing.T) {
 	feature := repo.Commit(clone, map[string]string{"feature.txt": "feature\n"})
 	repo.Push(clone, "feature")
 
+	for _, payload := range []string{
+		`{"title":"revision head","head":"main~1","base":"main"}`,
+		`{"title":"tree head","head":"feature^{tree}","base":"main"}`,
+		`{"title":"revision base","head":"feature","base":"main~1"}`,
+	} {
+		badStatus, badBody := writableRequest(t, http.MethodPost, baseURL+"/pulls", payload)
+		if badStatus != http.StatusUnprocessableEntity || !strings.Contains(string(badBody), "does not exist") {
+			t.Errorf("POST pull with revision payload %s status=%d body=%s, want 422", payload, badStatus, badBody)
+		}
+	}
 	status, body := writableRequest(t, http.MethodPost, baseURL+"/pulls", `{"title":"feature pull","body":"desc","head":"feature","base":"main"}`)
 	if status != http.StatusCreated {
 		t.Fatalf("POST pull status=%d body=%s", status, body)

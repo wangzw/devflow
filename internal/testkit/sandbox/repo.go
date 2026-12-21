@@ -54,14 +54,18 @@ type Repo struct {
 	broken       bool
 	lastHeads    map[string]string
 	writable     atomic.Bool
+
+	historyMu         sync.Mutex
+	remoteHeadHistory map[string]map[string]struct{}
 }
 
 // SetWritable marks the repository as a writable train project for clone
 // read-only checks. Writable repositories allow remote-tracking updates under
-// refs/remotes/origin/ for the target branch and branches present on the bare
-// remote, along with the reflogs and the objects reachable from those branches.
-// Worktree files, the index, local branches, tags, FETCH_HEAD and other changes
-// still fail.
+// refs/remotes/origin/ for the target branch and branches observed on the bare
+// remote, only at commits those branches pointed to on the bare remote, along
+// with the reflogs and the objects reachable from those commits. Worktree
+// files, the index, local branches, tags, FETCH_HEAD and other changes still
+// fail.
 func (r *Repo) SetWritable(writable bool) {
 	r.writable.Store(writable)
 }
@@ -123,6 +127,7 @@ func (e *Env) newRepo(project string) *Repo {
 	r.firstClone = clonePath
 	r.seq = 1
 	r.lastHeads = map[string]string{repoMainBranch: initial}
+	r.recordRemoteBranchHead(repoMainBranch, initial)
 	e.repoStore.clones = append(e.repoStore.clones, r.makeCloneRecord(clonePath))
 	return r
 }
@@ -370,6 +375,7 @@ func (r *Repo) RemoteHeads() map[string]string {
 		return map[string]string{}
 	}
 	r.lastHeads = heads
+	r.recordRemoteBranchHeads(heads)
 	return repoCopyHeads(heads)
 }
 
@@ -501,14 +507,141 @@ func (e *Env) assertCloneUnchanged(clone *repoClone) (bool, error) {
 func assertCloneReadOnly(t testing.TB, before, after Snapshot, target string, clone *repoClone) {
 	t.Helper()
 	if clone.owner != nil && clone.owner.writable.Load() {
-		branches, roots := clone.owner.allowedRemoteTrackingBranches()
-		assertWritableReadOnly(t, before, after, target, branches, roots)
+		allowed := clone.owner.remoteTrackingAllowance()
+		allowed.addSnapshot(before)
+		assertWritableReadOnly(t, before, after, target, allowed)
 		return
 	}
 	AssertReadOnly(t, before, after, target)
 }
 
-func assertWritableReadOnly(t testing.TB, before, after Snapshot, target string, allowedBranches map[string]struct{}, extraRoots []string) {
+type remoteTrackingAllowance struct {
+	branches map[string]map[string]struct{}
+}
+
+func newRemoteTrackingAllowance() *remoteTrackingAllowance {
+	return &remoteTrackingAllowance{branches: make(map[string]map[string]struct{})}
+}
+
+func (a *remoteTrackingAllowance) addBranch(branch string) {
+	if branch == "" || branch == "HEAD" {
+		return
+	}
+	if a.branches[branch] == nil {
+		a.branches[branch] = make(map[string]struct{})
+	}
+}
+
+func (a *remoteTrackingAllowance) addHead(branch, sha string) {
+	if !snapshotIsHexSHA(sha) || strings.Trim(sha, "0") == "" {
+		return
+	}
+	a.addBranch(branch)
+	a.branches[branch][sha] = struct{}{}
+}
+
+func (a *remoteTrackingAllowance) allowsBranch(branch string) bool {
+	_, ok := a.branches[branch]
+	return ok
+}
+
+func (a *remoteTrackingAllowance) allowsHead(branch, sha string) bool {
+	if a.branches[branch] == nil {
+		return false
+	}
+	_, ok := a.branches[branch][sha]
+	return ok
+}
+
+func (a *remoteTrackingAllowance) roots() []string {
+	seen := make(map[string]struct{})
+	for _, heads := range a.branches {
+		for sha := range heads {
+			seen[sha] = struct{}{}
+		}
+	}
+	roots := make([]string, 0, len(seen))
+	for sha := range seen {
+		roots = append(roots, sha)
+	}
+	sort.Strings(roots)
+	return roots
+}
+
+func (a *remoteTrackingAllowance) addSnapshot(snapshot Snapshot) {
+	commonDir := snapshot[snapshotKeyID(snapshotKeyMeta, "common_dir")]
+	for key, value := range snapshot {
+		parts := snapshotKeyParts(key)
+		if len(parts) != 2 {
+			continue
+		}
+		switch parts[0] {
+		case snapshotKeyRef:
+			branch, ok := strings.CutPrefix(parts[1], "refs/remotes/origin/")
+			if !ok || branch == "" || branch == "HEAD" {
+				continue
+			}
+			a.addBranch(branch)
+			a.addHead(branch, value)
+		case snapshotKeyGitFile:
+			if commonDir == "" {
+				continue
+			}
+			path := filepath.Clean(parts[1])
+			if branch, isLog := repoRemoteTrackingGitPath(commonDir, path, "logs/refs/remotes/origin"); isLog && branch != "HEAD" {
+				if content, ok := snapshotRegularContent(value); ok {
+					a.addReflogContent(branch, content)
+				}
+			} else if branch, isRef := repoRemoteTrackingGitPath(commonDir, path, "refs/remotes/origin"); isRef && branch != "HEAD" {
+				if content, ok := snapshotRegularContent(value); ok {
+					a.addHead(branch, strings.TrimSpace(content))
+				}
+			}
+		}
+	}
+}
+
+func (a *remoteTrackingAllowance) addReflogContent(branch, content string) {
+	for _, line := range strings.Split(content, "\n") {
+		if line == "" {
+			continue
+		}
+		beforeTab, _, _ := strings.Cut(line, "\t")
+		fields := strings.Fields(beforeTab)
+		if len(fields) < 2 {
+			continue
+		}
+		a.addHead(branch, fields[0])
+		a.addHead(branch, fields[1])
+	}
+}
+
+func reflogAllowedForBranch(beforeContent, content string, allowed *remoteTrackingAllowance, branch string) bool {
+	if beforeContent != "" && !strings.HasPrefix(content, beforeContent) {
+		return false
+	}
+	for _, line := range strings.Split(content, "\n") {
+		if line == "" {
+			continue
+		}
+		beforeTab, _, _ := strings.Cut(line, "\t")
+		fields := strings.Fields(beforeTab)
+		if len(fields) < 2 {
+			return false
+		}
+		for _, sha := range fields[:2] {
+			if snapshotIsHexSHA(sha) && strings.Trim(sha, "0") == "" {
+				continue
+			}
+			if !allowed.allowsHead(branch, sha) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func assertWritableReadOnly(t testing.TB, before, after Snapshot, target string, allowed *remoteTrackingAllowance) {
 	t.Helper()
 	commonDir := after[snapshotKeyID(snapshotKeyMeta, "common_dir")]
 	if commonDir == "" {
@@ -516,9 +649,10 @@ func assertWritableReadOnly(t testing.TB, before, after Snapshot, target string,
 	}
 	beforeCopy := copySnapshot(before)
 	afterCopy := copySnapshot(after)
+	extraRoots := allowed.roots()
 	addRoot := func(sha string) {
 		sha = strings.TrimSpace(sha)
-		if snapshotIsHexSHA(sha) {
+		if snapshotIsHexSHA(sha) && strings.Trim(sha, "0") != "" {
 			extraRoots = append(extraRoots, sha)
 		}
 	}
@@ -533,7 +667,7 @@ func assertWritableReadOnly(t testing.TB, before, after Snapshot, target string,
 			if !ok || branch == "" || branch == "HEAD" || branch == target {
 				continue
 			}
-			if _, ok := allowedBranches[branch]; !ok {
+			if !allowed.allowsBranch(branch) {
 				continue
 			}
 			bv, bok := before[key]
@@ -541,7 +675,7 @@ func assertWritableReadOnly(t testing.TB, before, after Snapshot, target string,
 			if bok == aok && bv == av {
 				continue
 			}
-			if !aok || strings.HasPrefix(av, "symref:") {
+			if !aok || strings.HasPrefix(av, "symref:") || !allowed.allowsHead(branch, av) {
 				continue
 			}
 			addRoot(av)
@@ -564,7 +698,7 @@ func assertWritableReadOnly(t testing.TB, before, after Snapshot, target string,
 			if (!isRef && !isLog) || branch == "HEAD" || branch == target {
 				continue
 			}
-			if _, ok := allowedBranches[branch]; !ok {
+			if !allowed.allowsBranch(branch) {
 				continue
 			}
 			bv, bok := before[key]
@@ -575,12 +709,27 @@ func assertWritableReadOnly(t testing.TB, before, after Snapshot, target string,
 			if !aok {
 				continue
 			}
-			if content, ok := snapshotRegularContent(av); ok {
-				if isRef {
-					addRoot(content)
-				} else {
-					addReflogRoots(content, addRoot)
+			content, ok := snapshotRegularContent(av)
+			if !ok {
+				continue
+			}
+			if isRef {
+				sha := strings.TrimSpace(content)
+				if !allowed.allowsHead(branch, sha) {
+					continue
 				}
+				addRoot(sha)
+			} else {
+				beforeContent := ""
+				if bok {
+					if beforeState, ok := snapshotRegularContent(bv); ok {
+						beforeContent = beforeState
+					}
+				}
+				if !reflogAllowedForBranch(beforeContent, content, allowed, branch) {
+					continue
+				}
+				addReflogRoots(content, addRoot)
 			}
 			if bok {
 				afterCopy[key] = bv
@@ -1205,9 +1354,40 @@ func (r *Repo) requireRemote() {
 	}
 }
 
-func (r *Repo) allowedRemoteTrackingBranches() (map[string]struct{}, []string) {
-	allowed := map[string]struct{}{repoMainBranch: {}}
-	var roots []string
+func (r *Repo) recordRemoteBranchHead(branch, sha string) {
+	if branch == "" || branch == "HEAD" || !snapshotIsHexSHA(sha) || strings.Trim(sha, "0") == "" {
+		return
+	}
+	r.historyMu.Lock()
+	defer r.historyMu.Unlock()
+	if r.remoteHeadHistory == nil {
+		r.remoteHeadHistory = make(map[string]map[string]struct{})
+	}
+	heads := r.remoteHeadHistory[branch]
+	if heads == nil {
+		heads = make(map[string]struct{})
+		r.remoteHeadHistory[branch] = heads
+	}
+	heads[sha] = struct{}{}
+}
+
+func (r *Repo) recordRemoteBranchHeads(heads map[string]string) {
+	for branch, sha := range heads {
+		r.recordRemoteBranchHead(branch, sha)
+	}
+}
+
+func (r *Repo) remoteTrackingAllowance() *remoteTrackingAllowance {
+	allowed := newRemoteTrackingAllowance()
+	allowed.addBranch(repoMainBranch)
+	r.historyMu.Lock()
+	for branch, heads := range r.remoteHeadHistory {
+		allowed.addBranch(branch)
+		for sha := range heads {
+			allowed.addHead(branch, sha)
+		}
+	}
+	r.historyMu.Unlock()
 	for _, dir := range []string{r.barePath, r.hiddenBarePath} {
 		if _, err := os.Stat(dir); err != nil {
 			continue
@@ -1225,15 +1405,12 @@ func (r *Repo) allowedRemoteTrackingBranches() (map[string]struct{}, []string) {
 				continue
 			}
 			if branch, ok := strings.CutPrefix(ref, "refs/heads/"); ok && branch != "" {
-				allowed[branch] = struct{}{}
-				if snapshotIsHexSHA(object) {
-					roots = append(roots, object)
-				}
+				allowed.addHead(branch, object)
+				r.recordRemoteBranchHead(branch, object)
 			}
 		}
-		break
 	}
-	return allowed, roots
+	return allowed
 }
 
 func (r *Repo) refreshHeads() {
@@ -1247,6 +1424,7 @@ func (r *Repo) refreshHeads() {
 		r.env.t.Fatalf("sandbox.Repo: read remote heads: %v", err)
 	}
 	r.lastHeads = heads
+	r.recordRemoteBranchHeads(heads)
 }
 
 func (e *Env) gitBin() string {
