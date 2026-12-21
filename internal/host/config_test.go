@@ -613,6 +613,13 @@ func TestConfigInvalidCases(t *testing.T) {
 			wants: []string{"external.github-api", "https://example.com:0/api", "1 to 65535"},
 		},
 		{
+			name: "github api loopback port zero",
+			content: func(_ *testing.T, _, rules string) string {
+				return fmt.Sprintf("reconcile:\n  rules: %s\nexternal:\n  github-api: https://127.0.0.1:0/api\n", configTestQuote(rules))
+			},
+			wants: []string{"external.github-api", "https://127.0.0.1:0/api", "1 to 65535"},
+		},
+		{
 			name: "github api port too large",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nexternal:\n  github-api: https://example.com:99999/api\n", configTestQuote(rules))
@@ -1427,6 +1434,7 @@ func TestConfigGitHubAPIAccepted(t *testing.T) {
 		"http://[::1]:9000",
 		"https://localhost:9000",
 		"https://api.github.com/",
+		"https://api.github.com/api/v3/",
 		"https://api.github.com",
 	} {
 		t.Run(api, func(t *testing.T) {

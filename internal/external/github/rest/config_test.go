@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -109,8 +110,21 @@ func TestConfigValidation(t *testing.T) {
 		{"missing scheme", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "api.github.com"}},
 		{"unsupported scheme", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "ftp://example.com"}},
 		{"missing host", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "https://"}},
-		{"query in base", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "https://example.com/api?x=1"}},
-		{"fragment in base", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "https://example.com/api#frag"}},
+		{"plain http on api.github.com", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "http://api.github.com"}},
+		{"enterprise host", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "https://ghe.example/api/v3"}},
+		{"enterprise test host", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "https://ghe.example.test/api/v3"}},
+		{"non-loopback host", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "https://example.com"}},
+		{"empty query", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "https://api.github.com/api?"}},
+		{"query in base", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "https://api.github.com/api?x=1"}},
+		{"fragment in base", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "https://api.github.com/api#frag"}},
+		{"empty fragment in base", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "https://api.github.com/#"}},
+		{"userinfo in base", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "https://user:secret@api.github.com"}},
+		{"port zero", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "https://api.github.com:0"}},
+		{"port too large", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "http://127.0.0.1:65536"}},
+		{"non-numeric port", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "http://127.0.0.1:abc"}},
+		{"empty port", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "https://api.github.com:"}},
+		{"opaque base", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "https:api.github.com"}},
+		{"invalid escape", Config{Owner: "owner", Repo: "repo", Token: "tok", BaseURL: "https://api.github.com/%ZZ"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,10 +143,146 @@ func TestConfigValidation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("New() with TokenSource only error = %v, want nil", err)
 	}
+
+	_, err := New(Config{
+		Owner:   "owner",
+		Repo:    "repo",
+		Token:   "tok",
+		BaseURL: "https://user:hunter2-secret@api.github.com",
+	})
+	if err == nil {
+		t.Fatal("New() with userinfo error = nil, want error")
+	}
+	if strings.Contains(err.Error(), "hunter2-secret") || strings.Contains(err.Error(), "user:hunter2") {
+		t.Fatalf("New() error %q leaks userinfo", err)
+	}
 }
 
-// TestConfigBaseURLPrefix checks trailing slashes are stripped and a GitHub
-// Enterprise path prefix is preserved on requests.
+// TestValidateBaseURL checks the accepted and rejected GitHub REST base URLs.
+func TestValidateBaseURL(t *testing.T) {
+	for _, raw := range []string{
+		"https://api.github.com",
+		"https://api.github.com/",
+		"https://api.github.com/api/v3",
+		"https://api.github.com/api/v3/",
+		"http://127.0.0.1",
+		"http://127.0.0.1:9000",
+		"http://127.0.0.1:9000/api/v3/",
+		"https://127.255.255.255:65535",
+		"http://127.0.0.2:9000/api",
+		"http://[::1]:9000",
+		"https://[::1]",
+		"http://localhost",
+		"https://localhost:9000/api",
+	} {
+		t.Run("accept "+raw, func(t *testing.T) {
+			if err := ValidateBaseURL(raw); err != nil {
+				t.Fatalf("ValidateBaseURL(%q) error = %v, want nil", raw, err)
+			}
+		})
+	}
+
+	rejected := []struct {
+		name   string
+		raw    string
+		wants  []string
+		forbid []string
+	}{
+		{"empty", "", []string{"http"}, nil},
+		{"blank", "   ", []string{"http"}, nil},
+		{"plain http on api.github.com", "http://api.github.com", []string{"https://api.github.com", "loopback address"}, nil},
+		{"enterprise host", "https://ghe.example/api/v3", []string{"api.github.com", "loopback address", "127.0.0.0/8", "::1", "localhost"}, nil},
+		{"enterprise test host", "https://ghe.example.test/api/v3", []string{"loopback address"}, nil},
+		{"example host", "https://example.com", []string{"loopback address"}, nil},
+		{"non-loopback ipv4", "http://192.168.1.1", []string{"loopback address"}, nil},
+		{"non-loopback ipv6", "http://[::2]", []string{"loopback address"}, nil},
+		{"lookalike host", "http://127.0.0.1.evil.example", []string{"loopback address"}, nil},
+		{"unsupported scheme", "ftp://example.com", []string{"http"}, nil},
+		{"missing scheme", "api.github.com", []string{"http"}, nil},
+		{"bad syntax", "://bad", []string{"http"}, nil},
+		{"missing host", "https://", []string{"http"}, nil},
+		{"empty host", "http://:8080", []string{"http"}, nil},
+		{"opaque", "https:api.github.com", []string{"http"}, nil},
+		{"userinfo", "https://alice:hunter2-secret@api.github.com", []string{"user information"}, []string{"alice", "hunter2-secret"}},
+		{"username token", "https://ghp_SECRET@127.0.0.1", []string{"user information"}, []string{"ghp_SECRET"}},
+		{"bad escape", "https://api.github.com/%ZZ", []string{"http"}, []string{"%ZZ"}},
+		{"bad escape in userinfo", "https://u:sec%ZZ@api.github.com", []string{"http"}, []string{"sec%ZZ"}},
+		{"query", "https://api.github.com/api?x=1", []string{"query"}, nil},
+		{"empty query", "https://api.github.com/api?", []string{"query"}, nil},
+		{"fragment", "https://api.github.com/api#frag", []string{"fragment"}, nil},
+		{"empty fragment", "https://api.github.com/#", []string{"fragment"}, nil},
+		{"port zero", "http://127.0.0.1:0", []string{"1 to 65535"}, nil},
+		{"api port zero", "https://api.github.com:0", []string{"1 to 65535"}, nil},
+		{"port too large", "http://127.0.0.1:65536", []string{"1 to 65535"}, nil},
+		{"port out of range", "http://127.0.0.1:99999", []string{"1 to 65535"}, nil},
+		{"non-numeric port", "http://127.0.0.1:abc", []string{"1 to 65535"}, nil},
+		{"empty port", "https://api.github.com:", []string{"1 to 65535"}, nil},
+	}
+	for _, tc := range rejected {
+		t.Run("reject "+tc.name, func(t *testing.T) {
+			err := ValidateBaseURL(tc.raw)
+			if err == nil {
+				t.Fatalf("ValidateBaseURL(%q) error = nil, want error", tc.raw)
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("ValidateBaseURL(%q) error %q does not contain %q", tc.raw, err, want)
+				}
+			}
+			for _, forbid := range tc.forbid {
+				if strings.Contains(err.Error(), forbid) {
+					t.Errorf("ValidateBaseURL(%q) error %q contains %q", tc.raw, err, forbid)
+				}
+			}
+		})
+	}
+}
+
+// TestParseBaseURL checks defaults, trailing slash removal, raw path clearing
+// and validation errors.
+func TestParseBaseURL(t *testing.T) {
+	accepted := []struct {
+		raw  string
+		want string
+	}{
+		{"", DefaultBaseURL},
+		{"   ", DefaultBaseURL},
+		{"https://api.github.com", "https://api.github.com"},
+		{"https://api.github.com/", "https://api.github.com"},
+		{" https://api.github.com/api/v3/// ", "https://api.github.com/api/v3"},
+		{"http://127.0.0.1:9000/api/v3/", "http://127.0.0.1:9000/api/v3"},
+		{"https://api.github.com/api%2Fv3", "https://api.github.com/api/v3"},
+	}
+	for _, tc := range accepted {
+		t.Run("parse "+tc.raw, func(t *testing.T) {
+			got, err := ParseBaseURL(tc.raw)
+			if err != nil {
+				t.Fatalf("ParseBaseURL(%q) error = %v, want nil", tc.raw, err)
+			}
+			if got != tc.want {
+				t.Fatalf("ParseBaseURL(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+	for _, raw := range []string{
+		"http://api.github.com",
+		"https://ghe.example/api/v3",
+		"https://ghe.example.test/api/v3",
+		"https://user:hunter2-secret@api.github.com",
+		"https://api.github.com/api?x=1",
+		"https://api.github.com/api#frag",
+		"https://api.github.com:0",
+	} {
+		t.Run("reject "+raw, func(t *testing.T) {
+			if got, err := ParseBaseURL(raw); err == nil {
+				t.Fatalf("ParseBaseURL(%q) = %q, want error", raw, got)
+			}
+		})
+	}
+}
+
+// TestConfigBaseURLPrefix checks trailing slashes are stripped and a base path
+// prefix is preserved on requests.
 func TestConfigBaseURLPrefix(t *testing.T) {
 	var seenPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -231,7 +381,7 @@ func TestNewAppliesCustomSettings(t *testing.T) {
 	f, err := New(Config{
 		Owner:          "owner",
 		Repo:           "repo",
-		BaseURL:        "https://ghe.example/api/v3/",
+		BaseURL:        "https://api.github.com/api/v3/",
 		TokenSource:    pipeTestTokenSourceFunc(func(context.Context) (string, error) { return "tok", nil }),
 		APIVersion:     "2099-01-01",
 		UserAgent:      "custom-agent",
@@ -246,7 +396,7 @@ func TestNewAppliesCustomSettings(t *testing.T) {
 		t.Fatalf("New() error = %v, want nil", err)
 	}
 	fac := f.(*factory)
-	if fac.baseURL != "https://ghe.example/api/v3" {
+	if fac.baseURL != "https://api.github.com/api/v3" {
 		t.Fatalf("baseURL = %q, want prefix without trailing slash", fac.baseURL)
 	}
 	if fac.apiVersion != "2099-01-01" || fac.userAgent != "custom-agent" {
