@@ -5,12 +5,14 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/problem"
 )
 
@@ -46,6 +48,27 @@ func (r *serviceTestRecorder) RecordHistogram(name string, labels map[string]str
 	r.names = append(r.names, name)
 	r.labels = append(r.labels, labels)
 	r.seconds = append(r.seconds, seconds)
+}
+
+var _ metrics.Recorder = (*serviceTestRecorder)(nil)
+
+func serviceTestRequireMetricsNoop(t *testing.T, rec metrics.Recorder) metrics.Reader {
+	t.Helper()
+	if rec == nil {
+		t.Fatal("recorder = nil, want metrics noop")
+	}
+	reader, ok := rec.(metrics.Reader)
+	if !ok {
+		t.Fatalf("recorder %T does not implement metrics.Reader", rec)
+	}
+	if got := reader.Histograms(); got == nil || len(got) != 0 {
+		t.Fatalf("initial histograms = %v, want empty slice", got)
+	}
+	rec.RecordHistogram("devflow_tick_duration_seconds", metrics.Labels{"target": "main", "project": "acme/app"}, 0.25)
+	if got := reader.Histograms(); got == nil || len(got) != 0 {
+		t.Fatalf("histograms after record = %v, want empty slice", got)
+	}
+	return reader
 }
 
 type serviceTestPanicExternal struct {
@@ -133,13 +156,7 @@ func TestServiceNewValidAndDefaults(t *testing.T) {
 	if svc.clock != clk {
 		t.Errorf("clock = %#v, want injected clock", svc.clock)
 	}
-	if svc.recorder == nil {
-		t.Fatal("recorder = nil, want no-op recorder")
-	}
-	if _, ok := svc.recorder.(noopRecorder); !ok {
-		t.Errorf("default recorder type = %T, want noopRecorder", svc.recorder)
-	}
-	svc.recorder.RecordHistogram("train_test", map[string]string{"target": "main"}, 0.25)
+	serviceTestRequireMetricsNoop(t, svc.recorder)
 
 	if svc.db != nil || svc.store != nil {
 		t.Errorf("db/store = %v/%v, want nil without Options.DB", svc.db, svc.store)
@@ -193,6 +210,86 @@ func TestServiceNewValidAndDefaults(t *testing.T) {
 	now := defaultSvc.clock.Now()
 	if now.IsZero() || now.Location() != time.UTC {
 		t.Errorf("default clock Now() = %v, want non-zero UTC", now)
+	}
+}
+
+// TestServiceDefaultRecorderUsesMetricsNoop checks a directly constructed
+// Service discards metrics through the shared no-op recorder and reader.
+func TestServiceDefaultRecorderUsesMetricsNoop(t *testing.T) {
+	serviceTestSetSeams(t, serviceTestDefaultSeams())
+	svc, err := New(Options{Project: serviceTestProject(), Config: serviceTestValidConfig()})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	t.Cleanup(svc.workCancel)
+	serviceTestRequireMetricsNoop(t, svc.recorder)
+}
+
+// TestServiceTickRecordsWithMetricsRecorder checks tick duration recording
+// keeps the target label when the Service uses a metrics.Recorder.
+func TestServiceTickRecordsWithMetricsRecorder(t *testing.T) {
+	serviceTestSetSeams(t, serviceTestDefaultSeams())
+	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	clk := &serviceTestClock{now: base}
+	rec := &serviceTestRecorder{}
+	svc, err := New(Options{
+		Project:  serviceTestProject(),
+		Config:   serviceTestValidConfig(),
+		Clock:    clk,
+		Recorder: rec,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	t.Cleanup(svc.workCancel)
+	clk.now = base.Add(250 * time.Millisecond)
+	svc.recordTickDuration("main", base)
+	if len(rec.names) != 1 || rec.names[0] != tickDurationMetricName {
+		t.Fatalf("recorded names = %v, want [%s]", rec.names, tickDurationMetricName)
+	}
+	if len(rec.labels) != 1 || len(rec.labels[0]) != 1 || rec.labels[0]["target"] != "main" {
+		t.Fatalf("recorded labels = %v, want target=main only", rec.labels)
+	}
+	if len(rec.seconds) != 1 || rec.seconds[0] != 0.25 {
+		t.Fatalf("recorded seconds = %v, want [0.25]", rec.seconds)
+	}
+}
+
+// TestServiceWithoutMetricsRecorderRecordsNoHistogramsAndBehaviorUnchanged
+// checks a Service with the default no-op recorder produces no readable
+// histograms and returns the same status and events as a recording Service.
+func TestServiceWithoutMetricsRecorderRecordsNoHistogramsAndBehaviorUnchanged(t *testing.T) {
+	defaultEnv := newEventsTestEnv(t, nil)
+	reader := serviceTestRequireMetricsNoop(t, defaultEnv.svc.recorder)
+	defaultStatus, err := defaultEnv.svc.Status(context.Background(), StatusRequest{Target: "main"})
+	if err != nil {
+		t.Fatalf("Status() with default recorder error = %v", err)
+	}
+	defaultEvents, err := defaultEnv.svc.Events(context.Background(), EventsRequest{Target: "main"})
+	if err != nil {
+		t.Fatalf("Events() with default recorder error = %v", err)
+	}
+	defaultEnv.svc.recordTickDuration("main", defaultEnv.clk.Now())
+	if got := reader.Histograms(); len(got) != 0 {
+		t.Fatalf("histograms after tick = %v, want none", got)
+	}
+
+	recordedEnv := newEventsTestEnv(t, nil)
+	rec := &serviceTestRecorder{}
+	recordedEnv.svc.recorder = rec
+	recordedStatus, err := recordedEnv.svc.Status(context.Background(), StatusRequest{Target: "main"})
+	if err != nil {
+		t.Fatalf("Status() with recorder error = %v", err)
+	}
+	recordedEvents, err := recordedEnv.svc.Events(context.Background(), EventsRequest{Target: "main"})
+	if err != nil {
+		t.Fatalf("Events() with recorder error = %v", err)
+	}
+	if !reflect.DeepEqual(defaultStatus, recordedStatus) {
+		t.Errorf("status changed without recorder: default=%+v recorded=%+v", defaultStatus, recordedStatus)
+	}
+	if !reflect.DeepEqual(defaultEvents, recordedEvents) {
+		t.Errorf("events changed without recorder: default=%+v recorded=%+v", defaultEvents, recordedEvents)
 	}
 }
 

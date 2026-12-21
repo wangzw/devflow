@@ -16,11 +16,16 @@ import (
 
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/metrics"
 )
 
 const seamContractHang = 5 * time.Second
 
 var seamContractBaseTime = time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+
+type seamContractMetricsRecorder struct{}
+
+func (seamContractMetricsRecorder) RecordHistogram(string, map[string]string, float64) {}
 
 type seamContractClock struct {
 	now time.Time
@@ -593,7 +598,7 @@ func TestSeamContractFrozenInterfacesAndHooks(t *testing.T) {
 	tActiveFunc := reflect.TypeOf((func(int) (bool, error))(nil))
 	tCommitResult := reflect.TypeOf(commitResult{})
 
-	tRecorder := reflect.TypeOf((*Recorder)(nil)).Elem()
+	tRecorder := reflect.TypeOf((*metrics.Recorder)(nil)).Elem()
 	tBackground := reflect.TypeOf((*backgroundService)(nil)).Elem()
 	tTickExtension := reflect.TypeOf((*tickExtension)(nil)).Elem()
 	tTickStages := reflect.TypeOf((*tickStages)(nil)).Elem()
@@ -607,6 +612,11 @@ func TestSeamContractFrozenInterfacesAndHooks(t *testing.T) {
 	seamContractRequireMethods(t, tRecorder, []string{"RecordHistogram"})
 	seamContractRequireMethod(t, tRecorder, "RecordHistogram",
 		[]reflect.Type{tString, tStringMap, tFloat64}, nil)
+	if got := reflect.TypeOf(metrics.Labels(nil)); got != tStringMap {
+		t.Errorf("metrics.Labels type = %s, want alias of %s", got, tStringMap)
+	}
+	var recorder metrics.Recorder = seamContractMetricsRecorder{}
+	recorder.RecordHistogram("devflow_tick_duration_seconds", map[string]string{"target": "main", "project": "acme/app"}, 0.5)
 
 	seamContractRequireMethods(t, tBackground, []string{"Start", "Stop", "WaitIdle"})
 	for _, name := range []string{"Start", "Stop", "WaitIdle"} {

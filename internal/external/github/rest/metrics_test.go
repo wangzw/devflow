@@ -6,10 +6,13 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/wangzw/devflow/internal/metrics"
 )
 
 type pipeTestSample struct {
@@ -32,6 +35,42 @@ func (r *pipeTestRecorder) RecordHistogram(name string, labels Labels, seconds f
 	r.samples = append(r.samples, pipeTestSample{name: name, labels: copied, seconds: seconds})
 	r.mu.Unlock()
 }
+
+type mapAliasRecorder struct {
+	mu      sync.Mutex
+	samples []pipeTestSample
+}
+
+func (r *mapAliasRecorder) RecordHistogram(name string, labels map[string]string, seconds float64) {
+	copied := make(map[string]string, len(labels))
+	for k, v := range labels {
+		copied[k] = v
+	}
+	r.mu.Lock()
+	r.samples = append(r.samples, pipeTestSample{name: name, labels: copied, seconds: seconds})
+	r.mu.Unlock()
+}
+
+func (r *mapAliasRecorder) snapshot() []pipeTestSample {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]pipeTestSample, len(r.samples))
+	for i, sample := range r.samples {
+		labels := make(Labels, len(sample.labels))
+		for k, v := range sample.labels {
+			labels[k] = v
+		}
+		out[i] = pipeTestSample{name: sample.name, labels: labels, seconds: sample.seconds}
+	}
+	return out
+}
+
+var (
+	_ Recorder         = (*pipeTestRecorder)(nil)
+	_ metrics.Recorder = (*pipeTestRecorder)(nil)
+	_ Recorder         = (*mapAliasRecorder)(nil)
+	_ metrics.Recorder = (*mapAliasRecorder)(nil)
+)
 
 func (r *pipeTestRecorder) snapshot() []pipeTestSample {
 	r.mu.Lock()
@@ -64,6 +103,107 @@ func metricsTestAssertSample(t *testing.T, sample pipeTestSample, method, outcom
 	if math.Abs(sample.seconds-seconds) > 1e-9 {
 		t.Fatalf("duration = %v, want %v", sample.seconds, seconds)
 	}
+}
+
+// TestRestRecorderTypesAliasMetrics checks Labels and Recorder are aliases of
+// the shared metrics types so map-string recorders satisfy Config.Recorder.
+func TestRestRecorderTypesAliasMetrics(t *testing.T) {
+	if got, want := reflect.TypeOf((*Recorder)(nil)).Elem(), reflect.TypeOf((*metrics.Recorder)(nil)).Elem(); got != want {
+		t.Fatalf("Recorder type = %s, want alias of %s", got, want)
+	}
+	if got, want := reflect.TypeOf(Labels(nil)), reflect.TypeOf(map[string]string(nil)); got != want {
+		t.Fatalf("Labels type = %s, want alias of %s", got, want)
+	}
+
+	clock := newPipeTestClock()
+	after := newPipeTestAfter(clock)
+	rec := &mapAliasRecorder{}
+	h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+		clock.Advance(125 * time.Millisecond)
+		pipeTestWriteJSON(w, http.StatusOK, `{"value":"ok"}`)
+	}, func(cfg *Config) {
+		cfg.Now = clock.Now
+		cfg.After = after.After
+		cfg.Recorder = rec
+	})
+	var out struct{ Value string }
+	if err := h.view.getJSON(context.Background(), "BranchHead", "/ok", nil, false, &out); err != nil {
+		t.Fatalf("getJSON() error = %v, want nil", err)
+	}
+	if out.Value != "ok" {
+		t.Fatalf("getJSON() value = %q, want ok", out.Value)
+	}
+	samples := rec.snapshot()
+	if len(samples) != 1 {
+		t.Fatalf("samples = %d, want 1", len(samples))
+	}
+	metricsTestAssertSample(t, samples[0], "BranchHead", "ok", 0.125)
+}
+
+// TestRestNilRecorderSkipsMetricsWithoutBehaviorChange checks a nil Config
+// Recorder leaves success, error classification and payload parsing unchanged.
+func TestRestNilRecorderSkipsMetricsWithoutBehaviorChange(t *testing.T) {
+	type result struct {
+		value string
+		kind  Kind
+		ok    bool
+		err   error
+	}
+	run := func(t *testing.T, rec Recorder) result {
+		t.Helper()
+		clock := newPipeTestClock()
+		after := newPipeTestAfter(clock)
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/ok" {
+				clock.Advance(50 * time.Millisecond)
+				pipeTestWriteJSON(w, http.StatusOK, `{"value":"ok"}`)
+				return
+			}
+			clock.Advance(25 * time.Millisecond)
+			pipeTestWriteJSON(w, http.StatusNotFound, `{"message":"missing"}`)
+		}, func(cfg *Config) {
+			cfg.Now = clock.Now
+			cfg.After = after.After
+			cfg.Recorder = rec
+		})
+		if rec == nil && h.view.factory.recorder != nil {
+			t.Fatalf("factory recorder = %v, want nil", h.view.factory.recorder)
+		}
+		if rec != nil && h.view.factory.recorder == nil {
+			t.Fatal("factory recorder = nil, want supplied recorder")
+		}
+		var out struct{ Value string }
+		if err := h.view.getJSON(context.Background(), "BranchHead", "/ok", nil, false, &out); err != nil {
+			t.Fatalf("getJSON(/ok) error = %v, want nil", err)
+		}
+		err := h.view.getJSON(context.Background(), "CheckRuns", "/missing", nil, false, &out)
+		kind, ok := KindOf(err)
+		if !ok || kind != NotFound {
+			t.Fatalf("getJSON(/missing) error = %v, want not-found", err)
+		}
+		return result{value: out.Value, kind: kind, ok: ok, err: err}
+	}
+
+	without := run(t, nil)
+	rec := &pipeTestRecorder{}
+	with := run(t, rec)
+	if without.value != "ok" || without.value != with.value {
+		t.Errorf("success value without recorder = %q, with recorder = %q, want ok", without.value, with.value)
+	}
+	if without.ok != with.ok || without.kind != with.kind || errorString(without.err) != errorString(with.err) {
+		t.Errorf("error result without recorder = (%v, %q, %v), with recorder = (%v, %q, %v)",
+			without.ok, without.kind, without.err, with.ok, with.kind, with.err)
+	}
+	if samples := rec.snapshot(); len(samples) != 2 {
+		t.Fatalf("with-recorder samples = %d, want 2", len(samples))
+	}
+}
+
+func errorString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // TestMetricsRequestDurationAndOutcomes checks histogram method, outcome, and

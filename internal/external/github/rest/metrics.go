@@ -4,18 +4,18 @@ import (
 	"math"
 	"net/http"
 	"time"
+
+	"github.com/wangzw/devflow/internal/metrics"
 )
 
 // Labels are the metric labels attached to a recorded request.
-type Labels map[string]string
+type Labels = metrics.Labels
 
 // Recorder receives request duration histograms.
-type Recorder interface {
-	RecordHistogram(name string, labels Labels, seconds float64)
-}
+type Recorder = metrics.Recorder
 
 const (
-	githubRequestDurationMetric = "merge_train_github_request_duration_seconds"
+	githubRequestDurationMetric = "devflow_github_request_duration_seconds"
 	metricOutcomeOK             = "ok"
 	metricOutcomeError          = "error"
 	metricOutcomeNotDeclared    = "not_declared"

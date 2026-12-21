@@ -14,6 +14,7 @@ import (
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/metrics"
 )
 
 // Options configures a train Service.
@@ -30,8 +31,8 @@ type Options struct {
 	Logger *slog.Logger
 	// Clock supplies time; nil uses clock.Real.
 	Clock clock.Clock
-	// Recorder receives metric samples; nil uses a no-op recorder.
-	Recorder Recorder
+	// Recorder receives metric samples; nil uses metrics.NewNoop().
+	Recorder metrics.Recorder
 	// GitHub replaces the per-target client; when non-nil it overrides all targets.
 	GitHub github.Client
 	// GitHubFactory returns per-target client views; nil disables GitHub access.
@@ -47,7 +48,7 @@ type Service struct {
 	external external.Service
 	logger   *slog.Logger
 	clock    clock.Clock
-	recorder Recorder
+	recorder metrics.Recorder
 
 	githubClient  github.Client
 	githubFactory github.Factory
@@ -97,10 +98,6 @@ type targetRegistrationLock struct {
 	refs int
 }
 
-type noopRecorder struct{}
-
-func (noopRecorder) RecordHistogram(string, map[string]string, float64) {}
-
 // New builds a Service from opts, applying defaults for nil Logger, Clock and
 // Recorder. It validates Project and Config and returns the configuration error
 // when Config is invalid. It performs no network, token, GitHub or goroutine
@@ -131,7 +128,7 @@ func New(opts Options) (*Service, error) {
 	}
 	recorder := opts.Recorder
 	if recorder == nil {
-		recorder = noopRecorder{}
+		recorder, _ = metrics.NewNoop()
 	}
 
 	workCtx, workCancel := context.WithCancel(context.Background()) //nolint:gosec // workCancel is stored on Service and called by Stop.

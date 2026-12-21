@@ -19,6 +19,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/problem"
 	"github.com/wangzw/devflow/internal/session"
 )
@@ -61,8 +62,8 @@ type ManagerOptions struct {
 	Clock clock.Clock
 	// Logger receives manager logs; nil uses slog.Default.
 	Logger *slog.Logger
-	// Recorder receives metric samples; nil uses a no-op recorder.
-	Recorder Recorder
+	// Recorder receives metric samples; nil uses metrics.NewNoop().
+	Recorder metrics.Recorder
 	// GitHubAPI is the GitHub REST API base URL.
 	GitHubAPI string
 	// ConfigFor returns the effective train configuration for a project.
@@ -112,7 +113,7 @@ type Manager struct {
 	sessions     session.Service
 	clock        clock.Clock
 	logger       *slog.Logger
-	recorder     Recorder
+	recorder     metrics.Recorder
 	githubAPI    string
 	configFor    func(external.Project) (Config, error)
 	syncInterval time.Duration
@@ -160,7 +161,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	}
 	recorder := opts.Recorder
 	if recorder == nil {
-		recorder = noopRecorder{}
+		recorder, _ = metrics.NewNoop()
 	}
 	api := strings.TrimSpace(opts.GitHubAPI)
 	if api == "" {
@@ -726,7 +727,7 @@ func (m *Manager) buildGitHubFactory(project external.Project, cfg Config) (gith
 		Now:         m.clock.Now,
 		After:       m.clock.After,
 		BackoffMax:  backoffMax,
-		Recorder:    managerRestRecorder{rec: m.recorder},
+		Recorder:    m.recorder,
 	})
 }
 
@@ -736,21 +737,6 @@ func splitManagerProjectName(name string) (owner, repo string, err error) {
 	}
 	owner, repo, _ = strings.Cut(name, "/")
 	return owner, repo, nil
-}
-
-type managerRestRecorder struct {
-	rec Recorder
-}
-
-func (r managerRestRecorder) RecordHistogram(name string, labels github.Labels, seconds float64) {
-	if r.rec == nil {
-		return
-	}
-	converted := make(map[string]string, len(labels))
-	for key, value := range labels {
-		converted[key] = value
-	}
-	r.rec.RecordHistogram(name, converted, seconds)
 }
 
 func (m *Manager) listProjects(ctx context.Context) ([]external.Project, error) {

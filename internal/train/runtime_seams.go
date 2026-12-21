@@ -9,11 +9,6 @@ import (
 	github "github.com/wangzw/devflow/internal/external/github/rest"
 )
 
-// Recorder is the train package's metrics callback.
-type Recorder interface {
-	RecordHistogram(name string, labels map[string]string, seconds float64)
-}
-
 type backgroundService interface {
 	Start(ctx context.Context) error
 	Stop(ctx context.Context) error

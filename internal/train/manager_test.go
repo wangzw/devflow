@@ -17,6 +17,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/problem"
 	"github.com/wangzw/devflow/internal/session"
 )
@@ -151,6 +152,8 @@ func (r *managerTestRecorder) RecordHistogram(name string, labels map[string]str
 	r.labels = append(r.labels, labels)
 	r.seconds = append(r.seconds, seconds)
 }
+
+var _ metrics.Recorder = (*managerTestRecorder)(nil)
 
 func (r *managerTestRecorder) snapshot() ([]string, []map[string]string, []float64) {
 	r.mu.Lock()
@@ -530,9 +533,7 @@ func TestManagerNewValidatesOptionsAndDefaults(t *testing.T) {
 	if m.clock != clk || m.logger != opts.Logger || m.githubAPI != defaultGitHubAPI || m.syncInterval != defaultProjectSyncInterval {
 		t.Errorf("defaults = clock:%v logger:%v api:%q interval:%s", m.clock != clk, m.logger != opts.Logger, m.githubAPI, m.syncInterval)
 	}
-	if _, ok := m.recorder.(noopRecorder); !ok {
-		t.Errorf("default recorder = %T, want noopRecorder", m.recorder)
-	}
+	serviceTestRequireMetricsNoop(t, m.recorder)
 	if listCalls, tokenCalls := ext.counts(); listCalls != 0 || tokenCalls != 0 {
 		t.Errorf("NewManager performed external work: list=%d token=%d", listCalls, tokenCalls)
 	}
@@ -557,6 +558,52 @@ func TestManagerNewValidatesOptionsAndDefaults(t *testing.T) {
 		t.Errorf("custom options not preserved: clock=%v logger=%v recorder=%v api=%q interval=%s",
 			m.clock == customClock, m.logger == customLogger, m.recorder == customRecorder, m.githubAPI, m.syncInterval)
 	}
+}
+
+// TestManagerDefaultRecorderUsesMetricsNoop checks a Manager built without a
+// recorder defaults to the shared metrics no-op recorder and reader.
+func TestManagerDefaultRecorderUsesMetricsNoop(t *testing.T) {
+	ext := &managerTestExternal{}
+	m, err := NewManager(managerTestOptions(t, ext, newManagerTestClock()))
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	serviceTestRequireMetricsNoop(t, m.recorder)
+}
+
+// TestManagerWithoutMetricsRecorderRecordsNoHistograms checks a started
+// Manager propagates its no-op recorder to Services and the REST factory
+// without producing readable histograms.
+func TestManagerWithoutMetricsRecorderRecordsNoHistograms(t *testing.T) {
+	managerTestUseBaselineSeams(t)
+	ext := &managerTestExternal{}
+	ext.setProjects(managerTestProject(131, "acme/noop"))
+	opts := managerTestOptions(t, ext, newManagerTestClock())
+	hook := &managerTestFactoryHook{factory: &managerTestFactory{}}
+	hook.install(t)
+	m, err := NewManager(opts)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	managerTestStart(t, m, nil)
+	reader := serviceTestRequireMetricsNoop(t, m.recorder)
+	rt := managerTestRuntimeSnapshot(m)[131]
+	if rt == nil || rt.svc == nil {
+		t.Fatal("project runtime missing after Start")
+	}
+	serviceTestRequireMetricsNoop(t, rt.svc.recorder)
+	configs := hook.snapshot()
+	if len(configs) != 1 || configs[0].Recorder == nil {
+		t.Fatalf("factory configs = %+v, want one config with recorder", configs)
+	}
+	configs[0].Recorder.RecordHistogram("devflow_github_request_duration_seconds", github.Labels{
+		"method": "BranchHead", "outcome": "ok",
+	}, 0.1)
+	rt.svc.recordTickDuration("main", opts.Clock.Now())
+	if got := reader.Histograms(); len(got) != 0 {
+		t.Fatalf("histograms = %v, want none", got)
+	}
+	managerTestStop(t, m)
 }
 
 func TestManagerStartZeroProjectsIdempotentAndStopsCleanly(t *testing.T) {
@@ -739,9 +786,9 @@ func TestManagerFactoryBuildsSharedRestConfig(t *testing.T) {
 		t.Error("After is nil")
 	}
 
-	first.Recorder.RecordHistogram("merge_train_github_request_duration_seconds", github.Labels{"op": "get"}, 0.5)
+	first.Recorder.RecordHistogram("devflow_github_request_duration_seconds", github.Labels{"op": "get"}, 0.5)
 	names, labels, seconds := recorder.snapshot()
-	if len(names) != 1 || names[0] != "merge_train_github_request_duration_seconds" ||
+	if len(names) != 1 || names[0] != "devflow_github_request_duration_seconds" ||
 		len(labels) != 1 || labels[0]["op"] != "get" || len(seconds) != 1 || seconds[0] != 0.5 {
 		t.Errorf("recorder adapter sample = %v/%v/%v", names, labels, seconds)
 	}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/session"
 )
 
@@ -63,7 +64,7 @@ func Module(o ModuleOptions) core.Module {
 			{Token: (*session.Service)(nil)},
 			{Token: (*speedlog.Logger)(nil), Optional: true},
 			{Token: (*events.Registry)(nil), Optional: true},
-			{Token: (*Recorder)(nil), Optional: true},
+			{Token: (*metrics.Recorder)(nil), Optional: true},
 		},
 		Provides: []core.Provision{
 			{Token: (*ManagerService)(nil)},
@@ -119,8 +120,8 @@ func newModule(o ModuleOptions, reg *core.Registry) (*Manager, error) {
 	} else if !errors.Is(err, core.ErrMissingProvider) {
 		return nil, err
 	}
-	var recorder Recorder
-	if offered, err := core.Resolve[Recorder](reg); err == nil {
+	var recorder metrics.Recorder
+	if offered, err := core.Resolve[metrics.Recorder](reg); err == nil {
 		recorder = offered
 	} else if !errors.Is(err, core.ErrMissingProvider) {
 		return nil, err

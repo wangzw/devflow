@@ -26,6 +26,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/problem"
 	"github.com/wangzw/devflow/internal/session"
 )
@@ -248,7 +249,7 @@ func TestTrainModuleDescriptor(t *testing.T) {
 		{Token: (*session.Service)(nil)},
 		{Token: (*speedlog.Logger)(nil), Optional: true},
 		{Token: (*events.Registry)(nil), Optional: true},
-		{Token: (*Recorder)(nil), Optional: true},
+		{Token: (*metrics.Recorder)(nil), Optional: true},
 	}
 	if !reflect.DeepEqual(desc.Requires, wantRequires) {
 		t.Errorf("Requires = %#v, want %#v", desc.Requires, wantRequires)
@@ -340,7 +341,7 @@ func TestTrainModuleOptionalCapabilities(t *testing.T) {
 		eventRegistry := newTrainModuleTestEventRegistry()
 		trainModuleTestProvide(reg, "train-module-test-events", (*events.Registry)(nil), eventRegistry)
 		recorder := &managerTestRecorder{}
-		trainModuleTestProvide(reg, "train-module-test-recorder", (*Recorder)(nil), recorder)
+		trainModuleTestProvide(reg, "train-module-test-recorder", (*metrics.Recorder)(nil), recorder)
 
 		clk := newManagerTestClock()
 		opts := trainModuleTestOptions(clk)
@@ -400,9 +401,7 @@ func TestTrainModuleOptionalCapabilities(t *testing.T) {
 		if manager.logger != slog.Default() {
 			t.Errorf("manager.logger = %p, want default logger %p", manager.logger, slog.Default())
 		}
-		if _, ok := manager.recorder.(noopRecorder); !ok {
-			t.Errorf("manager.recorder = %T, want noopRecorder", manager.recorder)
-		}
+		serviceTestRequireMetricsNoop(t, manager.recorder)
 		if manager.githubAPI != defaultGitHubAPI {
 			t.Errorf("manager.githubAPI = %q, want default %q", manager.githubAPI, defaultGitHubAPI)
 		}
@@ -429,6 +428,68 @@ func TestTrainModuleOptionalCapabilities(t *testing.T) {
 					t.Errorf("Module.New with missing %s = (%v, %v), want ErrMissingProvider", missing, instance, err)
 				}
 			})
+		}
+	})
+}
+
+// TestTrainModuleOptionalMetricsRecorder checks the module resolves an optional
+// metrics.Recorder provider and runs without one using the metrics no-op.
+func TestTrainModuleOptionalMetricsRecorder(t *testing.T) {
+	t.Run("without metrics provider", func(t *testing.T) {
+		managerTestUseBaselineSeams(t)
+		handle := newStoreTestDB(t)
+		router := newTrainModuleTestRouter("api")
+		ext := &managerTestExternal{}
+		project := managerTestProject(63, "acme/nometrics")
+		ext.setProjects(project)
+		hook := &managerTestFactoryHook{factory: &managerTestFactory{}}
+		hook.install(t)
+		reg := trainModuleTestBaseRegistry(t, handle, router, ext, &managerResolveSessions{})
+		desc := Module(trainModuleTestOptions(nil))
+		instance, err := desc.New(t.Context(), reg)
+		if err != nil {
+			t.Fatalf("Module.New without metrics provider error = %v", err)
+		}
+		manager, ok := instance.(*Manager)
+		if !ok || manager == nil {
+			t.Fatalf("Module.New returned %T, want *Manager", instance)
+		}
+		serviceTestRequireMetricsNoop(t, manager.recorder)
+		if err := desc.Start(t.Context(), reg, instance); err != nil {
+			t.Fatalf("Module.Start without metrics provider error = %v", err)
+		}
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), managerTestHang)
+			defer cancel()
+			_ = manager.Stop(ctx)
+		})
+		rt := managerTestRuntimeSnapshot(manager)[project.ID]
+		if rt == nil || rt.svc == nil || !rt.svc.started {
+			t.Fatalf("runtime after Start = %+v, want started runtime", rt)
+		}
+		serviceTestRequireMetricsNoop(t, rt.svc.recorder)
+		configs := hook.snapshot()
+		if len(configs) != 1 || configs[0].Recorder == nil {
+			t.Fatalf("factory configs = %+v, want one config with recorder", configs)
+		}
+		if got := rt.svc.recorder.(metrics.Reader).Histograms(); len(got) != 0 {
+			t.Fatalf("runtime histograms = %v, want none", got)
+		}
+		if err := desc.Stop(t.Context(), reg, instance); err != nil {
+			t.Fatalf("Module.Stop: %v", err)
+		}
+	})
+
+	t.Run("with metrics recorder provider", func(t *testing.T) {
+		handle := newStoreTestDB(t)
+		router := newTrainModuleTestRouter("api")
+		reg := trainModuleTestBaseRegistry(t, handle, router, &managerTestExternal{}, &managerResolveSessions{})
+		recorder := &managerTestRecorder{}
+		trainModuleTestProvide(reg, "train-module-test-metrics", (*metrics.Recorder)(nil), recorder)
+		desc := Module(trainModuleTestOptions(nil))
+		manager := trainModuleTestNewManager(t, reg, desc)
+		if manager.recorder != recorder {
+			t.Errorf("manager.recorder = %T, want supplied metrics recorder", manager.recorder)
 		}
 	})
 }
