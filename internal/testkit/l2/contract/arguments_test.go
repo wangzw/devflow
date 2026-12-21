@@ -7,6 +7,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/testkit"
 )
 
@@ -129,11 +130,8 @@ var trainToolByLogName = func() map[string]string {
 	return out
 }()
 
-func trainInvalidRequestContract(tool string) (wantType, wantTitle, wantCode string) {
-	if tool == "train.pause" || tool == "train.resume" {
-		return "urn:devflow:invalid-argument", "Bad Request", "invalid-argument"
-	}
-	return "urn:merge-train:invalid-request", "invalid request", ""
+func trainInvalidRequestContract() (wantType, wantTitle, wantCode string) {
+	return apperr.ProblemType(apperr.InvalidArgument), "Bad Request", string(apperr.InvalidArgument)
 }
 
 func requireTrainInvalidRequest(t *testing.T, tool string, r testkit.Result, wantDetail string) problemDocument {
@@ -141,7 +139,7 @@ func requireTrainInvalidRequest(t *testing.T, tool string, r testkit.Result, wan
 	if r.Err != nil {
 		t.Fatalf("tool %s failed: %v", tool, r.Err)
 	}
-	wantType, wantTitle, wantCode := trainInvalidRequestContract(tool)
+	wantType, wantTitle, wantCode := trainInvalidRequestContract()
 	if r.Status != 400 || r.Code != wantCode {
 		t.Fatalf("tool %s = status %d, code %q, body %s; want status 400, code %q",
 			tool, r.Status, r.Code, r.Body, wantCode)
@@ -232,7 +230,7 @@ func checkSessionHeaderRejections(t *testing.T, h *testkit.Harness, tools []*mcp
 	for _, line := range lines {
 		if tool, ok := trainToolByLogName[line.Tool]; ok {
 			seen[tool]++
-			_, _, wantCode := trainInvalidRequestContract(tool)
+			_, _, wantCode := trainInvalidRequestContract()
 			requireToolLog(t, line, toolCallRecord{
 				Session: "not registered", Project: "", Tool: line.Tool,
 				Status: 400, Code: wantCode,
@@ -453,7 +451,7 @@ func checkUnregisteredSession(t *testing.T, h *testkit.Harness, tools []*mcp.Too
 	for _, line := range lines {
 		if tool, ok := trainToolByLogName[line.Tool]; ok {
 			seen[tool]++
-			_, _, wantCode := trainInvalidRequestContract(tool)
+			_, _, wantCode := trainInvalidRequestContract()
 			requireToolLog(t, line, toolCallRecord{
 				Session: "not registered", Project: "", Tool: line.Tool,
 				Status: 400, Code: wantCode,

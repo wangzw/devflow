@@ -19,8 +19,8 @@ import (
 	configyaml "github.com/vislake/speed/pkg/config/format/yaml"
 	"github.com/vislake/speed/pkg/core"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
-	"github.com/wangzw/devflow/internal/problem"
 	"github.com/wangzw/devflow/internal/train"
 )
 
@@ -1163,9 +1163,9 @@ func configAllASCIIDigits(text string) bool {
 // key matches project.Name case-insensitively, normalizes, and validates the
 // result. Unmatched project overrides have no effect. Returned slices and
 // pointers are copies, so changing the result cannot change c. Validation
-// errors are *problem.ConfigError values with train.<field> keys. The method is
-// pure and independent of TrainEnabled; the host passes it to the train module
-// only when train.enabled is true.
+// errors are *apperr.Error values with Code apperr.ConfigError and
+// train.<field> keys. The method is pure and independent of TrainEnabled; the
+// host passes it to the train module only when train.enabled is true.
 func (c Config) EffectiveTrainConfig(project external.Project) (train.Config, error) {
 	cfg := train.DefaultConfig()
 	cfg.DefaultTarget = project.Target
@@ -1556,9 +1556,13 @@ func configTrainValidate(prefix, field string, raw any, set func(*train.Config),
 		return
 	}
 	fullKey := prefix + "." + field
-	var configErr *problem.ConfigError
-	if errors.As(err, &configErr) {
-		configTrainAddProblem(problems, fullKey, "invalid value %s, %s", configValueText(raw), configErr.Detail)
+	var configErr *apperr.Error
+	if errors.As(err, &configErr) && configErr.Code == apperr.ConfigError {
+		_, _, reason, ok := configErr.ConfigParts()
+		if !ok {
+			reason = configErr.Detail
+		}
+		configTrainAddProblem(problems, fullKey, "invalid value %s, %s", configValueText(raw), reason)
 		return
 	}
 	configTrainAddProblem(problems, fullKey, "invalid value %s, %v", configValueText(raw), err)

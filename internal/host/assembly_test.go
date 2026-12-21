@@ -21,7 +21,6 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 // TestStartConfigDocumentValues checks that the generated speed configuration
@@ -217,17 +216,24 @@ func decodeStartRegistryProblem(t *testing.T, response startRegistryHTTPResponse
 	return decoded
 }
 
-// TestStartRegistryProblemResponder checks that the assembled host keeps apperr
-// responses unchanged, writes problem.Error extensions and headers across
-// statuses, and leaves unmatched route and method responses to speed's defaults.
+// TestStartRegistryProblemResponder checks that the assembled host registers
+// the apperr responder, keeps apperr responses unchanged, writes error
+// extensions and headers across statuses with custom titles, and leaves
+// unmatched route and method responses to speed's defaults.
 func TestStartRegistryProblemResponder(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	problemStatuses := []int{
-		http.StatusBadRequest,
-		http.StatusNotFound,
-		http.StatusConflict,
-		http.StatusServiceUnavailable,
+	responderCases := []struct {
+		name   string
+		path   string
+		code   apperr.Code
+		status int
+		title  string
+	}{
+		{name: "bad request", path: "/api/test/apperr/400", code: apperr.InvalidArgument, status: http.StatusBadRequest, title: "custom bad request"},
+		{name: "not found", path: "/api/test/apperr/404", code: apperr.NotFound, status: http.StatusNotFound, title: "custom not found"},
+		{name: "conflict", path: "/api/test/apperr/409", code: apperr.NameInUse, status: http.StatusConflict, title: "custom conflict"},
+		{name: "stopping", path: "/api/test/apperr/503", code: apperr.Stopping, status: http.StatusServiceUnavailable, title: "custom stopping"},
 	}
 	route := startTestRouteModule("start-problem-responder", func(api speedhttp.Endpoint) {
 		api.Route(http.MethodGet, "/api/test/apperr/conflict", func(c *gin.Context) {
@@ -236,15 +242,15 @@ func TestStartRegistryProblemResponder(t *testing.T) {
 		api.Route(http.MethodGet, "/api/test/apperr/internal", func(c *gin.Context) {
 			apperr.Fail(c, errors.New("secret cause"))
 		})
-		for _, status := range problemStatuses {
-			api.Route(http.MethodGet, fmt.Sprintf("/api/test/problem/%d", status), func(c *gin.Context) {
-				e := &problem.Error{
-					Status:  status,
-					Type:    problem.ProblemTypePrefix + "test",
-					Title:   http.StatusText(status),
-					Detail:  fmt.Sprintf("status %d", status),
-					Ext:     problem.Extensions{"status_seen": status, "type": "urn:merge-train:evil"},
-					Headers: map[string]string{"Retry-After": "7", "X-Problem": "yes"},
+		for _, tc := range responderCases {
+			tc := tc
+			api.Route(http.MethodGet, tc.path, func(c *gin.Context) {
+				e := &apperr.Error{
+					Code:       tc.code,
+					Title:      tc.title,
+					Detail:     fmt.Sprintf("status %d", tc.status),
+					Extensions: apperr.Extensions{"status_seen": tc.status, "type": "urn:devflow:evil"},
+					Headers:    map[string]string{"Retry-After": "7", "X-Problem": "yes"},
 				}
 				speedhttp.Fail(c, e.Problem())
 			})
@@ -293,12 +299,13 @@ func TestStartRegistryProblemResponder(t *testing.T) {
 		}
 	})
 
-	t.Run("problem extensions and headers", func(t *testing.T) {
-		for _, status := range problemStatuses {
-			t.Run(http.StatusText(status), func(t *testing.T) {
-				response := startRegistryDo(t, client, http.MethodGet, fmt.Sprintf("%s/api/test/problem/%d", base, status))
-				if response.status != status {
-					t.Errorf("status = %d, want %d; body %s", response.status, status, response.body)
+	t.Run("apperr extensions, headers and custom titles", func(t *testing.T) {
+		for _, tc := range responderCases {
+			tc := tc
+			t.Run(tc.name, func(t *testing.T) {
+				response := startRegistryDo(t, client, http.MethodGet, base+tc.path)
+				if response.status != tc.status {
+					t.Errorf("status = %d, want %d; body %s", response.status, tc.status, response.body)
 				}
 				for name, want := range map[string]string{"Retry-After": "7", "X-Problem": "yes"} {
 					if got := response.header.Get(name); got != want {
@@ -306,11 +313,11 @@ func TestStartRegistryProblemResponder(t *testing.T) {
 					}
 				}
 				want := map[string]any{
-					"type":        problem.ProblemTypePrefix + "test",
-					"title":       http.StatusText(status),
-					"status":      float64(status),
-					"detail":      fmt.Sprintf("status %d", status),
-					"status_seen": float64(status),
+					"type":        apperr.ProblemType(tc.code),
+					"title":       tc.title,
+					"status":      float64(tc.status),
+					"detail":      fmt.Sprintf("status %d", tc.status),
+					"status_seen": float64(tc.status),
 				}
 				if got := decodeStartRegistryProblem(t, response); !reflect.DeepEqual(got, want) {
 					t.Errorf("body = %v, want %v", got, want)
