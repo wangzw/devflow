@@ -59,6 +59,9 @@ type Credentials struct {
 
 	loadMu  sync.Mutex
 	loading *tokenLoad
+
+	changeMu    sync.Mutex
+	changeHooks []func()
 }
 
 // NewCredentials returns a Credentials that runs gh, or PATH's gh when gh is
@@ -168,8 +171,33 @@ func (c *Credentials) Refresh(ctx context.Context) (bool, error) {
 	previous := c.tok
 	c.tok = tok
 	changed := previous != tok
+	if changed {
+		// Notify before the new token becomes observable so readers cannot
+		// observe the new credential alongside state kept for the old one.
+		c.notifyChange()
+	}
 	c.mu.Unlock()
 	return changed, nil
+}
+
+// addChangeHook registers fn to run after the cached token changes. Hooks run
+// while the credentials lock is held and must not call Credentials methods.
+func (c *Credentials) addChangeHook(fn func()) {
+	if fn == nil {
+		return
+	}
+	c.changeMu.Lock()
+	c.changeHooks = append(c.changeHooks, fn)
+	c.changeMu.Unlock()
+}
+
+func (c *Credentials) notifyChange() {
+	c.changeMu.Lock()
+	hooks := append([]func(){}, c.changeHooks...)
+	c.changeMu.Unlock()
+	for _, hook := range hooks {
+		hook()
+	}
 }
 
 // Current returns the cached token without doing I/O.
