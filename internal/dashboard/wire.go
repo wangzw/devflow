@@ -123,6 +123,7 @@ type projectStats struct {
 	CI              ciStats               `json:"ci"`
 	Tokens          tokenStats            `json:"tokens"`
 	ReportedContent reportedContentStats  `json:"reported_content"`
+	Outcomes        outcomeStats          `json:"outcomes"`
 }
 
 type reportedContentStats struct {
@@ -188,6 +189,22 @@ type tokenTrendPoint struct {
 	Output        int64  `json:"output"`
 	CacheRead     int64  `json:"cache_read"`
 	CacheCreation int64  `json:"cache_creation"`
+}
+
+type outcomeStats struct {
+	UnitsLanded        int                          `json:"units_landed"`
+	UnitsCompleted     int                          `json:"units_completed"`
+	WorkItemsCompleted int                          `json:"work_items_completed"`
+	TasksCompleted     int                          `json:"tasks_completed"`
+	Trend              wireSlice[outcomeTrendPoint] `json:"trend"`
+}
+
+type outcomeTrendPoint struct {
+	Date               string `json:"date"`
+	UnitsLanded        int    `json:"units_landed"`
+	UnitsCompleted     int    `json:"units_completed"`
+	WorkItemsCompleted int    `json:"work_items_completed"`
+	TasksCompleted     int    `json:"tasks_completed"`
 }
 
 type finishedEntry struct {

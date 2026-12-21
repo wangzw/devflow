@@ -1473,6 +1473,7 @@ func TestDataProjectScope(t *testing.T) {
 				t.Errorf("decision Since = %v, want %v", filter.Since, dataNow.Add(-7*24*time.Hour))
 			}
 		}
+		statsSince, _ := statsPeriod(dataNow, time.Local)
 		for _, filter := range f.led.metricFilters {
 			if len(filter.Items) != 0 {
 				if filter.Item != 0 || !filter.Since.IsZero() || filter.MetricName != "" {
@@ -1480,8 +1481,8 @@ func TestDataProjectScope(t *testing.T) {
 				}
 				continue
 			}
-			if filter.MetricName != "target-ci" || !filter.Since.Equal(dataNow.Add(-30*24*time.Hour)) {
-				t.Errorf("project metric filter = %+v, want target-ci since %v", filter, dataNow.Add(-30*24*time.Hour))
+			if filter.MetricName != "target-ci" || !filter.Since.Equal(statsSince) {
+				t.Errorf("project metric filter = %+v, want target-ci since %v", filter, statsSince)
 			}
 		}
 		if len(f.led.eventsSinceCalls) != 0 {
@@ -3519,13 +3520,24 @@ func TestDataStats(t *testing.T) {
 	if want := (reportedContentStats{Required: 40, Missing: 3, Mismatched: 1, Corrected: 5}); stats.ReportedContent != want {
 		t.Errorf("stats reported_content = %+v, want %+v", stats.ReportedContent, want)
 	}
+	if stats.Outcomes.UnitsLanded != 1 || stats.Outcomes.UnitsCompleted != 0 ||
+		stats.Outcomes.WorkItemsCompleted != 0 || stats.Outcomes.TasksCompleted != 0 {
+		t.Errorf("stats outcomes = %+v, want one landed unit excluding withdrawn and open units", stats.Outcomes)
+	}
+	statsAssertDailyDates(t, statsDatesOf(stats.Outcomes.Trend, func(p outcomeTrendPoint) string { return p.Date }),
+		"2026-11-18", "2026-12-17", 30)
+	if gotTrend := statsOutcomeTrend(stats.Outcomes.Trend); !reflect.DeepEqual(gotTrend, map[string]outcomeTrendPoint{
+		wantDay: {Date: wantDay, UnitsLanded: 1},
+	}) {
+		t.Errorf("stats outcome trend = %+v, want one landed unit on %s", gotTrend, wantDay)
+	}
 
-	wantSince := dataNow.Add(-30 * 24 * time.Hour)
+	periodStart, periodEnd := statsPeriod(dataNow, f.reader.loc)
+	wantSince := periodStart
 	if len(f.rec.qualityCalls) != 1 || f.rec.qualityCalls[0].project != app.ID ||
 		!f.rec.qualityCalls[0].since.Equal(wantSince) {
 		t.Errorf("ContentQuality calls = %+v, want project %d since %v", f.rec.qualityCalls, app.ID, wantSince)
 	}
-	periodStart, periodEnd := statsPeriod(dataNow, f.reader.loc)
 	foundStatsList := false
 	for _, filter := range f.led.listFilters {
 		if filter.EndedUntil.IsZero() {
@@ -3581,7 +3593,7 @@ func TestDataReportedContent(t *testing.T) {
 
 	app := external.Project{ID: 1, Name: "example/app"}
 	other := external.Project{ID: 2, Name: "owner/other"}
-	wantSince := dataNow.Add(-statsWindow)
+	wantSince, _ := statsPeriod(dataNow, time.Local)
 
 	t.Run("all projects", func(t *testing.T) {
 		t.Parallel()
@@ -3645,7 +3657,8 @@ func TestDataReportedContent(t *testing.T) {
 		f := dataNewFixture(t, []external.Project{app})
 		f.now = time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
 		f.led.lastSeq = 21
-		atBoundary := f.now.Add(-statsWindow)
+		periodStart, _ := statsPeriod(f.now, time.Local)
+		atBoundary := periodStart
 		tooOld := atBoundary.Add(-time.Second)
 		f.rec.qualityFn = func(_ external.ProjectID, since time.Time) reconcile.Quality {
 			var quality reconcile.Quality
@@ -3666,11 +3679,11 @@ func TestDataReportedContent(t *testing.T) {
 		if want := (reportedContentStats{Required: 1, Corrected: 1}); first.Stats[0].ReportedContent != want {
 			t.Errorf("boundary reported_content = %+v, want %+v", first.Stats[0].ReportedContent, want)
 		}
-		if got := f.rec.qualityCalls[len(f.rec.qualityCalls)-1].since; !got.Equal(f.now.Add(-statsWindow)) {
-			t.Errorf("ContentQuality since = %v, want %v", got, f.now.Add(-statsWindow))
+		if got := f.rec.qualityCalls[len(f.rec.qualityCalls)-1].since; !got.Equal(periodStart) {
+			t.Errorf("ContentQuality since = %v, want %v", got, periodStart)
 		}
 
-		f.now = f.now.Add(2 * time.Second)
+		f.now = f.now.Add(12 * time.Hour)
 		metricsBefore := len(f.led.metricFilters)
 		second := f.readOK(t, "")
 		if len(second.Stats) != 1 {
@@ -4353,6 +4366,67 @@ func dataCacheFixture(t *testing.T, now time.Time) (*dataFixture, external.Proje
 	return f, app, other
 }
 
+func dataStatsCacheEntry(t *testing.T, f *dataFixture) dataCacheEntry[wireSlice[projectStats]] {
+	t.Helper()
+	f.reader.statsCache.mu.Lock()
+	defer f.reader.statsCache.mu.Unlock()
+	entry, ok := f.reader.statsCache.entries[""]
+	if !ok {
+		t.Fatal("stats cache has no entry for all projects")
+	}
+	return entry
+}
+
+// TestDataStatsHorizon checks when a CI record leaves the local calendar
+// statistics window and how future records expire the cache.
+func TestDataStatsHorizon(t *testing.T) {
+	t.Parallel()
+
+	loc := time.FixedZone("UTC+8", 8*60*60)
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, loc)
+	start, _ := statsPeriod(now, loc)
+	cases := []struct {
+		name    string
+		at      time.Time
+		want    time.Time
+		wantHit bool
+	}{
+		{
+			name:    "record inside window leaves after thirty local days",
+			at:      time.Date(2026, 12, 1, 23, 30, 0, 0, loc),
+			want:    time.Date(2026, 12, 31, 0, 0, 0, 0, loc),
+			wantHit: true,
+		},
+		{
+			name:    "period start record leaves at period end",
+			at:      start,
+			want:    time.Date(2026, 12, 18, 0, 0, 0, 0, loc),
+			wantHit: true,
+		},
+		{
+			name: "record before window start has no horizon",
+			at:   start.Add(-time.Second),
+		},
+		{
+			name:    "future record expires at its write time",
+			at:      now.Add(30 * time.Second),
+			want:    now.Add(30 * time.Second),
+			wantHit: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := dataStatsHorizon(tc.at, start, now, loc)
+			if ok != tc.wantHit {
+				t.Fatalf("dataStatsHorizon(%v) ok = %v, want %v", tc.at, ok, tc.wantHit)
+			}
+			if ok && !got.Equal(tc.want) {
+				t.Errorf("dataStatsHorizon(%v) = %v, want %v", tc.at, got, tc.want)
+			}
+		})
+	}
+}
+
 func dataListCalls(filters []ledger.Filter) int {
 	return len(filters)
 }
@@ -5024,33 +5098,35 @@ func TestDataCacheInvalidation(t *testing.T) {
 		}
 	})
 
-	t.Run("metric window expiry alone recomputes", func(t *testing.T) {
+	t.Run("CI metric window follows local calendar days", func(t *testing.T) {
 		t.Parallel()
 		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
 		app := external.Project{ID: 1, Name: "example/app"}
 		f := dataNewFixture(t, []external.Project{app})
 		f.now = now
 		f.led.lastSeq = 9
-		metricAt := now.Add(-30*24*time.Hour + 30*time.Second)
-		f.led.metrics = []dataFakeMetric{{
-			project: app.ID,
-			metric:  ledger.Metric{Item: 301, Kind: ledger.KindUnit, Name: "target-ci", Value: 100, At: metricAt},
-		}}
-
-		first := f.readOK(t, "")
-		if len(first.Stats) != 1 || first.Stats[0].CI.Count != 1 {
-			t.Fatalf("initial stats=%+v, want CI count 1", first.Stats)
+		periodStart, periodEnd := statsPeriod(now, time.Local)
+		f.led.metrics = []dataFakeMetric{
+			{project: app.ID, metric: ledger.Metric{Item: 301, Kind: ledger.KindUnit, Name: "target-ci", Value: 100, At: periodStart}},
+			{project: app.ID, metric: ledger.Metric{Item: 302, Kind: ledger.KindUnit, Name: "target-ci", Value: 999, At: periodStart.Add(-time.Second)}},
+			{project: app.ID, metric: ledger.Metric{Item: 303, Kind: ledger.KindUnit, Name: "target-ci", Value: 888, At: periodEnd}},
+			{project: app.ID, metric: ledger.Metric{Item: 304, Kind: ledger.KindUnit, Name: "target-ci", Value: 300, At: now}},
 		}
 
-		f.now = now.Add(31 * time.Second)
-		metricsBefore := len(f.led.metricFilters)
-		second := f.readOK(t, "")
-		if len(second.Stats) != 1 || second.Stats[0].CI.Count != 0 {
-			t.Fatalf("after metric expiry stats=%+v, want CI excluded", second.Stats)
+		got := f.readOK(t, "")
+		if len(got.Stats) != 1 || got.Stats[0].CI.Count != 2 ||
+			got.Stats[0].CI.MedianSeconds == nil || *got.Stats[0].CI.MedianSeconds != 200 {
+			t.Fatalf("stats = %+v, want CI count 2 with median 200 at period start and now", got.Stats)
 		}
-		if len(f.led.metricFilters) != metricsBefore+1 {
-			t.Errorf("metric expiry did not recompute: Metrics %d->%d",
-				metricsBefore, len(f.led.metricFilters))
+		wantTrend := wireSlice[ciTrendPoint]{
+			{Date: periodStart.Format("2006-01-02"), MedianSeconds: 100, Count: 1},
+			{Date: now.Format("2006-01-02"), MedianSeconds: 300, Count: 1},
+		}
+		if !reflect.DeepEqual(got.Stats[0].CI.Trend, wantTrend) {
+			t.Errorf("ci trend = %#v, want %#v", got.Stats[0].CI.Trend, wantTrend)
+		}
+		if entry := dataStatsCacheEntry(t, f); !entry.validUntil.Equal(periodEnd) {
+			t.Errorf("stats cache validUntil = %v, want %v", entry.validUntil, periodEnd)
 		}
 	})
 
@@ -5109,6 +5185,9 @@ func TestDataCacheInvalidation(t *testing.T) {
 		if len(first.Stats) != 1 || first.Stats[0].CI.Count != 0 {
 			t.Fatalf("initial stats=%+v, want future metric excluded", first.Stats)
 		}
+		if entry := dataStatsCacheEntry(t, f); !entry.validUntil.Equal(futureAt) {
+			t.Errorf("stats cache validUntil = %v, want future metric time %v", entry.validUntil, futureAt)
+		}
 
 		f.now = now.Add(31 * time.Second)
 		metricsBefore := len(f.led.metricFilters)
@@ -5161,7 +5240,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 		}
 	})
 
-	t.Run("DST window start date change recomputes", func(t *testing.T) {
+	t.Run("DST local day keeps unified thirty-day window", func(t *testing.T) {
 		t.Parallel()
 		loc, err := time.LoadLocation("America/New_York")
 		if err != nil {
@@ -5191,30 +5270,31 @@ func TestDataCacheInvalidation(t *testing.T) {
 		f.tel.linkTokens = []dataLinkTokenRow{{link: 1, day: "2026-04-01", tokens: tokenDays["2026-04-01"]}}
 
 		first := f.readOK(t, "")
-		if len(first.Stats) != 1 || len(first.Stats[0].Tokens.Trend) != 32 {
-			t.Fatalf("initial stats=%+v, want 32 token trend dates", first.Stats)
+		if len(first.Stats) != 1 || len(first.Stats[0].Tokens.Trend) != 30 {
+			t.Fatalf("initial stats=%+v, want 30 token trend dates", first.Stats)
 		}
-		if got := first.Stats[0].Tokens.Trend[0].Date; got != "2026-03-07" {
-			t.Fatalf("initial first trend date = %q, want 2026-03-07", got)
+		if got := first.Stats[0].Tokens.Trend[0].Date; got != "2026-03-09" {
+			t.Fatalf("initial first trend date = %q, want 2026-03-09", got)
+		}
+		if got := first.Stats[0].Tokens.Trend[29].Date; got != "2026-04-07" {
+			t.Fatalf("initial last trend date = %q, want 2026-04-07", got)
 		}
 
 		f.now = secondNow
 		eventsBefore := len(f.led.eventsManyCalls)
 		metricsBefore := len(f.led.metricFilters)
 		second := f.readOK(t, "")
-		if len(second.Stats) != 1 || len(second.Stats[0].Tokens.Trend) != 31 {
-			t.Fatalf("second stats=%+v, want 31 token trend dates", second.Stats)
+		if len(second.Stats) != 1 || len(second.Stats[0].Tokens.Trend) != 30 {
+			t.Fatalf("second stats=%+v, want 30 token trend dates", second.Stats)
 		}
-		if got := second.Stats[0].Tokens.Trend[0].Date; got != "2026-03-08" {
-			t.Fatalf("second first trend date = %q, want 2026-03-08", got)
+		if got := second.Stats[0].Tokens.Trend[0].Date; got != "2026-03-09" {
+			t.Fatalf("second first trend date = %q, want 2026-03-09", got)
 		}
-		items := []statsItemData{{Item: unit, Events: []ledger.EventRecord{record}}}
-		want := buildStats(app.Name, []ledger.Metric{metric}, tokenDays, items, reconcile.Quality{}, secondNow, loc)
-		if !reflect.DeepEqual(second.Stats[0], want) {
-			t.Errorf("second stats = %+v, want uncached buildStats %+v", second.Stats[0], want)
+		if !reflect.DeepEqual(second.Stats, first.Stats) {
+			t.Errorf("same-day stats = %+v, want cached %+v", second.Stats, first.Stats)
 		}
-		if len(f.led.eventsManyCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+2 {
-			t.Errorf("DST window start change did not recompute: Events %d->%d Metrics %d->%d",
+		if len(f.led.eventsManyCalls) != eventsBefore || len(f.led.metricFilters) != metricsBefore {
+			t.Errorf("same local day recomputed stats: Events %d->%d Metrics %d->%d",
 				eventsBefore, len(f.led.eventsManyCalls), metricsBefore, len(f.led.metricFilters))
 		}
 	})
@@ -5230,8 +5310,8 @@ func TestDataCacheInvalidation(t *testing.T) {
 		if len(first.Stats) != 1 {
 			t.Fatalf("stats = %+v, want one project", first.Stats)
 		}
-		if len(first.Stats[0].Tokens.Trend) != 31 {
-			t.Fatalf("token trend points = %d, want 31", len(first.Stats[0].Tokens.Trend))
+		if len(first.Stats[0].Tokens.Trend) != 30 {
+			t.Fatalf("token trend points = %d, want 30", len(first.Stats[0].Tokens.Trend))
 		}
 		oldLast := first.Stats[0].Tokens.Trend[len(first.Stats[0].Tokens.Trend)-1].Date
 		if oldLast != "2026-12-17" {
@@ -5241,8 +5321,8 @@ func TestDataCacheInvalidation(t *testing.T) {
 		f.now = now.Add(30 * time.Second)
 		metricsBefore := len(f.led.metricFilters)
 		second := f.readOK(t, "")
-		if len(second.Stats) != 1 || len(second.Stats[0].Tokens.Trend) != 31 {
-			t.Fatalf("stats after midnight = %+v, want 31 token trend points", second.Stats)
+		if len(second.Stats) != 1 || len(second.Stats[0].Tokens.Trend) != 30 {
+			t.Fatalf("stats after midnight = %+v, want 30 token trend points", second.Stats)
 		}
 		newLast := second.Stats[0].Tokens.Trend[len(second.Stats[0].Tokens.Trend)-1].Date
 		if newLast != "2026-12-18" {

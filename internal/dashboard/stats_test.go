@@ -102,6 +102,17 @@ func statsReturnedTrendTotal(trend wireSlice[returnedTrendPoint]) int {
 	return total
 }
 
+func statsOutcomeTrend(trend wireSlice[outcomeTrendPoint]) map[string]outcomeTrendPoint {
+	counts := make(map[string]outcomeTrendPoint)
+	for _, point := range trend {
+		if point.UnitsLanded != 0 || point.UnitsCompleted != 0 ||
+			point.WorkItemsCompleted != 0 || point.TasksCompleted != 0 {
+			counts[point.Date] = point
+		}
+	}
+	return counts
+}
+
 // TestStatsTokenUsageFromAgentLinks checks REQ-dashboard-023: token usage
 // comes from attributed telemetry link totals, ignores reported ledger tokens,
 // and refreshes without rebuilding the statistics cache.
@@ -138,8 +149,8 @@ func TestStatsTokenUsageFromAgentLinks(t *testing.T) {
 		t.Errorf("AgentLinks filters = %+v, want project %d without Active", f.led.agentLinkFilters, app.ID)
 	}
 	if len(f.tel.linkTokensCalls) != 1 || !reflect.DeepEqual(f.tel.linkTokensCalls[0].links, []ledger.LinkID{10}) ||
-		f.tel.linkTokensCalls[0].from != "2026-11-17" || f.tel.linkTokensCalls[0].to != today {
-		t.Errorf("LinkTokensByDay calls = %+v, want links [10] from 2026-11-17 to %s", f.tel.linkTokensCalls, today)
+		f.tel.linkTokensCalls[0].from != "2026-11-18" || f.tel.linkTokensCalls[0].to != today {
+		t.Errorf("LinkTokensByDay calls = %+v, want links [10] from 2026-11-18 to %s", f.tel.linkTokensCalls, today)
 	}
 
 	metricsBefore := len(f.led.metricFilters)
@@ -222,8 +233,8 @@ func TestStatsTokenAttributionSelection(t *testing.T) {
 	for _, call := range f.tel.linkTokensCalls {
 		if reflect.DeepEqual(call.links, []ledger.LinkID{20, 21, 22, 23}) {
 			found = true
-			if call.from != "2026-11-17" || call.to != nowDay {
-				t.Errorf("app LinkTokensByDay range = %s..%s, want 2026-11-17..%s", call.from, call.to, nowDay)
+			if call.from != "2026-11-18" || call.to != nowDay {
+				t.Errorf("app LinkTokensByDay range = %s..%s, want 2026-11-18..%s", call.from, call.to, nowDay)
 			}
 		}
 	}
@@ -253,19 +264,28 @@ func TestStatsTokenUsageLocalDayRange(t *testing.T) {
 	}
 
 	resp := f.readOK(t, app.Name)
-	if len(resp.Stats) != 1 || resp.Stats[0].Tokens.Sum != 600 {
-		t.Fatalf("stats = %+v, want 600 from local days 2026-11-16..2026-12-16", resp.Stats)
+	if len(resp.Stats) != 1 || resp.Stats[0].Tokens.Sum != 500 {
+		t.Fatalf("stats = %+v, want 500 from local days 2026-11-17..2026-12-16", resp.Stats)
 	}
 	if len(f.tel.linkTokensCalls) != 1 ||
-		f.tel.linkTokensCalls[0].from != "2026-11-16" || f.tel.linkTokensCalls[0].to != "2026-12-16" {
-		t.Errorf("LinkTokensByDay calls = %+v, want range 2026-11-16..2026-12-16", f.tel.linkTokensCalls)
+		f.tel.linkTokensCalls[0].from != "2026-11-17" || f.tel.linkTokensCalls[0].to != "2026-12-16" {
+		t.Errorf("LinkTokensByDay calls = %+v, want range 2026-11-17..2026-12-16", f.tel.linkTokensCalls)
 	}
 	points := make(map[string]tokenTrendPoint, len(resp.Stats[0].Tokens.Trend))
 	for _, point := range resp.Stats[0].Tokens.Trend {
 		points[point.Date] = point
 	}
-	if points["2026-11-16"].Input != 100 || points["2026-11-17"].Input != 200 ||
-		points["2026-12-16"].Output != 300 || points["2026-12-17"].Sum != 0 {
+	if len(resp.Stats[0].Tokens.Trend) != 30 {
+		t.Errorf("token trend points = %d, want 30", len(resp.Stats[0].Tokens.Trend))
+	}
+	if _, ok := points["2026-11-16"]; ok {
+		t.Errorf("token trend includes date before local window: %+v", points["2026-11-16"])
+	}
+	if _, ok := points["2026-12-17"]; ok {
+		t.Errorf("token trend includes date after local window: %+v", points["2026-12-17"])
+	}
+	if points["2026-11-17"].Input != 200 || points["2026-12-16"].Output != 300 ||
+		points["2026-11-18"].Sum != 0 {
 		t.Errorf("token trend = %+v, want local days at window ends only", resp.Stats[0].Tokens.Trend)
 	}
 }
@@ -288,7 +308,7 @@ func TestStatsEmpty(t *testing.T) {
 		t.Errorf("returned count = %d, want 0", got.Returned.Count)
 	}
 	statsAssertDailyDates(t, statsDatesOf(got.Returned.Trend, func(p returnedTrendPoint) string { return p.Date }),
-		"2026-11-17", "2026-12-17", 31)
+		"2026-11-18", "2026-12-17", 30)
 	if len(statsReturnedCounts(got.Returned.Trend)) != 0 {
 		t.Errorf("returned trend has nonzero points: %v", got.Returned.Trend)
 	}
@@ -306,7 +326,7 @@ func TestStatsEmpty(t *testing.T) {
 		t.Errorf("tokens = %+v, want zero totals", got.Tokens)
 	}
 	statsAssertDailyDates(t, statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date }),
-		"2026-11-17", "2026-12-17", 31)
+		"2026-11-18", "2026-12-17", 30)
 	if len(statsTokenSums(got.Tokens.Trend)) != 0 {
 		t.Errorf("token trend has nonzero points: %v", got.Tokens.Trend)
 	}
@@ -317,6 +337,18 @@ func TestStatsEmpty(t *testing.T) {
 	}
 	if got.ReportedContent != (reportedContentStats{}) {
 		t.Errorf("reported content = %+v, want zeros", got.ReportedContent)
+	}
+	if got.Outcomes.UnitsLanded != 0 || got.Outcomes.UnitsCompleted != 0 ||
+		got.Outcomes.WorkItemsCompleted != 0 || got.Outcomes.TasksCompleted != 0 {
+		t.Errorf("outcomes = %+v, want zero totals", got.Outcomes)
+	}
+	statsAssertDailyDates(t, statsDatesOf(got.Outcomes.Trend, func(p outcomeTrendPoint) string { return p.Date }),
+		"2026-11-18", "2026-12-17", 30)
+	for _, point := range got.Outcomes.Trend {
+		if point.UnitsLanded != 0 || point.UnitsCompleted != 0 ||
+			point.WorkItemsCompleted != 0 || point.TasksCompleted != 0 {
+			t.Errorf("empty outcome trend point = %+v, want zeros", point)
+		}
 	}
 }
 
@@ -468,6 +500,16 @@ func TestStatsEndedPeriodSelection(t *testing.T) {
 	if !reflect.DeepEqual(phase.Trend, wantTrend) {
 		t.Errorf("phase trend = %#v, want %#v", phase.Trend, wantTrend)
 	}
+	if got.Outcomes.UnitsLanded != 2 || got.Outcomes.UnitsCompleted != 1 {
+		t.Errorf("outcomes = %+v, want 2 landed and 1 completed unit in period", got.Outcomes)
+	}
+	if gotTrend := statsOutcomeTrend(got.Outcomes.Trend); !reflect.DeepEqual(gotTrend, map[string]outcomeTrendPoint{
+		"2026-02-09": {Date: "2026-02-09", UnitsLanded: 1},
+		"2026-03-08": {Date: "2026-03-08", UnitsLanded: 1},
+		"2026-03-10": {Date: "2026-03-10", UnitsCompleted: 1},
+	}) {
+		t.Errorf("outcome trend = %#v, want period start, DST day and today points", gotTrend)
+	}
 
 	santiago, err := time.LoadLocation("America/Santiago")
 	if err != nil {
@@ -570,12 +612,33 @@ func TestStatsCategoriesAndTrends(t *testing.T) {
 		t.Errorf("returned count = %d, want 3", got.Returned.Count)
 	}
 	statsAssertDailyDates(t, statsDatesOf(got.Returned.Trend, func(p returnedTrendPoint) string { return p.Date }),
-		"2026-11-17", "2026-12-17", 31)
+		"2026-11-18", "2026-12-17", 30)
 	if gotCounts, want := statsReturnedCounts(got.Returned.Trend), map[string]int{"2026-12-12": 1, "2026-12-16": 2}; !reflect.DeepEqual(gotCounts, want) {
 		t.Errorf("returned trend counts = %v, want %v", gotCounts, want)
 	}
 	if total := statsReturnedTrendTotal(got.Returned.Trend); total != 3 {
 		t.Errorf("returned trend total = %d, want 3", total)
+	}
+
+	if got.Outcomes.UnitsLanded != 2 || got.Outcomes.UnitsCompleted != 0 ||
+		got.Outcomes.WorkItemsCompleted != 0 || got.Outcomes.TasksCompleted != 0 {
+		t.Errorf("outcomes = %+v, want 2 landed units", got.Outcomes)
+	}
+	statsAssertDailyDates(t, statsDatesOf(got.Outcomes.Trend, func(p outcomeTrendPoint) string { return p.Date }),
+		"2026-11-18", "2026-12-17", 30)
+	wantOutcomeTrend := map[string]outcomeTrendPoint{
+		"2026-12-12": {Date: "2026-12-12", UnitsLanded: 1},
+		"2026-12-16": {Date: "2026-12-16", UnitsLanded: 1},
+	}
+	for _, point := range got.Outcomes.Trend {
+		if want, ok := wantOutcomeTrend[point.Date]; ok {
+			if point != want {
+				t.Errorf("outcome trend point %s = %+v, want %+v", point.Date, point, want)
+			}
+		} else if point.UnitsLanded != 0 || point.UnitsCompleted != 0 ||
+			point.WorkItemsCompleted != 0 || point.TasksCompleted != 0 {
+			t.Errorf("outcome trend point %s = %+v, want zeros", point.Date, point)
+		}
 	}
 
 	if got.CI.MedianSeconds == nil {
@@ -600,7 +663,7 @@ func TestStatsCategoriesAndTrends(t *testing.T) {
 		t.Errorf("token totals = %+v, want sum 400 with categories 170/90/85/55", got.Tokens)
 	}
 	statsAssertDailyDates(t, statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date }),
-		"2026-11-17", "2026-12-17", 31)
+		"2026-11-18", "2026-12-17", 30)
 	if gotSums, want := statsTokenSums(got.Tokens.Trend), map[string]int64{"2026-12-15": 50, "2026-12-16": 350}; !reflect.DeepEqual(gotSums, want) {
 		t.Errorf("token trend sums = %v, want %v", gotSums, want)
 	}
@@ -628,14 +691,13 @@ func TestStatsCategoriesAndTrends(t *testing.T) {
 	}
 }
 
-// TestStatsWindowBoundary checks the rolling window for CI and tokens while
-// phase and return selection follows the aligned local-day ended period.
+// TestStatsWindowBoundary checks phase, return, CI, token and outcome selection
+// at the unified thirty-local-day window boundaries.
 func TestStatsWindowBoundary(t *testing.T) {
 	t.Parallel()
 
 	loc := time.FixedZone("UTC+8", 8*60*60)
 	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
-	start := now.Add(-statsWindow)
 	periodStart, periodEnd := statsPeriod(now, loc)
 	early := periodStart.Add(-time.Second)
 
@@ -662,18 +724,18 @@ func TestStatsWindowBoundary(t *testing.T) {
 		),
 	}
 	metrics := []ledger.Metric{
-		statsMetric("target-ci", 600, start),
-		statsMetric("target-ci", 999, start.Add(-time.Second)),
+		statsMetric("target-ci", 600, periodStart),
+		statsMetric("target-ci", 999, early),
 		statsMetric("target-ci", 400, now),
 		statsMetric("target-ci", 888, now.Add(time.Second)),
-		statsMetric("tokens", 50, start),
-		statsMetric("tokens", 999, start.Add(-time.Second)),
+		statsMetric("tokens", 50, periodStart),
+		statsMetric("tokens", 999, early),
 		statsMetric("tokens", 25, now),
 		statsMetric("tokens", 888, now.Add(time.Second)),
 	}
 	tokenDays := map[telemetry.Day]telemetry.Tokens{
-		"2026-11-17": {Input: 30, Output: 20},
-		"2026-11-16": {Input: 999},
+		"2026-11-18": {Input: 30, Output: 20},
+		"2026-11-17": {Input: 999},
 		"2026-12-17": {CacheRead: 25},
 		"2026-12-18": {Input: 888},
 	}
@@ -704,6 +766,16 @@ func TestStatsWindowBoundary(t *testing.T) {
 	if gotCounts, want := statsReturnedCounts(got.Returned.Trend), map[string]int{"2026-11-18": 1, "2026-12-17": 1}; !reflect.DeepEqual(gotCounts, want) {
 		t.Errorf("returned trend counts = %v, want %v", gotCounts, want)
 	}
+	if got.Outcomes.UnitsLanded != 3 || got.Outcomes.UnitsCompleted != 0 ||
+		got.Outcomes.WorkItemsCompleted != 0 || got.Outcomes.TasksCompleted != 0 {
+		t.Errorf("outcomes = %+v, want 3 landed units", got.Outcomes)
+	}
+	if gotCounts, want := statsOutcomeTrend(got.Outcomes.Trend), map[string]outcomeTrendPoint{
+		"2026-11-18": {Date: "2026-11-18", UnitsLanded: 1},
+		"2026-12-17": {Date: "2026-12-17", UnitsLanded: 2},
+	}; !reflect.DeepEqual(gotCounts, want) {
+		t.Errorf("outcome trend counts = %v, want %v", gotCounts, want)
+	}
 
 	if got.CI.MedianSeconds == nil || *got.CI.MedianSeconds != 500 {
 		t.Errorf("ci median = %v, want 500", got.CI.MedianSeconds)
@@ -712,7 +784,7 @@ func TestStatsWindowBoundary(t *testing.T) {
 		t.Errorf("ci count = %d, want 2", got.CI.Count)
 	}
 	wantCITrend := wireSlice[ciTrendPoint]{
-		{Date: "2026-11-17", MedianSeconds: 600, Count: 1},
+		{Date: "2026-11-18", MedianSeconds: 600, Count: 1},
 		{Date: "2026-12-17", MedianSeconds: 400, Count: 1},
 	}
 	if !reflect.DeepEqual(got.CI.Trend, wantCITrend) {
@@ -722,7 +794,7 @@ func TestStatsWindowBoundary(t *testing.T) {
 	if got.Tokens.Sum != 75 || got.Tokens.Input != 30 || got.Tokens.Output != 20 || got.Tokens.CacheRead != 25 {
 		t.Errorf("token totals = %+v, want sum 75 with 30/20/25", got.Tokens)
 	}
-	if gotSums, want := statsTokenSums(got.Tokens.Trend), map[string]int64{"2026-11-17": 50, "2026-12-17": 25}; !reflect.DeepEqual(gotSums, want) {
+	if gotSums, want := statsTokenSums(got.Tokens.Trend), map[string]int64{"2026-11-18": 50, "2026-12-17": 25}; !reflect.DeepEqual(gotSums, want) {
 		t.Errorf("token trend sums = %v, want %v", gotSums, want)
 	}
 }
@@ -851,6 +923,72 @@ func TestStatsExclusionsAndKinds(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got.Phases, want) {
 		t.Errorf("phases = %#v, want %#v", got.Phases, want)
+	}
+	if got.Outcomes.UnitsLanded != 1 || got.Outcomes.UnitsCompleted != 1 ||
+		got.Outcomes.WorkItemsCompleted != 1 || got.Outcomes.TasksCompleted != 1 {
+		t.Errorf("outcomes = %+v, want one landed unit, one completed unit, one work item and one task", got.Outcomes)
+	}
+}
+
+// TestStatsOutcomes checks the four outcome counts, their thirty-day trend,
+// and the exclusion of withdrawn, open and out-of-window items.
+func TestStatsOutcomes(t *testing.T) {
+	t.Parallel()
+
+	loc := time.FixedZone("UTC+8", 8*60*60)
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
+	periodStart, periodEnd := statsPeriod(now, loc)
+	at := func(day int, hour int) time.Time {
+		return time.Date(2026, 12, day, hour, 0, 0, 0, loc)
+	}
+
+	items := []statsItemData{
+		statsItem(1, ledger.KindUnit, ledger.EventLanded, at(1, 9), nil, nil),
+		statsItem(2, ledger.KindUnit, ledger.EventLanded, at(2, 10), nil, nil),
+		statsItem(3, ledger.KindUnit, ledger.EventCompleted, at(4, 11), nil, nil),
+		statsItem(4, ledger.KindUnit, ledger.EventWithdrawn, at(5, 9), nil, nil),
+		statsItem(5, ledger.KindUnit, ledger.EventStarted, time.Time{}, nil, nil),
+		statsItem(6, ledger.KindWorkItem, ledger.EventCompleted, at(6, 9), nil, nil),
+		statsItem(7, ledger.KindWorkItem, ledger.EventWithdrawn, at(7, 9), nil, nil),
+		statsItem(8, ledger.KindTask, ledger.EventCompleted, at(8, 9), nil, nil),
+		statsItem(9, ledger.KindTask, ledger.EventCompleted, at(9, 9), nil, nil),
+		statsItem(10, ledger.KindUnit, ledger.EventLanded, periodStart.Add(-time.Second), nil, nil),
+		statsItem(11, ledger.KindWorkItem, ledger.EventCompleted, periodEnd, nil, nil),
+		statsItem(12, ledger.KindTask, ledger.EventCompleted, periodEnd.Add(time.Hour), nil, nil),
+		statsItem(13, ledger.KindUnit, ledger.EventLanded, periodStart, nil, nil),
+		statsItem(14, ledger.KindUnit, ledger.EventCompleted, periodEnd.Add(-time.Second), nil, nil),
+	}
+
+	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc)
+	if got.Outcomes.UnitsLanded != 3 || got.Outcomes.UnitsCompleted != 2 ||
+		got.Outcomes.WorkItemsCompleted != 1 || got.Outcomes.TasksCompleted != 2 {
+		t.Fatalf("outcomes = %+v, want 3 landed units, 2 completed units, 1 work item and 2 tasks", got.Outcomes)
+	}
+	statsAssertDailyDates(t, statsDatesOf(got.Outcomes.Trend, func(p outcomeTrendPoint) string { return p.Date }),
+		"2026-11-18", "2026-12-17", 30)
+	want := map[string]outcomeTrendPoint{
+		"2026-11-18": {Date: "2026-11-18", UnitsLanded: 1},
+		"2026-12-01": {Date: "2026-12-01", UnitsLanded: 1},
+		"2026-12-02": {Date: "2026-12-02", UnitsLanded: 1},
+		"2026-12-04": {Date: "2026-12-04", UnitsCompleted: 1},
+		"2026-12-06": {Date: "2026-12-06", WorkItemsCompleted: 1},
+		"2026-12-08": {Date: "2026-12-08", TasksCompleted: 1},
+		"2026-12-09": {Date: "2026-12-09", TasksCompleted: 1},
+		"2026-12-17": {Date: "2026-12-17", UnitsCompleted: 1},
+	}
+	if gotTrend := statsOutcomeTrend(got.Outcomes.Trend); !reflect.DeepEqual(gotTrend, want) {
+		t.Errorf("outcome trend = %#v, want %#v", gotTrend, want)
+	}
+	var sums outcomeTrendPoint
+	for _, point := range got.Outcomes.Trend {
+		sums.UnitsLanded += point.UnitsLanded
+		sums.UnitsCompleted += point.UnitsCompleted
+		sums.WorkItemsCompleted += point.WorkItemsCompleted
+		sums.TasksCompleted += point.TasksCompleted
+	}
+	if sums.UnitsLanded != got.Outcomes.UnitsLanded || sums.UnitsCompleted != got.Outcomes.UnitsCompleted ||
+		sums.WorkItemsCompleted != got.Outcomes.WorkItemsCompleted || sums.TasksCompleted != got.Outcomes.TasksCompleted {
+		t.Errorf("outcome trend sums = %+v, want totals from %+v", sums, got.Outcomes)
 	}
 }
 
@@ -1123,7 +1261,7 @@ func TestStatsTimezones(t *testing.T) {
 				time.Date(2026, 3, 8, 6, 30, 0, 0, time.UTC),
 				time.Date(2026, 3, 8, 7, 30, 0, 0, time.UTC),
 			},
-			wantFirst: "2026-02-08",
+			wantFirst: "2026-02-09",
 			wantLast:  "2026-03-10",
 		},
 		{
@@ -1133,7 +1271,7 @@ func TestStatsTimezones(t *testing.T) {
 				time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC),
 				time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC),
 			},
-			wantFirst: "2026-10-04",
+			wantFirst: "2026-10-05",
 			wantLast:  "2026-11-03",
 		},
 	}
@@ -1155,12 +1293,12 @@ func TestStatsTimezones(t *testing.T) {
 		got := buildStats("example/app", nil, tokenDays, items, reconcile.Quality{}, tc.now, loc)
 
 		tokenDates := statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date })
-		statsAssertDailyDates(t, tokenDates, tc.wantFirst, tc.wantLast, 31)
+		statsAssertDailyDates(t, tokenDates, tc.wantFirst, tc.wantLast, 30)
 		if sums := statsTokenSums(got.Tokens.Trend); !reflect.DeepEqual(sums, map[string]int64{day: 30}) {
 			t.Errorf("%s token trend sums = %v, want {%s: 30}", tc.name, sums, day)
 		}
 		returnedDates := statsDatesOf(got.Returned.Trend, func(p returnedTrendPoint) string { return p.Date })
-		statsAssertDailyDates(t, returnedDates, tc.wantFirst, tc.wantLast, 31)
+		statsAssertDailyDates(t, returnedDates, tc.wantFirst, tc.wantLast, 30)
 		if counts := statsReturnedCounts(got.Returned.Trend); !reflect.DeepEqual(counts, map[string]int{day: 2}) {
 			t.Errorf("%s returned trend counts = %v, want {%s: 2}", tc.name, counts, day)
 		}
@@ -1209,7 +1347,7 @@ func statsAssertDstMidnightSwitch(t *testing.T) {
 			name:      "Santiago switch day noon",
 			zone:      "America/Santiago",
 			now:       func(loc *time.Location) time.Time { return time.Date(2026, 9, 6, 12, 0, 0, 0, loc) },
-			wantFirst: "2026-08-07",
+			wantFirst: "2026-08-08",
 			wantLast:  "2026-09-06",
 			switchDay: "2026-09-06",
 		},
@@ -1217,7 +1355,7 @@ func statsAssertDstMidnightSwitch(t *testing.T) {
 			name:      "Santiago absolute now",
 			zone:      "America/Santiago",
 			now:       func(*time.Location) time.Time { return time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC) },
-			wantFirst: "2026-08-11",
+			wantFirst: "2026-08-12",
 			wantLast:  "2026-09-10",
 			switchDay: "2026-09-06",
 		},
@@ -1225,7 +1363,7 @@ func statsAssertDstMidnightSwitch(t *testing.T) {
 			name:      "Havana switch day noon",
 			zone:      "America/Havana",
 			now:       func(loc *time.Location) time.Time { return time.Date(2026, 3, 8, 12, 0, 0, 0, loc) },
-			wantFirst: "2026-02-06",
+			wantFirst: "2026-02-07",
 			wantLast:  "2026-03-08",
 			switchDay: "2026-03-08",
 		},
@@ -1233,7 +1371,7 @@ func statsAssertDstMidnightSwitch(t *testing.T) {
 			name:      "Azores switch day noon",
 			zone:      "Atlantic/Azores",
 			now:       func(loc *time.Location) time.Time { return time.Date(2026, 3, 29, 12, 0, 0, 0, loc) },
-			wantFirst: "2026-02-27",
+			wantFirst: "2026-02-28",
 			wantLast:  "2026-03-29",
 			switchDay: "2026-03-29",
 		},
@@ -1265,9 +1403,9 @@ func statsAssertDstMidnightSwitch(t *testing.T) {
 			got := buildStats("example/app", nil, tokenDays, items, reconcile.Quality{}, now, loc)
 
 			tokenDates := statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date })
-			statsAssertDailyDates(t, tokenDates, tc.wantFirst, tc.wantLast, 31)
+			statsAssertDailyDates(t, tokenDates, tc.wantFirst, tc.wantLast, 30)
 			returnedDates := statsDatesOf(got.Returned.Trend, func(p returnedTrendPoint) string { return p.Date })
-			statsAssertDailyDates(t, returnedDates, tc.wantFirst, tc.wantLast, 31)
+			statsAssertDailyDates(t, returnedDates, tc.wantFirst, tc.wantLast, 30)
 
 			for _, dates := range [][]string{tokenDates, returnedDates} {
 				count := 0

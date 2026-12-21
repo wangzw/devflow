@@ -593,12 +593,17 @@ func TestModuleRequestAllProjects(t *testing.T) {
 	if appStats.CI.MedianSeconds == nil || *appStats.CI.MedianSeconds != 600 || appStats.CI.Count != 1 {
 		t.Errorf("app ci = %+v, want 600/1", appStats.CI)
 	}
+	if appStats.Outcomes.UnitsLanded != 1 || appStats.Outcomes.UnitsCompleted != 0 ||
+		appStats.Outcomes.WorkItemsCompleted != 0 || appStats.Outcomes.TasksCompleted != 0 ||
+		len(appStats.Outcomes.Trend) != 30 {
+		t.Errorf("app outcomes = %+v, want one landed unit and 30 trend dates", appStats.Outcomes)
+	}
 	if len(appStats.CI.Trend) != 1 || appStats.CI.Trend[0].Date != moduleDate(dataNow.Add(-48*time.Hour)) ||
 		appStats.CI.Trend[0].MedianSeconds != 600 || appStats.CI.Trend[0].Count != 1 {
 		t.Errorf("app ci trend = %+v", appStats.CI.Trend)
 	}
-	if appStats.Returned.Count != 1 || len(appStats.Returned.Trend) != 31 {
-		t.Errorf("app returned = count %d, trend len %d, want 1 and 31", appStats.Returned.Count, len(appStats.Returned.Trend))
+	if appStats.Returned.Count != 1 || len(appStats.Returned.Trend) != 30 {
+		t.Errorf("app returned = count %d, trend len %d, want 1 and 30", appStats.Returned.Count, len(appStats.Returned.Trend))
 	} else {
 		wantDate := moduleDate(dataNow.Add(-24 * time.Hour))
 		found := false
@@ -615,8 +620,8 @@ func TestModuleRequestAllProjects(t *testing.T) {
 		}
 	}
 	if appStats.Tokens.Sum != 100 || appStats.Tokens.Input != 60 || appStats.Tokens.Output != 40 ||
-		appStats.Tokens.CacheRead != 0 || appStats.Tokens.CacheCreation != 0 || len(appStats.Tokens.Trend) != 31 {
-		t.Errorf("app tokens = %+v, want sum 100 with 60/40, trend len %d", appStats.Tokens, 31)
+		appStats.Tokens.CacheRead != 0 || appStats.Tokens.CacheCreation != 0 || len(appStats.Tokens.Trend) != 30 {
+		t.Errorf("app tokens = %+v, want sum 100 with 60/40, trend len %d", appStats.Tokens, 30)
 	} else {
 		wantDate := moduleDate(dataNow.Add(-time.Hour))
 		found := false
@@ -636,7 +641,8 @@ func TestModuleRequestAllProjects(t *testing.T) {
 	if otherStats.Project != "owner/other" || len(otherStats.Phases) != 0 ||
 		otherStats.CI.MedianSeconds != nil || otherStats.CI.Count != 0 || otherStats.CI.Trend == nil ||
 		otherStats.Tokens.Sum != 200 || otherStats.Tokens.CacheRead != 120 || otherStats.Tokens.CacheCreation != 80 ||
-		otherStats.Tokens.Input != 0 || otherStats.Tokens.Output != 0 || otherStats.Returned.Count != 0 {
+		otherStats.Tokens.Input != 0 || otherStats.Tokens.Output != 0 || otherStats.Returned.Count != 0 ||
+		otherStats.Outcomes.UnitsLanded != 1 || len(otherStats.Outcomes.Trend) != 30 {
 		t.Errorf("other stats = %+v", otherStats)
 	}
 
