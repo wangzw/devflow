@@ -15,7 +15,7 @@ architect-a 开了 issue #51 忘记登记，用户自己开了 #52；engineer-1 
 3. architect-a 问用户 #52 要不要做，用户说暂时不做，architect-a 说明原因。
 4. architect-a 和 engineer-1 都收到单元 12 次序不对的异常。engineer-1 补登开工，写明在送审之前，单元 12 仍是“Submitted”，异常消失。
 5. engineer-1 收到单元 11 的 issue 一直没有关的异常，关闭 issue，异常消失。
-6. 用户在 Dashboard 上看到 Agent anomalies 默认收起、标题显示 `Agent anomalies (active 0 · 7d cleared …, dismissed …)` 的语义计数（7 天窗口 `raised > 0` 且 `by_kind` 非空时还带 `main <可读种类>`），不显示 `(0)`，展开后在收敛面板看到 7 天内的说明原因历史；在 Decisions 的异常说明折叠或批次里看到 #52 的说明原因，它不混在主决策墙里。自动刷新时这些区块和行保持展开，焦点和滚动位置不变，键盘焦点和状态文字清晰可辨。
+6. 用户在 Dashboard 顶部总览条看到 `Active anomalies` 和 `Decisions changed` 为 0；Agent anomalies 默认收起、标题显示 `Agent anomalies (active 0 · 7d cleared …, dismissed …)` 的语义计数（7 天窗口 `raised > 0` 且 `by_kind` 非空时还带 `main <可读种类>`），不显示 `(0)`，展开后在收敛面板看到 7 天内的说明原因历史和“No anomalies.”；在 Decisions 的异常说明折叠或批次里看到 #52 的说明原因，它不混在主决策墙里。自动刷新时这些区块和行保持展开，焦点和滚动位置不变，键盘焦点和状态文字清晰可辨。
 
 ## 结果
 
@@ -54,6 +54,7 @@ architect-a 开了 issue #51 忘记登记，用户自己开了 #52；engineer-1 
 - `REQ-dashboard-042`
 - `REQ-dashboard-044`
 - `REQ-dashboard-046`
+- `REQ-dashboard-047`
 
 ## 端到端测试
 

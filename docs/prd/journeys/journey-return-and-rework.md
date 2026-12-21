@@ -12,8 +12,8 @@ architect [会话](../../glossary.md)，对验收作结论；engineer 会话，�
 
 1. architect-a 评审 C2，发现缺少超时的测试和一处命名问题。
 2. architect-a 登记退回 C2 和原因，把 issue 改回 In progress，发消息逐条列出问题。
-3. 用户在 Dashboard 的 Units 看板上看到 In progress 列默认展开，排在列内最前的单元 12 的卡片摘要显示“Returned”、停在这个状态的时间和平时用时，警示样式和状态文字对比度清晰。
-4. engineer-1 登记开工，In progress 列仍默认展开，Dashboard 随即只更新变化的单元卡片并显示“In progress”，已打开的卡片详情、焦点和滚动位置保持不变。
+3. 用户在 Dashboard 顶部总览条看到 `Returned` 计数，在 Units 看板上看到 In progress 列默认展开，排在列内最前的单元 12 的卡片摘要显示“Returned”、停在这个状态的时间和平时用时，警示样式和状态文字对比度清晰；停在这个状态达到平时用时 5 倍时，卡片摘要和 Tasks 展开单元行显示“Unusually long (5× usual)”。
+4. engineer-1 登记开工，In progress 列仍默认展开，Dashboard 随即只更新变化的单元卡片并显示“In progress”，已打开的卡片详情、焦点和滚动位置保持不变，停在这个状态达到平时用时 5 倍时的超长用时提示随之消失。
 5. engineer-1 修好两个问题，重新送审 C3，逐条写明怎样处理的。
 6. architect-a 再次评审，批准 C3。
 7. engineer-1 基于最新 `next_base` 构建合并段并上车，C3 的改动落地；上车不重新送审，也不因变基重新运行本地测试。
@@ -54,6 +54,7 @@ architect [会话](../../glossary.md)，对验收作结论；engineer 会话，�
 - `REQ-dashboard-041`
 - `REQ-dashboard-044`
 - `REQ-dashboard-046`
+- `REQ-dashboard-047`
 
 ## 端到端测试
 

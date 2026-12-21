@@ -6,7 +6,7 @@
 
 ## 范围
 
-- 首页从上到下分为 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics 七个区块，显示待定事项、由会话处理的异常及其收敛汇总、未结束的任务和单元、开着的[等待记录](../../glossary.md)、统计信息、最近 7 天结束的条目、按用户、Agent 和异常说明分类的决策和会话，以及哪个会话没有收到[遥测](../../glossary.md)。Needs you 只列待定事项，异常单列在 Agent anomalies。Needs you、Agent anomalies、Tasks 和 Decisions 默认收起，标题显示条数或语义计数，展开后显示原有内容；Units 的卡片默认显示摘要，展开后显示详情。Units 看板按优先级呈现列：Queued 和 In progress 默认展开，In review、Ready to land 和 Done, last 7 days 有卡片时默认收起，零计数列紧凑显示；看板前汇总 Top blockers，Tasks 行显示 blocked 数量，卡片上的 issue 标识保持单行，单项目视图下省略重复的项目前缀。列的次序和列内次序不变，不增加移动端专项要求。
+- 首页在七个区块之前有一条顶部总览条，汇总 Needs you、Active anomalies、Open tasks、Open units、In progress、Returned、Waiting、Blocked、Unusually long、Decisions changed 和 Sessions flagged 的数量，点击某一项只展开、滚动并聚焦对应区块，不新增请求、不改地址或过滤条件。首页从上到下分为 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics 七个区块，显示待定事项、由会话处理的异常及其收敛汇总、未结束的任务和单元、开着的[等待记录](../../glossary.md)、统计信息、最近 7 天结束的条目、按用户、Agent 和异常说明分类的决策和会话，以及哪个会话没有收到[遥测](../../glossary.md)。Needs you 只列待定事项，异常单列在 Agent anomalies。Needs you、Agent anomalies、Tasks 和 Decisions 默认收起，标题显示条数或语义计数，展开后显示原有内容；Units 的卡片默认显示摘要，展开后显示详情。Units 看板按优先级呈现列：Queued 和 In progress 默认展开，In review、Ready to land 和 Done, last 7 days 有卡片时默认收起，零计数列紧凑显示；看板前汇总 Top blockers，Tasks 行显示 blocked 数量，卡片上的 issue 标识保持单行，单项目视图下省略重复的项目前缀。单元超过平时用时 5 倍时在卡片摘要和 Tasks 展开的单元行显示“Unusually long (5× usual)”；Tasks 的任务行和“Units without a task”行显示各列状态明细和内部的“View units”链接，Units 卡片详情在任务仍存在时提供“View task”内部链接；只选一个项目时省略属于该项目的重复项目徽章，并把页面生成的 issue 标识缩短为 `#N`；Sessions 默认只列需要关注的会话，健康会话收在默认收起的“Healthy sessions (N)”里。列的次序和列内次序不变，不增加移动端专项要求。
 - 页面按区块的规范化数据和实际显示的相对时间文字判断变化，只构建和局部更新变化的区块；刷新保持焦点、滚动、打开的内容和提示，任一区块渲染失败时不改动线上内容。
 - 页头吸顶，读取状态和失败提示在任意滚动位置可见，并提供暂停/恢复自动刷新、手动刷新和“Changed since last viewed”标记。
 - 页面提供跳到主内容的链接、唯一的页头回放链接和清晰可见的键盘焦点，状态和提示颜色满足 WCAG AA 对比度，进度条有可见文字明细，汇总控件有可访问名称，并支持减少动态效果。
@@ -37,17 +37,17 @@ Dashboard 不得提供任何修改。
 
 ### REQ-dashboard-002
 
-Dashboard 必须在一页里显示本机的全部项目。
+Dashboard 必须在一页里显示本机的全部项目；不限定项目时每条仍显示项目徽章和完整的 issue 前缀（REQ-dashboard-047）。
 
-- **验收**：两个项目各有一个待定事项和一个进行中的单元，首页都列出，并写明属于哪个项目。
+- **验收**：两个项目各有一个待定事项和一个进行中的单元，首页都列出，并写明属于哪个项目，每个条目的项目徽章和 `owner/repo#N` issue 前缀保持完整。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-003
 
-用户必须能只看其中一个项目。
+用户必须能只看其中一个项目；属于所选项目的条目不再重复显示项目徽章，页面生成的 issue 链接和引用显示为 `#N`，完整 issue 保留在链接的 accessible name 或文本引用的 `title` 中，跨项目的依赖目标、等待对象和链接仍显示完整项目徽章和 `owner/repo#N`，`issueHref` 的链接地址不变（REQ-dashboard-047）。
 
-- **验收**：选定 example/app 之后，各区块只有 example/app 的内容，项目导航里仍能看到全部已登记项目。
+- **验收**：选定 example/app 之后，各区块只有 example/app 的内容，项目导航里仍能看到全部已登记项目；属于 example/app 的条目没有重复的 `.project` 徽章，issue 链接显示为 `#N` 且 accessible name 和 `title` 保留完整 issue，外部链接的 `href`、`target` 和 `rel` 不变，依赖或等待的对象属于其他项目时仍显示该项目的徽章和完整 `owner/repo#N`。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -63,9 +63,9 @@ Dashboard 默认每 5 秒自动刷新一次；暂停只跳过自动刷新，正�
 
 Dashboard 必须把等人处理的事排在工作进展之前，区块按固定次序排列。
 
-Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数或语义计数的行为见 REQ-dashboard-040、REQ-dashboard-042。刷新按区块局部更新，不改变区块次序和各区块的状态（REQ-dashboard-044）。
+Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数或语义计数的行为见 REQ-dashboard-040、REQ-dashboard-042。刷新按区块局部更新，不改变区块次序和各区块的状态（REQ-dashboard-044）。顶部总览条位于七个区块之前，不属于 `main > section`，不改变区块的次序（REQ-dashboard-047）。
 
-- **验收**：页面从上到下依次是 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics，Agent anomalies 紧跟 Needs you；刷新前后次序不变。
+- **验收**：页面从上到下依次是 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics，Agent anomalies 紧跟 Needs you；顶部总览条在这七个区块之前，七个区块的数量和次序保持不变；刷新前后次序不变。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -79,25 +79,26 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数或
 
 ### REQ-dashboard-008
 
-“Tasks”默认收起，标题显示条数，口径是过滤后的任务行数，加上存在“Units without a task”行时的 1 行；展开后按任务列出没有结束的任务，每行写明 issue 链接、标题、owner、进度条、进度条旁与 `aria-label` 分解一致的可见文字明细（例如 `2 Done, 1 Ready to land, 1 In progress, 2 Queued`，没有单元时为 `No units`）、已落地与单元总数的文字，并显示任务上开着的等待记录；渲染这行的单元里有 `blocked` 非空的单元时，摘要显示 `N blocked`，N 是被挡住的不同单元数，为 0 时不显示，“Units without a task”行也按 `active.units` 用同一口径显示；每行还能展开查看任务的全部单元及各自的状态、会话、用时或被什么挡住，展开后的单元行保持原有内容。没有任务，也没有任务之外的未结束单元时，标题显示 `(0)`，展开后只显示“No open task.”。进度不只靠颜色表达（REQ-dashboard-046）。
+“Tasks”默认收起，标题显示条数，口径是过滤后的任务行数，加上存在“Units without a task”行时的 1 行；展开后按任务列出没有结束的任务，每行写明 issue 链接、标题、owner、进度条、进度条旁与 `aria-label` 分解一致的可见文字明细（例如 `2 Done, 1 Ready to land, 1 In progress, 2 Queued`，没有单元时为 `No units`）、已落地与单元总数的文字，并显示任务上开着的等待记录；渲染这行的单元里有 `blocked` 非空的单元时，摘要显示 `N blocked`，N 是被挡住的不同单元数，为 0 时不显示，“Units without a task”行也按 `active.units` 用同一口径显示；每行还能展开查看任务的全部单元及各自的状态、会话、用时或被什么挡住，展开后的单元行保持原有内容。任务行和“Units without a task”行的摘要还显示 `Unit status: ...` 状态明细（按 Done、Ready to land、In review、In progress、Queued、Other 的次序只列非零列，任务行用 `all_units`，根级行用 `active.units`，没有单元时省略）和内部的“View units”链接；点击链接展开并滚动、聚焦对应单元卡片，不触发任务行开合，也不隐藏其他任务或单元（REQ-dashboard-047）。没有任务，也没有任务之外的未结束单元时，标题显示 `(0)`，展开后只显示“No open task.”。进度不只靠颜色表达（REQ-dashboard-046）。
 
-- **验收**：任务有六个单元，两个已落地，Tasks 标题显示条数 1；展开后一行显示两个已落地和总数 6，进度条分成与六个单元对应的六段，并按单元在看板上所在的列着色，旁边显示与 `aria-label` 一致的可见文字明细；任务有被挡单元时这一行摘要显示 `N blocked`，与展开后的被挡单元数一致，没有被挡单元时不显示，“Units without a task”行也按同样口径显示并带可见文字明细；再展开这一行之后列出全部六个单元，包括已落地、已完成和撤回的；任务没有状态和用时。有一个没有上级的单元时 Tasks 的条数增加 1，最后一行是“Units without a task”；没有任务时标题显示 `(0)`，展开后只显示“No open task.”。
+
+- **验收**：任务有六个单元，两个已落地，Tasks 标题显示条数 1；展开后一行显示两个已落地和总数 6，进度条分成与六个单元对应的六段，并按单元在看板上所在的列着色，旁边显示与 `aria-label` 一致的可见文字明细；任务有被挡单元时这一行摘要显示 `N blocked`，与展开后的被挡单元数一致，没有被挡单元时不显示，“Units without a task”行也按同样口径显示并带可见文字明细；再展开这一行之后列出全部六个单元，包括已落地、已完成和撤回的；任务没有状态和用时。任务行的摘要显示按列次序排列的非零状态明细，例如“Unit status: 2 Done, 1 Ready to land, 1 In progress, 2 Queued”，以及“View units”链接，点击后展开 Units 看板、打开对应的折叠并聚焦第一张匹配的单元卡片，页面不发请求、地址不变；没有单元的根级行不显示状态明细。有一个没有上级的单元时 Tasks 的条数增加 1，最后一行是“Units without a task”；没有任务时标题显示 `(0)`，展开后只显示“No open task.”。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-009
 
-不属于任务的未结束单元，必须作为“Tasks”的最后一行“Units without a task”列出，并显示在 Units 看板的对应列里。
+不属于任务的未结束单元，必须作为“Tasks”的最后一行“Units without a task”列出，并显示在 Units 看板的对应列里。这一行的摘要显示 `active.units` 的状态明细和通向 `#units` 的“View units”内部链接，点击后定位到根级单元卡片，不触发该行开合（REQ-dashboard-047）。
 
-- **验收**：有一个任务和一个没有上级的单元，Tasks 的最后一个可展开行标题是“Units without a task”，展开后列出这个单元；没有这样的单元时这一行不显示。
+- **验收**：有一个任务和一个没有上级的单元，Tasks 的最后一个可展开行标题是“Units without a task”，展开后列出这个单元；这一行显示状态明细和“View units”链接，点击链接展开并聚焦匹配的根级单元卡片；没有这样的单元时这一行不显示。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-010
 
-看板和任务展开内容里写的平时要多久，必须是同一阶段的平时用时；记录不满 5 次时写“no usual duration”。
+看板和任务展开内容里写的平时要多久，必须是同一阶段的平时用时；记录不满 5 次时写“no usual duration”。未结束、没有被 blocked 且 `usual_seconds` 为正的单元，从 `status_at` 到 `now` 的已用时间达到平时用时的 5 倍时，在 Units 卡片摘要和 Tasks 展开单元行的状态标签之后显示“Unusually long (5× usual)”，不改变原有时长字段和“no usual duration”规则，也不标已结束、被 blocked 或没有平时用时的单元（REQ-dashboard-047）。
 
-- **验收**：进行中的单元卡片摘要显示已经停留的时长和开工到送审用时的中位数；这一段只有 4 次记录时显示“no usual duration”。
+- **验收**：进行中的单元卡片摘要显示已经停留的时长和开工到送审用时的中位数；这一段只有 4 次记录时显示“no usual duration”；已用时间等于平时用时 5 倍的未结束未 blocked 单元在卡片摘要和 Tasks 展开单元行都显示“Unusually long (5× usual)”，略低于 5 倍、没有平时用时、已结束或被 blocked 的单元不显示。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -135,17 +136,18 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数或
 
 ### REQ-dashboard-015
 
-“Decisions”默认收起，标题显示语义计数 `Decisions (N · U user)`，其中 N 是过滤后的全部决策数，U 是用户决策数，N 为 0 时显示 `(0)`；展开后列出 7 天以内的决策，顶部有 `All`、`User`、`Agent`、`Anomaly dismissals` 四个分类筛选，选中状态用 `aria-pressed` 表示，筛选只切换显示，不重新请求。分类顺序固定为用户决策置顶、Agent 决策其次、异常说明决策放在独立的折叠中，不混入主决策墙；单独选择异常说明时展开这个折叠，显示该分类和批次。相同时间和相同原因的异常说明决策折叠成批次，批次摘要写明决策数、涉及异常数、原因和时间，单条异常说明决策直接显示为决策行。每条决策行收起时显示项目、问题、选择、来源（“source”）、作决定的是用户还是 Agent（“decided by”）、登记的会话（“recorded by”）、登记时间、分类标签（`User decision`、`Agent decision` 或 `Anomaly dismissal`），更正过的显示“Corrected”和最近一次更正的时间；展开这一行后只显示补充字段“Options”、“Reason”、“How to undo”和“Item”，不重复摘要里已有字段，用户决策为空的选项、理由和撤销办法仍隐藏；Agent 自己作的带理由和撤销的办法。分类内保持接口原有顺序，筛选后空分组显示“None”；没有决策时标题显示 `(0)`，展开后显示“None”。
+“Decisions”默认收起，标题显示语义计数 `Decisions (N · U user)`，其中 N 是过滤后的全部决策数，U 是用户决策数，N 为 0 时显示 `(0)`；展开后列出 7 天以内的决策，顶部有 `All`、`User`、`Agent`、`Anomaly dismissals` 四个分类筛选，选中状态用 `aria-pressed` 表示，筛选只切换显示，不重新请求。分类顺序固定为用户决策置顶、Agent 决策其次、异常说明决策放在独立的折叠中，不混入主决策墙；单独选择异常说明时展开这个折叠，显示该分类和批次。相同时间和相同原因的异常说明决策折叠成批次，批次摘要写明决策数、涉及异常数、原因和时间，单条异常说明决策直接显示为决策行。每条决策行收起时显示项目、问题、选择、来源（“source”）、作决定的是用户还是 Agent（“decided by”）、登记的会话（“recorded by”）、登记时间、分类标签（`User decision`、`Agent decision` 或 `Anomaly dismissal`），更正过的显示“Corrected”和最近一次更正的时间；展开这一行后只显示补充字段“Options”、“Reason”、“How to undo”和“Item”，不重复摘要里已有字段，用户决策为空的选项、理由和撤销办法仍隐藏；Agent 自己作的带理由和撤销的办法。分类内保持接口原有顺序，筛选后空分组显示“None”；顶部总览条的“Decisions changed”统计过滤后的决策中 `corrected_at` 非空的条数。单项目视图去重只影响页面生成的项目徽章和 issue 前缀，不改变决策的分类、聚合或内容（REQ-dashboard-047）。没有决策时标题显示 `(0)`，展开后显示“None”。
 
-- **验收**：区块默认收起，标题显示 `Decisions (N · U user)`，没有决策时显示 `Decisions (0)`；展开后出现四个筛选按钮，点击 `User` 只显示用户决策，点击 `Agent` 只显示 Agent 决策，点击 `Anomaly dismissals` 展开独立折叠并显示该分类和批次，按钮的 `aria-pressed` 正确变化且不发送新请求；用户决策排在 Agent 决策之前，展开区块时用户决策可见、异常说明决策在默认收起的折叠中；同一时间同一原因的两条以上异常说明决策合成一个可展开批次，摘要写明决策数、异常数、原因和时间，不同时间或原因不合并，单条不包批次；决策行收起时显示分类标签和摘要字段，说明异常原因产生的决策标为 `Anomaly dismissal`，展开后只列出选项、理由、怎样撤销和条目，不再重复问题、选择、决定方和登记会话；更正过的显示“Corrected”和最近一次更正的时间；没有决策时标题显示 `(0)`，展开后显示“None”。
+
+- **验收**：区块默认收起，标题显示 `Decisions (N · U user)`，没有决策时显示 `Decisions (0)`；展开后出现四个筛选按钮，点击 `User` 只显示用户决策，点击 `Agent` 只显示 Agent 决策，点击 `Anomaly dismissals` 展开独立折叠并显示该分类和批次，按钮的 `aria-pressed` 正确变化且不发送新请求；用户决策排在 Agent 决策之前，展开区块时用户决策可见、异常说明决策在默认收起的折叠中；同一时间同一原因的两条以上异常说明决策合成一个可展开批次，摘要写明决策数、异常数、原因和时间，不同时间或原因不合并，单条不包批次；决策行收起时显示分类标签和摘要字段，说明异常原因产生的决策标为 `Anomaly dismissal`，展开后只列出选项、理由、怎样撤销和条目，不再重复问题、选择、决定方和登记会话；更正过的显示“Corrected”和最近一次更正的时间；顶部总览条 `Decisions changed` 相应增加；只选一个项目时属于该项目的决策不重复显示项目徽章，跨项目目标保留完整前缀；没有决策时标题显示 `(0)`，展开后显示“None”。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-016
 
-“Sessions”必须用紧凑的卡片列出各会话作为 owner 和 assignee 负责的未结束单元数量、各状态的单元数量、它登记的、不属于任何条目的开着的等待记录和最近一次登记的时间。
+“Sessions”必须用紧凑的卡片列出各会话作为 owner 和 assignee 负责的未结束单元数量、各状态的单元数量、它登记的、不属于任何条目的开着的等待记录和最近一次登记的时间。卡片默认分为需要关注的会话和健康会话两组：需要关注的会话（没有收到遥测、有开着的等待记录，或过滤后的 `owner_units`/`assignee_units` 中有 `Returned` 或 `Unboarded` 单元）列在默认可见的网格里，其余健康会话放在默认收起的 `Healthy sessions (N)` 折叠里，卡片字段、排序和文案不变，全部会话仍在页面上（REQ-dashboard-047）。
 
-- **验收**：engineer-1 负责两个未结束的单元，卡片显示 owner 和 assignee 的数量、各状态的数量和最近一次登记的时间，不逐条列出单元标题；只登记了名字、还没有登记过账的会话也列出，写明登记名字的时间。
+- **验收**：engineer-1 负责两个未结束的单元，卡片显示 owner 和 assignee 的数量、各状态的数量和最近一次登记的时间，不逐条列出单元标题；只登记了名字、还没有登记过账的会话也列出，写明登记名字的时间；有健康会话时默认收起的 `Healthy sessions (N)` 写明数量，展开后显示原有卡片、字段和顺序；没有需要关注的会话时显示“No sessions need attention.”，没有会话时仍显示“None”。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -183,17 +185,17 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数或
 
 ### REQ-dashboard-021
 
-不属于任何条目的开着的等待记录，“Sessions”必须显示在登记它的会话下。
+不属于任何条目的开着的等待记录，“Sessions”必须显示在登记它的会话下。有开着的等待记录的会话属于需要关注的会话，列在默认可见的网格里；没有等待记录的会话进入健康折叠，不影响等待记录的显示和理解（REQ-dashboard-047）。
 
-- **验收**：engineer-1 没有负责任何单元，登记一条不属于任何条目的等 architect-a 答复，Sessions 里 engineer-1 的卡片显示这条等待、原因和已经等了多久；结束之后不再显示。
+- **验收**：engineer-1 没有负责任何单元，登记一条不属于任何条目的等 architect-a 答复，Sessions 里 engineer-1 的卡片显示这条等待、原因和已经等了多久；它默认可见，结束之后不再显示，若没有其他关注点则归入健康折叠；健康会话展开后字段不变。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-022
 
-会话登记名字之后满 10 分钟，系统仍没有收到它在登记之后发出的遥测时，“Sessions”必须列出这个会话并在卡片上标出没有收到遥测，它没有负责任何单元也一样。
+会话登记名字之后满 10 分钟，系统仍没有收到它在登记之后发出的遥测时，“Sessions”必须列出这个会话并在卡片上标出没有收到遥测，它没有负责任何单元也一样。没有收到遥测的会话属于需要关注的会话，默认列在 Sessions 的可见网格里，不进入健康折叠（REQ-dashboard-047）。
 
-- **验收**：engineer-1 用启动脚本启动，登记 10 分钟之后没有标记；设了退出遥测的开关启动的 engineer-2 没有负责任何单元，登记 10 分钟之后列在 Sessions 里，卡片标出“No telemetry received”；engineer-2 退出之后不带开关恢复，重新登记并发出遥测，标记消失。
+- **验收**：engineer-1 用启动脚本启动，登记 10 分钟之后没有标记；设了退出遥测的开关启动的 engineer-2 没有负责任何单元，登记 10 分钟之后列在 Sessions 里，卡片标出“No telemetry received”且默认可见；engineer-2 退出之后不带开关恢复，重新登记并发出遥测，标记消失并归入健康会话；字段和文案不变。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -215,9 +217,10 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数或
 
 ### REQ-dashboard-025
 
-“Units”的每张卡片默认显示摘要：issue 链接和标题、状态、负责的会话（已结束的卡片有会话时显示）、按原规则显示的时长（未结束且没有被挡住时显示已停留多久和平时用时，已结束的显示结束多久，被挡住时不显示时长），以及非零时的 `N blocked` 和 `M waiting` 计数和“Details”按钮；展开卡片后显示所属任务的链接、被什么挡住的结构化链接或说明文字，以及开着的等待记录明细；`Returned` 和 `Unboarded` 用警示样式。匹配 `owner/repo#N` 的 issue 标识在卡片上保持单行；单项目视图里属于所选项目的 issue 可见文案写 `#N`，链接、`data-project` 和条目编号不变，项目不同或无法匹配时保留完整文案，全部项目视图保留完整的 `owner/repo#N`；`Details` 按钮的 `aria-label` 仍写完整 issue 标签（REQ-dashboard-043）。状态胶囊、警示样式、链接和次要文字在浅色和深色下满足 AA 对比度（文本至少 4.5:1，图形和控件至少 3:1），不靠颜色单独表达含义（REQ-dashboard-046）。
+“Units”的每张卡片默认显示摘要：issue 链接和标题、状态、负责的会话（已结束的卡片有会话时显示）、按原规则显示的时长（未结束且没有被挡住时显示已停留多久和平时用时，已结束的显示结束多久，被挡住时不显示时长），以及非零时的 `N blocked` 和 `M waiting` 计数和“Details”按钮；达到平时用时 5 倍的未结束未 blocked 单元在状态标签之后显示“Unusually long (5× usual)”；展开卡片后显示所属任务的链接、被什么挡住的结构化链接或说明文字，以及开着的等待记录明细；`Returned` 和 `Unboarded` 用警示样式。匹配 `owner/repo#N` 的 issue 标识在卡片上保持单行；单项目视图里属于所选项目的 issue 可见文案写 `#N`，链接、`data-project` 和条目编号不变，项目不同或无法匹配时保留完整文案，全部项目视图保留完整的 `owner/repo#N`；`Details` 按钮的 `aria-label` 仍写完整 issue 标签（REQ-dashboard-043）。卡片带 `data-task-key` 或 `data-root-unit="true"`；任务仍在活动 Tasks 中时，卡片详情的任务标记之后提供内部的“View task”链接，点击展开并聚焦 Tasks 中对应的任务行，不触发卡片开合、不发请求、不改地址；已结束且任务不在 Tasks 中的卡片不生成该链接（REQ-dashboard-047）。状态胶囊、警示样式、链接和次要文字在浅色和深色下满足 AA 对比度（文本至少 4.5:1，图形和控件至少 3:1），不靠颜色单独表达含义（REQ-dashboard-046）。
 
-- **验收**：卡片摘要显示 issue 链接和标题、状态、会话、按规则显示的时长和非零的 `N blocked`、`M waiting` 计数及“Details”按钮，任务标记、blocked 明细和等待记录明细默认不可见；展开卡片后显示这些明细，卡片上的 issue 编号链接到 GitHub 的对应 issue；匹配 `owner/repo#N` 的 issue 标识保持单行，无法匹配的长文字照常换行不造成页面横向溢出；单项目视图下同项目的 issue 可见文案是 `#N`，跨项目和全部项目视图保留完整的 `owner/repo#N`，链接和 `data-project` 不变，`Details` 按钮仍写完整的 issue 标签；`Returned` 和 `Unboarded` 的卡片与普通状态样式不同，浅色和深色下状态和警示文字与背景的对比度至少 4.5:1，图形和控件至少 3:1；单元属于任务时，任务标记链接到任务的 issue；不属于任务时不显示任务标记；`N blocked` 和 `M waiting` 与详情中的 blocked 行和等待记录条数一致，为 0 时不显示。
+
+- **验收**：卡片摘要显示 issue 链接和标题、状态、会话、按规则显示的时长和非零的 `N blocked`、`M waiting` 计数及“Details”按钮，任务标记、blocked 明细和等待记录明细默认不可见；达到 5 倍平时用时的未结束未 blocked 卡片摘要显示“Unusually long (5× usual)”，被 blocked 或已结束的卡片不显示；展开卡片后显示这些明细，卡片上的 issue 编号链接到 GitHub 的对应 issue；匹配 `owner/repo#N` 的 issue 标识保持单行，无法匹配的长文字照常换行不造成页面横向溢出；单项目视图下同项目的 issue 可见文案是 `#N`，跨项目和全部项目视图保留完整的 `owner/repo#N`，链接和 `data-project` 不变，`Details` 按钮仍写完整的 issue 标签；`Returned` 和 `Unboarded` 的卡片与普通状态样式不同，浅色和深色下状态和警示文字与背景的对比度至少 4.5:1，图形和控件至少 3:1；单元属于任务时，任务标记链接到任务的 issue；不属于任务时不显示任务标记，任务仍在活动 Tasks 中时详情另有“View task”链接，点击后展开 Tasks 区块并聚焦对应任务行；`N blocked` 和 `M waiting` 与详情中的 blocked 行和等待记录条数一致，为 0 时不显示。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -239,9 +242,10 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数或
 
 ### REQ-dashboard-028
 
-Tasks 的行、Decisions 的行、决策分类筛选状态、异常说明决策折叠和批次、Agent anomalies 的分组、`How these numbers are counted`、每张图的 `Data table`、图表焦点和滚动位置、Units 每列的折叠控件、Units 各列的展开和收起（键 `units-column:<key>`）、四个默认收起区块和 Units 卡片的“Details”在刷新之后必须保持展开或收起的状态；每个控件有稳定的键，状态保存在 DOM 属性或稳定键上，保留阶段、CI、退回和 token 的旧图表键，新增的图表各有自己的键，刷新重画时不丢失状态，渲染失败时不改动线上内容，筛选、批次和分组的展开状态与失败前一致。所有可交互元素带唯一的焦点键，容器带内部滚动键；刷新保持焦点、窗口和内部滚动位置、内容锚点和选中文本、打开的 details 和表格以及原生提示，变化区块按稳定键局部更新，不重建或克隆不变的节点（REQ-dashboard-044）。
+Tasks 的行、Decisions 的行、决策分类筛选状态、异常说明决策折叠和批次、Agent anomalies 的分组、`How these numbers are counted`、每张图的 `Data table`、图表焦点和滚动位置、Units 每列的折叠控件、Units 各列的展开和收起（键 `units-column:<key>`）、四个默认收起区块、Sessions 的健康会话折叠和 Units 卡片的“Details”在刷新之后必须保持展开或收起的状态；每个控件有稳定的键，状态保存在 DOM 属性或稳定键上，保留阶段、CI、退回和 token 的旧图表键，新增的图表各有自己的键，刷新重画时不丢失状态，渲染失败时不改动线上内容，筛选、批次和分组的展开状态与失败前一致。所有可交互元素带唯一的焦点键，容器带内部滚动键；刷新保持焦点、窗口和内部滚动位置、内容锚点和选中文本、打开的 details 和表格以及原生提示，变化区块按稳定键局部更新，不重建或克隆不变的节点（REQ-dashboard-044）。 刷新失败回滚时，顶部总览条连同子节点、`hidden` 和焦点状态一并恢复（REQ-dashboard-043、REQ-dashboard-047）。
 
-- **验收**：展开一个任务行、一条决策、一条异常说明决策批次或分组、选择一个决策分类筛选、`How these numbers are counted`、一张图的 `Data table`、一个列的折叠控件、一列默认收起的列、一个默认收起的区块和一张单元卡片，把焦点放在图表上并滚动，等页面自动刷新之后它们仍然保持展开或选中，焦点和滚动位置不变；收起一个之后刷新仍保持收起；刷新后新出现的层叠行、卡片和列默认收起；刷新前后聚焦的链接、按钮或 summary，内部 `scrollLeft`/`scrollTop`、窗口滚动、地址 hash、选区、打开表格的内容和悬停提示保持；数据不变时不改动 DOM，单项变化时只替换变化的项；读取失败或渲染失败后筛选、批次和分组的展开状态与之前一致。
+
+- **验收**：展开一个任务行、一条决策、一条异常说明决策批次或分组、选择一个决策分类筛选、`How these numbers are counted`、一张图的 `Data table`、一个列的折叠控件、一列默认收起的列、一个默认收起的区块、Sessions 的 `Healthy sessions (N)` 和一张单元卡片，把焦点放在图表上并滚动，等页面自动刷新之后它们仍然保持展开或选中，焦点和滚动位置不变；收起一个之后刷新仍保持收起；刷新后新出现的层叠行、健康会话、卡片和列默认收起；刷新后总览计数更新，失败回滚恢复上一次的总览条；刷新前后聚焦的链接、按钮或 summary，内部 `scrollLeft`/`scrollTop`、窗口滚动、地址 hash、选区、打开表格的内容和悬停提示保持；数据不变时不改动 DOM，单项变化时只替换变化的项；读取失败或渲染失败后筛选、批次和分组的展开状态与之前一致。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -295,9 +299,10 @@ Dashboard 的数据接口必须直接提供页面要用的结构化字段：任�
 
 ### REQ-dashboard-039
 
-把“Needs you”和“Agent anomalies”分开显示、在 Decisions 和 Agent anomalies 中加入决策分类和异常收敛不得改变原有数据接口字段的含义；新增字段只增不改，页面必须继续只读，并且只加载随页面提供的文件。
+把“Needs you”和“Agent anomalies”分开显示、在 Decisions 和 Agent anomalies 中加入决策分类和异常收敛不得改变原有数据接口字段的含义；新增字段只增不改，页面必须继续只读，并且只加载随页面提供的文件。 顶部总览条、超长用时提示、Tasks 状态明细与内部锚点、单项目去重和 Sessions 健康分组也不改变 `/api/v1/dashboard`、`/api/v1/replay`、路由、CSP、`Host` 检查和无登录只读模型，不新增请求、字段、存储或写操作（REQ-dashboard-047）。
 
-- **验收**：`/api/v1/dashboard` 原有顶层字段以及 `waiting[]`、`anomalies[]`、`decisions[]` 原有字段的名称、类型、顺序和含义不变，`/api/v1/replay` 不变；新增的 `anomaly_summary`、`decisions[].category` 和 `decisions[].dismiss_anomaly_ids` 字段总是出现，数组为空时是 `[]`；`anomalies[]` 仍由接口提供并由页面分区，分开显示、筛选、批次和分组不新增请求；接口字段的旧测试继续通过；页面仍只加载嵌入的页面文件，内容安全策略、`Host` 检查和不需登录的只读模型不变，页面分区后的检查照常通过。
+
+- **验收**：`/api/v1/dashboard` 原有顶层字段以及 `waiting[]`、`anomalies[]`、`decisions[]` 原有字段的名称、类型、顺序和含义不变，`/api/v1/replay` 不变；新增的 `anomaly_summary`、`decisions[].category` 和 `decisions[].dismiss_anomaly_ids` 字段总是出现，数组为空时是 `[]`；`anomalies[]` 仍由接口提供并由页面分区，分开显示、筛选、批次和分组不新增请求；接口字段的旧测试继续通过；页面仍只加载嵌入的页面文件，内容安全策略、`Host` 检查和不需登录的只读模型不变，页面分区后的检查照常通过。 点击总览项、内部锚点和展开健康会话只发既有 GET，不改地址、不写存储。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -353,5 +358,26 @@ Dashboard 必须按区块的规范化数据和实际显示的相对时间文字�
 `body` 第一个可聚焦元素必须是跳到主内容的链接 `Skip to content`，激活后焦点和滚动到 `main#content`，不触发请求；主页面只有页头唯一的 `Replay` 链接，项目导航不再为每个项目重复生成 `Replay` 链接，选定项目时页头链接仍带 `project` 参数，回放页面的返回链接保持项目。所有可交互控件必须能通过 Tab 到达并用 Enter 或 Space 操作，有清晰的 `:focus-visible` 轮廓；所有 `summary` 和切换控件有非空且可区分的可访问名称，伪元素箭头不进入名称；浅色和深色下状态、警示、链接、次要文字、焦点轮廓和标记满足 WCAG AA 对比度（文本至少 4.5:1，图形和控件至少 3:1，包括 Other 和 Ready to land）；每个任务进度条旁必须有与 `aria-label` 分解一致的可见文字明细（例如 `2 Done, 1 Ready to land, 1 In progress, 2 Queued`，没有单元时为 `No units`），不只靠颜色表达，窄屏自然换行不溢出；支持 `prefers-reduced-motion`，减少动态效果时关闭或最短化动画、过渡和 `scroll-behavior: smooth`。不新增移动端专有适配、断点、触控尺寸或移动端验收项，保留现有桌面布局和 360px 自然响应式行为。
 
 - **验收**：按 Tab 首先聚焦跳转链接，获得焦点时清晰可见，按 Enter 后地址 hash 为 `#content`、焦点在 `main#content`，没有新请求；主页面只有一个名为 Replay 的链接，项目导航只有 `All projects` 和各项目链接，选定项目后页头回放链接带 `project`，回放页 `#back-link` 仍带同一项目；用真实键盘 Tab、Enter、Space 能到达并操作全部可见可交互控件，没有键盘陷阱，每个控件聚焦时计算出的轮廓不是 `none`、宽度至少 2px 且与相邻背景对比度至少 3:1；所有 `summary` 和切换按钮的可访问名称非空且可区分，列折叠和图表明细的 `aria-label` 不改变可见文字；浅色和深色下状态胶囊（含 Other、Ready to land）、列标题、决策选择、警示、`#status` 各状态、`#changed-marker` 和焦点轮廓的对比度达到上述阈值；任务行和“Units without a task”行的可见文字明细与 `aria-label` 和分段一致，刷新后更新；模拟 `prefers-reduced-motion: reduce` 时没有非零时长的动画和过渡，滚动不顺滑；桌面布局和 360px 既有布局无回归。
+- **状态**：已实现
+- **端到端测试**：未实现
+
+### REQ-dashboard-047
+
+Dashboard 必须在七个区块之前、`main` 内显示顶部总览条 `<nav id="overview" class="overview" aria-label="Supervisor overview" hidden>`，它不属于 `main > section`，不改变七个区块的次序和标题结构。总览条固定按次序显示 11 项，可见标签和 `aria-label` 为 `Needs you`、`Active anomalies`、`Open tasks`、`Open units`、`In progress`、`Returned`、`Waiting`、`Blocked`、`Unusually long`、`Decisions changed`、`Sessions flagged`：
+
+- `Needs you` 是过滤后的 `waiting[]` 条数，`Active anomalies` 是过滤后的 `anomalies[]` 条数，`Open tasks` 是过滤后的 `active.tasks[]` 条数，`Decisions changed` 是过滤后的 `decisions[]` 中 `corrected_at` 非空的条数，`Sessions flagged` 是需要关注的会话数（`no_telemetry_received` 为真、有开着的等待记录，或当前项目过滤后的负责单元中有 `Returned`/`Unboarded` 单元）。
+- `Open units`、`In progress`、`Returned`、`Waiting`、`Blocked` 和 `Unusually long` 共用 Units 看板的未结束单元集合（`active.tasks[].units[]` 加根级 `active.units[]`，按项目过滤）：`Open units` 计数；`In progress` 是 `boardColumn(status)` 为 `in-progress` 的数量（含 `Returned`）；`Returned` 是 `status === "Returned"` 的数量；`Waiting` 是 `validItems(waits).length > 0` 的单元数；`Blocked` 是 `validItems(blocked).length > 0` 的单元数；`Unusually long` 是未 blocked 且从 `now` 到 `status_at` 的已用时间不短于 `usual_seconds` 5 倍的单元数，若过滤后没有任何单元带正 `usual_seconds` 则省略这一项，不显示误导性的 0。
+- 来源数组或对象缺失、类型不合法时省略对应项而不是报错；来源可用且计数为 0 时显示 0。首次成功渲染前和从未成功渲染时总览条保持 `hidden`，不显示假的 0；成功渲染后若所有项都被省略也保持隐藏；未知项目时总览隐藏，无项目时按空数组显示零值（`Unusually long` 省略）。
+
+点击总览项只在页面内动作：阻止默认跳转，若目标区块默认收起先把正文设为可见并把标题按钮的 `aria-expanded` 改为 `true`，再滚动并聚焦目标 `<section>`；不折叠其他区块，不修改过滤条件、地址、查询参数、hash 或存储，不发请求。刷新成功后按新数据重算并保留焦点，失败回滚连同总览的 `hidden`、子节点和焦点一起恢复。
+
+此外，Dashboard 必须显示以下状态提示和分组：
+
+- 未结束、未 blocked 且 `usual_seconds` 为正的单元，从 `now` 到 `status_at` 的已用时间达到 5 倍平时用时（含刚好等于）时，在 Units 卡片摘要和 Tasks 展开单元行的状态标签之后显示 `.badge.stuck-cue[data-stuck="true"]`，文字“Unusually long (5× usual)”；不改变原用时文字，不标已结束、被 blocked 或没有平时用时的单元。
+- Tasks 的任务行和“Units without a task”行在摘要中显示 `.task-status-breakdown`（文字以 `Unit status: ` 开头，按 `Done`、`Ready to land`、`In review`、`In progress`、`Queued`、`Other` 的次序只列非零列；任务行用 `all_units`，根级行用 `active.units`；没有单元时省略）和 `.task-units-link`（文字 `View units`，任务行为 `data-task-key="task:<project>:<id>"`，根级行带 `data-units-root="true"`，`aria-label` 写明查看该任务单元或不带任务的单元），点击展开 `#units` 对应的折叠、给匹配单元卡片（任务用 `data-task-key`，根级用 `data-root-unit="true"`）加 `.anchor-target`、滚动并聚焦第一个卡片的 `.unit-toggle`，无匹配时聚焦 `#units`。Unit 卡片带 `data-task-key` 或 `data-root-unit="true"`，任务仍在活动 Tasks 中时在详情内 `.task-badge` 之后提供 `.task-view-link`（文字 `View task`，`aria-label` 写明在 Tasks 中查看该任务），点击展开 `#tasks` 折叠、打开匹配的 `details.task-row`、加 `.anchor-target`、滚动并聚焦该行摘要，无匹配时聚焦 `#tasks`；已结束且任务不在 Tasks 中的卡片不生成死链接。内部链接不触发卡片或任务行开合，不隐藏其他任务或单元，不改地址、不发请求，键盘 Enter 可激活。此处不定义任务行的 blocked 数量。
+- 只选一个项目时（`project` 参数非空且去除空白后与条目或目标项目大小写不敏感地相等），属于该项目的条目、任务、任务单元、单元、决策和等待行不渲染重复的 `.project` 徽章，页面生成的结构化 issue 链接、引用、任务标记和条目标识把 `owner/repo#N` 显示为 `#N`，并在链接的 `aria-label` 或文本引用的 `title` 中保留完整 issue；外部链接的 `href`、`target="_blank"` 和 `rel="noopener"` 不变，跨项目目标、多项目视图和自由文本不解析、不改写，内部键和 `issueHref` 不变。
+- Sessions 非空时，需要关注的会话（`no_telemetry_received === true`，或 `validItems(waits).length > 0`，或当前项目过滤后的 `owner_units`/`assignee_units` 中有 `Returned`/`Unboarded` 单元的会话）按接口顺序放在 `.sessions-grid.sessions-flagged`，卡片带 `data-session-health="flagged"`；其余健康会话按接口顺序放在默认收起的 `<details class="healthy-sessions" data-key="sessions-healthy">` 里，摘要文字 `Healthy sessions (N)`，内部 `.sessions-grid.sessions-healthy-grid` 的卡片带 `data-session-health="healthy"`，原有字段、文案和排序不变。有健康会话但没有需要关注的会话时，在折叠控件前显示“No sessions need attention.”；只有需要关注的会话时不生成健康折叠；`sessions` 为空时仍只显示“None”。健康折叠的展开状态和焦点沿用稳定键在刷新后保持，所有会话仍在 DOM 中。
+
+- **验收**：走查数据在 `example/app` 下，总览条位于七个区块之前，11 项依次为 `Needs you 1`、`Active anomalies 1`、`Open tasks 1`、`Open units 5`、`In progress 2`、`Returned 0`、`Waiting 2`、`Blocked 2`、`Unusually long 0`、`Decisions changed 1`、`Sessions flagged 1`；来源缺失或畸形时省略对应项且页面不报错，来源可用但为空时显示 0，没有任何正 `usual_seconds` 时省略 `Unusually long`，首次成功渲染前总览隐藏；点击或键盘 Enter 激活总览项只展开目标区块、滚动并聚焦它，页面不发新请求、地址和过滤条件不变，未知项目时总览隐藏，刷新重算并保持焦点，显示失败回滚恢复旧总览；已用时间等于 5 倍平时用时的未结束未 blocked 单元在卡片摘要和 Tasks 展开单元行都显示“Unusually long (5× usual)”，略低于 5 倍、没有平时用时、已结束或被 blocked 的不显示；任务行和根级行显示正确次序的非零状态明细及“View units”，空单元时省略状态明细；点击“View units”和“View task”按上文展开、高亮并聚焦，无匹配时聚焦目标区块，不触发外层开合、不改地址、不发请求，键盘 Enter 可用，外部任务标记仍是 GitHub 链接；只选 example/app 时匹配条目没有 `.project` 徽章、issue 可见文本为 `#N` 且完整 issue 保留在 `aria-label`/`title` 中，跨项目依赖或等待保留完整徽章和前缀，多项目视图保持完整；Sessions 默认只可见需要关注的会话，三类关注条件分别生效，健康会话默认收起且展开后字段和顺序完整，只有健康会话时显示“No sessions need attention.”，只有需要关注的会话时没有健康折叠，空数组显示“None”，展开状态和焦点刷新后保持；数据接口、回放、只读、CSP、`Host` 检查和存储不变。
 - **状态**：已实现
 - **端到端测试**：未实现

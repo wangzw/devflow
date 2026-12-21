@@ -16,7 +16,7 @@ architect-a 负责一个任务，单元 19 已送审，单元 20 要叠在它上
 4. engineer-1 送审单元 20，把基点写成目标分支上的提交。它收到异常，得知改动里含有单元 19 的提交，更正基点，改动规模随之重新得出，异常消失。
 5. architect-a 退回单元 20，报 3 个问题。engineer-1 再次送审，报处理了 2 个。双方收到异常，engineer-1 对照消息发现漏改一个，改完重新送审，报处理了 3 个，异常消失。
 6. 单元 20 批准并落地。
-7. 用户在 Dashboard 的 Decisions 里展开区块，看到用户决策置顶并可用 User 筛选只看用户决策；展开这个决定的行只看到补充字段 Options、Reason、How to undo 和 Item，看到第 1 步的决定由 architect-a 记录，只写了 CSV，漏了“只导出当前筛选的数据”，告诉 architect-a，architect-a 更正这个决定。自动刷新时展开的区块和行、焦点和滚动位置保持，更正后的文字对比度清晰。
+7. 用户在 Dashboard 顶部总览条看到 `Decisions changed`；在 Decisions 里展开区块，看到用户决策置顶并可用 User 筛选只看用户决策；展开这个决定的行只看到补充字段 Options、Reason、How to undo 和 Item，看到第 1 步的决定由 architect-a 记录，只写了 CSV，漏了“只导出当前筛选的数据”，告诉 architect-a，architect-a 更正这个决定；更正后顶部总览条的 `Decisions changed` 增加，展开区块和该行仍显示这条决策和更正时间。自动刷新时展开的区块和行、焦点和滚动位置保持，更正后的文字对比度清晰。
 
 ## 结果
 
@@ -53,6 +53,7 @@ architect-a 负责一个任务，单元 19 已送审，单元 20 要叠在它上
 - `REQ-dashboard-042`
 - `REQ-dashboard-044`
 - `REQ-dashboard-046`
+- `REQ-dashboard-047`
 
 ## 端到端测试
 
