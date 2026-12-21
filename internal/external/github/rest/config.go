@@ -64,14 +64,19 @@ type Config struct {
 	Now func() time.Time
 	// After waits for a duration; nil uses time.After.
 	After func(time.Duration) <-chan time.Time
-	// RequestTimeout bounds a single HTTP request; zero or negative uses 20s.
+	// RequestTimeout bounds a single HTTP request attempt under TrainPolicy;
+	// zero or negative uses 20s. ExternalReadPolicy uses a fixed 20s total limit.
 	RequestTimeout time.Duration
-	// BackoffMax caps exponential backoff; zero or negative uses 20s.
+	// BackoffMax caps exponential backoff under TrainPolicy; zero or negative
+	// falls back to Budget and then 20s.
 	BackoffMax time.Duration
-	// Budget configures the shared request budget; zero value uses the design defaults.
+	// Budget configures the shared request budget for TrainPolicy; zero value
+	// uses the design defaults.
 	Budget Budget
 	// ETagCapacity limits cached ETag entries; zero or negative uses 512.
 	ETagCapacity int
+	// Policy selects admission and request behavior; zero value is TrainPolicy.
+	Policy Policy
 	// Recorder receives request duration histograms; nil skips recording.
 	Recorder Recorder
 
@@ -104,6 +109,7 @@ type resolvedConfig struct {
 	backoffMax           time.Duration
 	budget               Budget
 	etagCapacity         int
+	policy               Policy
 	recorder             Recorder
 	maxResponseBodyBytes int64
 }
@@ -146,17 +152,9 @@ func resolveConfig(cfg Config) (resolvedConfig, error) {
 	if userAgent == "" {
 		userAgent = DefaultUserAgent
 	}
-	requestTimeout := cfg.RequestTimeout
-	if requestTimeout <= 0 {
-		requestTimeout = DefaultRequestTimeout
-	}
-	backoffMax := cfg.BackoffMax
-	if backoffMax <= 0 {
-		backoffMax = cfg.Budget.backoffMax
-	}
-	if backoffMax <= 0 {
-		backoffMax = defaultBackoffMax
-	}
+	policy := resolvePolicy(cfg)
+	requestTimeout := policy.requestTimeout
+	backoffMax := policy.backoffMax
 	etagCapacity := cfg.ETagCapacity
 	if etagCapacity <= 0 {
 		etagCapacity = defaultETagCapacity
@@ -195,6 +193,7 @@ func resolveConfig(cfg Config) (resolvedConfig, error) {
 		backoffMax:           backoffMax,
 		budget:               budget,
 		etagCapacity:         etagCapacity,
+		policy:               policy,
 		recorder:             cfg.Recorder,
 		maxResponseBodyBytes: maxResponseBodyBytes,
 	}, nil

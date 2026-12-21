@@ -28,6 +28,7 @@ type factory struct {
 	now                  func() time.Time
 	after                func(time.Duration) <-chan time.Time
 	requestTimeout       time.Duration
+	policy               Policy
 	cache                *etagCache
 	admission            *admission
 	recorder             Recorder
@@ -70,6 +71,7 @@ func New(cfg Config) (Factory, error) {
 		now:                  resolved.now,
 		after:                resolved.after,
 		requestTimeout:       resolved.requestTimeout,
+		policy:               resolved.policy,
 		cache:                newETagCache(resolved.etagCapacity, resolved.now),
 		admission:            newAdmission(resolved.budget, resolved.now, resolved.after),
 		recorder:             resolved.recorder,

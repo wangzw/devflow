@@ -54,6 +54,9 @@ func TestConfigDefaults(t *testing.T) {
 	if fac.recorder != nil {
 		t.Fatal("recorder = non-nil, want nil default")
 	}
+	if fac.policy != TrainPolicy() {
+		t.Fatalf("policy = %+v, want TrainPolicy()", fac.policy)
+	}
 	if fac.httpClient == nil {
 		t.Fatal("httpClient = nil, want default client")
 	}
@@ -174,6 +177,15 @@ func TestConfigValidation(t *testing.T) {
 		}),
 	}); err != nil {
 		t.Fatalf("New() with TokenSource only error = %v, want nil", err)
+	}
+
+	if _, err := New(Config{
+		Owner:  "owner",
+		Repo:   "repo",
+		Token:  "tok",
+		Policy: ExternalReadPolicy(),
+	}); err != nil {
+		t.Fatalf("New() with ExternalReadPolicy error = %v, want nil", err)
 	}
 
 	_, err := New(Config{
@@ -697,6 +709,10 @@ func TestNewAppliesCustomSettings(t *testing.T) {
 	}
 	if fac.admission.backoffMax != 9*time.Second {
 		t.Fatalf("gate backoffMax = %v, want 9s", fac.admission.backoffMax)
+	}
+	if fac.policy.backoffMax != 9*time.Second || fac.policy.requestTimeout != 7*time.Second {
+		t.Fatalf("policy backoffMax/requestTimeout = %v/%v, want 9s/7s",
+			fac.policy.backoffMax, fac.policy.requestTimeout)
 	}
 	if fac.cache.capacity != 17 {
 		t.Fatalf("cache capacity = %d, want 17", fac.cache.capacity)
