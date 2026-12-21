@@ -25,7 +25,7 @@
 ## 备选路径
 
 - 没等用户答复，问题已经解决：提出待定事项的会话登记已解决。
-- architect-a 自己能定：登记决策，写明理由和怎样撤销，用户之后在 Decisions 里看到。
+- architect-a 自己能定：登记决策，写明理由和怎样撤销，用户之后在 Decisions 里看到；用户决策置顶，可用 User 筛选只看用户决策。
 
 ## 覆盖的需求
 
@@ -54,6 +54,7 @@
 - `REQ-dashboard-001`
 - `REQ-dashboard-040`
 - `REQ-dashboard-043`
+- `REQ-dashboard-042`
 
 ## 端到端测试
 

@@ -6,7 +6,7 @@
 
 ## 范围
 
-- 首页从上到下分为 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics 七个区块，显示待定事项、由会话处理的异常、未结束的任务和单元、开着的[等待记录](../../glossary.md)、统计信息、最近 7 天结束的条目、最近的决策和会话，以及哪个会话没有收到[遥测](../../glossary.md)。Needs you 只列待定事项，异常单列在 Agent anomalies。Needs you、Agent anomalies、Tasks 和 Decisions 默认收起，标题显示条数，展开后显示原有内容；Units 的卡片默认显示摘要，展开后显示详情。Units 看板按优先级呈现列：Queued 和 In progress 默认展开，In review、Ready to land 和 Done, last 7 days 有卡片时默认收起，零计数列紧凑显示；看板前汇总 Top blockers，Tasks 行显示 blocked 数量，卡片上的 issue 标识保持单行，单项目视图下省略重复的项目前缀。列的次序和列内次序不变，不增加移动端专项要求。
+- 首页从上到下分为 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics 七个区块，显示待定事项、由会话处理的异常及其收敛汇总、未结束的任务和单元、开着的[等待记录](../../glossary.md)、统计信息、最近 7 天结束的条目、按用户、Agent 和异常说明分类的决策和会话，以及哪个会话没有收到[遥测](../../glossary.md)。Needs you 只列待定事项，异常单列在 Agent anomalies。Needs you、Agent anomalies、Tasks 和 Decisions 默认收起，标题显示条数或语义计数，展开后显示原有内容；Units 的卡片默认显示摘要，展开后显示详情。Units 看板按优先级呈现列：Queued 和 In progress 默认展开，In review、Ready to land 和 Done, last 7 days 有卡片时默认收起，零计数列紧凑显示；看板前汇总 Top blockers，Tasks 行显示 blocked 数量，卡片上的 issue 标识保持单行，单项目视图下省略重复的项目前缀。列的次序和列内次序不变，不增加移动端专项要求。
 
 ### 范围之外
 
@@ -25,7 +25,7 @@
 
 Dashboard 不得提供任何修改。
 
-- **验收**：页面上没有能改变账、异常或外部系统的操作，只有切换项目、展开或收起内容和跳到 issue 与回放的链接；向它提交修改的请求被拒绝。
+- **验收**：页面上没有能改变账、异常或外部系统的操作，只有切换项目、展开或收起内容、选择决策分类筛选和跳到 issue 与回放的链接；向它提交修改的请求被拒绝。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -57,7 +57,7 @@ Dashboard 的内容必须每 5 秒自动刷新。
 
 Dashboard 必须把等人处理的事排在工作进展之前，区块按固定次序排列。
 
-Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数的行为见 REQ-dashboard-040。
+Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数或语义计数的行为见 REQ-dashboard-040、REQ-dashboard-042。
 
 - **验收**：页面从上到下依次是 Needs you、Agent anomalies、Tasks、Units、Sessions、Decisions 和 Statistics，Agent anomalies 紧跟 Needs you。
 - **状态**：已实现
@@ -105,9 +105,9 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数的
 
 ### REQ-dashboard-012
 
-“Agent anomalies”必须是位于“Needs you”之后的独立区块，默认收起，标题显示当前异常的条数；展开后先显示“These anomalies are handled by agent sessions, not by you.”，再列出当前的全部异常，写明种类、发现时间、接收者（显示为“Handled by”）、说明文字和所属 issue 或条目，发现得越早越靠前；区块说明这些异常由会话处理，不是用户的任务；每张卡片按接收者显示活动状态“Active, handled by session”或“Active, no session assigned yet”，没有接收者时接收者显示“None”；异常清单为空时标题显示 `(0)`，展开后显示说明和一行“No anomalies.”。主页面只显示当前的异常，已说明或已清除的异常在回放页面里。
+“Agent anomalies”必须是位于“Needs you”之后的独立区块，默认收起，标题按语义显示活跃异常数和 7 天收敛情况，例如 `Agent anomalies (active A · 7d cleared C, dismissed D · main <可读种类>)`；没有汇总或全部为零时显示 `(0)`，旧数据缺少汇总时回退为 `(N)`。展开后先显示“These anomalies are handled by agent sessions, not by you. Unassigned anomalies wait for a session to pick them up.”，再显示 7 天和 30 天的收敛汇总（`Raised`、`Cleared`、`Dismissed`、`Recurring`、按种类、`Top dismiss reasons`）、`Rule improvement signals`，然后按项目和种类及接收者把当前异常折叠分组，每组默认收起，组摘要写明项目、种类、活跃数、负责接收者和最早出现的年龄分级。组内卡片去重并写明种类、发现时间、所属条目或 issue、接收者（显示为“Handled by”）、最近登记的活动、年龄分级（`fresh`、`aging`、`stalled`、`unknown`）、下一步和关闭条件、重现次数、相关说明原因及改进跟踪；区块说明这些异常由会话处理，不是用户的任务，未分配异常等待会话接手；每张卡片按接收者显示活动状态“Active, handled by session”或“Active, no session assigned yet”，没有接收者时接收者显示“None”并标出 `Unassigned`，下一步写“Assign an owner or assignee session to handle it.”；没有异常且没有历史时，展开后显示说明和一行“No anomalies.”。主页面只显示当前的异常和由历史汇总出的收敛信息，已说明或已清除的异常明细在回放页面里。
 
-- **验收**：区块的 id 是 `#anomalies`，标题显示“Agent anomalies (N)”，紧跟在 Needs you 之后，默认收起，区块内写明这些异常由会话而不是用户处理；展开后，先后出现两条异常，先出现的排在前面，各写明内容、Handled by、活动状态和多久前发现；有接收者时显示“Active, handled by session”，没有接收者时显示“None”和“Active, no session assigned yet”；服务读不到 GitHub 时，这条异常也列在 Agent anomalies 里并保持可见；全部项目视图和项目过滤都只列出当前异常，已说明或已清除的异常不出现在主页面；没有异常时标题显示 `(0)`，展开后显示说明和“No anomalies.”。
+- **验收**：区块的 id 是 `#anomalies`，紧跟在 Needs you 之后，默认收起；有汇总时标题按 `active A`、7 天 `cleared C, dismissed D`、主要种类拼接，全部为零时显示 `(0)`，缺少汇总的旧数据回退为 `(N)`；展开后先出现不与未分配异常矛盾的说明，再出现 `Convergence` 的 `Last 7 days` 和 `Last 30 days` 两个窗口、按种类和主要说明原因、规则改进信号，没有重复说明原因时写“No repeated dismissal signal.”；当前异常按项目、种类和接收者折叠分组，接收者顺序不同归入同组，未分配异常单独成组，组默认收起、可点击或键盘展开，刷新和出错回滚后保持状态；同一项目、种类、接收者、条目和说明文字相同的活动异常合成一张卡片并保留全部异常 ID，不同文字或条目不合并；卡片显示条目链接、Handled by、Last recorded、Discovered、Age grade、Next step、Close when、Recurrence、Related dismiss reason 和 Improvement tracker，没有接收者时显示“None”“Unassigned”和等待会话接手的下一步，有接收者时显示“Active, handled by session”，没有接收者时显示“Active, no session assigned yet”；服务读不到 GitHub 时，这条异常也列在 Agent anomalies 里并保持可见；全部项目视图和项目过滤都只列出当前异常，已说明或已清除的异常不出现在主页面；没有异常也没有历史时标题显示 `(0)`，展开后显示说明和“No anomalies.”。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -129,9 +129,9 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数的
 
 ### REQ-dashboard-015
 
-“Decisions”默认收起，标题显示条数；展开后列出 7 天以内的决策，每条是能展开的一行；这一行收起时显示问题、选择、来源、作决定的是用户还是 Agent、登记的会话和登记时间，展开这一行后写明问题、选项、选择、理由、怎样撤销、作决定的是用户还是 Agent、登记的会话和所在条目；Agent 自己作的带理由和撤销的办法。没有决策时标题显示 `(0)`，展开后显示“None”。
+“Decisions”默认收起，标题显示语义计数 `Decisions (N · U user)`，其中 N 是过滤后的全部决策数，U 是用户决策数，N 为 0 时显示 `(0)`；展开后列出 7 天以内的决策，顶部有 `All`、`User`、`Agent`、`Anomaly dismissals` 四个分类筛选，选中状态用 `aria-pressed` 表示，筛选只切换显示，不重新请求。分类顺序固定为用户决策置顶、Agent 决策其次、异常说明决策放在独立的折叠中，不混入主决策墙；单独选择异常说明时直接显示该分类。相同时间和相同原因的异常说明决策折叠成批次，批次摘要写明决策数、涉及异常数、原因和时间，单条异常说明决策直接显示为决策行。每条决策行收起时显示项目、问题、选择、来源（“source”）、作决定的是用户还是 Agent（“decided by”）、登记的会话（“recorded by”）、登记时间、分类标签（`User decision`、`Agent decision` 或 `Anomaly dismissal`），更正过的显示“Corrected”和最近一次更正的时间；展开这一行后只显示补充字段“Options”、“Reason”、“How to undo”和“Item”，不重复摘要里已有字段，用户决策为空的选项、理由和撤销办法仍隐藏；Agent 自己作的带理由和撤销的办法。分类内保持接口原有顺序，筛选后空分组显示“None”；没有决策时标题显示 `(0)`，展开后显示“None”。
 
-- **验收**：区块默认收起，标题显示条数 1；展开后登记决策的行上显示问题和选择，再展开该行显示问题、选择、理由、怎样撤销和登记的会话；说明异常原因产生的决策同样列出；更正过的显示“Corrected”和最近一次更正的时间；没有决策时标题显示 `(0)`，展开后显示“None”。
+- **验收**：区块默认收起，标题显示 `Decisions (N · U user)`，没有决策时显示 `Decisions (0)`；展开后出现四个筛选按钮，点击 `User` 只显示用户决策，点击 `Agent` 只显示 Agent 决策，点击 `Anomaly dismissals` 显示独立折叠或批次，按钮的 `aria-pressed` 正确变化且不发送新请求；用户决策排在 Agent 决策之前，展开区块时用户决策可见、异常说明决策在默认收起的折叠中；同一时间同一原因的两条以上异常说明决策合成一个可展开批次，摘要写明决策数、异常数、原因和时间，不同时间或原因不合并，单条不包批次；决策行收起时显示分类标签和摘要字段，说明异常原因产生的决策标为 `Anomaly dismissal`，展开后只列出选项、理由、怎样撤销和条目，不再重复问题、选择、决定方和登记会话；更正过的显示“Corrected”和最近一次更正的时间；没有决策时标题显示 `(0)`，展开后显示“None”。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -233,9 +233,9 @@ Needs you、Agent anomalies、Tasks 和 Decisions 默认收起和显示条数的
 
 ### REQ-dashboard-028
 
-Tasks 的行、Decisions 的行、`How these numbers are counted`、每张图的 `Data table`、图表焦点和滚动位置、Units 每列的折叠控件、Units 各列的展开和收起（键 `units-column:<key>`）、四个默认收起区块和 Units 卡片的“Details”在刷新之后必须保持展开或收起的状态；每个控件有稳定的键，保留阶段、CI、退回和 token 的旧图表键，新增的图表各有自己的键，刷新重画时不丢失状态。
+Tasks 的行、Decisions 的行、决策分类筛选状态、异常说明决策折叠和批次、Agent anomalies 的分组、`How these numbers are counted`、每张图的 `Data table`、图表焦点和滚动位置、Units 每列的折叠控件、Units 各列的展开和收起（键 `units-column:<key>`）、四个默认收起区块和 Units 卡片的“Details”在刷新之后必须保持展开或收起的状态；每个控件有稳定的键，状态保存在 DOM 属性或稳定键上，保留阶段、CI、退回和 token 的旧图表键，新增的图表各有自己的键，刷新重画时不丢失状态，出错回滚后一并恢复。
 
-- **验收**：展开一个任务行、一条决策、`How these numbers are counted`、一张图的 `Data table`、一个列的折叠控件、一列默认收起的列、一个默认收起的区块和一张单元卡片，把焦点放在图表上并滚动，等页面自动刷新之后它们仍然保持展开，焦点和滚动位置不变；收起一个之后刷新仍保持收起；刷新后新出现的层叠行、卡片和列默认收起。
+- **验收**：展开一个任务行、一条决策、一条异常说明决策批次或分组、选择一个决策分类筛选、`How these numbers are counted`、一张图的 `Data table`、一个列的折叠控件、一列默认收起的列、一个默认收起的区块和一张单元卡片，把焦点放在图表上并滚动，等页面自动刷新之后它们仍然保持展开或选中，焦点和滚动位置不变；收起一个之后刷新仍保持收起；刷新后新出现的层叠行、卡片和列默认收起；读取失败回滚后筛选、批次和分组的展开状态与回滚前一致。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -281,25 +281,27 @@ Dashboard 的数据接口必须直接提供页面要用的结构化字段：任�
 
 ### REQ-dashboard-034
 
-页面只能加载随页面提供的文件，不得从其他地址加载资源，也不得执行页面文件之外的脚本；标题、评论、缘由等来自会话和外部系统的文字一律作为文字插入，不解释成 HTML。
+页面只能加载随页面提供的文件，不得从其他地址加载资源，也不得执行页面文件之外的脚本；标题、评论、缘由、说明文字、说明原因和异常种类等来自会话和外部系统的文字一律作为文字插入，不解释成 HTML，页面也不在浏览器里解析这些文字来推导分类或历史。
 
-- **验收**：页面没有外部资源引用，内容安全策略禁止内联脚本和其他来源的脚本；登记含 HTML 标签的标题之后，页面按原文显示标签，不生成元素。
+- **验收**：页面没有外部资源引用，内容安全策略禁止内联脚本和其他来源的脚本；登记含 HTML 标签的标题或说明原因之后，页面按原文显示标签，不生成元素；分类筛选、批次和异常收敛信息只读取接口给出的结构化字段。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-039
 
-把“Needs you”和“Agent anomalies”分开显示不得改变数据接口的应答；页面必须继续只读，并且只加载随页面提供的文件。
+把“Needs you”和“Agent anomalies”分开显示、在 Decisions 和 Agent anomalies 中加入决策分类和异常收敛不得改变原有数据接口字段的含义；新增字段只增不改，页面必须继续只读，并且只加载随页面提供的文件。
 
-- **验收**：`/api/v1/dashboard` 的顶层字段以及 `waiting[]`、`anomalies[]` 每一项的字段和含义不变，`/api/v1/replay` 不变；`anomalies[]` 仍由接口提供并由页面分区，分开显示不新增请求；接口字段的旧测试继续通过；页面仍只加载嵌入的页面文件，内容安全策略、`Host` 检查和不需登录的只读模型不变，页面分区后的检查照常通过。
+- **验收**：`/api/v1/dashboard` 原有顶层字段以及 `waiting[]`、`anomalies[]`、`decisions[]` 原有字段的名称、类型、顺序和含义不变，`/api/v1/replay` 不变；新增的 `anomaly_summary`、`decisions[].category` 和 `decisions[].dismiss_anomaly_ids` 字段总是出现，数组为空时是 `[]`；`anomalies[]` 仍由接口提供并由页面分区，分开显示、筛选、批次和分组不新增请求；接口字段的旧测试继续通过；页面仍只加载嵌入的页面文件，内容安全策略、`Host` 检查和不需登录的只读模型不变，页面分区后的检查照常通过。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-040
 
-“Needs you”“Agent anomalies”“Tasks”和“Decisions”四个区块必须默认收起，标题显示条数，点击标题或按钮以及键盘 Enter、Space 可以展开和收起；Needs you、Agent anomalies 和 Decisions 的条数是过滤后的条数，Tasks 的条数是过滤后的任务行数加上存在“Units without a task”行时的 1 行，数据为空或字段缺失时显示 `(0)`，首次成功渲染之前不显示条数，展开后显示原有的内容和空状态。“Units”的每张卡片默认显示摘要，包含 issue 链接和标题、状态、负责的会话（适用时）、按原规则显示的时长（被挡住时不显示）、非零时的 `N blocked` 和 `M waiting` 计数以及“Details”按钮，展开后显示任务标记、blocked 明细和等待记录明细。四个区块的标题按钮和单元卡片的“Details”按钮的点击或触控目标高度至少 44px，有可见的 `:focus-visible` 轮廓；点击卡片内的链接和控件不触发卡片展开。标题和“Details”按钮必须写明展开状态和关联的正文或详情，区块之间和卡片之间互不影响；刷新和出错回滚之后保持展开或收起的状态，不新增请求或接口变化。“Units”各列的展开和收起与这些区块、卡片相互独立（REQ-dashboard-043）。
+“Needs you”“Agent anomalies”“Tasks”和“Decisions”四个区块必须默认收起，标题显示条数或语义计数，点击标题或按钮以及键盘 Enter、Space 可以展开和收起；Needs you 和 Tasks 的条数是过滤后的条数，Tasks 的条数是过滤后的任务行数加上存在“Units without a task”行时的 1 行，Decisions 显示 `Decisions (N · U user)`，Agent anomalies 有汇总时显示 `Agent anomalies (active A · 7d cleared C, dismissed D · main <可读种类>)`，数据为空或字段缺失时显示 `(0)`，旧数据缺少新增字段时分别回退为 `Decisions (N)` 和 `Agent anomalies (N)`，首次成功渲染之前不显示条数，展开后显示原有的内容和空状态。“Units”的每张卡片默认显示摘要，包含 issue 链接和标题、状态、负责的会话（适用时）、按原规则显示的时长（被挡住时不显示）、非零时的 `N blocked` 和 `M waiting` 计数以及“Details”按钮，展开后显示任务标记、blocked 明细和等待记录明细。四个区块的标题按钮、决策筛选按钮和单元卡片的“Details”按钮的点击或触控目标高度至少 44px，有可见的 `:focus-visible` 轮廓；点击卡片内的链接和控件不触发卡片展开。标题和“Details”按钮必须写明展开状态和关联的正文或详情，区块之间和卡片之间互不影响；刷新和出错回滚之后保持展开或收起的状态，不新增请求或接口变化。“Units”各列的展开和收起与这些区块、卡片相互独立（REQ-dashboard-043）。
 
-- **验收**：页面打开后四个区块默认收起，标题分别为 `Needs you (N)`、`Agent anomalies (N)`、`Tasks (N)`、`Decisions (N)`，正文不可见；点击标题或聚焦按钮按 Enter、Space 展开，只影响该区块，再次点击或按键收起；没有内容或字段缺失时显示 `(0)`，展开后显示原有的空状态；单元卡片默认显示摘要（issue 链接和标题、状态、会话、按规则显示的时长、非零的 `N blocked` 和 `M waiting` 计数及“Details”按钮），任务标记、blocked 明细和等待记录明细不可见，点击卡片或“Details”按钮或按键盘展开后显示这些内容，卡片之间互不影响；点击卡片内的 issue 链接或 blocked 链接不触发卡片展开；标题按钮和“Details”按钮的点击或触控目标至少 44px，有可见的焦点轮廓；等待页面自动刷新和出错恢复之后，展开的区块和卡片仍展开，收起的仍收起；展开或收起列不改变四个区块和卡片的展开状态，反之亦然；展开或收起不发送新请求，数据接口和内容安全策略不变。
+- **验收**：页面打开后四个区块默认收起，标题分别为 `Needs you (N)`、`Agent anomalies (active A · 7d … · main …)` 或 `Agent anomalies (0)`、`Tasks (N)`、`Decisions (N · U user)` 或 `Decisions (0)`，正文不可见；点击标题或聚焦按钮按 Enter、Space 展开，只影响该区块，再次点击或按键收起；没有内容或字段缺失时显示 `(0)`，旧数据缺少新增汇总或分类字段时回退为过滤后的条数，展开后显示原有的空状态；单元卡片默认显示摘要（issue 链接和标题、状态、会话、按规则显示的时长、非零的 `N blocked` 和 `M waiting` 计数及“Details”按钮），任务标记、blocked 明细和等待记录明细不可见，点击卡片或“Details”按钮或按键盘展开后显示这些内容，卡片之间互不影响；点击卡片内的 issue 链接或 blocked 链接不触发卡片展开；标题按钮、决策筛选按钮和“Details”按钮的点击或触控目标至少 44px，有可见的焦点轮廓；等待页面自动刷新和出错恢复之后，展开的区块和卡片仍展开，收起的仍收起；展开或收起列不改变四个区块和卡片的展开状态，反之亦然；展开、收起或筛选不发送新请求，数据接口和内容安全策略不变。
+- **状态**：已实现
+- **端到端测试**：未实现
 
 ### REQ-dashboard-043
 
@@ -318,5 +320,11 @@ Tasks 的任务行和“Units without a task”行按渲染这一行的单元列
 “Statistics”必须在本机时区最近 30 个日历日（`[今天-29 天 00:00, 明天 00:00)`）的统一窗口下按项目展示关键数字和可访问的图表，窗口写在 `Window: <first> to <last> (last 30 local calendar days)` 里，口径放在默认收起的 `How these numbers are counted` 里；`#stats` 保持展开，不新增整区折叠。关键数字有四张卡片：`Returns`、`CI duration`、`Token usage` 和 `Units finished`（`units_landed + units_completed`）。数据接口在 `stats[]` 末尾追加 `outcomes` 对象，字段为 `units_landed`、`units_completed`、`work_items_completed`、`tasks_completed` 和固定 30 个本机日期桶的 `trend[]`；四个总数只计周期内已结束且状态匹配的条目，`Withdrawn` 和未结束的不计，CI、token 和自报内容也统一到这个窗口，现有字段名、类型和含义不变。页面按 `Cycle time`、`Flow and quality`、`Token usage` 分组显示图表：阶段用时对比横向比较条和阶段按日走势小多图、CI 耗时折线、完成数量按日的四张纵向柱图、退回纵向柱图、token 按日总量折线和 token 四类构成排名条。阶段用时对比和阶段走势小多图按 `Unit`、`Work item`、`Task` 分组，组内按 `median_seconds` 从大到小、`count` 从大到小、完整 `name` 升序排列，每个阶段仍完整显示，不再渲染平铺的阶段块；页面平铺卡片只剩关键数字 4 张和 Reported content 4 张。每张图有可见的标题、单位、当前或最新值和日期范围，图形可聚焦并用键盘 `ArrowLeft`、`ArrowRight`、`Home`、`End`、`Escape` 遍历和清除当前点，悬停或聚焦时显示提示；每张图下都有默认收起的 `Data table`，摘要文字固定为 `Data table`，表格有等于图标题的 `caption`、列头和精确值。数据为零、没有记录、字段或对象缺失时用明确文案区分：`ci` 对象存在但没有记录时写 `None` 和 `No CI records in the last 30 days`，对象或字段缺失时写 `Unavailable`，不把缺失当成 0；零值仍显示 0，图表保留零基线；token 卡片和当前值同时给出紧凑值和精确值，精确计数使用 `en-US` 千分位，四类占比保留 1 位小数，合计为 0 时不计算占比。图表不用颜色或提示层作为唯一信息，浅色和深色主题下文字与数据标记的对比度分别达到 4.5:1 和 3:1，强制颜色模式下仍可读，默认不播放动画并遵守 `prefers-reduced-motion`；桌面布局保留，不新增移动端专用适配或验收。`Reported content` 仍是四个数值卡片，没有任何图表、SVG 或 canvas。Statistics 只读，不新增请求、外部依赖、脚本或样式文件，刷新沿用内容不变不重画、5 秒周期和失败回滚，并保持 `How these numbers are counted`、已打开的 `Data table`、图表焦点和滚动位置。不新增通过率、会话活动、任意日期范围选择或 Reported content 历史走势。
 
 - **验收**：本机最近 30 个日历日的窗口下，`Key numbers` 的四张卡片按约定显示数值、零值和缺失文案（`ci` 对象存在但没有记录时是 `None` 和 `No CI records in the last 30 days`，对象缺失是 `Unavailable`）；`Cycle time`、`Flow and quality`、`Token usage` 的每张图都有可见的标题、单位、当前或最新值、日期范围和零基线，`Data table` 默认收起，摘要文字是 `Data table`，列头、单位和精确值齐全；阶段按种类分组和排序，完整标签和不同去向分别显示，不再出现平铺阶段块；`outcomes` 的四类总数等于 30 个本机日期桶的对应求和，撤回和未结束的条目不计入，旧服务端响应缺少 `outcomes` 时 `Units finished` 显示 `Unavailable`；图表可 Tab 聚焦，方向键、`Home`、`End`、`Escape` 和指针提示给出日期或类别、精确值、次数或占比，表格始终可读；浅色和深色对比度、强制颜色和 `prefers-reduced-motion` 符合约定；`Reported content` 的四个数值卡片没有 SVG、canvas 或图表；刷新后已打开的口径说明和 `Data table` 保持打开，焦点和滚动位置不变，新增或变化的数据更新图表；首次读取失败和回滚不显示假 0 或占位图表，服务不可达时保留旧内容并写明“Cannot reach the service”；页面仍只发既有 `GET /api/v1/dashboard`，不新增请求、脚本、样式或外部依赖，现有 `stats[]` 字段、顶层字段、`/api/v1/replay`、`/api/v1/stats`、CSP、`Host` 检查和只读模型不变；`#stats` 保持展开。
+
+### REQ-dashboard-042
+
+`GET /api/v1/dashboard` 在原有字段之外只增不改地提供 `anomaly_summary` 对象和 `decisions[]` 每一项的 `category`、`dismiss_anomaly_ids` 字段，原有字段和 `/api/v1/replay` 不变。`anomaly_summary` 由后端基于账和 `reconcile.History` 按项目汇总，包含当前异常数、7 天和 30 天窗口的 `raised`、`cleared`、`dismissed`、`recurring` 及按种类汇总和主要说明原因、重复说明原因的规则改进信号，以及当前异常的重现次数、相关说明原因和改进跟踪；同一窗口内既说明原因又清除的异常只计 `dismissed`，不重复计 `cleared`，说明原因在窗口之前而清除在窗口内的计 `cleared`。`decisions[].category` 只能是 `user`、`agent` 或 `anomaly_dismissal`，`source` 是用户的决策归为 `user`，否则被本轮历史异常引用的决策归为 `anomaly_dismissal`，其余归为 `agent`；`dismiss_anomaly_ids` 是该决策说明原因的全部异常 ID，去重升序，没有时为空数组 `[]`。新增字段总是出现，数组为空时是 `[]`；分类和汇总不使用问题、理由、选择等显示文字，也不解析异常说明里的编号，页面只读取这些结构化字段；读取在原有只读事务里完成，新增字段不新增路由、请求、写操作或依赖。
+
+- **验收**：`/api/v1/dashboard` 的响应始终有 `anomaly_summary` 和每条决策的 `category`、`dismiss_anomaly_ids`，没有项目或没有异常时为全零对象、数组为 `[]`；7 天和 30 天窗口按记录的事件时刻计数，窗口边界包含查询时刻，区分真正清除和说明原因，按种类和主要说明原因汇总，同一非空说明原因在 30 天内出现 2 次及以上产生改进信号并写明涉及的种类和最晚时刻；当前异常给出重现次数、相关说明原因和次数以及与种类匹配的改进信号；用户决策为 `user`，普通 Agent 决策为 `agent`，被 `reconcile.dismiss` 产生的历史异常引用的决策为 `anomaly_dismissal` 并列出对应的异常 ID；原有字段、接口排序和 `/api/v1/replay` 不变，旧测试继续通过；页面不新增请求、路由、依赖或写操作。
 - **状态**：已实现
 - **端到端测试**：未实现

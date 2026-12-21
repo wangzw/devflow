@@ -16,8 +16,8 @@ engineer-1 正在实施单元 12，单元 13 已上车；architect-a 空闲。
 4. 用户启动服务。engineer-1 的重试成功，登记送审，改 issue，发消息给 architect-a，再查询通知。
 5. engineer-1 收到单元 13 落地的通知，清理它。
 6. 之后 GitHub 登录失效。architect-a 收到服务读不到 GitHub 的异常，登记只有用户能解决的待定事项。
-7. 用户在 Dashboard 的 Needs you 区块（默认收起，标题显示条数）展开后看到待定事项，在 Agent anomalies 区块（默认收起，标题显示条数）展开后看到这条异常，标明由会话处理，然后重新登录 GitHub。
-8. 异常自动消失，标题条数随之减少；architect-a 登记待定事项已解决，Needs you 的条数相应变化。
+7. 用户在 Dashboard 的 Needs you 区块（默认收起，标题显示条数）展开后看到待定事项，在 Agent anomalies 区块（默认收起，标题显示语义计数）展开后看到收敛汇总、按项目、种类和接收者折叠的分组和会话活动，这条异常标明由会话处理；未分配时区块说明写明等待会话接手，然后重新登录 GitHub。
+8. 异常自动消失，Agent anomalies 的标题计数和收敛汇总随之变化；architect-a 登记待定事项已解决，Needs you 的条数相应变化。
 
 ## 结果
 
@@ -47,6 +47,7 @@ engineer-1 正在实施单元 12，单元 13 已上车；architect-a 空闲。
 - `REQ-dashboard-012`
 - `REQ-dashboard-006`
 - `REQ-dashboard-040`
+- `REQ-dashboard-042`
 
 ## 端到端测试
 
