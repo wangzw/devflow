@@ -3,6 +3,7 @@ package train
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -18,29 +19,37 @@ type failedRunRequest struct {
 	PreviousAttempt int
 }
 
-func validateRequestedByField(requestedBy string) *apperr.Error {
-	if strings.TrimSpace(requestedBy) == "" {
-		return newInvalidRequestProblem("requested_by is required", nil)
-	}
-	if len(requestedBy) > failureActionMaxTextBytes {
-		return newInvalidRequestProblem("requested_by must be at most 1024 bytes", nil)
+func validateRequiredTextField(field, value string) *apperr.Error {
+	if strings.TrimSpace(value) == "" {
+		return newInvalidRequestProblem(field+" is required", nil)
 	}
 	return nil
 }
 
-func validateReasonLimitField(reason string) *apperr.Error {
-	if len(reason) > failureActionMaxTextBytes {
-		return newInvalidRequestProblem("reason must be at most 1024 bytes", nil)
+func validateTextFieldLimit(field, value string) *apperr.Error {
+	if len(value) > failureActionMaxTextBytes {
+		return newInvalidRequestProblem(fmt.Sprintf("%s must be at most %d bytes", field, failureActionMaxTextBytes), nil)
 	}
 	return nil
+}
+
+func validateRequestedByField(requestedBy string) *apperr.Error {
+	if perr := validateRequiredTextField("requested_by", requestedBy); perr != nil {
+		return perr
+	}
+	return validateTextFieldLimit("requested_by", requestedBy)
+}
+
+func validateReasonLimitField(reason string) *apperr.Error {
+	return validateTextFieldLimit("reason", reason)
 }
 
 func validateAcceptRequest(in AcceptRequest) *apperr.Error {
 	if perr := validateRequestedByField(in.RequestedBy); perr != nil {
 		return perr
 	}
-	if strings.TrimSpace(in.Reason) == "" {
-		return newInvalidRequestProblem("reason is required", nil)
+	if perr := validateRequiredTextField("reason", in.Reason); perr != nil {
+		return perr
 	}
 	return validateReasonLimitField(in.Reason)
 }
