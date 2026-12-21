@@ -35,7 +35,7 @@
 ### 非职责
 
 - 在登记或记录克隆之外核对已有目录里的仓库是否仍与登记时相同。目录换成了别的仓库而没有人再登记它时，服务发现不了。
-- 在用户的 git 仓库里创建提交或者改动分支和工作区；观察和抓取只更新目标分支的远端跟踪分支（REQ-operations-005）。共享 GitHub 客户端提供的写操作只供 `train` 模块用于检查请求、落地和清理。
+- 在用户的 git 仓库里创建提交或者改动分支和工作区；观察和抓取只更新目标分支的远端跟踪分支（REQ-operations-005）。共享 GitHub 客户端提供的写操作只供 `train` 模块用于检查请求、落地和清理（仅在 `train.enabled: true` 时启用）。
 - 登记落地和 CI 耗时，由 [ledger](design-ledger.md) 负责。
 - 决定变化通知谁，由 [notify](design-notify.md) 负责。
 - 判断外部情况与账是否一致，读不到是否提出异常，由 [reconcile](design-reconcile.md) 负责。
@@ -46,7 +46,7 @@
 
 `external` 仍是服务访问 GitHub 和 git、读取 GitHub 凭据的唯一模块实现；除合并列车模块使用共享客户端 `internal/external/github/rest` 外，其他业务模块不得直接使用 `internal/external/github` 或 `internal/external/git`，凭据和脱敏统一由 `external` 提供。
 
-供合并列车（merge-train）的 `train` 模块使用的共享读写客户端位于子包 `internal/external/github/rest`，不通过 `external` 模块的对外接口暴露。它复用 `gh auth token --hostname github.com` 取得的凭据，凭据和错误文字中的秘密统一用 `[masked]` 脱敏；现有的 `external` 只读客户端的行为和对外接口不变。
+供合并列车（merge-train）的 `train` 模块使用的共享读写客户端位于子包 `internal/external/github/rest`，不通过 `external` 模块的对外接口暴露。它复用 `gh auth token --hostname github.com` 取得的凭据，凭据和错误文字中的秘密统一用 `[masked]` 脱敏；现有的 `external` 只读客户端的行为和对外接口不变。共享客户端的写操作只在配置 `train.enabled: true`、装配 `train` 模块时使用；未启用时服务仍只读 GitHub。
 
 共享客户端把 GitHub 应答和失败归类为 `Auth`、`NotFound`、`Conflict`、`BranchProtected`、`RateLimited` 和 `GitHub`（`github-error`）。403 仍依次判断限流、分支保护和凭据。422 先看结构化的保护标记（`ProtectedBranch`、`RepositoryRule`、`protected`、`rule_violation`）和消息中的保护措辞，再看必需检查保护拒绝：`Required status check "<name>" is failing.`、`Required status check "<name>" is expected.`、`Required status check "<name>" is queued.`、`Required status checks must pass`，以及含义相同的措辞，匹配忽略大小写和空白差异。分支保护先于非快进判定；非快进的 422 仍归 `Conflict`，普通 422 校验失败仍归 `GitHub`。
 
@@ -54,7 +54,7 @@
 
 `rest` 自己的 `Error` 只在共享客户端内部使用，不引入 `apperr`。`BranchProtected` 由 `train` 模块在边界映射为共享的 `apperr.Error`：错误码 `branch-protected`，类型 `urn:devflow:branch-protected`，状态 409，统一目录标题 `branch protected`，`detail` 为 GitHub 返回的消息，不保留旧的 `urn:merge-train:` 前缀或兼容别名。
 
-共享客户端为合并列车落地和清理提交预留了写操作，对应的只读例外和使用范围随任务 2、3 修订 PRD、CLAUDE.md 和 skill 文档。目前尚未接入 `train` 模块，服务仍只读 GitHub。
+共享客户端为合并列车落地和清理提交提供写操作，由 `train` 模块在 `train.enabled: true` 时使用；`train` 默认关闭，未启用时服务仍只读 GitHub。对应的只读例外和使用范围随任务 2、3 修订 PRD、CLAUDE.md 和 skill 文档。
 
 ## 术语表
 
@@ -330,7 +330,7 @@ func Subscribe() <-chan struct{}
 
 | 依赖 | 用途 | 约束 |
 |---|---|---|
-| GitHub REST API（[REF-github-rest](../../references.md)） | 仓库、issue、评论、PR、workflow run 和 job | 观察只发 GET；共享 REST 客户端提供合并列车所需的写操作；`external.github-api` 只接受 `https://api.github.com` 和本机回环地址（`127.0.0.0/8`、`::1`、`localhost`）的 http 或 https 地址，不支持企业版 GitHub |
+| GitHub REST API（[REF-github-rest](../../references.md)） | 仓库、issue、评论、PR、workflow run 和 job | 观察只发 GET；共享 REST 客户端提供合并列车所需的写操作（仅在 `train.enabled: true` 时启用）；`external.github-api` 只接受 `https://api.github.com` 和本机回环地址（`127.0.0.0/8`、`::1`、`localhost`）的 http 或 https 地址，不支持企业版 GitHub |
 | GitHub CLI（[REF-github-cli](../../references.md)） | 观察和合并列车访问 GitHub 用 `gh auth token --hostname github.com` 取得凭据 | 凭据只在内存和子进程的环境变量里，不出现在命令行、日志和数据库里；执行时去掉 `GH_TOKEN` 和 `GITHUB_TOKEN`，只用已保存的登录 |
 | 本机的 `git` 命令 | 查询和抓取远端，读取克隆，计算提交关系、改动规模和改动身份 | 2.41 或更新的版本，从这个版本起 `diff` 和 `check-attr` 都能按提交读取 `.gitattributes`，更早的版本上 `ChangeSize` 返回 `external-unavailable`，`detail` 写明需要的版本，其余功能照常；不等待输入，输出使用固定的语言环境；连接远端用克隆自己的 `origin` 和用户的 git 登录方式，用户没有为 HTTPS 地址配置凭据程序的，由 `gh` 提供；抓取的限制见[读取远端](#读取远端) |
 | speed 的数据库模块（[REF-speed](../../references.md)） | 保存登记、快照、变化和读取位置 | 只写本模块的表 |

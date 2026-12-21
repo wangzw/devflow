@@ -65,6 +65,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 | `reconcile.grace` | `20m` | 宽限时间，要留够清理的时间，见下文 |
 | `notify.retention` | `720h` | 通知的保留期 |
 | `telemetry.retention` | `2160h` | 原始[遥测](../../glossary.md)的保留期，最短 `24h`，见 [telemetry](design-telemetry.md#清理)（REQ-telemetry-014、REQ-telemetry-015） |
+| `train.enabled` | `false` | 合并列车模块开关；关闭时不装配 `train` 模块，train 路由、MCP 工具、`train.event`、迁移和 schema 指纹都不存在；启用后所有登记项目使用 train，其余 train 配置见任务 3 文档 |
 | `http.listeners.main.address` | `127.0.0.1:40700` | 监听地址，端口不能为 0。服务不做身份认证，改成其他机器能连上的地址之前，先看[安全边界](../architecture.md#安全边界) |
 | `http.listeners.main.write-timeout` | `5m` | 写应答的时限，要比最长的调用长，见[监听与时限](#监听与时限) |
 | `http.listeners.main.drain-timeout` | `10s` | 停止时等待请求结束的时限 |
@@ -234,6 +235,8 @@ sequenceDiagram
 | 两边相同 | 直接启动 |
 | 程序有新的迁移 | 按模块的依赖次序逐个文件执行。每个文件与它的记录在同一个事务里，所以失败的文件不留下任何内容，已经做完的不再重做（REQ-operations-024） |
 | 记录里有程序不认识的迁移 | 数据由更新的版本写入，拒绝启动 |
+
+`train.enabled` 决定 train 迁移是否声明并参与 schema 指纹：关闭时的迁移、备份和指纹与未接入合并列车时相同；启用后 train 迁移加入指纹，已有数据库会先保存备份再迁移。一旦在某个数据目录启用过 train，再关闭会把已记录的 train 迁移视为不认识的迁移而拒绝启动或迁移，不会自动删除表；完整迁移指南留待任务 3。
 
 升级之后不能退回旧版本，旧版本的程序不认识新的迁移。规则文件用到新的写法时，先升级服务，再更新 skill；次序反了会出现 `rules-invalid` 异常，升级服务之后自动消失。
 
