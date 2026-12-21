@@ -60,7 +60,7 @@ func (a *targetActor) runActorTick(ctx context.Context) error {
 	var (
 		mu            sync.Mutex
 		callerWaiting = true
-		tickFinished  bool
+		delivering    bool
 		resultReady   bool
 		tickResult    error
 	)
@@ -70,23 +70,22 @@ func (a *targetActor) runActorTick(ctx context.Context) error {
 			tickErr = errServiceStopping
 		}
 		mu.Lock()
-		tickFinished = true
 		tickResult = tickErr
+		deliver := callerWaiting && ctx.Err() == nil
+		delivering = deliver
 		mu.Unlock()
 		unlock()
-		done()
-		mu.Lock()
-		if callerWaiting {
-			callerWaiting = false
-			resultReady = true
-			tickDone <- tickErr
-			mu.Unlock()
-			return
-		}
-		mu.Unlock()
-		if tickErr != nil && !errors.Is(tickErr, errServiceStopping) {
+		if !deliver && tickErr != nil && !errors.Is(tickErr, errServiceStopping) {
 			a.s.logWarn("train target tick failed", "target", a.target, "error", tickErr)
 		}
+		done()
+		mu.Lock()
+		if deliver {
+			callerWaiting = false
+			resultReady = true
+			tickDone <- tickResult
+		}
+		mu.Unlock()
 	}()
 	select {
 	case err := <-tickDone:
@@ -98,7 +97,7 @@ func (a *targetActor) runActorTick(ctx context.Context) error {
 			mu.Unlock()
 			return err
 		}
-		if tickFinished {
+		if delivering {
 			mu.Unlock()
 			return <-tickDone
 		}

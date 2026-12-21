@@ -126,9 +126,9 @@ func TestSyncTimeoutContinuesTickAndLogsFailure(t *testing.T) {
 	if err := env.svc.WaitIdle(idleCtx); err != nil {
 		t.Fatalf("WaitIdle: %v", err)
 	}
-	records := waitForStopTickLogRecords(t, capture, "train target tick failed", 1)
+	records := stopTickLogRecordsFor(capture, "train target tick failed")
 	if len(records) != 1 {
-		t.Fatalf("tick failure warning count = %d, want 1", len(records))
+		t.Fatalf("tick failure warning count after WaitIdle = %d, want 1; records = %+v", len(records), capture.snapshot())
 	}
 	record := records[0]
 	if record.level != slog.LevelWarn {
@@ -139,6 +139,34 @@ func TestSyncTimeoutContinuesTickAndLogsFailure(t *testing.T) {
 	}
 	if !strings.Contains(record.attrs["error"], "tick boom") {
 		t.Errorf("tick failure error = %q, want it to contain tick boom", record.attrs["error"])
+	}
+	wi5AssertSyncTimeoutLogs(t, capture)
+}
+
+// TestSyncTickFailureDeliveredDoesNotLogWarning checks a sync caller that receives a tick error synchronously does not also log a background warning.
+func TestSyncTickFailureDeliveredDoesNotLogWarning(t *testing.T) {
+	capture := &stopTickLogHandler{}
+	env := newTickTestEnv(t)
+	env.svc.logger = slog.New(capture)
+	env.svc.cfg.PollInterval = time.Hour
+	env.gh.setBranch("main", "head-main")
+	env.seedBaselineTarget("main", "head-main", tickTestBase.Add(-time.Hour))
+	env.gh.setBranchHook(func(ctx context.Context, called string) (string, error, bool) {
+		if called != "main" {
+			return "", nil, false
+		}
+		return "", &github.Error{Kind: github.GitHub, Status: 500, Message: "tick boom"}, true
+	})
+
+	_, err := env.svc.Sync(context.Background(), SyncRequest{Target: "main"})
+	tickTestRequireProblem(t, err, http.StatusBadGateway, errorCodeGitHubError)
+	idleCtx, cancelIdle := context.WithTimeout(context.Background(), tickTestTimeout)
+	defer cancelIdle()
+	if err := env.svc.WaitIdle(idleCtx); err != nil {
+		t.Fatalf("WaitIdle: %v", err)
+	}
+	if records := stopTickLogRecordsFor(capture, "train target tick failed"); len(records) != 0 {
+		t.Errorf("tick failure warnings = %+v, want none for delivered error", records)
 	}
 }
 
