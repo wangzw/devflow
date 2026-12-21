@@ -264,7 +264,7 @@ func writeEmptyRules(t *testing.T) string {
 
 func startHarness(t *testing.T, projects ...string) *testkit.Harness {
 	t.Helper()
-	h := testkit.NewHarness(t, testkit.WithRules(writeEmptyRules(t)))
+	h := testkit.NewHarness(t, testkit.WithRules(writeEmptyRules(t)), testkit.WithTrain())
 	h.Start()
 	for _, project := range projects {
 		h.Register(project)
