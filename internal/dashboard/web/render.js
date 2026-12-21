@@ -1,4 +1,13 @@
-import { trend, trendDetails } from "/trend.js";
+import {
+  barChart,
+  comparisonBars,
+  dataTable,
+  formatCompactCount,
+  formatExactCount,
+  formatShare,
+  rankingBars,
+  trend,
+} from "/trend.js";
 
 const KIND_NAMES = {
   task: "Task",
@@ -1197,6 +1206,29 @@ function decisionRow(entry) {
   return details;
 }
 
+const OUTCOME_CHARTS = [
+  { field: "units_landed", title: "Units landed", empty: "No units landed in the last 30 days" },
+  { field: "units_completed", title: "Units completed", empty: "No units completed in the last 30 days" },
+  {
+    field: "work_items_completed",
+    title: "Work items completed",
+    empty: "No work items completed in the last 30 days",
+  },
+  { field: "tasks_completed", title: "Tasks completed", empty: "No tasks completed in the last 30 days" },
+];
+
+const TOKEN_CLASSES = [
+  { field: "input", label: "Input" },
+  { field: "output", label: "Output" },
+  { field: "cache_read", label: "Cache read" },
+  { field: "cache_creation", label: "Cache creation" },
+];
+
+const PHASE_KIND_ORDER = ["unit", "work-item", "task"];
+const CI_EMPTY_TEXT = "No CI records in the last 30 days";
+const TOKEN_EMPTY_TEXT = "No attributed tokens in the last 30 days";
+const RETURNS_EMPTY_TEXT = "No returns in the last 30 days";
+
 function renderStats(body, data, selectedProject) {
   const entries = validItems(data.stats).filter((entry) => matchesProject(entry, selectedProject));
   if (entries.length === 0) {
@@ -1214,158 +1246,848 @@ function statsEntry(entry) {
   setData(article, "project", entry.project);
   article.append(makeElement("h3", "stats-project multiline", fallbackText(entry.project, "No project")));
 
-  const phasesGroup = makeElement("div", "stat-group stats-phases");
-  phasesGroup.append(makeElement("h4", "", "Time per phase"));
-  const phases = validItems(entry.phases);
-  if (phases.length === 0) {
-    phasesGroup.append(makeElement("p", "stat-none", "None"));
+  const window = projectWindow(entry);
+  const rangeText = window === null ? "None" : `${window.first} to ${window.last}`;
+  article.append(
+    makeElement(
+      "p",
+      "stats-window",
+      window === null
+        ? "Window: None"
+        : `Window: ${window.first} to ${window.last} (last 30 local calendar days)`,
+    ),
+  );
+  article.append(statsMethod(projectKey));
+
+  const outcomes = objectItem(entry.outcomes);
+  const returned = objectItem(entry.returned);
+  const ci = objectItem(entry.ci);
+  const tokens = objectItem(entry.tokens);
+
+  article.append(statsKeyNumbers(entry, outcomes, returned, ci, tokens));
+
+  const phaseEntries = phaseEntriesOf(entry.phases);
+  const grouped = phaseEntries === null ? null : groupPhases(phaseEntries);
+  const orderedPhases = grouped === null ? [] : grouped.groups.flatMap((group) => group.entries);
+
+  const cycle = makeElement("div", "stat-group stats-cycle-time");
+  cycle.append(makeElement("h4", "", "Cycle time"));
+  cycle.append(phaseCompareChart(projectKey, rangeText, phaseEntries, grouped));
+  if (phaseEntries === null) {
+    cycle.append(makeElement("p", "stat-none phase-trends-empty", "Unavailable"));
+  } else if (orderedPhases.length === 0 || !orderedPhases.some((item) => hasPhaseTrend(item.phase))) {
+    cycle.append(makeElement("p", "stat-none phase-trends-empty", "No phase trends in the last 30 days"));
   } else {
-    const list = makeElement("div", "phases stat-tiles");
-    phases.forEach((phase) => {
-      const label = phaseLabel(phase);
-      const row = makeElement("div", "phase tile");
-      row.append(makeElement("span", "phase-label multiline", label));
-      const median = numericOrNull(phase.median_seconds);
-      const count = numericOrNull(phase.count);
-      const value =
-        median === null || count === null || count === 0
-          ? "None"
-          : `median ${formatDuration(median)}, ${count} ${plural(count, "time")}`;
-      row.append(makeElement("span", "phase-value", value));
-      list.append(row);
-    });
-    phasesGroup.append(list);
+    const usedKeys = new Set();
+    for (const item of orderedPhases) {
+      const baseKey = phaseTrendKey(projectKey, item.phase, item.index);
+      let key = baseKey;
+      let suffix = 2;
+      while (usedKeys.has(key)) {
+        key = `${baseKey}:${suffix}`;
+        suffix += 1;
+      }
+      usedKeys.add(key);
+      cycle.append(phaseTrendChart(rangeText, item.phase, key));
+    }
   }
-  article.append(phasesGroup);
+  cycle.append(ciChart(projectKey, rangeText, ci));
+  article.append(cycle);
 
-  const returned = objectItem(entry.returned) || {};
-  const returnedGroup = makeElement("div", "stat-group stats-returned");
-  returnedGroup.append(makeElement("h4", "", "Returns"));
-  const returnedCount = numericOrNull(returned.count);
-  const returnedTiles = makeElement("div", "stat-tiles");
-  const returnedTile = makeElement("div", "tile");
-  returnedTile.append(
-    makeElement(
-      "span",
-      "stat-value",
-      returnedCount === null ? "None" : `${returnedCount} ${plural(returnedCount, "time")}`,
-    ),
-    makeElement("span", "stat-label", "Returns"),
-  );
-  returnedTiles.append(returnedTile);
-  returnedGroup.append(returnedTiles);
-  article.append(returnedGroup);
+  const flow = makeElement("div", "stat-group stats-flow-quality");
+  flow.append(makeElement("h4", "", "Flow and quality"));
+  for (const config of OUTCOME_CHARTS) {
+    flow.append(outcomesChart(projectKey, rangeText, outcomes, config));
+  }
+  flow.append(returnsChart(projectKey, rangeText, returned));
+  flow.append(reportedContentGroup(entry.reported_content));
+  article.append(flow);
 
-  const ci = objectItem(entry.ci) || {};
-  const ciGroup = makeElement("div", "stat-group stats-ci");
-  ciGroup.append(makeElement("h4", "", "CI duration"));
-  const ciMedian = numericOrNull(ci.median_seconds);
-  const ciCount = numericOrNull(ci.count);
-  const ciTiles = makeElement("div", "stat-tiles");
-  const ciTile = makeElement("div", "tile");
-  ciTile.append(
-    makeElement(
-      "span",
-      "stat-value",
-      ciMedian === null || ciCount === null || ciCount === 0
-        ? "None"
-        : `median ${formatDuration(ciMedian)}, ${ciCount} ${plural(ciCount, "time")}`,
-    ),
-    makeElement("span", "stat-label", "CI duration"),
-  );
-  ciTiles.append(ciTile);
-  ciGroup.append(ciTiles);
-  article.append(ciGroup);
-
-  const tokens = objectItem(entry.tokens) || {};
   const tokensGroup = makeElement("div", "stat-group stats-tokens");
   tokensGroup.append(makeElement("h4", "", "Token usage"));
-  const tokenSum = numericOrNull(tokens.sum);
-  const totalTiles = makeElement("div", "stat-tiles");
-  const totalTile = makeElement("div", "tile");
-  totalTile.append(
-    makeElement("span", "stat-label", "Total"),
-    makeElement("span", "stat-value", tokenSum === null ? "None" : String(tokenSum)),
-  );
-  totalTiles.append(totalTile);
-  tokensGroup.append(totalTiles);
-  const tokenFields = makeElement("dl", "fields token-values stat-tiles");
-  for (const [label, field, raw] of [
-    ["Input", "input", tokens.input],
-    ["Output", "output", tokens.output],
-    ["Cache read", "cache_read", tokens.cache_read],
-    ["Cache creation", "cache_creation", tokens.cache_creation],
-  ]) {
-    const row = makeElement("div", "field tile");
-    const value = numericOrNull(raw);
-    const dd = makeElement("dd", "token-value", String(value === null ? 0 : value));
-    dd.dataset.field = field;
-    row.append(makeElement("dt", "", label), dd);
-    tokenFields.append(row);
-  }
-  tokensGroup.append(tokenFields);
+  tokensGroup.append(tokensDailyChart(projectKey, rangeText, tokens));
+  tokensGroup.append(tokenClassesChart(projectKey, rangeText, tokens));
   article.append(tokensGroup);
+  return article;
+}
 
-  const reported = objectItem(entry.reported_content) || {};
-  const reportedGroup = makeElement("div", "stat-group reported-content");
-  reportedGroup.append(makeElement("h4", "", "Reported content"));
-  const reportedFields = makeElement("dl", "fields reported-content-values stat-tiles");
-  for (const [label, field, raw] of [
-    ["Required", "required", reported.required],
-    ["Missing", "missing", reported.missing],
-    ["Mismatched", "mismatched", reported.mismatched],
-    ["Corrected", "corrected", reported.corrected],
+function statsMethod(projectKey) {
+  const key = `stats-method:${projectKey}`;
+  const details = keyedDetails("stats-method", key);
+  const summary = keyedSummaryNode(key);
+  summary.textContent = "How these numbers are counted";
+  details.append(summary);
+  for (const text of [
+    "All statistics use the last 30 local calendar days, from 00:00 on the first day through the end of today.",
+    "Phase durations and returns count ended items in that window. Units count Landed and Completed; work items and tasks count Completed only. Withdrawn and unfinished items are excluded.",
+    "Token usage counts tokens attributed to sessions recorded in the ledger, grouped by local calendar day.",
+    "CI duration uses the target-ci metric, grouped by local calendar day.",
+    "Reported content is the current snapshot and has no history.",
   ]) {
+    details.append(makeElement("p", "stats-method-text", text));
+  }
+  return details;
+}
+
+function statsKeyNumbers(entry, outcomes, returned, ci, tokens) {
+  const group = makeElement("div", "stat-group stats-key-numbers");
+  group.append(makeElement("h4", "", "Key numbers"));
+  const tiles = makeElement("div", "stat-tiles");
+
+  const returnsCount = returned === null ? null : numericOrNull(returned.count);
+  tiles.append(
+    keyCard(
+      "returns",
+      "Returns",
+      returnsCount === null ? "Unavailable" : `${returnsCount} ${plural(returnsCount, "time")}`,
+      "Last 30 days",
+    ),
+  );
+
+  const ciState = classifyCI(ci);
+  let ciValue = "Unavailable";
+  let ciMeta = "Unavailable";
+  if (ciState.state === "no-records") {
+    ciValue = "None";
+    ciMeta = CI_EMPTY_TEXT;
+  } else if (ciState.state === "records") {
+    ciValue = `median ${formatDuration(ciState.median)}`;
+    ciMeta = `${ciState.count} ${plural(ciState.count, "run")}`;
+  }
+  tiles.append(keyCard("ci-duration", "CI duration", ciValue, ciMeta));
+
+  const tokenSum = tokens === null ? null : numericOrNull(tokens.sum);
+  tiles.append(
+    keyCard(
+      "tokens",
+      "Token usage",
+      tokenSum === null ? "Unavailable" : `${formatCompactCount(tokenSum)} tokens`,
+      tokenSum === null ? "Unavailable" : `Exact: ${formatExactCount(tokenSum)} tokens`,
+    ),
+  );
+
+  const landed = outcomes === null ? null : numericOrNull(outcomes.units_landed);
+  const completed = outcomes === null ? null : numericOrNull(outcomes.units_completed);
+  const unitsAvailable = landed !== null && completed !== null;
+  tiles.append(
+    keyCard(
+      "units-finished",
+      "Units finished",
+      unitsAvailable ? String(landed + completed) : "Unavailable",
+      unitsAvailable ? `${landed} landed · ${completed} completed` : "Unavailable",
+    ),
+  );
+
+  group.append(tiles);
+  return group;
+}
+
+function keyCard(name, label, value, meta) {
+  const card = makeElement("div", "tile key-card");
+  card.dataset.card = name;
+  card.append(
+    makeElement("span", "stat-label", label),
+    makeElement("span", "stat-value", value),
+    makeElement("span", "stat-meta", meta),
+  );
+  return card;
+}
+
+function classifyCI(ci) {
+  if (ci === null) {
+    return { state: "unavailable" };
+  }
+  const medianRaw = ci.median_seconds;
+  const medianNum = numericOrNull(medianRaw);
+  const countNum = numericOrNull(ci.count);
+  if (medianRaw === null || countNum === 0) {
+    return { state: "no-records" };
+  }
+  if (medianNum === null || countNum === null) {
+    return { state: "unavailable" };
+  }
+  return { state: "records", median: medianNum, count: countNum };
+}
+
+function projectWindow(entry) {
+  for (const value of [entry.outcomes, entry.returned, entry.tokens]) {
+    const object = objectItem(value);
+    if (object === null) {
+      continue;
+    }
+    const range = trendDateRange(object.trend);
+    if (range !== null) {
+      return range;
+    }
+  }
+  return null;
+}
+
+function trendDateRange(value) {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const dates = [];
+  for (const item of validItems(value)) {
+    const date = textOf(item.date);
+    if (date !== "") {
+      dates.push(date);
+    }
+  }
+  if (dates.length === 0) {
+    return null;
+  }
+  return { first: dates[0], last: dates[dates.length - 1] };
+}
+
+function phaseEntriesOf(phases) {
+  if (!Array.isArray(phases)) {
+    return null;
+  }
+  const entries = [];
+  phases.forEach((phase, index) => {
+    if (phase !== null && typeof phase === "object" && !Array.isArray(phase)) {
+      entries.push({ phase, index });
+    }
+  });
+  return entries;
+}
+
+function phaseKindLabel(kind) {
+  return KIND_NAMES[kind] || fallbackText(kind, "Phase");
+}
+
+function groupPhases(entries) {
+  const groups = new Map();
+  for (const entry of entries) {
+    const kind = textOf(entry.phase.kind);
+    let group = groups.get(kind);
+    if (!group) {
+      group = { kind, label: phaseKindLabel(kind), entries: [] };
+      groups.set(kind, group);
+    }
+    group.entries.push(entry);
+  }
+  for (const group of groups.values()) {
+    group.entries.sort(comparePhaseEntries);
+  }
+  const rankOf = (kind) => {
+    const index = PHASE_KIND_ORDER.indexOf(kind);
+    return index < 0 ? PHASE_KIND_ORDER.length : index;
+  };
+  return {
+    groups: Array.from(groups.values()).sort((left, right) => {
+      const leftRank = rankOf(left.kind);
+      const rightRank = rankOf(right.kind);
+      if (leftRank !== rightRank) {
+        return leftRank - rightRank;
+      }
+      if (leftRank < PHASE_KIND_ORDER.length) {
+        return 0;
+      }
+      return compareText(left.kind, right.kind);
+    }),
+  };
+}
+
+function comparePhaseEntries(left, right) {
+  const leftMedian = numericOrNull(left.phase.median_seconds);
+  const rightMedian = numericOrNull(right.phase.median_seconds);
+  if (leftMedian !== rightMedian) {
+    if (leftMedian === null) {
+      return 1;
+    }
+    if (rightMedian === null) {
+      return -1;
+    }
+    return rightMedian - leftMedian;
+  }
+  const leftCount = numericOrNull(left.phase.count);
+  const rightCount = numericOrNull(right.phase.count);
+  if (leftCount !== rightCount) {
+    if (leftCount === null) {
+      return 1;
+    }
+    if (rightCount === null) {
+      return -1;
+    }
+    return rightCount - leftCount;
+  }
+  return compareText(textOf(left.phase.name), textOf(right.phase.name));
+}
+
+function phaseCompareChart(projectKey, rangeText, phaseEntries, grouped) {
+  const key = `chart:${projectKey}:phase-compare`;
+  const title = "Phase duration";
+  const unit = "Median time per transition";
+  const columns = ["Phase", "Median", "Median (seconds)", "Count"];
+  if (phaseEntries === null) {
+    return chartFigure({
+      chartType: "phase-compare",
+      key,
+      title,
+      unit,
+      current: "Unavailable",
+      rangeText,
+      summary: "Unavailable",
+      plotNode: chartEmptyNode("Unavailable"),
+      columns,
+      rows: [],
+    });
+  }
+  const entries = grouped.groups.flatMap((group) => group.entries);
+  if (entries.length === 0) {
+    const empty = "No completed items in the last 30 days";
+    return chartFigure({
+      chartType: "phase-compare",
+      key,
+      title,
+      unit,
+      current: "None",
+      rangeText,
+      summary: empty,
+      plotNode: comparisonBars([], { emptyText: empty }),
+      columns,
+      rows: [],
+    });
+  }
+  let slowest = null;
+  for (const entry of entries) {
+    const median = numericOrNull(entry.phase.median_seconds);
+    if (median !== null && (slowest === null || median > slowest.median)) {
+      slowest = { median, phase: entry.phase };
+    }
+  }
+  const current =
+    slowest === null
+      ? "None"
+      : `Slowest: ${formatDuration(slowest.median)} (${phaseLabel(slowest.phase)})`;
+  const plotNode = makeElement("div", "phase-compare-plot");
+  for (const group of grouped.groups) {
+    const groupNode = makeElement("div", "chart-group");
+    groupNode.append(makeElement("h5", "chart-group-title", group.label));
+    const items = group.entries.map((entry) => {
+      const label = phaseLabel(entry.phase);
+      const median = numericOrNull(entry.phase.median_seconds);
+      const display = phaseDurationSummary(entry.phase);
+      return {
+        label,
+        value: median === null ? 0 : median,
+        display,
+        tooltip: `${label}: ${display}`,
+      };
+    });
+    groupNode.append(comparisonBars(items));
+    plotNode.append(groupNode);
+  }
+  const rows = entries.map((entry) => {
+    const median = numericOrNull(entry.phase.median_seconds);
+    const count = numericOrNull(entry.phase.count);
+    return [
+      phaseLabel(entry.phase),
+      median === null ? "None" : formatDuration(median),
+      median === null ? "None" : String(Math.round(median)),
+      count === null ? "None" : String(count),
+    ];
+  });
+  return chartFigure({
+    chartType: "phase-compare",
+    key,
+    title,
+    unit,
+    current,
+    rangeText,
+    summary: `Summary: ${entries.length} ${plural(entries.length, "phase")}.`,
+    plotNode,
+    columns,
+    rows,
+  });
+}
+
+function phaseDurationSummary(phase) {
+  const median = numericOrNull(phase.median_seconds);
+  const count = numericOrNull(phase.count);
+  if (median === null || count === null || count === 0) {
+    return "None";
+  }
+  return `median ${formatDuration(median)} · ${count} ${plural(count, "time")}`;
+}
+
+function phaseTrendEntries(trendValue) {
+  const entries = [];
+  for (const item of validItems(trendValue)) {
+    const date = textOf(item.date);
+    if (date === "") {
+      continue;
+    }
+    const median = numericOrNull(item.median_seconds);
+    const count = numericOrNull(item.count);
+    let tooltip = `${date}: ${median === null ? "None" : formatDuration(median)}`;
+    if (count !== null) {
+      tooltip += `, ${count} ${plural(count, "time")}`;
+    }
+    entries.push({ date, median, count, tooltip });
+  }
+  entries.sort((left, right) => compareText(left.date, right.date));
+  return entries;
+}
+
+function hasPhaseTrend(phase) {
+  return phaseTrendEntries(phase.trend).some((entry) => entry.median !== null);
+}
+
+function phaseTrendChart(rangeText, phase, key) {
+  const title = `Time for ${phaseLabel(phase)}`;
+  const unit = "Median duration";
+  const entries = phaseTrendEntries(phase.trend);
+  const visible = entries.filter((entry) => entry.median !== null);
+  const latest = visible.length > 0 ? visible[visible.length - 1] : null;
+  const emptyText = "No daily data for this phase";
+  const allZero = visible.length > 0 && visible.every((entry) => entry.median <= 0);
+  const current = latest === null ? "Latest: None" : `Latest: ${formatDuration(latest.median)} (${latest.date})`;
+  const summary =
+    visible.length === 0 || allZero ? emptyText : `Summary: ${visible.length} ${plural(visible.length, "day")}.`;
+  const plotNode = trend(
+    entries.map((entry) => ({ date: entry.date, value: entry.median, tooltip: entry.tooltip })),
+    title,
+    formatDuration,
+    { unit, emptyText },
+  );
+  const rows = entries.map((entry) => [
+    entry.date,
+    entry.median === null ? "None" : formatDuration(entry.median),
+    entry.median === null ? "None" : String(Math.round(entry.median)),
+    entry.count === null ? "None" : String(entry.count),
+  ]);
+  return chartFigure({
+    chartType: "phase",
+    key,
+    title,
+    unit,
+    current,
+    rangeText,
+    summary,
+    plotNode,
+    columns: ["Date", "Median", "Median (seconds)", "Count"],
+    rows,
+  });
+}
+
+function ciTrendEntries(trendValue) {
+  const entries = [];
+  for (const item of validItems(trendValue)) {
+    const date = textOf(item.date);
+    if (date === "") {
+      continue;
+    }
+    const median = numericOrNull(item.median_seconds);
+    const count = numericOrNull(item.count);
+    let tooltip = `${date}: ${median === null ? "None" : formatDuration(median)}`;
+    if (count !== null) {
+      tooltip += `, ${count} ${plural(count, "run")}`;
+    }
+    entries.push({ date, median, count, tooltip });
+  }
+  entries.sort((left, right) => compareText(left.date, right.date));
+  return entries;
+}
+
+function ciChart(projectKey, rangeText, ci) {
+  const key = `chart:${projectKey}:ci`;
+  const title = "CI duration";
+  const unit = "Median duration";
+  const columns = ["Date", "Median", "Median (seconds)", "Runs"];
+  const state = classifyCI(ci);
+  if (state.state === "unavailable") {
+    return chartFigure({
+      chartType: "ci",
+      key,
+      title,
+      unit,
+      current: "Unavailable",
+      rangeText,
+      summary: "Unavailable",
+      plotNode: chartEmptyNode("Unavailable"),
+      columns,
+      rows: [],
+    });
+  }
+  const entries = state.state === "no-records" ? [] : ciTrendEntries(ci.trend);
+  const visible = entries.filter((entry) => entry.median !== null);
+  const latest = visible.length > 0 ? visible[visible.length - 1] : null;
+  const allZero = visible.length > 0 && visible.every((entry) => entry.median <= 0);
+  const current = latest === null ? "Latest: None" : `Latest: ${formatDuration(latest.median)} (${latest.date})`;
+  const summary =
+    visible.length === 0 || allZero ? CI_EMPTY_TEXT : `Summary: ${visible.length} ${plural(visible.length, "day")}.`;
+  const plotNode = trend(
+    entries.map((entry) => ({ date: entry.date, value: entry.median, tooltip: entry.tooltip })),
+    title,
+    formatDuration,
+    { unit, emptyText: CI_EMPTY_TEXT },
+  );
+  const rows = entries.map((entry) => [
+    entry.date,
+    entry.median === null ? "None" : formatDuration(entry.median),
+    entry.median === null ? "None" : String(Math.round(entry.median)),
+    entry.count === null ? "None" : String(entry.count),
+  ]);
+  return chartFigure({
+    chartType: "ci",
+    key,
+    title,
+    unit,
+    current,
+    rangeText,
+    summary,
+    plotNode,
+    columns,
+    rows,
+  });
+}
+
+function outcomeEntries(trendValue, field) {
+  const entries = [];
+  for (const item of validItems(trendValue)) {
+    const date = textOf(item.date);
+    if (date === "") {
+      continue;
+    }
+    entries.push({ date, value: numericOrNull(item[field]) });
+  }
+  entries.sort((left, right) => compareText(left.date, right.date));
+  return entries;
+}
+
+function outcomesChart(projectKey, rangeText, outcomes, config) {
+  const key = `chart:${projectKey}:outcomes:${config.field}`;
+  const title = config.title;
+  const unit = "Count per day";
+  const columns = ["Date", "Count"];
+  const total = outcomes === null ? null : numericOrNull(outcomes[config.field]);
+  if (outcomes === null || total === null || !Array.isArray(outcomes.trend)) {
+    return chartFigure({
+      chartType: "outcomes",
+      key,
+      title,
+      unit,
+      current: "Unavailable",
+      rangeText,
+      summary: "Unavailable",
+      plotNode: chartEmptyNode("Unavailable"),
+      columns,
+      rows: [],
+    });
+  }
+  const entries = outcomeEntries(outcomes.trend, config.field);
+  const visible = entries.filter((entry) => entry.value !== null);
+  const latest = visible.length > 0 ? visible[visible.length - 1] : null;
+  const allZero = visible.length === 0 || visible.every((entry) => entry.value <= 0);
+  const current =
+    latest === null ? "Latest: None" : `Latest: ${formatExactCount(latest.value)} (${latest.date})`;
+  const summary = allZero ? config.empty : `Summary: ${visible.length} ${plural(visible.length, "day")}.`;
+  const plotNode = barChart(
+    entries.map((entry) => ({ date: entry.date, value: entry.value })),
+    title,
+    formatExactCount,
+    { unit, emptyText: config.empty },
+  );
+  const rows = entries.map((entry) => [
+    entry.date,
+    entry.value === null ? "None" : formatExactCount(entry.value),
+  ]);
+  return chartFigure({
+    chartType: "outcomes",
+    key,
+    title,
+    unit,
+    current,
+    rangeText,
+    summary,
+    plotNode,
+    columns,
+    rows,
+  });
+}
+
+function returnsChart(projectKey, rangeText, returned) {
+  const key = `chart:${projectKey}:returned`;
+  const title = "Returns";
+  const unit = "Returns per day";
+  const columns = ["Date", "Returns"];
+  const total = returned === null ? null : numericOrNull(returned.count);
+  if (returned === null || total === null || !Array.isArray(returned.trend)) {
+    return chartFigure({
+      chartType: "returned",
+      key,
+      title,
+      unit,
+      current: "Unavailable",
+      rangeText,
+      summary: "Unavailable",
+      plotNode: chartEmptyNode("Unavailable"),
+      columns,
+      rows: [],
+    });
+  }
+  const entries = outcomeEntries(returned.trend, "count");
+  const visible = entries.filter((entry) => entry.value !== null);
+  const latest = visible.length > 0 ? visible[visible.length - 1] : null;
+  const allZero = visible.length === 0 || visible.every((entry) => entry.value <= 0);
+  const emptyText = total === 0 && allZero ? RETURNS_EMPTY_TEXT : "No daily data in the last 30 days";
+  const current =
+    latest === null ? "Latest: None" : `Latest: ${formatExactCount(latest.value)} (${latest.date})`;
+  const summary = allZero ? emptyText : `Summary: ${visible.length} ${plural(visible.length, "day")}.`;
+  const plotNode = barChart(
+    entries.map((entry) => ({ date: entry.date, value: entry.value })),
+    title,
+    formatExactCount,
+    { unit, emptyText },
+  );
+  const rows = entries.map((entry) => [
+    entry.date,
+    entry.value === null ? "None" : formatExactCount(entry.value),
+  ]);
+  return chartFigure({
+    chartType: "returned",
+    key,
+    title,
+    unit,
+    current,
+    rangeText,
+    summary,
+    plotNode,
+    columns,
+    rows,
+  });
+}
+
+function tokenTrendEntries(trendValue) {
+  const entries = [];
+  for (const item of validItems(trendValue)) {
+    const date = textOf(item.date);
+    if (date === "") {
+      continue;
+    }
+    const entry = { date };
+    for (const field of ["sum", "input", "output", "cache_read", "cache_creation"]) {
+      entry[field] = numericOrNull(item[field]);
+    }
+    entry.tooltip = tokenDayTooltip(entry);
+    entries.push(entry);
+  }
+  entries.sort((left, right) => compareText(left.date, right.date));
+  return entries;
+}
+
+function tokenDayTooltip(entry) {
+  const total = entry.sum === null ? "None" : formatExactCount(entry.sum);
+  const classes = TOKEN_CLASSES.map((item) => {
+    const value = entry[item.field];
+    return `${item.label} ${value === null ? "None" : formatExactCount(value)}`;
+  }).join(", ");
+  return `${entry.date}: ${total} tokens (${classes})`;
+}
+
+function exactOrNone(value) {
+  return value === null ? "None" : formatExactCount(value);
+}
+
+function tokensDailyChart(projectKey, rangeText, tokens) {
+  const key = `chart:${projectKey}:tokens`;
+  const title = "Token usage by day";
+  const unit = "Tokens";
+  const columns = ["Date", "Total", "Input", "Output", "Cache read", "Cache creation"];
+  if (tokens === null || !Array.isArray(tokens.trend)) {
+    return chartFigure({
+      chartType: "tokens",
+      key,
+      title,
+      unit,
+      current: "Unavailable",
+      rangeText,
+      summary: "Unavailable",
+      plotNode: chartEmptyNode("Unavailable"),
+      columns,
+      rows: [],
+    });
+  }
+  const entries = tokenTrendEntries(tokens.trend);
+  const visible = entries.filter((entry) => entry.sum !== null);
+  const latest = visible.length > 0 ? visible[visible.length - 1] : null;
+  const allZero = visible.length === 0 || visible.every((entry) => entry.sum <= 0);
+  const current =
+    latest === null
+      ? "Latest: None"
+      : `Latest: ${formatCompactCount(latest.sum)} tokens (exact ${formatExactCount(latest.sum)})`;
+  const summary = allZero ? TOKEN_EMPTY_TEXT : `Summary: ${visible.length} ${plural(visible.length, "day")}.`;
+  const plotNode = trend(
+    entries.map((entry) => ({ date: entry.date, value: entry.sum, tooltip: entry.tooltip })),
+    title,
+    formatCompactCount,
+    { unit, emptyText: TOKEN_EMPTY_TEXT },
+  );
+  const rows = entries.map((entry) => [
+    entry.date,
+    exactOrNone(entry.sum),
+    exactOrNone(entry.input),
+    exactOrNone(entry.output),
+    exactOrNone(entry.cache_read),
+    exactOrNone(entry.cache_creation),
+  ]);
+  return chartFigure({
+    chartType: "tokens",
+    key,
+    title,
+    unit,
+    current,
+    rangeText,
+    summary,
+    plotNode,
+    columns,
+    rows,
+  });
+}
+
+function tokenClassesChart(projectKey, rangeText, tokens) {
+  const key = `chart:${projectKey}:token-classes`;
+  const title = "Token usage by class";
+  const unit = "Tokens";
+  const columns = ["Class", "Tokens", "Share"];
+  let classes = null;
+  if (tokens !== null) {
+    const items = [];
+    for (let index = 0; index < TOKEN_CLASSES.length; index += 1) {
+      const config = TOKEN_CLASSES[index];
+      const value = numericOrNull(tokens[config.field]);
+      if (value === null) {
+        items.length = 0;
+        break;
+      }
+      items.push({
+        order: index,
+        label: config.label,
+        value: value > 0 ? Math.round(value) : 0,
+      });
+    }
+    if (items.length === TOKEN_CLASSES.length) {
+      classes = items;
+    }
+  }
+  if (classes === null) {
+    return chartFigure({
+      chartType: "token-classes",
+      key,
+      title,
+      unit,
+      current: "Unavailable",
+      rangeText,
+      summary: "Unavailable",
+      plotNode: chartEmptyNode("Unavailable"),
+      columns,
+      rows: [],
+    });
+  }
+  const total = classes.reduce((sum, item) => sum + item.value, 0);
+  const sorted = classes
+    .slice()
+    .sort((left, right) => right.value - left.value || left.order - right.order);
+  const current = `Total: ${formatCompactCount(total)} tokens (exact ${formatExactCount(total)})`;
+  const summary = total === 0 ? TOKEN_EMPTY_TEXT : `Summary: ${classes.length} classes.`;
+  const plotNode =
+    total === 0
+      ? rankingBars([], { emptyText: TOKEN_EMPTY_TEXT })
+      : rankingBars(classes.map((item) => ({ label: item.label, value: item.value })));
+  const rows = sorted.map((item) => [
+    item.label,
+    formatExactCount(item.value),
+    total > 0 ? formatShare(item.value, total) : "None",
+  ]);
+  return chartFigure({
+    chartType: "token-classes",
+    key,
+    title,
+    unit,
+    current,
+    rangeText,
+    summary,
+    plotNode,
+    columns,
+    rows,
+  });
+}
+
+function reportedContentGroup(reportedValue) {
+  const reported = objectItem(reportedValue);
+  const group = makeElement("div", "stat-group reported-content");
+  group.append(makeElement("h4", "", "Reported content"));
+  const fields = makeElement("dl", "fields reported-content-values stat-tiles");
+  for (const [label, field] of [
+    ["Required", "required"],
+    ["Missing", "missing"],
+    ["Mismatched", "mismatched"],
+    ["Corrected", "corrected"],
+  ]) {
+    const value = reported === null ? null : numericOrNull(reported[field]);
     const row = makeElement("div", "field tile");
-    const value = numericOrNull(raw);
-    const dd = makeElement("dd", "reported-content-value", String(value === null ? 0 : value));
+    const dd = makeElement("dd", "reported-content-value", value === null ? "Unavailable" : String(value));
     dd.dataset.field = field;
     row.append(makeElement("dt", "", label), dd);
-    reportedFields.append(row);
+    fields.append(row);
   }
-  reportedGroup.append(reportedFields);
-  article.append(reportedGroup);
+  group.append(fields);
+  return group;
+}
 
-  const trendsKey = `stats-trends:${projectKey}`;
-  const trends = keyedDetails("trends", trendsKey);
-  const trendsSummary = keyedSummaryNode(trendsKey);
-  trendsSummary.textContent = "Trends by day";
-  trends.append(trendsSummary);
-  const trendsBody = makeElement("div", "trends-body");
-  phases.forEach((phase, index) => {
-    const label = phaseLabel(phase);
-    addChart(
-      trendsBody,
-      mapTrend(phase.trend, "median_seconds"),
-      `Time for ${label}`,
-      formatDuration,
-      phaseTrendKey(projectKey, phase, index),
-    );
-  });
-  addChart(
-    trendsBody,
-    mapTrend(returned.trend, "count"),
-    "Returns",
-    undefined,
-    `chart:${projectKey}:returned`,
+function chartFigure({
+  chartType,
+  key,
+  title,
+  unit,
+  current,
+  rangeText,
+  summary,
+  plotNode,
+  columns,
+  rows,
+}) {
+  const figure = makeElement("figure", "stat-chart");
+  figure.dataset.chart = chartType;
+  figure.dataset.chartKey = key;
+  const caption = makeElement("figcaption");
+  caption.append(
+    makeElement("h5", "chart-title", title),
+    makeElement("span", "chart-unit", unit),
+    makeElement("span", "chart-current", current),
+    makeElement("span", "chart-range", `Date range: ${rangeText}`),
   );
-  addChart(
-    trendsBody,
-    mapTrend(ci.trend, "median_seconds"),
-    "CI duration",
-    formatDuration,
-    `chart:${projectKey}:ci`,
-  );
-  addChart(
-    trendsBody,
-    mapTrend(tokens.trend, "sum"),
-    "Token usage",
-    undefined,
-    `chart:${projectKey}:tokens`,
-  );
-  trends.append(trendsBody);
-  article.append(trends);
-  return article;
+  figure.append(caption);
+  const plot = makeElement("div", "chart-plot");
+  plot.setAttribute("tabindex", "0");
+  plot.setAttribute("role", "img");
+  plot.setAttribute("aria-label", chartAria(title, unit, rangeText, current, summary));
+  plot.dataset.focusKey = `chart-plot:${key}`;
+  plot.dataset.chartPlot = chartType;
+  if (plotNode !== null && plotNode !== undefined) {
+    plot.append(plotNode);
+  }
+  const tooltip = makeElement("div", "chart-tooltip");
+  tooltip.setAttribute("role", "tooltip");
+  tooltip.hidden = true;
+  plot.append(tooltip);
+  figure.append(plot);
+  const details = dataTable(columns, rows, title, key);
+  if (details !== null && details !== undefined) {
+    figure.append(details);
+  }
+  return figure;
+}
+
+function chartAria(title, unit, rangeText, current, summary) {
+  return `${title}. Unit: ${unit}. Date range: ${rangeText}. Current: ${current}. ${summary}`;
+}
+
+function chartEmptyNode(text) {
+  return makeElement("p", "chart-empty", text);
 }
 
 function phaseLabel(phase) {
@@ -1396,32 +2118,6 @@ function phaseTrendKey(projectKey, phase, index) {
     return `chart:${projectKey}:phase:${kind}:${from}:${index}`;
   }
   return `chart:${projectKey}:phase:${kind}:${index}`;
-}
-
-function mapTrend(list, field) {
-  const points = [];
-  for (const item of validItems(list)) {
-    const date = textOf(item.date);
-    if (date === "") {
-      continue;
-    }
-    const value = numericOrNull(item[field]);
-    points.push({ date, value: value === null ? 0 : value });
-  }
-  return points;
-}
-
-function addChart(container, points, label, formatValue, key) {
-  const chart = makeElement("div", "chart");
-  container.append(chart);
-  const svg = trend(points, label, formatValue);
-  if (svg !== null && svg !== undefined) {
-    chart.append(svg);
-  }
-  const details = trendDetails(points, label, formatValue, key);
-  if (details !== null && details !== undefined) {
-    chart.append(details);
-  }
 }
 
 function asArray(value) {
@@ -1617,6 +2313,13 @@ function normalizedContent(container) {
   const clone = container.cloneNode(true);
   for (const details of clone.querySelectorAll("details[open]")) {
     details.removeAttribute("open");
+  }
+  for (const tooltip of clone.querySelectorAll(".chart-tooltip")) {
+    tooltip.remove();
+  }
+  for (const point of clone.querySelectorAll("[data-point]")) {
+    point.classList.remove("is-active");
+    point.removeAttribute("data-active");
   }
   return clone.innerHTML;
 }

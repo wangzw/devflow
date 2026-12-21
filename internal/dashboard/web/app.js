@@ -34,6 +34,12 @@ let statusLiveKey = "";
 let statusLiveLink = null;
 
 document.addEventListener("click", handleSectionToggle);
+document.addEventListener("keydown", handleChartKeydown);
+document.addEventListener("focusin", handleChartFocusIn);
+document.addEventListener("focusout", handleChartFocusOut);
+document.addEventListener("pointerover", handleChartPointerOver);
+document.addEventListener("pointermove", handleChartPointerMove);
+document.addEventListener("pointerout", handleChartPointerOut);
 prepareStatus();
 setStatus("loading", "Loading...", "");
 updateReplayLink();
@@ -120,6 +126,212 @@ function unitDetailsFor(button, card) {
 function setUnitExpanded(button, details, expanded) {
   button.setAttribute("aria-expanded", expanded ? "true" : "false");
   details.hidden = !expanded;
+}
+
+const CHART_KEYS = new Set(["ArrowLeft", "ArrowRight", "Home", "End", "Escape"]);
+
+function elementOfEventTarget(target) {
+  return target instanceof Element ? target : null;
+}
+
+function chartPlotFor(target) {
+  const element = elementOfEventTarget(target);
+  return element === null ? null : element.closest(".chart-plot");
+}
+
+function chartPointFor(target, plot) {
+  const element = elementOfEventTarget(target);
+  if (element === null || plot === null) {
+    return null;
+  }
+  const point = element.closest("[data-point]");
+  if (point === null || !plot.contains(point)) {
+    return null;
+  }
+  return point;
+}
+
+function chartPointsOf(plot) {
+  return Array.from(plot.querySelectorAll("[data-point]"));
+}
+
+function activeChartPoint(plot) {
+  return plot.querySelector('[data-point][data-active="true"]');
+}
+
+function chartTooltipFor(plot) {
+  let tooltip = plot.querySelector(":scope > .chart-tooltip");
+  if (tooltip === null) {
+    tooltip = document.createElement("div");
+    tooltip.className = "chart-tooltip";
+    tooltip.setAttribute("role", "tooltip");
+    tooltip.hidden = true;
+    plot.append(tooltip);
+  }
+  return tooltip;
+}
+
+function chartPointText(point) {
+  const tooltip = point.dataset.tooltip || "";
+  if (tooltip !== "") {
+    return tooltip;
+  }
+  const date = point.dataset.date || "";
+  const label = point.dataset.label || "";
+  if (date !== "" && label !== "") {
+    return `${date}: ${label}`;
+  }
+  return label || date;
+}
+
+function clearChartActive(plot) {
+  for (const point of chartPointsOf(plot)) {
+    point.classList.remove("is-active");
+    point.removeAttribute("data-active");
+  }
+  const tooltip = plot.querySelector(":scope > .chart-tooltip");
+  if (tooltip !== null) {
+    tooltip.hidden = true;
+    tooltip.textContent = "";
+    tooltip.removeAttribute("style");
+  }
+}
+
+function setChartActive(plot, point) {
+  for (const candidate of chartPointsOf(plot)) {
+    if (candidate !== point) {
+      candidate.classList.remove("is-active");
+      candidate.removeAttribute("data-active");
+    }
+  }
+  if (point === null) {
+    clearChartActive(plot);
+    return;
+  }
+  point.classList.add("is-active");
+  point.dataset.active = "true";
+  const tooltip = chartTooltipFor(plot);
+  tooltip.textContent = chartPointText(point);
+  tooltip.hidden = false;
+  positionChartTooltip(plot, tooltip, point);
+}
+
+function positionChartTooltip(plot, tooltip, point) {
+  if (tooltip.hidden) {
+    return;
+  }
+  const plotRect = plot.getBoundingClientRect();
+  const pointRect = point.getBoundingClientRect();
+  const tooltipRect = tooltip.getBoundingClientRect();
+  if (plotRect.width <= 0 || plotRect.height <= 0) {
+    return;
+  }
+  const padding = 4;
+  const maxLeft = Math.max(padding, plotRect.width - tooltipRect.width - padding);
+  const maxTop = Math.max(padding, plotRect.height - tooltipRect.height - padding);
+  let left = pointRect.left - plotRect.left + pointRect.width / 2 - tooltipRect.width / 2;
+  let top = pointRect.top - plotRect.top - tooltipRect.height - 6;
+  if (top < padding) {
+    top = pointRect.bottom - plotRect.top + 6;
+  }
+  left = Math.min(Math.max(left, padding), maxLeft);
+  top = Math.min(Math.max(top, padding), maxTop);
+  tooltip.style.left = `${Math.round(left)}px`;
+  tooltip.style.top = `${Math.round(top)}px`;
+}
+
+function handleChartKeydown(event) {
+  if (!CHART_KEYS.has(event.key)) {
+    return;
+  }
+  const plot = chartPlotFor(event.target);
+  if (plot === null) {
+    return;
+  }
+  event.preventDefault();
+  if (event.key === "Escape") {
+    clearChartActive(plot);
+    return;
+  }
+  const points = chartPointsOf(plot);
+  if (points.length === 0) {
+    return;
+  }
+  const current = points.indexOf(activeChartPoint(plot));
+  let index;
+  if (event.key === "Home") {
+    index = 0;
+  } else if (event.key === "End") {
+    index = points.length - 1;
+  } else if (event.key === "ArrowRight") {
+    index = current < 0 ? 0 : Math.min(points.length - 1, current + 1);
+  } else {
+    index = current < 0 ? points.length - 1 : Math.max(0, current - 1);
+  }
+  setChartActive(plot, points[index]);
+}
+
+function handleChartFocusIn(event) {
+  const plot = chartPlotFor(event.target);
+  if (plot === null) {
+    return;
+  }
+  const point = activeChartPoint(plot);
+  if (point !== null) {
+    setChartActive(plot, point);
+  }
+}
+
+function handleChartFocusOut(event) {
+  const plot = chartPlotFor(event.target);
+  if (plot === null) {
+    return;
+  }
+  const related = elementOfEventTarget(event.relatedTarget);
+  if (related === null || !plot.contains(related)) {
+    clearChartActive(plot);
+  }
+}
+
+function handleChartPointerOver(event) {
+  const plot = chartPlotFor(event.target);
+  if (plot === null) {
+    return;
+  }
+  const point = chartPointFor(event.target, plot);
+  if (point !== null) {
+    setChartActive(plot, point);
+  }
+}
+
+function handleChartPointerMove(event) {
+  const plot = chartPlotFor(event.target);
+  if (plot === null) {
+    return;
+  }
+  const tooltip = plot.querySelector(":scope > .chart-tooltip");
+  if (tooltip === null || tooltip.hidden) {
+    return;
+  }
+  const point = activeChartPoint(plot);
+  if (point !== null) {
+    positionChartTooltip(plot, tooltip, point);
+  }
+}
+
+function handleChartPointerOut(event) {
+  const plot = chartPlotFor(event.target);
+  if (plot === null) {
+    return;
+  }
+  const fromPoint = chartPointFor(event.target, plot);
+  const related = elementOfEventTarget(event.relatedTarget);
+  const relatedInPlot = related !== null && plot.contains(related);
+  const toPoint = relatedInPlot ? chartPointFor(related, plot) : null;
+  if (relatedInPlot && (fromPoint === null || toPoint !== null)) {
+    return;
+  }
+  clearChartActive(plot);
 }
 
 function tick() {
