@@ -76,7 +76,7 @@ func (s *trainEventSource) Open(ctx context.Context, _ events.Caller, arguments 
 	if targetPath == "" || targetPath == "." || targetPath == ".." || strings.Contains(targetPath, "/") {
 		return nil, fmt.Errorf("%w: target %q is not a valid path value", events.ErrInvalidArguments, targetPath)
 	}
-	target := strings.ReplaceAll(targetPath, "~", "/")
+	target := decodeTargetPath(targetPath)
 
 	var segment *int64
 	if raw, ok := fields["segment_id"]; ok {

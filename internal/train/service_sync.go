@@ -30,13 +30,17 @@ func syncValidateTarget(s *Service, target string) *apperr.Error {
 		})
 	}
 	if !s.cfg.AllowsTarget(target) {
-		allowed := append([]string(nil), s.cfg.AllowedTargets...)
-		return newInvalidRequestProblem("target is not allowed", apperr.Extensions{
-			"target":          target,
-			"allowed_targets": allowed,
-		})
+		return targetNotAllowedProblem(s.cfg, target)
 	}
 	return nil
+}
+
+func targetNotAllowedProblem(cfg Config, target string) *apperr.Error {
+	allowed := append([]string(nil), cfg.AllowedTargets...)
+	return newInvalidRequestProblem("target is not allowed", apperr.Extensions{
+		"target":          target,
+		"allowed_targets": allowed,
+	})
 }
 
 func (s *Service) syncStopping(ctx context.Context) bool {

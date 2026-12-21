@@ -58,11 +58,7 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (SubmitResponse,
 		return SubmitResponse{}, reqProblem
 	}
 	if !s.cfg.AllowsTarget(req.Target) {
-		allowed := append([]string(nil), s.cfg.AllowedTargets...)
-		return SubmitResponse{}, newInvalidRequestProblem("target is not allowed", apperr.Extensions{
-			"target":          req.Target,
-			"allowed_targets": allowed,
-		})
+		return SubmitResponse{}, targetNotAllowedProblem(s.cfg, req.Target)
 	}
 	if strings.HasPrefix(req.Target, "train/") {
 		return SubmitResponse{}, newInvalidRequestProblem("target must not start with train/", nil)

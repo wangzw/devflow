@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -200,7 +199,7 @@ func newWatchHandlerWithDraining(m *Manager, drainingFor func(context.Context) <
 			failWatchProblem(c, newInternalProblem(nil, errors.New("train: resolved service is nil")))
 			return
 		}
-		target := watchTargetFromPath(c.Param("target"))
+		target := decodeTargetPath(c.Param("target"))
 		actor, perr := svc.actorFor(ctx, target, targetAutoRegister)
 		if perr != nil {
 			failWatchProblem(c, perr)
@@ -251,10 +250,6 @@ func newWatchHandlerWithDraining(m *Manager, drainingFor func(context.Context) <
 			<-done
 		}
 	}
-}
-
-func watchTargetFromPath(raw string) string {
-	return strings.ReplaceAll(raw, "~", "/")
 }
 
 func (s *Service) watchSubscribeProblem(ctx context.Context, target string) *apperr.Error {
