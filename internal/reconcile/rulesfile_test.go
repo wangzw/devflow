@@ -154,6 +154,13 @@ var limitsTable = []limitWant{
 	{"submitted-code-lines", 3000},
 }
 
+// advisoriesTable holds the review advisory checks in docs/design/modules/design-skill.md and REQ-workflow-062.
+var advisoriesTable = []rules.Advisory{
+	{Check: rules.AdvisoryParallelism, MinReady: 4, MaxActive: 1, MinAge: time.Hour},
+	{Check: rules.AdvisorySharedPrerequisite, MinWaiters: 3, MinAge: 30 * time.Minute},
+	{Check: rules.AdvisoryTaskCloseout, MinWaiters: 2, MinAge: time.Hour},
+}
+
 type rulesCheck struct {
 	name string
 	run  func(*rules.Rules) []string
@@ -169,10 +176,11 @@ var rulesFileChecks = []rulesCheck{
 	{"content table", checkContentTable},
 	{"waits table", checkWaitsTable},
 	{"limits table", checkLimitsTable},
+	{"advisories table", checkAdvisoriesTable},
 	{"unaccounted rules", checkNoUnaccountedRules},
 }
 
-// TestRulesFileContent checks that the shipped rules file matches REQ-workflow-033 through REQ-workflow-037, REQ-workflow-051, REQ-workflow-056 and REQ-workflow-058.
+// TestRulesFileContent checks that the shipped rules file matches REQ-workflow-033 through REQ-workflow-037, REQ-workflow-051, REQ-workflow-056, REQ-workflow-058 and REQ-workflow-062.
 func TestRulesFileContent(t *testing.T) {
 	t.Parallel()
 	r := loadRulesFile(t)
@@ -287,6 +295,17 @@ func TestRulesFileContentChecksLimits(t *testing.T) {
 	r.Limits = slices.Delete(r.Limits, idx, idx+1)
 	if problems := checkRulesFile(r); len(problems) == 0 {
 		t.Error("checkRulesFile accepted missing limits")
+	}
+}
+
+// TestRulesFileContentChecksAdvisories checks that checkRulesFile rejects a rules file missing a required advisory check.
+func TestRulesFileContentChecksAdvisories(t *testing.T) {
+	t.Parallel()
+	r := cloneRules(loadRulesFile(t))
+	idx := mustFindAdvisory(t, r, rules.AdvisoryTaskCloseout)
+	r.Advisories = slices.Delete(r.Advisories, idx, idx+1)
+	if problems := checkRulesFile(r); len(problems) == 0 {
+		t.Error("checkRulesFile accepted missing advisories")
 	}
 }
 
@@ -714,6 +733,68 @@ func TestRulesFileContentDetectsChanges(t *testing.T) {
 			},
 			checkNoUnaccountedRules,
 		},
+		{
+			"remove advisories rule",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindAdvisory(t, r, rules.AdvisorySharedPrerequisite)
+				r.Advisories = slices.Delete(r.Advisories, idx, idx+1)
+			},
+			checkAdvisoriesTable,
+		},
+		{
+			"change advisory min-ready",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindAdvisory(t, r, rules.AdvisoryParallelism)
+				r.Advisories[idx].MinReady = 5
+			},
+			checkAdvisoriesTable,
+		},
+		{
+			"change advisory max-active",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindAdvisory(t, r, rules.AdvisoryParallelism)
+				r.Advisories[idx].MaxActive = 2
+			},
+			checkAdvisoriesTable,
+		},
+		{
+			"change advisory min-waiters",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindAdvisory(t, r, rules.AdvisorySharedPrerequisite)
+				r.Advisories[idx].MinWaiters = 4
+			},
+			checkAdvisoriesTable,
+		},
+		{
+			"change advisory min-age",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindAdvisory(t, r, rules.AdvisoryTaskCloseout)
+				r.Advisories[idx].MinAge = 2 * time.Hour
+			},
+			checkAdvisoriesTable,
+		},
+		{
+			"duplicate advisory check",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindAdvisory(t, r, rules.AdvisoryTaskCloseout)
+				r.Advisories[idx].Check = rules.AdvisorySharedPrerequisite
+			},
+			checkAdvisoriesTable,
+		},
+		{
+			"extra advisory rule",
+			func(t *testing.T, r *rules.Rules) {
+				r.Advisories = append(r.Advisories, rules.Advisory{Check: "bogus", MinWaiters: 1, MinAge: time.Minute})
+			},
+			checkNoUnaccountedRules,
+		},
+		{
+			"extra advisory rule with matching thresholds",
+			func(t *testing.T, r *rules.Rules) {
+				r.Advisories = append(r.Advisories, advisoriesTable[0])
+			},
+			checkAdvisoriesTable,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -739,6 +820,118 @@ func TestLimitsTableReportsDuplicateName(t *testing.T) {
 	want := fmt.Sprintf("REQ-workflow-058 rule limit=%s appears 2 times, want 1", rules.LimitPlanWorkItems)
 	if !slices.Contains(problems, want) {
 		t.Errorf("problems = %v, want one %q", problems, want)
+	}
+}
+
+// TestAdvisoriesTableReportsDuplicateCheck checks that checkAdvisoriesTable rejects a duplicated check name even when every expected check is present.
+func TestAdvisoriesTableReportsDuplicateCheck(t *testing.T) {
+	t.Parallel()
+	r := cloneRules(loadRulesFile(t))
+	r.Advisories = append(r.Advisories, advisoriesTable[0])
+	problems := checkAdvisoriesTable(r)
+	if len(problems) == 0 {
+		t.Fatal("checkAdvisoriesTable accepted a duplicated check name")
+	}
+	want := fmt.Sprintf("REQ-workflow-062 advisory check=%s appears 2 times, want 1", rules.AdvisoryParallelism)
+	if !slices.Contains(problems, want) {
+		t.Errorf("problems = %v, want one %q", problems, want)
+	}
+}
+
+// TestRulesFileContentRejectsInvalidAdvisories checks that modified shipped advisories are rejected by Parse.
+func TestRulesFileContentRejectsInvalidAdvisories(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(rulesFilePath)
+	if err != nil {
+		t.Fatalf("read %s: %v", rulesFilePath, err)
+	}
+	base := string(data)
+	parallelLine := "  - {check: parallelism, min-ready: 4, max-active: 1, min-age: 1h}"
+	sharedLine := "  - {check: shared-prerequisite, min-waiters: 3, min-age: 30m}"
+	taskLine := "  - {check: task-closeout, min-waiters: 2, min-age: 1h}"
+	for _, line := range []string{parallelLine, sharedLine, taskLine} {
+		if !strings.Contains(base, line) {
+			t.Fatalf("%s has unexpected advisory rule %q", rulesFilePath, line)
+		}
+	}
+	cases := []struct {
+		name string
+		old  string
+		new  string
+		want []string
+	}{
+		{
+			"missing min-ready",
+			parallelLine,
+			"  - {check: parallelism, max-active: 1, min-age: 1h}",
+			[]string{"missing key 'min-ready'"},
+		},
+		{
+			"zero min-ready",
+			"min-ready: 4",
+			"min-ready: 0",
+			[]string{"key 'min-ready' value '0' must be greater than zero"},
+		},
+		{
+			"negative max-active",
+			"max-active: 1",
+			"max-active: -1",
+			[]string{"key 'max-active' value '-1' must be a non-negative decimal integer"},
+		},
+		{
+			"invalid min-age",
+			sharedLine,
+			"  - {check: shared-prerequisite, min-waiters: 3, min-age: 0s}",
+			[]string{"key 'min-age' value '0s' must be greater than zero"},
+		},
+		{
+			"malformed min-age",
+			parallelLine,
+			"  - {check: parallelism, min-ready: 4, max-active: 1, min-age: soon}",
+			[]string{"key 'min-age' value 'soon' is not a valid Go duration", "for example 1h"},
+		},
+		{
+			"unknown check",
+			"check: task-closeout",
+			"check: task-close",
+			[]string{"key 'check' value 'task-close' is unknown", "parallelism, shared-prerequisite or task-closeout"},
+		},
+		{
+			"duplicate check",
+			taskLine,
+			"  - {check: shared-prerequisite, min-waiters: 2, min-age: 1h}",
+			[]string{"duplicate advisories rule: both rules have the same check name"},
+		},
+		{
+			"unknown key",
+			sharedLine,
+			"  - {check: shared-prerequisite, min-waiters: 3, min-age: 30m, tell: [owner]}",
+			[]string{"unknown key 'tell'", "check, min-waiters, min-age"},
+		},
+		{
+			"wrong type",
+			"min-ready: 4",
+			"min-ready: four",
+			[]string{"key 'min-ready' must be a positive integer", "'four'"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mutated := strings.Replace(base, tc.old, tc.new, 1)
+			if mutated == base {
+				t.Fatalf("shipped rules file has no %q", tc.old)
+			}
+			_, err := rules.Parse([]byte(mutated))
+			if err == nil {
+				t.Fatal("Parse accepted invalid advisories")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not contain %q", err, want)
+				}
+			}
+		})
 	}
 }
 
@@ -1121,7 +1314,37 @@ func checkLimitsTable(r *rules.Rules) []string {
 	return problems
 }
 
-// checkNoUnaccountedRules checks that every rule is among those required by REQ-workflow-033 through REQ-workflow-037, REQ-workflow-051, REQ-workflow-056 and REQ-workflow-058.
+func checkAdvisoriesTable(r *rules.Rules) []string {
+	var problems []string
+	for _, want := range advisoriesTable {
+		var matches []int
+		for i, a := range r.Advisories {
+			if a.Check == want.Check {
+				matches = append(matches, i)
+			}
+		}
+		if len(matches) != 1 {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-062 advisory check=%s appears %d times, want 1", want.Check, len(matches)))
+			continue
+		}
+		got := r.Advisories[matches[0]]
+		if got.MinReady != want.MinReady {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-062 advisory check=%s has min-ready %d, want %d", want.Check, got.MinReady, want.MinReady))
+		}
+		if got.MaxActive != want.MaxActive {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-062 advisory check=%s has max-active %d, want %d", want.Check, got.MaxActive, want.MaxActive))
+		}
+		if got.MinWaiters != want.MinWaiters {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-062 advisory check=%s has min-waiters %d, want %d", want.Check, got.MinWaiters, want.MinWaiters))
+		}
+		if got.MinAge != want.MinAge {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-062 advisory check=%s has min-age %s, want %s", want.Check, got.MinAge, want.MinAge))
+		}
+	}
+	return problems
+}
+
+// checkNoUnaccountedRules checks that every rule is among those required by REQ-workflow-033 through REQ-workflow-037, REQ-workflow-051, REQ-workflow-056, REQ-workflow-058 and REQ-workflow-062.
 func checkNoUnaccountedRules(r *rules.Rules) []string {
 	var problems []string
 	for _, w := range r.Within {
@@ -1152,6 +1375,11 @@ func checkNoUnaccountedRules(r *rules.Rules) []string {
 	for _, l := range r.Limits {
 		if !accountedLimit(l) {
 			problems = append(problems, fmt.Sprintf("limits rule limit=%s max=%d is not required", l.Limit, l.Max))
+		}
+	}
+	for _, a := range r.Advisories {
+		if !accountedAdvisory(a) {
+			problems = append(problems, fmt.Sprintf("advisories rule check=%s min-ready=%d max-active=%d min-waiters=%d min-age=%s is not required", a.Check, a.MinReady, a.MaxActive, a.MinWaiters, a.MinAge))
 		}
 	}
 	return problems
@@ -1225,6 +1453,15 @@ func accountedLimit(l rules.SizeLimit) bool {
 	return false
 }
 
+func accountedAdvisory(a rules.Advisory) bool {
+	for _, want := range advisoriesTable {
+		if a == want {
+			return true
+		}
+	}
+	return false
+}
+
 func matchingContent(list []rules.Content, want contentWant) []int {
 	var matches []int
 	for i, c := range list {
@@ -1268,6 +1505,20 @@ func mustFindLimit(t *testing.T, r *rules.Rules, limit string) int {
 	}
 	if len(matches) != 1 {
 		t.Fatalf("limits rule limit=%s matched %d rules", limit, len(matches))
+	}
+	return matches[0]
+}
+
+func mustFindAdvisory(t *testing.T, r *rules.Rules, check string) int {
+	t.Helper()
+	var matches []int
+	for i, a := range r.Advisories {
+		if a.Check == check {
+			matches = append(matches, i)
+		}
+	}
+	if len(matches) != 1 {
+		t.Fatalf("advisories rule check=%s matched %d rules", check, len(matches))
 	}
 	return matches[0]
 }
@@ -1366,6 +1617,7 @@ func cloneRules(r *rules.Rules) *rules.Rules {
 	}
 	out.Waits = slices.Clone(r.Waits)
 	out.Limits = slices.Clone(r.Limits)
+	out.Advisories = slices.Clone(r.Advisories)
 	return out
 }
 

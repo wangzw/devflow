@@ -10,7 +10,9 @@ import (
 
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
+	"github.com/wangzw/devflow/internal/session"
 )
 
 func rfNow() time.Time {
@@ -3593,5 +3595,834 @@ func TestRulesFileFlowUnitStartBoundaries(t *testing.T) {
 			f.advance(limit + time.Minute)
 			rfRequireGapOnly(t, f, tc.name+" past dispatch limit", unit)
 		})
+	}
+}
+
+// rfAdvisoryKinds lists the project-wide owner advisories configured in the shipped rules file.
+var rfAdvisoryKinds = []Kind{KindParallelismImbalance, KindSharedIdlePrerequisite, KindTaskCloseoutGate}
+
+func rfSeedCreatedDispatchUsual(f *judgeFixture) {
+	f.in.Usual[usualKey{
+		Kind: ledger.KindUnit,
+		From: ledger.EventCreated,
+		To:   string(ledger.EventDispatched),
+	}] = usual{Median: time.Hour, Count: 5}
+}
+
+func rfOldItem(f *judgeFixture, kind ledger.Kind, parent ledger.ItemID, title string, at time.Time) ledger.ItemID {
+	id := f.item(kind, parent, 0, title)
+	evs := f.in.Events[id]
+	evs[0].At = at
+	f.in.Events[id] = evs
+	f.refreshItem(id)
+	return id
+}
+
+func rfOldStartedUnit(f *judgeFixture, title string, created, started time.Time) ledger.ItemID {
+	id := rfOldItem(f, ledger.KindUnit, 0, title, created)
+	f.record(id, ledger.EventRecord{Event: ledger.EventDispatched, At: created})
+	f.record(id, ledger.EventRecord{Event: ledger.EventStarted, At: started, StartMet: rfBool(true)})
+	return id
+}
+
+func rfOldEndedUnit(f *judgeFixture, parent ledger.ItemID, title string, status ledger.Event, at time.Time) ledger.ItemID {
+	id := rfOldItem(f, ledger.KindUnit, parent, title, at)
+	f.record(id, ledger.EventRecord{Event: status, At: at})
+	return id
+}
+
+func rfAdvisoryKindFound(j rfJudgement, kind Kind) []candidate {
+	var out []candidate
+	for _, c := range j.Flow.Found {
+		if c.Kind == kind {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func rfAdvisoryFound(j rfJudgement) []candidate {
+	var out []candidate
+	for _, kind := range rfAdvisoryKinds {
+		out = append(out, rfAdvisoryKindFound(j, kind)...)
+	}
+	return out
+}
+
+func rfAdvisoryJudgement(f *judgeFixture, kind Kind) judgement {
+	j := rfJudgeAtCurrent(f, nil)
+	var out judgement
+	for _, c := range j.Flow.Found {
+		if c.Kind == kind {
+			out.Found = append(out.Found, c)
+		}
+	}
+	for _, k := range j.Flow.Frozen {
+		if k.Kind == kind {
+			out.Frozen = append(out.Frozen, k)
+		}
+	}
+	return out
+}
+
+func rfRequireAdvisory(t *testing.T, f *judgeFixture, label string, kind Kind, key string) candidate {
+	t.Helper()
+	j := rfJudgeAtCurrent(f, nil)
+	if len(j.External.Found) != 0 || len(j.External.Frozen) != 0 {
+		t.Fatalf("%s: judgeExternal Found = %+v, Frozen = %+v, want none", label, j.External.Found, j.External.Frozen)
+	}
+	if len(j.Flow.Frozen) != 0 {
+		t.Fatalf("%s: judgeFlow Frozen = %+v, want none", label, j.Flow.Frozen)
+	}
+	var matches []candidate
+	for _, c := range j.Flow.Found {
+		if c.Kind == kind && c.Key == key {
+			matches = append(matches, c)
+		}
+	}
+	if len(matches) != 1 {
+		t.Fatalf("%s: Found = %+v, want one %s %q", label, j.Flow.Found, kind, key)
+	}
+	c := matches[0]
+	if c.Project != f.in.Project.ID || c.Item != 0 {
+		t.Errorf("%s: candidate Project=%d Item=%d, want %d and 0", label, c.Project, c.Item, f.in.Project.ID)
+	}
+	if !slices.Equal(c.Tell, []rules.Role{rules.RoleOwner}) {
+		t.Errorf("%s: candidate Tell=%v, want [owner]", label, c.Tell)
+	}
+	if len(c.Sources) != 0 || c.Grace || !c.GraceFrom.IsZero() || len(c.Tips) != 0 {
+		t.Errorf("%s: candidate Sources=%v Grace=%v GraceFrom=%v Tips=%v, want none", label, c.Sources, c.Grace, c.GraceFrom, c.Tips)
+	}
+	if c.Basis == "" {
+		t.Errorf("%s: candidate Basis is empty", label)
+	}
+	return c
+}
+
+func rfRequireAdvisoryKindAbsent(t *testing.T, f *judgeFixture, label string, kind Kind) {
+	t.Helper()
+	j := rfJudgeAtCurrent(f, nil)
+	if got := rfAdvisoryKindFound(j, kind); len(got) != 0 {
+		t.Fatalf("%s: %s Found = %+v, want none", label, kind, got)
+	}
+}
+
+func rfCompareAdvisoryList(t *testing.T, f *judgeFixture, kind Kind, rows []anomalyRow) []listAction {
+	t.Helper()
+	actions, err := compareList(listInput{
+		Now:     f.in.Now,
+		Project: f.in.Project.ID,
+		Rows:    rows,
+		Result:  rfAdvisoryJudgement(f, kind),
+	})
+	if err != nil {
+		t.Fatalf("compareList: %v", err)
+	}
+	return actions
+}
+
+func rfAdvisoryRow(t *testing.T, id AnomalyID, cand candidate, raisedAt, dismissedAt time.Time) anomalyRow {
+	t.Helper()
+	tell, err := encodeTell(cand.Tell)
+	if err != nil {
+		t.Fatalf("encodeTell: %v", err)
+	}
+	basis, err := encodeBasis(cand.Basis, cand.Tips)
+	if err != nil {
+		t.Fatalf("encodeBasis: %v", err)
+	}
+	raised := raisedAt
+	row := anomalyRow{
+		ID:        id,
+		ProjectID: cand.Project,
+		Kind:      cand.Kind,
+		Key:       cand.Key,
+		ItemID:    itemIDPointer(cand.Item),
+		Since:     raisedAt,
+		Text:      cand.Text,
+		Tell:      tell,
+		Basis:     basis,
+		RaisedAt:  &raised,
+	}
+	if !dismissedAt.IsZero() {
+		dismissed := dismissedAt
+		dismissedBasis := basis
+		row.DismissedAt = &dismissed
+		row.DismissedBasis = &dismissedBasis
+	}
+	return row
+}
+
+type rfAdvisoryLifecycleCase struct {
+	name     string
+	f        *judgeFixture
+	kind     Kind
+	key      string
+	change   func()
+	gone     func()
+	reappear func()
+}
+
+// rfCheckAdvisoryLifecycle walks the rule-file advisory lifecycle between the
+// given mutations: new raise, dismiss without re-raise, basis change re-raise,
+// clearing when gone and a fresh raise when the condition reappears.
+func rfCheckAdvisoryLifecycle(t *testing.T, tc rfAdvisoryLifecycleCase) candidate {
+	t.Helper()
+	f := tc.f
+	initial := rfRequireAdvisory(t, f, tc.name+"/initial", tc.kind, tc.key)
+	actions := rfCompareAdvisoryList(t, f, tc.kind, nil)
+	if len(actions) != 1 || actions[0].Action != listCreateRaise || actions[0].Candidate.Key != tc.key {
+		t.Fatalf("%s: new actions = %s, want createRaise %s", tc.name, listTestSignatures(actions), tc.key)
+	}
+
+	dismissedRow := rfAdvisoryRow(t, 1, initial, f.in.Now.Add(-2*time.Hour), f.in.Now.Add(-time.Hour))
+	f.advance(10 * time.Minute)
+	later := rfRequireAdvisory(t, f, tc.name+"/after time", tc.kind, tc.key)
+	if later.Basis != initial.Basis {
+		t.Errorf("%s: Basis changed with time alone: %q -> %q", tc.name, initial.Basis, later.Basis)
+	}
+	if later.Text != initial.Text {
+		t.Errorf("%s: Text changed with time alone: %q -> %q", tc.name, initial.Text, later.Text)
+	}
+	actions = rfCompareAdvisoryList(t, f, tc.kind, []anomalyRow{dismissedRow})
+	if len(actions) != 1 || actions[0].Action != listKeep || actions[0].Row.ID != dismissedRow.ID {
+		t.Fatalf("%s: dismissed same basis actions = %s, want keep", tc.name, listTestSignatures(actions))
+	}
+
+	tc.change()
+	changed := rfRequireAdvisory(t, f, tc.name+"/changed", tc.kind, tc.key)
+	if changed.Basis == initial.Basis {
+		t.Fatalf("%s: Basis did not change: %q", tc.name, changed.Basis)
+	}
+	actions = rfCompareAdvisoryList(t, f, tc.kind, []anomalyRow{dismissedRow})
+	if len(actions) != 2 || actions[0].Action != listClear || actions[0].Row.ID != dismissedRow.ID ||
+		actions[1].Action != listCreateRaise || actions[1].Candidate.Key != tc.key || actions[1].Candidate.Basis != changed.Basis {
+		t.Fatalf("%s: changed basis actions = %s, want clear old and createRaise new", tc.name, listTestSignatures(actions))
+	}
+
+	activeRow := rfAdvisoryRow(t, 2, changed, f.in.Now.Add(-time.Hour), time.Time{})
+	tc.gone()
+	rfRequireAdvisoryKindAbsent(t, f, tc.name+"/gone", tc.kind)
+	actions = rfCompareAdvisoryList(t, f, tc.kind, []anomalyRow{activeRow})
+	if len(actions) != 1 || actions[0].Action != listClear || actions[0].Row.ID != activeRow.ID {
+		t.Fatalf("%s: active row after condition gone actions = %s, want clear", tc.name, listTestSignatures(actions))
+	}
+	actions = rfCompareAdvisoryList(t, f, tc.kind, []anomalyRow{dismissedRow})
+	if len(actions) != 1 || actions[0].Action != listClear || actions[0].Row.ID != dismissedRow.ID {
+		t.Fatalf("%s: dismissed row after condition gone actions = %s, want clear", tc.name, listTestSignatures(actions))
+	}
+
+	tc.reappear()
+	reappeared := rfRequireAdvisory(t, f, tc.name+"/reappeared", tc.kind, tc.key)
+	actions = rfCompareAdvisoryList(t, f, tc.kind, nil)
+	if len(actions) != 1 || actions[0].Action != listCreateRaise || actions[0].Candidate.Key != tc.key || actions[0].Candidate.Basis != reappeared.Basis {
+		t.Fatalf("%s: reappeared actions = %s, want new createRaise", tc.name, listTestSignatures(actions))
+	}
+	return reappeared
+}
+
+// TestRulesFileFlowAdvisoriesNormalLifecycle checks that the normal task,
+// unit and work-item flow stays free of advisory candidates with the shipped rules.
+func TestRulesFileFlowAdvisoriesNormalLifecycle(t *testing.T) {
+	t.Parallel()
+	f := newJudgeFixture(rfNow())
+	f.in.Rules = loadRulesFile(t)
+	h := newRFHistory()
+	base := h.commit()
+	c1 := h.commit(base)
+	land := h.commit(base)
+	f.in.Facts.TargetHead = base
+	f.in.UnitOf = make(map[string]ledger.ItemID)
+
+	task := rfNewTask(f, 501, "Deliver advisory-safe change")
+	unit := rfNewUnitUnder(f, task, 502, "Implement advisory-safe change")
+	wi := f.item(ledger.KindWorkItem, unit, 0, "Implement change")
+
+	check := func(label string) {
+		t.Helper()
+		j := rfEvaluate(t, f, h)
+		if got := rfAdvisoryFound(j); len(got) != 0 {
+			t.Fatalf("%s: advisory Found = %+v, want none", label, got)
+		}
+		rfRequireClean(t, label, j)
+	}
+
+	check("create task, unit and work item")
+	rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	rfSetIssue(f, 501, true, "in-progress")
+	rfSyncUnitIssue(f, unit)
+	check("dispatch")
+
+	at := f.in.Now
+	rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-502", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/unit-502", c1, at)
+	rfSetWorktree(f, "feature/unit-502", c1, at)
+	rfRecord(f, wi, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+	rfSyncUnitIssue(f, unit)
+	check("start")
+
+	rfRecord(f, wi, ledger.EventRecord{Event: ledger.EventCompleted})
+	check("work item completed")
+
+	at = f.in.Now
+	rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: c1})
+	rfSetBranch(f, "feature/unit-502", c1, at)
+	rfSetWorktree(f, "feature/unit-502", c1, at)
+	rfSetPR(f, 502, "feature/unit-502", c1, at)
+	rfSyncUnitIssue(f, unit)
+	check("submit")
+
+	rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: c1})
+	rfSyncUnitIssue(f, unit)
+	check("approve")
+
+	at = f.in.Now
+	rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/unit-502", Commit: land, Base: base, BoardMet: rfBool(true)})
+	rfSetBranch(f, "merge/unit-502", land, at)
+	rfSyncUnitIssue(f, unit)
+	check("board")
+
+	rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventLanded, Commit: land})
+	rfLandTarget(f, unit, land, "Implement advisory-safe change")
+	rfDeleteBranch(f, "feature/unit-502")
+	rfDeleteWorktree(f, "feature/unit-502")
+	rfDeletePR(f, 502)
+	rfDeleteBranch(f, "merge/unit-502")
+	rfSyncUnitIssue(f, unit)
+	f.in.Recheck[unit] = true
+	check("land")
+
+	rfSetIssue(f, 501, false)
+	rfRecord(f, task, ledger.EventRecord{Event: ledger.EventCompleted, ChildrenEnded: rfBool(true)})
+	f.in.Recheck[task] = true
+	check("complete task")
+
+	f.advance(2 * time.Hour)
+	check("idle after completion")
+}
+
+// TestRulesFileFlowAdvisoriesParallelism checks parallelism-imbalance with the
+// shipped rules, including the dismissed, changed, cleared and re-raised flow.
+func TestRulesFileFlowAdvisoriesParallelism(t *testing.T) {
+	t.Parallel()
+	f := newJudgeFixture(rfNow())
+	f.in.Rules = loadRulesFile(t)
+	rfSeedCreatedDispatchUsual(f)
+	old := f.in.Now.Add(-2 * time.Hour)
+
+	ready := make([]ledger.ItemID, 0, 5)
+	for i := 1; i <= 4; i++ {
+		ready = append(ready, rfOldItem(f, ledger.KindUnit, 0, fmt.Sprintf("Ready unit %d", i), old))
+	}
+	active := rfOldStartedUnit(f, "Active unit", old, f.in.Now.Add(-30*time.Minute))
+	target := rfOldItem(f, ledger.KindTask, 0, "Backlog target task", old)
+	blocked := rfOldItem(f, ledger.KindUnit, 0, "Blocked backlog unit", old)
+	rfAddStartDep(f, blocked, target, ledger.EventCompleted, old)
+
+	initial := rfRequireAdvisory(t, f, "parallelism initial", KindParallelismImbalance, "project")
+	for _, id := range ready {
+		if !strings.Contains(initial.Basis, fmt.Sprintf("ready:%d:", id)) {
+			t.Errorf("Basis = %q, want ready unit %d", initial.Basis, id)
+		}
+	}
+	if !strings.Contains(initial.Basis, fmt.Sprintf("inflight:%d:", active)) {
+		t.Errorf("Basis = %q, want in-flight unit %d", initial.Basis, active)
+	}
+	if strings.Contains(initial.Basis, fmt.Sprintf("ready:%d:", blocked)) || strings.Contains(initial.Basis, fmt.Sprintf("inflight:%d:", blocked)) {
+		t.Errorf("Basis = %q, want backlog unit %d excluded", initial.Basis, blocked)
+	}
+	for _, want := range []string{
+		"example/app", "4 ready units", "min-ready 4", "1 hour",
+		"1 units in flight", "max-active 1", "Ready unit 1", "Ready unit 4", "Active unit",
+	} {
+		if !strings.Contains(initial.Text, want) {
+			t.Errorf("Text = %q, want %q", initial.Text, want)
+		}
+	}
+	if strings.Contains(initial.Text, "Blocked backlog unit") {
+		t.Errorf("Text = %q, want backlog unit excluded", initial.Text)
+	}
+	if strings.Contains(initial.Text, "should") || strings.Contains(initial.Text, "owner") {
+		t.Errorf("Text = %q, want facts only", initial.Text)
+	}
+	if got := rfAdvisoryKindFound(rfJudgeAtCurrent(f, nil), KindSharedIdlePrerequisite); len(got) != 0 {
+		t.Errorf("shared prerequisite Found = %+v, want none", got)
+	}
+	if got := rfAdvisoryKindFound(rfJudgeAtCurrent(f, nil), KindTaskCloseoutGate); len(got) != 0 {
+		t.Errorf("task closeout Found = %+v, want none", got)
+	}
+
+	reappeared := rfCheckAdvisoryLifecycle(t, rfAdvisoryLifecycleCase{
+		name: "parallelism",
+		f:    f,
+		kind: KindParallelismImbalance,
+		key:  "project",
+		change: func() {
+			ready = append(ready, rfOldItem(f, ledger.KindUnit, 0, "Ready unit 5", old))
+		},
+		gone: func() {
+			for _, id := range []ledger.ItemID{ready[0], ready[4]} {
+				f.record(id, ledger.EventRecord{Event: ledger.EventWithdrawn, At: f.in.Now})
+			}
+		},
+		reappear: func() {
+			ready = append(ready,
+				rfOldItem(f, ledger.KindUnit, 0, "Replacement ready unit 1", old),
+				rfOldItem(f, ledger.KindUnit, 0, "Replacement ready unit 2", old),
+			)
+		},
+	})
+	if strings.Contains(reappeared.Basis, fmt.Sprintf("ready:%d:", blocked)) || strings.Contains(reappeared.Basis, fmt.Sprintf("inflight:%d:", blocked)) {
+		t.Errorf("reappeared Basis = %q, want backlog unit %d excluded", reappeared.Basis, blocked)
+	}
+}
+
+// TestRulesFileFlowAdvisoriesSharedPrerequisite checks shared-idle-prerequisite
+// with the shipped rules through its full anomaly lifecycle.
+func TestRulesFileFlowAdvisoriesSharedPrerequisite(t *testing.T) {
+	t.Parallel()
+	f := newJudgeFixture(rfNow())
+	f.in.Rules = loadRulesFile(t)
+	rfSeedCreatedDispatchUsual(f)
+	old := f.in.Now.Add(-2 * time.Hour)
+
+	prereq := rfOldItem(f, ledger.KindUnit, 0, "Prerequisite unit", old)
+	waiters := make([]ledger.ItemID, 0, 4)
+	for i := 1; i <= 3; i++ {
+		waiter := rfOldItem(f, ledger.KindUnit, 0, fmt.Sprintf("Waiter %d", i), old)
+		rfAddStartDep(f, waiter, prereq, ledger.EventLanded, old)
+		waiters = append(waiters, waiter)
+	}
+	key := fmt.Sprintf("prerequisite/%d", prereq)
+	initial := rfRequireAdvisory(t, f, "shared prerequisite initial", KindSharedIdlePrerequisite, key)
+	if !strings.Contains(initial.Basis, fmt.Sprintf("prerequisite:%d:", prereq)) {
+		t.Errorf("Basis = %q, want prerequisite %d", initial.Basis, prereq)
+	}
+	for _, waiter := range waiters {
+		if !strings.Contains(initial.Basis, fmt.Sprintf("waiter:%d:", waiter)) ||
+			!strings.Contains(initial.Basis, fmt.Sprintf("dep:%d:%d:landed:start", waiter, prereq)) {
+			t.Errorf("Basis = %q, want waiter %d and its dependency tuple", initial.Basis, waiter)
+		}
+	}
+	for _, want := range []string{
+		"example/app", fmt.Sprintf("Unit %d (Prerequisite unit)", prereq),
+		"has no work in progress", "status Created", "3 units wait on it",
+		"min-waiters 3", "30 minutes", "Waiter 1", "Waiter 3",
+		"until landed", "blocks start",
+	} {
+		if !strings.Contains(initial.Text, want) {
+			t.Errorf("Text = %q, want %q", initial.Text, want)
+		}
+	}
+	if strings.Contains(initial.Text, "should") || strings.Contains(initial.Text, "owner") {
+		t.Errorf("Text = %q, want facts only", initial.Text)
+	}
+	if got := rfAdvisoryKindFound(rfJudgeAtCurrent(f, nil), KindParallelismImbalance); len(got) != 0 {
+		t.Errorf("parallelism Found = %+v, want none", got)
+	}
+	if got := rfAdvisoryKindFound(rfJudgeAtCurrent(f, nil), KindTaskCloseoutGate); len(got) != 0 {
+		t.Errorf("task closeout Found = %+v, want none", got)
+	}
+
+	rfCheckAdvisoryLifecycle(t, rfAdvisoryLifecycleCase{
+		name: "shared prerequisite",
+		f:    f,
+		kind: KindSharedIdlePrerequisite,
+		key:  key,
+		change: func() {
+			fourth := rfOldItem(f, ledger.KindUnit, 0, "Waiter 4", old)
+			rfAddStartDep(f, fourth, prereq, ledger.EventLanded, old)
+			waiters = append(waiters, fourth)
+		},
+		gone: func() {
+			for _, id := range []ledger.ItemID{waiters[0], waiters[3]} {
+				f.record(id, ledger.EventRecord{Event: ledger.EventWithdrawn, At: f.in.Now})
+			}
+		},
+		reappear: func() {
+			for i := 5; i <= 6; i++ {
+				waiter := rfOldItem(f, ledger.KindUnit, 0, fmt.Sprintf("Waiter %d", i), old)
+				rfAddStartDep(f, waiter, prereq, ledger.EventLanded, old)
+				waiters = append(waiters, waiter)
+			}
+		},
+	})
+}
+
+// TestRulesFileFlowAdvisoriesTaskCloseout checks task-closeout-gate with the
+// shipped rules through its full anomaly lifecycle.
+func TestRulesFileFlowAdvisoriesTaskCloseout(t *testing.T) {
+	t.Parallel()
+	f := newJudgeFixture(rfNow())
+	f.in.Rules = loadRulesFile(t)
+	rfSeedCreatedDispatchUsual(f)
+	old := f.in.Now.Add(-2 * time.Hour)
+
+	task := rfOldItem(f, ledger.KindTask, 0, "Finishing task", old)
+	landed := rfOldEndedUnit(f, task, "Landed unit", ledger.EventLanded, old)
+	completed := rfOldEndedUnit(f, task, "Completed unit", ledger.EventCompleted, old)
+	waiters := make([]ledger.ItemID, 0, 3)
+	for i := 1; i <= 2; i++ {
+		waiter := rfOldItem(f, ledger.KindUnit, 0, fmt.Sprintf("Waiter %d", i), old)
+		rfAddStartDep(f, waiter, task, ledger.EventCompleted, old)
+		waiters = append(waiters, waiter)
+	}
+	key := fmt.Sprintf("task/%d", task)
+	initial := rfRequireAdvisory(t, f, "task closeout initial", KindTaskCloseoutGate, key)
+	for _, want := range []string{
+		fmt.Sprintf("task:%d:", task), fmt.Sprintf("unit:%d:", landed), fmt.Sprintf("unit:%d:", completed),
+	} {
+		if !strings.Contains(initial.Basis, want) {
+			t.Errorf("Basis = %q, want %q", initial.Basis, want)
+		}
+	}
+	for _, waiter := range waiters {
+		if !strings.Contains(initial.Basis, fmt.Sprintf("waiter:%d:", waiter)) ||
+			!strings.Contains(initial.Basis, fmt.Sprintf("dep:%d:%d:completed:start", waiter, task)) {
+			t.Errorf("Basis = %q, want waiter %d and its dependency tuple", initial.Basis, waiter)
+		}
+	}
+	for _, want := range []string{
+		"example/app", fmt.Sprintf("Task %d (Finishing task)", task),
+		"all 2 direct units have ended", "including 2 landed or completed",
+		"2 units wait on it", "min-waiters 2", "1 hour", "Waiter 1", "Waiter 2",
+		"until completed", "blocks start",
+	} {
+		if !strings.Contains(initial.Text, want) {
+			t.Errorf("Text = %q, want %q", initial.Text, want)
+		}
+	}
+	if strings.Contains(initial.Text, "should") || strings.Contains(initial.Text, "owner") {
+		t.Errorf("Text = %q, want facts only", initial.Text)
+	}
+	if got := rfAdvisoryKindFound(rfJudgeAtCurrent(f, nil), KindParallelismImbalance); len(got) != 0 {
+		t.Errorf("parallelism Found = %+v, want none", got)
+	}
+	if got := rfAdvisoryKindFound(rfJudgeAtCurrent(f, nil), KindSharedIdlePrerequisite); len(got) != 0 {
+		t.Errorf("shared prerequisite Found = %+v, want none", got)
+	}
+
+	rfCheckAdvisoryLifecycle(t, rfAdvisoryLifecycleCase{
+		name: "task closeout",
+		f:    f,
+		kind: KindTaskCloseoutGate,
+		key:  key,
+		change: func() {
+			third := rfOldItem(f, ledger.KindUnit, 0, "Waiter 3", old)
+			rfAddStartDep(f, third, task, ledger.EventCompleted, old)
+			waiters = append(waiters, third)
+		},
+		gone: func() {
+			for _, id := range []ledger.ItemID{waiters[0], waiters[2]} {
+				f.record(id, ledger.EventRecord{Event: ledger.EventWithdrawn, At: f.in.Now})
+			}
+		},
+		reappear: func() {
+			for i := 4; i <= 5; i++ {
+				waiter := rfOldItem(f, ledger.KindUnit, 0, fmt.Sprintf("Waiter %d", i), old)
+				rfAddStartDep(f, waiter, task, ledger.EventCompleted, old)
+				waiters = append(waiters, waiter)
+			}
+		},
+	})
+}
+
+func rfAdvisoryAllKindsFixture(t *testing.T) *judgeFixture {
+	t.Helper()
+	f := newJudgeFixture(rfNow())
+	f.in.Rules = loadRulesFile(t)
+	rfSeedCreatedDispatchUsual(f)
+	old := f.in.Now.Add(-2 * time.Hour)
+
+	for i := 1; i <= 2; i++ {
+		prereq := rfOldItem(f, ledger.KindUnit, 0, fmt.Sprintf("Idle prerequisite %d", i), old)
+		for j := 1; j <= 3; j++ {
+			waiter := rfOldItem(f, ledger.KindUnit, 0, fmt.Sprintf("Prerequisite %d waiter %d", i, j), old)
+			rfAddStartDep(f, waiter, prereq, ledger.EventLanded, old)
+		}
+	}
+	for i := 1; i <= 2; i++ {
+		rfOldItem(f, ledger.KindUnit, 0, fmt.Sprintf("Extra ready unit %d", i), old)
+	}
+	for i := 1; i <= 2; i++ {
+		task := rfOldItem(f, ledger.KindTask, 0, fmt.Sprintf("Closeout task %d", i), old)
+		rfOldEndedUnit(f, task, fmt.Sprintf("Task %d landed unit", i), ledger.EventLanded, old)
+		for j := 1; j <= 2; j++ {
+			waiter := rfOldItem(f, ledger.KindUnit, 0, fmt.Sprintf("Task %d waiter %d", i, j), old)
+			rfAddStartDep(f, waiter, task, ledger.EventCompleted, old)
+		}
+	}
+	return f
+}
+
+// TestRulesFileFlowAdvisoriesNoticeMerging checks that multiple candidates of
+// the same advisory kind and owner recipient merge into one anomaly notice.
+func TestRulesFileFlowAdvisoriesNoticeMerging(t *testing.T) {
+	t.Parallel()
+	f := rfAdvisoryAllKindsFixture(t)
+	j := rfJudgeAtCurrent(f, nil)
+	if len(j.External.Found) != 0 || len(j.External.Frozen) != 0 || len(j.Flow.Frozen) != 0 {
+		t.Fatalf("judgement frozen or external = %+v", j)
+	}
+	advisories := rfAdvisoryFound(j)
+	if len(advisories) != 5 {
+		t.Fatalf("advisory Found = %+v, want 5 candidates", advisories)
+	}
+	wantCounts := map[Kind]int{
+		KindParallelismImbalance:   1,
+		KindSharedIdlePrerequisite: 2,
+		KindTaskCloseoutGate:       2,
+	}
+	for kind, want := range wantCounts {
+		if got := len(rfAdvisoryKindFound(j, kind)); got != want {
+			t.Errorf("%s candidates = %d, want %d", kind, got, want)
+		}
+	}
+
+	recipients := []session.SessionID{701}
+	anomalies := make([]Anomaly, 0, len(advisories))
+	kindsByID := make(map[int64]Kind, len(advisories))
+	textsByID := make(map[int64]string, len(advisories))
+	expectedIDs := make(map[Kind][]int64)
+	for i, cand := range advisories {
+		id := AnomalyID(i + 1)
+		anomalies = append(anomalies, Anomaly{
+			ID:         id,
+			Project:    f.in.Project.ID,
+			Kind:       cand.Kind,
+			Text:       cand.Text,
+			Recipients: recipients,
+		})
+		kindsByID[int64(id)] = cand.Kind
+		textsByID[int64(id)] = cand.Text
+		expectedIDs[cand.Kind] = append(expectedIDs[cand.Kind], int64(id))
+	}
+	notices, err := prepareNotices(f.in.Now, anomalies)
+	if err != nil {
+		t.Fatalf("prepareNotices: %v", err)
+	}
+	if len(notices) != 3 {
+		t.Fatalf("notices = %d, want 3 merged by kind: %+v", len(notices), notices)
+	}
+	seen := make(map[Kind]int)
+	for _, notice := range notices {
+		if notice.Notice.Event != notify.EventAnomaly || notice.Notice.Project != f.in.Project.ID || notice.Notice.Item != 0 {
+			t.Errorf("notice = %+v, want project anomaly notice", notice.Notice)
+		}
+		if !slices.Equal(notice.Notice.Recipients, recipients) {
+			t.Errorf("notice recipients = %v, want %v", notice.Notice.Recipients, recipients)
+		}
+		if len(notice.IDs) == 0 {
+			t.Fatal("notice has no anomaly IDs")
+		}
+		kind := kindsByID[int64(notice.IDs[0])]
+		seen[kind]++
+		var gotIDs []int64
+		for _, id := range notice.IDs {
+			raw := int64(id)
+			if kindsByID[raw] != kind {
+				t.Errorf("notice kind %s contains anomaly %d of kind %s", kind, id, kindsByID[raw])
+			}
+			gotIDs = append(gotIDs, raw)
+			line := fmt.Sprintf("%d  %s", id, textsByID[raw])
+			if !strings.Contains(notice.Notice.Text, line) {
+				t.Errorf("notice text = %q, missing %q", notice.Notice.Text, line)
+			}
+		}
+		if !slices.Equal(gotIDs, expectedIDs[kind]) {
+			t.Errorf("notice %s IDs = %v, want %v", kind, gotIDs, expectedIDs[kind])
+		}
+		if strings.Count(notice.Notice.Text, "\n") != len(notice.IDs)-1 {
+			t.Errorf("notice text = %q, want %d lines", notice.Notice.Text, len(notice.IDs))
+		}
+	}
+	for kind := range wantCounts {
+		if seen[kind] != 1 {
+			t.Errorf("notices for %s = %d, want 1", kind, seen[kind])
+		}
+	}
+}
+
+// TestRulesFileFlowAdvisoriesRulesInvalidFreeze checks that invalid rules freeze
+// all three advisory kinds without raising or clearing their rows.
+func TestRulesFileFlowAdvisoriesRulesInvalidFreeze(t *testing.T) {
+	t.Parallel()
+	f := rfAdvisoryAllKindsFixture(t)
+	j := rfJudgeAtCurrent(f, nil)
+	initial := rfAdvisoryFound(j)
+	if len(initial) != 5 {
+		t.Fatalf("advisory Found = %+v, want 5 candidates before rules become invalid", initial)
+	}
+	rows := make([]anomalyRow, 0, len(initial))
+	for i, cand := range initial {
+		rows = append(rows, rfAdvisoryRow(t, AnomalyID(i+1), cand, f.in.Now.Add(-time.Hour), time.Time{}))
+	}
+
+	f.in.Rules = nil
+	j = rfJudgeAtCurrent(f, nil)
+	if got := rfAdvisoryFound(j); len(got) != 0 {
+		t.Fatalf("invalid rules advisory Found = %+v, want none", got)
+	}
+	wantFrozen := []candidateKey{
+		{Kind: KindParallelismImbalance},
+		{Kind: KindSharedIdlePrerequisite},
+		{Kind: KindTaskCloseoutGate},
+	}
+	for _, want := range wantFrozen {
+		if !slices.Contains(j.Flow.Frozen, want) {
+			t.Errorf("judgeFlow Frozen = %+v, want %+v", j.Flow.Frozen, want)
+		}
+	}
+	actions, err := compareList(listInput{
+		Now:     f.in.Now,
+		Project: f.in.Project.ID,
+		Rows:    rows,
+		Result:  j.Flow,
+	})
+	if err != nil {
+		t.Fatalf("compareList: %v", err)
+	}
+	if len(actions) != len(rows) {
+		t.Fatalf("actions = %s, want one keep for each of %d rows", listTestSignatures(actions), len(rows))
+	}
+	for _, action := range actions {
+		if action.Action != listKeep {
+			t.Errorf("action = %s, want keep while frozen", listTestSignatures([]listAction{action}))
+		}
+	}
+}
+
+// TestRulesFileFlowAdvisoriesBacklog474 checks that #474 start-dependency backlog
+// units do not count as ready or in flight for parallelism-imbalance, while
+// shared-idle-prerequisite can still report their idle prerequisite.
+func TestRulesFileFlowAdvisoriesBacklog474(t *testing.T) {
+	t.Parallel()
+
+	t.Run("backlog unit excluded from parallelism counts", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = loadRulesFile(t)
+		rfSeedCreatedDispatchUsual(f)
+		old := f.in.Now.Add(-2 * time.Hour)
+		ready := make([]ledger.ItemID, 0, 4)
+		for i := 1; i <= 3; i++ {
+			ready = append(ready, rfOldItem(f, ledger.KindUnit, 0, fmt.Sprintf("Ready unit %d", i), old))
+		}
+		target := rfOldItem(f, ledger.KindTask, 0, "Backlog target task", old)
+		backlog := rfOldItem(f, ledger.KindUnit, 0, "Backlog unit", old)
+		rfAddStartDep(f, backlog, target, ledger.EventCompleted, old)
+
+		rfRequireAdvisoryKindAbsent(t, f, "three ready plus backlog", KindParallelismImbalance)
+		rfRequireAdvisoryKindAbsent(t, f, "three ready plus backlog", KindSharedIdlePrerequisite)
+
+		ready = append(ready, rfOldItem(f, ledger.KindUnit, 0, "Ready unit 4", old))
+		cand := rfRequireAdvisory(t, f, "four ready plus backlog", KindParallelismImbalance, "project")
+		for _, id := range ready {
+			if !strings.Contains(cand.Basis, fmt.Sprintf("ready:%d:", id)) {
+				t.Errorf("Basis = %q, want ready unit %d", cand.Basis, id)
+			}
+		}
+		if strings.Contains(cand.Basis, fmt.Sprintf("ready:%d:", backlog)) || strings.Contains(cand.Basis, fmt.Sprintf("inflight:%d:", backlog)) {
+			t.Errorf("Basis = %q, want backlog unit %d excluded", cand.Basis, backlog)
+		}
+		if strings.Contains(cand.Text, "Backlog unit") {
+			t.Errorf("Text = %q, want backlog unit excluded", cand.Text)
+		}
+	})
+
+	t.Run("backlog units may be shared prerequisite waiters", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = loadRulesFile(t)
+		rfSeedCreatedDispatchUsual(f)
+		old := f.in.Now.Add(-2 * time.Hour)
+		prereq := rfOldItem(f, ledger.KindUnit, 0, "Shared prerequisite", old)
+		waiters := make([]ledger.ItemID, 0, 3)
+		for i := 1; i <= 3; i++ {
+			waiter := rfOldItem(f, ledger.KindUnit, 0, fmt.Sprintf("Backlog waiter %d", i), old)
+			rfAddStartDep(f, waiter, prereq, ledger.EventLanded, old)
+			waiters = append(waiters, waiter)
+		}
+		cand := rfRequireAdvisory(t, f, "backlog shared prerequisite", KindSharedIdlePrerequisite, fmt.Sprintf("prerequisite/%d", prereq))
+		rfRequireAdvisoryKindAbsent(t, f, "backlog shared prerequisite", KindParallelismImbalance)
+		for _, waiter := range waiters {
+			if !strings.Contains(cand.Basis, fmt.Sprintf("waiter:%d:", waiter)) {
+				t.Errorf("Basis = %q, want waiter %d", cand.Basis, waiter)
+			}
+		}
+		for i := 1; i <= 3; i++ {
+			if !strings.Contains(cand.Text, fmt.Sprintf("Backlog waiter %d", i)) {
+				t.Errorf("Text = %q, want Backlog waiter %d", cand.Text, i)
+			}
+		}
+		if !strings.Contains(cand.Text, "3 units wait on it") {
+			t.Errorf("Text = %q, want 3 waiting units", cand.Text)
+		}
+	})
+}
+
+// TestRulesFileFlowAdvisoriesExistingChecksUnchanged checks that overdue,
+// dependency-never-met and over-limit remain reported alongside the advisories.
+func TestRulesFileFlowAdvisoriesExistingChecksUnchanged(t *testing.T) {
+	t.Parallel()
+	f := newJudgeFixture(rfNow())
+	f.in.Rules = loadRulesFile(t)
+	rfSeedCreatedDispatchUsual(f)
+	old := f.in.Now.Add(-2 * time.Hour)
+
+	for i := 1; i <= 4; i++ {
+		rfOldItem(f, ledger.KindUnit, 0, fmt.Sprintf("Existing ready unit %d", i), old)
+	}
+	late := rfOldItem(f, ledger.KindUnit, 0, "Late dispatched unit", old)
+	f.record(late, ledger.EventRecord{Event: ledger.EventDispatched, At: old, Assignee: 7})
+
+	neverTarget := rfOldItem(f, ledger.KindUnit, 0, "Never-met target", old)
+	f.record(neverTarget, ledger.EventRecord{Event: ledger.EventWithdrawn, At: old})
+	neverWaiter := rfOldItem(f, ledger.KindUnit, 0, "Never-met waiter", old)
+	rfAddStartDep(f, neverWaiter, neverTarget, ledger.EventLanded, old)
+	for i := range f.in.Deps[neverWaiter] {
+		f.in.Deps[neverWaiter][i].NeverMet = true
+	}
+	for i := range f.in.Blocking[neverWaiter].Dependencies {
+		f.in.Blocking[neverWaiter].Dependencies[i].NeverMet = true
+	}
+
+	big := rfOldItem(f, ledger.KindUnit, 0, "Large plan unit", old)
+	f.record(big, ledger.EventRecord{
+		Event:    ledger.EventDispatched,
+		At:       f.in.Now,
+		Assignee: 7,
+		Metrics:  map[string]float64{rules.LimitPlanWorkItems: 8},
+	})
+
+	j := rfJudgeAtCurrent(f, nil)
+	if len(j.External.Found) != 0 || len(j.External.Frozen) != 0 || len(j.Flow.Frozen) != 0 {
+		t.Fatalf("judgement frozen or external = %+v", j)
+	}
+	rfRequireAdvisory(t, f, "parallelism beside existing checks", KindParallelismImbalance, "project")
+
+	dispatchRule := rfWithinRule(t, f.in.Rules, string(ledger.EventDispatched), ledger.KindUnit, []string{string(ledger.EventStarted)}, rules.RoleOwner, rules.RoleAssignee)
+	overdue := jfFindCandidate(t, j.Flow, KindOverdue, timingKey(dispatchRule, late))
+	if overdue.Item != late {
+		t.Errorf("overdue item = %d, want %d", overdue.Item, late)
+	}
+
+	dep := f.in.Deps[neverWaiter][0]
+	never := jfFindCandidate(t, j.Flow, KindDependencyNeverMet, flowDependencyKey(neverWaiter, dep))
+	if never.Item != neverWaiter {
+		t.Errorf("dependency-never-met item = %d, want %d", never.Item, neverWaiter)
+	}
+
+	overKey := fmt.Sprintf("item/%d/limit/%s", big, rules.LimitPlanWorkItems)
+	over := jfFindCandidate(t, j.Flow, KindOverLimit, overKey)
+	if over.Item != big || !strings.Contains(over.Text, "plan has 8 work items; limit 7") {
+		t.Errorf("over-limit candidate = %+v, want large plan on unit %d", over, big)
+	}
+
+	if got := rfAdvisoryKindFound(j, KindSharedIdlePrerequisite); len(got) != 0 {
+		t.Errorf("shared prerequisite Found = %+v, want none", got)
+	}
+	if got := rfAdvisoryKindFound(j, KindTaskCloseoutGate); len(got) != 0 {
+		t.Errorf("task closeout Found = %+v, want none", got)
 	}
 }
