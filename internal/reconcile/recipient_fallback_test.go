@@ -26,7 +26,12 @@ func rbfFixture(t *testing.T, now time.Time) *checkFixture {
 
 func rbfCheck(t *testing.T, f *checkFixture, now time.Time) {
 	t.Helper()
-	if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: now, Rules: loadRulesFile(t)}); err != nil {
+	rbfCheckRules(t, f, now, loadRulesFile(t))
+}
+
+func rbfCheckRules(t *testing.T, f *checkFixture, now time.Time, r *rules.Rules) {
+	t.Helper()
+	if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: now, Rules: r}); err != nil {
 		t.Fatalf("check at %v: %v", now, err)
 	}
 }
@@ -173,7 +178,7 @@ func TestRecipientFallbackReopenedUnit(t *testing.T) {
 			f.led.putItem(ledger.Item{
 				ID: 10, Project: 1, Kind: ledger.KindUnit, Title: "unit ten",
 				Owner: 7, Assignee: tc.assignee, Status: ledger.EventReopened,
-				StatusAt: reopened, StepStartedAt: reopened, Dispatched: tc.assignee != 0,
+				StatusAt: reopened, StepStartedAt: reopened,
 			})
 			f.led.putEvents(10,
 				ledger.EventRecord{ID: 10, Item: 10, Position: 1, At: created, Event: ledger.EventCreated, ChangesStatus: true},
@@ -302,6 +307,165 @@ func TestRecipientFallbackDispatchAndStarted(t *testing.T) {
 	}
 	if got := noticeRowDataIDs(t, notices[1]); !slices.Equal(got, []int64{int64(row.ID)}) {
 		t.Errorf("started notice anomaly IDs = %v, want [%d]", got, row.ID)
+	}
+}
+
+// TestRecipientFallbackOwnerAppearsLater checks an item without owner or assignee
+// stays unnotified with no notification, then notifies its owner on the next check.
+func TestRecipientFallbackOwnerAppearsLater(t *testing.T) {
+	t.Parallel()
+
+	now := checkBase
+	f := rbfFixture(t, now)
+	f.led.putOwners(1, 99)
+	created := now.Add(-2 * time.Hour)
+	events := []ledger.EventRecord{
+		{ID: 10, Item: 10, Position: 1, At: created, Event: ledger.EventCreated, ChangesStatus: true},
+	}
+	item := ledger.Item{
+		ID: 10, Project: 1, Kind: ledger.KindUnit, Title: "unit ten",
+		Status: ledger.EventCreated, StatusAt: created, StepStartedAt: created,
+	}
+	f.led.putItem(item)
+	f.led.putEvents(10, events...)
+
+	rbfCheck(t, f, now)
+
+	rows := loadCheckAnomalies(t, f.db)
+	if len(rows) != 2 {
+		t.Fatalf("anomalies = %d, want 2: %+v", len(rows), rows)
+	}
+	rbfRowByKey(t, rows, KindOverdue, "created/unit/dispatched/owner/item/10")
+	rbfRowByKey(t, rows, KindOverdue, "created/unit/dispatched/assignee/item/10")
+	for _, row := range rows {
+		if row.RaisedAt == nil || !row.RaisedAt.Equal(now) {
+			t.Errorf("%s %s raised_at = %v, want %v", row.Kind, row.Key, row.RaisedAt, now)
+		}
+		if row.NotifiedAt != nil {
+			t.Errorf("%s %s notified_at = %v, want nil", row.Kind, row.Key, row.NotifiedAt)
+		}
+		if row.RaisedTo != nil {
+			t.Errorf("%s %s raised_to = %q, want nil", row.Kind, row.Key, *row.RaisedTo)
+		}
+	}
+	current := rbfCurrent(t, f)
+	for _, row := range rows {
+		anomaly, ok := current[row.ID]
+		if !ok {
+			t.Errorf("%s %s missing from Current", row.Kind, row.Key)
+			continue
+		}
+		if len(anomaly.Recipients) != 0 {
+			t.Errorf("%s %s Current recipients = %v, want empty", row.Kind, row.Key, anomaly.Recipients)
+		}
+	}
+	if got := len(loadStandInNotices(t, f.db)); got != 0 {
+		t.Fatalf("notices without owner = %d, want 0", got)
+	}
+
+	item.Owner = 7
+	f.led.putItem(item)
+	later := now.Add(time.Minute)
+	rbfCheck(t, f, later)
+
+	rows = loadCheckAnomalies(t, f.db)
+	if len(rows) != 2 {
+		t.Fatalf("anomalies after owner appears = %d, want 2: %+v", len(rows), rows)
+	}
+	ownerRow := rbfRowByKey(t, rows, KindOverdue, "created/unit/dispatched/owner/item/10")
+	assigneeRow := rbfRowByKey(t, rows, KindOverdue, "created/unit/dispatched/assignee/item/10")
+	for _, row := range rows {
+		if row.RaisedAt == nil || !row.RaisedAt.Equal(now) {
+			t.Errorf("%s %s raised_at = %v, want %v", row.Kind, row.Key, row.RaisedAt, now)
+		}
+		if row.NotifiedAt == nil || !row.NotifiedAt.Equal(later) {
+			t.Errorf("%s %s notified_at = %v, want %v", row.Kind, row.Key, row.NotifiedAt, later)
+		}
+		if row.RaisedTo == nil {
+			t.Errorf("%s %s raised_to is nil, want [7]", row.Kind, row.Key)
+		} else if got, err := decodeRaisedTo(*row.RaisedTo); err != nil {
+			t.Errorf("%s %s decode raised_to: %v", row.Kind, row.Key, err)
+		} else if !slices.Equal(got, []session.SessionID{7}) {
+			t.Errorf("%s %s raised_to = %v, want [7]", row.Kind, row.Key, got)
+		}
+	}
+	current = rbfCurrent(t, f)
+	rbfAssertCurrentRecipients(t, current, ownerRow, []session.SessionID{7})
+	rbfAssertCurrentRecipients(t, current, assigneeRow, []session.SessionID{7})
+
+	notices := loadStandInNotices(t, f.db)
+	if len(notices) != 1 {
+		t.Fatalf("notices after owner appears = %d, want 1: %+v", len(notices), notices)
+	}
+	if got := noticeRowRecipients(t, notices[0]); !slices.Equal(got, []session.SessionID{7}) {
+		t.Errorf("notice recipients = %v, want [7]", got)
+	}
+	wantIDs := []int64{int64(ownerRow.ID), int64(assigneeRow.ID)}
+	if got := rbfSortedIDs(noticeRowDataIDs(t, notices[0])); !slices.Equal(got, rbfSortedIDs(wantIDs)) {
+		t.Errorf("notice anomaly IDs = %v, want %v", got, rbfSortedIDs(wantIDs))
+	}
+}
+
+func rbfAssertCurrentRecipients(t *testing.T, current map[AnomalyID]Anomaly, row anomalyRow, want []session.SessionID) {
+	t.Helper()
+	anomaly, ok := current[row.ID]
+	if !ok {
+		t.Errorf("%s %s missing from Current", row.Kind, row.Key)
+		return
+	}
+	if !slices.Equal(anomaly.Recipients, want) {
+		t.Errorf("%s %s Current recipients = %v, want %v", row.Kind, row.Key, anomaly.Recipients, want)
+	}
+}
+
+// TestRecipientFallbackProjectScopedAssignee examines a project-scoped rule that
+// targets assignee: no item assignee exists, so no project owner is notified.
+// The shipped rules.yaml has no project-scoped assignee rule, so the test clones
+// the real rules and changes a project-scoped rule's tell to assignee.
+func TestRecipientFallbackProjectScopedAssignee(t *testing.T) {
+	t.Parallel()
+
+	now := checkBase
+	f := rbfFixture(t, now)
+	f.led.putOwners(1, 7)
+	started := now.Add(-time.Hour)
+	f.ext.putFacts(1, external.Facts{
+		CI:     &external.CIRound{Commit: "abcdef1234567", Attempt: 1, StartedAt: started},
+		ReadAt: checkReadAt(now.Add(-time.Minute)),
+	})
+	r := cloneRules(loadRulesFile(t))
+	found := false
+	for i := range r.Within {
+		if r.Within[i].After == rules.TargetCIStarted {
+			r.Within[i].Tell = []rules.Role{rules.RoleAssignee}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("rules.yaml has no %s rule", rules.TargetCIStarted)
+	}
+	rbfCheckRules(t, f, now, r)
+
+	rows := loadCheckAnomalies(t, f.db)
+	if len(rows) != 1 {
+		t.Fatalf("anomalies = %d, want 1: %+v", len(rows), rows)
+	}
+	row := rbfRowByKey(t, rows, KindOverdue, "target-ci-started/-/target-ci-finished/assignee/project")
+	if row.RaisedAt == nil || !row.RaisedAt.Equal(now) {
+		t.Errorf("%s %s raised_at = %v, want %v", row.Kind, row.Key, row.RaisedAt, now)
+	}
+	if row.NotifiedAt != nil {
+		t.Errorf("%s %s notified_at = %v, want nil", row.Kind, row.Key, row.NotifiedAt)
+	}
+	if row.RaisedTo != nil {
+		t.Errorf("%s %s raised_to = %q, want nil", row.Kind, row.Key, *row.RaisedTo)
+	}
+	rbfAssertCurrentRecipients(t, rbfCurrent(t, f), row, nil)
+	if got := len(loadStandInNotices(t, f.db)); got != 0 {
+		t.Fatalf("notices for project-scoped assignee rule = %d, want 0", got)
+	}
+	if got := f.notifier.callCount(); got != 0 {
+		t.Fatalf("Publish calls = %d, want 0", got)
 	}
 }
 
