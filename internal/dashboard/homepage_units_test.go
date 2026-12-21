@@ -241,6 +241,115 @@ func TestHomepageUnitsColumnsStatusMappingAndCounts(t *testing.T) {
 	}
 }
 
+// TestHomepageUnitsProgressBreakdownMatchesColumns checks the task progress
+// text breakdown matches the units board columns, keeps all segments and the
+// aria-label, and updates when unit statuses change.
+func TestHomepageUnitsProgressBreakdownMatchesColumns(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	buildTask := func(statuses ...string) map[string]any {
+		units := make([]any, 0, len(statuses))
+		for i, status := range statuses {
+			units = append(units, homepageUnitsUnit(i+1, "example/app", status))
+		}
+		return homepageUnitsTask("example/app", 9, units)
+	}
+	type progressState struct {
+		Role      string            `json:"role"`
+		Aria      string            `json:"aria"`
+		Title     string            `json:"title"`
+		Breakdown string            `json:"breakdown"`
+		Visible   bool              `json:"visible"`
+		Segments  []string          `json:"segments"`
+		Columns   []string          `json:"columns"`
+		Counts    map[string]string `json:"counts"`
+	}
+	read := func() progressState {
+		t.Helper()
+		return evalValue[progressState](t, ctx, `(() => {
+			const summary = document.querySelector('#tasks details[data-key="task:example/app:9"] > summary');
+			if (!summary) return {};
+			const bar = summary.querySelector('.progress-bar');
+			const breakdown = summary.querySelector('.progress-breakdown');
+			if (!bar || !breakdown) return {};
+			const counts = {};
+			for (const column of document.querySelectorAll('#units .unit-column')) {
+				const key = column.dataset.column || '';
+				const count = column.querySelector(':scope > h3 .column-count');
+				counts[key] = count ? (count.textContent || '') : '';
+			}
+			return {
+				role: bar.getAttribute('role') || '',
+				aria: bar.getAttribute('aria-label') || '',
+				title: bar.getAttribute('title') || '',
+				breakdown: breakdown.textContent || '',
+				visible: breakdown.getClientRects().length > 0,
+				segments: Array.from(bar.querySelectorAll('.progress-segment'))
+					.map((segment) => segment.dataset.column || ''),
+				columns: Array.from(document.querySelectorAll('#units .unit-column'))
+					.map((column) => column.dataset.column || ''),
+				counts,
+			};
+		})()`)
+	}
+	check := func(label string, got progressState, breakdown string, segments []string, counts map[string]string) {
+		t.Helper()
+		wantAria := "Unit progress: " + breakdown
+		if got.Role != "img" || got.Aria != wantAria || got.Title != wantAria {
+			t.Errorf("%s progress bar = %+v, want role img aria/title %q", label, got, wantAria)
+		}
+		if got.Breakdown != breakdown || !got.Visible {
+			t.Errorf("%s progress breakdown = %q visible=%v, want %q", label, got.Breakdown, got.Visible, breakdown)
+		}
+		if !slices.Equal(got.Segments, segments) {
+			t.Errorf("%s progress segments = %v, want %v", label, got.Segments, segments)
+		}
+		for column, want := range counts {
+			if got.Counts[column] != want {
+				t.Errorf("%s units column %s count = %q, want %q", label, column, got.Counts[column], want)
+			}
+		}
+	}
+
+	renderValue(t, ctx, homepageUnitsData(
+		[]any{buildTask("Dispatched", "In progress", "Submitted", "Boarded", "Landed", "Mystery")},
+		nil,
+		nil,
+	), "example/app")
+	expandSection(t, ctx, "tasks")
+	first := read()
+	check("initial", first,
+		"1 Done, 1 Ready to land, 1 In review, 1 In progress, 1 Queued, 1 Other",
+		[]string{"queued", "in-progress", "in-review", "ready-to-land", "done", "other"},
+		map[string]string{
+			"queued": "1", "in-progress": "1", "in-review": "1",
+			"ready-to-land": "1", "done": "1", "other": "1",
+		})
+	if !slices.Equal(first.Columns, []string{"queued", "in-progress", "in-review", "ready-to-land", "done", "other"}) {
+		t.Errorf("initial units columns = %v", first.Columns)
+	}
+	if got := queryText(t, ctx, `#tasks details[data-key="task:example/app:9"] > summary .task-landed`); got != "1 / 6 landed" {
+		t.Errorf("initial task landed = %q, want 1 / 6 landed", got)
+	}
+
+	renderValue(t, ctx, homepageUnitsData(
+		[]any{buildTask("Completed", "In progress", "Submitted", "Boarded", "Landed", "Mystery")},
+		nil,
+		nil,
+	), "example/app")
+	second := read()
+	check("updated", second,
+		"2 Done, 1 Ready to land, 1 In review, 1 In progress, 1 Other",
+		[]string{"done", "in-progress", "in-review", "ready-to-land", "done", "other"},
+		map[string]string{
+			"queued": "0", "in-progress": "1", "in-review": "1",
+			"ready-to-land": "1", "done": "2", "other": "1",
+		})
+	if got := queryText(t, ctx, `#tasks details[data-key="task:example/app:9"] > summary .task-landed`); got != "1 / 6 landed" {
+		t.Errorf("updated task landed = %q, want 1 / 6 landed", got)
+	}
+}
+
 // TestHomepageUnitsActiveOrderingAndDoneOrdering checks display-order and id
 // tie-breaks for active columns and newest-ended/project/id ordering for Done.
 func TestHomepageUnitsActiveOrderingAndDoneOrdering(t *testing.T) {

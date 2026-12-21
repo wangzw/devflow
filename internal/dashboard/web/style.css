@@ -6,6 +6,7 @@
   --fg: #17202b;
   --muted: #5a6675;
   --border: #c8d1dc;
+  --control-border: #6b7480;
   --link: #1b5bb5;
   --focus: #1b5bb5;
   --warn-bg: #fff4d6;
@@ -18,9 +19,9 @@
   --column-queued: #5b6676;
   --column-in-progress: #2b5fd1;
   --column-in-review: #7a3fc4;
-  --column-ready: #0c7c86;
+  --column-ready: #0a6f78;
   --column-done: #1d7448;
-  --column-other: #8b93a1;
+  --column-other: #5f646d;
   --chart-text: #4a5563;
   --chart-line: #1b5bb5;
   --chart-axis: #5a6675;
@@ -40,6 +41,7 @@
     --fg: #e7eef7;
     --muted: #a7b4c4;
     --border: #364456;
+    --control-border: #8490a0;
     --link: #8bb8ff;
     --focus: #8bb8ff;
     --warn-bg: #352b12;
@@ -54,7 +56,7 @@
     --column-in-review: #c09bff;
     --column-ready: #5fd0da;
     --column-done: #62d09a;
-    --column-other: #6c7787;
+    --column-other: #a09f9a;
     --chart-text: #cbd5e3;
     --chart-line: #8bb8ff;
     --chart-axis: #9aa9bb;
@@ -137,7 +139,7 @@ main {
   clip: auto;
   clip-path: none;
   white-space: normal;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 0.35rem;
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -203,7 +205,7 @@ nav#projects a[aria-current="page"] {
 
 .refresh-controls button {
   padding: 0.25rem 0.55rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 0.3rem;
   background: var(--surface);
   color: var(--fg);
@@ -833,6 +835,15 @@ details.task-row[open] > summary::before {
   background: var(--column-other);
 }
 
+.progress-breakdown {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 500;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .status-pill {
   display: inline-block;
   border: 1px solid currentColor;
@@ -1129,7 +1140,7 @@ details.blocker-collapse .top-blockers-list {
   max-width: 100%;
   min-height: 44px;
   padding: 0.05rem 0.4rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 0.25rem;
   background: var(--bg);
   color: inherit;

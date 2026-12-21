@@ -1059,6 +1059,7 @@ function taskRow(task, nowParsed, selectedProject) {
   summary.append(makeElement("span", "owner multiline", `owner: ${fallbackText(task.owner, "Unspecified")}`));
   const allUnits = validItems(task.all_units);
   summary.append(progressBar(allUnits));
+  summary.append(progressBreakdown(allUnits));
   const landed = countText(task.landed_units);
   const total = countText(task.total_units);
   summary.append(makeElement("span", "task-landed", `${landed} / ${total} landed`));
@@ -1087,6 +1088,7 @@ function rootUnitsRow(units, nowParsed, selectedProject) {
   const summary = keyedSummaryNode(key);
   summary.append(makeElement("span", "title multiline", "Units without a task"));
   summary.append(progressBar(units));
+  summary.append(progressBreakdown(units));
   summary.append(makeElement("span", "task-landed", `${units.length} open`));
   appendBlockedCount(summary, units);
   details.append(summary);
@@ -1137,20 +1139,16 @@ function unitRow(unit, fallbackProject, nowParsed, contextProject, ownerKey) {
   return row;
 }
 
-function progressBar(units) {
-  const bar = makeElement("span", "progress-bar");
-  bar.setAttribute("role", "img");
+function progressModel(units) {
+  const segments = [];
   const tally = new Map();
   for (const unit of units) {
     const item = objectItem(unit.item);
     const status = textOf(item && item.status);
     const column = boardColumn(item && item.status);
-    const segment = makeElement("span", `progress-segment column-${column.key}`);
-    setData(segment, "column", column.key);
     const label = item ? textOf(item.issue) || issueLabel(item, "Unit") : "";
     const title = `${label === "" ? "Unit" : label} ${fallbackText(status, "Status unknown")}`.trim();
-    segment.setAttribute("title", title);
-    bar.append(segment);
+    segments.push({ column: column.key, title });
     tally.set(column.key, (tally.get(column.key) || 0) + 1);
   }
   const parts = [];
@@ -1160,10 +1158,31 @@ function progressBar(units) {
       parts.push(`${count} ${TASK_COLUMN_LABELS[key]}`);
     }
   }
-  const aria = parts.length > 0 ? `Unit progress: ${parts.join(", ")}` : "No units";
-  bar.setAttribute("aria-label", aria);
-  bar.setAttribute("title", aria);
+  const breakdown = parts.length > 0 ? parts.join(", ") : "No units";
+  return {
+    segments,
+    breakdown,
+    label: parts.length > 0 ? `Unit progress: ${breakdown}` : "No units",
+  };
+}
+
+function progressBar(units) {
+  const model = progressModel(units);
+  const bar = makeElement("span", "progress-bar");
+  bar.setAttribute("role", "img");
+  for (const segmentInfo of model.segments) {
+    const segment = makeElement("span", `progress-segment column-${segmentInfo.column}`);
+    setData(segment, "column", segmentInfo.column);
+    segment.setAttribute("title", segmentInfo.title);
+    bar.append(segment);
+  }
+  bar.setAttribute("aria-label", model.label);
+  bar.setAttribute("title", model.label);
   return bar;
+}
+
+function progressBreakdown(units) {
+  return makeElement("span", "progress-breakdown", progressModel(units).breakdown);
 }
 
 function issueLinkNode(project, item, fallbackKind, selectedProject, focusKey) {
@@ -3604,28 +3623,7 @@ function waitsSig(waitsValue, nowParsed, contextProject) {
 }
 
 function progressSignature(units) {
-  const segments = [];
-  const tally = new Map();
-  for (const unit of units) {
-    const item = objectItem(unit.item);
-    const status = textOf(item && item.status);
-    const column = boardColumn(item && item.status);
-    const label = item ? textOf(item.issue) || issueLabel(item, "Unit") : "";
-    const title = `${label === "" ? "Unit" : label} ${fallbackText(status, "Status unknown")}`.trim();
-    segments.push({ column: column.key, title });
-    tally.set(column.key, (tally.get(column.key) || 0) + 1);
-  }
-  const parts = [];
-  for (const key of TASK_COLUMN_KEYS) {
-    const count = tally.get(key) || 0;
-    if (count > 0) {
-      parts.push(`${count} ${TASK_COLUMN_LABELS[key]}`);
-    }
-  }
-  return {
-    segments,
-    label: parts.length > 0 ? `Unit progress: ${parts.join(", ")}` : "No units",
-  };
+  return progressModel(units);
 }
 
 function needsSignature(data, nowParsed, project) {

@@ -645,10 +645,181 @@ func TestHomepageTasksProgressSegmentsAndCounts(t *testing.T) {
 	if len(distinct) != 6 {
 		t.Errorf("progress segment colors are not distinct by column: %v", colors)
 	}
+	const wantBreakdown = "3 Done, 2 Ready to land, 1 In review, 2 In progress, 2 Queued, 1 Other"
+	const wantAria = "Unit progress: " + wantBreakdown
+	progress := evalValue[struct {
+		Role          string   `json:"role"`
+		Aria          string   `json:"aria"`
+		Title         string   `json:"title"`
+		Breakdown     string   `json:"breakdown"`
+		Visible       bool     `json:"visible"`
+		InSummary     bool     `json:"inSummary"`
+		AfterBar      bool     `json:"afterBar"`
+		SegmentTitles []string `json:"segmentTitles"`
+	}](t, ctx, fmt.Sprintf(`(() => {
+		const summary = document.querySelector(%s);
+		const bar = document.querySelector(%s);
+		const breakdown = document.querySelector(%s);
+		if (!summary || !bar || !breakdown) return {};
+		return {
+			role: bar.getAttribute("role") || "",
+			aria: bar.getAttribute("aria-label") || "",
+			title: bar.getAttribute("title") || "",
+			breakdown: breakdown.textContent || "",
+			visible: breakdown.getClientRects().length > 0,
+			inSummary: summary.contains(breakdown),
+			afterBar: Boolean(bar.compareDocumentPosition(breakdown) & Node.DOCUMENT_POSITION_FOLLOWING),
+			segmentTitles: Array.from(bar.querySelectorAll(".progress-segment"))
+				.map((segment) => segment.getAttribute("title") || ""),
+		};
+	})()`, jsLiteral(rowSel+" > summary"), jsLiteral(rowSel+" > summary .progress-bar"),
+		jsLiteral(rowSel+" > summary .progress-breakdown")))
+	if progress.Role != "img" || progress.Aria != wantAria || progress.Title != wantAria {
+		t.Errorf("progress bar role=%q aria=%q title=%q, want img and %q", progress.Role, progress.Aria, progress.Title, wantAria)
+	}
+	if progress.Breakdown != wantBreakdown || !progress.Visible || !progress.InSummary || !progress.AfterBar {
+		t.Errorf("progress breakdown = %+v, want visible %q next to progress bar in summary", progress, wantBreakdown)
+	}
+	if len(progress.SegmentTitles) != len(statuses) {
+		t.Errorf("progress segment titles = %d, want %d", len(progress.SegmentTitles), len(statuses))
+	}
+	for i, title := range progress.SegmentTitles {
+		if strings.TrimSpace(title) == "" {
+			t.Errorf("progress segment %d has empty title", i)
+		}
+	}
 
 	// Task-level open waits are rendered with the task and expandable body.
 	waits := queryText(t, ctx, rowSel+" .task-waits")
 	assertContains(t, waits, "Waiting for an answer from architect: Which deployment environment?, 20 minutes", "task waits")
+}
+
+// TestHomepageTasksProgressBreakdownUpdatesOnRefresh checks the visible
+// progress breakdown and aria-label follow unit status changes while the
+// original segments, tooltips and landed counts remain intact.
+func TestHomepageTasksProgressBreakdownUpdatesOnRefresh(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	task := func(units []any, total, landed int) map[string]any {
+		return map[string]any{
+			"project":      "example/app",
+			"item":         homepageNTItem(9, "task", "Progress task", "example/app#9", "In progress"),
+			"owner":        "architect",
+			"summary":      "",
+			"waits":        []any{},
+			"units":        units,
+			"total_units":  total,
+			"landed_units": landed,
+			"all_units":    units,
+		}
+	}
+	type progressState struct {
+		Role      string   `json:"role"`
+		Aria      string   `json:"aria"`
+		Title     string   `json:"title"`
+		Breakdown string   `json:"breakdown"`
+		Visible   bool     `json:"visible"`
+		Segments  []string `json:"segments"`
+		Titles    []string `json:"titles"`
+	}
+	read := func(rowSel string) progressState {
+		t.Helper()
+		return evalValue[progressState](t, ctx, fmt.Sprintf(`(() => {
+			const summary = document.querySelector(%s);
+			if (!summary) return {};
+			const bar = summary.querySelector(".progress-bar");
+			const breakdown = summary.querySelector(".progress-breakdown");
+			if (!bar || !breakdown) return {};
+			const segments = Array.from(bar.querySelectorAll(".progress-segment"));
+			return {
+				role: bar.getAttribute("role") || "",
+				aria: bar.getAttribute("aria-label") || "",
+				title: bar.getAttribute("title") || "",
+				breakdown: breakdown.textContent || "",
+				visible: breakdown.getClientRects().length > 0,
+				segments: segments.map((segment) => segment.dataset.column || ""),
+				titles: segments.map((segment) => segment.getAttribute("title") || ""),
+			};
+		})()`, jsLiteral(rowSel+" > summary")))
+	}
+	check := func(label string, got progressState, breakdown string, segments []string) {
+		t.Helper()
+		wantAria := "Unit progress: " + breakdown
+		if breakdown == "No units" {
+			wantAria = "No units"
+		}
+		if got.Role != "img" || got.Aria != wantAria || got.Title != wantAria {
+			t.Errorf("%s progress bar = %+v, want role img aria/title %q", label, got, wantAria)
+		}
+		if got.Breakdown != breakdown || !got.Visible {
+			t.Errorf("%s progress breakdown = %q visible=%v, want %q", label, got.Breakdown, got.Visible, breakdown)
+		}
+		if !slices.Equal(got.Segments, segments) {
+			t.Errorf("%s progress segments = %v, want %v", label, got.Segments, segments)
+		}
+		if len(got.Titles) != len(segments) {
+			t.Errorf("%s progress segment titles = %v, want %d titles", label, got.Titles, len(segments))
+		}
+		for i, title := range got.Titles {
+			if strings.TrimSpace(title) == "" {
+				t.Errorf("%s progress segment %d has empty title", label, i)
+			}
+		}
+	}
+
+	rowSel := `#tasks details[data-key="task:example/app:9"]`
+	rootSel := `#tasks details[data-key="units-without-task"]`
+	initialUnits := []any{
+		homepageNTUnit(1, "example/app", "Landed"),
+		homepageNTUnit(2, "example/app", "Dispatched"),
+	}
+	renderValue(t, ctx, homepageNTData(
+		nil,
+		[]any{task(initialUnits, 2, 1)},
+		[]any{homepageNTUnit(21, "example/app", "In progress")},
+		nil,
+	), "example/app")
+	expandSection(t, ctx, "tasks")
+	check("initial task", read(rowSel), "1 Done, 1 Queued", []string{"done", "queued"})
+	if got := queryText(t, ctx, rowSel+" > summary .task-landed"); got != "1 / 2 landed" {
+		t.Errorf("initial task landed = %q, want 1 / 2 landed", got)
+	}
+	check("initial root", read(rootSel), "1 In progress", []string{"in-progress"})
+	if got := queryText(t, ctx, rootSel+" > summary .task-landed"); got != "1 open" {
+		t.Errorf("initial root count = %q, want 1 open", got)
+	}
+
+	updatedUnits := []any{
+		homepageNTUnit(3, "example/app", "Boarded"),
+		homepageNTUnit(4, "example/app", "Submitted"),
+		homepageNTUnit(5, "example/app", "Mystery"),
+	}
+	renderValue(t, ctx, homepageNTData(
+		nil,
+		[]any{task(updatedUnits, 3, 0)},
+		[]any{homepageNTUnit(21, "example/app", "Landed")},
+		nil,
+	), "example/app")
+	check("updated task", read(rowSel), "1 Ready to land, 1 In review, 1 Other",
+		[]string{"ready-to-land", "in-review", "other"})
+	if got := queryText(t, ctx, rowSel+" > summary .task-landed"); got != "0 / 3 landed" {
+		t.Errorf("updated task landed = %q, want 0 / 3 landed", got)
+	}
+	check("updated root", read(rootSel), "1 Done", []string{"done"})
+
+	renderValue(t, ctx, homepageNTData(
+		nil,
+		[]any{task([]any{}, 0, 0)},
+		nil,
+		nil,
+	), "example/app")
+	check("empty task", read(rowSel), "No units", nil)
+	if got := queryText(t, ctx, rowSel+" > summary .task-landed"); got != "0 / 0 landed" {
+		t.Errorf("empty task landed = %q, want 0 / 0 landed", got)
+	}
+	if got := countNodes(t, ctx, rootSel); got != 0 {
+		t.Errorf("root row count without root units = %d, want 0", got)
+	}
 }
 
 // TestHomepageTasksProgressBarFitsManyUnits checks a task progress bar with
@@ -697,6 +868,8 @@ func TestHomepageTasksProgressBarFitsManyUnits(t *testing.T) {
 		BodyScrollWidth int                     `json:"bodyScrollWidth"`
 		InnerWidth      int                     `json:"innerWidth"`
 		Bar             progressRect            `json:"bar"`
+		Breakdown       progressRect            `json:"breakdown"`
+		BreakdownText   string                  `json:"breakdownText"`
 		Summary         progressRect            `json:"summary"`
 		Row             progressRect            `json:"row"`
 		Controls        map[string]progressRect `json:"controls"`
@@ -718,6 +891,7 @@ func TestHomepageTasksProgressBarFitsManyUnits(t *testing.T) {
 				const bar = document.querySelector(%s);
 				const summary = bar.closest("summary");
 				const row = bar.closest("details");
+				const breakdown = summary ? summary.querySelector(".progress-breakdown") : null;
 				const rect = (el) => {
 					const r = el.getBoundingClientRect();
 					return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width };
@@ -738,6 +912,8 @@ func TestHomepageTasksProgressBarFitsManyUnits(t *testing.T) {
 					bodyScrollWidth: document.body.scrollWidth,
 					innerWidth: window.innerWidth,
 					bar: rect(bar),
+					breakdown: rect(breakdown),
+					breakdownText: breakdown ? (breakdown.textContent || "") : "",
 					summary: rect(summary),
 					row: rect(row),
 					controls: controls,
@@ -762,6 +938,17 @@ func TestHomepageTasksProgressBarFitsManyUnits(t *testing.T) {
 			}
 			if !within(metrics.Bar, metrics.Row) {
 				t.Errorf("progress bar rect = %+v, not contained within row %+v", metrics.Bar, metrics.Row)
+			}
+			if got := metrics.BreakdownText; got != "6 Done, 6 Ready to land, 6 In review, 6 In progress, 12 Queued" {
+				t.Errorf("progress breakdown = %q", got)
+			}
+			if metrics.Breakdown.Width <= 0 || metrics.Breakdown.Left < -0.5 ||
+				metrics.Breakdown.Right > float64(metrics.InnerWidth)+0.5 {
+				t.Errorf("progress breakdown rect = %+v, want within viewport %d", metrics.Breakdown, metrics.InnerWidth)
+			}
+			if !within(metrics.Breakdown, metrics.Summary) || !within(metrics.Breakdown, metrics.Row) {
+				t.Errorf("progress breakdown rect = %+v, not contained within summary %+v / row %+v",
+					metrics.Breakdown, metrics.Summary, metrics.Row)
 			}
 			if len(metrics.Controls) == 0 {
 				t.Error("task summary has no adjacent controls to check")
@@ -928,6 +1115,26 @@ func TestHomepageTasksRootUnitsRow(t *testing.T) {
 	))
 	if !slices.Equal(rootSegments, []string{"in-progress"}) {
 		t.Errorf("root unit segment columns = %v, want [in-progress]", rootSegments)
+	}
+	if got := queryText(t, ctx, rootSel+" > summary .progress-breakdown"); got != "1 In progress" {
+		t.Errorf("root unit progress breakdown = %q, want 1 In progress", got)
+	}
+	rootBar := evalValue[struct {
+		Role  string `json:"role"`
+		Aria  string `json:"aria"`
+		Title string `json:"title"`
+	}](t, ctx, fmt.Sprintf(`(() => {
+		const bar = document.querySelector(%s);
+		if (!bar) return {};
+		return {
+			role: bar.getAttribute("role") || "",
+			aria: bar.getAttribute("aria-label") || "",
+			title: bar.getAttribute("title") || "",
+		};
+	})()`, jsLiteral(rootSel+" > summary .progress-bar")))
+	if rootBar.Role != "img" || rootBar.Aria != "Unit progress: 1 In progress" ||
+		rootBar.Title != "Unit progress: 1 In progress" {
+		t.Errorf("root unit progress bar = %+v", rootBar)
 	}
 	if got := attrValues(t, ctx, rootSel+" .task-units .task-unit", "id"); !slices.Equal(got, []string{"21"}) {
 		t.Errorf("root unit ids = %v, want [21]", got)
