@@ -45,6 +45,9 @@ type Server struct {
 	redirects map[string]int64
 	nextID    int64
 
+	routeMu        sync.RWMutex
+	routeCanonical map[string]string
+
 	stateMu         sync.Mutex
 	requests        []Request
 	requestsChanged chan struct{}
@@ -58,7 +61,8 @@ type Server struct {
 }
 
 // Request is one recorded HTTP request. Status is zero until the response is
-// written; Modelled is false for writes and unregistered reads.
+// written; Modelled is false for unregistered reads and for writes whose
+// project does not have writes enabled or whose route is not registered.
 type Request struct {
 	// Method is the HTTP method sent by the client, such as GET.
 	Method string
@@ -70,10 +74,17 @@ type Request struct {
 	Header http.Header
 	// Status is the response status code, or zero while the request waits.
 	Status int
-	// Modelled is false for write requests and reads without a registered route.
+	// Modelled is false for unmodelled writes and reads without a registered route.
 	Modelled bool
 	// At is the server time when the request arrived.
 	At time.Time
+	// Seq is the one-based arrival sequence number.
+	Seq int
+	// Body is a copy of the request body; nil when the request had no body.
+	Body []byte
+	// Route is the canonical route template for a modelled request and empty
+	// for an unmodelled request.
+	Route string
 }
 
 type faultState struct {
@@ -205,13 +216,14 @@ func (s *Server) Requests() []Request {
 	out := make([]Request, len(s.requests))
 	for i, req := range s.requests {
 		req.Header = cloneRequestHeaders(req.Header)
+		req.Body = append([]byte(nil), req.Body...)
 		out[i] = req
 	}
 	return out
 }
 
-// addRoutes registers a function that New runs once to add routes for reads.
-// It must only be called from init.
+// addRoutes registers a function that New runs once to add routes. It must
+// only be called from init.
 func addRoutes(register func(s *Server)) {
 	routeRegistrations = append(routeRegistrations, register)
 }
@@ -220,30 +232,22 @@ func addRoutes(register func(s *Server)) {
 // GET /repositories/{id}<path>. read is called while the server holds its data
 // lock and must not call Server setter methods, which would deadlock.
 func (s *Server) route(path string, read func(r *repository, req *http.Request) reply) {
-	s.mux.HandleFunc("GET /repos/{owner}/{repo}"+path, s.routeHandler(read, false))
-	s.mux.HandleFunc("GET /repositories/{id}"+path, s.routeHandler(read, true))
+	s.routeWithCanonical(http.MethodGet, path, path, read)
 }
 
 func (s *Server) serveHTTP(w http.ResponseWriter, req *http.Request) {
-	modelled := s.isModelled(req)
-	idx := s.recordRequest(req, modelled)
+	body := captureRequestBody(req)
+	modelled, route := s.matchRequest(req)
+	idx := s.recordRequest(req, body, modelled, route)
 	sw := &statusWriter{ResponseWriter: w, s: s, idx: idx}
-	if req.Method != http.MethodGet {
-		s.writeResponse(sw, errorResponse(http.StatusNotImplemented, "Not Implemented"))
+	if req.Method == http.MethodGet || modelled {
+		s.mux.ServeHTTP(sw, req)
 		return
 	}
-	s.mux.ServeHTTP(sw, req)
+	s.writeResponse(sw, errorResponse(http.StatusNotImplemented, "Not Implemented"))
 }
 
-func (s *Server) isModelled(req *http.Request) bool {
-	if req.Method != http.MethodGet {
-		return false
-	}
-	_, pattern := s.mux.Handler(req)
-	return strings.HasPrefix(pattern, "GET /repos/") || strings.HasPrefix(pattern, "GET /repositories/")
-}
-
-func (s *Server) routeHandler(read func(r *repository, req *http.Request) reply, byID bool) http.HandlerFunc {
+func (s *Server) routeHandler(handle func(r *repository, req *http.Request) reply, byID bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("User-Agent") == "" {
 			s.writeResponse(w, errorResponse(http.StatusForbidden, "Request forbidden by administrative rules. Please make sure your request has a User-Agent header."))
@@ -253,7 +257,7 @@ func (s *Server) routeHandler(read func(r *repository, req *http.Request) reply,
 		if answered {
 			return
 		}
-		s.writeResponse(w, s.buildRouteResponse(read, byID, req, watch))
+		s.writeResponse(w, s.buildRouteResponse(handle, byID, req, watch))
 	}
 }
 
@@ -261,7 +265,7 @@ func (s *Server) serveUnmodelled(w http.ResponseWriter, req *http.Request) {
 	s.writeResponse(w, errorResponse(http.StatusNotImplemented, "Not Implemented"))
 }
 
-func (s *Server) recordRequest(req *http.Request, modelled bool) int {
+func (s *Server) recordRequest(req *http.Request, body []byte, modelled bool, route string) int {
 	at := s.now()
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
@@ -273,6 +277,9 @@ func (s *Server) recordRequest(req *http.Request, modelled bool) int {
 		Header:   copyRequestHeaders(req.Header),
 		Modelled: modelled,
 		At:       at,
+		Seq:      idx + 1,
+		Body:     append([]byte(nil), body...),
+		Route:    route,
 	})
 	close(s.requestsChanged)
 	s.requestsChanged = make(chan struct{})
@@ -387,7 +394,7 @@ func (s *Server) buildRouteResponse(read func(r *repository, req *http.Request) 
 
 func (s *Server) lookupLocked(req *http.Request, byID bool) (repo, redirectTo *repository, rest string) {
 	if byID {
-		id, err := strconv.ParseInt(req.PathValue("id"), 10, 64)
+		id, err := strconv.ParseInt(req.PathValue("repo_id"), 10, 64)
 		if err != nil {
 			return nil, nil, ""
 		}

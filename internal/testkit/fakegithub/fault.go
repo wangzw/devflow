@@ -15,8 +15,9 @@ const (
 	faultPageFailure = "page-failure"
 )
 
-// Fault describes a failure Fail injects into matching modelled reads. A zero
-// Fault clears the current fault; Kind must otherwise be one of these:
+// Fault describes a failure Fail injects into matching modelled requests,
+// including enabled writes. A zero Fault clears the current fault; Kind must
+// otherwise be one of these:
 //
 //   - auth answers 401 with message "Bad credentials".
 //   - rate-limit answers 429 with retry-after when RetryAfter is positive, 403
@@ -40,15 +41,17 @@ type Fault struct {
 	RetryAfter time.Duration
 	// NoHint makes rate-limit omit retry-after and x-ratelimit-reset and ignore RetryAfter.
 	NoHint bool
-	// Path restricts the fault to reads whose canonical /repos/<owner>/<repo>...
+	// Path restricts the fault to requests whose canonical /repos/<owner>/<repo>...
 	// path starts with it by whole segments, case-insensitively; empty matches all.
 	Path string
 	// Times counts failed requests before the fault expires; zero lasts until cleared.
 	Times int
 }
 
-// Fail replaces the fault injected into matching modelled reads. A zero Fault
-// clears the current fault; an unknown Kind fails the test immediately.
+// Fail replaces the fault injected into matching modelled requests. A zero
+// Fault clears the current fault; an unknown Kind fails the test immediately.
+// Unmodelled requests, including writes to projects without writes enabled,
+// ignore the fault without consuming its Times.
 func (s *Server) Fail(f Fault) {
 	if f != (Fault{}) && !knownFaultKind(f.Kind) {
 		s.t.Fatalf("fakegithub: Fail: unknown fault kind %q", f.Kind)

@@ -20,6 +20,12 @@ type Repo struct {
 	// which would deadlock. It returns branch names mapped to head commits;
 	// nil or an empty map means the repository has no branches.
 	Heads func() map[string]string
+	// WriteEnabled allows non-GET requests for this project to match write
+	// routes; false keeps them unmodelled 501 responses.
+	WriteEnabled bool
+	// Remote backs ref endpoints; nil makes them report missing or
+	// unconfigured refs.
+	Remote RemoteBridge
 }
 
 // Issue describes an issue in a repository.
@@ -135,6 +141,8 @@ type repository struct {
 	defaultBranch string
 	private       bool
 	heads         func() map[string]string
+	writeEnabled  bool
+	remote        RemoteBridge
 
 	issues        map[int]Issue
 	closedEvents  map[int][]time.Time
@@ -172,8 +180,9 @@ func (s *Server) Rename(from, to string) {
 	}
 }
 
-// SetRepo creates or updates the repository named owner/repo. Calling it again
-// for the current name keeps stored issues, comments, pull requests and runs.
+// SetRepo creates or updates the repository named owner/repo, including its
+// write gate and remote bridge. Calling it again for the current name keeps
+// stored issues, comments, pull requests and runs.
 func (s *Server) SetRepo(project string, r Repo) {
 	s.repoMu.Lock()
 	defer s.repoMu.Unlock()
@@ -205,6 +214,8 @@ func (s *Server) SetRepo(project string, r Repo) {
 		repo.defaultBranch = defaultBranch
 		repo.private = r.Private
 		repo.heads = r.Heads
+		repo.writeEnabled = r.WriteEnabled
+		repo.remote = r.Remote
 		return
 	}
 
@@ -228,6 +239,8 @@ func (s *Server) SetRepo(project string, r Repo) {
 		defaultBranch: defaultBranch,
 		private:       r.Private,
 		heads:         r.Heads,
+		writeEnabled:  r.WriteEnabled,
+		remote:        r.Remote,
 		issues:        map[int]Issue{},
 		closedEvents:  map[int][]time.Time{},
 		comments:      map[int][]comment{},

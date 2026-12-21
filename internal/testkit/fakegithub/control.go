@@ -350,6 +350,8 @@ func (s *Server) RepoDetails(project string) (Repo, bool) {
 		ID:            repo.id,
 		DefaultBranch: repo.defaultBranch,
 		Private:       repo.private,
+		WriteEnabled:  repo.writeEnabled,
+		Remote:        repo.remote,
 	}, true
 }
 
