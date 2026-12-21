@@ -383,11 +383,14 @@ func (*pipelineTestBackground) WaitIdle(context.Context) error { return nil }
 type pipelineTestArbiter struct {
 	failureArbiterRuntime
 
-	mu         sync.Mutex
-	queued     int
-	expired    []segmentCandidate
-	updates    []capacitySnapshot
-	updateCall int
+	mu             sync.Mutex
+	queued         int
+	expired        []segmentCandidate
+	expireCalls    int
+	expireNow      time.Time
+	expireInterval time.Duration
+	updates        []capacitySnapshot
+	updateCall     int
 }
 
 func (a *pipelineTestArbiter) queuedCount() int {
@@ -402,10 +405,19 @@ func (a *pipelineTestArbiter) setQueued(n int) {
 	a.mu.Unlock()
 }
 
-func (a *pipelineTestArbiter) ExpirePending(time.Time, time.Duration) []segmentCandidate {
+func (a *pipelineTestArbiter) ExpirePending(now time.Time, interval time.Duration) []segmentCandidate {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.expireCalls++
+	a.expireNow = now
+	a.expireInterval = interval
 	return append([]segmentCandidate(nil), a.expired...)
+}
+
+func (a *pipelineTestArbiter) expireSnapshot() (int, time.Time, time.Duration) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.expireCalls, a.expireNow, a.expireInterval
 }
 
 func (a *pipelineTestArbiter) UpdateSnapshot(s capacitySnapshot) {
@@ -901,13 +913,17 @@ func TestTickExtensionRegistrationAndWiring(t *testing.T) {
 		}
 	})
 
-	t.Run("disabled configuration omits poller", func(t *testing.T) {
+	t.Run("default configuration includes poller without startup I/O", func(t *testing.T) {
 		env := newPipelineTestEnv(t, nil, nil)
-		if poller := pipelineTestFindPoller(env.svc); poller != nil {
-			t.Errorf("default config poller = %#v, want nil", poller)
+		poller := pipelineTestFindPoller(env.svc)
+		if poller == nil {
+			t.Fatal("default config poller = nil, want present")
 		}
-		if count := pipelineTestCountPollers(env.svc); count != 0 {
-			t.Errorf("default config poller count = %d, want 0", count)
+		if count := pipelineTestCountPollers(env.svc); count != 1 {
+			t.Errorf("default config poller count = %d, want 1", count)
+		}
+		if poller.interval != defaultPollInterval || poller.arb != env.svc.arb || poller.clk != env.svc.clock {
+			t.Errorf("default poller wiring = %+v, want default interval/arb/clock", poller)
 		}
 		if calls := env.gh.runnersCalls(); len(calls) != 0 {
 			t.Errorf("Runners calls during New = %v, want none", calls)
@@ -927,10 +943,10 @@ func TestCapacityPollerDisabledConfiguration(t *testing.T) {
 		max        *int
 		wantPoller bool
 	}{
-		{name: "default disabled", wantPoller: false},
-		{name: "labels enable", labels: []string{"linux"}, wantPoller: true},
-		{name: "max concurrent enables", max: &max, wantPoller: true},
-		{name: "both enable", labels: []string{"linux"}, max: &maxTwo, wantPoller: true},
+		{name: "default config", wantPoller: true},
+		{name: "labels config", labels: []string{"linux"}, wantPoller: true},
+		{name: "max concurrent config", max: &max, wantPoller: true},
+		{name: "both config", labels: []string{"linux"}, max: &maxTwo, wantPoller: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -975,6 +991,10 @@ func TestCapacityPollerDisabledConfiguration(t *testing.T) {
 		p := newCapacityPoller(&Service{cfg: Config{MaxConcurrentJobs: &max}}, arb)
 		if p == nil || p.interval != defaultPollInterval || p.clk == nil {
 			t.Errorf("manual poller = %+v, want default interval and real clock", p)
+		}
+		if defaultPoller := newCapacityPoller(&Service{}, arb); defaultPoller == nil ||
+			defaultPoller.interval != defaultPollInterval || defaultPoller.clk == nil {
+			t.Errorf("default-config poller = %+v, want present with default interval and real clock", defaultPoller)
 		}
 		var nilPoller *capacityPoller
 		if err := nilPoller.Start(context.Background()); err != nil {
@@ -1276,6 +1296,97 @@ func TestCapacityPollerWaitIdleAndHandBackExpired(t *testing.T) {
 		}
 		if err := poller.handBackExpired(context.Background(), nil); err != nil {
 			t.Errorf("empty expired = %v, want nil", err)
+		}
+	})
+}
+
+func TestCapacityPollerDefaultConfigHandsBackExpired(t *testing.T) {
+	t.Run("default config polls hosted jobs and hands back expired", func(t *testing.T) {
+		var mu sync.Mutex
+		var handed []string
+		arb := &pipelineTestArbiter{
+			expired: []segmentCandidate{{Target: "main", SegmentID: 9}},
+		}
+		env := newPipelineTestEnv(t, nil, func(seams *runtimeHooks) {
+			seams.newArbiter = func(*Service) failureArbiterRuntime { return arb }
+			seams.tryTick = func(a *targetActor, ctx context.Context) (bool, error) {
+				mu.Lock()
+				handed = append(handed, a.target)
+				mu.Unlock()
+				return true, nil
+			}
+		})
+		if len(env.svc.cfg.SelfHostedLabels) != 0 || env.svc.cfg.MaxConcurrentJobs != nil {
+			t.Fatalf("default config has labels=%v max=%v, want neither", env.svc.cfg.SelfHostedLabels, env.svc.cfg.MaxConcurrentJobs)
+		}
+		env.gh.setInProgress(3)
+		poller := pipelineTestFindPoller(env.svc)
+		if poller == nil {
+			t.Fatal("default config poller missing from extensions")
+		}
+		interval := poller.interval
+		if err := poller.Start(context.Background()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		env.clk.waitAfter(t, 1)
+		env.clk.Advance(interval)
+		pipelineTestWait(t, "hosted in-progress poll", func() bool {
+			return env.gh.snapshotInProgress() >= 1
+		})
+		pipelineTestWait(t, "expired handback tick", func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return len(handed) > 0
+		})
+		if err := poller.WaitIdle(context.Background()); err != nil {
+			t.Fatalf("WaitIdle: %v", err)
+		}
+		if calls := env.gh.snapshotInProgress(); calls != 1 {
+			t.Errorf("InProgressJobs calls = %d, want 1", calls)
+		}
+		if calls := env.gh.runnersCalls(); len(calls) != 0 {
+			t.Errorf("Runners calls = %v, want none", calls)
+		}
+		updates, snapshots := arb.updateSnapshot()
+		wantNow := pipelineTestBase.Add(interval)
+		if updates != 1 || len(snapshots) != 1 || snapshots[0].HostedInProgress != 3 ||
+			snapshots[0].MaxConcurrentJobs != nil || len(snapshots[0].SelfHosted) != 0 ||
+			!snapshots[0].ObservedAt.Equal(wantNow) {
+			t.Errorf("snapshot updates = %d/%+v, want one hosted in_progress=3 at %v", updates, snapshots, wantNow)
+		}
+		expireCalls, expireNow, expireInterval := arb.expireSnapshot()
+		if expireCalls != 1 || !expireNow.Equal(wantNow) || expireInterval != interval {
+			t.Errorf("ExpirePending calls = %d at %v interval %s, want 1 at %v interval %s",
+				expireCalls, expireNow, expireInterval, wantNow, interval)
+		}
+		mu.Lock()
+		gotHanded := append([]string(nil), handed...)
+		mu.Unlock()
+		if !reflect.DeepEqual(gotHanded, []string{"main"}) {
+			t.Errorf("handed targets = %v, want [main]", gotHanded)
+		}
+		stopCtx, cancel := context.WithTimeout(context.Background(), pipelineTestTimeout)
+		defer cancel()
+		if err := poller.Stop(stopCtx); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	})
+
+	t.Run("default config service still constructs poller", func(t *testing.T) {
+		max := 1
+		arb := newArbiter(nil, &max)
+		if newCapacityPoller(nil, arb) != nil {
+			t.Error("newCapacityPoller(nil service) = non-nil")
+		}
+		if newCapacityPoller(&Service{}, nil) != nil {
+			t.Error("newCapacityPoller(nil arbiter) = non-nil")
+		}
+		p := newCapacityPoller(&Service{}, arb)
+		if p == nil {
+			t.Fatal("newCapacityPoller(default config service) = nil, want present")
+		}
+		if p.svc == nil || p.arb != failureArbiterRuntime(arb) || p.interval != defaultPollInterval || p.clk == nil {
+			t.Errorf("default-config poller = %+v, want service/arbiter/default interval/real clock", p)
 		}
 	})
 }

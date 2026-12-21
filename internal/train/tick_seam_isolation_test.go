@@ -964,11 +964,15 @@ func TestTickHookRegistrationPreservesSiblingHooks(t *testing.T) {
 	if !ok || hooks.svc != svc || hooks.arb != failureArbiterRuntime(arb) || hooks.act != actionRuntime(act) {
 		t.Fatalf("post-commit hooks = %T, want service hook providers", svc.voidSegmentHook)
 	}
-	if len(svc.extensions) != 3 ||
+	if len(svc.extensions) != 4 ||
 		svc.extensions[0] != backgroundService(cleanup) ||
 		svc.extensions[1] != backgroundService(act) ||
-		svc.extensions[2] != backgroundService(follower) {
-		t.Fatalf("extensions = %#v, want cleanup, action, follower", svc.extensions)
+		svc.extensions[3] != backgroundService(follower) {
+		t.Fatalf("extensions = %#v, want cleanup, action, capacity, follower", svc.extensions)
+	}
+	poller, ok := svc.extensions[2].(*capacityPoller)
+	if !ok || poller == nil || poller.svc != svc || poller.arb != failureArbiterRuntime(arb) {
+		t.Fatalf("extensions[2] = %#v, want real capacityPoller wired to service and sibling arbiter", svc.extensions[2])
 	}
 	mu.Lock()
 	gotCalls := make(map[string]int, len(calls))

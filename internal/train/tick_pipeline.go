@@ -66,9 +66,6 @@ func newCapacityPoller(s *Service, arb failureArbiterRuntime) *capacityPoller {
 	if s == nil || arb == nil {
 		return nil
 	}
-	if len(s.cfg.SelfHostedLabels) == 0 && s.cfg.MaxConcurrentJobs == nil {
-		return nil
-	}
 	p := &capacityPoller{
 		svc:      s,
 		arb:      arb,
