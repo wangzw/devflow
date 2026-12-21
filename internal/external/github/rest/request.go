@@ -165,6 +165,7 @@ func (v *clientView) sendHTTP(ctx context.Context, client *http.Client, method, 
 		req.Header.Set("Content-Type", "application/json")
 	}
 	displayPath := redirectDisplayPath(requestURL)
+	var redirectHeader http.Header
 	result, redirectErr := followRedirects(reqCtx, client, redirectRequest{
 		method: method,
 		url:    requestURL,
@@ -176,11 +177,15 @@ func (v *clientView) sendHTTP(ctx context.Context, client *http.Client, method, 
 		maxRedirects: MaxRedirects,
 		maxBodyBytes: v.factory.maxResponseBodyBytes,
 		token:        token,
+		onRedirect: func(_ int, header http.Header) error {
+			redirectHeader = header.Clone()
+			return nil
+		},
 	})
 	if redirectErr != nil {
 		var apiErr *Error
 		if errors.As(redirectErr, &apiErr) {
-			return httpResponse{Status: apiErr.Status, token: token}, apiErr, false
+			return httpResponse{Status: apiErr.Status, Header: redirectHeader, token: token}, apiErr, false
 		}
 		mapped, retryable := v.mapTransportError(ctx, reqCtx, redirectErr, token, 0)
 		return httpResponse{}, mapped, retryable

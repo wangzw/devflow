@@ -80,7 +80,7 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 			}
 			if isRedirectResponseStatus(resp.Status) {
 				v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
-				return sendErr
+				return mayHaveSucceeded(sendErr, anyUnknown)
 			}
 			if resp.Status == 0 && !retryable && (ctx == nil || ctx.Err() == nil) {
 				v.factory.admission.recordTransportError()

@@ -242,6 +242,41 @@ func TestUpdateRefUnknownOutcome(t *testing.T) {
 		}
 	})
 
+	t.Run("first 502 then redirect reports unknown", func(t *testing.T) {
+		var rec refsTestRecorder
+		var patches atomic.Int32
+		h := newRefsTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			seen := rec.capture(r)
+			if seen.method == http.MethodPatch && seen.path == refPath {
+				if patches.Add(1) == 1 {
+					refsTestWriteJSON(w, http.StatusBadGateway, `{"message":"Server Error"}`)
+					return
+				}
+				w.Header().Set("Location", "/next")
+				refsTestWriteJSON(w, http.StatusFound, `{"message":"redirect not followed"}`)
+				return
+			}
+			t.Errorf("unexpected request %s %s", seen.method, seen.path)
+			refsTestWriteJSON(w, http.StatusNotFound, `{"message":"Not Found"}`)
+		}, func(cfg *Config) {
+			cfg.HTTPClient = &http.Client{}
+		})
+		err := h.view.UpdateRef(context.Background(), branch, targetSHA)
+		ghErr := refsTestError(t, err)
+		if ghErr.Kind != GitHub || ghErr.Status != http.StatusFound {
+			t.Errorf("error = %+v, want github-error with 302", ghErr)
+		}
+		if !ghErr.MayHaveSucceeded {
+			t.Error("MayHaveSucceeded = false, want true")
+		}
+		if got := patches.Load(); got != 2 {
+			t.Errorf("PATCH attempts = %d, want 2", got)
+		}
+		if got := len(rec.matching(http.MethodGet, headPath)); got != 0 {
+			t.Errorf("head GET requests = %d, want 0", got)
+		}
+	})
+
 	t.Run("complete responses below 500 are not unknown", func(t *testing.T) {
 		cases := []struct {
 			name       string

@@ -440,6 +440,42 @@ func TestRedirectLocationErrorsInLoop(t *testing.T) {
 		})
 	}
 
+	t.Run("malformed Location still observes headers", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", "://bad")
+			w.Header().Set("X-RateLimit-Limit", "5000")
+			w.Header().Set("X-RateLimit-Remaining", "4321")
+			w.WriteHeader(http.StatusFound)
+		}))
+		t.Cleanup(srv.Close)
+
+		var observedStatus int
+		var observedHeader http.Header
+		_, err := followRedirects(context.Background(), &http.Client{}, redirectRequest{
+			method: http.MethodGet,
+			url:    redirectTestURL(t, srv.URL+"/start"),
+		}, RedirectSameOrigin, redirectOptions{
+			onRedirect: func(status int, header http.Header) error {
+				observedStatus = status
+				observedHeader = header.Clone()
+				return nil
+			},
+		})
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Kind != GitHub || apiErr.Status != http.StatusFound {
+			t.Fatalf("error = %v, want GitHub *Error with status 302", err)
+		}
+		if !strings.Contains(apiErr.Message, "redirect URL is invalid") {
+			t.Errorf("message = %q, want redirect URL is invalid", apiErr.Message)
+		}
+		if observedStatus != http.StatusFound {
+			t.Fatalf("observed status = %d, want 302", observedStatus)
+		}
+		if got := observedHeader.Get("X-RateLimit-Remaining"); got != "4321" {
+			t.Fatalf("observed X-RateLimit-Remaining = %q, want 4321", got)
+		}
+	})
+
 	t.Run("fragment is not sent", func(t *testing.T) {
 		var mu sync.Mutex
 		var requestURI string
@@ -1085,6 +1121,9 @@ func TestRedirectContextAndObservation(t *testing.T) {
 
 	t.Run("deadline applies across redirects", func(t *testing.T) {
 		var startHits, slowHits atomic.Int32
+		slowEntered := make(chan struct{})
+		var slowOnce sync.Once
+		release := make(chan struct{})
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/start" {
 				startHits.Add(1)
@@ -1093,18 +1132,37 @@ func TestRedirectContextAndObservation(t *testing.T) {
 				return
 			}
 			slowHits.Add(1)
-			<-r.Context().Done()
+			slowOnce.Do(func() { close(slowEntered) })
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
 		}))
 		t.Cleanup(srv.Close)
+		t.Cleanup(func() { close(release) })
 
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		defer cancel()
-		_, err := followRedirects(ctx, &http.Client{}, redirectRequest{
-			method: http.MethodGet,
-			url:    redirectTestURL(t, srv.URL+"/start"),
-		}, RedirectSameOrigin, redirectOptions{})
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("error = %v, want context.DeadlineExceeded", err)
+		ctx := newRedirectDeadlineContext()
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := followRedirects(ctx, &http.Client{}, redirectRequest{
+				method: http.MethodGet,
+				url:    redirectTestURL(t, srv.URL+"/start"),
+			}, RedirectSameOrigin, redirectOptions{})
+			errCh <- err
+		}()
+		select {
+		case <-slowEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("redirect target was not reached")
+		}
+		ctx.expire()
+		select {
+		case err := <-errCh:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("error = %v, want context.DeadlineExceeded", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("followRedirects did not return after deadline")
 		}
 		if startHits.Load() != 1 {
 			t.Fatalf("start hits = %d, want 1", startHits.Load())
@@ -1315,6 +1373,39 @@ func (b *redirectTestBody) Read(p []byte) (int, error) {
 func (b *redirectTestBody) Close() error {
 	b.closed = true
 	return nil
+}
+
+// redirectDeadlineContext is a context whose deadline is triggered explicitly,
+// keeping redirect deadline tests independent of wall-clock scheduling.
+type redirectDeadlineContext struct {
+	mu   sync.Mutex
+	done chan struct{}
+	err  error
+}
+
+func newRedirectDeadlineContext() *redirectDeadlineContext {
+	return &redirectDeadlineContext{done: make(chan struct{})}
+}
+
+func (c *redirectDeadlineContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+func (c *redirectDeadlineContext) Done() <-chan struct{} { return c.done }
+
+func (c *redirectDeadlineContext) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func (c *redirectDeadlineContext) Value(any) any { return nil }
+
+func (c *redirectDeadlineContext) expire() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err == nil {
+		c.err = context.DeadlineExceeded
+		close(c.done)
+	}
 }
 
 func redirectTestURL(t *testing.T, raw string) *url.URL {

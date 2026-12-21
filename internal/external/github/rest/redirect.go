@@ -68,22 +68,25 @@ type redirectStatusTransport struct {
 
 	mu     sync.Mutex
 	status int
+	header http.Header
 }
 
 func (t *redirectStatusTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.base.RoundTrip(req)
 	if resp != nil {
+		header := resp.Header.Clone()
 		t.mu.Lock()
 		t.status = resp.StatusCode
+		t.header = header
 		t.mu.Unlock()
 	}
 	return resp, err
 }
 
-func (t *redirectStatusTransport) lastStatus() int {
+func (t *redirectStatusTransport) lastResponse() (int, http.Header) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.status
+	return t.status, t.header.Clone()
 }
 
 func isLocationParseFailure(err error) bool {
@@ -147,7 +150,12 @@ func followRedirects(ctx context.Context, client *http.Client, req redirectReque
 			if resp != nil && resp.Body != nil {
 				_ = resp.Body.Close()
 			}
-			if status := statusTransport.lastStatus(); status != 0 && isLocationParseFailure(err) {
+			if status, header := statusTransport.lastResponse(); status != 0 && isLocationParseFailure(err) {
+				if opts.onRedirect != nil {
+					if observeErr := opts.onRedirect(status, header); observeErr != nil {
+						return nil, observeErr
+					}
+				}
 				return nil, scrubError(&Error{
 					Kind:    GitHub,
 					Status:  status,

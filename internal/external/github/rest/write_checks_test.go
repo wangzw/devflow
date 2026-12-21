@@ -1466,6 +1466,46 @@ func TestRedirectWriteChecks(t *testing.T) {
 		}
 	})
 
+	t.Run("EnsureCheckRequest unknown then redirect reports unknown", func(t *testing.T) {
+		rec := &writeChecksTestRecorder{}
+		var posts atomic.Int32
+		h := newWriteChecksTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			rec.capture(r)
+			if r.Method == http.MethodGet {
+				writeChecksTestJSON(w, http.StatusOK, `[]`)
+				return
+			}
+			if posts.Add(1) == 1 {
+				writeChecksTestJSON(w, http.StatusInternalServerError, `{"message":"internal error"}`)
+				return
+			}
+			w.Header().Set("Location", "/next")
+			writeChecksTestJSON(w, http.StatusFound, `{"message":"redirect not followed"}`)
+		}, func(cfg *Config) {
+			cfg.HTTPClient = &http.Client{}
+		})
+		_, err := h.client.EnsureCheckRequest(context.Background(), CheckRequest{
+			HeadBranch: "train/main/seg-1",
+			BaseBranch: "main",
+			Title:      "check",
+			Body:       "body",
+			HeadSHA:    "head-sha-1",
+		})
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Kind != GitHub || apiErr.Status != http.StatusFound {
+			t.Fatalf("EnsureCheckRequest() error = %v, want github-error status 302", err)
+		}
+		if !apiErr.MayHaveSucceeded {
+			t.Error("MayHaveSucceeded = false, want true")
+		}
+		if got := rec.countMethod(http.MethodGet); got != 2 {
+			t.Errorf("GET requests = %d, want 2", got)
+		}
+		if got := rec.countMethod(http.MethodPost); got != 2 {
+			t.Errorf("POST requests = %d, want 2", got)
+		}
+	})
+
 	t.Run("CloseCheckRequest", func(t *testing.T) {
 		for _, status := range statuses {
 			t.Run(http.StatusText(status), func(t *testing.T) {

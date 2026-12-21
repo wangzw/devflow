@@ -2115,6 +2115,8 @@ func TestRedirectWriteDoWrite(t *testing.T) {
 				var hits atomic.Int32
 				h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
 					hits.Add(1)
+					w.Header().Set("X-RateLimit-Limit", "5000")
+					w.Header().Set("X-RateLimit-Remaining", "4321")
 					if tc.set {
 						w.Header().Set("Location", tc.location)
 					}
@@ -2143,6 +2145,12 @@ func TestRedirectWriteDoWrite(t *testing.T) {
 				}
 				if hits.Load() != 1 {
 					t.Fatalf("origin hits = %d, want 1", hits.Load())
+				}
+				h.factory.admission.mu.Lock()
+				remaining := h.factory.admission.remaining
+				h.factory.admission.mu.Unlock()
+				if remaining != 4321 {
+					t.Fatalf("gate remaining = %d, want 4321 from invalid Location hop", remaining)
 				}
 			})
 		}

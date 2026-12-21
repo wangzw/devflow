@@ -52,7 +52,7 @@ func (v *clientView) EnsureCheckRequest(ctx context.Context, req CheckRequest) (
 			var apiErr *Error
 			if errors.As(err, &apiErr) {
 				if apiErr.Kind == Auth || apiErr.Kind == RateLimited || isRedirectResponseStatus(apiErr.Status) {
-					return CheckRequestRef{}, err
+					return CheckRequestRef{}, mayHaveSucceeded(err, lastUnknown != nil)
 				}
 				lastUnknown = apiErr
 				if ctxErr := ctx.Err(); ctxErr != nil {

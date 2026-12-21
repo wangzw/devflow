@@ -438,6 +438,33 @@ func TestReadRedirectObservationAndLimit(t *testing.T) {
 		}
 	})
 
+	t.Run("malformed Location hop observes quota headers", func(t *testing.T) {
+		resetAt := time.Unix(1700003600, 0)
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-RateLimit-Limit", "5000")
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+			w.Header().Set("Location", "://bad")
+			w.WriteHeader(http.StatusFound)
+			_, _ = io.WriteString(w, "moved")
+		}, nil)
+		var out map[string]any
+		err := h.view.getJSON(context.Background(), "BranchHead", "/start", nil, false, &out)
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Kind != RateLimited || apiErr.Status != http.StatusFound {
+			t.Fatalf("getJSON() error = %v, want rate-limited *Error with status 302", err)
+		}
+		if !apiErr.ResetAt.Equal(resetAt) || apiErr.RetryAfter != time.Hour {
+			t.Fatalf("RetryAfter/ResetAt = %v/%v, want 1h/%v", apiErr.RetryAfter, apiErr.ResetAt, resetAt)
+		}
+		h.factory.admission.mu.Lock()
+		remaining := h.factory.admission.remaining
+		h.factory.admission.mu.Unlock()
+		if remaining != 0 {
+			t.Fatalf("gate remaining = %d, want 0 from malformed Location hop", remaining)
+		}
+	})
+
 	t.Run("quota exhausted on redirect hop stops chain", func(t *testing.T) {
 		var originHits, targetHits atomic.Int32
 		resetAt := time.Unix(1700003600, 0)
