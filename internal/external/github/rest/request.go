@@ -189,9 +189,15 @@ func (v *clientView) sendHTTP(ctx context.Context, client *http.Client, method, 
 		mapped, retryable := v.mapTransportError(ctx, reqCtx, err, token, 0)
 		return httpResponse{}, mapped, retryable
 	}
-	bodyBytes, readErr := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
+	bodyBytes, readErr := readBoundedResponseBody(resp, v.factory.maxResponseBodyBytes, requestURL.Path)
 	if readErr != nil {
+		if responseBodyTooLarge(readErr) != nil {
+			return httpResponse{
+				Status: resp.StatusCode,
+				Header: resp.Header.Clone(),
+				token:  token,
+			}, readErr, false
+		}
 		mapped, retryable := v.mapTransportError(ctx, reqCtx, readErr, token, resp.StatusCode)
 		return httpResponse{
 			Status: resp.StatusCode,
@@ -316,8 +322,23 @@ func (v *clientView) attemptTail(ctx context.Context, initialURL *url.URL, token
 		}
 		if resp.StatusCode == http.StatusFound {
 			location := headerValue(resp.Header, "Location")
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
+			readErr := drainBoundedResponseBody(resp, v.factory.maxResponseBodyBytes, current.Path)
+			if readErr != nil {
+				if tooLarge := responseBodyTooLarge(readErr); tooLarge != nil {
+					cancel()
+					now := v.factory.now()
+					v.factory.gate.observeResponse(resp.StatusCode, resp.Header, nil, now)
+					return tailResult{status: resp.StatusCode, outcomeOK: false, err: scrubError(tooLarge, token)}
+				}
+				mapped, retryable := v.mapTransportError(ctx, reqCtx, readErr, token, resp.StatusCode)
+				cancel()
+				if errors.Is(mapped, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+					v.factory.gate.recordAborted(probe)
+				} else {
+					v.factory.gate.observeResponse(resp.StatusCode, resp.Header, nil, v.factory.now())
+				}
+				return tailResult{status: resp.StatusCode, outcomeOK: false, err: mapped, retryable: retryable}
+			}
 			cancel()
 			now := v.factory.now()
 			v.factory.gate.observeResponse(resp.StatusCode, resp.Header, nil, now)
@@ -349,11 +370,11 @@ func (v *clientView) attemptTail(ctx context.Context, initialURL *url.URL, token
 			current = next
 			continue
 		}
-		return v.finishTailResponse(ctx, reqCtx, cancel, resp, token, maxBytes, probe)
+		return v.finishTailResponse(ctx, reqCtx, cancel, resp, current.Path, token, maxBytes, probe)
 	}
 }
 
-func (v *clientView) finishTailResponse(ctx, reqCtx context.Context, cancel context.CancelFunc, resp *http.Response, token string, maxBytes int64, probe *waiter) tailResult {
+func (v *clientView) finishTailResponse(ctx, reqCtx context.Context, cancel context.CancelFunc, resp *http.Response, requestPath, token string, maxBytes int64, probe *waiter) tailResult {
 	status := resp.StatusCode
 	var (
 		text           string
@@ -362,11 +383,21 @@ func (v *clientView) finishTailResponse(ctx, reqCtx context.Context, cancel cont
 	)
 	if status >= 200 && status < 300 {
 		text, readErr = readTail(resp.Body, maxBytes)
+		_ = resp.Body.Close()
 	} else {
-		bodyForObserve, readErr = io.ReadAll(resp.Body)
+		bodyForObserve, readErr = readBoundedResponseBody(resp, v.factory.maxResponseBodyBytes, requestPath)
 	}
-	_ = resp.Body.Close()
 	if readErr != nil {
+		if tooLarge := responseBodyTooLarge(readErr); tooLarge != nil {
+			cancel()
+			now := v.factory.now()
+			v.factory.gate.observeResponse(status, resp.Header, nil, now)
+			return tailResult{
+				status:    status,
+				outcomeOK: false,
+				err:       scrubError(tooLarge, token),
+			}
+		}
 		mapped, transportRetryable := v.mapTransportError(ctx, reqCtx, readErr, token, status)
 		cancel()
 		if errors.Is(mapped, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {

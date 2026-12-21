@@ -61,6 +61,21 @@ func (v *clientView) getPage(ctx context.Context, method string, pageURL *url.UR
 				v.factory.gate.recordAborted(probe)
 				return pageResponse{}, sendErr
 			}
+			if tooLarge := responseBodyTooLarge(sendErr); tooLarge != nil {
+				classified := scrubError(tooLarge, token)
+				if resp.Status >= 200 && resp.Status < 300 {
+					timer.finish(false, end)
+					v.factory.gate.recordTransportError()
+					return pageResponse{}, classified
+				}
+				timer.finishOutcome(errorOutcome(classified, options), end)
+				if resp.Status != 0 {
+					v.factory.gate.observeResponse(resp.Status, resp.Header, nil, end)
+				} else {
+					v.factory.gate.recordTransportError()
+				}
+				return pageResponse{}, classified
+			}
 			if resp.Status >= 200 && resp.Status < 300 {
 				timer.finish(false, end)
 				v.factory.gate.recordTransportError()
@@ -208,6 +223,16 @@ func (v *clientView) doWrite(ctx context.Context, method, httpMethod, path strin
 			if errors.Is(sendErr, context.Canceled) {
 				v.factory.gate.recordAborted(probe)
 				return httpResponse{}, sendErr
+			}
+			if tooLarge := responseBodyTooLarge(sendErr); tooLarge != nil {
+				if resp.Status >= 200 && resp.Status < 300 {
+					v.factory.gate.recordTransportError()
+				} else if resp.Status != 0 {
+					v.factory.gate.observeResponse(resp.Status, resp.Header, nil, end)
+				} else {
+					v.factory.gate.recordTransportError()
+				}
+				return httpResponse{}, scrubError(tooLarge, token)
 			}
 			if resp.Status >= 200 && resp.Status < 300 {
 				v.factory.gate.recordTransportError()
