@@ -1,5 +1,8 @@
 // Package evals runs devflow-workflow scenarios and judges whether sessions
-// follow the skill.
+// follow the skill. Scenarios run against the real devflow service and its
+// built-in train module through the single devflow MCP server, with the fake
+// GitHub server and sandbox repositories; golden records hold normalized
+// observations of the end state.
 package evals
 
 import (

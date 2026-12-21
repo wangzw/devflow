@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wangzw/devflow/internal/apperr"
 )
 
 var testBaseTime = time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
@@ -594,7 +596,7 @@ func TestTranscriptTrainToolActions(t *testing.T) {
 // its error document as a JSON result and reports OK false.
 func TestTranscriptTrainErrorAction(t *testing.T) {
 	tr := NewTranscript()
-	problem := `{"type":"urn:devflow:train-segment-not-found","title":"segment not found","status":404}`
+	problem := `{"type":"` + apperr.ProblemType(apperr.NotFound) + `","title":"segment not found","status":404}`
 	tr.Feed([]byte(`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_cancel","role":"assistant","content":[{"type":"tool_use","id":"toolu_cancel","name":"mcp__devflow__train_cancel","input":{"id":9,"requested_by":"engineer-1","reason":"failed checks"}}]}}`), testBaseTime)
 	encoded, _ := json.Marshal(problem)
 	tr.Feed([]byte(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_cancel","content":`+string(encoded)+`,"is_error":true}]}}`), testBaseTime.Add(time.Second))

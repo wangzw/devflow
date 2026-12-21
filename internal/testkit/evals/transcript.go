@@ -948,7 +948,7 @@ func parseContent(raw json.RawMessage) (*string, []contentBlock, error) {
 }
 
 // mapTool translates a Claude Code tool call into an action kind and name.
-// Train tools are served by the devflow MCP server as mcp__devflow__train_*;
+// The train tools are served by the devflow MCP server as mcp__devflow__train_*;
 // their calls are marked KindTrain with the dotted train tool name.
 func mapTool(tool string, input json.RawMessage) (Kind, string, bool) {
 	switch {
