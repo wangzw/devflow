@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"path"
 	"slices"
@@ -76,6 +77,7 @@ type metricsService struct {
 	train          trainReader
 	projects       projectLister
 	reader         metrics.Reader
+	counters       *observeCounters
 	logger         *slog.Logger
 	now            func() time.Time
 	timeoutContext timeoutContextFunc
@@ -83,6 +85,7 @@ type metricsService struct {
 
 func newMetricsService(cfg config, train trainReader, projects projectLister,
 	reader metrics.Reader, logger *slog.Logger, now func() time.Time,
+	counters *observeCounters,
 ) *metricsService {
 	if cfg.MetricsTimeout <= 0 {
 		cfg.MetricsTimeout = defaultMetricsTimeout
@@ -95,6 +98,7 @@ func newMetricsService(cfg config, train trainReader, projects projectLister,
 		train:          train,
 		projects:       projects,
 		reader:         reader,
+		counters:       counters,
 		logger:         logger,
 		now:            now,
 		timeoutContext: realTimeoutContext,
@@ -222,6 +226,16 @@ func (s *metricsService) collect(ctx context.Context, projectFilter, targetFilte
 	}
 	if result.targetCount == 0 {
 		return result
+	}
+	if s.counters != nil && s.cfg.Enabled && s.cfg.Metrics {
+		for _, sample := range s.counters.samples() {
+			result.samples = append(result.samples, MetricSample{
+				Name:   sample.Name,
+				Type:   sample.Type,
+				Labels: maps.Clone(sample.Labels),
+				Value:  sample.Value,
+			})
+		}
 	}
 	result.samples = append(result.samples, s.processHistogramSamples(ctx, projectFilter, targetFilter)...)
 
@@ -772,9 +786,11 @@ func metricsFilterSamplesByTarget(samples []MetricSample, target string) []Metri
 	}
 	filtered := make([]MetricSample, 0, len(samples))
 	for _, sample := range samples {
-		if sample.Labels["target"] == target {
-			filtered = append(filtered, sample)
+		sampleTarget, hasTarget := sample.Labels["target"]
+		if hasTarget && sampleTarget != target {
+			continue
 		}
+		filtered = append(filtered, sample)
 	}
 	return filtered
 }

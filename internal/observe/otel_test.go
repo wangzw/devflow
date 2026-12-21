@@ -801,3 +801,100 @@ func TestObserveOTelReportGaugesProjectAndTarget(t *testing.T) {
 		}
 	})
 }
+
+// TestObserveOTelObserveCountersProjectAttributes checks counter samples are
+// observed as Int64 observable counters with sorted project-labeled attributes
+// under the devflow scope, with disabled and missing-provider paths unchanged.
+func TestObserveOTelObserveCountersProjectAttributes(t *testing.T) {
+	const (
+		project = "acme/app"
+		target  = "main"
+	)
+	observedAt := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)
+	trainReader := &collectTestTrainReader{
+		configFn: func(context.Context, string) (train.ConfigResponse, error) {
+			return train.ConfigResponse{
+				AllowedTargets: []string{"*"},
+				Targets:        []train.TargetConfig{{Name: target, Source: "configured"}},
+			}, nil
+		},
+		statusFn: func(_ context.Context, _, gotTarget string) (train.StatusResponse, error) {
+			return train.StatusResponse{Target: gotTarget, ObservedAt: observedAt}, nil
+		},
+		reportFn: func(_ context.Context, _ string, in train.ReportRequest) (train.ReportResponse, error) {
+			return train.ReportResponse{Target: in.Target}, nil
+		},
+	}
+	projects := &collectTestProjectLister{projects: []external.Project{{ID: 1, Name: project}}}
+	counters := newObserveCounters()
+	counters.addRequest(project, "observe.changes", 200)
+	counters.addDelivered(project, "run_started")
+	counters.addIncompatible(project, target, "segment_landed")
+	svc := collectTestNewService(collectTestDefaultConfig(), trainReader, projects, nil, nil, observedAt, counters)
+
+	provider := &observeOTelTestProvider{}
+	otel := newOTelMetrics(svc, provider)
+	if err := otel.registerOTel(); err != nil {
+		t.Fatalf("registerOTel() = %v", err)
+	}
+	provider.mu.Lock()
+	meterNames := slices.Clone(provider.meterNames)
+	provider.mu.Unlock()
+	if !slices.Equal(meterNames, []string{metrics.MeterScopeName}) {
+		t.Errorf("meter names = %v, want [%s]", meterNames, metrics.MeterScopeName)
+	}
+	observer := &observeOTelTestObserver{}
+	if err := observeOTelTestCallback(t, provider)(context.Background(), observer); err != nil {
+		t.Fatalf("callback() = %v", err)
+	}
+	counterNames := map[string]int64{
+		metricsNameObserveRequestsTotal:           1,
+		metricsNameObserveEventsDeliveredTotal:    1,
+		metricsNameObserveSchemaIncompatibleTotal: 1,
+	}
+	for _, observation := range observeOTelTestObservations(t, observer) {
+		want, ok := counterNames[observation.name]
+		if !ok {
+			continue
+		}
+		if observation.kind != metrics.MetricTypeCounter {
+			t.Errorf("%s kind = %q, want counter", observation.name, observation.kind)
+		}
+		if observation.intValue != want {
+			t.Errorf("%s value = %d, want %d", observation.name, observation.intValue, want)
+		}
+		if observation.labels["project"] != project {
+			t.Errorf("%s labels = %v, want project %s", observation.name, observation.labels, project)
+		}
+		if !slices.IsSorted(observation.labelKeys) {
+			t.Errorf("%s label keys = %v, want sorted", observation.name, observation.labelKeys)
+		}
+		delete(counterNames, observation.name)
+	}
+	if len(counterNames) != 0 {
+		t.Errorf("missing counter observations: %v", counterNames)
+	}
+
+	disabledCfg := collectTestDefaultConfig()
+	disabledCfg.Metrics = false
+	disabledSvc := collectTestNewService(disabledCfg, trainReader, projects, nil, nil, observedAt, counters)
+	disabledProvider := &observeOTelTestProvider{}
+	disabledOtel := newOTelMetrics(disabledSvc, disabledProvider)
+	if err := disabledOtel.registerOTel(); err != nil {
+		t.Fatalf("disabled registerOTel() = %v", err)
+	}
+	disabledProvider.mu.Lock()
+	disabledMeters := len(disabledProvider.meterNames)
+	disabledRegisters := disabledProvider.registerCalls
+	disabledProvider.mu.Unlock()
+	if disabledMeters != 0 || disabledRegisters != 0 {
+		t.Errorf("disabled metrics registered OTel: meters=%d register=%d", disabledMeters, disabledRegisters)
+	}
+	noProvider := newOTelMetrics(svc, nil)
+	if err := noProvider.registerOTel(); err != nil {
+		t.Fatalf("no-provider registerOTel() = %v", err)
+	}
+	if err := noProvider.unregisterOTel(); err != nil {
+		t.Fatalf("no-provider unregisterOTel() = %v", err)
+	}
+}

@@ -32,6 +32,7 @@ type module struct {
 	views         *viewsService
 	changes       *changesService
 	metrics       *metricsService
+	counters      *observeCounters
 	otel          *otelMetrics
 	recorder      metrics.Recorder
 	reader        metrics.Reader
@@ -41,39 +42,6 @@ type module struct {
 
 	mu          sync.Mutex
 	initialized bool
-}
-
-type moduleCounters struct {
-	mu           sync.Mutex
-	delivered    map[string]int
-	incompatible map[string]int
-}
-
-func newModuleCounters() *moduleCounters {
-	return &moduleCounters{
-		delivered:    make(map[string]int),
-		incompatible: make(map[string]int),
-	}
-}
-
-func (c *moduleCounters) addRequest(string, string, int) {}
-
-func (c *moduleCounters) addDelivered(project, eventType string) {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	c.delivered[project+"\x00"+eventType]++
-	c.mu.Unlock()
-}
-
-func (c *moduleCounters) addIncompatible(project, target, eventType string) {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	c.incompatible[project+"\x00"+target+"\x00"+eventType]++
-	c.mu.Unlock()
 }
 
 // Module returns the observe module descriptor. It requires the HTTP router,
@@ -150,14 +118,16 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 
 	trainReader := newManagerTrainReader(manager)
 	projects := newProjectLister(ext, database)
-	metricsSvc := newMetricsService(cfg, trainReader, projects, reader, logger, clk.Now)
+	var counters *observeCounters
+	var counterRec counterRecorder
+	if cfg.Enabled && cfg.Metrics {
+		counters = newObserveCounters()
+		counterRec = counters
+	}
+	metricsSvc := newMetricsService(cfg, trainReader, projects, reader, logger, clk.Now, counters)
 	views := newViewsService(trainReader, logger, clk.Now)
 	reports := newReportService(trainReader, logger, clk.Now, cfg.ReportWindow)
-	var counters counterRecorder
-	if cfg.Enabled && cfg.Metrics {
-		counters = newModuleCounters()
-	}
-	changes := newChangesService(trainReader, logger, counters, cfg.PageSize, clk.Now)
+	changes := newChangesService(trainReader, logger, counterRec, cfg.PageSize, clk.Now)
 	handlers := &observeHandlers{
 		cfg:     cfg,
 		train:   trainReader,
@@ -174,6 +144,7 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 		views:         views,
 		changes:       changes,
 		metrics:       metricsSvc,
+		counters:      counters,
 		otel:          newOTelMetrics(metricsSvc, meterProvider),
 		recorder:      recorder,
 		reader:        reader,
@@ -262,7 +233,7 @@ func initModule(reg *core.Registry, instance any) error {
 		endpoint.Route(http.MethodGet, observeMetricsPath, metricsOperation.Handle(m.metrics.handleMetrics))
 	}
 	if m.otel != nil {
-		if m.cfg.Metrics && m.meterProvider != nil {
+		if m.cfg.Enabled && m.cfg.Metrics && m.meterProvider != nil {
 			if err := m.otel.registerOTel(); err != nil {
 				return err
 			}

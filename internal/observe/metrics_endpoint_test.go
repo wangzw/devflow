@@ -118,10 +118,10 @@ func metricsEndpointTestAssertSuccessHeaders(t *testing.T, recorder *httptest.Re
 }
 
 func metricsEndpointTestNewService(t *testing.T, projects projectLister, trainReader trainReader,
-	metricsReader metrics.Reader, now time.Time,
+	metricsReader metrics.Reader, now time.Time, counters ...*observeCounters,
 ) *metricsService {
 	t.Helper()
-	return collectTestNewService(collectTestDefaultConfig(), trainReader, projects, metricsReader, nil, now)
+	return collectTestNewService(collectTestDefaultConfig(), trainReader, projects, metricsReader, nil, now, counters...)
 }
 
 // TestObserveMetricsEndpointPrometheusContentTypeAndEmpty checks Prometheus
@@ -897,6 +897,111 @@ func TestObserveMetricsReportSamplesPrometheusAndFilters(t *testing.T) {
 		calls := trainReader.reportSnapshot()[before:]
 		if len(calls) != 1 || calls[0].project != projectA || calls[0].request.Target != targetSide {
 			t.Errorf("Report calls = %+v, want one for %s/%s", calls, projectA, targetSide)
+		}
+	})
+}
+
+// TestObserveMetricsEndpointObserveCounters checks the metrics endpoint renders
+// the three observe counter families with project labels and applies project
+// and target filters, retaining untargeted request/delivery counters.
+func TestObserveMetricsEndpointObserveCounters(t *testing.T) {
+	const (
+		projectA   = "acme/app"
+		projectB   = "beta/repo"
+		targetMain = "main"
+		targetSide = "side"
+	)
+	observedAt := time.Date(2026, 12, 21, 13, 0, 0, 0, time.UTC)
+	trainReader := &collectTestTrainReader{
+		configFn: func(_ context.Context, project string) (train.ConfigResponse, error) {
+			if project != projectA && project != projectB {
+				return train.ConfigResponse{}, apperr.New(apperr.UnknownProject, "project %s not registered", project)
+			}
+			return train.ConfigResponse{
+				AllowedTargets: []string{"*"},
+				Targets: []train.TargetConfig{
+					{Name: targetMain, Source: "configured"},
+					{Name: targetSide, Source: "configured"},
+				},
+			}, nil
+		},
+		statusFn: func(_ context.Context, _, gotTarget string) (train.StatusResponse, error) {
+			return train.StatusResponse{Target: gotTarget, ObservedAt: observedAt}, nil
+		},
+		reportFn: func(_ context.Context, _ string, in train.ReportRequest) (train.ReportResponse, error) {
+			return train.ReportResponse{Target: in.Target}, nil
+		},
+	}
+	projects := &collectTestProjectLister{projects: []external.Project{
+		{ID: 2, Name: projectB},
+		{ID: 1, Name: projectA},
+	}}
+	counters := newObserveCounters()
+	for _, project := range []string{projectA, projectB} {
+		counters.addRequest(project, "observe.trains", 200)
+		counters.addDelivered(project, "run_started")
+		counters.addIncompatible(project, targetMain, "segment_landed")
+		counters.addIncompatible(project, targetSide, "target_paused")
+	}
+	svc := metricsEndpointTestNewService(t, projects, trainReader, nil, observedAt, counters)
+
+	t.Run("all_projects", func(t *testing.T) {
+		recorder := metricsEndpointTestRequest(t, svc, nil, "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		metricsEndpointTestAssertSuccessHeaders(t, recorder)
+		body := recorder.Body.String()
+		for _, want := range []string{
+			"# HELP devflow_observe_events_delivered_total Total number of events delivered in change pages by this process.",
+			"# TYPE devflow_observe_events_delivered_total counter",
+			`devflow_observe_events_delivered_total{project="acme/app",type="run_started"} 1`,
+			"# HELP devflow_observe_requests_total Total number of observe requests handled by this process.",
+			"# TYPE devflow_observe_requests_total counter",
+			`devflow_observe_requests_total{operation="observe.trains",project="acme/app",status="200"} 1`,
+			`devflow_observe_requests_total{operation="observe.trains",project="beta/repo",status="200"} 1`,
+			"# HELP devflow_observe_schema_incompatible_total Total number of events with an unsupported schema major version encountered by this process.",
+			"# TYPE devflow_observe_schema_incompatible_total counter",
+			`devflow_observe_schema_incompatible_total{event_type="segment_landed",project="acme/app",target="main"} 1`,
+			`devflow_observe_schema_incompatible_total{event_type="target_paused",project="beta/repo",target="side"} 1`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("body missing %q\n%s", want, body)
+			}
+		}
+	})
+
+	t.Run("project_filter", func(t *testing.T) {
+		recorder := metricsEndpointTestRequest(t, svc, url.Values{"project": {projectA}}, "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		if !strings.Contains(body, `devflow_observe_requests_total{operation="observe.trains",project="acme/app",status="200"} 1`) {
+			t.Errorf("body missing acme/app counter:\n%s", body)
+		}
+		if strings.Contains(body, projectB) {
+			t.Errorf("body leaked beta/repo counters:\n%s", body)
+		}
+	})
+
+	t.Run("target_filter", func(t *testing.T) {
+		recorder := metricsEndpointTestRequest(t, svc, url.Values{"target": {targetMain}}, "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		for _, want := range []string{
+			`devflow_observe_requests_total{operation="observe.trains",project="acme/app",status="200"} 1`,
+			`devflow_observe_events_delivered_total{project="acme/app",type="run_started"} 1`,
+			`devflow_observe_schema_incompatible_total{event_type="segment_landed",project="acme/app",target="main"} 1`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("body missing %q\n%s", want, body)
+			}
+		}
+		if strings.Contains(body, `target="side"`) {
+			t.Errorf("body leaked side target counter:\n%s", body)
 		}
 	})
 }
