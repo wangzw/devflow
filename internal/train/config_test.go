@@ -674,3 +674,218 @@ func TestConfigDurationErrorValues(t *testing.T) {
 		})
 	}
 }
+
+// TestL0TargetPatternMatching locks the missing path.Match boundary cases for
+// target globs: empty segments, literal suffixes, escapes, classes and
+// malformed patterns that do not stop later patterns from matching.
+func TestL0TargetPatternMatching(t *testing.T) {
+	cases := []struct {
+		name     string
+		patterns []string
+		target   string
+		want     bool
+	}{
+		{name: "bare star dotted", patterns: []string{"*"}, target: "release.v1", want: true},
+		{name: "exact prefix only", patterns: []string{"main"}, target: "main2", want: false},
+		{name: "exact with suffix path", patterns: []string{"main"}, target: "main/x", want: false},
+		{name: "path star empty segment boundary", patterns: []string{"integ/*"}, target: "integ/", want: true},
+		{name: "path star requires slash", patterns: []string{"integ/*"}, target: "integ", want: false},
+		{name: "path star prefix boundary", patterns: []string{"integ/*"}, target: "integration/x", want: false},
+		{name: "suffix star empty boundary", patterns: []string{"integ*"}, target: "integ", want: true},
+		{name: "question mark one char", patterns: []string{"release-?"}, target: "release-1", want: true},
+		{name: "question mark rejects two chars", patterns: []string{"release-?"}, target: "release-12", want: false},
+		{name: "question mark rejects empty", patterns: []string{"release-?"}, target: "release-", want: false},
+		{name: "question mark rejects slash", patterns: []string{"release-?"}, target: "release-/", want: false},
+		{name: "character class hit one", patterns: []string{"v[12]"}, target: "v1", want: true},
+		{name: "character class hit two", patterns: []string{"v[12]"}, target: "v2", want: true},
+		{name: "character class miss", patterns: []string{"v[12]"}, target: "v3", want: false},
+		{name: "star with literal suffix", patterns: []string{"*.md"}, target: "a.md", want: true},
+		{name: "star with suffix no slash", patterns: []string{"*.md"}, target: "docs/a.md", want: false},
+		{name: "escaped star literal", patterns: []string{`a\*b`}, target: "a*b", want: true},
+		{name: "escaped star rejects other", patterns: []string{`a\*b`}, target: "aXb", want: false},
+		{name: "invalid pattern target itself", patterns: []string{"["}, target: "[", want: false},
+		{name: "invalid pattern does not block later star", patterns: []string{"[", "*"}, target: "any/x", want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := targetAllowed(tc.patterns, tc.target); got != tc.want {
+				t.Fatalf("targetAllowed(%v, %q) = %v, want %v", tc.patterns, tc.target, got, tc.want)
+			}
+			cfg := Config{AllowedTargets: tc.patterns}
+			if got := cfg.AllowsTarget(tc.target); got != tc.want {
+				t.Fatalf("AllowsTarget(%q) with patterns %v = %v, want %v", tc.target, tc.patterns, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestL0RetentionParsingBoundaries checks retention boundaries under Go
+// duration syntax: exact minimum, one second and one nanosecond below, and the
+// largest day count representable without overflow.
+func TestL0RetentionParsingBoundaries(t *testing.T) {
+	cases := []struct {
+		name       string
+		mutate     func(*Config)
+		wantValue  string
+		wantDetail string
+	}{
+		{name: "exact minimum days", mutate: func(c *Config) { c.HistoryRetention = 30 * 24 * time.Hour }},
+		{name: "large days boundary", mutate: func(c *Config) { c.HistoryRetention = 106751 * 24 * time.Hour }},
+		{name: "event exact minimum days", mutate: func(c *Config) { c.EventRetention = 30 * 24 * time.Hour }},
+		{name: "event large days boundary", mutate: func(c *Config) { c.EventRetention = 106751 * 24 * time.Hour }},
+		{
+			name:       "below minimum compound",
+			mutate:     func(c *Config) { c.HistoryRetention = 30*24*time.Hour - time.Second },
+			wantValue:  "719h59m59s",
+			wantDetail: "must be at least 720h",
+		},
+		{
+			name:       "one nanosecond below minimum",
+			mutate:     func(c *Config) { c.HistoryRetention = 30*24*time.Hour - time.Nanosecond },
+			wantValue:  "719h59m59.999999999s",
+			wantDetail: "must be at least 720h",
+		},
+		{
+			name:       "event one nanosecond below minimum",
+			mutate:     func(c *Config) { c.EventRetention = 30*24*time.Hour - time.Nanosecond },
+			wantValue:  "719h59m59.999999999s",
+			wantDetail: "must be at least 720h",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validConfigForTest()
+			tc.mutate(&cfg)
+			err := cfg.ValidateValues()
+			if tc.wantDetail == "" {
+				if err != nil {
+					t.Fatalf("ValidateValues() error = %v, want nil", err)
+				}
+				return
+			}
+			var configErr *problem.ConfigError
+			if !errors.As(err, &configErr) || configErr == nil {
+				t.Fatalf("ValidateValues() error = %T %v, want *problem.ConfigError", err, err)
+			}
+			if configErr.Key != "train.history-retention" && configErr.Key != "train.event-retention" {
+				t.Errorf("ConfigError.Key = %q, want retention key", configErr.Key)
+			}
+			if configErr.Value != tc.wantValue {
+				t.Errorf("ConfigError.Value = %q, want %q", configErr.Value, tc.wantValue)
+			}
+			if configErr.Detail != tc.wantDetail {
+				t.Errorf("ConfigError.Detail = %q, want %q", configErr.Detail, tc.wantDetail)
+			}
+		})
+	}
+}
+
+// TestL0DurationParsingBoundaries checks one-nanosecond positive durations and
+// the cleanup interval boundary one nanosecond below one minute.
+func TestL0DurationParsingBoundaries(t *testing.T) {
+	acceptCases := []struct {
+		name   string
+		mutate func(*Config)
+	}{
+		{name: "poll interval one nanosecond", mutate: func(c *Config) { c.PollInterval = time.Nanosecond }},
+		{name: "failure timeout one nanosecond", mutate: func(c *Config) { c.FailureTimeout = time.Nanosecond }},
+		{name: "cleanup exact minimum", mutate: func(c *Config) { c.CleanupInterval = time.Minute }},
+	}
+	for _, tc := range acceptCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validConfigForTest()
+			tc.mutate(&cfg)
+			if err := cfg.ValidateValues(); err != nil {
+				t.Fatalf("ValidateValues() error = %v, want nil", err)
+			}
+		})
+	}
+
+	rejectCases := []struct {
+		name       string
+		mutate     func(*Config)
+		wantKey    string
+		wantValue  string
+		wantDetail string
+	}{
+		{
+			name:       "cleanup one nanosecond below minimum",
+			mutate:     func(c *Config) { c.CleanupInterval = time.Minute - time.Nanosecond },
+			wantKey:    "train.cleanup-interval",
+			wantValue:  "59.999999999s",
+			wantDetail: "must be at least 1m",
+		},
+	}
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validConfigForTest()
+			tc.mutate(&cfg)
+			err := cfg.ValidateValues()
+			var configErr *problem.ConfigError
+			if !errors.As(err, &configErr) || configErr == nil {
+				t.Fatalf("ValidateValues() error = %v, want *problem.ConfigError", err)
+			}
+			if configErr.Key != tc.wantKey || configErr.Value != tc.wantValue || configErr.Detail != tc.wantDetail {
+				t.Fatalf("ConfigError = {Key:%q Value:%q Detail:%q}, want {%q %q %q}",
+					configErr.Key, configErr.Value, configErr.Detail, tc.wantKey, tc.wantValue, tc.wantDetail)
+			}
+		})
+	}
+}
+
+// TestL0ResourceConfigValidation checks the remaining resource boundary cases
+// not covered by the existing config validation tables.
+func TestL0ResourceConfigValidation(t *testing.T) {
+	cases := []struct {
+		name       string
+		mutate     func(*Config)
+		wantKey    string
+		wantValue  string
+		wantDetail string
+	}{
+		{name: "poll interval minimum positive", mutate: func(c *Config) { c.PollInterval = time.Nanosecond }},
+		{name: "failure timeout minimum positive", mutate: func(c *Config) { c.FailureTimeout = time.Nanosecond }},
+		{
+			name:       "history retention just below minimum",
+			mutate:     func(c *Config) { c.HistoryRetention = 30*24*time.Hour - time.Nanosecond },
+			wantKey:    "train.history-retention",
+			wantValue:  "719h59m59.999999999s",
+			wantDetail: "must be at least 720h",
+		},
+		{
+			name:       "event retention just below minimum",
+			mutate:     func(c *Config) { c.EventRetention = 30*24*time.Hour - time.Nanosecond },
+			wantKey:    "train.event-retention",
+			wantValue:  "719h59m59.999999999s",
+			wantDetail: "must be at least 720h",
+		},
+		{
+			name:       "cleanup interval just below minimum",
+			mutate:     func(c *Config) { c.CleanupInterval = time.Minute - time.Nanosecond },
+			wantKey:    "train.cleanup-interval",
+			wantValue:  "59.999999999s",
+			wantDetail: "must be at least 1m",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validConfigForTest()
+			tc.mutate(&cfg)
+			err := cfg.ValidateValues()
+			if tc.wantKey == "" {
+				if err != nil {
+					t.Fatalf("ValidateValues() error = %v, want nil", err)
+				}
+				return
+			}
+			var configErr *problem.ConfigError
+			if !errors.As(err, &configErr) || configErr == nil {
+				t.Fatalf("ValidateValues() error = %T %v, want *problem.ConfigError", err, err)
+			}
+			if configErr.Key != tc.wantKey || configErr.Value != tc.wantValue || configErr.Detail != tc.wantDetail {
+				t.Fatalf("ConfigError = {Key:%q Value:%q Detail:%q}, want {%q %q %q}",
+					configErr.Key, configErr.Value, configErr.Detail, tc.wantKey, tc.wantValue, tc.wantDetail)
+			}
+		})
+	}
+}

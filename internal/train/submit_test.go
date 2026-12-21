@@ -3041,3 +3041,352 @@ func TestSubmitValidateSegmentLinearNoGitOrToken(t *testing.T) {
 		t.Error("expected BranchHead calls during submit validation")
 	}
 }
+
+// TestL0SubmitSHAValidation checks commit SHA shape validation for length, case, and hex alphabet.
+func TestL0SubmitSHAValidation(t *testing.T) {
+	base := "0123456789abcdef0123456789abcdef01234567"
+	cases := []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{name: "lowercase hex", value: base, want: true},
+		{name: "all zero boundary", value: "0000000000000000000000000000000000000000", want: true},
+		{name: "all f boundary", value: "ffffffffffffffffffffffffffffffffffffffff", want: true},
+		{name: "uppercase within forty chars", value: "0123456789abcdef0123456789abcdeF01234567", want: false},
+		{name: "all letters lowercase", value: "abcdefabcdefabcdefabcdefabcdefabcdefabcd", want: true},
+		{name: "short by one", value: "0123456789abcdef0123456789abcdef0123456", want: false},
+		{name: "long by one", value: "0123456789abcdef0123456789abcdef012345678", want: false},
+		{name: "uppercase letter", value: "0123456789ABCDEF0123456789abcdef01234567", want: false},
+		{name: "non hex letter", value: "g123456789abcdef0123456789abcdef01234567", want: false},
+		{name: "space inside", value: "0123456789abcdef 123456789abcdef01234567", want: false},
+		{name: "empty", value: "", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := submitIsSHA(tc.value); got != tc.want {
+				t.Fatalf("submitIsSHA(%q) = %v, want %v", tc.value, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestL0SubmitRequestNormalization checks submit field validation, mode defaulting, and mode parsing.
+func TestL0SubmitRequestNormalization(t *testing.T) {
+	base := "0123456789abcdef0123456789abcdef01234567"
+	head := "fedcba9876543210fedcba9876543210fedcba98"
+	valid := func() SubmitRequest {
+		return SubmitRequest{Target: "main", Branch: "train/main/seg", Base: base, Head: head, RequestedBy: "dev"}
+	}
+	cases := []struct {
+		name       string
+		mutate     func(*SubmitRequest)
+		wantMode   string
+		wantDetail string
+	}{
+		{name: "explicit normal", mutate: func(r *SubmitRequest) { r.Mode = "normal" }, wantMode: submitModeNormal},
+		{name: "empty mode defaults normal", mutate: func(r *SubmitRequest) {}, wantMode: submitModeNormal},
+		{name: "urgent", mutate: func(r *SubmitRequest) { r.Mode = "urgent" }, wantMode: submitModeUrgent},
+		{name: "boundary zero base", mutate: func(r *SubmitRequest) {
+			r.Base = "0000000000000000000000000000000000000000"
+			r.Mode = "urgent"
+		}, wantMode: submitModeUrgent},
+		{name: "padded requested by", mutate: func(r *SubmitRequest) { r.RequestedBy = " dev " }, wantMode: submitModeNormal},
+		{name: "missing target", mutate: func(r *SubmitRequest) { r.Target = "" }, wantDetail: "target is required"},
+		{name: "missing target precedes branch", mutate: func(r *SubmitRequest) { r.Target = ""; r.Branch = "" }, wantDetail: "target is required"},
+		{name: "missing branch", mutate: func(r *SubmitRequest) { r.Branch = "" }, wantDetail: "branch is required"},
+		{name: "missing head", mutate: func(r *SubmitRequest) { r.Head = "" }, wantDetail: "head is required"},
+		{name: "invalid head case", mutate: func(r *SubmitRequest) {
+			r.Head = "FEDCBA9876543210fedcba9876543210fedcba98"
+		}, wantDetail: "head must be a 40-character lowercase hex commit SHA"},
+		{name: "missing base", mutate: func(r *SubmitRequest) { r.Base = "" }, wantDetail: "base is required"},
+		{name: "short base", mutate: func(r *SubmitRequest) { r.Base = "abc" }, wantDetail: "base must be a 40-character lowercase hex commit SHA"},
+		{name: "whitespace requested by", mutate: func(r *SubmitRequest) { r.RequestedBy = " \t\n" }, wantDetail: "requested_by is required"},
+		{name: "unknown mode", mutate: func(r *SubmitRequest) { r.Mode = "fast" }, wantDetail: "mode must be normal or urgent"},
+		{name: "uppercase mode", mutate: func(r *SubmitRequest) { r.Mode = "URGENT" }, wantDetail: "mode must be normal or urgent"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := valid()
+			tc.mutate(&req)
+			mode, err := submitNormalizeRequest(&req)
+			if tc.wantDetail != "" {
+				perr := submitCheckProblem(t, err, http.StatusBadRequest, errorCodeInvalidRequest)
+				if perr.Title != "invalid request" || perr.Detail != tc.wantDetail {
+					t.Fatalf("problem = {title:%q detail:%q}, want {title:%q detail:%q}", perr.Title, perr.Detail, "invalid request", tc.wantDetail)
+				}
+				if mode != "" {
+					t.Fatalf("submitNormalizeRequest() mode = %q on error, want empty", mode)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("submitNormalizeRequest() error = %v, want nil", err)
+			}
+			if mode != tc.wantMode || req.Mode != tc.wantMode {
+				t.Fatalf("submitNormalizeRequest() mode = %q req.Mode = %q, want %q", mode, req.Mode, tc.wantMode)
+			}
+		})
+	}
+}
+
+// TestL0NextBaseAndInsertPoints checks the missing next-base and urgent insert-point boundaries.
+func TestL0NextBaseAndInsertPoints(t *testing.T) {
+	target := targetRow{TargetHead: "T0", LastLandedHead: "T-1"}
+	if got := nextBaseFor(targetRow{}, nil); got != "" {
+		t.Fatalf("nextBaseFor(empty target, nil) = %q, want empty", got)
+	}
+
+	openOutOfOrder := []segmentRow{{ID: 3, Head: "H3"}, {ID: 1, Head: "H1"}}
+	insertCases := []struct {
+		name   string
+		target targetRow
+		open   []segmentRow
+		want   []string
+	}{
+		{name: "empty queue only target head", target: target, open: nil, want: []string{"T0"}},
+		{name: "queue preserves slice order", target: target, open: openOutOfOrder, want: []string{"T0", "H3", "H1"}},
+		{name: "empty target head boundary", target: targetRow{}, open: []segmentRow{{ID: 1, Head: "H1"}}, want: []string{"", "H1"}},
+	}
+	for _, tc := range insertCases {
+		t.Run("insert points "+tc.name, func(t *testing.T) {
+			got := submitInsertPoints(tc.target, tc.open)
+			if !submitStringsEqual(got, tc.want) {
+				t.Fatalf("submitInsertPoints() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestL0QueuePositionAndKind checks missing queue position boundaries, kind mapping, and broken-target detection.
+func TestL0QueuePositionAndKind(t *testing.T) {
+	positionCases := []struct {
+		name string
+		open []segmentRow
+		id   int64
+		want int
+	}{
+		{name: "first by id in unsorted queue", open: []segmentRow{{ID: 3}, {ID: 1}}, id: 1, want: 1},
+		{name: "second by id in unsorted queue", open: []segmentRow{{ID: 3}, {ID: 1}}, id: 3, want: 2},
+		{name: "missing lower id", open: []segmentRow{{ID: 5}, {ID: 7}}, id: 6, want: 0},
+	}
+	for _, tc := range positionCases {
+		t.Run("position "+tc.name, func(t *testing.T) {
+			if got := openPosition(tc.open, tc.id); got != tc.want {
+				t.Fatalf("openPosition() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+
+	kindCases := []struct {
+		mode string
+		want string
+	}{
+		{mode: submitModeNormal, want: "segment"},
+		{mode: submitModeUrgent, want: "urgent"},
+		{mode: "", want: "segment"},
+		{mode: "URGENT", want: "segment"},
+		{mode: "other", want: "segment"},
+	}
+	for _, tc := range kindCases {
+		if got := submitKindForMode(tc.mode); got != tc.want {
+			t.Errorf("submitKindForMode(%q) = %q, want %q", tc.mode, got, tc.want)
+		}
+	}
+
+	brokenAt := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	brokenCases := []struct {
+		name   string
+		target targetRow
+		want   bool
+	}{
+		{name: "healthy", target: targetRow{}, want: false},
+		{name: "timestamp set", target: targetRow{BrokenAt: &brokenAt}, want: true},
+		{name: "head set", target: targetRow{BrokenHead: "abc123"}, want: true},
+		{name: "both set", target: targetRow{BrokenAt: &brokenAt, BrokenHead: "abc123"}, want: true},
+		{name: "whitespace head still broken", target: targetRow{BrokenHead: " "}, want: true},
+	}
+	for _, tc := range brokenCases {
+		t.Run("broken "+tc.name, func(t *testing.T) {
+			if got := submitTargetBroken(tc.target); got != tc.want {
+				t.Fatalf("submitTargetBroken() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestL0SubmitConflictFields checks normal and urgent conflict extension construction without input mutation.
+func TestL0SubmitConflictFields(t *testing.T) {
+	target := targetRow{TargetHead: "T0"}
+	open := []segmentRow{{ID: 1, Head: "H1"}, {ID: 2, Head: "H2"}}
+	cases := []struct {
+		name   string
+		mode   string
+		target targetRow
+		open   []segmentRow
+		fields problem.Extensions
+		want   problem.Extensions
+	}{
+		{name: "normal no fields", mode: submitModeNormal, target: target, open: open, fields: nil, want: nil},
+		{name: "normal keeps only supplied fields", mode: submitModeNormal, target: target, open: open, fields: problem.Extensions{"actual_head": "H9"}, want: problem.Extensions{"actual_head": "H9"}},
+		{name: "urgent adds next base and insert points", mode: submitModeUrgent, target: target, open: open, fields: nil, want: problem.Extensions{"next_base": "H2", "insert_points": []string{"T0", "H1", "H2"}}},
+		{name: "urgent merges supplied fields", mode: submitModeUrgent, target: target, open: open, fields: problem.Extensions{"actual_head": "H9"}, want: problem.Extensions{"next_base": "H2", "insert_points": []string{"T0", "H1", "H2"}, "actual_head": "H9"}},
+		{name: "urgent empty queue", mode: submitModeUrgent, target: target, open: nil, fields: problem.Extensions{"branch_in_flight": 4}, want: problem.Extensions{"next_base": "T0", "insert_points": []string{"T0"}, "branch_in_flight": 4}},
+	}
+	clone := func(in problem.Extensions) problem.Extensions {
+		if in == nil {
+			return nil
+		}
+		out := make(problem.Extensions, len(in))
+		for key, value := range in {
+			switch typed := value.(type) {
+			case []string:
+				out[key] = append([]string(nil), typed...)
+			case []any:
+				out[key] = append([]any(nil), typed...)
+			default:
+				out[key] = value
+			}
+		}
+		return out
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := clone(tc.fields)
+			got := submitConflictFields(tc.mode, tc.target, tc.open, tc.fields)
+			if (got == nil) != (tc.want == nil) || !submitExtensionsEqual(got, tc.want) {
+				t.Fatalf("submitConflictFields() = %#v, want %#v", got, tc.want)
+			}
+			if (tc.fields == nil) != (before == nil) || !submitExtensionsEqual(tc.fields, before) {
+				t.Fatalf("submitConflictFields() mutated caller fields map: got %#v, want unchanged %#v", tc.fields, before)
+			}
+		})
+	}
+}
+
+// TestL0LinearDecisionPaths checks the missing service-level rejection and
+// target-head insert scenarios across normal and urgent modes.
+func TestL0LinearDecisionPaths(t *testing.T) {
+	base := submitTestSHA('1')
+	seg1 := submitTestSHA('2')
+	seg2 := submitTestSHA('3')
+	urgentHead := submitTestSHA('4')
+	other := submitTestSHA('5')
+	mergeHead := submitTestSHA('6')
+
+	seedFirst := func(t *testing.T, stateFor func(head string) external.LinearState) (*submitTestEnv, int64) {
+		t.Helper()
+		var ext *submitTestExternal
+		if stateFor != nil {
+			ext = &submitTestExternal{validateFn: func(_ context.Context, _ external.ProjectID, _, head string) (external.LinearState, error) {
+				return stateFor(head), nil
+			}}
+		}
+		env := newSubmitTestService(t, submitTestServiceOptions{ext: ext})
+		submitRegisterTarget(t, env, "main", base)
+		env.gh.setBranch("train/main/1", seg1)
+		resp, err := env.svc.Submit(context.Background(), SubmitRequest{
+			Target: "main", Branch: "train/main/1", Head: seg1, Base: base, RequestedBy: "dev",
+		})
+		if err != nil {
+			t.Fatalf("seeding first segment: %v", err)
+		}
+		return env, resp.SegmentID
+	}
+	assertRejectedState := func(t *testing.T, env *submitTestEnv, wantSegments, wantEvents int64, wantNextBase string) {
+		t.Helper()
+		if got := submitTestCount(t, env.db, "train_segments"); got != wantSegments {
+			t.Errorf("segments = %d, want %d", got, wantSegments)
+		}
+		if got := len(submitStoredEvents(t, env.db, env.svc.repoKey(), "main")); int64(got) != wantEvents {
+			t.Errorf("events = %d, want %d", got, wantEvents)
+		}
+		target, found, err := env.svc.store.targetByKey(env.db, env.svc.repoKey(), "main")
+		if err != nil || !found {
+			t.Fatalf("loading target: found=%v err=%v", found, err)
+		}
+		if target.TargetHead != base || target.NextBase != wantNextBase {
+			t.Errorf("target head/next_base = %q/%q, want %q/%q", target.TargetHead, target.NextBase, base, wantNextBase)
+		}
+	}
+
+	t.Run("normal rejects stale base without mutation", func(t *testing.T) {
+		env, _ := seedFirst(t, nil)
+		env.gh.setBranch("train/main/2", seg2)
+		_, err := env.svc.Submit(context.Background(), SubmitRequest{
+			Target: "main", Branch: "train/main/2", Head: seg2, Base: base, RequestedBy: "dev",
+		})
+		perr := submitCheckProblem(t, err, http.StatusConflict, errorCodeConflict)
+		if perr.Title != "base is stale" || perr.Detail != "base must equal next_base" {
+			t.Errorf("problem = %q/%q, want base is stale / base must equal next_base", perr.Title, perr.Detail)
+		}
+		if got := submitExtString(t, perr.Ext, "next_base"); got != seg1 {
+			t.Errorf("next_base = %q, want %q", got, seg1)
+		}
+		if got := submitExtString(t, perr.Ext, "current_target_head"); got != base {
+			t.Errorf("current_target_head = %q, want %q", got, base)
+		}
+		assertRejectedState(t, env, 1, 1, seg1)
+	})
+
+	for _, tc := range []struct {
+		name   string
+		state  external.LinearState
+		head   string
+		title  string
+		detail string
+	}{
+		{name: "urgent rejects non descendant with open queue insert points", state: external.LinearNotDescendant, head: other, title: "head is not a linear descendant of base", detail: "base must be an ancestor of head"},
+		{name: "urgent rejects merge commit with open queue insert points", state: external.LinearMergeCommit, head: mergeHead, title: "history contains a merge commit", detail: "base..head must not contain merge commits"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, _ := seedFirst(t, func(head string) external.LinearState {
+				if head == tc.head {
+					return tc.state
+				}
+				return external.LinearOK
+			})
+			env.gh.setBranch("train/main/urgent", tc.head)
+			_, err := env.svc.Submit(context.Background(), SubmitRequest{
+				Target: "main", Branch: "train/main/urgent", Head: tc.head, Base: seg1,
+				RequestedBy: "dev", Mode: "urgent", Reason: "hotfix",
+			})
+			perr := submitCheckProblem(t, err, http.StatusConflict, errorCodeConflict)
+			if perr.Title != tc.title || perr.Detail != tc.detail {
+				t.Errorf("problem = %q/%q, want %q/%q", perr.Title, perr.Detail, tc.title, tc.detail)
+			}
+			if got := submitExtString(t, perr.Ext, "next_base"); got != seg1 {
+				t.Errorf("next_base = %q, want %q", got, seg1)
+			}
+			if points := submitExtStrings(t, perr.Ext, "insert_points"); !submitStringsEqual(points, []string{base, seg1}) {
+				t.Errorf("insert_points = %v, want [%s %s]", points, base, seg1)
+			}
+			assertRejectedState(t, env, 1, 1, seg1)
+		})
+	}
+
+	t.Run("urgent accepts target head insert point with open queue", func(t *testing.T) {
+		env, segID := seedFirst(t, nil)
+		env.gh.setBranch("train/main/urgent", urgentHead)
+		resp, err := env.svc.Submit(context.Background(), SubmitRequest{
+			Target: "main", Branch: "train/main/urgent", Head: urgentHead, Base: base,
+			RequestedBy: "dev", Mode: "urgent", Reason: "hotfix",
+		})
+		if err != nil {
+			t.Fatalf("urgent submit: %v", err)
+		}
+		if resp.State != "accepted" || resp.Position != 1 || !submitInt64Equal(resp.VoidedSegments, []int64{segID}) {
+			t.Errorf("response = %+v, want accepted position 1 voided [%d]", resp, segID)
+		}
+		target, found, err := env.svc.store.targetByKey(env.db, env.svc.repoKey(), "main")
+		if err != nil || !found {
+			t.Fatalf("loading target: found=%v err=%v", found, err)
+		}
+		if target.TargetHead != base || target.NextBase != urgentHead {
+			t.Errorf("target head/next_base = %q/%q, want %q/%q", target.TargetHead, target.NextBase, base, urgentHead)
+		}
+		if got := submitTestCount(t, env.db, "train_segments"); got != 2 {
+			t.Errorf("segments = %d, want 2", got)
+		}
+	})
+}

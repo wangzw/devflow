@@ -1466,3 +1466,751 @@ func TestArbiterPoolConflictBlockedSegmentOnly(t *testing.T) {
 		t.Fatalf("healthy segment decision = %+v; want segment 2 granted", results[1])
 	}
 }
+
+// TestL0ResourceAvailability checks the missing capacity math and admission
+// boundary cases for self-hosted, hosted, and mixed pools.
+func TestL0ResourceAvailability(t *testing.T) {
+	base := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	hostedZero := ResourceSnapshot{Pending: 0, Available: nil, MaxConcurrentJobs: nil, InProgress: arbiterTestPtr(0)}
+	type wantAdmission struct {
+		granted bool
+		detail  string
+		pools   map[string]int
+	}
+	cases := []struct {
+		name          string
+		labels        []string
+		configuredMax *int
+		snapshot      capacitySnapshot
+		candidate     segmentCandidate
+		wantAdmission wantAdmission
+		wantView      map[string]ResourceSnapshot
+	}{
+		{
+			name:          "self-hosted exact boundary",
+			labels:        []string{"linux"},
+			snapshot:      arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 4, Busy: 1}}, 0, nil),
+			candidate:     segmentCandidate{Target: "main", SegmentID: 1, Pools: map[string]int{"linux": 3}},
+			wantAdmission: wantAdmission{granted: true, pools: map[string]int{"linux": 3}},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 4, Busy: 1, Pending: 3, Available: arbiterTestPtr(0)},
+				"hosted": hostedZero,
+			},
+		},
+		{
+			name:          "self-hosted overcommitted snapshot",
+			labels:        []string{"linux"},
+			snapshot:      arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 2, Busy: 3}}, 0, nil),
+			candidate:     segmentCandidate{Target: "main", SegmentID: 1, Pools: map[string]int{"linux": 1}},
+			wantAdmission: wantAdmission{granted: false, detail: "pool=linux demand=1 available=-1", pools: map[string]int{"linux": 1}},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 2, Busy: 3, Pending: 0, Available: arbiterTestPtr(-1)},
+				"hosted": hostedZero,
+			},
+		},
+		{
+			name:          "self-hosted zero demand boundary",
+			labels:        []string{"linux"},
+			snapshot:      arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 4, Busy: 1}}, 0, nil),
+			candidate:     segmentCandidate{Target: "main", SegmentID: 1, Pools: map[string]int{"linux": 0}},
+			wantAdmission: wantAdmission{granted: true, pools: map[string]int{"linux": 0}},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 4, Busy: 1, Pending: 0, Available: arbiterTestPtr(3)},
+				"hosted": hostedZero,
+			},
+		},
+		{
+			name:          "snapshot max overrides configured",
+			configuredMax: arbiterTestPtr(5),
+			snapshot:      arbiterTestSnapshot(nil, 1, arbiterTestPtr(2)),
+			candidate:     segmentCandidate{Target: "main", SegmentID: 1, Pools: map[string]int{"hosted": 1}},
+			wantAdmission: wantAdmission{granted: true, pools: map[string]int{"hosted": 1}},
+			wantView: map[string]ResourceSnapshot{
+				"hosted": {Pending: 1, Available: arbiterTestPtr(0), MaxConcurrentJobs: arbiterTestPtr(2), InProgress: arbiterTestPtr(1)},
+			},
+		},
+		{
+			name:          "multiple pools all fit",
+			labels:        []string{"linux"},
+			configuredMax: arbiterTestPtr(4),
+			snapshot:      arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 2, Busy: 0}}, 1, arbiterTestPtr(4)),
+			candidate:     segmentCandidate{Target: "main", SegmentID: 1, Pools: map[string]int{"linux": 1, "hosted": 2}},
+			wantAdmission: wantAdmission{granted: true, pools: map[string]int{"linux": 1, "hosted": 2}},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 2, Busy: 0, Pending: 1, Available: arbiterTestPtr(1)},
+				"hosted": {Pending: 2, Available: arbiterTestPtr(1), MaxConcurrentJobs: arbiterTestPtr(4), InProgress: arbiterTestPtr(1)},
+			},
+		},
+		{
+			name:          "multiple pools one short reserves none",
+			labels:        []string{"linux"},
+			configuredMax: arbiterTestPtr(4),
+			snapshot:      arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 2, Busy: 0}}, 0, arbiterTestPtr(4)),
+			candidate:     segmentCandidate{Target: "main", SegmentID: 1, Pools: map[string]int{"linux": 5, "hosted": 1}},
+			wantAdmission: wantAdmission{granted: false, detail: "pool=linux demand=5 available=2", pools: map[string]int{"linux": 5, "hosted": 1}},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 2, Busy: 0, Pending: 0, Available: arbiterTestPtr(2)},
+				"hosted": {Pending: 0, Available: arbiterTestPtr(4), MaxConcurrentJobs: arbiterTestPtr(4), InProgress: arbiterTestPtr(0)},
+			},
+		},
+		{
+			name:          "multiple pools sorted deterministic detail",
+			labels:        []string{"linux"},
+			configuredMax: arbiterTestPtr(4),
+			snapshot:      arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 2, Busy: 0}}, 0, arbiterTestPtr(4)),
+			candidate:     segmentCandidate{Target: "main", SegmentID: 1, Pools: map[string]int{"linux": 5, "hosted": 5}},
+			wantAdmission: wantAdmission{granted: false, detail: "pool=hosted demand=5 available=4", pools: map[string]int{"linux": 5, "hosted": 5}},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 2, Busy: 0, Pending: 0, Available: arbiterTestPtr(2)},
+				"hosted": {Pending: 0, Available: arbiterTestPtr(4), MaxConcurrentJobs: arbiterTestPtr(4), InProgress: arbiterTestPtr(0)},
+			},
+		},
+		{
+			name:          "explicit empty pools boundary",
+			labels:        []string{"linux"},
+			configuredMax: arbiterTestPtr(4),
+			snapshot:      arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 2, Busy: 0}}, 0, arbiterTestPtr(4)),
+			candidate:     segmentCandidate{Target: "main", SegmentID: 1, Pools: map[string]int{}},
+			wantAdmission: wantAdmission{granted: true, pools: map[string]int{}},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 2, Busy: 0, Pending: 0, Available: arbiterTestPtr(2)},
+				"hosted": {Pending: 0, Available: arbiterTestPtr(4), MaxConcurrentJobs: arbiterTestPtr(4), InProgress: arbiterTestPtr(0)},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newArbiter(tc.labels, tc.configuredMax)
+			a.UpdateSnapshot(tc.snapshot)
+			a.Submit(tc.candidate)
+			results := a.Admit(base)
+			if len(results) != 1 {
+				t.Fatalf("Admit() returned %d results, want 1: %+v", len(results), results)
+			}
+			got := results[0]
+			if got.Target != "main" || got.SegmentID != 1 || got.Granted != tc.wantAdmission.granted ||
+				got.BlockedDetail != tc.wantAdmission.detail || !reflect.DeepEqual(got.Pools, tc.wantAdmission.pools) {
+				t.Fatalf("admission = {target:%q segment:%d granted:%v detail:%q pools:%v}, want {main 1 %v %q %v}",
+					got.Target, got.SegmentID, got.Granted, got.BlockedDetail, got.Pools,
+					tc.wantAdmission.granted, tc.wantAdmission.detail, tc.wantAdmission.pools)
+			}
+			view := a.ResourceView()
+			if len(view) != len(tc.wantView) {
+				t.Fatalf("ResourceView() has %d pools, want %d (%v)", len(view), len(tc.wantView), view)
+			}
+			for pool, want := range tc.wantView {
+				arbiterTestRequireResource(t, view[pool], want)
+			}
+			wantReservations := 0
+			for _, demand := range tc.wantAdmission.pools {
+				if tc.wantAdmission.granted && demand > 0 {
+					wantReservations++
+				}
+			}
+			if gotCount := arbiterTestReservationCount(a); gotCount != wantReservations {
+				t.Fatalf("reservation count = %d, want %d", gotCount, wantReservations)
+			}
+			if tc.wantAdmission.granted {
+				for pool, demand := range tc.wantAdmission.pools {
+					if demand <= 0 {
+						continue
+					}
+					reservation, ok := arbiterTestReservation(a, "main", 1, pool)
+					if !ok || reservation.State != arbiterPendingState || reservation.Demand != demand {
+						t.Fatalf("reservation %q = (%+v, %v), want pending demand %d", pool, reservation, ok, demand)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestL0PendingVisibleAccounting checks the missing demand update, shrink, and
+// pool switch transitions between pending and visible reservations.
+func TestL0PendingVisibleAccounting(t *testing.T) {
+	base := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	hostedJob := func(status string) github.Job {
+		return github.Job{ID: 1, Status: status, Labels: []string{"ubuntu-latest"}}
+	}
+	selfHostedJob := func(status string) github.Job {
+		return github.Job{ID: 1, Status: status, Labels: []string{"self-hosted", "linux"}}
+	}
+	type wantReservation struct {
+		pool   string
+		exists bool
+		state  string
+		demand int
+		runID  int64
+	}
+	cases := []struct {
+		name             string
+		labels           []string
+		max              *int
+		snapshot         capacitySnapshot
+		pools            map[string]int
+		observeJobs      []github.Job
+		wantView         map[string]ResourceSnapshot
+		wantReservations []wantReservation
+	}{
+		{
+			name:        "hosted in progress without snapshot count stays pending",
+			max:         arbiterTestPtr(5),
+			snapshot:    arbiterTestSnapshot(nil, 0, arbiterTestPtr(5)),
+			pools:       map[string]int{"hosted": 1},
+			observeJobs: []github.Job{hostedJob("in_progress")},
+			wantView: map[string]ResourceSnapshot{
+				"hosted": {Pending: 1, Available: arbiterTestPtr(4), MaxConcurrentJobs: arbiterTestPtr(5), InProgress: arbiterTestPtr(0)},
+			},
+			wantReservations: []wantReservation{{pool: "hosted", exists: true, state: arbiterPendingState, demand: 1, runID: 7}},
+		},
+		{
+			name:        "hosted completed job updates demand and stays pending",
+			max:         arbiterTestPtr(5),
+			snapshot:    arbiterTestSnapshot(nil, 2, arbiterTestPtr(5)),
+			pools:       map[string]int{"hosted": 2},
+			observeJobs: []github.Job{hostedJob("completed")},
+			wantView: map[string]ResourceSnapshot{
+				"hosted": {Pending: 1, Available: arbiterTestPtr(2), MaxConcurrentJobs: arbiterTestPtr(5), InProgress: arbiterTestPtr(2)},
+			},
+			wantReservations: []wantReservation{{pool: "hosted", exists: true, state: arbiterPendingState, demand: 1, runID: 7}},
+		},
+		{
+			name:        "self-hosted multiple jobs update demand",
+			labels:      []string{"linux"},
+			snapshot:    arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 5, Busy: 2}}, 0, nil),
+			pools:       map[string]int{"linux": 1},
+			observeJobs: []github.Job{selfHostedJob("in_progress"), selfHostedJob("in_progress")},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 5, Busy: 2, Pending: 0, Available: arbiterTestPtr(3)},
+				"hosted": {Pending: 0, Available: nil, MaxConcurrentJobs: nil, InProgress: arbiterTestPtr(0)},
+			},
+			wantReservations: []wantReservation{
+				{pool: "linux", exists: true, state: arbiterVisibleState, demand: 2, runID: 7},
+				{pool: "hosted", exists: false},
+			},
+		},
+		{
+			name:        "self-hosted demand shrinks and visible not deducted",
+			labels:      []string{"linux"},
+			snapshot:    arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 5, Busy: 3}}, 0, nil),
+			pools:       map[string]int{"linux": 2},
+			observeJobs: []github.Job{selfHostedJob("in_progress")},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 5, Busy: 3, Pending: 0, Available: arbiterTestPtr(2)},
+				"hosted": {Pending: 0, Available: nil, MaxConcurrentJobs: nil, InProgress: arbiterTestPtr(0)},
+			},
+			wantReservations: []wantReservation{
+				{pool: "linux", exists: true, state: arbiterVisibleState, demand: 1, runID: 7},
+				{pool: "hosted", exists: false},
+			},
+		},
+		{
+			name:        "pool switch replaces reservation",
+			labels:      []string{"linux"},
+			max:         arbiterTestPtr(4),
+			snapshot:    arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 2, Busy: 0}}, 1, arbiterTestPtr(4)),
+			pools:       map[string]int{"linux": 1},
+			observeJobs: []github.Job{hostedJob("queued")},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 2, Busy: 0, Pending: 0, Available: arbiterTestPtr(2)},
+				"hosted": {Pending: 0, Available: arbiterTestPtr(3), MaxConcurrentJobs: arbiterTestPtr(4), InProgress: arbiterTestPtr(1)},
+			},
+			wantReservations: []wantReservation{
+				{pool: "linux", exists: false},
+				{pool: "hosted", exists: true, state: arbiterVisibleState, demand: 1, runID: 7},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newArbiter(tc.labels, tc.max)
+			a.UpdateSnapshot(tc.snapshot)
+			a.Submit(segmentCandidate{Target: "main", SegmentID: 1, Kind: "segment", AcceptedAt: base, Pools: tc.pools})
+			results := a.Admit(base)
+			if len(results) != 1 || !results[0].Granted {
+				t.Fatalf("Admit() = %+v, want one grant", results)
+			}
+			a.ObserveJobs("main", 1, 7, tc.observeJobs, base)
+			expectedCount := 0
+			for _, want := range tc.wantReservations {
+				if want.exists {
+					expectedCount++
+				}
+				got, ok := arbiterTestReservation(a, "main", 1, want.pool)
+				if ok != want.exists {
+					t.Fatalf("reservation %q exists = %v, want %v", want.pool, ok, want.exists)
+				}
+				if ok && (got.State != want.state || got.Demand != want.demand || got.RunID != want.runID) {
+					t.Fatalf("reservation %q = %+v, want state %q demand %d run %d", want.pool, got, want.state, want.demand, want.runID)
+				}
+			}
+			if got := arbiterTestReservationCount(a); got != expectedCount {
+				t.Fatalf("reservation count = %d, want %d", got, expectedCount)
+			}
+			view := a.ResourceView()
+			if len(view) != len(tc.wantView) {
+				t.Fatalf("ResourceView() has %d pools, want %d", len(view), len(tc.wantView))
+			}
+			for pool, want := range tc.wantView {
+				arbiterTestRequireResource(t, view[pool], want)
+			}
+		})
+	}
+}
+
+// TestL0PendingExpiryBoundaries checks exact threshold, one-nanosecond, and
+// non-positive poll interval boundaries for pending expiry.
+func TestL0PendingExpiryBoundaries(t *testing.T) {
+	base := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	interval := 3 * time.Minute
+	wantView := map[string]ResourceSnapshot{
+		arbiterHostedPool: {Pending: 1, Available: arbiterTestPtr(3), MaxConcurrentJobs: arbiterTestPtr(4), InProgress: arbiterTestPtr(0)},
+	}
+	cases := []struct {
+		name           string
+		pollInterval   time.Duration
+		elapsed        time.Duration
+		wantExpiredIDs []int
+	}{
+		{name: "exact threshold stays pending", pollInterval: interval, elapsed: 3 * interval},
+		{name: "one nanosecond over threshold marks expired", pollInterval: interval, elapsed: 3*interval + time.Nanosecond, wantExpiredIDs: []int{1}},
+		{name: "one nanosecond below threshold stays pending", pollInterval: interval, elapsed: 3*interval - time.Nanosecond},
+		{name: "zero poll interval returns nil", pollInterval: 0, elapsed: time.Hour},
+		{name: "negative poll interval returns nil", pollInterval: -interval, elapsed: time.Hour},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newArbiter(nil, arbiterTestPtr(4))
+			a.UpdateSnapshot(arbiterTestSnapshot(nil, 0, arbiterTestPtr(4)))
+			a.Submit(segmentCandidate{Target: "main", SegmentID: 1, Kind: "segment", AcceptedAt: base, Pools: map[string]int{"hosted": 1}})
+			results := a.Admit(base)
+			if len(results) != 1 || !results[0].Granted {
+				t.Fatalf("Admit() = %+v, want one grant", results)
+			}
+			expired := a.ExpirePending(base.Add(tc.elapsed), tc.pollInterval)
+			if len(expired) != len(tc.wantExpiredIDs) {
+				t.Fatalf("ExpirePending() = %+v, want ids %v", expired, tc.wantExpiredIDs)
+			}
+			for i, id := range tc.wantExpiredIDs {
+				if expired[i].SegmentID != id {
+					t.Fatalf("ExpirePending()[%d].SegmentID = %d, want %d", i, expired[i].SegmentID, id)
+				}
+			}
+			reservation, ok := arbiterTestReservation(a, "main", 1, "hosted")
+			if !ok || reservation.State != arbiterPendingState {
+				t.Fatalf("reservation = %+v ok=%v, want retained pending", reservation, ok)
+			}
+			view := a.ResourceView()
+			if len(view) != len(wantView) {
+				t.Fatalf("ResourceView() has %d pools, want %d", len(view), len(wantView))
+			}
+			for pool, want := range wantView {
+				arbiterTestRequireResource(t, view[pool], want)
+			}
+		})
+	}
+}
+
+// TestL0PendingExpiryCandidates checks expired candidate ordering, cross-pool
+// retention, target scoping, and partial reconciliation.
+func TestL0PendingExpiryCandidates(t *testing.T) {
+	base := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	interval := time.Minute
+	a := newArbiter([]string{"linux"}, arbiterTestPtr(4))
+	a.UpdateSnapshot(arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 3, Busy: 0}}, 0, arbiterTestPtr(4)))
+	candidates := []segmentCandidate{
+		{Target: "beta", SegmentID: 2, Kind: "segment", AcceptedAt: base.Add(2 * time.Minute), Pools: map[string]int{"linux": 1}},
+		{Target: "alpha", SegmentID: 5, Kind: "urgent", AcceptedAt: base.Add(5 * time.Minute), Pools: map[string]int{"linux": 1, "hosted": 1}},
+		{Target: "alpha", SegmentID: 7, Kind: "segment", AcceptedAt: base, Pools: map[string]int{"linux": 1}},
+	}
+	for _, candidate := range candidates {
+		a.Submit(candidate)
+	}
+	results := a.Admit(base)
+	if len(results) != 3 {
+		t.Fatalf("Admit() returned %d results, want 3", len(results))
+	}
+	for i, result := range results {
+		if !result.Granted {
+			t.Fatalf("Admit()[%d] = %+v, want granted", i, result)
+		}
+	}
+	expired := a.ExpirePending(base.Add(3*interval+time.Nanosecond), interval)
+	want := []segmentCandidate{
+		{Target: "alpha", SegmentID: 5, Kind: "urgent", AcceptedAt: base.Add(5 * time.Minute), Pools: map[string]int{"linux": 1, "hosted": 1}},
+		{Target: "alpha", SegmentID: 7, Kind: "segment", AcceptedAt: base, Pools: map[string]int{"linux": 1}},
+		{Target: "beta", SegmentID: 2, Kind: "segment", AcceptedAt: base.Add(2 * time.Minute), Pools: map[string]int{"linux": 1}},
+	}
+	if !reflect.DeepEqual(expired, want) {
+		t.Fatalf("ExpirePending() = %+v, want %+v", expired, want)
+	}
+	if got := arbiterTestReservationCount(a); got != 4 {
+		t.Fatalf("reservation count after expiry = %d, want 4 retained until reconciliation", got)
+	}
+	view := a.ResourceView()
+	if len(view) != 2 {
+		t.Fatalf("ResourceView() has %d pools, want 2", len(view))
+	}
+	arbiterTestRequireResource(t, view["linux"], ResourceSnapshot{Online: 3, Busy: 0, Pending: 3, Available: arbiterTestPtr(0)})
+	arbiterTestRequireResource(t, view[arbiterHostedPool], ResourceSnapshot{Pending: 1, Available: arbiterTestPtr(3), MaxConcurrentJobs: arbiterTestPtr(4), InProgress: arbiterTestPtr(0)})
+
+	alphaPending := a.ExpiredCandidates("alpha")
+	if len(alphaPending) != 2 || alphaPending[0].SegmentID != 5 || alphaPending[1].SegmentID != 7 {
+		t.Fatalf("ExpiredCandidates(alpha) = %+v, want segments 5 and 7", alphaPending)
+	}
+	betaPending := a.ExpiredCandidates("beta")
+	if len(betaPending) != 1 || betaPending[0].SegmentID != 2 {
+		t.Fatalf("ExpiredCandidates(beta) = %+v, want segment 2", betaPending)
+	}
+
+	reconcileAt := base.Add(4 * interval)
+	a.Release("beta", 2)
+	a.Release("alpha", 5)
+	if err := a.ReconcileExpired("alpha", []segmentCandidate{alphaPending[1]}, func() time.Time { return reconcileAt }, func(int) (bool, error) {
+		return true, nil
+	}); err != nil {
+		t.Fatalf("ReconcileExpired() error = %v", err)
+	}
+	if got := arbiterTestReservationCount(a); got != 1 {
+		t.Fatalf("reservation count after reconcile = %d, want 1 restored", got)
+	}
+	reserved, ok := arbiterTestReservation(a, "alpha", 7, "linux")
+	if !ok || reserved.State != arbiterPendingState || !reserved.CreatedAt.Equal(reconcileAt) {
+		t.Fatalf("reservation after reconcile = %+v ok=%v, want pending refreshed at %v", reserved, ok, reconcileAt)
+	}
+	if got := a.ExpiredCandidates("alpha"); len(got) != 0 {
+		t.Fatalf("ExpiredCandidates(alpha) after reconcile = %+v, want none", got)
+	}
+	if got := a.ExpiredCandidates("beta"); len(got) != 0 {
+		t.Fatalf("ExpiredCandidates(beta) after reconcile = %+v, want none", got)
+	}
+	view = a.ResourceView()
+	arbiterTestRequireResource(t, view["linux"], ResourceSnapshot{Online: 3, Busy: 0, Pending: 1, Available: arbiterTestPtr(2)})
+	arbiterTestRequireResource(t, view[arbiterHostedPool], ResourceSnapshot{Pending: 0, Available: arbiterTestPtr(4), MaxConcurrentJobs: arbiterTestPtr(4), InProgress: arbiterTestPtr(0)})
+	if expired := a.ExpirePending(reconcileAt.Add(3*interval), interval); len(expired) != 0 {
+		t.Fatalf("ExpirePending(refreshed window) = %+v, want none", expired)
+	}
+	a.Release("alpha", 7)
+	if got := arbiterTestReservationCount(a); got != 0 {
+		t.Fatalf("reservation count after release = %d, want 0", got)
+	}
+	view = a.ResourceView()
+	arbiterTestRequireResource(t, view["linux"], ResourceSnapshot{Online: 3, Busy: 0, Pending: 0, Available: arbiterTestPtr(3)})
+	arbiterTestRequireResource(t, view[arbiterHostedPool], ResourceSnapshot{Pending: 0, Available: arbiterTestPtr(4), MaxConcurrentJobs: arbiterTestPtr(4), InProgress: arbiterTestPtr(0)})
+}
+
+// TestL0RebuildReservationVisibility checks the missing snapshot-based rebuild
+// boundaries for queued, in-progress, excess-demand, and ignored seeds.
+func TestL0RebuildReservationVisibility(t *testing.T) {
+	base := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	hostedJob := func(status string) []github.Job {
+		return []github.Job{{ID: 1, Status: status, Labels: []string{"ubuntu-latest"}}}
+	}
+	selfHostedJob := func(status string) []github.Job {
+		return []github.Job{{ID: 1, Status: status, Labels: []string{"self-hosted", "linux"}}}
+	}
+	type wantReservation struct {
+		segmentID int
+		pool      string
+		exists    bool
+		state     string
+		demand    int
+		runID     int64
+	}
+	cases := []struct {
+		name             string
+		labels           []string
+		max              *int
+		snapshot         capacitySnapshot
+		seeds            []reservationSeed
+		wantView         map[string]ResourceSnapshot
+		wantReservations []wantReservation
+	}{
+		{
+			name:     "hosted seed without snapshot count stays pending",
+			max:      arbiterTestPtr(4),
+			snapshot: arbiterTestSnapshot(nil, 0, arbiterTestPtr(4)),
+			seeds: []reservationSeed{
+				{Target: "main", SegmentID: 1, Pool: "hosted", Demand: 1, RunID: 7, CreatedAt: base, Jobs: hostedJob("queued")},
+			},
+			wantView: map[string]ResourceSnapshot{
+				arbiterHostedPool: {Pending: 1, Available: arbiterTestPtr(3), MaxConcurrentJobs: arbiterTestPtr(4), InProgress: arbiterTestPtr(0)},
+			},
+			wantReservations: []wantReservation{{segmentID: 1, pool: "hosted", exists: true, state: arbiterPendingState, demand: 1, runID: 7}},
+		},
+		{
+			name:     "self-hosted seed queued stays pending",
+			labels:   []string{"linux"},
+			snapshot: arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 5, Busy: 0}}, 0, nil),
+			seeds: []reservationSeed{
+				{Target: "main", SegmentID: 1, Pool: "linux", Demand: 1, RunID: 7, CreatedAt: base, Jobs: selfHostedJob("queued")},
+			},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 5, Busy: 0, Pending: 1, Available: arbiterTestPtr(4)},
+				"hosted": {Pending: 0, Available: nil, MaxConcurrentJobs: nil, InProgress: arbiterTestPtr(0)},
+			},
+			wantReservations: []wantReservation{{segmentID: 1, pool: "linux", exists: true, state: arbiterPendingState, demand: 1, runID: 7}},
+		},
+		{
+			name:     "self-hosted in progress without busy stays pending",
+			labels:   []string{"linux"},
+			snapshot: arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 5, Busy: 0}}, 0, nil),
+			seeds: []reservationSeed{
+				{Target: "main", SegmentID: 1, Pool: "linux", Demand: 1, RunID: 7, CreatedAt: base, Jobs: selfHostedJob("in_progress")},
+			},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 5, Busy: 0, Pending: 1, Available: arbiterTestPtr(4)},
+				"hosted": {Pending: 0, Available: nil, MaxConcurrentJobs: nil, InProgress: arbiterTestPtr(0)},
+			},
+			wantReservations: []wantReservation{{segmentID: 1, pool: "linux", exists: true, state: arbiterPendingState, demand: 1, runID: 7}},
+		},
+		{
+			name:     "excess visible demand stays pending",
+			labels:   []string{"linux"},
+			snapshot: arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 5, Busy: 1}}, 0, nil),
+			seeds: []reservationSeed{
+				{Target: "main", SegmentID: 1, Pool: "linux", Demand: 1, RunID: 7, CreatedAt: base, Jobs: selfHostedJob("in_progress")},
+				{Target: "main", SegmentID: 2, Pool: "linux", Demand: 1, RunID: 7, CreatedAt: base, Jobs: selfHostedJob("in_progress")},
+			},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 5, Busy: 1, Pending: 1, Available: arbiterTestPtr(3)},
+				"hosted": {Pending: 0, Available: nil, MaxConcurrentJobs: nil, InProgress: arbiterTestPtr(0)},
+			},
+			wantReservations: []wantReservation{
+				{segmentID: 1, pool: "linux", exists: true, state: arbiterVisibleState, demand: 1, runID: 7},
+				{segmentID: 2, pool: "linux", exists: true, state: arbiterPendingState, demand: 1, runID: 7},
+			},
+		},
+		{
+			name:     "demand above occupancy stays pending",
+			labels:   []string{"linux"},
+			snapshot: arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 5, Busy: 1}}, 0, nil),
+			seeds: []reservationSeed{
+				{Target: "main", SegmentID: 1, Pool: "linux", Demand: 2, RunID: 7, CreatedAt: base, Jobs: selfHostedJob("in_progress")},
+			},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 5, Busy: 1, Pending: 2, Available: arbiterTestPtr(2)},
+				"hosted": {Pending: 0, Available: nil, MaxConcurrentJobs: nil, InProgress: arbiterTestPtr(0)},
+			},
+			wantReservations: []wantReservation{{segmentID: 1, pool: "linux", exists: true, state: arbiterPendingState, demand: 2, runID: 7}},
+		},
+		{
+			name:     "empty pool and nonpositive demand seeds ignored",
+			labels:   []string{"linux"},
+			snapshot: arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 5, Busy: 0}}, 0, nil),
+			seeds: []reservationSeed{
+				{Target: "main", SegmentID: 1, Pool: "", Demand: 1, RunID: 7, CreatedAt: base},
+				{Target: "main", SegmentID: 2, Pool: "linux", Demand: 0, RunID: 7, CreatedAt: base},
+				{Target: "main", SegmentID: 3, Pool: "linux", Demand: -1, RunID: 7, CreatedAt: base},
+			},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 5, Busy: 0, Pending: 0, Available: arbiterTestPtr(5)},
+				"hosted": {Pending: 0, Available: nil, MaxConcurrentJobs: nil, InProgress: arbiterTestPtr(0)},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newArbiter(tc.labels, tc.max)
+			a.Rebuild(tc.seeds, tc.snapshot)
+			view := a.ResourceView()
+			if len(view) != len(tc.wantView) {
+				t.Fatalf("ResourceView() has %d pools, want %d", len(view), len(tc.wantView))
+			}
+			for pool, want := range tc.wantView {
+				arbiterTestRequireResource(t, view[pool], want)
+			}
+			expectedCount := 0
+			for _, want := range tc.wantReservations {
+				if want.exists {
+					expectedCount++
+				}
+				got, ok := arbiterTestReservation(a, "main", want.segmentID, want.pool)
+				if ok != want.exists {
+					t.Fatalf("reservation main/%d/%s exists = %v, want %v", want.segmentID, want.pool, ok, want.exists)
+				}
+				if ok && (got.State != want.state || got.Demand != want.demand || got.RunID != want.runID) {
+					t.Fatalf("reservation main/%d/%s = %+v, want state %q demand %d run %d", want.segmentID, want.pool, got, want.state, want.demand, want.runID)
+				}
+			}
+			if got := arbiterTestReservationCount(a); got != expectedCount {
+				t.Fatalf("reservation count = %d, want %d", got, expectedCount)
+			}
+		})
+	}
+}
+
+// TestL0JobPoolClassification checks job pool matching for hosted, self-hosted,
+// conflicted, case-sensitive, and duplicate labels.
+func TestL0JobPoolClassification(t *testing.T) {
+	cases := []struct {
+		name       string
+		configured []string
+		jobLabels  []string
+		wantPool   string
+		wantOK     bool
+	}{
+		{name: "no labels hosted", jobLabels: nil, wantPool: "hosted", wantOK: true},
+		{name: "hosted label", jobLabels: []string{"ubuntu-latest"}, wantPool: "hosted", wantOK: true},
+		{name: "self-hosted single match", configured: []string{"linux", "gpu"}, jobLabels: []string{"self-hosted", "linux"}, wantPool: "linux", wantOK: true},
+		{name: "self-hosted second match", configured: []string{"linux", "gpu"}, jobLabels: []string{"self-hosted", "gpu"}, wantPool: "gpu", wantOK: true},
+		{name: "self-hosted missing configured label", configured: []string{"linux"}, jobLabels: []string{"self-hosted"}, wantPool: "", wantOK: false},
+		{name: "self-hosted unknown label", configured: []string{"linux"}, jobLabels: []string{"self-hosted", "macos"}, wantPool: "", wantOK: false},
+		{name: "multiple configured labels conflict", configured: []string{"linux", "gpu"}, jobLabels: []string{"linux", "gpu"}, wantPool: "", wantOK: false},
+		{name: "self-hosted multiple configured labels conflict", configured: []string{"linux", "gpu"}, jobLabels: []string{"self-hosted", "linux", "gpu"}, wantPool: "", wantOK: false},
+		{name: "label case sensitive", configured: []string{"linux"}, jobLabels: []string{"self-hosted", "Linux"}, wantPool: "", wantOK: false},
+		{name: "no configured pools treats as hosted", jobLabels: []string{"linux"}, wantPool: "hosted", wantOK: true},
+		{name: "no configured pools self-hosted conflicts", jobLabels: []string{"self-hosted"}, wantPool: "", wantOK: false},
+		{name: "duplicate label deduped", configured: []string{"linux"}, jobLabels: []string{"self-hosted", "linux", "linux"}, wantPool: "linux", wantOK: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newArbiter(tc.configured, nil)
+			pool, ok := a.jobPoolLocked(github.Job{Labels: tc.jobLabels})
+			if pool != tc.wantPool || ok != tc.wantOK {
+				t.Fatalf("jobPoolLocked(%v) = (%q, %v), want (%q, %v)", tc.jobLabels, pool, ok, tc.wantPool, tc.wantOK)
+			}
+		})
+	}
+}
+
+// TestL0DemandResolution checks empty estimates and target-scoped demand history.
+func TestL0DemandResolution(t *testing.T) {
+	base := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	t.Run("empty estimate boundary", func(t *testing.T) {
+		a := newArbiter(nil, nil)
+		a.UpdateSnapshot(arbiterTestSnapshot(nil, 0, nil))
+		a.Submit(segmentCandidate{Target: "main", SegmentID: 1, AcceptedAt: base})
+		results := a.Admit(base)
+		if len(results) != 1 {
+			t.Fatalf("Admit() returned %d results, want 1: %+v", len(results), results)
+		}
+		got := results[0]
+		if !got.Granted || got.Target != "main" || got.SegmentID != 1 || got.Pools == nil || len(got.Pools) != 0 {
+			t.Fatalf("Admit() = %+v, want granted with empty non-nil pools", got)
+		}
+		arbiterTestRequireResource(t, a.ResourceView()[arbiterHostedPool], ResourceSnapshot{Pending: 0, Available: nil, MaxConcurrentJobs: nil, InProgress: arbiterTestPtr(0)})
+		if count := arbiterTestReservationCount(a); count != 0 {
+			t.Fatalf("reservation count = %d, want 0", count)
+		}
+	})
+
+	t.Run("history is scoped to target", func(t *testing.T) {
+		a := newArbiter([]string{"linux"}, nil)
+		a.UpdateSnapshot(arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 1, Busy: 0}}, 0, nil))
+		a.ObserveJobs("main", 99, 7, []github.Job{{ID: 1, Status: "queued", Labels: []string{"ubuntu-latest"}}}, base)
+		a.Submit(segmentCandidate{Target: "beta", SegmentID: 1, AcceptedAt: base})
+		results := a.Admit(base)
+		if len(results) != 1 {
+			t.Fatalf("Admit() returned %d results, want 1: %+v", len(results), results)
+		}
+		got := results[0]
+		if !got.Granted || got.Target != "beta" || got.SegmentID != 1 || !reflect.DeepEqual(got.Pools, map[string]int{"linux": 1}) {
+			t.Fatalf("Admit() = %+v, want granted beta pools map[linux:1]", got)
+		}
+		view := a.ResourceView()
+		arbiterTestRequireResource(t, view["linux"], ResourceSnapshot{Online: 1, Busy: 0, Pending: 1, Available: arbiterTestPtr(0)})
+		arbiterTestRequireResource(t, view[arbiterHostedPool], ResourceSnapshot{Pending: 0, Available: nil, MaxConcurrentJobs: nil, InProgress: arbiterTestPtr(0)})
+		if count := arbiterTestReservationCount(a); count != 1 {
+			t.Fatalf("reservation count = %d, want 1", count)
+		}
+	})
+}
+
+// TestL0PoolConflict checks the remaining snapshot conflict and zero-demand boundaries.
+func TestL0PoolConflict(t *testing.T) {
+	base := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name       string
+		labels     []string
+		max        *int
+		snapshot   capacitySnapshot
+		candidate  segmentCandidate
+		wantGrant  bool
+		wantDetail string
+		wantPools  map[string]int
+		wantView   map[string]ResourceSnapshot
+	}{
+		{
+			name:   "snapshot false conflict does not block",
+			labels: []string{"linux"},
+			snapshot: func() capacitySnapshot {
+				s := arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 2, Busy: 0}}, 0, nil)
+				s.PoolConflicts = map[string]bool{"linux": false}
+				return s
+			}(),
+			candidate: segmentCandidate{Target: "main", SegmentID: 1, Pools: map[string]int{"linux": 1}},
+			wantGrant: true,
+			wantPools: map[string]int{"linux": 1},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 2, Busy: 0, Pending: 1, Available: arbiterTestPtr(1)},
+				"hosted": {Pending: 0, Available: nil, MaxConcurrentJobs: nil, InProgress: arbiterTestPtr(0)},
+			},
+		},
+		{
+			name: "hosted snapshot conflict blocks hosted",
+			max:  arbiterTestPtr(4),
+			snapshot: func() capacitySnapshot {
+				s := arbiterTestSnapshot(nil, 0, arbiterTestPtr(4))
+				s.PoolConflicts = map[string]bool{"hosted": true}
+				return s
+			}(),
+			candidate:  segmentCandidate{Target: "main", SegmentID: 1, Pools: map[string]int{"hosted": 1}},
+			wantGrant:  false,
+			wantDetail: arbiterPoolConflictDetail,
+			wantPools:  map[string]int{"hosted": 1},
+			wantView: map[string]ResourceSnapshot{
+				arbiterHostedPool: {Pending: 0, Available: arbiterTestPtr(4), MaxConcurrentJobs: arbiterTestPtr(4), InProgress: arbiterTestPtr(0)},
+			},
+		},
+		{
+			name:   "zero demand not blocked by conflict",
+			labels: []string{"linux"},
+			snapshot: func() capacitySnapshot {
+				s := arbiterTestSnapshot(map[string]runnerCapacity{"linux": {Online: 2, Busy: 0}}, 0, nil)
+				s.PoolConflicts = map[string]bool{"linux": true}
+				return s
+			}(),
+			candidate: segmentCandidate{Target: "main", SegmentID: 1, Pools: map[string]int{"linux": 0}},
+			wantGrant: true,
+			wantPools: map[string]int{"linux": 0},
+			wantView: map[string]ResourceSnapshot{
+				"linux":  {Online: 2, Busy: 0, Pending: 0, Available: arbiterTestPtr(2)},
+				"hosted": {Pending: 0, Available: nil, MaxConcurrentJobs: nil, InProgress: arbiterTestPtr(0)},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newArbiter(tc.labels, tc.max)
+			a.UpdateSnapshot(tc.snapshot)
+			a.Submit(tc.candidate)
+			results := a.Admit(base)
+			if len(results) != 1 {
+				t.Fatalf("Admit() returned %d results, want 1: %+v", len(results), results)
+			}
+			got := results[0]
+			if got.Granted != tc.wantGrant || got.BlockedDetail != tc.wantDetail || !reflect.DeepEqual(got.Pools, tc.wantPools) {
+				t.Fatalf("admission = %+v, want granted=%v detail=%q pools=%v", got, tc.wantGrant, tc.wantDetail, tc.wantPools)
+			}
+			view := a.ResourceView()
+			if len(view) != len(tc.wantView) {
+				t.Fatalf("ResourceView() has %d pools, want %d", len(view), len(tc.wantView))
+			}
+			for pool, want := range tc.wantView {
+				arbiterTestRequireResource(t, view[pool], want)
+			}
+			wantReservations := 0
+			if tc.wantGrant {
+				for _, demand := range tc.wantPools {
+					if demand > 0 {
+						wantReservations++
+					}
+				}
+			}
+			if count := arbiterTestReservationCount(a); count != wantReservations {
+				t.Fatalf("reservation count = %d, want %d", count, wantReservations)
+			}
+		})
+	}
+}
