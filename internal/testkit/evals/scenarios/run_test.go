@@ -123,7 +123,11 @@ func readCoverageRequirements(t *testing.T) map[string]bool {
 // deferredEvaluationRequirements are assigned to evaluations in design-testing.md
 // but accepted without a scenario and checks until the capabilities and
 // scenarios they exercise exist.
-var deferredEvaluationRequirements = map[string]bool{}
+var deferredEvaluationRequirements = map[string]bool{
+	"REQ-architect-061": true,
+	"REQ-architect-062": true,
+	"REQ-engineer-051":  true,
+}
 
 // TestCoverage checks that scenario requirement declarations and the evaluation
 // requirements in design-testing.md agree on the current coverage.
