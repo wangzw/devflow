@@ -1377,3 +1377,235 @@ func TestIntegrationExternalReadPolicyIgnoresBudgetAndFailsFast(t *testing.T) {
 		}
 	})
 }
+
+// TestIntegrationPolicyStateMachineErrorConsistency checks both named policies
+// produce the documented error mapping and admission state through the
+// integration factory without cross-contaminating Train and ExternalRead state.
+func TestIntegrationPolicyStateMachineErrorConsistency(t *testing.T) {
+	start := time.Unix(1700000000, 0)
+	resetAt := start.Add(time.Hour)
+	lowReset := start.Add(5 * time.Minute)
+	secondaryUntil := start.Add(30 * time.Second)
+	protectedBody := `{"message":"Validation Failed","errors":[{"resource":"ProtectedBranch","code":"protected"}]}`
+
+	scenarios := []struct {
+		name               string
+		status             int
+		header             http.Header
+		body               string
+		wantKind           Kind
+		wantStatus         int
+		wantRetryAfter     time.Duration
+		wantResetAt        time.Time
+		wantLow            bool
+		wantLowUntil       time.Time
+		wantPause          bool
+		wantPauseUntil     time.Time
+		wantBackoffPause   time.Duration
+		wantResetPending   bool
+		wantSecondaryUntil time.Time
+		wantBackoffAttempt int
+		wantRemaining      int64
+	}{
+		{
+			name:          "low quota success",
+			status:        http.StatusOK,
+			header:        externalTestHeaders(100, 19, lowReset),
+			body:          `{"object":{"sha":"ok"}}`,
+			wantLow:       true,
+			wantLowUntil:  lowReset,
+			wantRemaining: 19,
+		},
+		{
+			name:          "404 not found",
+			status:        http.StatusNotFound,
+			body:          `{"message":"Not Found"}`,
+			wantKind:      NotFound,
+			wantStatus:    http.StatusNotFound,
+			wantRemaining: -1,
+		},
+		{
+			name:          "422 protected branch",
+			status:        http.StatusUnprocessableEntity,
+			body:          protectedBody,
+			wantKind:      BranchProtected,
+			wantStatus:    http.StatusUnprocessableEntity,
+			wantRemaining: -1,
+		},
+		{
+			name:          "401 unauthorized",
+			status:        http.StatusUnauthorized,
+			body:          `{"message":"Bad credentials"}`,
+			wantKind:      Auth,
+			wantStatus:    http.StatusUnauthorized,
+			wantRemaining: 5000,
+		},
+		{
+			name:             "403 primary rate limit",
+			status:           http.StatusForbidden,
+			header:           externalTestHeaders(5000, 0, resetAt),
+			body:             `{"message":"API rate limit exceeded"}`,
+			wantKind:         RateLimited,
+			wantStatus:       http.StatusForbidden,
+			wantResetAt:      resetAt,
+			wantLow:          true,
+			wantLowUntil:     resetAt,
+			wantPause:        true,
+			wantPauseUntil:   resetAt,
+			wantResetPending: true,
+			wantRemaining:    0,
+		},
+		{
+			name:               "429 secondary rate limit",
+			status:             http.StatusTooManyRequests,
+			header:             externalTestHeader("Retry-After", "30"),
+			body:               `{"message":"secondary rate limit"}`,
+			wantKind:           RateLimited,
+			wantStatus:         http.StatusTooManyRequests,
+			wantRetryAfter:     30 * time.Second,
+			wantPause:          true,
+			wantPauseUntil:     secondaryUntil,
+			wantSecondaryUntil: secondaryUntil,
+			wantRemaining:      -1,
+		},
+		{
+			name:               "500 server error",
+			status:             http.StatusInternalServerError,
+			body:               `{"message":"boom"}`,
+			wantKind:           GitHub,
+			wantStatus:         http.StatusInternalServerError,
+			wantBackoffPause:   4 * time.Second,
+			wantBackoffAttempt: 3,
+			wantRemaining:      -1,
+		},
+		{
+			name:          "302 cross-origin redirect rejected",
+			status:        http.StatusFound,
+			header:        externalTestHeader("Location", "http://elsewhere.example/redirected"),
+			body:          ``,
+			wantKind:      GitHub,
+			wantStatus:    http.StatusFound,
+			wantRemaining: -1,
+		},
+	}
+	policies := []struct {
+		name   string
+		policy Policy
+	}{
+		{name: "external read", policy: ExternalReadPolicy()},
+		{name: "train", policy: TrainPolicy()},
+	}
+	for _, sc := range scenarios {
+		for _, pol := range policies {
+			t.Run(pol.name+"/"+sc.name, func(t *testing.T) {
+				clock := newIntegrationClock()
+				after := newIntegrationAfter(clock, true)
+				srv := newIntegrationServer(t, func(w http.ResponseWriter, r *http.Request) {
+					for key, values := range sc.header {
+						w.Header()[key] = append([]string(nil), values...)
+					}
+					integrationWriteJSON(w, sc.status, sc.body)
+				})
+				f := newIntegrationFactory(t, srv, clock, after, func(cfg *Config) {
+					cfg.Policy = pol.policy
+				})
+				if pol.policy.kind == policyTrain {
+					f.(*factory).admission.mu.Lock()
+					f.(*factory).admission.jitter = func(limit time.Duration) time.Duration { return limit }
+					f.(*factory).admission.mu.Unlock()
+				}
+				sha, err := f.View("main").BranchHead(context.Background(), "main")
+				if sc.wantKind == "" {
+					if err != nil || sha != "ok" {
+						t.Fatalf("BranchHead() = (%q, %v), want (ok, nil)", sha, err)
+					}
+				} else {
+					apiErr := policyMatrixTestError(t, err)
+					if apiErr.Kind != sc.wantKind || apiErr.Status != sc.wantStatus || apiErr.MayHaveSucceeded {
+						t.Fatalf("error = %#v, want kind %s status %d may=false", apiErr, sc.wantKind, sc.wantStatus)
+					}
+					if apiErr.RetryAfter != sc.wantRetryAfter {
+						t.Fatalf("RetryAfter = %v, want %v", apiErr.RetryAfter, sc.wantRetryAfter)
+					}
+					if !apiErr.ResetAt.Equal(sc.wantResetAt) {
+						t.Fatalf("ResetAt = %v, want %v", apiErr.ResetAt, sc.wantResetAt)
+					}
+				}
+				wantRequests := 1
+				var wantWaits []time.Duration
+				if sc.status == http.StatusInternalServerError && pol.policy.kind == policyTrain {
+					wantRequests = 3
+					wantWaits = []time.Duration{time.Second, 2 * time.Second}
+				}
+				if got := srv.count(); got != wantRequests {
+					t.Fatalf("requests = %d, want %d", got, wantRequests)
+				}
+				if got := after.recorded(); !reflect.DeepEqual(got, wantWaits) {
+					t.Fatalf("waits = %v, want %v", got, wantWaits)
+				}
+				fac := f.(*factory)
+				lowUntil, low := fac.Low()
+				if low != sc.wantLow {
+					t.Fatalf("Low() = (%v, %v), want low %v", lowUntil, low, sc.wantLow)
+				}
+				if sc.wantLow && !lowUntil.Equal(sc.wantLowUntil) {
+					t.Fatalf("Low() until = %v, want %v", lowUntil, sc.wantLowUntil)
+				}
+				if !sc.wantLow && !lowUntil.IsZero() {
+					t.Fatalf("Low() zero until = %v, want zero", lowUntil)
+				}
+				pauseUntil, paused := fac.Pause()
+				if sc.wantBackoffPause > 0 {
+					if pol.policy.kind == policyTrain {
+						if !paused || !pauseUntil.Equal(clock.Now().Add(sc.wantBackoffPause)) {
+							t.Fatalf("Pause() = (%v, %v), want (%v, true)", pauseUntil, paused, clock.Now().Add(sc.wantBackoffPause))
+						}
+					} else if paused {
+						t.Fatalf("ExternalRead Pause() = (%v, %v), want not paused", pauseUntil, paused)
+					}
+				} else {
+					if paused != sc.wantPause {
+						t.Fatalf("Pause() = (%v, %v), want paused %v", pauseUntil, paused, sc.wantPause)
+					}
+					if sc.wantPause && !pauseUntil.Equal(sc.wantPauseUntil) {
+						t.Fatalf("Pause() until = %v, want %v", pauseUntil, sc.wantPauseUntil)
+					}
+				}
+				state := integrationGateSnapshot(f)
+				if pol.policy.kind == policyExternalRead {
+					if state.limit != 5000 || state.remaining != 5000 || state.tokens != 5000 ||
+						state.resetPending || !state.secondaryUntil.IsZero() || state.backoffAttempt != 0 || state.probeInFlight {
+						t.Fatalf("ExternalRead touched Train gate state: %+v", state)
+					}
+				} else {
+					if sc.wantRemaining >= 0 && state.remaining != sc.wantRemaining {
+						t.Fatalf("gate remaining = %d, want %d", state.remaining, sc.wantRemaining)
+					}
+					if state.resetPending != sc.wantResetPending {
+						t.Fatalf("gate resetPending = %v, want %v", state.resetPending, sc.wantResetPending)
+					}
+					if sc.wantSecondaryUntil.IsZero() {
+						if !state.secondaryUntil.IsZero() {
+							t.Fatalf("gate secondaryUntil = %v, want zero", state.secondaryUntil)
+						}
+					} else if !state.secondaryUntil.Equal(sc.wantSecondaryUntil) {
+						t.Fatalf("gate secondaryUntil = %v, want %v", state.secondaryUntil, sc.wantSecondaryUntil)
+					}
+					if state.backoffAttempt != sc.wantBackoffAttempt {
+						t.Fatalf("gate backoffAttempt = %d, want %d", state.backoffAttempt, sc.wantBackoffAttempt)
+					}
+				}
+				fac.admission.mu.Lock()
+				rejected := fac.admission.rejectedToken
+				fac.admission.mu.Unlock()
+				wantRejected := ""
+				if sc.status == http.StatusUnauthorized && pol.policy.kind == policyExternalRead {
+					wantRejected = "integration-default-token"
+				}
+				if rejected != wantRejected {
+					t.Fatalf("rejectedToken = %q, want %q", rejected, wantRejected)
+				}
+			})
+		}
+	}
+}

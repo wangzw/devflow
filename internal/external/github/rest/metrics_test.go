@@ -1009,3 +1009,118 @@ func TestMetricsDoNotLeakTokenOrDuplicateSample(t *testing.T) {
 		}
 	})
 }
+
+// TestPolicyMetrics checks request histograms for both named policies keep the
+// per-attempt sample counts, exclude backoff and gate waits, and record no
+// sample for ExternalRead fast-fail calls.
+func TestPolicyMetrics(t *testing.T) {
+	t.Run("retry attempts recorded per policy", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			policy      Policy
+			wantSamples int
+			wantWaits   []time.Duration
+		}{
+			{name: "external read single attempt", policy: ExternalReadPolicy(), wantSamples: 1},
+			{name: "train retries every attempt", policy: TrainPolicy(), wantSamples: 3, wantWaits: []time.Duration{time.Second, 2 * time.Second}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				clock := newPipeTestClock()
+				after := newPipeTestAfter(clock)
+				rec := &pipeTestRecorder{}
+				var requests atomic.Int32
+				h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					clock.Advance(100 * time.Millisecond)
+					pipeTestWriteJSON(w, http.StatusInternalServerError, `{"message":"boom"}`)
+				}, func(cfg *Config) {
+					cfg.Policy = tc.policy
+					cfg.Now = clock.Now
+					cfg.After = after.After
+					cfg.Recorder = rec
+				})
+				policyMatrixFixJitter(h.factory)
+				var out map[string]any
+				err := h.view.getJSON(context.Background(), "CheckRuns", policyMatrixChecksPath, nil, false, &out)
+				if kind, ok := KindOf(err); !ok || kind != GitHub {
+					t.Fatalf("getJSON() error = %v, want github-error", err)
+				}
+				if got := int(requests.Load()); got != tc.wantSamples {
+					t.Fatalf("requests = %d, want %d", got, tc.wantSamples)
+				}
+				samples := rec.snapshot()
+				if len(samples) != tc.wantSamples {
+					t.Fatalf("samples = %d, want %d", len(samples), tc.wantSamples)
+				}
+				for _, sample := range samples {
+					metricsTestAssertSample(t, sample, "CheckRuns", "error", 0.1)
+				}
+				policyMatrixAssertWaits(t, after.recorded(), tc.wantWaits)
+			})
+		}
+	})
+
+	t.Run("rate limit wait and fast fail sample accounting", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			policy     Policy
+			retryAfter string
+			advance    time.Duration
+			wantWaits  []time.Duration
+		}{
+			{name: "external read fast fails after first sample", policy: ExternalReadPolicy(), retryAfter: "60", advance: 60 * time.Second},
+			{name: "train excludes gate wait from samples", policy: TrainPolicy(), retryAfter: "30", wantWaits: []time.Duration{30 * time.Second}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				clock := newPipeTestClock()
+				after := newPipeTestAfter(clock)
+				rec := &pipeTestRecorder{}
+				var requests atomic.Int32
+				h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+					n := requests.Add(1)
+					clock.Advance(100 * time.Millisecond)
+					if n == 1 {
+						w.Header().Set("Retry-After", tc.retryAfter)
+						pipeTestWriteJSON(w, http.StatusTooManyRequests, `{"message":"secondary rate limit"}`)
+						return
+					}
+					pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"ok"}}`)
+				}, func(cfg *Config) {
+					cfg.Policy = tc.policy
+					cfg.Now = clock.Now
+					cfg.After = after.After
+					cfg.Recorder = rec
+				})
+				if _, err := h.view.BranchHead(context.Background(), "main"); err == nil {
+					t.Fatal("first BranchHead() error = nil, want rate-limited")
+				}
+				sha, err := h.view.BranchHead(context.Background(), "main")
+				if tc.policy.kind == policyExternalRead {
+					if kind, ok := KindOf(err); !ok || kind != RateLimited {
+						t.Fatalf("paused BranchHead() error = %v, want rate-limited", err)
+					}
+					if requests.Load() != 1 {
+						t.Fatalf("requests while paused = %d, want 1", requests.Load())
+					}
+					clock.Advance(tc.advance)
+					sha, err = h.view.BranchHead(context.Background(), "main")
+				}
+				if err != nil || sha != "ok" {
+					t.Fatalf("recovered BranchHead() = (%q, %v), want (ok, nil)", sha, err)
+				}
+				if requests.Load() != 2 {
+					t.Fatalf("requests = %d, want 2", requests.Load())
+				}
+				samples := rec.snapshot()
+				if len(samples) != 2 {
+					t.Fatalf("samples = %d, want 2", len(samples))
+				}
+				metricsTestAssertSample(t, samples[0], "BranchHead", "error", 0.1)
+				metricsTestAssertSample(t, samples[1], "BranchHead", "ok", 0.1)
+				policyMatrixAssertWaits(t, after.recorded(), tc.wantWaits)
+			})
+		}
+	})
+}
