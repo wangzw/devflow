@@ -379,7 +379,7 @@ func TestCancellationDuringRowScanReturnsContextError(t *testing.T) {
 					body string
 				)
 				if !rows.Next() {
-					return fmt.Errorf("first Next returned false: %v", rows.Err())
+					return fmt.Errorf("first Next returned false: %w", rows.Err())
 				}
 				cancel()
 				waitForRowClose(t, observer, query)
@@ -426,7 +426,7 @@ func TestCancellationErrorOnlyNormalizesSQLArtifacts(t *testing.T) {
 						body string
 					)
 					if !rows.Next() {
-						return fmt.Errorf("first Next returned false: %v", rows.Err())
+						return fmt.Errorf("first Next returned false: %w", rows.Err())
 					}
 					if closeErr := rows.Close(); closeErr != nil {
 						return closeErr
@@ -441,7 +441,7 @@ func TestCancellationErrorOnlyNormalizesSQLArtifacts(t *testing.T) {
 				if errors.Is(err, context.Canceled) {
 					t.Errorf("error = %v, must not match context.Canceled with a live context", err)
 				}
-				if err != returned {
+				if err != returned { //nolint:errorlint // the error from fn must be returned unchanged.
 					t.Errorf("error = %T %v, want the error from fn unchanged", err, err)
 				}
 			})
