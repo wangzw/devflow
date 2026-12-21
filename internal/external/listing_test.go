@@ -2,7 +2,6 @@ package external
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/devflow/internal/external/github"
+	"github.com/wangzw/devflow/internal/external/github/rest"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
@@ -468,16 +467,14 @@ func TestListUpdatedItemUpdatedWhileReading(t *testing.T) {
 			})
 		},
 	}
-	client, err := github.New(github.Options{
-		API:   f.server.URL(),
-		GH:    testdataGH(t),
-		Clock: f.clock,
-		HTTP:  &http.Client{Transport: transport},
+	client := newTestGitHubCore(t, Options{
+		GitHubAPI: f.server.URL(),
+		GH:        testdataGH(t),
+		Clock:     f.clock,
+	}, func(cfg *rest.CoreConfig) {
+		cfg.HTTPClient = &http.Client{Transport: transport}
 	})
-	if err != nil {
-		t.Fatalf("github.New: %v", err)
-	}
-	if err = client.Authenticate(t.Context()); err != nil {
+	if err := client.Authenticate(t.Context()); err != nil {
 		t.Fatalf("Authenticate: %v", err)
 	}
 
@@ -517,8 +514,8 @@ func TestListUpdatedPageFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("listUpdated succeeded, want an error")
 	}
-	if !errors.Is(err, github.ErrUnavailable) {
-		t.Errorf("error = %v, want ErrUnavailable", err)
+	if kind, ok := rest.KindOf(err); !ok || kind != rest.GitHub {
+		t.Errorf("error = %v, want github-error", err)
 	}
 	if got != nil {
 		t.Errorf("result = %d entries, want nil", len(got))
@@ -541,16 +538,14 @@ func TestListUpdatedCachedFullPageProbesNextPage(t *testing.T) {
 	addListIssues(t, f.server, repeatedTime(100, at))
 	since := at.Add(-5 * time.Minute)
 	transport := &cachedPageTransport{base: http.DefaultTransport, path: listIssuePath}
-	client, err := github.New(github.Options{
-		API:   f.server.URL(),
-		GH:    testdataGH(t),
-		Clock: f.clock,
-		HTTP:  &http.Client{Transport: transport},
+	client := newTestGitHubCore(t, Options{
+		GitHubAPI: f.server.URL(),
+		GH:        testdataGH(t),
+		Clock:     f.clock,
+	}, func(cfg *rest.CoreConfig) {
+		cfg.HTTPClient = &http.Client{Transport: transport}
 	})
-	if err != nil {
-		t.Fatalf("github.New: %v", err)
-	}
-	if err = client.Authenticate(t.Context()); err != nil {
+	if err := client.Authenticate(t.Context()); err != nil {
 		t.Fatalf("Authenticate: %v", err)
 	}
 	query := url.Values{"state": {"all"}}
@@ -734,16 +729,14 @@ func TestListAllCachedFullPageReadsNewEntry(t *testing.T) {
 		"direction": {"asc"},
 	}
 	transport := &cachedPageTransport{base: http.DefaultTransport, path: listPullPath}
-	client, err := github.New(github.Options{
-		API:   f.server.URL(),
-		GH:    testdataGH(t),
-		Clock: f.clock,
-		HTTP:  &http.Client{Transport: transport},
+	client := newTestGitHubCore(t, Options{
+		GitHubAPI: f.server.URL(),
+		GH:        testdataGH(t),
+		Clock:     f.clock,
+	}, func(cfg *rest.CoreConfig) {
+		cfg.HTTPClient = &http.Client{Transport: transport}
 	})
-	if err != nil {
-		t.Fatalf("github.New: %v", err)
-	}
-	if err = client.Authenticate(t.Context()); err != nil {
+	if err := client.Authenticate(t.Context()); err != nil {
 		t.Fatalf("Authenticate: %v", err)
 	}
 
@@ -807,8 +800,8 @@ func TestListAllPageFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("listAll succeeded, want an error")
 	}
-	if !errors.Is(err, github.ErrUnavailable) {
-		t.Errorf("error = %v, want ErrUnavailable", err)
+	if kind, ok := rest.KindOf(err); !ok || kind != rest.GitHub {
+		t.Errorf("error = %v, want github-error", err)
 	}
 	if got != nil {
 		t.Errorf("result = %d entries, want nil", len(got))

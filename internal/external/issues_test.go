@@ -17,7 +17,7 @@ import (
 	speeddb "github.com/vislake/speed/pkg/db"
 
 	"github.com/wangzw/devflow/internal/apperr"
-	"github.com/wangzw/devflow/internal/external/github"
+	"github.com/wangzw/devflow/internal/external/github/rest"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
@@ -165,18 +165,16 @@ func issueJSONResponse(req *http.Request, status int, body string) *http.Respons
 	}
 }
 
-func issueClient(t *testing.T, f *issueFixture, transport http.RoundTripper) *github.Client {
+func issueClient(t *testing.T, f *issueFixture, transport http.RoundTripper) *rest.Core {
 	t.Helper()
-	client, err := github.New(github.Options{
-		API:   f.server.URL(),
-		GH:    testdataGH(t),
-		Clock: f.clock,
-		HTTP:  &http.Client{Transport: transport},
+	client := newTestGitHubCore(t, Options{
+		GitHubAPI: f.server.URL(),
+		GH:        testdataGH(t),
+		Clock:     f.clock,
+	}, func(cfg *rest.CoreConfig) {
+		cfg.HTTPClient = &http.Client{Transport: transport}
 	})
-	if err != nil {
-		t.Fatalf("github.New: %v", err)
-	}
-	if err = client.Authenticate(t.Context()); err != nil {
+	if err := client.Authenticate(t.Context()); err != nil {
 		t.Fatalf("Authenticate: %v", err)
 	}
 	return client
@@ -1216,8 +1214,8 @@ func TestIssueDailyCompareRepoFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("full comparison succeeded despite failed repository read")
 	}
-	if !errors.Is(err, github.ErrAuth) {
-		t.Errorf("error = %v, want wrapping github.ErrAuth", err)
+	if kind, ok := rest.KindOf(err); !ok || kind != rest.Auth {
+		t.Errorf("error = %v, want auth", err)
 	}
 	var readErr *readError
 	if !errors.As(err, &readErr) || readErr.What != "issue" {
@@ -1330,8 +1328,8 @@ func TestIssueFaultsAndRecovery(t *testing.T) {
 			advance: 10 * time.Minute,
 			checkErr: func(t *testing.T, err error) {
 				t.Helper()
-				if !errors.Is(err, github.ErrAuth) {
-					t.Errorf("error = %v, want github.ErrAuth", err)
+				if kind, ok := rest.KindOf(err); !ok || kind != rest.Auth {
+					t.Errorf("error = %v, want auth", err)
 				}
 			},
 		},
@@ -1341,9 +1339,8 @@ func TestIssueFaultsAndRecovery(t *testing.T) {
 			advance: time.Minute,
 			checkErr: func(t *testing.T, err error) {
 				t.Helper()
-				var rl *github.RateLimited
-				if !errors.As(err, &rl) {
-					t.Errorf("error = %v, want *github.RateLimited", err)
+				if kind, ok := rest.KindOf(err); !ok || kind != rest.RateLimited {
+					t.Errorf("error = %v, want rate-limited", err)
 				}
 			},
 		},
@@ -1352,8 +1349,8 @@ func TestIssueFaultsAndRecovery(t *testing.T) {
 			fault: fakegithub.Fault{Kind: "server-error", Times: 1},
 			checkErr: func(t *testing.T, err error) {
 				t.Helper()
-				if !errors.Is(err, github.ErrUnavailable) {
-					t.Errorf("error = %v, want github.ErrUnavailable", err)
+				if kind, ok := rest.KindOf(err); !ok || kind != rest.GitHub {
+					t.Errorf("error = %v, want github-error", err)
 				}
 			},
 		},
@@ -1447,8 +1444,8 @@ func TestIssueFaultsAndRecovery(t *testing.T) {
 		case <-time.After(60 * time.Second):
 			t.Fatal("timed-out read did not return")
 		}
-		if !errors.Is(err, github.ErrUnavailable) {
-			t.Errorf("error = %v, want github.ErrUnavailable", err)
+		if kind, ok := rest.KindOf(err); !ok || kind != rest.GitHub {
+			t.Errorf("error = %v, want github-error", err)
 		}
 		if after := dbtest.Dump(t, f.m.db); after != before {
 			t.Errorf("timed-out read changed the database")

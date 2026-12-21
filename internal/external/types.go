@@ -294,7 +294,7 @@ type Service interface {
 	ChangeSize(ctx context.Context, id ProjectID, tip, base string) (Size, error)
 	// Blame returns the commits that wrote the parent lines commit changed or deleted, summed per writer and ordered by line count descending, then commit ID ascending. A root commit returns an empty list; definite rejections return invalid-argument, and a shallow registered clone, a commit only in a shallow clone, unreadable clones or git failures return external-unavailable. Timeouts wrap ErrBlameTimeout and caller cancellation returns context.Cause(ctx) unchanged.
 	Blame(ctx context.Context, id ProjectID, commit string) ([]Blamed, error)
-	// Token returns the cached GitHub credential, obtaining it lazily when none is cached. Failures wrap github.ErrAuth and are redacted. Safe for concurrent use.
+	// Token returns the cached GitHub credential, obtaining it lazily when none is cached. Failures are shared GitHub auth errors and are redacted. Safe for concurrent use.
 	Token(ctx context.Context) (string, error)
 	// ValidateSegmentLinear reports whether base..head is a linear history in the project's registered clone, fetching missing commits safely when necessary. It returns invalid-argument for a malformed base or head, unknown-project when id does not exist, and external-unavailable when the registered clone is missing, unreadable or shallow, the commits remain missing after fetching, or git fails. Caller cancellation returns context.Cause(ctx) unchanged.
 	ValidateSegmentLinear(ctx context.Context, id ProjectID, base, head string) (LinearState, error)

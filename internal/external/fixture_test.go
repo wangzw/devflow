@@ -8,6 +8,7 @@ import (
 	"github.com/vislake/speed/pkg/core"
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/external/github/rest"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/sandbox"
@@ -74,6 +75,15 @@ func (f *fixture) Register(project string) Project {
 		f.t.Fatalf("Register(%s): %v", project, err)
 	}
 	return projectResult
+}
+
+func newTestGitHubCore(t *testing.T, o Options, configure ...func(*rest.CoreConfig)) *rest.Core {
+	t.Helper()
+	core, err := newGitHubCore(o, configure...)
+	if err != nil {
+		t.Fatalf("newGitHubCore: %v", err)
+	}
+	return core
 }
 
 func drainClockWaiters(t *testing.T, f *fixture) {

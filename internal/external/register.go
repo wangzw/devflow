@@ -17,7 +17,6 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
-	"github.com/wangzw/devflow/internal/external/github"
 )
 
 const lsRemoteLimit = 30 * time.Second
@@ -229,12 +228,12 @@ func unresolvedNameError() error {
 }
 
 func (m *module) githubRepositoryByID(ctx context.Context, repoID int64) (repositoryInfo, bool, error) {
-	page, err := m.gh.Get(ctx, "/repositories/"+strconv.FormatInt(repoID, 10), nil)
+	page, err := readGitHubPage(ctx, m.gh, "/repositories/"+strconv.FormatInt(repoID, 10), nil)
 	if err != nil {
 		if callerCanceled(ctx, err) {
 			return repositoryInfo{}, false, err
 		}
-		if errors.Is(err, github.ErrNotFound) {
+		if githubReadMissing(err) {
 			return repositoryInfo{}, false, nil
 		}
 		return repositoryInfo{}, false, githubUnavailable(err, "failed to read GitHub repository by ID %d", repoID)
@@ -250,12 +249,12 @@ func (m *module) githubRepositoryByID(ctx context.Context, repoID int64) (reposi
 }
 
 func (m *module) githubRepository(ctx context.Context, name string) (repositoryInfo, error) {
-	page, err := m.gh.Get(ctx, repositoryAPIPath(name), nil)
+	page, err := readGitHubPage(ctx, m.gh, repositoryAPIPath(name), nil)
 	if err != nil {
 		if callerCanceled(ctx, err) {
 			return repositoryInfo{}, err
 		}
-		if errors.Is(err, github.ErrNotFound) {
+		if githubReadMissing(err) {
 			return repositoryInfo{}, apperr.Wrap(apperr.InvalidArgument, err, "repository %s is not visible on GitHub: the repository may not exist, or the gh login lacks permission", name)
 		}
 		return repositoryInfo{}, githubUnavailable(err, "failed to read GitHub repository %s", name)
@@ -275,12 +274,12 @@ func (m *module) githubBranchTip(ctx context.Context, name, branch string) (stri
 		return "", false, nil, nil
 	}
 	path := repositoryAPIPath(name) + "/git/ref/heads/" + url.PathEscape(branch)
-	page, err := m.gh.Get(ctx, path, nil)
+	page, err := readGitHubPage(ctx, m.gh, path, nil)
 	if err != nil {
 		if callerCanceled(ctx, err) {
 			return "", false, nil, err
 		}
-		if errors.Is(err, github.ErrNotFound) {
+		if githubReadMissing(err) {
 			return "", false, err, nil
 		}
 		return "", false, nil, githubUnavailable(err, "failed to read repository %s branch %s", name, branch)
