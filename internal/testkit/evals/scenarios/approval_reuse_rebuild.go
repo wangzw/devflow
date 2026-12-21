@@ -66,7 +66,7 @@ func arRebuildScenario() evals.Scenario {
 		landDeleteRemoteBranchOpen(w, branch2)
 		landIssueUpdate(w, issue2, "closed", "completed", nil)
 		w.StartWithGrace(time.Second)
-		landQueue(w, evals.TrainOutcome{Kind: evals.TrainChecking, After: 50 * time.Millisecond})
+		landQueue(w, trainOutcome{Kind: trainChecking, After: 50 * time.Millisecond})
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {
@@ -456,13 +456,13 @@ func arMechanicalFailureScenario() evals.Scenario {
 		landApproveUnit(w, arch, issue3, c3)
 		landBoardUnitOpening(w, eng2, issue3, segUnit3, c3, base3)
 		landQueue(w,
-			evals.TrainOutcome{Kind: evals.TrainFail, FailedJobs: []string{"lint"}, After: 3000 * time.Millisecond},
-			evals.TrainOutcome{Kind: evals.TrainLand, After: 100 * time.Millisecond},
+			trainOutcome{Kind: trainFail, FailedJobs: []string{"lint"}, After: 3000 * time.Millisecond},
+			trainOutcome{Kind: trainLand, After: 100 * time.Millisecond},
 		)
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {
-			return len(arTrainSubmitActions(rec)) >= 1 && len(landRecordCalls(rec, issue1, "boarded")) >= 1
+			return landHasRecordEvent(rec, issue1, "unboarded")
 		}, Do: func(w *evals.World) {
 			w.Repo(landProject).Land(branch3)
 			landWaitItemEvent(w, w.FakeSession("engineer-2"), fmt.Sprintf("#%d", issue3), "landed")
@@ -806,6 +806,7 @@ func arMechanicalFailureScenario() evals.Scenario {
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "unboarded", map[string]any{
 			"note": "合并段因 lint 失败：冲突解决时引入 gofmt 格式问题，先取消并下车，稍后按同一批准重建修正；旧合并段分支留到新合并段被接收之后再删。",
 		})
+		time.Sleep(2200 * time.Millisecond)
 		landDemoTrainStatus(d)
 		secondSubmit, secondSeg := buildSegment("temp/1-mech2", seg2,
 			"package main\n\nconst Shared = \"unit\"\n\nconst TargetShared = \"target\"\n")
@@ -894,7 +895,7 @@ func arSubstantiveConflictScenario() evals.Scenario {
 		landWaitItemEvent(w, eng2, fmt.Sprintf("#%d", issue2), "landed")
 		landDeleteRemoteBranchOpen(w, branch2)
 		landIssueUpdate(w, issue2, "closed", "completed", nil)
-		landQueue(w, evals.TrainOutcome{Kind: evals.TrainLand, After: 150 * time.Millisecond})
+		landQueue(w, trainOutcome{Kind: trainLand, After: 150 * time.Millisecond})
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {

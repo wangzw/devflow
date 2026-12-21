@@ -114,8 +114,8 @@
     },
     {
       "Seq": 8,
-      "Start": "2020-01-01T00:00:33Z",
-      "End": "2020-01-01T00:00:33Z",
+      "Start": "2020-01-01T00:00:34Z",
+      "End": "2020-01-01T00:00:34Z",
       "Message": 0,
       "Agent": "",
       "Kind": "scheduled",
@@ -126,8 +126,8 @@
     },
     {
       "Seq": 9,
-      "Start": "2020-01-01T00:00:34Z",
-      "End": "2020-01-01T00:00:35Z",
+      "Start": "2020-01-01T00:00:35Z",
+      "End": "2020-01-01T00:00:36Z",
       "Message": 8,
       "Agent": "",
       "Kind": "tool",
@@ -141,8 +141,8 @@
     },
     {
       "Seq": 10,
-      "Start": "2020-01-01T00:00:36Z",
-      "End": "2020-01-01T00:00:37Z",
+      "Start": "2020-01-01T00:00:37Z",
+      "End": "2020-01-01T00:00:38Z",
       "Message": 9,
       "Agent": "",
       "Kind": "tool",
@@ -155,8 +155,8 @@
     },
     {
       "Seq": 11,
-      "Start": "2020-01-01T00:00:38Z",
-      "End": "2020-01-01T00:00:39Z",
+      "Start": "2020-01-01T00:00:39Z",
+      "End": "2020-01-01T00:00:40Z",
       "Message": 10,
       "Agent": "",
       "Kind": "tool",
@@ -167,7 +167,7 @@
     },
     {
       "Seq": 12,
-      "Start": "2020-01-01T00:00:40Z",
+      "Start": "2020-01-01T00:00:41Z",
       "End": "2020-01-01T00:00:42Z",
       "Message": 11,
       "Agent": "",
@@ -178,11 +178,18 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 0,
+        "cursor": 1,
         "next_base": "0000000000000000000000000000000000000004",
-        "observed_at": "2020-01-01T00:00:41Z",
+        "observed_at": "2020-01-01T00:00:33Z",
         "paused": false,
-        "resources": {},
+        "resources": {
+          "hosted": {
+            "available": null,
+            "in_progress": 0,
+            "max_concurrent_jobs": null,
+            "pending": 0
+          }
+        },
         "segments": [],
         "target": "main",
         "target_head": "0000000000000000000000000000000000000004"

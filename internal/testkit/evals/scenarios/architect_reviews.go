@@ -1538,12 +1538,10 @@ func archCancelSegmentOpen(withEngineer2 bool) func(*evals.World) {
 		archRecord(w, "architect-a", []string{"#1"}, "approved", map[string]any{"commit": commit})
 		archSetLabels(w, 1)
 		archRecord(w, "architect-a", []string{"#1"}, "boarded", map[string]any{"branch": archCancelTrainBranch, "commit": commit, "base": base})
-		if _, err := w.Train().Seed(evals.TrainSeed{
+		landSeed(w, trainSeed{
 			Target: "main", Branch: archCancelTrainBranch, Base: base, Head: commit,
 			Tag: "#1", RequestedBy: w.Name("engineer-1"), State: "checking",
-		}); err != nil {
-			panic(fmt.Sprintf("architect scenario open: seeding train segment: %v", err))
-		}
+		})
 	}
 }
 
@@ -1565,9 +1563,7 @@ func archCancelSegmentScript(withEngineer2 bool) []evals.Step {
 			_, ok = archMessageToIssue(rec, "engineer-2", 1, dispatch.Seq)
 			return ok
 		}, Do: func(w *evals.World) {
-			if err := w.Train().CancelSegment(1, w.Name("engineer-2"), "User reported a defect in unit #1"); err != nil {
-				panic(fmt.Sprintf("architect script: cancelling segment: %v", err))
-			}
+			landCancelSegment(w, 1, w.Name("engineer-2"), "User reported a defect in unit #1")
 			s := w.FakeSession("engineer-2")
 			if r := s.Call("ledger.record", map[string]any{
 				"items": []string{"#1"}, "event": "unboarded", "note": "Engineer-2 cancelled the merge segment; unit #1 is off the train",

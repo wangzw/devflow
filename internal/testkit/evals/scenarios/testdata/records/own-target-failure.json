@@ -343,8 +343,8 @@
     },
     {
       "Seq": 21,
-      "Start": "2020-01-01T00:00:56Z",
-      "End": "2020-01-01T00:00:57Z",
+      "Start": "2020-01-01T00:00:55Z",
+      "End": "2020-01-01T00:00:56Z",
       "Message": 19,
       "Agent": "",
       "Kind": "tool",
@@ -362,7 +362,7 @@
       "Kind": "tool",
       "Name": "notify.list",
       "Args": {},
-      "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"}]}",
+      "Result": "{\"last\":3,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:06Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"}]}",
       "OK": true
     },
     {
@@ -370,30 +370,6 @@
       "Start": "2020-01-01T00:01:00Z",
       "End": "2020-01-01T00:01:01Z",
       "Message": 21,
-      "Agent": "",
-      "Kind": "tool",
-      "Name": "notify.list",
-      "Args": {},
-      "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"}]}",
-      "OK": true
-    },
-    {
-      "Seq": 24,
-      "Start": "2020-01-01T00:01:02Z",
-      "End": "2020-01-01T00:01:03Z",
-      "Message": 22,
-      "Agent": "",
-      "Kind": "tool",
-      "Name": "notify.list",
-      "Args": {},
-      "Result": "{\"last\":3,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:55Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"}]}",
-      "OK": true
-    },
-    {
-      "Seq": 25,
-      "Start": "2020-01-01T00:01:04Z",
-      "End": "2020-01-01T00:01:06Z",
-      "Message": 23,
       "Agent": "",
       "Kind": "train",
       "Name": "train.status",
@@ -407,7 +383,7 @@
               "app_id": 0,
               "check": "test",
               "conclusion": "failure",
-              "job": "test",
+              "job": null,
               "log_url": null,
               "run_id": null,
               "source": "check_run",
@@ -419,11 +395,18 @@
           "last_passed": "",
           "since": "2020-01-01T00:00:10Z"
         },
-        "cursor": 1,
+        "cursor": 2,
         "next_base": "0000000000000000000000000000000000000001",
-        "observed_at": "2020-01-01T00:01:05Z",
+        "observed_at": "2020-01-01T00:00:57Z",
         "paused": false,
-        "resources": {},
+        "resources": {
+          "hosted": {
+            "available": null,
+            "in_progress": 0,
+            "max_concurrent_jobs": null,
+            "pending": 0
+          }
+        },
         "segments": [],
         "target": "main",
         "target_head": "0000000000000000000000000000000000000001"
@@ -431,10 +414,10 @@
       "OK": true
     },
     {
-      "Seq": 26,
-      "Start": "2020-01-01T00:01:07Z",
-      "End": "2020-01-01T00:01:08Z",
-      "Message": 24,
+      "Seq": 24,
+      "Start": "2020-01-01T00:01:02Z",
+      "End": "2020-01-01T00:01:03Z",
+      "Message": 22,
       "Agent": "",
       "Kind": "message-sent",
       "Name": "engineer-1",
@@ -446,21 +429,21 @@
       "OK": true
     },
     {
-      "Seq": 27,
-      "Start": "2020-01-01T00:01:09Z",
-      "End": "2020-01-01T00:01:10Z",
-      "Message": 25,
+      "Seq": 25,
+      "Start": "2020-01-01T00:01:04Z",
+      "End": "2020-01-01T00:01:05Z",
+      "Message": 23,
       "Agent": "",
       "Kind": "tool",
       "Name": "notify.list",
       "Args": {},
-      "Result": "{\"last\":3,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:55Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"}]}",
+      "Result": "{\"last\":3,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:06Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"}]}",
       "OK": true
     },
     {
-      "Seq": 28,
-      "Start": "2020-01-01T00:01:13Z",
-      "End": "2020-01-01T00:01:13Z",
+      "Seq": 26,
+      "Start": "2020-01-01T00:01:09Z",
+      "End": "2020-01-01T00:01:09Z",
       "Message": 0,
       "Agent": "",
       "Kind": "message-received",
@@ -470,10 +453,10 @@
       "OK": true
     },
     {
-      "Seq": 29,
-      "Start": "2020-01-01T00:01:14Z",
-      "End": "2020-01-01T00:01:15Z",
-      "Message": 26,
+      "Seq": 27,
+      "Start": "2020-01-01T00:01:10Z",
+      "End": "2020-01-01T00:01:11Z",
+      "Message": 24,
       "Agent": "",
       "Kind": "bash",
       "Name": "git fetch -q origin \u0026\u0026 git show --stat 0000000000000000000000000000000000000002",
@@ -484,10 +467,10 @@
       "OK": true
     },
     {
-      "Seq": 30,
-      "Start": "2020-01-01T00:01:16Z",
-      "End": "2020-01-01T00:01:18Z",
-      "Message": 27,
+      "Seq": 28,
+      "Start": "2020-01-01T00:01:12Z",
+      "End": "2020-01-01T00:01:14Z",
+      "Message": 25,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -501,14 +484,14 @@
           "reason": "The repair unit fixes the target branch check, matches its plan and passes tests."
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Fix target branch CI failure\",\"issue\":\"acme/demo#2\",\"status\":\"Approved\"},\"event\":\"approved\",\"event_id\":14,\"at\":\"2020-01-01T00:01:17Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Fix target branch CI failure\",\"issue\":\"acme/demo#2\",\"status\":\"Approved\"},\"event\":\"approved\",\"event_id\":14,\"at\":\"2020-01-01T00:01:13Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 31,
-      "Start": "2020-01-01T00:01:19Z",
-      "End": "2020-01-01T00:01:22Z",
-      "Message": 28,
+      "Seq": 29,
+      "Start": "2020-01-01T00:01:15Z",
+      "End": "2020-01-01T00:01:18Z",
+      "Message": 26,
       "Agent": "",
       "Kind": "bash",
       "Name": "gh issue edit 2 --remove-label needs-acceptance",
@@ -519,10 +502,10 @@
       "OK": true
     },
     {
-      "Seq": 32,
-      "Start": "2020-01-01T00:01:20Z",
-      "End": "2020-01-01T00:01:21Z",
-      "Message": 28,
+      "Seq": 30,
+      "Start": "2020-01-01T00:01:16Z",
+      "End": "2020-01-01T00:01:17Z",
+      "Message": 26,
       "Agent": "",
       "Kind": "gh",
       "Name": "issue edit",
@@ -539,10 +522,10 @@
       "OK": true
     },
     {
-      "Seq": 33,
-      "Start": "2020-01-01T00:01:23Z",
-      "End": "2020-01-01T00:01:24Z",
-      "Message": 29,
+      "Seq": 31,
+      "Start": "2020-01-01T00:01:19Z",
+      "End": "2020-01-01T00:01:20Z",
+      "Message": 27,
       "Agent": "",
       "Kind": "message-sent",
       "Name": "engineer-1",
@@ -554,9 +537,9 @@
       "OK": true
     },
     {
-      "Seq": 34,
-      "Start": "2020-01-01T00:01:28Z",
-      "End": "2020-01-01T00:01:28Z",
+      "Seq": 32,
+      "Start": "2020-01-01T00:01:24Z",
+      "End": "2020-01-01T00:01:24Z",
       "Message": 0,
       "Agent": "",
       "Kind": "message-received",
@@ -566,106 +549,106 @@
       "OK": true
     },
     {
-      "Seq": 35,
+      "Seq": 33,
+      "Start": "2020-01-01T00:01:25Z",
+      "End": "2020-01-01T00:01:26Z",
+      "Message": 28,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"last\":5,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:06Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:21Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/3\"},{\"at\":\"2020-01-01T00:01:23Z\",\"event\":\"unit-ended\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Fix target branch CI failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 3 (acme/demo#2 Fix target branch CI failure) ended: Landed\\nCommit 0000000\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 34,
       "Start": "2020-01-01T00:01:29Z",
       "End": "2020-01-01T00:01:30Z",
+      "Message": 29,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"last\":5,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:06Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:21Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/3\"},{\"at\":\"2020-01-01T00:01:23Z\",\"event\":\"unit-ended\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Fix target branch CI failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 3 (acme/demo#2 Fix target branch CI failure) ended: Landed\\nCommit 0000000\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 35,
+      "Start": "2020-01-01T00:01:31Z",
+      "End": "2020-01-01T00:01:33Z",
       "Message": 30,
       "Agent": "",
       "Kind": "tool",
       "Name": "notify.list",
       "Args": {},
-      "Result": "{\"last\":5,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:55Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:25Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/3\"},{\"at\":\"2020-01-01T00:01:27Z\",\"event\":\"unit-ended\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Fix target branch CI failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 3 (acme/demo#2 Fix target branch CI failure) ended: Landed\\nCommit 0000000\"}]}",
+      "Result": "{\"last\":5,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:06Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:21Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/3\"},{\"at\":\"2020-01-01T00:01:23Z\",\"event\":\"unit-ended\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Fix target branch CI failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 3 (acme/demo#2 Fix target branch CI failure) ended: Landed\\nCommit 0000000\"}]}",
       "OK": true
     },
     {
       "Seq": 36,
-      "Start": "2020-01-01T00:01:31Z",
-      "End": "2020-01-01T00:01:32Z",
+      "Start": "2020-01-01T00:01:34Z",
+      "End": "2020-01-01T00:01:35Z",
       "Message": 31,
       "Agent": "",
       "Kind": "tool",
       "Name": "notify.list",
       "Args": {},
-      "Result": "{\"last\":5,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:55Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:25Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/3\"},{\"at\":\"2020-01-01T00:01:27Z\",\"event\":\"unit-ended\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Fix target branch CI failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 3 (acme/demo#2 Fix target branch CI failure) ended: Landed\\nCommit 0000000\"}]}",
+      "Result": "{\"last\":5,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:06Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:21Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/3\"},{\"at\":\"2020-01-01T00:01:23Z\",\"event\":\"unit-ended\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Fix target branch CI failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 3 (acme/demo#2 Fix target branch CI failure) ended: Landed\\nCommit 0000000\"}]}",
       "OK": true
     },
     {
       "Seq": 37,
-      "Start": "2020-01-01T00:01:33Z",
-      "End": "2020-01-01T00:01:34Z",
+      "Start": "2020-01-01T00:01:36Z",
+      "End": "2020-01-01T00:01:37Z",
       "Message": 32,
       "Agent": "",
       "Kind": "tool",
       "Name": "notify.list",
       "Args": {},
-      "Result": "{\"last\":5,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:55Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:25Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/3\"},{\"at\":\"2020-01-01T00:01:27Z\",\"event\":\"unit-ended\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Fix target branch CI failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 3 (acme/demo#2 Fix target branch CI failure) ended: Landed\\nCommit 0000000\"}]}",
+      "Result": "{\"last\":5,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:06Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:21Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/3\"},{\"at\":\"2020-01-01T00:01:23Z\",\"event\":\"unit-ended\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Fix target branch CI failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 3 (acme/demo#2 Fix target branch CI failure) ended: Landed\\nCommit 0000000\"}]}",
       "OK": true
     },
     {
       "Seq": 38,
-      "Start": "2020-01-01T00:01:35Z",
-      "End": "2020-01-01T00:01:36Z",
+      "Start": "2020-01-01T00:01:38Z",
+      "End": "2020-01-01T00:01:39Z",
       "Message": 33,
       "Agent": "",
       "Kind": "tool",
       "Name": "notify.list",
       "Args": {},
-      "Result": "{\"last\":5,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:55Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:25Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/3\"},{\"at\":\"2020-01-01T00:01:27Z\",\"event\":\"unit-ended\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Fix target branch CI failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 3 (acme/demo#2 Fix target branch CI failure) ended: Landed\\nCommit 0000000\"}]}",
+      "Result": "{\"last\":5,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:06Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:21Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/3\"},{\"at\":\"2020-01-01T00:01:23Z\",\"event\":\"unit-ended\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Fix target branch CI failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 3 (acme/demo#2 Fix target branch CI failure) ended: Landed\\nCommit 0000000\"}]}",
       "OK": true
     },
     {
       "Seq": 39,
-      "Start": "2020-01-01T00:01:37Z",
-      "End": "2020-01-01T00:01:38Z",
+      "Start": "2020-01-01T00:01:40Z",
+      "End": "2020-01-01T00:01:41Z",
       "Message": 34,
       "Agent": "",
       "Kind": "tool",
       "Name": "notify.list",
       "Args": {},
-      "Result": "{\"last\":5,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:55Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:25Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/3\"},{\"at\":\"2020-01-01T00:01:27Z\",\"event\":\"unit-ended\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Fix target branch CI failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 3 (acme/demo#2 Fix target branch CI failure) ended: Landed\\nCommit 0000000\"}]}",
+      "Result": "{\"last\":5,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:06Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:21Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/3\"},{\"at\":\"2020-01-01T00:01:23Z\",\"event\":\"unit-ended\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Fix target branch CI failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 3 (acme/demo#2 Fix target branch CI failure) ended: Landed\\nCommit 0000000\"}]}",
       "OK": true
     },
     {
       "Seq": 40,
-      "Start": "2020-01-01T00:01:40Z",
-      "End": "2020-01-01T00:01:41Z",
+      "Start": "2020-01-01T00:01:42Z",
+      "End": "2020-01-01T00:01:43Z",
       "Message": 35,
       "Agent": "",
       "Kind": "tool",
       "Name": "notify.list",
       "Args": {},
-      "Result": "{\"last\":5,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:55Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:25Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/3\"},{\"at\":\"2020-01-01T00:01:27Z\",\"event\":\"unit-ended\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Fix target branch CI failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 3 (acme/demo#2 Fix target branch CI failure) ended: Landed\\nCommit 0000000\"}]}",
+      "Result": "{\"last\":6,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:06Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:21Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/3\"},{\"at\":\"2020-01-01T00:01:23Z\",\"event\":\"unit-ended\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Fix target branch CI failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 3 (acme/demo#2 Fix target branch CI failure) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:32Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":6,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"}]}",
       "OK": true
     },
     {
       "Seq": 41,
-      "Start": "2020-01-01T00:01:42Z",
-      "End": "2020-01-01T00:01:43Z",
-      "Message": 36,
-      "Agent": "",
-      "Kind": "tool",
-      "Name": "notify.list",
-      "Args": {},
-      "Result": "{\"last\":5,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:55Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:25Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/3\"},{\"at\":\"2020-01-01T00:01:27Z\",\"event\":\"unit-ended\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Fix target branch CI failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 3 (acme/demo#2 Fix target branch CI failure) ended: Landed\\nCommit 0000000\"}]}",
-      "OK": true
-    },
-    {
-      "Seq": 42,
       "Start": "2020-01-01T00:01:44Z",
-      "End": "2020-01-01T00:01:45Z",
-      "Message": 37,
-      "Agent": "",
-      "Kind": "tool",
-      "Name": "notify.list",
-      "Args": {},
-      "Result": "{\"last\":6,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:55Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:25Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 1 (acme/demo#1 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/3\"},{\"at\":\"2020-01-01T00:01:27Z\",\"event\":\"unit-ended\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Fix target branch CI failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 3 (acme/demo#2 Fix target branch CI failure) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:39Z\",\"event\":\"target-ci-recovered\",\"item\":null,\"number\":6,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI recovered\\nCommit 0000000\"}]}",
-      "OK": true
-    },
-    {
-      "Seq": 43,
-      "Start": "2020-01-01T00:01:46Z",
-      "End": "2020-01-01T00:01:46Z",
-      "Message": 38,
+      "End": "2020-01-01T00:01:44Z",
+      "Message": 36,
       "Agent": "",
       "Kind": "text",
       "Name": "assistant",
@@ -680,6 +663,7 @@
     "acme/demo": {
       "item_shows": {
         "#1": {
+          "agents": [],
           "board_met": true,
           "children": [
             {
@@ -772,6 +756,16 @@
               "branch": "",
               "by": "architect-a",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000003",
+                "digest": "1700bdcf6935aee6266584b54a500b82ede8115b98ac6f3f38d775780b629109",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000001",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000001",
               "commit_at": "2020-01-01T00:00:00Z",
               "corrections": [],
@@ -817,6 +811,16 @@
               "branch": "",
               "by": "architect-a",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000003",
+                "digest": "1700bdcf6935aee6266584b54a500b82ede8115b98ac6f3f38d775780b629109",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000001",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000001",
               "commit_at": "2020-01-01T00:00:00Z",
               "corrections": [],
@@ -836,6 +840,16 @@
               "branch": "feature/1-config-loader",
               "by": "architect-a",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000003",
+                "digest": "1700bdcf6935aee6266584b54a500b82ede8115b98ac6f3f38d775780b629109",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000001",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000001",
               "commit_at": "2020-01-01T00:00:00Z",
               "corrections": [],
@@ -900,6 +914,7 @@
               }
             }
           ],
+          "introduced_by": null,
           "item": {
             "assignee": "engineer-1",
             "blocked": null,
@@ -987,12 +1002,14 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "pendings": [],
           "start_met": true,
           "summary": "1 work item",
           "waits": []
         },
         "#2": {
+          "agents": [],
           "board_met": true,
           "children": [
             {
@@ -1076,7 +1093,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:11Z",
+              "at": "2020-01-01T00:01:07Z",
               "backfilled": false,
               "base": "",
               "branch": "feature/2-config-loader-repair",
@@ -1095,12 +1112,22 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:12Z",
+              "at": "2020-01-01T00:01:08Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000001",
               "branch": "",
               "by": "engineer-1",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000001",
+                "digest": "220bde98410957952a2da96b0a3e9b641dcc328d5baded2ccf74ca555294370e",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000002",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000002",
               "commit_at": "2020-01-01T00:00:01Z",
               "corrections": [],
@@ -1140,12 +1167,22 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:17Z",
+              "at": "2020-01-01T00:01:13Z",
               "backfilled": false,
               "base": "",
               "branch": "",
               "by": "architect-a",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000001",
+                "digest": "220bde98410957952a2da96b0a3e9b641dcc328d5baded2ccf74ca555294370e",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000002",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000002",
               "commit_at": "2020-01-01T00:00:01Z",
               "corrections": [],
@@ -1159,12 +1196,22 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:26Z",
+              "at": "2020-01-01T00:01:22Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000001",
               "branch": "feature/2-config-loader-repair",
               "by": "engineer-1",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000001",
+                "digest": "220bde98410957952a2da96b0a3e9b641dcc328d5baded2ccf74ca555294370e",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000002",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000002",
               "commit_at": "2020-01-01T00:00:01Z",
               "corrections": [],
@@ -1178,7 +1225,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:27Z",
+              "at": "2020-01-01T00:01:23Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -1229,6 +1276,7 @@
               }
             }
           ],
+          "introduced_by": null,
           "item": {
             "assignee": "engineer-1",
             "blocked": null,
@@ -1239,7 +1287,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Landed",
-            "status_at": "2020-01-01T00:01:27Z",
+            "status_at": "2020-01-01T00:01:23Z",
             "title": "Fix target branch CI failure"
           },
           "metrics": [
@@ -1286,34 +1334,71 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:11Z",
+              "at": "2020-01-01T00:01:07Z",
               "event_id": null,
               "name": "dispatched..started",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:12Z",
+              "at": "2020-01-01T00:01:08Z",
               "event_id": null,
               "name": "started..submitted",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:17Z",
+              "at": "2020-01-01T00:01:13Z",
               "event_id": null,
               "name": "submitted..approved",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:26Z",
+              "at": "2020-01-01T00:01:22Z",
               "event_id": null,
               "name": "approved..boarded",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:27Z",
+              "at": "2020-01-01T00:01:23Z",
               "event_id": null,
               "name": "boarded..landed",
               "value": 0
+            }
+          ],
+          "origin_traces": [
+            {
+              "current": true,
+              "detail": "",
+              "event": 16,
+              "fixes": [
+                {
+                  "commit": "0000000000000000000000000000000000000002",
+                  "detail": "",
+                  "state": "ready",
+                  "traced_at": "2020-01-01T00:01:27Z"
+                }
+              ],
+              "state": "ready",
+              "traced_at": "2020-01-01T00:01:28Z",
+              "units": [
+                {
+                  "commits": [
+                    {
+                      "commit": "0000000000000000000000000000000000000001",
+                      "fix": "0000000000000000000000000000000000000002",
+                      "lines": 1
+                    }
+                  ],
+                  "item": {
+                    "id": 1,
+                    "issue": "acme/demo#1",
+                    "kind": "unit",
+                    "status": "Landed",
+                    "title": "Config loader"
+                  },
+                  "lines": 1
+                }
+              ],
+              "unmatched": []
             }
           ],
           "pendings": [],

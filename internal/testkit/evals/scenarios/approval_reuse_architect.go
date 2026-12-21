@@ -64,7 +64,7 @@ func arArchitectScenario() evals.Scenario {
 			"base":   targetBase,
 			"note":   "解决与目标分支在 shared.go 的机械性冲突：保留双方常量，行为与批准一致。",
 		})
-		landQueue(w, evals.TrainOutcome{Kind: evals.TrainLand, After: 150 * time.Millisecond})
+		landQueue(w, trainOutcome{Kind: trainLand, After: 150 * time.Millisecond})
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {

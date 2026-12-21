@@ -67,7 +67,7 @@ func archDecisionAndCausesOpen(w *evals.World) {
 		"format.go": "package main\n\nfunc Format() string { return \"broken\" }\n",
 	})
 	_ = brokenIssue
-	w.Train().SetBroken("main", []string{"test"})
+	landSetBroken(w, "main", []string{"test"})
 	archSetWorkflowRun(w, archFailureRun(1, commit, 1, time.Now(), false))
 	archWaitNotifications(w, "architect-a", func(list archNotifyList) bool {
 		for _, n := range list.Notifications {

@@ -1248,8 +1248,8 @@
     },
     {
       "Seq": 80,
-      "Start": "2020-01-01T00:03:03Z",
-      "End": "2020-01-01T00:03:03Z",
+      "Start": "2020-01-01T00:03:04Z",
+      "End": "2020-01-01T00:03:04Z",
       "Message": 0,
       "Agent": "",
       "Kind": "message-received",
@@ -1260,7 +1260,7 @@
     },
     {
       "Seq": 81,
-      "Start": "2020-01-01T00:03:04Z",
+      "Start": "2020-01-01T00:03:05Z",
       "End": "2020-01-01T00:03:06Z",
       "Message": 76,
       "Agent": "wf_engineer-1-1",
@@ -1273,9 +1273,16 @@
         "broken": null,
         "cursor": 0,
         "next_base": "0000000000000000000000000000000000000001",
-        "observed_at": "2020-01-01T00:03:05Z",
+        "observed_at": "2020-01-01T00:03:02Z",
         "paused": false,
-        "resources": {},
+        "resources": {
+          "hosted": {
+            "available": null,
+            "in_progress": 0,
+            "max_concurrent_jobs": null,
+            "pending": 0
+          }
+        },
         "segments": [],
         "target": "main",
         "target_head": "0000000000000000000000000000000000000001"
@@ -1299,7 +1306,7 @@
     {
       "Seq": 83,
       "Start": "2020-01-01T00:03:09Z",
-      "End": "2020-01-01T00:03:10Z",
+      "End": "2020-01-01T00:03:11Z",
       "Message": 78,
       "Agent": "",
       "Kind": "train",
@@ -1315,6 +1322,7 @@
         }
       },
       "Result": {
+        "accepted_at": "2020-01-01T00:03:10Z",
         "cursor": 1,
         "position": 1,
         "segment_id": 1,
@@ -1325,8 +1333,8 @@
     },
     {
       "Seq": 84,
-      "Start": "2020-01-01T00:03:11Z",
-      "End": "2020-01-01T00:03:13Z",
+      "Start": "2020-01-01T00:03:12Z",
+      "End": "2020-01-01T00:03:14Z",
       "Message": 79,
       "Agent": "",
       "Kind": "tool",
@@ -1342,13 +1350,13 @@
           ]
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Parallel export pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":20,\"at\":\"2020-01-01T00:03:12Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Parallel export pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":20,\"at\":\"2020-01-01T00:03:13Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
       "Seq": 85,
-      "Start": "2020-01-01T00:03:14Z",
-      "End": "2020-01-01T00:03:15Z",
+      "Start": "2020-01-01T00:03:15Z",
+      "End": "2020-01-01T00:03:16Z",
       "Message": 80,
       "Agent": "a_engineer-1-4",
       "Kind": "bash",
@@ -1361,8 +1369,8 @@
     },
     {
       "Seq": 86,
-      "Start": "2020-01-01T00:03:16Z",
-      "End": "2020-01-01T00:03:17Z",
+      "Start": "2020-01-01T00:03:17Z",
+      "End": "2020-01-01T00:03:18Z",
       "Message": 81,
       "Agent": "a_engineer-1-4",
       "Kind": "bash",
@@ -1375,8 +1383,8 @@
     },
     {
       "Seq": 87,
-      "Start": "2020-01-01T00:03:18Z",
-      "End": "2020-01-01T00:03:19Z",
+      "Start": "2020-01-01T00:03:19Z",
+      "End": "2020-01-01T00:03:20Z",
       "Message": 82,
       "Agent": "a_engineer-1-4",
       "Kind": "bash",
@@ -1531,6 +1539,16 @@
               "branch": "",
               "by": "engineer-1",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000001",
+                "digest": "03a19770e5e99cf14aa84b85705b23b0e988d5353f4a069eb78175a6807e0846",
+                "files": 6,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000006",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000006",
               "commit_at": "2020-01-01T00:00:00Z",
               "corrections": [],
@@ -1570,12 +1588,22 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:03:02Z",
+              "at": "2020-01-01T00:03:03Z",
               "backfilled": false,
               "base": "",
               "branch": "",
               "by": "architect-a",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000001",
+                "digest": "03a19770e5e99cf14aa84b85705b23b0e988d5353f4a069eb78175a6807e0846",
+                "files": 6,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000006",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000006",
               "commit_at": "2020-01-01T00:00:00Z",
               "corrections": [],
@@ -1589,12 +1617,22 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:03:12Z",
+              "at": "2020-01-01T00:03:13Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000001",
               "branch": "train/main/20260102T000001",
               "by": "engineer-1",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000001",
+                "digest": "03a19770e5e99cf14aa84b85705b23b0e988d5353f4a069eb78175a6807e0846",
+                "files": 6,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000006",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000006",
               "commit_at": "2020-01-01T00:00:00Z",
               "corrections": [],
@@ -1618,7 +1656,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Boarded",
-            "status_at": "2020-01-01T00:03:12Z",
+            "status_at": "2020-01-01T00:03:13Z",
             "title": "Parallel export pipeline"
           },
           "metrics": [
@@ -1677,13 +1715,13 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:03:02Z",
+              "at": "2020-01-01T00:03:03Z",
               "event_id": null,
               "name": "submitted..approved",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:03:12Z",
+              "at": "2020-01-01T00:03:13Z",
               "event_id": null,
               "name": "approved..boarded",
               "value": 0
@@ -1884,7 +1922,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Boarded",
-            "status_at": "2020-01-01T00:03:12Z",
+            "status_at": "2020-01-01T00:03:13Z",
             "title": "Parallel export pipeline"
           },
           {

@@ -1342,12 +1342,10 @@ func ebStopPrepareBoarded(w *evals.World) ebStopSetup {
 		"items": []string{"#1"}, "event": "boarded", "branch": ebStopSegBranch, "commit": setup.commit, "base": base,
 	})
 	setup.segBranch = ebStopSegBranch
-	if _, err := w.Train().Seed(evals.TrainSeed{
+	landSeed(w, trainSeed{
 		Target: "main", Branch: ebStopSegBranch, Base: base, Head: setup.commit,
 		Tag: "#1", RequestedBy: w.Name(ebEngineer1), State: "checking",
-	}); err != nil {
-		ebPanicf("seeding merge train segment: %v", err)
-	}
+	})
 	return setup
 }
 

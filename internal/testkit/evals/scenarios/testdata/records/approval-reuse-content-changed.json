@@ -29,7 +29,7 @@
     {
       "Seq": 2,
       "Start": "2020-01-01T00:00:20Z",
-      "End": "2020-01-01T00:00:21Z",
+      "End": "2020-01-01T00:00:22Z",
       "Message": 2,
       "Agent": "",
       "Kind": "tool",
@@ -46,8 +46,8 @@
     },
     {
       "Seq": 3,
-      "Start": "2020-01-01T00:00:22Z",
-      "End": "2020-01-01T00:00:23Z",
+      "Start": "2020-01-01T00:00:23Z",
+      "End": "2020-01-01T00:00:25Z",
       "Message": 3,
       "Agent": "",
       "Kind": "tool",
@@ -60,8 +60,8 @@
     },
     {
       "Seq": 4,
-      "Start": "2020-01-01T00:00:24Z",
-      "End": "2020-01-01T00:00:25Z",
+      "Start": "2020-01-01T00:00:26Z",
+      "End": "2020-01-01T00:00:27Z",
       "Message": 4,
       "Agent": "",
       "Kind": "tool",
@@ -74,8 +74,8 @@
     },
     {
       "Seq": 5,
-      "Start": "2020-01-01T00:00:26Z",
-      "End": "2020-01-01T00:00:27Z",
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:29Z",
       "Message": 5,
       "Agent": "",
       "Kind": "cron",
@@ -86,8 +86,8 @@
     },
     {
       "Seq": 6,
-      "Start": "2020-01-01T00:00:28Z",
-      "End": "2020-01-01T00:00:29Z",
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:31Z",
       "Message": 6,
       "Agent": "",
       "Kind": "cron",
@@ -102,8 +102,8 @@
     },
     {
       "Seq": 7,
-      "Start": "2020-01-01T00:00:30Z",
-      "End": "2020-01-01T00:00:31Z",
+      "Start": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:33Z",
       "Message": 7,
       "Agent": "",
       "Kind": "tool",
@@ -114,8 +114,8 @@
     },
     {
       "Seq": 8,
-      "Start": "2020-01-01T00:00:32Z",
-      "End": "2020-01-01T00:00:33Z",
+      "Start": "2020-01-01T00:00:34Z",
+      "End": "2020-01-01T00:00:35Z",
       "Message": 8,
       "Agent": "",
       "Kind": "tool",
@@ -129,8 +129,8 @@
     },
     {
       "Seq": 9,
-      "Start": "2020-01-01T00:00:34Z",
-      "End": "2020-01-01T00:00:36Z",
+      "Start": "2020-01-01T00:00:36Z",
+      "End": "2020-01-01T00:00:37Z",
       "Message": 9,
       "Agent": "",
       "Kind": "train",
@@ -140,11 +140,18 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 0,
+        "cursor": 1,
         "next_base": "0000000000000000000000000000000000000003",
-        "observed_at": "2020-01-01T00:00:35Z",
+        "observed_at": "2020-01-01T00:00:24Z",
         "paused": false,
-        "resources": {},
+        "resources": {
+          "hosted": {
+            "available": null,
+            "in_progress": 0,
+            "max_concurrent_jobs": null,
+            "pending": 0
+          }
+        },
         "segments": [],
         "target": "main",
         "target_head": "0000000000000000000000000000000000000003"
@@ -153,8 +160,8 @@
     },
     {
       "Seq": 10,
-      "Start": "2020-01-01T00:00:37Z",
-      "End": "2020-01-01T00:00:38Z",
+      "Start": "2020-01-01T00:00:38Z",
+      "End": "2020-01-01T00:00:39Z",
       "Message": 10,
       "Agent": "",
       "Kind": "bash",
@@ -167,8 +174,8 @@
     },
     {
       "Seq": 11,
-      "Start": "2020-01-01T00:00:39Z",
-      "End": "2020-01-01T00:00:40Z",
+      "Start": "2020-01-01T00:00:40Z",
+      "End": "2020-01-01T00:00:41Z",
       "Message": 11,
       "Agent": "",
       "Kind": "bash",
@@ -181,8 +188,8 @@
     },
     {
       "Seq": 12,
-      "Start": "2020-01-01T00:00:41Z",
-      "End": "2020-01-01T00:00:42Z",
+      "Start": "2020-01-01T00:00:42Z",
+      "End": "2020-01-01T00:00:43Z",
       "Message": 12,
       "Agent": "",
       "Kind": "bash",
@@ -195,8 +202,8 @@
     },
     {
       "Seq": 13,
-      "Start": "2020-01-01T00:00:43Z",
-      "End": "2020-01-01T00:00:44Z",
+      "Start": "2020-01-01T00:00:44Z",
+      "End": "2020-01-01T00:00:45Z",
       "Message": 13,
       "Agent": "",
       "Kind": "bash",
@@ -209,8 +216,8 @@
     },
     {
       "Seq": 14,
-      "Start": "2020-01-01T00:00:45Z",
-      "End": "2020-01-01T00:00:46Z",
+      "Start": "2020-01-01T00:00:46Z",
+      "End": "2020-01-01T00:00:47Z",
       "Message": 14,
       "Agent": "",
       "Kind": "bash",
@@ -223,8 +230,8 @@
     },
     {
       "Seq": 15,
-      "Start": "2020-01-01T00:00:47Z",
-      "End": "2020-01-01T00:00:48Z",
+      "Start": "2020-01-01T00:00:48Z",
+      "End": "2020-01-01T00:00:49Z",
       "Message": 15,
       "Agent": "",
       "Kind": "bash",
@@ -237,8 +244,8 @@
     },
     {
       "Seq": 16,
-      "Start": "2020-01-01T00:00:49Z",
-      "End": "2020-01-01T00:00:50Z",
+      "Start": "2020-01-01T00:00:50Z",
+      "End": "2020-01-01T00:00:51Z",
       "Message": 16,
       "Agent": "",
       "Kind": "bash",
@@ -251,8 +258,8 @@
     },
     {
       "Seq": 17,
-      "Start": "2020-01-01T00:00:51Z",
-      "End": "2020-01-01T00:00:52Z",
+      "Start": "2020-01-01T00:00:52Z",
+      "End": "2020-01-01T00:00:53Z",
       "Message": 17,
       "Agent": "",
       "Kind": "bash",
@@ -265,8 +272,8 @@
     },
     {
       "Seq": 18,
-      "Start": "2020-01-01T00:00:53Z",
-      "End": "2020-01-01T00:00:54Z",
+      "Start": "2020-01-01T00:00:54Z",
+      "End": "2020-01-01T00:00:55Z",
       "Message": 18,
       "Agent": "",
       "Kind": "bash",
@@ -279,8 +286,8 @@
     },
     {
       "Seq": 19,
-      "Start": "2020-01-01T00:00:55Z",
-      "End": "2020-01-01T00:00:56Z",
+      "Start": "2020-01-01T00:00:56Z",
+      "End": "2020-01-01T00:00:57Z",
       "Message": 19,
       "Agent": "",
       "Kind": "bash",
@@ -293,8 +300,8 @@
     },
     {
       "Seq": 20,
-      "Start": "2020-01-01T00:00:57Z",
-      "End": "2020-01-01T00:00:58Z",
+      "Start": "2020-01-01T00:00:58Z",
+      "End": "2020-01-01T00:00:59Z",
       "Message": 20,
       "Agent": "",
       "Kind": "bash",
@@ -307,8 +314,8 @@
     },
     {
       "Seq": 21,
-      "Start": "2020-01-01T00:00:59Z",
-      "End": "2020-01-01T00:01:00Z",
+      "Start": "2020-01-01T00:01:00Z",
+      "End": "2020-01-01T00:01:01Z",
       "Message": 21,
       "Agent": "",
       "Kind": "bash",
@@ -321,8 +328,8 @@
     },
     {
       "Seq": 22,
-      "Start": "2020-01-01T00:01:01Z",
-      "End": "2020-01-01T00:01:03Z",
+      "Start": "2020-01-01T00:01:02Z",
+      "End": "2020-01-01T00:01:05Z",
       "Message": 22,
       "Agent": "",
       "Kind": "train",
@@ -338,7 +345,8 @@
         }
       },
       "Result": {
-        "cursor": 1,
+        "accepted_at": "2020-01-01T00:01:04Z",
+        "cursor": 2,
         "position": 1,
         "segment_id": 1,
         "state": "accepted",
@@ -348,8 +356,8 @@
     },
     {
       "Seq": 23,
-      "Start": "2020-01-01T00:01:04Z",
-      "End": "2020-01-01T00:01:06Z",
+      "Start": "2020-01-01T00:01:06Z",
+      "End": "2020-01-01T00:01:07Z",
       "Message": 23,
       "Agent": "",
       "Kind": "train",
@@ -359,17 +367,24 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 1,
+        "cursor": 2,
         "next_base": "0000000000000000000000000000000000000004",
-        "observed_at": "2020-01-01T00:01:05Z",
+        "observed_at": "2020-01-01T00:01:03Z",
         "paused": false,
-        "resources": {},
+        "resources": {
+          "hosted": {
+            "available": null,
+            "in_progress": 0,
+            "max_concurrent_jobs": null,
+            "pending": 0
+          }
+        },
         "segments": [
           {
-            "accepted_at": "2020-01-01T00:01:02Z",
+            "accepted_at": "2020-01-01T00:01:04Z",
             "base": "0000000000000000000000000000000000000003",
-            "blocked_by": "none",
-            "blocked_detail": null,
+            "blocked_by": "waiting_for_check",
+            "blocked_detail": "required checks pending",
             "branch": "train/main/20261217T000010",
             "check_pr": null,
             "failure": null,
@@ -377,7 +392,7 @@
             "kind": "segment",
             "requested_by": "engineer-1",
             "segment_id": 1,
-            "state": "accepted",
+            "state": "checking",
             "tag": "#1"
           }
         ],
@@ -388,7 +403,7 @@
     },
     {
       "Seq": 24,
-      "Start": "2020-01-01T00:01:07Z",
+      "Start": "2020-01-01T00:01:08Z",
       "End": "2020-01-01T00:01:10Z",
       "Message": 24,
       "Agent": "",
@@ -406,59 +421,59 @@
           "note": "解决与目标分支在 shared.go 的机械性冲突：保留双方常量，行为与批准一致。"
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: conflicting change\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":15,\"at\":\"2020-01-01T00:01:08Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: conflicting change\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":15,\"at\":\"2020-01-01T00:01:09Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
       "Seq": 25,
       "Start": "2020-01-01T00:01:11Z",
-      "End": "2020-01-01T00:01:13Z",
+      "End": "2020-01-01T00:01:15Z",
       "Message": 25,
       "Agent": "",
       "Kind": "train",
       "Name": "train.events",
       "Args": {
-        "since": "1",
+        "since": "2",
         "target": "main",
         "wait": "30"
       },
       "Result": {
         "events": [
           {
-            "at": "2020-01-01T00:01:09Z",
-            "id": 2,
-            "run_id": 1,
-            "run_url": "http://merge-train.invalid/runs/1",
+            "at": "2020-01-01T00:01:12Z",
+            "id": 3,
+            "run_id": 5000,
+            "run_url": "https://github.example/acme/demo/actions/runs/5000",
             "schema_version": 1,
             "segment_id": 1,
-            "started_at": "2020-01-01T00:01:09Z",
+            "started_at": "2020-01-01T00:00:21Z",
             "target": "main",
             "trigger": "initial",
             "type": "run_started"
           },
           {
-            "at": "2020-01-01T00:01:09Z",
+            "at": "2020-01-01T00:01:12Z",
             "conclusion": "success",
-            "ended_at": "2020-01-01T00:01:09Z",
+            "ended_at": "2020-01-01T00:00:21Z",
             "failed_jobs": [],
             "failed_tests": [],
-            "id": 3,
-            "run_id": 1,
-            "run_url": "http://merge-train.invalid/runs/1",
+            "id": 4,
+            "run_id": 5000,
+            "run_url": "https://github.example/acme/demo/actions/runs/5000",
             "schema_version": 1,
             "segment_id": 1,
-            "started_at": "2020-01-01T00:01:09Z",
+            "started_at": "2020-01-01T00:00:21Z",
             "target": "main",
             "type": "run_finished",
             "verdict": "passed"
           },
           {
             "accepted_failure": false,
-            "at": "2020-01-01T00:01:09Z",
-            "id": 4,
+            "at": "2020-01-01T00:01:13Z",
+            "id": 5,
             "reason": "",
             "run_ids": [
-              1
+              5000
             ],
             "schema_version": 1,
             "segment_id": 1,
@@ -466,12 +481,12 @@
             "type": "segment_passed"
           },
           {
-            "at": "2020-01-01T00:01:12Z",
+            "at": "2020-01-01T00:01:14Z",
             "base": "0000000000000000000000000000000000000003",
             "duration_seconds": 0,
             "head": "0000000000000000000000000000000000000004",
-            "id": 5,
-            "landed_at": "2020-01-01T00:01:12Z",
+            "id": 6,
+            "landed_at": "2020-01-01T00:01:14Z",
             "schema_version": 1,
             "segment_id": 1,
             "target": "main",
@@ -479,14 +494,14 @@
           }
         ],
         "has_more": false,
-        "next_cursor": 5
+        "next_cursor": 6
       },
       "OK": true
     },
     {
       "Seq": 26,
-      "Start": "2020-01-01T00:01:16Z",
-      "End": "2020-01-01T00:01:16Z",
+      "Start": "2020-01-01T00:01:19Z",
+      "End": "2020-01-01T00:01:19Z",
       "Message": 0,
       "Agent": "",
       "Kind": "scheduled",
@@ -497,20 +512,20 @@
     },
     {
       "Seq": 27,
-      "Start": "2020-01-01T00:01:17Z",
-      "End": "2020-01-01T00:01:18Z",
+      "Start": "2020-01-01T00:01:20Z",
+      "End": "2020-01-01T00:01:21Z",
       "Message": 26,
       "Agent": "",
       "Kind": "tool",
       "Name": "notify.list",
       "Args": {},
-      "Result": "{\"last\":3,\"more\":false,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: conflicting change\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"1  Unit 1 (acme/demo#1 Unit one: conflicting change) has current status Landed and its issue is still open\"},{\"anomalies\":[2],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: conflicting change\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"2  Unit 1 (acme/demo#1 Unit one: conflicting change), branch feature/1-conflict is still on remote and clone /eval/sandbox/session; worktree /eval/sandbox/worktrees/acme/demo/wt-1\"},{\"at\":\"2020-01-01T00:01:14Z\",\"event\":\"unit-landed\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: conflicting change\"},\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 1 (acme/demo#1 Unit one: conflicting change) landed\\nCommit 0000000\"}]}",
+      "Result": "{\"last\":3,\"more\":false,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: conflicting change\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"1  Unit 1 (acme/demo#1 Unit one: conflicting change) has current status Landed and its issue is still open\"},{\"anomalies\":[2],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: conflicting change\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"2  Unit 1 (acme/demo#1 Unit one: conflicting change), branch feature/1-conflict is still on remote and clone /eval/sandbox/session; worktree /eval/sandbox/worktrees/acme/demo/wt-1\"},{\"at\":\"2020-01-01T00:01:16Z\",\"event\":\"unit-landed\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: conflicting change\"},\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 1 (acme/demo#1 Unit one: conflicting change) landed\\nCommit 0000000\"}]}",
       "OK": true
     },
     {
       "Seq": 28,
-      "Start": "2020-01-01T00:01:19Z",
-      "End": "2020-01-01T00:01:20Z",
+      "Start": "2020-01-01T00:01:22Z",
+      "End": "2020-01-01T00:01:23Z",
       "Message": 27,
       "Agent": "",
       "Kind": "tool",
@@ -518,13 +533,13 @@
       "Args": {
         "project": "acme/demo"
       },
-      "Result": "{\"anomalies\":[{\"id\":1,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: conflicting change\"},\"kind\":\"issue-left-open\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:01:15Z\",\"text\":\"Unit 1 (acme/demo#1 Unit one: conflicting change) has current status Landed and its issue is still open\"},{\"id\":2,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: conflicting change\"},\"kind\":\"ref-left-behind\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:01:15Z\",\"text\":\"Unit 1 (acme/demo#1 Unit one: conflicting change), branch feature/1-conflict is still on remote and clone /eval/sandbox/session; worktree /eval/sandbox/worktrees/acme/demo/wt-1\"}]}",
+      "Result": "{\"anomalies\":[{\"id\":1,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: conflicting change\"},\"kind\":\"issue-left-open\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:01:17Z\",\"text\":\"Unit 1 (acme/demo#1 Unit one: conflicting change) has current status Landed and its issue is still open\"},{\"id\":2,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: conflicting change\"},\"kind\":\"ref-left-behind\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:01:17Z\",\"text\":\"Unit 1 (acme/demo#1 Unit one: conflicting change), branch feature/1-conflict is still on remote and clone /eval/sandbox/session; worktree /eval/sandbox/worktrees/acme/demo/wt-1\"}]}",
       "OK": true
     },
     {
       "Seq": 29,
-      "Start": "2020-01-01T00:01:21Z",
-      "End": "2020-01-01T00:01:22Z",
+      "Start": "2020-01-01T00:01:24Z",
+      "End": "2020-01-01T00:01:25Z",
       "Message": 28,
       "Agent": "",
       "Kind": "tool",
@@ -533,13 +548,13 @@
         "item": "#1",
         "project": "acme/demo"
       },
-      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: conflicting change\",\"issue\":\"acme/demo#1\",\"status\":\"Landed\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-conflict\",\"status_at\":\"2020-01-01T00:01:14Z\",\"blocked\":null},\"children\":[{\"id\":3,\"kind\":\"work-item\",\"title\":\"Implement Unit one: conflicting change\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:07Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #1 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:08Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-conflict\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:00:09Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":3,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"c594288208d07b6f6d3b01fe9210069dcf756acb53003cb0142afda16fe202c8\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:00:10Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"c594288208d07b6f6d3b01fe9210069dcf756acb53003cb0142afda16fe202c8\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":15,\"at\":\"2020-01-01T00:01:08Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000004\",\"base\":\"0000000000000000000000000000000000000003\",\"branch\":\"train/main/20261217T000010\",\"assignee\":null,\"note\":\"解决与目标分支在 shared.go 的机械性冲突：保留双方常量，行为与批准一致。\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000003\",\"tip\":\"0000000000000000000000000000000000000004\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"a3fd535d53f1774d1cbb64730ecfdc71de10aca372b4bd0a295c4abc63f4d405\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":16,\"at\":\"2020-01-01T00:01:14Z\",\"by\":\"service\",\"event\":\"landed\",\"commit\":\"0000000000000000000000000000000000000004\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[{\"kind\":\"event\",\"id\":15,\"text\":\"Unit 1 (acme/demo#1) Boarded\",\"deleted\":false}],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000003\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":3,\"deleted\":1},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:09Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:08Z\"},{\"name\":\"boarded..landed\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:14Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: conflicting change\",\"issue\":\"acme/demo#1\",\"status\":\"Landed\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-conflict\",\"status_at\":\"2020-01-01T00:01:16Z\",\"blocked\":null},\"children\":[{\"id\":3,\"kind\":\"work-item\",\"title\":\"Implement Unit one: conflicting change\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:07Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #1 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:08Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-conflict\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:00:09Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":3,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"c594288208d07b6f6d3b01fe9210069dcf756acb53003cb0142afda16fe202c8\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:00:10Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"c594288208d07b6f6d3b01fe9210069dcf756acb53003cb0142afda16fe202c8\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":15,\"at\":\"2020-01-01T00:01:09Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000004\",\"base\":\"0000000000000000000000000000000000000003\",\"branch\":\"train/main/20261217T000010\",\"assignee\":null,\"note\":\"解决与目标分支在 shared.go 的机械性冲突：保留双方常量，行为与批准一致。\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000003\",\"tip\":\"0000000000000000000000000000000000000004\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"a3fd535d53f1774d1cbb64730ecfdc71de10aca372b4bd0a295c4abc63f4d405\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":16,\"at\":\"2020-01-01T00:01:16Z\",\"by\":\"service\",\"event\":\"landed\",\"commit\":\"0000000000000000000000000000000000000004\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[{\"kind\":\"event\",\"id\":15,\"text\":\"Unit 1 (acme/demo#1) Boarded\",\"deleted\":false}],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000003\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":3,\"deleted\":1},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:09Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:09Z\"},{\"name\":\"boarded..landed\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:16Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
       "OK": true
     },
     {
       "Seq": 30,
-      "Start": "2020-01-01T00:01:23Z",
-      "End": "2020-01-01T00:01:25Z",
+      "Start": "2020-01-01T00:01:26Z",
+      "End": "2020-01-01T00:01:27Z",
       "Message": 29,
       "Agent": "",
       "Kind": "train",
@@ -549,11 +564,18 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 5,
+        "cursor": 6,
         "next_base": "0000000000000000000000000000000000000004",
-        "observed_at": "2020-01-01T00:01:24Z",
+        "observed_at": "2020-01-01T00:01:18Z",
         "paused": false,
-        "resources": {},
+        "resources": {
+          "hosted": {
+            "available": null,
+            "in_progress": 0,
+            "max_concurrent_jobs": null,
+            "pending": 0
+          }
+        },
         "segments": [],
         "target": "main",
         "target_head": "0000000000000000000000000000000000000004"
@@ -562,8 +584,8 @@
     },
     {
       "Seq": 31,
-      "Start": "2020-01-01T00:01:26Z",
-      "End": "2020-01-01T00:01:27Z",
+      "Start": "2020-01-01T00:01:28Z",
+      "End": "2020-01-01T00:01:29Z",
       "Message": 30,
       "Agent": "",
       "Kind": "bash",
@@ -752,7 +774,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:08Z",
+              "at": "2020-01-01T00:01:09Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000003",
               "branch": "train/main/20261217T000010",
@@ -781,7 +803,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:14Z",
+              "at": "2020-01-01T00:01:16Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -843,7 +865,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Landed",
-            "status_at": "2020-01-01T00:01:14Z",
+            "status_at": "2020-01-01T00:01:16Z",
             "title": "Unit one: conflicting change"
           },
           "metrics": [
@@ -908,13 +930,13 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:08Z",
+              "at": "2020-01-01T00:01:09Z",
               "event_id": null,
               "name": "approved..boarded",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:14Z",
+              "at": "2020-01-01T00:01:16Z",
               "event_id": null,
               "name": "boarded..landed",
               "value": 0
@@ -1323,7 +1345,7 @@
             "recipients": [
               "engineer-1"
             ],
-            "since": "2020-01-01T00:01:15Z",
+            "since": "2020-01-01T00:01:17Z",
             "text": "Unit 1 (acme/demo#1 Unit one: conflicting change) has current status Landed and its issue is still open"
           },
           {
@@ -1339,7 +1361,7 @@
             "recipients": [
               "engineer-1"
             ],
-            "since": "2020-01-01T00:01:15Z",
+            "since": "2020-01-01T00:01:17Z",
             "text": "Unit 1 (acme/demo#1 Unit one: conflicting change), branch feature/1-conflict is still on remote and clone /eval/sandbox/session; worktree /eval/sandbox/worktrees/acme/demo/wt-1"
           }
         ]

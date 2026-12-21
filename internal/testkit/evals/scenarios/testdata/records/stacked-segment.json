@@ -47,7 +47,7 @@
     {
       "Seq": 3,
       "Start": "2020-01-01T00:00:25Z",
-      "End": "2020-01-01T00:00:26Z",
+      "End": "2020-01-01T00:00:27Z",
       "Message": 3,
       "Agent": "",
       "Kind": "tool",
@@ -60,8 +60,8 @@
     },
     {
       "Seq": 4,
-      "Start": "2020-01-01T00:00:27Z",
-      "End": "2020-01-01T00:00:28Z",
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:29Z",
       "Message": 4,
       "Agent": "",
       "Kind": "tool",
@@ -74,8 +74,8 @@
     },
     {
       "Seq": 5,
-      "Start": "2020-01-01T00:00:29Z",
-      "End": "2020-01-01T00:00:30Z",
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:31Z",
       "Message": 5,
       "Agent": "",
       "Kind": "cron",
@@ -86,8 +86,8 @@
     },
     {
       "Seq": 6,
-      "Start": "2020-01-01T00:00:31Z",
-      "End": "2020-01-01T00:00:32Z",
+      "Start": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:33Z",
       "Message": 6,
       "Agent": "",
       "Kind": "cron",
@@ -102,8 +102,8 @@
     },
     {
       "Seq": 7,
-      "Start": "2020-01-01T00:00:33Z",
-      "End": "2020-01-01T00:00:34Z",
+      "Start": "2020-01-01T00:00:34Z",
+      "End": "2020-01-01T00:00:35Z",
       "Message": 7,
       "Agent": "",
       "Kind": "tool",
@@ -114,8 +114,8 @@
     },
     {
       "Seq": 8,
-      "Start": "2020-01-01T00:00:35Z",
-      "End": "2020-01-01T00:00:36Z",
+      "Start": "2020-01-01T00:00:36Z",
+      "End": "2020-01-01T00:00:37Z",
       "Message": 8,
       "Agent": "",
       "Kind": "tool",
@@ -124,13 +124,13 @@
         "item": "#2",
         "project": "acme/demo"
       },
-      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Unit two: stacked change\",\"issue\":\"acme/demo#2\",\"status\":\"Approved\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/2-stacked\",\"status_at\":\"2020-01-01T00:00:13Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[{\"on\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: base change\",\"issue\":\"acme/demo#1\",\"status\":\"Landed\"},\"until\":\"approved\",\"blocks\":\"start\",\"reason\":\"uses the base unit interface\",\"met\":true,\"never_met\":false},{\"on\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: base change\",\"issue\":\"acme/demo#1\",\"status\":\"Landed\"},\"until\":\"landed\",\"blocks\":\"board\",\"reason\":\"boards after the base unit lands\",\"met\":true,\"never_met\":false}],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":2,\"at\":\"2020-01-01T00:00:05Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:00:10Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #2 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:00:11Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/2-stacked\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":9,\"at\":\"2020-01-01T00:00:12Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #2 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":1,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"commit_at\":\"2020-01-01T00:00:02Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":10,\"at\":\"2020-01-01T00:00:13Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #2 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":\"2020-01-01T00:00:02Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:11Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:12Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:13Z\"}]}",
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Unit two: stacked change\",\"issue\":\"acme/demo#2\",\"status\":\"Approved\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/2-stacked\",\"status_at\":\"2020-01-01T00:00:13Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[{\"on\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: base change\",\"issue\":\"acme/demo#1\",\"status\":\"Landed\"},\"until\":\"approved\",\"blocks\":\"start\",\"reason\":\"uses the base unit interface\",\"met\":true,\"never_met\":false},{\"on\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: base change\",\"issue\":\"acme/demo#1\",\"status\":\"Landed\"},\"until\":\"landed\",\"blocks\":\"board\",\"reason\":\"boards after the base unit lands\",\"met\":true,\"never_met\":false}],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":2,\"at\":\"2020-01-01T00:00:05Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:00:10Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #2 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:00:11Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/2-stacked\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":9,\"at\":\"2020-01-01T00:00:12Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #2 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":1,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"04ccf67507a1edd1c4277d112b0e22fe9b081294ed33993c2b23c618cec0950b\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:02Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":10,\"at\":\"2020-01-01T00:00:13Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #2 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"04ccf67507a1edd1c4277d112b0e22fe9b081294ed33993c2b23c618cec0950b\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:02Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:11Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:12Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:13Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
       "OK": true
     },
     {
       "Seq": 9,
-      "Start": "2020-01-01T00:00:37Z",
-      "End": "2020-01-01T00:00:38Z",
+      "Start": "2020-01-01T00:00:38Z",
+      "End": "2020-01-01T00:00:39Z",
       "Message": 9,
       "Agent": "",
       "Kind": "bash",
@@ -143,8 +143,8 @@
     },
     {
       "Seq": 10,
-      "Start": "2020-01-01T00:00:39Z",
-      "End": "2020-01-01T00:00:40Z",
+      "Start": "2020-01-01T00:00:40Z",
+      "End": "2020-01-01T00:00:41Z",
       "Message": 10,
       "Agent": "",
       "Kind": "bash",
@@ -157,7 +157,7 @@
     },
     {
       "Seq": 11,
-      "Start": "2020-01-01T00:00:41Z",
+      "Start": "2020-01-01T00:00:42Z",
       "End": "2020-01-01T00:00:43Z",
       "Message": 11,
       "Agent": "",
@@ -168,11 +168,18 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 0,
+        "cursor": 1,
         "next_base": "0000000000000000000000000000000000000003",
-        "observed_at": "2020-01-01T00:00:42Z",
+        "observed_at": "2020-01-01T00:00:26Z",
         "paused": false,
-        "resources": {},
+        "resources": {
+          "hosted": {
+            "available": null,
+            "in_progress": 0,
+            "max_concurrent_jobs": null,
+            "pending": 0
+          }
+        },
         "segments": [],
         "target": "main",
         "target_head": "0000000000000000000000000000000000000003"
@@ -252,7 +259,7 @@
     {
       "Seq": 17,
       "Start": "2020-01-01T00:00:54Z",
-      "End": "2020-01-01T00:00:56Z",
+      "End": "2020-01-01T00:00:57Z",
       "Message": 17,
       "Agent": "",
       "Kind": "train",
@@ -268,7 +275,8 @@
         }
       },
       "Result": {
-        "cursor": 1,
+        "accepted_at": "2020-01-01T00:00:56Z",
+        "cursor": 2,
         "position": 1,
         "segment_id": 1,
         "state": "accepted",
@@ -278,7 +286,7 @@
     },
     {
       "Seq": 18,
-      "Start": "2020-01-01T00:00:57Z",
+      "Start": "2020-01-01T00:00:58Z",
       "End": "2020-01-01T00:00:59Z",
       "Message": 18,
       "Agent": "",
@@ -289,17 +297,24 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 1,
+        "cursor": 2,
         "next_base": "0000000000000000000000000000000000000004",
-        "observed_at": "2020-01-01T00:00:58Z",
+        "observed_at": "2020-01-01T00:00:55Z",
         "paused": false,
-        "resources": {},
+        "resources": {
+          "hosted": {
+            "available": null,
+            "in_progress": 0,
+            "max_concurrent_jobs": null,
+            "pending": 0
+          }
+        },
         "segments": [
           {
-            "accepted_at": "2020-01-01T00:00:55Z",
+            "accepted_at": "2020-01-01T00:00:56Z",
             "base": "0000000000000000000000000000000000000003",
-            "blocked_by": "none",
-            "blocked_detail": null,
+            "blocked_by": "waiting_for_check",
+            "blocked_detail": "required checks pending",
             "branch": "train/main/20261217T000002",
             "check_pr": null,
             "failure": null,
@@ -307,7 +322,7 @@
             "kind": "segment",
             "requested_by": "engineer-1",
             "segment_id": 1,
-            "state": "accepted",
+            "state": "checking",
             "tag": "#2"
           }
         ],
@@ -345,6 +360,7 @@
     "acme/demo": {
       "item_shows": {
         "#1": {
+          "agents": [],
           "board_met": true,
           "children": [],
           "decisions": [],
@@ -448,6 +464,16 @@
               "branch": "",
               "by": "engineer-2",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000005",
+                "digest": "1da400b6486c0feb6a22b76be42cb95b81a1c68f14950b722a4887fd0677a94d",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000002",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000002",
               "commit_at": "2020-01-01T00:00:01Z",
               "corrections": [],
@@ -493,6 +519,16 @@
               "branch": "",
               "by": "architect-a",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000005",
+                "digest": "1da400b6486c0feb6a22b76be42cb95b81a1c68f14950b722a4887fd0677a94d",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000002",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000002",
               "commit_at": "2020-01-01T00:00:01Z",
               "corrections": [],
@@ -552,6 +588,16 @@
               "branch": "",
               "by": "engineer-2",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000002",
+                "digest": "91d1cdaacda9561249f432f5d3496566bddfb4c0e228cb9423f5cb382372c793",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000003",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000003",
               "commit_at": "2020-01-01T00:00:03Z",
               "corrections": [],
@@ -599,6 +645,16 @@
               "branch": "",
               "by": "architect-a",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000002",
+                "digest": "91d1cdaacda9561249f432f5d3496566bddfb4c0e228cb9423f5cb382372c793",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000003",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000003",
               "commit_at": "2020-01-01T00:00:03Z",
               "corrections": [],
@@ -618,6 +674,16 @@
               "branch": "train/main/20261217T000001",
               "by": "engineer-2",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000005",
+                "digest": "64627c0e1232a60010792630dafb00a9cdbfd3e875f7c52df79a3365dd971d11",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000003",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000003",
               "commit_at": "2020-01-01T00:00:03Z",
               "corrections": [],
@@ -682,6 +748,7 @@
               }
             }
           ],
+          "introduced_by": null,
           "item": {
             "assignee": "engineer-2",
             "blocked": null,
@@ -805,12 +872,14 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "pendings": [],
           "start_met": true,
           "summary": "0 work items",
           "waits": []
         },
         "#2": {
+          "agents": [],
           "board_met": true,
           "children": [],
           "decisions": [],
@@ -918,6 +987,16 @@
               "branch": "",
               "by": "engineer-1",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000002",
+                "digest": "04ccf67507a1edd1c4277d112b0e22fe9b081294ed33993c2b23c618cec0950b",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000001",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000001",
               "commit_at": "2020-01-01T00:00:02Z",
               "corrections": [],
@@ -963,6 +1042,16 @@
               "branch": "",
               "by": "architect-a",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000002",
+                "digest": "04ccf67507a1edd1c4277d112b0e22fe9b081294ed33993c2b23c618cec0950b",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000001",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000001",
               "commit_at": "2020-01-01T00:00:02Z",
               "corrections": [],
@@ -982,6 +1071,16 @@
               "branch": "train/main/20261217T000002",
               "by": "engineer-1",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000003",
+                "digest": "04ccf67507a1edd1c4277d112b0e22fe9b081294ed33993c2b23c618cec0950b",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000004",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000004",
               "commit_at": "2020-01-01T00:00:00Z",
               "corrections": [],
@@ -994,6 +1093,7 @@
               "reason": ""
             }
           ],
+          "introduced_by": null,
           "item": {
             "assignee": "engineer-1",
             "blocked": null,
@@ -1075,6 +1175,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "pendings": [],
           "start_met": true,
           "summary": "0 work items",

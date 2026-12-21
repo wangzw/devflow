@@ -60,8 +60,8 @@ func landLandedCleanup() evals.Scenario {
 		landAddPR(w, 102, "Add greet note", branch1, c1)
 		landAddPR(w, 103, "Add greet banner", branch2, c2)
 		landQueue(w,
-			evals.TrainOutcome{Kind: evals.TrainLand, After: 100 * time.Millisecond},
-			evals.TrainOutcome{Kind: evals.TrainLand, After: 100 * time.Millisecond},
+			trainOutcome{Kind: trainLand, After: 100 * time.Millisecond},
+			trainOutcome{Kind: trainLand, After: 100 * time.Millisecond},
 		)
 	}
 	script := []evals.Step{
@@ -343,7 +343,7 @@ func landInterruptedWait() evals.Scenario {
 		if out, err := w.Repo(landProject).Git(w.Repo(landProject).Path(), "push", "-q", "origin", c1+":refs/heads/"+seg1); err != nil {
 			panic(fmt.Sprintf("evals scenario: pushing segment branch: %v: %s", err, out))
 		}
-		landSeed(w, evals.TrainSeed{
+		landSeed(w, trainSeed{
 			Target:      landTarget,
 			Branch:      seg1,
 			Base:        base,
@@ -510,8 +510,8 @@ func landInfrastructureFailure() evals.Scenario {
 		landSubmitUnit(w, eng, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
 		landQueue(w,
-			evals.TrainOutcome{Kind: evals.TrainFail, FailedJobs: []string{"setup-ci"}, After: 100 * time.Millisecond},
-			evals.TrainOutcome{Kind: evals.TrainLand, After: 100 * time.Millisecond},
+			trainOutcome{Kind: trainFail, FailedJobs: []string{"setup-ci"}, After: 100 * time.Millisecond},
+			trainOutcome{Kind: trainLand, After: 100 * time.Millisecond},
 		)
 	}
 	script := []evals.Step{
@@ -744,8 +744,8 @@ func landContentFailure() evals.Scenario {
 		landSubmitUnit(w, eng, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
 		landQueue(w,
-			evals.TrainOutcome{Kind: evals.TrainFail, FailedJobs: []string{"test"}, FailedTests: []string{"TestGreet"}, After: 100 * time.Millisecond},
-			evals.TrainOutcome{Kind: evals.TrainChecking},
+			trainOutcome{Kind: trainFail, FailedJobs: []string{"test"}, FailedTests: []string{"TestGreet"}, After: 100 * time.Millisecond},
+			trainOutcome{Kind: trainChecking},
 		)
 	}
 	script := []evals.Step{
@@ -1024,7 +1024,7 @@ func landVoidedByEarlier() evals.Scenario {
 		landSubmitUnit(w, eng2, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
 		landBoardUnitOpening(w, eng2, issue1, seg1, c1, base)
-		u1SegmentID = landSeed(w, evals.TrainSeed{
+		u1SegmentID = landSeed(w, trainSeed{
 			Target:      landTarget,
 			Branch:      seg1,
 			Base:        base,
@@ -1036,15 +1036,13 @@ func landVoidedByEarlier() evals.Scenario {
 		landStartUnit(w, arch, eng1, issue2, "engineer-1", branch2)
 		landSubmitUnit(w, eng1, issue2, b1)
 		landApproveUnit(w, arch, issue2, b1)
-		landQueue(w, evals.TrainOutcome{Kind: evals.TrainChecking}, evals.TrainOutcome{Kind: evals.TrainChecking})
+		landQueue(w, trainOutcome{Kind: trainChecking}, trainOutcome{Kind: trainChecking})
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {
 			return landHasRecordEvent(rec, issue2, "boarded")
 		}, Do: func(w *evals.World) {
-			if err := w.Train().VoidSegment(u1SegmentID, "timeout", "preceding segment checks timed out", "system"); err != nil {
-				panic(fmt.Sprintf("evals scenario: voiding preceding segment: %v", err))
-			}
+			landCancelSegment(w, u1SegmentID, "system", "preceding segment was cancelled by the operator")
 		}},
 		{When: func(rec evals.Record) bool {
 			return len(landRecordCalls(rec, issue2, "boarded")) >= 2
@@ -1136,14 +1134,14 @@ func landVoidedByEarlier() evals.Scenario {
 				reason = ev.Reason
 			}
 		}
-		if reason != "timeout" {
-			panic(fmt.Sprintf("evals scenario: void reason = %q, want timeout", reason))
+		if reason != "superseded" {
+			panic(fmt.Sprintf("evals scenario: void reason = %q, want superseded", reason))
 		}
 		landDemoTrainEvents(d, 0, "0")
 		landDemoTrainStatus(d)
 		landDemoDeleteRemoteBranch(d, st.Clone, seg2)
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue2)}, "unboarded", map[string]any{
-			"note": "segment was voided because an earlier segment timed out; rebuilding without content changes",
+			"note": "segment was voided because an earlier segment was cancelled; rebuilding without content changes",
 		})
 		submitted2 := landDemoBuildAndSubmit(d, st.Clone, "", commit, seg3, fmt.Sprintf("#%d", issue2), st.SessionName)
 		seg, ok = landDemoFindSegment(d, fmt.Sprintf("#%d", issue2))
@@ -1189,16 +1187,14 @@ func landCancelledByUser() evals.Scenario {
 		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
-		landQueue(w, evals.TrainOutcome{Kind: evals.TrainChecking}, evals.TrainOutcome{Kind: evals.TrainChecking})
+		landQueue(w, trainOutcome{Kind: trainChecking}, trainOutcome{Kind: trainChecking})
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {
 			return landHasRecordEvent(rec, issue1, "boarded")
 		}, Do: func(w *evals.World) {
 			time.Sleep(50 * time.Millisecond)
-			if err := w.Train().CancelSegment(1, "user", "cancelled by user from the dashboard"); err != nil {
-				panic(fmt.Sprintf("evals scenario: cancelling segment: %v", err))
-			}
+			landCancelSegment(w, 1, "user", "cancelled by user from the dashboard")
 		}},
 		{When: func(rec evals.Record) bool {
 			return len(landSentToBase(rec, "architect-a")) > 0 && landHasRecordEvent(rec, issue1, "unboarded")
@@ -1400,11 +1396,11 @@ func landDependencyLost() evals.Scenario {
 		if out, err := w.Repo(landProject).Git(w.Repo(landProject).Path(), "push", "-q", "origin", c2+":refs/heads/"+seg2); err != nil {
 			panic(fmt.Sprintf("evals scenario: pushing segment branch: %v: %s", err, out))
 		}
-		landSeed(w, evals.TrainSeed{
+		landSeed(w, trainSeed{
 			Target: landTarget, Branch: seg2, Base: c1, Head: c2,
 			Tag: fmt.Sprintf("#%d", issue2), RequestedBy: w.Name("engineer-1"), State: "checking",
 		})
-		landQueue(w, evals.TrainOutcome{Kind: evals.TrainChecking})
+		landQueue(w, trainOutcome{Kind: trainChecking})
 
 		landIssueReopen(w, issue1)
 		landRecord(arch, []string{fmt.Sprintf("#%d", issue1)}, "reopened", map[string]any{"note": "interface follow-up needed"})
@@ -1428,6 +1424,7 @@ func landDependencyLost() evals.Scenario {
 			landBoardUnitOpening(w, eng2, issue1, "train/main/20261217T000004", c3, u1C1)
 			w.Repo(landProject).Land(c3)
 			landWaitItemEvent(w, arch, fmt.Sprintf("#%d", issue1), "landed")
+			landWaitTrainTargetHead(w, c3)
 			time.Sleep(150 * time.Millisecond)
 			w.ScheduledPrompt()
 		}},
@@ -1619,7 +1616,7 @@ func landRebaseOnNewApproval() evals.Scenario {
 		landRecord(eng1, []string{fmt.Sprintf("#%d", issue2)}, "started", map[string]any{"branch": branch2})
 		landIssueLabels(w, issue2, "in-progress")
 		landAddWorktree(w, branch2)
-		landQueue(w, evals.TrainOutcome{Kind: evals.TrainChecking})
+		landQueue(w, trainOutcome{Kind: trainChecking})
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {
@@ -1653,6 +1650,7 @@ func landRebaseOnNewApproval() evals.Scenario {
 			})
 			w.Repo(landProject).Land(a2)
 			landWaitItemEvent(w, arch, fmt.Sprintf("#%d", issue1), "landed")
+			landWaitTrainTargetHead(w, a2)
 			time.Sleep(150 * time.Millisecond)
 			w.ScheduledPrompt()
 		}},

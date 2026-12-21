@@ -247,7 +247,7 @@ func asOpen(w *evals.World) {
 		"reason":   "Dispatch the billing report export for implementation.",
 		"metrics":  asOutlineMetrics(1, 40, 2),
 	})
-	w.Train().Queue(evals.TrainOutcome{Kind: evals.TrainChecking, After: time.Hour})
+	landQueue(w, trainOutcome{Kind: trainChecking, After: time.Hour})
 }
 
 func asScript() []evals.Step {
