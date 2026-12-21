@@ -828,6 +828,33 @@ details.task-row[open] > summary::before {
   white-space: nowrap;
 }
 
+.task-status-breakdown {
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.task-units-link,
+.task-view-link {
+  font-size: 0.85rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.badge.stuck-cue {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.anchor-target {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 0.35rem;
+}
+
 .badge {
   display: inline-block;
   padding: 0 0.35rem;

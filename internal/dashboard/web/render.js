@@ -1190,12 +1190,12 @@ function renderTasks(body, data, nowParsed, project) {
 function taskRow(task, nowParsed, selectedProject) {
   const rowProject = textOf(task.project) || textOf(selectedProject);
   const item = objectItem(task.item);
-  const taskId = item ? attrValue(item.id, "?") : "?";
-  const key = `task:${attrValue(task.project, "")}:${taskId}`;
+  const key = taskKey(task.project, item);
   const details = keyedDetails("item task-row", key);
   details.dataset.renderKey = key;
   setData(details, "id", item && item.id);
   setData(details, "project", task.project);
+  setData(details, "taskKey", key);
   const summary = keyedSummaryNode(key);
   appendProjectLabel(summary, task.project, selectedProject);
   const titleWrap = makeElement("span", "task-title-wrap");
@@ -1212,11 +1212,21 @@ function taskRow(task, nowParsed, selectedProject) {
   const landed = countText(task.landed_units);
   const total = countText(task.total_units);
   summary.append(makeElement("span", "task-landed", `${landed} / ${total} landed`));
+  const breakdown = taskStatusBreakdown(allUnits);
+  if (breakdown !== "") {
+    summary.append(makeElement("span", "task-status-breakdown", breakdown));
+  }
   appendBlockedCount(summary, allUnits);
   const taskWaits = validItems(task.waits);
   if (taskWaits.length > 0) {
     summary.append(makeElement("span", "badge wait-badge", `waiting ${taskWaits.length}`));
   }
+  const unitsLink = makeElement("a", "task-units-link", "View units");
+  unitsLink.setAttribute("href", "#units");
+  setData(unitsLink, "navTarget", "units");
+  setData(unitsLink, "taskKey", key);
+  unitsLink.setAttribute("aria-label", `View units for ${issueLabel(item, "Task")}`);
+  summary.append(unitsLink);
   details.append(summary);
   const content = makeElement("div", "task-body");
   if (taskWaits.length > 0) {
@@ -1234,15 +1244,56 @@ function rootUnitsRow(units, nowParsed, selectedProject) {
   const key = "units-without-task";
   const details = keyedDetails("item task-row root-units-row", key);
   details.dataset.renderKey = key;
+  details.dataset.unitsRoot = "true";
   const summary = keyedSummaryNode(key);
   summary.append(makeElement("span", "title multiline", "Units without a task"));
   summary.append(progressBar(units));
   summary.append(progressBreakdown(units));
   summary.append(makeElement("span", "task-landed", `${units.length} open`));
+  const breakdown = taskStatusBreakdown(units);
+  if (breakdown !== "") {
+    summary.append(makeElement("span", "task-status-breakdown", breakdown));
+  }
   appendBlockedCount(summary, units);
+  const unitsLink = makeElement("a", "task-units-link", "View units");
+  unitsLink.setAttribute("href", "#units");
+  setData(unitsLink, "navTarget", "units");
+  unitsLink.dataset.unitsRoot = "true";
+  unitsLink.setAttribute("aria-label", "View units without a task");
+  summary.append(unitsLink);
   details.append(summary);
   details.append(unitList(units, "", nowParsed, selectedProject, key));
   return details;
+}
+
+function taskKey(project, item) {
+  return `task:${attrValue(project, "")}:${attrValue(item && item.id, "?")}`;
+}
+
+function taskStatusBreakdown(units) {
+  if (units.length === 0) {
+    return "";
+  }
+  const tally = new Map();
+  for (const unit of units) {
+    const item = objectItem(unit.item);
+    const column = boardColumn(item && item.status);
+    tally.set(column.key, (tally.get(column.key) || 0) + 1);
+  }
+  const parts = [];
+  for (const key of TASK_COLUMN_KEYS) {
+    const count = tally.get(key) || 0;
+    if (count > 0) {
+      parts.push(`${count} ${TASK_COLUMN_LABELS[key]}`);
+    }
+  }
+  return parts.length === 0 ? "" : `Unit status: ${parts.join(", ")}`;
+}
+
+function stuckCueNode() {
+  const cue = makeElement("span", "badge stuck-cue", "Unusually long (5× usual)");
+  setData(cue, "stuck", "true");
+  return cue;
 }
 
 function unitList(units, fallbackProject, nowParsed, contextProject, ownerKey) {
@@ -1269,6 +1320,9 @@ function unitRow(unit, fallbackProject, nowParsed, contextProject, ownerKey) {
   const status = fallbackText(item && item.status, "Status unknown");
   const column = boardColumn(item && item.status);
   meta.append(makeElement("span", `status-pill column-${column.key}`, status));
+  if (column.key !== "done" && unusuallyLong(unit, nowParsed)) {
+    meta.append(stuckCueNode());
+  }
   meta.append(
     issueLinkNode(
       project,
@@ -1470,6 +1524,12 @@ function activeUnitRecords(active) {
 
 function computeUnitBuckets(data, selectedProject) {
   const active = objectItem(data.active) || {};
+  const activeTaskKeys = new Set();
+  for (const task of validItems(active.tasks)) {
+    if (matchesProject(task, selectedProject)) {
+      activeTaskKeys.add(taskKey(task.project, objectItem(task.item)));
+    }
+  }
   const records = activeUnitRecords(active);
   for (const entry of validItems(data.finished)) {
     records.push({
@@ -1504,17 +1564,19 @@ function computeUnitBuckets(data, selectedProject) {
   if (buckets.get("other").length > 0) {
     columns.push(OTHER_UNIT_COLUMN);
   }
-  return { columns, buckets, filtered };
+  return { columns, buckets, filtered, activeTaskKeys };
 }
 
 function renderUnits(body, data, nowParsed, selectedProject) {
-  const { columns, buckets, filtered } = computeUnitBuckets(data, selectedProject);
+  const { columns, buckets, filtered, activeTaskKeys } = computeUnitBuckets(data, selectedProject);
   body.append(topBlockersNode(collectTopBlockers(filtered), selectedProject));
   const usedDetailsIDs = new Set();
   const board = makeElement("div", `board units-board${columns.length > UNIT_COLUMNS.length ? " has-other" : ""}`);
   board.dataset.scrollKey = "units-board";
   for (const column of columns) {
-    board.append(unitColumn(column, buckets.get(column.key), nowParsed, selectedProject, usedDetailsIDs));
+    board.append(
+      unitColumn(column, buckets.get(column.key), nowParsed, selectedProject, usedDetailsIDs, activeTaskKeys),
+    );
   }
   body.append(board);
 }
@@ -1716,7 +1778,7 @@ function compareDoneRecords(recordA, recordB) {
   return compareItemIDs(recordA, recordB);
 }
 
-function unitColumn(column, records, nowParsed, selectedProject, usedDetailsIDs) {
+function unitColumn(column, records, nowParsed, selectedProject, usedDetailsIDs, activeTaskKeys) {
   const empty = records.length === 0;
   const priority = !empty && PRIORITY_UNIT_COLUMNS.has(column.key);
   const collapsible = !empty && COLLAPSIBLE_UNIT_COLUMNS.has(column.key);
@@ -1775,11 +1837,11 @@ function unitColumn(column, records, nowParsed, selectedProject, usedDetailsIDs)
   }
   node.append(header);
   for (const record of records.slice(0, UNITS_CARDS_SHOWN)) {
-    content.append(unitCard(record, nowParsed, selectedProject, usedDetailsIDs));
+    content.append(unitCard(record, nowParsed, selectedProject, usedDetailsIDs, activeTaskKeys));
   }
   const rest = records.slice(UNITS_CARDS_SHOWN);
   if (rest.length > 0) {
-    content.append(unitCollapse(column, rest, nowParsed, selectedProject, usedDetailsIDs));
+    content.append(unitCollapse(column, rest, nowParsed, selectedProject, usedDetailsIDs, activeTaskKeys));
   }
   if (empty) {
     appendEmpty(node, "None");
@@ -1790,7 +1852,7 @@ function unitColumn(column, records, nowParsed, selectedProject, usedDetailsIDs)
   return node;
 }
 
-function unitCollapse(column, rest, nowParsed, selectedProject, usedDetailsIDs) {
+function unitCollapse(column, rest, nowParsed, selectedProject, usedDetailsIDs, activeTaskKeys) {
   const key = `units-collapse:${column.key}`;
   const details = keyedDetails("more unit-collapse", key);
   details.dataset.renderKey = key;
@@ -1800,7 +1862,7 @@ function unitCollapse(column, rest, nowParsed, selectedProject, usedDetailsIDs) 
   summary.setAttribute("aria-label", `More in ${column.label}: ${summaryText}`);
   details.append(summary);
   for (const record of rest) {
-    details.append(unitCard(record, nowParsed, selectedProject, usedDetailsIDs));
+    details.append(unitCard(record, nowParsed, selectedProject, usedDetailsIDs, activeTaskKeys));
   }
   return details;
 }
@@ -1822,7 +1884,7 @@ function statusCountsText(records) {
   return statuses.map((status) => `${tally.get(status)} ${status}`).join(", ");
 }
 
-function unitCard(record, nowParsed, selectedProject, usedDetailsIDs) {
+function unitCard(record, nowParsed, selectedProject, usedDetailsIDs, activeTaskKeys) {
   const entry = record.entry;
   const item = recordItem(record);
   const project = unitRecordProject(record);
@@ -1847,6 +1909,17 @@ function unitCard(record, nowParsed, selectedProject, usedDetailsIDs) {
   setData(card, "project", project);
   setData(card, "status", status);
 
+  const taskItem = finished
+    ? objectItem(entry.task)
+    : record.task || objectItem(entry.task);
+  let owningTaskKey = "";
+  if (taskItem !== null) {
+    const taskProject = !finished && record.task !== null ? record.fallbackProject : project;
+    owningTaskKey = taskKey(taskProject, taskItem);
+    setData(card, "taskKey", owningTaskKey);
+  } else if (!finished) {
+    card.dataset.rootUnit = "true";
+  }
   const detailsID = allocateUnitDetailsID(project, item && item.id, usedDetailsIDs);
 
   const titleWrap = makeElement("div", "unit-title");
@@ -1865,6 +1938,9 @@ function unitCard(record, nowParsed, selectedProject, usedDetailsIDs) {
       fallbackText(status, "Status unknown"),
     ),
   );
+  if (!finished && column.key !== "done" && unusuallyLong(entry, nowParsed)) {
+    meta.append(stuckCueNode());
+  }
   if (!finished || textOf(entry.session) !== "") {
     meta.append(makeElement("span", "session", fallbackText(entry.session, "No session")));
   }
@@ -1895,13 +1971,18 @@ function unitCard(record, nowParsed, selectedProject, usedDetailsIDs) {
   details.dataset.unitKey = unitKey;
   details.dataset.unitDetails = unitKey;
   details.hidden = true;
-  const taskItem = finished
-    ? objectItem(entry.task)
-    : record.task || objectItem(entry.task);
   if (taskItem !== null) {
     details.append(taskBadge(taskItem, project, selectedProject, unitKey));
   } else if (finished && item && item.kind === "task") {
     details.append(taskBadge(null, project, selectedProject, unitKey));
+  }
+  if (owningTaskKey !== "" && activeTaskKeys.has(owningTaskKey)) {
+    const viewLink = makeElement("a", "task-view-link", "View task");
+    viewLink.setAttribute("href", "#tasks");
+    setData(viewLink, "navTarget", "tasks");
+    setData(viewLink, "taskKey", owningTaskKey);
+    viewLink.setAttribute("aria-label", `View task ${issueLabel(taskItem, "Task")} in Tasks`);
+    details.append(viewLink);
   }
   blocked.forEach((blockedEntry, index) => {
     details.append(blockedRow(blockedEntry, project, selectedProject, unitKey, index));
@@ -3820,16 +3901,18 @@ function needsSignature(data, nowParsed, project) {
 function unitRowSig(unit, fallbackProject, nowParsed, contextProject) {
   const project = textOf(unit.project) !== "" ? unit.project : fallbackProject;
   const item = objectItem(unit.item);
+  const column = boardColumn(item && item.status);
   return {
     id: attrValue(item && item.id, ""),
     project: attrValue(project, ""),
     projectLabel: fallbackText(project, "No project"),
     status: fallbackText(item && item.status, "Status unknown"),
-    column: boardColumn(item && item.status).key,
+    column: column.key,
     issueLabel: issueLabel(item, "Unit"),
     issueHref: issueHref(project, item),
     title: textOf(item && item.title),
     line: unitLine(unit, nowParsed),
+    stuck: column.key !== "done" && unusuallyLong(unit, nowParsed),
     waits: waitsSig(unit.waits, nowParsed, contextProject),
   };
 }
@@ -3837,8 +3920,7 @@ function unitRowSig(unit, fallbackProject, nowParsed, contextProject) {
 function taskRowSig(task, nowParsed, selectedProject) {
   const rowProject = textOf(task.project) || textOf(selectedProject);
   const item = objectItem(task.item);
-  const taskId = attrValue(item && item.id, "?");
-  const key = `task:${attrValue(task.project, "")}:${taskId}`;
+  const key = taskKey(task.project, item);
   const allUnits = validItems(task.all_units);
   const waits = validItems(task.waits);
   return {
@@ -3851,6 +3933,7 @@ function taskRowSig(task, nowParsed, selectedProject) {
     title: textOf(item && item.title),
     owner: fallbackText(task.owner, "Unspecified"),
     progress: progressSignature(allUnits),
+    breakdown: taskStatusBreakdown(allUnits),
     landed: countText(task.landed_units),
     total: countText(task.total_units),
     blockedCount: allUnits.filter((unit) => validItems(unit.blocked).length > 0).length,
@@ -3864,6 +3947,7 @@ function rootUnitsRowSig(units, nowParsed, selectedProject) {
   return {
     key: "units-without-task",
     progress: progressSignature(units),
+    breakdown: taskStatusBreakdown(units),
     count: `${units.length} open`,
     blockedCount: units.filter((unit) => validItems(unit.blocked).length > 0).length,
     units: units.map((unit) => unitRowSig(unit, "", nowParsed, selectedProject)),
@@ -3881,7 +3965,7 @@ function tasksSignature(data, nowParsed, project) {
   };
 }
 
-function unitCardSig(record, nowParsed, selectedProject, usedDetailsIDs) {
+function unitCardSig(record, nowParsed, selectedProject, usedDetailsIDs, activeTaskKeys) {
   const entry = record.entry;
   const item = recordItem(record);
   const project = unitRecordProject(record);
@@ -3902,7 +3986,10 @@ function unitCardSig(record, nowParsed, selectedProject, usedDetailsIDs) {
   }
   const taskItem = finished ? objectItem(entry.task) : record.task || objectItem(entry.task);
   let taskBadgeSig = null;
+  let owningTaskKey = "";
   if (taskItem !== null) {
+    const taskProject = !finished && record.task !== null ? record.fallbackProject : project;
+    owningTaskKey = taskKey(taskProject, taskItem);
     taskBadgeSig = {
       label: `task ${issueLabel(taskItem, "Task").replace(/^task\s+/i, "")}`,
       href: issueHref(project, taskItem),
@@ -3949,6 +4036,10 @@ function unitCardSig(record, nowParsed, selectedProject, usedDetailsIDs) {
     sessionShown,
     session: sessionShown ? fallbackText(entry.session, "No session") : "",
     timing,
+    stuck: !finished && column.key !== "done" && unusuallyLong(entry, nowParsed),
+    taskKey: owningTaskKey,
+    rootUnit: taskItem === null && !finished,
+    taskViewLink: owningTaskKey !== "" && activeTaskKeys.has(owningTaskKey),
     blockedCount: blocked.length,
     waitsCount: waits.length,
     taskBadge: taskBadgeSig,
@@ -3957,16 +4048,17 @@ function unitCardSig(record, nowParsed, selectedProject, usedDetailsIDs) {
   };
 }
 
-function unitColumnSig(column, records, nowParsed, selectedProject, usedDetailsIDs) {
+function unitColumnSig(column, records, nowParsed, selectedProject, usedDetailsIDs, activeTaskKeys) {
   const visible = records
     .slice(0, UNITS_CARDS_SHOWN)
-    .map((record) => unitCardSig(record, nowParsed, selectedProject, usedDetailsIDs));
+    .map((record) => unitCardSig(record, nowParsed, selectedProject, usedDetailsIDs, activeTaskKeys));
   const rest = records.slice(UNITS_CARDS_SHOWN);
   const collapse = rest.length > 0
     ? {
         key: `units-collapse:${column.key}`,
         summary: `${rest.length} more: ${statusCountsText(rest)}`,
-        cards: rest.map((record) => unitCardSig(record, nowParsed, selectedProject, usedDetailsIDs)),
+        cards: rest.map((record) =>
+          unitCardSig(record, nowParsed, selectedProject, usedDetailsIDs, activeTaskKeys)),
       }
     : null;
   return {
@@ -3991,13 +4083,21 @@ function topBlockerSig(blocker) {
 }
 
 function unitsSignature(data, nowParsed, selectedProject) {
-  const { columns, buckets, filtered } = computeUnitBuckets(data, selectedProject);
+  const { columns, buckets, filtered, activeTaskKeys } = computeUnitBuckets(data, selectedProject);
   const usedDetailsIDs = new Set();
   return {
     project: textOf(selectedProject),
     blockers: collectTopBlockers(filtered).map(topBlockerSig),
+    activeTaskKeys: Array.from(activeTaskKeys),
     columns: columns.map((column) =>
-      unitColumnSig(column, buckets.get(column.key), nowParsed, selectedProject, usedDetailsIDs)),
+      unitColumnSig(
+        column,
+        buckets.get(column.key),
+        nowParsed,
+        selectedProject,
+        usedDetailsIDs,
+        activeTaskKeys,
+      )),
   };
 }
 

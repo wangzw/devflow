@@ -1079,8 +1079,11 @@ func TestHomepageUnitsNullAndEscaping(t *testing.T) {
 	for _, want := range []string{evilScript, evilImg, quoted} {
 		assertContains(t, text, want, "Units escaped text")
 	}
-	anchorsSafe := evalValue[bool](t, ctx, `Array.from(document.querySelectorAll("#units a[href]")).every((a) =>
-		(a.getAttribute("href") || "").startsWith("https://github.com/example/app/issues/"))`)
+	anchorsSafe := evalValue[bool](t, ctx, `Array.from(document.querySelectorAll("#units a[href]")).every((a) => {
+		const href = a.getAttribute("href") || "";
+		return href.startsWith("https://github.com/example/app/issues/") ||
+			(a.classList.contains("task-view-link") && href === "#tasks");
+	})`)
 	if !anchorsSafe {
 		t.Error("Units rendered an unsafe or prose-derived anchor href")
 	}
@@ -2698,4 +2701,389 @@ func TestHomepageUnitsBoardContrast(t *testing.T) {
 	checkContrast("empty blockers", emptyLight, emptyDark, []string{
 		"top-blockers-count", "top-blockers-empty",
 	})
+}
+
+// TestHomepageUnitsUnusuallyLongCueBoundaries checks the five-times usual
+// threshold, exclusions and non-color cue text in card summaries and task rows.
+func TestHomepageUnitsUnusuallyLongCueBoundaries(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+
+	long := func(id int, status, statusAt string, usual any) map[string]any {
+		unit := homepageUnitsUnit(id, "example/app", status)
+		unit["status_at"] = statusAt
+		unit["usual_seconds"] = usual
+		return unit
+	}
+	exact := long(80, "In progress", "2026-12-17T09:55:00+08:00", 60)
+	below := long(81, "In progress", "2026-12-17T09:55:01+08:00", 60)
+	noUsual := long(82, "In progress", "2026-12-17T09:55:00+08:00", nil)
+	zeroUsual := long(83, "In progress", "2026-12-17T09:55:00+08:00", 0)
+	blocked := long(84, "In progress", "2026-12-17T09:55:00+08:00", 60)
+	blocked["blocked"] = []any{map[string]any{"kind": "dependency", "text": "waiting", "item": nil}}
+	finished := homepageUnitsFinished("example/app", 85, "Landed", "2026-12-17T09:00:00+08:00")
+	finished["status_at"] = "2026-12-17T09:55:00+08:00"
+	finished["usual_seconds"] = 60
+	finished["blocked"] = []any{}
+	finished["waits"] = []any{}
+	taskExact := long(90, "In progress", "2026-12-17T09:55:00+08:00", 60)
+	taskBelow := long(91, "In progress", "2026-12-17T09:55:01+08:00", 60)
+	taskBlocked := long(92, "In progress", "2026-12-17T09:55:00+08:00", 60)
+	taskBlocked["blocked"] = []any{map[string]any{"kind": "dependency", "text": "waiting", "item": nil}}
+	taskFinished := long(93, "Landed", "2026-12-17T09:55:00+08:00", 60)
+	task := homepageUnitsTask("example/app", 95, []any{taskExact, taskBelow, taskBlocked, taskFinished})
+	renderValue(t, ctx, homepageUnitsData(
+		[]any{task},
+		[]any{exact, below, noUsual, zeroUsual, blocked},
+		[]any{finished},
+	), "example/app")
+
+	cueCases := []struct {
+		selector string
+		want     bool
+	}{
+		{`#units .unit-card[data-id="80"] > .row.meta > .stuck-cue`, true},
+		{`#units .unit-card[data-id="81"] > .row.meta > .stuck-cue`, false},
+		{`#units .unit-card[data-id="82"] > .row.meta > .stuck-cue`, false},
+		{`#units .unit-card[data-id="83"] > .row.meta > .stuck-cue`, false},
+		{`#units .unit-card[data-id="84"] > .row.meta > .stuck-cue`, false},
+		{`#units .unit-card[data-id="85"] > .row.meta > .stuck-cue`, false},
+		{`#units .unit-card[data-id="90"] > .row.meta > .stuck-cue`, true},
+		{`#units .unit-card[data-id="93"] > .row.meta > .stuck-cue`, false},
+		{`#tasks details[data-task-key="task:example/app:95"] .task-unit[data-id="90"] > .meta > .stuck-cue`, true},
+		{`#tasks details[data-task-key="task:example/app:95"] .task-unit[data-id="91"] > .meta > .stuck-cue`, false},
+		{`#tasks details[data-task-key="task:example/app:95"] .task-unit[data-id="92"] > .meta > .stuck-cue`, false},
+		{`#tasks details[data-task-key="task:example/app:95"] .task-unit[data-id="93"] > .meta > .stuck-cue`, false},
+	}
+	for _, tc := range cueCases {
+		got := countNodes(t, ctx, tc.selector)
+		if tc.want && got != 1 {
+			t.Errorf("%s count = %d, want 1", tc.selector, got)
+		}
+		if !tc.want && got != 0 {
+			t.Errorf("%s count = %d, want 0", tc.selector, got)
+		}
+	}
+
+	type cueState struct {
+		Text          string `json:"text"`
+		Stuck         string `json:"stuck"`
+		HiddenByAria  bool   `json:"hiddenByAria"`
+		PrevClass     string `json:"prevClass"`
+		Background    string `json:"background"`
+		Color         string `json:"color"`
+		ExpectedBg    string `json:"expectedBg"`
+		ExpectedColor string `json:"expectedColor"`
+	}
+	for _, selector := range []string{
+		`#units .unit-card[data-id="80"] > .row.meta > .stuck-cue`,
+		`#tasks details[data-task-key="task:example/app:95"] .task-unit[data-id="90"] > .meta > .stuck-cue`,
+	} {
+		got := evalValue[cueState](t, ctx, fmt.Sprintf(`(() => {
+			const cue = document.querySelector(%s);
+			if (!cue) return { text: "", stuck: "", hiddenByAria: false, prevClass: "", background: "", color: "", expectedBg: "", expectedColor: "" };
+			const prev = cue.previousElementSibling;
+			const probe = document.createElement("span");
+			document.body.append(probe);
+			probe.style.backgroundColor = "var(--warn-bg)";
+			probe.style.color = "var(--warn-fg)";
+			const style = getComputedStyle(probe);
+			const expectedBg = style.backgroundColor;
+			const expectedColor = style.color;
+			probe.remove();
+			const actual = getComputedStyle(cue);
+			return {
+				text: cue.textContent || "",
+				stuck: cue.dataset.stuck || "",
+				hiddenByAria: Boolean(cue.closest('[aria-hidden="true"]')),
+				prevClass: prev ? prev.className : "",
+				background: actual.backgroundColor,
+				color: actual.color,
+				expectedBg,
+				expectedColor,
+			};
+		})()`, jsLiteral(selector)))
+		if got.Text != "Unusually long (5× usual)" {
+			t.Errorf("%s text = %q, want Unusually long (5× usual)", selector, got.Text)
+		}
+		if got.Stuck != "true" {
+			t.Errorf("%s data-stuck = %q, want true", selector, got.Stuck)
+		}
+		if got.HiddenByAria {
+			t.Errorf("%s is inside aria-hidden", selector)
+		}
+		if !strings.Contains(got.PrevClass, "status-pill") {
+			t.Errorf("%s previous sibling = %q, want status-pill", selector, got.PrevClass)
+		}
+		if got.Background != got.ExpectedBg || got.Color != got.ExpectedColor {
+			t.Errorf("%s colors = %q/%q, want warn %q/%q", selector, got.Background, got.Color, got.ExpectedBg, got.ExpectedColor)
+		}
+	}
+	if got := queryText(t, ctx, `#units .unit-card[data-id="80"] > .row.meta > .timing`); got != "5 minutes, usual 1 minute" {
+		t.Errorf("card 80 timing = %q, want the unchanged active timing text", got)
+	}
+	if got := queryText(t, ctx, `#tasks details[data-task-key="task:example/app:95"] .task-unit[data-id="90"] > .line`); got != "In progress, engineer-1, 5 minutes, usual 1 minute" {
+		t.Errorf("task unit 90 line = %q, want the unchanged unit line", got)
+	}
+}
+
+type taskLinkState struct {
+	Href      string `json:"href"`
+	Text      string `json:"text"`
+	NavTarget string `json:"navTarget"`
+	TaskKey   string `json:"taskKey"`
+	UnitsRoot string `json:"unitsRoot"`
+	AriaLabel string `json:"ariaLabel"`
+}
+
+func readTaskLink(t *testing.T, ctx context.Context, selector string) taskLinkState {
+	t.Helper()
+	return evalValue[taskLinkState](t, ctx, fmt.Sprintf(`(() => {
+		const link = document.querySelector(%s);
+		if (!link) return { href: "", text: "", navTarget: "", taskKey: "", unitsRoot: "", ariaLabel: "" };
+		return {
+			href: link.getAttribute("href") || "",
+			text: link.textContent || "",
+			navTarget: link.dataset.navTarget || "",
+			taskKey: link.dataset.taskKey || "",
+			unitsRoot: link.dataset.unitsRoot || "",
+			ariaLabel: link.getAttribute("aria-label") || "",
+		};
+	})()`, jsLiteral(selector)))
+}
+
+// TestHomepageUnitsTaskAnchorsAndTaskViewLink checks card task keys, internal
+// View task links and navigation to the matching task row without toggling.
+func TestHomepageUnitsTaskAnchorsAndTaskViewLink(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+
+	taskUnit := homepageUnitsUnit(70, "example/app", "In progress")
+	task := homepageUnitsTask("example/app", 9, []any{taskUnit})
+	rootUnit := homepageUnitsUnit(71, "example/app", "In progress")
+	finishedActive := homepageUnitsFinished("example/app", 72, "Landed", "2026-12-17T07:00:00+08:00")
+	finishedActive["task"] = homepageUnitsItem(9, "task", "Task 9", "example/app#9", "In progress")
+	finishedOther := homepageUnitsFinished("example/app", 73, "Landed", "2026-12-17T07:10:00+08:00")
+	finishedOther["task"] = homepageUnitsItem(99, "task", "Task 99", "example/app#99", "Withdrawn")
+	finishedNoTask := homepageUnitsFinished("example/app", 74, "Landed", "2026-12-17T07:20:00+08:00")
+	finishedTaskSelf := map[string]any{
+		"project":  "example/app",
+		"item":     homepageUnitsItem(75, "task", "Finished task", "example/app#75", "Withdrawn"),
+		"ended_at": "2026-12-17T07:30:00+08:00",
+		"task":     nil,
+	}
+	renderValue(t, ctx, homepageUnitsData(
+		[]any{task},
+		[]any{rootUnit},
+		[]any{finishedActive, finishedOther, finishedNoTask, finishedTaskSelf},
+	), "example/app")
+	for _, id := range []string{"70", "72", "73", "74", "75"} {
+		expandUnitCard(t, ctx, fmt.Sprintf(`#units .unit-card[data-id="%s"]`, id))
+	}
+
+	attrs := evalValue[map[string]map[string]string](t, ctx, `(() => {
+		const out = {};
+		for (const id of ["70", "71", "72", "73", "74", "75"]) {
+			const card = document.querySelector('#units .unit-card[data-id="' + id + '"]');
+			out[id] = {
+				taskKey: card ? (card.dataset.taskKey || "") : "missing",
+				rootUnit: card ? (card.dataset.rootUnit || "") : "missing",
+			};
+		}
+		return out;
+	})()`)
+	if attrs["70"]["taskKey"] != "task:example/app:9" || attrs["70"]["rootUnit"] != "" {
+		t.Errorf("card 70 task/root attrs = %+v", attrs["70"])
+	}
+	if attrs["71"]["taskKey"] != "" || attrs["71"]["rootUnit"] != "true" {
+		t.Errorf("root card 71 task/root attrs = %+v", attrs["71"])
+	}
+	if attrs["72"]["taskKey"] != "task:example/app:9" {
+		t.Errorf("finished card 72 task attr = %+v, want active task key", attrs["72"])
+	}
+	if got := countNodes(t, ctx, `#units .unit-card[data-id="71"] .task-badge, #units .unit-card[data-id="71"] .task-view-link`); got != 0 {
+		t.Errorf("root card 71 task links = %d, want 0", got)
+	}
+
+	viewLink := readTaskLink(t, ctx, `#units .unit-card[data-id="70"] .task-view-link`)
+	wantView := taskLinkState{
+		Href: "#tasks", Text: "View task", NavTarget: "tasks",
+		TaskKey: "task:example/app:9", AriaLabel: "View task example/app#9 in Tasks",
+	}
+	if viewLink != wantView {
+		t.Errorf("card 70 task view link = %+v, want %+v", viewLink, wantView)
+	}
+	badge := evalValue[homepageUnitsLink](t, ctx, `(() => {
+		const a = document.querySelector('#units .unit-card[data-id="70"] > .unit-card-details > .task-badge');
+		if (!a) return { href: "", text: "", target: "", rel: "" };
+		return {
+			href: a.getAttribute("href") || "",
+			text: a.textContent || "",
+			target: a.getAttribute("target") || "",
+			rel: a.getAttribute("rel") || "",
+		};
+	})()`)
+	if badge.Href != "https://github.com/example/app/issues/9" || badge.Text != "task example/app#9" ||
+		badge.Target != "_blank" || !strings.Contains(badge.Rel, "noopener") {
+		t.Errorf("card 70 external task badge = %+v", badge)
+	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const link = document.querySelector('#units .unit-card[data-id="70"] .task-view-link');
+		const prev = link ? link.previousElementSibling : null;
+		return Boolean(prev && prev.classList.contains("task-badge"));
+	})()`); !got {
+		t.Error("card 70 task view link should follow the external task badge")
+	}
+	if got := countNodes(t, ctx, `#units .unit-card[data-id="72"] .task-view-link`); got != 1 {
+		t.Errorf("finished card 72 task view links = %d, want 1 when owning task is still active", got)
+	}
+	if got := countNodes(t, ctx, `#units .unit-card[data-id="73"] .task-view-link`); got != 0 {
+		t.Errorf("finished card 73 task view links = %d, want 0 when task left Tasks", got)
+	}
+	otherBadge := evalValue[homepageUnitsLink](t, ctx, `(() => {
+		const a = document.querySelector('#units .unit-card[data-id="73"] .task-badge');
+		if (!a) return { href: "", text: "", target: "", rel: "" };
+		return {
+			href: a.getAttribute("href") || "",
+			text: a.textContent || "",
+			target: a.getAttribute("target") || "",
+			rel: a.getAttribute("rel") || "",
+		};
+	})()`)
+	if otherBadge.Href != "https://github.com/example/app/issues/99" || otherBadge.Target != "_blank" {
+		t.Errorf("finished card 73 external badge = %+v", otherBadge)
+	}
+	if got := countNodes(t, ctx, `#units .unit-card[data-id="74"] .task-badge, #units .unit-card[data-id="74"] .task-view-link`); got != 0 {
+		t.Errorf("finished card 74 task markers = %d, want 0", got)
+	}
+	if got := queryText(t, ctx, `#units .unit-card[data-id="75"] .task-badge`); got != "task" {
+		t.Errorf("finished task card 75 badge = %q, want task", got)
+	}
+	if got := countNodes(t, ctx, `#units .unit-card[data-id="75"] .task-view-link`); got != 0 {
+		t.Errorf("finished task card 75 task view links = %d, want 0", got)
+	}
+
+	if !evalValue[bool](t, ctx, `(() => {
+		const stale = document.querySelector('#units .unit-card[data-id="71"]');
+		if (stale) stale.classList.add("anchor-target");
+		window.__fetchCount = 0;
+		const original = window.fetch;
+		window.fetch = (...args) => {
+			window.__fetchCount += 1;
+			return original(...args);
+		};
+		const link = document.querySelector('#units .unit-card[data-id="70"] .task-view-link');
+		if (!link) return false;
+		link.click();
+		return true;
+	})()`) {
+		t.Fatal("failed to click card 70 task view link")
+	}
+	type navResult struct {
+		Expanded     string `json:"expanded"`
+		BodyHidden   bool   `json:"bodyHidden"`
+		RowOpen      bool   `json:"rowOpen"`
+		RowAnchor    bool   `json:"rowAnchor"`
+		ActiveTag    string `json:"activeTag"`
+		ActiveFocus  string `json:"activeFocus"`
+		ActiveIsSum  bool   `json:"activeIsSummary"`
+		CardTarget   bool   `json:"cardTarget"`
+		CardHidden   bool   `json:"cardHidden"`
+		CardExpanded string `json:"cardExpanded"`
+		StaleCleared bool   `json:"staleCleared"`
+		Hash         string `json:"hash"`
+		FetchCount   int    `json:"fetchCount"`
+	}
+	got := evalValue[navResult](t, ctx, `(() => {
+		const toggle = document.querySelector("#tasks .section-toggle");
+		const body = document.getElementById("tasks-body");
+		const row = document.querySelector('#tasks details[data-task-key="task:example/app:9"]');
+		const summary = row ? row.querySelector(":scope > summary") : null;
+		const active = document.activeElement;
+		const card = document.querySelector('#units .unit-card[data-id="70"]');
+		const cardToggle = card ? card.querySelector(".unit-toggle") : null;
+		const cardDetails = card ? card.querySelector(".unit-card-details") : null;
+		const stale = document.querySelector('#units .unit-card[data-id="71"]');
+		return {
+			expanded: toggle ? (toggle.getAttribute("aria-expanded") || "") : "",
+			bodyHidden: body ? body.hidden : true,
+			rowOpen: Boolean(row && row.open),
+			rowAnchor: Boolean(row && row.classList.contains("anchor-target")),
+			activeTag: active ? active.tagName : "",
+			activeFocus: active && active.dataset ? (active.dataset.focusKey || "") : "",
+			activeIsSummary: Boolean(summary && active === summary),
+			cardTarget: Boolean(card && card.classList.contains("anchor-target")),
+			cardHidden: cardDetails ? cardDetails.hidden : true,
+			cardExpanded: cardToggle ? (cardToggle.getAttribute("aria-expanded") || "") : "",
+			staleCleared: Boolean(stale && !stale.classList.contains("anchor-target")),
+			hash: window.location.hash,
+			fetchCount: window.__fetchCount || 0,
+		};
+	})()`)
+	if got.Expanded != "true" || got.BodyHidden {
+		t.Errorf("Tasks section after View task = %+v, want expanded", got)
+	}
+	if !got.RowOpen || !got.RowAnchor {
+		t.Errorf("task row after View task = %+v, want open and anchor-target", got)
+	}
+	if got.ActiveTag != "SUMMARY" || !got.ActiveIsSum || got.ActiveFocus != "task:example/app:9" {
+		t.Errorf("focus after View task = %+v, want task summary", got)
+	}
+	if got.CardTarget || got.CardHidden || got.CardExpanded != "true" {
+		t.Errorf("card after View task = %+v, want unchanged expanded details", got)
+	}
+	if !got.StaleCleared {
+		t.Error("old anchor-target was not cleared")
+	}
+	if got.Hash != "" || got.FetchCount != 0 {
+		t.Errorf("View task changed hash=%q or fetched %d times", got.Hash, got.FetchCount)
+	}
+}
+
+// TestHomepageUnitsTaskViewKeyboardEnter checks native keyboard activation of
+// View task opens the matching task row and keeps focus on its summary.
+func TestHomepageUnitsTaskViewKeyboardEnter(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+
+	taskUnit := homepageUnitsUnit(70, "example/app", "In progress")
+	task := homepageUnitsTask("example/app", 9, []any{taskUnit})
+	renderValue(t, ctx, homepageUnitsData([]any{task}, nil, nil), "example/app")
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="70"]`)
+	if !evalValue[bool](t, ctx, `(() => {
+		const link = document.querySelector('#units .unit-card[data-id="70"] .task-view-link');
+		if (!link) return false;
+		link.focus();
+		return document.activeElement === link;
+	})()`) {
+		t.Fatal("failed to focus View task link")
+	}
+	if _, err := chromedp.Run(ctx, chromedp.KeyEvent("\r")); err != nil {
+		t.Fatalf("Enter key failed: %v", err)
+	}
+	state := evalValue[struct {
+		Expanded string `json:"expanded"`
+		RowOpen  bool   `json:"rowOpen"`
+		FocusKey string `json:"focusKey"`
+		Focused  bool   `json:"focused"`
+		Hash     string `json:"hash"`
+	}](t, ctx, `(() => {
+		const toggle = document.querySelector("#tasks .section-toggle");
+		const row = document.querySelector('#tasks details[data-task-key="task:example/app:9"]');
+		const summary = row ? row.querySelector(":scope > summary") : null;
+		const active = document.activeElement;
+		return {
+			expanded: toggle ? (toggle.getAttribute("aria-expanded") || "") : "",
+			rowOpen: Boolean(row && row.open),
+			focusKey: active && active.dataset ? (active.dataset.focusKey || "") : "",
+			focused: Boolean(summary && active === summary),
+			hash: window.location.hash,
+		};
+	})()`)
+	if state.Expanded != "true" || !state.RowOpen || !state.Focused || state.FocusKey != "task:example/app:9" {
+		t.Errorf("Enter on View task state = %+v, want expanded task row focused", state)
+	}
+	if state.Hash != "" {
+		t.Errorf("Enter on View task changed hash to %q", state.Hash)
+	}
 }

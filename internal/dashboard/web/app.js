@@ -47,8 +47,13 @@ let statusTimeNode = null;
 let statusLiveKey = "";
 let statusLiveLink = null;
 
+let suppressedActivationNode = null;
+
+document.addEventListener("click", suppressFocusedActivation, true);
 document.addEventListener("click", handleSectionToggle);
 document.addEventListener("keydown", handleChartKeydown);
+document.addEventListener("keydown", handleNavLinkKeydown);
+document.addEventListener("keyup", clearSuppressedActivation, true);
 document.addEventListener("focusin", handleChartFocusIn);
 document.addEventListener("focusout", handleChartFocusOut);
 document.addEventListener("pointerover", handleChartPointerOver);
@@ -74,6 +79,12 @@ function handleSectionToggle(event) {
   if (overviewItem !== null) {
     event.preventDefault();
     focusOverviewTarget(overviewItem.getAttribute("data-overview-target"));
+    return;
+  }
+  const navLink = element.closest("[data-nav-target]");
+  if (navLink !== null) {
+    event.preventDefault();
+    handleNavLink(navLink);
     return;
   }
   const sectionToggle = element.closest(".section-toggle");
@@ -143,14 +154,140 @@ function handleDecisionFilter(element) {
   return true;
 }
 
-function focusOverviewTarget(sectionId) {
-  if (typeof sectionId !== "string" || sectionId === "") {
+function handleNavLinkKeydown(event) {
+  if (event.key !== "Enter" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
     return;
   }
-  const section = document.getElementById(sectionId);
+  const element = event.target instanceof Element ? event.target : null;
+  if (element === null) {
+    return;
+  }
+  const link = element.closest("[data-nav-target]");
+  if (link === null) {
+    return;
+  }
+  event.preventDefault();
+  handleNavLink(link, true);
+}
+
+function handleNavLink(link, fromKeyboard) {
+  const target = link.getAttribute("data-nav-target");
+  if (target === "units") {
+    navigateToUnits(link, fromKeyboard);
+  } else if (target === "tasks") {
+    navigateToTasks(link, fromKeyboard);
+  }
+}
+
+function suppressFocusedActivation(event) {
+  if (suppressedActivationNode !== null && event.target === suppressedActivationNode) {
+    event.preventDefault();
+    event.stopPropagation();
+    suppressedActivationNode = null;
+  }
+}
+
+function clearSuppressedActivation() {
+  suppressedActivationNode = null;
+}
+
+function navigateToUnits(link, fromKeyboard) {
+  const section = document.getElementById("units");
   if (section === null || section.hidden) {
     return;
   }
+  expandSectionElement(section);
+  const root = link.dataset.unitsRoot === "true";
+  const taskKey = link.dataset.taskKey || "";
+  const cards = Array.from(document.querySelectorAll("#units .unit-card")).filter((card) => {
+    if (root) {
+      return card.dataset.rootUnit === "true";
+    }
+    return taskKey !== "" && card.dataset.taskKey === taskKey;
+  });
+  clearAnchorTargets();
+  if (cards.length === 0) {
+    focusSectionElement(section);
+    return;
+  }
+  for (const card of cards) {
+    openAncestorDetails(card);
+    card.classList.add("anchor-target");
+  }
+  const first = cards[0];
+  if (typeof first.scrollIntoView === "function") {
+    first.scrollIntoView({ block: "start" });
+  }
+  const toggle = first.querySelector(".unit-toggle");
+  if (toggle !== null) {
+    focusNavigated(toggle, fromKeyboard);
+  } else {
+    focusSectionElement(section);
+  }
+}
+
+function navigateToTasks(link, fromKeyboard) {
+  const section = document.getElementById("tasks");
+  if (section === null || section.hidden) {
+    return;
+  }
+  expandSectionElement(section);
+  const taskKey = link.dataset.taskKey || "";
+  const rows = Array.from(document.querySelectorAll("#tasks details.task-row")).filter(
+    (row) => taskKey !== "" && row.dataset.taskKey === taskKey,
+  );
+  clearAnchorTargets();
+  if (rows.length === 0) {
+    focusSectionElement(section);
+    return;
+  }
+  for (const row of rows) {
+    row.open = true;
+    row.classList.add("anchor-target");
+  }
+  const first = rows[0];
+  if (typeof first.scrollIntoView === "function") {
+    first.scrollIntoView({ block: "start" });
+  }
+  const summary = first.querySelector(":scope > summary");
+  if (summary !== null) {
+    focusNavigated(summary, fromKeyboard);
+  } else {
+    focusSectionElement(section);
+  }
+}
+
+function focusNavigated(node, suppressClick) {
+  if (suppressClick) {
+    suppressedActivationNode = node;
+    setTimeout(() => {
+      if (suppressedActivationNode === node) {
+        suppressedActivationNode = null;
+      }
+    }, 0);
+  }
+  if (node.isConnected) {
+    node.focus({ preventScroll: true });
+  }
+}
+
+function clearAnchorTargets() {
+  for (const node of document.querySelectorAll(".anchor-target")) {
+    node.classList.remove("anchor-target");
+  }
+}
+
+function openAncestorDetails(node) {
+  let parent = node.parentElement;
+  while (parent !== null) {
+    if (parent.tagName === "DETAILS") {
+      parent.open = true;
+    }
+    parent = parent.parentElement;
+  }
+}
+
+function expandSectionElement(section) {
   const toggle = section.querySelector(":scope > h2 > .section-toggle");
   if (toggle !== null && toggle.getAttribute("aria-expanded") === "false") {
     const controls = toggle.getAttribute("aria-controls");
@@ -160,6 +297,20 @@ function focusOverviewTarget(sectionId) {
       body.hidden = false;
     }
   }
+}
+
+function focusOverviewTarget(sectionId) {
+  if (typeof sectionId !== "string" || sectionId === "") {
+    return;
+  }
+  focusSectionElement(document.getElementById(sectionId));
+}
+
+function focusSectionElement(section) {
+  if (section === null || section.hidden) {
+    return;
+  }
+  expandSectionElement(section);
   if (section.getAttribute("tabindex") !== "-1") {
     section.setAttribute("tabindex", "-1");
   }

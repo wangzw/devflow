@@ -231,6 +231,7 @@ func TestRenderWalkthrough(t *testing.T) {
 		"#9", "Deliver the Dashboard web page",
 		"owner: architect", "2 / 6 landed", "2 blocked",
 		"2 Done, 1 Ready to land, 1 In progress, 2 Queued",
+		"Unit status: 2 Done, 1 Ready to land, 1 In progress, 2 Queued",
 		"Waiting for an answer from architect: Which deployment environment?, 20 minutes",
 	} {
 		assertContains(t, task, want, "Task 9")
@@ -245,6 +246,25 @@ func TestRenderWalkthrough(t *testing.T) {
 	}
 	if got := queryText(t, ctx, `#tasks details[data-key="units-without-task"] > summary .progress-breakdown`); got != "1 In progress" {
 		t.Errorf("root units progress breakdown = %q, want 1 In progress", got)
+	}
+	if got := readTaskLink(t, ctx, `#tasks details[data-key="task:example/app:9"] > summary > .task-units-link`); got != (taskLinkState{
+		Href: "#units", Text: "View units", NavTarget: "units",
+		TaskKey: "task:example/app:9", AriaLabel: "View units for example/app#9",
+	}) {
+		t.Errorf("Task 9 View units link = %+v", got)
+	}
+	rootRow := queryText(t, ctx, `#tasks details[data-key="units-without-task"] > summary`)
+	for _, want := range []string{"Unit status: 1 In progress", "View units"} {
+		assertContains(t, rootRow, want, "Units without a task summary")
+	}
+	if got := readTaskLink(t, ctx, `#tasks details[data-key="units-without-task"] > summary > .task-units-link`); got != (taskLinkState{
+		Href: "#units", Text: "View units", NavTarget: "units",
+		UnitsRoot: "true", AriaLabel: "View units without a task",
+	}) {
+		t.Errorf("root row View units link = %+v", got)
+	}
+	if got := countNodes(t, ctx, `#units .stuck-cue, #tasks .task-unit .stuck-cue`); got != 0 {
+		t.Errorf("walkthrough unusually long cues = %d, want 0", got)
 	}
 
 	unitLines := map[string]string{
@@ -308,7 +328,7 @@ func TestRenderWalkthrough(t *testing.T) {
 	finished := queryText(t, ctx, `#units article.unit-card[data-id="13"]`)
 	for _, want := range []string{
 		"#13", "Browser test harness", "Landed",
-		"task #9", "ended 18 hours 15 minutes ago",
+		"task #9", "View task", "ended 18 hours 15 minutes ago",
 	} {
 		assertContains(t, finished, want, "Done, last 7 days")
 	}
@@ -317,6 +337,12 @@ func TestRenderWalkthrough(t *testing.T) {
 	assertContains(t, queryText(t, ctx, "#units .top-blockers-list"), "#17", "Top blockers")
 	assertContains(t, queryText(t, ctx, "#units .top-blockers-list"), "Statistics trend chart", "Top blockers")
 	assertContains(t, queryText(t, ctx, "#units .top-blockers-list"), "Waiting for a decision: Deploy to the test environment?", "Top blockers")
+	if got := readTaskLink(t, ctx, `#units article.unit-card[data-id="13"] .task-view-link`); got != (taskLinkState{
+		Href: "#tasks", Text: "View task", NavTarget: "tasks",
+		TaskKey: "task:example/app:9", AriaLabel: "View task example/app#9 in Tasks",
+	}) {
+		t.Errorf("finished card 13 View task link = %+v", got)
+	}
 
 	decision := queryText(t, ctx, `#decisions details[data-id="9"]`)
 	for _, want := range []string{
@@ -429,11 +455,20 @@ func TestRenderBoardedUnit(t *testing.T) {
 	expandUnitColumn(t, ctx, "ready-to-land")
 	expandUnitCard(t, ctx, `#units article.unit-card[data-id="12"]`)
 	card := queryText(t, ctx, `#units article.unit-card[data-id="12"]`)
-	for _, want := range []string{"Boarded", "engineer-1", "40 minutes, usual 45 minutes"} {
+	for _, want := range []string{"Boarded", "engineer-1", "40 minutes, usual 45 minutes", "View task"} {
 		assertContains(t, card, want, "boarded unit card")
 	}
 	for _, forbidden := range []string{"merge train", "queue", "check result", "merge-train"} {
 		assertNotContains(t, card, forbidden, "boarded unit card")
+	}
+	if got := countNodes(t, ctx, `#units article.unit-card[data-id="12"] .stuck-cue, #tasks details[data-key="task:example/app:9"] .task-unit[data-id="12"] .stuck-cue`); got != 0 {
+		t.Errorf("boarded unit unusually long cues = %d, want 0", got)
+	}
+	if got := readTaskLink(t, ctx, `#units article.unit-card[data-id="12"] .task-view-link`); got != (taskLinkState{
+		Href: "#tasks", Text: "View task", NavTarget: "tasks",
+		TaskKey: "task:example/app:9", AriaLabel: "View task example/app#9 in Tasks",
+	}) {
+		t.Errorf("boarded card 12 View task link = %+v", got)
 	}
 }
 
@@ -1467,6 +1502,12 @@ func TestRenderLongTextAt360(t *testing.T) {
 	}
 	if got := queryText(t, ctx, "#anomalies .anomaly .recipients"); got != long {
 		t.Errorf("long anomaly recipients were not displayed literally")
+	}
+	if got := queryText(t, ctx, `#tasks details[data-task-key="task:example/app:9"] > summary > .task-units-link`); got != "View units" {
+		t.Errorf("long-text task units link = %q, want View units", got)
+	}
+	if got := queryText(t, ctx, `#units article.unit-card[data-id="12"] .task-view-link`); got != "View task" {
+		t.Errorf("long-text task view link = %q, want View task", got)
 	}
 }
 
@@ -4193,18 +4234,21 @@ func TestRenderChartDetailsAccessibleAndPreserved(t *testing.T) {
 }
 
 type cardStyleState struct {
-	WaitingBorder      string       `json:"waitingBorder"`
-	AnomalyBorder      string       `json:"anomalyBorder"`
-	AnomalyBg          string       `json:"anomalyBg"`
-	FinishedBg         string       `json:"finishedBg"`
-	FieldGroups        []fieldGroup `json:"fieldGroups"`
-	NavDistinct        bool         `json:"navDistinct"`
-	ChartHeights       []float64    `json:"chartHeights"`
-	ChartTops          []float64    `json:"chartTops"`
-	StatsTitleSpans    bool         `json:"statsTitleSpans"`
-	StatsFirstGroupRow bool         `json:"statsFirstGroupRow"`
-	BreakdownText      string       `json:"breakdownText"`
-	BreakdownVisible   bool         `json:"breakdownVisible"`
+	WaitingBorder        string       `json:"waitingBorder"`
+	AnomalyBorder        string       `json:"anomalyBorder"`
+	AnomalyBg            string       `json:"anomalyBg"`
+	FinishedBg           string       `json:"finishedBg"`
+	FieldGroups          []fieldGroup `json:"fieldGroups"`
+	NavDistinct          bool         `json:"navDistinct"`
+	ChartHeights         []float64    `json:"chartHeights"`
+	ChartTops            []float64    `json:"chartTops"`
+	StatsTitleSpans      bool         `json:"statsTitleSpans"`
+	StatsFirstGroupRow   bool         `json:"statsFirstGroupRow"`
+	BreakdownText        string       `json:"breakdownText"`
+	BreakdownVisible     bool         `json:"breakdownVisible"`
+	TaskBreakdownVisible bool         `json:"taskBreakdownVisible"`
+	TaskUnitsLinkVisible bool         `json:"taskUnitsLinkVisible"`
+	TaskViewLinkVisible  bool         `json:"taskViewLinkVisible"`
 }
 
 type fieldGroup struct {
@@ -4252,6 +4296,9 @@ func TestRenderCardStylesAndFieldAlignment(t *testing.T) {
 			so.textDecorationLine !== sc.textDecorationLine ||
 			so.borderBottomWidth !== sc.borderBottomWidth ||
 			so.borderBottomStyle !== sc.borderBottomStyle;
+		const tb = document.querySelector('#tasks details[data-key="task:example/app:9"] > summary > .task-status-breakdown');
+		const tul = document.querySelector('#tasks details[data-key="task:example/app:9"] > summary > .task-units-link');
+		const tvl = document.querySelector('#units article.unit-card[data-id="13"] .task-view-link');
 		const statsArticle = document.querySelector('#stats article.stats');
 		const statsStyle = getComputedStyle(statsArticle);
 		const statsRect = statsArticle.getBoundingClientRect();
@@ -4278,6 +4325,9 @@ func TestRenderCardStylesAndFieldAlignment(t *testing.T) {
 			statsFirstGroupRow: spansFull(statsArticle.querySelector(':scope > .stat-group')),
 			breakdownText: breakdown ? (breakdown.textContent || '') : '',
 			breakdownVisible: breakdown ? breakdown.getClientRects().length > 0 : false,
+			taskBreakdownVisible: Boolean(tb && tb.getClientRects().length > 0),
+			taskUnitsLinkVisible: Boolean(tul && tul.getClientRects().length > 0),
+			taskViewLinkVisible: Boolean(tvl && tvl.getClientRects().length > 0),
 		};
 	})()`)
 	if styles.WaitingBorder != "4px" {
@@ -4323,6 +4373,10 @@ func TestRenderCardStylesAndFieldAlignment(t *testing.T) {
 	}
 	if styles.BreakdownText != "2 Done, 1 Ready to land, 1 In progress, 2 Queued" || !styles.BreakdownVisible {
 		t.Errorf("progress breakdown = %q visible=%v", styles.BreakdownText, styles.BreakdownVisible)
+	}
+	if !styles.TaskBreakdownVisible || !styles.TaskUnitsLinkVisible || !styles.TaskViewLinkVisible {
+		t.Errorf("task anchors visibility = breakdown %v units link %v view link %v, want all visible",
+			styles.TaskBreakdownVisible, styles.TaskUnitsLinkVisible, styles.TaskViewLinkVisible)
 	}
 	for _, group := range styles.FieldGroups {
 		if len(group.Lefts) < 2 {

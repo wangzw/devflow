@@ -1742,3 +1742,332 @@ func TestHomepageTasksSectionCollapsedCountToggleAndZero(t *testing.T) {
 		t.Error("expanded zero Tasks should show No open task.")
 	}
 }
+
+// TestHomepageTasksStatusBreakdownAndLinks checks task status breakdowns,
+// View units links on task and root rows, and omission for empty all_units.
+func TestHomepageTasksStatusBreakdownAndLinks(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	renderSample(t, ctx, "walkthrough", "example/app")
+	expandSection(t, ctx, "tasks")
+
+	taskSel := `#tasks details[data-key="task:example/app:9"]`
+	if got := evalValue[string](t, ctx, fmt.Sprintf(
+		`document.querySelector(%s).dataset.taskKey || ""`, jsLiteral(taskSel),
+	)); got != "task:example/app:9" {
+		t.Errorf("task row data-task-key = %q, want task:example/app:9", got)
+	}
+	const wantBreakdown = "Unit status: 2 Done, 1 Ready to land, 1 In progress, 2 Queued"
+	if got := queryText(t, ctx, taskSel+" > summary > .task-status-breakdown"); got != wantBreakdown {
+		t.Errorf("task 9 breakdown = %q, want %q", got, wantBreakdown)
+	}
+	if got := evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+		const breakdown = document.querySelector(%s);
+		const prev = breakdown ? breakdown.previousElementSibling : null;
+		return Boolean(prev && prev.classList.contains("task-landed"));
+	})()`, jsLiteral(taskSel+" > summary > .task-status-breakdown"))); !got {
+		t.Error("task 9 breakdown should follow task-landed")
+	}
+
+	wantTaskLink := taskLinkState{
+		Href: "#units", Text: "View units", NavTarget: "units",
+		TaskKey: "task:example/app:9", AriaLabel: "View units for example/app#9",
+	}
+	if got := readTaskLink(t, ctx, taskSel+" > summary > .task-units-link"); got != wantTaskLink {
+		t.Errorf("task 9 units link = %+v, want %+v", got, wantTaskLink)
+	}
+
+	rootSel := `#tasks details[data-key="units-without-task"]`
+	if got := evalValue[string](t, ctx, fmt.Sprintf(
+		`document.querySelector(%s).dataset.unitsRoot || ""`, jsLiteral(rootSel),
+	)); got != "true" {
+		t.Errorf("root row data-units-root = %q, want true", got)
+	}
+	if got := queryText(t, ctx, rootSel+" > summary > .task-status-breakdown"); got != "Unit status: 1 In progress" {
+		t.Errorf("root row breakdown = %q, want Unit status: 1 In progress", got)
+	}
+	wantRootLink := taskLinkState{
+		Href: "#units", Text: "View units", NavTarget: "units",
+		UnitsRoot: "true", AriaLabel: "View units without a task",
+	}
+	if got := readTaskLink(t, ctx, rootSel+" > summary > .task-units-link"); got != wantRootLink {
+		t.Errorf("root row units link = %+v, want %+v", got, wantRootLink)
+	}
+
+	emptyTask := map[string]any{
+		"project":      "example/app",
+		"item":         homepageNTItem(5, "task", "Task without units", "", "In progress"),
+		"owner":        "architect",
+		"summary":      "",
+		"waits":        []any{},
+		"units":        []any{},
+		"total_units":  0,
+		"landed_units": 0,
+		"all_units":    []any{},
+	}
+	renderValue(t, ctx, homepageNTData(nil, []any{emptyTask}, nil, nil), "example/app")
+	expandSection(t, ctx, "tasks")
+	emptySel := `#tasks details[data-task-key="task:example/app:5"]`
+	if got := countNodes(t, ctx, emptySel+" > summary > .task-status-breakdown"); got != 0 {
+		t.Errorf("empty all_units breakdown count = %d, want 0", got)
+	}
+	wantEmptyLink := taskLinkState{
+		Href: "#units", Text: "View units", NavTarget: "units",
+		TaskKey: "task:example/app:5", AriaLabel: "View units for Task 5",
+	}
+	if got := readTaskLink(t, ctx, emptySel+" > summary > .task-units-link"); got != wantEmptyLink {
+		t.Errorf("empty task units link = %+v, want %+v", got, wantEmptyLink)
+	}
+}
+
+// TestHomepageTasksToUnitsAnchorNavigation checks View units opens collapsed
+// ancestor details, highlights matching cards, focuses the first card toggle
+// and falls back to the section when no card matches.
+func TestHomepageTasksToUnitsAnchorNavigation(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+
+	units := make([]any, 0, 6)
+	for id := 1; id <= 6; id++ {
+		units = append(units, homepageNTUnit(id, "example/app", "Dispatched"))
+	}
+	task := map[string]any{
+		"project":      "example/app",
+		"item":         homepageNTItem(9, "task", "Queued task", "example/app#9", "In progress"),
+		"owner":        "architect",
+		"summary":      "",
+		"waits":        []any{},
+		"units":        units,
+		"total_units":  6,
+		"landed_units": 0,
+		"all_units":    units,
+	}
+	rootUnit := homepageNTUnit(21, "example/app", "Dispatched")
+	renderValue(t, ctx, homepageNTData(nil, []any{task}, []any{rootUnit}, nil), "example/app")
+	expandSection(t, ctx, "tasks")
+
+	collapseSel := `#units details[data-key="units-collapse:queued"]`
+	if got := evalValue[bool](t, ctx, fmt.Sprintf(
+		`Boolean(document.querySelector(%s) && document.querySelector(%s).open)`, jsLiteral(collapseSel), jsLiteral(collapseSel),
+	)); got {
+		t.Fatal("queued collapse should start closed")
+	}
+	if !evalValue[bool](t, ctx, `(() => {
+		window.__fetchCount = 0;
+		const original = window.fetch;
+		window.fetch = (...args) => {
+			window.__fetchCount += 1;
+			return original(...args);
+		};
+		const link = document.querySelector('#tasks details[data-task-key="task:example/app:9"] > summary > .task-units-link');
+		if (!link) return false;
+		link.click();
+		return true;
+	})()`) {
+		t.Fatal("failed to click task View units link")
+	}
+
+	type unitsNavResult struct {
+		TaskOpen       bool     `json:"taskOpen"`
+		RootOpen       bool     `json:"rootOpen"`
+		CollapseOpen   bool     `json:"collapseOpen"`
+		Anchors        []string `json:"anchors"`
+		ActiveClass    string   `json:"activeClass"`
+		ActiveCard     string   `json:"activeCard"`
+		ActiveFocusKey string   `json:"activeFocusKey"`
+		ActiveVisible  bool     `json:"activeVisible"`
+		Hash           string   `json:"hash"`
+		FetchCount     int      `json:"fetchCount"`
+	}
+	readNav := func() unitsNavResult {
+		t.Helper()
+		return evalValue[unitsNavResult](t, ctx, `(() => {
+			const task = document.querySelector('#tasks details[data-task-key="task:example/app:9"]');
+			const root = document.querySelector('#tasks details[data-units-root="true"]');
+			const collapse = document.querySelector('#units details[data-key="units-collapse:queued"]');
+			const active = document.activeElement;
+			const activeCard = active && active.closest ? active.closest(".unit-card") : null;
+			return {
+				taskOpen: Boolean(task && task.open),
+				rootOpen: Boolean(root && root.open),
+				collapseOpen: Boolean(collapse && collapse.open),
+				anchors: Array.from(document.querySelectorAll("#units .unit-card.anchor-target"))
+					.map((card) => card.dataset.id || ""),
+				activeClass: active ? active.className : "",
+				activeCard: activeCard ? (activeCard.dataset.id || "") : "",
+				activeFocusKey: active && active.dataset ? (active.dataset.focusKey || "") : "",
+				activeVisible: Boolean(active && active.getClientRects().length > 0),
+				hash: window.location.hash,
+				fetchCount: window.__fetchCount || 0,
+			};
+		})()`)
+	}
+
+	got := readNav()
+	if got.TaskOpen || got.RootOpen {
+		t.Errorf("View units toggled task rows: %+v", got)
+	}
+	if !got.CollapseOpen {
+		t.Error("View units did not open the collapsed ancestor details")
+	}
+	if !slices.Equal(got.Anchors, []string{"1", "2", "3", "4", "5", "6"}) {
+		t.Errorf("task View units anchors = %v, want cards 1-6", got.Anchors)
+	}
+	if got.ActiveClass != "unit-toggle" || got.ActiveCard != "1" ||
+		got.ActiveFocusKey != "unit-toggle:unit:active:example/app:1" || !got.ActiveVisible {
+		t.Errorf("task View units focus = %+v, want first matching card toggle", got)
+	}
+	if got.Hash != "" || got.FetchCount != 0 {
+		t.Errorf("task View units changed hash=%q or fetched %d times", got.Hash, got.FetchCount)
+	}
+
+	if !evalValue[bool](t, ctx, `(() => {
+		const link = document.querySelector('#tasks details[data-units-root="true"] > summary > .task-units-link');
+		if (!link) return false;
+		link.click();
+		return true;
+	})()`) {
+		t.Fatal("failed to click root View units link")
+	}
+	rootGot := readNav()
+	if rootGot.RootOpen || rootGot.TaskOpen {
+		t.Errorf("root View units toggled task rows: %+v", rootGot)
+	}
+	if !rootGot.CollapseOpen {
+		t.Error("root View units did not open the collapsed ancestor details")
+	}
+	if !slices.Equal(rootGot.Anchors, []string{"21"}) {
+		t.Errorf("root View units anchors = %v, want only root card 21", rootGot.Anchors)
+	}
+	if rootGot.ActiveClass != "unit-toggle" || rootGot.ActiveCard != "21" ||
+		rootGot.ActiveFocusKey != "unit-toggle:unit:active:example/app:21" {
+		t.Errorf("root View units focus = %+v, want root card toggle", rootGot)
+	}
+	if rootGot.Hash != "" || rootGot.FetchCount != 0 {
+		t.Errorf("root View units changed hash=%q or fetched %d times", rootGot.Hash, rootGot.FetchCount)
+	}
+
+	emptyTask := map[string]any{
+		"project":      "example/app",
+		"item":         homepageNTItem(5, "task", "No unit task", "example/app#5", "In progress"),
+		"owner":        "architect",
+		"summary":      "",
+		"waits":        []any{},
+		"units":        []any{},
+		"total_units":  0,
+		"landed_units": 0,
+		"all_units":    []any{},
+	}
+	renderValue(t, ctx, homepageNTData(nil, []any{emptyTask}, nil, nil), "example/app")
+	expandSection(t, ctx, "tasks")
+	if !evalValue[bool](t, ctx, `(() => {
+		const link = document.querySelector('#tasks details[data-task-key="task:example/app:5"] > summary > .task-units-link');
+		if (!link) return false;
+		link.click();
+		return true;
+	})()`) {
+		t.Fatal("failed to click no-match View units link")
+	}
+	fallback := evalValue[struct {
+		TaskOpen bool   `json:"taskOpen"`
+		ActiveID string `json:"activeId"`
+		FocusKey string `json:"focusKey"`
+		TabIndex string `json:"tabIndex"`
+		Hash     string `json:"hash"`
+	}](t, ctx, `(() => {
+		const row = document.querySelector('#tasks details[data-task-key="task:example/app:5"]');
+		const active = document.activeElement;
+		return {
+			taskOpen: Boolean(row && row.open),
+			activeId: active ? (active.id || "") : "",
+			focusKey: active && active.dataset ? (active.dataset.focusKey || "") : "",
+			tabIndex: active ? (active.getAttribute("tabindex") || "") : "",
+			hash: window.location.hash,
+		};
+	})()`)
+	if fallback.TaskOpen {
+		t.Error("no-match View units toggled the task row")
+	}
+	if fallback.ActiveID != "units" || fallback.FocusKey != "section:units" || fallback.TabIndex != "-1" {
+		t.Errorf("no-match View units focus = %+v, want #units section", fallback)
+	}
+	if fallback.Hash != "" {
+		t.Errorf("no-match View units changed hash to %q", fallback.Hash)
+	}
+}
+
+// TestHomepageTasksToUnitsKeyboardEnter checks native keyboard activation of
+// View units opens collapsed details and focuses the first card toggle without
+// expanding the card itself.
+func TestHomepageTasksToUnitsKeyboardEnter(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+
+	units := make([]any, 0, 6)
+	for id := 1; id <= 6; id++ {
+		units = append(units, homepageNTUnit(id, "example/app", "Dispatched"))
+	}
+	task := map[string]any{
+		"project":      "example/app",
+		"item":         homepageNTItem(9, "task", "Queued task", "example/app#9", "In progress"),
+		"owner":        "architect",
+		"summary":      "",
+		"waits":        []any{},
+		"units":        units,
+		"total_units":  6,
+		"landed_units": 0,
+		"all_units":    units,
+	}
+	renderValue(t, ctx, homepageNTData(nil, []any{task}, nil, nil), "example/app")
+	expandSection(t, ctx, "tasks")
+	if !evalValue[bool](t, ctx, `(() => {
+		const link = document.querySelector('#tasks details[data-task-key="task:example/app:9"] > summary > .task-units-link');
+		if (!link) return false;
+		link.focus();
+		return document.activeElement === link;
+	})()`) {
+		t.Fatal("failed to focus View units link")
+	}
+	if _, err := chromedp.Run(ctx, chromedp.KeyEvent("\r")); err != nil {
+		t.Fatalf("Enter key failed: %v", err)
+	}
+	state := evalValue[struct {
+		CollapseOpen bool   `json:"collapseOpen"`
+		AnchorIDs    int    `json:"anchorIds"`
+		ActiveClass  string `json:"activeClass"`
+		ActiveCard   string `json:"activeCard"`
+		FocusKey     string `json:"focusKey"`
+		CardHidden   bool   `json:"cardHidden"`
+		CardExpanded string `json:"cardExpanded"`
+		Hash         string `json:"hash"`
+	}](t, ctx, `(() => {
+		const collapse = document.querySelector('#units details[data-key="units-collapse:queued"]');
+		const active = document.activeElement;
+		const card = active && active.closest ? active.closest(".unit-card") : null;
+		const toggle = card ? card.querySelector(".unit-toggle") : null;
+		const details = toggle ? document.getElementById(toggle.getAttribute("aria-controls") || "") : null;
+		return {
+			collapseOpen: Boolean(collapse && collapse.open),
+			anchorIds: document.querySelectorAll("#units .unit-card.anchor-target").length,
+			activeClass: active ? active.className : "",
+			activeCard: card ? (card.dataset.id || "") : "",
+			focusKey: active && active.dataset ? (active.dataset.focusKey || "") : "",
+			cardHidden: details ? details.hidden : false,
+			cardExpanded: toggle ? (toggle.getAttribute("aria-expanded") || "") : "",
+			hash: window.location.hash,
+		};
+	})()`)
+	if !state.CollapseOpen || state.AnchorIDs != 6 {
+		t.Errorf("Enter on View units state = %+v, want collapse open with 6 anchors", state)
+	}
+	if state.ActiveClass != "unit-toggle" || state.ActiveCard != "1" ||
+		state.FocusKey != "unit-toggle:unit:active:example/app:1" {
+		t.Errorf("Enter on View units focus = %+v, want first card toggle", state)
+	}
+	if !state.CardHidden || state.CardExpanded != "false" {
+		t.Errorf("Enter on View units opened the card: %+v", state)
+	}
+	if state.Hash != "" {
+		t.Errorf("Enter on View units changed hash to %q", state.Hash)
+	}
+}
