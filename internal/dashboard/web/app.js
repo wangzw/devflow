@@ -6,6 +6,7 @@ const LAST_RELOAD_STORAGE_KEY = "devflow.dashboard.last-reload-at";
 const LAST_VIEWED_STORAGE_PREFIX = "devflow.dashboard.last-viewed:";
 const LAST_VIEWED_VALUE_PREFIX = "v1:";
 const UNKNOWN_PROJECT_TYPE = "urn:devflow:unknown-project";
+const TRAINS_UNAVAILABLE_MESSAGE = "Trains data unavailable.";
 const ARRAY_SECTIONS = [
   "projects",
   "waiting",
@@ -32,6 +33,9 @@ const sections = Array.from(document.querySelectorAll("main > section"));
 
 let activeRequest = null;
 let renderModulePromise = null;
+let trainsModulePromise = null;
+let trainsPanel = null;
+let trainsScopeVersion = 0;
 let moduleLoadFailed = false;
 let contentTime = "";
 let hasContent = false;
@@ -887,6 +891,7 @@ async function displayData(data, request) {
     const timeText = contentTime === "" ? "" : `, content as of ${contentTime}`;
     setStatus("ok", "Updated", timeText);
   }
+  refreshTrainsPanel(projects);
 }
 
 function loadRender() {
@@ -908,6 +913,66 @@ function loadRender() {
       });
   }
   return renderModulePromise;
+}
+
+function refreshTrainsPanel(projects) {
+  trainsScopeVersion += 1;
+  const version = trainsScopeVersion;
+  loadTrainsModule()
+    .then((module) => {
+      if (unknownProject !== null || version !== trainsScopeVersion) {
+        return undefined;
+      }
+      if (trainsPanel === null) {
+        trainsPanel = module.createTrainsPanel({ root: document.getElementById("trains") });
+      }
+      trainsPanel.setScope({ project, projects, unknownProject: false });
+      return trainsPanel.refresh();
+    })
+    .catch(() => {
+      showTrainsUnavailable();
+    });
+}
+
+function updateTrainsUnknownProject() {
+  trainsScopeVersion += 1;
+  if (trainsPanel === null) {
+    return;
+  }
+  trainsPanel.setScope({ project, projects: [], unknownProject: true });
+}
+
+function loadTrainsModule() {
+  if (trainsModulePromise === null) {
+    trainsModulePromise = import("/trains.js")
+      .then((module) => {
+        if (typeof module.createTrainsPanel !== "function") {
+          throw new Error("trains.js does not export createTrainsPanel");
+        }
+        return module;
+      })
+      .catch((error) => {
+        trainsModulePromise = null;
+        throw error;
+      });
+  }
+  return trainsModulePromise;
+}
+
+function showTrainsUnavailable() {
+  const root = document.getElementById("trains");
+  if (root === null) {
+    return;
+  }
+  const body = root.querySelector("[data-section-body]");
+  const container = body === null ? root : body;
+  if (container.textContent === TRAINS_UNAVAILABLE_MESSAGE) {
+    return;
+  }
+  const message = document.createElement("p");
+  message.className = "trains-unavailable";
+  message.textContent = TRAINS_UNAVAILABLE_MESSAGE;
+  container.replaceChildren(message);
 }
 
 function showStale() {
@@ -958,6 +1023,7 @@ function reloadForModuleFailure() {
 }
 
 function showUnknownProject(detail) {
+  updateTrainsUnknownProject();
   for (const section of sections) {
     section.hidden = true;
   }
