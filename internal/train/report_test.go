@@ -987,7 +987,7 @@ func TestReportBreakagesOpenClosedAndWindow(t *testing.T) {
 		t.Fatalf("limited breakages len=%d has_more=%v, want 3 and true", len(limited.Breakages), limited.HasMore.Breakages)
 	}
 
-	durationHistogram := reportFindHistogram(t, response.Performance.Histograms, "merge_train_breakage_duration_seconds", map[string]string{})
+	durationHistogram := reportFindHistogram(t, response.Performance.Histograms, "devflow_breakage_duration_seconds", map[string]string{})
 	reportAssertHistogram(t, durationHistogram,
 		[]uint64{0, 0, 1, 2, 2, 2, 2, 2},
 		2400, 600, 1560, 1776,
@@ -1009,24 +1009,24 @@ func TestReportHistogramsFixedSeries(t *testing.T) {
 	}
 	expected := make([]expectedSeries, 0, 23)
 	for _, result := range []string{"passed", "failed", "other"} {
-		expected = append(expected, expectedSeries{"merge_train_check_run_duration_seconds", map[string]string{"result": result}})
+		expected = append(expected, expectedSeries{"devflow_check_run_duration_seconds", map[string]string{"result": result}})
 	}
 	for _, result := range []string{"passed", "failed", "other"} {
-		expected = append(expected, expectedSeries{"merge_train_check_duration_seconds", map[string]string{"result": result}})
+		expected = append(expected, expectedSeries{"devflow_check_duration_seconds", map[string]string{"result": result}})
 	}
 	for _, kind := range []string{"segment", "urgent"} {
-		expected = append(expected, expectedSeries{"merge_train_check_wait_seconds", map[string]string{"kind": kind}})
+		expected = append(expected, expectedSeries{"devflow_check_wait_seconds", map[string]string{"kind": kind}})
 	}
-	expected = append(expected, expectedSeries{"merge_train_land_wait_seconds", map[string]string{}})
+	expected = append(expected, expectedSeries{"devflow_land_wait_seconds", map[string]string{}})
 	for _, action := range []string{"retry", "accept", "cancel", "timeout", "superseded", "urgent_insert", "target_changed", "branch_changed", "target_missing"} {
-		expected = append(expected, expectedSeries{"merge_train_failure_wait_seconds", map[string]string{"action": action}})
+		expected = append(expected, expectedSeries{"devflow_failure_wait_seconds", map[string]string{"action": action}})
 	}
 	for _, kind := range []string{"segment", "urgent"} {
 		for _, outcome := range []string{"landed", "voided"} {
-			expected = append(expected, expectedSeries{"merge_train_segment_duration_seconds", map[string]string{"kind": kind, "outcome": outcome}})
+			expected = append(expected, expectedSeries{"devflow_segment_duration_seconds", map[string]string{"kind": kind, "outcome": outcome}})
 		}
 	}
-	expected = append(expected, expectedSeries{"merge_train_breakage_duration_seconds", map[string]string{}})
+	expected = append(expected, expectedSeries{"devflow_breakage_duration_seconds", map[string]string{}})
 
 	if len(response.Performance.Histograms) != len(expected) {
 		t.Fatalf("histograms = %d, want %d", len(response.Performance.Histograms), len(expected))
@@ -1036,9 +1036,9 @@ func TestReportHistogramsFixedSeries(t *testing.T) {
 	breakageBounds := []float64{60, 300, 600, 1800, 3600, 14400, 86400}
 	boundsFor := func(name string) []float64 {
 		switch name {
-		case "merge_train_check_run_duration_seconds", "merge_train_check_duration_seconds", "merge_train_segment_duration_seconds":
+		case "devflow_check_run_duration_seconds", "devflow_check_duration_seconds", "devflow_segment_duration_seconds":
 			return longBounds
-		case "merge_train_check_wait_seconds", "merge_train_land_wait_seconds", "merge_train_failure_wait_seconds":
+		case "devflow_check_wait_seconds", "devflow_land_wait_seconds", "devflow_failure_wait_seconds":
 			return shortBounds
 		default:
 			return breakageBounds
@@ -1178,11 +1178,11 @@ func TestReportLimitTruncationAndFullAggregates(t *testing.T) {
 	if limited.Rates.MedianTimeToLandSeconds != 25 {
 		t.Fatalf("full median_time_to_land_seconds = %d, want 25", limited.Rates.MedianTimeToLandSeconds)
 	}
-	landedDurations := reportFindHistogram(t, limited.Performance.Histograms, "merge_train_segment_duration_seconds", map[string]string{"kind": "segment", "outcome": "landed"})
+	landedDurations := reportFindHistogram(t, limited.Performance.Histograms, "devflow_segment_duration_seconds", map[string]string{"kind": "segment", "outcome": "landed"})
 	if landedDurations.Count != 4 {
 		t.Fatalf("segment duration histogram count = %d, want 4", landedDurations.Count)
 	}
-	breakageDurations := reportFindHistogram(t, limited.Performance.Histograms, "merge_train_breakage_duration_seconds", map[string]string{})
+	breakageDurations := reportFindHistogram(t, limited.Performance.Histograms, "devflow_breakage_duration_seconds", map[string]string{})
 	reportAssertHistogram(t, breakageDurations, []uint64{0, 3, 4, 4, 4, 4, 4, 4}, 1000, 220, 480, 588)
 
 	full, err := svc.Report(context.Background(), ReportRequest{
@@ -1360,11 +1360,11 @@ func TestReportHistogramCheckRunDurations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Report: %v", err)
 	}
-	passed := reportFindHistogram(t, response.Performance.Histograms, "merge_train_check_run_duration_seconds", map[string]string{"result": "passed"})
+	passed := reportFindHistogram(t, response.Performance.Histograms, "devflow_check_run_duration_seconds", map[string]string{"result": "passed"})
 	reportAssertHistogram(t, passed, []uint64{5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5}, 15, 2.5, 4.5, 4.95)
-	failed := reportFindHistogram(t, response.Performance.Histograms, "merge_train_check_run_duration_seconds", map[string]string{"result": "failed"})
+	failed := reportFindHistogram(t, response.Performance.Histograms, "devflow_check_run_duration_seconds", map[string]string{"result": "failed"})
 	reportAssertHistogram(t, failed, []uint64{0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2}, 8010, 15, 7200, 7200)
-	other := reportFindHistogram(t, response.Performance.Histograms, "merge_train_check_run_duration_seconds", map[string]string{"result": "other"})
+	other := reportFindHistogram(t, response.Performance.Histograms, "devflow_check_run_duration_seconds", map[string]string{"result": "other"})
 	reportAssertHistogram(t, other, []uint64{0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, 20, 22.5, 28.5, 29.85)
 	wantChecks := ReportChecks{Runs: 8, Passed: 5, Failed: 2, MedianRunSeconds: 4}
 	if response.Checks != wantChecks {
@@ -1427,11 +1427,11 @@ func TestReportJobsGroupingAndSorting(t *testing.T) {
 		t.Fatalf("jobs = %+v, want %+v", response.Performance.Jobs, wantJobs)
 	}
 
-	passed := reportFindHistogram(t, response.Performance.Histograms, "merge_train_check_duration_seconds", map[string]string{"result": "passed"})
+	passed := reportFindHistogram(t, response.Performance.Histograms, "devflow_check_duration_seconds", map[string]string{"result": "passed"})
 	reportAssertHistogram(t, passed, []uint64{0, 0, 1, 4, 5, 5, 5, 5, 5, 5, 5, 5}, 295, 45, 90, 117)
-	failed := reportFindHistogram(t, response.Performance.Histograms, "merge_train_check_duration_seconds", map[string]string{"result": "failed"})
+	failed := reportFindHistogram(t, response.Performance.Histograms, "devflow_check_duration_seconds", map[string]string{"result": "failed"})
 	reportAssertHistogram(t, failed, []uint64{0, 0, 0, 1, 1, 2, 2, 2, 2, 2, 2, 2}, 245, 60, 264, 296.4)
-	other := reportFindHistogram(t, response.Performance.Histograms, "merge_train_check_duration_seconds", map[string]string{"result": "other"})
+	other := reportFindHistogram(t, response.Performance.Histograms, "devflow_check_duration_seconds", map[string]string{"result": "other"})
 	reportAssertHistogram(t, other, []uint64{0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1}, 300, 210, 282, 298.2)
 }
 
@@ -1509,21 +1509,21 @@ func TestReportHistogramWaitAndSegmentDurations(t *testing.T) {
 	}
 	shortCounts2 := []uint64{0, 1, 1, 1, 1, 1, 1, 1, 1, 1}
 	shortCounts10 := []uint64{0, 0, 1, 1, 1, 1, 1, 1, 1, 1}
-	waitSegment := reportFindHistogram(t, response.Performance.Histograms, "merge_train_check_wait_seconds", map[string]string{"kind": "segment"})
+	waitSegment := reportFindHistogram(t, response.Performance.Histograms, "devflow_check_wait_seconds", map[string]string{"kind": "segment"})
 	reportAssertHistogram(t, waitSegment, shortCounts2, 2, 3, 4.6, 4.96)
-	waitUrgent := reportFindHistogram(t, response.Performance.Histograms, "merge_train_check_wait_seconds", map[string]string{"kind": "urgent"})
+	waitUrgent := reportFindHistogram(t, response.Performance.Histograms, "devflow_check_wait_seconds", map[string]string{"kind": "urgent"})
 	reportAssertHistogram(t, waitUrgent, shortCounts10, 10, 10, 14, 14.9)
 
-	landWait := reportFindHistogram(t, response.Performance.Histograms, "merge_train_land_wait_seconds", map[string]string{})
+	landWait := reportFindHistogram(t, response.Performance.Histograms, "devflow_land_wait_seconds", map[string]string{})
 	reportAssertHistogram(t, landWait, []uint64{0, 0, 0, 1, 2, 2, 2, 2, 2, 2}, 90, 30, 54, 59.4)
 
-	segmentLanded := reportFindHistogram(t, response.Performance.Histograms, "merge_train_segment_duration_seconds", map[string]string{"kind": "segment", "outcome": "landed"})
+	segmentLanded := reportFindHistogram(t, response.Performance.Histograms, "devflow_segment_duration_seconds", map[string]string{"kind": "segment", "outcome": "landed"})
 	reportAssertHistogram(t, segmentLanded, []uint64{0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1}, 50, 45, 57, 59.7)
-	urgentLanded := reportFindHistogram(t, response.Performance.Histograms, "merge_train_segment_duration_seconds", map[string]string{"kind": "urgent", "outcome": "landed"})
+	urgentLanded := reportFindHistogram(t, response.Performance.Histograms, "devflow_segment_duration_seconds", map[string]string{"kind": "urgent", "outcome": "landed"})
 	reportAssertHistogram(t, urgentLanded, []uint64{0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1}, 85, 90, 114, 119.4)
-	segmentVoided := reportFindHistogram(t, response.Performance.Histograms, "merge_train_segment_duration_seconds", map[string]string{"kind": "segment", "outcome": "voided"})
+	segmentVoided := reportFindHistogram(t, response.Performance.Histograms, "devflow_segment_duration_seconds", map[string]string{"kind": "segment", "outcome": "voided"})
 	reportAssertHistogram(t, segmentVoided, []uint64{0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1}, 40, 45, 57, 59.7)
-	urgentVoided := reportFindHistogram(t, response.Performance.Histograms, "merge_train_segment_duration_seconds", map[string]string{"kind": "urgent", "outcome": "voided"})
+	urgentVoided := reportFindHistogram(t, response.Performance.Histograms, "devflow_segment_duration_seconds", map[string]string{"kind": "urgent", "outcome": "voided"})
 	reportAssertHistogram(t, urgentVoided, []uint64{0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1}, 45, 45, 57, 59.7)
 }
 
@@ -1593,7 +1593,7 @@ func TestReportHistogramFailureWaitActions(t *testing.T) {
 		t.Fatalf("Report: %v", err)
 	}
 	for _, tc := range cases {
-		histogram := reportFindHistogram(t, response.Performance.Histograms, "merge_train_failure_wait_seconds", map[string]string{"action": tc.action})
+		histogram := reportFindHistogram(t, response.Performance.Histograms, "devflow_failure_wait_seconds", map[string]string{"action": tc.action})
 		wantCount := uint64(1)
 		wantSum := tc.wait.Seconds()
 		if tc.action == "cancel" {
@@ -1605,9 +1605,9 @@ func TestReportHistogramFailureWaitActions(t *testing.T) {
 		}
 		reportAssertClose(t, "action "+tc.action+" sum", histogram.SumSeconds, wantSum)
 	}
-	retry := reportFindHistogram(t, response.Performance.Histograms, "merge_train_failure_wait_seconds", map[string]string{"action": "retry"})
+	retry := reportFindHistogram(t, response.Performance.Histograms, "devflow_failure_wait_seconds", map[string]string{"action": "retry"})
 	reportAssertHistogram(t, retry, []uint64{0, 0, 1, 1, 1, 1, 1, 1, 1, 1}, 10, 10, 14, 14.9)
-	cancel := reportFindHistogram(t, response.Performance.Histograms, "merge_train_failure_wait_seconds", map[string]string{"action": "cancel"})
+	cancel := reportFindHistogram(t, response.Performance.Histograms, "devflow_failure_wait_seconds", map[string]string{"action": "cancel"})
 	reportAssertHistogram(t, cancel, []uint64{0, 0, 1, 2, 2, 2, 2, 2, 2, 2}, 45, 15, 27, 29.7)
 }
 
@@ -1731,7 +1731,7 @@ func reportTestInsertCancelAction(t *testing.T, svc *Service, db *gorm.DB, targe
 func reportTestCheckRunDuration(r *ReportResponse) float64 {
 	var seconds float64
 	for _, histogram := range r.Performance.Histograms {
-		if histogram.Name == "merge_train_check_run_duration_seconds" {
+		if histogram.Name == "devflow_check_run_duration_seconds" {
 			seconds += histogram.SumSeconds
 		}
 	}
@@ -1764,7 +1764,7 @@ func TestReportChecksExcludeServiceCancelledRuns(t *testing.T) {
 			t.Fatalf("checks = %+v, want zero", response.Checks)
 		}
 		for _, result := range []string{"passed", "failed", "other"} {
-			histogram := reportFindHistogram(t, response.Performance.Histograms, "merge_train_check_run_duration_seconds", map[string]string{"result": result})
+			histogram := reportFindHistogram(t, response.Performance.Histograms, "devflow_check_run_duration_seconds", map[string]string{"result": result})
 			if histogram.Count != 0 || histogram.SumSeconds != 0 {
 				t.Fatalf("duration histogram %s = count %d sum %v, want zero", result, histogram.Count, histogram.SumSeconds)
 			}
@@ -1927,7 +1927,7 @@ func TestReportCheckWaitSkipsRunStartedAfterVoid(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Report: %v", err)
 			}
-			histogram := reportFindHistogram(t, response.Performance.Histograms, "merge_train_check_wait_seconds", map[string]string{"kind": "segment"})
+			histogram := reportFindHistogram(t, response.Performance.Histograms, "devflow_check_wait_seconds", map[string]string{"kind": "segment"})
 			if histogram.Count != tc.wantCount {
 				t.Fatalf("check wait count = %d, want %d", histogram.Count, tc.wantCount)
 			}
