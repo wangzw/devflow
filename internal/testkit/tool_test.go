@@ -323,8 +323,8 @@ func TestFakeSessionToolLookup(t *testing.T) {
 		t.Errorf("Tool(test.beta) = %+v, want test.beta with title Beta", tool)
 	}
 
-	if _, found, err := s.Tool(ctx, "test.alpha"); err != nil || !found {
-		t.Fatalf("Tool(test.alpha) = (found %v, err %v), want found without error", found, err)
+	if _, alphaFound, alphaErr := s.Tool(ctx, "test.alpha"); alphaErr != nil || !alphaFound {
+		t.Fatalf("Tool(test.alpha) = (found %v, err %v), want found without error", alphaFound, alphaErr)
 	}
 
 	missing, found, err := s.Tool(ctx, "test.missing")
@@ -474,7 +474,7 @@ func TestFakeSessionToolsReconnectAfterRestart(t *testing.T) {
 	}
 	secondServer.Close()
 
-	if _, err := s.Tools(); err == nil {
+	if _, downErr := s.Tools(); downErr == nil {
 		t.Fatal("Tools() while service is down returned no error")
 	}
 
@@ -542,8 +542,12 @@ func TestFakeSessionToolsConcurrent(t *testing.T) {
 					continue
 				}
 				result := s.Call("test.alpha", nil)
-				if result.Err != nil || result.Status != http.StatusOK {
-					errs <- fmt.Errorf("Call(test.alpha) = (%d, %v), want 200", result.Status, result.Err)
+				if result.Err != nil {
+					errs <- fmt.Errorf("Call(test.alpha): %w", result.Err)
+					continue
+				}
+				if result.Status != http.StatusOK {
+					errs <- fmt.Errorf("Call(test.alpha) status = %d, want 200", result.Status)
 				}
 			}
 		}()

@@ -310,7 +310,7 @@ func (s *FakeSession) ListEvents(ctx context.Context) (*EventsListResult, error)
 	if err != nil {
 		return nil, fmt.Errorf("testkit: listing events: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("testkit: reading events/list response: %w", err)
@@ -560,7 +560,7 @@ func (e *EventStream) Close() error {
 func (e *EventStream) readLoop() {
 	defer close(e.done)
 	defer e.unregister()
-	defer e.closeBody()
+	defer func() { _ = e.closeBody() }()
 	if e.cancel != nil {
 		defer e.cancel()
 	}
@@ -574,7 +574,7 @@ func (e *EventStream) readLoop() {
 			if closed {
 				return
 			}
-			e.finish(fmt.Errorf("%w: %v", ErrEventStreamEnded, err))
+			e.finish(fmt.Errorf("%w: %s", ErrEventStreamEnded, err.Error()))
 			return
 		}
 		frame, err := parseEventFrame(raw, e.id)
@@ -968,7 +968,7 @@ func decodeJSONBool(raw json.RawMessage) (bool, error) {
 
 func decodeJSONInt64(raw json.RawMessage) (int64, error) {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || !(trimmed[0] == '-' || (trimmed[0] >= '0' && trimmed[0] <= '9')) {
+	if len(trimmed) == 0 || (trimmed[0] != '-' && (trimmed[0] < '0' || trimmed[0] > '9')) {
 		return 0, errors.New("want a JSON integer")
 	}
 	var value int64

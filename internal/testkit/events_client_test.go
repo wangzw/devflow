@@ -910,8 +910,8 @@ func TestMCPEventsStreamCursorAndMaxAge(t *testing.T) {
 	if _, present := params1["maxAgeMs"]; present {
 		t.Errorf("params carry maxAgeMs when MaxAgeMs is nil: %v", params1)
 	}
-	if err := stream1.Close(); err != nil {
-		t.Fatalf("stream1.Close: %v", err)
+	if closeErr := stream1.Close(); closeErr != nil {
+		t.Fatalf("stream1.Close: %v", closeErr)
 	}
 	if id := eventsClientTestWait(t, canceled, "first stream cancellation"); id != "events-1" {
 		t.Errorf("canceled stream = %q, want events-1", id)
@@ -1184,8 +1184,8 @@ func TestEventStreamCloseAndEndSemantics(t *testing.T) {
 			t.Fatalf("OpenEventStream: %v", err)
 		}
 		defer func() { _ = stream.Close() }()
-		if _, err := stream.Next(ctx); err != nil {
-			t.Fatalf("Next active: %v", err)
+		if _, nextErr := stream.Next(ctx); nextErr != nil {
+			t.Fatalf("Next active: %v", nextErr)
 		}
 		_, err = stream.Next(ctx)
 		if err == nil || !errors.Is(err, ErrEventStreamEnded) || errors.Is(err, io.EOF) {
@@ -1311,8 +1311,8 @@ func TestEventStreamCloseAndEndSemantics(t *testing.T) {
 			t.Fatalf("OpenEventStream: %v", err)
 		}
 		defer func() { _ = stream.Close() }()
-		if active, err := stream.Next(parent); err != nil || active.Kind != EventFrameActive {
-			t.Fatalf("Next active = %+v, %v", active, err)
+		if active, nextErr := stream.Next(parent); nextErr != nil || active.Kind != EventFrameActive {
+			t.Fatalf("Next active = %+v, %v", active, nextErr)
 		}
 		cancel()
 		_, err = stream.Next(eventsClientTestShortContext(t))
@@ -1777,8 +1777,8 @@ func TestMCPEventsHarnessTrainEventSource(t *testing.T) {
 			Type string `json:"type"`
 		} `json:"properties"`
 	}
-	if err := json.Unmarshal(trainEvent.InputSchema, &inputSchema); err != nil {
-		t.Fatalf("decode train.event inputSchema %s: %v", trainEvent.InputSchema, err)
+	if unmarshalErr := json.Unmarshal(trainEvent.InputSchema, &inputSchema); unmarshalErr != nil {
+		t.Fatalf("decode train.event inputSchema %s: %v", trainEvent.InputSchema, unmarshalErr)
 	}
 	for _, name := range []string{"project", "target"} {
 		found := false
