@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wangzw/devflow/internal/problem"
+	"github.com/wangzw/devflow/internal/apperr"
 )
 
 // ModuleName is the module name in the speed registry.
@@ -94,21 +94,13 @@ func (c Config) ValidateValues() error {
 func (c Config) Validate() error {
 	normalized := c.Normalize()
 	if strings.TrimSpace(normalized.DefaultTarget) == "" {
-		return &problem.ConfigError{
-			Key:    "train.default-target",
-			Value:  normalized.DefaultTarget,
-			Detail: "must be non-empty",
-		}
+		return apperr.NewConfigError("train.default-target", normalized.DefaultTarget, "must be non-empty")
 	}
 	if err := validateAllowedTargets(normalized.AllowedTargets); err != nil {
 		return err
 	}
 	if !targetAllowed(normalized.AllowedTargets, normalized.DefaultTarget) {
-		return &problem.ConfigError{
-			Key:    "train.default-target",
-			Value:  normalized.DefaultTarget,
-			Detail: "must match allowed-targets",
-		}
+		return apperr.NewConfigError("train.default-target", normalized.DefaultTarget, "must match allowed-targets")
 	}
 	return validateConfigValues(normalized)
 }
@@ -123,18 +115,10 @@ func (c Config) AllowsTarget(target string) bool {
 func validateAllowedTargets(patterns []string) error {
 	for _, pattern := range patterns {
 		if pattern == "" {
-			return &problem.ConfigError{
-				Key:    "train.allowed-targets",
-				Value:  pattern,
-				Detail: "pattern must be non-empty",
-			}
+			return apperr.NewConfigError("train.allowed-targets", pattern, "pattern must be non-empty")
 		}
 		if _, err := path.Match(pattern, ""); err != nil {
-			return &problem.ConfigError{
-				Key:    "train.allowed-targets",
-				Value:  pattern,
-				Detail: "pattern is not a valid path.Match pattern",
-			}
+			return apperr.NewConfigError("train.allowed-targets", pattern, "pattern is not a valid path.Match pattern")
 		}
 	}
 	return nil
@@ -142,85 +126,41 @@ func validateAllowedTargets(patterns []string) error {
 
 func validateConfigValues(c Config) error {
 	if c.MaxTargets < 1 || c.MaxTargets > maxTargetsLimit {
-		return &problem.ConfigError{
-			Key:    "train.max-targets",
-			Value:  strconv.Itoa(c.MaxTargets),
-			Detail: "must be between 1 and 1000",
-		}
+		return apperr.NewConfigError("train.max-targets", strconv.Itoa(c.MaxTargets), "must be between 1 and 1000")
 	}
 	if c.TrainCapacity < 1 {
-		return &problem.ConfigError{
-			Key:    "train.train-capacity",
-			Value:  strconv.Itoa(c.TrainCapacity),
-			Detail: "must be at least 1",
-		}
+		return apperr.NewConfigError("train.train-capacity", strconv.Itoa(c.TrainCapacity), "must be at least 1")
 	}
 	if c.PollInterval <= 0 {
-		return &problem.ConfigError{
-			Key:    "train.poll-interval",
-			Value:  c.PollInterval.String(),
-			Detail: "must be greater than 0",
-		}
+		return apperr.NewConfigError("train.poll-interval", c.PollInterval.String(), "must be greater than 0")
 	}
 	if c.FailureTimeout <= 0 {
-		return &problem.ConfigError{
-			Key:    "train.failure-timeout",
-			Value:  c.FailureTimeout.String(),
-			Detail: "must be greater than 0",
-		}
+		return apperr.NewConfigError("train.failure-timeout", c.FailureTimeout.String(), "must be greater than 0")
 	}
 	if c.MaxConcurrentJobs != nil && *c.MaxConcurrentJobs < 1 {
-		return &problem.ConfigError{
-			Key:    "train.max-concurrent-jobs",
-			Value:  strconv.Itoa(*c.MaxConcurrentJobs),
-			Detail: "must be at least 1",
-		}
+		return apperr.NewConfigError("train.max-concurrent-jobs", strconv.Itoa(*c.MaxConcurrentJobs), "must be at least 1")
 	}
 	seenLabels := make(map[string]struct{}, len(c.SelfHostedLabels))
 	for _, label := range c.SelfHostedLabels {
 		if strings.TrimSpace(label) == "" {
-			return &problem.ConfigError{
-				Key:    "train.self-hosted-labels",
-				Value:  label,
-				Detail: "labels must be non-empty",
-			}
+			return apperr.NewConfigError("train.self-hosted-labels", label, "labels must be non-empty")
 		}
 		if strings.EqualFold(strings.TrimSpace(label), "hosted") {
-			return &problem.ConfigError{
-				Key:    "train.self-hosted-labels",
-				Value:  label,
-				Detail: "must not contain the hosted pool",
-			}
+			return apperr.NewConfigError("train.self-hosted-labels", label, "must not contain the hosted pool")
 		}
 		if _, duplicate := seenLabels[label]; duplicate {
-			return &problem.ConfigError{
-				Key:    "train.self-hosted-labels",
-				Value:  label,
-				Detail: "labels must be unique",
-			}
+			return apperr.NewConfigError("train.self-hosted-labels", label, "labels must be unique")
 		}
 		seenLabels[label] = struct{}{}
 	}
 	if c.HistoryRetention < minRetention {
-		return &problem.ConfigError{
-			Key:    "train.history-retention",
-			Value:  c.HistoryRetention.String(),
-			Detail: "must be at least 720h",
-		}
+		return apperr.NewConfigError("train.history-retention", c.HistoryRetention.String(), "must be at least 720h")
 	}
 	if c.EventRetention < minRetention {
-		return &problem.ConfigError{
-			Key:    "train.event-retention",
-			Value:  c.EventRetention.String(),
-			Detail: "must be at least 720h",
-		}
+		return apperr.NewConfigError("train.event-retention", c.EventRetention.String(), "must be at least 720h")
 	}
 	if c.CleanupInterval < minCleanupInterval {
-		return &problem.ConfigError{
-			Key:    "train.cleanup-interval",
-			Value:  c.CleanupInterval.String(),
-			Detail: "must be at least 1m",
-		}
+		return apperr.NewConfigError("train.cleanup-interval", c.CleanupInterval.String(), "must be at least 1m")
 	}
 	return nil
 }

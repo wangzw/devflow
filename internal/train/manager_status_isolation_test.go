@@ -14,8 +14,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 func isolationFuncPointer(fn any) uintptr {
@@ -726,7 +726,7 @@ func TestManagerShutdownRefusesResolveAndNoLeak(t *testing.T) {
 		if outcome.svc != nil {
 			t.Errorf("Resolve during Stop returned service %v, want nil", outcome.svc)
 		}
-		managerResolveRequireBaseProblem(t, outcome.err, "train is stopping")
+		managerResolveRequireStoppingProblem(t, outcome.err)
 	case <-time.After(managerTestHang):
 		t.Fatal("Resolve did not finish after Stop")
 	}
@@ -738,7 +738,7 @@ func TestManagerShutdownRefusesResolveAndNoLeak(t *testing.T) {
 	if svc != nil {
 		t.Errorf("Resolve after Stop returned service %v, want nil", svc)
 	}
-	managerResolveRequireBaseProblem(t, err, "train is stopping")
+	managerResolveRequireStoppingProblem(t, err)
 	if calls := sess.callCount(); calls != 1 {
 		t.Errorf("Resolve after Stop called ProjectOf: calls = %d, want 1", calls)
 	}
@@ -793,8 +793,8 @@ func TestManagerRaceConcurrentResolveSyncStop(t *testing.T) {
 			for j := 0; j < 5; j++ {
 				svc, resolveErr := manager.Resolve(context.Background(), name)
 				if resolveErr != nil {
-					var perr *problem.Error
-					if !errors.As(resolveErr, &perr) || perr == nil || perr.Detail != errManagerStopping.Error() {
+					var perr *apperr.Error
+					if !errors.As(resolveErr, &perr) || perr == nil || perr.Code != apperr.Stopping || perr.Detail != errManagerStopping.Error() {
 						errs <- fmt.Errorf("Resolve(%s): %w", name, resolveErr)
 						return
 					}

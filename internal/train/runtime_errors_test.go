@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 type runtimeErrorsTestRecord struct {
@@ -54,26 +54,30 @@ func runtimeErrorsTestErrorAttr(attrs map[string]any, want error) bool {
 	return ok && errors.Is(got, want)
 }
 
-func runtimeErrorsTestRequireBaseProblem(t *testing.T, p *problem.Error) {
+func runtimeErrorsTestRequireBaseProblem(t *testing.T, p *apperr.Error) {
 	t.Helper()
 	if p == nil {
 		t.Fatal("problem = nil")
 	}
-	if p.Status != http.StatusInternalServerError || p.Title != http.StatusText(http.StatusInternalServerError) ||
-		p.Detail != "internal server error" || p.Type != "" || p.Ext != nil || p.Headers != nil {
-		t.Errorf("problem = %+v, want base internal server problem", p)
+	wire := apperr.Problem(p)
+	if p.Code != apperr.Internal || wire.Status != http.StatusInternalServerError ||
+		wire.Title != "Internal Server Error" || p.Title != "Internal Server Error" ||
+		wire.Detail != "internal server error" || wire.Type != "urn:devflow:internal" ||
+		p.Extensions != nil || p.Headers != nil {
+		t.Errorf("problem = %+v (problem %+v), want base internal server problem", p, wire)
 	}
 }
 
-func runtimeErrorsTestRequireSubmitTimeoutProblem(t *testing.T, p *problem.Error) {
+func runtimeErrorsTestRequireSubmitTimeoutProblem(t *testing.T, p *apperr.Error) {
 	t.Helper()
 	if p == nil {
 		t.Fatal("problem = nil, want submission timeout problem")
 	}
 	const detail = "the submission did not finish within 60 seconds; the segment was not accepted. Repeat the same request."
-	if p.Status != http.StatusBadGateway || p.Type != "urn:merge-train:github-error" ||
-		p.Title != "submission timed out" || p.Detail != detail || p.Ext != nil || p.Headers != nil {
-		t.Errorf("problem = %+v, want 502 submission timed out", p)
+	wire := apperr.Problem(p)
+	if p.Code != apperr.GitHubError || wire.Status != http.StatusBadGateway || wire.Type != "urn:devflow:github-error" ||
+		wire.Title != "submission timed out" || wire.Detail != detail || p.Extensions != nil || p.Headers != nil {
+		t.Errorf("problem = %+v (problem %+v), want 502 submission timed out", p, wire)
 	}
 }
 
@@ -92,8 +96,8 @@ func runtimeErrorsTestExpiredCtx(t *testing.T) context.Context {
 func TestProblemHelperBaseServerProblem(t *testing.T) {
 	p := baseServerProblem()
 	runtimeErrorsTestRequireBaseProblem(t, p)
-	if p.Error() != "internal server error" {
-		t.Errorf("Error() = %q, want internal server error", p.Error())
+	if p.Error() != "internal: internal server error" {
+		t.Errorf("Error() = %q, want internal: internal server error", p.Error())
 	}
 }
 
@@ -163,10 +167,10 @@ func TestProblemHelperContextClassification(t *testing.T) {
 	ghCapture := &runtimeErrorsTestHandler{}
 	ghSvc := &Service{logger: slog.New(ghCapture)}
 	p := githubContextProblem(ghSvc, context.Canceled)
-	if p == nil || p.Status != http.StatusBadGateway || p.Type != "urn:merge-train:github-error" ||
-		p.Title != "GitHub request failed" || p.Detail != "GitHub request was canceled" ||
-		p.Ext != nil || p.Headers != nil {
-		t.Errorf("githubContextProblem(canceled) = %+v", p)
+	if wire := apperr.Problem(p); p == nil || p.Code != apperr.GitHubError || wire.Status != http.StatusBadGateway ||
+		wire.Type != "urn:devflow:github-error" || wire.Title != "GitHub request failed" ||
+		wire.Detail != "GitHub request was canceled" || p.Extensions != nil || p.Headers != nil {
+		t.Errorf("githubContextProblem(canceled) = %+v (problem %+v)", p, wire)
 	}
 	ghRecords := ghCapture.snapshot()
 	if len(ghRecords) != 1 || ghRecords[0].level != slog.LevelInfo ||
@@ -174,9 +178,9 @@ func TestProblemHelperContextClassification(t *testing.T) {
 		t.Errorf("github canceled logs = %+v", ghRecords)
 	}
 	p = githubContextProblem(ghSvc, context.DeadlineExceeded)
-	if p == nil || p.Detail != "GitHub request timed out" || p.Status != http.StatusBadGateway ||
-		p.Type != "urn:merge-train:github-error" || p.Title != "GitHub request failed" {
-		t.Errorf("githubContextProblem(deadline) = %+v", p)
+	if wire := apperr.Problem(p); p == nil || wire.Detail != "GitHub request timed out" || wire.Status != http.StatusBadGateway ||
+		wire.Type != "urn:devflow:github-error" || wire.Title != "GitHub request failed" {
+		t.Errorf("githubContextProblem(deadline) = %+v (problem %+v)", p, wire)
 	}
 	ghRecords = ghCapture.snapshot()
 	if len(ghRecords) != 2 || ghRecords[1].level != slog.LevelError ||

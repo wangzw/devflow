@@ -17,7 +17,6 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
-	"github.com/wangzw/devflow/internal/problem"
 	"github.com/wangzw/devflow/internal/session"
 )
 
@@ -104,27 +103,33 @@ func managerResolveProject(id external.ProjectID, name, target string) external.
 	}
 }
 
-func managerResolveRequireProblem(t *testing.T, err error, status int, urn, title, detail string) *problem.Error {
+func managerResolveRequireProblem(t *testing.T, err error, status int, urn, title, detail string) *apperr.Error {
 	t.Helper()
 	if err == nil {
 		t.Fatal("error = nil, want problem")
 	}
-	var perr *problem.Error
+	var perr *apperr.Error
 	if !errors.As(err, &perr) || perr == nil {
-		t.Fatalf("error = %T %v, want *problem.Error", err, err)
+		t.Fatalf("error = %T %v, want *apperr.Error", err, err)
 	}
-	if perr.Status != status || perr.Type != urn || perr.Title != title || perr.Detail != detail {
-		t.Errorf("problem = %+v, want status=%d type=%q title=%q detail=%q", perr, status, urn, title, detail)
+	wire := perr.Problem()
+	if wire.Status != status || wire.Type != urn || wire.Title != title || wire.Detail != detail {
+		t.Errorf("problem = %+v (problem %+v), want status=%d type=%q title=%q detail=%q", perr, wire, status, urn, title, detail)
 	}
-	if perr.Ext != nil || perr.Headers != nil {
-		t.Errorf("problem extensions/headers = %+v/%+v, want nil", perr.Ext, perr.Headers)
+	if perr.Extensions != nil || perr.Headers != nil {
+		t.Errorf("problem extensions/headers = %+v/%+v, want nil", perr.Extensions, perr.Headers)
 	}
 	return perr
 }
 
-func managerResolveRequireBaseProblem(t *testing.T, err error, detail string) *problem.Error {
+func managerResolveRequireBaseProblem(t *testing.T, err error, detail string) *apperr.Error {
 	t.Helper()
-	return managerResolveRequireProblem(t, err, http.StatusInternalServerError, "", http.StatusText(http.StatusInternalServerError), detail)
+	return managerResolveRequireProblem(t, err, http.StatusInternalServerError, "urn:devflow:internal", "Internal Server Error", detail)
+}
+
+func managerResolveRequireStoppingProblem(t *testing.T, err error) *apperr.Error {
+	t.Helper()
+	return managerResolveRequireProblem(t, err, http.StatusServiceUnavailable, "urn:devflow:stopping", "Service Unavailable", "train is stopping")
 }
 
 func TestManagerResolveDefaultAndExplicitProjects(t *testing.T) {
@@ -206,7 +211,7 @@ func TestManagerResolveErrorMapping(t *testing.T) {
 			name:   "unknown project",
 			err:    apperr.New(apperr.UnknownProject, "registered projects: acme/a, acme/b"),
 			status: http.StatusNotFound,
-			urn:    "urn:merge-train:not-found",
+			urn:    "urn:devflow:not-found",
 			title:  "project not found",
 			detail: "registered projects: acme/a, acme/b",
 		},
@@ -214,7 +219,7 @@ func TestManagerResolveErrorMapping(t *testing.T) {
 			name:   "wrapped unknown project",
 			err:    fmt.Errorf("lookup: %w", apperr.New(apperr.UnknownProject, "project is not registered")),
 			status: http.StatusNotFound,
-			urn:    "urn:merge-train:not-found",
+			urn:    "urn:devflow:not-found",
 			title:  "project not found",
 			detail: "project is not registered",
 		},
@@ -222,32 +227,32 @@ func TestManagerResolveErrorMapping(t *testing.T) {
 			name:   "invalid argument",
 			err:    apperr.New(apperr.InvalidArgument, "session was registered without a project; this call must specify project"),
 			status: http.StatusBadRequest,
-			urn:    "urn:merge-train:invalid-request",
-			title:  "invalid request",
+			urn:    "urn:devflow:invalid-argument",
+			title:  "Bad Request",
 			detail: "session was registered without a project; this call must specify project",
 		},
 		{
 			name:   "no session key",
 			err:    apperr.New(apperr.NoSessionKey, "session has no identifier; start it with the startup script"),
 			status: http.StatusBadRequest,
-			urn:    "urn:merge-train:invalid-request",
-			title:  "invalid request",
+			urn:    "urn:devflow:invalid-argument",
+			title:  "Bad Request",
 			detail: "session has no identifier; start it with the startup script",
 		},
 		{
 			name:   "not registered",
 			err:    apperr.New(apperr.NotRegistered, "register first"),
 			status: http.StatusBadRequest,
-			urn:    "urn:merge-train:invalid-request",
-			title:  "invalid request",
+			urn:    "urn:devflow:invalid-argument",
+			title:  "Bad Request",
 			detail: "register first",
 		},
 		{
 			name:   "taken over",
 			err:    apperr.New(apperr.TakenOver, "the name was registered by another session"),
 			status: http.StatusBadRequest,
-			urn:    "urn:merge-train:invalid-request",
-			title:  "invalid request",
+			urn:    "urn:devflow:invalid-argument",
+			title:  "Bad Request",
 			detail: "the name was registered by another session",
 		},
 		{
@@ -383,7 +388,7 @@ func TestManagerResolveInvalidProjectMetadata(t *testing.T) {
 			if svc != nil {
 				t.Errorf("Resolve() service = %v, want nil", svc)
 			}
-			managerResolveRequireProblem(t, err, http.StatusBadRequest, "urn:merge-train:invalid-request", "invalid request", tc.detail)
+			managerResolveRequireProblem(t, err, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request", tc.detail)
 			if len(managerTestRuntimeSnapshot(m)) != 0 {
 				t.Error("runtime created for invalid project metadata")
 			}
@@ -426,7 +431,7 @@ func TestManagerResolveExplicitLookupPassthrough(t *testing.T) {
 	if invalidSvc != nil {
 		t.Errorf("Resolve(invalid metadata) service = %v, want nil", invalidSvc)
 	}
-	managerResolveRequireProblem(t, err, http.StatusBadRequest, "urn:merge-train:invalid-request", "invalid request", `invalid project name "acme/invalid@41"`)
+	managerResolveRequireProblem(t, err, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request", `invalid project name "acme/invalid@41"`)
 
 	calls, explicit, nilTx, writeTx := sess.snapshot()
 	if calls != 2 || len(explicit) != 2 || explicit[0] != "acme/explicit@41" || explicit[1] != "acme/invalid@41" {
@@ -467,7 +472,7 @@ func TestManagerResolveConfigError(t *testing.T) {
 		if svc != nil {
 			t.Errorf("Resolve() service = %v, want nil", svc)
 		}
-		perr := managerResolveRequireProblem(t, err, http.StatusInternalServerError, "urn:merge-train:config-error", "configuration error",
+		perr := managerResolveRequireProblem(t, err, http.StatusInternalServerError, "urn:devflow:config-error", "configuration error",
 			"config-error: train.poll-interval (0s): must be greater than 0")
 		if perr == nil {
 			t.Fatal("missing config problem")
@@ -502,7 +507,7 @@ func TestManagerResolveConfigError(t *testing.T) {
 		opts := managerTestOptions(t, ext, newManagerTestClock())
 		opts.Sessions = sess
 		opts.ConfigFor = func(external.Project) (Config, error) {
-			return Config{}, &problem.ConfigError{Key: "train.cleanup-interval", Value: "1s", Detail: "must be at least 1m"}
+			return Config{}, apperr.NewConfigError("train.cleanup-interval", "1s", "must be at least 1m")
 		}
 		m, err := NewManager(opts)
 		if err != nil {
@@ -513,7 +518,7 @@ func TestManagerResolveConfigError(t *testing.T) {
 		if svc != nil {
 			t.Errorf("Resolve() service = %v, want nil", svc)
 		}
-		managerResolveRequireProblem(t, err, http.StatusInternalServerError, "urn:merge-train:config-error", "configuration error",
+		managerResolveRequireProblem(t, err, http.StatusInternalServerError, "urn:devflow:config-error", "configuration error",
 			"config-error: train.cleanup-interval (1s): must be at least 1m")
 		if len(managerTestRuntimeSnapshot(m)) != 0 {
 			t.Error("runtime created on ConfigError")
@@ -574,7 +579,7 @@ func TestManagerResolveConfigError(t *testing.T) {
 		if svc != nil {
 			t.Errorf("Resolve() service = %v, want nil", svc)
 		}
-		managerResolveRequireProblem(t, err, http.StatusInternalServerError, "urn:merge-train:config-error", "configuration error",
+		managerResolveRequireProblem(t, err, http.StatusInternalServerError, "urn:devflow:config-error", "configuration error",
 			"config-error: train.max-targets (0): must be between 1 and 1000")
 		if got := managerTestRuntimeSnapshot(m)[404]; got != initial {
 			t.Errorf("existing runtime replaced during config error: %p vs %p", got, initial)
@@ -863,7 +868,7 @@ func TestManagerResolveStoppingAndRace(t *testing.T) {
 		if svc != nil {
 			t.Errorf("Resolve() service = %v, want nil", svc)
 		}
-		managerResolveRequireBaseProblem(t, err, "train is stopping")
+		managerResolveRequireStoppingProblem(t, err)
 		if calls := sess.callCount(); calls != 0 {
 			t.Errorf("ProjectOf called %d times after Stop, want 0", calls)
 		}
@@ -909,7 +914,7 @@ func TestManagerResolveStoppingAndRace(t *testing.T) {
 		close(release)
 		select {
 		case err := <-resolveDone:
-			managerResolveRequireBaseProblem(t, err, "train is stopping")
+			managerResolveRequireStoppingProblem(t, err)
 		case <-time.After(managerTestHang):
 			t.Fatal("Resolve did not finish during Stop")
 		}

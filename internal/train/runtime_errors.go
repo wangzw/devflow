@@ -3,11 +3,10 @@ package train
 import (
 	"context"
 	"errors"
-	"net/http"
 	"time"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 type submitTimeLimitError struct{}
@@ -27,7 +26,7 @@ func (s *Service) submitTimeLimit() time.Duration {
 	return defaultSubmitTimeout
 }
 
-func submitTimeLimitProblem(ctx context.Context, s *Service, err error) *problem.Error {
+func submitTimeLimitProblem(ctx context.Context, s *Service, err error) *apperr.Error {
 	if ctx == nil || err == nil || !errors.Is(context.Cause(ctx), errSubmitTimeLimit) {
 		return nil
 	}
@@ -39,8 +38,7 @@ func submitTimeLimitProblem(ctx context.Context, s *Service, err error) *problem
 		s.logger.Error("train submission timed out", "error", err)
 	}
 	return newProblemError(
-		http.StatusBadGateway,
-		errorCodeGitHubError,
+		apperr.GitHubError,
 		"submission timed out",
 		"the submission did not finish within 60 seconds; the segment was not accepted. Repeat the same request.",
 		nil,
@@ -52,7 +50,7 @@ func isContextError(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
-func contextProblem(s *Service, err error) *problem.Error {
+func contextProblem(s *Service, err error) *apperr.Error {
 	if s != nil && s.logger != nil && err != nil {
 		if errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			s.logger.Info("train request canceled by caller", "error", err)
@@ -63,7 +61,7 @@ func contextProblem(s *Service, err error) *problem.Error {
 	return baseServerProblem()
 }
 
-func githubContextProblem(s *Service, err error) *problem.Error {
+func githubContextProblem(s *Service, err error) *apperr.Error {
 	if s != nil && s.logger != nil && err != nil {
 		if errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			s.logger.Info("train request canceled by caller", "error", err)
@@ -75,25 +73,21 @@ func githubContextProblem(s *Service, err error) *problem.Error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		detail = "GitHub request timed out"
 	}
-	return newProblemError(http.StatusBadGateway, errorCodeGitHubError, "GitHub request failed", detail, nil, nil)
+	return newProblemError(apperr.GitHubError, "GitHub request failed", detail, nil, nil)
 }
 
-func baseServerProblem() *problem.Error {
-	return &problem.Error{
-		Status: http.StatusInternalServerError,
-		Title:  http.StatusText(http.StatusInternalServerError),
-		Detail: "internal server error",
-	}
+func baseServerProblem() *apperr.Error {
+	return newProblemError(apperr.Internal, "Internal Server Error", "internal server error", nil, nil)
 }
 
-func newInternalProblem(s *Service, err error) *problem.Error {
+func newInternalProblem(s *Service, err error) *apperr.Error {
 	if s != nil && s.logger != nil && err != nil {
 		s.logger.Error("train internal error", "error", err)
 	}
 	return baseServerProblem()
 }
 
-func newStoreProblem(s *Service, action string, err error) *problem.Error {
+func newStoreProblem(s *Service, action string, err error) *apperr.Error {
 	if s != nil && s.logger != nil && err != nil {
 		s.logger.Error("train storage error", "action", action, "error", err)
 	}

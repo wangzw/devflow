@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/devflow/internal/problem"
+	"github.com/wangzw/devflow/internal/apperr"
 )
 
 func validConfigForTest() Config {
@@ -75,18 +75,22 @@ func TestConfigDurationSyntax(t *testing.T) {
 	cfg.DefaultTarget = "main"
 	cfg.HistoryRetention = 29 * 24 * time.Hour
 	err = cfg.ValidateValues()
-	var configErr *problem.ConfigError
-	if !errors.As(err, &configErr) {
-		t.Fatalf("ValidateValues() error = %v, want *problem.ConfigError", err)
+	var configErr *apperr.Error
+	if !errors.As(err, &configErr) || configErr.Code != apperr.ConfigError {
+		t.Fatalf("ValidateValues() error = %v, want *apperr.Error with code %q", err, apperr.ConfigError)
 	}
-	if configErr.Key != "train.history-retention" {
-		t.Errorf("ConfigError.Key = %q, want %q", configErr.Key, "train.history-retention")
+	key, value, reason, ok := configErr.ConfigParts()
+	if !ok {
+		t.Fatalf("ConfigParts() ok = false for %v", configErr)
 	}
-	if configErr.Value != "696h0m0s" {
-		t.Errorf("ConfigError.Value = %q, want %q", configErr.Value, "696h0m0s")
+	if key != "train.history-retention" {
+		t.Errorf("ConfigError.Key = %q, want %q", key, "train.history-retention")
 	}
-	if !strings.Contains(configErr.Detail, "720h") {
-		t.Errorf("ConfigError.Detail = %q, want minimum 720h", configErr.Detail)
+	if value != "696h0m0s" {
+		t.Errorf("ConfigError.Value = %q, want %q", value, "696h0m0s")
+	}
+	if !strings.Contains(reason, "720h") {
+		t.Errorf("ConfigError.Detail = %q, want minimum 720h", reason)
 	}
 }
 
@@ -285,21 +289,26 @@ func TestConfigValidationRejectsInvalidValues(t *testing.T) {
 				{name: "ValidateValues", err: cfg.ValidateValues()},
 			} {
 				if check.err == nil {
-					t.Errorf("%s() error = nil, want *problem.ConfigError", check.name)
+					t.Errorf("%s() error = nil, want *apperr.Error with code %q", check.name, apperr.ConfigError)
 					continue
 				}
-				var configErr *problem.ConfigError
-				if !errors.As(check.err, &configErr) {
-					t.Errorf("%s() error = %T %v, want *problem.ConfigError", check.name, check.err, check.err)
+				var configErr *apperr.Error
+				if !errors.As(check.err, &configErr) || configErr.Code != apperr.ConfigError {
+					t.Errorf("%s() error = %T %v, want *apperr.Error with code %q", check.name, check.err, check.err, apperr.ConfigError)
 					continue
 				}
-				if configErr.Key != tc.wantKey {
-					t.Errorf("%s() ConfigError.Key = %q, want %q", check.name, configErr.Key, tc.wantKey)
+				key, value, reason, ok := configErr.ConfigParts()
+				if !ok {
+					t.Errorf("%s() ConfigParts() ok = false", check.name)
+					continue
 				}
-				if configErr.Value != tc.wantValue {
-					t.Errorf("%s() ConfigError.Value = %q, want %q", check.name, configErr.Value, tc.wantValue)
+				if key != tc.wantKey {
+					t.Errorf("%s() ConfigError.Key = %q, want %q", check.name, key, tc.wantKey)
 				}
-				if strings.TrimSpace(configErr.Detail) == "" {
+				if value != tc.wantValue {
+					t.Errorf("%s() ConfigError.Value = %q, want %q", check.name, value, tc.wantValue)
+				}
+				if strings.TrimSpace(reason) == "" {
 					t.Errorf("%s() ConfigError.Detail is empty, want a reason", check.name)
 				}
 			}
@@ -452,18 +461,22 @@ func TestConfigValidateRequiresDefaultTargetAndMatch(t *testing.T) {
 			cfg := DefaultConfig()
 			tc.mutate(&cfg)
 			err := cfg.Validate()
-			var configErr *problem.ConfigError
-			if !errors.As(err, &configErr) {
-				t.Fatalf("Validate() error = %T %v, want *problem.ConfigError", err, err)
+			var configErr *apperr.Error
+			if !errors.As(err, &configErr) || configErr.Code != apperr.ConfigError {
+				t.Fatalf("Validate() error = %T %v, want *apperr.Error with code %q", err, err, apperr.ConfigError)
 			}
-			if configErr.Key != tc.wantKey {
-				t.Errorf("ConfigError.Key = %q, want %q", configErr.Key, tc.wantKey)
+			key, value, reason, ok := configErr.ConfigParts()
+			if !ok {
+				t.Fatalf("ConfigParts() ok = false for %v", configErr)
 			}
-			if configErr.Value != tc.wantValue {
-				t.Errorf("ConfigError.Value = %q, want %q", configErr.Value, tc.wantValue)
+			if key != tc.wantKey {
+				t.Errorf("ConfigError.Key = %q, want %q", key, tc.wantKey)
 			}
-			if !strings.Contains(configErr.Detail, tc.wantDetail) {
-				t.Errorf("ConfigError.Detail = %q, want containing %q", configErr.Detail, tc.wantDetail)
+			if value != tc.wantValue {
+				t.Errorf("ConfigError.Value = %q, want %q", value, tc.wantValue)
+			}
+			if !strings.Contains(reason, tc.wantDetail) {
+				t.Errorf("ConfigError.Detail = %q, want containing %q", reason, tc.wantDetail)
 			}
 		})
 	}
@@ -501,20 +514,26 @@ func TestConfigValidateValuesDoesNotRequireDefaultTarget(t *testing.T) {
 	cfg.DefaultTarget = ""
 	cfg.MaxTargets = 0
 	err := cfg.ValidateValues()
-	var configErr *problem.ConfigError
-	if !errors.As(err, &configErr) || configErr.Key != "train.max-targets" {
-		t.Errorf("ValidateValues() with invalid max-targets error = %v, want train.max-targets ConfigError", err)
+	var configErr *apperr.Error
+	if !errors.As(err, &configErr) || configErr.Code != apperr.ConfigError {
+		t.Errorf("ValidateValues() with invalid max-targets error = %v, want ConfigError", err)
+	} else if key, _, _, ok := configErr.ConfigParts(); !ok || key != "train.max-targets" {
+		t.Errorf("ValidateValues() with invalid max-targets key = %q, want train.max-targets", key)
 	}
 	err = cfg.Validate()
-	if !errors.As(err, &configErr) || configErr.Key != "train.default-target" {
-		t.Errorf("Validate() with invalid max-targets and empty default target error = %v, want train.default-target ConfigError", err)
+	if !errors.As(err, &configErr) || configErr.Code != apperr.ConfigError {
+		t.Errorf("Validate() with invalid max-targets and empty default target error = %v, want ConfigError", err)
+	} else if key, _, _, ok := configErr.ConfigParts(); !ok || key != "train.default-target" {
+		t.Errorf("Validate() with invalid max-targets and empty default target key = %q, want train.default-target", key)
 	}
 
 	cfg = DefaultConfig()
 	cfg.AllowedTargets = []string{"["}
 	err = cfg.ValidateValues()
-	if !errors.As(err, &configErr) || configErr.Key != "train.allowed-targets" {
-		t.Errorf("ValidateValues() with malformed pattern error = %v, want train.allowed-targets ConfigError", err)
+	if !errors.As(err, &configErr) || configErr.Code != apperr.ConfigError {
+		t.Errorf("ValidateValues() with malformed pattern error = %v, want ConfigError", err)
+	} else if key, _, _, ok := configErr.ConfigParts(); !ok || key != "train.allowed-targets" {
+		t.Errorf("ValidateValues() with malformed pattern key = %q, want train.allowed-targets", key)
 	}
 }
 
@@ -661,15 +680,19 @@ func TestConfigDurationErrorValues(t *testing.T) {
 			cfg := validConfigForTest()
 			tc.mutate(&cfg)
 			err := cfg.ValidateValues()
-			var configErr *problem.ConfigError
-			if !errors.As(err, &configErr) {
-				t.Fatalf("ValidateValues() error = %v, want *problem.ConfigError", err)
+			var configErr *apperr.Error
+			if !errors.As(err, &configErr) || configErr.Code != apperr.ConfigError {
+				t.Fatalf("ValidateValues() error = %v, want *apperr.Error with code %q", err, apperr.ConfigError)
 			}
-			if configErr.Value != tc.want {
-				t.Errorf("ConfigError.Value = %q, want %q", configErr.Value, tc.want)
+			_, value, _, ok := configErr.ConfigParts()
+			if !ok {
+				t.Fatalf("ConfigParts() ok = false for %v", configErr)
 			}
-			if strings.HasSuffix(configErr.Value, "d") {
-				t.Errorf("ConfigError.Value = %q, want Go duration syntax without day suffix", configErr.Value)
+			if value != tc.want {
+				t.Errorf("ConfigError.Value = %q, want %q", value, tc.want)
+			}
+			if strings.HasSuffix(value, "d") {
+				t.Errorf("ConfigError.Value = %q, want Go duration syntax without day suffix", value)
 			}
 		})
 	}
