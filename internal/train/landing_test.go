@@ -4,11 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"gorm.io/gorm"
+
+	speedhttp "github.com/vislake/speed/pkg/http"
 
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
@@ -58,6 +64,18 @@ func (g *landingTestGitHub) UpdateRef(ctx context.Context, branch, sha string) e
 		}
 	}
 	return err
+}
+
+func (g *landingTestGitHub) RequiredChecks(context.Context, string) (github.RequiredChecks, error) {
+	return github.RequiredChecks{}, nil
+}
+
+func (g *landingTestGitHub) CheckRuns(context.Context, string, github.CheckFilter) ([]github.CheckRun, error) {
+	return nil, nil
+}
+
+func (g *landingTestGitHub) CommitStatuses(context.Context, string, []string) ([]github.CommitStatus, error) {
+	return nil, nil
 }
 
 func (g *landingTestGitHub) updateAttempts() []landingRefCall {
@@ -1500,6 +1518,310 @@ func TestLandingRunLandedHook(t *testing.T) {
 		}
 		if act.kickCount() != 1 {
 			t.Errorf("act kicks = %d, want 1", act.kickCount())
+		}
+	})
+}
+
+const landingRequiredStatusMessage = `Required status check "ci/test" is failing.`
+
+type landingRefHTTPCall struct {
+	method string
+	path   string
+	body   string
+}
+
+type landingProtectedRefServer struct {
+	mu    sync.Mutex
+	calls []landingRefHTTPCall
+}
+
+func (s *landingProtectedRefServer) snapshot() []landingRefHTTPCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]landingRefHTTPCall(nil), s.calls...)
+}
+
+func newLandingProtectedRefServer(t *testing.T, message string) (*httptest.Server, *landingProtectedRefServer) {
+	t.Helper()
+	response, err := json.Marshal(map[string]string{"message": message})
+	if err != nil {
+		t.Fatalf("encoding GitHub response: %v", err)
+	}
+	recorder := &landingProtectedRefServer{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		recorder.mu.Lock()
+		recorder.calls = append(recorder.calls, landingRefHTTPCall{method: r.Method, path: r.URL.Path, body: string(body)})
+		recorder.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPatch && r.URL.Path == "/repos/acme/app/git/refs/heads/main" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write(response)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+	}))
+	t.Cleanup(server.Close)
+	return server, recorder
+}
+
+func newLandingProtectedTestEnv(t *testing.T, state string) (*tickTestEnv, *landingTestGitHub, *landingProtectedRefServer, segmentRow, targetRow) {
+	t.Helper()
+	server, recorder := newLandingProtectedRefServer(t, landingRequiredStatusMessage)
+	factory, err := github.New(github.Config{
+		Owner:          "acme",
+		Repo:           "app",
+		BaseURL:        server.URL,
+		Token:          "test-token",
+		HTTPClient:     server.Client(),
+		RequestTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("github.New: %v", err)
+	}
+	view := factory.View("main")
+	env := newTickTestEnv(t)
+	observed := tickTestBase.Add(-time.Hour)
+	env.seedTarget("main", "base-0", "base-0", "base-0", tickTestTimePtr(observed), nil)
+	seg := env.seedSegment("main", "train/main/1", "base-0", "head-1", state, nil)
+	env.gh.setBranch("main", "base-0")
+	env.gh.setBranch(seg.Branch, seg.Head)
+	gh := newLandingTestGitHub(env.gh)
+	gh.setUpdateFn(func(ctx context.Context, branch, sha string) error {
+		return view.UpdateRef(ctx, branch, sha)
+	})
+	env.svc.githubClient = gh
+	act := &landingTestActionRuntime{svc: env.svc}
+	env.svc.tickExtension = newPipelineDeps(env.svc, &tickTestArbiter{}, act)
+	env.svc.statusSource = &serviceStatusSource{svc: env.svc}
+	return env, gh, recorder, seg, env.loadTarget("main")
+}
+
+func landingRequireBranchProtectedProblem(t *testing.T, err error, wantMessage string) speedhttp.Problem {
+	t.Helper()
+	if err == nil {
+		t.Fatal("error = nil, want 409 branch-protected")
+	}
+	var carrier interface {
+		Problem() speedhttp.Problem
+	}
+	if !errors.As(err, &carrier) {
+		t.Fatalf("error = %v, want problem error with code branch-protected", err)
+	}
+	problem := carrier.Problem()
+	code := problem.Type
+	if i := strings.LastIndex(code, ":"); i >= 0 {
+		code = code[i+1:]
+	}
+	if problem.Status != http.StatusConflict || code != "branch-protected" {
+		t.Fatalf("problem status=%d type=%q code=%q, want 409 branch-protected", problem.Status, problem.Type, code)
+	}
+	if problem.Title != "" && problem.Title != "branch protected" {
+		t.Errorf("problem title = %q, want branch protected", problem.Title)
+	}
+	if !strings.Contains(problem.Detail, wantMessage) {
+		t.Errorf("problem detail = %q, want containing %q", problem.Detail, wantMessage)
+	}
+	return problem
+}
+
+func landingAssertBranchProtectedLanding(t *testing.T, env *tickTestEnv, gh *landingTestGitHub, recorder *landingProtectedRefServer, seg segmentRow, before targetRow) []Event {
+	t.Helper()
+	err := env.svc.TickNow(context.Background(), "main")
+	landingRequireBranchProtectedProblem(t, err, landingRequiredStatusMessage)
+
+	attempts := gh.updateAttempts()
+	if len(attempts) != 1 || attempts[0].Branch != "main" || attempts[0].SHA != seg.Head {
+		t.Errorf("UpdateRef attempts = %+v, want one main %s", attempts, seg.Head)
+	}
+	requests := recorder.snapshot()
+	if len(requests) != 1 || requests[0].method != http.MethodPatch || requests[0].path != "/repos/acme/app/git/refs/heads/main" {
+		t.Fatalf("REST requests = %+v, want one PATCH main ref", requests)
+	}
+	var body struct {
+		SHA   string `json:"sha"`
+		Force bool   `json:"force"`
+	}
+	if decodeErr := json.Unmarshal([]byte(requests[0].body), &body); decodeErr != nil || body.SHA != seg.Head || body.Force {
+		t.Errorf("REST PATCH body = %q decodeErr=%v, want sha %s force false", requests[0].body, decodeErr, seg.Head)
+	}
+
+	gotSeg := env.loadSegment(seg.ID)
+	if gotSeg.State != "passed" || gotSeg.Ended != nil {
+		t.Errorf("segment after branch-protected landing = %+v, want passed with Ended nil", gotSeg)
+	}
+	target := env.loadTarget("main")
+	if target.TargetHead != before.TargetHead || target.LastLandedHead != before.LastLandedHead || target.NextBase != before.NextBase {
+		t.Errorf("target heads = %q/%q/%q, want unchanged %q/%q/%q",
+			target.TargetHead, target.LastLandedHead, target.NextBase,
+			before.TargetHead, before.LastLandedHead, before.NextBase)
+	}
+
+	lands := landingActionsByKind(env.actions("main"), actionKindLand)
+	if len(lands) != 1 || lands[0].Status != string(actionFailed) || lands[0].Finished == nil || !lands[0].Finished.Equal(tickTestBase) {
+		t.Fatalf("land actions = %+v, want one failed action", lands)
+	}
+	result := decodeActionResult(lands[0].Result)
+	if result.ErrorKind != "branch-protected" || !strings.Contains(result.Error, landingRequiredStatusMessage) || result.UnknownAt != nil {
+		t.Errorf("land action result = %+v, want branch-protected detail %q without unknown_at", result, landingRequiredStatusMessage)
+	}
+
+	status, statusErr := env.svc.Status(context.Background(), StatusRequest{Target: "main"})
+	if statusErr != nil {
+		t.Fatalf("Status: %v", statusErr)
+	}
+	if len(status.Segments) != 1 || status.Segments[0].SegmentID != seg.ID || status.Segments[0].State != "passed" {
+		t.Fatalf("status segments = %+v, want passed segment %d", status.Segments, seg.ID)
+	}
+	blocked := status.Segments[0]
+	if blocked.BlockedBy != "branch_protected" || blocked.BlockedDetail == nil || !strings.Contains(*blocked.BlockedDetail, landingRequiredStatusMessage) {
+		t.Errorf("status block = %q/%v, want branch_protected detail containing %q", blocked.BlockedBy, blocked.BlockedDetail, landingRequiredStatusMessage)
+	}
+	rawStatus, marshalErr := json.Marshal(status)
+	if marshalErr != nil {
+		t.Fatalf("encoding status snapshot: %v", marshalErr)
+	}
+	var statusDoc struct {
+		Segments []struct {
+			BlockedBy     string  `json:"blocked_by"`
+			BlockedDetail *string `json:"blocked_detail"`
+		} `json:"segments"`
+	}
+	if unmarshalErr := json.Unmarshal(rawStatus, &statusDoc); unmarshalErr != nil {
+		t.Fatalf("decoding status snapshot: %v", unmarshalErr)
+	}
+	if len(statusDoc.Segments) != 1 || statusDoc.Segments[0].BlockedBy != "branch_protected" ||
+		statusDoc.Segments[0].BlockedDetail == nil || !strings.Contains(*statusDoc.Segments[0].BlockedDetail, landingRequiredStatusMessage) {
+		t.Errorf("status JSON segments = %+v, want blocked_by branch_protected with detail", statusDoc.Segments)
+	}
+
+	events := env.events("main")
+	for _, event := range events {
+		if event.Type == "segment_landed" {
+			t.Errorf("events after branch-protected landing = %+v, want no segment_landed", events)
+			break
+		}
+	}
+	return events
+}
+
+func landingAcceptFailedSegment(t *testing.T, env *tickTestEnv, segID int64, reason string) {
+	t.Helper()
+	request := AcceptRequest{ID: segID, Reason: reason, RequestedBy: "ops"}
+	if perr := validateAcceptRequest(request); perr != nil {
+		t.Fatalf("validateAcceptRequest: %v", perr)
+	}
+	type acceptService interface {
+		Accept(context.Context, AcceptRequest) (AcceptResponse, error)
+	}
+	if accepter, ok := any(env.svc).(acceptService); ok {
+		response, err := accepter.Accept(context.Background(), request)
+		if err != nil {
+			t.Fatalf("train.accept: %v", err)
+		}
+		if response.State != "passed" {
+			t.Fatalf("train.accept state = %q, want passed", response.State)
+		}
+		return
+	}
+	// Base without the train.accept operation (#351): reproduce its SQLite-only
+	// transition through store, actor and event primitives.
+	actor := env.ensureActor("main")
+	_, err := actor.commit(context.Background(), func(tx *gorm.DB, b *eventBatch) error {
+		seg, found, err := env.svc.store.segmentByID(tx, env.repo, segID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return gorm.ErrRecordNotFound
+		}
+		if perr := acceptableSegmentProblem(seg); perr != nil {
+			return perr
+		}
+		target, found, err := env.svc.store.targetByKey(tx, env.repo, seg.Target)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return gorm.ErrRecordNotFound
+		}
+		runs, err := failedRunsForSegment(env.svc.store, tx, env.repo, seg.ID)
+		if err != nil {
+			return err
+		}
+		runIDs := make([]int64, 0, len(runs))
+		for _, run := range runs {
+			runIDs = append(runIDs, run.RunID)
+		}
+		seg.State = "passed"
+		seg.AcceptedFailure = true
+		seg.AcceptReason = reason
+		seg.FailedAt = nil
+		if err := env.svc.store.updateSegment(tx, seg); err != nil {
+			return err
+		}
+		b.Add(EventDraft{
+			Type: "segment_passed",
+			At:   env.svc.clockNow(),
+			Payload: SegmentPassedPayload{
+				Target:          target.Target,
+				SchemaVersion:   storeEventSchemaVersion,
+				SegmentID:       seg.ID,
+				RunIDs:          runIDs,
+				AcceptedFailure: true,
+				Reason:          reason,
+			},
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("accepting failed segment: %v", err)
+	}
+}
+
+// TestLandingRequiredStatusCheckProtected verifies that a required-status-check
+// 422 from the real REST client maps to branch-protected on landing and status,
+// and that accepting a failure only changes SQLite without bypassing protection.
+func TestLandingRequiredStatusCheckProtected(t *testing.T) {
+	t.Run("required status check 422 blocks landing", func(t *testing.T) {
+		env, gh, recorder, seg, before := newLandingProtectedTestEnv(t, "passed")
+		events := landingAssertBranchProtectedLanding(t, env, gh, recorder, seg, before)
+		if len(events) != 0 {
+			t.Errorf("events after branch-protected landing = %+v, want none", events)
+		}
+	})
+
+	t.Run("train.accept changes SQLite only and does not bypass branch protection", func(t *testing.T) {
+		env, gh, recorder, seg, before := newLandingProtectedTestEnv(t, "failed")
+		landingAcceptFailedSegment(t, env, seg.ID, "known flaky")
+		if got := env.loadSegment(seg.ID); got.State != "passed" || !got.AcceptedFailure || got.AcceptReason != "known flaky" || got.FailedAt != nil || got.Ended != nil {
+			t.Fatalf("segment after accept = %+v, want passed accepted failure without ended", got)
+		}
+		if attempts := gh.updateAttempts(); len(attempts) != 0 {
+			t.Errorf("UpdateRef attempts after accept = %+v, want none", attempts)
+		}
+		if requests := recorder.snapshot(); len(requests) != 0 {
+			t.Errorf("REST requests after accept = %+v, want none", requests)
+		}
+		if calls := env.gh.branchHeadCount(); calls != 0 {
+			t.Errorf("BranchHead calls after accept = %d, want 0", calls)
+		}
+		if actions := env.actions("main"); len(actions) != 0 {
+			t.Errorf("actions after accept = %+v, want none", actions)
+		}
+		target := env.loadTarget("main")
+		if target.TargetHead != before.TargetHead || target.NextBase != before.NextBase {
+			t.Errorf("target after accept = %+v, want unchanged %+v", target, before)
+		}
+
+		events := landingAssertBranchProtectedLanding(t, env, gh, recorder, seg, before)
+		if len(events) != 1 || events[0].Type != "segment_passed" || events[0].SegmentID != seg.ID || !events[0].AcceptedFailure {
+			t.Errorf("events after accepted failure landing = %+v, want one segment_passed accepted_failure", events)
+		}
+		if got := env.loadSegment(seg.ID); got.State != "passed" || got.Ended != nil || !got.AcceptedFailure {
+			t.Errorf("segment after blocked accepted landing = %+v, want passed accepted failure not landed", got)
 		}
 	})
 }
