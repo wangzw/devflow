@@ -154,7 +154,7 @@ func openRefreshPerformanceDetails(t *testing.T, ctx context.Context) {
 		for (const selector of [
 			'main details[data-key="task:example/app:2000"]',
 			'main details[data-key="decision:example/app:4000"]',
-			'main details[data-key="stats-trends:example/app"]',
+			'main details[data-key="stats-method:example/app"]',
 			'main details[data-key="chart:example/app:tokens"]',
 			'#units details[data-key="units-collapse:in-progress"]',
 		]) {
@@ -285,11 +285,11 @@ func TestRefreshPerformanceUnchangedRefresh(t *testing.T) {
 		cards: document.querySelectorAll("#units .unit-card").length,
 		columns: document.querySelectorAll("#units .unit-column").length,
 		other: document.querySelector("#units [data-column='other']") !== null,
-		charts: document.querySelectorAll("#stats .chart").length,
+		charts: document.querySelectorAll("#stats .stat-chart").length,
 		collapses: document.querySelectorAll("#units details[data-key^='units-collapse:']").length,
 	}))()`)
-	if counts.Cards < 200 || counts.Columns != 6 || !counts.Other || counts.Charts != 8 || counts.Collapses < 5 {
-		t.Fatalf("performance fixture counts = %+v, want 200 cards, 6 columns, Other, 8 charts and collapses", counts)
+	if counts.Cards < 200 || counts.Columns != 6 || !counts.Other || counts.Charts != 14 || counts.Collapses < 5 {
+		t.Fatalf("performance fixture counts = %+v, want 200 cards, 6 columns, Other, 14 charts and collapses", counts)
 	}
 
 	if !evalValue[bool](t, ctx, `(() => {
@@ -364,7 +364,7 @@ func TestRefreshPerformanceUnchangedRefresh(t *testing.T) {
 		const bodies = Array.from(document.querySelectorAll("main > section > [data-section-body]"));
 		const task = document.querySelector('#tasks details[data-key="task:example/app:2000"]');
 		const decision = document.querySelector('#decisions details[data-key="decision:example/app:4000"]');
-		const trends = document.querySelector('#stats details[data-key="stats-trends:example/app"]');
+		const trends = document.querySelector('#stats details[data-key="stats-method:example/app"]');
 		const chart = document.querySelector('#stats details[data-key="chart:example/app:tokens"]');
 		const collapse = document.querySelector('#units details[data-key="units-collapse:in-progress"]');
 		const cardToggle = document.querySelector('#units .unit-card[data-id="1200"] .unit-toggle');
@@ -568,7 +568,7 @@ func TestRefreshPerformanceSingleCardChange(t *testing.T) {
 			.map((section) => section.querySelector("[data-section-body]").firstElementChild);
 		const task = document.querySelector('#tasks details[data-key="task:example/app:2000"]');
 		const decision = document.querySelector('#decisions details[data-key="decision:example/app:4000"]');
-		const trends = document.querySelector('#stats details[data-key="stats-trends:example/app"]');
+		const trends = document.querySelector('#stats details[data-key="stats-method:example/app"]');
 		const chart = document.querySelector('#stats details[data-key="chart:example/app:tokens"]');
 		const collapse = document.querySelector('#units details[data-key="units-collapse:in-progress"]');
 		const cardToggle = document.querySelector('#units .unit-card[data-id="1200"] .unit-toggle');
@@ -757,8 +757,8 @@ func TestRefreshPerformanceMultiSectionUpdateAndFailure(t *testing.T) {
 	if got := queryText(t, ctx, `#needs .waiting-item[data-id="1"]`); !strings.Contains(got, "Changed performance waiting question?") {
 		t.Errorf("needs content after multi-section update = %q", got)
 	}
-	if got := queryText(t, ctx, `#stats .stats-tokens .stat-value`); got != "123456" {
-		t.Errorf("stats token total after multi-section update = %q, want 123456", got)
+	if got := queryText(t, ctx, `#stats [data-card="tokens"] .stat-value`); got != "123.5K tokens" {
+		t.Errorf("stats token total after multi-section update = %q, want 123.5K tokens", got)
 	}
 	preFailure := evalValue[struct {
 		Sections    []string `json:"sections"`

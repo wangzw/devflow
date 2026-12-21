@@ -327,21 +327,21 @@ func TestAccessibilitySummaryNames(t *testing.T) {
 	}
 	wantNames := []string{
 		"Needs you (2)",
-		"Agent anomalies (2)",
+		"Agent anomalies (active 2 · main issue not recorded)",
 		"Tasks (2)",
-		"Decisions (4)",
+		"Decisions (6 · 2 user)",
 		"Details for example/app#18",
 		"More in In progress: 2 more: 2 In progress",
-		"Trends by day for example/app",
-		"Date and value for each point: Token usage",
+		"How these numbers are counted",
+		"Data table: Token usage by day (chart:example/app:tokens)",
 	}
 	for _, want := range wantNames {
 		if _, ok := names[want]; !ok {
 			t.Errorf("missing accessible name %q", want)
 		}
 	}
-	if got, ok := names["Trends by day for example/app"]; !ok || got != "stats-trends:example/app" {
-		t.Errorf("Trends by day accessible name belongs to %q", got)
+	if got, ok := names["Data table: Token usage by day (chart:example/app:tokens)"]; !ok || got != "chart:example/app:tokens" {
+		t.Errorf("token chart data table accessible name belongs to %q", got)
 	}
 	if got, ok := names["More in In progress: 2 more: 2 In progress"]; !ok || got != "units-collapse:in-progress" {
 		t.Errorf("units collapse accessible name belongs to %q", got)
@@ -993,7 +993,7 @@ func TestAccessibilityProgressTextBreakdown(t *testing.T) {
 }
 
 // TestAccessibilityKeyboardOperations checks that section toggles, unit card
-// toggles, task and decision summaries, Trends by day and nested chart details
+// toggles, task and decision summaries, the statistics method and nested chart details
 // all work with real Tab/Enter/Space keyboard input without trapping focus.
 func TestAccessibilityKeyboardOperations(t *testing.T) {
 	t.Parallel()
@@ -1118,10 +1118,10 @@ func TestAccessibilityKeyboardOperations(t *testing.T) {
 		t.Errorf("Enter did not open decision details for %q", decisionKey)
 	}
 
-	tabUntil("Trends by day summary", func(key string) bool { return key == "stats-trends:example/app" })
+	tabUntil("statistics method summary", func(key string) bool { return key == "stats-method:example/app" })
 	pressAccessibilityKey(t, ctx, "\r")
-	if !evalValue[bool](t, ctx, `document.querySelector('#stats details[data-key="stats-trends:example/app"]').open`) {
-		t.Error("Enter did not open Trends by day")
+	if !evalValue[bool](t, ctx, `document.querySelector('#stats details[data-key="stats-method:example/app"]').open`) {
+		t.Error("Enter did not open How these numbers are counted")
 	}
 	tabUntil("chart details summary", func(key string) bool { return strings.HasPrefix(key, "chart:") })
 	chartKey := activeKey()

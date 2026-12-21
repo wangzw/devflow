@@ -4417,7 +4417,7 @@ func TestRenderSkipsUnchangedSectionsAndReusesNodes(t *testing.T) {
 			session: document.querySelector('#sessions .session-card'),
 			decision: document.querySelector('#decisions details[data-key="decision:example/app:9"]'),
 			stats: document.querySelector('#stats article.stats'),
-			chart: document.querySelector('#stats .chart'),
+			chart: document.querySelector('#stats .stat-chart'),
 			segment: document.querySelector('#tasks details[data-key="task:example/app:9"] .progress-segment'),
 			breakdown: document.querySelector('#tasks details[data-key="task:example/app:9"] .progress-breakdown'),
 			bodies: Array.from(document.querySelectorAll('main > section > [data-section-body]')),
@@ -4461,7 +4461,7 @@ func TestRenderSkipsUnchangedSectionsAndReusesNodes(t *testing.T) {
 			sameSession: refs.session === document.querySelector('#sessions .session-card'),
 			sameDecision: refs.decision === document.querySelector('#decisions details[data-key="decision:example/app:9"]'),
 			sameStats: refs.stats === document.querySelector('#stats article.stats'),
-			sameChart: refs.chart === document.querySelector('#stats .chart'),
+			sameChart: refs.chart === document.querySelector('#stats .stat-chart'),
 			sameSegment: refs.segment === segment,
 			sameBreakdown: refs.breakdown === breakdown,
 			sameBodies: bodies.every((body, index) => body === refs.bodies[index]),
@@ -4774,7 +4774,7 @@ func readFocusKeyState(t *testing.T, ctx context.Context) focusKeyState {
 			'#sessions .session-card',
 			'#decisions details.decision-row',
 			'#stats article.stats',
-			'#stats .chart',
+			'#stats .stat-chart',
 		];
 		const missingRender = [];
 		for (const selector of selectors) {
@@ -4830,8 +4830,9 @@ func TestRenderFocusKeysUniqueAndPreservedAcrossUpdates(t *testing.T) {
 		"unit-task:unit:active:example/app:12",
 		"unit-blocked:unit:active:example/app:18:0",
 		"decision:example/app:10",
-		"stats-trends:example/app",
+		"stats-method:example/app",
 		"chart:example/app:phase:unit:started..submitted",
+		"chart:example/app:tokens",
 	}
 	keySet := map[string]bool{}
 	for _, key := range state.Keys {
@@ -5042,8 +5043,6 @@ func TestRenderUpdatesOpenChartDetailsInPlace(t *testing.T) {
 		FocusKey string `json:"focusKey"`
 		LastRow  string `json:"lastRow"`
 	}](t, ctx, `(() => {
-		const trends = document.querySelector('#stats details[data-key="stats-trends:example/app"]');
-		if (trends) trends.open = true;
 		const details = document.querySelector('#stats details[data-key="chart:example/app:tokens"]');
 		if (!details) return { open: false, focusKey: '', lastRow: '' };
 		window.__openChartDetails = details;
@@ -5061,8 +5060,8 @@ func TestRenderUpdatesOpenChartDetailsInPlace(t *testing.T) {
 	if !before.Open || before.FocusKey != "chart:example/app:tokens" {
 		t.Fatalf("chart details before update = %+v", before)
 	}
-	if before.LastRow != "2026-12-1710000" {
-		t.Fatalf("chart last row before update = %q, want 2026-12-1710000", before.LastRow)
+	if before.LastRow != "2026-12-1710,0005,0002,0003,0000" {
+		t.Fatalf("chart last row before update = %q, want 2026-12-1710,0005,0002,0003,0000", before.LastRow)
 	}
 
 	doc := sampleDocument(t, "walkthrough")
@@ -5086,7 +5085,7 @@ func TestRenderUpdatesOpenChartDetailsInPlace(t *testing.T) {
 		const summary = details ? details.querySelector(':scope > summary') : null;
 		const rows = details ? details.querySelectorAll('tbody tr') : [];
 		const last = rows.length ? rows[rows.length - 1] : null;
-		const total = document.querySelector('#stats .stats-tokens .stat-value');
+		const total = document.querySelector('#stats [data-card="tokens"] .stat-value');
 		return {
 			same: details === window.__openChartDetails,
 			open: Boolean(details && details.open),
@@ -5104,10 +5103,10 @@ func TestRenderUpdatesOpenChartDetailsInPlace(t *testing.T) {
 	if after.FocusKey != before.FocusKey {
 		t.Errorf("chart summary focus key = %q, want %q", after.FocusKey, before.FocusKey)
 	}
-	if after.LastRow != "2026-12-177000" {
-		t.Errorf("chart last row after refresh = %q, want 2026-12-177000", after.LastRow)
+	if after.LastRow != "2026-12-177,0005,0002,0003,0000" {
+		t.Errorf("chart last row after refresh = %q, want 2026-12-177,0005,0002,0003,0000", after.LastRow)
 	}
-	if after.Total != "17000" {
-		t.Errorf("token total after refresh = %q, want 17000", after.Total)
+	if after.Total != "17K tokens" {
+		t.Errorf("token total after refresh = %q, want 17K tokens", after.Total)
 	}
 }

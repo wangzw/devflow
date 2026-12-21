@@ -2999,8 +2999,8 @@ func TestAppStatsRefreshNoRedraw(t *testing.T) {
 			scrollY: window.scrollY,
 		};
 	})()`)
-	if !updated.Replaced {
-		t.Error("changed statistics content did not rebuild the token chart")
+	if updated.Replaced {
+		t.Error("changed statistics content replaced the token chart instead of patching it in place")
 	}
 	if !updated.MethodOpen || !updated.TokenOpen {
 		t.Errorf("changed refresh closed statistics details: method=%v token=%v", updated.MethodOpen, updated.TokenOpen)
