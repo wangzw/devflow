@@ -34,7 +34,9 @@ const (
 // suites deferred to units 3.7-3.12 (failure retry/accept, breakage, failure
 // timeouts, urgent inserts, branch protection, metrics/observe injection and
 // evals). Event-stream subscription, kill/restart recovery and two-project
-// write isolation belong to unit 3.5.
+// write isolation have smoke coverage in the closed-loop tests; exhaustive
+// contract, behavioral, journey/crash-recovery and reconnect suites remain
+// deferred to units 3.7-3.12.
 type TrainLoop struct {
 	// Harness is the underlying test Harness.
 	Harness *Harness

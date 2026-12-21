@@ -27,9 +27,10 @@ import (
 // train section unexported; without it the production train.DefaultConfig
 // defaults apply. These helpers use the public train manager/service APIs
 // (Resolve, Status, Sync, Events, WaitIdle) and never add production hooks.
-// Metrics and observe configuration injection are deferred to unit 3.4, and
-// the FakeSession MCP event stream client lives in the unit 3.3 events work
-// item; WaitForEvent reads persisted events through Service.Events instead.
+// WaitForEvent reads persisted events through Service.Events; the FakeSession
+// MCP event stream client (events/list and events/stream) is used by the
+// closed-loop streaming smoke test. Metrics and observe configuration injection
+// remain deferred to units 3.4-3.6, and the full train suites to units 3.7-3.12.
 
 // Event is one train event returned by WaitForEvent. It is the production wire
 // event shape, including the event cursor ID, Type, Target, SegmentID and the
