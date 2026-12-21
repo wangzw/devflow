@@ -104,6 +104,7 @@ func TestContractPageSamples(t *testing.T) {
 				}
 			}
 			contractCheckAnomalySummary(t, path, got.AnomalySummary)
+			contractCheckDecisions(t, path, got.Decisions)
 			encoded, err := json.Marshal(got)
 			if err != nil {
 				t.Fatalf("%s: marshaling response: %v", path, err)
@@ -458,6 +459,27 @@ func contractCheckAnomalySummary(t *testing.T, path string, summary anomalySumma
 		if summary.ActiveDetails[i].ID <= summary.ActiveDetails[i-1].ID {
 			t.Errorf("%s: anomaly summary active_details are not ascending by id: %+v", path, summary.ActiveDetails)
 			break
+		}
+	}
+}
+
+func contractCheckDecisions(t *testing.T, path string, decisions []decisionEntry) {
+	t.Helper()
+	for _, decision := range decisions {
+		switch decision.Category {
+		case decisionCategoryUser, decisionCategoryAgent, decisionCategoryAnomalyDismissal:
+		default:
+			t.Errorf("%s: decision %d category %q is not user, agent or anomaly_dismissal", path, decision.ID, decision.Category)
+		}
+		if decision.DismissAnomalyIDs == nil {
+			t.Errorf("%s: decision %d dismiss_anomaly_ids is null", path, decision.ID)
+		}
+		for i := 1; i < len(decision.DismissAnomalyIDs); i++ {
+			if decision.DismissAnomalyIDs[i] <= decision.DismissAnomalyIDs[i-1] {
+				t.Errorf("%s: decision %d dismiss_anomaly_ids %v are not strictly ascending",
+					path, decision.ID, decision.DismissAnomalyIDs)
+				break
+			}
 		}
 	}
 }

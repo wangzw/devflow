@@ -2902,6 +2902,14 @@ func TestDataFinishedAndDecisions(t *testing.T) {
 	if byID[4].By != "engineer" || byID[4].Choice != "B" || byID[4].Reason != "R" || byID[4].Undo != "U" {
 		t.Errorf("decision 4 = %+v", byID[4])
 	}
+	for _, entry := range resp.Decisions {
+		if entry.Category != "agent" {
+			t.Errorf("decision %d category = %q, want agent", entry.ID, entry.Category)
+		}
+		if entry.DismissAnomalyIDs == nil || len(entry.DismissAnomalyIDs) != 0 {
+			t.Errorf("decision %d dismiss_anomaly_ids = %#v, want empty non-nil", entry.ID, entry.DismissAnomalyIDs)
+		}
+	}
 
 	for _, filter := range f.led.listFilters {
 		if filter.Ended != nil && *filter.Ended && filter.EndedUntil.IsZero() {
@@ -3069,6 +3077,12 @@ func TestDataDecisionSourceAndCorrection(t *testing.T) {
 	if sessionDecision.Source != "session" || sessionDecision.CorrectedAt != nil {
 		t.Errorf("decision 10 source/correction = %q/%v, want session/nil", sessionDecision.Source, sessionDecision.CorrectedAt)
 	}
+	if sessionDecision.Category != "agent" {
+		t.Errorf("decision 10 category = %q, want agent", sessionDecision.Category)
+	}
+	if sessionDecision.DismissAnomalyIDs == nil || len(sessionDecision.DismissAnomalyIDs) != 0 {
+		t.Errorf("decision 10 dismiss_anomaly_ids = %#v, want empty non-nil", sessionDecision.DismissAnomalyIDs)
+	}
 	if sessionDecision.Choice != "A" || sessionDecision.Reason != "R" || sessionDecision.Undo != "U" || sessionDecision.By != "architect" {
 		t.Errorf("decision 10 = %+v", sessionDecision)
 	}
@@ -3085,6 +3099,12 @@ func TestDataDecisionSourceAndCorrection(t *testing.T) {
 	if userDecision.Source != "user" || userDecision.Choice != "B" || userDecision.By != "engineer" {
 		t.Errorf("decision 11 = %+v", userDecision)
 	}
+	if userDecision.Category != "user" {
+		t.Errorf("decision 11 category = %q, want user", userDecision.Category)
+	}
+	if userDecision.DismissAnomalyIDs == nil || len(userDecision.DismissAnomalyIDs) != 0 {
+		t.Errorf("decision 11 dismiss_anomaly_ids = %#v, want empty non-nil", userDecision.DismissAnomalyIDs)
+	}
 	if userDecision.Options == nil || len(userDecision.Options) != 0 {
 		t.Errorf("decision 11 options = %#v, want empty non-nil", userDecision.Options)
 	}
@@ -3097,6 +3117,12 @@ func TestDataDecisionSourceAndCorrection(t *testing.T) {
 	otherDecision := byID[12]
 	if otherDecision.Source != "session" || otherDecision.By != "service" || otherDecision.CorrectedAt != nil {
 		t.Errorf("decision 12 = %+v", otherDecision)
+	}
+	if otherDecision.Category != "agent" {
+		t.Errorf("decision 12 category = %q, want agent", otherDecision.Category)
+	}
+	if otherDecision.DismissAnomalyIDs == nil || len(otherDecision.DismissAnomalyIDs) != 0 {
+		t.Errorf("decision 12 dismiss_anomaly_ids = %#v, want empty non-nil", otherDecision.DismissAnomalyIDs)
 	}
 	dataAssertTime(t, "decision 12 at", otherDecision.At, dataNow.Add(-90*time.Minute))
 
@@ -3111,13 +3137,15 @@ func TestDataDecisionSourceAndCorrection(t *testing.T) {
 	}
 	var raw struct {
 		Decisions []struct {
-			ID          ledger.DecisionID `json:"id"`
-			Source      string            `json:"source"`
-			Options     json.RawMessage   `json:"options"`
-			Reason      string            `json:"reason"`
-			Undo        string            `json:"undo"`
-			By          string            `json:"by"`
-			CorrectedAt json.RawMessage   `json:"corrected_at"`
+			ID                ledger.DecisionID `json:"id"`
+			Source            string            `json:"source"`
+			Options           json.RawMessage   `json:"options"`
+			Reason            string            `json:"reason"`
+			Undo              string            `json:"undo"`
+			By                string            `json:"by"`
+			CorrectedAt       json.RawMessage   `json:"corrected_at"`
+			Category          string            `json:"category"`
+			DismissAnomalyIDs json.RawMessage   `json:"dismiss_anomaly_ids"`
 		} `json:"decisions"`
 	}
 	if err := json.Unmarshal(encoded, &raw); err != nil {
@@ -3141,6 +3169,9 @@ func TestDataDecisionSourceAndCorrection(t *testing.T) {
 	if string(rawSession.Options) != `["A","B"]` {
 		t.Errorf("decision 10 options JSON = %s, want [\"A\",\"B\"]", rawSession.Options)
 	}
+	if rawSession.Category != "agent" || string(rawSession.DismissAnomalyIDs) != "[]" {
+		t.Errorf("decision 10 category/ids JSON = %q/%s, want agent/[]", rawSession.Category, rawSession.DismissAnomalyIDs)
+	}
 	rawUser := raw.Decisions[rawByID[11]]
 	var correctedText string
 	if err := json.Unmarshal(rawUser.CorrectedAt, &correctedText); err != nil {
@@ -3156,9 +3187,85 @@ func TestDataDecisionSourceAndCorrection(t *testing.T) {
 	if string(rawUser.Options) != "[]" {
 		t.Errorf("decision 11 options JSON = %s, want []", rawUser.Options)
 	}
+	if rawUser.Category != "user" || string(rawUser.DismissAnomalyIDs) != "[]" {
+		t.Errorf("decision 11 category/ids JSON = %q/%s, want user/[]", rawUser.Category, rawUser.DismissAnomalyIDs)
+	}
 	rawOther := raw.Decisions[rawByID[12]]
 	if string(rawOther.CorrectedAt) != "null" {
 		t.Errorf("decision 12 corrected_at JSON = %s, want null", rawOther.CorrectedAt)
+	}
+	if rawOther.Category != "agent" || string(rawOther.DismissAnomalyIDs) != "[]" {
+		t.Errorf("decision 12 category/ids JSON = %q/%s, want agent/[]", rawOther.Category, rawOther.DismissAnomalyIDs)
+	}
+}
+
+// TestDataDecisionClassification checks decision categories and dismissed
+// anomaly IDs derived from the reconcile history records.
+func TestDataDecisionClassification(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	other := external.Project{ID: 2, Name: "owner/other"}
+	f := dataNewFixture(t, []external.Project{app, other})
+	f.led.decisions = []ledger.Decision{
+		{ID: 10, Project: app.ID, Question: "User choice", Source: "user", At: dataNow.Add(-time.Hour)},
+		{ID: 20, Project: app.ID, Question: "Dismisses anomalies", Source: "session", At: dataNow.Add(-2 * time.Hour)},
+		{ID: 30, Project: app.ID, Question: "Mentions decision 20 and anomaly 41", Source: "session", At: dataNow.Add(-3 * time.Hour)},
+		{ID: 40, Project: other.ID, Question: "Other dismiss", Source: "session", At: dataNow.Add(-4 * time.Hour)},
+	}
+	at := dataNow.Add(-time.Hour)
+	f.rec.history = map[external.ProjectID][]reconcile.AnomalyRecord{
+		app.ID: {
+			{ID: 42, Kind: reconcile.KindOverdue, RaisedAt: at, DismissedAt: at, DismissReason: "known", DismissDecision: 20},
+			{ID: 41, Kind: reconcile.KindOverdue, RaisedAt: at, DismissedAt: at, DismissReason: "known", DismissDecision: 20},
+			{ID: 42, Kind: reconcile.KindOverdue, RaisedAt: at, DismissedAt: at, DismissReason: "known", DismissDecision: 20},
+			{ID: 50, Kind: reconcile.KindOverdue, RaisedAt: at},
+			{ID: 70, Kind: reconcile.KindOverdue, RaisedAt: at, DismissDecision: 10},
+		},
+		other.ID: {
+			{ID: 61, Kind: reconcile.KindOverdue, RaisedAt: at, DismissedAt: at, DismissReason: "other", DismissDecision: 40},
+		},
+	}
+
+	resp := f.readOK(t, "")
+	want := []struct {
+		id       ledger.DecisionID
+		source   string
+		category string
+		ids      []reconcile.AnomalyID
+	}{
+		{10, "user", "user", []reconcile.AnomalyID{70}},
+		{20, "session", "anomaly_dismissal", []reconcile.AnomalyID{41, 42}},
+		{30, "session", "agent", []reconcile.AnomalyID{}},
+		{40, "session", "anomaly_dismissal", []reconcile.AnomalyID{61}},
+	}
+	if len(resp.Decisions) != len(want) {
+		t.Fatalf("decisions = %+v, want %d entries", resp.Decisions, len(want))
+	}
+	for i, expected := range want {
+		got := resp.Decisions[i]
+		if got.ID != expected.id || got.Source != expected.source || got.Category != expected.category {
+			t.Errorf("decisions[%d] = id %d source %q category %q, want %d %q %q",
+				i, got.ID, got.Source, got.Category, expected.id, expected.source, expected.category)
+		}
+		if got.DismissAnomalyIDs == nil || !reflect.DeepEqual([]reconcile.AnomalyID(got.DismissAnomalyIDs), expected.ids) {
+			t.Errorf("decision %d dismiss_anomaly_ids = %#v, want %#v", got.ID, got.DismissAnomalyIDs, expected.ids)
+		}
+	}
+
+	one := f.readOK(t, other.Name)
+	if len(one.Decisions) != 1 {
+		t.Fatalf("owner/other decisions = %+v, want one entry", one.Decisions)
+	}
+	if got := one.Decisions[0]; got.ID != 40 || got.Category != "anomaly_dismissal" ||
+		!reflect.DeepEqual([]reconcile.AnomalyID(got.DismissAnomalyIDs), []reconcile.AnomalyID{61}) {
+		t.Errorf("owner/other decision = %+v, want id 40 anomaly_dismissal ids [61]", got)
+	}
+
+	empty := dataNewFixture(t, []external.Project{app})
+	emptyResp := empty.readOK(t, "")
+	if emptyResp.Decisions == nil || len(emptyResp.Decisions) != 0 {
+		t.Errorf("decisions without rows = %#v, want empty non-nil", emptyResp.Decisions)
 	}
 }
 
@@ -4410,6 +4517,12 @@ func TestDataBatchReads(t *testing.T) {
 	decisionItems := make(map[ledger.DecisionID]*itemView)
 	for _, entry := range resp.Decisions {
 		decisionItems[entry.ID] = entry.Item
+		if entry.Category != "agent" {
+			t.Errorf("decision[%d].category = %q, want agent", entry.ID, entry.Category)
+		}
+		if entry.DismissAnomalyIDs == nil || len(entry.DismissAnomalyIDs) != 0 {
+			t.Errorf("decision[%d].dismiss_anomaly_ids = %#v, want empty non-nil", entry.ID, entry.DismissAnomalyIDs)
+		}
 	}
 	if item := decisionItems[1]; item == nil || item.ID != 51 {
 		t.Errorf("decision[1].item = %+v, want item 51", item)

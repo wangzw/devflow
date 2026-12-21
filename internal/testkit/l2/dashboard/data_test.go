@@ -250,18 +250,20 @@ type dataFinishedEntry struct {
 }
 
 type dataDecisionEntry struct {
-	Project     string        `json:"project"`
-	ID          int64         `json:"id"`
-	Source      string        `json:"source"`
-	Question    string        `json:"question"`
-	Options     []string      `json:"options"`
-	Choice      string        `json:"choice"`
-	Reason      string        `json:"reason"`
-	Undo        string        `json:"undo"`
-	By          string        `json:"by"`
-	At          time.Time     `json:"at"`
-	CorrectedAt *time.Time    `json:"corrected_at"`
-	Item        *dataItemView `json:"item"`
+	Project           string        `json:"project"`
+	ID                int64         `json:"id"`
+	Source            string        `json:"source"`
+	Question          string        `json:"question"`
+	Options           []string      `json:"options"`
+	Choice            string        `json:"choice"`
+	Reason            string        `json:"reason"`
+	Undo              string        `json:"undo"`
+	By                string        `json:"by"`
+	At                time.Time     `json:"at"`
+	CorrectedAt       *time.Time    `json:"corrected_at"`
+	Item              *dataItemView `json:"item"`
+	Category          string        `json:"category"`
+	DismissAnomalyIDs []int64       `json:"dismiss_anomaly_ids"`
 }
 
 type dataProjectItem struct {
@@ -1373,8 +1375,11 @@ func TestDataOverview(t *testing.T) {
 			dismissDec.Choice != "Do not handle" ||
 			dismissDec.Reason != "Known issue for 015" ||
 			dismissDec.Undo != "No undo is needed after correcting it" ||
-			dismissDec.By != "architect-a" || dismissDec.CorrectedAt != nil || dismissDec.Item != nil {
-			t.Fatalf("dismiss decision = %+v, want question %q and service known fields", dismissDec, wantQuestion)
+			dismissDec.By != "architect-a" || dismissDec.CorrectedAt != nil || dismissDec.Item != nil ||
+			dismissDec.Category != "anomaly_dismissal" ||
+			!reflect.DeepEqual(dismissDec.DismissAnomalyIDs, []int64{dismissAnomaly}) {
+			t.Fatalf("dismiss decision = %+v, want question %q, category anomaly_dismissal, anomalies [%d] and service known fields",
+				dismissDec, wantQuestion, dismissAnomaly)
 		}
 		dataRequireTime(t, "dismiss decision at", dismissDec.At, dismissDecAt)
 
@@ -1383,8 +1388,9 @@ func TestDataOverview(t *testing.T) {
 			dec.Question != "Which dashboard decision option 015?" ||
 			!reflect.DeepEqual(dec.Options, []string{"Option A", "Option B"}) ||
 			dec.Choice != "Option A" || dec.Reason != "Reason for 015" ||
-			dec.Undo != "Undo 015" || dec.By != "architect-a" || dec.CorrectedAt != nil {
-			t.Fatalf("session decision = %+v, want recorded fields", dec)
+			dec.Undo != "Undo 015" || dec.By != "architect-a" || dec.CorrectedAt != nil ||
+			dec.Category != "agent" || dec.DismissAnomalyIDs == nil || len(dec.DismissAnomalyIDs) != 0 {
+			t.Fatalf("session decision = %+v, want recorded fields, category agent and empty dismiss_anomaly_ids", dec)
 		}
 		dataRequireTime(t, "session decision at", dec.At, sessionDecAt)
 		if dec.Item == nil || dec.Item.ID != appRootID || dec.Item.Kind != "unit" ||
@@ -1405,8 +1411,9 @@ func TestDataOverview(t *testing.T) {
 			userDec.Question != "Which dashboard decision option 019?" ||
 			userDec.Options == nil || len(userDec.Options) != 0 ||
 			userDec.Choice != "Option A" || userDec.Reason != "" ||
-			userDec.Undo != "" || userDec.By != "architect-a" || userDec.CorrectedAt != nil {
-			t.Fatalf("user decision = %+v, want source user and empty options, reason and undo", userDec)
+			userDec.Undo != "" || userDec.By != "architect-a" || userDec.CorrectedAt != nil ||
+			userDec.Category != "user" || userDec.DismissAnomalyIDs == nil || len(userDec.DismissAnomalyIDs) != 0 {
+			t.Fatalf("user decision = %+v, want source user, category user and empty options, reason, undo and dismiss_anomaly_ids", userDec)
 		}
 		dataRequireTime(t, "user decision at", userDec.At, userDecAt)
 		if userDec.Item == nil || userDec.Item.ID != appRootID || userDec.Item.Kind != "unit" {
@@ -1425,8 +1432,9 @@ func TestDataOverview(t *testing.T) {
 		if correctedDec.Project != dataApp || correctedDec.Source != "user" ||
 			correctedDec.Choice != "Option B" || correctedDec.By != "architect-a" ||
 			correctedDec.Options == nil || len(correctedDec.Options) != 0 ||
-			correctedDec.Reason != "" || correctedDec.Undo != "" {
-			t.Fatalf("corrected user decision = %+v, want source user and corrected choice", correctedDec)
+			correctedDec.Reason != "" || correctedDec.Undo != "" ||
+			correctedDec.Category != "user" || correctedDec.DismissAnomalyIDs == nil || len(correctedDec.DismissAnomalyIDs) != 0 {
+			t.Fatalf("corrected user decision = %+v, want source user, category user and corrected choice", correctedDec)
 		}
 		if correctedDec.CorrectedAt == nil {
 			t.Fatalf("corrected user decision = %+v, want corrected_at set", correctedDec)

@@ -623,7 +623,9 @@
       "by": "architect-a",
       "at": "2026-12-17T09:20:00+08:00",
       "corrected_at": null,
-      "item": null
+      "item": null,
+      "category": "user",
+      "dismiss_anomaly_ids": []
     },
     {
       "project": "example/app",
@@ -637,7 +639,9 @@
       "by": "service",
       "at": "2026-12-17T09:10:00+08:00",
       "corrected_at": null,
-      "item": null
+      "item": null,
+      "category": "agent",
+      "dismiss_anomaly_ids": []
     },
     {
       "project": "example/app",
@@ -657,7 +661,9 @@
         "title": "Statistics trend chart",
         "issue": "example/app#17",
         "status": "In progress"
-      }
+      },
+      "category": "agent",
+      "dismiss_anomaly_ids": []
     },
     {
       "project": "example/app",
@@ -671,7 +677,9 @@
       "by": "architect-a",
       "at": "2026-12-17T06:30:00+08:00",
       "corrected_at": "2026-12-17T09:40:00+08:00",
-      "item": null
+      "item": null,
+      "category": "user",
+      "dismiss_anomaly_ids": []
     }
   ],
   "sessions": [

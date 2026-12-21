@@ -302,7 +302,7 @@ func TestWireFilledResponse(t *testing.T) {
 		Decisions: wireSlice[decisionEntry]{{
 			Project:     "example/app",
 			ID:          ledger.DecisionID(9),
-			Source:      "user",
+			Source:      "session",
 			Question:    "What should the statistics trend chart be drawn with?",
 			Options:     wireSlice[string]{"Inline SVG", "Canvas"},
 			Choice:      "Inline SVG",
@@ -318,6 +318,8 @@ func TestWireFilledResponse(t *testing.T) {
 				Issue:  wirePtr("example/app#17"),
 				Status: ledger.EventStarted.Label(),
 			},
+			Category:          "anomaly_dismissal",
+			DismissAnomalyIDs: wireSlice[reconcile.AnomalyID]{41, 42},
 		}},
 		Sessions: wireSlice[sessionEntry]{{
 			Name: "engineer-1",
@@ -436,11 +438,12 @@ func TestWireFilledResponse(t *testing.T) {
     "ended_at": "2026-12-16T15:45:00+08:00"
   }],
   "decisions": [{
-    "project": "example/app", "id": 9, "source": "user", "question": "What should the statistics trend chart be drawn with?",
+    "project": "example/app", "id": 9, "source": "session", "question": "What should the statistics trend chart be drawn with?",
     "options": ["Inline SVG", "Canvas"], "choice": "Inline SVG",
     "reason": "Reason", "undo": "How to undo", "by": "architect", "at": "2026-12-17T08:00:00+08:00",
     "corrected_at": "` + correctedAt.Format(time.RFC3339) + `",
-    "item": {"id": 17, "kind": "unit", "title": "Statistics trend chart", "issue": "example/app#17", "status": "In progress"}
+    "item": {"id": 17, "kind": "unit", "title": "Statistics trend chart", "issue": "example/app#17", "status": "In progress"},
+    "category": "anomaly_dismissal", "dismiss_anomaly_ids": [41, 42]
   }],
   "sessions": [{
     "name": "engineer-1",
@@ -684,7 +687,8 @@ func TestWireZeroValues(t *testing.T) {
 			value: decisionEntry{},
 			want: `{
   "project": "", "id": 0, "source": "", "question": "", "options": [], "choice": "",
-  "reason": "", "undo": "", "by": "", "at": "` + zeroTime + `", "corrected_at": null, "item": null
+  "reason": "", "undo": "", "by": "", "at": "` + zeroTime + `", "corrected_at": null, "item": null,
+  "category": "", "dismiss_anomaly_ids": []
 }`,
 		},
 		{

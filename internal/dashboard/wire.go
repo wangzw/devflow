@@ -267,18 +267,20 @@ type finishedEntry struct {
 }
 
 type decisionEntry struct {
-	Project     string            `json:"project"`
-	ID          ledger.DecisionID `json:"id"`
-	Source      string            `json:"source"`
-	Question    string            `json:"question"`
-	Options     wireSlice[string] `json:"options"`
-	Choice      string            `json:"choice"`
-	Reason      string            `json:"reason"`
-	Undo        string            `json:"undo"`
-	By          string            `json:"by"`
-	At          time.Time         `json:"at"`
-	CorrectedAt *time.Time        `json:"corrected_at"`
-	Item        *itemView         `json:"item"`
+	Project           string                         `json:"project"`
+	ID                ledger.DecisionID              `json:"id"`
+	Source            string                         `json:"source"`
+	Question          string                         `json:"question"`
+	Options           wireSlice[string]              `json:"options"`
+	Choice            string                         `json:"choice"`
+	Reason            string                         `json:"reason"`
+	Undo              string                         `json:"undo"`
+	By                string                         `json:"by"`
+	At                time.Time                      `json:"at"`
+	CorrectedAt       *time.Time                     `json:"corrected_at"`
+	Item              *itemView                      `json:"item"`
+	Category          string                         `json:"category"`
+	DismissAnomalyIDs wireSlice[reconcile.AnomalyID] `json:"dismiss_anomaly_ids"`
 }
 
 type sessionEntry struct {
