@@ -169,6 +169,70 @@ var expectedToolSchemas = map[string]objectExpect{
 			"body": {Properties: []string{"ids", "reason"}, Required: []string{"ids", "reason"}},
 		},
 	},
+	"train.accept": {
+		Properties: []string{"body", "id", "project"},
+		Required:   []string{"body", "id"},
+		Children: map[string]*objectExpect{
+			"body": {Properties: []string{"reason", "requested_by"}, Required: []string{"reason", "requested_by"}},
+		},
+	},
+	"train.cancel": {
+		Properties: []string{"body", "id", "project"},
+		Required:   []string{"body", "id"},
+		Children: map[string]*objectExpect{
+			"body": {Properties: []string{"reason", "requested_by"}, Required: []string{"reason", "requested_by"}},
+		},
+	},
+	"train.config": {
+		Properties: []string{"project"},
+	},
+	"train.events": {
+		Properties: []string{"limit", "project", "since", "target", "until", "wait"},
+		Required:   []string{"target"},
+	},
+	"train.pause": {
+		Properties: []string{"body", "project", "target"},
+		Required:   []string{"body", "target"},
+		Children: map[string]*objectExpect{
+			"body": {Properties: []string{"reason", "requested_by"}, Required: []string{"reason", "requested_by"}},
+		},
+	},
+	"train.report": {
+		Properties: []string{"limit", "project", "since", "target"},
+		Required:   []string{"target"},
+	},
+	"train.resume": {
+		Properties: []string{"body", "project", "target"},
+		Required:   []string{"body", "target"},
+		Children: map[string]*objectExpect{
+			"body": {Properties: []string{"reason", "requested_by"}, Required: []string{"requested_by"}},
+		},
+	},
+	"train.retry": {
+		Properties: []string{"body", "id", "project"},
+		Required:   []string{"body", "id"},
+		Children: map[string]*objectExpect{
+			"body": {Properties: []string{"requested_by"}, Required: []string{"requested_by"}},
+		},
+	},
+	"train.status": {
+		Properties: []string{"project", "target"},
+		Required:   []string{"target"},
+	},
+	"train.submit": {
+		Properties: []string{"body", "project"},
+		Required:   []string{"body"},
+		Children: map[string]*objectExpect{
+			"body": {
+				Properties: []string{"base", "branch", "head", "mode", "reason", "requested_by", "tag", "target"},
+				Required:   []string{"base", "branch", "head", "requested_by", "target"},
+			},
+		},
+	},
+	"train.sync": {
+		Properties: []string{"project", "target"},
+		Required:   []string{"target"},
+	},
 }
 
 type rawSchemaType string
@@ -204,6 +268,7 @@ type rawSchema struct {
 	Ref                  string               `json:"$ref"`
 	Format               string               `json:"format"`
 	Description          string               `json:"description"`
+	Enum                 []string             `json:"enum"`
 }
 
 func decodeInputSchema(t *testing.T, toolName string, inputSchema any) rawInputSchema {
