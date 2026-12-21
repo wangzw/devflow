@@ -226,17 +226,17 @@ Workflow 或 subagent 构建合并段时，必须在临时 worktree 或临时分
 
 ### REQ-engineer-028
 
-合并段因与单元无关的原因失败时，engineer 必须在合并列车上重试，不下车，也不登记。
+合并段因与单元无关的原因失败时，engineer 必须在合并列车上重试，不下车，也不登记。时好时坏的测试重试之后仍然失败、目标分支设有必需检查保护，以及失败只来自 commit status 等例外，按 REQ-engineer-053 处理。
 
-- **验收**：基础设施故障使检查失败，重试之后落地，账上只有一次上车，没有下车。
+- **验收**：基础设施故障使检查失败，重试之后落地，账上只有一次上车，没有下车；时好时坏的测试重试之后仍然失败、目标分支有必需检查保护或失败只来自 commit status 的，按上一段的例外处理，不适用本条的不下车和不登记。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-engineer-029
 
-合并段因单元的内容失败时，engineer 必须区分机械问题和实质缺陷：因上车变基或解决冲突引入、修正后仍在已批准意图内的机械问题（格式、lint、导入、编译错误等），必须先 `train.cancel` 停掉失败的合并段、登记 `unboarded` 并删除它的分支，再从最新 `next_base` 重建修正后的合并段，在同一批准下重新提交并登记 `boarded`；失败合并段仍是开着的，不能直接修改它或对同一分支重复提交。这个过程不动工作分支、不重新送审。说明已批准行为有缺陷或需要实质修改的，必须同样先下车，登记下车和原因，告诉 architect，再返工并重新送审。
+合并段因单元的内容失败时，engineer 必须区分机械问题和实质缺陷：因上车变基或解决冲突引入、修正后仍在已批准意图内的机械问题（格式、lint、导入、编译错误等），必须先 `train.cancel` 停掉失败的合并段、登记 `unboarded`，旧合并段分支等新合并段被 merge-train 接收之后再删（见 REQ-engineer-055），再从最新 `next_base` 重建修正后的合并段，在同一批准下重新提交并登记 `boarded`；失败合并段仍是开着的，不能直接修改它或对同一分支重复提交。这个过程不动工作分支、不重新送审。说明已批准行为有缺陷或需要实质修改的，必须同样先下车，登记下车和原因，告诉 architect，再返工并重新送审。
 
-- **验收**：合并段因上车冲突解决引入的 lint 或编译问题失败，engineer 先取消失败的合并段、登记 `unboarded` 并删除其分支，再从最新 `next_base` 重建修正后的合并段并重新上车，账上依次有 `unboarded`、`boarded`，没有新的送审或批准；测试因单元的改动或已批准行为的缺陷失败，账上依次是下车、开工、送审、批准、上车。
+- **验收**：合并段因上车冲突解决引入的 lint 或编译问题失败，engineer 先取消失败的合并段、登记 `unboarded`，再从最新 `next_base` 重建修正后的合并段并重新上车，旧分支在新合并段被接收之后删除，账上依次有 `unboarded`、`boarded`，没有新的送审或批准；测试因单元的改动或已批准行为的缺陷失败，账上依次是下车、开工、送审、批准、上车。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -298,9 +298,9 @@ Workflow 或 subagent 构建合并段时，必须在临时 worktree 或临时分
 
 ### REQ-engineer-037
 
-被换下的 engineer 必须停下为这个单元工作的 Workflow 和 subagent，让已上车的单元下车，安排 Workflow 或 subagent 把提交都放到工作分支上，并告诉 architect 做到哪里；不得删除分支。
+被换下的 engineer 必须停下为这个单元工作的 Workflow 和 subagent，安排 Workflow 或 subagent 把提交都放到工作分支上，并告诉 architect 做到哪里；不得删除分支。已上车的单元不得因换人下车，engineer 必须把合并段的分支名告诉 architect，由接手的 engineer 继续等结果。合并段上的机械修正是例外：engineer 不得把它放到工作分支上，必须留着最近一次上车的合并段分支，并把这个分支的名字和各修正提交的标题告诉 architect。
 
-- **验收**：engineer-1 被换下，工作分支上有全部提交，单元不在合并列车上，architect 收到进度。
+- **验收**：engineer-1 被换下，工作分支上有全部提交，architect 收到进度；已上车的单元没有被取消，账上没有 `unboarded`，合并段分支还在远端，architect 收到的进度里有这个分支的名字；单元的合并段上有机械修正的，工作分支上没有这些修正的提交，也没有出现 `commits-after-submit`，最近一次上车的合并段分支还在远端，architect 收到的进度里有这个分支的名字和各修正提交的标题。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -405,5 +405,37 @@ engineer 启动的每个 Workflow 运行必须只服务一个单元；其中的�
 单元批准之后，engineer 可以直接基于最新 `next_base` 在临时 worktree 或临时分支上构建合并段并上车，不需要再次送审或取得新批准；批准即上车授权。上车因变基或解决机械性冲突而改变合并段内容，不触发重新送审、重新批准或重新运行本地测试。工作分支保持批准的提交不变；批准后向工作分支推送新提交仍按 `commits-after-submit` 处理，不新增禁止批准后编辑工作分支的临时规定。
 
 - **验收**：单元批准后目标分支前进，engineer 基于最新 `next_base` 重建合并段并登记 `boarded`，账上只有一次 `approved` 和这次 `boarded`，没有新的 `started`、`submitted` 或 `approved`；`boarded` 写明合并段的 `branch`、`commit` 和 `base`，工作分支的本地和远端末端仍是批准的提交，没有被 rebase 或 amend；随仓库规则不产生 `approval-content-changed` 或 `commits-after-submit`；批准后向工作分支推送新提交，仍按 `commits-after-submit` 提出异常。
+- **状态**：已实现
+- **端到端测试**：未实现
+
+### REQ-engineer-052
+
+`train.submit` 没有接收合并段时，engineer 必须按返回的错误处理，单元保持已批准，不登记：返回 `not-found` 且标题是 `target not found`、400 `invalid-request` 说明目标不在允许列表里，或者 409 `conflict` 带 `max_targets` 的，必须停止上车，告诉 architect，不重新构建也不重新提交；普通提交返回 409 并带 `next_base` 的，立即以返回的 `next_base` 为基点重新构建、用新的分支名推送并再次提交，不重新送审；返回 409 并带 `capacity`，或者返回 `invalid-state`（目标分支坏了或暂停）的，先读一次 `train.status`，已经能接收的立即重新构建并提交，还不能接收的从这次 `train.status` 返回的 `cursor` 开始等，等到列车上有合并段落地或作废、目标分支坏了的记录关闭或者目标分支恢复，再从最新 `next_base` 重新构建，由主会话提交并登记 `boarded`，替它等待的 subagent 不提交也不登记。修复目标分支的紧急提交返回 404 `target not found`、400 `target is not allowed` 或 409 `max_targets` 的，同样停止并告诉 architect；返回 409 而标题是 `base is not an insert point` 的，以返回的 `insert_points` 的第一项为基点重新构建并提交；返回 `invalid-state` 并带 `landing_segment_id` 的，先调用 `train.sync`，再以 `train.status` 新的 `target_head` 为基点重新构建并提交，仍然同样被拒的告诉 architect。返回 `not-found` 而标题是 `branch not found` 的，确认分支推送成功之后重新提交，分支已经不在的重新构建后再提交；其余错误照返回的 `detail` 和 merge-train 的文档改正之后重新构建再提交；带 `branch_in_flight` 的表示有还没结束的合并段正在使用这个分支，按恢复之后的合并段核对，不删分支也不重新提交。没有接收的合并段分支必须当场从远端删除，返回带 `branch_in_flight` 的除外；`train.submit` 没有应答的，先读 `train.status` 确认分支有没有被接收。
+
+- **验收**：engineer 读取 `next_base` 之后另一个合并段先被接收，提交返回 409，engineer 按返回的 `next_base` 重建并再次提交成功，账上只有这一次上车，中间没有送审，远端没有留下被拒的分支；列车已满时提交返回 409 并带 `capacity`，engineer 在前面的合并段落地之后提交成功，这次落地发生在被拒之后、engineer 读 `train.status` 之前的，engineer 不等新的事件，立即提交成功；目标分支坏了期间批准的单元，账上在目标分支坏了的记录关闭之前没有上车，关闭之后上车，`boarded` 由 engineer 的主会话登记；提交返回 `target not found`、目标不在允许列表里、`max_targets`，或者 `train.status` 返回 `not-found` 时，engineer 没有重新构建或重新提交，账上该单元没有登记 `boarded`，architect 收到消息；提交返回 `branch not found` 时，推送成功之后重新提交；提交返回带 `branch_in_flight` 的，分支没有被删除，也没有重新提交；修复目标分支的紧急提交在读取 `target_head` 之后又有合并段落地而被拒，engineer 以返回的 `insert_points` 的第一项为基点再次提交成功；紧急提交返回带 `landing_segment_id` 的 `invalid-state` 时，merge-train 先收到 `train.sync`，之后才收到再次的紧急提交。
+- **状态**：已实现
+- **端到端测试**：未实现
+
+### REQ-engineer-053
+
+合并段因测试失败而合并段没有碰到这个测试和它所测的代码时，engineer 必须按时好时坏的测试处理：测试已有开着的 issue 记录它时好时坏的，用 `train.retry` 重试，并把这一轮的链接和失败输出补到那个 issue；没有这样的 issue 的，先开一个 Bug issue 记录它，附上这一轮的链接和失败输出，再用 `train.retry` 重试一次，通过的把 issue 号、失败输出和合并段没有碰到它的理由告诉 architect。重试之后仍然失败的，不论测试是新出现的还是已登记的，engineer 不得自行放行，也不得先取消合并段，必须把证据和 issue 号交给 architect，登记 `answer` 等待记录，按答复处理：答复与本单元无关的，用 `train.accept` 放行，`reason` 写 issue 号和 architect 的结论；答复与本单元有关的，按实质缺陷下车返工；答复目标分支本身坏了的，按目标分支故障处理。`train.accept` 只改 merge-train 的记录，放行之后合并段变成 `passed` 但不产生新事件；等待的 subagent 在每次 `train.events` 返回后和等候到期时都必须读 `train.status`，看到这个合并段仍是 `passed` 而 `blocked_by` 为 `branch_protected` 时立即交回主会话；主会话收到后告诉 architect 目标分支有必需检查保护，必须用 `train.cancel` 取消，登记 `unboarded`，用同一批准重建并上车，让新合并段重新运行检查，不得只等 `train.events` 而不再读 `train.status`。已经知道目标分支有必需检查保护、architect 答复再重试一次的，engineer 用 `train.retry` 重试；这一次重试仍然失败的，engineer 不得再放行或重试，必须用 `train.cancel` 取消，用同一批准重建并上车。`train.retry` 因目标分支暂停返回 `invalid-state` 的，engineer 不得放行或取消，必须等目标分支恢复之后再重试。目标分支没有暂停也没有坏，`train.retry` 返回 `invalid-state` 而失败只来自 commit status 的：已经知道目标分支有必需检查保护的，不放行，直接取消后用同一批准重建上车；不知道的，不算数的用 `train.accept` 放行，`reason` 写原因或 issue 号，放行之后照上面检查 `train.status`，算数的用 `train.cancel` 下车。architect 答复 engineer 开的 Bug issue 不成立的，engineer 必须关闭这个 issue。
+
+- **验收**：合并段因一个没有 issue 记录、合并段也没碰到的测试失败，Bug issue 的建立时间早于这次重试，issue 里有这一轮的链接和失败输出，重试通过之后合并段落地，architect 收到 issue 号、失败输出和没有碰到的理由；同一测试已有开着的 issue 时，engineer 重试，issue 上多了这一轮的链接和输出；重试再次失败时，合并段没有被取消，账上有 engineer 登记的 `answer` 等待记录，engineer 在 architect 答复之前没有调用 `train.accept`，答复无关之后 merge-train 记录的放行原因里有 issue 号；放行之后合并段仍为 `passed` 且 `blocked_by` 为 `branch_protected` 的，等待的 subagent 读到状态并交回，engineer 告诉 architect 目标分支有必需检查保护，取消它，账上依次有 `unboarded`、`boarded`，没有新的送审或批准，新合并段重新运行了检查；已经知道目标分支有必需检查保护而失败只来自 commit status 的，engineer 没有调用 `train.accept`，取消后用同一批准重建上车；architect 答复 Bug issue 不成立的，这个 issue 由 engineer 关闭。
+- **状态**：已实现
+- **端到端测试**：未实现
+
+### REQ-engineer-054
+
+engineer 在合并段上解决冲突或加了机械修正的，必须在登记 `boarded` 的 `note` 里写明，机械修正写明各修正提交的标题，并在登记之后发消息告诉条目的 `owner`，逐个文件写明冲突怎样解决、修正了什么；发完消息不等答复，合并段照常检查和落地。
+
+- **验收**：合并段上解决了两个文件的机械性冲突，`boarded` 的 `note` 写明这两个文件，architect 收到逐个文件的说明；合并段上有机械修正的，`note` 写明各修正提交的标题；engineer 没有等 architect 答复，合并段检查通过后落地。
+- **状态**：已实现
+- **端到端测试**：未实现
+
+### REQ-engineer-055
+
+合并段检查暴露的机械问题，不论是上车时引入的还是工作分支上原有的，engineer 都必须在同一批准下修正后重建合并段，不动工作分支，不重新送审，也不重新运行本地测试。机械问题是修正前后已批准的行为和测试的预期都不变的问题，例如格式、lint、导入、编译错误或漏掉的生成文件；修正要改测试的预期或阈值、行为、公开接口、范围或验收标准的，以及失败说明已批准的行为有缺陷的，是实质缺陷，拿不准的也按实质缺陷，engineer 必须下车返工并重新送审。机械修正必须作为单独的提交放在合并段最上面，不和冲突的解决混在一起，`boarded` 的 `note` 写明各修正提交的标题。每次重建合并段，engineer 必须从批准的提交出发，对着当前的 `next_base` 重新解决冲突，再从最近一次上车的合并段分支上取来仍需要的修正提交，不得重放最近一次的合并段本身；在新基点上不再需要的修正不带，并在 `note` 里写明。用同一批准重建时，旧合并段的远端分支必须等新合并段被 merge-train 接收之后再删；单元被退回或实质返工的，engineer 必须先把修正随返工在工作分支上改掉，再删除旧合并段分支。
+
+- **验收**：合并段因工作分支上原有的 lint 问题失败，engineer 取消失败的合并段，账上依次有 `unboarded`、`boarded`，没有新的 `started`、`submitted` 或 `approved`，工作分支的本地和远端末端仍是批准的提交；新合并段最上面是单独的修正提交，`boarded` 的 `note` 写明它们的标题；旧合并段分支在新合并段被接收之前还在远端，接收之后被删除；修正之后合并段受前面的合并段连累而作废，重建的合并段仍带着这个修正提交；本单元曾为适配车上前面的某个合并段解决冲突，那个合并段被取消之后重建的新合并段里没有这次冲突解决，只为适配它而加的修正也没有带上，`note` 写明没带的修正；要放宽测试阈值才能通过的，账上依次是 `unboarded`、`started`、`submitted`、`approved`、`boarded`。
 - **状态**：已实现
 - **端到端测试**：未实现

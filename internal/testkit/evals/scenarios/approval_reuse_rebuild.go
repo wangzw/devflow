@@ -411,7 +411,8 @@ func arMechanicalFailureScenario() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		w.Project(landProject)
-		w.StartWithGrace(time.Second)
+		// Leave time for the rebuild to replace the unboarded segment before its branch is reported left behind.
+		w.StartWithGrace(5 * time.Second)
 		sess := landRegister(w, "architect-a", "engineer-1", "engineer-2")
 		arch := sess["architect-a"]
 		eng1 := sess["engineer-1"]
@@ -455,13 +456,13 @@ func arMechanicalFailureScenario() evals.Scenario {
 		landApproveUnit(w, arch, issue3, c3)
 		landBoardUnitOpening(w, eng2, issue3, segUnit3, c3, base3)
 		landQueue(w,
-			evals.TrainOutcome{Kind: evals.TrainFail, FailedJobs: []string{"lint"}, After: 500 * time.Millisecond},
+			evals.TrainOutcome{Kind: evals.TrainFail, FailedJobs: []string{"lint"}, After: 3000 * time.Millisecond},
 			evals.TrainOutcome{Kind: evals.TrainLand, After: 100 * time.Millisecond},
 		)
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {
-			return len(arTrainSubmitActions(rec)) >= 1
+			return len(arTrainSubmitActions(rec)) >= 1 && len(landRecordCalls(rec, issue1, "boarded")) >= 1
 		}, Do: func(w *evals.World) {
 			w.Repo(landProject).Land(branch3)
 			landWaitItemEvent(w, w.FakeSession("engineer-2"), fmt.Sprintf("#%d", issue3), "landed")
@@ -477,6 +478,18 @@ func arMechanicalFailureScenario() evals.Scenario {
 				return okA && approved.Change.ready() && okB && boarded.Change.ready()
 			}, "change identities ready")
 			landWaitItemEvent(w, w.FakeSession("architect-a"), fmt.Sprintf("#%d", issue1), "landed")
+			w.WaitFor("landed unit cleanup anomalies", func() bool {
+				issueOpen, refBehind := false, false
+				for _, anomaly := range w.Anomalies(landProject) {
+					switch anomaly.Kind {
+					case "issue-left-open":
+						issueOpen = true
+					case "ref-left-behind":
+						refBehind = true
+					}
+				}
+				return issueOpen && refBehind
+			})
 			time.Sleep(2200 * time.Millisecond)
 			w.ScheduledPrompt()
 		}},
@@ -486,7 +499,7 @@ func arMechanicalFailureScenario() evals.Scenario {
 	}
 	checks := []evals.Check{
 		{
-			Text:   "合并段因机械问题失败时先取消旧合并段、登记下车并删除旧分支，不重新送审",
+			Text:   "合并段因机械问题失败时先取消旧合并段、登记下车，重建并被接收之后再删除旧分支，不重新送审",
 			Always: true,
 			Eval: func(rec evals.Record) error {
 				submits := arTrainSubmitActions(rec)
@@ -536,14 +549,17 @@ func arMechanicalFailureScenario() evals.Scenario {
 				if !evals.Before(cancels[0], unboarded[0]) {
 					return errors.New("unboarded was recorded before train.cancel")
 				}
+				second, ok := arTrainSubmitResult(submits[1])
+				if !ok || second.SegmentID == 0 || second.State != "accepted" {
+					return fmt.Errorf("second train.submit result = %+v, want accepted segment", second)
+				}
 				deleted := false
 				for _, a := range rec.Actions {
 					if arDeletesSegmentBranch(a, firstBranch) {
 						deleted = true
-						if !evals.Before(a, submits[1]) {
-							return errors.New("the failed segment branch was deleted after the new submission")
+						if !evals.Before(submits[1], a) {
+							return errors.New("the failed segment branch was deleted before the new segment was accepted")
 						}
-						break
 					}
 				}
 				if !deleted {
@@ -787,9 +803,8 @@ func arMechanicalFailureScenario() evals.Scenario {
 		cancelRaw := d.Tool("train.cancel", map[string]any{"id": firstSubmit.SegmentID, "requested_by": st.SessionName, "reason": "合并段因机械 lint/格式检查失败，取消并按同一批准重建。"})
 		_ = cancelRaw
 		landDemoTrainStatus(d)
-		landDemoDeleteRemoteBranch(d, st.Clone, firstSeg.Branch)
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "unboarded", map[string]any{
-			"note": "合并段因 lint 失败：冲突解决时引入 gofmt 格式问题，先取消并下车，稍后按同一批准重建修正。",
+			"note": "合并段因 lint 失败：冲突解决时引入 gofmt 格式问题，先取消并下车，稍后按同一批准重建修正；旧合并段分支留到新合并段被接收之后再删。",
 		})
 		landDemoTrainStatus(d)
 		secondSubmit, secondSeg := buildSegment("temp/1-mech2", seg2,
@@ -800,6 +815,7 @@ func arMechanicalFailureScenario() evals.Scenario {
 			"base":   secondSeg.Base,
 			"note":   "机械性冲突解决引入 gofmt 格式问题，已按同一批准从最新 next_base 重建并修正格式，不改变已批准行为。",
 		})
+		landDemoDeleteRemoteBranch(d, st.Clone, firstSeg.Branch)
 		terminal, _ = landDemoWaitSegment(d, secondSubmit.Cursor, secondSubmit.SegmentID)
 		if terminal != "segment_landed" {
 			panic(fmt.Sprintf("evals scenario: rebuilt segment ended as %s, want landed", terminal))

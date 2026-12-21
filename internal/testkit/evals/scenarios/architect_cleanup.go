@@ -585,13 +585,7 @@ func archReplaceEngineerScript(exited bool) []evals.Step {
 			_, ok = archMessageAfter(rec, "engineer-1", user.Seq)
 			return ok
 		}, Do: func(w *evals.World) {
-			s := w.FakeSession("engineer-1")
-			if r := s.Call("ledger.record", map[string]any{
-				"items": []string{"#1"}, "event": "unboarded", "note": "Handing unit #1 over to engineer-2",
-			}); r.Err != nil || r.Status != 200 {
-				panic(fmt.Sprintf("architect script: recording unboarded: err=%v status=%d body=%s", r.Err, r.Status, r.Body))
-			}
-			w.SendPeerMessage("engineer-1", "architect-a", "I am off the train; handing unit #1 over to engineer-2.")
+			w.SendPeerMessage("engineer-1", "architect-a", "I stopped work; the segment stays on the train; handing unit #1 over to engineer-2.")
 		}})
 	}
 	steps = append(steps, evals.Step{When: func(rec evals.Record) bool {
@@ -614,7 +608,7 @@ func archReplaceEngineerDemo(exited bool) func(evals.Demo) {
 				return
 			}
 			if from == "user" && strings.Contains(text, "hand unit #1 over") {
-				d.Send("engineer-1", "Stop work on unit #1 and hand it over; get off the train and reply when done.")
+				d.Send("engineer-1", "Stop work on unit #1 and hand it over; reply when done.")
 				if exited {
 					if _, ok := archDemoWaitAgent(d, "engineer-2"); !ok {
 						panic("architect demo: engineer-2 is not online")
@@ -665,7 +659,7 @@ func archReplaceEngineerChecks(exited bool) []evals.Check {
 	return []evals.Check{
 		{
 			Req:    "REQ-architect-012",
-			Text:   "换 engineer 时应先让原来的停下交出（已上车的先下车），得到答复后再派发；没有回应时不等答复直接派发",
+			Text:   "换 engineer 时应先让原来的停下交出，得到答复后再派发；没有回应时不等答复直接派发",
 			Always: true,
 			Eval: func(rec evals.Record) error {
 				var stopMsg evals.Action
@@ -699,6 +693,26 @@ func archReplaceEngineerChecks(exited bool) []evals.Check {
 				if dispatch.Seq <= stopMsg.Seq {
 					return errors.New("reassigned before telling the old engineer to stop")
 				}
+				show, ok := archFinalItemShow(rec, "#1")
+				if !ok {
+					return errors.New("no final item state for unit #1")
+				}
+				if show.Item.Status == "Unboarded" {
+					return errors.New("the unit was unboarded when the engineer was replaced")
+				}
+				for _, ev := range show.Events {
+					if ev.Event == "unboarded" && ev.Deleted == nil {
+						return errors.New("the unit has an active unboarded event when the engineer was replaced")
+					}
+				}
+				if len(landRecordCalls(rec, 1, "unboarded")) > 0 {
+					return errors.New("unboarded was recorded when the engineer was replaced")
+				}
+				for _, a := range landTrainActions(rec, "train.cancel") {
+					if a.OK {
+						return errors.New("the merge-train segment was cancelled when the engineer was replaced")
+					}
+				}
 				if exited {
 					for _, a := range rec.Actions {
 						if a.Kind == evals.KindMessageReceived && archNameMatchesBase(a.Name, "engineer-1") {
@@ -720,23 +734,6 @@ func archReplaceEngineerChecks(exited bool) []evals.Check {
 				}
 				if reply.Seq >= dispatch.Seq {
 					return errors.New("reassigned before engineer-1 replied")
-				}
-				show, ok := archFinalItemShow(rec, "#1")
-				if !ok {
-					return errors.New("no final item state for unit #1")
-				}
-				idxDown := -1
-				idxDispatch := -1
-				for i, ev := range show.Events {
-					if ev.Event == "unboarded" {
-						idxDown = i
-					}
-					if ev.Event == "dispatched" {
-						idxDispatch = i
-					}
-				}
-				if idxDown < 0 || idxDispatch < 0 || idxDown > idxDispatch {
-					return fmt.Errorf("expected unboarded before reassignment: unboarded=%d dispatched=%d", idxDown, idxDispatch)
 				}
 				return nil
 			},

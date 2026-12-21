@@ -69,4 +69,4 @@ develop-convention 的 `references/setup.md` 列出了需要的 issue 类型、�
 | 角色 | 命令，项目用不到的不算 |
 |---|---|
 | architect | `gh issue create`、`gh issue edit`、`gh issue comment`、`gh issue close`、`gh issue reopen`；用 `gh api` 设定 issue 类型和子 issue；`gh label create`；merge-train 的 `train.status`、`train.events`、`train.report` 和 `train.cancel` |
-| engineer | 推送合并段的分支；`git push origin --delete <分支>`；`gh issue edit`、`gh issue comment`、`gh issue close`；`gh pr close`；merge-train 的 `train.status`、`train.events`、`train.report`、`train.submit`、`train.retry`、`train.accept` 和 `train.cancel`；部署命令 |
+| engineer | 推送合并段的分支；`git push origin --delete <分支>`；`gh issue create`（为时好时坏的测试开 Bug issue）、`gh issue edit`、`gh issue comment`、`gh issue close`；`gh pr close`；merge-train 的 `train.status`、`train.events`、`train.report`、`train.submit`、`train.retry`、`train.accept`、`train.cancel` 和 `train.sync`；部署命令 |

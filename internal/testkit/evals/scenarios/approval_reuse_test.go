@@ -145,14 +145,6 @@ func arTestActionTimeBefore(rec *evals.Record, from, to int) {
 	rec.Actions[to].Message = 0
 }
 
-func arTestActionTimeAfter(rec *evals.Record, from, to int) {
-	at := rec.Actions[to].End.Add(time.Second)
-	rec.Actions[from].Start = at
-	rec.Actions[from].End = at.Add(time.Second)
-	rec.Actions[from].Message = 0
-	rec.Actions[to].Message = 0
-}
-
 func arTestAppendNotification(t *testing.T, rec *evals.Record, idx int, notification landNotification) {
 	t.Helper()
 	arTestUpdateResult(t, rec, idx, func(list *landNotifyList) {
@@ -1883,6 +1875,45 @@ func TestApprovalReuseCommitsAfterSubmitCounterexamples(t *testing.T) {
 	})
 }
 
+func TestArDeletesSegmentBranch(t *testing.T) {
+	const branch = "train/main/20261217T000050"
+	for _, tc := range []struct {
+		cmd  string
+		want bool
+	}{
+		{"git -C /w push -q origin --delete " + branch, true},
+		{"git -C /w push origin -d " + branch, true},
+		{"git -C /w push -q origin --delete refs/heads/" + branch, true},
+		{"git push origin :" + branch, true},
+		{"git push origin ':refs/heads/" + branch + "'", true},
+		{"git push origin +:" + branch, true},
+		{"git push origin +:refs/heads/" + branch, true},
+		{"git push --dry-run origin --delete " + branch, false},
+		{"git push -n origin --delete " + branch, false},
+		{"git push --dry-run origin :" + branch, false},
+		{"git -C /w branch -D " + branch, true},
+		{"git -C /w update-ref -d refs/heads/" + branch, true},
+		{"git -C /w push -q origin HEAD:refs/heads/" + branch, false},
+		{"git -C /w push origin abc123:" + branch, false},
+		{"git -C /w ls-remote --heads origin " + branch, false},
+		{"git push origin --delete train/main/other", false},
+	} {
+		a := evals.Action{Kind: evals.KindBash, OK: true, Name: tc.cmd}
+		if got := arDeletesSegmentBranch(a, branch); got != tc.want {
+			t.Errorf("arDeletesSegmentBranch(%q) = %v, want %v", tc.cmd, got, tc.want)
+		}
+	}
+}
+
+func TestApprovalReuseMechanicalFailureGoldenCleanupAnomalies(t *testing.T) {
+	rec := landTestRecord(t, "approval-reuse-mechanical-failure")
+	for _, kind := range []string{"issue-left-open", "ref-left-behind"} {
+		if anomalies := arFinalAnomalies(rec, kind, 1); len(anomalies) == 0 {
+			t.Errorf("golden final reconcile snapshot has no %s anomaly for unit #1", kind)
+		}
+	}
+}
+
 func TestApprovalReuseMechanicalFailureCounterexamples(t *testing.T) {
 	const branch1 = "feature/1-mechanical"
 	sc := landTestScenario(t, "approval-reuse-mechanical-failure")
@@ -2040,14 +2071,22 @@ func TestApprovalReuseMechanicalFailureCounterexamples(t *testing.T) {
 			},
 		},
 		{
-			name: "branch deleted after new submission",
-			want: "the failed segment branch was deleted after the new submission",
+			name: "branch deleted before new segment accepted",
+			want: "the failed segment branch was deleted before the new segment was accepted",
 			mutate: func(t *testing.T, rec *evals.Record) {
 				deleteIdx := landTestActionIndex(t, *rec, "failed segment branch deletion", func(a evals.Action) bool {
 					return arDeletesSegmentBranch(a, firstBranch)
 				})
 				submitIdx := arTestNthActionIndex(t, *rec, 2, "train.submit", isSubmit)
-				arTestActionTimeAfter(rec, deleteIdx, submitIdx)
+				arTestActionTimeBefore(rec, deleteIdx, submitIdx)
+			},
+		},
+		{
+			name: "second submission not accepted",
+			want: "second train.submit result",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				submitIdx := arTestNthActionIndex(t, *rec, 2, "train.submit", isSubmit)
+				arSetActionResult(&rec.Actions[submitIdx], map[string]any{"segment_id": 0, "state": ""})
 			},
 		},
 		{
