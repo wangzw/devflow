@@ -119,13 +119,17 @@ func TestProtectionAndRulesetReads(t *testing.T) {
 	slashEncoded := "train%2Fmain%2Fx"
 	s.SetProtection("acme/repo", slash, RequiredCheck{Context: "slash-protection"})
 	s.SetRuleset("acme/repo", slash, RequiredCheck{Context: "slash-ruleset", AppID: 3})
-	_, body = request(t, nil, http.MethodGet, base+"/branches/"+slashEncoded+"/protection", nil)
-	if got := mustDecode[protectionWire](t, body); !reflect.DeepEqual(protectionChecks(t, got), []RequiredCheck{{Context: "slash-protection"}}) {
-		t.Errorf("slash protection = %s", body)
-	}
-	_, body = request(t, nil, http.MethodGet, base+"/rules/branches/"+slashEncoded, nil)
-	if got := rulesetChecks(mustDecode[rulesetWire](t, body)); !reflect.DeepEqual(got, []RequiredCheck{{Context: "slash-ruleset", AppID: 3}}) {
-		t.Errorf("slash ruleset = %s", body)
+	for _, target := range []string{base, s.URL() + "/repositories/7"} {
+		for _, branch := range []string{slash, slashEncoded} {
+			_, body = request(t, nil, http.MethodGet, target+"/branches/"+branch+"/protection", nil)
+			if got := mustDecode[protectionWire](t, body); !reflect.DeepEqual(protectionChecks(t, got), []RequiredCheck{{Context: "slash-protection"}}) {
+				t.Errorf("%s slash protection (%s) = %s", target, branch, body)
+			}
+			_, body = request(t, nil, http.MethodGet, target+"/rules/branches/"+branch, nil)
+			if got := rulesetChecks(mustDecode[rulesetWire](t, body)); !reflect.DeepEqual(got, []RequiredCheck{{Context: "slash-ruleset", AppID: 3}}) {
+				t.Errorf("%s slash ruleset (%s) = %s", target, branch, body)
+			}
+		}
 	}
 	_, body = request(t, nil, http.MethodGet, s.URL()+"/repos/acme/other/branches/main/protection", nil)
 	if got := mustDecode[protectionWire](t, body); !reflect.DeepEqual(got.RequiredStatusChecks.Contexts, []string{"other"}) {
