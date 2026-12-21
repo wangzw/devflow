@@ -5,10 +5,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/wangzw/devflow/internal/clock"
 )
 
 // TestConfigDefaults checks that New fills every zero Config field with the
@@ -184,6 +188,124 @@ func TestConfigValidation(t *testing.T) {
 	if strings.Contains(err.Error(), "hunter2-secret") || strings.Contains(err.Error(), "user:hunter2") {
 		t.Fatalf("New() error %q leaks userinfo", err)
 	}
+}
+
+// TestConfigCredentialPriority checks Credentials, TokenSource and Token
+// precedence, missing-credential validation, and that New does not run gh.
+func TestConfigCredentialPriority(t *testing.T) {
+	newCredentialScript := func(t *testing.T, token string) (string, string) {
+		t.Helper()
+		dir := t.TempDir()
+		calls := filepath.Join(dir, "calls")
+		script := filepath.Join(dir, "gh")
+		body := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + calls + "'\nprintf '%s\\n' '" + token + "'\n"
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatalf("write gh script: %v", err)
+		}
+		return script, calls
+	}
+
+	t.Run("credentials take precedence over token source and token", func(t *testing.T) {
+		script, calls := newCredentialScript(t, "token-from-credentials")
+		creds := NewCredentials(script, nil)
+		src := &countingTokenSource{token: "token-from-source"}
+		f, err := New(Config{
+			Owner:       "owner",
+			Repo:        "repo",
+			Token:       "token-from-config",
+			TokenSource: src,
+			Credentials: creds,
+		})
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		if _, statErr := os.Stat(calls); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("New() ran gh: stat calls = %v", statErr)
+		}
+		tok, err := f.(*factory).Token(context.Background())
+		if err != nil || tok != "token-from-credentials" {
+			t.Fatalf("Token() = (%q, %v), want credentials token", tok, err)
+		}
+		if src.calls != 0 {
+			t.Fatalf("TokenSource calls = %d, want 0", src.calls)
+		}
+	})
+
+	t.Run("credentials alone configure lazy gh", func(t *testing.T) {
+		script, calls := newCredentialScript(t, "token-only-credentials")
+		f, err := New(Config{
+			Owner:       "owner",
+			Repo:        "repo",
+			Credentials: NewCredentials(script, nil),
+		})
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		if _, statErr := os.Stat(calls); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("New() ran gh: stat calls = %v", statErr)
+		}
+		tok, err := f.(*factory).Token(context.Background())
+		if err != nil || tok != "token-only-credentials" {
+			t.Fatalf("Token() = (%q, %v), want credentials token", tok, err)
+		}
+	})
+
+	t.Run("token source overrides token", func(t *testing.T) {
+		src := &countingTokenSource{token: "token-from-source"}
+		f, err := New(Config{
+			Owner:       "owner",
+			Repo:        "repo",
+			Token:       "token-from-config",
+			TokenSource: src,
+		})
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		tok, err := f.(*factory).Token(context.Background())
+		if err != nil || tok != "token-from-source" {
+			t.Fatalf("Token() = (%q, %v), want token source token", tok, err)
+		}
+		if src.calls != 1 {
+			t.Fatalf("TokenSource calls = %d, want 1", src.calls)
+		}
+	})
+
+	t.Run("token fallback trims whitespace", func(t *testing.T) {
+		f, err := New(Config{Owner: "owner", Repo: "repo", Token: "  token-from-config  "})
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		tok, err := f.(*factory).Token(context.Background())
+		if err != nil || tok != "token-from-config" {
+			t.Fatalf("Token() = (%q, %v), want trimmed token", tok, err)
+		}
+	})
+
+	t.Run("all credential sources missing is a config error", func(t *testing.T) {
+		for _, cfg := range []Config{
+			{Owner: "owner", Repo: "repo"},
+			{Owner: "owner", Repo: "repo", Token: "  ", GH: "gh"},
+			{Owner: "owner", Repo: "repo", GH: "gh", Clock: clock.Real()},
+		} {
+			if _, err := New(cfg); err == nil {
+				t.Fatalf("New(%+v) error = nil, want config error", cfg)
+			}
+		}
+	})
+}
+
+type countingTokenSource struct {
+	token string
+	err   error
+	calls int
+}
+
+func (s *countingTokenSource) Token(context.Context) (string, error) {
+	s.calls++
+	if s.err != nil {
+		return "", s.err
+	}
+	return s.token, nil
 }
 
 // TestValidateBaseURL checks the accepted and rejected GitHub REST base URLs.

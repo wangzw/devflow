@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -345,6 +346,63 @@ func TestPipelineTokenFailure(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("write unattempted auth failure is not unknown", func(t *testing.T) {
+		var requests atomic.Int32
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			pipeTestWriteJSON(w, http.StatusOK, `{}`)
+		}, func(cfg *Config) {
+			cfg.Token = ""
+			cfg.TokenSource = pipeTestTokenSourceFunc(func(context.Context) (string, error) {
+				return "", errors.New("refresh failed for upstream-secret-token")
+			})
+		})
+		err := h.view.UpdateRef(context.Background(), "main", strings.Repeat("1", 40))
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Kind != Auth || apiErr.Status != 0 {
+			t.Fatalf("UpdateRef() error = %#v, want auth status 0", err)
+		}
+		if apiErr.MayHaveSucceeded {
+			t.Fatal("UpdateRef() MayHaveSucceeded = true, want false on unattempted attempt")
+		}
+		if strings.Contains(err.Error(), "upstream-secret-token") {
+			t.Fatalf("error %q leaks source detail", err.Error())
+		}
+		if requests.Load() != 0 {
+			t.Fatalf("requests = %d, want 0", requests.Load())
+		}
+	})
+
+	t.Run("source caller-ended error stays caller-ended", func(t *testing.T) {
+		var requests atomic.Int32
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			pipeTestWriteJSON(w, http.StatusOK, `{}`)
+		}, func(cfg *Config) {
+			cfg.Token = ""
+			cfg.TokenSource = pipeTestTokenSourceFunc(func(context.Context) (string, error) {
+				return "", fmt.Errorf("caller ended before GitHub login credentials were obtained: %w", context.Canceled)
+			})
+		})
+		_, err := h.view.BranchHead(context.Background(), "main")
+		if err == nil {
+			t.Fatal("BranchHead() error = nil, want caller-ended error")
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %v, want errors.Is context.Canceled", err)
+		}
+		var apiErr *Error
+		if errors.As(err, &apiErr) {
+			t.Fatalf("error = %#v, want no *Error", apiErr)
+		}
+		if kind, ok := KindOf(err); ok {
+			t.Fatalf("KindOf(%v) = (%q, %v), want no rest error kind", err, kind, ok)
+		}
+		if requests.Load() != 0 {
+			t.Fatalf("requests = %d, want 0", requests.Load())
+		}
+	})
 }
 
 // TestPipelineErrorRedaction checks tokens never appear in classified errors or

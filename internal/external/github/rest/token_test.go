@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -244,4 +247,239 @@ func TestScrubTokensMasksMessageAndCurrentHead(t *testing.T) {
 	if overlap.CurrentHead != "head [masked]" {
 		t.Fatalf("overlapping CurrentHead = %q, want head [masked]", overlap.CurrentHead)
 	}
+}
+
+// TestTokenConfigCredentialsIntegration checks Config.Credentials performs two
+// BranchHead reads with a lazily cached gh credential and reports auth failures
+// without sending HTTP requests or leaking secrets.
+func TestTokenConfigCredentialsIntegration(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("two branch head reads reuse cached credentials", func(t *testing.T) {
+		dir := t.TempDir()
+		const token = "ghp_config_credentials_123"
+		argFile := filepath.Join(dir, "args")
+		script := filepath.Join(dir, "gh")
+		body := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + argFile + "'\nprintf '%s\\n' '" + token + "'\n"
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatalf("write gh script: %v", err)
+		}
+		clock := newIntegrationClock()
+		after := newIntegrationAfter(clock, false)
+		srv := newIntegrationServer(t, func(w http.ResponseWriter, r *http.Request) {
+			integrationWriteJSON(w, http.StatusOK, `{"object":{"sha":"sha-main"}}`)
+		})
+		creds := NewCredentials(script, nil)
+		f := newIntegrationFactory(t, srv, clock, after, func(cfg *Config) {
+			cfg.Token = ""
+			cfg.Credentials = creds
+		})
+		if _, err := os.Stat(argFile); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("New() ran gh: stat args = %v", err)
+		}
+		view := f.View("main")
+		for i := 0; i < 2; i++ {
+			sha, err := view.BranchHead(ctx, "main")
+			if err != nil || sha != "sha-main" {
+				t.Fatalf("BranchHead() call %d = (%q, %v), want (sha-main, nil)", i+1, sha, err)
+			}
+		}
+		reqs := srv.snapshot()
+		if len(reqs) != 2 {
+			t.Fatalf("HTTP requests = %d, want 2", len(reqs))
+		}
+		for i, req := range reqs {
+			if got := req.header.Get("Authorization"); got != "Bearer "+token {
+				t.Fatalf("request %d Authorization = %q, want bearer credentials token", i+1, got)
+			}
+		}
+		data, err := os.ReadFile(argFile)
+		if err != nil {
+			t.Fatalf("read gh args: %v", err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+		if len(lines) != 1 || lines[0] != "auth token --hostname github.com" {
+			t.Fatalf("gh invocations = %q, want one auth token --hostname github.com", string(data))
+		}
+	})
+
+	t.Run("gh failure is auth with zero requests and redacted", func(t *testing.T) {
+		dir := t.TempDir()
+		const secret = "ghp_config_secret_456"
+		script := filepath.Join(dir, "gh")
+		body := "#!/bin/sh\nprintf '" + secret + "\\n'\nprintf '" + secret + " rejected\\n' >&2\nexit 1\n"
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatalf("write gh script: %v", err)
+		}
+		clock := newIntegrationClock()
+		after := newIntegrationAfter(clock, false)
+		srv := newIntegrationServer(t, func(w http.ResponseWriter, r *http.Request) {
+			integrationWriteJSON(w, http.StatusOK, `{"object":{"sha":"unused"}}`)
+		})
+		f := newIntegrationFactory(t, srv, clock, after, func(cfg *Config) {
+			cfg.Token = ""
+			cfg.Credentials = NewCredentials(script, nil)
+		})
+		_, err := f.View("main").BranchHead(ctx, "main")
+		if kind, ok := KindOf(err); !ok || kind != Auth {
+			t.Fatalf("BranchHead() error = %v, want auth", err)
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("error %q leaks secret", err.Error())
+		}
+		if srv.count() != 0 {
+			t.Fatalf("HTTP requests after credential failure = %d, want 0", srv.count())
+		}
+	})
+}
+
+// TestTokenConfigTokenSourceIntegration checks Config.TokenSource performs two
+// BranchHead reads and reports auth failures without sending HTTP requests.
+func TestTokenConfigTokenSourceIntegration(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("two branch head reads use token source", func(t *testing.T) {
+		const token = "ghp_config_source_789"
+		clock := newIntegrationClock()
+		after := newIntegrationAfter(clock, false)
+		srv := newIntegrationServer(t, func(w http.ResponseWriter, r *http.Request) {
+			integrationWriteJSON(w, http.StatusOK, `{"object":{"sha":"sha-source"}}`)
+		})
+		src := &integrationTokenSource{token: token}
+		f := newIntegrationFactory(t, srv, clock, after, func(cfg *Config) {
+			cfg.Token = ""
+			cfg.TokenSource = src
+		})
+		view := f.View("main")
+		for i := 0; i < 2; i++ {
+			sha, err := view.BranchHead(ctx, "main")
+			if err != nil || sha != "sha-source" {
+				t.Fatalf("BranchHead() call %d = (%q, %v), want (sha-source, nil)", i+1, sha, err)
+			}
+		}
+		reqs := srv.snapshot()
+		if len(reqs) != 2 {
+			t.Fatalf("HTTP requests = %d, want 2", len(reqs))
+		}
+		for i, req := range reqs {
+			if got := req.header.Get("Authorization"); got != "Bearer "+token {
+				t.Fatalf("request %d Authorization = %q, want bearer source token", i+1, got)
+			}
+		}
+		if src.Calls() != 2 {
+			t.Fatalf("TokenSource calls = %d, want 2", src.Calls())
+		}
+	})
+
+	t.Run("token source failure is auth with zero requests", func(t *testing.T) {
+		const secret = "ghp_source_secret_789"
+		clock := newIntegrationClock()
+		after := newIntegrationAfter(clock, false)
+		srv := newIntegrationServer(t, func(w http.ResponseWriter, r *http.Request) {
+			integrationWriteJSON(w, http.StatusOK, `{"object":{"sha":"unused"}}`)
+		})
+		src := &integrationTokenSource{token: secret, err: errors.New("refresh failed for " + secret)}
+		f := newIntegrationFactory(t, srv, clock, after, func(cfg *Config) {
+			cfg.Token = ""
+			cfg.TokenSource = src
+		})
+		_, err := f.View("main").BranchHead(ctx, "main")
+		if kind, ok := KindOf(err); !ok || kind != Auth {
+			t.Fatalf("BranchHead() error = %v, want auth", err)
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("error %q leaks source secret", err.Error())
+		}
+		if srv.count() != 0 {
+			t.Fatalf("HTTP requests after token failure = %d, want 0", srv.count())
+		}
+		if src.Calls() != 1 {
+			t.Fatalf("TokenSource calls = %d, want 1", src.Calls())
+		}
+	})
+}
+
+type tokenTestRefresher struct {
+	token        string
+	err          error
+	tokenCalls   atomic.Int32
+	refreshCalls atomic.Int32
+}
+
+func (r *tokenTestRefresher) Token(context.Context) (string, error) {
+	r.tokenCalls.Add(1)
+	if r.err != nil {
+		return "", r.err
+	}
+	return r.token, nil
+}
+
+func (r *tokenTestRefresher) Refresh(context.Context) (bool, error) {
+	r.refreshCalls.Add(1)
+	if r.err != nil {
+		return false, r.err
+	}
+	return true, nil
+}
+
+// TestTokenSeamTokenAndAuthenticate checks the package-internal Token and
+// Authenticate seam semantics for refreshing and non-refreshing sources.
+func TestTokenSeamTokenAndAuthenticate(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("authenticate refreshes refresher without token call", func(t *testing.T) {
+		refresher := &tokenTestRefresher{token: "token-refreshed"}
+		f, err := New(Config{Owner: "owner", Repo: "repo", TokenSource: refresher})
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		if err := f.(*factory).Authenticate(ctx); err != nil {
+			t.Fatalf("Authenticate() error = %v, want nil", err)
+		}
+		if refresher.refreshCalls.Load() != 1 || refresher.tokenCalls.Load() != 0 {
+			t.Fatalf("calls = refresh %d token %d, want refresh 1 token 0", refresher.refreshCalls.Load(), refresher.tokenCalls.Load())
+		}
+	})
+
+	t.Run("authenticate falls back to token for non-refresher", func(t *testing.T) {
+		src := &countingTokenSource{token: "token-verified"}
+		f, err := New(Config{Owner: "owner", Repo: "repo", TokenSource: src})
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		if err := f.(*factory).Authenticate(ctx); err != nil {
+			t.Fatalf("Authenticate() error = %v, want nil", err)
+		}
+		if src.calls != 1 {
+			t.Fatalf("Token calls = %d, want 1", src.calls)
+		}
+	})
+
+	t.Run("authenticate refresh failure is auth and redacted", func(t *testing.T) {
+		const secret = "ghp_refresh_secret_000"
+		refresher := &tokenTestRefresher{err: errors.New("refresh failed for " + secret)}
+		f, err := New(Config{Owner: "owner", Repo: "repo", TokenSource: refresher})
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		err = f.(*factory).Authenticate(ctx)
+		if kind, ok := KindOf(err); !ok || kind != Auth {
+			t.Fatalf("Authenticate() error = %v, want auth", err)
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("Authenticate() error %q leaks secret", err.Error())
+		}
+	})
+
+	t.Run("token trims whitespace and verifies returned value", func(t *testing.T) {
+		src := &countingTokenSource{token: "  token-trimmed  "}
+		f, err := New(Config{Owner: "owner", Repo: "repo", TokenSource: src})
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		tok, err := f.(*factory).Token(ctx)
+		if err != nil || tok != "token-trimmed" {
+			t.Fatalf("Token() = (%q, %v), want trimmed token", tok, err)
+		}
+	})
 }
