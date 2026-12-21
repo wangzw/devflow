@@ -1,8 +1,8 @@
 # reconcile 模块
 
-`reconcile` 找出对不上的地方：外部系统与账、工作的进展与[规则文件](../../glossary.md)、会话填写的[自报内容](../../glossary.md)与账和 git、开着的[等待记录](../../glossary.md)与账、[Bug 修复单元](../../glossary.md)登记的[引入于](../../glossary.md)与[代码追溯](../../glossary.md)、单元的计划和送审规模与规则文件的上限，以及服务自己的故障，例如读不到外部系统。它在 [notify](design-notify.md) 之上、[stats](design-stats.md) 和 [dashboard](design-dashboard.md) 之下，保存[异常](../../glossary.md)的清单，把新出现的交给 `notify` 通知，并提供查看和说明原因两个工具。它不改正任何东西，也不知道流程应当怎样走。心智模型是：每次核对都从头算出当前有哪些对不上，再与清单比较，决定哪些要提出、哪些已经消失。
+`reconcile` 找出对不上的地方：外部系统与账、工作的进展与[规则文件](../../glossary.md)、会话填写的[自报内容](../../glossary.md)与账和 git、开着的[等待记录](../../glossary.md)与账、[Bug 修复单元](../../glossary.md)登记的[引入于](../../glossary.md)与[代码追溯](../../glossary.md)、单元的计划和送审规模与规则文件的上限、项目并行度和依赖结构值得复查的情况，以及服务自己的故障，例如读不到外部系统。它在 [notify](design-notify.md) 之上、[stats](design-stats.md) 和 [dashboard](design-dashboard.md) 之下，保存[异常](../../glossary.md)的清单，把新出现的交给 `notify` 通知，并提供查看和说明原因两个工具。它不改正任何东西，也不知道流程应当怎样走。心智模型是：每次核对都从头算出当前有哪些对不上，再与清单比较，决定哪些要提出、哪些已经消失。
 
-首次阅读依次看核心概念、状态一览和走查。规则文件的格式、内置的核对、时限的计算、自报内容、等待记录和规模上限的核对用于查阅。
+首次阅读依次看核心概念、状态一览和走查。规则文件的格式、内置的核对、时限的计算、自报内容、等待记录、规模上限和复查提示的核对用于查阅。
 
 ## 核心概念
 
@@ -20,6 +20,7 @@
 - 核对开着的等待记录：等的冲突条目是否已经结束，等负载时本机是否还有进行中的工作，开着是否超过规则文件的时限。
 - 核对 Bug 修复单元的引入于：是否登记，送审时是否还是未查明，是否与代码追溯一致；告诉 `stats` 冲突的异常是否说明过原因（REQ-reconcile-057 至 REQ-reconcile-062、REQ-stats-020）。
 - 核对单元的规模：最近一次派发或计划变更时计划的工作项数、计划预计的代码行数，以及最近一次送审的代码行数，是否超过规则文件的上限（REQ-reconcile-063 至 REQ-reconcile-069）。只提示，不拒绝登记，再拆还是保留由 owner 决定。
+- 按规则文件 `advisories` 给出复查提示：并行度不足（`parallelism-imbalance`）、多个单元等同一个没有在途工作的前置条目（`shared-idle-prerequisite`）、多个单元只等任务收尾（`task-closeout-gate`），只提示 owner 复查依赖、拆分和派发，不自动修改（REQ-reconcile-075 至 REQ-reconcile-077）。
 - 核对单元开工依赖缺口：已派发或已退回、尚未开工的单元自身没有未满足开工依赖，或者已登记 `Started` 但当前生命周期内还没有工作项开工，且所有活动工作项都未开工并被未满足的开工依赖挡住时，提出 `unit-start-dependency-gap`（REQ-reconcile-072）；计算单元这一步的时限时，按当前单元生命周期的历史时间线扣除工作项有效开工阻塞的时段（REQ-reconcile-073）。
 - 按规则文件的 `same-change` 核对上车合并段与锚点事件（当前为最近一次批准）的改动身份，不同时提出 `approval-content-changed`（REQ-reconcile-070、REQ-reconcile-071）。
 - 任务登记完成时，立即核对这个任务和它的单元。
@@ -148,7 +149,7 @@ func (s *Service) ContentQualityFingerprint(tx *gorm.DB, projects []external.Pro
 
 ### 规则文件的格式
 
-规则文件是一份 YAML，全部项目共用（REQ-reconcile-018），位置由配置项 `reconcile.rules` 给出（REQ-operations-013）。`status-labels`、`within`、`previous` 和 `issue-state` 四个顶层键都必须有，列表可以为空；`content` 可以没有，没有就不核对自报内容；`waits` 可以没有，没有就不核对等待记录开得多久；`limits` 可以没有，没有就不核对单元的规模，只写了其中几种的只核对写了的（REQ-reconcile-069）。下面的例子包含每一种写法，不是完整的规则，完整的内容见 [skill](design-skill.md#rulesyaml)。
+规则文件是一份 YAML，全部项目共用（REQ-reconcile-018），位置由配置项 `reconcile.rules` 给出（REQ-operations-013）。`status-labels`、`within`、`previous` 和 `issue-state` 四个顶层键都必须有，列表可以为空；`content` 可以没有，没有就不核对自报内容；`waits` 可以没有，没有就不核对等待记录开得多久；`limits` 可以没有，没有就不核对单元的规模，只写了其中几种的只核对写了的（REQ-reconcile-069）；`advisories` 可以没有，没有或写成空列表时不核对三种复查提示，只写了其中几种的只核对写了的（REQ-workflow-062）。下面的例子包含每一种写法，不是完整的规则，完整的内容见 [skill](design-skill.md#rulesyaml)。
 
 ```yaml
 # issue 上表示状态的标签
@@ -249,6 +250,12 @@ limits:
 
   - limit: submitted-code-lines  # 送审的代码行数
     max: 3000
+
+# 写法七：项目复查提示的阈值和持续时长
+advisories:
+  - {check: parallelism, min-ready: 4, max-active: 1, min-age: 1h}
+  - {check: shared-prerequisite, min-waiters: 3, min-age: 30m}
+  - {check: task-closeout, min-waiters: 2, min-age: 1h}
 ```
 
 各字段的含义和限制：
@@ -275,6 +282,11 @@ limits:
 | `waits` | `limit` | 是 | 最长开多久，只能写时长，因为等待记录没有平时用时。接收者固定，见[等待记录](#等待记录)，所以没有 `tell` |
 | `limits` | `limit` | 是 | 上限的名字：`plan-work-items` 是计划的工作项数，`plan-code-lines` 是计划预计的代码行数，`submitted-code-lines` 是送审的代码行数，含义见[规模上限](#规模上限) |
 | `limits` | `max` | 是 | 允许的最大值，正整数；等于它不算超过。接收者固定为单元的 owner，所以没有 `tell` |
+| `advisories` | `check` | 是 | 复查检查的名字：`parallelism`、`shared-prerequisite` 或 `task-closeout`；每种最多一条，重复使规则文件无效。接收者固定为本项目所有条目的 owner，所以没有 `tell` |
+| `advisories` | `min-ready` | `parallelism` 必填 | 等待开工且具备开工条件的单元最少几个，正整数；默认规则为 4 |
+| `advisories` | `max-active` | `parallelism` 必填 | 同时在途的单元最多几个，非负整数；默认规则为 1 |
+| `advisories` | `min-waiters` | `shared-prerequisite`、`task-closeout` 必填 | 被同一前置条目挡住、或只等同一任务收尾的未结束单元最少几个，正整数；默认规则分别为 3 和 2 |
+| `advisories` | `min-age` | 是 | 条件要持续多久才成立，正 Go 时长；`parallelism` 默认 1h，`shared-prerequisite` 默认 30m，`task-closeout` 默认 1h |
 
 事件的名字和适用的条目种类见 [ledger](design-ledger.md#ledgerrecord)。除事件之外，还能引用下面这些推导出来的名字，表中是完整的取值：
 
@@ -298,7 +310,8 @@ limits:
 - `expect` 里的事不用于这条规则的条目种类。例如 `after: started` 不写 `kind` 而 `expect` 是 `submitted`，因为开工也用于工作项。
 - 时限没有平时用时可比而写成倍数。有平时用时的是事件和 `target-ci-started`。
 - `previous` 的 `same-change` 写了未知事件名、空值，或者写的事件不在本规则的 `previous` 中；`same-change` 在同一规则里出现多次，或者与 `same-commit` 并存。
-- 两条规则重复：`within` 的 `after`、`kind`、`expect` 和 `tell` 都相同，或者 `previous`、`issue-state` 里有两条用于同一种条目的同一件事；`previous` 里同一种条目的同一件事如果 `same-change` 锚点不同，同样算冲突的重复规则。`content` 的重复以 `event` 和 `kind` 为单位，`kind` 不同（包括一条不写）不算重复。`waits` 里有两条的 `wait` 相同，`limits` 里有两条的 `limit` 相同，也算重复。
+- 两条规则重复：`within` 的 `after`、`kind`、`expect` 和 `tell` 都相同，或者 `previous`、`issue-state` 里有两条用于同一种条目的同一件事；`previous` 里同一种条目的同一件事如果 `same-change` 锚点不同，同样算冲突的重复规则。`content` 的重复以 `event` 和 `kind` 为单位，`kind` 不同（包括一条不写）不算重复。`waits` 里有两条的 `wait` 相同，`limits` 里有两条的 `limit` 相同，`advisories` 里有两条的 `check` 相同，也算重复。
+- `advisories` 的检查名不认识，缺少必填字段，出现不认识的字段，数值不是正整数（`max-active` 不是非负整数），`min-age` 不是正时长，或者 `advisories` 不是列表、含有标量项或 `null` 项。
 
 ## 依赖
 
@@ -405,7 +418,7 @@ flowchart TB
 
 ### 异常的种类
 
-下表是外部系统与账不一致和批准内容的核对，第一列的编号只在本文使用。“分支”都按名字认，同一个名字在远端和几个克隆里算一个分支（REQ-operations-011）。
+下表是外部系统与账不一致、批准内容和复查提示的核对，第一列的编号只在本文使用。“分支”都按名字认，同一个名字在远端和几个克隆里算一个分支（REQ-operations-011）。
 
 | | 种类 | 什么时候成立 | 接收者 |
 |---|---|---|---|
@@ -421,6 +434,9 @@ flowchart TB
 | 10 | `issue-reopened` | 条目已结束，issue 开着，而且最近一次重开晚于条目结束；落地和完成的单元、完成的任务改用更早的时刻比较，见下文（REQ-reconcile-014） | owner |
 | 11 | `target-commit-unrecorded` | 项目登记之后进入目标分支的提交，不属于任何登记过的合并段，也不属于会话登记过的落地（REQ-reconcile-015） | 本项目所有条目的 owner |
 | 12 | `approval-content-changed` | 匹配 `same-change` 规则的 `boarded` 事件与锚点事件均为 `ready`，`Version`、`Rules`、`ObjectFormat` 相同，而 `Digest` 或 `Files` 任一不同（REQ-reconcile-070）；详见[批准内容](#批准内容) | 规则的 `tell`：owner、assignee |
+| 13 | `parallelism-imbalance` | 项目里等待开工且具备开工条件的单元达到 `min-ready`、各自空闲达到 `min-age`，同时在途单元不超过 `max-active`（REQ-reconcile-075）；详见[复查提示](#复查提示) | 本项目所有条目的 owner |
+| 14 | `shared-idle-prerequisite` | 至少 `min-waiters` 个未结束单元被同一个未结束、没有在途工作的前置条目挡住，前置条目和等待方的当前阻塞都持续达到 `min-age`（REQ-reconcile-076）；详见[复查提示](#复查提示) | 本项目所有条目的 owner |
+| 15 | `task-closeout-gate` | 任务的直接下级单元全部已结束、至少一个已落地或完成满 `min-age`，至少 `min-waiters` 个未结束单元只等它 `completed` 才解除阻塞（REQ-reconcile-077）；详见[复查提示](#复查提示) | 本项目所有条目的 owner |
 
 容易判断错的地方：
 
@@ -434,7 +450,7 @@ flowchart TB
 - 第 10 种对落地和完成的单元，用重开的时刻与使它结束的那件事的前一件改变状态的事比较，取它的登记时刻；补登的跳过，再往前取，因为补登的时刻不是发生的时刻。不与结束的时刻比较，是因为结束可能登记得晚，用户在登记之前就已经重开，例如服务停止期间。按规定的次序，issue 在上车或批准之后才会关闭，晚于那件事的重开就不是忘了关。上车之后误关又重开、落地之后忘了关的，也归到第 10 种，由 owner 先问清楚。
 - 完成的任务也是先关 issue 再登记完成，所以用重开的时刻与它的单元全部结束的时刻比较，取法与[时限](#时限)里 `children-ended` 的起点相同；没有单元的，取最近一次建立或重新开始的登记时刻。不与任务的前一件事比较，是因为重新开始任务时先登记、后打开 issue，那次重开总是晚于登记，会把忘了关的也当成又被打开。重新开始之后没有再做单元就完成的任务仍会这样，由 owner 先问清楚。
 
-外部系统与账不一致的和自报内容有误的都有宽限时间（REQ-reconcile-004），`wait-load-idle`、`origin-unrecorded` 和 `origin-unknown` 也有。下表是全部种类的标识、依据和依赖的来源：
+外部系统与账不一致的和自报内容有误的都有宽限时间（REQ-reconcile-004），`wait-load-idle`、`origin-unrecorded` 和 `origin-unknown` 也有。三种复查提示没有宽限时间，持续条件由规则文件 `min-age` 控制（REQ-reconcile-075 至 REQ-reconcile-077）。下表是全部种类的标识、依据和依赖的来源：
 
 | 种类 | 对象 | 说明之后，什么变了才重新提出 | 来源 |
 |---|---|---|---|
@@ -449,6 +465,9 @@ flowchart TB
 | `target-commit-unrecorded` | 提交 | 不再提出 | `remote` |
 | `dependency-never-met` | 等待方和依赖 | 等待方或被等的一方最近的事件，被等的是工作项时还有它所属单元最近的事件 | — |
 | `unit-start-dependency-gap` | 单元 | 单元或活动工作项最近的事件 | 账 |
+| `parallelism-imbalance` | 项目（键 `project`） | 计入的等待开工单元和它们的最近事件，在途单元和它们的最近事件 | — |
+| `shared-idle-prerequisite` | 前置条目（键 `prerequisite/<目标条目编号>`） | 目标条目及其直接下级和工作项的最近事件，等待单元的最近事件，等待单元相关未满足依赖的 `On`、`Until`、`Blocks` | — |
+| `task-closeout-gate` | 任务（键 `task/<任务条目编号>`） | 任务及其全部直接下级单元的最近事件，等待单元的最近事件，相关依赖的 `On`、`Until`、`Blocks` | — |
 | `overdue` | 规则，加上条目或项目 | 从说明的时刻起又满一个时限（REQ-reconcile-038） | 见[时限](#时限) |
 | `previous-mismatch`、`commit-mismatch`、`condition-unmet` | 受核对的那件事 | 不再提出（REQ-reconcile-039） | — |
 | `approval-content-changed` | `boarded` 事件（键 `event/<boarded event ID>`） | 不再提出 | `ledger`（改动身份） |
@@ -483,7 +502,7 @@ flowchart TB
 | 当前 | 对上了 | 消失（REQ-reconcile-032） |
 | 已说明 | 对不上，依据没有变 | 不变（REQ-reconcile-036） |
 | 已说明 | 对不上，依据变了 | 原来的行消失，再按“没有”处理 |
-| 已说明 | 对上了 | 不变。`branch-missing` 例外，记为消失，分支以后再被删除时重新提出 |
+| 已说明 | 对上了 | 不变。`branch-missing`、`content-incorrect`、三种 `origin-*` 和三种复查提示例外，记为消失，条件以后再出现时作为新的一次提出并通知 |
 | 任意 | 冻结 | 不变 |
 
 已说明的行在对上之后仍然保留，是因为标签这类情况可能来回变化，而说明的效力只到条目发生新的事为止。
@@ -693,6 +712,24 @@ flowchart TB
 
 说明文字写明上限的名字、上限值、实际值和来自哪件事，例如“Unit 15 (example/app#44 Export to CSV): plan has 10 work items; limit 7 (dispatched, event 312)”“Unit 16 (example/app#45 Import from CSV): submission changed 4200 lines of code; limit 3000 (submitted, event 330)”。
 
+### 复查提示
+
+规则文件的 `advisories` 配置三种项目级复查提示（REQ-workflow-062）。它们只在定时核对时判定，都只看账，不使用外部来源，所以读不到 GitHub 或 git 时不冻结；三种都没有宽限时间，持续条件由规则文件里的 `min-age` 表达，不再叠加服务宽限。候选属于本次核对的项目，`Item` 为空，接收者按项目作用域发给本项目所有条目的 owner（`ledger.Owners`）；同一前置条目或任务有多个等待方时按前置条目或任务分别提出，同一次核对里项目、种类、接收者都相同的候选按[通知](#通知)合成一条。三种都可以用 `reconcile.dismiss` 说明原因，依据不变就不再提出；条件消失后行标为已消失，以后条件再次出现时作为新的一次提出并通知。
+
+**`parallelism-imbalance`**（REQ-reconcile-075）。键固定为 `project`。等待开工的单元是未结束、当前状态为 `Created`、`Reopened`、`Dispatched` 或 `Returned`、自身没有未满足的限制开工依赖（`in.Deps[unit]` 中没有 `Blocks == start && !Met`）、当前没有已开始且未结束的直接子工作项的单元；每个这样的单元从 `StepStartedAt` 和当前生命周期内 `Blocked[unit][StepStart]` 已结束时段的最晚结束时间中较晚的一个算起，空闲达到 `min-age` 才计入 `ready`。在途单元是未结束、当前状态不是上述四种之一，或者有已开始且未结束直接子工作项的单元。被单元开工依赖挡住的积压单元既不算 `ready` 也不算在途。`len(ready) >= min-ready` 且 `inFlight <= max-active` 时成立。依据只含计入的 `ready` 单元、在途单元的编号和各自最近事件编号，按编号排序；说明文字写项目、等待开工单元数量与 `min-ready`、在途单元数量与 `max-active`、`min-age` 和涉及的条目，不写会话名或建议。
+
+**`shared-idle-prerequisite`**（REQ-reconcile-076）。键为 `prerequisite/<目标条目编号>`。对每个未结束的单元，取它自己的单元级依赖中当前真正挡住它的依赖：`!Met`、`!NeverMet`，并且属于 `in.Blocking[unit].Dependencies`；`Blocks` 可以是 `start` 或 `board`，工作项上的依赖不在这里统计。依赖目标 `On` 必须存在、未结束，而且当前没有在途工作：目标是单元时状态不是 `Created`、`Reopened`、`Dispatched`，已加载直接子工作项时也没有 `Started` 且未结束的工作项；目标是工作项时自身不是 `Started` 且所属单元没有在途工作；目标是任务时直接下级单元没有在途工作，没有直接下级不算有在途工作，全部直接下级都已结束的任务留给 `task-closeout-gate`。前置条目的空闲起点取它和已加载直接下级、直接子工作项最近的未删除事件时间，等待方当前阻塞步的开始时间也须距离现在达到 `min-age`。按前置条目编号分组，组内不同的未结束等待单元达到 `min-waiters` 时成立。跨项目的前置条目由 `gatherOthers` 补读其直接下级和事件；同一前置条目被多个项目的单元等待时，各项目分别产生自己的候选。依据包含目标条目及其已加载直接下级和工作项的编号与最近事件编号、每个等待单元的编号与最近事件编号，以及相关未满足依赖的 `On`、`Until`、`Blocks`，按编号排序；说明文字写项目、前置条目、它的状态或没有在途工作、等待单元列表与数量、等待的 `Until` 和 `Blocks` 以及阈值，不写会话名或建议。
+
+**`task-closeout-gate`**（REQ-reconcile-077）。键为 `task/<任务条目编号>`。任务必须未结束、至少有一个直接下级单元、直接下级单元全部已结束、至少一个以 `Landed` 或 `Completed` 结束，并且结束时刻距离现在达到 `min-age`；任务重新开始过的，从重新开始时刻算起。对每个未结束的单元，取它当前阻塞步里全部未满足依赖；只有这些依赖非空，而且每一条都指向直接下级单元全部已结束、`Until` 为 `completed` 的任务时，才把这个等待单元计入该任务。等待方还有其他未满足依赖，或者依赖目标不是已收尾的任务，不计入；同一条依赖指向多个这样的任务时分别计入；工作项上的依赖不在这里统计。按任务编号分组，组内不同等待单元达到 `min-waiters` 时成立。跨项目任务同样补读直接下级。依据包含任务及其全部直接下级单元的编号与最近事件编号、每个等待单元的编号与最近事件编号，以及相关依赖的 `On`、`Until`、`Blocks`，按编号排序；说明文字写项目、任务、全部直接下级已结束的数量和至少一个已落地或完成的事实、等待单元列表与数量以及 `min-age`，不写会话名或建议。
+
+三种提示与已有核对和 #474、#467 的关系：
+
+- 三种判定只读 `judgeInput` 快照，在只读事务里完成，不调用任何写账接口；应用阶段只写 `anomalies`、通知和处理位置，和现有异常相同（REQ-reconcile-001）。提出、说明原因、清除和重新提出前后，账上的条目、事件、依赖和外部请求都不变。
+- `parallelism-imbalance` 只统计当前没有被单元开工依赖挡住的等待开工单元，口径与 #474 的派发计时豁免一致；它不改变 #474 的计时结果，也不改变依赖是否满足或依赖变化通知。
+- `shared-idle-prerequisite` 只看挡住整个单元的依赖，包括 #474 豁免的积压单元；工作项被开工依赖挡住的情况由 #467 的 `unit-start-dependency-gap` 处理，两者可以同时存在、互不压制。`task-closeout-gate` 同样不统计工作项依赖；任务自己的 `children-ended -> completed` `overdue` 仍由原规则提出，两者可以同时存在。
+- 三种提示都没有外部来源，读不到外部系统时不冻结；规则文件无效时冻结，规则文件有效但没有写某一项时那一项不冻结也不产生候选，已有异常按条件消失清除。它们不进入立即核对的范围：候选 `Item` 为空，在立即核对的条目范围过滤时跳过。
+- 三种提示都不影响 `dependency-met`、`dependency-unmet`、`over-limit`、`overdue`、等待记录异常和 Dashboard 的数据接口，只在异常列表增加可读的种类名称。所有已确定的任务和单元仍必须及时在账上登记并显示在 Dashboard，即使开工依赖未满足或尚未派发；不得为规避 `overdue` 或复查提示而延迟或跳过登记，复查提示只帮助复查依赖和并发，不替代登记。
+
 ### 读不到外部系统
 
 一个来源有下列任一情况时，依赖它的核对冻结（REQ-operations-020）：
@@ -711,7 +748,7 @@ flowchart TB
 |---|---|
 | 新内容有效 | 从这次核对起使用 |
 | 新内容无效，或者文件读不到 | 继续用上一份有效的内容。连续两次核对都是这样，才提出 `rules-invalid`，避开文件正在更新的瞬间 |
-| 启动时就无效 | 依赖规则文件的核对冻结：`overdue`、`issue-state-mismatch`、`previous-mismatch`、`commit-mismatch`、`condition-unmet`、`approval-content-changed`、`content-incorrect`、`wait-overdue` 和 `over-limit`。`rules-invalid` 照上一行提出 |
+| 启动时就无效 | 依赖规则文件的核对冻结：`overdue`、`issue-state-mismatch`、`previous-mismatch`、`commit-mismatch`、`condition-unmet`、`approval-content-changed`、`content-incorrect`、`wait-overdue`、`over-limit`、`parallelism-imbalance`、`shared-idle-prerequisite` 和 `task-closeout-gate`。`rules-invalid` 照上一行提出 |
 
 规则冻结期间，次序和条件的核对不前移自己的处理位置，恢复之后补上期间登记的事。删掉一条规则，由它得出的异常在下一次核对时消失。
 
@@ -759,5 +796,6 @@ flowchart TB
 | `History` 和 `Gaps` | 已实现 | `internal/reconcile/history.go` |
 | 缺陷来源的核对和 `OriginConflicts` | 已实现 | `internal/reconcile/judge_origins.go`、`internal/reconcile/gather_origins.go`、`internal/reconcile/origin_conflicts.go`、`internal/reconcile/list.go`、`internal/reconcile/dismiss.go`、`internal/reconcile/migrations/sqlite/0002_anomaly_records.sql` |
 | 规模上限的核对 | 已实现 | `internal/reconcile/judge_limits.go`、`internal/reconcile/limit_position.go`、`internal/reconcile/gather.go`、`internal/reconcile/check.go`、`internal/reconcile/runner.go` |
+| 复查提示的核对 | 已实现 | `internal/reconcile/judge_advisory.go`、`internal/reconcile/judge_flow.go`、`internal/reconcile/gather.go`、`internal/reconcile/list.go`、`internal/reconcile/rules` |
 | 异常的提出、合并、消失和说明原因 | 已实现 | `internal/reconcile/list.go`、`internal/reconcile/notice.go`、`internal/reconcile/dismiss.go` |
 | `reconcile.list` 和 `reconcile.dismiss` | 已实现 | `internal/reconcile/tools.go` |

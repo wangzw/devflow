@@ -204,6 +204,7 @@ flowchart TB
 | L1 | 单元 A 派发时 9 个工作项，没有说明；单元 B 派发时 10 个工作项，owner 说明了原因；两个单元都落地，之后都重新开始，重新派发时仍是 9 个和 10 个 | 落地之后两条 `over-limit` 都消失；重新派发之后，A 作为新的一次提出并通知，B 不再提出 |
 | L1 | 单元送审之后改动规模还是 `pending`，之前一次送审的 `over-limit` 还开着；随后规模得出 3500 行；另一个单元送审没有提交 | `pending` 期间这一种不新增也不消失；得出之后按新的数判断；没有提交的不提出 |
 | L1 | 升级之前派发的单元有 9 个工作项，升级之后第一次带 `limits` 核对；之后这个单元登记计划变更，仍是 9 个 | 升级之后的第一次核对不提出；计划变更之后提出 |
+| L1 | 项目有 4 个等待开工且具备开工条件的单元和 1 个在途单元，空闲满 1 小时；另外 3 个单元等同一个未开工的前置条目满 30 分钟；任务的下级单元全部已落地或完成满 1 小时，2 个单元只等它完成 | 三种复查提示分别提出一次并通知本项目所有条目的 owner；说明原因后依据不变不再提出，条件消失后清除并再次出现时重新提出；规则文件无效时冻结；#474 的积压单元不触发 `parallelism-imbalance`，但可作为 `shared-idle-prerequisite` 的等待方；已有 `overdue`、`dependency-never-met`、`over-limit` 不受影响；账和外部系统不变 |
 | L1 | 短时间送来超过队列上限的遥测 | 超出的按 `queue-full` 计数丢弃，应答的 `partial_success` 写明条数；会话的登记照常 |
 | L1 | Workflow 运行登记到单元，其中的 agent 派出的 agent 登记到这个单元的工作项，三者各发出请求；主会话和一个没有登记的 agent 也各发出请求 | 每次请求只落在最近一级登记上，单元的合计等于两条归属之和；主会话的记作调度开销，没有登记的记作没有归属 |
 | L1 | 一个 agent 的请求写入之后才登记它的归属，随后撤销 | 登记之后这些请求从没有归属改算到归属上，撤销之后改回；重算到一半 `Kill` 再启动，合计与不中断时相同 |
@@ -264,9 +265,11 @@ flowchart TB
 
 ### 规则文件
 
-随 skill 交付的 `rules.yaml` 用服务自己的解析代码读取，再与需求里的表逐行比对：每一步的时限和接收者，另一方加倍的时限，每件事的前一件事，三个条件，issue 的状态和由谁改，每件事要求写明的自报内容和缺少时通知谁（REQ-workflow-051），四种等待记录各有时限，以及三种规模上限的值。`previous` 规则还比对可选的 `same-change` 锚点（当前 `boarded` 规则为 `approved`），并检查空值、未知事件、未列在 `previous` 中、重复、与 `same-commit` 并存和锚点不同的重复规则都会被拒绝（REQ-reconcile-070）。再用 L0 的核对函数走一遍从建立到收尾的正常经过，包括退回、下车、换 engineer、撤回和重新开始，全过程不得出现异常。
+随 skill 交付的 `rules.yaml` 用服务自己的解析代码读取，再与需求里的表逐行比对：每一步的时限和接收者，另一方加倍的时限，每件事的前一件事，三个条件，issue 的状态和由谁改，每件事要求写明的自报内容和缺少时通知谁（REQ-workflow-051），四种等待记录各有时限，三种规模上限的值，以及 `advisories` 的三种复查检查和默认阈值（REQ-workflow-062）。`previous` 规则还比对可选的 `same-change` 锚点（当前 `boarded` 规则为 `approved`），并检查空值、未知事件、未列在 `previous` 中、重复、与 `same-commit` 并存和锚点不同的重复规则都会被拒绝（REQ-reconcile-070）。`advisories` 的缺项、改值、重复检查、多余字段、未知检查名和非法数值也会被解析拒绝；文档里的规则文件副本与 `rules.yaml` 的配置行相符。再用 L0 的核对函数走一遍从建立到收尾的正常经过，包括退回、下车、换 engineer、撤回和重新开始，全过程不得出现异常。
 
 接收者 fallback 不改变规则解析、重复检测或规则文件内容。`internal/reconcile/module_test.go` 的接收者测试覆盖 owner、assignee、去重、空名单和项目作用域的解析组合；`internal/reconcile/rulesfile_flow_test.go` 用真实 `rules.yaml` 核对规则提出的异常和 `tell`，不解析接收者；`internal/reconcile/recipient_fallback_test.go` 用真实 `rules.yaml` 和既有夹具走核对与通知流程，覆盖派发前 `created/reopened -> dispatched` 的 3 倍和 6 倍都发给 owner、重新开始保留 assignee 时 6 倍只发给原 engineer、派发后 assignee 唯一、顺序错乱且没有 assignee 的规则和内容检查发给 owner、owner 和 assignee 都为空时暂不通知且补上 owner 后下一次核对通知它，以及项目作用域的 `tell: [assignee]` 不发给项目 owner。随 skill 交付的 `rules.yaml` 没有项目作用域的 `assignee` 规则，这一项用真实规则复制后把项目作用域规则的 `tell` 改为 `assignee` 来验证。规则解析器无需改动，现有 golden 不需要更新。
+
+复查提示由 `internal/reconcile/judge_advisory_test.go` 的判定测试覆盖三种检查的成立、阈值边界、状态分类、依赖排除、跨项目目标补读、键与依据稳定性、说明文字不含会话名、规则无效冻结、规则缺项不冻结、立即核对范围跳过，以及提出前后账不变；`internal/reconcile/rules/advisories_test.go` 覆盖 `advisories` 的合法写法、默认值、缺项、空列表、重复检查和各种非法输入；`internal/reconcile/rulesfile_test.go` 逐项比对随 skill 交付的 `rules.yaml` 中三种检查和默认值；`internal/reconcile/rulesfile_flow_test.go` 用真实 `rules.yaml` 验证三种提示的提出、通知合并、`reconcile.dismiss`、依据变化重新提出、条件消失清除和再次出现，以及 #474、#467 不干扰；`internal/dashboard/render_test.go` 检查三种异常显示可读标签而不是原始种类名，数据接口和页面分区不变。
 
 ### 性能
 
@@ -314,7 +317,8 @@ flowchart TB
 | 核对缺陷来源 | L0 | REQ-reconcile-057、REQ-reconcile-058、REQ-reconcile-059、REQ-reconcile-060、REQ-reconcile-061、REQ-reconcile-062 |
 | 核对单元规模的上限 | L0 | REQ-reconcile-063、REQ-reconcile-064、REQ-reconcile-065、REQ-reconcile-066、REQ-reconcile-067、REQ-reconcile-068、REQ-reconcile-069 |
 | 核对单元开工被工作项挡住 | L0 | REQ-reconcile-072、REQ-reconcile-073 |
-| 随 skill 交付的规则文件 | L0 | REQ-workflow-033、REQ-workflow-034、REQ-workflow-035、REQ-workflow-036、REQ-workflow-037、REQ-workflow-051、REQ-workflow-056、REQ-workflow-058 |
+| 核对复查提示 | L0 | REQ-reconcile-075、REQ-reconcile-076、REQ-reconcile-077 |
+| 随 skill 交付的规则文件 | L0 | REQ-workflow-033、REQ-workflow-034、REQ-workflow-035、REQ-workflow-036、REQ-workflow-037、REQ-workflow-051、REQ-workflow-056、REQ-workflow-058、REQ-workflow-062 |
 | 建立和修改条目 | L1 | REQ-ledger-001、REQ-ledger-002、REQ-ledger-003、REQ-ledger-004、REQ-ledger-006、REQ-ledger-007、REQ-ledger-010、REQ-ledger-022、REQ-ledger-023、REQ-ledger-039、REQ-ledger-042、REQ-ledger-062 |
 | 登记、重复登记与补登 | L1 | REQ-ledger-005、REQ-ledger-008、REQ-ledger-009、REQ-ledger-011、REQ-ledger-012、REQ-ledger-013、REQ-ledger-014、REQ-ledger-015、REQ-ledger-016、REQ-ledger-017 |
 | 删除登记错的事 | L1 | REQ-ledger-044、REQ-ledger-045、REQ-ledger-046 |
@@ -411,6 +415,7 @@ flowchart TB
 | 引入于、代码追溯和缺陷来源的测试 | 已实现 | `internal/ledger`、`internal/reconcile`、`internal/stats`、`internal/testkit/l2/stats`、`internal/testkit/scenarios/stats`、`internal/testkit/scenarios/anomalies`、`internal/testkit/evals/scenarios` |
 | 回放、统计和缺陷来源的性能测试 | 已实现 | `internal/testkit/perf` |
 | 规模上限的测试 | 已实现 | `internal/reconcile`、`internal/testkit/scenarios/anomalies`、`internal/testkit/evals/scenarios` |
+| 复查提示的测试 | 已实现 | `internal/reconcile/rules/advisories_test.go`、`internal/reconcile/judge_advisory_test.go`、`internal/reconcile/rulesfile_test.go`、`internal/reconcile/rulesfile_flow_test.go`、`internal/dashboard/render_test.go` |
 | 改动身份与合并段沿用批准的测试 | 已实现 | `internal/external/identity_test.go`、`internal/ledger/changes*_test.go`、`internal/ledger/change_worker_test.go`、`internal/ledger/show_change_test.go`、`internal/reconcile/judge_change_test.go`、`internal/reconcile/rulesfile_test.go`、`internal/testkit/evals/scenarios/approval_reuse_test.go` |
 
 REQ-reconcile-040 和 REQ-operations-021 的验收包含 Dashboard 显示，这部分由 Dashboard 数据接口的测试覆盖。`tools/acceptance/checklist.md` 新增的合并段沿用批准检查项尚未在真实 merge-train 和会话下执行，不表示已经通过。

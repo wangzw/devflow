@@ -524,6 +524,14 @@ architect 和 engineer 是各自独立的会话，靠[账](../../glossary.md)、
 - **状态**：已实现
 - **端到端测试**：未实现
 
+### REQ-workflow-062
+
+随 skill 交付的规则文件必须包含可选的 `advisories` 节，最多为 `parallelism`、`shared-prerequisite`、`task-closeout` 三种复查检查各写一条规则：`parallelism` 写正整数 `min-ready`、非负整数 `max-active` 和正时长 `min-age`；`shared-prerequisite` 和 `task-closeout` 各写正整数 `min-waiters` 和正时长 `min-age`。交付的默认值是 `parallelism` 的 `min-ready: 4`、`max-active: 1`、`min-age: 1h`，`shared-prerequisite` 的 `min-waiters: 3`、`min-age: 30m`，`task-closeout` 的 `min-waiters: 2`、`min-age: 1h`。三种检查只发给项目 owner 复查依赖、拆分和派发，不自动修改条目、依赖或状态；不写这一节或写成空列表时不核对，只写其中几种时只核对写了的；检查名不认识、缺少必填字段、字段类型不对、数值或时长不合法、同一种检查出现多次，整份规则文件无效。
+
+- **验收**：用随 skill 交付的规则文件，4 个等待开工且具备开工条件的单元加 1 个在途单元在 1 小时后提出 `parallelism-imbalance`，3 个单元等同一个未开工的前置条目 30 分钟后提出 `shared-idle-prerequisite`，任务的单元全部落地 1 小时后 2 个等待单元提出 `task-closeout-gate`；直接修改规则文件里的阈值，下一次核对按新值判断，不需要改服务代码；删掉某一项后那一项不核对，整节删掉或写成空列表时三种都不核对；把检查名写错、少写字段、把 `min-ready` 写成 0、把 `max-active` 写成 -1、把 `min-age` 写成 0 或重复同一种检查，整份规则文件无效并提出 `rules-invalid`。
+- **状态**：已实现
+- **端到端测试**：未实现
+
 ## 外部接口需求
 
 - GitHub：会话开 issue、改标签、写评论、关闭和重开 issue。

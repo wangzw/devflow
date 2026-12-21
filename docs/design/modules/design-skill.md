@@ -213,6 +213,12 @@ limits:
   - {limit: plan-work-items, max: 7}
   - {limit: plan-code-lines, max: 3000}
   - {limit: submitted-code-lines, max: 3000}
+
+# 复查提示：只提醒 owner 复查依赖、拆分和派发，不自动修改条目或依赖
+advisories:
+  - {check: parallelism, min-ready: 4, max-active: 1, min-age: 1h}
+  - {check: shared-prerequisite, min-waiters: 3, min-age: 30m}
+  - {check: task-closeout, min-waiters: 2, min-age: 1h}
 ```
 
 书写这份文件时遵守以下几点：
@@ -231,6 +237,7 @@ limits:
 - `content` 只要求服务得不出、事后又补不准的内容（REQ-workflow-051）。退回、下车、撤回和重新开始的原因本来就必须写在 `note` 里，不再要求缘由；计划变更每次都报三个数，没有变的照报，这样才看得出是没有变还是忘了报；开工和上车的缘由多半就是前一件事，不要求写，会话知道另有原因时自己写。开工使条目上开着的等待记录结束的，起因写这些等待记录，可以有几条；已经结束的等答复记录，答复正是开工原因的也可以写上；还开着的等答复记录不写。等待的原因只写在等待记录里，缘由不再重复（REQ-workflow-054）。`causes` 不列入要求，因为有的事没有账上的起因。
 - `waits` 为四种等待记录各写一个时限（REQ-workflow-056）。超过时限的，登记人重发消息、确认条件还没有满足，或者说明原因（REQ-workflow-026）。
 - `limits` 的三个上限与 skill 的拆分规则一致（REQ-workflow-058）：一个单元最多 7 个工作项，计划预计的代码和送审的代码各不超过 3000 行，都不含测试、文档和生成的文件。超过时对账提示 owner，owner 再拆单元并登记计划变更，或者说明保留现状的原因，由它决定（REQ-workflow-059）；engineer 收到超出上限又没有写明理由的计划，先问回去再开工（REQ-engineer-049）。
+- `advisories` 为三种复查提示写阈值和持续时长（REQ-workflow-062）：`parallelism` 在等待开工且具备开工条件的单元达到 `min-ready`（默认 4）、各自空闲达到 `min-age`（默认 1h）、同时在途单元不超过 `max-active`（默认 1）时提示；`shared-prerequisite` 在至少 `min-waiters`（默认 3）个单元被同一个没有在途工作的前置条目挡住达到 `min-age`（默认 30m）时提示；`task-closeout` 在任务的全部直接下级单元已结束且至少一个已落地或完成达到 `min-age`（默认 1h）、同时至少 `min-waiters`（默认 2）个单元只等它 `completed` 时提示。三种都只发给本项目所有条目的 owner，只提醒复查依赖、拆分和派发，不自动修改条目、依赖或状态。阈值可以在规则文件里直接调整，调大 `min-age`、提高 `min-ready` 或 `min-waiters`、收紧 `max-active` 可以减少提醒；不写这一节或写成空列表时不核对，只写其中几种时只核对写了的；未知检查名、缺少字段、类型不对、非正整数或非正时长、重复同一种检查都会使整份规则文件无效（`rules-invalid`），依赖规则文件的核对冻结，包括三种复查。三种提示都可以用 `reconcile.dismiss` 说明原因，依据变化且条件仍成立时重新提出，条件消失后清除，以后再次出现时作为新的一次提出并通知。
 - `needs-info` 列在状态标签里，但没有一件事对应它。这套流程里的提问只发消息，issue 上出现这个标签就是对不上。
 
 ### 启动脚本
@@ -492,6 +499,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 等用户的事用待定事项，不登记等待记录（REQ-workflow-055） | “待定事项和决策”“等待记录” | 用户在 Dashboard 的 Needs you 里看不到这件事 |
 | 规则文件为四种等待记录写明最长时限（REQ-workflow-056） | `rules.yaml` 的 `waits` 段 | 规则文件没有这种等待的时限时，不提出 `wait-overdue` |
 | 规则文件写明三种规模上限（REQ-workflow-058） | `rules.yaml` 的 `limits` 段 | 规则文件没有写的那一种不核对 |
+| 规则文件为三种复查提示写明阈值和持续时长（REQ-workflow-062） | `rules.yaml` 的 `advisories` 段 | 规则文件没有写的那一种不核对；写错整份规则文件无效，依赖规则文件的核对冻结 |
 | 规则配置 `same-change` 时，`boarded` 与锚点批准的改动身份相同则沿用批准，不同则提出异常要求重新评审；沿用批准不跳过新合并段的必需检查（REQ-workflow-060、REQ-workflow-061） | `rules.yaml` 的 `previous` 段；“收到异常”；“合并段重建和沿用批准” | 内容不同时提出 `approval-content-changed`；新段检查仍由 merge-train 执行 |
 | 收到规模超过上限的异常，再拆单元并登记计划变更，或者说明保留现状的原因（REQ-workflow-059） | “收到异常”；拆分的做法在 `references/architect.md` 的“讨论和拆解” | 异常留在清单和 Dashboard 上，直到回到上限以内或者说明了原因 |
 | 启动 Workflow 或派出 subagent 之后登记 agent 归属，登错的撤销再登记（REQ-workflow-057） | “agent 归属” | 漏登记的看不出，统计里这个会话没有归属的 token 偏多 |
@@ -530,7 +538,7 @@ architect 的要求，章节名指 `references/architect.md`：
 | 只对送审的提交下结论（REQ-architect-016、REQ-architect-019） | “评审”“收到异常” | 批准与送审不是同一个提交，或者有一件没有写提交的异常；送审之后又有新提交的异常 |
 | 小问题也退回，再次送审只看改动（REQ-architect-017、REQ-architect-018） | “评审” | 批准之后又有新提交的异常 |
 | 落地之后的问题另开单元（REQ-architect-021） | “评审”“撤回和重新开始” | 退回时有次序的异常，撤回时看不出 |
-| 依赖变化时重看计划，去掉不需要或不会满足的依赖（REQ-architect-023、REQ-architect-025、REQ-architect-026） | “收到通知”“收到异常” | 依赖等得太久或永远不会满足的异常 |
+| 依赖变化或收到依赖等得太久、复查提示时重看计划，去掉不需要或不会满足的依赖，调整拆分和派发，不需要的说明原因（REQ-architect-023、REQ-architect-025、REQ-architect-026） | “收到通知”“收到异常” | 依赖等得太久、复查提示或永远不会满足的异常 |
 | 评论要求改变工作时先问用户（REQ-architect-027） | “收到通知” | 看不出 |
 | 处理没有登记、提前关闭和重开的 issue（REQ-architect-028、REQ-architect-029、REQ-architect-030） | “收到异常” | 异常留在清单里 |
 | 落地的提交消失之后重做（REQ-architect-031） | “收到异常” | 异常留在清单里 |
@@ -661,6 +669,7 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | engineer 主会话的分工和 agent 归属的登记 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/engineer.md` |
 | 引入于的登记和三种异常的处理 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md` |
 | 规则文件的规模上限和超限异常的处理 | 已实现 | `skills/devflow-workflow/rules.yaml`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md` |
+| 规则文件的复查提示配置和处理办法 | 已实现 | `skills/devflow-workflow/rules.yaml`、`skills/devflow-workflow/references/architect.md`、`internal/reconcile/rules` |
 | 合并段重建和沿用批准，以及 `approval-content-changed` 的处理 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/rules.yaml` |
 | 自报内容的填写、更正和计划的留存 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/rules.yaml`、`skills/devflow-workflow/scripts/plan-history.sh` |
 | 启动脚本和 MCP 配置 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/assets/mcp.json` |
