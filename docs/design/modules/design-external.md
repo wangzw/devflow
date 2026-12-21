@@ -1,6 +1,6 @@
 # external 模块
 
-`external` 位于 `internal/external`，是最下层的业务模块，也是服务访问 GitHub 和 git 的唯一通道。它保存[项目](../../glossary.md)的登记，定时观察每个项目的 issue、评论、PR、目标分支、CI、分支和 worktree，把看到的内容存成快照，把别的模块关心的变化追加成记录。它不认识条目和会话，也不判断看到的情况对不对。可以把它看成一个只会看和记的观察员：看到什么写什么，看不到时写明看不到。
+`external` 位于 `internal/external`，是最下层的业务模块，也是服务在本机执行 git 命令、访问项目克隆的唯一通道，并维护共享 GitHub REST 客户端供合并列车使用。它保存[项目](../../glossary.md)的登记，定时观察每个项目的 issue、评论、PR、目标分支、CI、分支和 worktree，把看到的内容存成快照，把别的模块关心的变化追加成记录。它不认识条目和会话，也不判断看到的情况对不对。可以把它看成一个只会看和记的观察员：看到什么写什么，看不到时写明看不到。
 
 先读核心概念、职责和外部接口契约，再读核心算法与流程开头的走查。核心数据结构和其余各节供实现和查证时使用。
 
@@ -35,12 +35,12 @@
 ### 非职责
 
 - 在登记或记录克隆之外核对已有目录里的仓库是否仍与登记时相同。目录换成了别的仓库而没有人再登记它时，服务发现不了。
-- 写 GitHub，在用户的 git 仓库里创建提交，或者改动分支和工作区。模块没有写接口；抓取只更新目标分支的远端跟踪分支（REQ-operations-005）。
+- 在用户的 git 仓库里创建提交或者改动分支和工作区；观察和抓取只更新目标分支的远端跟踪分支（REQ-operations-005）。共享 GitHub 客户端提供的写操作只供 `train` 模块用于检查请求、落地和清理。
 - 登记落地和 CI 耗时，由 [ledger](design-ledger.md) 负责。
 - 决定变化通知谁，由 [notify](design-notify.md) 负责。
 - 判断外部情况与账是否一致，读不到是否提出异常，由 [reconcile](design-reconcile.md) 负责。
 - 判断哪些标签是状态标签。它由规则文件规定，见 [skill](design-skill.md)。
-- 读取 merge-train 的状态。
+- 维护合并列车的状态和检查/落地流程，由 `train` 模块负责（完整设计见任务 3 文档）。
 
 ### 共享 GitHub 客户端边界
 
@@ -324,8 +324,8 @@ func Subscribe() <-chan struct{}
 
 | 依赖 | 用途 | 约束 |
 |---|---|---|
-| GitHub REST API（[REF-github-rest](../../references.md)） | 仓库、issue、评论、PR、workflow run 和 job | 只发 GET；`external.github-api` 只接受 `https://api.github.com` 和本机回环地址（`127.0.0.0/8`、`::1`、`localhost`）的 http 或 https 地址，不支持企业版 GitHub |
-| GitHub CLI（[REF-github-cli](../../references.md)） | 每一轮观察用 `gh auth token --hostname github.com` 取得凭据 | 凭据只在内存和子进程的环境变量里，不出现在命令行、日志和数据库里；执行时去掉 `GH_TOKEN` 和 `GITHUB_TOKEN`，只用已保存的登录 |
+| GitHub REST API（[REF-github-rest](../../references.md)） | 仓库、issue、评论、PR、workflow run 和 job | 观察只发 GET；共享 REST 客户端提供合并列车所需的写操作；`external.github-api` 只接受 `https://api.github.com` 和本机回环地址（`127.0.0.0/8`、`::1`、`localhost`）的 http 或 https 地址，不支持企业版 GitHub |
+| GitHub CLI（[REF-github-cli](../../references.md)） | 观察和合并列车访问 GitHub 用 `gh auth token --hostname github.com` 取得凭据 | 凭据只在内存和子进程的环境变量里，不出现在命令行、日志和数据库里；执行时去掉 `GH_TOKEN` 和 `GITHUB_TOKEN`，只用已保存的登录 |
 | 本机的 `git` 命令 | 查询和抓取远端，读取克隆，计算提交关系、改动规模和改动身份 | 2.41 或更新的版本，从这个版本起 `diff` 和 `check-attr` 都能按提交读取 `.gitattributes`，更早的版本上 `ChangeSize` 返回 `external-unavailable`，`detail` 写明需要的版本，其余功能照常；不等待输入，输出使用固定的语言环境；连接远端用克隆自己的 `origin` 和用户的 git 登录方式，用户没有为 HTTPS 地址配置凭据程序的，由 `gh` 提供；抓取的限制见[读取远端](#读取远端) |
 | speed 的数据库模块（[REF-speed](../../references.md)） | 保存登记、快照、变化和读取位置 | 只写本模块的表 |
 | `internal/clock` | 观察的间隔和时间 | 测试时替换 |
