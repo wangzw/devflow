@@ -32,125 +32,6 @@ const (
 	credentialsConcurrentToken = "concurrent-token"
 )
 
-const credentialsGHFixture = `#!/bin/sh
-dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
-mode=$(cat "$dir/mode")
-
-spawn_detached() {
-	setsid /bin/sh -c '
-		dir=$1
-		printf "%s\n" "$$" > "$dir/child-pid"
-		: > "$dir/detached"
-		exec sleep 300
-	' sh "$dir" &
-	while [ ! -e "$dir/detached" ]; do :; done
-}
-
-case "$mode" in
-ok)
-	cat "$dir/token"
-	;;
-fail)
-	printf 'leaked-token\n'
-	printf 'not logged in\n' >&2
-	cat "$dir/token" >&2
-	exit 1
-	;;
-empty)
-	;;
-blank)
-	printf '\n'
-	;;
-multiline)
-	printf 'wrapper: notice\n'
-	printf 'made-up-token\n'
-	;;
-record)
-	printf '%s\n' "$@" > "$dir/args"
-	printf '%s\n' "$GH_PROMPT_DISABLED" > "$dir/prompt-disabled"
-	printf '%s\n' "$GH_NO_UPDATE_NOTIFIER" > "$dir/update-notifier"
-	printf '%s\n' "$PATH" > "$dir/path"
-	printf '%s\n' "${GH_TOKEN-<unset>}" > "$dir/gh-token"
-	printf '%s\n' "${GITHUB_TOKEN-<unset>}" > "$dir/github-token"
-	printf 'recorded-token\n'
-	;;
-timeout)
-	printf 'leaked-token\n'
-	sleep 300 &
-	printf '%s\n' "$!" > "$dir/child-pid"
-	printf 'timeout stderr leaked-token\n' >&2
-	: > "$dir/marker"
-	wait
-	;;
-hang)
-	printf 'leaked-token\n'
-	sleep 300 &
-	printf '%s\n' "$!" > "$dir/child-pid"
-	printf 'cancel stderr\n' >&2
-	: > "$dir/marker"
-	wait
-	;;
-detached-timeout)
-	printf 'leaked-token\n'
-	spawn_detached
-	printf 'detached stderr\n' >&2
-	: > "$dir/marker"
-	wait
-	;;
-detached-exit)
-	spawn_detached
-	: > "$dir/marker"
-	printf 'detached-token\n'
-	exit 0
-	;;
-flood)
-	head -c 200000 /dev/zero | tr '\0' x >&2
-	exit 1
-	;;
-trace-fail)
-	printf 'wrapper: notice\n'
-	printf 'leaked-token\n'
-	printf 'leaked-token\n' >&2
-	printf 'wrapper: notice\n' >&2
-	exit 1
-	;;
-boundary)
-	printf 'leaked-token\n'
-	head -c 490 /dev/zero | tr '\0' x >&2
-	printf 'leaked-token tail more\n' >&2
-	exit 1
-	;;
-gated)
-	: > "$dir/marker"
-	read line < "$dir/gate"
-	cat "$dir/token"
-	;;
-esac
-`
-
-const credentialsCountingGH = `#!/bin/sh
-dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
-printf '%s\n' "$$" >> "$dir/calls"
-: > "$dir/marker"
-if (set -C; : > "$dir/leader") 2>/dev/null; then
-	read line < "$dir/gate"
-else
-	printf 'not logged in\n' >&2
-	exit 1
-fi
-mode=$(cat "$dir/mode")
-case "$mode" in
-ok)
-	cat "$dir/token"
-	;;
-fail)
-	printf 'leaked-token\n'
-	printf 'not logged in\n' >&2
-	exit 1
-	;;
-esac
-`
-
 func credentialsStart() time.Time {
 	return time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 }
@@ -203,9 +84,13 @@ type credentialsFixture struct {
 func newCredentialsFixture(t *testing.T, mode, token string) *credentialsFixture {
 	t.Helper()
 	dir := t.TempDir()
+	scriptPath, err := filepath.Abs(filepath.Join("testdata", "gh"))
+	if err != nil {
+		t.Fatalf("resolve gh script: %v", err)
+	}
 	script := filepath.Join(dir, "gh")
-	if err := os.WriteFile(script, []byte(credentialsGHFixture), 0o755); err != nil {
-		t.Fatalf("write gh script: %v", err)
+	if err := os.Symlink(scriptPath, script); err != nil {
+		t.Fatalf("symlink gh script: %v", err)
 	}
 	f := &credentialsFixture{
 		dir:             dir,
@@ -936,9 +821,17 @@ type countingGHFixture struct {
 func newCountingGHFixture(t *testing.T, mode, token string) *countingGHFixture {
 	t.Helper()
 	dir := t.TempDir()
+	scriptPath, err := filepath.Abs(filepath.Join("testdata", "gh-counting"))
+	if err != nil {
+		t.Fatalf("resolve counting gh script: %v", err)
+	}
+	script := filepath.Join(dir, "gh")
+	if err := os.Symlink(scriptPath, script); err != nil {
+		t.Fatalf("symlink counting gh script: %v", err)
+	}
 	f := &countingGHFixture{
 		dir:    dir,
-		script: filepath.Join(dir, "gh"),
+		script: script,
 		gate:   filepath.Join(dir, "gate"),
 		marker: filepath.Join(dir, "marker"),
 		calls:  filepath.Join(dir, "calls"),
@@ -947,9 +840,6 @@ func newCountingGHFixture(t *testing.T, mode, token string) *countingGHFixture {
 	}
 	if err := syscall.Mkfifo(f.gate, 0o600); err != nil {
 		t.Fatalf("mkfifo gate: %v", err)
-	}
-	if err := os.WriteFile(f.script, []byte(credentialsCountingGH), 0o755); err != nil {
-		t.Fatalf("write counting gh: %v", err)
 	}
 	writeCredentialsFile(t, f.mode, mode)
 	writeCredentialsFile(t, f.token, token)

@@ -1,0 +1,21 @@
+#!/bin/sh
+dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
+printf '%s\n' "$$" >> "$dir/calls"
+: > "$dir/marker"
+if (set -C; : > "$dir/leader") 2>/dev/null; then
+	read line < "$dir/gate"
+else
+	printf 'not logged in\n' >&2
+	exit 1
+fi
+mode=$(cat "$dir/mode")
+case "$mode" in
+ok)
+	cat "$dir/token"
+	;;
+fail)
+	printf 'leaked-token\n'
+	printf 'not logged in\n' >&2
+	exit 1
+	;;
+esac

@@ -1,0 +1,94 @@
+#!/bin/sh
+dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
+mode=$(cat "$dir/mode")
+
+spawn_detached() {
+	setsid /bin/sh -c '
+		dir=$1
+		printf "%s\n" "$$" > "$dir/child-pid"
+		: > "$dir/detached"
+		exec sleep 300
+	' sh "$dir" &
+	while [ ! -e "$dir/detached" ]; do :; done
+}
+
+case "$mode" in
+ok)
+	cat "$dir/token"
+	;;
+fail)
+	printf 'leaked-token\n'
+	printf 'not logged in\n' >&2
+	cat "$dir/token" >&2
+	exit 1
+	;;
+empty)
+	;;
+blank)
+	printf '\n'
+	;;
+multiline)
+	printf 'wrapper: notice\n'
+	printf 'made-up-token\n'
+	;;
+record)
+	printf '%s\n' "$@" > "$dir/args"
+	printf '%s\n' "$GH_PROMPT_DISABLED" > "$dir/prompt-disabled"
+	printf '%s\n' "$GH_NO_UPDATE_NOTIFIER" > "$dir/update-notifier"
+	printf '%s\n' "$PATH" > "$dir/path"
+	printf '%s\n' "${GH_TOKEN-<unset>}" > "$dir/gh-token"
+	printf '%s\n' "${GITHUB_TOKEN-<unset>}" > "$dir/github-token"
+	printf 'recorded-token\n'
+	;;
+timeout)
+	printf 'leaked-token\n'
+	sleep 300 &
+	printf '%s\n' "$!" > "$dir/child-pid"
+	printf 'timeout stderr leaked-token\n' >&2
+	: > "$dir/marker"
+	wait
+	;;
+hang)
+	printf 'leaked-token\n'
+	sleep 300 &
+	printf '%s\n' "$!" > "$dir/child-pid"
+	printf 'cancel stderr\n' >&2
+	: > "$dir/marker"
+	wait
+	;;
+detached-timeout)
+	printf 'leaked-token\n'
+	spawn_detached
+	printf 'detached stderr\n' >&2
+	: > "$dir/marker"
+	wait
+	;;
+detached-exit)
+	spawn_detached
+	: > "$dir/marker"
+	printf 'detached-token\n'
+	exit 0
+	;;
+flood)
+	head -c 200000 /dev/zero | tr '\0' x >&2
+	exit 1
+	;;
+trace-fail)
+	printf 'wrapper: notice\n'
+	printf 'leaked-token\n'
+	printf 'leaked-token\n' >&2
+	printf 'wrapper: notice\n' >&2
+	exit 1
+	;;
+boundary)
+	printf 'leaked-token\n'
+	head -c 490 /dev/zero | tr '\0' x >&2
+	printf 'leaked-token tail more\n' >&2
+	exit 1
+	;;
+gated)
+	: > "$dir/marker"
+	read line < "$dir/gate"
+	cat "$dir/token"
+	;;
+esac
