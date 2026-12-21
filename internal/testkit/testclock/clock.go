@@ -25,7 +25,14 @@ func New(start time.Time) *Clock {
 	return &Clock{now: start.UTC().Round(0)}
 }
 
-// Now returns the current time in UTC without a monotonic clock reading.
+// NewZoned returns a manual clock starting at start, keeping start's location
+// and stripping any monotonic clock reading.
+func NewZoned(start time.Time) *Clock {
+	return &Clock{now: start.Round(0)}
+}
+
+// Now returns the current time in the clock's location without a monotonic
+// clock reading.
 func (c *Clock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()

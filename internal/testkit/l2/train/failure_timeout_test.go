@@ -31,6 +31,7 @@ var l2TrainHTTPClient = &http.Client{Transport: &http.Transport{Proxy: nil}}
 
 type l2TrainEnv struct {
 	timeout     time.Duration
+	clockStart  time.Time
 	train       func(*trainapi.Config)
 	host        func(*host.Config)
 	beforeStart func(*testkit.Harness)
@@ -46,10 +47,15 @@ func l2TrainStart(t *testing.T, configure func(*l2TrainEnv)) *testkit.Harness {
 	if timeout <= 0 {
 		timeout = l2TrainHangTimeout
 	}
-	h := testkit.NewHarness(t,
+	opts := []testkit.Option{
 		testkit.WithTimeout(timeout),
 		testkit.WithTrain(),
 		testkit.WithWritableProjects(l2TrainProject),
+	}
+	if !env.clockStart.IsZero() {
+		opts = append(opts, testkit.WithClockStart(env.clockStart))
+	}
+	opts = append(opts,
 		testkit.WithTrainConfig(func(c *trainapi.Config) {
 			c.PollInterval = l2TrainIdleInterval
 			c.CleanupInterval = l2TrainIdleInterval
@@ -65,6 +71,7 @@ func l2TrainStart(t *testing.T, configure func(*l2TrainEnv)) *testkit.Harness {
 			}
 		}),
 	)
+	h := testkit.NewHarness(t, opts...)
 	if env.beforeStart != nil {
 		env.beforeStart(h)
 	}
