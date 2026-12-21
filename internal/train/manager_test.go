@@ -613,6 +613,133 @@ func TestManagerWithoutMetricsRecorderRecordsNoHistograms(t *testing.T) {
 	managerTestStop(t, m)
 }
 
+// TestManagerMetricsNoopRecorderInjectedFromSharedMetrics checks
+// metrics.NewNoop can be injected into ManagerOptions.Recorder and flows
+// through project wrappers to Service and REST factory without histograms.
+func TestManagerMetricsNoopRecorderInjectedFromSharedMetrics(t *testing.T) {
+	managerTestUseBaselineSeams(t)
+	noop, reader := metrics.NewNoop()
+	var shared metrics.Recorder = noop
+	var restRecorder github.Recorder = shared
+	ext := &managerTestExternal{}
+	project := managerTestProject(141, "acme/noop-explicit")
+	ext.setProjects(project)
+	opts := managerTestOptions(t, ext, newManagerTestClock())
+	opts.Recorder = restRecorder
+	hook := &managerTestFactoryHook{factory: &managerTestFactory{}}
+	hook.install(t)
+	m, err := NewManager(opts)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	if m.recorder != noop {
+		t.Fatalf("manager recorder = %#v, want injected metrics.NewNoop recorder", m.recorder)
+	}
+	managerTestStart(t, m, nil)
+	rt := managerTestRuntimeSnapshot(m)[project.ID]
+	if rt == nil || rt.svc == nil {
+		t.Fatal("project runtime missing after Start")
+	}
+	configs := hook.snapshot()
+	if len(configs) != 1 || configs[0].Recorder == nil {
+		t.Fatalf("factory configs = %+v, want one config with recorder", configs)
+	}
+	svcWrapper, ok := rt.svc.recorder.(projectMetricsRecorder)
+	if !ok || svcWrapper.base != noop || svcWrapper.project != project.Name {
+		t.Errorf("Service recorder = %#v, want project wrapper around noop for %s", rt.svc.recorder, project.Name)
+	}
+	if _, nested := svcWrapper.base.(projectMetricsRecorder); nested {
+		t.Errorf("Service recorder base = %#v, want unwrapped noop recorder", svcWrapper.base)
+	}
+	factoryWrapper, ok := configs[0].Recorder.(projectMetricsRecorder)
+	if !ok || factoryWrapper != svcWrapper {
+		t.Errorf("factory recorder = %#v, want Service project wrapper %#v", configs[0].Recorder, svcWrapper)
+	}
+	rt.svc.recordTickDuration("main", opts.Clock.Now())
+	configs[0].Recorder.RecordHistogram("devflow_github_request_duration_seconds", github.Labels{
+		"method": "BranchHead", "outcome": "ok",
+	}, 0.2)
+	if got := reader.Histograms(); got == nil || len(got) != 0 {
+		t.Fatalf("histograms = %v, want empty slice", got)
+	}
+	managerTestStop(t, m)
+}
+
+func TestManagerProjectRecorderExplicitNoopBase(t *testing.T) {
+	noop, reader := metrics.NewNoop()
+	var base metrics.Recorder = noop
+	rec := projectMetricsRecorder{base: base, project: "acme/app"}
+	rec.RecordHistogram("devflow_github_request_duration_seconds", github.Labels{
+		"method": "BranchHead", "outcome": "ok",
+	}, 0.25)
+	rec.RecordHistogram("devflow_tick_duration_seconds", nil, 0)
+	if got := reader.Histograms(); got == nil || len(got) != 0 {
+		t.Fatalf("histograms = %v, want empty slice", got)
+	}
+}
+
+// TestManagerProjectRecorderSingleWrapRecordsOnce checks manager project
+// wrappers stay one level deep and each service or REST call records one
+// sample with the project label added once.
+func TestManagerProjectRecorderSingleWrapRecordsOnce(t *testing.T) {
+	managerTestUseBaselineSeams(t)
+	ext := &managerTestExternal{}
+	project := managerTestProject(142, "acme/single")
+	ext.setProjects(project)
+	recorder := &managerTestRecorder{}
+	opts := managerTestOptions(t, ext, newManagerTestClock())
+	opts.Recorder = recorder
+	hook := &managerTestFactoryHook{factory: &managerTestFactory{}}
+	hook.install(t)
+	m, err := NewManager(opts)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	managerTestStart(t, m, nil)
+	rt := managerTestRuntimeSnapshot(m)[project.ID]
+	if rt == nil || rt.svc == nil {
+		t.Fatal("project runtime missing after Start")
+	}
+	configs := hook.snapshot()
+	if len(configs) != 1 || configs[0].Recorder == nil {
+		t.Fatalf("factory configs = %+v, want one config with recorder", configs)
+	}
+	svcWrapper, ok := rt.svc.recorder.(projectMetricsRecorder)
+	if !ok || svcWrapper.base != recorder || svcWrapper.project != project.Name {
+		t.Fatalf("Service recorder = %#v, want project wrapper around recorder for %s", rt.svc.recorder, project.Name)
+	}
+	if _, nested := svcWrapper.base.(projectMetricsRecorder); nested {
+		t.Errorf("Service recorder base = %#v, want unwrapped recorder", svcWrapper.base)
+	}
+	factoryWrapper, ok := configs[0].Recorder.(projectMetricsRecorder)
+	if !ok || factoryWrapper != svcWrapper {
+		t.Fatalf("factory recorder = %#v, want Service project wrapper %#v", configs[0].Recorder, svcWrapper)
+	}
+
+	rt.svc.recordTickDuration("main", opts.Clock.Now())
+	names, labels, seconds := recorder.snapshot()
+	if len(names) != 1 || names[0] != "devflow_tick_duration_seconds" || len(seconds) != 1 || seconds[0] != 0 {
+		t.Fatalf("tick samples = %v/%v, want one zero-second tick sample", names, seconds)
+	}
+	if len(labels[0]) != 2 || labels[0]["target"] != "main" || labels[0]["project"] != project.Name {
+		t.Errorf("tick labels = %v, want target=main project=%s", labels[0], project.Name)
+	}
+
+	configs[0].Recorder.RecordHistogram("devflow_github_request_duration_seconds", github.Labels{
+		"method": "BranchHead", "outcome": "ok",
+	}, 0.2)
+	names, labels, seconds = recorder.snapshot()
+	if len(names) != 2 || names[1] != "devflow_github_request_duration_seconds" ||
+		len(seconds) != 2 || seconds[1] != 0.2 {
+		t.Fatalf("request samples = %v/%v, want second request sample of 0.2s", names, seconds)
+	}
+	if len(labels[1]) != 3 || labels[1]["method"] != "BranchHead" ||
+		labels[1]["outcome"] != "ok" || labels[1]["project"] != project.Name {
+		t.Errorf("request labels = %v, want method/outcome/project=%s", labels[1], project.Name)
+	}
+	managerTestStop(t, m)
+}
+
 func TestManagerStartZeroProjectsIdempotentAndStopsCleanly(t *testing.T) {
 	ext := &managerTestExternal{}
 	clk := newManagerTestClock()

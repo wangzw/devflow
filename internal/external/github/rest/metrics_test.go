@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -66,10 +67,22 @@ func (r *mapAliasRecorder) snapshot() []pipeTestSample {
 }
 
 var (
-	_ Recorder         = (*pipeTestRecorder)(nil)
-	_ metrics.Recorder = (*pipeTestRecorder)(nil)
-	_ Recorder         = (*mapAliasRecorder)(nil)
-	_ metrics.Recorder = (*mapAliasRecorder)(nil)
+	_ Recorder          = (*pipeTestRecorder)(nil)
+	_ metrics.Recorder  = (*pipeTestRecorder)(nil)
+	_ Recorder          = (*mapAliasRecorder)(nil)
+	_ metrics.Recorder  = (*mapAliasRecorder)(nil)
+	_ Recorder          = (metrics.Recorder)(nil)
+	_ metrics.Recorder  = (Recorder)(nil)
+	_ Labels            = (metrics.Labels)(nil)
+	_ metrics.Labels    = (Labels)(nil)
+	_ Labels            = (map[string]string)(nil)
+	_ map[string]string = (Labels)(nil)
+	_                   = func(r metrics.Recorder) Recorder { return r }
+	_                   = func(r Recorder) metrics.Recorder { return r }
+	_                   = func(l metrics.Labels) Labels { return l }
+	_                   = func(l Labels) metrics.Labels { return l }
+	_                   = func(l map[string]string) Labels { return l }
+	_                   = func(l Labels) map[string]string { return l }
 )
 
 func (r *pipeTestRecorder) snapshot() []pipeTestSample {
@@ -86,10 +99,12 @@ func (r *pipeTestRecorder) snapshot() []pipeTestSample {
 	return out
 }
 
+const metricsTestRequestDurationName = "devflow_github_request_duration_seconds"
+
 func metricsTestAssertSample(t *testing.T, sample pipeTestSample, method, outcome string, seconds float64) {
 	t.Helper()
-	if sample.name != githubRequestDurationMetric {
-		t.Fatalf("metric name = %q, want %q", sample.name, githubRequestDurationMetric)
+	if sample.name != metricsTestRequestDurationName {
+		t.Fatalf("metric name = %q, want %q", sample.name, metricsTestRequestDurationName)
 	}
 	if sample.labels["method"] != method {
 		t.Fatalf("method label = %q, want %q", sample.labels["method"], method)
@@ -711,6 +726,246 @@ func TestMetricsTransportErrorAndNilRecorder(t *testing.T) {
 		var out struct{ Value string }
 		if err := h.view.getJSON(context.Background(), "BranchHead", "/ok", nil, false, &out); err != nil {
 			t.Fatalf("getJSON() with nil recorder error = %v, want nil", err)
+		}
+	})
+}
+
+func metricsTestAssertNoToken(t *testing.T, sample pipeTestSample, token string) {
+	t.Helper()
+	if strings.Contains(sample.name, token) {
+		t.Fatalf("metric name %q contains token %q", sample.name, token)
+	}
+	if len(sample.labels) != 2 {
+		t.Fatalf("labels = %v, want method and outcome only", sample.labels)
+	}
+	for key, value := range sample.labels {
+		if strings.Contains(key, token) || strings.Contains(value, token) {
+			t.Fatalf("label %q=%q contains token %q", key, value, token)
+		}
+	}
+}
+
+func TestMetricsRestAliasDirectAssignments(t *testing.T) {
+	if githubRequestDurationMetric != metricsTestRequestDurationName {
+		t.Fatalf("metric name constant = %q, want %q", githubRequestDurationMetric, metricsTestRequestDurationName)
+	}
+	sharedLabels := metrics.Labels{"method": "BranchHead", "outcome": "ok"}
+	var labels Labels = sharedLabels
+	var plain map[string]string = labels
+	var roundTrip metrics.Labels = plain
+
+	sharedRecorder := metrics.Recorder(&pipeTestRecorder{})
+	var restRecorder Recorder = sharedRecorder
+	var back metrics.Recorder = restRecorder
+
+	if len(roundTrip) != 2 || roundTrip["method"] != "BranchHead" || roundTrip["outcome"] != "ok" {
+		t.Errorf("labels round trip = %v, want BranchHead/ok", roundTrip)
+	}
+	if restRecorder != sharedRecorder || back != sharedRecorder {
+		t.Error("recorder alias assignments did not preserve the same value")
+	}
+}
+
+func TestMetricsNoopRecorderInjected(t *testing.T) {
+	noop, reader := metrics.NewNoop()
+	var shared metrics.Recorder = noop
+	var restRecorder Recorder = shared
+	clock := newPipeTestClock()
+	after := newPipeTestAfter(clock)
+	h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ok" {
+			clock.Advance(40 * time.Millisecond)
+			pipeTestWriteJSON(w, http.StatusOK, `{"value":"ok"}`)
+			return
+		}
+		clock.Advance(20 * time.Millisecond)
+		pipeTestWriteJSON(w, http.StatusNotFound, `{"message":"missing"}`)
+	}, func(cfg *Config) {
+		cfg.Now = clock.Now
+		cfg.After = after.After
+		cfg.Recorder = restRecorder
+	})
+	recorder := h.view.factory.recorder
+	if recorder == nil {
+		t.Fatal("factory recorder = nil, want metrics noop recorder")
+	}
+	recorder.RecordHistogram(metricsTestRequestDurationName, Labels{
+		"method": "BranchHead", "outcome": "ok",
+	}, 0.3)
+
+	var out struct{ Value string }
+	if err := h.view.getJSON(context.Background(), "BranchHead", "/ok", nil, false, &out); err != nil {
+		t.Fatalf("getJSON(/ok) error = %v, want nil", err)
+	}
+	err := h.view.getJSON(context.Background(), "CheckRuns", "/missing", nil, false, &out)
+	if kind, ok := KindOf(err); !ok || kind != NotFound {
+		t.Fatalf("getJSON(/missing) error = %v, want not-found", err)
+	}
+	if got := reader.Histograms(); got == nil || len(got) != 0 {
+		t.Fatalf("histograms = %v, want empty slice", got)
+	}
+}
+
+func TestMetricsNegativeDurationClampsToZero(t *testing.T) {
+	t.Run("success response after backwards clock", func(t *testing.T) {
+		clock := newPipeTestClock()
+		after := newPipeTestAfter(clock)
+		rec := &pipeTestRecorder{}
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			clock.Advance(-150 * time.Millisecond)
+			pipeTestWriteJSON(w, http.StatusOK, `{"value":"ok"}`)
+		}, func(cfg *Config) {
+			cfg.Now = clock.Now
+			cfg.After = after.After
+			cfg.Recorder = rec
+		})
+		var out struct{ Value string }
+		if err := h.view.getJSON(context.Background(), "BranchHead", "/ok", nil, false, &out); err != nil {
+			t.Fatalf("getJSON() error = %v, want nil", err)
+		}
+		samples := rec.snapshot()
+		if len(samples) != 1 {
+			t.Fatalf("samples = %d, want 1", len(samples))
+		}
+		metricsTestAssertSample(t, samples[0], "BranchHead", "ok", 0)
+	})
+
+	t.Run("error response after backwards clock", func(t *testing.T) {
+		clock := newPipeTestClock()
+		after := newPipeTestAfter(clock)
+		rec := &pipeTestRecorder{}
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			clock.Advance(-2 * time.Hour)
+			pipeTestWriteJSON(w, http.StatusNotFound, `{"message":"missing"}`)
+		}, func(cfg *Config) {
+			cfg.Now = clock.Now
+			cfg.After = after.After
+			cfg.Recorder = rec
+		})
+		var out struct{ Value string }
+		err := h.view.getJSON(context.Background(), "CheckRuns", "/missing", nil, false, &out)
+		if kind, ok := KindOf(err); !ok || kind != NotFound {
+			t.Fatalf("getJSON() error = %v, want not-found", err)
+		}
+		samples := rec.snapshot()
+		if len(samples) != 1 {
+			t.Fatalf("samples = %d, want 1", len(samples))
+		}
+		metricsTestAssertSample(t, samples[0], "CheckRuns", "error", 0)
+	})
+
+	t.Run("direct timer finish keeps finite non-negative duration", func(t *testing.T) {
+		rec := &pipeTestRecorder{}
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			pipeTestWriteJSON(w, http.StatusOK, `{}`)
+		}, func(cfg *Config) {
+			cfg.Recorder = rec
+		})
+		base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+		requestTimer{view: h.view, method: "BranchHead", start: base.Add(time.Hour)}.finishOutcome("ok", base)
+		requestTimer{view: h.view, method: "BranchHead", start: time.Time{}}.finishOutcome(
+			"ok", time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC))
+		samples := rec.snapshot()
+		if len(samples) != 2 {
+			t.Fatalf("samples = %d, want 2", len(samples))
+		}
+		metricsTestAssertSample(t, samples[0], "BranchHead", "ok", 0)
+		for i, sample := range samples {
+			if math.IsNaN(sample.seconds) || math.IsInf(sample.seconds, 0) || sample.seconds < 0 {
+				t.Errorf("sample %d duration = %v, want finite non-negative", i, sample.seconds)
+			}
+		}
+	})
+}
+
+func TestMetricsDoNotLeakTokenOrDuplicateSample(t *testing.T) {
+	const token = "ghp_metricsSecretToken98765"
+
+	t.Run("success with static token", func(t *testing.T) {
+		clock := newPipeTestClock()
+		after := newPipeTestAfter(clock)
+		rec := &pipeTestRecorder{}
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			clock.Advance(80 * time.Millisecond)
+			pipeTestWriteJSON(w, http.StatusOK, `{"value":"ok"}`)
+		}, func(cfg *Config) {
+			cfg.Now = clock.Now
+			cfg.After = after.After
+			cfg.Token = token
+			cfg.Recorder = rec
+		})
+		var out struct{ Value string }
+		if err := h.view.getJSON(context.Background(), "BranchHead", "/ok", nil, false, &out); err != nil {
+			t.Fatalf("getJSON() error = %v, want nil", err)
+		}
+		samples := rec.snapshot()
+		if len(samples) != 1 {
+			t.Fatalf("samples = %d, want 1 request sample", len(samples))
+		}
+		metricsTestAssertSample(t, samples[0], "BranchHead", "ok", 0.08)
+		metricsTestAssertNoToken(t, samples[0], token)
+	})
+
+	t.Run("error with token source", func(t *testing.T) {
+		clock := newPipeTestClock()
+		after := newPipeTestAfter(clock)
+		rec := &pipeTestRecorder{}
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			clock.Advance(50 * time.Millisecond)
+			pipeTestWriteJSON(w, http.StatusNotFound, `{"message":"missing"}`)
+		}, func(cfg *Config) {
+			cfg.Now = clock.Now
+			cfg.After = after.After
+			cfg.Token = ""
+			cfg.TokenSource = pipeTestTokenSourceFunc(func(context.Context) (string, error) {
+				return token, nil
+			})
+			cfg.Recorder = rec
+		})
+		var out struct{ Value string }
+		err := h.view.getJSON(context.Background(), "CheckRuns", "/missing", nil, false, &out)
+		if kind, ok := KindOf(err); !ok || kind != NotFound {
+			t.Fatalf("getJSON() error = %v, want not-found", err)
+		}
+		samples := rec.snapshot()
+		if len(samples) != 1 {
+			t.Fatalf("samples = %d, want 1 request sample", len(samples))
+		}
+		metricsTestAssertSample(t, samples[0], "CheckRuns", "error", 0.05)
+		metricsTestAssertNoToken(t, samples[0], token)
+	})
+
+	t.Run("transport errors with token source", func(t *testing.T) {
+		clock := newPipeTestClock()
+		after := newPipeTestAfter(clock)
+		rec := &pipeTestRecorder{}
+		h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+			pipeTestWriteJSON(w, http.StatusOK, `{}`)
+		}, func(cfg *Config) {
+			cfg.Now = clock.Now
+			cfg.After = after.After
+			cfg.Token = ""
+			cfg.TokenSource = pipeTestTokenSourceFunc(func(context.Context) (string, error) {
+				return token, nil
+			})
+			cfg.Recorder = rec
+			cfg.HTTPClient = &http.Client{Transport: pipeTestRoundTripper(func(*http.Request) (*http.Response, error) {
+				clock.Advance(40 * time.Millisecond)
+				return nil, errors.New("dial failed")
+			})}
+		})
+		var out map[string]any
+		err := h.view.getJSON(context.Background(), "CheckRuns", "/repos/owner/repo/commits/abc/check-runs", nil, false, &out)
+		if kind, ok := KindOf(err); !ok || kind != GitHub {
+			t.Fatalf("getJSON() error = %v, want github-error", err)
+		}
+		samples := rec.snapshot()
+		if len(samples) != 3 {
+			t.Fatalf("samples = %d, want 3 attempts", len(samples))
+		}
+		for _, sample := range samples {
+			metricsTestAssertSample(t, sample, "CheckRuns", "error", 0.04)
+			metricsTestAssertNoToken(t, sample, token)
 		}
 	})
 }
