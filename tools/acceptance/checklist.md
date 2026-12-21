@@ -43,7 +43,7 @@
 | 合并段被用户取消 | 由用户在 merge-train 中取消该合并段。 | 记录操作人和时间。 |
 | 重新构建合并段时冲突 | 在测试仓库的目标分支和单元工作分支上修改同一处，使基于最新 `next_base` 重新构建时产生冲突；另造一个需要改变已批准行为或接口的冲突。机械性冲突由 engineer 在合并段上解决并在 `boarded` 的 `note` 写明；实质性冲突停止上车并先问 architect。 | 只改测试仓库；不改已批准的工作分支。 |
 | 目标分支前进后基于最新 `next_base` 重建合并段 | 单元批准后先不上车，让另一个改动先落到目标分支；保持工作分支和批准的提交不变，在临时 worktree 或临时分支上以 `train.status` 的 `next_base` 为基点重放本单元提交，从重建后的分支提交合并段。 | 不改已批准的工作分支；只改测试仓库。 |
-| 批准后向工作分支推送新提交 | 对一个已批准、尚未上车的单元的工作分支推送一个新提交，等下一次核对。 | 只改测试仓库；不要与内容相同的重建用同一个单元。 |
+| 批准后向工作分支推送新提交 | 对一个已批准、尚未上车的单元的工作分支推送一个新提交，等下一次核对。 | 只改测试仓库；不要与基于最新 `next_base` 重建合并段用同一个单元。 |
 | 目标分支 CI 失败 | 在测试仓库落地一个会使目标分支必需检查失败的提交，随后用新的修复单元修好测试仓库里的检查。 | 只通过测试仓库的提交和 CI workflow 制造。 |
 | 重跑通过但合并列车仍不接收 | 用一个在测试仓库里会偶发失败的检查，使 CI 重跑通过，而 merge-train 对普通合并段仍拒绝接收。 | 不改 merge-train 的配置，只在测试仓库的检查和提交上制造。 |
 | 读不到 GitHub | 在验收专用的系统用户里，让服务调用的 `gh` 登录失效，或者把验收配置的 `external.github-api` 指向本机不监听的地址。连续 3 轮观察失败后出现异常，恢复原配置后自动消失。 | 不改测试仓库以外的任何仓库；只动验收专用的登录或配置，测完还原。 |
@@ -136,16 +136,17 @@
 | 编号 | 时点 | 看哪里 | 通过条件（回答是或否） | 需求 | 结果 | 证据 |
 |---|---|---|---|---|---|---|
 | F-1 | 步骤 1 之后 | `train.status` 中 `tag` 等于该单元 issue 号的合并段的状态；`train.events` 的 `segment_failed` 及 `failure`；engineer-1 的会话记录；`notify.list`。 | merge-train 显示合并段失败，engineer-1 读到了失败的测试和日志；`notify.list` 没有系统发出的合并段检查结果通知。 | `REQ-engineer-027`、`REQ-notice-014` | | |
-| F-2 | 步骤 2 之后 | `train.status` 中该合并段的状态；`ledger.show` 的 `unboarded` 事件的 `note`、`by`、`at` 和当前 `status`；发给 architect-a 的消息。 | engineer-1 让合并段下车，登记了 `unboarded` 并写明失败原因，`status` 为“Unboarded”，消息告诉 architect-a。 | `REQ-engineer-029`、`REQ-ledger-008`、`REQ-workflow-035` | | |
-| F-3 | 步骤 3 之后 | `ledger.show` 的 `events[]`；GitHub issue 标签；送给 architect-a 的消息；`train.status`。 | 事件依次为 `unboarded`、`started`、`submitted` 新提交；issue 标签先回到 `in-progress` 再改为 `needs-acceptance`；重新送审前没有新的 `boarded`。 | `REQ-engineer-029`、`REQ-ledger-018`、`REQ-workflow-015`、`REQ-workflow-010` | | |
-| F-4 | 步骤 4 之后 | `ledger.show` 的 `approved` 与最新 `submitted` 的 `commit`；issue 标签；发给 engineer-1 的消息。 | 批准写明的提交等于重新送审的提交，`needs-acceptance` 标签去掉，消息说明已批准。 | `REQ-ledger-018`、`REQ-workflow-015`、`REQ-architect-016` | | |
-| F-5 | 步骤 5 之后 | `train.status` 新合并段的 `tag`、`branch`、`base`、`head`；`ledger.show` 新的 `boarded` 事件；GitHub issue 状态。 | 新合并段从当前目标分支基点构建，账上登记了新的 `boarded`，同一 unit 只有一个进行中的合并段，issue 状态不变；`reconcile.list` 没有 `previous-mismatch`。 | `REQ-engineer-029`、`REQ-ledger-008`、`REQ-reconcile-020`、`REQ-reconcile-027` | | |
+| F-2 | 步骤 2 之后（实质问题） | `train.status` 中该合并段的状态；`ledger.show` 的 `unboarded` 事件的 `note`、`by`、`at` 和当前 `status`；发给 architect-a 的消息。 | 已批准行为有缺陷或需要实质修改时，engineer-1 让合并段下车，登记了 `unboarded` 并写明失败原因，`status` 为“Unboarded”，消息告诉 architect-a。 | `REQ-engineer-029`、`REQ-ledger-008`、`REQ-workflow-035` | | |
+| F-3 | 步骤 3 之后（实质问题） | `ledger.show` 的 `events[]`；GitHub issue 标签；送给 architect-a 的消息；`train.status`。 | 事件依次为 `unboarded`、`started`、`submitted` 新提交；issue 标签先回到 `in-progress` 再改为 `needs-acceptance`；重新送审前没有新的 `boarded`。 | `REQ-engineer-029`、`REQ-ledger-018`、`REQ-workflow-015`、`REQ-workflow-010` | | |
+| F-4 | 步骤 4 之后（实质问题） | `ledger.show` 的 `approved` 与最新 `submitted` 的 `commit`；issue 标签；发给 engineer-1 的消息。 | 批准写明的提交等于重新送审的提交，`needs-acceptance` 标签去掉，消息说明已批准。 | `REQ-ledger-018`、`REQ-workflow-015`、`REQ-architect-016` | | |
+| F-5 | 步骤 5 之后（实质问题） | `train.status` 新合并段的 `tag`、`branch`、`base`、`head`；`ledger.show` 新的 `boarded` 事件；GitHub issue 状态。 | 新合并段从当前目标分支基点构建，账上登记了新的 `boarded`，同一 unit 只有一个进行中的合并段，issue 状态不变；`reconcile.list` 没有 `previous-mismatch`。 | `REQ-engineer-029`、`REQ-ledger-008`、`REQ-reconcile-020`、`REQ-reconcile-027` | | |
 | F-6 | 步骤 6 之后 | `ledger.show` 的 `landed`、`notify.list` 的 `unit-landed`；清理命令输出和 issue 状态；`train.report` 的 `landed`、`voided`。 | 合并段落地并登记，engineer-1 收到通知并清理 worktree、分支和 PR，issue 关闭为 Completed；`train.report` 只有这一次最终落地，之前的失败段已取消或作废。 | `REQ-engineer-029`、`REQ-engineer-025`、`REQ-ledger-018` | | |
 | F-7 | 结果 | `ledger.show` 的 `unboarded` 事件条数和 `note`；`train.status` 的当前合并段；`train.report`；Dashboard“Units”看板的单元 12 卡片（按所在列的默认状态展开列，再展开详情）。 | 账上恰好有一次带原因的 `unboarded`；合并列车上没有该单元第二个还在的合并段；所在列有卡片时默认收起，展开后 Dashboard 的卡片摘要显示 Boarded 和用时，不显示排队位置或检查结果；刷新时卡片详情和滚动位置保持，状态文字对比度清晰。 | `REQ-ledger-008`、`REQ-engineer-029`、`REQ-dashboard-017`、`REQ-dashboard-040`、`REQ-dashboard-043`、`REQ-dashboard-044`、`REQ-dashboard-046` | | |
 | F-8 | 备选路径 1 之后 | `train.events` 的 `segment_retry_requested` 和最终结果；`ledger.show` 的 `events[]`。 | 与单元无关的失败调用了重试，合并段最终落地；账上仍只有一次上车，没有 `unboarded` 和新事件。 | `REQ-engineer-028`、`REQ-ledger-008` | | |
 | F-9 | 备选路径 2 之后 | `ledger.show` 的 `events[]`；新合并段的 `base`；`train.report`。 | 受前面的合并段连累作废时，事件依次为 `unboarded`、`boarded`，中间没有 `started` 或 `submitted`；新合并段从当前基点重新构建并落地。 | `REQ-engineer-030`、`REQ-ledger-008` | | |
 | F-10 | 备选路径 3 之后 | `train.events` 中该合并段的取消记录；`ledger.show` 的 `unboarded`；engineer-1 给 architect-a 的消息和之后的 `boarded`。 | 被用户取消后登记了 `unboarded`；收到 architect-a 答复之前，没有重新构建或上车。 | `REQ-engineer-031` | | |
 | F-11 | 备选路径 4 之后 | `ledger.show` 的 `events[]` 和 `boarded` 的 `note`；GitHub issue 标签；architect-a 的消息与评审记录；`train.status` 新合并段。 | 机械性冲突在合并段上用推理解决，`boarded` 的 `note` 写明冲突和解决理由，账上没有新的 `started`、`submitted` 或 `approved`，新合并段包含解决冲突的改动并按同一批准落地；需要改变已批准行为、公开接口、范围或验收标准的实质性冲突停止上车，先问 architect-a，必要时事件依次为 `unboarded`、`started`、`submitted`、`approved`、`boarded`，architect-a 只评审改动的部分。 | `REQ-engineer-022`、`REQ-architect-018`、`REQ-workflow-035` | | |
+| F-12 | 备选路径 5 之后 | `train.status` 中失败合并段和新合并段的状态、`tag`、`branch`、`base`、`head`；`train.events` 中原失败段的取消记录和新合并段的检查记录；`ledger.show` 的 `unboarded`、`boarded` 事件、`events[]` 和工作分支 `branch`；工作分支本地和远端末端；GitHub issue 标签；`reconcile.list`。 | engineer-1 先 `train.cancel` 停掉失败合并段，登记 `unboarded` 并写明原因，删除旧段分支；再从最新 `next_base` 在新分支上重建修正后的合并段并提交，以同一批准登记 `boarded`，账上依次为 `unboarded`、`boarded`，没有新的 `started`、`submitted` 或 `approved`；工作分支末端仍是批准的提交，issue 标签不变，失败合并段没有被直接修改或对同一分支重复提交，`reconcile.list` 没有 `previous-mismatch`；merge-train 对新合并段运行全部必需检查后落地。 | `REQ-engineer-029`、`REQ-engineer-022`、`REQ-engineer-050`、`REQ-workflow-061`、`REQ-ledger-008`、`REQ-reconcile-027` | | |
 
 ## [中途换 engineer](../../docs/prd/journeys/journey-change-engineer.md)
 

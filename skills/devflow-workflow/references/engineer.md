@@ -57,9 +57,10 @@ flowchart TB
     retry --> result
     cause -->|机械问题| mech["train.cancel 失败合并段，登记 unboarded，删除旧分支"]
     mech --> board
-    cause -->|实质问题或要下车| unboard["下车，登记 unboarded，处理合并段分支"]
+    cause -->|非实质下车| unboard["下车，登记 unboarded，处理合并段分支"]
     unboard -->|同一批准重建| board
-    unboard -->|要实质返工| confirm["等 architect 答复；要退回时等 returned"]
+    cause -->|实质问题| substantive["下车，登记 unboarded，处理合并段分支"]
+    substantive --> confirm["返回 architect，等答复；要退回时等 returned"]
     confirm --> start
 ```
 
@@ -173,7 +174,7 @@ flowchart TB
 4. 接收之后登记 `boarded`，写明合并段的 `branch`、末端 `commit` 和 `base`，三项都必填，与提交给 merge-train 的相同；在合并段上解决过冲突的，在 `note` 里简要写明冲突和解决理由。会话中断过而不记得的，照 `SKILL.md`“查找单元的合并段”查；已经落地的，`branch` 从 `train.events` 的 `segment_accepted` 取，读法见那一节第 4 步。
 5. 等 merge-train 的结果，办法见下一节。等待中断了就重新等，并补看中断期间的结果。
 
-下车时登记 `unboarded`，同时删除那个合并段的分支；删除之前先查 `train.status`，确认没有还没结束的合并段使用它，再照“清理的办法”第 4 步确认它的内容已经在工作分支或目标分支上，不在两处的先问 architect；分支已经不在的算完成。
+下车时登记 `unboarded`，同时删除那个合并段的分支；删除之前先查 `train.status`，确认没有还没结束的合并段使用它，再照“清理的办法”第 4 步确认它的内容已经在工作分支或目标分支上，不在两处的先问 architect；分支已经不在的算完成。同一已批准单元因合并段失败、机械修正或目标变化需要重建时，删除旧合并段分支不需要这项内容确认：本单元已批准的提交仍在工作分支上，新合并段会从最新 `next_base` 重放它们重建。其他下车情况仍按前面的确认要求处理。
 
 一个合并段只放一个单元，不等几个单元凑在一起，也不为避开冲突或时好时坏的测试而隔开提交。
 
