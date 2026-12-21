@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -70,6 +71,33 @@ func TestConfigDefaults(t *testing.T) {
 	}
 	if transport.ResponseHeaderTimeout != 15*time.Second {
 		t.Errorf("ResponseHeaderTimeout = %v, want 15s", transport.ResponseHeaderTimeout)
+	}
+	if transport.HTTP2 == nil {
+		t.Fatal("HTTP2 config is nil")
+	}
+	if transport.HTTP2.SendPingTimeout != 30*time.Second {
+		t.Errorf("HTTP2 SendPingTimeout = %v, want 30s", transport.HTTP2.SendPingTimeout)
+	}
+	if transport.HTTP2.PingTimeout != 10*time.Second {
+		t.Errorf("HTTP2 PingTimeout = %v, want 10s", transport.HTTP2.PingTimeout)
+	}
+	if fac.httpClient.Timeout != 0 {
+		t.Errorf("default client Timeout = %v, want 0", fac.httpClient.Timeout)
+	}
+	if fac.httpClient.CheckRedirect == nil {
+		t.Fatal("default client CheckRedirect = nil, want ErrUseLastResponse")
+	}
+	if redirectErr := fac.httpClient.CheckRedirect(nil, nil); !errors.Is(redirectErr, http.ErrUseLastResponse) {
+		t.Errorf("default client CheckRedirect error = %v, want ErrUseLastResponse", redirectErr)
+	}
+	if fac.noRedirectClient == nil || fac.noRedirectClient == fac.httpClient {
+		t.Fatal("noRedirectClient is nil or aliases the default client")
+	}
+	if fac.noRedirectClient.Transport != fac.httpClient.Transport {
+		t.Fatal("noRedirectClient does not share the default transport")
+	}
+	if redirectErr := fac.noRedirectClient.CheckRedirect(nil, nil); !errors.Is(redirectErr, http.ErrUseLastResponse) {
+		t.Errorf("noRedirectClient CheckRedirect error = %v, want ErrUseLastResponse", redirectErr)
 	}
 	if fac.now == nil {
 		t.Fatal("Now = nil, want time.Now")
@@ -366,6 +394,146 @@ func TestNewHTTPClientInjectionUnchanged(t *testing.T) {
 	if err := fac.noRedirectClient.CheckRedirect(nil, nil); !errors.Is(err, http.ErrUseLastResponse) {
 		t.Fatalf("noRedirectClient CheckRedirect error = %v, want ErrUseLastResponse", err)
 	}
+}
+
+// TestClientDefaultTransportHTTP2HealthCheck checks the default client clones
+// http.DefaultTransport with the shared pool and HTTP/2 health-check settings.
+func TestClientDefaultTransportHTTP2HealthCheck(t *testing.T) {
+	f, err := New(Config{
+		Owner: "owner",
+		Repo:  "repo",
+		Token: "tok",
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v, want nil", err)
+	}
+	fac := f.(*factory)
+	if fac.httpClient.Transport == http.DefaultTransport {
+		t.Fatal("default transport was not cloned")
+	}
+	tr, ok := fac.httpClient.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("default transport = %T, want *http.Transport", fac.httpClient.Transport)
+	}
+	t.Cleanup(tr.CloseIdleConnections)
+	if tr.MaxIdleConns != 64 || tr.MaxIdleConnsPerHost != 32 {
+		t.Errorf("idle conns = (%d, %d), want (64, 32)", tr.MaxIdleConns, tr.MaxIdleConnsPerHost)
+	}
+	if tr.IdleConnTimeout != 90*time.Second ||
+		tr.TLSHandshakeTimeout != 10*time.Second ||
+		tr.ResponseHeaderTimeout != 15*time.Second {
+		t.Errorf("timeouts = (%v, %v, %v), want (90s, 10s, 15s)",
+			tr.IdleConnTimeout, tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout)
+	}
+	if tr.HTTP2 == nil {
+		t.Fatal("HTTP2 config is nil")
+	}
+	if tr.HTTP2.SendPingTimeout != 30*time.Second || tr.HTTP2.PingTimeout != 10*time.Second {
+		t.Errorf("HTTP2 ping timeouts = (%v, %v), want (30s, 10s)",
+			tr.HTTP2.SendPingTimeout, tr.HTTP2.PingTimeout)
+	}
+	if fac.httpClient.Timeout != 0 {
+		t.Errorf("default client Timeout = %v, want 0", fac.httpClient.Timeout)
+	}
+	if fac.httpClient.CheckRedirect == nil {
+		t.Fatal("default client CheckRedirect = nil, want ErrUseLastResponse")
+	}
+	if redirectErr := fac.httpClient.CheckRedirect(nil, nil); !errors.Is(redirectErr, http.ErrUseLastResponse) {
+		t.Errorf("default client CheckRedirect error = %v, want ErrUseLastResponse", redirectErr)
+	}
+}
+
+// TestClientDefaultTransportFallback checks a non-*http.Transport
+// DefaultTransport falls back to an equivalently configured *http.Transport.
+func TestClientDefaultTransportFallback(t *testing.T) {
+	base := pipeTestRoundTripper(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("unused")
+	})
+	tr := configuredTransport(base)
+	t.Cleanup(tr.CloseIdleConnections)
+	if tr.Proxy == nil {
+		t.Fatal("fallback transport Proxy = nil, want ProxyFromEnvironment")
+	}
+	if tr.MaxIdleConns != 64 || tr.MaxIdleConnsPerHost != 32 {
+		t.Errorf("idle conns = (%d, %d), want (64, 32)", tr.MaxIdleConns, tr.MaxIdleConnsPerHost)
+	}
+	if tr.IdleConnTimeout != 90*time.Second ||
+		tr.TLSHandshakeTimeout != 10*time.Second ||
+		tr.ResponseHeaderTimeout != 15*time.Second {
+		t.Errorf("timeouts = (%v, %v, %v), want (90s, 10s, 15s)",
+			tr.IdleConnTimeout, tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout)
+	}
+	if tr.HTTP2 == nil || tr.HTTP2.SendPingTimeout != 30*time.Second || tr.HTTP2.PingTimeout != 10*time.Second {
+		t.Fatalf("HTTP2 config = %+v, want send ping 30s and ping 10s", tr.HTTP2)
+	}
+}
+
+// TestClientDefaultTransportRequest checks the default client reaches an
+// httptest server and does not follow redirects automatically.
+func TestClientDefaultTransportRequest(t *testing.T) {
+	t.Run("request succeeds", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"abc123"}}`)
+		}))
+		t.Cleanup(server.Close)
+		f, err := New(Config{
+			Owner:   "owner",
+			Repo:    "repo",
+			Token:   "tok",
+			BaseURL: server.URL,
+		})
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		sha, err := f.View("main").BranchHead(context.Background(), "main")
+		if err != nil {
+			t.Fatalf("BranchHead() error = %v, want nil", err)
+		}
+		if sha != "abc123" {
+			t.Fatalf("BranchHead() = %q, want abc123", sha)
+		}
+	})
+
+	t.Run("redirect not followed", func(t *testing.T) {
+		var targetRequests atomic.Int32
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			targetRequests.Add(1)
+			pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"wrong"}}`)
+		}))
+		t.Cleanup(target.Close)
+		var sourceRequests atomic.Int32
+		source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sourceRequests.Add(1)
+			http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
+		}))
+		t.Cleanup(source.Close)
+		f, err := New(Config{
+			Owner:   "owner",
+			Repo:    "repo",
+			Token:   "tok",
+			BaseURL: source.URL,
+		})
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		_, err = f.View("main").BranchHead(context.Background(), "main")
+		if err == nil {
+			t.Fatal("BranchHead() error = nil, want redirect error")
+		}
+		if kind, ok := KindOf(err); !ok || kind != GitHub {
+			t.Fatalf("BranchHead() error = %v, want github-error", err)
+		}
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusFound {
+			t.Fatalf("BranchHead() error = %#v, want status 302", err)
+		}
+		if sourceRequests.Load() != 1 {
+			t.Fatalf("source requests = %d, want 1", sourceRequests.Load())
+		}
+		if targetRequests.Load() != 0 {
+			t.Fatalf("redirect target requests = %d, want 0", targetRequests.Load())
+		}
+	})
 }
 
 // TestNewAppliesCustomSettings checks explicit Config values override every
