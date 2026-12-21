@@ -93,6 +93,14 @@ new_case display-name
 sed -i 's/mcp__devflow__ledger_record/mcp__devflow__ledger_recrod/g' "$case_dir/SKILL.md"
 expect_failure "misspelled display name" "$case_dir/SKILL.md" "display name mcp__devflow__ledger_recrod is not in the interface list"
 
+new_case train-display-name
+sed -i 's/mcp__devflow__train_status/mcp__devflow__train_stauts/g' "$case_dir/SKILL.md"
+expect_failure "misspelled train display name" "$case_dir/SKILL.md" "display name mcp__devflow__train_stauts is not in the interface list"
+
+new_case train-tool-name
+sed -i "s/${tick}train\.status${tick}/${tick}train.stauts${tick}/g" "$case_dir/SKILL.md"
+expect_failure "misspelled train tool name" "$case_dir/SKILL.md" "tool name train.stauts is not in the interface list"
+
 new_case allowed-correct-tool
 printf '\n%s %s\n' "\`ledger.correct\`" "\`mcp__devflow__ledger_correct\`" >> "$case_dir/SKILL.md"
 if ! allowed_output=$("$check" "$case_dir" 2>&1); then
@@ -176,6 +184,14 @@ expect_failure "docs/ text without a link" "$case_dir/SKILL.md" "forbidden refer
 new_case docs-link
 printf '\n%s\n' "${data[docs_link]}" >> "$case_dir/SKILL.md"
 expect_failure "relative link to docs" "$case_dir/SKILL.md" "../docs/design/modules/design-skill.md points outside the skill directory"
+
+new_case docs-url-allowed
+printf '\n%s\n' "${data[docs_url]}" >> "$case_dir/SKILL.md"
+if ! docs_url_output=$("$check" "$case_dir" 2>&1); then
+  echo "Case docs-url-allowed should pass but failed:" >&2
+  printf '%s\n' "$docs_url_output" >&2
+  failures=$((failures + 1))
+fi
 
 new_case outside-link
 printf '\n%s\n' "${data[outside_link]}" >> "$case_dir/SKILL.md"

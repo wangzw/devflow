@@ -37,14 +37,19 @@ add_error() {
 
 # Tool names come from the external interface contract sections of
 # docs/design/modules/design-session.md, docs/design/modules/design-ledger.md,
-# docs/design/modules/design-notify.md, and docs/design/modules/design-reconcile.md;
-# the config item reconcile.rules comes from the configuration section of
+# docs/design/modules/design-notify.md, docs/design/modules/design-reconcile.md,
+# and docs/design/modules/design-train.md; train.event is the MCP events source
+# and train.watch is HTTP SSE only, also listed so prose can name them; the
+# config item reconcile.rules comes from the configuration section of
 # docs/design/modules/design-host.md.
 allowed_tools=(
   session.register session.rename
   ledger.create ledger.update ledger.record ledger.delete ledger.decide ledger.correct ledger.raise ledger.resolve ledger.start_wait ledger.end_wait ledger.link_agent ledger.unlink_agent ledger.show
   notify.list
   reconcile.list reconcile.dismiss
+  train.status train.submit train.cancel train.retry train.accept
+  train.events train.report train.sync train.watch train.pause train.resume
+  train.config train.event
 )
 declare -A allowed_tool_set=()
 declare -A allowed_display_set=()
@@ -53,6 +58,13 @@ for tool in "${allowed_tools[@]}"; do
   allowed_display_set["${tool//./_}"]=1
 done
 allowed_tool_set["reconcile.rules"]=1
+for identifier in \
+  train.enabled train.allowed-targets train.max-targets train.train-capacity \
+  train.poll-interval train.failure-timeout train.max-concurrent-jobs \
+  train.self-hosted-labels train.history-retention train.event-retention \
+  train.cleanup-interval train.projects train.default-target train.github train.observe; do
+  allowed_tool_set["$identifier"]=1
+done
 
 is_allowed_tool() {
   [ -n "${allowed_tool_set[$1]+x}" ]
@@ -60,6 +72,16 @@ is_allowed_tool() {
 
 is_allowed_display_name() {
   [ -n "${allowed_display_set[$1]+x}" ]
+}
+
+is_allowed_display_prefix() {
+  local prefix="$1" name
+  for name in "${!allowed_display_set[@]}"; do
+    if [[ "$name" == "$prefix"* ]]; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 # Table rule: take the section whose level-two heading is exactly heading, up to the
@@ -190,9 +212,10 @@ check_table_names() {
   done <<<"$actual"
 }
 
-# Extract every mcp__devflow__<name> (except the prefix on its own) and dotted names
-# beginning with one of the four prefixes, including forms in diagrams without
-# backticks. Print line number, kind, and name, where kind is display or dotted.
+# Extract every mcp__devflow__<name> (except the prefix on its own), including
+# a trailing * wildcard such as mcp__devflow__train_*, and dotted names beginning
+# with one of the four tool prefixes or train, including forms in diagrams
+# without backticks. Print line number, kind, and name, where kind is display or dotted.
 extract_tool_names() {
   local file="$1"
   awk '
@@ -202,13 +225,13 @@ extract_tool_names() {
       sub(/\r$/, "", line)
 
       rest = line
-      while (match(rest, prefix "[A-Za-z0-9_]+")) {
+      while (match(rest, prefix "[A-Za-z0-9_]+\\*?")) {
         print NR "\tdisplay\t" substr(rest, RSTART + length(prefix), RLENGTH - length(prefix))
         rest = substr(rest, RSTART + RLENGTH)
       }
 
       rest = line
-      while (match(rest, /(ledger|session|notify|reconcile)\.[A-Za-z0-9_]+/)) {
+      while (match(rest, /(ledger|session|notify|reconcile)\.[A-Za-z0-9_]+|train\.[A-Za-z0-9_-]+/)) {
         before = (RSTART > 1) ? substr(rest, RSTART - 1, 1) : ""
         if (before !~ /[A-Za-z0-9_-]/) {
           print NR "\tdotted\t" substr(rest, RSTART, RLENGTH)
@@ -237,7 +260,11 @@ check_tool_names() {
     fi
     case "$kind" in
       display)
-        if ! is_allowed_display_name "$name"; then
+        if [[ "$name" == *'*' ]]; then
+          if ! is_allowed_display_prefix "${name%\*}"; then
+            add_error "$file: line $line_no: display name mcp__devflow__$name is not in the interface list"
+          fi
+        elif ! is_allowed_display_name "$name"; then
           add_error "$file: line $line_no: display name mcp__devflow__$name is not in the interface list"
         fi
         ;;
@@ -251,9 +278,12 @@ check_tool_names() {
 }
 
 # Prose must not contain docs/, requirement ids, ADR ids, or REF- ids.
+# Absolute http(s) URLs are matched as one token and skipped by the caller, so
+# a link to an online repository document is allowed while a local docs/ path
+# or a relative link outside the skill directory is still rejected.
 extract_forbidden_refs() {
   local file="$1"
-  grep -nEo 'docs/|REQ-[A-Za-z0-9-]+|ADR-[A-Za-z0-9-]+|REF-[A-Za-z0-9-]+' -- "$file"
+  grep -nEo 'https?://[^][()<>[:space:]]+|docs/|REQ-[A-Za-z0-9-]+|ADR-[A-Za-z0-9-]+|REF-[A-Za-z0-9-]+' -- "$file"
 }
 
 check_forbidden_refs() {
@@ -277,6 +307,9 @@ check_forbidden_refs() {
     fi
     line_no="${result%%:*}"
     match="${result#*:}"
+    if [[ "$match" == http://* || "$match" == https://* ]]; then
+      continue
+    fi
     add_error "$file: line $line_no: forbidden reference $match"
   done <<<"$refs"
 }

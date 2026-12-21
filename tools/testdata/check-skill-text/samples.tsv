@@ -1,5 +1,6 @@
 # Sample lines appended to copies of the Chinese skill documents in check-skill-text-test.sh, and one mutated heading.
 docs_text	另外参见 docs/design/modules/design-skill.md 的说明。
+docs_url	另见仓库的[迁移指南](https://github.com/wangzw/devflow/blob/main/docs/migration.md)。
 docs_link	见[设计文档](../docs/design/modules/design-skill.md)。
 outside_link	见[设计文档](../design/modules/design-skill.md)。
 absolute_link	见[主机配置](/etc/hosts)。
