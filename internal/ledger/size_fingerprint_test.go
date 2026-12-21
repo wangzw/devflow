@@ -4,18 +4,17 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	gosqlite "github.com/glebarez/go-sqlite"
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/dbtx"
@@ -330,8 +329,6 @@ func TestSizeFingerprintQueryFailureLogsError(t *testing.T) {
 	}
 }
 
-var sizeCancelFunctionSeq atomic.Int64
-
 type sizeDeadlineContext struct {
 	done    chan struct{}
 	expired atomic.Bool
@@ -379,25 +376,41 @@ func newReadySizeEnv(t *testing.T) *sizeEnv {
 	return e
 }
 
-func registerCancelSizeFunction(t *testing.T, expire *func()) string {
+func installCancelSizeFingerprintQuery(t *testing.T, e *sizeEnv, expire func()) {
 	t.Helper()
-	name := fmt.Sprintf("devflow_ledger_cancel_size_%d", sizeCancelFunctionSeq.Add(1))
-	if err := gosqlite.RegisterScalarFunction(name, 0, func(*gosqlite.FunctionContext, []driver.Value) (driver.Value, error) {
-		(*expire)()
-		return int64(1), nil
+	const callbackName = "ledger-test-cancel-size-fingerprint"
+	if err := e.f.db.Callback().Row().After("gorm:row").Register(callbackName, func(tx *gorm.DB) {
+		if !strings.Contains(tx.Statement.SQL.String(), "FROM event_sizes") {
+			return
+		}
+		rows, ok := tx.Statement.Dest.(*sql.Rows)
+		if !ok {
+			t.Errorf("fingerprint row query destination = %T, want *sql.Rows", tx.Statement.Dest)
+			return
+		}
+		expire()
+		waitCanceledSizeRows(t, rows)
 	}); err != nil {
-		t.Fatalf("registering cancel scalar function: %v", err)
+		t.Fatalf("registering fingerprint cancellation callback: %v", err)
 	}
-	return name
+	t.Cleanup(func() {
+		if err := e.f.db.Callback().Row().Remove(callbackName); err != nil {
+			t.Errorf("removing fingerprint cancellation callback: %v", err)
+		}
+	})
 }
 
-func installCancelSizeView(t *testing.T, e *sizeEnv, name string) {
+func waitCanceledSizeRows(t *testing.T, rows *sql.Rows) {
 	t.Helper()
-	if err := e.f.db.Exec("ALTER TABLE event_sizes RENAME TO event_sizes_cancel_source").Error; err != nil {
-		t.Fatalf("renaming event_sizes: %v", err)
-	}
-	if err := e.f.db.Exec("CREATE VIEW event_sizes AS SELECT * FROM event_sizes_cancel_source WHERE " + name + "() = 1").Error; err != nil {
-		t.Fatalf("creating event_sizes view: %v", err)
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for rows.Err() == nil {
+		select {
+		case <-deadline.C:
+			t.Fatal("timed out waiting for canceled fingerprint rows to close")
+		default:
+			runtime.Gosched()
+		}
 	}
 }
 
@@ -409,18 +422,18 @@ func requireNoCanceledSizeFingerprintLog(t *testing.T, logBuf *bytes.Buffer) {
 	}
 }
 
+// TestSizeFingerprintCancellationDoesNotLogError checks that cancelling the
+// transaction context while the fingerprint rows are open is reported as a
+// cancellation error without a failure log, rather than returning a partial
+// fingerprint.
 func TestSizeFingerprintCancellationDoesNotLogError(t *testing.T) {
-	t.Parallel()
 	t.Run("canceled", func(t *testing.T) {
-		var expire func()
-		name := registerCancelSizeFunction(t, &expire)
 		e := newReadySizeEnv(t)
 		var logBuf bytes.Buffer
 		e.f.svc.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		expire = cancel
-		installCancelSizeView(t, e, name)
+		installCancelSizeFingerprintQuery(t, e, cancel)
 
 		var got map[external.ProjectID]string
 		err := dbtx.Read(ctx, e.f.db, func(tx *gorm.DB) error {
@@ -438,14 +451,11 @@ func TestSizeFingerprintCancellationDoesNotLogError(t *testing.T) {
 	})
 
 	t.Run("deadline", func(t *testing.T) {
-		var expire func()
-		name := registerCancelSizeFunction(t, &expire)
 		e := newReadySizeEnv(t)
 		var logBuf bytes.Buffer
 		e.f.svc.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		ctx := newSizeDeadlineContext()
-		expire = ctx.expire
-		installCancelSizeView(t, e, name)
+		installCancelSizeFingerprintQuery(t, e, ctx.expire)
 
 		var got map[external.ProjectID]string
 		err := dbtx.Read(ctx, e.f.db, func(tx *gorm.DB) error {
