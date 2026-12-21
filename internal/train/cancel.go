@@ -6,6 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/problem"
 )
 
@@ -106,7 +107,7 @@ func (s *Service) Cancel(ctx context.Context, in CancelRequest) (CancelResponse,
 	}, nil
 }
 
-func validateCancelRequest(in CancelRequest) *problem.Error {
+func validateCancelRequest(in CancelRequest) *apperr.Error {
 	if perr := validateRequestedByField(in.RequestedBy); perr != nil {
 		return perr
 	}

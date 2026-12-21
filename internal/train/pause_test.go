@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 // TestPauseValidationAndTargetErrors checks pause request validation and target lookup failures without state changes.
@@ -46,78 +46,92 @@ func TestPauseValidationAndTargetErrors(t *testing.T) {
 	cases := []struct {
 		name       string
 		req        PauseRequest
+		wantCode   apperr.Code
 		wantStatus int
+		wantTitle  string
 		wantDetail string
 		targetExt  bool
 	}{
 		{
 			name:       "disallowed target",
 			req:        PauseRequest{Target: "feature/x", Reason: "r", RequestedBy: "op"},
+			wantCode:   apperr.InvalidArgument,
 			wantStatus: 400,
+			wantTitle:  "Bad Request",
+			wantDetail: "target is not allowed",
 			targetExt:  true,
 		},
 		{
 			name:       "unregistered target",
 			req:        PauseRequest{Target: "integ/unknown", Reason: "r", RequestedBy: "op"},
+			wantCode:   apperr.NotFound,
 			wantStatus: 404,
+			wantTitle:  "target not found",
+			wantDetail: "target is not registered or is invalid",
 		},
 		{
 			name:       "invalid target",
 			req:        PauseRequest{Target: "integ/invalid", Reason: "r", RequestedBy: "op"},
+			wantCode:   apperr.NotFound,
 			wantStatus: 404,
+			wantTitle:  "target not found",
+			wantDetail: "target is not registered or is invalid",
 		},
 		{
 			name:       "missing requested_by",
 			req:        PauseRequest{Target: "main", Reason: "r"},
+			wantCode:   apperr.InvalidArgument,
 			wantStatus: 400,
+			wantTitle:  "Bad Request",
 			wantDetail: "requested_by is required",
 		},
 		{
 			name:       "blank requested_by",
 			req:        PauseRequest{Target: "main", Reason: "r", RequestedBy: "   "},
+			wantCode:   apperr.InvalidArgument,
 			wantStatus: 400,
+			wantTitle:  "Bad Request",
 			wantDetail: "requested_by is required",
 		},
 		{
 			name:       "requested_by over 1024 bytes",
 			req:        PauseRequest{Target: "main", Reason: "r", RequestedBy: longASCII},
+			wantCode:   apperr.InvalidArgument,
 			wantStatus: 400,
+			wantTitle:  "Bad Request",
 			wantDetail: "requested_by must be at most 1024 bytes",
 		},
 		{
 			name:       "multibyte requested_by over 1024 bytes",
 			req:        PauseRequest{Target: "main", Reason: "r", RequestedBy: longMultibyte},
+			wantCode:   apperr.InvalidArgument,
 			wantStatus: 400,
+			wantTitle:  "Bad Request",
 			wantDetail: "requested_by must be at most 1024 bytes",
 		},
 		{
 			name:       "reason over 1024 bytes",
 			req:        PauseRequest{Target: "main", Reason: longASCII, RequestedBy: "op"},
+			wantCode:   apperr.InvalidArgument,
 			wantStatus: 400,
+			wantTitle:  "Bad Request",
 			wantDetail: "reason must be at most 1024 bytes",
 		},
 		{
 			name:       "multibyte reason over 1024 bytes",
 			req:        PauseRequest{Target: "main", Reason: longMultibyte, RequestedBy: "op"},
+			wantCode:   apperr.InvalidArgument,
 			wantStatus: 400,
+			wantTitle:  "Bad Request",
 			wantDetail: "reason must be at most 1024 bytes",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, pauseErr := env.svc.Pause(ctx, tc.req)
-			if pauseErr == nil {
-				t.Fatal("Pause succeeded, want problem error")
-			}
-			perr := wi1Problem(t, pauseErr)
-			if perr.Status != tc.wantStatus {
-				t.Errorf("Pause problem status = %d, want %d", perr.Status, tc.wantStatus)
-			}
-			if tc.wantDetail != "" && perr.Detail != tc.wantDetail {
-				t.Errorf("Pause problem detail = %q, want %q", perr.Detail, tc.wantDetail)
-			}
-			ext := perr.Ext
+			aerr := wi1AssertAppError(t, pauseErr, tc.wantCode, tc.wantStatus, tc.wantTitle, tc.wantDetail)
 			if tc.targetExt {
+				ext := aerr.Extensions
 				if ext["target"] != tc.req.Target {
 					t.Errorf("target extension = %#v, want %q", ext["target"], tc.req.Target)
 				}
@@ -505,7 +519,7 @@ func TestPauseProjectIsolation(t *testing.T) {
 	if err == nil {
 		t.Fatal("Resume B on unpaused project succeeded")
 	}
-	wi1AssertProblem(t, err, problem.ProblemTypePrefix+"invalid-state", http.StatusConflict, "target is not paused", "target is not paused")
+	wi1AssertAppError(t, err, apperr.InvalidState, http.StatusConflict, "target is not paused", "target is not paused")
 
 	respB, err := svcB.Pause(ctx, PauseRequest{Target: "main", Reason: "project B", RequestedBy: "ops-b"})
 	if err != nil {
@@ -560,78 +574,92 @@ func TestResumeValidationAndTargetErrors(t *testing.T) {
 	cases := []struct {
 		name       string
 		req        ResumeRequest
+		wantCode   apperr.Code
 		wantStatus int
+		wantTitle  string
 		wantDetail string
 		targetExt  bool
 	}{
 		{
 			name:       "disallowed target",
 			req:        ResumeRequest{Target: "feature/x", RequestedBy: "op"},
+			wantCode:   apperr.InvalidArgument,
 			wantStatus: 400,
+			wantTitle:  "Bad Request",
+			wantDetail: "target is not allowed",
 			targetExt:  true,
 		},
 		{
 			name:       "unregistered target",
 			req:        ResumeRequest{Target: "integ/unknown", RequestedBy: "op"},
+			wantCode:   apperr.NotFound,
 			wantStatus: 404,
+			wantTitle:  "target not found",
+			wantDetail: "target is not registered or is invalid",
 		},
 		{
 			name:       "invalid target",
 			req:        ResumeRequest{Target: "integ/invalid", RequestedBy: "op"},
+			wantCode:   apperr.NotFound,
 			wantStatus: 404,
+			wantTitle:  "target not found",
+			wantDetail: "target is not registered or is invalid",
 		},
 		{
 			name:       "missing requested_by",
 			req:        ResumeRequest{Target: "main"},
+			wantCode:   apperr.InvalidArgument,
 			wantStatus: 400,
+			wantTitle:  "Bad Request",
 			wantDetail: "requested_by is required",
 		},
 		{
 			name:       "blank requested_by",
 			req:        ResumeRequest{Target: "main", RequestedBy: "  "},
+			wantCode:   apperr.InvalidArgument,
 			wantStatus: 400,
+			wantTitle:  "Bad Request",
 			wantDetail: "requested_by is required",
 		},
 		{
 			name:       "requested_by over 1024 bytes",
 			req:        ResumeRequest{Target: "main", RequestedBy: longASCII},
+			wantCode:   apperr.InvalidArgument,
 			wantStatus: 400,
+			wantTitle:  "Bad Request",
 			wantDetail: "requested_by must be at most 1024 bytes",
 		},
 		{
 			name:       "multibyte requested_by over 1024 bytes",
 			req:        ResumeRequest{Target: "main", RequestedBy: longMultibyte},
+			wantCode:   apperr.InvalidArgument,
 			wantStatus: 400,
+			wantTitle:  "Bad Request",
 			wantDetail: "requested_by must be at most 1024 bytes",
 		},
 		{
 			name:       "reason over 1024 bytes",
 			req:        ResumeRequest{Target: "main", Reason: longASCII, RequestedBy: "op"},
+			wantCode:   apperr.InvalidArgument,
 			wantStatus: 400,
+			wantTitle:  "Bad Request",
 			wantDetail: "reason must be at most 1024 bytes",
 		},
 		{
 			name:       "multibyte reason over 1024 bytes",
 			req:        ResumeRequest{Target: "main", Reason: longMultibyte, RequestedBy: "op"},
+			wantCode:   apperr.InvalidArgument,
 			wantStatus: 400,
+			wantTitle:  "Bad Request",
 			wantDetail: "reason must be at most 1024 bytes",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := env.svc.Resume(ctx, tc.req)
-			if err == nil {
-				t.Fatal("Resume succeeded, want problem error")
-			}
-			perr := wi1Problem(t, err)
-			if perr.Status != tc.wantStatus {
-				t.Errorf("Resume problem status = %d, want %d", perr.Status, tc.wantStatus)
-			}
-			if tc.wantDetail != "" && perr.Detail != tc.wantDetail {
-				t.Errorf("Resume problem detail = %q, want %q", perr.Detail, tc.wantDetail)
-			}
-			ext := perr.Ext
+			aerr := wi1AssertAppError(t, err, tc.wantCode, tc.wantStatus, tc.wantTitle, tc.wantDetail)
 			if tc.targetExt {
+				ext := aerr.Extensions
 				if ext["target"] != tc.req.Target {
 					t.Errorf("target extension = %#v, want %q", ext["target"], tc.req.Target)
 				}
@@ -696,7 +724,7 @@ func TestResumeNotPausedInvalidState(t *testing.T) {
 	if _, resumeErr := env.svc.Resume(ctx, ResumeRequest{Target: "main", RequestedBy: "op"}); resumeErr == nil {
 		t.Fatal("Resume on unpaused target succeeded")
 	} else {
-		wi1AssertProblem(t, resumeErr, problem.ProblemTypePrefix+"invalid-state", http.StatusConflict, "target is not paused", "target is not paused")
+		wi1AssertAppError(t, resumeErr, apperr.InvalidState, http.StatusConflict, "target is not paused", "target is not paused")
 	}
 
 	brokenRow := rowBefore
@@ -711,7 +739,7 @@ func TestResumeNotPausedInvalidState(t *testing.T) {
 	if _, resumeErr := env.svc.Resume(ctx, ResumeRequest{Target: "main", RequestedBy: "op"}); resumeErr == nil {
 		t.Fatal("Resume on broken but unpaused target succeeded")
 	} else {
-		wi1AssertProblem(t, resumeErr, problem.ProblemTypePrefix+"invalid-state", http.StatusConflict, "target is not paused", "target is not paused")
+		wi1AssertAppError(t, resumeErr, apperr.InvalidState, http.StatusConflict, "target is not paused", "target is not paused")
 	}
 
 	rowAfter := wi1LoadTarget(t, env, "main")
@@ -833,7 +861,7 @@ func TestResumeClearsPauseAppendsEventAndReturnsRunning(t *testing.T) {
 	if _, err := env.svc.Resume(ctx, ResumeRequest{Target: "main", Reason: "again", RequestedBy: "op-three"}); err == nil {
 		t.Fatal("second Resume on running target succeeded")
 	} else {
-		wi1AssertProblem(t, err, problem.ProblemTypePrefix+"invalid-state", http.StatusConflict, "target is not paused", "target is not paused")
+		wi1AssertAppError(t, err, apperr.InvalidState, http.StatusConflict, "target is not paused", "target is not paused")
 	}
 	if eventsAfter := wi1Events(t, env, "main"); len(eventsAfter) != 2 {
 		t.Errorf("events after failed second resume = %d, want 2", len(eventsAfter))
@@ -947,12 +975,9 @@ func TestPauseContextEndedReturnsBase500(t *testing.T) {
 			if err == nil {
 				t.Fatal("Pause with an ended context succeeded")
 			}
-			code, status, ext := wi1ProblemCode(t, err)
-			if code != "" || status != http.StatusInternalServerError {
-				t.Errorf("problem = %q/%d, want base 500", code, status)
-			}
-			if len(ext) != 0 {
-				t.Errorf("base 500 problem extensions = %v, want none", ext)
+			aerr := wi1AssertAppError(t, err, apperr.Internal, http.StatusInternalServerError, "Internal Server Error", "internal server error")
+			if len(aerr.Extensions) != 0 || len(aerr.Headers) != 0 {
+				t.Errorf("base 500 error metadata = %v/%v, want none", aerr.Extensions, aerr.Headers)
 			}
 		})
 	}
@@ -983,13 +1008,7 @@ func TestPauseResumeFieldByteBoundaries(t *testing.T) {
 	for _, tc := range pauseRejected {
 		t.Run("pause rejects "+tc.name, func(t *testing.T) {
 			_, err := env.svc.Pause(ctx, tc.req)
-			if err == nil {
-				t.Fatal("Pause succeeded, want problem error")
-			}
-			perr := wi1Problem(t, err)
-			if perr.Status != http.StatusBadRequest || perr.Detail != tc.wantDetail {
-				t.Errorf("Pause problem = status %d detail %q, want 400 %q", perr.Status, perr.Detail, tc.wantDetail)
-			}
+			wi1AssertAppError(t, err, apperr.InvalidArgument, http.StatusBadRequest, "Bad Request", tc.wantDetail)
 		})
 	}
 	mainAfterRejects := wi1LoadTarget(t, env, "main")
@@ -1026,13 +1045,7 @@ func TestPauseResumeFieldByteBoundaries(t *testing.T) {
 	for _, tc := range resumeRejected {
 		t.Run("resume rejects "+tc.name, func(t *testing.T) {
 			_, resumeErr := env.svc.Resume(ctx, tc.req)
-			if resumeErr == nil {
-				t.Fatal("Resume succeeded, want problem error")
-			}
-			perr := wi1Problem(t, resumeErr)
-			if perr.Status != http.StatusBadRequest || perr.Detail != tc.wantDetail {
-				t.Errorf("Resume problem = status %d detail %q, want 400 %q", perr.Status, perr.Detail, tc.wantDetail)
-			}
+			wi1AssertAppError(t, resumeErr, apperr.InvalidArgument, http.StatusBadRequest, "Bad Request", tc.wantDetail)
 		})
 	}
 	rowAfterResumeRejects := wi1LoadTarget(t, env, "main")

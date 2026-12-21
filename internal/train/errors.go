@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
 	"github.com/wangzw/devflow/internal/problem"
 )
@@ -43,6 +44,78 @@ func newProblemError(status int, code, title, detail string, ext problem.Extensi
 
 func newInvalidRequestProblem(detail string, ext problem.Extensions) *problem.Error {
 	return newProblemError(http.StatusBadRequest, errorCodeInvalidRequest, "invalid request", detail, ext, nil)
+}
+
+// sharedError converts a train problem into the shared apperr contract used by
+// Pause and Resume. Generic legacy titles drop so the code table supplies the
+// shared title; occurrence titles, extensions and headers are preserved.
+func sharedError(perr *problem.Error) *apperr.Error {
+	if perr == nil {
+		return nil
+	}
+	code := sharedErrorCode(perr)
+	if code == "" {
+		code = apperr.Internal
+	}
+	title := perr.Title
+	if code == apperr.InvalidArgument && title == "invalid request" {
+		title = ""
+	}
+	if code == apperr.NotFound && (title == "resource not found" || title == "not found") {
+		title = ""
+	}
+	var ext apperr.Extensions
+	if len(perr.Ext) > 0 {
+		ext = apperr.Extensions(perr.Ext)
+	}
+	var cause error
+	if len(perr.Ext) > 0 || len(perr.Headers) > 0 {
+		cause = perr
+	}
+	return &apperr.Error{
+		Code:       code,
+		Detail:     perr.Detail,
+		Cause:      cause,
+		Title:      title,
+		Extensions: ext,
+		Headers:    perr.Headers,
+	}
+}
+
+func sharedErrorCode(perr *problem.Error) apperr.Code {
+	raw, ok := strings.CutPrefix(perr.Type, problem.ProblemTypePrefix)
+	if !ok {
+		if perr.Type == "" && perr.Status == http.StatusInternalServerError {
+			return apperr.Internal
+		}
+		return ""
+	}
+	switch raw {
+	case errorCodeInvalidRequest:
+		return apperr.InvalidArgument
+	case errorCodeNotFound:
+		return apperr.NotFound
+	case errorCodeCursorExpired:
+		return apperr.CursorExpired
+	case errorCodeInvalidState:
+		return apperr.InvalidState
+	case errorCodeConflict:
+		return apperr.Conflict
+	case errorCodeGitHubError:
+		return apperr.GitHubError
+	case errorCodeTimeout:
+		return apperr.Timeout
+	case errorCodeAuthError:
+		return apperr.AuthError
+	case errorCodeRateLimited:
+		return apperr.RateLimited
+	case errorCodeBranchProtected:
+		return apperr.BranchProtected
+	case errorCodeConfigError:
+		return apperr.ConfigError
+	default:
+		return ""
+	}
 }
 
 func newInvalidStateProblem(title, detail string, ext problem.Extensions) *problem.Error {

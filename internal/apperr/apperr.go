@@ -58,12 +58,34 @@ const (
 	Stopping Code = "stopping"
 	// Internal indicates an internal service error and that the ledger has not changed.
 	Internal Code = "internal"
+	// CursorExpired indicates events after the requested cursor have been cleaned up.
+	CursorExpired Code = "cursor-expired"
+	// InvalidState indicates the request conflicts with the current state of the resource.
+	InvalidState Code = "invalid-state"
+	// Conflict indicates the request conflicts with the current state of another resource.
+	Conflict Code = "conflict"
+	// GitHubError indicates GitHub is unreachable or returned an error.
+	GitHubError Code = "github-error"
+	// Timeout indicates the operation did not finish within its limit.
+	Timeout Code = "timeout"
+	// AuthError indicates GitHub rejected the credentials.
+	AuthError Code = "auth-error"
+	// RateLimited indicates a GitHub rate limit is exhausted.
+	RateLimited Code = "rate-limited"
+	// BranchProtected indicates target branch protection rejected the update.
+	BranchProtected Code = "branch-protected"
+	// ConfigError indicates an invalid configuration value.
+	ConfigError Code = "config-error"
 )
 
 const (
-	problemTypePrefix = "urn:devflow:"
+	// ProblemTypePrefix is the URN prefix of every devflow problem type.
+	ProblemTypePrefix = "urn:devflow:"
 	internalDetail    = "Internal service error; the ledger was not changed"
 )
+
+// Extensions holds problem extension members placed at the top level of a problem document.
+type Extensions map[string]any
 
 var statusByCode = map[Code]int{
 	InvalidArgument:     http.StatusBadRequest,
@@ -86,6 +108,27 @@ var statusByCode = map[Code]int{
 	ExternalUnavailable: http.StatusBadGateway,
 	Stopping:            http.StatusServiceUnavailable,
 	Internal:            http.StatusInternalServerError,
+	CursorExpired:       http.StatusGone,
+	InvalidState:        http.StatusConflict,
+	Conflict:            http.StatusConflict,
+	GitHubError:         http.StatusBadGateway,
+	Timeout:             http.StatusGatewayTimeout,
+	AuthError:           http.StatusBadGateway,
+	RateLimited:         http.StatusServiceUnavailable,
+	BranchProtected:     http.StatusConflict,
+	ConfigError:         http.StatusInternalServerError,
+}
+
+var titleByCode = map[Code]string{
+	CursorExpired:   "cursor expired",
+	InvalidState:    "invalid state",
+	Conflict:        "conflict",
+	GitHubError:     "GitHub request failed",
+	Timeout:         "timeout",
+	AuthError:       "GitHub authentication failed",
+	RateLimited:     "GitHub rate limited",
+	BranchProtected: "branch protected",
+	ConfigError:     "configuration error",
 }
 
 // Error is the error returned to tool callers.
@@ -96,6 +139,12 @@ type Error struct {
 	Detail string
 	// Cause is the reason written to the log only.
 	Cause error
+	// Title is the occurrence title; empty uses the code table default.
+	Title string
+	// Extensions are problem extension members placed at the top level of the response.
+	Extensions Extensions
+	// Headers are response headers written before the status line.
+	Headers map[string]string
 }
 
 // Error formats the code, Detail and Cause as one line for logging.
@@ -162,16 +211,26 @@ func Problem(err error) speedhttp.Problem {
 		if detail == "" && code == Internal {
 			detail = internalDetail
 		}
+		title := e.Title
+		if title == "" {
+			title = defaultTitle(code)
+		}
+		cause := e.Cause
+		if len(e.Extensions) > 0 || len(e.Headers) > 0 {
+			cause = e
+		}
 		return speedhttp.Problem{
 			Type:   typeOf(code),
 			Status: Status(code),
+			Title:  title,
 			Detail: detail,
-			Cause:  e.Cause,
+			Cause:  cause,
 		}
 	}
 	return speedhttp.Problem{
 		Type:   typeOf(Internal),
 		Status: Status(Internal),
+		Title:  defaultTitle(Internal),
 		Detail: internalDetail,
 		Cause:  err,
 	}
@@ -258,7 +317,7 @@ func Responses() []speedhttp.Response {
 
 // FromType extracts the error code from "urn:devflow:<code>" and returns false for an unknown prefix or code. A reader treats a 500 response without a code as internal.
 func FromType(problemType string) (Code, bool) {
-	raw, ok := strings.CutPrefix(problemType, problemTypePrefix)
+	raw, ok := strings.CutPrefix(problemType, ProblemTypePrefix)
 	if !ok {
 		return "", false
 	}
@@ -269,8 +328,20 @@ func FromType(problemType string) (Code, bool) {
 	return code, true
 }
 
+// ProblemType returns the URN problem type for code.
+func ProblemType(code Code) string {
+	return typeOf(code)
+}
+
 func typeOf(code Code) string {
-	return problemTypePrefix + string(code)
+	return ProblemTypePrefix + string(code)
+}
+
+func defaultTitle(code Code) string {
+	if title, ok := titleByCode[code]; ok {
+		return title
+	}
+	return http.StatusText(Status(code))
 }
 
 func knownCode(code Code) bool {

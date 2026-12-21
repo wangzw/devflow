@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
 	"github.com/wangzw/devflow/internal/problem"
@@ -50,47 +51,36 @@ func faRequireProblem(t *testing.T, err error, status int, code string) *problem
 func TestFailureActionRequestValidators(t *testing.T) {
 	long := strings.Repeat("a", 1025)
 	limit := strings.Repeat("a", 1024)
-	var perr *problem.Error
+	var aerr *apperr.Error
 
-	if perr = validateRequestedByField("ops"); perr != nil {
-		t.Fatalf("validateRequestedByField(ops) = %v, want nil", perr)
+	if aerr = validateRequestedByField("ops"); aerr != nil {
+		t.Fatalf("validateRequestedByField(ops) = %v, want nil", aerr)
 	}
-	if perr = validateRequestedByField(limit); perr != nil {
-		t.Fatalf("validateRequestedByField(1024 bytes) = %v, want nil", perr)
+	if aerr = validateRequestedByField(limit); aerr != nil {
+		t.Fatalf("validateRequestedByField(1024 bytes) = %v, want nil", aerr)
 	}
-	perr = validateRequestedByField("  ")
-	faRequireProblem(t, perr, 400, errorCodeInvalidRequest)
-	if !strings.Contains(perr.Detail, "requested_by is required") {
-		t.Errorf("blank requested_by detail = %q", perr.Detail)
-	}
-	perr = validateRequestedByField(long)
-	faRequireProblem(t, perr, 400, errorCodeInvalidRequest)
-	if !strings.Contains(perr.Detail, "at most 1024 bytes") {
-		t.Errorf("long requested_by detail = %q", perr.Detail)
-	}
+	wi1AssertAppError(t, validateRequestedByField("  "), apperr.InvalidArgument, 400, "Bad Request", "requested_by is required")
+	wi1AssertAppError(t, validateRequestedByField(long), apperr.InvalidArgument, 400, "Bad Request", "requested_by must be at most 1024 bytes")
 
-	if perr = validateAcceptRequest(AcceptRequest{RequestedBy: "ops", Reason: "known flaky"}); perr != nil {
-		t.Fatalf("validateAcceptRequest(valid) = %v, want nil", perr)
+	if aerr = validateAcceptRequest(AcceptRequest{RequestedBy: "ops", Reason: "known flaky"}); aerr != nil {
+		t.Fatalf("validateAcceptRequest(valid) = %v, want nil", aerr)
 	}
-	if perr = validateAcceptRequest(AcceptRequest{RequestedBy: limit, Reason: limit}); perr != nil {
-		t.Fatalf("validateAcceptRequest(1024-byte limits) = %v, want nil", perr)
+	if aerr = validateAcceptRequest(AcceptRequest{RequestedBy: limit, Reason: limit}); aerr != nil {
+		t.Fatalf("validateAcceptRequest(1024-byte limits) = %v, want nil", aerr)
 	}
-	for name, in := range map[string]AcceptRequest{
-		"blank requested_by": {RequestedBy: "  ", Reason: "ok"},
-		"long requested_by":  {RequestedBy: long, Reason: "ok"},
-		"blank reason":       {RequestedBy: "ops", Reason: " \t"},
-		"long reason":        {RequestedBy: "ops", Reason: long},
-	} {
+	cases := map[string]struct {
+		in     AcceptRequest
+		detail string
+	}{
+		"blank requested_by": {AcceptRequest{RequestedBy: "  ", Reason: "ok"}, "requested_by is required"},
+		"long requested_by":  {AcceptRequest{RequestedBy: long, Reason: "ok"}, "requested_by must be at most 1024 bytes"},
+		"blank reason":       {AcceptRequest{RequestedBy: "ops", Reason: " \t"}, "reason is required"},
+		"long reason":        {AcceptRequest{RequestedBy: "ops", Reason: long}, "reason must be at most 1024 bytes"},
+	}
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			got := validateAcceptRequest(in)
-			faRequireProblem(t, got, 400, errorCodeInvalidRequest)
+			wi1AssertAppError(t, validateAcceptRequest(tc.in), apperr.InvalidArgument, 400, "Bad Request", tc.detail)
 		})
-	}
-	if perr = validateAcceptRequest(AcceptRequest{RequestedBy: "ops"}); perr == nil || !strings.Contains(perr.Detail, "reason is required") {
-		t.Errorf("missing reason problem = %v, want reason required", perr)
-	}
-	if perr = validateAcceptRequest(AcceptRequest{RequestedBy: "ops", Reason: long}); perr == nil || !strings.Contains(perr.Detail, "at most 1024 bytes") {
-		t.Errorf("long reason problem = %v, want size detail", perr)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/problem"
 )
 
@@ -21,7 +22,7 @@ func (s *Service) Pause(ctx context.Context, in PauseRequest) (PauseResponse, er
 	}
 	actor, perr := s.actorFor(ctx, in.Target, targetExistingOnly)
 	if perr != nil {
-		return PauseResponse{}, perr
+		return PauseResponse{}, sharedError(perr)
 	}
 
 	var response PauseResponse
@@ -91,7 +92,7 @@ func (s *Service) Resume(ctx context.Context, in ResumeRequest) (ResumeResponse,
 	}
 	actor, perr := s.actorFor(ctx, in.Target, targetExistingOnly)
 	if perr != nil {
-		return ResumeResponse{}, perr
+		return ResumeResponse{}, sharedError(perr)
 	}
 
 	var response ResumeResponse
@@ -138,7 +139,7 @@ func (s *Service) Resume(ctx context.Context, in ResumeRequest) (ResumeResponse,
 	return response, nil
 }
 
-func validatePauseFields(requestedBy, reason string) *problem.Error {
+func validatePauseFields(requestedBy, reason string) *apperr.Error {
 	if perr := validateRequestedByField(requestedBy); perr != nil {
 		return perr
 	}
@@ -156,16 +157,20 @@ func pauseTargetIsBroken(row targetRow) bool {
 	return row.BrokenAt != nil || row.BrokenHead != ""
 }
 
-func pauseOperationProblem(s *Service, err error) *problem.Error {
+func pauseOperationProblem(s *Service, err error) *apperr.Error {
+	var aerr *apperr.Error
+	if errors.As(err, &aerr) && aerr != nil {
+		return aerr
+	}
 	var perr *problem.Error
 	if errors.As(err, &perr) && perr != nil {
-		return perr
+		return sharedError(perr)
 	}
 	if isContextError(err) {
-		return contextProblem(s, err)
+		return sharedError(contextProblem(s, err))
 	}
 	if errors.Is(err, errActorStopped) {
-		return newInternalProblem(s, err)
+		return sharedError(newInternalProblem(s, err))
 	}
-	return newStoreProblem(s, "updating target pause state", err)
+	return sharedError(newStoreProblem(s, "updating target pause state", err))
 }
