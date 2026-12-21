@@ -95,10 +95,13 @@ func TestTrainEventTypeDeclarationAndSchemas(t *testing.T) {
 	if declared.Name != "train.event" || declared.Title != "Train event" || !reflect.DeepEqual(declared.Servers, []string{"devflow"}) || declared.Guard != "train.status" {
 		t.Errorf("type declaration = %+v, want name train.event, title Train event, server devflow, guard train.status", declared)
 	}
-	for _, phrase := range []string{"train.events", "segment_id", "types", "16 KiB", "details_omitted", "events.id", "explicit project", "owner/repo", "global across projects"} {
+	for _, phrase := range []string{"train.events", "segment_id", "types", "16 KiB", "details_omitted", "decimal train_events.id value", "explicit project", "owner/repo", "global across projects"} {
 		if !strings.Contains(declared.Description, phrase) {
 			t.Errorf("Description does not mention %q: %s", phrase, declared.Description)
 		}
+	}
+	if strings.Contains(declared.Description, "decimal events.id value") {
+		t.Errorf("Description still mentions old events.id phrase: %s", declared.Description)
 	}
 	if strings.Contains(string(declared.Arguments), "x-mcp-header") || strings.Contains(string(declared.Payload), "x-mcp-header") {
 		t.Error("Arguments or Payload carries an x-mcp-header annotation")
@@ -135,6 +138,10 @@ func TestTrainEventTypeDeclarationAndSchemas(t *testing.T) {
 	}
 	if projectSchema["type"] != "string" || projectSchema["minLength"] != float64(1) {
 		t.Errorf("Arguments project schema = %v, want non-empty string", projectSchema)
+	}
+	const wantProjectPattern = `^(?:[A-Za-z0-9._-]{3,}|[A-Za-z0-9_-]|[A-Za-z0-9._-][A-Za-z0-9_-]|[A-Za-z0-9_-][A-Za-z0-9._-])/(?:[A-Za-z0-9._-]{3,}|[A-Za-z0-9_-]|[A-Za-z0-9._-][A-Za-z0-9_-]|[A-Za-z0-9_-][A-Za-z0-9._-])$`
+	if projectSchema["pattern"] != wantProjectPattern {
+		t.Errorf("Arguments project pattern = %v, want %s", projectSchema["pattern"], wantProjectPattern)
 	}
 	projectDescription, _ := projectSchema["description"].(string)
 	if !strings.Contains(projectDescription, "owner/repo") || !strings.Contains(projectDescription, "explicit") {
@@ -205,6 +212,13 @@ func TestTrainEventTypeDeclarationAndSchemas(t *testing.T) {
 	if payload["type"] != "object" {
 		t.Errorf("Payload type = %v, want object", payload["type"])
 	}
+	payloadDescription, _ := payload["description"].(string)
+	if !strings.Contains(payloadDescription, "persisted devflow train event") {
+		t.Errorf("Payload description = %q, want persisted devflow train event", payloadDescription)
+	}
+	if strings.Contains(payloadDescription, "merge-train event") {
+		t.Errorf("Payload description still mentions merge-train event: %q", payloadDescription)
+	}
 	payloadProps := payload["properties"].(map[string]any)
 	requiredPayload := payload["required"].([]any)
 	wantRequired := []string{"id", "type", "at", "target", "schema_version"}
@@ -246,6 +260,9 @@ func TestTrainEventTypeDeclarationAndSchemas(t *testing.T) {
 		{"project": "owner/repo", "target": "main"},
 		{"project": "owner/repo", "target": "main", "segment_id": 1, "types": []any{"segment_landed"}},
 		{"project": "owner/repo", "target": "integ~release-1", "types": []any{"segment_failed", "segment_landed"}},
+		{"project": ".hidden/repo", "target": "main"},
+		{"project": "owner/...", "target": "main"},
+		{"project": "Owner/Repo.v2", "target": "main"},
 	} {
 		if err = validateTrainEventValue(t, argSchema, valid); err != nil {
 			t.Errorf("Arguments rejected valid %v: %v", valid, err)
@@ -258,6 +275,20 @@ func TestTrainEventTypeDeclarationAndSchemas(t *testing.T) {
 		{"project": "", "target": "main"},
 		{"project": "not-a-project", "target": "main"},
 		{"project": "owner/repo/extra", "target": "main"},
+		{"project": ".", "target": "main"},
+		{"project": "..", "target": "main"},
+		{"project": "./repo", "target": "main"},
+		{"project": "../repo", "target": "main"},
+		{"project": "owner/.", "target": "main"},
+		{"project": "owner/..", "target": "main"},
+		{"project": "owner//repo", "target": "main"},
+		{"project": "owner/repo@41", "target": "main"},
+		{"project": "/repo", "target": "main"},
+		{"project": "owner/", "target": "main"},
+		{"project": "/", "target": "main"},
+		{"project": " owner/repo", "target": "main"},
+		{"project": "owner/repo ", "target": "main"},
+		{"project": "owner/re po", "target": "main"},
 		{"project": 1, "target": "main"},
 		{"project": "owner/repo", "target": ""},
 		{"project": "owner/repo", "target": "main", "segment_id": 0},

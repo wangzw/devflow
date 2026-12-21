@@ -15,7 +15,7 @@ var trainEventType = events.Type{
 		"train.events. A subscription requires an explicit project argument naming the project by " +
 		"full name owner/repo, and names one target; it may narrow events by segment_id and types. " +
 		"Payloads over 16 KiB arrive trimmed with details_omitted set; read the full event through " +
-		"train.events by its id. Event id and cursor are the decimal events.id value, which is global " +
+		"train.events by its id. Event id and cursor are the decimal train_events.id value, which is global " +
 		"across projects and targets and survives restarts.",
 	Servers:   []string{"devflow"},
 	Arguments: json.RawMessage(trainEventArgumentsSchema),
@@ -29,7 +29,7 @@ const trainEventArgumentsSchema = `{
     "project": {
       "type": "string",
       "minLength": 1,
-      "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$",
+      "pattern": "^(?:[A-Za-z0-9._-]{3,}|[A-Za-z0-9_-]|[A-Za-z0-9._-][A-Za-z0-9_-]|[A-Za-z0-9_-][A-Za-z0-9._-])/(?:[A-Za-z0-9._-]{3,}|[A-Za-z0-9_-]|[A-Za-z0-9._-][A-Za-z0-9_-]|[A-Za-z0-9_-][A-Za-z0-9._-])$",
       "description": "Project full name owner/repo; a subscription must provide it explicitly."
     },
     "target": {
@@ -65,7 +65,7 @@ const trainEventArgumentsSchema = `{
 
 const trainEventPayloadSchema = `{
   "type": "object",
-  "description": "One persisted merge-train event, matching an item returned by train.events. When the full event exceeds 16 KiB, only bounded fields are kept and details_omitted is true; read the full event through train.events by its id.",
+  "description": "One persisted devflow train event, matching an item returned by train.events. When the full event exceeds 16 KiB, only bounded fields are kept and details_omitted is true; read the full event through train.events by its id.",
   "properties": {
     "id": {"type": "integer", "format": "int64", "description": "Event cursor."},
     "type": {"type": "string", "enum": [
