@@ -749,3 +749,41 @@ func TestStuckImmediateObservationKeepsOtherProjectOnTime(t *testing.T) {
 	h.GitHub().Fail(fakegithub.Fault{})
 	h.Stop()
 }
+
+// TestStuckImmediateObservationWithTrainStopsCleanly checks that a train
+// GitHub bootstrap blocked on one project does not hang shutdown when the
+// train module is explicitly enabled (REQ-reconcile-002).
+func TestStuckImmediateObservationWithTrainStopsCleanly(t *testing.T) {
+	blockedProject := "acme/blocked"
+	h := testkit.NewHarness(t,
+		testkit.WithTrain(),
+		testkit.WithRules(shortDispatchedRules(t)),
+		testkit.WithConfig(func(c *host.Config) {
+			c.Reconcile.Interval = 2 * time.Second
+		}),
+	)
+	t.Cleanup(func() { h.GitHub().Fail(fakegithub.Fault{}) })
+	h.Start()
+	h.Register(blockedProject)
+
+	h.GitHub().Fail(fakegithub.Fault{Kind: "timeout", Path: "/repos/" + blockedProject})
+	h.Clock().Advance(2 * time.Second)
+	// Wait for the train bootstrap capacity read specifically; reconcile reads
+	// the same repository and must not satisfy the condition early.
+	h.WaitFor("the blocked project's train GitHub request to hang", func() bool {
+		return pendingBlockedRequest(h, "/repos/"+blockedProject+"/actions/runs")
+	})
+
+	const stopBound = 5 * time.Second
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		h.Stop()
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(stopBound):
+		h.GitHub().Fail(fakegithub.Fault{})
+		t.Fatalf("stopping the harness hung for more than %s with the blocked train request", stopBound)
+	}
+}
