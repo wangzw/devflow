@@ -120,6 +120,11 @@ boundary)
 	printf 'leaked-token tail more\n' >&2
 	exit 1
 	;;
+gated)
+	: > "$dir/marker"
+	read line < "$dir/gate"
+	cat "$dir/token"
+	;;
 esac
 `
 

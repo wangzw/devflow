@@ -25,14 +25,17 @@ type gate struct {
 	now   func() time.Time
 	after func(time.Duration) <-chan time.Time
 
-	perTick         int
-	limit           int64
-	reserve         int64
-	reserveOverride bool
-	tokens          float64
-	remaining       int64
-	refillPerSecond float64
-	lastRefill      time.Time
+	perTick             int
+	limit               int64
+	reserve             int64
+	reserveOverride     bool
+	baseLimit           int64
+	baseReserve         int64
+	baseRefillPerSecond float64
+	tokens              float64
+	remaining           int64
+	refillPerSecond     float64
+	lastRefill          time.Time
 
 	resetAt        time.Time
 	resetPending   bool
@@ -71,20 +74,45 @@ func newGate(b Budget, now func() time.Time, after func(time.Duration) <-chan ti
 	}
 	perTick, limit, reserve, refillPerSecond, backoffMax := resolveBudget(b)
 	return &gate{
-		now:             now,
-		after:           after,
-		perTick:         perTick,
-		limit:           limit,
-		reserve:         reserve,
-		reserveOverride: b.reserve > 0,
-		tokens:          float64(limit),
-		remaining:       limit,
-		refillPerSecond: refillPerSecond,
-		lastRefill:      now(),
-		backoffMax:      backoffMax,
-		jitter:          fullJitter,
-		notify:          make(chan struct{}),
+		now:                 now,
+		after:               after,
+		perTick:             perTick,
+		limit:               limit,
+		reserve:             reserve,
+		reserveOverride:     b.reserve > 0,
+		baseLimit:           limit,
+		baseReserve:         reserve,
+		baseRefillPerSecond: refillPerSecond,
+		tokens:              float64(limit),
+		remaining:           limit,
+		refillPerSecond:     refillPerSecond,
+		lastRefill:          now(),
+		backoffMax:          backoffMax,
+		jitter:              fullJitter,
+		notify:              make(chan struct{}),
 	}
+}
+
+// resetCredentialState clears quota, pause, low-quota, backoff and probe state
+// observed for the previous credential, restores the configured budget, and
+// wakes waiters blocked on the cleared windows.
+func (g *gate) resetCredentialState() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	g.limit = g.baseLimit
+	g.reserve = g.baseReserve
+	g.refillPerSecond = g.baseRefillPerSecond
+	g.tokens = float64(g.limit)
+	g.remaining = g.limit
+	g.lastRefill = now
+	g.resetAt = time.Time{}
+	g.resetPending = false
+	g.resource = ""
+	g.secondaryUntil = time.Time{}
+	g.clearBackoffLocked()
+	g.broadcastLocked()
+	g.pumpLocked(now)
 }
 
 func (g *gate) acquire(ctx context.Context, p requestPurpose, tick *tickCounter) error {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wangzw/devflow/internal/clock"
@@ -31,6 +32,10 @@ type factory struct {
 	gate                 *gate
 	recorder             Recorder
 	maxResponseBodyBytes int64
+
+	credentialResetMu    sync.Mutex
+	credentialResetHooks []func()
+	credentialsHooked    bool
 }
 
 type clientView struct {
@@ -73,7 +78,37 @@ func New(cfg Config) (Factory, error) {
 	noRedirect := *resolved.httpClient
 	noRedirect.CheckRedirect = noAutoRedirect
 	f.noRedirectClient = &noRedirect
+
+	f.addCredentialResetHook(f.gate.resetCredentialState)
+	if creds, ok := resolved.tokenSource.(*Credentials); ok {
+		creds.addChangeHook(f.resetCredentialState)
+		f.credentialsHooked = true
+	}
 	return f, nil
+}
+
+// addCredentialResetHook registers fn to clear admission state tied to a
+// previous credential whenever the active credential changes. Later admission
+// state components register here alongside the current gate reset.
+func (f *factory) addCredentialResetHook(fn func()) {
+	if fn == nil {
+		return
+	}
+	f.credentialResetMu.Lock()
+	f.credentialResetHooks = append(f.credentialResetHooks, fn)
+	f.credentialResetMu.Unlock()
+}
+
+// resetCredentialState clears pause, low-quota, auth-rejection/probe and
+// backoff state for the previous credential. The ETag cache stays in place:
+// its keys include the token digest, so a new credential cannot hit old entries.
+func (f *factory) resetCredentialState() {
+	f.credentialResetMu.Lock()
+	hooks := append([]func(){}, f.credentialResetHooks...)
+	f.credentialResetMu.Unlock()
+	for _, hook := range hooks {
+		hook()
+	}
 }
 
 // View returns a Client bound to target with a fresh per-tick budget counter.
@@ -119,7 +154,7 @@ func (f *factory) Authenticate(ctx context.Context) error {
 		return callerEndedError(ctx)
 	}
 	if refresher, ok := f.tokens.(TokenRefresher); ok {
-		_, err := refresher.Refresh(ctx)
+		changed, err := refresher.Refresh(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return callerEndedError(ctx)
@@ -128,6 +163,9 @@ func (f *factory) Authenticate(ctx context.Context) error {
 		}
 		if ctx.Err() != nil {
 			return callerEndedError(ctx)
+		}
+		if changed && !f.credentialsHooked {
+			f.resetCredentialState()
 		}
 		return nil
 	}
