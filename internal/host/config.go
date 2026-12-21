@@ -165,11 +165,11 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return Config{}, configLoadError(filePath, normalized.tree, err)
 	}
-	if err := validateObservabilityConfigSchemas(reader, observability); err != nil {
+	if err = validateObservabilityConfigSchemas(reader, observability); err != nil {
 		return Config{}, configLoadError(filePath, normalized.tree, err)
 	}
 	var raw configCarrier
-	if err := reader.Decode("", &raw); err != nil {
+	if err = reader.Decode("", &raw); err != nil {
 		return Config{}, configLoadError(filePath, normalized.tree, err)
 	}
 	loaded, err := validateLoadedConfig(filePath, raw, normalized)

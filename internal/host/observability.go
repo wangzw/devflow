@@ -120,8 +120,11 @@ func configCloneObservabilitySection(section map[string]any) map[string]any {
 	if section == nil {
 		return nil
 	}
-	cloned := configCloneObservabilityValue(section)
-	return cloned.(map[string]any)
+	cloned, ok := configCloneObservabilityValue(section).(map[string]any)
+	if !ok {
+		return nil
+	}
+	return cloned
 }
 
 func registerObservabilityConfigModules(reg *core.Registry, obs *configObservability) {

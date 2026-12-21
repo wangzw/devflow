@@ -114,7 +114,6 @@ func observabilityAssemblyOtel(t *testing.T, section map[string]any) map[string]
 }
 
 func TestObservabilityDocumentIncludesRuntimeSection(t *testing.T) {
-
 	t.Run("unconfigured omits section", func(t *testing.T) {
 		cfg := observabilityAssemblyLoadedConfig(t, "")
 		tree := observabilityAssemblyDocumentTree(t, cfg)
@@ -608,7 +607,6 @@ func providerConsumerModule(probe *providerConsumerProbe) core.Module {
 }
 
 func TestStartRegistryObservabilityModulesWired(t *testing.T) {
-
 	t.Run("otel resolves providers", func(t *testing.T) {
 		cfg := observabilityAssemblyLoadedConfig(t, "observability:\n  otel: {}\n")
 		var probe providerConsumerProbe

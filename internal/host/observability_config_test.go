@@ -557,8 +557,8 @@ func TestObservabilityConfigKeepsConfigComparable(t *testing.T) {
 
 	observedPath := filepath.Join(dir, "observed.yaml")
 	observedBody := fmt.Sprintf("observability:\n  otel: {}\nreconcile:\n  rules: %s\n", strconv.Quote(rules))
-	if err := os.WriteFile(observedPath, []byte(observedBody), 0o644); err != nil {
-		t.Fatalf("write config: %v", err)
+	if writeErr := os.WriteFile(observedPath, []byte(observedBody), 0o644); writeErr != nil {
+		t.Fatalf("write config: %v", writeErr)
 	}
 	observed, err := LoadConfig(observedPath)
 	if err != nil {
