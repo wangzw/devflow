@@ -7,21 +7,22 @@ import (
 )
 
 type factory struct {
-	owner            string
-	repo             string
-	baseURL          string
-	baseURLParsed    *url.URL
-	apiVersion       string
-	userAgent        string
-	httpClient       *http.Client
-	noRedirectClient *http.Client
-	tokens           TokenSource
-	now              func() time.Time
-	after            func(time.Duration) <-chan time.Time
-	requestTimeout   time.Duration
-	cache            *etagCache
-	gate             *gate
-	recorder         Recorder
+	owner                string
+	repo                 string
+	baseURL              string
+	baseURLParsed        *url.URL
+	apiVersion           string
+	userAgent            string
+	httpClient           *http.Client
+	noRedirectClient     *http.Client
+	tokens               TokenSource
+	now                  func() time.Time
+	after                func(time.Duration) <-chan time.Time
+	requestTimeout       time.Duration
+	cache                *etagCache
+	gate                 *gate
+	recorder             Recorder
+	maxResponseBodyBytes int64
 }
 
 type clientView struct {
@@ -43,20 +44,21 @@ func New(cfg Config) (Factory, error) {
 		return nil, err
 	}
 	f := &factory{
-		owner:          resolved.owner,
-		repo:           resolved.repo,
-		baseURL:        resolved.baseURL,
-		baseURLParsed:  baseURLParsed,
-		apiVersion:     resolved.apiVersion,
-		userAgent:      resolved.userAgent,
-		httpClient:     resolved.httpClient,
-		tokens:         resolved.tokenSource,
-		now:            resolved.now,
-		after:          resolved.after,
-		requestTimeout: resolved.requestTimeout,
-		cache:          newETagCache(resolved.etagCapacity, resolved.now),
-		gate:           newGate(resolved.budget, resolved.now, resolved.after),
-		recorder:       resolved.recorder,
+		owner:                resolved.owner,
+		repo:                 resolved.repo,
+		baseURL:              resolved.baseURL,
+		baseURLParsed:        baseURLParsed,
+		apiVersion:           resolved.apiVersion,
+		userAgent:            resolved.userAgent,
+		httpClient:           resolved.httpClient,
+		tokens:               resolved.tokenSource,
+		now:                  resolved.now,
+		after:                resolved.after,
+		requestTimeout:       resolved.requestTimeout,
+		cache:                newETagCache(resolved.etagCapacity, resolved.now),
+		gate:                 newGate(resolved.budget, resolved.now, resolved.after),
+		recorder:             resolved.recorder,
+		maxResponseBodyBytes: resolved.maxResponseBodyBytes,
 	}
 	noRedirect := *resolved.httpClient
 	noRedirect.CheckRedirect = noAutoRedirect

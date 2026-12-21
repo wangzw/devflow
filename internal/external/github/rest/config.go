@@ -62,6 +62,10 @@ type Config struct {
 	ETagCapacity int
 	// Recorder receives request duration histograms; nil skips recording.
 	Recorder Recorder
+
+	// maxResponseBodyBytes overrides MaxResponseBodyBytes for in-package tests;
+	// zero or negative uses the 64 MiB production limit.
+	maxResponseBodyBytes int64
 }
 
 type fixedTokenSource struct {
@@ -73,20 +77,21 @@ func (s fixedTokenSource) Token(context.Context) (string, error) {
 }
 
 type resolvedConfig struct {
-	owner          string
-	repo           string
-	baseURL        string
-	tokenSource    TokenSource
-	apiVersion     string
-	userAgent      string
-	httpClient     *http.Client
-	now            func() time.Time
-	after          func(time.Duration) <-chan time.Time
-	requestTimeout time.Duration
-	backoffMax     time.Duration
-	budget         Budget
-	etagCapacity   int
-	recorder       Recorder
+	owner                string
+	repo                 string
+	baseURL              string
+	tokenSource          TokenSource
+	apiVersion           string
+	userAgent            string
+	httpClient           *http.Client
+	now                  func() time.Time
+	after                func(time.Duration) <-chan time.Time
+	requestTimeout       time.Duration
+	backoffMax           time.Duration
+	budget               Budget
+	etagCapacity         int
+	recorder             Recorder
+	maxResponseBodyBytes int64
 }
 
 func resolveConfig(cfg Config) (resolvedConfig, error) {
@@ -147,20 +152,25 @@ func resolveConfig(cfg Config) (resolvedConfig, error) {
 	}
 	budget := cfg.Budget
 	budget.backoffMax = backoffMax
+	maxResponseBodyBytes := cfg.maxResponseBodyBytes
+	if maxResponseBodyBytes <= 0 {
+		maxResponseBodyBytes = MaxResponseBodyBytes
+	}
 	return resolvedConfig{
-		owner:          owner,
-		repo:           repo,
-		baseURL:        baseURL,
-		tokenSource:    tokenSource,
-		apiVersion:     apiVersion,
-		userAgent:      userAgent,
-		httpClient:     httpClient,
-		now:            now,
-		after:          after,
-		requestTimeout: requestTimeout,
-		backoffMax:     backoffMax,
-		budget:         budget,
-		etagCapacity:   etagCapacity,
-		recorder:       cfg.Recorder,
+		owner:                owner,
+		repo:                 repo,
+		baseURL:              baseURL,
+		tokenSource:          tokenSource,
+		apiVersion:           apiVersion,
+		userAgent:            userAgent,
+		httpClient:           httpClient,
+		now:                  now,
+		after:                after,
+		requestTimeout:       requestTimeout,
+		backoffMax:           backoffMax,
+		budget:               budget,
+		etagCapacity:         etagCapacity,
+		recorder:             cfg.Recorder,
+		maxResponseBodyBytes: maxResponseBodyBytes,
 	}, nil
 }
