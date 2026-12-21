@@ -24,6 +24,12 @@
   --chart-text: #4a5563;
   --chart-line: #1b5bb5;
   --chart-axis: #5a6675;
+  --chart-bar: #1b5bb5;
+  --chart-grid: #d7dee8;
+  --chart-marker-stroke: #f0f3f7;
+  --chart-tooltip-bg: #17202b;
+  --chart-tooltip-fg: #ffffff;
+  --chart-active-bg: #e1eaf8;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -52,6 +58,12 @@
     --chart-text: #cbd5e3;
     --chart-line: #8bb8ff;
     --chart-axis: #9aa9bb;
+    --chart-bar: #8bb8ff;
+    --chart-grid: #334153;
+    --chart-marker-stroke: #1f2835;
+    --chart-tooltip-bg: #e7eef7;
+    --chart-tooltip-fg: #0f141b;
+    --chart-active-bg: #26354a;
   }
 }
 
@@ -1251,11 +1263,74 @@ details.trends > summary {
   max-width: 100%;
 }
 
-.chart svg {
+.stat-chart {
+  margin: 0.5rem 0 0;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.stat-chart figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.15rem 0.5rem;
+  min-width: 0;
+}
+
+.chart-title {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.chart-unit,
+.chart-current,
+.chart-range {
+  color: var(--muted);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.chart-plot {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 0.25rem;
+  border-radius: 0.3rem;
+}
+
+.chart-plot:focus {
+  outline: none;
+}
+
+.chart-plot:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.chart svg,
+.chart-plot svg {
   display: block;
   width: 100%;
   max-width: 20rem;
   height: auto;
+}
+
+.chart-tooltip {
+  position: absolute;
+  top: 0.25rem;
+  left: 0.25rem;
+  z-index: 2;
+  max-width: min(18rem, calc(100% - 0.5rem));
+  padding: 0.25rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  background: var(--chart-tooltip-bg);
+  color: var(--chart-tooltip-fg);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  white-space: pre-line;
+  pointer-events: none;
+  overflow-wrap: anywhere;
 }
 
 .trend-label {
@@ -1263,23 +1338,135 @@ details.trends > summary {
   font-size: 13px;
 }
 
+.trend-empty-message,
+.chart-empty {
+  fill: var(--muted);
+  color: var(--muted);
+}
+
+.chart-empty {
+  margin: 0.25rem 0;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
 .trend-axis {
   stroke: var(--chart-axis);
   stroke-width: 1;
 }
 
+.chart-baseline,
+.chart-grid {
+  stroke: var(--chart-grid);
+}
+
 .trend-line {
   fill: none;
   stroke: var(--chart-line);
-  stroke-width: 1.5;
+  stroke-width: 2;
   stroke-linejoin: round;
   stroke-linecap: round;
 }
 
 .trend-point {
   fill: var(--chart-line);
-  stroke: var(--chart-line);
-  stroke-width: 1;
+  stroke: var(--chart-marker-stroke);
+  stroke-width: 2;
+}
+
+.chart-bar {
+  fill: var(--chart-bar);
+  stroke: var(--chart-bar);
+  stroke-width: 0;
+}
+
+.bar-hit {
+  fill: transparent;
+  pointer-events: all;
+}
+
+.bar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.bar-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.15rem 0.5rem;
+  align-items: baseline;
+  min-width: 0;
+  padding: 0.2rem 0.25rem;
+  border-radius: 0.25rem;
+}
+
+.bar-label {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.bar-value {
+  justify-self: end;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.bar-details {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  gap: 0.1rem 0.5rem;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.bar-details:empty {
+  display: none;
+}
+
+.bar-meta,
+.bar-exact,
+.bar-share {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bar-track {
+  display: block;
+  grid-column: 1 / -1;
+  min-width: 0;
+  height: 0.75rem;
+  border-left: 1px solid var(--chart-axis);
+}
+
+.bar-track .bar-graphic {
+  display: block;
+  width: 100%;
+  max-width: none;
+  height: 0.75rem;
+}
+
+.bar-row.is-active,
+.bar-row[data-active="true"],
+.bar-row:focus-visible {
+  background: var(--chart-active-bg);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.trend-point.is-active,
+.trend-point[data-active="true"],
+.bar-hit.is-active,
+.bar-hit[data-active="true"],
+.chart-bar.is-active,
+.chart-bar[data-active="true"] {
+  stroke: var(--focus);
+  stroke-width: 3;
 }
 
 .trend-details {
@@ -1290,6 +1477,11 @@ details.trends > summary {
 .trend-details > summary {
   cursor: pointer;
   color: var(--muted);
+}
+
+.table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .trend-details table {
@@ -1309,6 +1501,77 @@ details.trends > summary {
   border-bottom: 1px solid var(--border);
   padding: 0.1rem 0.5rem 0.1rem 0;
   text-align: left;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .trend-point,
+  .bar-hit,
+  .chart-bar,
+  .bar-row {
+    transition: fill 120ms ease-out, stroke 120ms ease-out, background-color 120ms ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stat-chart,
+  .stat-chart *,
+  .stat-chart *::before,
+  .stat-chart *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .trend-label,
+  .chart-empty,
+  .bar-label,
+  .bar-value,
+  .bar-meta,
+  .bar-exact,
+  .bar-share,
+  .chart-title,
+  .chart-unit,
+  .chart-current,
+  .chart-range {
+    fill: CanvasText;
+    color: CanvasText;
+  }
+
+  .trend-axis,
+  .chart-grid {
+    stroke: CanvasText;
+  }
+
+  .trend-line {
+    stroke: Highlight;
+  }
+
+  .trend-point {
+    fill: Highlight;
+    stroke: Canvas;
+  }
+
+  .chart-bar {
+    fill: Highlight;
+    stroke: Highlight;
+  }
+
+  .bar-track {
+    border-left-color: CanvasText;
+  }
+
+  .chart-tooltip {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .chart-plot:focus-visible,
+  .bar-row:focus-visible {
+    outline-color: Highlight;
+  }
 }
 
 a {
