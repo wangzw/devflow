@@ -3,7 +3,6 @@ package session
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	nethttp "net/http"
@@ -48,7 +47,7 @@ type problemCapture struct {
 }
 
 func (w *problemCapture) Write(p []byte) (int, error) {
-	if isProblemContentType(w.Header().Get("Content-Type")) {
+	if apperr.IsProblemMediaType(w.Header().Get("Content-Type")) {
 		_, _ = w.problem.Write(p)
 	}
 	return w.ResponseWriter.Write(p)
@@ -58,20 +57,10 @@ func (w *problemCapture) WriteString(s string) (int, error) {
 	return w.Write([]byte(s))
 }
 
-func isProblemContentType(contentType string) bool {
-	mediaType, _, _ := strings.Cut(contentType, ";")
-	return strings.EqualFold(strings.TrimSpace(mediaType), "application/problem+json")
-}
-
 func errorCodeFromProblem(contentType string, body []byte, status int) string {
-	if isProblemContentType(contentType) && len(body) > 0 {
-		var doc struct {
-			Type string `json:"type"`
-		}
-		if json.Unmarshal(body, &doc) == nil {
-			if code, ok := apperr.FromType(doc.Type); ok {
-				return string(code)
-			}
+	if doc, ok := apperr.ParseResponse(contentType, body); ok {
+		if code, ok := apperr.FromType(doc.Type); ok {
+			return string(code)
 		}
 	}
 	if status == nethttp.StatusInternalServerError {

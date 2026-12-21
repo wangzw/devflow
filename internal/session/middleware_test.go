@@ -92,6 +92,11 @@ func TestMiddlewareErrorCode(t *testing.T) {
 		{"external unavailable", "application/problem+json", problem("urn:devflow:external-unavailable"), 502, "external-unavailable"},
 		{"unknown code 400", "application/problem+json", problem("urn:devflow:no-such-code"), 400, ""},
 		{"unknown code 500", "application/problem+json", problem("urn:devflow:no-such-code"), 500, "internal"},
+		{"case insensitive media type", "Application/Problem+JSON", problem("urn:devflow:invalid-argument"), 400, "invalid-argument"},
+		{"malformed parameter 400", "application/problem+json; charset", problem("urn:devflow:invalid-argument"), 400, ""},
+		{"malformed parameter 500", "application/problem+json; charset", problem("urn:devflow:invalid-argument"), 500, "internal"},
+		{"malformed document 400", "application/problem+json", []byte(`{"type":"urn:devflow:invalid-argument","status":"400"}`), 400, ""},
+		{"malformed document 500", "application/problem+json", []byte(`{"type":"urn:devflow:invalid-argument","status":"400"}`), 500, "internal"},
 	}
 	for _, row := range cases {
 		t.Run(row.name, func(t *testing.T) {
@@ -156,6 +161,34 @@ func TestMiddlewareProblemCapture(t *testing.T) {
 		}
 		if rec.Body.String() != body || capture.problem.String() != body {
 			t.Fatalf("response %q, captured %q, want %q", rec.Body.String(), capture.problem.String(), body)
+		}
+	})
+
+	t.Run("problem with charset is copied", func(t *testing.T) {
+		body := `{"type":"urn:devflow:invalid-argument","status":400}`
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		capture := &problemCapture{ResponseWriter: ctx.Writer}
+		capture.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+		if _, err := capture.WriteString(body); err != nil {
+			t.Fatalf("WriteString: %v", err)
+		}
+		if rec.Body.String() != body || capture.problem.String() != body {
+			t.Fatalf("response %q, captured %q, want %q", rec.Body.String(), capture.problem.String(), body)
+		}
+	})
+
+	t.Run("malformed parameter is not copied", func(t *testing.T) {
+		body := `{"type":"urn:devflow:invalid-argument","status":400}`
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		capture := &problemCapture{ResponseWriter: ctx.Writer}
+		capture.Header().Set("Content-Type", "application/problem+json; charset")
+		if _, err := capture.WriteString(body); err != nil {
+			t.Fatalf("WriteString: %v", err)
+		}
+		if rec.Body.String() != body || capture.problem.Len() != 0 {
+			t.Fatalf("response %q, captured %q, want %q with empty capture", rec.Body.String(), capture.problem.String(), body)
 		}
 	})
 }
