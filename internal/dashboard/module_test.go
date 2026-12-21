@@ -1,10 +1,12 @@
 package dashboard
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -18,6 +20,7 @@ import (
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
 	speedhttp "github.com/vislake/speed/pkg/http"
+	speedlog "github.com/vislake/speed/pkg/log"
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
@@ -1022,6 +1025,77 @@ func TestModuleRequestCancellation(t *testing.T) {
 	}
 	if got := f.log.count("session.All"); got != 1 {
 		t.Errorf("session.All calls = %d, want 1", got)
+	}
+}
+
+type moduleLogEntry struct {
+	Level string `json:"level"`
+	Msg   string `json:"msg"`
+	Error string `json:"error"`
+}
+
+func moduleDecodeLogs(t *testing.T, data []byte) []moduleLogEntry {
+	t.Helper()
+	var entries []moduleLogEntry
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry moduleLogEntry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("log line is not JSON: %v; line %q", err, line)
+		}
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
+// TestModuleCancellationDuringRowScan checks that a canceled Dashboard request
+// whose transaction callback returns a wrapped closed-rows error logs only one
+// DEBUG request canceled and returns no partial sections.
+func TestModuleCancellationDuringRowScan(t *testing.T) {
+	t.Parallel()
+
+	f := newScopeFixture(t)
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctx, cancel := context.WithCancel(speedlog.WithLogger(context.Background(), logger))
+	defer cancel()
+	f.reader.external = &moduleCancelExternal{dataFakeExternal: f.ext, cancel: cancel}
+	f.sess.errAll = fmt.Errorf("ledger: loading events: %w", errors.New("sql: Rows are closed"))
+
+	m := &module{db: f.db, reader: f.reader, clock: testclock.New(dataNow)}
+	rec := moduleGet(t, moduleEngine(m), dashboardPath, ctx)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500: %s", rec.Code, rec.Body.String())
+	}
+	moduleAssertNoStore(t, rec)
+	moduleAssertNoSections(t, rec.Body.Bytes())
+	if got := f.log.count("session.All"); got != 1 {
+		t.Errorf("session.All calls = %d, want 1", got)
+	}
+
+	entries := moduleDecodeLogs(t, buf.Bytes())
+	if len(entries) != 1 {
+		t.Fatalf("log entries = %+v, want exactly one DEBUG request canceled", entries)
+	}
+	entry := entries[0]
+	if entry.Level != "DEBUG" || entry.Msg != "request canceled" {
+		t.Errorf("log entry = %+v, want DEBUG request canceled", entry)
+	}
+	if !strings.Contains(entry.Error, "context canceled") {
+		t.Errorf("log error = %q, want it to contain context canceled", entry.Error)
+	}
+	if strings.Contains(entry.Error, "Rows are closed") {
+		t.Errorf("log error = %q, must not mention closed rows", entry.Error)
+	}
+	for _, entry := range entries {
+		if entry.Level == "ERROR" || entry.Msg == "request handling failed" {
+			t.Errorf("unexpected error log entry: %+v", entry)
+		}
+	}
+	if strings.Contains(buf.String(), `"level":"ERROR"`) || strings.Contains(buf.String(), "request handling failed") {
+		t.Errorf("logs contain an error record: %s", buf.String())
 	}
 }
 
