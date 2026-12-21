@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1102,6 +1103,9 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	t.Parallel()
 	api := newScriptedAPI()
 	ctx, _ := openAppPage(t, api, "/")
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(600, 400)); err != nil {
+		t.Fatalf("failed to set viewport: %v", err)
+	}
 
 	first := waitAppRequest(t, api)
 	firstDoc := sampleDocument(t, "walkthrough")
@@ -1157,6 +1161,26 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	if !opened {
 		t.Fatal("no expandable details in sample")
 	}
+	layoutBefore := evalValue[struct {
+		ScrollY   float64 `json:"scrollY"`
+		BoardLeft float64 `json:"boardLeft"`
+		BoardKey  string  `json:"boardKey"`
+	}](t, ctx, `(() => {
+		const board = document.querySelector("#units .units-board");
+		if (board) board.scrollLeft = 60;
+		window.scrollTo(0, 120);
+		return {
+			scrollY: window.scrollY,
+			boardLeft: board ? board.scrollLeft : 0,
+			boardKey: board ? (board.dataset.scrollKey || "") : "",
+		};
+	})()`)
+	if layoutBefore.ScrollY <= 0 {
+		t.Fatalf("page did not scroll, scrollY = %v", layoutBefore.ScrollY)
+	}
+	if layoutBefore.BoardLeft <= 0 || layoutBefore.BoardKey != "units-board" {
+		t.Fatalf("units board did not scroll or lacks scroll key: %+v", layoutBefore)
+	}
 	before := appSectionContents(t, ctx)
 	if len(before) != 7 {
 		t.Fatalf("section count = %d, want 7", len(before))
@@ -1185,6 +1209,12 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	assertDashboardRequest(t, second, "")
 	installConsoleErrorCapture(t, ctx)
 	evalValue[bool](t, ctx, `(() => {
+		window.__appCloneCount = 0;
+		window.__appOrigCloneNode = Node.prototype.cloneNode;
+		Node.prototype.cloneNode = function (...args) {
+			window.__appCloneCount += 1;
+			return window.__appOrigCloneNode.apply(this, args);
+		};
 		window.__appOrigGetElementById = document.getElementById.bind(document);
 		document.getElementById = function (id) {
 			if (id === "sessions") {
@@ -1271,6 +1301,27 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	})()`); !open {
 		t.Error("expanded details, section, column, card state or focus did not stay unchanged after display failure midway")
 	}
+	layoutAfter := evalValue[struct {
+		ScrollY   float64 `json:"scrollY"`
+		BoardLeft float64 `json:"boardLeft"`
+		Clone     int     `json:"clone"`
+	}](t, ctx, `(() => {
+		const board = document.querySelector("#units .units-board");
+		return {
+			scrollY: window.scrollY,
+			boardLeft: board ? board.scrollLeft : 0,
+			clone: window.__appCloneCount,
+		};
+	})()`)
+	if layoutAfter.Clone != 0 {
+		t.Errorf("display path cloned %d nodes, want 0 without snapshot restoration", layoutAfter.Clone)
+	}
+	if math.Abs(layoutAfter.ScrollY-layoutBefore.ScrollY) > 1 {
+		t.Errorf("scrollY after display failure = %v, want %v", layoutAfter.ScrollY, layoutBefore.ScrollY)
+	}
+	if math.Abs(layoutAfter.BoardLeft-layoutBefore.BoardLeft) > 0.5 {
+		t.Errorf("units board scrollLeft after display failure = %v, want %v", layoutAfter.BoardLeft, layoutBefore.BoardLeft)
+	}
 	errors := appConsoleErrors(t, ctx)
 	if len(errors) == 0 || !strings.Contains(strings.Join(errors, "\n"), "display failed midway") {
 		t.Errorf("console.error output on display failure midway = %v, want display error", errors)
@@ -1278,7 +1329,9 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	restoreConsoleErrorCapture(t, ctx)
 	evalValue[bool](t, ctx, `(() => {
 		document.getElementById = window.__appOrigGetElementById;
+		Node.prototype.cloneNode = window.__appOrigCloneNode;
 		delete window.__appOrigGetElementById;
+		delete window.__appOrigCloneNode;
 		return true;
 	})()`)
 

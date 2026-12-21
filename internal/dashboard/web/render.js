@@ -227,6 +227,8 @@ const ISSUE_REF_RE = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9]\d*)$/;
  * details, keyboard focus and scroll position. Returns a promise for callers
  * that await it.
  */
+const sectionSignatures = new Map();
+
 export function render(data, project) {
   const root = data !== null && typeof data === "object" && !Array.isArray(data) ? data : {};
   const nowParsed = parseRfc3339(root.now);
@@ -237,33 +239,87 @@ export function render(data, project) {
   const focusKey = captureFocusKey();
   const scrollX = window.scrollX;
   const scrollY = window.scrollY;
+  const internalScroll = collectInternalScroll();
 
-  updateSectionCount("needs", updateSection("needs", (body) => renderNeeds(body, root, nowParsed, project)));
-  updateSectionCount(
-    "anomalies",
-    updateSection("anomalies", (body) => renderAnomalies(body, root, nowParsed, project)),
-  );
-  updateSectionCount("tasks", updateSection("tasks", (body) => renderTasks(body, root, nowParsed, project)));
-  updateSection("units", (body) => {
-    renderUnits(body, root, nowParsed, project);
-  });
-  updateSection("sessions", (body) => {
-    renderSessions(body, root, nowParsed, project);
-  });
-  updateSectionCount(
-    "decisions",
-    updateSection("decisions", (body) => renderDecisions(body, root, project, decisionFilter)),
-  );
-  updateSection("stats", (body) => {
-    renderStats(body, root, project);
-  });
+  const staged = [];
+  for (const spec of sectionSpecs(root, nowParsed, project, decisionFilter)) {
+    const section = document.getElementById(spec.id);
+    if (!section) {
+      continue;
+    }
+    const signature = stableSignature(spec.signature());
+    if (sectionSignatures.get(spec.id) === signature) {
+      continue;
+    }
+    const candidate = makeElement("div", "section-content");
+    const result = spec.fill(candidate);
+    dedupeKeys(candidate, "focusKey");
+    dedupeKeys(candidate, "renderKey");
+    staged.push({ ...spec, section, signature, candidate, result });
+  }
+  for (const entry of staged) {
+    patchChildren(sectionBody(entry.section), entry.candidate);
+    if (entry.count) {
+      updateSectionCount(entry.section, entry.result);
+    }
+    sectionSignatures.set(entry.id, entry.signature);
+  }
 
+  applySectionToggleFocusKeys();
   restoreOpenDetails(openDetails);
   restoreOpenUnitColumns(openUnitColumns);
   restoreOpenUnitCards(openUnitCards);
+  restoreInternalScroll(internalScroll);
   restoreFocus(focusKey);
   restoreScroll(scrollX, scrollY);
   return Promise.resolve();
+}
+
+function sectionSpecs(root, nowParsed, project, decisionFilter) {
+  return [
+    {
+      id: "needs",
+      count: true,
+      signature: () => needsSignature(root, nowParsed, project),
+      fill: (body) => renderNeeds(body, root, nowParsed, project),
+    },
+    {
+      id: "anomalies",
+      count: true,
+      signature: () => anomaliesSignature(root, nowParsed, project),
+      fill: (body) => renderAnomalies(body, root, nowParsed, project),
+    },
+    {
+      id: "tasks",
+      count: true,
+      signature: () => tasksSignature(root, nowParsed, project),
+      fill: (body) => renderTasks(body, root, nowParsed, project),
+    },
+    {
+      id: "units",
+      count: false,
+      signature: () => unitsSignature(root, nowParsed, project),
+      fill: (body) => renderUnits(body, root, nowParsed, project),
+    },
+    {
+      id: "sessions",
+      count: false,
+      signature: () => sessionsSignature(root, nowParsed, project),
+      fill: (body) => renderSessions(body, root, nowParsed, project),
+    },
+    {
+      id: "decisions",
+      count: true,
+      signature: () => decisionsSignature(root, project, decisionFilter),
+      fill: (body) => renderDecisions(body, root, project, decisionFilter),
+    },
+    {
+      id: "stats",
+      count: false,
+      signature: () => statsSignature(root, project),
+      fill: (body) => renderStats(body, root, project),
+    },
+  ];
 }
 
 /**
@@ -513,6 +569,7 @@ function mainRaisedAnomalyKind(byKind) {
 
 function anomalySummaryNode(summary) {
   const node = makeElement("section", "anomaly-summary");
+  node.dataset.renderKey = "anomaly-summary";
   node.append(makeElement("h3", "anomaly-summary-title", "Convergence"));
   node.append(anomalyWindowNode("7d", "Last 7 days", summary.windows["7d"]));
   node.append(anomalyWindowNode("30d", "Last 30 days", summary.windows["30d"]));
@@ -730,6 +787,7 @@ function compareAnomalyGroups(a, b) {
 
 function anomalyGroupNode(group, nowParsed, sessions, summary) {
   const details = keyedDetails("anomaly-group", group.key);
+  details.dataset.renderKey = group.key;
   setData(details, "project", group.project);
   setData(details, "kind", group.kind);
   setData(details, "recipients", group.recipientKey);
@@ -776,6 +834,7 @@ function ageGradeForMs(nowParsed, sinceMs) {
 
 function waitingCard(entry, nowParsed) {
   const article = makeElement("article", "item waiting-item");
+  article.dataset.renderKey = `waiting:${attrValue(entry.project, "")}:${attrValue(entry.id, "?")}`;
   setData(article, "id", entry.id);
   setData(article, "project", entry.project);
   const meta = makeElement("div", "meta");
@@ -805,6 +864,8 @@ function waitingCard(entry, nowParsed) {
 function anomalyCard(card, nowParsed, sessions, summary) {
   const entry = card.entry;
   const article = makeElement("article", "item anomaly");
+  article.dataset.renderKey =
+    `anomaly:${attrValue(card.project, "")}:${attrValue(card.id !== "" ? card.id : entry.id, "?")}`;
   setData(article, "id", card.id !== "" ? card.id : entry.id);
   setData(article, "project", card.project);
   if (card.ids.length > 0) {
@@ -983,12 +1044,13 @@ function taskRow(task, nowParsed, selectedProject) {
   const taskId = item ? attrValue(item.id, "?") : "?";
   const key = `task:${attrValue(task.project, "")}:${taskId}`;
   const details = keyedDetails("item task-row", key);
+  details.dataset.renderKey = key;
   setData(details, "id", item && item.id);
   setData(details, "project", task.project);
   const summary = keyedSummaryNode(key);
   appendProjectLabel(summary, task.project, selectedProject);
   const titleWrap = makeElement("span", "task-title-wrap");
-  titleWrap.append(issueLinkNode(rowProject, item, "Task", selectedProject));
+  titleWrap.append(issueLinkNode(rowProject, item, "Task", selectedProject, `task-link:${key}`));
   const title = textOf(item && item.title);
   if (title !== "") {
     titleWrap.append(document.createTextNode(" "), makeElement("span", "title multiline", title));
@@ -1013,7 +1075,7 @@ function taskRow(task, nowParsed, selectedProject) {
     waitsGroup.append(waitsNode(task.waits, nowParsed, selectedProject));
     content.append(waitsGroup);
   }
-  content.append(unitList(allUnits, task.project, nowParsed, selectedProject));
+  content.append(unitList(allUnits, task.project, nowParsed, selectedProject, key));
   details.append(content);
   return details;
 }
@@ -1021,32 +1083,34 @@ function taskRow(task, nowParsed, selectedProject) {
 function rootUnitsRow(units, nowParsed, selectedProject) {
   const key = "units-without-task";
   const details = keyedDetails("item task-row root-units-row", key);
+  details.dataset.renderKey = key;
   const summary = keyedSummaryNode(key);
   summary.append(makeElement("span", "title multiline", "Units without a task"));
   summary.append(progressBar(units));
   summary.append(makeElement("span", "task-landed", `${units.length} open`));
   appendBlockedCount(summary, units);
   details.append(summary);
-  details.append(unitList(units, "", nowParsed, selectedProject));
+  details.append(unitList(units, "", nowParsed, selectedProject, key));
   return details;
 }
 
-function unitList(units, fallbackProject, nowParsed, contextProject) {
+function unitList(units, fallbackProject, nowParsed, contextProject, ownerKey) {
   const list = makeElement("div", "task-units");
   if (units.length === 0) {
     list.append(makeElement("p", "units-none", "No units."));
     return list;
   }
   for (const unit of units) {
-    list.append(unitRow(unit, fallbackProject, nowParsed, contextProject));
+    list.append(unitRow(unit, fallbackProject, nowParsed, contextProject, ownerKey));
   }
   return list;
 }
 
-function unitRow(unit, fallbackProject, nowParsed, contextProject) {
+function unitRow(unit, fallbackProject, nowParsed, contextProject, ownerKey) {
   const project = textOf(unit.project) !== "" ? unit.project : fallbackProject;
   const item = objectItem(unit.item);
   const row = makeElement("div", "task-unit");
+  row.dataset.renderKey = `unit:${attrValue(project, "")}:${attrValue(item && item.id, "?")}`;
   setData(row, "id", item && item.id);
   setData(row, "project", project);
   const meta = makeElement("div", "meta");
@@ -1054,7 +1118,15 @@ function unitRow(unit, fallbackProject, nowParsed, contextProject) {
   const status = fallbackText(item && item.status, "Status unknown");
   const column = boardColumn(item && item.status);
   meta.append(makeElement("span", `status-pill column-${column.key}`, status));
-  meta.append(issueLinkNode(project, item, "Unit", contextProject));
+  meta.append(
+    issueLinkNode(
+      project,
+      item,
+      "Unit",
+      contextProject,
+      `task-unit-link:${ownerKey}:${attrValue(project, "")}:${attrValue(item && item.id, "?")}`,
+    ),
+  );
   const title = textOf(item && item.title);
   if (title !== "") {
     meta.append(document.createTextNode(" "), makeElement("span", "item-title multiline", title));
@@ -1094,7 +1166,7 @@ function progressBar(units) {
   return bar;
 }
 
-function issueLinkNode(project, item, fallbackKind, selectedProject) {
+function issueLinkNode(project, item, fallbackKind, selectedProject, focusKey) {
   const label = issueDisplayLabel(item, fallbackKind, selectedProject);
   const href = issueHref(project, item);
   const idClass = issueTextMatch(item) === null ? "" : " issue-id";
@@ -1103,6 +1175,9 @@ function issueLinkNode(project, item, fallbackKind, selectedProject) {
     link.setAttribute("href", href);
     link.setAttribute("target", "_blank");
     link.setAttribute("rel", "noopener");
+    if (focusKey) {
+      link.dataset.focusKey = focusKey;
+    }
     return link;
   }
   return makeElement("span", `issue-ref${idClass}`, label);
@@ -1356,8 +1431,17 @@ function topBlockersList(blockers, selectedProject) {
   for (const blocker of blockers) {
     const item = makeElement("li", "top-blocker");
     item.dataset.blockerKey = blocker.key;
+    item.dataset.renderKey = `top-blocker:${blocker.key}`;
     if (blocker.target !== null) {
-      item.append(issueLinkNode(blocker.sourceProject, blocker.target, "Item", selectedProject));
+      item.append(
+        issueLinkNode(
+          blocker.sourceProject,
+          blocker.target,
+          "Item",
+          selectedProject,
+          `top-blocker:${blocker.key}`,
+        ),
+      );
       if (blocker.title !== "") {
         item.append(
           document.createTextNode(" "),
@@ -1469,6 +1553,7 @@ function unitColumn(column, records, nowParsed, selectedProject, usedDetailsIDs)
     classes.push("is-empty");
   }
   const node = makeElement("div", classes.join(" "));
+  node.dataset.renderKey = `column:${column.key}`;
   setData(node, "column", column.key);
   if (priority) {
     setData(node, "priority", "true");
@@ -1530,6 +1615,7 @@ function unitColumn(column, records, nowParsed, selectedProject, usedDetailsIDs)
 function unitCollapse(column, rest, nowParsed, selectedProject, usedDetailsIDs) {
   const key = `units-collapse:${column.key}`;
   const details = keyedDetails("more unit-collapse", key);
+  details.dataset.renderKey = key;
   const summary = keyedSummaryNode(key);
   summary.textContent = `${rest.length} more: ${statusCountsText(rest)}`;
   details.append(summary);
@@ -1575,15 +1661,16 @@ function unitCard(record, nowParsed, selectedProject, usedDetailsIDs) {
     classes.push("warn");
   }
   const card = makeElement("article", classes.join(" "));
+  const unitKey = unitRecordKey(record);
+  card.dataset.renderKey = unitKey;
   setData(card, "id", item && item.id);
   setData(card, "project", project);
   setData(card, "status", status);
 
-  const unitKey = unitRecordKey(record);
   const detailsID = allocateUnitDetailsID(project, item && item.id, usedDetailsIDs);
 
   const titleWrap = makeElement("div", "unit-title");
-  titleWrap.append(issueLinkNode(project, item, "Unit", selectedProject));
+  titleWrap.append(issueLinkNode(project, item, "Unit", selectedProject, `unit-link:${unitKey}`));
   const title = textOf(item && item.title);
   if (title !== "") {
     titleWrap.append(document.createTextNode(" "), makeElement("span", "title multiline", title));
@@ -1632,13 +1719,13 @@ function unitCard(record, nowParsed, selectedProject, usedDetailsIDs) {
     ? objectItem(entry.task)
     : record.task || objectItem(entry.task);
   if (taskItem !== null) {
-    details.append(taskBadge(taskItem, project, selectedProject));
+    details.append(taskBadge(taskItem, project, selectedProject, unitKey));
   } else if (finished && item && item.kind === "task") {
-    details.append(taskBadge(null, project, selectedProject));
+    details.append(taskBadge(null, project, selectedProject, unitKey));
   }
-  for (const blockedEntry of blocked) {
-    details.append(blockedRow(blockedEntry, project, selectedProject));
-  }
+  blocked.forEach((blockedEntry, index) => {
+    details.append(blockedRow(blockedEntry, project, selectedProject, unitKey, index));
+  });
   appendWaits(details, waits, nowParsed, selectedProject);
   card.append(details);
   return card;
@@ -1683,7 +1770,7 @@ function endedTimingText(entry, nowParsed) {
   return elapsed === null ? "Ended time unknown" : `ended ${formatDuration(elapsed)} ago`;
 }
 
-function taskBadge(taskItem, project, selectedProject) {
+function taskBadge(taskItem, project, selectedProject, unitKey) {
   const label = taskItem === null
     ? "task"
     : `task ${issueDisplayLabel(taskItem, "Task", selectedProject).replace(/^task\s+/i, "")}`;
@@ -1693,17 +1780,24 @@ function taskBadge(taskItem, project, selectedProject) {
     badge.setAttribute("href", href);
     badge.setAttribute("target", "_blank");
     badge.setAttribute("rel", "noopener");
+    if (unitKey) {
+      badge.dataset.focusKey = `unit-task:${unitKey}`;
+    }
   }
   return badge;
 }
 
-function blockedRow(blockedEntry, project, selectedProject) {
+function blockedRow(blockedEntry, project, selectedProject, unitKey, index) {
   const row = makeElement("div", "row blocked-row warn");
+  row.dataset.renderKey = `blocked:${index}`;
   setData(row, "kind", blockedEntry.kind);
   row.append(makeElement("span", "badge blocked", "blocked"));
   const target = objectItem(blockedEntry.item);
   if (target !== null) {
-    row.append(document.createTextNode(" "), issueLinkNode(project, target, "Item", selectedProject));
+    row.append(
+      document.createTextNode(" "),
+      issueLinkNode(project, target, "Item", selectedProject, `unit-blocked:${unitKey}:${index}`),
+    );
     const title = textOf(target.title);
     if (title !== "") {
       row.append(document.createTextNode(" "), makeElement("span", "blocked-title multiline", title));
@@ -1734,6 +1828,7 @@ function renderSessions(body, data, nowParsed, selectedProject) {
 
 function sessionCard(session, nowParsed, selectedProject) {
   const article = makeElement("article", "item session session-card");
+  article.dataset.renderKey = `session:${attrValue(session.name, "?")}`;
   setData(article, "name", session.name);
   article.append(makeElement("h3", "session-name multiline", fallbackText(session.name, "Unnamed session")));
   const owned = validItems(session.owner_units).filter((entry) => matchesProject(entry, selectedProject));
@@ -1876,6 +1971,7 @@ function decisionControls(selectedFilter) {
 
 function decisionGroup(category, entries, selectedFilter) {
   const group = makeElement("div", `decision-group decision-group-${category}`);
+  group.dataset.renderKey = `decision-group:${category}`;
   group.dataset.decisionCategory = category;
   const title = category === "user" ? "User decisions" : "Agent decisions";
   group.append(makeElement("h3", "decision-group-heading", `${title} (${entries.length})`));
@@ -1892,6 +1988,7 @@ function decisionGroup(category, entries, selectedFilter) {
 
 function decisionDismissals(entries, selectedFilter) {
   const fold = keyedDetails("decision-dismissals-fold", "decision-dismissals-fold");
+  fold.dataset.renderKey = "decision-dismissals-fold";
   fold.dataset.decisionCategory = "anomaly_dismissal";
   const summary = keyedSummaryNode("decision-dismissals-fold");
   summary.textContent = `Anomaly dismissals: ${entries.length} decisions · ${anomalyIDSet(entries).size} anomalies`;
@@ -1949,6 +2046,7 @@ function decisionDismissalList(entries) {
     }
     const key = `decision-batch:${group.ids.join(",")}`;
     const batch = keyedDetails("item decision-batch", key);
+    batch.dataset.renderKey = key;
     const summary = keyedSummaryNode(key);
     summary.textContent =
       `${group.entries.length} decisions · ${anomalyIDSet(group.entries).size} anomalies · ` +
@@ -2005,6 +2103,7 @@ function decisionRow(entry) {
   const key = `decision:${projectKey}:${idKey}`;
   const category = decisionCategory(entry);
   const details = keyedDetails("item decision-item decision-row", key);
+  details.dataset.renderKey = key;
   setData(details, "id", entry.id);
   setData(details, "project", entry.project);
   const summary = keyedSummaryNode(key);
@@ -2098,6 +2197,7 @@ function renderStats(body, data, selectedProject) {
 function statsEntry(entry) {
   const projectKey = attrValue(entry.project, "");
   const article = makeElement("article", "item stats");
+  article.dataset.renderKey = `stats:${projectKey}`;
   setData(article, "project", entry.project);
   article.append(makeElement("h3", "stats-project multiline", fallbackText(entry.project, "No project")));
 
@@ -2169,6 +2269,7 @@ function statsEntry(entry) {
 function statsMethod(projectKey) {
   const key = `stats-method:${projectKey}`;
   const details = keyedDetails("stats-method", key);
+  details.dataset.renderKey = key;
   const summary = keyedSummaryNode(key);
   summary.textContent = "How these numbers are counted";
   details.append(summary);
@@ -2906,6 +3007,7 @@ function chartFigure({
   rows,
 }) {
   const figure = makeElement("figure", "stat-chart");
+  figure.dataset.renderKey = key;
   figure.dataset.chart = chartType;
   figure.dataset.chartKey = key;
   const caption = makeElement("figcaption");
@@ -3126,34 +3228,6 @@ function appendEmpty(parent, text = "None") {
   parent.append(empty);
 }
 
-function updateSection(id, fill) {
-  const section = document.getElementById(id);
-  if (!section) {
-    return undefined;
-  }
-  const body = sectionBody(section);
-  const candidate = makeElement("div", "section-content");
-  const result = fill(candidate);
-  if (!(body.hasChildNodes() && normalizedContent(body) === normalizedContent(candidate))) {
-    body.replaceChildren(...Array.from(candidate.childNodes));
-  }
-  return result;
-}
-
-function updateSectionCount(id, count) {
-  if (typeof count !== "number" && typeof count !== "string") {
-    return;
-  }
-  const section = document.getElementById(id);
-  if (!section) {
-    return;
-  }
-  const countNode = section.querySelector(":scope > h2 [data-section-count]");
-  if (countNode) {
-    countNode.textContent = typeof count === "string" ? count : `(${count})`;
-  }
-}
-
 function sectionBody(section) {
   let body = section.querySelector(":scope > [data-section-body]");
   if (!body) {
@@ -3164,19 +3238,140 @@ function sectionBody(section) {
   return body;
 }
 
-function normalizedContent(container) {
-  const clone = container.cloneNode(true);
-  for (const details of clone.querySelectorAll("details[open]")) {
-    details.removeAttribute("open");
+function updateSectionCount(section, count) {
+  if (typeof count !== "number" && typeof count !== "string") {
+    return;
   }
-  for (const tooltip of clone.querySelectorAll(".chart-tooltip")) {
-    tooltip.remove();
+  const countNode = section.querySelector(":scope > h2 [data-section-count]");
+  if (countNode) {
+    const text = typeof count === "string" ? count : `(${count})`;
+    if (countNode.textContent !== text) {
+      countNode.textContent = text;
+    }
   }
-  for (const point of clone.querySelectorAll("[data-point]")) {
-    point.classList.remove("is-active");
-    point.removeAttribute("data-active");
+}
+
+function patchChildren(parent, candidate) {
+  const existingChildren = Array.from(parent.childNodes);
+  const candidateChildren = Array.from(candidate.childNodes);
+  const existingByKey = new Map();
+  const existingKeys = matchKeys(existingChildren);
+  existingChildren.forEach((node, index) => {
+    existingByKey.set(existingKeys[index], node);
+  });
+  const candidateKeys = matchKeys(candidateChildren);
+  const ordered = candidateChildren.map((candidateNode, index) => {
+    const existingNode = existingByKey.get(candidateKeys[index]);
+    if (!existingNode) {
+      return candidateNode;
+    }
+    return patchNode(existingNode, candidateNode);
+  });
+  for (let index = 0; index < ordered.length; index += 1) {
+    const node = ordered[index];
+    const current = parent.childNodes[index];
+    if (current !== node) {
+      parent.insertBefore(node, current || null);
+    }
   }
-  return clone.innerHTML;
+  while (parent.childNodes.length > ordered.length) {
+    parent.removeChild(parent.lastChild);
+  }
+}
+
+function matchKeys(nodes) {
+  const keys = [];
+  const keyedCounts = new Map();
+  let unkeyedIndex = 0;
+  for (const node of nodes) {
+    const key = node.nodeType === Node.ELEMENT_NODE ? node.getAttribute("data-render-key") : null;
+    if (key) {
+      const count = (keyedCounts.get(key) || 0) + 1;
+      keyedCounts.set(key, count);
+      keys.push(`k:${key}#${count}`);
+    } else {
+      keys.push(`u:${unkeyedIndex}`);
+      unkeyedIndex += 1;
+    }
+  }
+  return keys;
+}
+
+function patchNode(existing, candidate) {
+  if (existing.nodeType !== candidate.nodeType) {
+    return candidate;
+  }
+  if (existing.nodeType !== Node.ELEMENT_NODE) {
+    if (existing.nodeValue !== candidate.nodeValue) {
+      existing.nodeValue = candidate.nodeValue;
+    }
+    return existing;
+  }
+  if (existing.namespaceURI !== candidate.namespaceURI || existing.tagName !== candidate.tagName) {
+    return candidate;
+  }
+  if (
+    (existing.getAttribute("data-render-key") || "") !==
+    (candidate.getAttribute("data-render-key") || "")
+  ) {
+    return candidate;
+  }
+  syncAttributes(existing, candidate);
+  patchChildren(existing, candidate);
+  return existing;
+}
+
+function syncAttributes(existing, candidate) {
+  for (const attr of Array.from(candidate.attributes)) {
+    if (preserveAttribute(candidate, attr.name) && !(attr.name === "open" && candidate.open)) {
+      continue;
+    }
+    if (existing.getAttribute(attr.name) !== attr.value) {
+      existing.setAttribute(attr.name, attr.value);
+    }
+  }
+  for (const attr of Array.from(existing.attributes)) {
+    if (candidate.hasAttribute(attr.name) || preserveAttribute(existing, attr.name)) {
+      continue;
+    }
+    existing.removeAttribute(attr.name);
+  }
+}
+
+function preserveAttribute(element, name) {
+  if (element.tagName === "DETAILS" && name === "open") {
+    return true;
+  }
+  if (name === "aria-expanded" && element.classList && element.classList.contains("unit-toggle")) {
+    return true;
+  }
+  if (name === "hidden" && element.hasAttribute("data-unit-details")) {
+    return true;
+  }
+  return false;
+}
+
+function dedupeKeys(container, property) {
+  const attribute = property === "focusKey" ? "data-focus-key" : "data-render-key";
+  const seen = new Map();
+  for (const node of container.querySelectorAll(`[${attribute}]`)) {
+    const key = node.getAttribute(attribute);
+    if (!key) {
+      continue;
+    }
+    const count = (seen.get(key) || 0) + 1;
+    seen.set(key, count);
+    if (count > 1) {
+      let extra = count;
+      let unique = `${key}#${extra}`;
+      while (seen.has(unique)) {
+        extra += 1;
+        unique = `${key}#${extra}`;
+      }
+      node.setAttribute(attribute, unique);
+      seen.set(unique, 1);
+    }
+  }
 }
 
 function collectOpenDetails() {
@@ -3228,13 +3423,16 @@ function restoreOpenUnitColumns(open) {
     if (!open.has(body.dataset.columnKey)) {
       continue;
     }
-    body.hidden = false;
+    if (body.hidden) {
+      body.hidden = false;
+    }
     const column = body.closest(".unit-column");
-    if (column !== null) {
+    if (column !== null && column.dataset.expanded !== "true") {
       column.dataset.expanded = "true";
     }
     const toggle = column === null ? null : column.querySelector(".column-toggle[aria-controls]");
-    if (toggle !== null && toggle.getAttribute("aria-controls") === body.id) {
+    if (toggle !== null && toggle.getAttribute("aria-controls") === body.id &&
+      toggle.getAttribute("aria-expanded") !== "true") {
       toggle.setAttribute("aria-expanded", "true");
     }
   }
@@ -3265,6 +3463,20 @@ function captureFocusKey() {
   return active.dataset.focusKey || null;
 }
 
+function applySectionToggleFocusKeys() {
+  for (const id of ["needs", "anomalies", "tasks", "decisions"]) {
+    const section = document.getElementById(id);
+    const toggle = section ? section.querySelector(":scope > h2 > .section-toggle") : null;
+    if (toggle === null) {
+      continue;
+    }
+    const key = `section-toggle:${id}`;
+    if (toggle.dataset.focusKey !== key) {
+      toggle.dataset.focusKey = key;
+    }
+  }
+}
+
 function restoreFocus(focusKey) {
   if (!focusKey) {
     return;
@@ -3277,10 +3489,530 @@ function restoreFocus(focusKey) {
   }
 }
 
+function collectInternalScroll() {
+  const positions = new Map();
+  for (const node of document.querySelectorAll("[data-scroll-key]")) {
+    positions.set(node.dataset.scrollKey, { left: node.scrollLeft, top: node.scrollTop });
+  }
+  return positions;
+}
+
+function restoreInternalScroll(positions) {
+  for (const node of document.querySelectorAll("[data-scroll-key]")) {
+    const saved = positions.get(node.dataset.scrollKey);
+    if (!saved) {
+      continue;
+    }
+    if (node.scrollLeft !== saved.left) {
+      node.scrollLeft = saved.left;
+    }
+    if (node.scrollTop !== saved.top) {
+      node.scrollTop = saved.top;
+    }
+  }
+}
+
 function restoreScroll(x, y) {
   if (window.scrollX !== x || window.scrollY !== y) {
     window.scrollTo(x, y);
   }
+}
+
+function stableSignature(value) {
+  return JSON.stringify(canonicalSignature(value));
+}
+
+function canonicalSignature(value) {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (Array.isArray(value)) {
+    return value.map(canonicalSignature);
+  }
+  if (typeof value === "object") {
+    const sorted = {};
+    for (const key of Object.keys(value).sort()) {
+      sorted[key] = canonicalSignature(value[key]);
+    }
+    return sorted;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : String(value);
+  }
+  if (typeof value === "boolean" || typeof value === "string") {
+    return value;
+  }
+  return String(value);
+}
+
+function displayItemSig(item) {
+  if (item === null || item === undefined || typeof item !== "object") {
+    return null;
+  }
+  return {
+    kind: KIND_NAMES[item.kind] || fallbackText(item.kind, "Item"),
+    id: attrValue(item.id, "?"),
+    title: textOf(item.title),
+    issue: textOf(item.issue),
+  };
+}
+
+function optionsNodeSig(options) {
+  return asArray(options).map((option) => fallbackText(option, "None"));
+}
+
+function waitLineSig(wait, nowParsed, contextProject) {
+  const kind = textOf(wait.kind);
+  let phrase;
+  if (kind === "answer") {
+    phrase = `Waiting for an answer from ${fallbackText(wait.waited_session, "No session")}`;
+  } else if (kind === "load") {
+    phrase = "Waiting for machine load";
+  } else if (kind === "conflict") {
+    phrase = `Waiting because of a conflict with ${itemText(wait.waited_item)}`;
+  } else if (kind === "external") {
+    phrase = "Waiting for an external condition";
+  } else {
+    phrase = `Waiting (${fallbackText(wait.kind, "unknown kind")})`;
+  }
+  let prefix = "";
+  const workItem = wait.work_item;
+  if (workItem !== null && workItem !== undefined && typeof workItem === "object") {
+    const title = textOf(workItem.title);
+    prefix = title === "" ? `${itemText(workItem)}: ` : `${title}: `;
+  }
+  const reason = fallbackText(wait.reason, "No reason");
+  const elapsed = elapsedSeconds(nowParsed, wait.started_at);
+  const duration = elapsed === null ? "Time unknown" : formatDuration(elapsed);
+  const context = textOf(contextProject);
+  const showProject = !(context === "" || context.toLowerCase() === textOf(wait.project).toLowerCase());
+  return {
+    id: attrValue(wait.id, ""),
+    project: showProject ? fallbackText(wait.project, "No project") : "",
+    text: `${prefix}${phrase}: ${reason}, ${duration}`,
+  };
+}
+
+function waitsSig(waitsValue, nowParsed, contextProject) {
+  return validItems(waitsValue).map((wait) => waitLineSig(wait, nowParsed, contextProject));
+}
+
+function progressSignature(units) {
+  const segments = [];
+  const tally = new Map();
+  for (const unit of units) {
+    const item = objectItem(unit.item);
+    const status = textOf(item && item.status);
+    const column = boardColumn(item && item.status);
+    const label = item ? textOf(item.issue) || issueLabel(item, "Unit") : "";
+    const title = `${label === "" ? "Unit" : label} ${fallbackText(status, "Status unknown")}`.trim();
+    segments.push({ column: column.key, title });
+    tally.set(column.key, (tally.get(column.key) || 0) + 1);
+  }
+  const parts = [];
+  for (const key of TASK_COLUMN_KEYS) {
+    const count = tally.get(key) || 0;
+    if (count > 0) {
+      parts.push(`${count} ${TASK_COLUMN_LABELS[key]}`);
+    }
+  }
+  return {
+    segments,
+    label: parts.length > 0 ? `Unit progress: ${parts.join(", ")}` : "No units",
+  };
+}
+
+function needsSignature(data, nowParsed, project) {
+  const waiting = validItems(data.waiting).filter((entry) => matchesProject(entry, project));
+  return {
+    project: textOf(project),
+    waiting: waiting.map((entry) => {
+      const elapsed = elapsedSeconds(nowParsed, entry.raised_at);
+      const waited = elapsed === null ? "None" : formatDuration(elapsed);
+      const kindLabel = entry.kind === "decision"
+        ? "Decision needed"
+        : entry.kind === "blocker"
+          ? "Resolution needed"
+          : fallbackText(entry.kind, "Pending item");
+      return {
+        id: attrValue(entry.id, ""),
+        project: attrValue(entry.project, ""),
+        projectLabel: fallbackText(entry.project, "No project"),
+        kind: kindLabel,
+        question: fallbackText(entry.question, "Not specified"),
+        context: fallbackText(entry.context, "None"),
+        options: optionsNodeSig(entry.options),
+        recommendation: fallbackText(entry.recommendation, "None"),
+        raisedBy: fallbackText(entry.raised_by, "No session"),
+        item: displayItemSig(entry.item),
+        waited,
+      };
+    }),
+  };
+}
+
+function unitRowSig(unit, fallbackProject, nowParsed, contextProject) {
+  const project = textOf(unit.project) !== "" ? unit.project : fallbackProject;
+  const item = objectItem(unit.item);
+  return {
+    id: attrValue(item && item.id, ""),
+    project: attrValue(project, ""),
+    projectLabel: fallbackText(project, "No project"),
+    status: fallbackText(item && item.status, "Status unknown"),
+    column: boardColumn(item && item.status).key,
+    issueLabel: issueLabel(item, "Unit"),
+    issueHref: issueHref(project, item),
+    title: textOf(item && item.title),
+    line: unitLine(unit, nowParsed),
+    waits: waitsSig(unit.waits, nowParsed, contextProject),
+  };
+}
+
+function taskRowSig(task, nowParsed, selectedProject) {
+  const rowProject = textOf(task.project) || textOf(selectedProject);
+  const item = objectItem(task.item);
+  const taskId = attrValue(item && item.id, "?");
+  const key = `task:${attrValue(task.project, "")}:${taskId}`;
+  const allUnits = validItems(task.all_units);
+  const waits = validItems(task.waits);
+  return {
+    key,
+    id: attrValue(item && item.id, ""),
+    project: attrValue(task.project, ""),
+    projectLabel: fallbackText(task.project, "No project"),
+    issueLabel: issueLabel(item, "Task"),
+    issueHref: issueHref(rowProject, item),
+    title: textOf(item && item.title),
+    owner: fallbackText(task.owner, "Unspecified"),
+    progress: progressSignature(allUnits),
+    landed: countText(task.landed_units),
+    total: countText(task.total_units),
+    blockedCount: allUnits.filter((unit) => validItems(unit.blocked).length > 0).length,
+    waitCount: waits.length,
+    waits: waitsSig(task.waits, nowParsed, selectedProject),
+    units: allUnits.map((unit) => unitRowSig(unit, task.project, nowParsed, selectedProject)),
+  };
+}
+
+function rootUnitsRowSig(units, nowParsed, selectedProject) {
+  return {
+    key: "units-without-task",
+    progress: progressSignature(units),
+    count: `${units.length} open`,
+    blockedCount: units.filter((unit) => validItems(unit.blocked).length > 0).length,
+    units: units.map((unit) => unitRowSig(unit, "", nowParsed, selectedProject)),
+  };
+}
+
+function tasksSignature(data, nowParsed, project) {
+  const active = objectItem(data.active) || {};
+  const tasks = validItems(active.tasks).filter((task) => matchesProject(task, project));
+  const rootUnits = validItems(active.units).filter((unit) => matchesProject(unit, project));
+  return {
+    project: textOf(project),
+    tasks: tasks.map((task) => taskRowSig(task, nowParsed, project)),
+    rootUnits: rootUnits.length > 0 ? rootUnitsRowSig(rootUnits, nowParsed, project) : null,
+  };
+}
+
+function unitCardSig(record, nowParsed, selectedProject, usedDetailsIDs) {
+  const entry = record.entry;
+  const item = recordItem(record);
+  const project = unitRecordProject(record);
+  const status = recordStatus(record);
+  const column = boardColumn(status);
+  const finished = record.source === "finished";
+  const warning = typeof status === "string" && WARN_STATUSES.has(status);
+  const unitKey = unitRecordKey(record);
+  const detailsID = allocateUnitDetailsID(project, item && item.id, usedDetailsIDs);
+  const blocked = validItems(entry.blocked);
+  const waits = validItems(entry.waits);
+  const sessionShown = !finished || textOf(entry.session) !== "";
+  let timing = null;
+  if (finished) {
+    timing = endedTimingText(entry, nowParsed);
+  } else if (blocked.length === 0) {
+    timing = activeTimingText(entry, nowParsed);
+  }
+  const taskItem = finished ? objectItem(entry.task) : record.task || objectItem(entry.task);
+  let taskBadgeSig = null;
+  if (taskItem !== null) {
+    taskBadgeSig = {
+      label: `task ${issueLabel(taskItem, "Task").replace(/^task\s+/i, "")}`,
+      href: issueHref(project, taskItem),
+    };
+  } else if (finished && item && item.kind === "task") {
+    taskBadgeSig = { label: "task", href: null };
+  }
+  const blockedRows = blocked.map((blockedEntry) => {
+    const target = objectItem(blockedEntry.item);
+    if (target !== null) {
+      return {
+        kind: attrValue(blockedEntry.kind, ""),
+        targetLabel: issueLabel(target, "Item"),
+        targetHref: issueHref(project, target),
+        title: textOf(target.title),
+        text: null,
+        multiline: textOf(target.title) !== "",
+      };
+    }
+    const text = textOf(blockedEntry.text);
+    return {
+      kind: attrValue(blockedEntry.kind, ""),
+      targetLabel: null,
+      targetHref: null,
+      title: "",
+      text: text !== "" ? text : "Blocked",
+      multiline: text !== "",
+    };
+  });
+  return {
+    source: record.source,
+    id: attrValue(item && item.id, ""),
+    project: attrValue(project, ""),
+    status: attrValue(status, ""),
+    statusText: fallbackText(status, "Status unknown"),
+    column: column.key,
+    warning,
+    withdrawn: textOf(status) === "Withdrawn",
+    unitKey,
+    detailsID,
+    issueLabel: issueLabel(item, "Unit"),
+    issueHref: issueHref(project, item),
+    title: textOf(item && item.title),
+    sessionShown,
+    session: sessionShown ? fallbackText(entry.session, "No session") : "",
+    timing,
+    blockedCount: blocked.length,
+    waitsCount: waits.length,
+    taskBadge: taskBadgeSig,
+    blockedRows,
+    waits: waitsSig(entry.waits, nowParsed, selectedProject),
+  };
+}
+
+function unitColumnSig(column, records, nowParsed, selectedProject, usedDetailsIDs) {
+  const visible = records
+    .slice(0, UNITS_CARDS_SHOWN)
+    .map((record) => unitCardSig(record, nowParsed, selectedProject, usedDetailsIDs));
+  const rest = records.slice(UNITS_CARDS_SHOWN);
+  const collapse = rest.length > 0
+    ? {
+        key: `units-collapse:${column.key}`,
+        summary: `${rest.length} more: ${statusCountsText(rest)}`,
+        cards: rest.map((record) => unitCardSig(record, nowParsed, selectedProject, usedDetailsIDs)),
+      }
+    : null;
+  return {
+    column: column.key,
+    label: column.label,
+    count: records.length,
+    visible,
+    collapse,
+    empty: records.length === 0,
+  };
+}
+
+function topBlockerSig(blocker) {
+  return {
+    key: blocker.key,
+    count: blocker.count,
+    sourceProject: blocker.sourceProject,
+    target: displayItemSig(blocker.target),
+    title: blocker.title || "",
+    text: blocker.text || "",
+  };
+}
+
+function unitsSignature(data, nowParsed, selectedProject) {
+  const { columns, buckets, filtered } = computeUnitBuckets(data, selectedProject);
+  const usedDetailsIDs = new Set();
+  return {
+    project: textOf(selectedProject),
+    blockers: collectTopBlockers(filtered).map(topBlockerSig),
+    columns: columns.map((column) =>
+      unitColumnSig(column, buckets.get(column.key), nowParsed, selectedProject, usedDetailsIDs)),
+  };
+}
+
+function sessionsSignature(data, nowParsed, selectedProject) {
+  const sessions = validItems(data.sessions);
+  return {
+    project: textOf(selectedProject),
+    sessions: sessions.map((session) => {
+      const owned = validItems(session.owner_units).filter((entry) => matchesProject(entry, selectedProject));
+      const assigned = validItems(session.assignee_units).filter((entry) => matchesProject(entry, selectedProject));
+      const waits = validItems(session.waits);
+      const statuses = sessionStatusCounts(owned, assigned).map((entry) => {
+        const column = boardColumn(entry.rawStatus);
+        return {
+          label: entry.label,
+          count: entry.count,
+          column: column.key,
+          warning: entry.rawStatus !== null && WARN_STATUSES.has(entry.rawStatus),
+        };
+      });
+      return {
+        name: attrValue(session.name, ""),
+        nameText: fallbackText(session.name, "Unnamed session"),
+        ownerCount: owned.length,
+        assigneeCount: assigned.length,
+        waitCount: waits.length,
+        noTelemetry: session.no_telemetry_received === true,
+        statuses,
+        lastRecorded: formatLocalTime(session.last_recorded, "Never"),
+        registered: formatLocalTime(session.registered_at, "Time unknown"),
+        waits: waitsSig(session.waits, nowParsed, selectedProject),
+      };
+    }),
+  };
+}
+
+function anomalySummarySig(summary) {
+  if (summary === null) {
+    return null;
+  }
+  const windowSig = (window) => ({
+    raised: window.raised,
+    cleared: window.cleared,
+    dismissed: window.dismissed,
+    recurring: window.recurring,
+    byKind: window.byKind.map((row) => ({
+      kind: row.kind,
+      raised: row.raised,
+      cleared: row.cleared,
+      dismissed: row.dismissed,
+      recurring: row.recurring,
+    })),
+    topDismissReasons: window.topDismissReasons.map((row) => ({
+      reason: row.reason,
+      dismissed: row.dismissed,
+    })),
+  });
+  return {
+    active: summary.active,
+    windows: {
+      "7d": windowSig(summary.windows["7d"]),
+      "30d": windowSig(summary.windows["30d"]),
+    },
+    improvementSignals: summary.improvementSignals.map((signal) => ({
+      reason: signal.reason,
+      dismissed: signal.dismissed,
+      kinds: signal.kinds.slice(),
+    })),
+    activeDetails: Array.from(summary.activeDetails.entries())
+      .sort((left, right) => compareText(left[0], right[0]))
+      .map(([id, detail]) => ({
+        id,
+        recurrence: detail.recurrence,
+        relatedDismissReason: detail.relatedDismissReason,
+        relatedDismissCount: detail.relatedDismissCount,
+        improvementReason: detail.improvementReason,
+        improvementDismissed: detail.improvementDismissed,
+      })),
+  };
+}
+
+function anomaliesSignature(data, nowParsed, project) {
+  const anomalies = validItems(data.anomalies).filter((entry) => matchesProject(entry, project));
+  const summary = anomalySummaryView(data.anomaly_summary);
+  const sessions = validItems(data.sessions);
+  const groups = buildAnomalyGroups(anomalies);
+  return {
+    project: textOf(project),
+    summary: anomalySummarySig(summary),
+    count: anomalySectionCount(summary, anomalies),
+    empty: anomalies.length === 0,
+    groups: groups.map((group) => ({
+      key: group.key,
+      project: group.project,
+      kind: group.kind,
+      recipients: group.recipients.slice(),
+      entryCount: group.entries.length,
+      oldestAge: ageGradeForMs(nowParsed, group.oldestMs),
+      cards: group.cards.map((card) => {
+        const entry = card.entry;
+        const detail = cardDetail(card, summary);
+        const hasRecipients = card.recipients.length > 0;
+        const elapsed = elapsedSeconds(nowParsed, card.since);
+        const discovered =
+          elapsed === null ? "Discovery time unknown" : `discovered ${formatDuration(elapsed)} ago`;
+        return {
+          ids: card.ids.slice(),
+          id: card.id,
+          project: card.project,
+          kind: card.kind,
+          recipients: card.recipients.slice(),
+          status: hasRecipients ? "Active, handled by session" : "Active, no session assigned yet",
+          kindLabel: anomalyKindLabel(card.kind),
+          text: fallbackText(entry.text, "No description"),
+          item: displayItemSig(entry.item),
+          handledBy: card.recipients.join(", "),
+          lastRecorded: lastRecordedText(card.recipients, sessions),
+          discovered,
+          ageGrade: ageGradeForMs(nowParsed, card.sinceMs),
+          nextStep: nextStepText(card.kind, hasRecipients),
+          closeWhen: closeWhenText(card.kind),
+          recurrence: recurrenceText(detail.recurrence),
+          relatedDismiss: relatedDismissText(detail.related),
+          improvementTracker: improvementTrackerText(detail.improvement),
+        };
+      }),
+    })),
+  };
+}
+
+function decisionSig(entry) {
+  const projectKey = attrValue(entry.project, "");
+  const idKey = attrValue(entry.id, "?");
+  const category = decisionCategory(entry);
+  const userDecision = category === "user";
+  const options = asArray(entry.options);
+  return {
+    key: `decision:${projectKey}:${idKey}`,
+    id: attrValue(entry.id, ""),
+    project: projectKey,
+    projectLabel: fallbackText(entry.project, "No project"),
+    category,
+    categoryLabel: DECISION_CATEGORY_LABELS[category],
+    question: fallbackText(entry.question, "Not specified"),
+    choice: fallbackText(entry.choice, "No choice"),
+    source: fallbackText(entry.source, "unknown"),
+    who: userDecision ? "User" : "Agent",
+    by: fallbackText(entry.by, "No session"),
+    at: formatLocalTime(entry.at, "Time unknown"),
+    corrected: textOf(entry.corrected_at) !== ""
+      ? formatLocalTime(entry.corrected_at, "Time unknown")
+      : null,
+    options: !userDecision || options.length > 0 ? optionsNodeSig(options) : null,
+    reason: !userDecision || textOf(entry.reason) !== "" ? fallbackText(entry.reason, "None") : null,
+    undo: !userDecision || textOf(entry.undo) !== "" ? fallbackText(entry.undo, "None") : null,
+    item: displayItemSig(entry.item),
+    dismissAnomalyIds: asArray(entry.dismiss_anomaly_ids)
+      .map((raw) => textOf(raw))
+      .filter((id) => id !== ""),
+  };
+}
+
+function decisionsSignature(data, selectedProject, selectedFilter) {
+  const decisions = validItems(data.decisions).filter((entry) => matchesProject(entry, selectedProject));
+  const filter = DECISION_FILTER_KEYS.has(selectedFilter) ? selectedFilter : "all";
+  const userCount = decisions.filter((entry) => decisionCategory(entry) === "user").length;
+  return {
+    project: textOf(selectedProject),
+    filter,
+    empty: decisions.length === 0,
+    count: `(${decisions.length} · ${userCount} user)`,
+    decisions: decisions.map((entry) => decisionSig(entry)),
+  };
+}
+
+function statsSignature(data, selectedProject) {
+  const entries = validItems(data.stats).filter((entry) => matchesProject(entry, selectedProject));
+  return {
+    project: textOf(selectedProject),
+    entries,
+  };
 }
 
 function parseRfc3339(value) {
@@ -3436,11 +4168,12 @@ function waitsNode(waitsValue, nowParsed, contextProject) {
     return null;
   }
   const list = makeElement("div", "waits");
-  for (const wait of waits) {
+  waits.forEach((wait, index) => {
     const line = waitLine(wait, nowParsed, contextProject);
+    line.dataset.renderKey = `wait:${attrValue(wait.id, "?")}:${index}`;
     setData(line, "waitId", wait.id);
     list.append(line);
-  }
+  });
   return list;
 }
 

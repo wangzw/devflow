@@ -4083,8 +4083,11 @@ func TestRenderChartDetailsAccessibleAndPreserved(t *testing.T) {
 	if !after.TablePresent || !after.Open {
 		t.Error("token data table closed after refresh")
 	}
-	if !after.Replaced || !after.CiReplaced {
-		t.Errorf("data tables not rebuilt after statistics changed: token=%v ci=%v", after.Replaced, after.CiReplaced)
+	if after.Replaced {
+		t.Error("token chart details element was replaced during refresh")
+	}
+	if after.CiReplaced {
+		t.Error("CI chart details element was replaced during refresh")
 	}
 	if !after.CiOpen {
 		t.Error("opened CI data table collapsed after refresh")
@@ -4308,5 +4311,779 @@ func TestRenderStatusTimeOutsideLiveRegion(t *testing.T) {
 	}
 	if !got.HasTime || !got.Sibling {
 		t.Errorf("#status-time should be a sibling outside #status: hasTime=%v sibling=%v", got.HasTime, got.Sibling)
+	}
+}
+
+func installSectionMutationObservers(t *testing.T, ctx context.Context) {
+	t.Helper()
+	ok := evalValue[bool](t, ctx, `(() => {
+		if (window.__sectionObservers) {
+			for (const observer of window.__sectionObservers) observer.disconnect();
+		}
+		window.__sectionMutations = {};
+		window.__sectionObservers = [];
+		for (const section of document.querySelectorAll("main > section")) {
+			const body = section.querySelector("[data-section-body]");
+			if (!body) continue;
+			window.__sectionMutations[section.id] = 0;
+			const observer = new MutationObserver((records) => {
+				window.__sectionMutations[section.id] += records.length;
+			});
+			observer.observe(body, { subtree: true, childList: true, attributes: true, characterData: true });
+			window.__sectionObservers.push(observer);
+		}
+		return true;
+	})()`)
+	if !ok {
+		t.Fatal("failed to install section mutation observers")
+	}
+}
+
+func sectionMutationCounts(t *testing.T, ctx context.Context) map[string]int {
+	t.Helper()
+	counts := evalValue[map[string]int](t, ctx, `(async () => {
+		await new Promise((resolve) => requestAnimationFrame(() => resolve(true)));
+		return window.__sectionMutations || {};
+	})()`)
+	if counts == nil {
+		t.Fatal("section mutation counts unavailable")
+	}
+	return counts
+}
+
+func resetSectionMutationCounts(t *testing.T, ctx context.Context) {
+	t.Helper()
+	ok := evalValue[bool](t, ctx, `(() => {
+		for (const key of Object.keys(window.__sectionMutations || {})) {
+			window.__sectionMutations[key] = 0;
+		}
+		return true;
+	})()`)
+	if !ok {
+		t.Fatal("failed to reset section mutation counts")
+	}
+}
+
+type unchangedRenderState struct {
+	Create       int            `json:"create"`
+	Clone        int            `json:"clone"`
+	Mutations    map[string]int `json:"mutations"`
+	SameWaiting  bool           `json:"sameWaiting"`
+	SameAnomaly  bool           `json:"sameAnomaly"`
+	SameTask     bool           `json:"sameTask"`
+	SameBoard    bool           `json:"sameBoard"`
+	SameCard     bool           `json:"sameCard"`
+	SameSession  bool           `json:"sameSession"`
+	SameDecision bool           `json:"sameDecision"`
+	SameStats    bool           `json:"sameStats"`
+	SameChart    bool           `json:"sameChart"`
+	SameSegment  bool           `json:"sameSegment"`
+	SameBodies   bool           `json:"sameBodies"`
+	SegmentTitle string         `json:"segmentTitle"`
+}
+
+// TestRenderSkipsUnchangedSectionsAndReusesNodes checks that advancing now
+// without changing any displayed duration performs zero DOM mutations and no
+// node creation or cloning, preserving every rendered node and tooltip.
+func TestRenderSkipsUnchangedSectionsAndReusesNodes(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	renderSample(t, ctx, "walkthrough", "example/app")
+	installSectionMutationObservers(t, ctx)
+	if !evalValue[bool](t, ctx, `(() => {
+		window.__renderRefs = {
+			waiting: document.querySelector('#needs .waiting-item'),
+			anomaly: document.querySelector('#anomalies .anomaly'),
+			task: document.querySelector('#tasks details[data-key="task:example/app:9"]'),
+			board: document.querySelector('#units .units-board'),
+			card: document.querySelector('#units .unit-card[data-id="12"]'),
+			session: document.querySelector('#sessions .session-card'),
+			decision: document.querySelector('#decisions details[data-key="decision:example/app:9"]'),
+			stats: document.querySelector('#stats article.stats'),
+			chart: document.querySelector('#stats .chart'),
+			segment: document.querySelector('#tasks details[data-key="task:example/app:9"] .progress-segment'),
+			bodies: Array.from(document.querySelectorAll('main > section > [data-section-body]')),
+		};
+		window.__createCount = 0;
+		window.__cloneCount = 0;
+		window.__origCreateElement = document.createElement.bind(document);
+		window.__origCloneNode = Node.prototype.cloneNode;
+		document.createElement = function (...args) {
+			window.__createCount += 1;
+			return window.__origCreateElement(...args);
+		};
+		Node.prototype.cloneNode = function (...args) {
+			window.__cloneCount += 1;
+			return window.__origCloneNode.apply(this, args);
+		};
+		return true;
+	})()`) {
+		t.Fatal("failed to install DOM spies")
+	}
+
+	doc := sampleDocument(t, "walkthrough")
+	doc["now"] = "2026-12-17T10:00:01+08:00"
+	renderValue(t, ctx, doc, "example/app")
+
+	after := evalValue[unchangedRenderState](t, ctx, `(async () => {
+		await new Promise((resolve) => requestAnimationFrame(() => resolve(true)));
+		const refs = window.__renderRefs;
+		const bodies = Array.from(document.querySelectorAll('main > section > [data-section-body]'));
+		const segment = document.querySelector('#tasks details[data-key="task:example/app:9"] .progress-segment');
+		const state = {
+			create: window.__createCount,
+			clone: window.__cloneCount,
+			mutations: {},
+			sameWaiting: refs.waiting === document.querySelector('#needs .waiting-item'),
+			sameAnomaly: refs.anomaly === document.querySelector('#anomalies .anomaly'),
+			sameTask: refs.task === document.querySelector('#tasks details[data-key="task:example/app:9"]'),
+			sameBoard: refs.board === document.querySelector('#units .units-board'),
+			sameCard: refs.card === document.querySelector('#units .unit-card[data-id="12"]'),
+			sameSession: refs.session === document.querySelector('#sessions .session-card'),
+			sameDecision: refs.decision === document.querySelector('#decisions details[data-key="decision:example/app:9"]'),
+			sameStats: refs.stats === document.querySelector('#stats article.stats'),
+			sameChart: refs.chart === document.querySelector('#stats .chart'),
+			sameSegment: refs.segment === segment,
+			sameBodies: bodies.every((body, index) => body === refs.bodies[index]),
+			segmentTitle: segment ? (segment.getAttribute('title') || '') : '',
+		};
+		for (const key of Object.keys(window.__sectionMutations || {})) {
+			state.mutations[key] = window.__sectionMutations[key];
+		}
+		document.createElement = window.__origCreateElement;
+		Node.prototype.cloneNode = window.__origCloneNode;
+		return state;
+	})()`)
+	if after.Create != 0 {
+		t.Errorf("unchanged refresh created %d elements, want 0", after.Create)
+	}
+	if after.Clone != 0 {
+		t.Errorf("unchanged refresh cloned %d nodes, want 0", after.Clone)
+	}
+	for id, count := range after.Mutations {
+		if count != 0 {
+			t.Errorf("unchanged refresh mutated section %s %d times, want 0", id, count)
+		}
+	}
+	if !after.SameWaiting || !after.SameAnomaly || !after.SameTask || !after.SameBoard || !after.SameCard ||
+		!after.SameSession || !after.SameDecision || !after.SameStats || !after.SameChart || !after.SameSegment ||
+		!after.SameBodies {
+		t.Errorf("unchanged refresh replaced nodes: %+v", after)
+	}
+	if after.SegmentTitle == "" {
+		t.Error("progress segment tooltip title was lost after unchanged refresh")
+	}
+}
+
+// TestRenderRebuildsOnlySectionsWhoseTimingTextChanges checks that advancing
+// now without crossing a displayed duration boundary leaves sections alone, and
+// crossing one section's boundary updates only that section.
+func TestRenderRebuildsOnlySectionsWhoseTimingTextChanges(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	data := map[string]any{
+		"now":      "2026-12-17T10:00:00+08:00",
+		"projects": []any{"example/app"},
+		"waiting": []any{map[string]any{
+			"project": "example/app", "id": 1, "kind": "decision",
+			"question": "Question", "context": "Context", "options": []any{},
+			"recommendation": "Recommendation", "raised_by": "architect",
+			"raised_at": "2026-12-17T07:00:00+08:00", "item": nil,
+		}},
+		"active": map[string]any{"tasks": []any{}, "units": []any{}},
+		"anomalies": []any{map[string]any{
+			"project": "example/app", "id": 3, "kind": "overdue", "item": nil,
+			"text": "Anomaly", "since": "2026-12-17T09:59:30+08:00", "recipients": []any{},
+		}},
+		"stats":     []any{},
+		"finished":  []any{},
+		"decisions": []any{},
+		"sessions":  []any{},
+	}
+	renderValue(t, ctx, data, "example/app")
+	installSectionMutationObservers(t, ctx)
+	if !evalValue[bool](t, ctx, `(() => {
+		window.__timingRefs = {
+			waiting: document.querySelector('#needs .waiting-item'),
+			anomaly: document.querySelector('#anomalies .anomaly'),
+		};
+		return true;
+	})()`) {
+		t.Fatal("failed to capture timing section nodes")
+	}
+
+	data["now"] = "2026-12-17T10:00:40+08:00"
+	renderValue(t, ctx, data, "example/app")
+	anomalyCounts := sectionMutationCounts(t, ctx)
+	if anomalyCounts["anomalies"] == 0 {
+		t.Error("crossing the anomaly duration boundary should update the anomalies section")
+	}
+	for _, id := range []string{"needs", "tasks", "units", "sessions", "decisions", "stats"} {
+		if anomalyCounts[id] != 0 {
+			t.Errorf("advancing without a %s duration change mutated it %d times", id, anomalyCounts[id])
+		}
+	}
+	if got := queryText(t, ctx, `#anomalies .anomaly .since`); got != "discovered 1 minute ago" {
+		t.Errorf("anomaly duration = %q, want discovered 1 minute ago", got)
+	}
+	if got := queryText(t, ctx, `#needs .waiting-item .waited`); got != "3 hours" {
+		t.Errorf("waiting duration = %q, want 3 hours", got)
+	}
+	if !evalValue[bool](t, ctx, `window.__timingRefs.waiting === document.querySelector('#needs .waiting-item')`) {
+		t.Error("unchanged needs item was replaced when its timing text did not change")
+	}
+	if !evalValue[bool](t, ctx, `window.__timingRefs.anomaly === document.querySelector('#anomalies .anomaly')`) {
+		t.Error("changed anomaly item was replaced instead of updated in place")
+	}
+
+	resetSectionMutationCounts(t, ctx)
+	data["now"] = "2026-12-17T10:01:00+08:00"
+	renderValue(t, ctx, data, "example/app")
+	waitingCounts := sectionMutationCounts(t, ctx)
+	if waitingCounts["needs"] == 0 {
+		t.Error("crossing the waiting duration boundary should update the needs section")
+	}
+	for _, id := range []string{"anomalies", "tasks", "units", "sessions", "decisions", "stats"} {
+		if waitingCounts[id] != 0 {
+			t.Errorf("crossing the waiting boundary mutated %s %d times", id, waitingCounts[id])
+		}
+	}
+	if got := queryText(t, ctx, `#needs .waiting-item .waited`); got != "3 hours 1 minute" {
+		t.Errorf("waiting duration = %q, want 3 hours 1 minute", got)
+	}
+	if got := queryText(t, ctx, `#anomalies .anomaly .since`); got != "discovered 1 minute ago" {
+		t.Errorf("anomaly duration = %q, want unchanged discovered 1 minute ago", got)
+	}
+}
+
+type singleCardChangeState struct {
+	BoardSame       bool            `json:"boardSame"`
+	BoardScrollKey  string          `json:"boardScrollKey"`
+	BoardScrollLeft float64         `json:"boardScrollLeft"`
+	ColumnsSame     bool            `json:"columnsSame"`
+	CardsSame       map[string]bool `json:"cardsSame"`
+	ChangedTitle    string          `json:"changedTitle"`
+	OpenCard        bool            `json:"openCard"`
+	OpenCardHidden  bool            `json:"openCardHidden"`
+	ActiveFocus     string          `json:"activeFocus"`
+	Selection       string          `json:"selection"`
+	OtherSame       bool            `json:"otherSame"`
+	Mutations       map[string]int  `json:"mutations"`
+}
+
+// TestRenderUpdatesOnlyChangedUnitCardAndPreservesState checks that changing a
+// single unit card keeps the board, columns, other cards, other sections,
+// internal scroll, open card details, focus and selection intact.
+func TestRenderUpdatesOnlyChangedUnitCardAndPreservesState(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(360, 800)); err != nil {
+		t.Fatalf("failed to set viewport: %v", err)
+	}
+	renderSample(t, ctx, "walkthrough", "example/app")
+	expandUnitColumn(t, ctx, "ready-to-land")
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="18"]`)
+	installSectionMutationObservers(t, ctx)
+	before := evalValue[struct {
+		ScrollLeft float64  `json:"scrollLeft"`
+		ScrollY    float64  `json:"scrollY"`
+		ActiveKey  string   `json:"activeKey"`
+		Selected   string   `json:"selected"`
+		Open       bool     `json:"open"`
+		CardKeys   []string `json:"cardKeys"`
+	}](t, ctx, `(() => {
+		window.__board = document.querySelector('#units .units-board');
+		window.__columns = new Map(Array.from(document.querySelectorAll('#units .unit-column'))
+			.map((column) => [column.dataset.column || '', column]));
+		window.__cards = new Map(Array.from(document.querySelectorAll('#units .unit-card'))
+			.map((card) => [card.dataset.renderKey || '', card]));
+		window.__otherBodies = Array.from(document.querySelectorAll('main > section'))
+			.filter((section) => section.id !== 'units')
+			.map((section) => section.querySelector('[data-section-body]').firstElementChild);
+		if (window.__board) {
+			window.__board.scrollLeft = 120;
+		}
+		const unitsSection = document.getElementById('units');
+		if (unitsSection) {
+			window.scrollTo(0, unitsSection.getBoundingClientRect().top + window.scrollY);
+		}
+		const link = document.querySelector('#units .unit-card[data-id="12"] .issue-link');
+		if (link) link.focus();
+		const title = document.querySelector('#units .unit-card[data-id="12"] .title');
+		let selected = '';
+		if (title && title.firstChild) {
+			const range = document.createRange();
+			range.setStart(title.firstChild, 0);
+			range.setEnd(title.firstChild, Math.min(4, title.firstChild.textContent.length));
+			const selection = window.getSelection();
+			selection.removeAllRanges();
+			selection.addRange(range);
+			selected = selection.toString();
+		}
+		const toggle = document.querySelector('#units .unit-card[data-id="18"] .unit-toggle');
+		const details = toggle ? document.getElementById(toggle.getAttribute('aria-controls') || '') : null;
+		return {
+			scrollLeft: window.__board ? window.__board.scrollLeft : 0,
+			scrollY: window.scrollY,
+			activeKey: document.activeElement && document.activeElement.dataset
+				? (document.activeElement.dataset.focusKey || '') : '',
+			selected,
+			open: Boolean(toggle && toggle.getAttribute('aria-expanded') === 'true' && details && !details.hidden),
+			cardKeys: Array.from(window.__cards.keys()),
+		};
+	})()`)
+	if before.ScrollLeft <= 0 {
+		t.Fatalf("units board did not scroll horizontally, scrollLeft = %v", before.ScrollLeft)
+	}
+	if before.Selected == "" {
+		t.Fatal("no card title text was selected")
+	}
+	if !before.Open {
+		t.Fatal("unit card was not expanded")
+	}
+	if before.ActiveKey != "unit-link:unit:active:example/app:12" {
+		t.Fatalf("focused link key = %q, want unit card link", before.ActiveKey)
+	}
+
+	doc := sampleDocument(t, "walkthrough")
+	finished := doc["finished"].([]any)
+	finished[0].(map[string]any)["item"].(map[string]any)["title"] = "Changed finished card"
+	renderValue(t, ctx, doc, "example/app")
+
+	after := evalValue[singleCardChangeState](t, ctx, `(async () => {
+		await new Promise((resolve) => requestAnimationFrame(() => resolve(true)));
+		const columns = Array.from(document.querySelectorAll('#units .unit-column'));
+		const cards = Array.from(document.querySelectorAll('#units .unit-card'));
+		const sameCards = {};
+		for (const card of cards) {
+			const key = card.dataset.renderKey || '';
+			sameCards[key] = window.__cards.get(key) === card;
+		}
+		const toggle = document.querySelector('#units .unit-card[data-id="18"] .unit-toggle');
+		const details = toggle ? document.getElementById(toggle.getAttribute('aria-controls') || '') : null;
+		const otherBodies = Array.from(document.querySelectorAll('main > section'))
+			.filter((section) => section.id !== 'units')
+			.map((section) => section.querySelector('[data-section-body]').firstElementChild);
+		const state = {
+			boardSame: window.__board === document.querySelector('#units .units-board'),
+			boardScrollKey: (document.querySelector('#units .units-board') || {dataset: {}}).dataset.scrollKey || '',
+			boardScrollLeft: (document.querySelector('#units .units-board') || {}).scrollLeft || 0,
+			columnsSame: columns.length === window.__columns.size && columns.every((column) =>
+				window.__columns.get(column.dataset.column || '') === column),
+			cardsSame: sameCards,
+			changedTitle: (document.querySelector('#units .unit-card[data-id="13"] .title') || {}).textContent || '',
+			openCard: Boolean(toggle && toggle.getAttribute('aria-expanded') === 'true'),
+			openCardHidden: details ? details.hidden : true,
+			activeFocus: document.activeElement && document.activeElement.dataset
+				? (document.activeElement.dataset.focusKey || '') : '',
+			selection: window.getSelection().toString(),
+			otherSame: otherBodies.every((body, index) => body === window.__otherBodies[index]),
+			mutations: Object.assign({}, window.__sectionMutations || {}),
+		};
+		return state;
+	})()`)
+	if !after.BoardSame || !after.ColumnsSame || !after.OtherSame {
+		t.Errorf("single card change replaced stable containers: board=%v columns=%v other=%v",
+			after.BoardSame, after.ColumnsSame, after.OtherSame)
+	}
+	for key, same := range after.CardsSame {
+		if !same {
+			t.Errorf("unit card %s was replaced after another card changed", key)
+		}
+	}
+	for _, key := range before.CardKeys {
+		if _, ok := after.CardsSame[key]; !ok {
+			t.Errorf("unit card %s disappeared after refresh", key)
+		}
+	}
+	if after.ChangedTitle != "Changed finished card" {
+		t.Errorf("changed card title = %q, want Changed finished card", after.ChangedTitle)
+	}
+	if after.BoardScrollKey != "units-board" {
+		t.Errorf("units board scroll key = %q, want units-board", after.BoardScrollKey)
+	}
+	if math.Abs(after.BoardScrollLeft-before.ScrollLeft) > 0.5 {
+		t.Errorf("units board scrollLeft = %v, want %v", after.BoardScrollLeft, before.ScrollLeft)
+	}
+	if !after.OpenCard || after.OpenCardHidden {
+		t.Errorf("expanded unit card state = open %v hidden %v, want open and visible", after.OpenCard, after.OpenCardHidden)
+	}
+	if after.ActiveFocus != before.ActiveKey {
+		t.Errorf("focus after card change = %q, want %q", after.ActiveFocus, before.ActiveKey)
+	}
+	if after.Selection != before.Selected {
+		t.Errorf("selection after card change = %q, want %q", after.Selection, before.Selected)
+	}
+	for id, count := range after.Mutations {
+		if id != "units" && count != 0 {
+			t.Errorf("single card change mutated section %s %d times, want 0", id, count)
+		}
+	}
+	if after.Mutations["units"] == 0 {
+		t.Error("single card change did not update the units section")
+	}
+	if scrollY := evalValue[float64](t, ctx, `window.scrollY`); math.Abs(scrollY-before.ScrollY) > 1 {
+		t.Errorf("window scrollY after card change = %v, want %v", scrollY, before.ScrollY)
+	}
+}
+
+type focusKeyState struct {
+	Keys          []string `json:"keys"`
+	Missing       []string `json:"missing"`
+	Nonempty      bool     `json:"nonempty"`
+	Unique        bool     `json:"unique"`
+	MissingRender []string `json:"missingRender"`
+}
+
+func readFocusKeyState(t *testing.T, ctx context.Context) focusKeyState {
+	t.Helper()
+	return evalValue[focusKeyState](t, ctx, `(() => {
+		const nodes = Array.from(document.querySelectorAll('[data-focus-key]'));
+		const keys = nodes.map((node) => node.dataset.focusKey || '');
+		const interactive = Array.from(document.querySelectorAll('main a, main button, main summary'));
+		const selectors = [
+			'#needs .waiting-item',
+			'#anomalies .anomaly',
+			'#tasks details.task-row',
+			'#units .unit-column',
+			'#units .unit-card',
+			'#sessions .session-card',
+			'#decisions details.decision-row',
+			'#stats article.stats',
+			'#stats .chart',
+		];
+		const missingRender = [];
+		for (const selector of selectors) {
+			for (const node of document.querySelectorAll(selector)) {
+				if (!node.getAttribute('data-render-key')) {
+					missingRender.push(selector);
+				}
+			}
+		}
+		return {
+			keys,
+			missing: interactive
+				.filter((node) => !(node.dataset.focusKey || ''))
+				.map((node) => node.tagName + ':' + (node.textContent || '').trim().slice(0, 24)),
+			nonempty: keys.every((key) => key.length > 0),
+			unique: new Set(keys).size === keys.length,
+			missingRender,
+		};
+	})()`)
+}
+
+// TestRenderFocusKeysUniqueAndPreservedAcrossUpdates checks that every
+// interactive element has a unique focus key, repeated items carry render keys,
+// focus survives a card moving between columns, and removing a focused item
+// does not throw.
+func TestRenderFocusKeysUniqueAndPreservedAcrossUpdates(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	renderSample(t, ctx, "walkthrough", "example/app")
+	state := readFocusKeyState(t, ctx)
+	if !state.Nonempty || !state.Unique {
+		t.Errorf("focus keys invalid: nonempty=%v unique=%v duplicate or empty keys", state.Nonempty, state.Unique)
+	}
+	if len(state.Missing) != 0 {
+		t.Errorf("interactive elements without focus keys: %v", state.Missing)
+	}
+	if len(state.MissingRender) != 0 {
+		t.Errorf("repeated items without render keys: %v", state.MissingRender)
+	}
+	wantKeys := []string{
+		"section-toggle:needs",
+		"section-toggle:anomalies",
+		"section-toggle:tasks",
+		"section-toggle:decisions",
+		"task:example/app:9",
+		"units-without-task",
+		"task-link:task:example/app:9",
+		"task-unit-link:task:example/app:9:example/app:12",
+		"task-unit-link:units-without-task:example/app:21",
+		"unit-toggle:unit:active:example/app:21",
+		"unit-link:unit:active:example/app:21",
+		"unit-link:unit:active:example/app:12",
+		"unit-task:unit:active:example/app:12",
+		"unit-blocked:unit:active:example/app:18:0",
+		"decision:example/app:10",
+		"stats-trends:example/app",
+		"chart:example/app:phase:unit:started..submitted",
+	}
+	keySet := map[string]bool{}
+	for _, key := range state.Keys {
+		keySet[key] = true
+	}
+	for _, key := range wantKeys {
+		if !keySet[key] {
+			t.Errorf("missing focus key %q", key)
+		}
+	}
+
+	doc := sampleDocument(t, "walkthrough")
+	active := doc["active"].(map[string]any)
+	activeUnits := active["units"].([]any)
+	activeUnits[0].(map[string]any)["item"].(map[string]any)["status"] = "Submitted"
+	renderValue(t, ctx, doc, "example/app")
+	moved := evalValue[struct {
+		ActiveFocus string `json:"activeFocus"`
+		CardColumn  string `json:"cardColumn"`
+	}](t, ctx, `(() => {
+		const card = document.querySelector('#units .unit-card[data-id="21"]');
+		return {
+			activeFocus: document.activeElement && document.activeElement.dataset
+				? (document.activeElement.dataset.focusKey || '') : '',
+			cardColumn: card ? (card.closest('.unit-column').dataset.column || '') : '',
+		};
+	})()`)
+	// The card move happens after focusing its link in the next step.
+	if moved.CardColumn != "in-review" {
+		t.Errorf("moved card column = %q, want in-review", moved.CardColumn)
+	}
+	expandUnitColumn(t, ctx, "in-review")
+	if !evalValue[bool](t, ctx, `(() => {
+		const link = document.querySelector('#units .unit-card[data-id="21"] .issue-link');
+		if (!link) return false;
+		link.focus();
+		return document.activeElement === link;
+	})()`) {
+		t.Fatal("failed to focus moved unit card link")
+	}
+	activeUnits[0].(map[string]any)["item"].(map[string]any)["status"] = "In progress"
+	renderValue(t, ctx, doc, "example/app")
+	if got := evalValue[string](t, ctx, `document.activeElement && document.activeElement.dataset
+		? (document.activeElement.dataset.focusKey || '') : ''`); got != "unit-link:unit:active:example/app:21" {
+		t.Errorf("focus after card moved column = %q, want unit card link key", got)
+	}
+	state = readFocusKeyState(t, ctx)
+	if !state.Nonempty || !state.Unique || len(state.Missing) != 0 {
+		t.Errorf("focus keys after update invalid: %+v", state)
+	}
+
+	active["units"] = []any{}
+	renderValue(t, ctx, doc, "example/app")
+	afterRemoval := evalValue[struct {
+		ActiveFocus string `json:"activeFocus"`
+		Tag         string `json:"tag"`
+	}](t, ctx, `(() => {
+		const active = document.activeElement;
+		return {
+			activeFocus: active && active.dataset ? (active.dataset.focusKey || '') : '',
+			tag: active ? active.tagName : '',
+		};
+	})()`)
+	if afterRemoval.ActiveFocus != "" || afterRemoval.Tag != "BODY" {
+		t.Errorf("focus after focused item was removed = tag %q key %q, want body with no focus key",
+			afterRemoval.Tag, afterRemoval.ActiveFocus)
+	}
+}
+
+// TestRenderFailureKeepsSectionsUnchanged checks that a failure while building
+// a later section's candidate leaves every live section, open state, focus and
+// scroll position untouched.
+func TestRenderFailureKeepsSectionsUnchanged(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(600, 400)); err != nil {
+		t.Fatalf("failed to set viewport: %v", err)
+	}
+	renderSample(t, ctx, "walkthrough", "example/app")
+	expandSection(t, ctx, "needs")
+	expandSection(t, ctx, "tasks")
+	expandSection(t, ctx, "decisions")
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="18"]`)
+	before := evalValue[struct {
+		Sections  []string `json:"sections"`
+		Hidden    []bool   `json:"hidden"`
+		OpenKeys  []string `json:"openKeys"`
+		CardOpen  []string `json:"cardOpen"`
+		FocusKey  string   `json:"focusKey"`
+		ScrollY   float64  `json:"scrollY"`
+		BoardLeft float64  `json:"boardLeft"`
+	}](t, ctx, `(() => {
+		const board = document.querySelector('#units .units-board');
+		if (board) board.scrollLeft = 60;
+		window.scrollTo(0, 120);
+		const summary = document.querySelector('#tasks details[data-key="task:example/app:9"] > summary');
+		if (summary) summary.focus();
+		window.__failedBoard = board;
+		return {
+			sections: Array.from(document.querySelectorAll('main > section')).map((section) => section.innerHTML),
+			hidden: Array.from(document.querySelectorAll('main > section')).map((section) => section.hidden),
+			openKeys: Array.from(document.querySelectorAll('main section details[data-key]'))
+				.filter((details) => details.open).map((details) => details.dataset.key || ''),
+			cardOpen: Array.from(document.querySelectorAll('#units [data-unit-details]'))
+				.filter((details) => !details.hidden).map((details) => details.dataset.unitKey || ''),
+			focusKey: document.activeElement && document.activeElement.dataset
+				? (document.activeElement.dataset.focusKey || '') : '',
+			scrollY: window.scrollY,
+			boardLeft: board ? board.scrollLeft : 0,
+		};
+	})()`)
+	if before.FocusKey != "task:example/app:9" {
+		t.Fatalf("focused task summary key = %q", before.FocusKey)
+	}
+	if before.ScrollY <= 0 {
+		t.Fatalf("page did not scroll, scrollY = %v", before.ScrollY)
+	}
+	if before.BoardLeft <= 0 {
+		t.Fatalf("units board did not scroll, scrollLeft = %v", before.BoardLeft)
+	}
+
+	doc := sampleDocument(t, "walkthrough")
+	doc["now"] = "2026-12-17T10:06:00+08:00"
+	doc["waiting"].([]any)[0].(map[string]any)["question"] = "Changed before failure"
+	doc["anomalies"].([]any)[0].(map[string]any)["text"] = "Changed anomaly before failure"
+	doc["decisions"].([]any)[0].(map[string]any)["question"] = "Changed decision before failure"
+	doc["stats"].([]any)[0].(map[string]any)["tokens"].(map[string]any)["sum"] = 999999
+	dataLiteral := jsLiteral(string(marshalDocument(t, doc)))
+	expr := `(async () => {
+		const original = document.getElementById.bind(document);
+		document.getElementById = function (id) {
+			if (id === 'sessions') throw new Error('candidate failed');
+			return original(id);
+		};
+		let message = '';
+		try {
+			await window.__render(JSON.parse(` + dataLiteral + `), 'example/app');
+		} catch (error) {
+			message = String(error && error.message ? error.message : error);
+		} finally {
+			document.getElementById = original;
+		}
+		return message;
+	})()`
+	message := evalValue[string](t, ctx, expr)
+	if !strings.Contains(message, "candidate failed") {
+		t.Fatalf("render failure message = %q, want candidate failed", message)
+	}
+
+	after := evalValue[struct {
+		Sections  []string `json:"sections"`
+		Hidden    []bool   `json:"hidden"`
+		OpenKeys  []string `json:"openKeys"`
+		CardOpen  []string `json:"cardOpen"`
+		FocusKey  string   `json:"focusKey"`
+		ScrollY   float64  `json:"scrollY"`
+		BoardLeft float64  `json:"boardLeft"`
+		BoardSame bool     `json:"boardSame"`
+	}](t, ctx, `(() => {
+		const board = document.querySelector('#units .units-board');
+		return {
+			sections: Array.from(document.querySelectorAll('main > section')).map((section) => section.innerHTML),
+			hidden: Array.from(document.querySelectorAll('main > section')).map((section) => section.hidden),
+			openKeys: Array.from(document.querySelectorAll('main section details[data-key]'))
+				.filter((details) => details.open).map((details) => details.dataset.key || ''),
+			cardOpen: Array.from(document.querySelectorAll('#units [data-unit-details]'))
+				.filter((details) => !details.hidden).map((details) => details.dataset.unitKey || ''),
+			focusKey: document.activeElement && document.activeElement.dataset
+				? (document.activeElement.dataset.focusKey || '') : '',
+			scrollY: window.scrollY,
+			boardLeft: board ? board.scrollLeft : 0,
+			boardSame: board === window.__failedBoard,
+		};
+	})()`)
+	if !slices.Equal(after.Sections, before.Sections) {
+		t.Error("failed render changed section HTML")
+	}
+	if !slices.Equal(after.Hidden, before.Hidden) {
+		t.Errorf("failed render changed section hidden states: %v, want %v", after.Hidden, before.Hidden)
+	}
+	if !slices.Equal(after.OpenKeys, before.OpenKeys) {
+		t.Errorf("failed render changed open details: %v, want %v", after.OpenKeys, before.OpenKeys)
+	}
+	if !slices.Equal(after.CardOpen, before.CardOpen) {
+		t.Errorf("failed render changed open unit cards: %v, want %v", after.CardOpen, before.CardOpen)
+	}
+	if after.FocusKey != before.FocusKey {
+		t.Errorf("failed render changed focus from %q to %q", before.FocusKey, after.FocusKey)
+	}
+	if math.Abs(after.ScrollY-before.ScrollY) > 1 {
+		t.Errorf("failed render changed scrollY from %v to %v", before.ScrollY, after.ScrollY)
+	}
+	if !after.BoardSame || math.Abs(after.BoardLeft-before.BoardLeft) > 0.5 {
+		t.Errorf("failed render changed units board: same=%v scrollLeft=%v want %v",
+			after.BoardSame, after.BoardLeft, before.BoardLeft)
+	}
+}
+
+// TestRenderUpdatesOpenChartDetailsInPlace checks that refreshed chart data
+// updates the open chart table rows while keeping the details element, open
+// state and focused summary in place.
+func TestRenderUpdatesOpenChartDetailsInPlace(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	renderSample(t, ctx, "walkthrough", "example/app")
+	before := evalValue[struct {
+		Open     bool   `json:"open"`
+		FocusKey string `json:"focusKey"`
+		LastRow  string `json:"lastRow"`
+	}](t, ctx, `(() => {
+		const trends = document.querySelector('#stats details[data-key="stats-trends:example/app"]');
+		if (trends) trends.open = true;
+		const details = document.querySelector('#stats details[data-key="chart:example/app:tokens"]');
+		if (!details) return { open: false, focusKey: '', lastRow: '' };
+		window.__openChartDetails = details;
+		details.open = true;
+		const summary = details.querySelector(':scope > summary');
+		if (summary) summary.focus();
+		const rows = details.querySelectorAll('tbody tr');
+		const last = rows.length ? rows[rows.length - 1] : null;
+		return {
+			open: details.open,
+			focusKey: summary ? (summary.dataset.focusKey || '') : '',
+			lastRow: last ? last.textContent : '',
+		};
+	})()`)
+	if !before.Open || before.FocusKey != "chart:example/app:tokens" {
+		t.Fatalf("chart details before update = %+v", before)
+	}
+	if before.LastRow != "2026-12-1710000" {
+		t.Fatalf("chart last row before update = %q, want 2026-12-1710000", before.LastRow)
+	}
+
+	doc := sampleDocument(t, "walkthrough")
+	stats := doc["stats"].([]any)
+	entry := stats[0].(map[string]any)
+	tokens := entry["tokens"].(map[string]any)
+	tokens["sum"] = float64(17000)
+	trend := tokens["trend"].([]any)
+	lastPoint := trend[len(trend)-1].(map[string]any)
+	lastPoint["sum"] = float64(7000)
+	renderValue(t, ctx, doc, "example/app")
+
+	after := evalValue[struct {
+		Same     bool   `json:"same"`
+		Open     bool   `json:"open"`
+		FocusKey string `json:"focusKey"`
+		LastRow  string `json:"lastRow"`
+		Total    string `json:"total"`
+	}](t, ctx, `(() => {
+		const details = document.querySelector('#stats details[data-key="chart:example/app:tokens"]');
+		const summary = details ? details.querySelector(':scope > summary') : null;
+		const rows = details ? details.querySelectorAll('tbody tr') : [];
+		const last = rows.length ? rows[rows.length - 1] : null;
+		const total = document.querySelector('#stats .stats-tokens .stat-value');
+		return {
+			same: details === window.__openChartDetails,
+			open: Boolean(details && details.open),
+			focusKey: summary ? (summary.dataset.focusKey || '') : '',
+			lastRow: last ? last.textContent : '',
+			total: total ? total.textContent : '',
+		};
+	})()`)
+	if !after.Same {
+		t.Error("open chart details element was replaced when its content changed")
+	}
+	if !after.Open {
+		t.Error("open chart details closed after refresh")
+	}
+	if after.FocusKey != before.FocusKey {
+		t.Errorf("chart summary focus key = %q, want %q", after.FocusKey, before.FocusKey)
+	}
+	if after.LastRow != "2026-12-177000" {
+		t.Errorf("chart last row after refresh = %q, want 2026-12-177000", after.LastRow)
+	}
+	if after.Total != "17000" {
+		t.Errorf("token total after refresh = %q, want 17000", after.Total)
 	}
 }
