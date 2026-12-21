@@ -14,7 +14,7 @@ architect [会话](../../glossary.md)，决定单元之间的依赖；engineer �
 2. architect-a 写好单元 15 的计划，派发给 engineer-1。
 3. engineer-1 查到开工的依赖没有满足，继续做单元 12。等待期间没有催促单元 15 开工的异常。
 4. 单元 12 批准，engineer-1 收到依赖满足的通知，从单元 12 的分支切出单元 15 的工作分支，开工。
-5. 单元 15 送审并批准，这时单元 12 还没有落地。engineer-1 不上车，Dashboard 的 Top blockers 汇总了挡住单元 15 的单元 12 的 issue 和它挡住的单元数；Ready to land 列默认收起，展开该列后单元 15 的卡片摘要显示 `1 blocked`，展开卡片看到它在等单元 12 落地，并链接到单元 12 的 issue。
+5. 单元 15 送审并批准，这时单元 12 还没有落地。engineer-1 不上车，Dashboard 的 Top blockers 汇总了挡住单元 15 的单元 12 的 issue 和它挡住的单元数；Ready to land 列默认收起，展开该列后单元 15 的卡片摘要显示 `1 blocked`，展开卡片看到它在等单元 12 落地，并链接到单元 12 的 issue。页面自动刷新时已展开的卡片保持展开，焦点、滚动位置和键盘操作保持正常，状态和链接文字清晰可辨。
 6. 单元 12 落地，engineer-1 收到两条通知：单元 12 落地，单元 15 的依赖满足。
 7. engineer-1 构建只含单元 15 自己提交的合并段，上车并落地。
 
@@ -50,6 +50,8 @@ architect [会话](../../glossary.md)，决定单元之间的依赖；engineer �
 - `REQ-dashboard-011`
 - `REQ-dashboard-040`
 - `REQ-dashboard-043`
+- `REQ-dashboard-044`
+- `REQ-dashboard-046`
 
 ## 端到端测试
 
