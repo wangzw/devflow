@@ -250,6 +250,11 @@ func TestAccessibilitySkipLinkAndKeyboardFocus(t *testing.T) {
 			t.Errorf("keyboard Tab never reached focus key %q", key)
 		}
 	}
+	for _, key := range []string{"refresh-toggle", "refresh-now"} {
+		if expectedKeys[key] == false {
+			t.Errorf("refresh control focus key %q is not reachable in the Tab pass", key)
+		}
+	}
 	for key, count := range visited {
 		if count > 1 {
 			t.Errorf("focus key %q visited %d times in one Tab pass", key, count)
@@ -262,6 +267,7 @@ func TestAccessibilitySkipLinkAndKeyboardFocus(t *testing.T) {
 func TestAccessibilitySummaryNames(t *testing.T) {
 	t.Parallel()
 	ctx, _, _ := openAccessibilityPage(t)
+	expandAccessibilityControls(t, ctx)
 
 	controls := evalValue[[]struct {
 		Tag       string `json:"tag"`
@@ -270,14 +276,16 @@ func TestAccessibilitySummaryNames(t *testing.T) {
 		Name      string `json:"name"`
 		Visible   bool   `json:"visible"`
 		TextField string `json:"textField"`
-	}](t, ctx, `(() => Array.from(document.querySelectorAll("summary, button")).map((el) => ({
-		tag: el.tagName,
-		class: el.className || "",
-		key: el.dataset.focusKey || "",
-		name: (el.getAttribute("aria-label") || el.textContent || "").trim(),
-		visible: el.getClientRects().length > 0,
-		textField: (el.textContent || "").trim(),
-	})))()`)
+	}](t, ctx, `(() => Array.from(document.querySelectorAll("summary, button"))
+		.filter((el) => el.getClientRects().length > 0 && !el.closest("[hidden]"))
+		.map((el) => ({
+			tag: el.tagName,
+			class: el.className || "",
+			key: el.dataset.focusKey || "",
+			name: (el.getAttribute("aria-label") || el.textContent || "").trim(),
+			visible: el.getClientRects().length > 0,
+			textField: (el.textContent || "").trim(),
+		})))()`)
 	if len(controls) < 20 {
 		t.Fatalf("summary and toggle controls = %d, want all dashboard controls", len(controls))
 	}
@@ -335,7 +343,6 @@ func TestAccessibilitySummaryNames(t *testing.T) {
 		t.Error("missing accessible name carrying project, owner and landed progress for task row")
 	}
 
-	expandAccessibilityControls(t, ctx)
 	axNames := accessibilityControlNames(t, ctx)
 	if len(axNames) != len(controls) {
 		t.Errorf("accessible tree controls = %d, want %d", len(axNames), len(controls))
@@ -406,6 +413,143 @@ func emulatePrefersReducedMotion(t *testing.T, ctx context.Context, value string
 	})
 	if _, err := chromedp.Run(ctx, action); err != nil {
 		t.Fatalf("emulate prefers-reduced-motion %s: %v", value, err)
+	}
+}
+
+// TestAccessibilityRefreshControlsKeyboard checks the refresh controls and the
+// changed-since-last-viewed marker through real keyboard activation and unique
+// focus keys.
+func TestAccessibilityRefreshControlsKeyboard(t *testing.T) {
+	t.Parallel()
+	ctx, _, api := openAccessibilityPage(t)
+
+	keys := evalValue[struct {
+		All      []string `json:"all"`
+		Unique   bool     `json:"unique"`
+		Toggle   string   `json:"toggle"`
+		Now      string   `json:"now"`
+		Mark     string   `json:"mark"`
+		Marker   string   `json:"marker"`
+		MarkText string   `json:"markText"`
+	}](t, ctx, `(() => {
+		const all = Array.from(document.querySelectorAll("[data-focus-key]"))
+			.map((el) => el.dataset.focusKey || "");
+		return {
+			all,
+			unique: new Set(all).size === all.length && all.every((key) => key !== ""),
+			toggle: document.getElementById("refresh-toggle")?.dataset.focusKey || "",
+			now: document.getElementById("refresh-now")?.dataset.focusKey || "",
+			mark: document.getElementById("mark-viewed")?.dataset.focusKey || "",
+			marker: (document.getElementById("changed-marker")?.getAttribute("role") || "") + "/" +
+				(document.getElementById("changed-marker")?.getAttribute("aria-live") || ""),
+			markText: (document.getElementById("mark-viewed")?.textContent || "").trim(),
+		};
+	})()`)
+	if !keys.Unique {
+		t.Errorf("data-focus-key values are not unique or not all set: %v", keys.All)
+	}
+	if keys.Toggle != "refresh-toggle" || keys.Now != "refresh-now" || keys.Mark != "mark-viewed" ||
+		keys.Marker != "status/polite" || keys.MarkText != "Mark as viewed" {
+		t.Errorf("refresh controls or marker keys = %+v", keys)
+	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+		return true;
+	})()`); !got {
+		t.Fatal("failed to clear initial focus")
+	}
+
+	pressAccessibilityKey(t, ctx, "\t")
+	if got := evalValue[string](t, ctx, `(document.activeElement?.dataset.focusKey || "")`); got != "skip-link" {
+		t.Fatalf("first Tab stop = %q, want skip-link", got)
+	}
+	pressAccessibilityKey(t, ctx, "\t")
+	if got := evalValue[string](t, ctx, `(document.activeElement?.dataset.focusKey || "")`); got != "replay-link" {
+		t.Fatalf("second Tab stop = %q, want replay-link", got)
+	}
+	pressAccessibilityKey(t, ctx, "\t")
+	if got := evalValue[string](t, ctx, `(document.activeElement?.id || "")`); got != "refresh-toggle" {
+		t.Fatalf("third Tab stop = %q, want refresh-toggle", got)
+	}
+
+	fetchBefore := appFetch(t, ctx).Count
+	pressAccessibilityKey(t, ctx, "\r")
+	toggled := readAppRefreshControls(t, ctx)
+	if toggled.ToggleText != "Resume refresh" {
+		t.Errorf("refresh toggle text after Enter = %q, want Resume refresh", toggled.ToggleText)
+	}
+	if after := appFetch(t, ctx).Count; after != fetchBefore {
+		t.Errorf("pausing refresh changed fetch count from %d to %d", fetchBefore, after)
+	}
+
+	pressAccessibilityKey(t, ctx, "\t")
+	focus := evalValue[accessibilityFocusState](t, ctx, `(() => {
+		const el = document.activeElement;
+		if (!el) return {};
+		const style = getComputedStyle(el);
+		return {
+			tag: el.tagName || "",
+			key: el.dataset ? (el.dataset.focusKey || "") : "",
+			id: el.id || "",
+			focusVisible: el.matches(":focus-visible"),
+			outlineStyle: style.outlineStyle,
+			outlineWidth: parseFloat(style.outlineWidth) || 0,
+			rects: el.getClientRects().length,
+		};
+	})()`)
+	if focus.ID != "refresh-now" || focus.Key != "refresh-now" || !focus.FocusVisible ||
+		focus.OutlineStyle == "none" || focus.OutlineWidth < 2 {
+		t.Fatalf("focus on Refresh now = %+v", focus)
+	}
+
+	fetchBefore = appFetch(t, ctx).Count
+	pressAccessibilityKey(t, ctx, "\r")
+	manual := waitAppRequest(t, api)
+	if manual.method != "GET" || manual.path != "/api/v1/dashboard" || manual.rawQuery != "" {
+		t.Errorf("manual keyboard refresh = %s %s?%s, want GET /api/v1/dashboard", manual.method, manual.path, manual.rawQuery)
+	}
+	if after := appFetch(t, ctx).Count; after != fetchBefore+1 {
+		t.Errorf("manual keyboard refresh fetch count = %d, want %d", after, fetchBefore+1)
+	}
+	replyApp(t, manual, http.StatusOK, "application/json", marshalDocument(t, homepageIntegrationMutatedWalkthrough(
+		t, "2026-12-17T10:05:00+08:00", "Accessibility keyboard change", true,
+	)))
+	waitAppState(t, ctx, "ok")
+	waitAppCondition(t, ctx, `(() => {
+		const marker = document.getElementById("changed-marker");
+		return Boolean(marker && !marker.hidden && document.getElementById("refresh-toggle")?.textContent === "Resume refresh");
+	})()`)
+
+	pressAccessibilityKey(t, ctx, "\t")
+	markFocus := evalValue[accessibilityFocusState](t, ctx, `(() => {
+		const el = document.activeElement;
+		if (!el) return {};
+		const style = getComputedStyle(el);
+		return {
+			tag: el.tagName || "",
+			key: el.dataset ? (el.dataset.focusKey || "") : "",
+			id: el.id || "",
+			focusVisible: el.matches(":focus-visible"),
+			outlineStyle: style.outlineStyle,
+			outlineWidth: parseFloat(style.outlineWidth) || 0,
+			rects: el.getClientRects().length,
+		};
+	})()`)
+	if markFocus.ID != "mark-viewed" || markFocus.Key != "mark-viewed" || !markFocus.FocusVisible ||
+		markFocus.OutlineStyle == "none" || markFocus.OutlineWidth < 2 {
+		t.Fatalf("focus on Mark as viewed = %+v", markFocus)
+	}
+
+	fetchBefore = appFetch(t, ctx).Count
+	pressAccessibilityKey(t, ctx, "\r")
+	if got := readAppRefreshControls(t, ctx); !got.MarkerHidden {
+		t.Errorf("changed marker after keyboard Mark as viewed = %+v", got)
+	}
+	if after := appFetch(t, ctx).Count; after != fetchBefore {
+		t.Errorf("Mark as viewed changed fetch count from %d to %d", fetchBefore, after)
+	}
+	if got := evalValue[string](t, ctx, `document.getElementById("refresh-toggle").textContent.trim()`); got != "Resume refresh" {
+		t.Errorf("Mark as viewed changed pause state: toggle text = %q", got)
 	}
 }
 
