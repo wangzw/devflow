@@ -83,9 +83,9 @@ func TestTokenLazyAndCached(t *testing.T) {
 	}
 }
 
-// TestTokenFailureWrapsAuthAndRedacts checks that gh failures report a shared
-// GitHub auth error, mask echoed output, and report a missing gh executable.
-func TestTokenFailureWrapsAuthAndRedacts(t *testing.T) {
+// TestTokenFailureReportsAuthAndRedacts checks that gh failures report a
+// shared GitHub auth error, mask echoed output, and report a missing gh executable.
+func TestTokenFailureReportsAuthAndRedacts(t *testing.T) {
 	t.Parallel()
 
 	const secret = "secret-token-value"

@@ -2,9 +2,10 @@ package external
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external/github/rest"
@@ -31,28 +32,34 @@ func newGitHubCore(o Options, configure ...func(*rest.CoreConfig)) (*rest.Core, 
 			edit(&cfg)
 		}
 	}
+	if _, err := rest.ParseBaseURL(cfg.BaseURL); err != nil {
+		return nil, fmt.Errorf("invalid external.github-api configuration: %w; only https://api.github.com or local loopback addresses (127.0.0.0/8, ::1, localhost) are accepted", err)
+	}
 	core, err := rest.NewCore(cfg)
 	if err != nil {
-		if strings.Contains(err.Error(), "invalid BaseURL") {
-			return nil, fmt.Errorf("invalid external.github-api configuration: %w", err)
-		}
 		return nil, err
 	}
 	return core, nil
 }
 
+// pageReader is the shared Core read operation used by external read paths
+// and list helpers.
+type pageReader interface {
+	ReadPage(ctx context.Context, path string, query url.Values, opts rest.ReadOptions) (rest.Page, error)
+}
+
 // readGitHubPage reads one conditional page from the shared Core with the
 // redirect policy external used before the shared client migration.
-func readGitHubPage(ctx context.Context, c *rest.Core, path string, query url.Values) (rest.Page, error) {
+func readGitHubPage(ctx context.Context, c pageReader, path string, query url.Values) (rest.Page, error) {
 	return c.ReadPage(ctx, path, query, rest.ReadOptions{Conditional: true, Redirect: rest.RedirectSameOrigin})
 }
 
 // githubReadMissing reports whether a read error means the resource does not
 // exist. The legacy read client classified HTTP 409 as not found as well.
 func githubReadMissing(err error) bool {
-	kind, ok := rest.KindOf(err)
-	if !ok {
+	var apiErr *rest.Error
+	if !errors.As(err, &apiErr) || apiErr == nil {
 		return false
 	}
-	return kind == rest.NotFound || kind == rest.Conflict
+	return apiErr.Kind == rest.NotFound || apiErr.Status == http.StatusConflict
 }
