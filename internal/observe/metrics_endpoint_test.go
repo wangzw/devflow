@@ -1,0 +1,705 @@
+package observe
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	speedhttp "github.com/vislake/speed/pkg/http"
+
+	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/metrics"
+	"github.com/wangzw/devflow/internal/train"
+)
+
+var metricsEndpointTestOperation = speedhttp.NewReplyOperation[MetricsRequest](
+	"observe.metrics",
+	http.MethodGet,
+	"/observe/metrics",
+	"Render the current Prometheus metrics",
+	"Collects observe metrics and renders Prometheus text format.",
+	nil,
+	speedhttp.Failures(apperr.Responses(), speedhttp.Response{
+		Status:      http.StatusOK,
+		Description: "The current metrics in Prometheus text format",
+		Headers: []speedhttp.Header{
+			{Name: observeHeaderSchema, Description: "The observe API schema version.", Value: observeSchema},
+			{Name: observeHeaderCacheControl, Description: "Always no-store.", Value: observeCacheControlValue},
+		},
+		Body: &speedhttp.Body{MediaType: observeMetricsMediaType},
+	}),
+)
+
+func metricsEndpointTestRequest(t *testing.T, svc *metricsService, query url.Values, accept string) *httptest.ResponseRecorder {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.GET("/api/v1/observe/metrics", metricsEndpointTestOperation.Handle(svc.handleMetrics))
+	target := "/api/v1/observe/metrics"
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	request := httptest.NewRequest(http.MethodGet, target, nil)
+	if accept != "" {
+		request.Header.Set("Accept", accept)
+	}
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, request)
+	return recorder
+}
+
+type metricsEndpointTestProblemBody struct {
+	Type   string `json:"type"`
+	Status int    `json:"status"`
+	Detail string `json:"detail"`
+}
+
+func metricsEndpointTestDecodeProblem(t *testing.T, recorder *httptest.ResponseRecorder) metricsEndpointTestProblemBody {
+	t.Helper()
+	var body metricsEndpointTestProblemBody
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode problem body %q: %v", recorder.Body.String(), err)
+	}
+	return body
+}
+
+func metricsEndpointTestAssertProblem(t *testing.T, recorder *httptest.ResponseRecorder, wantCode apperr.Code, wantStatus int) metricsEndpointTestProblemBody {
+	t.Helper()
+	if recorder.Code != wantStatus {
+		t.Fatalf("status = %d, want %d; body=%s", recorder.Code, wantStatus, recorder.Body.String())
+	}
+	body := metricsEndpointTestDecodeProblem(t, recorder)
+	wantType := apperr.ProblemTypePrefix + string(wantCode)
+	if body.Type != wantType {
+		t.Errorf("problem type = %q, want %q", body.Type, wantType)
+	}
+	if body.Status != wantStatus {
+		t.Errorf("problem status = %d, want %d", body.Status, wantStatus)
+	}
+	if got := recorder.Header().Get("Retry-After"); got != "" {
+		t.Errorf("Retry-After = %q, want none", got)
+	}
+	if got := recorder.Header().Get(observeHeaderSchema); got != "" {
+		t.Errorf("%s on error = %q, want none", observeHeaderSchema, got)
+	}
+	if got := recorder.Header().Get(observeHeaderCacheControl); got != "" {
+		t.Errorf("%s on error = %q, want none", observeHeaderCacheControl, got)
+	}
+	raw := recorder.Body.String()
+	for _, forbidden := range []string{"urn:merge-train", "dependency-unavailable", "invalid-request"} {
+		if strings.Contains(raw, forbidden) {
+			t.Errorf("problem body contains legacy %q: %s", forbidden, raw)
+		}
+	}
+	return body
+}
+
+func metricsEndpointTestAssertSuccessHeaders(t *testing.T, recorder *httptest.ResponseRecorder) {
+	t.Helper()
+	if got := recorder.Header().Get("Content-Type"); got != observeMetricsMediaType {
+		t.Errorf("Content-Type = %q, want %q", got, observeMetricsMediaType)
+	}
+	if got := recorder.Header().Get(observeHeaderSchema); got != observeSchema {
+		t.Errorf("%s = %q, want %q", observeHeaderSchema, got, observeSchema)
+	}
+	if got := recorder.Header().Get(observeHeaderCacheControl); got != observeCacheControlValue {
+		t.Errorf("%s = %q, want %q", observeHeaderCacheControl, got, observeCacheControlValue)
+	}
+}
+
+func metricsEndpointTestNewService(t *testing.T, projects projectLister, trainReader trainReader,
+	metricsReader metrics.Reader, now time.Time,
+) *metricsService {
+	t.Helper()
+	return collectTestNewService(collectTestDefaultConfig(), trainReader, projects, metricsReader, nil, now)
+}
+
+// TestObserveMetricsEndpointPrometheusContentTypeAndEmpty checks Prometheus
+// content type, success headers, rendered gauge/report/process samples and the
+// empty-response paths.
+func TestObserveMetricsEndpointPrometheusContentTypeAndEmpty(t *testing.T) {
+	const (
+		project = "acme/app"
+		target  = "main"
+	)
+	observedAt := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+
+	t.Run("content_type_and_body", func(t *testing.T) {
+		trainReader := &collectTestTrainReader{
+			configFn: func(_ context.Context, gotProject string) (train.ConfigResponse, error) {
+				if gotProject != project {
+					t.Errorf("Config project = %q, want %q", gotProject, project)
+				}
+				return train.ConfigResponse{
+					AllowedTargets: []string{"*"},
+					Targets:        []train.TargetConfig{{Name: target, Source: "configured"}},
+				}, nil
+			},
+			statusFn: func(_ context.Context, gotProject, gotTarget string) (train.StatusResponse, error) {
+				return train.StatusResponse{
+					Target: gotTarget,
+					Segments: []train.SegmentStatus{
+						{State: "accepted", AcceptedAt: observedAt.Add(-10 * time.Second), BlockedBy: "none"},
+					},
+					ObservedAt: observedAt,
+				}, nil
+			},
+			reportFn: func(_ context.Context, _ string, in train.ReportRequest) (train.ReportResponse, error) {
+				return train.ReportResponse{
+					Target: in.Target,
+					Landed: []train.ReportLanded{{SegmentID: 1}},
+					Checks: train.ReportChecks{Runs: 1, Passed: 1},
+					Rates:  train.ReportRates{FirstPass: collectTestFloatPtr(1), FirstPassDenominator: 1, MedianTimeToLandSeconds: 60},
+					Performance: train.ReportPerformance{Histograms: []train.ReportHistogram{
+						collectTestReportHistogram(t, "devflow_check_run_duration_seconds",
+							map[string]string{"result": "passed"},
+							collectTestFlatCounts(t, "devflow_check_run_duration_seconds", 1),
+							6),
+					}},
+				}, nil
+			},
+		}
+		projects := &collectTestProjectLister{projects: []external.Project{{ID: 1, Name: project}}}
+		reader := &collectTestMetricsReader{histograms: []metrics.Histogram{
+			collectTestProcessHistogram(t, metricsNameTickDuration,
+				collectTestLabels(project, target),
+				collectTestFlatCounts(t, metricsNameTickDuration, 1), 0.05),
+			collectTestProcessHistogram(t, metricsNameOperationDuration,
+				metrics.Labels{"project": project, "operation": "observe.metrics", "status": "200"},
+				collectTestFlatCounts(t, metricsNameOperationDuration, 1), 0.1),
+		}}
+		svc := metricsEndpointTestNewService(t, projects, trainReader, reader, observedAt)
+		recorder := metricsEndpointTestRequest(t, svc, nil, "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		metricsEndpointTestAssertSuccessHeaders(t, recorder)
+		body := recorder.Body.String()
+		for _, want := range []string{
+			"# HELP devflow_open_segments Number of open merge segments by state.",
+			"# TYPE devflow_open_segments gauge",
+			`devflow_open_segments{project="acme/app",state="accepted",target="main"} 1`,
+			`devflow_open_segments{project="acme/app",state="passed",target="main"} 0`,
+			`devflow_queue_depth{project="acme/app",target="main"} 1`,
+			`devflow_check_run_duration_seconds_count{project="acme/app",result="passed",target="main"} 1`,
+			`devflow_check_run_duration_seconds_bucket{project="acme/app",result="passed",target="main",le="+Inf"} 1`,
+			`devflow_tick_duration_seconds_count{project="acme/app",target="main"} 1`,
+			`devflow_operation_duration_seconds_count{operation="observe.metrics",project="acme/app",status="200"} 1`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("body missing %q\n%s", want, body)
+			}
+		}
+		if strings.Contains(body, "merge_train") || strings.Contains(body, "devflow_observe_requests_total") {
+			t.Errorf("body contains unexpected metrics:\n%s", body)
+		}
+		if calls := trainReader.configSnapshot(); len(calls) != 1 {
+			t.Errorf("Config calls = %d, want 1", len(calls))
+		}
+	})
+
+	t.Run("empty_targets", func(t *testing.T) {
+		trainReader := &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return train.ConfigResponse{AllowedTargets: []string{"*"}}, nil
+			},
+		}
+		projects := &collectTestProjectLister{projects: []external.Project{{ID: 1, Name: project}}}
+		reader := &collectTestMetricsReader{histograms: []metrics.Histogram{
+			collectTestProcessHistogram(t, metricsNameTickDuration,
+				collectTestLabels(project, target),
+				collectTestFlatCounts(t, metricsNameTickDuration, 1), 0.05),
+		}}
+		svc := metricsEndpointTestNewService(t, projects, trainReader, reader, observedAt)
+		recorder := metricsEndpointTestRequest(t, svc, nil, "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		metricsEndpointTestAssertSuccessHeaders(t, recorder)
+		if recorder.Body.Len() != 0 {
+			t.Errorf("body = %q, want empty", recorder.Body.String())
+		}
+		if len(trainReader.statusSnapshot()) != 0 || len(trainReader.reportSnapshot()) != 0 {
+			t.Errorf("empty targets called status/report")
+		}
+		if reader.callCount() != 0 {
+			t.Errorf("reader calls = %d, want 0", reader.callCount())
+		}
+	})
+
+	t.Run("no_projects", func(t *testing.T) {
+		projects := &collectTestProjectLister{}
+		trainReader := &collectTestTrainReader{}
+		svc := metricsEndpointTestNewService(t, projects, trainReader, nil, observedAt)
+		recorder := metricsEndpointTestRequest(t, svc, nil, "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		metricsEndpointTestAssertSuccessHeaders(t, recorder)
+		if recorder.Body.Len() != 0 {
+			t.Errorf("body = %q, want empty", recorder.Body.String())
+		}
+		if len(trainReader.configSnapshot()) != 0 {
+			t.Errorf("no projects called Config")
+		}
+	})
+}
+
+// TestObserveMetricsEndpointProjectAndTargetFilters checks project and target
+// filtering, ordering of project collection and validation failures.
+func TestObserveMetricsEndpointProjectAndTargetFilters(t *testing.T) {
+	const (
+		projectA = "acme/app"
+		projectB = "beta/repo"
+		targetA  = "main"
+		targetB  = "side"
+	)
+	observedAt := time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)
+	newFixtures := func(allowed []string, targets ...string) (*metricsService, *collectTestTrainReader) {
+		configTargets := make([]train.TargetConfig, 0, len(targets))
+		for _, name := range targets {
+			configTargets = append(configTargets, train.TargetConfig{Name: name, Source: "configured"})
+		}
+		trainReader := &collectTestTrainReader{
+			configFn: func(_ context.Context, project string) (train.ConfigResponse, error) {
+				switch project {
+				case projectA, projectB:
+					return train.ConfigResponse{
+						AllowedTargets: allowed,
+						Targets:        configTargets,
+					}, nil
+				default:
+					return train.ConfigResponse{}, apperr.New(apperr.UnknownProject, "project %s not registered", project)
+				}
+			},
+			statusFn: func(_ context.Context, project, target string) (train.StatusResponse, error) {
+				segments := 1
+				if project == projectB {
+					segments = 2
+				}
+				if target == targetB {
+					segments = 0
+				}
+				status := train.StatusResponse{Target: target, ObservedAt: observedAt}
+				for index := 0; index < segments; index++ {
+					status.Segments = append(status.Segments, train.SegmentStatus{
+						State: "accepted", AcceptedAt: observedAt.Add(-time.Duration(index+1) * time.Second), BlockedBy: "none",
+					})
+				}
+				return status, nil
+			},
+			reportFn: func(_ context.Context, _ string, in train.ReportRequest) (train.ReportResponse, error) {
+				return train.ReportResponse{Target: in.Target}, nil
+			},
+		}
+		projects := &collectTestProjectLister{projects: []external.Project{
+			{ID: 1, Name: projectB},
+			{ID: 2, Name: projectA},
+		}}
+		reader := &collectTestMetricsReader{histograms: []metrics.Histogram{
+			collectTestProcessHistogram(t, metricsNameTickDuration,
+				collectTestLabels(projectA, targetA), collectTestFlatCounts(t, metricsNameTickDuration, 1), 0.1),
+			collectTestProcessHistogram(t, metricsNameTickDuration,
+				collectTestLabels(projectA, targetB), collectTestFlatCounts(t, metricsNameTickDuration, 1), 0.1),
+			collectTestProcessHistogram(t, metricsNameTickDuration,
+				collectTestLabels(projectB, targetA), collectTestFlatCounts(t, metricsNameTickDuration, 1), 0.1),
+			collectTestProcessHistogram(t, metricsNameOperationDuration,
+				metrics.Labels{"project": projectA, "operation": "observe.metrics", "status": "200"},
+				collectTestFlatCounts(t, metricsNameOperationDuration, 1), 0.1),
+			collectTestProcessHistogram(t, metricsNameOperationDuration,
+				metrics.Labels{"project": projectB, "operation": "observe.metrics", "status": "200"},
+				collectTestFlatCounts(t, metricsNameOperationDuration, 1), 0.1),
+		}}
+		return metricsEndpointTestNewService(t, projects, trainReader, reader, observedAt), trainReader
+	}
+
+	t.Run("all_projects", func(t *testing.T) {
+		svc, _ := newFixtures([]string{"*"}, targetA, targetB)
+		recorder := metricsEndpointTestRequest(t, svc, nil, "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		for _, want := range []string{
+			`devflow_queue_depth{project="acme/app",target="main"} 1`,
+			`devflow_queue_depth{project="acme/app",target="side"} 0`,
+			`devflow_queue_depth{project="beta/repo",target="main"} 2`,
+			`devflow_tick_duration_seconds_count{project="acme/app",target="main"} 1`,
+			`devflow_tick_duration_seconds_count{project="beta/repo",target="main"} 1`,
+			`devflow_operation_duration_seconds_count{operation="observe.metrics",project="acme/app",status="200"} 1`,
+			`devflow_operation_duration_seconds_count{operation="observe.metrics",project="beta/repo",status="200"} 1`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("body missing %q\n%s", want, body)
+			}
+		}
+		if strings.Index(body, `project="acme/app"`) > strings.Index(body, `project="beta/repo"`) {
+			t.Errorf("projects are not ordered by name:\n%s", body)
+		}
+	})
+
+	t.Run("project_filter", func(t *testing.T) {
+		svc, trainReader := newFixtures([]string{"*"}, targetA, targetB)
+		recorder := metricsEndpointTestRequest(t, svc, url.Values{"project": {projectA}}, "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		if !strings.Contains(body, `devflow_queue_depth{project="acme/app",target="main"} 1`) ||
+			!strings.Contains(body, `devflow_tick_duration_seconds_count{project="acme/app",target="main"} 1`) ||
+			!strings.Contains(body, `devflow_operation_duration_seconds_count{operation="observe.metrics",project="acme/app",status="200"} 1`) {
+			t.Errorf("body missing acme/app samples:\n%s", body)
+		}
+		if strings.Contains(body, projectB) {
+			t.Errorf("body leaked beta/repo samples:\n%s", body)
+		}
+		for _, call := range trainReader.configSnapshot() {
+			if call.project != projectA {
+				t.Errorf("Config called for %q, want only %q", call.project, projectA)
+			}
+		}
+	})
+
+	t.Run("target_filter", func(t *testing.T) {
+		svc, _ := newFixtures([]string{"*"}, targetA, targetB)
+		recorder := metricsEndpointTestRequest(t, svc, url.Values{"target": {targetA}}, "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		for _, want := range []string{
+			`devflow_queue_depth{project="acme/app",target="main"} 1`,
+			`devflow_queue_depth{project="beta/repo",target="main"} 2`,
+			`devflow_tick_duration_seconds_count{project="acme/app",target="main"} 1`,
+			`devflow_tick_duration_seconds_count{project="beta/repo",target="main"} 1`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("body missing %q\n%s", want, body)
+			}
+		}
+		if strings.Contains(body, `target="side"`) {
+			t.Errorf("body leaked side target samples:\n%s", body)
+		}
+		if strings.Contains(body, "devflow_operation_duration_seconds") {
+			t.Errorf("target filter kept unlabelled operation histogram:\n%s", body)
+		}
+	})
+
+	t.Run("project_and_target_filter", func(t *testing.T) {
+		svc, _ := newFixtures([]string{"*"}, targetA, targetB)
+		query := url.Values{"project": {projectA}, "target": {targetA}}
+		recorder := metricsEndpointTestRequest(t, svc, query, "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		if !strings.Contains(body, `devflow_queue_depth{project="acme/app",target="main"} 1`) {
+			t.Errorf("body missing selected sample:\n%s", body)
+		}
+		for _, forbidden := range []string{projectB, `target="side"`, "devflow_operation_duration_seconds"} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("body contains %q:\n%s", forbidden, body)
+			}
+		}
+	})
+
+	t.Run("invalid_project", func(t *testing.T) {
+		svc, trainReader := newFixtures([]string{"*"}, targetA, targetB)
+		recorder := metricsEndpointTestRequest(t, svc, url.Values{"project": {"bad"}}, "")
+		body := metricsEndpointTestAssertProblem(t, recorder, apperr.InvalidArgument, http.StatusBadRequest)
+		if !strings.Contains(body.Detail, "owner/repo") {
+			t.Errorf("detail = %q, want owner/repo explanation", body.Detail)
+		}
+		if len(trainReader.configSnapshot()) != 0 || len(trainReader.statusSnapshot()) != 0 {
+			t.Errorf("invalid project called train")
+		}
+	})
+
+	t.Run("unknown_project", func(t *testing.T) {
+		svc, _ := newFixtures([]string{"*"}, targetA, targetB)
+		recorder := metricsEndpointTestRequest(t, svc, url.Values{"project": {"acme/missing"}}, "")
+		metricsEndpointTestAssertProblem(t, recorder, apperr.UnknownProject, http.StatusNotFound)
+	})
+
+	t.Run("target_not_allowed_and_not_registered", func(t *testing.T) {
+		svc, _ := newFixtures([]string{"main"}, targetA)
+		recorder := metricsEndpointTestRequest(t, svc, url.Values{"project": {projectA}, "target": {"other"}}, "")
+		metricsEndpointTestAssertProblem(t, recorder, apperr.InvalidArgument, http.StatusBadRequest)
+		if len(trainReaderStatusCalls(svc)) != 0 {
+			t.Errorf("rejected target called Status")
+		}
+
+		wildcardSvc, _ := newFixtures([]string{"*"}, targetA)
+		recorder = metricsEndpointTestRequest(t, wildcardSvc, url.Values{"project": {projectA}, "target": {"other"}}, "")
+		metricsEndpointTestAssertProblem(t, recorder, apperr.NotFound, http.StatusNotFound)
+	})
+}
+
+func trainReaderStatusCalls(svc *metricsService) []collectTestStatusCall {
+	reader, ok := svc.train.(*collectTestTrainReader)
+	if !ok {
+		return nil
+	}
+	return reader.statusSnapshot()
+}
+
+// TestObserveMetricsEndpointFailureAndDisabled checks disabled endpoints,
+// all-target and partial failures, and explicit project error mapping.
+func TestObserveMetricsEndpointFailureAndDisabled(t *testing.T) {
+	const (
+		project = "acme/app"
+		target  = "main"
+	)
+	observedAt := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+
+	t.Run("disabled", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			mutate func(*config)
+		}{
+			{name: "metrics_false", mutate: func(cfg *config) { cfg.Metrics = false }},
+			{name: "enabled_false", mutate: func(cfg *config) { cfg.Enabled = false }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg := collectTestDefaultConfig()
+				tc.mutate(&cfg)
+				trainReader := &collectTestTrainReader{}
+				svc := collectTestNewService(cfg, trainReader, nil, nil, nil, observedAt)
+				recorder := metricsEndpointTestRequest(t, svc, nil, observeAcceptMediaType+"; version=2")
+				metricsEndpointTestAssertProblem(t, recorder, apperr.NotFound, http.StatusNotFound)
+				if len(trainReader.configSnapshot()) != 0 {
+					t.Errorf("disabled metrics endpoint called Config")
+				}
+			})
+		}
+	})
+
+	t.Run("all_targets_fail", func(t *testing.T) {
+		trainReader := &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return train.ConfigResponse{
+					AllowedTargets: []string{"*"},
+					Targets: []train.TargetConfig{
+						{Name: "a", Source: "configured"},
+						{Name: "b", Source: "configured"},
+					},
+				}, nil
+			},
+			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
+				return train.StatusResponse{}, collectTestLegacyProblem{
+					status:      502,
+					problemType: "urn:merge-train:dependency-unavailable",
+					detail:      "train dependency down",
+				}
+			},
+		}
+		projects := &collectTestProjectLister{projects: []external.Project{{ID: 1, Name: project}}}
+		svc := metricsEndpointTestNewService(t, projects, trainReader, nil, observedAt)
+		recorder := metricsEndpointTestRequest(t, svc, nil, "")
+		body := metricsEndpointTestAssertProblem(t, recorder, apperr.ExternalUnavailable, http.StatusBadGateway)
+		if body.Detail != "metrics collection failed for all targets" {
+			t.Errorf("detail = %q, want all-targets failure detail", body.Detail)
+		}
+	})
+
+	t.Run("partial_failure", func(t *testing.T) {
+		trainReader := &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return train.ConfigResponse{
+					AllowedTargets: []string{"*"},
+					Targets: []train.TargetConfig{
+						{Name: "good", Source: "configured"},
+						{Name: "bad", Source: "configured"},
+					},
+				}, nil
+			},
+			statusFn: func(_ context.Context, _, gotTarget string) (train.StatusResponse, error) {
+				if gotTarget == "bad" {
+					return train.StatusResponse{}, errors.New("bad target unavailable")
+				}
+				return train.StatusResponse{Target: gotTarget, ObservedAt: observedAt}, nil
+			},
+			reportFn: func(_ context.Context, _ string, in train.ReportRequest) (train.ReportResponse, error) {
+				return train.ReportResponse{Target: in.Target}, nil
+			},
+		}
+		projects := &collectTestProjectLister{projects: []external.Project{{ID: 1, Name: project}}}
+		svc := metricsEndpointTestNewService(t, projects, trainReader, nil, observedAt)
+		recorder := metricsEndpointTestRequest(t, svc, nil, "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		if !strings.Contains(body, `devflow_queue_depth{project="acme/app",target="good"} 0`) {
+			t.Errorf("body missing good target:\n%s", body)
+		}
+		if strings.Contains(body, `target="bad"`) {
+			t.Errorf("body contains failed target:\n%s", body)
+		}
+	})
+
+	t.Run("explicit_project_error_mapping", func(t *testing.T) {
+		cases := []struct {
+			name           string
+			query          url.Values
+			configErr      error
+			statusErr      error
+			wantCode       apperr.Code
+			wantStatus     int
+			forbidden      []string
+			wantDetailPart string
+		}{
+			{
+				name:       "legacy_dependency_unavailable",
+				query:      url.Values{"project": {project}},
+				configErr:  collectTestLegacyProblem{status: 502, problemType: "urn:merge-train:dependency-unavailable", detail: "token=supersecret target unavailable"},
+				wantCode:   apperr.ExternalUnavailable,
+				wantStatus: http.StatusBadGateway,
+				forbidden:  []string{"supersecret", "token=supersecret"},
+			},
+			{
+				name:       "legacy_invalid_request",
+				query:      url.Values{"project": {project}},
+				configErr:  collectTestLegacyProblem{status: 400, problemType: "urn:merge-train:invalid-request", detail: "bad target"},
+				wantCode:   apperr.InvalidArgument,
+				wantStatus: http.StatusBadRequest,
+			},
+			{
+				name:       "legacy_stopping",
+				query:      url.Values{"project": {project}},
+				configErr:  collectTestLegacyProblem{status: 503, problemType: "urn:merge-train:stopping", detail: "train is stopping"},
+				wantCode:   apperr.Stopping,
+				wantStatus: http.StatusServiceUnavailable,
+			},
+			{
+				name:       "plain_error_internal_no_leak",
+				query:      url.Values{"project": {project}},
+				configErr:  errors.New("dial tcp secret internal detail"),
+				wantCode:   apperr.Internal,
+				wantStatus: http.StatusInternalServerError,
+				forbidden:  []string{"dial tcp", "secret internal detail"},
+			},
+			{
+				name:       "status_not_found_read_mapping",
+				query:      url.Values{"project": {project}, "target": {target}},
+				statusErr:  collectTestLegacyProblem{status: 404, problemType: "urn:merge-train:not-found", detail: "target missing"},
+				wantCode:   apperr.NotFound,
+				wantStatus: http.StatusNotFound,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				trainReader := &collectTestTrainReader{
+					configFn: func(context.Context, string) (train.ConfigResponse, error) {
+						if tc.configErr != nil {
+							return train.ConfigResponse{}, tc.configErr
+						}
+						return train.ConfigResponse{
+							AllowedTargets: []string{"*"},
+							Targets:        []train.TargetConfig{{Name: target, Source: "configured"}},
+						}, nil
+					},
+					statusFn: func(_ context.Context, _, gotTarget string) (train.StatusResponse, error) {
+						if tc.statusErr != nil {
+							return train.StatusResponse{}, tc.statusErr
+						}
+						return train.StatusResponse{Target: gotTarget, ObservedAt: observedAt}, nil
+					},
+					reportFn: func(_ context.Context, _ string, in train.ReportRequest) (train.ReportResponse, error) {
+						return train.ReportResponse{Target: in.Target}, nil
+					},
+				}
+				projects := &collectTestProjectLister{projects: []external.Project{{ID: 1, Name: project}}}
+				svc := metricsEndpointTestNewService(t, projects, trainReader, nil, observedAt)
+				recorder := metricsEndpointTestRequest(t, svc, tc.query, "")
+				body := metricsEndpointTestAssertProblem(t, recorder, tc.wantCode, tc.wantStatus)
+				for _, forbidden := range tc.forbidden {
+					if strings.Contains(body.Detail, forbidden) || strings.Contains(recorder.Body.String(), forbidden) {
+						t.Errorf("response leaks %q: %s", forbidden, recorder.Body.String())
+					}
+				}
+				if tc.wantDetailPart != "" && !strings.Contains(body.Detail, tc.wantDetailPart) {
+					t.Errorf("detail = %q, want %q", body.Detail, tc.wantDetailPart)
+				}
+			})
+		}
+	})
+}
+
+// TestObserveMetricsEndpointAcceptNegotiation checks supported and unsupported
+// Accept media types and versions without calling train on refusal.
+func TestObserveMetricsEndpointAcceptNegotiation(t *testing.T) {
+	const (
+		project = "acme/app"
+		target  = "main"
+	)
+	observedAt := time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)
+	newService := func(t *testing.T) (*metricsService, *collectTestTrainReader) {
+		t.Helper()
+		trainReader := &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return train.ConfigResponse{
+					AllowedTargets: []string{"*"},
+					Targets:        []train.TargetConfig{{Name: target, Source: "configured"}},
+				}, nil
+			},
+			statusFn: func(_ context.Context, _, gotTarget string) (train.StatusResponse, error) {
+				return train.StatusResponse{Target: gotTarget, ObservedAt: observedAt}, nil
+			},
+			reportFn: func(_ context.Context, _ string, in train.ReportRequest) (train.ReportResponse, error) {
+				return train.ReportResponse{Target: in.Target}, nil
+			},
+		}
+		projects := &collectTestProjectLister{projects: []external.Project{{ID: 1, Name: project}}}
+		return metricsEndpointTestNewService(t, projects, trainReader, nil, observedAt), trainReader
+	}
+
+	accepted := []string{
+		"",
+		"application/json",
+		"*/*",
+		observeAcceptMediaType,
+		observeAcceptMediaType + "; version=1",
+		observeAcceptMediaType + `; version="1"`,
+		observeAcceptMediaType + "; version=2; q=0",
+		"application/vnd.other+json; version=2",
+	}
+	for _, accept := range accepted {
+		t.Run("accepted:"+accept, func(t *testing.T) {
+			svc, _ := newService(t)
+			recorder := metricsEndpointTestRequest(t, svc, nil, accept)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("Accept %q status = %d, want 200: %s", accept, recorder.Code, recorder.Body.String())
+			}
+			metricsEndpointTestAssertSuccessHeaders(t, recorder)
+		})
+	}
+
+	for _, accept := range []string{
+		observeAcceptMediaType + "; version=2",
+		observeAcceptMediaType + "; version=999",
+	} {
+		t.Run("refused:"+accept, func(t *testing.T) {
+			svc, trainReader := newService(t)
+			recorder := metricsEndpointTestRequest(t, svc, nil, accept)
+			body := metricsEndpointTestAssertProblem(t, recorder, apperr.InvalidArgument, http.StatusBadRequest)
+			if !strings.Contains(body.Detail, "unsupported observe API version") {
+				t.Errorf("detail = %q, want unsupported observe API version", body.Detail)
+			}
+			if strings.Contains(recorder.Body.String(), "supported_schemas") || recorder.Code == http.StatusNotAcceptable {
+				t.Errorf("response kept legacy 406 extensions: code=%d body=%s", recorder.Code, recorder.Body.String())
+			}
+			if len(trainReader.configSnapshot()) != 0 || len(trainReader.statusSnapshot()) != 0 {
+				t.Errorf("refused Accept called train")
+			}
+		})
+	}
+}
