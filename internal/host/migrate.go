@@ -18,14 +18,14 @@ import (
 )
 
 // migrateModulesFunc lists the modules the offline migrate command considers.
-// Production uses DefaultModules; tests inject a fake migration-declaring
-// module through runMigrateWithModules until the train module is part of
-// DefaultModules.
+// Production uses DefaultModules, which respects train.enabled; tests inject a
+// fake migration-declaring module through runMigrateWithModules.
 type migrateModulesFunc func(c Config, clk clock.Clock) []core.Module
 
 // migrateModuleList is the module list the CLI uses. Tests replace it to
-// inject a fake migration-declaring module; #351 keeps DefaultModules and adds
-// the train module there.
+// inject a fake migration-declaring module. Production uses DefaultModules, so
+// train migration declarations, backup triggers and the schema fingerprint
+// follow train.enabled: absent when disabled, included when enabled.
 var migrateModuleList migrateModulesFunc = DefaultModules
 
 // migrateClock supplies the clock for offline migration. Tests replace it with

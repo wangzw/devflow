@@ -83,10 +83,6 @@ func TestStatsHostTools(t *testing.T) {
 		t.Fatal("tools/list returned no tools")
 	}
 	for _, tool := range tools {
-		// train.status is a merge-train tool whose name contains "stat".
-		if tool == "train.status" {
-			continue
-		}
 		lower := strings.ToLower(tool)
 		for _, forbidden := range []string{"stat", "origin", "defect"} {
 			if strings.Contains(lower, forbidden) {

@@ -48,10 +48,11 @@ type ModuleOptions struct {
 // registry and metric recorder capabilities, and provides *Manager through
 // ManagerService.
 //
-// Train stays active for every registered project; there is no per-project
-// enable flag. Module.Start validates project config and creates runtimes
-// without waiting on GitHub because each Service starts its bootstrap work
-// asynchronously, and Module.Stop drains under a bounded cleanup timeout.
+// The host registers this module only when train.enabled is true; when
+// constructed, the module is active for every registered project and there is
+// no per-project enable flag. Module.Start validates project config and creates
+// runtimes without waiting on GitHub because each Service starts its bootstrap
+// work asynchronously, and Module.Stop drains under a bounded cleanup timeout.
 func Module(o ModuleOptions) core.Module {
 	return core.Module{
 		Name: ModuleName,

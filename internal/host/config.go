@@ -79,6 +79,11 @@ type Config struct {
 	Telemetry struct {
 		Retention time.Duration // telemetry.retention
 	}
+	// TrainEnabled is train.enabled: the global train module switch, default
+	// false. The host assembles the train module only when it is true. Train
+	// settings and project overrides are still parsed and validated when it is
+	// false, and EffectiveTrainConfig remains callable.
+	TrainEnabled bool
 	// train holds the raw global and per-project train settings with their
 	// presence flags. It is a pointer so Config stays comparable.
 	train *configTrainSettings
@@ -87,12 +92,14 @@ type Config struct {
 // LoadConfig reads and validates the configuration file at path, filling
 // defaults and resolving paths to absolute form. host.backup-keep defaults to
 // 5 and must be at least 1. The optional train section accepts global train
-// settings and train.projects.<owner/repo> overrides; its keys are validated at
-// the train.ValidateValues level only, without reading the database or
-// requiring a default target. Errors are in English and name the file;
-// validation errors of host keys list each offending key on its own line with
-// its value and the requirement. LoadConfig writes no files and creates no
-// directories.
+// settings, the global boolean train.enabled (default false) and
+// train.projects.<owner/repo> overrides; its keys are validated at the
+// train.ValidateValues level only, without reading the database or requiring a
+// default target. Train validation runs regardless of train.enabled, so
+// invalid train settings fail configuration loading even while disabled.
+// Errors are in English and name the file; validation errors of host keys list
+// each offending key on its own line with its value and the requirement.
+// LoadConfig writes no files and creates no directories.
 func LoadConfig(path string) (Config, error) {
 	filePath, err := configAbsolutePath(path)
 	if err != nil {
@@ -759,8 +766,9 @@ func validateLoadedConfig(filePath string, c configCarrier, normalized configNor
 		}
 	}
 	if !normalized.invalid["train"] {
-		settings, trainProblems := parseConfigTrain(tree)
+		settings, enabled, trainProblems := parseConfigTrain(tree)
 		out.train = settings
+		out.TrainEnabled = enabled
 		for _, problem := range trainProblems {
 			problems = append(problems, problem.line)
 		}
@@ -1061,7 +1069,9 @@ func configAllASCIIDigits(text string) bool {
 // key matches project.Name case-insensitively, normalizes, and validates the
 // result. Unmatched project overrides have no effect. Returned slices and
 // pointers are copies, so changing the result cannot change c. Validation
-// errors are *problem.ConfigError values with train.<field> keys.
+// errors are *problem.ConfigError values with train.<field> keys. The method is
+// pure and independent of TrainEnabled; the host passes it to the train module
+// only when train.enabled is true.
 func (c Config) EffectiveTrainConfig(project external.Project) (train.Config, error) {
 	cfg := train.DefaultConfig()
 	cfg.DefaultTarget = project.Target
@@ -1129,6 +1139,7 @@ type configTrainProblem struct {
 var configTrainGlobalKeys = []string{
 	"allowed-targets",
 	"cleanup-interval",
+	"enabled",
 	"event-retention",
 	"failure-timeout",
 	"history-retention",
@@ -1153,25 +1164,26 @@ var configTrainProjectKeys = []string{
 	"train-capacity",
 }
 
-func parseConfigTrain(tree map[string]any) (*configTrainSettings, []configTrainProblem) {
+func parseConfigTrain(tree map[string]any) (*configTrainSettings, bool, []configTrainProblem) {
 	raw, found := configLookupRaw(tree, "train")
 	if !found || raw == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	section, ok := raw.(map[string]any)
 	if !ok {
-		return nil, nil
+		return nil, false, nil
 	}
 	var problems []configTrainProblem
-	global, projects := parseConfigTrainSection("train", section, true, &problems)
+	var enabled bool
+	global, projects := parseConfigTrainSection("train", section, true, &enabled, &problems)
 	settings := &configTrainSettings{global: global, projects: projects}
 	if global.empty() && len(projects) == 0 {
 		settings = nil
 	}
-	return settings, sortConfigTrainProblems(problems)
+	return settings, enabled, sortConfigTrainProblems(problems)
 }
 
-func parseConfigTrainSection(prefix string, section map[string]any, allowProjects bool, problems *[]configTrainProblem) (configTrainOverride, []configTrainProject) {
+func parseConfigTrainSection(prefix string, section map[string]any, allowProjects bool, enabled *bool, problems *[]configTrainProblem) (configTrainOverride, []configTrainProject) {
 	var override configTrainOverride
 	var projects []configTrainProject
 	keys := make([]string, 0, len(section))
@@ -1183,6 +1195,19 @@ func parseConfigTrainSection(prefix string, section map[string]any, allowProject
 		raw := section[key]
 		fullKey := prefix + "." + key
 		switch key {
+		case "enabled":
+			if !allowProjects {
+				configTrainAddUnknownKeyProblem(problems, fullKey, key, raw, allowProjects)
+				continue
+			}
+			value, ok := raw.(bool)
+			if !ok {
+				configTrainAddProblem(problems, fullKey, "invalid value %s, has the wrong type; must be true or false", configValueText(raw))
+				continue
+			}
+			if enabled != nil {
+				*enabled = value
+			}
 		case "allowed-targets":
 			if raw == nil {
 				continue
@@ -1331,18 +1356,22 @@ func parseConfigTrainSection(prefix string, section map[string]any, allowProject
 			}
 			projects = parseConfigTrainProjects(mapping, problems)
 		default:
-			allowed := configTrainProjectKeys
-			if allowProjects {
-				allowed = configTrainGlobalKeys
-			}
-			detail := fmt.Sprintf("unknown key; only %s are accepted", strings.Join(allowed, ", "))
-			if key == "default-target" {
-				detail = "unknown key; default-target is not supported and the effective default target is the project target branch"
-			}
-			configTrainAddProblem(problems, fullKey, "invalid value %s, %s", configValueText(raw), detail)
+			configTrainAddUnknownKeyProblem(problems, fullKey, key, raw, allowProjects)
 		}
 	}
 	return override, projects
+}
+
+func configTrainAddUnknownKeyProblem(problems *[]configTrainProblem, fullKey, key string, raw any, allowProjects bool) {
+	allowed := configTrainProjectKeys
+	if allowProjects {
+		allowed = configTrainGlobalKeys
+	}
+	detail := fmt.Sprintf("unknown key; only %s are accepted", strings.Join(allowed, ", "))
+	if key == "default-target" {
+		detail = "unknown key; default-target is not supported and the effective default target is the project target branch"
+	}
+	configTrainAddProblem(problems, fullKey, "invalid value %s, %s", configValueText(raw), detail)
 }
 
 func parseConfigTrainProjects(section map[string]any, problems *[]configTrainProblem) []configTrainProject {
@@ -1375,7 +1404,7 @@ func parseConfigTrainProjects(section map[string]any, problems *[]configTrainPro
 			configTrainAddProblem(problems, fullKey, "invalid value %s, has the wrong type; must be a mapping of train settings", configValueText(raw))
 			continue
 		}
-		override, _ := parseConfigTrainSection(fullKey, mapping, false, problems)
+		override, _ := parseConfigTrainSection(fullKey, mapping, false, nil, problems)
 		projects = append(projects, configTrainProject{name: name, override: override})
 	}
 	return projects

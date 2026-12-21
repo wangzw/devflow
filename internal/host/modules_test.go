@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -26,13 +27,23 @@ import (
 	"github.com/wangzw/devflow/internal/train"
 )
 
-// TestDefaultModulesOrder checks that the production module list follows the
-// business dependency order external, session, train, ledger, notify,
-// reconcile, telemetry, stats and dashboard, followed by webui.
+// TestDefaultModulesOrder checks that the production module list matches the
+// pre-train baseline order when train is disabled by default and inserts train
+// between session and ledger when train.enabled is true.
 func TestDefaultModulesOrder(t *testing.T) {
 	clk := testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
-	modules := DefaultModules(Config{}, clk)
-	want := []string{
+	baseline := []string{
+		external.ModuleName,
+		session.ModuleName,
+		ledger.ModuleName,
+		notify.ModuleName,
+		reconcile.ModuleName,
+		telemetry.ModuleName,
+		stats.ModuleName,
+		dashboard.ModuleName,
+		speedwebui.ModuleName,
+	}
+	withTrain := []string{
 		external.ModuleName,
 		session.ModuleName,
 		train.ModuleName,
@@ -44,16 +55,29 @@ func TestDefaultModulesOrder(t *testing.T) {
 		dashboard.ModuleName,
 		speedwebui.ModuleName,
 	}
-	if len(modules) != len(want) {
-		t.Fatalf("module count = %d, want %d", len(modules), len(want))
+	cases := []struct {
+		name string
+		c    Config
+		want []string
+	}{
+		{name: "disabled default", c: Config{}, want: baseline},
+		{name: "enabled", c: Config{TrainEnabled: true}, want: withTrain},
 	}
-	for i, module := range modules {
-		if module.Name != want[i] {
-			t.Errorf("module %d name = %q, want %q", i, module.Name, want[i])
-		}
-		if module.New == nil {
-			t.Errorf("module %s has no New", want[i])
-		}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			modules := DefaultModules(tc.c, clk)
+			if len(modules) != len(tc.want) {
+				t.Fatalf("module count = %d, want %d", len(modules), len(tc.want))
+			}
+			for i, module := range modules {
+				if module.Name != tc.want[i] {
+					t.Errorf("module %d name = %q, want %q", i, module.Name, tc.want[i])
+				}
+				if module.New == nil {
+					t.Errorf("module %s has no New", tc.want[i])
+				}
+			}
+		})
 	}
 }
 
@@ -69,7 +93,7 @@ func TestDefaultModulesOptions(t *testing.T) {
 	wantRetention := 31 * time.Hour
 	wantTelemetryRetention := 43 * time.Hour
 
-	c := Config{}
+	c := Config{TrainEnabled: true}
 	c.External.PollInterval = wantPollInterval
 	c.External.GitHubAPI = wantGitHubAPI
 	c.Reconcile.Rules = wantRules
@@ -287,81 +311,385 @@ func businessLifecycleEvents(events []string, stage string) []string {
 // TestDefaultModulesStartAndStopOrder checks the order speed drives the real
 // production modules through Start and Stop, derived from their Requires.
 func TestDefaultModulesStartAndStopOrder(t *testing.T) {
-	t.Parallel()
+	cases := []struct {
+		name      string
+		train     bool
+		wantStart []string
+		wantStop  []string
+	}{
+		{
+			name:  "disabled baseline",
+			train: false,
+			wantStart: []string{
+				"start " + external.ModuleName,
+				"start " + session.ModuleName,
+				"start " + ledger.ModuleName,
+				"start " + notify.ModuleName,
+				"start " + reconcile.ModuleName,
+				"start " + telemetry.ModuleName,
+				"start " + dashboard.ModuleName,
+				"start " + stats.ModuleName,
+			},
+			wantStop: []string{
+				"stop " + stats.ModuleName,
+				"stop " + dashboard.ModuleName,
+				"stop " + telemetry.ModuleName,
+				"stop " + reconcile.ModuleName,
+				"stop " + notify.ModuleName,
+				"stop " + ledger.ModuleName,
+				"stop " + session.ModuleName,
+				"stop " + external.ModuleName,
+			},
+		},
+		{
+			name:  "enabled train",
+			train: true,
+			wantStart: []string{
+				"start " + external.ModuleName,
+				"start " + session.ModuleName,
+				"start " + ledger.ModuleName,
+				"start " + notify.ModuleName,
+				"start " + reconcile.ModuleName,
+				"start " + telemetry.ModuleName,
+				"start " + dashboard.ModuleName,
+				"start " + stats.ModuleName,
+				"start " + train.ModuleName,
+			},
+			wantStop: []string{
+				"stop " + train.ModuleName,
+				"stop " + stats.ModuleName,
+				"stop " + dashboard.ModuleName,
+				"stop " + telemetry.ModuleName,
+				"stop " + reconcile.ModuleName,
+				"stop " + notify.ModuleName,
+				"stop " + ledger.ModuleName,
+				"stop " + session.ModuleName,
+				"stop " + external.ModuleName,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := startTestConfig(dir)
+			cfg.TrainEnabled = tc.train
+			cfg.External.PollInterval = 24 * time.Hour
+			cfg.External.GitHubAPI = "http://127.0.0.1:1"
+			rulesPath := filepath.Join(dir, "rules.yaml")
+			if err := os.WriteFile(rulesPath, []byte("version: 1\n"), 0o600); err != nil {
+				t.Fatalf("write rules file: %v", err)
+			}
+			cfg.Reconcile.Rules = rulesPath
+			cfg.Reconcile.Interval = 24 * time.Hour
+			cfg.Reconcile.Grace = 20 * time.Minute
+			cfg.Notify.Retention = 720 * time.Hour
+			cfg.Telemetry.Retention = 2160 * time.Hour
+
+			recorder := &startTestRecorder{}
+			clk := testclock.New(startTestFixedTime)
+			modules := func(c Config) []core.Module {
+				list := DefaultModules(c, clk)
+				for i := range list {
+					name := list[i].Name
+					start, stop := list[i].Start, list[i].Stop
+					list[i].Start = func(ctx context.Context, reg *core.Registry, instance any) error {
+						recorder.add("start " + name)
+						if start != nil {
+							return start(ctx, reg, instance)
+						}
+						return nil
+					}
+					list[i].Stop = func(ctx context.Context, reg *core.Registry, instance any) error {
+						recorder.add("stop " + name)
+						if stop != nil {
+							return stop(ctx, reg, instance)
+						}
+						return nil
+					}
+				}
+				return list
+			}
+			opts := startTestOptions(dir, cfg, modules)
+			opts.Clock = clk
+			inst := startTestStart(t, context.Background(), opts)
+
+			if got := businessLifecycleEvents(recorder.snapshot(), "start"); !slices.Equal(got, tc.wantStart) {
+				t.Fatalf("module start order = %v, want %v", got, tc.wantStart)
+			}
+
+			stopCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if err := inst.Stop(stopCtx); err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+			if got := businessLifecycleEvents(recorder.snapshot(), "stop"); !slices.Equal(got, tc.wantStop) {
+				t.Fatalf("module stop order = %v, want %v", got, tc.wantStop)
+			}
+		})
+	}
+}
+
+// TestDefaultModulesDisabledExcludesTrain checks that disabled train settings
+// are still validated and stored, EffectiveTrainConfig remains callable, and
+// DefaultModules omits train without calling its constructor.
+func TestDefaultModulesDisabledExcludesTrain(t *testing.T) {
 	dir := t.TempDir()
-	cfg := startTestConfig(dir)
-	cfg.External.PollInterval = 24 * time.Hour
-	cfg.External.GitHubAPI = "http://127.0.0.1:1"
 	rulesPath := filepath.Join(dir, "rules.yaml")
 	if err := os.WriteFile(rulesPath, []byte("version: 1\n"), 0o600); err != nil {
 		t.Fatalf("write rules file: %v", err)
 	}
-	cfg.Reconcile.Rules = rulesPath
-	cfg.Reconcile.Interval = 24 * time.Hour
-	cfg.Reconcile.Grace = 20 * time.Minute
-	cfg.Notify.Retention = 720 * time.Hour
-	cfg.Telemetry.Retention = 2160 * time.Hour
+	configPath := filepath.Join(dir, "config.yaml")
+	content := "reconcile:\n  rules: " + strconv.Quote(rulesPath) + `
+train:
+  enabled: false
+  max-targets: 7
+  projects:
+    owner/repo:
+      max-targets: 3
+`
+	if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("write config file: %v", err)
+	}
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.TrainEnabled {
+		t.Fatal("TrainEnabled = true, want false for explicit train.enabled: false")
+	}
+	project := external.Project{Name: "owner/repo", Target: "main"}
+	effective, err := cfg.EffectiveTrainConfig(project)
+	if err != nil {
+		t.Fatalf("EffectiveTrainConfig while disabled: %v", err)
+	}
+	if effective.MaxTargets != 3 {
+		t.Errorf("EffectiveTrainConfig MaxTargets = %d, want stored override 3", effective.MaxTargets)
+	}
+	global, err := cfg.EffectiveTrainConfig(external.Project{Name: "other/repo", Target: "main"})
+	if err != nil {
+		t.Fatalf("EffectiveTrainConfig other project: %v", err)
+	}
+	if global.MaxTargets != 7 {
+		t.Errorf("EffectiveTrainConfig global MaxTargets = %d, want 7", global.MaxTargets)
+	}
 
-	recorder := &startTestRecorder{}
-	clk := testclock.New(startTestFixedTime)
-	modules := func(c Config) []core.Module {
-		list := DefaultModules(c, clk)
-		for i := range list {
-			name := list[i].Name
-			start, stop := list[i].Start, list[i].Stop
-			list[i].Start = func(ctx context.Context, reg *core.Registry, instance any) error {
-				recorder.add("start " + name)
-				if start != nil {
-					return start(ctx, reg, instance)
-				}
-				return nil
-			}
-			list[i].Stop = func(ctx context.Context, reg *core.Registry, instance any) error {
-				recorder.add("stop " + name)
-				if stop != nil {
-					return stop(ctx, reg, instance)
-				}
-				return nil
+	original := defaultModuleConstructors
+	trainCalls := 0
+	ctors := original
+	ctors.train = func(train.ModuleOptions) core.Module {
+		trainCalls++
+		return core.Module{Name: train.ModuleName}
+	}
+	defaultModuleConstructors = ctors
+	t.Cleanup(func() { defaultModuleConstructors = original })
+
+	modules := DefaultModules(cfg, testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)))
+	want := []string{
+		external.ModuleName,
+		session.ModuleName,
+		ledger.ModuleName,
+		notify.ModuleName,
+		reconcile.ModuleName,
+		telemetry.ModuleName,
+		stats.ModuleName,
+		dashboard.ModuleName,
+		speedwebui.ModuleName,
+	}
+	if len(modules) != len(want) {
+		t.Fatalf("module count = %d, want %d", len(modules), len(want))
+	}
+	for i, module := range modules {
+		if module.Name != want[i] {
+			t.Errorf("module %d name = %q, want %q", i, module.Name, want[i])
+		}
+		if module.Name == train.ModuleName {
+			t.Error("disabled DefaultModules includes train")
+		}
+	}
+	if trainCalls != 0 {
+		t.Errorf("train constructor called %d times while disabled, want 0", trainCalls)
+	}
+}
+
+// TestDefaultModulesEnabledIncludesTrain checks train.enabled true assembles
+// the train module at the session/ledger position through its constructor.
+func TestDefaultModulesEnabledIncludesTrain(t *testing.T) {
+	original := defaultModuleConstructors
+	trainCalls := 0
+	var gotOptions train.ModuleOptions
+	ctors := original
+	ctors.train = func(o train.ModuleOptions) core.Module {
+		trainCalls++
+		gotOptions = o
+		return core.Module{Name: train.ModuleName}
+	}
+	defaultModuleConstructors = ctors
+	t.Cleanup(func() { defaultModuleConstructors = original })
+
+	cfg := Config{TrainEnabled: true}
+	cfg.External.GitHubAPI = "http://127.0.0.1:4567"
+	clk := testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	modules := DefaultModules(cfg, clk)
+	want := []string{
+		external.ModuleName,
+		session.ModuleName,
+		train.ModuleName,
+		ledger.ModuleName,
+		notify.ModuleName,
+		reconcile.ModuleName,
+		telemetry.ModuleName,
+		stats.ModuleName,
+		dashboard.ModuleName,
+		speedwebui.ModuleName,
+	}
+	if len(modules) != len(want) {
+		t.Fatalf("module count = %d, want %d", len(modules), len(want))
+	}
+	for i, module := range modules {
+		if module.Name != want[i] {
+			t.Errorf("module %d name = %q, want %q", i, module.Name, want[i])
+		}
+	}
+	if trainCalls != 1 {
+		t.Fatalf("train constructor called %d times while enabled, want 1", trainCalls)
+	}
+	if gotOptions.Clock != clock.Clock(clk) {
+		t.Error("train.Clock is not the supplied clock")
+	}
+	if gotOptions.GitHubAPI != cfg.External.GitHubAPI {
+		t.Errorf("train.GitHubAPI = %q, want %q", gotOptions.GitHubAPI, cfg.External.GitHubAPI)
+	}
+	if gotOptions.ConfigFor == nil {
+		t.Fatal("train.ConfigFor = nil, want the effective config method")
+	}
+}
+
+// TestDefaultModulesTrainMigrationsFollowGate checks migration declarations,
+// schema fingerprints and offline migration follow train.enabled: disabled
+// modules contribute no train migrations and keep the baseline fingerprint,
+// while enabling train adds train migrations, changes the fingerprint and
+// takes a safety backup before migrating an existing baseline database.
+func TestDefaultModulesTrainMigrationsFollowGate(t *testing.T) {
+	clk := testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	disabled := DefaultModules(Config{}, clk)
+	enabled := DefaultModules(Config{TrainEnabled: true}, clk)
+
+	migrationModules := func(modules []core.Module) []string {
+		var names []string
+		for _, module := range modules {
+			if moduleDeclaresMigrations(module) {
+				names = append(names, module.Name)
 			}
 		}
-		return list
+		slices.Sort(names)
+		return names
 	}
-	opts := startTestOptions(dir, cfg, modules)
-	opts.Clock = clk
-	inst := startTestStart(t, context.Background(), opts)
-
-	wantStart := []string{
-		"start " + external.ModuleName,
-		"start " + session.ModuleName,
-		"start " + ledger.ModuleName,
-		"start " + notify.ModuleName,
-		"start " + reconcile.ModuleName,
-		"start " + telemetry.ModuleName,
-		"start " + dashboard.ModuleName,
-		"start " + stats.ModuleName,
-		"start " + train.ModuleName,
+	disabledMigrations := migrationModules(disabled)
+	if slices.Contains(disabledMigrations, train.ModuleName) {
+		t.Errorf("disabled migration modules = %v, want no train", disabledMigrations)
 	}
-	if got := businessLifecycleEvents(recorder.snapshot(), "start"); !slices.Equal(got, wantStart) {
-		t.Fatalf("module start order = %v, want %v", got, wantStart)
+	enabledMigrations := migrationModules(enabled)
+	if !slices.Contains(enabledMigrations, train.ModuleName) {
+		t.Errorf("enabled migration modules = %v, want train", enabledMigrations)
 	}
 
-	stopCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	if err := inst.Stop(stopCtx); err != nil {
-		t.Fatalf("Stop: %v", err)
+	withoutTrain := slices.DeleteFunc(slices.Clone(enabled), func(module core.Module) bool {
+		return module.Name == train.ModuleName
+	})
+	disabledFingerprint := migrateTestFingerprint(t, disabled)
+	baselineFingerprint := migrateTestFingerprint(t, withoutTrain)
+	if disabledFingerprint != baselineFingerprint {
+		t.Errorf("disabled fingerprint = %s, want pre-train baseline fingerprint %s", disabledFingerprint, baselineFingerprint)
 	}
-	wantStop := []string{
-		"stop " + train.ModuleName,
-		"stop " + stats.ModuleName,
-		"stop " + dashboard.ModuleName,
-		"stop " + telemetry.ModuleName,
-		"stop " + reconcile.ModuleName,
-		"stop " + notify.ModuleName,
-		"stop " + ledger.ModuleName,
-		"stop " + session.ModuleName,
-		"stop " + external.ModuleName,
+	enabledFingerprint := migrateTestFingerprint(t, enabled)
+	if enabledFingerprint == disabledFingerprint {
+		t.Errorf("enabled fingerprint = %s, want a fingerprint that includes train migrations", enabledFingerprint)
 	}
-	if got := businessLifecycleEvents(recorder.snapshot(), "stop"); !slices.Equal(got, wantStop) {
-		t.Fatalf("module stop order = %v, want %v", got, wantStop)
+
+	dir := t.TempDir()
+	rulesPath := filepath.Join(dir, "rules.yaml")
+	if err := os.WriteFile(rulesPath, []byte("version: 1\n"), 0o600); err != nil {
+		t.Fatalf("write rules file: %v", err)
+	}
+	dataDir := filepath.Join(dir, "data")
+	writeConfig := func(trainBlock string) string {
+		configPath := filepath.Join(dir, "config.yaml")
+		content := "host:\n  data-dir: " + strconv.Quote(dataDir) + "\n" +
+			"reconcile:\n  rules: " + strconv.Quote(rulesPath) + "\n" + trainBlock
+		if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
+			t.Fatalf("write config file: %v", err)
+		}
+		return configPath
+	}
+	runMigrate := func(configPath string) {
+		t.Helper()
+		if err := runMigrateWithModules(context.Background(), configPath, DefaultModules); err != nil {
+			t.Fatalf("migrate %s: %v", configPath, err)
+		}
+	}
+	tableCount := func(name string) int {
+		t.Helper()
+		return startTestQueryInt(t, pathsOf(dataDir).Database,
+			"SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?", name)
+	}
+	trainMigrationRows := func() int {
+		t.Helper()
+		return startTestQueryInt(t, pathsOf(dataDir).Database,
+			"SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName)
+	}
+	trainTables := func() int {
+		t.Helper()
+		return startTestQueryInt(t, pathsOf(dataDir).Database,
+			"SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'train_%'")
+	}
+
+	disabledConfig := writeConfig("")
+	if _, err := LoadConfig(disabledConfig); err != nil {
+		t.Fatalf("LoadConfig disabled: %v", err)
+	}
+	runMigrate(disabledConfig)
+	if got := tableCount("train_targets"); got != 0 {
+		t.Errorf("disabled migrate created train_targets: count %d", got)
+	}
+	if got := trainMigrationRows(); got != 0 {
+		t.Errorf("disabled migrate recorded %d train migrations, want 0", got)
+	}
+	if got := trainTables(); got != 0 {
+		t.Errorf("disabled migrate created %d train tables, want 0", got)
+	}
+	stored, exists, err := readFingerprint(pathsOf(dataDir).Fingerprint)
+	if err != nil || !exists {
+		t.Fatalf("readFingerprint after disabled migrate: exists=%v err=%v", exists, err)
+	}
+	if stored != disabledFingerprint {
+		t.Errorf("disabled stored fingerprint = %s, want %s", stored, disabledFingerprint)
+	}
+	if backups := migrateTestBackupNames(t, pathsOf(dataDir).Backups); len(backups) != 0 {
+		t.Errorf("disabled migrate created backups %v, want none", backups)
+	}
+
+	enabledConfig := writeConfig("train:\n  enabled: true\n")
+	if _, loadErr := LoadConfig(enabledConfig); loadErr != nil {
+		t.Fatalf("LoadConfig enabled: %v", loadErr)
+	}
+	runMigrate(enabledConfig)
+	if got := tableCount("train_targets"); got != 1 {
+		t.Errorf("enabled migrate train_targets count = %d, want 1", got)
+	}
+	if got := trainMigrationRows(); got == 0 {
+		t.Error("enabled migrate recorded no train migrations")
+	}
+	if got := trainTables(); got == 0 {
+		t.Error("enabled migrate created no train tables")
+	}
+	stored, exists, err = readFingerprint(pathsOf(dataDir).Fingerprint)
+	if err != nil || !exists {
+		t.Fatalf("readFingerprint after enabled migrate: exists=%v err=%v", exists, err)
+	}
+	if stored != enabledFingerprint {
+		t.Errorf("enabled stored fingerprint = %s, want %s", stored, enabledFingerprint)
+	}
+	if backups := migrateTestBackupNames(t, pathsOf(dataDir).Backups); len(backups) != 1 {
+		t.Errorf("enabling train backup count = %d, want exactly 1: %v", len(backups), backups)
 	}
 }

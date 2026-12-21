@@ -45,17 +45,19 @@ var defaultModuleConstructors = moduleConstructors{
 }
 
 // DefaultModules returns the production modules. The business modules follow
-// the dependency order external, session, train, ledger, notify, reconcile,
-// telemetry, stats and dashboard; speed derives the actual startup and stop
-// order from each module's Requires. Train is included for every registered
-// project; its startup GitHub bootstrap runs asynchronously so module start
-// does not wait on GitHub.
+// the dependency order external, session, ledger, notify, reconcile, telemetry,
+// stats and dashboard; speed derives the actual startup and stop order from
+// each module's Requires. When train.enabled is true, the train module is
+// assembled between session and ledger and serves all registered projects,
+// with its startup GitHub bootstrap running asynchronously so module start does
+// not wait on GitHub. When train.enabled is false (the default), the train
+// constructor is not called and the list is the pre-train baseline order.
 func DefaultModules(c Config, clk clock.Clock) []core.Module {
 	return buildDefaultModules(c, clk, defaultModuleConstructors)
 }
 
 func buildDefaultModules(c Config, clk clock.Clock, ctors moduleConstructors) []core.Module {
-	return []core.Module{
+	modules := []core.Module{
 		ctors.external(external.Options{
 			Clock:        clk,
 			PollInterval: c.External.PollInterval,
@@ -64,11 +66,15 @@ func buildDefaultModules(c Config, clk clock.Clock, ctors moduleConstructors) []
 		ctors.session(session.Options{
 			Clock: clk,
 		}),
-		ctors.train(train.ModuleOptions{
+	}
+	if c.TrainEnabled {
+		modules = append(modules, ctors.train(train.ModuleOptions{
 			Clock:     clk,
 			GitHubAPI: c.External.GitHubAPI,
 			ConfigFor: c.EffectiveTrainConfig,
-		}),
+		}))
+	}
+	modules = append(modules,
 		ctors.ledger(ledger.Options{
 			Clock: clk,
 		}),
@@ -93,5 +99,6 @@ func buildDefaultModules(c Config, clk clock.Clock, ctors moduleConstructors) []
 			Clock: clk,
 		}),
 		ctors.webui(dashboard.WebFS()),
-	}
+	)
+	return modules
 }

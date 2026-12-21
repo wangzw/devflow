@@ -65,6 +65,9 @@ func TestTrainConfigDefaultsAndEffective(t *testing.T) {
 	if got.BackupKeep != 5 {
 		t.Errorf("BackupKeep = %d, want 5", got.BackupKeep)
 	}
+	if got.TrainEnabled {
+		t.Error("TrainEnabled = true, want default false")
+	}
 	project := external.Project{Name: "Owner/Repo", Target: "main"}
 	effective := trainConfigEffective(t, got, project)
 	want := train.DefaultConfig()
@@ -162,6 +165,224 @@ func TestTrainConfigAllKeysGlobalAndProject(t *testing.T) {
 }
 
 func intPointer(v int) *int { return &v }
+
+// TestTrainConfigEnabledDefaultAndExplicit checks train.enabled defaults to
+// false with no train section and accepts only explicit YAML booleans.
+func TestTrainConfigEnabledDefaultAndExplicit(t *testing.T) {
+	cases := []struct {
+		name  string
+		block string
+		want  bool
+	}{
+		{name: "no train section", block: "", want: false},
+		{name: "empty train section", block: "train: {}\n", want: false},
+		{name: "enabled false", block: "train:\n  enabled: false\n", want: false},
+		{name: "enabled true", block: "train:\n  enabled: true\n", want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg, err := trainConfigLoad(t, dir, "config", tc.block)
+			if err != nil {
+				t.Fatalf("LoadConfig: %v", err)
+			}
+			if cfg.TrainEnabled != tc.want {
+				t.Errorf("TrainEnabled = %v, want %v", cfg.TrainEnabled, tc.want)
+			}
+		})
+	}
+	var zero host.Config
+	if zero.TrainEnabled {
+		t.Error("zero Config.TrainEnabled = true, want false")
+	}
+}
+
+// TestTrainConfigEnabledInvalidValues checks non-boolean train.enabled values
+// fail with the existing per-key config error format and sorted error order.
+func TestTrainConfigEnabledInvalidValues(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+		wants []string
+	}{
+		{name: "null", value: "null", wants: []string{"train.enabled: invalid value null, has the wrong type; must be true or false"}},
+		{name: "string", value: `"true"`, wants: []string{`train.enabled: invalid value "true", has the wrong type; must be true or false`}},
+		{name: "number", value: "1", wants: []string{"train.enabled: invalid value 1, has the wrong type; must be true or false"}},
+		{name: "list", value: "[true]", wants: []string{"train.enabled: invalid value [true], has the wrong type; must be true or false"}},
+		{name: "mapping", value: "{a: true}", wants: []string{"train.enabled: invalid value", "has the wrong type; must be true or false"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			rules := configTestRules(t, dir)
+			configPath := configTestWriteFile(t, filepath.Join(dir, "config.yaml"),
+				fmt.Sprintf("reconcile:\n  rules: %s\ntrain:\n  enabled: %s\n", configTestQuote(rules), tc.value))
+			_, err := host.LoadConfig(configPath)
+			configTestAssertError(t, err, configPath, append([]string{"train.enabled"}, tc.wants...)...)
+		})
+	}
+
+	dir := t.TempDir()
+	rules := configTestRules(t, dir)
+	configPath := configTestWriteFile(t, filepath.Join(dir, "config.yaml"), fmt.Sprintf(`reconcile:
+  rules: %s
+train:
+  enabled: maybe
+  max-targets: 0
+  projects:
+    owner/repo:
+      enabled: true
+`, configTestQuote(rules)))
+	var first string
+	for i := 0; i < 5; i++ {
+		_, err := host.LoadConfig(configPath)
+		configTestAssertError(t, err, configPath,
+			"train.enabled: invalid value \"maybe\", has the wrong type; must be true or false",
+			"train.max-targets: invalid value 0, must be between 1 and 1000",
+			"train.projects.owner/repo.enabled")
+		if i == 0 {
+			first = err.Error()
+			continue
+		}
+		if err.Error() != first {
+			t.Fatalf("error order changed between runs:\nfirst:\n%s\nlater:\n%s", first, err.Error())
+		}
+	}
+	enabledAt := strings.Index(first, "train.enabled:")
+	maxTargetsAt := strings.Index(first, "train.max-targets:")
+	projectEnabledAt := strings.Index(first, "train.projects.owner/repo.enabled:")
+	if enabledAt < 0 || maxTargetsAt < 0 || projectEnabledAt < 0 ||
+		enabledAt >= maxTargetsAt || maxTargetsAt >= projectEnabledAt {
+		t.Errorf("train error lines are not in sorted order:\n%s", first)
+	}
+}
+
+// TestTrainConfigEnabledWithOverrides checks explicit false with valid
+// overrides stores them and keeps EffectiveTrainConfig callable, enabled with
+// no train settings uses train defaults, and validation still fails invalid
+// train settings while disabled.
+func TestTrainConfigEnabledWithOverrides(t *testing.T) {
+	dir := t.TempDir()
+	block := `train:
+  enabled: false
+  max-targets: 12
+  poll-interval: 30s
+  projects:
+    owner/repo:
+      max-targets: 4
+      self-hosted-labels: [linux]
+`
+	cfg, err := trainConfigLoad(t, dir, "disabled-with-overrides", block)
+	if err != nil {
+		t.Fatalf("LoadConfig disabled with overrides: %v", err)
+	}
+	if cfg.TrainEnabled {
+		t.Error("TrainEnabled = true, want false")
+	}
+	project := trainConfigEffective(t, cfg, external.Project{Name: "owner/repo", Target: "release/1"})
+	if project.MaxTargets != 4 || project.PollInterval != 30*time.Second ||
+		!reflect.DeepEqual(project.SelfHostedLabels, []string{"linux"}) {
+		t.Errorf("disabled EffectiveTrainConfig = %+v, want stored overrides", project)
+	}
+	if !reflect.DeepEqual(project.AllowedTargets, []string{"release/1"}) {
+		t.Errorf("disabled EffectiveTrainConfig AllowedTargets = %v, want project target", project.AllowedTargets)
+	}
+
+	enabledDefaults, err := trainConfigLoad(t, dir, "enabled-defaults", "train:\n  enabled: true\n")
+	if err != nil {
+		t.Fatalf("LoadConfig enabled defaults: %v", err)
+	}
+	if !enabledDefaults.TrainEnabled {
+		t.Error("TrainEnabled = false, want true")
+	}
+	defaults := trainConfigEffective(t, enabledDefaults, external.Project{Name: "owner/repo", Target: "main"})
+	wantDefaults := train.DefaultConfig()
+	wantDefaults.DefaultTarget = "main"
+	wantDefaults.AllowedTargets = []string{"main"}
+	if !reflect.DeepEqual(defaults, wantDefaults) {
+		t.Errorf("enabled defaults EffectiveTrainConfig = %+v, want %+v", defaults, wantDefaults)
+	}
+
+	enabledOverrides, err := trainConfigLoad(t, dir, "enabled-with-overrides", `train:
+  enabled: true
+  max-targets: 9
+  projects:
+    owner/repo:
+      allowed-targets: [main, develop]
+`)
+	if err != nil {
+		t.Fatalf("LoadConfig enabled with overrides: %v", err)
+	}
+	if !enabledOverrides.TrainEnabled {
+		t.Error("TrainEnabled = false, want true")
+	}
+	effective := trainConfigEffective(t, enabledOverrides, external.Project{Name: "owner/repo", Target: "develop"})
+	if effective.MaxTargets != 9 || !reflect.DeepEqual(effective.AllowedTargets, []string{"main", "develop"}) {
+		t.Errorf("enabled EffectiveTrainConfig = %+v, want global max-targets 9 and project allowed-targets", effective)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		block string
+		wants []string
+	}{
+		{
+			name:  "disabled invalid value",
+			block: "train:\n  enabled: false\n  max-targets: 0\n",
+			wants: []string{"train.max-targets", "between 1 and 1000"},
+		},
+		{
+			name:  "disabled unknown key",
+			block: "train:\n  enabled: false\n  bogus: 1\n",
+			wants: []string{"train.bogus", "unknown key"},
+		},
+		{
+			name:  "disabled invalid project override",
+			block: "train:\n  enabled: false\n  projects:\n    owner/repo:\n      poll-interval: 90d\n",
+			wants: []string{"train.projects.owner/repo.poll-interval", "days are not supported"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			rules := configTestRules(t, dir)
+			configPath := configTestWriteFile(t, filepath.Join(dir, "config.yaml"),
+				fmt.Sprintf("reconcile:\n  rules: %s\n%s", configTestQuote(rules), tc.block))
+			_, err := host.LoadConfig(configPath)
+			configTestAssertError(t, err, configPath, tc.wants...)
+		})
+	}
+}
+
+// TestTrainConfigEnabledProjectRejected checks project-level enabled is
+// rejected as an unknown project key while remaining valid globally.
+func TestTrainConfigEnabledProjectRejected(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+	}{
+		{name: "true", value: "true"},
+		{name: "false", value: "false"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			rules := configTestRules(t, dir)
+			block := fmt.Sprintf(`train:
+  enabled: true
+  projects:
+    owner/repo:
+      enabled: %s
+`, tc.value)
+			configPath := configTestWriteFile(t, filepath.Join(dir, "config.yaml"),
+				fmt.Sprintf("reconcile:\n  rules: %s\n%s", configTestQuote(rules), block))
+			_, err := host.LoadConfig(configPath)
+			configTestAssertError(t, err, configPath,
+				"train.projects.owner/repo.enabled",
+				"unknown key",
+				"only allowed-targets, cleanup-interval, event-retention, failure-timeout, history-retention, max-concurrent-jobs, max-targets, poll-interval, self-hosted-labels, train-capacity are accepted")
+		})
+	}
+}
 
 // TestEffectiveTrainConfigPrecedenceAndIsolation checks project overrides win
 // over global settings, unmatched overrides are ignored, project names match
