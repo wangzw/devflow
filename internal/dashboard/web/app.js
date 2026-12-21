@@ -27,6 +27,7 @@ const refreshToggleNode = document.getElementById("refresh-toggle");
 const refreshNowNode = document.getElementById("refresh-now");
 const changedMarkerNode = document.getElementById("changed-marker");
 const markViewedNode = document.getElementById("mark-viewed");
+const overviewNode = document.getElementById("overview");
 const sections = Array.from(document.querySelectorAll("main > section"));
 
 let activeRequest = null;
@@ -67,6 +68,12 @@ tick();
 function handleSectionToggle(event) {
   const element = event.target instanceof Element ? event.target : null;
   if (element === null) {
+    return;
+  }
+  const overviewItem = element.closest("[data-overview-target]");
+  if (overviewItem !== null) {
+    event.preventDefault();
+    focusOverviewTarget(overviewItem.getAttribute("data-overview-target"));
     return;
   }
   const sectionToggle = element.closest(".section-toggle");
@@ -134,6 +141,36 @@ function handleDecisionFilter(element) {
     }
   }
   return true;
+}
+
+function focusOverviewTarget(sectionId) {
+  if (typeof sectionId !== "string" || sectionId === "") {
+    return;
+  }
+  const section = document.getElementById(sectionId);
+  if (section === null || section.hidden) {
+    return;
+  }
+  const toggle = section.querySelector(":scope > h2 > .section-toggle");
+  if (toggle !== null && toggle.getAttribute("aria-expanded") === "false") {
+    const controls = toggle.getAttribute("aria-controls");
+    const body = controls === null ? null : document.getElementById(controls);
+    toggle.setAttribute("aria-expanded", "true");
+    if (body !== null) {
+      body.hidden = false;
+    }
+  }
+  if (section.getAttribute("tabindex") !== "-1") {
+    section.setAttribute("tabindex", "-1");
+  }
+  const focusKey = `section:${section.id}`;
+  if (section.dataset.focusKey !== focusKey) {
+    section.dataset.focusKey = focusKey;
+  }
+  if (typeof section.scrollIntoView === "function") {
+    section.scrollIntoView({ block: "start" });
+  }
+  section.focus({ preventScroll: true });
 }
 
 function handleUnitCardToggle(element) {
@@ -756,6 +793,9 @@ function showUnknownProject(detail) {
   for (const section of sections) {
     section.hidden = true;
   }
+  if (overviewNode !== null) {
+    overviewNode.hidden = true;
+  }
   const lead = project === "" ? "Project is not registered" : `Project ${project} is not registered`;
   const detailText = typeof detail === "string" ? detail.trim() : "";
   unknownProject = { lead, detail: detailText };
@@ -928,6 +968,9 @@ function formatContentTime(value, formatLocalTime) {
 function showSections() {
   for (const section of sections) {
     section.hidden = false;
+  }
+  if (overviewNode !== null) {
+    overviewNode.hidden = overviewNode.querySelector(".overview-item") === null;
   }
 }
 

@@ -264,6 +264,60 @@ main > section[id] {
   scroll-margin-top: 11rem;
 }
 
+#overview[hidden] {
+  display: none;
+}
+
+.overview {
+  margin-bottom: 1rem;
+}
+
+.overview-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.5rem;
+  max-width: 100%;
+}
+
+.overview-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 44px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+  background: var(--surface);
+  color: var(--fg);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.overview-label {
+  min-width: 0;
+}
+
+.overview-count {
+  color: var(--muted);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.overview-item:hover {
+  border-color: var(--link);
+}
+
+.overview-item:focus {
+  outline: none;
+}
+
+.overview-item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 main > section {
   background: var(--surface);
   border: 1px solid var(--border);

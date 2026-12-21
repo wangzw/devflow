@@ -348,6 +348,68 @@ func TestRenderWalkthrough(t *testing.T) {
 	assertNoNullish(t, ctx)
 }
 
+// TestRenderOverviewRendersCountsAndPreservesFocus checks the overview strip
+// stays hidden before render, renders every item from walkthrough data, updates
+// counts on re-render while keeping the focused item, and hides on malformed
+// sources.
+func TestRenderOverviewRendersCountsAndPreservesFocus(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	initial := readHomepageOverview(t, ctx)
+	if !initial.Hidden || len(initial.Items) != 0 {
+		t.Fatalf("overview before render = %+v, want hidden and empty", initial)
+	}
+
+	renderSample(t, ctx, "walkthrough", "example/app")
+	state := readHomepageOverview(t, ctx)
+	if state.Hidden || state.Display == "none" {
+		t.Fatalf("overview after render is hidden: %+v", state)
+	}
+	assertHomepageOverviewItems(t, state, walkthroughOverviewExpectations())
+
+	if focused := evalValue[bool](t, ctx, `(() => {
+		const link = document.querySelector('#overview [data-overview-key="anomalies"]');
+		if (!link) return false;
+		link.focus();
+		return document.activeElement === link;
+	})()`); !focused {
+		t.Fatal("failed to focus overview item")
+	}
+
+	var data map[string]any
+	if err := json.Unmarshal(sample(t, "walkthrough"), &data); err != nil {
+		t.Fatalf("failed to parse walkthrough sample: %v", err)
+	}
+	data["waiting"] = append(data["waiting"].([]any), map[string]any{
+		"project":        "example/app",
+		"id":             2,
+		"kind":           "decision",
+		"question":       "Second question",
+		"raised_by":      "architect",
+		"raised_at":      "2026-12-17T09:30:00+08:00",
+		"item":           nil,
+		"context":        "Second waiting entry",
+		"options":        []any{"Yes", "No"},
+		"recommendation": "Yes",
+	})
+	renderValue(t, ctx, data, "example/app")
+	updated := readHomepageOverview(t, ctx)
+	if got := updated.Items[0]; got.Key != "needs" || got.Count != "2" {
+		t.Errorf("Needs you item after re-render = %+v, want count 2", got)
+	}
+	if focusKey := evalValue[string](t, ctx,
+		`document.activeElement && document.activeElement.dataset ? (document.activeElement.dataset.focusKey || "") : ""`,
+	); focusKey != "overview:anomalies" {
+		t.Errorf("focus key after re-render = %q, want overview:anomalies", focusKey)
+	}
+
+	renderValue(t, ctx, map[string]any{"waiting": "bad", "sessions": map[string]any{}}, "example/app")
+	hidden := readHomepageOverview(t, ctx)
+	if !hidden.Hidden || hidden.Display != "none" || len(hidden.Items) != 0 {
+		t.Errorf("overview with malformed sources = %+v, want hidden with no items", hidden)
+	}
+}
+
 // TestRenderBoardedUnit checks that a boarded unit shows only its status,
 // session, time in that state and usual time.
 func TestRenderBoardedUnit(t *testing.T) {

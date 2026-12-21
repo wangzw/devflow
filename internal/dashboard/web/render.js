@@ -228,6 +228,7 @@ const ISSUE_REF_RE = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9]\d*)$/;
  * that await it.
  */
 const sectionSignatures = new Map();
+let overviewSignature = null;
 
 export function render(data, project) {
   const root = data !== null && typeof data === "object" && !Array.isArray(data) ? data : {};
@@ -257,6 +258,7 @@ export function render(data, project) {
     dedupeKeys(candidate, "renderKey");
     staged.push({ ...spec, section, signature, candidate, result });
   }
+  updateOverview(root, nowParsed, project);
   for (const entry of staged) {
     patchChildren(sectionBody(entry.section), entry.candidate);
     if (entry.count) {
@@ -320,6 +322,153 @@ function sectionSpecs(root, nowParsed, project, decisionFilter) {
       fill: (body) => renderStats(body, root, project),
     },
   ];
+}
+
+function updateOverview(data, nowParsed, project) {
+  const nav = document.getElementById("overview");
+  if (!nav) {
+    return;
+  }
+  const container = nav.querySelector("[data-overview-items]");
+  if (!container) {
+    return;
+  }
+  const items = overviewItems(data, nowParsed, project);
+  const signature = stableSignature(items);
+  if (overviewSignature === signature) {
+    return;
+  }
+  if (items.length === 0) {
+    container.replaceChildren();
+    nav.hidden = true;
+  } else {
+    container.replaceChildren(...items.map(overviewItemNode));
+    nav.hidden = false;
+  }
+  overviewSignature = signature;
+}
+
+function overviewItems(data, nowParsed, project) {
+  const items = [];
+  const add = (key, label, count, target) => {
+    items.push({ key, label, count, target });
+  };
+  if (Array.isArray(data.waiting)) {
+    add("needs", "Needs you", validItems(data.waiting).filter((entry) => matchesProject(entry, project)).length, "needs");
+  }
+  if (Array.isArray(data.anomalies)) {
+    add(
+      "anomalies",
+      "Active anomalies",
+      validItems(data.anomalies).filter((entry) => matchesProject(entry, project)).length,
+      "anomalies",
+    );
+  }
+  const active = objectItem(data.active);
+  if (active !== null && Array.isArray(active.tasks)) {
+    const tasks = validItems(active.tasks).filter((task) => matchesProject(task, project));
+    add("open-tasks", "Open tasks", tasks.length, "tasks");
+  }
+  if (active !== null && Array.isArray(active.tasks) && Array.isArray(active.units)) {
+    const records = activeUnitRecords(active).filter((record) =>
+      matchesProject({ project: unitRecordProject(record) }, project),
+    );
+    const blockedCounts = records.map((record) => validItems(record.entry.blocked).length > 0);
+    const usualRecords = records.filter(
+      (record, index) => !blockedCounts[index] && positiveSeconds(record.entry.usual_seconds),
+    );
+    add("open-units", "Open units", records.length, "units");
+    add(
+      "in-progress",
+      "In progress",
+      records.filter((record) => boardColumn(recordStatus(record)).key === "in-progress").length,
+      "units",
+    );
+    add("returned", "Returned", records.filter((record) => recordStatus(record) === "Returned").length, "units");
+    add(
+      "waiting",
+      "Waiting",
+      records.filter((record) => validItems(record.entry.waits).length > 0).length,
+      "units",
+    );
+    add("blocked", "Blocked", blockedCounts.filter(Boolean).length, "units");
+    if (usualRecords.length > 0) {
+      add(
+        "unusually-long",
+        "Unusually long",
+        usualRecords.filter((record) => unusuallyLong(record.entry, nowParsed)).length,
+        "units",
+      );
+    }
+  }
+  if (Array.isArray(data.decisions)) {
+    add(
+      "decisions-changed",
+      "Decisions changed",
+      validItems(data.decisions).filter(
+        (entry) => matchesProject(entry, project) && textOf(entry.corrected_at) !== "",
+      ).length,
+      "decisions",
+    );
+  }
+  if (Array.isArray(data.sessions)) {
+    add(
+      "sessions-flagged",
+      "Sessions flagged",
+      validItems(data.sessions).filter((session) => sessionNeedsAttention(session, project)).length,
+      "sessions",
+    );
+  }
+  return items;
+}
+
+function overviewItemNode(item) {
+  const link = makeElement("a", "overview-item");
+  link.setAttribute("href", `#${item.target}`);
+  setData(link, "overviewTarget", item.target);
+  setData(link, "overviewKey", item.key);
+  link.dataset.focusKey = `overview:${item.key}`;
+  link.setAttribute("aria-label", `${item.label}: ${item.count}`);
+  const label = makeElement("span", "overview-label", item.label);
+  const count = makeElement("span", "overview-count", String(item.count));
+  link.append(label, document.createTextNode(" "), count);
+  return link;
+}
+
+function positiveSeconds(value) {
+  const seconds = numericOrNull(value);
+  return seconds !== null && seconds > 0;
+}
+
+function unusuallyLong(entry, nowParsed) {
+  if (validItems(entry.blocked).length > 0) {
+    return false;
+  }
+  const usualSeconds = numericOrNull(entry.usual_seconds);
+  if (usualSeconds === null || usualSeconds <= 0) {
+    return false;
+  }
+  const elapsed = elapsedSeconds(nowParsed, entry.status_at);
+  if (elapsed === null) {
+    return false;
+  }
+  return elapsed >= 5 * usualSeconds;
+}
+
+function sessionNeedsAttention(session, selectedProject) {
+  if (session.no_telemetry_received === true) {
+    return true;
+  }
+  if (validItems(session.waits).length > 0) {
+    return true;
+  }
+  const units = validItems(session.owner_units)
+    .concat(validItems(session.assignee_units))
+    .filter((entry) => matchesProject(entry, selectedProject));
+  return units.some((entry) => {
+    const item = objectItem(entry.item);
+    return item !== null && typeof item.status === "string" && WARN_STATUSES.has(item.status);
+  });
 }
 
 /**
@@ -1295,8 +1444,7 @@ const PRIORITY_UNIT_COLUMNS = new Set(["queued", "in-progress"]);
 const COLLAPSIBLE_UNIT_COLUMNS = new Set(["in-review", "ready-to-land", "done", "other"]);
 const WARN_STATUSES = new Set(["Returned", "Unboarded"]);
 
-function computeUnitBuckets(data, selectedProject) {
-  const active = objectItem(data.active) || {};
+function activeUnitRecords(active) {
   const records = [];
   for (const task of validItems(active.tasks)) {
     const taskItem = objectItem(task.item);
@@ -1317,6 +1465,12 @@ function computeUnitBuckets(data, selectedProject) {
       fallbackProject: "",
     });
   }
+  return records;
+}
+
+function computeUnitBuckets(data, selectedProject) {
+  const active = objectItem(data.active) || {};
+  const records = activeUnitRecords(active);
   for (const entry of validItems(data.finished)) {
     records.push({
       source: "finished",
