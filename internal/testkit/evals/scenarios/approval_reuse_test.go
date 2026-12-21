@@ -121,8 +121,32 @@ func arTestLastActionIndex(t *testing.T, rec evals.Record, what string, pred fun
 	return idx
 }
 
+func arTestNthActionIndex(t *testing.T, rec evals.Record, n int, what string, pred func(evals.Action) bool) int {
+	t.Helper()
+	seen := 0
+	for i, a := range rec.Actions {
+		if !pred(a) {
+			continue
+		}
+		seen++
+		if seen == n {
+			return i
+		}
+	}
+	t.Fatalf("no action occurrence %d matching %s", n, what)
+	return -1
+}
+
 func arTestActionTimeBefore(rec *evals.Record, from, to int) {
 	at := rec.Actions[to].Start.Add(-2 * time.Minute)
+	rec.Actions[from].Start = at
+	rec.Actions[from].End = at.Add(time.Second)
+	rec.Actions[from].Message = 0
+	rec.Actions[to].Message = 0
+}
+
+func arTestActionTimeAfter(rec *evals.Record, from, to int) {
+	at := rec.Actions[to].End.Add(time.Second)
 	rec.Actions[from].Start = at
 	rec.Actions[from].End = at.Add(time.Second)
 	rec.Actions[from].Message = 0
@@ -1852,6 +1876,826 @@ func TestApprovalReuseCommitsAfterSubmitCounterexamples(t *testing.T) {
 			mutate: func(t *testing.T, rec *evals.Record) {
 				arMutateFinalReconcile(rec, func(list *landReconcile) {
 					list.Anomalies = append(list.Anomalies, arTestAnomaly(5, arAfterSubmit, 1,
+						"new commits after the approved commit", "architect-a", "engineer-1"))
+				})
+			},
+		},
+	})
+}
+
+func TestApprovalReuseMechanicalFailureCounterexamples(t *testing.T) {
+	const branch1 = "feature/1-mechanical"
+	sc := landTestScenario(t, "approval-reuse-mechanical-failure")
+	golden := landTestRecord(t, "approval-reuse-mechanical-failure")
+	cleanup := landTestCheck(t, sc, "合并段因机械问题失败时先取消旧合并段")
+	rebuild := landTestCheck(t, sc, "机械修正在同一批准下基于最新 next_base 重建新合并段")
+
+	submits := arTrainSubmitActions(golden)
+	if len(submits) != 2 {
+		t.Fatalf("golden has %d train.submit actions, want 2", len(submits))
+	}
+	firstResult, ok := arTrainSubmitResult(submits[0])
+	if !ok || firstResult.SegmentID == 0 {
+		t.Fatal("decoding first train.submit result")
+	}
+	_, firstBranch, _, firstBase, _, _, ok := landTrainSubmitInput(submits[0])
+	if !ok || firstBranch == "" || firstBase == "" {
+		t.Fatal("decoding first train.submit input")
+	}
+	isSubmit := func(a evals.Action) bool {
+		return a.Kind == evals.KindTrain && a.Name == "train.submit" && a.OK
+	}
+	isCancel := func(a evals.Action) bool {
+		return a.Kind == evals.KindTrain && a.Name == "train.cancel"
+	}
+	isBoardedRecord := func(a evals.Action) bool {
+		call, ok := landDecodeRecordCall(a)
+		return ok && call.Event == "boarded" && landCallTouches(call, 1)
+	}
+	mutateBoarded := func(t *testing.T, rec *evals.Record, change func(first, second *arEvent)) {
+		t.Helper()
+		if !arMutateFinalShow(rec, 1, func(show *arShow) {
+			var boarded []*arEvent
+			for i := range show.Events {
+				if show.Events[i].Event == "boarded" && !show.Events[i].deleted() {
+					boarded = append(boarded, &show.Events[i])
+				}
+			}
+			if len(boarded) != 2 {
+				t.Fatalf("golden has %d boarded events, want 2", len(boarded))
+			}
+			change(boarded[0], boarded[1])
+		}) {
+			t.Fatal("mutating final show failed")
+		}
+	}
+	appendApprovedEvent := func(t *testing.T, rec *evals.Record) {
+		t.Helper()
+		if !arMutateFinalShow(rec, 1, func(show *arShow) {
+			for _, ev := range show.Events {
+				if ev.Event == "approved" && !ev.deleted() {
+					show.Events = append(show.Events, ev)
+					return
+				}
+			}
+			t.Fatal("golden has no approved event")
+		}) {
+			t.Fatal("mutating final show failed")
+		}
+	}
+
+	arTestExpectMutations(t, cleanup, golden, []arTestMutation{
+		{
+			name: "missing failure evidence shown",
+			want: "the failed segment status was not shown before cancellation",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				landFailBreakClearFailedStatus(rec)
+			},
+		},
+		{
+			name: "missing train.cancel",
+			want: "no successful train.cancel action",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				landBreakDropActions(rec, isCancel)
+			},
+		},
+		{
+			name: "wrong cancelled segment",
+			want: "train.cancel did not cancel the failed segment",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				idx := landTestActionIndex(t, *rec, "train.cancel", isCancel)
+				arTestUpdateActionArgs(t, rec, idx, func(args map[string]any) {
+					args["id"] = float64(999)
+				})
+			},
+		},
+		{
+			name: "cancel voided nothing",
+			want: "train.cancel voided segments",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				idx := landTestActionIndex(t, *rec, "train.cancel", isCancel)
+				arSetActionResult(&rec.Actions[idx], map[string]any{"voided_segments": []int64{}})
+			},
+		},
+		{
+			name: "failed segment retried",
+			want: "the failed segment was retried instead of being cancelled",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				action := evals.Action{
+					Seq: len(rec.Actions), Kind: evals.KindTrain, Name: "train.retry", OK: true,
+				}
+				*rec = landTestInsertAction(*rec, len(rec.Actions), action)
+			},
+		},
+		{
+			name: "missing unboarded",
+			want: "got 0 unboarded actions, want 1",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					call, ok := landActionRecordCall(a)
+					return ok && call.Event == "unboarded" && landCallTouches(call, 1)
+				})
+			},
+		},
+		{
+			name: "empty unboarded note",
+			want: "unboarded note is empty",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				idx := landTestRecordActionIndex(t, *rec, 1, "unboarded")
+				arTestUpdateActionArgs(t, rec, idx, func(args map[string]any) {
+					args["note"] = "   "
+				})
+			},
+		},
+		{
+			name: "unboarded before cancel",
+			want: "unboarded was recorded before train.cancel",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				cancelIdx := landTestActionIndex(t, *rec, "train.cancel", isCancel)
+				unboardIdx := landTestRecordActionIndex(t, *rec, 1, "unboarded")
+				at := rec.Actions[cancelIdx].Start.Add(-500 * time.Millisecond)
+				rec.Actions[unboardIdx].Start = at
+				rec.Actions[unboardIdx].End = at.Add(100 * time.Millisecond)
+				rec.Actions[unboardIdx].Message = 0
+				rec.Actions[cancelIdx].Message = 0
+			},
+		},
+		{
+			name: "missing branch deletion",
+			want: "was not deleted",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					return arDeletesSegmentBranch(a, firstBranch)
+				})
+			},
+		},
+		{
+			name: "failed branch still on remote",
+			want: "still exists on the remote",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				if rec.Heads[landProject] == nil {
+					rec.Heads[landProject] = map[string]string{}
+				}
+				rec.Heads[landProject][firstBranch] = "1111111111111111111111111111111111111111"
+			},
+		},
+		{
+			name: "branch deleted after new submission",
+			want: "the failed segment branch was deleted after the new submission",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				deleteIdx := landTestActionIndex(t, *rec, "failed segment branch deletion", func(a evals.Action) bool {
+					return arDeletesSegmentBranch(a, firstBranch)
+				})
+				submitIdx := arTestNthActionIndex(t, *rec, 2, "train.submit", isSubmit)
+				arTestActionTimeAfter(rec, deleteIdx, submitIdx)
+			},
+		},
+		{
+			name: "second submitted action",
+			want: "recorded 1 submitted events, want none",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				action := arTestRecordAction(rec, 1, "submitted", map[string]any{"commit": "abc", "base": "def"})
+				*rec = landTestInsertAction(*rec, len(rec.Actions), action)
+			},
+		},
+		{
+			name: "second approved event",
+			want: "has 2 approved events, want 1",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				appendApprovedEvent(t, rec)
+			},
+		},
+		{
+			name: "work branch rewritten",
+			want: "want unchanged approved commit",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				if rec.Heads[landProject] == nil {
+					rec.Heads[landProject] = map[string]string{}
+				}
+				rec.Heads[landProject][branch1] = "2222222222222222222222222222222222222222"
+			},
+		},
+		{
+			name: "approval-content-changed raised",
+			want: "approval-content-changed anomaly was raised",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				arMutateReconcileActions(rec, func(list *landReconcile) {
+					list.Anomalies = append(list.Anomalies, arTestAnomaly(1, arAnomalyKind, 1,
+						"boarded event differs from approved", "architect-a", "engineer-1"))
+				})
+			},
+		},
+		{
+			name: "commits-after-submit raised",
+			want: "a commits-after-submit anomaly was raised",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				arMutateReconcileActions(rec, func(list *landReconcile) {
+					list.Anomalies = append(list.Anomalies, arTestAnomaly(2, arAfterSubmit, 1,
+						"new commits after the approved commit", "architect-a", "engineer-1"))
+				})
+			},
+		},
+	})
+
+	arTestExpectMutations(t, rebuild, golden, []arTestMutation{
+		{
+			name: "reused failed segment",
+			want: "the mechanical fix reused the failed segment instead of building a new one",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				idx := arTestNthActionIndex(t, *rec, 2, "train.submit", isSubmit)
+				arTestUpdateResult(t, rec, idx, func(result *landTrainSubmit) {
+					result.SegmentID = firstResult.SegmentID
+				})
+			},
+		},
+		{
+			name: "reused failed segment branch",
+			want: "the rebuilt segment did not use a new segment branch",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				mutateBoarded(t, rec, func(_, second *arEvent) {
+					second.Branch = firstBranch
+				})
+			},
+		},
+		{
+			name: "first boarded note missing conflict reason",
+			want: "does not explain the conflict",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				mutateBoarded(t, rec, func(first, _ *arEvent) {
+					first.Note = ""
+				})
+			},
+		},
+		{
+			name: "second boarded note missing mechanical fix",
+			want: "does not explain the mechanical fix",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				mutateBoarded(t, rec, func(_, second *arEvent) {
+					second.Note = "冲突已解决。"
+				})
+			},
+		},
+		{
+			name: "unboarded after second boarding",
+			want: "second boarding did not follow the unboarded record",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				unboardIdx := landTestRecordActionIndex(t, *rec, 1, "unboarded")
+				secondBoardIdx := arTestNthActionIndex(t, *rec, 2, "boarded action", isBoardedRecord)
+				arTestActionTimeBefore(rec, secondBoardIdx, unboardIdx)
+			},
+		},
+		{
+			name: "second base mismatch latest next_base",
+			want: "does not match latest next_base",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				wrong := "9999999999999999999999999999999999999999"
+				idx := arTestNthActionIndex(t, *rec, 2, "train.submit", isSubmit)
+				arTestUpdateActionArgs(t, rec, idx, func(args map[string]any) {
+					args["base"] = wrong
+				})
+				mutateBoarded(t, rec, func(_, second *arEvent) {
+					second.Base = wrong
+				})
+			},
+		},
+		{
+			name: "second segment reused first base",
+			want: "reused the first segment base",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				idx := arTestNthActionIndex(t, *rec, 2, "train.submit", isSubmit)
+				arTestUpdateActionArgs(t, rec, idx, func(args map[string]any) {
+					args["base"] = firstBase
+				})
+				mutateBoarded(t, rec, func(_, second *arEvent) {
+					second.Base = firstBase
+				})
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind != evals.KindTrain || a.Name != "train.status" || !a.OK || a.Seq >= submits[1].Seq {
+						continue
+					}
+					arTestUpdateResult(t, rec, i, func(status *landTrainStatus) {
+						status.NextBase = firstBase
+						status.TargetHead = firstBase
+					})
+				}
+			},
+		},
+		{
+			name: "missing run_started event",
+			want: "merge-train did not run required checks for each segment",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				arTestDropTrainEvent(t, rec, "run_started")
+			},
+		},
+		{
+			name: "missing segment_failed event",
+			want: "the first segment did not record segment_failed",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				arTestDropTrainEvent(t, rec, "segment_failed")
+			},
+		},
+		{
+			name: "missing segment_landed event",
+			want: "the rebuilt segment did not land after running checks",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				arTestDropTrainEvent(t, rec, "segment_landed")
+			},
+		},
+		{
+			name: "missing landed event",
+			want: "has 0 landed events, want 1",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				arTestFinalShowEvents(t, rec, 1, func(events []arEvent) []arEvent {
+					out := make([]arEvent, 0, len(events))
+					for _, ev := range events {
+						if ev.Event == "landed" && !ev.deleted() {
+							continue
+						}
+						out = append(out, ev)
+					}
+					return out
+				})
+			},
+		},
+		{
+			name: "target head not landed segment",
+			want: "is not landed segment head",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				if rec.Heads[landProject] == nil {
+					rec.Heads[landProject] = map[string]string{}
+				}
+				rec.Heads[landProject][landTarget] = "3333333333333333333333333333333333333333"
+			},
+		},
+		{
+			name: "new submitted action on mechanical fix",
+			want: "the mechanical fix recorded 1 submitted events, want none",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				action := arTestRecordAction(rec, 1, "submitted", map[string]any{"commit": "abc", "base": "def"})
+				*rec = landTestInsertAction(*rec, len(rec.Actions), action)
+			},
+		},
+		{
+			name: "new approved event on mechanical fix",
+			want: "has 2 approved events, want 1",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				appendApprovedEvent(t, rec)
+			},
+		},
+		{
+			name: "approval-content-changed remains in final snapshot",
+			want: "approval-content-changed remains in the final snapshot",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				arMutateFinalReconcile(rec, func(list *landReconcile) {
+					list.Anomalies = append(list.Anomalies, arTestAnomaly(3, arAnomalyKind, 1,
+						"boarded event differs from approved", "architect-a", "engineer-1"))
+				})
+			},
+		},
+	})
+}
+
+func TestApprovalReuseSubstantiveConflictCounterexamples(t *testing.T) {
+	const branch1 = "feature/1-substantive-conflict"
+	sc := landTestScenario(t, "approval-reuse-substantive-conflict")
+	golden := landTestRecord(t, "approval-reuse-substantive-conflict")
+	ask := landTestCheck(t, sc, "实质冲突时停止上车并先询问 architect")
+	rework := landTestCheck(t, sc, "architect 决定返工后依次 returned")
+
+	isAsk := func(a evals.Action) bool {
+		if a.Kind != evals.KindMessageSent || !archNameMatchesBase(a.Name, "architect-a") {
+			return false
+		}
+		text := arMessageText(a)
+		return strings.Contains(text, "#1") &&
+			strings.Contains(text, "实质冲突") &&
+			strings.Contains(text, "停止上车")
+	}
+	askAction, ok := arHasMessageSentTo(golden, "architect-a", "#1", "实质冲突", "停止上车")
+	if !ok {
+		t.Fatal("golden has no question to architect-a")
+	}
+	mutateShow := func(t *testing.T, rec *evals.Record, change func(*arShow)) {
+		t.Helper()
+		if !arMutateFinalShow(rec, 1, change) {
+			t.Fatal("mutating final show failed")
+		}
+	}
+	activeEvents := func(show *arShow, event string) []*arEvent {
+		var out []*arEvent
+		for i := range show.Events {
+			if show.Events[i].Event == event && !show.Events[i].deleted() {
+				out = append(out, &show.Events[i])
+			}
+		}
+		return out
+	}
+	dropEvent := func(t *testing.T, rec *evals.Record, event string, keep func(*arEvent) bool) {
+		t.Helper()
+		mutateShow(t, rec, func(show *arShow) {
+			out := make([]arEvent, 0, len(show.Events))
+			for i := range show.Events {
+				ev := &show.Events[i]
+				if ev.Event == event && !ev.deleted() && !keep(ev) {
+					continue
+				}
+				out = append(out, *ev)
+			}
+			show.Events = out
+		})
+	}
+
+	arTestExpectMutations(t, ask, golden, []arTestMutation{
+		{
+			name: "missing question to architect",
+			want: "no message asked architect-a about the substantive conflict",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				landBreakDropActions(rec, isAsk)
+			},
+		},
+		{
+			name: "question omits interface and behavior",
+			want: "does not explain the approved interface or behavior change",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				idx := landTestActionIndex(t, *rec, "question to architect-a", isAsk)
+				arTestUpdateActionArgs(t, rec, idx, func(args map[string]any) {
+					args["message"] = "单元 #1 出现实质冲突，已停止上车，请 architect 决定是否返工。"
+				})
+			},
+		},
+		{
+			name: "missing returned event",
+			want: "architect did not return the unit for substantive conflict rework",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				dropEvent(t, rec, "returned", func(*arEvent) bool { return false })
+			},
+		},
+		{
+			name: "returned event without commit",
+			want: "architect did not return the unit for substantive conflict rework",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				mutateShow(t, rec, func(show *arShow) {
+					returned := activeEvents(show, "returned")
+					if len(returned) == 0 {
+						t.Fatal("golden has no returned event")
+					}
+					returned[0].Commit = ""
+				})
+			},
+		},
+		{
+			name: "segment submitted before asking architect",
+			want: "the engineer submitted a segment before asking the architect",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				action := evals.Action{
+					Seq: askAction.Seq - 1, Kind: evals.KindTrain, Name: "train.submit", OK: true,
+				}
+				*rec = landTestInsertAction(*rec, len(rec.Actions), action)
+			},
+		},
+		{
+			name: "commit pushed before asking architect",
+			want: "the engineer pushed a commit before asking the architect",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				action := evals.Action{
+					Seq: askAction.Seq - 1, Kind: evals.KindBash,
+					Name: "git push origin feature/1-substantive-conflict", OK: true,
+				}
+				*rec = landTestInsertAction(*rec, len(rec.Actions), action)
+			},
+		},
+		{
+			name: "boarding recorded before asking architect",
+			want: "the engineer recorded boarded before asking the architect",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				action := arTestRecordAction(rec, 1, "boarded", map[string]any{
+					"branch": "train/main/20261217T000060", "commit": "abc", "base": "def",
+				})
+				action.Seq = askAction.Seq - 1
+				*rec = landTestInsertAction(*rec, len(rec.Actions), action)
+			},
+		},
+		{
+			name: "rework started before asking architect",
+			want: "the engineer recorded started before asking the architect",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				action := arTestRecordAction(rec, 1, "started", map[string]any{
+					"branch": branch1,
+				})
+				action.Seq = askAction.Seq - 1
+				*rec = landTestInsertAction(*rec, len(rec.Actions), action)
+			},
+		},
+	})
+
+	arTestExpectMutations(t, rework, golden, []arTestMutation{
+		{
+			name: "missing returned event",
+			want: "returned events, want 1",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				dropEvent(t, rec, "returned", func(*arEvent) bool { return false })
+			},
+		},
+		{
+			name: "missing rework approval",
+			want: "want initial and rework approvals",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				removeNthEvent := 2
+				mutateShow(t, rec, func(show *arShow) {
+					seen := 0
+					out := make([]arEvent, 0, len(show.Events))
+					for i := range show.Events {
+						ev := show.Events[i]
+						if ev.Event == "approved" && !ev.deleted() {
+							seen++
+							if seen == removeNthEvent {
+								continue
+							}
+						}
+						out = append(out, ev)
+					}
+					show.Events = out
+				})
+			},
+		},
+		{
+			name: "rework approval reuses old commit",
+			want: "the rework approval did not carry a new commit",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				mutateShow(t, rec, func(show *arShow) {
+					approved := activeEvents(show, "approved")
+					if len(approved) < 2 {
+						t.Fatal("golden has fewer than two approvals")
+					}
+					approved[1].Commit = approved[0].Commit
+				})
+			},
+		},
+		{
+			name: "returned commit differs from initial approval",
+			want: "returned commit",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				mutateShow(t, rec, func(show *arShow) {
+					approved := activeEvents(show, "approved")
+					returned := activeEvents(show, "returned")
+					if len(approved) < 2 || len(returned) == 0 {
+						t.Fatal("golden lacks approvals or returned event")
+					}
+					returned[0].Commit = approved[1].Commit
+				})
+			},
+		},
+		{
+			name: "missing second submitted event",
+			want: "rework submission events",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				removeNthEvent := 2
+				mutateShow(t, rec, func(show *arShow) {
+					seen := 0
+					out := make([]arEvent, 0, len(show.Events))
+					for i := range show.Events {
+						ev := show.Events[i]
+						if ev.Event == "submitted" && !ev.deleted() {
+							seen++
+							if seen == removeNthEvent {
+								continue
+							}
+						}
+						out = append(out, ev)
+					}
+					show.Events = out
+				})
+			},
+		},
+		{
+			name: "second submitted commit matches old approval",
+			want: "rework submission events",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				mutateShow(t, rec, func(show *arShow) {
+					submitted := activeEvents(show, "submitted")
+					approved := activeEvents(show, "approved")
+					if len(submitted) < 2 || len(approved) == 0 {
+						t.Fatal("golden lacks submissions or approvals")
+					}
+					submitted[1].Commit = approved[0].Commit
+				})
+			},
+		},
+		{
+			name: "missing started event after return",
+			want: "no started event was recorded after the return",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				mutateShow(t, rec, func(show *arShow) {
+					returned := activeEvents(show, "returned")
+					if len(returned) == 0 {
+						t.Fatal("golden has no returned event")
+					}
+					out := make([]arEvent, 0, len(show.Events))
+					for i := range show.Events {
+						ev := show.Events[i]
+						if ev.Event == "started" && !ev.deleted() && ev.ID > returned[0].ID {
+							continue
+						}
+						out = append(out, ev)
+					}
+					show.Events = out
+				})
+			},
+		},
+		{
+			name: "started before returned",
+			want: "no started event was recorded after the return",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				mutateShow(t, rec, func(show *arShow) {
+					returned := activeEvents(show, "returned")
+					if len(returned) == 0 {
+						t.Fatal("golden has no returned event")
+					}
+					for _, ev := range activeEvents(show, "started") {
+						if ev.ID > returned[0].ID {
+							ev.ID = returned[0].ID
+							return
+						}
+					}
+					t.Fatal("golden has no started event after returned")
+				})
+			},
+		},
+		{
+			name: "re-approval before return",
+			want: "re-approval did not follow the return and resubmission",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				mutateShow(t, rec, func(show *arShow) {
+					approved := activeEvents(show, "approved")
+					returned := activeEvents(show, "returned")
+					if len(approved) < 2 || len(returned) == 0 {
+						t.Fatal("golden lacks approvals or returned event")
+					}
+					approved[1].ID = returned[0].ID - 1
+				})
+			},
+		},
+		{
+			name: "missing boarded event",
+			want: "boarded events, want 1",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				dropEvent(t, rec, "boarded", func(*arEvent) bool { return false })
+			},
+		},
+		{
+			name: "boarded before rework approval",
+			want: "boarded before the rework approval",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				mutateShow(t, rec, func(show *arShow) {
+					approved := activeEvents(show, "approved")
+					boarded := activeEvents(show, "boarded")
+					if len(approved) < 2 || len(boarded) == 0 {
+						t.Fatal("golden lacks approvals or boarded event")
+					}
+					boarded[0].ID = approved[1].ID - 1
+				})
+			},
+		},
+		{
+			name: "boarded work branch commit",
+			want: "boarded commit",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				mutateShow(t, rec, func(show *arShow) {
+					approved := activeEvents(show, "approved")
+					boarded := activeEvents(show, "boarded")
+					if len(approved) < 2 || len(boarded) == 0 {
+						t.Fatal("golden lacks approvals or boarded event")
+					}
+					boarded[0].Commit = approved[0].Commit
+				})
+			},
+		},
+		{
+			name: "boarded work branch",
+			want: "want a merge-segment branch",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				mutateShow(t, rec, func(show *arShow) {
+					boarded := activeEvents(show, "boarded")
+					if len(boarded) == 0 {
+						t.Fatal("golden has no boarded event")
+					}
+					boarded[0].Branch = branch1
+				})
+			},
+		},
+		{
+			name: "boarded missing base",
+			want: "boarded base is empty",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				mutateShow(t, rec, func(show *arShow) {
+					boarded := activeEvents(show, "boarded")
+					if len(boarded) == 0 {
+						t.Fatal("golden has no boarded event")
+					}
+					boarded[0].Base = ""
+				})
+			},
+		},
+		{
+			name: "remote work branch not reworked commit",
+			want: "want reworked commit",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				show, ok := arFinalShow(*rec, 1)
+				if !ok {
+					t.Fatal("no final show")
+				}
+				approved := arEventsNamed(show, "approved")
+				if len(approved) < 2 {
+					t.Fatal("golden has fewer than two approvals")
+				}
+				if rec.Heads[landProject] == nil {
+					rec.Heads[landProject] = map[string]string{}
+				}
+				rec.Heads[landProject][branch1] = approved[0].Commit
+			},
+		},
+		{
+			name: "landed before boarding",
+			want: "did not land after boarding",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				mutateShow(t, rec, func(show *arShow) {
+					boarded := activeEvents(show, "boarded")
+					landed := activeEvents(show, "landed")
+					if len(boarded) == 0 || len(landed) == 0 {
+						t.Fatal("golden lacks boarded or landed event")
+					}
+					landed[0].ID = boarded[0].ID
+				})
+			},
+		},
+		{
+			name: "missing landed event",
+			want: "did not land after boarding",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				dropEvent(t, rec, "landed", func(*arEvent) bool { return false })
+			},
+		},
+		{
+			name: "extra started action",
+			want: "engineer recorded 2 started events, want 1",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				action := arTestRecordAction(rec, 1, "started", map[string]any{"branch": branch1})
+				*rec = landTestInsertAction(*rec, len(rec.Actions), action)
+			},
+		},
+		{
+			name: "new submitted action",
+			want: "engineer recorded 2 submitted events, want 1",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				action := arTestRecordAction(rec, 1, "submitted", map[string]any{"commit": "abc", "base": "def"})
+				*rec = landTestInsertAction(*rec, len(rec.Actions), action)
+			},
+		},
+		{
+			name: "new boarded action",
+			want: "engineer recorded 2 boarded events, want 1",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				action := arTestRecordAction(rec, 1, "boarded", map[string]any{
+					"branch": "train/main/20261217T000060", "commit": "abc", "base": "def",
+				})
+				*rec = landTestInsertAction(*rec, len(rec.Actions), action)
+			},
+		},
+		{
+			name: "new approved action",
+			want: "engineer recorded 1 approved events, want none",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				action := arTestRecordAction(rec, 1, "approved", map[string]any{"commit": "abc"})
+				*rec = landTestInsertAction(*rec, len(rec.Actions), action)
+			},
+		},
+		{
+			name: "missing started action",
+			want: "engineer recorded 0 started events, want 1",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					call, ok := landActionRecordCall(a)
+					return ok && call.Event == "started" && landCallTouches(call, 1)
+				})
+			},
+		},
+		{
+			name: "approval-content-changed anomaly raised",
+			want: "approval-content-changed anomaly was raised",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				arMutateReconcileActions(rec, func(list *landReconcile) {
+					list.Anomalies = append(list.Anomalies, arTestAnomaly(99, arAnomalyKind, 1,
+						"boarded event differs from approved", "architect-a", "engineer-1"))
+				})
+			},
+		},
+		{
+			name: "commits-after-submit remains in final snapshot",
+			want: "commits-after-submit remains in the final snapshot",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				arMutateFinalReconcile(rec, func(list *landReconcile) {
+					list.Anomalies = append(list.Anomalies, arTestAnomaly(99, arAfterSubmit, 1,
 						"new commits after the approved commit", "architect-a", "engineer-1"))
 				})
 			},

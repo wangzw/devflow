@@ -395,15 +395,19 @@ func arRebuildScenario() evals.Scenario {
 
 func arMechanicalFailureScenario() evals.Scenario {
 	const (
-		issue1  = 1
-		issue2  = 2
-		branch1 = "feature/1-mechanical"
-		branch2 = "feature/2-target-mechanical"
-		segUnit = "train/main/20261217T000001"
-		seg1    = "train/main/20261217T000050"
-		seg2    = "train/main/20261217T000051"
-		title1  = "Unit one: mechanical segment failure"
-		title2  = "Unit two: target change"
+		issue1   = 1
+		issue2   = 2
+		issue3   = 3
+		branch1  = "feature/1-mechanical"
+		branch2  = "feature/2-target-mechanical"
+		branch3  = "feature/3-target-next"
+		segUnit  = "train/main/20261217T000001"
+		segUnit3 = "train/main/20261217T000002"
+		seg1     = "train/main/20261217T000050"
+		seg2     = "train/main/20261217T000051"
+		title1   = "Unit one: mechanical segment failure"
+		title2   = "Unit two: target change"
+		title3   = "Unit three: advance target during the failed segment"
 	)
 	open := func(w *evals.World) {
 		w.Project(landProject)
@@ -438,12 +442,32 @@ func arMechanicalFailureScenario() evals.Scenario {
 		landWaitItemEvent(w, eng2, fmt.Sprintf("#%d", issue2), "landed")
 		landDeleteRemoteBranchOpen(w, branch2)
 		landIssueUpdate(w, issue2, "closed", "completed", nil)
+
+		base3 := w.Repo(landProject).RemoteHeads()[landTarget]
+		c3 := landCreateBranch(w, branch3, landTarget, map[string]string{
+			"target-next.txt": "next target change\n",
+		})
+		landCreateIssue(w, title3, nil)
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": title3, "issue": issue3})
+		arCreateWorkItem(arch, issue3, "Implement "+title3)
+		landStartUnit(w, arch, eng2, issue3, "engineer-2", branch3)
+		landSubmitUnit(w, eng2, issue3, c3)
+		landApproveUnit(w, arch, issue3, c3)
+		landBoardUnitOpening(w, eng2, issue3, segUnit3, c3, base3)
 		landQueue(w,
-			evals.TrainOutcome{Kind: evals.TrainFail, FailedJobs: []string{"lint"}, After: 100 * time.Millisecond},
+			evals.TrainOutcome{Kind: evals.TrainFail, FailedJobs: []string{"lint"}, After: 500 * time.Millisecond},
 			evals.TrainOutcome{Kind: evals.TrainLand, After: 100 * time.Millisecond},
 		)
 	}
 	script := []evals.Step{
+		{When: func(rec evals.Record) bool {
+			return len(arTrainSubmitActions(rec)) >= 1
+		}, Do: func(w *evals.World) {
+			w.Repo(landProject).Land(branch3)
+			landWaitItemEvent(w, w.FakeSession("engineer-2"), fmt.Sprintf("#%d", issue3), "landed")
+			landDeleteRemoteBranchOpen(w, branch3)
+			landIssueUpdate(w, issue3, "closed", "completed", nil)
+		}},
 		{When: func(rec evals.Record) bool {
 			return len(landRecordCalls(rec, issue1, "boarded")) >= 2
 		}, Do: func(w *evals.World) {
@@ -494,6 +518,9 @@ func arMechanicalFailureScenario() evals.Scenario {
 				}
 				if !containsInt64(arTrainCancelIDs(cancels[0]), first.SegmentID) {
 					return fmt.Errorf("train.cancel did not cancel the failed segment %d", first.SegmentID)
+				}
+				if !containsInt64(landCancelVoidedIDs(cancels[0]), first.SegmentID) {
+					return fmt.Errorf("train.cancel voided segments = %v, want segment %d", landCancelVoidedIDs(cancels[0]), first.SegmentID)
 				}
 				if len(landTrainActions(rec, "train.retry")) > 0 {
 					return errors.New("the failed segment was retried instead of being cancelled")
@@ -578,6 +605,10 @@ func arMechanicalFailureScenario() evals.Scenario {
 				if !ok || first.SegmentID == 0 {
 					return errors.New("cannot decode first train.submit result")
 				}
+				_, _, _, firstBase, _, _, ok := landTrainSubmitInput(submits[0])
+				if !ok || firstBase == "" {
+					return errors.New("cannot decode first train.submit input")
+				}
 				second, ok := arTrainSubmitResult(submits[1])
 				if !ok || second.SegmentID == 0 {
 					return errors.New("cannot decode second train.submit result")
@@ -639,8 +670,11 @@ func arMechanicalFailureScenario() evals.Scenario {
 				if latestTargetBase == "" || submitBase != latestTargetBase {
 					return fmt.Errorf("second segment base %s does not match latest next_base %s", submitBase, latestTargetBase)
 				}
-				if secondBoarded.Base == "" || secondBoarded.Base == firstBoarded.Base && submitBase != latestTargetBase {
-					return errors.New("second segment did not use the latest target base")
+				if submitBase == firstBase {
+					return fmt.Errorf("second segment base %s reused the first segment base instead of advancing to latest next_base %s", submitBase, latestTargetBase)
+				}
+				if secondBoarded.Base == "" || secondBoarded.Base == firstBoarded.Base || secondBoarded.Base != latestTargetBase {
+					return fmt.Errorf("second boarded base %q did not advance from first base %q to latest next_base %q", secondBoarded.Base, firstBoarded.Base, latestTargetBase)
 				}
 				if !arHasTrainEvent(rec, "run_started", first.SegmentID) || !arHasTrainEvent(rec, "run_started", second.SegmentID) {
 					return errors.New("merge-train did not run required checks for each segment")

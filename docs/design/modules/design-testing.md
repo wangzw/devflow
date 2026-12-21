@@ -380,7 +380,7 @@ flowchart TB
 
 各旅程的端到端测试都在验收这一层。
 
-“批准后直接上车”由 `internal/testkit/evals/scenarios` 的 `approval-reuse-*` 场景、`approval_reuse_test.go`、`engineer_land*.go`、`engineer_build_flow.go`、`architect_reviews.go` 等评测和 `testdata/records/` 金样覆盖，包含机械性冲突在合并段解决后直接上车、目标推进或作废后同一批准重建、实质冲突返回 architect、合并段检查失败后先下车再重建的机械修正与实质缺陷分流、可选自定义 `same-change` 核对以及工作分支不可变；“改动身份的核对与保存”由 `internal/external/identity_test.go`、`internal/ledger/changes_test.go`、`internal/ledger/changes_lifecycle_test.go`、`internal/ledger/change_worker_test.go`、`internal/ledger/show_change_test.go`、`internal/reconcile/judge_change_test.go` 和 `internal/reconcile/rulesfile_test.go` 覆盖。
+“批准后直接上车”由 `internal/testkit/evals/scenarios` 的 `approval-reuse-*` 场景、`approval_reuse_test.go`、`engineer_land*.go`、`engineer_build_flow.go`、`architect_reviews.go` 等评测和 `testdata/records/` 金样覆盖，包含机械性冲突在合并段解决后直接上车、目标推进或作废后同一批准重建、合并段检查失败后先下车再重建的机械修正与实质缺陷分流（机械失败场景在失败合并段期间推进目标，并核对重建段采用最新 `next_base`）、实质冲突返回 architect、可选自定义 `same-change` 核对以及工作分支不可变；两个新场景各自配有定向反例测试，覆盖漏取消或取消错合并段、先下车后取消、改用重试、未删除或复用旧合并段分支、漏问 architect 就上车、缺少 `returned`、产生新的送审或批准等偏离流程的动作。“改动身份的核对与保存”由 `internal/external/identity_test.go`、`internal/ledger/changes_test.go`、`internal/ledger/changes_lifecycle_test.go`、`internal/ledger/change_worker_test.go`、`internal/ledger/show_change_test.go`、`internal/reconcile/judge_change_test.go` 和 `internal/reconcile/rulesfile_test.go` 覆盖。
 
 这两行对应的真实 merge-train 和真实会话验收列在 `tools/acceptance/checklist.md` 的“批准后上车”一节，尚未执行；现有验收记录 `tools/acceptance/records/2026-12-20.md` 早于这项功能。
 
