@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/reconcile"
 )
 
 // TestContractPageSamples checks that every page sample decodes strictly into
@@ -102,6 +103,7 @@ func TestContractPageSamples(t *testing.T) {
 					seen[key] = true
 				}
 			}
+			contractCheckAnomalySummary(t, path, got.AnomalySummary)
 			encoded, err := json.Marshal(got)
 			if err != nil {
 				t.Fatalf("%s: marshaling response: %v", path, err)
@@ -405,6 +407,58 @@ func TestContractFinishedTaskRoundTrip(t *testing.T) {
 	}
 	if diff := contractJSONDiff(wantValue, gotValue, "$"); diff != "" {
 		t.Errorf("finished task content changed after round-trip: %s", diff)
+	}
+}
+
+func contractCheckAnomalySummary(t *testing.T, path string, summary anomalySummary) {
+	t.Helper()
+	checkKinds := func(scope string, kinds wireSlice[reconcile.Kind]) {
+		for i := 1; i < len(kinds); i++ {
+			if kinds[i] <= kinds[i-1] {
+				t.Errorf("%s: anomaly summary %s kinds %v are not strictly ascending", path, scope, kinds)
+				return
+			}
+		}
+	}
+	checkReasons := func(scope string, reasons wireSlice[anomalyReasonSummary]) {
+		for i := 1; i < len(reasons); i++ {
+			prev, cur := reasons[i-1], reasons[i]
+			if cur.Dismissed > prev.Dismissed || (cur.Dismissed == prev.Dismissed && cur.Reason <= prev.Reason) {
+				t.Errorf("%s: anomaly summary %s reasons are not ordered by dismissed descending then reason: %+v", path, scope, reasons)
+				return
+			}
+		}
+		for _, reason := range reasons {
+			checkKinds(scope+" reason "+reason.Reason, reason.Kinds)
+		}
+	}
+	for name, window := range map[string]anomalyWindow{
+		"7d":  summary.Windows.Days7,
+		"30d": summary.Windows.Days30,
+	} {
+		for i := 1; i < len(window.ByKind); i++ {
+			if window.ByKind[i].Kind <= window.ByKind[i-1].Kind {
+				t.Errorf("%s: anomaly summary %s by_kind %v is not sorted by kind", path, name, window.ByKind)
+				break
+			}
+		}
+		checkReasons(name, window.TopDismissReasons)
+	}
+	for i := 1; i < len(summary.ImprovementSignals); i++ {
+		prev, cur := summary.ImprovementSignals[i-1], summary.ImprovementSignals[i]
+		if cur.Dismissed > prev.Dismissed || (cur.Dismissed == prev.Dismissed && cur.Reason <= prev.Reason) {
+			t.Errorf("%s: anomaly summary improvement signals are not ordered: %+v", path, summary.ImprovementSignals)
+			break
+		}
+	}
+	for _, signal := range summary.ImprovementSignals {
+		checkKinds("improvement signal "+signal.Reason, signal.Kinds)
+	}
+	for i := 1; i < len(summary.ActiveDetails); i++ {
+		if summary.ActiveDetails[i].ID <= summary.ActiveDetails[i-1].ID {
+			t.Errorf("%s: anomaly summary active_details are not ascending by id: %+v", path, summary.ActiveDetails)
+			break
+		}
 	}
 }
 

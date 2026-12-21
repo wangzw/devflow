@@ -117,6 +117,7 @@ type dataRead struct {
 	pendingsByID   map[ledger.ItemID][]ledger.Pending
 	decisions      []ledger.Decision
 	anomalies      []reconcile.Anomaly
+	anomalyHistory []anomalyHistoryRecord
 	waits          []ledger.Wait
 	waitsByItem    map[ledger.ItemID][]ledger.Wait
 	waitsByStart   map[session.SessionID][]ledger.Wait
@@ -277,6 +278,9 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 	if err = d.loadAnomalies(); err != nil {
 		return response{}, err
 	}
+	if err = d.loadAnomalyHistory(); err != nil {
+		return response{}, err
+	}
 	if err = d.loadWaits(); err != nil {
 		return response{}, err
 	}
@@ -318,6 +322,7 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 	if err != nil {
 		return response{}, err
 	}
+	anomalySummary := d.buildAnomalySummary()
 	stats, err := d.readStats()
 	if err != nil {
 		return response{}, err
@@ -332,6 +337,7 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 	resp.Waiting = waiting
 	resp.Decisions = decisions
 	resp.Anomalies = anomalies
+	resp.AnomalySummary = anomalySummary
 	resp.Stats = stats
 	resp.Sessions = sessions
 	return resp, nil
@@ -955,6 +961,21 @@ func (d *dataRead) loadAnomalies() error {
 		return err
 	}
 	d.anomalies = anomalies
+	return nil
+}
+
+func (d *dataRead) loadAnomalyHistory() error {
+	from := d.now.Add(-anomalyWindowLong)
+	to := d.now.Add(time.Nanosecond)
+	for _, p := range d.scope {
+		records, err := d.r.reconcile.History(d.tx, p.ID, from, to)
+		if err != nil {
+			return err
+		}
+		for _, record := range records {
+			d.anomalyHistory = append(d.anomalyHistory, anomalyHistoryRecord{project: p.ID, record: record})
+		}
+	}
 	return nil
 }
 

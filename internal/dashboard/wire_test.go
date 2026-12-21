@@ -67,6 +67,7 @@ func TestWireFilledResponse(t *testing.T) {
 	waitLoadAt := time.Date(2026, 12, 17, 9, 35, 0, 0, loc)
 	waitWorkAt := time.Date(2026, 12, 17, 9, 40, 0, 0, loc)
 	waitSessionAt := time.Date(2026, 12, 17, 9, 45, 0, 0, loc)
+	signalAt := time.Date(2026, 12, 17, 9, 0, 0, 0, loc)
 	workItemView := itemView{
 		ID:    ledger.ItemID(15),
 		Kind:  ledger.KindWorkItem,
@@ -209,6 +210,29 @@ func TestWireFilledResponse(t *testing.T) {
 			Since:      since,
 			Recipients: wireSlice[string]{"engineer-1"},
 		}},
+		AnomalySummary: anomalySummary{
+			Active: 1,
+			Windows: anomalyWindows{
+				Days7: anomalyWindow{
+					Raised:            2,
+					Cleared:           1,
+					Dismissed:         2,
+					Recurring:         1,
+					ByKind:            wireSlice[anomalyKindSummary]{{Kind: reconcile.KindOverdue, Raised: 2, Cleared: 1, Dismissed: 2, Recurring: 1}},
+					TopDismissReasons: wireSlice[anomalyReasonSummary]{{Reason: "known upstream", Dismissed: 2, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}}},
+				},
+				Days30: anomalyWindow{
+					Raised:            5,
+					Cleared:           2,
+					Dismissed:         3,
+					Recurring:         1,
+					ByKind:            wireSlice[anomalyKindSummary]{{Kind: reconcile.KindOverdue, Raised: 5, Cleared: 2, Dismissed: 3, Recurring: 1}},
+					TopDismissReasons: wireSlice[anomalyReasonSummary]{{Reason: "known upstream", Dismissed: 3, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}}},
+				},
+			},
+			ImprovementSignals: wireSlice[anomalyImprovementSignal]{{Reason: "known upstream", Dismissed: 2, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}, LastAt: signalAt}},
+			ActiveDetails:      wireSlice[anomalyActiveDetail]{{ID: reconcile.AnomalyID(3), Recurrence: 1, RelatedDismissReason: "known upstream", RelatedDismissCount: 2, ImprovementReason: "known upstream", ImprovementDismissed: 2}},
+		},
 		Stats: wireSlice[projectStats]{{
 			Project: "example/app",
 			Phases: wireSlice[phaseStats]{{
@@ -379,6 +403,19 @@ func TestWireFilledResponse(t *testing.T) {
     "item": {"id": 17, "kind": "unit", "title": "Statistics trend chart", "issue": "example/app#17", "status": "In progress"},
     "text": "Description text", "since": "2026-12-17T09:00:00+08:00", "recipients": ["engineer-1"]
   }],
+  "anomaly_summary": {
+    "active": 1,
+    "windows": {
+      "7d": {"raised": 2, "cleared": 1, "dismissed": 2, "recurring": 1,
+             "by_kind": [{"kind": "overdue", "raised": 2, "cleared": 1, "dismissed": 2, "recurring": 1}],
+             "top_dismiss_reasons": [{"reason": "known upstream", "dismissed": 2, "kinds": ["overdue"]}]},
+      "30d": {"raised": 5, "cleared": 2, "dismissed": 3, "recurring": 1,
+              "by_kind": [{"kind": "overdue", "raised": 5, "cleared": 2, "dismissed": 3, "recurring": 1}],
+              "top_dismiss_reasons": [{"reason": "known upstream", "dismissed": 3, "kinds": ["overdue"]}]}
+    },
+    "improvement_signals": [{"reason": "known upstream", "dismissed": 2, "kinds": ["overdue"], "last_at": "2026-12-17T09:00:00+08:00"}],
+    "active_details": [{"id": 3, "recurrence": 1, "related_dismiss_reason": "known upstream", "related_dismiss_count": 2, "improvement_reason": "known upstream", "improvement_dismissed": 2}]
+  },
   "stats": [{
     "project": "example/app",
     "phases": [{"kind": "unit", "name": "started..submitted", "from": "started", "from_label": "In progress",
@@ -453,6 +490,15 @@ func TestWireZeroValues(t *testing.T) {
   "waiting": [],
   "active": {"tasks": [], "units": []},
   "anomalies": [],
+  "anomaly_summary": {
+    "active": 0,
+    "windows": {
+      "7d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []},
+      "30d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []}
+    },
+    "improvement_signals": [],
+    "active_details": []
+  },
   "stats": [],
   "finished": [],
   "decisions": [],
@@ -511,6 +557,52 @@ func TestWireZeroValues(t *testing.T) {
   "project": "", "id": 0, "kind": "", "item": null, "text": "",
   "since": "` + zeroTime + `", "recipients": []
 }`,
+		},
+		{
+			name:  "anomalySummary",
+			value: anomalySummary{},
+			want: `{
+  "active": 0,
+  "windows": {
+    "7d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []},
+    "30d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []}
+  },
+  "improvement_signals": [],
+  "active_details": []
+}`,
+		},
+		{
+			name:  "anomalyWindows",
+			value: anomalyWindows{},
+			want: `{
+  "7d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []},
+  "30d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []}
+}`,
+		},
+		{
+			name:  "anomalyWindow",
+			value: anomalyWindow{},
+			want:  `{"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []}`,
+		},
+		{
+			name:  "anomalyKindSummary",
+			value: anomalyKindSummary{},
+			want:  `{"kind": "", "raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0}`,
+		},
+		{
+			name:  "anomalyReasonSummary",
+			value: anomalyReasonSummary{},
+			want:  `{"reason": "", "dismissed": 0, "kinds": []}`,
+		},
+		{
+			name:  "anomalyImprovementSignal",
+			value: anomalyImprovementSignal{},
+			want:  `{"reason": "", "dismissed": 0, "kinds": [], "last_at": "` + zeroTime + `"}`,
+		},
+		{
+			name:  "anomalyActiveDetail",
+			value: anomalyActiveDetail{},
+			want:  `{"id": 0, "recurrence": 0, "related_dismiss_reason": "", "related_dismiss_count": 0, "improvement_reason": "", "improvement_dismissed": 0}`,
 		},
 		{
 			name:  "projectStats",
@@ -725,6 +817,9 @@ func TestWireLocalTimes(t *testing.T) {
 			Units: wireSlice[unitEntry]{{StatusAt: local}},
 		},
 		Anomalies: wireSlice[anomalyEntry]{{Since: local}},
+		AnomalySummary: anomalySummary{
+			ImprovementSignals: wireSlice[anomalyImprovementSignal]{{LastAt: local}},
+		},
 		Finished:  wireSlice[finishedEntry]{{EndedAt: local}},
 		Decisions: wireSlice[decisionEntry]{{At: local, CorrectedAt: &local}},
 		Sessions:  wireSlice[sessionEntry]{{LastRecorded: &local, RegisteredAt: local, LastReceived: &local}},
@@ -755,7 +850,7 @@ func TestWireLocalTimes(t *testing.T) {
 	}
 	walk(wireDecodeJSON(t, got))
 
-	const wantCount = 12
+	const wantCount = 13
 	if len(times) != wantCount {
 		t.Fatalf("found %d RFC 3339 strings, want %d: %v", len(times), wantCount, times)
 	}
