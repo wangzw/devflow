@@ -597,7 +597,7 @@ func TestMCPEventStreamSegmentFilter(t *testing.T) {
 	a2, a2Raw := find("A2 segment_voided", func(event train.Event) bool {
 		return event.Type == "segment_voided" && event.SegmentID == submitA.SegmentID
 	})
-	if !(a1.ID < b1.ID && b1.ID < a2.ID) {
+	if a1.ID >= b1.ID || b1.ID >= a2.ID {
 		t.Fatalf("event ids = A1 %d, B1 %d, A2 %d, want A1 < B1 < A2", a1.ID, b1.ID, a2.ID)
 	}
 	rawByID := map[int64]json.RawMessage{a1.ID: a1Raw, b1.ID: b1Raw, a2.ID: a2Raw}

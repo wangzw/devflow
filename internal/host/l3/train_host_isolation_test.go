@@ -85,30 +85,30 @@ func trainHostCopyTree(t *testing.T, src, dst string) {
 			return err
 		}
 		if entry.IsDir() {
-			if err := os.MkdirAll(target, info.Mode().Perm()); err != nil {
-				return err
+			if mkdirErr := os.MkdirAll(target, info.Mode().Perm()); mkdirErr != nil {
+				return mkdirErr
 			}
 			return os.Chmod(target, info.Mode().Perm())
 		}
 		if entry.Type()&fs.ModeSymlink != 0 {
-			link, err := os.Readlink(path)
-			if err != nil {
-				return err
+			link, linkErr := os.Readlink(path)
+			if linkErr != nil {
+				return linkErr
 			}
 			return os.Symlink(link, target)
 		}
-		source, err := os.Open(path)
-		if err != nil {
-			return err
+		source, openErr := os.Open(path)
+		if openErr != nil {
+			return openErr
 		}
 		defer func() { _ = source.Close() }()
-		destination, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
-		if err != nil {
-			return err
+		destination, createErr := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
+		if createErr != nil {
+			return createErr
 		}
-		if _, err := io.Copy(destination, source); err != nil {
+		if _, copyErr := io.Copy(destination, source); copyErr != nil {
 			_ = destination.Close()
-			return err
+			return copyErr
 		}
 		return destination.Close()
 	})

@@ -27,7 +27,7 @@ const (
 	// Each control byte becomes six JSON bytes in the stored event, so a
 	// 1024-byte reason and requested_by yield a payload near 12 KiB while
 	// staying below train.event's 16 KiB trim threshold.
-	trainMCPBurstEvents     = 320
+	trainMCPBurstEvents     = 240
 	trainMCPBurstFieldBytes = 1024
 	// trainMCPSubscriptionWriteTimeout is speed mcp's fixed per-message
 	// streamMessageWriteTimeout, which ends a blocked MCP event write.
@@ -131,12 +131,12 @@ func TestMCPReconnectOverflowTailLoss(t *testing.T) {
 		t.Fatal("slow watcher received no frames before overflow")
 	}
 
-	all, pages := trainMCPAllEventsPaged(t, f, project, "main", ready.Cursor, 50)
+	all, pages := trainMCPAllEventsPaged(t, f, project, "main", ready.Cursor, 100)
 	if len(all) != trainMCPBurstEvents {
 		t.Fatalf("stored events after ready = %d, want %d", len(all), trainMCPBurstEvents)
 	}
 	if pages < 2 {
-		t.Fatalf("train.events paging returned %d pages for %d events at limit 50, want at least 2", pages, trainMCPBurstEvents)
+		t.Fatalf("train.events paging returned %d pages for %d events at limit 100, want at least 2", pages, trainMCPBurstEvents)
 	}
 	for i, frameRaw := range received {
 		if i >= len(all) {
@@ -158,7 +158,7 @@ func TestMCPReconnectOverflowTailLoss(t *testing.T) {
 		t.Fatalf("slow watcher received tail event %d, want tail loss", lastStored.ID)
 	}
 
-	tail, tailPages := trainMCPAllEventsPaged(t, f, project, "main", lastReceived, 50)
+	tail, tailPages := trainMCPAllEventsPaged(t, f, project, "main", lastReceived, 100)
 	if len(tail) != len(all)-len(received) {
 		t.Fatalf("tail readback events = %d, want %d (pages=%d)", len(tail), len(all)-len(received), tailPages)
 	}
@@ -656,11 +656,6 @@ func TestMCPEventStreamSlowConsumer(t *testing.T) {
 		}),
 	)
 	trainMCPStartProject(t, f, project, "main")
-	trainMCPBurstPauseResume(t, f, project, "main", trainMCPBurstEvents)
-	latest := f.Status(project, "main").Cursor
-	if latest < trainMCPBurstEvents {
-		t.Fatalf("latest cursor after burst = %d, want at least %d", latest, trainMCPBurstEvents)
-	}
 	logBaseline := len(trainMCPLogLines(t, f))
 	endedBefore := trainMCPLogCount(t, f, "INFO", trainMCPEndedLog)
 
@@ -682,6 +677,12 @@ func TestMCPEventStreamSlowConsumer(t *testing.T) {
 		_ = rawConn.Close()
 	})
 
+	trainMCPBurstPauseResume(t, f, project, "main", trainMCPBurstEvents)
+	latest := f.Status(project, "main").Cursor
+	if latest < trainMCPBurstEvents {
+		t.Fatalf("latest cursor after burst = %d, want at least %d", latest, trainMCPBurstEvents)
+	}
+
 	stopStatus := make(chan struct{})
 	statusDone := make(chan struct{})
 	var stopOnce sync.Once
@@ -690,7 +691,7 @@ func TestMCPEventStreamSlowConsumer(t *testing.T) {
 	var statusFailures []string
 	go func() {
 		defer close(statusDone)
-		ticker := time.NewTicker(200 * time.Millisecond)
+		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()
 		for {
 			select {

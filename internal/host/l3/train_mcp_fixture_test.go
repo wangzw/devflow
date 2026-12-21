@@ -387,16 +387,6 @@ func trainMCPAllEventsRaw(t *testing.T, f *trainFixture, project, target string)
 	return page.Events
 }
 
-func trainMCPAllEvents(t *testing.T, f *trainFixture, project, target string) []train.Event {
-	t.Helper()
-	raws := trainMCPAllEventsRaw(t, f, project, target)
-	events := make([]train.Event, 0, len(raws))
-	for _, raw := range raws {
-		events = append(events, trainMCPDecodeRawEvent(t, raw))
-	}
-	return events
-}
-
 func trainMCPFindRawByID(t *testing.T, raws []json.RawMessage, id int64) (train.Event, json.RawMessage) {
 	t.Helper()
 	for _, raw := range raws {
@@ -605,9 +595,9 @@ func trainMCPDialRawStream(t *testing.T, f *trainFixture, project, target string
 		t.Fatalf("dialing raw event stream client: %v", err)
 	}
 	closeConn := func() { _ = conn.Close() }
-	if err := conn.SetWriteDeadline(time.Now().Add(trainMCPOperationTimeout)); err != nil {
+	if deadlineErr := conn.SetWriteDeadline(time.Now().Add(trainMCPOperationTimeout)); deadlineErr != nil {
 		closeConn()
-		t.Fatalf("setting raw event stream write deadline: %v", err)
+		t.Fatalf("setting raw event stream write deadline: %v", deadlineErr)
 	}
 	payload, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
@@ -624,21 +614,21 @@ func trainMCPDialRawStream(t *testing.T, f *trainFixture, project, target string
 			"Accept: application/json, text/event-stream\r\nMcp-Protocol-Version: %s\r\n"+
 			"Mcp-Method: events/stream\r\nMcp-Name: %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
 		address, trainMCPProtocolVersion, trainMCPEventName, len(payload))
-	if _, err := io.WriteString(conn, requestText); err != nil {
+	if _, writeErr := io.WriteString(conn, requestText); writeErr != nil {
 		closeConn()
-		t.Fatalf("writing raw event stream request headers: %v", err)
+		t.Fatalf("writing raw event stream request headers: %v", writeErr)
 	}
-	if _, err := conn.Write(payload); err != nil {
+	if _, writeErr := conn.Write(payload); writeErr != nil {
 		closeConn()
-		t.Fatalf("writing raw event stream request body: %v", err)
+		t.Fatalf("writing raw event stream request body: %v", writeErr)
 	}
-	if err := conn.SetWriteDeadline(time.Time{}); err != nil {
+	if deadlineErr := conn.SetWriteDeadline(time.Time{}); deadlineErr != nil {
 		closeConn()
-		t.Fatalf("clearing raw event stream write deadline: %v", err)
+		t.Fatalf("clearing raw event stream write deadline: %v", deadlineErr)
 	}
-	if err := conn.SetReadDeadline(time.Now().Add(trainMCPOperationTimeout)); err != nil {
+	if deadlineErr := conn.SetReadDeadline(time.Now().Add(trainMCPOperationTimeout)); deadlineErr != nil {
 		closeConn()
-		t.Fatalf("setting raw event stream read deadline: %v", err)
+		t.Fatalf("setting raw event stream read deadline: %v", deadlineErr)
 	}
 	headerReader := bufio.NewReader(conn)
 	request, err := http.NewRequest(http.MethodPost, f.URL()+"/mcp", nil)
@@ -687,8 +677,8 @@ func trainMCPDialRawStream(t *testing.T, f *trainFixture, project, target string
 			Meta        map[string]any `json:"_meta"`
 		} `json:"params"`
 	}
-	if err := json.Unmarshal([]byte(frame.Data), &envelope); err != nil {
-		fail("decoding raw active frame %q: %v", frame.Data, err)
+	if decodeErr := json.Unmarshal([]byte(frame.Data), &envelope); decodeErr != nil {
+		fail("decoding raw active frame %q: %v", frame.Data, decodeErr)
 	}
 	if envelope.JSONRPC != "2.0" || envelope.Method != "notifications/events/active" {
 		fail("raw active frame = %+v, want jsonrpc 2.0 notifications/events/active", envelope)
@@ -700,8 +690,8 @@ func trainMCPDialRawStream(t *testing.T, f *trainFixture, project, target string
 	if envelope.Params.HeartbeatMs <= 0 {
 		t.Errorf("raw active heartbeatMs = %d, want positive", envelope.Params.HeartbeatMs)
 	}
-	if err := conn.SetReadDeadline(time.Time{}); err != nil {
-		fail("clearing raw event stream read deadline: %v", err)
+	if deadlineErr := conn.SetReadDeadline(time.Time{}); deadlineErr != nil {
+		fail("clearing raw event stream read deadline: %v", deadlineErr)
 	}
 	t.Cleanup(func() {
 		_ = response.Body.Close()
@@ -728,8 +718,8 @@ func trainMCPRawStreamBody(t *testing.T, project, target, metaVersion string) []
 	}
 	// Replace the protocol version in _meta when testing header/meta mismatches.
 	var decoded map[string]any
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatalf("decoding raw events/stream request: %v", err)
+	if decodeErr := json.Unmarshal(body, &decoded); decodeErr != nil {
+		t.Fatalf("decoding raw events/stream request: %v", decodeErr)
 	}
 	params, _ := decoded["params"].(map[string]any)
 	meta, _ := params["_meta"].(map[string]any)
@@ -803,18 +793,18 @@ func trainMCPWatchDialRaw(t *testing.T, f *trainFixture, project, target string,
 		_ = conn.Close()
 		t.Fatalf(format, args...)
 	}
-	if err := conn.SetWriteDeadline(time.Now().Add(trainMCPOperationTimeout)); err != nil {
-		fail("setting raw watch write deadline: %v", err)
+	if deadlineErr := conn.SetWriteDeadline(time.Now().Add(trainMCPOperationTimeout)); deadlineErr != nil {
+		fail("setting raw watch write deadline: %v", deadlineErr)
 	}
 	path := trainMCPWatchPath(project, target)
-	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n", path, address); err != nil {
-		fail("writing raw watch request: %v", err)
+	if _, writeErr := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n", path, address); writeErr != nil {
+		fail("writing raw watch request: %v", writeErr)
 	}
-	if err := conn.SetWriteDeadline(time.Time{}); err != nil {
-		fail("clearing raw watch write deadline: %v", err)
+	if deadlineErr := conn.SetWriteDeadline(time.Time{}); deadlineErr != nil {
+		fail("clearing raw watch write deadline: %v", deadlineErr)
 	}
-	if err := conn.SetReadDeadline(time.Now().Add(trainMCPOperationTimeout)); err != nil {
-		fail("setting raw watch header deadline: %v", err)
+	if deadlineErr := conn.SetReadDeadline(time.Now().Add(trainMCPOperationTimeout)); deadlineErr != nil {
+		fail("setting raw watch header deadline: %v", deadlineErr)
 	}
 	request, err := http.NewRequest(http.MethodGet, f.URL()+path, nil)
 	if err != nil {
@@ -848,14 +838,14 @@ func trainMCPWatchDialRaw(t *testing.T, f *trainFixture, project, target string,
 		fail("raw watch ready frame = %+v, want message without id", frame)
 	}
 	var ready trainMCPWatchReadyFrame
-	if err := json.Unmarshal([]byte(frame.Data), &ready); err != nil {
-		fail("decoding raw watch ready frame %q: %v", frame.Data, err)
+	if decodeErr := json.Unmarshal([]byte(frame.Data), &ready); decodeErr != nil {
+		fail("decoding raw watch ready frame %q: %v", frame.Data, decodeErr)
 	}
 	if ready.Type != "ready" || ready.Target != target {
 		fail("raw watch ready = %+v, want ready for %s", ready, target)
 	}
-	if err := conn.SetReadDeadline(time.Time{}); err != nil {
-		fail("clearing raw watch ready deadline: %v", err)
+	if deadlineErr := conn.SetReadDeadline(time.Time{}); deadlineErr != nil {
+		fail("clearing raw watch ready deadline: %v", deadlineErr)
 	}
 	t.Cleanup(func() {
 		_ = response.Body.Close()
@@ -885,7 +875,8 @@ func trainMCPWatchDrainRaw(t *testing.T, conn net.Conn, response *http.Response,
 	for {
 		frame, err := trainMCPReadSSEFrame(reader)
 		if err != nil {
-			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
 				t.Fatalf("raw watch stream did not end within %s; received %d frames", timeout, len(frames))
 			}
 			break
