@@ -103,12 +103,12 @@ func TestTickTargetMissingStaleNotFoundDoesNotOverwriteConcurrentUpdate(t *testi
 		if seg.State != "accepted" {
 			t.Errorf("segment state = %q, want accepted", seg.State)
 		}
-		targetRow := env.loadTarget("main")
-		if targetRow.InvalidAt != nil {
-			t.Errorf("target invalid_at = %v, want nil", targetRow.InvalidAt)
+		target := env.loadTarget("main")
+		if target.InvalidAt != nil {
+			t.Errorf("target invalid_at = %v, want nil", target.InvalidAt)
 		}
-		if targetRow.NextBase != head {
-			t.Errorf("target next_base = %q, want %q", targetRow.NextBase, head)
+		if target.NextBase != head {
+			t.Errorf("target next_base = %q, want %q", target.NextBase, head)
 		}
 		for _, event := range env.events("main") {
 			if event.Type == "target_missing" || event.Type == "segment_voided" {
@@ -198,12 +198,12 @@ func TestTickTargetMissingStaleNotFoundDoesNotOverwriteConcurrentUpdate(t *testi
 		if registered.actor == nil {
 			t.Fatal("actorFor returned nil actor")
 		}
-		targetRow := env.loadTarget("main")
-		if targetRow.InvalidAt != nil {
-			t.Errorf("target invalid_at = %v, want nil", targetRow.InvalidAt)
+		target := env.loadTarget("main")
+		if target.InvalidAt != nil {
+			t.Errorf("target invalid_at = %v, want nil", target.InvalidAt)
 		}
-		if targetRow.TargetHead != "recovered-head" || targetRow.NextBase != "recovered-head" || targetRow.LastLandedHead != "recovered-head" {
-			t.Errorf("target after registration = %+v, want recovered-head baseline", targetRow)
+		if target.TargetHead != "recovered-head" || target.NextBase != "recovered-head" || target.LastLandedHead != "recovered-head" {
+			t.Errorf("target after registration = %+v, want recovered-head baseline", target)
 		}
 		for _, event := range env.events("main") {
 			if event.Type == "target_missing" {
@@ -423,12 +423,12 @@ func TestStopInterruptsBlockedSyncRegistration(t *testing.T) {
 	}
 	unblock()
 	time.Sleep(50 * time.Millisecond)
-	targetRow := env.loadTarget("main")
-	if targetRow.InvalidAt == nil || !targetRow.InvalidAt.Equal(invalid) {
-		t.Errorf("target invalid_at after Stop = %v, want %v", targetRow.InvalidAt, invalid)
+	target := env.loadTarget("main")
+	if target.InvalidAt == nil || !target.InvalidAt.Equal(invalid) {
+		t.Errorf("target invalid_at after Stop = %v, want %v", target.InvalidAt, invalid)
 	}
-	if targetRow.TargetHead != "old-head" || targetRow.NextBase != "old-head" || targetRow.LastLandedHead != "old-head" {
-		t.Errorf("target baseline after Stop = %+v, want old-head unchanged", targetRow)
+	if target.TargetHead != "old-head" || target.NextBase != "old-head" || target.LastLandedHead != "old-head" {
+		t.Errorf("target baseline after Stop = %+v, want old-head unchanged", target)
 	}
 	if actor, ok := env.svc.actorByTarget("main"); ok {
 		t.Errorf("actor created after Stop: %v", actor)

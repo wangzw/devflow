@@ -35,11 +35,11 @@ func (c *runAfterVoidClient) RunJobs(ctx context.Context, runID int64) ([]github
 			return jobs, err
 		}
 	}
-	return c.rfClient.lcGitHub.RunJobs(ctx, runID)
+	return c.lcGitHub.RunJobs(ctx, runID)
 }
 
 func (c *runAfterVoidClient) WorkflowRun(_ context.Context, runID int64) (github.WorkflowRun, error) {
-	gh := c.rfClient.lcGitHub
+	gh := c.lcGitHub
 	gh.mu.Lock()
 	defer gh.mu.Unlock()
 	var best github.WorkflowRun
