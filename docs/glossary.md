@@ -75,11 +75,25 @@
 | 返工 | rework | 退回、下车或自己发现问题之后实质修改单元，修完重新送审。上车变基、在合并段上解决机械性冲突，或只修正合并段的机械问题，不算返工。 |
 | 清理 | cleanup | 删除单元的 worktree、本地和远端的分支，关闭还开着的 PR。 |
 | 收尾 | wrap-up | 任务的单元全部结束之后，architect 确认清理、验收、关闭 issue、登记完成并报告。 |
-| 目标分支 | target branch | 项目接收落地提交的分支，一个项目只有一个。 |
+| 目标分支 | target branch | 项目接收落地提交的分支，一个项目只有一个；它也是该项目的默认 target。 |
 | 工作分支 | work branch | 单元最近一次开工时登记的分支。它就是单元的集成分支，各工作项在这里汇合。 |
-| 合并列车 | merge train | merge-train 为目标分支排列、检查和落地合并段的队列。 |
-| 合并段 | segment | 为一次上车构建的一段线性提交，由合并列车检查和落地。 |
 | 叠加的单元 | stacked unit | 工作分支从另一个未落地单元的分支切出来的单元。 |
+
+## 合并列车
+
+| 术语 | English | 定义 |
+|---|---|---|
+| target | target | 合并列车操作和检查的远端分支。项目登记的目标分支是该项目的默认 target；匹配 `train.allowed-targets` 的临时集成分支也能自动登记为 target。每个项目分别维护 target 记录、队列和事件游标。 |
+| 合并列车 | merge train | devflow 服务内的 `train` 模块为 target 排列、检查和落地合并段的队列。默认关闭，配置 `train.enabled: true` 时装配，启用后所有已登记项目都使用它。 |
+| 合并段 | segment | 会话基于下一基点（普通提交）或有效插入点（urgent 提交）构建并提交的一段线性提交，包含一个或多个工作分支的提交；它是合并列车检查和落地的单位。 |
+| 下一基点 | next_base | 下一个合并段应基于的提交；已接收未落地部分的末端，队列为空时等于 target head。文档里旧的“落点”也指它，不指 target 末端。 |
+| 作废 | void | 放弃一个合并段，后续未落地合并段一并作废；下一基点按原因回退到前一个未落地合并段的 head 或 target head，urgent 插入设为 urgent 段的 head，外部改动设为新 target head。 |
+| 紧急合并段 | urgent segment | 以 `mode=urgent` 提交的合并段。它按指定的有效插入点插队，并作废插入点之后所有未落地合并段，用于修复 target 断枝等情况。 |
+| 失败动作 | failure action | 调用方对一次失败检查选择 `train.retry`、`train.accept` 或 `train.cancel`，服务只执行动作，不判断原因；超过 `train.failure-timeout` 没有动作时服务自动作废。 |
+| 断枝 | breakage | target 分支自身的检查失败，普通合并段暂时不接收、不调度、不落地的状况；urgent 合并段不受此限，恢复手动暂停也不解除断枝。 |
+| 检查请求 | check request | train 为合并段创建的 pull request，head 为合并段分支、base 为 target，只用于触发项目 CI 与收集检查结果。 |
+| 必需检查 | required check | target 分支的分支保护或 ruleset 声明为必须通过的检查，按 context 名与绑定 app 识别；两者都没有声明时，检查请求上的全部检查都算必须通过。 |
+| 失败证据 | failure evidence | 失败合并段给出的失败 job、测试名、结论、日志链接与相对落点的变更文件，供调用方判断失败原因和选择动作。 |
 
 ## 改动与批准
 
@@ -106,6 +120,17 @@
 | 宽限时间 | grace period | 外部系统与账对不上之后，到算作异常之前的一段时间。 |
 | 说明原因 | dismiss | 会话决定不处理一条异常，并写明为什么。 |
 | Dashboard | dashboard | devflow 服务提供给人看的只读网页。 |
+
+## 观察
+
+| 术语 | English | 定义 |
+|---|---|---|
+| 观察面 | observation surface | observe 模块对外提供的只读视图、变更流、报告、指标与日志字段的合称。默认关闭，配置 `observe.enabled: true` 时装配。 |
+| 投影 | projection | 从 train 的读取 operation 结果派生 observe 数据的过程，不复制 train 的状态。 |
+| 视图 | view | 由 train 快照按使用方需要组织出的 JSON 结构，例如单个 target 的当前视图与全部 target 的队列摘要。 |
+| 变更页 | change page | observe 按 cursor 一次增量读取返回的事件集合，带 `next_cursor`、`has_more` 与事件 schema 版本信息。 |
+| 外封装 | envelope | observe 变更页里事件的固定外层，含 cursor、schema、type、at、target、segment_id 与 payload。 |
+| 观察指标 | observe metric | observe 以 Prometheus 文本和 OpenTelemetry 提供的指标，名称以 `devflow_*` 或 `devflow_observe_*` 开头，带 `project` 标签。只在 `observe.enabled` 与 `observe.metrics` 同时启用时提供，且只在 `/api/v1/observe/metrics` 对外，与账上的统计信息不同。 |
 
 ## 统计与回放
 
