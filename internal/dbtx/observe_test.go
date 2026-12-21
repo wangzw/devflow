@@ -6,9 +6,11 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	sqlite "github.com/vislake/speed/pkg/db/sqlite"
 	"gorm.io/gorm"
@@ -30,14 +32,48 @@ type observedStatement struct {
 }
 
 type statementObserver struct {
-	mu    sync.Mutex
-	calls []observedStatement
+	mu       sync.Mutex
+	calls    []observedStatement
+	rowClose chan string
 }
 
 func (o *statementObserver) reset() {
 	o.mu.Lock()
 	o.calls = nil
 	o.mu.Unlock()
+	for {
+		select {
+		case <-o.rowClose:
+		default:
+			return
+		}
+	}
+}
+
+func (o *statementObserver) notifyRowClose(query string) {
+	if o == nil || o.rowClose == nil {
+		return
+	}
+	select {
+	case o.rowClose <- query:
+	default:
+	}
+}
+
+func waitForRowClose(t *testing.T, observer *statementObserver, query string) {
+	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case closed := <-observer.rowClose:
+			if strings.Contains(closed, query) {
+				return
+			}
+		case <-timer.C:
+			t.Fatalf("timed out waiting for driver rows of %q to close", query)
+		}
+	}
 }
 
 func (o *statementObserver) append(call observedStatement) {
@@ -121,7 +157,10 @@ func (c *observedConn) QueryContext(ctx context.Context, query string, args []dr
 	rows, err := c.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
 	call.resultErr = err
 	c.observer.append(call)
-	return rows, err
+	if err != nil {
+		return rows, err
+	}
+	return &observedRows{Rows: rows, observer: c.observer, query: query}, nil
 }
 
 type observedStmt struct {
@@ -143,7 +182,23 @@ func (s *observedStmt) QueryContext(ctx context.Context, args []driver.NamedValu
 	rows, err := s.Stmt.(driver.StmtQueryContext).QueryContext(ctx, args)
 	call.resultErr = err
 	s.observer.append(call)
-	return rows, err
+	if err != nil {
+		return rows, err
+	}
+	return &observedRows{Rows: rows, observer: s.observer, query: s.query}, nil
+}
+
+type observedRows struct {
+	driver.Rows
+	observer  *statementObserver
+	query     string
+	closeOnce sync.Once
+}
+
+func (r *observedRows) Close() error {
+	err := r.Rows.Close()
+	r.closeOnce.Do(func() { r.observer.notifyRowClose(r.query) })
+	return err
 }
 
 type observedDialector struct {

@@ -2,6 +2,7 @@ package dbtx_test
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	gosqlite "github.com/glebarez/go-sqlite"
 	"gorm.io/gorm"
@@ -319,6 +321,210 @@ func requireUnchangedError(t *testing.T, got, want error) {
 	}
 	if got.Error() != want.Error() {
 		t.Errorf("run returned error text %q, want %q", got.Error(), want.Error())
+	}
+}
+
+type transactionEntry struct {
+	name  string
+	write bool
+	call  func(context.Context, *gorm.DB, func(*gorm.DB) error) error
+}
+
+func transactionEntries() []transactionEntry {
+	return []transactionEntry{
+		{"Write", true, dbtx.Write},
+		{"WriteWithLockWait", true, func(ctx context.Context, db *gorm.DB, fn func(*gorm.DB) error) error {
+			return dbtx.WriteWithLockWait(ctx, db, time.Second, fn)
+		}},
+		{"Read", false, dbtx.Read},
+	}
+}
+
+func openCancelDB(t *testing.T, name string) (*gorm.DB, *statementObserver) {
+	t.Helper()
+	observer := &statementObserver{rowClose: make(chan string, 64)}
+	db, _ := openObservedDB(t, name+".db", observer)
+	mustExec(t, db, "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+	mustExec(t, db, "INSERT INTO notes (id, body) VALUES (1, 'kept')")
+	observer.reset()
+	return db, observer
+}
+
+// TestCancellationDuringRowScanReturnsContextError checks that cancellation
+// after Rows.Next closes the driver rows and makes Rows.Scan return the
+// database/sql closed-rows error, which the transaction boundary reports as the
+// context error without committing the transaction.
+func TestCancellationDuringRowScanReturnsContextError(t *testing.T) {
+	const query = "SELECT id, body FROM notes ORDER BY id"
+	for _, entry := range transactionEntries() {
+		t.Run(entry.name, func(t *testing.T) {
+			db, observer := openCancelDB(t, "row-scan-"+entry.name)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			var scanErr error
+			err := entry.call(ctx, db, func(tx *gorm.DB) error {
+				if entry.write {
+					if insertErr := tx.Exec("INSERT INTO notes (id, body) VALUES (2, 'uncommitted')").Error; insertErr != nil {
+						return insertErr
+					}
+				}
+				rows, queryErr := tx.Raw(query).Rows()
+				if queryErr != nil {
+					return queryErr
+				}
+				defer func() { _ = rows.Close() }()
+				var (
+					id   int64
+					body string
+				)
+				if !rows.Next() {
+					return fmt.Errorf("first Next returned false: %v", rows.Err())
+				}
+				cancel()
+				waitForRowClose(t, observer, query)
+				scanErr = rows.Scan(&id, &body)
+				return fmt.Errorf("ledger: loading events: %w", scanErr)
+			})
+			if scanErr == nil || !strings.Contains(scanErr.Error(), "sql: Rows are closed") {
+				t.Fatalf("Scan after cancellation = %v, want sql: Rows are closed", scanErr)
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("error = %v, want it to match context.Canceled", err)
+			}
+			if strings.Contains(err.Error(), "Rows are closed") {
+				t.Errorf("error text = %q, must not mention closed rows", err.Error())
+			}
+			if count := countRows(t, context.Background(), db, "notes"); count != 1 {
+				t.Errorf("row count after canceled transaction = %d, want 1", count)
+			}
+		})
+	}
+}
+
+// TestCancellationErrorOnlyNormalizesSQLArtifacts checks that only
+// cancellation-caused closed-rows and finished-transaction errors become the
+// context error while other fn errors and live-context errors stay unchanged.
+func TestCancellationErrorOnlyNormalizesSQLArtifacts(t *testing.T) {
+	const query = "SELECT id, body FROM notes ORDER BY id"
+	for _, entry := range transactionEntries() {
+		t.Run(entry.name, func(t *testing.T) {
+			t.Run("closed rows with live context", func(t *testing.T) {
+				db, _ := openCancelDB(t, "live-closed-rows-"+entry.name)
+				var (
+					scanErr  error
+					returned error
+				)
+				err := entry.call(context.Background(), db, func(tx *gorm.DB) error {
+					rows, queryErr := tx.Raw(query).Rows()
+					if queryErr != nil {
+						return queryErr
+					}
+					defer func() { _ = rows.Close() }()
+					var (
+						id   int64
+						body string
+					)
+					if !rows.Next() {
+						return fmt.Errorf("first Next returned false: %v", rows.Err())
+					}
+					if closeErr := rows.Close(); closeErr != nil {
+						return closeErr
+					}
+					scanErr = rows.Scan(&id, &body)
+					returned = fmt.Errorf("ledger: loading events: %w", scanErr)
+					return returned
+				})
+				if scanErr == nil || !strings.Contains(scanErr.Error(), "sql: Rows are closed") {
+					t.Fatalf("Scan after explicit Close = %v, want sql: Rows are closed", scanErr)
+				}
+				if errors.Is(err, context.Canceled) {
+					t.Errorf("error = %v, must not match context.Canceled with a live context", err)
+				}
+				if err != returned {
+					t.Errorf("error = %T %v, want the error from fn unchanged", err, err)
+				}
+			})
+
+			t.Run("other errors with canceled context", func(t *testing.T) {
+				db, _ := openCancelDB(t, "canceled-other-"+entry.name)
+				sentinel := error(&fnError{message: "plain failure"})
+
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if err := entry.call(ctx, db, func(*gorm.DB) error {
+					cancel()
+					return sentinel
+				}); err != sentinel { //nolint:errorlint // the plain error must be returned unchanged.
+					t.Errorf("plain error = %T %v, want the sentinel unchanged", err, err)
+				}
+
+				ctx, cancel = context.WithCancel(context.Background())
+				defer cancel()
+				wrapped := fmt.Errorf("ledger: saving: %w", sentinel)
+				err := entry.call(ctx, db, func(*gorm.DB) error {
+					cancel()
+					return wrapped
+				})
+				if errors.Is(err, context.Canceled) {
+					t.Errorf("wrapped plain error = %v, must not match context.Canceled", err)
+				}
+				if err == nil || err.Error() != wrapped.Error() || !errors.Is(err, sentinel) {
+					t.Errorf("wrapped plain error = %T %v, want %v unchanged", err, err, wrapped)
+				}
+
+				ctx, cancel = context.WithCancel(context.Background())
+				defer cancel()
+				var scanErr error
+				err = entry.call(ctx, db, func(tx *gorm.DB) error {
+					var number int
+					scanErr = tx.Raw("SELECT 'not a number'").Row().Scan(&number)
+					cancel()
+					return scanErr
+				})
+				if scanErr == nil || errors.Is(scanErr, context.Canceled) {
+					t.Fatalf("scan error = %v, want a real scan error", scanErr)
+				}
+				if errors.Is(err, context.Canceled) {
+					t.Errorf("scan error = %v, must not match context.Canceled", err)
+				}
+				if err == nil || err.Error() != scanErr.Error() {
+					t.Errorf("scan error = %T %v, want %v unchanged", err, err, scanErr)
+				}
+			})
+
+			t.Run("wrapped ErrTxDone with canceled context", func(t *testing.T) {
+				db, _ := openCancelDB(t, "canceled-tx-done-"+entry.name)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				doneErr := fmt.Errorf("commit: %w", sql.ErrTxDone)
+				err := entry.call(ctx, db, func(*gorm.DB) error {
+					cancel()
+					return doneErr
+				})
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("error = %v, want it to match context.Canceled", err)
+				}
+				if errors.Is(err, sql.ErrTxDone) || strings.Contains(err.Error(), "transaction has already") {
+					t.Errorf("error = %v, want sql.ErrTxDone normalized away", err)
+				}
+			})
+
+			t.Run("deadline exceeded with wrapped closed rows", func(t *testing.T) {
+				db, _ := openCancelDB(t, "deadline-"+entry.name)
+				ctx := newDeadlineContext()
+				err := entry.call(ctx, db, func(*gorm.DB) error {
+					ctx.expire()
+					return fmt.Errorf("ledger: loading events: %w", errors.New("sql: Rows are closed"))
+				})
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("error = %v, want it to match context.DeadlineExceeded", err)
+				}
+				if errors.Is(err, context.Canceled) {
+					t.Errorf("error = %v, must not match context.Canceled", err)
+				}
+			})
+		})
 	}
 }
 

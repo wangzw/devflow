@@ -29,8 +29,12 @@ var (
 // lock, so a read followed by a write cannot interleave with another writer.
 //
 // When fn returns an error the transaction rolls back and that error is
-// returned unchanged. A panic in fn rolls the transaction back and continues
-// the panic. Failures to begin or commit return an apperr.Internal error with
+// returned unchanged, except that when ctx has ended and the error's chain
+// matches sql.ErrTxDone or the closed-rows error cancellation causes
+// ("sql: Rows are closed"), Write returns ctx.Err() instead. Other errors are
+// returned unchanged even when ctx has ended. A panic in fn rolls the
+// transaction back and continues the panic. Failures to begin or commit return
+// an apperr.Internal error with
 // the underlying cause; a lock wait that expires reports that the write lock
 // timed out and nothing changed. Passing a handle already inside a transaction
 // returns apperr.Internal without creating a savepoint; use the tx that was
@@ -62,7 +66,7 @@ func Write(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
 	}
 	tx.Statement.ConnPool = newStatementTxPool(base, ctx, true)
 	if err := fn(tx); err != nil {
-		return err
+		return normalizeCancellation(ctx, err)
 	}
 	if err := tx.Commit().Error; err != nil {
 		// A context that ended after fn may have rolled the transaction back first.
@@ -81,7 +85,8 @@ const lockWaitSlice = 20 * time.Millisecond
 // waiting for SQLite's write lock to wait and to ctx ending. A wait <= 0 uses
 // the connection's configured busy timeout. A lock wait that expires reports
 // the internal write-lock error; one interrupted by ctx reports apperr.Internal
-// wrapping the context error.
+// wrapping the context error. An error from fn is returned as Write returns
+// it, including the cancellation normalization when ctx has ended.
 func WriteWithLockWait(ctx context.Context, db *gorm.DB, wait time.Duration, fn func(tx *gorm.DB) error) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -195,7 +200,7 @@ func WriteWithLockWait(ctx context.Context, db *gorm.DB, wait time.Duration, fn 
 	txDB := db.Session(&gorm.Session{NewDB: true, Context: ctx})
 	txDB.Statement.ConnPool = newStatementTxPool(base, ctx, true)
 	if fnErr := fn(txDB); fnErr != nil {
-		return fnErr
+		return normalizeCancellation(ctx, fnErr)
 	}
 	if commitErr := tx.Commit(); commitErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil && (errors.Is(commitErr, sql.ErrTxDone) || errors.Is(commitErr, ctxErr)) {
@@ -212,7 +217,11 @@ func WriteWithLockWait(ctx context.Context, db *gorm.DB, wait time.Duration, fn 
 //
 // A write or schema change made through tx is rolled back and reported as
 // apperr.Internal with its cause. An error from fn is returned unchanged after
-// rolling back. A panic in fn rolls back and continues the panic. Failures to
+// rolling back, except that when ctx has ended and the error's chain matches
+// sql.ErrTxDone or the closed-rows error cancellation causes
+// ("sql: Rows are closed"), Read returns ctx.Err() instead; other errors are
+// returned unchanged even when ctx has ended. A panic in fn rolls back and
+// continues the panic. Failures to
 // obtain a connection, to begin or to read the transaction's state return
 // apperr.Internal with the underlying cause. Passing a handle already inside a
 // transaction returns apperr.Internal without creating a savepoint; use the tx
@@ -240,11 +249,11 @@ func runRead(conn *gorm.DB, ctx context.Context, fn func(tx *gorm.DB) error) err
 	// BEGIN would start the transaction's snapshot.
 	beforeChanges, err := readChanges(withStatementPool(conn, ctx))
 	if err != nil {
-		return apperr.Wrap(apperr.Internal, err, "")
+		return apperr.Wrap(apperr.Internal, normalizeCancellation(ctx, err), "")
 	}
 	tx := conn.Begin(&sql.TxOptions{ReadOnly: true})
 	if tx.Error != nil {
-		return apperr.Wrap(apperr.Internal, tx.Error, "")
+		return apperr.Wrap(apperr.Internal, normalizeCancellation(ctx, tx.Error), "")
 	}
 	defer tx.Rollback()
 	base, ok := tx.Statement.ConnPool.(txConn)
@@ -256,12 +265,12 @@ func runRead(conn *gorm.DB, ctx context.Context, fn func(tx *gorm.DB) error) err
 	tx.Statement.ConnPool = tracker
 	defer func() { tx.Statement.ConnPool = base }()
 	if fnErr := fn(tx); fnErr != nil {
-		return fnErr
+		return normalizeCancellation(ctx, fnErr)
 	}
 	tx.Statement.ConnPool = pool
 	after, err := readState(tx)
 	if err != nil {
-		return apperr.Wrap(apperr.Internal, err, "")
+		return apperr.Wrap(apperr.Internal, normalizeCancellation(ctx, err), "")
 	}
 	return chooseReadOutcome(beforeChanges, after, tracker)
 }
@@ -379,7 +388,7 @@ func (t *readSchemaTracker) mark() {
 	}
 	t.marked = true
 	if err := t.conn.QueryRowContext(t.ctx, "PRAGMA schema_version").Scan(&t.schema); err != nil {
-		t.err = err
+		t.err = normalizeCancellation(t.ctx, err)
 	}
 }
 
@@ -458,6 +467,22 @@ func transactionError(err error) error {
 		return apperr.Wrap(apperr.Internal, err, "%s", lockTimeoutDetail)
 	}
 	return apperr.Wrap(apperr.Internal, err, "")
+}
+
+// normalizeCancellation reports ctx.Err() when cancellation closed active rows
+// or ended the transaction; database/sql does not export the closed-rows error.
+func normalizeCancellation(ctx context.Context, err error) error {
+	if err == nil || ctx == nil {
+		return err
+	}
+	ctxErr := ctx.Err()
+	if ctxErr == nil {
+		return err
+	}
+	if errors.Is(err, sql.ErrTxDone) || strings.Contains(err.Error(), "sql: Rows are closed") {
+		return ctxErr
+	}
+	return err
 }
 
 func isBusy(err error) bool {
