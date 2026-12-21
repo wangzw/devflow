@@ -8,9 +8,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 type faGitHub struct {
@@ -35,14 +35,15 @@ func (g *faGitHub) callSnapshot() []int64 {
 	return append([]int64(nil), g.calls...)
 }
 
-func faRequireProblem(t *testing.T, err error, status int, code string) *problem.Error {
+func faRequireProblem(t *testing.T, err error, status int, code apperr.Code) *apperr.Error {
 	t.Helper()
-	var perr *problem.Error
+	var perr *apperr.Error
 	if !errors.As(err, &perr) || perr == nil {
-		t.Fatalf("error = %v, want *problem.Error %s", err, code)
+		t.Fatalf("error = %v, want *apperr.Error %s", err, code)
 	}
-	if perr.Status != status || perr.Type != problem.ProblemTypePrefix+code {
-		t.Fatalf("problem = status %d type %q, want %d %s", perr.Status, perr.Type, status, code)
+	p := apperr.Problem(perr)
+	if p.Status != status || perr.Code != code || p.Type != apperr.ProblemType(code) {
+		t.Fatalf("problem = status %d code %q type %q, want %d %s", p.Status, perr.Code, p.Type, status, code)
 	}
 	return perr
 }
@@ -50,7 +51,7 @@ func faRequireProblem(t *testing.T, err error, status int, code string) *problem
 func TestFailureActionRequestValidators(t *testing.T) {
 	long := strings.Repeat("a", 1025)
 	limit := strings.Repeat("a", 1024)
-	var perr *problem.Error
+	var perr *apperr.Error
 
 	if perr = validateRequestedByField("ops"); perr != nil {
 		t.Fatalf("validateRequestedByField(ops) = %v, want nil", perr)
@@ -96,7 +97,7 @@ func TestFailureActionRequestValidators(t *testing.T) {
 
 func TestRetryValidationAndAcceptValidationSegmentAndTarget(t *testing.T) {
 	ended := lcBaseTime
-	var perr *problem.Error
+	var perr *apperr.Error
 	if perr = retryableSegmentProblem(segmentRow{State: "failed"}); perr != nil {
 		t.Fatalf("retryableSegmentProblem(failed) = %v, want nil", perr)
 	}
@@ -159,28 +160,27 @@ func TestFailureActionProblemHelpers(t *testing.T) {
 	}
 	original := newConflictProblem("conflict title", "conflict detail", nil)
 	if got := failureActionProblem(svc, "retrying segment", original); got != original {
-		t.Error("failureActionProblem did not pass through *problem.Error")
+		t.Error("failureActionProblem did not pass through *apperr.Error")
 	}
 	wrapped := errors.Join(errors.New("outer"), original)
 	if got := failureActionProblem(svc, "retrying segment", wrapped); got != original {
-		t.Error("failureActionProblem did not unwrap *problem.Error")
+		t.Error("failureActionProblem did not unwrap *apperr.Error")
 	}
-	ctxProblem := failureActionProblem(svc, "retrying segment", context.Canceled)
-	if ctxProblem.Status != 500 || ctxProblem.Type != "" {
-		t.Errorf("context problem = %d %q, want base server problem", ctxProblem.Status, ctxProblem.Type)
+	requireInternal500 := func(name string, got *apperr.Error) {
+		t.Helper()
+		if got == nil {
+			t.Fatalf("%s problem = nil, want internal 500", name)
+		}
+		p := apperr.Problem(got)
+		if got.Code != apperr.Internal || p.Status != 500 || p.Type != apperr.ProblemType(apperr.Internal) {
+			t.Errorf("%s problem = code %q status %d type %q, want internal 500", name, got.Code, p.Status, p.Type)
+		}
 	}
-	if got := failureActionProblem(svc, "retrying segment", errActorStopped); got.Status != 500 {
-		t.Errorf("actor stopped problem = %d, want 500", got.Status)
-	}
-	if got := failureActionProblem(svc, "retrying segment", errors.New("boom")); got.Status != 500 {
-		t.Errorf("store problem = %d, want 500", got.Status)
-	}
-	if got := failureActionActorProblem(svc, errActorStopped); got.Status != 500 {
-		t.Errorf("actor problem = %d, want 500", got.Status)
-	}
-	if got := failureActionActorProblem(svc, errors.New("boom")); got.Status != 500 {
-		t.Errorf("actor store problem = %d, want 500", got.Status)
-	}
+	requireInternal500("context", failureActionProblem(svc, "retrying segment", context.Canceled))
+	requireInternal500("actor stopped", failureActionProblem(svc, "retrying segment", errActorStopped))
+	requireInternal500("store", failureActionProblem(svc, "retrying segment", errors.New("boom")))
+	requireInternal500("actor", failureActionActorProblem(svc, errActorStopped))
+	requireInternal500("actor store", failureActionActorProblem(svc, errors.New("boom")))
 }
 
 func TestRerunFailedRunsForSegmentFiltersAndOrders(t *testing.T) {

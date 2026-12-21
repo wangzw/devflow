@@ -12,9 +12,9 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 const wi2SyncHang = 5 * time.Second
@@ -375,7 +375,7 @@ func wi2SyncTestRunTick(a *targetActor, ctx context.Context) error {
 	readAt := s.clockNow()
 	gh := s.githubFor(a.target)
 	if gh == nil {
-		return newProblemError(http.StatusBadGateway, errorCodeGitHubError, "GitHub request failed", "GitHub client is not configured", nil, nil)
+		return newProblemError(errorCodeGitHubError, "GitHub request failed", "GitHub client is not configured", nil, nil)
 	}
 	head, err := gh.BranchHead(ctx, a.target)
 	if err != nil {
@@ -559,14 +559,14 @@ func wi2SyncWaitResult(t *testing.T, ch <-chan wi2SyncCallResult) wi2SyncCallRes
 	}
 }
 
-func wi2SyncProblem(t *testing.T, err error) *problem.Error {
+func wi2SyncProblem(t *testing.T, err error) *apperr.Error {
 	t.Helper()
 	if err == nil {
-		t.Fatal("expected a *problem.Error, got nil")
+		t.Fatal("expected an *apperr.Error, got nil")
 	}
-	var perr *problem.Error
+	var perr *apperr.Error
 	if !errors.As(err, &perr) || perr == nil {
-		t.Fatalf("error = %v, want *problem.Error", err)
+		t.Fatalf("error = %v, want *apperr.Error", err)
 	}
 	return perr
 }
@@ -679,8 +679,9 @@ func TestSyncTimeoutReturns504AndKeepsState(t *testing.T) {
 		t.Fatalf("Sync after 30s timeout succeeded with %+v", result.resp)
 	}
 	perr := wi2SyncProblem(t, result.err)
-	if perr.Type != problem.ProblemTypePrefix+errorCodeTimeout || perr.Status != http.StatusGatewayTimeout {
-		t.Errorf("timeout problem = %s/%d, want timeout/504", perr.Type, perr.Status)
+	p := apperr.Problem(perr)
+	if perr.Code != errorCodeTimeout || p.Type != apperr.ProblemType(errorCodeTimeout) || p.Status != http.StatusGatewayTimeout {
+		t.Errorf("timeout problem = %s/%d, want timeout/504", p.Type, p.Status)
 	}
 	row := env.loadTarget(t, "main")
 	if row.TargetHead != "head-0" || row.InvalidAt != nil || row.LastCursor != 0 ||
@@ -728,7 +729,7 @@ func TestSyncResultWinsOverTimeout(t *testing.T) {
 			t.Fatalf("awaitSyncResult() response = %+v; want %+v", resp, want)
 		}
 	}
-	realErr := &problem.Error{Status: http.StatusBadGateway, Title: "Bad Gateway", Detail: "github failure"}
+	realErr := &apperr.Error{Code: apperr.GitHubError, Detail: "github failure"}
 	workCtx, cancel := context.WithCancelCause(context.Background())
 	cancel(errSyncTimeout)
 	done := make(chan syncWorkResult, 1)
@@ -737,7 +738,7 @@ func TestSyncResultWinsOverTimeout(t *testing.T) {
 	if !errors.Is(err, realErr) {
 		t.Fatalf("awaitSyncResult() error = %v; want real error %v", err, realErr)
 	}
-	if _, err := s.finishSyncWork(context.Background(), syncWorkResult{err: errSyncDeadline}); err == nil || wi2SyncProblem(t, err).Status != http.StatusGatewayTimeout {
+	if _, err := s.finishSyncWork(context.Background(), syncWorkResult{err: errSyncDeadline}); err == nil || apperr.Status(wi2SyncProblem(t, err).Code) != http.StatusGatewayTimeout {
 		t.Fatalf("finishSyncWork(errSyncDeadline) = %v, want timeout 504", err)
 	}
 }
@@ -748,7 +749,7 @@ func TestSyncMapsGitHubErrorsToProblems(t *testing.T) {
 		name       string
 		tickErr    error
 		wantStatus int
-		wantCode   string
+		wantCode   apperr.Code
 		wantDetail string
 	}{
 		{
@@ -801,8 +802,9 @@ func TestSyncMapsGitHubErrorsToProblems(t *testing.T) {
 				t.Fatal("Sync with GitHub failure succeeded")
 			}
 			perr := wi2SyncProblem(t, err)
-			if perr.Status != tc.wantStatus || perr.Type != problem.ProblemTypePrefix+tc.wantCode || perr.Detail != tc.wantDetail {
-				t.Errorf("problem = %d %s %q, want %d %s %q", perr.Status, perr.Type, perr.Detail, tc.wantStatus, problem.ProblemTypePrefix+tc.wantCode, tc.wantDetail)
+			p := apperr.Problem(perr)
+			if p.Status != tc.wantStatus || perr.Code != tc.wantCode || p.Type != apperr.ProblemType(tc.wantCode) || perr.Detail != tc.wantDetail {
+				t.Errorf("problem = %d %s %q, want %d %s %q", p.Status, p.Type, perr.Detail, tc.wantStatus, apperr.ProblemType(tc.wantCode), tc.wantDetail)
 			}
 			if tc.wantCode == errorCodeRateLimited && perr.Headers["Retry-After"] != "3" {
 				t.Errorf("Retry-After = %q, want 3", perr.Headers["Retry-After"])
@@ -851,8 +853,9 @@ func TestSyncMapsBranchProtectedError(t *testing.T) {
 				t.Fatal("Sync with branch protection failure succeeded")
 			}
 			perr := wi2SyncProblem(t, err)
-			if perr.Status != http.StatusConflict || perr.Type != problem.ProblemTypePrefix+errorCodeBranchProtected || perr.Detail != "required status checks" {
-				t.Errorf("problem = %d %s %q, want 409 branch-protected %q", perr.Status, perr.Type, perr.Detail, "required status checks")
+			p := apperr.Problem(perr)
+			if p.Status != http.StatusConflict || perr.Code != errorCodeBranchProtected || p.Type != apperr.ProblemType(errorCodeBranchProtected) || perr.Detail != "required status checks" {
+				t.Errorf("problem = %d %s %q, want 409 branch-protected %q", p.Status, p.Type, perr.Detail, "required status checks")
 			}
 			if ext.callCount() != 1 {
 				t.Errorf("tick extension calls = %d, want 1", ext.callCount())
@@ -882,8 +885,9 @@ func TestSyncRecoversInvalidTarget(t *testing.T) {
 		t.Fatal("Sync with missing branch succeeded")
 	}
 	perr := wi2SyncProblem(t, err)
-	if perr.Type != problem.ProblemTypePrefix+errorCodeNotFound || perr.Status != http.StatusNotFound {
-		t.Errorf("missing branch problem = %s/%d, want not-found/404", perr.Type, perr.Status)
+	p := apperr.Problem(perr)
+	if perr.Code != errorCodeNotFound || p.Type != apperr.ProblemType(errorCodeNotFound) || p.Status != http.StatusNotFound {
+		t.Errorf("missing branch problem = %s/%d, want not-found/404", p.Type, p.Status)
 	}
 	row := env.loadTarget(t, "main")
 	if row.InvalidAt == nil || !row.InvalidAt.Equal(wi2SyncBaseTime) || row.LastCursor != 1 {
@@ -902,8 +906,9 @@ func TestSyncRecoversInvalidTarget(t *testing.T) {
 		t.Fatal("repeated Sync with missing branch succeeded")
 	}
 	perr = wi2SyncProblem(t, err)
-	if perr.Type != problem.ProblemTypePrefix+errorCodeNotFound || perr.Status != http.StatusNotFound {
-		t.Errorf("repeated missing branch problem = %s/%d, want not-found/404", perr.Type, perr.Status)
+	p = apperr.Problem(perr)
+	if perr.Code != errorCodeNotFound || p.Type != apperr.ProblemType(errorCodeNotFound) || p.Status != http.StatusNotFound {
+		t.Errorf("repeated missing branch problem = %s/%d, want not-found/404", p.Type, p.Status)
 	}
 	row = env.loadTarget(t, "main")
 	if row.InvalidAt == nil || !row.InvalidAt.Equal(wi2SyncBaseTime) || row.LastCursor != 1 {
@@ -969,14 +974,15 @@ func TestSyncValidationAndUnregisteredTarget(t *testing.T) {
 		t.Fatal("Sync with empty target succeeded")
 	}
 	perr := wi2SyncProblem(t, err)
-	if perr.Type != problem.ProblemTypePrefix+errorCodeInvalidRequest || perr.Status != http.StatusBadRequest {
-		t.Errorf("empty target problem = %s/%d, want invalid-request/400", perr.Type, perr.Status)
+	p := apperr.Problem(perr)
+	if perr.Code != errorCodeInvalidRequest || p.Type != apperr.ProblemType(errorCodeInvalidRequest) || p.Status != http.StatusBadRequest {
+		t.Errorf("empty target problem = %s/%d, want invalid-argument/400", p.Type, p.Status)
 	}
-	if perr.Ext["target"] != "" {
-		t.Errorf("empty target extension = %v, want empty", perr.Ext["target"])
+	if perr.Extensions["target"] != "" {
+		t.Errorf("empty target extension = %v, want empty", perr.Extensions["target"])
 	}
-	if allowed, ok := perr.Ext["allowed_targets"].([]string); !ok || len(allowed) != 2 || allowed[0] != "main" || allowed[1] != "integ/*" {
-		t.Errorf("allowed_targets extension = %#v", perr.Ext["allowed_targets"])
+	if allowed, ok := perr.Extensions["allowed_targets"].([]string); !ok || len(allowed) != 2 || allowed[0] != "main" || allowed[1] != "integ/*" {
+		t.Errorf("allowed_targets extension = %#v", perr.Extensions["allowed_targets"])
 	}
 
 	_, err = env.svc.Sync(ctx, SyncRequest{Target: "other/branch"})
@@ -984,11 +990,12 @@ func TestSyncValidationAndUnregisteredTarget(t *testing.T) {
 		t.Fatal("Sync with disallowed target succeeded")
 	}
 	perr = wi2SyncProblem(t, err)
-	if perr.Type != problem.ProblemTypePrefix+errorCodeInvalidRequest || perr.Status != http.StatusBadRequest {
-		t.Errorf("disallowed target problem = %s/%d, want invalid-request/400", perr.Type, perr.Status)
+	p = apperr.Problem(perr)
+	if perr.Code != errorCodeInvalidRequest || p.Type != apperr.ProblemType(errorCodeInvalidRequest) || p.Status != http.StatusBadRequest {
+		t.Errorf("disallowed target problem = %s/%d, want invalid-argument/400", p.Type, p.Status)
 	}
-	if perr.Ext["target"] != "other/branch" {
-		t.Errorf("disallowed target extension = %v, want other/branch", perr.Ext["target"])
+	if perr.Extensions["target"] != "other/branch" {
+		t.Errorf("disallowed target extension = %v, want other/branch", perr.Extensions["target"])
 	}
 
 	_, err = env.svc.Sync(ctx, SyncRequest{Target: "integ/valid"})
@@ -996,8 +1003,9 @@ func TestSyncValidationAndUnregisteredTarget(t *testing.T) {
 		t.Fatal("Sync with unregistered allowed target succeeded")
 	}
 	perr = wi2SyncProblem(t, err)
-	if perr.Type != problem.ProblemTypePrefix+errorCodeNotFound || perr.Status != http.StatusNotFound {
-		t.Errorf("unregistered target problem = %s/%d, want not-found/404", perr.Type, perr.Status)
+	p = apperr.Problem(perr)
+	if perr.Code != errorCodeNotFound || p.Type != apperr.ProblemType(errorCodeNotFound) || p.Status != http.StatusNotFound {
+		t.Errorf("unregistered target problem = %s/%d, want not-found/404", p.Type, p.Status)
 	}
 	if calls := env.gh.totalBranchHeadCalls(); calls != 0 {
 		t.Errorf("Sync made %d GitHub calls for invalid or unregistered targets, want 0", calls)
@@ -1018,8 +1026,9 @@ func TestSyncValidationAndUnregisteredTarget(t *testing.T) {
 		t.Fatal("Sync with unregistered missing target succeeded")
 	}
 	perr = wi2SyncProblem(t, err)
-	if perr.Type != problem.ProblemTypePrefix+errorCodeNotFound || perr.Status != http.StatusNotFound {
-		t.Errorf("unregistered missing target problem = %s/%d, want not-found/404", perr.Type, perr.Status)
+	p = apperr.Problem(perr)
+	if perr.Code != errorCodeNotFound || p.Type != apperr.ProblemType(errorCodeNotFound) || p.Status != http.StatusNotFound {
+		t.Errorf("unregistered missing target problem = %s/%d, want not-found/404", p.Type, p.Status)
 	}
 	if calls := env.gh.totalBranchHeadCalls(); calls != 0 {
 		t.Errorf("Sync made %d GitHub calls for unregistered missing target, want 0", calls)
@@ -1123,8 +1132,8 @@ func TestSyncProjectIsolation(t *testing.T) {
 	envA.gh.removeBranch("main")
 	if _, err := envA.svc.Sync(context.Background(), SyncRequest{Target: "main"}); err == nil {
 		t.Fatal("Sync A with missing branch succeeded")
-	} else if perr := wi2SyncProblem(t, err); perr.Status != http.StatusNotFound {
-		t.Fatalf("Sync A missing branch problem = %d, want 404", perr.Status)
+	} else if perr := wi2SyncProblem(t, err); apperr.Status(perr.Code) != http.StatusNotFound {
+		t.Fatalf("Sync A missing branch problem = %d, want 404", apperr.Status(perr.Code))
 	}
 	rowA = envA.loadTarget(t, "main")
 	if rowA.InvalidAt == nil {

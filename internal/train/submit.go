@@ -4,14 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"net/http"
 	"strings"
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 const (
@@ -60,7 +59,7 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (SubmitResponse,
 	}
 	if !s.cfg.AllowsTarget(req.Target) {
 		allowed := append([]string(nil), s.cfg.AllowedTargets...)
-		return SubmitResponse{}, newInvalidRequestProblem("target is not allowed", problem.Extensions{
+		return SubmitResponse{}, newInvalidRequestProblem("target is not allowed", apperr.Extensions{
 			"target":          req.Target,
 			"allowed_targets": allowed,
 		})
@@ -79,7 +78,7 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (SubmitResponse,
 	}
 	gh := s.githubFor(req.Target)
 	if gh == nil {
-		return SubmitResponse{}, newProblemError(http.StatusBadGateway, errorCodeGitHubError, "GitHub request failed", "GitHub client is not configured", nil, nil)
+		return SubmitResponse{}, newProblemError(errorCodeGitHubError, "GitHub request failed", "GitHub client is not configured", nil, nil)
 	}
 	if _, err := gh.BranchHead(ctx, req.Target); err != nil {
 		if timeoutErr := submitTimeLimitProblem(ctx, s, err); timeoutErr != nil {
@@ -114,7 +113,7 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (SubmitResponse,
 		return SubmitResponse{}, addSubmitBranchInFlight(submitBranchHeadProblem(s, branchErr, "branch not found", "segment branch does not exist"), facts)
 	}
 	if actualHead != req.Head {
-		fields := problem.Extensions{"actual_head": actualHead}
+		fields := apperr.Extensions{"actual_head": actualHead}
 		if facts.SameBranch != nil {
 			fields["branch_in_flight"] = facts.SameBranch.ID
 		}
@@ -154,7 +153,7 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (SubmitResponse,
 		if errors.Is(err, errActorStopped) {
 			continue
 		}
-		var problemErr *problem.Error
+		var problemErr *apperr.Error
 		if errors.As(err, &problemErr) && problemErr != nil {
 			return SubmitResponse{}, problemErr
 		}
@@ -169,7 +168,7 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (SubmitResponse,
 	return SubmitResponse{}, newStoreProblem(s, "submitting segment", errActorStopped)
 }
 
-func (s *Service) validateSubmitLinear(ctx context.Context, req SubmitRequest) (external.LinearState, *problem.Error) {
+func (s *Service) validateSubmitLinear(ctx context.Context, req SubmitRequest) (external.LinearState, *apperr.Error) {
 	if s == nil || s.external == nil {
 		return "", s.submitLinearValidationProblem(req.Target, errors.New("train: external service is not configured"))
 	}
@@ -186,14 +185,14 @@ func (s *Service) validateSubmitLinear(ctx context.Context, req SubmitRequest) (
 	return state, nil
 }
 
-func (s *Service) submitLinearValidationProblem(target string, err error) *problem.Error {
+func (s *Service) submitLinearValidationProblem(target string, err error) *apperr.Error {
 	if s != nil && s.logger != nil {
 		s.logger.Warn("train linear validation failed", "target", target, "error", err)
 	}
-	return newProblemError(http.StatusBadGateway, errorCodeGitHubError, "linear validation failed", "could not validate linear history", nil, nil)
+	return newProblemError(errorCodeGitHubError, "linear validation failed", "could not validate linear history", nil, nil)
 }
 
-func submitNormalizeRequest(req *SubmitRequest) (string, *problem.Error) {
+func submitNormalizeRequest(req *SubmitRequest) (string, *apperr.Error) {
 	if req.Target == "" {
 		return "", newInvalidRequestProblem("target is required", nil)
 	}
@@ -469,7 +468,7 @@ func (s *Service) loadSubmitFacts(tx *gorm.DB, target, branch string) (submitFac
 	return facts, nil
 }
 
-func decideSubmit(target targetRow, open []segmentRow, sameBranch *segmentRow, undecided *segmentRow, req SubmitRequest, mode string, capacity int) (submitPlan, *problem.Error) {
+func decideSubmit(target targetRow, open []segmentRow, sameBranch *segmentRow, undecided *segmentRow, req SubmitRequest, mode string, capacity int) (submitPlan, *apperr.Error) {
 	wantKind := submitKindForMode(mode)
 	if sameBranch != nil {
 		inTarget := sameBranch.Repo == target.Repo && sameBranch.Target == target.Target
@@ -478,17 +477,17 @@ func decideSubmit(target targetRow, open []segmentRow, sameBranch *segmentRow, u
 				replay := *sameBranch
 				return submitPlan{Replay: &replay}, nil
 			}
-			ext := submitConflictFields(mode, target, open, problem.Extensions{"branch_in_flight": sameBranch.ID})
+			ext := submitConflictFields(mode, target, open, apperr.Extensions{"branch_in_flight": sameBranch.ID})
 			return submitPlan{}, newConflictProblem("branch is already in flight", "branch already has an open segment with a different mode", ext)
 		}
-		ext := submitConflictFields(mode, target, open, problem.Extensions{"branch_in_flight": sameBranch.ID})
+		ext := submitConflictFields(mode, target, open, apperr.Extensions{"branch_in_flight": sameBranch.ID})
 		return submitPlan{}, newConflictProblem("branch is already in flight", "branch already has an open segment", ext)
 	}
 
 	nextBase := nextBaseFor(target, open)
 	if mode == submitModeNormal {
 		if req.Base != nextBase {
-			ext := submitConflictFields(mode, target, open, problem.Extensions{
+			ext := submitConflictFields(mode, target, open, apperr.Extensions{
 				"next_base":           nextBase,
 				"current_target_head": target.TargetHead,
 			})
@@ -501,7 +500,7 @@ func decideSubmit(target targetRow, open []segmentRow, sameBranch *segmentRow, u
 			return submitPlan{}, newInvalidStateProblem("target is paused", "target is paused", nil)
 		}
 		if len(open) >= capacity {
-			ext := submitConflictFields(mode, target, open, problem.Extensions{"capacity": capacity})
+			ext := submitConflictFields(mode, target, open, apperr.Extensions{"capacity": capacity})
 			return submitPlan{}, newConflictProblem("train capacity reached", "open segments have reached train_capacity", ext)
 		}
 		return submitPlan{}, nil
@@ -526,7 +525,7 @@ func decideSubmit(target targetRow, open []segmentRow, sameBranch *segmentRow, u
 			}
 		}
 		if insertionIdx == -2 {
-			ext := submitConflictFields(mode, target, open, problem.Extensions{
+			ext := submitConflictFields(mode, target, open, apperr.Extensions{
 				"next_base":     nextBase,
 				"insert_points": submitInsertPoints(target, open),
 			})
@@ -535,7 +534,7 @@ func decideSubmit(target targetRow, open []segmentRow, sameBranch *segmentRow, u
 	}
 	remaining := open[:insertionIdx+1]
 	if len(remaining)+1 > capacity {
-		ext := submitConflictFields(mode, target, open, problem.Extensions{"capacity": capacity})
+		ext := submitConflictFields(mode, target, open, apperr.Extensions{"capacity": capacity})
 		return submitPlan{}, newConflictProblem("train capacity reached", "urgent insert would exceed train_capacity", ext)
 	}
 	if undecided != nil {
@@ -601,44 +600,44 @@ func submitInsertPoints(target targetRow, open []segmentRow) []string {
 	return points
 }
 
-func submitBranchInFlightFields(facts submitFacts) problem.Extensions {
+func submitBranchInFlightFields(facts submitFacts) apperr.Extensions {
 	if facts.SameBranch == nil {
 		return nil
 	}
-	return problem.Extensions{"branch_in_flight": facts.SameBranch.ID}
+	return apperr.Extensions{"branch_in_flight": facts.SameBranch.ID}
 }
 
-func addSubmitBranchInFlight(perr *problem.Error, facts submitFacts) *problem.Error {
+func addSubmitBranchInFlight(perr *apperr.Error, facts submitFacts) *apperr.Error {
 	if perr == nil || facts.SameBranch == nil {
 		return perr
 	}
-	ext := make(problem.Extensions, len(perr.Ext)+1)
-	for key, value := range perr.Ext {
+	ext := make(apperr.Extensions, len(perr.Extensions)+1)
+	for key, value := range perr.Extensions {
 		ext[key] = value
 	}
 	ext["branch_in_flight"] = facts.SameBranch.ID
-	perr.Ext = ext
+	perr.Extensions = ext
 	return perr
 }
 
-func submitConflictFields(mode string, target targetRow, open []segmentRow, fields problem.Extensions) problem.Extensions {
-	var ext problem.Extensions
+func submitConflictFields(mode string, target targetRow, open []segmentRow, fields apperr.Extensions) apperr.Extensions {
+	var ext apperr.Extensions
 	if mode == submitModeUrgent {
-		ext = problem.Extensions{
+		ext = apperr.Extensions{
 			"next_base":     nextBaseFor(target, open),
 			"insert_points": submitInsertPoints(target, open),
 		}
 	}
 	for key, value := range fields {
 		if ext == nil {
-			ext = problem.Extensions{}
+			ext = apperr.Extensions{}
 		}
 		ext[key] = value
 	}
 	return ext
 }
 
-func submitBranchHeadProblem(s *Service, err error, notFoundTitle, notFoundDetail string) *problem.Error {
+func submitBranchHeadProblem(s *Service, err error, notFoundTitle, notFoundDetail string) *apperr.Error {
 	if isGitHubKind(err, github.NotFound) {
 		return newNotFoundProblem(notFoundTitle, notFoundDetail)
 	}
@@ -694,10 +693,10 @@ func submitCommitProblem(s *Service, repo, mode string, target targetRow, open [
 				id = existing.ID
 			}
 		}
-		ext := submitConflictFields(mode, target, open, problem.Extensions{"branch_in_flight": id})
+		ext := submitConflictFields(mode, target, open, apperr.Extensions{"branch_in_flight": id})
 		return newConflictProblem("branch is already in flight", "branch already has an open segment", ext)
 	}
-	var perr *problem.Error
+	var perr *apperr.Error
 	if errors.As(err, &perr) && perr != nil {
 		return perr
 	}

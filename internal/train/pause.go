@@ -8,7 +8,6 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
-	"github.com/wangzw/devflow/internal/problem"
 )
 
 // Pause records a manual pause for an existing target; repeating while paused
@@ -164,10 +163,6 @@ func pauseOperationProblem(s *Service, err error) *apperr.Error {
 	var aerr *apperr.Error
 	if errors.As(err, &aerr) && aerr != nil {
 		return aerr
-	}
-	var perr *problem.Error
-	if errors.As(err, &perr) && perr != nil {
-		return sharedError(perr)
 	}
 	if isContextError(err) {
 		return sharedError(contextProblem(s, err))

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 )
 
@@ -580,8 +581,9 @@ func TestFailureTimeoutProblemMapping(t *testing.T) {
 			if got == nil {
 				t.Fatal("problem = nil, want internal server problem")
 			}
-			if got.Status != 500 || got.Title != "Internal Server Error" {
-				t.Errorf("problem = %d %q, want 500 Internal Server Error", got.Status, got.Title)
+			p := apperr.Problem(got)
+			if got.Code != apperr.Internal || p.Status != 500 || p.Type != apperr.ProblemType(apperr.Internal) || p.Title != "Internal Server Error" {
+				t.Errorf("problem = %d %q %q, want 500 Internal Server Error", p.Status, p.Title, p.Type)
 			}
 		})
 	}
