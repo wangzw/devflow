@@ -423,8 +423,24 @@ func TestFakeClaudeToolCalls(t *testing.T) {
 	if !strings.Contains(allText, `mcp__devflow__train_status`) {
 		t.Errorf("output stream lacks displayed devflow train tool name:\n%s", allText)
 	}
-	if strings.Contains(allText, "mcp__merge-train__") {
-		t.Errorf("output stream attributes train tools to merge-train:\n%s", allText)
+	for _, line := range reader.snapshot() {
+		var event struct {
+			Message struct {
+				Content []struct {
+					Type string `json:"type"`
+					Name string `json:"name"`
+				} `json:"content"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal(line.Text, &event); err != nil {
+			continue
+		}
+		for _, content := range event.Message.Content {
+			if content.Type == "tool_use" && strings.HasPrefix(content.Name, "mcp__") &&
+				!strings.HasPrefix(content.Name, devflowToolPrefix) {
+				t.Errorf("output stream shows tool %q outside the devflow MCP server:\n%s", content.Name, allText)
+			}
+		}
 	}
 	actions, unrecognized := Extract(reader.snapshot())
 	if len(unrecognized) != 0 {

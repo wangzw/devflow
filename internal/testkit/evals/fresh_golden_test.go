@@ -6,8 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/wangzw/devflow/internal/apperr"
 )
 
 // TestNormalizeGoldenRecordVariants checks that the golden record is a
@@ -101,4 +104,58 @@ func sameNormalizedJSON(a, b Record) bool {
 		return false
 	}
 	return bytes.Equal(first, second)
+}
+
+// TestGoldenErrorDocumentsUseDevflowContract checks that failed actions whose
+// results are problem documents use final apperr codes and only the
+// urn:devflow: prefix.
+func TestGoldenErrorDocumentsUseDevflowContract(t *testing.T) {
+	t.Parallel()
+	paths, err := filepath.Glob(filepath.Join("scenarios", "testdata", "records", "*.json"))
+	if err != nil {
+		t.Fatalf("globbing golden records: %v", err)
+	}
+	if len(paths) == 0 {
+		t.Fatal("no golden records found")
+	}
+	checked := 0
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("reading golden record %s: %v", path, err)
+		}
+		var rec Record
+		if err := json.Unmarshal(data, &rec); err != nil {
+			t.Fatalf("decoding golden record %s: %v", path, err)
+		}
+		for _, action := range rec.Actions {
+			if len(action.Result) == 0 {
+				continue
+			}
+			body := []byte(action.Result)
+			var text string
+			if json.Unmarshal(action.Result, &text) == nil {
+				body = []byte(text)
+			}
+			doc, ok := apperr.DecodeDocument(body)
+			if !ok || doc.Type == "" || doc.Status == 0 {
+				continue
+			}
+			checked++
+			code, known := apperr.FromType(doc.Type)
+			if !known {
+				t.Errorf("%s action %d problem type %q is not a final devflow code", path, action.Seq, doc.Type)
+				continue
+			}
+			if want := apperr.Status(code); doc.Status != want {
+				t.Errorf("%s action %d problem %q status = %d, want %d", path, action.Seq, code, doc.Status, want)
+			}
+			if count := strings.Count(string(body), "urn:"); count != 1 {
+				t.Errorf("%s action %d problem body has %d urn: occurrences, want only the devflow type: %s", path, action.Seq, count, body)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("golden records contain no problem documents")
+	}
 }

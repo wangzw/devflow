@@ -21,6 +21,7 @@ import (
 	"go.yaml.in/yaml/v3"
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 )
@@ -1385,4 +1386,72 @@ func TestWorldRealTrainWiring(t *testing.T) {
 			t.Errorf("train.events lacks %s for segment %d: %+v", eventType, submit.SegmentID, events.Events)
 		}
 	}
+}
+
+// TestWorldRealTrainErrorContract checks that real train tool errors in a
+// World reach sessions as final apperr problem documents with the single
+// urn:devflow: prefix, covering invalid argument, not found and invalid state.
+func TestWorldRealTrainErrorContract(t *testing.T) {
+	w := newWorld(t, Scenario{Name: "world-train", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+	w.Project(DefaultProject)
+	w.Restart()
+
+	session := w.FakeSession("engineer-1")
+	session.Do(t, "session.register", map[string]any{
+		"name":      w.Name("engineer-1"),
+		"project":   DefaultProject,
+		"directory": w.SessionClone(DefaultProject),
+	}, nil)
+	status := session.Call("train.status", map[string]any{"target": "main"})
+	if status.Err != nil || status.Status != 200 {
+		t.Fatalf("train.status = err %v status %d code %q body %s", status.Err, status.Status, status.Code, status.Body)
+	}
+
+	assertProblem := func(label string, result testkit.Result, wantStatus int, wantCode apperr.Code) {
+		t.Helper()
+		if result.Err != nil {
+			t.Fatalf("%s err = %v", label, result.Err)
+		}
+		if result.Status != wantStatus || result.Code != string(wantCode) {
+			t.Fatalf("%s = status %d code %q, want %d %q; body %s",
+				label, result.Status, result.Code, wantStatus, wantCode, result.Body)
+		}
+		doc, ok := apperr.DecodeDocument(result.Body)
+		if !ok {
+			t.Fatalf("%s body is not a problem document: %s", label, result.Body)
+		}
+		wantType := apperr.ProblemType(wantCode)
+		if doc.Type != wantType {
+			t.Errorf("%s type = %q, want %q", label, doc.Type, wantType)
+		}
+		gotCode, known := apperr.FromType(doc.Type)
+		if !known || gotCode != wantCode {
+			t.Errorf("%s FromType(%q) = %q, %v, want %q", label, doc.Type, gotCode, known, wantCode)
+		}
+		if doc.Status != wantStatus || doc.Title == "" || doc.Detail == "" {
+			t.Errorf("%s problem document = %+v, want status %d, title and detail", label, doc, wantStatus)
+		}
+		if len(doc.Ext) != 0 {
+			t.Errorf("%s problem extensions = %v, want none", label, doc.Ext)
+		}
+		if count := strings.Count(string(result.Body), "urn:"); count != 1 {
+			t.Errorf("%s body has %d urn: occurrences, want only the devflow type; body %s", label, count, result.Body)
+		}
+	}
+
+	assertProblem("train.pause missing requested_by", session.CallRaw("train.pause", map[string]any{
+		"target": "main",
+		"body":   map[string]any{"reason": "probe"},
+	}), http.StatusBadRequest, apperr.InvalidArgument)
+
+	assertProblem("train.pause unknown project", session.CallRaw("train.pause", map[string]any{
+		"target":  "main",
+		"project": "acme/unknown",
+		"body":    map[string]any{"reason": "probe", "requested_by": w.Name("engineer-1")},
+	}), http.StatusNotFound, apperr.NotFound)
+
+	assertProblem("train.resume not paused", session.CallRaw("train.resume", map[string]any{
+		"target": "main",
+		"body":   map[string]any{"requested_by": w.Name("engineer-1")},
+	}), http.StatusConflict, apperr.InvalidState)
 }
