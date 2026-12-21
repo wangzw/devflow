@@ -9,26 +9,27 @@
 <script type="module" src="/app.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#content" data-focus-key="skip-link">Skip to content</a>
 <header>
 <h1>devflow Dashboard</h1>
-<a id="replay-link" href="/replay/">Replay</a>
+<a id="replay-link" href="/replay/" data-focus-key="replay-link">Replay</a>
 <div class="status-line">
 <p id="status" role="status" data-state="loading" aria-live="polite">Loading...</p>
 <p id="status-time" class="status-time"></p>
 </div>
 </header>
 <nav id="projects" aria-label="Projects"></nav>
-<main>
+<main id="content" tabindex="-1">
 <section id="needs" aria-labelledby="needs-heading">
-<h2 id="needs-heading"><button type="button" class="section-toggle" aria-expanded="false" aria-controls="needs-body"><span class="section-toggle-label">Needs you</span> <span class="section-count" data-section-count></span></button></h2>
+<h2 id="needs-heading"><button type="button" class="section-toggle" aria-expanded="false" aria-controls="needs-body" data-focus-key="section-toggle:needs"><span class="section-toggle-label">Needs you</span> <span class="section-count" data-section-count></span></button></h2>
 <div class="section-body" id="needs-body" data-section-body hidden></div>
 </section>
 <section id="anomalies" aria-labelledby="anomalies-heading">
-<h2 id="anomalies-heading"><button type="button" class="section-toggle" aria-expanded="false" aria-controls="anomalies-body"><span class="section-toggle-label">Agent anomalies</span> <span class="section-count" data-section-count></span></button></h2>
+<h2 id="anomalies-heading"><button type="button" class="section-toggle" aria-expanded="false" aria-controls="anomalies-body" data-focus-key="section-toggle:anomalies"><span class="section-toggle-label">Agent anomalies</span> <span class="section-count" data-section-count></span></button></h2>
 <div class="section-body" id="anomalies-body" data-section-body hidden></div>
 </section>
 <section id="tasks" aria-labelledby="tasks-heading">
-<h2 id="tasks-heading"><button type="button" class="section-toggle" aria-expanded="false" aria-controls="tasks-body"><span class="section-toggle-label">Tasks</span> <span class="section-count" data-section-count></span></button></h2>
+<h2 id="tasks-heading"><button type="button" class="section-toggle" aria-expanded="false" aria-controls="tasks-body" data-focus-key="section-toggle:tasks"><span class="section-toggle-label">Tasks</span> <span class="section-count" data-section-count></span></button></h2>
 <div class="section-body" id="tasks-body" data-section-body hidden></div>
 </section>
 <section id="units" aria-labelledby="units-heading">
@@ -40,7 +41,7 @@
 <div class="section-body" data-section-body></div>
 </section>
 <section id="decisions" aria-labelledby="decisions-heading">
-<h2 id="decisions-heading"><button type="button" class="section-toggle" aria-expanded="false" aria-controls="decisions-body"><span class="section-toggle-label">Decisions</span> <span class="section-count" data-section-count></span></button></h2>
+<h2 id="decisions-heading"><button type="button" class="section-toggle" aria-expanded="false" aria-controls="decisions-body" data-focus-key="section-toggle:decisions"><span class="section-toggle-label">Decisions</span> <span class="section-count" data-section-count></span></button></h2>
 <div class="section-body" id="decisions-body" data-section-body hidden></div>
 </section>
 <section id="stats" aria-labelledby="stats-heading">
