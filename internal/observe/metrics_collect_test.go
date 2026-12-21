@@ -537,9 +537,8 @@ func TestMetricsCollectGaugesFromStatusAndReportWithProjectLabels(t *testing.T) 
 			t.Fatalf("Report calls = %+v, want one for %s", reportCalls, project)
 		}
 		reportReq := reportCalls[0].request
-		wantSince := now.Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano)
-		if reportReq.Target != target || reportReq.Since != wantSince || reportReq.Limit != "1000" || reportReq.Project != "" {
-			t.Errorf("Report request = %+v, want target=%s since=%s limit=1000 project empty", reportReq, target, wantSince)
+		if reportReq.Target != target || reportReq.Since != "" || reportReq.Limit != "1000" || reportReq.Project != "" {
+			t.Errorf("Report request = %+v, want target=%s default since limit=1000 project empty", reportReq, target)
 		}
 		if trainReader.eventsCallCount() != 0 {
 			t.Errorf("Events calls = %d, want 0", trainReader.eventsCallCount())

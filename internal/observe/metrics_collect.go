@@ -42,7 +42,6 @@ const (
 	metricsNameTickDuration      = "devflow_tick_duration_seconds"
 
 	metricsReportHistogramLimit    = "1000"
-	metricsReportWindow            = 30 * 24 * time.Hour
 	metricsCollectFailedLogMessage = "observe.metrics_collect_failed"
 )
 
@@ -254,9 +253,11 @@ func (s *metricsService) collect(ctx context.Context, projectFilter, targetFilte
 				s.logCollectFailed(ctx, plan.project, target, metricsFailureCause(readErr, mapErr))
 				continue
 			}
+			// Leave Since empty so train.Report applies its default 30-day
+			// window at one timestamp instead of comparing a precomputed bound
+			// against a later clock read.
 			reportReq := train.ReportRequest{
 				Target: target,
-				Since:  now.Add(-metricsReportWindow).Format(time.RFC3339Nano),
 				Limit:  metricsReportHistogramLimit,
 			}
 			report, mapErr, readErr := readMetricsWithTimeout(s, ctx, mapReadError,
