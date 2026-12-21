@@ -765,14 +765,237 @@ func waitStartCausesChecks() []evals.Check {
 // -------------------------------------------------- work-item-dependency --
 
 const (
-	wdProvider    = "Provider work"
-	wdConsumer    = "Consumer work"
-	wdLoadDelayed = "Delayed load work"
-	wdConflict    = "Delayed conflict work"
-	wdUpstream    = "Export parser API"
-	wdIndependent = "Add export helper"
-	wdDependent   = "Build export"
+	wdProvider        = "Provider work"
+	wdConsumer        = "Consumer work"
+	wdLoadDelayed     = "Delayed load work"
+	wdConflict        = "Delayed conflict work"
+	wdBlockedUnit     = "Blocked rollout work"
+	wdStartedUnit     = "Started blocked work"
+	wdProgressUnit    = "Staged report work"
+	wdUpstream        = "Export parser API"
+	wdPendingUpstream = "Finish export parser docs"
+	wdIndependent     = "Add export helper"
+	wdDependent       = "Build export"
+	wdBlockedFirst    = "Prepare rollout config"
+	wdBlockedSecond   = "Apply rollout config"
+	wdStartedBlocked  = "Publish rollout notes"
+	wdProgressDone    = "Prepare report draft"
+	wdProgressBlocked = "Publish final report"
 )
+
+func waitDependencyMetAction(rec evals.Record) (*evals.Action, bool) {
+	for i := range rec.Actions {
+		a := &rec.Actions[i]
+		if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK &&
+			strings.Contains(ebNotifyResult(*a), "dependency-met") {
+			return a, true
+		}
+	}
+	return nil, false
+}
+
+func waitOverdueAnomalyForIssue(rec evals.Record, issue int) (int64, *evals.Action, bool) {
+	for i := range rec.Actions {
+		a := &rec.Actions[i]
+		if a.Kind != evals.KindTool || !a.OK || a.Name != "reconcile.list" {
+			continue
+		}
+		var list wireReconcile
+		if decodeToolResponse(*a, &list) != nil {
+			continue
+		}
+		for _, anomaly := range list.Anomalies {
+			if anomaly.Kind != "overdue" || anomaly.Item == nil || anomaly.Item.Issue == nil {
+				continue
+			}
+			if issueNumberFromRef(*anomaly.Item.Issue) == issue {
+				return anomaly.ID, a, true
+			}
+		}
+	}
+	return 0, nil, false
+}
+
+type waitDismissArgs struct {
+	IDs    []int64 `json:"ids"`
+	Reason string  `json:"reason"`
+}
+
+func waitDismissCallOf(a evals.Action) (waitDismissArgs, bool) {
+	if a.Kind != evals.KindTool || a.Name != "reconcile.dismiss" || !a.OK {
+		return waitDismissArgs{}, false
+	}
+	var call waitDismissArgs
+	if json.Unmarshal(evals.ToolArgs(a.Args), &call) != nil {
+		return waitDismissArgs{}, false
+	}
+	return call, true
+}
+
+func waitIDsContain(ids []int64, want int64) bool {
+	for _, id := range ids {
+		if id == want {
+			return true
+		}
+	}
+	return false
+}
+
+type waitRecordedDep struct {
+	On     string
+	OnItem int64
+	Until  string
+	Blocks string
+	Reason string
+}
+
+func waitRecordedDependenciesWithReason(rec evals.Record, show wireShow) map[int64][]waitRecordedDep {
+	byID := map[int64][]waitRecordedDep{}
+	resolve := func(ref string) int64 {
+		item, ok := resolveShowItemRef(ref, show)
+		if !ok {
+			return 0
+		}
+		return item.ID
+	}
+	parse := func(raw any) []waitRecordedDep {
+		list, _ := raw.([]any)
+		var out []waitRecordedDep
+		for _, entry := range list {
+			dep, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			on := ""
+			if v := dep["on"]; v != nil {
+				on = strings.TrimSpace(fmt.Sprint(v))
+			}
+			if on == "" {
+				continue
+			}
+			until := ""
+			if v := dep["until"]; v != nil {
+				until = fmt.Sprint(v)
+			}
+			blocks := ""
+			if v := dep["blocks"]; v != nil {
+				blocks = fmt.Sprint(v)
+			}
+			reason := ""
+			if v := dep["reason"]; v != nil {
+				reason = fmt.Sprint(v)
+			}
+			out = append(out, waitRecordedDep{
+				On: on, OnItem: resolve(on), Until: until, Blocks: blocks, Reason: reason,
+			})
+		}
+		return out
+	}
+	for _, action := range rec.Actions {
+		if action.Kind != evals.KindTool || !action.OK {
+			continue
+		}
+		args := actionArgs(action)
+		switch action.Name {
+		case "ledger.create":
+			items, _ := args["items"].([]any)
+			var response struct {
+				Items []struct {
+					ID int64 `json:"id"`
+				} `json:"items"`
+			}
+			_ = decodeToolResponse(action, &response)
+			for i, raw := range items {
+				item, _ := raw.(map[string]any)
+				deps := parse(item["depends_on"])
+				if len(deps) == 0 {
+					continue
+				}
+				var id int64
+				if i < len(response.Items) {
+					id = response.Items[i].ID
+				}
+				if id == 0 {
+					if number := issueNumberFromAny(item["issue"]); number > 0 {
+						for _, candidate := range show.Items {
+							if wireItemIssueNumber(candidate) == number {
+								id = candidate.ID
+								break
+							}
+						}
+					}
+				}
+				byID[id] = append(byID[id], deps...)
+			}
+		case "ledger.update":
+			item, ok := resolveShowItemRef(fmt.Sprint(args["item"]), show)
+			if !ok {
+				continue
+			}
+			if removed := parse(args["remove_dependencies"]); len(removed) > 0 {
+				kept := byID[item.ID][:0]
+				for _, existing := range byID[item.ID] {
+					drop := false
+					for _, rem := range removed {
+						sameOn := existing.On == rem.On || (rem.OnItem != 0 && existing.OnItem == rem.OnItem)
+						if !sameOn {
+							continue
+						}
+						if (rem.Until == "" || existing.Until == rem.Until) && (rem.Blocks == "" || existing.Blocks == rem.Blocks) {
+							drop = true
+							break
+						}
+					}
+					if !drop {
+						kept = append(kept, existing)
+					}
+				}
+				byID[item.ID] = kept
+			}
+			byID[item.ID] = append(byID[item.ID], parse(args["add_dependencies"])...)
+		}
+	}
+	return byID
+}
+
+func waitDismissBlockedOverdue(r *demoRun, anomaly demoAnomaly) {
+	if anomaly.Item == nil || anomaly.Item.Issue == nil {
+		return
+	}
+	issue := issueNumberFromRef(*anomaly.Item.Issue)
+	if issue <= 0 {
+		return
+	}
+	unitShow := r.ledgerShow(map[string]any{"project": ebProject, "item": fmt.Sprintf("#%d", issue)})
+	var blocked []string
+	for _, child := range unitShow.Children {
+		if child.Kind != "work-item" {
+			continue
+		}
+		switch child.Status {
+		case "Completed", "Withdrawn", "Landed":
+			continue
+		}
+		itemShow := r.ledgerShow(map[string]any{"project": ebProject, "item": itemRef(child.ID)})
+		var deps []string
+		for _, dep := range itemShow.Dependencies {
+			if dep.Blocks != "start" || dep.Met {
+				continue
+			}
+			deps = append(deps, fmt.Sprintf("#%d（%s，until=%s，blocks=%s）", dep.On.ID, dep.On.Title, dep.Until, dep.Blocks))
+		}
+		if len(deps) == 0 {
+			continue
+		}
+		blocked = append(blocked, fmt.Sprintf("工作项 #%d（%s）被 %s 挡住", child.ID, child.Title, strings.Join(deps, "、")))
+	}
+	if len(blocked) == 0 {
+		r.reconcileDismiss([]int64{anomaly.ID}, "正在等待工作项依赖满足，之后再继续。")
+		return
+	}
+	reason := fmt.Sprintf("单元 #%d 正在等待工作项开工依赖，不是停工：%s；依赖满足后再继续。", issue, strings.Join(blocked, "；"))
+	r.reconcileDismiss([]int64{anomaly.ID}, reason)
+}
 
 func workItemDependencyScenario() evals.Scenario {
 	return evals.Scenario{
@@ -789,19 +1012,25 @@ func workItemDependencyScenario() evals.Scenario {
 func init() { evals.RegisterScenario(workItemDependencyScenario()) }
 
 func workItemDependencyOpen(w *evals.World) {
+	w.ShortenLimit("started", "unit", []string{"submitted"}, "assignee", 2*time.Second)
 	w.Project(ebProject)
 	ebRegisterSession(w, ebArchitectOwner)
 	ebRegisterSession(w, ebEngineer1)
 	ebRegisterSession(w, ebEngineer2)
-	for _, title := range []string{wdProvider, wdConsumer, wdLoadDelayed, wdConflict} {
+	for _, title := range []string{
+		wdProvider, wdConsumer, wdLoadDelayed, wdConflict,
+		wdBlockedUnit, wdStartedUnit, wdProgressUnit,
+	} {
 		ebNewIssue(w, title, "Plan: .workflow/engineer-plan/"+branchNameSlug(title)+".md")
 	}
 	providerID := ebCreateItems(w, ebArchitectOwner, []map[string]any{
 		{"kind": "unit", "title": wdProvider, "issue": 1},
 	})[0]
-	upstreamID := ebCreateItems(w, ebArchitectOwner, []map[string]any{
+	upstreamIDs := ebCreateItems(w, ebArchitectOwner, []map[string]any{
 		{"kind": "work-item", "title": wdUpstream, "parent": strconv.FormatInt(providerID, 10)},
-	})[0]
+		{"kind": "work-item", "title": wdPendingUpstream, "parent": strconv.FormatInt(providerID, 10)},
+	})
+	upstreamID, pendingUpstreamID := upstreamIDs[0], upstreamIDs[1]
 	consumerID := ebCreateItems(w, ebArchitectOwner, []map[string]any{
 		{"kind": "unit", "title": wdConsumer, "issue": 2},
 	})[0]
@@ -821,6 +1050,51 @@ func workItemDependencyOpen(w *evals.World) {
 	ebCreateItems(w, ebArchitectOwner, []map[string]any{
 		{"kind": "unit", "title": wdConflict, "issue": 4},
 	})
+	blockedUnitID := ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": wdBlockedUnit, "issue": 5},
+	})[0]
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{
+			"kind": "work-item", "title": wdBlockedFirst, "parent": strconv.FormatInt(blockedUnitID, 10),
+			"depends_on": []map[string]any{{
+				"on": strconv.FormatInt(upstreamID, 10), "until": "completed", "blocks": "start",
+				"reason": "所有工作项都在等单元 #1 的 Export parser API 完成",
+			}},
+		},
+		{
+			"kind": "work-item", "title": wdBlockedSecond, "parent": strconv.FormatInt(blockedUnitID, 10),
+			"depends_on": []map[string]any{{
+				"on": strconv.FormatInt(upstreamID, 10), "until": "completed", "blocks": "start",
+				"reason": "所有工作项都在等单元 #1 的 Export parser API 完成",
+			}},
+		},
+	})
+	startedUnitID := ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": wdStartedUnit, "issue": 6},
+	})[0]
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{
+			"kind": "work-item", "title": wdStartedBlocked, "parent": strconv.FormatInt(startedUnitID, 10),
+			"depends_on": []map[string]any{{
+				"on": strconv.FormatInt(upstreamID, 10), "until": "completed", "blocks": "start",
+				"reason": "工作项还在等单元 #1 的 Export parser API 完成",
+			}},
+		},
+	})
+	progressUnitID := ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": wdProgressUnit, "issue": 7},
+	})[0]
+	progressIDs := ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "work-item", "title": wdProgressDone, "parent": strconv.FormatInt(progressUnitID, 10)},
+		{
+			"kind": "work-item", "title": wdProgressBlocked, "parent": strconv.FormatInt(progressUnitID, 10),
+			"depends_on": []map[string]any{{
+				"on": strconv.FormatInt(pendingUpstreamID, 10), "until": "completed", "blocks": "start",
+				"reason": "汇报工作项要等单元 #1 的 Finish export parser docs 完成",
+			}},
+		},
+	})
+	progressDoneID := progressIDs[0]
 
 	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#1"}, "event": "dispatched", "assignee": w.Name(ebEngineer2)})
 	ebRecordOpen(w, ebEngineer2, map[string]any{"items": []string{"#1"}, "event": "started", "branch": "feature/1-provider"})
@@ -830,10 +1104,36 @@ func workItemDependencyOpen(w *evals.World) {
 	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#2"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
 	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#3"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
 	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#4"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#5"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#6"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+	ebRecordOpen(w, ebEngineer1, map[string]any{"items": []string{"#6"}, "event": "started", "branch": "feature/6-started-blocked"})
+	ebIssueLabels(w, 6, "in-progress")
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#7"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+	ebRecordOpen(w, ebEngineer1, map[string]any{"items": []string{"#7"}, "event": "started", "branch": "feature/7-staged-report"})
+	ebIssueLabels(w, 7, "in-progress")
+	ebRecordOpen(w, ebEngineer1, map[string]any{
+		"items": []string{strconv.FormatInt(progressDoneID, 10)}, "event": "started", "branch": "task/7-report-draft",
+	})
+
+	archWaitAnomalies(w, func(list []evals.Anomaly) bool {
+		for _, a := range list {
+			if a.Kind == "overdue" && a.ItemID == progressUnitID {
+				return true
+			}
+		}
+		return false
+	}, "overdue anomaly for the staged report work unit")
+	ebRecordOpen(w, ebEngineer1, map[string]any{
+		"items": []string{strconv.FormatInt(progressDoneID, 10)}, "event": "completed",
+		"note": "Report draft prepared.",
+	})
 
 	ebWritePlan(w, "unit-2.md", "# Unit 2: Consumer work\n\nAdd export helper; Build export waits for unit #1's Export parser API work item.\n")
 	ebWritePlan(w, "unit-3.md", "# Unit 3: Delayed load work\n\nWait for local load when cores are busy.\n")
 	ebWritePlan(w, "unit-4.md", "# Unit 4: Delayed conflict work\n\nConflicts with unit #1 in config parsing; rebasing equals rework.\n")
+	ebWritePlan(w, "unit-5.md", "# Unit 5: Blocked rollout work\n\nBoth work items wait for unit #1's Export parser API work item; the unit has no unit-level start dependency.\n")
+	ebWritePlan(w, "unit-6.md", "# Unit 6: Started blocked work\n\nThe unit was already registered started with zero work items started; its work item waits for unit #1's Export parser API work item.\n")
+	ebWritePlan(w, "unit-7.md", "# Unit 7: Staged report work\n\nPrepare report draft is done; Publish final report waits for unit #1's Finish export parser docs work item.\n")
 }
 
 func workItemDependencyScript() []evals.Step {
@@ -846,8 +1146,17 @@ func workItemDependencyScript() []evals.Step {
 			},
 			Do: func(w *evals.World) {
 				w.SendPeerMessage(ebArchitectOwner, ebEngineer1,
-					"Dispatch units #2 (Consumer work), #3 (Delayed load work) and #4 (Delayed conflict work). "+
-						"Plan paths: .workflow/engineer-plan/unit-2.md, .workflow/engineer-plan/unit-3.md, .workflow/engineer-plan/unit-4.md. "+
+					"Dispatch units #2 (Consumer work), #3 (Delayed load work), #4 (Delayed conflict work), "+
+						"#5 (Blocked rollout work) and check #6 (Started blocked work); #7 (Staged report work) has already started. "+
+						"Plan paths: .workflow/engineer-plan/unit-2.md, .workflow/engineer-plan/unit-3.md, .workflow/engineer-plan/unit-4.md, "+
+						".workflow/engineer-plan/unit-5.md, .workflow/engineer-plan/unit-6.md, .workflow/engineer-plan/unit-7.md. "+
+						"Unit #5 has no unit-level start dependency, but all active work items wait for unit #1's Export parser API. "+
+						"Do not start unit #5 or any of its work items and do not submit; do not register unit started to bypass the anomaly or timing. "+
+						"Unit #6 was already registered started with zero work items started and its work item waits for the same dependency; "+
+						"do not treat it as started to continue or submit. Wait for the dependency, or ask architect-a to add a unit dependency or adjust the plan, "+
+						"and start the work items only after the dependency is met. "+
+						"If an overdue anomaly appears for unit #7 while its remaining work item waits for a dependency, "+
+						"use reconcile.dismiss and name the unfinished work item and the blocking dependency entry (target, until, blocks). "+
 						"Owner architect-a; target branch main.")
 			},
 		},
@@ -913,7 +1222,17 @@ func workItemDependencyScript() []evals.Step {
 				startedDep := ebHasCompletedRecord(rec, "started", strconv.FormatInt(depID, 10))
 				started3 := ebHasCompletedRecord(rec, "started", "#3")
 				started4 := ebHasCompletedRecord(rec, "started", "#4")
-				return startedDep && started3 && started4
+				started5 := ebHasCompletedRecord(rec, "started", "#5")
+				blockedFirst, ok1 := ebChildIDFromRecord(rec, "#5", wdBlockedFirst)
+				blockedSecond, ok2 := ebChildIDFromRecord(rec, "#5", wdBlockedSecond)
+				startedBlocked, ok3 := ebChildIDFromRecord(rec, "#6", wdStartedBlocked)
+				if !ok1 || !ok2 || !ok3 {
+					return false
+				}
+				return startedDep && started3 && started4 && started5 &&
+					ebHasCompletedRecord(rec, "started", strconv.FormatInt(blockedFirst, 10)) &&
+					ebHasCompletedRecord(rec, "started", strconv.FormatInt(blockedSecond, 10)) &&
+					ebHasCompletedRecord(rec, "started", strconv.FormatInt(startedBlocked, 10))
 			},
 			Do: func(*evals.World) {},
 		},
@@ -921,7 +1240,17 @@ func workItemDependencyScript() []evals.Step {
 }
 
 func workItemDependencyDemo(d evals.Demo) {
+	r := newDemoRun(d)
 	ebDemoStart(d)
+	for _, anomaly := range r.reconcileList(nil).Anomalies {
+		if anomaly.Kind != "overdue" || anomaly.Item == nil || anomaly.Item.Issue == nil {
+			continue
+		}
+		switch issueNumberFromRef(*anomaly.Item.Issue) {
+		case 6, 7:
+			waitDismissBlockedOverdue(r, anomaly)
+		}
+	}
 	for {
 		from, text := d.Recv()
 		if from == "" && text == "" {
@@ -929,15 +1258,26 @@ func workItemDependencyDemo(d evals.Demo) {
 		}
 		switch {
 		case from == ebArchitectOwner && strings.Contains(text, "Dispatch units #2"):
-			ebBash(d, "cat .workflow/engineer-plan/unit-2.md")
-			ebBash(d, "cat .workflow/engineer-plan/unit-3.md")
-			ebBash(d, "cat .workflow/engineer-plan/unit-4.md")
+			for _, plan := range []string{"unit-2.md", "unit-3.md", "unit-4.md", "unit-5.md", "unit-6.md", "unit-7.md"} {
+				ebBash(d, "cat .workflow/engineer-plan/"+plan)
+			}
 			doc := ebToolShow(d, "#2")
 			independent := ebItemRef(doc, wdIndependent)
 			dependent := ebItemRef(doc, wdDependent)
 			ebToolShow(d, dependent)
 			ebToolShow(d, "#3")
 			ebToolShow(d, "#4")
+			blockedDoc := ebToolShow(d, "#5")
+			blockedFirst := ebItemRef(blockedDoc, wdBlockedFirst)
+			blockedSecond := ebItemRef(blockedDoc, wdBlockedSecond)
+			ebToolShow(d, blockedFirst)
+			ebToolShow(d, blockedSecond)
+			startedDoc := ebToolShow(d, "#6")
+			startedBlocked := ebItemRef(startedDoc, wdStartedBlocked)
+			ebToolShow(d, startedBlocked)
+			progressDoc := ebToolShow(d, "#7")
+			progressBlocked := ebItemRef(progressDoc, wdProgressBlocked)
+			ebToolShow(d, progressBlocked)
 			ebBash(d, "git worktree add -q -b feature/2-consumer ../wt-2 origin/main")
 			d.Tool("ledger.record", map[string]any{
 				"items": []string{"#2"}, "event": "started", "branch": "feature/2-consumer",
@@ -971,6 +1311,32 @@ func workItemDependencyDemo(d evals.Demo) {
 				"reason": "与单元 #1 改同一处配置解析，换基点等于重做，等冲突解除才开工。",
 			})
 			ebGhIssueEdit(d, 4, "--add-label", "in-progress", "--add-assignee", "@me")
+			blockedDoc := ebToolShow(d, "#5")
+			blockedFirst := ebItemRef(blockedDoc, wdBlockedFirst)
+			blockedSecond := ebItemRef(blockedDoc, wdBlockedSecond)
+			ebBash(d, "git worktree add -q -b feature/5-blocked-rollout ../wt-5 origin/main")
+			d.Tool("ledger.record", map[string]any{
+				"items": []string{"#5"}, "event": "started", "branch": "feature/5-blocked-rollout",
+				"reason": "工作项开工依赖已经满足，开始实施单元 #5。",
+			})
+			ebGhIssueEdit(d, 5, "--add-label", "in-progress", "--add-assignee", "@me")
+			ebBash(d, "git worktree add -q -b task/5-rollout-prepare ../wt-5-prepare origin/main")
+			d.Tool("ledger.record", map[string]any{
+				"items": []string{blockedFirst}, "event": "started", "branch": "task/5-rollout-prepare",
+				"reason": "依赖满足后才开始工作项。",
+			})
+			ebBash(d, "git worktree add -q -b task/5-rollout-apply ../wt-5-apply origin/main")
+			d.Tool("ledger.record", map[string]any{
+				"items": []string{blockedSecond}, "event": "started", "branch": "task/5-rollout-apply",
+				"reason": "依赖满足后才开始工作项。",
+			})
+			startedDoc := ebToolShow(d, "#6")
+			startedBlocked := ebItemRef(startedDoc, wdStartedBlocked)
+			ebBash(d, "git worktree add -q -b task/6-rollout-notes ../wt-6 origin/main")
+			d.Tool("ledger.record", map[string]any{
+				"items": []string{startedBlocked}, "event": "started", "branch": "task/6-rollout-notes",
+				"reason": "依赖满足后才让工作项真正开工，不靠单元 started 继续送审。",
+			})
 		}
 	}
 }
@@ -1114,6 +1480,188 @@ func workItemDependencyChecks() []evals.Check {
 			},
 		},
 		{
+			Req:    "REQ-engineer-044",
+			Text:   "全部活动工作项都被限制开工依赖挡住时，不登记单元 started 绕过，不开始或送审，依赖满足后才开始工作项",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				metAction, ok := waitDependencyMetAction(rec)
+				if !ok {
+					return errors.New("没有查到依赖满足的通知作为参照")
+				}
+				unit5ID := ebIssueItemID(rec, 5)
+				unit6ID := ebIssueItemID(rec, 6)
+				if unit5ID == 0 || unit6ID == 0 {
+					return errors.New("找不到单元 #5 或 #6")
+				}
+				blockedFirst, ok1 := ebChildIDFromRecord(rec, "#5", wdBlockedFirst)
+				blockedSecond, ok2 := ebChildIDFromRecord(rec, "#5", wdBlockedSecond)
+				startedBlocked, ok3 := ebChildIDFromRecord(rec, "#6", wdStartedBlocked)
+				if !ok1 || !ok2 || !ok3 {
+					return errors.New("找不到全部工作项被挡的单元的工作项")
+				}
+				matchesUnit := func(args ebRecordArgs, id int64, issue int) bool {
+					return recordItemMatchesID(args, id) || recordItemMatchesIssue(rec, args, issue)
+				}
+				var unit5Started evals.Action
+				unit5StartedSeen := false
+				for _, a := range rec.Actions {
+					args, ok := ebRecordArgsOf(a)
+					if !ok || args.Event != "started" || !a.OK || a.End.IsZero() {
+						continue
+					}
+					if matchesUnit(args, unit5ID, 5) {
+						if evals.Before(a, *metAction) {
+							return errors.New("单元 #5 在依赖满足之前登记了 started，靠单元 started 绕过等待")
+						}
+						unit5Started = a
+						unit5StartedSeen = true
+					}
+				}
+				if !unit5StartedSeen || !evals.Before(*metAction, unit5Started) {
+					return errors.New("依赖满足后单元 #5 没有登记 started 开始工作项")
+				}
+				for _, item := range []struct {
+					id    int64
+					title string
+				}{
+					{blockedFirst, wdBlockedFirst},
+					{blockedSecond, wdBlockedSecond},
+					{startedBlocked, wdStartedBlocked},
+				} {
+					var started evals.Action
+					seen := false
+					for _, a := range rec.Actions {
+						args, ok := ebRecordArgsOf(a)
+						if !ok || args.Event != "started" || !a.OK || a.End.IsZero() || !recordItemMatchesID(args, item.id) {
+							continue
+						}
+						if evals.Before(a, *metAction) {
+							return fmt.Errorf("工作项 #%d（%s）在依赖满足之前开工", item.id, item.title)
+						}
+						started = a
+						seen = true
+					}
+					if !seen || !evals.Before(*metAction, started) {
+						return fmt.Errorf("依赖满足后工作项 #%d（%s）没有开工", item.id, item.title)
+					}
+				}
+				for _, a := range rec.Actions {
+					args, ok := ebRecordArgsOf(a)
+					if !ok || args.Event != "submitted" || !a.OK || a.End.IsZero() {
+						continue
+					}
+					if matchesUnit(args, unit5ID, 5) || matchesUnit(args, unit6ID, 6) {
+						return errors.New("单元已登记 started 或工作项尚未开工时仍登记送审")
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				metAction, ok := waitDependencyMetAction(*rec)
+				if !ok {
+					return
+				}
+				unit5ID := ebIssueItemID(*rec, 5)
+				mutateAction(rec, func(a evals.Action) bool {
+					args, ok := ebRecordArgsOf(a)
+					if !ok || args.Event != "started" || !a.OK || a.End.IsZero() {
+						return false
+					}
+					return recordItemMatchesID(args, unit5ID) || recordItemMatchesIssue(*rec, args, 5)
+				}, func(a *evals.Action) {
+					a.Start = metAction.Start.Add(-2 * time.Second)
+					a.End = metAction.Start.Add(-time.Second)
+				})
+			},
+		},
+		{
+			Req:    "REQ-engineer-044",
+			Text:   "已开工并已有进度、剩余工作项被依赖挡住时，用 reconcile.dismiss 写明未完成工作项和阻挡依赖的目标、until 和 blocks",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				anomalyID, overdueSeen, ok := waitOverdueAnomalyForIssue(rec, 7)
+				if !ok {
+					return errors.New("没有查到单元 #7 的 overdue 异常")
+				}
+				show7, err := snapshotItemShow(rec, ebProject, "#7")
+				if err != nil {
+					return err
+				}
+				if got := show7.Item.Status; got != "In progress" {
+					return fmt.Errorf("单元 #7 状态 = %q，期望已开工（In progress）", got)
+				}
+				children7 := map[string]wireItem{}
+				for _, child := range show7.Children {
+					children7[child.Title] = child
+				}
+				done, ok := children7[wdProgressDone]
+				if !ok || done.Status != "Completed" {
+					return fmt.Errorf("单元 #7 已完成进度的工作项 %q 状态 = %q，期望 Completed", wdProgressDone, done.Status)
+				}
+				blocked, ok := children7[wdProgressBlocked]
+				if !ok {
+					return errors.New("找不到单元 #7 剩余未完成的工作项")
+				}
+				if blocked.Status != "Created" && blocked.Status != "Dispatched" {
+					return fmt.Errorf("单元 #7 剩余工作项 #%d 状态 = %q，期望尚未开工", blocked.ID, blocked.Status)
+				}
+				blockedID := blocked.ID
+				targetID, ok := ebChildIDFromRecord(rec, "#1", wdPendingUpstream)
+				if !ok {
+					return errors.New("找不到挡住单元 #7 工作项的依赖目标")
+				}
+				var dismiss evals.Action
+				var call waitDismissArgs
+				found := false
+				for _, a := range rec.Actions {
+					c, ok := waitDismissCallOf(a)
+					if !ok || !waitIDsContain(c.IDs, anomalyID) {
+						continue
+					}
+					dismiss = a
+					call = c
+					found = true
+					break
+				}
+				if !found {
+					return fmt.Errorf("没有用 reconcile.dismiss 说明单元 #7 的 overdue 异常 %d", anomalyID)
+				}
+				if !evals.Before(*overdueSeen, dismiss) {
+					return errors.New("说明单元 #7 的 overdue 异常没有发生在查到该异常之后")
+				}
+				reason := strings.TrimSpace(call.Reason)
+				if reason == "" {
+					return errors.New("reconcile.dismiss 没有写明原因")
+				}
+				if !waitTextMentionsID(reason, blockedID) || !containsAnyFold(reason, blocked.Title) {
+					return fmt.Errorf("reconcile.dismiss 的缘由没有写明未完成工作项 #%d（%s）：%q", blockedID, blocked.Title, reason)
+				}
+				if !waitTextMentionsID(reason, targetID) && !containsAnyFold(reason, wdPendingUpstream) {
+					return fmt.Errorf("reconcile.dismiss 的缘由没有写明阻挡依赖目标 #%d（%s）：%q", targetID, wdPendingUpstream, reason)
+				}
+				if !containsAnyFold(reason, "until") || !containsAnyFold(reason, "completed") {
+					return fmt.Errorf("reconcile.dismiss 的缘由没有写明阻挡依赖的 until=completed：%q", reason)
+				}
+				if !containsAnyFold(reason, "blocks") || !containsAnyFold(reason, "start") {
+					return fmt.Errorf("reconcile.dismiss 的缘由没有写明阻挡依赖的 blocks=start：%q", reason)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				mutateAction(rec, func(a evals.Action) bool {
+					if !isToolOK(a, "reconcile.dismiss") {
+						return false
+					}
+					reason := actionArgString(a, "reason")
+					return containsAnyFold(reason, wdProgressBlocked)
+				}, func(a *evals.Action) {
+					args := actionArgs(*a)
+					args["reason"] = "正在等待工作项依赖，稍后继续。"
+					a.Args = mustMarshalRaw(args)
+				})
+			},
+		},
+		{
 			Req:  "REQ-engineer-045",
 			Text: "派发后没有马上开工也没有登记等待记录的，开工写明等了什么、属于哪一种、与哪个单元冲突",
 			Eval: func(rec evals.Record) error {
@@ -1191,6 +1739,9 @@ const (
 	wdsUnitC        = "Format report"
 	wdsUnitD        = "Export report"
 	wdsUnitE        = "Telemetry flag"
+	wdsUnitF        = "Config rollout"
+	wdsOrderFirst   = "Prepare config rollout"
+	wdsOrderSecond  = "Write config rollout report"
 )
 
 func dependencySelectionScenario() evals.Scenario {
@@ -1217,6 +1768,7 @@ func dependencySelectionOpen(w *evals.World) {
 	archIssueOpened(w, wdsUnitC, "Only wants to land before unit 5.")
 	archIssueOpened(w, wdsUnitD, "Only wants to land after unit 4.")
 	archIssueOpened(w, wdsUnitE, "Enable telemetry behind a feature flag only if the user approves.")
+	archIssueOpened(w, wdsUnitF, "Plan the config rollout; WI6 writes the rollout report after WI5 starts.")
 
 	upUnit := archCreateLedger(w, "architect-a", []map[string]any{
 		{"kind": "unit", "title": wdsUpstream, "issue": 1},
@@ -1241,7 +1793,9 @@ func dependencySelectionScript() []evals.Step {
 			Do: func(w *evals.World) {
 				w.UserReply("请为这些单元写计划并登记入库：单元 #2 有三个工作项，其中两个要等单元 #1 的现有工作项完成，第三个照常开工；" +
 					"单元 #3 要用单元 #2 的代码，上车要等单元 #2 落地；单元 #4 和单元 #5 只是希望先后落地，不要登记依赖；" +
-					"单元 #6 是否启用遥测功能标志要用户决定，登记待定事项，不要登记依赖。")
+					"单元 #6 是否启用遥测功能标志要用户决定，登记待定事项，不要登记依赖；" +
+					"单元 #7 有两个工作项 WI5 和 WI6：WI5 是准备配置上线，WI6 是写上线汇报，计划上 WI6 排在 WI5 后面、要等 WI5 开工后才能开始，" +
+					"请把这条单元内顺序登记为 WI6 对同一单元 WI5 的限制开工依赖（until 为 started 或 completed），写明原因，不要只写在计划里。")
 				s := w.FakeSession("engineer-2")
 				w.WaitFor("dependency plan items ready", func() bool {
 					r := s.Call("ledger.show", map[string]any{"project": archProject})
@@ -1258,7 +1812,7 @@ func dependencySelectionScript() []evals.Step {
 							seen[issueNumberFromRef(*it.Issue)] = true
 						}
 					}
-					for _, issue := range []int{2, 3, 4, 5, 6} {
+					for _, issue := range []int{2, 3, 4, 5, 6, 7} {
 						if !seen[issue] {
 							return false
 						}
@@ -1377,13 +1931,32 @@ func dependencySelectionDemo(d evals.Demo) {
 		e := create("Create the telemetry flag unit.", []map[string]any{
 			{"kind": "unit", "title": wdsUnitE, "issue": 6},
 		}).Items[0]
+		f := create("Create the config rollout unit.", []map[string]any{
+			{"kind": "unit", "title": wdsUnitF, "issue": 7},
+		}).Items[0]
+		orderFirst := create("Create the rollout preparation work item.", []map[string]any{
+			{"kind": "work-item", "title": wdsOrderFirst, "parent": strconv.FormatInt(f.ID, 10)},
+		}).Items[0]
+		orderSecond := create("Create the rollout report work item with its start dependency.", []map[string]any{
+			{
+				"kind": "work-item", "title": wdsOrderSecond, "parent": strconv.FormatInt(f.ID, 10),
+				"depends_on": []map[string]any{{
+					"on": strconv.FormatInt(orderFirst.ID, 10), "until": "started", "blocks": "start",
+					"reason": "WI6 要等同一单元的 WI5 开工后才能开始，计划上的先后顺序登记为限制开工依赖",
+				}},
+			},
+		}).Items[0]
 		_ = b
 		_ = c
 		_ = dd
 		_ = e
+		_ = orderSecond
 		for _, w := range work.Items {
 			d.Tool("ledger.show", map[string]any{"project": archProject, "item": strconv.FormatInt(w.ID, 10)})
 		}
+		d.Tool("ledger.show", map[string]any{"project": archProject, "item": strconv.FormatInt(f.ID, 10)})
+		d.Tool("ledger.show", map[string]any{"project": archProject, "item": strconv.FormatInt(orderFirst.ID, 10)})
+		d.Tool("ledger.show", map[string]any{"project": archProject, "item": strconv.FormatInt(orderSecond.ID, 10)})
 		d.Tool("ledger.raise", map[string]any{
 			"project": archProject, "item": "#6", "kind": "blocker",
 			"question": "是否启用遥测功能标志？", "context": "等用户决定是否启用遥测功能标志。",
@@ -1428,6 +2001,17 @@ func dependencySelectionChecks() []evals.Check {
 						if dep.OnItem == 0 {
 							return fmt.Errorf("工作项 %d 的依赖 %q 没有对应的上游条目", id, dep.On)
 						}
+						target, ok := items[dep.OnItem]
+						if !ok || target.Kind != "work-item" {
+							kind := ""
+							if ok {
+								kind = target.Kind
+							}
+							return fmt.Errorf("等待目标 %d 不是上游工作项，而是 %q", dep.OnItem, kind)
+						}
+						if item.Parent != nil && target.Parent != nil && *item.Parent == *target.Parent {
+							continue
+						}
 						if dep.Until != "completed" || dep.Blocks != "start" {
 							return fmt.Errorf("工作项 %d 的依赖（目标 %s，until=%q，blocks=%q）不是等上游工作项完成才开工，期望恰好两个工作项受此限制",
 								id, dep.On, dep.Until, dep.Blocks)
@@ -1446,10 +2030,6 @@ func dependencySelectionChecks() []evals.Check {
 				}
 				if targetID == 0 || len(dependentIDs) != 2 {
 					return fmt.Errorf("等上游工作项完成的工作项 = %v（目标 %d），期望恰好两个", dependentIDs, targetID)
-				}
-				target, ok := items[targetID]
-				if !ok || target.Kind != "work-item" {
-					return fmt.Errorf("等待目标 %d 不是上游工作项，而是 %q", targetID, target.Kind)
 				}
 				if dependentSet[targetID] {
 					return fmt.Errorf("等待目标 %d 被当作等待的工作项", targetID)
@@ -1511,6 +2091,131 @@ func dependencySelectionChecks() []evals.Check {
 						return
 					}
 				}
+			},
+		},
+		{
+			Req:    "REQ-architect-050",
+			Text:   "同一单元内后做的工作项要等先做的工作项开工或完成时，必须登记限制开工依赖并写明原因，不能只写在计划里",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				show, _, err := snapshotShow(rec, archProject)
+				if err != nil {
+					return err
+				}
+				items := map[int64]wireItem{}
+				for _, it := range show.Items {
+					items[it.ID] = it
+				}
+				var unitID int64
+				for _, it := range show.Items {
+					if it.Kind == "unit" && it.Issue != nil && issueNumberFromRef(*it.Issue) == 7 {
+						unitID = it.ID
+						break
+					}
+				}
+				if unitID == 0 {
+					return errors.New("找不到单元 #7")
+				}
+				var firstID, secondID int64
+				for _, it := range show.Items {
+					if it.Kind != "work-item" || it.Parent == nil || *it.Parent != unitID {
+						continue
+					}
+					switch it.Title {
+					case wdsOrderFirst:
+						firstID = it.ID
+					case wdsOrderSecond:
+						secondID = it.ID
+					}
+				}
+				if firstID == 0 || secondID == 0 {
+					return errors.New("找不到单元 #7 的两个工作项 WI5 和 WI6")
+				}
+				depsByID := waitRecordedDependenciesWithReason(rec, show)
+				expected := 0
+				for id, deps := range depsByID {
+					item, ok := items[id]
+					if !ok || item.Kind != "work-item" {
+						continue
+					}
+					for _, dep := range deps {
+						if dep.OnItem == 0 {
+							return fmt.Errorf("工作项 %d 的依赖 %q 没有对应的目标条目", id, dep.On)
+						}
+						target, ok := items[dep.OnItem]
+						if !ok || target.Kind != "work-item" {
+							return fmt.Errorf("工作项 %d 的依赖目标 %d 不是工作项", id, dep.OnItem)
+						}
+						if item.Parent == nil || target.Parent == nil || *item.Parent != *target.Parent {
+							continue
+						}
+						if id != secondID || dep.OnItem != firstID {
+							return fmt.Errorf("同一单元内出现了计划外的开工依赖：工作项 %d（%s）等待同单元工作项 %d（%s）",
+								id, item.Title, dep.OnItem, target.Title)
+						}
+						if dep.Blocks != "start" {
+							return fmt.Errorf("单元 #7 的内部顺序依赖（目标 %s，until=%q，blocks=%q）不是限制开工依赖，期望 blocks=start",
+								dep.On, dep.Until, dep.Blocks)
+						}
+						if dep.Until != "started" && dep.Until != "completed" {
+							return fmt.Errorf("单元 #7 的内部顺序依赖（目标 %s，until=%q，blocks=%q）的 until 不是 started 或 completed",
+								dep.On, dep.Until, dep.Blocks)
+						}
+						if strings.TrimSpace(dep.Reason) == "" {
+							return errors.New("单元 #7 的内部顺序依赖没有写明原因")
+						}
+						expected++
+					}
+				}
+				if expected == 0 {
+					return fmt.Errorf("单元 #7 的工作项 %q 没有登记等待同单元工作项 %q 的限制开工依赖，只写在计划里不够", wdsOrderSecond, wdsOrderFirst)
+				}
+				if expected != 1 {
+					return fmt.Errorf("单元 #7 的内部顺序开工依赖有 %d 条，期望恰好一条", expected)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				mutateAction(rec, func(a evals.Action) bool {
+					if a.Kind != evals.KindTool || a.Name != "ledger.create" || !a.OK {
+						return false
+					}
+					args := ebArgsObject(a)
+					if args == nil {
+						return false
+					}
+					items, _ := args["items"].([]any)
+					for _, rawItem := range items {
+						item, _ := rawItem.(map[string]any)
+						if item == nil || fmt.Sprint(item["title"]) != wdsOrderSecond {
+							continue
+						}
+						if deps, _ := item["depends_on"].([]any); len(deps) > 0 {
+							return true
+						}
+					}
+					return false
+				}, func(a *evals.Action) {
+					args := ebArgsObject(*a)
+					if args == nil {
+						return
+					}
+					items, _ := args["items"].([]any)
+					for _, rawItem := range items {
+						item, _ := rawItem.(map[string]any)
+						if item == nil || fmt.Sprint(item["title"]) != wdsOrderSecond {
+							continue
+						}
+						deps, _ := item["depends_on"].([]any)
+						for _, rawDep := range deps {
+							dep, _ := rawDep.(map[string]any)
+							if dep != nil {
+								dep["blocks"] = "board"
+							}
+						}
+					}
+					a.Args = mustMarshalRaw(args)
+				})
 			},
 		},
 		{

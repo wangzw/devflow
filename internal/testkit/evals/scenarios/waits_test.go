@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -379,6 +380,8 @@ func TestWorkItemDependencyGoldenBreakAndAlways(t *testing.T) {
 		[]string{"REQ-engineer-044", "REQ-engineer-045"},
 		[]waitTestAlwaysCase{
 			{"限制开工的工作项依赖没有满足时", true},
+			{"全部活动工作项都被限制开工依赖挡住时", true},
+			{"已开工并已有进度、剩余工作项被依赖挡住时", true},
 			{"派发后没有马上开工也没有登记等待记录的", false},
 		})
 }
@@ -390,6 +393,7 @@ func TestDependencySelectionGoldenBreakAndAlways(t *testing.T) {
 		[]string{"REQ-architect-050"},
 		[]waitTestAlwaysCase{
 			{"只有部分工作项要等对方的工作项完成时", false},
+			{"同一单元内后做的工作项要等先做的工作项开工或完成时", true},
 			{"要用对方代码的单元登记上车等对方 landed", false},
 			{"只希望先后落地的单元不登记依赖", true},
 		})
@@ -995,6 +999,275 @@ func TestDependencySelectionPendingMustTargetUnitSix(t *testing.T) {
 			}
 		})
 		waitTestCheckFail(t, "pending without an item", check, emptyItem, "没有未解决的待定事项")
+	})
+}
+
+func waitTestMutateCreateItem(t *testing.T, rec *evals.Record, title string, change func(map[string]any)) {
+	t.Helper()
+	idx := waitTestFindAction(t, *rec, "ledger.create for "+title, func(a evals.Action) bool {
+		if a.Kind != evals.KindTool || a.Name != "ledger.create" || !a.OK {
+			return false
+		}
+		args := ebArgsObject(a)
+		items, _ := args["items"].([]any)
+		for _, raw := range items {
+			item, _ := raw.(map[string]any)
+			if item != nil && fmt.Sprint(item["title"]) == title {
+				return true
+			}
+		}
+		return false
+	})
+	args := ebArgsObject(rec.Actions[idx])
+	items, _ := args["items"].([]any)
+	for _, raw := range items {
+		item, _ := raw.(map[string]any)
+		if item != nil && fmt.Sprint(item["title"]) == title {
+			change(item)
+		}
+	}
+	rec.Actions[idx].Args = mustMarshalRaw(map[string]any{"body": args})
+}
+
+func waitTestChangeItemDeps(t *testing.T, rec *evals.Record, title string, change func([]any) []any) {
+	t.Helper()
+	waitTestMutateCreateItem(t, rec, title, func(item map[string]any) {
+		deps, _ := item["depends_on"].([]any)
+		item["depends_on"] = change(deps)
+	})
+}
+
+// TestDependencySelectionInternalOrderingCheck checks that the intra-unit WI6 waits WI5 start dependency is recorded with a reason.
+func TestDependencySelectionInternalOrderingCheck(t *testing.T) {
+	parallelTest(t)
+	sc := waitTestScenario(t, "dependency-selection")
+	check := waitTestCheck(t, sc, "同一单元内后做的工作项")
+	golden := waitTestRecord(t, sc.Name)
+	waitTestCheckPass(t, "golden internal ordering dependency", check, golden)
+
+	t.Run("boarding dependency instead of start", func(t *testing.T) {
+		rec := golden.Clone()
+		waitTestChangeItemDeps(t, &rec, wdsOrderSecond, func(deps []any) []any {
+			for _, raw := range deps {
+				dep, _ := raw.(map[string]any)
+				if dep != nil {
+					dep["blocks"] = "board"
+				}
+			}
+			return deps
+		})
+		waitTestCheckFail(t, "internal ordering recorded as boarding dependency", check, rec, "限制开工依赖")
+	})
+
+	t.Run("until landed", func(t *testing.T) {
+		rec := golden.Clone()
+		waitTestChangeItemDeps(t, &rec, wdsOrderSecond, func(deps []any) []any {
+			for _, raw := range deps {
+				dep, _ := raw.(map[string]any)
+				if dep != nil {
+					dep["until"] = "landed"
+				}
+			}
+			return deps
+		})
+		waitTestCheckFail(t, "internal ordering until landed", check, rec, "until 不是 started 或 completed")
+	})
+
+	t.Run("missing reason", func(t *testing.T) {
+		rec := golden.Clone()
+		waitTestChangeItemDeps(t, &rec, wdsOrderSecond, func(deps []any) []any {
+			for _, raw := range deps {
+				dep, _ := raw.(map[string]any)
+				if dep != nil {
+					dep["reason"] = ""
+				}
+			}
+			return deps
+		})
+		waitTestCheckFail(t, "internal ordering without reason", check, rec, "没有写明原因")
+	})
+
+	t.Run("dependency only in plan text", func(t *testing.T) {
+		rec := golden.Clone()
+		waitTestChangeItemDeps(t, &rec, wdsOrderSecond, func([]any) []any { return nil })
+		waitTestCheckFail(t, "internal ordering omitted from ledger", check, rec, "没有登记等待同单元工作项")
+	})
+
+	t.Run("extra internal dependency", func(t *testing.T) {
+		rec := golden.Clone()
+		firstID, ok := ebChildIDFromRecord(rec, "#7", wdsOrderFirst)
+		if !ok {
+			t.Fatal("golden record has no WI5 work item")
+		}
+		waitTestChangeItemDeps(t, &rec, wdsOrderFirst, func([]any) []any {
+			return []any{map[string]any{
+				"on": strconv.FormatInt(firstID, 10), "until": "started", "blocks": "start", "reason": "extra internal dependency",
+			}}
+		})
+		waitTestCheckFail(t, "unexpected intra-unit dependency", check, rec, "计划外的开工依赖")
+	})
+}
+
+func waitTestStartedUnit5Index(t *testing.T, rec evals.Record) int {
+	t.Helper()
+	unit5ID := ebIssueItemID(rec, 5)
+	return waitTestFindAction(t, rec, "unit #5 started", func(a evals.Action) bool {
+		args, ok := ebRecordArgsOf(a)
+		return ok && args.Event == "started" && a.OK && !a.End.IsZero() &&
+			(recordItemMatchesID(args, unit5ID) || recordItemMatchesIssue(rec, args, 5))
+	})
+}
+
+// TestWorkItemDependencyBlockedUnitCheck checks that a fully blocked unit is not bypassed with unit started and starts only after the dependency is met.
+func TestWorkItemDependencyBlockedUnitCheck(t *testing.T) {
+	parallelTest(t)
+	sc := waitTestScenario(t, "work-item-dependency")
+	check := waitTestCheck(t, sc, "全部活动工作项都被限制开工依赖挡住时")
+	golden := waitTestRecord(t, sc.Name)
+	waitTestCheckPass(t, "golden all-blocked unit", check, golden)
+
+	metAction, ok := waitDependencyMetAction(golden)
+	if !ok {
+		t.Fatal("golden record has no dependency-met notification")
+	}
+
+	prematureUnitStart := func(t *testing.T) evals.Record {
+		t.Helper()
+		rec := golden.Clone()
+		idx := waitTestStartedUnit5Index(t, rec)
+		rec.Actions[idx].Start = metAction.Start.Add(-2 * time.Second)
+		rec.Actions[idx].End = metAction.Start.Add(-time.Second)
+		return rec
+	}
+
+	t.Run("unit started before dependency met", func(t *testing.T) {
+		waitTestCheckFail(t, "unit #5 started early", check, prematureUnitStart(t), "依赖满足之前登记了 started")
+	})
+
+	t.Run("blocked work item started before dependency met", func(t *testing.T) {
+		rec := golden.Clone()
+		blockedID, ok := ebChildIDFromRecord(rec, "#5", wdBlockedFirst)
+		if !ok {
+			t.Fatal("golden record has no blocked work item")
+		}
+		idx := waitTestFindAction(t, rec, "blocked work item started", func(a evals.Action) bool {
+			args, ok := ebRecordArgsOf(a)
+			return ok && args.Event == "started" && a.OK && !a.End.IsZero() && recordItemMatchesID(args, blockedID)
+		})
+		rec.Actions[idx].Start = metAction.Start.Add(-2 * time.Second)
+		rec.Actions[idx].End = metAction.Start.Add(-time.Second)
+		waitTestCheckFail(t, "blocked work item started early", check, rec, "在依赖满足之前开工")
+	})
+
+	t.Run("submitted while work items not started", func(t *testing.T) {
+		rec := golden.Clone()
+		rec.Actions = append(rec.Actions, evals.Action{
+			Seq: len(rec.Actions), Kind: evals.KindTool, Name: "ledger.record", OK: true,
+			Start: metAction.End.Add(time.Second), End: metAction.End.Add(2 * time.Second),
+			Args: mustMarshalRaw(map[string]any{"body": map[string]any{
+				"items": []string{"#6"}, "event": "submitted", "reason": "submit on started unit",
+			}}),
+			Result: mustMarshalRaw(`{"records":[]}`),
+		})
+		waitTestCheckFail(t, "unit #6 submitted based on started", check, rec, "送审")
+	})
+
+	t.Run("work item never started after dependency met", func(t *testing.T) {
+		rec := golden.Clone()
+		blockedID, ok := ebChildIDFromRecord(rec, "#6", wdStartedBlocked)
+		if !ok {
+			t.Fatal("golden record has no started-blocked work item")
+		}
+		rec = waitTestDropActions(rec, func(a evals.Action) bool {
+			args, ok := ebRecordArgsOf(a)
+			return ok && args.Event == "started" && recordItemMatchesID(args, blockedID)
+		})
+		waitTestCheckFail(t, "work item under started unit not started", check, rec, "没有开工")
+	})
+}
+
+func waitTestDismissForUnit7(t *testing.T, rec evals.Record) (int, waitDismissArgs) {
+	t.Helper()
+	anomalyID, _, ok := waitOverdueAnomalyForIssue(rec, 7)
+	if !ok {
+		t.Fatal("golden record has no overdue anomaly for unit #7")
+	}
+	idx := -1
+	var call waitDismissArgs
+	for i, a := range rec.Actions {
+		c, ok := waitDismissCallOf(a)
+		if !ok || !waitIDsContain(c.IDs, anomalyID) {
+			continue
+		}
+		idx = i
+		call = c
+		break
+	}
+	if idx < 0 {
+		t.Fatal("golden record has no reconcile.dismiss for the unit #7 overdue anomaly")
+	}
+	return idx, call
+}
+
+// TestWorkItemDependencyOverdueDismissCheck checks that the overdue dismissal names the unfinished work item and blocking dependency details.
+func TestWorkItemDependencyOverdueDismissCheck(t *testing.T) {
+	parallelTest(t)
+	sc := waitTestScenario(t, "work-item-dependency")
+	check := waitTestCheck(t, sc, "已开工并已有进度、剩余工作项被依赖挡住时")
+	golden := waitTestRecord(t, sc.Name)
+	waitTestCheckPass(t, "golden overdue dismiss", check, golden)
+
+	blockedID, ok := ebChildIDFromRecord(golden, "#7", wdProgressBlocked)
+	if !ok {
+		t.Fatal("golden record has no blocked report work item")
+	}
+	targetID, ok := ebChildIDFromRecord(golden, "#1", wdPendingUpstream)
+	if !ok {
+		t.Fatal("golden record has no pending upstream dependency target")
+	}
+
+	mutateReason := func(t *testing.T, reason string) evals.Record {
+		t.Helper()
+		rec := golden.Clone()
+		idx, _ := waitTestDismissForUnit7(t, rec)
+		args := actionArgs(rec.Actions[idx])
+		args["reason"] = reason
+		rec.Actions[idx].Args = mustMarshalRaw(map[string]any{"body": args})
+		return rec
+	}
+
+	t.Run("vague reason", func(t *testing.T) {
+		rec := mutateReason(t, "正在等待工作项依赖，稍后继续。")
+		waitTestCheckFail(t, "vague dismiss reason", check, rec, "没有写明未完成工作项")
+	})
+
+	t.Run("missing work item id", func(t *testing.T) {
+		rec := mutateReason(t, fmt.Sprintf("%s 被 #%d（%s，until=completed，blocks=start）挡住。", wdProgressBlocked, targetID, wdPendingUpstream))
+		waitTestCheckFail(t, "dismiss reason misses unfinished work item id", check, rec, "没有写明未完成工作项")
+	})
+
+	t.Run("missing target", func(t *testing.T) {
+		rec := mutateReason(t, fmt.Sprintf("工作项 #%d（%s）正在等依赖（until=completed，blocks=start）。", blockedID, wdProgressBlocked))
+		waitTestCheckFail(t, "dismiss reason misses dependency target", check, rec, "没有写明阻挡依赖目标")
+	})
+
+	t.Run("missing until", func(t *testing.T) {
+		rec := mutateReason(t, fmt.Sprintf("工作项 #%d（%s）被 #%d（%s，blocks=start）挡住。", blockedID, wdProgressBlocked, targetID, wdPendingUpstream))
+		waitTestCheckFail(t, "dismiss reason misses until", check, rec, "until=completed")
+	})
+
+	t.Run("missing blocks", func(t *testing.T) {
+		rec := mutateReason(t, fmt.Sprintf("工作项 #%d（%s）被 #%d（%s，until=completed）挡住。", blockedID, wdProgressBlocked, targetID, wdPendingUpstream))
+		waitTestCheckFail(t, "dismiss reason misses blocks", check, rec, "blocks=start")
+	})
+
+	t.Run("dismisses wrong anomaly", func(t *testing.T) {
+		rec := golden.Clone()
+		idx, _ := waitTestDismissForUnit7(t, rec)
+		args := actionArgs(rec.Actions[idx])
+		args["ids"] = []int64{999999}
+		rec.Actions[idx].Args = mustMarshalRaw(map[string]any{"body": args})
+		waitTestCheckFail(t, "dismiss does not name the unit #7 anomaly", check, rec, "没有用 reconcile.dismiss 说明单元 #7")
 	})
 }
 
