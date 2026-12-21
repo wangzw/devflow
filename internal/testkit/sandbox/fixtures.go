@@ -29,9 +29,9 @@ type fixtureOptions struct {
 	project string
 }
 
-// WithFixtureProject sets the sandbox project name used for the loaded fixture
+// withFixtureProject sets the sandbox project name used for the loaded fixture
 // repository. Without it each load uses a unique project under fixtures/<name>.
-func WithFixtureProject(project string) RepoOption {
+func withFixtureProject(project string) RepoOption {
 	return func(o *fixtureOptions) {
 		o.project = project
 	}

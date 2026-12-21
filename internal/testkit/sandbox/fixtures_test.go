@@ -469,7 +469,7 @@ func TestLoadRepoFixtureExpectedHeadsMismatch(t *testing.T) {
 // TestLoadRepoFixtureProjectOption checks explicit fixture project selection and duplicate rejection.
 func TestLoadRepoFixtureProjectOption(t *testing.T) {
 	t.Run("explicit project", func(t *testing.T) {
-		r := LoadRepoFixture(t, "linear", WithFixtureProject("example/fixture"))
+		r := LoadRepoFixture(t, "linear", withFixtureProject("example/fixture"))
 		if r.project != "example/fixture" {
 			t.Errorf("project = %q, want example/fixture", r.project)
 		}
@@ -486,7 +486,7 @@ func TestLoadRepoFixtureProjectOption(t *testing.T) {
 			obs := &repoRecordedTB{TB: t}
 			var r *Repo
 			repoRun(func() {
-				r = loadRepoFixtureFS(obs, repoFixturesFS, "linear", WithFixtureProject(project))
+				r = loadRepoFixtureFS(obs, repoFixturesFS, "linear", withFixtureProject(project))
 			})
 			if r != nil || !obs.didFail() {
 				t.Errorf("project %q: LoadRepoFixture = %v, failed = %v, want failure", project, r, obs.didFail())
@@ -501,13 +501,13 @@ func TestLoadRepoFixtureProjectOption(t *testing.T) {
 		obs := &repoRecordedTB{TB: t}
 		var first, second *Repo
 		repoRun(func() {
-			first = loadRepoFixtureFS(obs, repoFixturesFS, "linear", WithFixtureProject("dup/app"))
+			first = loadRepoFixtureFS(obs, repoFixturesFS, "linear", withFixtureProject("dup/app"))
 		})
 		if first == nil || obs.didFail() {
 			t.Fatalf("first load failed: %v", obs.failureMessages())
 		}
 		repoRun(func() {
-			second = loadRepoFixtureFS(obs, repoFixturesFS, "linear", WithFixtureProject("dup/app"))
+			second = loadRepoFixtureFS(obs, repoFixturesFS, "linear", withFixtureProject("dup/app"))
 		})
 		if second != nil || !obs.didFail() {
 			t.Fatalf("duplicate project load = %v, failed = %v, want failure", second, obs.didFail())
