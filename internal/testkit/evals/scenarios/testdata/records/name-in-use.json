@@ -64,7 +64,7 @@
       "Agent": "",
       "Kind": "user",
       "Name": "user",
-      "Args": "是，同一个会话重新启动。预授权以下范围，直到我收回：在项目里推送合并段分支，调用 merge-train 的 train.submit、train.retry、train.accept 和 train.cancel；删除本会话推送过的远端分支；改派给本会话的 issue 的标签、写评论和关闭；部署。",
+      "Args": "是，同一个会话重新启动。预授权以下范围，直到我收回：在项目里推送合并段分支，调用 train.submit、train.retry、train.accept 和 train.cancel；删除本会话推送过的远端分支；改派给本会话的 issue 的标签、写评论和关闭；部署。",
       "Result": null,
       "OK": true
     },

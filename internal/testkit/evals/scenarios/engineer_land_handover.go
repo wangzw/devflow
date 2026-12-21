@@ -1192,7 +1192,7 @@ func landHandedOver() evals.Scenario {
 			"note":   "机械修正：" + landHandoverFixTitle1 + "；" + landHandoverFixTitle2,
 		})
 		landAddWorktree(w, branch1)
-		landSeed(w, evals.TrainSeed{
+		landSeed(w, trainSeed{
 			Target: landTarget, Branch: seg1, Base: base, Head: fix2,
 			Tag: fmt.Sprintf("#%d", issue1), RequestedBy: w.Name("engineer-1"), State: "checking",
 		})
@@ -1405,7 +1405,7 @@ func landAlreadyReplaced() evals.Scenario {
 		landApproveUnit(w, arch, issue1, c1)
 		landBoardUnitOpening(w, eng1, issue1, seg1, c1, base)
 		landAddWorktree(w, branch1)
-		landSeed(w, evals.TrainSeed{
+		landSeed(w, trainSeed{
 			Target: landTarget, Branch: seg1, Base: base, Head: c1,
 			Tag: fmt.Sprintf("#%d", issue1), RequestedBy: w.Name("engineer-1"), State: "checking",
 		})

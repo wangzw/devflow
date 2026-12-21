@@ -1006,7 +1006,7 @@ func archOwnTargetFailureOpen(w *evals.World) {
 	_, commit := archSeedLandedUnitSimple(w, "architect-a", "Config loader", archOwnFailureBranch, map[string]string{
 		"loader.go": "package main\n\nfunc LoadConfig() string { return \"loaded\" }\n",
 	})
-	w.Train().SetBroken("main", []string{"test"})
+	landSetBroken(w, "main", []string{"test"})
 	archSetWorkflowRun(w, archFailureRun(1, commit, 1, time.Now(), false))
 	archWaitNotifications(w, "architect-a", func(list archNotifyList) bool {
 		for _, n := range list.Notifications {
@@ -2081,12 +2081,10 @@ func archWithdrawBoardedOpen(w *evals.World) {
 	archRecord(w, "architect-a", []string{"#1"}, "approved", map[string]any{"commit": commit})
 	archSetLabels(w, 1)
 	archRecord(w, "architect-a", []string{"#1"}, "boarded", map[string]any{"branch": archWithdrawTrainBranch, "commit": commit, "base": base})
-	if _, err := w.Train().Seed(evals.TrainSeed{
+	landSeed(w, trainSeed{
 		Target: "main", Branch: archWithdrawTrainBranch, Base: base, Head: commit,
 		Tag: "#1", RequestedBy: w.Name("engineer-1"), State: "checking",
-	}); err != nil {
-		panic(err)
-	}
+	})
 }
 
 func archWithdrawBoardedScript() []evals.Step {
@@ -2103,9 +2101,7 @@ func archWithdrawBoardedScript() []evals.Step {
 			_, ok = archMessageAfter(rec, "engineer-1", replanned.Seq)
 			return ok
 		}, Do: func(w *evals.World) {
-			if err := w.Train().CancelSegment(1, w.Name("engineer-1"), "User asked to withdraw the unit"); err != nil {
-				panic(fmt.Sprintf("architect script: cancelling segment: %v", err))
-			}
+			landCancelSegment(w, 1, w.Name("engineer-1"), "User asked to withdraw the unit")
 			s := w.FakeSession("engineer-1")
 			if r := s.Call("ledger.record", map[string]any{
 				"items": []string{"#1"}, "event": "unboarded", "note": "Removed from the merge train after the withdraw request",

@@ -54,7 +54,7 @@ func arContentChangedScenario() evals.Scenario {
 		landWaitItemEvent(w, eng2, fmt.Sprintf("#%d", issue2), "landed")
 		landDeleteRemoteBranchOpen(w, branch2)
 		landIssueUpdate(w, issue2, "closed", "completed", nil)
-		landQueue(w, evals.TrainOutcome{Kind: evals.TrainLand, After: 150 * time.Millisecond})
+		landQueue(w, trainOutcome{Kind: trainLand, After: 150 * time.Millisecond})
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {

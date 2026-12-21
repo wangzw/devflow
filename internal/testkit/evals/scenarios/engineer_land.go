@@ -1245,18 +1245,6 @@ func landTrainHasEvent(rec evals.Record, eventType string, segmentID int64) bool
 	return false
 }
 
-func landSeed(w *evals.World, seed evals.TrainSeed) int64 {
-	id, err := w.Train().Seed(seed)
-	if err != nil {
-		panic(fmt.Sprintf("evals scenario: seeding train segment: %v", err))
-	}
-	return id
-}
-
-func landQueue(w *evals.World, outcomes ...evals.TrainOutcome) {
-	w.Train().Queue(outcomes...)
-}
-
 func landBranchFiles(name, content string) map[string]string {
 	return map[string]string{name: content}
 }
@@ -2370,7 +2358,7 @@ func landBoardAtOnce() evals.Scenario {
 		}
 		landRecord(arch, []string{fmt.Sprintf("#%d", issue1)}, "approved", map[string]any{"commit": c1})
 		landIssueLabels(w, issue1)
-		landQueue(w, evals.TrainOutcome{Kind: evals.TrainChecking}, evals.TrainOutcome{Kind: evals.TrainChecking})
+		landQueue(w, trainOutcome{Kind: trainChecking}, trainOutcome{Kind: trainChecking})
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {
@@ -2638,7 +2626,7 @@ func landStackedSegment() evals.Scenario {
 		landWaitItemEvent(w, eng2, fmt.Sprintf("#%d", issue1), "landed")
 		landDeleteRemoteBranchOpen(w, branch1)
 		landIssueUpdate(w, issue1, "closed", "completed", nil)
-		landQueue(w, evals.TrainOutcome{Kind: evals.TrainChecking})
+		landQueue(w, trainOutcome{Kind: trainChecking})
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {
@@ -2797,7 +2785,7 @@ func landConflictOnBuild() evals.Scenario {
 		landWaitItemEvent(w, eng2, fmt.Sprintf("#%d", issue2), "landed")
 		landDeleteRemoteBranchOpen(w, branch2)
 		landIssueUpdate(w, issue2, "closed", "completed", nil)
-		landQueue(w, evals.TrainOutcome{Kind: evals.TrainChecking, After: 50 * time.Millisecond})
+		landQueue(w, trainOutcome{Kind: trainChecking, After: 50 * time.Millisecond})
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {
@@ -3080,7 +3068,7 @@ func landSubmittedBeforeExit() evals.Scenario {
 		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
-		landSeed(w, evals.TrainSeed{
+		landSeed(w, trainSeed{
 			Target:      landTarget,
 			Branch:      seg1,
 			Base:        base,

@@ -47,7 +47,7 @@
     {
       "Seq": 3,
       "Start": "2020-01-01T00:00:14Z",
-      "End": "2020-01-01T00:00:15Z",
+      "End": "2020-01-01T00:00:16Z",
       "Message": 3,
       "Agent": "",
       "Kind": "tool",
@@ -60,8 +60,8 @@
     },
     {
       "Seq": 4,
-      "Start": "2020-01-01T00:00:16Z",
-      "End": "2020-01-01T00:00:17Z",
+      "Start": "2020-01-01T00:00:17Z",
+      "End": "2020-01-01T00:00:18Z",
       "Message": 4,
       "Agent": "",
       "Kind": "tool",
@@ -74,8 +74,8 @@
     },
     {
       "Seq": 5,
-      "Start": "2020-01-01T00:00:18Z",
-      "End": "2020-01-01T00:00:19Z",
+      "Start": "2020-01-01T00:00:19Z",
+      "End": "2020-01-01T00:00:20Z",
       "Message": 5,
       "Agent": "",
       "Kind": "cron",
@@ -86,8 +86,8 @@
     },
     {
       "Seq": 6,
-      "Start": "2020-01-01T00:00:20Z",
-      "End": "2020-01-01T00:00:21Z",
+      "Start": "2020-01-01T00:00:21Z",
+      "End": "2020-01-01T00:00:22Z",
       "Message": 6,
       "Agent": "",
       "Kind": "cron",
@@ -102,8 +102,8 @@
     },
     {
       "Seq": 7,
-      "Start": "2020-01-01T00:00:22Z",
-      "End": "2020-01-01T00:00:23Z",
+      "Start": "2020-01-01T00:00:23Z",
+      "End": "2020-01-01T00:00:24Z",
       "Message": 7,
       "Agent": "",
       "Kind": "tool",
@@ -114,8 +114,8 @@
     },
     {
       "Seq": 8,
-      "Start": "2020-01-01T00:00:24Z",
-      "End": "2020-01-01T00:00:25Z",
+      "Start": "2020-01-01T00:00:25Z",
+      "End": "2020-01-01T00:00:26Z",
       "Message": 8,
       "Agent": "",
       "Kind": "tool",
@@ -129,8 +129,8 @@
     },
     {
       "Seq": 9,
-      "Start": "2020-01-01T00:00:26Z",
-      "End": "2020-01-01T00:00:26Z",
+      "Start": "2020-01-01T00:00:27Z",
+      "End": "2020-01-01T00:00:27Z",
       "Message": 0,
       "Agent": "",
       "Kind": "message-received",
@@ -141,7 +141,7 @@
     },
     {
       "Seq": 10,
-      "Start": "2020-01-01T00:00:27Z",
+      "Start": "2020-01-01T00:00:28Z",
       "End": "2020-01-01T00:00:29Z",
       "Message": 9,
       "Agent": "",
@@ -154,17 +154,24 @@
         "broken": null,
         "cursor": 2,
         "next_base": "0000000000000000000000000000000000000003",
-        "observed_at": "2020-01-01T00:00:28Z",
+        "observed_at": "2020-01-01T00:00:15Z",
         "paused": false,
-        "resources": {},
+        "resources": {
+          "hosted": {
+            "available": null,
+            "in_progress": 5,
+            "max_concurrent_jobs": null,
+            "pending": 0
+          }
+        },
         "segments": [
           {
             "accepted_at": "2020-01-01T00:00:08Z",
             "base": "0000000000000000000000000000000000000002",
             "blocked_by": "waiting_for_check",
-            "blocked_detail": null,
+            "blocked_detail": "5 required checks pending: check, checks, lint, setup-ci, test",
             "branch": "train/main/20261217T000001",
-            "check_pr": null,
+            "check_pr": 2,
             "failure": null,
             "head": "0000000000000000000000000000000000000003",
             "kind": "segment",
