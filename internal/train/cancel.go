@@ -36,7 +36,7 @@ func (s *Service) Cancel(ctx context.Context, in CancelRequest) (CancelResponse,
 
 	actor, actorErr := s.ensureActor(segment.Target)
 	if actorErr != nil {
-		return CancelResponse{}, cancelActorProblem(s, actorErr)
+		return CancelResponse{}, failureActionActorProblem(s, actorErr)
 	}
 
 	var outcome voidOutcome
@@ -137,11 +137,4 @@ func cancelProblemFromError(s *Service, err error) *apperr.Error {
 		return contextProblem(s, err)
 	}
 	return newStoreProblem(s, "cancelling segment", err)
-}
-
-func cancelActorProblem(s *Service, err error) *apperr.Error {
-	if errors.Is(err, errActorStopped) {
-		return newInternalProblem(s, err)
-	}
-	return newStoreProblem(s, "resolving target actor", err)
 }

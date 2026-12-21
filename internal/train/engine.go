@@ -672,6 +672,16 @@ func (s *Service) actorForGitHubProblem(ctx context.Context, err error) *apperr.
 	return nil
 }
 
+func (s *Service) actorEnsureProblem(ctx context.Context, err error) *apperr.Error {
+	if err == nil {
+		return nil
+	}
+	if s.contextStopped(ctx) || errors.Is(err, errActorStopped) {
+		return baseServerProblem()
+	}
+	return newInternalProblem(s, err)
+}
+
 func (s *Service) actorFor(ctx context.Context, target string, mode targetEntryMode) (*targetActor, *apperr.Error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -710,21 +720,15 @@ func (s *Service) actorFor(ctx context.Context, target string, mode targetEntryM
 			return nil, newNotFoundProblem("target not found", "target is not registered or is invalid")
 		}
 		a, ensureErr := s.ensureActor(target)
-		if ensureErr != nil {
-			if s.contextStopped(ctx) || errors.Is(ensureErr, errActorStopped) {
-				return nil, baseServerProblem()
-			}
-			return nil, newInternalProblem(s, ensureErr)
+		if perr := s.actorEnsureProblem(ctx, ensureErr); perr != nil {
+			return nil, perr
 		}
 		return a, nil
 	}
 	if found && row.InvalidAt == nil && targetHasBaseline(row) {
 		a, ensureErr := s.ensureActor(target)
-		if ensureErr != nil {
-			if s.contextStopped(ctx) || errors.Is(ensureErr, errActorStopped) {
-				return nil, baseServerProblem()
-			}
-			return nil, newInternalProblem(s, ensureErr)
+		if perr := s.actorEnsureProblem(ctx, ensureErr); perr != nil {
+			return nil, perr
 		}
 		return a, nil
 	}
@@ -743,11 +747,8 @@ func (s *Service) actorFor(ctx context.Context, target string, mode targetEntryM
 	}
 	if found && row.InvalidAt == nil && targetHasBaseline(row) {
 		a, ensureErr := s.ensureActor(target)
-		if ensureErr != nil {
-			if s.contextStopped(ctx) || errors.Is(ensureErr, errActorStopped) {
-				return nil, baseServerProblem()
-			}
-			return nil, newInternalProblem(s, ensureErr)
+		if perr := s.actorEnsureProblem(ctx, ensureErr); perr != nil {
+			return nil, perr
 		}
 		return a, nil
 	}
@@ -819,11 +820,8 @@ func (s *Service) actorFor(ctx context.Context, target string, mode targetEntryM
 				reserved = false
 			}
 			a, aerr := s.ensureActor(target)
-			if aerr != nil {
-				if s.contextStopped(ctx) || errors.Is(aerr, errActorStopped) {
-					return nil, baseServerProblem()
-				}
-				return nil, newInternalProblem(s, aerr)
+			if perr := s.actorEnsureProblem(ctx, aerr); perr != nil {
+				return nil, perr
 			}
 			return a, nil
 		}
@@ -862,11 +860,8 @@ func (s *Service) actorFor(ctx context.Context, target string, mode targetEntryM
 	var ensureErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		a, ensureErr = s.ensureActor(target)
-		if ensureErr != nil {
-			if s.contextStopped(ctx) || errors.Is(ensureErr, errActorStopped) {
-				return nil, baseServerProblem()
-			}
-			return nil, newInternalProblem(s, ensureErr)
+		if perr := s.actorEnsureProblem(ctx, ensureErr); perr != nil {
+			return nil, perr
 		}
 		_, runErr = a.commit(ctx, func(tx *gorm.DB, _ *eventBatch) error {
 			if s.contextStopped(ctx) {
@@ -940,11 +935,8 @@ func (s *Service) registrationTargetMissing(ctx context.Context, target string, 
 		return nil, newNotFoundProblem("target not found", "target branch does not exist")
 	}
 	a, err := s.ensureActor(target)
-	if err != nil {
-		if s.contextStopped(ctx) || errors.Is(err, errActorStopped) {
-			return nil, baseServerProblem()
-		}
-		return nil, newInternalProblem(s, err)
+	if perr := s.actorEnsureProblem(ctx, err); perr != nil {
+		return nil, perr
 	}
 	repo := s.repoKey()
 	marked := false
