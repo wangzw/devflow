@@ -1,0 +1,95 @@
+package github
+
+import (
+	"errors"
+	"sync"
+	"time"
+)
+
+const (
+	defaultPerTick     = 64
+	defaultQuotaLimit  = 5000
+	defaultReserveMin  = 200
+	defaultBackoffMax  = 20 * time.Second
+	quotaRefillShare   = 0.8
+	quotaWindowSeconds = 3600.0
+)
+
+// Budget configures the shared request budget. Its zero value uses a per-view
+// tick limit of 64 requests, an initial quota of 5000 tokens refilled at 80% of
+// the quota per hour, a reserve of the larger of 10% of the quota and 200
+// tokens, and a 20-second backoff ceiling.
+type Budget struct {
+	perTick    int
+	limit      int64
+	reserve    int64
+	backoffMax time.Duration
+}
+
+// requestPurpose orders requests from optional discovery reads to emergency
+// writes. Higher values are admitted first while resources are scarce or a
+// backoff probe is pending.
+type requestPurpose int
+
+const (
+	discovery requestPurpose = iota
+	judgment
+	write
+	emergency
+)
+
+var errBudgetExhausted = errors.New("request budget exhausted")
+
+// tickCounter bounds judgment requests per view within one tick. A nil
+// *tickCounter disables tick accounting.
+type tickCounter struct {
+	mu      sync.Mutex
+	perTick int
+	used    int
+}
+
+func newTickCounter(perTick int) *tickCounter {
+	if perTick <= 0 {
+		perTick = defaultPerTick
+	}
+	return &tickCounter{perTick: perTick}
+}
+
+func (t *tickCounter) allows() bool {
+	if t == nil {
+		return true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.used < t.perTick
+}
+
+func (t *tickCounter) record() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.used++
+	t.mu.Unlock()
+}
+
+func (t *tickCounter) count() int {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.used
+}
+
+func quotaRefillRate(limit int64) float64 {
+	return quotaRefillShare * float64(limit) / quotaWindowSeconds
+}
+
+func defaultReserve(limit int64) int64 {
+	reserve := limit * 10 / 100
+	if reserve < defaultReserveMin {
+		reserve = defaultReserveMin
+	}
+	return reserve
+}
