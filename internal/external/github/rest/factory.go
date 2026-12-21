@@ -75,9 +75,7 @@ func New(cfg Config) (Factory, error) {
 		recorder:             resolved.recorder,
 		maxResponseBodyBytes: resolved.maxResponseBodyBytes,
 	}
-	noRedirect := *resolved.httpClient
-	noRedirect.CheckRedirect = noAutoRedirect
-	f.noRedirectClient = &noRedirect
+	f.noRedirectClient = clientWithoutRedirects(resolved.httpClient)
 
 	f.addCredentialResetHook(f.admission.resetCredentialState)
 	if creds, ok := resolved.tokenSource.(*Credentials); ok {
