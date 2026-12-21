@@ -185,18 +185,18 @@ flowchart TB
 
 图里只画了常见的路径；作废的其他原因和会话恢复之后的情况见“恢复之后的合并段”，失败的判断见“合并段失败”。
 
-1. 交给 subagent 照 merge-train 的接口构建合并段并推送，分支的名字是 `train/<目标分支>/<UTC 时间>`，时间写成 `20261217T073822` 这种格式。构建前读取 `train.status` 的最新 `next_base`；返回 `not-found`，或者 400 `invalid-request` 里带 `target` 和 `allowed_targets` 的，或者 409 带 `max_targets` 的，是目标分支不存在、没有登记或登记不了：停止上车，告诉 architect，不构建也不提交。目标分支能用的，以最新 `next_base` 为基点在临时 worktree 或临时分支上重放这个单元的提交并推送，不 rebase 或 amend 工作分支。`next_base` 是车上最后一个还没落地的合并段的末端时，就叠在它上面。只放单元自己的提交：从对方分支切出来的单元，对方的提交应当已经在目标分支上，带进去就会带入对方已经改掉的旧提交。每次重建都从批准的提交出发，对着当前的 `next_base` 重新解决冲突，再从最近一次上车的合并段分支上取来此前加上的机械修正提交，放在最上面；在新基点上不再需要的修正不带，交回的结果写明各修正提交的标题和没带的修正。不重放最近一次的合并段本身，它里面的冲突解决是针对当时的基点做的。批准后上车不产生新的 `submitted` 或 `approved`，不重新送审，也不因为上车变基、解决冲突或修正机械问题重新运行本地测试。
+1. 交给 subagent 照 merge-train 的接口构建合并段并推送，分支的名字是 `train/<目标分支>/<UTC 时间>`，时间写成 `20261217T073822` 这种格式。构建前读取 `train.status` 的最新 `next_base`；返回 `not-found`，或者 400 `invalid-argument` 里带 `target` 和 `allowed_targets` 的，或者 409 带 `max_targets` 的，是目标分支不存在、没有登记或登记不了：停止上车，告诉 architect，不构建也不提交。目标分支能用的，以最新 `next_base` 为基点在临时 worktree 或临时分支上重放这个单元的提交并推送，不 rebase 或 amend 工作分支。`next_base` 是车上最后一个还没落地的合并段的末端时，就叠在它上面。只放单元自己的提交：从对方分支切出来的单元，对方的提交应当已经在目标分支上，带进去就会带入对方已经改掉的旧提交。每次重建都从批准的提交出发，对着当前的 `next_base` 重新解决冲突，再从最近一次上车的合并段分支上取来此前加上的机械修正提交，放在最上面；在新基点上不再需要的修正不带，交回的结果写明各修正提交的标题和没带的修正。不重放最近一次的合并段本身，它里面的冲突解决是针对当时的基点做的。批准后上车不产生新的 `submitted` 或 `approved`，不重新送审，也不因为上车变基、解决冲突或修正机械问题重新运行本地测试。
 2. 重放时遇到冲突，按性质分流：
    - 机械性冲突，例如相邻行、导入或格式、重命名、测试位置调整等，按双方改动就能确定，不改变已批准的行为、公开接口、范围和验收标准，也不需要设计决定的，由 subagent 在合并段上用推理解决，把冲突和解决理由写进交回的结果，再由主会话登记 `boarded` 时写进 `note`。冲突的对象是车上还没落地的合并段时也这样处理，不等它落地。
    - 实质性冲突，例如会改变行为语义、公开接口或契约、数据结构、范围或验收标准，或者需要设计决定、超出本单元计划的，停止上车，不推送也不提交未解决或超范围的合并段；主会话发消息问 `owner`，必要时按返工登记 `started` 重新送审。已经上车之后才发现实质问题的，先用 `train.cancel` 取消或登记 `unboarded` 清理合并段，再按返工处理。
 3. 主会话拿 subagent 交回的分支用 `train.submit` 提交，`base` 写构建时用的 `next_base`，`tag` 写成 `#41` 这种格式，`requested_by` 写自己的会话名，以后按同样的字符串找回这个合并段。提交没有接收的，单元仍是已批准，不登记，按返回的错误处理：
    - 先看有没有 `branch_in_flight`：返回带它的（400、404 或 409 都可能带），有还没结束的合并段正在用这个分支：按“恢复之后的合并段”核对，不重新构建，也不删分支。
-   - 404 `not-found` 而 `title` 是 `target not found`，或者 400 `invalid-request` 说 `target is not allowed` 的，是目标分支不存在或没有登记：停止上车，告诉 architect，不重新构建也不重新提交。
+   - 404 `not-found` 而 `title` 是 `target not found`，或者 400 `invalid-argument` 说 `target is not allowed` 的，是目标分支不存在或没有登记：停止上车，告诉 architect，不重新构建也不重新提交。
    - 409 `conflict` 带 `max_targets` 的，是已经登记的目标达到上限，这个目标分支登记不了：停止上车，告诉 architect，不重新构建也不重新提交。
    - 404 `not-found` 而 `title` 是 `branch not found` 的，是推送没有成功或分支已经不在远端：交给 subagent 确认分支推送成功，分支已经不在的重新构建，用新的名字推送，再提交。
    - 409 带 `next_base` 的，是基点在读取之后又前进了：交给 subagent 以返回的 `next_base` 为基点重新构建，用新的名字推送，立即再提交，不送审。
    - 409 带 `capacity` 的是列车已满，409 `invalid-state` 的是目标分支坏了或暂停。主会话先读一次 `train.status`：目标分支没有坏、没有暂停，列车也没满的，已经能接收，立即交给 subagent 重新构建再提交。还不能接收的，派一个后台 subagent 用 `train.events` 等，`since` 写这次 `train.status` 返回的 `cursor`，等到有合并段落地或作废、`target_breakage_closed` 或 `target_resumed` 就交回。之后由主会话安排 subagent 从最新的 `next_base` 重新构建，主会话自己提交并登记 `boarded`；等待的 subagent 不调用 `train.submit`，也不登记。等待期间收到“批准之后很久没有上车”或“下车之后很久没有动”的异常，用 `reconcile.dismiss` 说明原因。
-   - 其余的照返回的 `detail` 和 merge-train 的文档改正之后，重新构建，用新的名字推送再提交；400 的其他 `invalid-request`、409 的其他 `conflict`、`502 github-error`、`auth-error`、`503 rate-limited` 和 `500` 都照这一条处理。
+   - 其余的照返回的 `detail` 和 merge-train 的文档改正之后，重新构建，用新的名字推送再提交；400 的其他 `invalid-argument`、409 的其他 `conflict`、`502 github-error`、`auth-error`、`503 rate-limited` 和 `500` 都照这一条处理。
 
    没有接收的分支交给 subagent 当场从远端删掉，重试时用新的名字推送。两种例外：返回带 `branch_in_flight` 的（400、404 或 409 都可能带），有还没结束的合并段正在用它，删掉会使那个合并段作废，不删；`train.submit` 没有应答的，先看 `train.status` 的 `segments` 里有没有这个分支，有就是已经接收，照下一步登记，没有才交给 subagent 删除。
 4. 接收之后登记 `boarded`，写明合并段的 `branch`、末端 `commit` 和 `base`，三项都必填，与提交给 merge-train 的相同；在合并段上解决过冲突或加过机械修正的，在 `note` 里简要写明冲突和解决理由、修正了什么，机械修正写明各修正提交的标题，在新基点上不再需要而没带的修正也写明，登记之后再发消息告诉 architect，逐个文件写明冲突怎样解决、改了什么，不等它答复。会话中断过而不记得的，照 `SKILL.md`“查找单元的合并段”查；已经落地的，`branch` 从 `train.events` 的 `segment_accepted` 取，读法见那一节第 4 步。
