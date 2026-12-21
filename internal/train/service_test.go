@@ -245,9 +245,9 @@ func TestServiceDefaultRecorderUsesMetricsNoop(t *testing.T) {
 func TestServiceMetricsNoopRecorderInjectedFromSharedMetrics(t *testing.T) {
 	serviceTestSetSeams(t, serviceTestDefaultSeams())
 	noop, reader := metrics.NewNoop()
-	var shared metrics.Recorder = noop
-	var restRecorder github.Recorder = shared
-	var back metrics.Recorder = restRecorder
+	shared := noop
+	restRecorder := shared
+	back := restRecorder
 	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 	clk := &serviceTestClock{now: base}
 	svc, err := New(Options{

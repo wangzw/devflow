@@ -778,15 +778,15 @@ func TestSeamContractRecorderTypesUseSharedMetrics(t *testing.T) {
 	serviceOpts.Recorder = shared
 	var managerOpts ManagerOptions
 	managerOpts.Recorder = shared
-	var restRecorder github.Recorder = shared
-	var back metrics.Recorder = restRecorder
+	restRecorder := shared
+	back := restRecorder
 	if serviceOpts.Recorder != shared || managerOpts.Recorder != shared || back != shared {
 		t.Fatal("recorder assignments did not preserve the shared metrics.Recorder value")
 	}
 
-	var restLabels github.Labels = metrics.Labels{"method": "BranchHead"}
-	var plain map[string]string = restLabels
-	var labels metrics.Labels = plain
+	restLabels := metrics.Labels{"method": "BranchHead"}
+	plain := restLabels
+	labels := plain
 	if len(labels) != 1 || labels["method"] != "BranchHead" {
 		t.Fatalf("label aliases round trip = %v, want method=BranchHead", labels)
 	}

@@ -619,8 +619,8 @@ func TestManagerWithoutMetricsRecorderRecordsNoHistograms(t *testing.T) {
 func TestManagerMetricsNoopRecorderInjectedFromSharedMetrics(t *testing.T) {
 	managerTestUseBaselineSeams(t)
 	noop, reader := metrics.NewNoop()
-	var shared metrics.Recorder = noop
-	var restRecorder github.Recorder = shared
+	shared := noop
+	restRecorder := shared
 	ext := &managerTestExternal{}
 	project := managerTestProject(141, "acme/noop-explicit")
 	ext.setProjects(project)
@@ -667,7 +667,7 @@ func TestManagerMetricsNoopRecorderInjectedFromSharedMetrics(t *testing.T) {
 
 func TestManagerProjectRecorderExplicitNoopBase(t *testing.T) {
 	noop, reader := metrics.NewNoop()
-	var base metrics.Recorder = noop
+	base := noop
 	rec := projectMetricsRecorder{base: base, project: "acme/app"}
 	rec.RecordHistogram("devflow_github_request_duration_seconds", github.Labels{
 		"method": "BranchHead", "outcome": "ok",
