@@ -32,7 +32,7 @@ skill 模块是名为 devflow-workflow 的 skill，源文件在 `skills/devflow-
 - 保存事实、推导当前状态、发出通知和提出异常，由服务的 [ledger](design-ledger.md)、[notify](design-notify.md) 和 [reconcile](design-reconcile.md) 负责。
 - 规则文件的格式、解析和计时的算法，由 [reconcile](design-reconcile.md) 规定。
 - issue 和评论怎样写，issue 的类型、状态标签和关闭原因的含义，以及工作分支的命名，由 develop-convention skill 规定。
-- 合并段的排队、检查和落地，由 merge-train 负责。
+- 合并段的排队、检查和落地，由服务内的 [train](design-train.md) 负责。
 - 项目自己的编码、测试、评审和文档规范，包括送审之前要过哪些检查。计划照项目的规范写明，skill 不规定。
 - 会话的权限设置、消息怎样接收、用什么工具派出 agent，由 Claude Code 和用户的设置决定。用户个人的沟通、写作和命令行习惯也不写进 skill。哪些工作要交给 Workflow 和 subagent、派出之后登记什么，由 skill 规定（REQ-engineer-046、REQ-workflow-057）。
 
@@ -89,7 +89,7 @@ skill 安装之后读不到本仓库的设计文档，所以正文不链接 `doc
 
 批准即上车授权：`references/engineer.md` 写明批准之后在临时 worktree 或临时分支上基于最新 `next_base` 构建合并段，机械性冲突在合并段上用推理解决并写明理由，直接上车，不重新送审、不因上车变基、解决冲突或修正机械问题重新运行本地测试；实质冲突停止上车并先问 architect（REQ-engineer-022、REQ-engineer-050）。`approval-content-changed` 是可选规则能力，只在规则文件显式配置 `same-change` 时由服务按规则 `tell` 发给 `owner` 和 `assignee`；随仓库规则不在 `boarded` 上配置 `same-change`，默认流程不提出。`references/architect.md` 的“收到异常”写明确属需要改变的实质内容变化时要求 engineer 取消还在车上的合并段并登记 `unboarded`，再按返工重新送审并评审，原合并段分支按下车规则删除，上面有机械修正的留到修正随返工改到工作分支之后再删，内容相同或已纠正按常规处理，不为相同内容再次批准；合理情况可用 `reconcile.dismiss` 说明，之后不再为同一个上车事件提出（REQ-architect-060）。`references/engineer.md` 写明核对合并段与锚点内容，确属实质变化时先取消还在车上的合并段并登记 `unboarded`，再登记 `started` 并重新送审取得新批准，原合并段分支上有机械修正的留到修正随返工改到工作分支之后再删，属于误报或已纠正按常规处理或说明原因（REQ-engineer-050）。
 
-合并列车的工作流程写在 `SKILL.md` 的“合并列车”和 `references/engineer.md` 的“上车”“合并段失败”“目标分支故障”（[ADR-approval-authorizes-boarding](../../adr/adr-approval-authorizes-boarding.md)）。目标是缩短从批准到提交合并段、从提交到落地这两段时间。不上车必须有 `SKILL.md` 的“合并列车”写明的理由，或者用户的决定：限制上车的依赖没有满足，architect 登记了要求停下的计划变更，实质冲突或实质问题在等 architect 答复（包括两个单元只有合在一起才能通过检查、等它合成一个单元），merge-train 不接收（目标分支坏了、暂停、列车已满，或者目标分支不存在、没有登记、登记不了），没有推送或提交合并列车的授权，或者 devflow 服务连不上。已批准的单元，包括进入 `unboarded`、还要用同一批准重新上车的单元，不得登记 `load`、`conflict` 和 `external` 等待记录；这三种等待记录不是不上车的理由（REQ-workflow-063、REQ-ledger-068）。服务拒绝已批准、已送审、已上车等状态，但接受 `Unboarded` 的状态登记，因为服务分不出下车之后是实质返工还是用同一批准重新上车；同一批准重新上车由 skill 禁止，实质返工、还没有登记 `started` 的下车单元可以登记这三种等待。architect 或其他会话以别的理由要求推迟的，engineer 照常上车；architect 不以别的理由要求推迟，也不用 `replanned` 让单元等别的单元或前面的合并段落地。合并段叠在车上还没落地的合并段后面，不等它们落地（REQ-workflow-063）。上车变基或解决冲突引入的机械问题在同一批准下修正后重建（REQ-engineer-029）；工作分支上原有的机械问题同样处理，判断标准是修正前后已批准的行为和测试的预期都不变。合并段由批准的提交和此前加的机械修正组成，修正作为单独的提交放在最上面，`boarded` 的 `note` 写明各修正提交的标题；每次重建都从批准的提交出发，对着当前的 `next_base` 重新解决冲突，再从最近一次上车的合并段分支上取来仍需要的修正，不重放最近一次的合并段本身；这个分支是修正的存放处，用同一批准重建时等新合并段被接收之后再删（REQ-engineer-055）。提交被拒时，返回 `target not found`、目标不在允许列表里或 `max_targets` 的停止并告诉 architect，不重新构建也不重新提交；`branch not found` 的确认推送后重新提交；带 `branch_in_flight` 的按恢复之后的合并段核对，不删分支也不重新提交；基点过期的立即按返回的 `next_base` 重建；列车已满、目标分支坏了或暂停的，先读 `train.status`，还不能接收的从它返回的 `cursor` 开始等列车重新接收；紧急提交同样按这些错误处理，基点不是插入点的以返回的 `insert_points` 的第一项重建，落地结果未知的先调用 `train.sync` 再重建；其余错误照 `detail` 改正后重新构建，没有接收的分支当场删除，带 `branch_in_flight` 的除外（REQ-engineer-052）。时好时坏的测试事后修复，不靠挡住碰巧遇上它的合并段来修：遇上的合并段重试或放行，它的 issue 由 architect 登记成单元，先于功能开发派发修复。具体做法：已登记的重试并把这一轮补到 issue；新出现的由 engineer 先开 Bug issue 再重试一次，通过的由 architect 登记成单元并派发修复；重试之后仍然失败的交 architect 分析，与本单元无关的答复放行，engineer 用 `train.accept`，它把失败段在本地改为 `passed`、记录 `accepted_failure` 和原因并追加 `segment_passed` 事件（payload 带 `accepted_failure=true` 和原因），但不改 GitHub 上的检查结果；已经知道目标分支设了必需检查保护的改为再重试一次，这一次仍然失败的、失败只来自 commit status 而重试被拒的，取消之后用同一批准重建；放行之后目标分支设了必需检查保护时，merge-train 落地被拒绝后不产生 `segment_landed`、失败或作废事件，`blocked_by` 为 `branch_protected` 只能从 `train.status` 看到，所以等待的 subagent 每轮 `train.events` 返回和等候到期都读 `train.status`，看到后立即交回，主会话告诉 architect 目标分支有必需检查保护，并用 `train.cancel` 取消、登记 `unboarded`、用同一批准重建，让新合并段重新运行检查（REQ-engineer-053、REQ-architect-064）。冲突解决和机械修正由 engineer 写进 `boarded` 的 `note` 并告诉 architect，architect 在合并段检查期间查看，不挡住上车（REQ-engineer-054、REQ-architect-063）。
+合并列车的工作流程写在 `SKILL.md` 的“合并列车”和 `references/engineer.md` 的“上车”“合并段失败”“目标分支故障”（[ADR-approval-authorizes-boarding](../../adr/adr-approval-authorizes-boarding.md)）。目标是缩短从批准到提交合并段、从提交到落地这两段时间。不上车必须有 `SKILL.md` 的“合并列车”写明的理由，或者用户的决定：限制上车的依赖没有满足，architect 登记了要求停下的计划变更，实质冲突或实质问题在等 architect 答复（包括两个单元只有合在一起才能通过检查、等它合成一个单元），train 模块不接收（目标分支坏了、暂停、列车已满，或者目标分支不存在、没有登记、登记不了），没有推送或提交合并列车的授权，或者 devflow 服务连不上。已批准的单元，包括进入 `unboarded`、还要用同一批准重新上车的单元，不得登记 `load`、`conflict` 和 `external` 等待记录；这三种等待记录不是不上车的理由（REQ-workflow-063、REQ-ledger-068）。服务拒绝已批准、已送审、已上车等状态，但接受 `Unboarded` 的状态登记，因为服务分不出下车之后是实质返工还是用同一批准重新上车；同一批准重新上车由 skill 禁止，实质返工、还没有登记 `started` 的下车单元可以登记这三种等待。architect 或其他会话以别的理由要求推迟的，engineer 照常上车；architect 不以别的理由要求推迟，也不用 `replanned` 让单元等别的单元或前面的合并段落地。合并段叠在车上还没落地的合并段后面，不等它们落地（REQ-workflow-063）。上车变基或解决冲突引入的机械问题在同一批准下修正后重建（REQ-engineer-029）；工作分支上原有的机械问题同样处理，判断标准是修正前后已批准的行为和测试的预期都不变。合并段由批准的提交和此前加的机械修正组成，修正作为单独的提交放在最上面，`boarded` 的 `note` 写明各修正提交的标题；每次重建都从批准的提交出发，对着当前的 `next_base` 重新解决冲突，再从最近一次上车的合并段分支上取来仍需要的修正，不重放最近一次的合并段本身；这个分支是修正的存放处，用同一批准重建时等新合并段被接收之后再删（REQ-engineer-055）。提交被拒时，返回 `target not found`、目标不在允许列表里或 `max_targets` 的停止并告诉 architect，不重新构建也不重新提交；`branch not found` 的确认推送后重新提交；带 `branch_in_flight` 的按恢复之后的合并段核对，不删分支也不重新提交；基点过期的立即按返回的 `next_base` 重建；列车已满、目标分支坏了或暂停的，先读 `train.status`，还不能接收的从它返回的 `cursor` 开始等列车重新接收；紧急提交同样按这些错误处理，基点不是插入点的以返回的 `insert_points` 的第一项重建，落地结果未知的先调用 `train.sync` 再重建；其余错误照 `detail` 改正后重新构建，没有接收的分支当场删除，带 `branch_in_flight` 的除外（REQ-engineer-052）。时好时坏的测试事后修复，不靠挡住碰巧遇上它的合并段来修：遇上的合并段重试或放行，它的 issue 由 architect 登记成单元，先于功能开发派发修复。具体做法：已登记的重试并把这一轮补到 issue；新出现的由 engineer 先开 Bug issue 再重试一次，通过的由 architect 登记成单元并派发修复；重试之后仍然失败的交 architect 分析，与本单元无关的答复放行，engineer 用 `train.accept`，它把失败段在本地改为 `passed`、记录 `accepted_failure` 和原因并追加 `segment_passed` 事件（payload 带 `accepted_failure=true` 和原因），但不改 GitHub 上的检查结果；已经知道目标分支设了必需检查保护的改为再重试一次，这一次仍然失败的、失败只来自 commit status 而重试被拒的，取消之后用同一批准重建；放行之后目标分支设了必需检查保护时，train 模块落地被拒绝后不产生 `segment_landed`、失败或作废事件，`blocked_by` 为 `branch_protected` 只能从 `train.status` 看到，所以等待的 subagent 每轮 `train.events` 返回和等候到期都读 `train.status`，看到后立即交回，主会话告诉 architect 目标分支有必需检查保护，并用 `train.cancel` 取消、登记 `unboarded`、用同一批准重建，让新合并段重新运行检查（REQ-engineer-053、REQ-architect-064）。冲突解决和机械修正由 engineer 写进 `boarded` 的 `note` 并告诉 architect，architect 在合并段检查期间查看，不挡住上车（REQ-engineer-054、REQ-architect-063）。
 
 同一单元内后做的工作项要等另一个工作项开工或完成才能开始时，architect 必须把这条会挡住开工的内部顺序登记为该工作项的限制开工依赖：`on` 写被等的工作项，`until` 写 `started` 或 `completed`，`blocks` 为 `start`，并写明原因，不能只把先后写在计划里（REQ-architect-050）。服务只按账上的依赖判断，计划里的顺序不算；例如 #351 中工作项 58（WI6）在计划里排在 WI5 后面，但账上没有依赖，就不算被挡住。WI6 等 WI5 的依赖由 owner 在 #351 收尾后补登，本任务不修改 #351 的账。
 
@@ -231,7 +231,7 @@ advisories:
 - `created`、`reopened` 到 `dispatched` 的单元时限按单元自己的限制开工依赖历史阻塞时段扣除：依赖满足前不计时，依赖满足后从满足时恢复，满足后再次不满足的再次暂停；工作项上的限制开工依赖和单元的限制上车依赖不扣除，没有单元限制开工依赖的单元照原规则计时（REQ-reconcile-023、REQ-reconcile-074）。
 - 目标分支的两条时限不属于某个条目，`owner` 指本项目所有条目的 owner。
 - `previous` 覆盖单元的开工、送审、批准、退回、上车、落地和完成（REQ-workflow-035），三个 `require` 覆盖开工、上车和任务完成的条件（REQ-workflow-036）。重新开始的单元要先派发才能开工，所以 `reopened` 不在开工的前一件事里。
-- `previous` 的可选键 `same-change: <anchor-event>` 是通用的改动身份比对能力，指定锚点事件（REQ-reconcile-070）。随仓库规则不在 `boarded` 规则上配置这个键：批准即上车授权，批准后基于最新 `next_base` 变基或解决机械性冲突直接上车，不要求重新送审、重新评审或重新运行本地测试（REQ-workflow-060、REQ-engineer-050）。服务不认识流程，只在 `rules.yaml` 配置了 `same-change` 时核对，不内置这个判断；显式配置时比较 boarded 合并段与最近一次批准的严格树变化，相同则沿用批准，不产生异常、不需要重新评审，不同则提出 `approval-content-changed` 并要求重新评审。无论是否配置，merge-train 仍为新合并段运行全部必需检查，不沿用旧检查结果（REQ-workflow-061）。
+- `previous` 的可选键 `same-change: <anchor-event>` 是通用的改动身份比对能力，指定锚点事件（REQ-reconcile-070）。随仓库规则不在 `boarded` 规则上配置这个键：批准即上车授权，批准后基于最新 `next_base` 变基或解决机械性冲突直接上车，不要求重新送审、重新评审或重新运行本地测试（REQ-workflow-060、REQ-engineer-050）。服务不认识流程，只在 `rules.yaml` 配置了 `same-change` 时核对，不内置这个判断；显式配置时比较 boarded 合并段与最近一次批准的严格树变化，相同则沿用批准，不产生异常、不需要重新评审，不同则提出 `approval-content-changed` 并要求重新评审。无论是否配置，train 模块仍为新合并段运行全部必需检查，不沿用旧检查结果（REQ-workflow-061）。
 - 没有提交的单元送审和批准时都不写提交，`same-commit` 视为相同；显式配置的 `same-change` 遇到 `no-commits` 不做内容断言，也不冻结（REQ-reconcile-071）。
 - `issue-state` 只写 issue 应当开着的状态（REQ-workflow-037）。落地、完成和撤回之后 issue 应当关闭，由服务内置的核对负责。派发、上车和下车不改变 issue 状态，所以写的是它们之前的状态，`by` 也取当时负责改的一方。
 - 任务的 `unit-dispatched` 成立之后，以它为准，不再看 `created` 和 `reopened`。
@@ -301,7 +301,7 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 
 `timeout` 以毫秒为单位，是一次调用的最长时间，这里是 5 分钟，与服务[写应答的时限](design-host.md#监听与时限)相同。不写时，服务 60 秒之内没有开始应答的，这次调用就失败（[REF-claude-code-mcp](../../references.md)）。登记提交可能用满这 60 秒：要抓取目标分支才能确认提交的，每次抓取最长 30 秒，`commit` 和 `base` 都要抓取的可能有两次，见 [external](design-external.md)。因超时而失败的，会话重试得到原来那条登记，不会重复。
 
-这份配置只由启动脚本传给它启动的会话，不写进项目或用户的 MCP 配置。没有经过启动脚本的会话因此看不到 devflow 的工具，不会带着空的标识去调用。脚本不使用 `--strict-mcp-config`，项目原有的 MCP 配置照常有效，两种会话由此使用 merge-train 的工具。
+这份配置只由启动脚本传给它启动的会话，不写进项目或用户的 MCP 配置。没有经过启动脚本的会话因此看不到 devflow 的工具，不会带着空的标识去调用。脚本不使用 `--strict-mcp-config`，项目原有的 MCP 配置照常有效，两种会话由此使用 devflow 服务通过同一 MCP 服务提供的工具。
 
 ## 依赖
 
@@ -309,9 +309,9 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 |---|---|---|
 | devflow 服务 | 登记、查询账和通知、核对 | 只通过工具使用，约定见[与服务的约定](#与服务的约定) |
 | Claude Code（[REF-claude-code-cli](../../references.md)） | 运行会话，会话之间发消息，派出实施和评审的 agent | 见[对 Claude Code 的要求](#对-claude-code-的要求) |
-| merge-train（[REF-merge-train](../../references.md)） | 取得基点，提交、重试和取消合并段，等待结果 | 需要 merge-train 0.2.0+dev-1f495bb 或更新的版本。怎样构建和提交照它的接口，skill 不复述。合并段由 engineer 提交和处理。architect 只用它确认合并列车恢复接收（REQ-architect-035），以及在原来的 engineer 没有回应又没有人可换时取消合并段（REQ-architect-022）。目标分支自身的检查失败期间，它只接收紧急的合并段，修复目标分支的单元以这种方式提交 |
+| train 模块（[train](design-train.md)） | 取得基点，提交、重试和取消合并段，等待结果 | 随 devflow 服务提供，启用 `train.enabled: true` 后可用；通过 `mcp__devflow__train_*` MCP 工具与 HTTP `/api/v1/trains` 操作，`train.event` 是 `devflow` MCP 服务的事件来源，GitHub 访问走共享客户端。怎样构建和提交照 train 模块的接口，skill 不复述。合并段由 engineer 提交和处理。architect 只用它确认合并列车恢复接收（REQ-architect-035），以及在原来的 engineer 没有回应又没有人可换时取消合并段（REQ-architect-022）。目标分支自身的检查失败期间，它只接收紧急的合并段，修复目标分支的单元以这种方式提交 |
 | develop-convention skill | issue 和评论怎样写，issue 的类型、标签和关闭原因，工作分支的命名 | 落地只用合并列车，不使用代码托管平台自带的合并队列 |
-| GitHub CLI（[REF-github-cli](../../references.md)） | 会话开 issue、改标签、写评论、关闭和重开 issue | 服务不写 GitHub，这些都由会话做 |
+| GitHub CLI（[REF-github-cli](../../references.md)） | 会话开 issue、改标签、写评论、关闭和重开 issue | 服务默认只读 GitHub；启用 train 后只通过共享客户端写检查请求、合并段分支和引用，issue、标签和评论仍由会话操作 |
 
 服务的代码不依赖 skill，只读取 `rules.yaml`，符合架构的依赖方向。
 
@@ -327,7 +327,7 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 - 会话之间能互发消息（[REF-claude-code-messaging](../../references.md)）。
 - 启动环境和 `--settings` 的 `env` 里的遥测变量生效，`OTEL_RESOURCE_ATTRIBUTES` 的键随每条遥测送出（[REF-claude-code-monitoring](../../references.md)）。遥测在后台导出，服务不可用时会话照常工作，这一点由验收确认。
 
-merge-train 的 `train.event` 订阅只把事件交给订阅者，`train.events` 的等待需要调用方，两种方式都叫不醒空闲的会话（[ADR-notify-polling](../../adr/adr-notify-polling.md)）。因此 engineer 仍派一个后台的 agent 等待合并段的结果：它用 `train.events` 带上位置反复等待，合并段落地、失败或作废时结束并交回结果，engineer 随之醒来。等待中断之后用原来的位置重新开始，中断期间的事件不会漏掉（REQ-engineer-027）。
+`train` 模块在 `devflow` MCP 服务上的 `train.event` 订阅只把事件交给订阅者，`train.events` 的等待需要调用方，两种方式都叫不醒空闲的会话（[ADR-notify-polling](../../adr/adr-notify-polling.md)）。因此 engineer 仍派一个后台的 agent 等待合并段的结果：它用 `train.events` 带上位置反复等待，合并段落地、失败或作废时结束并交回结果，engineer 随之醒来。等待中断之后用原来的位置重新开始，中断期间的事件不会漏掉（REQ-engineer-027）。
 
 ## UML 图
 
@@ -392,7 +392,7 @@ architect-a 把单元 12 派发给 engineer-1，退回一次之后落地。初�
 | 合并列车落地 D4 | 服务登记 `landed` | 没有 | 服务通知 engineer-1 | 单元已结束，不再计时 |
 | engineer-1 安排 subagent 清理分支和 worktree，自己关闭 issue | 不登记 | issue 关闭 | 任务的单元都已结束时发消息 | 超过宽限时间没有做的，提出异常 |
 
-D4 与 C4 是不同的提交，因为合并段要从合并列车当前的基点重新构建。批准之后，engineer-1 在临时分支或临时 worktree 上基于最新 `next_base` 重放 C4；遇到机械性冲突时在合并段上用推理解决，并在登记 `boarded` 的 `note` 写明冲突和解决理由，直接上车，不重新送审，也不因变基或解决冲突重新运行本地测试（REQ-engineer-022、REQ-engineer-050）。随仓库规则不配置 `same-change`，不因 D4 的树内容与 C4 不同提出 `approval-content-changed`；只有规则文件显式配置了 `same-change` 时，才比较 D4 与最近一次批准的改动身份，不同则提出异常并要求按返工处理（REQ-reconcile-070）。D4 仍须由 merge-train 运行目标分支要求的全部必需检查，不沿用旧检查结果（REQ-workflow-061）。每一行都先登记，再改 issue，最后发消息（REQ-workflow-010、REQ-workflow-011）。会话在一行的中途退出时，恢复之后从账上看到最近一件事是自己登记的，补做这一行剩下的部分（REQ-workflow-006）。
+D4 与 C4 是不同的提交，因为合并段要从合并列车当前的基点重新构建。批准之后，engineer-1 在临时分支或临时 worktree 上基于最新 `next_base` 重放 C4；遇到机械性冲突时在合并段上用推理解决，并在登记 `boarded` 的 `note` 写明冲突和解决理由，直接上车，不重新送审，也不因变基或解决冲突重新运行本地测试（REQ-engineer-022、REQ-engineer-050）。随仓库规则不配置 `same-change`，不因 D4 的树内容与 C4 不同提出 `approval-content-changed`；只有规则文件显式配置了 `same-change` 时，才比较 D4 与最近一次批准的改动身份，不同则提出异常并要求按返工处理（REQ-reconcile-070）。D4 仍须由 train 模块运行目标分支要求的全部必需检查，不沿用旧检查结果（REQ-workflow-061）。每一行都先登记，再改 issue，最后发消息（REQ-workflow-010、REQ-workflow-011）。会话在一行的中途退出时，恢复之后从账上看到最近一件事是自己登记的，补做这一行剩下的部分（REQ-workflow-006）。
 
 ### 查询通知
 
@@ -452,7 +452,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 单元 | 已送审 | architect | 批准或退回 | 送审的消息 | 时限，先 owner，后 assignee |
 | 单元 | 已退回 | engineer | 返工 | 退回的消息 | 时限，先 assignee，后 owner |
 | 单元 | 已批准 | engineer | 限制上车的依赖满足之后上车；没有提交的安排 subagent 清理，关闭 issue 并登记完成 | 批准的消息；依赖满足的通知 | 时限，先 assignee，后 owner |
-| 单元 | 已上车 | 合并列车，失败时是 engineer | 检查和落地；失败时重试或下车 | merge-train 的结果；落地的通知 | 时限，先 assignee，后 owner |
+| 单元 | 已上车 | 合并列车，失败时是 engineer | 检查和落地；失败时重试或下车 | train 模块的结果；落地的通知 | 时限，先 assignee，后 owner |
 | 单元 | 已下车 | engineer；architect 要求停下的是 architect | 返工或重新上车；登记退回或撤回 | 自己登记的；engineer 的答复 | 时限，先 assignee，后 owner |
 | 单元 | 已落地 | engineer | 安排 subagent 清理，关闭 issue | 落地的通知 | issue 没有关、分支还在的异常，发给 assignee；architect 收尾时也会发现，engineer 没有回应的换人 |
 | 单元 | 已完成 | architect | 不属于任务的，向用户报告 | 单元结束的通知，engineer 的消息 | 没有，单元已结束 |
@@ -501,7 +501,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 规则文件为四种等待记录写明最长时限（REQ-workflow-056） | `rules.yaml` 的 `waits` 段 | 规则文件没有这种等待的时限时，不提出 `wait-overdue` |
 | 规则文件写明三种规模上限（REQ-workflow-058） | `rules.yaml` 的 `limits` 段 | 规则文件没有写的那一种不核对 |
 | 规则文件为三种复查提示写明阈值和持续时长（REQ-workflow-062） | `rules.yaml` 的 `advisories` 段 | 规则文件没有写的那一种不核对；写错整份规则文件无效，依赖规则文件的核对冻结 |
-| 批准即上车授权，批准后基于最新 `next_base` 构建合并段、解决机械性冲突后直接上车，不重新送审，不因上车变基、解决冲突或修正机械问题重新运行本地测试；新合并段仍由 merge-train 运行全部必需检查（REQ-workflow-060、REQ-workflow-061、REQ-engineer-050） | `rules.yaml` 的 `previous` 段；“合并列车”；`references/engineer.md` 的“上车” | 不重新送审也上车；新段检查由 merge-train 执行；显式配置 `same-change` 时才可能提出 `approval-content-changed` |
+| 批准即上车授权，批准后基于最新 `next_base` 构建合并段、解决机械性冲突后直接上车，不重新送审，不因上车变基、解决冲突或修正机械问题重新运行本地测试；新合并段仍由 train 模块运行全部必需检查（REQ-workflow-060、REQ-workflow-061、REQ-engineer-050） | `rules.yaml` 的 `previous` 段；“合并列车”；`references/engineer.md` 的“上车” | 不重新送审也上车；新段检查由 train 模块执行；显式配置 `same-change` 时才可能提出 `approval-content-changed` |
 | 批准之后立即上车，叠在车上还没落地的合并段后面；不上车必须有“合并列车”写明的理由或者用户的决定，architect 不以别的理由要求推迟，也不用 `replanned` 让单元等待；已批准的单元和下车之后要用同一批准重新上车的单元不能登记 `load`、`conflict` 和 `external` 等待记录：服务拒绝已批准、已上车等状态，但接受 `Unboarded` 的状态登记，同一批准重新上车的限制由 skill 规定（REQ-workflow-063、REQ-ledger-068） | “合并列车”；`references/engineer.md` 的“上车” | 已批准的时限；等前面的合并段落地才上车的，服务看不出，要对照 `boarded` 的 `base` 和当时车上的合并段 |
 | 收到规模超过上限的异常，再拆单元并登记计划变更，或者说明保留现状的原因（REQ-workflow-059） | “收到异常”；拆分的做法在 `references/architect.md` 的“讨论和拆解” | 异常留在清单和 Dashboard 上，直到回到上限以内或者说明了原因 |
 | 启动 Workflow 或派出 subagent 之后登记 agent 归属，登错的撤销再登记（REQ-workflow-057） | “agent 归属” | 漏登记的看不出，统计里这个会话没有归属的 token 偏多 |
@@ -559,7 +559,7 @@ architect 的要求，章节名指 `references/architect.md`：
 | 送审改动超过 2,000 行代码时按工作项分段评审，每千行返回不到 2 项时换未参与 agent 重审，机械改动豁免（REQ-architect-059） | “怎样评审” | 看不出 |
 | 规则文件显式配置 `same-change` 并收到 `approval-content-changed` 时核对差异，确属需要改变的实质内容变化要求取消旧合并段、登记 `unboarded` 后按返工重新送审并评审，内容相同或已纠正按常规消失或说明，不为相同内容再次批准；随仓库规则不配置 `same-change`，不因机械冲突重新评审（REQ-architect-060） | “收到异常” | 异常留在清单和 Dashboard 上 |
 | engineer 告知合并段上的冲突解决或机械修正时，在合并段检查期间查看，不挡住上车；改变了已批准行为的按批准之后发现问题处理（REQ-architect-063） | “评审”“批准之后发现问题” | 看不出；改变了已批准行为的解决已经落地的，评审之后的单元或目标分支的检查发现 |
-| engineer 告知时好时坏的测试时，核对合并段有没有碰到它：重试通过而没有碰到的，把 engineer 开的 Bug issue 登记为单元并立即派发修复，落地之后才发现碰到了的另开单元修复；重试之后仍然失败的优先分析，赶在 merge-train 的失败时限之前答复，与本单元无关的答复放行，已知目标分支设了必需检查保护的改为让 engineer 再重试一次，与本单元有关的答复算数（REQ-architect-064） | “目标分支故障”“收到异常” | issue 开着而账上没有登记的异常；答复晚了的，合并段因失败时限作废 |
+| engineer 告知时好时坏的测试时，核对合并段有没有碰到它：重试通过而没有碰到的，把 engineer 开的 Bug issue 登记为单元并立即派发修复，落地之后才发现碰到了的另开单元修复；重试之后仍然失败的优先分析，赶在 train 模块的失败时限之前答复，与本单元无关的答复放行，已知目标分支设了必需检查保护的改为让 engineer 再重试一次，与本单元有关的答复算数（REQ-architect-064） | “目标分支故障”“收到异常” | issue 开着而账上没有登记的异常；答复晚了的，合并段因失败时限作废 |
 | 收到 `unit-start-dependency-gap` 时先看计划：整个单元等待就补或改单元的限制开工依赖并调整计划，部分工作项等待而没有可先开工的就调整工作项依赖或计划或补单元依赖，确有原因保持现状的说明原因（REQ-reconcile-072） | “收到异常” | 异常留在清单和 Dashboard 上，直到调整依赖或说明原因 |
 
 engineer 的要求，章节名指 `references/engineer.md`：
@@ -607,7 +607,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 用 `devflow project add` 登记项目，目标分支不是 GitHub 的默认分支时写明 | 用户 | 会话的调用被拒绝，错误列出已登记的项目；目标分支不对时，落地认不出来 |
 | 仓库改名之后，再登记一次项目，并把本机各个克隆的 `origin` 改成新地址。服务不接受旧名字 | 用户 | 从没有改的克隆里启动的会话，调用被拒绝 |
 | 按 develop-convention 建好 issue 类型、状态标签和关闭原因的标签 | architect，得到用户授权之后 | 改不了 issue 的状态，出现状态对不上的异常 |
-| 为目标分支安装并启动 merge-train 0.2.0+dev-1f495bb 或更新的版本，它的 MCP 配置在两种会话启动的目录里有效 | 用户 | 单元批准之后上不了车，architect 也无法确认合并列车是否恢复接收 |
+| 为项目启用 train 模块：在 devflow 配置里设置 `train.enabled: true`，共享 GitHub 凭据可用，`devflow` MCP 配置在两种会话启动的目录里有效 | 用户 | 单元批准之后上不了车，architect 也无法确认合并列车是否恢复接收 |
 | 计划等工作文件所在的目录由 git 忽略，两种会话都能用绝对路径读到 | architect | 工作分支上有没有提交的文件，不能送审 |
 | 决定流程要执行的对外命令要不要询问，命令的清单在 `references/setup.md` | 用户 | 没有人看着的会话停在授权提示上 |
 

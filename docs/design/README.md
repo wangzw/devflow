@@ -21,6 +21,8 @@ devflow 让几个 Claude Code 会话在同一台机器上分工完成开发工�
 | `ledger` | [ledger](modules/design-ledger.md) |
 | `session` | [session](modules/design-session.md) |
 | `external` | [external](modules/design-external.md) |
+| `github` | [github](modules/design-github.md) |
 | `train` | [train](modules/design-train.md) |
+| `observe` | [observe](modules/design-observe.md) |
 | `skill` | [skill](modules/design-skill.md) |
 | `testing` | [testing](modules/design-testing.md) |

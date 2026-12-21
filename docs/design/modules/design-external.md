@@ -1,6 +1,6 @@
 # external 模块
 
-`external` 位于 `internal/external`，是最下层的业务模块，也是服务在本机执行 git 命令、访问项目克隆的唯一通道，并维护共享 GitHub REST 客户端供合并列车使用。它保存[项目](../../glossary.md)的登记，定时观察每个项目的 issue、评论、PR、目标分支、CI、分支和 worktree，把看到的内容存成快照，把别的模块关心的变化追加成记录。它不认识条目和会话，也不判断看到的情况对不对。可以把它看成一个只会看和记的观察员：看到什么写什么，看不到时写明看不到。
+`external` 位于 `internal/external`，是最下层的业务模块，也是服务在本机执行 git 命令、访问项目克隆的唯一通道，并维护共享 GitHub REST 客户端供 `train` 模块使用。它保存[项目](../../glossary.md)的登记，定时观察每个项目的 issue、评论、PR、目标分支、CI、分支和 worktree，把看到的内容存成快照，把别的模块关心的变化追加成记录。它不认识条目和会话，也不判断看到的情况对不对。可以把它看成一个只会看和记的观察员：看到什么写什么，看不到时写明看不到。
 
 先读核心概念、职责和外部接口契约，再读核心算法与流程开头的走查。核心数据结构和其余各节供实现和查证时使用。
 
@@ -40,21 +40,21 @@
 - 决定变化通知谁，由 [notify](design-notify.md) 负责。
 - 判断外部情况与账是否一致，读不到是否提出异常，由 [reconcile](design-reconcile.md) 负责。
 - 判断哪些标签是状态标签。它由规则文件规定，见 [skill](design-skill.md)。
-- 维护合并列车的状态和检查/落地流程，由 `train` 模块负责（完整设计见任务 3 文档）。
+- 维护合并列车的状态和检查/落地流程，由 `train` 模块负责（完整设计见 [train](design-train.md)）。
 
 ### 共享 GitHub 客户端边界
 
-`external` 仍是服务访问 GitHub 和 git、读取 GitHub 凭据的唯一模块实现；除合并列车模块使用共享客户端 `internal/external/github/rest` 外，其他业务模块不得直接使用 `internal/external/github` 或 `internal/external/git`，凭据和脱敏统一由 `external` 提供。
+`external` 是服务访问 GitHub 和 git、取得 GitHub 凭据的唯一模块实现，共享 GitHub REST 客户端位于其子包 `internal/external/github/rest`。`external` 自身的定时观察始终只读，行为、对外接口和只读观察客户端不变；它不保存 train 的目标队列、合并段、事件或清理状态，也不导入 `train`。除 `external` 自身的只读客户端和 `train` 使用共享 REST 子包外，其他业务模块不得直接导入 `internal/external/github` 或 `internal/external/git`，凭据和脱敏统一由 `external` 提供。
 
-供合并列车（merge-train）的 `train` 模块使用的共享读写客户端位于子包 `internal/external/github/rest`，不通过 `external` 模块的对外接口暴露。它复用 `gh auth token --hostname github.com` 取得的凭据，凭据和错误文字中的秘密统一用 `[masked]` 脱敏；现有的 `external` 只读客户端的行为和对外接口不变。共享客户端的写操作只在配置 `train.enabled: true`、装配 `train` 模块时使用；未启用时服务仍只读 GitHub。
+共享客户端供 `train` 模块使用，不通过 `external` 模块的对外接口暴露。它从项目登记取得 `owner/repo`，从 `external.github-api` 取得 API 地址，并复用 `gh auth token --hostname github.com` 的懒加载登录；没有独立的 token 环境变量或配置项，执行凭据命令时去掉 `GH_TOKEN` 和 `GITHUB_TOKEN`，凭据和错误文字中的秘密统一用 `[masked]` 脱敏。共享客户端的写操作只在配置 `train.enabled: true`、装配 `train` 模块时使用，服务于检查请求、落地和清理；未启用时服务仍只读 GitHub。`train.accept` 只改 `train` 的本地 SQLite 状态，不通过共享客户端写 GitHub，也不绕过分支保护。
 
-共享客户端把 GitHub 应答和失败归类为 `Auth`、`NotFound`、`Conflict`、`BranchProtected`、`RateLimited` 和 `GitHub`（`github-error`）。403 仍依次判断限流、分支保护和凭据。422 先看结构化的保护标记（`ProtectedBranch`、`RepositoryRule`、`protected`、`rule_violation`）和消息中的保护措辞，再看必需检查保护拒绝：`Required status check "<name>" is failing.`、`Required status check "<name>" is expected.`、`Required status check "<name>" is queued.`、`Required status checks must pass`，以及含义相同的措辞，匹配忽略大小写和空白差异。分支保护先于非快进判定；非快进的 422 仍归 `Conflict`，普通 422 校验失败仍归 `GitHub`。
+共享客户端把 GitHub 应答和失败归类为 `Auth`、`NotFound`、`Conflict`、`BranchProtected`、`RateLimited` 和 `GitHub`。403 仍依次判断限流、分支保护和凭据。422 先看结构化的保护标记（`ProtectedBranch`、`RepositoryRule`、`protected`、`rule_violation`）和消息中的保护措辞，再看必需检查保护拒绝：`Required status check "<name>" is failing.`、`Required status check "<name>" is expected.`、`Required status check "<name>" is queued.`、`Required status checks must pass`，以及含义相同的措辞，匹配忽略大小写和空白差异。分支保护先于非快进判定；非快进的 422 仍归 `Conflict`，普通 422 校验失败仍归 `GitHub`。
 
 请求前从 `TokenSource` 取得凭据。取得凭据时上下文被调用方取消或到达截止时间，`context.Canceled` 和 `context.DeadlineExceeded` 按 `errors.Is` 识别，包括包装过的错误（例如父包登录凭据加载返回的 caller-ended 错误），原样返回，不归为 `Auth`，也不发送 HTTP 请求。其他取得凭据的错误，以及去掉首尾空白后为空的凭据，仍归为 `Auth`，错误文字为固定的 `GitHub token unavailable`，不含凭据或底层错误内容。`UpdateRef` 和其他读写路径把这些上下文错误原样返回；`UpdateRef` 的调用方把上下文错误视为推送结果未知。
 
-`rest` 自己的 `Error` 只在共享客户端内部使用，不引入 `apperr`。`BranchProtected` 由 `train` 模块在边界映射为共享的 `apperr.Error`：错误码 `branch-protected`，类型 `urn:devflow:branch-protected`，状态 409，统一目录标题 `branch protected`，`detail` 为 GitHub 返回的消息，不保留旧前缀或兼容别名。
+`rest` 自己的 `Error` 只在共享客户端内部使用，不引入 `apperr`；进入 `train` 边界时统一映射为共享的 `*apperr.Error`（`urn:devflow:<code>`）：`Auth` 映射到 `auth-error`，`RateLimited` 映射到 `rate-limited` 并保留 `Retry-After`，`NotFound` 映射到 `not-found`，`Conflict` 映射到 `conflict`，`BranchProtected` 映射到 `branch-protected`（409，统一标题 `branch protected`，`detail` 为 GitHub 返回的消息），其余映射到 `github-error`。不保留旧前缀或兼容别名；上下文取消和超时的原样处理同上。
 
-读取分支的必需检查时，保护端点返回 404，或返回的 `required_status_checks` 为 `null`、字段省略、空对象 `{}`（可以同时带有 `required_linear_history`、`enforce_admins`），以及 ruleset 没有声明 `required_status_checks` 规则，都按未声明处理；合并后没有必需检查时返回 `RequiredChecks{All: true}`，`Checks` 和 `Sources` 为空。只有 GitHub 实际以 422 因分支保护或必需检查拒绝更新引用，或以带保护标记的 403 拒绝时，才归为 `BranchProtected`；保护存在但没有声明必需检查不阻止更新引用。
+读取分支的必需检查时，保护端点返回 404，或返回的 `required_status_checks` 为 `null`、字段省略、空对象 `{}`（可以同时带有 `required_linear_history`、`enforce_admins`），以及 ruleset 没有声明 `required_status_checks` 规则，都按未声明处理；合并后没有必需检查时返回 `RequiredChecks{All: true}`，`Checks` 和 `Sources` 为空。只有 GitHub 实际以 422 因分支保护或必需检查拒绝更新引用，或以带保护标记的 403 拒绝时，才归为 `BranchProtected`；保护存在但没有声明必需检查不阻止更新引用。GitHub 未声明必需检查时 `train` 使用灵活模式，经 `train.accept` 放行的失败段可以正常落地；声明了必需检查的严格模式下，落地被 422/403 保护拒绝会显示 `blocked_by=branch_protected`，`train.accept` 不能绕过。
 
 共享客户端为合并列车落地和清理提交提供写操作，由 `train` 模块在 `train.enabled: true` 时使用；`train` 默认关闭，未启用时服务仍只读 GitHub。对应的只读例外和使用范围随任务 2、3 修订 PRD、CLAUDE.md 和 skill 文档。
 
@@ -258,7 +258,7 @@ func Blame(ctx context.Context, id ProjectID, commit string) ([]Blamed, error)
 
 ### 改动身份
 
-`ChangeIdentityService` 是 `external` 提供的只读能力，由 `ledger` 异步计算并保存 `submitted`、`approved` 和 `boarded` 事件的改动身份，作为可选的改动身份比较和审计能力。随仓库规则不在上车时用改动身份要求合并段与批准相同；是否比较由规则文件可选的 `same-change` 决定。它不修改 `external.Service`：正式模块始终实现该接口，只用到项目、会话方法的调用方和既有测试替身不必实现；任务装配和测试装配用类型断言或窄接口取得该能力，正式模块缺少它时装配报错，不静默跳过。它也不依赖 #345 的合并段接口（`ValidateSegmentLinear`、`SegmentDiffFiles`、`LocalCommitRelation`）或 #345 新增的 git 段原语，两者互不调用；merge-train 不感知批准沿用，devflow 也不在 merge-train 中强制批准。
+`ChangeIdentityService` 是 `external` 提供的只读能力，由 `ledger` 异步计算并保存 `submitted`、`approved` 和 `boarded` 事件的改动身份，作为可选的改动身份比较和审计能力。随仓库规则不在上车时用改动身份要求合并段与批准相同；是否比较由规则文件可选的 `same-change` 决定。它不修改 `external.Service`：正式模块始终实现该接口，只用到项目、会话方法的调用方和既有测试替身不必实现；任务装配和测试装配用类型断言或窄接口取得该能力，正式模块缺少它时装配报错，不静默跳过。它也不依赖 #345 的合并段接口（`ValidateSegmentLinear`、`SegmentDiffFiles`、`LocalCommitRelation`）或 #345 新增的 git 段原语，两者互不调用；`train` 不感知批准沿用，devflow 也不在 `train` 中强制批准。
 
 ```go
 const (
@@ -398,7 +398,7 @@ stateDiagram-v2
 
 初始状态：项目 `example/app`，目标分支 `main`，快照里的 `TargetHead` 是 `c10`，CI 没有失败，最大的变化序号是 200。`ledger` 登记过合并段，末端是 `c12`。
 
-1. merge-train 把 `c12` 推进 `main`。本轮 `git ls-remote` 看到 `main` 的末端是 `c12`，与快照不同，抓取 `main` 之后算出 `c10` 是它的祖先。一个事务写入：`TargetHead` 改为 `c12`，`external_target_commits` 增加 `c11` 和 `c12`，追加变化 201：`target-moved {from: c10, to: c12, forced: false}`。提交之后唤醒使用方。
+1. 启用 train 时，`train` 把 `c12` 推进 `main`。本轮 `git ls-remote` 看到 `main` 的末端是 `c12`，与快照不同，抓取 `main` 之后算出 `c10` 是它的祖先。一个事务写入：`TargetHead` 改为 `c12`，`external_target_commits` 增加 `c11` 和 `c12`，追加变化 201：`target-moved {from: c10, to: c12, forced: false}`。提交之后唤醒使用方。
 2. 同一轮读取 GitHub，`c12` 上有 workflow run `test` 和 `e2e`，都在进行。`external_target_ci` 增加 `c12` 的第 1 次，有开始时间，没有结束时间。没有变化。
 3. 之后一轮，`e2e` 失败，`test` 还在进行。读取失败的 run 的 job，得到 `e2e`。一个事务写入：失败的 job，CI 记为从 `e2e` 结束时开始失败，追加变化 202：`target-ci-failed {commit: c12, failed: [e2e]}`。再下一轮，`test` 成功，全部结束，写入结束时间，追加变化 203：`target-ci-finished`。
 4. 用户在网页上重跑，`e2e` 的 `attempt` 变为 2，这一轮重新算进行中。结束之后成功，追加变化 204：`target-ci-finished {attempt: 2}`，变化 205：`target-ci-recovered {commit: c12}`。
@@ -529,7 +529,7 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 
 只在远端的工作分支上、哪个克隆里都没有的提交，按 `NotReachable` 的规则算不可达。送审的提交在本机，它的祖先也都在本机，所以这样的提交一定是送审之后别处推送来的新提交。
 
-合并段的提交是从末端 `tip` 可达、从基点 `base` 不可达的提交，与 merge-train 认定的合并段相同。`tip` 在不在目标分支上，结果都一样。
+合并段的提交是从末端 `tip` 可达、从基点 `base` 不可达的提交，与 `train` 认定的合并段相同。`tip` 在不在目标分支上，结果都一样。
 
 `NotReachable` 先用 `git cat-file --batch-check` 找出不存在的提交，它们直接算不可达，因为 `git rev-list` 遇到不存在的提交会整个失败。`git rev-list` 按提交时间决定遍历次序，把待查提交和 `^from` 放进同一次执行时，`from` 一侧有提交时间较早的历史会提前停止标记，把仍可达的提交算成不可达。所以分别用 `git rev-list --stdin` 列出从待查提交可达的提交和从 `from` 可达的提交，再从前者去掉后者，新的在前的次序照旧。`git rev-list` 最多执行三次（没有 `from` 时两次），git 的总次数不随提交的个数增加，随克隆的个数增加，代价与历史的长度成正比。
 
@@ -661,3 +661,4 @@ git -C <clone> \
 | 写入的提交（`Blame`） | 已实现 | `internal/external/blame.go`、`internal/external/git/blame.go` |
 | 外部变化 | 已实现 | `internal/external/changes.go` |
 | 读不到的记录 | 已实现 | `internal/external/outages.go`、`internal/external/round.go` |
+| 共享 GitHub REST 客户端边界与分支保护分类 | 已实现 | `internal/external/github/rest`；写操作仅由 `train` 在 `train.enabled=true` 时使用 |
