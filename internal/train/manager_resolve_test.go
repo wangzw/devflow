@@ -311,6 +311,20 @@ func TestManagerResolveErrorMapping(t *testing.T) {
 	}
 }
 
+func managerResolveRequireInvalidArgument(t *testing.T, err error, detail string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("error = nil, want invalid argument problem")
+	}
+	var perr *problem.Error
+	if !errors.As(err, &perr) || perr == nil {
+		t.Fatalf("error = %T %v, want *problem.Error", err, err)
+	}
+	if perr.Status != http.StatusBadRequest || perr.Detail != detail {
+		t.Errorf("problem = %+v, want status=%d detail=%q", perr, http.StatusBadRequest, detail)
+	}
+}
+
 func TestManagerResolveInvalidProjectMetadata(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -337,6 +351,36 @@ func TestManagerResolveInvalidProjectMetadata(t *testing.T) {
 			project: external.Project{Name: "acme/no-id", Target: "main"},
 			detail:  "project ID must be positive",
 		},
+		{
+			name:    "lookup suffix rejected",
+			project: external.Project{ID: 304, Name: "acme/app@41", Target: "main"},
+			detail:  `invalid project name "acme/app@41"`,
+		},
+		{
+			name:    "dot segment",
+			project: external.Project{ID: 305, Name: "acme/.", Target: "main"},
+			detail:  `invalid project name "acme/."`,
+		},
+		{
+			name:    "dot dot segment",
+			project: external.Project{ID: 306, Name: "acme/..", Target: "main"},
+			detail:  `invalid project name "acme/.."`,
+		},
+		{
+			name:    "leading dot dot segment",
+			project: external.Project{ID: 307, Name: "../repo", Target: "main"},
+			detail:  `invalid project name "../repo"`,
+		},
+		{
+			name:    "empty segment",
+			project: external.Project{ID: 308, Name: "acme//repo", Target: "main"},
+			detail:  `invalid project name "acme//repo"`,
+		},
+		{
+			name:    "space in name",
+			project: external.Project{ID: 309, Name: "acme/re po", Target: "main"},
+			detail:  `invalid project name "acme/re po"`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -353,13 +397,63 @@ func TestManagerResolveInvalidProjectMetadata(t *testing.T) {
 			if svc != nil {
 				t.Errorf("Resolve() service = %v, want nil", svc)
 			}
-			managerResolveRequireProblem(t, err, http.StatusBadRequest, "urn:merge-train:invalid-request", "invalid request", tc.detail)
+			managerResolveRequireInvalidArgument(t, err, tc.detail)
 			if len(managerTestRuntimeSnapshot(m)) != 0 {
 				t.Error("runtime created for invalid project metadata")
 			}
 			managerTestStop(t, m)
 		})
 	}
+}
+
+func TestManagerResolveExplicitLookupPassthrough(t *testing.T) {
+	ext := &managerTestExternal{}
+	sess := &managerResolveSessions{}
+	sess.setProjectFactory(func(explicit string) external.Project {
+		switch explicit {
+		case "acme/explicit@41":
+			return managerResolveProject(203, "acme/explicit", "main")
+		case "acme/invalid@41":
+			return managerResolveProject(204, "acme/invalid@41", "main")
+		default:
+			return external.Project{}
+		}
+	})
+	opts := managerTestOptions(t, ext, newManagerTestClock())
+	opts.Sessions = sess
+	hook := &managerTestFactoryHook{factory: &managerTestFactory{}}
+	hook.install(t)
+	m, err := NewManager(opts)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	managerTestStart(t, m, nil)
+
+	svc, err := m.Resolve(context.Background(), "acme/explicit@41")
+	if err != nil {
+		t.Fatalf("Resolve(lookup) error = %v", err)
+	}
+	if svc == nil || svc.project.ID != 203 || svc.project.Name != "acme/explicit" {
+		t.Fatalf("Resolve(lookup) service = %+v, want project 203 acme/explicit", svc)
+	}
+	invalidSvc, err := m.Resolve(context.Background(), "acme/invalid@41")
+	if invalidSvc != nil {
+		t.Errorf("Resolve(invalid metadata) service = %v, want nil", invalidSvc)
+	}
+	managerResolveRequireInvalidArgument(t, err, `invalid project name "acme/invalid@41"`)
+
+	calls, explicit, nilTx, writeTx := sess.snapshot()
+	if calls != 2 || len(explicit) != 2 || explicit[0] != "acme/explicit@41" || explicit[1] != "acme/invalid@41" {
+		t.Errorf("ProjectOf calls = %d explicit=%v, want untouched lookup strings", calls, explicit)
+	}
+	if nilTx || writeTx {
+		t.Errorf("ProjectOf tx = nil:%v write:%v, want one real read-only transaction", nilTx, writeTx)
+	}
+	runtimes := managerTestRuntimeSnapshot(m)
+	if len(runtimes) != 1 || runtimes[203] == nil || runtimes[204] != nil {
+		t.Errorf("runtimes = %v, want only project 203", runtimes)
+	}
+	managerTestStop(t, m)
 }
 
 func TestManagerResolveConfigError(t *testing.T) {

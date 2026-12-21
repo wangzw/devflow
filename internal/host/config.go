@@ -1385,7 +1385,7 @@ func parseConfigTrainProjects(section map[string]any, problems *[]configTrainPro
 	for _, name := range names {
 		raw := section[name]
 		fullKey := "train.projects." + name
-		if !validConfigProjectName(name) {
+		if !external.ValidProjectName(name) {
 			configTrainAddProblem(problems, fullKey, "invalid value %s, project key must be a valid owner/repo name", configValueText(name))
 			continue
 		}
@@ -1408,26 +1408,6 @@ func parseConfigTrainProjects(section map[string]any, problems *[]configTrainPro
 		projects = append(projects, configTrainProject{name: name, override: override})
 	}
 	return projects
-}
-
-func validConfigProjectName(name string) bool {
-	owner, repo, ok := strings.Cut(name, "/")
-	return ok && validConfigProjectSegment(owner) && validConfigProjectSegment(repo)
-}
-
-func validConfigProjectSegment(segment string) bool {
-	if segment == "" || segment == "." || segment == ".." {
-		return false
-	}
-	for i := 0; i < len(segment); i++ {
-		c := segment[i]
-		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
-			c == '-' || c == '_' || c == '.' {
-			continue
-		}
-		return false
-	}
-	return true
 }
 
 func parseConfigTrainStringList(fullKey string, raw any, problems *[]configTrainProblem) ([]string, bool) {

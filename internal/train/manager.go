@@ -669,6 +669,9 @@ func validateManagerProject(project external.Project) error {
 	if strings.TrimSpace(project.Target) == "" {
 		return &managerProjectError{detail: "project target is required"}
 	}
+	if !external.ValidProjectName(project.Name) {
+		return &managerProjectError{detail: fmt.Sprintf("invalid project name %q", project.Name)}
+	}
 	return nil
 }
 
@@ -728,10 +731,10 @@ func (m *Manager) buildGitHubFactory(project external.Project, cfg Config) (gith
 }
 
 func splitManagerProjectName(name string) (owner, repo string, err error) {
-	owner, repo, ok := strings.Cut(name, "/")
-	if !ok || strings.TrimSpace(owner) == "" || strings.TrimSpace(repo) == "" || strings.Contains(repo, "/") {
+	if !external.ValidProjectName(name) {
 		return "", "", &managerProjectError{detail: fmt.Sprintf("invalid project name %q", name)}
 	}
+	owner, repo, _ = strings.Cut(name, "/")
 	return owner, repo, nil
 }
 

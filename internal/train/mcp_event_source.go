@@ -16,6 +16,7 @@ import (
 	"github.com/vislake/speed/pkg/mcp/events"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/problem"
 )
 
@@ -59,7 +60,7 @@ func (s *trainEventSource) Open(ctx context.Context, _ events.Caller, arguments 
 		return nil, fmt.Errorf("%w: project must be a string", events.ErrInvalidArguments)
 	}
 	project := *projectPtr
-	if !validTrainEventProjectName(project) {
+	if !external.ValidProjectName(project) {
 		return nil, fmt.Errorf("%w: project %q is not a valid project name", events.ErrInvalidArguments, project)
 	}
 
@@ -134,29 +135,6 @@ func (s *trainEventSource) Open(ctx context.Context, _ events.Caller, arguments 
 		segment: segment,
 		types:   typeSet,
 	}, nil
-}
-
-func validTrainEventProjectName(name string) bool {
-	owner, repo, ok := strings.Cut(name, "/")
-	if !ok || strings.Contains(repo, "/") {
-		return false
-	}
-	return validTrainEventProjectPart(owner) && validTrainEventProjectPart(repo)
-}
-
-func validTrainEventProjectPart(part string) bool {
-	if part == "" {
-		return false
-	}
-	for i := 0; i < len(part); i++ {
-		c := part[i]
-		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-			c == '.' || c == '_' || c == '-' {
-			continue
-		}
-		return false
-	}
-	return true
 }
 
 func trainEventProjectOpenError(project, target string, err error) error {

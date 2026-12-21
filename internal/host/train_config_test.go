@@ -716,6 +716,12 @@ func TestTrainConfigProjectKeyValidation(t *testing.T) {
 		"owner/..",
 		"../repo",
 		"owner/.",
+		"acme/app@41",
+		"acme//app",
+		"./app",
+		"../app",
+		"acme/.",
+		"acme/..",
 	}
 	for _, key := range invalid {
 		t.Run("invalid/"+key, func(t *testing.T) {
@@ -728,7 +734,7 @@ func TestTrainConfigProjectKeyValidation(t *testing.T) {
 		})
 	}
 
-	valid := []string{"owner/repo", "my-org/my_repo.v2", "A/B"}
+	valid := []string{"owner/repo", "my-org/my_repo.v2", "A/B", ".hidden/app", "acme/..."}
 	for _, key := range valid {
 		t.Run("valid/"+key, func(t *testing.T) {
 			dir := t.TempDir()
