@@ -329,6 +329,70 @@ func TestObserveRoutesResolveProjectMapErrors(t *testing.T) {
 	})
 }
 
+// TestObserveRoutesPreserveCursorExpiredAndTimeout checks every observe JSON
+// route returns 410 cursor-expired and 504 timeout problems with sanitized detail.
+func TestObserveRoutesPreserveCursorExpiredAndTimeout(t *testing.T) {
+	now := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
+	projectQuery := url.Values{"project": {"acme/app"}}
+	routes := []struct {
+		name       string
+		path       string
+		configCall bool
+	}{
+		{"trains", observeTrainsPath, true},
+		{"train", "/api/v1/observe/trains/main", false},
+		{"changes", "/api/v1/observe/trains/main/changes", false},
+		{"report", observeReportPath, true},
+	}
+	errors := []struct {
+		name       string
+		err        error
+		wantCode   apperr.Code
+		wantStatus int
+		wantDetail string
+		forbidden  []string
+	}{
+		{
+			name:       "cursor_expired",
+			err:        apperr.New(apperr.CursorExpired, "cursor expired token=abc"),
+			wantCode:   apperr.CursorExpired,
+			wantStatus: http.StatusGone,
+			wantDetail: "cursor expired token=[redacted]",
+			forbidden:  []string{"token=abc"},
+		},
+		{
+			name:       "timeout",
+			err:        apperr.New(apperr.Timeout, "sync timed out Authorization: Bearer abc"),
+			wantCode:   apperr.Timeout,
+			wantStatus: http.StatusGatewayTimeout,
+			wantDetail: "sync timed out Authorization=[redacted]",
+			forbidden:  []string{"Bearer abc"},
+		},
+	}
+	for _, route := range routes {
+		for _, tc := range errors {
+			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
+				reader := observeHandlersTestReaderWithErr(tc.err, route.configCall)
+				engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+				recorder := observeHandlersTestDo(engine, route.path, projectQuery, nil)
+				body := observeHandlersTestAssertProblem(t, recorder, tc.wantCode, tc.wantStatus)
+				if body.Detail != tc.wantDetail {
+					t.Errorf("detail = %q, want %q", body.Detail, tc.wantDetail)
+				}
+				raw := recorder.Body.String()
+				if strings.Contains(raw, "about:blank") || strings.Contains(raw, apperr.ProblemType(apperr.Internal)) {
+					t.Errorf("problem body fell back to internal/about:blank: %s", raw)
+				}
+				for _, secret := range tc.forbidden {
+					if strings.Contains(raw, secret) {
+						t.Errorf("problem body leaked %q: %s", secret, raw)
+					}
+				}
+			})
+		}
+	}
+}
+
 // TestObserveTrainsFullFleetView checks that the fleet view calls Status for
 // every configured target in name order and projects all FleetEntry fields.
 func TestObserveTrainsFullFleetView(t *testing.T) {

@@ -212,6 +212,14 @@ func observeMetricsSuccess(description string) speedhttp.Response {
 	}
 }
 
+func observeCursorExpiredFailure() speedhttp.Response {
+	return apperr.Response(apperr.Status(apperr.CursorExpired), "Events after the requested cursor have been cleaned up", nil)
+}
+
+func observeTimeoutFailure() speedhttp.Response {
+	return apperr.Response(apperr.Status(apperr.Timeout), "The request did not finish within its time limit", nil)
+}
+
 var (
 	trainsOperation = speedhttp.NewReplyOperation[TrainsRequest](
 		"observe.trains",
@@ -221,6 +229,8 @@ var (
 		"Returns the project's configured and implicit targets in a fleet summary ordered by target name.",
 		nil,
 		speedhttp.Failures(apperr.Responses(),
+			observeCursorExpiredFailure(),
+			observeTimeoutFailure(),
 			observeJSONSuccess("The fleet summary", reflect.TypeOf(FleetView{})),
 		),
 		speedhttp.Public(),
@@ -234,6 +244,8 @@ var (
 		"Returns the target's current train view with conditional ETag support.",
 		nil,
 		speedhttp.Failures(apperr.Responses(),
+			observeCursorExpiredFailure(),
+			observeTimeoutFailure(),
 			observeJSONSuccess("The target's current train view", reflect.TypeOf(TrainView{}), observeTrainHeaderDecls()...),
 			observeNotModified("The target's train view matches the supplied entity tag"),
 		),
@@ -248,6 +260,8 @@ var (
 		"Returns a cursor-ordered page of compatible events for the target.",
 		nil,
 		speedhttp.Failures(apperr.Responses(),
+			observeCursorExpiredFailure(),
+			observeTimeoutFailure(),
 			observeJSONSuccess("The target's event change page", reflect.TypeOf(ChangePage{}), observeCursorHeaderDecl()),
 		),
 		speedhttp.Public(),
@@ -261,6 +275,8 @@ var (
 		"Returns the requested window's report.",
 		nil,
 		speedhttp.Failures(apperr.Responses(),
+			observeCursorExpiredFailure(),
+			observeTimeoutFailure(),
 			observeJSONSuccess("The report", reflect.TypeOf(ReportView{})),
 		),
 		speedhttp.Public(),

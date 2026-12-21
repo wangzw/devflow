@@ -11,6 +11,7 @@ import (
 	speedhttp "github.com/vislake/speed/pkg/http"
 
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 var finalCatalogCodes = map[apperr.Code]bool{
@@ -220,27 +221,62 @@ func TestObserveErrorMappingFromStatusAndAppErr(t *testing.T) {
 	t.Parallel()
 
 	appErrCases := []struct {
-		code   apperr.Code
-		detail string
+		code       apperr.Code
+		status     int
+		detail     string
+		wantDetail string
 	}{
-		{apperr.InvalidArgument, "project must be owner/repo"},
-		{apperr.UnknownProject, "project not found"},
-		{apperr.NotFound, "target not found"},
-		{apperr.ExternalUnavailable, "dependency unavailable"},
-		{apperr.Stopping, "train is stopping"},
-		{apperr.Internal, "internal failure"},
+		{apperr.InvalidArgument, 400, "project must be owner/repo", ""},
+		{apperr.EventNotApplicable, 400, "event does not apply", ""},
+		{apperr.NoSessionKey, 401, "session key required", ""},
+		{apperr.NotRegistered, 401, "identifier not registered", ""},
+		{apperr.TakenOver, 409, "name taken over", ""},
+		{apperr.NameInUse, 409, "name already in use", ""},
+		{apperr.AlreadyRegistered, 409, "identifier already registered", ""},
+		{apperr.ProjectMismatch, 409, "project mismatch", ""},
+		{apperr.UnknownProject, 404, "project not found", ""},
+		{apperr.UnknownSession, 404, "session not found", ""},
+		{apperr.NotRecorded, 404, "issue not recorded", ""},
+		{apperr.NotFound, 404, "target not found", ""},
+		{apperr.CommitNotFound, 422, "commit not found", ""},
+		{apperr.IssueTaken, 409, "issue already taken", ""},
+		{apperr.DependencyCycle, 409, "dependency cycle", ""},
+		{apperr.AlreadyResolved, 409, "pending item already resolved", ""},
+		{apperr.NotDismissible, 409, "anomaly not dismissible", ""},
+		{apperr.ExternalUnavailable, 502, "dependency unavailable", ""},
+		{apperr.Stopping, 503, "train is stopping", ""},
+		{apperr.Internal, 500, "internal failure", ""},
+		{apperr.CursorExpired, 410, "cursor expired token=abc", "cursor expired token=[redacted]"},
+		{apperr.InvalidState, 409, "invalid state", ""},
+		{apperr.Conflict, 409, "head moved", ""},
+		{apperr.GitHubError, 502, "github request failed", ""},
+		{apperr.Timeout, 504, "sync timed out Authorization: Bearer abc", "sync timed out Authorization=[redacted]"},
+		{apperr.AuthError, 502, "github authentication failed", ""},
+		{apperr.RateLimited, 503, "github rate limited", ""},
+		{apperr.BranchProtected, 409, "branch protected", ""},
+		{apperr.ConfigError, 500, "configuration error", ""},
 	}
 	for _, tc := range appErrCases {
 		t.Run("apperr/"+string(tc.code), func(t *testing.T) {
+			if !finalCatalogCodes[tc.code] {
+				t.Fatalf("code %q is missing from finalCatalogCodes", tc.code)
+			}
+			if got := apperr.Status(tc.code); got != tc.status {
+				t.Errorf("catalog status = %d, want %d", got, tc.status)
+			}
+			wantDetail := tc.wantDetail
+			if wantDetail == "" {
+				wantDetail = tc.detail
+			}
 			in := apperr.New(tc.code, "%s", tc.detail)
 			for _, err := range []error{in, fmt.Errorf("wrapped: %w", in)} {
 				mapped := mapObserveError(err)
-				problem := assertObserveError(t, mapped, tc.code, apperr.Status(tc.code))
-				if mapped.Detail != tc.detail {
-					t.Errorf("detail = %q, want %q", mapped.Detail, tc.detail)
+				problem := assertObserveError(t, mapped, tc.code, tc.status)
+				if mapped.Detail != wantDetail {
+					t.Errorf("detail = %q, want %q", mapped.Detail, wantDetail)
 				}
-				if problem.Detail != tc.detail {
-					t.Errorf("problem detail = %q, want %q", problem.Detail, tc.detail)
+				if problem.Detail != wantDetail {
+					t.Errorf("problem detail = %q, want %q", problem.Detail, wantDetail)
 				}
 			}
 		})
@@ -320,6 +356,50 @@ func TestObserveErrorMappingFromStatusAndAppErr(t *testing.T) {
 		mapped := mapReadError(statusErrorStub{status: 404, text: "target not found"})
 		assertObserveError(t, mapped, apperr.NotFound, 404)
 	})
+}
+
+// TestObserveEventsPreserveCursorExpiredAndTimeout checks the train reader keeps
+// cursor-expired and timeout statuses, codes and sanitized details.
+func TestObserveEventsPreserveCursorExpiredAndTimeout(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name       string
+		err        *apperr.Error
+		wantCode   apperr.Code
+		wantStatus int
+		wantDetail string
+	}{
+		{
+			name:       "cursor expired",
+			err:        apperr.New(apperr.CursorExpired, "cursor expired token=abc"),
+			wantCode:   apperr.CursorExpired,
+			wantStatus: 410,
+			wantDetail: "cursor expired token=[redacted]",
+		},
+		{
+			name:       "timeout",
+			err:        apperr.New(apperr.Timeout, "sync timed out Authorization: Bearer abc"),
+			wantCode:   apperr.Timeout,
+			wantStatus: 504,
+			wantDetail: "sync timed out Authorization=[redacted]",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ops := &fakeTrainServiceOps{eventsErr: tc.err}
+			reader := newTestTrainReader(&fakeManagerService{}, ops)
+			_, err := reader.Events(context.Background(), "acme/app", train.EventsRequest{Target: "main"})
+			var appErr *apperr.Error
+			if !errors.As(err, &appErr) || appErr == nil {
+				t.Fatalf("error = %T %v, want *apperr.Error", err, err)
+			}
+			assertObserveError(t, appErr, tc.wantCode, tc.wantStatus)
+			if appErr.Detail != tc.wantDetail {
+				t.Errorf("detail = %q, want %q", appErr.Detail, tc.wantDetail)
+			}
+		})
+	}
 }
 
 // TestObserveErrorMappingLegacyCodesToFinalCatalog checks downstream legacy

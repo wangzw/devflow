@@ -291,8 +291,9 @@ func isCatalogCode(code apperr.Code) bool {
 		apperr.UnknownProject, apperr.UnknownSession, apperr.NotRecorded, apperr.NotFound,
 		apperr.CommitNotFound, apperr.IssueTaken, apperr.DependencyCycle, apperr.AlreadyResolved,
 		apperr.NotDismissible, apperr.ExternalUnavailable, apperr.Stopping, apperr.Internal,
-		apperr.InvalidState, apperr.Conflict, apperr.GitHubError, apperr.AuthError,
-		apperr.RateLimited, apperr.BranchProtected, apperr.ConfigError:
+		apperr.CursorExpired, apperr.InvalidState, apperr.Conflict, apperr.GitHubError,
+		apperr.Timeout, apperr.AuthError, apperr.RateLimited, apperr.BranchProtected,
+		apperr.ConfigError:
 		return true
 	default:
 		return false
