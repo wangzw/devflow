@@ -39,6 +39,16 @@ const (
 	configDefaultDrain        = 10 * time.Second
 	configDefaultLogLevel     = "info"
 	configDefaultBackupKeep   = 5
+
+	configDefaultObservePageSize       = 200
+	configDefaultObserveReportWindow   = 24 * time.Hour
+	configDefaultObserveMetricsTimeout = 2 * time.Second
+	configObservePageSizeMin           = 1
+	configObservePageSizeMax           = 1000
+	configObserveReportWindowMin       = time.Hour
+	configObserveReportWindowMax       = 696 * time.Hour
+	configObserveReportWindowMinText   = "1h"
+	configObserveReportWindowMaxText   = "696h"
 )
 
 const (
@@ -79,6 +89,13 @@ type Config struct {
 	Telemetry struct {
 		Retention time.Duration // telemetry.retention
 	}
+	Observe struct {
+		Enabled        bool          // observe.enabled, default false
+		PageSize       int           // observe.page-size, default 200, 1..1000
+		ReportWindow   time.Duration // observe.report-window, default 24h, 1h..696h
+		Metrics        bool          // observe.metrics, default false; requires Enabled
+		MetricsTimeout time.Duration // observe.metrics-timeout, default 2s, >0
+	}
 	// TrainEnabled is train.enabled: the global train module switch, default
 	// false. The host assembles the train module only when it is true. Train
 	// settings and project overrides are still parsed and validated when it is
@@ -97,6 +114,8 @@ type Config struct {
 // train.ValidateValues level only, without reading the database or requiring a
 // default target. Train validation runs regardless of train.enabled, so
 // invalid train settings fail configuration loading even while disabled.
+// The optional observe section validates its keys even while disabled, and
+// observe.metrics=true requires observe.enabled=true.
 // Errors are in English and name the file; validation errors of host keys list
 // each offending key on its own line with its value and the requirement.
 // LoadConfig writes no files and creates no directories.
@@ -219,6 +238,13 @@ type configCarrier struct {
 	Telemetry struct {
 		Retention time.Duration `config:"retention"`
 	} `config:"telemetry"`
+	Observe struct {
+		Enabled        bool          `config:"enabled"`
+		PageSize       int           `config:"page-size"`
+		ReportWindow   time.Duration `config:"report-window"`
+		Metrics        bool          `config:"metrics"`
+		MetricsTimeout time.Duration `config:"metrics-timeout"`
+	} `config:"observe"`
 	HTTP struct {
 		Listeners map[string]configListener `config:"listeners"`
 	} `config:"http"`
@@ -237,6 +263,9 @@ func defaultConfigCarrier() configCarrier {
 	c.Reconcile.Grace = configDefaultGrace
 	c.Notify.Retention = configDefaultRetention
 	c.Telemetry.Retention = configDefaultTelemetry
+	c.Observe.PageSize = configDefaultObservePageSize
+	c.Observe.ReportWindow = configDefaultObserveReportWindow
+	c.Observe.MetricsTimeout = configDefaultObserveMetricsTimeout
 	c.Log.Level = configDefaultLogLevel
 	return c
 }
@@ -254,6 +283,11 @@ func configSchema() config.Schema {
 		"reconcile.grace",
 		"notify.retention",
 		"telemetry.retention",
+		"observe.enabled",
+		"observe.page-size",
+		"observe.report-window",
+		"observe.metrics",
+		"observe.metrics-timeout",
 		"http.listeners",
 		"log.level",
 	}
@@ -333,7 +367,7 @@ func configInvalidError(filePath, line string) error {
 	return fmt.Errorf("invalid configuration file %s:\n%s", filePath, line)
 }
 
-var configSections = []string{"host", "train", "external", "reconcile", "notify", "telemetry", "http", "log"}
+var configSections = []string{"host", "train", "external", "reconcile", "notify", "telemetry", "observe", "http", "log"}
 
 var configListenerDottedKeys = []string{
 	"http.listeners.main",
@@ -557,20 +591,27 @@ func configTypeMismatchDetail(tree map[string]any) string {
 		expectString expectedKind = iota
 		expectDuration
 		expectInt
+		expectBool
 	)
 	ordered := []struct {
-		path string
-		kind expectedKind
+		path        string
+		kind        expectedKind
+		requirement string
 	}{
-		{"host.data-dir", expectString},
-		{"host.backup-keep", expectInt},
-		{"external.poll-interval", expectDuration},
-		{"external.github-api", expectString},
-		{"reconcile.rules", expectString},
-		{"reconcile.interval", expectDuration},
-		{"reconcile.grace", expectDuration},
-		{"notify.retention", expectDuration},
-		{"telemetry.retention", expectDuration},
+		{path: "host.data-dir", kind: expectString},
+		{path: "host.backup-keep", kind: expectInt, requirement: "must be an integer at least 1"},
+		{path: "external.poll-interval", kind: expectDuration},
+		{path: "external.github-api", kind: expectString},
+		{path: "reconcile.rules", kind: expectString},
+		{path: "reconcile.interval", kind: expectDuration},
+		{path: "reconcile.grace", kind: expectDuration},
+		{path: "notify.retention", kind: expectDuration},
+		{path: "telemetry.retention", kind: expectDuration},
+		{path: "observe.enabled", kind: expectBool},
+		{path: "observe.page-size", kind: expectInt, requirement: "must be an integer between 1 and 1000"},
+		{path: "observe.report-window", kind: expectDuration},
+		{path: "observe.metrics", kind: expectBool},
+		{path: "observe.metrics-timeout", kind: expectDuration},
 	}
 	for _, item := range ordered {
 		value, found := configLookupRaw(tree, item.path)
@@ -588,7 +629,11 @@ func configTypeMismatchDetail(tree map[string]any) string {
 			}
 		case expectInt:
 			if _, isInt := configIntegerValue(value); !isInt {
-				return fmt.Sprintf("key %q: value %s has the wrong type; must be an integer at least 1", item.path, configValueText(value))
+				return fmt.Sprintf("key %q: value %s has the wrong type; %s", item.path, configValueText(value), item.requirement)
+			}
+		case expectBool:
+			if _, isBool := value.(bool); !isBool {
+				return fmt.Sprintf("key %q: value %s has the wrong type; must be true or false", item.path, configValueText(value))
 			}
 		}
 	}
@@ -748,6 +793,9 @@ func validateLoadedConfig(filePath string, c configCarrier, normalized configNor
 	out.Reconcile.Grace = c.Reconcile.Grace
 	out.Notify.Retention = c.Notify.Retention
 	out.Telemetry.Retention = c.Telemetry.Retention
+	out.Observe.PageSize = c.Observe.PageSize
+	out.Observe.ReportWindow = c.Observe.ReportWindow
+	out.Observe.MetricsTimeout = c.Observe.MetricsTimeout
 
 	if !normalized.invalid["host"] {
 		if resolved, err := configExpandPath(c.Host.DataDir); err != nil {
@@ -819,6 +867,23 @@ func validateLoadedConfig(filePath string, c configCarrier, normalized configNor
 	}
 	if !normalized.invalid["telemetry"] && c.Telemetry.Retention < configMinTelemetry {
 		add("telemetry.retention: invalid value %s, must be at least %s", configRawOr(tree, "telemetry.retention", c.Telemetry.Retention.String()), configMinTelemetryText)
+	}
+
+	if !normalized.invalid["observe"] {
+		out.Observe.Enabled = c.Observe.Enabled
+		out.Observe.Metrics = c.Observe.Metrics
+		if c.Observe.PageSize < configObservePageSizeMin || c.Observe.PageSize > configObservePageSizeMax {
+			add("observe.page-size: invalid value %s, must be an integer between %d and %d", configRawOr(tree, "observe.page-size", strconv.Itoa(c.Observe.PageSize)), configObservePageSizeMin, configObservePageSizeMax)
+		}
+		if c.Observe.ReportWindow < configObserveReportWindowMin || c.Observe.ReportWindow > configObserveReportWindowMax {
+			add("observe.report-window: invalid value %s, must be between %s and %s", configRawOr(tree, "observe.report-window", c.Observe.ReportWindow.String()), configObserveReportWindowMinText, configObserveReportWindowMaxText)
+		}
+		if c.Observe.MetricsTimeout <= 0 {
+			add("observe.metrics-timeout: invalid value %s, must be greater than zero", configRawOr(tree, "observe.metrics-timeout", c.Observe.MetricsTimeout.String()))
+		}
+		if c.Observe.Metrics && !c.Observe.Enabled {
+			add("observe.metrics: invalid value %s, requires observe.enabled=true", configRawOr(tree, "observe.metrics", "true"))
+		}
 	}
 
 	if !normalized.invalid["log"] {

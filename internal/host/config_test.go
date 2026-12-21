@@ -101,6 +101,9 @@ func TestConfigDefaultsOnlyRules(t *testing.T) {
 	want.Reconcile.Grace = 20 * time.Minute
 	want.Notify.Retention = 720 * time.Hour
 	want.Telemetry.Retention = 2160 * time.Hour
+	want.Observe.PageSize = 200
+	want.Observe.ReportWindow = 24 * time.Hour
+	want.Observe.MetricsTimeout = 2 * time.Second
 	if got != want {
 		t.Errorf("LoadConfig = %+v, want %+v", got, want)
 	}
@@ -163,6 +166,12 @@ notify:
   retention: 48h
 telemetry:
   retention: 30h
+observe:
+  enabled: true
+  page-size: 500
+  report-window: 48h
+  metrics: true
+  metrics-timeout: 5s
 http:
   listeners:
     main:
@@ -193,6 +202,11 @@ log:
 	want.Reconcile.Grace = 25 * time.Minute
 	want.Notify.Retention = 48 * time.Hour
 	want.Telemetry.Retention = 30 * time.Hour
+	want.Observe.Enabled = true
+	want.Observe.PageSize = 500
+	want.Observe.ReportWindow = 48 * time.Hour
+	want.Observe.Metrics = true
+	want.Observe.MetricsTimeout = 5 * time.Second
 	if got != want {
 		t.Errorf("LoadConfig = %+v, want %+v", got, want)
 	}
@@ -266,6 +280,12 @@ notify:
   retention: null
 telemetry:
   retention: null
+observe:
+  enabled: null
+  page-size: null
+  report-window: null
+  metrics: null
+  metrics-timeout: null
 http:
   listeners: null
 log:
@@ -292,6 +312,9 @@ log:
 	want.Reconcile.Grace = 20 * time.Minute
 	want.Notify.Retention = 720 * time.Hour
 	want.Telemetry.Retention = 2160 * time.Hour
+	want.Observe.PageSize = 200
+	want.Observe.ReportWindow = 24 * time.Hour
+	want.Observe.MetricsTimeout = 2 * time.Second
 	if got != want {
 		t.Errorf("LoadConfig with nulls = %+v, want %+v", got, want)
 	}
@@ -1027,7 +1050,7 @@ func TestConfigNullSections(t *testing.T) {
 	t.Setenv("HOME", home)
 	dir := t.TempDir()
 	rules := configTestRules(t, dir)
-	for _, section := range []string{"host", "train", "external", "notify", "telemetry", "http", "log"} {
+	for _, section := range []string{"host", "train", "external", "notify", "telemetry", "observe", "http", "log"} {
 		t.Run(section, func(t *testing.T) {
 			configPath := configTestWriteFile(t, filepath.Join(dir, "null-"+section+".yaml"),
 				fmt.Sprintf("%s: null\nreconcile:\n  rules: %s\n", section, configTestQuote(rules)))
@@ -1051,6 +1074,9 @@ func TestConfigNullSections(t *testing.T) {
 			want.Reconcile.Grace = 20 * time.Minute
 			want.Notify.Retention = 720 * time.Hour
 			want.Telemetry.Retention = 2160 * time.Hour
+			want.Observe.PageSize = 200
+			want.Observe.ReportWindow = 24 * time.Hour
+			want.Observe.MetricsTimeout = 2 * time.Second
 			if got != want {
 				t.Errorf("LoadConfig with %s: null = %+v, want %+v", section, got, want)
 			}
@@ -1065,7 +1091,7 @@ func TestConfigNullSections(t *testing.T) {
 
 // TestConfigSectionMappings checks that a scalar or list at a section is reported as a mapping error.
 func TestConfigSectionMappings(t *testing.T) {
-	for _, section := range []string{"host", "train", "external", "reconcile", "notify", "telemetry", "http", "log"} {
+	for _, section := range []string{"host", "train", "external", "reconcile", "notify", "telemetry", "observe", "http", "log"} {
 		for _, form := range []struct {
 			name  string
 			value string
