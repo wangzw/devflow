@@ -267,6 +267,88 @@ var behaviorMap = []behaviorEntry{
 		Reference: "reference baseline 0912e662 required-check 422 behavior",
 		Notes:     "Required status check 422 messages map to branch-protected; accept does not bypass protection",
 	},
+
+	// WI7: resources, capacity and admission matrix.
+	{
+		ID:        "L1-resources-capacity-formulas",
+		WI:        7,
+		Tests:     []string{"TestResourcesCapacityFormulas"},
+		PRD:       []string{"REQ-observability-001", "REQ-observability-002"},
+		Reference: "reference l1 resources_test.go",
+		Notes:     "self-hosted, hosted and unlimited hosted availability formulas",
+	},
+	{
+		ID:        "L1-resources-pending-visible",
+		WI:        7,
+		Tests:     []string{"TestResourcesPendingVisible"},
+		PRD:       []string{"REQ-observability-001", "REQ-observability-002"},
+		Reference: "reference l1 resources_test.go",
+		Notes:     "pending reservations become visible when GitHub occupancy includes their jobs",
+	},
+	{
+		ID:        "L1-resources-demand-per-pool",
+		WI:        7,
+		Tests:     []string{"TestResourcesDemandPerPool"},
+		PRD:       []string{"REQ-observability-001", "REQ-observability-002"},
+		Reference: "reference l1 resources_test.go",
+		Notes:     "demand recorded per pool and applied to later admissions",
+	},
+	{
+		ID:        "L1-resources-pending-expiry",
+		WI:        7,
+		Tests:     []string{"TestResourcesPendingExpiry"},
+		PRD:       []string{"REQ-observability-001"},
+		Reference: "reference l1 resources_test.go",
+		Notes:     "pending reservations stay counted across polls, refresh on reconciliation and release on completion",
+	},
+	{
+		ID:        "L1-resources-pool-conflict",
+		WI:        7,
+		Tests:     []string{"TestResourcesPoolConflict"},
+		PRD:       []string{"REQ-observability-002"},
+		Reference: "reference l1 resources_test.go",
+		Notes:     "multi-pool runner and job labels block admission",
+	},
+	{
+		ID:        "L1-resources-reservation-release",
+		WI:        7,
+		Tests:     []string{"TestResourcesReservationRelease"},
+		PRD:       []string{"REQ-observability-001", "REQ-checking-001"},
+		Reference: "reference l1 resources_test.go",
+		Notes:     "reservations release on start failure, cancel and failed check completion",
+	},
+	{
+		ID:        "L1-resources-restart-rebuild",
+		WI:        7,
+		Tests:     []string{"TestResourcesRestartRebuild"},
+		PRD:       []string{"REQ-observability-001", "ref-prd-operations:REQ-operations-007"},
+		Reference: "reference l1 resources_test.go",
+		Notes:     "restart rebuilds pending and visible reservations and demand",
+	},
+	{
+		ID:        "L1-resources-multi-target-admission",
+		WI:        7,
+		Tests:     []string{"TestResourcesMultiTargetAdmission"},
+		PRD:       []string{"REQ-queue-002", "REQ-observability-002"},
+		Reference: "derived from reference l1 resources_test.go",
+		Notes:     "multi-target contention and admission ordering",
+	},
+	{
+		ID:        "L1-resources-run-level-checks",
+		WI:        7,
+		Tests:     []string{"TestResourcesRunLevelChecks"},
+		PRD:       []string{"REQ-observability-001", "REQ-checking-001"},
+		Reference: "derived from reference l1 resources_test.go",
+		Notes:     "run-level checks and self-hosted capacity labels",
+	},
+	{
+		ID:        "L1-linear-hostile-git-config",
+		WI:        7,
+		Tests:     []string{"TestLinearHostileGitConfig"},
+		PRD:       []string{"REQ-queue-004"},
+		Reference: "reference train linear_test.go missing hostile-config case",
+		Notes:     "real-git linear validation ignores hostile user/system config and ambient GIT_ environment",
+	},
 }
 
 var t3Absorptions = []t3Absorption{
@@ -386,6 +468,8 @@ func TestHelperBehaviorMap(t *testing.T) {
 		"REQ-checking-002",
 		"REQ-checking-005",
 		"REQ-checking-007",
+		"REQ-observability-001",
+		"REQ-observability-002",
 		"REQ-operations-002",
 		"ref-prd-operations:REQ-operations-007",
 		"ref-prd-operations:REQ-operations-008",
@@ -402,6 +486,7 @@ func TestHelperBehaviorMap(t *testing.T) {
 		"TestGitHubFaults5xxRetainsAndResumes",
 		"TestProtectionRejectsLanding",
 		"TestRequired422MapsBranchProtectedAndAcceptDoesNotBypass",
+		"TestResourcesCapacityFormulas",
 	} {
 		if _, ok := testNames[name]; !ok {
 			t.Errorf("behavior map lacks expected test %q", name)
