@@ -2022,7 +2022,7 @@ func TestHomepageTasksToUnitsAnchorNavigation(t *testing.T) {
 func TestHomepageTasksToUnitsAnchorNavigationExpandsCollapsedColumns(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
-	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(600, 250)); err != nil {
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(600, 400)); err != nil {
 		t.Fatalf("failed to set viewport: %v", err)
 	}
 
@@ -2087,11 +2087,16 @@ func TestHomepageTasksToUnitsAnchorNavigationExpandsCollapsedColumns(t *testing.
 		ActiveFocusKey   string   `json:"activeFocusKey"`
 		ActiveVisible    bool     `json:"activeVisible"`
 		ActiveInViewport bool     `json:"activeInViewport"`
+		ActiveTop        float64  `json:"activeTop"`
+		HeaderBottom     float64  `json:"headerBottom"`
+		HeaderPosition   string   `json:"headerPosition"`
 		ScrollY          float64  `json:"scrollY"`
 	}](t, ctx, `(() => {
 		const active = document.activeElement;
 		const activeCard = active && active.closest ? active.closest(".unit-card") : null;
 		const rect = active ? active.getBoundingClientRect() : null;
+		const header = document.querySelector("header");
+		const headerRect = header ? header.getBoundingClientRect() : null;
 		return {
 			anchors: Array.from(document.querySelectorAll("#units .unit-card.anchor-target"))
 				.map((card) => card.dataset.id || ""),
@@ -2100,6 +2105,9 @@ func TestHomepageTasksToUnitsAnchorNavigationExpandsCollapsedColumns(t *testing.
 			activeFocusKey: active && active.dataset ? (active.dataset.focusKey || "") : "",
 			activeVisible: Boolean(active && active.getClientRects().length > 0),
 			activeInViewport: Boolean(rect && rect.top >= 0 && rect.bottom <= window.innerHeight),
+			activeTop: rect ? rect.top : -1,
+			headerBottom: headerRect ? headerRect.bottom : -1,
+			headerPosition: header ? getComputedStyle(header).position : "",
 			scrollY: window.scrollY,
 		};
 	})()`)
@@ -2110,6 +2118,9 @@ func TestHomepageTasksToUnitsAnchorNavigationExpandsCollapsedColumns(t *testing.
 		got.ActiveFocusKey != "unit-toggle:unit:active:example/app:12" ||
 		!got.ActiveVisible || !got.ActiveInViewport || got.ScrollY <= 0 {
 		t.Errorf("task View units focus = %+v, want visible in-viewport card 12 toggle after scroll", got)
+	}
+	if got.HeaderPosition != "sticky" || got.HeaderBottom <= 0 || got.ActiveTop <= got.HeaderBottom {
+		t.Errorf("task View units focus top = %.1f, sticky header bottom = %.1f (position %q), want focus below header", got.ActiveTop, got.HeaderBottom, got.HeaderPosition)
 	}
 
 	renderValue(t, ctx, homepageNTData(nil, []any{task}, nil, nil), "example/app")
@@ -2126,6 +2137,9 @@ func TestHomepageTasksToUnitsAnchorNavigationExpandsCollapsedColumns(t *testing.
 func TestHomepageRootUnitsAnchorNavigationExpandsCollapsedColumn(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(600, 400)); err != nil {
+		t.Fatalf("failed to set viewport: %v", err)
+	}
 	rootUnit := homepageNTUnit(21, "example/app", "Boarded")
 	renderValue(t, ctx, homepageNTData(nil, nil, []any{rootUnit}, nil), "example/app")
 	expandSection(t, ctx, "tasks")
@@ -2150,24 +2164,38 @@ func TestHomepageRootUnitsAnchorNavigationExpandsCollapsedColumn(t *testing.T) {
 		t.Errorf("ready-to-land column after root View units = %+v, want expanded with visible card", after)
 	}
 	got := evalValue[struct {
-		Anchor     bool   `json:"anchor"`
-		ActiveCard string `json:"activeCard"`
-		FocusKey   string `json:"focusKey"`
-		Visible    bool   `json:"visible"`
+		Anchor         bool    `json:"anchor"`
+		ActiveCard     string  `json:"activeCard"`
+		FocusKey       string  `json:"focusKey"`
+		Visible        bool    `json:"visible"`
+		ActiveTop      float64 `json:"activeTop"`
+		HeaderBottom   float64 `json:"headerBottom"`
+		HeaderPosition string  `json:"headerPosition"`
+		ScrollY        float64 `json:"scrollY"`
 	}](t, ctx, `(() => {
 		const card = document.querySelector('#units .unit-card[data-id="21"]');
 		const active = document.activeElement;
 		const activeCard = active && active.closest ? active.closest(".unit-card") : null;
+		const rect = active ? active.getBoundingClientRect() : null;
+		const header = document.querySelector("header");
+		const headerRect = header ? header.getBoundingClientRect() : null;
 		return {
 			anchor: Boolean(card && card.classList.contains("anchor-target")),
 			activeCard: activeCard ? (activeCard.dataset.id || "") : "",
 			focusKey: active && active.dataset ? (active.dataset.focusKey || "") : "",
 			visible: Boolean(active && active.getClientRects().length > 0),
+			activeTop: rect ? rect.top : -1,
+			headerBottom: headerRect ? headerRect.bottom : -1,
+			headerPosition: header ? getComputedStyle(header).position : "",
+			scrollY: window.scrollY,
 		};
 	})()`)
 	if !got.Anchor || got.ActiveCard != "21" ||
 		got.FocusKey != "unit-toggle:unit:active:example/app:21" || !got.Visible {
 		t.Errorf("root View units state = %+v, want visible focused card 21 toggle", got)
+	}
+	if got.HeaderPosition != "sticky" || got.HeaderBottom <= 0 || got.ActiveTop <= got.HeaderBottom || got.ScrollY <= 0 {
+		t.Errorf("root View units focus top = %.1f, sticky header bottom = %.1f (position %q, scrollY %.1f), want scrolled focus below header", got.ActiveTop, got.HeaderBottom, got.HeaderPosition, got.ScrollY)
 	}
 }
 

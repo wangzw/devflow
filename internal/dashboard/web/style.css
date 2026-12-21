@@ -850,6 +850,7 @@ details.task-row[open] > summary::before {
 }
 
 .anchor-target {
+  scroll-margin-top: 11rem;
   outline: 2px solid var(--focus);
   outline-offset: 2px;
   border-radius: 0.35rem;

@@ -1428,19 +1428,6 @@ function issueTextMatch(item) {
   return ISSUE_REF_RE.exec(issue);
 }
 
-function issueDisplayLabel(item, fallbackKind, selectedProject) {
-  const label = issueLabel(item, fallbackKind);
-  const selected = typeof selectedProject === "string" ? selectedProject.trim() : "";
-  if (selected === "") {
-    return label;
-  }
-  const match = issueTextMatch(item);
-  if (match === null || match[1].toLowerCase() !== selected.toLowerCase()) {
-    return label;
-  }
-  return `#${match[2]}`;
-}
-
 function issueLabel(item, fallbackKind) {
   const kindName = fallbackKind || "Item";
   if (item === null || item === undefined) {
