@@ -553,6 +553,227 @@ func TestAccessibilityRefreshControlsKeyboard(t *testing.T) {
 	}
 }
 
+type accessibilityContrastSample struct {
+	Name string `json:"name"`
+	FG   string `json:"fg"`
+	BG   string `json:"bg"`
+}
+
+type accessibilityContrastReport struct {
+	Text              []accessibilityContrastSample `json:"text"`
+	Shape             []accessibilityContrastSample `json:"shape"`
+	FocusActiveKey    string                        `json:"focusActiveKey"`
+	FocusOutlineColor string                        `json:"focusOutlineColor"`
+	FocusOutlineStyle string                        `json:"focusOutlineStyle"`
+	FocusOutlineWidth float64                       `json:"focusOutlineWidth"`
+	FocusBackgrounds  []accessibilityContrastSample `json:"focusBackgrounds"`
+}
+
+const accessibilityContrastExpr = `(() => {
+	const transparent = (value) => !value || value === "rgba(0, 0, 0, 0)" || value === "transparent";
+	const effectiveBg = (el) => {
+		let node = el;
+		while (node) {
+			const bg = getComputedStyle(node).backgroundColor;
+			if (!transparent(bg)) return bg;
+			node = node.parentElement;
+		}
+		return getComputedStyle(document.body).backgroundColor;
+	};
+	const text = [];
+	const shape = [];
+	const addText = (name, el) => {
+		if (!el) return;
+		text.push({ name, fg: getComputedStyle(el).color, bg: effectiveBg(el) });
+	};
+	const addShape = (name, fg, bg) => {
+		if (!fg || transparent(fg) || !bg || transparent(bg)) return;
+		shape.push({ name, fg, bg });
+	};
+	document.querySelectorAll(".status-pill").forEach((el, index) => {
+		addText("status-pill " + index + " " + (el.className || "") + " " + (el.textContent || "").trim(), el);
+	});
+	document.querySelectorAll(".unit-column > h3").forEach((el, index) => {
+		const column = el.closest(".unit-column")?.dataset.column || String(index);
+		addText("unit-column-header " + column + " " + (el.textContent || "").trim(), el);
+		const style = getComputedStyle(el);
+		addShape("unit-column-border " + column, style.borderBottomColor, effectiveBg(el));
+	});
+	document.querySelectorAll(".decision-choice").forEach((el, index) => {
+		addText("decision-choice " + index, el);
+	});
+	document.querySelectorAll(".progress-segment").forEach((el, index) => {
+		const column = el.dataset.column || String(index);
+		addShape("progress-segment " + column + " " + index,
+			getComputedStyle(el).backgroundColor, effectiveBg(el.parentElement));
+	});
+	document.querySelectorAll("a[href]").forEach((el, index) => {
+		const name = el.dataset.focusKey || (el.textContent || "").trim().slice(0, 30);
+		addText("link " + index + " " + name, el);
+	});
+	for (const selector of [".badge", ".agent-status", ".kind-tag", ".project"]) {
+		document.querySelectorAll(selector).forEach((el, index) => {
+			addText(selector + " " + index + " " + (el.textContent || "").trim().slice(0, 30), el);
+		});
+	}
+	document.querySelectorAll(".refresh-controls button, .unit-toggle").forEach((el, index) => {
+		const label = el.id || el.className || el.dataset.focusKey || String(index);
+		const style = getComputedStyle(el);
+		addText("control " + index + " " + label, el);
+		addShape("control-border " + index + " " + label + " own", style.borderTopColor, effectiveBg(el));
+		const parentBg = el.parentElement ? effectiveBg(el.parentElement) : effectiveBg(el);
+		addShape("control-border " + index + " " + label + " parent", style.borderTopColor, parentBg);
+	});
+	const status = document.getElementById("status");
+	const header = document.querySelector("header");
+	for (const state of ["loading", "ok", "stale", "incomplete", "unknown-project", "no-projects"]) {
+		status.dataset.state = state;
+		const style = getComputedStyle(status);
+		addText("status " + state, status);
+		addShape("status-border " + state + " own", style.borderLeftColor, style.backgroundColor);
+		const headerBg = header ? getComputedStyle(header).backgroundColor : effectiveBg(status);
+		addShape("status-border " + state + " header", style.borderLeftColor, headerBg);
+	}
+	const marker = document.getElementById("changed-marker");
+	if (marker) {
+		marker.hidden = false;
+		const style = getComputedStyle(marker);
+		addText("changed-marker", marker);
+		addShape("changed-marker-border own", style.borderLeftColor, style.backgroundColor);
+		addShape("changed-marker-border parent", style.borderLeftColor, effectiveBg(marker.parentElement));
+	}
+	const active = document.activeElement;
+	const activeStyle = active ? getComputedStyle(active) : null;
+	const probe = document.createElement("span");
+	document.body.append(probe);
+	const bgOf = (name) => {
+		probe.style.backgroundColor = "var(" + name + ")";
+		const value = getComputedStyle(probe).backgroundColor;
+		probe.style.backgroundColor = "";
+		return value;
+	};
+	const focusBackgrounds = ["--bg", "--surface", "--surface-alt", "--warn-bg", "--danger-bg"]
+		.map((name) => ({ name, fg: "", bg: bgOf(name) }));
+	probe.remove();
+	return {
+		text,
+		shape,
+		focusActiveKey: active ? ((active.dataset && active.dataset.focusKey) || active.tagName || "") : "",
+		focusOutlineColor: activeStyle ? activeStyle.outlineColor : "",
+		focusOutlineStyle: activeStyle ? activeStyle.outlineStyle : "",
+		focusOutlineWidth: activeStyle ? (parseFloat(activeStyle.outlineWidth) || 0) : 0,
+		focusBackgrounds,
+	};
+})()`
+
+// TestAccessibilityStatusContrast checks text, border, progress segment,
+// control and focus outline contrast in light and dark schemes.
+func TestAccessibilityStatusContrast(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	doc := homepageIntegrationMutatedWalkthrough(
+		t, "2026-12-17T10:00:00+08:00", "Contrast check question", true,
+	)
+	active := doc["active"].(map[string]any)
+	units := append([]any{}, active["units"].([]any)...)
+	units = append(units,
+		homepageIntegrationExtraUnit(50, "example/app", "Submitted"),
+		homepageIntegrationExtraUnit(51, "example/app", "Unboarded"),
+		homepageIntegrationExtraUnit(52, "example/app", "Returned"),
+	)
+	active["units"] = units
+	tasks := active["tasks"].([]any)
+	task := tasks[0].(map[string]any)
+	allUnits := append([]any{}, task["all_units"].([]any)...)
+	allUnits = append(allUnits,
+		homepageIntegrationExtraUnit(53, "example/app", "Submitted"),
+		homepageIntegrationExtraUnit(54, "example/app", "Mystery"),
+	)
+	task["all_units"] = allUnits
+	renderValue(t, ctx, doc, "example/app")
+	expandAccessibilityControls(t, ctx)
+
+	if got := evalValue[bool](t, ctx, `(() => {
+		if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+		return true;
+	})()`); !got {
+		t.Fatal("failed to clear initial focus")
+	}
+	pressAccessibilityKey(t, ctx, "\t")
+	if got := evalValue[string](t, ctx, `(document.activeElement?.dataset?.focusKey || "")`); got != "skip-link" {
+		t.Fatalf("focused element before contrast check = %q, want skip-link", got)
+	}
+
+	for _, scheme := range []string{"light", "dark"} {
+		t.Run(scheme, func(t *testing.T) {
+			emulateColorScheme(t, ctx, scheme)
+			report := evalValue[accessibilityContrastReport](t, ctx, accessibilityContrastExpr)
+			var textNames strings.Builder
+			for _, sample := range report.Text {
+				textNames.WriteString(sample.Name)
+				textNames.WriteString("\n")
+				ratio := contrastRatio(parseRGB(t, sample.FG), parseRGB(t, sample.BG))
+				if ratio < 4.5 {
+					t.Errorf("%s text contrast = %.2f (fg %s, bg %s), want at least 4.5",
+						sample.Name, ratio, sample.FG, sample.BG)
+				}
+			}
+			var shapeNames strings.Builder
+			for _, sample := range report.Shape {
+				shapeNames.WriteString(sample.Name)
+				shapeNames.WriteString("\n")
+				ratio := contrastRatio(parseRGB(t, sample.FG), parseRGB(t, sample.BG))
+				if ratio < 3 {
+					t.Errorf("%s shape contrast = %.2f (fg %s, bg %s), want at least 3",
+						sample.Name, ratio, sample.FG, sample.BG)
+				}
+			}
+			for _, want := range []string{
+				"status-pill", "column-queued", "column-in-progress", "column-in-review",
+				"column-ready-to-land", "column-done", "column-other",
+				"unit-column-header queued", "unit-column-header in-progress",
+				"unit-column-header in-review", "unit-column-header ready-to-land Ready to land",
+				"unit-column-header done", "unit-column-header other Other",
+				"decision-choice 0", "status loading", "status ok", "status stale",
+				"status incomplete", "status unknown-project", "status no-projects",
+				"changed-marker",
+			} {
+				if !strings.Contains(textNames.String(), want) {
+					t.Errorf("text contrast samples are missing %q", want)
+				}
+			}
+			for _, want := range []string{
+				"progress-segment queued", "progress-segment in-progress", "progress-segment in-review",
+				"progress-segment ready-to-land", "progress-segment done", "progress-segment other",
+				"unit-column-border", "status-border stale", "status-border ok",
+				"changed-marker-border", "control-border",
+			} {
+				if !strings.Contains(shapeNames.String(), want) {
+					t.Errorf("shape contrast samples are missing %q", want)
+				}
+			}
+			if report.FocusActiveKey != "skip-link" {
+				t.Errorf("focused element during contrast check = %q, want skip-link", report.FocusActiveKey)
+			}
+			if report.FocusOutlineStyle == "none" || report.FocusOutlineWidth < 2 {
+				t.Errorf("focus outline style = %q width = %.1f, want solid at least 2px",
+					report.FocusOutlineStyle, report.FocusOutlineWidth)
+			}
+			focusColor := parseRGB(t, report.FocusOutlineColor)
+			if len(report.FocusBackgrounds) == 0 {
+				t.Fatal("focus outline background samples are missing")
+			}
+			for _, bg := range report.FocusBackgrounds {
+				ratio := contrastRatio(focusColor, parseRGB(t, bg.BG))
+				if ratio < 3 {
+					t.Errorf("focus outline contrast against %s (%s) = %.2f, want at least 3",
+						bg.Name, bg.BG, ratio)
+				}
+			}
+		})
+	}
+}
+
 // TestAccessibilityReducedMotionAndStickyStatus checks that reduced motion
 // disables transitions, animations and smooth scrolling, and that the status
 // stays inside the viewport while the page is scrolled to the bottom.
