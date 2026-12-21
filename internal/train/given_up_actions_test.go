@@ -177,11 +177,11 @@ func TestCancelCascadeRollsBackWhenContextCanceledBetweenSegments(t *testing.T) 
 		})
 		done <- err
 	}()
-	err := givenUpAssertOperationWaitsForCommit(t, "Cancel", started, unblock, done)
-	if err == nil {
+	opErr := givenUpAssertOperationWaitsForCommit(t, "Cancel", started, unblock, done)
+	if opErr == nil {
 		t.Fatalf("Cancel with a canceled context between segments succeeded with %+v", resp)
 	}
-	code, status, ext := wi1ProblemCode(t, err)
+	code, status, ext := wi1ProblemCode(t, opErr)
 	if code != "" || status != http.StatusInternalServerError || len(ext) != 0 {
 		t.Errorf("problem = %q/%d ext=%v, want base 500", code, status, ext)
 	}
@@ -577,9 +577,9 @@ func TestSubmitUrgentCanceledDuringCommitReturnsTrueResult(t *testing.T) {
 		t.Errorf("target after canceled urgent submit = %+v found=%v err=%v, want next_base %s last_cursor %d", target, found, err, urgentHead, resp.Cursor)
 	}
 	for _, id := range wantVoided {
-		seg, found, err := env.svc.store.segmentByID(env.db, env.svc.repoKey(), id)
-		if err != nil || !found || seg.State != "voided" || seg.Ended == nil || seg.Why != "hotfix" {
-			t.Errorf("voided segment %d after canceled urgent submit = %+v found=%v err=%v, want voided with reason hotfix", id, seg, found, err)
+		voidedSeg, voidedFound, voidedErr := env.svc.store.segmentByID(env.db, env.svc.repoKey(), id)
+		if voidedErr != nil || !voidedFound || voidedSeg.State != "voided" || voidedSeg.Ended == nil || voidedSeg.Why != "hotfix" {
+			t.Errorf("voided segment %d after canceled urgent submit = %+v found=%v err=%v, want voided with reason hotfix", id, voidedSeg, voidedFound, voidedErr)
 		}
 	}
 	seg, found, err := env.svc.store.segmentByID(env.db, env.svc.repoKey(), resp.SegmentID)

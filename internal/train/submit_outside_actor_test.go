@@ -779,11 +779,11 @@ func TestSubmitStateChangedBeforeWriteTransaction(t *testing.T) {
 		unblock := submitOutsideBlockActor(t, actor)
 		results := make(chan submitOutsideOutcome, 1)
 		go func() {
-			resp, err := env.svc.Submit(context.Background(), SubmitRequest{
+			resp, submitErr := env.svc.Submit(context.Background(), SubmitRequest{
 				Target: "main", Branch: "train/main/urgent", Head: seg2,
 				Base: seg1, Mode: "urgent", Reason: "hotfix", RequestedBy: "alice",
 			})
-			results <- submitOutsideOutcome{resp: resp, err: err}
+			results <- submitOutsideOutcome{resp: resp, err: submitErr}
 		}()
 		submitOutsideWaitActorPending(t, actor, 2)
 		ended := submitTestTime

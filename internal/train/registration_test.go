@@ -59,8 +59,8 @@ func TestRegisterAutoRegisterAllowedAndMissingTarget(t *testing.T) {
 	if calls := gh.callCount("integ/missing"); calls != 1 {
 		t.Errorf("BranchHead calls for missing branch = %d, want 1", calls)
 	}
-	if _, found, err := svc.store.targetByKey(db, svc.repoKey(), "integ/missing"); err != nil || found {
-		t.Errorf("missing target record created: found=%v err=%v", found, err)
+	if _, missingFound, missingErr := svc.store.targetByKey(db, svc.repoKey(), "integ/missing"); missingErr != nil || missingFound {
+		t.Errorf("missing target record created: found=%v err=%v", missingFound, missingErr)
 	}
 
 	mainActor, perr := svc.actorFor(ctx, "main", targetAutoRegister)
@@ -192,8 +192,8 @@ func TestRegisterInvalidRecoveryAndExistingValidNoGitHub(t *testing.T) {
 		ObservedAt:     &observed,
 		Updated:        observed,
 	}
-	if err := svc.store.createTarget(db, validRow); err != nil {
-		t.Fatalf("seeding valid target: %v", err)
+	if seedErr := svc.store.createTarget(db, validRow); seedErr != nil {
+		t.Fatalf("seeding valid target: %v", seedErr)
 	}
 	validActor, perr := svc.actorFor(ctx, "integ/valid", targetAutoRegister)
 	if perr != nil || validActor == nil {
@@ -425,11 +425,11 @@ func TestRegisterInvalidWithConcurrentPauseKeepsPauseFields(t *testing.T) {
 
 	releaseHead()
 	select {
-	case err := <-statusDone:
-		if err == nil {
+	case statusErr := <-statusDone:
+		if statusErr == nil {
 			t.Fatal("status of missing branch succeeded")
 		}
-		tickTestRequireProblem(t, err, 404, "not-found")
+		tickTestRequireProblem(t, statusErr, 404, "not-found")
 	case <-time.After(engineTestHang):
 		t.Fatal("status did not finish after BranchHead released")
 	}

@@ -78,12 +78,6 @@ func (g *actorNetworkGitHub) setRunnerStatus(status github.RunnerStatus) {
 	g.mu.Unlock()
 }
 
-func (g *actorNetworkGitHub) setInProgress(count int) {
-	g.mu.Lock()
-	g.inProgress = count
-	g.mu.Unlock()
-}
-
 func (g *actorNetworkGitHub) closedCheckRequests() []int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1214,8 +1208,8 @@ func TestGitHubCallsOffActorGoroutine(t *testing.T) {
 		if err != nil || len(checks) != 1 || checks[0].State != "in_progress" || checks[0].Completed != nil {
 			t.Fatalf("check_runs after failed commit = %+v err=%v, want unchanged in_progress row", checks, err)
 		}
-		if err := newRunFollower(env.svc).runRound(context.Background()); err != nil {
-			t.Fatalf("second runRound() error = %v", err)
+		if roundErr := newRunFollower(env.svc).runRound(context.Background()); roundErr != nil {
+			t.Fatalf("second runRound() error = %v", roundErr)
 		}
 		calls, violations := wrapper.snapshot()
 		wantCalls := map[string]bool{"WorkflowRunAttempt": false, "CheckRuns": false}
@@ -1235,8 +1229,8 @@ func TestGitHubCallsOffActorGoroutine(t *testing.T) {
 		if got := env.segment(seg.ID); got.State != "failed" {
 			t.Fatalf("segment state = %q, want failed", got.State)
 		}
-		if err := env.db.Table("train_runs").Where("id = ?", run.ID).Take(&got).Error; err != nil {
-			t.Fatalf("loading run row: %v", err)
+		if loadErr := env.db.Table("train_runs").Where("id = ?", run.ID).Take(&got).Error; loadErr != nil {
+			t.Fatalf("loading run row: %v", loadErr)
 		}
 		got = canonicalRun(got)
 		if got.Ended == nil || !got.Ended.Equal(ended) {
