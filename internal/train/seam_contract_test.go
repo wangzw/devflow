@@ -27,6 +27,17 @@ type seamContractMetricsRecorder struct{}
 
 func (seamContractMetricsRecorder) RecordHistogram(string, map[string]string, float64) {}
 
+var (
+	_ metrics.Recorder = seamContractMetricsRecorder{}
+	_ github.Recorder  = seamContractMetricsRecorder{}
+	_                  = func(o Options) metrics.Recorder { return o.Recorder }
+	_                  = func(o ManagerOptions) metrics.Recorder { return o.Recorder }
+	_                  = func(s *Service) metrics.Recorder { return s.recorder }
+	_                  = func(m *Manager) metrics.Recorder { return m.recorder }
+	_                  = func(r projectMetricsRecorder) metrics.Recorder { return r.base }
+	_                  = func(c github.Config) github.Recorder { return c.Recorder }
+)
+
 type seamContractClock struct {
 	now time.Time
 }
@@ -756,6 +767,53 @@ func TestSeamContractFrozenInterfacesAndHooks(t *testing.T) {
 	seamContractRequireField(t, postHooksType, "Pending", tPendingHook)
 	seamContractRequireField(t, postHooksType, "TargetMissing", tMissingHook)
 	seamContractRequireField(t, postHooksType, "Landed", tLandedHook)
+}
+
+// TestSeamContractRecorderTypesUseSharedMetrics checks train recorder fields
+// use the shared metrics.Recorder type directly and rest alias values flow
+// without conversion.
+func TestSeamContractRecorderTypesUseSharedMetrics(t *testing.T) {
+	shared := metrics.Recorder(seamContractMetricsRecorder{})
+	var serviceOpts Options
+	serviceOpts.Recorder = shared
+	var managerOpts ManagerOptions
+	managerOpts.Recorder = shared
+	var restRecorder github.Recorder = shared
+	var back metrics.Recorder = restRecorder
+	if serviceOpts.Recorder != shared || managerOpts.Recorder != shared || back != shared {
+		t.Fatal("recorder assignments did not preserve the shared metrics.Recorder value")
+	}
+
+	var restLabels github.Labels = metrics.Labels{"method": "BranchHead"}
+	var plain map[string]string = restLabels
+	var labels metrics.Labels = plain
+	if len(labels) != 1 || labels["method"] != "BranchHead" {
+		t.Fatalf("label aliases round trip = %v, want method=BranchHead", labels)
+	}
+
+	tRecorder := reflect.TypeOf((*metrics.Recorder)(nil)).Elem()
+	checks := []struct {
+		name  string
+		typ   reflect.Type
+		field string
+	}{
+		{name: "Options", typ: reflect.TypeOf(Options{}), field: "Recorder"},
+		{name: "ManagerOptions", typ: reflect.TypeOf(ManagerOptions{}), field: "Recorder"},
+		{name: "Service", typ: reflect.TypeOf((*Service)(nil)).Elem(), field: "recorder"},
+		{name: "Manager", typ: reflect.TypeOf((*Manager)(nil)).Elem(), field: "recorder"},
+		{name: "projectMetricsRecorder", typ: reflect.TypeOf(projectMetricsRecorder{}), field: "base"},
+		{name: "rest.Config", typ: reflect.TypeOf(github.Config{}), field: "Recorder"},
+	}
+	for _, check := range checks {
+		field, ok := check.typ.FieldByName(check.field)
+		if !ok {
+			t.Errorf("%s missing field %s", check.name, check.field)
+			continue
+		}
+		if field.Type != tRecorder {
+			t.Errorf("%s.%s type = %s, want %s", check.name, check.field, field.Type, tRecorder)
+		}
+	}
 }
 
 // TestSeamContractHooksInjectFakeProviders wires every runtimeSeams provider to

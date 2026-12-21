@@ -239,6 +239,39 @@ func TestServiceDefaultRecorderUsesMetricsNoop(t *testing.T) {
 	serviceTestRequireMetricsNoop(t, svc.recorder)
 }
 
+// TestServiceMetricsNoopRecorderInjectedFromSharedMetrics checks
+// metrics.NewNoop can be injected directly into Options.Recorder and discards
+// tick samples through both the Service and Reader paths.
+func TestServiceMetricsNoopRecorderInjectedFromSharedMetrics(t *testing.T) {
+	serviceTestSetSeams(t, serviceTestDefaultSeams())
+	noop, reader := metrics.NewNoop()
+	var shared metrics.Recorder = noop
+	var restRecorder github.Recorder = shared
+	var back metrics.Recorder = restRecorder
+	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	clk := &serviceTestClock{now: base}
+	svc, err := New(Options{
+		Project:  serviceTestProject(),
+		Config:   serviceTestValidConfig(),
+		Clock:    clk,
+		Recorder: back,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	t.Cleanup(svc.workCancel)
+	if svc.recorder != noop {
+		t.Fatalf("service recorder = %#v, want injected metrics.NewNoop recorder", svc.recorder)
+	}
+	clk.now = base.Add(250 * time.Millisecond)
+	svc.recordTickDuration("main", base)
+	svc.recordTickDuration("main", base.Add(time.Second))
+	if got := reader.Histograms(); got == nil || len(got) != 0 {
+		t.Fatalf("histograms = %v, want empty slice", got)
+	}
+	serviceTestRequireMetricsNoop(t, svc.recorder)
+}
+
 // TestServiceTickRecordsWithMetricsRecorder checks tick duration recording
 // keeps the target label when the Service uses a metrics.Recorder.
 func TestServiceTickRecordsWithMetricsRecorder(t *testing.T) {
