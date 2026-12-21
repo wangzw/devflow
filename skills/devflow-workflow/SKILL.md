@@ -390,7 +390,7 @@ merge-train 只读取递交的合并段分支，在合并段上检查和落地�
 3. 两处都没有的，才算这一轮没有提交过。单元重新开始过的，最近一次 `reopened` 之后两处都没有的，按这一轮没有提交过处理。
 4. 只有区分作废的 `timeout` 是自己失败还是受连累、读它的失败证据，以及补登已经落地的 `boarded` 时取 `branch`，才用 `train.events` 按 `segment_id` 从头读；事件多时交给后台 subagent 查。读法是 `since` 写 0，返回 `cursor-expired` 的改用它给出的 `oldest_supported_cursor`，`has_more` 为真时用 `next_cursor` 接着读。区分 `timeout` 看同一 `segment_id` 的 `segment_failed`、`segment_retry_requested`、`segment_passed` 里最近的一件是不是 `segment_failed`；读失败证据取同一 `segment_id` 的 `segment_failed` 的 `failure`；`branch` 取同一 `segment_id` 的 `segment_accepted` 的 `branch`。
 
-`train.status`、`train.report` 或第 4 步的 `train.events` 返回 `not-found` 的，是目标分支不存在或没有登记，不按“没有提交过”处理。`train.status` 或 `train.submit` 返回 `invalid-request` 说目标不在允许列表中，或者返回 `conflict` 带 `max_targets` 的，是目标分支登记不了；`train.submit` 返回 `title` 为 `target not found` 的 `not-found`，同样是目标分支不存在或没有登记：停止上车，告诉 architect，不重新构建也不重新提交，见[合并列车](#合并列车)和 [engineer](references/engineer.md#上车) 的“上车”。
+`train.status`、`train.report` 或第 4 步的 `train.events` 返回 `not-found` 的，是目标分支不存在或没有登记，不按“没有提交过”处理。`train.status` 或 `train.submit` 返回 `invalid-argument` 说目标不在允许列表中，或者返回 `conflict` 带 `max_targets` 的，是目标分支登记不了；`train.submit` 返回 `title` 为 `target not found` 的 `not-found`，同样是目标分支不存在或没有登记：停止上车，告诉 architect，不重新构建也不重新提交，见[合并列车](#合并列车)和 [engineer](references/engineer.md#上车) 的“上车”。
 
 ## devflow 服务连不上时
 
