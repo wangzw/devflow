@@ -11,6 +11,27 @@ import (
 	"testing"
 )
 
+func assertOnlyPlatformURNFormats(t *testing.T, label string, raw []byte) {
+	t.Helper()
+	remaining := raw
+	for {
+		index := bytes.Index(remaining, []byte("urn:"))
+		if index < 0 {
+			return
+		}
+		remaining = remaining[index:]
+		if !bytes.HasPrefix(remaining, []byte("urn:devflow:")) && !bytes.HasPrefix(remaining, []byte("urn:speed:")) {
+			preview := remaining
+			if len(preview) > 80 {
+				preview = preview[:80]
+			}
+			t.Errorf("%s contains an unexpected URN format: %q", label, preview)
+			return
+		}
+		remaining = remaining[len("urn:"):]
+	}
+}
+
 func contractFileSync(path string, generated []byte, update bool) (bool, error) {
 	if update {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -176,10 +197,7 @@ func TestContractFilesOpenAPI(t *testing.T) {
 	if bytes.Contains(raw, []byte("invalid-request")) {
 		t.Errorf("train.json contains stale invalid-request text")
 	}
-	legacyPrefix := "urn:merge" + "-train"
-	if bytes.Contains(raw, []byte(legacyPrefix)) {
-		t.Errorf("train.json contains stale legacy URN text")
-	}
+	assertOnlyPlatformURNFormats(t, "train.json", raw)
 	document := decodeOpenAPIDocument(t, raw)
 	for _, fixture := range contractFixtureOperations {
 		operation := operationByID(t, document, fixture.ID)

@@ -163,7 +163,6 @@ func TestManagerTrainReaderResolvesProjectAndClearsRequestProject(t *testing.T) 
 // TestManagerTrainReaderMapsDownstreamErrorsToAppErr checks Resolve and Service
 // errors are mapped to final-catalog apperr values without legacy leakage.
 func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
-	legacyPrefix := "urn:merge" + "-train:"
 	resolveCases := []struct {
 		name       string
 		err        error
@@ -174,7 +173,7 @@ func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
 		{
 			name: "project not found",
 			err: legacyProblemStub{
-				status: 404, problemType: legacyPrefix + "not-found",
+				status: 404, problemType: observeTestProblemPrefix + "not-found",
 				title: "project not found", detail: "project acme/missing not found",
 			},
 			wantCode: apperr.UnknownProject, wantStatus: 404, wantDetail: "project acme/missing not found",
@@ -182,7 +181,7 @@ func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
 		{
 			name: "dependency unavailable",
 			err: legacyProblemStub{
-				status: 503, problemType: legacyPrefix + "dependency-unavailable",
+				status: 503, problemType: observeTestProblemPrefix + "dependency-unavailable",
 				detail: "train unavailable",
 			},
 			wantCode: apperr.ExternalUnavailable, wantStatus: 502, wantDetail: "train unavailable",
@@ -190,7 +189,7 @@ func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
 		{
 			name: "invalid request",
 			err: legacyProblemStub{
-				status: 400, problemType: legacyPrefix + "invalid-request",
+				status: 400, problemType: observeTestProblemPrefix + "invalid-request",
 				detail: "bad project",
 			},
 			wantCode: apperr.InvalidArgument, wantStatus: 400, wantDetail: "bad project",
@@ -198,7 +197,7 @@ func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
 		{
 			name: "stopping",
 			err: legacyProblemStub{
-				status: 503, problemType: legacyPrefix + "stopping",
+				status: 503, problemType: observeTestProblemPrefix + "stopping",
 				detail: "service stopping",
 			},
 			wantCode: apperr.Stopping, wantStatus: 503, wantDetail: "service stopping",
@@ -238,7 +237,7 @@ func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
 			if tc.wantDetail != "" && appErr.Detail != tc.wantDetail {
 				t.Errorf("detail = %q, want %q", appErr.Detail, tc.wantDetail)
 			}
-			for _, secret := range []string{"abc.def", "token=secret", "dependency-unavailable", "invalid-request", legacyPrefix} {
+			for _, secret := range []string{"abc.def", "token=secret", "dependency-unavailable", "invalid-request", observeTestProblemPrefix} {
 				if strings.Contains(appErr.Detail, secret) || strings.Contains(appErr.Error(), secret) ||
 					strings.Contains(problem.Detail, secret) || strings.Contains(problem.Type, secret) {
 					t.Errorf("mapped error leaked %q: %+v", secret, problem)
@@ -262,7 +261,7 @@ func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
 				return err
 			},
 			ops: &fakeTrainServiceOps{statusErr: legacyProblemStub{
-				status: 404, problemType: legacyPrefix + "not-found",
+				status: 404, problemType: observeTestProblemPrefix + "not-found",
 				title: "target not found", detail: "target main not found",
 			}},
 			wantCode: apperr.NotFound, wantStatus: 404, wantDetail: "target main not found",
@@ -274,7 +273,7 @@ func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
 				return err
 			},
 			ops: &fakeTrainServiceOps{configErr: legacyProblemStub{
-				status: 503, problemType: legacyPrefix + "dependency-unavailable",
+				status: 503, problemType: observeTestProblemPrefix + "dependency-unavailable",
 				detail: "train unavailable",
 			}},
 			wantCode: apperr.ExternalUnavailable, wantStatus: 502, wantDetail: "train unavailable",
@@ -286,7 +285,7 @@ func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
 				return err
 			},
 			ops: &fakeTrainServiceOps{reportErr: legacyProblemStub{
-				status: 400, problemType: legacyPrefix + "invalid-request",
+				status: 400, problemType: observeTestProblemPrefix + "invalid-request",
 				detail: "target is not allowed",
 			}},
 			wantCode: apperr.InvalidArgument, wantStatus: 400, wantDetail: "target is not allowed",
@@ -298,7 +297,7 @@ func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
 				return err
 			},
 			ops: &fakeTrainServiceOps{eventsErr: legacyProblemStub{
-				status: 503, problemType: legacyPrefix + "stopping",
+				status: 503, problemType: observeTestProblemPrefix + "stopping",
 				detail: "service stopping",
 			}},
 			wantCode: apperr.Stopping, wantStatus: 503, wantDetail: "service stopping",
@@ -335,7 +334,7 @@ func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
 			if tc.wantDetail != "" && appErr.Detail != tc.wantDetail {
 				t.Errorf("detail = %q, want %q", appErr.Detail, tc.wantDetail)
 			}
-			for _, secret := range []string{"token=secret", "dependency-unavailable", "invalid-request", legacyPrefix} {
+			for _, secret := range []string{"token=secret", "dependency-unavailable", "invalid-request", observeTestProblemPrefix} {
 				if strings.Contains(appErr.Detail, secret) || strings.Contains(appErr.Error(), secret) ||
 					strings.Contains(problem.Detail, secret) || strings.Contains(problem.Type, secret) {
 					t.Errorf("mapped error leaked %q: %+v", secret, problem)
@@ -557,7 +556,6 @@ func TestObservePackageDoesNotImportDispatcherOrProblem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("os.ReadDir: %v", err)
 	}
-	legacyPrefix := "urn:merge" + "-train:"
 	legacyProblemPackage := "/internal/" + "problem"
 	parsed := 0
 	for _, entry := range entries {
@@ -571,9 +569,7 @@ func TestObservePackageDoesNotImportDispatcherOrProblem(t *testing.T) {
 		if err != nil {
 			t.Fatalf("os.ReadFile(%s): %v", path, err)
 		}
-		if strings.Contains(string(source), legacyPrefix) {
-			t.Errorf("%s contains an old problem type URN literal", path)
-		}
+		observeTestRequireOnlyDevflowURNs(t, path, string(source))
 		if strings.Contains(string(source), "merge-train.observe") {
 			t.Errorf("%s contains an old observe schema literal", path)
 		}

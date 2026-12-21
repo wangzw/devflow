@@ -175,9 +175,6 @@ func TestObserveAcceptNegotiation(t *testing.T) {
 			if problem.Status == 406 {
 				t.Error("status = 406, want 400")
 			}
-			if strings.Contains(problem.Type, "merge-train") {
-				t.Errorf("problem type = %q contains old prefix", problem.Type)
-			}
 		})
 	}
 }
@@ -407,7 +404,6 @@ func TestObserveEventsPreserveCursorExpiredAndTimeout(t *testing.T) {
 func TestObserveErrorMappingLegacyCodesToFinalCatalog(t *testing.T) {
 	t.Parallel()
 
-	legacyPrefix := "urn:merge" + "-train:"
 	cases := []struct {
 		name       string
 		err        error
@@ -420,19 +416,19 @@ func TestObserveErrorMappingLegacyCodesToFinalCatalog(t *testing.T) {
 			name: "dependency unavailable 503",
 			err: legacyProblemStub{
 				status:      503,
-				problemType: legacyPrefix + "dependency-unavailable",
+				problemType: observeTestProblemPrefix + "dependency-unavailable",
 				detail:      "upstream unavailable",
 			},
 			wantCode:   apperr.ExternalUnavailable,
 			wantStatus: 502,
 			wantDetail: "upstream unavailable",
-			forbidden:  []string{"dependency-unavailable", legacyPrefix},
+			forbidden:  []string{"dependency-unavailable", observeTestProblemPrefix},
 		},
 		{
 			name: "dependency unavailable 502",
 			err: legacyProblemStub{
 				status:      502,
-				problemType: legacyPrefix + "dependency-unavailable",
+				problemType: observeTestProblemPrefix + "dependency-unavailable",
 				detail:      "upstream unavailable",
 			},
 			wantCode:   apperr.ExternalUnavailable,
@@ -443,33 +439,33 @@ func TestObserveErrorMappingLegacyCodesToFinalCatalog(t *testing.T) {
 			name: "invalid request",
 			err: legacyProblemStub{
 				status:      400,
-				problemType: legacyPrefix + "invalid-request",
+				problemType: observeTestProblemPrefix + "invalid-request",
 				title:       "invalid request",
 				detail:      "target is not allowed",
 			},
 			wantCode:   apperr.InvalidArgument,
 			wantStatus: 400,
 			wantDetail: "target is not allowed",
-			forbidden:  []string{"invalid-request", legacyPrefix},
+			forbidden:  []string{"invalid-request", observeTestProblemPrefix},
 		},
 		{
 			name: "not found",
 			err: legacyProblemStub{
 				status:      404,
-				problemType: legacyPrefix + "not-found",
+				problemType: observeTestProblemPrefix + "not-found",
 				title:       "target not found",
 				detail:      "target not found",
 			},
 			wantCode:   apperr.NotFound,
 			wantStatus: 404,
 			wantDetail: "target not found",
-			forbidden:  []string{legacyPrefix},
+			forbidden:  []string{observeTestProblemPrefix},
 		},
 		{
 			name: "stopping",
 			err: legacyProblemStub{
 				status:      503,
-				problemType: legacyPrefix + "stopping",
+				problemType: observeTestProblemPrefix + "stopping",
 				detail:      "service is stopping",
 			},
 			wantCode:   apperr.Stopping,
@@ -492,14 +488,14 @@ func TestObserveErrorMappingLegacyCodesToFinalCatalog(t *testing.T) {
 			name: "config error legacy type",
 			err: legacyProblemStub{
 				status:      500,
-				problemType: legacyPrefix + "config-error",
+				problemType: observeTestProblemPrefix + "config-error",
 				title:       "configuration error",
 				detail:      "bad observe config",
 			},
 			wantCode:   apperr.ConfigError,
 			wantStatus: 500,
 			wantDetail: "bad observe config",
-			forbidden:  []string{legacyPrefix},
+			forbidden:  []string{observeTestProblemPrefix},
 		},
 		{
 			name: "config error text without methods",
@@ -514,7 +510,7 @@ func TestObserveErrorMappingLegacyCodesToFinalCatalog(t *testing.T) {
 			name: "invalid state",
 			err: legacyProblemStub{
 				status:      409,
-				problemType: legacyPrefix + "invalid-state",
+				problemType: observeTestProblemPrefix + "invalid-state",
 				detail:      "state conflict",
 			},
 			wantCode:   apperr.InvalidState,
@@ -525,7 +521,7 @@ func TestObserveErrorMappingLegacyCodesToFinalCatalog(t *testing.T) {
 			name: "conflict",
 			err: legacyProblemStub{
 				status:      409,
-				problemType: legacyPrefix + "conflict",
+				problemType: observeTestProblemPrefix + "conflict",
 				detail:      "head moved",
 			},
 			wantCode:   apperr.Conflict,
@@ -536,38 +532,38 @@ func TestObserveErrorMappingLegacyCodesToFinalCatalog(t *testing.T) {
 			name: "cursor expired",
 			err: legacyProblemStub{
 				status:      410,
-				problemType: legacyPrefix + "cursor-expired",
+				problemType: observeTestProblemPrefix + "cursor-expired",
 				detail:      "cursor expired",
 			},
 			wantCode:   apperr.InvalidArgument,
 			wantStatus: 400,
 			wantDetail: "cursor expired",
-			forbidden:  []string{"cursor-expired", legacyPrefix},
+			forbidden:  []string{"cursor-expired", observeTestProblemPrefix},
 		},
 		{
 			name: "timeout",
 			err: legacyProblemStub{
 				status:      504,
-				problemType: legacyPrefix + "timeout",
+				problemType: observeTestProblemPrefix + "timeout",
 				detail:      "request timed out",
 			},
 			wantCode:   apperr.ExternalUnavailable,
 			wantStatus: 502,
 			wantDetail: "request timed out",
-			forbidden:  []string{"timeout", legacyPrefix},
+			forbidden:  []string{"timeout", observeTestProblemPrefix},
 		},
 		{
 			name: "legacy type hidden in error text",
 			err: legacyProblemStub{
 				status:      503,
-				problemType: legacyPrefix + "dependency-unavailable",
+				problemType: observeTestProblemPrefix + "dependency-unavailable",
 				detail:      "dispatch failed token=abc",
-				errText:     legacyPrefix + "dependency-unavailable token=abc",
+				errText:     observeTestProblemPrefix + "dependency-unavailable token=abc",
 			},
 			wantCode:   apperr.ExternalUnavailable,
 			wantStatus: 502,
 			wantDetail: "dispatch failed token=[redacted]",
-			forbidden:  []string{"dependency-unavailable", legacyPrefix, "token=abc"},
+			forbidden:  []string{"dependency-unavailable", observeTestProblemPrefix, "token=abc"},
 		},
 	}
 	for _, tc := range cases {
@@ -593,7 +589,7 @@ func TestObserveErrorMappingLegacyCodesToFinalCatalog(t *testing.T) {
 	t.Run("resolve unknown project legacy not found", func(t *testing.T) {
 		mapped := mapResolveError(legacyProblemStub{
 			status:      404,
-			problemType: legacyPrefix + "not-found",
+			problemType: observeTestProblemPrefix + "not-found",
 			title:       "project not found",
 			detail:      "project acme/missing not registered",
 		})

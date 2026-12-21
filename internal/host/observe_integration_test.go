@@ -168,11 +168,13 @@ func observeIntegrationAssertProblem(t *testing.T, res trainIntegrationResponse,
 		}
 	}
 	raw := string(res.body)
-	legacyPrefix := "urn:merge" + "-train:"
-	for _, forbidden := range []string{legacyPrefix, "dependency-unavailable", "invalid-request", "supported_schemas"} {
+	for _, forbidden := range []string{"dependency-unavailable", "invalid-request", "supported_schemas"} {
 		if strings.Contains(raw, forbidden) {
 			t.Errorf("problem body contains legacy %q: %s", forbidden, raw)
 		}
+	}
+	if stripped := strings.ReplaceAll(raw, apperr.ProblemTypePrefix, ""); strings.Contains(stripped, "urn:") {
+		t.Errorf("problem body contains a non-devflow URN: %s", raw)
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(res.body, &fields); err != nil {
@@ -1940,32 +1942,31 @@ func TestObserveIntegrationAppErrResponses(t *testing.T) {
 	})
 
 	t.Run("legacy downstream codes map to devflow apperr", func(t *testing.T) {
-		legacyPrefix := "urn:merge" + "-train:"
 		manager := &observeIntegrationFakeManager{
 			resolve: func(_ context.Context, project string) (*train.Service, error) {
 				switch project {
 				case "acme/dep":
 					return nil, observeIntegrationLegacyProblem{
 						status:      http.StatusBadGateway,
-						problemType: legacyPrefix + "dependency-unavailable",
+						problemType: observeIntegrationTestProblemPrefix + "dependency-unavailable",
 						detail:      "train dependency down Authorization: Bearer secret-token",
 					}
 				case "acme/invalid":
 					return nil, observeIntegrationLegacyProblem{
 						status:      http.StatusBadRequest,
-						problemType: legacyPrefix + "invalid-request",
+						problemType: observeIntegrationTestProblemPrefix + "invalid-request",
 						detail:      "bad request",
 					}
 				case "acme/notfound":
 					return nil, observeIntegrationLegacyProblem{
 						status:      http.StatusNotFound,
-						problemType: legacyPrefix + "not-found",
+						problemType: observeIntegrationTestProblemPrefix + "not-found",
 						detail:      "project missing",
 					}
 				default:
 					return nil, observeIntegrationLegacyProblem{
 						status:      http.StatusInternalServerError,
-						problemType: legacyPrefix + "internal",
+						problemType: observeIntegrationTestProblemPrefix + "internal",
 						detail:      "unexpected",
 					}
 				}
@@ -2002,28 +2003,28 @@ func TestObserveIntegrationAppErrResponses(t *testing.T) {
 				path:       "/api/v1/observe/trains?project=acme/dep",
 				wantCode:   apperr.ExternalUnavailable,
 				wantStatus: http.StatusBadGateway,
-				forbid:     []string{"secret-token", "Bearer secret-token", legacyPrefix, "dependency-unavailable"},
+				forbid:     []string{"secret-token", "Bearer secret-token", observeIntegrationTestProblemPrefix, "dependency-unavailable"},
 			},
 			{
 				name:       "dependency unavailable on metrics",
 				path:       "/api/v1/observe/metrics?project=acme/dep",
 				wantCode:   apperr.ExternalUnavailable,
 				wantStatus: http.StatusBadGateway,
-				forbid:     []string{"secret-token", legacyPrefix, "dependency-unavailable"},
+				forbid:     []string{"secret-token", observeIntegrationTestProblemPrefix, "dependency-unavailable"},
 			},
 			{
 				name:       "invalid request",
 				path:       "/api/v1/observe/trains?project=acme/invalid",
 				wantCode:   apperr.InvalidArgument,
 				wantStatus: http.StatusBadRequest,
-				forbid:     []string{legacyPrefix, "invalid-request"},
+				forbid:     []string{observeIntegrationTestProblemPrefix, "invalid-request"},
 			},
 			{
 				name:       "not found resolves to unknown project",
 				path:       "/api/v1/observe/trains?project=acme/notfound",
 				wantCode:   apperr.UnknownProject,
 				wantStatus: http.StatusNotFound,
-				forbid:     []string{legacyPrefix, "not-found"},
+				forbid:     []string{observeIntegrationTestProblemPrefix, "not-found"},
 			},
 		}
 		for _, tc := range cases {
@@ -2202,6 +2203,8 @@ observability:
 		}
 	})
 }
+
+const observeIntegrationTestProblemPrefix = "urn:example:"
 
 type observeIntegrationLegacyProblem struct {
 	status      int

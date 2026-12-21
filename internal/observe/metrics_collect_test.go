@@ -162,6 +162,25 @@ func (r *collectTestMetricsReader) callCount() int {
 	return r.calls
 }
 
+const observeTestProblemPrefix = "urn:example:"
+
+func observeTestRequireOnlyDevflowURNs(t *testing.T, label, text string) {
+	t.Helper()
+	remaining := text
+	for {
+		index := strings.Index(remaining, "urn:")
+		if index < 0 {
+			return
+		}
+		remaining = remaining[index:]
+		if !strings.HasPrefix(remaining, apperr.ProblemTypePrefix) {
+			t.Errorf("%s contains a non-devflow URN: %s", label, remaining)
+			return
+		}
+		remaining = remaining[len(apperr.ProblemTypePrefix):]
+	}
+}
+
 type collectTestLegacyProblem struct {
 	status      int
 	problemType string
@@ -1604,10 +1623,9 @@ func TestMetricsCollectPartialAndTotalFailure(t *testing.T) {
 	})
 
 	t.Run("explicit_config_failure_is_immediate", func(t *testing.T) {
-		legacyPrefix := "urn:merge" + "-train:"
 		legacyErr := collectTestLegacyProblem{
 			status:      http.StatusServiceUnavailable,
-			problemType: legacyPrefix + "dependency-unavailable",
+			problemType: observeTestProblemPrefix + "dependency-unavailable",
 			detail:      "train unavailable",
 		}
 		logger, buf := collectTestNewLogCapture()
@@ -1622,7 +1640,7 @@ func TestMetricsCollectPartialAndTotalFailure(t *testing.T) {
 			t.Fatal("immediateError = nil, want ExternalUnavailable")
 		}
 		problem := assertObserveError(t, result.immediateError, apperr.ExternalUnavailable, http.StatusBadGateway)
-		collectTestRequireNoSecrets(t, result.immediateError.Error()+problem.Detail+problem.Type, legacyPrefix, "dependency-unavailable")
+		collectTestRequireNoSecrets(t, result.immediateError.Error()+problem.Detail+problem.Type, observeTestProblemPrefix, "dependency-unavailable")
 		if len(trainReader.statusSnapshot()) != 0 || len(trainReader.reportSnapshot()) != 0 {
 			t.Errorf("Status/Report called after explicit Config failure")
 		}
@@ -1760,7 +1778,6 @@ func TestMetricsCollectTimeoutAndAppErrMapping(t *testing.T) {
 	const project = "acme/app"
 	const target = "main"
 	now := time.Date(2026, 12, 14, 16, 0, 0, 0, time.UTC)
-	legacyPrefix := "urn:merge" + "-train:"
 
 	immediateTimeout := func(requested *[]time.Duration) timeoutContextFunc {
 		return func(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
@@ -1953,42 +1970,42 @@ func TestMetricsCollectTimeoutAndAppErrMapping(t *testing.T) {
 			{
 				name: "legacy not found",
 				err: collectTestLegacyProblem{
-					status: http.StatusNotFound, problemType: legacyPrefix + "not-found",
+					status: http.StatusNotFound, problemType: observeTestProblemPrefix + "not-found",
 					detail: "project acme/missing not found",
 				},
 				wantCode: apperr.UnknownProject, wantStatus: http.StatusNotFound,
 				wantDetail: "project acme/missing not found",
-				secrets:    []string{legacyPrefix, "not-found"},
+				secrets:    []string{observeTestProblemPrefix, "not-found"},
 			},
 			{
 				name: "legacy dependency unavailable",
 				err: collectTestLegacyProblem{
-					status: http.StatusServiceUnavailable, problemType: legacyPrefix + "dependency-unavailable",
+					status: http.StatusServiceUnavailable, problemType: observeTestProblemPrefix + "dependency-unavailable",
 					detail: "train unavailable",
 				},
 				wantCode: apperr.ExternalUnavailable, wantStatus: http.StatusBadGateway,
 				wantDetail: "train unavailable",
-				secrets:    []string{legacyPrefix, "dependency-unavailable"},
+				secrets:    []string{observeTestProblemPrefix, "dependency-unavailable"},
 			},
 			{
 				name: "legacy invalid request",
 				err: collectTestLegacyProblem{
-					status: http.StatusBadRequest, problemType: legacyPrefix + "invalid-request",
+					status: http.StatusBadRequest, problemType: observeTestProblemPrefix + "invalid-request",
 					detail: "bad project",
 				},
 				wantCode: apperr.InvalidArgument, wantStatus: http.StatusBadRequest,
 				wantDetail: "bad project",
-				secrets:    []string{legacyPrefix, "invalid-request"},
+				secrets:    []string{observeTestProblemPrefix, "invalid-request"},
 			},
 			{
 				name: "legacy stopping",
 				err: collectTestLegacyProblem{
-					status: http.StatusServiceUnavailable, problemType: legacyPrefix + "stopping",
+					status: http.StatusServiceUnavailable, problemType: observeTestProblemPrefix + "stopping",
 					detail: "service stopping",
 				},
 				wantCode: apperr.Stopping, wantStatus: http.StatusServiceUnavailable,
 				wantDetail: "service stopping",
-				secrets:    []string{legacyPrefix},
+				secrets:    []string{observeTestProblemPrefix},
 			},
 			{
 				name:     "apperr external unavailable preserved",
@@ -2005,11 +2022,11 @@ func TestMetricsCollectTimeoutAndAppErrMapping(t *testing.T) {
 			{
 				name: "unknown legacy code redacted",
 				err: collectTestLegacyProblem{
-					status: http.StatusInternalServerError, problemType: legacyPrefix + "mystery",
+					status: http.StatusInternalServerError, problemType: observeTestProblemPrefix + "mystery",
 					detail: "old internal detail",
 				},
 				wantCode: apperr.Internal, wantStatus: http.StatusInternalServerError,
-				secrets: []string{legacyPrefix, "mystery", "old internal detail"},
+				secrets: []string{observeTestProblemPrefix, "mystery", "old internal detail"},
 			},
 		}
 		for _, tc := range cases {
@@ -2050,42 +2067,42 @@ func TestMetricsCollectTimeoutAndAppErrMapping(t *testing.T) {
 			{
 				name: "legacy not found",
 				err: collectTestLegacyProblem{
-					status: http.StatusNotFound, problemType: legacyPrefix + "not-found",
+					status: http.StatusNotFound, problemType: observeTestProblemPrefix + "not-found",
 					detail: "target main not found",
 				},
 				wantCode: apperr.NotFound, wantStatus: http.StatusNotFound,
 				wantDetail: "target main not found",
-				secrets:    []string{legacyPrefix},
+				secrets:    []string{observeTestProblemPrefix},
 			},
 			{
 				name: "legacy invalid request",
 				err: collectTestLegacyProblem{
-					status: http.StatusBadRequest, problemType: legacyPrefix + "invalid-request",
+					status: http.StatusBadRequest, problemType: observeTestProblemPrefix + "invalid-request",
 					detail: "target is not allowed",
 				},
 				wantCode: apperr.InvalidArgument, wantStatus: http.StatusBadRequest,
 				wantDetail: "target is not allowed",
-				secrets:    []string{legacyPrefix, "invalid-request"},
+				secrets:    []string{observeTestProblemPrefix, "invalid-request"},
 			},
 			{
 				name: "legacy dependency unavailable",
 				err: collectTestLegacyProblem{
-					status: http.StatusServiceUnavailable, problemType: legacyPrefix + "dependency-unavailable",
+					status: http.StatusServiceUnavailable, problemType: observeTestProblemPrefix + "dependency-unavailable",
 					detail: "train unavailable",
 				},
 				wantCode: apperr.ExternalUnavailable, wantStatus: http.StatusBadGateway,
 				wantDetail: "train unavailable",
-				secrets:    []string{legacyPrefix, "dependency-unavailable"},
+				secrets:    []string{observeTestProblemPrefix, "dependency-unavailable"},
 			},
 			{
 				name: "legacy stopping",
 				err: collectTestLegacyProblem{
-					status: http.StatusServiceUnavailable, problemType: legacyPrefix + "stopping",
+					status: http.StatusServiceUnavailable, problemType: observeTestProblemPrefix + "stopping",
 					detail: "service stopping",
 				},
 				wantCode: apperr.Stopping, wantStatus: http.StatusServiceUnavailable,
 				wantDetail: "service stopping",
-				secrets:    []string{legacyPrefix},
+				secrets:    []string{observeTestProblemPrefix},
 			},
 			{
 				name:     "apperr stopping",
@@ -2152,7 +2169,7 @@ func TestMetricsCollectTimeoutAndAppErrMapping(t *testing.T) {
 			},
 			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
 				return train.StatusResponse{}, collectTestLegacyProblem{
-					status: http.StatusBadRequest, problemType: legacyPrefix + "invalid-request",
+					status: http.StatusBadRequest, problemType: observeTestProblemPrefix + "invalid-request",
 					detail: "target rejected",
 				}
 			},

@@ -17,7 +17,7 @@ func TestToolsManifestMatchesGenerated(t *testing.T) {
 	assertToolsManifestMatchesGenerated(t)
 }
 
-// TestToolsManifestUsesUnifiedErrorCodes checks exported tool descriptions use the unified invalid-argument code and no legacy code or URN.
+// TestToolsManifestUsesUnifiedErrorCodes checks exported tool descriptions use the unified invalid-argument code, no stale invalid-request text, and only platform URN formats.
 func TestToolsManifestUsesUnifiedErrorCodes(t *testing.T) {
 	raw, err := generateToolsManifest()
 	if err != nil {
@@ -26,10 +26,7 @@ func TestToolsManifestUsesUnifiedErrorCodes(t *testing.T) {
 	if bytes.Contains(raw, []byte("invalid-request")) {
 		t.Errorf("manifest contains stale invalid-request text")
 	}
-	legacyPrefix := "urn:merge" + "-train"
-	if bytes.Contains(raw, []byte(legacyPrefix)) {
-		t.Errorf("manifest contains stale legacy URN text")
-	}
+	assertOnlyPlatformURNFormats(t, "tools manifest", raw)
 	var manifest toolsManifest
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatalf("decoding the manifest: %v", err)
