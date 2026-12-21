@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 	"sort"
 	"strings"
@@ -20,7 +19,6 @@ import (
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github/rest"
 	"github.com/wangzw/devflow/internal/metrics"
-	"github.com/wangzw/devflow/internal/problem"
 	"github.com/wangzw/devflow/internal/session"
 )
 
@@ -39,7 +37,7 @@ var managerCleanupTimeout = 10 * time.Second
 var errManagerStopping = errors.New("train is stopping")
 
 // managerProjectError marks invalid resolved project metadata; Resolve maps it
-// to an invalid-request problem.
+// to an invalid-argument problem.
 type managerProjectError struct {
 	detail string
 }
@@ -445,8 +443,8 @@ func (m *Manager) ensureProjectRuntime(ctx context.Context, project external.Pro
 // Resolve resolves project in one read-only transaction using Sessions.ProjectOf
 // and returns the project's synchronized Service. An empty project uses the
 // caller's default project. It starts or replaces the runtime on demand, maps
-// session and configuration failures to merge-train problems, and refuses new
-// work while the manager is stopping.
+// session and configuration failures to apperr errors, and refuses new work
+// while the manager is stopping.
 func (m *Manager) Resolve(ctx context.Context, project string) (*Service, error) {
 	if m == nil {
 		return nil, newInternalProblem(nil, errors.New("train: manager is nil"))
@@ -667,8 +665,8 @@ func (m *Manager) runtimeStopContext(parent context.Context) (context.Context, c
 func (m *Manager) effectiveConfig(project external.Project) (Config, error) {
 	cfg, err := m.configFor(project)
 	if err != nil {
-		var configErr *problem.ConfigError
-		if errors.As(err, &configErr) && configErr != nil {
+		var appErr *apperr.Error
+		if errors.As(err, &appErr) && appErr != nil && appErr.Code == apperr.ConfigError {
 			return Config{}, err
 		}
 		return Config{}, fmt.Errorf("loading configuration: %w", err)
@@ -880,13 +878,11 @@ func (m *Manager) problemService() *Service {
 	return &Service{logger: m.logger}
 }
 
-func (m *Manager) stoppingProblem() *problem.Error {
-	p := baseServerProblem()
-	p.Detail = errManagerStopping.Error()
-	return p
+func (m *Manager) stoppingProblem() *apperr.Error {
+	return newProblemError(apperr.Stopping, "", errManagerStopping.Error(), nil, nil)
 }
 
-func (m *Manager) resolveReadProblem(err error) *problem.Error {
+func (m *Manager) resolveReadProblem(err error) *apperr.Error {
 	if isContextError(err) {
 		return contextProblem(m.problemService(), err)
 	}
@@ -902,28 +898,20 @@ func (m *Manager) resolveReadProblem(err error) *problem.Error {
 	return newInternalProblem(m.problemService(), err)
 }
 
-func (m *Manager) resolveRuntimeProblem(project external.Project, err error) *problem.Error {
+func (m *Manager) resolveRuntimeProblem(project external.Project, err error) *apperr.Error {
 	if errors.Is(err, errManagerStopping) {
 		return m.stoppingProblem()
 	}
 	if isContextError(err) {
 		return contextProblem(m.problemService(), err)
 	}
-	var problemErr *problem.Error
-	if errors.As(err, &problemErr) && problemErr != nil {
-		return problemErr
-	}
-	var configErr *problem.ConfigError
-	if errors.As(err, &configErr) && configErr != nil {
-		m.logError("train project configuration error", "project", project.Name, "project_id", project.ID, "error", err)
-		return newProblemError(
-			http.StatusInternalServerError,
-			errorCodeConfigError,
-			"configuration error",
-			configErr.Error(),
-			nil,
-			nil,
-		)
+	var appErr *apperr.Error
+	if errors.As(err, &appErr) && appErr != nil {
+		if appErr.Code == apperr.ConfigError {
+			m.logError("train project configuration error", "project", project.Name, "project_id", project.ID, "error", err)
+			return newProblemError(apperr.ConfigError, "configuration error", appErr.Error(), nil, nil)
+		}
+		return appErr
 	}
 	var projectErr *managerProjectError
 	if errors.As(err, &projectErr) && projectErr != nil {
