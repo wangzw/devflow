@@ -29,8 +29,8 @@ func jsonString(t *testing.T, raw json.RawMessage) string {
 func TestExtractMainAndSubagent(t *testing.T) {
 	lines := []Line{
 		testLine(`{"type":"system","subtype":"init","session_id":"s1"}`, 0),
-		testLine(`{"type":"assistant","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"text","text":"登记条目"},{"type":"tool_use","id":"toolu_main","name":"mcp__devflow__ledger_record","input":{"body":{"kind":"unit"}}},{"type":"tool_use","id":"toolu_train","name":"mcp__merge-train__train_submit","input":{"branch":"task/x"}}]}}`, 1*time.Second),
-		testLine(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_main","content":"{\"id\":1}","is_error":false},{"type":"tool_result","tool_use_id":"toolu_train","content":"accepted","is_error":false}]}}`, 2*time.Second),
+		testLine(`{"type":"assistant","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"text","text":"登记条目"},{"type":"tool_use","id":"toolu_main","name":"mcp__devflow__ledger_record","input":{"body":{"kind":"unit"}}},{"type":"tool_use","id":"toolu_train","name":"mcp__devflow__train_submit","input":{"body":{"branch":"task/x"}}}]}}`, 1*time.Second),
+		testLine(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_main","content":"{\"id\":1}","is_error":false},{"type":"tool_result","tool_use_id":"toolu_train","content":"{\"segment_id\":7}","is_error":false}]}}`, 2*time.Second),
 		testLine(`{"type":"assistant","parent_tool_use_id":"toolu_agent","message":{"role":"assistant","content":[{"type":"text","text":"运行检查"},{"type":"tool_use","id":"toolu_sub","name":"Bash","input":{"command":"go test ./..."}}]}}`, 3*time.Second),
 		testLine(`{"type":"user","parent_tool_use_id":"toolu_agent","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_sub","content":[{"type":"text","text":"ok"}],"is_error":false}]}}`, 4*time.Second),
 	}
@@ -39,11 +39,11 @@ func TestExtractMainAndSubagent(t *testing.T) {
 	if len(unrecognized) != 0 {
 		t.Fatalf("unrecognized = %q, want none", unrecognized)
 	}
-	if len(actions) != 4 {
-		t.Fatalf("got %d actions, want 4: %+v", len(actions), actions)
+	if len(actions) != 5 {
+		t.Fatalf("got %d actions, want 5: %+v", len(actions), actions)
 	}
 
-	mainText, mainTool, subText, subBash := actions[0], actions[1], actions[2], actions[3]
+	mainText, mainTool, trainSubmit, subText, subBash := actions[0], actions[1], actions[2], actions[3], actions[4]
 	if mainText.Seq != 0 || mainText.Agent != "" || mainText.Kind != KindText || mainText.Name != "assistant" {
 		t.Errorf("main text = %+v", mainText)
 	}
@@ -65,10 +65,22 @@ func TestExtractMainAndSubagent(t *testing.T) {
 	if !mainTool.Start.Equal(testBaseTime.Add(time.Second)) || !mainTool.End.Equal(testBaseTime.Add(2*time.Second)) {
 		t.Errorf("main tool times = %v, %v", mainTool.Start, mainTool.End)
 	}
-	if subText.Seq != 2 || subText.Agent != "toolu_agent" || subText.Kind != KindText {
+	if trainSubmit.Seq != 2 || trainSubmit.Agent != "" || trainSubmit.Kind != KindTrain || trainSubmit.Name != "train.submit" {
+		t.Errorf("train submit = %+v", trainSubmit)
+	}
+	if string(trainSubmit.Args) != `{"body":{"branch":"task/x"}}` {
+		t.Errorf("train submit args = %s", trainSubmit.Args)
+	}
+	if string(trainSubmit.Result) != `{"segment_id":7}` || !trainSubmit.OK {
+		t.Errorf("train submit result = %s, ok = %v", trainSubmit.Result, trainSubmit.OK)
+	}
+	if !trainSubmit.Start.Equal(testBaseTime.Add(time.Second)) || !trainSubmit.End.Equal(testBaseTime.Add(2*time.Second)) {
+		t.Errorf("train submit times = %v, %v", trainSubmit.Start, trainSubmit.End)
+	}
+	if subText.Seq != 3 || subText.Agent != "toolu_agent" || subText.Kind != KindText {
 		t.Errorf("subagent text = %+v", subText)
 	}
-	if subBash.Seq != 3 || subBash.Agent != "toolu_agent" || subBash.Kind != KindBash || subBash.Name != "go test ./..." {
+	if subBash.Seq != 4 || subBash.Agent != "toolu_agent" || subBash.Kind != KindBash || subBash.Name != "go test ./..." {
 		t.Errorf("subagent bash = %+v", subBash)
 	}
 	if string(subBash.Result) != `[{"type":"text","text":"ok"}]` || !subBash.OK {
@@ -546,81 +558,87 @@ func TestExtractMessageSenderPrecedence(t *testing.T) {
 	}
 }
 
-// TestExtractTrainCallContext checks that merge-train tool calls in the output
-// stream supply the agent and message number for the double's recorded action.
-func TestExtractTrainCallContext(t *testing.T) {
+// TestTranscriptTrainToolActions checks that devflow train tool calls in the
+// output stream become train actions with their agent and message context.
+func TestTranscriptTrainToolActions(t *testing.T) {
 	tr := NewTranscript()
-	tr.Feed([]byte(`{"type":"assistant","parent_tool_use_id":"toolu_agent","message":{"id":"msg_retry","role":"assistant","content":[{"type":"tool_use","id":"toolu_retry","name":"mcp__merge-train__train_retry","input":{"id":7,"body":{"requested_by":"engineer-2"}}}]}}`), testBaseTime)
-	tr.Feed([]byte(`{"type":"user","parent_tool_use_id":"toolu_agent","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_retry","content":"{}","is_error":false}]}}`), testBaseTime.Add(time.Second))
-	if actions := tr.Actions(); len(actions) != 0 {
-		t.Fatalf("output stream actions = %+v, want none for train calls", actions)
-	}
+	tr.Feed([]byte(`{"type":"assistant","parent_tool_use_id":"toolu_agent","message":{"id":"msg_retry","role":"assistant","content":[{"type":"tool_use","id":"toolu_retry","name":"mcp__devflow__train_retry","input":{"id":7,"body":{"requested_by":"engineer-2"}}}]}}`), testBaseTime)
+	tr.Feed([]byte(`{"type":"user","parent_tool_use_id":"toolu_agent","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_retry","content":"{\"segment_id\":7,\"state\":\"retrying\"}","is_error":false}]}}`), testBaseTime.Add(time.Second))
 
-	doubleActions := []Action{
-		{
-			Seq:    0,
-			Start:  testBaseTime.Add(100 * time.Millisecond),
-			End:    testBaseTime.Add(200 * time.Millisecond),
-			Kind:   KindTrain,
-			Name:   "train.retry",
-			Args:   json.RawMessage(`{"body":{"requested_by":"engineer-2"},"id":7}`),
-			Result: json.RawMessage(`{}`),
-			OK:     true,
-		},
+	actions := tr.Actions()
+	if len(actions) != 1 {
+		t.Fatalf("output stream actions = %+v, want 1", actions)
 	}
-	got := tr.AnnotateTrainActions(doubleActions)
-	if len(got) != 1 {
-		t.Fatalf("annotated actions = %+v, want 1", got)
+	got := actions[0]
+	if got.Kind != KindTrain || got.Name != "train.retry" {
+		t.Errorf("train action kind/name = %s/%s, want train/train.retry", got.Kind, got.Name)
 	}
-	if got[0].Agent != "toolu_agent" {
-		t.Errorf("train action Agent = %q, want toolu_agent", got[0].Agent)
+	if got.Agent != "toolu_agent" {
+		t.Errorf("train action Agent = %q, want toolu_agent", got.Agent)
 	}
-	if got[0].Message != 1 {
-		t.Errorf("train action Message = %d, want 1", got[0].Message)
+	if got.Message != 1 {
+		t.Errorf("train action Message = %d, want 1", got.Message)
 	}
-	if doubleActions[0].Agent != "" || doubleActions[0].Message != 0 {
-		t.Errorf("AnnotateTrainActions mutated its input: %+v", doubleActions[0])
+	if string(got.Args) != `{"id":7,"body":{"requested_by":"engineer-2"}}` {
+		t.Errorf("train action Args = %s", got.Args)
+	}
+	if string(got.Result) != `{"segment_id":7,"state":"retrying"}` || !got.OK {
+		t.Errorf("train action Result = %s, ok = %v", got.Result, got.OK)
+	}
+	if !got.Start.Equal(testBaseTime) || !got.End.Equal(testBaseTime.Add(time.Second)) {
+		t.Errorf("train action times = %v, %v", got.Start, got.End)
 	}
 }
 
-// TestExtractTrainSubmitContext checks that a flat or body-wrapped
-// train.submit input matches the double's body-wrapped action so the same
-// assistant message shares its agent and message number.
-func TestExtractTrainSubmitContext(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		input string
-	}{
-		{name: "flat input", input: `{"target":"main","branch":"train/main/1","head":"a","base":"b","requested_by":"engineer-1"}`},
-		{name: "body wrapped input", input: `{"body":{"target":"main","branch":"train/main/1","head":"a","base":"b","requested_by":"engineer-1"}}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tr := NewTranscript()
-			line := `{"type":"assistant","parent_tool_use_id":"toolu_agent","message":{"id":"msg_submit","role":"assistant","content":[{"type":"tool_use","id":"toolu_submit","name":"mcp__merge-train__train_submit","input":` + tc.input + `}]}}`
-			tr.Feed([]byte(line), testBaseTime)
-			tr.Feed([]byte(`{"type":"user","parent_tool_use_id":"toolu_agent","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_submit","content":"{}","is_error":false}]}}`), testBaseTime.Add(time.Second))
+// TestTranscriptTrainErrorAction checks that a failed train tool call keeps
+// its error document as a JSON result and reports OK false.
+func TestTranscriptTrainErrorAction(t *testing.T) {
+	tr := NewTranscript()
+	problem := `{"type":"urn:devflow:train-segment-not-found","title":"segment not found","status":404}`
+	tr.Feed([]byte(`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_cancel","role":"assistant","content":[{"type":"tool_use","id":"toolu_cancel","name":"mcp__devflow__train_cancel","input":{"id":9,"requested_by":"engineer-1","reason":"failed checks"}}]}}`), testBaseTime)
+	encoded, _ := json.Marshal(problem)
+	tr.Feed([]byte(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_cancel","content":`+string(encoded)+`,"is_error":true}]}}`), testBaseTime.Add(time.Second))
 
-			doubleActions := []Action{{
-				Seq:    0,
-				Start:  testBaseTime.Add(100 * time.Millisecond),
-				End:    testBaseTime.Add(200 * time.Millisecond),
-				Kind:   KindTrain,
-				Name:   "train.submit",
-				Args:   json.RawMessage(`{"body":{"target":"main","branch":"train/main/1","head":"a","base":"b","requested_by":"engineer-1"}}`),
-				Result: json.RawMessage(`{}`),
-				OK:     true,
-			}}
-			got := tr.AnnotateTrainActions(doubleActions)
-			if got[0].Agent != "toolu_agent" {
-				t.Errorf("train.submit Agent = %q, want toolu_agent", got[0].Agent)
-			}
-			if got[0].Message != 1 {
-				t.Errorf("train.submit Message = %d, want 1", got[0].Message)
-			}
-			if doubleActions[0].Agent != "" || doubleActions[0].Message != 0 {
-				t.Errorf("AnnotateTrainActions mutated its input: %+v", doubleActions[0])
-			}
-		})
+	actions := tr.Actions()
+	if len(actions) != 1 {
+		t.Fatalf("output stream actions = %+v, want 1", actions)
+	}
+	got := actions[0]
+	if got.Kind != KindTrain || got.Name != "train.cancel" || got.OK {
+		t.Errorf("failed train action = %+v", got)
+	}
+	if !sameJSON(got.Result, json.RawMessage(problem)) {
+		t.Errorf("failed train action Result = %s, want %s", got.Result, problem)
+	}
+}
+
+// TestTranscriptToolMapping checks the display-name mapping of devflow MCP
+// tool calls to action kinds and dotted names.
+func TestTranscriptToolMapping(t *testing.T) {
+	for _, tc := range []struct {
+		tool string
+		kind Kind
+		name string
+	}{
+		{tool: "mcp__devflow__train_status", kind: KindTrain, name: "train.status"},
+		{tool: "mcp__devflow__train_events", kind: KindTrain, name: "train.events"},
+		{tool: "mcp__devflow__train_report", kind: KindTrain, name: "train.report"},
+		{tool: "mcp__devflow__train_submit", kind: KindTrain, name: "train.submit"},
+		{tool: "mcp__devflow__train_retry", kind: KindTrain, name: "train.retry"},
+		{tool: "mcp__devflow__train_accept", kind: KindTrain, name: "train.accept"},
+		{tool: "mcp__devflow__train_cancel", kind: KindTrain, name: "train.cancel"},
+		{tool: "mcp__devflow__train_config", kind: KindTrain, name: "train.config"},
+		{tool: "mcp__devflow__ledger_start_wait", kind: KindTool, name: "ledger.start_wait"},
+		{tool: "mcp__devflow__notify_list", kind: KindTool, name: "notify.list"},
+		{tool: "Task", kind: KindTool, name: "Task"},
+	} {
+		kind, name, keep := mapTool(tc.tool, nil)
+		if !keep || kind != tc.kind || name != tc.name {
+			t.Errorf("mapTool(%q) = %s, %q, %v; want %s, %q, true", tc.tool, kind, name, keep, tc.kind, tc.name)
+		}
+		if got := normalizeToolName(tc.tool); got != tc.name {
+			t.Errorf("normalizeToolName(%q) = %q, want %q", tc.tool, got, tc.name)
+		}
 	}
 }
 
@@ -1214,7 +1232,7 @@ func TestMCPConfigJSON(t *testing.T) {
 				Timeout: 30,
 				Headers: map[string]string{"Devflow-Session": "peer\"one\\two", "X-Trace": "line"},
 			},
-			"merge-train": {
+			"other": {
 				Type: "http",
 				URL:  "http://127.0.0.1:9001/mcp",
 			},
@@ -1239,7 +1257,7 @@ func TestMCPConfigJSON(t *testing.T) {
 					"X-Trace":         "line",
 				},
 			},
-			"merge-train": map[string]any{
+			"other": map[string]any{
 				"type":    "http",
 				"url":     "http://127.0.0.1:9001/mcp",
 				"timeout": float64(0),

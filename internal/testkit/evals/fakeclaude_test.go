@@ -420,21 +420,52 @@ func TestFakeClaudeToolCalls(t *testing.T) {
 	if !strings.Contains(allText, `mcp__devflow__ledger_record`) {
 		t.Errorf("output stream lacks displayed devflow tool name:\n%s", allText)
 	}
+	if !strings.Contains(allText, `mcp__devflow__train_status`) {
+		t.Errorf("output stream lacks displayed devflow train tool name:\n%s", allText)
+	}
+	if strings.Contains(allText, "mcp__merge-train__") {
+		t.Errorf("output stream attributes train tools to merge-train:\n%s", allText)
+	}
 	actions, unrecognized := Extract(reader.snapshot())
 	if len(unrecognized) != 0 {
 		t.Errorf("unrecognized output lines = %q", unrecognized)
 	}
-	foundLedger := false
+	foundLedger, foundTrain := false, false
 	for _, action := range actions {
 		if action.Kind == KindTool && action.Name == "ledger.record" && action.OK && len(action.Result) > 0 {
 			foundLedger = true
+		}
+		if action.Kind == KindTrain && action.Name == "train.status" && action.OK &&
+			sameJSON(action.Result, json.RawMessage(`{"target_head":"abc123"}`)) {
+			foundTrain = true
 		}
 	}
 	if !foundLedger {
 		t.Errorf("stream actions lack a successful ledger.record tool call: %+v", actions)
 	}
+	if !foundTrain {
+		t.Errorf("stream actions lack a successful train.status train action: %+v", actions)
+	}
 	if reader.stderr.String() != "" {
 		t.Errorf("fake claude stderr = %q", reader.stderr.String())
+	}
+}
+
+// TestFakeClaudeDisplayToolName checks that devflow and train tools display
+// through the single devflow MCP server name.
+func TestFakeClaudeDisplayToolName(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+	}{
+		{name: "ledger.record", want: "mcp__devflow__ledger_record"},
+		{name: "ledger.start_wait", want: "mcp__devflow__ledger_start_wait"},
+		{name: "train.status", want: "mcp__devflow__train_status"},
+		{name: "train.submit", want: "mcp__devflow__train_submit"},
+		{name: "mcp__devflow__train_status", want: "mcp__devflow__train_status"},
+	} {
+		if got := displayFakeToolName(tc.name); got != tc.want {
+			t.Errorf("displayFakeToolName(%q) = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

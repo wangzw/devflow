@@ -16,8 +16,8 @@ const (
 	// KindGH is a gh command served by the fake gh; Name is the subcommand,
 	// such as "issue edit".
 	KindGH Kind = "gh"
-	// KindTrain is a merge-train tool call; Name is the dotted tool name,
-	// such as train.submit.
+	// KindTrain is a train tool call made through the devflow MCP server;
+	// Name is the dotted tool name, such as train.submit.
 	KindTrain Kind = "train"
 	// KindBash is a Bash tool call by the session; Name is its command.
 	KindBash Kind = "bash"
@@ -49,8 +49,7 @@ type Action struct {
 	Seq int
 	// Start and End are when the action was issued and when its result was
 	// obtained. For gh actions they are the time the fake gh received the
-	// request; for train actions Start is when the request was received and
-	// End when its response was obtained.
+	// request.
 	Start, End time.Time
 	// Message is the 1-based number of the assistant message that issued the
 	// action; zero for actions not issued by an assistant. Actions with the
@@ -70,7 +69,8 @@ type Action struct {
 	// text as a JSON string; empty when there are none.
 	Args json.RawMessage
 	// Result holds the action's JSON result, such as a tool result or spoken
-	// text as a JSON string; empty while there is no result.
+	// text as a JSON string, or a train action's JSON response or error
+	// document; empty while there is no result.
 	Result json.RawMessage
 	// OK reports whether the action succeeded.
 	OK bool
