@@ -86,16 +86,22 @@ func newModule(o Options, handle *gorm.DB) *module {
 }
 
 // Token returns the cached GitHub credential, obtaining it lazily with
-// gh auth token when none is cached. Failures are shared GitHub auth errors
-// and are redacted. It satisfies rest.TokenSource.
+// gh auth token when none is cached. Credential failures return an apperr
+// auth-error with the redacted shared auth error as cause; caller-ended
+// contexts preserve their context cause unchanged. It satisfies rest.TokenSource.
 func (m *module) Token(ctx context.Context) (string, error) {
 	if m.gh == nil {
-		return "", &rest.Error{
+		err := &rest.Error{
 			Kind:    rest.Auth,
 			Message: "GitHub login problem: cannot get GitHub login credentials: shared GitHub client is unavailable",
 		}
+		return "", githubCredentialBoundaryError(ctx, err)
 	}
-	return m.gh.Token(ctx)
+	token, err := m.gh.Token(ctx)
+	if err != nil {
+		return "", githubCredentialBoundaryError(ctx, err)
+	}
+	return token, nil
 }
 
 // Module returns the external module declaration.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external/github/rest"
@@ -48,10 +49,31 @@ type pageReader interface {
 	ReadPage(ctx context.Context, path string, query url.Values, opts rest.ReadOptions) (rest.Page, error)
 }
 
+// ReadPage delegates to the shared Core read surface for external call sites
+// that pass the module as their pageReader.
+func (m *module) ReadPage(ctx context.Context, path string, query url.Values, opts rest.ReadOptions) (rest.Page, error) {
+	return m.gh.ReadPage(ctx, path, query, opts)
+}
+
+func (m *module) readNow() time.Time {
+	if m.clock == nil {
+		return clock.Real().Now()
+	}
+	return m.clock.Now()
+}
+
 // readGitHubPage reads one conditional page from the shared Core with the
 // redirect policy external used before the shared client migration.
 func readGitHubPage(ctx context.Context, c pageReader, path string, query url.Values) (rest.Page, error) {
-	return c.ReadPage(ctx, path, query, rest.ReadOptions{Conditional: true, Redirect: rest.RedirectSameOrigin})
+	page, err := c.ReadPage(ctx, path, query, rest.ReadOptions{Conditional: true, Redirect: rest.RedirectSameOrigin})
+	if err != nil {
+		now := time.Now()
+		if clocked, ok := c.(interface{ readNow() time.Time }); ok {
+			now = clocked.readNow()
+		}
+		return rest.Page{}, githubBoundaryError(ctx, err, path, now)
+	}
+	return page, nil
 }
 
 // githubReadMissing reports whether a read error means the resource does not

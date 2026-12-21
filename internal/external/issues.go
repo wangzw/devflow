@@ -95,7 +95,7 @@ func (m *module) readIssues(ctx context.Context, in roundInput) (apply, error) {
 	var since time.Time
 
 	if first {
-		items, err := listAll[issueAPI](ctx, m.gh, listPath, issueListQuery("all", "created"))
+		items, err := listAll[issueAPI](ctx, m, listPath, issueListQuery("all", "created"))
 		if err != nil {
 			return nil, readFailed("issue", err)
 		}
@@ -110,7 +110,7 @@ func (m *module) readIssues(ctx context.Context, in roundInput) (apply, error) {
 		}
 		fullDue = true
 	} else if backfill {
-		items, err := listAll[issueAPI](ctx, m.gh, listPath, issueListQuery("all", "created"))
+		items, err := listAll[issueAPI](ctx, m, listPath, issueListQuery("all", "created"))
 		if err != nil {
 			return nil, readFailed("issue", err)
 		}
@@ -130,7 +130,7 @@ func (m *module) readIssues(ctx context.Context, in roundInput) (apply, error) {
 		if err != nil {
 			return nil, readFailed("issue", fmt.Errorf("failed to parse position %s: %w", issueSinceKey, err))
 		}
-		items, err := listUpdated[issueAPI](ctx, m.gh, listPath, url.Values{"state": {"all"}}, previous, func(item issueAPI) time.Time {
+		items, err := listUpdated[issueAPI](ctx, m, listPath, url.Values{"state": {"all"}}, previous, func(item issueAPI) time.Time {
 			return item.UpdatedAt
 		})
 		if err != nil {
@@ -258,7 +258,7 @@ func (m *module) readIssues(ctx context.Context, in roundInput) (apply, error) {
 }
 
 func (m *module) compareOpenIssues(ctx context.Context, in roundInput, listPath string, addRaw func([]issueAPI)) ([]int, error) {
-	open, err := listAll[issueAPI](ctx, m.gh, listPath, issueListQuery("open", "created"))
+	open, err := listAll[issueAPI](ctx, m, listPath, issueListQuery("open", "created"))
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +289,7 @@ func (m *module) compareOpenIssues(ctx context.Context, in roundInput, listPath 
 	fetched := make([]fetchedIssue, 0, len(candidates))
 	deletions := make([]int, 0)
 	for _, number := range candidates {
-		page, getErr := readGitHubPage(ctx, m.gh, listPath+"/"+strconv.Itoa(number), nil)
+		page, getErr := readGitHubPage(ctx, m, listPath+"/"+strconv.Itoa(number), nil)
 		if getErr != nil {
 			if githubReadMissing(getErr) {
 				deletions = append(deletions, number)
@@ -333,7 +333,7 @@ func (m *module) compareOpenIssues(ctx context.Context, in roundInput, listPath 
 }
 
 func (m *module) readIssueReopened(ctx context.Context, listPath string, number int) (time.Time, bool, error) {
-	events, err := listAll[issueEventAPI](ctx, m.gh, listPath+"/"+strconv.Itoa(number)+"/events", url.Values{"per_page": {"100"}})
+	events, err := listAll[issueEventAPI](ctx, m, listPath+"/"+strconv.Itoa(number)+"/events", url.Values{"per_page": {"100"}})
 	if err != nil {
 		return time.Time{}, false, err
 	}

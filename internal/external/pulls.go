@@ -46,7 +46,7 @@ func (m *module) readPulls(ctx context.Context, in roundInput) (apply, error) {
 		"direction": {"desc"},
 		"per_page":  {strconv.Itoa(listPageSize)},
 	}
-	raw, err := listAll[githubPull](ctx, m.gh, repositoryAPIPath(in.Project.Name)+"/pulls", query)
+	raw, err := listAll[githubPull](ctx, m, repositoryAPIPath(in.Project.Name)+"/pulls", query)
 	if err != nil {
 		return nil, readFailed("PR", err)
 	}

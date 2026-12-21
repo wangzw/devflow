@@ -195,7 +195,7 @@ func (m *module) readComments(ctx context.Context, in roundInput) (apply, error)
 	}
 
 	path := repositoryAPIPath(in.Project.Name) + "/issues/comments"
-	items, err := listUpdated[json.RawMessage](ctx, m.gh, path, nil, since, commentUpdated)
+	items, err := listUpdated[json.RawMessage](ctx, m, path, nil, since, commentUpdated)
 	if err != nil {
 		return nil, readFailed(commentsReadName, err)
 	}

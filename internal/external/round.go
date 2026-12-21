@@ -13,6 +13,7 @@ import (
 	"github.com/vislake/speed/pkg/log"
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
 )
 
@@ -114,6 +115,7 @@ func (m *module) runSourceRound(ctx context.Context, id ProjectID, in roundInput
 			if ctx.Err() != nil {
 				return result
 			}
+			err = githubAuthenticateError(ctx, err)
 			return m.finishSourceFailure(ctx, logger, id, in.Project.Name, source, startedAt, r.Scheduled, []error{err}, result)
 		}
 	}
@@ -240,7 +242,12 @@ func composeRoundDetail(errs []error) string {
 			g.whats = append(g.whats, readErr.What)
 			continue
 		}
-		entries = append(entries, entry{raw: err.Error()})
+		raw := err.Error()
+		var appErr *apperr.Error
+		if errors.As(err, &appErr) && appErr != nil && appErr.Detail != "" {
+			raw = appErr.Detail
+		}
+		entries = append(entries, entry{raw: raw})
 	}
 	parts := make([]string, 0, len(entries))
 	for _, e := range entries {
