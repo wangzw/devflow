@@ -196,6 +196,9 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 	if err := s.gatherPerItem(tx, &in); err != nil {
 		return gatherFail("per-item state", err)
 	}
+	if err := s.gatherUnitStartBlocked(tx, &in); err != nil {
+		return gatherFail("unit start blocked spans", err)
+	}
 	return in, seq, nil
 }
 
@@ -652,6 +655,75 @@ func gatherBlockedStep(status ledger.Event) (ledger.Step, bool) {
 	default:
 		return "", false
 	}
+}
+
+func (s *service) gatherUnitStartBlocked(tx *gorm.DB, in *judgeInput) error {
+	since := make(map[ledger.ItemID]time.Time)
+	for _, unit := range in.Items {
+		if unit.Project != in.Project.ID || unit.Kind != ledger.KindUnit || unit.Ended {
+			continue
+		}
+		switch unit.Status {
+		case ledger.EventDispatched, ledger.EventReturned, ledger.EventStarted:
+		default:
+			continue
+		}
+		_, unitStart, ok := unitStartLifecycleIndex(in.Events[unit.ID])
+		if !ok {
+			continue
+		}
+		for _, child := range in.Items {
+			if child.Project != unit.Project || child.Kind != ledger.KindWorkItem || child.Parent != unit.ID {
+				continue
+			}
+			_, childStart, ok := unitStartLifecycleIndex(in.Events[child.ID])
+			if !ok || unitStartEventBefore(childStart, unitStart) {
+				continue
+			}
+			since[child.ID] = childStart.At
+		}
+	}
+	if len(since) == 0 {
+		return nil
+	}
+	ids := make([]ledger.ItemID, 0, len(since))
+	for id := range since {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		spans, err := s.ledger.BlockedSpans(tx, id, ledger.StepStart, since[id])
+		if err != nil {
+			return err
+		}
+		if len(spans) == 0 {
+			continue
+		}
+		mergeBlockedSpans(in, id, ledger.StepStart, spans)
+	}
+	return nil
+}
+
+func mergeBlockedSpans(in *judgeInput, id ledger.ItemID, step ledger.Step, spans []ledger.Span) {
+	blocked := in.Blocked[id]
+	if blocked == nil {
+		blocked = make(map[ledger.Step][]ledger.Span)
+		in.Blocked[id] = blocked
+	}
+	existing := blocked[step]
+	for _, span := range spans {
+		found := false
+		for _, have := range existing {
+			if have.From.Equal(span.From) && have.To.Equal(span.To) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			existing = append(existing, span)
+		}
+	}
+	blocked[step] = existing
 }
 
 func (s *service) gatherSameChangeChanges(tx *gorm.DB, in *judgeInput) error {

@@ -1256,3 +1256,314 @@ func TestGatherLowerMethodErrors(t *testing.T) {
 		}
 	})
 }
+
+type gatherBlockedSpansStub struct {
+	*fakeLedger
+	fn func(id ledger.ItemID, since time.Time) ([]ledger.Span, error)
+}
+
+func (l *gatherBlockedSpansStub) BlockedSpans(tx *gorm.DB, id ledger.ItemID, step ledger.Step, since time.Time) ([]ledger.Span, error) {
+	l.mu.Lock()
+	l.calls = append(l.calls, ledgerStandInCall{Method: "BlockedSpans", Tx: tx, Item: id, Step: step, Since: since})
+	fn := l.fn
+	fail := l.failure("BlockedSpans")
+	l.mu.Unlock()
+	if fail != nil {
+		return nil, fail
+	}
+	return fn(id, since)
+}
+
+// TestGatherUnitStartBlockedSpans checks eligible open units load StepStart
+// spans for current-lifecycle direct work items in every status, merged with
+// existing open-item span loading.
+func TestGatherUnitStartBlockedSpans(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 10, 11, 12, 13, 14, 0, time.UTC)
+	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
+	t0 := now.Add(-2 * time.Hour)
+	at := func(d time.Duration) time.Time { return t0.Add(d) }
+	db, led, ext, svc := newGatherService(t, now)
+
+	unit10 := ledger.Item{ID: 10, Project: 1, Kind: ledger.KindUnit, Title: "dispatched unit", Status: ledger.EventDispatched, StepStartedAt: at(10 * time.Minute)}
+	unit15 := ledger.Item{ID: 15, Project: 1, Kind: ledger.KindUnit, Title: "returned unit", Status: ledger.EventReturned, StepStartedAt: at(time.Hour + 5*time.Minute)}
+	unit17 := ledger.Item{ID: 17, Project: 1, Kind: ledger.KindUnit, Title: "started unit", Status: ledger.EventStarted}
+	unit19 := ledger.Item{ID: 19, Project: 1, Kind: ledger.KindUnit, Title: "approved unit", Status: ledger.EventApproved}
+	unit21 := ledger.Item{ID: 21, Project: 1, Kind: ledger.KindUnit, Title: "created unit", Status: ledger.EventCreated}
+	unit23 := ledger.Item{ID: 23, Project: 1, Kind: ledger.KindUnit, Title: "landed unit", Status: ledger.EventLanded, Ended: true, EndedAt: at(time.Hour)}
+
+	items := []ledger.Item{
+		unit10,
+		{ID: 11, Parent: 10, Project: 1, Kind: ledger.KindWorkItem, Title: "created work", Status: ledger.EventCreated, StepStartedAt: at(20 * time.Minute)},
+		{ID: 12, Parent: 10, Project: 1, Kind: ledger.KindWorkItem, Title: "started work", Status: ledger.EventStarted},
+		{ID: 13, Parent: 10, Project: 1, Kind: ledger.KindWorkItem, Title: "completed work", Status: ledger.EventCompleted, Ended: true, EndedAt: at(40 * time.Minute)},
+		{ID: 14, Parent: 10, Project: 1, Kind: ledger.KindWorkItem, Title: "withdrawn work", Status: ledger.EventWithdrawn, Ended: true, EndedAt: at(35 * time.Minute)},
+		unit15,
+		{ID: 16, Parent: 15, Project: 1, Kind: ledger.KindWorkItem, Title: "returned unit work", Status: ledger.EventCompleted, Ended: true, EndedAt: at(time.Hour + 20*time.Minute)},
+		unit17,
+		{ID: 18, Parent: 17, Project: 1, Kind: ledger.KindWorkItem, Title: "reopened work", Status: ledger.EventReopened, StepStartedAt: at(time.Hour + 12*time.Minute)},
+		unit19,
+		{ID: 20, Parent: 19, Project: 1, Kind: ledger.KindWorkItem, Title: "approved unit work", Status: ledger.EventCompleted, Ended: true, EndedAt: at(50 * time.Minute)},
+		unit21,
+		{ID: 22, Parent: 21, Project: 1, Kind: ledger.KindWorkItem, Title: "created unit work", Status: ledger.EventCompleted, Ended: true, EndedAt: at(50 * time.Minute)},
+		unit23,
+		{ID: 24, Parent: 23, Project: 1, Kind: ledger.KindWorkItem, Title: "landed unit work", Status: ledger.EventCompleted, Ended: true, EndedAt: at(50 * time.Minute)},
+	}
+	for _, item := range items {
+		led.putItem(item)
+	}
+	led.putEvents(10,
+		ledger.EventRecord{ID: 1, Item: 10, Event: ledger.EventCreated, At: t0},
+		ledger.EventRecord{ID: 2, Item: 10, Event: ledger.EventDispatched, At: at(10 * time.Minute)},
+	)
+	led.putEvents(11,
+		ledger.EventRecord{ID: 11, Item: 11, Event: ledger.EventCreated, At: at(5 * time.Minute)},
+	)
+	led.putEvents(12,
+		ledger.EventRecord{ID: 12, Item: 12, Event: ledger.EventCreated, At: at(6 * time.Minute)},
+		ledger.EventRecord{ID: 13, Item: 12, Event: ledger.EventStarted, At: at(30 * time.Minute)},
+	)
+	led.putEvents(13,
+		ledger.EventRecord{ID: 14, Item: 13, Event: ledger.EventCreated, At: at(7 * time.Minute)},
+		ledger.EventRecord{ID: 15, Item: 13, Event: ledger.EventStarted, At: at(25 * time.Minute)},
+		ledger.EventRecord{ID: 16, Item: 13, Event: ledger.EventCompleted, At: at(40 * time.Minute)},
+	)
+	led.putEvents(14,
+		ledger.EventRecord{ID: 17, Item: 14, Event: ledger.EventCreated, At: at(8 * time.Minute)},
+		ledger.EventRecord{ID: 18, Item: 14, Event: ledger.EventWithdrawn, At: at(35 * time.Minute)},
+	)
+	led.putEvents(15,
+		ledger.EventRecord{ID: 19, Item: 15, Event: ledger.EventCreated, At: t0},
+		ledger.EventRecord{ID: 20, Item: 15, Event: ledger.EventReturned, At: at(time.Hour + 5*time.Minute)},
+	)
+	led.putEvents(16,
+		ledger.EventRecord{ID: 21, Item: 16, Event: ledger.EventCreated, At: at(time.Hour + time.Minute)},
+		ledger.EventRecord{ID: 22, Item: 16, Event: ledger.EventCompleted, At: at(time.Hour + 20*time.Minute)},
+	)
+	led.putEvents(17,
+		ledger.EventRecord{ID: 23, Item: 17, Event: ledger.EventCreated, At: t0},
+		ledger.EventRecord{ID: 24, Item: 17, Event: ledger.EventStarted, At: at(time.Hour + 10*time.Minute)},
+	)
+	led.putEvents(18,
+		ledger.EventRecord{ID: 25, Item: 18, Event: ledger.EventCreated, At: at(2 * time.Minute)},
+		ledger.EventRecord{ID: 26, Item: 18, Event: ledger.EventReopened, At: at(time.Hour + 11*time.Minute)},
+		ledger.EventRecord{ID: 27, Item: 18, Event: ledger.EventStarted, At: at(time.Hour + 13*time.Minute)},
+	)
+	for _, id := range []ledger.ItemID{19, 20, 21, 22, 23, 24} {
+		led.putEvents(id, ledger.EventRecord{ID: ledger.EventID(30 + id), Item: id, Event: ledger.EventCreated, At: t0})
+	}
+
+	span := func(from, to time.Duration) ledger.Span {
+		if to < 0 {
+			return ledger.Span{From: at(from)}
+		}
+		return ledger.Span{From: at(from), To: at(to)}
+	}
+	spans := map[ledger.ItemID][]ledger.Span{
+		10: {span(time.Minute, 4*time.Minute)},
+		11: {span(5*time.Minute, 9*time.Minute)},
+		12: {span(6*time.Minute, 14*time.Minute)},
+		13: {span(7*time.Minute, 15*time.Minute)},
+		14: {span(8*time.Minute, 16*time.Minute)},
+		15: {span(time.Hour+5*time.Minute, time.Hour+6*time.Minute)},
+		16: {span(time.Hour+time.Minute, time.Hour+2*time.Minute)},
+		18: {span(time.Hour+11*time.Minute, time.Hour+12*time.Minute)},
+	}
+	for id, list := range spans {
+		led.putBlockedSpans(id, ledger.StepStart, list...)
+	}
+
+	in, _, tx := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now})
+	gatherAssertSameTx(t, tx, led, ext)
+
+	calls := gatherCallsByMethod(led.calls, "BlockedSpans")
+	type callKey struct {
+		item  ledger.ItemID
+		step  ledger.Step
+		since time.Time
+	}
+	var got []callKey
+	for _, call := range calls {
+		got = append(got, callKey{item: call.Item, step: call.Step, since: call.Since})
+	}
+	want := []callKey{
+		{item: 10, step: ledger.StepStart, since: at(10 * time.Minute)},
+		{item: 11, step: ledger.StepStart, since: at(20 * time.Minute)},
+		{item: 15, step: ledger.StepStart, since: at(time.Hour + 5*time.Minute)},
+		{item: 18, step: ledger.StepStart, since: at(time.Hour + 12*time.Minute)},
+		{item: 19, step: ledger.StepBoard, since: time.Time{}},
+		{item: 21, step: ledger.StepStart, since: time.Time{}},
+		{item: 11, step: ledger.StepStart, since: at(5 * time.Minute)},
+		{item: 12, step: ledger.StepStart, since: at(6 * time.Minute)},
+		{item: 13, step: ledger.StepStart, since: at(7 * time.Minute)},
+		{item: 14, step: ledger.StepStart, since: at(8 * time.Minute)},
+		{item: 16, step: ledger.StepStart, since: at(time.Hour + time.Minute)},
+		{item: 18, step: ledger.StepStart, since: at(time.Hour + 11*time.Minute)},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("BlockedSpans calls = %+v, want %+v", got, want)
+	}
+	for id, list := range spans {
+		if got := in.Blocked[id][ledger.StepStart]; !slices.Equal(got, list) {
+			t.Errorf("Blocked[%d][start] = %+v, want %+v", id, got, list)
+		}
+	}
+	for _, id := range []ledger.ItemID{19, 20, 21, 22, 23, 24} {
+		if _, ok := in.Blocked[id]; ok {
+			t.Errorf("Blocked unexpectedly contains item %d", id)
+		}
+	}
+}
+
+// TestGatherUnitStartBlockedNoQueryWithoutEligibleWorkItems checks no
+// historical span query runs when no current-lifecycle direct work item
+// qualifies.
+func TestGatherUnitStartBlockedNoQueryWithoutEligibleWorkItems(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 11, 12, 13, 14, 15, 0, time.UTC)
+	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
+	t0 := now.Add(-time.Hour)
+	db, led, _, svc := newGatherService(t, now)
+	led.putItem(ledger.Item{ID: 40, Project: 1, Kind: ledger.KindUnit, Title: "started without work", Status: ledger.EventStarted})
+	led.putEvents(40,
+		ledger.EventRecord{ID: 1, Item: 40, Event: ledger.EventCreated, At: t0},
+		ledger.EventRecord{ID: 2, Item: 40, Event: ledger.EventStarted, At: t0.Add(time.Minute)},
+	)
+	led.putItem(ledger.Item{ID: 41, Project: 1, Kind: ledger.KindUnit, Title: "dispatched without work", Status: ledger.EventDispatched, StepStartedAt: t0.Add(time.Minute)})
+	led.putEvents(41,
+		ledger.EventRecord{ID: 3, Item: 41, Event: ledger.EventCreated, At: t0},
+		ledger.EventRecord{ID: 4, Item: 41, Event: ledger.EventDispatched, At: t0.Add(time.Minute)},
+	)
+	led.putItem(ledger.Item{ID: 42, Parent: 40, Project: 1, Kind: ledger.KindTask, Title: "non-work child", Status: ledger.EventStarted})
+	led.putEvents(42, ledger.EventRecord{ID: 5, Item: 42, Event: ledger.EventCreated, At: t0.Add(2 * time.Minute)})
+
+	in, _, _ := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now})
+	calls := gatherCallsByMethod(led.calls, "BlockedSpans")
+	if len(calls) != 1 || calls[0].Item != 41 || !calls[0].Since.Equal(t0.Add(time.Minute)) {
+		t.Fatalf("BlockedSpans calls = %+v, want only existing open unit 41 call", calls)
+	}
+	if len(in.Blocked) != 0 {
+		t.Errorf("Blocked = %+v, want empty", in.Blocked)
+	}
+}
+
+// TestGatherUnitStartBlockedError checks a historical span query error fails gather.
+func TestGatherUnitStartBlockedError(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 13, 14, 15, 16, 0, time.UTC)
+	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
+	t0 := now.Add(-time.Hour)
+	sentinel := errors.New("historical blocked spans failure")
+	db, led, _, svc := newGatherService(t, now)
+	led.putItem(ledger.Item{ID: 50, Project: 1, Kind: ledger.KindUnit, Title: "started unit", Status: ledger.EventStarted})
+	led.putEvents(50,
+		ledger.EventRecord{ID: 1, Item: 50, Event: ledger.EventCreated, At: t0},
+		ledger.EventRecord{ID: 2, Item: 50, Event: ledger.EventStarted, At: t0.Add(time.Minute)},
+	)
+	led.putItem(ledger.Item{ID: 51, Parent: 50, Project: 1, Kind: ledger.KindWorkItem, Title: "started work", Status: ledger.EventStarted})
+	led.putEvents(51,
+		ledger.EventRecord{ID: 3, Item: 51, Event: ledger.EventCreated, At: t0.Add(2 * time.Minute)},
+		ledger.EventRecord{ID: 4, Item: 51, Event: ledger.EventStarted, At: t0.Add(3 * time.Minute)},
+	)
+	led.failOn("BlockedSpans", sentinel)
+	_, _, err := gatherTry(t, db, svc, gatherRequest{Project: project, Now: now})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("gather error = %v, want wrapped %v", err, sentinel)
+	}
+}
+
+// TestGatherUnitStartBlockedScopeExcludes checks other projects and work items
+// from an earlier unit lifecycle are not read.
+func TestGatherUnitStartBlockedScopeExcludes(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 1, 14, 15, 16, 17, 0, time.UTC)
+	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
+	t0 := now.Add(-2 * time.Hour)
+	reopenAt := t0.Add(2 * time.Minute)
+	db, led, ext, svc := newGatherService(t, now)
+	ext.putProject(external.Project{ID: 2, Name: "example/other"})
+	led.putItem(ledger.Item{ID: 60, Project: 1, Kind: ledger.KindUnit, Title: "restarted unit", Status: ledger.EventStarted})
+	led.putEvents(60,
+		ledger.EventRecord{ID: 1, Item: 60, Event: ledger.EventCreated, At: t0},
+		ledger.EventRecord{ID: 2, Item: 60, Event: ledger.EventWithdrawn, At: t0.Add(time.Minute)},
+		ledger.EventRecord{ID: 3, Item: 60, Event: ledger.EventReopened, At: reopenAt},
+		ledger.EventRecord{ID: 4, Item: 60, Event: ledger.EventStarted, At: t0.Add(3 * time.Minute)},
+	)
+	led.putItem(ledger.Item{ID: 61, Parent: 60, Project: 1, Kind: ledger.KindWorkItem, Title: "old work", Status: ledger.EventCompleted, Ended: true, EndedAt: t0.Add(time.Minute)})
+	led.putEvents(61,
+		ledger.EventRecord{ID: 5, Item: 61, Event: ledger.EventCreated, At: t0.Add(30 * time.Second)},
+		ledger.EventRecord{ID: 6, Item: 61, Event: ledger.EventCompleted, At: t0.Add(time.Minute)},
+	)
+	freshAt := reopenAt.Add(30 * time.Second)
+	led.putItem(ledger.Item{ID: 62, Parent: 60, Project: 1, Kind: ledger.KindWorkItem, Title: "fresh work", Status: ledger.EventCompleted, Ended: true, EndedAt: freshAt.Add(time.Minute)})
+	led.putEvents(62,
+		ledger.EventRecord{ID: 7, Item: 62, Event: ledger.EventCreated, At: freshAt},
+		ledger.EventRecord{ID: 8, Item: 62, Event: ledger.EventCompleted, At: freshAt.Add(time.Minute)},
+	)
+	led.putItem(ledger.Item{ID: 70, Project: 2, Kind: ledger.KindUnit, Title: "other unit", Status: ledger.EventStarted})
+	led.putItem(ledger.Item{ID: 71, Parent: 70, Project: 2, Kind: ledger.KindWorkItem, Title: "other work", Status: ledger.EventStarted})
+	led.putEvents(70, ledger.EventRecord{ID: 9, Item: 70, Event: ledger.EventCreated, At: t0})
+	led.putEvents(71, ledger.EventRecord{ID: 10, Item: 71, Event: ledger.EventCreated, At: t0})
+
+	in, _, tx := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now})
+	gatherAssertSameTx(t, tx, led, ext)
+	calls := gatherCallsByMethod(led.calls, "BlockedSpans")
+	if len(calls) != 1 || calls[0].Item != 62 || !calls[0].Since.Equal(freshAt) {
+		t.Fatalf("BlockedSpans calls = %+v, want only fresh work item 62 since %v", calls, freshAt)
+	}
+	if len(in.Blocked) != 0 {
+		t.Errorf("Blocked = %+v, want empty without stored spans", in.Blocked)
+	}
+}
+
+// TestGatherUnitStartBlockedMergesExistingSpans checks historical spans merge
+// with existing open-item spans without dropping or duplicating them.
+func TestGatherUnitStartBlockedMergesExistingSpans(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 2, 15, 16, 17, 18, 0, time.UTC)
+	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
+	t0 := now.Add(-time.Hour)
+	db, led, _, svc := newGatherService(t, now)
+	unitAt := t0.Add(10 * time.Minute)
+	existingAt := t0.Add(20 * time.Minute)
+	createdAt := t0.Add(5 * time.Minute)
+	spanA := ledger.Span{From: t0.Add(6 * time.Minute), To: t0.Add(8 * time.Minute)}
+	spanB := ledger.Span{From: t0.Add(9 * time.Minute)}
+	led.putItem(ledger.Item{ID: 80, Project: 1, Kind: ledger.KindUnit, Title: "unit", Status: ledger.EventDispatched, StepStartedAt: unitAt})
+	led.putEvents(80,
+		ledger.EventRecord{ID: 1, Item: 80, Event: ledger.EventCreated, At: t0},
+		ledger.EventRecord{ID: 2, Item: 80, Event: ledger.EventDispatched, At: unitAt},
+	)
+	led.putItem(ledger.Item{ID: 81, Parent: 80, Project: 1, Kind: ledger.KindWorkItem, Title: "work", Status: ledger.EventCreated, StepStartedAt: existingAt})
+	led.putEvents(81,
+		ledger.EventRecord{ID: 3, Item: 81, Event: ledger.EventCreated, At: createdAt},
+	)
+	stub := &gatherBlockedSpansStub{
+		fakeLedger: led,
+		fn: func(id ledger.ItemID, since time.Time) ([]ledger.Span, error) {
+			if id == 81 && since.Equal(existingAt) {
+				return []ledger.Span{spanA}, nil
+			}
+			if id == 81 && since.Equal(createdAt) {
+				return []ledger.Span{spanA, spanB}, nil
+			}
+			return nil, nil
+		},
+	}
+	svc.ledger = stub
+	in, _, _ := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now})
+	want := []ledger.Span{spanA, spanB}
+	if got := in.Blocked[81][ledger.StepStart]; !slices.Equal(got, want) {
+		t.Errorf("Blocked[81][start] = %+v, want %+v", got, want)
+	}
+	calls := gatherCallsByMethod(led.calls, "BlockedSpans")
+	if len(calls) != 3 || calls[0].Item != 80 || calls[1].Item != 81 || !calls[1].Since.Equal(existingAt) ||
+		calls[2].Item != 81 || !calls[2].Since.Equal(createdAt) {
+		t.Errorf("BlockedSpans calls = %+v, want existing 80/81 then historical 81", calls)
+	}
+}

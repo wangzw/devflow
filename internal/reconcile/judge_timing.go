@@ -313,6 +313,9 @@ func timingCollectUntimed(in judgeInput, r rules.Within, it *ledger.Item, start,
 					add(s.From, s.To, false)
 				}
 			}
+			for _, s := range timingUnitStartBlocked(in, r, *it) {
+				add(s.from, s.to, false)
+			}
 		}
 	}
 
@@ -329,6 +332,39 @@ func timingCollectUntimed(in judgeInput, r rules.Within, it *ledger.Item, start,
 	}
 	for _, g := range in.Gaps {
 		add(g.From, g.To, true)
+	}
+	return spans
+}
+
+func timingUnitStartBlocked(in judgeInput, r rules.Within, it ledger.Item) []timingSpan {
+	if it.Kind != ledger.KindUnit {
+		return nil
+	}
+	var allowed func(ledger.Event) bool
+	switch it.Status {
+	case ledger.EventDispatched, ledger.EventReturned:
+		if !timingContains(r.Expect, string(ledger.EventStarted)) {
+			return nil
+		}
+		allowed = func(status ledger.Event) bool {
+			return status == ledger.EventDispatched || status == ledger.EventReturned
+		}
+	case ledger.EventStarted:
+		if !timingContains(r.Expect, string(ledger.EventSubmitted)) {
+			return nil
+		}
+		allowed = func(status ledger.Event) bool {
+			return status == ledger.EventStarted
+		}
+	default:
+		return nil
+	}
+	var spans []timingSpan
+	for _, iv := range unitStartTimeline(in, it.ID) {
+		if !iv.Blocked || !allowed(iv.UnitStatus) {
+			continue
+		}
+		spans = append(spans, timingSpan{from: iv.From, to: iv.To})
 	}
 	return spans
 }
