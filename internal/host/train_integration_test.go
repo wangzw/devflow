@@ -25,6 +25,7 @@ import (
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/mcp/events"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
@@ -76,22 +77,22 @@ var trainIntegrationExpectedOperations = []trainIntegrationExpectedOperation{
 	},
 	{
 		id: "train.cancel", method: http.MethodPost, path: "/api/v1/trains/segments/{id}/cancel",
-		statuses:     []string{"200", "400", "404", "409", "413", "415", "500"},
+		statuses:     []string{"200", "400", "404", "409", "413", "415", "500", "503"},
 		successMedia: "application/json",
 	},
 	{
 		id: "train.retry", method: http.MethodPost, path: "/api/v1/trains/segments/{id}/retry",
-		statuses:     []string{"200", "400", "404", "409", "413", "415", "500"},
+		statuses:     []string{"200", "400", "404", "409", "413", "415", "500", "503"},
 		successMedia: "application/json",
 	},
 	{
 		id: "train.accept", method: http.MethodPost, path: "/api/v1/trains/segments/{id}/accept",
-		statuses:     []string{"200", "400", "404", "409", "413", "415", "500"},
+		statuses:     []string{"200", "400", "404", "409", "413", "415", "500", "503"},
 		successMedia: "application/json",
 	},
 	{
 		id: "train.events", method: http.MethodGet, path: "/api/v1/trains/{target}/events",
-		statuses:     []string{"200", "400", "404", "410", "500"},
+		statuses:     []string{"200", "400", "404", "410", "500", "503"},
 		successMedia: "application/json",
 	},
 	{
@@ -101,7 +102,7 @@ var trainIntegrationExpectedOperations = []trainIntegrationExpectedOperation{
 	},
 	{
 		id: "train.report", method: http.MethodGet, path: "/api/v1/trains/{target}/report",
-		statuses:     []string{"200", "400", "404", "500"},
+		statuses:     []string{"200", "400", "404", "500", "503"},
 		successMedia: "application/json",
 	},
 	{
@@ -111,17 +112,17 @@ var trainIntegrationExpectedOperations = []trainIntegrationExpectedOperation{
 	},
 	{
 		id: "train.pause", method: http.MethodPost, path: "/api/v1/trains/{target}/pause",
-		statuses:     []string{"200", "400", "404", "413", "415", "500"},
+		statuses:     []string{"200", "400", "404", "413", "415", "500", "503"},
 		successMedia: "application/json",
 	},
 	{
 		id: "train.resume", method: http.MethodPost, path: "/api/v1/trains/{target}/resume",
-		statuses:     []string{"200", "400", "404", "409", "413", "415", "500"},
+		statuses:     []string{"200", "400", "404", "409", "413", "415", "500", "503"},
 		successMedia: "application/json",
 	},
 	{
 		id: "train.config", method: http.MethodGet, path: "/api/v1/trains/config",
-		statuses:     []string{"200", "400", "404", "500"},
+		statuses:     []string{"200", "400", "404", "500", "503"},
 		successMedia: "application/json",
 	},
 }
@@ -360,17 +361,14 @@ func trainIntegrationMediaType(value string) string {
 
 func trainIntegrationAssertProblem(t *testing.T, res trainIntegrationResponse, status int, typ, title string) map[string]any {
 	t.Helper()
+	if !strings.HasPrefix(typ, apperr.ProblemTypePrefix) {
+		t.Fatalf("want problem type in %s namespace, got %q", apperr.ProblemTypePrefix, typ)
+	}
 	if res.status != status {
 		t.Fatalf("problem status = %d, want %d; body %s", res.status, status, res.body)
 	}
 	if got := trainIntegrationMediaType(res.header.Get("Content-Type")); got != "application/problem+json" {
 		t.Errorf("problem Content-Type = %q, want application/problem+json", res.header.Get("Content-Type"))
-	}
-	if strings.HasPrefix(typ, "urn:merge-train:") && strings.Contains(string(res.body), `"urn:devflow:`) {
-		t.Errorf("problem carries devflow error shape instead of merge-train shape: %s", res.body)
-	}
-	if strings.HasPrefix(typ, "urn:devflow:") && strings.Contains(string(res.body), `"urn:merge-train:`) {
-		t.Errorf("problem carries merge-train error shape instead of devflow shape: %s", res.body)
 	}
 	body := trainIntegrationDecodeJSON(t, res)
 	if got := body["type"]; got != typ {
@@ -1178,8 +1176,8 @@ func trainIntegrationScopeEndpoints() []trainIntegrationEndpointCase {
 }
 
 // TestTrainIntegrationHTTPProjectScope checks project resolution for every
-// train endpoint, the merge-train problem shape, session default project use
-// and explicit MCP project selection.
+// train endpoint, the apperr problem shape, session default project use and
+// explicit MCP project selection.
 func TestTrainIntegrationHTTPProjectScope(t *testing.T) {
 	f := newTrainIntegrationFixture(t, `train:
   enabled: true
@@ -1200,12 +1198,8 @@ func TestTrainIntegrationHTTPProjectScope(t *testing.T) {
 		t.Fatalf("scope test lists %d endpoints, want 12", len(endpoints))
 	}
 	for _, endpoint := range endpoints {
-		missingType, missingTitle := "urn:merge-train:invalid-request", "invalid request"
-		unknownType, unknownTitle := "urn:merge-train:not-found", "project not found"
-		if endpoint.name == "pause" || endpoint.name == "resume" {
-			missingType, missingTitle = "urn:devflow:invalid-argument", "Bad Request"
-			unknownType, unknownTitle = "urn:devflow:not-found", "project not found"
-		}
+		missingType, missingTitle := apperr.ProblemType(apperr.InvalidArgument), "Bad Request"
+		unknownType, unknownTitle := apperr.ProblemType(apperr.NotFound), "project not found"
 		t.Run("missing project/"+endpoint.name, func(t *testing.T) {
 			res := f.request(endpoint.method, endpoint.path, nil, endpoint.body)
 			body := trainIntegrationAssertProblem(t, res, http.StatusBadRequest, missingType, missingTitle)
@@ -1344,12 +1338,12 @@ func TestTrainIntegrationHTTPProjectScope(t *testing.T) {
 
 	projectlessKey := f.registerSession("train-scope-projectless", "")
 	res = f.request(http.MethodGet, "/api/v1/trains/config", map[string]string{"Devflow-Session": projectlessKey}, nil)
-	projectlessProblem := trainIntegrationAssertProblem(t, res, http.StatusBadRequest, "urn:merge-train:invalid-request", "invalid request")
+	projectlessProblem := trainIntegrationAssertProblem(t, res, http.StatusBadRequest, apperr.ProblemType(apperr.InvalidArgument), "Bad Request")
 	if detail, _ := projectlessProblem["detail"].(string); !strings.Contains(detail, "without a project") {
 		t.Errorf("projectless session detail = %q, want without a project", detail)
 	}
 	res = f.request(http.MethodGet, "/api/v1/trains/config", map[string]string{"Devflow-Session": trainIntegrationNewSessionKey(t)}, nil)
-	trainIntegrationAssertProblem(t, res, http.StatusBadRequest, "urn:merge-train:invalid-request", "invalid request")
+	trainIntegrationAssertProblem(t, res, http.StatusBadRequest, apperr.ProblemType(apperr.InvalidArgument), "Bad Request")
 }
 
 func trainIntegrationStatus(t *testing.T, f *trainIntegrationFixture, project string) map[string]any {
@@ -1723,7 +1717,7 @@ func TestTrainIntegrationMigrateAndBackup(t *testing.T) {
 }
 
 // TestTrainIntegrationLazyAuth verifies that the service starts without
-// GitHub credentials, requests no token at startup, and returns the merge-train
+// GitHub credentials, requests no token at startup, and returns the apperr
 // auth-error problem without leaking secrets when a train GitHub operation runs.
 func TestTrainIntegrationLazyAuth(t *testing.T) {
 	_, ghMarker := trainIntegrationInstallFailingGH(t)
@@ -1767,7 +1761,7 @@ func TestTrainIntegrationLazyAuth(t *testing.T) {
 	}
 	statusPath := trainIntegrationProjectPath("/api/v1/trains/main/status", trainIntegrationLazy)
 	res = f.request(http.MethodGet, statusPath, nil, nil)
-	problem := trainIntegrationAssertProblem(t, res, http.StatusBadGateway, "urn:merge-train:auth-error", "GitHub authentication failed")
+	problem := trainIntegrationAssertProblem(t, res, http.StatusBadGateway, apperr.ProblemType(apperr.AuthError), "GitHub authentication failed")
 	if detail, _ := problem["detail"].(string); !strings.Contains(detail, "GitHub token unavailable") {
 		t.Errorf("auth problem detail = %q, want GitHub token unavailable", detail)
 	}

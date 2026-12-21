@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/host"
-	"github.com/wangzw/devflow/internal/problem"
 	"github.com/wangzw/devflow/internal/train"
 )
 
@@ -36,17 +36,21 @@ func trainConfigEffective(t *testing.T, c host.Config, project external.Project)
 	return got
 }
 
-func trainConfigWantConfigError(t *testing.T, err error, key string) *problem.ConfigError {
+func trainConfigWantConfigError(t *testing.T, err error, key string) *apperr.Error {
 	t.Helper()
 	if err == nil {
-		t.Fatalf("got no error, want *problem.ConfigError for %s", key)
+		t.Fatalf("got no error, want *apperr.Error with Code apperr.ConfigError for %s", key)
 	}
-	var configErr *problem.ConfigError
-	if !errors.As(err, &configErr) {
-		t.Fatalf("error = %T %v, want *problem.ConfigError", err, err)
+	var configErr *apperr.Error
+	if !errors.As(err, &configErr) || configErr.Code != apperr.ConfigError {
+		t.Fatalf("error = %T %v, want *apperr.Error with Code apperr.ConfigError", err, err)
 	}
-	if configErr.Key != key {
-		t.Errorf("ConfigError.Key = %q, want %q", configErr.Key, key)
+	gotKey, _, _, ok := configErr.ConfigParts()
+	if !ok {
+		t.Fatalf("ConfigError %v has no ConfigParts", configErr)
+	}
+	if gotKey != key {
+		t.Errorf("ConfigParts key = %q, want %q", gotKey, key)
 	}
 	return configErr
 }
@@ -582,7 +586,8 @@ func TestEffectiveTrainConfigMaxConcurrentJobsNull(t *testing.T) {
 }
 
 // TestEffectiveTrainConfigErrors checks effective validation errors are
-// returned as *problem.ConfigError values with train.<field> keys.
+// returned as *apperr.Error values with Code apperr.ConfigError and
+// train.<field> keys.
 func TestEffectiveTrainConfigErrors(t *testing.T) {
 	dir := t.TempDir()
 	cfg, err := trainConfigLoad(t, dir, "config", `train:
@@ -593,14 +598,19 @@ func TestEffectiveTrainConfigErrors(t *testing.T) {
 	}
 	_, err = cfg.EffectiveTrainConfig(external.Project{Name: "owner/repo", Target: "main"})
 	configErr := trainConfigWantConfigError(t, err, "train.default-target")
-	if configErr.Value != "main" || !strings.Contains(configErr.Detail, "allowed-targets") {
-		t.Errorf("ConfigError = %+v, want target main not matching allowed-targets", configErr)
+	key, value, reason, ok := configErr.ConfigParts()
+	if !ok || key != "train.default-target" || value != "main" || !strings.Contains(reason, "allowed-targets") {
+		t.Errorf("ConfigParts = (%q, %q, %q, %v), want key train.default-target, value main, reason matching allowed-targets", key, value, reason, ok)
+	}
+	if got := configErr.Error(); !strings.HasPrefix(got, "config-error: train.default-target (main): ") {
+		t.Errorf("ConfigError.Error() = %q, want config-error prefix with key and value", got)
 	}
 
 	_, err = cfg.EffectiveTrainConfig(external.Project{Name: "owner/repo", Target: "   "})
 	configErr = trainConfigWantConfigError(t, err, "train.default-target")
-	if !strings.Contains(configErr.Detail, "non-empty") {
-		t.Errorf("ConfigError.Detail = %q, want non-empty", configErr.Detail)
+	_, _, reason, ok = configErr.ConfigParts()
+	if !ok || !strings.Contains(reason, "non-empty") {
+		t.Errorf("ConfigParts reason = %q (ok %v), want non-empty", reason, ok)
 	}
 
 	// LoadConfig accepts patterns without a default target: ValidateValues only.
