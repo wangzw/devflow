@@ -260,7 +260,7 @@ engineer 一直没有答复的，先换 engineer，由接手的确认单元在�
 
 - 重试通过的，engineer 把 issue 号、失败输出和合并段没有碰到这个测试的理由发来。对照合并段的改动，看它碰没碰到这个测试或测试所用的代码。没有碰到的，用 `ledger.create` 把这个 issue 登记为单元，修复的单元立即派发，先于功能开发，照常上车。合并段这时已经落地，之后才发现其实碰到了的，另开单元修复，并告诉 engineer 它开的 Bug issue 不成立，由它关闭。
 - 重试之后仍然失败的，不论测试是新出现的还是已登记的，engineer 先不取消合并段，把证据和 issue 号发来等答复。失败的合并段挡住后面整列车，优先处理，赶在 merge-train 的失败时限把它自动作废之前答复。分析失败原因，按三种情况答复：
-  - 与本单元无关，例如测试本身时好时坏、环境问题、车上前面的合并段或目标分支引起的：答复放行，engineer 用 `train.accept`，`reason` 写 issue 号和这个结论。新出现的测试照上一条登记成单元并派发修复。已经知道目标分支设了必需检查保护的（包括 engineer 放行后读 `train.status` 看到 `blocked_by` 是 `branch_protected` 并发消息告诉你的），不答复放行，改为让 engineer 再重试一次：`train.accept` 只改 merge-train 的记录，不改 GitHub 上的检查结果，放行了也落不了地。这一次重试仍然失败的，不再放行也不再重试，engineer 用 `train.cancel` 取消，用同一批准重建上车，让新合并段重新跑检查。
+  - 与本单元无关，例如测试本身时好时坏、环境问题、车上前面的合并段或目标分支引起的：答复放行，engineer 用 `train.accept`，`reason` 写 issue 号和这个结论；默认没有 GitHub 必需检查时，放行之后正常落地，不需要取消或重建。新出现的测试照上一条登记成单元并派发修复。已经知道目标分支声明了必需检查保护的（GitHub `required_status_checks`，严格模式，包括 engineer 放行后在 `train.status` 看到 `blocked_by` 是 `branch_protected` 并发消息告诉你的），不答复放行，改为让 engineer 再重试一次：`train.accept` 只改 merge-train 的记录，不改 GitHub 上的检查结果，放行了也落不了地。这一次重试仍然失败的，不再放行也不再重试，engineer 用 `train.cancel` 取消，用同一批准重建上车，让新合并段重新跑检查。
   - 与本单元有关：答复这次失败算数，按实质问题处理。合并段碰到了这个测试的，告诉 engineer 它开的 Bug issue 不成立，由它关闭。
   - 目标分支本身坏了：按本节前面的步骤处理。
 
