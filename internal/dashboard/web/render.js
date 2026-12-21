@@ -1295,7 +1295,7 @@ const PRIORITY_UNIT_COLUMNS = new Set(["queued", "in-progress"]);
 const COLLAPSIBLE_UNIT_COLUMNS = new Set(["in-review", "ready-to-land", "done", "other"]);
 const WARN_STATUSES = new Set(["Returned", "Unboarded"]);
 
-function renderUnits(body, data, nowParsed, selectedProject) {
+function computeUnitBuckets(data, selectedProject) {
   const active = objectItem(data.active) || {};
   const records = [];
   for (const task of validItems(active.tasks)) {
@@ -1329,8 +1329,6 @@ function renderUnits(body, data, nowParsed, selectedProject) {
     matchesProject({ project: unitRecordProject(record) }, selectedProject),
   );
 
-  body.append(topBlockersNode(collectTopBlockers(filtered), selectedProject));
-
   const buckets = new Map();
   for (const key of UNIT_COLUMN_ORDER) {
     buckets.set(key, []);
@@ -1352,8 +1350,15 @@ function renderUnits(body, data, nowParsed, selectedProject) {
   if (buckets.get("other").length > 0) {
     columns.push(OTHER_UNIT_COLUMN);
   }
+  return { columns, buckets, filtered };
+}
+
+function renderUnits(body, data, nowParsed, selectedProject) {
+  const { columns, buckets, filtered } = computeUnitBuckets(data, selectedProject);
+  body.append(topBlockersNode(collectTopBlockers(filtered), selectedProject));
   const usedDetailsIDs = new Set();
   const board = makeElement("div", `board units-board${columns.length > UNIT_COLUMNS.length ? " has-other" : ""}`);
+  board.dataset.scrollKey = "units-board";
   for (const column of columns) {
     board.append(unitColumn(column, buckets.get(column.key), nowParsed, selectedProject, usedDetailsIDs));
   }

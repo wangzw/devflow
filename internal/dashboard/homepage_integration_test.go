@@ -2977,7 +2977,7 @@ func TestHomepageIntegrationRefreshPreservesInteractiveState(t *testing.T) {
 		for (const key of [
 			"task:example/app:9",
 			"decision:example/app:10",
-			"stats-trends:example/app",
+			"stats-method:example/app",
 			"chart:example/app:tokens",
 			"units-collapse:in-progress",
 		]) {
@@ -3039,7 +3039,7 @@ func TestHomepageIntegrationRefreshPreservesInteractiveState(t *testing.T) {
 				scrollY: window.scrollY,
 				openTask: Boolean(document.querySelector('#tasks details[data-key="task:example/app:9"]')?.open),
 				openDecision: Boolean(document.querySelector('#decisions details[data-key="decision:example/app:10"]')?.open),
-				openTrends: Boolean(document.querySelector('#stats details[data-key="stats-trends:example/app"]')?.open),
+				openTrends: Boolean(document.querySelector('#stats details[data-key="stats-method:example/app"]')?.open),
 				openChart: Boolean(document.querySelector('#stats details[data-key="chart:example/app:tokens"]')?.open),
 				openCollapse: Boolean(document.querySelector('#units details[data-key="units-collapse:in-progress"]')?.open),
 				openCard: Boolean(toggle18 && toggle18.getAttribute("aria-expanded") === "true" &&
@@ -3077,7 +3077,7 @@ func TestHomepageIntegrationRefreshPreservesInteractiveState(t *testing.T) {
 			name:     "chart details summary",
 			selector: `#stats details[data-key="chart:example/app:tokens"] > summary`,
 			sections: []string{"stats"},
-			waitExpr: `document.querySelector('#stats .stats-tokens .stat-value')?.textContent === "17000"`,
+			waitExpr: `document.querySelector('#stats [data-card="tokens"] .stat-value')?.textContent === "17K tokens"`,
 			mutate: func(doc map[string]any) {
 				tokens := doc["stats"].([]any)[0].(map[string]any)["tokens"].(map[string]any)
 				tokens["sum"] = 17000

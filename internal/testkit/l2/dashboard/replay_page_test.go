@@ -674,24 +674,11 @@ func TestReplayPageEntryStatesAndAddress(t *testing.T) {
 	if got := replayPageAttr(t, ctx, "#replay-link", "href"); got != "/replay/?project=example%2Fapp" {
 		t.Errorf("top replay link = %q, want /replay/?project=example%%2Fapp", got)
 	}
-	wantReplayLinks := map[string]string{
-		dataApp: "/replay/?project=example%2Fapp",
-		dataWeb: "/replay/?project=example%2Fweb",
+	if got := pageEval[int](t, ctx, `document.querySelectorAll("nav#projects a.replay-link[data-project]").length`); got != 0 {
+		t.Errorf("project navigation replay links = %d, want 0", got)
 	}
-	gotReplayLinks := pageEval[map[string]string](t, ctx, `(() => {
-		const out = {};
-		for (const link of document.querySelectorAll("nav#projects a.replay-link[data-project]")) {
-			out[link.dataset.project] = link.getAttribute("href");
-		}
-		return out;
-	})()`)
-	if len(gotReplayLinks) != len(wantReplayLinks) {
-		t.Errorf("project replay links = %v, want %v", gotReplayLinks, wantReplayLinks)
-	}
-	for project, wantHref := range wantReplayLinks {
-		if gotReplayLinks[project] != wantHref {
-			t.Errorf("project replay link for %s = %q, want %q", project, gotReplayLinks[project], wantHref)
-		}
+	if got := pageEval[int](t, ctx, `Array.from(document.querySelectorAll("a")).filter((link) => (link.textContent || "").trim() === "Replay").length`); got != 1 {
+		t.Errorf("page Replay links = %d, want only the single header link", got)
 	}
 
 	pageClickSelector(t, ctx, "#replay-link")

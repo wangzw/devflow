@@ -534,12 +534,12 @@ article.item.anomaly {
 }
 
 .anomaly-group-summary::before {
-  content: "\25B8";
+  content: "\25B8" / "";
   color: var(--muted);
 }
 
 .anomaly-group[open] > .anomaly-group-summary::before {
-  content: "\25BE";
+  content: "\25BE" / "";
 }
 
 .anomaly-group-count,
