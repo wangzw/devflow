@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/vislake/speed/pkg/core"
@@ -90,6 +91,16 @@ func (e *observeModuleTestEndpoint) Accepting() bool { return true }
 
 type observeModuleTestRouter struct {
 	endpoints map[string]*observeModuleTestEndpoint
+}
+
+type observeModuleTestClock struct {
+	now time.Time
+}
+
+func (c observeModuleTestClock) Now() time.Time { return c.now }
+
+func (c observeModuleTestClock) After(time.Duration) <-chan time.Time {
+	return time.After(0)
 }
 
 func (r *observeModuleTestRouter) Endpoint(name string) (speedhttp.Endpoint, error) {
@@ -574,4 +585,108 @@ func TestObserveModuleStartStopAndNoMCPResources(t *testing.T) {
 			t.Error("Init succeeded with a non-module instance")
 		}
 	})
+}
+
+// TestObserveModuleViewsWiringNoResources checks that trains and train routes
+// are wired through viewsService with the injected clock and still declare no
+// MCP tools, operations or spec resources.
+func TestObserveModuleViewsWiringNoResources(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	router, api := observeModuleTestNewRouter()
+	manager := &observeModuleTestManager{
+		resolve: func(context.Context, string) (*train.Service, error) {
+			return nil, apperr.New(apperr.UnknownProject, "project is not registered")
+		},
+	}
+	reg := core.New()
+	supply := func(name string, token, instance any) {
+		reg.Register(core.Module{Name: name, Provides: []core.Provision{{Token: token}}})
+		reg.Supply(instance, name)
+	}
+	supply("test-router", (*speedhttp.Router)(nil), router)
+	supply("test-train", (*train.ManagerService)(nil), manager)
+	supply("test-external", (*external.Service)(nil), &observeModuleTestExternal{})
+	supply("test-db", (*db.Database)(nil), &observeModuleTestDatabase{})
+
+	desc := Module(Options{Enabled: true, Metrics: true, Clock: observeModuleTestClock{now: fixedNow}})
+	instance, err := desc.New(context.Background(), reg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	m, ok := instance.(*module)
+	if !ok || m == nil {
+		t.Fatalf("New returned %T, want *module", instance)
+	}
+	if m.views == nil || m.views.train == nil || m.views.logger == nil || m.views.now == nil {
+		t.Fatalf("viewsService = %+v, want train, logger and clock wired", m.views)
+	}
+	if m.views.train != m.handlers.train {
+		t.Error("views and handlers use different train readers")
+	}
+	if got := m.views.now(); !got.Equal(fixedNow) {
+		t.Errorf("views clock now = %v, want %v", got, fixedNow)
+	}
+	if err := desc.Init(context.Background(), reg, instance); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	wantRoutes := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, observeTrainsPath},
+		{http.MethodGet, observeTrainPath},
+		{http.MethodGet, observeChangesPath},
+		{http.MethodGet, observeReportPath},
+		{http.MethodGet, observeMetricsPath},
+	}
+	if len(api.routes) != len(wantRoutes) {
+		t.Fatalf("routes = %d, want %d: %+v", len(api.routes), len(wantRoutes), api.routes)
+	}
+	for index, want := range wantRoutes {
+		route := api.routes[index]
+		if route.method != want.method || route.path != want.path {
+			t.Errorf("route[%d] = %s %s, want %s %s", index, route.method, route.path, want.method, want.path)
+		}
+		if len(route.handlers) != 1 || route.handlers[0] == nil {
+			t.Errorf("route[%d] handlers = %d, want one non-nil handler", index, len(route.handlers))
+		}
+	}
+	if len(api.uses) != 0 {
+		t.Errorf("middleware = %#v, want none", api.uses)
+	}
+	if len(desc.Resources) != 0 || len(desc.Provides) != 0 {
+		t.Errorf("Resources/Provides = %v/%v, want empty", desc.Resources, desc.Provides)
+	}
+	resourceReg := core.New()
+	resourceReg.Register(desc)
+	if found := core.Resources[speedhttp.Operations](resourceReg); len(found) != 0 {
+		t.Errorf("registered Operations resources = %d, want 0", len(found))
+	}
+	if found := core.Resources[speedhttp.Spec](resourceReg); len(found) != 0 {
+		t.Errorf("registered Spec resources = %d, want 0", len(found))
+	}
+	for name, op := range map[string]speedhttp.OperationDescriptor{
+		"observe.trains": trainsOperation.Descriptor(),
+		"observe.train":  trainOperation.Descriptor(),
+	} {
+		if op.Tool != nil {
+			t.Errorf("%s exports MCP tool %+v, want none", name, op.Tool)
+		}
+	}
+
+	engine := observeModuleTestEngine(t, api)
+	for _, path := range []string{
+		observeTrainsPath + "?project=acme/app",
+		"/api/v1/observe/trains/main?project=acme/app",
+	} {
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		if recorder.Code != http.StatusNotFound {
+			t.Fatalf("GET %s status = %d, want 404: %s", path, recorder.Code, recorder.Body.String())
+		}
+		body := observeModuleTestDecodeProblem(t, recorder)
+		if body.Type != apperr.ProblemTypePrefix+string(apperr.UnknownProject) {
+			t.Errorf("GET %s problem type = %q, want unknown-project", path, body.Type)
+		}
+	}
 }

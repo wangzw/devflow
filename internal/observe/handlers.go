@@ -84,23 +84,71 @@ type observeHandlers struct {
 	metrics *metricsService
 }
 
-func (h *observeHandlers) currentTime() time.Time {
-	if h != nil && h.now != nil {
-		return h.now()
+type viewsService struct {
+	train  trainReader
+	logger *slog.Logger
+	now    func() time.Time
+}
+
+func newViewsService(train trainReader, logger *slog.Logger, now func() time.Time) *viewsService {
+	if now == nil {
+		now = time.Now
+	}
+	return &viewsService{train: train, logger: logger, now: now}
+}
+
+func currentObserveTime(now func() time.Time) time.Time {
+	if now != nil {
+		return now()
 	}
 	return time.Now().UTC()
 }
 
-func (h *observeHandlers) logReadFailed(operation, project, target string, err error) {
-	if h == nil || h.logger == nil || err == nil {
+func logObserveReadFailed(logger *slog.Logger, operation, project, target string, err error) {
+	if logger == nil || err == nil {
 		return
 	}
-	h.logger.Warn("observe.train_read_failed",
+	logger.Warn("observe.train_read_failed",
 		"operation", operation,
 		"project", causeText(errors.New(project)),
 		"target", causeText(errors.New(target)),
 		"cause", causeText(err),
 	)
+}
+
+func (h *observeHandlers) currentTime() time.Time {
+	if h == nil {
+		return time.Now().UTC()
+	}
+	return currentObserveTime(h.now)
+}
+
+func (h *observeHandlers) logReadFailed(operation, project, target string, err error) {
+	if h == nil {
+		return
+	}
+	logObserveReadFailed(h.logger, operation, project, target, err)
+}
+
+func (h *observeHandlers) viewsService() *viewsService {
+	if h == nil {
+		return newViewsService(nil, nil, nil)
+	}
+	return newViewsService(h.train, h.logger, h.now)
+}
+
+func (s *viewsService) currentTime() time.Time {
+	if s == nil {
+		return time.Now().UTC()
+	}
+	return currentObserveTime(s.now)
+}
+
+func (s *viewsService) logReadFailed(operation, project, target string, err error) {
+	if s == nil {
+		return
+	}
+	logObserveReadFailed(s.logger, operation, project, target, err)
 }
 
 func validateObserveProject(project string) *apperr.Error {
@@ -189,7 +237,7 @@ var (
 		http.MethodGet,
 		"/observe/trains/:target",
 		"Read one target's current train view",
-		"Returns the target's minimal current train view with conditional ETag support.",
+		"Returns the target's current train view with conditional ETag support.",
 		nil,
 		speedhttp.Failures(apperr.Responses(),
 			observeJSONSuccess("The target's current train view", reflect.TypeOf(TrainView{}), observeTrainHeaderDecls()...),
@@ -238,19 +286,27 @@ var (
 	)
 )
 
-func (h *observeHandlers) handleTrains(ctx context.Context, in TrainsRequest, _ *speedhttp.Meta) (speedhttp.Reply, error) {
+func (h *observeHandlers) handleTrains(ctx context.Context, in TrainsRequest, meta *speedhttp.Meta) (speedhttp.Reply, error) {
+	return h.viewsService().handleTrains(ctx, in, meta)
+}
+
+func (h *observeHandlers) handleTrain(ctx context.Context, in TrainRequest, meta *speedhttp.Meta) (speedhttp.Reply, error) {
+	return h.viewsService().handleTrain(ctx, in, meta)
+}
+
+func (s *viewsService) handleTrains(ctx context.Context, in TrainsRequest, _ *speedhttp.Meta) (speedhttp.Reply, error) {
 	if err := negotiateObserveAccept(in.Accept); err != nil {
 		return nil, err
 	}
 	if err := validateObserveProject(in.Project); err != nil {
 		return nil, err
 	}
-	if h == nil || h.train == nil {
+	if s == nil || s.train == nil {
 		return nil, errInternal(errors.New("observe: train reader is unavailable"))
 	}
-	cfg, err := h.train.Config(ctx, in.Project)
+	cfg, err := s.train.Config(ctx, in.Project)
 	if err != nil {
-		h.logReadFailed("observe.trains", in.Project, "", err)
+		s.logReadFailed("observe.trains", in.Project, "", err)
 		return nil, mapReaderError(ctx, err, mapResolveError)
 	}
 	targets := make([]train.TargetConfig, len(cfg.Targets))
@@ -265,9 +321,9 @@ func (h *observeHandlers) handleTrains(ctx context.Context, in TrainsRequest, _ 
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, mapReaderError(ctx, ctxErr, mapReadError)
 		}
-		status, statusErr := h.train.Status(ctx, in.Project, target.Name)
+		status, statusErr := s.train.Status(ctx, in.Project, target.Name)
 		if statusErr != nil {
-			h.logReadFailed("observe.trains", in.Project, target.Name, statusErr)
+			s.logReadFailed("observe.trains", in.Project, target.Name, statusErr)
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, mapReaderError(ctx, ctxErr, mapReadError)
 			}
@@ -295,35 +351,23 @@ func (h *observeHandlers) handleTrains(ctx context.Context, in TrainsRequest, _ 
 	}), nil
 }
 
-func (h *observeHandlers) handleTrain(ctx context.Context, in TrainRequest, _ *speedhttp.Meta) (speedhttp.Reply, error) {
+func (s *viewsService) handleTrain(ctx context.Context, in TrainRequest, _ *speedhttp.Meta) (speedhttp.Reply, error) {
 	if err := negotiateObserveAccept(in.Accept); err != nil {
 		return nil, err
 	}
 	if err := validateObserveProject(in.Project); err != nil {
 		return nil, err
 	}
-	if h == nil || h.train == nil {
+	if s == nil || s.train == nil {
 		return nil, errInternal(errors.New("observe: train reader is unavailable"))
 	}
 	target := decodeTargetPath(in.Target)
-	status, err := h.train.Status(ctx, in.Project, target)
+	status, err := s.train.Status(ctx, in.Project, target)
 	if err != nil {
-		h.logReadFailed("observe.train", in.Project, target, err)
+		s.logReadFailed("observe.train", in.Project, target, err)
 		return nil, mapReaderError(ctx, err, mapReadError)
 	}
-	view := TrainView{
-		Schema:     trainViewSchema,
-		Target:     status.Target,
-		Cursor:     status.Cursor,
-		ObservedAt: status.ObservedAt,
-		Head:       status.TargetHead,
-		NextBase:   status.NextBase,
-		Phase:      fleetPhaseUnknown,
-		Segments:   []SegmentView{},
-		Breakage:   nil,
-		Paused:     nil,
-		Resources:  []ResourceView{},
-	}
+	view := projectTrainView(status, s.currentTime())
 	etag := trainViewETag(view)
 	if etagMatches(in.IfNoneMatch, etag) {
 		reply := speedhttp.EmptyReply(http.StatusNotModified)

@@ -599,6 +599,54 @@ func TestObserveHeaderHelpersAndETagMatching(t *testing.T) {
 	}
 }
 
+// TestObserveTrainViewETagIgnoresOnlySegmentAge checks that the train view
+// ETag is weak, ignores segment age and changes when another field changes.
+func TestObserveTrainViewETagIgnoresOnlySegmentAge(t *testing.T) {
+	t.Parallel()
+
+	observedAt := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	base := TrainView{
+		Schema:     trainViewSchema,
+		Target:     "main",
+		Cursor:     7,
+		ObservedAt: observedAt,
+		Head:       "head",
+		NextBase:   "base",
+		Phase:      "running",
+		Segments: []SegmentView{{
+			ID:         1,
+			Position:   1,
+			State:      "passed",
+			Phase:      "ready",
+			AcceptedAt: observedAt.Add(-time.Minute),
+			AgeSeconds: 60,
+			Blocker:    BlockerView{Reason: "none"},
+		}},
+		Resources: []ResourceView{},
+	}
+	etag := trainViewETag(base)
+	if !strings.HasPrefix(etag, `W/"`) || !strings.HasSuffix(etag, `"`) || len(etag) != len(`W/"`)+64+1 {
+		t.Fatalf("trainViewETag = %q, want weak sha256 ETag", etag)
+	}
+	older := base
+	older.Segments = []SegmentView{base.Segments[0]}
+	older.Segments[0].AgeSeconds = 5
+	if got := trainViewETag(older); got != etag {
+		t.Errorf("trainViewETag after age change = %q, want %q", got, etag)
+	}
+	changed := base
+	changed.Head = "other"
+	if got := trainViewETag(changed); got == etag {
+		t.Errorf("trainViewETag after head change = %q, want different from %q", got, etag)
+	}
+	changed = base
+	changed.Segments = []SegmentView{base.Segments[0]}
+	changed.Segments[0].Position = 2
+	if got := trainViewETag(changed); got == etag {
+		t.Errorf("trainViewETag after segment change = %q, want different from %q", got, etag)
+	}
+}
+
 // TestObserveCauseTextRedactsCredentials checks cause sanitization.
 func TestObserveCauseTextRedactsCredentials(t *testing.T) {
 	t.Parallel()

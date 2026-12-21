@@ -29,6 +29,7 @@ type module struct {
 	cfg           config
 	router        speedhttp.Router
 	handlers      *observeHandlers
+	views         *viewsService
 	metrics       *metricsService
 	otel          *otelMetrics
 	recorder      metrics.Recorder
@@ -116,6 +117,7 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 	trainReader := newManagerTrainReader(manager)
 	projects := newProjectLister(ext, database)
 	metricsSvc := newMetricsService(cfg, trainReader, projects, reader, logger, clk.Now)
+	views := newViewsService(trainReader, logger, clk.Now)
 	handlers := &observeHandlers{
 		cfg:     cfg,
 		train:   trainReader,
@@ -127,6 +129,7 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 		cfg:           cfg,
 		router:        router,
 		handlers:      handlers,
+		views:         views,
 		metrics:       metricsSvc,
 		otel:          newOTelMetrics(metricsSvc, meterProvider),
 		recorder:      recorder,
@@ -208,8 +211,8 @@ func initModule(reg *core.Registry, instance any) error {
 	if endpoint == nil {
 		return fmt.Errorf("observe: endpoint %q is unavailable", apiEndpoint)
 	}
-	endpoint.Route(http.MethodGet, observeTrainsPath, trainsOperation.Handle(m.handlers.handleTrains))
-	endpoint.Route(http.MethodGet, observeTrainPath, trainOperation.Handle(m.handlers.handleTrain))
+	endpoint.Route(http.MethodGet, observeTrainsPath, trainsOperation.Handle(m.views.handleTrains))
+	endpoint.Route(http.MethodGet, observeTrainPath, trainOperation.Handle(m.views.handleTrain))
 	endpoint.Route(http.MethodGet, observeChangesPath, changesOperation.Handle(m.handlers.handleChanges))
 	endpoint.Route(http.MethodGet, observeReportPath, reportOperation.Handle(m.handlers.handleReport))
 	if m.cfg.Enabled && m.cfg.Metrics {

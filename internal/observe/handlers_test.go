@@ -890,29 +890,100 @@ func TestObserveTrainsRequiresExplicitProjectAndAccept(t *testing.T) {
 	})
 }
 
-// TestObserveTrainMinimalViewETagAndCursor checks the minimal train view,
-// weak ETag, conditional 304 and cursor header.
-func TestObserveTrainMinimalViewETagAndCursor(t *testing.T) {
+// TestObserveTrainFullViewAndETag checks that GET /trains/:target projects the
+// complete TrainView with weak ETag, cursor and schema headers, and that only
+// segment age is excluded from the ETag hash.
+func TestObserveTrainFullViewAndETag(t *testing.T) {
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	observedAt := time.Date(2026, 12, 20, 11, 59, 0, 0, time.UTC)
+	blockedDetail := "waiting for predecessor"
+	maxJobs := 4
+	inProgress := 2
+	online := 3
+	busy := 1
+	available := 2
+	head := "headsha"
+	statusFor := func() train.StatusResponse {
+		return train.StatusResponse{
+			Target:     "feature/foo",
+			TargetHead: head,
+			NextBase:   "basesha",
+			Cursor:     42,
+			ObservedAt: observedAt,
+			Segments: []train.SegmentStatus{
+				{
+					SegmentID:     7,
+					Kind:          "segment",
+					Branch:        "train/feature~foo/one",
+					Base:          "base1",
+					Head:          "head1",
+					State:         "accepted",
+					Tag:           "tag-one",
+					RequestedBy:   "alice",
+					AcceptedAt:    now.Add(-90 * time.Second),
+					BlockedBy:     "predecessor_not_landed",
+					BlockedDetail: &blockedDetail,
+				},
+				{
+					SegmentID:   8,
+					Kind:        "urgent",
+					Branch:      "train/feature~foo/two",
+					Base:        "base2",
+					Head:        "head2",
+					State:       "failed",
+					Tag:         "tag-two",
+					RequestedBy: "bob",
+					AcceptedAt:  now.Add(15 * time.Second),
+					BlockedBy:   "failure_pending",
+					Failure: &train.FailureEvidence{
+						Checks:        []train.FailureCheck{},
+						DiffFiles:     []string{"a.go"},
+						DiffFileCount: 1,
+						Attempts:      2,
+					},
+				},
+			},
+			Broken: &train.BreakageStatus{
+				Since:      now.Add(-time.Hour),
+				Failing:    []train.FailureCheck{{Check: "ci"}},
+				LastPassed: "last-passed",
+			},
+			Paused: train.PausedStatus{
+				Paused: true,
+				Since:  now.Add(-time.Minute),
+				Reason: "maintenance",
+			},
+			Resources: map[string]train.ResourceStatus{
+				"ubuntu": {
+					Online:    &online,
+					Busy:      &busy,
+					Pending:   0,
+					Available: nil,
+				},
+				"hosted": {
+					MaxConcurrentJobs: &maxJobs,
+					InProgress:        &inProgress,
+					Pending:           1,
+					Available:         &available,
+				},
+			},
+		}
+	}
+	current := now
 	reader := &collectTestTrainReader{
 		statusFn: func(_ context.Context, project, target string) (train.StatusResponse, error) {
-			if project != "acme/app" || target != "main" {
-				t.Errorf("Status(%q, %q), want (acme/app, main)", project, target)
+			if project != "acme/app" || target != "feature/foo" {
+				t.Errorf("Status(%q, %q), want (acme/app, feature/foo)", project, target)
 			}
-			return train.StatusResponse{
-				Target:     target,
-				Cursor:     42,
-				ObservedAt: observedAt,
-				TargetHead: "headsha",
-				NextBase:   "basesha",
-				Segments:   []train.SegmentStatus{{SegmentID: 7, State: "failed"}},
-			}, nil
+			return statusFor(), nil
 		},
 	}
-	engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+	handlers := observeHandlersTestNewHandlers(reader, now)
+	handlers.now = func() time.Time { return current }
+	engine := observeHandlersTestEngine(handlers)
+	path := "/api/v1/observe/trains/feature~foo"
 	query := url.Values{"project": {"acme/app"}}
-	recorder := observeHandlersTestDo(engine, "/api/v1/observe/trains/main", query, nil)
+	recorder := observeHandlersTestDo(engine, path, query, nil)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
 	}
@@ -929,38 +1000,131 @@ func TestObserveTrainMinimalViewETagAndCursor(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &view); err != nil {
 		t.Fatalf("decode TrainView: %v; body=%s", err, recorder.Body.String())
 	}
-	want := TrainView{
-		Schema:     trainViewSchema,
-		Target:     "main",
-		Cursor:     42,
-		ObservedAt: observedAt,
-		Head:       "headsha",
-		NextBase:   "basesha",
-		Phase:      "unknown",
-		Segments:   []SegmentView{},
-		Breakage:   nil,
-		Paused:     nil,
-		Resources:  []ResourceView{},
-	}
+	want := projectTrainView(statusFor(), now)
 	if !reflect.DeepEqual(view, want) {
 		t.Errorf("TrainView = %+v, want %+v", view, want)
 	}
-	for _, field := range []string{"segments", "resources"} {
-		var raw map[string]any
-		if err := json.Unmarshal(recorder.Body.Bytes(), &raw); err != nil {
-			t.Fatalf("decode raw body: %v", err)
-		}
-		if values, ok := raw[field].([]any); !ok || len(values) != 0 {
-			t.Errorf("%s = %#v, want empty array", field, raw[field])
+	if view.Schema != trainViewSchema || view.Target != "feature/foo" || view.Cursor != 42 ||
+		!view.ObservedAt.Equal(observedAt) || view.Head != "headsha" || view.NextBase != "basesha" ||
+		view.Phase != "paused" {
+		t.Errorf("TrainView header fields = %+v", view)
+	}
+	if len(view.Segments) != 2 {
+		t.Fatalf("segments = %+v, want 2", view.Segments)
+	}
+	first, second := view.Segments[0], view.Segments[1]
+	if first.Position != 1 || first.Phase != "queued" || first.AgeSeconds != 90 ||
+		first.Blocker.Reason != "predecessor_not_landed" ||
+		string(first.Blocker.Detail) != `"waiting for predecessor"` || string(first.Failure) != "null" {
+		t.Errorf("first segment = %+v", first)
+	}
+	if second.Position != 2 || second.Phase != "failed" || second.AgeSeconds != 0 ||
+		second.Blocker.Reason != "failure_pending" || string(second.Blocker.Detail) != "null" ||
+		!strings.Contains(string(second.Failure), `"a.go"`) {
+		t.Errorf("second segment = %+v", second)
+	}
+	if view.Breakage == nil || !view.Breakage.Since.Equal(now.Add(-time.Hour)) ||
+		!strings.Contains(string(view.Breakage.Failing), `"ci"`) ||
+		view.Breakage.LastPassed == nil || *view.Breakage.LastPassed != "last-passed" {
+		t.Errorf("breakage = %+v", view.Breakage)
+	}
+	if view.Paused == nil || !view.Paused.Since.Equal(now.Add(-time.Minute)) || view.Paused.Reason != "maintenance" {
+		t.Errorf("paused = %+v", view.Paused)
+	}
+	if len(view.Resources) != 2 || view.Resources[0].Kind != "hosted" || view.Resources[0].Pool != "hosted" ||
+		view.Resources[1].Kind != "self-hosted" || view.Resources[1].Pool != "ubuntu" {
+		t.Errorf("resources = %+v", view.Resources)
+	}
+	if view.Resources[0].MaxConcurrentJobs == nil || *view.Resources[0].MaxConcurrentJobs != 4 ||
+		view.Resources[0].InProgress != 2 || view.Resources[0].Available == nil || *view.Resources[0].Available != 2 ||
+		view.Resources[1].Online != 3 || view.Resources[1].Busy != 1 || view.Resources[1].Available != nil {
+		t.Errorf("resource fields = %+v", view.Resources)
+	}
+	rawBody := recorder.Body.String()
+	for _, forbidden := range []string{`"project"`, "urn:merge-train", "supported_schemas"} {
+		if strings.Contains(rawBody, forbidden) {
+			t.Errorf("TrainView body contains legacy %q: %s", forbidden, rawBody)
 		}
 	}
-	if _, ok := func() (any, bool) {
-		var raw map[string]any
-		_ = json.Unmarshal(recorder.Body.Bytes(), &raw)
-		value, ok := raw["project"]
-		return value, ok
-	}(); ok {
-		t.Error("TrainView body contains project")
+	for name := range recorder.Header() {
+		lower := strings.ToLower(name)
+		if strings.Contains(lower, "merge-train") || strings.HasPrefix(lower, "x-merge") {
+			t.Errorf("TrainView response contains legacy header %q", name)
+		}
+	}
+
+	current = now.Add(30 * time.Second)
+	advanced := observeHandlersTestDo(engine, path, query, nil)
+	if advanced.Code != http.StatusOK {
+		t.Fatalf("advanced status = %d, want 200: %s", advanced.Code, advanced.Body.String())
+	}
+	if got := advanced.Header().Get(observeHeaderETag); got != etag {
+		t.Errorf("ETag after age change = %q, want %q", got, etag)
+	}
+	var aged TrainView
+	if err := json.Unmarshal(advanced.Body.Bytes(), &aged); err != nil {
+		t.Fatalf("decode aged TrainView: %v", err)
+	}
+	if aged.Segments[0].AgeSeconds != 120 || aged.Segments[1].AgeSeconds != 15 {
+		t.Errorf("aged segment ages = %+v, want 120 and 15", aged.Segments)
+	}
+
+	head = "changed-head"
+	changed := observeHandlersTestDo(engine, path, query, nil)
+	if changed.Code != http.StatusOK {
+		t.Fatalf("changed status = %d, want 200: %s", changed.Code, changed.Body.String())
+	}
+	changedETag := changed.Header().Get(observeHeaderETag)
+	if changedETag == etag {
+		t.Errorf("ETag after content change = %q, want different", changedETag)
+	}
+	if !weakETagPattern.MatchString(changedETag) {
+		t.Errorf("changed ETag = %q, want weak sha256 ETag", changedETag)
+	}
+}
+
+// TestObserveTrainIfNoneMatch304AndHeaders checks weak If-None-Match
+// matching, empty 304 bodies with preserved headers and 200 responses with the
+// new ETag when content changes.
+func TestObserveTrainIfNoneMatch304AndHeaders(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	observedAt := time.Date(2026, 12, 20, 11, 59, 0, 0, time.UTC)
+	head := "headsha"
+	reader := &collectTestTrainReader{
+		statusFn: func(_ context.Context, project, target string) (train.StatusResponse, error) {
+			if project != "acme/app" || target != "main" {
+				t.Errorf("Status(%q, %q), want (acme/app, main)", project, target)
+			}
+			return train.StatusResponse{
+				Target:     target,
+				Cursor:     42,
+				ObservedAt: observedAt,
+				TargetHead: head,
+				NextBase:   "basesha",
+				Segments: []train.SegmentStatus{{
+					SegmentID:  7,
+					State:      "passed",
+					BlockedBy:  "none",
+					AcceptedAt: now.Add(-time.Minute),
+				}},
+			}, nil
+		},
+	}
+	engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+	path := "/api/v1/observe/trains/main"
+	query := url.Values{"project": {"acme/app"}}
+	first := observeHandlersTestDo(engine, path, query, nil)
+	if first.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", first.Code, first.Body.String())
+	}
+	observeHandlersTestAssertSuccessHeaders(t, first)
+	etag := first.Header().Get(observeHeaderETag)
+	if !regexp.MustCompile(`^W/"[0-9a-f]{64}"$`).MatchString(etag) {
+		t.Fatalf("ETag = %q, want weak sha256 ETag", etag)
+	}
+	cursor := first.Header().Get(observeHeaderCursor)
+	if cursor != "42" {
+		t.Errorf("%s = %q, want 42", observeHeaderCursor, cursor)
 	}
 
 	for _, tc := range []struct {
@@ -970,12 +1134,15 @@ func TestObserveTrainMinimalViewETagAndCursor(t *testing.T) {
 	}{
 		{"same", etag, http.StatusNotModified},
 		{"strong_equivalent", strings.TrimPrefix(etag, "W/"), http.StatusNotModified},
+		{"lowercase_weak", "w/" + strings.TrimPrefix(etag, "W/"), http.StatusNotModified},
 		{"list", `"other", ` + etag, http.StatusNotModified},
+		{"padded", "  " + etag + "  ", http.StatusNotModified},
 		{"wildcard", "*", http.StatusNotModified},
+		{"empty", "", http.StatusOK},
 		{"mismatch", `"other"`, http.StatusOK},
 	} {
 		t.Run("if_none_match_"+tc.name, func(t *testing.T) {
-			rec := observeHandlersTestDo(engine, "/api/v1/observe/trains/main", query, map[string]string{
+			rec := observeHandlersTestDo(engine, path, query, map[string]string{
 				"If-None-Match": tc.ifNoneMatch,
 			})
 			if rec.Code != tc.wantStatus {
@@ -984,43 +1151,239 @@ func TestObserveTrainMinimalViewETagAndCursor(t *testing.T) {
 			if got := rec.Header().Get(observeHeaderETag); got != etag {
 				t.Errorf("ETag = %q, want %q", got, etag)
 			}
+			if got := rec.Header().Get(observeHeaderCursor); got != cursor {
+				t.Errorf("%s = %q, want %q", observeHeaderCursor, got, cursor)
+			}
+			if got := rec.Header().Get(observeHeaderSchema); got != observeSchema {
+				t.Errorf("%s = %q, want %q", observeHeaderSchema, got, observeSchema)
+			}
+			if got := rec.Header().Get(observeHeaderCacheControl); got != observeCacheControlValue {
+				t.Errorf("%s = %q, want %q", observeHeaderCacheControl, got, observeCacheControlValue)
+			}
 			if tc.wantStatus == http.StatusNotModified {
 				if rec.Body.Len() != 0 {
 					t.Errorf("304 body = %q, want empty", rec.Body.String())
 				}
-				if got := rec.Header().Get(observeHeaderCursor); got != "42" {
-					t.Errorf("%s = %q, want 42", observeHeaderCursor, got)
-				}
-				if got := rec.Header().Get(observeHeaderSchema); got != observeSchema {
-					t.Errorf("%s = %q, want %q", observeHeaderSchema, got, observeSchema)
-				}
-				if got := rec.Header().Get(observeHeaderCacheControl); got != observeCacheControlValue {
-					t.Errorf("%s = %q, want %q", observeHeaderCacheControl, got, observeCacheControlValue)
-				}
+				return
+			}
+			if got := rec.Header().Get("Content-Type"); got != observeJSONMediaType {
+				t.Errorf("Content-Type = %q, want %q", got, observeJSONMediaType)
+			}
+			var view TrainView
+			if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+				t.Fatalf("decode TrainView: %v", err)
+			}
+			if view.Schema != trainViewSchema || view.Target != "main" {
+				t.Errorf("TrainView = %+v, want main view", view)
 			}
 		})
 	}
 
-	t.Run("target_tilde_decoded", func(t *testing.T) {
-		decodeReader := &collectTestTrainReader{
-			statusFn: func(_ context.Context, project, target string) (train.StatusResponse, error) {
-				if project != "acme/app" || target != "feature/foo" {
-					t.Errorf("Status(%q, %q), want (acme/app, feature/foo)", project, target)
-				}
-				return train.StatusResponse{Target: target, Cursor: 3, ObservedAt: observedAt}, nil
-			},
-		}
-		decodeEngine := observeHandlersTestEngine(observeHandlersTestNewHandlers(decodeReader, now))
-		rec := observeHandlersTestDo(decodeEngine, "/api/v1/observe/trains/feature~foo", query, nil)
+	t.Run("content_changed_returns_new_etag", func(t *testing.T) {
+		head = "new-head"
+		rec := observeHandlersTestDo(engine, path, query, map[string]string{"If-None-Match": etag})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 		}
+		newETag := rec.Header().Get(observeHeaderETag)
+		if newETag == "" || newETag == etag {
+			t.Errorf("ETag = %q, want new ETag different from %q", newETag, etag)
+		}
+		if got := rec.Header().Get(observeHeaderCursor); got != cursor {
+			t.Errorf("%s = %q, want %q", observeHeaderCursor, got, cursor)
+		}
+		var view TrainView
+		if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+			t.Fatalf("decode TrainView: %v", err)
+		}
+		if view.Head != "new-head" {
+			t.Errorf("head = %q, want new-head", view.Head)
+		}
+	})
+}
+
+// TestObserveTrainTargetDecodeAndErrors checks tilde decoding, explicit
+// project and Accept validation, apperr mapping for read failures and
+// redacted failure logs.
+func TestObserveTrainTargetDecodeAndErrors(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	observedAt := time.Date(2026, 12, 20, 11, 59, 0, 0, time.UTC)
+	projectQuery := url.Values{"project": {"acme/app"}}
+
+	t.Run("target_tilde_decoded", func(t *testing.T) {
+		reader := &collectTestTrainReader{
+			statusFn: func(_ context.Context, project, target string) (train.StatusResponse, error) {
+				return train.StatusResponse{Target: target, Cursor: 3, ObservedAt: observedAt}, nil
+			},
+		}
+		engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+		rec := observeHandlersTestDo(engine, "/api/v1/observe/trains/feature~foo", projectQuery, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		observeHandlersTestAssertSuccessHeaders(t, rec)
 		var got TrainView
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatalf("decode TrainView: %v", err)
 		}
 		if got.Target != "feature/foo" {
 			t.Errorf("target = %q, want feature/foo", got.Target)
+		}
+		calls := reader.statusSnapshot()
+		if len(calls) != 1 || calls[0].project != "acme/app" || calls[0].target != "feature/foo" {
+			t.Errorf("Status calls = %+v, want acme/app feature/foo", calls)
+		}
+	})
+
+	t.Run("project_and_accept_rejected_without_reader", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			path   string
+			query  url.Values
+			header map[string]string
+		}{
+			{"missing_project", "/api/v1/observe/trains/main", nil, nil},
+			{"invalid_project", "/api/v1/observe/trains/main", url.Values{"project": {"bad"}}, nil},
+			{"unsupported_accept", "/api/v1/observe/trains/main", projectQuery, map[string]string{
+				"Accept": observeAcceptMediaType + "; version=2",
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				reader := &collectTestTrainReader{}
+				engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+				rec := observeHandlersTestDo(engine, tc.path, tc.query, tc.header)
+				observeHandlersTestAssertProblem(t, rec, apperr.InvalidArgument, http.StatusBadRequest)
+				if len(reader.statusSnapshot()) != 0 || len(reader.configSnapshot()) != 0 {
+					t.Errorf("rejected request called reader: status=%+v config=%+v",
+						reader.statusSnapshot(), reader.configSnapshot())
+				}
+			})
+		}
+	})
+
+	cases := []struct {
+		name       string
+		err        error
+		wantCode   apperr.Code
+		wantStatus int
+		forbidden  []string
+	}{
+		{
+			name:       "apperr_not_found",
+			err:        apperr.New(apperr.NotFound, "target main is not registered"),
+			wantCode:   apperr.NotFound,
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "legacy_not_found",
+			err:        collectTestLegacyProblem{status: http.StatusNotFound, problemType: "urn:merge-train:not-found", detail: "target missing"},
+			wantCode:   apperr.NotFound,
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "apperr_unknown_project",
+			err:        apperr.New(apperr.UnknownProject, "project acme/app is not registered"),
+			wantCode:   apperr.UnknownProject,
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "apperr_external_unavailable",
+			err:        apperr.New(apperr.ExternalUnavailable, "train dependency is unavailable"),
+			wantCode:   apperr.ExternalUnavailable,
+			wantStatus: http.StatusBadGateway,
+		},
+		{
+			name:       "legacy_dependency_unavailable",
+			err:        collectTestLegacyProblem{status: http.StatusBadGateway, problemType: "urn:merge-train:dependency-unavailable", detail: "train dependency down token=secret"},
+			wantCode:   apperr.ExternalUnavailable,
+			wantStatus: http.StatusBadGateway,
+			forbidden:  []string{"token=secret", "dependency-unavailable", "urn:merge-train"},
+		},
+		{
+			name:       "legacy_stopping",
+			err:        collectTestLegacyProblem{status: http.StatusServiceUnavailable, problemType: "urn:merge-train:stopping", detail: "train is stopping"},
+			wantCode:   apperr.Stopping,
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name:       "deadline_exceeded",
+			err:        context.DeadlineExceeded,
+			wantCode:   apperr.ExternalUnavailable,
+			wantStatus: http.StatusBadGateway,
+		},
+		{
+			name:       "plain_error_is_internal",
+			err:        errors.New("dial tcp 127.0.0.1:1 with secret-token"),
+			wantCode:   apperr.Internal,
+			wantStatus: http.StatusInternalServerError,
+			forbidden:  []string{"secret-token", "127.0.0.1"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := observeHandlersTestReaderWithErr(tc.err, false)
+			engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+			rec := observeHandlersTestDo(engine, "/api/v1/observe/trains/main", projectQuery, nil)
+			body := observeHandlersTestAssertProblem(t, rec, tc.wantCode, tc.wantStatus)
+			for _, forbidden := range tc.forbidden {
+				if strings.Contains(rec.Body.String(), forbidden) {
+					t.Errorf("problem body leaked %q: %s", forbidden, rec.Body.String())
+				}
+			}
+			if tc.wantCode != apperr.Internal && body.Detail == "" {
+				t.Error("detail is empty, want safe explanation")
+			}
+			calls := reader.statusSnapshot()
+			if len(calls) != 1 || calls[0].project != "acme/app" || calls[0].target != "main" {
+				t.Errorf("Status calls = %+v, want one acme/app main call", calls)
+			}
+		})
+	}
+
+	t.Run("read_failure_logged_redacted", func(t *testing.T) {
+		reader := &collectTestTrainReader{
+			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
+				return train.StatusResponse{}, collectTestLegacyProblem{
+					status:      http.StatusBadGateway,
+					problemType: "urn:merge-train:dependency-unavailable",
+					detail:      "fetch https://alice:secret@example.test/api?token=abc Authorization: Bearer tok123 failed",
+				}
+			},
+		}
+		var logBuf bytes.Buffer
+		handlers := observeHandlersTestNewHandlers(reader, now)
+		handlers.logger = slog.New(slog.NewJSONHandler(&logBuf, nil))
+		engine := observeHandlersTestEngine(handlers)
+		rec := observeHandlersTestDo(engine, "/api/v1/observe/trains/main", projectQuery, nil)
+		observeHandlersTestAssertProblem(t, rec, apperr.ExternalUnavailable, http.StatusBadGateway)
+		var found bool
+		for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				t.Fatalf("decode log line %q: %v", line, err)
+			}
+			if entry["msg"] != "observe.train_read_failed" {
+				continue
+			}
+			found = true
+			if entry["operation"] != "observe.train" || entry["project"] != "acme/app" || entry["target"] != "main" {
+				t.Errorf("log entry = %+v, want observe.train/acme/app/main", entry)
+			}
+			cause, _ := entry["cause"].(string)
+			if cause == "" || !strings.Contains(cause, "[redacted]") {
+				t.Errorf("log cause = %q, want redacted cause", cause)
+			}
+			for _, secret := range []string{"alice", "secret@", "token=abc", "tok123"} {
+				if strings.Contains(cause, secret) {
+					t.Errorf("log cause leaked %q: %q", secret, cause)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("no observe.train_read_failed log found: %s", logBuf.String())
 		}
 	})
 }
