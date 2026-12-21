@@ -60,6 +60,24 @@ function handleSectionToggle(event) {
     }
     return;
   }
+  const columnToggle = element.closest(".column-toggle");
+  if (columnToggle !== null) {
+    const column = columnToggle.closest(".unit-column");
+    const controls = columnToggle.getAttribute("aria-controls");
+    const body = controls === null ? null : document.getElementById(controls);
+    if (
+      column !== null &&
+      body !== null &&
+      column.contains(body) &&
+      body.hasAttribute("data-column-body")
+    ) {
+      const expanded = columnToggle.getAttribute("aria-expanded") !== "true";
+      columnToggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+      body.hidden = !expanded;
+      column.dataset.expanded = expanded ? "true" : "false";
+    }
+    return;
+  }
   handleUnitCardToggle(element);
 }
 

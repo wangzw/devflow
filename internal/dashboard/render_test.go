@@ -95,6 +95,24 @@ func expandSection(t *testing.T, ctx context.Context, id string) {
 	}
 }
 
+func expandUnitColumn(t *testing.T, ctx context.Context, key string) {
+	t.Helper()
+	expr := fmt.Sprintf(`(() => {
+		const column = document.querySelector(%s);
+		const button = column ? column.querySelector(".column-toggle") : null;
+		const body = document.getElementById(%s);
+		if (!button || !body) return false;
+		if (button.getAttribute("aria-expanded") !== "true") button.click();
+		return button.getAttribute("aria-expanded") === "true" &&
+			!body.hidden &&
+			column.dataset.expanded === "true" &&
+			body.getClientRects().length > 0;
+	})()`, jsLiteral(`#units .unit-column[data-column="`+key+`"]`), jsLiteral("units-column-"+key+"-body"))
+	if !evalValue[bool](t, ctx, expr) {
+		t.Fatalf("unit column %s did not expand", key)
+	}
+}
+
 func expandUnitCard(t *testing.T, ctx context.Context, selector string) {
 	t.Helper()
 	expr := fmt.Sprintf(`(() => {
@@ -273,15 +291,20 @@ func TestRenderWalkthrough(t *testing.T) {
 	}
 	assertNotContains(t, stats, "after In progress", "Statistics")
 
+	expandUnitColumn(t, ctx, "done")
 	expandUnitCard(t, ctx, `#units article.unit-card[data-id="13"]`)
 	finished := queryText(t, ctx, `#units article.unit-card[data-id="13"]`)
 	for _, want := range []string{
-		"example/app#13", "Browser test harness", "Landed",
-		"task example/app#9", "ended 18 hours 15 minutes ago",
+		"#13", "Browser test harness", "Landed",
+		"task #9", "ended 18 hours 15 minutes ago",
 	} {
 		assertContains(t, finished, want, "Done, last 7 days")
 	}
 	assertNotContains(t, finished, "2026-12-16 15:45:00", "Done, last 7 days")
+	assertContains(t, queryText(t, ctx, "#units .top-blockers"), "Top blockers (2)", "Top blockers")
+	assertContains(t, queryText(t, ctx, "#units .top-blockers-list"), "#17", "Top blockers")
+	assertContains(t, queryText(t, ctx, "#units .top-blockers-list"), "Statistics trend chart", "Top blockers")
+	assertContains(t, queryText(t, ctx, "#units .top-blockers-list"), "Waiting for a decision: Deploy to the test environment?", "Top blockers")
 
 	decision := queryText(t, ctx, `#decisions details[data-id="9"]`)
 	for _, want := range []string{
@@ -329,6 +352,7 @@ func TestRenderBoardedUnit(t *testing.T) {
 	for _, forbidden := range []string{"merge train", "queue", "check result", "merge-train"} {
 		assertNotContains(t, unit, forbidden, "boarded unit")
 	}
+	expandUnitColumn(t, ctx, "ready-to-land")
 	expandUnitCard(t, ctx, `#units article.unit-card[data-id="12"]`)
 	card := queryText(t, ctx, `#units article.unit-card[data-id="12"]`)
 	for _, want := range []string{"Boarded", "engineer-1", "40 minutes, usual 45 minutes"} {
@@ -601,6 +625,8 @@ func TestRenderWaitProjectLabels(t *testing.T) {
 	}
 
 	renderValue(t, ctx, data, "")
+	expandUnitCard(t, ctx, `#units article.unit-card[data-id="12"]`)
+	expandUnitCard(t, ctx, `#units article.unit-card[data-id="22"]`)
 	checkWaitLabels(
 		"all-project task wait", `#tasks details[data-key="task:example/app:9"] .task-waits > .waits > .wait`,
 		[]string{"example/app"},
@@ -636,6 +662,7 @@ func TestRenderWaitProjectLabels(t *testing.T) {
 	)
 
 	renderValue(t, ctx, data, "example/app")
+	expandUnitCard(t, ctx, `#units article.unit-card[data-id="12"]`)
 	checkNoWaitLabels(
 		"selected-project task wait", `#tasks details[data-key="task:example/app:9"] .task-waits > .waits > .wait`,
 		[]string{"Waiting for an answer from architect-a: App task wait, 20 minutes"},
@@ -664,6 +691,7 @@ func TestRenderWaitProjectLabels(t *testing.T) {
 	)
 
 	renderValue(t, ctx, data, "EXAMPLE/APP")
+	expandUnitCard(t, ctx, `#units article.unit-card[data-id="12"]`)
 	checkNoWaitLabels(
 		"case-insensitive selected-project task wait", `#tasks details[data-key="task:example/app:9"] .task-waits > .waits > .wait`,
 		[]string{"Waiting for an answer from architect-a: App task wait, 20 minutes"},
@@ -686,6 +714,13 @@ func TestRenderEmptyBlocks(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "empty", "")
+	assertContains(t, queryText(t, ctx, "#units .top-blockers"), "Top blockers (0)", "empty Top blockers")
+	if got := queryText(t, ctx, "#units .top-blockers-empty"); got != "No blocked units." {
+		t.Errorf("empty Top blockers text = %q, want No blocked units.", got)
+	}
+	if got := countNodes(t, ctx, "#units .top-blockers-empty[data-empty]"); got != 0 {
+		t.Errorf("Top blockers empty state should not use data-empty, found %d", got)
+	}
 
 	sections := map[string]struct {
 		title   string
@@ -948,7 +983,10 @@ func TestRenderEscapesUntrustedText(t *testing.T) {
 					"session": "engineer-1", "session_role": "assignee",
 					"status_at":     "2026-12-17T09:00:00+08:00",
 					"usual_seconds": 3600, "usual_count": 5,
-					"blocked": []any{map[string]any{"kind": "dependency", "text": evilImg}},
+					"blocked": []any{
+						map[string]any{"kind": "dependency", "text": evilImg},
+						map[string]any{"kind": "dependency", "text": evilImg, "item": unitItem(77, evilScript)},
+					},
 					"waits": []any{map[string]any{
 						"project": "example/app", "id": 2, "kind": "answer",
 						"waited_session": evilScript, "waited_item": nil,
@@ -1021,6 +1059,15 @@ func TestRenderEscapesUntrustedText(t *testing.T) {
 	}
 	if got := queryText(t, ctx, `#anomalies .anomaly[data-id="1"] .text`); got != evilScript {
 		t.Errorf("anomaly text displayed literally = %q, want %q", got, evilScript)
+	}
+	if got := queryText(t, ctx, `#units .top-blocker-text`); got != evilImg {
+		t.Errorf("top blocker text displayed literally = %q, want %q", got, evilImg)
+	}
+	if got := queryText(t, ctx, `#units .top-blocker-title`); got != evilScript {
+		t.Errorf("top blocker title displayed literally = %q, want %q", got, evilScript)
+	}
+	if got := countNodes(t, ctx, `#units .issue-id`); got != 0 {
+		t.Errorf("fallback units issue-id markers = %d, want 0", got)
 	}
 	expandUnitCard(t, ctx, `#units article.unit-card[data-id="12"]`)
 	unitWait := queryText(t, ctx, `#units article.unit-card[data-id="12"] > .unit-card-details > .waits > .wait`)
@@ -1424,6 +1471,7 @@ func TestRenderKeepsJSONOrder(t *testing.T) {
 	check("Tasks", "#tasks details.task-row:not(.root-units-row)[data-id]", "id", []string{"8", "3"})
 	check("Units without a task", `#tasks details[data-key='units-without-task'] .task-unit[data-id]`, "id", []string{"7", "1"})
 	check("Statistics", "#stats [data-project]", "project", []string{"z/proj", "a/proj"})
+	expandUnitColumn(t, ctx, "done")
 	check("Done, last 7 days", `#units [data-column='done'] .unit-card[data-id]`, "id", []string{"2", "5", "10"})
 	check("Decisions", "#decisions details[data-id]", "id", []string{"4", "1"})
 	check("Sessions", "#sessions [data-name]", "name", []string{"zeta", "alpha", "mike"})
@@ -3012,6 +3060,7 @@ func TestRenderCardStylesAndFieldAlignment(t *testing.T) {
 	for _, id := range []string{"needs", "anomalies", "tasks", "decisions"} {
 		expandSection(t, ctx, id)
 	}
+	expandUnitColumn(t, ctx, "done")
 	expandUnitCard(t, ctx, `#units article.unit-card[data-id="13"]`)
 	styles := evalValue[cardStyleState](t, ctx, `(() => {
 		const waiting = document.querySelector('#needs .waiting-item');

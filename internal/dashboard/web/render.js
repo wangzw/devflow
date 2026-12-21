@@ -89,6 +89,7 @@ export function render(data, project) {
   const root = data !== null && typeof data === "object" && !Array.isArray(data) ? data : {};
   const nowParsed = parseRfc3339(root.now);
   const openDetails = collectOpenDetails();
+  const openUnitColumns = collectOpenUnitColumns();
   const openUnitCards = collectOpenUnitCards();
   const focusKey = captureFocusKey();
   const scrollX = window.scrollX;
@@ -115,6 +116,7 @@ export function render(data, project) {
   });
 
   restoreOpenDetails(openDetails);
+  restoreOpenUnitColumns(openUnitColumns);
   restoreOpenUnitCards(openUnitCards);
   restoreFocus(focusKey);
   restoreScroll(scrollX, scrollY);
@@ -390,17 +392,39 @@ function progressBar(units) {
   return bar;
 }
 
-function issueLinkNode(project, item, fallbackKind) {
-  const label = issueLabel(item, fallbackKind);
+function issueLinkNode(project, item, fallbackKind, selectedProject) {
+  const label = issueDisplayLabel(item, fallbackKind, selectedProject);
   const href = issueHref(project, item);
+  const idClass = issueTextMatch(item) === null ? "" : " issue-id";
   if (href !== null) {
-    const link = makeElement("a", "issue-link", label);
+    const link = makeElement("a", `issue-link${idClass}`, label);
     link.setAttribute("href", href);
     link.setAttribute("target", "_blank");
     link.setAttribute("rel", "noopener");
     return link;
   }
-  return makeElement("span", "issue-ref", label);
+  return makeElement("span", `issue-ref${idClass}`, label);
+}
+
+function issueTextMatch(item) {
+  if (item === null || item === undefined || typeof item !== "object" || Array.isArray(item)) {
+    return null;
+  }
+  const issue = textOf(item.issue).trim();
+  return ISSUE_REF_RE.exec(issue);
+}
+
+function issueDisplayLabel(item, fallbackKind, selectedProject) {
+  const label = issueLabel(item, fallbackKind);
+  const selected = typeof selectedProject === "string" ? selectedProject.trim() : "";
+  if (selected === "") {
+    return label;
+  }
+  const match = issueTextMatch(item);
+  if (match === null || match[1].toLowerCase() !== selected.toLowerCase()) {
+    return label;
+  }
+  return `#${match[2]}`;
 }
 
 function issueLabel(item, fallbackKind) {
@@ -470,6 +494,9 @@ const UNIT_COLUMN_ORDER = [
   "other",
 ];
 const UNITS_CARDS_SHOWN = 5;
+const UNIT_BLOCKERS_SHOWN = 5;
+const PRIORITY_UNIT_COLUMNS = new Set(["queued", "in-progress"]);
+const COLLAPSIBLE_UNIT_COLUMNS = new Set(["in-review", "ready-to-land", "done", "other"]);
 const WARN_STATUSES = new Set(["Returned", "Unboarded"]);
 
 function renderUnits(body, data, nowParsed, selectedProject) {
@@ -502,15 +529,17 @@ function renderUnits(body, data, nowParsed, selectedProject) {
       fallbackProject: "",
     });
   }
+  const filtered = records.filter((record) =>
+    matchesProject({ project: unitRecordProject(record) }, selectedProject),
+  );
+
+  body.append(topBlockersNode(collectTopBlockers(filtered), selectedProject));
 
   const buckets = new Map();
   for (const key of UNIT_COLUMN_ORDER) {
     buckets.set(key, []);
   }
-  for (const record of records) {
-    if (!matchesProject({ project: unitRecordProject(record) }, selectedProject)) {
-      continue;
-    }
+  for (const record of filtered) {
     const item = objectItem(record.entry.item);
     const column = boardColumn(item && item.status);
     buckets.get(column.key).push(record);
@@ -533,6 +562,117 @@ function renderUnits(body, data, nowParsed, selectedProject) {
     board.append(unitColumn(column, buckets.get(column.key), nowParsed, selectedProject, usedDetailsIDs));
   }
   body.append(board);
+}
+
+function collectTopBlockers(records) {
+  const blockers = new Map();
+  for (const record of records) {
+    const unitKey = unitRecordKey(record);
+    const project = unitRecordProject(record);
+    const projectKey = project.trim().toLowerCase();
+    for (const blockedEntry of validItems(record.entry.blocked)) {
+      const target = objectItem(blockedEntry.item);
+      let key;
+      let sortKey;
+      let blocker;
+      if (target !== null) {
+        const issue = textOf(target.issue).trim();
+        if (issue !== "") {
+          const normalized = issue.toLowerCase();
+          key = `issue:${normalized}`;
+          sortKey = normalized;
+          blocker = { key, sortKey, sourceProject: project, target, title: textOf(target.title), units: new Set() };
+        } else {
+          const kind = textOf(target.kind);
+          const id = textOf(target.id);
+          key = `item:${projectKey}:${kind}:${id}`;
+          sortKey = `${kind}:${id}`;
+          blocker = { key, sortKey, sourceProject: project, target, title: textOf(target.title), units: new Set() };
+        }
+      } else {
+        const text = textOf(blockedEntry.text);
+        key = `text:${projectKey}:${text}`;
+        sortKey = text.toLowerCase();
+        blocker = { key, sortKey, sourceProject: project, target: null, text, units: new Set() };
+      }
+      let group = blockers.get(key);
+      if (group === undefined) {
+        group = blocker;
+        blockers.set(key, group);
+      }
+      group.units.add(unitKey);
+    }
+  }
+  const list = Array.from(blockers.values()).map((group) => ({
+    ...group,
+    count: group.units.size,
+  }));
+  list.sort((a, b) => {
+    if (a.count !== b.count) {
+      return b.count - a.count;
+    }
+    const bySortKey = compareText(a.sortKey, b.sortKey);
+    if (bySortKey !== 0) {
+      return bySortKey;
+    }
+    const byProject = compareText(a.sourceProject, b.sourceProject);
+    if (byProject !== 0) {
+      return byProject;
+    }
+    return compareText(a.key, b.key);
+  });
+  return list;
+}
+
+function topBlockersNode(blockers, selectedProject) {
+  const section = makeElement("div", "top-blockers");
+  section.dataset.topBlockers = "";
+  section.setAttribute("role", "region");
+  section.setAttribute("aria-labelledby", "units-blockers-heading");
+  const heading = makeElement("h3", "top-blockers-heading", "Top blockers ");
+  heading.id = "units-blockers-heading";
+  heading.append(makeElement("span", "top-blockers-count", `(${blockers.length})`));
+  section.append(heading);
+  if (blockers.length === 0) {
+    section.append(makeElement("p", "top-blockers-empty", "No blocked units."));
+    return section;
+  }
+  section.append(topBlockersList(blockers.slice(0, UNIT_BLOCKERS_SHOWN), selectedProject));
+  const rest = blockers.slice(UNIT_BLOCKERS_SHOWN);
+  if (rest.length > 0) {
+    const details = keyedDetails("more blocker-collapse", "units-blockers-more");
+    const summary = keyedSummaryNode("units-blockers-more");
+    summary.textContent = `${rest.length} more blockers`;
+    details.append(summary, topBlockersList(rest, selectedProject));
+    section.append(details);
+  }
+  return section;
+}
+
+function topBlockersList(blockers, selectedProject) {
+  const list = makeElement("ul", "top-blockers-list");
+  for (const blocker of blockers) {
+    const item = makeElement("li", "top-blocker");
+    item.dataset.blockerKey = blocker.key;
+    if (blocker.target !== null) {
+      item.append(issueLinkNode(blocker.sourceProject, blocker.target, "Item", selectedProject));
+      if (blocker.title !== "") {
+        item.append(
+          document.createTextNode(" "),
+          makeElement("span", "top-blocker-title multiline", blocker.title),
+        );
+      }
+    } else {
+      const label = blocker.text === "" ? "Blocked" : blocker.text;
+      item.append(makeElement("span", "top-blocker-text multiline", label));
+    }
+    item.append(
+      document.createTextNode(" "),
+      makeElement("span", "top-blocker-count", `${blocker.count} ${plural(blocker.count, "unit")}`),
+    );
+    list.append(item);
+  }
+  return list;
 }
 
 function unitRecordProject(record) {
@@ -613,24 +753,74 @@ function compareDoneRecords(recordA, recordB) {
 }
 
 function unitColumn(column, records, nowParsed, selectedProject, usedDetailsIDs) {
-  const node = makeElement("div", `column unit-column column-${column.key}`);
+  const empty = records.length === 0;
+  const priority = !empty && PRIORITY_UNIT_COLUMNS.has(column.key);
+  const collapsible = !empty && COLLAPSIBLE_UNIT_COLUMNS.has(column.key);
+  const classes = ["column", "unit-column", `column-${column.key}`];
+  if (priority) {
+    classes.push("is-priority");
+  }
+  if (collapsible) {
+    classes.push("is-collapsible");
+  }
+  if (empty) {
+    classes.push("is-empty");
+  }
+  const node = makeElement("div", classes.join(" "));
   setData(node, "column", column.key);
-  const header = makeElement("h3", "column-header");
-  header.append(
+  if (priority) {
+    setData(node, "priority", "true");
+  }
+  if (collapsible) {
+    setData(node, "collapsible", "true");
+    setData(node, "expanded", "false");
+  }
+  const blockedCount = records.filter((record) => validItems(record.entry.blocked).length > 0).length;
+  const headerChildren = [
     makeElement("span", "column-label", column.label),
     document.createTextNode(" "),
     makeElement("span", "column-count", String(records.length)),
-  );
+  ];
+  if (blockedCount > 0) {
+    headerChildren.push(
+      document.createTextNode(" "),
+      makeElement("span", "column-blocked-count", `${blockedCount} blocked`),
+    );
+  }
+  const header = makeElement("h3", "column-header");
+  let content = node;
+  let body = null;
+  if (collapsible) {
+    const bodyID = `units-column-${column.key}-body`;
+    const toggle = makeElement("button", "column-toggle");
+    toggle.setAttribute("type", "button");
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.setAttribute("aria-controls", bodyID);
+    toggle.dataset.focusKey = `units-column:${column.key}`;
+    toggle.append(...headerChildren);
+    header.append(toggle);
+    body = makeElement("div", "column-body");
+    body.id = bodyID;
+    body.dataset.columnBody = "";
+    body.dataset.columnKey = `units-column:${column.key}`;
+    body.hidden = true;
+    content = body;
+  } else {
+    header.append(...headerChildren);
+  }
   node.append(header);
   for (const record of records.slice(0, UNITS_CARDS_SHOWN)) {
-    node.append(unitCard(record, nowParsed, selectedProject, usedDetailsIDs));
+    content.append(unitCard(record, nowParsed, selectedProject, usedDetailsIDs));
   }
   const rest = records.slice(UNITS_CARDS_SHOWN);
   if (rest.length > 0) {
-    node.append(unitCollapse(column, rest, nowParsed, selectedProject, usedDetailsIDs));
+    content.append(unitCollapse(column, rest, nowParsed, selectedProject, usedDetailsIDs));
   }
-  if (records.length === 0) {
+  if (empty) {
     appendEmpty(node, "None");
+  }
+  if (body !== null) {
+    node.append(body);
   }
   return node;
 }
@@ -691,7 +881,7 @@ function unitCard(record, nowParsed, selectedProject, usedDetailsIDs) {
   const detailsID = allocateUnitDetailsID(project, item && item.id, usedDetailsIDs);
 
   const titleWrap = makeElement("div", "unit-title");
-  titleWrap.append(issueLinkNode(project, item, "Unit"));
+  titleWrap.append(issueLinkNode(project, item, "Unit", selectedProject));
   const title = textOf(item && item.title);
   if (title !== "") {
     titleWrap.append(document.createTextNode(" "), makeElement("span", "title multiline", title));
@@ -740,12 +930,12 @@ function unitCard(record, nowParsed, selectedProject, usedDetailsIDs) {
     ? objectItem(entry.task)
     : record.task || objectItem(entry.task);
   if (taskItem !== null) {
-    details.append(taskBadge(taskItem, project));
+    details.append(taskBadge(taskItem, project, selectedProject));
   } else if (finished && item && item.kind === "task") {
-    details.append(taskBadge(null, project));
+    details.append(taskBadge(null, project, selectedProject));
   }
   for (const blockedEntry of blocked) {
-    details.append(blockedRow(blockedEntry, project));
+    details.append(blockedRow(blockedEntry, project, selectedProject));
   }
   appendWaits(details, waits, nowParsed, selectedProject);
   card.append(details);
@@ -791,10 +981,10 @@ function endedTimingText(entry, nowParsed) {
   return elapsed === null ? "Ended time unknown" : `ended ${formatDuration(elapsed)} ago`;
 }
 
-function taskBadge(taskItem, project) {
+function taskBadge(taskItem, project, selectedProject) {
   const label = taskItem === null
     ? "task"
-    : `task ${issueLabel(taskItem, "Task").replace(/^task\s+/i, "")}`;
+    : `task ${issueDisplayLabel(taskItem, "Task", selectedProject).replace(/^task\s+/i, "")}`;
   const href = taskItem === null ? null : issueHref(project, taskItem);
   const badge = makeElement(href === null ? "span" : "a", "badge task-badge", label);
   if (href !== null) {
@@ -805,13 +995,13 @@ function taskBadge(taskItem, project) {
   return badge;
 }
 
-function blockedRow(blockedEntry, project) {
+function blockedRow(blockedEntry, project, selectedProject) {
   const row = makeElement("div", "row blocked-row warn");
   setData(row, "kind", blockedEntry.kind);
   row.append(makeElement("span", "badge blocked", "blocked"));
   const target = objectItem(blockedEntry.item);
   if (target !== null) {
-    row.append(document.createTextNode(" "), issueLinkNode(project, target, "Item"));
+    row.append(document.createTextNode(" "), issueLinkNode(project, target, "Item", selectedProject));
     const title = textOf(target.title);
     if (title !== "") {
       row.append(document.createTextNode(" "), makeElement("span", "blocked-title multiline", title));
@@ -1443,6 +1633,36 @@ function collectOpenUnitCards() {
     }
   }
   return open;
+}
+
+function collectOpenUnitColumns() {
+  const open = new Set();
+  for (const body of document.querySelectorAll("#units [data-column-body][data-column-key]")) {
+    if (!body.hidden) {
+      open.add(body.dataset.columnKey);
+    }
+  }
+  return open;
+}
+
+function restoreOpenUnitColumns(open) {
+  if (open.size === 0) {
+    return;
+  }
+  for (const body of document.querySelectorAll("#units [data-column-body][data-column-key]")) {
+    if (!open.has(body.dataset.columnKey)) {
+      continue;
+    }
+    body.hidden = false;
+    const column = body.closest(".unit-column");
+    if (column !== null) {
+      column.dataset.expanded = "true";
+    }
+    const toggle = column === null ? null : column.querySelector(".column-toggle[aria-controls]");
+    if (toggle !== null && toggle.getAttribute("aria-controls") === body.id) {
+      toggle.setAttribute("aria-expanded", "true");
+    }
+  }
 }
 
 function restoreOpenUnitCards(open) {

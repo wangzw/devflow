@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -144,6 +145,9 @@ func TestHomepageUnitsColumnsStatusMappingAndCounts(t *testing.T) {
 		homepageUnitsFinished("example/app", 105, "Submitted", "2026-12-16T14:00:00+08:00"),
 	}
 	renderValue(t, ctx, homepageUnitsData([]any{task}, nil, finished), "example/app")
+	for _, key := range []string{"in-review", "ready-to-land", "done", "other"} {
+		expandUnitColumn(t, ctx, key)
+	}
 
 	columns := evalValue[[]string](t, ctx,
 		`Array.from(document.querySelectorAll("#units .unit-column")).map((el) => el.dataset.column || "")`)
@@ -265,6 +269,9 @@ func TestHomepageUnitsActiveOrderingAndDoneOrdering(t *testing.T) {
 		invalid,
 	}
 	renderValue(t, ctx, homepageUnitsData(nil, rootUnits, finished), "")
+	for _, key := range []string{"ready-to-land", "done"} {
+		expandUnitColumn(t, ctx, key)
+	}
 
 	wantByColumn := map[string][]string{
 		"queued":        {"3", "20", "15", "4"},
@@ -318,6 +325,9 @@ func TestHomepageUnitsCollapseLimitAndSummary(t *testing.T) {
 		finished = append(finished, homepageUnitsFinished("example/app", 100+entry.id+i, entry.status, entry.ended))
 	}
 	renderValue(t, ctx, homepageUnitsData(nil, rootUnits, finished), "example/app")
+	for _, key := range []string{"in-review", "done"} {
+		expandUnitColumn(t, ctx, key)
+	}
 
 	inProgressSel := `#units [data-column="in-progress"]`
 	if got := attrValues(t, ctx, inProgressSel+` > .unit-card`, "id"); !slices.Equal(got, []string{"11", "12", "13", "14", "15"}) {
@@ -338,7 +348,7 @@ func TestHomepageUnitsCollapseLimitAndSummary(t *testing.T) {
 	}
 
 	reviewSel := `#units [data-column="in-review"]`
-	if got := countNodes(t, ctx, reviewSel+" > .unit-card"); got != 5 {
+	if got := countNodes(t, ctx, reviewSel+" > .column-body > .unit-card"); got != 5 {
 		t.Errorf("in-review visible cards = %d, want 5", got)
 	}
 	if got := countNodes(t, ctx, reviewSel+" details"); got != 0 {
@@ -346,7 +356,7 @@ func TestHomepageUnitsCollapseLimitAndSummary(t *testing.T) {
 	}
 
 	doneSel := `#units [data-column="done"]`
-	if got := countNodes(t, ctx, doneSel+" > .unit-card"); got != 5 {
+	if got := countNodes(t, ctx, doneSel+" > .column-body > .unit-card"); got != 5 {
 		t.Errorf("Done visible cards = %d, want 5", got)
 	}
 	doneCollapse := doneSel + ` details[data-key="units-collapse:done"]`
@@ -488,14 +498,14 @@ func TestHomepageUnitsStructuredBlockedAndProseIgnored(t *testing.T) {
 	if link.Href != "https://github.com/example/app/issues/17" {
 		t.Errorf("structured blocked href = %q, want issue 17", link.Href)
 	}
-	if link.Text != "example/app#17" {
-		t.Errorf("structured blocked link text = %q", link.Text)
+	if link.Text != "#17" {
+		t.Errorf("structured blocked link text = %q, want #17 in single-project view", link.Text)
 	}
 	if link.Target != "_blank" || !strings.Contains(link.Rel, "noopener") {
 		t.Errorf("structured blocked link target=%q rel=%q", link.Target, link.Rel)
 	}
 	rowText := queryText(t, ctx, structuredRow)
-	for _, want := range []string{"blocked", "example/app#17", "Target unit title"} {
+	for _, want := range []string{"blocked", "#17", "Target unit title"} {
 		assertContains(t, rowText, want, "structured blocked row")
 	}
 	for _, unwanted := range []string{"999", "888", "waiting for"} {
@@ -558,6 +568,7 @@ func TestHomepageUnitsFinishedTaskBadgesAndDoneCards(t *testing.T) {
 	noIssue := homepageUnitsFinished("example/app", 44, "Landed", "2026-12-17T07:30:00+08:00")
 	noIssue["task"] = homepageUnitsItem(10, "task", "Task without issue", "", "In progress")
 	renderValue(t, ctx, homepageUnitsData(nil, nil, []any{withTask, withoutTask, finishedTask, noIssue}), "example/app")
+	expandUnitColumn(t, ctx, "done")
 	for _, id := range []string{"41", "42", "43", "44"} {
 		expandUnitCard(t, ctx, fmt.Sprintf(`#units .unit-card[data-id="%s"]`, id))
 	}
@@ -576,8 +587,8 @@ func TestHomepageUnitsFinishedTaskBadgesAndDoneCards(t *testing.T) {
 	if badge.Href != "https://github.com/example/app/issues/9" {
 		t.Errorf("finished owning task badge href = %q", badge.Href)
 	}
-	if badge.Text != "task example/app#9" {
-		t.Errorf("finished owning task badge text = %q, want task example/app#9", badge.Text)
+	if badge.Text != "task #9" {
+		t.Errorf("finished owning task badge text = %q, want task #9", badge.Text)
 	}
 	if badge.Target != "_blank" || !strings.Contains(badge.Rel, "noopener") {
 		t.Errorf("finished owning task badge target=%q rel=%q", badge.Target, badge.Rel)
@@ -638,8 +649,8 @@ func TestHomepageUnitsActiveTaskBadge(t *testing.T) {
 	if badge.Href != "https://github.com/example/app/issues/9" {
 		t.Errorf("active task badge href = %q", badge.Href)
 	}
-	if badge.Text != "task example/app#9" {
-		t.Errorf("active task badge text = %q, want task example/app#9", badge.Text)
+	if badge.Text != "task #9" {
+		t.Errorf("active task badge text = %q, want task #9", badge.Text)
 	}
 	if badge.Target != "_blank" || !strings.Contains(badge.Rel, "noopener") {
 		t.Errorf("active task badge target=%q rel=%q", badge.Target, badge.Rel)
@@ -661,6 +672,7 @@ func TestHomepageUnitsWarningStyles(t *testing.T) {
 		homepageUnitsUnit(52, "example/app", "In progress"),
 	}
 	renderValue(t, ctx, homepageUnitsData(nil, rootUnits, nil), "example/app")
+	expandUnitColumn(t, ctx, "ready-to-land")
 	for _, id := range []string{"50", "51", "52"} {
 		expandUnitCard(t, ctx, fmt.Sprintf(`#units .unit-card[data-id="%s"]`, id))
 	}
@@ -760,8 +772,8 @@ func TestHomepageUnitsCardFieldsAndWaits(t *testing.T) {
 	if link.Href != "https://github.com/example/app/issues/60" {
 		t.Errorf("card issue href = %q", link.Href)
 	}
-	if link.Text != "example/app#60" {
-		t.Errorf("card issue text = %q", link.Text)
+	if link.Text != "#60" {
+		t.Errorf("card issue text = %q, want #60 in single-project view", link.Text)
 	}
 	if link.Target != "_blank" || !strings.Contains(link.Rel, "noopener") {
 		t.Errorf("card issue link target=%q rel=%q", link.Target, link.Rel)
@@ -871,6 +883,7 @@ func TestHomepageUnitsNullAndEscaping(t *testing.T) {
 			},
 		},
 	}, "")
+	expandUnitColumn(t, ctx, "other")
 
 	otherSel := `#units [data-column="other"]`
 	if got := queryText(t, ctx, otherSel+" > h3 .column-count"); got != "2" {
@@ -944,6 +957,8 @@ func TestHomepageUnitsNullAndEscaping(t *testing.T) {
 	evilFinished := homepageUnitsFinished("example/app", 71, "Landed", "2026-12-17T08:00:00+08:00")
 	evilFinished["item"] = homepageUnitsItem(71, "unit", evilScript, "", "Landed")
 	renderValue(t, ctx, homepageUnitsData([]any{evilTask}, nil, []any{evilFinished}), "example/app")
+	expandUnitColumn(t, ctx, "done")
+	expandUnitColumn(t, ctx, "other")
 
 	if executed := evalValue[bool](t, ctx, `typeof window.__xss !== "undefined"`); executed {
 		t.Error("script in Units data was executed")
@@ -1039,6 +1054,7 @@ func TestHomepageUnitsCardSummaryAndDetails(t *testing.T) {
 		[]any{unit60, unit61, collisionA, collisionB},
 		[]any{finished62, finished63},
 	), "")
+	expandUnitColumn(t, ctx, "done")
 
 	cards := evalValue[[]homepageUnitCardSummaryState](t, ctx, `Array.from(document.querySelectorAll("#units .unit-card")).map((card) => {
 		const meta = card.querySelector(":scope > .row.meta");
@@ -1225,6 +1241,7 @@ func TestHomepageUnitsCardToggleInteraction(t *testing.T) {
 	finished := homepageUnitsFinished("example/app", 13, "Landed", "2026-12-16T15:45:00+08:00")
 	finished["task"] = homepageUnitsItem(9, "task", "Owning task", "example/app#9", "In progress")
 	renderValue(t, ctx, homepageUnitsData([]any{task}, []any{blocked}, []any{finished}), "example/app")
+	expandUnitColumn(t, ctx, "done")
 
 	readState := func(selector string) homepageUnitToggleState {
 		t.Helper()
@@ -1416,6 +1433,7 @@ func TestHomepageUnitsCardExpansionPersistence(t *testing.T) {
 	finished14["task"] = homepageUnitsItem(9, "task", "Owning task", "example/app#9", "In progress")
 	data := homepageUnitsData(nil, []any{unit10, unit11, unit12}, []any{finished14})
 	renderValue(t, ctx, data, "example/app")
+	expandUnitColumn(t, ctx, "done")
 
 	expandUnitCard(t, ctx, `#units .unit-card[data-id="11"]`)
 	expandUnitCard(t, ctx, `#units .unit-card[data-id="14"]`)
@@ -1486,6 +1504,9 @@ func TestHomepageUnitsToggleTouchTargetsAndFocus(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "example/app")
+	for _, key := range []string{"ready-to-land", "done"} {
+		expandUnitColumn(t, ctx, key)
+	}
 
 	for _, width := range []int64{1280, 360} {
 		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(width, 800)); err != nil {
@@ -1497,7 +1518,7 @@ func TestHomepageUnitsToggleTouchTargetsAndFocus(t *testing.T) {
 			Heights     []float64 `json:"heights"`
 			Classes     []string  `json:"classes"`
 		}](t, ctx, `(() => {
-			const toggles = Array.from(document.querySelectorAll(".section-toggle, .unit-toggle"));
+			const toggles = Array.from(document.querySelectorAll(".section-toggle, .column-toggle, .unit-toggle"));
 			return {
 				innerWidth: window.innerWidth,
 				scrollWidth: document.documentElement.scrollWidth,
@@ -1508,10 +1529,13 @@ func TestHomepageUnitsToggleTouchTargetsAndFocus(t *testing.T) {
 		if metrics.ScrollWidth > metrics.InnerWidth {
 			t.Errorf("at %dpx scrollWidth = %d, greater than viewport %d", width, metrics.ScrollWidth, metrics.InnerWidth)
 		}
-		sectionCount, unitCount := 0, 0
+		sectionCount, columnCount, unitCount := 0, 0, 0
 		for i, height := range metrics.Heights {
 			if strings.Contains(metrics.Classes[i], "section-toggle") {
 				sectionCount++
+			}
+			if strings.Contains(metrics.Classes[i], "column-toggle") {
+				columnCount++
 			}
 			if strings.Contains(metrics.Classes[i], "unit-toggle") {
 				unitCount++
@@ -1520,8 +1544,9 @@ func TestHomepageUnitsToggleTouchTargetsAndFocus(t *testing.T) {
 				t.Errorf("at %dpx %s height = %.1fpx, want at least 44px", width, metrics.Classes[i], height)
 			}
 		}
-		if sectionCount != 4 || unitCount == 0 {
-			t.Errorf("at %dpx toggle counts = section %d unit %d, want 4 and nonzero", width, sectionCount, unitCount)
+		if sectionCount != 4 || columnCount == 0 || unitCount == 0 {
+			t.Errorf("at %dpx toggle counts = section %d column %d unit %d, want 4 and nonzero",
+				width, sectionCount, columnCount, unitCount)
 		}
 	}
 
@@ -1534,6 +1559,7 @@ func TestHomepageUnitsToggleTouchTargetsAndFocus(t *testing.T) {
 		const out = {};
 		for (const [name, selector] of [
 			["section", "#needs .section-toggle"],
+			["column", "#units .column-toggle"],
 			["unit", "#units .unit-toggle"],
 		]) {
 			const el = document.querySelector(selector);
@@ -1549,7 +1575,7 @@ func TestHomepageUnitsToggleTouchTargetsAndFocus(t *testing.T) {
 		}
 		return out;
 	})()`)
-	for _, name := range []string{"section", "unit"} {
+	for _, name := range []string{"section", "column", "unit"} {
 		got, ok := focus[name]
 		if !ok {
 			t.Errorf("%s toggle not found for focus check", name)
@@ -1558,5 +1584,986 @@ func TestHomepageUnitsToggleTouchTargetsAndFocus(t *testing.T) {
 		if !got.FocusVisible || got.OutlineStyle == "none" || got.OutlineWidth < 2 || got.OutlineColor == "" {
 			t.Errorf("%s toggle focus-visible outline = %+v", name, got)
 		}
+	}
+}
+
+func homepageUnitsBlocker(kind, text string, item any) map[string]any {
+	return map[string]any{"kind": kind, "text": text, "item": item}
+}
+
+type homepageUnitColumnState struct {
+	Key            string   `json:"key"`
+	Classes        []string `json:"classes"`
+	Priority       string   `json:"priority"`
+	Collapsible    string   `json:"collapsible"`
+	Expanded       string   `json:"expanded"`
+	HeaderClass    string   `json:"headerClass"`
+	HeaderTag      string   `json:"headerTag"`
+	TogglePresent  bool     `json:"togglePresent"`
+	ToggleType     string   `json:"toggleType"`
+	ToggleExpanded string   `json:"toggleExpanded"`
+	ToggleControls string   `json:"toggleControls"`
+	ToggleFocusKey string   `json:"toggleFocusKey"`
+	BodyPresent    bool     `json:"bodyPresent"`
+	BodyID         string   `json:"bodyId"`
+	BodyColumnKey  string   `json:"bodyColumnKey"`
+	BodyHidden     bool     `json:"bodyHidden"`
+	BodyVisible    bool     `json:"bodyVisible"`
+	Label          string   `json:"label"`
+	LabelVisible   bool     `json:"labelVisible"`
+	Count          string   `json:"count"`
+	CountVisible   bool     `json:"countVisible"`
+	Blocked        string   `json:"blocked"`
+	BlockedVisible bool     `json:"blockedVisible"`
+	Cards          int      `json:"cards"`
+	VisibleCards   int      `json:"visibleCards"`
+	DirectCards    int      `json:"directCards"`
+	EmptyText      string   `json:"emptyText"`
+	EmptyData      bool     `json:"emptyData"`
+}
+
+func homepageUnitColumnStateFor(t *testing.T, ctx context.Context, key string) homepageUnitColumnState {
+	t.Helper()
+	expr := fmt.Sprintf(`(() => {
+		const column = document.querySelector(%s);
+		if (!column) return null;
+		const header = column.querySelector(":scope > h3");
+		const toggle = header ? header.querySelector(":scope > .column-toggle") : null;
+		const controls = toggle ? (toggle.getAttribute("aria-controls") || "") : "";
+		const body = controls ? document.getElementById(controls) : null;
+		const cards = body ? Array.from(body.querySelectorAll(".unit-card")) : Array.from(column.querySelectorAll(".unit-card"));
+		const visible = (el) => Boolean(el && el.getClientRects().length > 0);
+		const label = header ? header.querySelector(".column-label") : null;
+		const count = header ? header.querySelector(".column-count") : null;
+		const blocked = header ? header.querySelector(".column-blocked-count") : null;
+		const empty = column.querySelector(":scope > p.empty[data-empty]");
+		return {
+			key: column.dataset.column || "",
+			classes: Array.from(column.classList),
+			priority: column.dataset.priority || "",
+			collapsible: column.dataset.collapsible || "",
+			expanded: column.dataset.expanded || "",
+			headerClass: header ? header.className : "",
+			headerTag: header ? header.tagName : "",
+			togglePresent: Boolean(toggle),
+			toggleType: toggle ? (toggle.getAttribute("type") || "") : "",
+			toggleExpanded: toggle ? (toggle.getAttribute("aria-expanded") || "") : "",
+			toggleControls: controls,
+			toggleFocusKey: toggle ? (toggle.dataset.focusKey || "") : "",
+			bodyPresent: Boolean(body),
+			bodyId: body ? body.id : "",
+			bodyColumnKey: body ? (body.dataset.columnKey || "") : "",
+			bodyHidden: body ? body.hidden : false,
+			bodyVisible: visible(body),
+			label: label ? label.textContent : "",
+			labelVisible: visible(label),
+			count: count ? count.textContent : "",
+			countVisible: visible(count),
+			blocked: blocked ? blocked.textContent : "",
+			blockedVisible: visible(blocked),
+			cards: cards.length,
+			visibleCards: cards.filter(visible).length,
+			directCards: Array.from(column.children).filter((el) => el.classList.contains("unit-card")).length,
+			emptyText: empty ? empty.textContent : "",
+			emptyData: Boolean(empty),
+		};
+	})()`, jsLiteral(fmt.Sprintf(`#units .unit-column[data-column="%s"]`, key)))
+	return evalValue[homepageUnitColumnState](t, ctx, expr)
+}
+
+type homepageUnitColumnRect struct {
+	Key   string  `json:"key"`
+	Top   float64 `json:"top"`
+	Left  float64 `json:"left"`
+	Width float64 `json:"width"`
+}
+
+func homepageUnitColumnRects(t *testing.T, ctx context.Context) []homepageUnitColumnRect {
+	t.Helper()
+	return evalValue[[]homepageUnitColumnRect](t, ctx, `Array.from(document.querySelectorAll("#units .unit-column")).map((column) => {
+		const rect = column.getBoundingClientRect();
+		return { key: column.dataset.column || "", top: rect.top, left: rect.left, width: rect.width };
+	})`)
+}
+
+// TestHomepageUnitsColumnPriorityCollapseAndLayout checks default column
+// states, compact empty columns, header counts and desktop/narrow layouts.
+func TestHomepageUnitsColumnPriorityCollapseAndLayout(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1280, 800)); err != nil {
+		t.Fatalf("failed to set viewport: %v", err)
+	}
+
+	queuedBlocked := homepageUnitsUnit(1, "example/app", "Dispatched")
+	queuedBlocked["blocked"] = []any{
+		homepageUnitsBlocker("dependency", "waiting for example/app#17", homepageUnitsItem(17, "unit", "Target", "example/app#17", "In progress")),
+	}
+	queuedNormal := homepageUnitsUnit(2, "example/app", "Dispatched")
+	inProgressBlocked := homepageUnitsUnit(3, "example/app", "In progress")
+	inProgressBlocked["blocked"] = []any{homepageUnitsBlocker("pending", "Waiting for a decision", nil)}
+	inProgressNormal := homepageUnitsUnit(4, "example/app", "In progress")
+	reviewBlocked := homepageUnitsUnit(5, "example/app", "Submitted")
+	reviewBlocked["blocked"] = []any{
+		homepageUnitsBlocker("dependency", "waiting for example/app#17", homepageUnitsItem(17, "unit", "Target", "example/app#17", "In progress")),
+	}
+	reviewNormal := homepageUnitsUnit(6, "example/app", "Submitted")
+	other := homepageUnitsUnit(7, "example/app", "Mystery")
+	other["blocked"] = []any{homepageUnitsBlocker("dependency", "Other blocker", nil)}
+	finished := []any{
+		homepageUnitsFinished("example/app", 101, "Landed", "2026-12-16T10:00:00+08:00"),
+		homepageUnitsFinished("example/app", 102, "Completed", "2026-12-16T11:00:00+08:00"),
+	}
+	renderValue(t, ctx, homepageUnitsData(
+		nil,
+		[]any{queuedBlocked, queuedNormal, inProgressBlocked, inProgressNormal, reviewBlocked, reviewNormal, other},
+		finished,
+	), "example/app")
+
+	wantOrder := []string{"queued", "in-progress", "in-review", "ready-to-land", "done", "other"}
+	states := make(map[string]homepageUnitColumnState, len(wantOrder))
+	for _, key := range wantOrder {
+		states[key] = homepageUnitColumnStateFor(t, ctx, key)
+		if states[key].Key != key {
+			t.Fatalf("column %s state key = %q", key, states[key].Key)
+		}
+	}
+	for _, key := range []string{"queued", "in-progress"} {
+		got := states[key]
+		if !slices.Contains(got.Classes, "is-priority") || got.Priority != "true" || got.Collapsible != "" || got.Expanded != "" {
+			t.Errorf("%s priority state = %+v", key, got)
+		}
+		if got.HeaderTag != "H3" || got.HeaderClass != "column-header" || got.TogglePresent {
+			t.Errorf("%s priority header = tag %q class %q toggle %v, want plain h3", key, got.HeaderTag, got.HeaderClass, got.TogglePresent)
+		}
+		if got.BodyPresent || got.DirectCards != 2 || got.VisibleCards != 2 {
+			t.Errorf("%s priority card layout = body %v direct %d visible %d, want 2 direct visible cards", key, got.BodyPresent, got.DirectCards, got.VisibleCards)
+		}
+		wantLabel := map[string]string{"queued": "Queued", "in-progress": "In progress"}[key]
+		if got.Label != wantLabel {
+			t.Errorf("%s label = %q, want %q", key, got.Label, wantLabel)
+		}
+		if got.Count != "2" || got.Blocked != "1 blocked" || !got.LabelVisible || !got.CountVisible || !got.BlockedVisible {
+			t.Errorf("%s header visibility = %+v", key, got)
+		}
+	}
+	for _, key := range []string{"in-review", "done", "other"} {
+		got := states[key]
+		if !slices.Contains(got.Classes, "is-collapsible") || got.Collapsible != "true" || got.Expanded != "false" {
+			t.Errorf("%s collapsed state = %+v", key, got)
+		}
+		wantCount := "2"
+		wantBlocked := "1 blocked"
+		wantCards := 2
+		if key == "other" {
+			wantCount = "1"
+			wantCards = 1
+		}
+		if key == "done" {
+			wantBlocked = ""
+		}
+		if !got.TogglePresent || got.ToggleType != "button" || got.ToggleExpanded != "false" ||
+			got.ToggleControls != "units-column-"+key+"-body" ||
+			got.ToggleFocusKey != "units-column:"+key {
+			t.Errorf("%s toggle = %+v", key, got)
+		}
+		if !got.BodyPresent || got.BodyID != "units-column-"+key+"-body" ||
+			got.BodyColumnKey != "units-column:"+key || !got.BodyHidden || got.BodyVisible {
+			t.Errorf("%s column body = %+v", key, got)
+		}
+		if got.Cards != wantCards || got.VisibleCards != 0 {
+			t.Errorf("%s cards = %d visible %d, want %d collapsed", key, got.Cards, got.VisibleCards, wantCards)
+		}
+		if !got.LabelVisible || !got.CountVisible || got.Count != wantCount ||
+			got.Blocked != wantBlocked || got.BlockedVisible != (wantBlocked != "") {
+			t.Errorf("%s collapsed header = %+v, want count %q blocked %q", key, got, wantCount, wantBlocked)
+		}
+	}
+	empty := states["ready-to-land"]
+	if !slices.Contains(empty.Classes, "is-empty") || slices.Contains(empty.Classes, "is-priority") ||
+		slices.Contains(empty.Classes, "is-collapsible") || empty.TogglePresent || empty.BodyPresent {
+		t.Errorf("empty column state = %+v", empty)
+	}
+	if empty.Label != "Ready to land" || empty.Count != "0" || empty.EmptyText != "None" || !empty.EmptyData ||
+		!empty.LabelVisible || !empty.CountVisible || empty.Cards != 0 {
+		t.Errorf("empty compact column = %+v", empty)
+	}
+
+	controls := evalValue[[]string](t, ctx,
+		`Array.from(document.querySelectorAll("#units .column-toggle")).map((button) => button.getAttribute("aria-controls") || "")`)
+	if !slices.Equal(controls, []string{"units-column-in-review-body", "units-column-done-body", "units-column-other-body"}) {
+		t.Errorf("column toggle controls = %v", controls)
+	}
+	if !evalValue[bool](t, ctx, `(() => {
+		const ids = Array.from(document.querySelectorAll("#units .column-toggle")).map((button) => button.getAttribute("aria-controls") || "");
+		return new Set(ids).size === ids.length && ids.every((id) => {
+			const target = document.getElementById(id);
+			return Boolean(target && target.hasAttribute("data-column-body") && target.dataset.columnKey === "units-column:" + id.replace(/^units-column-([^-]+(?:-[^-]+)*)-body$/, "$1"));
+		});
+	})()`) {
+		t.Error("column toggle aria-controls targets should exist and have unique matching ids")
+	}
+
+	rects := homepageUnitColumnRects(t, ctx)
+	if len(rects) != len(wantOrder) {
+		t.Fatalf("column rects = %d, want %d", len(rects), len(wantOrder))
+	}
+	for i, rect := range rects {
+		if rect.Key != wantOrder[i] {
+			t.Errorf("column rect %d key = %q, want %q", i, rect.Key, wantOrder[i])
+		}
+		if i > 0 {
+			if rect.Left <= rects[i-1].Left {
+				t.Errorf("column %s left = %.1f, want after %s left %.1f", rect.Key, rect.Left, rects[i-1].Key, rects[i-1].Left)
+			}
+			if v := rect.Top - rects[0].Top; v > 0.5 || v < -0.5 {
+				t.Errorf("column %s top = %.1f, want same row as %.1f", rect.Key, rect.Top, rects[0].Top)
+			}
+		}
+	}
+	width := func(key string) float64 {
+		t.Helper()
+		for _, rect := range homepageUnitColumnRects(t, ctx) {
+			if rect.Key == key {
+				return rect.Width
+			}
+		}
+		t.Fatalf("column %s has no rect", key)
+		return 0
+	}
+	priorityMin := width("queued")
+	if width("in-progress") < priorityMin {
+		priorityMin = width("in-progress")
+	}
+	collapsedMax := width("in-review")
+	for _, key := range []string{"done", "other"} {
+		if w := width(key); w > collapsedMax {
+			collapsedMax = w
+		}
+	}
+	emptyWidth := width("ready-to-land")
+	if priorityMin <= collapsedMax || priorityMin <= emptyWidth {
+		t.Errorf("priority width %.1f should exceed collapsed %.1f and empty %.1f", priorityMin, collapsedMax, emptyWidth)
+	}
+	if emptyWidth > collapsedMax+0.5 {
+		t.Errorf("empty width %.1f should not exceed collapsed width %.1f", emptyWidth, collapsedMax)
+	}
+	reviewCollapsed := width("in-review")
+	expandUnitColumn(t, ctx, "in-review")
+	if got := width("in-review"); got <= reviewCollapsed || got <= emptyWidth {
+		t.Errorf("expanded in-review width = %.1f, want wider than collapsed %.1f and empty %.1f", got, reviewCollapsed, emptyWidth)
+	}
+	if got := homepageUnitColumnStateFor(t, ctx, "in-review"); got.Expanded != "true" || got.BodyHidden || !got.BodyVisible || got.VisibleCards != 2 {
+		t.Errorf("expanded in-review state = %+v", got)
+	}
+	if got := homepageUnitColumnStateFor(t, ctx, "done"); got.Expanded != "false" || !got.BodyHidden {
+		t.Errorf("expanding in-review changed done column: %+v", got)
+	}
+
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(360, 800)); err != nil {
+		t.Fatalf("failed to set narrow viewport: %v", err)
+	}
+	narrow := evalValue[struct {
+		InnerWidth      int     `json:"innerWidth"`
+		ScrollWidth     int     `json:"scrollWidth"`
+		BodyScrollWidth int     `json:"bodyScrollWidth"`
+		BoardScroll     int     `json:"boardScroll"`
+		BoardClient     int     `json:"boardClient"`
+		TopBlockers     float64 `json:"topBlockers"`
+		SameRow         bool    `json:"sameRow"`
+	}](t, ctx, `(() => {
+		const board = document.querySelector("#units .units-board");
+		const top = document.querySelector("#units .top-blockers");
+		const tops = Array.from(document.querySelectorAll("#units .unit-column")).map((column) => column.getBoundingClientRect().top);
+		return {
+			innerWidth: window.innerWidth,
+			scrollWidth: document.documentElement.scrollWidth,
+			bodyScrollWidth: document.body.scrollWidth,
+			boardScroll: board ? board.scrollWidth : 0,
+			boardClient: board ? board.clientWidth : 0,
+			topBlockers: top ? top.getBoundingClientRect().right : 0,
+			sameRow: tops.every((value) => Math.abs(value - tops[0]) <= 0.5),
+		};
+	})()`)
+	if narrow.InnerWidth != 360 {
+		t.Errorf("narrow viewport width = %d, want 360", narrow.InnerWidth)
+	}
+	if narrow.ScrollWidth > narrow.InnerWidth || narrow.BodyScrollWidth > narrow.InnerWidth {
+		t.Errorf("at 360px page scrollWidth = %d body = %d, want at most %d",
+			narrow.ScrollWidth, narrow.BodyScrollWidth, narrow.InnerWidth)
+	}
+	if narrow.BoardScroll <= narrow.BoardClient {
+		t.Errorf("at 360px board should scroll horizontally: scroll %d client %d", narrow.BoardScroll, narrow.BoardClient)
+	}
+	if !narrow.SameRow {
+		t.Error("at 360px board columns should stay on one row with internal horizontal scroll")
+	}
+	if narrow.TopBlockers > float64(narrow.InnerWidth)+0.5 {
+		t.Errorf("at 360px Top blockers right = %.1f, beyond viewport %d", narrow.TopBlockers, narrow.InnerWidth)
+	}
+}
+
+// TestHomepageUnitsColumnToggleInteractionAndPersistence checks real mouse and
+// keyboard column toggles, their independence and state persistence on refresh.
+func TestHomepageUnitsColumnToggleInteractionAndPersistence(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1280, 800)); err != nil {
+		t.Fatalf("failed to set viewport: %v", err)
+	}
+
+	review1 := homepageUnitsUnit(21, "example/app", "Submitted")
+	review1["blocked"] = []any{
+		homepageUnitsBlocker("dependency", "waiting for example/app#17", homepageUnitsItem(17, "unit", "Target", "example/app#17", "In progress")),
+	}
+	review2 := homepageUnitsUnit(22, "example/app", "Submitted")
+	done1 := homepageUnitsFinished("example/app", 31, "Landed", "2026-12-17T07:00:00+08:00")
+	done2 := homepageUnitsFinished("example/app", 32, "Completed", "2026-12-17T08:00:00+08:00")
+	data := homepageUnitsData(nil, []any{review1, review2}, []any{done1, done2})
+
+	renderValue(t, ctx, data, "example/app")
+	if got := homepageUnitColumnStateFor(t, ctx, "in-review"); got.ToggleExpanded != "false" || !got.BodyHidden || got.Expanded != "false" {
+		t.Fatalf("in-review initial state = %+v", got)
+	}
+	if got := homepageUnitColumnStateFor(t, ctx, "done"); got.ToggleExpanded != "false" || !got.BodyHidden || got.Expanded != "false" {
+		t.Fatalf("done initial state = %+v", got)
+	}
+
+	clickToggle := func(key string) {
+		t.Helper()
+		point := evalValue[struct {
+			X float64 `json:"x"`
+			Y float64 `json:"y"`
+		}](t, ctx, fmt.Sprintf(`(() => {
+			const button = document.querySelector(%s);
+			if (!button) return { x: 0, y: 0 };
+			button.scrollIntoView({ block: "center", inline: "center" });
+			const rect = button.getBoundingClientRect();
+			const x = rect.left + rect.width / 2;
+			const y = rect.top + rect.height / 2;
+			const hit = document.elementFromPoint(x, y);
+			if (x <= 0 || y <= 0 || x >= window.innerWidth || y >= window.innerHeight) return { x: 0, y: 0 };
+			if (!hit || !button.contains(hit)) return { x: 0, y: 0 };
+			return { x, y };
+		})()`, jsLiteral(fmt.Sprintf(`#units .unit-column[data-column="%s"] .column-toggle`, key))))
+		if point.X <= 0 || point.Y <= 0 {
+			t.Fatalf("column %s toggle is not clickable in the viewport", key)
+		}
+		if _, err := chromedp.Run(ctx, chromedp.MouseClickXY(point.X, point.Y)); err != nil {
+			t.Fatalf("mouse click on %s toggle failed: %v", key, err)
+		}
+	}
+
+	clickToggle("in-review")
+	if got := homepageUnitColumnStateFor(t, ctx, "in-review"); got.ToggleExpanded != "true" || got.BodyHidden || !got.BodyVisible || got.Expanded != "true" || got.VisibleCards != 2 {
+		t.Fatalf("in-review after mouse click = %+v", got)
+	}
+	if got := homepageUnitColumnStateFor(t, ctx, "done"); got.ToggleExpanded != "false" || !got.BodyHidden || got.Expanded != "false" {
+		t.Errorf("done changed when in-review opened: %+v", got)
+	}
+	if got := evalValue[string](t, ctx, `document.querySelector("#needs .section-toggle").getAttribute("aria-expanded") || ""`); got != "false" {
+		t.Errorf("Needs you section changed to %q after column click", got)
+	}
+	clickToggle("in-review")
+	if got := homepageUnitColumnStateFor(t, ctx, "in-review"); got.ToggleExpanded != "false" || !got.BodyHidden || got.Expanded != "false" || got.VisibleCards != 0 {
+		t.Fatalf("in-review after second mouse click = %+v", got)
+	}
+
+	// Native keyboard activation via Enter and Space keeps focus on the toggle.
+	focusToggle := func(key string) {
+		t.Helper()
+		if !evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+			const button = document.querySelector(%s);
+			if (!button) return false;
+			button.scrollIntoView({ block: "center", inline: "center" });
+			button.focus();
+			return document.activeElement === button;
+		})()`, jsLiteral(fmt.Sprintf(`#units .unit-column[data-column="%s"] .column-toggle`, key)))) {
+			t.Fatalf("failed to focus %s column toggle", key)
+		}
+	}
+	pressKey := func(keys string) {
+		t.Helper()
+		if _, err := chromedp.Run(ctx, chromedp.KeyEvent(keys)); err != nil {
+			t.Fatalf("key event %q failed: %v", keys, err)
+		}
+	}
+	activeFocus := func() string {
+		t.Helper()
+		return evalValue[string](t, ctx, `document.activeElement && document.activeElement.dataset ? (document.activeElement.dataset.focusKey || "") : ""`)
+	}
+
+	focusToggle("in-review")
+	pressKey("\r")
+	if got := homepageUnitColumnStateFor(t, ctx, "in-review"); got.ToggleExpanded != "true" || got.BodyHidden || got.Expanded != "true" || got.VisibleCards != 2 {
+		t.Fatalf("in-review after Enter = %+v", got)
+	}
+	if got := activeFocus(); got != "units-column:in-review" {
+		t.Errorf("focus after Enter = %q, want units-column:in-review", got)
+	}
+	pressKey(" ")
+	if got := homepageUnitColumnStateFor(t, ctx, "in-review"); got.ToggleExpanded != "false" || !got.BodyHidden || got.Expanded != "false" {
+		t.Fatalf("in-review after Space = %+v", got)
+	}
+	if got := activeFocus(); got != "units-column:in-review" {
+		t.Errorf("focus after Space = %q, want units-column:in-review", got)
+	}
+	pressKey(" ")
+	if got := homepageUnitColumnStateFor(t, ctx, "in-review"); got.ToggleExpanded != "true" || got.BodyHidden || got.VisibleCards != 2 {
+		t.Fatalf("in-review after second Space = %+v", got)
+	}
+	if got := activeFocus(); got != "units-column:in-review" {
+		t.Errorf("focus after second Space = %q, want units-column:in-review", got)
+	}
+
+	// Column toggles do not change other columns, top blocker links or open cards.
+	clickToggle("done")
+	if got := homepageUnitColumnStateFor(t, ctx, "done"); got.ToggleExpanded != "true" || got.BodyHidden || got.Expanded != "true" || got.VisibleCards != 2 {
+		t.Fatalf("done after mouse click = %+v", got)
+	}
+	if got := homepageUnitColumnStateFor(t, ctx, "in-review"); got.ToggleExpanded != "true" || got.BodyHidden || got.Expanded != "true" {
+		t.Errorf("done click changed in-review: %+v", got)
+	}
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="31"]`)
+	if !evalValue[bool](t, ctx, `(() => {
+		const link = document.querySelector("#units .top-blocker a.issue-link");
+		if (!link) return false;
+		const prevent = (event) => event.preventDefault();
+		link.addEventListener("click", prevent);
+		link.click();
+		link.removeEventListener("click", prevent);
+		return true;
+	})()`) {
+		t.Fatal("failed to click Top blockers link")
+	}
+	if got := homepageUnitColumnStateFor(t, ctx, "in-review"); got.ToggleExpanded != "true" || got.BodyHidden || got.Expanded != "true" {
+		t.Errorf("Top blockers link click changed in-review: %+v", got)
+	}
+	if got := homepageUnitColumnStateFor(t, ctx, "done"); got.ToggleExpanded != "true" || got.BodyHidden || got.Expanded != "true" || got.VisibleCards != 2 {
+		t.Errorf("Top blockers link click changed done: %+v", got)
+	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector('#units .unit-card[data-id="31"] .unit-toggle');
+		const details = toggle ? document.getElementById(toggle.getAttribute("aria-controls") || "") : null;
+		return Boolean(toggle && details && toggle.getAttribute("aria-expanded") === "true" && !details.hidden);
+	})()`); !got {
+		t.Error("open card details should stay open after column and Top blockers link clicks")
+	}
+	clickToggle("in-review")
+	if got := homepageUnitColumnStateFor(t, ctx, "in-review"); got.ToggleExpanded != "false" || !got.BodyHidden {
+		t.Errorf("in-review after collapse = %+v", got)
+	}
+	if got := evalValue[bool](t, ctx, `(() => {
+		const toggle = document.querySelector('#units .unit-card[data-id="31"] .unit-toggle');
+		const details = toggle ? document.getElementById(toggle.getAttribute("aria-controls") || "") : null;
+		return Boolean(toggle && details && toggle.getAttribute("aria-expanded") === "true" && !details.hidden);
+	})()`); !got {
+		t.Error("collapsing another column closed card details")
+	}
+
+	// Refresh keeps open columns and focus; a newly appearing column starts collapsed.
+	focusToggle("in-review")
+	pressKey("\r")
+	if got := homepageUnitColumnStateFor(t, ctx, "in-review"); got.ToggleExpanded != "true" || got.BodyHidden {
+		t.Fatalf("in-review before refresh = %+v", got)
+	}
+	ready := homepageUnitsUnit(24, "example/app", "Boarded")
+	data = homepageUnitsData(nil, []any{review1, review2, ready}, []any{done1, done2})
+	renderValue(t, ctx, data, "example/app")
+	if got := homepageUnitColumnStateFor(t, ctx, "in-review"); got.ToggleExpanded != "true" || got.BodyHidden || !got.BodyVisible || got.Expanded != "true" || got.VisibleCards != 2 {
+		t.Errorf("in-review after refresh = %+v", got)
+	}
+	if got := homepageUnitColumnStateFor(t, ctx, "done"); got.ToggleExpanded != "true" || got.BodyHidden || got.Expanded != "true" {
+		t.Errorf("done after refresh = %+v", got)
+	}
+	if got := homepageUnitColumnStateFor(t, ctx, "ready-to-land"); got.TogglePresent != true || got.ToggleExpanded != "false" || !got.BodyHidden || got.Expanded != "false" {
+		t.Errorf("new ready-to-land column should start collapsed: %+v", got)
+	}
+	if got := activeFocus(); got != "units-column:in-review" {
+		t.Errorf("focus after refresh = %q, want units-column:in-review", got)
+	}
+}
+
+// TestHomepageUnitsTopBlockers checks aggregation, ordering, the five item
+// limit, details expansion, project filtering, links and the empty state.
+func TestHomepageUnitsTopBlockers(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+
+	target17 := homepageUnitsItem(17, "unit", "Statistics trend chart", "example/app#17", "In progress")
+	target17Case := homepageUnitsItem(17, "unit", "Statistics trend chart", "Example/App#17", "In progress")
+	target18 := homepageUnitsItem(18, "unit", "Fetch data", "example/app#18", "In progress")
+	target19 := homepageUnitsItem(19, "unit", "Verify deployment", "example/app#19", "In progress")
+	noIssueTarget := homepageUnitsItem(20, "unit", "Structured no issue", "", "In progress")
+	units := []any{
+		homepageUnitsUnit(1, "example/app", "Dispatched"),
+		homepageUnitsUnit(2, "example/app", "Dispatched"),
+		homepageUnitsUnit(3, "example/app", "Dispatched"),
+		homepageUnitsUnit(4, "example/app", "Dispatched"),
+		homepageUnitsUnit(5, "example/app", "Dispatched"),
+		homepageUnitsUnit(6, "example/app", "Dispatched"),
+		homepageUnitsUnit(7, "example/app", "Dispatched"),
+		homepageUnitsUnit(8, "example/app", "Dispatched"),
+		homepageUnitsUnit(9, "example/app", "Dispatched"),
+		homepageUnitsUnit(10, "example/app", "Dispatched"),
+		homepageUnitsUnit(11, "example/app", "Dispatched"),
+	}
+	units[0].(map[string]any)["blocked"] = []any{
+		homepageUnitsBlocker("dependency", "waiting for example/app#999 (Unit 888) to land", target17),
+		homepageUnitsBlocker("dependency", "waiting for example/app#999 (Unit 888) to land", target17),
+	}
+	units[1].(map[string]any)["blocked"] = []any{
+		homepageUnitsBlocker("dependency", "waiting for example/app#999 to land", target17Case),
+	}
+	units[2].(map[string]any)["blocked"] = []any{
+		homepageUnitsBlocker("dependency", "waiting for example/app#17 again", target17),
+	}
+	units[3].(map[string]any)["blocked"] = []any{
+		homepageUnitsBlocker("dependency", "waiting for example/app#18", target18),
+	}
+	units[4].(map[string]any)["blocked"] = []any{
+		homepageUnitsBlocker("dependency", "waiting for example/app#18", target18),
+	}
+	units[5].(map[string]any)["blocked"] = []any{
+		homepageUnitsBlocker("pending", "Waiting for a decision: Deploy?", nil),
+	}
+	units[6].(map[string]any)["blocked"] = []any{
+		homepageUnitsBlocker("pending", "Waiting for a decision: Deploy?", nil),
+	}
+	units[7].(map[string]any)["blocked"] = []any{
+		homepageUnitsBlocker("external", "CI queue", nil),
+	}
+	units[8].(map[string]any)["blocked"] = []any{
+		homepageUnitsBlocker("dependency", "waiting for example/app#19", target19),
+	}
+	units[9].(map[string]any)["blocked"] = []any{
+		homepageUnitsBlocker("dependency", "waiting for Unit 20", noIssueTarget),
+	}
+	units[10].(map[string]any)["blocked"] = []any{
+		homepageUnitsBlocker("external", "Zeta blocker", nil),
+	}
+	renderValue(t, ctx, homepageUnitsData(nil, units, nil), "example/app")
+
+	top := evalValue[struct {
+		Tag          string `json:"tag"`
+		Role         string `json:"role"`
+		LabelledBy   string `json:"labelledBy"`
+		HeadingID    string `json:"headingId"`
+		Heading      string `json:"heading"`
+		Count        string `json:"count"`
+		MainItems    int    `json:"mainItems"`
+		MorePresent  bool   `json:"morePresent"`
+		MoreKey      string `json:"moreKey"`
+		MoreSummary  string `json:"moreSummary"`
+		MoreFocusKey string `json:"moreFocusKey"`
+		MoreOpen     bool   `json:"moreOpen"`
+	}](t, ctx, `(() => {
+		const section = document.querySelector("#units .top-blockers");
+		const heading = section ? section.querySelector(".top-blockers-heading") : null;
+		const count = section ? section.querySelector(".top-blockers-count") : null;
+		const more = section ? section.querySelector("details.blocker-collapse") : null;
+		const summary = more ? more.querySelector(":scope > summary") : null;
+		const list = section ? section.querySelector(":scope > ul.top-blockers-list") : null;
+		return {
+			tag: section ? section.tagName : "",
+			role: section ? (section.getAttribute("role") || "") : "",
+			labelledBy: section ? (section.getAttribute("aria-labelledby") || "") : "",
+			headingId: heading ? heading.id : "",
+			heading: heading ? heading.textContent : "",
+			count: count ? count.textContent : "",
+			mainItems: list ? list.querySelectorAll(":scope > li.top-blocker").length : 0,
+			morePresent: Boolean(more),
+			moreKey: more ? (more.dataset.key || "") : "",
+			moreSummary: summary ? summary.textContent : "",
+			moreFocusKey: summary ? (summary.dataset.focusKey || "") : "",
+			moreOpen: Boolean(more && more.open),
+		};
+	})()`)
+	if top.Role != "region" || top.LabelledBy != "units-blockers-heading" || top.HeadingID != "units-blockers-heading" {
+		t.Errorf("Top blockers ARIA = %+v", top)
+	}
+	if top.Heading != "Top blockers (7)" || top.Count != "(7)" {
+		t.Errorf("Top blockers heading/count = %q/%q, want Top blockers (7)/(7)", top.Heading, top.Count)
+	}
+	if top.MainItems != 5 || !top.MorePresent || top.MoreKey != "units-blockers-more" ||
+		top.MoreSummary != "2 more blockers" || top.MoreFocusKey != "units-blockers-more" || top.MoreOpen {
+		t.Errorf("Top blockers limit/details = %+v", top)
+	}
+
+	type topBlockerRow struct {
+		Key      string `json:"key"`
+		Text     string `json:"text"`
+		Href     string `json:"href"`
+		LinkText string `json:"linkText"`
+		LinkID   bool   `json:"linkId"`
+		Target   string `json:"target"`
+		Rel      string `json:"rel"`
+		Title    string `json:"title"`
+		TextBody string `json:"textBody"`
+		Count    string `json:"count"`
+		Anchors  int    `json:"anchors"`
+	}
+	readRows := func(selector string) []topBlockerRow {
+		t.Helper()
+		return evalValue[[]topBlockerRow](t, ctx, fmt.Sprintf(`Array.from(document.querySelectorAll(%s)).map((item) => {
+			const link = item.querySelector("a.issue-link");
+			const ref = item.querySelector(".issue-ref");
+			const title = item.querySelector(".top-blocker-title");
+			const text = item.querySelector(".top-blocker-text");
+			const count = item.querySelector(".top-blocker-count");
+			return {
+				key: item.dataset.blockerKey || "",
+				text: item.textContent || "",
+				href: link ? (link.getAttribute("href") || "") : "",
+				linkText: link ? link.textContent : (ref ? ref.textContent : ""),
+				linkId: Boolean((link || ref) && (link || ref).classList.contains("issue-id")),
+				target: link ? (link.getAttribute("target") || "") : "",
+				rel: link ? (link.getAttribute("rel") || "") : "",
+				title: title ? title.textContent : "",
+				textBody: text ? text.textContent : "",
+				count: count ? count.textContent : "",
+				anchors: item.querySelectorAll("a").length,
+			};
+		})`, jsLiteral(selector)))
+	}
+	mainRows := readRows("#units .top-blockers > ul.top-blockers-list > li.top-blocker")
+	if len(mainRows) != 5 {
+		t.Fatalf("main Top blocker rows = %d, want 5", len(mainRows))
+	}
+	if mainRows[0].LinkText != "#17" || mainRows[0].Href != "https://github.com/example/app/issues/17" ||
+		mainRows[0].Target != "_blank" || !strings.Contains(mainRows[0].Rel, "noopener") ||
+		!mainRows[0].LinkID || mainRows[0].Title != "Statistics trend chart" ||
+		mainRows[0].Count != "3 units" || mainRows[0].Anchors != 1 {
+		t.Errorf("top blocker 0 = %+v", mainRows[0])
+	}
+	for _, unwanted := range []string{"999", "888", "waiting for"} {
+		assertNotContains(t, mainRows[0].Text, unwanted, "structured Top blocker ignores prose")
+	}
+	if mainRows[1].LinkText != "#18" || mainRows[1].Title != "Fetch data" || mainRows[1].Count != "2 units" {
+		t.Errorf("top blocker 1 = %+v", mainRows[1])
+	}
+	if mainRows[2].TextBody != "Waiting for a decision: Deploy?" || mainRows[2].Count != "2 units" || mainRows[2].Anchors != 0 {
+		t.Errorf("top blocker 2 = %+v", mainRows[2])
+	}
+	if mainRows[3].TextBody != "CI queue" || mainRows[3].Count != "1 unit" || mainRows[3].Anchors != 0 {
+		t.Errorf("top blocker 3 = %+v", mainRows[3])
+	}
+	if mainRows[4].LinkText != "#19" || mainRows[4].Title != "Verify deployment" || mainRows[4].Count != "1 unit" {
+		t.Errorf("top blocker 4 = %+v", mainRows[4])
+	}
+	moreRows := readRows("#units details.blocker-collapse ul.top-blockers-list > li.top-blocker")
+	if len(moreRows) != 2 {
+		t.Fatalf("more Top blocker rows = %d, want 2", len(moreRows))
+	}
+	if moreRows[0].LinkText != "Unit 20" || moreRows[0].Title != "Structured no issue" ||
+		moreRows[0].Count != "1 unit" || moreRows[0].Anchors != 0 || moreRows[0].LinkID {
+		t.Errorf("top blocker 5 = %+v", moreRows[0])
+	}
+	if moreRows[1].TextBody != "Zeta blocker" || moreRows[1].Count != "1 unit" || moreRows[1].Anchors != 0 {
+		t.Errorf("top blocker 6 = %+v", moreRows[1])
+	}
+	if mainRows[0].Key == "" || moreRows[0].Key == "" || mainRows[0].Key == moreRows[0].Key {
+		t.Errorf("Top blocker keys = %q / %q, want stable distinct keys", mainRows[0].Key, moreRows[0].Key)
+	}
+
+	// Details expansion and open state survive a content-changing refresh.
+	if !evalValue[bool](t, ctx, `(() => {
+		const summary = document.querySelector('#units details[data-key="units-blockers-more"] > summary');
+		if (!summary) return false;
+		summary.click();
+		return Boolean(summary.parentElement && summary.parentElement.open);
+	})()`) {
+		t.Fatal("Top blockers details did not expand from summary click")
+	}
+	units[7].(map[string]any)["blocked"] = []any{
+		homepageUnitsBlocker("external", "CI queue updated", nil),
+	}
+	renderValue(t, ctx, homepageUnitsData(nil, units, nil), "example/app")
+	if !evalValue[bool](t, ctx, `(() => {
+		const more = document.querySelector('#units details[data-key="units-blockers-more"]');
+		return Boolean(more && more.open);
+	})()`) {
+		t.Error("Top blockers details closed after refresh")
+	}
+	if texts := attrTexts(t, ctx, "#units .top-blockers > ul.top-blockers-list .top-blocker-text"); !slices.Contains(texts, "CI queue updated") {
+		t.Errorf("updated Top blocker texts = %v, want CI queue updated", texts)
+	}
+
+	// Project filtering and cross-project issue labels.
+	appUnit := homepageUnitsUnit(41, "example/app", "Dispatched")
+	appUnit["blocked"] = []any{
+		homepageUnitsBlocker("dependency", "waiting for example/app#17", target17),
+		homepageUnitsBlocker("pending", "Same blocker", nil),
+	}
+	webUnit := homepageUnitsUnit(42, "example/web", "Dispatched")
+	webUnit["blocked"] = []any{
+		homepageUnitsBlocker("dependency", "waiting for example/app#17", target17),
+		homepageUnitsBlocker("pending", "Same blocker", nil),
+	}
+	projectData := homepageUnitsData(nil, []any{appUnit, webUnit}, nil)
+
+	renderValue(t, ctx, projectData, "example/app")
+	appRows := readRows("#units .top-blocker")
+	if len(appRows) != 2 || appRows[0].LinkText != "#17" || appRows[0].Count != "1 unit" ||
+		appRows[1].TextBody != "Same blocker" || appRows[1].Count != "1 unit" {
+		t.Errorf("app project Top blockers = %+v", appRows)
+	}
+	renderValue(t, ctx, projectData, "example/web")
+	webRows := readRows("#units .top-blocker")
+	if len(webRows) != 2 || webRows[0].LinkText != "example/app#17" || webRows[0].Count != "1 unit" ||
+		webRows[1].TextBody != "Same blocker" || webRows[1].Count != "1 unit" {
+		t.Errorf("web project Top blockers = %+v", webRows)
+	}
+	renderValue(t, ctx, projectData, "")
+	allRows := readRows("#units .top-blocker")
+	if len(allRows) != 3 || allRows[0].LinkText != "example/app#17" || allRows[0].Count != "2 units" {
+		t.Errorf("all-project Top blockers = %+v", allRows)
+	}
+	if allRows[1].TextBody != "Same blocker" || allRows[1].Count != "1 unit" ||
+		allRows[2].TextBody != "Same blocker" || allRows[2].Count != "1 unit" ||
+		allRows[1].Key == allRows[2].Key {
+		t.Errorf("all-project text blockers = %+v, want two source-project groups", allRows)
+	}
+
+	renderValue(t, ctx, homepageUnitsData(nil, nil, nil), "")
+	empty := evalValue[struct {
+		Heading string `json:"heading"`
+		Count   string `json:"count"`
+		Empty   string `json:"empty"`
+		Data    bool   `json:"data"`
+		Lists   int    `json:"lists"`
+		More    bool   `json:"more"`
+	}](t, ctx, `(() => {
+		const section = document.querySelector("#units .top-blockers");
+		const heading = section ? section.querySelector(".top-blockers-heading") : null;
+		const empty = section ? section.querySelector(".top-blockers-empty") : null;
+		return {
+			heading: heading ? heading.textContent : "",
+			count: section ? (section.querySelector(".top-blockers-count") || {}).textContent || "" : "",
+			empty: empty ? empty.textContent : "",
+			data: Boolean(empty && empty.hasAttribute("data-empty")),
+			lists: section ? section.querySelectorAll("ul").length : 0,
+			more: Boolean(section && section.querySelector("details")),
+		};
+	})()`)
+	if empty.Heading != "Top blockers (0)" || empty.Count != "(0)" || empty.Empty != "No blocked units." ||
+		empty.Data || empty.Lists != 0 || empty.More {
+		t.Errorf("empty Top blockers = %+v", empty)
+	}
+	if got := countNodes(t, ctx, "#units [data-empty]"); got != 5 {
+		t.Errorf("empty units data-empty markers = %d, want 5 columns only", got)
+	}
+}
+
+// TestHomepageUnitsSingleProjectDeduplicationAndIssueID checks shortened issue
+// text and nowrap IDs in single-project views while all-project views stay full.
+func TestHomepageUnitsSingleProjectDeduplicationAndIssueID(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	longURL := "https://example.com/" + strings.Repeat("b", 200)
+
+	sameProject := homepageUnitsUnit(60, "example/app", "In progress")
+	crossProject := homepageUnitsUnit(61, "example/app", "In progress")
+	crossProject["item"] = homepageUnitsItem(61, "unit", "Cross project", "other/repo#61", "In progress")
+	fallback := homepageUnitsUnit(62, "example/app", "In progress")
+	fallback["item"] = homepageUnitsItem(62, "unit", "Fallback", longURL, "In progress")
+	taskUnit := homepageUnitsUnit(70, "example/app", "In progress")
+	taskUnit["blocked"] = []any{
+		homepageUnitsBlocker("dependency", "waiting for example/app#17", homepageUnitsItem(17, "unit", "Target", "example/app#17", "In progress")),
+	}
+	taskUnit2 := homepageUnitsUnit(71, "example/app", "In progress")
+	taskUnit2["blocked"] = []any{
+		homepageUnitsBlocker("dependency", "waiting for other/repo#22", homepageUnitsItem(22, "unit", "Other target", "other/repo#22", "In progress")),
+	}
+	task := homepageUnitsTask("example/app", 9, []any{taskUnit, taskUnit2})
+	finished := homepageUnitsFinished("example/app", 80, "Landed", "2026-12-16T10:00:00+08:00")
+	finished["task"] = homepageUnitsItem(91, "task", "Other task", "other/repo#9", "In progress")
+	data := homepageUnitsData([]any{task}, []any{sameProject, crossProject, fallback}, []any{finished})
+
+	readIssue := func(selector string) homepageUnitsLink {
+		t.Helper()
+		return evalValue[homepageUnitsLink](t, ctx, fmt.Sprintf(`(() => {
+			const node = document.querySelector(%s);
+			if (!node) return { href: "", text: "", target: "", rel: "" };
+			return {
+				href: node.getAttribute("href") || "",
+				text: node.textContent || "",
+				target: node.getAttribute("target") || "",
+				rel: node.getAttribute("rel") || "",
+			};
+		})()`, jsLiteral(selector)))
+	}
+	renderValue(t, ctx, data, " EXAMPLE/APP ")
+	expandUnitColumn(t, ctx, "done")
+
+	sameCard := `#units .unit-card[data-id="60"]`
+	if got := readIssue(sameCard + " .unit-title .issue-link"); got.Text != "#60" ||
+		got.Href != "https://github.com/example/app/issues/60" || got.Target != "_blank" || !strings.Contains(got.Rel, "noopener") {
+		t.Errorf("single-project same repo card link = %+v", got)
+	}
+	if got := evalValue[string](t, ctx, `document.querySelector('#units .unit-card[data-id="60"] .unit-toggle').getAttribute("aria-label") || ""`); got != "Details for example/app#60" {
+		t.Errorf("card Details aria-label = %q, want full issue", got)
+	}
+	if got := evalValue[string](t, ctx, `document.querySelector('#units .unit-card[data-id="60"]').dataset.project || ""`); got != "example/app" {
+		t.Errorf("card data-project = %q, want example/app", got)
+	}
+	if got := evalValue[string](t, ctx, `document.querySelector('#units .unit-card[data-id="60"]').dataset.id || ""`); got != "60" {
+		t.Errorf("card data-id = %q, want 60", got)
+	}
+	if got := readIssue(`#units .unit-card[data-id="61"] .unit-title .issue-link`); got.Text != "other/repo#61" ||
+		got.Href != "https://github.com/other/repo/issues/61" {
+		t.Errorf("single-project cross repo card link = %+v", got)
+	}
+	fallbackNode := evalValue[struct {
+		Tag  string `json:"tag"`
+		Text string `json:"text"`
+		ID   bool   `json:"id"`
+		WS   string `json:"ws"`
+	}](t, ctx, `(() => {
+		const node = document.querySelector('#units .unit-card[data-id="62"] .unit-title .issue-ref');
+		if (!node) return { tag: "", text: "", id: false, ws: "" };
+		return { tag: node.tagName, text: node.textContent, id: node.classList.contains("issue-id"), ws: getComputedStyle(node).whiteSpace };
+	})()`)
+	if fallbackNode.Tag != "SPAN" || fallbackNode.Text != longURL || fallbackNode.ID || fallbackNode.WS == "nowrap" {
+		t.Errorf("fallback issue = %+v, want wrapping non-issue-id span", fallbackNode)
+	}
+	for _, selector := range []string{sameCard + " .unit-title .issue-link", `#units .unit-card[data-id="61"] .unit-title .issue-link`} {
+		if got := evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+			const node = document.querySelector(%s);
+			return Boolean(node && node.classList.contains("issue-id") && getComputedStyle(node).whiteSpace === "nowrap");
+		})()`, jsLiteral(selector))); !got {
+			t.Errorf("%s should have issue-id class and nowrap white-space", selector)
+		}
+	}
+
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="70"]`)
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="71"]`)
+	if got := readIssue(`#units .unit-card[data-id="70"] .blocked-row a.issue-link`); got.Text != "#17" ||
+		got.Href != "https://github.com/example/app/issues/17" {
+		t.Errorf("single-project blocked link = %+v", got)
+	}
+	if got := readIssue(`#units .unit-card[data-id="71"] .blocked-row a.issue-link`); got.Text != "other/repo#22" ||
+		got.Href != "https://github.com/other/repo/issues/22" {
+		t.Errorf("single-project cross blocked link = %+v", got)
+	}
+	if got := queryText(t, ctx, `#units .unit-card[data-id="70"] .task-badge`); got != "task #9" {
+		t.Errorf("single-project task badge = %q, want task #9", got)
+	}
+	topLinks := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll("#units .top-blocker .issue-link, #units .top-blocker .issue-ref")).map((node) => node.textContent || "")`)
+	if !slices.Equal(topLinks, []string{"#17", "other/repo#22"}) {
+		t.Errorf("single-project Top blocker issue labels = %v", topLinks)
+	}
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="80"]`)
+	if got := queryText(t, ctx, `#units .unit-card[data-id="80"] .task-badge`); got != "task other/repo#9" {
+		t.Errorf("single-project cross task badge = %q, want task other/repo#9", got)
+	}
+
+	renderValue(t, ctx, data, "")
+	expandUnitColumn(t, ctx, "done")
+	if got := readIssue(`#units .unit-card[data-id="60"] .unit-title .issue-link`); got.Text != "example/app#60" {
+		t.Errorf("all-project same repo card link = %+v", got)
+	}
+	if got := readIssue(`#units .unit-card[data-id="61"] .unit-title .issue-link`); got.Text != "other/repo#61" {
+		t.Errorf("all-project cross repo card link = %+v", got)
+	}
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="70"]`)
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="71"]`)
+	if got := readIssue(`#units .unit-card[data-id="70"] .blocked-row a.issue-link`); got.Text != "example/app#17" {
+		t.Errorf("all-project blocked link = %+v", got)
+	}
+	if got := queryText(t, ctx, `#units .unit-card[data-id="70"] .task-badge`); got != "task example/app#9" {
+		t.Errorf("all-project task badge = %q, want task example/app#9", got)
+	}
+	if got := queryText(t, ctx, `#units .unit-card[data-id="71"] .blocked-row a.issue-link`); got != "other/repo#22" {
+		t.Errorf("all-project cross blocked link = %q", got)
+	}
+	expandUnitCard(t, ctx, `#units .unit-card[data-id="80"]`)
+	if got := queryText(t, ctx, `#units .unit-card[data-id="80"] .task-badge`); got != "task other/repo#9" {
+		t.Errorf("all-project cross task badge = %q", got)
+	}
+	allTopLinks := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll("#units .top-blocker .issue-link, #units .top-blocker .issue-ref")).map((node) => node.textContent || "")`)
+	if !slices.Equal(allTopLinks, []string{"example/app#17", "other/repo#22"}) {
+		t.Errorf("all-project Top blocker issue labels = %v", allTopLinks)
+	}
+}
+
+// TestHomepageUnitsBoardContrast checks new Units text and counts meet AA
+// contrast in both light and dark color schemes.
+func TestHomepageUnitsBoardContrast(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+
+	blocked := homepageUnitsUnit(1, "example/app", "Dispatched")
+	blocked["blocked"] = []any{
+		homepageUnitsBlocker("dependency", "waiting for example/app#17", homepageUnitsItem(17, "unit", "Statistics trend chart", "example/app#17", "In progress")),
+		homepageUnitsBlocker("pending", "Waiting for a decision: Deploy?", nil),
+	}
+	renderValue(t, ctx, homepageUnitsData(nil, []any{blocked}, nil), "example/app")
+
+	type contrastSample struct {
+		Color      string `json:"color"`
+		Background string `json:"background"`
+	}
+	measure := func() map[string]contrastSample {
+		t.Helper()
+		return evalValue[map[string]contrastSample](t, ctx, `(() => {
+			const backgroundOf = (el) => {
+				let node = el;
+				while (node) {
+					const bg = getComputedStyle(node).backgroundColor;
+					if (bg && bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)") return bg;
+					node = node.parentElement;
+				}
+				return getComputedStyle(document.body).backgroundColor;
+			};
+			const out = {};
+			for (const [name, selector] of [
+				["top-blocker-count", "#units .top-blocker-count"],
+				["top-blocker-title", "#units .top-blocker-title"],
+				["top-blocker-text", "#units .top-blocker-text"],
+				["top-blocker-link", "#units .top-blocker .issue-link"],
+				["column-blocked-count", "#units .column-blocked-count"],
+				["column-label", "#units .column-label"],
+				["column-count", "#units .column-count"],
+			]) {
+				const el = document.querySelector(selector);
+				if (!el) continue;
+				out[name] = { color: getComputedStyle(el).color, background: backgroundOf(el) };
+			}
+			return out;
+		})()`)
+	}
+
+	emulateColorScheme(t, ctx, "light")
+	light := measure()
+	emulateColorScheme(t, ctx, "dark")
+	dark := measure()
+	wantSamples := []string{
+		"top-blocker-count", "top-blocker-title", "top-blocker-text",
+		"top-blocker-link", "column-blocked-count", "column-label", "column-count",
+	}
+	changed := false
+	for _, scheme := range []struct {
+		name    string
+		samples map[string]contrastSample
+	}{{"light", light}, {"dark", dark}} {
+		for _, name := range wantSamples {
+			got, ok := scheme.samples[name]
+			if !ok {
+				t.Errorf("%s %s sample not found", scheme.name, name)
+				continue
+			}
+			if ratio := contrastRatio(parseRGB(t, got.Color), parseRGB(t, got.Background)); ratio < 4.5 {
+				t.Errorf("%s %s contrast = %.2f (%s on %s), want at least 4.5", scheme.name, name, ratio, got.Color, got.Background)
+			}
+		}
+	}
+	for _, name := range wantSamples {
+		if light[name].Color != dark[name].Color || light[name].Background != dark[name].Background {
+			changed = true
+		}
+	}
+	if !changed {
+		t.Error("light and dark schemes produced identical computed colors")
 	}
 }
