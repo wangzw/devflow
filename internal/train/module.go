@@ -15,6 +15,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
+	github "github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/session"
 )
@@ -116,6 +117,7 @@ func newModule(o ModuleOptions, reg *core.Registry) (*Manager, error) {
 	}
 	logger := slog.Default()
 	if offered, err := core.Resolve[speedlog.Logger](reg); err == nil {
+		github.RegisterRedaction(offered.Redaction())
 		logger = offered.Named(ModuleName)
 	} else if !errors.Is(err, core.ErrMissingProvider) {
 		return nil, err

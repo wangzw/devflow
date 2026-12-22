@@ -25,7 +25,7 @@ observe 端点不推送。会话事件由 train 的 `train.event` MCP events 订
 - 把 `train.report` 投影为单 target 或跨 target 的报告，计算合计、加权首轮通过率、合并中位耗时、断枝时长与 CI 优化指标。
 - 定义指标集合，从快照、报告与进程内指标记录器生成 gauge、counter 与 histogram，经 OpenTelemetry 上报，并以 Prometheus 文本格式暴露同一组样本。
 - 在 `observe.enabled` 与 `observe.metrics` 同时为 true 时注册接口耗时观察中间件，记录 operation 处理耗时与长轮询等待；中间件只对已注册 operation 路由计量一次。
-- 定义 observe 自己的结构化日志字段与记录，不改变 speed log 的格式、目的地与脱敏。
+- 定义 observe 自己的结构化日志字段与记录，不改变 speed log 的格式、目的地与脱敏；值形态脱敏仍由 speed log 负责，规则含启动时登记的 GitHub token 形态。
 - 注册只读 HTTP 端点，直接经 `train.ManagerService` 解析项目并调用对应 `Service` 的只读 operation。
 - observe OpenAPI fragment 延后到 phase 4；Task 3 的 `/openapi.json` 不包含 observe 路径。未来 fragment 使用 `devflow.observe.*` 名称、确认的 Accept/头和新错误契约，不暴露 MCP 工具。
 
@@ -40,7 +40,7 @@ observe 端点不推送。会话事件由 train 的 `train.event` MCP events 订
 - `train.sync` 对账，由 train 负责（REQ-observability-007）；observe 不触发对账。
 - dashboard 的 HTML、图形、交互与接入，由 dashboard 负责；observe 只提供只读 operation 与数据。
 - 告警规则与告警后端，由部署方负责。
-- 日志的格式、目的地、级别过滤与脱敏，由 speed 的 log 模块负责。
+- 日志的格式、目的地、级别过滤与脱敏，由 speed 的 log 模块负责；值形态规则含 `external` 与 `train` 启动时登记的 GitHub token 形态。
 - 认证与授权。服务只监听回环地址，observe 的 operation 声明为公开；引入远程访问时由 speed 的 authn 模块承担。
 - 配置的真相，由 speed 的 config 模块负责；observe 只读取 `observe.*`。
 
@@ -346,7 +346,7 @@ Prometheus 文本由同一个收集函数生成，不依赖 OpenTelemetry 导出
 
 ### 日志字段
 
-observe 经 speed log 的 `Named("observe")` 取得 logger，模块名写入 `module` 属性。追踪模块在请求路径上绑定的 `trace_id` 与 `span_id` 原样保留。observe 不改变日志格式、目的地、级别过滤与脱敏。
+observe 经 speed log 的 `Named("observe")` 取得 logger，模块名写入 `module` 属性。追踪模块在请求路径上绑定的 `trace_id` 与 `span_id` 原样保留。observe 不改变日志格式、目的地、级别过滤与脱敏；脱敏仍由 speed log 处理，值形态规则含启动时登记的 GitHub token 形态。
 
 领域字段：
 
@@ -397,7 +397,7 @@ observe 配置位于顶层 `observe.*`，由 [host](design-host.md) 解析和校
 |---|---|---|
 | `train.ManagerService` | 按项目解析 `Service`，直接调用 `train.status`、`train.events`、`train.report`、`train.config` 的只读接口 | 直接调用 `Service`，不经过 HTTP 层；按项目隔离；可并发读取；调用方上下文控制长轮询 |
 | train 的读取接口 | 视图、变更、报告与 target 列表的唯一数据来源 | 直接调用 `Service` 的读取方法；不读取 train 的 SQLite 表，不依赖 train 的执行细节 |
-| speed `log` | `Named("observe")`、上下文 logger、字段绑定 | 不定义格式与目的地，不绕过脱敏 |
+| speed `log` | `Named("observe")`、上下文 logger、字段绑定 | 不定义格式与目的地，不绕过脱敏；值形态规则含 GitHub token 形态 |
 | speed `observability` 的 `MeterProvider` | OpenTelemetry 指标上报 | 可选；缺席时跳过上报，指标端点仍工作 |
 | 共享 `internal/metrics` 记录器与读取器 | 保存接口、长轮询等待、GitHub 请求与 tick 的直方图，并提供 Prometheus/OTel 共享指标目录；不是参考实现 metrics 包的移植 | `observe.enabled && observe.metrics` 时由宿主装配 `metrics.Module()`；不持久化，重启归零 |
 | `internal/clock` | 计算 `age_seconds`、默认报告窗口与指标时间戳 | 测试注入 |

@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	speedlog "github.com/vislake/speed/pkg/log"
 
 	"github.com/wangzw/devflow/internal/apperr"
 	github "github.com/wangzw/devflow/internal/external/github"
@@ -259,6 +262,37 @@ func TestStoreProblemAndInternalProblemLogging(t *testing.T) {
 	runtimeErrorsTestRequireBaseProblem(t, newInternalProblem(empty, sentinel))
 	if got := capture.snapshot(); len(got) != 2 {
 		t.Errorf("unexpected extra logs: %+v", got)
+	}
+}
+
+// TestRuntimeErrorTokenShapeRedaction checks a logged error carrying a GitHub
+// token shape is matched by the registered token-shape rule and masked with
+// speed log's MaskedText.
+func TestRuntimeErrorTokenShapeRedaction(t *testing.T) {
+	capture := &trainModuleTestRedactionCapture{}
+	github.RegisterRedaction(capture)
+	_, patterns := capture.snapshot()
+	if len(patterns) != 1 || patterns[0] == nil {
+		t.Fatalf("registered patterns = %d, want 1 token-shape matcher", len(patterns))
+	}
+
+	const secret = "github_pat_runtime_error_123"
+	errWithToken := &github.Error{Kind: github.GitHub, Message: "echo " + secret}
+	logs := &runtimeErrorsTestHandler{}
+	svc := &Service{logger: slog.New(logs)}
+	newStoreProblem(svc, "loading target", errWithToken)
+	records := logs.snapshot()
+	if len(records) != 1 || !runtimeErrorsTestErrorAttr(records[0].attrs, errWithToken) {
+		t.Fatalf("store log = %+v, want error attribute", records)
+	}
+	errorText := records[0].attrs["error"].(error).Error()
+	spans := patterns[0](errorText)
+	if len(spans) != 1 {
+		t.Fatalf("matcher spans on %q = %v, want one token-shape span", errorText, spans)
+	}
+	masked := errorText[:spans[0].Start] + speedlog.MaskedText + errorText[spans[0].End:]
+	if strings.Contains(masked, secret) || !strings.Contains(masked, speedlog.MaskedText) {
+		t.Errorf("masked error = %q, want secret hidden with %q", masked, speedlog.MaskedText)
 	}
 }
 

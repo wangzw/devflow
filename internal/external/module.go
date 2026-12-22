@@ -3,6 +3,7 @@ package external
 import (
 	"context"
 	"embed"
+	"errors"
 	"io/fs"
 	"sync"
 	"time"
@@ -124,6 +125,11 @@ func Module(o Options) core.Module {
 		New: func(_ context.Context, reg *core.Registry) (any, error) {
 			database, err := core.Resolve[db.Database](reg)
 			if err != nil {
+				return nil, err
+			}
+			if offered, err := core.Resolve[log.Logger](reg); err == nil {
+				github.RegisterRedaction(offered.Redaction())
+			} else if !errors.Is(err, core.ErrMissingProvider) {
 				return nil, err
 			}
 			m := newModule(o, database.DB())

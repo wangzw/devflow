@@ -41,7 +41,7 @@
 - 失败动作的选择；train 把失败证据交给调用方，由调用方选择 retry、accept 或 cancel（[ADR-failure-attribution-in-session](../../adr/adr-failure-attribution-in-session.md)）。
 - 构建合并段、rebase 工作分支、解决冲突（[ADR-rebase-in-session](../../adr/adr-rebase-in-session.md)）。
 - 执行 CI、管理 runner、配置项目 workflow。
-- 凭据分发：token 的值由共享客户端通过懒加载的 `gh auth token --hostname github.com` 取得，客户端只负责附加与脱敏；脱敏覆盖当前凭据的字面量及其 URL 转义形态，并遮蔽经典 `gh[pousr]_` 与 fine-grained `github_pat_` 形态的 GitHub token。
+- 凭据分发：token 的值由共享客户端通过懒加载的 `gh auth token --hostname github.com` 取得，客户端只负责附加与脱敏；脱敏覆盖当前凭据的字面量及其 URL 转义形态，并遮蔽经典 `gh[pousr]_` 与 fine-grained `github_pat_` 形态的 GitHub token；`external` 与 `train` 启动时把该 token 形态规则登记到 speed log 的 `Redaction`，日志处理链命中时使用 `MaskedText` `[REDACTED]`。
 - 判断检查是否通过、失败属于代码还是基础设施；模块只返回原始 status、conclusion 与证据。读接口按 required check 身份与查询条件缩小返回范围，不把过滤结果解释为通过或失败。
 - 从 job 日志中解析测试名，或计算合并段相对 base 的 diff 文件；这两项由 train 完成。
 - 读取配置或监听端口；模块接收 train 传入的 `Config`。

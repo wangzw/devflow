@@ -3,10 +3,13 @@ package external
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -329,6 +332,121 @@ func (d externalModuleTestDB) BlindIndex(plaintext string) string {
 
 func (d externalModuleTestDB) Open(context.Context, string) (*gorm.DB, error) {
 	return nil, errors.New("externalModuleTestDB.Open is not used")
+}
+
+type externalModuleTestRedaction struct {
+	mu       sync.Mutex
+	patterns []externalModuleTestPattern
+}
+
+type externalModuleTestPattern struct {
+	name  string
+	match speedlog.Matcher
+}
+
+func (*externalModuleTestRedaction) AddKeys(...string) {}
+
+func (r *externalModuleTestRedaction) AddPattern(name string, match speedlog.Matcher) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.patterns = append(r.patterns, externalModuleTestPattern{name: name, match: match})
+}
+
+func (r *externalModuleTestRedaction) snapshot() []externalModuleTestPattern {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]externalModuleTestPattern(nil), r.patterns...)
+}
+
+type externalModuleTestLogProvider struct {
+	logger    *slog.Logger
+	redaction *externalModuleTestRedaction
+}
+
+func (p *externalModuleTestLogProvider) Named(string) *slog.Logger {
+	if p.logger != nil {
+		return p.logger
+	}
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func (p *externalModuleTestLogProvider) Redaction() speedlog.Redaction {
+	return p.redaction
+}
+
+func driveExternalModuleNew(t *testing.T, handle *gorm.DB, logger speedlog.Logger) {
+	t.Helper()
+	reg := core.New()
+	reg.Register(core.Module{
+		Name:     "test-external-db",
+		Provides: []core.Provision{{Token: (*speeddb.Database)(nil)}},
+	})
+	reg.Supply(externalModuleTestDB{handle: handle}, "test-external-db")
+	if logger != nil {
+		reg.Register(core.Module{
+			Name:     "test-external-log",
+			Provides: []core.Provision{{Token: (*speedlog.Logger)(nil)}},
+		})
+		reg.Supply(logger, "test-external-log")
+	}
+	reg.Register(Module(Options{
+		Clock:        testclock.New(testModuleNow),
+		PollInterval: time.Minute,
+		GitHubAPI:    "http://127.0.0.1:1",
+		GH:           "/bin/gh",
+		Git:          "/bin/git",
+	}))
+	if err := reg.Drive(t.Context(), core.Drive{
+		Depth:        core.StageNew,
+		Participants: []string{ModuleName},
+	}); err != nil {
+		t.Fatalf("drive registry: %v", err)
+	}
+}
+
+// TestModuleRegistersGitHubTokenRedaction checks Module.New registers the fixed
+// GitHub token-shape rule once per Redaction instance and skips a missing
+// logger or nil redaction.
+func TestModuleRegistersGitHubTokenRedaction(t *testing.T) {
+	t.Parallel()
+
+	handle := newTestModule(t).db
+	capture := &externalModuleTestRedaction{}
+	provider := &externalModuleTestLogProvider{redaction: capture}
+	driveExternalModuleNew(t, handle, provider)
+	driveExternalModuleNew(t, handle, provider)
+
+	patterns := capture.snapshot()
+	if len(patterns) != 1 {
+		t.Fatalf("AddPattern calls = %d, want 1", len(patterns))
+	}
+	if patterns[0].name != "github-token-shape" {
+		t.Errorf("pattern name = %q, want github-token-shape", patterns[0].name)
+	}
+	if patterns[0].match == nil {
+		t.Fatal("pattern matcher = nil")
+	}
+	const prefix = "token "
+	for _, token := range []string{"ghp_abc123", "gho_abc123", "ghu_abc123", "ghs_abc123", "ghr_abc123", "github_pat_abc_123"} {
+		value := prefix + token + " end"
+		spans := patterns[0].match(value)
+		want := speedlog.Span{Start: len(prefix), End: len(prefix) + len(token)}
+		if len(spans) != 1 || spans[0] != want {
+			t.Errorf("matcher(%q) = %v, want %v", value, spans, want)
+		}
+	}
+	if spans := patterns[0].match("ghx_abc github_pat"); len(spans) != 0 {
+		t.Errorf("matcher on non-token text = %v, want none", spans)
+	}
+
+	other := &externalModuleTestRedaction{}
+	driveExternalModuleNew(t, handle, &externalModuleTestLogProvider{redaction: other})
+	if got := len(other.snapshot()); got != 1 {
+		t.Errorf("distinct Redaction AddPattern calls = %d, want 1", got)
+	}
+
+	driveExternalModuleNew(t, handle, nil)
+	driveExternalModuleNew(t, handle, &externalModuleTestLogProvider{})
 }
 
 // TestModulePlaceholders checks that unimplemented service methods report an

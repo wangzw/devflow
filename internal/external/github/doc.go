@@ -37,6 +37,11 @@
 // secrets with speed log.LiteralMatcher and masks GitHub token shapes with the
 // shared "[masked]" placeholder.
 //
+// external and train call RegisterRedaction at startup with the speed log
+// Redaction, idempotently registering the fixed "github-token-shape" value rule
+// that speed log handlers mask with MaskedText; per-call secrets are never
+// registered.
+//
 // Ordinary reads use RedirectSameOrigin: 301, 302, 307 and 308 responses are
 // followed only within the configured origin, keeping GET and the API headers,
 // and cross-origin redirects are rejected without sending the target request.

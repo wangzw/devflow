@@ -98,19 +98,26 @@ func (r *trainModuleTestRouter) endpoint(name string) *trainModuleTestEndpoint {
 }
 
 type trainModuleTestLogProvider struct {
-	mu     sync.Mutex
-	named  []string
-	logger *slog.Logger
+	mu        sync.Mutex
+	named     []string
+	logger    *slog.Logger
+	redaction speedlog.Redaction
 }
 
 func (p *trainModuleTestLogProvider) Named(name string) *slog.Logger {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.named = append(p.named, name)
+	if capture, ok := p.redaction.(*trainModuleTestRedactionCapture); ok {
+		capture.record("named")
+	}
 	return p.logger
 }
 
-func (*trainModuleTestLogProvider) Redaction() speedlog.Redaction {
+func (p *trainModuleTestLogProvider) Redaction() speedlog.Redaction {
+	if p.redaction != nil {
+		return p.redaction
+	}
 	return trainModuleTestRedaction{}
 }
 
@@ -125,6 +132,33 @@ type trainModuleTestRedaction struct{}
 func (trainModuleTestRedaction) AddKeys(...string) {}
 
 func (trainModuleTestRedaction) AddPattern(string, speedlog.Matcher) {}
+
+type trainModuleTestRedactionCapture struct {
+	mu       sync.Mutex
+	events   []string
+	patterns []speedlog.Matcher
+}
+
+func (*trainModuleTestRedactionCapture) AddKeys(...string) {}
+
+func (r *trainModuleTestRedactionCapture) AddPattern(name string, match speedlog.Matcher) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, "pattern:"+name)
+	r.patterns = append(r.patterns, match)
+}
+
+func (r *trainModuleTestRedactionCapture) record(event string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, event)
+}
+
+func (r *trainModuleTestRedactionCapture) snapshot() ([]string, []speedlog.Matcher) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.events...), append([]speedlog.Matcher(nil), r.patterns...)
+}
 
 var _ speedlog.Logger = (*trainModuleTestLogProvider)(nil)
 
@@ -430,6 +464,62 @@ func TestTrainModuleOptionalCapabilities(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestTrainModuleRegistersGitHubTokenRedaction checks newModule registers the
+// fixed token-shape pattern once per Redaction instance before naming the logger.
+func TestTrainModuleRegistersGitHubTokenRedaction(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	capture := &trainModuleTestRedactionCapture{}
+	logProvider := &trainModuleTestLogProvider{logger: logger, redaction: capture}
+
+	handle := newStoreTestDB(t)
+	router := newTrainModuleTestRouter("api")
+	reg := trainModuleTestBaseRegistry(t, handle, router, &managerTestExternal{}, &managerResolveSessions{})
+	trainModuleTestProvide(reg, "train-module-test-log", (*speedlog.Logger)(nil), logProvider)
+	manager := trainModuleTestNewManager(t, reg, Module(trainModuleTestOptions(nil)))
+	if manager.logger != logger {
+		t.Errorf("manager.logger = %p, want supplied named logger %p", manager.logger, logger)
+	}
+
+	events, patterns := capture.snapshot()
+	if got, want := events, []string{"pattern:github-token-shape", "named"}; !slices.Equal(got, want) {
+		t.Errorf("registration events = %v, want %v", got, want)
+	}
+	if len(patterns) != 1 || patterns[0] == nil {
+		t.Fatalf("registered patterns = %d, want 1 token-shape matcher", len(patterns))
+	}
+	const prefix = "token "
+	for _, token := range []string{"ghp_abc123", "gho_abc123", "ghu_abc123", "ghs_abc123", "ghr_abc123", "github_pat_abc_123"} {
+		value := prefix + token + " end"
+		spans := patterns[0](value)
+		want := speedlog.Span{Start: len(prefix), End: len(prefix) + len(token)}
+		if len(spans) != 1 || spans[0] != want {
+			t.Errorf("matcher(%q) = %v, want %v", value, spans, want)
+		}
+	}
+	if spans := patterns[0]("ghx_abc github_pat"); len(spans) != 0 {
+		t.Errorf("matcher on non-token text = %v, want none", spans)
+	}
+
+	reg2 := trainModuleTestBaseRegistry(t, newStoreTestDB(t), newTrainModuleTestRouter("api"), &managerTestExternal{}, &managerResolveSessions{})
+	trainModuleTestProvide(reg2, "train-module-test-log", (*speedlog.Logger)(nil), logProvider)
+	trainModuleTestNewManager(t, reg2, Module(trainModuleTestOptions(nil)))
+	events, patterns = capture.snapshot()
+	if got, want := events, []string{"pattern:github-token-shape", "named", "named"}; !slices.Equal(got, want) {
+		t.Errorf("repeated registration events = %v, want %v", got, want)
+	}
+	if len(patterns) != 1 {
+		t.Errorf("repeated AddPattern calls = %d, want 1", len(patterns))
+	}
+
+	other := &trainModuleTestRedactionCapture{}
+	reg3 := trainModuleTestBaseRegistry(t, newStoreTestDB(t), newTrainModuleTestRouter("api"), &managerTestExternal{}, &managerResolveSessions{})
+	trainModuleTestProvide(reg3, "train-module-test-log", (*speedlog.Logger)(nil), &trainModuleTestLogProvider{logger: logger, redaction: other})
+	trainModuleTestNewManager(t, reg3, Module(trainModuleTestOptions(nil)))
+	if _, otherPatterns := other.snapshot(); len(otherPatterns) != 1 {
+		t.Errorf("distinct Redaction AddPattern calls = %d, want 1", len(otherPatterns))
+	}
 }
 
 // TestTrainModuleOptionalMetricsRecorder checks the module resolves an optional
