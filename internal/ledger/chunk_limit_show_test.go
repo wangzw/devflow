@@ -289,6 +289,27 @@ func TestChunkDecisionCorrectionsOverVariableLimit(t *testing.T) {
 		}
 	}
 
+	corrected, err := loadDecisionCorrectedAt(f.db, ids)
+	if err != nil {
+		t.Fatalf("loadDecisionCorrectedAt over variable limit: %v", err)
+	}
+	if len(corrected) != 4 {
+		t.Fatalf("loadDecisionCorrectedAt entries = %d, want 4", len(corrected))
+	}
+	if latest := at.Add(2 * time.Minute); !corrected[1].Equal(latest) {
+		t.Fatalf("loadDecisionCorrectedAt[1] = %v, want latest %v", corrected[1], latest)
+	}
+	for _, id := range []DecisionID{10000, 10001, count} {
+		if got, ok := corrected[id]; !ok || !got.Equal(at) {
+			t.Fatalf("loadDecisionCorrectedAt[%d] = %v, %v; want %v, true", id, got, ok, at)
+		}
+	}
+	for _, id := range []DecisionID{2, 9999, 20000} {
+		if got, ok := corrected[id]; ok {
+			t.Fatalf("loadDecisionCorrectedAt[%d] = %v, want absent", id, got)
+		}
+	}
+
 	rows := make([]decisionRow, count)
 	for i := range rows {
 		rows[i] = decisionRow{ID: DecisionID(i + 1), ProjectID: project, At: at, Question: fmt.Sprintf("Q%d", i+1), Choice: "A"}

@@ -117,6 +117,26 @@ func TestChunkLoadOverVariableLimit(t *testing.T) {
 		}
 	})
 
+	t.Run("EventTimes", func(t *testing.T) {
+		t.Parallel()
+		eventIDs := make([]EventID, count)
+		for i := range eventIDs {
+			eventIDs[i] = EventID(denseEventStart + int64(i))
+		}
+		times, err := loadEventTimes(f.db, eventIDs)
+		if err != nil {
+			t.Fatalf("loadEventTimes over variable limit: %v", err)
+		}
+		if len(times) != count {
+			t.Fatalf("loadEventTimes entries = %d, want %d", len(times), count)
+		}
+		for _, i := range boundaries {
+			if got := times[eventIDs[i]]; !got.Equal(at) {
+				t.Fatalf("loadEventTimes[%d] = %v, want %v", eventIDs[i], got, at)
+			}
+		}
+	})
+
 	t.Run("ContentSnapshot", func(t *testing.T) {
 		t.Parallel()
 		snapshotItems, snapshotEvents, err := f.svc.ContentSnapshot(f.db, denseProject, 0)
