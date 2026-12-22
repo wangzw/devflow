@@ -38,11 +38,6 @@ func (s *metricsService) handleMetrics(ctx context.Context, in MetricsRequest, _
 	if result.succeeded == 0 {
 		return nil, errExternalUnavailable("metrics collection failed for all targets")
 	}
-	samples := metricsFilterSamplesByProject(
-		metricsFilterSamplesByTarget(result.samples, in.Target),
-		in.Project,
-	)
-	metricsSortSamples(samples)
-	body := renderPrometheus(samples)
+	body := renderPrometheus(result.samples)
 	return speedhttp.BytesReply(nethttp.StatusOK, observeMetricsMediaType, body), nil
 }

@@ -107,7 +107,7 @@ func renderPrometheusWithLookup(samples []MetricSample, lookup promDefinitionLoo
 				series = append(series, s)
 			}
 			slices.SortFunc(series, func(a, b promHistogramSeries) int {
-				return promCompareLabels(a.labels, b.labels)
+				return metricsCompareLabels(a.labels, b.labels)
 			})
 			for _, s := range series {
 				promWriteHistogram(&buf, name, s)
@@ -120,7 +120,7 @@ func renderPrometheusWithLookup(samples []MetricSample, lookup promDefinitionLoo
 			series = append(series, s)
 		}
 		slices.SortFunc(series, func(a, b promScalarSeries) int {
-			return promCompareLabels(a.labels, b.labels)
+			return metricsCompareLabels(a.labels, b.labels)
 		})
 		for _, s := range series {
 			promWriteSample(&buf, name, promSortedLabelPairs(s.labels), promFormatFloat(s.value))
@@ -234,7 +234,7 @@ func promLabelSignature(labels map[string]string) string {
 	if len(labels) == 0 {
 		return ""
 	}
-	keys := promSortedLabelKeys(labels)
+	keys := sortedMetricsLabelKeys(labels)
 	var b strings.Builder
 	for _, k := range keys {
 		v := labels[k]
@@ -248,39 +248,16 @@ func promLabelSignature(labels map[string]string) string {
 	return b.String()
 }
 
-func promSortedLabelKeys(labels map[string]string) []string {
-	keys := make([]string, 0, len(labels))
-	for k := range labels {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
-}
-
 func promSortedLabelPairs(labels map[string]string) []promLabelPair {
 	if len(labels) == 0 {
 		return nil
 	}
-	keys := promSortedLabelKeys(labels)
+	keys := sortedMetricsLabelKeys(labels)
 	pairs := make([]promLabelPair, 0, len(keys))
 	for _, k := range keys {
 		pairs = append(pairs, promLabelPair{name: k, value: labels[k]})
 	}
 	return pairs
-}
-
-func promCompareLabels(a, b map[string]string) int {
-	ak := promSortedLabelKeys(a)
-	bk := promSortedLabelKeys(b)
-	for i := 0; i < len(ak) && i < len(bk); i++ {
-		if c := cmp.Compare(ak[i], bk[i]); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(a[ak[i]], b[bk[i]]); c != 0 {
-			return c
-		}
-	}
-	return cmp.Compare(len(ak), len(bk))
 }
 
 func promCloneLabels(labels map[string]string) map[string]string {

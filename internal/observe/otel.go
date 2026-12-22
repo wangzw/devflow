@@ -100,7 +100,6 @@ func (o *otelMetrics) observeOTel(ctx context.Context, observer otelmetric.Obser
 	if result.targetCount > 0 && result.succeeded == 0 {
 		return
 	}
-	metricsSortSamples(result.samples)
 	for _, sample := range result.samples {
 		attributes := metricsLabelAttributes(sample.Labels)
 		var options []otelmetric.ObserveOption
@@ -128,7 +127,7 @@ func metricsLabelAttributes(labels map[string]string) []attribute.KeyValue {
 	if len(labels) == 0 {
 		return nil
 	}
-	keys := promSortedLabelKeys(labels)
+	keys := sortedMetricsLabelKeys(labels)
 	attributes := make([]attribute.KeyValue, 0, len(keys))
 	for _, key := range keys {
 		attributes = append(attributes, attribute.String(key, labels[key]))
