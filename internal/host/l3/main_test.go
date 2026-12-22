@@ -30,7 +30,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	binary := filepath.Join(dir, devflowBinaryName)
-	args := []string{"build"}
+	args := []string{"build", "-tags", "l3test"}
 	if raceDetectorEnabled() {
 		args = append(args, "-race")
 	}

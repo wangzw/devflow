@@ -48,6 +48,35 @@ const (
 	trainMCPEventsWaitMetricName = "devflow_events_wait_seconds"
 )
 
+// trainMCPBurstFields returns the maximum-size control-byte reason and
+// requested_by strings for bulk burst events. JSON escaping turns each control
+// byte into six bytes, keeping each stored event near 12 KiB below train.event's
+// 16 KiB trim threshold.
+func trainMCPBurstFields() (string, string) {
+	reason := "r" + strings.Repeat("\x01", trainMCPBurstFieldBytes-1)
+	requestedBy := "b" + strings.Repeat("\x01", trainMCPBurstFieldBytes-1)
+	return reason, requestedBy
+}
+
+// trainMCPWatchReadRawFrame reads one raw watch SSE frame within timeout.
+func trainMCPWatchReadRawFrame(t *testing.T, conn net.Conn, reader *bufio.Reader, timeout time.Duration) trainMCPSSEFrame {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		t.Fatalf("setting raw watch frame read deadline: %v", err)
+	}
+	frame, err := trainMCPReadSSEFrame(reader)
+	if err != nil {
+		t.Fatalf("reading raw watch frame within %s: %v", timeout, err)
+	}
+	if frame.Event != "message" {
+		t.Fatalf("raw watch frame event = %q, want message", frame.Event)
+	}
+	if frame.ID != "" {
+		t.Fatalf("raw watch frame id = %q, want empty", frame.ID)
+	}
+	return frame
+}
+
 // trainMCPTargetArg encodes a target branch for train.event arguments and
 // train HTTP paths: a slash is written as ~.
 func trainMCPTargetArg(target string) string {

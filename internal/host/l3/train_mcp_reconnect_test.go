@@ -27,33 +27,95 @@ const (
 	// Each control byte becomes six JSON bytes in the stored event, so a
 	// 1024-byte reason and requested_by yield a payload near 12 KiB while
 	// staying below train.event's 16 KiB trim threshold.
-	trainMCPBurstEvents     = 240
 	trainMCPBurstFieldBytes = 1024
+	// trainMCPBurstEvents is the total stored event count in the watch overflow
+	// test: one prefix pause read synchronously, then the remaining 239 events
+	// delivered in one commit.
+	trainMCPBurstEvents = 240
+	// trainMCPSlowConsumerBurstEvents is a small even burst whose encoded bytes
+	// far exceed the shrunk server send buffer, leaving the target running.
+	trainMCPSlowConsumerBurstEvents = 64
+	trainMCPSlowConsumerSendBuffer  = 4096
+	// trainMCPBurstPath is the l3test-build-only bulk burst route. The L3
+	// binary is built with -tags l3test, so the route exists only there.
+	trainMCPBurstPath = "/api/v1/l3test/trains/burst"
+	// trainMCPSocketSndBufPath is the l3test-build-only route that shrinks the
+	// listening socket's SO_SNDBUF so speed's MCP write timeout triggers.
+	trainMCPSocketSndBufPath = "/api/v1/l3test/trains/socket-sndbuf"
+	// trainMCPBurstHTTPTimeout bounds the fixture HTTP call that appends a large
+	// bulk burst; the precommit can run longer than the fixture's default timeout.
+	trainMCPBurstHTTPTimeout = 2 * time.Minute
 	// trainMCPSubscriptionWriteTimeout is speed mcp's fixed per-message
 	// streamMessageWriteTimeout, which ends a blocked MCP event write.
 	trainMCPSubscriptionWriteTimeout = 30 * time.Second
 )
 
-// trainMCPBurstPauseResume alternates pause and resume with maximum-size
-// control-byte text fields. JSON escaping makes each stored event large enough
-// to fill a slow client socket and the HTTP watch buffer.
+// trainMCPBurstPause appends one normal pause with the burst's maximum-size
+// payload fields, matching the first event of trainMCPBurstPauseResume.
+func trainMCPBurstPause(t *testing.T, f *trainFixture, project, target string) {
+	t.Helper()
+	reason, requestedBy := trainMCPBurstFields()
+	path := trainFixtureProjectPath("/api/v1/trains/"+trainFixtureTargetPath(target)+"/pause", project)
+	res := f.Request(http.MethodPost, path, nil, map[string]any{
+		"reason":       reason,
+		"requested_by": requestedBy,
+	})
+	if res.Status != http.StatusOK {
+		t.Fatalf("burst pause answered %d: %s", res.Status, res.Body)
+	}
+}
+
+// trainMCPBurstPauseResume appends count alternating pause and resume events in
+// one actor commit through the l3test-only bulk route.
 func trainMCPBurstPauseResume(t *testing.T, f *trainFixture, project, target string, count int) {
 	t.Helper()
-	requestedBy := "b" + strings.Repeat("\x01", trainMCPBurstFieldBytes-1)
-	reason := "r" + strings.Repeat("\x01", trainMCPBurstFieldBytes-1)
-	for i := 0; i < count; i++ {
-		kind := "pause"
-		if i%2 != 0 {
-			kind = "resume"
-		}
-		path := trainFixtureProjectPath("/api/v1/trains/"+trainFixtureTargetPath(target)+"/"+kind, project)
-		res := f.Request(http.MethodPost, path, nil, map[string]any{
-			"reason":       reason,
-			"requested_by": requestedBy,
-		})
-		if res.Status != http.StatusOK {
-			t.Fatalf("burst %s %d answered %d: %s", kind, i, res.Status, res.Body)
-		}
+	reason, requestedBy := trainMCPBurstFields()
+	path := trainFixtureProjectPath(trainMCPBurstPath, project)
+	originalTimeout := f.client.Timeout
+	f.client.Timeout = trainMCPBurstHTTPTimeout
+	res := f.Request(http.MethodPost, path, nil, map[string]any{
+		"project":      project,
+		"target":       target,
+		"count":        count,
+		"reason":       reason,
+		"requested_by": requestedBy,
+	})
+	f.client.Timeout = originalTimeout
+	if res.Status != http.StatusOK {
+		t.Fatalf("burst %d events answered %d: %s", count, res.Status, res.Body)
+	}
+	var reply struct {
+		Count  int   `json:"count"`
+		Cursor int64 `json:"cursor"`
+	}
+	res.DecodeJSON(t, &reply)
+	if reply.Count != count {
+		t.Fatalf("burst recorded %d events, want %d", reply.Count, count)
+	}
+}
+
+// trainMCPShrinkServerSendBuffer sets SO_SNDBUF on the fixture process's
+// listening socket so accepted connections inherit the tiny send buffer.
+func trainMCPShrinkServerSendBuffer(t *testing.T, f *trainFixture, bytes int) {
+	t.Helper()
+	res := f.Request(http.MethodPost, trainMCPSocketSndBufPath, nil, map[string]any{
+		"port":  f.port,
+		"bytes": bytes,
+	})
+	if res.Status != http.StatusOK {
+		t.Fatalf("shrinking server send buffer to %d answered %d: %s", bytes, res.Status, res.Body)
+	}
+	var reply struct {
+		Inode      string `json:"inode"`
+		FD         int    `json:"fd"`
+		SendBuffer int    `json:"send_buffer"`
+	}
+	res.DecodeJSON(t, &reply)
+	if reply.Inode == "" || reply.FD <= 0 {
+		t.Fatalf("shrink server send buffer reply = %+v, want inode and positive fd", reply)
+	}
+	if reply.SendBuffer <= 0 || reply.SendBuffer > bytes*2 {
+		t.Fatalf("server send buffer after requesting %d = %d (inode %s), want positive at most %d", bytes, reply.SendBuffer, reply.Inode, bytes*2)
 	}
 }
 
@@ -109,9 +171,12 @@ func TestMCPReconnectOverflowTailLoss(t *testing.T) {
 		t.Fatalf("slow watcher ready cursor = %d, want 0", ready.Cursor)
 	}
 
-	trainMCPBurstPauseResume(t, f, project, "main", trainMCPBurstEvents)
+	const burst = trainMCPBurstEvents
+	trainMCPBurstPause(t, f, project, "main")
+	prefix := trainMCPWatchReadRawFrame(t, rawConn, rawReader, 15*time.Second)
+	trainMCPBurstPauseResume(t, f, project, "main", burst-1)
 
-	frames := trainMCPWatchDrainRaw(t, rawConn, rawResponse, rawReader, 15*time.Second)
+	frames := append([]trainMCPSSEFrame{prefix}, trainMCPWatchDrainRaw(t, rawConn, rawResponse, rawReader, 15*time.Second)...)
 	received := make([]json.RawMessage, 0, len(frames))
 	receivedIDs := make([]int64, 0, len(frames))
 	var previousID int64
@@ -124,7 +189,7 @@ func TestMCPReconnectOverflowTailLoss(t *testing.T) {
 		receivedIDs = append(receivedIDs, event.ID)
 		received = append(received, json.RawMessage(frame.Data))
 	}
-	if len(received) >= trainMCPBurstEvents {
+	if len(received) >= burst {
 		t.Fatalf("slow watcher received all %d events, want overflow to drop tail frames", len(received))
 	}
 	if len(received) == 0 {
@@ -132,11 +197,11 @@ func TestMCPReconnectOverflowTailLoss(t *testing.T) {
 	}
 
 	all, pages := trainMCPAllEventsPaged(t, f, project, "main", ready.Cursor, 100)
-	if len(all) != trainMCPBurstEvents {
-		t.Fatalf("stored events after ready = %d, want %d", len(all), trainMCPBurstEvents)
+	if len(all) != burst {
+		t.Fatalf("stored events after ready = %d, want %d", len(all), burst)
 	}
 	if pages < 2 {
-		t.Fatalf("train.events paging returned %d pages for %d events at limit 100, want at least 2", pages, trainMCPBurstEvents)
+		t.Fatalf("train.events paging returned %d pages for %d events at limit 100, want at least 2", pages, burst)
 	}
 	for i, frameRaw := range received {
 		if i >= len(all) {
@@ -658,6 +723,13 @@ func TestMCPEventStreamSlowConsumer(t *testing.T) {
 	trainMCPStartProject(t, f, project, "main")
 	logBaseline := len(trainMCPLogLines(t, f))
 	endedBefore := trainMCPLogCount(t, f, "INFO", trainMCPEndedLog)
+	trainMCPShrinkServerSendBuffer(t, f, trainMCPSlowConsumerSendBuffer)
+	burst := trainMCPSlowConsumerBurstEvents
+	trainMCPBurstPauseResume(t, f, project, "main", burst)
+	latest := f.Status(project, "main").Cursor
+	if latest < int64(burst) {
+		t.Fatalf("latest cursor after burst = %d, want at least %d", latest, burst)
+	}
 
 	started := time.Now()
 	slowCursor := "0"
@@ -676,12 +748,6 @@ func TestMCPEventStreamSlowConsumer(t *testing.T) {
 		_ = rawResponse.Body.Close()
 		_ = rawConn.Close()
 	})
-
-	trainMCPBurstPauseResume(t, f, project, "main", trainMCPBurstEvents)
-	latest := f.Status(project, "main").Cursor
-	if latest < trainMCPBurstEvents {
-		t.Fatalf("latest cursor after burst = %d, want at least %d", latest, trainMCPBurstEvents)
-	}
 
 	stopStatus := make(chan struct{})
 	statusDone := make(chan struct{})
