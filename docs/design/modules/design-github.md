@@ -232,11 +232,12 @@ stateDiagram-v2
     PrimaryWait --> Normal: 到达 reset
     SecondaryWait --> Normal: 到达 retry-after
     Backoff --> Normal: 探测成功
+    Backoff --> Normal: 探测收到 401
     Backoff --> Backoff: 再次失败，退避加倍
     BudgetExhausted --> Normal: 下一 tick 或窗口开始
 ```
 
-状态由共享的限流门持有，所有 target 共用。等待时间取 `ResetAt` 与 `RetryAfter` 的较晚者；403 二级限流标记缺少 `retry-after` 时按固定 60 秒等待；退避从 1 秒起倍增至 `Config.BackoffMax`，默认 20 秒；train 把该值注入为不超过轮询间隔。门在等待时阻塞请求，不轮询；等待中上下文取消时返回上下文取消错误，由 train 结束本次 tick，不伪装成限流；等待限流窗口时到达上下文截止时间返回 `rate-limited` 与剩余等待时间。预算耗尽只拒绝可选读取，落地 ref 更新与关闭请求仍可放行，避免配额紧张时卡住已经通过的合并段。
+状态由共享的限流门持有，所有 target 共用。等待时间取 `ResetAt` 与 `RetryAfter` 的较晚者；403 二级限流标记缺少 `retry-after` 时按固定 60 秒等待；退避从 1 秒起倍增至 `Config.BackoffMax`，默认 20 秒；train 把该值注入为不超过轮询间隔。退避中的当前探测收到 401 时返回正常放行，清除退避与探测状态并唤醒排队请求；401 响应头不更新配额、低配额、限流窗口或暂停状态。门在等待时阻塞请求，不轮询；等待中上下文取消时返回上下文取消错误，由 train 结束本次 tick，不伪装成限流；等待限流窗口时到达上下文截止时间返回 `rate-limited` 与剩余等待时间。预算耗尽只拒绝可选读取，落地 ref 更新与关闭请求仍可放行，避免配额紧张时卡住已经通过的合并段。
 
 ## 核心数据结构
 
@@ -297,10 +298,10 @@ stateDiagram-v2
 | `ResetAt` | 主配额重置时间，来自 `x-ratelimit-reset` |
 | `Resource` | `x-ratelimit-resource`，区分 core、search 等配额 |
 | `SecondaryUntil` | 二级限流的解除时间，来自 `retry-after` |
-| `Backoff` | 5xx 或网络错误后的退避时长，成功探测后归零 |
+| `Backoff` | 5xx 或网络错误后的退避时长，成功探测或探测收到 401 后归零 |
 | `State` | 正常、主限流等待、二级限流等待、退避、预算耗尽 |
 
-每个响应都更新门，304 也更新；等待时间取 `ResetAt` 与 `SecondaryUntil` 的较晚者。
+除 401 外的每个响应都更新门，304 也更新；401 响应头不更新门状态，只有当前退避探测收到 401 时清除退避与探测状态。等待时间取 `ResetAt` 与 `SecondaryUntil` 的较晚者。
 
 ### 状态一览
 
@@ -309,7 +310,7 @@ stateDiagram-v2
 | 正常 | 请求可直接发出。 | 按优先级放行，记录每个响应的配额头。 | 闸门抬起，车流通过。 |
 | 主限流等待 | 主配额耗尽，等待窗口重置。 | 阻塞请求到 reset 时间。 | 闸门落下，等到重置时刻。 |
 | 二级限流等待 | 触发二级限流，等待罚时结束。 | 阻塞请求到 retry-after 时间。 | 闸门落下，按罚时等待。 |
-| 退避 | 上游 5xx 或网络失败，暂停重试。 | 指数退避后放行一次探测。 | 闸门半开，只放一辆车试探。 |
+| 退避 | 上游 5xx 或网络失败，暂停重试。 | 指数退避后放行一次探测；探测成功或收到 401 后恢复放行并唤醒等待者。 | 闸门半开，只放一辆车试探。 |
 | 预算耗尽 | 本 tick 或本窗口的请求预算用完。 | 停止可选读取，保留落地 ref 更新。 | 闸门按配额关闭，只留应急通道。 |
 
 ### 查询过滤
@@ -370,7 +371,7 @@ commit status 只对未绑定 app 的 required check 生效：context 相同且 
 
 ### 限流与退避
 
-1. 每个响应读取 `x-ratelimit-remaining`、`x-ratelimit-limit`、`x-ratelimit-reset`、`x-ratelimit-resource` 与 `retry-after`，包括 304。
+1. 只有非 401 响应读取 `x-ratelimit-remaining`、`x-ratelimit-limit`、`x-ratelimit-reset`、`x-ratelimit-resource` 与 `retry-after`，包括 304；401 响应头不更新配额、低配额、限流窗口或暂停状态。
 2. 限流识别按下表执行，顺序即优先级：
 
 | 信号 | 判定 |
@@ -383,8 +384,9 @@ commit status 只对未绑定 app 的 required check 生效：context 相同且 
 
 3. 主限流等到 `ResetAt`，二级限流等到 `RetryAfter`，两者都有时取较晚者。
 4. 5xx 与网络错误进入退避：从 1 秒起，每次乘 2，加全抖动，上限取 `Config.BackoffMax`，默认 20 秒。
-5. 一次读取调用最多尝试 3 次；3 次后返回 `github-error`。train 的下一 tick 会再次尝试。
-6. 门等待受 ctx 约束；ctx 在等待中取消时返回上下文取消错误，不返回 `rate-limited`；服务自己的时限在等待限流窗口时到达 ctx 截止时间返回 `rate-limited`，`RetryAfter` 为到窗口打开的剩余时间（不足 1 秒取 1 秒），`ResetAt` 在主限流时为重置时间、只有二级限流时为零值；调用方自己的截止时间、等待退避和请求进行中到达 ctx 截止时间归 `github-error`。
+5. 退避中放行的当前探测请求收到 401 时，清除退避与探测状态并唤醒排队请求，错误仍归类为 `auth`；其他请求的 401 不影响正在进行的退避或探测。
+6. 一次读取调用最多尝试 3 次；3 次后返回 `github-error`。train 的下一 tick 会再次尝试。
+7. 门等待受 ctx 约束；ctx 在等待中取消时返回上下文取消错误，不返回 `rate-limited`；服务自己的时限在等待限流窗口时到达 ctx 截止时间返回 `rate-limited`，`RetryAfter` 为到窗口打开的剩余时间（不足 1 秒取 1 秒），`ResetAt` 在主限流时为重置时间、只有二级限流时为零值；调用方自己的截止时间、等待退避和请求进行中到达 ctx 截止时间归 `github-error`。
 
 每次 REST 请求在门放行后开始计时，到响应体读完结束，记录到 devflow 共享的进程内直方图 `devflow_github_request_duration_seconds`；客户端样本带 `method` 与 `outcome`，由 train 的项目记录器包装补上 `project`（`owner/repo`）标签：`method` 为发起请求的 Client 方法名，`outcome` 为 `ok`、`error` 或 `not_declared`：2xx 与 304 记 `ok`，其他结果记 `error`，仅 `RequiredChecks` 读取分支保护或 ruleset 时被视为该来源未声明的 404 与套餐不可用 403 记 `not_declared`。分页的每一页各记一次；限流门与退避等待不计入。
 
