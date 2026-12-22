@@ -75,7 +75,25 @@ if [ "$named" -eq 1 ]; then
   esac
 fi
 
-script=$(readlink -f -- "${BASH_SOURCE[0]}")
+resolve_script() {
+  local path=$1 dir target hops=0
+  while [ -L "$path" ]; do
+    hops=$((hops + 1))
+    if [ "$hops" -gt 40 ]; then
+      return 1
+    fi
+    target=$(readlink "$path") || return 1
+    case "$target" in
+      /*) path=$target ;;
+      *) path=$(dirname -- "$path")/$target ;;
+    esac
+  done
+  dir=$(CDPATH='' cd -P -- "$(dirname -- "$path")" 2>/dev/null && pwd -P) || return 1
+  printf '%s/%s\n' "$dir" "$(basename -- "$path")"
+}
+if ! script=$(resolve_script "${BASH_SOURCE[0]}"); then
+  die "cannot resolve script path ${BASH_SOURCE[0]}" 1
+fi
 skill_dir=$(dirname -- "$(dirname -- "$script")")
 for file in SKILL.md "references/$role.md" assets/mcp.json; do
   [ -f "$skill_dir/$file" ] || die "$skill_dir/${file} is missing; the devflow-workflow skill is not fully installed" 1

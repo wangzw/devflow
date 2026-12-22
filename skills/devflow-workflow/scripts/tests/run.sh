@@ -349,6 +349,40 @@ config=$(grep -A1 -Fx 'arg:--mcp-config' "$out" 2>/dev/null | tail -1 | sed 's/^
 if [ -f "$config" ]; then ok; else bad "MCP config not found when run through a symlink: $config $err"; fi
 cr=$direct
 
+# Symlink resolution works with a macOS-style readlink that accepts only a single plain path.
+real_readlink=$(command -v readlink)
+cat >"$work/readlink" <<EOF
+#!/usr/bin/env bash
+if [ "\$#" -ne 1 ] || [ "\${1#-}" != "\$1" ]; then
+  echo "readlink: illegal option" >&2
+  exit 1
+fi
+exec "$real_readlink" "\$1"
+EOF
+chmod +x "$work/readlink"
+mkdir -p "$work/rel/start" "$work/rel/sub" "$work/My Link Dir"
+rel_to_cr=$(python3 -I -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$cr" "$work/rel/start")
+ln -s "$rel_to_cr" "$work/rel/start/link.sh"
+ln -s ../start/link.sh "$work/rel/sub/hop.sh"
+ln -s ../rel/sub/hop.sh "$work/My Link Dir/space hop.sh"
+saved_run_path=$run_path
+run_path="$work:$run_path"
+for link in "$work/link.sh" "$work/rel/sub/hop.sh" "$work/My Link Dir/space hop.sh"; do
+  cr=$link
+  run "$dir" engineer --name=engineer-1
+  config=$(grep -A1 -Fx 'arg:--mcp-config' "$out" 2>/dev/null | tail -1 | sed 's/^arg://')
+  if [ "$status" -eq 0 ] && [ -e "$out" ] && [ -f "$config" ]; then ok; else bad "symlink with portable readlink ($link): exit code ${status}, MCP config ${config} $err"; fi
+done
+cr=$direct
+run_path=$saved_run_path
+
+# A broken symlink fails before launching claude.
+ln -s "$work/no-such-dir/cr.sh" "$work/broken.sh"
+cr=$work/broken.sh
+run "$dir" engineer --name engineer-1
+if [ "$status" -ne 0 ] && [ ! -e "$out" ]; then ok; else bad "broken symlink: exit code ${status}, $err"; fi
+cr=$direct
+
 # Error cases.
 run "$dir"
 rejected "missing role" 2 "Usage"
