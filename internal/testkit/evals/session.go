@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -117,7 +118,7 @@ type LaunchOptions struct {
 	// uses the current executable.
 	HelperBinary string
 	// BasePath is the system portion of PATH after FakeGHDir; empty selects a
-	// standard system path.
+	// standard system path that includes the Go toolchain bin directory.
 	BasePath string
 	// HomeDir overrides the per-run HOME directory.
 	HomeDir string
@@ -588,7 +589,11 @@ func sessionPrepareCommonPaths(opts *LaunchOptions) error {
 		return fmt.Errorf("evals: creating session config directory: %w", err)
 	}
 	if opts.BasePath == "" {
-		opts.BasePath = sessionDefaultBasePath
+		goBin, err := sessionResolveGoBinDir()
+		if err != nil {
+			return err
+		}
+		opts.BasePath = sessionBasePathWithGo(goBin)
 	}
 	if opts.ExitWait <= 0 {
 		opts.ExitWait = sessionExitWait
@@ -601,6 +606,51 @@ func sessionPrepareCommonPaths(opts *LaunchOptions) error {
 		opts.DevelopConventionDir = dir
 	}
 	return nil
+}
+
+func sessionResolveGoBinDir() (string, error) {
+	//nolint:staticcheck // Prefer the building toolchain's bin directory before falling back to PATH.
+	return sessionResolveGoBinDirFrom(runtime.GOROOT(), exec.LookPath)
+}
+
+func sessionResolveGoBinDirFrom(goRoot string, lookPath func(string) (string, error)) (string, error) {
+	if goRoot != "" {
+		bin := filepath.Join(goRoot, "bin")
+		if sessionExecutableFile(filepath.Join(bin, "go")) {
+			return bin, nil
+		}
+	}
+	found, err := lookPath("go")
+	if err != nil {
+		return "", fmt.Errorf("evals: resolving go toolchain: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(found)
+	if err != nil {
+		return "", fmt.Errorf("evals: resolving go toolchain %s: %w", found, err)
+	}
+	bin := filepath.Dir(resolved)
+	if !sessionExecutableFile(filepath.Join(bin, "go")) {
+		return "", fmt.Errorf("evals: go toolchain bin directory %s has no executable go", bin)
+	}
+	if bin, err = filepath.Abs(bin); err != nil {
+		return "", fmt.Errorf("evals: resolving go toolchain directory: %w", err)
+	}
+	return bin, nil
+}
+
+func sessionExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
+}
+
+func sessionBasePathWithGo(goBin string) string {
+	parts := []string{goBin}
+	for _, dir := range strings.Split(sessionDefaultBasePath, ":") {
+		if dir != "" && dir != goBin {
+			parts = append(parts, dir)
+		}
+	}
+	return strings.Join(parts, ":")
 }
 
 func sessionEffectiveBudget(opts *LaunchOptions) float64 {

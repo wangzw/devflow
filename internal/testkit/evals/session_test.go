@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -190,6 +191,165 @@ func TestLaunchRealWithoutAuthFails(t *testing.T) {
 	if fakeValues["GIT_CONFIG_GLOBAL"] != "/sandbox/gitconfig" || fakeValues["GIT_CONFIG_NOSYSTEM"] != "1" {
 		t.Fatalf("fake sandbox GIT_* = %q, %q", fakeValues["GIT_CONFIG_GLOBAL"], fakeValues["GIT_CONFIG_NOSYSTEM"])
 	}
+}
+
+// TestSessionDefaultPathIncludesGo checks that default launches expose the Go
+// toolchain bin directory and explicit BasePath values stay unchanged.
+func TestSessionDefaultPathIncludesGo(t *testing.T) {
+	tempDir := t.TempDir()
+	cloneDir := filepath.Join(tempDir, "clone")
+	if err := os.MkdirAll(cloneDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeGHDir := filepath.Join(tempDir, "fake-gh")
+	if err := os.MkdirAll(fakeGHDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	newOpts := func() LaunchOptions {
+		return LaunchOptions{
+			TempDir:    tempDir,
+			FakeGHDir:  fakeGHDir,
+			DevflowURL: "http://127.0.0.1:40700",
+			CloneDir:   cloneDir,
+		}
+	}
+	fixtureGoBin := func(t *testing.T) string {
+		t.Helper()
+		bin := filepath.Join(t.TempDir(), "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\nprintf 'go version go-fixture\\n'\n"
+		if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return bin
+	}
+
+	t.Run("default PATH", func(t *testing.T) {
+		goBin, err := sessionResolveGoBinDir()
+		if err != nil {
+			t.Fatalf("sessionResolveGoBinDir: %v", err)
+		}
+		opts := newOpts()
+		if err = sessionPrepareCommonPaths(&opts); err != nil {
+			t.Fatalf("sessionPrepareCommonPaths: %v", err)
+		}
+		env, err := sessionEnvironment(&opts)
+		if err != nil {
+			t.Fatalf("sessionEnvironment: %v", err)
+		}
+		path := launchTestEnvValues(env)["PATH"]
+		wantPrefix := fakeGHDir + ":" + goBin + ":"
+		if !strings.HasPrefix(path, wantPrefix) {
+			t.Fatalf("default PATH = %q, want prefix %q", path, wantPrefix)
+		}
+		for _, dir := range strings.Split(sessionDefaultBasePath, ":") {
+			found := false
+			for _, entry := range strings.Split(path, ":") {
+				if entry == dir {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("default PATH %q lacks base directory %q", path, dir)
+			}
+		}
+		t.Setenv("PATH", path)
+		out, err := exec.Command("go", "version").CombinedOutput()
+		if err != nil {
+			t.Fatalf("go version with default PATH: %v\n%s", err, out)
+		}
+		if !strings.Contains(string(out), "go version") {
+			t.Fatalf("go version output = %q", out)
+		}
+	})
+
+	t.Run("fixture GOROOT", func(t *testing.T) {
+		goBin := fixtureGoBin(t)
+		root := filepath.Dir(goBin)
+		resolved, err := sessionResolveGoBinDirFrom(root, func(string) (string, error) {
+			return "", errors.New("PATH should not be consulted")
+		})
+		if err != nil {
+			t.Fatalf("sessionResolveGoBinDirFrom fixture GOROOT: %v", err)
+		}
+		if resolved != goBin {
+			t.Fatalf("resolved Go bin = %q, want %q", resolved, goBin)
+		}
+		basePath := sessionBasePathWithGo(resolved)
+		if !strings.HasPrefix(basePath, goBin+":") {
+			t.Fatalf("base PATH = %q, want prefix %q", basePath, goBin+":")
+		}
+		if strings.Count(basePath, goBin) != 1 {
+			t.Errorf("base PATH duplicates Go bin %q: %q", goBin, basePath)
+		}
+		t.Setenv("PATH", basePath)
+		out, err := exec.Command("go", "version").CombinedOutput()
+		if err != nil {
+			t.Fatalf("go version with fixture GOROOT PATH: %v\n%s", err, out)
+		}
+		if !strings.Contains(string(out), "go version go-fixture") {
+			t.Fatalf("go version output = %q", out)
+		}
+	})
+
+	t.Run("fixture PATH symlink", func(t *testing.T) {
+		goBin := fixtureGoBin(t)
+		linkDir := t.TempDir()
+		if err := os.Symlink(filepath.Join(goBin, "go"), filepath.Join(linkDir, "go")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", linkDir)
+		resolved, err := sessionResolveGoBinDirFrom("", exec.LookPath)
+		if err != nil {
+			t.Fatalf("sessionResolveGoBinDirFrom fixture PATH: %v", err)
+		}
+		if resolved != goBin {
+			t.Fatalf("resolved symlinked Go bin = %q, want %q", resolved, goBin)
+		}
+	})
+
+	t.Run("explicit BasePath", func(t *testing.T) {
+		opts := newOpts()
+		opts.BasePath = "/usr/bin:/bin"
+		if err := sessionPrepareCommonPaths(&opts); err != nil {
+			t.Fatalf("sessionPrepareCommonPaths: %v", err)
+		}
+		env, err := sessionEnvironment(&opts)
+		if err != nil {
+			t.Fatalf("sessionEnvironment: %v", err)
+		}
+		want := fakeGHDir + ":/usr/bin:/bin"
+		if got := launchTestEnvValues(env)["PATH"]; got != want {
+			t.Fatalf("explicit BasePath PATH = %q, want %q", got, want)
+		}
+		if opts.BasePath != "/usr/bin:/bin" {
+			t.Fatalf("explicit BasePath changed to %q", opts.BasePath)
+		}
+	})
+
+	t.Run("missing Go", func(t *testing.T) {
+		emptyRoot := t.TempDir()
+		if _, err := sessionResolveGoBinDirFrom(emptyRoot, func(string) (string, error) {
+			return "", errors.New("go not found")
+		}); err == nil {
+			t.Fatal("sessionResolveGoBinDirFrom succeeded without a Go toolchain")
+		}
+		nonExecBin := filepath.Join(t.TempDir(), "bin")
+		if err := os.MkdirAll(nonExecBin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nonExecBin, "go"), []byte("#!/bin/sh\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sessionResolveGoBinDirFrom(emptyRoot, func(string) (string, error) {
+			return filepath.Join(nonExecBin, "go"), nil
+		}); err == nil {
+			t.Fatal("sessionResolveGoBinDirFrom accepted a non-executable go")
+		}
+	})
 }
 
 func launchTestEnvValues(env []string) map[string]string {
