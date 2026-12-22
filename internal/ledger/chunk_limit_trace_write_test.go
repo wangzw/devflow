@@ -25,13 +25,13 @@ func TestChunkWriteEndServiceWaitsOverVariableLimit(t *testing.T) {
 	for i := range ids {
 		ids[i] = ItemID(i + 1)
 	}
+	waitItems := []ItemID{1, 10000, 10001, count}
 	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
-		if err := chunkInsertRows(tx, "items", "id, project_id, kind, title", 4, count, func(i int) []any {
-			return []any{int64(i + 1), int64(project), string(KindUnit), fmt.Sprintf("item-%d", i+1)}
+		if err := chunkInsertRows(tx, "items", "id, project_id, kind, title", 4, len(waitItems), func(i int) []any {
+			return []any{int64(waitItems[i]), int64(project), string(KindUnit), fmt.Sprintf("item-%d", waitItems[i])}
 		}); err != nil {
 			return err
 		}
-		waitItems := []ItemID{1, 10000, 10001, count}
 		rows := make([]waitRow, len(waitItems))
 		for i, item := range waitItems {
 			rows[i] = waitRow{
@@ -74,9 +74,9 @@ func TestChunkWriteTouchOverVariableLimit(t *testing.T) {
 	const waiterID = ItemID(count + 1)
 	at := f.clock.Now()
 	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
-		if err := chunkInsertRows(tx, "items", "id, project_id, kind, title", 4, count+1, func(i int) []any {
-			return []any{int64(i + 1), int64(project), string(KindUnit), fmt.Sprintf("item-%d", i+1)}
-		}); err != nil {
+		if err := chunkInsertSeries(tx, "items", "id, project_id, kind, title",
+			"? + i, ?, ?, 'item-' || (? + i)", count+1,
+			int64(1), int64(project), string(KindUnit), 1); err != nil {
 			return err
 		}
 		return tx.Create(&dependencyRow{
@@ -128,9 +128,9 @@ func TestChunkWriteBoundaryMerge(t *testing.T) {
 		ids[i] = ItemID(i + 1)
 	}
 	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
-		if err := chunkInsertRows(tx, "items", "id, project_id, kind, title", 4, count+1, func(i int) []any {
-			return []any{int64(i + 1), int64(project), string(KindUnit), fmt.Sprintf("item-%d", i+1)}
-		}); err != nil {
+		if err := chunkInsertSeries(tx, "items", "id, project_id, kind, title",
+			"? + i, ?, ?, 'item-' || (? + i)", count+1,
+			int64(1), int64(project), string(KindUnit), 1); err != nil {
 			return err
 		}
 		if err := tx.Create(&dependencyRow{
@@ -195,9 +195,9 @@ func TestChunkCheckCycleExpansionOverVariableLimit(t *testing.T) {
 	project := f.external.addProject("example/app")
 	const count = 33000
 	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
-		if err := chunkInsertRows(tx, "items", "id, project_id, kind, title", 4, count, func(i int) []any {
-			return []any{int64(i + 1), int64(project), string(KindUnit), fmt.Sprintf("item-%d", i+1)}
-		}); err != nil {
+		if err := chunkInsertSeries(tx, "items", "id, project_id, kind, title",
+			"? + i, ?, ?, 'item-' || (? + i)", count,
+			int64(1), int64(project), string(KindUnit), 1); err != nil {
 			return err
 		}
 		return tx.Create(&[]dependencyRow{
@@ -246,15 +246,16 @@ func TestChunkTracesReadOverVariableLimit(t *testing.T) {
 		ids[i] = ItemID(i + 1)
 	}
 	landItems := []ItemID{1, 10000, 10001, count}
+	sparseItems := []ItemID{1, 2, 10000, 10001, count}
 	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
-		if err := chunkInsertRows(tx, "items", "id, project_id, kind, title", 4, count, func(i int) []any {
-			return []any{int64(i + 1), int64(project), string(KindUnit), fmt.Sprintf("item-%d", i+1)}
+		if err := chunkInsertRows(tx, "items", "id, project_id, kind, title", 4, len(sparseItems), func(i int) []any {
+			return []any{int64(sparseItems[i]), int64(project), string(KindUnit), fmt.Sprintf("item-%d", sparseItems[i])}
 		}); err != nil {
 			return err
 		}
-		if err := chunkInsertRows(tx, "events", "id, item_id, position, at, event", 5, count, func(i int) []any {
-			return []any{int64(firstID + i), int64(1), i + 1, at, string(EventSubmitted)}
-		}); err != nil {
+		if err := chunkInsertSeries(tx, "events", "id, item_id, position, at, event",
+			"? + i, 1, ? + i, ?, ?", count,
+			int64(firstID), 1, at, string(EventSubmitted)); err != nil {
 			return err
 		}
 		landPositions := []int{count + 1, 1, 1, 1}
@@ -266,9 +267,9 @@ func TestChunkTracesReadOverVariableLimit(t *testing.T) {
 				return err
 			}
 		}
-		if err := chunkInsertRows(tx, "origin_traces", "event_id, item_id, state, detail", 4, count, func(i int) []any {
-			return []any{int64(firstID + i), int64(1), TraceReady, ""}
-		}); err != nil {
+		if err := chunkInsertSeries(tx, "origin_traces", "event_id, item_id, state, detail",
+			"? + i, 1, ?, ''", count,
+			int64(firstID), TraceReady); err != nil {
 			return err
 		}
 		for i, item := range landItems {
@@ -376,23 +377,19 @@ func TestChunkTraceWorkerPendingFixesOverVariableLimit(t *testing.T) {
 	})
 	at := env.f.clock.Now()
 	if err := dbtx.Write(t.Context(), env.f.db, func(tx *gorm.DB) error {
-		if err := chunkInsertRows(tx, "events", "id, item_id, position, at, event", 5, count, func(i int) []any {
-			return []any{int64(firstID + i), int64(item), i + 1, at, string(EventSubmitted)}
-		}); err != nil {
+		if err := chunkInsertSeries(tx, "events", "id, item_id, position, at, event",
+			"? + i, ?, ? + i, ?, ?", count,
+			int64(firstID), int64(item), 1, at, string(EventSubmitted)); err != nil {
 			return err
 		}
-		if err := chunkInsertRows(tx, "origin_traces", "event_id, item_id, state, detail", 4, count, func(i int) []any {
-			return []any{int64(firstID + i), int64(item), TracePending, "pending"}
-		}); err != nil {
+		if err := chunkInsertSeries(tx, "origin_traces", "event_id, item_id, state, detail",
+			"? + i, ?, ?, 'pending'", count,
+			int64(firstID), int64(item), TracePending); err != nil {
 			return err
 		}
-		if err := chunkInsertRows(tx, "origin_trace_fixes", "event_id, fix_commit, state, detail, timeouts", 5, count, func(i int) []any {
-			commit := fmt.Sprintf("f%05d", i+1)
-			if i == 0 {
-				commit = "b"
-			}
-			return []any{int64(firstID + i), commit, TraceFixUntried, "", 0}
-		}); err != nil {
+		if err := chunkInsertSeries(tx, "origin_trace_fixes", "event_id, fix_commit, state, detail, timeouts",
+			"? + i, CASE WHEN i = 0 THEN 'b' ELSE 'f' END, ?, '', 0", count,
+			int64(firstID), TraceFixUntried); err != nil {
 			return err
 		}
 		return tx.Create(&originTraceFixRow{

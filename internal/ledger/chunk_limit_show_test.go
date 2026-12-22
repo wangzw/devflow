@@ -11,6 +11,22 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 )
 
+// chunkInsertSeries inserts count rows with explicit values derived from the
+// global 0-based row index i in batches, so bulk fixtures avoid per-row binds.
+func chunkInsertSeries(tx *gorm.DB, table, columns, selectList string, count int, args ...any) error {
+	const batch = 10000
+	for start := 0; start < count; start += batch {
+		end := min(start+batch, count)
+		query := "WITH RECURSIVE seq(i) AS (SELECT ? UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?) " +
+			"INSERT INTO " + table + " (" + columns + ") SELECT " + selectList + " FROM seq"
+		batchArgs := append([]any{start, end}, args...)
+		if err := tx.Exec(query, batchArgs...).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func chunkInsertRows(tx *gorm.DB, table, columns string, width, count int, values func(int) []any) error {
 	const batch = 1000
 	for start := 0; start < count; start += batch {
@@ -49,13 +65,14 @@ func TestChunkShowEventsCausesAndCorrectionsOverVariableLimit(t *testing.T) {
 	const count = 33000
 	at := e.f.clock.Now()
 	if err := dbtx.Write(t.Context(), e.f.db, func(tx *gorm.DB) error {
-		if err := chunkInsertRows(tx, "events", "id, item_id, position, at, event", 5, count, func(i int) []any {
-			return []any{int64(i + 1), int64(unit), i + 1, at, string(EventSubmitted)}
-		}); err != nil {
+		if err := chunkInsertSeries(tx, "events", "id, item_id, position, at, event",
+			"? + i, ?, ? + i, ?, ?", count,
+			int64(1), int64(unit), 1, at, string(EventCompleted)); err != nil {
 			return err
 		}
-		if err := chunkInsertRows(tx, "event_causes", "event_id, position, kind, ref", 4, count, func(i int) []any {
-			return []any{int64(i + 1), 1, causeKindEvent, int64((i+1)%count + 1)}
+		causes := [][2]int64{{1, 2}, {10000, 10001}, {10001, 10000}, {count, 1}}
+		if err := chunkInsertRows(tx, "event_causes", "event_id, position, kind, ref", 4, len(causes), func(i int) []any {
+			return []any{causes[i][0], 1, causeKindEvent, causes[i][1]}
 		}); err != nil {
 			return err
 		}
@@ -119,17 +136,9 @@ func TestChunkRecordDuplicateUsesOriginalEventContentOverVariableLimit(t *testin
 	lastID := EventID(firstID + count - 1)
 	at := e.f.clock.Now()
 	if err := dbtx.Write(t.Context(), e.f.db, func(tx *gorm.DB) error {
-		if err := chunkInsertRows(tx, "events", "id, item_id, position, at, event, note", 6, count, func(i int) []any {
-			note := "other"
-			if i == count-1 {
-				note = "second"
-			}
-			return []any{int64(firstID + i), int64(unit), i + 2, at, string(EventCompleted), note}
-		}); err != nil {
-			return err
-		}
-		if err := tx.Model(&eventRow{}).Where("id = ?", int64(lastID)).
-			Update("note", "second").Error; err != nil {
+		if err := chunkInsertSeries(tx, "events", "id, item_id, position, at, event, note",
+			"? + i, ?, ? + i, ?, ?, CASE WHEN i = ? THEN 'second' ELSE 'other' END", count,
+			int64(firstID), int64(unit), 2, at, string(EventCompleted), count-1); err != nil {
 			return err
 		}
 		return tx.Create(&correctionRow{
@@ -181,16 +190,17 @@ func TestChunkUnitOfSegmentCommitsOverVariableLimit(t *testing.T) {
 	const count = 33000
 	const firstID = 100000
 	at := e.f.clock.Now()
+	bulkCommit := fmt.Sprintf("%040x", 1)
 	targetCommit := fmt.Sprintf("%040x", count)
 	if err := dbtx.Write(t.Context(), e.f.db, func(tx *gorm.DB) error {
-		if err := chunkInsertRows(tx, "events", `id, item_id, position, at, event, "commit"`, 6, count, func(i int) []any {
-			return []any{int64(firstID + i), int64(unit), i + 2, at, string(EventBoarded), fmt.Sprintf("%040x", i+1)}
-		}); err != nil {
+		if err := chunkInsertSeries(tx, "events", `id, item_id, position, at, event, "commit"`,
+			"? + i, ?, ? + i, ?, ?, CASE WHEN i = ? THEN ? ELSE ? END", count,
+			int64(firstID), int64(unit), 2, at, string(EventBoarded), count-1, targetCommit, bulkCommit); err != nil {
 			return err
 		}
-		return chunkInsertRows(tx, "segment_commits", `event_id, "commit"`, 2, count, func(i int) []any {
-			return []any{int64(firstID + i), fmt.Sprintf("%040x", i+1)}
-		})
+		return chunkInsertSeries(tx, "segment_commits", `event_id, "commit"`,
+			"? + i, CASE WHEN i = ? THEN ? ELSE ? END", count,
+			int64(firstID), count-1, targetCommit, bulkCommit)
 	}); err != nil {
 		t.Fatalf("seeding segment data: %v", err)
 	}
@@ -210,9 +220,9 @@ func TestChunkDecisionCorrectionsOverVariableLimit(t *testing.T) {
 	const count = 33000
 	at := f.clock.Now()
 	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
-		if err := chunkInsertRows(tx, "decisions", "id, project_id, at, question, choice", 5, count, func(i int) []any {
-			return []any{int64(i + 1), int64(project), at, fmt.Sprintf("Q%d", i+1), "A"}
-		}); err != nil {
+		if err := chunkInsertSeries(tx, "decisions", "id, project_id, at, question, choice",
+			"? + i, ?, ?, 'Q' || (? + i), 'A'", count,
+			int64(1), int64(project), at, 1); err != nil {
 			return err
 		}
 		rows := []correctionRow{
@@ -307,68 +317,67 @@ func TestChunkResolveEventCausesTargetsOverVariableLimit(t *testing.T) {
 	const count = 33000
 	at := e.f.clock.Now()
 	if err := dbtx.Write(t.Context(), e.f.db, func(tx *gorm.DB) error {
-		if err := chunkInsertRows(tx, "items", "id, project_id, kind, title", 4, count, func(i int) []any {
-			return []any{int64(i + 1), int64(e.app), string(KindUnit), fmt.Sprintf("item-%d", i+1)}
-		}); err != nil {
+		if err := chunkInsertSeries(tx, "items", "id, project_id, kind, title",
+			"? + i, ?, ?, 'item-' || (? + i)", count,
+			int64(1), int64(e.app), string(KindUnit), 1); err != nil {
 			return err
 		}
-		if err := chunkInsertRows(tx, "events", "id, item_id, position, at, event", 5, count, func(i int) []any {
-			return []any{int64(i + 1), int64(i + 1), 1, at, string(EventSubmitted)}
-		}); err != nil {
+		if err := chunkInsertSeries(tx, "events", "id, item_id, position, at, event",
+			"? + i, ? + i, 1, ?, ?", count,
+			int64(1), 1, at, string(EventSubmitted)); err != nil {
 			return err
 		}
-		if err := chunkInsertRows(tx, "decisions", "id, project_id, at, question", 4, count, func(i int) []any {
-			return []any{int64(i + 1), int64(e.app), at, fmt.Sprintf("Q%d", i+1)}
-		}); err != nil {
+		if err := chunkInsertSeries(tx, "decisions", "id, project_id, at, question",
+			"? + i, ?, ?, 'Q' || (? + i)", count,
+			int64(1), int64(e.app), at, 1); err != nil {
 			return err
 		}
-		if err := chunkInsertRows(tx, "pending", "id, project_id, kind, question, raised_at", 5, count, func(i int) []any {
-			return []any{int64(i + 1), int64(e.app), PendingDecision, fmt.Sprintf("P%d", i+1), at}
-		}); err != nil {
+		if err := chunkInsertSeries(tx, "pending", "id, project_id, kind, question, raised_at",
+			"? + i, ?, ?, 'P' || (? + i), ?", count,
+			int64(1), int64(e.app), PendingDecision, 1, at); err != nil {
 			return err
 		}
-		return chunkInsertRows(tx, "waits", "id, project_id, kind, reason, started_at, started_by", 6, count, func(i int) []any {
-			return []any{int64(i + 1), int64(e.app), WaitAnswer, fmt.Sprintf("R%d", i+1), at, int64(1)}
-		})
+		return chunkInsertSeries(tx, "waits", "id, project_id, kind, reason, started_at, started_by",
+			"? + i, ?, ?, 'R' || (? + i), ?, 1", count,
+			int64(1), int64(e.app), WaitAnswer, 1, at)
 	}); err != nil {
 		t.Fatalf("seeding cause target data: %v", err)
 	}
 
-	resolve := func(kind string) map[Cause]Cause {
-		t.Helper()
-		causes := make([]Cause, count)
-		for i := range causes {
-			causes[i] = Cause{Kind: kind, ID: int64(i + 1)}
-		}
-		resolved, err := e.f.svc.resolveEventCauses(e.f.db, []EventID{1}, map[EventID][]Cause{1: causes})
-		if err != nil {
-			t.Fatalf("resolveEventCauses(%s) over variable limit: %v", kind, err)
-		}
-		if len(resolved) != count {
-			t.Fatalf("resolveEventCauses(%s) entries = %d, want %d", kind, len(resolved), count)
-		}
-		for _, id := range []int64{1, 10000, 10001, count} {
-			cause := Cause{Kind: kind, ID: id}
-			if _, ok := resolved[cause]; !ok {
-				t.Fatalf("resolveEventCauses(%s) missing cause %d", kind, id)
+	cases := []struct {
+		name string
+		kind string
+		id   int64
+		text string
+	}{
+		{name: "Event", kind: causeKindEvent, id: count, text: "example/app"},
+		{name: "Decision", kind: causeKindDecision, id: 1, text: "Decision 1 (example/app): Q1"},
+		{name: "Pending", kind: causeKindPending, id: 1, text: "Pending 1 (example/app): P1"},
+		{name: "Wait", kind: causeKindWait, id: 1, text: "Wait 1:"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			causes := make([]Cause, count)
+			for i := range causes {
+				causes[i] = Cause{Kind: tc.kind, ID: int64(i + 1)}
 			}
-		}
-		return resolved
-	}
-	events := resolve(causeKindEvent)
-	if got := events[Cause{Kind: causeKindEvent, ID: count}].Text; !strings.Contains(got, "example/app") {
-		t.Fatalf("event cause text = %q, want project name", got)
-	}
-	decisions := resolve(causeKindDecision)
-	if got := decisions[Cause{Kind: causeKindDecision, ID: 1}].Text; !strings.Contains(got, "Decision 1 (example/app): Q1") {
-		t.Fatalf("decision cause text = %q", got)
-	}
-	pendings := resolve(causeKindPending)
-	if got := pendings[Cause{Kind: causeKindPending, ID: 1}].Text; !strings.Contains(got, "Pending 1 (example/app): P1") {
-		t.Fatalf("pending cause text = %q", got)
-	}
-	waits := resolve(causeKindWait)
-	if got := waits[Cause{Kind: causeKindWait, ID: 1}].Text; !strings.Contains(got, "Wait 1:") {
-		t.Fatalf("wait cause text = %q", got)
+			resolved, err := e.f.svc.resolveEventCauses(e.f.db, []EventID{1}, map[EventID][]Cause{1: causes})
+			if err != nil {
+				t.Fatalf("resolveEventCauses(%s) over variable limit: %v", tc.kind, err)
+			}
+			if len(resolved) != count {
+				t.Fatalf("resolveEventCauses(%s) entries = %d, want %d", tc.kind, len(resolved), count)
+			}
+			for _, id := range []int64{1, 10000, 10001, count} {
+				cause := Cause{Kind: tc.kind, ID: id}
+				if _, ok := resolved[cause]; !ok {
+					t.Fatalf("resolveEventCauses(%s) missing cause %d", tc.kind, id)
+				}
+			}
+			if got := resolved[Cause{Kind: tc.kind, ID: tc.id}].Text; !strings.Contains(got, tc.text) {
+				t.Fatalf("%s cause text = %q, want %q", tc.name, got, tc.text)
+			}
+		})
 	}
 }
