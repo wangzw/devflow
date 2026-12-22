@@ -1123,6 +1123,105 @@ func TestCrashRecoveryCheckRequestCreate(t *testing.T) {
 	})
 }
 
+// TestCrashRecoveryInactiveCheckRequestCreate checks that a pending create check request
+// for a segment voided after the pull request was created finds and closes the PR without another POST.
+func TestCrashRecoveryInactiveCheckRequestCreate(t *testing.T) {
+	c, base := newCrashRun(t)
+	const branch = "train/main/seg1"
+	pullsPath := c.pullsPath()
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseHook := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseHook()
+	created := make(chan struct{})
+	var createdOnce sync.Once
+	c.f.GitHub().AbortAt("POST "+pullsPath, fakegithub.HookAfter, func() bool {
+		createdOnce.Do(func() { close(created) })
+		<-release
+		return true
+	})
+	head := c.commitBranch(branch, base, "seg1")
+	segmentID := c.submitHead(base, branch, head, "seg1")
+	select {
+	case <-created:
+	case <-time.After(c.f.wait):
+		c.fatalf("pull request creation hook did not fire within %s", c.f.wait)
+	}
+	segment := c.mustSegmentRow(segmentID)
+	c.require(segment.State == "checking", "segment state before cancel = %q, want checking", segment.State)
+	c.require(!segment.CheckPR.Valid, "segment check_pr before cancel = %v, want null", segment.CheckPR)
+	create := crashActionsOfKind(c.actionRows(), "create_check_request")
+	c.require(len(create) == 1 && create[0].Status == "pending",
+		"create_check_request actions before cancel = %+v, want one pending", create)
+
+	cancelled := c.f.Request(http.MethodPost, crashProjectPath(fmt.Sprintf("/api/v1/trains/segments/%d/cancel", segmentID)), nil, map[string]any{
+		"reason":       "void before create retry",
+		"requested_by": "ops",
+	})
+	c.require(cancelled.Status == http.StatusOK, "train.cancel status = %d, want 200; body=%s", cancelled.Status, cancelled.Body)
+	c.f.Kill()
+	releaseHook()
+	c.eventually("aborted pull request creation recorded", func() bool {
+		return slices.Equal(c.requestStatuses(http.MethodPost, pullsPath), []int{http.StatusCreated})
+	})
+	c.capture()
+
+	segment = c.mustSegmentRow(segmentID)
+	c.require(segment.State == "voided" && segment.Ended.Valid,
+		"segment state at crash = %q ended=%v, want voided", segment.State, segment.Ended)
+	c.require(!segment.CheckPR.Valid, "segment check_pr at crash = %v, want null", segment.CheckPR)
+	create = crashActionsOfKind(c.actionRows(), "create_check_request")
+	c.require(len(create) == 1 && create[0].Status == "pending",
+		"create_check_request actions at crash = %+v, want one pending", create)
+	c.require(len(crashActionsOfKind(c.actionRows(), "close_check_request")) == 0,
+		"close_check_request actions at crash = %d, want 0", len(crashActionsOfKind(c.actionRows(), "close_check_request")))
+	prs := c.pulls(branch, "all")
+	c.require(len(prs) == 1 && prs[0].Number == 1 && prs[0].State == "open" && prs[0].HeadSHA == head,
+		"pull requests at crash = %+v, want one open PR 1 for %s", prs, head)
+	c.requireRequestStatuses(http.MethodPost, pullsPath, []int{http.StatusCreated})
+	c.require(slices.Equal(c.storedEventTypes(), []string{"segment_accepted", "segment_voided"}),
+		"events at crash = %v, want segment_accepted and segment_voided", c.storedEventTypes())
+	c.f.GitHub().Inject(fakegithub.Fault{
+		Endpoint: "GET " + pullsPath,
+		Status:   http.StatusOK,
+		Body:     crashOpenPullListBody(1, branch, head),
+		Times:    8,
+	})
+
+	urlBefore := c.f.URL()
+	c.f.Restart()
+	c.require(c.f.URL() == urlBefore, "URL after Restart = %q, want %q", c.f.URL(), urlBefore)
+	c.waitIdle()
+	c.f.GitHub().ClearFaults()
+	c.requireEventPrefix()
+
+	segment = c.mustSegmentRow(segmentID)
+	c.require(segment.State == "voided" && segment.Ended.Valid,
+		"segment state after recovery = %q ended=%v, want voided", segment.State, segment.Ended)
+	c.require(!segment.CheckPR.Valid, "segment check_pr after recovery = %v, want null", segment.CheckPR)
+	create = crashActionsOfKind(c.actionRows(), "create_check_request")
+	c.require(len(create) == 1 && create[0].Status == "done",
+		"create_check_request actions after recovery = %+v, want one done", create)
+	result := c.decodeActionResult(create[0])
+	number, ok := result["number"].(float64)
+	c.require(ok && int(number) == 1, "create_check_request result = %v, want number 1", result)
+	c.require(result["head_sha"] == head, "create_check_request result = %v, want head_sha %s", result, head)
+	closeActions := crashActionsOfKind(c.actionRows(), "close_check_request")
+	c.require(len(closeActions) == 1 && closeActions[0].Status == "done",
+		"close_check_request actions after recovery = %+v, want one done", closeActions)
+	c.requireRequestStatuses(http.MethodPost, pullsPath, []int{http.StatusCreated})
+	if got := len(c.pullsHeadQueries()); got < 2 {
+		c.fatalf("head-filtered GET pulls count = %d, want initial create query and recovery lookup", got)
+	}
+	c.requireRequestStatuses(http.MethodPatch, c.pullPath(1), []int{http.StatusOK})
+	prs = c.pulls(branch, "all")
+	c.require(len(prs) == 1 && prs[0].Number == 1 && prs[0].State == "closed",
+		"pull requests after recovery = %+v, want one closed PR 1", prs)
+	events := c.events()
+	c.require(slices.Equal(crashEventTypes(events), []string{"segment_accepted", "segment_voided"}),
+		"event types after recovery = %v, want segment_accepted and segment_voided", crashEventTypes(events))
+}
+
 func crashCheckRequestCreateHook(t *testing.T, point fakegithub.HookPoint, before bool) {
 	t.Helper()
 	c, base := newCrashRun(t)

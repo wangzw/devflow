@@ -53,6 +53,7 @@ type actorNetworkGitHub struct {
 	rerunCalls      []int64
 	ensureCalls     int
 	ensureRequests  []github.CheckRequest
+	findCalls       int
 	runnerStatus    github.RunnerStatus
 	inProgress      int
 }
@@ -156,6 +157,16 @@ func (g *actorNetworkGitHub) Runners(ctx context.Context, _ []string) (github.Ru
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.runnerStatus, nil
+}
+
+func (g *actorNetworkGitHub) FindCheckRequest(ctx context.Context, headBranch, baseBranch string) (github.CheckRequestRef, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return github.CheckRequestRef{}, false, err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.findCalls++
+	return github.CheckRequestRef{}, false, nil
 }
 
 func (g *actorNetworkGitHub) EnsureCheckRequest(ctx context.Context, req github.CheckRequest) (github.CheckRequestRef, error) {
@@ -1317,6 +1328,24 @@ func TestGitHubCallsOffActorGoroutine(t *testing.T) {
 			t.Errorf("EnsureCheckRequest calls = %d, want at least 1", calls)
 		}
 		requireNoActorNetworkViolations(t, wrapper, "EnsureCheckRequest")
+	})
+
+	t.Run("inactive create reconcile", func(t *testing.T) {
+		env := newActorNetworkEnv(t, nil)
+		wrapper := installActorNetworkWrapper(env.svc, env.net, collector)
+		env.seedTarget("main", "base-0", "head-1", "base-0", &tickTestBase, nil)
+		seg := env.seedSegment("main", "train/main/audit-inactive", "base-0", "head-1", "failed", nil)
+		if _, err := env.svc.act.Enqueue(context.Background(), env.db, env.repo, actionIntent{
+			Kind: actionKindCreateCheckRequest, Target: "main", SegmentID: seg.ID,
+			Branch: seg.Branch, Base: seg.Base, Head: seg.Head,
+			Title: checkRequestTitle(seg), Body: checkRequestBody(seg),
+		}); err != nil {
+			t.Fatalf("enqueue create_check_request: %v", err)
+		}
+		if err := env.svc.act.ReconcilePending(context.Background()); err != nil {
+			t.Fatalf("ReconcilePending inactive create_check_request: %v", err)
+		}
+		requireNoActorNetworkViolations(t, wrapper, "FindCheckRequest")
 	})
 
 	t.Run("retry", func(t *testing.T) {

@@ -1064,22 +1064,7 @@ func createCheckRequestHandler(s *Service, arb failureArbiterRuntime) actionHand
 			return reconcileCreatedCheckRequest(ctx, s, arb, target, intent, prior)
 		}
 		if !active {
-			if arb == nil || !arb.TracksSegment(target, int(intent.SegmentID)) {
-				return actionResult{}, actionDone, nil
-			}
-			release := false
-			commitErr := modifyCheckSegmentTx(ctx, s, target, func(tx *gorm.DB) error {
-				seg, found, lookupErr := s.store.segmentByID(tx, repo, intent.SegmentID)
-				if lookupErr != nil {
-					return lookupErr
-				}
-				release = checkSegmentReleaseNeeded(found, seg, false)
-				return nil
-			}, releaseReservationPostHook(arb, target, intent.SegmentID, func() bool { return release }))
-			if commitErr != nil {
-				return actionResult{}, actionPending, commitErr
-			}
-			return actionResult{}, actionDone, nil
+			return reconcileInactiveCheckRequest(ctx, s, arb, repo, target, intent, row)
 		}
 		gh := s.githubFor(target)
 		if gh == nil {
@@ -1116,6 +1101,55 @@ func createCheckRequestHandler(s *Service, arb failureArbiterRuntime) actionHand
 		}
 		return res, actionDone, nil
 	}
+}
+
+func reconcileInactiveCheckRequest(ctx context.Context, s *Service, arb failureArbiterRuntime, repo, target string, intent actionIntent, row actionRow) (actionResult, actionOutcome, error) {
+	gh := s.githubFor(target)
+	if gh == nil {
+		clientErr := errors.New("GitHub client is not configured")
+		return actionResult{Error: clientErr.Error(), ErrorKind: "github-error"}, actionPending, clientErr
+	}
+	ref, found, err := gh.FindCheckRequest(ctx, intent.Branch, target)
+	if err != nil {
+		if releaseErr := releaseInactiveCheckRequestReservation(ctx, s, arb, repo, target, intent); releaseErr != nil {
+			return actionResult{}, actionPending, releaseErr
+		}
+		res, out, _ := classifyCreateCheckRequestFailure(err)
+		return res, out, err
+	}
+	if !found {
+		if releaseErr := releaseInactiveCheckRequestReservation(ctx, s, arb, repo, target, intent); releaseErr != nil {
+			return actionResult{}, actionPending, releaseErr
+		}
+		return actionResult{}, actionDone, nil
+	}
+	headSHA := ref.HeadSHA
+	if headSHA == "" {
+		headSHA = intent.Head
+	}
+	res := actionResult{Number: ref.Number, URL: ref.URL, HeadSHA: headSHA}
+	if persistErr := persistCreateCheckRequestResult(context.WithoutCancel(ctx), s, row.ID, res); persistErr != nil {
+		return res, actionPending, persistErr
+	}
+	if finalizeErr := finalizeCreatedCheckRequest(ctx, s, arb, target, intent, ref.Number); finalizeErr != nil {
+		return res, actionPending, finalizeErr
+	}
+	return res, actionDone, nil
+}
+
+func releaseInactiveCheckRequestReservation(ctx context.Context, s *Service, arb failureArbiterRuntime, repo, target string, intent actionIntent) error {
+	if arb == nil || !arb.TracksSegment(target, int(intent.SegmentID)) {
+		return nil
+	}
+	release := false
+	return modifyCheckSegmentTx(ctx, s, target, func(tx *gorm.DB) error {
+		seg, found, lookupErr := s.store.segmentByID(tx, repo, intent.SegmentID)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		release = checkSegmentReleaseNeeded(found, seg, false)
+		return nil
+	}, releaseReservationPostHook(arb, target, intent.SegmentID, func() bool { return release }))
 }
 
 func reconcileCreatedCheckRequest(ctx context.Context, s *Service, arb failureArbiterRuntime, target string, intent actionIntent, prior actionResult) (actionResult, actionOutcome, error) {

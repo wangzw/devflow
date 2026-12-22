@@ -1150,7 +1150,7 @@ tick 读到的新 run 在写入之前段被作废时，tick 的提交看到段�
 
 容量快照由轮询器每个轮询周期读取一次，所有 target 共用。self-hosted 的在线数与 busy 来自 `GET /repos/{owner}/{repo}/actions/runners`，`self-hosted-labels` 可选过滤；hosted 的并发上限来自 `max-concurrent-jobs`，`in_progress` 来自仓库内 queued 与 in_progress 的 job 数；未配置上限时 `available` 为 `null`，仲裁者不因 hosted 容量阻塞，由 GitHub 自行排队。
 
-仲裁者维护内存中的预约表，每条预约含 `target`、`segment_id`、`pool`、`demand`、`state`、`run_id`、`created_at`。`pool` 为 `hosted` 或 self-hosted label；`state` 为 `pending` 或 `visible`。检查获准时写 `pending` 预约；只有对应 job 真正出现在该 pool 的 GitHub 占用计数中时才转为 `visible`：hosted job 出现在 queued 或 in_progress 计数中，self-hosted job 达到 in_progress 且所在 runner 的 busy 计数已包含它；仅 run 或 check-run 可见不构成转换。检查结束、取消、作废、启动检查失败，以及非法意图或 `create_check_request` 永久失败回退为 `accepted` 时删除预约；`create_check_request` 瞬时失败、缺少 GitHub 客户端，以及非法意图或永久失败回退未成功时保留预约。`create_check_request` 动作的执行器在释放预约前，在 actor 的提交里重新读取合并段：段仍在 `checking`，或是等待启动的 `accepted` 且本次提交没有改动它，不释放；段不存在、已经结束、为 `passed` 或 `failed`，或本次提交把它从 `checking` 退回 `accepted`，释放。`pending` 超过 3 个轮询周期仍不可见时标记为待对账并保持占用，`pending` 与 `available` 的计算不变；tick 对账时只处理仍然存在的预约：对应合并段存在、未结束且为 `checking` 或 `accepted` 时恢复为等价 `pending` 预约并刷新过期窗口，否则释放，读取候选后已经释放的预约不再重建。对账期间 job 出现在快照中时，该预约只从 `pending` 转为 `visible`，或在缺失时由检查运行观察重建为 `visible`，不重复扣减或重复计入。服务重启时从全部 `checking` 合并段与 `runs` 重建预约，GitHub 快照已包含的 job 记为 `visible`，其余记为 `pending`。
+仲裁者维护内存中的预约表，每条预约含 `target`、`segment_id`、`pool`、`demand`、`state`、`run_id`、`created_at`。`pool` 为 `hosted` 或 self-hosted label；`state` 为 `pending` 或 `visible`。检查获准时写 `pending` 预约；只有对应 job 真正出现在该 pool 的 GitHub 占用计数中时才转为 `visible`：hosted job 出现在 queued 或 in_progress 计数中，self-hosted job 达到 in_progress 且所在 runner 的 busy 计数已包含它；仅 run 或 check-run 可见不构成转换。检查结束、取消、作废、启动检查失败、非法意图或 `create_check_request` 永久失败回退为 `accepted`，以及 `create_check_request` 在已不活跃合并段上完成查找时删除预约：查到 open pull request 经 `finalizeCreatedCheckRequest` 释放，未查到或查找失败经现有释放检查释放。活跃合并段上的 `create_check_request` 瞬时失败或缺少 GitHub 客户端，以及非法意图或永久失败回退未成功时保留预约；已不活跃合并段缺少 GitHub 客户端时也保持 `pending` 并保留预约。`create_check_request` 动作的执行器在释放预约前，在 actor 的提交里重新读取合并段：段仍在 `checking`，或是等待启动的 `accepted` 且本次提交没有改动它，不释放；段不存在、已经结束、为 `passed` 或 `failed`，或本次提交把它从 `checking` 退回 `accepted`，释放。`pending` 超过 3 个轮询周期仍不可见时标记为待对账并保持占用，`pending` 与 `available` 的计算不变；tick 对账时只处理仍然存在的预约：对应合并段存在、未结束且为 `checking` 或 `accepted` 时恢复为等价 `pending` 预约并刷新过期窗口，否则释放，读取候选后已经释放的预约不再重建。对账期间 job 出现在快照中时，该预约只从 `pending` 转为 `visible`，或在缺失时由检查运行观察重建为 `visible`，不重复扣减或重复计入。服务重启时从全部 `checking` 合并段与 `runs` 重建预约，GitHub 快照已包含的 job 记为 `visible`，其余记为 `pending`。
 
 有效占用按 pool 计算，`pending` 只计 GitHub 快照尚未反映的本服务预约，`visible` 已包含在 `busy` 或 `in_progress` 中，不重复扣减：
 
@@ -1231,7 +1231,7 @@ target head 上按 required checks 身份过滤后的 completed checks 出现失
 启动时读取所有 `actions.status=pending` 的记录与所有未结束的合并段，按 `actions.kind` 逐个向 GitHub 对账，确认已生效的写 `done`，未生效的重新执行或保持 pending：
 
 - `land`：不由动作执行器处理，启动时的 tick 核实 target head；head 等于合并段 head 时补记 `landed` 与 `done`，其余按落地结果未定的规则处理。
-- `create_check_request`：按 branch 与 head 查询 GitHub 是否已有 open pull request，补记或重新创建。
+- `create_check_request`：按 branch 与 base 只读查找 GitHub 是否已有 open pull request。活跃合并段查到即补记结果，否则重新创建；合并段已不活跃时只查找、不创建，查到即补记结果并排入去重的 `close_check_request`，未查到写 `done` 并释放预约；查找失败按瞬时与永久失败分类，缺少 GitHub 客户端保持 `pending`。
 - `close_check_request`：open pull request 的查询结果为空即已关闭，写 `done`；否则关闭。
 - `delete_branch`：远端分支不存在（`not-found`）即已删除，写 `done`；分支 head 与意图记录的 `head` 不同时不删除，写 `done` 并记 INFO；意图没有 `head` 时照旧删除。对账时已经读过分支 head，不重复读取。
 - `cancel_run`：用 `WorkflowRun(runID)` 查状态；已结束、已取消、不存在或取消返回 409 即视为完成，否则调用 `CancelRun`。

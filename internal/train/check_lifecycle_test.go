@@ -41,6 +41,16 @@ type lcGitHub struct {
 	ensureErr      error
 	ensureCalls    int
 	ensureRequests []github.CheckRequest
+	findErr        error
+	findFound      bool
+	findRef        github.CheckRequestRef
+	findCalls      int
+	findRequests   []lcFindRequest
+}
+
+type lcFindRequest struct {
+	headBranch string
+	baseBranch string
 }
 
 func newLCGitHub() *lcGitHub {
@@ -90,6 +100,25 @@ func (g *lcGitHub) ensureSnapshot() (int, []github.CheckRequest) {
 	return g.ensureCalls, append([]github.CheckRequest(nil), g.ensureRequests...)
 }
 
+func (g *lcGitHub) setFindResult(ref github.CheckRequestRef, found bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.findRef = ref
+	g.findFound = found
+}
+
+func (g *lcGitHub) setFindError(err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.findErr = err
+}
+
+func (g *lcGitHub) findSnapshot() (int, []lcFindRequest) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.findCalls, append([]lcFindRequest(nil), g.findRequests...)
+}
+
 func (g *lcGitHub) RequiredChecks(ctx context.Context, target string) (github.RequiredChecks, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -127,6 +156,17 @@ func (g *lcGitHub) JobLog(ctx context.Context, jobID int64, _ int64) (string, er
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.logs[jobID], nil
+}
+
+func (g *lcGitHub) FindCheckRequest(ctx context.Context, headBranch, baseBranch string) (github.CheckRequestRef, bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.findCalls++
+	g.findRequests = append(g.findRequests, lcFindRequest{headBranch: headBranch, baseBranch: baseBranch})
+	if g.findErr != nil {
+		return github.CheckRequestRef{}, false, g.findErr
+	}
+	return g.findRef, g.findFound, nil
 }
 
 func (g *lcGitHub) EnsureCheckRequest(ctx context.Context, req github.CheckRequest) (github.CheckRequestRef, error) {
@@ -1347,6 +1387,9 @@ func TestCreateCheckRequestHandlerFlow(t *testing.T) {
 		if calls != 1 || len(requests) != 1 {
 			t.Fatalf("EnsureCheckRequest calls = %d requests = %d, want 1/1", calls, len(requests))
 		}
+		if findCalls, _ := env.gh.findSnapshot(); findCalls != 0 {
+			t.Fatalf("FindCheckRequest calls = %d, want 0 on active path", findCalls)
+		}
 		req := requests[0]
 		if req.HeadBranch != seg.Branch || req.BaseBranch != env.target || req.HeadSHA != seg.Head || req.Title == "" || req.Body == "" {
 			t.Fatalf("EnsureCheckRequest request = %+v", req)
@@ -1382,6 +1425,9 @@ func TestCreateCheckRequestHandlerFlow(t *testing.T) {
 		}
 		if calls, _ := env.gh.ensureSnapshot(); calls != 0 {
 			t.Fatalf("EnsureCheckRequest calls = %d, want 0", calls)
+		}
+		if findCalls, _ := env.gh.findSnapshot(); findCalls != 0 {
+			t.Fatalf("FindCheckRequest calls = %d, want 0 for prior result", findCalls)
 		}
 		if got := env.segment(seg.ID); got.CheckPR == nil || *got.CheckPR != 101 {
 			t.Fatalf("segment after reconcile = %+v", got)
@@ -1455,7 +1501,49 @@ func TestCreateCheckRequestHandlerFlow(t *testing.T) {
 		}
 	})
 
-	t.Run("inactive tracked segment releases without creating pr", func(t *testing.T) {
+	t.Run("inactive found records result and enqueues close", func(t *testing.T) {
+		env := newLCEnv(t, nil)
+		env.seedTarget(nil)
+		seg := env.seedSegment("train/main/inactive-found", "head-inactive-found", "segment", "failed", nil, nil)
+		env.arb.tracks[seg.ID] = true
+		env.gh.setFindResult(github.CheckRequestRef{Number: 202, URL: "https://example.test/pr/202", HeadSHA: "observed-head"}, true)
+		res, out, err := createCheckRequestHandler(env.svc, env.arb)(context.Background(), nil, newRow(env, seg, intentFor(env, seg)))
+		if err != nil || out != actionDone || res.Number != 202 || res.URL != "https://example.test/pr/202" || res.HeadSHA != "observed-head" {
+			t.Fatalf("handler result = %+v out=%q err=%v", res, out, err)
+		}
+		findCalls, findRequests := env.gh.findSnapshot()
+		if findCalls != 1 || len(findRequests) != 1 || findRequests[0].headBranch != seg.Branch || findRequests[0].baseBranch != env.target {
+			t.Fatalf("FindCheckRequest calls = %d requests = %+v, want one lookup for %s -> %s", findCalls, findRequests, seg.Branch, env.target)
+		}
+		if calls, _ := env.gh.ensureSnapshot(); calls != 0 {
+			t.Fatalf("EnsureCheckRequest calls = %d, want 0", calls)
+		}
+		env.act.mu.Lock()
+		pending := env.act.pendingResults[7]
+		env.act.mu.Unlock()
+		if pending.Number != 202 || pending.URL != "https://example.test/pr/202" || pending.HeadSHA != "observed-head" {
+			t.Fatalf("writePendingResult = %+v", pending)
+		}
+		actions := env.actions()
+		if len(actions) != 1 || actions[0].Kind != actionKindCloseCheckRequest || actions[0].Status != string(actionPending) {
+			t.Fatalf("close actions = %+v, want one pending", actions)
+		}
+		closeIntent, err := decodeActionIntent(actions[0])
+		if err != nil {
+			t.Fatalf("decode close intent: %v", err)
+		}
+		if closeIntent.Number != 202 || closeIntent.SegmentID != seg.ID || closeIntent.Branch != seg.Branch {
+			t.Fatalf("close intent = %+v", closeIntent)
+		}
+		if releases := env.arb.releaseSnapshot(); len(releases) != 1 || releases[0].segmentID != int(seg.ID) {
+			t.Fatalf("releases = %+v, want one", releases)
+		}
+		if got := env.segment(seg.ID); got.State != "failed" || got.CheckPR != nil {
+			t.Fatalf("segment after inactive found = %+v, want failed without check pr", got)
+		}
+	})
+
+	t.Run("inactive absent marks done and releases without creating pr", func(t *testing.T) {
 		env := newLCEnv(t, nil)
 		env.seedTarget(nil)
 		seg := env.seedSegment("train/main/inactive", "head-inactive", "segment", "failed", nil, nil)
@@ -1464,11 +1552,90 @@ func TestCreateCheckRequestHandlerFlow(t *testing.T) {
 		if err != nil || out != actionDone || res.Number != 0 {
 			t.Fatalf("handler result = %+v out=%q err=%v", res, out, err)
 		}
+		findCalls, findRequests := env.gh.findSnapshot()
+		if findCalls != 1 || len(findRequests) != 1 || findRequests[0].headBranch != seg.Branch || findRequests[0].baseBranch != env.target {
+			t.Fatalf("FindCheckRequest calls = %d requests = %+v, want one lookup", findCalls, findRequests)
+		}
 		if calls, _ := env.gh.ensureSnapshot(); calls != 0 {
 			t.Fatalf("EnsureCheckRequest calls = %d, want 0", calls)
 		}
+		if actions := env.actions(); len(actions) != 0 {
+			t.Fatalf("actions = %+v, want none", actions)
+		}
 		if releases := env.arb.releaseSnapshot(); len(releases) != 1 || releases[0].segmentID != int(seg.ID) {
 			t.Fatalf("releases = %+v, want one", releases)
+		}
+	})
+
+	t.Run("inactive lookup transient error stays pending without close or create", func(t *testing.T) {
+		env := newLCEnv(t, nil)
+		env.seedTarget(nil)
+		seg := env.seedSegment("train/main/inactive-error", "head-inactive-error", "segment", "failed", nil, nil)
+		env.arb.tracks[seg.ID] = true
+		env.gh.setFindError(&github.Error{Kind: github.GitHub, Status: 500, Message: "temporary"})
+		res, out, err := createCheckRequestHandler(env.svc, env.arb)(context.Background(), nil, newRow(env, seg, intentFor(env, seg)))
+		if err == nil || out != "" || res.ErrorKind != "github-error" {
+			t.Fatalf("handler result = %+v out=%q err=%v", res, out, err)
+		}
+		if findCalls, _ := env.gh.findSnapshot(); findCalls != 1 {
+			t.Fatalf("FindCheckRequest calls = %d, want 1", findCalls)
+		}
+		if calls, _ := env.gh.ensureSnapshot(); calls != 0 {
+			t.Fatalf("EnsureCheckRequest calls = %d, want 0", calls)
+		}
+		if actions := env.actions(); len(actions) != 0 {
+			t.Fatalf("actions = %+v, want none", actions)
+		}
+		if releases := env.arb.releaseSnapshot(); len(releases) != 1 || releases[0].segmentID != int(seg.ID) {
+			t.Fatalf("releases = %+v, want one for inactive lookup error", releases)
+		}
+	})
+
+	t.Run("inactive lookup auth error fails without close or create", func(t *testing.T) {
+		env := newLCEnv(t, nil)
+		env.seedTarget(nil)
+		seg := env.seedSegment("train/main/inactive-auth", "head-inactive-auth", "segment", "failed", nil, nil)
+		env.arb.tracks[seg.ID] = true
+		env.gh.setFindError(&github.Error{Kind: github.Auth, Status: 401, Message: "bad credentials"})
+		res, out, err := createCheckRequestHandler(env.svc, env.arb)(context.Background(), nil, newRow(env, seg, intentFor(env, seg)))
+		if err == nil || out != actionFailed || res.ErrorKind != "auth-error" {
+			t.Fatalf("handler result = %+v out=%q err=%v", res, out, err)
+		}
+		if findCalls, _ := env.gh.findSnapshot(); findCalls != 1 {
+			t.Fatalf("FindCheckRequest calls = %d, want 1", findCalls)
+		}
+		if calls, _ := env.gh.ensureSnapshot(); calls != 0 {
+			t.Fatalf("EnsureCheckRequest calls = %d, want 0", calls)
+		}
+		if actions := env.actions(); len(actions) != 0 {
+			t.Fatalf("actions = %+v, want none", actions)
+		}
+		if releases := env.arb.releaseSnapshot(); len(releases) != 1 || releases[0].segmentID != int(seg.ID) {
+			t.Fatalf("releases = %+v, want one for inactive lookup error", releases)
+		}
+	})
+
+	t.Run("inactive missing client stays pending", func(t *testing.T) {
+		env := newLCEnv(t, nil)
+		env.seedTarget(nil)
+		seg := env.seedSegment("train/main/inactive-noclient", "head-inactive-noclient", "segment", "failed", nil, nil)
+		env.arb.tracks[seg.ID] = true
+		env.svc.githubClient = nil
+		res, out, err := createCheckRequestHandler(env.svc, env.arb)(context.Background(), nil, newRow(env, seg, intentFor(env, seg)))
+		if err == nil || out != actionPending || res.ErrorKind != "github-error" || res.Error != "GitHub client is not configured" {
+			t.Fatalf("handler result = %+v out=%q err=%v", res, out, err)
+		}
+		if findCalls, _ := env.gh.findSnapshot(); findCalls != 0 {
+			t.Fatalf("FindCheckRequest calls = %d, want 0", findCalls)
+		}
+		if calls, _ := env.gh.ensureSnapshot(); calls != 0 {
+			t.Fatalf("EnsureCheckRequest calls = %d, want 0", calls)
+		}
+		if actions := env.actions(); len(actions) != 0 {
+			t.Fatalf("actions = %+v, want none", actions)
+		}
+		if releases := env.arb.releaseSnapshot(); len(releases) != 0 {
+			t.Fatalf("releases = %+v, want none while client is missing", releases)
 		}
 	})
 }
