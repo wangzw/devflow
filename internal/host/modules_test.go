@@ -29,9 +29,10 @@ import (
 )
 
 // TestDefaultModulesOrder checks that the production module list matches the
-// pre-train baseline order when train is disabled by default, inserts train
-// between session and ledger when train.enabled is true, and inserts observe
-// between stats and dashboard only when observe.enabled is true.
+// pre-train baseline order when train and observe are explicitly disabled
+// (zero-value Config and baseline-off testkit Harness semantics), inserts
+// train between session and ledger when train.enabled is true, and inserts
+// observe between stats and dashboard only when observe.enabled is true.
 func TestDefaultModulesOrder(t *testing.T) {
 	clk := testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	baseline := []string{
