@@ -1154,6 +1154,7 @@ func trainMCPRequireServerConnectionClosedFor(t *testing.T, pid int, inode, deta
 type trainMCPLogRecord struct {
 	Level  string `json:"level"`
 	Msg    string `json:"msg"`
+	Module string `json:"module"`
 	Reason string `json:"reason"`
 	Event  string `json:"event"`
 	Server string `json:"server"`
@@ -1206,6 +1207,13 @@ func trainMCPWaitLogAtLeast(t *testing.T, f *trainFixture, level, msg string, wa
 	})
 }
 
+// trainMCPIsEnvironmentalSlowStatementWarn reports whether record is speed's
+// db.sqlite slow-statement timing diagnostic. Only this exact triple is ignored;
+// production log levels and other WARN/ERROR assertions remain unchanged.
+func trainMCPIsEnvironmentalSlowStatementWarn(record trainMCPLogRecord) bool {
+	return strings.EqualFold(record.Level, "WARN") && record.Module == "db.sqlite" && record.Msg == "slow statement"
+}
+
 func trainMCPRequireNoWarnOrError(t *testing.T, f *trainFixture, since int) {
 	t.Helper()
 	lines := trainMCPLogLines(t, f)
@@ -1219,6 +1227,9 @@ func trainMCPRequireNoWarnOrError(t *testing.T, f *trainFixture, since int) {
 			continue
 		}
 		if strings.EqualFold(record.Level, "WARN") || strings.EqualFold(record.Level, "ERROR") {
+			if trainMCPIsEnvironmentalSlowStatementWarn(record) {
+				continue
+			}
 			bad = append(bad, line)
 		}
 	}

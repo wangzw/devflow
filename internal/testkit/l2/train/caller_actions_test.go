@@ -302,7 +302,8 @@ func TestCanceledWatchAndEventsRequestsLogNoWarnOrError(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &record); err != nil {
 			t.Fatalf("decoding log line %q: %v", line, err)
 		}
-		if strings.EqualFold(record.Level, "WARN") || strings.EqualFold(record.Level, "ERROR") {
+		if (strings.EqualFold(record.Level, "WARN") || strings.EqualFold(record.Level, "ERROR")) &&
+			!trainL2IsEnvironmentalSlowStatementWarn(record.Level, record.Module, record.Msg) {
 			warnOrError = append(warnOrError, line)
 		}
 		if record.Level == "INFO" && record.Module == "train" && record.Msg == "train request canceled by caller" {

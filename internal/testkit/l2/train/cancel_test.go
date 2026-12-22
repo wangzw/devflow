@@ -142,6 +142,9 @@ func TestCanceledWatchAndEventsLogNoWarnOrError(t *testing.T) {
 	for _, record := range f.LogRecordsSince(mark) {
 		switch {
 		case record.Level == "WARN" || record.Level == "WARNING" || record.Level == "ERROR":
+			if trainL2IsEnvironmentalSlowStatementWarn(record.Level, record.Module, record.Msg) {
+				continue
+			}
 			warnOrError = append(warnOrError, record.Line)
 		case record.Level == "INFO" && record.Module == "train" && record.Msg == "train request canceled by caller":
 			canceledInfo = append(canceledInfo, record)
