@@ -1381,8 +1381,8 @@ func TestReportAggregateCoversFullWindowBeyondLimit(t *testing.T) {
 		t.Fatalf("marshal report: %v", err)
 	}
 	var decoded map[string]any
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatalf("unmarshal report: %v", err)
+	if unmarshalErr := json.Unmarshal(raw, &decoded); unmarshalErr != nil {
+		t.Fatalf("unmarshal report: %v", unmarshalErr)
 	}
 	for _, key := range []string{"aggregate", "landed_durations", "voided_by_reason", "open_breakages", "breakage_seconds"} {
 		if _, ok := decoded[key]; ok {
