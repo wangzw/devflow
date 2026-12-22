@@ -228,8 +228,15 @@ func (s *service) UnitOf(tx *gorm.DB, project external.ProjectID, commit string)
 		ids[i] = int64(ev.ID)
 	}
 	var segmentRows []segmentCommitRow
-	if err := tx.Where("event_id IN ?", ids).Find(&segmentRows).Error; err != nil {
-		return 0, false, fmt.Errorf("ledger: finding segment commits: %w", err)
+	if err := forEachIDChunk(ids, func(chunk []int64) error {
+		var rows []segmentCommitRow
+		if err := tx.Where("event_id IN ?", chunk).Find(&rows).Error; err != nil {
+			return fmt.Errorf("ledger: finding segment commits: %w", err)
+		}
+		segmentRows = append(segmentRows, rows...)
+		return nil
+	}); err != nil {
+		return 0, false, err
 	}
 	commitsByEvent := make(map[EventID][]string, len(events))
 	for _, row := range segmentRows {

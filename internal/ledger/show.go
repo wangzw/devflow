@@ -730,10 +730,8 @@ func (s *service) showEvents(tx *gorm.DB, id ItemID) ([]ledgerEvent, error) {
 		return out, nil
 	}
 	ids := make([]EventID, len(rows))
-	values := make([]int64, len(rows))
 	for i, row := range rows {
 		ids[i] = row.ID
-		values[i] = int64(row.ID)
 	}
 	causes, metrics, err := loadEventExtras(tx, ids)
 	if err != nil {
@@ -748,8 +746,20 @@ func (s *service) showEvents(tx *gorm.DB, id ItemID) ([]ledgerEvent, error) {
 		return nil, err
 	}
 	var correctionRows []correctionRow
-	if err = tx.Where("event_id IN ?", values).Order("id ASC").Find(&correctionRows).Error; err != nil {
-		return nil, fmt.Errorf("ledger: loading event corrections: %w", err)
+	err = forEachIDChunk(ids, func(chunk []EventID) error {
+		values := make([]int64, len(chunk))
+		for i, id := range chunk {
+			values[i] = int64(id)
+		}
+		var rows []correctionRow
+		if loadErr := tx.Where("event_id IN ?", values).Order("id ASC").Find(&rows).Error; loadErr != nil {
+			return fmt.Errorf("ledger: loading event corrections: %w", loadErr)
+		}
+		correctionRows = append(correctionRows, rows...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	sessionSet := make(map[session.SessionID]bool)
 	addSession := func(ptr *session.SessionID) {
@@ -948,14 +958,18 @@ func (s *service) resolveEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEv
 	sort.Slice(targetWaitIDs, func(i, j int) bool { return targetWaitIDs[i] < targetWaitIDs[j] })
 
 	eventTargets := make(map[int64]eventRow, len(targetEventIDs))
-	if len(targetEventIDs) > 0 {
+	err := forEachIDChunk(targetEventIDs, func(chunk []int64) error {
 		var rows []eventRow
-		if err := tx.Select("id, item_id, event, deleted_at").Where("id IN ?", targetEventIDs).Find(&rows).Error; err != nil {
-			return nil, fmt.Errorf("ledger: loading cause events: %w", err)
+		if err := tx.Select("id, item_id, event, deleted_at").Where("id IN ?", chunk).Find(&rows).Error; err != nil {
+			return fmt.Errorf("ledger: loading cause events: %w", err)
 		}
 		for _, row := range rows {
 			eventTargets[int64(row.ID)] = row
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	itemIDSet := make(map[ItemID]bool)
 	for _, row := range eventTargets {
@@ -967,44 +981,60 @@ func (s *service) resolveEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEv
 	}
 	sort.Slice(itemIDs, func(i, j int) bool { return itemIDs[i] < itemIDs[j] })
 	itemTargets := make(map[ItemID]itemRow, len(itemIDs))
-	if len(itemIDs) > 0 {
+	err = forEachIDChunk(itemIDs, func(chunk []int64) error {
 		var rows []itemRow
-		if err := tx.Select("id, project_id, kind, issue").Where("id IN ?", itemIDs).Find(&rows).Error; err != nil {
-			return nil, fmt.Errorf("ledger: loading cause items: %w", err)
+		if loadErr := tx.Select("id, project_id, kind, issue").Where("id IN ?", chunk).Find(&rows).Error; loadErr != nil {
+			return fmt.Errorf("ledger: loading cause items: %w", loadErr)
 		}
 		for _, row := range rows {
 			itemTargets[row.ID] = row
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	decisionTargets := make(map[int64]decisionRow, len(targetDecisionIDs))
-	if len(targetDecisionIDs) > 0 {
+	err = forEachIDChunk(targetDecisionIDs, func(chunk []int64) error {
 		var rows []decisionRow
-		if err := tx.Select("id, project_id, question").Where("id IN ?", targetDecisionIDs).Find(&rows).Error; err != nil {
-			return nil, fmt.Errorf("ledger: loading cause decisions: %w", err)
+		if loadErr := tx.Select("id, project_id, question").Where("id IN ?", chunk).Find(&rows).Error; loadErr != nil {
+			return fmt.Errorf("ledger: loading cause decisions: %w", loadErr)
 		}
 		for _, row := range rows {
 			decisionTargets[int64(row.ID)] = row
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	pendingTargets := make(map[int64]pendingRow, len(targetPendingIDs))
-	if len(targetPendingIDs) > 0 {
+	err = forEachIDChunk(targetPendingIDs, func(chunk []int64) error {
 		var rows []pendingRow
-		if err := tx.Select("id, project_id, question").Where("id IN ?", targetPendingIDs).Find(&rows).Error; err != nil {
-			return nil, fmt.Errorf("ledger: loading cause pendings: %w", err)
+		if loadErr := tx.Select("id, project_id, question").Where("id IN ?", chunk).Find(&rows).Error; loadErr != nil {
+			return fmt.Errorf("ledger: loading cause pendings: %w", loadErr)
 		}
 		for _, row := range rows {
 			pendingTargets[int64(row.ID)] = row
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	waitTargets := make(map[int64]waitRow, len(targetWaitIDs))
-	if len(targetWaitIDs) > 0 {
+	err = forEachIDChunk(targetWaitIDs, func(chunk []int64) error {
 		var rows []waitRow
-		if err := tx.Select("id, kind, reason").Where("id IN ?", targetWaitIDs).Find(&rows).Error; err != nil {
-			return nil, fmt.Errorf("ledger: loading cause waits: %w", err)
+		if loadErr := tx.Select("id, kind, reason").Where("id IN ?", chunk).Find(&rows).Error; loadErr != nil {
+			return fmt.Errorf("ledger: loading cause waits: %w", loadErr)
 		}
 		for _, row := range rows {
 			waitTargets[int64(row.ID)] = row
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	projectIDs := make(map[external.ProjectID]bool)
@@ -1244,8 +1274,15 @@ func (s *service) showDecisions(tx *gorm.DB, rows []decisionRow) ([]ledgerDecisi
 		ids[i] = int64(row.ID)
 	}
 	var correctionRows []correctionRow
-	if err := tx.Where("decision_id IN ?", ids).Order("id ASC").Find(&correctionRows).Error; err != nil {
-		return nil, fmt.Errorf("ledger: loading decision corrections: %w", err)
+	if err := forEachIDChunk(ids, func(chunk []int64) error {
+		var rows []correctionRow
+		if err := tx.Where("decision_id IN ?", chunk).Order("id ASC").Find(&rows).Error; err != nil {
+			return fmt.Errorf("ledger: loading decision corrections: %w", err)
+		}
+		correctionRows = append(correctionRows, rows...)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	sessionSet := make(map[session.SessionID]bool)
 	for _, row := range rows {
