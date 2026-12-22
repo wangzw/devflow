@@ -175,10 +175,15 @@ func TestCanceledWatchAndEventsLogNoWarnOrError(t *testing.T) {
 // that deadline and keeps delivering events.
 func TestWriteTimeoutLongPollWatchAndStream(t *testing.T) {
 	const writeTimeout = 400 * time.Millisecond
-	f := startTrainFixture(t, testkit.WithConfig(func(c *host.Config) {
+	f := startTrainFixture(t)
+	f.PrepareTarget(f.Project, f.Target)
+	// Register the fixture under the normal harness timeout and only then
+	// tighten the host write timeout for the watch and event-stream phase.
+	f.H.Restart(testkit.WithConfig(func(c *host.Config) {
 		c.WriteTimeout = writeTimeout
 	}))
-	f.PrepareTarget(f.Project, f.Target)
+	f.HTTP.MustDo(t, http.MethodGet, "/api/v1/trains/config", nil,
+		trainL2WithoutProject(), trainL2WithSessionKey(f.Session.Key())).RequireOK(t)
 	mark := f.MarkLogs()
 
 	cursor := f.Status(f.Project, f.Target).Cursor
