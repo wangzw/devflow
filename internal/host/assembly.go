@@ -7,11 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/url"
 	"runtime"
 	"runtime/debug"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -124,10 +122,9 @@ func startRegistry(
 	}
 	webuiPresent := hasModuleNamed(modules, webui.ModuleName)
 
-	capture := &addressCapture{}
 	httpBaseModule := speedhttp.Module()
 	httpModule := wrapHTTPModule(httpBaseModule)
-	logModule := newCaptureLogModule(capture)
+	logModule := speedlog.Module()
 	dbModule := sqlite.Module()
 
 	reg := core.New()
@@ -180,7 +177,7 @@ func startRegistry(
 	actionReady := make(chan struct{})
 	var startupAborted atomic.Bool
 	action := func(actionCtx context.Context, actionReg *core.Registry) error {
-		if captureErr := inst.captureRuntime(actionReg, capture); captureErr != nil {
+		if captureErr := inst.captureRuntime(actionReg); captureErr != nil {
 			return captureErr
 		}
 		if writeErr := startWriteFingerprint(paths.Fingerprint, fingerprint); writeErr != nil {
@@ -300,12 +297,12 @@ func (i *Instance) waitForOpenConnections(openConnections func() int, limit time
 	}
 }
 
-func (i *Instance) captureRuntime(reg *core.Registry, capture *addressCapture) error {
-	addr := capture.address()
-	if addr == "" {
-		return errors.New("no listening address was captured")
-	}
+func (i *Instance) captureRuntime(reg *core.Registry) error {
 	router, err := core.Resolve[speedhttp.Router](reg)
+	if err != nil {
+		return err
+	}
+	addr, err := listenerAddress(router)
 	if err != nil {
 		return err
 	}
@@ -338,110 +335,22 @@ func (i *Instance) captureRuntime(reg *core.Registry, capture *addressCapture) e
 	return nil
 }
 
-type addressCapture struct {
-	mu   sync.Mutex
-	addr string
-}
-
-func (c *addressCapture) set(addr string) {
-	c.mu.Lock()
-	c.addr = addr
-	c.mu.Unlock()
-}
-
-func (c *addressCapture) address() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.addr
-}
-
-type captureLogger struct {
-	inner   speedlog.Logger
-	capture *addressCapture
-}
-
-func (l *captureLogger) Named(name string) *slog.Logger {
-	base := l.inner.Named(name)
-	if name != speedhttp.ModuleName {
-		return base
+// listenerAddress asks the router for the address the main listener actually
+// bound. Router does not embed the optional interface, so a router without it
+// fails the lookup rather than falling back to configured or logged values.
+func listenerAddress(router speedhttp.Router) (string, error) {
+	addresses, ok := router.(speedhttp.ListenerAddresses)
+	if !ok {
+		return "", fmt.Errorf("http router %T does not report listener addresses", router)
 	}
-	return slog.New(&captureHandler{next: base.Handler(), capture: l.capture})
-}
-
-func (l *captureLogger) Redaction() speedlog.Redaction { return l.inner.Redaction() }
-
-type captureHandler struct {
-	next    slog.Handler
-	capture *addressCapture
-}
-
-func (h *captureHandler) Enabled(ctx context.Context, level slog.Level) bool {
-	if level <= slog.LevelInfo {
-		return true
+	addr, err := addresses.ListenAddr(mainListenerName)
+	if err != nil {
+		return "", fmt.Errorf("look up bound address of listener %q: %w", mainListenerName, err)
 	}
-	return h.next.Enabled(ctx, level)
-}
-
-func (h *captureHandler) Handle(ctx context.Context, record slog.Record) error {
-	if addr, ok := recordedListeningAddress(record); ok {
-		h.capture.set(addr)
+	if addr == "" {
+		return "", fmt.Errorf("listener %q reported an empty bound address", mainListenerName)
 	}
-	if h.next.Enabled(ctx, record.Level) {
-		return h.next.Handle(ctx, record)
-	}
-	return nil
-}
-
-func (h *captureHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &captureHandler{next: h.next.WithAttrs(attrs), capture: h.capture}
-}
-
-func (h *captureHandler) WithGroup(name string) slog.Handler {
-	return &captureHandler{next: h.next.WithGroup(name), capture: h.capture}
-}
-
-func recordedListeningAddress(record slog.Record) (string, bool) {
-	var listener, address string
-	record.Attrs(func(attr slog.Attr) bool {
-		switch attr.Key {
-		case "listener":
-			if attr.Value.Kind() == slog.KindString {
-				listener = attr.Value.String()
-			}
-		case "address":
-			if attr.Value.Kind() == slog.KindString {
-				address = attr.Value.String()
-			}
-		}
-		return true
-	})
-	if listener == mainListenerName && address != "" {
-		return address, true
-	}
-	return "", false
-}
-
-func newCaptureLogModule(capture *addressCapture) core.Module {
-	base := speedlog.Module()
-	module := base
-	module.New = func(ctx context.Context, reg *core.Registry) (any, error) {
-		product, err := base.New(ctx, reg)
-		if err != nil {
-			return nil, err
-		}
-		inner, ok := product.(speedlog.Logger)
-		if !ok {
-			return nil, fmt.Errorf("log module delivered %T, which does not implement log.Logger", product)
-		}
-		return &captureLogger{inner: inner, capture: capture}, nil
-	}
-	module.Close = func(ctx context.Context, reg *core.Registry, instance any) error {
-		if wrapper, ok := instance.(*captureLogger); ok {
-			return base.Close(ctx, reg, wrapper.inner)
-		}
-		return base.Close(ctx, reg, instance)
-	}
-	return module
+	return addr, nil
 }
 
 // guardModulePanics converts a panic in a module lifecycle callback into an error

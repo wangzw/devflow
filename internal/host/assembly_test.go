@@ -359,3 +359,155 @@ func TestStartRegistryProblemResponder(t *testing.T) {
 		}
 	})
 }
+
+type listenerAddressTestRouter struct{}
+
+func (listenerAddressTestRouter) Endpoint(string) (speedhttp.Endpoint, error) {
+	return nil, speedhttp.ErrUnknownEndpoint
+}
+
+func (listenerAddressTestRouter) Endpoints() []string { return nil }
+
+type listenerAddressTestCapableRouter struct {
+	listenerAddressTestRouter
+	listenAddr func(string) (string, error)
+}
+
+func (r listenerAddressTestCapableRouter) ListenAddr(name string) (string, error) {
+	return r.listenAddr(name)
+}
+
+// TestListenerAddress checks the bound-address lookup used by startup: the
+// router's optional interface, the listener name it asks for, empty addresses,
+// and errors that keep the underlying sentinel.
+func TestListenerAddress(t *testing.T) {
+	t.Parallel()
+	t.Run("bound address", func(t *testing.T) {
+		t.Parallel()
+		var requested string
+		router := listenerAddressTestCapableRouter{listenAddr: func(name string) (string, error) {
+			requested = name
+			return "127.0.0.1:43210", nil
+		}}
+		addr, err := listenerAddress(router)
+		if err != nil {
+			t.Fatalf("listenerAddress: %v", err)
+		}
+		if addr != "127.0.0.1:43210" {
+			t.Errorf("listenerAddress = %q, want 127.0.0.1:43210", addr)
+		}
+		if requested != mainListenerName {
+			t.Errorf("ListenAddr asked for listener %q, want %q", requested, mainListenerName)
+		}
+	})
+	t.Run("missing optional interface", func(t *testing.T) {
+		t.Parallel()
+		if addr, err := listenerAddress(listenerAddressTestRouter{}); err == nil {
+			t.Fatalf("listenerAddress returned %q without error for a router lacking ListenerAddresses", addr)
+		}
+	})
+	t.Run("wrapped sentinel", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name     string
+			sentinel error
+		}{
+			{name: "unknown listener", sentinel: speedhttp.ErrUnknownListener},
+			{name: "not accepting", sentinel: speedhttp.ErrNotAccepting},
+		} {
+			tc := tc
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				cause := fmt.Errorf("router lookup failed: %w", tc.sentinel)
+				router := listenerAddressTestCapableRouter{listenAddr: func(string) (string, error) {
+					return "", cause
+				}}
+				_, err := listenerAddress(router)
+				if err == nil {
+					t.Fatal("listenerAddress succeeded, want error")
+				}
+				if !errors.Is(err, tc.sentinel) {
+					t.Errorf("error %v does not wrap %v", err, tc.sentinel)
+				}
+				if !errors.Is(err, cause) {
+					t.Errorf("error %v does not preserve the router error", err)
+				}
+			})
+		}
+	})
+	t.Run("empty address", func(t *testing.T) {
+		t.Parallel()
+		router := listenerAddressTestCapableRouter{listenAddr: func(string) (string, error) {
+			return "", nil
+		}}
+		if addr, err := listenerAddress(router); err == nil {
+			t.Fatalf("listenerAddress accepted empty address %q", addr)
+		}
+	})
+}
+
+func listenerAddressTestRegistry(t *testing.T, router speedhttp.Router) *core.Registry {
+	t.Helper()
+	reg := core.New()
+	reg.Register(core.Module{
+		Name:     "listener-address-test-router",
+		Provides: []core.Provision{{Token: (*speedhttp.Router)(nil), Exclusive: true}},
+	})
+	reg.Supply(router, "listener-address-test-router")
+	return reg
+}
+
+// TestCaptureRuntimeListenerAddressFailure checks that a router without
+// ListenerAddresses, or one whose lookup fails, fails runtime capture before
+// any address or teardown handle is recorded.
+func TestCaptureRuntimeListenerAddressFailure(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		router   speedhttp.Router
+		sentinel error
+	}{
+		{name: "missing optional interface", router: listenerAddressTestRouter{}},
+		{
+			name: "unknown listener",
+			router: listenerAddressTestCapableRouter{listenAddr: func(string) (string, error) {
+				return "", fmt.Errorf("unknown: %w", speedhttp.ErrUnknownListener)
+			}},
+			sentinel: speedhttp.ErrUnknownListener,
+		},
+		{
+			name: "not accepting",
+			router: listenerAddressTestCapableRouter{listenAddr: func(string) (string, error) {
+				return "", fmt.Errorf("not bound: %w", speedhttp.ErrNotAccepting)
+			}},
+			sentinel: speedhttp.ErrNotAccepting,
+		},
+		{
+			name: "empty address",
+			router: listenerAddressTestCapableRouter{listenAddr: func(string) (string, error) {
+				return "", nil
+			}},
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			inst := &Instance{}
+			err := inst.captureRuntime(listenerAddressTestRegistry(t, tc.router))
+			if err == nil {
+				t.Fatal("captureRuntime succeeded, want error")
+			}
+			if tc.sentinel != nil && !errors.Is(err, tc.sentinel) {
+				t.Errorf("captureRuntime error %v does not wrap %v", err, tc.sentinel)
+			}
+			if inst.Addr() != "" {
+				t.Errorf("instance address = %q after failed capture, want empty", inst.Addr())
+			}
+			if inst.registry != nil || inst.httpInstance != nil || inst.dbInstance != nil || inst.logInstance != nil ||
+				inst.killHTTP != nil || inst.closeDB != nil || inst.closeLog != nil {
+				t.Error("failed capture recorded runtime handles")
+			}
+		})
+	}
+}

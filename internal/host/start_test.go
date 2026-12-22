@@ -514,8 +514,24 @@ func TestStartModuleStartBeforeListener(t *testing.T) {
 	}
 }
 
-// TestStartAddrAndLock checks that Addr reports the bound address and the lock
-// file records it at port 0, a fixed port and error log level.
+func startTestStopAndAssertAddress(t *testing.T, inst *Instance, dir, addr string) {
+	t.Helper()
+	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := inst.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if inst.Addr() != addr {
+		t.Errorf("Addr() after Stop = %q, want %q", inst.Addr(), addr)
+	}
+	if info := startTestReadLock(t, dir); info.Address != addr {
+		t.Errorf("lock file address after Stop = %q, want %q", info.Address, addr)
+	}
+}
+
+// TestStartAddrAndLock checks that Addr reports the bound address, the lock
+// file records it at port 0, a fixed port and error log level, and both keep
+// the address after Stop.
 func TestStartAddrAndLock(t *testing.T) {
 	t.Parallel()
 	t.Run("port zero", func(t *testing.T) {
@@ -535,6 +551,7 @@ func TestStartAddrAndLock(t *testing.T) {
 			t.Errorf("lock file address = %q, Addr() = %q", info.Address, inst.Addr())
 		}
 		startTestAssertHealthy(t, client, inst)
+		startTestStopAndAssertAddress(t, inst, dir, inst.Addr())
 	})
 	t.Run("fixed port", func(t *testing.T) {
 		t.Parallel()
@@ -568,6 +585,7 @@ func TestStartAddrAndLock(t *testing.T) {
 			t.Errorf("lock file address = %q, want %q", info.Address, addr)
 		}
 		startTestAssertHealthy(t, client, inst)
+		startTestStopAndAssertAddress(t, inst, dir, addr)
 	})
 	t.Run("error log level", func(t *testing.T) {
 		t.Parallel()
@@ -587,6 +605,7 @@ func TestStartAddrAndLock(t *testing.T) {
 			t.Errorf("lock file address = %q, Addr() = %q", info.Address, inst.Addr())
 		}
 		startTestAssertHealthy(t, client, inst)
+		startTestStopAndAssertAddress(t, inst, dir, inst.Addr())
 	})
 }
 
@@ -1549,6 +1568,67 @@ func TestStartFailureKinds(t *testing.T) {
 		startTestAssertLockFree(t, dir)
 	})
 
+	t.Run("listener address lookup failure", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name     string
+			router   speedhttp.Router
+			sentinel error
+		}{
+			{name: "missing optional interface", router: listenerAddressTestRouter{}},
+			{
+				name: "unknown listener",
+				router: listenerAddressTestCapableRouter{listenAddr: func(string) (string, error) {
+					return "", fmt.Errorf("unknown: %w", speedhttp.ErrUnknownListener)
+				}},
+				sentinel: speedhttp.ErrUnknownListener,
+			},
+			{
+				name: "not accepting",
+				router: listenerAddressTestCapableRouter{listenAddr: func(string) (string, error) {
+					return "", fmt.Errorf("not bound: %w", speedhttp.ErrNotAccepting)
+				}},
+				sentinel: speedhttp.ErrNotAccepting,
+			},
+		} {
+			tc := tc
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				recorder := &startTestRecorder{}
+				modules := func(Config) []core.Module {
+					return []core.Module{newStartTestModule(startTestModuleSpec{
+						name:     "start-listener-address-fail",
+						instance: &struct{}{},
+						recorder: recorder,
+						cb: startTestCallbacks{
+							start: func(context.Context, *core.Registry, any) error {
+								_, err := listenerAddress(tc.router)
+								return err
+							},
+							stop: startTestNoopStage,
+						},
+					})}
+				}
+				_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+				startTestExpectStartError(t, err, StartModule)
+				if tc.sentinel != nil && !errors.Is(err, tc.sentinel) {
+					t.Errorf("Start error %v does not wrap %v", err, tc.sentinel)
+				}
+				if tc.sentinel == nil && !strings.Contains(err.Error(), "does not report listener addresses") {
+					t.Errorf("Start error %v does not explain the missing ListenerAddresses interface", err)
+				}
+				got := recorder.snapshot()
+				for _, want := range []string{"start start-listener-address-fail", "stop start-listener-address-fail"} {
+					if !slices.Contains(got, want) {
+						t.Errorf("events after listener address failure %v do not contain %q", got, want)
+					}
+				}
+				startTestAssertLockFree(t, dir)
+			})
+		}
+	})
+
 	t.Run("declared migrations invalid", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
@@ -2135,8 +2215,21 @@ func TestStartEnvironmentIgnored(t *testing.T) {
 	foundListening := false
 	for _, record := range startTestLogRecords(t, dir) {
 		message, _ := record["msg"].(string)
+		if message != "an HTTP listener is listening" {
+			continue
+		}
+		listener, _ := record["listener"].(string)
 		address, _ := record["address"].(string)
-		if message == "an HTTP listener is listening" && address == inst.Addr() {
+		configured, _ := record["configured"].(string)
+		tls, _ := record["tls"].(bool)
+		endpoints, _ := record["endpoints"].([]any)
+		names := make([]string, 0, len(endpoints))
+		for _, endpoint := range endpoints {
+			name, _ := endpoint.(string)
+			names = append(names, name)
+		}
+		if listener == mainListenerName && address == inst.Addr() && configured == cfg.Address &&
+			!tls && slices.Equal(names, []string{endpointAPIName, endpointDashboardName, endpointOpsName, endpointOtelName}) {
 			foundListening = true
 			break
 		}
