@@ -24,7 +24,7 @@ observe 端点不推送。会话事件由 train 的 `train.event` MCP events 订
 - 定义事件 schema 的主版本、兼容规则与 payload 稳定面，并在读取时校验与映射。
 - 把 `train.report` 投影为单 target 或跨 target 的报告，计算合计、加权首轮通过率、合并中位耗时、断枝时长与 CI 优化指标。
 - 定义指标集合，从快照、报告与进程内指标记录器生成 gauge、counter 与 histogram，经 OpenTelemetry 上报，并以 Prometheus 文本格式暴露同一组样本。
-- 在 `observe.enabled` 与 `observe.metrics` 同时为 true 时注册接口耗时观察中间件，记录 operation 处理耗时与长轮询等待；中间件只对已注册 operation 路由计量一次。
+- 在 `observe.enabled` 与 `observe.metrics` 同时为 true 时注册接口耗时观察中间件，记录 operation 处理耗时与长轮询等待；中间件在 `c.Next()` 之后经 `speedhttp.OperationOf` 读取 operationId，只对 `train.*` 与 `observe.*`（排除 `train.watch`）的 operation 路由计量一次，未匹配路由、普通路由与其他模块 operation 不记录。
 - 定义 observe 自己的结构化日志字段与记录，不改变 speed log 的格式、目的地与脱敏；值形态脱敏仍由 speed log 负责，规则含启动时登记的 GitHub token 形态。
 - 注册只读 HTTP 端点，直接经 `train.ManagerService` 解析项目并调用对应 `Service` 的只读 operation。
 - observe OpenAPI fragment 延后到 phase 4；Task 3 的 `/openapi.json` 不包含 observe 路径。未来 fragment 使用 `devflow.observe.*` 名称、确认的 Accept/头和新错误契约，不暴露 MCP 工具。
@@ -336,7 +336,7 @@ target 的 `phase` 按以下优先级取第一个成立的取值：
 | `devflow_check_wait_seconds`、`devflow_land_wait_seconds`、`devflow_failure_wait_seconds` | 1、5、15、30、60、120、300、600、1800 |
 | `devflow_breakage_duration_seconds` | 60、300、600、1800、3600、14400、86400 |
 
-`operation` 标签取 operationId。MCP 工具调用重放的 HTTP 请求按对应 operation 计一次，MCP 传输层请求与 `/mcp` 的 `events/*` 订阅请求不在 operation 路由，不另计；observe 经 `ManagerService` 直接读取 train，不发起 HTTP operation 重放，因此不重复计量。长轮询 operation 的处理耗时不包含实际等待，等待时长单独记入 `devflow_events_wait_seconds`。HTTP `train.watch` 是长连接 SSE，不记入 `devflow_operation_duration_seconds`，观察中间件在路由匹配时跳过它。Guard 重放的 `train.status` 是普通 operation 请求，按普通 `train.status` 请求计一个样本，一次重放计一个样本；订阅打开与事件投递都不增加 operation 样本。
+`operation` 标签取 operationId。MCP 工具调用重放的 HTTP 请求按对应 operation 计一次，MCP 传输层请求与 `/mcp` 的 `events/*` 订阅请求不在 operation 路由，不另计；observe 经 `ManagerService` 直接读取 train，不发起 HTTP operation 重放，因此不重复计量。长轮询 operation 的处理耗时不包含实际等待，等待时长单独记入 `devflow_events_wait_seconds`。HTTP `train.watch` 是长连接 SSE，不记入 `devflow_operation_duration_seconds`，观察中间件按 `speedhttp.OperationOf` 取得的 operationId 显式排除它。Guard 重放的 `train.status` 是普通 operation 请求，按普通 `train.status` 请求计一个样本，一次重放计一个样本；订阅打开与事件投递都不增加 operation 样本。
 
 指标集合使用 gauge、counter 与 histogram。比率限制在 0 到 1；时长、计数与年龄小于 0 时取 0。`devflow_*_30d` 与报告直方图是 30 天窗口快照，不保证单调；`devflow_observe_*` 计数器与进程内直方图（operation、events wait、github request、tick）由本进程维护，重启后归零。报告直方图按窗口内完成事件计算，分桶与上表一致。
 
@@ -526,7 +526,7 @@ type Reader interface {
 - `RecordHistogram` 按指标定义表校验指标名、标签键与标签值；未知名称、未知标签或非法值丢弃样本，不 panic，不阻塞调用方。合法样本同时写入进程内累计桶与可用的同步 OTel Histogram 仪器，OTel 不通过收集回调重放桶。
 - 记录器按指标名与标签组合保存累计桶计数与和，并发安全；标签组合数由固定枚举与 `allowed-targets` 限定，`train.max-targets` 限制动态 target 记录总数；检查或 job 名称不进入记录器。
 - `Histograms` 返回按指标名与标签排序的副本；进程内直方图随进程生命周期，重启后归零。
-- observe 在 serve 装配时向 `api` 端点注册 `StageObserve` 观察中间件。中间件只记录已注册 operation 路由：MCP 传输层、静态路由与 HTTP `train.watch` 跳过，MCP 工具调用重放的 operation 路由计一次；`/mcp` 的 events 订阅请求不在 operation 路由，不计入；observe 经 `ManagerService` 直接读取 train，不经过 HTTP operation 路由，因此这些读取不重复计入 operation 指标。Guard 重放的 `train.status` 是普通 operation 请求，按普通 `train.status` 请求计一个样本，一次重放计一个样本。中间件在上下文中放入一个可变的 wait 计量器，`train.events` 与 `observe.changes` 的 handler 向它累加实际等待秒数；中间件从总耗时扣除后记入 operation 耗时，等待时长单独记入 events wait。
+- observe 在 serve 装配时向 `api` 端点注册 `StageObserve` 观察中间件。中间件在 `c.Next()` 返回后经 `speedhttp.OperationOf` 读取本次请求实际匹配的 operationId，仅当取得非空 ID 且带 `train.` 或 `observe.` 前缀并排除 `train.watch` 时记录指标；未匹配路由、普通路由、其他模块 operation 与空 operationId 都不记录，MCP 传输层、静态路由与 HTTP `train.watch` 因此不计入。MCP 工具调用重放的 operation 路由按目标 operation 计一次；`/mcp` 的 events 订阅请求不在 operation 路由，不计入；observe 经 `ManagerService` 直接读取 train，不经过 HTTP operation 路由，因此这些读取不重复计入 operation 指标。Guard 重放的 `train.status` 是普通 operation 请求，按普通 `train.status` 请求计一个样本，一次重放计一个样本。中间件在上下文中放入一个可变的 wait 计量器，`train.events` 与 `observe.changes` 的 handler 向它累加实际等待秒数；中间件从总耗时扣除后记入 operation 耗时，等待时长单独记入 events wait。
 - `observe.enabled` 或 `observe.metrics` 为 false 时不装配 `metrics.Module()`、不注册中间件，宿主注入空记录器；train 与共享 GitHub 客户端收到 nil 或空实现时跳过记录，默认关闭行为不变。
 
 ## 核心算法与流程
@@ -642,6 +642,6 @@ observe 没有写事务。它只通过只读连接枚举已登记项目，不读
 | cursor 变更流、长轮询、schema 版本与兼容校验 | 已实现（#468 的 #469 至 #471） | `internal/observe/changes.go` `handleChanges`、`projectEvents`、`parseSchemaVersion`、`parseCursor`、`parseWait`、`isKnownEventType` |
 | 报告投影与跨 target 聚合 | 已实现 | `internal/observe/report.go` `handleReport`、`internal/observe/report.go` `projectTargetReport`、`internal/observe/report.go` `computeReportTotals`、`internal/observe/report.go` `reportTargets` |
 | 指标目录、OpenTelemetry 上报、计数器与 Prometheus 端点 | 已实现（#420 + #468） | `internal/metrics/catalog.go`、`internal/metrics/recorder.go`、`internal/observe/counters.go`、`internal/observe/otel.go` `registerOTel`、`internal/observe/metrics_collect.go`、`internal/observe/metrics_endpoint.go` `handleMetrics`、`internal/observe/prometheus.go` `renderPrometheus` |
-| 观察中间件与 operation 映射 | 已实现（#468 的 #469 至 #471） | `internal/observe/middleware.go` `newObserveMiddleware`、`internal/observe/operation_map.go` `buildObserveOperationMap`；仅在 observe 与 metrics 同时启用时注册 |
+| 观察中间件 | 已实现（#468 的 #469 至 #471） | `internal/observe/middleware.go` `newObserveMiddleware`（`c.Next()` 后经 `speedhttp.OperationOf` 取得 operationId）；仅在 observe 与 metrics 同时启用时注册 |
 | observe OpenAPI fragment | 延后到 phase 4 | Task 3 不生成也不合并 observe 路径，未来 fragment 使用 `devflow.observe.*` 且不暴露 MCP 工具 |
 | 结构化日志字段与 observe 记录 | 已实现 | `internal/observe/handlers.go` `logObserveReadFailed`、`internal/observe/changes.go` `logSchemaIncompatible`、`internal/observe/metrics_collect.go` `logCollectFailed`、`internal/observe/report.go` `warnTargetFailed` |

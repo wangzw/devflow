@@ -19,12 +19,11 @@ import (
 const observeMiddlewareOrder = 100
 
 type middlewareOptions struct {
-	Operations map[routeKey]string
-	Recorder   metrics.Recorder
-	Clock      clock.Clock
-	Counters   counterRecorder
-	SkipPath   func(path string) bool
-	Project    func(ctx context.Context) (string, bool)
+	Recorder metrics.Recorder
+	Clock    clock.Clock
+	Counters counterRecorder
+	SkipPath func(path string) bool
+	Project  func(ctx context.Context) (string, bool)
 }
 
 func newObserveMiddleware(opts middlewareOptions) speedhttp.Middleware {
@@ -46,20 +45,17 @@ func newObserveMiddleware(opts middlewareOptions) speedhttp.Middleware {
 				c.Next()
 				return
 			}
-			operation, ok := opts.Operations[routeKey{
-				Method: strings.ToUpper(request.Method),
-				Route:  c.FullPath(),
-			}]
-			if !ok || operation == "" || operation == "train.watch" {
-				c.Next()
-				return
-			}
-
 			meter := metrics.NewWaitMeter()
 			c.Request = request.WithContext(metrics.WithWaitMeter(request.Context(), meter))
 			start := clk.Now()
 			c.Next()
 			elapsed := clk.Now().Sub(start)
+
+			operation, ok := speedhttp.OperationOf(c.Request.Context())
+			if !ok || operation == "" || operation == "train.watch" ||
+				(!strings.HasPrefix(operation, "train.") && !strings.HasPrefix(operation, "observe.")) {
+				return
+			}
 
 			wait := meter.Total()
 			if wait < 0 {

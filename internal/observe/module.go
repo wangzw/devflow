@@ -233,10 +233,9 @@ func initModule(reg *core.Registry, instance any) error {
 	if m.cfg.Enabled && m.cfg.Metrics {
 		endpoint.Route(http.MethodGet, observeMetricsPath, metricsOperation.Handle(m.metrics.handleMetrics))
 		endpoint.Use(newObserveMiddleware(middlewareOptions{
-			Operations: buildObserveOperationMap(true, reg),
-			Recorder:   m.recorder,
-			Clock:      m.clock,
-			Counters:   m.counters,
+			Recorder: m.recorder,
+			Clock:    m.clock,
+			Counters: m.counters,
 		}))
 	}
 	if m.otel != nil {

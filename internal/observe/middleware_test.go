@@ -1,17 +1,21 @@
 package observe
 
 import (
+	"bytes"
 	"context"
 	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	speedconfig "github.com/vislake/speed/pkg/config"
+	jsonformat "github.com/vislake/speed/pkg/config/format/json"
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
 	speedhttp "github.com/vislake/speed/pkg/http"
@@ -100,14 +104,6 @@ func requireObserveMiddleware(t *testing.T, uses []speedhttp.Middleware) speedht
 	return mw
 }
 
-func observeMiddlewareTestOperations() map[routeKey]string {
-	operations := observeRouteOperations(true)
-	operations[routeKey{Method: http.MethodGet, Route: "/api/v1/trains/:target/events"}] = "train.events"
-	operations[routeKey{Method: http.MethodPost, Route: "/api/v1/trains/submit"}] = "train.submit"
-	operations[routeKey{Method: http.MethodGet, Route: "/api/v1/trains/:target/watch"}] = "train.watch"
-	return operations
-}
-
 func findObserveMiddlewareHistogram(t *testing.T, histograms []metrics.Histogram, name string, labels metrics.Labels) metrics.Histogram {
 	t.Helper()
 	for _, histogram := range histograms {
@@ -117,16 +113,6 @@ func findObserveMiddlewareHistogram(t *testing.T, histograms []metrics.Histogram
 	}
 	t.Fatalf("histogram %s %v not found in %+v", name, labels, histograms)
 	return metrics.Histogram{}
-}
-
-func observeMiddlewareTestEngine(t *testing.T, mw speedhttp.Middleware) *gin.Engine {
-	t.Helper()
-	gin.SetMode(gin.TestMode)
-	engine := gin.New()
-	if mw.Handler != nil {
-		engine.Use(mw.Handler)
-	}
-	return engine
 }
 
 func observeMiddlewareTestSupplyMetrics(t *testing.T, reg *core.Registry) (metrics.Recorder, metrics.Reader) {
@@ -143,8 +129,149 @@ func observeMiddlewareTestSupplyMetrics(t *testing.T, reg *core.Registry) (metri
 	return recorder, reader
 }
 
+const observeMiddlewareTestConfigDocument = `{
+  "http": {
+    "listeners": {
+      "main": {"address": "127.0.0.1:0", "write-timeout": "5s", "drain-timeout": "2s"}
+    },
+    "endpoints": {
+      "api": {"listener": "main", "prefixes": ["/api"]}
+    }
+  }
+}`
+
+type observeMiddlewareTestConfigSource struct {
+	document []byte
+}
+
+func (observeMiddlewareTestConfigSource) Scheme() string { return "observe-middleware" }
+
+func (s observeMiddlewareTestConfigSource) Fetch(context.Context, *url.URL) ([]byte, string, error) {
+	return bytes.Clone(s.document), "json", nil
+}
+
+type observeMiddlewareTestServer struct {
+	dispatcher speedhttp.Dispatcher
+}
+
+// newObserveMiddlewareTestServer assembles a real speed endpoint so operation
+// handlers and the observe layer share speed's request operation-ID slot.
+func newObserveMiddlewareTestServer(t *testing.T, setup func(api speedhttp.Endpoint)) *observeMiddlewareTestServer {
+	t.Helper()
+	served := make(chan struct{})
+
+	reg := core.New()
+	reg.Register(speedconfig.Module())
+	reg.Register(jsonformat.Module())
+	reg.Register(speedhttp.Module())
+	reg.Register(core.Module{
+		Name:     "observe-middleware-test",
+		Requires: []core.Requirement{{Token: (*speedhttp.Router)(nil)}},
+		Resources: []any{
+			observeMiddlewareTestConfigSource{document: []byte(observeMiddlewareTestConfigDocument)},
+		},
+		Init: func(_ context.Context, reg *core.Registry, _ any) error {
+			router, err := core.Resolve[speedhttp.Router](reg)
+			if err != nil {
+				return err
+			}
+			api, err := router.Endpoint("api")
+			if err != nil {
+				return err
+			}
+			setup(api)
+			return nil
+		},
+		Serve: func(context.Context, *core.Registry, any) error {
+			close(served)
+			return nil
+		},
+	})
+
+	reader, err := speedconfig.Load(t.Context(), reg, []string{"--config", "observe-middleware:config"})
+	if err != nil {
+		t.Fatalf("loading the observe middleware speed config: %v", err)
+	}
+	reg.Supply(reader, speedconfig.ModuleName)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() { result <- reg.Run(ctx) }()
+	select {
+	case <-served:
+	case runErr := <-result:
+		cancel()
+		t.Fatalf("the observe middleware speed assembly stopped before serving: %v", runErr)
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("the observe middleware speed assembly did not reach Serve within 5s")
+	}
+
+	dispatcher, err := core.Resolve[speedhttp.Dispatcher](reg)
+	if err != nil {
+		cancel()
+		t.Fatalf("resolving the speed dispatcher: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case runErr := <-result:
+			if runErr != nil {
+				t.Errorf("the observe middleware speed assembly stopped with an error: %v", runErr)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("the observe middleware speed assembly did not stop within 5s")
+		}
+	})
+	return &observeMiddlewareTestServer{dispatcher: dispatcher}
+}
+
+func (s *observeMiddlewareTestServer) dispatch(t *testing.T, method, path string, headers ...map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(method, path, nil)
+	for _, set := range headers {
+		for name, value := range set {
+			request.Header.Set(name, value)
+		}
+	}
+	recorder := httptest.NewRecorder()
+	if err := s.dispatcher.Dispatch(t.Context(), "api", recorder, request); err != nil {
+		t.Fatalf("dispatching %s %s: %v", method, path, err)
+	}
+	return recorder
+}
+
+func observeMiddlewareTestResponses(statuses ...int) []speedhttp.Response {
+	responses := make([]speedhttp.Response, len(statuses))
+	for index, status := range statuses {
+		responses[index] = speedhttp.Response{
+			Status:      status,
+			Description: http.StatusText(status),
+			Headers:     []speedhttp.Header{{Name: "X-Original", Value: "keep"}},
+		}
+	}
+	return responses
+}
+
+func newObserveMiddlewareTestOperation(id, method, path string, statuses ...int) speedhttp.ReplyOperation[struct{}] {
+	return speedhttp.NewReplyOperation[struct{}](
+		id, method, path, "", "", nil, observeMiddlewareTestResponses(statuses...),
+	)
+}
+
+type observeMiddlewareTestLimitInput struct {
+	Limit int `query:"limit"`
+}
+
+type observeMiddlewareTestObservation struct {
+	waited bool
+	id     string
+	ok     bool
+}
+
 // TestObserveMiddlewareRecordsOperationAndWaitHistograms checks WaitMeter
-// injection, duration excluding wait and the two recorded histograms.
+// injection, duration excluding wait, both histograms and binding refusals
+// through a real speed operation route.
 func TestObserveMiddlewareRecordsOperationAndWaitHistograms(t *testing.T) {
 	cases := []struct {
 		name             string
@@ -223,37 +350,44 @@ func TestObserveMiddlewareRecordsOperationAndWaitHistograms(t *testing.T) {
 			recorder, reader := metrics.NewWithMeterProvider(nil)
 			clock := newObserveMiddlewareTestClock()
 			mw := newObserveMiddleware(middlewareOptions{
-				Operations: observeMiddlewareTestOperations(),
-				Recorder:   recorder,
-				Clock:      clock,
+				Recorder: recorder,
+				Clock:    clock,
 			})
-			engine := observeMiddlewareTestEngine(t, mw)
-			engine.Handle(tc.method, tc.route, func(c *gin.Context) {
-				meter := metrics.WaitMeterFrom(c.Request.Context())
-				if meter == nil {
-					t.Error("handler context has no WaitMeter")
-				} else if tc.wait != 0 {
-					meter.AddWait(tc.wait)
-				}
-				clock.Advance(tc.elapsed)
+			statuses := []int{tc.status}
+			if tc.status < 200 || tc.status >= 300 {
+				statuses = []int{http.StatusOK, tc.status}
+			}
+			operation := newObserveMiddlewareTestOperation(tc.operation, tc.method, tc.route, statuses...)
+			server := newObserveMiddlewareTestServer(t, func(api speedhttp.Endpoint) {
+				api.Use(mw)
 				if tc.zeroStatusWriter {
-					c.Writer = observeMiddlewareTestZeroStatusWriter{ResponseWriter: c.Writer}
+					api.Use(speedhttp.Middleware{
+						Name:  "observe-middleware-test-zero-status",
+						Stage: speedhttp.StageGuard,
+						Handler: func(c *gin.Context) {
+							c.Writer = observeMiddlewareTestZeroStatusWriter{ResponseWriter: c.Writer}
+							c.Next()
+						},
+					})
 				}
-				c.Header("X-Original", "keep")
-				c.String(tc.status, "response-body")
+				api.Route(operation.Method, operation.Path, operation.Handle(func(ctx context.Context, _ struct{}, _ *speedhttp.Meta) (speedhttp.Reply, error) {
+					meter := metrics.WaitMeterFrom(ctx)
+					if meter == nil {
+						t.Error("handler context has no WaitMeter")
+					} else if tc.wait != 0 {
+						meter.AddWait(tc.wait)
+					}
+					clock.Advance(tc.elapsed)
+					return speedhttp.EmptyReply(tc.status), nil
+				}))
 			})
 
-			request := httptest.NewRequest(tc.method, tc.requestPath, nil)
-			response := httptest.NewRecorder()
-			engine.ServeHTTP(response, request)
+			response := server.dispatch(t, tc.method, tc.requestPath)
 			if response.Code != tc.status {
 				t.Errorf("response status = %d, want %d", response.Code, tc.status)
 			}
 			if got := response.Header().Get("X-Original"); got != "keep" {
 				t.Errorf("X-Original = %q, want keep", got)
-			}
-			if got := response.Body.String(); got != "response-body" {
-				t.Errorf("response body = %q, want response-body", got)
 			}
 
 			histograms := reader.Histograms()
@@ -290,10 +424,59 @@ func TestObserveMiddlewareRecordsOperationAndWaitHistograms(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("binding refusal recorded once", func(t *testing.T) {
+		recorder, reader := metrics.NewWithMeterProvider(nil)
+		counters := &observeMiddlewareTestCounters{}
+		mw := newObserveMiddleware(middlewareOptions{
+			Recorder: recorder,
+			Clock:    newObserveMiddlewareTestClock(),
+			Counters: counters,
+		})
+		operation := speedhttp.NewReplyOperation[observeMiddlewareTestLimitInput](
+			"observe.trains", http.MethodGet, "/api/v1/observe/trains/binding", "", "", nil,
+			observeMiddlewareTestResponses(http.StatusNoContent),
+		)
+		called := false
+		server := newObserveMiddlewareTestServer(t, func(api speedhttp.Endpoint) {
+			api.Use(mw)
+			api.Route(operation.Method, operation.Path, operation.Handle(
+				func(context.Context, observeMiddlewareTestLimitInput, *speedhttp.Meta) (speedhttp.Reply, error) {
+					called = true
+					return speedhttp.EmptyReply(http.StatusNoContent), nil
+				},
+			))
+		})
+
+		response := server.dispatch(t, http.MethodGet, "/api/v1/observe/trains/binding?limit=many&project=acme/app")
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("binding refusal status = %d, want 400: %s", response.Code, response.Body.String())
+		}
+		if called {
+			t.Error("handler ran despite the binding refusal")
+		}
+		histograms := reader.Histograms()
+		duration := findObserveMiddlewareHistogram(t, histograms, metricsNameOperationDuration, metrics.Labels{
+			"project":   "acme/app",
+			"operation": "observe.trains",
+			"status":    strconv.Itoa(http.StatusBadRequest),
+		})
+		if duration.Count != 1 || math.Abs(duration.Sum) > 1e-9 {
+			t.Errorf("binding refusal duration = count %d sum %v, want count 1 sum 0", duration.Count, duration.Sum)
+		}
+		if len(histograms) != 1 {
+			t.Errorf("histograms = %d, want 1: %+v", len(histograms), histograms)
+		}
+		requests := counters.snapshot()
+		want := observeMiddlewareTestRequest{project: "acme/app", operation: "observe.trains", status: http.StatusBadRequest}
+		if len(requests) != 1 || requests[0] != want {
+			t.Errorf("counter requests = %+v, want [%+v]", requests, want)
+		}
+	})
 }
 
 // TestObserveMiddlewareProjectResolutionAndSkipRules checks explicit and
-// session project resolution, ordering inside the session layer and skips.
+// session project resolution, ordering inside the session layer and skip rules.
 func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 	t.Run("project resolution precedence", func(t *testing.T) {
 		cases := []struct {
@@ -329,19 +512,25 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				recorder, reader := metrics.NewWithMeterProvider(nil)
 				mw := newObserveMiddleware(middlewareOptions{
-					Operations: observeMiddlewareTestOperations(),
-					Recorder:   recorder,
-					Clock:      newObserveMiddlewareTestClock(),
+					Recorder: recorder,
+					Clock:    newObserveMiddlewareTestClock(),
 					Project: func(context.Context) (string, bool) {
 						return tc.resolverProject, tc.resolverOK
 					},
 				})
-				engine := observeMiddlewareTestEngine(t, mw)
-				engine.GET(observeTrainsPath, func(c *gin.Context) {
-					c.Status(http.StatusOK)
+				operation := newObserveMiddlewareTestOperation("observe.trains", http.MethodGet, observeTrainsPath, http.StatusOK)
+				server := newObserveMiddlewareTestServer(t, func(api speedhttp.Endpoint) {
+					api.Use(mw)
+					api.Route(operation.Method, operation.Path, operation.Handle(
+						func(context.Context, struct{}, *speedhttp.Meta) (speedhttp.Reply, error) {
+							return speedhttp.EmptyReply(http.StatusOK), nil
+						},
+					))
 				})
-				response := httptest.NewRecorder()
-				engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, tc.requestPath, nil))
+				response := server.dispatch(t, http.MethodGet, tc.requestPath)
+				if response.Code != http.StatusOK {
+					t.Fatalf("status = %d, want 200", response.Code)
+				}
 				histograms := reader.Histograms()
 				if !tc.wantRecord {
 					if len(histograms) != 0 {
@@ -365,8 +554,8 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 			mu      sync.Mutex
 			project string
 		}
-		setHolderProject := func(c *gin.Context, project string) {
-			holder, _ := c.Request.Context().Value(holderKey{}).(*projectHolder)
+		setHolderProject := func(ctx context.Context, project string) {
+			holder, _ := ctx.Value(holderKey{}).(*projectHolder)
 			if holder == nil {
 				t.Error("handler context has no outer project holder")
 				return
@@ -395,9 +584,8 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 
 		recorder, reader := metrics.NewWithMeterProvider(nil)
 		mw := newObserveMiddleware(middlewareOptions{
-			Operations: observeMiddlewareTestOperations(),
-			Recorder:   recorder,
-			Clock:      newObserveMiddlewareTestClock(),
+			Recorder: recorder,
+			Clock:    newObserveMiddlewareTestClock(),
 			Project: func(ctx context.Context) (string, bool) {
 				recordOrder("resolver")
 				return readHolderProject(ctx)
@@ -406,24 +594,33 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 		if mw.Order <= 0 {
 			t.Fatalf("middleware Order = %d, want > 0", mw.Order)
 		}
-
-		gin.SetMode(gin.TestMode)
-		engine := gin.New()
-		engine.Use(func(c *gin.Context) {
-			recordOrder("session-enter")
-			holder := &projectHolder{}
-			ctx := context.WithValue(c.Request.Context(), holderKey{}, holder)
-			c.Request = c.Request.WithContext(ctx)
-			c.Next()
-		}, mw.Handler)
-		engine.GET(observeTrainsPath, func(c *gin.Context) {
-			recordOrder("handler")
-			setHolderProject(c, "acme/noted")
-			c.Status(http.StatusOK)
+		operation := newObserveMiddlewareTestOperation("observe.trains", http.MethodGet, observeTrainsPath, http.StatusOK)
+		server := newObserveMiddlewareTestServer(t, func(api speedhttp.Endpoint) {
+			api.Use(speedhttp.Middleware{
+				Name:  "observe-middleware-test-session",
+				Stage: speedhttp.StageObserve,
+				Handler: func(c *gin.Context) {
+					recordOrder("session-enter")
+					holder := &projectHolder{}
+					ctx := context.WithValue(c.Request.Context(), holderKey{}, holder)
+					c.Request = c.Request.WithContext(ctx)
+					c.Next()
+				},
+			})
+			api.Use(mw)
+			api.Route(operation.Method, operation.Path, operation.Handle(
+				func(ctx context.Context, _ struct{}, _ *speedhttp.Meta) (speedhttp.Reply, error) {
+					recordOrder("handler")
+					setHolderProject(ctx, "acme/noted")
+					return speedhttp.EmptyReply(http.StatusOK), nil
+				},
+			))
 		})
-		response := httptest.NewRecorder()
-		engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, observeTrainsPath, nil))
 
+		response := server.dispatch(t, http.MethodGet, observeTrainsPath)
+		if response.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", response.Code)
+		}
 		mu.Lock()
 		gotOrder := append([]string(nil), order...)
 		mu.Unlock()
@@ -444,63 +641,99 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 
 	t.Run("skip rules and nil dependencies", func(t *testing.T) {
 		cases := []struct {
-			name          string
-			method        string
-			route         string
-			requestPath   string
-			operations    map[routeKey]string
-			skipPath      func(string) bool
-			wantWaitMeter bool
-			recorderNil   bool
-			countersNil   bool
+			name              string
+			method            string
+			requestPath       string
+			operationID       string
+			operationMethod   string
+			operationPath     string
+			operationStatus   int
+			registerOperation bool
+			skipPath          func(string) bool
+			wantStatus        int
+			wantProbe         observeMiddlewareTestObservation
+			handlerRuns       bool
+			wantHandlerWait   bool
+			recorderNil       bool
+			countersNil       bool
 		}{
 			{
-				name: "unmatched route", method: http.MethodGet, route: "/api/v1/other",
-				requestPath: "/api/v1/other?project=acme/app",
-				operations:  observeMiddlewareTestOperations(),
+				name: "unmatched route", method: http.MethodGet,
+				requestPath: "/api/v1/unknown?project=acme/app",
+				wantStatus:  http.StatusNotFound,
+				wantProbe:   observeMiddlewareTestObservation{waited: true},
 			},
 			{
-				name: "unmatched method", method: http.MethodGet, route: "/api/v1/trains/submit",
-				requestPath: "/api/v1/trains/submit?project=acme/app",
-				operations: map[routeKey]string{
-					{Method: http.MethodPost, Route: "/api/v1/trains/submit"}: "train.submit",
-				},
+				name: "unmatched method", method: http.MethodGet,
+				requestPath:       "/api/v1/trains/submit?project=acme/app",
+				operationID:       "train.submit",
+				operationMethod:   http.MethodPost,
+				operationPath:     "/api/v1/trains/submit",
+				operationStatus:   http.StatusOK,
+				registerOperation: true,
+				wantStatus:        http.StatusMethodNotAllowed,
+				wantProbe:         observeMiddlewareTestObservation{waited: true},
 			},
 			{
-				name: "watch operation skipped", method: http.MethodGet, route: "/api/v1/trains/:target/watch",
-				requestPath: "/api/v1/trains/main/watch?project=acme/app",
-				operations: map[routeKey]string{
-					{Method: http.MethodGet, Route: "/api/v1/trains/:target/watch"}: "train.watch",
-				},
+				name: "watch operation skipped", method: http.MethodGet,
+				requestPath:       "/api/v1/trains/main/watch?project=acme/app",
+				operationID:       "train.watch",
+				operationMethod:   http.MethodGet,
+				operationPath:     "/api/v1/trains/:target/watch",
+				operationStatus:   http.StatusNoContent,
+				registerOperation: true,
+				wantStatus:        http.StatusNoContent,
+				wantProbe:         observeMiddlewareTestObservation{waited: true, id: "train.watch", ok: true},
+				handlerRuns:       true, wantHandlerWait: true,
 			},
 			{
-				name: "empty operation skipped", method: http.MethodGet, route: observeTrainsPath,
-				requestPath: observeTrainsPath + "?project=acme/app",
-				operations:  map[routeKey]string{{Method: http.MethodGet, Route: observeTrainsPath}: ""},
+				name: "empty operation skipped", method: http.MethodGet,
+				requestPath:       observeTrainsPath + "?project=acme/app",
+				operationID:       "",
+				operationMethod:   http.MethodGet,
+				operationPath:     observeTrainsPath,
+				operationStatus:   http.StatusOK,
+				registerOperation: true,
+				wantStatus:        http.StatusOK,
+				wantProbe:         observeMiddlewareTestObservation{waited: true, ok: true},
+				handlerRuns:       true, wantHandlerWait: true,
 			},
 			{
-				name: "skip path predicate", method: http.MethodGet, route: observeTrainsPath,
-				requestPath: observeTrainsPath + "?project=acme/app",
-				operations:  observeMiddlewareTestOperations(),
-				skipPath: func(path string) bool {
-					return path == observeTrainsPath
-				},
+				name: "skip path predicate", method: http.MethodGet,
+				requestPath:       observeTrainsPath + "?project=acme/app",
+				operationID:       "observe.trains",
+				operationMethod:   http.MethodGet,
+				operationPath:     observeTrainsPath,
+				operationStatus:   http.StatusOK,
+				registerOperation: true,
+				skipPath:          func(path string) bool { return path == observeTrainsPath },
+				wantStatus:        http.StatusOK,
+				wantProbe:         observeMiddlewareTestObservation{waited: false, id: "observe.trains", ok: true},
+				handlerRuns:       true, wantHandlerWait: false,
 			},
 			{
-				name: "nil recorder and counters", method: http.MethodGet, route: observeTrainsPath,
-				requestPath:   observeTrainsPath + "?project=acme/app",
-				operations:    observeMiddlewareTestOperations(),
-				wantWaitMeter: true, recorderNil: true, countersNil: true,
+				name: "nil recorder and counters", method: http.MethodGet,
+				requestPath:       observeTrainsPath + "?project=acme/app",
+				operationID:       "observe.trains",
+				operationMethod:   http.MethodGet,
+				operationPath:     observeTrainsPath,
+				operationStatus:   http.StatusOK,
+				registerOperation: true,
+				wantStatus:        http.StatusOK,
+				wantProbe:         observeMiddlewareTestObservation{waited: true, id: "observe.trains", ok: true},
+				handlerRuns:       true, wantHandlerWait: true,
+				recorderNil: true, countersNil: true,
 			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				recorder, reader := metrics.NewWithMeterProvider(nil)
+				counters := &observeMiddlewareTestCounters{}
 				options := middlewareOptions{
-					Operations: tc.operations,
-					Recorder:   recorder,
-					Clock:      newObserveMiddlewareTestClock(),
-					SkipPath:   tc.skipPath,
+					Recorder: recorder,
+					Clock:    newObserveMiddlewareTestClock(),
+					Counters: counters,
+					SkipPath: tc.skipPath,
 				}
 				if tc.recorderNil {
 					options.Recorder = nil
@@ -509,130 +742,487 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 					options.Counters = nil
 				}
 				mw := newObserveMiddleware(options)
-				engine := observeMiddlewareTestEngine(t, mw)
-				waitMeterSeen := false
-				engine.Handle(tc.method, tc.route, func(c *gin.Context) {
-					waitMeterSeen = metrics.WaitMeterFrom(c.Request.Context()) != nil
-					c.Header("X-Handler", "kept")
-					c.String(http.StatusTeapot, "handler-body")
+
+				var probe observeMiddlewareTestObservation
+				var handlerWait *bool
+				server := newObserveMiddlewareTestServer(t, func(api speedhttp.Endpoint) {
+					api.Use(mw)
+					api.Use(speedhttp.Middleware{
+						Name:  "observe-middleware-test-probe",
+						Stage: speedhttp.StageGuard,
+						Handler: func(c *gin.Context) {
+							c.Next()
+							id, ok := speedhttp.OperationOf(c.Request.Context())
+							probe = observeMiddlewareTestObservation{
+								waited: metrics.WaitMeterFrom(c.Request.Context()) != nil,
+								id:     id,
+								ok:     ok,
+							}
+						},
+					})
+					if tc.registerOperation {
+						operation := newObserveMiddlewareTestOperation(
+							tc.operationID, tc.operationMethod, tc.operationPath, tc.operationStatus,
+						)
+						api.Route(operation.Method, operation.Path, operation.Handle(
+							func(ctx context.Context, _ struct{}, _ *speedhttp.Meta) (speedhttp.Reply, error) {
+								seen := metrics.WaitMeterFrom(ctx) != nil
+								handlerWait = &seen
+								return speedhttp.EmptyReply(tc.operationStatus), nil
+							},
+						))
+					}
 				})
-				response := httptest.NewRecorder()
-				engine.ServeHTTP(response, httptest.NewRequest(tc.method, tc.requestPath, nil))
-				if waitMeterSeen != tc.wantWaitMeter {
-					t.Errorf("handler saw WaitMeter = %v, want %v", waitMeterSeen, tc.wantWaitMeter)
+
+				response := server.dispatch(t, tc.method, tc.requestPath)
+				if response.Code != tc.wantStatus {
+					t.Errorf("response status = %d, want %d", response.Code, tc.wantStatus)
 				}
-				if response.Code != http.StatusTeapot || response.Header().Get("X-Handler") != "kept" || response.Body.String() != "handler-body" {
-					t.Errorf("response = %d %q %q, want 418 kept handler-body",
-						response.Code, response.Header().Get("X-Handler"), response.Body.String())
+				if probe != tc.wantProbe {
+					t.Errorf("probe = %+v, want %+v", probe, tc.wantProbe)
+				}
+				if tc.handlerRuns {
+					if handlerWait == nil {
+						t.Error("handler did not run")
+					} else if *handlerWait != tc.wantHandlerWait {
+						t.Errorf("handler saw WaitMeter = %v, want %v", *handlerWait, tc.wantHandlerWait)
+					}
+				} else if handlerWait != nil {
+					t.Error("handler ran for a request that should not reach it")
 				}
 				if histograms := reader.Histograms(); len(histograms) != 0 {
 					t.Errorf("histograms = %+v, want none", histograms)
 				}
-			})
-		}
-	})
-
-	t.Run("non-train module routes skip middleware", func(t *testing.T) {
-		reg := core.New()
-		reg.Register(core.Module{
-			Name: train.ModuleName,
-			Resources: []any{
-				operationMapTestTrainOperations(),
-				operationMapTestSpec(),
-			},
-		})
-		for _, module := range operationMapTestForeignModules() {
-			reg.Register(module)
-		}
-		operations := buildObserveOperationMap(true, reg)
-		for _, key := range operationMapTestForeignRoutes() {
-			if operation, ok := operations[key]; ok {
-				t.Fatalf("foreign module route %v mapped to %q, want absent", key, operation)
-			}
-		}
-
-		recorder, reader := metrics.NewWithMeterProvider(nil)
-		counters := &observeMiddlewareTestCounters{}
-		mw := newObserveMiddleware(middlewareOptions{
-			Operations: operations,
-			Recorder:   recorder,
-			Clock:      newObserveMiddlewareTestClock(),
-			Counters:   counters,
-		})
-		engine := observeMiddlewareTestEngine(t, mw)
-		waitMeters := 0
-		for _, key := range operationMapTestForeignRoutes() {
-			engine.Handle(key.Method, key.Route, func(c *gin.Context) {
-				if metrics.WaitMeterFrom(c.Request.Context()) != nil {
-					waitMeters++
+				if requests := counters.snapshot(); len(requests) != 0 {
+					t.Errorf("counter requests = %+v, want none", requests)
 				}
-				c.Status(http.StatusNoContent)
 			})
-		}
-		for _, key := range operationMapTestForeignRoutes() {
-			response := httptest.NewRecorder()
-			engine.ServeHTTP(response, httptest.NewRequest(key.Method, key.Route+"?project=acme/app", nil))
-			if response.Code != http.StatusNoContent {
-				t.Errorf("%s %s status = %d, want 204", key.Method, key.Route, response.Code)
-			}
-		}
-		if waitMeters != 0 {
-			t.Errorf("foreign module routes saw WaitMeter %d times, want 0", waitMeters)
-		}
-		if histograms := reader.Histograms(); len(histograms) != 0 {
-			t.Errorf("foreign module histograms = %+v, want none", histograms)
-		}
-		if requests := counters.snapshot(); len(requests) != 0 {
-			t.Errorf("foreign module counter requests = %+v, want none", requests)
 		}
 	})
 
 	t.Run("default resolver without session context skips", func(t *testing.T) {
 		recorder, reader := metrics.NewWithMeterProvider(nil)
 		mw := newObserveMiddleware(middlewareOptions{
-			Operations: observeMiddlewareTestOperations(),
-			Recorder:   recorder,
-			Clock:      newObserveMiddlewareTestClock(),
+			Recorder: recorder,
+			Clock:    newObserveMiddlewareTestClock(),
 		})
-		engine := observeMiddlewareTestEngine(t, mw)
-		engine.GET(observeTrainsPath, func(c *gin.Context) {
-			c.Status(http.StatusOK)
+		operation := newObserveMiddlewareTestOperation("observe.trains", http.MethodGet, observeTrainsPath, http.StatusOK)
+		server := newObserveMiddlewareTestServer(t, func(api speedhttp.Endpoint) {
+			api.Use(mw)
+			api.Route(operation.Method, operation.Path, operation.Handle(
+				func(context.Context, struct{}, *speedhttp.Meta) (speedhttp.Reply, error) {
+					return speedhttp.EmptyReply(http.StatusOK), nil
+				},
+			))
 		})
-		response := httptest.NewRecorder()
-		engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, observeTrainsPath, nil))
+		response := server.dispatch(t, http.MethodGet, observeTrainsPath)
+		if response.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", response.Code)
+		}
 		if histograms := reader.Histograms(); len(histograms) != 0 {
 			t.Fatalf("histograms = %+v, want none without explicit project or session context", histograms)
 		}
 	})
 }
 
+// TestObserveMiddlewareOperationOfFiltering checks the operation-ID predicate:
+// only train.* and observe.* operations except train.watch are recorded, while
+// WaitMeter injection still applies to every request that is not skipped.
+func TestObserveMiddlewareOperationOfFiltering(t *testing.T) {
+	recorder, reader := metrics.NewWithMeterProvider(nil)
+	counters := &observeMiddlewareTestCounters{}
+	mw := newObserveMiddleware(middlewareOptions{
+		Recorder: recorder,
+		Clock:    newObserveMiddlewareTestClock(),
+		Counters: counters,
+		SkipPath: func(path string) bool { return path == observeTrainsPath },
+	})
+
+	var mu sync.Mutex
+	probes := map[string]observeMiddlewareTestObservation{}
+	handlerSeen := map[string]observeMiddlewareTestObservation{}
+	recordHandler := func(name string, status int) func(context.Context, struct{}, *speedhttp.Meta) (speedhttp.Reply, error) {
+		return func(ctx context.Context, _ struct{}, _ *speedhttp.Meta) (speedhttp.Reply, error) {
+			id, ok := speedhttp.OperationOf(ctx)
+			observation := observeMiddlewareTestObservation{
+				waited: metrics.WaitMeterFrom(ctx) != nil,
+				id:     id,
+				ok:     ok,
+			}
+			mu.Lock()
+			handlerSeen[name] = observation
+			mu.Unlock()
+			return speedhttp.EmptyReply(status), nil
+		}
+	}
+
+	server := newObserveMiddlewareTestServer(t, func(api speedhttp.Endpoint) {
+		api.Use(mw)
+		api.Use(speedhttp.Middleware{
+			Name:  "observe-middleware-test-probe",
+			Stage: speedhttp.StageGuard,
+			Handler: func(c *gin.Context) {
+				c.Next()
+				id, ok := speedhttp.OperationOf(c.Request.Context())
+				observation := observeMiddlewareTestObservation{
+					waited: metrics.WaitMeterFrom(c.Request.Context()) != nil,
+					id:     id,
+					ok:     ok,
+				}
+				mu.Lock()
+				probes[c.GetHeader("X-Case")] = observation
+				mu.Unlock()
+			},
+		})
+		register := func(id, method, path string, status int, name string) {
+			operation := newObserveMiddlewareTestOperation(id, method, path, status)
+			api.Route(operation.Method, operation.Path, operation.Handle(recordHandler(name, status)))
+		}
+		register("observe.trains", http.MethodGet, observeTrainsPath, http.StatusOK, "skip")
+		register("observe.report", http.MethodGet, observeReportPath, http.StatusOK, "control")
+		register("train.watch", http.MethodGet, "/api/v1/trains/:target/watch", http.StatusNoContent, "watch")
+		register("session.register", http.MethodPost, "/api/v1/session/register", http.StatusNoContent, "session")
+		register("notify.list", http.MethodGet, "/api/v1/notify/list", http.StatusNoContent, "notify")
+		register("reconcile.list", http.MethodGet, "/api/v1/reconcile/list", http.StatusNoContent, "reconcile")
+		register("ledger.record", http.MethodPost, "/api/v1/ledger/record", http.StatusNoContent, "ledger")
+		register("", http.MethodGet, "/api/v1/trains/empty-id", http.StatusNoContent, "empty")
+		register("train.submit", http.MethodPost, "/api/v1/trains/submit", http.StatusOK, "submit")
+		api.Route(http.MethodGet, "/api/v1/plain", func(c *gin.Context) {
+			id, ok := speedhttp.OperationOf(c.Request.Context())
+			observation := observeMiddlewareTestObservation{
+				waited: metrics.WaitMeterFrom(c.Request.Context()) != nil,
+				id:     id,
+				ok:     ok,
+			}
+			mu.Lock()
+			handlerSeen["plain"] = observation
+			mu.Unlock()
+			c.Status(http.StatusNoContent)
+		})
+	})
+
+	cases := []struct {
+		name          string
+		method        string
+		path          string
+		wantStatus    int
+		wantProbe     observeMiddlewareTestObservation
+		handlerName   string
+		wantHandler   observeMiddlewareTestObservation
+		expectHandler bool
+	}{
+		{
+			name: "control observe report", method: http.MethodGet,
+			path:        observeReportPath + "?project=acme/app",
+			wantStatus:  http.StatusOK,
+			wantProbe:   observeMiddlewareTestObservation{waited: true, id: "observe.report", ok: true},
+			handlerName: "control", wantHandler: observeMiddlewareTestObservation{waited: true, id: "observe.report", ok: true}, expectHandler: true,
+		},
+		{
+			name: "train watch", method: http.MethodGet,
+			path:        "/api/v1/trains/main/watch?project=acme/app",
+			wantStatus:  http.StatusNoContent,
+			wantProbe:   observeMiddlewareTestObservation{waited: true, id: "train.watch", ok: true},
+			handlerName: "watch", wantHandler: observeMiddlewareTestObservation{waited: true, id: "train.watch", ok: true}, expectHandler: true,
+		},
+		{
+			name: "session operation", method: http.MethodPost,
+			path:        "/api/v1/session/register?project=acme/app",
+			wantStatus:  http.StatusNoContent,
+			wantProbe:   observeMiddlewareTestObservation{waited: true, id: "session.register", ok: true},
+			handlerName: "session", wantHandler: observeMiddlewareTestObservation{waited: true, id: "session.register", ok: true}, expectHandler: true,
+		},
+		{
+			name: "notify operation", method: http.MethodGet,
+			path:        "/api/v1/notify/list?project=acme/app",
+			wantStatus:  http.StatusNoContent,
+			wantProbe:   observeMiddlewareTestObservation{waited: true, id: "notify.list", ok: true},
+			handlerName: "notify", wantHandler: observeMiddlewareTestObservation{waited: true, id: "notify.list", ok: true}, expectHandler: true,
+		},
+		{
+			name: "reconcile operation", method: http.MethodGet,
+			path:        "/api/v1/reconcile/list?project=acme/app",
+			wantStatus:  http.StatusNoContent,
+			wantProbe:   observeMiddlewareTestObservation{waited: true, id: "reconcile.list", ok: true},
+			handlerName: "reconcile", wantHandler: observeMiddlewareTestObservation{waited: true, id: "reconcile.list", ok: true}, expectHandler: true,
+		},
+		{
+			name: "ledger operation", method: http.MethodPost,
+			path:        "/api/v1/ledger/record?project=acme/app",
+			wantStatus:  http.StatusNoContent,
+			wantProbe:   observeMiddlewareTestObservation{waited: true, id: "ledger.record", ok: true},
+			handlerName: "ledger", wantHandler: observeMiddlewareTestObservation{waited: true, id: "ledger.record", ok: true}, expectHandler: true,
+		},
+		{
+			name: "empty operation id", method: http.MethodGet,
+			path:        "/api/v1/trains/empty-id?project=acme/app",
+			wantStatus:  http.StatusNoContent,
+			wantProbe:   observeMiddlewareTestObservation{waited: true, id: "", ok: true},
+			handlerName: "empty", wantHandler: observeMiddlewareTestObservation{waited: true, id: "", ok: true}, expectHandler: true,
+		},
+		{
+			name: "plain route", method: http.MethodGet,
+			path:        "/api/v1/plain?project=acme/app",
+			wantStatus:  http.StatusNoContent,
+			wantProbe:   observeMiddlewareTestObservation{waited: true, id: "", ok: false},
+			handlerName: "plain", wantHandler: observeMiddlewareTestObservation{waited: true, id: "", ok: false}, expectHandler: true,
+		},
+		{
+			name: "unmatched route", method: http.MethodGet,
+			path:       "/api/v1/unknown?project=acme/app",
+			wantStatus: http.StatusNotFound,
+			wantProbe:  observeMiddlewareTestObservation{waited: true, id: "", ok: false},
+		},
+		{
+			name: "method mismatch", method: http.MethodGet,
+			path:       "/api/v1/trains/submit?project=acme/app",
+			wantStatus: http.StatusMethodNotAllowed,
+			wantProbe:  observeMiddlewareTestObservation{waited: true, id: "", ok: false},
+		},
+		{
+			name: "skip path", method: http.MethodGet,
+			path:        observeTrainsPath + "?project=acme/app",
+			wantStatus:  http.StatusOK,
+			wantProbe:   observeMiddlewareTestObservation{waited: false, id: "observe.trains", ok: true},
+			handlerName: "skip", wantHandler: observeMiddlewareTestObservation{waited: false, id: "observe.trains", ok: true}, expectHandler: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			response := server.dispatch(t, tc.method, tc.path, map[string]string{"X-Case": tc.name})
+			if response.Code != tc.wantStatus {
+				t.Errorf("response status = %d, want %d", response.Code, tc.wantStatus)
+			}
+			mu.Lock()
+			probe, probed := probes[tc.name]
+			seen, handlerSeenOK := handlerSeen[tc.handlerName]
+			mu.Unlock()
+			if !probed || probe != tc.wantProbe {
+				t.Errorf("probe = %+v (present %v), want %+v", probe, probed, tc.wantProbe)
+			}
+			if tc.expectHandler && (!handlerSeenOK || seen != tc.wantHandler) {
+				t.Errorf("handler %q saw %+v (present %v), want %+v", tc.handlerName, seen, handlerSeenOK, tc.wantHandler)
+			}
+		})
+	}
+
+	mu.Lock()
+	_, submitRan := handlerSeen["submit"]
+	mu.Unlock()
+	if submitRan {
+		t.Error("method mismatch ran the operation handler")
+	}
+	histograms := reader.Histograms()
+	duration := findObserveMiddlewareHistogram(t, histograms, metricsNameOperationDuration, metrics.Labels{
+		"project":   "acme/app",
+		"operation": "observe.report",
+		"status":    strconv.Itoa(http.StatusOK),
+	})
+	if duration.Count != 1 || math.Abs(duration.Sum) > 1e-9 {
+		t.Errorf("control duration = count %d sum %v, want count 1 sum 0", duration.Count, duration.Sum)
+	}
+	if len(histograms) != 1 {
+		t.Errorf("histograms = %d, want only the observe.report control: %+v", len(histograms), histograms)
+	}
+	requests := counters.snapshot()
+	wantRequests := []observeMiddlewareTestRequest{{
+		project:   "acme/app",
+		operation: "observe.report",
+		status:    http.StatusOK,
+	}}
+	if len(requests) != len(wantRequests) || requests[0] != wantRequests[0] {
+		t.Errorf("counter requests = %+v, want %+v", requests, wantRequests)
+	}
+}
+
+// TestObserveMiddlewareReplayAccounting checks that a replayed request counts
+// its target operation once while the outer replay route is not recorded.
+func TestObserveMiddlewareReplayAccounting(t *testing.T) {
+	recorder, reader := metrics.NewWithMeterProvider(nil)
+	counters := &observeMiddlewareTestCounters{}
+	mw := newObserveMiddleware(middlewareOptions{
+		Recorder: recorder,
+		Clock:    newObserveMiddlewareTestClock(),
+		Counters: counters,
+	})
+
+	type replayResult struct {
+		err    error
+		status int
+	}
+	var mu sync.Mutex
+	outerSeen := map[string]observeMiddlewareTestObservation{}
+	targetSeen := []observeMiddlewareTestObservation{}
+	results := map[string]replayResult{}
+	var server *observeMiddlewareTestServer
+
+	targetOperation := newObserveMiddlewareTestOperation(
+		"train.status", http.MethodGet, "/api/v1/trains/:target/status", http.StatusOK,
+	)
+	guardOuter := newObserveMiddlewareTestOperation(
+		"session.register", http.MethodPost, "/api/v1/session/register", http.StatusNoContent,
+	)
+	server = newObserveMiddlewareTestServer(t, func(api speedhttp.Endpoint) {
+		api.Use(mw)
+		api.Route(targetOperation.Method, targetOperation.Path, targetOperation.Handle(
+			func(ctx context.Context, _ struct{}, _ *speedhttp.Meta) (speedhttp.Reply, error) {
+				id, ok := speedhttp.OperationOf(ctx)
+				observation := observeMiddlewareTestObservation{
+					waited: metrics.WaitMeterFrom(ctx) != nil,
+					id:     id,
+					ok:     ok,
+				}
+				mu.Lock()
+				targetSeen = append(targetSeen, observation)
+				mu.Unlock()
+				return speedhttp.EmptyReply(http.StatusOK), nil
+			},
+		))
+		api.Route(guardOuter.Method, guardOuter.Path, guardOuter.Handle(
+			func(ctx context.Context, _ struct{}, _ *speedhttp.Meta) (speedhttp.Reply, error) {
+				id, ok := speedhttp.OperationOf(ctx)
+				observation := observeMiddlewareTestObservation{
+					waited: metrics.WaitMeterFrom(ctx) != nil,
+					id:     id,
+					ok:     ok,
+				}
+				request := httptest.NewRequest(http.MethodGet, "/api/v1/trains/main/status?project=acme/app", nil)
+				response := httptest.NewRecorder()
+				err := server.dispatcher.Dispatch(ctx, "api", response, request)
+				mu.Lock()
+				outerSeen["guard"] = observation
+				results["guard"] = replayResult{err: err, status: response.Code}
+				mu.Unlock()
+				return speedhttp.EmptyReply(http.StatusNoContent), nil
+			},
+		))
+		api.Route(http.MethodGet, "/api/v1/mcp/events/subscribe", func(c *gin.Context) {
+			id, ok := speedhttp.OperationOf(c.Request.Context())
+			observation := observeMiddlewareTestObservation{
+				waited: metrics.WaitMeterFrom(c.Request.Context()) != nil,
+				id:     id,
+				ok:     ok,
+			}
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/trains/main/status?project=acme/app", nil)
+			response := httptest.NewRecorder()
+			err := server.dispatcher.Dispatch(c.Request.Context(), "api", response, request)
+			mu.Lock()
+			outerSeen["mcp"] = observation
+			results["mcp"] = replayResult{err: err, status: response.Code}
+			mu.Unlock()
+			c.Status(http.StatusNoContent)
+		})
+	})
+
+	guardResponse := server.dispatch(t, http.MethodPost, "/api/v1/session/register?project=acme/app")
+	if guardResponse.Code != http.StatusNoContent {
+		t.Errorf("guard outer status = %d, want 204", guardResponse.Code)
+	}
+	mcpResponse := server.dispatch(t, http.MethodGet, "/api/v1/mcp/events/subscribe?project=acme/app")
+	if mcpResponse.Code != http.StatusNoContent {
+		t.Errorf("mcp outer status = %d, want 204", mcpResponse.Code)
+	}
+
+	mu.Lock()
+	gotTargets := append([]observeMiddlewareTestObservation(nil), targetSeen...)
+	gotOuter := maps.Clone(outerSeen)
+	gotResults := maps.Clone(results)
+	mu.Unlock()
+	if len(gotTargets) != 2 {
+		t.Fatalf("target handler calls = %+v, want 2", gotTargets)
+	}
+	for index, observation := range gotTargets {
+		want := observeMiddlewareTestObservation{waited: true, id: "train.status", ok: true}
+		if observation != want {
+			t.Errorf("target handler call %d = %+v, want %+v", index, observation, want)
+		}
+	}
+	wantOuter := map[string]observeMiddlewareTestObservation{
+		"guard": {waited: true, id: "session.register", ok: true},
+		"mcp":   {waited: true, id: "", ok: false},
+	}
+	if !maps.Equal(gotOuter, wantOuter) {
+		t.Errorf("outer observations = %+v, want %+v", gotOuter, wantOuter)
+	}
+	for name, result := range gotResults {
+		if result.err != nil || result.status != http.StatusOK {
+			t.Errorf("replay %s result = %+v, want status 200 and no error", name, result)
+		}
+	}
+
+	histograms := reader.Histograms()
+	duration := findObserveMiddlewareHistogram(t, histograms, metricsNameOperationDuration, metrics.Labels{
+		"project":   "acme/app",
+		"operation": "train.status",
+		"status":    strconv.Itoa(http.StatusOK),
+	})
+	if duration.Count != 2 || math.Abs(duration.Sum) > 1e-9 {
+		t.Errorf("train.status duration = count %d sum %v, want count 2 sum 0", duration.Count, duration.Sum)
+	}
+	if len(histograms) != 1 {
+		t.Errorf("histograms = %d, want only train.status: %+v", len(histograms), histograms)
+	}
+	if requests := counters.snapshot(); len(requests) != 0 {
+		t.Errorf("counter requests = %+v, want none", requests)
+	}
+}
+
 // TestObserveMiddlewareCountersOnlyObserveOperations checks observe request
 // counters and that train operations and invalid projects are not counted.
 func TestObserveMiddlewareCountersOnlyObserveOperations(t *testing.T) {
+	recorder, reader := metrics.NewWithMeterProvider(nil)
 	counters := &observeMiddlewareTestCounters{}
 	mw := newObserveMiddleware(middlewareOptions{
-		Operations: observeMiddlewareTestOperations(),
-		Clock:      newObserveMiddlewareTestClock(),
-		Counters:   counters,
+		Recorder: recorder,
+		Clock:    newObserveMiddlewareTestClock(),
+		Counters: counters,
 	})
-	engine := observeMiddlewareTestEngine(t, mw)
-	engine.GET(observeTrainsPath, func(c *gin.Context) { c.Status(http.StatusOK) })
-	engine.GET(observeReportPath, func(c *gin.Context) { c.Status(http.StatusUnprocessableEntity) })
-	engine.POST("/api/v1/trains/submit", func(c *gin.Context) { c.Status(http.StatusOK) })
-	engine.GET("/api/v1/trains/:target/events", func(c *gin.Context) { c.Status(http.StatusOK) })
-
-	send := func(method, path string) {
-		t.Helper()
-		response := httptest.NewRecorder()
-		engine.ServeHTTP(response, httptest.NewRequest(method, path, nil))
+	var handlerWaitCount int
+	var mu sync.Mutex
+	recordHandler := func(status int) func(context.Context, struct{}, *speedhttp.Meta) (speedhttp.Reply, error) {
+		return func(ctx context.Context, _ struct{}, _ *speedhttp.Meta) (speedhttp.Reply, error) {
+			if metrics.WaitMeterFrom(ctx) != nil {
+				mu.Lock()
+				handlerWaitCount++
+				mu.Unlock()
+			}
+			return speedhttp.EmptyReply(status), nil
+		}
 	}
-	send(http.MethodGet, observeTrainsPath+"?project=acme/app")
-	send(http.MethodGet, observeReportPath+"?project=acme/app")
-	send(http.MethodPost, "/api/v1/trains/submit?project=acme/app")
-	send(http.MethodGet, "/api/v1/trains/main/events?project=acme/app")
-	send(http.MethodGet, observeTrainsPath+"?project=bad")
-	send(http.MethodGet, observeTrainsPath)
-	send(http.MethodGet, observeTrainsPath+"?project=acme/app")
+	server := newObserveMiddlewareTestServer(t, func(api speedhttp.Endpoint) {
+		api.Use(mw)
+		trains := newObserveMiddlewareTestOperation("observe.trains", http.MethodGet, observeTrainsPath, http.StatusOK)
+		report := newObserveMiddlewareTestOperation(
+			"observe.report", http.MethodGet, observeReportPath, http.StatusOK, http.StatusUnprocessableEntity,
+		)
+		submit := newObserveMiddlewareTestOperation("train.submit", http.MethodPost, "/api/v1/trains/submit", http.StatusOK)
+		events := newObserveMiddlewareTestOperation(
+			"train.events", http.MethodGet, "/api/v1/trains/:target/events", http.StatusOK,
+		)
+		api.Route(trains.Method, trains.Path, trains.Handle(recordHandler(http.StatusOK)))
+		api.Route(report.Method, report.Path, report.Handle(recordHandler(http.StatusUnprocessableEntity)))
+		api.Route(submit.Method, submit.Path, submit.Handle(recordHandler(http.StatusOK)))
+		api.Route(events.Method, events.Path, events.Handle(recordHandler(http.StatusOK)))
+	})
+
+	requests := []struct {
+		method, path string
+		wantStatus   int
+	}{
+		{http.MethodGet, observeTrainsPath + "?project=acme/app", http.StatusOK},
+		{http.MethodGet, observeReportPath + "?project=acme/app", http.StatusUnprocessableEntity},
+		{http.MethodPost, "/api/v1/trains/submit?project=acme/app", http.StatusOK},
+		{http.MethodGet, "/api/v1/trains/main/events?project=acme/app", http.StatusOK},
+		{http.MethodGet, observeTrainsPath + "?project=bad", http.StatusOK},
+		{http.MethodGet, observeTrainsPath, http.StatusOK},
+		{http.MethodGet, observeTrainsPath + "?project=acme/app", http.StatusOK},
+	}
+	for _, request := range requests {
+		response := server.dispatch(t, request.method, request.path)
+		if response.Code != request.wantStatus {
+			t.Errorf("%s %s status = %d, want %d", request.method, request.path, response.Code, request.wantStatus)
+		}
+	}
 
 	got := counters.snapshot()
 	want := []observeMiddlewareTestRequest{
@@ -648,10 +1238,45 @@ func TestObserveMiddlewareCountersOnlyObserveOperations(t *testing.T) {
 			t.Fatalf("counter request[%d] = %+v, want %+v", i, got[i], want[i])
 		}
 	}
+	mu.Lock()
+	seenWait := handlerWaitCount
+	mu.Unlock()
+	if seenWait != len(requests) {
+		t.Errorf("handlers saw WaitMeter %d times, want %d", seenWait, len(requests))
+	}
+
+	histograms := reader.Histograms()
+	assertDuration := func(operation string, status int, wantCount uint64) {
+		t.Helper()
+		histogram := findObserveMiddlewareHistogram(t, histograms, metricsNameOperationDuration, metrics.Labels{
+			"project":   "acme/app",
+			"operation": operation,
+			"status":    strconv.Itoa(status),
+		})
+		if histogram.Count != wantCount || math.Abs(histogram.Sum) > 1e-9 {
+			t.Errorf("%s status %d duration = count %d sum %v, want count %d sum 0",
+				operation, status, histogram.Count, histogram.Sum, wantCount)
+		}
+	}
+	assertDuration("observe.trains", http.StatusOK, 2)
+	assertDuration("observe.report", http.StatusUnprocessableEntity, 1)
+	assertDuration("train.submit", http.StatusOK, 1)
+	assertDuration("train.events", http.StatusOK, 1)
+	wait := findObserveMiddlewareHistogram(t, histograms, metricsNameEventsWait, metrics.Labels{
+		"project":   "acme/app",
+		"operation": "train.events",
+	})
+	if wait.Count != 1 || math.Abs(wait.Sum) > 1e-9 {
+		t.Errorf("train.events wait = count %d sum %v, want count 1 sum 0", wait.Count, wait.Sum)
+	}
+	if len(histograms) != 5 {
+		t.Errorf("histograms = %d, want 5: %+v", len(histograms), histograms)
+	}
 }
 
 // TestObserveMiddlewareRegistersOnAPIEndpoint checks module Init registers one
-// observe middleware on the api endpoint only and uses registry train routes.
+// observe middleware on the api endpoint only and records through a real speed
+// endpoint.
 func TestObserveMiddlewareRegistersOnAPIEndpoint(t *testing.T) {
 	router, api := observeModuleTestNewRouter()
 	opsEndpoint := &observeModuleTestEndpoint{}
@@ -672,13 +1297,6 @@ func TestObserveMiddlewareRegistersOnAPIEndpoint(t *testing.T) {
 	supply("test-external", (*external.Service)(nil), &observeModuleTestExternal{})
 	supply("test-db", (*db.Database)(nil), &observeModuleTestDatabase{})
 	recorder, reader := observeMiddlewareTestSupplyMetrics(t, reg)
-	reg.Register(core.Module{
-		Name: train.ModuleName,
-		Resources: []any{
-			operationMapTestTrainOperations(),
-			operationMapTestSpec(),
-		},
-	})
 
 	clock := newObserveMiddlewareTestClock()
 	desc := Module(Options{Enabled: true, Metrics: true, Clock: clock})
@@ -696,7 +1314,7 @@ func TestObserveMiddlewareRegistersOnAPIEndpoint(t *testing.T) {
 	if len(api.routes) != 5 {
 		t.Fatalf("routes = %d, want 5: %+v", len(api.routes), api.routes)
 	}
-	requireObserveMiddleware(t, api.uses)
+	mw := requireObserveMiddleware(t, api.uses)
 	if len(opsEndpoint.uses) != 0 {
 		t.Errorf("ops endpoint middleware = %#v, want none", opsEndpoint.uses)
 	}
@@ -707,35 +1325,39 @@ func TestObserveMiddlewareRegistersOnAPIEndpoint(t *testing.T) {
 		t.Fatalf("middleware after repeated Init = %#v, want one", api.uses)
 	}
 
+	var eventWaitMeter bool
 	var mu sync.Mutex
-	api.Route(http.MethodGet, "/api/v1/trains/:target/events", func(c *gin.Context) {
-		mu.Lock()
-		recorded := metrics.WaitMeterFrom(c.Request.Context()) != nil
-		mu.Unlock()
-		if !recorded {
-			t.Error("train route handler has no WaitMeter")
+	eventsOperation := newObserveMiddlewareTestOperation(
+		"train.events", http.MethodGet, "/api/v1/trains/:target/events", http.StatusOK,
+	)
+	server := newObserveMiddlewareTestServer(t, func(endpoint speedhttp.Endpoint) {
+		endpoint.Use(mw)
+		for _, route := range api.routes {
+			endpoint.Route(route.method, route.path, route.handlers...)
 		}
-		c.Status(http.StatusOK)
+		endpoint.Route(eventsOperation.Method, eventsOperation.Path, eventsOperation.Handle(
+			func(ctx context.Context, _ struct{}, _ *speedhttp.Meta) (speedhttp.Reply, error) {
+				mu.Lock()
+				eventWaitMeter = metrics.WaitMeterFrom(ctx) != nil
+				mu.Unlock()
+				return speedhttp.EmptyReply(http.StatusOK), nil
+			},
+		))
 	})
 
-	gin.SetMode(gin.TestMode)
-	engine := gin.New()
-	for _, layer := range api.uses {
-		engine.Use(layer.Handler)
-	}
-	for _, route := range api.routes {
-		engine.Handle(route.method, route.path, route.handlers...)
-	}
-
-	observeResponse := httptest.NewRecorder()
-	engine.ServeHTTP(observeResponse, httptest.NewRequest(http.MethodGet, observeTrainsPath+"?project=acme/app", nil))
+	observeResponse := server.dispatch(t, http.MethodGet, observeTrainsPath+"?project=acme/app")
 	if observeResponse.Code != http.StatusNotFound {
 		t.Fatalf("observe trains status = %d, want 404: %s", observeResponse.Code, observeResponse.Body.String())
 	}
-	trainResponse := httptest.NewRecorder()
-	engine.ServeHTTP(trainResponse, httptest.NewRequest(http.MethodGet, "/api/v1/trains/main/events?project=acme/app", nil))
+	trainResponse := server.dispatch(t, http.MethodGet, "/api/v1/trains/main/events?project=acme/app")
 	if trainResponse.Code != http.StatusOK {
 		t.Fatalf("train events status = %d, want 200: %s", trainResponse.Code, trainResponse.Body.String())
+	}
+	mu.Lock()
+	sawWaitMeter := eventWaitMeter
+	mu.Unlock()
+	if !sawWaitMeter {
+		t.Error("train events handler has no WaitMeter")
 	}
 
 	histograms := reader.Histograms()
