@@ -16,7 +16,7 @@ import (
 // when the item ID list exceeds SQLite's bound-variable limit.
 func TestChunkWriteEndServiceWaitsOverVariableLimit(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
 	const count = 33000
 	at := f.clock.Now()
@@ -68,7 +68,7 @@ func TestChunkWriteEndServiceWaitsOverVariableLimit(t *testing.T) {
 // across chunks above SQLite's bound-variable limit.
 func TestChunkWriteTouchOverVariableLimit(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
 	const count = 33000
 	const waiterID = ItemID(count + 1)
@@ -117,7 +117,7 @@ func TestChunkWriteTouchOverVariableLimit(t *testing.T) {
 // both sides of the 10000/10001 chunk boundary.
 func TestChunkWriteBoundaryMerge(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
 	const count = 10001
 	const waiterID = ItemID(count + 1)
@@ -191,7 +191,7 @@ func TestChunkWriteBoundaryMerge(t *testing.T) {
 // detects a cycle when the changed item list exceeds SQLite's variable limit.
 func TestChunkCheckCycleExpansionOverVariableLimit(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
 	const count = 33000
 	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
@@ -235,7 +235,7 @@ func TestChunkCheckCycleExpansionOverVariableLimit(t *testing.T) {
 // landings, fixes and lines across chunks above SQLite's variable limit.
 func TestChunkTracesReadOverVariableLimit(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
 	const count = 33000
 	const firstID = 100000
@@ -369,6 +369,7 @@ func indexOfItem(items []ItemID, item ItemID) int {
 func TestChunkTraceWorkerPendingFixesOverVariableLimit(t *testing.T) {
 	t.Parallel()
 	env := newTraceWorkerEnv(t)
+	chunkPrepareDB(env.f)
 	const count = 33000
 	const firstID = 100000
 	issue := env.issue

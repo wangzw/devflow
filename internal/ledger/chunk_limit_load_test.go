@@ -20,7 +20,7 @@ func chunkTestInsertItems(tx *gorm.DB, start ItemID, count int, project external
 // item, event and ID lists larger than SQLite's bound-variable limit.
 func TestChunkLoadOverVariableLimit(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
 	denseProject := f.external.addProject("example/dense")
 	const count = 33000
@@ -246,7 +246,7 @@ func TestChunkLoadOverVariableLimit(t *testing.T) {
 // the 10000/10001 chunk boundary.
 func TestChunkLoadBoundaryOrdering(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
 	const count = 10001
 	at := time.Date(2026, 1, 2, 4, 0, 0, 0, time.UTC)
@@ -310,7 +310,7 @@ func TestChunkLoadBoundaryOrdering(t *testing.T) {
 // query for dispatched events chunks item histories.
 func TestChunkBetweenDisplayStatusOverVariableLimit(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
 	f.sessions.add("engineer", project)
 	item := queryAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "between item"})

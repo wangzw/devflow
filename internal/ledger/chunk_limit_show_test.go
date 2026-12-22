@@ -27,6 +27,22 @@ func chunkInsertSeries(tx *gorm.DB, table, columns, selectList string, count int
 	return nil
 }
 
+// chunkPrepareDB reuses prepared statements for repeated chunk queries of the
+// same shape in large fixtures without changing query semantics.
+func chunkPrepareDB(f *fixture) *fixture {
+	prepared := f.db.Session(&gorm.Session{PrepareStmt: true})
+	f.db = prepared
+	if f.svc != nil {
+		f.svc.db = prepared
+	}
+	return f
+}
+
+func chunkFixture(t testing.TB) *fixture {
+	t.Helper()
+	return chunkPrepareDB(newFixture(t))
+}
+
 func chunkInsertRows(tx *gorm.DB, table, columns string, width, count int, values func(int) []any) error {
 	const batch = 1000
 	for start := 0; start < count; start += batch {
@@ -61,6 +77,7 @@ func chunkInsertRows(tx *gorm.DB, table, columns string, width, count int, value
 func TestChunkShowEventsCausesAndCorrectionsOverVariableLimit(t *testing.T) {
 	t.Parallel()
 	e := newShowEnv(t)
+	chunkPrepareDB(e.f)
 	unit := queryAddItem(t, e.f, itemRow{ProjectID: e.app, Kind: KindUnit, Title: "bulk events"})
 	const count = 33000
 	at := e.f.clock.Now()
@@ -130,6 +147,7 @@ func TestChunkShowEventsCausesAndCorrectionsOverVariableLimit(t *testing.T) {
 func TestChunkRecordDuplicateUsesOriginalEventContentOverVariableLimit(t *testing.T) {
 	t.Parallel()
 	e := newRecEnv(t)
+	chunkPrepareDB(e.f)
 	unit := e.item(KindUnit, 0, "many notes", 0)
 	const count = 33000
 	const firstID = 1000
@@ -186,6 +204,7 @@ func TestChunkRecordDuplicateUsesOriginalEventContentOverVariableLimit(t *testin
 func TestChunkUnitOfSegmentCommitsOverVariableLimit(t *testing.T) {
 	t.Parallel()
 	e := newSegEnv(t)
+	chunkPrepareDB(e.f)
 	unit := e.unit(e.project, "bulk segment")
 	const count = 33000
 	const firstID = 100000
@@ -215,7 +234,7 @@ func TestChunkUnitOfSegmentCommitsOverVariableLimit(t *testing.T) {
 // limit, preserving time-then-ID ordering and write ordering where required.
 func TestChunkDecisionCorrectionsOverVariableLimit(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
 	const count = 33000
 	at := f.clock.Now()
@@ -314,6 +333,7 @@ func chunkDecisionPtr(id int64) *DecisionID {
 func TestChunkResolveEventCausesTargetsOverVariableLimit(t *testing.T) {
 	t.Parallel()
 	e := newShowEnv(t)
+	chunkPrepareDB(e.f)
 	const count = 33000
 	at := e.f.clock.Now()
 	if err := dbtx.Write(t.Context(), e.f.db, func(tx *gorm.DB) error {
