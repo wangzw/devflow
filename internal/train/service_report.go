@@ -21,22 +21,30 @@ import (
 // 30 days; limit caps each list while aggregates cover the full window. All
 // reads are scoped to this service's project.
 func (s *Service) Report(ctx context.Context, in ReportRequest) (ReportResponse, error) {
+	response, _, err := s.ReportWithAggregate(ctx, in)
+	return response, err
+}
+
+// ReportWithAggregate returns Report plus full-window aggregates computed in the
+// same read transaction before report lists are limited.
+func (s *Service) ReportWithAggregate(ctx context.Context, in ReportRequest) (ReportResponse, ReportAggregate, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if s == nil {
-		return ReportResponse{}, newInternalProblem(nil, errors.New("train: service is nil"))
+		return ReportResponse{}, ReportAggregate{}, newInternalProblem(nil, errors.New("train: service is nil"))
 	}
 	if s.db == nil || s.store == nil {
-		return ReportResponse{}, newInternalProblem(s, errors.New("train: database is not configured"))
+		return ReportResponse{}, ReportAggregate{}, newInternalProblem(s, errors.New("train: database is not configured"))
 	}
 	now := s.clockNow().UTC()
 	from, to, limit, perr := validateReportRequest(in, s.cfg, now)
 	if perr != nil {
-		return ReportResponse{}, perr
+		return ReportResponse{}, ReportAggregate{}, perr
 	}
 	repo := s.repoKey()
 	var response ReportResponse
+	var aggregate ReportAggregate
 	err := dbtx.Read(ctx, s.db, func(tx *gorm.DB) error {
 		row, found, err := s.store.targetByKey(tx, repo, in.Target)
 		if err != nil {
@@ -49,13 +57,13 @@ func (s *Service) Report(ctx context.Context, in ReportRequest) (ReportResponse,
 		if err != nil {
 			return err
 		}
-		response = buildReportResponse(in.Target, row, from, to, limit, data)
+		response, aggregate = buildReportResponse(in.Target, row, from, to, limit, data)
 		return nil
 	})
 	if err != nil {
-		return ReportResponse{}, readProblemFromError(s, ctx, "reading report", err)
+		return ReportResponse{}, ReportAggregate{}, readProblemFromError(s, ctx, "reading report", err)
 	}
-	return response, nil
+	return response, aggregate, nil
 }
 
 func validateReportRequest(in ReportRequest, cfg Config, now time.Time) (time.Time, time.Time, int, *apperr.Error) {

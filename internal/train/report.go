@@ -270,7 +270,19 @@ func reportHistogramQuantile(q float64, bounds []float64, counts []uint64) float
 	return lower + (upper-lower)*(inBucket/float64(bucketCount))
 }
 
-func buildReportResponse(target string, targetRow targetRow, from, to time.Time, limit int, data reportData) ReportResponse {
+// ReportAggregate holds full-window report aggregates before list limits are applied.
+type ReportAggregate struct {
+	// LandedDurations holds one duration per landed segment in the window.
+	LandedDurations []int64
+	// VoidedByReason counts voided segments per reason in the window.
+	VoidedByReason map[string]int
+	// OpenBreakages counts overlapping breakages without a close time.
+	OpenBreakages int
+	// BreakageSeconds sums closed overlapping breakage durations in whole seconds.
+	BreakageSeconds int64
+}
+
+func buildReportResponse(target string, targetRow targetRow, from, to time.Time, limit int, data reportData) (ReportResponse, ReportAggregate) {
 	from = from.UTC()
 	to = to.UTC()
 	inWindow := func(t time.Time) bool {
@@ -678,7 +690,24 @@ func buildReportResponse(target string, targetRow targetRow, from, to time.Time,
 		breakageList = []ReportBreakage{}
 	}
 
-	return ReportResponse{
+	aggregate := ReportAggregate{
+		LandedDurations: slices.Clone(landedDurations),
+		VoidedByReason:  make(map[string]int, len(voidedAll)),
+	}
+	for _, item := range voidedAll {
+		aggregate.VoidedByReason[item.Reason]++
+	}
+	for _, record := range overlappingBreakages {
+		if record.closedAt == nil {
+			aggregate.OpenBreakages++
+			continue
+		}
+		if elapsed := record.closedAt.Sub(record.since); elapsed > 0 {
+			aggregate.BreakageSeconds += int64(elapsed / time.Second)
+		}
+	}
+
+	response := ReportResponse{
 		Target:        target,
 		From:          from,
 		To:            to,
@@ -699,6 +728,7 @@ func buildReportResponse(target string, targetRow targetRow, from, to time.Time,
 			Breakages: hasMoreBreakages,
 		},
 	}
+	return response, aggregate
 }
 
 func reportAddFailureWait(histograms *reportHistogramSet, start, end time.Time, action string, inWindow func(time.Time) bool) {

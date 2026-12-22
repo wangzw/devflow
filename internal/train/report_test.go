@@ -1201,6 +1201,211 @@ func TestReportLimitTruncationAndFullAggregates(t *testing.T) {
 	}
 }
 
+// TestReportAggregateCoversFullWindowBeyondLimit checks full-window aggregates stay complete while report lists remain limited.
+func TestReportAggregateCoversFullWindowBeyondLimit(t *testing.T) {
+	svc, db, _ := newReportTestService(t)
+	reportTestCreateTarget(t, svc, db, "main", nil, "")
+	reportTestCreateTarget(t, svc, db, "release", nil, "")
+	reportTestCreateTarget(t, svc, db, "integ/next", nil, "")
+	to := reportTestNow
+	from := to.Add(-2 * time.Hour)
+	const count = 210
+
+	for i := 1; i <= count; i++ {
+		ended := from.Add(time.Duration(i) * time.Second)
+		duration := time.Duration(i) * time.Second
+		reportTestInsertSegment(t, svc, db, segmentRow{
+			Target:     "main",
+			State:      "landed",
+			AcceptedAt: ended.Add(-duration),
+			Ended:      reportTestTimePtr(ended),
+		})
+	}
+	outOfWindowEnded := from.Add(-time.Minute)
+	reportTestInsertSegment(t, svc, db, segmentRow{
+		Target:     "main",
+		State:      "landed",
+		AcceptedAt: outOfWindowEnded.Add(-999 * time.Second),
+		Ended:      reportTestTimePtr(outOfWindowEnded),
+	})
+	reportTestInsertSegment(t, svc, db, segmentRow{
+		Target:     "release",
+		State:      "landed",
+		AcceptedAt: from.Add(5*time.Second - 5000*time.Second),
+		Ended:      reportTestTimePtr(from.Add(5 * time.Second)),
+	})
+
+	drafts := make([]EventDraft, 0, count*3+4)
+	for i := 1; i <= count; i++ {
+		at := from.Add(time.Duration(i) * time.Second)
+		reason := "cancelled"
+		if i <= 10 {
+			reason = "tail_only"
+		}
+		drafts = append(drafts, EventDraft{Type: "segment_voided", At: at, Payload: map[string]any{
+			"segment_id":    10000 + i,
+			"reason":        reason,
+			"reason_detail": fmt.Sprintf("void-%d", i),
+			"by":            "tester",
+			"next_base":     "base",
+		}})
+		since := from.Add(time.Duration(i) * time.Second)
+		drafts = append(drafts, EventDraft{Type: "target_breakage_opened", At: since, Payload: TargetBreakageOpenedPayload{
+			Target:     "main",
+			Since:      since,
+			Failing:    []FailureCheck{{Check: fmt.Sprintf("check-%d", i), Tests: []string{}}},
+			LastPassed: "last",
+		}})
+		if i%10 != 0 {
+			closedAt := since.Add(time.Duration(i) * time.Second)
+			drafts = append(drafts, EventDraft{Type: "target_breakage_closed", At: closedAt, Payload: TargetBreakageClosedPayload{
+				Target:   "main",
+				Since:    since,
+				ClosedAt: closedAt,
+				FixedBy:  FixedBy{SegmentID: int64(i), Head: fmt.Sprintf("fix-%d", i)},
+			}})
+		}
+	}
+	drafts = append(drafts, EventDraft{Type: "segment_voided", At: from.Add(-time.Second), Payload: map[string]any{
+		"segment_id":    20001,
+		"reason":        "out_of_window",
+		"reason_detail": "outside",
+		"by":            "tester",
+		"next_base":     "base",
+	}})
+	outSince := from.Add(-100 * time.Second)
+	outClosed := from.Add(-10 * time.Second)
+	drafts = append(drafts,
+		EventDraft{Type: "target_breakage_opened", At: outSince, Payload: TargetBreakageOpenedPayload{
+			Target: "main", Since: outSince, Failing: []FailureCheck{{Check: "old", Tests: []string{}}}, LastPassed: "last",
+		}},
+		EventDraft{Type: "target_breakage_closed", At: outClosed, Payload: TargetBreakageClosedPayload{
+			Target: "main", Since: outSince, ClosedAt: outClosed, FixedBy: FixedBy{SegmentID: 1, Head: "old-fix"},
+		}},
+	)
+	reportTestAppendEvents(t, svc, db, "main", drafts...)
+
+	otherSince := from.Add(30 * time.Second)
+	reportTestAppendEvents(t, svc, db, "release",
+		EventDraft{Type: "segment_voided", At: otherSince, Payload: map[string]any{
+			"segment_id": 30001, "reason": "other_target", "reason_detail": "other", "by": "tester", "next_base": "base",
+		}},
+		EventDraft{Type: "target_breakage_opened", At: otherSince, Payload: TargetBreakageOpenedPayload{
+			Target: "release", Since: otherSince, Failing: []FailureCheck{{Check: "other", Tests: []string{}}}, LastPassed: "last",
+		}},
+	)
+
+	req := ReportRequest{Target: "main", Since: from.Format(time.RFC3339Nano)}
+	response, aggregate, err := svc.ReportWithAggregate(context.Background(), req)
+	if err != nil {
+		t.Fatalf("ReportWithAggregate: %v", err)
+	}
+	if len(response.Landed) != 200 || len(response.Voided) != 200 || len(response.Breakages) != 200 {
+		t.Fatalf("limited list lengths = %d/%d/%d, want 200/200/200", len(response.Landed), len(response.Voided), len(response.Breakages))
+	}
+	if !response.HasMore.Landed || !response.HasMore.Voided || !response.HasMore.Breakages {
+		t.Fatalf("has_more = %+v, want all true", response.HasMore)
+	}
+	if len(aggregate.LandedDurations) != count {
+		t.Fatalf("len(aggregate.LandedDurations) = %d, want %d", len(aggregate.LandedDurations), count)
+	}
+	durations := slices.Clone(aggregate.LandedDurations)
+	slices.Sort(durations)
+	for i, duration := range durations {
+		if duration != int64(i+1) {
+			t.Fatalf("aggregate.LandedDurations[%d] = %d, want %d", i, duration, i+1)
+		}
+	}
+	if response.Rates.MedianTimeToLandSeconds != 105 {
+		t.Errorf("rates.median_time_to_land_seconds = %d, want 105", response.Rates.MedianTimeToLandSeconds)
+	}
+	if response.Rates.FirstPassDenominator != count {
+		t.Errorf("rates.first_pass_denominator = %d, want %d", response.Rates.FirstPassDenominator, count)
+	}
+	if len(aggregate.LandedDurations) != int(response.Rates.FirstPassDenominator) {
+		t.Errorf("len(LandedDurations) = %d, want first_pass_denominator %d", len(aggregate.LandedDurations), response.Rates.FirstPassDenominator)
+	}
+	wantVoided := map[string]int{"cancelled": 200, "tail_only": 10}
+	if !reflect.DeepEqual(aggregate.VoidedByReason, wantVoided) {
+		t.Errorf("VoidedByReason = %v, want %v", aggregate.VoidedByReason, wantVoided)
+	}
+	if aggregate.OpenBreakages != 21 {
+		t.Errorf("OpenBreakages = %d, want 21", aggregate.OpenBreakages)
+	}
+	if aggregate.BreakageSeconds != 19845 {
+		t.Errorf("BreakageSeconds = %d, want 19845", aggregate.BreakageSeconds)
+	}
+
+	truncatedDurations := make([]int64, 0, len(response.Landed))
+	for _, item := range response.Landed {
+		truncatedDurations = append(truncatedDurations, item.DurationSeconds)
+	}
+	if oldMedian := reportMedianIntSeconds(truncatedDurations); oldMedian == response.Rates.MedianTimeToLandSeconds {
+		t.Errorf("truncated list median = %d, want different from full median %d", oldMedian, response.Rates.MedianTimeToLandSeconds)
+	}
+	truncatedVoided := make(map[string]int)
+	for _, item := range response.Voided {
+		truncatedVoided[item.Reason]++
+	}
+	if reflect.DeepEqual(truncatedVoided, aggregate.VoidedByReason) {
+		t.Errorf("truncated voided reasons = %v, want different from full aggregate", truncatedVoided)
+	}
+	if truncatedVoided["tail_only"] != 0 {
+		t.Errorf("truncated voided reasons = %v, want no tail_only", truncatedVoided)
+	}
+	truncatedOpen := 0
+	var truncatedBreakageSeconds int64
+	for _, item := range response.Breakages {
+		if item.ClosedAt == nil {
+			truncatedOpen++
+			continue
+		}
+		if elapsed := item.ClosedAt.Sub(item.Since); elapsed > 0 {
+			truncatedBreakageSeconds += int64(elapsed / time.Second)
+		}
+	}
+	if truncatedOpen == aggregate.OpenBreakages || truncatedBreakageSeconds == aggregate.BreakageSeconds {
+		t.Errorf("truncated breakages open/seconds = %d/%d, want different from full %d/%d",
+			truncatedOpen, truncatedBreakageSeconds, aggregate.OpenBreakages, aggregate.BreakageSeconds)
+	}
+
+	reportOnly, err := svc.Report(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Report: %v", err)
+	}
+	if !reflect.DeepEqual(reportOnly, response) {
+		t.Errorf("Report response differs from ReportWithAggregate response")
+	}
+	raw, err := json.Marshal(reportOnly)
+	if err != nil {
+		t.Fatalf("marshal report: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal report: %v", err)
+	}
+	for _, key := range []string{"aggregate", "landed_durations", "voided_by_reason", "open_breakages", "breakage_seconds"} {
+		if _, ok := decoded[key]; ok {
+			t.Errorf("report JSON contains aggregate key %q", key)
+		}
+	}
+
+	idleResponse, idleAggregate, err := svc.ReportWithAggregate(context.Background(), ReportRequest{
+		Target: "integ/next",
+		Since:  from.Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		t.Fatalf("ReportWithAggregate idle: %v", err)
+	}
+	if len(idleResponse.Landed) != 0 || len(idleResponse.Voided) != 0 || len(idleResponse.Breakages) != 0 {
+		t.Errorf("idle lists = %d/%d/%d, want empty", len(idleResponse.Landed), len(idleResponse.Voided), len(idleResponse.Breakages))
+	}
+	if len(idleAggregate.LandedDurations) != 0 || len(idleAggregate.VoidedByReason) != 0 ||
+		idleAggregate.VoidedByReason == nil || idleAggregate.OpenBreakages != 0 || idleAggregate.BreakageSeconds != 0 {
+		t.Errorf("idle aggregate = %+v, want zero with empty map", idleAggregate)
+	}
+}
+
 // TestReportProjectIsolation checks two projects with the same target name and
 // overlapping external identifiers never include each other's data in reports.
 func TestReportProjectIsolation(t *testing.T) {
