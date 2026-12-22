@@ -67,11 +67,12 @@ func (s *reportService) handleReport(ctx context.Context, in ReportRequest, _ *s
 	}
 	singleTarget := in.Target != ""
 	haveBounds := false
+	aggregates := make([]train.ReportAggregate, 0, len(targets))
 	for _, target := range targets {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, mapReaderError(ctx, ctxErr, mapReadError)
 		}
-		report, err := s.train.Report(ctx, in.Project, train.ReportRequest{
+		report, aggregate, err := s.train.ReportWithAggregate(ctx, in.Project, train.ReportRequest{
 			Target: target,
 			Since:  since.Format(time.RFC3339Nano),
 		})
@@ -98,11 +99,12 @@ func (s *reportService) handleReport(ctx context.Context, in ReportRequest, _ *s
 			}
 		}
 		view.Targets = append(view.Targets, projectTargetReport(target, report))
+		aggregates = append(aggregates, aggregate)
 	}
 	if len(view.Targets) == 0 {
 		return nil, errExternalUnavailable("report failed for all targets")
 	}
-	view.Total = computeReportTotals(view.Targets)
+	view.Total = computeReportTotals(view.Targets, aggregates)
 	return speedhttp.JSONReply(http.StatusOK, view), nil
 }
 
@@ -267,33 +269,30 @@ func cloneRaw(raw json.RawMessage) json.RawMessage {
 	return cloned
 }
 
-func computeReportTotals(targets []TargetReport) ReportTotals {
+func computeReportTotals(targets []TargetReport, aggregates []train.ReportAggregate) ReportTotals {
 	totals := ReportTotals{
 		VoidedByReason: map[string]int{},
 	}
 	var durations []int64
-	for _, target := range targets {
-		totals.Landed += len(target.Landed)
-		for _, landed := range target.Landed {
-			durations = append(durations, landed.DurationSeconds)
+	for i, target := range targets {
+		var aggregate train.ReportAggregate
+		if i < len(aggregates) {
+			aggregate = aggregates[i]
 		}
-		for _, voided := range target.Voided {
-			totals.VoidedByReason[voided.Reason]++
+		totals.Landed += len(aggregate.LandedDurations)
+		durations = append(durations, aggregate.LandedDurations...)
+		for reason, count := range aggregate.VoidedByReason {
+			totals.VoidedByReason[reason] += count
+		}
+		totals.OpenBreakages += aggregate.OpenBreakages
+		if aggregate.BreakageSeconds > 0 {
+			totals.BreakageSeconds += aggregate.BreakageSeconds
 		}
 		totals.CheckRuns += target.Checks.Runs
 		totals.CheckPassed += target.Checks.Passed
 		totals.CheckFailed += target.Checks.Failed
 		totals.FirstPassNumerator += target.Rates.FirstPassNumerator
 		totals.FirstPassDenominator += target.Rates.FirstPassDenominator
-		for _, breakage := range target.Breakages {
-			if breakage.ClosedAt == nil {
-				totals.OpenBreakages++
-				continue
-			}
-			if elapsed := breakage.ClosedAt.Sub(breakage.Since); elapsed > 0 {
-				totals.BreakageSeconds += int64(elapsed / time.Second)
-			}
-		}
 		totals.Retries += target.Retries
 		totals.UrgentInserts += target.UrgentInserts
 	}

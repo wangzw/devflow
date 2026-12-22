@@ -41,10 +41,11 @@ type collectTestReportCall struct {
 type collectTestTrainReader struct {
 	mu sync.Mutex
 
-	configFn func(context.Context, string) (train.ConfigResponse, error)
-	statusFn func(context.Context, string, string) (train.StatusResponse, error)
-	reportFn func(context.Context, string, train.ReportRequest) (train.ReportResponse, error)
-	eventsFn func(context.Context, string, train.EventsRequest) (train.EventsResponse, error)
+	configFn              func(context.Context, string) (train.ConfigResponse, error)
+	statusFn              func(context.Context, string, string) (train.StatusResponse, error)
+	reportFn              func(context.Context, string, train.ReportRequest) (train.ReportResponse, error)
+	reportWithAggregateFn func(context.Context, string, train.ReportRequest) (train.ReportResponse, train.ReportAggregate, error)
+	eventsFn              func(context.Context, string, train.EventsRequest) (train.EventsResponse, error)
 
 	configCalls []collectTestConfigCall
 	statusCalls []collectTestStatusCall
@@ -83,6 +84,51 @@ func (f *collectTestTrainReader) Report(ctx context.Context, project string, in 
 		return train.ReportResponse{Target: in.Target}, nil
 	}
 	return fn(ctx, project, in)
+}
+
+func (f *collectTestTrainReader) ReportWithAggregate(ctx context.Context, project string, in train.ReportRequest) (train.ReportResponse, train.ReportAggregate, error) {
+	f.mu.Lock()
+	f.reportCalls = append(f.reportCalls, collectTestReportCall{project: project, request: in})
+	aggregateFn := f.reportWithAggregateFn
+	reportFn := f.reportFn
+	f.mu.Unlock()
+	if aggregateFn != nil {
+		return aggregateFn(ctx, project, in)
+	}
+	var report train.ReportResponse
+	if reportFn == nil {
+		report = train.ReportResponse{Target: in.Target}
+	} else {
+		var err error
+		report, err = reportFn(ctx, project, in)
+		if err != nil {
+			return train.ReportResponse{}, train.ReportAggregate{}, err
+		}
+	}
+	return report, collectTestReportAggregate(report), nil
+}
+
+func collectTestReportAggregate(report train.ReportResponse) train.ReportAggregate {
+	aggregate := train.ReportAggregate{
+		LandedDurations: make([]int64, 0, len(report.Landed)),
+		VoidedByReason:  make(map[string]int),
+	}
+	for _, item := range report.Landed {
+		aggregate.LandedDurations = append(aggregate.LandedDurations, item.DurationSeconds)
+	}
+	for _, item := range report.Voided {
+		aggregate.VoidedByReason[item.Reason]++
+	}
+	for _, item := range report.Breakages {
+		if item.ClosedAt == nil {
+			aggregate.OpenBreakages++
+			continue
+		}
+		if elapsed := item.ClosedAt.Sub(item.Since); elapsed > 0 {
+			aggregate.BreakageSeconds += int64(elapsed / time.Second)
+		}
+	}
+	return aggregate
 }
 
 func (f *collectTestTrainReader) Events(ctx context.Context, project string, in train.EventsRequest) (train.EventsResponse, error) {

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -315,7 +317,20 @@ func TestReportComputeTotalsMedianAndBreakage(t *testing.T) {
 		},
 		Retries: 2,
 	}
-	totals := computeReportTotals([]TargetReport{targetA, targetB})
+	aggregates := []train.ReportAggregate{
+		{
+			LandedDurations: []int64{10, 20},
+			VoidedByReason:  map[string]int{"cancelled": 1, "superseded": 1},
+			OpenBreakages:   1,
+			BreakageSeconds: 90,
+		},
+		{
+			LandedDurations: []int64{30},
+			VoidedByReason:  map[string]int{"cancelled": 2},
+			BreakageSeconds: 31,
+		},
+	}
+	totals := computeReportTotals([]TargetReport{targetA, targetB}, aggregates)
 	if totals.Landed != 3 {
 		t.Errorf("Landed = %d, want 3", totals.Landed)
 	}
@@ -346,9 +361,9 @@ func TestReportComputeTotalsMedianAndBreakage(t *testing.T) {
 		t.Errorf("Retries/UrgentInserts = %d/%d, want 3/2", totals.Retries, totals.UrgentInserts)
 	}
 
-	even := computeReportTotals([]TargetReport{
-		{Landed: []reportLanded{{DurationSeconds: 10}, {DurationSeconds: 40}}},
-		{Landed: []reportLanded{{DurationSeconds: 20}, {DurationSeconds: 30}}},
+	even := computeReportTotals([]TargetReport{{}, {}}, []train.ReportAggregate{
+		{LandedDurations: []int64{10, 40}, VoidedByReason: map[string]int{}},
+		{LandedDurations: []int64{20, 30}, VoidedByReason: map[string]int{}},
 	})
 	if even.MedianTimeToLandSeconds != 25 {
 		t.Errorf("even median = %d, want floor average 25", even.MedianTimeToLandSeconds)
@@ -375,27 +390,25 @@ func TestReportComputeTotalsMedianAndBreakage(t *testing.T) {
 		t.Errorf("even median = %d, want floor average 2", got)
 	}
 
-	negativeClosed := t0.Add(-30 * time.Second)
-	negative := computeReportTotals([]TargetReport{{Breakages: []reportBreakage{{
-		Since:    t0,
-		ClosedAt: &negativeClosed,
-	}}}})
+	negative := computeReportTotals([]TargetReport{{}}, []train.ReportAggregate{{
+		VoidedByReason:  map[string]int{},
+		BreakageSeconds: -30,
+	}})
 	if negative.BreakageSeconds != 0 {
 		t.Errorf("negative breakage seconds = %d, want 0", negative.BreakageSeconds)
 	}
 	if negative.OpenBreakages != 0 {
 		t.Errorf("negative breakage open count = %d, want 0", negative.OpenBreakages)
 	}
-	zeroClosed := t0
-	zero := computeReportTotals([]TargetReport{{Breakages: []reportBreakage{{
-		Since:    t0,
-		ClosedAt: &zeroClosed,
-	}}}})
+	zero := computeReportTotals([]TargetReport{{}}, []train.ReportAggregate{{
+		VoidedByReason:  map[string]int{},
+		BreakageSeconds: 0,
+	}})
 	if zero.BreakageSeconds != 0 {
 		t.Errorf("zero breakage seconds = %d, want 0", zero.BreakageSeconds)
 	}
 
-	empty := computeReportTotals(nil)
+	empty := computeReportTotals(nil, nil)
 	if empty.Landed != 0 || empty.CheckRuns != 0 || empty.MedianTimeToLandSeconds != 0 ||
 		empty.OpenBreakages != 0 || empty.BreakageSeconds != 0 || empty.Retries != 0 ||
 		empty.UrgentInserts != 0 || empty.FirstPass != nil {
@@ -404,6 +417,161 @@ func TestReportComputeTotalsMedianAndBreakage(t *testing.T) {
 	if empty.VoidedByReason == nil || len(empty.VoidedByReason) != 0 {
 		t.Errorf("empty VoidedByReason = %#v, want non-nil empty map", empty.VoidedByReason)
 	}
+
+	t.Run("full_aggregates_beyond_truncated_target_lists", func(t *testing.T) {
+		now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+		reader := &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return train.ConfigResponse{
+					AllowedTargets: []string{"*"},
+					Targets: []train.TargetConfig{
+						{Name: "side", Source: "implicit"},
+						{Name: "main", Source: "configured"},
+					},
+				}, nil
+			},
+			reportWithAggregateFn: func(_ context.Context, _ string, in train.ReportRequest) (train.ReportResponse, train.ReportAggregate, error) {
+				switch in.Target {
+				case "main":
+					return train.ReportResponse{
+						Target: "main",
+						From:   now.Add(-time.Hour),
+						To:     now,
+						Landed: []train.ReportLanded{{SegmentID: 1, Base: "b1", Head: "h1", LandedAt: now.Add(-time.Minute), DurationSeconds: 10}},
+						Voided: []train.ReportVoided{{SegmentID: 2, Reason: "cancelled", VoidedAt: now.Add(-time.Minute)}},
+						Breakages: []train.ReportBreakage{{
+							Since: now.Add(-time.Minute), Failing: []train.FailureCheck{},
+						}},
+						Checks:  train.ReportChecks{Runs: 2, Passed: 1, Failed: 1, MedianRunSeconds: 5},
+						Rates:   train.ReportRates{FirstPassDenominator: 2, FirstPassNumerator: 1, MedianTimeToLandSeconds: 10},
+						Retries: 1,
+					}, train.ReportAggregate{
+						LandedDurations: []int64{10, 100},
+						VoidedByReason:  map[string]int{"cancelled": 1, "superseded": 5},
+						OpenBreakages:   2,
+						BreakageSeconds: 300,
+					}, nil
+				case "side":
+					return train.ReportResponse{
+						Target:        "side",
+						From:          now.Add(-time.Hour),
+						To:            now,
+						Landed:        []train.ReportLanded{{SegmentID: 3, Base: "b3", Head: "h3", LandedAt: now.Add(-time.Minute), DurationSeconds: 20}},
+						Voided:        []train.ReportVoided{{SegmentID: 4, Reason: "cancelled", VoidedAt: now.Add(-time.Minute)}},
+						Checks:        train.ReportChecks{Runs: 1, Passed: 1},
+						Rates:         train.ReportRates{FirstPassDenominator: 1, FirstPassNumerator: 1, MedianTimeToLandSeconds: 20},
+						UrgentInserts: 1,
+					}, train.ReportAggregate{
+						LandedDurations: []int64{20, 30, 40},
+						VoidedByReason:  map[string]int{"cancelled": 2},
+						BreakageSeconds: 30,
+					}, nil
+				default:
+					return train.ReportResponse{}, train.ReportAggregate{}, errors.New("unexpected target")
+				}
+			},
+		}
+		engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+		recorder := observeHandlersTestDo(engine, observeReportPath, url.Values{"project": {"acme/app"}}, nil)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		var view ReportView
+		if err := json.Unmarshal(recorder.Body.Bytes(), &view); err != nil {
+			t.Fatalf("decode ReportView: %v", err)
+		}
+		if len(view.Targets) != 2 || len(view.Targets[0].Landed) != 1 || len(view.Targets[1].Landed) != 1 {
+			t.Fatalf("target list landed lengths = %+v, want truncated lists of one each", view.Targets)
+		}
+		totals := view.Total
+		if totals.Landed != 5 {
+			t.Errorf("Landed = %d, want 5 from full aggregates", totals.Landed)
+		}
+		if !reflect.DeepEqual(totals.VoidedByReason, map[string]int{"cancelled": 3, "superseded": 5}) {
+			t.Errorf("VoidedByReason = %v, want cancelled 3 and superseded 5", totals.VoidedByReason)
+		}
+		if totals.MedianTimeToLandSeconds != 30 {
+			t.Errorf("MedianTimeToLandSeconds = %d, want 30 from full durations", totals.MedianTimeToLandSeconds)
+		}
+		if totals.OpenBreakages != 2 || totals.BreakageSeconds != 330 {
+			t.Errorf("OpenBreakages/BreakageSeconds = %d/%d, want 2/330", totals.OpenBreakages, totals.BreakageSeconds)
+		}
+		if totals.CheckRuns != 3 || totals.CheckPassed != 2 || totals.CheckFailed != 1 {
+			t.Errorf("checks = %d/%d/%d, want 3/2/1", totals.CheckRuns, totals.CheckPassed, totals.CheckFailed)
+		}
+		if totals.FirstPassNumerator != 2 || totals.FirstPassDenominator != 3 || totals.FirstPass == nil ||
+			math.Abs(*totals.FirstPass-2.0/3.0) > 1e-12 {
+			t.Errorf("first_pass = %+v, want 2/3", totals)
+		}
+		if totals.Retries != 1 || totals.UrgentInserts != 1 {
+			t.Errorf("retries/urgent = %d/%d, want 1/1", totals.Retries, totals.UrgentInserts)
+		}
+		if listMedian := reportMedianSeconds([]int64{10, 20}); listMedian == totals.MedianTimeToLandSeconds {
+			t.Errorf("list median = %d, want different from aggregated median %d", listMedian, totals.MedianTimeToLandSeconds)
+		}
+	})
+
+	t.Run("partial_failure_aggregate_excluded_from_totals", func(t *testing.T) {
+		now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+		reader := &collectTestTrainReader{
+			configFn: func(context.Context, string) (train.ConfigResponse, error) {
+				return train.ConfigResponse{
+					AllowedTargets: []string{"*"},
+					Targets: []train.TargetConfig{
+						{Name: "alpha", Source: "implicit"},
+						{Name: "main", Source: "configured"},
+					},
+				}, nil
+			},
+			reportWithAggregateFn: func(_ context.Context, _ string, in train.ReportRequest) (train.ReportResponse, train.ReportAggregate, error) {
+				if in.Target == "alpha" {
+					return train.ReportResponse{}, train.ReportAggregate{
+						LandedDurations: []int64{999},
+						VoidedByReason:  map[string]int{"bad": 9},
+						OpenBreakages:   9,
+						BreakageSeconds: 999,
+					}, collectTestLegacyProblem{
+						status:      http.StatusBadGateway,
+						problemType: observeTestProblemPrefix + "dependency-unavailable",
+						detail:      "alpha failed",
+					}
+				}
+				return train.ReportResponse{
+					Target: "main",
+					From:   now.Add(-time.Hour),
+					To:     now,
+					Landed: []train.ReportLanded{{SegmentID: 1, DurationSeconds: 10}},
+					Checks: train.ReportChecks{Runs: 1, Passed: 1},
+					Rates:  train.ReportRates{FirstPassDenominator: 1, FirstPassNumerator: 1, MedianTimeToLandSeconds: 10},
+				}, train.ReportAggregate{
+					LandedDurations: []int64{10, 50},
+					VoidedByReason:  map[string]int{"cancelled": 2},
+					BreakageSeconds: 40,
+				}, nil
+			},
+		}
+		engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
+		recorder := observeHandlersTestDo(engine, observeReportPath, url.Values{"project": {"acme/app"}}, nil)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		var view ReportView
+		if err := json.Unmarshal(recorder.Body.Bytes(), &view); err != nil {
+			t.Fatalf("decode ReportView: %v", err)
+		}
+		if len(view.Targets) != 1 || view.Targets[0].Target != "main" {
+			t.Fatalf("targets = %+v, want main only", view.Targets)
+		}
+		if len(view.Errors) != 1 || view.Errors[0].Target != "alpha" {
+			t.Fatalf("errors = %+v, want alpha failure", view.Errors)
+		}
+		totals := view.Total
+		if totals.Landed != 2 || totals.MedianTimeToLandSeconds != 30 ||
+			!reflect.DeepEqual(totals.VoidedByReason, map[string]int{"cancelled": 2}) ||
+			totals.OpenBreakages != 0 || totals.BreakageSeconds != 40 {
+			t.Errorf("totals = %+v, want main aggregate only", totals)
+		}
+	})
 }
 
 // TestReportResolveSinceBoundaries checks the default window, 30-day

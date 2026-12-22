@@ -46,10 +46,11 @@ type fakeTrainServiceOps struct {
 	reportCalls []train.ReportRequest
 	eventsCalls []train.EventsRequest
 
-	statusResp train.StatusResponse
-	configResp train.ConfigResponse
-	reportResp train.ReportResponse
-	eventsResp train.EventsResponse
+	statusResp      train.StatusResponse
+	configResp      train.ConfigResponse
+	reportResp      train.ReportResponse
+	reportAggregate train.ReportAggregate
+	eventsResp      train.EventsResponse
 
 	statusErr error
 	configErr error
@@ -70,6 +71,11 @@ func (f *fakeTrainServiceOps) Config(context.Context) (train.ConfigResponse, err
 func (f *fakeTrainServiceOps) Report(_ context.Context, in train.ReportRequest) (train.ReportResponse, error) {
 	f.reportCalls = append(f.reportCalls, in)
 	return f.reportResp, f.reportErr
+}
+
+func (f *fakeTrainServiceOps) ReportWithAggregate(_ context.Context, in train.ReportRequest) (train.ReportResponse, train.ReportAggregate, error) {
+	f.reportCalls = append(f.reportCalls, in)
+	return f.reportResp, f.reportAggregate, f.reportErr
 }
 
 func (f *fakeTrainServiceOps) Events(_ context.Context, in train.EventsRequest) (train.EventsResponse, error) {
@@ -97,10 +103,11 @@ func TestManagerTrainReaderResolvesProjectAndClearsRequestProject(t *testing.T) 
 		},
 	}
 	ops := &fakeTrainServiceOps{
-		statusResp: train.StatusResponse{Target: "main", Cursor: 11},
-		configResp: train.ConfigResponse{Targets: []train.TargetConfig{{Name: "main", Source: "configured"}}},
-		reportResp: train.ReportResponse{Target: "main"},
-		eventsResp: train.EventsResponse{NextCursor: 12},
+		statusResp:      train.StatusResponse{Target: "main", Cursor: 11},
+		configResp:      train.ConfigResponse{Targets: []train.TargetConfig{{Name: "main", Source: "configured"}}},
+		reportResp:      train.ReportResponse{Target: "main"},
+		reportAggregate: train.ReportAggregate{LandedDurations: []int64{12}, VoidedByReason: map[string]int{"cancelled": 1}},
+		eventsResp:      train.EventsResponse{NextCursor: 12},
 	}
 	reader := newTestTrainReader(manager, ops)
 
@@ -119,6 +126,12 @@ func TestManagerTrainReaderResolvesProjectAndClearsRequestProject(t *testing.T) 
 	if err != nil || report.Target != "main" {
 		t.Fatalf("Report = (%+v, %v)", report, err)
 	}
+	aggregateReport, aggregate, err := reader.ReportWithAggregate(ctx, "acme/app", train.ReportRequest{
+		Target: "main", Since: "2026-01-01T00:00:00Z", Limit: "100", Project: "leaked/project",
+	})
+	if err != nil || aggregateReport.Target != "main" || len(aggregate.LandedDurations) != 1 || aggregate.VoidedByReason["cancelled"] != 1 {
+		t.Fatalf("ReportWithAggregate = (%+v, %+v, %v)", aggregateReport, aggregate, err)
+	}
 	events, err := reader.Events(ctx, "acme/app", train.EventsRequest{
 		Target: "main", Since: "1", Wait: "2", Limit: "10", Until: "20", Project: "leaked/project",
 	})
@@ -126,8 +139,8 @@ func TestManagerTrainReaderResolvesProjectAndClearsRequestProject(t *testing.T) 
 		t.Fatalf("Events = (%+v, %v)", events, err)
 	}
 
-	if len(manager.resolveCalls) != 4 {
-		t.Fatalf("Resolve calls = %v, want 4", manager.resolveCalls)
+	if len(manager.resolveCalls) != 5 {
+		t.Fatalf("Resolve calls = %v, want 5", manager.resolveCalls)
 	}
 	for _, project := range manager.resolveCalls {
 		if project != "acme/app" {
@@ -143,12 +156,13 @@ func TestManagerTrainReaderResolvesProjectAndClearsRequestProject(t *testing.T) 
 	if ops.configCalls != 1 {
 		t.Errorf("Config calls = %d, want 1", ops.configCalls)
 	}
-	if len(ops.reportCalls) != 1 {
-		t.Fatalf("Report calls = %+v, want 1", ops.reportCalls)
+	if len(ops.reportCalls) != 2 {
+		t.Fatalf("Report calls = %+v, want 2", ops.reportCalls)
 	}
-	reportCall := ops.reportCalls[0]
-	if reportCall.Target != "main" || reportCall.Since != "2026-01-01T00:00:00Z" || reportCall.Limit != "100" || reportCall.Project != "" {
-		t.Errorf("Report request = %+v, want fields preserved and project cleared", reportCall)
+	for _, reportCall := range ops.reportCalls {
+		if reportCall.Target != "main" || reportCall.Since != "2026-01-01T00:00:00Z" || reportCall.Limit != "100" || reportCall.Project != "" {
+			t.Errorf("Report request = %+v, want fields preserved and project cleared", reportCall)
+		}
 	}
 	if len(ops.eventsCalls) != 1 {
 		t.Fatalf("Events calls = %+v, want 1", ops.eventsCalls)
@@ -289,6 +303,18 @@ func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
 				detail: "target is not allowed",
 			}},
 			wantCode: apperr.InvalidArgument, wantStatus: 400, wantDetail: "target is not allowed",
+		},
+		{
+			name: "report aggregate dependency unavailable",
+			call: func(r *managerTrainReader) error {
+				_, _, err := r.ReportWithAggregate(context.Background(), "acme/app", train.ReportRequest{Target: "main"})
+				return err
+			},
+			ops: &fakeTrainServiceOps{reportErr: legacyProblemStub{
+				status: 503, problemType: observeTestProblemPrefix + "dependency-unavailable",
+				detail: "train unavailable",
+			}},
+			wantCode: apperr.ExternalUnavailable, wantStatus: 502, wantDetail: "train unavailable",
 		},
 		{
 			name: "events stopping",

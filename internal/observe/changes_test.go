@@ -739,6 +739,10 @@ func (r *changesHandlerTestReader) Report(context.Context, string, train.ReportR
 	return train.ReportResponse{}, nil
 }
 
+func (r *changesHandlerTestReader) ReportWithAggregate(context.Context, string, train.ReportRequest) (train.ReportResponse, train.ReportAggregate, error) {
+	return train.ReportResponse{}, train.ReportAggregate{VoidedByReason: map[string]int{}}, nil
+}
+
 func (r *changesHandlerTestReader) Events(ctx context.Context, project string, in train.EventsRequest) (train.EventsResponse, error) {
 	r.mu.Lock()
 	r.eventsCalls = append(r.eventsCalls, changesHandlerTestEventsCall{project: project, request: in, ctx: ctx})
@@ -1853,6 +1857,10 @@ func (o *changesHandlerTestOps) Config(context.Context) (train.ConfigResponse, e
 
 func (o *changesHandlerTestOps) Report(context.Context, train.ReportRequest) (train.ReportResponse, error) {
 	return train.ReportResponse{}, nil
+}
+
+func (o *changesHandlerTestOps) ReportWithAggregate(context.Context, train.ReportRequest) (train.ReportResponse, train.ReportAggregate, error) {
+	return train.ReportResponse{}, train.ReportAggregate{VoidedByReason: map[string]int{}}, nil
 }
 
 func (o *changesHandlerTestOps) Events(_ context.Context, in train.EventsRequest) (train.EventsResponse, error) {

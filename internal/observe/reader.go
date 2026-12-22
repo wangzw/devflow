@@ -21,6 +21,7 @@ type trainReader interface {
 	Status(ctx context.Context, project, target string) (train.StatusResponse, error)
 	Config(ctx context.Context, project string) (train.ConfigResponse, error)
 	Report(ctx context.Context, project string, in train.ReportRequest) (train.ReportResponse, error)
+	ReportWithAggregate(ctx context.Context, project string, in train.ReportRequest) (train.ReportResponse, train.ReportAggregate, error)
 	Events(ctx context.Context, project string, in train.EventsRequest) (train.EventsResponse, error)
 }
 
@@ -28,6 +29,7 @@ type trainServiceOps interface {
 	Status(ctx context.Context, in train.StatusRequest) (train.StatusResponse, error)
 	Config(ctx context.Context) (train.ConfigResponse, error)
 	Report(ctx context.Context, in train.ReportRequest) (train.ReportResponse, error)
+	ReportWithAggregate(ctx context.Context, in train.ReportRequest) (train.ReportResponse, train.ReportAggregate, error)
 	Events(ctx context.Context, in train.EventsRequest) (train.EventsResponse, error)
 }
 
@@ -103,6 +105,19 @@ func (r *managerTrainReader) Report(ctx context.Context, project string, in trai
 		return train.ReportResponse{}, mapCallError(ctx, err, mapReadError)
 	}
 	return out, nil
+}
+
+func (r *managerTrainReader) ReportWithAggregate(ctx context.Context, project string, in train.ReportRequest) (train.ReportResponse, train.ReportAggregate, error) {
+	ops, mapErr := r.resolve(ctx, project)
+	if mapErr != nil {
+		return train.ReportResponse{}, train.ReportAggregate{}, mapErr
+	}
+	in.Project = ""
+	out, aggregate, err := ops.ReportWithAggregate(ctx, in)
+	if err != nil {
+		return train.ReportResponse{}, train.ReportAggregate{}, mapCallError(ctx, err, mapReadError)
+	}
+	return out, aggregate, nil
 }
 
 func (r *managerTrainReader) Events(ctx context.Context, project string, in train.EventsRequest) (train.EventsResponse, error) {
