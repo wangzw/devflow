@@ -175,7 +175,9 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 	}
 
 	if in.Rules != nil && in.Rules.Content != nil {
-		s.gatherContentSizes(tx, &in)
+		if err := s.gatherContentSizes(tx, &in); err != nil {
+			return gatherFail("content sizes", err)
+		}
 	}
 
 	if !g.SkipTarget {
@@ -245,7 +247,8 @@ func (s *service) gatherLimitSizes(tx *gorm.DB, in *judgeInput) error {
 	return nil
 }
 
-func (s *service) gatherContentSizes(tx *gorm.DB, in *judgeInput) {
+func (s *service) gatherContentSizes(tx *gorm.DB, in *judgeInput) error {
+	var eventIDs []ledger.EventID
 	for _, item := range in.Items {
 		if item.Ended && !in.Recheck[item.ID] {
 			continue
@@ -254,13 +257,22 @@ func (s *service) gatherContentSizes(tx *gorm.DB, in *judgeInput) {
 			if event.Event != ledger.EventSubmitted && event.Event != ledger.EventLanded {
 				continue
 			}
-			size := s.ledger.SizeOf(tx, event.ID)
-			if size.State == "" {
-				continue
-			}
-			in.Sizes[event.ID] = size
+			eventIDs = append(eventIDs, event.ID)
 		}
 	}
+	if len(eventIDs) == 0 {
+		return nil
+	}
+	slices.Sort(eventIDs)
+	eventIDs = slices.Compact(eventIDs)
+	sizes, err := s.ledger.SizeOfMany(tx, eventIDs)
+	if err != nil {
+		return err
+	}
+	for id, size := range sizes {
+		in.Sizes[id] = size
+	}
+	return nil
 }
 
 func gatherGaps(tx *gorm.DB) ([]ledger.Span, error) {

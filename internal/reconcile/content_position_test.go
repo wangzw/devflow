@@ -13,6 +13,7 @@ import (
 	"github.com/vislake/speed/pkg/core"
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
@@ -438,6 +439,9 @@ func TestContentBaselineGather(t *testing.T) {
 				if got := len(gatherCallsByMethod(led.calls, "SizeOf")); got != 0 {
 					t.Errorf("SizeOf calls = %d, want 0", got)
 				}
+				if got := len(gatherCallsByMethod(led.calls, "SizeOfMany")); got != 0 {
+					t.Errorf("SizeOfMany calls = %d, want 0", got)
+				}
 			})
 		}
 	})
@@ -510,15 +514,95 @@ func TestContentBaselineGather(t *testing.T) {
 		if !reflect.DeepEqual(in.Sizes, wantSizes) {
 			t.Errorf("Sizes = %+v, want %+v", in.Sizes, wantSizes)
 		}
-		var requested []ledger.EventID
-		for _, call := range gatherCallsByMethod(led.calls, "SizeOf") {
-			requested = append(requested, call.EventID)
+		calls := gatherCallsByMethod(led.calls, "SizeOfMany")
+		if len(calls) != 1 {
+			t.Fatalf("SizeOfMany calls = %d, want 1", len(calls))
 		}
-		slices.Sort(requested)
-		if !slices.Equal(requested, []ledger.EventID{20, 102, 103, 104}) {
-			t.Errorf("SizeOf events = %v, want [20 102 103 104]", requested)
+		if !slices.Equal(calls[0].EventIDs, []ledger.EventID{20, 102, 103, 104}) {
+			t.Errorf("SizeOfMany events = %v, want [20 102 103 104]", calls[0].EventIDs)
+		}
+		if calls[0].Tx != tx {
+			t.Errorf("SizeOfMany tx = %v, want gather transaction %v", calls[0].Tx, tx)
+		}
+		if got := len(gatherCallsByMethod(led.calls, "SizeOf")); got != 0 {
+			t.Errorf("SizeOf calls = %d, want 0", got)
 		}
 		gatherAssertSameTx(t, tx, led, ext)
+	})
+
+	t.Run("content size error fails gather", func(t *testing.T) {
+		t.Parallel()
+		sentinel := errors.New("content size failure")
+		db, led, _, svc := newFixture(t)
+		svc.ledger = &partialSizeLedger{
+			fakeLedger: led,
+			sizes: map[ledger.EventID]ledger.Size{
+				20: {State: ledger.SizeReady},
+				99: {State: ledger.SizeReady},
+			},
+			err: sentinel,
+		}
+		_, _, err := gatherTry(t, db, svc, gatherRequest{Project: project, Now: now, Rules: r})
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("gather error = %v, want %v", err, sentinel)
+		}
+		if wrapped := errors.Unwrap(err); wrapped == nil || errors.Unwrap(wrapped) != nil {
+			t.Errorf("gather error = %v, want %v wrapped once", err, sentinel)
+		}
+		calls := gatherCallsByMethod(led.calls, "SizeOfMany")
+		if len(calls) != 1 || !slices.Equal(calls[0].EventIDs, []ledger.EventID{20}) {
+			t.Errorf("SizeOfMany calls = %+v, want one for event 20", calls)
+		}
+		if got := len(gatherCallsByMethod(led.calls, "SizeOf")); got != 0 {
+			t.Errorf("SizeOf calls = %d, want 0", got)
+		}
+	})
+
+	t.Run("content size error returns sentinel without partial sizes", func(t *testing.T) {
+		t.Parallel()
+		sentinel := errors.New("content size failure")
+		db, led, _, svc := newGatherService(t, now)
+		svc.ledger = &partialSizeLedger{
+			fakeLedger: led,
+			sizes: map[ledger.EventID]ledger.Size{
+				20: {State: ledger.SizeReady},
+				99: {State: ledger.SizeReady},
+			},
+			err: sentinel,
+		}
+		in := judgeInput{
+			Rules: r,
+			Items: []ledger.Item{{ID: 10, Project: 1, Kind: ledger.KindUnit, Status: ledger.EventStarted}},
+			Events: map[ledger.ItemID][]ledger.EventRecord{
+				10: {
+					{ID: 20, Item: 10, Event: ledger.EventSubmitted},
+					{ID: 21, Item: 10, Event: ledger.EventCreated},
+				},
+			},
+			Sizes: map[ledger.EventID]ledger.Size{},
+		}
+		var txUsed *gorm.DB
+		err := dbtx.Read(t.Context(), db, func(tx *gorm.DB) error {
+			txUsed = tx
+			gotErr := svc.gatherContentSizes(tx, &in)
+			if !errors.Is(gotErr, sentinel) || errors.Unwrap(gotErr) != nil {
+				t.Errorf("gatherContentSizes error = %v, want unchanged %v", gotErr, sentinel)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("read transaction: %v", err)
+		}
+		if len(in.Sizes) != 0 {
+			t.Errorf("Sizes on error = %+v, want empty", in.Sizes)
+		}
+		calls := gatherCallsByMethod(led.calls, "SizeOfMany")
+		if len(calls) != 1 || !slices.Equal(calls[0].EventIDs, []ledger.EventID{20}) {
+			t.Errorf("SizeOfMany calls = %+v, want one for event 20", calls)
+		}
+		if len(calls) == 1 && calls[0].Tx != txUsed {
+			t.Errorf("SizeOfMany tx = %v, want gather transaction %v", calls[0].Tx, txUsed)
+		}
 	})
 }
 
@@ -932,6 +1016,27 @@ func cpReadySize(added, deleted int, foreign ledger.ItemID) ledger.Size {
 		Code:        external.Lines{Added: added, Deleted: deleted},
 		ForeignItem: foreign,
 	}
+}
+
+// contentSizeErrorLedger returns zero from SizeOf and an error from SizeOfMany
+// so tests cover both swallowed single reads and propagated chunked reads.
+type contentSizeErrorLedger struct {
+	*fakeLedger
+	err error
+}
+
+func (l *contentSizeErrorLedger) SizeOf(tx *gorm.DB, event ledger.EventID) ledger.Size {
+	l.mu.Lock()
+	l.calls = append(l.calls, ledgerStandInCall{Method: "SizeOf", Tx: tx, EventID: event})
+	l.mu.Unlock()
+	return ledger.Size{}
+}
+
+func (l *contentSizeErrorLedger) SizeOfMany(tx *gorm.DB, events []ledger.EventID) (map[ledger.EventID]ledger.Size, error) {
+	l.mu.Lock()
+	l.calls = append(l.calls, ledgerStandInCall{Method: "SizeOfMany", Tx: tx, EventIDs: slices.Clone(events)})
+	l.mu.Unlock()
+	return nil, l.err
 }
 
 // TestContentTriggersCheck checks event-driven content rechecks, dismissed
@@ -1358,6 +1463,81 @@ func TestContentTriggersCheck(t *testing.T) {
 		for _, row := range rows {
 			if row.ClearedAt == nil {
 				t.Errorf("row %d not cleared after fixing all findings: %+v", row.ID, row)
+			}
+		}
+	})
+
+	t.Run("content size read failure keeps anomaly baselines and position", func(t *testing.T) {
+		t.Parallel()
+		now := checkBase
+		f := cpCheckFixture(t, now, 5)
+		f.led.putItem(ledger.Item{ID: 10, Project: 1, Kind: ledger.KindUnit, Title: "unit ten", Status: ledger.EventStarted, Owner: 1, Assignee: 2})
+		f.led.putItem(ledger.Item{ID: 11, Project: 1, Kind: ledger.KindUnit, Title: "foreign unit", Status: ledger.EventStarted, Owner: 1})
+		f.led.putEvents(10,
+			ledger.EventRecord{ID: 10, Item: 10, Event: ledger.EventCreated, By: 1, At: now.Add(-3 * time.Hour)},
+			ledger.EventRecord{ID: 20, Item: 10, Event: ledger.EventSubmitted, By: 1, Commit: "sub", Base: "base", At: now.Add(-2 * time.Hour)},
+		)
+		f.led.putSize(20, cpReadySize(10, 0, 11))
+		f.led.putChanges(ledger.Change{Seq: 6, Project: 1, Item: 10, Kind: ledger.ChangeEvent})
+		req := checkRequest{Project: 1, Now: now, Rules: cpRuleSet()}
+		if err := f.svc.check(t.Context(), req); err != nil {
+			t.Fatalf("first check: %v", err)
+		}
+		rows := cpContentRows(loadCheckAnomalies(t, f.db))
+		if len(rows) != 1 || rows[0].Key != "event/20" || !strings.Contains(rows[0].Basis, `"basis":"base-early:11"`) || rows[0].ClearedAt != nil {
+			t.Fatalf("content anomalies after first check = %+v, want raised base-early on event/20", rows)
+		}
+		raised := rows[0]
+		if pos, ok := checkFlowPosition(t, f.db, 1); !ok || pos.Seq != 6 {
+			t.Fatalf("flow position after first check = %+v (present=%v), want 6", pos, ok)
+		}
+		baseline, ok := cpBaselinePosition(t, f.db)
+		if !ok || baseline.Seq != 5 {
+			t.Fatalf("content baseline after first check = %+v (present=%v), want 5", baseline, ok)
+		}
+		notices := f.notifier.callCount()
+
+		sentinel := errors.New("content size read failure")
+		f.svc.ledger = &contentSizeErrorLedger{fakeLedger: f.led, err: sentinel}
+		f.led.putChanges(
+			ledger.Change{Seq: 6, Project: 1, Item: 10, Kind: ledger.ChangeEvent},
+			ledger.Change{Seq: 7, Project: 1, Item: 10, Kind: ledger.ChangeEvent},
+		)
+		second := now.Add(time.Minute)
+		req.Now = second
+		err := f.svc.check(t.Context(), req)
+		if !errors.Is(err, sentinel) {
+			t.Errorf("check with content size read failure = %v, want %v", err, sentinel)
+		} else if wrapped := errors.Unwrap(err); wrapped == nil || errors.Unwrap(wrapped) != nil {
+			t.Errorf("check error = %v, want %v wrapped once", err, sentinel)
+		}
+		after := cpContentRows(loadCheckAnomalies(t, f.db))
+		if !reflect.DeepEqual(after, rows) {
+			t.Errorf("content anomalies after failed check = %+v, want unchanged %+v", after, rows)
+		}
+		if pos, ok := cpBaselinePosition(t, f.db); !ok || !reflect.DeepEqual(pos, baseline) {
+			t.Errorf("content baseline after failed check = %+v (present=%v), want %+v", pos, ok, baseline)
+		}
+		if pos, ok := checkFlowPosition(t, f.db, 1); !ok || pos.Seq != 6 {
+			t.Errorf("flow position after failed check = %+v (present=%v), want 6", pos, ok)
+		}
+		if got := f.notifier.callCount(); got != notices {
+			t.Errorf("notices after failed check = %d, want %d", got, notices)
+		}
+
+		if errors.Is(err, sentinel) {
+			f.svc.ledger = f.led
+			third := second.Add(time.Minute)
+			req.Now = third
+			if err := f.svc.check(t.Context(), req); err != nil {
+				t.Fatalf("check after content sizes recover: %v", err)
+			}
+			recovered := cpContentRows(loadCheckAnomalies(t, f.db))
+			if len(recovered) != 1 || recovered[0].ID != raised.ID || recovered[0].ClearedAt != nil {
+				t.Errorf("content anomalies after recovery = %+v, want kept %+v", recovered, raised)
+			}
+			if pos, ok := checkFlowPosition(t, f.db, 1); !ok || pos.Seq != 7 {
+				t.Errorf("flow position after recovery = %+v (present=%v), want 7", pos, ok)
 			}
 		}
 	})
