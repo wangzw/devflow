@@ -138,14 +138,19 @@ func (s *service) checkCycle(tx *gorm.DB, changed []ItemID, created map[ItemID]i
 			}
 		}
 		if len(missing) > 0 {
-			var rows []itemRow
-			if err := tx.Where("id IN ?", writeIDValues(missing)).Find(&rows).Error; err != nil {
-				return fmt.Errorf("ledger: loading cycle items: %w", err)
-			}
-			found := make(map[ItemID]bool, len(rows))
-			for _, row := range rows {
-				loaded[row.ID] = row
-				found[row.ID] = true
+			found := make(map[ItemID]bool, len(missing))
+			if err := forEachIDChunk(missing, func(chunk []ItemID) error {
+				var rows []itemRow
+				if err := tx.Where("id IN ?", writeIDValues(chunk)).Find(&rows).Error; err != nil {
+					return fmt.Errorf("ledger: loading cycle items: %w", err)
+				}
+				for _, row := range rows {
+					loaded[row.ID] = row
+					found[row.ID] = true
+				}
+				return nil
+			}); err != nil {
+				return err
 			}
 			for _, id := range missing {
 				if !found[id] {
@@ -155,9 +160,16 @@ func (s *service) checkCycle(tx *gorm.DB, changed []ItemID, created map[ItemID]i
 		}
 
 		var batchEvents []eventRow
-		if err := tx.Where("item_id IN ?", writeIDValues(batch)).
-			Order("item_id ASC, position ASC").Find(&batchEvents).Error; err != nil {
-			return fmt.Errorf("ledger: loading cycle events: %w", err)
+		if err := forEachIDChunk(batch, func(chunk []ItemID) error {
+			var rows []eventRow
+			if err := tx.Where("item_id IN ?", writeIDValues(chunk)).
+				Order("item_id ASC, position ASC").Find(&rows).Error; err != nil {
+				return fmt.Errorf("ledger: loading cycle events: %w", err)
+			}
+			batchEvents = append(batchEvents, rows...)
+			return nil
+		}); err != nil {
+			return err
 		}
 		for _, row := range batchEvents {
 			events[row.ItemID] = append(events[row.ItemID], row.bookEvent())
@@ -180,8 +192,15 @@ func (s *service) checkCycle(tx *gorm.DB, changed []ItemID, created map[ItemID]i
 
 		if len(openIDs) > 0 {
 			var itemDeps []dependencyRow
-			if err := tx.Where("item_id IN ?", writeIDValues(openIDs)).Find(&itemDeps).Error; err != nil {
-				return fmt.Errorf("ledger: loading cycle dependencies: %w", err)
+			if err := forEachIDChunk(openIDs, func(chunk []ItemID) error {
+				var rows []dependencyRow
+				if err := tx.Where("item_id IN ?", writeIDValues(chunk)).Find(&rows).Error; err != nil {
+					return fmt.Errorf("ledger: loading cycle dependencies: %w", err)
+				}
+				itemDeps = append(itemDeps, rows...)
+				return nil
+			}); err != nil {
+				return err
 			}
 			for _, dep := range itemDeps {
 				key := cycleDepKey{waiter: dep.ItemID, on: dep.DependsOn, until: dep.Until, blocks: dep.Blocks}
@@ -200,9 +219,16 @@ func (s *service) checkCycle(tx *gorm.DB, changed []ItemID, created map[ItemID]i
 			}
 
 			var children []itemRow
-			if err := tx.Where("parent IN ? AND kind IN ?", writeIDValues(openIDs), []Kind{KindUnit, KindWorkItem}).
-				Find(&children).Error; err != nil {
-				return fmt.Errorf("ledger: loading cycle children: %w", err)
+			if err := forEachIDChunk(openIDs, func(chunk []ItemID) error {
+				var rows []itemRow
+				if err := tx.Where("parent IN ? AND kind IN ?", writeIDValues(chunk), []Kind{KindUnit, KindWorkItem}).
+					Find(&rows).Error; err != nil {
+					return fmt.Errorf("ledger: loading cycle children: %w", err)
+				}
+				children = append(children, rows...)
+				return nil
+			}); err != nil {
+				return err
 			}
 			for _, child := range children {
 				enqueue(child.ID)

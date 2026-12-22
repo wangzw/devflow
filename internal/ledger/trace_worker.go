@@ -169,9 +169,16 @@ func (w *traceWorker) loadTraceSnapshots(ctx context.Context) ([]traceSnapshot, 
 			ids[i] = int64(row.EventID)
 		}
 		var fixRows []originTraceFixRow
-		if err := tx.Where("event_id IN ?", ids).
-			Order("event_id ASC, fix_commit ASC").Find(&fixRows).Error; err != nil {
-			return fmt.Errorf("ledger: loading origin trace fixes: %w", err)
+		if err := forEachIDChunk(ids, func(chunk []int64) error {
+			var rows []originTraceFixRow
+			if err := tx.Where("event_id IN ?", chunk).
+				Order("event_id ASC, fix_commit ASC").Find(&rows).Error; err != nil {
+				return fmt.Errorf("ledger: loading origin trace fixes: %w", err)
+			}
+			fixRows = append(fixRows, rows...)
+			return nil
+		}); err != nil {
+			return err
 		}
 		fixesByEvent := make(map[EventID][]traceFixSnapshot, len(rows))
 		for _, row := range fixRows {
