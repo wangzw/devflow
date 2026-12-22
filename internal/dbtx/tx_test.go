@@ -339,11 +339,128 @@ func TestWriteLockTimeoutReturnsInternal(t *testing.T) {
 	}
 }
 
-// TestWriteWithLockWaitCancelsDuringLockWait checks that context cancellation
-// ends a wait for the SQLite write lock and rolls back without running fn.
-func TestWriteWithLockWaitCancelsDuringLockWait(t *testing.T) {
+// waitForPoolInUse waits until sqlDB has at least want connections in use,
+// proving a waiting writer has checked out its connection.
+func waitForPoolInUse(t *testing.T, sqlDB *sql.DB, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for sqlDB.Stats().InUse < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("pool has %d connections in use, want at least %d", sqlDB.Stats().InUse, want)
+		}
+		runtime.Gosched()
+	}
+}
+
+// TestWriteCancelsDuringLockWait checks that context cancellation or an earlier
+// deadline ends a Write waiting for the SQLite write lock: fn never runs, the
+// error matches the context error without the lock timeout detail, no
+// transaction or connection is left behind, and a later Write succeeds.
+func TestWriteCancelsDuringLockWait(t *testing.T) {
 	t.Parallel()
-	db, sqlDB := openTxDB(t, "bounded-cancel.db")
+	cases := []struct {
+		name      string
+		ctx       func() (context.Context, context.CancelFunc)
+		interrupt func(context.CancelFunc)
+		want      error
+	}{
+		{
+			name: "canceled",
+			ctx: func() (context.Context, context.CancelFunc) {
+				return context.WithCancel(context.Background())
+			},
+			interrupt: func(cancel context.CancelFunc) { cancel() },
+			want:      context.Canceled,
+		},
+		{
+			name: "deadline",
+			ctx: func() (context.Context, context.CancelFunc) {
+				return context.WithTimeout(context.Background(), time.Second)
+			},
+			interrupt: func(context.CancelFunc) {},
+			want:      context.DeadlineExceeded,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db, sqlDB := openTxDB(t, "lock-"+tc.name+".db")
+			mustExec(t, db, "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+			holder, err := sqlDB.Conn(context.Background())
+			if err != nil {
+				t.Fatalf("sql.DB.Conn: %v", err)
+			}
+			holderTx, err := holder.BeginTx(context.Background(), nil)
+			if err != nil {
+				_ = holder.Close()
+				t.Fatalf("begin holding transaction: %v", err)
+			}
+			var releaseOnce sync.Once
+			release := func() {
+				releaseOnce.Do(func() {
+					_ = holderTx.Rollback()
+					_ = holder.Close()
+				})
+			}
+			t.Cleanup(release)
+
+			ctx, cancel := tc.ctx()
+			defer cancel()
+			var called atomic.Bool
+			started := time.Now()
+			done := make(chan error, 1)
+			go func() {
+				done <- dbtx.Write(ctx, db, func(tx *gorm.DB) error {
+					called.Store(true)
+					return tx.Exec("INSERT INTO notes (id, body) VALUES (?, ?)", 1, "blocked").Error
+				})
+			}()
+			waitForPoolInUse(t, sqlDB, 2)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				t.Fatalf("context ended before the writer waited for the lock: %v", ctxErr)
+			}
+			tc.interrupt(cancel)
+			err = <-done
+			took := time.Since(started)
+
+			if called.Load() {
+				t.Error("fn ran although another connection held the write lock")
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("error = %v, want %v", err, tc.want)
+			}
+			appErr := requireInternalError(t, err)
+			if strings.Contains(appErr.Detail, "write lock") || strings.Contains(appErr.Detail, "nothing changed") {
+				t.Errorf("Detail = %q, want no write-lock timeout detail for a context-ended wait", appErr.Detail)
+			}
+			if took >= 2*time.Second {
+				t.Errorf("lock wait took %v, want it bounded by the context rather than the default five seconds", took)
+			}
+			if got := sqlDB.Stats().InUse; got != 1 {
+				t.Errorf("pool has %d connections in use, want only the lock holder", got)
+			}
+			if count := countRows(t, t.Context(), db, "notes"); count != 0 {
+				t.Errorf("row count after ended wait = %d, want 0", count)
+			}
+
+			release()
+			if err := dbtx.Write(t.Context(), db, func(tx *gorm.DB) error {
+				return tx.Exec("INSERT INTO notes (id, body) VALUES (?, ?)", 2, "after release").Error
+			}); err != nil {
+				t.Fatalf("Write after lock release: %v", err)
+			}
+			if count := countRows(t, t.Context(), db, "notes"); count != 1 {
+				t.Errorf("row count after later write = %d, want 1", count)
+			}
+		})
+	}
+}
+
+// TestWriteAcquiresLockAfterRelease checks that Write waits for the SQLite
+// write lock and commits once the holder releases it.
+func TestWriteAcquiresLockAfterRelease(t *testing.T) {
+	t.Parallel()
+	db, sqlDB := openTxDB(t, "lock-release.db")
 	mustExec(t, db, "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
 	holder, err := sqlDB.Conn(context.Background())
 	if err != nil {
@@ -354,122 +471,48 @@ func TestWriteWithLockWaitCancelsDuringLockWait(t *testing.T) {
 		_ = holder.Close()
 		t.Fatalf("begin holding transaction: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = holderTx.Rollback()
-		_ = holder.Close()
-	})
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+	var acquired atomic.Bool
+	done := make(chan error, 1)
 	go func() {
-		time.Sleep(100 * time.Millisecond)
-		cancel()
+		done <- dbtx.Write(ctx, db, func(tx *gorm.DB) error {
+			acquired.Store(true)
+			return tx.Exec("INSERT INTO notes (id, body) VALUES (?, ?)", 1, "released").Error
+		})
 	}()
-	called := false
-	started := time.Now()
-	err = dbtx.WriteWithLockWait(ctx, db, 0, func(tx *gorm.DB) error {
-		called = true
-		return tx.Exec("INSERT INTO notes (id, body) VALUES (?, ?)", 1, "blocked").Error
-	})
-	took := time.Since(started)
-	if called {
-		t.Fatal("fn ran although another connection held the write lock")
+	waitForPoolInUse(t, sqlDB, 2)
+	if acquired.Load() {
+		t.Fatal("fn ran while another connection still held the write lock")
 	}
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("error = %v, want context.Canceled", err)
+	if err := holderTx.Rollback(); err != nil {
+		t.Fatalf("rollback holding transaction: %v", err)
 	}
-	if took > 2*time.Second {
-		t.Errorf("lock wait took %v after cancellation, want it bounded by the context", took)
+	if err := holder.Close(); err != nil {
+		t.Fatalf("close holding connection: %v", err)
 	}
-	if count := countRows(t, t.Context(), db, "notes"); count != 0 {
-		t.Errorf("row count after canceled wait = %d, want 0", count)
+	if err := <-done; err != nil {
+		t.Fatalf("Write: %v", err)
 	}
-}
-
-// TestWriteWithLockWaitExpiresAtWait checks that the explicit wait limit ends
-// the lock wait with the internal write-lock timeout error.
-func TestWriteWithLockWaitExpiresAtWait(t *testing.T) {
-	t.Parallel()
-	db, sqlDB := openTxDB(t, "bounded-expire.db")
-	mustExec(t, db, "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
-	holder, err := sqlDB.Conn(context.Background())
-	if err != nil {
-		t.Fatalf("sql.DB.Conn: %v", err)
-	}
-	holderTx, err := holder.BeginTx(context.Background(), nil)
-	if err != nil {
-		_ = holder.Close()
-		t.Fatalf("begin holding transaction: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = holderTx.Rollback()
-		_ = holder.Close()
-	})
-	called := false
-	started := time.Now()
-	err = dbtx.WriteWithLockWait(t.Context(), db, 150*time.Millisecond, func(tx *gorm.DB) error {
-		called = true
-		return nil
-	})
-	took := time.Since(started)
-	if called {
-		t.Fatal("fn ran although another connection held the write lock")
-	}
-	appErr := requireInternalError(t, err)
-	if !strings.Contains(appErr.Detail, "write lock") || !strings.Contains(appErr.Detail, "nothing changed") {
-		t.Errorf("Detail = %q, want the write lock timeout and no changes", appErr.Detail)
-	}
-	if took >= 2*time.Second {
-		t.Errorf("lock wait took %v, want the shortened wait", took)
-	}
-}
-
-// TestWriteWithLockWaitAcquiresAfterRelease checks that a bounded wait loops
-// until the write lock is released and then commits normally.
-func TestWriteWithLockWaitAcquiresAfterRelease(t *testing.T) {
-	t.Parallel()
-	db, sqlDB := openTxDB(t, "bounded-release.db")
-	mustExec(t, db, "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
-	holder, err := sqlDB.Conn(context.Background())
-	if err != nil {
-		t.Fatalf("sql.DB.Conn: %v", err)
-	}
-	holderTx, err := holder.BeginTx(context.Background(), nil)
-	if err != nil {
-		_ = holder.Close()
-		t.Fatalf("begin holding transaction: %v", err)
-	}
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		_ = holderTx.Rollback()
-		_ = holder.Close()
-	}()
-	started := time.Now()
-	err = dbtx.WriteWithLockWait(t.Context(), db, 0, func(tx *gorm.DB) error {
-		return tx.Exec("INSERT INTO notes (id, body) VALUES (?, ?)", 1, "released").Error
-	})
-	took := time.Since(started)
-	if err != nil {
-		t.Fatalf("WriteWithLockWait: %v", err)
-	}
-	if took < 50*time.Millisecond {
-		t.Errorf("lock wait took %v, want it to wait for the holder", took)
+	if !acquired.Load() {
+		t.Error("fn did not run after the lock was released")
 	}
 	if count := countRows(t, t.Context(), db, "notes"); count != 1 {
 		t.Errorf("row count = %d, want 1", count)
 	}
 }
 
-// TestWriteWithLockWaitRestoresBusyTimeout checks that the per-attempt busy
-// timeout is restored on the connection after a bounded write transaction.
-func TestWriteWithLockWaitRestoresBusyTimeout(t *testing.T) {
+// TestWriteKeepsBusyTimeout checks that a write transaction leaves the
+// connection's default busy timeout unchanged.
+func TestWriteKeepsBusyTimeout(t *testing.T) {
 	t.Parallel()
-	db, sqlDB := openTxDB(t, "bounded-restore.db")
+	db, sqlDB := openTxDB(t, "busy-timeout.db")
 	sqlDB.SetMaxOpenConns(1)
 	mustExec(t, db, "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
-	if err := dbtx.WriteWithLockWait(t.Context(), db, 0, func(tx *gorm.DB) error {
+	if err := dbtx.Write(t.Context(), db, func(tx *gorm.DB) error {
 		return tx.Exec("INSERT INTO notes (id, body) VALUES (?, ?)", 1, "one").Error
 	}); err != nil {
-		t.Fatalf("WriteWithLockWait: %v", err)
+		t.Fatalf("Write: %v", err)
 	}
 	var timeout int
 	if err := sqlDB.QueryRowContext(t.Context(), "PRAGMA busy_timeout").Scan(&timeout); err != nil {

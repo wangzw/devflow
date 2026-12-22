@@ -238,7 +238,7 @@ func (w *writer) stepLedgerRecompute(ctx context.Context) (bool, bool, error) {
 			if state.lastSeq <= w.ledgerSeq {
 				return false, true, nil
 			}
-			err := dbtx.WriteWithLockWait(ctx, w.db, 0, func(tx *gorm.DB) error {
+			err := dbtx.Write(ctx, w.db, func(tx *gorm.DB) error {
 				return saveLedgerSeq(tx, state.lastSeq)
 			})
 			if err != nil {
@@ -269,7 +269,7 @@ func (w *writer) stepLedgerRecompute(ctx context.Context) (bool, bool, error) {
 		nextCursor = active.cursorID
 		more       bool
 	)
-	err := dbtx.WriteWithLockWait(ctx, w.db, 0, func(tx *gorm.DB) error {
+	err := dbtx.Write(ctx, w.db, func(tx *gorm.DB) error {
 		var recomputeErr error
 		nextCursor, more, recomputeErr = recomputeAffected(tx, active)
 		if recomputeErr != nil {

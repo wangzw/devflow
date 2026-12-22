@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"gorm.io/gorm"
 	gosqlite "modernc.org/sqlite"
@@ -333,9 +332,6 @@ type transactionEntry struct {
 func transactionEntries() []transactionEntry {
 	return []transactionEntry{
 		{"Write", true, dbtx.Write},
-		{"WriteWithLockWait", true, func(ctx context.Context, db *gorm.DB, fn func(*gorm.DB) error) error {
-			return dbtx.WriteWithLockWait(ctx, db, time.Second, fn)
-		}},
 		{"Read", false, dbtx.Read},
 	}
 }

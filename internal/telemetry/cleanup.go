@@ -162,7 +162,7 @@ func (r *CleanupRound) Step(ctx context.Context, db *gorm.DB, now time.Time) (Cl
 
 	var result CleanupStepResult
 	wroteState := false
-	err := dbtx.WriteWithLockWait(ctx, db, 0, func(tx *gorm.DB) error {
+	err := dbtx.Write(ctx, db, func(tx *gorm.DB) error {
 		if !r.watermarkWritten {
 			if err := advanceCleanupWatermark(tx, r.cutoff); err != nil {
 				return err

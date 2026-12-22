@@ -5,9 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
-	"strconv"
 	"strings"
-	"time"
 
 	"gorm.io/gorm"
 
@@ -34,15 +32,18 @@ var (
 // ("sql: Rows are closed"), Write returns ctx.Err() instead. Other errors are
 // returned unchanged even when ctx has ended. A panic in fn rolls the
 // transaction back and continues the panic. Failures to begin or commit return
-// an apperr.Internal error with
-// the underlying cause; a lock wait that expires reports that the write lock
-// timed out and nothing changed. Passing a handle already inside a transaction
-// returns apperr.Internal without creating a savepoint; use the tx that was
-// passed in instead.
+// an apperr.Internal error with the underlying cause; a lock wait that expires
+// reports that the write lock timed out and nothing changed. Passing a handle
+// already inside a transaction returns apperr.Internal without creating a
+// savepoint; use the tx that was passed in instead.
 //
-// BeginTx runs BEGIN under ctx, so a BEGIN IMMEDIATE write-lock wait ends when
-// ctx ends and Write returns an internal error wrapping the context error. A
-// nil ctx is treated as context.Background().
+// BEGIN runs under ctx, so a BEGIN IMMEDIATE write-lock wait ends when ctx
+// ends: Write returns an apperr.Internal error wrapping the context error
+// without the lock timeout detail and leaves no transaction behind. Speed
+// rolls back a BEGIN that took effect before reporting the context error, and
+// marks the connection invalid when that cleanup fails so database/sql
+// discards it. COMMIT and ROLLBACK run on a background context. A nil ctx is
+// treated as context.Background().
 func Write(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -74,139 +75,6 @@ func Write(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
 			return apperr.Wrap(apperr.Internal, ctxErr, "")
 		}
 		return transactionError(err)
-	}
-	committed = true
-	return nil
-}
-
-const lockWaitSlice = 20 * time.Millisecond
-
-// WriteWithLockWait runs fn in a write transaction like Write, but bounds
-// waiting for SQLite's write lock to wait and to ctx ending. A wait <= 0 uses
-// the connection's configured busy timeout. A lock wait that expires reports
-// the internal write-lock error; one interrupted by ctx reports apperr.Internal
-// wrapping the context error. An error from fn is returned as Write returns
-// it, including the cancellation normalization when ctx has ended.
-func WriteWithLockWait(ctx context.Context, db *gorm.DB, wait time.Duration, fn func(tx *gorm.DB) error) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if inTransaction(db) {
-		return apperr.New(apperr.Internal, "%s", nestedDetail)
-	}
-	if err := ctx.Err(); err != nil {
-		return apperr.Wrap(apperr.Internal, err, "")
-	}
-	sqlDB, err := db.DB()
-	if err != nil || sqlDB == nil {
-		return Write(ctx, db, fn)
-	}
-	conn, err := sqlDB.Conn(ctx)
-	if err != nil {
-		return apperr.Wrap(apperr.Internal, err, "")
-	}
-	defer func() { _ = conn.Close() }()
-
-	var original int
-	if queryErr := conn.QueryRowContext(context.Background(), "PRAGMA busy_timeout").Scan(&original); queryErr != nil {
-		return apperr.Wrap(apperr.Internal, queryErr, "")
-	}
-	restoreBusy := func() {
-		if _, execErr := conn.ExecContext(context.Background(), "PRAGMA busy_timeout = "+strconv.Itoa(original)); execErr != nil {
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-		}
-	}
-	total := time.Duration(original) * time.Millisecond
-	if wait > 0 {
-		total = wait
-	}
-	if deadline, ok := ctx.Deadline(); ok {
-		if remaining := time.Until(deadline); remaining < total {
-			total = remaining
-		}
-	}
-	deadline := time.Now().Add(total)
-
-	// Short busy-timeout slices make the lock wait observe ctx without
-	// interrupting a running statement.
-	var tx *sql.Tx
-	var lastBusy error
-	for attempt := 0; ; attempt++ {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			restoreBusy()
-			return apperr.Wrap(apperr.Internal, ctxErr, "")
-		}
-		if attempt > 0 && total > 0 && time.Until(deadline) <= 0 {
-			restoreBusy()
-			return transactionError(lastBusy)
-		}
-		ms := int64(0)
-		if total > 0 {
-			slice := time.Until(deadline)
-			if slice > lockWaitSlice {
-				slice = lockWaitSlice
-			}
-			ms = slice.Milliseconds()
-			if ms < 1 {
-				ms = 1
-			}
-		}
-		if _, pragmaErr := conn.ExecContext(context.Background(), "PRAGMA busy_timeout = "+strconv.FormatInt(ms, 10)); pragmaErr != nil {
-			restoreBusy()
-			return apperr.Wrap(apperr.Internal, pragmaErr, "")
-		}
-		tx, err = conn.BeginTx(ctx, nil)
-		if err == nil {
-			break
-		}
-		if !isBusy(err) {
-			restoreBusy()
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return apperr.Wrap(apperr.Internal, ctxErr, "")
-			}
-			return transactionError(err)
-		}
-		lastBusy = err
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			restoreBusy()
-			return apperr.Wrap(apperr.Internal, ctxErr, "")
-		}
-		if total <= 0 {
-			restoreBusy()
-			return transactionError(lastBusy)
-		}
-	}
-
-	committed := false
-	restored := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-		if !restored {
-			restoreBusy()
-		}
-	}()
-	if _, pragmaErr := tx.ExecContext(context.Background(), "PRAGMA busy_timeout = "+strconv.Itoa(original)); pragmaErr != nil {
-		_ = tx.Rollback()
-		restoreBusy()
-		return apperr.Wrap(apperr.Internal, pragmaErr, "")
-	}
-	restored = true
-	base, ok := any(tx).(txConn)
-	if !ok {
-		return apperr.New(apperr.Internal, "the write transaction connection does not support transaction operations")
-	}
-	txDB := db.Session(&gorm.Session{NewDB: true, Context: ctx})
-	txDB.Statement.ConnPool = newStatementTxPool(base, ctx, true)
-	if fnErr := fn(txDB); fnErr != nil {
-		return normalizeCancellation(ctx, fnErr)
-	}
-	if commitErr := tx.Commit(); commitErr != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil && (errors.Is(commitErr, sql.ErrTxDone) || errors.Is(commitErr, ctxErr)) {
-			return apperr.Wrap(apperr.Internal, ctxErr, "")
-		}
-		return transactionError(commitErr)
 	}
 	committed = true
 	return nil

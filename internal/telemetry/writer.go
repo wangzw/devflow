@@ -597,7 +597,7 @@ func (w *writer) writeWork(ctx context.Context, records []queuedRecord, drops []
 		lookupOK bool
 		result   WriteResult
 	)
-	err := dbtx.WriteWithLockWait(ctx, w.db, 0, func(tx *gorm.DB) error {
+	err := dbtx.Write(ctx, w.db, func(tx *gorm.DB) error {
 		var prepErr error
 		batch, updates, missing, prepErr = w.prepareBatch(tx, records, drops)
 		if prepErr != nil {
@@ -814,7 +814,7 @@ func (w *writer) ensureWatermarkInitialized(now time.Time) bool {
 	if !w.watermarkInitWait.IsZero() && now.Before(w.watermarkInitWait) {
 		return w.watermarkCandidate.known
 	}
-	err := dbtx.WriteWithLockWait(w.stopWriteCtx, w.db, 0, func(tx *gorm.DB) error {
+	err := dbtx.Write(w.stopWriteCtx, w.db, func(tx *gorm.DB) error {
 		candidate, _, initErr := initializeCleanupWatermarkCandidate(tx, w.watermarkCandidate)
 		w.watermarkCandidate = candidate
 		return initErr
@@ -964,7 +964,7 @@ func (w *writer) finishStopped() {
 	batch := Batch{Drops: drops}
 	cached := w.runCache.snapshot()
 	start := w.clk.Now()
-	err := dbtx.WriteWithLockWait(ctx, w.db, 0, func(tx *gorm.DB) error {
+	err := dbtx.Write(ctx, w.db, func(tx *gorm.DB) error {
 		_, storeErr := w.store(tx, batch, cached)
 		return storeErr
 	})
