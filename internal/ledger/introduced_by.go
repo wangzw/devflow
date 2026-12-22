@@ -203,13 +203,29 @@ func loadDefectOrigins(tx *gorm.DB, ids []ItemID) (map[ItemID]DefectOrigin, erro
 		return out, nil
 	}
 	var originRows []defectOriginRow
-	if err := tx.Where("item_id IN ?", loadInt64Items(ids)).Order("item_id ASC").Find(&originRows).Error; err != nil {
-		return nil, fmt.Errorf("ledger: loading defect origins: %w", err)
+	err := forEachIDChunk(ids, func(chunk []ItemID) error {
+		var rows []defectOriginRow
+		if err := tx.Where("item_id IN ?", loadInt64Items(chunk)).Order("item_id ASC").Find(&rows).Error; err != nil {
+			return fmt.Errorf("ledger: loading defect origins: %w", err)
+		}
+		originRows = append(originRows, rows...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	var unitRows []defectOriginUnitRow
-	if err := tx.Where("item_id IN ?", loadInt64Items(ids)).
-		Order("item_id ASC, origin_item_id ASC").Find(&unitRows).Error; err != nil {
-		return nil, fmt.Errorf("ledger: loading defect origin units: %w", err)
+	err = forEachIDChunk(ids, func(chunk []ItemID) error {
+		var rows []defectOriginUnitRow
+		if loadErr := tx.Where("item_id IN ?", loadInt64Items(chunk)).
+			Order("item_id ASC, origin_item_id ASC").Find(&rows).Error; loadErr != nil {
+			return fmt.Errorf("ledger: loading defect origin units: %w", loadErr)
+		}
+		unitRows = append(unitRows, rows...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	units := make(map[ItemID][]ItemID, len(originRows))
 	for _, row := range unitRows {
