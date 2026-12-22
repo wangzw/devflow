@@ -220,7 +220,7 @@ func (m *module) readCIPart(ctx context.Context, in roundInput, cache *ciJobCach
 				return nil, ciReadFail(readErr)
 			}
 			run.Jobs = jobs
-			fresh[key] = slices.Clone(jobs)
+			fresh[key] = jobs
 			continue
 		}
 		jobs, readErr := m.readCIJobs(ctx, in.Project, run.ID)

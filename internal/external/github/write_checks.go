@@ -131,7 +131,7 @@ func (v *clientView) DeleteBranch(ctx context.Context, branch string) error {
 	if err := v.factory.requireWrites(); err != nil {
 		return err
 	}
-	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/git/refs/heads/" + writeChecksEncodeBranchPath(branch)
+	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/git/refs/heads/" + escapedBranchPath(branch)
 	resp, err := v.factory.doWrite(ctx, v.tick, "DeleteBranch", http.MethodDelete, path, nil, nil, true)
 	if err != nil {
 		return err
@@ -297,12 +297,4 @@ func writeChecksIsReferenceMissing(body []byte) bool {
 		}
 	}
 	return false
-}
-
-func writeChecksEncodeBranchPath(branch string) string {
-	parts := strings.Split(branch, "/")
-	for i, part := range parts {
-		parts[i] = url.PathEscape(part)
-	}
-	return strings.Join(parts, "/")
 }

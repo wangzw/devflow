@@ -22,7 +22,7 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 	if err := v.factory.requireWrites(); err != nil {
 		return err
 	}
-	branchPath := writeChecksEncodeBranchPath(branch)
+	branchPath := escapedBranchPath(branch)
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/git/refs/heads/" + branchPath
 	payload := struct {
 		SHA   string `json:"sha"`
@@ -202,7 +202,7 @@ func mayHaveSucceeded(err error, unknown bool) error {
 
 func (v *clientView) updateRefHead(ctx context.Context, branch, branchPath string) (string, string, error) {
 	if branchPath == "" {
-		branchPath = writeChecksEncodeBranchPath(branch)
+		branchPath = escapedBranchPath(branch)
 	}
 	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/git/ref/heads/" + branchPath
 	var raw json.RawMessage

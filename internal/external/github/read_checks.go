@@ -12,7 +12,7 @@ const maxCheckRunsPerCommit = 1000
 
 // BranchHead returns the remote head SHA of branch. It returns NotFound when the branch does not exist.
 func (v *clientView) BranchHead(ctx context.Context, branch string) (string, error) {
-	path := readChecksRepoPrefix(v) + "/git/ref/heads/" + readChecksBranchPath(branch)
+	path := readChecksRepoPrefix(v) + "/git/ref/heads/" + escapedBranchPath(branch)
 	var raw json.RawMessage
 	if err := v.factory.getJSON(ctx, v.tick, "BranchHead", path, nil, true, &raw); err != nil {
 		return "", err
@@ -113,7 +113,7 @@ func readChecksRepoPrefix(v *clientView) string {
 	return "/repos/" + url.PathEscape(v.factory.owner) + "/" + url.PathEscape(v.factory.repo)
 }
 
-func readChecksBranchPath(branch string) string {
+func escapedBranchPath(branch string) string {
 	segments := strings.Split(branch, "/")
 	for i, segment := range segments {
 		segments[i] = url.PathEscape(segment)

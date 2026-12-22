@@ -3,7 +3,6 @@ package github
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/url"
 	"strconv"
 )
@@ -11,10 +10,7 @@ import (
 const maxInProgressRunCount = 200
 
 func (v *clientView) readRunsRepoPath(suffix string) string {
-	return fmt.Sprintf("/repos/%s/%s%s",
-		url.PathEscape(v.factory.owner),
-		url.PathEscape(v.factory.repo),
-		suffix)
+	return readChecksRepoPrefix(v) + suffix
 }
 
 // WorkflowRuns returns the workflow runs triggered by sha that satisfy filter.

@@ -5,14 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
-	"strings"
 )
 
 // RequiredChecks returns the required checks declared for branch by branch
 // protection and applicable repository rulesets.
 func (v *clientView) RequiredChecks(ctx context.Context, branch string) (RequiredChecks, error) {
-	escapedBranch := escapeMetaBranch(branch)
+	escapedBranch := escapedBranchPath(branch)
 	protection, protectionDeclared, err := v.requiredChecksFromProtection(ctx, escapedBranch)
 	if err != nil {
 		return RequiredChecks{}, err
@@ -72,14 +70,6 @@ func (v *clientView) Runners(ctx context.Context, labels []string) (RunnerStatus
 		return RunnerStatus{}, err
 	}
 	return summarizeRunners(runners, labels), nil
-}
-
-func escapeMetaBranch(branch string) string {
-	segments := strings.Split(branch, "/")
-	for i, segment := range segments {
-		segments[i] = url.PathEscape(segment)
-	}
-	return strings.Join(segments, "/")
 }
 
 func metaStatusIs(err error, status int) bool {
