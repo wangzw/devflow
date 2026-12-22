@@ -50,15 +50,17 @@ var defaultModuleConstructors = moduleConstructors{
 // DefaultModules returns the production modules. The business modules follow
 // the dependency order external, session, ledger, notify, reconcile, telemetry,
 // stats and dashboard; speed derives the actual startup and stop order from
-// each module's Requires. When train.enabled is true, the train module is
-// assembled between session and ledger and serves all registered projects,
-// with its startup GitHub bootstrap running asynchronously so module start does
-// not wait on GitHub. When train.enabled is false (the default), the train
-// constructor is not called and the list is the pre-train baseline order.
-// When observe.enabled is true, the observe module is assembled between stats
-// and dashboard; when it is false (the default), the observe constructor is not
-// called, no observe or metrics surface is registered and the baseline module
-// list, startup order and stop order are unchanged.
+// each module's Requires. When train.enabled is true (the loaded-config
+// default), the train module is assembled between session and ledger and
+// serves all registered projects, with its startup GitHub bootstrap running
+// asynchronously so module start does not wait on GitHub. When train.enabled is
+// false, the train constructor is not called and the list is the pre-train
+// baseline order. When observe.enabled is true (the loaded-config default and
+// requiring train.enabled), the observe module is assembled between stats and
+// dashboard; when it is false, the observe constructor is not called, no
+// observe or metrics surface is registered and the baseline module list,
+// startup order and stop order are unchanged. A zero Config leaves both
+// switches false; only LoadConfig applies the production defaults.
 func DefaultModules(c Config, clk clock.Clock) []core.Module {
 	return buildDefaultModules(c, clk, defaultModuleConstructors)
 }

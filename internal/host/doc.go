@@ -5,7 +5,7 @@
 // The configuration file is one YAML document. In addition to the host,
 // external, reconcile, notify, telemetry, http and log sections, it may set
 // host.backup-keep (default 5, minimum 1) and an optional train section.
-// train accepts the global boolean enabled (default false), allowed-targets,
+// train accepts the global boolean enabled (default true), allowed-targets,
 // max-targets, train-capacity, poll-interval, failure-timeout,
 // max-concurrent-jobs, self-hosted-labels, history-retention, event-retention,
 // cleanup-interval and projects. Train settings are parsed and validated even
@@ -21,6 +21,11 @@
 // default-target, github.* or observe.*: the effective default target is always
 // the registered project target branch, and Config.EffectiveTrainConfig
 // resolves the per-project configuration.
+//
+// observe.enabled also defaults to true in a loaded config and requires
+// train.enabled=true: an effective observe enabled with train disabled is a
+// configuration error telling the operator to set observe.enabled: false. A
+// zero Config value keeps both switches false.
 //
 // `devflow migrate --config FILE` applies all declared module migrations
 // offline under the same data directory lock as serve, without opening an HTTP

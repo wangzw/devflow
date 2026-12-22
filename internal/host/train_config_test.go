@@ -69,8 +69,8 @@ func TestTrainConfigDefaultsAndEffective(t *testing.T) {
 	if got.BackupKeep != 5 {
 		t.Errorf("BackupKeep = %d, want 5", got.BackupKeep)
 	}
-	if got.TrainEnabled {
-		t.Error("TrainEnabled = true, want default false")
+	if !got.TrainEnabled {
+		t.Error("TrainEnabled = false, want default true")
 	}
 	project := external.Project{Name: "Owner/Repo", Target: "main"}
 	effective := trainConfigEffective(t, got, project)
@@ -170,34 +170,63 @@ func TestTrainConfigAllKeysGlobalAndProject(t *testing.T) {
 
 func intPointer(v int) *int { return &v }
 
-// TestTrainConfigEnabledDefaultAndExplicit checks train.enabled defaults to
-// false with no train section and accepts only explicit YAML booleans.
+// TestTrainConfigEnabledDefaultAndExplicit checks train.enabled and
+// observe.enabled default to true when their sections are absent, empty or
+// null, explicit YAML booleans are preserved, and effective observe enabled
+// with train disabled is rejected.
 func TestTrainConfigEnabledDefaultAndExplicit(t *testing.T) {
 	cases := []struct {
-		name  string
-		block string
-		want  bool
+		name        string
+		block       string
+		wantTrain   bool
+		wantObserve bool
+		wantsError  []string
 	}{
-		{name: "no train section", block: "", want: false},
-		{name: "empty train section", block: "train: {}\n", want: false},
-		{name: "enabled false", block: "train:\n  enabled: false\n", want: false},
-		{name: "enabled true", block: "train:\n  enabled: true\n", want: true},
+		{name: "no train or observe section", block: "", wantTrain: true, wantObserve: true},
+		{name: "empty train section", block: "train: {}\n", wantTrain: true, wantObserve: true},
+		{name: "empty observe section", block: "observe: {}\n", wantTrain: true, wantObserve: true},
+		{name: "null train section", block: "train: null\n", wantTrain: true, wantObserve: true},
+		{name: "null observe section", block: "observe: null\n", wantTrain: true, wantObserve: true},
+		{name: "train enabled false with observe false", block: "train:\n  enabled: false\nobserve:\n  enabled: false\n", wantTrain: false, wantObserve: false},
+		{name: "observe enabled false with default train", block: "observe:\n  enabled: false\n", wantTrain: true, wantObserve: false},
+		{name: "train enabled true", block: "train:\n  enabled: true\n", wantTrain: true, wantObserve: true},
+		{name: "both explicit true", block: "train:\n  enabled: true\nobserve:\n  enabled: true\n", wantTrain: true, wantObserve: true},
+		{
+			name:       "train false with default observe",
+			block:      "train:\n  enabled: false\n",
+			wantsError: []string{"observe.enabled", "requires train.enabled=true", "set observe.enabled: false when disabling train"},
+		},
+		{
+			name:       "train false with explicit observe true",
+			block:      "train:\n  enabled: false\nobserve:\n  enabled: true\n",
+			wantsError: []string{"observe.enabled", "true", "requires train.enabled=true", "set observe.enabled: false when disabling train"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			cfg, err := trainConfigLoad(t, dir, "config", tc.block)
+			if len(tc.wantsError) > 0 {
+				configTestAssertError(t, err, filepath.Join(dir, "config.yaml"), tc.wantsError...)
+				return
+			}
 			if err != nil {
 				t.Fatalf("LoadConfig: %v", err)
 			}
-			if cfg.TrainEnabled != tc.want {
-				t.Errorf("TrainEnabled = %v, want %v", cfg.TrainEnabled, tc.want)
+			if cfg.TrainEnabled != tc.wantTrain {
+				t.Errorf("TrainEnabled = %v, want %v", cfg.TrainEnabled, tc.wantTrain)
+			}
+			if cfg.Observe.Enabled != tc.wantObserve {
+				t.Errorf("Observe.Enabled = %v, want %v", cfg.Observe.Enabled, tc.wantObserve)
 			}
 		})
 	}
 	var zero host.Config
 	if zero.TrainEnabled {
 		t.Error("zero Config.TrainEnabled = true, want false")
+	}
+	if zero.Observe.Enabled {
+		t.Error("zero Config.Observe.Enabled = true, want false")
 	}
 }
 
@@ -275,6 +304,8 @@ func TestTrainConfigEnabledWithOverrides(t *testing.T) {
     owner/repo:
       max-targets: 4
       self-hosted-labels: [linux]
+observe:
+  enabled: false
 `
 	cfg, err := trainConfigLoad(t, dir, "disabled-with-overrides", block)
 	if err != nil {
@@ -332,17 +363,17 @@ func TestTrainConfigEnabledWithOverrides(t *testing.T) {
 	}{
 		{
 			name:  "disabled invalid value",
-			block: "train:\n  enabled: false\n  max-targets: 0\n",
+			block: "train:\n  enabled: false\n  max-targets: 0\nobserve:\n  enabled: false\n",
 			wants: []string{"train.max-targets", "between 1 and 1000"},
 		},
 		{
 			name:  "disabled unknown key",
-			block: "train:\n  enabled: false\n  bogus: 1\n",
+			block: "train:\n  enabled: false\n  bogus: 1\nobserve:\n  enabled: false\n",
 			wants: []string{"train.bogus", "unknown key"},
 		},
 		{
 			name:  "disabled invalid project override",
-			block: "train:\n  enabled: false\n  projects:\n    owner/repo:\n      poll-interval: 90d\n",
+			block: "train:\n  enabled: false\n  projects:\n    owner/repo:\n      poll-interval: 90d\nobserve:\n  enabled: false\n",
 			wants: []string{"train.projects.owner/repo.poll-interval", "days are not supported"},
 		},
 	} {

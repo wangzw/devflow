@@ -115,9 +115,11 @@ func WithWritableProjects(projects ...string) Option {
 }
 
 // WithTrain enables the train module through the production train.enabled
-// configuration gate. The default Harness leaves TrainEnabled false, so
-// DefaultModules omits train exactly as production does; WithTrain sets
-// TrainEnabled true after WithConfig and keeps it enabled across Restart.
+// configuration gate. Production LoadConfig defaults TrainEnabled and
+// Observe.Enabled to true, but the Harness builds its Config explicitly
+// baseline-off (TrainEnabled and Observe.Enabled false) for fixture isolation,
+// so DefaultModules omits train unless opted in; WithTrain sets TrainEnabled
+// true after WithConfig and keeps it enabled across Restart.
 func WithTrain() Option {
 	return func(o *options) { o.train = true }
 }

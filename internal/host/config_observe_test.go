@@ -20,8 +20,8 @@ func TestConfigObserveDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	if got.Observe.Enabled {
-		t.Errorf("Observe.Enabled = true, want false")
+	if !got.Observe.Enabled {
+		t.Errorf("Observe.Enabled = false, want default true")
 	}
 	if got.Observe.PageSize != 200 {
 		t.Errorf("Observe.PageSize = %d, want 200", got.Observe.PageSize)
@@ -283,32 +283,53 @@ func TestConfigObserveMetricsRequiresEnabled(t *testing.T) {
 	dir := t.TempDir()
 	rules := configTestRules(t, dir)
 	cases := []struct {
-		name  string
-		block string
+		name        string
+		block       string
+		wantEnabled bool
+		wantMetrics bool
+		wantsError  []string
 	}{
-		{name: "enabled omitted", block: "  metrics: true\n"},
-		{name: "enabled false", block: "  enabled: false\n  metrics: true\n"},
+		{
+			name:        "metrics omitted with default observe",
+			block:       "",
+			wantEnabled: true,
+			wantMetrics: false,
+		},
+		{
+			name:        "metrics true with default observe",
+			block:       "  metrics: true\n",
+			wantEnabled: true,
+			wantMetrics: true,
+		},
+		{
+			name:        "metrics true with explicit observe true",
+			block:       "  enabled: true\n  metrics: true\n",
+			wantEnabled: true,
+			wantMetrics: true,
+		},
+		{
+			name:       "metrics true with explicit observe false",
+			block:      "  enabled: false\n  metrics: true\n",
+			wantsError: []string{"observe.metrics", "true", "requires observe.enabled=true"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			path := configTestWriteFile(t, filepath.Join(dir, "metrics-requires-enabled-"+strings.ReplaceAll(tc.name, " ", "-")+".yaml"),
 				fmt.Sprintf("observe:\n%sreconcile:\n  rules: %s\n", tc.block, configTestQuote(rules)))
-			_, err := host.LoadConfig(path)
-			configTestAssertError(t, err, path, "observe.metrics", "true", "requires observe.enabled=true")
+			got, err := host.LoadConfig(path)
+			if len(tc.wantsError) > 0 {
+				configTestAssertError(t, err, path, tc.wantsError...)
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadConfig: %v", err)
+			}
+			if got.Observe.Enabled != tc.wantEnabled || got.Observe.Metrics != tc.wantMetrics {
+				t.Errorf("Observe.Enabled = %v, Observe.Metrics = %v, want %v and %v", got.Observe.Enabled, got.Observe.Metrics, tc.wantEnabled, tc.wantMetrics)
+			}
 		})
 	}
-
-	t.Run("enabled true accepted", func(t *testing.T) {
-		path := configTestWriteFile(t, filepath.Join(dir, "metrics-enabled.yaml"),
-			fmt.Sprintf("observe:\n  enabled: true\n  metrics: true\nreconcile:\n  rules: %s\n", configTestQuote(rules)))
-		got, err := host.LoadConfig(path)
-		if err != nil {
-			t.Fatalf("LoadConfig: %v", err)
-		}
-		if !got.Observe.Enabled || !got.Observe.Metrics {
-			t.Errorf("Observe.Enabled = %v, Observe.Metrics = %v, want both true", got.Observe.Enabled, got.Observe.Metrics)
-		}
-	})
 }
 
 func TestConfigObserveUnknownKeysAndSectionMapping(t *testing.T) {

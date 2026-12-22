@@ -101,9 +101,11 @@ func TestConfigDefaultsOnlyRules(t *testing.T) {
 	want.Reconcile.Grace = 20 * time.Minute
 	want.Notify.Retention = 720 * time.Hour
 	want.Telemetry.Retention = 2160 * time.Hour
+	want.Observe.Enabled = true
 	want.Observe.PageSize = 200
 	want.Observe.ReportWindow = 24 * time.Hour
 	want.Observe.MetricsTimeout = 2 * time.Second
+	want.TrainEnabled = true
 	if got != want {
 		t.Errorf("LoadConfig = %+v, want %+v", got, want)
 	}
@@ -207,6 +209,7 @@ log:
 	want.Observe.ReportWindow = 48 * time.Hour
 	want.Observe.Metrics = true
 	want.Observe.MetricsTimeout = 5 * time.Second
+	want.TrainEnabled = true
 	if got != want {
 		t.Errorf("LoadConfig = %+v, want %+v", got, want)
 	}
@@ -312,9 +315,11 @@ log:
 	want.Reconcile.Grace = 20 * time.Minute
 	want.Notify.Retention = 720 * time.Hour
 	want.Telemetry.Retention = 2160 * time.Hour
+	want.Observe.Enabled = true
 	want.Observe.PageSize = 200
 	want.Observe.ReportWindow = 24 * time.Hour
 	want.Observe.MetricsTimeout = 2 * time.Second
+	want.TrainEnabled = true
 	if got != want {
 		t.Errorf("LoadConfig with nulls = %+v, want %+v", got, want)
 	}
@@ -1081,9 +1086,11 @@ func TestConfigNullSections(t *testing.T) {
 			want.Reconcile.Grace = 20 * time.Minute
 			want.Notify.Retention = 720 * time.Hour
 			want.Telemetry.Retention = 2160 * time.Hour
+			want.Observe.Enabled = true
 			want.Observe.PageSize = 200
 			want.Observe.ReportWindow = 24 * time.Hour
 			want.Observe.MetricsTimeout = 2 * time.Second
+			want.TrainEnabled = true
 			if got != want {
 				t.Errorf("LoadConfig with %s: null = %+v, want %+v", section, got, want)
 			}

@@ -90,16 +90,17 @@ type Config struct {
 		Retention time.Duration // telemetry.retention
 	}
 	Observe struct {
-		Enabled        bool          // observe.enabled, default false
+		Enabled        bool          // observe.enabled, default true; requires TrainEnabled
 		PageSize       int           // observe.page-size, default 200, 1..1000
 		ReportWindow   time.Duration // observe.report-window, default 24h, 1h..696h
 		Metrics        bool          // observe.metrics, default false; requires Enabled
 		MetricsTimeout time.Duration // observe.metrics-timeout, default 2s, >0
 	}
 	// TrainEnabled is train.enabled: the global train module switch, default
-	// false. The host assembles the train module only when it is true. Train
-	// settings and project overrides are still parsed and validated when it is
-	// false, and EffectiveTrainConfig remains callable.
+	// true in a loaded config; the zero value of Config is false. The host
+	// assembles the train module only when it is true. Train settings and
+	// project overrides are still parsed and validated when it is false, and
+	// EffectiveTrainConfig remains callable.
 	TrainEnabled bool
 	// train holds the raw global and per-project train settings with their
 	// presence flags. It is a pointer so Config stays comparable.
@@ -112,13 +113,16 @@ type Config struct {
 // LoadConfig reads and validates the configuration file at path, filling
 // defaults and resolving paths to absolute form. host.backup-keep defaults to
 // 5 and must be at least 1. The optional train section accepts global train
-// settings, the global boolean train.enabled (default false) and
+// settings, the global boolean train.enabled (default true) and
 // train.projects.<owner/repo> overrides; its keys are validated at the
 // train.ValidateValues level only, without reading the database or requiring a
 // default target. Train validation runs regardless of train.enabled, so
 // invalid train settings fail configuration loading even while disabled.
-// The optional observe section validates its keys even while disabled, and
-// observe.metrics=true requires observe.enabled=true.
+// The optional observe section validates its keys even while disabled; its
+// enabled key defaults to true, observe.metrics defaults to false,
+// observe.metrics=true requires observe.enabled=true, and observe.enabled=true
+// requires train.enabled=true (set observe.enabled: false when disabling
+// train).
 // The optional observability section accepts only the otel, otlp and stdout
 // mappings; otlp and stdout imply otel, and each selected module's nested keys
 // and types are validated by its speed schema.
@@ -283,6 +287,7 @@ func defaultConfigCarrier() configCarrier {
 	c.Reconcile.Grace = configDefaultGrace
 	c.Notify.Retention = configDefaultRetention
 	c.Telemetry.Retention = configDefaultTelemetry
+	c.Observe.Enabled = true
 	c.Observe.PageSize = configDefaultObservePageSize
 	c.Observe.ReportWindow = configDefaultObserveReportWindow
 	c.Observe.MetricsTimeout = configDefaultObserveMetricsTimeout
@@ -915,6 +920,11 @@ func validateLoadedConfig(filePath string, c configCarrier, normalized configNor
 		}
 	}
 
+	if !normalized.invalid["observe"] && !normalized.invalid["train"] &&
+		out.Observe.Enabled && !out.TrainEnabled {
+		add("observe.enabled: invalid value %s, requires train.enabled=true; set observe.enabled: false when disabling train", configRawOr(tree, "observe.enabled", "true"))
+	}
+
 	if !normalized.invalid["log"] {
 		switch c.Log.Level {
 		case "debug", "info", "warn", "error":
@@ -1215,14 +1225,14 @@ var configTrainProjectKeys = []string{
 func parseConfigTrain(tree map[string]any) (*configTrainSettings, bool, []configTrainProblem) {
 	raw, found := configLookupRaw(tree, "train")
 	if !found || raw == nil {
-		return nil, false, nil
+		return nil, true, nil
 	}
 	section, ok := raw.(map[string]any)
 	if !ok {
 		return nil, false, nil
 	}
 	var problems []configTrainProblem
-	var enabled bool
+	enabled := true
 	global, projects := parseConfigTrainSection("train", section, true, &enabled, &problems)
 	settings := &configTrainSettings{global: global, projects: projects}
 	if global.empty() && len(projects) == 0 {
