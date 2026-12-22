@@ -50,6 +50,15 @@ func (e *observeModuleTestExternal) List(*gorm.DB) ([]external.Project, error) {
 	return e.projects, nil
 }
 
+func (e *observeModuleTestExternal) Find(_ *gorm.DB, name string) (external.Project, error) {
+	for _, project := range e.projects {
+		if strings.EqualFold(project.Name, name) {
+			return project, nil
+		}
+	}
+	return external.Project{}, apperr.New(apperr.UnknownProject, "project is not registered")
+}
+
 type observeModuleTestDatabase struct {
 	handle *gorm.DB
 }

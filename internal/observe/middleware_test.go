@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -87,6 +88,19 @@ func (c *observeMiddlewareTestCounters) snapshot() []observeMiddlewareTestReques
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]observeMiddlewareTestRequest(nil), c.requests...)
+}
+
+func observeMiddlewareTestResolveProject(projects ...string) func(context.Context, string) (string, error) {
+	canonical := make(map[string]string, len(projects))
+	for _, project := range projects {
+		canonical[strings.ToLower(project)] = project
+	}
+	return func(_ context.Context, name string) (string, error) {
+		if project, ok := canonical[strings.ToLower(name)]; ok {
+			return project, nil
+		}
+		return "", apperr.New(apperr.UnknownProject, "project is not registered")
+	}
 }
 
 func requireObserveMiddleware(t *testing.T, uses []speedhttp.Middleware) speedhttp.Middleware {
@@ -406,8 +420,9 @@ func TestObserveMiddlewareRecordsOperationAndWaitHistograms(t *testing.T) {
 			recorder, reader := metrics.NewWithMeterProvider(nil)
 			clock := newObserveMiddlewareTestClock()
 			mw := newObserveMiddleware(middlewareOptions{
-				Recorder: recorder,
-				Clock:    clock,
+				Recorder:       recorder,
+				Clock:          clock,
+				ResolveProject: observeMiddlewareTestResolveProject("acme/app"),
 			})
 			statuses := []int{tc.status}
 			if tc.status < 200 || tc.status >= 300 {
@@ -485,9 +500,10 @@ func TestObserveMiddlewareRecordsOperationAndWaitHistograms(t *testing.T) {
 		recorder, reader := metrics.NewWithMeterProvider(nil)
 		counters := &observeMiddlewareTestCounters{}
 		mw := newObserveMiddleware(middlewareOptions{
-			Recorder: recorder,
-			Clock:    newObserveMiddlewareTestClock(),
-			Counters: counters,
+			Recorder:       recorder,
+			Clock:          newObserveMiddlewareTestClock(),
+			Counters:       counters,
+			ResolveProject: observeMiddlewareTestResolveProject("acme/app"),
 		})
 		operation := speedhttp.NewReplyOperation[observeMiddlewareTestLimitInput](
 			"observe.trains", http.MethodGet, "/api/v1/observe/trains/binding", "", "", nil,
@@ -535,46 +551,120 @@ func TestObserveMiddlewareRecordsOperationAndWaitHistograms(t *testing.T) {
 // session project resolution, ordering inside the session layer and skip rules.
 func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 	t.Run("project resolution precedence", func(t *testing.T) {
+		const trainStatusPath = "/api/v1/trains/:target/status"
+		const trainStatusRequest = "/api/v1/trains/main/status"
 		cases := []struct {
-			name            string
-			requestPath     string
-			resolverProject string
-			resolverOK      bool
-			wantProject     string
-			wantRecord      bool
+			name             string
+			operation        string
+			route            string
+			requestPath      string
+			resolverProject  string
+			resolverOK       bool
+			projects         []string
+			resolveErr       error
+			wantProject      string
+			wantRecord       bool
+			wantResolveCalls int
 		}{
 			{
-				name: "explicit query wins", requestPath: observeTrainsPath + "?project=acme/explicit",
-				resolverProject: "acme/session", resolverOK: true, wantProject: "acme/explicit", wantRecord: true,
+				name: "explicit query canonicalized", operation: "observe.trains", route: observeTrainsPath,
+				requestPath:     observeTrainsPath + "?project=ACME/APP",
+				resolverProject: "acme/session", resolverOK: true, projects: []string{"acme/app"},
+				wantProject: "acme/app", wantRecord: true, wantResolveCalls: 1,
 			},
 			{
-				name: "session project fallback", requestPath: observeTrainsPath,
-				resolverProject: "acme/session", resolverOK: true, wantProject: "acme/session", wantRecord: true,
+				name: "explicit query wins over session on train status", operation: "train.status", route: trainStatusPath,
+				requestPath:     trainStatusRequest + "?project=ACME/APP",
+				resolverProject: "acme/session", resolverOK: true, projects: []string{"acme/app"},
+				wantProject: "acme/app", wantRecord: true, wantResolveCalls: 1,
 			},
 			{
-				name: "invalid explicit falls back to session", requestPath: observeTrainsPath + "?project=bad",
-				resolverProject: "acme/session", resolverOK: true, wantProject: "acme/session", wantRecord: true,
+				name: "session project fallback canonicalized on train status", operation: "train.status", route: trainStatusPath,
+				requestPath:     trainStatusRequest,
+				resolverProject: "ACME/SESSION", resolverOK: true, projects: []string{"acme/session"},
+				wantProject: "acme/session", wantRecord: true, wantResolveCalls: 1,
 			},
 			{
-				name: "invalid session project skips", requestPath: observeTrainsPath + "?project=bad",
-				resolverProject: "bad", resolverOK: true, wantRecord: false,
+				name: "observe operation ignores session project", operation: "observe.trains", route: observeTrainsPath,
+				requestPath:     observeTrainsPath,
+				resolverProject: "acme/session", resolverOK: true, projects: []string{"acme/session"},
+				wantRecord: false, wantResolveCalls: 0,
 			},
 			{
-				name: "missing project skips", requestPath: observeTrainsPath,
-				resolverProject: "", resolverOK: false, wantRecord: false,
+				name: "all projects scrape skips metrics", operation: "observe.metrics", route: observeMetricsPath,
+				requestPath:     observeMetricsPath,
+				resolverProject: "acme/session", resolverOK: true, projects: []string{"acme/session"},
+				wantRecord: false, wantResolveCalls: 0,
+			},
+			{
+				name: "invalid explicit does not fall back to session", operation: "observe.trains", route: observeTrainsPath,
+				requestPath:     observeTrainsPath + "?project=bad",
+				resolverProject: "acme/session", resolverOK: true, projects: []string{"acme/session"},
+				wantRecord: false, wantResolveCalls: 0,
+			},
+			{
+				name: "empty explicit does not fall back to session", operation: "observe.trains", route: observeTrainsPath,
+				requestPath:     observeTrainsPath + "?project=",
+				resolverProject: "acme/session", resolverOK: true, projects: []string{"acme/session"},
+				wantRecord: false, wantResolveCalls: 0,
+			},
+			{
+				name: "unregistered explicit does not fall back to session", operation: "observe.trains", route: observeTrainsPath,
+				requestPath:     observeTrainsPath + "?project=acme/ghost",
+				resolverProject: "acme/session", resolverOK: true, projects: []string{"acme/session"},
+				wantRecord: false, wantResolveCalls: 1,
+			},
+			{
+				name: "resolver error skips with unchanged response", operation: "observe.trains", route: observeTrainsPath,
+				requestPath: observeTrainsPath + "?project=acme/app",
+				projects:    []string{"acme/app"}, resolveErr: apperr.New(apperr.ExternalUnavailable, "lookup failed"),
+				wantRecord: false, wantResolveCalls: 1,
+			},
+			{
+				name: "invalid session project skips", operation: "train.status", route: trainStatusPath,
+				requestPath:     trainStatusRequest,
+				resolverProject: "bad", resolverOK: true, projects: []string{"acme/app"},
+				wantRecord: false, wantResolveCalls: 0,
+			},
+			{
+				name: "unregistered session project skips", operation: "train.status", route: trainStatusPath,
+				requestPath:     trainStatusRequest,
+				resolverProject: "acme/ghost", resolverOK: true, projects: []string{"acme/app"},
+				wantRecord: false, wantResolveCalls: 1,
+			},
+			{
+				name: "missing project skips", operation: "train.status", route: trainStatusPath,
+				requestPath:     trainStatusRequest,
+				resolverProject: "", resolverOK: false, projects: []string{"acme/app"},
+				wantRecord: false, wantResolveCalls: 0,
 			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				recorder, reader := metrics.NewWithMeterProvider(nil)
+				counters := &observeMiddlewareTestCounters{}
+				resolveCalls := 0
 				mw := newObserveMiddleware(middlewareOptions{
 					Recorder: recorder,
 					Clock:    newObserveMiddlewareTestClock(),
+					Counters: counters,
 					Project: func(context.Context) (string, bool) {
 						return tc.resolverProject, tc.resolverOK
 					},
+					ResolveProject: func(_ context.Context, name string) (string, error) {
+						resolveCalls++
+						if tc.resolveErr != nil {
+							return "", tc.resolveErr
+						}
+						for _, project := range tc.projects {
+							if strings.EqualFold(project, name) {
+								return project, nil
+							}
+						}
+						return "", apperr.New(apperr.UnknownProject, "project is not registered")
+					},
 				})
-				operation := newObserveMiddlewareTestOperation("observe.trains", http.MethodGet, observeTrainsPath, http.StatusOK)
+				operation := newObserveMiddlewareTestOperation(tc.operation, http.MethodGet, tc.route, http.StatusOK)
 				server := newObserveMiddlewareTestServer(t, func(api speedhttp.Endpoint) {
 					api.Use(mw)
 					api.Route(operation.Method, operation.Path, operation.Handle(
@@ -587,10 +677,16 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 				if response.Code != http.StatusOK {
 					t.Fatalf("status = %d, want 200", response.Code)
 				}
+				if resolveCalls != tc.wantResolveCalls {
+					t.Errorf("resolver calls = %d, want %d", resolveCalls, tc.wantResolveCalls)
+				}
 				histograms := reader.Histograms()
 				if !tc.wantRecord {
 					if len(histograms) != 0 {
-						t.Fatalf("histograms = %+v, want none without a valid project", histograms)
+						t.Fatalf("histograms = %+v, want none without a valid registered project", histograms)
+					}
+					if requests := counters.snapshot(); len(requests) != 0 {
+						t.Fatalf("counter requests = %+v, want none without a valid registered project", requests)
 					}
 					return
 				}
@@ -600,7 +696,43 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 				if got := histograms[0].Labels["project"]; got != tc.wantProject {
 					t.Errorf("project label = %q, want %q", got, tc.wantProject)
 				}
+				if strings.HasPrefix(tc.operation, "observe.") {
+					requests := counters.snapshot()
+					want := observeMiddlewareTestRequest{project: tc.wantProject, operation: tc.operation, status: http.StatusOK}
+					if len(requests) != 1 || requests[0] != want {
+						t.Errorf("counter requests = %+v, want [%+v]", requests, want)
+					}
+				}
 			})
+		}
+	})
+
+	t.Run("nil resolver skips recording", func(t *testing.T) {
+		recorder, reader := metrics.NewWithMeterProvider(nil)
+		counters := &observeMiddlewareTestCounters{}
+		mw := newObserveMiddleware(middlewareOptions{
+			Recorder: recorder,
+			Clock:    newObserveMiddlewareTestClock(),
+			Counters: counters,
+		})
+		operation := newObserveMiddlewareTestOperation("observe.trains", http.MethodGet, observeTrainsPath, http.StatusOK)
+		server := newObserveMiddlewareTestServer(t, func(api speedhttp.Endpoint) {
+			api.Use(mw)
+			api.Route(operation.Method, operation.Path, operation.Handle(
+				func(context.Context, struct{}, *speedhttp.Meta) (speedhttp.Reply, error) {
+					return speedhttp.EmptyReply(http.StatusOK), nil
+				},
+			))
+		})
+		response := server.dispatch(t, http.MethodGet, observeTrainsPath+"?project=acme/app")
+		if response.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", response.Code)
+		}
+		if histograms := reader.Histograms(); len(histograms) != 0 {
+			t.Fatalf("histograms = %+v, want none without a project resolver", histograms)
+		}
+		if requests := counters.snapshot(); len(requests) != 0 {
+			t.Fatalf("counter requests = %+v, want none without a project resolver", requests)
 		}
 	})
 
@@ -646,11 +778,14 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 				recordOrder("resolver")
 				return readHolderProject(ctx)
 			},
+			ResolveProject: observeMiddlewareTestResolveProject("acme/noted"),
 		})
 		if mw.Order <= 0 {
 			t.Fatalf("middleware Order = %d, want > 0", mw.Order)
 		}
-		operation := newObserveMiddlewareTestOperation("observe.trains", http.MethodGet, observeTrainsPath, http.StatusOK)
+		operation := newObserveMiddlewareTestOperation(
+			"train.status", http.MethodGet, "/api/v1/trains/:target/status", http.StatusOK,
+		)
 		server := newObserveMiddlewareTestServer(t, func(api speedhttp.Endpoint) {
 			api.Use(speedhttp.Middleware{
 				Name:  "observe-middleware-test-session",
@@ -673,7 +808,7 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 			))
 		})
 
-		response := server.dispatch(t, http.MethodGet, observeTrainsPath)
+		response := server.dispatch(t, http.MethodGet, "/api/v1/trains/main/status")
 		if response.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", response.Code)
 		}
@@ -790,6 +925,10 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 					Clock:    newObserveMiddlewareTestClock(),
 					Counters: counters,
 					SkipPath: tc.skipPath,
+					ResolveProject: func(context.Context, string) (string, error) {
+						t.Error("project resolver called for a skipped or excluded request")
+						return "", apperr.New(apperr.UnknownProject, "project is not registered")
+					},
 				}
 				if tc.recorderNil {
 					options.Recorder = nil
@@ -858,9 +997,14 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 
 	t.Run("default resolver without session context skips", func(t *testing.T) {
 		recorder, reader := metrics.NewWithMeterProvider(nil)
+		resolveCalls := 0
 		mw := newObserveMiddleware(middlewareOptions{
 			Recorder: recorder,
 			Clock:    newObserveMiddlewareTestClock(),
+			ResolveProject: func(context.Context, string) (string, error) {
+				resolveCalls++
+				return "acme/app", nil
+			},
 		})
 		operation := newObserveMiddlewareTestOperation("observe.trains", http.MethodGet, observeTrainsPath, http.StatusOK)
 		server := newObserveMiddlewareTestServer(t, func(api speedhttp.Endpoint) {
@@ -875,6 +1019,9 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", response.Code)
 		}
+		if resolveCalls != 0 {
+			t.Errorf("project resolver calls = %d, want 0 without explicit project or session context", resolveCalls)
+		}
 		if histograms := reader.Histograms(); len(histograms) != 0 {
 			t.Fatalf("histograms = %+v, want none without explicit project or session context", histograms)
 		}
@@ -888,11 +1035,22 @@ func TestObserveMiddlewareOperationOfFiltering(t *testing.T) {
 	recorder, reader := metrics.NewWithMeterProvider(nil)
 	spy := &observeMiddlewareTestRecorderSpy{delegate: recorder}
 	counters := &observeMiddlewareTestCounters{}
+	var resolveMu sync.Mutex
+	resolveCalls := 0
 	mw := newObserveMiddleware(middlewareOptions{
 		Recorder: spy,
 		Clock:    newObserveMiddlewareTestClock(),
 		Counters: counters,
 		SkipPath: func(path string) bool { return path == observeTrainsPath },
+		ResolveProject: func(_ context.Context, name string) (string, error) {
+			resolveMu.Lock()
+			resolveCalls++
+			resolveMu.Unlock()
+			if strings.EqualFold(name, "acme/app") {
+				return "acme/app", nil
+			}
+			return "", apperr.New(apperr.UnknownProject, "project is not registered")
+		},
 	})
 
 	var mu sync.Mutex
@@ -1099,6 +1257,12 @@ func TestObserveMiddlewareOperationOfFiltering(t *testing.T) {
 	if len(requests) != len(wantRequests) || requests[0] != wantRequests[0] {
 		t.Errorf("counter requests = %+v, want %+v", requests, wantRequests)
 	}
+	resolveMu.Lock()
+	callCount := resolveCalls
+	resolveMu.Unlock()
+	if callCount != 1 {
+		t.Errorf("project resolver calls = %d, want 1 for the recorded control request", callCount)
+	}
 }
 
 // TestObserveMiddlewareReplayAccounting checks that a replayed request counts
@@ -1108,9 +1272,10 @@ func TestObserveMiddlewareReplayAccounting(t *testing.T) {
 	spy := &observeMiddlewareTestRecorderSpy{delegate: recorder}
 	counters := &observeMiddlewareTestCounters{}
 	mw := newObserveMiddleware(middlewareOptions{
-		Recorder: spy,
-		Clock:    newObserveMiddlewareTestClock(),
-		Counters: counters,
+		Recorder:       spy,
+		Clock:          newObserveMiddlewareTestClock(),
+		Counters:       counters,
+		ResolveProject: observeMiddlewareTestResolveProject("acme/app"),
 	})
 
 	type replayResult struct {
@@ -1249,9 +1414,10 @@ func TestObserveMiddlewareCountersOnlyObserveOperations(t *testing.T) {
 	recorder, reader := metrics.NewWithMeterProvider(nil)
 	counters := &observeMiddlewareTestCounters{}
 	mw := newObserveMiddleware(middlewareOptions{
-		Recorder: recorder,
-		Clock:    newObserveMiddlewareTestClock(),
-		Counters: counters,
+		Recorder:       recorder,
+		Clock:          newObserveMiddlewareTestClock(),
+		Counters:       counters,
+		ResolveProject: observeMiddlewareTestResolveProject("acme/app"),
 	})
 	var handlerWaitCount int
 	var mu sync.Mutex
@@ -1370,8 +1536,10 @@ func TestObserveMiddlewareRegistersOnAPIEndpoint(t *testing.T) {
 		},
 	}
 	supply("test-train", (*train.ManagerService)(nil), manager)
-	supply("test-external", (*external.Service)(nil), &observeModuleTestExternal{})
-	supply("test-db", (*db.Database)(nil), &observeModuleTestDatabase{})
+	supply("test-external", (*external.Service)(nil), &observeModuleTestExternal{
+		projects: []external.Project{{ID: 1, Name: "acme/app"}},
+	})
+	supply("test-db", (*db.Database)(nil), &observeModuleTestDatabase{handle: openProjectListerTestDB(t)})
 	recorder, reader := observeMiddlewareTestSupplyMetrics(t, reg)
 
 	clock := newObserveMiddlewareTestClock()

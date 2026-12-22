@@ -422,3 +422,139 @@ func TestObserveMetricsPrometheusFormat(t *testing.T) {
 		t.Errorf("observe l2: empty check wait histogram count/sum = %d/%v, want 0/0", histogram.Count, histogram.Sum)
 	}
 }
+
+// TestObserveMetricsProjectLabel checks that observe middleware, counters and
+// OTel only retain canonical registered project labels and skip ghost,
+// malformed or unregistered projects.
+func TestObserveMetricsProjectLabel(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	f := startObserveMetricsTwoProjectFixture(t, nil, testkit.WithManualReader(reader))
+
+	ghostRequests := []struct {
+		path string
+		opts []observeL2RequestOption
+	}{
+		{path: observeL2TrainsPath},
+		{path: observeL2ReportPath},
+		{
+			path: observeL2ChangesTargetPath(observeL2TargetMain),
+			opts: []observeL2RequestOption{observeL2WithQuery("cursor", "0"), observeL2WithQuery("wait", "0")},
+		},
+		{path: observeL2MetricsPath},
+	}
+	for _, project := range []string{"ghost/one", "GHOST/TWO", "ghost/three", "ghost/four"} {
+		for _, request := range ghostRequests {
+			f.Get(project, request.path, request.opts...).RequireStatus(t, http.StatusNotFound)
+		}
+	}
+	f.Get("bad", observeL2TrainsPath).RequireStatus(t, http.StatusBadRequest)
+
+	canonical := strings.ToUpper(f.A.Name)
+	if canonical == f.A.Name {
+		t.Fatalf("observe l2: fixture project %q is not lowercase", f.A.Name)
+	}
+	f.Get(canonical, observeL2TrainsPath).RequireOK(t)
+	f.Get(canonical, observeL2TrainTargetPath("integ/missing")).RequireStatus(t, http.StatusNotFound)
+	f.Get(canonical, observeL2TrainsPath,
+		observeL2WithAccept(observeL2AcceptMediaType+"; version=2")).RequireStatus(t, http.StatusBadRequest)
+
+	now := f.H.Clock().Now().UTC()
+	observeL2SeedEvents(t, f.H, f.A.Name, observeL2TargetMain, []observeL2EventSeed{
+		{
+			Type: "segment_accepted", At: now.Add(-2 * time.Minute),
+			Payload: map[string]any{"schema_version": 1, "segment_id": 701, "kind": "segment"},
+		},
+		{
+			Type: "run_finished", At: now.Add(-time.Minute),
+			Payload: map[string]any{"schema_version": 2, "segment_id": 701},
+		},
+	})
+	changes := f.Get(canonical, observeL2ChangesTargetPath(observeL2TargetMain),
+		observeL2WithQuery("cursor", "0"), observeL2WithQuery("wait", "0"))
+	requireObserveSuccessHeaders(t, changes, observeL2ChangesSchema)
+
+	doc := requireObserveMetricsSuccess(t, observeMetricsGet(t, f.HTTP, observeL2WithoutProject()))
+	requireObserveMetricsCatalogOnly(t, doc)
+	requireObserveMetricsSorted(t, doc)
+	allowed := map[string]bool{f.A.Name: true, f.B.Name: true}
+	for _, family := range doc.Families {
+		for _, sample := range family.Samples {
+			project, ok := sample.Labels["project"]
+			if ok && !allowed[project] {
+				t.Errorf("observe l2: Prometheus sample has non-canonical project %q: %q", project, sample.Line)
+			}
+		}
+	}
+	for _, want := range []struct {
+		name   string
+		labels map[string]string
+		value  float64
+	}{
+		{
+			name:   "devflow_observe_requests_total",
+			labels: map[string]string{"project": f.A.Name, "operation": "observe.trains", "status": "200"},
+			value:  1,
+		},
+		{
+			name:   "devflow_observe_requests_total",
+			labels: map[string]string{"project": f.A.Name, "operation": "observe.trains", "status": "400"},
+			value:  1,
+		},
+		{
+			name:   "devflow_observe_requests_total",
+			labels: map[string]string{"project": f.A.Name, "operation": "observe.train", "status": "404"},
+			value:  1,
+		},
+		{
+			name:   "devflow_observe_requests_total",
+			labels: map[string]string{"project": f.A.Name, "operation": "observe.changes", "status": "200"},
+			value:  1,
+		},
+		{
+			name:   "devflow_observe_events_delivered_total",
+			labels: map[string]string{"project": f.A.Name, "type": "segment_accepted"},
+			value:  1,
+		},
+		{
+			name:   "devflow_observe_schema_incompatible_total",
+			labels: map[string]string{"project": f.A.Name, "target": observeL2TargetMain, "event_type": "run_finished"},
+			value:  1,
+		},
+	} {
+		sample := doc.scalar(t, want.name, want.labels)
+		requireObserveMetricsFloat(t, sample, want.value)
+	}
+
+	entries := observeOtelMetricEntries(t, observeOtelCollect(t, reader))
+	requireObserveOtelCatalogShapes(t, entries)
+	requireObserveOtelNoDuplicatePoints(t, entries)
+	for name := range entries {
+		points, _ := observeOtelPoints(t, entries, name)
+		for _, point := range points {
+			project, ok := point.Attributes["project"]
+			if ok && !allowed[project] {
+				t.Errorf("observe l2: OTel metric %q has non-canonical project %q: %+v", name, project, point.Attributes)
+			}
+		}
+	}
+	requestPoints, ok := observeOtelPoints(t, entries, "devflow_observe_requests_total")
+	if !ok {
+		t.Fatal("observe l2: OTel output lacks devflow_observe_requests_total")
+	}
+	requestPoint := observeOtelFindPoint(t, requestPoints, map[string]string{
+		"project": f.A.Name, "operation": "observe.changes", "status": "200",
+	})
+	if requestPoint.Int != 1 {
+		t.Errorf("observe l2: OTel observe.changes request count = %d, want 1", requestPoint.Int)
+	}
+	deliveredPoints, ok := observeOtelPoints(t, entries, "devflow_observe_events_delivered_total")
+	if !ok {
+		t.Fatal("observe l2: OTel output lacks devflow_observe_events_delivered_total")
+	}
+	deliveredPoint := observeOtelFindPoint(t, deliveredPoints, map[string]string{
+		"project": f.A.Name, "type": "segment_accepted",
+	})
+	if deliveredPoint.Int != 1 {
+		t.Errorf("observe l2: OTel delivered segment_accepted = %d, want 1", deliveredPoint.Int)
+	}
+}

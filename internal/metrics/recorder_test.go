@@ -236,7 +236,9 @@ func TestRecorderRequiresProjectLabelAndValidOwnerRepo(t *testing.T) {
 			badProjects := []string{
 				"", "   ", "repo", "owner", "/repo", "owner/", " /repo", "owner/ ",
 				"  /  ", "/", "//", "a//b", "owner//repo", "owner/repo/extra",
-				"owner/repo/sub/deep", "a/ /b", " / / ",
+				"owner/repo/sub/deep", "a/ /b", " / / ", " owner/repo ",
+				"owner\t/repo", "owner/repo\n", "owner/re\x00po", "owner/repo\x7f",
+				"./repo", "owner/..",
 			}
 			for _, project := range badProjects {
 				bad := recorderCloneLabels(labels)
@@ -250,7 +252,7 @@ func TestRecorderRequiresProjectLabelAndValidOwnerRepo(t *testing.T) {
 	}
 
 	rec, rd := metrics.NewWithMeterProvider(nil)
-	labels := metrics.Labels{"target": "main", "project": " owner/repo "}
+	labels := metrics.Labels{"target": "main", "project": "owner/repo"}
 	rec.RecordHistogram("devflow_tick_duration_seconds", labels, 0.5)
 	got := rd.Histograms()
 	if len(got) != 1 {

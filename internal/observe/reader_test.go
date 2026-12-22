@@ -575,6 +575,170 @@ func TestProjectListerReturnsSortedRegisteredProjects(t *testing.T) {
 	})
 }
 
+type projectResolverTestExternal struct {
+	external.Service
+	find func(*gorm.DB, string) (external.Project, error)
+}
+
+func (e projectResolverTestExternal) Find(tx *gorm.DB, name string) (external.Project, error) {
+	if e.find == nil {
+		return external.Project{}, apperr.New(apperr.UnknownProject, "project is not registered")
+	}
+	return e.find(tx, name)
+}
+
+// TestRegisteredProjectResolver checks read-only canonical lookup, case
+// folding, error mapping, malformed names and missing dependencies.
+func TestRegisteredProjectResolver(t *testing.T) {
+	handle := openProjectListerTestDB(t)
+	resolver := newProjectResolver(projectResolverTestExternal{
+		find: func(tx *gorm.DB, name string) (external.Project, error) {
+			if tx == nil {
+				t.Error("Find received nil transaction")
+			}
+			if name != "ACME/APP" {
+				t.Errorf("Find name = %q, want ACME/APP", name)
+			}
+			return external.Project{ID: 7, Name: "acme/app"}, nil
+		},
+	}, projectListerTestDB{handle: handle})
+	canonical, err := resolver.Resolve(context.Background(), "ACME/APP")
+	if err != nil || canonical != "acme/app" {
+		t.Fatalf("Resolve(ACME/APP) = (%q, %v), want acme/app", canonical, err)
+	}
+
+	t.Run("malformed name skips lookup", func(t *testing.T) {
+		called := false
+		resolver := newProjectResolver(projectResolverTestExternal{
+			find: func(*gorm.DB, string) (external.Project, error) {
+				called = true
+				return external.Project{}, nil
+			},
+		}, projectListerTestDB{handle: handle})
+		for _, name := range []string{"", "bad", "acme/", " acme/app ", "acme/app\n", "a/b/c"} {
+			_, err := resolver.Resolve(context.Background(), name)
+			var appErr *apperr.Error
+			if !errors.As(err, &appErr) || appErr == nil {
+				t.Fatalf("Resolve(%q) error = %T %v, want *apperr.Error", name, err, err)
+			}
+			assertObserveError(t, appErr, apperr.UnknownProject, 404)
+		}
+		if called {
+			t.Error("Find called for malformed project names")
+		}
+	})
+
+	t.Run("not found preserves unknown project", func(t *testing.T) {
+		resolver := newProjectResolver(projectResolverTestExternal{
+			find: func(*gorm.DB, string) (external.Project, error) {
+				return external.Project{}, apperr.New(apperr.UnknownProject, "registered projects: acme/app")
+			},
+		}, projectListerTestDB{handle: handle})
+		_, err := resolver.Resolve(context.Background(), "acme/missing")
+		var appErr *apperr.Error
+		if !errors.As(err, &appErr) || appErr == nil {
+			t.Fatalf("error = %T %v, want *apperr.Error", err, err)
+		}
+		assertObserveError(t, appErr, apperr.UnknownProject, 404)
+		if appErr.Detail != "registered projects: acme/app" {
+			t.Errorf("detail = %q, want registered projects list", appErr.Detail)
+		}
+	})
+
+	t.Run("source failure maps external unavailable", func(t *testing.T) {
+		resolver := newProjectResolver(projectResolverTestExternal{
+			find: func(*gorm.DB, string) (external.Project, error) {
+				return external.Project{}, errors.New("lookup backend down token=secret")
+			},
+		}, projectListerTestDB{handle: handle})
+		_, err := resolver.Resolve(context.Background(), "acme/app")
+		var appErr *apperr.Error
+		if !errors.As(err, &appErr) || appErr == nil {
+			t.Fatalf("error = %T %v, want *apperr.Error", err, err)
+		}
+		problem := assertObserveError(t, appErr, apperr.ExternalUnavailable, 502)
+		for _, text := range []string{appErr.Detail, appErr.Error(), problem.Detail} {
+			if strings.Contains(text, "token=secret") {
+				t.Errorf("output %q leaked secret", text)
+			}
+		}
+	})
+
+	t.Run("source apperr external unavailable preserved", func(t *testing.T) {
+		resolver := newProjectResolver(projectResolverTestExternal{
+			find: func(*gorm.DB, string) (external.Project, error) {
+				return external.Project{}, apperr.New(apperr.ExternalUnavailable, "lookup backend down")
+			},
+		}, projectListerTestDB{handle: handle})
+		_, err := resolver.Resolve(context.Background(), "acme/app")
+		var appErr *apperr.Error
+		if !errors.As(err, &appErr) || appErr == nil {
+			t.Fatalf("error = %T %v, want *apperr.Error", err, err)
+		}
+		assertObserveError(t, appErr, apperr.ExternalUnavailable, 502)
+		if appErr.Detail != "lookup backend down" {
+			t.Errorf("detail = %q, want lookup backend down", appErr.Detail)
+		}
+	})
+
+	t.Run("invalid canonical name rejected", func(t *testing.T) {
+		resolver := newProjectResolver(projectResolverTestExternal{
+			find: func(*gorm.DB, string) (external.Project, error) {
+				return external.Project{ID: 1, Name: " acme/app "}, nil
+			},
+		}, projectListerTestDB{handle: handle})
+		_, err := resolver.Resolve(context.Background(), "acme/app")
+		var appErr *apperr.Error
+		if !errors.As(err, &appErr) || appErr == nil {
+			t.Fatalf("error = %T %v, want *apperr.Error", err, err)
+		}
+		assertObserveError(t, appErr, apperr.Internal, 500)
+	})
+
+	t.Run("db error maps internal or external unavailable", func(t *testing.T) {
+		brokenHandle, err := gorm.Open(sqlite.Dialector(dbtx.DSN(filepath.Join(t.TempDir(), "broken.db"))), &gorm.Config{Logger: logger.Discard})
+		if err != nil {
+			t.Fatalf("gorm.Open: %v", err)
+		}
+		pool, err := brokenHandle.DB()
+		if err != nil {
+			t.Fatalf("handle.DB: %v", err)
+		}
+		if closeErr := pool.Close(); closeErr != nil {
+			t.Fatalf("pool.Close: %v", closeErr)
+		}
+		broken := newProjectResolver(projectResolverTestExternal{}, projectListerTestDB{handle: brokenHandle})
+		_, err = broken.Resolve(context.Background(), "acme/app")
+		var appErr *apperr.Error
+		if !errors.As(err, &appErr) || appErr == nil {
+			t.Fatalf("error = %T %v, want *apperr.Error", err, err)
+		}
+		if appErr.Code != apperr.Internal && appErr.Code != apperr.ExternalUnavailable {
+			t.Errorf("code = %q, want internal or external-unavailable", appErr.Code)
+		}
+		if !finalCatalogCodes[appErr.Code] {
+			t.Errorf("code %q is outside the final catalog", appErr.Code)
+		}
+	})
+
+	t.Run("missing dependencies map internal", func(t *testing.T) {
+		resolvers := []*externalProjectResolver{
+			newProjectResolver(nil, projectListerTestDB{handle: handle}),
+			newProjectResolver(projectResolverTestExternal{}, nil),
+			newProjectResolver(projectResolverTestExternal{}, projectListerTestDB{}),
+			nil,
+		}
+		for _, resolver := range resolvers {
+			_, err := resolver.Resolve(context.Background(), "acme/app")
+			var appErr *apperr.Error
+			if !errors.As(err, &appErr) || appErr == nil {
+				t.Fatalf("error = %T %v, want *apperr.Error", err, err)
+			}
+			assertObserveError(t, appErr, apperr.Internal, 500)
+		}
+	})
+}
+
 // TestObservePackageDoesNotImportDispatcherOrProblem checks production observe
 // sources for forbidden imports, selectors, and old problem type literals.
 func TestObservePackageDoesNotImportDispatcherOrProblem(t *testing.T) {

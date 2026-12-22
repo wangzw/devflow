@@ -477,8 +477,23 @@ func ValidLabels(def MetricDefinition, labels Labels) bool {
 	return true
 }
 
-// ValidProject reports whether name is a valid owner/repo project name.
+// ValidProject reports whether name is a canonical owner/repo project name.
 func ValidProject(name string) bool {
 	owner, repo, ok := strings.Cut(name, "/")
-	return ok && strings.TrimSpace(owner) != "" && strings.TrimSpace(repo) != "" && !strings.Contains(repo, "/")
+	return ok && validProjectSegment(owner) && validProjectSegment(repo)
+}
+
+func validProjectSegment(segment string) bool {
+	if segment == "" || segment == "." || segment == ".." {
+		return false
+	}
+	for i := 0; i < len(segment); i++ {
+		c := segment[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			c == '-' || c == '_' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
 }

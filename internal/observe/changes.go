@@ -19,6 +19,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/metrics"
+	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/train"
 )
 
@@ -155,11 +156,15 @@ func (s *changesService) handleChanges(ctx context.Context, in ChangesRequest, _
 		return nil, mapReaderError(ctx, projectErr, mapReadError)
 	}
 	if s.counters != nil {
+		counterProject := in.Project
+		if resolved, ok := session.ProjectFromContext(ctx); ok && metrics.ValidProject(resolved) {
+			counterProject = resolved
+		}
 		for _, eventType := range delivered {
-			s.counters.addDelivered(in.Project, eventType)
+			s.counters.addDelivered(counterProject, eventType)
 		}
 		if incompatible != nil {
-			s.counters.addIncompatible(in.Project, target, incompatible.eventType)
+			s.counters.addIncompatible(counterProject, target, incompatible.eventType)
 		}
 	}
 	if incompatible != nil {

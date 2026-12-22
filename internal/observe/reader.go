@@ -13,6 +13,7 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/train"
 )
 
@@ -192,4 +193,67 @@ func (l *externalProjectLister) List(ctx context.Context) ([]external.Project, e
 		return cmp.Compare(a.ID, b.ID)
 	})
 	return sorted, nil
+}
+
+// registeredProjectResolver resolves a project name to its registered canonical
+// name for observe metric labels.
+type registeredProjectResolver interface {
+	Resolve(ctx context.Context, name string) (string, error)
+}
+
+type externalProjectResolver struct {
+	ext external.Service
+	db  speeddb.Database
+}
+
+var _ registeredProjectResolver = (*externalProjectResolver)(nil)
+
+func newProjectResolver(ext external.Service, database speeddb.Database) *externalProjectResolver {
+	return &externalProjectResolver{ext: ext, db: database}
+}
+
+type projectResolveSourceError struct {
+	err error
+}
+
+func (e *projectResolveSourceError) Error() string { return e.err.Error() }
+func (e *projectResolveSourceError) Unwrap() error { return e.err }
+
+func (r *externalProjectResolver) Resolve(ctx context.Context, name string) (string, error) {
+	if r == nil || r.ext == nil || r.db == nil || r.db.DB() == nil {
+		return "", errInternal(errors.New("observe: project lookup is unavailable"))
+	}
+	if !metrics.ValidProject(name) {
+		return "", apperr.New(apperr.UnknownProject, "project is not registered")
+	}
+	var canonical string
+	err := dbtx.Read(ctx, r.db.DB(), func(tx *gorm.DB) error {
+		project, err := r.ext.Find(tx, name)
+		if err != nil {
+			return &projectResolveSourceError{err: err}
+		}
+		canonical = project.Name
+		return nil
+	})
+	if err != nil {
+		var sourceErr *projectResolveSourceError
+		if errors.As(err, &sourceErr) && sourceErr != nil {
+			mapped := mapCallError(ctx, sourceErr.err, mapReadError)
+			if mapped == nil {
+				return "", errInternal(errors.New("observe: project lookup failed"))
+			}
+			if mapped.Code == apperr.Internal {
+				return "", &apperr.Error{
+					Code:   apperr.ExternalUnavailable,
+					Detail: "resolving registered project is unavailable",
+				}
+			}
+			return "", mapped
+		}
+		return "", mapCallError(ctx, err, mapReadError)
+	}
+	if !metrics.ValidProject(canonical) {
+		return "", errInternal(errors.New("observe: registered project name is invalid"))
+	}
+	return canonical, nil
 }

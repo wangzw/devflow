@@ -19,11 +19,12 @@ import (
 const observeMiddlewareOrder = 100
 
 type middlewareOptions struct {
-	Recorder metrics.Recorder
-	Clock    clock.Clock
-	Counters counterRecorder
-	SkipPath func(path string) bool
-	Project  func(ctx context.Context) (string, bool)
+	Recorder       metrics.Recorder
+	Clock          clock.Clock
+	Counters       counterRecorder
+	SkipPath       func(path string) bool
+	Project        func(ctx context.Context) (string, bool)
+	ResolveProject func(ctx context.Context, name string) (string, error)
 }
 
 func newObserveMiddleware(opts middlewareOptions) speedhttp.Middleware {
@@ -57,6 +58,12 @@ func newObserveMiddleware(opts middlewareOptions) speedhttp.Middleware {
 				return
 			}
 
+			recordHistogram := opts.Recorder != nil
+			recordCounter := opts.Counters != nil && strings.HasPrefix(operation, "observe.")
+			if !recordHistogram && !recordCounter {
+				return
+			}
+
 			wait := meter.Total()
 			if wait < 0 {
 				wait = 0
@@ -69,9 +76,12 @@ func newObserveMiddleware(opts middlewareOptions) speedhttp.Middleware {
 			if status == 0 {
 				status = nethttp.StatusOK
 			}
-			project := observeMiddlewareProject(c, projectFromContext)
+			project := observeMiddlewareProject(c, operation, projectFromContext, opts.ResolveProject)
+			if project == "" {
+				return
+			}
 
-			if project != "" && opts.Recorder != nil {
+			if recordHistogram {
 				opts.Recorder.RecordHistogram(
 					metricsNameOperationDuration,
 					metrics.Labels{
@@ -92,28 +102,55 @@ func newObserveMiddleware(opts middlewareOptions) speedhttp.Middleware {
 					)
 				}
 			}
-			if project != "" && strings.HasPrefix(operation, "observe.") && opts.Counters != nil {
+			if recordCounter {
 				opts.Counters.addRequest(project, operation, status)
 			}
 		},
 	}
 }
 
-func observeMiddlewareProject(c *gin.Context, projectFromContext func(context.Context) (string, bool)) string {
+func observeMiddlewareProject(c *gin.Context, operation string,
+	projectFromContext func(context.Context) (string, bool),
+	resolveProject func(context.Context, string) (string, error),
+) string {
 	ctx := context.Background()
 	if c.Request != nil {
-		ctx = c.Request.Context()
+		requestCtx := c.Request.Context()
+		if requestCtx == nil {
+			requestCtx = context.Background()
+		}
+		// The response may already be written when recording runs; a client
+		// closing its side cancels the request context after a successful reply.
+		ctx = context.WithoutCancel(requestCtx)
 		if c.Request.URL != nil {
-			if explicit := c.Request.URL.Query().Get("project"); metrics.ValidProject(explicit) {
-				return explicit
+			if values, present := c.Request.URL.Query()["project"]; present {
+				candidate := ""
+				if len(values) > 0 {
+					candidate = values[0]
+				}
+				return registeredProject(ctx, candidate, resolveProject)
 			}
 		}
 	}
-	if projectFromContext == nil {
+	if !strings.HasPrefix(operation, "train.") || projectFromContext == nil {
 		return ""
 	}
-	if project, ok := projectFromContext(ctx); ok && metrics.ValidProject(project) {
-		return project
+	project, ok := projectFromContext(ctx)
+	if !ok || project == "" {
+		return ""
 	}
-	return ""
+	return registeredProject(ctx, project, resolveProject)
+}
+
+func registeredProject(ctx context.Context, name string,
+	resolveProject func(context.Context, string) (string, error),
+) string {
+	if resolveProject == nil || !metrics.ValidProject(name) {
+		return ""
+	}
+	canonical, err := resolveProject(ctx, name)
+	if err != nil || !metrics.ValidProject(canonical) {
+		return ""
+	}
+	return canonical
 }

@@ -26,19 +26,20 @@ const ModuleName = "observe"
 const apiEndpoint = "api"
 
 type module struct {
-	cfg           config
-	router        speedhttp.Router
-	handlers      *observeHandlers
-	views         *viewsService
-	changes       *changesService
-	metrics       *metricsService
-	counters      *observeCounters
-	otel          *otelMetrics
-	recorder      metrics.Recorder
-	reader        metrics.Reader
-	meterProvider observability.MeterProvider
-	logger        *slog.Logger
-	clock         clock.Clock
+	cfg             config
+	router          speedhttp.Router
+	handlers        *observeHandlers
+	views           *viewsService
+	changes         *changesService
+	metrics         *metricsService
+	counters        *observeCounters
+	otel            *otelMetrics
+	recorder        metrics.Recorder
+	reader          metrics.Reader
+	meterProvider   observability.MeterProvider
+	projectResolver *externalProjectResolver
+	logger          *slog.Logger
+	clock           clock.Clock
 
 	mu          sync.Mutex
 	initialized bool
@@ -119,6 +120,7 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 
 	trainReader := newManagerTrainReader(manager)
 	projects := newProjectLister(ext, database)
+	projectResolver := newProjectResolver(ext, database)
 	var counters *observeCounters
 	var counterRec counterRecorder
 	if cfg.Enabled && cfg.Metrics {
@@ -139,19 +141,20 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 		changes: changes,
 	}
 	return &module{
-		cfg:           cfg,
-		router:        router,
-		handlers:      handlers,
-		views:         views,
-		changes:       changes,
-		metrics:       metricsSvc,
-		counters:      counters,
-		otel:          newOTelMetrics(metricsSvc, meterProvider),
-		recorder:      recorder,
-		reader:        reader,
-		meterProvider: meterProvider,
-		logger:        logger,
-		clock:         clk,
+		cfg:             cfg,
+		router:          router,
+		handlers:        handlers,
+		views:           views,
+		changes:         changes,
+		metrics:         metricsSvc,
+		counters:        counters,
+		otel:            newOTelMetrics(metricsSvc, meterProvider),
+		recorder:        recorder,
+		reader:          reader,
+		meterProvider:   meterProvider,
+		projectResolver: projectResolver,
+		logger:          logger,
+		clock:           clk,
 	}, nil
 }
 
@@ -232,10 +235,15 @@ func initModule(reg *core.Registry, instance any) error {
 	endpoint.Route(http.MethodGet, observeReportPath, reportOperation.Handle(m.handlers.handleReport))
 	if m.cfg.Enabled && m.cfg.Metrics {
 		endpoint.Route(http.MethodGet, observeMetricsPath, metricsOperation.Handle(m.metrics.handleMetrics))
+		var resolveProject func(context.Context, string) (string, error)
+		if m.projectResolver != nil {
+			resolveProject = m.projectResolver.Resolve
+		}
 		endpoint.Use(newObserveMiddleware(middlewareOptions{
-			Recorder: m.recorder,
-			Clock:    m.clock,
-			Counters: m.counters,
+			Recorder:       m.recorder,
+			Clock:          m.clock,
+			Counters:       m.counters,
+			ResolveProject: resolveProject,
 		}))
 	}
 	if m.otel != nil {

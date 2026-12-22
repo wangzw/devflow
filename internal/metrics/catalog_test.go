@@ -710,9 +710,8 @@ func TestValidProject(t *testing.T) {
 		"a/b",
 		"owner/my-repo",
 		"org.name/repo_name",
-		" owner / repo ",
-		"a/ b",
-		" a/b",
+		"ACME/APP",
+		"a.b-c_d/e.f-g_h",
 	}
 	for _, name := range valid {
 		if !metrics.ValidProject(name) {
@@ -738,6 +737,21 @@ func TestValidProject(t *testing.T) {
 		"owner/repo/sub/deep",
 		"a/ /b",
 		" / / ",
+		" owner / repo ",
+		"a/ b",
+		" a/b",
+		"owner /repo",
+		"owner/ repo",
+		"owner\t/repo",
+		"owner/repo\n",
+		"owner/re\x00po",
+		"owner/repo\x7f",
+		"./repo",
+		"../repo",
+		"owner/.",
+		"owner/..",
+		"owner@1/repo",
+		"owner/repo@1",
 	}
 	for _, name := range invalid {
 		if metrics.ValidProject(name) {
@@ -802,7 +816,10 @@ func TestValidLabelsRejectsMissingProjectAndWrongEnums(t *testing.T) {
 		}
 
 		// Invalid project values are rejected.
-		for _, badProject := range []string{"", "   ", "app", "/app", "owner/", "owner/repo/extra", "owner//repo"} {
+		for _, badProject := range []string{
+			"", "   ", "app", "/app", "owner/", "owner/repo/extra", "owner//repo",
+			" owner/repo ", "owner/repo\n", "owner\t/repo", "./repo", "owner/..",
+		} {
 			bad := cloneLabels(labels)
 			bad["project"] = badProject
 			if metrics.ValidLabels(def, bad) {
@@ -844,7 +861,7 @@ func TestValidLabelsRejectsMissingProjectAndWrongEnums(t *testing.T) {
 					t.Errorf("%s: any label %q non-empty trimmed value rejected", def.Name, label.Name)
 				}
 			case metrics.LabelKindProject:
-				for _, goodProject := range []string{"owner/repo", "owner/my-repo", " owner/repo "} {
+				for _, goodProject := range []string{"owner/repo", "owner/my-repo", "ACME/APP"} {
 					ok := cloneLabels(labels)
 					ok[label.Name] = goodProject
 					if !metrics.ValidLabels(def, ok) {
