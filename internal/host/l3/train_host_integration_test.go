@@ -374,7 +374,7 @@ func trainIntegrationOpenReadOnlyDB(t *testing.T, path string) *sql.DB {
 
 func trainIntegrationOpenWritableDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
-	dsn := (&url.URL{Scheme: "file", Path: path}).String() + "?_pragma=busy_timeout(5000)"
+	dsn := (&url.URL{Scheme: "file", Path: path}).String() + "?_pragma=busy_timeout(5000)&_timezone=UTC"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		t.Fatalf("open writable sqlite %s: %v", path, err)

@@ -40,9 +40,9 @@ var (
 // returns apperr.Internal without creating a savepoint; use the tx that was
 // passed in instead.
 //
-// speed begins write transactions without honoring ctx, so a transaction may
-// wait the full busy timeout even when ctx expires first. A nil ctx is treated
-// as context.Background().
+// BeginTx runs BEGIN under ctx, so a BEGIN IMMEDIATE write-lock wait ends when
+// ctx ends and Write returns an internal error wrapping the context error. A
+// nil ctx is treated as context.Background().
 func Write(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -286,8 +286,8 @@ func withStatementPool(db *gorm.DB, ctx context.Context) *gorm.DB {
 }
 
 // statementPool runs SQLite statements with a context whose Done is nil, so
-// go-sqlite does not start the interrupt goroutine that races connection Close.
-// Cancellation is checked before each statement instead.
+// modernc.org/sqlite does not interrupt a running statement when the caller's
+// context ends. Cancellation is checked before each statement instead.
 type statementPool struct {
 	inner gorm.ConnPool
 	ctx   context.Context

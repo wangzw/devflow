@@ -15,9 +15,10 @@
 // work.
 //
 // Exceptions: Write and Read treat a nil context as context.Background();
-// Write begins its transaction with BEGIN IMMEDIATE, whose
-// lock wait does not observe cancellation, so a wait that times out reports the
-// internal write-lock error even when the context has ended.
+// Write begins its transaction with BEGIN IMMEDIATE under the caller's
+// context, so a context ending during the lock wait ends the wait and returns
+// an internal error wrapping the context error, while a wait that times out
+// reports the internal write-lock error.
 //
 // WriteWithLockWait runs the same write transaction as Write but waits for the
 // SQLite write lock in short busy-timeout slices, so cancellation ends the wait
@@ -26,10 +27,7 @@
 // that wait reports apperr.Internal wrapping the context error.
 //
 // speed's migration statements (db/migrate.go), startup connection ping
-// (db/open.go) and /ready ping (ops/handlers.go) still pass a cancellable
-// context directly to the SQLite driver. Those paths are outside these
-// statement rules. They are tracked under the closed speed issue #96; the
-// upstream fix is glebarez/go-sqlite PR #191, not yet merged. This repository
-// files no separate issue and upgrades the dependency once upstream releases
-// the fix.
+// (db/open.go) and /ready ping (ops/handlers.go) pass a cancellable context
+// directly to modernc.org/sqlite, outside these statement rules; the driver
+// interrupts the running statement when that context ends.
 package dbtx

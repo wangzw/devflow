@@ -665,7 +665,7 @@ func TestUpgradeDurableSnapshotComparison(t *testing.T) {
 }
 
 func readOnlyDSN(path string) string {
-	return (&url.URL{Scheme: "file", Path: path}).String() + "?mode=ro&_pragma=busy_timeout(5000)"
+	return (&url.URL{Scheme: "file", Path: path}).String() + "?mode=ro&_pragma=busy_timeout(5000)&_timezone=UTC"
 }
 
 func openReadOnlyDB(t *testing.T, dbPath string) (*gorm.DB, func()) {

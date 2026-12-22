@@ -21,14 +21,9 @@ import (
 
 func backupTestDSN(path string, pragmas ...string) string {
 	locator := url.URL{Scheme: "file", Path: path}
-	dsn := locator.String()
+	dsn := locator.String() + "?_timezone=UTC"
 	for _, pragma := range pragmas {
-		if strings.Contains(dsn, "?") {
-			dsn += "&"
-		} else {
-			dsn += "?"
-		}
-		dsn += "_pragma=" + pragma
+		dsn += "&_pragma=" + pragma
 	}
 	return dsn
 }

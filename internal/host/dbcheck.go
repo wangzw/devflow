@@ -19,12 +19,12 @@ import (
 	"sync/atomic"
 	"syscall"
 
-	gosqlite "github.com/glebarez/go-sqlite"
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
 	sqlite "github.com/vislake/speed/pkg/db/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	gosqlite "modernc.org/sqlite"
 )
 
 const (
@@ -364,10 +364,10 @@ func readOnlyDatabaseDSN(path string) string {
 	base := (&url.URL{Scheme: "file", Path: path}).String() + "?mode=ro"
 	if _, err := os.Stat(path + "-wal"); errors.Is(err, fs.ErrNotExist) {
 		if _, shmErr := os.Stat(path + "-shm"); errors.Is(shmErr, fs.ErrNotExist) {
-			return base + "&immutable=1&_pragma=busy_timeout(5000)"
+			return base + "&immutable=1&_pragma=busy_timeout(5000)&_timezone=UTC"
 		}
 	}
-	return base + "&_pragma=busy_timeout(5000)"
+	return base + "&_pragma=busy_timeout(5000)&_timezone=UTC"
 }
 
 func checkIntegrity(ctx context.Context, conn *sql.Conn, path string) error {

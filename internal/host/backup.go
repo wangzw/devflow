@@ -192,7 +192,7 @@ func backupVacuumInto(ctx context.Context, dbPath, targetPath string) error {
 		dbPath = wd + string(filepath.Separator) + dbPath
 	}
 	locator := url.URL{Scheme: "file", Path: dbPath}
-	dsn := locator.String() + "?_pragma=busy_timeout(5000)"
+	dsn := locator.String() + "?_pragma=busy_timeout(5000)&_timezone=UTC"
 	conn, err := sql.Open("speed-db-sqlite", dsn)
 	if err != nil {
 		return err

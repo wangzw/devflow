@@ -90,10 +90,11 @@ func TestDSNPragmasOnEveryConnection(t *testing.T) {
 	}
 }
 
-// TestDSNAppendedBusyTimeoutOverrides checks that a busy_timeout appended to the DSN takes effect.
-func TestDSNAppendedBusyTimeoutOverrides(t *testing.T) {
+// TestDSNBusyTimeoutSettingTakesEffect checks that a busy_timeout set once in the DSN takes effect.
+func TestDSNBusyTimeoutSettingTakesEffect(t *testing.T) {
 	t.Parallel()
-	dsn := dbtx.DSN(filepath.Join(t.TempDir(), "busy-timeout.db")) + "&_pragma=busy_timeout(200)"
+	path := filepath.Join(t.TempDir(), "busy-timeout.db")
+	dsn := strings.Replace(dbtx.DSN(path), "busy_timeout(5000)", "busy_timeout(200)", 1)
 	_, sqlDB := openDB(t, dsn)
 
 	var timeout int

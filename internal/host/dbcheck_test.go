@@ -18,12 +18,12 @@ import (
 	"testing/fstest"
 	"time"
 
-	gosqlite "github.com/glebarez/go-sqlite"
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
 	sqlite "github.com/vislake/speed/pkg/db/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	gosqlite "modernc.org/sqlite"
 
 	"github.com/wangzw/devflow/internal/dbtx"
 )
@@ -861,7 +861,7 @@ func TestDBCheckHotJournalNotCorrupt(t *testing.T) {
 func dbCheckTestCopyWithHotJournal(t *testing.T) string {
 	t.Helper()
 	src := filepath.Join(t.TempDir(), "state.db")
-	dsn := (&url.URL{Scheme: "file", Path: src}).String() + "?mode=rwc&_pragma=journal_mode(DELETE)&_pragma=busy_timeout(5000)"
+	dsn := (&url.URL{Scheme: "file", Path: src}).String() + "?mode=rwc&_pragma=journal_mode(DELETE)&_pragma=busy_timeout(5000)&_timezone=UTC"
 	handle, pool := dbCheckTestOpenDSN(t, dsn)
 	pool.SetMaxOpenConns(1)
 	closed := false
