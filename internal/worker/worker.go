@@ -290,7 +290,7 @@ func (l *Loop) runAndRecord() {
 		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 			(cause != nil && errors.Is(err, cause)))
 	switch {
-	case panicked:
+	case panicked || (err != nil && !cancellation):
 		l.failures++
 		failures = l.failures
 		if !canceled && !l.stopped {
@@ -298,21 +298,16 @@ func (l *Loop) runAndRecord() {
 		} else {
 			l.clearRetryLocked()
 		}
-		logKind = 2
+		if panicked {
+			logKind = 2
+		} else {
+			logKind = 1
+		}
 	case err == nil:
 		l.failures = 0
 		l.clearRetryLocked()
-	case cancellation:
-		l.clearRetryLocked()
 	default:
-		l.failures++
-		failures = l.failures
-		if !canceled && !l.stopped {
-			l.retryAt = l.retryAtLocked()
-		} else {
-			l.clearRetryLocked()
-		}
-		logKind = 1
+		l.clearRetryLocked()
 	}
 	l.mu.Unlock()
 
