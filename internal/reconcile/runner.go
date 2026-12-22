@@ -147,7 +147,11 @@ func (s *service) runScheduled(ctx context.Context) (err error) {
 // recordEmptyContentBaseline writes the first content baseline as zero when a
 // scheduled round has no registered projects, so later events are still checked.
 func (s *service) recordEmptyContentBaseline(ctx context.Context, now time.Time, r *rules.Rules) error {
-	if r == nil || r.Content == nil {
+	return s.recordEmptyBaseline(ctx, now, positionNameContent, r != nil && r.Content != nil)
+}
+
+func (s *service) recordEmptyBaseline(ctx context.Context, now time.Time, name string, enabled bool) error {
+	if !enabled {
 		return nil
 	}
 	s.checkMu.Lock()
@@ -157,7 +161,7 @@ func (s *service) recordEmptyContentBaseline(ctx context.Context, now time.Time,
 		if err != nil || rolledBack {
 			return err
 		}
-		return writeContentBaseline(tx, 0)
+		return writePositionBaseline(tx, name, 0)
 	})
 }
 

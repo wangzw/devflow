@@ -14,8 +14,12 @@ import (
 const positionNameContent = "content"
 
 func readContentBaseline(tx *gorm.DB) (ledger.EventID, bool, error) {
+	return readPositionBaseline(tx, positionNameContent)
+}
+
+func readPositionBaseline(tx *gorm.DB, name string) (ledger.EventID, bool, error) {
 	var rows []positionRow
-	if err := tx.Where("name = ? AND project_id = ?", positionNameContent, 0).Limit(1).Find(&rows).Error; err != nil {
+	if err := tx.Where("name = ? AND project_id = ?", name, 0).Limit(1).Find(&rows).Error; err != nil {
 		return 0, false, err
 	}
 	if len(rows) == 0 {
@@ -25,7 +29,11 @@ func readContentBaseline(tx *gorm.DB) (ledger.EventID, bool, error) {
 }
 
 func writeContentBaseline(tx *gorm.DB, baseline ledger.EventID) error {
-	row := positionRow{Name: positionNameContent, ProjectID: 0, Seq: int64(baseline)}
+	return writePositionBaseline(tx, positionNameContent, baseline)
+}
+
+func writePositionBaseline(tx *gorm.DB, name string, baseline ledger.EventID) error {
+	row := positionRow{Name: name, ProjectID: 0, Seq: int64(baseline)}
 	return tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "name"}, {Name: "project_id"}},
 		DoNothing: true,
@@ -33,10 +41,14 @@ func writeContentBaseline(tx *gorm.DB, baseline ledger.EventID) error {
 }
 
 func (s *service) contentBaseline(tx *gorm.DB, project external.ProjectID, events []ledger.EventRecord, r *rules.Rules) (ledger.EventID, error) {
-	if r == nil || r.Content == nil {
+	return s.baselineFor(tx, project, events, positionNameContent, r != nil && r.Content != nil)
+}
+
+func (s *service) baselineFor(tx *gorm.DB, project external.ProjectID, events []ledger.EventRecord, name string, enabled bool) (ledger.EventID, error) {
+	if !enabled {
 		return 0, nil
 	}
-	baseline, ok, err := readContentBaseline(tx)
+	baseline, ok, err := readPositionBaseline(tx, name)
 	if err != nil {
 		return 0, err
 	}
