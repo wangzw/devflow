@@ -367,15 +367,11 @@ func configExpandHome(path string) (string, error) {
 }
 
 func configExpandPath(value string) (string, error) {
-	expanded := value
-	if strings.HasPrefix(value, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("cannot determine home directory: %w", err)
-		}
-		expanded = filepath.Join(home, value[2:])
+	expanded, err := configExpandHome(value)
+	if err != nil {
+		return "", err
 	}
-	if value == "" || !filepath.IsAbs(expanded) {
+	if expanded == "" || !filepath.IsAbs(expanded) {
 		return "", errConfigPathNotAbsolute
 	}
 	return filepath.Clean(expanded), nil
