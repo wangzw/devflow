@@ -65,6 +65,7 @@ func TestPolicyMatrix(t *testing.T) {
 	t.Run("low quota", testPolicyMatrixLowQuota)
 	t.Run("401 block and probe", testPolicyMatrixUnauthorized)
 	t.Run("request timeout and cancel", testPolicyMatrixTimeoutAndCancel)
+	t.Run("find check request read", testPolicyMatrixFindCheckRequest)
 	t.Run("write unknown result", testPolicyMatrixWriteUnknown)
 	t.Run("read and write error classification", testPolicyMatrixErrorClassification)
 	t.Run("redirects", testPolicyMatrixRedirects)
@@ -1316,6 +1317,54 @@ func testPolicyMatrixTimeoutAndCancel(t *testing.T) {
 			}
 		})
 	})
+}
+
+func testPolicyMatrixFindCheckRequest(t *testing.T) {
+	policies := []struct {
+		name   string
+		policy Policy
+	}{
+		{name: "external read", policy: ExternalReadPolicy()},
+		{name: "train", policy: TrainPolicy()},
+	}
+	for _, policyCase := range policies {
+		t.Run(policyCase.name, func(t *testing.T) {
+			var gets atomic.Int32
+			var writes atomic.Int32
+			h := newPipeTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					writes.Add(1)
+					pipeTestWriteJSON(w, http.StatusMethodNotAllowed, `{"message":"unexpected write"}`)
+					return
+				}
+				gets.Add(1)
+				pipeTestWriteJSON(w, http.StatusOK, `[{
+					"number": 7,
+					"html_url": "https://example.test/pr/7",
+					"state": "open",
+					"head": {"sha": "observed-head", "ref": "head"},
+					"base": {"ref": "main"}
+				}]`)
+			}, func(cfg *Config) {
+				cfg.Policy = policyCase.policy
+			})
+			policyMatrixFixJitter(h.factory)
+			ref, found, err := h.view.FindCheckRequest(context.Background(), "head", "main")
+			if err != nil {
+				t.Fatalf("FindCheckRequest() error = %v, want nil", err)
+			}
+			want := CheckRequestRef{Number: 7, URL: "https://example.test/pr/7", HeadSHA: "observed-head"}
+			if !found || ref != want {
+				t.Fatalf("FindCheckRequest() = (%#v, %v), want (%#v, true)", ref, found, want)
+			}
+			if got := gets.Load(); got != 1 {
+				t.Fatalf("GET requests = %d, want 1", got)
+			}
+			if got := writes.Load(); got != 0 {
+				t.Fatalf("write requests = %d, want 0", got)
+			}
+		})
+	}
 }
 
 func testPolicyMatrixWriteUnknown(t *testing.T) {

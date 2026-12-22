@@ -25,7 +25,7 @@ func purposeForMethod(method string) requestPurpose {
 	case "Runners", "InProgressJobs", "WorkflowRunAttempt":
 		return discovery
 	case "BranchHead", "JobLog", "CheckRuns", "CommitStatuses", "WorkflowRuns",
-		"WorkflowRun", "RunJobs", "RequiredChecks", "CompareCommits":
+		"WorkflowRun", "RunJobs", "RequiredChecks", "CompareCommits", "FindCheckRequest":
 		return judgment
 	default:
 		return judgment

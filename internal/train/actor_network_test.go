@@ -1019,6 +1019,11 @@ func (c *actorNetworkClient) Runners(ctx context.Context, labels []string) (gith
 	return c.next.Runners(ctx, labels)
 }
 
+func (c *actorNetworkClient) FindCheckRequest(ctx context.Context, headBranch, baseBranch string) (github.CheckRequestRef, bool, error) {
+	c.record("FindCheckRequest")
+	return c.next.FindCheckRequest(ctx, headBranch, baseBranch)
+}
+
 func (c *actorNetworkClient) EnsureCheckRequest(ctx context.Context, req github.CheckRequest) (github.CheckRequestRef, error) {
 	c.record("EnsureCheckRequest")
 	return c.next.EnsureCheckRequest(ctx, req)

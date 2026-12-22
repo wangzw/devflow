@@ -30,6 +30,8 @@ type Client interface {
 	// Runners returns the runner summary filtered by labels.
 	Runners(ctx context.Context, labels []string) (RunnerStatus, error)
 
+	// FindCheckRequest returns the open check request pull request for headBranch with base baseBranch without creating one.
+	FindCheckRequest(ctx context.Context, headBranch, baseBranch string) (CheckRequestRef, bool, error)
 	// EnsureCheckRequest finds or creates the pull request for req and verifies its head and base.
 	EnsureCheckRequest(ctx context.Context, req CheckRequest) (CheckRequestRef, error)
 	// CloseCheckRequest closes the pull request number; a missing pull request succeeds.

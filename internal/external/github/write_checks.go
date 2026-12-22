@@ -20,6 +20,26 @@ type writeChecksClosePullRequestPayload struct {
 	State string `json:"state"`
 }
 
+func (v *clientView) FindCheckRequest(ctx context.Context, headBranch, baseBranch string) (CheckRequestRef, bool, error) {
+	path := "/repos/" + v.factory.owner + "/" + v.factory.repo + "/pulls"
+	query := url.Values{}
+	query.Set("state", "open")
+	query.Set("head", v.factory.owner+":"+headBranch)
+	prs, _, err := v.writeChecksListOpenPullRequestsAs(ctx, "FindCheckRequest", path, query)
+	if err != nil {
+		return CheckRequestRef{}, false, err
+	}
+	candidate, ok := writeChecksFindOpenPullRequest(prs, headBranch, baseBranch)
+	if !ok {
+		return CheckRequestRef{}, false, nil
+	}
+	return CheckRequestRef{
+		Number:  candidate.Number,
+		URL:     candidate.URL,
+		HeadSHA: candidate.HeadSHA,
+	}, true, nil
+}
+
 func (v *clientView) EnsureCheckRequest(ctx context.Context, req CheckRequest) (CheckRequestRef, error) {
 	if err := v.factory.requireWrites(); err != nil {
 		return CheckRequestRef{}, err
@@ -149,9 +169,13 @@ func (v *clientView) DeleteBranch(ctx context.Context, branch string) error {
 }
 
 func (v *clientView) writeChecksListOpenPullRequests(ctx context.Context, path string, query url.Values) ([]pullRequest, []string, error) {
+	return v.writeChecksListOpenPullRequestsAs(ctx, "EnsureCheckRequest", path, query)
+}
+
+func (v *clientView) writeChecksListOpenPullRequestsAs(ctx context.Context, method, path string, query url.Values) ([]pullRequest, []string, error) {
 	var prs []pullRequest
 	var tokens []string
-	err := v.factory.listJSONWithTokens(ctx, v.tick, "EnsureCheckRequest", path, query, false, func(body []byte, token string) error {
+	err := v.factory.listJSONWithTokens(ctx, v.tick, method, path, query, false, func(body []byte, token string) error {
 		if token != "" {
 			tokens = append(tokens, token)
 		}
@@ -182,6 +206,21 @@ func (v *clientView) writeChecksResolveExistingPullRequest(ctx context.Context, 
 		), tokens...)
 	}
 	return writeChecksCheckExistingPullRequest(candidate, req, status, tokens)
+}
+
+func writeChecksFindOpenPullRequest(prs []pullRequest, headBranch, baseBranch string) (pullRequest, bool) {
+	for _, pr := range prs {
+		if pr.State != "" && !strings.EqualFold(pr.State, "open") {
+			continue
+		}
+		if pr.HeadRef != "" && pr.HeadRef != headBranch {
+			continue
+		}
+		if pr.BaseRef == baseBranch {
+			return pr, true
+		}
+	}
+	return pullRequest{}, false
 }
 
 func writeChecksSelectOpenPullRequest(prs []pullRequest, base string) (pullRequest, bool) {

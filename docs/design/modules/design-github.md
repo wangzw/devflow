@@ -24,6 +24,7 @@
 - 读取仓库内 queued 或 in_progress 的 job 数，供 train 计算 hosted runner 的可用并发（REQ-observability-001）。
 - 读取 target 分支的 required checks，来源为分支保护与应用于该分支的 ruleset，返回检查名与绑定的 app。
 - 读取仓库的 self-hosted runner，按 label 汇总在线与忙碌数量，供 train 计算资源（REQ-train-operations-008、REQ-observability-001）。
+- 只读查找 check request：按 head 分支与 base 找到已有的 open pull request，返回编号、URL 与观测到的 head SHA；不存在时返回未找到，不创建 pull request。
 - 创建 check request：以合并段分支为 head、target 为 base 打开 pull request，使项目 CI 在合并段上运行（REQ-checking-001）。
 - 关闭 check request：落地后把 pull request 置为 closed（REQ-landing-010）。
 - 删除合并段分支：落地后删除已登记的 `train/<target>/` 分支；分支已不存在视为成功（REQ-landing-010）。
@@ -76,6 +77,7 @@ type Client interface {
     RequiredChecks(ctx context.Context, branch string) (RequiredChecks, error)
     Runners(ctx context.Context, labels []string) (RunnerStatus, error)
 
+    FindCheckRequest(ctx context.Context, headBranch, baseBranch string) (CheckRequestRef, bool, error)
     EnsureCheckRequest(ctx context.Context, req CheckRequest) (CheckRequestRef, error)
     CloseCheckRequest(ctx context.Context, number int) error
     DeleteBranch(ctx context.Context, branch string) error
@@ -113,6 +115,7 @@ type CommitRelation string // "identical"、"ahead"、"behind"、"diverged"，�
 | `JobLog` | 返回一个 job 日志末尾的文本，最多 `maxBytes`；跟随 302 重定向，日志不可得（404 或 410）为 `not-found` | 读 | 条件 GET，重定向 | 幂等，可重试 |
 | `RequiredChecks` | 返回 target 分支的 required checks 与来源；无声明时 `All=true` | 读 | 条件 GET | 幂等，可重试 |
 | `Runners` | 返回按 label 过滤的 runner 与按 label 汇总的在线、忙碌数量 | 读 | 条件 GET，分页 | 幂等，可重试 |
+| `FindCheckRequest` | 按 head 分支与 base 查找 open pull request，返回编号、URL 与观测到的 head SHA；没有匹配返回未找到；不比较 head SHA | 判定读 | 普通 GET（`state=open`、`head=owner:branch`），分页，不使用条件头、不缓存 | 幂等，可重试 |
 | `EnsureCheckRequest` | 查已有 open pull request，没有则创建；校验其 head SHA 等于请求的 head、base 等于请求的 base | 写 | 无 | 幂等，可重试 |
 | `CloseCheckRequest` | 把 pull request 置为 closed；已不存在视为成功 | 写 | 无 | 幂等，可重试 |
 | `DeleteBranch` | 删除远端分支；分支已不存在视为成功 | 写 | 无 | 幂等，可重试 |
@@ -442,6 +445,7 @@ commit status 只对未绑定 app 的 required check 生效：context 相同且 
 |---|---|---|
 | 全部 GET | 是 | 网络与 5xx 最多 3 次；4xx 不重试 |
 | `CompareCommits` | 是 | 5xx 与网络最多 3 次；4xx 不重试；不使用条件请求 |
+| `FindCheckRequest` | 是 | 按 GET 的规则；不使用条件请求，不复用 ETag 缓存 |
 | `EnsureCheckRequest` | 是 | 可重试；第二次先查已有 pull request |
 | `CloseCheckRequest` | 是 | 404 视为成功；其余按读写边界 |
 | `UpdateRef` | 是 | 可重试；`force=false` 使其成为 compare-and-swap，409 与非快进时复核 head；最后一次尝试结果未知时复核 head，仍不能确认时返回 `MayHaveSucceeded=true`；上下文错误原样返回，不带该标志 |
@@ -453,6 +457,7 @@ commit status 只对未绑定 app 的 required check 生效：context 相同且 
 
 - GitHub 不可达或持续 5xx 时，模块返回 `github-error`；train 的 GET operation 仍从 SQLite 返回已持久化的快照，写 operation 的推进等到 GitHub 恢复（REQ-train-operations-010）。
 - 限流时不失败合并段，门记录窗口，train 的下一个 tick 重新读取；304 使恢复后的第一次轮询通常只花一次请求。
+- `FindCheckRequest` 只读查询 open pull request，按 head 分支与 base 精确匹配，不要求 head SHA 相等；找不到时返回未找到而不触发创建。查询不带条件头、绕过 ETag 缓存，使响应丢失后仍能看到刚创建的 pull request；观测到的 head SHA 随结果返回，用于记录动作结果。
 - `EnsureCheckRequest` 在创建时收到“已存在”的 422，查回已有 open pull request 并校验 head SHA 与 base；head 或 base 不符返回 `conflict`，避免把检查建立到已移动的分支或错误目标上。
 - `CloseCheckRequest` 的 404 视为成功，因为目标状态“没有 open pull request”已经成立。
 - `UpdateRef` 的 422 非快进或 409 先重新读取分支 head；head 已等于目标 `sha` 时视为成功，覆盖响应丢失后的重放；否则返回 `conflict` 与当前 head。
@@ -487,7 +492,7 @@ commit status 只对未绑定 app 的 required check 生效：context 相同且 
 | 读取 workflow run 与 job | 已实现 | `internal/external/github/read_runs.go` `WorkflowRuns`、`internal/external/github/read_runs.go` `WorkflowRun`、`internal/external/github/read_runs.go` `WorkflowRunAttempt`、`internal/external/github/read_runs.go` `RunJobs` |
 | 读取 required checks | 已实现 | `internal/external/github/read_meta.go` `RequiredChecks`、`internal/external/github/filter.go` `mergeRequiredChecks` |
 | 读取 self-hosted runner 状态 | 已实现 | `internal/external/github/read_meta.go` `Runners`、`internal/external/github/filter.go` `summarizeRunners` |
-| 创建与关闭 check request | 已实现 | `internal/external/github/write_checks.go` `EnsureCheckRequest`、`internal/external/github/write_checks.go` `CloseCheckRequest` |
+| 查找、创建与关闭 check request | 已实现 | `internal/external/github/write_checks.go` `FindCheckRequest`、`internal/external/github/write_checks.go` `EnsureCheckRequest`、`internal/external/github/write_checks.go` `CloseCheckRequest` |
 | 更新 target 分支 ref | 已实现 | `internal/external/github/write_refs.go` `UpdateRef` |
 | 重跑失败 job | 已实现 | `internal/external/github/write_refs.go` `RerunFailedJobs` |
 | 条件请求、分页与 ETag 缓存 | 已实现 | `internal/external/github/cache.go` `etagCache`、`internal/external/github/pagination.go` `parseNextLink`、`internal/external/github/pipeline.go` `getPage` |

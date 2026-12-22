@@ -902,6 +902,326 @@ func TestEnsureCheckRequestInternalQuerySkipsETagCache(t *testing.T) {
 	}
 }
 
+// TestFindCheckRequestMatchIgnoresClosedAndOtherBase checks that FindCheckRequest is a read-only lookup matching head and base, skipping closed and mismatched pull requests.
+func TestFindCheckRequestMatchIgnoresClosedAndOtherBase(t *testing.T) {
+	rec := &writeChecksTestRecorder{}
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		seen := rec.capture(r)
+		if r.Method != http.MethodGet {
+			writeChecksTestJSON(w, http.StatusInternalServerError, `{"message":"unexpected method"}`)
+			return
+		}
+		if seen.header.Get("If-None-Match") != "" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		writeChecksTestJSON(w, http.StatusOK, `[
+			{
+				"number": 3,
+				"html_url": "https://example.test/pr/3",
+				"state": "closed",
+				"head": {"sha": "closed-sha", "ref": "train/main/seg-1"},
+				"base": {"ref": "main"}
+			},
+			{
+				"number": 4,
+				"html_url": "https://example.test/pr/4",
+				"state": "open",
+				"head": {"sha": "other-head", "ref": "train/main/seg-1"},
+				"base": {"ref": "develop"}
+			},
+			{
+				"number": 5,
+				"html_url": "https://example.test/pr/5",
+				"state": "open",
+				"head": {"sha": "other-ref-head", "ref": "train/main/seg-2"},
+				"base": {"ref": "main"}
+			},
+			{
+				"number": 6,
+				"html_url": "https://example.test/pr/6",
+				"state": "open",
+				"head": {"sha": "other-base-head", "ref": "train/main/seg-1"},
+				"base": {"ref": "develop"}
+			},
+			{
+				"number": 7,
+				"html_url": "https://example.test/pr/7",
+				"state": "open",
+				"head": {"sha": "observed-head", "ref": "train/main/seg-1"},
+				"base": {"ref": "main"}
+			}
+		]`)
+	}
+	h := newWriteChecksTestHarness(t, handler, func(cfg *Config) {
+		cfg.Policy = ExternalReadPolicy()
+	})
+	ref, found, err := h.client.FindCheckRequest(context.Background(), "train/main/seg-1", "main")
+	if err != nil {
+		t.Fatalf("FindCheckRequest() error = %v, want nil", err)
+	}
+	if !found {
+		t.Fatal("FindCheckRequest() found = false, want true")
+	}
+	want := CheckRequestRef{Number: 7, URL: "https://example.test/pr/7", HeadSHA: "observed-head"}
+	if ref != want {
+		t.Fatalf("FindCheckRequest() ref = %#v, want %#v", ref, want)
+	}
+	requests := rec.all()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d (%v), want 1 GET", len(requests), requests)
+	}
+	writeChecksTestAssertBaseRequest(t, requests[0], http.MethodGet, "/repos/owner/repo/pulls")
+	if got := requests[0].query.Get("state"); got != "open" {
+		t.Errorf("query state = %q, want open", got)
+	}
+	if got := requests[0].query.Get("head"); got != "owner:train/main/seg-1" {
+		t.Errorf("query head = %q, want owner:train/main/seg-1", got)
+	}
+	if got := requests[0].query.Get("per_page"); got != "100" {
+		t.Errorf("query per_page = %q, want 100", got)
+	}
+	if got := rec.countMethod(http.MethodPost); got != 0 {
+		t.Errorf("POST requests = %d, want 0", got)
+	}
+	if got := rec.countMethod(http.MethodPatch); got != 0 {
+		t.Errorf("PATCH requests = %d, want 0", got)
+	}
+}
+
+// TestFindCheckRequestPagination checks that FindCheckRequest reads later pages and matches by base.
+func TestFindCheckRequestPagination(t *testing.T) {
+	rec := &writeChecksTestRecorder{}
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		seen := rec.capture(r)
+		if r.Method != http.MethodGet {
+			writeChecksTestJSON(w, http.StatusInternalServerError, `{"message":"unexpected method"}`)
+			return
+		}
+		if seen.query.Get("page") == "2" {
+			writeChecksTestJSON(w, http.StatusOK, `[
+				{
+					"number": 2,
+					"html_url": "https://example.test/pr/2",
+					"state": "open",
+					"head": {"sha": "observed-head", "ref": "train/main/seg-2"},
+					"base": {"ref": "main"}
+				}
+			]`)
+			return
+		}
+		w.Header().Set("Link", `</repos/owner/repo/pulls?page=2&state=open&head=owner%3Atrain%2Fmain%2Fseg-2>; rel="next"`)
+		writeChecksTestJSON(w, http.StatusOK, `[
+			{
+				"number": 1,
+				"html_url": "https://example.test/pr/1",
+				"state": "open",
+				"head": {"sha": "other-sha", "ref": "train/main/seg-2"},
+				"base": {"ref": "develop"}
+			}
+		]`)
+	}
+	h := newWriteChecksTestHarness(t, handler, nil)
+	ref, found, err := h.client.FindCheckRequest(context.Background(), "train/main/seg-2", "main")
+	if err != nil {
+		t.Fatalf("FindCheckRequest() error = %v, want nil", err)
+	}
+	if !found {
+		t.Fatal("FindCheckRequest() found = false, want true")
+	}
+	want := CheckRequestRef{Number: 2, URL: "https://example.test/pr/2", HeadSHA: "observed-head"}
+	if ref != want {
+		t.Fatalf("FindCheckRequest() ref = %#v, want %#v", ref, want)
+	}
+	requests := rec.all()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want 2 GET pages", len(requests))
+	}
+	writeChecksTestAssertBaseRequest(t, requests[0], http.MethodGet, "/repos/owner/repo/pulls")
+	if got := requests[0].query.Get("head"); got != "owner:train/main/seg-2" {
+		t.Errorf("first page head = %q, want owner:train/main/seg-2", got)
+	}
+	writeChecksTestAssertBaseRequest(t, requests[1], http.MethodGet, "/repos/owner/repo/pulls")
+	if got := requests[1].query.Get("page"); got != "2" {
+		t.Errorf("second page page = %q, want 2", got)
+	}
+	if got := rec.countMethod(http.MethodPost); got != 0 {
+		t.Errorf("POST requests = %d, want 0", got)
+	}
+}
+
+// TestFindCheckRequestNoMatch checks that FindCheckRequest returns not found for empty, closed, base-mismatched and head-mismatched lists.
+func TestFindCheckRequestNoMatch(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "empty list", body: `[]`},
+		{
+			name: "base mismatch",
+			body: `[{
+				"number": 4,
+				"html_url": "https://example.test/pr/4",
+				"state": "open",
+				"head": {"sha": "head-sha", "ref": "train/main/seg-1"},
+				"base": {"ref": "develop"}
+			}]`,
+		},
+		{
+			name: "closed pull request",
+			body: `[{
+				"number": 5,
+				"html_url": "https://example.test/pr/5",
+				"state": "closed",
+				"head": {"sha": "head-sha", "ref": "train/main/seg-1"},
+				"base": {"ref": "main"}
+			}]`,
+		},
+		{
+			name: "head mismatch",
+			body: `[{
+				"number": 6,
+				"html_url": "https://example.test/pr/6",
+				"state": "open",
+				"head": {"sha": "head-sha", "ref": "train/main/seg-2"},
+				"base": {"ref": "main"}
+			}]`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &writeChecksTestRecorder{}
+			h := newWriteChecksTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+				rec.capture(r)
+				if r.Method != http.MethodGet {
+					writeChecksTestJSON(w, http.StatusInternalServerError, `{"message":"unexpected method"}`)
+					return
+				}
+				writeChecksTestJSON(w, http.StatusOK, tc.body)
+			}, func(cfg *Config) {
+				cfg.Policy = ExternalReadPolicy()
+			})
+			ref, found, err := h.client.FindCheckRequest(context.Background(), "train/main/seg-1", "main")
+			if err != nil {
+				t.Fatalf("FindCheckRequest() error = %v, want nil", err)
+			}
+			if found || ref != (CheckRequestRef{}) {
+				t.Fatalf("FindCheckRequest() = (%#v, %v), want (empty, false)", ref, found)
+			}
+			if got := len(rec.all()); got != 1 {
+				t.Fatalf("requests = %d, want 1 GET", got)
+			}
+			if got := rec.countMethod(http.MethodPost); got != 0 {
+				t.Errorf("POST requests = %d, want 0", got)
+			}
+		})
+	}
+}
+
+// TestFindCheckRequestIgnoresETagCache checks that FindCheckRequest sends fresh non-conditional GETs.
+func TestFindCheckRequestIgnoresETagCache(t *testing.T) {
+	rec := &writeChecksTestRecorder{}
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		seen := rec.capture(r)
+		if r.Method != http.MethodGet {
+			writeChecksTestJSON(w, http.StatusInternalServerError, `{"message":"unexpected method"}`)
+			return
+		}
+		if seen.header.Get("If-None-Match") != "" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"query-etag"`)
+		writeChecksTestJSON(w, http.StatusOK, `[{
+			"number": 7,
+			"html_url": "https://example.test/pr/7",
+			"state": "open",
+			"head": {"sha": "head-sha-1", "ref": "train/main/seg-1"},
+			"base": {"ref": "main"}
+		}]`)
+	}
+	h := newWriteChecksTestHarness(t, handler, nil)
+	want := CheckRequestRef{Number: 7, URL: "https://example.test/pr/7", HeadSHA: "head-sha-1"}
+	for i := 0; i < 2; i++ {
+		ref, found, err := h.client.FindCheckRequest(context.Background(), "train/main/seg-1", "main")
+		if err != nil {
+			t.Fatalf("FindCheckRequest() call %d error = %v, want nil", i+1, err)
+		}
+		if !found || ref != want {
+			t.Fatalf("FindCheckRequest() call %d = (%#v, %v), want (%#v, true)", i+1, ref, found, want)
+		}
+	}
+	requests := rec.all()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want 2 fresh GETs", len(requests))
+	}
+	for i, reqSeen := range requests {
+		writeChecksTestAssertBaseRequest(t, reqSeen, http.MethodGet, "/repos/owner/repo/pulls")
+		if got := reqSeen.query.Get("state"); got != "open" {
+			t.Errorf("request %d state = %q, want open", i+1, got)
+		}
+	}
+	if got := rec.countMethod(http.MethodPost); got != 0 {
+		t.Errorf("POST requests = %d, want 0", got)
+	}
+}
+
+// TestFindCheckRequestErrors checks that FindCheckRequest classifies upstream failures without writes.
+func TestFindCheckRequestErrors(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		body       string
+		wantKind   Kind
+		wantStatus int
+		wantGets   int
+	}{
+		{name: "auth error", status: http.StatusForbidden, body: `{"message":"Resource not accessible by integration"}`, wantKind: Auth, wantStatus: http.StatusForbidden, wantGets: 1},
+		{name: "not found", status: http.StatusNotFound, body: `{"message":"Not Found"}`, wantKind: NotFound, wantStatus: http.StatusNotFound, wantGets: 1},
+		{name: "server error", status: http.StatusInternalServerError, body: `{"message":"internal error"}`, wantKind: GitHub, wantStatus: http.StatusInternalServerError, wantGets: 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &writeChecksTestRecorder{}
+			h := newWriteChecksTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
+				rec.capture(r)
+				if r.Method != http.MethodGet {
+					writeChecksTestJSON(w, http.StatusInternalServerError, `{"message":"unexpected method"}`)
+					return
+				}
+				writeChecksTestJSON(w, tc.status, tc.body)
+			}, nil)
+			ref, found, err := h.client.FindCheckRequest(context.Background(), "train/main/seg-1", "main")
+			if err == nil {
+				t.Fatalf("FindCheckRequest() = (%#v, %v, nil), want error", ref, found)
+			}
+			kind, ok := KindOf(err)
+			if !ok || kind != tc.wantKind {
+				t.Fatalf("KindOf(err) = (%q, %v), want (%q, true); err = %v", kind, ok, tc.wantKind, err)
+			}
+			var apiErr *Error
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("errors.As(%v, *Error) = false, want true", err)
+			}
+			if apiErr.Status != tc.wantStatus {
+				t.Errorf("Status = %d, want %d", apiErr.Status, tc.wantStatus)
+			}
+			if found || ref != (CheckRequestRef{}) {
+				t.Errorf("FindCheckRequest() = (%#v, %v), want empty false", ref, found)
+			}
+			if got := rec.countMethod(http.MethodGet); got != tc.wantGets {
+				t.Errorf("GET requests = %d, want %d", got, tc.wantGets)
+			}
+			if got := rec.countMethod(http.MethodPost); got != 0 {
+				t.Errorf("POST requests = %d, want 0", got)
+			}
+			if got := rec.countMethod(http.MethodPatch); got != 0 {
+				t.Errorf("PATCH requests = %d, want 0", got)
+			}
+		})
+	}
+}
+
 // TestCloseCheckRequestSuccessStatuses checks that 200, 204, and 404 close responses succeed with the closed state body.
 func TestCloseCheckRequestSuccessStatuses(t *testing.T) {
 	cases := []struct {

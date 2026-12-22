@@ -96,7 +96,7 @@ func catalogGitHubMethodValues() []string {
 	return []string{
 		"BranchHead", "CheckRuns", "CommitStatuses", "WorkflowRuns", "WorkflowRun", "WorkflowRunAttempt",
 		"RunJobs", "InProgressJobs", "JobLog", "RequiredChecks", "Runners",
-		"CompareCommits", "EnsureCheckRequest", "CloseCheckRequest", "DeleteBranch", "UpdateRef",
+		"CompareCommits", "FindCheckRequest", "EnsureCheckRequest", "CloseCheckRequest", "DeleteBranch", "UpdateRef",
 		"RerunFailedJobs", "CancelRun",
 	}
 }

@@ -264,6 +264,7 @@ func TestPurposeForMethodTiers(t *testing.T) {
 		"InProgressJobs":     discovery,
 		"WorkflowRunAttempt": discovery,
 		"CompareCommits":     judgment,
+		"FindCheckRequest":   judgment,
 	}
 	for method, want := range cases {
 		if got := purposeForMethod(method); got != want {

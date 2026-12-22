@@ -69,7 +69,7 @@ func goldenGitHubMethodValues() []string {
 	return []string{
 		"BranchHead", "CheckRuns", "CommitStatuses", "WorkflowRuns", "WorkflowRun", "WorkflowRunAttempt",
 		"RunJobs", "InProgressJobs", "JobLog", "RequiredChecks", "Runners",
-		"CompareCommits", "EnsureCheckRequest", "CloseCheckRequest", "DeleteBranch", "UpdateRef",
+		"CompareCommits", "FindCheckRequest", "EnsureCheckRequest", "CloseCheckRequest", "DeleteBranch", "UpdateRef",
 		"RerunFailedJobs", "CancelRun",
 	}
 }
@@ -486,7 +486,7 @@ func TestCatalogLabelEnumsAndProjectConstraint(t *testing.T) {
 		{"devflow_operation_duration_seconds", "operation", 16},
 		{"devflow_operation_duration_seconds", "status", 500},
 		{"devflow_events_wait_seconds", "operation", 2},
-		{"devflow_github_request_duration_seconds", "method", 18},
+		{"devflow_github_request_duration_seconds", "method", 19},
 		{"devflow_github_request_duration_seconds", "outcome", 3},
 		{"devflow_observe_requests_total", "operation", 5},
 		{"devflow_observe_requests_total", "status", 500},
@@ -927,8 +927,8 @@ func TestValidLabelsRejectsMissingProjectAndWrongEnums(t *testing.T) {
 		t.Fatalf("github histogram not found")
 	}
 	githubMethods := goldenGitHubMethodValues()
-	if len(githubMethods) != 18 {
-		t.Fatalf("golden github method count = %d, want 18", len(githubMethods))
+	if len(githubMethods) != 19 {
+		t.Fatalf("golden github method count = %d, want 19", len(githubMethods))
 	}
 	for _, method := range append(githubMethods, "UnknownMethod", "branchhead") {
 		want := slices.Contains(githubMethods, method)
