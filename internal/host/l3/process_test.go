@@ -3,6 +3,7 @@ package l3
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
+	"github.com/wangzw/devflow/internal/testkit/sandbox"
 )
 
 const (
@@ -65,6 +67,9 @@ type processConfig struct {
 	WriteTimeout      time.Duration
 	DrainTimeout      time.Duration
 	LogLevel          string
+	TrainEnabled      *bool
+	ObserveEnabled    *bool
+	ObserveMetrics    *bool
 }
 
 type processFixture struct {
@@ -108,6 +113,24 @@ func withProcessAddress(address string) processFixtureOption {
 	return func(f *processFixture) {
 		f.config.Address = address
 	}
+}
+
+func withProcessTrainEnabled(enabled bool) processFixtureOption {
+	return withProcessConfig(func(c *processConfig) {
+		c.TrainEnabled = &enabled
+	})
+}
+
+func withProcessObserveEnabled(enabled bool) processFixtureOption {
+	return withProcessConfig(func(c *processConfig) {
+		c.ObserveEnabled = &enabled
+	})
+}
+
+func withProcessObserveMetrics(enabled bool) processFixtureOption {
+	return withProcessConfig(func(c *processConfig) {
+		c.ObserveMetrics = &enabled
+	})
 }
 
 func newProcessFixture(t testing.TB, opts ...processFixtureOption) *processFixture {
@@ -268,6 +291,18 @@ log:
 		f.config.DrainTimeout.String(),
 		strconv.Quote(f.config.LogLevel),
 	)
+	if f.config.TrainEnabled != nil {
+		content += fmt.Sprintf("\ntrain:\n  enabled: %t\n", *f.config.TrainEnabled)
+	}
+	if f.config.ObserveEnabled != nil || f.config.ObserveMetrics != nil {
+		content += "\nobserve:\n"
+		if f.config.ObserveEnabled != nil {
+			content += fmt.Sprintf("  enabled: %t\n", *f.config.ObserveEnabled)
+		}
+		if f.config.ObserveMetrics != nil {
+			content += fmt.Sprintf("  metrics: %t\n", *f.config.ObserveMetrics)
+		}
+	}
 	if err := os.WriteFile(f.configPath, []byte(content), 0o600); err != nil {
 		t.Fatalf("write test config %s: %v", f.configPath, err)
 	}
@@ -826,6 +861,10 @@ func TestProcessConfig(t *testing.T) {
 	if cfg.Reconcile.Rules != repositoryRulesPath(t) {
 		t.Errorf("reconcile.rules = %q, want the repository rules.yaml", cfg.Reconcile.Rules)
 	}
+	if !cfg.TrainEnabled || !cfg.Observe.Enabled || cfg.Observe.Metrics {
+		t.Errorf("default config train=%v observe=%v metrics=%v, want true/true/false",
+			cfg.TrainEnabled, cfg.Observe.Enabled, cfg.Observe.Metrics)
+	}
 	if cfg.External.GitHubAPI != defaultFixture.config.GitHubAPI || !strings.HasPrefix(cfg.External.GitHubAPI, "http://127.0.0.1:") {
 		t.Errorf("external.github-api = %q, want a local test-held address", cfg.External.GitHubAPI)
 	} else {
@@ -883,6 +922,198 @@ func TestProcessConfig(t *testing.T) {
 	if customCfg.DataDir != custom.dataDir {
 		t.Errorf("host.data-dir = %q, want %q", customCfg.DataDir, custom.dataDir)
 	}
+}
+
+// TestProcessConfigTrainObserveDefaultsMatrix checks the loaded train, observe
+// and metrics defaults and dependency errors through the real process config
+// fixture.
+func TestProcessConfigTrainObserveDefaultsMatrix(t *testing.T) {
+	t.Run("omitted sections load production defaults", func(t *testing.T) {
+		f := newProcessFixture(t)
+		cfg, err := host.LoadConfig(f.configPath)
+		if err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		if !cfg.TrainEnabled || !cfg.Observe.Enabled || cfg.Observe.Metrics {
+			t.Errorf("omitted sections loaded train=%v observe=%v metrics=%v, want true/true/false",
+				cfg.TrainEnabled, cfg.Observe.Enabled, cfg.Observe.Metrics)
+		}
+	})
+
+	t.Run("observe metrics true valid with default observe", func(t *testing.T) {
+		f := newProcessFixture(t, withProcessObserveMetrics(true))
+		cfg, err := host.LoadConfig(f.configPath)
+		if err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		if !cfg.TrainEnabled || !cfg.Observe.Enabled || !cfg.Observe.Metrics {
+			t.Errorf("metrics true with default observe loaded train=%v observe=%v metrics=%v, want all true",
+				cfg.TrainEnabled, cfg.Observe.Enabled, cfg.Observe.Metrics)
+		}
+	})
+
+	t.Run("explicit observe disabled keeps default train", func(t *testing.T) {
+		f := newProcessFixture(t, withProcessObserveEnabled(false))
+		cfg, err := host.LoadConfig(f.configPath)
+		if err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		if !cfg.TrainEnabled || cfg.Observe.Enabled || cfg.Observe.Metrics {
+			t.Errorf("explicit observe disabled loaded train=%v observe=%v metrics=%v, want true/false/false",
+				cfg.TrainEnabled, cfg.Observe.Enabled, cfg.Observe.Metrics)
+		}
+	})
+
+	t.Run("explicit train and observe disabled", func(t *testing.T) {
+		f := newProcessFixture(t, withProcessTrainEnabled(false), withProcessObserveEnabled(false))
+		cfg, err := host.LoadConfig(f.configPath)
+		if err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		if cfg.TrainEnabled || cfg.Observe.Enabled || cfg.Observe.Metrics {
+			t.Errorf("explicit disabled loaded train=%v observe=%v metrics=%v, want false/false/false",
+				cfg.TrainEnabled, cfg.Observe.Enabled, cfg.Observe.Metrics)
+		}
+	})
+
+	t.Run("observe metrics true with explicit observe disabled rejected", func(t *testing.T) {
+		f := newProcessFixture(t, withProcessObserveEnabled(false), withProcessObserveMetrics(true))
+		_, err := host.LoadConfig(f.configPath)
+		if err == nil {
+			t.Fatal("LoadConfig accepted observe.metrics=true with observe.enabled=false")
+		}
+		for _, want := range []string{"observe.metrics", "requires observe.enabled=true"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("LoadConfig error %q does not contain %q", err, want)
+			}
+		}
+	})
+
+	t.Run("train disabled with default observe rejected", func(t *testing.T) {
+		f := newProcessFixture(t, withProcessTrainEnabled(false))
+		_, err := host.LoadConfig(f.configPath)
+		if err == nil {
+			t.Fatal("LoadConfig accepted train.enabled=false with default observe enabled")
+		}
+		for _, want := range []string{"observe.enabled", "requires train.enabled=true", "set observe.enabled: false when disabling train"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("LoadConfig error %q does not contain %q", err, want)
+			}
+		}
+	})
+}
+
+// TestProcessDefaultTrainObserveStartup checks that a real devflow serve
+// process with omitted train and observe sections assembles both modules,
+// applies the train schema, serves observe routes and the dashboard data path,
+// and that explicit disables keep observe routes and train tables absent.
+func TestProcessDefaultTrainObserveStartup(t *testing.T) {
+	t.Run("omitted sections assemble train and observe", func(t *testing.T) {
+		env := sandbox.Setup(t)
+		f := newProcessFixture(t, withFakeGitHub())
+		repo := env.Repo("example/app")
+		f.github.SetRepo("example/app", fakegithub.Repo{Heads: repo.RemoteHeads})
+
+		cfg, err := host.LoadConfig(f.configPath)
+		if err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		if !cfg.TrainEnabled || !cfg.Observe.Enabled || cfg.Observe.Metrics {
+			t.Fatalf("default config train=%v observe=%v metrics=%v, want true/true/false",
+				cfg.TrainEnabled, cfg.Observe.Enabled, cfg.Observe.Metrics)
+		}
+
+		p := f.startServeReady(t)
+		startupRegisterProject(t, f, repo.Path())
+
+		for _, route := range []struct {
+			path       string
+			wantStatus int
+			wantSchema string
+		}{
+			{path: "/api/v1/observe/trains?project=example/app", wantStatus: http.StatusOK, wantSchema: "devflow.observe.fleet/v1"},
+			{path: "/api/v1/observe/report?project=example/app", wantStatus: http.StatusOK, wantSchema: "devflow.observe.report/v1"},
+			{path: "/api/v1/observe/metrics?project=example/app", wantStatus: http.StatusNotFound},
+			{path: "/api/v1/trains/main/status?project=example/app", wantStatus: http.StatusOK},
+			{path: "/api/v1/dashboard", wantStatus: http.StatusOK},
+			{path: "/", wantStatus: http.StatusOK},
+		} {
+			status, header, body := startupHTTPGet(t, "http://"+f.address+route.path, "")
+			if status != route.wantStatus {
+				t.Errorf("GET %s status = %d, want %d; body %s", route.path, status, route.wantStatus, body)
+				continue
+			}
+			if route.wantSchema != "" {
+				var decoded map[string]any
+				if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+					t.Errorf("decode GET %s body %q: %v", route.path, body, err)
+					continue
+				}
+				if decoded["schema"] != route.wantSchema {
+					t.Errorf("GET %s schema = %v, want %q; body %s", route.path, decoded["schema"], route.wantSchema, body)
+				}
+				if media := header.Get("Content-Type"); !strings.HasPrefix(media, "application/json") {
+					t.Errorf("GET %s Content-Type = %q, want application/json", route.path, media)
+				}
+			}
+			if route.path == "/api/v1/dashboard" {
+				if media := header.Get("Content-Type"); !strings.HasPrefix(media, "application/json") {
+					t.Errorf("GET %s Content-Type = %q, want application/json", route.path, media)
+				}
+			}
+		}
+
+		if got := queryInt(t, f.dataDir, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'train_targets'"); got != 1 {
+			t.Errorf("train_targets table count = %d, want 1 for default train schema", got)
+		}
+		if got := queryInt(t, f.dataDir, "SELECT count(*) FROM db_migrations WHERE module = ? AND file = ?", "train", "0001_train_schema.sql"); got != 1 {
+			t.Errorf("train migration row count = %d, want 1", got)
+		}
+
+		stopResult := p.stop(t, syscall.SIGTERM)
+		if stopResult.Code != 0 || stopResult.Signal != 0 {
+			t.Fatalf("devflow serve exited %s on SIGTERM, want exit code 0; stderr:\n%s",
+				exitDescription(stopResult.Code, stopResult.Signal), strings.TrimRight(stopResult.Stderr, "\n"))
+		}
+		assertServeOutputClean(t, stopResult)
+	})
+
+	t.Run("explicit disables keep baseline", func(t *testing.T) {
+		f := newProcessFixture(t,
+			withFakeGitHub(),
+			withProcessTrainEnabled(false),
+			withProcessObserveEnabled(false),
+		)
+		cfg, err := host.LoadConfig(f.configPath)
+		if err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		if cfg.TrainEnabled || cfg.Observe.Enabled {
+			t.Fatalf("explicit disabled config train=%v observe=%v, want false/false", cfg.TrainEnabled, cfg.Observe.Enabled)
+		}
+
+		p := f.startServeReady(t)
+		for _, path := range []string{
+			"/api/v1/observe/trains",
+			"/api/v1/observe/report",
+			"/api/v1/observe/metrics",
+		} {
+			status, _, body := startupHTTPGet(t, "http://"+f.address+path, "")
+			if status != http.StatusNotFound {
+				t.Errorf("GET %s status = %d, want 404 while observe disabled; body %s", path, status, body)
+			}
+		}
+		if got := queryInt(t, f.dataDir, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'train_targets'"); got != 0 {
+			t.Errorf("train_targets table count = %d, want 0 while train disabled", got)
+		}
+
+		stopResult := p.stop(t, syscall.SIGTERM)
+		if stopResult.Code != 0 || stopResult.Signal != 0 {
+			t.Fatalf("devflow serve exited %s on SIGTERM, want exit code 0; stderr:\n%s",
+				exitDescription(stopResult.Code, stopResult.Signal), strings.TrimRight(stopResult.Stderr, "\n"))
+		}
+		assertServeOutputClean(t, stopResult)
+	})
 }
 
 // TestProcessVersion checks that devflow version exits zero and prints one version line.

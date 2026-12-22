@@ -55,9 +55,12 @@ var defaultModuleConstructors = moduleConstructors{
 // serves all registered projects, with its startup GitHub bootstrap running
 // asynchronously so module start does not wait on GitHub. When train.enabled is
 // false, the train constructor is not called and the list is the pre-train
-// baseline order. When observe.enabled is true (the loaded-config default and
-// requiring train.enabled), the observe module is assembled between stats and
-// dashboard; when it is false, the observe constructor is not called, no
+// baseline order; a database that already records shipped train migrations
+// keeps that schema dormant for migration checks and fingerprinting without
+// the train runtime module. When observe.enabled is true (the loaded-config
+// default and requiring train.enabled), the observe module is assembled
+// between stats and dashboard; when it is false, the observe constructor is
+// not called, no
 // observe or metrics surface is registered and the baseline module list,
 // startup order and stop order are unchanged. A zero Config leaves both
 // switches false; only LoadConfig applies the production defaults.

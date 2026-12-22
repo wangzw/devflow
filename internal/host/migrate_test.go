@@ -757,8 +757,8 @@ func TestDormantTrainMigrationSelectionAndFingerprint(t *testing.T) {
 	if hasModuleNamed(expanded, train.ModuleName) {
 		t.Error("fresh disabled database selected dormant train migrations")
 	}
-	if err := run(baseModules); err != nil {
-		t.Fatalf("existing baseline disabled migrate: %v", err)
+	if runErr := run(baseModules); runErr != nil {
+		t.Fatalf("existing baseline disabled migrate: %v", runErr)
 	}
 	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
 		t.Errorf("existing baseline disabled backups = %v, want none", backups)
@@ -771,8 +771,8 @@ func TestDormantTrainMigrationSelectionAndFingerprint(t *testing.T) {
 		t.Error("existing baseline disabled database selected dormant train migrations")
 	}
 
-	if err := run(enabledModules); err != nil {
-		t.Fatalf("enabled migrate over baseline: %v", err)
+	if runErr := run(enabledModules); runErr != nil {
+		t.Fatalf("enabled migrate over baseline: %v", runErr)
 	}
 	enabledFingerprint := migrateTestFingerprint(t, enabledModules)
 	stored, exists, err = readFingerprint(paths.Fingerprint)
@@ -782,8 +782,8 @@ func TestDormantTrainMigrationSelectionAndFingerprint(t *testing.T) {
 	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 1 {
 		t.Errorf("enabled migrate over baseline backups = %v, want one", backups)
 	}
-	if err := run(enabledModules); err != nil {
-		t.Fatalf("repeat enabled migrate: %v", err)
+	if runErr := run(enabledModules); runErr != nil {
+		t.Fatalf("repeat enabled migrate: %v", runErr)
 	}
 	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 1 {
 		t.Errorf("repeat enabled migrate backups = %v, want unchanged one", backups)
@@ -805,19 +805,19 @@ func TestDormantTrainMigrationSelectionAndFingerprint(t *testing.T) {
 		t.Fatalf("declaredMigrations(base): %v", err)
 	}
 	var unknownErr *unknownMigrationError
-	if err := checkDatabase(context.Background(), paths.Database, baseDeclared); !errors.As(err, &unknownErr) {
-		t.Errorf("checkDatabase without dormant train = %v, want unknownMigrationError", err)
+	if checkErr := checkDatabase(context.Background(), paths.Database, baseDeclared); !errors.As(checkErr, &unknownErr) {
+		t.Errorf("checkDatabase without dormant train = %v, want unknownMigrationError", checkErr)
 	}
 	dormantDeclared, err := declaredMigrations(expanded)
 	if err != nil {
 		t.Fatalf("declaredMigrations(dormant): %v", err)
 	}
-	if err := checkDatabase(context.Background(), paths.Database, dormantDeclared); err != nil {
-		t.Errorf("checkDatabase with dormant train: %v", err)
+	if checkErr := checkDatabase(context.Background(), paths.Database, dormantDeclared); checkErr != nil {
+		t.Errorf("checkDatabase with dormant train: %v", checkErr)
 	}
 
-	if err := run(baseModules); err != nil {
-		t.Fatalf("dormant disabled migrate: %v", err)
+	if runErr := run(baseModules); runErr != nil {
+		t.Fatalf("dormant disabled migrate: %v", runErr)
 	}
 	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM dormant_train WHERE id = 1"); got != 1 {
 		t.Errorf("dormant_train rows after dormant migrate = %d, want retained 1", got)
@@ -832,8 +832,8 @@ func TestDormantTrainMigrationSelectionAndFingerprint(t *testing.T) {
 	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 1 {
 		t.Errorf("dormant migrate backups = %v, want unchanged one", backups)
 	}
-	if err := run(baseModules); err != nil {
-		t.Fatalf("repeat dormant disabled migrate: %v", err)
+	if runErr := run(baseModules); runErr != nil {
+		t.Fatalf("repeat dormant disabled migrate: %v", runErr)
 	}
 	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 1 {
 		t.Errorf("repeat dormant migrate backups = %v, want unchanged one", backups)
@@ -954,8 +954,8 @@ func TestDormantTrainMigrationAppliesPending(t *testing.T) {
 	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 1 {
 		t.Errorf("pending dormant migrate backups = %v, want one safety backup", backups)
 	}
-	if err := run(baseModule); err != nil {
-		t.Fatalf("repeat dormant migrate: %v", err)
+	if runErr := run(baseModule); runErr != nil {
+		t.Fatalf("repeat dormant migrate: %v", runErr)
 	}
 	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 1 {
 		t.Errorf("repeat dormant migrate backups = %v, want unchanged one", backups)

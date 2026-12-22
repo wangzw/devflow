@@ -28,7 +28,9 @@ import (
 	speedops "github.com/vislake/speed/pkg/ops"
 
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/metrics"
+	"github.com/wangzw/devflow/internal/observe"
 )
 
 var allObservabilityModuleNames = []string{
@@ -44,6 +46,10 @@ func observabilityAssemblyLoadedConfig(t *testing.T, body string) Config {
 		t.Fatalf("LoadConfig %s: %v", path, err)
 	}
 	return cfg
+}
+
+func observabilityAssemblyDefaultModules(c Config) []core.Module {
+	return DefaultModules(c, clock.Real())
 }
 
 func redirectObservabilityStdout(t *testing.T) {
@@ -266,7 +272,7 @@ func TestObservabilityModuleSelectionAndParticipants(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := observabilityAssemblyLoadedConfig(t, tc.body)
-			inst, _ := observabilityAssemblyStart(t, cfg, nil)
+			inst, _ := observabilityAssemblyStart(t, cfg, observabilityAssemblyDefaultModules)
 			registered := moduleNames(inst.registry)
 			for _, name := range allObservabilityModuleNames {
 				want := slices.Contains(tc.want, name)
@@ -279,13 +285,16 @@ func TestObservabilityModuleSelectionAndParticipants(t *testing.T) {
 				}
 			}
 			if _, present := inst.registry.Lookup(metrics.ModuleName); present {
-				t.Errorf("module %s registered without observe enabled and metrics enabled", metrics.ModuleName)
+				t.Errorf("module %s registered without observe.metrics enabled", metrics.ModuleName)
 			}
 			if inst.registry.Participating(metrics.ModuleName) {
-				t.Errorf("module %s participating without observe enabled and metrics enabled", metrics.ModuleName)
+				t.Errorf("module %s participating without observe.metrics enabled", metrics.ModuleName)
 			}
-			if _, present := inst.registry.Lookup("observe"); present {
-				t.Errorf("module observe registered by default: %v", registered)
+			if _, present := inst.registry.Lookup(observe.ModuleName); !present {
+				t.Errorf("module %s not registered for default loaded observe config: %v", observe.ModuleName, registered)
+			}
+			if !inst.registry.Participating(observe.ModuleName) {
+				t.Errorf("module %s not participating for default loaded observe config", observe.ModuleName)
 			}
 		})
 	}
@@ -293,10 +302,20 @@ func TestObservabilityModuleSelectionAndParticipants(t *testing.T) {
 
 func TestStartRegistryDefaultNoMetricsOrObservabilityModules(t *testing.T) {
 	cfg := observabilityAssemblyLoadedConfig(t, "")
-	inst, _ := observabilityAssemblyStart(t, cfg, nil)
+	if !cfg.TrainEnabled || !cfg.Observe.Enabled || cfg.Observe.Metrics {
+		t.Fatalf("default loaded train/observe = %v/%v metrics %v, want true/true false",
+			cfg.TrainEnabled, cfg.Observe.Enabled, cfg.Observe.Metrics)
+	}
+	inst, _ := observabilityAssemblyStart(t, cfg, observabilityAssemblyDefaultModules)
 
 	registered := moduleNames(inst.registry)
-	for _, name := range append([]string{metrics.ModuleName, "observe"}, allObservabilityModuleNames...) {
+	if _, present := inst.registry.Lookup(observe.ModuleName); !present {
+		t.Errorf("default registry lacks module %s: %v", observe.ModuleName, registered)
+	}
+	if !inst.registry.Participating(observe.ModuleName) {
+		t.Errorf("default drive does not include module %s as a participant", observe.ModuleName)
+	}
+	for _, name := range append([]string{metrics.ModuleName}, allObservabilityModuleNames...) {
 		if _, present := inst.registry.Lookup(name); present {
 			t.Errorf("default registry contains module %s: %v", name, registered)
 		}
@@ -315,6 +334,23 @@ func TestStartRegistryDefaultNoMetricsOrObservabilityModules(t *testing.T) {
 	}
 	if provider, err := core.Resolve[observability.TracerProvider](inst.registry); !errors.Is(err, core.ErrMissingProvider) {
 		t.Errorf("Resolve TracerProvider = %v, %v; want ErrMissingProvider", provider, err)
+	}
+
+	client := startTestHTTPClient(t)
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{path: "/api/v1/observe/trains", want: http.StatusBadRequest},
+		{path: "/api/v1/observe/metrics", want: http.StatusNotFound},
+	} {
+		resp := startTestDo(client, http.MethodGet, "http://"+inst.Addr()+tc.path, nil)
+		if resp.err != nil {
+			t.Fatalf("GET %s: %v", tc.path, resp.err)
+		}
+		if resp.status != tc.want {
+			t.Errorf("GET %s status = %d, want %d; body %q", tc.path, resp.status, tc.want, resp.body)
+		}
 	}
 }
 
@@ -553,21 +589,18 @@ func assertOptionalMetricsSkipped(t *testing.T, inst *Instance, probe *optionalM
 func TestStartRegistryMetricsDisabledWithoutObserveSkipsModule(t *testing.T) {
 	cases := []struct {
 		name   string
+		body   string
 		modify func(*Config)
 	}{
-		{name: "default config"},
-		{name: "metrics true with observe disabled", modify: func(c *Config) {
+		{name: "explicit observe disabled", body: "observe:\n  enabled: false\n"},
+		{name: "metrics true with observe disabled", body: "observe:\n  enabled: false\n", modify: func(c *Config) {
 			c.Observe.Metrics = true
 		}},
-		{name: "observe settings without enabled", modify: func(c *Config) {
-			c.Observe.PageSize = 50
-			c.Observe.ReportWindow = 48 * time.Hour
-			c.Observe.MetricsTimeout = 3 * time.Second
-		}},
+		{name: "observe settings with explicit disabled", body: "observe:\n  enabled: false\n  page-size: 50\n  report-window: 48h\n  metrics-timeout: 3s\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := observabilityAssemblyLoadedConfig(t, "")
+			cfg := observabilityAssemblyLoadedConfig(t, tc.body)
 			if tc.modify != nil {
 				tc.modify(&cfg)
 			}
@@ -575,24 +608,42 @@ func TestStartRegistryMetricsDisabledWithoutObserveSkipsModule(t *testing.T) {
 				t.Fatal("test config has observe enabled")
 			}
 			var probe optionalMetricsProbe
-			inst, _ := observabilityAssemblyStart(t, cfg, func(Config) []core.Module {
-				return []core.Module{optionalMetricsConsumerModule(&probe)}
+			inst, _ := observabilityAssemblyStart(t, cfg, func(c Config) []core.Module {
+				return append(observabilityAssemblyDefaultModules(c), optionalMetricsConsumerModule(&probe))
 			})
 			assertOptionalMetricsSkipped(t, inst, &probe)
+			if _, present := inst.registry.Lookup(observe.ModuleName); present {
+				t.Errorf("observe module registered with observe disabled")
+			}
 		})
 	}
 }
 
 func TestStartRegistryObserveEnabledMetricsDisabledSkipsMetricsModule(t *testing.T) {
-	cfg := observabilityAssemblyLoadedConfig(t, "observe:\n  enabled: true\n  metrics: false\n  page-size: 100\n")
-	if !cfg.Observe.Enabled || cfg.Observe.Metrics {
-		t.Fatalf("Observe = %+v, want enabled true and metrics false", cfg.Observe)
+	cases := []struct {
+		name         string
+		body         string
+		wantPageSize int
+	}{
+		{name: "default observe enabled", body: "", wantPageSize: 200},
+		{name: "explicit observe enabled metrics false", body: "observe:\n  enabled: true\n  metrics: false\n  page-size: 100\n", wantPageSize: 100},
 	}
-	var probe optionalMetricsProbe
-	inst, _ := observabilityAssemblyStart(t, cfg, func(Config) []core.Module {
-		return []core.Module{optionalMetricsConsumerModule(&probe)}
-	})
-	assertOptionalMetricsSkipped(t, inst, &probe)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := observabilityAssemblyLoadedConfig(t, tc.body)
+			if !cfg.Observe.Enabled || cfg.Observe.Metrics || cfg.Observe.PageSize != tc.wantPageSize {
+				t.Fatalf("Observe = %+v, want enabled true, metrics false and page-size %d", cfg.Observe, tc.wantPageSize)
+			}
+			var probe optionalMetricsProbe
+			inst, _ := observabilityAssemblyStart(t, cfg, func(c Config) []core.Module {
+				return append(observabilityAssemblyDefaultModules(c), optionalMetricsConsumerModule(&probe))
+			})
+			assertOptionalMetricsSkipped(t, inst, &probe)
+			if _, present := inst.registry.Lookup(observe.ModuleName); !present {
+				t.Errorf("observe module not registered with observe enabled and metrics false")
+			}
+		})
+	}
 }
 
 type providerConsumerProbe struct {
@@ -702,8 +753,11 @@ func TestStartRegistryObservabilityModulesWired(t *testing.T) {
 }
 
 func TestStartRegistryNoObservabilityUnchanged(t *testing.T) {
-	cfg := observabilityAssemblyLoadedConfig(t, "")
-	inst, dir := observabilityAssemblyStart(t, cfg, nil)
+	cfg := observabilityAssemblyLoadedConfig(t, "observe:\n  enabled: false\n")
+	if !cfg.TrainEnabled || cfg.Observe.Enabled {
+		t.Fatalf("loaded train/observe = %v/%v, want train default true and observe explicitly false", cfg.TrainEnabled, cfg.Observe.Enabled)
+	}
+	inst, dir := observabilityAssemblyStart(t, cfg, observabilityAssemblyDefaultModules)
 
 	client := startTestHTTPClient(t)
 	startTestAssertHealthy(t, client, inst)

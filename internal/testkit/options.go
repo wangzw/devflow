@@ -50,7 +50,8 @@ func WithRules(path string) Option {
 	}
 }
 
-// WithConfig adjusts the configuration after the Harness defaults are filled in.
+// WithConfig adjusts the configuration after the Harness baseline defaults are
+// filled in, including TrainEnabled and Observe.Enabled set to false.
 func WithConfig(f func(*host.Config)) Option {
 	return func(o *options) { o.config = f }
 }

@@ -261,19 +261,20 @@ func requireObserveViewsNoExport(t *testing.T, client *observeL2HTTP) {
 	}
 }
 
-// TestObserveViewsDefaultDisabled checks the default observation-off baseline:
-// every observe route is absent and no observe metrics, OTel collection,
-// OpenAPI paths or MCP tools are exposed.
+// TestObserveViewsDefaultDisabled checks the explicitly baseline-off Harness
+// observation-off baseline: every observe route is absent and no observe
+// metrics, OTel collection, OpenAPI paths or MCP tools are exposed. Production
+// LoadConfig defaults observe.enabled to true.
 func TestObserveViewsDefaultDisabled(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	h := startObserveL2DefaultOffHarness(t, testkit.WithManualReader(reader))
 	cfg := h.Config()
 	if cfg.Observe.Enabled || cfg.Observe.Metrics {
-		t.Fatalf("observe l2: default config observe.enabled=%v observe.metrics=%v, want false/false",
+		t.Fatalf("observe l2: baseline-off Harness observe.enabled=%v observe.metrics=%v, want false/false",
 			cfg.Observe.Enabled, cfg.Observe.Metrics)
 	}
 	if !cfg.TrainEnabled {
-		t.Fatal("observe l2: default-off harness did not enable train")
+		t.Fatal("observe l2: baseline-off harness did not enable train")
 	}
 	h.Register(observeL2ProjectA, observeL2TargetMain)
 	client := newObserveL2HTTP(t, h)
@@ -297,7 +298,7 @@ func TestObserveViewsDefaultDisabled(t *testing.T) {
 	for name := range h.CollectMetrics() {
 		lower := strings.ToLower(name)
 		if strings.Contains(lower, "observe") || strings.HasPrefix(lower, "devflow_") {
-			t.Errorf("observe l2: default-disabled host exports metric %q", name)
+			t.Errorf("observe l2: baseline-off host exports metric %q", name)
 		}
 	}
 	requireObserveViewsNoExport(t, client)

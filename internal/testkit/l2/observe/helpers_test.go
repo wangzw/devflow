@@ -56,6 +56,10 @@ const (
 func observeL2BaseConfig(c *host.Config) {
 	c.External.PollInterval = observeL2QuietInterval
 	c.Reconcile.Interval = observeL2QuietInterval
+	// Fixtures are explicitly baseline-off for observe even though production
+	// LoadConfig defaults observe.enabled to true; tests opt in via configure.
+	c.Observe.Enabled = false
+	c.Observe.Metrics = false
 }
 
 func observeL2EnableConfig(c *host.Config) {
@@ -92,8 +96,9 @@ func startObserveL2Harness(t *testing.T, configure func(*host.Config), opts ...t
 	return h
 }
 
-// startObserveL2DefaultOffHarness starts the default observation-off baseline
-// with train enabled so route absence is checked against the normal service.
+// startObserveL2DefaultOffHarness starts the explicitly baseline-off Harness
+// with observe disabled and train enabled so route absence is checked against
+// the normal service; production LoadConfig defaults observe.enabled to true.
 func startObserveL2DefaultOffHarness(t *testing.T, opts ...testkit.Option) *testkit.Harness {
 	t.Helper()
 	return startObserveL2Harness(t, nil, opts...)
@@ -793,11 +798,11 @@ func TestObserveHelpersDefaultOffBaseline(t *testing.T) {
 	h := startObserveL2DefaultOffHarness(t)
 	cfg := h.Config()
 	if cfg.Observe.Enabled || cfg.Observe.Metrics {
-		t.Fatalf("observe l2: default config observe.enabled=%v observe.metrics=%v, want both false",
+		t.Fatalf("observe l2: baseline-off Harness observe.enabled=%v observe.metrics=%v, want both false",
 			cfg.Observe.Enabled, cfg.Observe.Metrics)
 	}
 	if !cfg.TrainEnabled {
-		t.Fatal("observe l2: default-off harness did not enable train")
+		t.Fatal("observe l2: baseline-off harness did not enable train")
 	}
 	h.Register(observeL2ProjectA, observeL2TargetMain)
 	client := newObserveL2HTTP(t, h)

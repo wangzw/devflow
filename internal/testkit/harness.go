@@ -60,7 +60,9 @@ var (
 
 // Harness assembles the devflow service in the current process with a manual
 // clock, a fake GitHub server and a sandbox git environment. One test creates
-// at most one Harness.
+// at most one Harness. The Harness configuration is explicitly baseline-off
+// for train and observe unless WithTrain or WithConfig enables them; production
+// LoadConfig defaults both switches to true.
 type Harness struct {
 	t      testing.TB
 	env    *sandbox.Env
@@ -520,6 +522,11 @@ func (h *Harness) defaultConfig(o options, port int) host.Config {
 	c.Reconcile.Grace = 20 * time.Minute
 	c.Notify.Retention = 720 * time.Hour
 	c.Telemetry.Retention = 2160 * time.Hour
+	// Fixtures stay explicitly baseline-off for train and observe even though
+	// production LoadConfig defaults both to true; opt in with WithTrain or
+	// WithConfig.
+	c.TrainEnabled = false
+	c.Observe.Enabled = false
 	if o.config != nil {
 		o.config(&c)
 	}

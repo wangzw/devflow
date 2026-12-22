@@ -67,6 +67,10 @@ type observeIntegrationFixture struct {
 	client *http.Client
 }
 
+// newObserveIntegrationFixture appends trainBlock verbatim to the fixture
+// config; an empty block leaves the loaded production defaults, train and
+// observe enabled. Tests that need a disabled baseline pass explicit false
+// entries.
 func newObserveIntegrationFixture(t *testing.T, trainBlock string) *observeIntegrationFixture {
 	t.Helper()
 	return newObserveIntegrationFixtureWithSandbox(t, trainBlock, true)

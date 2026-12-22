@@ -43,6 +43,8 @@ import (
 const (
 	observeIntegrationTrainEnabled = "train:\n  enabled: true\n"
 
+	observeIntegrationDisabledConfig = "train:\n  enabled: false\nobserve:\n  enabled: false\n"
+
 	observeIntegrationTrainObserveEnabled = observeIntegrationTrainEnabled +
 		"observe:\n  enabled: true\n"
 
@@ -516,11 +518,14 @@ func observeIntegrationWaitMetricsBody(
 }
 
 func TestObserveIntegrationViewsDefaultDisabledNoObserveSurface(t *testing.T) {
-	f := newObserveIntegrationFixtureWithSandbox(t, "", false)
+	f := newObserveIntegrationFixtureWithSandbox(t, observeIntegrationDisabledConfig, false)
 	f.start()
+	if f.config.TrainEnabled || f.config.Observe.Enabled {
+		t.Fatalf("explicit disabled config loaded train=%v observe=%v, want false/false", f.config.TrainEnabled, f.config.Observe.Enabled)
+	}
 
 	observeIntegrationAssertModulesAbsent(t, f.inst,
-		append([]string{observe.ModuleName, metrics.ModuleName}, allObservabilityModuleNames...)...)
+		append([]string{train.ModuleName, observe.ModuleName, metrics.ModuleName}, allObservabilityModuleNames...)...)
 	observeIntegrationAssertMissingProvider[metrics.Recorder](t, f.inst, "Recorder")
 	observeIntegrationAssertMissingProvider[metrics.Reader](t, f.inst, "Reader")
 	observeIntegrationAssertMissingProvider[observability.MeterProvider](t, f.inst, "MeterProvider")
@@ -576,15 +581,17 @@ func TestObserveIntegrationBaselineModulesAndLifecycleUnchanged(t *testing.T) {
 		"start " + telemetry.ModuleName,
 	}
 	cases := []struct {
-		name      string
-		config    string
-		sandbox   bool
-		wantStart []string
-		wantStop  []string
+		name           string
+		config         string
+		sandbox        bool
+		trainEnabled   bool
+		observeEnabled bool
+		wantStart      []string
+		wantStop       []string
 	}{
 		{
-			name:   "default config",
-			config: "",
+			name:   "explicitly disabled baseline",
+			config: observeIntegrationDisabledConfig,
 			wantStart: append(slices.Clone(begin),
 				"start "+dashboard.ModuleName,
 				"start "+stats.ModuleName,
@@ -601,8 +608,33 @@ func TestObserveIntegrationBaselineModulesAndLifecycleUnchanged(t *testing.T) {
 			},
 		},
 		{
-			name:   "train enabled",
-			config: observeIntegrationTrainEnabled,
+			name:           "default config enables train and observe",
+			config:         "",
+			trainEnabled:   true,
+			observeEnabled: true,
+			wantStart: append(slices.Clone(begin),
+				"start "+dashboard.ModuleName,
+				"start "+stats.ModuleName,
+				"start "+train.ModuleName,
+				"start "+observe.ModuleName,
+			),
+			wantStop: []string{
+				"stop " + observe.ModuleName,
+				"stop " + train.ModuleName,
+				"stop " + stats.ModuleName,
+				"stop " + dashboard.ModuleName,
+				"stop " + telemetry.ModuleName,
+				"stop " + reconcile.ModuleName,
+				"stop " + notify.ModuleName,
+				"stop " + ledger.ModuleName,
+				"stop " + session.ModuleName,
+				"stop " + external.ModuleName,
+			},
+		},
+		{
+			name:         "explicit observe disabled keeps default train",
+			config:       "observe:\n  enabled: false\n",
+			trainEnabled: true,
 			wantStart: append(slices.Clone(begin),
 				"start "+dashboard.ModuleName,
 				"start "+stats.ModuleName,
@@ -649,10 +681,24 @@ func TestObserveIntegrationBaselineModulesAndLifecycleUnchanged(t *testing.T) {
 				return list
 			}
 			observeIntegrationStartWithModules(t, f, clk, modules)
+			if f.config.TrainEnabled != tc.trainEnabled || f.config.Observe.Enabled != tc.observeEnabled || f.config.Observe.Metrics {
+				t.Fatalf("loaded config train=%v observe=%v metrics=%v, want %v/%v false",
+					f.config.TrainEnabled, f.config.Observe.Enabled, f.config.Observe.Metrics, tc.trainEnabled, tc.observeEnabled)
+			}
 			observeIntegrationAssertModulesAbsent(t, f.inst,
-				append([]string{observe.ModuleName, metrics.ModuleName}, allObservabilityModuleNames...)...)
+				append([]string{metrics.ModuleName}, allObservabilityModuleNames...)...)
+			if tc.trainEnabled {
+				observeIntegrationAssertModulesPresent(t, f.inst, train.ModuleName)
+			} else {
+				observeIntegrationAssertModulesAbsent(t, f.inst, train.ModuleName)
+			}
+			if tc.observeEnabled {
+				observeIntegrationAssertModulesPresent(t, f.inst, observe.ModuleName)
+			} else {
+				observeIntegrationAssertModulesAbsent(t, f.inst, observe.ModuleName)
+			}
 
-			if got := businessLifecycleEvents(recorder.snapshot(), "start", false); !slices.Equal(got, tc.wantStart) {
+			if got := businessLifecycleEvents(recorder.snapshot(), "start", tc.observeEnabled); !slices.Equal(got, tc.wantStart) {
 				t.Fatalf("baseline module start order = %v, want %v", got, tc.wantStart)
 			}
 			startTestAssertHealthy(t, f.client, f.inst)
@@ -661,7 +707,7 @@ func TestObserveIntegrationBaselineModulesAndLifecycleUnchanged(t *testing.T) {
 			if err := f.inst.Stop(stopCtx); err != nil {
 				t.Fatalf("Stop: %v", err)
 			}
-			if got := businessLifecycleEvents(recorder.snapshot(), "stop", false); !slices.Equal(got, tc.wantStop) {
+			if got := businessLifecycleEvents(recorder.snapshot(), "stop", tc.observeEnabled); !slices.Equal(got, tc.wantStop) {
 				t.Fatalf("baseline module stop order = %v, want %v", got, tc.wantStop)
 			}
 		})
@@ -1789,13 +1835,16 @@ func TestObserveIntegrationReportMetricsAndIsolation(t *testing.T) {
 }
 
 // TestObserveIntegrationReportDefaultDisabledAndMetricsGate checks the
-// default-disabled baseline and the observe.enabled=true, metrics=false gate.
+// explicitly disabled baseline and the observe.enabled=true, metrics=false gate.
 func TestObserveIntegrationReportDefaultDisabledAndMetricsGate(t *testing.T) {
-	t.Run("default config has no observe report or metrics surface", func(t *testing.T) {
-		f := newObserveIntegrationFixtureWithSandbox(t, "", false)
+	t.Run("explicitly disabled config has no observe report or metrics surface", func(t *testing.T) {
+		f := newObserveIntegrationFixtureWithSandbox(t, observeIntegrationDisabledConfig, false)
 		f.start()
+		if f.config.TrainEnabled || f.config.Observe.Enabled {
+			t.Fatalf("explicit disabled config loaded train=%v observe=%v, want false/false", f.config.TrainEnabled, f.config.Observe.Enabled)
+		}
 		observeIntegrationAssertModulesAbsent(t, f.inst,
-			append([]string{observe.ModuleName, metrics.ModuleName}, allObservabilityModuleNames...)...)
+			append([]string{train.ModuleName, observe.ModuleName, metrics.ModuleName}, allObservabilityModuleNames...)...)
 		observeIntegrationAssertMissingProvider[metrics.Recorder](t, f.inst, "Recorder")
 		observeIntegrationAssertMissingProvider[metrics.Reader](t, f.inst, "Reader")
 		observeIntegrationAssertMissingProvider[observability.MeterProvider](t, f.inst, "MeterProvider")
@@ -1815,7 +1864,7 @@ func TestObserveIntegrationReportDefaultDisabledAndMetricsGate(t *testing.T) {
 			msg, _ := record["msg"].(string)
 			switch msg {
 			case "observe.metrics_collect_failed", "observe.report_target_failed", "observe.train_read_failed":
-				t.Errorf("default-disabled host logged observe activity: %v", record)
+				t.Errorf("explicitly disabled host logged observe activity: %v", record)
 			}
 		}
 		observeIntegrationAssertNoObserveExport(t, f)
@@ -2314,13 +2363,39 @@ func TestObserveIntegrationObserveRequiresTrainManagerService(t *testing.T) {
 		}
 	})
 
-	t.Run("metrics true requires observe enabled", func(t *testing.T) {
-		for _, body := range []string{
-			"observe:\n  metrics: true\n",
-			"observe:\n  enabled: false\n  metrics: true\n",
-		} {
-			_, path, err := observabilityTestLoad(t, body)
-			observabilityTestAssertError(t, err, path, "observe.metrics", "requires observe.enabled=true")
+	t.Run("config matrix for observe, metrics and train dependencies", func(t *testing.T) {
+		invalid := []struct {
+			name  string
+			body  string
+			wants []string
+		}{
+			{
+				name:  "metrics true with explicit observe disabled",
+				body:  "observe:\n  enabled: false\n  metrics: true\n",
+				wants: []string{"observe.metrics", "requires observe.enabled=true"},
+			},
+			{
+				name:  "train disabled with default observe enabled",
+				body:  "train:\n  enabled: false\n",
+				wants: []string{"observe.enabled", "requires train.enabled=true", "set observe.enabled: false when disabling train"},
+			},
+			{
+				name:  "train disabled with explicit observe enabled",
+				body:  "train:\n  enabled: false\nobserve:\n  enabled: true\n",
+				wants: []string{"observe.enabled", "requires train.enabled=true", "set observe.enabled: false when disabling train"},
+			},
+		}
+		for _, tc := range invalid {
+			_, path, err := observabilityTestLoad(t, tc.body)
+			observabilityTestAssertError(t, err, path, tc.wants...)
+		}
+		cfg, path, err := observabilityTestLoad(t, "observe:\n  metrics: true\n")
+		if err != nil {
+			t.Fatalf("LoadConfig metrics true with default observe enabled: %v", err)
+		}
+		if !cfg.TrainEnabled || !cfg.Observe.Enabled || !cfg.Observe.Metrics {
+			t.Errorf("metrics true with default observe loaded train=%v observe=%v metrics=%v, want all true; %s",
+				cfg.TrainEnabled, cfg.Observe.Enabled, cfg.Observe.Metrics, path)
 		}
 	})
 }
@@ -2843,15 +2918,19 @@ func TestObserveIntegrationChangesCancelAndIsolation(t *testing.T) {
 	}
 }
 
-// TestObserveIntegrationDefaultDisabledAndMetricsOffGating checks the default
-// disabled baseline and the observe.enabled=true, metrics=false gate for
-// changes behavior, middleware, counters, histograms and OTel.
+// TestObserveIntegrationDefaultDisabledAndMetricsOffGating checks the
+// explicitly disabled baseline and the default loaded observe.enabled=true,
+// metrics=false gate for changes behavior, middleware, counters, histograms
+// and OTel.
 func TestObserveIntegrationDefaultDisabledAndMetricsOffGating(t *testing.T) {
-	t.Run("default disabled has no observe surface or middleware", func(t *testing.T) {
-		f := newObserveIntegrationFixtureWithSandbox(t, "", false)
+	t.Run("explicitly disabled baseline has no observe surface or middleware", func(t *testing.T) {
+		f := newObserveIntegrationFixtureWithSandbox(t, observeIntegrationDisabledConfig, false)
 		f.start()
+		if f.config.TrainEnabled || f.config.Observe.Enabled {
+			t.Fatalf("explicit disabled config loaded train=%v observe=%v, want false/false", f.config.TrainEnabled, f.config.Observe.Enabled)
+		}
 		observeIntegrationAssertModulesAbsent(t, f.inst,
-			append([]string{observe.ModuleName, metrics.ModuleName}, allObservabilityModuleNames...)...)
+			append([]string{train.ModuleName, observe.ModuleName, metrics.ModuleName}, allObservabilityModuleNames...)...)
 		observeIntegrationAssertMissingProvider[metrics.Recorder](t, f.inst, "Recorder")
 		observeIntegrationAssertMissingProvider[metrics.Reader](t, f.inst, "Reader")
 		observeIntegrationAssertMissingProvider[observability.MeterProvider](t, f.inst, "MeterProvider")
@@ -2902,15 +2981,19 @@ func TestObserveIntegrationDefaultDisabledAndMetricsOffGating(t *testing.T) {
 		observeIntegrationAssertNoObserveExport(t, f)
 	})
 
-	t.Run("enabled with metrics off serves changes without middleware or collection", func(t *testing.T) {
+	t.Run("default observe with metrics off serves changes without middleware or collection", func(t *testing.T) {
 		provider := newObserveIntegrationMeterProvider()
-		f := newObserveIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveEnabled, true)
+		f := newObserveIntegrationFixtureWithSandbox(t, "", true)
 		clk := testclock.New(startTestFixedTime)
 		modules := func(c Config) []core.Module {
 			return append(DefaultModules(c, clk), observeIntegrationMeterProviderModule(provider))
 		}
 		observeIntegrationStartWithModules(t, f, clk, modules)
-		observeIntegrationAssertModulesPresent(t, f.inst, observe.ModuleName)
+		if !f.config.TrainEnabled || !f.config.Observe.Enabled || f.config.Observe.Metrics {
+			t.Fatalf("default config train=%v observe=%v metrics=%v, want true/true/false",
+				f.config.TrainEnabled, f.config.Observe.Enabled, f.config.Observe.Metrics)
+		}
+		observeIntegrationAssertModulesPresent(t, f.inst, train.ModuleName, observe.ModuleName)
 		observeIntegrationAssertModulesAbsent(t, f.inst,
 			append([]string{metrics.ModuleName}, allObservabilityModuleNames...)...)
 		observeIntegrationAssertMissingProvider[metrics.Recorder](t, f.inst, "Recorder")
@@ -2988,6 +3071,103 @@ func TestObserveIntegrationDefaultDisabledAndMetricsOffGating(t *testing.T) {
 	})
 }
 
+// TestObserveIntegrationDefaultConfigEnablesTrainAndObserve checks production
+// defaults through LoadConfig and a real host startup: omitted sections enable
+// train and observe without metrics, observe routes and the dashboard trains
+// data path answer, observe.metrics=true works without repeating enabled, and
+// explicit observe.enabled=false keeps the default train module.
+func TestObserveIntegrationDefaultConfigEnablesTrainAndObserve(t *testing.T) {
+	t.Run("omitted sections enable train and observe without metrics", func(t *testing.T) {
+		f := newObserveIntegrationFixture(t, "")
+		f.start()
+		if !f.config.TrainEnabled || !f.config.Observe.Enabled || f.config.Observe.Metrics {
+			t.Fatalf("default config train=%v observe=%v metrics=%v, want true/true/false",
+				f.config.TrainEnabled, f.config.Observe.Enabled, f.config.Observe.Metrics)
+		}
+		observeIntegrationAssertModulesPresent(t, f.inst, train.ModuleName, observe.ModuleName)
+		observeIntegrationAssertModulesAbsent(t, f.inst,
+			append([]string{metrics.ModuleName}, allObservabilityModuleNames...)...)
+		observeIntegrationAssertMissingProvider[metrics.Recorder](t, f.inst, "Recorder")
+		observeIntegrationAssertMissingProvider[metrics.Reader](t, f.inst, "Reader")
+		observeIntegrationAssertMissingProvider[observability.MeterProvider](t, f.inst, "MeterProvider")
+
+		f.registerProject(observeIntegrationAlpha)
+		for _, route := range []struct {
+			path       string
+			wantSchema string
+		}{
+			{path: "/api/v1/observe/trains?project=" + observeIntegrationAlpha, wantSchema: "devflow.observe.fleet/v1"},
+			{path: "/api/v1/observe/trains/main?project=" + observeIntegrationAlpha, wantSchema: "devflow.observe.train/v1"},
+			{path: "/api/v1/observe/trains/main/changes?project=" + observeIntegrationAlpha, wantSchema: "devflow.observe.changes/v1"},
+			{path: "/api/v1/observe/report?project=" + observeIntegrationAlpha, wantSchema: "devflow.observe.report/v1"},
+		} {
+			res := f.request(http.MethodGet, route.path, nil, nil)
+			observeIntegrationAssertJSONSuccess(t, res, route.wantSchema)
+		}
+		metricsRes := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+observeIntegrationAlpha, nil, nil)
+		if metricsRes.status != http.StatusNotFound {
+			t.Errorf("GET observe metrics status = %d, want 404 while metrics defaults false; body %s", metricsRes.status, metricsRes.body)
+		}
+		statusRes := f.request(http.MethodGet, "/api/v1/trains/main/status?project="+observeIntegrationAlpha, nil, nil)
+		if statusRes.status != http.StatusOK {
+			t.Errorf("GET train status status = %d, want 200 with default train enabled; body %s", statusRes.status, statusRes.body)
+		}
+		dashboardRes := f.request(http.MethodGet, "/api/v1/dashboard", nil, nil)
+		if dashboardRes.status != http.StatusOK {
+			t.Errorf("GET /api/v1/dashboard status = %d, want 200; body %s", dashboardRes.status, dashboardRes.body)
+		}
+		if got := observeIntegrationMediaType(dashboardRes.header.Get("Content-Type")); got != "application/json" {
+			t.Errorf("dashboard Content-Type = %q, want application/json", got)
+		}
+		rootRes := f.request(http.MethodGet, "/", nil, nil)
+		if rootRes.status != http.StatusOK {
+			t.Errorf("GET / status = %d, want 200; body %s", rootRes.status, rootRes.body)
+		}
+	})
+
+	t.Run("observe metrics true valid with default observe", func(t *testing.T) {
+		f := newObserveIntegrationFixture(t, "observe:\n  metrics: true\n")
+		f.start()
+		if !f.config.TrainEnabled || !f.config.Observe.Enabled || !f.config.Observe.Metrics {
+			t.Fatalf("config train=%v observe=%v metrics=%v, want true/true/true",
+				f.config.TrainEnabled, f.config.Observe.Enabled, f.config.Observe.Metrics)
+		}
+		observeIntegrationAssertModulesPresent(t, f.inst, train.ModuleName, observe.ModuleName, metrics.ModuleName)
+		observeIntegrationAssertModulesAbsent(t, f.inst, allObservabilityModuleNames...)
+		f.registerProject(observeIntegrationAlpha)
+		res := f.request(http.MethodGet, "/api/v1/observe/metrics?project="+observeIntegrationAlpha, nil, nil)
+		observeIntegrationAssertMetricsSuccess(t, res)
+		fleetRes := f.request(http.MethodGet, "/api/v1/observe/trains?project="+observeIntegrationAlpha, nil, nil)
+		observeIntegrationAssertJSONSuccess(t, fleetRes, "devflow.observe.fleet/v1")
+	})
+
+	t.Run("explicit observe disabled keeps default train", func(t *testing.T) {
+		f := newObserveIntegrationFixture(t, "observe:\n  enabled: false\n")
+		f.start()
+		if !f.config.TrainEnabled || f.config.Observe.Enabled || f.config.Observe.Metrics {
+			t.Fatalf("config train=%v observe=%v metrics=%v, want true/false/false",
+				f.config.TrainEnabled, f.config.Observe.Enabled, f.config.Observe.Metrics)
+		}
+		observeIntegrationAssertModulesPresent(t, f.inst, train.ModuleName)
+		observeIntegrationAssertModulesAbsent(t, f.inst,
+			append([]string{observe.ModuleName, metrics.ModuleName}, allObservabilityModuleNames...)...)
+		f.registerProject(observeIntegrationAlpha)
+		for _, path := range []string{
+			"/api/v1/observe/trains?project=" + observeIntegrationAlpha,
+			"/api/v1/observe/metrics?project=" + observeIntegrationAlpha,
+		} {
+			res := f.request(http.MethodGet, path, nil, nil)
+			if res.status != http.StatusNotFound {
+				t.Errorf("GET %s status = %d, want 404 while observe disabled; body %s", path, res.status, res.body)
+			}
+		}
+		statusRes := f.request(http.MethodGet, "/api/v1/trains/main/status?project="+observeIntegrationAlpha, nil, nil)
+		if statusRes.status != http.StatusOK {
+			t.Errorf("GET train status status = %d, want 200 with default train enabled; body %s", statusRes.status, statusRes.body)
+		}
+	})
+}
+
 func TestObserveIntegrationNoObserveMCPOrOpenAPI(t *testing.T) {
 	f := newObserveIntegrationFixtureWithSandbox(t, observeIntegrationTrainObserveMetrics, false)
 	f.start()
@@ -2996,8 +3176,12 @@ func TestObserveIntegrationNoObserveMCPOrOpenAPI(t *testing.T) {
 }
 
 func TestObserveIntegrationLegacyTrainStatsDashboardSmoke(t *testing.T) {
-	f := newObserveIntegrationFixture(t, observeIntegrationTrainObserveMetrics)
+	f := newObserveIntegrationFixture(t, "")
 	f.start()
+	if !f.config.TrainEnabled || !f.config.Observe.Enabled || f.config.Observe.Metrics {
+		t.Fatalf("default config train=%v observe=%v metrics=%v, want true/true/false",
+			f.config.TrainEnabled, f.config.Observe.Enabled, f.config.Observe.Metrics)
+	}
 	f.registerProject(observeIntegrationAlpha)
 	startTestAssertHealthy(t, f.client, f.inst)
 

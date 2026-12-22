@@ -38,8 +38,9 @@ func TestModulesAllRegisterAndSettle(t *testing.T) {
 	h.Stop()
 }
 
-// TestHarnessDefaultExcludesTrain checks the default Harness leaves train
-// disabled in the production configuration and omits its tools.
+// TestHarnessDefaultExcludesTrain checks the baseline-off Harness leaves train
+// disabled in its explicit configuration even though production LoadConfig
+// defaults it on, and omits its tools.
 func TestHarnessDefaultExcludesTrain(t *testing.T) {
 	h := NewHarness(t)
 	h.Start()
@@ -49,6 +50,23 @@ func TestHarnessDefaultExcludesTrain(t *testing.T) {
 	got := listMCPTools(t, h)
 	if extra := overlappingTools(got, trainTools(t)); len(extra) > 0 {
 		t.Fatalf("default Harness exposed train tools %v", extra)
+	}
+	h.Stop()
+}
+
+// TestHarnessDefaultExcludesObserve checks the baseline-off Harness leaves
+// observe disabled in its explicit configuration even though production
+// LoadConfig defaults it on, and exposes no observe routes.
+func TestHarnessDefaultExcludesObserve(t *testing.T) {
+	h := NewHarness(t)
+	h.Start()
+	cfg := h.Config()
+	if cfg.Observe.Enabled || cfg.Observe.Metrics {
+		t.Fatalf("baseline-off Harness observe = enabled %v metrics %v, want false/false", cfg.Observe.Enabled, cfg.Observe.Metrics)
+	}
+	status, body := harnessHTTPGet(t, h.URL()+"/api/v1/observe/trains")
+	if status != http.StatusNotFound {
+		t.Fatalf("GET /api/v1/observe/trains = %d, want 404 with observe disabled; body %s", status, body)
 	}
 	h.Stop()
 }

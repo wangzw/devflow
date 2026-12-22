@@ -1917,14 +1917,14 @@ func TestTrainHostEnabledThenDisabledDormantSchema(t *testing.T) {
 		t.Errorf("enabled fingerprint = %q, want sha256:<64 hex> newline", beforeFingerprint)
 	}
 	writable := trainIntegrationOpenWritableDB(t, dbPath)
-	if _, err := writable.Exec(
+	if _, execErr := writable.Exec(
 		`INSERT INTO train_targets (repo, target, updated) VALUES (?, ?, ?)`,
 		trainIntegrationAlpha, "main", "2026-01-01T00:00:00Z",
-	); err != nil {
-		t.Fatalf("insert train_targets marker: %v", err)
+	); execErr != nil {
+		t.Fatalf("insert train_targets marker: %v", execErr)
 	}
-	if err := writable.Close(); err != nil {
-		t.Fatalf("close writable database: %v", err)
+	if closeErr := writable.Close(); closeErr != nil {
+		t.Fatalf("close writable database: %v", closeErr)
 	}
 	trainIntegrationAssertNoBackups(t, f)
 	configBytes, err := os.ReadFile(f.configPath)
@@ -1953,9 +1953,9 @@ func TestTrainHostEnabledThenDisabledDormantSchema(t *testing.T) {
 		); rows != 1 {
 			t.Errorf("%s train_targets marker rows = %d, want retained 1", what, rows)
 		}
-		after, err := os.ReadFile(fingerprintPath)
-		if err != nil {
-			t.Fatalf("%s: read fingerprint: %v", what, err)
+		after, readErr := os.ReadFile(fingerprintPath)
+		if readErr != nil {
+			t.Fatalf("%s: read fingerprint: %v", what, readErr)
 		}
 		if !bytes.Equal(after, beforeFingerprint) {
 			t.Errorf("%s fingerprint = %q, want unchanged %q", what, after, beforeFingerprint)

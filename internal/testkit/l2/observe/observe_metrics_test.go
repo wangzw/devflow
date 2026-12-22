@@ -287,14 +287,14 @@ func TestObserveMetricsEndpointContract(t *testing.T) {
 		}
 	})
 
-	t.Run("default_disabled", func(t *testing.T) {
+	t.Run("baseline_off", func(t *testing.T) {
 		reader := sdkmetric.NewManualReader()
 		h := startObserveL2DefaultOffHarness(t, testkit.WithManualReader(reader))
 		h.Register(observeL2ProjectA, observeL2TargetMain)
 		client := newObserveL2HTTP(t, h)
 		cfg := h.Config()
 		if cfg.Observe.Enabled || cfg.Observe.Metrics {
-			t.Fatalf("observe l2: default observe config = enabled %v metrics %v, want false/false",
+			t.Fatalf("observe l2: baseline-off Harness observe = enabled %v metrics %v, want false/false",
 				cfg.Observe.Enabled, cfg.Observe.Metrics)
 		}
 		for _, opts := range [][]observeL2RequestOption{

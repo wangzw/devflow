@@ -9,12 +9,16 @@
 // max-targets, train-capacity, poll-interval, failure-timeout,
 // max-concurrent-jobs, self-hosted-labels, history-retention, event-retention,
 // cleanup-interval and projects. Train settings are parsed and validated even
-// when enabled is false. train.enabled controls host module assembly: when
-// false, DefaultModules omits the train module, so no train Manager, routes,
-// MCP tools, event source, migrations, schema fingerprint contribution,
-// background GitHub work or stop drain exists and devflow behaves as before
-// train integration; when true, the train module serves every registered
-// project. train.projects maps an owner/repo project name to a mapping that
+// when enabled is false. train.enabled controls host runtime module assembly:
+// when false, DefaultModules omits the train module, so no train Manager,
+// routes, MCP tools, event source, background GitHub work or stop drain
+// exists. Migration and fingerprint handling stay dormant when the database
+// already records shipped train migrations: checks, fingerprinting and
+// pending shipped migrations still run while the recorded train schema and
+// rows are preserved; a fresh or baseline-only database with train.enabled
+// false stays on the pre-train baseline without train tables or migration
+// rows. When true, the train module serves every registered project.
+// train.projects maps an owner/repo project name to a mapping that
 // overrides the same keys except projects; enabled is global only and a
 // project-level enabled is rejected as an unknown key. keys match registered
 // project names case-insensitively. The train section does not accept
@@ -30,14 +34,15 @@
 // `devflow migrate --config FILE` applies all declared module migrations
 // offline under the same data directory lock as serve, without opening an HTTP
 // listener or reading GitHub credentials. Because migrate uses DefaultModules,
-// train migration declarations and fingerprint contributions follow
-// train.enabled: disabled migration leaves no train tables or migrations rows
-// and keeps the baseline fingerprint, while enabling on an existing database
-// changes the fingerprint and takes a safety backup before applying train
-// migrations. Enabling train on a data directory is one-way in this version:
-// disabling it afterwards makes the conservative migration check report the
-// recorded train migrations as unknown without altering the database; train
-// tables are never dropped automatically. Before schema changes, both serve
+// train migrations apply when train.enabled is true; a fresh or baseline-only
+// database with train.enabled false keeps the baseline fingerprint without
+// train tables or migration rows. When the database already records shipped
+// train migrations, disabling train keeps the train schema dormant: migration
+// checks and fingerprinting accept the recorded migrations, pending shipped
+// train migrations apply, the fingerprint stays stable without backup churn,
+// and train tables and rows are never dropped automatically. Enabling train on
+// an existing baseline database changes the fingerprint and takes a safety
+// backup before applying train migrations. Before schema changes, both serve
 // and migrate take a safety snapshot in <data-dir>/backups/state-<UTC>.db when
 // the existing database's schema fingerprint is missing or differs, and record
 // the migrations' fingerprint in <data-dir>/schema.fingerprint after success.

@@ -480,17 +480,19 @@ func TestMetricsTrainHarnessCallerMeterProvider(t *testing.T) {
 	}
 }
 
-// TestMetricsTrainHarnessObserveDisabled verifies default-disabled and
-// observe.enabled=true, observe.metrics=false configurations keep the metrics
-// module, recorder and histograms absent while real train/rest work still runs.
+// TestMetricsTrainHarnessObserveDisabled verifies the explicitly baseline-off
+// Harness, with observe disabled while production LoadConfig defaults it on,
+// and observe.enabled=true, observe.metrics=false configurations keep the
+// metrics module, recorder and histograms absent while real train/rest work
+// still runs.
 func TestMetricsTrainHarnessObserveDisabled(t *testing.T) {
-	t.Run("default disabled without injection", func(t *testing.T) {
+	t.Run("baseline-off without injection", func(t *testing.T) {
 		const project = "acme/metrics-default-off"
 		loop := NewTrainLoop(t, project).Start()
 		runMetricsTrainLanding(t, loop, "train/main/seg-default-off", "default-off")
 		cfg := loop.Harness.Config()
 		if cfg.Observe.Enabled || cfg.Observe.Metrics {
-			t.Fatalf("default Config observe = enabled %v metrics %v, want both false", cfg.Observe.Enabled, cfg.Observe.Metrics)
+			t.Fatalf("baseline-off Harness Config observe = enabled %v metrics %v, want both false", cfg.Observe.Enabled, cfg.Observe.Metrics)
 		}
 		reg := harnessRegistry(t, loop.Harness)
 		assertHarnessMetricsModuleAbsent(t, reg)
@@ -503,7 +505,7 @@ func TestMetricsTrainHarnessObserveDisabled(t *testing.T) {
 		assertHarnessObservePathsNotFound(t, loop.Harness.URL())
 	})
 
-	t.Run("default disabled with manual reader", func(t *testing.T) {
+	t.Run("baseline-off with manual reader", func(t *testing.T) {
 		const project = "acme/metrics-default-reader"
 		reader := sdkmetric.NewManualReader()
 		loop := NewTrainLoop(t, project, WithManualReader(reader)).Start()

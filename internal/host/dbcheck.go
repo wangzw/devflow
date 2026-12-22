@@ -455,9 +455,9 @@ func recordedMigrationFiles(ctx context.Context, path, module string) ([]string,
 		_ = conn.Close()
 	}()
 	var tableCount int
-	if err := conn.QueryRowContext(ctx,
+	if scanErr := conn.QueryRowContext(ctx,
 		"SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'db_migrations'",
-	).Scan(&tableCount); err != nil {
+	).Scan(&tableCount); scanErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("check database %s: %w", path, ctxErr)
 		}

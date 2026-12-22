@@ -198,12 +198,28 @@ func TestTrainHostConfigErrorsMatrix(t *testing.T) {
 			want: []string{`observe.report-window: invalid value "59m"`, "must be between 1h and 696h"},
 		},
 		{
-			name: "observe metrics without enabled",
+			name: "observe metrics with observe disabled",
 			mutate: func(t *testing.T, f *trainFixture) string {
 				t.Helper()
-				return baseHost + "\nobserve:\n  metrics: true\n"
+				return baseHost + "\nobserve:\n  enabled: false\n  metrics: true\n"
 			},
 			want: []string{"observe.metrics: invalid value true", "requires observe.enabled=true"},
+		},
+		{
+			name: "observe default enabled with train disabled",
+			mutate: func(t *testing.T, f *trainFixture) string {
+				t.Helper()
+				return baseHost + "\ntrain:\n  enabled: false\n"
+			},
+			want: []string{"observe.enabled: invalid value true", "requires train.enabled=true", "set observe.enabled: false when disabling train"},
+		},
+		{
+			name: "observe explicit enabled with train disabled",
+			mutate: func(t *testing.T, f *trainFixture) string {
+				t.Helper()
+				return baseHost + "\ntrain:\n  enabled: false\nobserve:\n  enabled: true\n"
+			},
+			want: []string{"observe.enabled: invalid value true", "requires train.enabled=true", "set observe.enabled: false when disabling train"},
 		},
 		{
 			name: "observe metrics timeout zero",

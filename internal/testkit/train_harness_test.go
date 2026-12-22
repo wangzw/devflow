@@ -203,15 +203,17 @@ func TestTrainHarnessStartsWithManifestTools(t *testing.T) {
 	h.Stop()
 }
 
-// TestTrainHarnessDefaultTrainConfigDefaults checks the default Harness keeps
-// train disabled and that a Harness with WithTrain keeps the production
-// train.DefaultConfig values.
+// TestTrainHarnessDefaultTrainConfigDefaults checks the explicitly
+// baseline-off Harness keeps train and observe disabled even though production
+// LoadConfig defaults both on, and that a Harness with WithTrain keeps the
+// production train.DefaultConfig values.
 func TestTrainHarnessDefaultTrainConfigDefaults(t *testing.T) {
-	t.Run("train disabled", func(t *testing.T) {
+	t.Run("Harness baseline-off", func(t *testing.T) {
 		h := NewHarness(t)
 		h.Start()
-		if h.Config().TrainEnabled {
-			t.Fatal("default Harness enabled train")
+		if h.Config().TrainEnabled || h.Config().Observe.Enabled {
+			t.Fatalf("baseline-off Harness enabled train=%v observe=%v, want false/false",
+				h.Config().TrainEnabled, h.Config().Observe.Enabled)
 		}
 		h.Stop()
 	})
