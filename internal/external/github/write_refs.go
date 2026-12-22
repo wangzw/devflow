@@ -79,14 +79,14 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 			}
 			if tooLarge := responseBodyTooLarge(sendErr); tooLarge != nil {
 				if resp.Status != 0 {
-					v.factory.admission.observeResponse(resp.Status, resp.Header, nil, end)
+					v.factory.admission.observeResponseProbe(resp.Status, resp.Header, nil, end, probe)
 				} else {
 					v.factory.admission.recordTransportError()
 				}
 				return v.policyMayHaveSucceeded(scrubError(tooLarge, token), true)
 			}
 			if isRedirectResponseStatus(resp.Status) {
-				v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
+				v.factory.admission.observeResponseProbe(resp.Status, resp.Header, resp.Body, end, probe)
 				return v.policyMayHaveSucceeded(sendErr, anyUnknown)
 			}
 			if resp.Status == 0 && !retryable && (ctx == nil || ctx.Err() == nil) {
@@ -98,7 +98,7 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 				return v.policyMayHaveSucceeded(apiErr, anyUnknown)
 			}
 			if resp.Status != 0 {
-				v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
+				v.factory.admission.observeResponseProbe(resp.Status, resp.Header, resp.Body, end, probe)
 			} else {
 				v.factory.admission.recordTransportError()
 			}
@@ -115,7 +115,7 @@ func (v *clientView) UpdateRef(ctx context.Context, branch, sha string) error {
 			return v.resolveUnknownUpdateRef(ctx, branch, branchPath, sha, lastUnknownErr)
 		}
 		timer.finish(requestOutcomeOK(resp.Status), end)
-		v.factory.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
+		v.factory.admission.observeResponseProbe(resp.Status, resp.Header, resp.Body, end, probe)
 		if resp.Status >= 200 && resp.Status < 300 {
 			return nil
 		}

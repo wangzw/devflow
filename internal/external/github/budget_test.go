@@ -5,6 +5,8 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"reflect"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -695,5 +697,225 @@ func TestAdmissionProbeSelectsHighestPriorityWaiter(t *testing.T) {
 	}
 	if after.count() != len(items) {
 		t.Fatalf("After called %d times, want %d", after.count(), len(items))
+	}
+}
+
+type admissionStateSnapshot struct {
+	limit                 int64
+	remaining             int64
+	tokens                float64
+	resetAt               time.Time
+	resetPending          bool
+	resource              string
+	lowActive             bool
+	lowSince              time.Time
+	lowUntil              time.Time
+	secondaryUntil        time.Time
+	pauseEpoch            int
+	pauseStart            time.Time
+	pauseUntil            time.Time
+	pauseNextWait         time.Duration
+	pauseTurnWaits        map[int]time.Duration
+	rejectedToken         string
+	rejectedAt            time.Time
+	activeCredentialProbe uint64
+}
+
+func snapshotAdmissionState(g *admission) admissionStateSnapshot {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return snapshotAdmissionStateLocked(g)
+}
+
+func snapshotAdmissionStateLocked(g *admission) admissionStateSnapshot {
+	turnWaits := make(map[int]time.Duration, len(g.pauseTurnWaits))
+	for turn, wait := range g.pauseTurnWaits {
+		turnWaits[turn] = wait
+	}
+	return admissionStateSnapshot{
+		limit:                 g.limit,
+		remaining:             g.remaining,
+		tokens:                g.tokens,
+		resetAt:               g.resetAt,
+		resetPending:          g.resetPending,
+		resource:              g.resource,
+		lowActive:             g.lowActive,
+		lowSince:              g.lowSince,
+		lowUntil:              g.lowUntil,
+		secondaryUntil:        g.secondaryUntil,
+		pauseEpoch:            g.pauseEpoch,
+		pauseStart:            g.pauseStart,
+		pauseUntil:            g.pauseUntil,
+		pauseNextWait:         g.pauseNextWait,
+		pauseTurnWaits:        turnWaits,
+		rejectedToken:         g.rejectedToken,
+		rejectedAt:            g.rejectedAt,
+		activeCredentialProbe: g.activeCredentialProbe,
+	}
+}
+
+func TestAdmissionProbeUnauthorizedClearsBackoff(t *testing.T) {
+	clk := newFakeClock()
+	after := newFakeAfter()
+	g := newAdmission(Budget{}, clk.Now, after.After)
+	g.mu.Lock()
+	g.jitter = func(limit time.Duration) time.Duration { return limit }
+	g.mu.Unlock()
+	g.recordTransportError()
+
+	type probeResult struct {
+		probe *waiter
+		err   error
+	}
+	probeCh := make(chan probeResult, 1)
+	go func() {
+		probe, err := g.acquireProbe(context.Background(), emergency, newTickCounter(64))
+		probeCh <- probeResult{probe: probe, err: err}
+	}()
+	call := after.next(t)
+	if call.d != time.Second {
+		t.Fatalf("probe wait = %v, want 1s", call.d)
+	}
+	clk.Advance(time.Second)
+	call.fire(clk.Now())
+	var active probeResult
+	select {
+	case active = <-probeCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("probe acquire did not return")
+	}
+	if active.err != nil || active.probe == nil {
+		t.Fatalf("probe acquire = (%v, %v), want probe", active.probe, active.err)
+	}
+
+	queuedCh := make(chan error, 1)
+	go func() {
+		queuedCh <- g.acquire(context.Background(), emergency, newTickCounter(64))
+	}()
+	waitForWaiters(t, g, 1)
+	before := snapshotAdmissionState(g)
+
+	header := http.Header{}
+	header.Set("X-RateLimit-Limit", "60")
+	header.Set("X-RateLimit-Remaining", "0")
+	header.Set("X-RateLimit-Reset", strconv.FormatInt(clk.Now().Add(time.Hour).Unix(), 10))
+	header.Set("Retry-After", "120")
+	if rl := g.observeRequestResponse(0, http.StatusUnauthorized, header, []byte(`{"message":"Bad credentials"}`), clk.Now(), false, active.probe); rl != nil {
+		t.Fatalf("401 rate limit = %v, want nil", rl)
+	}
+	g.mu.Lock()
+	attempt := g.backoffAttempt
+	backoff := g.backoff
+	until := g.backoffUntil
+	probeInFlight := g.probeInFlight
+	probeWaiter := g.probeWaiter
+	waiters := len(g.waiters)
+	g.mu.Unlock()
+	if attempt != 0 || backoff != 0 || !until.IsZero() || probeInFlight || probeWaiter != nil {
+		t.Fatalf("after probe 401: attempt=%d backoff=%v until=%v probeInFlight=%v probeWaiter=%v, want cleared",
+			attempt, backoff, until, probeInFlight, probeWaiter)
+	}
+	if waiters != 0 {
+		t.Fatalf("waiters after probe 401 = %d, want 0", waiters)
+	}
+	if err := recvErr(t, queuedCh); err != nil {
+		t.Fatalf("queued acquire error = %v, want nil", err)
+	}
+	after401 := snapshotAdmissionState(g)
+	want := before
+	want.tokens--
+	if !reflect.DeepEqual(after401, want) {
+		t.Fatalf("401 changed admission state:\nwant=%+v\ngot=%+v", want, after401)
+	}
+	if after401.rejectedToken != "" {
+		t.Fatalf("rejectedToken = %q, want empty", after401.rejectedToken)
+	}
+}
+
+func TestAdmissionProbeUnauthorizedIdentity(t *testing.T) {
+	clk := newFakeClock()
+	after := newFakeAfter()
+	g := newAdmission(Budget{}, clk.Now, after.After)
+	g.mu.Lock()
+	g.jitter = func(limit time.Duration) time.Duration { return limit }
+	g.mu.Unlock()
+	g.recordTransportError()
+
+	admit := func(wantWait time.Duration) *waiter {
+		t.Helper()
+		ch := make(chan *waiter, 1)
+		go func() {
+			probe, err := g.acquireProbe(context.Background(), emergency, newTickCounter(64))
+			if err != nil {
+				t.Errorf("acquireProbe error = %v", err)
+				ch <- nil
+				return
+			}
+			ch <- probe
+		}()
+		call := after.next(t)
+		if call.d != wantWait {
+			t.Fatalf("probe wait = %v, want %v", call.d, wantWait)
+		}
+		clk.Advance(wantWait)
+		call.fire(clk.Now())
+		select {
+		case probe := <-ch:
+			if probe == nil {
+				t.Fatal("probe = nil")
+			}
+			return probe
+		case <-time.After(2 * time.Second):
+			t.Fatal("probe acquire did not return")
+			return nil
+		}
+	}
+	assertActive := func(name string, wantAttempt int, wantWaiter *waiter) {
+		t.Helper()
+		g.mu.Lock()
+		attempt := g.backoffAttempt
+		probeInFlight := g.probeInFlight
+		probeWaiter := g.probeWaiter
+		backoff := g.backoff
+		until := g.backoffUntil
+		g.mu.Unlock()
+		if attempt != wantAttempt || !probeInFlight || probeWaiter != wantWaiter || backoff <= 0 || until.IsZero() {
+			t.Fatalf("%s: attempt=%d probeInFlight=%v probeWaiter=%v backoff=%v until=%v, want attempt=%d probe %v",
+				name, attempt, probeInFlight, probeWaiter, backoff, until, wantAttempt, wantWaiter)
+		}
+	}
+
+	header := http.Header{}
+	header.Set("X-RateLimit-Remaining", "0")
+	header.Set("Retry-After", "120")
+
+	first := admit(time.Second)
+	if rl := g.observeRequestResponse(0, http.StatusUnauthorized, header, nil, clk.Now(), false, nil); rl != nil {
+		t.Fatalf("non-probe 401 rate limit = %v, want nil", rl)
+	}
+	assertActive("non-probe 401 during probe", 1, first)
+
+	g.recordTransportError()
+	second := admit(2 * time.Second)
+	assertActive("second probe", 2, second)
+
+	if rl := g.observeRequestResponse(0, http.StatusUnauthorized, header, nil, clk.Now(), false, first); rl != nil {
+		t.Fatalf("stale probe 401 rate limit = %v, want nil", rl)
+	}
+	assertActive("stale probe 401", 2, second)
+	g.observeResponseProbe(http.StatusUnauthorized, header, nil, clk.Now(), nil)
+	assertActive("non-probe write 401", 2, second)
+
+	g.observeResponseProbe(http.StatusUnauthorized, header, nil, clk.Now(), second)
+	g.mu.Lock()
+	attempt := g.backoffAttempt
+	backoff := g.backoff
+	until := g.backoffUntil
+	probeInFlight := g.probeInFlight
+	probeWaiter := g.probeWaiter
+	g.mu.Unlock()
+	if attempt != 0 || backoff != 0 || !until.IsZero() || probeInFlight || probeWaiter != nil {
+		t.Fatalf("after matching probe 401: attempt=%d backoff=%v until=%v probeInFlight=%v probeWaiter=%v, want cleared",
+			attempt, backoff, until, probeInFlight, probeWaiter)
 	}
 }

@@ -155,7 +155,7 @@ func (c *Core) observeAttemptPartial(ac requestAttempt, status int, header http.
 }
 
 func (c *Core) observeAttemptWithPartial(ac requestAttempt, status int, header http.Header, body []byte, at time.Time, credentialStatus, partial bool) *Error {
-	rl := c.admission.observeRequestResponse(ac.turn, status, header, body, at, partial)
+	rl := c.admission.observeRequestResponse(ac.turn, status, header, body, at, partial, ac.probe)
 	if credentialStatus {
 		c.admission.observeCredentialStatus(ac.token, status, ac.credentialProbe)
 	}
@@ -185,7 +185,7 @@ func (c *Core) externalPauseRateLimitError(status int, now time.Time) *Error {
 
 func (c *Core) observeRedirectAttempt(ac requestAttempt, status int, header http.Header) error {
 	now := c.now()
-	rl := c.admission.observeRequestResponse(ac.turn, status, header, nil, now, false)
+	rl := c.admission.observeRequestResponse(ac.turn, status, header, nil, now, false, ac.probe)
 	if rl != nil {
 		return c.rateLimitError(rl, status, header, nil, ac.token, now)
 	}
@@ -536,14 +536,14 @@ func (c *Core) doWrite(ctx context.Context, tick *tickCounter, method, httpMetho
 				if resp.Status >= 200 && resp.Status < 300 {
 					c.admission.recordTransportError()
 				} else if resp.Status != 0 {
-					c.admission.observeResponse(resp.Status, resp.Header, nil, end)
+					c.admission.observeResponseProbe(resp.Status, resp.Header, nil, end, probe)
 				} else {
 					c.admission.recordTransportError()
 				}
 				return httpResponse{}, scrubError(tooLarge, token)
 			}
 			if isRedirectResponseStatus(resp.Status) {
-				c.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
+				c.admission.observeResponseProbe(resp.Status, resp.Header, resp.Body, end, probe)
 				return httpResponse{}, sendErr
 			}
 			if resp.Status >= 200 && resp.Status < 300 {
@@ -554,7 +554,7 @@ func (c *Core) doWrite(ctx context.Context, tick *tickCounter, method, httpMetho
 				return httpResponse{}, sendErr
 			}
 			if resp.Status != 0 {
-				c.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
+				c.admission.observeResponseProbe(resp.Status, resp.Header, resp.Body, end, probe)
 				if resp.Status >= 500 && c.policy.retryServerError && retryable && attempt+1 < attempts {
 					continue
 				}
@@ -567,7 +567,7 @@ func (c *Core) doWrite(ctx context.Context, tick *tickCounter, method, httpMetho
 			return httpResponse{}, sendErr
 		}
 		timer.finish(requestOutcomeOK(resp.Status), end)
-		c.admission.observeResponse(resp.Status, resp.Header, resp.Body, end)
+		c.admission.observeResponseProbe(resp.Status, resp.Header, resp.Body, end, probe)
 		last = resp
 		if resp.Status >= 500 && c.policy.retryServerError && attempt+1 < attempts {
 			continue

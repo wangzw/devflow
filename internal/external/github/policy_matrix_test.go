@@ -3,9 +3,11 @@ package github
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -2342,6 +2344,128 @@ func TestPolicyConcurrencyTrainProbe(t *testing.T) {
 	h.factory.admission.mu.Unlock()
 	if waiters != 0 || probeInFlight || backoffAttempt != 0 {
 		t.Fatalf("admission after probe: waiters=%d probe=%v backoffAttempt=%d, want cleared", waiters, probeInFlight, backoffAttempt)
+	}
+}
+
+func TestPolicyPipelineProbeUnauthorizedClearsBackoff(t *testing.T) {
+	operations := []struct {
+		name        string
+		successBody string
+		run         func(context.Context, *pipeTestHarness) error
+	}{
+		{
+			name:        "read BranchHead",
+			successBody: `{"object":{"sha":"ok"}}`,
+			run: func(ctx context.Context, h *pipeTestHarness) error {
+				sha, err := h.view.BranchHead(ctx, "main")
+				if err != nil {
+					return err
+				}
+				if sha != "ok" {
+					return fmt.Errorf("BranchHead() sha = %q, want ok", sha)
+				}
+				return nil
+			},
+		},
+		{
+			name:        "doWrite CloseCheckRequest",
+			successBody: `{}`,
+			run: func(ctx context.Context, h *pipeTestHarness) error {
+				return h.view.CloseCheckRequest(ctx, 7)
+			},
+		},
+		{
+			name:        "direct write UpdateRef",
+			successBody: `{}`,
+			run: func(ctx context.Context, h *pipeTestHarness) error {
+				return h.view.UpdateRef(ctx, policyMatrixBranch, "abc123")
+			},
+		},
+	}
+	for _, op := range operations {
+		t.Run(op.name, func(t *testing.T) {
+			var (
+				requests     atomic.Int32
+				probeStarted = make(chan struct{})
+				releaseProbe = make(chan struct{})
+				h            *pipeTestHarness
+			)
+			handler := func(w http.ResponseWriter, r *http.Request) {
+				switch requests.Add(1) {
+				case 1:
+					pipeTestWriteJSON(w, http.StatusInternalServerError, `{"message":"upstream failure"}`)
+				case 2:
+					close(probeStarted)
+					<-releaseProbe
+					w.Header().Set("X-RateLimit-Limit", "60")
+					w.Header().Set("X-RateLimit-Remaining", "0")
+					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(h.clock.Now().Add(time.Hour).Unix(), 10))
+					w.Header().Set("Retry-After", "120")
+					pipeTestWriteJSON(w, http.StatusUnauthorized, `{"message":"Bad credentials"}`)
+				default:
+					pipeTestWriteJSON(w, http.StatusOK, op.successBody)
+				}
+			}
+			h = newPipeTestHarness(t, handler, func(cfg *Config) {
+				cfg.Policy = TrainPolicy()
+			})
+			policyMatrixFixJitter(h.factory)
+
+			authCh := make(chan error, 1)
+			go func() {
+				authCh <- op.run(context.Background(), h)
+			}()
+			select {
+			case <-probeStarted:
+			case <-time.After(2 * time.Second):
+				t.Fatal("probe request did not start")
+			}
+			queuedCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			queuedCh := make(chan error, 1)
+			go func() {
+				queuedCh <- op.run(queuedCtx, h)
+			}()
+			waitForWaiters(t, h.factory.admission, 1)
+			before := snapshotAdmissionState(h.factory.admission)
+			close(releaseProbe)
+
+			authErr := recvErr(t, authCh)
+			if kind, ok := KindOf(authErr); !ok || kind != Auth {
+				t.Errorf("probe 401 error = %v, want auth", authErr)
+			}
+			queuedErr := recvErr(t, queuedCh)
+			if queuedErr != nil {
+				t.Errorf("queued %s after probe 401 error = %v, want nil", op.name, queuedErr)
+			}
+			h.factory.admission.mu.Lock()
+			attempt := h.factory.admission.backoffAttempt
+			backoff := h.factory.admission.backoff
+			until := h.factory.admission.backoffUntil
+			probeInFlight := h.factory.admission.probeInFlight
+			probeWaiter := h.factory.admission.probeWaiter
+			waiters := len(h.factory.admission.waiters)
+			rejectedToken := h.factory.admission.rejectedToken
+			h.factory.admission.mu.Unlock()
+			if attempt != 0 || backoff != 0 || !until.IsZero() || probeInFlight || probeWaiter != nil {
+				t.Errorf("after probe 401: attempt=%d backoff=%v until=%v probeInFlight=%v probeWaiter=%v, want cleared",
+					attempt, backoff, until, probeInFlight, probeWaiter)
+			}
+			if waiters != 0 {
+				t.Errorf("waiters after probe 401 = %d, want 0", waiters)
+			}
+			if rejectedToken != "" {
+				t.Errorf("rejectedToken = %q, want empty for Train", rejectedToken)
+			}
+			after := snapshotAdmissionState(h.factory.admission)
+			want := before
+			if queuedErr == nil {
+				want.tokens--
+			}
+			if !reflect.DeepEqual(after, want) {
+				t.Errorf("401 changed quota/low-quota/pause state:\nwant=%+v\ngot=%+v", want, after)
+			}
+		})
 	}
 }
 

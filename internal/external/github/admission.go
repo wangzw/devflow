@@ -568,7 +568,12 @@ func (g *admission) observe(status int, header http.Header, at time.Time) {
 }
 
 func (g *admission) observeResponse(status int, header http.Header, body []byte, at time.Time) {
+	g.observeResponseProbe(status, header, body, at, nil)
+}
+
+func (g *admission) observeResponseProbe(status int, header http.Header, body []byte, at time.Time, probe *waiter) {
 	if status == http.StatusUnauthorized {
+		g.clearProbeBackoff(probe)
 		return
 	}
 	g.mu.Lock()
@@ -633,8 +638,12 @@ func (g *admission) observeResponse(status int, header http.Header, body []byte,
 // observeRequestResponse applies one pipeline response through the selected
 // quota, low-quota, backoff, and rate-limit behavior. It returns the rate-limit
 // window when the response is classified as limited.
-func (g *admission) observeRequestResponse(turn, status int, header http.Header, body []byte, at time.Time, partial bool) *externalRateLimit {
-	if status == 0 || status == http.StatusUnauthorized {
+func (g *admission) observeRequestResponse(turn, status int, header http.Header, body []byte, at time.Time, partial bool, probe *waiter) *externalRateLimit {
+	if status == 0 {
+		return nil
+	}
+	if status == http.StatusUnauthorized {
+		g.clearProbeBackoff(probe)
 		return nil
 	}
 	g.mu.Lock()
@@ -715,6 +724,25 @@ func (g *admission) observeRequestResponse(turn, status int, header http.Header,
 		g.pumpLocked(now)
 	}
 	return rl
+}
+
+// clearProbeBackoff clears backoff and probe state when the active backoff
+// probe is the one that received HTTP 401. Other requests' 401 responses leave
+// the active probe and backoff untouched.
+func (g *admission) clearProbeBackoff(probe *waiter) {
+	if probe == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.probeInFlight || g.probeWaiter != probe {
+		return
+	}
+	now := g.now()
+	g.refreshLocked(now)
+	g.clearBackoffLocked()
+	g.broadcastLocked()
+	g.pumpLocked(now)
 }
 
 func (g *admission) recordTransportError() {
