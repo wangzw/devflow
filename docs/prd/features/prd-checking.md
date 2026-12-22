@@ -23,7 +23,7 @@
 - engineer 会话：读取失败证据，选择重试、接受或取消。
 - GitHub Actions：执行项目 CI。
 - 项目维护者：维护项目 CI 与 required checks。
-- devflow 服务：在启用 `train.enabled: true` 时通过共享 GitHub 客户端创建检查请求、读取 job 与日志，并重跑失败的 job。
+- devflow 服务：在 train 模块启用时（`train.enabled` 缺省 `true`，显式 `false` 关闭运行时）通过共享 GitHub 客户端创建检查请求、读取 job 与日志，并重跑失败的 job。
 
 ## 功能需求
 
@@ -110,7 +110,7 @@
 ## 外部接口需求
 
 - `train.status`、`train.events`、`train.retry`、`train.accept`、`train.cancel` 通过 `/api/v1/trains` 与 `devflow` MCP 工具提供；项目由可选 `project` 解析，HTTP 无会话时必须显式提供。
-- 共享 GitHub 客户端位于 `internal/external/github`，由 external 提供，external 与 train 共用同一实现；它只在启用 train 时用于检查请求、落地和清理的写入，读取 required checks、runner、workflow run、job 与日志。
+- 共享 GitHub 客户端位于 `internal/external/github`，由 external 提供，external 与 train 共用同一实现；它只在 train 启用时用于检查请求、落地和清理的写入（train 缺省启用，显式 `train.enabled: false` 关闭），读取 required checks、runner、workflow run、job 与日志。
 - GitHub 客户端内部的 `github.Error` 在 train 边界映射为共享 `apperr.Error`：`Auth` 映射为 `auth-error`（502），`RateLimited` 映射为 `rate-limited`（503，保留 `Retry-After`），`BranchProtected` 映射为 `branch-protected`（409），`NotFound` 映射为 `not-found`（404），`Conflict` 映射为 `conflict`（409），其余映射为 `github-error`（502）。上下文取消和超时保留为 `timeout`/`stopping` 等最终目录错误，不出现旧错误类型或别名。
 
 ## 约束

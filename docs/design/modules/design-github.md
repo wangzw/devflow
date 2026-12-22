@@ -12,7 +12,7 @@
 
 ## 共享边界
 
-共享客户端的读写能力只对 `train` 开放：写操作仅在 `train.enabled: true` 且 `train` 模块装配后使用，用于检查请求、落地时更新目标引用以及清理分支和检查请求。`external` 的只读观察与 `train` 使用同一包：`external` 通过 `Core` 在 `ExternalReadPolicy` 下只读观察，`train` 通过 `Factory` 和各 target 的 `Client` 视图在 `TrainPolicy` 下读写；`external` 只读 GitHub 和 git 并保存外部快照与变化，不保存 train 的队列、合并段、检查或落地状态。未启用 `train` 时，服务没有任何 GitHub 写操作。客户端自身不保存任何项目状态；请求预算、ETag 缓存、限流门与凭据缓存只在进程内存在，重启后重建。
+共享客户端的读写能力只对 `train` 开放：写操作仅在 `train` 模块装配后使用，用于检查请求、落地时更新目标引用以及清理分支和检查请求（`train` 缺省启用，显式 `train.enabled: false` 关闭）。`external` 的只读观察与 `train` 使用同一包：`external` 通过 `Core` 在 `ExternalReadPolicy` 下只读观察，`train` 通过 `Factory` 和各 target 的 `Client` 视图在 `TrainPolicy` 下读写；`external` 只读 GitHub 和 git 并保存外部快照与变化，不保存 train 的队列、合并段、检查或落地状态。显式关闭 `train` 时，服务没有任何 GitHub 写操作。客户端自身不保存任何项目状态；请求预算、ETag 缓存、限流门与凭据缓存只在进程内存在，重启后重建。
 
 凭据从本机 GitHub CLI 懒加载：使用 `gh auth token --hostname github.com`，首次真正发送请求前不运行 `gh`；不读取 `GH_TOKEN`、`GITHUB_TOKEN` 或配置里的 token，也不从其他状态目录导入状态或配置。项目坐标取自登记项目的 `owner/repo`，GitHub API 地址取自 `external.github-api`，只接受 `https://api.github.com`（可带路径前缀）和本机回环地址的 http 或 https 地址，不支持 GitHub Enterprise。
 

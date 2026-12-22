@@ -2,7 +2,7 @@
 
 > 生产归属：telemetry phase 1 #420 提供 `internal/metrics` 与最小 `internal/observe`；#468 的 #469 至 #471 完成视图、报告、changes、计数器与中间件；Task 3 的 3.4 至 3.6、3.10 只补测试/Harness，不拥有生产实现。observe OpenAPI fragment 延后到 phase 4，Task 3 的 `/openapi.json` 不包含 observe 路径，也不新增 observe MCP 工具。
 
-observe 是 devflow 服务内的只读观察面，代码目录为 `internal/observe`，默认不装配；只有顶层配置 `observe.enabled: true` 才由 host 装配。它把 train 的读取 operation 投影成 dashboard、CLI 与 HTTP 调用方消费的数据：当前视图、cursor 增量、报告、指标与日志字段。它不持有合并列车状态，不写 target，不调用 GitHub，也不产生事件。心智模型是：train 的状态是唯一真相，observe 只做带版本号的投影。
+observe 是 devflow 服务内的只读观察面，代码目录为 `internal/observe`，缺省由 host 装配（加载配置时 `observe.enabled` 缺省 `true`）；显式配置 `observe.enabled: false` 才关闭。观察面启用要求合并列车启用，`train.enabled: false` 时必须同时设置 `observe.enabled: false`，否则按配置错误拒绝启动，不自动关闭 observe；`observe.metrics` 缺省仍为 `false`。它把 train 的读取 operation 投影成 dashboard、CLI 与 HTTP 调用方消费的数据：当前视图、cursor 增量、报告、指标与日志字段。它不持有合并列车状态，不写 target，不调用 GitHub，也不产生事件。心智模型是：train 的状态是唯一真相，observe 只做带版本号的投影。
 
 阅读顺序：核心概念与职责给出边界；外部接口契约与依赖是调用方与实现方之间的约定；UML 图与核心数据结构给出数据形状；核心算法与流程给出 cursor、投影、聚合与指标的计算；错误与失败语义、并发与事务边界用于最后自检。走查在核心算法与流程开头，给出一次 dashboard 拉取与长轮询的 cursor 变化。
 
@@ -288,7 +288,7 @@ target 的 `phase` 按以下优先级取第一个成立的取值：
 
 ### `observe.metrics`
 
-返回 Prometheus 文本格式的当前样本，**仅通过 `api` 端点的 `/api/v1/observe/metrics` 暴露，不提供 ops `/metrics`**。`project` 可选，省略时采集全部已登记项目；`target` 可选，省略时返回该项目全部 target。每个样本都带 `project`（`owner/repo`）标签，下表标签列省略 `project`。`observe.enabled=false` 时路由不存在，`observe.enabled=true` 且 `observe.metrics=false` 时不注册该端点（404）。正文按指标名与标签排序，保证同一状态下的输出稳定。
+返回 Prometheus 文本格式的当前样本，**仅通过 `api` 端点的 `/api/v1/observe/metrics` 暴露，不提供 ops `/metrics`**。`project` 可选，省略时采集全部已登记项目；`target` 可选，省略时返回该项目全部 target。每个样本都带 `project`（`owner/repo`）标签，下表标签列省略 `project`。显式 `observe.enabled=false` 时路由不存在；观察面缺省启用（或显式启用）而 `observe.metrics=false` 时不注册该端点（404）。正文按指标名与标签排序，保证同一状态下的输出稳定。
 
 指标定义：
 
@@ -383,13 +383,13 @@ observe 配置位于顶层 `observe.*`，由 [host](design-host.md) 解析和校
 
 | 键 | 默认 | 含义 |
 |---|---|---|
-| `observe.enabled` | `false` | 是否装配 observe 模块并注册四个 JSON GET 路由；默认 false 时不装配模块、不注册任何 observe 路由或中间件、不装配 metrics 模块或 OTel 回调 |
+| `observe.enabled` | `true` | 是否装配 observe 模块并注册四个 JSON GET 路由；缺省启用（省略 `observe` 段或其中 `enabled` 时取 `true`），显式 `false` 关闭时不装配模块、不注册任何 observe 路由或中间件、不装配 metrics 模块或 OTel 回调；有效的 observe 启用要求 train 启用 |
 | `observe.page-size` | `200` | 变更页单次返回的最大事件数，取 1 到 1000 |
 | `observe.report-window` | `24h` | `observe.report` 省略 `since` 时的默认窗口，取 1h 到 696h |
-| `observe.metrics` | `false` | 是否注册 `/api/v1/observe/metrics`、采集指标并注册观察中间件与 OTel 回调；为 true 时要求 `observe.enabled=true` |
+| `observe.metrics` | `false` | 是否注册 `/api/v1/observe/metrics`、采集指标并注册观察中间件与 OTel 回调；为 true 时要求 observe 有效启用（缺省启用时可直接开启，显式 `observe.enabled=false` 时按 `config-error` 拒绝） |
 | `observe.metrics-timeout` | `2s` | 指标收集单次读取 train 的超时，必须大于 0 |
 
-启动时校验：`page-size` 取 1 到 1000，`report-window` 取 1h 到 696h，`metrics-timeout` 大于 0；`observe.metrics=true` 而 `observe.enabled=false` 按 `config-error` 拒绝启动。未设置 `observe.enabled=true` 的默认配置不暴露 observe 路由、模块、中间件或 OTel；部署方需要使用 observe 时必须显式设置 `observe.enabled=true`。测试显式启用 observe/metrics，同时保留默认关闭基线测试。`observe.enabled=true` 而 `observe.metrics=false` 时只注册四个 JSON 路由，指标端点不注册（请求由 speed http 返回 404），也不采集指标或注册 OTel 回调。
+启动时校验：`page-size` 取 1 到 1000，`report-window` 取 1h 到 696h，`metrics-timeout` 大于 0；`observe.metrics=true` 而 `observe.enabled=false` 按 `config-error` 拒绝启动；有效的 `observe.enabled` 为 `true` 而 `train.enabled` 为 `false` 时也按 `config-error` 拒绝启动，提示关闭合并列车时必须同时设置 `observe.enabled: false`，不自动关闭 observe。缺省配置（未写 `train.enabled` 与 `observe.enabled`）装配 observe 模块、四个只读 JSON 路由和观察中间件，但不采集指标或注册 OTel 回调；需要指标时只加 `observe.metrics: true` 即可。显式 `observe.enabled=false` 时 observe 路由不存在，请求返回 404，也不装配 observe、中间件、metrics 模块或 OTel。`observe.enabled=true` 而 `observe.metrics=false` 时只注册四个 JSON 路由，指标端点不注册（请求由 speed http 返回 404），也不采集指标或注册 OTel 回调。Go 零值 `Config{}` 与测试 Harness 保持显式基线关闭，这是测试隔离基线，不是生产缺省；测试覆盖缺省启用、显式关闭和休眠 train schema。
 
 ## 依赖
 
@@ -527,7 +527,7 @@ type Reader interface {
 - 记录器按指标名与标签组合保存累计桶计数与和，并发安全；标签组合数由固定枚举与 `allowed-targets` 限定，`train.max-targets` 限制动态 target 记录总数；检查或 job 名称不进入记录器。
 - `Histograms` 返回按指标名与标签排序的副本；进程内直方图随进程生命周期，重启后归零。
 - observe 在 serve 装配时向 `api` 端点注册 `StageObserve` 观察中间件。中间件在 `c.Next()` 返回后经 `speedhttp.OperationOf` 读取本次请求实际匹配的 operationId，仅当取得非空 ID 且带 `train.` 或 `observe.` 前缀并排除 `train.watch` 时记录指标；未匹配路由、普通路由、其他模块 operation 与空 operationId 都不记录，MCP 传输层、静态路由与 HTTP `train.watch` 因此不计入。MCP 工具调用重放的 operation 路由按目标 operation 计一次；`/mcp` 的 events 订阅请求不在 operation 路由，不计入；observe 经 `ManagerService` 直接读取 train，不经过 HTTP operation 路由，因此这些读取不重复计入 operation 指标。Guard 重放的 `train.status` 是普通 operation 请求，按普通 `train.status` 请求计一个样本，一次重放计一个样本。中间件在上下文中放入一个可变的 wait 计量器，`train.events` 与 `observe.changes` 的 handler 向它累加实际等待秒数；中间件从总耗时扣除后记入 operation 耗时，等待时长单独记入 events wait。
-- `observe.enabled` 或 `observe.metrics` 为 false 时不装配 `metrics.Module()`、不注册中间件，宿主注入空记录器；train 与共享 GitHub 客户端收到 nil 或空实现时跳过记录，默认关闭行为不变。
+- 观察面未有效启用或 `observe.metrics` 为 false 时不装配 `metrics.Module()`、不注册中间件，宿主注入空记录器；train 与共享 GitHub 客户端收到 nil 或空实现时跳过记录。`observe.metrics` 缺省仍为 `false`，显式关闭 observe 时也走同一路径。
 
 ## 核心算法与流程
 
@@ -611,7 +611,7 @@ cursor 是事件 id，对调用方不透明；调用方只保存 `next_cursor` �
 | train 快照尚未建立或读取依赖不可用 | `urn:devflow:external-unavailable` | 502 | `Retry-After`（适用时） | 服务启动后短暂出现或 train 不可用，调用方重试 |
 | train 返回带最终错误码的 `apperr.Error`（400、404、410 等） | 原错误 `type` | 原状态码 | 原字段 | 原样透传，不写 `observe.train_read_failed`，不映射为 502 |
 | train 读取失败、传输失败、上下文取消或返回 5xx | `urn:devflow:external-unavailable` | 502 | 无内部错误文本 | 写 `observe.train_read_failed`，调用方重试；`stopping` 保留为 503 |
-| 配置值非法（例如 `observe.metrics=true` 但 `observe.enabled=false`） | `urn:devflow:config-error` | 500 | 无 | 启动前由 host 拒绝启动，写明键与值 |
+| 配置值非法（例如 `observe.metrics=true` 但 `observe.enabled=false`，或有效的 observe 启用而 train 被关闭） | `urn:devflow:config-error` | 500 | 无 | 启动前由 host 拒绝启动，写明键与值 |
 | 读取时 train 正在停机排空或服务停止 | `urn:devflow:stopping` | 503 | `Retry-After` | 写日志，调用方重试 |
 | 报告的全部 target 读取失败 | `urn:devflow:external-unavailable` | 502 | `errors` 列出各 target 的失败 | 写日志；部分失败时仍返回 200 |
 | 指标的全部 target 收集失败 | `urn:devflow:external-unavailable` | 502 | 无 | 写日志；部分成功时仍返回 200 文本 |

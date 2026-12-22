@@ -21,7 +21,7 @@ target 通常是项目的目标分支，但集成分支会临时出现、用完�
 
 - 项目维护者：登记项目目标分支，声明允许的 target 模式，暂停或恢复 target。
 - engineer 会话：向 target 提交合并段。
-- devflow 服务：在启用 `train.enabled: true` 后为每个已登记项目维护 target 记录；同一服务进程管理全部项目。
+- devflow 服务：在 train 模块启用时（`train.enabled` 缺省 `true`，显式 `false` 关闭运行时）为每个已登记项目维护 target 记录；同一服务进程管理全部项目。
 
 ## 功能需求
 
@@ -102,7 +102,7 @@ target 记录必须在临时分支删除后保留。
 - target 相关 operation 为 `train.status`、`train.submit`、`train.events`、`train.watch`、`train.pause`、`train.resume`、`train.sync` 和 `train.config`，位于 `/api/v1/trains` 与 `devflow` MCP 工具；`train.watch` 仅 HTTP SSE。HTTP 调用没有会话时必须显式提供 `project=owner/repo`；MCP 与会话可省略而使用会话默认项目。
 - 路径参数中的 `target` 用 `~` 代替 `/`，例如 `integ/release-1` 写作 `integ~release-1`；请求体与查询参数中的 `target` 使用原名。
 - `train.config` 返回生效配置与每个 target 的来源（`configured` 或 `implicit`），不返回 GitHub 凭据；`train.status` 返回 target 当前末端、下一基点、未落地合并段、资源、断枝、暂停和游标。
-- 配置位于顶层 `train.*` 与 `train.projects.<owner/repo>`；项目级 `enabled` 与嵌套 `projects` 不接受；`train.default-target`、`train.github.*`、`train.observe.*` 按未知键以 `config-error` 拒绝；即使 `train.enabled=false` 配置也会校验。
+- 配置位于顶层 `train.*` 与 `train.projects.<owner/repo>`；项目级 `enabled` 与嵌套 `projects` 不接受；`train.default-target`、`train.github.*`、`train.observe.*` 按未知键以 `config-error` 拒绝；即使显式关闭 train 配置也会校验；有效的 observe 启用而 train 关闭时按 `config-error` 拒绝启动，关闭 train 时必须同时设置 `observe.enabled: false`。
 - 错误统一使用 `apperr.Error` 与 `urn:devflow:<code>` 最终 29-code 目录；不匹配模式、不存在、达到上限和状态冲突分别返回 `invalid-argument`、`not-found`、带 `max_targets` 的 `conflict`、`invalid-state`。
 
 ## 约束

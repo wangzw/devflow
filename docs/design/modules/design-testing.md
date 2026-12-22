@@ -28,18 +28,18 @@
 | 位置 | 提供什么 | 约束 |
 |---|---|---|
 | `internal/clock`、`internal/testkit/testclock` | 生产时钟接口、手动时钟与 `After` | 测试推进时间驱动 polling、退避、超时、保留期；L3 使用真实时间 |
-| `internal/testkit/fakegithub` | 统一 `FakeGitHub`：issue/评论/PR/CI 读取、train 的 check-run、commit status、workflow run、job、job 日志重定向、required checks/ruleset、runner、写接口与故障注入 | 默认只读；写接口只在 `train.enabled` 测试中显式打开；未建模请求 501 并在测试结束失败；保护规则按 422/带保护标记 403 应答 |
+| `internal/testkit/fakegithub` | 统一 `FakeGitHub`：issue/评论/PR/CI 读取、train 的 check-run、commit status、workflow run、job、job 日志重定向、required checks/ruleset、runner、写接口与故障注入 | 默认只读；写接口只在显式启用 train 的测试中打开；未建模请求 501 并在测试结束失败；保护规则按 422/带保护标记 403 应答 |
 | `internal/testkit/sandbox` | `SandboxRepo` 及仓库 fixture：bare 远端、clone、worktree、提交、合并、强推 | 使用真实 git CLI 与固定提交元数据；不保存 `.git` 二进制；只在 `t.TempDir()` 下生成 |
 | `internal/testkit/dbtest` | 临时 SQLite 数据库与迁移辅助 | 每个用例独立数据库；不在生产代码中导入 |
-| `internal/testkit`（`Harness`、`FakeSession`、`assert`） | 装配、重启、可控时钟、MCP 调用头与断言 | 支持全部模块或部分模块装配；默认关闭 observe/train 的基线可被固定测试覆盖 |
+| `internal/testkit`（`Harness`、`FakeSession`、`assert`） | 装配、重启、可控时钟、MCP 调用头与断言 | 支持全部模块或部分模块装配；Harness 固定保持 observe/train 基线关闭（显式隔离基线，不是生产缺省；生产 `LoadConfig` 缺省启用两者），需要 train/observe 的测试显式打开 |
 | `internal/testkit/l2`、`scenarios` | HTTP/MCP/页面集成和固定场景 | 复用 testkit 替身，不另造第二套基础设施 |
-| `internal/testkit/evals`、`evals/scenarios` | 真实会话评测：真实 devflow + 真实 train + 单一 `devflow` MCP + 沙箱仓库 + FakeGitHub + 记录调用 `gh` | 评测内不设独立的 train 服务或工具替身；默认场景保持 observe 与 train 关闭的基线，需要 train 的场景显式启用 train |
+| `internal/testkit/evals`、`evals/scenarios` | 真实会话评测：真实 devflow + 真实 train + 单一 `devflow` MCP + 沙箱仓库 + FakeGitHub + 记录调用 `gh` | 评测内不设独立的 train 服务或工具替身；默认场景显式保持 observe 与 train 关闭的隔离基线（不是生产缺省），需要 train 的场景显式启用 train |
 
 测试分层统一为 L0 至 L3：
 
 - **L0**：不访问外部 I/O 的规则函数和状态表驱动测试，包括 ledger 推导、notify 接收者、reconcile 判定、train 状态转换/提交校验/资源计算；随机组合与固定用例都从同一组纯数据开始。
 - **L1**：真实 SQLite、sandbox 仓库、FakeGitHub、手动时钟和模块 actor/只读投影；train 的 actor、动作队列、资源仲裁、失败证据与 observe 的视图/报告投影在这一层验证。测试不直接写 train 表，需要中间状态时走公开 operation 或注入点；需要断言表行/失败证据时只通过只读连接。
-- **L2**：加上 speed `http`、`mcp` 与网页入口，验证 operation 的请求/应答、统一 `apperr.Error` 响应、MCP 重放、ETag/cursor/schema 头、observe 默认关闭与显式启用行为；不启动真实进程，可注入手动时钟。
+- **L2**：加上 speed `http`、`mcp` 与网页入口，验证 operation 的请求/应答、统一 `apperr.Error` 响应、MCP 重放、ETag/cursor/schema 头、生产缺省（通过 `LoadConfig` 或真实启动缺省启用 train/observe）、显式关闭、observe/train 依赖校验与 Harness 显式基线关闭行为；不启动真实进程，可注入手动时钟。
 - **L3**：启动真实 `devflow serve` 进程，使用临时数据目录、sandbox 仓库和 FakeGitHub；验证单例锁、配置/迁移/备份、停止与崩溃恢复、真实时间路径以及完整的单服务 MCP 和 train 旅程。需要精确控制时钟、长轮询和 observe 指标时间的用例放在 L2。
 
 train 与 observe 共用 FakeGitHub 的端点与状态机，不复制两套 fake：
@@ -382,7 +382,7 @@ flowchart TB
 | Dashboard 的数据 | L2 | REQ-dashboard-002、REQ-dashboard-003、REQ-dashboard-006、REQ-dashboard-008、REQ-dashboard-009、REQ-dashboard-010、REQ-dashboard-011、REQ-dashboard-012、REQ-dashboard-013、REQ-dashboard-014、REQ-dashboard-015、REQ-dashboard-016、REQ-dashboard-020、REQ-dashboard-021、REQ-dashboard-022、REQ-dashboard-023、REQ-dashboard-031、REQ-dashboard-042、REQ-operations-019 |
 | 遥测的接收 | L2 | REQ-telemetry-001、REQ-telemetry-002、REQ-telemetry-003、REQ-telemetry-004 |
 | Dashboard 的页面 | L2 | REQ-dashboard-001、REQ-dashboard-004、REQ-dashboard-005、REQ-dashboard-017、REQ-dashboard-018、REQ-dashboard-019、REQ-dashboard-024、REQ-dashboard-025、REQ-dashboard-026、REQ-dashboard-027、REQ-dashboard-028、REQ-dashboard-029、REQ-dashboard-030、REQ-dashboard-032、REQ-dashboard-033、REQ-dashboard-034、REQ-dashboard-039、REQ-dashboard-040、REQ-dashboard-041、REQ-dashboard-043、REQ-dashboard-044、REQ-dashboard-045、REQ-dashboard-046、REQ-dashboard-047 |
-| Trains 面板（默认关闭回退、项目分组与 target 行、recent landings、展开详情、请求选项与错误处理、刷新保持状态；`internal/dashboard/trains_panel_test.go` 的 `TestTrainsPanelDefaultDisabledObserveUnavailable`、`TestTrainsPanelNoProjectsAndUnknownProjectSkipObserve`、`TestTrainsPanelMultiProjectRendersTargetsAndRecentLandings`、`TestTrainsPanelSingleProjectFilter`、`TestTrainsPanelTrainViewExpansionFields`、`TestTrainsPanelPartialFleetReportAndSchemaErrors`、`TestTrainsPanelReportTimeoutAndInFlightSkip`、`TestTrainsPanelStaleRetentionAndRecovery`、`TestTrainsPanelRefreshPreservesOpenFocusAndScroll`、`TestTrainsPanelEscapesHostileExternalText`、`TestTrainsPanelObserveRequestOptionsAndURLEncoding`、`TestTrainsPanelObserveTimeoutAbortAndRecovery`、`TestTrainsPanelNonURNErrorAndNetworkFailure`、`TestTrainsPanelFormatsTimesInBrowserTimezone`、`TestTrainsPanelModuleLoadFailureKeepsDashboardWorking`，`internal/testkit/l2/dashboard/page_test.go` 的 `TestPageSectionOrder`） | L2 | REQ-dashboard-048、REQ-dashboard-049、REQ-dashboard-050、REQ-dashboard-051、REQ-dashboard-052 |
+| Trains 面板（默认启用数据路径与显式关闭回退、项目分组与 target 行、recent landings、展开详情、请求选项与错误处理、刷新保持状态；`internal/dashboard/trains_panel_test.go` 的 `TestTrainsPanelDefaultDisabledObserveUnavailable`、`TestTrainsPanelNoProjectsAndUnknownProjectSkipObserve`、`TestTrainsPanelMultiProjectRendersTargetsAndRecentLandings`、`TestTrainsPanelSingleProjectFilter`、`TestTrainsPanelTrainViewExpansionFields`、`TestTrainsPanelPartialFleetReportAndSchemaErrors`、`TestTrainsPanelReportTimeoutAndInFlightSkip`、`TestTrainsPanelStaleRetentionAndRecovery`、`TestTrainsPanelRefreshPreservesOpenFocusAndScroll`、`TestTrainsPanelEscapesHostileExternalText`、`TestTrainsPanelObserveRequestOptionsAndURLEncoding`、`TestTrainsPanelObserveTimeoutAbortAndRecovery`、`TestTrainsPanelNonURNErrorAndNetworkFailure`、`TestTrainsPanelFormatsTimesInBrowserTimezone`、`TestTrainsPanelModuleLoadFailureKeepsDashboardWorking`，`internal/testkit/l2/dashboard/page_test.go` 的 `TestPageSectionOrder`） | L2 | REQ-dashboard-048、REQ-dashboard-049、REQ-dashboard-050、REQ-dashboard-051、REQ-dashboard-052 |
 | 回放的数据 | L2 | REQ-replay-002、REQ-replay-003、REQ-replay-009、REQ-replay-012、REQ-replay-013、REQ-replay-014、REQ-replay-016、REQ-replay-017、REQ-replay-018、REQ-replay-021 |
 | 回放的页面 | L2 | REQ-replay-001、REQ-replay-004、REQ-replay-005、REQ-replay-006、REQ-replay-007、REQ-replay-008、REQ-replay-010、REQ-replay-011、REQ-replay-015、REQ-replay-019、REQ-replay-020 |
 | 统计的数据 | L2 | REQ-stats-001、REQ-stats-002、REQ-stats-003、REQ-stats-004、REQ-stats-005、REQ-stats-006、REQ-stats-007、REQ-stats-008、REQ-stats-009、REQ-stats-010、REQ-stats-013 |
@@ -477,7 +477,7 @@ flowchart TB
 |---|---|---|
 | 时钟 | 已实现 | `internal/clock`、`internal/testkit/testclock` |
 | 替身与沙箱仓库 | 已实现 | `internal/testkit`、`internal/testkit/fakegithub`、`internal/testkit/sandbox`、`internal/testkit/dbtest` |
-| train 与 observe 的测试基础设施 | 已实现（Task 3 3.4 至 3.6、3.10 只补测试/Harness；生产属 #420/#468） | `internal/testkit/fakegithub`、`internal/testkit/scenarios`、`internal/testkit/l1/train`、`internal/testkit/l2/{train,observe}`、`internal/observe`、`internal/metrics`、`internal/host/l3` 测试；observe 默认关闭基线与显式启用测试；完整行为覆盖表见上文覆盖映射 |
+| train 与 observe 的测试基础设施 | 已实现（Task 3 3.4 至 3.6、3.10 只补测试/Harness；生产属 #420/#468） | `internal/testkit/fakegithub`、`internal/testkit/scenarios`、`internal/testkit/l1/train`、`internal/testkit/l2/{train,observe}`、`internal/observe`、`internal/metrics`、`internal/host/l3` 测试；生产缺省启用、显式关闭、休眠 train schema 与 Harness 显式基线关闭测试；完整行为覆盖表见上文覆盖映射 |
 | 随机组合与故障注入 | 已实现 | `internal/ledger`、`internal/notify/recipients`、`internal/reconcile`、`internal/testkit/scenarios`、`internal/testkit/l2`、`internal/host/l3` |
 | 规则文件的测试 | 已实现 | `internal/reconcile/rulesfile_test.go`、`internal/reconcile/rulesfile_flow_test.go`、`internal/reconcile/recipient_fallback_test.go`、`internal/reconcile/module_test.go` |
 | 脚本测试 | 已实现 | `skills/devflow-workflow/scripts/tests/run.sh` |

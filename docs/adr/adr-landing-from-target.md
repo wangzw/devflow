@@ -4,7 +4,7 @@
 
 单元落地之后，等它的单元可以继续，它的分支要清理，任务可能随之结束。落地发生时，上车的会话可能已经退出。
 
-合并段由会话提交给 devflow 服务内的 `train` 模块（[REF-merge-train](../references.md)）。`train` 与账在同一个进程和同一个 SQLite 数据库里，它记录自己的 `segment_landed` 事件，并通过 `train.event` 订阅和 `train.events` 回读对外提供；订阅可能中断，漏掉的要按位置回读。`train` 只用快进方式更新目标分支，合并段末端的提交编号不变，落地之后就是目标分支的祖先。`train` 默认不装配，只有 `train.enabled: true` 时才启用。
+合并段由会话提交给 devflow 服务内的 `train` 模块（[REF-merge-train](../references.md)）。`train` 与账在同一个进程和同一个 SQLite 数据库里，它记录自己的 `segment_landed` 事件，并通过 `train.event` 订阅和 `train.events` 回读对外提供；订阅可能中断，漏掉的要按位置回读。`train` 只用快进方式更新目标分支，合并段末端的提交编号不变，落地之后就是目标分支的祖先。`train` 缺省装配（`train.enabled` 缺省 `true`），显式 `train.enabled: false` 时停用运行时。
 
 上车之前，合并段要基于合并列车当前的基点重新构建，所以合并段的提交与送审时的工作分支不同。
 

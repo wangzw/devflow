@@ -84,7 +84,7 @@
 | 术语 | English | 定义 |
 |---|---|---|
 | target | target | 合并列车操作和检查的远端分支。项目登记的目标分支是该项目的默认 target；匹配 `train.allowed-targets` 的临时集成分支也能自动登记为 target。每个项目分别维护 target 记录、队列和事件游标。 |
-| 合并列车 | merge train | devflow 服务内的 `train` 模块为 target 排列、检查和落地合并段的队列。默认关闭，配置 `train.enabled: true` 时装配，启用后所有已登记项目都使用它。 |
+| 合并列车 | merge train | devflow 服务内的 `train` 模块为 target 排列、检查和落地合并段的队列。缺省启用（`train.enabled` 缺省 `true`），显式设置 `train.enabled: false` 才关闭；启用后所有已登记项目都使用它。已有数据目录记录了 train 迁移时，关闭只停用运行时，已发布的 train 迁移仍作为休眠 schema 保留在迁移和指纹集内，表和记录不删除。 |
 | 合并段 | segment | 会话基于下一基点（普通提交）或有效插入点（urgent 提交）构建并提交的一段线性提交，包含一个或多个工作分支的提交；它是合并列车检查和落地的单位。 |
 | 下一基点 | next_base | 下一个合并段应基于的提交；已接收未落地部分的末端，队列为空时等于 target head。文档里旧的“落点”也指它，不指 target 末端。 |
 | 作废 | void | 放弃一个合并段，后续未落地合并段一并作废；下一基点按原因回退到前一个未落地合并段的 head 或 target head，urgent 插入设为 urgent 段的 head，外部改动设为新 target head。 |
@@ -125,12 +125,12 @@
 
 | 术语 | English | 定义 |
 |---|---|---|
-| 观察面 | observation surface | observe 模块对外提供的只读视图、变更流、报告、指标与日志字段的合称。默认关闭，配置 `observe.enabled: true` 时装配。 |
+| 观察面 | observation surface | observe 模块对外提供的只读视图、变更流、报告、指标与日志字段的合称。缺省启用（`observe.enabled` 缺省 `true`），显式设置 `observe.enabled: false` 才关闭；观察面启用要求合并列车启用，关闭合并列车时必须同时关闭观察面，否则按配置错误拒绝启动。 |
 | 投影 | projection | 从 train 的读取 operation 结果派生 observe 数据的过程，不复制 train 的状态。 |
 | 视图 | view | 由 train 快照按使用方需要组织出的 JSON 结构，例如单个 target 的当前视图与全部 target 的队列摘要。 |
 | 变更页 | change page | observe 按 cursor 一次增量读取返回的事件集合，带 `next_cursor`、`has_more` 与事件 schema 版本信息。 |
 | 外封装 | envelope | observe 变更页里事件的固定外层，含 cursor、schema、type、at、target、segment_id 与 payload。 |
-| 观察指标 | observe metric | observe 以 Prometheus 文本和 OpenTelemetry 提供的指标，名称以 `devflow_*` 或 `devflow_observe_*` 开头，带 `project` 标签。只在 `observe.enabled` 与 `observe.metrics` 同时启用时提供，且只在 `/api/v1/observe/metrics` 对外，与账上的统计信息不同。 |
+| 观察指标 | observe metric | observe 以 Prometheus 文本和 OpenTelemetry 提供的指标，名称以 `devflow_*` 或 `devflow_observe_*` 开头，带 `project` 标签。`observe.metrics` 缺省 `false`，只在观察面有效启用且 `observe.metrics` 为 `true` 时提供，且只在 `/api/v1/observe/metrics` 对外，与账上的统计信息不同。 |
 
 ## 统计与回放
 

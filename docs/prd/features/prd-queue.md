@@ -22,7 +22,7 @@
 
 - engineer 会话：构建并提交合并段，取消尚未落地的合并段。
 - 项目维护者：决定允许的 target 与落点。
-- devflow 服务：启用 `train.enabled: true` 后，在服务进程内接收、校验和排队合并段。
+- devflow 服务：在 train 模块启用时（`train.enabled` 缺省 `true`，显式 `false` 关闭运行时），在服务进程内接收、校验和排队合并段。
 
 ## 功能需求
 
@@ -115,5 +115,5 @@
 ## 约束
 
 - 项目托管在 GitHub，CI 在 GitHub Actions 上执行；target 分支必须保持线性历史，不允许合并提交。
-- 服务只在启用 `train.enabled: true` 时装配合并列车模块；未启用时没有 train 路由、工具、事件来源、迁移和 schema 指纹。
+- 服务缺省装配合并列车模块（`train.enabled` 缺省 `true`），显式 `train.enabled: false` 才关闭；关闭时没有 train 路由、工具、事件来源和后台工作，全新或纯基线数据目录没有 train 迁移和 schema 指纹，已有数据目录记录了 train 迁移时已发布的 train 迁移仍作为休眠 schema 参与迁移和指纹，pending train 迁移照常执行，表和记录保留。
 - 项目之间只共享服务进程与数据库连接，不共享队列、容量或事件；同一项目中不同 target 的队列与事件按 target 隔离。

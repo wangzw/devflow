@@ -22,7 +22,7 @@
 - 项目维护者：处理落地权限与断枝修复。
 - engineer 会话：提交紧急修复。
 - GitHub Actions：执行 target 与合并段的检查。
-- devflow 服务：在启用 `train.enabled: true` 时通过共享 GitHub 客户端更新 target 分支、关闭检查请求并清理合并段分支。
+- devflow 服务：在 train 模块启用时（`train.enabled` 缺省 `true`，显式 `false` 关闭运行时）通过共享 GitHub 客户端更新 target 分支、关闭检查请求并清理合并段分支。
 
 ## 功能需求
 
@@ -109,7 +109,7 @@ target 自身的检查失败时，系统必须进入断枝并暂停普通提交�
 ## 外部接口需求
 
 - 落地由 train 在 tick、提交后的推进与 `train.sync` 中内部推进；调用方通过 `/api/v1/trains` 和 `devflow` MCP 工具（`train.status`、`train.submit`、`train.cancel`、`train.sync` 等）查询状态、提交或同步，项目由可选 `project` 解析，HTTP 无会话时必须显式提供。
-- 共享 GitHub REST 客户端只在 train 的检查请求、落地和清理中写入 GitHub：更新 target ref 使用 `sha` 与 `force=false` 的 compare-and-swap，关闭检查请求，删除已登记的合并段分支；这是服务对 GitHub 只读的唯一例外。
+- 共享 GitHub REST 客户端只在 train 启用时的检查请求、落地和清理中写入 GitHub：更新 target ref 使用 `sha` 与 `force=false` 的 compare-and-swap，关闭检查请求，删除已登记的合并段分支；这是服务对 GitHub 只读的唯一例外，显式关闭 train 时服务保持只读。
 - 落地拒绝与错误经 train 边界映射为 `apperr.Error`（`type` 为 `urn:devflow:<code>`）：GitHub 分支保护或必需检查拒绝映射为 409 `branch-protected`，GitHub 不可达、认证失败、限流分别映射为 `github-error`（502）、`auth-error`（502）、`rate-limited`（503，保留 `Retry-After`），停止期间返回 `stopping`（503），其余按最终 29-code 目录映射；不使用旧错误类型或前缀。非快进拒绝保留 target 原内容，按对账规则恢复，不把未知落地结果误报为已落地。
 
 ## 约束

@@ -82,8 +82,8 @@ block-beta
 | 一个会话同时做几个单元，遥测分不出 token 花在哪个单元上 | 会话登记它启动的 Workflow 和派出的 subagent 为哪个条目工作，写者顺着请求带的 agent 编号找到最近一级登记（[ADR-tokens-by-agent-link](../adr/adr-tokens-by-agent-link.md)） | [telemetry](modules/design-telemetry.md#token-的归属)、[ledger](modules/design-ledger.md#ledgerlink_agent) |
 | 用户要看清一段时间里的经过，改进流程 | 回放把账、等待、异常和遥测按时间放在一起播放；统计命令按项目和日期给出单元和会话的数字，以及缺陷出自哪些单元 | [dashboard](modules/design-dashboard.md#回放)、[stats](modules/design-stats.md) |
 | 缺陷来源每次统计都重新追溯是浪费，提交也可能已经清除 | architect 建立 Bug 修复单元时登记引入于；单元落地之后服务追溯一次并保存，对账比较两处，统计只读存好的结果 | [ledger](modules/design-ledger.md#代码追溯)、[reconcile](modules/design-reconcile.md#缺陷来源)、[stats](modules/design-stats.md#缺陷来源) |
-| 会话要把合并请求交给本机队列，且默认不改变 GitHub | `train.enabled` 按需装配 `train` 模块和共享 GitHub 客户端；每个项目一个 `Service`，只对检查请求、落地和清理写 GitHub | [train](modules/design-train.md)、[github](modules/design-github.md) |
-| 用户和运维要查看合并列车状态、变化、报告和指标，默认不额外暴露接口 | observe 把 train 的读取结果投影为带版本的视图、游标变更、报告和 Prometheus 文本；`observe.enabled` 和 `observe.metrics` 默认关闭，指标只在 `api` 端点提供 | [observe](modules/design-observe.md) |
+| 会话要把合并请求交给本机队列，且把写 GitHub 限制在最小范围 | `train.enabled` 缺省为 `true`，显式 `false` 关闭；装配 `train` 模块时使用共享 GitHub 客户端，每个项目一个 `Service`，只对检查请求、落地和清理写 GitHub | [train](modules/design-train.md)、[github](modules/design-github.md) |
+| 用户和运维要查看合并列车状态、变化、报告和指标，指标按需开启 | observe 把 train 的读取结果投影为带版本的视图、游标变更、报告和 Prometheus 文本；`observe.enabled` 缺省为 `true`（显式 `false` 关闭，且启用要求 train 启用），`observe.metrics` 缺省为 `false`，指标只在 `api` 端点提供 | [observe](modules/design-observe.md) |
 | 读不到外部系统时，看起来像一切正常 | 读不到本身就是一条异常，期间暂停依赖它的核对和计时 | 失败与降级 |
 
 ## 模块依赖图
@@ -113,7 +113,7 @@ graph TD
     testing["testing"] -.-> host
 ```
 
-箭头从依赖的一方指向它依赖的一方。图中只画相邻的依赖，每个模块可以依赖它下面的任何一个业务模块，不能依赖上面的。业务模块都使用 speed 的 HTTP 和数据库模块，图中只画出由 `host` 装配。`external` 是唯一在本机执行 git 命令、访问项目克隆的模块实现，也是 GitHub 与 git 访问的唯一提供方；`internal/external/github` 是 `external` 与 `train` 共用的唯一 GitHub 客户端实现，不另设子包。`train` 通过 `external` 做段校验与差异读取，并经共享客户端读写 GitHub；共享客户端的写操作只供 `train` 在启用时用于检查请求、落地和清理，其余读取保持只读。`external` 自己只读观察，也不保存 train 的目标队列、合并段或清理状态。`train` 模块默认不装配，只有配置 `train.enabled: true` 时才由 `host` 加入，配置即使关闭也会校验；未启用时模块列表、MCP 工具、路由、迁移和 schema 指纹都与未接入合并列车时相同。`observe` 是只读投影，直接调用 `train.ManagerService` 解析项目后的 `Service` 读取视图、事件、报告与配置，也读取 `external` 的项目列表；它不持有 train 状态、不写数据库、不调用 GitHub，只被 `host` 在 `observe.enabled: true` 时装配在 `stats` 之后、`dashboard` 之前。`observe.enabled`、`observe.metrics` 默认都是 false；metrics 为 true 时要求 observe 已启用，只有两者都为 true 才装配 `internal/metrics`、观察中间件与 OTel 回调，指标只挂 `api` 端点的 `/api/v1/observe/metrics`，不提供 ops `/metrics`。`reconcile` 只读取 skill 的规则文件，服务的代码不依赖 skill。`testing` 用虚线，表示只在测试中装配。
+箭头从依赖的一方指向它依赖的一方。图中只画相邻的依赖，每个模块可以依赖它下面的任何一个业务模块，不能依赖上面的。业务模块都使用 speed 的 HTTP 和数据库模块，图中只画出由 `host` 装配。`external` 是唯一在本机执行 git 命令、访问项目克隆的模块实现，也是 GitHub 与 git 访问的唯一提供方；`internal/external/github` 是 `external` 与 `train` 共用的唯一 GitHub 客户端实现，不另设子包。`train` 通过 `external` 做段校验与差异读取，并经共享客户端读写 GitHub；共享客户端的写操作只供 `train` 在启用时用于检查请求、落地和清理，其余读取保持只读。`external` 自己只读观察，也不保存 train 的目标队列、合并段或清理状态。`train` 模块缺省由 `host` 装配（`train.enabled` 缺省 `true`），显式 `train.enabled: false` 才从运行时模块列表去掉，配置即使关闭也会校验；显式关闭时模块列表、MCP 工具、路由、事件来源和后台工作都与未接入合并列车时相同，全新或纯基线数据目录的迁移和 schema 指纹也不含 train，已有数据目录记录了 train 迁移时已发布的 train 迁移仍作为休眠 schema 参与迁移和指纹，pending train 迁移照常执行，表和记录保留。`observe` 是只读投影，直接调用 `train.ManagerService` 解析项目后的 `Service` 读取视图、事件、报告与配置，也读取 `external` 的项目列表；它不持有 train 状态、不写数据库、不调用 GitHub，缺省由 `host` 装配在 `stats` 之后、`dashboard` 之前（`observe.enabled` 缺省 `true`），显式 `observe.enabled: false` 时才不装配；有效的 observe 启用要求 train 启用，train 关闭而 observe 仍有效启用时按配置错误拒绝启动，不自动关闭 observe。`observe.metrics` 缺省仍为 `false`；metrics 为 true 时要求 observe 但有效启用（缺省 observe 启用时可直接开启，显式 `observe.enabled=false` 时按配置错误拒绝），只有两者都为 true 才装配 `internal/metrics`、观察中间件与 OTel 回调，指标只挂 `api` 端点的 `/api/v1/observe/metrics`，不提供 ops `/metrics`。`LoadConfig` 给出这些生产缺省值；Go 零值 `Config{}` 与测试 Harness 仍显式保持基线关闭，这是测试隔离基线，不是生产缺省。`reconcile` 只读取 skill 的规则文件，服务的代码不依赖 skill。`testing` 用虚线，表示只在测试中装配。
 
 `telemetry` 在 `ledger` 之上：它调用 `ledger` 读 agent 归属，调用 `session` 认出会话，被 `dashboard` 和 `stats` 调用，与 `notify`、`reconcile` 和 `observe` 互不调用。`stats` 只被 `host` 调用，读取 `reconcile`、`ledger`、`telemetry`、`session` 和 `external`，与 `dashboard`、`notify` 和 `observe` 互不调用；它从 `reconcile` 只读冲突的异常是否说明过原因。`observe` 只读取 `train` 和 `external`，不依赖 `dashboard`，与 `stats`、`telemetry`、`ledger`、`notify`、`reconcile` 互不调用；`train` 也不依赖 `observe`。`host` 按依赖把 `telemetry` 排在 `ledger` 之后启动，`stats` 排在 `reconcile` 之后，`observe` 排在 `stats` 之后、`dashboard` 之前，`train` 在启用时排在 `session` 之后、`ledger` 之前；这只是启动的次序，不是调用。
 
@@ -141,7 +141,7 @@ graph TD
 
 服务直接使用项目在本机的克隆，不另存仓库。本地的分支、worktree 和没有推送的提交从克隆里读；目标分支在远端有变化时，用 `git fetch` 抓取这一个分支，再判断合并段有没有落地。服务在本机克隆里不创建提交，不改动分支和工作区；合并列车落地只在启用合并列车时通过 GitHub API 更新目标引用、检查请求和合并段分支，未启用时服务对 GitHub 只读，见 [external](modules/design-external.md#读取远端)。
 
-devflow 是单一的服务进程：同一个进程、同一个 SQLite 数据库和同一个 MCP 服务（`devflow`，监听 `/mcp`）承载记账、通知、对账、遥测以及可选的合并列车和观察面，不启动独立的合并列车进程，也不配置独立的 MCP 服务。所有 train 工具以 operationId 在 `devflow` 服务下以 `mcp__devflow__train_*` 提供，`train.watch` 只走 HTTP SSE，`train.event` 是同一 MCP 服务的 events 来源。合并段的提交、检查和落地由服务内的 `train` 模块配合共享 GitHub 客户端完成；会话仍通过工具提交合并段并登记上车。合并列车默认关闭，配置 `train.enabled: true` 时才装配 `train` 模块并注册其路由、MCP 工具、`train.event`、迁移和 schema 指纹贡献；启用后所有已登记项目使用 train 模块。`observe` 也默认关闭，只有显式配置 `observe.enabled: true` 才装配；未启用的默认配置不暴露 observe 路由、MCP 工具、metrics 模块、中间件或 OTel。Task 3 不发布 observe 的 OpenAPI 路径，未来 phase 4 的 fragment 使用确认的 `devflow.observe.*` 名称且仍不暴露 MCP 工具。
+devflow 是单一的服务进程：同一个进程、同一个 SQLite 数据库和同一个 MCP 服务（`devflow`，监听 `/mcp`）承载记账、通知、对账、遥测以及缺省装配、可显式关闭的合并列车和观察面，不启动独立的合并列车进程，也不配置独立的 MCP 服务。所有 train 工具以 operationId 在 `devflow` 服务下以 `mcp__devflow__train_*` 提供，`train.watch` 只走 HTTP SSE，`train.event` 是同一 MCP 服务的 events 来源。合并段的提交、检查和落地由服务内的 `train` 模块配合共享 GitHub 客户端完成；会话仍通过工具提交合并段并登记上车。合并列车缺省装配（`train.enabled` 缺省 `true`），装配时注册其路由、MCP 工具、`train.event`、迁移和 schema 指纹贡献，所有已登记项目都使用 train 模块；显式 `train.enabled: false` 关闭时不装配 train 运行时，路由、MCP 工具、`train.event` 和后台工作都不存在，已有数据目录记录了 train 迁移时已发布的 train 迁移仍以休眠 schema 参与迁移和指纹，表和记录保留。`observe` 也缺省装配（`observe.enabled` 缺省 `true`），显式 `observe.enabled: false` 才关闭；观察面启用要求合并列车启用，`train.enabled: false` 时必须同时设置 `observe.enabled: false`，否则按配置错误拒绝启动，不自动关闭 observe。`observe.metrics` 缺省为 `false`；观察面缺省启用时 `observe.metrics: true` 可直接开启指标，显式关闭 observe 时仍按配置错误拒绝；只有观察面与指标同时启用时才装配 `metrics` 模块、观察中间件和 OTel 回调，显式关闭时不暴露 observe 路由、MCP 工具、metrics 模块、中间件或 OTel。缺省配置在已有非空基线数据库上首次启动会先保存一次迁移安全快照，再执行 train 迁移并更新 schema 指纹；空数据库不创建备份。Task 3 不发布 observe 的 OpenAPI 路径，未来 phase 4 的 fragment 使用确认的 `devflow.observe.*` 名称且仍不暴露 MCP 工具。
 
 ## 模块间调用关系
 
@@ -151,7 +151,7 @@ devflow 是单一的服务进程：同一个进程、同一个 SQLite 数据库�
 |---|---|---|---|
 | `external` | 登记项目、加入克隆 | `host`、`session` | 按本机路径登记或更新项目；由会话所在的目录得出克隆和项目，把克隆记入项目 |
 | `external` | 查项目 | 全部业务模块 | 按名字、不分大小写地找到项目；没有登记的报错并列出已登记的 |
-| `external` | 共享 GitHub 客户端 | `train` | `internal/external/github`；`external` 与 `train` 共用同一实现，`train` 用它读取和写入检查请求、目标分支与清理，写操作只在 `train.enabled=true` 时可用；`external` 不保存任何 train 状态 |
+| `external` | 共享 GitHub 客户端 | `train` | `internal/external/github`；`external` 与 `train` 共用同一实现，`train` 用它读取和写入检查请求、目标分支与清理，写操作只在 train 启用时可用（`train.enabled` 缺省 `true`，显式 `false` 关闭）；`external` 不保存任何 train 状态 |
 | `external` | 外部情况 | `ledger`、`notify`、`reconcile`、`stats` | 最近一次观察的结果，以及每个来源最近读成功的那一轮开始的时刻和读不到的时段 |
 | `external` | 外部变化 | `ledger`、`notify` | 新评论、目标分支移动、目标分支 CI 的结束、失败和恢复，按次序读取 |
 | `external` | 查提交 | `ledger`、`reconcile` | 提交是否存在、是否在目标分支上，哪些提交从某个提交不可达，一个合并段含哪些提交 |
@@ -372,7 +372,7 @@ flowchart LR
 | 遥测 | 停机期间会话发出的遥测丢失，不补收；恢复之后照常接收，按会话标识归到原来的会话 |
 | train | 启用的 train 从 SQLite 恢复快照、事件与 pending 动作，由下一 tick 核实 GitHub head、重试持久化意图；observe 不持有状态，不需要恢复 |
 
-启动时先检查数据库，执行迁移（必要时先保存迁移安全快照），再启动各模块，最后打开监听。监听不等第一次观察完成，GitHub 读不到不影响启动。每个来源在启动之后第一次读成功之前，依赖它的核对暂不进行。`devflow migrate` 使用同一数据目录锁和同一迁移、备份、指纹逻辑离线执行，不打开监听、不读取 GitHub 凭据；`train` 的迁移和 schema 指纹贡献只在 `train.enabled=true` 时出现。
+启动时先检查数据库，执行迁移（必要时先保存迁移安全快照），再启动各模块，最后打开监听。监听不等第一次观察完成，GitHub 读不到不影响启动。每个来源在启动之后第一次读成功之前，依赖它的核对暂不进行。`devflow migrate` 使用同一数据目录锁和同一迁移、备份、指纹逻辑离线执行，不打开监听、不读取 GitHub 凭据；train 迁移缺省随启用状态加入迁移清单和 schema 指纹，显式关闭时全新或纯基线数据目录不含 train 迁移，已记录 train 迁移的数据目录保留已发布的 train 迁移作为休眠 schema。
 
 服务连续几次读不到一个来源时，由 `reconcile` 提出异常，发给受影响项目所有条目的 owner，并显示在 Dashboard 上；记账和与这个来源无关的通知照常（REQ-operations-018、REQ-operations-019、REQ-operations-020）。恢复之后自动划掉（REQ-operations-021）。
 
@@ -384,7 +384,7 @@ flowchart LR
 
 - 日志写进数据目录，记录每次工具调用的会话、项目、工具名和错误码，由 `session` 写；还记录每轮观察和核对的用时、读外部系统的失败、遥测每批写入的用时和丢弃的条数，以及 train 和 observe 的错误与收集失败，由各模块写。会话标识、凭据和遥测的内容不写进日志。
 - speed 的探针报告进程和数据库能否提供服务。读不到 GitHub 不影响探针，它由异常表示。
-- 工作的进展和异常在 Dashboard 上看；合并列车状态、变化、报告和指标通过默认关闭的 observe 提供。只有 `observe.enabled=true` 时装配 observe，只有 `observe.enabled` 与 `observe.metrics` 同时为 true 时装配共享 `internal/metrics`、观察中间件和 OTel 回调；指标只在 `api` 端点的 `/api/v1/observe/metrics` 以 Prometheus 文本提供，不提供 ops `/metrics`。指标名称统一为 `devflow_*` / `devflow_observe_*` 共 29 项，均带 `project`（`owner/repo`）标签；OTel 仪器作用域为 `devflow`，`service.name` 默认 `devflow` 且可配置。默认配置不暴露任何 observe 路由、模块、中间件或 OTel，部署方需要显式设置 `observe.enabled=true`，测试显式启用并保留默认关闭基线。
+- 工作的进展和异常在 Dashboard 上看；合并列车状态、变化、报告和指标通过缺省启用的 observe 提供（`observe.enabled` 缺省 `true`，显式 `false` 关闭）。有效的 observe 启用时装配 observe，只有 observe 与 `observe.metrics` 同时为 true 时装配共享 `internal/metrics`、观察中间件和 OTel 回调；指标只在 `api` 端点的 `/api/v1/observe/metrics` 以 Prometheus 文本提供，不提供 ops `/metrics`。指标名称统一为 `devflow_*` / `devflow_observe_*` 共 29 项，均带 `project`（`owner/repo`）标签；OTel 仪器作用域为 `devflow`，`service.name` 默认 `devflow` 且可配置。`observe.metrics` 缺省仍为 `false`；观察面启用要求合并列车启用，关闭 train 时必须同时设置 `observe.enabled: false`，否则按配置错误拒绝启动。显式关闭 observe 时不暴露 observe 路由、模块、中间件、metrics 模块或 OTel。Go 零值 `Config{}` 与测试 Harness 仍显式保持基线关闭，这是测试隔离基线，不是生产缺省。
 
 ### 性能与容量目标
 
@@ -401,7 +401,7 @@ flowchart LR
 ## 架构不变量
 
 1. 依赖只从上往下：`host`、`dashboard`、`observe`、`stats`、`reconcile`、`notify`、`telemetry`、`ledger`、`train`、`session`、`external`；条件装配的 `observe`、`train` 未启用时不存在。`telemetry` 只调用 `ledger` 和 `session`，只被 `dashboard` 和 `stats` 调用；`stats` 只被 `host` 调用；`observe` 只调用 `train` 和 `external`，只被 `host` 装配；`train` 只调用 `session` 和 `external`（含共享 GitHub 客户端），只被 `host`、`observe` 调用。下层不调用上层。
-2. 服务默认对 GitHub 只读；启用合并列车（`train.enabled: true`）时，共享 GitHub 客户端仅供 `train` 在检查请求、落地和清理中写 GitHub 的分支、检查和引用，这是唯一写入例外；未启用时服务仍只读 GitHub。在用户的 git 仓库里只读取和抓取目标分支，不创建提交，不改动分支和工作区。
+2. 除合并列车的检查请求、落地和清理外，服务对 GitHub 只读；共享 GitHub 客户端仅供 `train` 在启用时（`train.enabled` 缺省 `true`，显式 `false` 关闭）于这些操作中写 GitHub 的分支、检查和引用，这是唯一写入例外；显式关闭 train 时服务仍只读 GitHub。在用户的 git 仓库里只读取和抓取目标分支，不创建提交，不改动分支和工作区。
 3. 只有 `external` 实现和暴露 GitHub 和 git 访问；`internal/external/github` 是 `external` 与 `train` 共用的唯一 GitHub 客户端实现，共享客户端的写操作只供 `train` 使用；`train` 只经共享客户端访问 GitHub，`external` 不保存 train 状态，其他业务模块不直接导入 GitHub 或 git 客户端。
 4. 一张表只有一个模块写入。
 5. 当前状态、是否已结束和依赖是否满足不保存，只由 `ledger` 从事件推导。
@@ -411,7 +411,7 @@ flowchart LR
 9. 变化记录和处理结果同事务提交，事务里不访问外部系统。
 10. 数据库只由持有单例锁的进程打开。
 11. 接收遥测的处理函数不写数据库；遥测只由 `telemetry` 的一个写者分批写入。
-12. `observe` 只投影 `train` 的只读结果，不持有 train 状态、不写表、不调用 GitHub；observe 路由、中间件、metrics 与 OTel 只在显式配置启用时装配。
+12. `observe` 只投影 `train` 的只读结果，不持有 train 状态、不写表、不调用 GitHub；observe 路由与中间件在有效的 `observe.enabled`（缺省 `true`，显式 `false` 关闭）下装配，metrics 与 OTel 只在 `observe.metrics` 同时为 `true` 时装配；observe 启用要求 train 启用，二者关系由配置校验保证。
 
 ## 实现状态
 
@@ -420,8 +420,8 @@ flowchart LR
 | [host](modules/design-host.md) | 已实现 |
 | [dashboard](modules/design-dashboard.md) | 已实现 |
 | [stats](modules/design-stats.md) | 已实现 |
-| [observe](modules/design-observe.md) | 已实现（#420、#468 的 #469 至 #471；默认关闭，OpenAPI fragment 延后 phase 4） |
-| [train](modules/design-train.md) | 已实现（`train.enabled=true` 时装配） |
+| [observe](modules/design-observe.md) | 已实现（#420、#468 的 #469 至 #471；缺省装配，显式 `observe.enabled: false` 关闭，OpenAPI fragment 延后 phase 4） |
+| [train](modules/design-train.md) | 已实现（缺省装配，显式 `train.enabled: false` 关闭；已有 train 迁移时关闭只停运行时、schema 休眠） |
 | [github](modules/design-github.md) | 已实现（`internal/external/github` 共享客户端，external 与 train 共用） |
 | [reconcile](modules/design-reconcile.md) | 已实现 |
 | [notify](modules/design-notify.md) | 已实现 |

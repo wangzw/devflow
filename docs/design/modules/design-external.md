@@ -35,7 +35,7 @@
 ### 非职责
 
 - 在登记或记录克隆之外核对已有目录里的仓库是否仍与登记时相同。目录换成了别的仓库而没有人再登记它时，服务发现不了。
-- 在用户的 git 仓库里创建提交或者改动分支和工作区；观察和抓取只更新目标分支的远端跟踪分支（REQ-operations-005）。共享 GitHub 客户端提供的写操作只供 `train` 模块用于检查请求、落地和清理（仅在 `train.enabled: true` 时启用）。
+- 在用户的 git 仓库里创建提交或者改动分支和工作区；观察和抓取只更新目标分支的远端跟踪分支（REQ-operations-005）。共享 GitHub 客户端提供的写操作只供 `train` 模块用于检查请求、落地和清理（仅在 train 启用时启用；`train` 缺省启用，显式 `train.enabled: false` 关闭）。
 - 登记落地和 CI 耗时，由 [ledger](design-ledger.md) 负责。
 - 决定变化通知谁，由 [notify](design-notify.md) 负责。
 - 判断外部情况与账是否一致，读不到是否提出异常，由 [reconcile](design-reconcile.md) 负责。
@@ -46,7 +46,7 @@
 
 `external` 是服务访问 GitHub 和 git、取得 GitHub 凭据的唯一模块实现。共享 GitHub 客户端是 `internal/external/github` 包（包名 `github`），不设 `rest` 子包或转发包；`external` 与 `train` 共用同一实现，其中 `external` 通过 `Core` 在 `ExternalReadPolicy` 下只读观察，`train` 通过 `New` 返回的 `Factory` 和各 target 的 `Client` 视图在 `TrainPolicy` 下读写。`external` 自身的定时观察始终只读，行为、对外接口和只读观察客户端不变；它不保存 train 的目标队列、合并段、事件或清理状态，也不导入 `train`。除 `external` 与 `train` 外，其他业务模块不得直接导入 `internal/external/github` 或 `internal/external/git`，凭据和脱敏统一由 `external` 提供。
 
-共享客户端不通过 `external` 模块的对外接口暴露；`external` 的观察和 `train` 的请求都直接使用该包。它从项目登记取得 `owner/repo`，从 `external.github-api` 取得 API 地址；该地址只接受 `https://api.github.com`（可带路径前缀）和本机回环地址（`127.0.0.0/8`、`::1`、`localhost`）的 http 或 https 地址，不支持企业版 GitHub，拒绝用户信息、查询、片段和无效端口；缺省为 `https://api.github.com`。客户端复用 `gh auth token --hostname github.com` 的懒加载登录；没有独立的 token 环境变量或配置项，执行凭据命令时去掉 `GH_TOKEN` 和 `GITHUB_TOKEN`，token 只以 `Authorization: Bearer` 附加在请求上，不出现在日志、错误或缓存键原文中（缓存键只含 token 的 SHA-256 摘要），凭据和错误文字中的秘密统一由共享 `Redact` 用 `[masked]` 脱敏：它用 speed `log.LiteralMatcher` 匹配传入的秘密（trim 后原形及 URL query/path 转义形态），并按固定 GitHub token 形态规则（`gh[pousr]_[A-Za-z0-9_]+`、`github_pat_[A-Za-z0-9_]+`）遮蔽；日志层对已登记的值形态规则使用 speed 的 `MaskedText` `[REDACTED]`；`external` 与 `train` 启动时通过共享包的幂等注册入口把固定的 GitHub token 形态规则登记到 speed log 的 `Redaction`，不登记运行时秘密。共享客户端的写操作只在配置 `train.enabled: true`、装配 `train` 模块时使用，服务于检查请求、落地和清理；未启用时服务仍只读 GitHub。`train.accept` 只改 `train` 的本地 SQLite 状态，不通过共享客户端写 GitHub，也不绕过分支保护。
+共享客户端不通过 `external` 模块的对外接口暴露；`external` 的观察和 `train` 的请求都直接使用该包。它从项目登记取得 `owner/repo`，从 `external.github-api` 取得 API 地址；该地址只接受 `https://api.github.com`（可带路径前缀）和本机回环地址（`127.0.0.0/8`、`::1`、`localhost`）的 http 或 https 地址，不支持企业版 GitHub，拒绝用户信息、查询、片段和无效端口；缺省为 `https://api.github.com`。客户端复用 `gh auth token --hostname github.com` 的懒加载登录；没有独立的 token 环境变量或配置项，执行凭据命令时去掉 `GH_TOKEN` 和 `GITHUB_TOKEN`，token 只以 `Authorization: Bearer` 附加在请求上，不出现在日志、错误或缓存键原文中（缓存键只含 token 的 SHA-256 摘要），凭据和错误文字中的秘密统一由共享 `Redact` 用 `[masked]` 脱敏：它用 speed `log.LiteralMatcher` 匹配传入的秘密（trim 后原形及 URL query/path 转义形态），并按固定 GitHub token 形态规则（`gh[pousr]_[A-Za-z0-9_]+`、`github_pat_[A-Za-z0-9_]+`）遮蔽；日志层对已登记的值形态规则使用 speed 的 `MaskedText` `[REDACTED]`；`external` 与 `train` 启动时通过共享包的幂等注册入口把固定的 GitHub token 形态规则登记到 speed log 的 `Redaction`，不登记运行时秘密。共享客户端的写操作只在装配 `train` 模块时使用，服务于检查请求、落地和清理（`train` 缺省启用，显式 `train.enabled: false` 关闭）；显式关闭时服务仍只读 GitHub。`train.accept` 只改 `train` 的本地 SQLite 状态，不通过共享客户端写 GitHub，也不绕过分支保护。
 
 共享客户端使用统一的 HTTP 传输与响应体上限：单次请求默认上限 20 秒，单个应答体最多 64 MiB（`MaxResponseBodyBytes`），超限按 GitHub 失败返回。Go HTTP 客户端的自动重定向关闭，按用途显式选择策略：普通读取使用 `RedirectSameOrigin`，只跟随同源的 301、302、307、308，跨源重定向在发送目标请求前拒绝；`JobLog` 尾日志读取使用 `RedirectCrossOriginStripAuth`，只跟随 302，可跨源，离开初始源后剥离 `Authorization` 与 `X-GitHub-Api-Version` 且后续跳不恢复；写请求使用 `RedirectNone`，任何 3xx 都作为 GitHub 错误返回，不跟随、不重发凭据或请求体、不自动重试。重定向链与响应体共用请求截止时间，重定向最多 10 次，重定向响应体同样受 64 MiB 限制，每次尝试只记录一个最终指标样本。
 
@@ -60,7 +60,7 @@
 
 读取分支的必需检查时，保护端点返回 404，或返回的 `required_status_checks` 为 `null`、字段省略、空对象 `{}`（可以同时带有 `required_linear_history`、`enforce_admins`），以及 ruleset 没有声明 `required_status_checks` 规则，都按未声明处理；合并后没有必需检查时返回 `RequiredChecks{All: true}`，`Checks` 和 `Sources` 为空。只有 GitHub 实际以 422 因分支保护或必需检查拒绝更新引用，或以带保护标记的 403 拒绝时，才归为 `BranchProtected`；保护存在但没有声明必需检查不阻止更新引用。GitHub 未声明必需检查时 `train` 使用灵活模式，经 `train.accept` 放行的失败段可以正常落地；声明了必需检查的严格模式下，落地被 422/403 保护拒绝会显示 `blocked_by=branch_protected`，`train.accept` 不能绕过。
 
-共享客户端为合并列车落地和清理提交提供写操作，由 `train` 模块在 `train.enabled: true` 时使用；`train` 默认关闭，未启用时服务仍只读 GitHub。
+共享客户端为合并列车落地和清理提交提供写操作，由 `train` 模块在启用时使用；`train` 缺省启用，显式 `train.enabled: false` 关闭，关闭时服务仍只读 GitHub。
 
 ## 术语表
 
@@ -336,7 +336,7 @@ func Subscribe() <-chan struct{}
 
 | 依赖 | 用途 | 约束 |
 |---|---|---|
-| GitHub REST API（[REF-github-rest](../../references.md)） | 仓库、issue、评论、PR、workflow run 和 job | 观察只发 GET；共享 GitHub 客户端（`internal/external/github`）提供合并列车所需的写操作（仅在 `train.enabled: true` 时启用）；`external.github-api` 只接受 `https://api.github.com`（可带路径前缀）和本机回环地址（`127.0.0.0/8`、`::1`、`localhost`）的 http 或 https 地址，不支持企业版 GitHub，也不能包含用户信息、查询或片段 |
+| GitHub REST API（[REF-github-rest](../../references.md)） | 仓库、issue、评论、PR、workflow run 和 job | 观察只发 GET；共享 GitHub 客户端（`internal/external/github`）提供合并列车所需的写操作（仅在 train 启用时启用；`train` 缺省启用，显式 `train.enabled: false` 关闭）；`external.github-api` 只接受 `https://api.github.com`（可带路径前缀）和本机回环地址（`127.0.0.0/8`、`::1`、`localhost`）的 http 或 https 地址，不支持企业版 GitHub，也不能包含用户信息、查询或片段 |
 | GitHub CLI（[REF-github-cli](../../references.md)） | 观察和合并列车访问 GitHub 用 `gh auth token --hostname github.com` 取得凭据 | 凭据只在内存和子进程的环境变量里，不出现在命令行、日志和数据库里；执行时去掉 `GH_TOKEN` 和 `GITHUB_TOKEN`，只用已保存的登录 |
 | 本机的 `git` 命令 | 查询和抓取远端，读取克隆，计算提交关系、改动规模和改动身份 | 2.41 或更新的版本，从这个版本起 `diff` 和 `check-attr` 都能按提交读取 `.gitattributes`，更早的版本上 `ChangeSize` 返回 `external-unavailable`，`detail` 写明需要的版本，其余功能照常；不等待输入，输出使用固定的语言环境；连接远端用克隆自己的 `origin` 和用户的 git 登录方式，用户没有为 HTTPS 地址配置凭据程序的，由 `gh` 提供；抓取的限制见[读取远端](#读取远端) |
 | speed 的数据库模块（[REF-speed](../../references.md)） | 保存登记、快照、变化和读取位置 | 只写本模块的表 |
@@ -668,4 +668,4 @@ git -C <clone> \
 | 写入的提交（`Blame`） | 已实现 | `internal/external/blame.go`、`internal/external/git/blame.go` |
 | 外部变化 | 已实现 | `internal/external/changes.go` |
 | 读不到的记录 | 已实现 | `internal/external/outages.go`、`internal/external/round.go` |
-| 共享 GitHub 客户端边界与分支保护分类 | 已实现 | `internal/external/github`；`external` 与 `train` 共用同一实现，写操作仅由 `train` 在 `train.enabled=true` 时使用 |
+| 共享 GitHub 客户端边界与分支保护分类 | 已实现 | `internal/external/github`；`external` 与 `train` 共用同一实现，写操作仅由 `train` 在启用时使用（缺省启用，显式 `train.enabled: false` 关闭） |

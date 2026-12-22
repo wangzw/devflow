@@ -4,11 +4,11 @@
 
 engineer [会话](../../glossary.md)，代表项目维护者，有权提交已验收的工作分支并选择失败动作。
 
-devflow 服务，启用合并列车后在同一进程内校验、检查并按序落地合并段；GitHub Actions 执行项目检查。
+devflow 服务，合并列车缺省启用，在同一进程内校验、检查并按序落地合并段；GitHub Actions 执行项目检查。
 
 ## 前置条件
 
-项目已登记，target 已配置且可达、未手动暂停；工作分支已验收；项目 CI 已配置；target 当前没有阻塞的断枝；devflow 服务已启用 `train.enabled: true`。会话使用支持 MCP 2026-07-28 与 MCP events 扩展的客户端，并订阅 `train.event`。检查资源不足或 target 在步骤 5 前被暂停时，检查开始提示延后到资源放行或恢复之后。
+项目已登记，target 已配置且可达、未手动暂停；工作分支已验收；项目 CI 已配置；target 当前没有阻塞的断枝；devflow 服务的合并列车处于启用状态（`train.enabled` 缺省 `true`，未显式关闭）。会话使用支持 MCP 2026-07-28 与 MCP events 扩展的客户端，并订阅 `train.event`。检查资源不足或 target 在步骤 5 前被暂停时，检查开始提示延后到资源放行或恢复之后。
 
 ## 步骤
 
@@ -20,7 +20,7 @@ devflow 服务，启用合并列车后在同一进程内校验、检查并按序
 6. 检查失败，engineer 读取失败 job、测试、日志与变更文件。
 7. engineer 选择重试（`train.retry`）、接受（`train.accept`）或取消（`train.cancel`）。
 8. 重试通过或接受后，服务按接收顺序快进落地；取消则作废该合并段及后续未落地段。
-9. 会话在 `train.event` 事件订阅上收到落地提示，并用 `train.events` 或落地事件读取落地提交范围与时间；不支持订阅的客户端使用 `observe.changes`（需显式启用 observe）或 `train.events` 按位置回读。
+9. 会话在 `train.event` 事件订阅上收到落地提示，并用 `train.events` 或落地事件读取落地提交范围与时间；不支持订阅的客户端使用观察面（缺省启用，显式 `observe.enabled: false` 时不可用）的 `observe.changes` 或 `train.events` 按位置回读。
 
 ```mermaid
 flowchart TD

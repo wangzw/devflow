@@ -4,7 +4,7 @@
 
 会话需要知道合并段何时开始检查、失败、通过或落地。此前由会话长轮询 `train.events`。旧的 `train.watch` 工具把事件作为 `notifications/progress` 放进一次工具调用；MCP 客户端只在界面显示进度通知，不把进度交给模型，空闲会话在等待期间无法据此醒来。speed 的 mcp 模块已删除推送工具，改由 MCP events 扩展（[REF-mcp-events](../references.md)）提供 `events/list` 与 `events/stream`：客户端发现事件类型并保持订阅，事件到达时唤醒空闲会话。
 
-devflow 只在 `train.enabled: true` 时装配 train 模块，所有项目共用一个进程、一个 SQLite 数据库和一个名为 `devflow` 的 MCP 服务。train 的 `train_events` 表已经保存完整事件与单调 cursor，状态与报告可从 SQLite 读取。订阅只需要降低会话看到变化的延迟，不需要成为唯一的事件来源。
+devflow 在 train 模块启用时（`train.enabled` 缺省 `true`，显式 `false` 关闭）装配 train 模块，所有项目共用一个进程、一个 SQLite 数据库和一个名为 `devflow` 的 MCP 服务。train 的 `train_events` 表已经保存完整事件与单调 cursor，状态与报告可从 SQLite 读取。订阅只需要降低会话看到变化的延迟，不需要成为唯一的事件来源。
 
 ## 考虑过的选项
 

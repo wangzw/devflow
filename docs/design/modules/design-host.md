@@ -13,7 +13,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 ## 职责
 
 - 解析命令行，执行 `serve`、`migrate`、`project add`、`stats`、`stats origins` 和 `version`。
-- 读取并校验配置，补上缺省值，交给各模块；不合法时指出是哪个键，拒绝启动（REQ-operations-014）。`train` 与 `observe` 的键即使模块关闭也会校验，`observe.metrics=true` 必须同时设置 `observe.enabled=true`。
+- 读取并校验配置，补上缺省值，交给各模块；不合法时指出是哪个键，拒绝启动（REQ-operations-014）。`train.enabled` 与 `observe.enabled` 在加载配置时缺省为 `true`，显式 `false` 才关闭；有效的 `observe.enabled=true` 要求 `train.enabled=true`，`train.enabled: false` 时必须同时设置 `observe.enabled: false`，否则按 `config-error` 拒绝启动，不自动关闭 observe。`train` 与 `observe` 的键即使模块关闭也会校验，`observe.metrics=true` 要求 observe 有效启用（缺省启用时可直接开启，显式 `observe.enabled=false` 时拒绝）。
 - 用文件锁保证同一个数据目录只有一个服务进程或离线迁移进程（REQ-operations-001）。
 - 启动时检查数据库，损坏的和由更新的版本写入的都拒绝启动；完好的执行新的迁移，原来的内容不变（REQ-operations-024、REQ-operations-029）。数据库已有内容且 schema 指纹缺失或变化时，先保存迁移安全快照，再执行迁移；迁移成功后写入 `schema.fingerprint`。
 - 提供 `devflow migrate`，在同一把数据目录锁下离线执行迁移，不打开监听、不启动业务服务、不读取 GitHub 凭据。
@@ -37,7 +37,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 | 命令 | 参数 | 行为 |
 |---|---|---|
 | `devflow serve` | `--config` | 在前台运行服务，收到停止信号之后有序停止 |
-| `devflow migrate` | `--config` | 使用相同数据目录和单例锁离线执行全部已声明的迁移；必要时先保存迁移安全快照，不打开监听、不读 GitHub 凭据；`train.enabled` 决定是否包含 train 迁移和 schema 指纹 |
+| `devflow migrate` | `--config` | 使用相同数据目录和单例锁离线执行全部已声明的迁移；必要时先保存迁移安全快照，不打开监听、不读 GitHub 凭据；`train` 缺省启用并包含 train 迁移和 schema 指纹，显式 `train.enabled: false` 时全新或纯基线数据库不含 train 迁移，已记录 train 迁移的数据库保留已发布的 train 迁移作为休眠 schema |
 | `devflow project add <路径>` | `--target <分支>`、`--config` | 登记或更新一个项目，输出项目名和目标分支 |
 | `devflow stats` | `--project <全名>`、`--from <日期>`、`--to <日期>`、`--format table\|json\|csv`、`--table units\|summary\|sessions`、`--config` | 输出一个项目在日期范围里的统计（REQ-stats-001） |
 | `devflow stats origins` | `--project <全名>`、`--from <日期>`、`--to <日期>`、`--format table\|json\|csv`、`--config` | 输出日期范围里落地的 [Bug 修复单元](../../glossary.md)的缺陷来源（REQ-stats-014） |
@@ -45,7 +45,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 
 发布的程序在构建时写入版本号，与标签去掉开头的 `v` 相同。自己从源码构建的，版本取自 Go 的构建信息。
 
-`--config` 缺省为 `~/.config/devflow/config.yaml`。退出码 0 表示成功，1 表示运行失败，2 表示参数或配置不合法，130 表示停止途中又收到停止信号而立即退出。失败的原因写到标准错误。服务以 `invalid-argument` 拒绝 `project add` 时，退出码也是 2。`devflow migrate` 的配置或参数错误同样以 2 结束；锁占用、数据库检查、备份或迁移失败以 1 结束。`migrate` 使用和 `serve` 相同的 `DefaultModules` 选择模块，所以只有 `train.enabled=true` 时 train 迁移才参与迁移清单和 schema 指纹。
+`--config` 缺省为 `~/.config/devflow/config.yaml`。退出码 0 表示成功，1 表示运行失败，2 表示参数或配置不合法，130 表示停止途中又收到停止信号而立即退出。失败的原因写到标准错误。服务以 `invalid-argument` 拒绝 `project add` 时，退出码也是 2。`devflow migrate` 的配置或参数错误同样以 2 结束；锁占用、数据库检查、备份或迁移失败以 1 结束。`migrate` 使用和 `serve` 相同的 `DefaultModules` 选择模块，所以 train 迁移缺省参与迁移清单和 schema 指纹，显式 `train.enabled: false` 时按休眠规则处理：全新或纯基线数据目录不参与，已记录 train 迁移的数据目录保留已发布的 train 迁移。
 
 `--target` 不写时，新项目用 GitHub 的默认分支，已登记的项目保留原来的目标分支（REQ-operations-025、REQ-operations-026）。
 
@@ -68,12 +68,12 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 | `reconcile.grace` | `20m` | 宽限时间，要留够清理的时间，见下文 |
 | `notify.retention` | `720h` | 通知的保留期 |
 | `telemetry.retention` | `2160h` | 原始[遥测](../../glossary.md)的保留期，最短 `24h`，见 [telemetry](design-telemetry.md#清理)（REQ-telemetry-014、REQ-telemetry-015） |
-| `observe.enabled` | `false` | observe 模块开关；关闭时不装配 observe，不注册 observe 路由、中间件、metrics 模块或 OTel 回调。部署方需要使用 observe 时必须显式设为 `true` |
+| `observe.enabled` | `true` | observe 模块开关；缺省启用（省略 `observe` 段或其中 `enabled` 时取 `true`），显式 `false` 关闭。关闭时不装配 observe，不注册 observe 路由、中间件、metrics 模块或 OTel 回调；有效的 observe 启用要求 train 启用，`train.enabled: false` 时必须同时设置 `observe.enabled: false`，否则按 `config-error` 拒绝启动 |
 | `observe.page-size` | `200` | 变更页单次返回的最大事件数，取 `1` 到 `1000` |
 | `observe.report-window` | `24h` | `observe.report` 省略 `since` 时的默认窗口，取 `1h` 到 `696h` |
-| `observe.metrics` | `false` | 是否注册 `/api/v1/observe/metrics`、采集指标并装配观察中间件与 OTel 回调；为 `true` 时要求 `observe.enabled=true`，否则按 `config-error` 拒绝启动 |
+| `observe.metrics` | `false` | 是否注册 `/api/v1/observe/metrics`、采集指标并装配观察中间件与 OTel 回调；为 `true` 时要求 observe 有效启用（缺省启用时可直接开启，显式 `observe.enabled=false` 时按 `config-error` 拒绝启动） |
 | `observe.metrics-timeout` | `2s` | 指标收集每次读取 train 的超时，必须大于 `0` |
-| `train.enabled` | `false` | 合并列车模块开关；关闭时不装配 `train` 模块，train 路由、MCP 工具、`train.event`、迁移和 schema 指纹都不存在；启用后所有登记项目使用 train 模块 |
+| `train.enabled` | `true` | 合并列车模块开关；缺省启用（省略 `train` 段或其中 `enabled` 时取 `true`），显式 `false` 关闭。关闭时不装配 `train` 运行时模块，train 路由、MCP 工具、`train.event` 和后台工作都不存在；全新或纯基线数据目录也不含 train 迁移和 schema 指纹贡献，已记录 train 迁移的数据库保留已发布的 train 迁移作为休眠 schema 参与迁移和指纹，pending train 迁移照常执行，表和记录保留；启用后所有登记项目使用 train 模块 |
 | `train.allowed-targets` | 未设置时等于项目的目标分支 | 允许的 target 分支模式列表；单独的 `*` 匹配任意分支，其余按 `path.Match`，模式不能为空且必须是合法模式；可在 `train.projects.<owner/repo>` 覆盖 |
 | `train.max-targets` | `64` | 每个项目已注册 target 上限，取 `1` 到 `1000`；可覆盖 |
 | `train.train-capacity` | `8` | 每个 target 的未落地合并段上限，至少为 `1`；可覆盖 |
@@ -91,7 +91,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 | `http.listeners.main.drain-timeout` | `10s` | 停止时等待请求结束的时限 |
 | `log.level` | `info` | 日志级别 |
 
-路径写绝对路径，或者以 `~/` 开头。所有时长都必须大于零，并按各自键的范围校验。`train` 的全局和项目配置即使 `train.enabled=false` 也会解析和校验；`train` 不接受项目级的 `enabled`，有效默认 target 始终是该已登记项目的目标分支，不再有可配置的 `train.default-target`。train 的 GitHub 坐标来自项目登记，API 地址来自 `external.github-api`，凭据由共享客户端懒加载，不存在 `train.github.*` 或 `train.observe.*` 配置。observe 的配置全部位于顶层 `observe.*`，即使 `observe.enabled=false` 也会校验；`observe.metrics=true` 需要 `observe.enabled=true`。可选的 `observability` 段只接受 speed 的 `otel`、`otlp`、`stdout` 映射，默认配置不设置该段，因此不装配 OTel。其余都用缺省值时，配置只有一项：
+路径写绝对路径，或者以 `~/` 开头。所有时长都必须大于零，并按各自键的范围校验。`train` 的全局和项目配置即使 `train.enabled=false` 也会解析和校验；`train` 不接受项目级的 `enabled`，有效默认 target 始终是该已登记项目的目标分支，不再有可配置的 `train.default-target`。train 的 GitHub 坐标来自项目登记，API 地址来自 `external.github-api`，凭据由共享客户端懒加载，不存在 `train.github.*` 或 `train.observe.*` 配置。observe 的配置全部位于顶层 `observe.*`，即使 `observe.enabled=false` 也会校验；有效的 `observe.enabled=true` 要求 `train.enabled=true`，`train.enabled: false` 时必须同时设置 `observe.enabled: false`，否则按 `config-error` 拒绝启动，不自动关闭 observe；`observe.metrics=true` 需要 observe 有效启用（缺省启用时可直接开启，显式 `observe.enabled=false` 时拒绝）。上述 `true` 缺省只由加载配置（`LoadConfig`）补上；Go 零值 `Config{}` 与测试 Harness 保持显式基线关闭（不启用 train 与 observe），这是测试隔离基线，不是生产缺省。可选的 `observability` 段只接受 speed 的 `otel`、`otlp`、`stdout` 映射，默认配置不设置该段，因此不装配 OTel。其余都用缺省值时，配置只有一项：
 
 ```yaml
 reconcile:
@@ -147,7 +147,7 @@ http:
 
 ### 对业务模块的约定
 
-`host` 按固定次序装配业务模块：`external`、`session`，启用 train 时插入 `train`，然后是 `ledger`、`notify`、`reconcile`、`telemetry`、`stats`，启用 observe 时插入 `observe`，最后是 `dashboard` 与内嵌网页的 `webui`。未启用 train 时构造函数不会被调用，模块列表、路由、MCP 工具、事件来源、迁移、指纹和后台工作都与未接入合并列车时相同；未启用 observe 时不调用 observe 构造函数、不注册任何 observe 路由或中间件、不装配 `metrics` 模块。只有 `observe.enabled` 与 `observe.metrics` 同时为 true 时，`host` 才把共享 `internal/metrics` 的 `metrics.Module()` 加入运行，注入 observe、train，并让 train 传给共享 GitHub 客户端；只有两者同时为 true 时才注册 observe 观察中间件和 OTel 回调。`observability` 段设置后，`host` 仅装配所选 speed `otel`/`otlp`/`stdout` 模块并注入 `service.name` 缺省值 `devflow`；默认配置不设置该段。`host` 的端点路由和 `/api/v1/observe/metrics` 只在 observe/metrics 相应启用时出现，不提供 ops `/metrics`。
+`host` 按固定次序装配业务模块：`external`、`session`，启用 train 时插入 `train`，然后是 `ledger`、`notify`、`reconcile`、`telemetry`、`stats`，启用 observe 时插入 `observe`，最后是 `dashboard` 与内嵌网页的 `webui`。缺省配置启用 train 与 observe；显式 `train.enabled: false` 时 `train` 构造函数不会被调用，模块列表、路由、MCP 工具、事件来源和后台工作都与未接入合并列车时相同；全新或纯基线数据目录的迁移和指纹也不含 train，已记录 train 迁移的数据目录保留已发布的 train 迁移作为休眠 schema，仍参与迁移和指纹且 pending train 迁移照常执行。显式 `observe.enabled: false` 时不调用 observe 构造函数、不注册任何 observe 路由或中间件、不装配 `metrics` 模块；有效的 observe 启用而 train 关闭的组合在配置校验阶段按 `config-error` 拒绝，不会走到装配。只有 observe 有效启用且 `observe.metrics` 为 true 时，`host` 才把共享 `internal/metrics` 的 `metrics.Module()` 加入运行，注入 observe、train，并让 train 传给共享 GitHub 客户端；只有两者同时为 true 时才注册 observe 观察中间件和 OTel 回调。`observability` 段设置后，`host` 仅装配所选 speed `otel`/`otlp`/`stdout` 模块并注入 `service.name` 缺省值 `devflow`；默认配置不设置该段。`host` 的端点路由和 `/api/v1/observe/metrics` 只在 observe/metrics 相应启用时出现，不提供 ops `/metrics`。
 
 每个业务模块登记为一个 speed 模块，名字与包名相同，用 speed 的依赖声明写出它用到的下层模块。构造函数由 `host` 调用，时钟作为参数传入。每次启动都新建一个注册表，业务模块不保存包级的可变状态，同一个测试进程里可以同时有几个服务。
 
@@ -263,7 +263,7 @@ sequenceDiagram
 | 程序有新的迁移，或已有非空数据库的 schema 指纹缺失/不同 | 先在 `<data-dir>/backups/state-<UTC>.db` 保存一份迁移安全快照（同一秒已有快照时顺延到下一秒，不覆盖已有文件），再按模块的依赖次序逐个文件执行；每个文件与它的记录在同一个事务里，所以失败的文件不留下任何内容，已经做完的不再重做（REQ-operations-024）。成功后写入新的 `schema.fingerprint`；失败时保留快照和旧指纹，错误中写明备份路径 |
 | 记录里有程序不认识的迁移 | 数据由更新的版本写入，拒绝启动或迁移，不改动数据库 |
 
-迁移安全快照使用 SQLite 备份，保留 `host.backup-keep` 份最新的 `state-*.db`，它只用于升级回退，不是通用账备份。`train.enabled` 决定 train 迁移是否声明并参与 schema 指纹：关闭时的迁移、备份和指纹与未接入合并列车时相同；启用后 train 迁移加入指纹，已有数据库会先保存备份再迁移。一旦在某个数据目录启用过 train，再关闭会把已记录的 train 迁移视为不认识的迁移而拒绝启动或迁移，不会自动删除表，也不会删除或改写已有 train 表。
+迁移安全快照使用 SQLite 备份，保留 `host.backup-keep` 份最新的 `state-*.db`，它只用于升级回退，不是通用账备份。train 迁移缺省随合并列车启用而声明并参与 schema 指纹：缺省配置在已有非空基线数据库上首次启动时，先按上表保存一次迁移安全快照，再执行 train 迁移并写入新的 `schema.fingerprint`；空数据库首次启动建立数据库并执行全部迁移，不创建备份目录；重复启动迁移集和指纹一致，不再备份。显式 `train.enabled: false` 时，全新或纯基线数据目录保持纯基线，不创建 train 表，迁移、备份和指纹与未接入合并列车时相同；已有数据目录记录了 train 迁移时，进入休眠 schema 模式：train 运行时模块不装配，但已发布的 train 迁移仍留在迁移清单和指纹集内，pending train 迁移照常执行，已有表和记录保留，指纹保持不变也不产生新备份；之后重新启用 train 同样不产生多余的备份或指纹变化。不会自动删除或改写已有 train 表。
 
 `devflow migrate` 在配置校验、数据库完整性检查和迁移期间都不打开监听，不启动业务模块，不读取 GitHub 凭据；它只把声明了迁移的模块注册到迁移阶段。`serve` 与 `migrate` 不能同时使用同一个数据目录。旧独立服务留下的状态目录（例如 `.merge-train/state.db`）不导入，`host` 只读取 `<data-dir>/state.db`，也不从旧状态目录读取项目、配置或凭据。
 
@@ -324,5 +324,5 @@ sequenceDiagram
 | 离线迁移 `devflow migrate` | 已实现 | `internal/host/cli.go`、`internal/host/migrate.go` |
 | 迁移安全备份、schema 指纹与清理 | 已实现 | `internal/host/backup.go`、`internal/host/fingerprint.go`、`internal/host/datadir.go` |
 | train/observe 配置校验与条件装配 | 已实现 | `internal/host/config.go`、`internal/host/modules.go`、`internal/host/assembly.go` |
-| observe/metrics/observability 默认关闭与门控 | 已实现 | `internal/host/assembly.go`、`internal/host/observability.go` |
+| train/observe 缺省启用与 observe/metrics/observability 门控 | 已实现 | `internal/host/assembly.go`、`internal/host/observability.go` |
 | 统计命令 | 已实现 | `internal/host` |

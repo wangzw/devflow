@@ -309,9 +309,9 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 |---|---|---|
 | devflow 服务 | 登记、查询账和通知、核对 | 只通过工具使用，约定见[与服务的约定](#与服务的约定) |
 | Claude Code（[REF-claude-code-cli](../../references.md)） | 运行会话，会话之间发消息，派出实施和评审的 agent | 见[对 Claude Code 的要求](#对-claude-code-的要求) |
-| train 模块（[train](design-train.md)） | 取得基点，提交、重试和取消合并段，等待结果 | 随 devflow 服务提供，启用 `train.enabled: true` 后可用；通过 `mcp__devflow__train_*` MCP 工具与 HTTP `/api/v1/trains` 操作，`train.event` 是 `devflow` MCP 服务的事件来源，GitHub 访问走共享客户端。怎样构建和提交照 train 模块的接口，skill 不复述。合并段由 engineer 提交和处理。architect 只用它确认合并列车恢复接收（REQ-architect-035），以及在原来的 engineer 没有回应又没有人可换时取消合并段（REQ-architect-022）。目标分支自身的检查失败期间，它只接收紧急的合并段，修复目标分支的单元以这种方式提交 |
+| train 模块（[train](design-train.md)） | 取得基点，提交、重试和取消合并段，等待结果 | 随 devflow 服务提供，缺省装配（`train.enabled` 缺省 `true`），显式 `train.enabled: false` 时不可用；通过 `mcp__devflow__train_*` MCP 工具与 HTTP `/api/v1/trains` 操作，`train.event` 是 `devflow` MCP 服务的事件来源，GitHub 访问走共享客户端。怎样构建和提交照 train 模块的接口，skill 不复述。合并段由 engineer 提交和处理。architect 只用它确认合并列车恢复接收（REQ-architect-035），以及在原来的 engineer 没有回应又没有人可换时取消合并段（REQ-architect-022）。目标分支自身的检查失败期间，它只接收紧急的合并段，修复目标分支的单元以这种方式提交 |
 | develop-convention skill | issue 和评论怎样写，issue 的类型、标签和关闭原因，工作分支的命名 | 落地只用合并列车，不使用代码托管平台自带的合并队列 |
-| GitHub CLI（[REF-github-cli](../../references.md)） | 会话开 issue、改标签、写评论、关闭和重开 issue | 服务默认只读 GitHub；启用 train 后只通过共享客户端写检查请求、合并段分支和引用，issue、标签和评论仍由会话操作 |
+| GitHub CLI（[REF-github-cli](../../references.md)） | 会话开 issue、改标签、写评论、关闭和重开 issue | 除 train 启用时的检查请求、合并段分支和引用外，服务只读 GitHub；train 缺省启用，显式关闭时只读；issue、标签和评论仍由会话操作 |
 
 服务的代码不依赖 skill，只读取 `rules.yaml`，符合架构的依赖方向。
 
@@ -607,7 +607,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 用 `devflow project add` 登记项目，目标分支不是 GitHub 的默认分支时写明 | 用户 | 会话的调用被拒绝，错误列出已登记的项目；目标分支不对时，落地认不出来 |
 | 仓库改名之后，再登记一次项目，并把本机各个克隆的 `origin` 改成新地址。服务不接受旧名字 | 用户 | 从没有改的克隆里启动的会话，调用被拒绝 |
 | 按 develop-convention 建好 issue 类型、状态标签和关闭原因的标签 | architect，得到用户授权之后 | 改不了 issue 的状态，出现状态对不上的异常 |
-| 为项目启用 train 模块：在 devflow 配置里设置 `train.enabled: true`，共享 GitHub 凭据可用，`devflow` MCP 配置在两种会话启动的目录里有效 | 用户 | 单元批准之后上不了车，architect 也无法确认合并列车是否恢复接收 |
+| 项目使用 train 模块：train 缺省装配（`train.enabled` 缺省 `true`；若配置显式关闭则设为 `true`），共享 GitHub 凭据可用，`devflow` MCP 配置在两种会话启动的目录里有效 | 用户 | 单元批准之后上不了车，architect 也无法确认合并列车是否恢复接收 |
 | 计划等工作文件所在的目录由 git 忽略，两种会话都能用绝对路径读到 | architect | 工作分支上有没有提交的文件，不能送审 |
 | 决定流程要执行的对外命令要不要询问，命令的清单在 `references/setup.md` | 用户 | 没有人看着的会话停在授权提示上 |
 

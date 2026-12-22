@@ -1,18 +1,18 @@
 # train 模块
 
-`train` 位于 `internal/train`，是 devflow 单服务内的合并列车模块，由 `Manager` 与每个已登记项目对应的项目内 `Service` 组成。每个项目的 `Service` 持有该项目的合并段队列，提供查询、提交、失败动作与落地接口，按 target 串行接收合并段并调度检查。服务只有一个进程、一个 SQLite 数据库和一个名为 `devflow` 的 MCP 服务；train 模块默认不装配，只有配置 `train.enabled: true` 时才由 [host](design-host.md) 加入，启用后所有已登记项目都使用 train，没有按项目单独开关。它不构建合并段、不做 rebase、不做 cherry-pick（[ADR-rebase-in-session](../../adr/adr-rebase-in-session.md)）；这些工作由会话完成。心智模型是：会话查询下一基点并构建合并段，服务只校验合并段与下一基点的线性关系，然后按接收顺序检查与落地。
+`train` 位于 `internal/train`，是 devflow 单服务内的合并列车模块，由 `Manager` 与每个已登记项目对应的项目内 `Service` 组成。每个项目的 `Service` 持有该项目的合并段队列，提供查询、提交、失败动作与落地接口，按 target 串行接收合并段并调度检查。服务只有一个进程、一个 SQLite 数据库和一个名为 `devflow` 的 MCP 服务；train 模块缺省由 [host](design-host.md) 装配（加载配置时 `train.enabled` 缺省 `true`），显式配置 `train.enabled: false` 才关闭运行时，启用后所有已登记项目都使用 train，没有按项目单独开关。观察面启用要求合并列车启用，关闭合并列车时必须同时设置 `observe.enabled: false`，否则按配置错误拒绝启动，不自动关闭 observe。它不构建合并段、不做 rebase、不做 cherry-pick（[ADR-rebase-in-session](../../adr/adr-rebase-in-session.md)）；这些工作由会话完成。心智模型是：会话查询下一基点并构建合并段，服务只校验合并段与下一基点的线性关系，然后按接收顺序检查与落地。
 
 阅读顺序：核心概念与职责给出边界；外部接口契约与依赖是调用方与服务之间的约定；状态一览、核心算法与流程是实现的依据；错误与失败语义、并发与事务边界用于最后自检。走查给出一次并发提交与落地的状态变化。
 
 ## devflow 单服务集成
 
-- `train` 通过 speed 的 `Provides` 能力提供 `*ManagerService`（`Start(ctx)`、`Stop(ctx)`、`Resolve(ctx, project)`），`Resolve` 返回该项目对应的 `*Service`。`Manager` 随项目登记变化创建、替换或停止运行时；未启用时 `host` 不注册 train 模块，train 路由、MCP 工具、`train.event`、迁移和 schema 指纹都不存在，行为与未接入合并列车时相同。不引入独立的 `modcontract` 或参考实现 `internal/version`。
+- `train` 通过 speed 的 `Provides` 能力提供 `*ManagerService`（`Start(ctx)`、`Stop(ctx)`、`Resolve(ctx, project)`），`Resolve` 返回该项目对应的 `*Service`。`Manager` 随项目登记变化创建、替换或停止运行时；显式关闭时 `host` 不装配 train 运行时模块，train 路由、MCP 工具、`train.event` 和后台工作都不存在；全新或纯基线数据目录的迁移和 schema 指纹也不含 train，已记录 train 迁移的数据目录保留已发布的 train 迁移作为休眠 schema 并照常执行 pending train 迁移。不引入独立的 `modcontract` 或参考实现 `internal/version`。
 - 所有 train HTTP operation 位于 `/api/v1/trains`，挂在 `api` 端点；MCP 服务为 `devflow`（路径 `/mcp`），普通工具按 operationId 导出，在 Claude Code 中以 `mcp__devflow__` 前缀调用；`train.watch` 仍只提供 HTTP SSE，不是 MCP 工具。`train.event` 由 train 注册为 MCP events 事件来源。
 - 项目范围：每个 train operation 都接受可选查询参数 `project=owner/repo`；省略时使用当前会话的默认项目，HTTP 调用没有会话时必须显式提供。项目无效或无法解析返回 400 `invalid-argument`，项目不存在返回 404 `not-found`。`ManagerService.Resolve`、会话和 `external` 共同完成项目解析；请求在项目解析后只操作该项目的数据；每个项目的 `Service` 在同一个服务进程和同一个 SQLite 数据库中隔离持有该项目的队列、容量与事件状态，项目之间只共享进程、SQLite 连接池与指标记录器，不共享队列、容量或事件。`observe` 等模块直接通过 `ManagerService` 解析项目，不经过 HTTP 重放。
-- 配置：`train.enabled` 是唯一的全局开关（默认 false）；其余 train 设置可按全局 `train.*` 给出，并由 `train.projects.<owner/repo>` 按项目覆盖（匹配忽略大小写）。项目级 `enabled` 不允许，`train.default-target` 不再支持；有效默认 target 始终是该已登记项目的目标分支。GitHub 坐标取自项目登记，API 地址取自 `external.github-api`，凭据通过共享客户端的懒加载 `gh auth token --hostname github.com` 获取；train 配置不包含 `github.*` 或 `observe.*`。train 配置即使 `train.enabled=false` 也会校验，非法键或值在启动前报 `config-error`。
+- 配置：`train.enabled` 是唯一的全局开关（缺省 true，显式 false 关闭）；其余 train 设置可按全局 `train.*` 给出，并由 `train.projects.<owner/repo>` 按项目覆盖（匹配忽略大小写）。项目级 `enabled` 不允许，`train.default-target` 不再支持；有效默认 target 始终是该已登记项目的目标分支。GitHub 坐标取自项目登记，API 地址取自 `external.github-api`，凭据通过共享客户端的懒加载 `gh auth token --hostname github.com` 获取；train 配置不包含 `github.*` 或 `observe.*`。train 配置即使显式关闭 train 也会校验，非法键或值在启动前报 `config-error`；有效的 observe 启用而 train 被关闭时也按 `config-error` 拒绝启动。
 - 统一错误：train 对外只使用 `internal/apperr.Error`、最终 29-code 目录和唯一的 `urn:devflow:<code>` 前缀；旧的错误码与类型已收敛到最终目录。共享 GitHub 客户端内部的 `github.Error` 在 train 边界映射：`Auth` 映射到 `auth-error`，`RateLimited` 映射到 `rate-limited`（保留 `Retry-After`），`BranchProtected` 映射到 `branch-protected`（状态 409），`NotFound` 映射到 `not-found`，`Conflict` 映射到 `conflict`，其余映射到 `github-error`；`external` 的读取失败映射为 `external-unavailable` 或 `invalid-argument`，不引入旧别名。每个 train operation 的响应声明都包含 `stopping` 503；服务停止打断 `Sync` 时返回 500 `internal`。
 - 真实指标由共享 `internal/metrics` 记录，指标名为 `devflow_*`（报告直方图和进程直方图）与 `devflow_observe_*`（observe 计数器），统一带 `project`（`owner/repo`）标签；train 只接收可选的 `metrics.Recorder`，缺省 noop，不移植参考实现自带的 metrics 包。OTel 作用域为 `devflow`，`service.name` 缺省为 `devflow` 且可配置。
-- 迁移和运维：train 的迁移只在 `train.enabled=true` 时声明；启用后加入 schema 指纹，已有数据库在迁移前由 host 做安全快照备份，停用后不自动删除 train 表。详细配置、迁移、备份和 observe 默认关闭约定见 [host](design-host.md#配置) 与 [observe](design-observe.md#配置)。
+- 迁移和运维：train 缺省启用，其迁移和 schema 指纹贡献缺省声明；缺省配置首次启动已有非空基线数据库时，host 先保存一次迁移安全快照，再执行 train 迁移并写入新的 schema 指纹；空数据库首次启动不创建备份，重复启动不再备份。显式 `train.enabled: false` 时，全新或纯基线数据目录不包含 train 迁移和指纹；已记录 train 迁移的数据目录让已发布的 train 迁移作为休眠 schema 留在迁移清单和指纹集内，pending train 迁移照常执行，表和记录保留，指纹与备份不因开关切换抖动；重新启用也不产生多余的备份或指纹变化。详细配置、迁移、备份和 observe 缺省启用约定见 [host](design-host.md#配置) 与 [observe](design-observe.md#配置)。
 
 ## 核心概念
 
@@ -797,11 +797,11 @@ HTTP watch 的重连顺序：
 
 ### 配置
 
-train 配置位于顶层 `train.*`，由 [host](design-host.md) 统一解析、补缺省值并校验。`train.enabled` 默认 `false`；关闭时 `host` 不装配 train 模块，不注册 train 路由、MCP 工具、`train.event`、迁移、schema 指纹贡献，也不创建 Manager 或后台 GitHub 工作。启用后所有已登记项目都使用 train，每个项目有独立的 `Service`，没有项目级 `enabled` 开关。配置分全局设置和 `train.projects.<owner/repo>` 覆盖：项目键必须是有效的 `owner/repo` 全名，匹配忽略大小写，不能重复；项目覆盖支持除 `enabled`、`projects` 之外的同一组键，未匹配已登记项目的覆盖不生效。
+train 配置位于顶层 `train.*`，由 [host](design-host.md) 统一解析、补缺省值并校验。`train.enabled` 缺省 `true`（省略 `train` 段或其中 `enabled` 时取 `true`），显式 `false` 才关闭；关闭时 `host` 不装配 train 运行时模块，不注册 train 路由、MCP 工具、`train.event`，也不创建 Manager 或后台 GitHub 工作；全新或纯基线数据目录没有 train 迁移和 schema 指纹贡献，已记录 train 迁移的数据目录保留已发布的 train 迁移作为休眠 schema，pending train 迁移照常执行，表和记录保留。启用后所有已登记项目都使用 train，每个项目有独立的 `Service`，没有项目级 `enabled` 开关。有效观察面启用要求 train 启用，`train.enabled: false` 时必须同时设置 `observe.enabled: false`，否则按 `config-error` 拒绝启动，不自动关闭 observe。配置分全局设置和 `train.projects.<owner/repo>` 覆盖：项目键必须是有效的 `owner/repo` 全名，匹配忽略大小写，不能重复；项目覆盖支持除 `enabled`、`projects` 之外的同一组键，未匹配已登记项目的覆盖不生效。
 
 | 键 | 缺省 | 含义 |
 |---|---|---|
-| `train.enabled` | `false` | 全局开关；只在顶层接受，项目级拒绝 |
+| `train.enabled` | `true` | 全局开关；缺省启用，省略或空值取 `true`，显式 `false` 关闭；只在顶层接受，项目级拒绝 |
 | `train.allowed-targets` | 项目目标分支 | 允许作为 target 的分支名模式列表；`*` 匹配任意分支，其他模式按 `path.Match` 匹配且 `*` 不跨 `/`；为空时缺省为项目 target branch，target 级 CI 由 GitHub 分支保护与 workflow 决定 |
 | `train.max-targets` | `64` | 每个项目允许注册的 target 记录上限，取 1 到 1000 |
 | `train.train-capacity` | `8` | 每个 target 同时未落地的合并段上限，至少 1 |
@@ -815,7 +815,7 @@ train 配置位于顶层 `train.*`，由 [host](design-host.md) 统一解析、�
 
 `train.default-target` 不再支持，出现时按未知键拒绝并说明有效默认目标总是已登记项目的 target branch。`train.github.*`、`train.observe.*` 也不接受：GitHub 坐标来自项目登记、API 地址来自 `external.github-api`、凭据由共享客户端懒加载；observe 配置全部位于顶层 `observe.*`。`train.projects` 下只接受上表除 `enabled` 与 `projects` 外的键，嵌套 `projects` 和未知键报 `config-error`，错误写明完整键路径和原值。
 
-配置值启动前校验：`poll-interval` 与 `failure-timeout` 大于 0；`train-capacity` 至少为 1；`max-concurrent-jobs` 未设置或至少为 1；`max-targets` 取 1 到 1000；`self-hosted-labels` 非空、去重且不含 `hosted`；`allowed-targets` 每个模式非空且可被 `path.Match` 解析；`history-retention` 与 `event-retention` 不小于 `720h`；`cleanup-interval` 至少为 `1m`。任一不满足或无法解析时按 `config-error` 终止启动。即使 `train.enabled=false` 也解析并校验 train 键，非法配置仍拒绝启动。有效配置由 host 的 `EffectiveTrainConfig(project)` 依次按 `train.DefaultConfig()`、项目 target branch、全局 `train.*` 和匹配项目的 `train.projects.<owner/repo>` 覆盖的顺序生成，再规范化并校验；`allowed-targets` 未设置时取项目 target branch。
+配置值启动前校验：`poll-interval` 与 `failure-timeout` 大于 0；`train-capacity` 至少为 1；`max-concurrent-jobs` 未设置或至少为 1；`max-targets` 取 1 到 1000；`self-hosted-labels` 非空、去重且不含 `hosted`；`allowed-targets` 每个模式非空且可被 `path.Match` 解析；`history-retention` 与 `event-retention` 不小于 `720h`；`cleanup-interval` 至少为 `1m`。任一不满足或无法解析时按 `config-error` 终止启动。即使显式关闭 train 也会解析并校验 train 键，非法配置仍拒绝启动；有效的 observe 启用而 train 关闭时按 `config-error` 拒绝启动。Go 零值 `Config{}` 与测试 Harness 保持显式基线关闭，`train.enabled` 为 `false`；生产缺省由 `LoadConfig` 补上。有效配置由 host 的 `EffectiveTrainConfig(project)` 依次按 `train.DefaultConfig()`、项目 target branch、全局 `train.*` 和匹配项目的 `train.projects.<owner/repo>` 覆盖的顺序生成，再规范化并校验；`allowed-targets` 未设置时取项目 target branch。
 
 `allowed-targets` 中，单独的 `*` 是 match-all，匹配任意分支名，包括带 `/` 的名称；其他模式按 `path.Match` 匹配，其中的 `*` 不跨 `/`。临时集成分支匹配模式后，第一次 `train.status`、`train.submit`、HTTP `train.watch` 或 `train.event` 订阅（Guard 重放 `train.status`）时自动注册，不需要改配置文件。target 级 CI 由项目的分支保护与 workflow 决定，合并列车不保存 target 覆盖。
 

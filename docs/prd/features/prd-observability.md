@@ -10,7 +10,7 @@
 - 增量事件与 MCP 事件订阅。
 - 已结束合并段的历史、报告与指标。
 - 生效配置与 target 来源。
-- observe 只读 HTTP 投影与默认关闭的装配边界。
+- observe 只读 HTTP 投影与缺省启用、显式关闭的装配边界。
 
 ### 范围之外
 
@@ -24,7 +24,7 @@
 - engineer 会话：读取状态、事件与失败证据，订阅 `train.event`。
 - 项目维护者：查看配置、历史与断枝。
 - 观测者：通过 Dashboard、CLI 或只读 HTTP 端点读取状态、报告与指标。
-- devflow 服务：train 模块在启用时提供状态与事件，observe 模块在显式启用时把 train 的读取 operation 投影为只读视图、报告与指标。
+- devflow 服务：train 模块在启用时（缺省启用，显式关闭时停用运行时）提供状态与事件，observe 模块缺省启用（显式 `observe.enabled: false` 关闭，启用要求 train 启用），把 train 的读取 operation 投影为只读视图、报告与指标。
 
 ## 功能需求
 
@@ -64,7 +64,7 @@
 
 调用方必须能查询已结束合并段的历史与指标。
 
-- **验收**：报告包含落地范围（每项带 `base` 与 `head`）、作废与取消原因、检查运行次数与时长、首轮通过率、提交到落地的耗时和断枝历史，每个落地与作废条目都带提交时的 `tag`；还包含重试操作次数、urgent 插入次数、检查运行与 required check 耗时分布、检查等待、落地等待、失败等待、合并段总耗时与断枝时长。检查运行的次数与时长包括合并段判定之后才结束的运行，不包括服务自己停掉的运行。`duration_seconds = landed_at - accepted_at`；`first_pass` 的分母为已落地合并段数，分子为首次检查运行即通过且未 retry 或 accept 的已落地段数，报告同时返回分子与分母。CI 优化明细随报告的 MCP 工具 `train.report` 返回；`observe.report` 聚合单 target 或全部 target 并保留合计与 `errors`。指标通过 `GET /api/v1/observe/metrics` 以 Prometheus 文本提供，也可上报 OpenTelemetry；指标名只为 `devflow_*` 与 `devflow_observe_*`，统一带 `project=owner/repo` 标签，OTel 作用域为 `devflow`，`service.name` 缺省为 `devflow` 且可配置。指标路由只在 `observe.enabled=true` 且 `observe.metrics=true` 时注册，运行在 `api` 端点，不提供 ops `/metrics`；省略 `project` 时采集全部已登记项目。
+- **验收**：报告包含落地范围（每项带 `base` 与 `head`）、作废与取消原因、检查运行次数与时长、首轮通过率、提交到落地的耗时和断枝历史，每个落地与作废条目都带提交时的 `tag`；还包含重试操作次数、urgent 插入次数、检查运行与 required check 耗时分布、检查等待、落地等待、失败等待、合并段总耗时与断枝时长。检查运行的次数与时长包括合并段判定之后才结束的运行，不包括服务自己停掉的运行。`duration_seconds = landed_at - accepted_at`；`first_pass` 的分母为已落地合并段数，分子为首次检查运行即通过且未 retry 或 accept 的已落地段数，报告同时返回分子与分母。CI 优化明细随报告的 MCP 工具 `train.report` 返回；`observe.report` 聚合单 target 或全部 target 并保留合计与 `errors`。指标通过 `GET /api/v1/observe/metrics` 以 Prometheus 文本提供，也可上报 OpenTelemetry；指标名只为 `devflow_*` 与 `devflow_observe_*`，统一带 `project=owner/repo` 标签，OTel 作用域为 `devflow`，`service.name` 缺省为 `devflow` 且可配置。指标路由只在 observe 有效启用且 `observe.metrics=true` 时注册（缺省 observe 启用时只设置 `observe.metrics: true` 即可），运行在 `api` 端点，不提供 ops `/metrics`；省略 `project` 时采集全部已登记项目。
 - **状态**：已实现
 - **端到端测试**：`internal/testkit/l2/observe/observe_report_changes_test.go` `TestObserveReportContract`、`internal/testkit/l2/observe/observe_report_changes_test.go` `TestObserveReportEmptyView`、`internal/testkit/l2/train/retention_test.go` `TestRetention`、`internal/testkit/l2/train/run_after_test.go` `TestRunEndingAfterDecision`、`internal/testkit/l2/train/run_after_test.go` `TestRunAppearingAfterVoid`、`internal/host/l3/train_targets_followup_test.go` `TestReportPerformance`、`internal/host/l3/train_targets_followup_test.go` `TestRunFollowupMetricsAllowWorkflowRunAttempt`、`internal/observe/handlers_test.go` `TestObserveReportMinimalContractAndSinceValidation`、`internal/observe/handlers_test.go` `TestObserveReportFullViewSingleAndCrossTarget`、`internal/observe/handlers_test.go` `TestObserveReportPartialFailureErrors`、`internal/observe/handlers_test.go` `TestObserveReportAllFailedAndConfigErrors`、`internal/observe/handlers_test.go` `TestObserveReportSinceTargetAndProjectValidation`、`internal/observe/metrics_endpoint_test.go` `TestObserveMetricsEndpointPrometheusContentTypeAndEmpty`、`internal/observe/metrics_endpoint_test.go` `TestObserveMetricsEndpointProjectAndTargetFilters`、`internal/observe/metrics_endpoint_test.go` `TestObserveMetricsEndpointFailureAndDisabled`、`internal/observe/metrics_endpoint_test.go` `TestObserveMetricsEndpointAcceptNegotiation`、`internal/observe/metrics_endpoint_test.go` `TestObserveMetricsReportSamplesPrometheusAndFilters`、`internal/observe/metrics_collect_test.go` `TestMetricsCollectGaugesFromStatusAndReportWithProjectLabels`、`internal/observe/metrics_collect_test.go` `TestMetricsCollectReportHistogramsValidatedAgainstCatalog`、`internal/observe/metrics_collect_test.go` `TestMetricsCollectProcessHistogramsFromReader`、`internal/observe/metrics_collect_test.go` `TestMetricsCollectAllProjectsAndProjectFilter`、`internal/observe/metrics_collect_test.go` `TestMetricsCollectPartialAndTotalFailure`、`internal/observe/metrics_collect_test.go` `TestMetricsCollectTimeoutAndAppErrMapping`、`internal/observe/prometheus_test.go` `TestRenderPrometheusMetricFamiliesHelpAndType`、`internal/observe/otel_test.go` `TestObserveOTelCallbackScopeAndInstrumentDefinitions`、`internal/observe/otel_test.go` `TestObserveOTelCallbackObservesProjectLabeledSamples`、`internal/metrics/catalog_test.go` `TestCatalogHas29MetricsWithExactTypesUnitsAndMetadata`、`internal/metrics/catalog_test.go` `TestCatalogUsesDevflowMetricNamesOnly`、`internal/train/report_test.go` `TestReportValidationAndDefaultWindow`、`internal/train/report_test.go` `TestReportSegmentTags`、`internal/train/report_test.go` `TestReportFirstPassRates`、`internal/train/report_test.go` `TestReportChecksExcludesTargetHeadAndMedian`、`internal/train/report_test.go` `TestReportRetriesUrgentByEvents`、`internal/train/report_test.go` `TestReportBreakagesOpenClosedAndWindow`、`internal/train/report_test.go` `TestReportChecksExcludeServiceCancelledRuns`
 
@@ -102,12 +102,12 @@
 
 ## 外部接口需求
 
-- observe 只提供只读 HTTP 端点，全部为 GET，路径前缀 `/api/v1/observe`：`observe.trains`（`GET /api/v1/observe/trains`）、`observe.train`（`GET /api/v1/observe/trains/{target}`）、`observe.changes`（`GET /api/v1/observe/trains/{target}/changes`）、`observe.report`（`GET /api/v1/observe/report`）和仅在 `observe.enabled && observe.metrics` 时注册的 `observe.metrics`（`GET /api/v1/observe/metrics`）。前四个 JSON 路由的 `project` 必填且不使用会话默认项目；`observe.metrics` 的 `project` 可选，省略时采集全部已登记项目并带 `project` 标签。
+- observe 只提供只读 HTTP 端点，全部为 GET，路径前缀 `/api/v1/observe`：`observe.trains`（`GET /api/v1/observe/trains`）、`observe.train`（`GET /api/v1/observe/trains/{target}`）、`observe.changes`（`GET /api/v1/observe/trains/{target}/changes`）、`observe.report`（`GET /api/v1/observe/report`）和仅在有效的 `observe.enabled` 与 `observe.metrics` 同时为 true 时注册的 `observe.metrics`（`GET /api/v1/observe/metrics`）。前四个 JSON 路由的 `project` 必填且不使用会话默认项目；`observe.metrics` 的 `project` 可选，省略时采集全部已登记项目并带 `project` 标签。
 - 端点版本用 `Accept: application/vnd.devflow.observe+json; version=1` 协商；省略 `Accept` 或省略版本取 1；请求的主版本不是 1 时以 `invalid-argument` 拒绝并附支持的 schema 信息。通用应答头包括 `Content-Type: application/json; charset=utf-8`（指标为 `text/plain; version=0.0.4; charset=utf-8`）、`X-Devflow-Observe-Schema: devflow.observe/v1`、`X-Devflow-Observe-Cursor`、弱 ETag、`Cache-Control: no-store`。`observe.train` 的弱 ETag 对 `TrainView` 各合并段 `age_seconds` 置零后的 JSON 编码取 SHA-256；`If-None-Match` 命中返回 304 且无应答体。
 - observe 直接通过 `train.ManagerService` 解析项目并调用 train 的只读 status、events、report 与 config operation，不经过 HTTP 重放，不读取 train 的 SQLite 表，不查询 GitHub，不持有状态，也不提供任何写入路由或 MCP 工具。每个请求继承调用方上下文，调用方断开时长轮询随之取消。
 - 所有对外错误只用 `internal/apperr.Error`，`type` 为 `urn:devflow:<code>`，错误码来自最终 29-code 目录：参数或版本不合法返回 `invalid-argument`（400），项目或目标不存在返回 `not-found`（404），事件位置过期返回 `cursor-expired`（410），下游读取失败或超时返回 `external-unavailable`（502），等待超时返回 `timeout`（504），服务停止返回 `stopping`（503），其余按目录映射。共享 GitHub 客户端的内部错误只在 train 边界把 `github.Error` 映射为 `apperr.Error`，observe 不直接接触该类型。
 - observe 不新增 OpenAPI 路径、不在 Task 3 的 `/openapi.json` 注册端点；phase 4 的未来 fragment 使用 `devflow.observe.*` 名称、确认的 Accept 与头，并且不暴露 MCP 工具。MCP 调用方使用 `mcp__devflow__train_*` 与 `train.event` 订阅。
-- 配置全部位于顶层 `observe.*`：`observe.enabled`（缺省 `false`）、`observe.page-size`（缺省 `200`，取 `1` 到 `1000`）、`observe.report-window`（缺省 `24h`，取 `1h` 到 `696h`）、`observe.metrics`（缺省 `false`，为 `true` 时必须 `observe.enabled=true`）、`observe.metrics-timeout`（缺省 `2s`，必须大于 `0`）。配置即使在 `observe.enabled=false` 时也校验，非法配置按 `config-error` 拒绝启动；默认配置不装配 observe 模块、路由、中间件、metrics 模块或 OTel 回调，部署方需要显式设置 `observe.enabled: true`。
+- 配置全部位于顶层 `observe.*`：`observe.enabled`（缺省 `true`，省略或空段落视为启用，显式 `false` 关闭）、`observe.page-size`（缺省 `200`，取 `1` 到 `1000`）、`observe.report-window`（缺省 `24h`，取 `1h` 到 `696h`）、`observe.metrics`（缺省 `false`，为 `true` 时要求 observe 有效启用；缺省 observe 启用时可直接设为 `true`，显式 `observe.enabled=false` 时按 `config-error` 拒绝）、`observe.metrics-timeout`（缺省 `2s`，必须大于 `0`）。配置即使在显式 `observe.enabled=false` 时也校验；有效的 `observe.enabled=true` 而 `train.enabled=false` 时按 `config-error` 拒绝启动，提示关闭 train 时必须同时设置 `observe.enabled: false`，不自动关闭 observe；其他非法配置同样按 `config-error` 拒绝启动。缺省配置（train 也缺省启用）装配 observe 模块、四个只读 JSON 路由与观察中间件，但不装配 metrics 模块或 OTel 回调（`observe.metrics` 缺省 `false`）；显式 `observe.enabled: false` 时不装配 observe 模块、路由、中间件、metrics 模块或 OTel 回调。Go 零值 `Config{}` 与测试 Harness 仍显式保持基线关闭，这是测试隔离基线，不是生产缺省。
 
 ## 数据需求
 
@@ -119,7 +119,7 @@
 ## 约束
 
 - 服务面向单用户本机使用，默认只监听回环地址；observe 不引入认证或授权，能连上监听地址的人都能读取视图、报告与指标。
-- observe 默认关闭，必须显式启用；`observe.metrics=true` 依赖 `observe.enabled=true`。冻结态下观测端点返回 404，且不注册任何 observe 路由、中间件、metrics 模块或 OTel 回调。
+- observe 缺省启用（`observe.enabled` 缺省 `true`），显式 `false` 才关闭；观察面启用要求 train 启用，train 关闭时必须同时设置 `observe.enabled: false`，否则按 `config-error` 拒绝启动，不自动关闭 observe。`observe.metrics` 缺省 `false`，为 `true` 时依赖观察面有效启用。显式关闭时观测端点返回 404，且不注册任何 observe 路由、中间件、metrics 模块或 OTel 回调；已有数据目录记录了 train 迁移时，关闭 train 只停用运行时，已发布的 train 迁移作为休眠 schema 保留在迁移和指纹集内。
 - 指标只在 `api` 端点的 `/api/v1/observe/metrics` 暴露，不提供 ops `/metrics`；不移植参考实现自带的 metrics 包，统一使用共享 `internal/metrics`。
 - observe 的读取失败不改变 train 状态；单个 target 读取失败不影响 fleet 中其他 target 的展示，但全部失败时返回 `external-unavailable`。
 - 事件订阅与 `observe.changes` 都不改变合并段、检查或落地状态；订阅断开、读取较慢的订阅方、丢失或裁剪只影响该订阅自身。
