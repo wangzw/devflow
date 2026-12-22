@@ -363,6 +363,7 @@ flowchart TB
 | 遥测保存的内容 | L1 | REQ-telemetry-005、REQ-telemetry-006、REQ-telemetry-007、REQ-telemetry-008、REQ-telemetry-009、REQ-telemetry-010、REQ-telemetry-011、REQ-telemetry-012 |
 | 遥测的汇总与保留 | L1 | REQ-telemetry-013、REQ-telemetry-014、REQ-telemetry-015、REQ-telemetry-016 |
 | 遥测不挡住记账 | L1 | REQ-telemetry-017 |
+| 遥测事件序号校验与丢弃（`internal/telemetry/otlp_test.go` 的 `TestEventSequenceValidity`、`TestEventSequenceDoubleOverflow`，`internal/telemetry/receive_test.go` 的 `TestReceiveInvalidSequenceDrop`，`internal/telemetry/writer_test.go` 的 `TestWriterPersistsInvalidSequenceDrops`） | L1 | REQ-telemetry-029 |
 | token 的归属 | L1 | REQ-telemetry-022、REQ-telemetry-023、REQ-telemetry-024、REQ-telemetry-025、REQ-telemetry-026、REQ-telemetry-027、REQ-telemetry-028 |
 | agent 归属的登记与撤销 | L1 | REQ-ledger-081、REQ-ledger-082、REQ-ledger-083、REQ-ledger-084、REQ-ledger-085、REQ-ledger-086 |
 | 引入于的登记 | L1 | REQ-ledger-088、REQ-ledger-089、REQ-ledger-090、REQ-ledger-091、REQ-ledger-097 |

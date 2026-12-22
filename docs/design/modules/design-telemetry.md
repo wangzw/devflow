@@ -19,6 +19,7 @@
 - 提供接收地址 `/otel/v1/metrics` 和 `/otel/v1/logs`，按 OTLP 的 HTTP 方式和 protobuf 编码应答（[REF-otlp](../../references.md)）。
 - 按资源属性 `devflow.session` 里的会话标识找到会话，已被接替的标识也算（REQ-telemetry-001、REQ-telemetry-002）。还没有登记的标识先暂存在内存里，登记之后再归属（REQ-telemetry-003）；没有标识的和一直没有登记的丢弃并计数（REQ-telemetry-004）。
 - 只保存白名单里的指标、事件和属性（REQ-telemetry-005 至 REQ-telemetry-012）。
+- 序号缺失或无效的事件丢弃并计数，不保存，也不当作重复，显式 0 和负数是有效序号（REQ-telemetry-029）。
 - 分批写入原始遥测，在同一个事务里更新每个会话每天的汇总；重复送来的同一条只算一次（REQ-telemetry-013）。
 - 每天删除超过保留期的原始遥测，汇总不删（REQ-telemetry-014、REQ-telemetry-015、REQ-telemetry-016）。
 - 队列满或写入失败时丢弃遥测并计数，不挡住记账（REQ-telemetry-017）。
@@ -194,7 +195,7 @@ sequenceDiagram
 | `telemetry_state` | 清理的进度，读到的账的变化的位置 | `last_cleanup_at`、`last_retention`、`cleaned_until`、`ledger_seq` |
 
 - 会话标识不写进任何一张表。标识到会话编号、标识到 `telemetry_runs` 的对应都只在内存里，服务重启之后，同一个标识再送来遥测就得到新的一行 run。
-- `sequence` 是事件的 `event.sequence`，Claude Code 在每个进程里递增；`at` 是事件的 `event.timestamp`，数据点的 `at` 是它的结束时刻，`start_at` 是开始时刻。`attrs` 是白名单里的属性，JSON 对象。
+- `sequence` 是事件的 `event.sequence`，合法值是 int64（含 0 和负数）、int64 范围内的有限 double（小数截断）和能解析为 int64 的十进制字符串；缺失或无效的值不保存，按 `invalid-sequence` 丢弃（REQ-telemetry-029）。Claude Code 在每个进程里递增；`at` 是事件的 `event.timestamp`，数据点的 `at` 是它的结束时刻，`start_at` 是开始时刻。`attrs` 是白名单里的属性，JSON 对象。
 - `day` 是 `at` 在本机时区的日期。
 - `telemetry_daily` 的数：最早和最晚的 `at`，启动次数，按 `user` 和 `cli` 分的活跃秒数，模型请求数、请求出错数、拒绝数、重试用尽数，工具调用数和失败数，权限决定的接受数和拒绝数，增加和删除的代码行数，提交数，PR 数，上下文压缩的次数和压缩前后 token 的合计，subagent 的个数和总耗时，提示的次数和长度的合计。
 - token 的合计取自指标 `claude_code.token.usage`，不从请求事件相加，因为 Claude Code 说明 token 的合计以这个指标为准（[REF-claude-code-monitoring](../../references.md)）。启动脚本要求按增量报告这个指标，所以每个数据点直接加进合计。
@@ -280,11 +281,12 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 ### 筛选与限量
 
 - 按[保存的内容](#保存的内容)筛选。不在白名单里的种类不保存，按收下应答，丢弃计数的原因记为 `not-kept`，以便看出 Claude Code 新增了什么。
+- 通过白名单的事件再检查序号：缺失、布尔、非标量、NaN、±Inf、越界 double 和无法解析为 int64 的字符串都无效，事件丢弃，原因记为 `invalid-sequence`；指标点不检查序号。
 - 一个请求最多处理 10000 条记录，多出的丢弃，原因记为 `too-many`。解码前先按 protobuf 的线格式统计记录数，超过上限的记录只计数，不逐条构造消息。
 - 每个标识每分钟最多 3000 条记录，按令牌桶计算，超过的丢弃，原因记为 `rate-limited`。令牌桶最多保留 4096 个标识，满了先去掉最久没用的；空闲满 1 分钟的桶从最久没用的开始清掉，新标识不遍历全部桶。
 - 队列合计最多 50000 条或 32 MiB，满了的丢弃，原因记为 `queue-full`。
 
-`no-session-key`、`too-many`、`rate-limited`、`buffer-full` 和 `queue-full` 在处理请求时就能确定，写进这次应答的 `partial_success`。处理请求时已经确定的丢弃（包括 `not-kept`），随后因为查会话失败或请求取消返回 500 的，仍计入 `telemetry_drops`。`unregistered`、`write-failed` 和 `stopped` 在应答之后才发生，只计入 `telemetry_drops` 和日志。`not-kept` 按收下应答。每种原因都计入 `telemetry_drops`。
+同一条记录先看会话标识，再看事件种类和白名单，最后看序号：没有标识的记 `no-session-key`，未保存的种类记 `not-kept`，通过白名单的事件才可能记 `invalid-sequence`。`no-session-key`、`invalid-sequence`、`too-many`、`rate-limited`、`buffer-full` 和 `queue-full` 在处理请求时就能确定，写进这次应答的 `partial_success`。处理请求时已经确定的丢弃（包括 `not-kept`），随后因为查会话失败或请求取消返回 500 的，仍计入 `telemetry_drops`。`unregistered`、`write-failed` 和 `stopped` 在应答之后才发生，只计入 `telemetry_drops` 和日志。`not-kept` 按收下应答。每种原因都计入 `telemetry_drops`。
 
 ### 写入
 
@@ -301,7 +303,7 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 
 写者自己缓存标识到 run 的对应，只在写事务提交之后才把新建的 run 记进缓存；事务失败的不记，所以缓存里不会有指向不存在的 run 的对应。只有写者建立 run，同一个标识的几个请求同时到达，也只在写者这里建一次。这份缓存最多 1000 个标识，最久没用的先去掉。
 
-重复送来的同一条由唯一约束挡住：事件按 run 和序号，数据点按 run、指标、属性和起止时刻。服务重启之后，或者写者的缓存去掉了这个标识之后，同一个标识对应新的 run，所以恰好跨越这一刻的重发会再算一次。
+重复送来的同一条由唯一约束挡住，只对有效序号的事件生效：事件按 run 和序号，数据点按 run、指标、属性和起止时刻；无效序号的事件在接收时已经丢弃，不会进入唯一约束。服务重启之后，或者写者的缓存去掉了这个标识之后，同一个标识对应新的 run，所以恰好跨越这一刻的重发会再算一次。
 
 ### token 的归属
 
@@ -372,7 +374,7 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 
 | 能力 | 状态 | 代码 |
 |---|---|---|
-| 接收地址、解码和应答 | 已实现 | `internal/telemetry/receive.go`、`internal/telemetry/otlp.go`、`internal/telemetry/module.go`、`internal/host` |
+| 接收地址、解码、序号校验和应答 | 已实现 | `internal/telemetry/receive.go`、`internal/telemetry/otlp.go`、`internal/telemetry/queue.go`、`internal/telemetry/module.go`、`internal/host` |
 | 认出会话和暂存 | 已实现 | `internal/telemetry/receive.go`、`internal/telemetry/queue.go`、`internal/telemetry/writer.go` |
 | 白名单和限量 | 已实现 | `internal/telemetry/whitelist.go`、`internal/telemetry/queue.go`、`internal/telemetry/receive.go` |
 | 批量写入和汇总 | 已实现 | `internal/telemetry/writer.go`、`internal/telemetry/store.go` |
