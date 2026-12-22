@@ -703,6 +703,98 @@ func TestWriterPersistsRequestDropsAndNotKept(t *testing.T) {
 	env.stop()
 }
 
+func TestWriterPersistsInvalidSequenceDrops(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	env.lookup.set("invalid-key", 42)
+	at := base.Add(-time.Minute)
+
+	body := logsRequestBytes(t,
+		resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+			"devflow.session": anyString("invalid-key"),
+		}),
+			logRecordWithoutSequence("user_prompt", at),
+			testLogRecord("user_prompt", 0, at, map[string]*commonv1.AnyValue{"event.sequence": anyString("bad")}),
+		),
+	)
+	recorder := postOTLP(t, env.r, otelLogsPath, signalLogs, body, nil)
+	info := decodeLogsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 2 {
+		t.Fatalf("response = %+v, want 200 rejected 2", info)
+	}
+	if !strings.Contains(info.message, dropInvalidSequence+"=2") {
+		t.Errorf("message = %q, want %s=2", info.message, dropInvalidSequence)
+	}
+	queue, staging, pending := stateCounts(env.r)
+	if queue != 0 || staging != 0 {
+		t.Fatalf("queue/staging = %d/%d, want 0/0", queue, staging)
+	}
+	if pending[dropInvalidSequence] != 2 || len(pending) != 1 {
+		t.Fatalf("pending drops = %+v, want invalid-sequence 2 only", pending)
+	}
+
+	env.clk.Advance(writerInterval)
+	obs := env.store.next(t)
+	if obs.err != nil || len(obs.batch.Events) != 0 {
+		t.Fatalf("batch = %+v, err %v", obs.batch, obs.err)
+	}
+	if len(obs.batch.Drops) != 1 || obs.batch.Drops[0].Reason != dropInvalidSequence || obs.batch.Drops[0].Records != 2 {
+		t.Fatalf("batch drops = %+v, want invalid-sequence 2", obs.batch.Drops)
+	}
+	env.waitForTimer(batchGap)
+	drops := dropsByReason(t, env.db)
+	if drops[dropInvalidSequence] != 2 || len(drops) != 1 {
+		t.Fatalf("stored drops = %+v, want invalid-sequence 2 only", drops)
+	}
+	if events := readEvents(t, env.db); len(events) != 0 {
+		t.Fatalf("stored events = %d, want 0", len(events))
+	}
+	if runs := readRuns(t, env.db); len(runs) != 0 {
+		t.Fatalf("stored runs = %d, want 0", len(runs))
+	}
+	if daily := readDaily(t, env.db); len(daily) != 0 {
+		t.Fatalf("stored daily rows = %d, want 0", len(daily))
+	}
+
+	env.clk.Advance(batchGap)
+	env.waitForTimer(writerInterval)
+	valid := logsRequestBytes(t,
+		resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+			"devflow.session": anyString("invalid-key"),
+		}),
+			testLogRecord("user_prompt", 0, at, map[string]*commonv1.AnyValue{"prompt_length": anyInt(5)}),
+			testLogRecord("user_prompt", 0, at, map[string]*commonv1.AnyValue{"prompt_length": anyInt(99)}),
+		),
+	)
+	recorder = postOTLP(t, env.r, otelLogsPath, signalLogs, valid, nil)
+	info = decodeLogsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 0 || info.message != "" {
+		t.Fatalf("valid response = %+v, want 200 without partial success", info)
+	}
+	queue, staging, pending = stateCounts(env.r)
+	if queue != 2 || staging != 0 || len(pending) != 0 {
+		t.Fatalf("queue/staging/drops = %d/%d/%+v, want 2/0/none", queue, staging, pending)
+	}
+	env.clk.Advance(writerInterval)
+	obs = env.store.next(t)
+	if obs.err != nil || len(obs.batch.Events) != 2 || obs.result.InsertedEvents != 1 {
+		t.Fatalf("valid batch = %+v, result %+v, err %v; want 2 events, 1 inserted", obs.batch, obs.result, obs.err)
+	}
+	env.waitForTimer(batchGap)
+	drops = dropsByReason(t, env.db)
+	if drops[dropInvalidSequence] != 2 || len(drops) != 1 {
+		t.Fatalf("stored drops after valid batch = %+v, want invalid-sequence 2 only", drops)
+	}
+	events := readEvents(t, env.db)
+	if len(events) != 1 || events[0].Sequence != 0 {
+		t.Fatalf("stored events = %+v, want one event with sequence 0", events)
+	}
+	env.stop()
+}
+
 func TestWriterStopDrainsQueuedRecords(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)

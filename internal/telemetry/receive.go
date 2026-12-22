@@ -167,6 +167,10 @@ func (r *receiver) serve(w http.ResponseWriter, req *http.Request, signal signal
 				drops[dropNotKept]++
 				continue
 			}
+			if !raw.sequenceValid {
+				drops[dropInvalidSequence]++
+				continue
+			}
 			kept = append(kept, keptRecord{key: raw.key, kind: recordEvent, event: event})
 		case recordPoint:
 			point, ok := WhitelistPoint(raw.point)

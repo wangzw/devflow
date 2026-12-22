@@ -216,29 +216,30 @@ func TestParseMetricsRequestSumExponentialHistogramAndSummary(t *testing.T) {
 }
 
 // TestEventSequenceDoubleOverflow checks double sequence conversion and
-// out-of-range values falling back to zero.
+// marks out-of-range values invalid.
 func TestEventSequenceDoubleOverflow(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 	cases := []struct {
-		name  string
-		value *commonv1.AnyValue
-		want  int64
+		name      string
+		value     *commonv1.AnyValue
+		want      int64
+		wantValid bool
 	}{
-		{"fractional double", anyDouble(3.9), 3},
-		{"negative double", anyDouble(-4.7), -4},
-		{"min int64 double", anyDouble(-math.Exp2(63)), math.MinInt64},
-		{"max representing double", anyDouble(math.Exp2(63) - 1024), math.MaxInt64 - 1023},
-		{"max int64 boundary overflow", anyDouble(math.Exp2(63)), 0},
-		{"large positive overflow", anyDouble(math.MaxFloat64), 0},
-		{"large negative overflow", anyDouble(-math.MaxFloat64), 0},
-		{"positive infinity", anyDouble(math.Inf(1)), 0},
-		{"negative infinity", anyDouble(math.Inf(-1)), 0},
-		{"not a number", anyDouble(math.NaN()), 0},
-		{"string overflow", anyString("9223372036854775808"), 0},
-		{"string negative", anyString("-5"), -5},
-		{"int", anyInt(math.MaxInt64), math.MaxInt64},
-		{"bool", anyBool(true), 0},
+		{"fractional double", anyDouble(3.9), 3, true},
+		{"negative double", anyDouble(-4.7), -4, true},
+		{"min int64 double", anyDouble(-math.Exp2(63)), math.MinInt64, true},
+		{"max representing double", anyDouble(math.Exp2(63) - 1024), math.MaxInt64 - 1023, true},
+		{"max int64 boundary overflow", anyDouble(math.Exp2(63)), 0, false},
+		{"large positive overflow", anyDouble(math.MaxFloat64), 0, false},
+		{"large negative overflow", anyDouble(-math.MaxFloat64), 0, false},
+		{"positive infinity", anyDouble(math.Inf(1)), 0, false},
+		{"negative infinity", anyDouble(math.Inf(-1)), 0, false},
+		{"not a number", anyDouble(math.NaN()), 0, false},
+		{"string overflow", anyString("9223372036854775808"), 0, false},
+		{"string negative", anyString("-5"), -5, true},
+		{"int", anyInt(math.MaxInt64), math.MaxInt64, true},
+		{"bool", anyBool(true), 0, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -255,6 +256,93 @@ func TestEventSequenceDoubleOverflow(t *testing.T) {
 			}
 			if got := records[0].event.Sequence; got != tc.want {
 				t.Errorf("event sequence = %d, want %d", got, tc.want)
+			}
+			if got := records[0].sequenceValid; got != tc.wantValid {
+				t.Errorf("sequence valid = %v, want %v", got, tc.wantValid)
+			}
+		})
+	}
+}
+
+func logRecordWithoutSequence(eventName string, at time.Time) *logsv1.LogRecord {
+	return &logsv1.LogRecord{
+		TimeUnixNano: uint64(at.UTC().UnixNano()),
+		Attributes: keyValues(map[string]*commonv1.AnyValue{
+			"event.name":      anyString(eventName),
+			"event.timestamp": anyString(at.UTC().Format(time.RFC3339Nano)),
+		}),
+	}
+}
+
+// TestEventSequenceValidity checks which event.sequence values are valid on
+// both the direct and streaming decode paths.
+func TestEventSequenceValidity(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name      string
+		value     *commonv1.AnyValue
+		missing   bool
+		want      int64
+		wantValid bool
+	}{
+		{"explicit zero", anyInt(0), false, 0, true},
+		{"positive int", anyInt(7), false, 7, true},
+		{"negative int", anyInt(-5), false, -5, true},
+		{"max int64", anyInt(math.MaxInt64), false, math.MaxInt64, true},
+		{"min int64", anyInt(math.MinInt64), false, math.MinInt64, true},
+		{"fractional double", anyDouble(3.9), false, 3, true},
+		{"negative double", anyDouble(-4.7), false, -4, true},
+		{"min int64 double", anyDouble(-math.Exp2(63)), false, math.MinInt64, true},
+		{"max representing double", anyDouble(math.Exp2(63) - 1024), false, math.MaxInt64 - 1023, true},
+		{"decimal string", anyString("9"), false, 9, true},
+		{"zero string", anyString("0"), false, 0, true},
+		{"negative string", anyString("-5"), false, -5, true},
+		{"max int64 string", anyString("9223372036854775807"), false, math.MaxInt64, true},
+		{"missing", nil, true, 0, false},
+		{"bool", anyBool(true), false, 0, false},
+		{"non-scalar array", &commonv1.AnyValue{Value: &commonv1.AnyValue_ArrayValue{ArrayValue: &commonv1.ArrayValue{}}}, false, 0, false},
+		{"not a number", anyDouble(math.NaN()), false, 0, false},
+		{"positive infinity", anyDouble(math.Inf(1)), false, 0, false},
+		{"negative infinity", anyDouble(math.Inf(-1)), false, 0, false},
+		{"double overflow positive", anyDouble(math.MaxFloat64), false, 0, false},
+		{"double overflow negative", anyDouble(-math.MaxFloat64), false, 0, false},
+		{"double upper boundary", anyDouble(math.Exp2(63)), false, 0, false},
+		{"string overflow", anyString("9223372036854775808"), false, 0, false},
+		{"string negative overflow", anyString("-9223372036854775809"), false, 0, false},
+		{"string non-integer", anyString("1.5"), false, 0, false},
+		{"string empty", anyString(""), false, 0, false},
+		{"string whitespace", anyString(" 5"), false, 0, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var record *logsv1.LogRecord
+			if tc.missing {
+				record = logRecordWithoutSequence("user_prompt", at)
+			} else {
+				record = testLogRecord("user_prompt", 0, at, map[string]*commonv1.AnyValue{
+					"event.sequence": tc.value,
+				})
+			}
+			raw := logsRequestBytes(t, resourceLogs(resourceWithAttrs(nil), record))
+			direct, _, err := parseLogsRequest(raw)
+			if err != nil {
+				t.Fatalf("parseLogsRequest: %v", err)
+			}
+			streamed, err := streamLogsRequest(raw)
+			if err != nil {
+				t.Fatalf("streamLogsRequest: %v", err)
+			}
+			for source, records := range map[string][]rawRecord{"direct": direct, "streaming": streamed} {
+				if len(records) != 1 {
+					t.Fatalf("%s records = %d, want 1", source, len(records))
+				}
+				if got := records[0].event.Sequence; got != tc.want {
+					t.Errorf("%s event sequence = %d, want %d", source, got, tc.want)
+				}
+				if got := records[0].sequenceValid; got != tc.wantValid {
+					t.Errorf("%s sequence valid = %v, want %v", source, got, tc.wantValid)
+				}
 			}
 		})
 	}

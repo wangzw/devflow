@@ -30,19 +30,21 @@ const (
 	// recordBaseBytes approximates the non-string memory of one queued record.
 	recordBaseBytes = 64
 
-	dropNoSessionKey = "no-session-key"
-	dropTooMany      = "too-many"
-	dropRateLimited  = "rate-limited"
-	dropBufferFull   = "buffer-full"
-	dropQueueFull    = "queue-full"
-	dropNotKept      = "not-kept"
-	dropUnregistered = "unregistered"
-	dropWriteFailed  = "write-failed"
-	dropStopped      = "stopped"
+	dropNoSessionKey    = "no-session-key"
+	dropInvalidSequence = "invalid-sequence"
+	dropTooMany         = "too-many"
+	dropRateLimited     = "rate-limited"
+	dropBufferFull      = "buffer-full"
+	dropQueueFull       = "queue-full"
+	dropNotKept         = "not-kept"
+	dropUnregistered    = "unregistered"
+	dropWriteFailed     = "write-failed"
+	dropStopped         = "stopped"
 )
 
 var requestDropReasons = []string{
 	dropNoSessionKey,
+	dropInvalidSequence,
 	dropTooMany,
 	dropRateLimited,
 	dropBufferFull,

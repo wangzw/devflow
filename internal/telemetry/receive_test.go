@@ -320,6 +320,146 @@ func TestReceiveNoSessionKeyAndNotKept(t *testing.T) {
 	}
 }
 
+func TestReceiveInvalidSequenceDrop(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 18, 9, 59, 0, 0, time.UTC)
+
+	t.Run("missing and invalid sequences are dropped and counted", func(t *testing.T) {
+		t.Parallel()
+		clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+		lookup := newFakeLookup()
+		lookup.set("key-1", 3)
+		r, _ := newTestReceiver(t, clk, lookup)
+		body := logsRequestBytes(t, resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+			"devflow.session": anyString("key-1"),
+		}),
+			logRecordWithoutSequence("user_prompt", at),
+			testLogRecord("user_prompt", 0, at, map[string]*commonv1.AnyValue{"event.sequence": anyString("oops")}),
+			testLogRecord("user_prompt", 0, at, map[string]*commonv1.AnyValue{"event.sequence": anyBool(true)}),
+			testLogRecord("user_prompt", 0, at, map[string]*commonv1.AnyValue{"event.sequence": anyString("9223372036854775808")}),
+			testLogRecord("user_prompt", 0, at, map[string]*commonv1.AnyValue{"event.sequence": anyString("1.5")}),
+		))
+		recorder := postOTLP(t, r, otelLogsPath, signalLogs, body, nil)
+		info := decodeLogsPartial(t, recorder)
+		if info.status != http.StatusOK || info.rejected != 5 {
+			t.Fatalf("response = %+v, want 200 rejected 5", info)
+		}
+		if !strings.Contains(info.message, dropInvalidSequence+"=5") {
+			t.Errorf("message = %q, want %s=5", info.message, dropInvalidSequence)
+		}
+		queue, staging, drops := stateCounts(r)
+		if queue != 0 || staging != 0 {
+			t.Fatalf("queue/staging = %d/%d, want 0/0", queue, staging)
+		}
+		if drops[dropInvalidSequence] != 5 || len(drops) != 1 {
+			t.Fatalf("drops = %+v, want invalid-sequence 5 only", drops)
+		}
+	})
+
+	t.Run("valid sequences and duplicates are kept", func(t *testing.T) {
+		t.Parallel()
+		clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+		lookup := newFakeLookup()
+		lookup.set("key-1", 3)
+		r, _ := newTestReceiver(t, clk, lookup)
+		body := logsRequestBytes(t, resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+			"devflow.session": anyString("key-1"),
+		}),
+			testLogRecord("user_prompt", 0, at, map[string]*commonv1.AnyValue{"prompt_length": anyInt(5)}),
+			testLogRecord("user_prompt", 0, at, map[string]*commonv1.AnyValue{"prompt_length": anyInt(6)}),
+			testLogRecord("user_prompt", -1, at, map[string]*commonv1.AnyValue{"prompt_length": anyInt(7)}),
+			testLogRecord("user_prompt", 0, at, map[string]*commonv1.AnyValue{
+				"event.sequence": anyDouble(3.9),
+				"prompt_length":  anyInt(8),
+			}),
+			testLogRecord("user_prompt", 0, at, map[string]*commonv1.AnyValue{
+				"event.sequence": anyString("9"),
+				"prompt_length":  anyInt(9),
+			}),
+		))
+		recorder := postOTLP(t, r, otelLogsPath, signalLogs, body, nil)
+		info := decodeLogsPartial(t, recorder)
+		if info.status != http.StatusOK || info.rejected != 0 || info.message != "" {
+			t.Fatalf("response = %+v, want 200 without partial success", info)
+		}
+		queue, staging, drops := stateCounts(r)
+		if queue != 5 || staging != 0 {
+			t.Fatalf("queue/staging = %d/%d, want 5/0", queue, staging)
+		}
+		if len(drops) != 0 {
+			t.Fatalf("drops = %+v, want none", drops)
+		}
+	})
+
+	t.Run("unsaved events and metrics are unaffected", func(t *testing.T) {
+		t.Parallel()
+		clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+		lookup := newFakeLookup()
+		lookup.set("key-1", 3)
+		r, _ := newTestReceiver(t, clk, lookup)
+		body := logsRequestBytes(t, resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+			"devflow.session": anyString("key-1"),
+		}),
+			testLogRecord("safety_event", 0, at, map[string]*commonv1.AnyValue{"event.sequence": anyString("bad")}),
+			logRecordWithoutSequence("safety_event", at),
+			logRecordWithoutSequence("user_prompt", at),
+		))
+		recorder := postOTLP(t, r, otelLogsPath, signalLogs, body, nil)
+		info := decodeLogsPartial(t, recorder)
+		if info.status != http.StatusOK || info.rejected != 1 {
+			t.Fatalf("response = %+v, want 200 rejected 1", info)
+		}
+		if !strings.Contains(info.message, dropInvalidSequence+"=1") {
+			t.Errorf("message = %q, want %s=1", info.message, dropInvalidSequence)
+		}
+
+		metrics := metricsRequestBytes(t, resourceMetrics(resourceWithAttrs(map[string]*commonv1.AnyValue{
+			"devflow.session": anyString("key-1"),
+		}), gaugeMetric("claude_code.active_time.total", numberDataPoint(at, at, 1, map[string]*commonv1.AnyValue{
+			"type":           anyString("user"),
+			"event.sequence": anyBool(true),
+		}))))
+		recorder = postOTLP(t, r, otelMetricsPath, signalMetrics, metrics, nil)
+		info = decodeMetricsPartial(t, recorder)
+		if info.status != http.StatusOK || info.rejected != 0 {
+			t.Fatalf("metrics response = %+v, want 200 without partial success", info)
+		}
+
+		queue, staging, drops := stateCounts(r)
+		if queue != 1 || staging != 0 {
+			t.Fatalf("queue/staging = %d/%d, want 1/0", queue, staging)
+		}
+		if drops[dropNotKept] != 2 || drops[dropInvalidSequence] != 1 || len(drops) != 2 {
+			t.Fatalf("drops = %+v, want not-kept 2 and invalid-sequence 1", drops)
+		}
+	})
+
+	t.Run("no session key takes precedence", func(t *testing.T) {
+		t.Parallel()
+		clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+		r, _ := newTestReceiver(t, clk, newFakeLookup())
+		body := logsRequestBytes(t, resourceLogs(resourceWithAttrs(nil),
+			logRecordWithoutSequence("user_prompt", at),
+			testLogRecord("user_prompt", 0, at, map[string]*commonv1.AnyValue{"event.sequence": anyString("oops")}),
+		))
+		recorder := postOTLP(t, r, otelLogsPath, signalLogs, body, nil)
+		info := decodeLogsPartial(t, recorder)
+		if info.status != http.StatusOK || info.rejected != 2 {
+			t.Fatalf("response = %+v, want 200 rejected 2", info)
+		}
+		if !strings.Contains(info.message, dropNoSessionKey+"=2") || strings.Contains(info.message, dropInvalidSequence) {
+			t.Errorf("message = %q, want %s=2 without %s", info.message, dropNoSessionKey, dropInvalidSequence)
+		}
+		queue, staging, drops := stateCounts(r)
+		if queue != 0 || staging != 0 {
+			t.Fatalf("queue/staging = %d/%d, want 0/0", queue, staging)
+		}
+		if drops[dropNoSessionKey] != 2 || len(drops) != 1 {
+			t.Fatalf("drops = %+v, want no-session-key 2 only", drops)
+		}
+	})
+}
+
 func TestReceiveTooMany(t *testing.T) {
 	t.Parallel()
 	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))

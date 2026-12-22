@@ -33,12 +33,13 @@ const (
 )
 
 type rawRecord struct {
-	key       string
-	hasKey    bool
-	kind      recordKind
-	supported bool
-	event     LogRecord
-	point     MetricPoint
+	key           string
+	hasKey        bool
+	kind          recordKind
+	supported     bool
+	sequenceValid bool
+	event         LogRecord
+	point         MetricPoint
 }
 
 type rawCollector struct {
@@ -174,14 +175,16 @@ func logRecord(key string, hasKey bool, record *logsv1.LogRecord) rawRecord {
 	if attrName, ok := attrs["event.name"]; ok && attrName.Kind == ValueString && attrName.Str != "" {
 		name = attrName.Str
 	}
+	sequence, sequenceValid := eventSequence(attrs)
 	return rawRecord{
-		key:       key,
-		hasKey:    hasKey,
-		kind:      recordEvent,
-		supported: true,
+		key:           key,
+		hasKey:        hasKey,
+		kind:          recordEvent,
+		supported:     true,
+		sequenceValid: sequenceValid,
 		event: LogRecord{
 			Name:     name,
-			Sequence: eventSequence(attrs),
+			Sequence: sequence,
 			At:       eventTime(attrs, record.GetTimeUnixNano(), record.GetObservedTimeUnixNano()),
 			Attrs:    attrs,
 		},
@@ -248,28 +251,28 @@ func attributeValue(value *commonv1.AnyValue) (AttributeValue, bool) {
 	}
 }
 
-func eventSequence(attrs map[string]AttributeValue) int64 {
+func eventSequence(attrs map[string]AttributeValue) (int64, bool) {
 	value, ok := attrs["event.sequence"]
 	if !ok {
-		return 0
+		return 0, false
 	}
 	switch value.Kind {
 	case ValueInt:
-		return value.Int
+		return value.Int, true
 	case ValueDouble:
 		if math.IsNaN(value.Double) || math.IsInf(value.Double, 0) ||
 			value.Double < -9223372036854775808.0 || value.Double >= 9223372036854775808.0 {
-			return 0
+			return 0, false
 		}
-		return int64(value.Double)
+		return int64(value.Double), true
 	case ValueString:
 		parsed, err := strconv.ParseInt(value.Str, 10, 64)
 		if err != nil {
-			return 0
+			return 0, false
 		}
-		return parsed
+		return parsed, true
 	default:
-		return 0
+		return 0, false
 	}
 }
 
