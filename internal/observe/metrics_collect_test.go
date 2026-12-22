@@ -1463,8 +1463,8 @@ func TestMetricsCollectTargetFilter(t *testing.T) {
 			t.Errorf("Report calls = %+v, want only main", reportCalls)
 		}
 		for _, sample := range result.samples {
-			if sample.Labels["target"] != "main" {
-				t.Errorf("sample after target filter has target %q: %+v", sample.Labels["target"], sample)
+			if sampleTarget, hasTarget := sample.Labels["target"]; hasTarget && sampleTarget != "main" {
+				t.Errorf("sample after target filter has target %q: %+v", sampleTarget, sample)
 			}
 		}
 		collectTestRequireScalar(t, result.samples, metricsNameQueueDepth,
@@ -1479,8 +1479,19 @@ func TestMetricsCollectTargetFilter(t *testing.T) {
 			collectTestLabels(project, "main", "result", "passed"))
 		collectTestRequireNoSample(t, result.samples, "devflow_check_run_duration_seconds",
 			collectTestLabels(project, "other", "result", "passed"))
-		for _, name := range []string{metricsNameOperationDuration, metricsNameEventsWait, metricsNameGitHubRequest} {
-			collectTestRequireNoMetric(t, result.samples, name)
+		untargeted := []struct {
+			name   string
+			labels map[string]string
+		}{
+			{metricsNameOperationDuration, map[string]string{"operation": "observe.train", "status": "200", "project": project}},
+			{metricsNameEventsWait, map[string]string{"operation": "observe.changes", "project": project}},
+			{metricsNameGitHubRequest, map[string]string{"method": "BranchHead", "outcome": "ok", "project": project}},
+		}
+		for _, want := range untargeted {
+			sample := collectTestRequireHistogram(t, result.samples, want.name, want.labels)
+			if _, hasTarget := sample.Labels["target"]; hasTarget {
+				t.Errorf("%s retained sample carries a target label: %+v", want.name, sample)
+			}
 		}
 	})
 

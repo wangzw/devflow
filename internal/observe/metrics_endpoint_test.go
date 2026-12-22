@@ -390,8 +390,13 @@ func TestObserveMetricsEndpointProjectAndTargetFilters(t *testing.T) {
 		if strings.Contains(body, `target="side"`) {
 			t.Errorf("body leaked side target samples:\n%s", body)
 		}
-		if strings.Contains(body, "devflow_operation_duration_seconds") {
-			t.Errorf("target filter kept unlabelled operation histogram:\n%s", body)
+		for _, want := range []string{
+			`devflow_operation_duration_seconds_count{operation="observe.metrics",project="acme/app",status="200"} 1`,
+			`devflow_operation_duration_seconds_count{operation="observe.metrics",project="beta/repo",status="200"} 1`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("body missing untargeted process histogram %q\n%s", want, body)
+			}
 		}
 	})
 
@@ -406,7 +411,10 @@ func TestObserveMetricsEndpointProjectAndTargetFilters(t *testing.T) {
 		if !strings.Contains(body, `devflow_queue_depth{project="acme/app",target="main"} 1`) {
 			t.Errorf("body missing selected sample:\n%s", body)
 		}
-		for _, forbidden := range []string{projectB, `target="side"`, "devflow_operation_duration_seconds"} {
+		if !strings.Contains(body, `devflow_operation_duration_seconds_count{operation="observe.metrics",project="acme/app",status="200"} 1`) {
+			t.Errorf("body missing untargeted process histogram for acme/app:\n%s", body)
+		}
+		for _, forbidden := range []string{projectB, `target="side"`} {
 			if strings.Contains(body, forbidden) {
 				t.Errorf("body contains %q:\n%s", forbidden, body)
 			}

@@ -729,8 +729,10 @@ func (s *metricsService) processHistogramSamples(ctx context.Context, projectFil
 		if projectFilter != "" && project != projectFilter {
 			continue
 		}
-		if targetFilter != "" && target != targetFilter {
-			continue
+		if targetFilter != "" {
+			if labelTarget, hasTarget := labels["target"]; hasTarget && labelTarget != targetFilter {
+				continue
+			}
 		}
 		if err := metricsValidateProcessHistogram(def, labels, histogram); err != nil {
 			s.logCollectFailed(ctx, project, target, fmt.Errorf("histogram %q: %w", histogram.Name, err))
