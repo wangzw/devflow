@@ -185,15 +185,24 @@ func (w *writer) endServiceWaits(itemIDs []ItemID, kinds []string) error {
 	if len(itemIDs) == 0 {
 		return nil
 	}
-	query := w.tx.Select("id, started_at").Model(&waitRow{}).
-		Where("item_id IN ? AND ended_at IS NULL", writeIDValues(itemIDs))
-	if len(kinds) > 0 {
-		query = query.Where("kind IN ?", kinds)
-	}
 	var rows []waitRow
-	if err := query.Order("id ASC").Find(&rows).Error; err != nil {
-		return fmt.Errorf("ledger: loading service waits: %w", err)
+	err := forEachIDChunk(itemIDs, func(chunk []ItemID) error {
+		query := w.tx.Select("id, started_at").Model(&waitRow{}).
+			Where("item_id IN ? AND ended_at IS NULL", writeIDValues(chunk))
+		if len(kinds) > 0 {
+			query = query.Where("kind IN ?", kinds)
+		}
+		var chunkRows []waitRow
+		if err := query.Order("id ASC").Find(&chunkRows).Error; err != nil {
+			return fmt.Errorf("ledger: loading service waits: %w", err)
+		}
+		rows = append(rows, chunkRows...)
+		return nil
+	})
+	if err != nil {
+		return err
 	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 	for _, row := range rows {
 		if err := w.tx.Model(&waitRow{}).
 			Where("id = ?", row.ID).
@@ -269,7 +278,14 @@ func (w *writer) touch(ids ...ItemID) error {
 		return nil
 	}
 	var rows []itemRow
-	if err := w.tx.Where("id IN ?", writeIDValues(base)).Find(&rows).Error; err != nil {
+	if err := forEachIDChunk(base, func(chunk []ItemID) error {
+		var chunkRows []itemRow
+		if err := w.tx.Where("id IN ?", writeIDValues(chunk)).Find(&chunkRows).Error; err != nil {
+			return err
+		}
+		rows = append(rows, chunkRows...)
+		return nil
+	}); err != nil {
 		return err
 	}
 	found := make(map[ItemID]bool, len(rows))
@@ -287,8 +303,15 @@ func (w *writer) touch(ids ...ItemID) error {
 		}
 	}
 	var waiters []dependencyRow
-	if err := w.tx.Model(&dependencyRow{}).Select("item_id").
-		Where("depends_on IN ?", writeIDValues(base)).Find(&waiters).Error; err != nil {
+	if err := forEachIDChunk(base, func(chunk []ItemID) error {
+		var chunkWaiters []dependencyRow
+		if err := w.tx.Model(&dependencyRow{}).Select("item_id").
+			Where("depends_on IN ?", writeIDValues(chunk)).Find(&chunkWaiters).Error; err != nil {
+			return err
+		}
+		waiters = append(waiters, chunkWaiters...)
+		return nil
+	}); err != nil {
 		return err
 	}
 	for _, dep := range waiters {

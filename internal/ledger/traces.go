@@ -200,30 +200,43 @@ func (s *service) Traces(tx *gorm.DB, ids []ItemID) (map[ItemID][]OriginTrace, e
 		return out, nil
 	}
 	unique := loadUniqueIDs(ids)
-	rawIDs := loadInt64Items(unique)
 	var rows []traceReadRow
-	if err := tx.Raw(`
+	if err := forEachIDChunk(unique, func(chunk []ItemID) error {
+		var chunkRows []traceReadRow
+		if err := tx.Raw(`
 		SELECT ot.event_id AS event_id, ot.item_id AS item_id, ot.state AS state,
 		       ot.detail AS detail, ot.traced_at AS traced_at, e.position AS position
 		FROM origin_traces AS ot
 		JOIN events AS e ON e.id = ot.event_id
 		WHERE ot.item_id IN ? AND e.deleted_at IS NULL
 		ORDER BY ot.item_id ASC, e.position ASC, ot.event_id ASC
-	`, rawIDs).Scan(&rows).Error; err != nil {
-		return nil, fmt.Errorf("ledger: loading origin traces: %w", err)
+	`, loadInt64Items(chunk)).Scan(&chunkRows).Error; err != nil {
+			return fmt.Errorf("ledger: loading origin traces: %w", err)
+		}
+		rows = append(rows, chunkRows...)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	if len(rows) == 0 {
 		return out, nil
 	}
 
 	var latestRows []traceLatestLandingRow
-	if err := tx.Raw(`
+	if err := forEachIDChunk(unique, func(chunk []ItemID) error {
+		var chunkRows []traceLatestLandingRow
+		if err := tx.Raw(`
 		SELECT id AS id, item_id AS item_id, position AS position
 		FROM events
 		WHERE item_id IN ? AND event = ? AND deleted_at IS NULL
 		ORDER BY item_id ASC, position ASC, id ASC
-	`, rawIDs, string(EventLanded)).Scan(&latestRows).Error; err != nil {
-		return nil, fmt.Errorf("ledger: loading latest landings: %w", err)
+	`, loadInt64Items(chunk), string(EventLanded)).Scan(&chunkRows).Error; err != nil {
+			return fmt.Errorf("ledger: loading latest landings: %w", err)
+		}
+		latestRows = append(latestRows, chunkRows...)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	latest := make(map[ItemID]EventID, len(unique))
 	latestPosition := make(map[ItemID]int, len(unique))
@@ -253,9 +266,16 @@ func (s *service) Traces(tx *gorm.DB, ids []ItemID) (map[ItemID][]OriginTrace, e
 	}
 
 	var fixRows []originTraceFixRow
-	if err := tx.Where("event_id IN ?", eventIDs).
-		Order("event_id ASC, fix_commit ASC").Find(&fixRows).Error; err != nil {
-		return nil, fmt.Errorf("ledger: loading origin trace fixes: %w", err)
+	if err := forEachIDChunk(eventIDs, func(chunk []int64) error {
+		var rows []originTraceFixRow
+		if err := tx.Where("event_id IN ?", chunk).
+			Order("event_id ASC, fix_commit ASC").Find(&rows).Error; err != nil {
+			return fmt.Errorf("ledger: loading origin trace fixes: %w", err)
+		}
+		fixRows = append(fixRows, rows...)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	fixesByEvent := make(map[EventID][]TraceFix, len(eventIDs))
 	for _, row := range fixRows {
@@ -273,9 +293,16 @@ func (s *service) Traces(tx *gorm.DB, ids []ItemID) (map[ItemID][]OriginTrace, e
 	linesByEvent := make(map[EventID][]TraceLine, len(readyEventIDs))
 	if len(readyEventIDs) > 0 {
 		var lineRows []originTraceLineRow
-		if err := tx.Where("event_id IN ?", readyEventIDs).
-			Order(`event_id ASC, fix_commit ASC, "commit" ASC`).Find(&lineRows).Error; err != nil {
-			return nil, fmt.Errorf("ledger: loading origin trace lines: %w", err)
+		if err := forEachIDChunk(readyEventIDs, func(chunk []int64) error {
+			var rows []originTraceLineRow
+			if err := tx.Where("event_id IN ?", chunk).
+				Order(`event_id ASC, fix_commit ASC, "commit" ASC`).Find(&rows).Error; err != nil {
+				return fmt.Errorf("ledger: loading origin trace lines: %w", err)
+			}
+			lineRows = append(lineRows, rows...)
+			return nil
+		}); err != nil {
+			return nil, err
 		}
 		for _, row := range lineRows {
 			if row.OriginItemID != nil && *row.OriginItemID == itemByEvent[row.EventID] {
