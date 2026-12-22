@@ -16,14 +16,14 @@ issue 和评论怎样写、工作分支怎样命名，照 develop-convention 的
 
 ## devflow 是什么
 
-devflow 是在本机一直运行的一个服务，为几个 Claude Code 会话记下工作做到了哪里，并把它们自己不容易得知的变化告诉它们。一台机器一个，管本机登记过的全部项目。合并列车（train）是服务内的模块，默认关闭，配置 `train.enabled: true` 后装配，不另装或另起服务；观察面（observe）同样默认关闭，显式启用后提供只读 HTTP 接口，不导出 MCP 工具。会话只通过 MCP 工具使用它：
+devflow 是在本机一直运行的一个服务，为几个 Claude Code 会话记下工作做到了哪里，并把它们自己不容易得知的变化告诉它们。一台机器一个，管本机登记过的全部项目。合并列车（train）是服务内的模块，默认启用，显式设置 `train.enabled: false` 才关闭，不另装或另起服务；观察面（observe）同样默认启用，提供只读 HTTP 接口，不导出 MCP 工具，显式设置 `observe.enabled: false` 才关闭。观察面依赖合并列车，关闭合并列车时要同时关闭观察面，否则配置校验拒绝启动。会话只通过 MCP 工具使用它：
 
 | | 做什么 | 会话用的工具 |
 |---|---|---|
 | 记账 | 保存任务、单元和工作项，以及它们各自经过的事，例如派发、开工、送审和落地。任何会话都能查到一项工作停在哪里 | `ledger` 开头的工具 |
 | 通知 | 等的依赖满足了、单元落地了、issue 有新评论、目标分支的 CI 失败时，为负责的会话保存一条通知，由会话来查 | `notify.list` |
 | 对账 | 拿 GitHub、git 和流程的预期与账比对，对不上的和停住太久的，作为异常告诉负责的会话 | `reconcile` 开头的工具 |
-| 合并列车 | 为批准的单元排队合并段、运行必需检查并落地；默认关闭，`train.enabled: true` 时启用 | `train` 开头的工具 |
+| 合并列车 | 为批准的单元排队合并段、运行必需检查并落地；默认启用，`train.enabled: false` 时关闭 | `train` 开头的工具 |
 
 会话先用 `session.register` 登记自己的名字，才能使用这些工具。工具在这里写成带点的名字；在 Claude Code 里显示的名字是 `mcp__devflow__` 加工具名，其中的点换成下划线，例如 `mcp__devflow__ledger_record`，调用时用它。`train` 开头的工具由同一个 `devflow` MCP 服务提供，显示名同样是 `mcp__devflow__` 加工具名，例如 `train.status` 显示为 `mcp__devflow__train_status`；没有单独的合并列车服务或 MCP 前缀。`train.event` 是同一个 `devflow` MCP 服务的事件来源，不是工具；`train.watch` 只提供 HTTP SSE，不是 MCP 工具。工具失败时返回统一的 `internal/apperr.Error` 错误响应，`type` 的唯一前缀是 `urn:devflow:<code>`，错误码来自最终 29-code 目录，`detail` 写明原因；会话按错误码和 `detail` 处理。用户另有一个只读的网页 Dashboard，看等自己决定的事、进展和异常。
 
@@ -34,7 +34,7 @@ devflow 是在本机一直运行的一个服务，为几个 Claude Code 会话�
 - 判断和安排。它不提示下一步该做什么，也不改正发现的问题。需要判断的事由 Agent 决定，下一步做什么以这里和角色文件为准。
 - 传递会话之间的消息。派发、送审、退回和批准，都由会话自己发消息告诉对方。
 - 改动 GitHub 和 git。开 issue、改标签、推送和清理分支都由会话做。
-- 检查和落地合并段，这由 devflow 内的 train 模块负责（配置 `train.enabled: true` 后装配）。合并段是为一个批准的单元构建、提交给 train 模块的一段提交。devflow 在合并段进入目标分支之后登记落地。
+- 检查和落地合并段，这由 devflow 内的 train 模块负责（默认启用，可由配置显式关闭）。合并段是为一个批准的单元构建、提交给 train 模块的一段提交。devflow 在合并段进入目标分支之后登记落地。
 
 ## 角色和分工
 

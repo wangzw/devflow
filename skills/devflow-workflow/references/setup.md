@@ -7,22 +7,18 @@
 都由用户做：
 
 1. 用 `git --version` 检查。需要 git 2.41 或更新的版本：改动规模按提交读 `.gitattributes`，更早的版本上算不出来，服务的其他功能照常。没有 git 或版本低于 2.41 的，先安装或升级到 2.41 或更新的版本，再继续后面的步骤。
-2. 安装 devflow 服务和这个 skill，步骤见 https://github.com/wangzw/devflow 的说明。两者用同一个版本：skill 是 `~/.claude/skills/devflow-workflow` 这个目录，规则文件在它里面，随它一起安装和更新。更新时先升级服务，再换掉整个目录，然后让会话重读 skill。Claude Code 用 2.1.330 或更新的版本，更早的版本里查询通知的定时任务 7 天就到期。devflow 只有一个服务和一个名为 `devflow` 的 MCP 服务；合并列车（train）和观察面（observe）都是服务内的模块，默认关闭，没有另外的服务需要安装、启动或配置 `.mcp.json`。
-3. 在服务的配置 `~/.config/devflow/config.yaml` 里写明规则文件的位置，并按需要启用模块，例如：
+2. 安装 devflow 服务和这个 skill，步骤见 https://github.com/wangzw/devflow 的说明。两者用同一个版本：skill 是 `~/.claude/skills/devflow-workflow` 这个目录，规则文件在它里面，随它一起安装和更新。更新时先升级服务，再换掉整个目录，然后让会话重读 skill。Claude Code 用 2.1.330 或更新的版本，更早的版本里查询通知的定时任务 7 天就到期。devflow 只有一个服务和一个名为 `devflow` 的 MCP 服务；合并列车（train）和观察面（observe）都是服务内的模块，默认启用，可在配置里显式关闭，没有另外的服务需要安装、启动或配置 `.mcp.json`。
+3. 在服务的配置 `~/.config/devflow/config.yaml` 里写明规则文件的位置，需要时调整模块开关，例如：
 
    ```yaml
    reconcile:
      rules: ~/.claude/skills/devflow-workflow/rules.yaml
-   train:
-     enabled: false
-   observe:
-     enabled: false
    ```
 
-   合并列车和观察面默认关闭。需要用合并列车的，把顶层 `train.enabled` 设为 `true`，启用后全部已登记项目使用 train 模块，其余配置项见下面的“合并列车”。需要观察面的，显式设置顶层 `observe.enabled: true`，配置全部在顶层 `observe.*`，不在 `train.*` 下，见下面的“观察面”。`train.*`、`observe.*` 和其余配置即使模块关闭也会校验，非法配置按 `config-error` 拒绝启动。配置不从环境变量取值，GitHub 凭据也不在配置里。
+   合并列车和观察面默认启用：配置文件里没有 `train` 或 `observe` 段，或者段里没写 `enabled`，都按启用处理，不需要显式写 `enabled: true`。要关闭的，显式设置顶层 `train.enabled: false` 或 `observe.enabled: false`；启用时全部已登记项目使用 train 模块，其余配置项见下面的“合并列车”。观察面依赖合并列车：有效配置里 observe 启用而 train 关闭时按 `config-error` 拒绝启动，关闭合并列车时要同时设置 `observe.enabled: false`，服务不会自动关闭观察面。观察面配置全部在顶层 `observe.*`，不在 `train.*` 下，见下面的“观察面”。`train.*`、`observe.*` 和其余配置即使模块关闭也会校验，非法配置按 `config-error` 拒绝启动。观察指标仍是可选：`observe.metrics` 缺省为 `false`，在默认启用的观察面上设置 `observe.metrics: true` 即可，不需要重复写 `observe.enabled: true`；显式设置 `observe.enabled: false` 时同时设置 `observe.metrics: true` 仍按 `config-error` 拒绝启动。配置不从环境变量取值，GitHub 凭据也不在配置里。
 4. GitHub 凭据使用本机 `gh auth login` 的登录，由服务共享客户端在第一次访问 GitHub 时按需执行 `gh auth token --hostname github.com` 取得；服务启动本身不请求 token，也不要求已经登录。确认托管程序的 `PATH` 含有 `git` 和 `gh` 所在的目录；没有登录时第一次需要访问 GitHub 的操作返回 `auth-error`，重新登录后下一轮继续。不需要 token 环境变量或配置项。
-5. 运行 `devflow serve --config ~/.config/devflow/config.yaml`（不写 `--config` 时用缺省路径），让它开机之后一直在运行。`devflow serve` 在前台运行，启动前会校验配置、检查数据库并按需迁移；托管配置由用户自行安装，devflow 不提供 `devflow setup` 或 `serve --daemon` 之类的安装命令。启动之后用 `curl -sS http://127.0.0.1:40700/health` 检查服务是否应答。服务只有一个进程、一个 SQLite 数据库、一个监听和一个名为 `devflow` 的 MCP 服务，启用 train 或 observe 不会另起进程或端口。
-6. 升级、迁移和回退：升级时先换服务，再换 skill；旧程序不认识新的迁移，不能只把程序换回旧版本继续使用同一个数据库。已有非空数据库且 schema 指纹缺失或变化时，`devflow serve` 和 `devflow migrate --config <配置文件>` 都会先在 `<data-dir>/backups/state-<UTC>.db` 保存迁移安全快照，再执行迁移，按 `host.backup-keep`（缺省 5）保留最新的若干份；迁移安全快照只用于升级回退，不是通用账备份。需要离线迁移时先停止服务，再运行 `devflow migrate --config <文件>`，它和 `serve` 使用同一把数据目录锁。升级、备份、回退以及旧配置键的对应关系见仓库的[迁移指南](https://github.com/wangzw/devflow/blob/main/docs/migration.md)。
+5. 运行 `devflow serve --config ~/.config/devflow/config.yaml`（不写 `--config` 时用缺省路径），让它开机之后一直在运行。`devflow serve` 在前台运行，启动前会校验配置、检查数据库并按需迁移；托管配置由用户自行安装，devflow 不提供 `devflow setup` 或 `serve --daemon` 之类的安装命令。启动之后用 `curl -sS http://127.0.0.1:40700/health` 检查服务是否应答。服务只有一个进程、一个 SQLite 数据库、一个监听和一个名为 `devflow` 的 MCP 服务，train 和 observe 模块不会另起进程或端口。
+6. 升级、迁移和回退：升级时先换服务，再换 skill；旧程序不认识新的迁移，不能只把程序换回旧版本继续使用同一个数据库。已有非空数据库且 schema 指纹缺失或变化时，`devflow serve` 和 `devflow migrate --config <配置文件>` 都会先在 `<data-dir>/backups/state-<UTC>.db` 保存迁移安全快照，再执行迁移，按 `host.backup-keep`（缺省 5）保留最新的若干份；迁移安全快照只用于升级回退，不是通用账备份。已有非空数据库首次在默认配置下启动时，会先保存一份迁移安全快照，再应用 train 迁移，schema 指纹随之改变；空数据库首次启动不保存快照，之后重复启动不再保存。已有 train 迁移记录的数据目录显式关闭 `train.enabled` 后，启动和 `devflow migrate` 仍接受已记录的 train 迁移，已发布的 train 迁移和 schema 指纹作为休眠 schema 保留，待执行的 train 迁移照常应用，已有的 train 表和记录不删除也不改写，train 运行时不装配；没有 train 迁移记录的新数据库在关闭 train 时只建基线 schema，不建 train 表。重新启用 train 不需要额外的迁移或安全快照。需要离线迁移时先停止服务，再运行 `devflow migrate --config <文件>`，它和 `serve` 使用同一把数据目录锁。升级、备份、回退以及旧配置键的对应关系见仓库的[迁移指南](https://github.com/wangzw/devflow/blob/main/docs/migration.md)。
 7. 把这个 skill 的 `scripts/cr.sh` 和 `scripts/plan-history.sh` 放到 PATH 上方便执行的地方，例如 `~/.local/bin`，建符号链接就行。两个脚本在安装目录里已经有执行权限，符号链接沿用这个权限；复制而不建符号链接时，用 `install -m 0755` 保留执行权限。`~/.local/bin` 不在 PATH 里时，先把它加进去，architect 在项目根目录运行 `plan-history.sh` 时靠它找到脚本。服务换过监听地址的，执行 `cr.sh` 之前设定 `DEVFLOW_URL`，例如 `http://127.0.0.1:40800`。
 
    ```sh
@@ -43,7 +39,7 @@
 DEVFLOW_TELEMETRY=0 cr.sh engineer --name engineer-1
 ```
 
-devflow 自身的观察指标在同时设置 `observe.enabled: true` 和 `observe.metrics: true` 时提供，指标名为 `devflow_*` 和 `devflow_observe_*`，OTel 仪器作用域为 `devflow`，`service.name` 缺省为 `devflow`，可在可选的 `observability.otel.service-name` 中配置；指标只在 `api` 端点的 `/api/v1/observe/metrics` 暴露，不提供 ops `/metrics`。
+devflow 自身的观察指标在设置 `observe.metrics: true` 时提供（observe 默认启用，不需要另外写 `observe.enabled: true`；显式关闭 observe 时设置 `observe.metrics: true` 按 `config-error` 拒绝），指标名为 `devflow_*` 和 `devflow_observe_*`，OTel 仪器作用域为 `devflow`，`service.name` 缺省为 `devflow`，可在可选的 `observability.otel.service-name` 中配置；指标只在 `api` 端点的 `/api/v1/observe/metrics` 暴露，不提供 ops `/metrics`。
 
 ## 每个项目
 
@@ -52,8 +48,8 @@ devflow 自身的观察指标在同时设置 `observe.enabled: true` 和 `observ
 | 登记项目，见下面的“登记项目” | 用户 | 会话的调用被拒绝，错误列出已登记的项目 |
 | 忽略工作目录 | architect | 工作分支上有没提交的文件，不能送审 |
 | issue 类型和标签 | architect，得到用户授权之后 | 改不了 issue 的状态，出现状态对不上的异常 |
-| 启用合并列车（train）：在配置中设置 `train.enabled: true`，并确认本机 `gh auth login` 可用 | 用户 | 单元批准之后上不了车，architect 也无法确认合并列车是否恢复接收 |
-| 启用观察面（observe，可选）：需要时显式设置 `observe.enabled: true`，要用指标再设置 `observe.metrics: true` | 用户 | observe 路由返回 404，Dashboard 的 Trains 面板按默认关闭状态显示 |
+| 合并列车（train）：默认启用，不需要在配置里写明；确认本机 `gh auth login` 可用。要关闭时在配置里设置 `train.enabled: false`，并同时设置 `observe.enabled: false` | 用户 | 未登录时第一次需要访问 GitHub 的操作返回 `auth-error`，单元批准之后上不了车；显式关闭后不能上车，architect 也无法确认合并列车是否恢复接收 |
+| 观察面（observe）：默认启用，不需要在配置里写明；要用指标再设置 `observe.metrics: true`。要关闭时设置 `observe.enabled: false` | 用户 | 显式关闭时 observe 路由返回 404，Dashboard 的 Trains 面板按关闭状态显示 |
 | 对外命令要不要询问 | 用户 | 没有人看着的会话停在授权提示上 |
 
 ### 登记项目
@@ -72,11 +68,11 @@ develop-convention 的 `references/setup.md` 列出了需要的 issue 类型、�
 
 ### 合并列车
 
-合并列车（train）是 devflow 服务内的模块，默认关闭。在顶层配置设置 `train.enabled: true` 后装配，启用后全部已登记项目都使用它；没有项目级 `enabled` 开关。`train.enabled` 是唯一的全局开关；其余配置使用顶层 `train.*`，可用 `train.projects.<owner/repo>` 按项目覆盖除 `enabled` 和 `projects` 以外的键，项目键按已登记项目的 `owner/repo` 忽略大小写匹配。
+合并列车（train）是 devflow 服务内的模块，默认启用；显式设置顶层 `train.enabled: false` 后关闭。启用时全部已登记项目都使用它；没有项目级 `enabled` 开关。观察面依赖合并列车，关闭合并列车时要同时关闭观察面。`train.enabled` 是唯一的全局开关；其余配置使用顶层 `train.*`，可用 `train.projects.<owner/repo>` 按项目覆盖除 `enabled` 和 `projects` 以外的键，项目键按已登记项目的 `owner/repo` 忽略大小写匹配。
 
 | 键 | 缺省 | 含义 |
 |---|---|---|
-| `train.enabled` | `false` | 全局开关；关闭时不装配 train 模块，train 路由、MCP 工具、`train.event`、迁移和 schema 指纹都不存在 |
+| `train.enabled` | `true` | 全局开关；显式设为 `false` 时 train 运行时不装配，train 路由、MCP 工具和 `train.event` 不提供；数据库里已有 train 迁移记录时，已发布的 train 迁移和 schema 指纹作为休眠 schema 保留，已有 train 表和记录不变，待执行的 train 迁移照常应用；没有 train 迁移记录的新数据库只保留基线 schema，不建 train 表 |
 | `train.allowed-targets` | 项目的目标分支 | 允许的 target 分支模式列表；单独的 `*` 匹配任意分支，其余按 `path.Match` 匹配 |
 | `train.max-targets` | `64` | 每个项目已注册 target 的上限，取 1 到 1000 |
 | `train.train-capacity` | `8` | 每个 target 未落地合并段的上限，至少 1 |
@@ -88,23 +84,23 @@ develop-convention 的 `references/setup.md` 列出了需要的 issue 类型、�
 | `train.event-retention` | `2160h` | 事件保留期，至少 `720h` |
 | `train.cleanup-interval` | `1h` | 清理周期，至少 `1m` |
 
-`train.default-target`、`train.github.*`、`train.observe.*`、嵌套 `projects` 和未知键都按 `config-error` 拒绝；GitHub 坐标来自项目登记，API 地址来自 `external.github-api`，凭据由共享客户端懒加载。有效默认 target 始终是已登记项目的目标分支。即使 `train.enabled=false`，`train.*` 也会解析和校验，非法配置使启动以退出码 2 结束。修改配置后需要重启服务才生效；已有 train 迁移记录的数据目录再关闭 `train.enabled` 时，启动和 `devflow migrate` 会把已记录的迁移视为不认识的迁移而拒绝，不会删除或改写已有的 train 表。
+`train.default-target`、`train.github.*`、`train.observe.*`、嵌套 `projects` 和未知键都按 `config-error` 拒绝；GitHub 坐标来自项目登记，API 地址来自 `external.github-api`，凭据由共享客户端懒加载。有效默认 target 始终是已登记项目的目标分支。即使 `train.enabled=false`，`train.*` 也会解析和校验，非法配置使启动以退出码 2 结束；有效配置里 observe 启用而 train 关闭时同样按 `config-error` 拒绝。修改配置后需要重启服务才生效；已有 train 迁移记录的数据目录再显式关闭 `train.enabled` 时，启动和 `devflow migrate` 照上面的休眠规则保留 train schema，不删除也不改写已有的 train 表和记录；重新启用 train 不需要额外的迁移或安全快照。
 
 train 工具通过同一个 `devflow` MCP 服务提供，显示名为 `mcp__devflow__train_*`；每个工具接受可选 `project`（`owner/repo`），省略时使用会话的默认项目，HTTP 调用没有会话时必须显式提供。`train.event` 是同一 MCP 服务的事件来源，订阅参数 `project` 与 `target` 都必填，`project` 必须显式给出，不读取会话默认项目；Guard 为 `train.status`。`train.watch` 只提供 HTTP SSE，不是 MCP 工具。工具错误统一使用 `internal/apperr.Error`，`type` 的唯一前缀为 `urn:devflow:<code>`，错误码来自最终 29-code 目录。
 
 ### 观察面
 
-观察面（observe）也是 devflow 服务内的模块，默认关闭；默认配置不装配 observe，也不暴露任何 observe 路由、中间件、`internal/metrics` 模块或 OTel 回调。部署方需要使用 observe 时，必须在顶层显式设置 `observe.enabled: true`，配置全部位于顶层 `observe.*`，不是 `train.*` 的子键：
+观察面（observe）也是 devflow 服务内的模块，默认启用；显式设置顶层 `observe.enabled: false` 后关闭，关闭时不装配 observe，也不暴露任何 observe 路由、中间件、`internal/metrics` 模块或 OTel 回调。观察面依赖合并列车：有效配置里 observe 启用而 train 关闭时按 `config-error` 拒绝启动，缺省配置下关闭 train 也要同时设置 `observe.enabled: false`。配置全部位于顶层 `observe.*`，不是 `train.*` 的子键：
 
 | 键 | 缺省 | 含义 |
 |---|---|---|
-| `observe.enabled` | `false` | observe 模块开关；关闭时不装配模块、路由、中间件、metrics 模块或 OTel 回调 |
+| `observe.enabled` | `true` | observe 模块开关；显式设为 `false` 时关闭模块、路由、中间件、metrics 模块或 OTel 回调；启用 observe 要求 train 也启用 |
 | `observe.page-size` | `200` | 变更页单次返回的最大事件数，取 1 到 1000 |
 | `observe.report-window` | `24h` | `observe.report` 省略 `since` 时的默认窗口，取 `1h` 到 `696h` |
-| `observe.metrics` | `false` | 是否注册 `/api/v1/observe/metrics`、采集指标并装配观察中间件与 OTel 回调；为 `true` 时必须同时设置 `observe.enabled=true` |
+| `observe.metrics` | `false` | 是否注册 `/api/v1/observe/metrics`、采集指标并装配观察中间件与 OTel 回调；默认 `false`，设为 `true` 时在默认启用的 observe 上直接生效，不需要重复写 `observe.enabled=true`；显式 `observe.enabled=false` 时设为 `true` 按 `config-error` 拒绝 |
 | `observe.metrics-timeout` | `2s` | 指标收集每次读取 train 的超时，必须大于 0 |
 
-`observe.*` 即使 `observe.enabled=false` 也会校验，`observe.metrics=true` 而 `observe.enabled=false` 按 `config-error` 拒绝启动。`observe.enabled=true` 而 `observe.metrics=false` 时只注册四个只读 JSON 路由，指标端点和 OTel 回调不装配，`/api/v1/observe/metrics` 返回 404。两个开关都为 true 时才注册 `/api/v1/observe/metrics` 并采集指标。
+`observe.*` 即使 `observe.enabled=false` 也会校验，`observe.metrics=true` 而 `observe.enabled=false` 按 `config-error` 拒绝启动。observe 启用（缺省即为启用）而 `observe.metrics=false` 时只注册四个只读 JSON 路由，指标端点和 OTel 回调不装配，`/api/v1/observe/metrics` 返回 404。observe 和 `observe.metrics` 都为 true 时才注册 `/api/v1/observe/metrics` 并采集指标。
 
 observe 只有 GET 路由，前缀为 `/api/v1/observe`，不导出 MCP 工具：
 
@@ -131,11 +127,11 @@ observe 与遥测的对外名称如下，旧名称不再保留：
 
 observe OpenAPI fragment 延后到 phase 4：Task 3 的 `/openapi.json` 不包含 observe 路径，也不新增 observe MCP 工具；将来加入的 fragment 使用上面的新 schema、Accept 和应答头名称，仍然不暴露 MCP 工具。observe 的完整生产实现由遥测 phase 1 #420 与任务 A #468（#469–#471）提供；本 skill 只说明配置和使用方式。
 
-Dashboard 的 Trains 面板通过只读 observe HTTP 接口读取数据；observe 未启用时面板读取 observe 路由得到 404，按默认关闭状态显示。
+Dashboard 的 Trains 面板通过只读 observe HTTP 接口读取数据；默认配置下 observe 启用且 train 数据可用，面板直接显示。显式关闭 observe 时面板读取 observe 路由得到 404，按关闭状态显示。
 
 ### 对外命令
 
-流程会执行下面这些对外命令。没有人看着的会话遇到询问就停住，口头授权不能让 Claude Code 不再询问。要不要放行、怎样放行，由用户决定。devflow 自己的工具（包括启用 train 后的 `mcp__devflow__train_*`）由启动脚本放行。
+流程会执行下面这些对外命令。没有人看着的会话遇到询问就停住，口头授权不能让 Claude Code 不再询问。要不要放行、怎样放行，由用户决定。devflow 自己的工具（包括默认启用的 `mcp__devflow__train_*`）由启动脚本放行。
 
 | 角色 | 命令，项目用不到的不算 |
 |---|---|
