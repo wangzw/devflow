@@ -61,21 +61,14 @@ func normalizeTraceCommits(commits []string) []string {
 }
 
 func insertOriginTraceFixes(tx *gorm.DB, rows []originTraceFixRow) error {
-	const batchSize = 100
-	for start := 0; start < len(rows); start += batchSize {
-		end := start + batchSize
-		if end > len(rows) {
-			end = len(rows)
-		}
-		batch := rows[start:end]
-		if err := tx.Create(&batch).Error; err != nil {
-			return err
-		}
-	}
-	return nil
+	return insertOriginTraceRows(tx, rows)
 }
 
 func insertOriginTraceLines(tx *gorm.DB, rows []originTraceLineRow) error {
+	return insertOriginTraceRows(tx, rows)
+}
+
+func insertOriginTraceRows[T any](tx *gorm.DB, rows []T) error {
 	const batchSize = 100
 	for start := 0; start < len(rows); start += batchSize {
 		end := start + batchSize
@@ -183,14 +176,7 @@ func rebuildOriginTrace(tx *gorm.DB, item itemRow, eventID EventID, originsFrom 
 }
 
 func (s *service) OriginsFrom(tx *gorm.DB) (ItemID, error) {
-	var rows []positionRow
-	if err := tx.Where("name = ?", originsFromPosition).Limit(1).Find(&rows).Error; err != nil {
-		return 0, fmt.Errorf("ledger: loading origins-from position: %w", err)
-	}
-	if len(rows) == 0 {
-		return 0, nil
-	}
-	return ItemID(rows[0].Seq), nil
+	return readOriginsFrom(tx)
 }
 
 type traceReadRow struct {

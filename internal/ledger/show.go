@@ -678,7 +678,7 @@ func (s *service) showDependents(tx *gorm.DB, id ItemID) ([]ledgerDependent, err
 		if !ok {
 			return nil, apperr.New(apperr.NotFound, "item %d does not exist", waiter)
 		}
-		items = append(items, showItemFromRow(state, row))
+		items = append(items, itemFromDerived(row, state.rows, derive(state.book, row.ID)))
 	}
 	wired, err := s.wireItems(tx, items)
 	if err != nil {
@@ -718,33 +718,6 @@ func showDependencyMet(deps []Dependency, on ItemID, until Event, blocks Step) (
 		}
 	}
 	return false, false
-}
-
-func showItemFromRow(state loadedLedger, row itemRow) Item {
-	d := derive(state.book, row.ID)
-	item := Item{
-		ID:            row.ID,
-		Parent:        loadItemIDValue(row.Parent),
-		Project:       row.ProjectID,
-		Kind:          row.Kind,
-		Title:         row.Title,
-		Issue:         loadIntValue(row.Issue),
-		Branch:        d.Branch,
-		Owner:         loadSessionIDValue(row.Owner),
-		Assignee:      d.Assignee,
-		Status:        d.Status,
-		StatusAt:      d.StatusAt,
-		StepStartedAt: d.StepStartedAt,
-		Ended:         d.Ended,
-		EndedAt:       d.EndedAt,
-		Dispatched:    d.Dispatched,
-	}
-	if row.Kind == KindWorkItem {
-		if unitRow, ok := state.rows[item.Parent]; ok {
-			item.Owner = loadSessionIDValue(unitRow.Owner)
-		}
-	}
-	return item
 }
 
 func (s *service) showEvents(tx *gorm.DB, id ItemID) ([]ledgerEvent, error) {

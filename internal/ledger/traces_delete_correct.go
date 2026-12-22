@@ -8,7 +8,7 @@ import (
 )
 
 func handleDeletedBoarded(w *writer, boarded eventRow) error {
-	landings, err := landingEventsCausedByBoarded(w.tx, boarded.ID)
+	landings, err := serviceLandingsCausedBy(w.tx, boarded.ID)
 	if err != nil {
 		return err
 	}
@@ -38,28 +38,6 @@ func handleDeletedBoarded(w *writer, boarded eventRow) error {
 		}
 	}
 	return nil
-}
-
-type boardedLandingRow struct {
-	ID EventID `gorm:"column:id"`
-}
-
-func landingEventsCausedByBoarded(tx *gorm.DB, boarded EventID) ([]EventID, error) {
-	var rows []boardedLandingRow
-	if err := tx.Table("events AS e").
-		Select("e.id AS id").
-		Joins("JOIN event_causes AS ec ON ec.event_id = e.id").
-		Where(`e.event = ? AND e.deleted_at IS NULL AND e."by" IS NULL`, EventLanded).
-		Where("ec.kind = ? AND ec.ref = ?", causeKindEvent, int64(boarded)).
-		Order("e.id ASC").
-		Scan(&rows).Error; err != nil {
-		return nil, fmt.Errorf("ledger: finding service landings caused by event %d: %w", boarded, err)
-	}
-	out := make([]EventID, len(rows))
-	for i, row := range rows {
-		out[i] = row.ID
-	}
-	return out, nil
 }
 
 func pendingTraceWithoutFixes(tx *gorm.DB, eventID EventID) (bool, error) {
