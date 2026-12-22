@@ -186,6 +186,31 @@ func TestTokenRedaction(t *testing.T) {
 		}
 	})
 
+	t.Run("foreign token shapes hidden", func(t *testing.T) {
+		const rawToken = "ghp_current_secret_777"
+		const foreignClassic = "gho_foreign_secret_111"
+		const foreignFineGrained = "github_pat_foreign_secret_222"
+		clock := newIntegrationClock()
+		after := newIntegrationAfter(clock, false)
+		srv := newIntegrationServer(t, func(w http.ResponseWriter, r *http.Request) {
+			integrationWriteJSON(w, http.StatusUnauthorized, `{"message":"bad credentials `+foreignClassic+` and `+foreignFineGrained+`"}`)
+		})
+		f := newIntegrationFactory(t, srv, clock, after, func(cfg *Config) {
+			cfg.Token = rawToken
+		})
+		_, err := f.View("main").BranchHead(ctx, "main")
+		if kind, ok := KindOf(err); !ok || kind != Auth {
+			t.Fatalf("BranchHead() error = %v, want auth", err)
+		}
+		if strings.Contains(err.Error(), foreignClassic) || strings.Contains(err.Error(), foreignFineGrained) {
+			t.Fatalf("error %q leaks foreign token shape", err.Error())
+		}
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Message != "bad credentials [masked] and [masked]" {
+			t.Fatalf("error message = %q, want masked foreign token shapes", apiErr)
+		}
+	})
+
 	t.Run("token source error hides underlying message", func(t *testing.T) {
 		const rawToken = "ghp_source_secret_888"
 		clock := newIntegrationClock()
@@ -246,6 +271,18 @@ func TestScrubTokensMasksMessageAndCurrentHead(t *testing.T) {
 	}
 	if overlap.CurrentHead != "head [masked]" {
 		t.Fatalf("overlapping CurrentHead = %q, want head [masked]", overlap.CurrentHead)
+	}
+
+	foreign := scrubTokens(&Error{
+		Kind:        Conflict,
+		Message:     "foreign github_pat_shape_123 and gho_shape_456",
+		CurrentHead: "head ghs_shape_789",
+	}, "ghp_current_shape_000")
+	if foreign.Message != "foreign [masked] and [masked]" {
+		t.Fatalf("foreign Message = %q, want foreign token shapes masked", foreign.Message)
+	}
+	if foreign.CurrentHead != "head [masked]" {
+		t.Fatalf("foreign CurrentHead = %q, want foreign token shape masked", foreign.CurrentHead)
 	}
 }
 

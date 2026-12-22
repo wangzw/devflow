@@ -33,8 +33,9 @@
 // resolve credentials while credential changes clear admission state.
 //
 // Credentials come from CoreConfig.Credentials, TokenSource, or Token. Errors
-// are redacted through the package Redact helper using the shared "[masked]"
-// placeholder.
+// are redacted through the package Redact helper, which matches per-call
+// secrets with speed log.LiteralMatcher and masks GitHub token shapes with the
+// shared "[masked]" placeholder.
 //
 // Ordinary reads use RedirectSameOrigin: 301, 302, 307 and 308 responses are
 // followed only within the configured origin, keeping GET and the API headers,
