@@ -45,6 +45,17 @@ type ModuleOptions struct {
 	ProjectSyncInterval time.Duration
 }
 
+// MigrationModule returns a migration-only train module descriptor. The host
+// uses it when train runtime is disabled but the database already records a
+// shipped train migration, so checks, fingerprinting and pending migrations
+// see the train schema without assembling any runtime service.
+func MigrationModule() core.Module {
+	return core.Module{
+		Name:      ModuleName,
+		Resources: []any{trainMigrations()},
+	}
+}
+
 // Module returns the train module descriptor. It requires the database, API
 // router, external service and session service, with optional logger, event
 // registry and metric recorder capabilities, and provides *Manager through

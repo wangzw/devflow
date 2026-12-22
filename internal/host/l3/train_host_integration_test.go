@@ -33,6 +33,12 @@ const (
 
 	trainIntegrationSecret = "gho_train_integration_secret_do_not_leak_9f3a"
 
+	trainIntegrationDisabledConfig = `train:
+  enabled: false
+observe:
+  enabled: false
+`
+
 	trainIntegrationDisabledOverridesConfig = `train:
   enabled: false
   max-targets: 7
@@ -41,6 +47,8 @@ const (
     acme/beta:
       max-targets: 3
       allowed-targets: [main, develop]
+observe:
+  enabled: false
 `
 )
 
@@ -1354,12 +1362,37 @@ func TestTrainHostLazyAuth(t *testing.T) {
 
 func trainIntegrationAssertDisabledBaseline(t *testing.T, f *trainFixture, ghMarker string) {
 	t.Helper()
+	trainIntegrationAssertDisabledRuntime(t, f, ghMarker)
+
+	dbPath := filepath.Join(f.dataDir, "state.db")
+	if tables := trainIntegrationTrainTables(t, dbPath); len(tables) != 0 {
+		t.Errorf("disabled database has train tables %v, want none", tables)
+	}
+	if rows := trainIntegrationQueryInt(t, f.DB(), "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 0 {
+		t.Errorf("disabled database has %d train migration rows, want 0", rows)
+	}
+	stored, err := os.ReadFile(filepath.Join(f.dataDir, "schema.fingerprint"))
+	if err != nil {
+		t.Fatalf("read disabled schema fingerprint: %v", err)
+	}
+	if !trainIntegrationFingerprintPattern.Match(stored) {
+		t.Errorf("disabled schema fingerprint = %q, want sha256:<64 hex> newline", stored)
+	}
+
+	trainIntegrationStopDisabled(t, f)
+}
+
+func trainIntegrationAssertDisabledRuntime(t *testing.T, f *trainFixture, ghMarker string) {
+	t.Helper()
 	cfg, err := host.LoadConfig(f.configPath)
 	if err != nil {
 		t.Fatalf("LoadConfig(%s): %v", f.configPath, err)
 	}
 	if cfg.TrainEnabled {
 		t.Fatal("TrainEnabled = true, want false for disabled configuration")
+	}
+	if cfg.Observe.Enabled {
+		t.Fatal("Observe.Enabled = true, want false for disabled configuration")
 	}
 
 	for _, probe := range []string{"/health", "/ready"} {
@@ -1374,6 +1407,19 @@ func trainIntegrationAssertDisabledBaseline(t *testing.T, f *trainFixture, ghMar
 		if res.Status != http.StatusNotFound {
 			t.Errorf("%s %s answered %d while train disabled, want 404; body %s",
 				endpoint.method, endpoint.path, res.Status, res.Body)
+		}
+	}
+	for _, observePath := range []string{
+		"/api/v1/observe/trains",
+		"/api/v1/observe/trains/main",
+		"/api/v1/observe/trains/main/changes",
+		"/api/v1/observe/report",
+		"/api/v1/observe/metrics",
+	} {
+		res := f.Request(http.MethodGet, observePath, nil, nil)
+		if res.Status != http.StatusNotFound {
+			t.Errorf("GET %s answered %d while observe disabled, want 404; body %s",
+				observePath, res.Status, res.Body)
 		}
 	}
 	for _, legacy := range []struct {
@@ -1479,28 +1525,16 @@ func trainIntegrationAssertDisabledBaseline(t *testing.T, f *trainFixture, ghMar
 		}
 	}
 
-	dbPath := filepath.Join(f.dataDir, "state.db")
-	if tables := trainIntegrationTrainTables(t, dbPath); len(tables) != 0 {
-		t.Errorf("disabled database has train tables %v, want none", tables)
-	}
-	if rows := trainIntegrationQueryInt(t, f.DB(), "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 0 {
-		t.Errorf("disabled database has %d train migration rows, want 0", rows)
-	}
-	stored, err := os.ReadFile(filepath.Join(f.dataDir, "schema.fingerprint"))
-	if err != nil {
-		t.Fatalf("read disabled schema fingerprint: %v", err)
-	}
-	if !trainIntegrationFingerprintPattern.Match(stored) {
-		t.Errorf("disabled schema fingerprint = %q, want sha256:<64 hex> newline", stored)
-	}
-
 	if requests := f.GitHub().Requests(); len(requests) != 0 {
 		t.Errorf("disabled service made %d GitHub requests, want none", len(requests))
 	}
 	if count := trainIntegrationGHMarkerCount(t, ghMarker); count != 0 {
 		t.Errorf("disabled service invoked gh %d times, want no token request", count)
 	}
+}
 
+func trainIntegrationStopDisabled(t *testing.T, f *trainFixture) {
+	t.Helper()
 	const stopBound = 2 * time.Second
 	stoppedAt := time.Now()
 	f.Stop()
@@ -1509,13 +1543,152 @@ func trainIntegrationAssertDisabledBaseline(t *testing.T, f *trainFixture, ghMar
 	}
 }
 
-// TestTrainHostDisabledDefaultBaseline checks that a configuration with no
-// train section leaves devflow on the pre-train baseline.
+// TestTrainHostDisabledDefaultBaseline checks that explicit train.enabled and
+// observe.enabled false leave devflow on the pre-train baseline.
 func TestTrainHostDisabledDefaultBaseline(t *testing.T) {
-	f := newTrainFixture(t, withTrainRawConfig(""))
+	f := newTrainFixture(t, withTrainRawConfig(trainIntegrationDisabledConfig))
 	_, ghMarker := trainIntegrationInstallFailingGH(t)
 	f.Start()
 	trainIntegrationAssertDisabledBaseline(t, f, ghMarker)
+}
+
+// TestTrainHostDefaultEnabledStartup checks that a configuration omitting both
+// train and observe sections starts with train and observe enabled, applies
+// the train schema and writes the enabled fingerprint without a backup.
+func TestTrainHostDefaultEnabledStartup(t *testing.T) {
+	f := newTrainFixture(t, withTrainRawConfig(""))
+	_, ghMarker := trainIntegrationInstallFailingGH(t)
+	cfg, err := host.LoadConfig(f.configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if !cfg.TrainEnabled {
+		t.Fatal("TrainEnabled = false, want default true")
+	}
+	if !cfg.Observe.Enabled {
+		t.Fatal("Observe.Enabled = false, want default true")
+	}
+
+	f.Start()
+	dbPath := filepath.Join(f.dataDir, "state.db")
+	trainIntegrationAssertTrainTables(t, dbPath)
+	db := trainIntegrationOpenReadOnlyDB(t, dbPath)
+	if rows := trainIntegrationQueryInt(t, db, "SELECT count(*) FROM db_migrations WHERE module = ? AND file = ?", train.ModuleName, "0001_train_schema.sql"); rows != 1 {
+		t.Errorf("default startup train migration rows = %d, want 1", rows)
+	}
+	fingerprintPath := filepath.Join(f.dataDir, "schema.fingerprint")
+	fingerprint, err := os.ReadFile(fingerprintPath)
+	if err != nil {
+		t.Fatalf("read default startup fingerprint: %v", err)
+	}
+	if !trainIntegrationFingerprintPattern.Match(fingerprint) {
+		t.Errorf("default startup fingerprint = %q, want sha256:<64 hex> newline", fingerprint)
+	}
+	trainIntegrationAssertNoBackups(t, f)
+	if res := f.Request(http.MethodGet, "/api/v1/observe/trains/main", nil, nil); res.Status == http.StatusNotFound {
+		t.Errorf("GET /api/v1/observe/trains/main answered 404 with observe enabled; body %s", res.Body)
+	}
+	if requests := f.GitHub().Requests(); len(requests) != 0 {
+		t.Errorf("default startup made %d GitHub requests, want none", len(requests))
+	}
+	if count := trainIntegrationGHMarkerCount(t, ghMarker); count != 0 {
+		t.Errorf("default startup invoked gh %d times, want no token request", count)
+	}
+	f.Stop()
+
+	result := f.run(t, "migrate", "--config", f.configPath)
+	wi445AssertMigrateSuccess(t, result, "repeat default migrate")
+	afterRepeat, err := os.ReadFile(fingerprintPath)
+	if err != nil {
+		t.Fatalf("read fingerprint after repeat migrate: %v", err)
+	}
+	if !bytes.Equal(afterRepeat, fingerprint) {
+		t.Errorf("repeat default migrate changed fingerprint = %q, want %q", afterRepeat, fingerprint)
+	}
+	trainIntegrationAssertNoBackups(t, f)
+}
+
+// TestTrainHostExistingBaselineDefaultStart checks that first default start on
+// an existing baseline database takes exactly one safety backup, applies train
+// migrations and updates the fingerprint, and repeated start creates no more
+// backups.
+func TestTrainHostExistingBaselineDefaultStart(t *testing.T) {
+	f := newTrainFixture(t, withTrainRawConfig(trainIntegrationDisabledConfig))
+	_, ghMarker := trainIntegrationInstallFailingGH(t)
+	result := f.run(t, "migrate", "--config", f.configPath)
+	wi445AssertMigrateSuccess(t, result, "baseline migrate")
+	dbPath := filepath.Join(f.dataDir, "state.db")
+	fingerprintPath := filepath.Join(f.dataDir, "schema.fingerprint")
+	baselineFingerprint, err := os.ReadFile(fingerprintPath)
+	if err != nil {
+		t.Fatalf("read baseline fingerprint: %v", err)
+	}
+	if tables := trainIntegrationTrainTables(t, dbPath); len(tables) != 0 {
+		t.Errorf("baseline migrate created train tables %v, want none", tables)
+	}
+	trainIntegrationAssertNoBackups(t, f)
+
+	configBytes, err := os.ReadFile(f.configPath)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	wi445WriteFile(t, f.configPath, wi445HostConfig(t, string(configBytes)))
+	cfg, err := host.LoadConfig(f.configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig default: %v", err)
+	}
+	if !cfg.TrainEnabled || !cfg.Observe.Enabled {
+		t.Fatalf("default LoadConfig TrainEnabled/Observe.Enabled = %v/%v, want true/true", cfg.TrainEnabled, cfg.Observe.Enabled)
+	}
+
+	f.Start()
+	trainIntegrationAssertTrainTables(t, dbPath)
+	db := trainIntegrationOpenReadOnlyDB(t, dbPath)
+	if rows := trainIntegrationQueryInt(t, db, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 1 {
+		t.Errorf("default start train migration rows = %d, want 1", rows)
+	}
+	enabledFingerprint, err := os.ReadFile(fingerprintPath)
+	if err != nil {
+		t.Fatalf("read enabled fingerprint: %v", err)
+	}
+	if bytes.Equal(enabledFingerprint, baselineFingerprint) {
+		t.Errorf("enabled fingerprint = %q, want different from baseline %q", enabledFingerprint, baselineFingerprint)
+	}
+	if !trainIntegrationFingerprintPattern.Match(enabledFingerprint) {
+		t.Errorf("enabled fingerprint = %q, want sha256:<64 hex> newline", enabledFingerprint)
+	}
+	backups := wi445BackupNames(t, filepath.Join(f.dataDir, "backups"))
+	if len(backups) != 1 {
+		t.Fatalf("backups after first default start = %v, want one safety backup", backups)
+	}
+	backupPath := filepath.Join(f.dataDir, "backups", backups[0])
+	if tables := trainIntegrationTrainTables(t, backupPath); len(tables) != 0 {
+		t.Errorf("safety backup contains train tables %v, want baseline only", tables)
+	}
+	backupDB := trainIntegrationOpenReadOnlyDB(t, backupPath)
+	if rows := trainIntegrationQueryInt(t, backupDB, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 0 {
+		t.Errorf("safety backup has %d train migration rows, want none", rows)
+	}
+	if count := trainIntegrationGHMarkerCount(t, ghMarker); count != 0 {
+		t.Errorf("default start invoked gh %d times, want none", count)
+	}
+	f.Stop()
+
+	f.Restart()
+	afterRestart, err := os.ReadFile(fingerprintPath)
+	if err != nil {
+		t.Fatalf("read fingerprint after restart: %v", err)
+	}
+	if !bytes.Equal(afterRestart, enabledFingerprint) {
+		t.Errorf("fingerprint after restart = %q, want %q", afterRestart, enabledFingerprint)
+	}
+	if backups = wi445BackupNames(t, filepath.Join(f.dataDir, "backups")); len(backups) != 1 {
+		t.Errorf("backups after repeated default start = %v, want the single safety backup", backups)
+	}
+	if count := trainIntegrationGHMarkerCount(t, ghMarker); count != 0 {
+		t.Errorf("repeated default start invoked gh %d times, want none", count)
+	}
+	f.Stop()
 }
 
 // TestTrainHostDisabledWithOverrides checks that explicit train.enabled: false
@@ -1596,7 +1769,7 @@ func TestTrainHostDisabledWithOverrides(t *testing.T) {
 func TestTrainHostDisabledMigrateAndFingerprint(t *testing.T) {
 	var disabledFingerprint []byte
 	t.Run("disabled baseline enables train later", func(t *testing.T) {
-		f := newTrainFixture(t, withTrainRawConfig(""))
+		f := newTrainFixture(t, withTrainRawConfig(trainIntegrationDisabledConfig))
 		_, ghMarker := trainIntegrationInstallFailingGH(t)
 		result := f.run(t, "migrate", "--config", f.configPath)
 		wi445AssertMigrateSuccess(t, result, "disabled migrate")
@@ -1604,8 +1777,8 @@ func TestTrainHostDisabledMigrateAndFingerprint(t *testing.T) {
 		if err != nil {
 			t.Fatalf("LoadConfig: %v", err)
 		}
-		if cfg.TrainEnabled {
-			t.Fatal("TrainEnabled = true, want default false without train section")
+		if cfg.TrainEnabled || cfg.Observe.Enabled {
+			t.Fatalf("TrainEnabled/Observe.Enabled = %v/%v, want false/false for explicit disable", cfg.TrainEnabled, cfg.Observe.Enabled)
 		}
 		dbPath := filepath.Join(f.dataDir, "state.db")
 		fingerprintPath := filepath.Join(f.dataDir, "schema.fingerprint")
@@ -1633,7 +1806,7 @@ func TestTrainHostDisabledMigrateAndFingerprint(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read config: %v", err)
 		}
-		wi445WriteFile(t, f.configPath, string(configBytes)+"\ntrain:\n  enabled: true\n")
+		wi445WriteFile(t, f.configPath, wi445HostConfig(t, string(configBytes))+"train:\n  enabled: true\nobserve:\n  enabled: false\n")
 		result = f.run(t, "migrate", "--config", f.configPath)
 		wi445AssertMigrateSuccess(t, result, "enabled migrate over baseline")
 		trainIntegrationAssertTrainTables(t, dbPath)
@@ -1684,7 +1857,7 @@ func TestTrainHostDisabledMigrateAndFingerprint(t *testing.T) {
 	})
 	t.Run("explicit disabled overrides share baseline fingerprint", func(t *testing.T) {
 		if len(disabledFingerprint) == 0 {
-			t.Fatal("default disabled fingerprint was not captured")
+			t.Fatal("disabled baseline fingerprint was not captured")
 		}
 		overrides := newTrainFixture(t, withTrainRawConfig(trainIntegrationDisabledOverridesConfig))
 		_, ghMarker := trainIntegrationInstallFailingGH(t)
@@ -1720,10 +1893,12 @@ func TestTrainHostDisabledMigrateAndFingerprint(t *testing.T) {
 	})
 }
 
-// TestTrainHostEnabledThenDisabledMigrationError checks that disabling train
-// after its migrations were recorded is rejected as an unknown migration by
-// migrate and start without modifying the database or taking a backup.
-func TestTrainHostEnabledThenDisabledMigrationError(t *testing.T) {
+// TestTrainHostEnabledThenDisabledDormantSchema checks that disabling train
+// after its migrations were recorded succeeds with dormant train schema:
+// runtime train and observe surfaces stay unassembled, tables and rows are
+// retained, fingerprint and backup state do not churn, and re-enabling train
+// works without another backup.
+func TestTrainHostEnabledThenDisabledDormantSchema(t *testing.T) {
 	f := newTrainFixture(t)
 	result := f.run(t, "migrate", "--config", f.configPath)
 	wi445AssertMigrateSuccess(t, result, "enabled migrate")
@@ -1731,72 +1906,148 @@ func TestTrainHostEnabledThenDisabledMigrationError(t *testing.T) {
 	fingerprintPath := filepath.Join(f.dataDir, "schema.fingerprint")
 	trainIntegrationAssertTrainTables(t, dbPath)
 	db := trainIntegrationOpenReadOnlyDB(t, dbPath)
-	if rows := trainIntegrationQueryInt(t, db, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows == 0 {
-		t.Fatal("enabled migrate recorded no train migrations")
-	}
-	beforeDB, err := os.ReadFile(dbPath)
-	if err != nil {
-		t.Fatalf("read database before disabling: %v", err)
+	if rows := trainIntegrationQueryInt(t, db, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 1 {
+		t.Fatalf("enabled migrate train migration rows = %d, want 1", rows)
 	}
 	beforeFingerprint, err := os.ReadFile(fingerprintPath)
 	if err != nil {
 		t.Fatalf("read fingerprint before disabling: %v", err)
 	}
-
+	if !trainIntegrationFingerprintPattern.Match(beforeFingerprint) {
+		t.Errorf("enabled fingerprint = %q, want sha256:<64 hex> newline", beforeFingerprint)
+	}
+	writable := trainIntegrationOpenWritableDB(t, dbPath)
+	if _, err := writable.Exec(
+		`INSERT INTO train_targets (repo, target, updated) VALUES (?, ?, ?)`,
+		trainIntegrationAlpha, "main", "2026-01-01T00:00:00Z",
+	); err != nil {
+		t.Fatalf("insert train_targets marker: %v", err)
+	}
+	if err := writable.Close(); err != nil {
+		t.Fatalf("close writable database: %v", err)
+	}
+	trainIntegrationAssertNoBackups(t, f)
 	configBytes, err := os.ReadFile(f.configPath)
 	if err != nil {
 		t.Fatalf("read config: %v", err)
 	}
-	wi445WriteFile(t, f.configPath, wi445HostConfig(t, string(configBytes))+"train:\n  enabled: false\n")
+	disabledConfig := wi445HostConfig(t, string(configBytes)) + trainIntegrationDisabledConfig
+	wi445WriteFile(t, f.configPath, disabledConfig)
 	cfg, err := host.LoadConfig(f.configPath)
 	if err != nil {
 		t.Fatalf("LoadConfig disabled: %v", err)
 	}
-	if cfg.TrainEnabled {
-		t.Fatal("TrainEnabled = true, want false after disabling train")
+	if cfg.TrainEnabled || cfg.Observe.Enabled {
+		t.Fatalf("TrainEnabled/Observe.Enabled = %v/%v, want false/false after disabling train", cfg.TrainEnabled, cfg.Observe.Enabled)
 	}
 
-	assertUnchanged := func(what string) {
+	assertRetained := func(what string) {
 		t.Helper()
-		afterDB, err := os.ReadFile(dbPath)
-		if err != nil {
-			t.Fatalf("%s: read database: %v", what, err)
+		trainIntegrationAssertTrainTables(t, dbPath)
+		conn := trainIntegrationOpenReadOnlyDB(t, dbPath)
+		if rows := trainIntegrationQueryInt(t, conn, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 1 {
+			t.Errorf("%s train migration rows = %d, want retained 1", what, rows)
 		}
-		if !bytes.Equal(beforeDB, afterDB) {
-			t.Errorf("%s changed the database with recorded train migrations", what)
+		if rows := trainIntegrationQueryInt(t, conn,
+			"SELECT count(*) FROM train_targets WHERE repo = ? AND target = ?", trainIntegrationAlpha, "main",
+		); rows != 1 {
+			t.Errorf("%s train_targets marker rows = %d, want retained 1", what, rows)
 		}
-		afterFingerprint, err := os.ReadFile(fingerprintPath)
+		after, err := os.ReadFile(fingerprintPath)
 		if err != nil {
 			t.Fatalf("%s: read fingerprint: %v", what, err)
 		}
-		if !bytes.Equal(beforeFingerprint, afterFingerprint) {
-			t.Errorf("%s changed the schema fingerprint", what)
+		if !bytes.Equal(after, beforeFingerprint) {
+			t.Errorf("%s fingerprint = %q, want unchanged %q", what, after, beforeFingerprint)
 		}
 		trainIntegrationAssertNoBackups(t, f)
 	}
-	assertRejected := func(what string, res exitResult) {
-		t.Helper()
-		if res.Code != 1 || res.Signal != 0 {
-			t.Fatalf("%s exited %s, want exit code 1; stderr:\n%s", what, exitDescription(res.Code, res.Signal), strings.TrimRight(res.Stderr, "\n"))
-		}
-		if res.Stdout != "" {
-			t.Errorf("%s stdout = %q, want empty", what, res.Stdout)
-		}
-		if strings.Contains(res.Stderr, "data directory is in use") {
-			t.Errorf("%s failed on a held lock instead of unknown migration: %s", what, res.Stderr)
-		}
-		for _, want := range []string{dbPath, train.ModuleName, "newer version"} {
-			if !strings.Contains(res.Stderr, want) {
-				t.Errorf("%s stderr %q does not contain %q", what, res.Stderr, want)
-			}
-		}
-	}
 
 	result = f.run(t, "migrate", "--config", f.configPath)
-	assertRejected("disabled devflow migrate", result)
-	assertUnchanged("disabled devflow migrate")
+	wi445AssertMigrateSuccess(t, result, "dormant disabled migrate")
+	assertRetained("dormant disabled migrate")
+	result = f.run(t, "migrate", "--config", f.configPath)
+	wi445AssertMigrateSuccess(t, result, "repeat dormant disabled migrate")
+	assertRetained("repeat dormant disabled migrate")
 
-	result = f.run(t, "serve", "--config", f.configPath)
-	assertRejected("disabled devflow serve", result)
-	assertUnchanged("disabled devflow serve")
+	_, ghMarker := trainIntegrationInstallFailingGH(t)
+	f.Start()
+	trainIntegrationAssertDisabledRuntime(t, f, ghMarker)
+	assertRetained("dormant disabled serve")
+	trainIntegrationStopDisabled(t, f)
+
+	wi445WriteFile(t, f.configPath, string(configBytes))
+	reenabled, err := host.LoadConfig(f.configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig re-enabled: %v", err)
+	}
+	if !reenabled.TrainEnabled || !reenabled.Observe.Enabled {
+		t.Fatalf("re-enabled TrainEnabled/Observe.Enabled = %v/%v, want true/true", reenabled.TrainEnabled, reenabled.Observe.Enabled)
+	}
+	result = f.run(t, "migrate", "--config", f.configPath)
+	wi445AssertMigrateSuccess(t, result, "re-enabled migrate")
+	assertRetained("re-enabled migrate")
+
+	f.Restart()
+	doc := trainIntegrationExpectSuccess(t, f.Request(http.MethodGet, "/openapi.json", nil, nil))
+	operations := trainIntegrationOpenAPIOperations(t, doc)
+	if _, ok := operations["train.status"]; !ok {
+		t.Error("re-enabled OpenAPI is missing train.status")
+	}
+	if res := f.Request(http.MethodGet, "/api/v1/observe/trains/main", nil, nil); res.Status == http.StatusNotFound {
+		t.Errorf("GET /api/v1/observe/trains/main answered 404 after re-enabling; body %s", res.Body)
+	}
+	assertRetained("re-enabled serve")
+	if count := trainIntegrationGHMarkerCount(t, ghMarker); count != 0 {
+		t.Errorf("re-enabled serve invoked gh %d times, want none", count)
+	}
+	f.Stop()
+}
+
+// TestTrainHostObserveRequiresTrainConfigError checks that explicit or default
+// observe enabled with train disabled is rejected as a configuration error
+// before durable state is created.
+func TestTrainHostObserveRequiresTrainConfigError(t *testing.T) {
+	f := newTrainFixture(t)
+	configBytes, err := os.ReadFile(f.configPath)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	base := wi445HostConfig(t, string(configBytes))
+	for _, tc := range []struct {
+		name  string
+		block string
+	}{
+		{name: "explicit observe enabled with train disabled", block: "train:\n  enabled: false\nobserve:\n  enabled: true\n"},
+		{name: "default observe enabled with train disabled", block: "train:\n  enabled: false\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			content := base + tc.block
+			wi445WriteFile(t, f.configPath, content)
+			_, loadErr := host.LoadConfig(f.configPath)
+			if loadErr == nil {
+				t.Fatal("LoadConfig accepted observe enabled with train disabled")
+			}
+			res := f.run(t, "serve", "--config", f.configPath)
+			if res.Code != 2 || res.Signal != 0 {
+				t.Fatalf("devflow serve exited %s, want exit code 2; stderr:\n%s", exitDescription(res.Code, res.Signal), strings.TrimRight(res.Stderr, "\n"))
+			}
+			if res.Stdout != "" {
+				t.Errorf("devflow serve stdout = %q, want empty", res.Stdout)
+			}
+			for _, want := range []string{
+				"observe.enabled",
+				"requires train.enabled=true",
+				"set observe.enabled: false when disabling train",
+			} {
+				if !strings.Contains(res.Stderr, want) {
+					t.Errorf("stderr %q does not contain %q", res.Stderr, want)
+				}
+			}
+			wi445AssertNoDurableState(t, f.dataDir)
+		})
+	}
+	if requests := f.GitHub().Requests(); len(requests) != 0 {
+		t.Errorf("FakeGitHub requests after rejected configs = %+v, want none", requests)
+	}
 }

@@ -158,6 +158,13 @@ func Start(ctx context.Context, o StartOptions) (*Instance, error) {
 		return nil, startContextError(ctxErr)
 	}
 
+	modules, err = withDormantTrainMigrations(ctx, paths, modules)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, startContextError(ctxErr)
+		}
+		return nil, &StartError{Kind: StartModule, Detail: "prepare migrations: " + err.Error(), Err: err}
+	}
 	fingerprint, backupPath, err := prepareMigrations(ctx, paths, c, modules, clk.Now())
 	if err != nil {
 		return nil, err

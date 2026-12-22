@@ -22,6 +22,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 func migrateTestWriteConfig(t *testing.T, dir, extra string) (configPath, dataDir string) {
@@ -685,5 +686,282 @@ func TestMigrateDeclaredModulesMatchStart(t *testing.T) {
 	}
 	if len(names) == len(modules) {
 		t.Error("expected non-migration modules to be excluded from declarations")
+	}
+}
+
+func migrateTestOverrideDormantTrain(t *testing.T, files fstest.MapFS) {
+	t.Helper()
+	original := dormantTrainMigrationModule
+	dormantTrainMigrationModule = func() core.Module {
+		return core.Module{
+			Name:      train.ModuleName,
+			Resources: []any{speeddb.Migrations{FS: files}},
+		}
+	}
+	t.Cleanup(func() { dormantTrainMigrationModule = original })
+}
+
+func migrateTestFixedModules(modules ...core.Module) migrateModulesFunc {
+	return func(Config, clock.Clock) []core.Module {
+		return slices.Clone(modules)
+	}
+}
+
+// TestDormantTrainMigrationSelectionAndFingerprint checks fresh and baseline
+// disabled databases stay baseline-only, while a database recording a shipped
+// train migration keeps the train migration descriptor dormant for checks,
+// fingerprints and fingerprint-stable repeated migration.
+func TestDormantTrainMigrationSelectionAndFingerprint(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	baseFiles := fstest.MapFS{
+		"sqlite/0001_base.sql": &fstest.MapFile{Data: []byte(
+			"CREATE TABLE dormant_base (id INTEGER PRIMARY KEY);",
+		)},
+	}
+	trainFiles := fstest.MapFS{
+		"sqlite/0001_train.sql": &fstest.MapFile{Data: []byte(
+			"CREATE TABLE dormant_train (id INTEGER PRIMARY KEY); INSERT INTO dormant_train (id) VALUES (1);",
+		)},
+	}
+	migrateTestOverrideDormantTrain(t, trainFiles)
+	baseModule := core.Module{Name: "dormant-base", Resources: []any{speeddb.Migrations{FS: baseFiles}}}
+	trainModule := core.Module{Name: train.ModuleName, Resources: []any{speeddb.Migrations{FS: trainFiles}}}
+	baseModules := []core.Module{baseModule}
+	enabledModules := []core.Module{baseModule, trainModule}
+
+	dir := t.TempDir()
+	configPath, dataDir := migrateTestWriteConfig(t, dir, "train:\n  enabled: false\nobserve:\n  enabled: false\n")
+	paths := pathsOf(dataDir)
+	run := func(modules []core.Module) error {
+		return runMigrateWithModules(context.Background(), configPath, migrateTestFixedModules(modules...))
+	}
+
+	if err := run(baseModules); err != nil {
+		t.Fatalf("fresh disabled migrate: %v", err)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); got != 0 {
+		t.Errorf("fresh disabled train migration rows = %d, want 0", got)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'dormant_train'"); got != 0 {
+		t.Errorf("fresh disabled dormant_train table count = %d, want 0", got)
+	}
+	baselineFingerprint := migrateTestFingerprint(t, baseModules)
+	stored, exists, err := readFingerprint(paths.Fingerprint)
+	if err != nil || !exists || stored != baselineFingerprint {
+		t.Errorf("fresh disabled fingerprint = %q (exists=%v err=%v), want %q", stored, exists, err, baselineFingerprint)
+	}
+	expanded, err := withDormantTrainMigrations(context.Background(), paths, baseModules)
+	if err != nil {
+		t.Fatalf("withDormantTrainMigrations fresh: %v", err)
+	}
+	if hasModuleNamed(expanded, train.ModuleName) {
+		t.Error("fresh disabled database selected dormant train migrations")
+	}
+	if err := run(baseModules); err != nil {
+		t.Fatalf("existing baseline disabled migrate: %v", err)
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
+		t.Errorf("existing baseline disabled backups = %v, want none", backups)
+	}
+	expanded, err = withDormantTrainMigrations(context.Background(), paths, baseModules)
+	if err != nil {
+		t.Fatalf("withDormantTrainMigrations baseline: %v", err)
+	}
+	if hasModuleNamed(expanded, train.ModuleName) {
+		t.Error("existing baseline disabled database selected dormant train migrations")
+	}
+
+	if err := run(enabledModules); err != nil {
+		t.Fatalf("enabled migrate over baseline: %v", err)
+	}
+	enabledFingerprint := migrateTestFingerprint(t, enabledModules)
+	stored, exists, err = readFingerprint(paths.Fingerprint)
+	if err != nil || !exists || stored != enabledFingerprint {
+		t.Errorf("enabled fingerprint = %q (exists=%v err=%v), want %q", stored, exists, err, enabledFingerprint)
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 1 {
+		t.Errorf("enabled migrate over baseline backups = %v, want one", backups)
+	}
+	if err := run(enabledModules); err != nil {
+		t.Fatalf("repeat enabled migrate: %v", err)
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 1 {
+		t.Errorf("repeat enabled migrate backups = %v, want unchanged one", backups)
+	}
+
+	expanded, err = withDormantTrainMigrations(context.Background(), paths, baseModules)
+	if err != nil {
+		t.Fatalf("withDormantTrainMigrations dormant: %v", err)
+	}
+	if !hasModuleNamed(expanded, train.ModuleName) {
+		t.Fatal("recorded shipped train migration did not select dormant train migrations")
+	}
+	dormantFingerprint := migrateTestFingerprint(t, expanded)
+	if dormantFingerprint != enabledFingerprint {
+		t.Errorf("dormant fingerprint = %s, want enabled %s", dormantFingerprint, enabledFingerprint)
+	}
+	baseDeclared, err := declaredMigrations(baseModules)
+	if err != nil {
+		t.Fatalf("declaredMigrations(base): %v", err)
+	}
+	var unknownErr *unknownMigrationError
+	if err := checkDatabase(context.Background(), paths.Database, baseDeclared); !errors.As(err, &unknownErr) {
+		t.Errorf("checkDatabase without dormant train = %v, want unknownMigrationError", err)
+	}
+	dormantDeclared, err := declaredMigrations(expanded)
+	if err != nil {
+		t.Fatalf("declaredMigrations(dormant): %v", err)
+	}
+	if err := checkDatabase(context.Background(), paths.Database, dormantDeclared); err != nil {
+		t.Errorf("checkDatabase with dormant train: %v", err)
+	}
+
+	if err := run(baseModules); err != nil {
+		t.Fatalf("dormant disabled migrate: %v", err)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM dormant_train WHERE id = 1"); got != 1 {
+		t.Errorf("dormant_train rows after dormant migrate = %d, want retained 1", got)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); got != 1 {
+		t.Errorf("dormant train migration rows = %d, want 1", got)
+	}
+	stored, exists, err = readFingerprint(paths.Fingerprint)
+	if err != nil || !exists || stored != enabledFingerprint {
+		t.Errorf("dormant fingerprint = %q (exists=%v err=%v), want %q", stored, exists, err, enabledFingerprint)
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 1 {
+		t.Errorf("dormant migrate backups = %v, want unchanged one", backups)
+	}
+	if err := run(baseModules); err != nil {
+		t.Fatalf("repeat dormant disabled migrate: %v", err)
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 1 {
+		t.Errorf("repeat dormant migrate backups = %v, want unchanged one", backups)
+	}
+}
+
+// TestDormantTrainMigrationKeepsUnknownFailure checks unknown train migration
+// records still fail as unknown even when a shipped record selects dormant
+// train migrations.
+func TestDormantTrainMigrationKeepsUnknownFailure(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	shipped := fstest.MapFS{
+		"sqlite/0001_train.sql": &fstest.MapFile{Data: []byte(
+			"CREATE TABLE dormant_known (id INTEGER PRIMARY KEY);",
+		)},
+	}
+	future := fstest.MapFS{
+		"sqlite/0001_train.sql": &fstest.MapFile{Data: []byte(
+			"CREATE TABLE dormant_known (id INTEGER PRIMARY KEY);",
+		)},
+		"sqlite/0002_future.sql": &fstest.MapFile{Data: []byte(
+			"CREATE TABLE dormant_future (id INTEGER PRIMARY KEY);",
+		)},
+	}
+	migrateTestOverrideDormantTrain(t, shipped)
+
+	dir := t.TempDir()
+	configPath, dataDir := migrateTestWriteConfig(t, dir, "train:\n  enabled: false\nobserve:\n  enabled: false\n")
+	paths := pathsOf(dataDir)
+	if err := runMigrateWithModules(context.Background(), configPath, migrateTestFixedModules(core.Module{
+		Name:      train.ModuleName,
+		Resources: []any{speeddb.Migrations{FS: future}},
+	})); err != nil {
+		t.Fatalf("future train migrate: %v", err)
+	}
+	baseModules := []core.Module{{
+		Name: "dormant-base",
+		Resources: []any{speeddb.Migrations{FS: fstest.MapFS{
+			"sqlite/0001_base.sql": &fstest.MapFile{Data: []byte("CREATE TABLE dormant_base (id INTEGER PRIMARY KEY);")},
+		}}},
+	}}
+	expanded, err := withDormantTrainMigrations(context.Background(), paths, baseModules)
+	if err != nil {
+		t.Fatalf("withDormantTrainMigrations: %v", err)
+	}
+	if !hasModuleNamed(expanded, train.ModuleName) {
+		t.Fatal("shipped train migration record did not select dormant train migrations")
+	}
+	err = runMigrateWithModules(context.Background(), configPath, migrateTestFixedModules(baseModules...))
+	var startErr *StartError
+	if !errors.As(err, &startErr) || startErr.Kind != StartUnknownMigration {
+		t.Fatalf("disabled migrate with unknown future train migration = %v, want StartUnknownMigration", err)
+	}
+	var unknown *unknownMigrationError
+	if !errors.As(err, &unknown) || len(unknown.Unknown) != 1 || unknown.Unknown[0].File != "0002_future.sql" {
+		t.Errorf("unknown migration error = %#v, want only 0002_future.sql", unknown)
+	}
+	if !strings.Contains(err.Error(), "0002_future.sql") {
+		t.Errorf("error %q does not name the unknown migration", err)
+	}
+}
+
+// TestDormantTrainMigrationAppliesPending checks a pending shipped train
+// migration applies while train runtime is disabled, with one safety backup
+// and the enabled fingerprint, and a repeat run creates no additional backup.
+func TestDormantTrainMigrationAppliesPending(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	baseFiles := fstest.MapFS{
+		"sqlite/0001_base.sql": &fstest.MapFile{Data: []byte(
+			"CREATE TABLE pending_base (id INTEGER PRIMARY KEY);",
+		)},
+	}
+	trainV1 := fstest.MapFS{
+		"sqlite/0001_train.sql": &fstest.MapFile{Data: []byte(
+			"CREATE TABLE pending_train (id INTEGER PRIMARY KEY); INSERT INTO pending_train (id) VALUES (1);",
+		)},
+	}
+	trainV2 := fstest.MapFS{
+		"sqlite/0001_train.sql": &fstest.MapFile{Data: []byte(
+			"CREATE TABLE pending_train (id INTEGER PRIMARY KEY); INSERT INTO pending_train (id) VALUES (1);",
+		)},
+		"sqlite/0002_train_more.sql": &fstest.MapFile{Data: []byte(
+			"CREATE TABLE pending_train_more (id INTEGER PRIMARY KEY); INSERT INTO pending_train_more (id) VALUES (2);",
+		)},
+	}
+	migrateTestOverrideDormantTrain(t, trainV2)
+	baseModule := core.Module{Name: "pending-base", Resources: []any{speeddb.Migrations{FS: baseFiles}}}
+	trainV1Module := core.Module{Name: train.ModuleName, Resources: []any{speeddb.Migrations{FS: trainV1}}}
+	trainV2Module := core.Module{Name: train.ModuleName, Resources: []any{speeddb.Migrations{FS: trainV2}}}
+
+	dir := t.TempDir()
+	configPath, dataDir := migrateTestWriteConfig(t, dir, "train:\n  enabled: false\nobserve:\n  enabled: false\n")
+	paths := pathsOf(dataDir)
+	run := func(modules ...core.Module) error {
+		return runMigrateWithModules(context.Background(), configPath, migrateTestFixedModules(modules...))
+	}
+
+	if err := run(baseModule, trainV1Module); err != nil {
+		t.Fatalf("initial v1 migrate: %v", err)
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
+		t.Errorf("fresh enabled migrate backups = %v, want none", backups)
+	}
+	if err := run(baseModule); err != nil {
+		t.Fatalf("dormant pending migrate: %v", err)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM pending_train_more WHERE id = 2"); got != 1 {
+		t.Errorf("pending_train_more rows = %d, want 1", got)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); got != 2 {
+		t.Errorf("train migration rows = %d, want 2", got)
+	}
+	wantFingerprint := migrateTestFingerprint(t, []core.Module{baseModule, trainV2Module})
+	stored, exists, err := readFingerprint(paths.Fingerprint)
+	if err != nil || !exists || stored != wantFingerprint {
+		t.Errorf("pending dormant fingerprint = %q (exists=%v err=%v), want %q", stored, exists, err, wantFingerprint)
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 1 {
+		t.Errorf("pending dormant migrate backups = %v, want one safety backup", backups)
+	}
+	if err := run(baseModule); err != nil {
+		t.Fatalf("repeat dormant migrate: %v", err)
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 1 {
+		t.Errorf("repeat dormant migrate backups = %v, want unchanged one", backups)
+	}
+	stored, exists, err = readFingerprint(paths.Fingerprint)
+	if err != nil || !exists || stored != wantFingerprint {
+		t.Errorf("repeat dormant fingerprint = %q (exists=%v err=%v), want %q", stored, exists, err, wantFingerprint)
 	}
 }

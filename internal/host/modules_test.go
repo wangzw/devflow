@@ -733,6 +733,8 @@ train:
   projects:
     owner/repo:
       max-targets: 3
+observe:
+  enabled: false
 `
 	if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
 		t.Fatalf("write config file: %v", err)
@@ -852,10 +854,12 @@ func TestDefaultModulesEnabledIncludesTrain(t *testing.T) {
 }
 
 // TestDefaultModulesTrainMigrationsFollowGate checks migration declarations,
-// schema fingerprints and offline migration follow train.enabled: disabled
-// modules contribute no train migrations and keep the baseline fingerprint,
-// while enabling train adds train migrations, changes the fingerprint and
-// takes a safety backup before migrating an existing baseline database.
+// schema fingerprints and offline migration follow train.enabled on fresh and
+// baseline databases: disabled modules contribute no train migrations and keep
+// the baseline fingerprint, while enabling train adds train migrations, changes
+// the fingerprint and takes a safety backup before migrating an existing
+// baseline database. Disabling train again after its migrations exist keeps the
+// dormant train schema and fingerprint without a new backup.
 func TestDefaultModulesTrainMigrationsFollowGate(t *testing.T) {
 	clk := testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	disabled := DefaultModules(Config{}, clk)
@@ -930,7 +934,7 @@ func TestDefaultModulesTrainMigrationsFollowGate(t *testing.T) {
 			"SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'train_%'")
 	}
 
-	disabledConfig := writeConfig("")
+	disabledConfig := writeConfig("train:\n  enabled: false\nobserve:\n  enabled: false\n")
 	if _, err := LoadConfig(disabledConfig); err != nil {
 		t.Fatalf("LoadConfig disabled: %v", err)
 	}
@@ -978,5 +982,27 @@ func TestDefaultModulesTrainMigrationsFollowGate(t *testing.T) {
 	}
 	if backups := migrateTestBackupNames(t, pathsOf(dataDir).Backups); len(backups) != 1 {
 		t.Errorf("enabling train backup count = %d, want exactly 1: %v", len(backups), backups)
+	}
+
+	writeConfig("train:\n  enabled: false\nobserve:\n  enabled: false\n")
+	runMigrate(disabledConfig)
+	if got := tableCount("train_targets"); got != 1 {
+		t.Errorf("dormant migrate train_targets count = %d, want retained 1", got)
+	}
+	if got := trainTables(); got == 0 {
+		t.Error("dormant migrate dropped train tables")
+	}
+	if got := trainMigrationRows(); got == 0 {
+		t.Error("dormant migrate dropped train migration records")
+	}
+	stored, exists, err = readFingerprint(pathsOf(dataDir).Fingerprint)
+	if err != nil || !exists {
+		t.Fatalf("readFingerprint after dormant migrate: exists=%v err=%v", exists, err)
+	}
+	if stored != enabledFingerprint {
+		t.Errorf("dormant stored fingerprint = %s, want enabled %s", stored, enabledFingerprint)
+	}
+	if backups := migrateTestBackupNames(t, pathsOf(dataDir).Backups); len(backups) != 1 {
+		t.Errorf("dormant migrate backup count = %d, want unchanged 1: %v", len(backups), backups)
 	}
 }

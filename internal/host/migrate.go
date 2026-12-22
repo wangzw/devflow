@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	speedconfig "github.com/vislake/speed/pkg/config"
 	jsonformat "github.com/vislake/speed/pkg/config/format/json"
@@ -15,6 +16,7 @@ import (
 	speedlog "github.com/vislake/speed/pkg/log"
 
 	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 // migrateModulesFunc lists the modules the offline migrate command considers.
@@ -24,8 +26,9 @@ type migrateModulesFunc func(c Config, clk clock.Clock) []core.Module
 
 // migrateModuleList is the module list the CLI uses. Tests replace it to
 // inject a fake migration-declaring module. Production uses DefaultModules, so
-// train migration declarations, backup triggers and the schema fingerprint
-// follow train.enabled: absent when disabled, included when enabled.
+// runtime train assembly follows train.enabled; a disabled train still
+// contributes its migration descriptor as dormant schema when the database
+// already records a shipped train migration.
 var migrateModuleList migrateModulesFunc = DefaultModules
 
 // migrateClock supplies the clock for offline migration. Tests replace it with
@@ -96,6 +99,13 @@ func runMigrateWithModules(ctx context.Context, configPath string, modules migra
 }
 
 func runMigrateLocked(ctx context.Context, paths dataPaths, c Config, clk clock.Clock, modules []core.Module) error {
+	modules, err := withDormantTrainMigrations(ctx, paths, modules)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return startContextError(ctxErr)
+		}
+		return &StartError{Kind: StartModule, Detail: "prepare migrations: " + err.Error(), Err: err}
+	}
 	fingerprint, backupPath, err := prepareMigrations(ctx, paths, c, modules, clk.Now())
 	if err != nil {
 		return err
@@ -160,6 +170,43 @@ func driveMigrations(ctx context.Context, paths dataPaths, c Config, modules []c
 			return nil
 		},
 	})
+}
+
+// dormantTrainMigrationModule supplies the train migration descriptor used for
+// dormant schema. Tests replace it to exercise pending train migrations.
+var dormantTrainMigrationModule = train.MigrationModule
+
+// withDormantTrainMigrations appends the migration-only train descriptor when
+// modules do not assemble train and the database already records any shipped
+// train migration. The returned list is used only for migration checks,
+// fingerprinting and pending migration application; runtime module assembly is
+// unchanged.
+func withDormantTrainMigrations(ctx context.Context, paths dataPaths, modules []core.Module) ([]core.Module, error) {
+	if hasModuleNamed(modules, train.ModuleName) {
+		return modules, nil
+	}
+	descriptor := dormantTrainMigrationModule()
+	declared, err := declaredMigrations([]core.Module{descriptor})
+	if err != nil {
+		return nil, err
+	}
+	if len(declared) == 0 {
+		return modules, nil
+	}
+	shipped := make(map[string]struct{}, len(declared))
+	for _, id := range declared {
+		shipped[id.File] = struct{}{}
+	}
+	recorded, err := recordedMigrationFiles(ctx, paths.Database, train.ModuleName)
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range recorded {
+		if _, ok := shipped[file]; ok {
+			return append(slices.Clone(modules), descriptor), nil
+		}
+	}
+	return modules, nil
 }
 
 func moduleDeclaresMigrations(module core.Module) bool {

@@ -418,6 +418,84 @@ func firstIntegrityReason(result string) string {
 	return result
 }
 
+// recordedMigrationFiles reads the migration files recorded for module from a
+// read-only connection. Missing or empty databases and databases without a
+// db_migrations table yield no files; other read failures are left for
+// checkDatabase to report with its canonical classification.
+func recordedMigrationFiles(ctx context.Context, path, module string) ([]string, error) {
+	if err := migrationCanceled(ctx, path); err != nil {
+		return nil, err
+	}
+	//nolint:gosec // G703: the database path comes from the configured data directory.
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return nil, nil
+	}
+	handle, err := gorm.Open(sqlite.Dialector(readOnlyDatabaseDSN(path)), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		return nil, nil
+	}
+	pool, err := handle.DB()
+	if err != nil {
+		return nil, nil
+	}
+	defer func() {
+		_ = pool.Close()
+	}()
+	conn, err := pool.Conn(ctx)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("check database %s: %w", path, ctxErr)
+		}
+		return nil, nil
+	}
+	defer func() {
+		_ = conn.Close()
+	}()
+	var tableCount int
+	if err := conn.QueryRowContext(ctx,
+		"SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'db_migrations'",
+	).Scan(&tableCount); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("check database %s: %w", path, ctxErr)
+		}
+		return nil, nil
+	}
+	if tableCount == 0 {
+		return nil, nil
+	}
+	rows, err := conn.QueryContext(ctx, "SELECT file FROM db_migrations WHERE module = ?", module)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("check database %s: %w", path, ctxErr)
+		}
+		return nil, nil
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+	var files []string
+	for rows.Next() {
+		var file string
+		if err := rows.Scan(&file); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, fmt.Errorf("check database %s: %w", path, ctxErr)
+			}
+			return nil, nil
+		}
+		files = append(files, file)
+	}
+	if err := rows.Err(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("check database %s: %w", path, ctxErr)
+		}
+		return nil, nil
+	}
+	return files, nil
+}
+
 func checkMigrations(ctx context.Context, conn *sql.Conn, path string, known []migrationID) error {
 	if err := migrationCanceled(ctx, path); err != nil {
 		return err
