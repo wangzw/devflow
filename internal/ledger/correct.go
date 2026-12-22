@@ -999,8 +999,15 @@ func loadOriginalEventContent(tx *gorm.DB, events []bookEvent) ([]bookEvent, err
 		return out, nil
 	}
 	var rows []correctionRow
-	if err := tx.Where("event_id IN ?", ids).Order("id ASC").Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("ledger: loading event corrections: %w", err)
+	if err := forEachIDChunk(ids, func(chunk []int64) error {
+		var chunkRows []correctionRow
+		if err := tx.Where("event_id IN ?", chunk).Order("id ASC").Find(&chunkRows).Error; err != nil {
+			return fmt.Errorf("ledger: loading event corrections: %w", err)
+		}
+		rows = append(rows, chunkRows...)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	type originalFields struct {
 		note, base       string
@@ -1055,8 +1062,15 @@ func loadOriginalDecisionContent(tx *gorm.DB, rows []decisionRow) (map[DecisionI
 		ids[i] = int64(row.ID)
 	}
 	var corrections []correctionRow
-	if err := tx.Where("decision_id IN ?", ids).Order("id ASC").Find(&corrections).Error; err != nil {
-		return nil, nil, fmt.Errorf("ledger: loading decision corrections: %w", err)
+	if err := forEachIDChunk(ids, func(chunk []int64) error {
+		var rows []correctionRow
+		if err := tx.Where("decision_id IN ?", chunk).Order("id ASC").Find(&rows).Error; err != nil {
+			return fmt.Errorf("ledger: loading decision corrections: %w", err)
+		}
+		corrections = append(corrections, rows...)
+		return nil
+	}); err != nil {
+		return nil, nil, err
 	}
 	for _, correction := range corrections {
 		if correction.DecisionID == nil {

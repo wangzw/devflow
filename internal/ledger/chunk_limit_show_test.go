@@ -1,0 +1,374 @@
+package ledger
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/dbtx"
+)
+
+func chunkInsertRows(tx *gorm.DB, table, columns string, width, count int, values func(int) []any) error {
+	const batch = 1000
+	for start := 0; start < count; start += batch {
+		n := min(batch, count-start)
+		var b strings.Builder
+		b.WriteString("INSERT INTO " + table + " (" + columns + ") VALUES ")
+		args := make([]any, 0, n*width)
+		for i := 0; i < n; i++ {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteByte('(')
+			for j := 0; j < width; j++ {
+				if j > 0 {
+					b.WriteString(", ")
+				}
+				b.WriteByte('?')
+			}
+			b.WriteByte(')')
+			args = append(args, values(start+i)...)
+		}
+		if err := tx.Exec(b.String(), args...).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TestChunkShowEventsCausesAndCorrectionsOverVariableLimit checks showEvents
+// resolves causes and loads corrections when an item has more than SQLite's
+// bound-variable limit events.
+func TestChunkShowEventsCausesAndCorrectionsOverVariableLimit(t *testing.T) {
+	t.Parallel()
+	e := newShowEnv(t)
+	unit := queryAddItem(t, e.f, itemRow{ProjectID: e.app, Kind: KindUnit, Title: "bulk events"})
+	const count = 33000
+	at := e.f.clock.Now()
+	if err := dbtx.Write(t.Context(), e.f.db, func(tx *gorm.DB) error {
+		if err := chunkInsertRows(tx, "events", "id, item_id, position, at, event", 5, count, func(i int) []any {
+			return []any{int64(i + 1), int64(unit), i + 1, at, string(EventSubmitted)}
+		}); err != nil {
+			return err
+		}
+		if err := chunkInsertRows(tx, "event_causes", "event_id, position, kind, ref", 4, count, func(i int) []any {
+			return []any{int64(i + 1), 1, causeKindEvent, int64((i+1)%count + 1)}
+		}); err != nil {
+			return err
+		}
+		eventOne, eventBoundary, eventAfter, eventLast := EventID(1), EventID(10000), EventID(10001), EventID(count)
+		rows := []correctionRow{
+			{ProjectID: e.app, EventID: &eventOne, At: at.Add(2 * time.Minute), Why: "late first", Before: `{"note":"old"}`},
+			{ProjectID: e.app, EventID: &eventOne, At: at.Add(time.Minute), Why: "early second", Before: `{"note":"old"}`},
+			{ProjectID: e.app, EventID: &eventBoundary, At: at, Why: "boundary", Before: `{"note":"old"}`},
+			{ProjectID: e.app, EventID: &eventAfter, At: at, Why: "after", Before: `{"note":"old"}`},
+			{ProjectID: e.app, EventID: &eventLast, At: at, Why: "last", Before: `{"note":"old"}`},
+		}
+		for i := range rows {
+			if err := tx.Create(&rows[i]).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seeding showEvents data: %v", err)
+	}
+
+	shown, err := e.f.svc.showEvents(e.f.db, unit)
+	if err != nil {
+		t.Fatalf("showEvents over variable limit: %v", err)
+	}
+	if len(shown) != count {
+		t.Fatalf("shown events = %d, want %d", len(shown), count)
+	}
+	for _, i := range []int{0, 9999, 10000, count - 1} {
+		if shown[i].ID != int64(i+1) {
+			t.Fatalf("shown[%d].ID = %d, want %d", i, shown[i].ID, i+1)
+		}
+	}
+	if cause := shown[0].Causes; len(cause) != 1 || cause[0].Kind != causeKindEvent ||
+		cause[0].ID != 2 || !strings.Contains(cause[0].Text, "example/app") {
+		t.Fatalf("event 1 causes = %+v, want event 2 with resolved text", shown[0].Causes)
+	}
+	if cause := shown[count-1].Causes; len(cause) != 1 || cause[0].ID != 1 {
+		t.Fatalf("last event causes = %+v, want event 1", shown[count-1].Causes)
+	}
+	corrections := shown[0].Corrections
+	if len(corrections) != 2 || corrections[0].Why != "late first" || corrections[1].Why != "early second" {
+		t.Fatalf("event 1 corrections = %+v, want write order late first then early second", corrections)
+	}
+	for _, i := range []int{9999, 10000, count - 1} {
+		if len(shown[i].Corrections) != 1 {
+			t.Fatalf("shown[%d] corrections = %+v, want one", i, shown[i].Corrections)
+		}
+	}
+}
+
+// TestChunkRecordDuplicateUsesOriginalEventContentOverVariableLimit checks
+// record duplicate detection reads originally registered content when an item
+// has more events than SQLite bound variables.
+func TestChunkRecordDuplicateUsesOriginalEventContentOverVariableLimit(t *testing.T) {
+	t.Parallel()
+	e := newRecEnv(t)
+	unit := e.item(KindUnit, 0, "many notes", 0)
+	const count = 33000
+	const firstID = 1000
+	lastID := EventID(firstID + count - 1)
+	at := e.f.clock.Now()
+	if err := dbtx.Write(t.Context(), e.f.db, func(tx *gorm.DB) error {
+		if err := chunkInsertRows(tx, "events", "id, item_id, position, at, event, note", 6, count, func(i int) []any {
+			note := "other"
+			if i == count-1 {
+				note = "second"
+			}
+			return []any{int64(firstID + i), int64(unit), i + 2, at, string(EventCompleted), note}
+		}); err != nil {
+			return err
+		}
+		if err := tx.Model(&eventRow{}).Where("id = ?", int64(lastID)).
+			Update("note", "second").Error; err != nil {
+			return err
+		}
+		return tx.Create(&correctionRow{
+			ProjectID: e.project, EventID: &lastID, At: at.Add(time.Minute),
+			Why: "fix note", Before: `{"note":"first"}`,
+		}).Error
+	}); err != nil {
+		t.Fatalf("seeding record data: %v", err)
+	}
+
+	originalEvents := make([]bookEvent, 0, count+1)
+	originalEvents = append(originalEvents, bookEvent{ID: 1, Event: EventCreated})
+	for i := 0; i < count; i++ {
+		originalEvents = append(originalEvents, bookEvent{ID: EventID(firstID + i), Event: EventCompleted})
+	}
+	original, err := loadOriginalEventContent(e.f.db, originalEvents)
+	if err != nil {
+		t.Fatalf("loadOriginalEventContent over variable limit: %v", err)
+	}
+	if got := original[len(original)-1].Note; got != "first" {
+		t.Fatalf("original last event note = %q, want first", got)
+	}
+
+	res := e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(unit)}, Event: EventCompleted, Note: "first",
+	})
+	if res.Status < 200 || res.Status >= 300 {
+		t.Fatalf("record over variable limit: status %d body %s", res.Status, res.Body)
+	}
+	out := recDecode(t, res)
+	if len(out.Records) != 1 || !out.Records[0].Duplicate || EventID(out.Records[0].EventID) != lastID {
+		t.Fatalf("record result = %+v, want duplicate of event %d", out.Records, lastID)
+	}
+	var countRows int64
+	if err := e.f.db.Model(&eventRow{}).Where("item_id = ?", int64(unit)).Count(&countRows).Error; err != nil {
+		t.Fatalf("counting events: %v", err)
+	}
+	if countRows != count+1 {
+		t.Fatalf("event count = %d, want %d", countRows, count+1)
+	}
+}
+
+// TestChunkUnitOfSegmentCommitsOverVariableLimit checks UnitOf resolves segment
+// commits when the project has more segment events than SQLite bound variables.
+func TestChunkUnitOfSegmentCommitsOverVariableLimit(t *testing.T) {
+	t.Parallel()
+	e := newSegEnv(t)
+	unit := e.unit(e.project, "bulk segment")
+	const count = 33000
+	const firstID = 100000
+	at := e.f.clock.Now()
+	targetCommit := fmt.Sprintf("%040x", count)
+	if err := dbtx.Write(t.Context(), e.f.db, func(tx *gorm.DB) error {
+		if err := chunkInsertRows(tx, "events", `id, item_id, position, at, event, "commit"`, 6, count, func(i int) []any {
+			return []any{int64(firstID + i), int64(unit), i + 2, at, string(EventBoarded), fmt.Sprintf("%040x", i+1)}
+		}); err != nil {
+			return err
+		}
+		return chunkInsertRows(tx, "segment_commits", `event_id, "commit"`, 2, count, func(i int) []any {
+			return []any{int64(firstID + i), fmt.Sprintf("%040x", i+1)}
+		})
+	}); err != nil {
+		t.Fatalf("seeding segment data: %v", err)
+	}
+
+	if id, ok := e.unitOf(e.project, targetCommit); !ok || id != unit {
+		t.Fatalf("UnitOf(%s) = %d, %v, want %d, true", targetCommit, id, ok, unit)
+	}
+}
+
+// TestChunkDecisionCorrectionsOverVariableLimit checks decision corrections,
+// original decision content and show decision corrections above the variable
+// limit, preserving time-then-ID ordering and write ordering where required.
+func TestChunkDecisionCorrectionsOverVariableLimit(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	project := f.external.addProject("example/app")
+	const count = 33000
+	at := f.clock.Now()
+	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
+		if err := chunkInsertRows(tx, "decisions", "id, project_id, at, question, choice", 5, count, func(i int) []any {
+			return []any{int64(i + 1), int64(project), at, fmt.Sprintf("Q%d", i+1), "A"}
+		}); err != nil {
+			return err
+		}
+		rows := []correctionRow{
+			{ProjectID: project, DecisionID: chunkDecisionPtr(1), At: at.Add(2 * time.Minute), Why: "late first", Before: `{"question":"old late"}`},
+			{ProjectID: project, DecisionID: chunkDecisionPtr(1), At: at.Add(time.Minute), Why: "early second", Before: `{"question":"old early","choice":"old choice"}`},
+			{ProjectID: project, DecisionID: chunkDecisionPtr(1), At: at.Add(time.Minute), Why: "early tie third", Before: `{"choice":"old tie"}`},
+			{ProjectID: project, DecisionID: chunkDecisionPtr(10000), At: at, Why: "boundary", Before: `{"question":"old boundary"}`},
+			{ProjectID: project, DecisionID: chunkDecisionPtr(10001), At: at, Why: "after", Before: `{"question":"old after"}`},
+			{ProjectID: project, DecisionID: chunkDecisionPtr(count), At: at, Why: "last", Before: `{"question":"old last"}`},
+		}
+		for i := range rows {
+			if err := tx.Create(&rows[i]).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seeding decision data: %v", err)
+	}
+	ids := make([]DecisionID, count)
+	for i := range ids {
+		ids[i] = DecisionID(i + 1)
+	}
+
+	got, err := f.svc.DecisionCorrections(f.db, project, ids)
+	if err != nil {
+		t.Fatalf("DecisionCorrections over variable limit: %v", err)
+	}
+	if len(got) != count {
+		t.Fatalf("DecisionCorrections entries = %d, want %d", len(got), count)
+	}
+	for _, id := range ids {
+		if _, ok := got[id]; !ok {
+			t.Fatalf("DecisionCorrections missing decision %d", id)
+		}
+	}
+	first := got[1]
+	if len(first) != 3 || first[0].Why != "early second" || first[1].Why != "early tie third" ||
+		first[2].Why != "late first" {
+		t.Fatalf("decision 1 corrections = %+v, want time then ID order", first)
+	}
+	for _, id := range []DecisionID{10000, 10001, count} {
+		if len(got[id]) != 1 {
+			t.Fatalf("decision %d corrections = %+v, want one", id, got[id])
+		}
+	}
+
+	rows := make([]decisionRow, count)
+	for i := range rows {
+		rows[i] = decisionRow{ID: DecisionID(i + 1), ProjectID: project, At: at, Question: fmt.Sprintf("Q%d", i+1), Choice: "A"}
+	}
+	questions, choices, err := loadOriginalDecisionContent(f.db, rows)
+	if err != nil {
+		t.Fatalf("loadOriginalDecisionContent over variable limit: %v", err)
+	}
+	if questions[1] != "old late" || choices[1] != "old choice" {
+		t.Fatalf("original decision 1 = question %q choice %q, want first correction values", questions[1], choices[1])
+	}
+	if questions[count] != "old last" {
+		t.Fatalf("original decision last = %q, want old last", questions[count])
+	}
+
+	shown, err := f.svc.showDecisions(f.db, rows)
+	if err != nil {
+		t.Fatalf("showDecisions over variable limit: %v", err)
+	}
+	if len(shown) != count {
+		t.Fatalf("shown decisions = %d, want %d", len(shown), count)
+	}
+	firstShown := shown[0].Corrections
+	if len(firstShown) != 3 || firstShown[0].Why != "late first" ||
+		firstShown[1].Why != "early second" || firstShown[2].Why != "early tie third" {
+		t.Fatalf("shown decision 1 corrections = %+v, want write order", firstShown)
+	}
+	if len(shown[9999].Corrections) != 1 || len(shown[10000].Corrections) != 1 ||
+		len(shown[count-1].Corrections) != 1 {
+		t.Fatalf("shown boundary corrections lengths = %d, %d, %d",
+			len(shown[9999].Corrections), len(shown[10000].Corrections), len(shown[count-1].Corrections))
+	}
+}
+
+func chunkDecisionPtr(id int64) *DecisionID {
+	value := DecisionID(id)
+	return &value
+}
+
+// TestChunkResolveEventCausesTargetsOverVariableLimit checks cause target
+// lookups chunk event, item, decision, pending and wait ID lists.
+func TestChunkResolveEventCausesTargetsOverVariableLimit(t *testing.T) {
+	t.Parallel()
+	e := newShowEnv(t)
+	const count = 33000
+	at := e.f.clock.Now()
+	if err := dbtx.Write(t.Context(), e.f.db, func(tx *gorm.DB) error {
+		if err := chunkInsertRows(tx, "items", "id, project_id, kind, title", 4, count, func(i int) []any {
+			return []any{int64(i + 1), int64(e.app), string(KindUnit), fmt.Sprintf("item-%d", i+1)}
+		}); err != nil {
+			return err
+		}
+		if err := chunkInsertRows(tx, "events", "id, item_id, position, at, event", 5, count, func(i int) []any {
+			return []any{int64(i + 1), int64(i + 1), 1, at, string(EventSubmitted)}
+		}); err != nil {
+			return err
+		}
+		if err := chunkInsertRows(tx, "decisions", "id, project_id, at, question", 4, count, func(i int) []any {
+			return []any{int64(i + 1), int64(e.app), at, fmt.Sprintf("Q%d", i+1)}
+		}); err != nil {
+			return err
+		}
+		if err := chunkInsertRows(tx, "pending", "id, project_id, kind, question, raised_at", 5, count, func(i int) []any {
+			return []any{int64(i + 1), int64(e.app), PendingDecision, fmt.Sprintf("P%d", i+1), at}
+		}); err != nil {
+			return err
+		}
+		return chunkInsertRows(tx, "waits", "id, project_id, kind, reason, started_at, started_by", 6, count, func(i int) []any {
+			return []any{int64(i + 1), int64(e.app), WaitAnswer, fmt.Sprintf("R%d", i+1), at, int64(1)}
+		})
+	}); err != nil {
+		t.Fatalf("seeding cause target data: %v", err)
+	}
+
+	resolve := func(kind string) map[Cause]Cause {
+		t.Helper()
+		causes := make([]Cause, count)
+		for i := range causes {
+			causes[i] = Cause{Kind: kind, ID: int64(i + 1)}
+		}
+		resolved, err := e.f.svc.resolveEventCauses(e.f.db, []EventID{1}, map[EventID][]Cause{1: causes})
+		if err != nil {
+			t.Fatalf("resolveEventCauses(%s) over variable limit: %v", kind, err)
+		}
+		if len(resolved) != count {
+			t.Fatalf("resolveEventCauses(%s) entries = %d, want %d", kind, len(resolved), count)
+		}
+		for _, id := range []int64{1, 10000, 10001, count} {
+			cause := Cause{Kind: kind, ID: id}
+			if _, ok := resolved[cause]; !ok {
+				t.Fatalf("resolveEventCauses(%s) missing cause %d", kind, id)
+			}
+		}
+		return resolved
+	}
+	events := resolve(causeKindEvent)
+	if got := events[Cause{Kind: causeKindEvent, ID: count}].Text; !strings.Contains(got, "example/app") {
+		t.Fatalf("event cause text = %q, want project name", got)
+	}
+	decisions := resolve(causeKindDecision)
+	if got := decisions[Cause{Kind: causeKindDecision, ID: 1}].Text; !strings.Contains(got, "Decision 1 (example/app): Q1") {
+		t.Fatalf("decision cause text = %q", got)
+	}
+	pendings := resolve(causeKindPending)
+	if got := pendings[Cause{Kind: causeKindPending, ID: 1}].Text; !strings.Contains(got, "Pending 1 (example/app): P1") {
+		t.Fatalf("pending cause text = %q", got)
+	}
+	waits := resolve(causeKindWait)
+	if got := waits[Cause{Kind: causeKindWait, ID: 1}].Text; !strings.Contains(got, "Wait 1:") {
+		t.Fatalf("wait cause text = %q", got)
+	}
+}

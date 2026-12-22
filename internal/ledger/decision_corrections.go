@@ -26,23 +26,39 @@ func (s *service) DecisionCorrections(
 		return out, nil
 	}
 	unique := loadUniqueDecisionIDs(ids)
-	values := make([]int64, len(unique))
-	for i, id := range unique {
-		values[i] = int64(id)
-	}
-	var matched []decisionRow
-	if err := tx.Model(&decisionRow{}).Select("id").
-		Where("project_id = ? AND id IN ?", project, values).
-		Find(&matched).Error; err != nil {
-		return nil, fmt.Errorf("ledger: loading decisions: %w", err)
-	}
-	for _, row := range matched {
-		out[row.ID] = []DecisionCorrection{}
+	if err := forEachIDChunk(unique, func(chunk []DecisionID) error {
+		values := make([]int64, len(chunk))
+		for i, id := range chunk {
+			values[i] = int64(id)
+		}
+		var matched []decisionRow
+		if err := tx.Model(&decisionRow{}).Select("id").
+			Where("project_id = ? AND id IN ?", project, values).
+			Find(&matched).Error; err != nil {
+			return fmt.Errorf("ledger: loading decisions: %w", err)
+		}
+		for _, row := range matched {
+			out[row.ID] = []DecisionCorrection{}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	var rows []correctionRow
-	if err := tx.Where("project_id = ? AND decision_id IN ?", project, values).
-		Order("id ASC").Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("ledger: loading decision corrections: %w", err)
+	if err := forEachIDChunk(unique, func(chunk []DecisionID) error {
+		values := make([]int64, len(chunk))
+		for i, id := range chunk {
+			values[i] = int64(id)
+		}
+		var chunkRows []correctionRow
+		if err := tx.Where("project_id = ? AND decision_id IN ?", project, values).
+			Order("id ASC").Find(&chunkRows).Error; err != nil {
+			return fmt.Errorf("ledger: loading decision corrections: %w", err)
+		}
+		rows = append(rows, chunkRows...)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	if len(rows) == 0 {
 		return out, nil
