@@ -269,6 +269,62 @@ type observeMiddlewareTestObservation struct {
 	ok     bool
 }
 
+type observeMiddlewareTestHistogramCall struct {
+	name    string
+	labels  metrics.Labels
+	seconds float64
+}
+
+// observeMiddlewareTestRecorderSpy captures every RecordHistogram call before
+// delegating, so catalog label filtering cannot hide a middleware call for a
+// filtered operation.
+type observeMiddlewareTestRecorderSpy struct {
+	mu       sync.Mutex
+	delegate metrics.Recorder
+	calls    []observeMiddlewareTestHistogramCall
+}
+
+func (s *observeMiddlewareTestRecorderSpy) RecordHistogram(name string, labels metrics.Labels, seconds float64) {
+	s.mu.Lock()
+	s.calls = append(s.calls, observeMiddlewareTestHistogramCall{
+		name:    name,
+		labels:  maps.Clone(labels),
+		seconds: seconds,
+	})
+	s.mu.Unlock()
+	if s.delegate != nil {
+		s.delegate.RecordHistogram(name, labels, seconds)
+	}
+}
+
+func (s *observeMiddlewareTestRecorderSpy) snapshot() []observeMiddlewareTestHistogramCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	calls := make([]observeMiddlewareTestHistogramCall, len(s.calls))
+	for index, call := range s.calls {
+		calls[index] = observeMiddlewareTestHistogramCall{
+			name:    call.name,
+			labels:  maps.Clone(call.labels),
+			seconds: call.seconds,
+		}
+	}
+	return calls
+}
+
+func requireObserveMiddlewareHistogramCalls(t *testing.T, got []observeMiddlewareTestHistogramCall, want ...observeMiddlewareTestHistogramCall) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("RecordHistogram calls = %+v, want %+v", got, want)
+	}
+	for index := range want {
+		if got[index].name != want[index].name ||
+			!maps.Equal(got[index].labels, want[index].labels) ||
+			math.Abs(got[index].seconds-want[index].seconds) > 1e-9 {
+			t.Errorf("RecordHistogram call[%d] = %+v, want %+v", index, got[index], want[index])
+		}
+	}
+}
+
 // TestObserveMiddlewareRecordsOperationAndWaitHistograms checks WaitMeter
 // injection, duration excluding wait, both histograms and binding refusals
 // through a real speed operation route.
@@ -830,9 +886,10 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 // WaitMeter injection still applies to every request that is not skipped.
 func TestObserveMiddlewareOperationOfFiltering(t *testing.T) {
 	recorder, reader := metrics.NewWithMeterProvider(nil)
+	spy := &observeMiddlewareTestRecorderSpy{delegate: recorder}
 	counters := &observeMiddlewareTestCounters{}
 	mw := newObserveMiddleware(middlewareOptions{
-		Recorder: recorder,
+		Recorder: spy,
 		Clock:    newObserveMiddlewareTestClock(),
 		Counters: counters,
 		SkipPath: func(path string) bool { return path == observeTrainsPath },
@@ -1024,6 +1081,15 @@ func TestObserveMiddlewareOperationOfFiltering(t *testing.T) {
 	if len(histograms) != 1 {
 		t.Errorf("histograms = %d, want only the observe.report control: %+v", len(histograms), histograms)
 	}
+	requireObserveMiddlewareHistogramCalls(t, spy.snapshot(), observeMiddlewareTestHistogramCall{
+		name: metricsNameOperationDuration,
+		labels: metrics.Labels{
+			"project":   "acme/app",
+			"operation": "observe.report",
+			"status":    strconv.Itoa(http.StatusOK),
+		},
+		seconds: 0,
+	})
 	requests := counters.snapshot()
 	wantRequests := []observeMiddlewareTestRequest{{
 		project:   "acme/app",
@@ -1039,9 +1105,10 @@ func TestObserveMiddlewareOperationOfFiltering(t *testing.T) {
 // its target operation once while the outer replay route is not recorded.
 func TestObserveMiddlewareReplayAccounting(t *testing.T) {
 	recorder, reader := metrics.NewWithMeterProvider(nil)
+	spy := &observeMiddlewareTestRecorderSpy{delegate: recorder}
 	counters := &observeMiddlewareTestCounters{}
 	mw := newObserveMiddleware(middlewareOptions{
-		Recorder: recorder,
+		Recorder: spy,
 		Clock:    newObserveMiddlewareTestClock(),
 		Counters: counters,
 	})
@@ -1162,6 +1229,15 @@ func TestObserveMiddlewareReplayAccounting(t *testing.T) {
 	if len(histograms) != 1 {
 		t.Errorf("histograms = %d, want only train.status: %+v", len(histograms), histograms)
 	}
+	trainStatusLabels := metrics.Labels{
+		"project":   "acme/app",
+		"operation": "train.status",
+		"status":    strconv.Itoa(http.StatusOK),
+	}
+	requireObserveMiddlewareHistogramCalls(t, spy.snapshot(),
+		observeMiddlewareTestHistogramCall{name: metricsNameOperationDuration, labels: trainStatusLabels},
+		observeMiddlewareTestHistogramCall{name: metricsNameOperationDuration, labels: trainStatusLabels},
+	)
 	if requests := counters.snapshot(); len(requests) != 0 {
 		t.Errorf("counter requests = %+v, want none", requests)
 	}
