@@ -270,17 +270,17 @@ target 的 `phase` 按以下优先级取第一个成立的取值：
 
 | 字段 | 类型 | 含义 |
 |---|---|---|
-| `landed` | integer | 各 target `landed` 数之和 |
-| `voided_by_reason` | object | 按 `reason` 求和的作废数 |
+| `landed` | integer | 各 target 完整窗口的落地数之和；来自完整窗口聚合，不因 `TargetReport.landed` 列表截断而减少 |
+| `voided_by_reason` | object | 按 `reason` 统计的完整窗口作废数；来自完整窗口聚合，不因 `voided` 列表截断而减少 |
 | `check_runs` | integer | 各 target `checks.runs` 之和 |
 | `check_passed` | integer | 各 target `checks.passed` 之和 |
 | `check_failed` | integer | 各 target `checks.failed` 之和 |
 | `first_pass` | number | 各 target `rates.first_pass_numerator` 之和除以 `first_pass_denominator` 之和；分母为 0 时省略 |
 | `first_pass_numerator` | integer | 各 target `rates.first_pass_numerator` 之和 |
 | `first_pass_denominator` | integer | 各 target `rates.first_pass_denominator` 之和 |
-| `median_time_to_land_seconds` | integer | 汇总各 target 的 `landed[].duration_seconds` 后的中位数 |
-| `open_breakages` | integer | 没有 `closed_at` 的断枝数 |
-| `breakage_seconds` | integer | 已关闭断枝的 `closed_at` 与 `since` 之差的秒数之和 |
+| `median_time_to_land_seconds` | integer | 汇总各 target 完整窗口 landed 时长后的中位数；不因列表截断而偏移 |
+| `open_breakages` | integer | 完整窗口中与窗口相交且没有 `closed_at` 的断枝数；不因 `breakages` 列表截断而减少 |
+| `breakage_seconds` | integer | 完整窗口中与窗口相交的已关闭断枝的 `closed_at` 与 `since` 之差的秒数之和；不因列表截断而减少 |
 | `retries` | integer | 各 target `retries` 之和 |
 | `urgent_inserts` | integer | 各 target `urgent_inserts` 之和 |
 
@@ -496,7 +496,7 @@ type HistogramSample struct {
 - `Change.Payload["schema_version"]` 为正整数；原事件缺失该字段时按 1 读取；非正整数按不支持主版本处理。`Change.Schema` 由主版本决定，当前固定为 `devflow.observe.event/v1`。
 - `MetricSample.Name` 取自指标定义表，`Labels` 的键取自该表声明的标签集合；标签值不包含合并段 id、提交 SHA 或自由文本，避免无界基数。`target` 标签的数量由 `train.max-targets` 限定。检查或 job 名称不进入 Prometheus 标签，只保留在报告 JSON 与 MCP 结果中。
 - `HistogramSample.Bounds` 取指标定义表的固定分桶，`Counts` 按上界累计；`Count` 等于最后一项，也等于 `+Inf` 桶计数。
-- `ReportView.Total` 的计数等于 `targets` 中对应字段之和；`median_time_to_land_seconds` 由汇总的 `landed[].duration_seconds` 计算，不由各 target 的中位数再平均。
+- `ReportView.Total` 来自完整窗口聚合，列表未截断时才等于 `targets` 对应字段之和；`median_time_to_land_seconds` 由完整窗口 landed 时长计算，不由各 target 的中位数再平均。
 
 ### 进程内指标记录器
 
@@ -577,13 +577,13 @@ cursor 是事件 id，对调用方不透明；调用方只保存 `next_cursor` �
 ### 报告聚合
 
 1. 确定 target 集合。请求给出 `target` 时只取该 target，不存在时返回 `not-found`；省略时取 `train.config` 的 `targets`。`train.config` 读取失败时返回 `external-unavailable` 502。
-2. 对每个 target 调用 `train.report?since=<since>`。单个失败写入 `errors` 并继续；全部失败返回 `external-unavailable` 502。
-3. 对每个成功报告，复制 `landed`、`voided`、`checks`、`rates`、`breakages`、`retries`、`urgent_inserts`、`performance` 与 `has_more`，形成 `TargetReport`。
-4. 计算 `ReportTotals.landed`、`check_runs`、`check_passed`、`check_failed`、`retries`、`urgent_inserts` 为对应字段之和。
-5. 计算 `voided_by_reason`：遍历全部 `voided[].reason` 求和。
+2. 对每个 target 读取 train 内部完整窗口聚合（`train.ReportWithAggregate`，与 `train.report` 同一只读事务、截断前同时产出报告与聚合）。单个失败写入 `errors` 并继续，不计入 `targets` 或 `total`；全部失败返回 `external-unavailable` 502。
+3. 对每个成功报告，复制 `landed`、`voided`、`checks`、`rates`、`breakages`、`retries`、`urgent_inserts`、`performance` 与 `has_more`，形成 `TargetReport`；列表照旧按 train 的 limit 截断并保留 `has_more`。
+4. 计算 `ReportTotals.landed` 为各 target 完整聚合的 landed 时长数量之和；`check_runs`、`check_passed`、`check_failed`、`retries`、`urgent_inserts` 为对应字段之和。
+5. 计算 `voided_by_reason`：合并各 target 完整聚合的按原因作废计数。
 6. 计算 `first_pass_numerator` 与 `first_pass_denominator` 为各 target 对应字段之和；分母大于 0 时 `first_pass = numerator / denominator`，否则省略 `first_pass`。
-7. 计算 `median_time_to_land_seconds`：汇总全部 `landed[].duration_seconds`，排序后取中位数；元素个数为偶数时取中间两个的平均值并向下取整。
-8. 计算 `open_breakages`：`breakages` 中没有 `closed_at` 的项数。计算 `breakage_seconds`：对每个有 `closed_at` 的项取 `closed_at - since` 的秒数，小于 0 时取 0，再求和。
+7. 计算 `median_time_to_land_seconds`：汇总各 target 完整聚合的 landed 时长，排序后取中位数；元素个数为偶数时取中间两个的平均值并向下取整。
+8. 计算 `open_breakages` 与 `breakage_seconds`：对各 target 完整聚合求和；完整窗口中与窗口相交的断枝里，没有 `closed_at` 的计入开放数，有 `closed_at` 的取 `closed_at - since` 的秒数，小于 0 时取 0。
 9. `from` 取各 target 报告 `from` 的最小值；没有 target 时取请求的 `since` 或默认窗口起点。`to` 取各 target 报告 `to` 的最大值。
 
 ### 指标计算
