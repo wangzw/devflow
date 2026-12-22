@@ -415,13 +415,13 @@ func TestSizeOfManyKindQueryFailureLogsError(t *testing.T) {
 }
 
 // TestSizeOfManyCrossesChunkBoundary checks SizeOfMany handles more than
-// eventExtrasChunkSize IDs and returns rows on both sides of that boundary and
+// sqlIDChunkSize IDs and returns rows on both sides of that boundary and
 // the sizeQueryChunkSize batch boundary at the same offset.
 func TestSizeOfManyCrossesChunkBoundary(t *testing.T) {
 	t.Parallel()
-	if eventExtrasChunkSize%sizeQueryChunkSize != 0 {
-		t.Fatalf("eventExtrasChunkSize %d is not a multiple of sizeQueryChunkSize %d",
-			eventExtrasChunkSize, sizeQueryChunkSize)
+	if sqlIDChunkSize%sizeQueryChunkSize != 0 {
+		t.Fatalf("sqlIDChunkSize %d is not a multiple of sizeQueryChunkSize %d",
+			sqlIDChunkSize, sizeQueryChunkSize)
 	}
 	f := newFixture(t)
 	project := f.external.addProject("example/app")
@@ -439,13 +439,13 @@ func TestSizeOfManyCrossesChunkBoundary(t *testing.T) {
 		).Error, "setting ready size")
 	}
 
-	ids := make([]EventID, eventExtrasChunkSize+2)
-	for i := 0; i < eventExtrasChunkSize-1; i++ {
+	ids := make([]EventID, sqlIDChunkSize+2)
+	for i := 0; i < sqlIDChunkSize-1; i++ {
 		ids[i] = EventID(1_000_000 + i)
 	}
-	ids[eventExtrasChunkSize-1] = first
-	ids[eventExtrasChunkSize] = second
-	ids[eventExtrasChunkSize+1] = approved
+	ids[sqlIDChunkSize-1] = first
+	ids[sqlIDChunkSize] = second
+	ids[sqlIDChunkSize+1] = approved
 	got, err := f.svc.SizeOfMany(f.db, ids)
 	if err != nil {
 		t.Fatalf("SizeOfMany: %v", err)

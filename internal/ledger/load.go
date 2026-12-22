@@ -204,12 +204,18 @@ func loadItemRows(tx *gorm.DB, ids []ItemID) (map[ItemID]itemRow, error) {
 	if len(ids) == 0 {
 		return rows, nil
 	}
-	var found []itemRow
-	if err := tx.Where("id IN ?", loadInt64Items(ids)).Find(&found).Error; err != nil {
-		return nil, fmt.Errorf("ledger: loading items: %w", err)
-	}
-	for _, row := range found {
-		rows[row.ID] = row
+	err := forEachIDChunk(ids, func(chunk []ItemID) error {
+		var found []itemRow
+		if err := tx.Where("id IN ?", loadInt64Items(chunk)).Find(&found).Error; err != nil {
+			return fmt.Errorf("ledger: loading items: %w", err)
+		}
+		for _, row := range found {
+			rows[row.ID] = row
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return rows, nil
 }
@@ -342,29 +348,35 @@ func loadStatusFacts(tx *gorm.DB, ids []ItemID) (map[ItemID]statusFacts, error) 
 	if len(ids) == 0 {
 		return map[ItemID]statusFacts{}, nil
 	}
-	sqlQuery := "SELECT id, item_id, event, COALESCE(branch, ''), COALESCE(assignee, 0) FROM events " +
-		"WHERE deleted_at IS NULL AND item_id IN (" + loadPlaceholders(len(ids)) + ") ORDER BY item_id, position"
-	rows, err := tx.Raw(sqlQuery, loadAnyIDs(ids)...).Rows()
-	if err != nil {
-		return nil, fmt.Errorf("ledger: loading events: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
 	acc := newStatusAccumulator(len(ids))
-	for rows.Next() {
-		var (
-			id       int64
-			itemID   int64
-			event    Event
-			branch   string
-			assignee int64
-		)
-		if err := rows.Scan(&id, &itemID, &event, &branch, &assignee); err != nil {
-			return nil, fmt.Errorf("ledger: loading events: %w", err)
+	err := forEachIDChunk(ids, func(chunk []ItemID) error {
+		sqlQuery := "SELECT id, item_id, event, COALESCE(branch, ''), COALESCE(assignee, 0) FROM events " +
+			"WHERE deleted_at IS NULL AND item_id IN (" + loadPlaceholders(len(chunk)) + ") ORDER BY item_id, position"
+		rows, err := tx.Raw(sqlQuery, loadAnyIDs(chunk)...).Rows()
+		if err != nil {
+			return fmt.Errorf("ledger: loading events: %w", err)
 		}
-		acc.add(ItemID(itemID), EventID(id), event, branch, session.SessionID(assignee))
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("ledger: loading events: %w", err)
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var (
+				id       int64
+				itemID   int64
+				event    Event
+				branch   string
+				assignee int64
+			)
+			if err := rows.Scan(&id, &itemID, &event, &branch, &assignee); err != nil {
+				return fmt.Errorf("ledger: loading events: %w", err)
+			}
+			acc.add(ItemID(itemID), EventID(id), event, branch, session.SessionID(assignee))
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("ledger: loading events: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return acc.result(), nil
 }
@@ -373,56 +385,62 @@ func loadStatusFactsQuery(tx *gorm.DB, ids []ItemID) (map[ItemID]statusFacts, er
 	if len(ids) == 0 {
 		return map[ItemID]statusFacts{}, nil
 	}
-	var rows []eventRow
-	err := tx.Select("id, item_id, event, branch, assignee").
-		Where("deleted_at IS NULL AND item_id IN ?", loadInt64Items(ids)).
-		Order("item_id, position").Find(&rows).Error
-	if err != nil {
-		return nil, fmt.Errorf("ledger: loading events: %w", err)
-	}
 	acc := newStatusAccumulator(len(ids))
-	for _, row := range rows {
-		acc.add(row.ItemID, row.ID, row.Event, row.Branch, loadSessionIDValue(row.Assignee))
+	err := forEachIDChunk(ids, func(chunk []ItemID) error {
+		var rows []eventRow
+		err := tx.Select("id, item_id, event, branch, assignee").
+			Where("deleted_at IS NULL AND item_id IN ?", loadInt64Items(chunk)).
+			Order("item_id, position").Find(&rows).Error
+		if err != nil {
+			return fmt.Errorf("ledger: loading events: %w", err)
+		}
+		for _, row := range rows {
+			acc.add(row.ItemID, row.ID, row.Event, row.Branch, loadSessionIDValue(row.Assignee))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return acc.result(), nil
 }
 
 func loadEventTimes(tx *gorm.DB, ids []EventID) (map[EventID]time.Time, error) {
 	out := make(map[EventID]time.Time, len(ids))
-	unique := make([]EventID, 0, len(ids))
-	seen := make(map[EventID]bool, len(ids))
+	nonZero := make([]EventID, 0, len(ids))
 	for _, id := range ids {
-		if id == 0 || seen[id] {
-			continue
+		if id != 0 {
+			nonZero = append(nonZero, id)
 		}
-		seen[id] = true
-		unique = append(unique, id)
 	}
-	if len(unique) == 0 {
-		return out, nil
-	}
-	args := make([]any, len(unique))
-	for i, id := range unique {
-		args[i] = int64(id)
-	}
-	sqlQuery := "SELECT id, at FROM events WHERE id IN (" + loadPlaceholders(len(unique)) + ")"
-	rows, err := tx.Raw(sqlQuery, args...).Rows()
+	err := forEachIDChunk(nonZero, func(chunk []EventID) error {
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = int64(id)
+		}
+		sqlQuery := "SELECT id, at FROM events WHERE id IN (" + loadPlaceholders(len(chunk)) + ")"
+		rows, err := tx.Raw(sqlQuery, args...).Rows()
+		if err != nil {
+			return fmt.Errorf("ledger: loading events: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var (
+				id int64
+				at time.Time
+			)
+			if err := rows.Scan(&id, &at); err != nil {
+				return fmt.Errorf("ledger: loading events: %w", err)
+			}
+			out[EventID(id)] = at.UTC()
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("ledger: loading events: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("ledger: loading events: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var (
-			id int64
-			at time.Time
-		)
-		if err := rows.Scan(&id, &at); err != nil {
-			return nil, fmt.Errorf("ledger: loading events: %w", err)
-		}
-		out[EventID(id)] = at.UTC()
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("ledger: loading events: %w", err)
+		return nil, err
 	}
 	return out, nil
 }
@@ -474,27 +492,33 @@ func loadEventKinds(tx *gorm.DB, ids []ItemID) (map[ItemID][]bookEvent, error) {
 	if len(ids) == 0 {
 		return out, nil
 	}
-	sqlQuery := "SELECT item_id, event, deleted_at FROM events " +
-		"WHERE item_id IN (" + loadPlaceholders(len(ids)) + ") ORDER BY item_id, position"
-	rows, err := tx.Raw(sqlQuery, loadAnyIDs(ids)...).Rows()
-	if err != nil {
-		return nil, fmt.Errorf("ledger: loading events: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var (
-			itemID    int64
-			event     Event
-			deletedAt sql.NullTime
-		)
-		if err := rows.Scan(&itemID, &event, &deletedAt); err != nil {
-			return nil, fmt.Errorf("ledger: loading events: %w", err)
+	err := forEachIDChunk(ids, func(chunk []ItemID) error {
+		sqlQuery := "SELECT item_id, event, deleted_at FROM events " +
+			"WHERE item_id IN (" + loadPlaceholders(len(chunk)) + ") ORDER BY item_id, position"
+		rows, err := tx.Raw(sqlQuery, loadAnyIDs(chunk)...).Rows()
+		if err != nil {
+			return fmt.Errorf("ledger: loading events: %w", err)
 		}
-		id := ItemID(itemID)
-		out[id] = append(out[id], bookEvent{Event: event, Deleted: deletedAt.Valid})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("ledger: loading events: %w", err)
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var (
+				itemID    int64
+				event     Event
+				deletedAt sql.NullTime
+			)
+			if err := rows.Scan(&itemID, &event, &deletedAt); err != nil {
+				return fmt.Errorf("ledger: loading events: %w", err)
+			}
+			id := ItemID(itemID)
+			out[id] = append(out[id], bookEvent{Event: event, Deleted: deletedAt.Valid})
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("ledger: loading events: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -551,12 +575,18 @@ func (s *service) loadState(tx *gorm.DB, ids []ItemID) (loadedLedger, error) {
 		if len(toFetch) == 0 {
 			break
 		}
-		var found []itemRow
-		if err := tx.Where("id IN ?", loadInt64Items(toFetch)).Find(&found).Error; err != nil {
-			return loadedLedger{}, fmt.Errorf("ledger: loading items: %w", err)
-		}
-		for _, row := range found {
-			rows[row.ID] = row
+		err := forEachIDChunk(toFetch, func(chunk []ItemID) error {
+			var found []itemRow
+			if err := tx.Where("id IN ?", loadInt64Items(chunk)).Find(&found).Error; err != nil {
+				return fmt.Errorf("ledger: loading items: %w", err)
+			}
+			for _, row := range found {
+				rows[row.ID] = row
+			}
+			return nil
+		})
+		if err != nil {
+			return loadedLedger{}, err
 		}
 		for _, id := range toFetch {
 			if _, ok := rows[id]; !ok {
@@ -565,7 +595,7 @@ func (s *service) loadState(tx *gorm.DB, ids []ItemID) (loadedLedger, error) {
 		}
 
 		next := make(map[ItemID]bool)
-		var taskIDs []int64
+		var taskIDs []ItemID
 		var requestedHere []ItemID
 		for _, id := range toFetch {
 			row := rows[id]
@@ -578,29 +608,43 @@ func (s *service) loadState(tx *gorm.DB, ids []ItemID) (loadedLedger, error) {
 				}
 			}
 			if row.Kind == KindTask && requestedSet[id] {
-				taskIDs = append(taskIDs, int64(row.ID))
+				taskIDs = append(taskIDs, row.ID)
 			}
 		}
 
 		if len(taskIDs) > 0 {
-			var units []itemRow
-			if err := tx.Where("parent IN ? AND kind = ?", taskIDs, KindUnit).Find(&units).Error; err != nil {
-				return loadedLedger{}, fmt.Errorf("ledger: loading task units: %w", err)
-			}
-			for _, unit := range units {
-				if _, ok := rows[unit.ID]; !ok {
-					rows[unit.ID] = unit
+			err := forEachIDChunk(taskIDs, func(chunk []ItemID) error {
+				var units []itemRow
+				if err := tx.Where("parent IN ? AND kind = ?", loadInt64Items(chunk), KindUnit).Find(&units).Error; err != nil {
+					return fmt.Errorf("ledger: loading task units: %w", err)
 				}
+				for _, unit := range units {
+					if _, ok := rows[unit.ID]; !ok {
+						rows[unit.ID] = unit
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				return loadedLedger{}, err
 			}
 		}
 
 		if len(requestedHere) > 0 {
 			var deps []dependencyRow
-			err := tx.Where("item_id IN ?", loadInt64Items(requestedHere)).
-				Order("item_id, depends_on, until, blocks").Find(&deps).Error
+			err := forEachIDChunk(requestedHere, func(chunk []ItemID) error {
+				var chunkDeps []dependencyRow
+				if err := tx.Where("item_id IN ?", loadInt64Items(chunk)).
+					Order("item_id, depends_on, until, blocks").Find(&chunkDeps).Error; err != nil {
+					return fmt.Errorf("ledger: loading dependencies: %w", err)
+				}
+				deps = append(deps, chunkDeps...)
+				return nil
+			})
 			if err != nil {
-				return loadedLedger{}, fmt.Errorf("ledger: loading dependencies: %w", err)
+				return loadedLedger{}, err
 			}
+			sort.SliceStable(deps, func(i, j int) bool { return loadDepLess(deps[i], deps[j]) })
 			depRows = append(depRows, deps...)
 			for _, dep := range deps {
 				if _, ok := rows[dep.DependsOn]; !ok {
@@ -625,9 +669,17 @@ func (s *service) loadState(tx *gorm.DB, ids []ItemID) (loadedLedger, error) {
 	sort.Slice(allIDs, func(i, j int) bool { return allIDs[i] < allIDs[j] })
 
 	var eventRows []eventRow
-	if err := tx.Where("item_id IN ?", loadInt64Items(allIDs)).
-		Order("item_id, position").Find(&eventRows).Error; err != nil {
-		return loadedLedger{}, fmt.Errorf("ledger: loading events: %w", err)
+	err := forEachIDChunk(allIDs, func(chunk []ItemID) error {
+		var chunkRows []eventRow
+		if err := tx.Where("item_id IN ?", loadInt64Items(chunk)).
+			Order("item_id, position").Find(&chunkRows).Error; err != nil {
+			return fmt.Errorf("ledger: loading events: %w", err)
+		}
+		eventRows = append(eventRows, chunkRows...)
+		return nil
+	})
+	if err != nil {
+		return loadedLedger{}, err
 	}
 	events := make(map[ItemID][]bookEvent, len(rows))
 	for _, row := range eventRows {
@@ -646,14 +698,6 @@ func loadUnmetSince(tx *gorm.DB, ids []ItemID) (map[ItemID]map[Step]time.Time, e
 	if len(ids) == 0 {
 		return unmetSince, nil
 	}
-	sqlQuery := "SELECT item_id, seq, at, data FROM ledger_changes " +
-		"WHERE item_id IN (" + loadPlaceholders(len(ids)) + ") AND kind = ?"
-	args := append(loadAnyIDs(ids), ChangeDependencyUnmet)
-	rows, err := tx.Raw(sqlQuery, args...).Rows()
-	if err != nil {
-		return nil, fmt.Errorf("ledger: loading dependency changes: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
 	type unmetKey struct {
 		item ItemID
 		step Step
@@ -663,34 +707,48 @@ func loadUnmetSince(tx *gorm.DB, ids []ItemID) (map[ItemID]map[Step]time.Time, e
 		at  time.Time
 	}
 	latest := make(map[unmetKey]latestChange)
-	for rows.Next() {
-		var (
-			itemID sql.NullInt64
-			seq    int64
-			at     time.Time
-			data   string
-		)
-		if err := rows.Scan(&itemID, &seq, &at, &data); err != nil {
-			return nil, fmt.Errorf("ledger: loading dependency changes: %w", err)
+	err := forEachIDChunk(ids, func(chunk []ItemID) error {
+		sqlQuery := "SELECT item_id, seq, at, data FROM ledger_changes " +
+			"WHERE item_id IN (" + loadPlaceholders(len(chunk)) + ") AND kind = ?"
+		args := append(loadAnyIDs(chunk), ChangeDependencyUnmet)
+		rows, err := tx.Raw(sqlQuery, args...).Rows()
+		if err != nil {
+			return fmt.Errorf("ledger: loading dependency changes: %w", err)
 		}
-		if !itemID.Valid || data == "" {
-			continue
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var (
+				itemID sql.NullInt64
+				seq    int64
+				at     time.Time
+				data   string
+			)
+			if err := rows.Scan(&itemID, &seq, &at, &data); err != nil {
+				return fmt.Errorf("ledger: loading dependency changes: %w", err)
+			}
+			if !itemID.Valid || data == "" {
+				continue
+			}
+			var decoded DependencyData
+			if err := json.Unmarshal([]byte(data), &decoded); err != nil {
+				return fmt.Errorf("ledger: decoding dependency change %d: %w", seq, err)
+			}
+			if decoded.Step == "" {
+				continue
+			}
+			key := unmetKey{item: ItemID(itemID.Int64), step: decoded.Step}
+			if previous, ok := latest[key]; ok && seq <= previous.seq {
+				continue
+			}
+			latest[key] = latestChange{seq: seq, at: at.UTC()}
 		}
-		var decoded DependencyData
-		if err := json.Unmarshal([]byte(data), &decoded); err != nil {
-			return nil, fmt.Errorf("ledger: decoding dependency change %d: %w", seq, err)
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("ledger: loading dependency changes: %w", err)
 		}
-		if decoded.Step == "" {
-			continue
-		}
-		key := unmetKey{item: ItemID(itemID.Int64), step: decoded.Step}
-		if previous, ok := latest[key]; ok && seq <= previous.seq {
-			continue
-		}
-		latest[key] = latestChange{seq: seq, at: at.UTC()}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("ledger: loading dependency changes: %w", err)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	for key, change := range latest {
 		steps := unmetSince[key.item]
@@ -783,11 +841,19 @@ func loadBlockingClosure(tx *gorm.DB, requested []ItemID) (map[ItemID]itemRow, [
 		}
 		if len(requestedHere) > 0 {
 			var deps []dependencyRow
-			err := tx.Where("item_id IN ?", loadInt64Items(requestedHere)).
-				Order("item_id, depends_on, until, blocks").Find(&deps).Error
+			err := forEachIDChunk(requestedHere, func(chunk []ItemID) error {
+				var chunkDeps []dependencyRow
+				if err := tx.Where("item_id IN ?", loadInt64Items(chunk)).
+					Order("item_id, depends_on, until, blocks").Find(&chunkDeps).Error; err != nil {
+					return fmt.Errorf("ledger: loading dependencies: %w", err)
+				}
+				deps = append(deps, chunkDeps...)
+				return nil
+			})
 			if err != nil {
-				return nil, nil, fmt.Errorf("ledger: loading dependencies: %w", err)
+				return nil, nil, err
 			}
+			sort.SliceStable(deps, func(i, j int) bool { return loadDepLess(deps[i], deps[j]) })
 			depRows = append(depRows, deps...)
 			for _, dep := range deps {
 				if _, ok := rows[dep.DependsOn]; !ok {
@@ -934,36 +1000,39 @@ func depNeverMetFacts(dep dependencyRow, rows map[ItemID]itemRow, facts map[Item
 	return false
 }
 
-// eventExtrasChunkSize keeps each IN list below SQLite's 32766 bound-variable limit.
-const eventExtrasChunkSize = 10000
-
 func loadEventExtras(tx *gorm.DB, ids []EventID) (map[EventID][]Cause, map[EventID]map[string]float64, error) {
 	causes := make(map[EventID][]Cause, len(ids))
 	metrics := make(map[EventID]map[string]float64, len(ids))
 	if len(ids) == 0 {
 		return causes, metrics, nil
 	}
-	values := make([]int64, len(ids))
-	for i, id := range ids {
-		values[i] = int64(id)
-	}
-	for start := 0; start < len(values); start += eventExtrasChunkSize {
-		end := min(start+eventExtrasChunkSize, len(values))
+	err := forEachIDChunk(ids, func(chunk []EventID) error {
+		values := make([]int64, len(chunk))
+		for i, id := range chunk {
+			values[i] = int64(id)
+		}
 		var causeRows []eventCauseRow
-		if err := tx.Where("event_id IN ?", values[start:end]).
-			Order("event_id ASC, position ASC").Find(&causeRows).Error; err != nil {
-			return nil, nil, fmt.Errorf("ledger: loading event causes: %w", err)
+		if loadErr := tx.Where("event_id IN ?", values).
+			Order("event_id ASC, position ASC").Find(&causeRows).Error; loadErr != nil {
+			return fmt.Errorf("ledger: loading event causes: %w", loadErr)
 		}
 		for _, row := range causeRows {
 			causes[row.EventID] = append(causes[row.EventID], Cause{Kind: row.Kind, ID: row.Ref})
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
-	for start := 0; start < len(values); start += eventExtrasChunkSize {
-		end := min(start+eventExtrasChunkSize, len(values))
+	err = forEachIDChunk(ids, func(chunk []EventID) error {
+		values := make([]int64, len(chunk))
+		for i, id := range chunk {
+			values[i] = int64(id)
+		}
 		var metricRows []metricRow
-		if err := tx.Where("event_id IN ?", values[start:end]).
-			Order("event_id ASC, name ASC").Find(&metricRows).Error; err != nil {
-			return nil, nil, fmt.Errorf("ledger: loading event metrics: %w", err)
+		if loadErr := tx.Where("event_id IN ?", values).
+			Order("event_id ASC, name ASC").Find(&metricRows).Error; loadErr != nil {
+			return fmt.Errorf("ledger: loading event metrics: %w", loadErr)
 		}
 		for _, row := range metricRows {
 			if row.EventID == nil {
@@ -975,6 +1044,10 @@ func loadEventExtras(tx *gorm.DB, ids []EventID) (map[EventID][]Cause, map[Event
 			}
 			metrics[id][row.Name] = row.Value
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 	for _, id := range ids {
 		if causes[id] == nil {
@@ -992,21 +1065,20 @@ func loadEventCorrectedAt(tx *gorm.DB, ids []EventID) (map[EventID]time.Time, er
 	if len(ids) == 0 {
 		return out, nil
 	}
-	values := make([]int64, len(ids))
-	for i, id := range ids {
-		values[i] = int64(id)
-	}
-	for start := 0; start < len(values); start += eventExtrasChunkSize {
-		end := min(start+eventExtrasChunkSize, len(values))
+	err := forEachIDChunk(ids, func(chunk []EventID) error {
+		values := make([]int64, len(chunk))
+		for i, id := range chunk {
+			values[i] = int64(id)
+		}
 		var rows []struct {
 			EventID EventID   `gorm:"column:event_id"`
 			At      time.Time `gorm:"column:at"`
 		}
 		if err := tx.Model(&correctionRow{}).
 			Select("event_id, at").
-			Where("event_id IN ?", values[start:end]).
+			Where("event_id IN ?", values).
 			Find(&rows).Error; err != nil {
-			return nil, fmt.Errorf("ledger: loading event corrections: %w", err)
+			return fmt.Errorf("ledger: loading event corrections: %w", err)
 		}
 		for _, row := range rows {
 			at := row.At.UTC()
@@ -1014,6 +1086,10 @@ func loadEventCorrectedAt(tx *gorm.DB, ids []EventID) (map[EventID]time.Time, er
 				out[row.EventID] = at
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -1023,25 +1099,31 @@ func loadDecisionCorrectedAt(tx *gorm.DB, ids []DecisionID) (map[DecisionID]time
 	if len(ids) == 0 {
 		return out, nil
 	}
-	values := make([]int64, len(ids))
-	for i, id := range ids {
-		values[i] = int64(id)
-	}
-	var rows []struct {
-		DecisionID DecisionID `gorm:"column:decision_id"`
-		At         time.Time  `gorm:"column:at"`
-	}
-	if err := tx.Model(&correctionRow{}).
-		Select("decision_id, at").
-		Where("decision_id IN ?", values).
-		Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("ledger: loading decision corrections: %w", err)
-	}
-	for _, row := range rows {
-		at := row.At.UTC()
-		if at.After(out[row.DecisionID]) {
-			out[row.DecisionID] = at
+	err := forEachIDChunk(ids, func(chunk []DecisionID) error {
+		values := make([]int64, len(chunk))
+		for i, id := range chunk {
+			values[i] = int64(id)
 		}
+		var rows []struct {
+			DecisionID DecisionID `gorm:"column:decision_id"`
+			At         time.Time  `gorm:"column:at"`
+		}
+		if err := tx.Model(&correctionRow{}).
+			Select("decision_id, at").
+			Where("decision_id IN ?", values).
+			Find(&rows).Error; err != nil {
+			return fmt.Errorf("ledger: loading decision corrections: %w", err)
+		}
+		for _, row := range rows {
+			at := row.At.UTC()
+			if at.After(out[row.DecisionID]) {
+				out[row.DecisionID] = at
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -1097,10 +1179,26 @@ func waitFilterQuery(tx *gorm.DB, f WaitFilter, now time.Time) *gorm.DB {
 
 // loadAgentLinks returns the agent links matching f ordered by ID.
 func loadAgentLinks(tx *gorm.DB, f LinkFilter) ([]AgentLink, error) {
-	query := agentLinkFilterQuery(tx, f)
 	var rows []agentLinkRow
-	if err := query.Order("id ASC").Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("ledger: loading agent links: %w", err)
+	if len(f.Items) == 0 {
+		if err := agentLinkFilterQuery(tx, f).Order("id ASC").Find(&rows).Error; err != nil {
+			return nil, fmt.Errorf("ledger: loading agent links: %w", err)
+		}
+	} else {
+		err := forEachIDChunk(f.Items, func(chunk []ItemID) error {
+			chunkFilter := f
+			chunkFilter.Items = chunk
+			var chunkRows []agentLinkRow
+			if err := agentLinkFilterQuery(tx, chunkFilter).Order("id ASC").Find(&chunkRows).Error; err != nil {
+				return fmt.Errorf("ledger: loading agent links: %w", err)
+			}
+			rows = append(rows, chunkRows...)
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		sort.SliceStable(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 	}
 	out := make([]AgentLink, 0, len(rows))
 	for _, row := range rows {
@@ -1162,6 +1260,19 @@ func loadOpenWait(tx *gorm.DB, w Wait) (waitRow, bool, error) {
 		return waitRow{}, false, nil
 	}
 	return rows[0], true, nil
+}
+
+func loadDepLess(a, b dependencyRow) bool {
+	if a.ItemID != b.ItemID {
+		return a.ItemID < b.ItemID
+	}
+	if a.DependsOn != b.DependsOn {
+		return a.DependsOn < b.DependsOn
+	}
+	if a.Until != b.Until {
+		return string(a.Until) < string(b.Until)
+	}
+	return string(a.Blocks) < string(b.Blocks)
 }
 
 func loadUniqueIDs(ids []ItemID) []ItemID {

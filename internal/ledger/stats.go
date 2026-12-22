@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -12,6 +13,11 @@ import (
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/session"
 )
+
+type metricRowResult struct {
+	metric Metric
+	rowid  int64
+}
 
 // Metrics returns the metrics matching f ordered by At and then insertion
 // order.
@@ -23,8 +29,46 @@ func (s *service) Metrics(tx *gorm.DB, f Filter) ([]Metric, error) {
 	if empty {
 		return []Metric{}, nil
 	}
+	if len(f.Items) == 0 {
+		rows, loadErr := loadMetricsChunk(tx, f, nil)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		return metricValues(rows), nil
+	}
+	var rows []metricRowResult
+	err = forEachIDChunk(f.Items, func(chunk []ItemID) error {
+		chunkRows, loadErr := loadMetricsChunk(tx, f, loadInt64Items(chunk))
+		if loadErr != nil {
+			return loadErr
+		}
+		rows = append(rows, chunkRows...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		ai, aj := rows[i].metric.At, rows[j].metric.At
+		if !ai.Equal(aj) {
+			return ai.Before(aj)
+		}
+		return rows[i].rowid < rows[j].rowid
+	})
+	return metricValues(rows), nil
+}
+
+func metricValues(rows []metricRowResult) []Metric {
+	out := make([]Metric, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.metric)
+	}
+	return out
+}
+
+func loadMetricsChunk(tx *gorm.DB, f Filter, items []int64) ([]metricRowResult, error) {
 	query := tx.Table("metrics").
-		Select("metrics.item_id, metrics.event_id, metrics.name, metrics.value, metrics.at, COALESCE(items.kind, '') AS kind").
+		Select("metrics.item_id, metrics.event_id, metrics.name, metrics.value, metrics.at, COALESCE(items.kind, '') AS kind, metrics.rowid AS rowid").
 		Joins("LEFT JOIN items ON items.id = metrics.item_id")
 	if f.Project != 0 {
 		query = query.Where("metrics.project_id = ?", f.Project)
@@ -39,8 +83,8 @@ func (s *service) Metrics(tx *gorm.DB, f Filter) ([]Metric, error) {
 	if f.Item != 0 {
 		query = query.Where("metrics.item_id = ?", f.Item)
 	}
-	if len(f.Items) > 0 {
-		query = query.Where("metrics.item_id IN ?", loadInt64Items(loadUniqueIDs(f.Items)))
+	if items != nil {
+		query = query.Where("metrics.item_id IN ?", items)
 	}
 	if !f.Since.IsZero() {
 		query = query.Where("metrics.at >= ?", f.Since.UTC())
@@ -62,7 +106,7 @@ func (s *service) Metrics(tx *gorm.DB, f Filter) ([]Metric, error) {
 		return nil, fmt.Errorf("ledger: loading metrics: %w", err)
 	}
 	defer func() { _ = sqlRows.Close() }()
-	out := make([]Metric, 0)
+	out := make([]metricRowResult, 0)
 	for sqlRows.Next() {
 		var (
 			itemID, eventID sql.NullInt64
@@ -70,8 +114,9 @@ func (s *service) Metrics(tx *gorm.DB, f Filter) ([]Metric, error) {
 			name            string
 			value           float64
 			at              time.Time
+			rowid           int64
 		)
-		if err := sqlRows.Scan(&itemID, &eventID, &name, &value, &at, &kind); err != nil {
+		if err := sqlRows.Scan(&itemID, &eventID, &name, &value, &at, &kind, &rowid); err != nil {
 			return nil, fmt.Errorf("ledger: loading metrics: %w", err)
 		}
 		metric := Metric{
@@ -86,7 +131,7 @@ func (s *service) Metrics(tx *gorm.DB, f Filter) ([]Metric, error) {
 		if eventID.Valid {
 			metric.Event = EventID(eventID.Int64)
 		}
-		out = append(out, metric)
+		out = append(out, metricRowResult{metric: metric, rowid: rowid})
 	}
 	if err := sqlRows.Err(); err != nil {
 		return nil, fmt.Errorf("ledger: loading metrics: %w", err)

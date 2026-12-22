@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sort"
 	"time"
 
 	"gorm.io/gorm"
@@ -232,16 +233,22 @@ func (s *service) EventsMany(tx *gorm.DB, ids []ItemID) (map[ItemID][]EventRecor
 		return out, nil
 	}
 	unique := loadUniqueIDs(ids)
-	var foundRows []struct {
-		ID ItemID `gorm:"column:id"`
-	}
-	if err := tx.Model(&itemRow{}).Select("id").
-		Where("id IN ?", loadInt64Items(unique)).Find(&foundRows).Error; err != nil {
-		return nil, fmt.Errorf("ledger: loading items: %w", err)
-	}
-	found := make(map[ItemID]bool, len(foundRows))
-	for _, row := range foundRows {
-		found[row.ID] = true
+	found := make(map[ItemID]bool, len(unique))
+	err := forEachIDChunk(unique, func(chunk []ItemID) error {
+		var foundRows []struct {
+			ID ItemID `gorm:"column:id"`
+		}
+		if err := tx.Model(&itemRow{}).Select("id").
+			Where("id IN ?", loadInt64Items(chunk)).Find(&foundRows).Error; err != nil {
+			return fmt.Errorf("ledger: loading items: %w", err)
+		}
+		for _, row := range foundRows {
+			found[row.ID] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	for _, id := range unique {
 		if !found[id] {
@@ -250,9 +257,17 @@ func (s *service) EventsMany(tx *gorm.DB, ids []ItemID) (map[ItemID][]EventRecor
 		out[id] = []EventRecord{}
 	}
 	var rows []eventRow
-	if err := tx.Where("item_id IN ?", loadInt64Items(unique)).
-		Order("item_id ASC, position ASC").Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("ledger: loading events: %w", err)
+	err = forEachIDChunk(unique, func(chunk []ItemID) error {
+		var chunkRows []eventRow
+		if loadErr := tx.Where("item_id IN ?", loadInt64Items(chunk)).
+			Order("item_id ASC, position ASC").Find(&chunkRows).Error; loadErr != nil {
+			return fmt.Errorf("ledger: loading events: %w", loadErr)
+		}
+		rows = append(rows, chunkRows...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	grouped := make(map[ItemID][]eventRow, len(unique))
 	for _, row := range rows {
@@ -320,47 +335,53 @@ func (s *service) EventsSince(tx *gorm.DB, project external.ProjectID, events []
 	for _, row := range rows {
 		selected[row.ID] = true
 	}
-	itemCursor, err := tx.Table("events").
-		Select("id, item_id, event").
-		Where("item_id IN ? AND deleted_at IS NULL", loadInt64Items(itemIDs)).
-		Order("item_id ASC, position ASC").
-		Rows()
-	if err != nil {
-		return nil, fmt.Errorf("ledger: loading item events: %w", err)
-	}
-	defer func() { _ = itemCursor.Close() }()
 	status := make(map[EventID]bool, len(rows))
-	var current ItemID
-	var dispatched bool
-	for itemCursor.Next() {
-		var id EventID
-		var itemID ItemID
-		var event Event
-		if err := itemCursor.Scan(&id, &itemID, &event); err != nil {
-			return nil, fmt.Errorf("ledger: loading item events: %w", err)
+	err := forEachIDChunk(itemIDs, func(chunk []ItemID) error {
+		itemCursor, err := tx.Table("events").
+			Select("id, item_id, event").
+			Where("item_id IN ? AND deleted_at IS NULL", loadInt64Items(chunk)).
+			Order("item_id ASC, position ASC").
+			Rows()
+		if err != nil {
+			return fmt.Errorf("ledger: loading item events: %w", err)
 		}
-		if itemID != current {
-			current = itemID
-			dispatched = false
+		defer func() { _ = itemCursor.Close() }()
+		var current ItemID
+		var dispatched bool
+		for itemCursor.Next() {
+			var id EventID
+			var itemID ItemID
+			var event Event
+			if err := itemCursor.Scan(&id, &itemID, &event); err != nil {
+				return fmt.Errorf("ledger: loading item events: %w", err)
+			}
+			if itemID != current {
+				current = itemID
+				dispatched = false
+			}
+			changed := false
+			switch event {
+			case EventReplanned:
+			case EventDispatched:
+				changed = !dispatched
+				dispatched = true
+			case EventCreated, EventReopened:
+				dispatched = false
+				changed = true
+			default:
+				changed = true
+			}
+			if selected[id] {
+				status[id] = changed
+			}
 		}
-		changed := false
-		switch event {
-		case EventReplanned:
-		case EventDispatched:
-			changed = !dispatched
-			dispatched = true
-		case EventCreated, EventReopened:
-			dispatched = false
-			changed = true
-		default:
-			changed = true
+		if err := itemCursor.Err(); err != nil {
+			return fmt.Errorf("ledger: loading item events: %w", err)
 		}
-		if selected[id] {
-			status[id] = changed
-		}
-	}
-	if err := itemCursor.Err(); err != nil {
-		return nil, fmt.Errorf("ledger: loading item events: %w", err)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return queryEventRecords(tx, rows, status)
 }
@@ -400,9 +421,17 @@ func (s *service) ContentSnapshot(tx *gorm.DB, project external.ProjectID, after
 		return nil, nil, err
 	}
 	var eventRows []eventRow
-	if err = tx.Where("deleted_at IS NULL AND item_id IN ?", loadInt64Items(ids)).
-		Order("item_id ASC, position ASC").Find(&eventRows).Error; err != nil {
-		return nil, nil, fmt.Errorf("ledger: loading item events: %w", err)
+	err = forEachIDChunk(ids, func(chunk []ItemID) error {
+		var chunkRows []eventRow
+		if loadErr := tx.Where("deleted_at IS NULL AND item_id IN ?", loadInt64Items(chunk)).
+			Order("item_id ASC, position ASC").Find(&chunkRows).Error; loadErr != nil {
+			return fmt.Errorf("ledger: loading item events: %w", loadErr)
+		}
+		eventRows = append(eventRows, chunkRows...)
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 	byItemRows := make(map[ItemID][]eventRow, len(ids))
 	for _, row := range eventRows {
@@ -463,10 +492,19 @@ func (s *service) WorkItemCounts(tx *gorm.DB, parents []ItemID) (map[ItemID]int,
 	}
 	unique := loadUniqueIDs(parents)
 	var rows []itemRow
-	if err := tx.Where("parent IN ? AND kind = ?", loadInt64Items(unique), KindWorkItem).
-		Order("id ASC").Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("ledger: loading work items: %w", err)
+	err := forEachIDChunk(unique, func(chunk []ItemID) error {
+		var chunkRows []itemRow
+		if err := tx.Where("parent IN ? AND kind = ?", loadInt64Items(chunk), KindWorkItem).
+			Order("id ASC").Find(&chunkRows).Error; err != nil {
+			return fmt.Errorf("ledger: loading work items: %w", err)
+		}
+		rows = append(rows, chunkRows...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 	if len(rows) == 0 {
 		return out, nil
 	}
