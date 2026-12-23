@@ -607,6 +607,12 @@ type Service interface {
 	// UnitOf returns the unit that a target branch commit belongs to, and false
 	// when none does.
 	UnitOf(tx *gorm.DB, project external.ProjectID, commit string) (ItemID, bool, error)
+	// UnitsOfSegment returns the distinct IDs of units in the project whose
+	// non-deleted boarded event has a branch equal to branch and a commit
+	// matching commit under SameCommit, ordered by item ID. It ignores later
+	// events and current item status, and returns an empty slice rather than
+	// nil when none match. It joins the caller's transaction and never commits.
+	UnitsOfSegment(tx *gorm.DB, project external.ProjectID, branch, commit string) ([]ItemID, error)
 	// Origins returns the recorded defect origins of the given units keyed by
 	// item ID. Units without a recorded origin and IDs that do not exist have no
 	// entry, duplicate IDs are merged, and an empty IDs slice returns an empty
