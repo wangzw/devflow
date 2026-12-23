@@ -559,8 +559,13 @@ flowchart TB
 | 工作项挡住单元开工或送审 | 按当前单元生命周期的历史时间线，取当时全部活动未结束工作项都未开工且都被各自限制开工的依赖挡住的区间（REQ-reconcile-073）；不按最新事件裁剪，规则见下文 | 单元条目，`after` 是事件的 |
 | 读不到来源 | `external.Outages` | `expect` 含 `landed` 的看 `remote`，`target-ci-*` 看 `github` |
 | 服务没有运行，包括电脑休眠（REQ-reconcile-041） | `reconcile_gaps` | 全部 |
+| 项目 target 不可用 | [train](design-train.md) 的 `train_target_unavailable` 表保存的 `broken`、`paused`、`full` 区间，经 `train.TargetUnavailableReader` 按项目编号和规范 target 读取（REQ-reconcile-081、REQ-reconcile-082） | `after` 为 `Approved` 或 `Unboarded` 的条目规则，不论 `expect`、不限条目种类 |
 
 后两种时段在恢复之后再延长一个核对间隔。恢复时 `ledger` 还要登记期间的落地，延长这一段可以避免把已经落地的单元当成超时。
+
+项目 target 不可用时段来自 train 持久化的区间。reconcile 在完整 gather 中通过可选依赖 `train.TargetUnavailableReader` 按 `g.Project.ID` 和规范 `g.Project.Target` 读取一次，只使用本次核对的只读事务，不写库、不访问 GitHub、不触发 train 的 target actor。`train.enabled=false` 时 host 不装配 train 运行时，读取者为空，按没有区间处理；没有区间记录、项目或 target 为空、target 未在 train 登记也按没有区间处理；规则文件没有任何 `after` 为 `Approved` 或 `Unboarded` 的 `within` 规则时也不读取。读取失败使本次核对失败，清单和通知保持不变，不把错误当成没有区间而继续判定（REQ-reconcile-082）。只取本项目规范 target 的区间，其他项目和其他 target 的区间不参与计时。
+
+每个目标区间与其它不计时时段使用同一裁剪规则裁到计时窗口 `[起点, 现在]`，不追加恢复延长：零起点、空区间、负区间、未来开始的区间忽略，跨越现在或持续到现在的区间裁到现在。目标区间不按 `expect` 过滤，`Approved -> boarded`、`Approved -> completed`、`Approved -> started`、`Unboarded -> started`、`Unboarded -> boarded` 等组合规则全部适用；项目作用域规则、`target-ci-*` 和 `after` 为其他事件的规则不扣除。`target_missing`、未登记 target、达到登记上限和资源不足不写入目标区间，因此不扣除；target 失效期间不记录区间，也不扣除。urgent 修复目标分支的 Approved 条目在断枝期间同样扣除，`Unboarded` 返工在目标不可用期间同样不累计，这是保守规则的有意副作用。目标区间与待定事项、依赖阻塞、外部来源不可读、服务中断、工作项开工阻塞等时段一起交给 `timingMergeSpans` 一次排序合并，重叠只扣一次。升级迁移只为当前有效的活跃条件种入区间，升级前已经关闭的历史不回填也不扣除；未知历史宁可少扣、较早报超时，也不凭空增加不可用时间（REQ-reconcile-081、REQ-reconcile-082）。
 
 工作项挡住单元开工或送审的时段按当前单元生命周期的历史时间线判断：从最近一次单元 `created`/`reopened` 起，用单元状态事件、生命周期内每个直接子工作项的状态事件和每个子工作项 `StepStart` 阻塞时段的起止端点划分区间，逐段看当时的事实。当时未完成、未撤回的直接子工作项构成活动集合；集合为空，或者其中任一工作项可开工（不在 `StepStart` 阻塞时段内）或处于 `Started` 进行中，这个区间就不计时；只有活动集合非空、全部工作项都未开工且都落在各自裁剪到该工作项当前生命周期末端或现在的阻塞时段内，这个区间才扣除。核对会为状态是已派发、已退回或已开工的未结束单元读取当前生命周期内全部直接子工作项的 `StepStart` 阻塞时段，包括已完成、已撤回和已开工的工作项，起点取各工作项最近一次 `created`/`reopened`；这只是在账上读取历史时段，不改变 ledger 的查询语义。`expect` 含 `started` 且当时单元为 `Dispatched`/`Returned` 的区间用于派发或退回后的开工时限；`expect` 含 `submitted` 且当时单元为 `Started` 的区间用于送审时限，不要求当前生命周期内从未有工作项开工，已有工作项开工或完成后的被挡区间同样扣除，但这种等待不扩大 `unit-start-dependency-gap` 的资格。已经成立的历史区间和已关闭的阻塞时段保留，撤回、完成、依赖变化、`Replanned` 或工作项开工只影响其时刻及之后的判断；撤回原本未阻塞的工作项不追溯扩张，`Replanned` 不重置生命周期，也不按当前活动工作项或最新事件倒推。这些时段与单元自己的限制开工依赖、待定事项、服务中断等时段一起合并，重叠只扣一次；依赖满足后未来恢复计时，不立即报超时；有活动工作项可开工或进行中，或者没有活动未结束工作项时计时照常，真正停工仍会报 `overdue`。这部分工作项有效时段只用于 `expect` 含 `started` 或 `submitted` 的单元事件规则，不扩大到 `Created`/`Reopened` 到 `dispatched`，也不用于上车计时（REQ-reconcile-073）。
 
@@ -571,6 +576,8 @@ flowchart TB
 时限写成倍数时，取倍数乘平时用时和保底时长中较长的一个（REQ-reconcile-020）。平时用时是 `ledger.Usual` 给出的、同一个项目同一种条目从 `after` 到 `expect` 的中位数，CI 取 `ledger.UsualCI`；记录不满 5 次时只用保底时长（REQ-reconcile-021）。
 
 规则的标识是 `after`、`kind`、`expect` 和 `tell`，不含时限。改了时限，已经提出的异常仍是同一条；新的时限还没到的随即消失。时限加倍、发给另一方的规则与原来的那条 `tell` 不同，是两条独立的异常。说明其中一条，只让这一条重新计时，另一方到加倍的时限仍会收到。
+
+`overdue` 的依据始终是 `from:<起点>`，起点仍取上表的时刻和同一标识最近一次说明的时刻中较晚的一个；目标不可用区间不进入依据，目标区间的增加、关闭或条件变化不会让已说明的行重新提出。每次核对按当前的不可用区间重新计算已有 `overdue` 的已计时长：扣除后不超过时限的，按[与清单比较](#与清单比较)自动清除；仍超过的，保留原行和编号，只更新说明文字。适用规则与计时窗口内任一目标区间有正长度重叠时，说明文字在末尾追加固定英文短语 `; target unavailable time excluded`；没有重叠、规则不适用或没有区间时文字逐字不变。说明文字中的已计时长始终是扣除后的可计时长，不把扣除后的时长说成未扣除的墙钟时长（REQ-reconcile-083）。
 
 ### 次序和条件
 
@@ -769,6 +776,8 @@ flowchart TB
 2. 已消失的放进 `gone`。
 3. 其余的按项目和条目分组，每组调用一次 `ledger.AddDecision`。决策的问题写这一组异常的说明文字，选项是处理和不处理，选择是不处理，理由是 `reason`，撤销的办法写改正之后不需要撤销。
 4. 记下说明的时刻、原因、依据和这一组的决策编号，这些异常立即离开清单。
+
+`overdue` 说明原因之后从说明时刻重新计时。目标不可用区间也按新的起点裁剪：说明之前的区间不再计入，说明之后仍在持续的或新开始的区间继续扣除，累计达到时限后按依据变化机制重新提出；依据随之变为 `from:<说明时刻>`（REQ-reconcile-038、REQ-reconcile-083）。
 
 ## 错误与失败语义
 
