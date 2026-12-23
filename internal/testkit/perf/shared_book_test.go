@@ -550,11 +550,46 @@ func readSharedLedgerCounts(h *testkit.Harness) (sharedLedgerCounts, error) {
 	return counts, nil
 }
 
+func sharedBoundAddress(h *testkit.Harness) (string, error) {
+	rawURL := h.URL()
+	address := strings.TrimPrefix(rawURL, "http://")
+	if address == rawURL || address == "" {
+		return "", fmt.Errorf("harness URL %q has no HTTP address", rawURL)
+	}
+	if err := validateSharedBoundAddress(address); err != nil {
+		return "", fmt.Errorf("harness URL %q: %w", rawURL, err)
+	}
+	return address, nil
+}
+
+func validateSharedBoundAddress(address string) error {
+	_, portText, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("parsing bound address %q: %w", address, err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		return fmt.Errorf("parsing bound port in %q: %w", address, err)
+	}
+	if port == 0 {
+		return fmt.Errorf("bound address %q has port 0", address)
+	}
+	return nil
+}
+
 func captureSharedBookBaseline(tb testing.TB, book *Book, snapshotPath string) (*sharedBookBaseline, error) {
 	tb.Helper()
 	h := book.H
+	address, err := sharedBoundAddress(h)
+	if err != nil {
+		return nil, err
+	}
+	config := h.Config()
+	if config.Address != address {
+		return nil, fmt.Errorf("baseline config address %q does not match bound address %q", config.Address, address)
+	}
 	base := &sharedBookBaseline{
-		config:       h.Config(),
+		config:       config,
 		clock:        h.Clock().Now(),
 		snapshotPath: snapshotPath,
 		issues:       make(map[string][]fakegithub.Issue, len(book.Projects)),
@@ -749,6 +784,10 @@ func checkFullBookBaseline(tb testing.TB, book *Book, base *sharedBookBaseline) 
 func restoreSharedBookState(tb testing.TB, book *Book, base *sharedBookBaseline) error {
 	tb.Helper()
 	h := book.H
+	boundAddress := base.config.Address
+	if err := validateSharedBoundAddress(boundAddress); err != nil {
+		return fmt.Errorf("baseline config: %w", err)
+	}
 	h.Stop()
 	if err := closeSharedHarnessDB(h); err != nil {
 		return err
@@ -761,8 +800,21 @@ func restoreSharedBookState(tb testing.TB, book *Book, base *sharedBookBaseline)
 		return err
 	}
 	h.Clock().Reset(base.clock)
-	h.Restart(testkit.WithConfig(func(c *host.Config) { *c = base.config }))
+	h.Restart(testkit.WithConfig(func(c *host.Config) {
+		*c = base.config
+		c.Address = boundAddress
+	}))
 	h.Settle()
+	address, err := sharedBoundAddress(h)
+	if err != nil {
+		return err
+	}
+	if address != boundAddress {
+		return fmt.Errorf("restored harness address = %q, want %q", address, boundAddress)
+	}
+	if got := h.Config(); got != base.config {
+		return fmt.Errorf("restored harness config = %+v, want %+v", got, base.config)
+	}
 	return nil
 }
 
@@ -775,9 +827,25 @@ func restoreSharedBookBaseline(tb testing.TB, book *Book, base *sharedBookBaseli
 	checkSharedBookBaseline(tb, book, base)
 }
 
+func checkSharedHarnessAddress(t *testing.T, h *testkit.Harness, wantURL, wantAddress string) {
+	t.Helper()
+	if got := h.URL(); got != wantURL {
+		t.Fatalf("harness URL = %q, want %q", got, wantURL)
+	}
+	if got := h.Config().Address; got != wantAddress {
+		t.Fatalf("harness config address = %q, want %q", got, wantAddress)
+	}
+	if strings.TrimPrefix(wantURL, "http://") != wantAddress {
+		t.Fatalf("harness URL %q does not match bound address %q", wantURL, wantAddress)
+	}
+	if err := validateSharedBoundAddress(wantAddress); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestSharedBookBaselineRestore checks that a mutated book is restored to its
-// captured counts, clock, config, issues and remote heads, and that the
-// snapshot can be restored again.
+// captured counts, clock, config, issues, remote heads and bound address, and
+// that the snapshot can be restored again with retained sessions usable.
 func TestSharedBookBaselineRestore(t *testing.T) {
 	size := Size{Projects: 2, Items: 40, Events: 200}
 	book := Build(t, size)
@@ -786,12 +854,20 @@ func TestSharedBookBaselineRestore(t *testing.T) {
 		t.Fatalf("capturing baseline: %v", err)
 	}
 	h := book.H
+	boundURL := h.URL()
+	boundAddress := h.Config().Address
+	checkSharedHarnessAddress(t, h, boundURL, boundAddress)
 	restoreSharedBookBaseline(t, book, baseline)
+	checkSharedHarnessAddress(t, h, boundURL, boundAddress)
+	if _, err := book.Sessions[0].Tools(); err != nil {
+		t.Fatalf("retained fake session after restore: %v", err)
+	}
 	h.Restart(testkit.WithConfig(func(c *host.Config) {
 		c.External.PollInterval = 7 * time.Minute
 		c.Reconcile.Interval = 11 * time.Minute
 	}))
 	h.Settle()
+	checkSharedHarnessAddress(t, h, boundURL, boundAddress)
 
 	h.Clock().Advance(5 * time.Minute)
 	h.Session(book.Projects[0], "restore-mutation-session")
@@ -839,6 +915,7 @@ func TestSharedBookBaselineRestore(t *testing.T) {
 	}
 
 	restoreSharedBookBaseline(t, book, baseline)
+	checkSharedHarnessAddress(t, h, boundURL, boundAddress)
 	var restoredNote string
 	if err := h.DB().Raw(`SELECT note FROM events WHERE id = ?`, eventID).Row().Scan(&restoredNote); err != nil {
 		t.Fatalf("reading the restored event note: %v", err)
@@ -856,4 +933,8 @@ func TestSharedBookBaselineRestore(t *testing.T) {
 
 	h.Clock().Advance(time.Minute)
 	restoreSharedBookBaseline(t, book, baseline)
+	checkSharedHarnessAddress(t, h, boundURL, boundAddress)
+	if _, err := book.Sessions[0].Tools(); err != nil {
+		t.Fatalf("retained fake session after repeated restore: %v", err)
+	}
 }
