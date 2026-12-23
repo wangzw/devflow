@@ -90,7 +90,7 @@ target head 从断枝起点前进且新 head 的检查重新通过后，系统�
 
 - **验收**：合并段落地或外部推进 target head 后，target head 从断枝起点前进且新 head 的 required checks 全部完成并通过，断枝关闭，普通提交重新可用；断枝期间没有合并段落地时同样关闭；恢复动作不得自动解除断枝，必须等 target head 前进且新 head 的检查重新通过才关闭。
 - **状态**：已实现
-- **端到端测试**：`internal/host/l3/train_external_urgent_test.go` `TestUrgentInsertionAndBreakageLifecycle`
+- **端到端测试**：`internal/host/l3/train_external_urgent_test.go` `TestUrgentInsertionAndBreakageLifecycle`、`internal/train/breakage_external_test.go` `TestBreakageExternalTickClosureAndSubmit`、`internal/train/event_test.go` `TestEventBreakageClosedExternalFixedBySerialization`
 
 ### REQ-landing-009
 
