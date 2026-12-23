@@ -105,6 +105,52 @@ type FailureEvidence struct {
 // SegmentFailure names the same failure evidence shape as FailureEvidence.
 type SegmentFailure = FailureEvidence
 
+// SegmentRequest is the request of train.segment.
+type SegmentRequest struct {
+	// ID is the segment identifier.
+	ID int64 `path:"id" description:"Segment identifier."`
+	// Project is the project full name owner/repo; omitted uses the current session's default project.
+	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."`
+}
+
+// SegmentResponse is the merge segment result returned by train.segment.
+type SegmentResponse struct {
+	// SegmentID is the segment identifier.
+	SegmentID int64 `json:"segment_id" required:"true" description:"Segment identifier."`
+	// Target is the target branch name.
+	Target string `json:"target" required:"true" description:"Target branch name."`
+	// Branch is the remote segment branch name.
+	Branch string `json:"branch" required:"true" description:"Remote segment branch name."`
+	// Base is the segment base commit.
+	Base string `json:"base" required:"true" description:"Segment base commit."`
+	// Head is the segment head commit.
+	Head string `json:"head" required:"true" description:"Segment head commit."`
+	// Tag is the opaque caller tag supplied at submission; empty when no tag was supplied.
+	Tag string `json:"tag" required:"true" description:"Opaque caller tag supplied at submission; empty when no tag was supplied."`
+	// State is the segment state.
+	State string `json:"state" required:"true" enum:"accepted,checking,passed,failed,landed,voided" description:"Segment state."`
+	// AcceptedFailure reports whether the segment passed by accepting a failure.
+	AcceptedFailure bool `json:"accepted_failure" required:"true" description:"Whether the segment passed by accepting a failure."`
+	// Failed reports whether the segment's own check failure currently holds.
+	Failed bool `json:"failed" required:"true" description:"Whether the segment's own check failure currently holds."`
+	// Voided is the void reason, detail and time; present only when state is voided.
+	Voided *SegmentVoided `json:"voided,omitempty" description:"Void reason, detail and time; present only when state is voided."`
+	// LandedAt is when the segment landed, in UTC; present only when state is landed.
+	LandedAt *time.Time `json:"landed_at,omitempty" description:"When the segment landed, in UTC; present only when state is landed."`
+	// Failure is the failure evidence from the most recent failure; present only when failed is true and stored evidence is available.
+	Failure *FailureEvidence `json:"failure,omitempty" description:"Failure evidence from the most recent failure; present only when failed is true and stored evidence is available."`
+}
+
+// SegmentVoided describes why and when a merge segment was voided.
+type SegmentVoided struct {
+	// Reason is the void reason.
+	Reason string `json:"reason" required:"true" enum:"cancelled,superseded,timeout,target_changed,urgent_insert,branch_changed,target_missing" description:"Void reason."`
+	// ReasonDetail is the free-form detail explaining the void.
+	ReasonDetail string `json:"reason_detail" required:"true" description:"Free-form detail explaining the void."`
+	// At is when the segment was voided, in UTC.
+	At time.Time `json:"at" required:"true" description:"When the segment was voided, in UTC."`
+}
+
 // BreakageStatus describes a broken target head.
 type BreakageStatus struct {
 	// Since is when the breakage opened.

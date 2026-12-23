@@ -1,7 +1,10 @@
 package train
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -156,6 +159,83 @@ func TestSharedRequestTextValidation(t *testing.T) {
 					return
 				}
 				requireValidationError(t, perr, tc.wantDetail)
+			})
+		}
+	})
+}
+
+// TestRequestValidationSegment checks train.segment rejects non-positive ids
+// in the service and non-integer ids in HTTP binding with 400 invalid-argument.
+func TestRequestValidationSegment(t *testing.T) {
+	t.Run("non-positive ids", func(t *testing.T) {
+		svc := &Service{}
+		for _, id := range []int64{0, -1, -99} {
+			resp, err := svc.Segment(context.Background(), SegmentRequest{ID: id})
+			segmentQueryRequireProblem(t, err, apperr.InvalidArgument, http.StatusBadRequest, "Bad Request", "segment id must be a positive integer")
+			if resp != (SegmentResponse{}) {
+				t.Errorf("id %d response = %+v, want zero", id, resp)
+			}
+		}
+	})
+
+	t.Run("nil service", func(t *testing.T) {
+		var svc *Service
+		resp, err := svc.Segment(context.Background(), SegmentRequest{ID: 1})
+		segmentQueryRequireProblem(t, err, apperr.Internal, http.StatusInternalServerError, "Internal Server Error", "internal server error")
+		if resp != (SegmentResponse{}) {
+			t.Errorf("response = %+v, want zero", resp)
+		}
+	})
+
+	t.Run("non-integer HTTP ids rejected by binding", func(t *testing.T) {
+		called := false
+		handler := trainSegmentsOperation.Handle(func(_ context.Context, in SegmentRequest) (SegmentResponse, error) {
+			called = true
+			return SegmentResponse{SegmentID: in.ID}, nil
+		})
+		for _, raw := range []string{"abc", "1.5", "999999999999999999999999"} {
+			t.Run(raw, func(t *testing.T) {
+				called = false
+				recorder := serveTrainBinding(t, http.MethodGet, pathSegment, handler,
+					httptest.NewRequest(http.MethodGet, "/trains/segments/"+raw, nil))
+				if recorder.Code != http.StatusBadRequest {
+					t.Fatalf("id %q answered %d, want 400: %s", raw, recorder.Code, recorder.Body.String())
+				}
+				if called {
+					t.Errorf("handler ran for non-integer id %q", raw)
+				}
+				var problem map[string]any
+				if err := json.Unmarshal(recorder.Body.Bytes(), &problem); err != nil {
+					t.Fatalf("decoding problem: %v: %s", err, recorder.Body.String())
+				}
+				if problem["type"] != apperr.ProblemType(apperr.InvalidArgument) || problem["status"] != float64(http.StatusBadRequest) {
+					t.Errorf("problem = %#v, want invalid-argument 400", problem)
+				}
+			})
+		}
+	})
+
+	t.Run("non-positive HTTP ids reach the service and return 400", func(t *testing.T) {
+		resolver := &segmentQueryResolver{fn: func(context.Context, string) (*Service, error) {
+			return &Service{}, nil
+		}}
+		ops := newHTTPOperations(resolver)
+		handler := trainSegmentsOperation.Handle(ops.segment)
+		for _, raw := range []string{"0", "-1"} {
+			t.Run(raw, func(t *testing.T) {
+				recorder := serveTrainBinding(t, http.MethodGet, pathSegment, handler,
+					httptest.NewRequest(http.MethodGet, "/trains/segments/"+raw+"?project=acme%2Fapp", nil))
+				if recorder.Code != http.StatusBadRequest {
+					t.Fatalf("id %s answered %d, want 400: %s", raw, recorder.Code, recorder.Body.String())
+				}
+				var problem map[string]any
+				if err := json.Unmarshal(recorder.Body.Bytes(), &problem); err != nil {
+					t.Fatalf("decoding problem: %v: %s", err, recorder.Body.String())
+				}
+				if problem["type"] != apperr.ProblemType(apperr.InvalidArgument) || problem["status"] != float64(http.StatusBadRequest) ||
+					problem["detail"] != "segment id must be a positive integer" {
+					t.Errorf("problem = %#v, want invalid-argument 400 with id detail", problem)
+				}
 			})
 		}
 	})

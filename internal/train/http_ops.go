@@ -67,6 +67,14 @@ func (o httpOperations) events(ctx context.Context, in EventsRequest) (EventsRes
 	})
 }
 
+func (o httpOperations) segment(ctx context.Context, in SegmentRequest) (SegmentResponse, error) {
+	project := in.Project
+	in.Project = ""
+	return withResolvedService(ctx, o.handler, project, func(svc *Service) (SegmentResponse, error) {
+		return svc.Segment(ctx, in)
+	})
+}
+
 func (o httpOperations) report(ctx context.Context, in ReportRequest) (ReportResponse, error) {
 	in.Target = decodeTargetPath(in.Target)
 	project := in.Project
