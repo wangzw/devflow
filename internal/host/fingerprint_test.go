@@ -321,14 +321,14 @@ func TestFingerprintReadWrite(t *testing.T) {
 		t.Errorf("readFingerprint(blank) = (%q, %v, %v), want (\"\", true, nil)", got, exists, err)
 	}
 
-	if err := writeFingerprint(filepath.Join(dir, "missing-dir", "schema.fingerprint"), "sha256:abc"); err == nil {
+	if writeErr := writeFingerprint(filepath.Join(dir, "missing-dir", "schema.fingerprint"), "sha256:abc"); writeErr == nil {
 		t.Error("writeFingerprint() into missing directory succeeded, want error")
 	}
 	targetDir := filepath.Join(dir, "target-dir")
-	if err := os.Mkdir(targetDir, 0o700); err != nil {
-		t.Fatalf("create target directory: %v", err)
+	if mkdirErr := os.Mkdir(targetDir, 0o700); mkdirErr != nil {
+		t.Fatalf("create target directory: %v", mkdirErr)
 	}
-	if err := writeFingerprint(targetDir, "sha256:abc"); err == nil {
+	if writeErr := writeFingerprint(targetDir, "sha256:abc"); writeErr == nil {
 		t.Error("writeFingerprint() over directory succeeded, want error")
 	}
 	info, err = os.Stat(targetDir)
@@ -365,8 +365,8 @@ func TestFingerprintAtomicWrite(t *testing.T) {
 			t.Fatalf("open previous fingerprint: %v", err)
 		}
 		defer func() { _ = previous.Close() }()
-		if err := writeFingerprint(fingerprintPath, "sha256:new\r\n\r\n"); err != nil {
-			t.Fatalf("writeFingerprint(new) error = %v", err)
+		if writeErr := writeFingerprint(fingerprintPath, "sha256:new\r\n\r\n"); writeErr != nil {
+			t.Fatalf("writeFingerprint(new) error = %v", writeErr)
 		}
 		previousRaw, err := io.ReadAll(previous)
 		if err != nil {
