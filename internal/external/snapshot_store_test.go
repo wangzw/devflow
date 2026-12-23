@@ -878,6 +878,9 @@ func TestSnapshotMigrationCommentHistoryUpgrade(t *testing.T) {
 	if got, ok := keys[commentsBaselineKey]; ok {
 		t.Errorf("comments.baseline after migration = %q, want absent", got)
 	}
+	if got, ok := keys[commentsCursorKey]; ok {
+		t.Errorf("comments.cursor after migration = %q, want absent", got)
+	}
 	if got := readIssueCommentRows(t, db); !reflect.DeepEqual(got, wantRows) {
 		t.Fatalf("backfilled comments = %+v, want %+v", got, wantRows)
 	}

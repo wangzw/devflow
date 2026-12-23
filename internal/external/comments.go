@@ -18,6 +18,7 @@ const (
 	commentsReadName    = "comments"
 	commentsSinceKey    = "comments.since"
 	commentsBaselineKey = "comments.baseline"
+	commentsCursorKey   = "comments.cursor"
 	commentOverlap      = 5 * time.Minute
 	commentGhostAuthor  = "ghost"
 	commentMaxPages     = 10
@@ -179,6 +180,17 @@ func commentUpdated(raw json.RawMessage) time.Time {
 type commentPosition struct {
 	since    time.Time
 	baseline time.Time
+	cursor   *commentCursor
+}
+
+type commentCursor struct {
+	since time.Time
+	page  int
+}
+
+type commentCursorText struct {
+	Since string `json:"since"`
+	Page  int    `json:"page"`
 }
 
 func parseCommentTime(text string) (time.Time, error) {
@@ -187,6 +199,32 @@ func parseCommentTime(text string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("comment position %q has an invalid format: %w", text, err)
 	}
 	return parsed.UTC().Truncate(time.Second), nil
+}
+
+func parseCommentCursor(text string) (commentCursor, error) {
+	var raw commentCursorText
+	if err := json.Unmarshal([]byte(text), &raw); err != nil {
+		return commentCursor{}, fmt.Errorf("comment cursor has invalid JSON: %w", err)
+	}
+	if raw.Page < 1 {
+		return commentCursor{}, fmt.Errorf("comment cursor page %d is invalid", raw.Page)
+	}
+	since, err := parseCommentTime(raw.Since)
+	if err != nil {
+		return commentCursor{}, err
+	}
+	return commentCursor{since: since, page: raw.Page}, nil
+}
+
+func encodeCommentCursor(cursor commentCursor) (string, error) {
+	raw, err := json.Marshal(commentCursorText{
+		Since: cursor.since.UTC().Format(time.RFC3339),
+		Page:  cursor.page,
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
 }
 
 func resolveCommentPosition(ctx context.Context, project Project, positions positions, now time.Time) commentPosition {
@@ -222,10 +260,21 @@ func resolveCommentPosition(ctx context.Context, project Project, positions posi
 	if bad {
 		return commentPosition{since: roundStart, baseline: roundStart}
 	}
+
+	var cursor *commentCursor
+	if text := positions.Get(commentsCursorKey); text != "" {
+		parsed, err := parseCommentCursor(text)
+		if err != nil {
+			speedlog.FromContext(ctx).Warn("comment cursor cannot be parsed; ignoring stored cursor", "project", project.Name, "key", commentsCursorKey)
+		} else {
+			cursor = &parsed
+		}
+	}
+
 	if !hasBaseline {
 		baseline = since
 	}
-	return commentPosition{since: since, baseline: baseline}
+	return commentPosition{since: since, baseline: baseline, cursor: cursor}
 }
 
 func setRegistrationCommentPositions(tx *gorm.DB, id ProjectID, at time.Time) error {
@@ -252,6 +301,12 @@ func (m *module) readComments(ctx context.Context, in roundInput) (apply, error)
 	startedAt := m.clock.Now()
 	pos := resolveCommentPosition(ctx, in.Project, in.Positions, startedAt)
 
+	startSince := pos.since
+	startPage := 1
+	if pos.cursor != nil {
+		startSince = pos.cursor.since
+		startPage = pos.cursor.page
+	}
 	path := repositoryAPIPath(in.Project.Name) + "/issues/comments"
 	budget := &listBudget{
 		maxRequests: commentMaxPages,
@@ -259,7 +314,7 @@ func (m *module) readComments(ctx context.Context, in roundInput) (apply, error)
 		started:     startedAt,
 		now:         func() time.Time { return m.clock.Now().UTC() },
 	}
-	items, complete, err := listUpdatedBounded[json.RawMessage](ctx, m, path, nil, pos.since, commentUpdated, budget)
+	items, complete, next, err := listUpdatedBounded[json.RawMessage](ctx, m, path, nil, startSince, commentUpdated, budget, startPage)
 	if err != nil {
 		return nil, readFailed(commentsReadName, err)
 	}
@@ -301,6 +356,14 @@ func (m *module) readComments(ctx context.Context, in roundInput) (apply, error)
 
 	sinceText := nextSince.UTC().Format(time.RFC3339)
 	baselineText := pos.baseline.UTC().Format(time.RFC3339)
+	cursorText := ""
+	if !complete {
+		encoded, err := encodeCommentCursor(commentCursor(next))
+		if err != nil {
+			return nil, readFailed(commentsReadName, err)
+		}
+		cursorText = encoded
+	}
 	return func(w *snapshotWriter) error {
 		if err := w.storeIssueComments(pending); err != nil {
 			return err
@@ -308,7 +371,10 @@ func (m *module) readComments(ctx context.Context, in roundInput) (apply, error)
 		if err := w.SetPosition(commentsSinceKey, sinceText); err != nil {
 			return err
 		}
-		return w.SetPosition(commentsBaselineKey, baselineText)
+		if err := w.SetPosition(commentsBaselineKey, baselineText); err != nil {
+			return err
+		}
+		return w.SetPosition(commentsCursorKey, cursorText)
 	}, nil
 }
 
