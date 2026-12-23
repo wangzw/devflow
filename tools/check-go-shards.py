@@ -4,6 +4,40 @@
 The shard targets select exact top-level test names with -run. This guard reads the
 Makefile and CI workflow, discovers every runnable test in each sharded package, and
 fails if a test is missing from the shards, assigned twice, or unknown to the package.
+
+Supported CI workflow YAML subset
+---------------------------------
+The workflow parser is a deliberately small, indentation-aware reader rather than a
+general YAML parser. Anything outside the subset below fails the guard instead of
+being silently skipped:
+
+- Only spaces are accepted for indentation; tabs are rejected.
+- Top-level keys are limited to name, on, permissions, concurrency, and jobs. The
+  preamble keys are not otherwise inspected. jobs: must be the last top-level
+  section, and its value must be a block mapping rather than an inline value.
+- Job IDs are mapping keys at two spaces. Job properties at four spaces are limited
+  to name, runs-on, timeout-minutes, needs, if, strategy, and steps. The scalar
+  properties (name, runs-on, timeout-minutes, if) take one non-empty single-line
+  value; the block properties are needs (a sequence at six spaces), strategy
+  (fail-fast plus matrix.target, a sequence at ten spaces), and steps.
+- Each step starts at six spaces with "- " and accepts properties at eight spaces:
+  name, uses, run, env, with, if, and id. name, uses, if, and id are single-line
+  scalars. env is a mapping at ten spaces with single-line values. with is a mapping
+  at ten spaces; a with value may be a block scalar ("|", "|-", ">", ">-") with
+  content indented more than ten spaces. run is either a single-line scalar or a
+  block scalar ("|", "|-", ">", ">-") with content indented to at least ten spaces.
+- Comments and blank lines are ignored where YAML comments are expected. Inline
+  comments on scalar values and YAML anchors/aliases are not supported.
+- Shell scripts in run: steps are scanned with a small shell lexer that understands
+  quoting, comments, line continuations, heredocs, command separators, subshell
+  grouping, command substitutions, backticks, and GitHub ${{ ... }} expressions. It
+  strips leading assignments and common wrappers (env, sudo, command, xargs, sh -c,
+  bash -c, eval, and shell control words) and rejects banned full Go test targets in
+  any simple or compound command. Make goals containing unresolved shell variables
+  or unknown GitHub expressions fail loudly.
+
+Makefile recipes are read with tab-based recipe lines, backslash continuations, and
+shlex word splitting. Checked targets must have exactly one go test command.
 """
 
 import re
@@ -114,6 +148,75 @@ EXPECTED_JOB_TIMEOUTS = {
     "go-test-perf-notice": 4,
     "check": 2,
 }
+
+TOP_LEVEL_KEYS = {"name", "on", "permissions", "concurrency", "jobs"}
+JOB_KEYS = {"name", "runs-on", "timeout-minutes", "needs", "if", "strategy", "steps"}
+JOB_SCALAR_KEYS = {"name", "runs-on", "timeout-minutes", "if"}
+JOB_BLOCK_KEYS = {"needs", "strategy", "steps"}
+STEP_KEYS = {"name", "uses", "run", "env", "with", "if", "id"}
+BLOCK_SCALARS = {"|", "|-", ">", ">-"}
+BANNED_FULL_TARGETS = {"check-go", "check-go-l2", "check-go-l3"}
+MAKE_VALUE_OPTIONS = {
+    "-C",
+    "-f",
+    "-o",
+    "-W",
+    "-I",
+    "--directory",
+    "--file",
+    "--makefile",
+    "--old-file",
+    "--what-if",
+    "--include-dir",
+}
+SHELL_CONTROL_WORDS = {
+    "if",
+    "then",
+    "elif",
+    "else",
+    "fi",
+    "for",
+    "while",
+    "until",
+    "do",
+    "done",
+    "case",
+    "esac",
+    "in",
+    "{",
+    "}",
+    "!",
+    "local",
+    "export",
+    "unset",
+    "shift",
+    "return",
+    "exit",
+    "set",
+}
+SHELL_WRAPPERS = {"env", "sudo", "command", "builtin", "exec", "nohup", "time", "xargs"}
+SHELL_REDIRECT_RE = re.compile(r"^[0-9]*(?:<<<|<<-|<<|>>|>&|<&|<>|>\||>|<)$")
+SHELL_OPERATORS = (
+    "<<<",
+    "<<-",
+    "&&",
+    "||",
+    ";;",
+    "<<",
+    ">>",
+    ">&",
+    "<&",
+    "<>",
+    ">|",
+    "&>",
+    ";",
+    "|",
+    "&",
+    "(",
+    ")",
+    "<",
+    ">",
+)
 
 
 class GuardError(Exception):
@@ -282,7 +385,7 @@ def discover_tests(root, package):
     tests = set()
     for path in sorted(package_dir.glob("*_test.go")):
         for line in path.read_text(encoding="utf-8").splitlines():
-            match = re.match(r"^func (Test\w+)\(", line)
+            match = re.match(r"^\s*func (Test\w+)\(", line)
             if match and match.group(1) != "TestMain":
                 tests.add(match.group(1))
     require(tests, f"{package}: no runnable test functions found")
@@ -317,6 +420,24 @@ def check_no_relaxed_timeout(recipe, target):
             )
 
 
+def unescape_make_dollars(raw, target):
+    result = []
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if char != "$":
+            result.append(char)
+            index += 1
+            continue
+        require(
+            index + 1 < len(raw) and raw[index + 1] == "$",
+            f"{target}: -run pattern has an unescaped single '$': {raw!r}",
+        )
+        result.append("$")
+        index += 2
+    return "".join(result)
+
+
 def check_shards(root, make_lines):
     summaries = []
     for label, package, targets in SHARDED_PACKAGES:
@@ -340,7 +461,7 @@ def check_shards(root, make_lines):
                 len(parsed["runs"]) == 1,
                 f"{target}: expected exactly one -run pattern, found {len(parsed['runs'])}",
             )
-            pattern = parsed["runs"][0].replace("$$", "$")
+            pattern = unescape_make_dollars(parsed["runs"][0], target)
             require("/" not in pattern, f"{target}: -run pattern must not contain '/'")
             match = re.fullmatch(r"\^\((Test\w+(?:\|Test\w+)*)\)\$", pattern)
             require(
@@ -526,11 +647,33 @@ def check_targets(root, make_lines):
 
 def parse_ci_jobs(path):
     lines = path.read_text(encoding="utf-8").splitlines()
-    jobs_index = next(
-        (index for index, line in enumerate(lines) if line.rstrip() == "jobs:"),
-        None,
-    )
+    for line in lines:
+        require(
+            not line.startswith("\t") and not line.lstrip(" ").startswith("\t"),
+            f"ci.yml: tab indentation is not supported: {line!r}",
+        )
+    top_keys = []
+    jobs_index = None
+    for index, line in enumerate(lines):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent != 0:
+            continue
+        match = re.match(r"^([A-Za-z0-9_-]+):(?:\s*(.*?))?\s*$", line)
+        require(match is not None, f"ci.yml: unrecognized top-level line: {line!r}")
+        key, value = match.group(1), match.group(2) or ""
+        require(key in TOP_LEVEL_KEYS, f"ci.yml: unrecognized top-level key {key!r}")
+        require(key not in top_keys, f"ci.yml: duplicate top-level key {key!r}")
+        top_keys.append(key)
+        if key == "jobs":
+            require(value == "", f"ci.yml: jobs must be a block mapping, found {value!r}")
+            jobs_index = index
     require(jobs_index is not None, "ci.yml: jobs section not found")
+    require(
+        top_keys[-1] == "jobs",
+        "ci.yml: jobs must be the last top-level section",
+    )
     jobs = {}
     current = None
     for line in lines[jobs_index + 1 :]:
@@ -538,7 +681,7 @@ def parse_ci_jobs(path):
             continue
         indent = len(line) - len(line.lstrip(" "))
         if indent == 0:
-            break
+            raise GuardError(f"ci.yml: content after jobs section is not supported: {line!r}")
         require(indent >= 2, f"ci.yml: unexpected indentation: {line!r}")
         if indent == 2:
             match = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
@@ -551,6 +694,72 @@ def parse_ci_jobs(path):
             jobs[current].append(line)
     require(jobs, "ci.yml: no jobs parsed")
     return jobs
+
+
+def validate_job_block(block, job):
+    seen = set()
+    index = 0
+    while index < len(block):
+        line = block[index]
+        if not line.strip() or line.lstrip().startswith("#"):
+            index += 1
+            continue
+        require(
+            not line.startswith("\t") and not line.lstrip(" ").startswith("\t"),
+            f"ci.yml: job {job}: tab indentation is not supported: {line!r}",
+        )
+        indent = len(line) - len(line.lstrip(" "))
+        require(
+            indent == 4,
+            f"ci.yml: job {job}: unrecognized indentation at job level: {line!r}",
+        )
+        match = re.match(r"^    ([A-Za-z0-9_-]+):(?:\s*(.*?))?\s*$", line)
+        require(match is not None, f"ci.yml: job {job}: unrecognized job property line {line!r}")
+        key, value = match.group(1), match.group(2) or ""
+        require(key in JOB_KEYS, f"ci.yml: job {job}: unrecognized job property {key!r}")
+        require(key not in seen, f"ci.yml: job {job}: duplicate job property {key!r}")
+        seen.add(key)
+        index += 1
+        if key in JOB_BLOCK_KEYS:
+            require(
+                value == "",
+                f"ci.yml: job {job}: {key} must be a block, found inline value {value!r}",
+            )
+            nested = []
+            while index < len(block):
+                child = block[index]
+                if not child.strip() or child.lstrip().startswith("#"):
+                    nested.append(child)
+                    index += 1
+                    continue
+                child_indent = len(child) - len(child.lstrip(" "))
+                if child_indent <= 4:
+                    break
+                nested.append(child)
+                index += 1
+            require(
+                any(item.strip() and not item.lstrip().startswith("#") for item in nested),
+                f"ci.yml: job {job}: {key} block is empty",
+            )
+            continue
+        require(key in JOB_SCALAR_KEYS, f"ci.yml: job {job}: unsupported job property {key!r}")
+        require(value != "", f"ci.yml: job {job}: {key} has no value")
+        require(
+            value not in BLOCK_SCALARS and not value.startswith("|") and not value.startswith(">"),
+            f"ci.yml: job {job}: {key} must be a single-line scalar",
+        )
+        lookahead = index
+        while lookahead < len(block):
+            nxt = block[lookahead]
+            if not nxt.strip() or nxt.lstrip().startswith("#"):
+                lookahead += 1
+                continue
+            nxt_indent = len(nxt) - len(nxt.lstrip(" "))
+            require(
+                nxt_indent <= 4,
+                f"ci.yml: job {job}: {key} does not support nested content: {nxt!r}",
+            )
+            break
 
 
 def job_property(block, job, key):
@@ -600,6 +809,7 @@ def job_matrix(block, job):
     require(len(starts) == 1, f"ci.yml: job {job} must have exactly one strategy block")
     fail_fast = None
     targets = None
+    matrix_seen = False
     index = starts[0] + 1
     while index < len(block):
         line = block[index]
@@ -614,13 +824,18 @@ def job_matrix(block, job):
         if match:
             require(fail_fast is None, f"ci.yml: job {job}: duplicate fail-fast")
             fail_fast = match.group(1)
+            require(fail_fast != "", f"ci.yml: job {job}: empty fail-fast")
             index += 1
             continue
         require(
             line == "      matrix:",
             f"ci.yml: job {job}: unrecognized strategy property {line!r}",
         )
+        require(not matrix_seen, f"ci.yml: job {job}: duplicate matrix block")
+        matrix_seen = True
         index += 1
+        targets = []
+        target_seen = False
         while index < len(block):
             matrix_line = block[index]
             if not matrix_line.strip() or matrix_line.lstrip().startswith("#"):
@@ -633,8 +848,9 @@ def job_matrix(block, job):
                 matrix_indent == 8 and matrix_line == "        target:",
                 f"ci.yml: job {job}: unrecognized matrix property {matrix_line!r}",
             )
+            require(not target_seen, f"ci.yml: job {job}: duplicate matrix target property")
+            target_seen = True
             index += 1
-            targets = []
             while index < len(block):
                 target_line = block[index]
                 if not target_line.strip() or target_line.lstrip().startswith("#"):
@@ -649,6 +865,10 @@ def job_matrix(block, job):
                 )
                 target = target_line[12:].strip()
                 require(target, f"ci.yml: job {job}: empty matrix target")
+                require(
+                    target not in targets,
+                    f"ci.yml: job {job}: duplicate matrix target {target!r}",
+                )
                 targets.append(target)
                 index += 1
             require(targets, f"ci.yml: job {job}: matrix target list is empty")
@@ -700,26 +920,46 @@ def parse_step(chunk, job):
     first = chunk[0]
     require(first.startswith("      - "), f"ci.yml: job {job}: malformed step {first!r}")
     normalized = ["        " + first[8:]] + chunk[1:]
-    step = {"raw": "\n".join(chunk), "name": None, "run": None, "uses": None, "env": {}}
+    step = {
+        "raw": "\n".join(chunk),
+        "name": None,
+        "run": None,
+        "uses": None,
+        "env": {},
+        "if": None,
+        "id": None,
+    }
     index = 0
     while index < len(normalized):
         line = normalized[index]
         if not line.strip() or line.lstrip().startswith("#"):
             index += 1
             continue
-        match = re.match(r"^        ([A-Za-z0-9_-]+):\s*(.*?)\s*$", line)
+        require(
+            not line.startswith("\t") and not line.lstrip(" ").startswith("\t"),
+            f"ci.yml: job {job}: tab indentation is not supported: {line!r}",
+        )
+        match = re.match(r"^        ([A-Za-z0-9_-]+):(?:\s*(.*?))?\s*$", line)
         require(
             match is not None,
             f"ci.yml: job {job}: unrecognized step line {line!r}",
         )
-        key, value = match.groups()
+        key, value = match.group(1), match.group(2) or ""
+        require(key in STEP_KEYS, f"ci.yml: job {job}: unrecognized step property {key!r}")
         index += 1
-        if key in ("name", "uses"):
+        if key in ("name", "uses", "if", "id"):
             require(step[key] is None, f"ci.yml: job {job}: duplicate step {key}")
             require(value != "", f"ci.yml: job {job}: empty step {key}")
+            require(
+                value not in BLOCK_SCALARS
+                and not value.startswith("|")
+                and not value.startswith(">"),
+                f"ci.yml: job {job}: step {key} must be a single-line scalar",
+            )
             step[key] = value
         elif key == "run":
-            if value in ("|", "|-", ">"):
+            require(step["run"] is None, f"ci.yml: job {job}: duplicate step run")
+            if value in BLOCK_SCALARS:
                 lines = []
                 while index < len(normalized):
                     block_line = normalized[index]
@@ -730,9 +970,37 @@ def parse_step(chunk, job):
                     indent = len(block_line) - len(block_line.lstrip(" "))
                     if indent <= 8:
                         break
-                    lines.append(block_line[10:] if len(block_line) >= 10 else "")
+                    require(
+                        indent >= 10,
+                        f"ci.yml: job {job}: run block line must be indented at least ten "
+                        f"spaces: {block_line!r}",
+                    )
+                    lines.append(block_line[10:])
                     index += 1
-                step["run"] = "\n".join(lines).strip()
+                require(
+                    any(item.strip() for item in lines),
+                    f"ci.yml: job {job}: run block scalar is empty",
+                )
+                if value.startswith(">"):
+                    folded = []
+                    paragraph = []
+                    for item in lines:
+                        if item.strip():
+                            paragraph.append(item.strip())
+                        else:
+                            if paragraph:
+                                folded.append(" ".join(paragraph))
+                                paragraph = []
+                            folded.append("")
+                    if paragraph:
+                        folded.append(" ".join(paragraph))
+                    step["run"] = "\n".join(folded).strip()
+                else:
+                    step["run"] = "\n".join(lines).strip()
+            elif value.startswith("|") or value.startswith(">"):
+                raise GuardError(
+                    f"ci.yml: job {job}: unsupported run block scalar style {value!r}"
+                )
             else:
                 require(value != "", f"ci.yml: job {job}: empty step run")
                 step["run"] = value
@@ -741,6 +1009,9 @@ def parse_step(chunk, job):
             while index < len(normalized):
                 env_line = normalized[index]
                 if not env_line.strip():
+                    index += 1
+                    continue
+                if env_line.lstrip().startswith("#"):
                     index += 1
                     continue
                 indent = len(env_line) - len(env_line.lstrip(" "))
@@ -754,61 +1025,407 @@ def parse_step(chunk, job):
                     env_match is not None,
                     f"ci.yml: job {job}: unrecognized env line {env_line!r}",
                 )
-                step["env"][env_match.group(1)] = env_match.group(2)
+                env_key, env_value = env_match.groups()
+                require(env_key not in step["env"], f"ci.yml: job {job}: duplicate env {env_key!r}")
+                require(env_value != "", f"ci.yml: job {job}: empty env value for {env_key!r}")
+                require(
+                    env_value not in BLOCK_SCALARS
+                    and not env_value.startswith("|")
+                    and not env_value.startswith(">"),
+                    f"ci.yml: job {job}: env value for {env_key!r} must be a single-line scalar",
+                )
+                step["env"][env_key] = env_value
                 index += 1
-        elif key in ("with", "if", "id"):
+        elif key == "with":
+            require(value == "", f"ci.yml: job {job}: inline with is not supported")
+            seen_with = set()
             while index < len(normalized):
-                nested = normalized[index]
-                if not nested.strip():
+                with_line = normalized[index]
+                if not with_line.strip():
                     index += 1
                     continue
-                indent = len(nested) - len(nested.lstrip(" "))
+                if with_line.lstrip().startswith("#"):
+                    index += 1
+                    continue
+                indent = len(with_line) - len(with_line.lstrip(" "))
                 if indent <= 8:
                     break
+                require(indent == 10, f"ci.yml: job {job}: unexpected with line {with_line!r}")
+                with_match = re.match(
+                    r"^          ([A-Za-z0-9_-]+):(?:\s*(.*?))?\s*$", with_line
+                )
+                require(
+                    with_match is not None,
+                    f"ci.yml: job {job}: unrecognized with line {with_line!r}",
+                )
+                with_key, with_value = with_match.group(1), with_match.group(2) or ""
+                require(
+                    with_key not in seen_with,
+                    f"ci.yml: job {job}: duplicate with key {with_key!r}",
+                )
+                seen_with.add(with_key)
                 index += 1
+                if with_value in BLOCK_SCALARS:
+                    nested = []
+                    while index < len(normalized):
+                        nested_line = normalized[index]
+                        if not nested_line.strip():
+                            nested.append("")
+                            index += 1
+                            continue
+                        nested_indent = len(nested_line) - len(nested_line.lstrip(" "))
+                        if nested_indent <= 10:
+                            break
+                        require(
+                            nested_indent >= 12,
+                            f"ci.yml: job {job}: with block line must be indented at least "
+                            f"twelve spaces: {nested_line!r}",
+                        )
+                        nested.append(nested_line[12:])
+                        index += 1
+                    require(
+                        any(item.strip() for item in nested),
+                        f"ci.yml: job {job}: with block scalar for {with_key!r} is empty",
+                    )
+                elif with_value.startswith("|") or with_value.startswith(">"):
+                    raise GuardError(
+                        f"ci.yml: job {job}: unsupported with block scalar style {with_value!r}"
+                    )
+                else:
+                    require(with_value != "", f"ci.yml: job {job}: empty with value for {with_key!r}")
         else:
             raise GuardError(f"ci.yml: job {job}: unrecognized step property {key!r}")
     require(step["name"] is not None, f"ci.yml: job {job}: step is missing name")
     return step
 
 
-def job_simple_runs(block, job):
+def is_shell_redirect(token):
+    return token == "&>" or SHELL_REDIRECT_RE.match(token) is not None
+
+
+def scan_shell(text, start, stop, job):
     commands = []
-    for line in block:
-        match = re.match(r"^        run:\s*(.+?)\s*$", line)
-        if match and match.group(1) not in ("|", "|-", ">"):
-            commands.append(match.group(1))
+    tokens = []
+    token_chars = []
+    in_word = False
+    quote = None
+    expect_heredoc = None
+    pending_heredocs = []
+
+    def finish_token():
+        nonlocal token_chars, in_word, expect_heredoc
+        if not in_word and not token_chars:
+            return
+        word = "".join(token_chars)
+        token_chars = []
+        in_word = False
+        if expect_heredoc is not None:
+            pending_heredocs.append((word, expect_heredoc))
+            expect_heredoc = None
+        else:
+            tokens.append(word)
+
+    def finish_command():
+        nonlocal tokens
+        finish_token()
+        require(
+            expect_heredoc is None,
+            f"ci.yml: job {job}: heredoc operator has no delimiter in run command",
+        )
+        if tokens:
+            commands.append(tokens)
+        tokens = []
+
+    index = start
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if quote == "'":
+            if char == "'":
+                quote = None
+            else:
+                token_chars.append(char)
+            index += 1
+            continue
+        if quote == '"':
+            if char == "\\":
+                require(index + 1 < length, f"ci.yml: job {job}: dangling backslash in run command")
+                nxt = text[index + 1]
+                if nxt == "\n":
+                    index += 2
+                    continue
+                if nxt in '$`"\\':
+                    token_chars.append(nxt)
+                else:
+                    token_chars.append("\\")
+                    token_chars.append(nxt)
+                index += 2
+                continue
+            if char == '"':
+                quote = None
+                index += 1
+                continue
+            if char == "$" and index + 1 < length and text[index + 1] == "(":
+                inner, index = scan_shell(text, index + 2, ")", job)
+                commands.extend(inner)
+                continue
+            if text.startswith("${{", index):
+                end = text.find("}}", index + 3)
+                require(
+                    end != -1,
+                    f"ci.yml: job {job}: unterminated GitHub expression in run command",
+                )
+                token_chars.append(text[index : end + 2])
+                index = end + 2
+                continue
+            if char == "`":
+                inner, index = scan_shell(text, index + 1, "`", job)
+                commands.extend(inner)
+                continue
+            token_chars.append(char)
+            index += 1
+            continue
+        if char == "\\":
+            require(index + 1 < length, f"ci.yml: job {job}: dangling backslash in run command")
+            nxt = text[index + 1]
+            if nxt == "\n":
+                index += 2
+                continue
+            token_chars.append(nxt)
+            in_word = True
+            index += 2
+            continue
+        if char == "'":
+            quote = "'"
+            in_word = True
+            index += 1
+            continue
+        if char == '"':
+            quote = '"'
+            in_word = True
+            index += 1
+            continue
+        if char == "`":
+            if stop == "`":
+                finish_command()
+                return commands, index + 1
+            inner, index = scan_shell(text, index + 1, "`", job)
+            commands.extend(inner)
+            continue
+        if char == "$" and index + 1 < length and text[index + 1] == "(":
+            inner, index = scan_shell(text, index + 2, ")", job)
+            commands.extend(inner)
+            continue
+        if text.startswith("${{", index):
+            end = text.find("}}", index + 3)
+            require(
+                end != -1,
+                f"ci.yml: job {job}: unterminated GitHub expression in run command",
+            )
+            token_chars.append(text[index : end + 2])
+            in_word = True
+            index = end + 2
+            continue
+        if char == "#" and not in_word and not token_chars:
+            while index < length and text[index] != "\n":
+                index += 1
+            continue
+        if char in " \t\r":
+            finish_token()
+            index += 1
+            continue
+        if char == "\n":
+            finish_command()
+            index += 1
+            if pending_heredocs:
+                while pending_heredocs:
+                    delimiter, strip_tabs = pending_heredocs.pop(0)
+                    found = False
+                    while index < length:
+                        line_end = text.find("\n", index)
+                        if line_end == -1:
+                            line = text[index:]
+                            index = length
+                        else:
+                            line = text[index:line_end]
+                            index = line_end + 1
+                        comparable = line.lstrip("\t") if strip_tabs else line
+                        if comparable == delimiter:
+                            found = True
+                            break
+                    require(
+                        found,
+                        f"ci.yml: job {job}: unterminated heredoc {delimiter!r} in run command",
+                    )
+            continue
+        if stop is not None and char == stop:
+            finish_command()
+            return commands, index + 1
+        operator = next((op for op in SHELL_OPERATORS if text.startswith(op, index)), None)
+        if operator is None:
+            token_chars.append(char)
+            in_word = True
+            index += 1
+            continue
+        if (
+            in_word
+            and operator in SHELL_OPERATORS
+            and operator not in (";", "&&", "||", "|", "&", ";;", "(", ")")
+            and "".join(token_chars).isdigit()
+        ):
+            digits = "".join(token_chars)
+            token_chars = []
+            in_word = False
+            tokens.append(digits + operator)
+            if operator in ("<<", "<<-"):
+                expect_heredoc = operator == "<<-"
+            index += len(operator)
+            continue
+        finish_token()
+        if operator in (";", "&&", "||", "|", "&", ";;", "(", ")"):
+            finish_command()
+            index += len(operator)
+            continue
+        tokens.append(operator)
+        if operator in ("<<", "<<-"):
+            expect_heredoc = operator == "<<-"
+        index += len(operator)
+    finish_command()
+    require(stop is None, f"ci.yml: job {job}: unterminated shell substitution in run command")
+    return commands, index
+
+
+def shell_commands(script, job):
+    commands, _ = scan_shell(script, 0, None, job)
     return commands
 
 
-def make_targets_in_runs(commands, job):
-    targets = []
-    for command in commands:
-        if command == "make ${{ matrix.target }}":
-            targets.append("${{ matrix.target }}")
+def command_without_redirections(tokens, job, source):
+    words = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if not is_shell_redirect(token):
+            words.append(token)
+            index += 1
             continue
-        if not command.startswith("make "):
+        if token.endswith("<<") or token.endswith("<<-"):
+            index += 1
             continue
-        try:
-            tokens = shlex.split(command)
-        except ValueError as exc:
-            raise GuardError(f"ci.yml: job {job}: cannot parse run command {command!r}") from exc
-        index = 1
-        while index < len(tokens):
-            token = tokens[index]
-            if token.startswith("-"):
-                if token in ("-C", "-f", "--directory", "--file"):
-                    index += 2
+        require(
+            index + 1 < len(tokens),
+            f"ci.yml: job {job}: redirection {token!r} has no target in command {source!r}",
+        )
+        index += 2
+    return words
+
+
+def make_goals(words, job, source):
+    goals = []
+    index = 0
+    while index < len(words):
+        token = words[index]
+        if token == "--":
+            index += 1
+            while index < len(words):
+                candidate = words[index]
+                if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", candidate):
+                    index += 1
                     continue
+                if "$" in candidate and candidate != "${{ matrix.target }}":
+                    raise GuardError(
+                        f"ci.yml: job {job}: unrecognized make target expression {candidate!r} "
+                        f"in command {source!r}"
+                    )
+                if candidate:
+                    goals.append(candidate)
                 index += 1
-                continue
-            require(
-                "${{" not in token,
-                f"ci.yml: job {job}: unrecognized make target expression {command!r}",
-            )
-            targets.append(token)
             break
-    return targets
+        if token in MAKE_VALUE_OPTIONS:
+            require(
+                index + 1 < len(words),
+                f"ci.yml: job {job}: make option {token!r} has no value in command {source!r}",
+            )
+            index += 2
+            continue
+        if any(token.startswith(option + "=") for option in MAKE_VALUE_OPTIONS):
+            index += 1
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", token):
+            index += 1
+            continue
+        if "$" in token and token != "${{ matrix.target }}":
+            raise GuardError(
+                f"ci.yml: job {job}: unrecognized make target expression {token!r} "
+                f"in command {source!r}"
+            )
+        if token:
+            goals.append(token)
+        index += 1
+    return goals
+
+
+def command_make_invocations(tokens, job, source):
+    words = command_without_redirections(tokens, job, source)
+    while words:
+        first = words[0]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", first) or first in SHELL_CONTROL_WORDS:
+            words = words[1:]
+            continue
+        if first in SHELL_WRAPPERS:
+            words = words[1:]
+            while words and words[0].startswith("-"):
+                option = words[0]
+                words = words[1:]
+                if option in ("-u", "-g", "-C", "-n", "-d", "-I", "-i") and words:
+                    words = words[1:]
+            while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+                words = words[1:]
+            continue
+        if first in ("sh", "bash", "dash", "zsh", "ksh"):
+            args = words[1:]
+            index = 0
+            script_arg = None
+            while index < len(args):
+                token = args[index]
+                if token == "--":
+                    index += 1
+                    break
+                if token.startswith("-") and token != "-":
+                    if not token.startswith("--") and "c" in token[1:]:
+                        if index + 1 < len(args):
+                            script_arg = args[index + 1]
+                        break
+                    index += 1
+                    continue
+                break
+            if script_arg is not None:
+                return shell_make_invocations(script_arg, job)
+            return []
+        if first == "eval":
+            return shell_make_invocations(" ".join(words[1:]), job)
+        if first.rsplit("/", 1)[-1] in ("make", "gmake"):
+            return [make_goals(words[1:], job, source)]
+        return []
+    return []
+
+
+def shell_make_invocations(script, job):
+    invocations = []
+    for tokens in shell_commands(script, job):
+        invocations.extend(command_make_invocations(tokens, job, script))
+    return invocations
+
+
+def job_make_invocations(block, job):
+    invocations = []
+    for step in job_steps(block, job):
+        if step["run"] is not None:
+            invocations.extend(shell_make_invocations(step["run"], job))
+    return invocations
 
 
 def check_ci(path, make_lines):
@@ -819,6 +1436,10 @@ def check_ci(path, make_lines):
     require(not missing_jobs, f"ci.yml: missing jobs: {', '.join(missing_jobs)}")
     require(not unexpected_jobs, f"ci.yml: unexpected jobs: {', '.join(unexpected_jobs)}")
 
+    for job, block in jobs.items():
+        validate_job_block(block, job)
+
+    all_steps = {job: job_steps(block, job) for job, block in jobs.items()}
     for job, block in jobs.items():
         expected_name = job
         if job in ("go-test-l3", "go-test-l2"):
@@ -840,7 +1461,7 @@ def check_ci(path, make_lines):
         f"ci.yml: go-test-l3 matrix targets are {targets!r}, expected {expected_targets!r}",
     )
 
-    l3_steps = job_steps(l3_block, "go-test-l3")
+    l3_steps = all_steps["go-test-l3"]
     require(
         any(step["uses"] and step["uses"].startswith("actions/checkout@") for step in l3_steps),
         "ci.yml: go-test-l3 is missing checkout step",
@@ -896,7 +1517,7 @@ def check_ci(path, make_lines):
         f"ci.yml: go-test-l2 matrix targets are {l2_targets!r}, expected {L2_MATRIX_TARGETS!r}",
     )
 
-    l2_steps = job_steps(l2_block, "go-test-l2")
+    l2_steps = all_steps["go-test-l2"]
     require(
         any(step["uses"] and step["uses"].startswith("actions/checkout@") for step in l2_steps),
         "ci.yml: go-test-l2 is missing checkout step",
@@ -933,9 +1554,11 @@ def check_ci(path, make_lines):
     l2_run_steps = [step for step in l2_steps if step["run"] == "make ${{ matrix.target }}"]
     require(len(l2_run_steps) == 1, "ci.yml: go-test-l2 must run make ${{ matrix.target }}")
 
-    services_commands = job_simple_runs(jobs["go-test-services"], "go-test-services")
+    services_runs = [
+        step["run"] for step in all_steps["go-test-services"] if step["run"] is not None
+    ]
     require(
-        "make check-go-services" in services_commands,
+        "make check-go-services" in services_runs,
         "ci.yml: go-test-services must run make check-go-services",
     )
 
@@ -950,14 +1573,16 @@ def check_ci(path, make_lines):
         f"ci.yml: go-test-services must keep its two cache save steps, found {save_count}",
     )
 
-    for job, block in jobs.items():
-        commands = job_simple_runs(block, job)
-        targets = make_targets_in_runs(commands, job)
+    for job, steps in all_steps.items():
+        invocations = []
+        for step in steps:
+            if step["run"] is not None:
+                invocations.extend(shell_make_invocations(step["run"], job))
+        targets = [goal for goals in invocations for goal in goals]
+        forbidden = sorted(set(targets) & BANNED_FULL_TARGETS)
         require(
-            "check-go" not in targets
-            and "check-go-l2" not in targets
-            and "check-go-l3" not in targets,
-            f"ci.yml: job {job} must not invoke full check-go, check-go-l2 or check-go-l3",
+            not forbidden,
+            f"ci.yml: job {job} must not invoke full targets: {', '.join(forbidden)}",
         )
         if job in ("go-test-l3", "go-test-l2"):
             require(
@@ -970,6 +1595,7 @@ def check_ci(path, make_lines):
             )
 
     check_block = jobs["check"]
+    check_steps = all_steps["check"]
     needs = job_needs(check_block, "check")
     expected_needs = sorted(EXPECTED_JOB_IDS - {"check"})
     require(
@@ -979,6 +1605,42 @@ def check_ci(path, make_lines):
     require(
         any(line.strip() == "if: always()" for line in check_block),
         "ci.yml: check job must keep if: always()",
+    )
+    success_steps = [
+        step for step in check_steps if step["name"] == "Verify all required jobs succeeded"
+    ]
+    require(
+        len(success_steps) == 1,
+        "ci.yml: check job must have one success verification step",
+    )
+    success_step = success_steps[0]
+    require(
+        success_step["env"].get("NEEDS") == "${{ toJSON(needs) }}",
+        "ci.yml: check success verification step must receive NEEDS from needs",
+    )
+    require(
+        success_step["run"] is not None
+        and 'info.get("result")' in success_step["run"]
+        and "sys.exit(1)" in success_step["run"],
+        "ci.yml: check success verification step must fail when a needed job did not succeed",
+    )
+    commit_steps = [step for step in check_steps if step["name"] == "Run commit checks"]
+    require(
+        len(commit_steps) == 1,
+        "ci.yml: check job must have one commit check step",
+    )
+    commit_step = commit_steps[0]
+    require(
+        commit_step["run"] == 'make check-commits BASE="$BASE"',
+        "ci.yml: check commit step must run make check-commits BASE=\"$BASE\"",
+    )
+    require(
+        commit_step["env"].get("BASE") == "${{ github.event.pull_request.base.sha }}",
+        "ci.yml: check commit step must receive BASE from the pull request base",
+    )
+    require(
+        commit_step["if"] == "github.event_name == 'pull_request'",
+        "ci.yml: check commit step must run only on pull_request",
     )
 
     for _, _, shard_targets in SHARDED_PACKAGES:
