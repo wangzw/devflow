@@ -242,6 +242,7 @@ func TestSnapshotMigrationUpgrade(t *testing.T) {
 		"0003_issue_metadata.sql",
 		"0004_external_issue_comments.sql",
 		"0005_external_ci_history.sql",
+		"0006_external_ci_upgrade_seed.sql",
 	}
 	if !slices.Equal(files, wantFiles) {
 		t.Errorf("migration files = %v, want %v", files, wantFiles)
@@ -624,6 +625,7 @@ func TestExternalIssueCommentsMigration(t *testing.T) {
 			"0003_issue_metadata.sql",
 			"0004_external_issue_comments.sql",
 			"0005_external_ci_history.sql",
+			"0006_external_ci_upgrade_seed.sql",
 		}
 		if !slices.Equal(filesAfter, wantFiles) {
 			t.Errorf("migration files = %v, want %v", filesAfter, wantFiles)
