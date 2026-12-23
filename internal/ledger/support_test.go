@@ -597,6 +597,14 @@ func (f *fakeExternal) Refresh(ctx context.Context, id external.ProjectID) error
 	return nil
 }
 
+func (f *fakeExternal) IssueComments(tx *gorm.DB, id external.ProjectID, issue int, after, through int64, except []int64) (external.CommentCount, error) {
+	return external.CommentCount{}, nil
+}
+
+func (f *fakeExternal) CommentedIssues(tx *gorm.DB, through int64) ([]external.IssueRef, error) {
+	return nil, nil
+}
+
 func (f *fakeExternal) Changes(tx *gorm.DB, after int64, limit int) ([]external.Change, error) {
 	f.recordCall("Changes")
 	if limit <= 0 {
