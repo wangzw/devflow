@@ -12,11 +12,11 @@ example/app 的条目分属 architect-a 和 architect-b，单元 12 属于 archi
 
 1. 单元 12 落地之后，目标分支的 CI 失败。architect-a 和 architect-b 收到同一条通知，写明提交、所属的单元和失败的检查。
 2. architect-b 看到提交属于自己的单元，开始查原因。architect-a 发消息确认它在处理。
-3. 已批准的单元由于 devflow 的合并列车不再接收普通的合并段而等待。
+3. 两个 architect 和负责未结束单元的 engineer 收到目标分支坏了的通知（`target-breakage-opened`）。已批准的单元由于 devflow 的合并列车不再接收普通的合并段而等待。
 4. architect-b 为修复开一个新的 issue，登记单元，写计划，派发给 engineer-2。
 5. engineer-2 实施、送审，批准之后作为紧急的合并段通过 devflow 提交给合并列车。
 6. 修复落地，目标分支的 CI 通过。两个 architect 都收到恢复的通知。
-7. 两个 architect 确认 devflow 的合并列车已恢复接收，各自继续停下的工作。
+7. 两个 architect 和这些 engineer 收到目标分支坏了的记录关闭的通知（`target-breakage-closed`）。两个 architect 确认 devflow 的合并列车已恢复接收，各自继续停下的工作；engineer 从最新的基点重新构建等待的单元并提交，没有在等待期间反复读合并列车的状态。
 
 ## 结果
 
@@ -39,6 +39,10 @@ example/app 的条目分属 architect-a 和 architect-b，单元 12 属于 archi
 - `REQ-notice-010`
 - `REQ-notice-022`
 - `REQ-notice-020`
+- `REQ-notice-032`
+- `REQ-engineer-052`
+- `REQ-engineer-057`
+- `REQ-engineer-059`
 - `REQ-ledger-031`
 - `REQ-reconcile-019`
 - `REQ-reconcile-015`

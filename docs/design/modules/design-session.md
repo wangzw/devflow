@@ -1,6 +1,6 @@
 # session 模块
 
-`session` 回答一个问题：这次调用是哪个[会话](../../glossary.md)发出的，指哪个项目。它在 [external](design-external.md) 之上、[ledger](design-ledger.md) 之下，保存会话的名字和当前的标识，提供登记和改名两个工具，并让其他模块得到调用者。它不保存条目由谁负责，也不知道会话是 architect 还是 engineer。心智模型是：编号代表会话，名字可以改，标识每次启动都换。
+`session` 回答一个问题：这次调用是哪个[会话](../../glossary.md)发出的，指哪个项目。它在 [external](design-external.md) 和 [peers](design-peers.md) 之上、[ledger](design-ledger.md) 之下，保存会话的名字、当前的标识和会话上报的 peers（[REF-peers](../../references.md)）地址，提供登记和改名两个工具，并让其他模块得到调用者。它不保存条目由谁负责，也不知道会话是 architect 还是 engineer。心智模型是：编号代表会话，名字可以改，标识每次启动都换。
 
 ## 核心概念
 
@@ -15,6 +15,8 @@
 - 登记名字：建立新会话，或者让新的标识接回已有的会话。
 - 核对会话登记时写的目录、项目和名字，互相对不上的拒绝（REQ-session-019、REQ-session-020）。
 - 改名，包括退出之后换了名字再启动的情况。
+- 保存会话在登记和改名时上报的 peers 地址，按[写入规则](#peers-地址)覆盖、保持或清空，经 `PeersAddress` 和 `PeersAddresses` 交给 [notify](design-notify.md) [唤醒](../../glossary.md)会话（[ADR-peers-wake](../../adr/adr-peers-wake.md)，REQ-session-022、REQ-session-023、REQ-session-024、REQ-session-025）。
+- 服务有[专用话题](../../glossary.md)时，即装配了 `peers` 而且话题名可用，在登记和改名的应答里返回它的名字（REQ-session-026）。
 - 记下每个标识最近一次成功调用的时刻，由此判断会话是否[在线](../../glossary.md)。
 - 判断重名：先登记的会话在线，而后来的没有写明接替，就拒绝后来的；否则由后来的接替。
 - 给出一次调用默认指哪个项目，并把会话所在的克隆交给 `external` 记入项目（REQ-operations-012）。
@@ -27,6 +29,9 @@
 - 生成标识，让会话启动之后自动登记，由启动脚本完成，见 [skill](design-skill.md)（REQ-session-015、REQ-session-016、REQ-session-017）。
 - 发现用户在界面上改了名字，由会话在处理收到的通知之前核对，见 [skill](design-skill.md)（REQ-session-018）。
 - 判断同名的两个会话是不是同一个会话重新启动，由会话问用户，见 [skill](design-skill.md)（REQ-workflow-040）。
+- 读出会话自己的 peers 地址、加入专用话题，由会话按 [skill](design-skill.md) 完成。
+- 解释 peers 地址。地址是不透明的字符串，`session` 不解析它，也不拿它和会话名比较；地址是否失效、是否唤醒，由 [notify](design-notify.md) 判断。
+- 生成和保存专用话题，由 [peers](design-peers.md) 负责。
 - 把条目交给另一个会话，由 [ledger](design-ledger.md) 负责。改名不是换人。
 - 规定或检查名字的写法，写法不限。
 - 防范本机上冒用标识的进程，见[安全边界](../architecture.md#安全边界)。
@@ -42,8 +47,8 @@
 
 同一个中间件在处理函数返回之后写工具调用的日志，并记下最近一次成功调用的时刻：
 
-- 工具名取 speed 向请求上下文写入的 operation ID，在处理函数返回后用 `speedhttp.OperationOf` 读取，不再由路由路径推算。MCP 工具名就是各自的 operation ID；11 个 train 工具和 `train.event` 订阅时 Guard 重放的 `train.status` 都按 operation ID 记录。
-- 会话名由 `Require`、`session.register` 和 `session.rename` 在成功时写进调用记录，没有得到的写“not registered”。项目由 `ProjectOf` 写入，一次调用里有几次的记第一次，没有调用它的用会话的默认项目。会话标识不写进日志。
+- 工具名取 speed 向请求上下文写入的 operation ID，在处理函数返回后用 `speedhttp.OperationOf` 读取，不由路由路径推算。MCP 工具名就是各自的 operation ID，train 的工具也按 operation ID 记录。
+- 会话名由 `Require`、`session.register` 和 `session.rename` 在成功时写进调用记录，没有得到的写“not registered”。项目由 `ProjectOf` 写入，一次调用里有几次的记第一次，没有调用它的用会话的默认项目。会话标识和 peers 地址不写进日志。
 - 错误码取自应答的 problem document。应答里没有错误码而状态码是 500 的，记为 `internal`。客户端在应答之前断开的另外标明。
 - 只记 speed 在进程内转发的那次请求，也就是 `EntryOf` 的 `Derived` 为真的。外层的 `/mcp` 请求状态总是 200，不记。普通路由或未匹配路由的派生请求、在到达 operation 之前被中间件拒绝的请求，以及声明为空 operation ID 的派生请求，不写工具调用日志，也不记成功调用；应答、响应头和响应体以及处理函数的行为不变。写了工具没有声明的参数名的调用，在转发之前就被 speed 拒绝，不在这份日志里；请求体不符合声明的在转发之后才被拒绝，记为 `invalid-argument`。
 - 写进日志的请求里，认出了会话而且应答不是错误的，算标识的一次成功调用。不论哪个工具都算，subagent 的调用也算，因为它们用同一个标识。
@@ -58,6 +63,7 @@
 | `directory` | 见下文 | 会话所在目录的绝对路径，可以是仓库的子目录或 worktree |
 | `project` | 见下文 | 这个目录所属的项目，`owner/repo` |
 | `takeover` | 否 | 布尔值，不写算 `false`。`true` 表示同名的会话在线时也由本会话接替（REQ-session-021）；同名的会话不在线、没有同名的会话，或者这个名字已经是自己的，写不写结果都一样 |
+| `peers_address` | 否 | 会话用 peers 的 `list_agents` 读到的自己的[唯一地址](../../glossary.md) `self_unique_address`。不超过 1024 字节，不含控制字符，否则返回 `invalid-argument`；空字符串按没有写处理。怎样保存见 [peers 地址](#peers-地址) |
 
 `directory` 和 `project` 一起写。会话不在 git 仓库里的，两个都不写，登记之后没有默认项目，每次调用都要写明项目。只写一个的返回 `invalid-argument`，因为少了一个就无法核对。空字符串按没有写处理。
 
@@ -72,7 +78,7 @@
 
 最后一项用来发现用错了名字。恢复会话要在原来启动它的目录里做，所以同一个名字换了项目再来登记，多半是误用了别的会话的名字，接替过去会让那个会话失去自己的条目。同一个标识用自己的名字再次登记时不核对这一项，它可以借此更新目录和项目。
 
-有一项对不上，名字也不登记，写了 `takeover` 也一样。返回 `{name, project, directory}`，`project` 用 GitHub 的大小写。核对通过的目录，它所属的克隆记入项目（REQ-operations-012）。
+有一项对不上，名字也不登记，写了 `takeover` 也一样，`peers_address` 也不保存。返回 `{name, project, directory, peers_topic}`，`project` 用 GitHub 的大小写。`peers_topic` 是服务的[专用话题](../../glossary.md)的名字，会话用 peers 的 `join_topic` 加入它；没有装配 [peers](design-peers.md)，或者它的 `Topic()` 为空串时省略；`Topic()` 为空串说明数据目录里的 `peers.topic` 这一次运行读不出或写不进，服务没有专用话题，登记照常成功。核对通过的目录，它所属的克隆记入项目（REQ-operations-012）。
 
 ### `session.rename`
 
@@ -83,8 +89,9 @@
 | `to` | 是 | 新名字，要求与 `name` 相同 |
 | `from` | 否 | 上次登记的名字。会话退出之后换了名字再启动时写，改名的同时完成登记（REQ-session-011） |
 | `directory`、`project`、`takeover` | 写 `from` 时与 `session.register` 相同 | 没有写 `from` 时不能写。`takeover` 针对的是名为 `from` 的会话 |
+| `peers_address` | 否 | 与 `session.register` 相同，写不写 `from` 都可以写 |
 
-返回 `{name, project, directory}`。由 `from` 完成登记的，核对与 `session.register` 相同，名字一项核对的是 `from`。`from` 是自己现在的名字的，不核对名字一项。标识已经登记过的，目录和项目只用来核对，不改动登记时保存的内容。没有写 `from` 时，`takeover` 写 `false` 与没有写相同。
+返回 `{name, project, directory, peers_topic}`，`peers_topic` 与 `session.register` 相同。由 `from` 完成登记的，核对与 `session.register` 相同，名字一项核对的是 `from`。`from` 是自己现在的名字的，不核对名字一项。标识已经登记过的，目录和项目只用来核对，不改动登记时保存的内容。没有写 `from` 时，`takeover` 写 `false` 与没有写相同。
 
 两个工具都不需要先登记，也不要求有项目。作为 MCP 工具调用时，参数放在 `body` 对象里。
 
@@ -97,6 +104,7 @@ type Session struct {
     Project      external.ProjectID // 默认项目，没有时为零
     Directory    string             // 登记时所在的目录，没有时为空
     RegisteredAt time.Time          // 最近一次登记名字的时刻
+    PeersAddress string             // 会话上报的 peers 地址，没有时为空
 }
 
 type Caller struct {
@@ -111,17 +119,23 @@ type Service interface {
     Names(tx *gorm.DB, ids []SessionID) (map[SessionID]string, error)
     All(tx *gorm.DB) ([]Session, error)
     ByKey(tx *gorm.DB, key string) (SessionID, bool, error)
+    PeersAddress(tx *gorm.DB, id SessionID) (string, error)
+    PeersAddresses(tx *gorm.DB) (map[SessionID]string, error)
 }
 ```
 
 | 方法 | 结果 |
 |---|---|
-| `Require` | 当前请求的会话。失败时返回 `no-session-key`、`not-registered` 或 `taken-over`。提供工具的模块都先调用它，`session.register` 和 `session.rename` 除外 |
+| `Require` | 当前请求的会话。失败时返回 `no-session-key`、`not-registered` 或 `taken-over`。提供工具的模块都先调用它，`session.register` 和 `session.rename` 除外。train 也调用它来记下调用的会话，返回 `no-session-key`、`not-registered` 或 `taken-over` 时按没有会话处理，不拒绝调用，因为 train 的操作接受不带会话的 HTTP 调用 |
 | `ProjectOf` | `explicit` 不为空就用它，否则用会话登记时的项目（REQ-session-014）。两处都没有返回 `invalid-argument`，项目没有登记返回 `unknown-project` |
 | `ByName` | 按名字找会话，用于把参数里的名字换成编号。找不到返回 `unknown-session`，`detail` 列出已有的名字 |
 | `Names` | 编号对应的当前名字。其他模块只在生成返回内容时调用，不保存得到的名字（REQ-session-009） |
-| `All` | 全部会话，按名字排序，带登记名字的时刻，供 Dashboard 显示还没有登记过账的会话 |
+| `All` | 全部会话，按名字排序，带登记名字的时刻，供 Dashboard 显示还没有登记过账的会话，也供 `notify` 的 `ReadStates` 为每条会话记录给出一行，包括从没查询过、没有 peers 地址的会话 |
 | `ByKey` | 标识是某个会话现在的标识，或者在 `displaced_keys` 里，返回那个会话；没有登记过的返回没有找到，不是错误。它不改变最近一次成功调用的时刻，所以遥测不使会话变为在线 |
+| `PeersAddress` | 一个会话保存的 peers 地址，没有保存时为空字符串；编号不存在返回 `unknown-session`。`notify` 用它得出唤醒消息发往哪里 |
+| `PeersAddresses` | 全部保存了 peers 地址的会话和各自的地址，没有地址的会话不在结果里。`notify` 用它判断专用话题里哪些地址没有绑定到会话记录 |
+
+`PeersAddress`、`PeersAddresses` 和 `All` 是本模块给 `notify` 的约定，只读，可以在调用方的事务里调用。地址按[写入规则](#peers-地址)保存的原样返回，本模块不判断它是否失效。
 
 会话编号在数据库里永不复用，会话记录不删除，其他模块可以长期保存编号。
 
@@ -130,6 +144,7 @@ type Service interface {
 | 依赖 | 用途 | 约束 |
 |---|---|---|
 | [external](design-external.md) | 由目录得出克隆和项目，查找项目，加入克隆 | 只依赖下层，符合[架构不变量](../architecture.md#架构不变量) |
+| [peers](design-peers.md) | `Service` 的 `Topic()`，取得专用话题的名字，放进应答的 `peers_topic` | 可选。没有装配或 `Topic()` 为空串时应答省略 `peers_topic`，`peers_address` 照常保存 |
 | `internal/clock` | 登记名字、被接替和最近一次成功调用的时刻 | 测试时换成可控的时钟 |
 | speed（[REF-speed](../../references.md)） | 声明两个工具，挂载中间件，访问数据库，写日志 | MCP 工具调用转成进程内的 HTTP 请求时，请求头原样保留 |
 | MCP（[REF-mcp](../../references.md)） | 会话调用工具的协议 | 不依赖协议层的会话编号 |
@@ -156,10 +171,12 @@ stateDiagram-v2
 
 | 表 | 一行是什么 | 字段 |
 |---|---|---|
-| `sessions` | 一个会话 | `id`、`name`、`key`、`project_id`、`directory`、`registered_at`。`name` 和 `key` 各自唯一 |
+| `sessions` | 一个会话 | `id`、`name`、`key`、`project_id`、`directory`、`registered_at`、`peers_address`。`name` 和 `key` 各自唯一，`peers_address` 可空 |
 | `displaced_keys` | 一个被接替的标识 | `key`、`session_id`、`at` |
 
 `registered_at` 在 `session.register` 成功和带 `from` 的 `session.rename` 完成登记时更新，用原来的名字再登记也更新。
+
+已经发布的 `0001_sessions.sql` 没有 `peers_address`，也不修改。新增一个迁移文件给 `sessions` 加上可空的 `peers_address` 列，不改动已有的行：升级之后已有的会话记录这一列为空，会话下一次登记或改名时上报；在这之前服务不经 peers 唤醒它们。
 
 `displaced_keys` 用来区分 `taken-over` 和 `not-registered`：前者说明名字已由别的会话使用，会话应当停下；后者说明还没有登记，登记就行。两张表都不清理。
 
@@ -198,7 +215,7 @@ stateDiagram-v2
 | `rename(T, from: F)` | 没有登记，或已被接替 | 名为 F 的会话不能接替 | `name-in-use` |
 | `rename(T, from: F)` | 没有登记，或已被接替 | 名为 F 的会话可以接替，T 是另一个会话的名字 | `name-in-use` |
 | `rename(T, from: F)` | 没有登记，或已被接替 | 名为 F 的会话可以接替，T 就是 F 或者没有会话使用 | 接回名为 F 的会话并改名为 T |
-| `rename(T)`，带不带 `from` 都一样 | 当前 | 自己的名字已经是 T，`from` 没有写、就是 T，或者没有名为 F 的会话 | 成功，什么都不变 |
+| `rename(T)`，带不带 `from` 都一样 | 当前 | 自己的名字已经是 T，`from` 没有写、就是 T，或者没有名为 F 的会话 | 成功，名字和登记不变；上报了 `peers_address` 的按 [peers 地址](#peers-地址) 覆盖 |
 | `rename(T, from: F)` | 当前 | 自己的名字已经是 T，而 F 是另一个会话的名字 | `already-registered`，没有接回名为 F 的会话 |
 | `rename`，没有 `from`，或 `from` 是自己的名字 | 当前 | T 是另一个会话的名字 | `name-in-use`，两个会话都不变（REQ-session-010） |
 | `rename`，没有 `from`，或 `from` 是自己的名字 | 当前 | 没有会话使用 T | 改名 |
@@ -216,12 +233,29 @@ stateDiagram-v2
 
 误用名字的会话已经改成别的名字 M 的，也先关掉它。原来的会话这时不用 `session.register`，改用 `session.rename`，`to` 写原来的名字，`from` 写 M，`takeover` 为 `true`，接回原来的会话记录并改回名字。已经登记出一个空会话的，按换了名字恢复时先误建了会话的办法接回，`from` 写 M。
 
+### peers 地址
+
+`sessions.peers_address` 只由成功的登记和改名写入，失败的调用不改变它。下表的“新的标识”指这次调用让没有登记或已被接替的标识成为一条会话记录的当前标识，包括建立会话、恢复、接替，以及带 `from` 接回会话的 `session.rename`。
+
+| 调用 | 上报了 `peers_address` | 没有上报 |
+|---|---|---|
+| 用新的标识登记或接回会话 | 保存上报的地址（REQ-session-022） | 清空（REQ-session-023） |
+| 当前标识用自己的名字再次 `session.register` | 覆盖（REQ-session-025） | 不变（REQ-session-024） |
+| 当前标识的 `session.rename`，包括名字已经是 `to` 而什么都不改的成功 | 覆盖 | 不变 |
+
+[唯一地址](../../glossary.md)由 agent 的名字、消歧标识和 Broker 的指纹组成，换进程和改名都会让它变，所以会话在启动、恢复和改名时重新上报。新的标识说明会话换了进程，旧进程的地址不再属于它，没有上报就清空；没有装 peers 的会话从不上报，服务也就不唤醒它。
+
+服务请会话重新上报地址时，会话调用 `session.rename`，`to` 写自己现在的名字，不写 `from`，带上 `peers_address`，会话一侧的做法见 [skill](design-skill.md)。按[登记和改名的全部情况](#登记和改名的全部情况)：当前标识得到成功，地址被覆盖，应答带着 `peers_topic`；已被接替的标识得到 `taken-over`，不接回会话，地址不变；没有登记的标识得到 `not-registered`。不写 `from` 的 `session.rename` 不建立会话，也不接回会话。
+
+地址对服务是不透明的字符串：`session` 只检查长度和控制字符，不解析它，不拿它和会话名比较，也不要求不同会话的地址互不相同。`notify` 判断地址失效时不改这个字段，失效只记在 `notify` 的内存里，见 [notify](design-notify.md)。
+
 ### 一次登记
 
 1. 从请求头读出标识，没有就拒绝。
 2. 写了目录和项目的，用 `external.Locate` 得出目录所属的克隆和它的项目全名，与 `project` 比较，不分大小写。它要执行 git，所以放在事务之外。
 3. 开写事务，用 `external.Find` 查找项目，核对名字以前的项目，再按上表判断并写入。接回会话时，把原来的标识写进 `displaced_keys`，把 `sessions.key` 改为新的标识；新的标识原来在 `displaced_keys` 里的，一并删除。
-4. 在同一个事务里写入会话的项目和目录，用 `external.AddClone` 把克隆记入项目。
+4. 在同一个事务里写入会话的项目和目录，按 [peers 地址](#peers-地址)的规则写入地址，用 `external.AddClone` 把克隆记入项目。
+5. 提交之后，装配了 `peers` 的，取 `Topic()` 放进应答的 `peers_topic`，空串时省略。
 
 ## 错误与失败语义
 
@@ -237,7 +271,7 @@ stateDiagram-v2
 | `unknown-session` | `from`、owner 或 assignee 写的名字不存在 | 已有的名字 |
 | `project-mismatch` | 目录、项目和名字互相对不上 | 写明哪两项对不上，以及实际的值 |
 | `unknown-project` | 项目没有登记 | 已登记的项目 |
-| `invalid-argument` | 名字为空，目录不存在或者不在 git 仓库里，目录和项目只写了一个，或者需要项目而没有写明 | 缺少或写错的是哪一项 |
+| `invalid-argument` | 名字为空，目录不存在或者不在 git 仓库里，目录和项目只写了一个，需要项目而没有写明，或者 `peers_address` 超过 1024 字节、含控制字符 | 缺少或写错的是哪一项；`peers_address` 写错时不回显它的值 |
 
 服务刚启动时没有会话在线，这时用同一个名字登记会接替成功。原来的会话在服务恢复之后成功调用一次，重名的保护随即恢复。
 
@@ -257,3 +291,5 @@ stateDiagram-v2
 | 最近一次成功调用和在线的判断 | 已实现 | `internal/session/service.go`、`internal/session/middleware.go` |
 | 登记、接替和改名 | 已实现 | `internal/session/register.go`、`internal/session/rename.go`、`internal/session/tools.go` |
 | 目录和项目的核对，默认项目，加入克隆 | 已实现 | `internal/session/tools.go`、`internal/session/register.go`、`internal/session/service.go` |
+| 加上 `sessions.peers_address` 的迁移，peers 地址的保存和 `peers_topic` 的返回 | 未实现 | — |
+| `PeersAddress` 和 `PeersAddresses` | 未实现 | — |

@@ -8,16 +8,16 @@
 
 speed（[REF-speed](../../references.md)）的模块在装配时一次读完配置、打开数据库并执行迁移，中途没有插入别的步骤的机会。迁移不能撤销，两个进程同时打开数据库又会各做一遍观察和通知。单例锁、配置校验和数据库的检查因此都在装配之前完成，任何一项不成立就不装配。
 
-服务的接口都在有限的时间内应答，没有长时间不返回的调用（[ADR-notify-polling](../../adr/adr-notify-polling.md)）。监听因此给写应答设了时限；停止时先不再接收请求，等正在处理的结束，再停止业务模块。
+服务的接口都在有限的时间内应答，没有长时间不返回的调用：通知以会话查询为准（[ADR-notify-polling](../../adr/adr-notify-polling.md)），peers（[REF-peers](../../references.md)）[唤醒](../../glossary.md)只缩短得知的时间。监听因此给写应答设了时限；停止时先不再接收请求，等正在处理的结束，再停止业务模块。
 
 ## 职责
 
 - 解析命令行，执行 `serve`、`migrate`、`project add`、`stats`、`stats origins` 和 `version`。
-- 读取并校验配置，补上缺省值，交给各模块；不合法时指出是哪个键，拒绝启动（REQ-operations-014）。`train.enabled` 与 `observe.enabled` 在加载配置时缺省为 `true`，显式 `false` 才关闭；有效的 `observe.enabled=true` 要求 `train.enabled=true`，`train.enabled: false` 时必须同时设置 `observe.enabled: false`，否则按 `config-error` 拒绝启动，不自动关闭 observe。`train` 与 `observe` 的键即使模块关闭也会校验，`observe.metrics=true` 要求 observe 有效启用（缺省启用时可直接开启，显式 `observe.enabled=false` 时拒绝）。
+- 读取并校验配置，补上缺省值，交给各模块；不合法时指出是哪个键，拒绝启动（REQ-operations-014）。`train.enabled` 与 `observe.enabled` 在加载配置时缺省为 `true`，显式 `false` 才关闭；有效的 `observe.enabled=true` 要求 `train.enabled=true`，`train.enabled: false` 时必须同时设置 `observe.enabled: false`，否则按 `config-error` 拒绝启动，不自动关闭 observe。`train` 与 `observe` 的键即使模块关闭也会校验，`observe.metrics=true` 要求 observe 有效启用（缺省启用时可直接开启，显式 `observe.enabled=false` 时拒绝）。`peers.enabled` 在加载配置时缺省为 `true`，显式 `false` 才关闭，不依赖其他开关（REQ-operations-030、REQ-operations-031）。
 - 用文件锁保证同一个数据目录只有一个服务进程或离线迁移进程（REQ-operations-001）。
 - 启动时检查数据库，损坏的和由更新的版本写入的都拒绝启动；完好的执行新的迁移，原来的内容不变（REQ-operations-024、REQ-operations-029）。数据库已有内容且 schema 指纹缺失或变化时，先保存迁移安全快照，再执行迁移；迁移成功后写入 `schema.fingerprint`。
 - 提供 `devflow migrate`，在同一把数据目录锁下离线执行迁移，不打开监听、不启动业务服务、不读取 GitHub 凭据。
-- 装配全部模块，注入时钟，按配置决定是否装配 `train`、`observe`、`metrics` 与可观测性模块，按次序启动和停止。
+- 装配全部模块，注入时钟，按配置决定是否装配 `peers`、`train`、`observe`、`metrics` 与可观测性模块，按次序启动和停止。
 - 按配置打开监听，固定端点和各项时限，拒绝 `Host` 是别的域名的请求。
 - 提供登记项目的接口，供命令行调用（REQ-operations-006）。
 
@@ -73,7 +73,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 | `observe.report-window` | `24h` | `observe.report` 省略 `since` 时的默认窗口，取 `1h` 到 `696h` |
 | `observe.metrics` | `false` | 是否注册 `/api/v1/observe/metrics`、采集指标并装配观察中间件与 OTel 回调；为 `true` 时要求 observe 有效启用（缺省启用时可直接开启，显式 `observe.enabled=false` 时按 `config-error` 拒绝启动） |
 | `observe.metrics-timeout` | `2s` | 指标收集每次读取 train 的超时，必须大于 `0` |
-| `train.enabled` | `true` | 合并列车模块开关；缺省启用（省略 `train` 段或其中 `enabled` 时取 `true`），显式 `false` 关闭。关闭时不装配 `train` 运行时模块，train 路由、MCP 工具、`train.event` 和后台工作都不存在；全新或纯基线数据目录也不含 train 迁移和 schema 指纹贡献，已记录 train 迁移的数据库保留已发布的 train 迁移作为休眠 schema 参与迁移和指纹，pending train 迁移照常执行，表和记录保留；启用后所有登记项目使用 train 模块 |
+| `train.enabled` | `true` | 合并列车模块开关；缺省启用（省略 `train` 段或其中 `enabled` 时取 `true`），显式 `false` 关闭。关闭时不装配 `train` 运行时模块，train 路由、MCP 工具、`notify` 的 train 事件来源和后台工作都不存在；全新或纯基线数据目录也不含 train 迁移和 schema 指纹贡献，已记录 train 迁移的数据库保留已发布的 train 迁移作为休眠 schema 参与迁移和指纹，pending train 迁移照常执行，表和记录保留；启用后所有登记项目使用 train 模块 |
 | `train.allowed-targets` | 未设置时等于项目的目标分支 | 允许的 target 分支模式列表；单独的 `*` 匹配任意分支，其余按 `path.Match`，模式不能为空且必须是合法模式；可在 `train.projects.<owner/repo>` 覆盖 |
 | `train.max-targets` | `64` | 每个项目已注册 target 上限，取 `1` 到 `1000`；可覆盖 |
 | `train.train-capacity` | `8` | 每个 target 的未落地合并段上限，至少为 `1`；可覆盖 |
@@ -85,13 +85,14 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 | `train.event-retention` | `2160h` | 事件保留期，至少 `720h`（30 天）；可覆盖 |
 | `train.cleanup-interval` | `1h` | 清理周期，至少 `1m`；可覆盖 |
 | `train.projects.<owner/repo>` | 无 | 按项目覆盖上述除 `enabled` 和 `projects` 之外的 train 键；项目键按已登记项目的 `owner/repo` 忽略大小写匹配，重复（忽略大小写）拒绝；嵌套 `projects`、未知键、`train.default-target`、`train.github.*` 和 `train.observe.*` 都按 `config-error` 拒绝 |
+| `peers.enabled` | `true` | 经 peers 唤醒会话的开关；缺省启用（省略 `peers` 段或其中 `enabled` 时取 `true`），显式 `false` 关闭。关闭时不装配 [peers](design-peers.md)：服务不向 Broker 登记，`session.register` 和 `session.rename` 的应答没有 `peers_topic`，会话没有[唤醒通道](../../glossary.md)，只靠轮询。启用时连接 SDK 缺省选中的本机 Broker，与会话的 peers 适配器用的是同一个，没有选择 Broker 的配置项；本机没有 Broker、连不上或版本对不上，或者 `peers.topic` 读不出或写不进时，照常启动 |
 | `observability.otel`、`observability.otlp`、`observability.stdout` | 未设置 | 可选的 speed 可观测性模块配置，只接受这三个映射；`otlp` 和 `stdout` 隐含 `otel`；嵌套键和类型由 speed 校验；`observability.otel.service-name` 省略或为空时由 host 注入 `devflow`，作用域名为 `devflow` |
 | `http.listeners.main.address` | `127.0.0.1:40700` | 监听地址，端口不能为 0。服务不做身份认证，改成其他机器能连上的地址之前，先看[安全边界](../architecture.md#安全边界) |
 | `http.listeners.main.write-timeout` | `5m` | 写应答的时限，要比最长的调用长，见[监听与时限](#监听与时限) |
 | `http.listeners.main.drain-timeout` | `10s` | 停止时等待请求结束的时限 |
 | `log.level` | `info` | 日志级别 |
 
-路径写绝对路径，或者以 `~/` 开头。所有时长都必须大于零，并按各自键的范围校验。`train` 的全局和项目配置即使 `train.enabled=false` 也会解析和校验；`train` 不接受项目级的 `enabled`，有效默认 target 始终是该已登记项目的目标分支，不再有可配置的 `train.default-target`。train 的 GitHub 坐标来自项目登记，API 地址来自 `external.github-api`，凭据由共享客户端懒加载，不存在 `train.github.*` 或 `train.observe.*` 配置。observe 的配置全部位于顶层 `observe.*`，即使 `observe.enabled=false` 也会校验；有效的 `observe.enabled=true` 要求 `train.enabled=true`，`train.enabled: false` 时必须同时设置 `observe.enabled: false`，否则按 `config-error` 拒绝启动，不自动关闭 observe；`observe.metrics=true` 需要 observe 有效启用（缺省启用时可直接开启，显式 `observe.enabled=false` 时拒绝）。上述 `true` 缺省只由加载配置（`LoadConfig`）补上；Go 零值 `Config{}` 与测试 Harness 保持显式基线关闭（不启用 train 与 observe），这是测试隔离基线，不是生产缺省。可选的 `observability` 段只接受 speed 的 `otel`、`otlp`、`stdout` 映射，默认配置不设置该段，因此不装配 OTel。其余都用缺省值时，配置只有一项：
+路径写绝对路径，或者以 `~/` 开头。所有时长都必须大于零，并按各自键的范围校验。`train` 的全局和项目配置即使 `train.enabled=false` 也会解析和校验；`train` 不接受项目级的 `enabled`，有效默认 target 始终是该已登记项目的目标分支，不再有可配置的 `train.default-target`。train 的 GitHub 坐标来自项目登记，API 地址来自 `external.github-api`，凭据由共享客户端懒加载，不存在 `train.github.*` 或 `train.observe.*` 配置。observe 的配置全部位于顶层 `observe.*`，即使 `observe.enabled=false` 也会校验；有效的 `observe.enabled=true` 要求 `train.enabled=true`，`train.enabled: false` 时必须同时设置 `observe.enabled: false`，否则按 `config-error` 拒绝启动，不自动关闭 observe；`observe.metrics=true` 需要 observe 有效启用（缺省启用时可直接开启，显式 `observe.enabled=false` 时拒绝）。上述 `true` 缺省只由加载配置（`LoadConfig`）补上；Go 零值 `Config{}` 与测试 Harness 保持显式基线关闭（不启用 train、observe 与 peers），这是测试隔离基线，不是生产缺省。Harness 要用 peers 时注入 `FakePeers` 代替 peers 的 `Service`，不连接本机真实的 Broker，见 [testing](design-testing.md)。可选的 `observability` 段只接受 speed 的 `otel`、`otlp`、`stdout` 映射，默认配置不设置该段，因此不装配 OTel。其余都用缺省值时，配置只有一项：
 
 ```yaml
 reconcile:
@@ -108,7 +109,7 @@ http:
 
 会话一侧的地址由启动脚本给出，更换地址或端口时一起改，见 [skill](design-skill.md)。
 
-宽限时间的缺省值按落地之后的清理来定：空闲的会话最晚大约 10 分钟才得知单元落地，[查询通知](design-skill.md#查询通知)的定时任务刚建立时最晚大约 15 分钟，得知之后还要时间清理分支和关闭 issue。
+宽限时间的缺省值按落地之后的清理来定：空闲的会话最晚在最长的轮询周期 10 分钟之后得知单元落地，[查询通知](design-skill.md#查询通知)的定时任务刚建立时最晚大约 15 分钟，得知之后还要时间清理分支和关闭 issue。
 
 数据库和日志的位置由数据目录得出，端点、MCP 服务和网页的挂载位置写在程序里，都不能配置。`host` 先从配置读出数据目录，取得锁之后用 `LoadConfig` 校验全部配置，再用校验过的值生成运行中的 speed 模块所读的配置文档，运行中的模块不读用户的文件。
 
@@ -149,13 +150,13 @@ http:
 
 ### 对业务模块的约定
 
-`host` 按固定次序装配业务模块：`external`、`session`，启用 train 时插入 `train`，然后是 `ledger`、`notify`、`reconcile`、`telemetry`、`stats`，启用 observe 时插入 `observe`，最后是 `dashboard` 与内嵌网页的 `webui`。缺省配置启用 train 与 observe；显式 `train.enabled: false` 时 `train` 构造函数不会被调用，模块列表、路由、MCP 工具、事件来源和后台工作都与未接入合并列车时相同；全新或纯基线数据目录的迁移和指纹也不含 train，已记录 train 迁移的数据目录保留已发布的 train 迁移作为休眠 schema，仍参与迁移和指纹且 pending train 迁移照常执行。显式 `observe.enabled: false` 时不调用 observe 构造函数、不注册任何 observe 路由或中间件、不装配 `metrics` 模块；有效的 observe 启用而 train 关闭的组合在配置校验阶段按 `config-error` 拒绝，不会走到装配。只有 observe 有效启用且 `observe.metrics` 为 true 时，`host` 才把共享 `internal/metrics` 的 `metrics.Module()` 加入运行，注入 observe、train，并让 train 传给共享 GitHub 客户端；只有两者同时为 true 时才注册 observe 观察中间件和 OTel 回调。`observability` 段设置后，`host` 仅装配所选 speed `otel`/`otlp`/`stdout` 模块并注入 `service.name` 缺省值 `devflow`；默认配置不设置该段。`host` 的端点路由和 `/api/v1/observe/metrics` 只在 observe/metrics 相应启用时出现，不提供 ops `/metrics`。
+`host` 按固定次序装配业务模块：启用 peers 时最先装配 `peers`，然后是 `external`、`session`，启用 train 时插入 `train`，然后是 `ledger`、`notify`、`reconcile`、`telemetry`、`stats`，启用 observe 时插入 `observe`，最后是 `dashboard` 与内嵌网页的 `webui`。缺省配置启用 peers、train 与 observe。`host` 把数据目录的路径传给 `peers` 的构造函数，再把 `peers` 的 `Service` 交给 `session` 和 `notify`，`peers.enabled: false` 时交的是空值；`notify` 在 train 启用时读取 `train` 的事件，在 peers 启用时经 `peers` 唤醒会话，两者都是可选的依赖，缺少时 `notify` 照常装配。`reconcile` 实现 `notify` 声明的接口 `AnomalyStates`，`notify` 不导入 `reconcile`；接口和设置它的方法 `SetAnomalyStates` 见 [notify](design-notify.md#供其他模块调用)。`reconcile` 依赖 `notify`，speed 按依赖次序先构造 `notify`、后构造 `reconcile`，`notify` 构造时还拿不到这个实现，所以它是晚绑定的：`host` 另外登记一个只有 `Init` 的装配模块，依赖 `notify` 和 `reconcile` 的服务，在它的 `Init` 里取出两者，调用 `SetAnomalyStates` 把 `reconcile` 的实现交给 `notify`。speed 先构造全部模块，再依次执行全部模块的 `Init`，最后才执行 `Start`，所以设置发生在两个模块都构造完之后、任何模块启动之前。没有设置时 `notify` 省略 `closed_anomalies`。显式 `peers.enabled: false` 时 `peers` 构造函数不会被调用，数据目录里已有的 `peers.topic` 保持原样。显式 `train.enabled: false` 时 `train` 构造函数不会被调用，模块列表、路由、MCP 工具、`notify` 的 train 事件来源和后台工作都与未接入合并列车时相同；全新或纯基线数据目录的迁移和指纹也不含 train，已记录 train 迁移的数据目录保留已发布的 train 迁移作为休眠 schema，仍参与迁移和指纹且 pending train 迁移照常执行。显式 `observe.enabled: false` 时不调用 observe 构造函数、不注册任何 observe 路由或中间件、不装配 `metrics` 模块；有效的 observe 启用而 train 关闭的组合在配置校验阶段按 `config-error` 拒绝，不会走到装配。只有 observe 有效启用且 `observe.metrics` 为 true 时，`host` 才把共享 `internal/metrics` 的 `metrics.Module()` 加入运行，注入 observe、train，并让 train 传给共享 GitHub 客户端；只有两者同时为 true 时才注册 observe 观察中间件和 OTel 回调。`observability` 段设置后，`host` 仅装配所选 speed `otel`/`otlp`/`stdout` 模块并注入 `service.name` 缺省值 `devflow`；默认配置不设置该段。`host` 的端点路由和 `/api/v1/observe/metrics` 只在 observe/metrics 相应启用时出现，不提供 ops `/metrics`。
 
 每个业务模块登记为一个 speed 模块，名字与包名相同，用 speed 的依赖声明写出它用到的下层模块。构造函数由 `host` 调用，时钟作为参数传入。每次启动都新建一个注册表，业务模块不保存包级的可变状态，同一个测试进程里可以同时有几个服务。
 
 | 时机 | 业务模块做什么 |
 |---|---|
-| 迁移 | 用嵌入的迁移文件建立自己的表。已经发布的迁移文件不再修改，改变表结构时增加新的文件。自增的编号用 `AUTOINCREMENT`，删除过期的内容之后，编号也不会重复使用 |
+| 迁移 | 用嵌入的迁移文件建立自己的表。已经发布的迁移文件不再修改，改变表结构时增加新的文件。自增的编号用 `AUTOINCREMENT`，删除过期的内容之后，编号也不会重复使用。已有表的约束要放宽时，新的迁移文件重建这张表并保留原有的行，例如 notify 重建 `notify_positions` 让来源多出 `train`，见 [notify](design-notify.md#核心数据结构) |
 | `Init` | 登记路由、工具和中间件 |
 | `Start` | 启动自己的后台工作，它们的上下文从 `Start` 收到的上下文派生。表在这之前已经建好，`New` 里不读写数据库 |
 | `Stop` | 取消自己的后台工作，等它返回 |
@@ -177,7 +178,7 @@ http:
 | 依赖 | 用途 |
 |---|---|
 | speed 的 `config`、`log`、`db/sqlite`、`http`、`mcp`、`ops`、`webui` | 读取配置，写日志，打开数据库并执行迁移，监听，导出工具，提供探针和网页 |
-| [dashboard](design-dashboard.md)、[observe](design-observe.md)、[stats](design-stats.md)、[train](design-train.md)、[reconcile](design-reconcile.md)、[notify](design-notify.md)、[telemetry](design-telemetry.md)、[ledger](design-ledger.md)、[session](design-session.md)、[external](design-external.md) | 装配；登记项目时调用 `external`；统计命令用 `stats` 的渲染函数；train 和 observe 按配置条件装配 |
+| [dashboard](design-dashboard.md)、[observe](design-observe.md)、[stats](design-stats.md)、[train](design-train.md)、[reconcile](design-reconcile.md)、[notify](design-notify.md)、[telemetry](design-telemetry.md)、[ledger](design-ledger.md)、[session](design-session.md)、[external](design-external.md)、[peers](design-peers.md) | 装配；登记项目时调用 `external`；统计命令用 `stats` 的渲染函数；peers、train 和 observe 按配置条件装配 |
 | `internal/metrics`、speed 的 `observability` 模块 | 仅在 observe/metrics 同时启用时装配 metrics 记录器和读取器；`observability` 按配置选择 OTel、OTLP 或 stdout |
 | `internal/clock` | 取得真实时钟，传给各模块，见 [testing](design-testing.md) |
 | 操作系统的文件锁 | 单例 |
@@ -202,7 +203,7 @@ sequenceDiagram
     H->>D: 检查数据库是否完好，迁移记录是否认识
     H->>D: 必要时保存迁移安全快照
     H->>D: 打开数据库，执行新的迁移，写入 schema.fingerprint
-    H->>B: 按依赖启动 external、session、（train）、ledger、notify、reconcile、telemetry、stats、（observe）、dashboard、webui
+    H->>B: 按依赖启动（peers）、external、session、（train）、ledger、notify、reconcile、telemetry、stats、（observe）、dashboard、webui
     H->>W: 打开监听
     Note over H,W: 运行中
     M->>H: 停止信号
@@ -212,7 +213,7 @@ sequenceDiagram
     H->>D: 关闭数据库和日志，释放锁
 ```
 
-监听最后打开、最先关闭，请求因此不会遇到还没有启动或已经停止的模块。监听不等第一次观察完成，GitHub 读不到时服务照样启动。业务模块启动的次序来自它们的依赖声明，停止时相反，所以处理变化的模块总是先于提供变化的模块停止，没有处理完的变化留到下一次启动。
+监听最后打开、最先关闭，请求因此不会遇到还没有启动或已经停止的模块。监听不等第一次观察完成，GitHub 读不到时服务照样启动；同样不等 `peers` 登记到 Broker，Broker 不可用时服务照样启动（REQ-operations-032）。业务模块启动的次序来自它们的依赖声明，停止时相反，所以处理变化的模块总是先于提供变化的模块停止，没有处理完的变化留到下一次启动。
 
 ## 核心数据结构
 
@@ -223,12 +224,15 @@ sequenceDiagram
 ├── devflow.lock                  单例锁，内容是进程号、启动时间和监听地址
 ├── state.db                      数据库，另有 WAL 和共享内存文件
 ├── schema.fingerprint            当前模块迁移集的 SHA-256 指纹
+├── peers.topic                   专用话题的名字，启用 peers 时不存在就生成
 ├── backups/
 │   └── state-<UTC>.db            迁移安全快照，按 host.backup-keep 保留最新若干份
 └── logs/devflow.log              JSON 日志，按大小滚动
 ```
 
 数据目录和 `backups/` 的权限是 0700，文件是 0600，因为里面有 issue 的评论。备份目录不存在时不会仅因启动而创建；只有需要保存迁移安全快照时才建立。
+
+`peers.topic` 由 [peers](design-peers.md#核心数据结构) 在 `Start` 里读出，不存在时生成，内容不合格式时重新生成，读不出或写不进时这一次运行里 peers 通道不生效，服务照常启动，格式和写入方式见那里（REQ-operations-036）。它不在数据库里：迁移安全快照不包含它，移走 `state.db` 从空的账开始时它保持不变，[专用话题](../../glossary.md)的名字因此跨重启和账的重建保持不变（REQ-operations-033）。`devflow migrate` 不启动业务模块，不创建它。
 
 `state.db` 里也有遥测，通常占数据库的大部分（[ADR-telemetry-in-service](../../adr/adr-telemetry-in-service.md)）。过期的遥测删除之后，文件不缩小，空出的页留给以后的写入；要缩小文件，停下服务，手工整理之后再启动。文件越大，启动时的完整性检查越久。
 
@@ -287,8 +291,10 @@ sequenceDiagram
 | 已经结束的条目、决策、待定事项和统计 | 不重建 |
 | 遥测和它的汇总 | 不重建 |
 | 通知 | 不重建。编号从 1 重新开始，会话手里较大的旧编号按没有写处理，见 [notify](design-notify.md#查询) |
+| 会话最近一次查询的时间 | 不重建。会话重新登记名字之后，下一次查询时重新记下 |
+| 会话的 peers 地址 | 会话重新登记名字时重新上报 |
 
-条目的编号也从 1 重新开始，所以会话说到以前的条目时用 issue，不用编号。
+条目的编号也从 1 重新开始，所以会话说到以前的条目时用 issue，不用编号。`peers.topic` 不在数据库里，专用话题不变，会话不用重新加入。
 
 ## 错误与失败语义
 
@@ -296,7 +302,10 @@ sequenceDiagram
 |---|---|---|
 | 参数或配置不合法 | 写明是哪个参数或哪个键、现在的值和要求 | 2 |
 | 锁已被占用 | 写明占用者的进程号和启动时间，不改动数据目录 | 1 |
-| 数据目录或里面的文件不能读写 | 写明路径和系统给出的原因，不说成数据库损坏 | 1 |
+| 数据目录或里面的文件不能读写，`peers.topic` 除外 | 写明路径和系统给出的原因，不说成数据库损坏 | 1 |
+| 启用 peers 时 `peers.topic` 的内容不符合格式 | 照常启动，`peers` 生成新的专用话题覆盖写入，写警告日志，写明文件的路径 | 继续运行 |
+| 启用 peers 时 `peers.topic` 读不出或写不进 | 照常启动，这一次运行里 peers 通道不生效，写警告日志，写明文件的路径 | 继续运行 |
+| 启用 peers 而本机没有 Broker、连不上或版本对不上 | 照常启动，peers 通道不生效，`peers` 在后台按 SDK 的方式重连，见 [peers](design-peers.md#错误与失败语义) | 继续运行 |
 | 完整性检查没有通过 | 拒绝启动，不改动数据库。写明文件的位置，以及移走它可以从空的账开始 | 1 |
 | 迁移失败 | 写明哪个模块的哪个文件；如果已保存迁移安全快照，写明快照路径。下一次启动或 `migrate` 从失败的那个文件继续 | 1 |
 | 迁移安全备份失败 | 拒绝启动或迁移，写明备份目录或文件的路径和原因，不改动数据库 | 1 |
@@ -328,3 +337,5 @@ sequenceDiagram
 | train/observe 配置校验与条件装配 | 已实现 | `internal/host/config.go`、`internal/host/modules.go`、`internal/host/assembly.go` |
 | train/observe 缺省启用与 observe/metrics/observability 门控 | 已实现 | `internal/host/assembly.go`、`internal/host/observability.go` |
 | 统计命令 | 已实现 | `internal/host` |
+| `peers.enabled`、`peers.topic` 与 peers 的条件装配 | 未实现 | — |
+| 向 notify 注入 `AnomalyStates` 和 peers 的 `Service` | 未实现 | — |

@@ -1,6 +1,6 @@
 # reconcile 模块
 
-`reconcile` 找出对不上的地方：外部系统与账、工作的进展与[规则文件](../../glossary.md)、会话填写的[自报内容](../../glossary.md)与账和 git、开着的[等待记录](../../glossary.md)与账、[Bug 修复单元](../../glossary.md)登记的[引入于](../../glossary.md)与[代码追溯](../../glossary.md)、单元的计划和送审规模与规则文件的上限、项目并行度和依赖结构值得复查的情况，以及服务自己的故障，例如读不到外部系统。它在 [notify](design-notify.md) 之上、[stats](design-stats.md) 和 [dashboard](design-dashboard.md) 之下，保存[异常](../../glossary.md)的清单，把新出现的交给 `notify` 通知，并提供查看和说明原因两个工具。它不改正任何东西，也不知道流程应当怎样走。心智模型是：每次核对都从头算出当前有哪些对不上，再与清单比较，决定哪些要提出、哪些已经消失。
+`reconcile` 找出对不上的地方：外部系统与账、工作的进展与[规则文件](../../glossary.md)、会话填写的[自报内容](../../glossary.md)与账和 git、开着的[等待记录](../../glossary.md)与账、[Bug 修复单元](../../glossary.md)登记的[引入于](../../glossary.md)与[代码追溯](../../glossary.md)、单元的计划和送审规模与规则文件的上限、项目并行度和依赖结构值得复查的情况，以及服务自己的故障，例如读不到外部系统、通知处理器搁置了变化。它在 [notify](design-notify.md) 之上、[stats](design-stats.md) 和 [dashboard](design-dashboard.md) 之下，保存[异常](../../glossary.md)的清单，把新出现的交给 `notify` 通知，并提供查看和说明原因两个工具。它不改正任何东西，也不知道流程应当怎样走。心智模型是：每次核对都从头算出当前有哪些对不上，再与清单比较，决定哪些要提出、哪些已经消失。
 
 首次阅读依次看核心概念、状态一览和走查。规则文件的格式、内置的核对、时限的计算、自报内容、等待记录、规模上限和复查提示的核对用于查阅。
 
@@ -25,7 +25,9 @@
 - 规则文件显式配置可选的 `same-change` 时，按它核对上车合并段与锚点事件的改动身份，不同时提出 `approval-content-changed`（REQ-reconcile-070、REQ-reconcile-071）。随仓库规则不在 `boarded` 上配置这项核对，默认流程不因合并段树内容变化要求重新评审。
 - 任务登记完成时，立即核对这个任务和它的单元。
 - 把读不到外部系统和规则文件无效作为异常提出，期间暂停依赖它们的核对。
+- 把通知处理器[搁置](../../glossary.md)的变化按项目作为异常提出，搁置的变化清空之后异常自动消失（REQ-reconcile-078 至 REQ-reconcile-080）。
 - 保管异常从发现到消失的全过程，新出现的只通知一次；给回放提供异常的历史和服务没有运行的时段（REQ-replay-014、REQ-replay-016）。
+- 回答一组异常编号里哪些已经不再开着（`notify.AnomalyStates` 的 `Closed`），供 `notify` 在读取通知时写出 `closed_anomalies`。
 - 提供 `reconcile.list` 和 `reconcile.dismiss`，说明的原因作为决策记入账。
 
 ### 非职责
@@ -137,7 +139,12 @@ func OriginBasis(o ledger.DefectOrigin, t ledger.OriginTrace) string
 
 // ContentQualityFingerprint 返回 projects 在 since 窗口下自报内容质量的指纹，不计算检查结果。
 func (s *Service) ContentQualityFingerprint(tx *gorm.DB, projects []external.ProjectID, since time.Time) (string, error)
+
+// Closed 返回 ids 中已经不再开着的异常编号，按编号排列。它实现 notify.AnomalyStates。
+func (s *Service) Closed(tx *gorm.DB, ids []int64) ([]int64, error)
 ```
+
+`Closed` 是本模块对 [notify](design-notify.md) 声明的 `AnomalyStates` 接口的实现，`notify` 读取通知时用它算出 `closed_anomalies`；`notify` 不导入本模块。`host` 先构造 `notify`、后构造本模块，`notify` 构造时还拿不到本模块的实例，所以实现是晚绑定的：[host](design-host.md) 在 speed 的 Init 阶段，两个模块的实例都已构造、都还没有启动时，调用 `notify` 的 `SetAnomalyStates`，把本模块的 `Service` 交给它。没有设置时 `notify` 不调用 `Closed`，通知对象省略 `closed_anomalies`。不再开着的是 `cleared_at` 或 `dismissed_at` 有值的行，包括自动消失的和说明过原因的。`ids` 里不存在的编号不在结果里。它加入调用方的事务，即 `notify.events` 的写事务，自己不写库，读的是调用时的清单，所以同一条通知再读一次，结果可能多出后来关闭的异常。
 
 `OriginConflicts` 只含已经提出的，供 [stats](design-stats.md#缺陷来源) 写明冲突是否说明过原因。统计列出的是当前那次落地的追溯时，用 `OriginBasis` 由现在的引入于和这份追溯算出依据，与 `DismissedBasis` 相同才算已说明；不同的，是说明之后引入于或追溯又变了而下一次核对还没有轮到，按没有说明处理。统计的结论是冲突而这里没有这条异常的，可能是冲突出现之后还没有核对过，也可能是 `github` 读不到、这种核对正在冻结，都按没有说明处理。统计列出的是较早一次落地的追溯时，对账不核对它，统计一律写没有说明，不计算依据。`History` 只含成为过异常的行；宽限时间之内就对上、已经删除的不在里面，因为它们没有对外显示过。说明原因的决策在账上，回放另从 `ledger.Decisions` 读取，按 `DismissDecision` 与这里的异常对应，几条异常一起说明原因的共用一条决策。`AnomalyRecord.Recipients` 取自 `raised_to`，是提出时的接收者。`Gaps` 取自 `reconcile_gaps`，最近一次核对之后还在进行的停机不在其中。
 
@@ -316,7 +323,7 @@ advisories:
 
 | 依赖 | 用途 | 约束 |
 |---|---|---|
-| [notify](design-notify.md) | `Publish`，在同一个事务里把新异常保存为通知 | 名单为空时不产生通知 |
+| [notify](design-notify.md) | `Publish`，在同一个事务里把新异常保存为通知；`Published()`，在这个事务提交之后调用，让 notify 发出提交之后的信号；`Shelved`，读取通知处理器搁置的变化；实现它声明的 `AnomalyStates`，方法 `Closed(tx, ids)` | 名单为空时不产生通知；漏调 `Published()` 时唤醒最多晚 1 分钟；`host` 在 Init 阶段经 `notify` 的 `SetAnomalyStates` 把本模块交给 `notify`，`notify` 经 `AnomalyStates` 调用本模块，不导入本模块 |
 | [ledger](design-ledger.md) | 条目、事件和它们的自报内容、统计信息（含计划规模）、改动规模、改动身份、依赖、暂停的时段、平时用时、登记过的分支和提交，开着的等待记录，本机有没有进行中的工作，引入于、代码追溯的结果和缺陷来源的起点，账的变化，登记决策 | 不从事件重新推导当前状态和依赖是否满足 |
 | [session](design-session.md) | 识别调用者，把会话编号换成名字 | 两个工具都先调用 `Require` |
 | [external](design-external.md) | 外部情况、读不到的时段、提交之间的关系、立即观察 | 查询提交和立即观察不在事务里调用 |
@@ -479,6 +486,7 @@ flowchart TB
 | `over-limit` | 单元和上限的名字 | 不再提出（REQ-reconcile-065） | — |
 | `external-unreadable` | 项目、来源和开始读不到的时刻 | 不能说明 | — |
 | `rules-invalid` | 项目 | 不能说明 | — |
+| `notification-shelved` | 项目 | 不能说明 | `notify`（搁置的变化） |
 
 `dependency-never-met` 只看账：等待方没有结束，而且[依赖是否满足](design-ledger.md#依赖是否满足)给出的 `NeverMet` 为真。例如对方撤回了，或者等的工作项没有登记完成，而它所属的单元已经落地。说明文字写明是哪一种。它发给等待方的 owner，没有宽限时间，在下一次核对时就提出（REQ-reconcile-016）。等待的一方可以在别的项目。
 
@@ -487,6 +495,8 @@ flowchart TB
 部分工作项可开工或已开工、没有活动工作项、活动工作项全部撤回或完成、单元自身已有未满足的开工依赖，都不提出；只有限制上车的依赖或开工依赖已经满足时照常检查。单元登记 `Started` 但当前生命周期内还没有工作项开工，仍能命中；有工作项登记过开工之后条件消失，异常资格不扩大到 `Started` 后已有工作项开工或完成的依赖等待。`Replanned` 不改变单元状态，条件仍成立时依据更新；`Returned` 的单元同样可以命中。说明文字只写事实，例如单元没有未满足的开工依赖、全部几个活动工作项（编号）有未满足的开工依赖，不写会话名。依据包含单元最近的事件、活动工作项最近的事件，以及每个活动工作项每条未满足开工依赖的依赖项（含 `until`）和目标最近的事件；只改依赖的 `reason` 文字不改变依据。说明原因后依据变化且条件仍成立时重新提出，条件消失后异常消失；规则文件无效或缺失时照常判断。
 
 `external-unreadable` 由 `external.Outages` 里还没有恢复的时段得出，发给本项目所有条目的 owner，写明读不到什么、从什么时候起（REQ-operations-018）。`rules-invalid` 给每个项目各一条，发给本项目所有条目的 owner，写明文件里哪一处不对。
+
+`notification-shelved` 由 `notify` 的搁置表得出，搁置的规则见 [notify](design-notify.md)。每次核对在判定的只读事务里用 `notify.Shelved` 读取搁置的变化，有搁置的变化的项目各一条，发给本项目所有条目的 owner，没有宽限时间，写明搁置了几条、来自哪些来源、最早一次失败的时刻和最近一次的错误（REQ-reconcile-078）。它属于项目，`Item` 为空，所以立即核对不处理它。不依赖外部来源和规则文件，读不到外部系统、规则文件无效时都不冻结。它和 `external-unreadable`、`rules-invalid` 一样不能说明原因（REQ-reconcile-079）。搁置的变化由 `notify` 定时重试，一直失败的最终由 `notify` 丢弃并写错误日志，见 [notify](design-notify.md#搁置)；搁置表里这个项目的变化清空之后，不论是重试成功还是丢弃，下一次核对时它自动消失（REQ-reconcile-080）。train 关闭时，来源是 `train` 的搁置的变化不重试，仍在搁置表里，`Shelved` 照常返回它们，这条异常照常提出和保持，直到 train 重新启用之后重试成功，或者满 7 天被丢弃。[Dashboard](design-dashboard.md) 按这几点写它的下一步：查看服务日志，等待重试，一直失败的会被丢弃；消失条件：项目没有搁置的变化。`Shelved` 里 `Project` 为 0 的变化认不出项目，不提出异常，由 `notify` 写日志、在 Dashboard 上显示。这条异常与其他异常一样由本模块在自己的写事务里调用 `Publish` 保存为通知，提交之后调用 `Published()`，不经过通知处理器，所以不会被搁置的变化堵住。
 
 ### 与清单比较
 
@@ -767,7 +777,7 @@ flowchart TB
 | 错误码 | 什么时候 | `detail` |
 |---|---|---|
 | `not-found` | `ids` 里有不存在的编号 | 哪些编号 |
-| `not-dismissible` | `ids` 里有 `external-unreadable` 或 `rules-invalid` | 哪些编号，以及恢复之后自动消失 |
+| `not-dismissible` | `ids` 里有 `external-unreadable`、`rules-invalid` 或 `notification-shelved` | 哪些编号，以及恢复之后自动消失 |
 | `invalid-argument` | `ids` 或 `reason` 为空 | 缺少的是哪一项 |
 
 一次核对中途失败时，写事务没有提交，清单、通知和处理位置都不变，下一次核对重新计算。失败写进日志，不提出异常。向 git 查询失败只冻结用到它的那一项，其他核对和其他项目照常。
@@ -777,7 +787,7 @@ flowchart TB
 ## 并发与事务边界
 
 - 定时核对和立即核对由同一个执行者逐次进行，不重叠。`external.Refresh`、查询提交和读取规则文件都在事务之外。立即核对之前的等待和 `external.Refresh` 也不占用执行者，一个项目的观察卡住时，其他项目照常核对。
-- 应用的写事务包含清单的改动、`notify.Publish` 和处理位置的前移。崩溃之后要么全部生效，要么重新核对，不会重复通知。
+- 应用的写事务包含清单的改动、`notify.Publish` 和处理位置的前移。崩溃之后要么全部生效，要么重新核对，不会重复通知。事务提交之后调用 `notify.Published()`，事务撤销时不调用。
 - 定时核对的处理位置保存在数据库里，用来决定哪些已结束的条目要核对次序。立即核对从服务启动时最大的 `Seq` 开始读取账的变化，位置只放在内存里；它处理过的变化，定时核对仍会看到。
 - `reconcile.dismiss` 与应用先后执行。应用在写事务里重新读取清单，跳过判定之后才说明的异常，不会把刚说明的又提出来。
 
@@ -798,3 +808,5 @@ flowchart TB
 | 复查提示的核对 | 已实现 | `internal/reconcile/judge_advisory.go`、`internal/reconcile/judge_flow.go`、`internal/reconcile/gather.go`、`internal/reconcile/list.go`、`internal/reconcile/rules` |
 | 异常的提出、合并、消失和说明原因 | 已实现 | `internal/reconcile/list.go`、`internal/reconcile/notice.go`、`internal/reconcile/dismiss.go` |
 | `reconcile.list` 和 `reconcile.dismiss` | 已实现 | `internal/reconcile/tools.go` |
+| 通知处理器搁置变化的异常（`notification-shelved`） | 未实现 | — |
+| `Closed`（`notify.AnomalyStates` 的实现） | 未实现 | — |

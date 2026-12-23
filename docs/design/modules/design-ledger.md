@@ -738,10 +738,12 @@ type Blocking struct {
 | `Waits(tx, WaitFilter) []Wait` | 等待记录，按编号排列。时间段按显示时刻筛选，供回放使用；[reconcile](design-reconcile.md#等待记录) 计时仍用登记的时刻 |
 | `InProgress(tx) bool` | 本机全部项目里，有没有当前状态是“In progress”、没有结束的单元或工作项。所属单元已结束的工作项不算 |
 | `Owners(tx, ProjectID) []SessionID` | 项目全部条目的 owner，去掉重复的，包括已结束的条目 |
+| `OpenUnitAssignees(tx *gorm.DB, project external.ProjectID) ([]session.SessionID, error)` | 项目里未结束单元的 assignee，去掉重复的，按会话编号排列；没有派发过的单元没有 assignee，不计入。供 [notify](design-notify.md) 得出目标分支通知的接收者 |
 | `Usual(tx, ProjectID, Kind, from Event, to []Event) (median, count)` | 平时用时和记录的次数。`to` 为空时取离开 `from` 的全部用时，不含撤回 |
 | `UsualCI(tx, ProjectID) (median, count)` | 目标分支 CI 的平时用时 |
 | `RegisteredBranches(tx, ProjectID)` | 登记过的分支 `{Item, Event, Branch, Use}`，`Use` 取 `work` 或 `segment`，前者来自开工，后者来自上车 |
 | `UnitOf(tx, ProjectID, commit) (ItemID, bool)` | 目标分支上的提交属于哪个单元 |
+| `UnitsOfSegment(tx *gorm.DB, project external.ProjectID, branch, commit string) ([]ItemID, error)` | 合并列车上的一个合并段属于哪些单元：单元有一件没有删除的 `boarded`，分支与 `branch` 相同，提交与 `commit` 相同；按条目编号排列，没有时为空，规则见[合并段的提交](#合并段的提交)。供 [notify](design-notify.md) 得出合并段通知的接收者 |
 | `SizeOf(tx, EventID) Size` | 一件送审或落地的改动规模 |
 | `ChangeOf(tx, EventID) Change` | 一件 `submitted`、`approved` 或 `boarded` 事件的改动身份；查询错误时记录日志并返回零值，与 `SizeOf` 一致，事务上下文取消引起的取消错误不记日志；其他事件种类不返回身份 |
 | `ChangeOfMany(tx, []EventID) (map[EventID]Change, error)` | 一次读多个事件的改动身份；去重、按 250 个 ID 分块查询，缺失行和其他事件种类不进入结果；查询失败记录日志并返回错误且不返回部分结果，事务上下文取消引起的取消错误不记日志 |
@@ -1115,6 +1117,8 @@ sequenceDiagram
 
 `UnitOf` 先找登记的 `landed` 提交，再找 `segment_commits`。同一个单元有几份 `segment_commits` 的末端相同时，只用次序最后的那一份。基点都写对时，不同单元的合并段互不重叠；写错而重叠的，取登记较早的单元，删除写错的上车、重新登记之后归属随之正确。
 
+`UnitsOfSegment` 不看合并段包含哪些提交，只看上车登记的分支和末端提交：分支按名字精确比较，提交用 `SameCommit` 比较，允许其中一个是缩写。之后有没有 `unboarded` 或 `landed`、单元现在是什么状态都不影响结果，所以下车之后作废的合并段也找得到单元。同一个单元有几件 `boarded` 符合的只算一次；几个单元都有符合的 `boarded`，例如误登记，都列出。删除的 `boarded` 不参加；删除之后重新登记的，按新的那件找。
+
 ### 改动规模
 
 一件送审或落地的改动规模，是基点到提交的净改动（REQ-ledger-055）。它必须在提交还读得到时算好并保存：返工改写历史、清理分支之后，送审过的提交会从克隆里清除，以后再也算不出来（REQ-ledger-056）。
@@ -1319,6 +1323,8 @@ sequenceDiagram
 | 当前状态、依赖和变化的推导 | 已实现 | `internal/ledger/derive_status.go`、`internal/ledger/derive_deps.go`、`internal/ledger/derive_diff.go`、`internal/ledger/queries.go` |
 | 决策和待定事项 | 已实现 | `internal/ledger/decisions.go`、`internal/ledger/pendings.go` |
 | 落地登记和合并段的提交 | 已实现 | `internal/ledger/landing.go`、`internal/ledger/landing_changes.go`、`internal/ledger/landing_check.go`、`internal/ledger/segments.go` |
+| 按合并段找单元（`UnitsOfSegment`） | 未实现 | — |
+| 项目里未结束单元的 assignee（`OpenUnitAssignees`） | 未实现 | — |
 | 缘由、起因、发生时间和更正 | 已实现 | `internal/ledger/record.go`、`internal/ledger/correct.go`、`internal/ledger/show.go` |
 | 用户的决定 | 已实现 | `internal/ledger/decisions.go`、`internal/ledger/correct.go`、`internal/ledger/show.go` |
 | 条目修改前后的内容 | 已实现 | `internal/ledger/history.go`、`internal/ledger/history_created.go`、`internal/ledger/history_update.go` |

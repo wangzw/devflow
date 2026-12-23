@@ -1,6 +1,6 @@
 # dashboard 模块
 
-`dashboard` 给用户看三件事：有什么在等人处理，工作进展到哪里，大概还要多久。它是最上层的业务模块，从 [ledger](design-ledger.md)、[reconcile](design-reconcile.md)、[telemetry](design-telemetry.md)、[session](design-session.md) 和 [external](design-external.md) 读取数据，拼成一份 JSON，再由一个静态网页显示；网页的 Trains 面板另外经同源只读 HTTP 接口直接读取 observe 的数据（[train](design-train.md)）。首页在八个区块之前有顶部总览条，按次序汇总 11 项数量，点击只展开、滚动并聚焦对应区块；其下从上到下是 Needs you、Agent anomalies、Tasks、Units、Trains、Sessions、Decisions 和 Statistics 八个区块；Needs you、Agent anomalies、Tasks 和 Decisions 默认收起并显示条数或语义计数，Agent anomalies 显示异常收敛汇总，Decisions 按用户、Agent 和异常说明分类，Units 的卡片默认显示带时长和 blocked、等待数量的摘要，展开显示任务标记和明细，Trains 按项目显示合并列车的 target 状态、队列、最近落地和按需展开的详情（REQ-dashboard-040、REQ-dashboard-042、REQ-dashboard-048）。Units 看板按优先级默认展开 Queued 和 In progress、收起低优先级列，看板前汇总 Top blockers（REQ-dashboard-043）；超过平时用时 5 倍的单元显示超长提示，Tasks 行显示状态明细和通往 Units 的内部链接，单项目视图省略重复的项目徽章和 issue 前缀，Sessions 默认只显示需要关注的会话并把健康会话收在折叠里（REQ-dashboard-047）。页面按区块签名局部刷新并保持焦点、滚动和打开状态（REQ-dashboard-044），页头吸顶并提供暂停/恢复、手动刷新和已变化标记（REQ-dashboard-045），提供跳到主内容的链接、唯一页头回放链接、AA 对比度、进度文字明细、可访问名称、清晰焦点和减少动态效果（REQ-dashboard-046）。它没有自己的表，也没有任何修改的接口。心智模型是：本机最近 30 个日历日的统计按查询范围、最大变化序号、本机日期、窗口边界、窗口起点本机日期、按结束时刻选取条目的统计周期起止时刻、各项目 target-ci 指标中位数、次数指纹和各项目自报内容的指纹缓存，有效期为下一个本机午夜、周期结束时刻和最早离开窗口的 CI 记录时刻中的最早者；最近完成按查询范围、最大变化序号、本机日期和窗口边界缓存，未结束条目和挡住它们的依赖按查询范围、最大变化序号、本机日期和窗口边界缓存，平时用时按项目、条目种类、离开的状态和最大变化序号缓存，其余内容每次刷新都重新拍一张全景照片。
+`dashboard` 给用户看三件事：有什么在等人处理，工作进展到哪里，大概还要多久。它是最上层的业务模块，从 [ledger](design-ledger.md)、[reconcile](design-reconcile.md)、[telemetry](design-telemetry.md)、[session](design-session.md)、[notify](design-notify.md) 和 [external](design-external.md) 读取数据，拼成一份 JSON，再由一个静态网页显示；网页的 Trains 面板另外经同源只读 HTTP 接口直接读取 observe 的数据（[train](design-train.md)）。首页在八个区块之前有顶部总览条，按次序汇总 11 项数量，点击只展开、滚动并聚焦对应区块；其下从上到下是 Needs you、Agent anomalies、Tasks、Units、Trains、Sessions、Decisions 和 Statistics 八个区块；Needs you、Agent anomalies、Tasks 和 Decisions 默认收起并显示条数或语义计数，Agent anomalies 显示异常收敛汇总，Decisions 按用户、Agent 和异常说明分类，Units 的卡片默认显示带时长和 blocked、等待数量的摘要，展开显示任务标记和明细，Trains 按项目显示合并列车的 target 状态、队列、最近落地和按需展开的详情（REQ-dashboard-040、REQ-dashboard-042、REQ-dashboard-048）。Units 看板按优先级默认展开 Queued 和 In progress、收起低优先级列，看板前汇总 Top blockers（REQ-dashboard-043）；超过平时用时 5 倍的单元显示超长提示，Tasks 行显示状态明细和通往 Units 的内部链接，单项目视图省略重复的项目徽章和 issue 前缀，Sessions 默认只显示需要关注的会话并把健康会话收在折叠里（REQ-dashboard-047）。页面按区块签名局部刷新并保持焦点、滚动和打开状态（REQ-dashboard-044），页头吸顶并提供暂停/恢复、手动刷新和已变化标记（REQ-dashboard-045），提供跳到主内容的链接、唯一页头回放链接、AA 对比度、进度文字明细、可访问名称、清晰焦点和减少动态效果（REQ-dashboard-046）。它没有自己的表，也没有任何修改的接口。心智模型是：本机最近 30 个日历日的统计按查询范围、最大变化序号、本机日期、窗口边界、窗口起点本机日期、按结束时刻选取条目的统计周期起止时刻、各项目 target-ci 指标中位数、次数指纹和各项目自报内容的指纹缓存，有效期为下一个本机午夜、周期结束时刻和最早离开窗口的 CI 记录时刻中的最早者；最近完成按查询范围、最大变化序号、本机日期和窗口边界缓存，未结束条目和挡住它们的依赖按查询范围、最大变化序号、本机日期和窗口边界缓存，平时用时按项目、条目种类、离开的状态和最大变化序号缓存，其余内容每次刷新都重新拍一张全景照片。
 
 另有一个[回放](../../glossary.md)页面，按时间播放一个项目一段时间里的经过。它的数据取自同样几个模块，外加 `telemetry` 按时间段的活动和明细、`reconcile` 的异常历史和停机时段；单元的阶段和会话没有活动时的说明由本模块算出，起因只显示账上登记的，播放在浏览器里进行。
 
@@ -8,7 +8,7 @@
 
 - 提供一个网页，在一页里显示全部项目，也可以只看一个。首页在最上方有顶部总览条，其下按 Needs you、Agent anomalies、Tasks、Units、Trains、Sessions、Decisions 和 Statistics 八个区块排列，Needs you 排在最前面，Agent anomalies 紧跟其后，Trains 在 Units 和 Sessions 之间；Needs you、Agent anomalies、Tasks 和 Decisions 默认收起，标题显示条数或语义计数，Agent anomalies 提供收敛汇总和分组，Decisions 提供分类筛选和批次，Units 卡片默认显示带时长和 blocked、等待数量的摘要，展开显示任务标记和明细（REQ-dashboard-040、REQ-dashboard-042）；Units 看板默认展开 Queued 和 In progress、收起低优先级列，并汇总 Top blockers（REQ-dashboard-043）。总览条、超长用时提示、Tasks 状态明细与内部锚点、单项目标识去重和 Sessions 健康分组见 REQ-dashboard-047。页面按分区签名局部刷新并保持焦点、滚动和打开状态（REQ-dashboard-044），页头吸顶并提供暂停/恢复、手动刷新和已变化标记（REQ-dashboard-045），支持跳到主内容、唯一回放链接、清晰焦点、AA 对比度、进度文字明细、可访问名称和减少动态效果（REQ-dashboard-046）。
 - 提供网页上的 Trains 面板，在全部项目或单个项目的视图里只读显示合并列车的 target 状态、队列、最近落地和展开详情；数据来自 observe 的同源只读 HTTP API。缺省配置启用 observe 与 train，Trains 面板默认就有数据，不需要额外配置；`observe.metrics` 仍缺省关闭，不影响面板数据。显式设置 `observe.enabled: false` 时面板显示安全不可用状态，不伪造数据，不调用写接口，也没有修改入口（REQ-dashboard-048、REQ-dashboard-051、REQ-dashboard-052）。
-- 提供网页用的数据接口，在一个只读事务里读出全部区块的内容和页面用的结构化字段，包括异常历史汇总和决策分类。
+- 提供网页用的数据接口，在一个只读事务里读出全部区块的内容和页面用的结构化字段，包括异常历史汇总、决策分类、各会话最近一次查询通知的时间和唤醒状态，以及认不出项目的[搁置](../../glossary.md)的变化。
 - 计算本机最近 30 个日历日统计的数值、完成数量和走势。
 - 提供回放页面、它的数据接口和遥测明细接口，为回放算出单元的阶段和会话没有活动时的说明（REQ-replay-001 至 REQ-replay-021）。
 - 把网页文件（包括 `favicon.ico`）嵌入二进制，交给 `host` 装配。
@@ -70,6 +70,7 @@ Tasks 的任务行和“Units without a task”行在对应单元列表里有被
 | `decisions[]` | 最近决策 |
 | `sessions[]` | 会话 |
 | `anomaly_summary` | 异常历史汇总和规则改进信号，见下文（REQ-dashboard-042） |
+| `shelved_changes[]` | 认不出项目的[搁置](../../glossary.md)的变化，显示在 Agent anomalies，见下文（REQ-dashboard-055） |
 
 条目写成 `{id, kind, title, issue, status}`，会话写当前的名字，时间是 RFC 3339。每一项都带 `project`，全部项目放在一页时能看出属于哪个。
 
@@ -87,6 +88,11 @@ Tasks 的任务行和“Units without a task”行在对应单元列表里有被
 | `decisions[].category` | 决策分类，只能是 `user`、`agent` 或 `anomaly_dismissal`：`source` 是用户时为 `user`，否则被本轮历史异常引用的决策为 `anomaly_dismissal`，其余为 `agent`；不解析显示文字（REQ-dashboard-042） |
 | `decisions[].dismiss_anomaly_ids` | 该决策说明原因的全部历史异常 ID，去重升序；没有时是 `[]`（REQ-dashboard-042） |
 | `anomaly_summary` | 异常历史汇总，见下文“异常历史汇总” |
+| `sessions[].last_queried_at` | 这个会话在 notify 里的 `queried_at`，一般就是最近一次以这个会话的身份调用 `notify.events` 的时间；应答分页时的取法和只增不减的规则见 [notify](design-notify.md#核心数据结构)；从未调用时为 `null`；不按 `project` 参数过滤（REQ-dashboard-053） |
+| `sessions[].wake` | 这个会话的[唤醒](../../glossary.md)状态，只能是下列三个值之一，`peers` 和 `ineffective` 都以服务启用 peers（[REF-peers](../../references.md)）为前提：会话保存的 peers 地址有效、服务已经登记到 Broker、peers 唤醒没有判为失效的是 `peers`；地址有效，而服务没有登记到 Broker 或者 peers 唤醒判为失效的是 `ineffective`；其余是 `none`，包括没有地址、地址失效的会话，以及没有装配 peers 时的全部会话，不论它有没有保存地址，这样的会话没有[唤醒通道](../../glossary.md)（REQ-dashboard-053） |
+| `shelved_changes[]` | notify 搁置表里认不出项目的变化，每项 `{source, sequence, failures, last_error, first_failed_at, last_failed_at}`，即来源、序号、失败次数、最近一次的错误、首次和最近一次失败的时间，按 `source`、`sequence` 升序；它们不属于任何项目，不受 `project` 参数影响；没有时是 `[]`（REQ-dashboard-055） |
+
+两个 `sessions[]` 字段取自 notify 的 `ReadStates(tx)`，`shelved_changes[]` 取自 notify 的 `Shelved(tx)` 里项目为 0 的项，两个接口的约定见 [notify](design-notify.md#供其他模块调用)。`ReadStates` 对每条会话记录各给一行，没有查询记录的会话最近一次查询的时间为空；只有名字没有对应会话记录的卡片，`last_queried_at` 是 `null`，`wake` 是 `none`。
 
 原有字段不重命名、不删除，旧页面忽略新增字段也能照常显示；`stats[]` 只在末尾追加 `outcomes`，CI、token 和自报内容与统一的本机最近 30 个日历日窗口一致（REQ-dashboard-041）。任务计数、进度条、已完成条目的任务标记和依赖目标的 issue 链接都取自这些字段，不从 `summary` 或 `blocked[].text` 里解析（REQ-dashboard-031）。
 
@@ -145,7 +151,7 @@ Statistics 改版不改变 `/api/v1/stats`、接口的顶层字段、路由、CS
 
 这份数据只供网页使用，字段随网页一起改变，不对其他程序保证稳定。
 
-Trains 面板不从 `/api/v1/dashboard` 读取合并列车数据；`GET /api/v1/dashboard` 的顶层字段、参数、计算和路由不变，不新增 train 字段；`GET /api/v1/replay` 也不变。浏览器在 Trains 面板里直接调用 observe 的同源只读 HTTP API，dashboard 服务端不新增聚合接口或路由（REQ-dashboard-051、REQ-dashboard-052）。
+Trains 面板不从 `/api/v1/dashboard` 读取合并列车数据，不为 `GET /api/v1/dashboard` 新增 train 字段，也不改变它的参数、计算和路由；`GET /api/v1/replay` 也不因 Trains 面板改变。浏览器在 Trains 面板里直接调用 observe 的同源只读 HTTP API，dashboard 服务端不新增聚合接口或路由（REQ-dashboard-051、REQ-dashboard-052）。
 
 #### Trains 面板使用的 observe 接口
 
@@ -215,11 +221,12 @@ observe 接口是公开的只读 `GET` 接口，不需要会话标识，与网�
 | [reconcile](design-reconcile.md) | `Current`，当前的异常；`History`，主页面异常历史汇总和决策分类，回放另用 `Gaps`；`ContentQuality`，自报内容的质量 | 主页面在每次读取的只读事务里对每个项目调用一次 `History` |
 | [telemetry](design-telemetry.md) | `LastReceived`，每个会话最近一次收到遥测的时刻；`LinkTokensByDay`，统计的 Token usage；回放另用 `RawSinceTx`、`Buckets`、`Daily`、`Details` 和 `Drops` | 主页面只用前两个；回放用的读取在请求的只读事务里调用 |
 | [session](design-session.md) | 会话的名字和登记名字的时刻 | — |
+| [notify](design-notify.md) | `ReadStates(tx)`，每条会话记录最近一次查询的时间和唤醒状态（`peers`、`ineffective`、`none`）；`Shelved(tx)`，全部搁置的变化，dashboard 只取项目为 0 的 | 两个接口都在请求的只读事务里调用；唤醒状态由 notify 取自内存，不随事务固定 |
 | [external](design-external.md) | `List`，已登记的项目 | 只读数据库里的内容，不引起对 GitHub 和 git 的读取 |
 | observe HTTP API | 浏览器在 Trains 面板里调用同源只读接口 `GET /api/v1/observe/trains`、`/trains/<target>` 和 `/report` | 只在浏览器运行时调用，不是 dashboard Go 模块的依赖，不改变模块依赖图；观察面缺省启用时直接可用，显式 `observe.enabled: false` 时接口返回 404 并由面板显示不可用；只读 GET |
 | speed | 声明数据接口，提供静态网页，开只读事务 | webui 独占网页的端点，所以数据接口放在 `api` 端点上 |
 
-依赖都指向下层，符合[架构不变量](../architecture.md#架构不变量)。Trains 面板使用的 observe HTTP API 是浏览器运行时发起的同源只读调用，dashboard 的 Go 模块仍不依赖 observe，架构的模块依赖图不变（REQ-dashboard-052）。
+依赖都指向下层，符合[架构不变量](../architecture.md#架构不变量)。Trains 面板使用的 observe HTTP API 是浏览器运行时发起的同源只读调用，dashboard 的 Go 模块仍不依赖 observe，Trains 面板不改变架构的模块依赖图（REQ-dashboard-052）。
 
 ## UML 图
 
@@ -271,7 +278,7 @@ sequenceDiagram
 | 单元 19 的待定事项 | Units 的 Queued 列，默认展开；Tasks 任务 9 的展开内容 | 看板卡片摘要：`#19`、Dispatched、engineer-1、1 blocked、Details；展开详情后：Waiting for a decision: Deploy to the test environment?；Tasks 展开行同左 |
 | 没有任务的单元 21 进行中 2 小时，engineer-1 登记了等本机负载，原因是两个单元的端到端测试占满了核数 | Units 的 In progress 列，默认展开；Tasks 最后一行“Units without a task” | 看板卡片摘要：`#21`、In progress、engineer-1、2 hours、usual 1 hour、1 waiting、Details；展开详情后：Waiting for machine load: two end-to-end test runs use all cores, 25 minutes；Tasks 展开行同左 |
 | example/app 的 target main 运行中，2 个 open、1 个 failed，最近落地 101；example/web 的 target main 空闲，report 有一个失败 target | Trains，位于 Units 之后、Sessions 之前；全部项目视图分成 projects 里的两组 | example/app 组：main、Running、`2 open, 1 failed`、Source、Head、Observed 本地时间；展开 main 后显示 TrainView 的 segments、blocker、failure、breakage、paused 和 resources；Recent landings 按 `landed_at` 从新到旧最多 5 条，失败 target 写 `<target>: recent landings unavailable`。缺省配置下 observe 启用，面板直接显示这些数据；显式 `observe.enabled: false` 时只显示 `Trains data unavailable.`，不显示内部错误 |
-| engineer-1 作为 assignee 负责 3 个未结束单元，登记了一条等待，5 分钟之前最近一次登记 | Sessions 的默认可见网格（需要关注的会话，因为登记了等待） | 紧凑卡片：名字、owner 和 assignee 的数量、各状态的数量、这条等待、Last recorded 按浏览器本地时间格式显示；没有关注点的健康会话收在默认收起的“Healthy sessions (N)”中，展开后字段和顺序相同 |
+| engineer-1 作为 assignee 负责 3 个未结束单元，登记了一条等待，5 分钟之前最近一次登记 | Sessions 的默认可见网格（需要关注的会话，因为登记了等待） | 紧凑卡片：名字、owner 和 assignee 的数量、各状态的数量、这条等待、Last recorded 按浏览器本地时间格式显示；engineer-1 两分钟之前查询过通知，有有效的 peers 地址，服务已登记到 Broker，卡片写 `Last queried:` 本地时间和 `Wake: peers`；没有关注点的健康会话收在默认收起的“Healthy sessions (N)”中，展开后字段和顺序相同 |
 | architect 在 2 小时之前登记两条 Agent 决策，其中一条是“What should the statistics trend chart be drawn with?”，选择是“Inline SVG”；architect-a 登记两条用户决策，其中一条在 20 分钟之前更正过 | Decisions，标题 Decisions (4 · 2 user)，默认收起 | 展开区块后：分类筛选按钮 All、User、Agent、Anomaly dismissals；`User decisions (2)` 在前，`Agent decisions (2)` 在后，异常说明折叠默认收起；每行显示问题、选择、来源、Decided by、Recorded by、登记时间和分类标签，更正过的另写“Corrected”和最近一次更正的时间；再展开该行只显示 Options、Reason、How to undo 和 Item |
 | 近 30 天有用时、退回、CI、token、完成数量和自报内容的记录 | Statistics | 每个项目一个面板：项目标题和 `Window: <first> to <last> (last 30 local calendar days)`，默认收起的 `How these numbers are counted`；`Key numbers` 的 `Returns`、`CI duration`、`Token usage`、`Units finished` 四张卡片；`Cycle time` 的阶段用时比较条、阶段走势小多图和 CI 折线，`Flow and quality` 的完成数量四张柱图、退回柱图和 `Reported content` 四个数值卡片，`Token usage` 的 token 总量折线和四类排名条；每张图的标题、单位、当前或最新值、日期范围和默认收起的 `Data table` |
 
@@ -320,6 +327,8 @@ Agent anomalies 是独立的区块，元素是 `<section id="anomalies" aria-lab
 
 有 `anomaly_summary` 且当前异常或历史不为全零时，说明之后显示 `.anomaly-summary`：标题 `Convergence`，内含 `Last 7 days` 和 `Last 30 days` 两个 `.anomaly-window`（`data-window="7d"`、`data-window="30d"`），每个窗口显示 `Raised R`、`Cleared C`、`Dismissed D`、`Recurring K` 四个 `.window-*` 数值；按种类列出 `.kind-row`（可读种类名加四类数值），没有时写 `None`；列出 `Top dismiss reasons` 和每条 `.top-reason`（`<reason> (N)`），没有时写 `None`。窗口下方列出 `Rule improvement signals`，每条显示 `Reason "<reason>": N dismissals (<种类列表>)`，没有重复说明原因时写 `No repeated dismissal signal.`。该区块只读取汇总字段，不解析决策或异常文字。
 
+`shelved_changes[]` 非空时，说明之后、`.anomaly-summary` 之前显示 `div.shelved-changes`，标题 `Shelved notification changes without a project (N)`，每项 `li.shelved-change[data-key="shelved:<source>:<sequence>"]` 依次写来源、`Sequence: <sequence>`、`Failures: <failures>`、`Last error: <last_error>`、`First failed: <本地时间>` 和 `Last failed: <本地时间>`（REQ-dashboard-055）。这些变化不属于任何项目，全部项目视图和单项目视图都显示；它们不计入区块标题的语义计数和顶部总览条；notify 重试成功或丢弃之后它们从数组里消失，节点随之移除。`shelved_changes[]` 为空时不生成该节点。
+
 当前活动异常按 `project + kind + 排序后的接收者列表` 分组，每组是 `<details class="anomaly-group" data-key="anomaly-group:<project>:<kind>:<接收者用逗号连接或 unassigned>" data-project="..." data-kind="..." data-recipients="...">`，默认收起。组摘要 `.anomaly-group-summary` 显示项目标签 `.project`、`.kind-tag.anomaly-tag`（`Anomaly: <可读种类>`）、`.anomaly-group-count`（`N active`）、`.anomaly-group-recipients`（`Handled by <接收者>` 或 `Unassigned`）和 `.anomaly-group-age`（`oldest <年龄分级>`），带 `data-focus-key`；打开状态在刷新和错误回滚后保持。组按组内最早发现时间升序，时间相同按项目、种类、接收者键升序；组内卡片按发现时间升序、再按异常 ID 升序，不从文字里解析分组。
 
 组内卡片先去重：去重键为项目、种类、排序后的接收者、条目 ID（没有条目时用 `none`）和完整 `text`；完全相同键的多条活动异常合成一张卡片，`data-id` 取最小异常 ID，`data-anomaly-ids` 写升序的全部 ID，`since` 取组内最早，重现次数取各成员汇总重现次数的最大值，其他说明原因字段取成员值。不同文本或不同条目的异常不合并。
@@ -360,13 +369,14 @@ Agent anomalies 是独立的区块，元素是 `<section id="anomalies" aria-lab
 | `wait-overdue` | Answer or end the wait, or explain the delay. | The wait ends. |
 | `external-unreadable` | Restore external access or check credentials. | The external source becomes readable. |
 | `rules-invalid` | Fix the project rules file. | The rules file parses and validates. |
+| `notification-shelved` | Check the service log for the shelved notification changes; the service retries them every hour and drops a change that still fails after 7 days. | No shelved notification change remains for the project. |
 | `origin-conflict` | Record the correct introduced-by units or explain the conflict. | The recorded origin matches the code trace. |
 | `origin-unrecorded` | Record which units introduced the bug. | The bug-fix unit has a recorded introduced-by. |
 | `origin-unknown` | Determine the introduced-by before submitting. | The introduced-by is recorded or resolved. |
 
 未知种类两列分别写 `Have the responsible session inspect the anomaly.` 和 `The anomaly clears or is dismissed with a reason.`。
 
-`anomalies[]` 由 `reconcile.Current` 提供，只包含当前的异常，主页面显示的当前卡片都是活动异常；已说明或已清除的异常明细不出现在主页面，其历史和汇总来自 `anomaly_summary`，完整经过在回放页面里。全部项目视图和 `/?project=` 都按现有项目过滤，当前异常、汇总和分组的结果一致。服务读不到外部系统时产生的 `external-unreadable` 也列在 Agent anomalies 里并保持可见（REQ-operations-019）；`rules-invalid` 同样在这里显示。不能由会话说明原因的异常也显示接收者会话和活动状态，由会话向用户说明或提出待定事项，用户不把这些卡片当作待办。没有活动异常时仍显示说明和一行“No anomalies.”；若 `anomaly_summary` 非全零（只有历史），在“No anomalies.”前显示汇总；汇总和活动异常都为空时不显示 `.anomaly-summary`，保持原有简单空状态（REQ-dashboard-040）。所有外部字符串只用 `textContent` 或文本节点插入，不新增请求、表单、写操作、外链或依赖（REQ-dashboard-042）。
+`anomalies[]` 由 `reconcile.Current` 提供，只包含当前的异常，主页面显示的当前卡片都是活动异常；已说明或已清除的异常明细不出现在主页面，其历史和汇总来自 `anomaly_summary`，完整经过在回放页面里。全部项目视图和 `/?project=` 都按现有项目过滤，当前异常、汇总和分组的结果一致。服务读不到外部系统时产生的 `external-unreadable` 也列在 Agent anomalies 里并保持可见（REQ-operations-019）；`rules-invalid` 和通知处理器[搁置](../../glossary.md)变化时产生的 `notification-shelved`（[reconcile](design-reconcile.md)）同样在这里显示。不能由会话说明原因的异常也显示接收者会话和活动状态，由会话向用户说明或提出待定事项，用户不把这些卡片当作待办。没有活动异常时仍显示说明和一行“No anomalies.”；若 `anomaly_summary` 非全零（只有历史），在“No anomalies.”前显示汇总；汇总和活动异常都为空时不显示 `.anomaly-summary`，保持原有简单空状态（REQ-dashboard-040）。所有外部字符串只用 `textContent` 或文本节点插入，不新增请求、表单、写操作、外链或依赖（REQ-dashboard-042）。
 
 #### Tasks 和进度条
 
@@ -443,6 +453,8 @@ fleet 和 report 各自成功或失败，互不隐藏；失败时保留该流上
 Sessions 非空时分为需要关注的会话和健康会话两组（REQ-dashboard-047）。需要关注的会话满足以下任一条件：`no_telemetry_received === true`；`validItems(waits).length > 0`；当前项目过滤后的 `owner_units`/`assignee_units` 中有 `status` 为 `Returned` 或 `Unboarded` 的单元。它们按接口顺序放在 `.sessions-grid.sessions-flagged`，卡片带 `data-session-health="flagged"`。其余健康会话按接口顺序放在默认收起的 `<details class="healthy-sessions" data-key="sessions-healthy">`，摘要文字“Healthy sessions (N)”，内部 `.sessions-grid.sessions-healthy-grid` 的卡片带 `data-session-health="healthy"`；展开状态和焦点沿用 `data-key`/`data-focus-key` 在刷新后保持。有健康会话但没有需要关注的会话时，在折叠控件前显示普通说明“No sessions need attention.”；只有需要关注的会话时不生成健康折叠；`sessions` 为空时仍只显示“None”。所有会话仍在 DOM 中，展开后可访问，字段、文案和排序不变。下面每张卡片的字段同样适用于两组卡片（REQ-dashboard-016）。
 
 Sessions 每个会话或负责人一张紧凑卡片，不逐条列出单元标题。卡片写会话名、作为 owner 和作为 assignee 负责的没有结束的单元数量、各状态的单元数量、它登记的开着的等待记录、最近一次登记的时刻（“Last recorded”），取自 `ledger.LastRecorded`（REQ-dashboard-016），登记和结束等待记录也算。还没有登记过账的写“Never”，另写登记名字的时刻（“Name registered”），取自 `session.All`。这些时刻不表示会话是否在运行，显示时用浏览器本地时间格式（REQ-dashboard-029）。它登记的、不属于任何条目的开着的等待记录写在卡片里，写种类、等什么、原因和已经等了多久（REQ-dashboard-021）。登记名字满 10 分钟，`telemetry.LastReceived` 却没有晚于登记名字的时刻的，卡片标出“No telemetry received”（REQ-dashboard-022）。它只陈述事实，不是异常：会话按用户的意思退出了遥测，或者设置有误，都会这样，服务分不清。名字被接替之前的进程在接替之后仍发来遥测的，也算收到。`LastReceived` 只计已经写入的遥测，写入的队列积压时，刚登记满 10 分钟的会话可能短暂地误标为没有收到，写入跟上之后标记消失，这样的延迟可以接受。只登记了名字、没有单元和等待的会话，7 天之内也列在 Sessions 里，所以同样能标出。
+
+卡片另写这个会话查询通知和唤醒的情况（REQ-dashboard-053），取自 `sessions[]` 的两个字段：`Last queried: <本地时间>`，`last_queried_at` 为空时写 `Never`；`Wake: peers`、`Wake: ineffective` 或 `Wake: none`。这些字段说的是查询和唤醒的事实：`wake` 为 `none` 表示会话没有唤醒通道，靠轮询得知通知；为 `ineffective` 表示服务启用了 peers、会话有有效的 peers 地址，但服务没有登记到 Broker 或者 peers 唤醒判为失效，会话同样靠轮询得知通知；服务没有启用 peers 时一律是 `none`。两者都不是异常。
 
 #### Decisions
 
@@ -523,7 +535,7 @@ Trains 面板不在上述七个由 `render.js` 管理的区块里，也不共用
 
 读取失败时保留已经显示的内容、展开状态和已显示的条数，页头吸顶使 `#status` 和失败提示在任意滚动位置可见，写明“Cannot reach the service”和内容是什么时候的，继续按间隔重试，恢复之后自动更新。数据已经读到、只有网页文件 `/trend.js` 或 `/render.js` 加载失败时，页面写明“The page did not load completely; it will reload automatically”（状态 `incomplete`，样式同 `stale`）；第一次失败只显示提示，下一次读到数据时再试一次加载，仍然失败才重新载入。地址不变，选中的项目因此保留；加载成功后重新计数。两次重新载入至少间隔 60 秒，上一次的时刻记在 `sessionStorage`，记录的时刻晚于现在时当作没有记录；`sessionStorage` 不可用时只显示提示，不自动重新载入。期间数据也没有读到的，仍按“Cannot reach the service”处理，等服务恢复之后再判断，不自动重新载入（REQ-dashboard-032、REQ-dashboard-045）。
 
-标题、评论、背景和说明文字来自会话和外部，Trains 面板的项目、target、标签、错误说明和 TrainView 字段来自 observe，网页一律作为文字插入，不解释成 HTML，并用内容安全策略禁止执行页面文件之外的脚本（REQ-dashboard-034、REQ-dashboard-051）。
+标题、评论、背景和说明文字来自会话和外部，搁置的变化的 `last_error` 来自通知处理器，Trains 面板的项目、target、标签、错误说明和 TrainView 字段来自 observe，网页一律作为文字插入，不解释成 HTML，并用内容安全策略禁止执行页面文件之外的脚本（REQ-dashboard-034、REQ-dashboard-051）。
 
 ### 无障碍
 
@@ -619,7 +631,7 @@ Trains 面板不在上述七个由 `render.js` 管理的区块里，也不共用
 
 ## 并发与事务边界
 
-dashboard 的七个数据区块在同一个只读事务里读取，内容是同一时刻的：同一个单元不会既在 Units 的 In progress 列又在 Done, last 7 days 列。任务的全部单元、已完成条目的上级任务和被挡单元的依赖目标也在同一个事务里读，任务计数、进度条、已完成条目的任务标记和展开内容因此一致。只读事务不取写锁，不挡住会话的登记。本机最近 30 个日历日统计、最近完成、未结束条目、挡住未结束单元的依赖和平时用时缓存在内存里。最近完成的缓存键包括查询范围、账的最大变化序号、本机日期和窗口边界；本机最近 30 个日历日统计的缓存键在它们之外，还包括窗口起点的本机日期、按 `EndedAt` 选取条目的周期起止时刻、各项目 `target-ci` 指标中位数、次数的指纹和各项目自报内容的指纹，指纹由 `reconcile.ContentQualityFingerprint` 给出；统计窗口起点与统计周期起点相同，也是 `reconcile.ContentQuality` 和指纹的起点；查缓存前只算指纹，命中时跳过 `ContentQuality`，指纹变化或缓存过期时才重新计算自报内容的质量；未命中时先算指纹再计算统计，写缓存前用 reconcile 服务的 `ContentQualityRulesVersion` 重检内存里的规则快照，查询失败不写缓存；统计缓存的有效期取下一个本机午夜、这个周期的结束时刻和各项目 `target-ci` 指标最早离开窗口的时刻中的最早者，一条 CI 记录离开窗口的时刻是它写入时刻的本机日期加 30 天的本地 00:00；未结束条目和挡住它们的依赖使用同样的查询范围、最大变化序号、本机日期和窗口边界；平时用时的缓存键是项目、条目种类、离开的状态和账的最大变化序号。键一致、当前时刻仍在有效期内的，直接使用上次的结果，平时用时只看最大变化序号；其余区块每次请求都重新读取。Token usage 取自遥测，遥测写入时账的变化序号不变，所以它不进这份缓存，每次重新读取。几个页面同时打开互不影响。用时的目标见[性能与容量目标](../architecture.md#性能与容量目标)。
+dashboard 的七个数据区块在同一个只读事务里读取，内容是同一时刻的：同一个单元不会既在 Units 的 In progress 列又在 Done, last 7 days 列。任务的全部单元、已完成条目的上级任务和被挡单元的依赖目标也在同一个事务里读，任务计数、进度条、已完成条目的任务标记和展开内容因此一致。各会话最近一次查询的时间和认不出项目的搁置的变化也在这个事务里经 notify 的 `ReadStates(tx)` 和 `Shelved(tx)` 读取，不缓存；`wake` 是 notify 内存里的状态，是调用时刻的值，不随这个事务固定。只读事务不取写锁，不挡住会话的登记。本机最近 30 个日历日统计、最近完成、未结束条目、挡住未结束单元的依赖和平时用时缓存在内存里。最近完成的缓存键包括查询范围、账的最大变化序号、本机日期和窗口边界；本机最近 30 个日历日统计的缓存键在它们之外，还包括窗口起点的本机日期、按 `EndedAt` 选取条目的周期起止时刻、各项目 `target-ci` 指标中位数、次数的指纹和各项目自报内容的指纹，指纹由 `reconcile.ContentQualityFingerprint` 给出；统计窗口起点与统计周期起点相同，也是 `reconcile.ContentQuality` 和指纹的起点；查缓存前只算指纹，命中时跳过 `ContentQuality`，指纹变化或缓存过期时才重新计算自报内容的质量；未命中时先算指纹再计算统计，写缓存前用 reconcile 服务的 `ContentQualityRulesVersion` 重检内存里的规则快照，查询失败不写缓存；统计缓存的有效期取下一个本机午夜、这个周期的结束时刻和各项目 `target-ci` 指标最早离开窗口的时刻中的最早者，一条 CI 记录离开窗口的时刻是它写入时刻的本机日期加 30 天的本地 00:00；未结束条目和挡住它们的依赖使用同样的查询范围、最大变化序号、本机日期和窗口边界；平时用时的缓存键是项目、条目种类、离开的状态和账的最大变化序号。键一致、当前时刻仍在有效期内的，直接使用上次的结果，平时用时只看最大变化序号；其余区块每次请求都重新读取。Token usage 取自遥测，遥测写入时账的变化序号不变，所以它不进这份缓存，每次重新读取。几个页面同时打开互不影响。用时的目标见[性能与容量目标](../architecture.md#性能与容量目标)。
 
 Trains 面板不在这个事务里读取：浏览器按项目并发调用 observe 的只读接口，fleet 和 report 相互独立，target 详情按需加载；面板在前端按项目保留上一次成功的内容和错误、stale 状态，不写数据库，也不与 dashboard 的只读事务共享缓存或锁定（REQ-dashboard-048、REQ-dashboard-051）。
 
@@ -650,6 +662,8 @@ Trains 面板不在这个事务里读取：浏览器按项目并发调用 observ
 | 统计 | 已实现 | `internal/dashboard/stats.go` |
 | 自报内容的质量 | 已实现 | `internal/reconcile/quality.go`、`internal/dashboard/data.go`、`internal/dashboard/stats.go`、`internal/dashboard/wire.go`、`internal/dashboard/web/render.js`、`internal/reconcile/content_fingerprint.go` |
 | 决定的来源和更正 | 已实现 | `internal/dashboard/wire.go`、`internal/dashboard/data.go`、`internal/dashboard/web/render.js` |
+| 会话卡片的最近一次查询时间和唤醒状态 | 未实现 | — |
+| Agent anomalies 里认不出项目的搁置的变化 | 未实现 | — |
 | 没有收到遥测的会话 | 已实现 | `internal/dashboard/data.go`、`internal/dashboard/wire.go`、`internal/dashboard/web/render.js` |
 | 开着的等待记录 | 已实现 | `internal/dashboard/data.go`、`internal/dashboard/wire.go`、`internal/dashboard/web/render.js`、`internal/dashboard/web/style.css` |
 | 网页 | 已实现 | `internal/dashboard/web/`、`internal/dashboard/webfs.go` |

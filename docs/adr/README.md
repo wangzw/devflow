@@ -2,6 +2,10 @@
 
 本目录记录仅看设计文档和代码无法得知理由，而忘记理由会使后续开发出错的决定。
 
+## 与 speed 的分工
+
+- [speed 缺的能力由 speed 提供，devflow 不自建](adr-speed-capabilities.md)
+
 ## 会话与服务的交互
 
 - [会话定时查询通知](adr-notify-polling.md)
@@ -28,7 +32,8 @@
 
 ## 事件交付
 
-- [会话事件经 MCP events 订阅，保留按位置回读](adr-mcp-push-events.md)
+- [会话只订阅通知，合并列车不另设事件推送](adr-mcp-push-events.md)
+- [经 peers 专用话题唤醒会话](adr-peers-wake.md)
 
 ## 数据的保存
 

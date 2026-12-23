@@ -58,7 +58,7 @@ block-beta
 | 引入于和代码追溯 | 引入于由 architect 登记在 Bug 修复单元上，写引入缺陷的单元或未查明；代码追溯由服务在单元落地之后算一次，结果连同证据保存 | 长期保留；引入于可以修改，保留修改前后的内容；每次落地一份追溯 |
 | 外部情况 | 服务最近一次读到的 issue、分支、worktree、PR、目标分支和 CI | 每次观察之后更新，可以随时重新读取 |
 | 变化记录 | 账和外部情况每发生一次别的模块关心的变化就追加一条，通知和对账按次序处理 | 追加之后不修改；服务重启之后从上次处理到的地方继续 |
-| 通知 | 由变化或异常产生，发给由条目得出的会话 | 保留期内可以重新取得 |
+| 通知 | 由账的变化、外部变化、合并列车的事件或异常产生，发给由条目或合并段得出的会话；会话轮询取得，peers（[REF-peers](../references.md)）的唤醒消息只让会话来得更早 | 保留期内可以重新取得 |
 | 异常 | 每次核对都重新得出，不属于账 | 从发现到情况消失或说明原因 |
 | 规则文件 | 由 skill 提供，对账照着它核对流程 | 随 skill 更新，改动后自动生效 |
 | 遥测 | 由 Claude Code 在后台发出，按会话标识归到会话名下，模型请求的 token 按 agent 归属算到单元；不属于账，不参与推导、通知和对账 | 原始遥测满保留期删除；每个会话每天的汇总，每个会话每天的调度开销、算到归属上的和没有归属的 token，以及单元的 token 长期保留；服务停着期间的丢失，不补收 |
@@ -71,7 +71,10 @@ block-beta
 |---|---|---|
 | 会话退出或压缩上下文之后，别人要知道它做到哪里 | 会话登记事件，当前状态由事件推导 | [ledger](modules/design-ledger.md) |
 | 会话恢复之后要接着负责原来的条目 | 名字代表身份，标识只说明这次调用来自谁（[ADR-session-key-and-name](../adr/adr-session-key-and-name.md)） | [session](modules/design-session.md) |
-| 空闲的会话要得知发生的事 | 通知先保存下来，会话定时用最后收到的编号来查询（[ADR-notify-polling](../adr/adr-notify-polling.md)） | [notify](modules/design-notify.md)、[skill](modules/design-skill.md#查询通知) |
+| 空闲的会话要得知发生的事 | 通知先保存下来，会话定时调用 `notify.events`，用最后收到的编号来查询（[ADR-notify-polling](../adr/adr-notify-polling.md)） | [notify](modules/design-notify.md)、[skill](modules/design-skill.md#查询通知) |
+| 轮询的周期长，会话得知太晚 | [唤醒通道](../glossary.md)只有 peers 一条：peers 启用、会话有有效地址的，服务经[专用话题](../glossary.md)发一条只写编号的消息[唤醒](../glossary.md)它；其余的会话没有唤醒通道，只靠轮询。唤醒通道生效的会话把轮询拉长。轮询不是唤醒通道，它始终可用，唤醒通道只缩短延迟（[ADR-peers-wake](../adr/adr-peers-wake.md)）。没有订阅推送，见[以 speed 的能力为前提](#以-speed-的能力为前提) | [notify](modules/design-notify.md)、[peers](modules/design-peers.md)、[session](modules/design-session.md) |
+| 合并段的结果和目标分支的变化要让有关的会话得知 | `train` 的事件作为 `notify` 的一个变化来源，接收者按事件的种类得出：合并段的通知发给账上上车记录所属单元的 owner 和 assignee，以及提交合并段的会话；目标分支的通知发给项目里条目的 owner 和未结束单元的 assignee；引起这件事的会话不收，`target-capacity-available` 除外。合并段的历史用 `train.segment` 查 | [notify](modules/design-notify.md)、[train](modules/design-train.md) |
+| 一条变化反复处理失败时，后面的通知不能跟着停下 | 连续失败的变化[搁置](../glossary.md)起来定时重试，`reconcile` 为它提出异常 | [notify](modules/design-notify.md)、[reconcile](modules/design-reconcile.md) |
 | 落地不能依赖某个会话在场 | 服务观察目标分支，登记过的合并段末端进入目标分支就登记落地（[ADR-landing-from-target](../adr/adr-landing-from-target.md)） | [ledger](modules/design-ledger.md)、[external](modules/design-external.md) |
 | 服务随时可能停止，通知不能丢 | 变化先写进数据库，处理位置与处理结果在同一个事务里提交 | 数据流、数据一致性与事务边界 |
 | 会话会漏做、做错或停住 | 定时把外部情况、账和规则文件相互比对，提出异常 | [reconcile](modules/design-reconcile.md) |
@@ -97,6 +100,7 @@ graph TD
     host --> stats["stats"]
     host --> train["train"]
     dashboard --> reconcile["reconcile"]
+    dashboard --> notify
     reconcile --> notify["notify"]
     notify --> ledger["ledger"]
     ledger --> session["session"]
@@ -105,17 +109,28 @@ graph TD
     stats --> telemetry
     telemetry --> ledger
     session --> external["external"]
+    session -->|启用 peers 时| peers["peers"]
     train --> session
     train --> external
+    notify -->|启用 train 时| train
+    notify --> session
+    notify --> external
+    notify -->|启用 peers 时| peers
+    host -->|启用 peers 时| peers
+    peers --> broker["peers Broker"]
     host --> speed["speed 的模块"]
     external --> remote["GitHub 和 git 仓库"]
     reconcile -->|读取 rules.yaml| skill["skill"]
     testing["testing"] -.-> host
 ```
 
-箭头从依赖的一方指向它依赖的一方。图中只画相邻的依赖，每个模块可以依赖它下面的任何一个业务模块，不能依赖上面的。业务模块都使用 speed 的 HTTP 和数据库模块，图中只画出由 `host` 装配。`external` 是唯一在本机执行 git 命令、访问项目克隆的模块实现，也是 GitHub 与 git 访问的唯一提供方；`internal/external/github` 是 `external` 与 `train` 共用的唯一 GitHub 客户端实现，不另设子包。`train` 通过 `external` 做段校验与差异读取，并经共享客户端读写 GitHub；共享客户端的写操作只供 `train` 在启用时用于检查请求、落地和清理，其余读取保持只读。`external` 自己只读观察，也不保存 train 的目标队列、合并段或清理状态。`train` 模块缺省由 `host` 装配（`train.enabled` 缺省 `true`），显式 `train.enabled: false` 才从运行时模块列表去掉，配置即使关闭也会校验；显式关闭时模块列表、MCP 工具、路由、事件来源和后台工作都与未接入合并列车时相同，全新或纯基线数据目录的迁移和 schema 指纹也不含 train，已有数据目录记录了 train 迁移时已发布的 train 迁移仍作为休眠 schema 参与迁移和指纹，pending train 迁移照常执行，表和记录保留。`observe` 是只读投影，直接调用 `train.ManagerService` 解析项目后的 `Service` 读取视图、事件、报告与配置，也读取 `external` 的项目列表；它不持有 train 状态、不写数据库、不调用 GitHub，缺省由 `host` 装配在 `stats` 之后、`dashboard` 之前（`observe.enabled` 缺省 `true`），显式 `observe.enabled: false` 时才不装配；有效的 observe 启用要求 train 启用，train 关闭而 observe 仍有效启用时按配置错误拒绝启动，不自动关闭 observe。`observe.metrics` 缺省仍为 `false`；metrics 为 true 时要求 observe 但有效启用（缺省 observe 启用时可直接开启，显式 `observe.enabled=false` 时按配置错误拒绝），只有两者都为 true 才装配 `internal/metrics`、观察中间件与 OTel 回调，指标只挂 `api` 端点的 `/api/v1/observe/metrics`，不提供 ops `/metrics`。`LoadConfig` 给出这些生产缺省值；Go 零值 `Config{}` 与测试 Harness 仍显式保持基线关闭，这是测试隔离基线，不是生产缺省。`reconcile` 只读取 skill 的规则文件，服务的代码不依赖 skill。`testing` 用虚线，表示只在测试中装配。
+箭头从依赖的一方指向它依赖的一方。图中只画相邻的依赖，每个模块可以依赖它下面的任何一个业务模块，不能依赖上面的。除 `peers` 外，业务模块都使用 speed 的 HTTP 和数据库模块，图中只画出由 `host` 装配；`peers` 只有进程内接口，不访问数据库。`external` 是唯一在本机执行 git 命令、访问项目克隆的模块实现，也是 GitHub 与 git 访问的唯一提供方；`internal/external/github` 是 `external` 与 `train` 共用的唯一 GitHub 客户端实现，不另设子包。`train` 通过 `external` 做段校验与差异读取，并经共享客户端读写 GitHub；共享客户端的写操作只供 `train` 在启用时用于检查请求、落地和清理，其余读取保持只读。`external` 自己只读观察，也不保存 train 的目标队列、合并段或清理状态。`train` 模块缺省由 `host` 装配（`train.enabled` 缺省 `true`），显式 `train.enabled: false` 才从运行时模块列表去掉，配置即使关闭也会校验；显式关闭时模块列表、MCP 工具、路由、`notify` 的 train 事件来源和后台工作都与未接入合并列车时相同，全新或纯基线数据目录的迁移和 schema 指纹也不含 train，已有数据目录记录了 train 迁移时已发布的 train 迁移仍作为休眠 schema 参与迁移和指纹，pending train 迁移照常执行，表和记录保留。`observe` 是只读投影，直接调用 `train.ManagerService` 解析项目后的 `Service` 读取视图、事件、报告与配置，也读取 `external` 的项目列表；它不持有 train 状态、不写数据库、不调用 GitHub，缺省由 `host` 装配在 `stats` 之后、`dashboard` 之前（`observe.enabled` 缺省 `true`），显式 `observe.enabled: false` 时才不装配；有效的 observe 启用要求 train 启用，train 关闭而 observe 仍有效启用时按配置错误拒绝启动，不自动关闭 observe。`observe.metrics` 缺省仍为 `false`；metrics 为 true 时要求 observe 但有效启用（缺省 observe 启用时可直接开启，显式 `observe.enabled=false` 时按配置错误拒绝），只有两者都为 true 才装配 `internal/metrics`、观察中间件与 OTel 回调，指标只挂 `api` 端点的 `/api/v1/observe/metrics`，不提供 ops `/metrics`。`LoadConfig` 给出这些生产缺省值；Go 零值 `Config{}` 与测试 Harness 仍显式保持基线关闭，这是测试隔离基线，不是生产缺省。`reconcile` 只读取 skill 的规则文件，服务的代码不依赖 skill。`testing` 用虚线，表示只在测试中装配。
 
-`telemetry` 在 `ledger` 之上：它调用 `ledger` 读 agent 归属，调用 `session` 认出会话，被 `dashboard` 和 `stats` 调用，与 `notify`、`reconcile` 和 `observe` 互不调用。`stats` 只被 `host` 调用，读取 `reconcile`、`ledger`、`telemetry`、`session` 和 `external`，与 `dashboard`、`notify` 和 `observe` 互不调用；它从 `reconcile` 只读冲突的异常是否说明过原因。`observe` 只读取 `train` 和 `external`，不依赖 `dashboard`，与 `stats`、`telemetry`、`ledger`、`notify`、`reconcile` 互不调用；`train` 也不依赖 `observe`。`host` 按依赖把 `telemetry` 排在 `ledger` 之后启动，`stats` 排在 `reconcile` 之后，`observe` 排在 `stats` 之后、`dashboard` 之前，`train` 在启用时排在 `session` 之后、`ledger` 之前；这只是启动的次序，不是调用。
+`telemetry` 在 `ledger` 之上：它调用 `ledger` 读 agent 归属，调用 `session` 认出会话，被 `dashboard` 和 `stats` 调用，与 `notify`、`reconcile` 和 `observe` 互不调用。`stats` 只被 `host` 调用，读取 `reconcile`、`ledger`、`telemetry`、`session` 和 `external`，与 `dashboard`、`notify` 和 `observe` 互不调用；它从 `reconcile` 只读冲突的异常是否说明过原因。`observe` 只读取 `train` 和 `external`，不依赖 `dashboard`，与 `stats`、`telemetry`、`ledger`、`notify`、`reconcile` 互不调用；`train` 也不依赖 `observe`。
+
+`peers` 在最下层，是仓库里唯一导入 peers SDK 的包，不依赖任何业务模块；`peers.enabled` 缺省为 `true`，显式 `false` 时不装配。`session` 从它取得专用话题的名字，`notify` 经它列出专用话题、向会话发送唤醒消息。`notify` 在 train 启用时读取 `train` 的事件和提交合并段的会话，`train` 不依赖 `notify` 和 `ledger`。`notify` 另外向下调用 `ledger` 找合并段所属的单元和未结束单元的 assignee，调用 `session` 列出全部会话记录、读会话保存的 peers 地址，调用 `external` 数出一个 issue 上两个处理位置之间已经处理过的评论。`reconcile` 经 `Shelved` 读取 `notify` 搁置的变化，`dashboard` 经 `ReadStates` 和 `Shelved` 读取会话最近一次查询的时间、唤醒状态和认不出项目的搁置的变化。`notify` 要知道异常是否还开着，但它在 `reconcile` 之下：它声明接口 `AnomalyStates`，由 `reconcile` 实现，`notify` 不导入 `reconcile`；`notify` 先于 `reconcile` 构造，`host` 在两个模块都构造完、启动之前把实现交给 `notify`，见 [host](modules/design-host.md#对业务模块的约定)。
+
+`host` 按依赖把 `peers` 在启用时最先启动，`telemetry` 排在 `ledger` 之后，`stats` 排在 `reconcile` 之后，`observe` 排在 `stats` 之后、`dashboard` 之前，`train` 在启用时排在 `session` 之后、`ledger` 之前；这只是启动的次序，不是调用。
 
 上层需要下层的数据时直接调用；下层发生的变化由上层自己来取，下层不调用上层。
 
@@ -128,10 +143,13 @@ graph TD
         sessions -->|OTLP，遥测| service
         browser["浏览器"] -->|HTTP，只读| service
         cli["devflow 命令行"] -->|HTTP，登记项目、只读的统计| service
-        service --> data[("数据目录：数据库、日志、迁移安全快照、schema 指纹")]
+        service --> data[("数据目录：数据库、日志、迁移安全快照、schema 指纹、专用话题")]
         service -->|读取，抓取目标分支；落地写入| clones["本机的克隆和 worktree"]
         service -->|只读| rules["skill 的 rules.yaml"]
         sessions -->|提交、分支、worktree| clones
+        service -->|peers SDK：登记、列出专用话题、发送唤醒| broker["peers Broker"]
+        sessions -->|peers 工具：读出地址、加入专用话题| broker
+        broker -->|唤醒消息| sessions
     end
     service -->|读；检查请求、落地与清理写| github["GitHub"]
     sessions -->|issue、评论、PR| github
@@ -139,9 +157,11 @@ graph TD
 
 一台机器只有一个服务进程，管理全部已登记的项目（REQ-operations-001、REQ-operations-002）。服务由操作系统托管，不随会话退出（REQ-operations-003）。运行期间数据库只由服务进程打开，命令行登记项目时调用服务的接口。
 
+peers Broker 是本机另外安装的进程，不归服务管理。服务启用 peers 时作为一个 agent 登记到 SDK 缺省选中的本机 Broker，与会话的 peers 适配器用的是同一个，Broker 不在或连不上时服务照常运行，只是没有 peers 唤醒（REQ-operations-032）。话题名在已配对的 Broker 之间通用，专用话题的名字带随机串，不同机器上的服务和会话因此各在各的话题里，见 [peers](modules/design-peers.md)。
+
 服务直接使用项目在本机的克隆，不另存仓库。本地的分支、worktree 和没有推送的提交从克隆里读；目标分支在远端有变化时，用 `git fetch` 抓取这一个分支，再判断合并段有没有落地。服务在本机克隆里不创建提交，不改动分支和工作区；合并列车落地只在启用合并列车时通过 GitHub API 更新目标引用、检查请求和合并段分支，未启用时服务对 GitHub 只读，见 [external](modules/design-external.md#读取远端)。
 
-devflow 是单一的服务进程：同一个进程、同一个 SQLite 数据库和同一个 MCP 服务（`devflow`，监听 `/mcp`）承载记账、通知、对账、遥测以及缺省装配、可显式关闭的合并列车和观察面，不启动独立的合并列车进程，也不配置独立的 MCP 服务。所有 train 工具以 operationId 在 `devflow` 服务下以 `mcp__devflow__train_*` 提供，`train.watch` 只走 HTTP SSE，`train.event` 是同一 MCP 服务的 events 来源。合并段的提交、检查和落地由服务内的 `train` 模块配合共享 GitHub 客户端完成；会话仍通过工具提交合并段并登记上车。合并列车缺省装配（`train.enabled` 缺省 `true`），装配时注册其路由、MCP 工具、`train.event`、迁移和 schema 指纹贡献，所有已登记项目都使用 train 模块；显式 `train.enabled: false` 关闭时不装配 train 运行时，路由、MCP 工具、`train.event` 和后台工作都不存在，已有数据目录记录了 train 迁移时已发布的 train 迁移仍以休眠 schema 参与迁移和指纹，表和记录保留。`observe` 也缺省装配（`observe.enabled` 缺省 `true`），显式 `observe.enabled: false` 才关闭；观察面启用要求合并列车启用，`train.enabled: false` 时必须同时设置 `observe.enabled: false`，否则按配置错误拒绝启动，不自动关闭 observe。`observe.metrics` 缺省为 `false`；观察面缺省启用时 `observe.metrics: true` 可直接开启指标，显式关闭 observe 时仍按配置错误拒绝；只有观察面与指标同时启用时才装配 `metrics` 模块、观察中间件和 OTel 回调，显式关闭时不暴露 observe 路由、MCP 工具、metrics 模块、中间件或 OTel。缺省配置在已有非空基线数据库上首次启动会先保存一次迁移安全快照，再执行 train 迁移并更新 schema 指纹；空数据库不创建备份。Task 3 不发布 observe 的 OpenAPI 路径，未来 phase 4 的 fragment 使用确认的 `devflow.observe.*` 名称且仍不暴露 MCP 工具。
+devflow 是单一的服务进程：同一个进程、同一个 SQLite 数据库和同一个 MCP 服务（`devflow`，监听 `/mcp`）承载记账、通知、对账、遥测以及缺省装配、可显式关闭的合并列车和观察面，不启动独立的合并列车进程，也不配置独立的 MCP 服务。所有 train 工具以 operationId 在 `devflow` 服务下以 `mcp__devflow__train_*` 提供。同一 MCP 服务不声明任何事件类型，没有订阅推送，见[以 speed 的能力为前提](#以-speed-的能力为前提)。`notify.events` 是唯一的轮询接口，合并段的结果和目标分支的变化也作为通知经它交给会话，train 没有自己的事件接口。合并段的提交、检查和落地由服务内的 `train` 模块配合共享 GitHub 客户端完成；会话仍通过工具提交合并段并登记上车。合并列车缺省装配（`train.enabled` 缺省 `true`），装配时注册其路由、MCP 工具、`notify` 的 train 事件来源、迁移和 schema 指纹贡献，所有已登记项目都使用 train 模块；显式 `train.enabled: false` 关闭时不装配 train 运行时，路由、MCP 工具、`notify` 的 train 事件来源和后台工作都不存在，已有数据目录记录了 train 迁移时已发布的 train 迁移仍以休眠 schema 参与迁移和指纹，表和记录保留。`observe` 也缺省装配（`observe.enabled` 缺省 `true`），显式 `observe.enabled: false` 才关闭；观察面启用要求合并列车启用，`train.enabled: false` 时必须同时设置 `observe.enabled: false`，否则按配置错误拒绝启动，不自动关闭 observe。`observe.metrics` 缺省为 `false`；观察面缺省启用时 `observe.metrics: true` 可直接开启指标，显式关闭 observe 时仍按配置错误拒绝；只有观察面与指标同时启用时才装配 `metrics` 模块、观察中间件和 OTel 回调，显式关闭时不暴露 observe 路由、MCP 工具、metrics 模块、中间件或 OTel。缺省配置在已有非空基线数据库上首次启动会先保存一次迁移安全快照，再执行 train 迁移并更新 schema 指纹；空数据库不创建备份。Task 3 不发布 observe 的 OpenAPI 路径，未来 phase 4 的 fragment 使用确认的 `devflow.observe.*` 名称且仍不暴露 MCP 工具。
 
 ## 模块间调用关系
 
@@ -154,12 +174,15 @@ devflow 是单一的服务进程：同一个进程、同一个 SQLite 数据库�
 | `external` | 共享 GitHub 客户端 | `train` | `internal/external/github`；`external` 与 `train` 共用同一实现，`train` 用它读取和写入检查请求、目标分支与清理，写操作只在 train 启用时可用（`train.enabled` 缺省 `true`，显式 `false` 关闭）；`external` 不保存任何 train 状态 |
 | `external` | 外部情况 | `ledger`、`notify`、`reconcile`、`stats` | 最近一次观察的结果，以及每个来源最近读成功的那一轮开始的时刻和读不到的时段 |
 | `external` | 外部变化 | `ledger`、`notify` | 新评论、目标分支移动、目标分支 CI 的结束、失败和恢复，按次序读取 |
+| `external` | 已处理的评论 | `notify` | `notify` 给出一个 issue、external 处理位置的上下界和要排除的序号，返回下界之后、上界及之前、不在排除之列的评论的条数和最近一条的时间；排除的是 `notify` 搁置的外部变化 |
+| `external` | 有评论的 issue | `notify` | 升级时列出有升级之前的评论的每个 issue，`notify` 在迁移阶段为它们各建一条评论位置 |
 | `external` | 查提交 | `ledger`、`reconcile` | 提交是否存在、是否在目标分支上，哪些提交从某个提交不可达，一个合并段含哪些提交 |
 | `external` | 改动规模 | `ledger` | 一段改动有几个提交，代码、测试、文档和生成的文件各增加、删除多少行 |
 | `external` | 立即观察 | `reconcile` | 不等下一轮，马上重新读取一个项目 |
 | `external` | 写入的提交 | `ledger` | 一个提交改掉和删掉的行在它之前由哪些提交写入，供代码追溯 |
 | `session` | 识别调用者 | 全部提供工具的模块 | 一次请求来自哪个会话、默认指哪个项目；observe 的 JSON 路由不使用会话默认项目 |
 | `session` | 查会话 | `ledger`、`notify`、`reconcile`、`dashboard`、`stats` | 名字与会话编号互查，编号用于保存，名字用于显示；最近一次登记名字的时刻 |
+| `session` | 会话记录和 peers 地址 | `notify` | 列出全部会话记录，供每个会话最近一次查询的时间和唤醒状态逐条给出；一个会话保存的 peers 地址，以及全部会话的地址 |
 | `session` | 由标识查会话 | `telemetry` | 标识属于哪个会话，已被接替的标识也算 |
 | `telemetry` | 最近收到遥测的时刻 | `dashboard` | 每个会话最近一次收到并写入的遥测是什么时候到达的 |
 | `telemetry` | 回放的活动和明细 | `dashboard` | 会话按时间段的活动、每日汇总、原始的明细、每天丢弃的条数，以及原始遥测从什么时候起还在 |
@@ -168,22 +191,29 @@ devflow 是单一的服务进程：同一个进程、同一个 SQLite 数据库�
 | `ledger` | 查询账 | `notify`、`reconcile`、`dashboard`、`stats`、`telemetry` | 条目和推导出来的当前状态、事件和它们的自报内容、改动规模、依赖是否满足、待定事项、决策、等待记录、agent 归属、引入于和代码追溯的结果、统计信息，以及本机有没有进行中的工作 |
 | `ledger` | 一段时间的经过 | `dashboard`、`stats` | 时间段里的事件和它们登记的起因，某一时刻各条目的状态，按结束的时刻选出的条目 |
 | `ledger` | 账的变化 | `notify`、`reconcile`、`telemetry` | 登记和更正的事件、得出的改动规模、依赖变为满足或不满足、任务的单元全部结束、待定事项有结果、agent 归属的登记和撤销，按次序读取 |
-| `ledger` | 提交属于哪个单元 | `notify`、`reconcile` | 由登记过的合并段和落地提交得出 |
+| `ledger` | 提交属于哪个单元 | `notify`、`reconcile` | 由登记过的合并段和落地提交得出；`notify` 另外按 train 合并段的分支和末端提交找到登记了上车、没有删除的单元 |
+| `ledger` | 未结束单元的 assignee | `notify` | 一个项目里未结束单元的 assignee，供目标分支的通知 |
 | `ledger` | 条目的写法 | `reconcile` | 把条目编号和 issue 的写法换成条目 |
 | `ledger` | 登记决策 | `reconcile` | 说明异常的原因时，在同一个事务里记入账 |
-| `notify` | 发出通知 | `reconcile` | 在同一个事务里，把一组同类异常作为一条通知保存下来 |
+| `notify` | 发出通知 | `reconcile` | 在同一个事务里，把一组同类异常作为一条通知保存下来；调用方在事务提交之后通知 `notify`，由它唤醒接收者 |
+| `notify` | 搁置的变化 | `reconcile`、`dashboard` | 处理器搁置的全部变化和各自所属的项目；`reconcile` 据此提出 `notification-shelved`，`dashboard` 显示认不出项目的 |
+| `notify` | 会话的查询和唤醒 | `dashboard` | 每条会话记录最近一次调用 `notify.events` 的时间和唤醒状态 |
+| `reconcile` | 异常的状态 | `notify` | 一组异常编号里已经说明原因或已经消失的；接口由 `notify` 声明、`reconcile` 实现，`host` 在两个模块都构造完、启动之前交给 `notify`；没有交给时 `notify` 省略 `closed_anomalies` |
 | `reconcile` | 当前的异常 | `dashboard` | 异常清单，包括服务自己的故障 |
 | `reconcile` | 自报内容的质量 | `dashboard` | 近一段时间应当写的、漏写的、不一致的处数和更正的次数 |
 | `reconcile` | 异常的历史和停机的时段 | `dashboard` | 一段时间里成为过异常的全部异常，以及服务没有运行的时段 |
 | `reconcile` | 冲突的说明 | `stats` | Bug 修复单元的引入于与代码追溯冲突的异常是否说明过原因，以及原因 |
-| `train` | `ManagerService` 与按项目的 `Service` | `host`、`observe` | 由 `host` 装配、按项目解析；`observe` 只调用只读的 status、events、report、config；`ManagerService` 还提供 Start、Stop、Resolve |
+| `train` | `ManagerService` 与按项目的 `Service` | `host`、`observe` | 由 `host` 装配、按项目解析；`observe` 只调用状态、事件、报告和配置的只读读取；`ManagerService` 还提供 Start、Stop、Resolve |
+| `train` | 事件来源 | `notify` | 按 `train_events` 的编号顺序读某个编号之后的事件，带所属项目和引起事件的会话；合并段的事件另带合并段的分支、末端提交和提交它的会话，这几项读自事件行的内部列，不依赖合并段记录；仍保留的最早编号和最新编号；事件写入之后的信号 |
+| `peers` | 专用话题 | `session` | `Topic`：专用话题的名字，放进登记和改名的应答 |
+| `peers` | 列出和发送 | `notify` | `Registered`：服务是否已经登记到 Broker 并加入专用话题；`OnRegistered`：每次登记成功时调用的回调，回调都返回之后 `Registered` 才为真，回调里不调用本模块的方法，见 [peers](modules/design-peers.md)；`Members`：专用话题里除服务自己之外的[唯一地址](../glossary.md)；`Send`：向一个地址发送一条消息，区分目标不在、目标不在同一个话题和消息没写进去这几种错误 |
 | `observe` | 只读观察接口 | `host`、Dashboard/CLI 的 HTTP 调用方 | `api` 端点的四个 JSON 只读路由和可选的 Prometheus 指标路由；不导出为 MCP 工具，不持有状态 |
 | `dashboard` | 网页文件 | `host` | 用来装配网页的端点 |
 | `stats` | 统计接口和渲染 | `host` | 两个只读接口挂在 `api` 端点上；命令行用它的渲染函数输出表格和 CSV |
 
 推导只做一次：当前状态、是否已结束、依赖是否满足、正被哪一步的依赖挡住和平时用时都由 `ledger` 算出，其他模块不从事件重新推导。
 
-下面是单元落地之后的调用次序：
+下面是单元落地之后的调用次序，落地的通知编号是 42：
 
 ```mermaid
 sequenceDiagram
@@ -200,14 +230,15 @@ sequenceDiagram
     L->>L: 同一事务：登记 landed、用时，追加账的变化
     L-->>N: 唤醒
     N->>N: 同一事务：查表、保存通知和名单、前移处理位置
+    N-->>E: 提交之后经 peers 唤醒：New notifications up to 42. Call notify.events with woken=42.
     L-->>R: 唤醒
     R->>R: 下一轮核对时，分支和 issue 还没有清理
-    E->>N: 下一次查询：notify.list，带上最后收到的编号
+    E->>N: notify.events：after 写最后收到的编号，因唤醒而来的另带 woken=42
     N-->>E: 立即返回：单元落地
     Note over R: 超过宽限时间仍没有清理才提出异常
 ```
 
-唤醒只让下一步尽快开始，不携带内容，漏掉也不影响结果：`ledger`、`notify` 和 `reconcile` 启动时和之后定时从自己的处理位置继续读取。
+模块之间的唤醒只让下一步尽快开始，不携带内容，漏掉也不影响结果：`ledger`、`notify` 和 `reconcile` 启动时和之后定时从自己的处理位置继续读取。对会话的唤醒同样只缩短延迟：没有 peers 或者唤醒失效的会话，下一次轮询取得同样的通知，见 [notify](modules/design-notify.md)。
 
 ## 数据流
 
@@ -220,15 +251,21 @@ flowchart LR
     ledger --> lchanges["账的变化"]
     lchanges --> lookup["notify 查表"]
     echanges -->|评论、CI 失败和恢复| lookup
+    tevents["train 的事件"] -->|合并段失败、作废和落地被拒，目标分支的变化，列车空出位置| lookup
     lookup --> notifications["通知和名单"]
+    lookup -->|连续失败的| shelf["搁置的变化"]
     ledger --> check["reconcile 核对"]
     facts --> check
+    shelf --> check
     rules["rules.yaml"] --> check
     check --> anomalies["异常清单"]
     anomalies -->|新出现的| notifications
-    notifications --> list["会话用 notify.list 查询"]
+    notifications --> wake["唤醒：peers 消息"]
+    notifications --> list["会话用 notify.events 查询"]
+    wake --> list
     ledger --> page["Dashboard"]
     anomalies --> page
+    list -->|最近一次查询| page
     otlp["Claude Code 发出遥测"] --> queue["telemetry 的队列"]
     queue -->|写者分批| tstore["原始遥测和汇总"]
     lchanges -->|agent 归属| tstore
@@ -242,13 +279,16 @@ flowchart LR
     anomalies -->|冲突的说明| statsn
 ```
 
-通知有三个来源：
+通知的来源如下：
 
 - 账的变化。会话登记一件事，`ledger` 在写入的事务里比较前后的推导结果，把依赖变为满足或不满足、任务的单元全部结束一并追加为变化。变化在当时就已确定，之后账再改变也不影响它，`notify` 不需要自己推导。
-- 外部变化。`external` 比较前后两次观察，追加新评论、CI 失败和恢复。落地不从这里直接通知，先由 `ledger` 登记，再作为账的变化通知。
+- 外部变化。`external` 按历史增量读取上一位置之后的评论和目标分支上结束的 CI，追加新评论、CI 失败和恢复，见 [external](modules/design-external.md)。落地不从这里直接通知，先由 `ledger` 登记，再作为账的变化通知。
+- train 的事件。启用 train 时，`train` 写入事件之后发信号，`notify` 立即处理其中合并段失败、作废和落地被拒，目标分支的变化，以及满员的列车空出位置。合并段落地不从这里通知，由 `ledger` 登记落地之后作为账的变化通知。
 - 异常。`reconcile` 核对之后，把新出现的异常交给 `notify` 保存为通知。
 
-`notify` 处理每条变化时查[事件与接收者的表](modules/design-notify.md)，取条目当时的 owner 和 assignee，得出名单。名单为空的不产生通知，也不占用编号。
+`notify` 处理每条变化时查[事件与接收者的表](modules/design-notify.md)，按事件的种类得出名单：账的变化、外部变化和异常取条目当时的 owner 和 assignee；train 的合并段事件取账上上车记录所属单元的 owner 和 assignee，再加上提交合并段的会话；train 的目标分支事件取项目里条目的 owner 和未结束单元的 assignee；train 的事件去掉引起它的会话，`target-capacity-available` 除外。名单为空的不产生通知，也不占用编号。同一条变化持续处理失败的，`notify` 把它[搁置](../glossary.md)，继续处理后面的变化，`reconcile` 为有搁置的变化的项目提出异常。
+
+通知提交之后，`notify` 经 peers 唤醒有有效地址的接收者，见 [notify](modules/design-notify.md)。会话查询时带着自己保存的最后收到的编号，服务不记录会话读到了哪里，只记每个会话最近一次查询的时间，Dashboard 显示它。
 
 异常有两种触发方式：每个核对周期核对全部项目；账的变化里出现任务完成时，立即核对这个任务和它的单元。立即核对之前先重新观察一次外部系统，因为清理和关闭 issue 刚刚发生。
 
@@ -278,7 +318,7 @@ flowchart LR
 
 工具失败时返回统一错误响应（`application/problem+json`），MCP 客户端看到的是标为错误的工具结果。所有模块（包括 `train` 和 `observe`）只用一种错误类型 `internal/apperr.Error`。`type` 的唯一前缀是 `urn:devflow:` 加错误码，`detail` 用英文写明原因和有关的值，例如已登记的项目有哪些。每个错误码在 `internal/apperr` 的统一目录里对应一个状态码和默认标题；没有另外指定标题的错误用这个默认标题。下表是全部 29 个错误码：
 
-`apperr.Error` 保留 `Code`、`Detail` 和 `Cause`，另外可带发生处的 `Title`、放在错误响应顶层的扩展字段 `Extensions`，以及响应头 `Headers`。配置校验错误不单独成类型：`apperr.NewConfigError` 返回错误码为 `config-error` 的 `*apperr.Error`，`ConfigParts()` 取出键、值和原因，错误文字仍是 `config-error: <key> (<value>): <reason>`。`host` 只注册一个 `speedhttp.ErrorResponder`，由 `apperr.Module()` 提供，扩展字段、响应头和 JSON 编码都由它写出，`train` 的 watch 失败和 `observe` 的错误也交给它。入口端点是 `otel` 的请求由同一个响应器写 `google.rpc.Status` 的 protobuf，`Content-Type` 为 `application/x-protobuf`：端点由 `speedhttp.EntryOf(ctx)` 读出，端点名取自共享常量 `apperr.OTLPEndpointName`；HTTP 状态取自 `Problem.Status`，小于 200 或大于 599 时仍归为 500；`message` 依次取非空的 `Detail`、`Title` 和状态文字，不带 `Cause`、扩展字段或会话标识；`Status` 的 `code` 和 `details` 不设置；`Error.Headers` 中的其他响应头照常写出，`Content-Type` 由响应器设置。其他端点和上下文中没有 Entry 的调用仍写 `application/problem+json`。`EntryOf` 报告的是请求进入本进程时的入口端点，从其他端点经进程内派发转到 `otel` 的请求仍按来源端点写 `application/problem+json`。`github.Error`（`internal/external/github.Error`）留在共享客户端内部，不引入 `apperr`；在 `train` 边界映射成 `*apperr.Error`：`Auth` 映射到 `auth-error`，`RateLimited` 映射到 `rate-limited` 并保留 `Retry-After`，`BranchProtected` 映射到 `branch-protected`（409），`NotFound` 映射到 `not-found`，`Conflict` 映射到 `conflict`，其余映射到 `github-error`。`external` 也通过共享客户端读取 GitHub，它的 GitHub 读取失败在 `external` 边界映射为 `external-unavailable`（仓库或分支不存在等确定的调用输入错误映射为 `invalid-argument`），取得凭据失败映射为 `auth-error`，不会产生 train 的 `conflict`、`branch-protected` 或 `rate-limited` 等错误码。依赖不可用时统一用 `external-unavailable`。
+`apperr.Error` 保留 `Code`、`Detail` 和 `Cause`，另外可带发生处的 `Title`、放在错误响应顶层的扩展字段 `Extensions`，以及响应头 `Headers`。配置校验错误不单独成类型：`apperr.NewConfigError` 返回错误码为 `config-error` 的 `*apperr.Error`，`ConfigParts()` 取出键、值和原因，错误文字仍是 `config-error: <key> (<value>): <reason>`。`host` 只注册一个 `speedhttp.ErrorResponder`，由 `apperr.Module()` 提供，扩展字段、响应头和 JSON 编码都由它写出，`train` 和 `observe` 的错误也交给它。入口端点是 `otel` 的请求由同一个响应器写 `google.rpc.Status` 的 protobuf，`Content-Type` 为 `application/x-protobuf`：端点由 `speedhttp.EntryOf(ctx)` 读出，端点名取自共享常量 `apperr.OTLPEndpointName`；HTTP 状态取自 `Problem.Status`，小于 200 或大于 599 时仍归为 500；`message` 依次取非空的 `Detail`、`Title` 和状态文字，不带 `Cause`、扩展字段或会话标识；`Status` 的 `code` 和 `details` 不设置；`Error.Headers` 中的其他响应头照常写出，`Content-Type` 由响应器设置。其他端点和上下文中没有 Entry 的调用仍写 `application/problem+json`。`EntryOf` 报告的是请求进入本进程时的入口端点，从其他端点经进程内派发转到 `otel` 的请求仍按来源端点写 `application/problem+json`。`github.Error`（`internal/external/github.Error`）留在共享客户端内部，不引入 `apperr`；在 `train` 边界映射成 `*apperr.Error`：`Auth` 映射到 `auth-error`，`RateLimited` 映射到 `rate-limited` 并保留 `Retry-After`，`BranchProtected` 映射到 `branch-protected`（409），`NotFound` 映射到 `not-found`，`Conflict` 映射到 `conflict`，其余映射到 `github-error`。`external` 也通过共享客户端读取 GitHub，它的 GitHub 读取失败在 `external` 边界映射为 `external-unavailable`（仓库或分支不存在等确定的调用输入错误映射为 `invalid-argument`），取得凭据失败映射为 `auth-error`，不会产生 train 的 `conflict`、`branch-protected` 或 `rate-limited` 等错误码。依赖不可用时统一用 `external-unavailable`。
 
 | 错误码 | 状态码 | 默认标题 | 含义 |
 |---|---|---|---|
@@ -324,21 +364,22 @@ flowchart LR
 - Dashboard 的路由只接受读取请求。回放、统计、observe 和 observe metrics 的接口同样只读，不需要会话标识，不导出为 MCP 工具；observe 的 JSON 路由要求显式 `project`，metrics 可选 `project` 并在样本上标出项目；能连上监听地址的人都能看到会话用量、缺陷来源、合并列车视图和指标。
 - 接收遥测的地址同样没有认证，只保存带已知会话标识的记录，不认识的丢弃。监听地址不是本机回环时，会话标识随遥测和 MCP 请求一样在网络上明文传输。遥测里的提示词、回复、工具的参数和输出、费用、skill 名，以及账号和机器的信息都不保存，见 [telemetry](modules/design-telemetry.md#保存的内容)。
 - issue、评论和提交说明来自外部，通知和 Dashboard 只把它们当作文字展示。
+- 服务经 peers 发出的消息只写通知编号，或者请会话重新上报地址，不带通知的内容；伪造这样的消息，后果是会话多查询一次或多上报一次；发给已经被接替、还在运行的旧进程时，它重新上报得到 `taken-over` 而停下，它本来就该停。服务对发给它的 peers 消息一律不接收。会话的 peers 地址对服务是不透明的字符串，不写进日志，见 [peers](modules/design-peers.md)、[session](modules/design-session.md#peers-地址)。
 
 ### 数据一致性与事务边界
 
-全部持久化的数据在同一个 SQLite 数据库里。每张表只由一个模块写入，其他模块需要写入时，调用它提供的方法，并传入自己的事务。
+除数据目录里的 `peers.topic` 文件外，全部持久化的数据在同一个 SQLite 数据库里。每张表只由一个模块写入，其他模块需要写入时，调用它提供的方法，并传入自己的事务。
 
 以下各项必须在同一个事务里完成：
 
 1. 登记的内容、由它得出的用时、推导结果的变化，以及追加的变化记录。
 2. 外部情况的更新和追加的外部变化。
-3. 处理一条变化得到的结果和前移的处理位置。崩溃之后，这条变化要么已经处理，要么重新处理，不会产生两份结果（REQ-notice-028）。任务完成引起的立即核对例外：它的位置只放在内存里，中途停止的不重做，由定时核对按宽限时间提出，见 [reconcile](modules/design-reconcile.md#并发与事务边界)。
+3. 处理一条变化得到的结果和前移的处理位置。崩溃之后，这条变化要么已经处理，要么重新处理，不会产生两份结果（REQ-notice-028）。搁置一条变化时，记进搁置表和前移处理位置同样在一个事务里。任务完成引起的立即核对例外：它的位置只放在内存里，中途停止的不重做，由定时核对按宽限时间提出，见 [reconcile](modules/design-reconcile.md#并发与事务边界)。
 4. 新异常标为已通知和它的通知。
 5. 说明原因得到的决策和异常的去除。
 6. 一批原始遥测和由它更新的汇总、token 的归属合计。遥测的写事务不涉及账的表，账的写事务也不涉及遥测的表；遥测的写者读 agent 归属和账的变化用单独的只读事务，处理到的位置与重新计算的结果同事务提交。
 
-访问 GitHub 和执行 git 命令都不得在事务里进行，否则会挡住其他写入。需要外部情况才能登记的，先查清，再开事务，在事务里重新检查账上的条件。
+访问 GitHub、执行 git 命令和经 peers 发送消息都不得在事务里进行，否则会挡住其他写入。需要外部情况才能登记的，先查清，再开事务，在事务里重新检查账上的条件。通知的唤醒在保存它的事务提交之后才发出，没有提交的通知不唤醒任何会话。
 
 `external` 读不到外部系统时，提交是否存在可能没有答案。这时照常登记，因为只有不可能属实的内容才拒绝。
 
@@ -347,9 +388,9 @@ flowchart LR
 ### 并发模型
 
 - 工具调用并发处理。写事务由 SQLite 逐个执行，开始时就取得写锁，所以先检查后写入之间不会插入别的写入。
-- 业务模块的后台工作有：`external` 的观察、`ledger` 的落地登记和改动规模的计算、`ledger` 的代码追溯、`notify` 的变化处理、`reconcile` 的核对、`telemetry` 的写入、归属的重新计算和清理。每个只有一个执行者；观察可以同时进行几个项目，同一个项目不重叠。
+- 业务模块的后台工作有：`external` 的观察、`ledger` 的落地登记和改动规模的计算、`ledger` 的代码追溯、`notify` 的变化处理、搁置的变化的重试和唤醒的发送、`peers` 向 Broker 的登记和重连、`reconcile` 的核对、`telemetry` 的写入、归属的重新计算和清理。每个只有一个执行者；观察可以同时进行几个项目，同一个项目不重叠。
 - 接收遥测的处理函数并发执行，不写数据库，只把记录放进 `telemetry` 的队列。
-- `notify` 按次序处理变化，前一条提交之后才处理后一条，所以通知编号的次序就是处理的次序（REQ-notice-024）。账的变化和外部变化各有自己的次序，两者之间按发生时间先后处理。
+- `notify` 按次序处理变化，前一条提交之后才处理后一条，所以通知编号的次序就是处理的次序（REQ-notice-024）。账的变化、外部变化和 train 的事件各有自己的次序和处理位置，相互之间按发生时间先后处理；搁置的变化重试成功时，按重试的时刻得到编号。
 - 工具都在有限的时间内应答。要等外部系统的调用，在会话断开连接或者服务开始停止时立即结束等待。
 
 ### 时间
@@ -365,9 +406,10 @@ flowchart LR
 | 部分 | 恢复的办法 |
 |---|---|
 | 登记和查询 | 一次调用没有完成就没有留下任何内容；会话重试，重复登记返回原来那条（REQ-ledger-015） |
-| 外部观察 | 从上次读到的评论继续读取；目标分支和 CI 直接比较停机前后的情况（REQ-operations-017） |
+| 外部观察 | 评论从上次的位置、目标分支的 CI 从上次的位置和还没结束的运行的跟踪表按历史继续读取，停机多久都从位置继续，读不完的分几轮读，停机期间结束的 CI 结果照样产生失败和恢复；只有位置无法解析时从当前时刻重新定基线；从不按历史读取 CI 的版本升级之后，第一次启动按定基线处理，升级之前还没结束的运行直接记进跟踪表，见 [external](modules/design-external.md)；目标分支直接比较停机前后的末端（REQ-operations-017、REQ-operations-035） |
 | 落地 | 对全部登记过上车、之后没有下车和落地的合并段重新判断，不依赖停机期间的变化 |
-| 通知 | 从处理位置继续；没收到的由会话下一次查询取得 |
+| 通知 | 从处理位置继续；启动时重试一次搁置的变化，并给每个有查询之后新增通知的会话补发一次唤醒的信号，`peers` 每次登记成功时 `notify` 先列一次专用话题，再补发一次；没收到的由会话下一次查询取得 |
+| 唤醒 | peers 的 Broker 不在或连不上时 peers 通道不生效，`peers` 在后台重连；地址的失效状态只在内存里，重启之后由 `notify` 在 `peers` 每次登记成功之后列出的专用话题重新得出：保存的地址不在列表里的一律判为失效，话题重新生成、话题文件丢失、数据库换回和 Broker 重启之后够不着的地址都这样认出。期间会话照常轮询 |
 | 对账 | 发现时间、已通知和已说明的记录保留；停机的时段不计时 |
 | 遥测 | 停机期间会话发出的遥测丢失，不补收；恢复之后照常接收，按会话标识归到原来的会话 |
 | train | 启用的 train 从 SQLite 恢复快照、事件与 pending 动作，由下一 tick 核实 GitHub head、重试持久化意图；observe 不持有状态，不需要恢复 |
@@ -388,7 +430,7 @@ flowchart LR
 
 ### 性能与容量目标
 
-- 会话登记之后 1 秒之内，接收者查询就能得到由它产生的通知。空闲的会话每 10 分钟查询一次，所以通知在大约 10 分钟之内到达。
+- 会话登记之后 1 秒之内，接收者查询就能得到由它产生的通知。空闲的会话没有生效的唤醒通道时每 2 分钟查询一次，有的每 10 分钟一次，所以唤醒没有到达时，通知最晚也在 10 分钟之内取得；唤醒通道只缩短这个延迟。周期由 skill 规定，见 [skill](modules/design-skill.md#查询通知)。
 - 外部变化在一个观察间隔加一次读取的时间之内发现。
 - 查询工具和 Dashboard 的数据接口在 1 万个条目、10 万个事件的账上，P95 不超过 200 毫秒。
 - 遥测在接收时，会话登记的写入延迟 P99 比没有遥测时增加不超过 100 毫秒；正常情况下单次登记不超过 250 毫秒。
@@ -398,9 +440,20 @@ flowchart LR
 - 代码追溯在单元落地之后由后台的执行者进行，每次 `Blame` 最长 30 秒，一件落地每一轮最长 2 分钟，没有追溯完的以后再算，不推迟落地的登记。
 - 读取 GitHub 使用条件请求，没有变化的内容不消耗配额。剩余配额不足时拉长间隔，不影响其他程序使用同一个账号。
 
+### 以 speed 的能力为前提
+
+speed 没有、不够用或者行为不对的地方，devflow 不自己补一套，需求提给 speed。与提给 speed 的能力重叠的部分，设计和实现都等 speed，不先自建再替换；speed 不阻塞的部分先做（[ADR-speed-capabilities](../adr/adr-speed-capabilities.md)）。下表列出等 speed 的全部部分和各自等的是什么，各模块文档在相关处引用本节。
+
+| 等 speed 的部分 | 等的是什么 |
+|---|---|
+| `notify.event` 订阅 | 事件来源从订阅请求的上下文得知订阅者；事件写出的结果告诉事件来源；应用能要求立即重新核对；处理链能认出订阅核对；订阅结束时客户端收到应用给的原因 |
+| 服务端的已读位置和确认规则，通知编号随启动抬高，Dashboard 的未读条数和关注条件，交付时延指标 | speed 的持久的、按提交顺序的变更日志。这部分建在它上面，轮询接口仍由 devflow 提供 |
+
+在这些部分到位之前，会话读到哪里只记在会话自己的上下文里，压缩上下文或者重启之后可能重读或者漏读；没有订阅推送，唤醒只有 peers 一条通道。
+
 ## 架构不变量
 
-1. 依赖只从上往下：`host`、`dashboard`、`observe`、`stats`、`reconcile`、`notify`、`telemetry`、`ledger`、`train`、`session`、`external`；条件装配的 `observe`、`train` 未启用时不存在。`telemetry` 只调用 `ledger` 和 `session`，只被 `dashboard` 和 `stats` 调用；`stats` 只被 `host` 调用；`observe` 只调用 `train` 和 `external`，只被 `host` 装配；`train` 只调用 `session` 和 `external`（含共享 GitHub 客户端），只被 `host`、`observe` 调用。下层不调用上层。
+1. 依赖只从上往下：`host`、`dashboard`、`observe`、`stats`、`reconcile`、`notify`、`telemetry`、`ledger`、`train`、`session`、`external`、`peers`；条件装配的 `observe`、`train`、`peers` 未启用时不存在。`telemetry` 只调用 `ledger` 和 `session`，只被 `dashboard` 和 `stats` 调用；`stats` 只被 `host` 调用；`observe` 只调用 `train` 和 `external`，只被 `host` 装配；`train` 只调用 `session` 和 `external`（含共享 GitHub 客户端），只被 `host`、`observe`、`notify` 调用；`peers` 不调用任何业务模块，只被 `host`、`session`、`notify` 调用；`notify` 不导入 `reconcile`，异常的状态经 `host` 注入的 `AnomalyStates` 读取。下层不调用上层。
 2. 除合并列车的检查请求、落地和清理外，服务对 GitHub 只读；共享 GitHub 客户端仅供 `train` 在启用时（`train.enabled` 缺省 `true`，显式 `false` 关闭）于这些操作中写 GitHub 的分支、检查和引用，这是唯一写入例外；显式关闭 train 时服务仍只读 GitHub。在用户的 git 仓库里只读取和抓取目标分支，不创建提交，不改动分支和工作区。
 3. 只有 `external` 实现和暴露 GitHub 和 git 访问；`internal/external/github` 是 `external` 与 `train` 共用的唯一 GitHub 客户端实现，共享客户端的写操作只供 `train` 使用；`train` 只经共享客户端访问 GitHub，`external` 不保存 train 状态，其他业务模块不直接导入 GitHub 或 git 客户端。
 4. 一张表只有一个模块写入。
@@ -412,22 +465,26 @@ flowchart LR
 10. 数据库只由持有单例锁的进程打开。
 11. 接收遥测的处理函数不写数据库；遥测只由 `telemetry` 的一个写者分批写入。
 12. `observe` 只投影 `train` 的只读结果，不持有 train 状态、不写表、不调用 GitHub；observe 路由与中间件在有效的 `observe.enabled`（缺省 `true`，显式 `false` 关闭）下装配，metrics 与 OTel 只在 `observe.metrics` 同时为 `true` 时装配；observe 启用要求 train 启用，二者关系由配置校验保证。
+13. 服务不约定也不解释会话名，任何功能都不靠会话名去对应别的系统里的名字；会话的 peers 地址对服务是不透明的字符串。
+14. 只有 `peers` 导入 peers SDK。
+15. 会话要得知的事只有一份数据，即通知：读取和唤醒都围绕通知编号，服务不另给会话提供与它平行的事件接口；轮询始终可用。
 
 ## 实现状态
 
 | 模块 | 状态 |
 |---|---|
-| [host](modules/design-host.md) | 已实现 |
-| [dashboard](modules/design-dashboard.md) | 已实现 |
+| [host](modules/design-host.md) | 部分实现 |
+| [dashboard](modules/design-dashboard.md) | 部分实现 |
 | [stats](modules/design-stats.md) | 已实现 |
-| [observe](modules/design-observe.md) | 已实现（#420、#468 的 #469 至 #471；缺省装配，显式 `observe.enabled: false` 关闭，OpenAPI fragment 延后 phase 4） |
-| [train](modules/design-train.md) | 已实现（缺省装配，显式 `train.enabled: false` 关闭；已有 train 迁移时关闭只停运行时、schema 休眠） |
+| [observe](modules/design-observe.md) | 部分实现（#420、#468 的 #469 至 #471；缺省装配，显式 `observe.enabled: false` 关闭，OpenAPI fragment 延后 phase 4） |
+| [train](modules/design-train.md) | 部分实现（缺省装配，显式 `train.enabled: false` 关闭；已有 train 迁移时关闭只停运行时、schema 休眠） |
 | [github](modules/design-github.md) | 已实现（`internal/external/github` 共享客户端，external 与 train 共用） |
-| [reconcile](modules/design-reconcile.md) | 已实现 |
-| [notify](modules/design-notify.md) | 已实现 |
+| [reconcile](modules/design-reconcile.md) | 部分实现 |
+| [notify](modules/design-notify.md) | 部分实现 |
 | [telemetry](modules/design-telemetry.md) | 已实现 |
-| [ledger](modules/design-ledger.md) | 已实现 |
-| [session](modules/design-session.md) | 已实现 |
-| [external](modules/design-external.md) | 已实现 |
-| [skill](modules/design-skill.md) | 已实现 |
+| [ledger](modules/design-ledger.md) | 部分实现 |
+| [session](modules/design-session.md) | 部分实现 |
+| [external](modules/design-external.md) | 部分实现 |
+| [peers](modules/design-peers.md) | 未实现 |
+| [skill](modules/design-skill.md) | 部分实现 |
 | [testing](modules/design-testing.md) | 部分实现 |

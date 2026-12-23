@@ -8,6 +8,7 @@
 
 - 按顺序快进落地。
 - 前序落地与作废对后续合并段的影响。
+- 落地被目标分支的保护规则拒绝时的记录。
 - 绕过合并列车直接修改 target 时的处理。
 - 断枝的进入、修复与退出。
 
@@ -16,6 +17,7 @@
 - 回滚已经落地的内容；它作为新的紧急修复提交处理。
 - 分支保护与仓库权限的配置。
 - target 分支的创建与删除。
+- 把落地、断枝和目标分支的变化告知会话，见[通知](prd-notice.md)。
 
 ## 参与者
 
@@ -92,9 +94,9 @@ target 自身的检查失败时，系统必须进入断枝并暂停普通提交�
 
 ### REQ-landing-009
 
-落地后系统必须通知调用方，并提供落地提交范围。
+落地后系统必须提供落地的合并段、落地提交范围与落地时间。
 
-- **验收**：调用方能读到落地合并段、落地提交范围与落地时间；报告与事件都包含 `base` 与 `head`、`landed_at` 和耗时。
+- **验收**：调用方能从报告读到落地合并段、落地提交范围与落地时间；报告与事件都包含 `base` 与 `head`、`landed_at` 和耗时。会话怎样得知落地，见[通知](prd-notice.md)。
 - **状态**：已实现
 - **端到端测试**：`internal/host/l3/train_normal_journey_test.go` `TestNormalJourney`、`internal/testkit/l2/train/retention_test.go` `TestRetention`
 
@@ -105,6 +107,14 @@ target 自身的检查失败时，系统必须进入断枝并暂停普通提交�
 - **验收**：落地后检查请求关闭，临时分支删除；target 上的提交不受影响；清理动作中断或结果未知时，重启后按持久化动作对账，不重复破坏目标分支内容。
 - **状态**：已实现
 - **端到端测试**：`internal/host/l3/train_normal_journey_test.go` `TestNormalJourney`、`internal/host/l3/train_crash_recovery_test.go` `TestCrashRecoveryLandingCleanupActions`
+
+### REQ-landing-011
+
+已通过的合并段落地被目标分支的保护规则拒绝时，系统必须记下一条阻塞事件；同一个合并段的阻塞原因不变时不重复记。
+
+- **验收**：目标分支声明了必需检查，合并段通过后落地被 GitHub 以必需检查保护拒绝：合并段保持通过，target 不变，事件里出现一条 `segment_blocked`，带合并段编号、阻塞原因 `branch_protected` 与 GitHub 的消息，经 `observe.changes` 读得到；快照里该段的阻塞原因同样是 `branch_protected`。之后的 tick 再次以同样的原因被拒绝，不产生新的 `segment_blocked`，GitHub 的消息与上一次不同也不产生；两次拒绝之间有一次落地因限流或网络错误失败，之后再以同样的原因被拒绝，也不产生；保护修好后合并段照常落地。会话怎样得知落地被拒绝，见[通知](prd-notice.md)。
+- **状态**：未实现
+- **端到端测试**：未实现
 
 ## 外部接口需求
 
