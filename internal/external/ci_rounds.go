@@ -2,6 +2,7 @@ package external
 
 import (
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -309,4 +310,263 @@ func ciRunEarlier(left, right ciRun) bool {
 		return left.ID < right.ID
 	}
 	return left.URL < right.URL
+}
+
+// ciRunSnapshotState is one run's state at a point in time, derived from the
+// stored attempts and the run's current GitHub state.
+type ciRunSnapshotState struct {
+	run        ciRun
+	ended      bool
+	failed     bool
+	end        time.Time
+	failedJobs []string
+	url        string
+}
+
+func ciSyntheticAttemptJobs(names []string) []ciJob {
+	if len(names) == 0 {
+		return nil
+	}
+	jobs := make([]ciJob, 0, len(names))
+	for _, name := range names {
+		jobs = append(jobs, ciJob{Name: name, Status: "completed", Conclusion: "failure"})
+	}
+	return jobs
+}
+
+func ciNonEmptyURL(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// ciRunStatesAt computes each run's state at cutoff for one commit. A nil
+// cutoff uses all known attempts and the current run state. Runs that did not
+// exist yet, and waiting runs with only waiting jobs on attempt one, are
+// omitted. Each run contributes at most one state: its latest attempt that
+// existed by cutoff, ended or still in progress.
+func ciRunStatesAt(commit string, attempts []ciAttemptRow, currentRuns map[int64]ciRun, allowed map[int64]struct{}, cutoff *time.Time) []ciRunSnapshotState {
+	allowedRun := func(id int64) bool {
+		if allowed == nil {
+			return true
+		}
+		_, ok := allowed[id]
+		return ok
+	}
+
+	rowsByRun := make(map[int64]map[int]ciAttemptRow)
+	createdByRun := make(map[int64]time.Time)
+	urlByRun := make(map[int64]string)
+	for _, row := range attempts {
+		if !allowedRun(row.Run) {
+			continue
+		}
+		if rowsByRun[row.Run] == nil {
+			rowsByRun[row.Run] = make(map[int]ciAttemptRow)
+		}
+		rowsByRun[row.Run][row.Attempt] = row
+		if createdByRun[row.Run].IsZero() || (!row.CreatedAt.IsZero() && row.CreatedAt.Before(createdByRun[row.Run])) {
+			createdByRun[row.Run] = row.CreatedAt
+		}
+		if urlByRun[row.Run] == "" {
+			urlByRun[row.Run] = row.URL
+		}
+	}
+	runIDs := make(map[int64]struct{}, len(rowsByRun))
+	for id := range rowsByRun {
+		runIDs[id] = struct{}{}
+	}
+	for id, cur := range currentRuns {
+		if !allowedRun(id) || (cur.Commit != "" && cur.Commit != commit) {
+			continue
+		}
+		runIDs[id] = struct{}{}
+	}
+
+	ids := make([]int64, 0, len(runIDs))
+	for id := range runIDs {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+
+	states := make([]ciRunSnapshotState, 0, len(ids))
+	for _, id := range ids {
+		cur, hasCur := currentRuns[id]
+		if hasCur && cur.Commit != "" && cur.Commit != commit {
+			hasCur = false
+		}
+		createdAt := createdByRun[id]
+		name, path, baseURL := "", "", urlByRun[id]
+		if hasCur {
+			if !cur.CreatedAt.IsZero() && (createdAt.IsZero() || cur.CreatedAt.Before(createdAt)) {
+				createdAt = cur.CreatedAt
+			}
+			name, path = cur.Name, cur.Path
+			if cur.URL != "" {
+				baseURL = cur.URL
+			}
+		}
+		rowMap := rowsByRun[id]
+		stateByAttempt := make(map[int]ciRunSnapshotState)
+		omit := make(map[int]struct{})
+
+		for attempt, row := range rowMap {
+			started := row.StartedAt
+			if started.IsZero() {
+				started = row.FinishedAt
+			}
+			if started.IsZero() {
+				started = row.CreatedAt
+			}
+			if cutoff != nil {
+				exists := false
+				if !row.FinishedAt.IsZero() && !row.FinishedAt.After(*cutoff) {
+					exists = true
+				} else if !started.IsZero() && !started.After(*cutoff) {
+					exists = true
+				}
+				if !exists {
+					continue
+				}
+			}
+			ended := !row.FinishedAt.IsZero() && (cutoff == nil || !row.FinishedAt.After(*cutoff))
+			if !ended {
+				stateByAttempt[attempt] = ciRunSnapshotState{
+					run: ciRun{
+						ID: id, Name: name, Path: path, Commit: commit, URL: ciNonEmptyURL(row.URL, baseURL),
+						Status: "in_progress", Attempt: attempt, CreatedAt: createdAt,
+						StartedAt: started, UpdatedAt: row.CreatedAt,
+					},
+					url: ciNonEmptyURL(row.URL, baseURL),
+				}
+				continue
+			}
+			failed := ciFailureConclusion(row.Conclusion)
+			var failedJobs []string
+			if failed {
+				failedJobs = ciFailedJobNames(row.FailedJobs...)
+			}
+			url := ciNonEmptyURL(row.URL, baseURL)
+			stateByAttempt[attempt] = ciRunSnapshotState{
+				run: ciRun{
+					ID: id, Name: name, Path: path, Commit: commit, URL: url,
+					Status: "completed", Conclusion: row.Conclusion, Attempt: attempt, CreatedAt: createdAt,
+					StartedAt: row.StartedAt, UpdatedAt: row.FinishedAt, Jobs: ciSyntheticAttemptJobs(failedJobs),
+				},
+				ended: true, failed: failed, end: row.FinishedAt, failedJobs: failedJobs, url: url,
+			}
+		}
+
+		if hasCur {
+			curAttempt := ciNormalizeRunAttempt(cur.Attempt)
+			curStarted := cur.StartedAt
+			if curStarted.IsZero() {
+				curStarted = cur.CreatedAt
+			}
+			curExists := cutoff == nil
+			if !curExists {
+				curCreated := cur.CreatedAt
+				if curCreated.IsZero() {
+					curCreated = createdAt
+				}
+				if curCreated.IsZero() || !curCreated.After(*cutoff) {
+					// An attempt beyond the first only exists from its start
+					// time; a first attempt exists from run creation.
+					if curAttempt <= 1 || curStarted.IsZero() || !curStarted.After(*cutoff) {
+						curExists = true
+					}
+				}
+			}
+			if curExists {
+				inProgress := ciRunSnapshotState{
+					run: ciRun{
+						ID: id, Name: name, Path: path, Commit: commit, URL: ciNonEmptyURL(cur.URL, baseURL),
+						Status: "in_progress", Attempt: curAttempt, CreatedAt: createdAt,
+						StartedAt: cur.StartedAt, UpdatedAt: cur.UpdatedAt,
+					},
+					url: ciNonEmptyURL(cur.URL, baseURL),
+				}
+				completedByT := false
+				if cur.Status == "completed" {
+					endedAt := cur.UpdatedAt
+					completedByT = cutoff == nil || endedAt.IsZero() || !endedAt.After(*cutoff)
+				}
+				if completedByT {
+					endedAt := cur.UpdatedAt
+					startedAt := cur.StartedAt
+					jobs := cur.Jobs
+					if row, ok := rowMap[curAttempt]; ok && startedAt.IsZero() {
+						startedAt = row.StartedAt
+					}
+					if ciFailureConclusion(cur.Conclusion) && len(ciFailedJobs(jobs)) == 0 {
+						if row, ok := rowMap[curAttempt]; ok {
+							jobs = append(slices.Clone(jobs), ciSyntheticAttemptJobs(row.FailedJobs)...)
+						}
+					}
+					failedJobs := ciFailedJobNames(ciFailedJobs(jobs)...)
+					stateByAttempt[curAttempt] = ciRunSnapshotState{
+						run: ciRun{
+							ID: id, Name: name, Path: path, Commit: commit, URL: ciNonEmptyURL(cur.URL, baseURL),
+							Status: "completed", Conclusion: cur.Conclusion, Attempt: curAttempt, CreatedAt: createdAt,
+							StartedAt: startedAt, UpdatedAt: endedAt, Jobs: jobs,
+						},
+						ended: true, failed: ciFailureConclusion(cur.Conclusion), end: endedAt,
+						failedJobs: failedJobs, url: ciNonEmptyURL(cur.URL, baseURL),
+					}
+					delete(omit, curAttempt)
+				} else {
+					existing, hasRowState := stateByAttempt[curAttempt]
+					if !hasRowState || !existing.ended {
+						switch cur.Status {
+						case "waiting":
+							runState, ok := ciRunStateOf(cur)
+							if !ok {
+								omit[curAttempt] = struct{}{}
+								delete(stateByAttempt, curAttempt)
+							} else if runState.ended && (cutoff == nil || runState.end.IsZero() || !runState.end.After(*cutoff)) {
+								failedJobs := ciFailedJobNames(runState.failedJobs...)
+								conclusion := runState.conclusion
+								if runState.failed {
+									conclusion = "failure"
+								}
+								stateByAttempt[curAttempt] = ciRunSnapshotState{
+									run: ciRun{
+										ID: id, Name: name, Path: path, Commit: commit, URL: ciNonEmptyURL(cur.URL, baseURL),
+										Status: "completed", Conclusion: conclusion, Attempt: curAttempt, CreatedAt: createdAt,
+										StartedAt: cur.StartedAt, UpdatedAt: runState.end, Jobs: ciSyntheticAttemptJobs(failedJobs),
+									},
+									ended: true, failed: runState.failed, end: runState.end,
+									failedJobs: failedJobs, url: ciNonEmptyURL(cur.URL, baseURL),
+								}
+							} else {
+								stateByAttempt[curAttempt] = inProgress
+							}
+						default:
+							stateByAttempt[curAttempt] = inProgress
+						}
+					}
+				}
+			}
+		}
+
+		maxAttempt := 0
+		for attempt := range stateByAttempt {
+			if attempt > maxAttempt {
+				maxAttempt = attempt
+			}
+		}
+		if _, omitted := omit[maxAttempt]; omitted && maxAttempt > 0 {
+			continue
+		}
+		if maxAttempt == 0 {
+			continue
+		}
+		state := stateByAttempt[maxAttempt]
+		state.run.Attempt = maxAttempt
+		states = append(states, state)
+	}
+	return states
 }

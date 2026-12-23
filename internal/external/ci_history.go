@@ -467,6 +467,18 @@ func loadCICarriedRows(tx *gorm.DB, id ProjectID) ([]ciCarriedRow, error) {
 	return scanCICarriedRows(rows)
 }
 
+func loadCICarriedMap(tx *gorm.DB, id ProjectID) (map[string]ciCarriedRow, error) {
+	rows, err := loadCICarriedRows(tx, id)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]ciCarriedRow, len(rows))
+	for _, row := range rows {
+		out[row.Commit] = row
+	}
+	return out, nil
+}
+
 func loadCICarriedByCommit(tx *gorm.DB, id ProjectID, commit string) (ciCarriedRow, bool, error) {
 	rows, err := tx.Raw(
 		`SELECT "commit", created_at, announced, listing, list_failed_at, list_failures

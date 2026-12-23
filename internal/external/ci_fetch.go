@@ -29,12 +29,16 @@ const (
 )
 
 // ciFetchBudget counts requests and tracks elapsed time for one CI part read.
+// step5Requests counts attempt and job page requests issued while step 5
+// consumes pending runs; it is the only counter limited to twenty per round.
 type ciFetchBudget struct {
-	startedAt time.Time
-	now       func() time.Time
-	list      int
-	attempt   int
-	jobs      int
+	startedAt     time.Time
+	now           func() time.Time
+	list          int
+	attempt       int
+	jobs          int
+	step5Counting bool
+	step5Requests int
 }
 
 func newCIFetchBudget(m *module, in roundInput) *ciFetchBudget {
@@ -57,8 +61,14 @@ func (b *ciFetchBudget) count(kind ciRequestKind) {
 		b.list++
 	case ciAttemptRequest:
 		b.attempt++
+		if b.step5Counting {
+			b.step5Requests++
+		}
 	case ciJobsRequest:
 		b.jobs++
+		if b.step5Counting {
+			b.step5Requests++
+		}
 	}
 }
 
@@ -207,13 +217,20 @@ type ciStep2Result struct {
 }
 
 func (r ciStep2Result) apply(w *snapshotWriter) error {
-	for _, row := range r.Tracked {
-		if err := w.InsertCITracked(row); err != nil {
-			return err
-		}
+	if err := r.applyTracked(w); err != nil {
+		return err
 	}
 	for _, outcome := range r.Attempts {
 		if err := w.SaveCIAttempt(outcome.Attempt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r ciStep2Result) applyTracked(w *snapshotWriter) error {
+	for _, row := range r.Tracked {
+		if err := w.InsertCITracked(row); err != nil {
 			return err
 		}
 	}
@@ -224,16 +241,24 @@ func (r ciStep2Result) apply(w *snapshotWriter) error {
 // tracked rows to update with their last read time, and tracked rows to remove.
 type ciStep3Result struct {
 	Attempts []ciAttemptOutcome
+	Runs     []ciRun
 	LastRead []ciTrackedLastRead
 	Removed  []int64
 }
 
 func (r ciStep3Result) apply(w *snapshotWriter) error {
+	if err := r.applyTracking(w); err != nil {
+		return err
+	}
 	for _, outcome := range r.Attempts {
 		if err := w.SaveCIAttempt(outcome.Attempt); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+func (r ciStep3Result) applyTracking(w *snapshotWriter) error {
 	for _, update := range r.LastRead {
 		if err := w.SetCITrackedLastRead(update.Run, update.At); err != nil {
 			return err
@@ -578,6 +603,7 @@ func (m *module) fetchCIHistoryStep3(ctx context.Context, in roundInput, baselin
 			run.CreatedAt = row.CreatedAt
 		}
 		run.Attempt = ciNormalizeRunAttempt(run.Attempt)
+		result.Runs = append(result.Runs, run)
 		carried := ciCarriedPointer(state, run.Commit)
 
 		switch run.Status {

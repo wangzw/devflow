@@ -56,6 +56,19 @@ func ciFakeRun(id int64, name, branch, commit, status, conclusion string, attemp
 	}
 }
 
+func ciFoldRun(id int64, commit, name string, attempt int, status, conclusion string, created, started, updated time.Time, jobs ...ciJob) ciRun {
+	return ciRun{
+		ID: id, Name: name, Path: fmt.Sprintf(".github/workflows/%s.yml", name),
+		Commit: commit, URL: ciRunURL("example/app", id),
+		Status: status, Conclusion: conclusion, Attempt: attempt,
+		CreatedAt: created, StartedAt: started, UpdatedAt: updated, Jobs: jobs,
+	}
+}
+
+func ciFoldJob(name, status, conclusion string, completed time.Time) ciJob {
+	return ciJob{Name: name, Status: status, Conclusion: conclusion, CompletedAt: completed}
+}
+
 type ciHarness struct {
 	t       *testing.T
 	m       *module

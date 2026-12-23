@@ -390,13 +390,20 @@ func ciRoundKeepsStored(old, round ciRound) bool {
 		!old.FinishedAt.IsZero()
 }
 
-func applyCIRounds(w *snapshotWriter, in roundInput, rounds []ciRound, failureTimes map[string]time.Time) error {
+func ciCheckTargetUnchanged(w *snapshotWriter, want string) error {
 	target, _, _, err := w.Target()
 	if err != nil {
 		return err
 	}
-	if target != in.Project.Target {
-		return ciReadReason(fmt.Sprintf("target branch changed from %q to %q while reading", in.Project.Target, target))
+	if target != want {
+		return ciReadReason(fmt.Sprintf("target branch changed from %q to %q while reading", want, target))
+	}
+	return nil
+}
+
+func applyCIRounds(w *snapshotWriter, in roundInput, rounds []ciRound, failureTimes map[string]time.Time) error {
+	if err := ciCheckTargetUnchanged(w, in.Project.Target); err != nil {
+		return err
 	}
 
 	existing, err := w.CIRounds()
