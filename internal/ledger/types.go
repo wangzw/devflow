@@ -595,6 +595,13 @@ type Service interface {
 	// Owners returns the distinct owners of all items in the project, including
 	// ended items.
 	Owners(tx *gorm.DB, project external.ProjectID) ([]session.SessionID, error)
+	// OpenUnitAssignees returns the distinct assignees of unfinished units in the
+	// project, ordered by session ID. Each assignee comes from the unit's latest
+	// non-deleted dispatched event; units that have never been dispatched, whose
+	// latest dispatch has no assignee, or whose current status is landed,
+	// completed or withdrawn are excluded. It returns an empty slice rather than
+	// nil when none match. It joins the caller's transaction and never commits.
+	OpenUnitAssignees(tx *gorm.DB, project external.ProjectID) ([]session.SessionID, error)
 	// Usual returns the median and count of recorded durations from the given
 	// event to the given events; an empty to takes every duration leaving from
 	// except withdrawals.
