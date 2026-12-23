@@ -1266,8 +1266,8 @@ func TestMigrationUpgradeSeedTargetUnavailable(t *testing.T) {
 	insertEvent("project:1", "invalid", "target_paused", `{"schema_version":1,"since":"2026-11-05T00:00:00Z"}`)
 
 	var seededEvents int64
-	if err := raw.Raw(`SELECT COUNT(*) FROM train_events`).Scan(&seededEvents).Error; err != nil {
-		t.Fatalf("counting seeded events: %v", err)
+	if countErr := raw.Raw(`SELECT COUNT(*) FROM train_events`).Scan(&seededEvents).Error; countErr != nil {
+		t.Fatalf("counting seeded events: %v", countErr)
 	}
 	sqlDB, err := raw.DB()
 	if err != nil {
