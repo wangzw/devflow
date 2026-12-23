@@ -707,6 +707,16 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 	recheckPending := recheck == ciRecheckPending
 
 	currentRuns := ciBuildCurrentRuns(append(slices.Clone(p.SnapshotRuns), p.CurrentRuns...))
+	carriedPending, err := loadCICarriedPendingByCommit(w.tx, w.project)
+	if err != nil {
+		return err
+	}
+	pendingCommits := make(map[string]struct{})
+	for commit, row := range carriedRows {
+		if ciCarriedListingUnfinished(row.Listing, carriedPending[commit]) {
+			pendingCommits[commit] = struct{}{}
+		}
+	}
 	changeRuns := make(map[int64]ciRun, len(currentRuns))
 	for id, run := range currentRuns {
 		if p.BaselineReset || run.Status != "completed" {
@@ -726,13 +736,17 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 			copied := row
 			carried = &copied
 		}
-		if ciRunWouldBeResult(run, baseline, carried) {
-			// A result run whose attempt has not been read is not part of the
-			// processed round state yet; hiding it keeps its workflow name from
-			// producing a fallback failure before its jobs are read.
+		if !ciRunWouldBeResult(run, baseline, carried) {
+			changeRuns[id] = run
 			continue
 		}
-		changeRuns[id] = run
+		if run.Commit != "" {
+			pendingCommits[run.Commit] = struct{}{}
+		}
+		adjusted := run
+		adjusted.Status = "in_progress"
+		adjusted.Conclusion = ""
+		changeRuns[id] = adjusted
 	}
 	finalRound := func(commit string) (ciRound, bool, error) {
 		attempts, loadErr := attemptsFor(commit)
@@ -841,6 +855,10 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 		if recheckErr != nil {
 			return recheckErr
 		}
+		for commit := range pendingCommits {
+			delete(recheckRounds, commit)
+			delete(recheckFailureTimes, commit)
+		}
 		baseObservedFinish := make(map[string]time.Time, len(recheckRounds))
 		for commit, round := range recheckRounds {
 			baseObservedFinish[commit] = round.FinishedAt
@@ -855,6 +873,9 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 			base[commit] = ciMergeSnapshotRound(round, oldPtr, announced[commit])
 		}
 		for commit, old := range oldByCommit {
+			if _, pending := pendingCommits[commit]; pending {
+				continue
+			}
 			if _, ok := base[commit]; ok || old.FinishedAt.IsZero() {
 				continue
 			}
@@ -937,9 +958,14 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 	})
 
 	resultCommits := make(map[string]struct{})
+	failedHandled := make(map[string]bool)
+	passHandled := make(map[string]bool)
 	for _, outcome := range results {
 		attempt := outcome.Attempt
 		commit := attempt.Commit
+		if _, pending := pendingCommits[commit]; pending {
+			continue
+		}
 		resultCommits[commit] = struct{}{}
 		attempts, loadErr := attemptsFor(commit)
 		if loadErr != nil {
@@ -987,6 +1013,7 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 			failing = &roundCopy
 			order := ciOrderOf(round)
 			judged = &order
+			failedHandled[commit] = true
 			continue
 		}
 		if failing != nil {
@@ -1007,6 +1034,83 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 		}
 		order := ciOrderOf(round)
 		judged = &order
+		passHandled[commit] = true
+	}
+	for commit := range resultCommits {
+		if _, pending := pendingCommits[commit]; pending {
+			continue
+		}
+		attempts, loadErr := attemptsFor(commit)
+		if loadErr != nil {
+			return loadErr
+		}
+		states := ciRunStatesAt(commit, attempts, changeRuns, nil, nil)
+		if len(states) == 0 {
+			continue
+		}
+		round, ok := ciRoundForCommit(commit, ciStatesToRuns(states))
+		if !ok {
+			continue
+		}
+		if ciRoundCompleted(round) && round.Attempt > announced[commit] {
+			if err := w.Emit(ChangeTargetCIFinished, round.FinishedAt, TargetCIFinishedData{
+				Commit:     commit,
+				Attempt:    round.Attempt,
+				StartedAt:  round.StartedAt,
+				FinishedAt: round.FinishedAt,
+			}); err != nil {
+				return err
+			}
+			announced[commit] = round.Attempt
+		}
+		if round.Result != "failed" && round.Result != "passed" {
+			continue
+		}
+		if judged != nil && compareCIOrder(ciOrderOf(round), *judged) < 0 {
+			continue
+		}
+		if round.Result == "failed" {
+			if failedHandled[commit] {
+				continue
+			}
+			failState := ciEarliestFailedState(states)
+			fallback := ciAttemptRow{Commit: commit, URL: round.URL}
+			failedAt, failedData := ciFailedChangeOf(commit, failState, fallback, round)
+			if failing == nil || failing.Commit != commit {
+				if err := w.Emit(ChangeTargetCIFailed, failedAt, failedData); err != nil {
+					return err
+				}
+				if failing == nil {
+					failingSince = failedAt
+				}
+			}
+			roundCopy := round.CIRound
+			roundCopy.Failed = slices.Clone(round.Failed)
+			failing = &roundCopy
+			order := ciOrderOf(round)
+			judged = &order
+			failedHandled[commit] = true
+			continue
+		}
+		if passHandled[commit] {
+			continue
+		}
+		if failing != nil {
+			recoveredAt := round.FinishedAt
+			if !failingSince.IsZero() && recoveredAt.Before(failingSince) {
+				recoveredAt = failingSince
+			}
+			if err := w.Emit(ChangeTargetCIRecovered, recoveredAt, TargetCIRecoveredData{
+				Commit: round.Commit,
+			}); err != nil {
+				return err
+			}
+			failing = nil
+			failingSince = time.Time{}
+		}
+		order := ciOrderOf(round)
+		judged = &order
+		passHandled[commit] = true
 	}
 
 	desired := make(map[string]ciRound, len(snapshotRounds)+len(oldByCommit))
