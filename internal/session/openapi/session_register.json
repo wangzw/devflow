@@ -44,6 +44,10 @@
             "description": "Current session name",
             "type": "string"
           },
+          "peers_topic": {
+            "description": "Name of the service's dedicated peers topic to join; omitted when peers is not assembled or has no topic",
+            "type": "string"
+          },
           "project": {
             "description": "Default project full name of the session; null when none",
             "type": [
@@ -83,6 +87,10 @@
                   },
                   "name": {
                     "description": "Session name in Claude Code; cannot be empty",
+                    "type": "string"
+                  },
+                  "peers_address": {
+                    "description": "Unique peers address reported by the session, read from peers list_agents self_unique_address. At most 1024 bytes, no control characters; an empty string is treated as omitted",
                     "type": "string"
                   },
                   "project": {

@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -58,7 +59,7 @@ func TestToolsMissingKeyPrecedesValidation(t *testing.T) {
 			name: "register with empty key",
 			run: func() (*call, error) {
 				ctx, c := withCall(context.Background(), "")
-				_, err := f.svc.handleRegister(ctx, sessionRegisterRequest{Name: "", Directory: "/only"})
+				_, err := f.svc.handleRegister(ctx, sessionRegisterRequest{Name: "", Directory: "/only", PeersAddress: "bad\naddress"})
 				return c, err
 			},
 		},
@@ -73,7 +74,7 @@ func TestToolsMissingKeyPrecedesValidation(t *testing.T) {
 			name: "rename with empty key",
 			run: func() (*call, error) {
 				ctx, c := withCall(context.Background(), "")
-				_, err := f.svc.handleRename(ctx, sessionRenameRequest{To: "new", Directory: "/only"})
+				_, err := f.svc.handleRename(ctx, sessionRenameRequest{To: "new", Directory: "/only", PeersAddress: strings.Repeat("x", 1025)})
 				return c, err
 			},
 		},
@@ -97,9 +98,10 @@ func TestToolsMissingKeyPrecedesValidation(t *testing.T) {
 func TestToolsRegisterRejectsInvalidArguments(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name    string
-		in      sessionRegisterRequest
-		details []string
+		name      string
+		in        sessionRegisterRequest
+		details   []string
+		forbidden []string
 	}{
 		{
 			name:    "empty name",
@@ -121,6 +123,36 @@ func TestToolsRegisterRejectsInvalidArguments(t *testing.T) {
 			in:      sessionRegisterRequest{Name: "", Project: "acme/app"},
 			details: []string{"name"},
 		},
+		{
+			name:      "peers_address over 1024 bytes",
+			in:        sessionRegisterRequest{Name: "engineer-1", PeersAddress: "SECRET-PEERS-LONG-" + strings.Repeat("x", 1025)},
+			details:   []string{"peers_address"},
+			forbidden: []string{"SECRET-PEERS-LONG-"},
+		},
+		{
+			name:      "peers_address newline",
+			in:        sessionRegisterRequest{Name: "engineer-1", PeersAddress: "SECRET-PEERS-NL\naddress"},
+			details:   []string{"peers_address"},
+			forbidden: []string{"SECRET-PEERS-NL"},
+		},
+		{
+			name:      "peers_address NUL",
+			in:        sessionRegisterRequest{Name: "engineer-1", PeersAddress: "SECRET-PEERS-NUL\x00address"},
+			details:   []string{"peers_address"},
+			forbidden: []string{"SECRET-PEERS-NUL"},
+		},
+		{
+			name:      "peers_address DEL",
+			in:        sessionRegisterRequest{Name: "engineer-1", PeersAddress: "SECRET-PEERS-DEL\x7faddress"},
+			details:   []string{"peers_address"},
+			forbidden: []string{"SECRET-PEERS-DEL"},
+		},
+		{
+			name:      "peers_address unicode control",
+			in:        sessionRegisterRequest{Name: "engineer-1", PeersAddress: "SECRET-PEERS-NEL\u0085address"},
+			details:   []string{"peers_address"},
+			forbidden: []string{"SECRET-PEERS-NEL"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,8 +164,13 @@ func TestToolsRegisterRejectsInvalidArguments(t *testing.T) {
 
 			ctx, c := withCall(context.Background(), "fresh-key")
 			out, err := f.svc.handleRegister(ctx, tc.in)
-			requireAppError(t, err, apperr.InvalidArgument, tc.details...)
-			if out.Name != "" || out.Project != nil || out.Directory != nil {
+			appErr := requireAppError(t, err, apperr.InvalidArgument, tc.details...)
+			for _, forbidden := range tc.forbidden {
+				if strings.Contains(appErr.Detail, forbidden) {
+					t.Fatalf("detail %q echoes the rejected peers_address", appErr.Detail)
+				}
+			}
+			if out.Name != "" || out.Project != nil || out.Directory != nil || out.PeersTopic != nil {
 				t.Fatalf("response = %+v, want zero", out)
 			}
 			assertNotedEmpty(t, c)
@@ -151,9 +188,10 @@ func TestToolsRegisterRejectsInvalidArguments(t *testing.T) {
 func TestToolsRenameRejectsInvalidArguments(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name    string
-		in      sessionRenameRequest
-		details []string
+		name      string
+		in        sessionRenameRequest
+		details   []string
+		forbidden []string
 	}{
 		{
 			name:    "empty to",
@@ -190,6 +228,36 @@ func TestToolsRenameRejectsInvalidArguments(t *testing.T) {
 			in:      sessionRenameRequest{To: "engineer-2", Takeover: true},
 			details: []string{"from", "takeover"},
 		},
+		{
+			name:      "peers_address over 1024 bytes",
+			in:        sessionRenameRequest{To: "engineer-2", PeersAddress: "SECRET-PEERS-LONG-" + strings.Repeat("x", 1025)},
+			details:   []string{"peers_address"},
+			forbidden: []string{"SECRET-PEERS-LONG-"},
+		},
+		{
+			name:      "peers_address newline without from",
+			in:        sessionRenameRequest{To: "engineer-2", PeersAddress: "SECRET-PEERS-NL\naddress"},
+			details:   []string{"peers_address"},
+			forbidden: []string{"SECRET-PEERS-NL", "from"},
+		},
+		{
+			name:      "peers_address NUL without from",
+			in:        sessionRenameRequest{To: "engineer-2", PeersAddress: "SECRET-PEERS-NUL\x00address"},
+			details:   []string{"peers_address"},
+			forbidden: []string{"SECRET-PEERS-NUL"},
+		},
+		{
+			name:      "peers_address DEL",
+			in:        sessionRenameRequest{To: "engineer-2", From: "engineer-1", PeersAddress: "SECRET-PEERS-DEL\x7faddress"},
+			details:   []string{"peers_address"},
+			forbidden: []string{"SECRET-PEERS-DEL"},
+		},
+		{
+			name:      "peers_address unicode control",
+			in:        sessionRenameRequest{To: "engineer-2", From: "engineer-1", PeersAddress: "SECRET-PEERS-NEL\u0085address"},
+			details:   []string{"peers_address"},
+			forbidden: []string{"SECRET-PEERS-NEL"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -203,8 +271,13 @@ func TestToolsRenameRejectsInvalidArguments(t *testing.T) {
 
 			ctx, c := withCall(context.Background(), "key-1")
 			out, err := f.svc.handleRename(ctx, tc.in)
-			requireAppError(t, err, apperr.InvalidArgument, tc.details...)
-			if out.Name != "" || out.Project != nil || out.Directory != nil {
+			appErr := requireAppError(t, err, apperr.InvalidArgument, tc.details...)
+			for _, forbidden := range tc.forbidden {
+				if strings.Contains(appErr.Detail, forbidden) {
+					t.Fatalf("detail %q echoes the rejected peers_address", appErr.Detail)
+				}
+			}
+			if out.Name != "" || out.Project != nil || out.Directory != nil || out.PeersTopic != nil {
 				t.Fatalf("response = %+v, want zero", out)
 			}
 			assertNotedEmpty(t, c)
@@ -654,5 +727,162 @@ func TestToolsNamesAreNotTrimmed(t *testing.T) {
 	}
 	if !strings.HasPrefix(renamed, "  ") || !strings.HasSuffix(renamed, "  ") {
 		t.Fatalf("renamed name = %q, want spaces at both ends", renamed)
+	}
+}
+
+// TestToolsPeersAddressValidation checks the peers_address length, whitespace
+// and control-character rules and that the value reaches claim unchanged.
+func TestToolsPeersAddressValidation(t *testing.T) {
+	t.Parallel()
+	maxMultibyte := "a" + strings.Repeat("界", 341)
+	if len(maxMultibyte) != 1024 {
+		t.Fatalf("test fixture length = %d, want 1024", len(maxMultibyte))
+	}
+	tooLong := maxMultibyte + "b"
+
+	t.Run("register boundaries and claim value", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			address string
+		}{
+			{"empty", ""},
+			{"spaces preserved", "  peer address  "},
+			{"exact 1024 bytes multibyte", maxMultibyte},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newServiceFixture(t)
+				ctx, _ := withCall(context.Background(), "fresh-key")
+				out, err := f.svc.handleRegister(ctx, sessionRegisterRequest{Name: "engineer-1", PeersAddress: tc.address})
+				if err != nil {
+					t.Fatalf("handleRegister: %v", err)
+				}
+				if out.Name != "engineer-1" || out.PeersTopic != nil {
+					t.Fatalf("response = %+v, want engineer-1 without peers_topic", out)
+				}
+				c, err := f.svc.buildClaim(ctx, "", "", false, tc.address)
+				if err != nil {
+					t.Fatalf("buildClaim: %v", err)
+				}
+				if c.PeersAddress != tc.address {
+					t.Fatalf("claim peers address = %q, want %q", c.PeersAddress, tc.address)
+				}
+			})
+		}
+	})
+
+	t.Run("register rejects 1025 bytes without echo", func(t *testing.T) {
+		f := newServiceFixture(t)
+		before := dbtest.Dump(t, f.db)
+		ctx, _ := withCall(context.Background(), "fresh-key")
+		_, err := f.svc.handleRegister(ctx, sessionRegisterRequest{Name: "engineer-1", PeersAddress: tooLong})
+		appErr := requireAppError(t, err, apperr.InvalidArgument, "peers_address")
+		if strings.Contains(appErr.Detail, "界") || strings.Contains(appErr.Detail, tooLong) {
+			t.Fatalf("detail %q echoes the rejected peers_address", appErr.Detail)
+		}
+		assertDumpUnchanged(t, f, before)
+		assertNoLocateCalls(t, f)
+	})
+
+	t.Run("rename without from accepts peers_address", func(t *testing.T) {
+		f := newServiceFixture(t)
+		at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+		insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "key-1", registeredAt: at})
+		ctx, _ := withCall(context.Background(), "key-1")
+		out, err := f.svc.handleRename(ctx, sessionRenameRequest{To: "engineer-9", PeersAddress: maxMultibyte})
+		if err != nil {
+			t.Fatalf("handleRename: %v", err)
+		}
+		if out.Name != "engineer-9" || out.PeersTopic != nil {
+			t.Fatalf("response = %+v, want engineer-9 without peers_topic", out)
+		}
+		c, err := f.svc.buildClaim(ctx, "", "", false, maxMultibyte)
+		if err != nil {
+			t.Fatalf("buildClaim: %v", err)
+		}
+		if c.PeersAddress != maxMultibyte {
+			t.Fatalf("claim peers address = %q, want exact input", c.PeersAddress)
+		}
+	})
+
+	t.Run("rename no-op accepts peers_address", func(t *testing.T) {
+		f := newServiceFixture(t)
+		at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+		insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "key-1", registeredAt: at})
+		ctx, _ := withCall(context.Background(), "key-1")
+		out, err := f.svc.handleRename(ctx, sessionRenameRequest{To: "engineer-1", PeersAddress: "peer address"})
+		if err != nil {
+			t.Fatalf("handleRename: %v", err)
+		}
+		if out.Name != "engineer-1" || out.PeersTopic != nil {
+			t.Fatalf("response = %+v, want engineer-1 without peers_topic", out)
+		}
+	})
+}
+
+// TestSessionResponsePeersTopic checks the optional peers_topic pointer shape,
+// omission when unset or empty, and the frozen value validation.
+func TestSessionResponsePeersTopic(t *testing.T) {
+	t.Parallel()
+	maxMultibyte := "a" + strings.Repeat("界", 341)
+	result := claimed{Session: Session{Name: "engineer-1"}}
+
+	omitted := sessionResponseFrom(result, "")
+	if omitted.PeersTopic != nil {
+		t.Fatalf("peers_topic = %v, want nil", omitted.PeersTopic)
+	}
+	raw, err := json.Marshal(omitted)
+	if err != nil {
+		t.Fatalf("marshal response: %v", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if _, ok := fields["peers_topic"]; ok {
+		t.Fatalf("response JSON %s contains peers_topic, want omitted", raw)
+	}
+	for _, tc := range []struct {
+		name  string
+		topic string
+	}{
+		{"valid topic", "devflow-0123456789abcdef"},
+		{"spaces preserved", "  peers topic  "},
+		{"exact 1024 bytes multibyte", maxMultibyte},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := sessionResponseFrom(result, tc.topic)
+			if out.PeersTopic == nil || *out.PeersTopic != tc.topic {
+				t.Fatalf("peers_topic = %v, want %q", out.PeersTopic, tc.topic)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		topic string
+	}{
+		{"over 1024 bytes", maxMultibyte + "b"},
+		{"newline", "topic\nname"},
+		{"NUL", "topic\x00name"},
+		{"DEL", "topic\x7fname"},
+		{"unicode control", "topic\u0085name"},
+	} {
+		t.Run("rejects "+tc.name, func(t *testing.T) {
+			out := sessionResponseFrom(result, tc.topic)
+			if out.PeersTopic != nil {
+				t.Fatalf("peers_topic = %q, want nil for invalid topic", *out.PeersTopic)
+			}
+			raw, err := json.Marshal(out)
+			if err != nil {
+				t.Fatalf("marshal response: %v", err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if _, ok := fields["peers_topic"]; ok {
+				t.Fatalf("response JSON %s contains invalid peers_topic", raw)
+			}
+		})
 	}
 }

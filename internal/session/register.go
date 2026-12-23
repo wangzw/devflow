@@ -14,11 +14,12 @@ import (
 )
 
 type claim struct {
-	Key       string
-	Directory string
-	Clone     string
-	Project   string
-	Takeover  bool
+	Key          string
+	Directory    string
+	Clone        string
+	Project      string
+	Takeover     bool
+	PeersAddress string
 }
 
 type claimed struct {
