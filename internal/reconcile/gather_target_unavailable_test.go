@@ -257,6 +257,57 @@ func TestGatherTargetUnavailableReadsOnceForCanonicalTarget(t *testing.T) {
 	}
 }
 
+// TestGatherTargetUnavailableUnboardedOnlyRule checks an Unboarded-only timing rule reads the project's canonical target once in the caller transaction and preserves interval bounds when mapping them to unavailable spans.
+func TestGatherTargetUnavailableUnboardedOnlyRule(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 5, 8, 9, 10, 11, 0, time.UTC)
+	project := external.Project{ID: 9, Name: "example/app", Target: "release"}
+	firstStart := now.Add(-4 * time.Hour)
+	firstEnd := now.Add(-3 * time.Hour)
+	secondStart := now.Add(-20 * time.Minute)
+	secondEnd := now.Add(30 * time.Minute) // beyond now: gather must not clip it
+
+	db, _, _, svc := newGatherService(t, now)
+	reader := &fakeTargetUnavailableReader{intervals: []train.TargetUnavailableInterval{
+		{Condition: train.TargetUnavailableBroken, Start: firstStart, End: firstEnd},
+		{Condition: train.TargetUnavailableFull, Start: secondStart, End: secondEnd},
+	}}
+	svc.targetUnavailable = reader
+	r := &rules.Rules{Within: []rules.Within{{
+		After:  string(ledger.EventUnboarded),
+		Expect: []string{string(ledger.EventStarted)},
+		Limit:  rules.Limit{Fixed: time.Hour},
+		Tell:   []rules.Role{rules.RoleOwner},
+	}}}
+
+	in, _, tx := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now, Rules: r})
+	calls := reader.callList()
+	if len(calls) != 1 {
+		t.Fatalf("reader calls = %+v, want exactly one", calls)
+	}
+	if calls[0].Tx != tx {
+		t.Errorf("reader tx = %p, want caller tx %p", calls[0].Tx, tx)
+	}
+	if calls[0].Project != project.ID || calls[0].Target != project.Target {
+		t.Errorf("reader query = project %d target %q, want project %d target %q",
+			calls[0].Project, calls[0].Target, project.ID, project.Target)
+	}
+	want := []unavailableSpan{
+		{Start: firstStart, End: firstEnd},
+		{Start: secondStart, End: secondEnd},
+	}
+	if len(in.TargetUnavailable) != len(want) {
+		t.Fatalf("TargetUnavailable = %+v, want %+v", in.TargetUnavailable, want)
+	}
+	for i := range want {
+		got := in.TargetUnavailable[i]
+		if !got.Start.Equal(want[i].Start) || !got.End.Equal(want[i].End) {
+			t.Errorf("TargetUnavailable[%d] = %+v, want %+v", i, got, want[i])
+		}
+	}
+}
+
 // TestGatherTargetUnavailableEmptyResult checks nil and empty reader results leave the input empty without failing.
 func TestGatherTargetUnavailableEmptyResult(t *testing.T) {
 	t.Parallel()
