@@ -1176,6 +1176,187 @@ func TestServiceAll(t *testing.T) {
 	}
 }
 
+// TestServicePeersAddress checks saved addresses are returned verbatim, absent
+// addresses return an empty string, unknown IDs fail, and reads have no side effects.
+func TestServicePeersAddress(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	idValue := insertSession(t, f.db, sessionSeed{name: "value", key: "key-value", registeredAt: at})
+	idEmpty := insertSession(t, f.db, sessionSeed{name: "empty", key: "key-empty", registeredAt: at})
+	idNull := insertSession(t, f.db, sessionSeed{name: "null", key: "key-null", registeredAt: at})
+
+	const address = "  self@alias#frame/café  "
+	updateSessionPeersAddress(t, f.db, idValue, address)
+	updateSessionPeersAddress(t, f.db, idEmpty, "")
+	updateSessionPeersAddress(t, f.db, idNull, nil)
+
+	beforeDump := dbtest.Dump(t, f.db)
+	f.svc.noteCall("key-value")
+	notedAt := f.clock.Now()
+	f.clock.Advance(time.Minute)
+
+	var gotValue, gotEmpty, gotNull string
+	var unknownErr error
+	err := dbtx.Read(context.Background(), f.db, func(tx *gorm.DB) error {
+		var err error
+		gotValue, err = f.svc.PeersAddress(tx, idValue)
+		if err != nil {
+			return err
+		}
+		gotEmpty, err = f.svc.PeersAddress(tx, idEmpty)
+		if err != nil {
+			return err
+		}
+		gotNull, err = f.svc.PeersAddress(tx, idNull)
+		if err != nil {
+			return err
+		}
+		_, unknownErr = f.svc.PeersAddress(tx, 9999)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if gotValue != address {
+		t.Fatalf("PeersAddress saved = %q, want %q", gotValue, address)
+	}
+	if gotEmpty != "" || gotNull != "" {
+		t.Fatalf("PeersAddress empty = (%q, %q), want both empty", gotEmpty, gotNull)
+	}
+	requireAppError(t, unknownErr, apperr.UnknownSession, "9999")
+
+	if after := dbtest.Dump(t, f.db); after != beforeDump {
+		t.Fatal("PeersAddress changed the database")
+	}
+	if lastAt, online := f.svc.lastCall("key-value"); !lastAt.Equal(notedAt) || !online {
+		t.Fatalf("lastCall after PeersAddress = (%v, %v), want (%v, true)", lastAt, online, notedAt)
+	}
+	if lastAt, online := f.svc.lastCall("key-empty"); !lastAt.IsZero() || online {
+		t.Fatalf("lastCall of unqueried key = (%v, %v), want zero and false", lastAt, online)
+	}
+}
+
+// TestServicePeersAddresses checks only sessions with non-empty addresses appear,
+// results are independent of name ordering, and an empty database returns an empty map.
+func TestServicePeersAddresses(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+
+	empty, err := f.svc.PeersAddresses(f.db)
+	if err != nil {
+		t.Fatalf("PeersAddresses on empty database: %v", err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("PeersAddresses on empty database = %#v, want empty non-nil map", empty)
+	}
+
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	idZulu := insertSession(t, f.db, sessionSeed{name: "zulu", key: "key-zulu", registeredAt: at})
+	idAlpha := insertSession(t, f.db, sessionSeed{name: "alpha", key: "key-alpha", registeredAt: at.Add(time.Minute)})
+	idMike := insertSession(t, f.db, sessionSeed{name: "Mike", key: "key-mike", registeredAt: at.Add(2 * time.Minute)})
+	idBravo := insertSession(t, f.db, sessionSeed{name: "bravo", key: "key-bravo", registeredAt: at.Add(3 * time.Minute)})
+	const zuluAddress = "  zulu@alias#frame/东京  "
+	const bravoAddress = "  "
+	updateSessionPeersAddress(t, f.db, idZulu, zuluAddress)
+	updateSessionPeersAddress(t, f.db, idAlpha, nil)
+	updateSessionPeersAddress(t, f.db, idMike, "")
+	updateSessionPeersAddress(t, f.db, idBravo, bravoAddress)
+
+	all, err := f.svc.All(f.db)
+	if err != nil {
+		t.Fatalf("All: %v", err)
+	}
+	if len(all) != 4 || all[0].ID != idMike || all[1].ID != idAlpha || all[2].ID != idBravo || all[3].ID != idZulu {
+		t.Fatalf("All is not in name order: %+v", all)
+	}
+
+	want := map[SessionID]string{idZulu: zuluAddress, idBravo: bravoAddress}
+	beforeDump := dbtest.Dump(t, f.db)
+	for i := 0; i < 2; i++ {
+		err = dbtx.Read(context.Background(), f.db, func(tx *gorm.DB) error {
+			got, err := f.svc.PeersAddresses(tx)
+			if err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("PeersAddresses = %#v, want %#v", got, want)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Read %d: %v", i, err)
+		}
+	}
+	if after := dbtest.Dump(t, f.db); after != beforeDump {
+		t.Fatal("PeersAddresses changed the database")
+	}
+
+	noAddresses := newServiceFixture(t)
+	insertSession(t, noAddresses.db, sessionSeed{name: "only", key: "key-only", registeredAt: at})
+	got, err := noAddresses.svc.PeersAddresses(noAddresses.db)
+	if err != nil {
+		t.Fatalf("PeersAddresses without addresses: %v", err)
+	}
+	if got == nil || len(got) != 0 {
+		t.Fatalf("PeersAddresses without addresses = %#v, want empty non-nil map", got)
+	}
+}
+
+// TestServicePeersSessionFields checks full session reads carry saved addresses
+// while Names and ByKey keep their existing behavior.
+func TestServicePeersSessionFields(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	const address = "  engineer-1@alias#frame/λ  "
+	id1 := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "key-1", registeredAt: at})
+	id2 := insertSession(t, f.db, sessionSeed{name: "engineer-2", key: "key-2", registeredAt: at})
+	updateSessionPeersAddress(t, f.db, id1, address)
+
+	all, err := f.svc.All(f.db)
+	if err != nil {
+		t.Fatalf("All: %v", err)
+	}
+	if len(all) != 2 || all[0].ID != id1 || all[0].PeersAddress != address || all[1].ID != id2 || all[1].PeersAddress != "" {
+		t.Fatalf("All = %+v, want addresses to match database", all)
+	}
+
+	byName, err := f.svc.ByName(f.db, "engineer-1")
+	if err != nil {
+		t.Fatalf("ByName: %v", err)
+	}
+	if byName.ID != id1 || byName.PeersAddress != address {
+		t.Fatalf("ByName = %+v, want address %q", byName, address)
+	}
+
+	ctx, _ := withCall(context.Background(), "key-1")
+	caller, err := f.svc.Require(ctx, f.db)
+	if err != nil {
+		t.Fatalf("Require: %v", err)
+	}
+	if caller.Session.ID != id1 || caller.Session.PeersAddress != address {
+		t.Fatalf("Require = %+v, want address %q", caller.Session, address)
+	}
+
+	names, err := f.svc.Names(f.db, []SessionID{id1, id2, 999})
+	if err != nil {
+		t.Fatalf("Names: %v", err)
+	}
+	if want := map[SessionID]string{id1: "engineer-1", id2: "engineer-2"}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("Names = %#v, want %#v", names, want)
+	}
+
+	id, ok, err := f.svc.ByKey(f.db, "key-1")
+	if err != nil || !ok || id != id1 {
+		t.Fatalf("ByKey current = (%d, %v, %v), want (%d, true, nil)", id, ok, err, id1)
+	}
+	id, ok, err = f.svc.ByKey(f.db, "missing")
+	if err != nil || ok || id != 0 {
+		t.Fatalf("ByKey missing = (%d, %v, %v), want (0, false, nil)", id, ok, err)
+	}
+}
+
 // TestServiceLastCall checks online tracking by session key, the 30-minute
 // boundary, forgetting and which calls do or do not refresh it.
 func TestServiceLastCall(t *testing.T) {
