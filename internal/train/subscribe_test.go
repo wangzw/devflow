@@ -8,7 +8,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"path/filepath"
-	"sync"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,6 +69,29 @@ func subscribeTestActor(t *testing.T, svc *Service, target string) *targetActor 
 		t.Fatalf("target %s actor missing", target)
 	}
 	return actor
+}
+
+func subscribeTestInvalidEventDraft(at time.Time) EventDraft {
+	return EventDraft{
+		Type: "",
+		At:   at,
+		Payload: TargetPausedPayload{
+			Target:        "main",
+			SchemaVersion: 1,
+			Since:         at,
+			RequestedBy:   "tester",
+		},
+	}
+}
+
+func subscribeTestRequireAppendFailure(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("commit error = nil, want append failure")
+	}
+	if !strings.Contains(err.Error(), "event type is required") {
+		t.Fatalf("commit error = %v, want event type is required", err)
+	}
 }
 
 func subscribeTestCommitDraft(t *testing.T, actor *targetActor, at time.Time) commitResult {
@@ -166,6 +190,13 @@ func TestManagerSubscribeChannelsSignalsAndCoalescing(t *testing.T) {
 		subscribeTestExpectNoSignal(t, ch, name+" second pending signal after coalescing")
 	}
 
+	originalCallback := actor.s.onEventsCommitted
+	var callbackCalls atomic.Int32
+	actor.s.onEventsCommitted = func() {
+		callbackCalls.Add(1)
+		originalCallback()
+	}
+
 	emptySignal := actor.eventSignal()
 	emptyResult, err := actor.commit(context.Background(), func(_ *gorm.DB, _ *eventBatch) error {
 		return nil
@@ -190,6 +221,40 @@ func TestManagerSubscribeChannelsSignalsAndCoalescing(t *testing.T) {
 	}
 	subscribeTestExpectNoSignal(t, first, "rollback signal")
 	subscribeTestExpectNoSignal(t, late, "rollback late signal")
+
+	oldestBefore, latestBefore, err := m.SourceBounds(db)
+	if err != nil {
+		t.Fatalf("SourceBounds before append failure: %v", err)
+	}
+	rowBefore, found, err := actor.s.store.targetByKey(db, actor.repo, actor.target)
+	if err != nil || !found {
+		t.Fatalf("loading target before append failure: found=%v err=%v", found, err)
+	}
+	_, err = actor.commitWithHooks(context.Background(), func(_ *gorm.DB, b *eventBatch) error {
+		b.Add(actorTestPausedDraft(storeTestBaseTime.Add(4*time.Second), "append-failure"))
+		b.Add(subscribeTestInvalidEventDraft(storeTestBaseTime.Add(5 * time.Second)))
+		return nil
+	}, nil)
+	subscribeTestRequireAppendFailure(t, err)
+	subscribeTestExpectNoSignal(t, first, "append failure signal")
+	subscribeTestExpectNoSignal(t, late, "append failure late signal")
+	if got := callbackCalls.Load(); got != 0 {
+		t.Errorf("post-commit callback calls after rollbacks = %d, want 0", got)
+	}
+	oldestAfter, latestAfter, err := m.SourceBounds(db)
+	if err != nil {
+		t.Fatalf("SourceBounds after append failure: %v", err)
+	}
+	if oldestAfter != oldestBefore || latestAfter != latestBefore {
+		t.Errorf("SourceBounds after append failure = %d/%d, want %d/%d", oldestAfter, latestAfter, oldestBefore, latestBefore)
+	}
+	rowAfter, found, err := actor.s.store.targetByKey(db, actor.repo, actor.target)
+	if err != nil || !found {
+		t.Fatalf("loading target after append failure: found=%v err=%v", found, err)
+	}
+	if rowAfter.LastCursor != rowBefore.LastCursor {
+		t.Errorf("target last_cursor after append failure = %d, want %d", rowAfter.LastCursor, rowBefore.LastCursor)
+	}
 
 	events, err := m.SourceEvents(db, 0, 10)
 	if err != nil {
@@ -217,8 +282,23 @@ func TestManagerSubscribeRollbackAndCleanupNoSignal(t *testing.T) {
 	committed := subscribeTestCommitDraft(t, actor, storeTestBaseTime.Add(time.Second))
 	subscribeTestExpectSignal(t, ch, "committed event signal")
 
+	originalCallback := actor.s.onEventsCommitted
+	var callbackCalls atomic.Int32
+	actor.s.onEventsCommitted = func() {
+		callbackCalls.Add(1)
+		originalCallback()
+	}
+	oldestBefore, latestBefore, err := m.SourceBounds(db)
+	if err != nil {
+		t.Fatalf("SourceBounds before rollbacks: %v", err)
+	}
+	rowBefore, found, err := actor.s.store.targetByKey(db, actor.repo, actor.target)
+	if err != nil || !found {
+		t.Fatalf("loading target before rollbacks: found=%v err=%v", found, err)
+	}
+
 	boom := errors.New("transaction callback failed")
-	_, err := actor.commitWithHooks(context.Background(), func(_ *gorm.DB, b *eventBatch) error {
+	_, err = actor.commitWithHooks(context.Background(), func(_ *gorm.DB, b *eventBatch) error {
 		b.Add(actorTestPausedDraft(storeTestBaseTime.Add(2*time.Second), "rollback"))
 		return boom
 	}, nil)
@@ -226,6 +306,31 @@ func TestManagerSubscribeRollbackAndCleanupNoSignal(t *testing.T) {
 		t.Fatalf("rolled back commit error = %v, want %v", err, boom)
 	}
 	subscribeTestExpectNoSignal(t, ch, "rolled back event signal")
+
+	_, err = actor.commitWithHooks(context.Background(), func(_ *gorm.DB, b *eventBatch) error {
+		b.Add(actorTestPausedDraft(storeTestBaseTime.Add(2*time.Second), "append-failure"))
+		b.Add(subscribeTestInvalidEventDraft(storeTestBaseTime.Add(3 * time.Second)))
+		return nil
+	}, nil)
+	subscribeTestRequireAppendFailure(t, err)
+	subscribeTestExpectNoSignal(t, ch, "append failure event signal")
+	if got := callbackCalls.Load(); got != 0 {
+		t.Errorf("post-commit callback calls after rollbacks = %d, want 0", got)
+	}
+	oldestAfter, latestAfter, err := m.SourceBounds(db)
+	if err != nil {
+		t.Fatalf("SourceBounds after rollbacks: %v", err)
+	}
+	if oldestAfter != oldestBefore || latestAfter != latestBefore {
+		t.Errorf("SourceBounds after rollbacks = %d/%d, want %d/%d", oldestAfter, latestAfter, oldestBefore, latestBefore)
+	}
+	rowAfter, found, err := actor.s.store.targetByKey(db, actor.repo, actor.target)
+	if err != nil || !found {
+		t.Fatalf("loading target after rollbacks: found=%v err=%v", found, err)
+	}
+	if rowAfter.LastCursor != rowBefore.LastCursor {
+		t.Errorf("target last_cursor after rollbacks = %d, want %d", rowAfter.LastCursor, rowBefore.LastCursor)
+	}
 	events, err := m.SourceEvents(db, 0, 10)
 	if err != nil {
 		t.Fatalf("SourceEvents: %v", err)
@@ -409,28 +514,47 @@ func TestManagerSubscribeConcurrentWithStop(t *testing.T) {
 	managerTestStart(t, m, nil)
 	actor := subscribeTestActor(t, subscribeTestRuntime(t, m, 13).svc, "main")
 
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(2)
+	recorded := m.Subscribe()
+	commitEntered := make(chan struct{})
+	releaseCommit := make(chan struct{})
+	commitResultCh := make(chan error, 1)
 	go func() {
-		defer wg.Done()
-		<-start
 		for i := 0; i < 20; i++ {
 			at := storeTestBaseTime.Add(time.Duration(i) * time.Second)
 			_, err := actor.commit(context.Background(), func(_ *gorm.DB, b *eventBatch) error {
+				if i == 0 {
+					close(commitEntered)
+					<-releaseCommit
+				}
 				b.Add(actorTestPausedDraft(at, "concurrent"))
 				return nil
 			})
 			if err != nil {
+				commitResultCh <- err
 				return
 			}
 		}
+		commitResultCh <- nil
 	}()
+	select {
+	case <-commitEntered:
+	case <-time.After(subscribeTestTimeout):
+		t.Fatal("timed out waiting for commit to enter its transaction")
+	}
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), managerTestHang)
+	defer cancel()
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- m.Stop(stopCtx) }()
+	// Closing the recorded subscriber proves Stop has begun before commit is released.
+	subscribeTestExpectClosed(t, recorded, "recorded subscriber during Stop")
+
+	subscribed := make(chan []<-chan struct{}, 1)
 	go func() {
-		defer wg.Done()
-		<-start
+		channels := make([]<-chan struct{}, 0, 40)
 		for i := 0; i < 40; i++ {
 			ch := m.Subscribe()
+			channels = append(channels, ch)
 			select {
 			case _, ok := <-ch:
 				if ok {
@@ -439,13 +563,25 @@ func TestManagerSubscribeConcurrentWithStop(t *testing.T) {
 			default:
 			}
 		}
+		subscribed <- channels
 	}()
-	close(start)
-	stopCtx, cancel := context.WithTimeout(context.Background(), managerTestHang)
-	defer cancel()
-	stopDone := make(chan error, 1)
-	go func() { stopDone <- m.Stop(stopCtx) }()
-	wg.Wait()
+	var channels []<-chan struct{}
+	select {
+	case channels = <-subscribed:
+	case <-time.After(subscribeTestTimeout):
+		t.Fatal("timed out waiting for concurrent Subscribe")
+	}
+	close(releaseCommit)
+
+	select {
+	case err := <-commitResultCh:
+		if err != nil && !errors.Is(err, errActorStopped) && !errors.Is(err, errServiceStopping) &&
+			!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("concurrent commit error = %v, want completion or a stopping error", err)
+		}
+	case <-time.After(subscribeTestTimeout):
+		t.Fatal("timed out waiting for concurrent commit")
+	}
 	select {
 	case err := <-stopDone:
 		if err != nil {
@@ -453,6 +589,18 @@ func TestManagerSubscribeConcurrentWithStop(t *testing.T) {
 		}
 	case <-time.After(subscribeTestTimeout):
 		t.Fatal("timed out waiting for concurrent Stop")
+	}
+	for i, ch := range channels {
+		if ch == nil || cap(ch) != 1 {
+			t.Fatalf("subscriber %d after Stop began = %v cap %d, want capacity-1 channel", i, ch, cap(ch))
+		}
+		select {
+		case _, ok := <-ch:
+			if !ok {
+				t.Errorf("subscriber %d created after Stop began was closed", i)
+			}
+		default:
+		}
 	}
 }
 

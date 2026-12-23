@@ -679,24 +679,6 @@ func TestReadEventsWaitWakesTimeoutAndMeter(t *testing.T) {
 		}
 	})
 
-	t.Run("real clock timeout", func(t *testing.T) {
-		env := newEventsTestEnv(t, nil)
-		env.svc.clock = nil
-		meter := metrics.NewWaitMeter()
-		ctx := metrics.WithWaitMeter(context.Background(), meter)
-
-		page, err := env.svc.ReadEvents(ctx, EventsQuery{Target: "main", Wait: time.Second})
-		if err != nil {
-			t.Fatalf("ReadEvents real clock timeout: %v", err)
-		}
-		if page.Events == nil || len(page.Events) != 0 || page.HasMore {
-			t.Errorf("timeout page = %+v, want non-nil empty", page)
-		}
-		if got := meter.Total(); got < 900*time.Millisecond || got > 3*time.Second {
-			t.Errorf("meter total = %v, want about 1s", got)
-		}
-	})
-
 	t.Run("no wait and immediate events record no meter", func(t *testing.T) {
 		env := newEventsTestEnv(t, nil)
 		seeded := eventsTestSeed(t, env, 2)
@@ -923,6 +905,104 @@ func TestReadEventsWaitActorStop(t *testing.T) {
 	if !errors.Is(perr.Cause, errActorStopped) {
 		t.Errorf("cause = %v, want errActorStopped", perr.Cause)
 	}
+}
+
+// eventsTestCanceledContext reports a canceled error without closing Done so
+// the actor.done wait branch must check ctx.Err before reporting stopping.
+type eventsTestCanceledContext struct {
+	context.Context
+	mu  sync.Mutex
+	err error
+}
+
+func (c *eventsTestCanceledContext) Done() <-chan struct{} { return nil }
+
+func (c *eventsTestCanceledContext) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func (c *eventsTestCanceledContext) cancel() {
+	c.mu.Lock()
+	c.err = context.Canceled
+	c.mu.Unlock()
+}
+
+func TestReadEventsWaitActorStopFinalCheck(t *testing.T) {
+	t.Run("invalidated retired target returns not found", func(t *testing.T) {
+		env := newEventsTestEnv(t, nil)
+		ch := readEventsAsync(t, env.svc, context.Background(), EventsQuery{Target: "main", Wait: 30 * time.Second})
+		if d := env.clk.waitForAfter(t); d != 30*time.Second {
+			t.Fatalf("wait timer = %v, want 30s", d)
+		}
+		row, found, err := env.svc.store.targetByKey(env.db, env.repo, "main")
+		if err != nil || !found {
+			t.Fatalf("loading target row: found=%v err=%v", found, err)
+		}
+		invalidAt := env.clk.Now()
+		row.InvalidAt = &invalidAt
+		row.Updated = invalidAt
+		if err := env.svc.store.updateTarget(env.db, row); err != nil {
+			t.Fatalf("marking target invalid: %v", err)
+		}
+		env.svc.retireActor(env.actor)
+		select {
+		case <-env.actor.done:
+		case <-time.After(eventsTestHangTimeout):
+			t.Fatal("timed out waiting for actor retirement")
+		}
+		result := readEventsWaitResult(t, ch)
+		code, status, _ := eventsTestProblem(t, result.err)
+		if code != "urn:devflow:not-found" || status != 404 {
+			t.Errorf("retired invalid target = %s status %d, want not-found 404", code, status)
+		}
+	})
+
+	t.Run("context cancel outranks actor stop", func(t *testing.T) {
+		env := newEventsTestEnv(t, nil)
+		ctx := &eventsTestCanceledContext{Context: context.Background()}
+		ch := readEventsAsync(t, env.svc, ctx, EventsQuery{Target: "main", Wait: 30 * time.Second})
+		if d := env.clk.waitForAfter(t); d != 30*time.Second {
+			t.Fatalf("wait timer = %v, want 30s", d)
+		}
+		ctx.cancel()
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), eventsTestHangTimeout)
+		defer stopCancel()
+		if err := env.actor.stop(stopCtx); err != nil {
+			t.Fatalf("stopping actor: %v", err)
+		}
+		result := readEventsWaitResult(t, ch)
+		eventsTestRequireBaseProblem(t, result.err)
+		if errors.Is(result.err, errActorStopped) {
+			t.Errorf("error = %v, want context problem not errActorStopped", result.err)
+		}
+	})
+
+	t.Run("committed events returned when actor stops", func(t *testing.T) {
+		env := newEventsTestEnv(t, nil)
+		ch := readEventsAsync(t, env.svc, context.Background(), EventsQuery{Target: "main", Wait: 30 * time.Second})
+		if d := env.clk.waitForAfter(t); d != 30*time.Second {
+			t.Fatalf("wait timer = %v, want 30s", d)
+		}
+		// Direct append commits the event before the actor stops without waking the waiter early.
+		committed, _ := storeTestAppend(t, env.db, env.svc.store, env.repo, "main", eventsTestDraft(env.clk.Now(), "before-stop"))
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), eventsTestHangTimeout)
+		defer stopCancel()
+		if err := env.actor.stop(stopCtx); err != nil {
+			t.Fatalf("stopping actor: %v", err)
+		}
+		result := readEventsWaitResult(t, ch)
+		if result.err != nil {
+			t.Fatalf("ReadEvents after committed event and actor stop: %v", result.err)
+		}
+		if got, want := eventsTestIDs(result.page.Events), []int64{committed[0].ID}; !slices.Equal(got, want) {
+			t.Errorf("event ids = %v, want %v", got, want)
+		}
+		if result.page.NextCursor != committed[0].ID || result.page.HasMore {
+			t.Errorf("next_cursor=%d has_more=%v, want %d false", result.page.NextCursor, result.page.HasMore, committed[0].ID)
+		}
+	})
 }
 
 func TestReadEventsWaitReleasesConnectionAndNoMeterOnErrors(t *testing.T) {

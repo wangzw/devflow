@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -341,6 +342,16 @@ func TestSourceIntegrationRollbackNoEventNoSignal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SourceBounds before rollback: %v", err)
 	}
+	rowBefore, found, err := svc.store.targetByKey(db, svc.repoKey(), "main")
+	if err != nil || !found {
+		t.Fatalf("loading target before rollback: found=%v err=%v", found, err)
+	}
+	originalCallback := svc.onEventsCommitted
+	var callbackCalls atomic.Int32
+	svc.onEventsCommitted = func() {
+		callbackCalls.Add(1)
+		originalCallback()
+	}
 	boom := errors.New("source integration rollback")
 	_, err = actor.commitWithHooks(context.Background(), func(_ *gorm.DB, b *eventBatch) error {
 		b.Add(actorTestPausedDraft(storeTestBaseTime.Add(time.Second), "rolled-back"))
@@ -350,6 +361,24 @@ func TestSourceIntegrationRollbackNoEventNoSignal(t *testing.T) {
 		t.Fatalf("rolled back commit error = %v, want %v", err, boom)
 	}
 	subscribeTestExpectNoSignal(t, ch, "rolled back event signal")
+
+	_, err = actor.commitWithHooks(context.Background(), func(_ *gorm.DB, b *eventBatch) error {
+		b.Add(actorTestPausedDraft(storeTestBaseTime.Add(time.Second), "append-failure"))
+		b.Add(subscribeTestInvalidEventDraft(storeTestBaseTime.Add(2 * time.Second)))
+		return nil
+	}, nil)
+	subscribeTestRequireAppendFailure(t, err)
+	subscribeTestExpectNoSignal(t, ch, "append failure event signal")
+	if got := callbackCalls.Load(); got != 0 {
+		t.Errorf("post-commit callback calls after rollbacks = %d, want 0", got)
+	}
+	rowAfter, found, err := svc.store.targetByKey(db, svc.repoKey(), "main")
+	if err != nil || !found {
+		t.Fatalf("loading target after rollback: found=%v err=%v", found, err)
+	}
+	if rowAfter.LastCursor != rowBefore.LastCursor {
+		t.Errorf("target last_cursor after rollback = %d, want %d", rowAfter.LastCursor, rowBefore.LastCursor)
+	}
 
 	events, err := m.SourceEvents(db, 0, 10)
 	if err != nil {

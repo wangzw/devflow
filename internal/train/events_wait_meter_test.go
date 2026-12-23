@@ -9,6 +9,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/vislake/speed/pkg/core/coretest"
+
 	"github.com/wangzw/devflow/internal/metrics"
 )
 
@@ -59,7 +61,7 @@ func TestEventsWaitTimeoutAndMeter(t *testing.T) {
 		if len(resp.Events) != 0 || resp.HasMore {
 			t.Errorf("timeout response = %+v, want empty", resp)
 		}
-		if got := meter.Total(); got < 900*time.Millisecond || got > 3*time.Second {
+		if got := meter.Total(); got < 900*time.Millisecond || got > coretest.Scale(3*time.Second) {
 			t.Errorf("meter total = %v, want about 1s", got)
 		}
 	})

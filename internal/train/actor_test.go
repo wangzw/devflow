@@ -1428,6 +1428,47 @@ func TestActorCommitEventCommittedHook(t *testing.T) {
 	default:
 	}
 
+	rowBefore, found, loadErr := svc.store.targetByKey(db, svc.repoKey(), "main")
+	if loadErr != nil || !found {
+		t.Fatalf("loading target before append failure: found=%v err=%v", found, loadErr)
+	}
+	signal = actor.eventSignal()
+	var postHookCalls int32
+	_, err = actor.commitWithHooks(ctx, func(_ *gorm.DB, b *eventBatch) error {
+		b.Add(actorTestPausedDraft(storeTestBaseTime.Add(2*time.Second), "append-failure"))
+		b.Add(subscribeTestInvalidEventDraft(storeTestBaseTime.Add(3 * time.Second)))
+		return nil
+	}, func(context.Context, commitResult) error {
+		atomic.AddInt32(&postHookCalls, 1)
+		return nil
+	})
+	subscribeTestRequireAppendFailure(t, err)
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("event callback calls after append failure = %d, want 1", got)
+	}
+	if got := atomic.LoadInt32(&postHookCalls); got != 0 {
+		t.Errorf("post-commit hook calls after append failure = %d, want 0", got)
+	}
+	select {
+	case <-signal:
+		t.Fatal("event waiter woken by append failure")
+	default:
+	}
+	rowAfter, found, loadErr := svc.store.targetByKey(db, svc.repoKey(), "main")
+	if loadErr != nil || !found {
+		t.Fatalf("loading target after append failure: found=%v err=%v", found, loadErr)
+	}
+	if rowAfter.LastCursor != rowBefore.LastCursor {
+		t.Errorf("target last_cursor after append failure = %d, want %d", rowAfter.LastCursor, rowBefore.LastCursor)
+	}
+	events, queryErr := svc.store.eventsAfter(db, svc.repoKey(), "main", 0, 0, 10)
+	if queryErr != nil {
+		t.Fatalf("listing events after append failure: %v", queryErr)
+	}
+	if len(events) != 1 {
+		t.Errorf("events after append failure = %d, want 1", len(events))
+	}
+
 	postErr := errors.New("post hook failed")
 	result, err = actor.commitWithHooks(ctx, func(_ *gorm.DB, b *eventBatch) error {
 		b.Add(actorTestPausedDraft(storeTestBaseTime.Add(3*time.Second), "post-error"))
