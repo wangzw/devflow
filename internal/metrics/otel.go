@@ -2,7 +2,6 @@ package metrics
 
 import (
 	"context"
-	"log/slog"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -39,7 +38,7 @@ func (r *recorder) instrument(def MetricDefinition) (metric.Float64Histogram, bo
 	inst, err := r.meter.Float64Histogram(def.Name, metric.WithExplicitBucketBoundaries(def.Bounds...))
 	if err != nil {
 		r.failedInstruments[def.Name] = struct{}{}
-		slog.Warn("metrics: OTel histogram instrument creation failed; recording in-process only", "metric", def.Name, "error", err)
+		r.logger.Warn("OTel histogram instrument creation failed; recording in-process only", "metric", def.Name, "error", err)
 		return nil, false
 	}
 	r.instruments[def.Name] = inst

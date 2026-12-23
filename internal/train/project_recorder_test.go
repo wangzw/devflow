@@ -212,7 +212,7 @@ func TestManagerRuntimeRestRecorderUsesProjectWrapper(t *testing.T) {
 		managerTestProject(91, "acme/one"),
 		managerTestProject(92, "acme/two"),
 	)
-	recorder, reader := metrics.NewWithMeterProvider(nil)
+	recorder, reader := metrics.NewWithMeterProvider(nil, nil)
 	opts := managerTestOptions(t, ext, newManagerTestClock())
 	opts.Recorder = recorder
 	hook := &managerTestFactoryHook{factory: &managerTestFactory{}}

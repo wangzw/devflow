@@ -355,7 +355,7 @@ func triggerCountEvents(events []Event, eventType string) int {
 // TestCancelDuringBlockedCheckRunDiscardsObservation checks a canceled segment discards a blocked check-run observation and leaves no run or reservation.
 func TestCancelDuringBlockedCheckRunDiscardsObservation(t *testing.T) {
 	const limit = 1
-	rec, reader := metrics.NewWithMeterProvider(nil)
+	rec, reader := metrics.NewWithMeterProvider(nil, nil)
 	recorder := projectMetricsRecorder{base: rec, project: submitTestProject().Name}
 	env := newTickTriggerWALEnv(t, func(cfg *Config, gh *triggerTestGitHub) {
 		cfg.MaxConcurrentJobs = arbiterTestPtr(limit)

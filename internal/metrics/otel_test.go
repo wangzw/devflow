@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	speedlog "github.com/vislake/speed/pkg/log"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -22,7 +23,7 @@ import (
 
 const otelScopeName = "devflow"
 
-func newOTelRecorder(t *testing.T) (*sdkmetric.ManualReader, metrics.Recorder, metrics.Reader) {
+func newOTelRecorder(t *testing.T, logger *slog.Logger) (*sdkmetric.ManualReader, metrics.Recorder, metrics.Reader) {
 	t.Helper()
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
@@ -31,7 +32,7 @@ func newOTelRecorder(t *testing.T) (*sdkmetric.ManualReader, metrics.Recorder, m
 			t.Errorf("shutdown meter provider: %v", err)
 		}
 	})
-	rec, rd := metrics.NewWithMeterProvider(mp)
+	rec, rd := metrics.NewWithMeterProvider(mp, logger)
 	return reader, rec, rd
 }
 
@@ -247,7 +248,7 @@ func (p *otelCountingMeterProvider) Meter(name string, opts ...metric.MeterOptio
 	return &otelCountingMeter{Meter: p.MeterProvider.Meter(name, opts...), tracker: p.tracker}
 }
 
-func newOTelCountingRecorder(t *testing.T, createDelay time.Duration) (*sdkmetric.ManualReader, metrics.Recorder, metrics.Reader, *otelCreationTracker) {
+func newOTelCountingRecorder(t *testing.T, createDelay time.Duration, logger *slog.Logger) (*sdkmetric.ManualReader, metrics.Recorder, metrics.Reader, *otelCreationTracker) {
 	t.Helper()
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
@@ -257,7 +258,7 @@ func newOTelCountingRecorder(t *testing.T, createDelay time.Duration) (*sdkmetri
 		}
 	})
 	tracker := newOtelCreationTracker(createDelay)
-	rec, rd := metrics.NewWithMeterProvider(&otelCountingMeterProvider{MeterProvider: mp, tracker: tracker})
+	rec, rd := metrics.NewWithMeterProvider(&otelCountingMeterProvider{MeterProvider: mp, tracker: tracker}, logger)
 	return reader, rec, rd, tracker
 }
 
@@ -267,34 +268,56 @@ type otelCapturedLog struct {
 	attrs   map[string]slog.Value
 }
 
-type otelLogCapture struct {
+type otelLogCaptureState struct {
 	mu      sync.Mutex
 	records []otelCapturedLog
+}
+
+type otelLogCapture struct {
+	state *otelLogCaptureState
+	bound []slog.Attr
+}
+
+func newOTelLogCapture() *otelLogCapture {
+	return &otelLogCapture{state: &otelLogCaptureState{}}
 }
 
 func (h *otelLogCapture) Enabled(context.Context, slog.Level) bool { return true }
 
 func (h *otelLogCapture) Handle(_ context.Context, r slog.Record) error {
 	attrs := make(map[string]slog.Value)
+	for _, a := range h.bound {
+		attrs[a.Key] = a.Value
+	}
 	r.Attrs(func(a slog.Attr) bool {
 		attrs[a.Key] = a.Value
 		return true
 	})
-	h.mu.Lock()
-	h.records = append(h.records, otelCapturedLog{level: r.Level, message: r.Message, attrs: attrs})
-	h.mu.Unlock()
+	h.state.mu.Lock()
+	h.state.records = append(h.state.records, otelCapturedLog{level: r.Level, message: r.Message, attrs: attrs})
+	h.state.mu.Unlock()
 	return nil
 }
 
-func (h *otelLogCapture) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *otelLogCapture) WithAttrs(attrs []slog.Attr) slog.Handler {
+	bound := slices.Clone(h.bound)
+	bound = append(bound, attrs...)
+	return &otelLogCapture{state: h.state, bound: bound}
+}
 
 func (h *otelLogCapture) WithGroup(string) slog.Handler { return h }
 
+func (h *otelLogCapture) recordsSnapshot() []otelCapturedLog {
+	h.state.mu.Lock()
+	defer h.state.mu.Unlock()
+	return slices.Clone(h.state.records)
+}
+
 func (h *otelLogCapture) warningsWithMetric(metricName string) int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.state.mu.Lock()
+	defer h.state.mu.Unlock()
 	n := 0
-	for _, r := range h.records {
+	for _, r := range h.state.records {
 		if r.level < slog.LevelWarn {
 			continue
 		}
@@ -311,7 +334,7 @@ func TestRecorderOTelSynchronousHistogramAndFallback(t *testing.T) {
 	}
 
 	t.Run("synchronous-histogram", func(t *testing.T) {
-		reader, rec, rd := newOTelRecorder(t)
+		reader, rec, rd := newOTelRecorder(t, nil)
 
 		initial := collectResourceMetrics(t, reader)
 		if metricCount(initial) != 0 || len(initial.ScopeMetrics) != 0 {
@@ -407,7 +430,7 @@ func TestRecorderOTelSynchronousHistogramAndFallback(t *testing.T) {
 	})
 
 	t.Run("nil-provider-in-process", func(t *testing.T) {
-		rec, rd := metrics.NewWithMeterProvider(nil)
+		rec, rd := metrics.NewWithMeterProvider(nil, nil)
 		labels := metrics.Labels{"target": "main", "project": "acme/app"}
 		rec.RecordHistogram("devflow_tick_duration_seconds", labels, 0.5)
 		rec.RecordHistogram("devflow_tick_duration_seconds", labels, -1)
@@ -423,17 +446,14 @@ func TestRecorderOTelSynchronousHistogramAndFallback(t *testing.T) {
 	})
 
 	t.Run("instrument-failure-fallback-log-once", func(t *testing.T) {
-		reader, rec, rd, tracker := newOTelCountingRecorder(t, 0)
+		capture := newOTelLogCapture()
+		logger := slog.New(capture).With(speedlog.ModuleAttrKey, metrics.ModuleName)
+		reader, rec, rd, tracker := newOTelCountingRecorder(t, 0, logger)
 		failingName := "devflow_tick_duration_seconds"
 		workingName := "devflow_land_wait_seconds"
 		failingLabels := metrics.Labels{"target": "a", "project": "acme/app"}
 		workingLabels := metrics.Labels{"target": "main", "project": "acme/app"}
 		tracker.failMetric(failingName, errors.New("instrument creation failed"))
-
-		capture := &otelLogCapture{}
-		previous := slog.Default()
-		slog.SetDefault(slog.New(capture))
-		t.Cleanup(func() { slog.SetDefault(previous) })
 
 		rec.RecordHistogram(failingName, failingLabels, 0.5)
 		rec.RecordHistogram(failingName, failingLabels, 1)
@@ -442,6 +462,26 @@ func TestRecorderOTelSynchronousHistogramAndFallback(t *testing.T) {
 		}
 		if got := capture.warningsWithMetric(failingName); got != 1 {
 			t.Fatalf("failed metric creation warnings = %d, want 1", got)
+		}
+		records := capture.recordsSnapshot()
+		if len(records) != 1 {
+			t.Fatalf("captured log records = %d, want 1", len(records))
+		}
+		warning := records[0]
+		if warning.level != slog.LevelWarn {
+			t.Errorf("warning level = %v, want %v", warning.level, slog.LevelWarn)
+		}
+		if warning.message != "OTel histogram instrument creation failed; recording in-process only" {
+			t.Errorf("warning message = %q, want instrument creation failure", warning.message)
+		}
+		if got := warning.attrs["metric"].String(); got != failingName {
+			t.Errorf("warning metric = %q, want %q", got, failingName)
+		}
+		if got := warning.attrs["error"].String(); got != "instrument creation failed" {
+			t.Errorf("warning error = %q, want %q", got, "instrument creation failed")
+		}
+		if got := warning.attrs["module"].String(); got != metrics.ModuleName {
+			t.Errorf("warning module = %q, want %q", got, metrics.ModuleName)
 		}
 		rec.RecordHistogram(failingName, failingLabels, 2)
 		if got := tracker.callCount(failingName); got != 1 {
@@ -515,7 +555,7 @@ func TestRecorderOTelSynchronousHistogramAndFallback(t *testing.T) {
 
 // TestRecorderOTelLazyInstrumentCreation checks instruments are created only when a legal sample arrives and series stay distinct.
 func TestRecorderOTelLazyInstrumentCreation(t *testing.T) {
-	reader, rec, rd := newOTelRecorder(t)
+	reader, rec, rd := newOTelRecorder(t, nil)
 	tickName := "devflow_tick_duration_seconds"
 	landName := "devflow_land_wait_seconds"
 	tickA := metrics.Labels{"target": "a", "project": "acme/app"}
@@ -583,7 +623,7 @@ func TestRecorderOTelLazyInstrumentCreation(t *testing.T) {
 
 // TestRecorderOTelEveryHistogramRecords checks each histogram in the catalog emits one point with its catalog bounds and labels.
 func TestRecorderOTelEveryHistogramRecords(t *testing.T) {
-	reader, rec, rd := newOTelRecorder(t)
+	reader, rec, rd := newOTelRecorder(t, nil)
 	defs := otelHistogramDefs()
 	if len(defs) != 11 {
 		t.Fatalf("catalog has %d histograms, want 11", len(defs))
@@ -637,7 +677,7 @@ func TestRecorderOTelEveryHistogramRecords(t *testing.T) {
 
 // TestRecorderOTelCreatesInstrumentsLazilyAfterValidation checks Float64Histogram is called only once per metric name on the first valid sample.
 func TestRecorderOTelCreatesInstrumentsLazilyAfterValidation(t *testing.T) {
-	reader, rec, rd, tracker := newOTelCountingRecorder(t, 0)
+	reader, rec, rd, tracker := newOTelCountingRecorder(t, 0, nil)
 	tickName := "devflow_tick_duration_seconds"
 	landName := "devflow_land_wait_seconds"
 	operationName := "devflow_operation_duration_seconds"
@@ -730,7 +770,7 @@ func TestRecorderOTelCreatesInstrumentsLazilyAfterValidation(t *testing.T) {
 
 // TestRecorderOTelConcurrentCreationRecordsAllMetricsAndSerializes checks concurrent catalog writes create one serialized instrument per metric with exact aggregates.
 func TestRecorderOTelConcurrentCreationRecordsAllMetricsAndSerializes(t *testing.T) {
-	reader, rec, rd, tracker := newOTelCountingRecorder(t, time.Millisecond)
+	reader, rec, rd, tracker := newOTelCountingRecorder(t, time.Millisecond, nil)
 	defs := otelHistogramDefs()
 	const (
 		workersPerMetric = 8
@@ -840,7 +880,7 @@ func TestRecorderOTelConcurrentCreationRecordsAllMetricsAndSerializes(t *testing
 
 // TestRecorderOTelFailureProviderStillRecordsInProcess checks a provider whose instrument creation always fails keeps in-process counts.
 func TestRecorderOTelFailureProviderStillRecordsInProcess(t *testing.T) {
-	rec, rd := metrics.NewWithMeterProvider(otelFailingMeterProvider{})
+	rec, rd := metrics.NewWithMeterProvider(otelFailingMeterProvider{}, nil)
 	labels := metrics.Labels{"target": "main", "project": "acme/app"}
 	rec.RecordHistogram("devflow_tick_duration_seconds", labels, 0.5)
 	rec.RecordHistogram("devflow_tick_duration_seconds", labels, 1)

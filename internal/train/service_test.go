@@ -301,7 +301,7 @@ func TestServiceTickRecordsWithMetricsRecorder(t *testing.T) {
 		t.Fatalf("recorded seconds = %v, want [0.25]", rec.seconds)
 	}
 
-	realRecorder, reader := metrics.NewWithMeterProvider(nil)
+	realRecorder, reader := metrics.NewWithMeterProvider(nil, nil)
 	wrapped := &serviceTestProjectRecorder{Recorder: realRecorder, project: serviceTestProject().Name}
 	recordedSvc, err := New(Options{
 		Project:  serviceTestProject(),

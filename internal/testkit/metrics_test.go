@@ -462,7 +462,7 @@ func TestMetricsHarnessRecorderInjection(t *testing.T) {
 		if collected := collectHarnessReader(t, reader); len(collected.ScopeMetrics) != 0 {
 			t.Fatalf("ManualReader received samples from WithRecorder without a bridge: %+v", collected)
 		}
-		bridge, _ := metrics.NewWithMeterProvider(provider)
+		bridge, _ := metrics.NewWithMeterProvider(provider, nil)
 		recordHarnessTick(bridge, "acme/app", 0.25)
 		assertHarnessTickHistogram(t, collectHarnessReader(t, reader), "acme/app", 1, 0.25)
 		if samples := recorder.snapshot(); len(samples) != 1 {

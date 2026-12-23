@@ -2,10 +2,12 @@ package metrics_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/vislake/speed/pkg/core"
+	speedlog "github.com/vislake/speed/pkg/log"
 	"github.com/vislake/speed/pkg/observability"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -45,15 +48,25 @@ func moduleResolveCapabilities(reg *core.Registry) (metrics.Recorder, metrics.Re
 
 type moduleMeterProvider struct {
 	metric.MeterProvider
-	mu     sync.Mutex
-	scopes []string
+	mu       sync.Mutex
+	scopes   []string
+	failures map[string]error
 }
 
 func (p *moduleMeterProvider) Meter(name string, opts ...metric.MeterOption) metric.Meter {
 	p.mu.Lock()
 	p.scopes = append(p.scopes, name)
 	p.mu.Unlock()
-	return p.MeterProvider.Meter(name, opts...)
+	return &moduleMeter{Meter: p.MeterProvider.Meter(name, opts...), provider: p}
+}
+
+func (p *moduleMeterProvider) failMetric(name string, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.failures == nil {
+		p.failures = make(map[string]error)
+	}
+	p.failures[name] = err
 }
 
 func (p *moduleMeterProvider) meterScopes() []string {
@@ -62,9 +75,45 @@ func (p *moduleMeterProvider) meterScopes() []string {
 	return slices.Clone(p.scopes)
 }
 
+type moduleMeter struct {
+	metric.Meter
+	provider *moduleMeterProvider
+}
+
+func (m *moduleMeter) Float64Histogram(name string, opts ...metric.Float64HistogramOption) (metric.Float64Histogram, error) {
+	m.provider.mu.Lock()
+	err := m.provider.failures[name]
+	m.provider.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return m.Meter.Float64Histogram(name, opts...)
+}
+
+type moduleTestLogger struct {
+	logger *slog.Logger
+	mu     sync.Mutex
+	named  []string
+}
+
+func (l *moduleTestLogger) Named(name string) *slog.Logger {
+	l.mu.Lock()
+	l.named = append(l.named, name)
+	l.mu.Unlock()
+	return l.logger.With(speedlog.ModuleAttrKey, name)
+}
+
+func (l *moduleTestLogger) Redaction() speedlog.Redaction { return nil }
+
+func (l *moduleTestLogger) namedNames() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.named)
+}
+
 // TestMetricsModuleDescriptorProvidesRecorderAndReader checks the module name,
-// optional MeterProvider requirement, and non-exclusive Recorder and Reader
-// provisions.
+// optional MeterProvider and speed Logger requirements, and non-exclusive
+// Recorder and Reader provisions.
 func TestMetricsModuleDescriptorProvidesRecorderAndReader(t *testing.T) {
 	t.Parallel()
 
@@ -77,6 +126,7 @@ func TestMetricsModuleDescriptorProvidesRecorderAndReader(t *testing.T) {
 	}
 	wantRequires := []core.Requirement{
 		{Token: (*observability.MeterProvider)(nil), Optional: true},
+		{Token: (*speedlog.Logger)(nil), Optional: true},
 	}
 	if !reflect.DeepEqual(desc.Requires, wantRequires) {
 		t.Errorf("Requires = %#v, want %#v", desc.Requires, wantRequires)
@@ -139,9 +189,9 @@ func TestMetricsModuleWithoutMeterProvider(t *testing.T) {
 	}
 }
 
-// TestMetricsModuleUsesMeterProvider checks an optional provider module builds
-// before metrics, its Meter is called with the shared scope, and samples reach
-// both the provider and the in-process reader.
+// TestMetricsModuleUsesMeterProvider checks optional provider and logger
+// modules build before metrics, the logger is named metrics, warnings route
+// through it, and samples reach both the provider and the in-process reader.
 func TestMetricsModuleUsesMeterProvider(t *testing.T) {
 	t.Parallel()
 
@@ -154,8 +204,16 @@ func TestMetricsModuleUsesMeterProvider(t *testing.T) {
 	})
 	tracker := &moduleMeterProvider{MeterProvider: sdkMP}
 	const providerName = "z-meter-provider"
-	if providerName <= metrics.ModuleName {
-		t.Fatalf("test provider name %q must sort after %q", providerName, metrics.ModuleName)
+	const logProviderName = "z-log-provider"
+	for _, name := range []string{providerName, logProviderName} {
+		if name <= metrics.ModuleName {
+			t.Fatalf("test provider name %q must sort after %q", name, metrics.ModuleName)
+		}
+	}
+	logCapture := newOTelLogCapture()
+	testLogger := &moduleTestLogger{logger: slog.New(logCapture)}
+	if logProviderName >= providerName {
+		t.Fatalf("test log provider name %q must sort before %q", logProviderName, providerName)
 	}
 	reg := core.New()
 	var order []string
@@ -167,6 +225,14 @@ func TestMetricsModuleUsesMeterProvider(t *testing.T) {
 			return tracker, nil
 		},
 	})
+	reg.Register(core.Module{
+		Name:     logProviderName,
+		Provides: []core.Provision{{Token: (*speedlog.Logger)(nil)}},
+		New: func(_ context.Context, _ *core.Registry) (any, error) {
+			order = append(order, logProviderName)
+			return testLogger, nil
+		},
+	})
 	desc := metrics.Module()
 	innerNew := desc.New
 	desc.New = func(ctx context.Context, reg *core.Registry) (any, error) {
@@ -175,17 +241,20 @@ func TestMetricsModuleUsesMeterProvider(t *testing.T) {
 	}
 	reg.Register(desc)
 	labels := metrics.Labels{"target": "main", "project": "acme/app"}
+	failingName := "devflow_land_wait_seconds"
+	tracker.failMetric(failingName, errors.New("instrument creation failed"))
 	err := reg.Drive(context.Background(), core.Drive{
 		Depth:        core.StageNew,
-		Participants: []string{metrics.ModuleName, providerName},
+		Participants: []string{metrics.ModuleName, providerName, logProviderName},
 		Action: func(_ context.Context, reg *core.Registry) error {
 			rec, rd, err := moduleResolveCapabilities(reg)
 			if err != nil {
 				return err
 			}
 			rec.RecordHistogram("devflow_tick_duration_seconds", labels, 0.5)
-			if got := rd.Histograms(); len(got) != 1 || got[0].Count != 1 {
-				return fmt.Errorf("in-process histograms = %+v, want one sample", got)
+			rec.RecordHistogram(failingName, labels, 0.25)
+			if got := rd.Histograms(); len(got) != 2 {
+				return fmt.Errorf("in-process histograms = %+v, want two samples", got)
 			}
 			rm := collectResourceMetrics(t, reader)
 			hist, ok := findOTelHistogram(t, rm, "devflow_tick_duration_seconds")
@@ -207,9 +276,32 @@ func TestMetricsModuleUsesMeterProvider(t *testing.T) {
 	if got := tracker.meterScopes(); !slices.Equal(got, []string{"devflow"}) {
 		t.Errorf("Meter scopes = %v, want [%q]", got, "devflow")
 	}
-	wantOrder := []string{providerName, metrics.ModuleName}
+	wantOrder := []string{logProviderName, providerName, metrics.ModuleName}
 	if !slices.Equal(order, wantOrder) {
 		t.Errorf("construction order = %v, want %v", order, wantOrder)
+	}
+	if got := testLogger.namedNames(); !slices.Equal(got, []string{metrics.ModuleName}) {
+		t.Errorf("Named calls = %v, want [%q]", got, metrics.ModuleName)
+	}
+	records := logCapture.recordsSnapshot()
+	if len(records) != 1 {
+		t.Fatalf("captured log records = %d, want 1", len(records))
+	}
+	warning := records[0]
+	if warning.level != slog.LevelWarn {
+		t.Errorf("warning level = %v, want %v", warning.level, slog.LevelWarn)
+	}
+	if warning.message != "OTel histogram instrument creation failed; recording in-process only" {
+		t.Errorf("warning message = %q, want instrument creation failure", warning.message)
+	}
+	if got := warning.attrs["metric"].String(); got != failingName {
+		t.Errorf("warning metric = %q, want %q", got, failingName)
+	}
+	if got := warning.attrs["error"].String(); got != "instrument creation failed" {
+		t.Errorf("warning error = %q, want %q", got, "instrument creation failed")
+	}
+	if got := warning.attrs["module"].String(); got != metrics.ModuleName {
+		t.Errorf("warning module = %q, want %q", got, metrics.ModuleName)
 	}
 }
 

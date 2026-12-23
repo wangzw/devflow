@@ -91,7 +91,7 @@ func TestRecorderRecordsCumulativeBuckets(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				rec, rd := metrics.NewWithMeterProvider(nil)
+				rec, rd := metrics.NewWithMeterProvider(nil, nil)
 				rec.RecordHistogram(name, labels, tc.seconds)
 				got := rd.Histograms()
 				if len(got) != 1 {
@@ -115,7 +115,7 @@ func TestRecorderRecordsCumulativeBuckets(t *testing.T) {
 	})
 
 	t.Run("accumulates-and-isolates-combinations", func(t *testing.T) {
-		rec, rd := metrics.NewWithMeterProvider(nil)
+		rec, rd := metrics.NewWithMeterProvider(nil, nil)
 		name := "devflow_operation_duration_seconds"
 		labelsA := metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app"}
 		labelsB := metrics.Labels{"operation": "observe.train", "status": "500", "project": "acme/app"}
@@ -158,7 +158,7 @@ func TestRecorderRecordsCumulativeBuckets(t *testing.T) {
 }
 
 func TestRecorderRejectsUnknownMetricWrongKindInvalidLabelsAndValues(t *testing.T) {
-	rec, rd := metrics.NewWithMeterProvider(nil)
+	rec, rd := metrics.NewWithMeterProvider(nil, nil)
 
 	invalids := []struct {
 		name   string
@@ -221,7 +221,7 @@ func TestRecorderRequiresProjectLabelAndValidOwnerRepo(t *testing.T) {
 			continue
 		}
 		t.Run(def.Name, func(t *testing.T) {
-			rec, rd := metrics.NewWithMeterProvider(nil)
+			rec, rd := metrics.NewWithMeterProvider(nil, nil)
 			labels := recorderValidLabels(t, def)
 			rec.RecordHistogram(def.Name, labels, 1)
 			got := rd.Histograms()
@@ -251,7 +251,7 @@ func TestRecorderRequiresProjectLabelAndValidOwnerRepo(t *testing.T) {
 		})
 	}
 
-	rec, rd := metrics.NewWithMeterProvider(nil)
+	rec, rd := metrics.NewWithMeterProvider(nil, nil)
 	labels := metrics.Labels{"target": "main", "project": "owner/repo"}
 	rec.RecordHistogram("devflow_tick_duration_seconds", labels, 0.5)
 	got := rd.Histograms()
@@ -264,7 +264,7 @@ func TestRecorderRequiresProjectLabelAndValidOwnerRepo(t *testing.T) {
 }
 
 func TestRecorderConcurrent(t *testing.T) {
-	rec, rd := metrics.NewWithMeterProvider(nil)
+	rec, rd := metrics.NewWithMeterProvider(nil, nil)
 	const (
 		sameGoroutines   = 8
 		sameRecords      = 100
@@ -376,7 +376,7 @@ func TestRecorderConcurrent(t *testing.T) {
 }
 
 func TestRecorderHistogramsSortedAndCopied(t *testing.T) {
-	rec, rd := metrics.NewWithMeterProvider(nil)
+	rec, rd := metrics.NewWithMeterProvider(nil, nil)
 	records := []struct {
 		name   string
 		labels metrics.Labels
