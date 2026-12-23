@@ -136,29 +136,40 @@ func TestDashboardWriteMethods(t *testing.T) {
 	}
 }
 
-// TestReplayPage checks that GET and HEAD on /replay and /replay/ serve the
-// embedded replay page with the page headers and no-cache caching, that the
-// replay assets are served, and that other methods return 405.
+// TestReplayPage checks that GET and HEAD on /replay/ serve the embedded replay
+// page with the page headers and no-cache caching, that /replay redirects to
+// /replay/ preserving the query string, that the replay assets are served, and
+// that other methods return 405.
 func TestReplayPage(t *testing.T) {
 	h, client := dashboardStart(t)
 	wantPage := dashboardAsset(t, "replay/index.html")
+	noRedirect := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	checkPageHeaders := func(method, path string, response dashboardResponse) {
+		t.Helper()
+		if got, want := response.header.Get("Content-Security-Policy"), "default-src 'self'; frame-ancestors 'none'"; got != want {
+			t.Errorf("%s %s Content-Security-Policy = %q, want %q", method, path, got, want)
+		}
+		if got, want := response.header.Get("X-Content-Type-Options"), "nosniff"; got != want {
+			t.Errorf("%s %s X-Content-Type-Options = %q, want %q", method, path, got, want)
+		}
+		if got, want := response.header.Get("Cache-Control"), "no-cache"; got != want {
+			t.Errorf("%s %s Cache-Control = %q, want %q", method, path, got, want)
+		}
+	}
 
-	for _, path := range []string{"/replay/", "/replay"} {
+	for _, path := range []string{"/replay/", "/replay/index.html"} {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			url := h.URL() + path
-			response := dashboardSend(t, client, method, url, nil)
+			response := dashboardSend(t, noRedirect, method, url, nil)
 			if response.status != http.StatusOK {
 				t.Fatalf("%s %s answered %d, want 200; body %s", method, path, response.status, response.body)
 			}
-			if got, want := response.header.Get("Content-Security-Policy"), "default-src 'self'; frame-ancestors 'none'"; got != want {
-				t.Errorf("%s %s Content-Security-Policy = %q, want %q", method, path, got, want)
-			}
-			if got, want := response.header.Get("X-Content-Type-Options"), "nosniff"; got != want {
-				t.Errorf("%s %s X-Content-Type-Options = %q, want %q", method, path, got, want)
-			}
-			if got, want := response.header.Get("Cache-Control"), "no-cache"; got != want {
-				t.Errorf("%s %s Cache-Control = %q, want %q", method, path, got, want)
-			}
+			checkPageHeaders(method, path, response)
 			if got := dashboardMediaType(t, method+" "+path, response); got != "text/html" {
 				t.Errorf("%s %s media type = %q, want text/html", method, path, got)
 			}
@@ -170,6 +181,39 @@ func TestReplayPage(t *testing.T) {
 				t.Errorf("HEAD %s returned body %q, want empty", path, response.body)
 			}
 		}
+	}
+
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		path := "/replay"
+		response := dashboardSend(t, noRedirect, method, h.URL()+path, nil)
+		if response.status != http.StatusMovedPermanently {
+			t.Fatalf("%s %s answered %d, want 301; body %s", method, path, response.status, response.body)
+		}
+		if got, want := response.header.Get("Location"), "/replay/"; got != want {
+			t.Errorf("%s %s Location = %q, want %q", method, path, got, want)
+		}
+		checkPageHeaders(method, path, response)
+		if method == http.MethodHead && len(response.body) != 0 {
+			t.Errorf("HEAD %s returned body %q, want empty", path, response.body)
+		}
+	}
+
+	queryPath := "/replay?project=example%2Fapp"
+	queryResponse := dashboardSend(t, noRedirect, http.MethodGet, h.URL()+queryPath, nil)
+	if queryResponse.status != http.StatusMovedPermanently {
+		t.Fatalf("GET %s answered %d, want 301; body %s", queryPath, queryResponse.status, queryResponse.body)
+	}
+	if got, want := queryResponse.header.Get("Location"), "/replay/?project=example%2Fapp"; got != want {
+		t.Errorf("GET %s Location = %q, want %q", queryPath, got, want)
+	}
+	checkPageHeaders(http.MethodGet, queryPath, queryResponse)
+
+	followed := dashboardSend(t, client, http.MethodGet, h.URL()+"/replay", nil)
+	if followed.status != http.StatusOK {
+		t.Fatalf("GET /replay following redirects answered %d, want 200; body %s", followed.status, followed.body)
+	}
+	if string(followed.body) != string(wantPage) {
+		t.Errorf("GET /replay following redirects body does not match embedded replay/index.html\nbody: %s", followed.body)
 	}
 
 	assets := []struct {
