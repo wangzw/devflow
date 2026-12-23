@@ -434,31 +434,57 @@ export function createRenderer(options) {
     return result;
   }
 
-  // Transforms the attached entries into target order with the smallest shared
-  // prefix kept in place; removed entries never disturb kept dispatch order.
+  // Transforms the attached entries into target order independently per
+  // (type, capture) group, keeping the largest target prefix that is already
+  // attached in compatible order. Unchanged listeners in other groups are
+  // never removed or re-added, so their dispatch order with untracked
+  // listeners stays intact.
   function reconcileEntries(element, fromEntries, toEntries, listeners, restoring) {
     const ops = listeners.capture.ops;
     const from = (fromEntries || []).filter(isActiveEntry);
     const to = (toEntries || []).filter(isActiveEntry);
+    if (to.some((entry) => entry.once)) {
+      ensureCallbackShim(element, ops);
+    }
+    const groupKey = (entry) => `${entry.type}\u0000${entry.capture ? "1" : "0"}`;
+    const fromGroups = new Map();
+    for (const entry of from) {
+      const key = groupKey(entry);
+      if (!fromGroups.has(key)) {
+        fromGroups.set(key, []);
+      }
+      fromGroups.get(key).push(entry);
+    }
+    const toGroups = new Map();
+    for (const entry of to) {
+      const key = groupKey(entry);
+      if (!toGroups.has(key)) {
+        toGroups.set(key, []);
+      }
+      toGroups.get(key).push(entry);
+    }
     const keptFrom = new Set();
-    const kept = [];
-    let cursor = 0;
-    let prefix = 0;
-    while (prefix < to.length) {
-      let match = -1;
-      for (let i = cursor; i < from.length; i += 1) {
-        if (entryCompatible(from[i], to[prefix])) {
-          match = i;
+    const matched = new Map();
+    for (const [key, toGroup] of toGroups) {
+      const fromGroup = fromGroups.get(key) || [];
+      let cursor = 0;
+      let prefix = 0;
+      while (prefix < toGroup.length) {
+        let match = -1;
+        for (let i = cursor; i < fromGroup.length; i += 1) {
+          if (entryCompatible(fromGroup[i], toGroup[prefix])) {
+            match = i;
+            break;
+          }
+        }
+        if (match < 0) {
           break;
         }
+        keptFrom.add(fromGroup[match]);
+        matched.set(toGroup[prefix], fromGroup[match]);
+        cursor = match + 1;
+        prefix += 1;
       }
-      if (match < 0) {
-        break;
-      }
-      keptFrom.add(from[match]);
-      kept.push(from[match]);
-      cursor = match + 1;
-      prefix += 1;
     }
     try {
       for (const entry of from) {
@@ -466,8 +492,10 @@ export function createRenderer(options) {
           removeNativeEntry(element, entry, ops);
         }
       }
-      for (let i = prefix; i < to.length; i += 1) {
-        addNativeEntry(element, to[i], ops, true);
+      for (const entry of to) {
+        if (!matched.has(entry)) {
+          addNativeEntry(element, entry, ops, true);
+        }
       }
     } catch (error) {
       if (!restoring) {
@@ -480,7 +508,7 @@ export function createRenderer(options) {
       }
       throw error;
     }
-    return kept.concat(to.slice(prefix));
+    return to.map((entry) => matched.get(entry) || entry);
   }
 
   function setApplied(element, entries, listeners) {
@@ -519,49 +547,55 @@ export function createRenderer(options) {
     });
   }
 
-  function installCallbackShims(captured, ops) {
-    for (const [element, entries] of captured) {
-      if (!entries.some((entry) => entry.once) || element[CALLBACK_SHIM]) {
-        continue;
+  function ensureCallbackShim(element, ops) {
+    if (!element || element[CALLBACK_SHIM]) {
+      return;
+    }
+    element[CALLBACK_SHIM] = true;
+    element.addEventListener = function(type, listener, options) {
+      if (listener === null || listener === undefined || !this || typeof this.nodeType !== "number") {
+        return ops.add.call(this, type, listener, options);
       }
-      element[CALLBACK_SHIM] = true;
-      element.addEventListener = function(type, listener, options) {
-        if (listener === null || listener === undefined || !this || typeof this.nodeType !== "number") {
-          return ops.add.call(this, type, listener, options);
-        }
-        const entry = listenerEntry(type, listener, options);
-        if (entry.signal && entry.signal.aborted) {
-          return undefined;
-        }
-        if (findRecord(this, entry.type, entry.listener, entry.capture)) {
-          return undefined;
-        }
-        addNativeEntry(this, entry, ops, true);
+      const entry = listenerEntry(type, listener, options);
+      if (entry.signal && entry.signal.aborted) {
         return undefined;
-      };
-      element.removeEventListener = function(type, listener, options) {
-        if (listener === null || listener === undefined || !this || typeof this.nodeType !== "number") {
-          return ops.remove.call(this, type, listener, options);
-        }
-        const record = findRecord(this, String(type), listener, captureFlag(options));
-        if (record) {
-          removeRecord(this, record, ops);
-          if (record.entry) {
-            record.entry.removed = true;
-            const applied = appliedListeners.get(this);
-            if (applied) {
-              const next = applied.filter((entry) => entry !== record.entry && !entry.removed);
-              if (next.length === 0) {
-                appliedListeners.delete(this);
-              } else {
-                appliedListeners.set(this, next);
-              }
+      }
+      if (findRecord(this, entry.type, entry.listener, entry.capture)) {
+        return undefined;
+      }
+      addNativeEntry(this, entry, ops, true);
+      return undefined;
+    };
+    element.removeEventListener = function(type, listener, options) {
+      if (listener === null || listener === undefined || !this || typeof this.nodeType !== "number") {
+        return ops.remove.call(this, type, listener, options);
+      }
+      const record = findRecord(this, String(type), listener, captureFlag(options));
+      if (record) {
+        removeRecord(this, record, ops);
+        if (record.entry) {
+          record.entry.removed = true;
+          const applied = appliedListeners.get(this);
+          if (applied) {
+            const next = applied.filter((entry) => entry !== record.entry && !entry.removed);
+            if (next.length === 0) {
+              appliedListeners.delete(this);
+            } else {
+              appliedListeners.set(this, next);
             }
           }
-          return undefined;
         }
-        return ops.remove.call(this, type, listener, options);
-      };
+        return undefined;
+      }
+      return ops.remove.call(this, type, listener, options);
+    };
+  }
+
+  function installCallbackShims(captured, ops) {
+    for (const [element, entries] of captured) {
+      if (entries.some((entry) => entry.once)) {
+        ensureCallbackShim(element, ops);
+      }
     }
   }
 

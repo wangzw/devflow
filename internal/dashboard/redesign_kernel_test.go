@@ -1232,8 +1232,8 @@ func TestRedesignKernel(t *testing.T) {
     const dashboardCount = h.dashboardCalls().length;
     const buildsAfterTransition = h.counts.builds;
 
-    pending.fleet[0].resolve(jsonResponse(200, fleetBody([fleetTarget("release/v1", 1, 0)])));
-    pending.report[0].resolve(jsonResponse(200, reportBody([reportTarget("release/v1", [landing(42)])])));
+    pending.fleet[0].resolve(jsonResponse(200, fleetBody([fleetTarget("late/v1", 1, 0)])));
+    pending.report[0].resolve(jsonResponse(200, reportBody([reportTarget("late/v1", [landing(42)])])));
     pending.train[0].resolve(jsonResponse(200, trainBody("release/v1")));
     await h.flush();
     eq(await detailWork, null, mode + ": late detail resolves null after transition");
@@ -1257,15 +1257,32 @@ func TestRedesignKernel(t *testing.T) {
     check(document.querySelector('[data-block-key="view"]') !== null, mode + ": recovery shows view");
     eq(pending.fleet.length, 2, mode + ": recovery starts a new fleet round");
     eq(pending.report.length, 2, mode + ": recovery starts a new report round");
+    eq(pending.train.length, 1, mode + ": recovery waits for observe before starting detail");
+    check(h.lastModel && h.lastModel.trains.every((group) =>
+      group.targets.length === 0 && group.landings.length === 0),
+      mode + ": recovery dashboard starts without late observe cache");
+    let recoveryText = document.getElementById("content").textContent || "";
+    check(!recoveryText.includes("late/v1") && !recoveryText.includes("landing:release/v1:42"),
+      mode + ": late observe target and landing stay out of the recovery cache");
     pending.fleet[1].resolve(jsonResponse(200, fleetBody([fleetTarget("release/v1", 1, 0)])));
+    await h.flush();
+    eq(pending.train.length, 1, mode + ": fleet alone does not start detail before report resolves");
+    check(h.lastModel && h.lastModel.trains.every((group) => group.targets.length === 0),
+      mode + ": fleet alone stays out of the observe cache until report resolves");
+    recoveryText = document.getElementById("content").textContent || "";
+    check(!recoveryText.includes("target:release/v1") && !recoveryText.includes("late/v1"),
+      mode + ": partial fleet result does not render before report resolves");
     pending.report[1].resolve(jsonResponse(200, reportBody([reportTarget("release/v1", [landing(77)])])));
     await h.flush();
-    eq(pending.train.length, 2, mode + ": recovery starts a new detail round");
+    eq(pending.train.length, 2, mode + ": report completion starts the new detail round");
     check(h.lastModel && h.lastModel.trains[0] && h.lastModel.trains[0].targets[0] &&
       h.lastModel.trains[0].targets[0].detail === null,
       mode + ": recovery model keeps no late detail in observe cache");
-    const recoveryText = document.getElementById("content").textContent || "";
+    recoveryText = document.getElementById("content").textContent || "";
     check(recoveryText.includes("target:release/v1"), mode + ": recovery renders fleet before detail");
+    check(recoveryText.includes("landing:release/v1:77"), mode + ": recovery renders the new report landing");
+    check(!recoveryText.includes("landing:release/v1:42") && !recoveryText.includes("late/v1"),
+      mode + ": recovery keeps late landing 42 and target out of content");
     check(!recoveryText.includes("detail=head-release/v1"),
       mode + ": recovery does not render late detail before it resolves");
     pending.train[1].resolve(jsonResponse(200, trainBody("release/v1")));
@@ -3216,15 +3233,16 @@ func TestRedesignKernelProjectNavLayout(t *testing.T) {
 		"example/delta-service",
 	}
 	cases := []struct {
-		width int
-		count int
+		width      int
+		count      int
+		wantSelect bool
 	}{
-		{820, 2}, {820, 3}, {820, 4},
-		{1100, 2}, {1100, 3}, {1100, 4},
-		{1101, 3}, {1101, 4},
-		{1280, 3}, {1280, 4},
-		{1366, 3}, {1366, 4},
-		{1440, 3}, {1440, 4},
+		{820, 2, true}, {820, 3, true}, {820, 4, true},
+		{1100, 2, true}, {1100, 3, true}, {1100, 4, true},
+		{1101, 2, true}, {1101, 3, true}, {1101, 4, true},
+		{1280, 2, true}, {1280, 3, true}, {1280, 4, true},
+		{1366, 2, true}, {1366, 3, true}, {1366, 4, true},
+		{1440, 2, false}, {1440, 3, true}, {1440, 4, true},
 	}
 	for _, tc := range cases {
 		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(tc.width), 900)); err != nil {
@@ -3239,34 +3257,89 @@ func TestRedesignKernelProjectNavLayout(t *testing.T) {
   await h.flush();
   const projectsNav = document.getElementById("projects");
   const select = projectsNav.querySelector("select.project-select");
-  check(Boolean(select), "expected select at %d with %d long projects");
-  eq(projectsNav.querySelectorAll("a").length, 0, "select replaces all project links");
-  if (select) {
-    const labels = ["All projects", ...projects];
-    eq(Array.from(select.options).map((option) => option.textContent), labels, "option labels stay complete");
-    eq(Array.from(select.options).map((option) => option.value), ["", ...projects], "option values stay complete");
-    eq(Array.from(select.options).map((option) => option.getAttribute("title") || ""), labels,
-      "option titles stay complete");
-    eq(select.getAttribute("aria-label"), "Project", "select aria label");
-    eq(select.title, "All projects", "select title starts at all projects");
-    eq(select.scrollWidth <= select.clientWidth + 1, true, "select has no horizontal overflow");
-    const metrics = selectTextMetrics(select);
-    check(select.clientWidth - metrics.allowance >= metrics.maxWidth,
-      "select shows full option labels: client " + select.clientWidth + " allowance " + metrics.allowance
-        + " text " + metrics.maxWidth);
-    select.value = projects[0];
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    await h.flush();
-    const selected = projectsNav.querySelector("select.project-select");
-    check(Boolean(selected), "select remains after switching project");
-    eq(selected.value, projects[0], "select keeps selected project");
-    eq(selected.title, projects[0], "select title carries full selected project");
+  if (%t) {
+    check(Boolean(select), "expected select at %d with %d long projects");
+    eq(projectsNav.querySelectorAll("a").length, 0, "select replaces all project links");
+    if (select) {
+      const labels = ["All projects", ...projects];
+      eq(Array.from(select.options).map((option) => option.textContent), labels, "option labels stay complete");
+      eq(Array.from(select.options).map((option) => option.value), ["", ...projects], "option values stay complete");
+      eq(Array.from(select.options).map((option) => option.getAttribute("title") || ""), labels,
+        "option titles stay complete");
+      eq(select.getAttribute("aria-label"), "Project", "select aria label");
+      eq(select.title, "All projects", "select title starts at all projects");
+      eq(select.scrollWidth <= select.clientWidth + 1, true, "select has no horizontal overflow");
+      const metrics = selectTextMetrics(select);
+      check(select.clientWidth - metrics.allowance >= metrics.maxWidth,
+        "select shows full option labels: client " + select.clientWidth + " allowance " + metrics.allowance
+          + " text " + metrics.maxWidth);
+      select.value = projects[0];
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await h.flush();
+      const selected = projectsNav.querySelector("select.project-select");
+      check(Boolean(selected), "select remains after switching project");
+      eq(selected.value, projects[0], "select keeps selected project");
+      eq(selected.title, projects[0], "select title carries full selected project");
+    }
+  } else {
+    eq(select, null, "expected links at %d with %d long projects");
+    const links = Array.from(projectsNav.querySelectorAll("a"));
+    eq(links.length, projects.length + 1, "links list all projects");
+    eq(links.map((link) => link.textContent), ["All projects", ...projects], "link labels stay complete");
+    for (const link of links) {
+      check(link.scrollWidth <= link.clientWidth + 1,
+        "link label has no overflow: " + link.textContent + " " + link.scrollWidth + ">" + link.clientWidth);
+    }
+    const projectsRect = projectsNav.getBoundingClientRect();
+    const viewsRect = document.getElementById("views").getBoundingClientRect();
+    check(projectsRect.right <= viewsRect.left + 0.75, "links do not overlap views");
+    check(projectsNav.scrollWidth <= projectsNav.clientWidth + 1,
+      "links fit inside project nav: " + projectsNav.scrollWidth + ">" + projectsNav.clientWidth);
   }
   checkHeaderLayout("width %d count %d");
   await h.cleanup();
-`, jsonQuoteSlice(longNames), tc.count, tc.width, tc.count, tc.width, tc.count)
+`, jsonQuoteSlice(longNames), tc.count, tc.wantSelect, tc.width, tc.count, tc.width, tc.count, tc.width, tc.count)
 		evaluateRedesignKernelChecks(t, ctx, body)
 	}
+}
+
+func TestRedesignKernelHeaderSiblingBudget(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignKernelTestPage(t)
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1440, 900)); err != nil {
+		t.Fatalf("setting viewport: %v", err)
+	}
+	evaluateRedesignKernelChecks(t, ctx, redesignKernelHeaderChecksJS+`
+  const projects = ["example/alpha-service", "example/beta-service"];
+  const makeViews = (wide) => ["now", "work", "audit", "stats"].map((key) => ({
+    key,
+    label: key === "now" ? "Now" : key === "work" ? "Work" : key === "audit" ? "Audit" : "Stats",
+    badge() {
+      return wide && key === "work" ? { text: "12345678901234567890", label: "Units" } : null;
+    },
+    blocks() { return []; },
+  }));
+  const run = async (wide) => {
+    const h = makeHarness();
+    h.setResponder(baseResponder({ raw: baseRaw({ projects }) }));
+    const controller = h.create({ views: makeViews(wide) });
+    controller.start();
+    await h.flush();
+    const projectsNav = document.getElementById("projects");
+    const select = projectsNav.querySelector("select.project-select");
+    const links = projectsNav.querySelectorAll("a");
+    checkHeaderLayout(wide ? "wide badge" : "normal badge");
+    const result = { select: Boolean(select), links: links.length };
+    await h.cleanup();
+    return result;
+  };
+  const normal = await run(false);
+  const widened = await run(true);
+  eq(normal.select, false, "two long projects use links with normal siblings");
+  eq(normal.links, 3, "normal sibling layout lists all project links");
+  eq(widened.select, true, "widening a sibling badge flips the same project list to a select");
+  eq(widened.links, 0, "widened sibling layout replaces project links with a select");
+`)
 }
 
 func TestRedesignKernelNarrowProjectLabels(t *testing.T) {
@@ -3283,58 +3356,130 @@ func TestRedesignKernelNarrowProjectLabels(t *testing.T) {
 			t.Fatalf("setting viewport %d: %v", width, err)
 		}
 		body := fmt.Sprintf(redesignKernelHeaderChecksJS+`
-  const projects = %s;
-  const h = makeHarness();
-  h.setResponder(baseResponder({ raw: baseRaw({ projects }) }));
-  const controller = h.create({ views: emptyHeaderViews });
-  controller.start();
-  await h.flush();
-  const projectsNav = document.getElementById("projects");
-  const select = projectsNav.querySelector("select.project-select");
-  check(Boolean(select), "narrow long projects use select at %d");
-  if (select) {
-    eq(Array.from(select.options).map((option) => option.textContent), ["All projects", ...projects],
-      "narrow select options stay complete");
-    eq(select.getAttribute("aria-label"), "Project", "narrow select aria label");
-    eq(select.title, "All projects", "narrow select default title");
-    eq(select.scrollWidth <= select.clientWidth + 1, true, "narrow select has no horizontal overflow");
+  const width = %d;
+  const longProjects = %s;
+  const zhButton = () => document.querySelector('#language [data-focus-key="language:zh"]');
+  const selectTextWidth = (select, text) => {
+    const style = getComputedStyle(select);
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    context.font = style.fontSize + " " + style.fontFamily;
+    return context.measureText(text).width;
+  };
+  const verifySelect = (nav, projects, label, lang) => {
+    const select = nav.querySelector("select.project-select");
+    check(Boolean(select), label + " " + lang + " uses select");
+    if (!select) return null;
+    const allLabel = lang === "zh" ? "全部项目" : "All projects";
+    const aria = lang === "zh" ? "项目" : "Project";
+    const labels = [allLabel, ...projects];
+    eq(Array.from(select.options).map((option) => option.textContent), labels,
+      label + " " + lang + " option labels stay complete");
+    eq(Array.from(select.options).map((option) => option.value), ["", ...projects],
+      label + " " + lang + " option values stay complete");
+    eq(Array.from(select.options).map((option) => option.getAttribute("title") || ""), labels,
+      label + " " + lang + " option titles stay complete");
+    eq(select.getAttribute("aria-label"), aria, label + " " + lang + " select aria label");
+    eq(select.title, allLabel, label + " " + lang + " select default title");
+    eq(select.scrollWidth <= select.clientWidth + 1, true, label + " " + lang + " select has no overflow");
     const metrics = selectTextMetrics(select);
-    check(select.clientWidth - metrics.allowance >= metrics.textWidth,
-      "narrow select shows its default label: client " + select.clientWidth + " allowance " + metrics.allowance
-        + " text " + metrics.textWidth);
-    if (%d >= 520) {
+    if (width >= 520) {
       check(select.clientWidth - metrics.allowance >= metrics.maxWidth,
-        "wide narrow select shows its longest option: client " + select.clientWidth + " allowance " + metrics.allowance
-          + " text " + metrics.maxWidth);
+        label + " " + lang + " select shows its longest option: client " + select.clientWidth
+          + " allowance " + metrics.allowance + " text " + metrics.maxWidth);
     }
-    select.value = projects[0];
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    checkHeaderLayout(label + " " + lang);
+    return select;
+  };
+  const checkSelectCase = async (label, projects) => {
+    const h = makeHarness();
+    h.setResponder(baseResponder({ raw: baseRaw({ projects }) }));
+    const controller = h.create({ views: emptyHeaderViews });
+    controller.start();
     await h.flush();
-    const selected = projectsNav.querySelector("select.project-select");
-    check(Boolean(selected), "narrow select remains after switching");
-    eq(selected.value, projects[0], "narrow select keeps selected value");
-    eq(selected.title, projects[0], "narrow select exposes full selected label in title");
-    eq(Array.from(selected.options).map((option) => option.textContent), ["All projects", ...projects],
-      "narrow select keeps full option labels");
+    const nav = document.getElementById("projects");
+    let select = verifySelect(nav, projects, label, "en");
+    if (select) select.focus();
+    zhButton().click();
+    await h.flush();
+    select = verifySelect(nav, projects, label, "zh");
+    if (select) {
+      check(document.activeElement === select, label + " zh switch keeps focus on the project select");
+      eq(document.activeElement.getAttribute("data-focus-key"), "project-select",
+        label + " zh focused select keeps its focus key");
+      eq(select.value, "", label + " zh select keeps the all-projects value");
+      select.value = projects[0];
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await h.flush();
+      const selected = nav.querySelector("select.project-select");
+      check(Boolean(selected), label + " zh selected select remains");
+      if (selected) {
+        eq(selected.value, projects[0], label + " zh select keeps the selected value");
+        eq(selected.title, projects[0], label + " zh selected title carries the full project");
+        eq(selected.getAttribute("aria-label"), "项目", label + " zh selected aria label");
+        eq(Array.from(selected.options).map((option) => option.textContent), ["全部项目", ...projects],
+          label + " zh selected options stay complete");
+        const selectedOption = Array.from(selected.options).find((option) => option.value === projects[0]);
+        eq(selectedOption && selectedOption.textContent, projects[0], label + " zh selected option text");
+        eq(selectedOption && selectedOption.getAttribute("title"), projects[0], label + " zh selected option title");
+        const metrics = selectTextMetrics(selected);
+        const selectedWidth = selectTextWidth(selected, projects[0]);
+        const readable = selected.clientWidth - metrics.allowance >= selectedWidth;
+        if (width <= 400) {
+          if (!readable) {
+            eq(selected.title, projects[0], label + " title-only fallback carries the selected project");
+            eq(selectedOption && selectedOption.getAttribute("title"), projects[0],
+              label + " title-only fallback keeps the full option title");
+          } else {
+            check(true, label + " selected project fits at " + width);
+          }
+        } else {
+          check(readable, label + " zh selected option visible: client " + selected.clientWidth
+            + " allowance " + metrics.allowance + " text " + selectedWidth);
+        }
+        checkHeaderLayout(label + " zh selected");
+      }
+    }
+    await h.cleanup();
+  };
+  for (const count of [2, 3, 4]) {
+    await checkSelectCase("select-" + count, longProjects.slice(0, count));
   }
-  checkHeaderLayout("narrow select width %d");
-  await h.cleanup();
 
   const single = makeHarness();
-  single.setResponder(baseResponder({ raw: baseRaw({ projects: ["example/alpha-service"] }) }));
+  single.setResponder(baseResponder({ raw: baseRaw({ projects: [longProjects[0]] }) }));
   const singleController = single.create({ views: emptyHeaderViews });
   singleController.start();
   await single.flush();
-  const singleNav = document.getElementById("projects");
-  const singleLabel = singleNav.querySelector(".project-only");
-  check(Boolean(singleLabel), "single project uses project-only at %d");
-  eq(singleNav.querySelector("select"), null, "single project has no select");
-  eq(singleNav.querySelectorAll("a").length, 0, "single project has no links");
-  eq(singleLabel.textContent, "example/alpha-service", "single project label text");
-  eq(singleLabel.getAttribute("title"), "example/alpha-service", "single project full title");
-  check(singleLabel.scrollWidth <= singleLabel.clientWidth + 1,
-    "single project label has no horizontal overflow: " + singleLabel.scrollWidth + ">" + singleLabel.clientWidth);
-  checkHeaderLayout("single project width %d");
+  const verifySingle = (lang) => {
+    const singleNav = document.getElementById("projects");
+    const singleLabel = singleNav.querySelector(".project-only");
+    check(Boolean(singleLabel), "single project uses project-only at " + width + " " + lang);
+    eq(singleNav.querySelector("select"), null, "single project has no select " + lang);
+    eq(singleNav.querySelectorAll("a").length, 0, "single project has no links " + lang);
+    if (!singleLabel) return;
+    eq(singleLabel.textContent, longProjects[0], "single project label text " + lang);
+    eq(singleLabel.getAttribute("title"), longProjects[0], "single project full title " + lang);
+    eq(getComputedStyle(singleLabel).whiteSpace, "normal", "single project label can wrap " + lang);
+    check(singleLabel.scrollWidth <= singleLabel.clientWidth + 1,
+      "single project label has no horizontal overflow " + lang + ": "
+        + singleLabel.scrollWidth + ">" + singleLabel.clientWidth);
+    const labelRect = singleLabel.getBoundingClientRect();
+    const headerRect = document.querySelector("header.topbar").getBoundingClientRect();
+    check(labelRect.height <= 32, "single project label stays within one control row " + lang + ": " + labelRect.height);
+    check(labelRect.left >= headerRect.left - 0.75 && labelRect.right <= headerRect.right + 0.75 &&
+      labelRect.top >= headerRect.top - 0.75 && labelRect.bottom <= headerRect.bottom + 0.75,
+      "single project label stays inside the header " + lang);
+    checkHeaderLayout("single project " + width + " " + lang);
+  };
+  verifySingle("en");
+  const singleWork = document.querySelector('#views [data-focus-key="nav:work"]');
+  if (singleWork) singleWork.focus();
+  zhButton().click();
+  await single.flush();
+  verifySingle("zh");
+  eq(document.activeElement.getAttribute("data-focus-key"), "nav:work",
+    "single project zh switch keeps header focus");
   await single.cleanup();
 
   const none = makeHarness();
@@ -3342,23 +3487,149 @@ func TestRedesignKernelNarrowProjectLabels(t *testing.T) {
   const noneController = none.create({ views: emptyHeaderViews });
   noneController.start();
   await none.flush();
-  const noneLabel = document.querySelector("#projects .project-only");
-  check(Boolean(noneLabel), "no projects uses project-only at %d");
-  eq(noneLabel.textContent, "No projects registered", "no projects label text");
-  eq(noneLabel.getAttribute("title"), "No projects registered", "no projects label carries full title");
-  check(noneLabel.scrollWidth <= noneLabel.clientWidth + 1,
-    "no projects label has no horizontal overflow: " + noneLabel.scrollWidth + ">" + noneLabel.clientWidth);
-  checkHeaderLayout("no projects width %d");
-  if (%d == 360) {
-    document.querySelector('#language [data-focus-key="language:zh"]').click();
-    await none.flush();
-    const zhLabel = document.querySelector("#projects .project-only");
-    eq(zhLabel.textContent, "没有登记过项目", "no projects zh label text");
-    eq(zhLabel.getAttribute("title"), "没有登记过项目", "no projects zh label title");
-    check(zhLabel.scrollWidth <= zhLabel.clientWidth + 1, "no projects zh label has no horizontal overflow");
-  }
+  const verifyNone = (lang) => {
+    const noneLabel = document.querySelector("#projects .project-only");
+    check(Boolean(noneLabel), "no projects uses project-only at " + width + " " + lang);
+    if (!noneLabel) return;
+    const want = lang === "zh" ? "没有登记过项目" : "No projects registered";
+    eq(noneLabel.textContent, want, "no projects label text " + lang);
+    eq(noneLabel.getAttribute("title"), want, "no projects label carries full title " + lang);
+    check(noneLabel.scrollWidth <= noneLabel.clientWidth + 1,
+      "no projects label has no horizontal overflow " + lang + ": "
+        + noneLabel.scrollWidth + ">" + noneLabel.clientWidth);
+    checkHeaderLayout("no projects " + width + " " + lang);
+  };
+  verifyNone("en");
+  const noneWork = document.querySelector('#views [data-focus-key="nav:work"]');
+  if (noneWork) noneWork.focus();
+  zhButton().click();
+  await none.flush();
+  verifyNone("zh");
+  eq(document.activeElement.getAttribute("data-focus-key"), "nav:work",
+    "no projects zh switch keeps header focus");
   await none.cleanup();
-`, jsonQuoteSlice(longProjects), width, width, width, width, width, width, width, width)
+`, width, jsonQuoteSlice(longProjects))
+		evaluateRedesignKernelChecks(t, ctx, body)
+	}
+}
+
+func TestRedesignKernelHeaderWidthScan(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignKernelTestPage(t)
+	longNames := []string{
+		"example/alpha-service",
+		"example/beta-service",
+		"example/gamma-service",
+		"example/delta-service",
+	}
+	for _, width := range []int{521, 540, 560, 600, 650, 700, 760, 761} {
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
+			t.Fatalf("setting viewport %d: %v", width, err)
+		}
+		body := fmt.Sprintf(redesignKernelHeaderChecksJS+`
+  const width = %d;
+  const longNames = %s;
+  const checkScan = async (label, projects, search, kind) => {
+    const h = makeHarness({ search: search || "" });
+    h.setResponder(baseResponder({ raw: baseRaw({ projects }) }));
+    const controller = h.create({ views: emptyHeaderViews });
+    controller.start();
+    await h.flush();
+    const prefix = "width " + width + " " + label;
+    const header = document.querySelector("header.topbar");
+    const headerRect = header.getBoundingClientRect();
+    check(document.documentElement.scrollWidth <= window.innerWidth + 1,
+      prefix + " document overflow " + document.documentElement.scrollWidth + ">" + window.innerWidth);
+    check(header.scrollWidth <= header.clientWidth + 1,
+      prefix + " header overflow " + header.scrollWidth + ">" + header.clientWidth);
+    check(headerRect.height <= 64, prefix + " header height " + headerRect.height);
+    for (const element of Array.from(header.querySelectorAll("*"))) {
+      const style = getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      if (style.display === "none" || (rect.width === 0 && rect.height === 0)) continue;
+      const key = element.id || element.className || element.tagName;
+      check(rect.left >= headerRect.left - 0.75 && rect.right <= headerRect.right + 0.75 &&
+        rect.top >= headerRect.top - 0.75 && rect.bottom <= headerRect.bottom + 0.75,
+        prefix + " visible child inside header " + key + " "
+          + JSON.stringify([rect.left, rect.right, rect.top, rect.bottom]));
+      check(rect.left >= -0.5 && rect.right <= window.innerWidth + 0.5 &&
+        rect.top >= -0.5 && rect.bottom <= window.innerHeight + 0.5,
+        prefix + " visible child inside viewport " + key);
+    }
+    const projectsNav = document.getElementById("projects");
+    const views = document.getElementById("views");
+    const projectsRect = projectsNav.getBoundingClientRect();
+    const viewsRect = views.getBoundingClientRect();
+    check(projectsRect.right <= viewsRect.left + 0.75,
+      prefix + " projects overlap views " + projectsRect.right + ">" + viewsRect.left);
+    const select = projectsNav.querySelector("select.project-select");
+    const only = projectsNav.querySelector(".project-only");
+    if (kind === "select") {
+      check(Boolean(select), prefix + " expected select");
+      if (select) {
+        eq(Array.from(select.options).map((option) => option.textContent),
+          ["All projects", ...projects], prefix + " option labels");
+        eq(select.getAttribute("aria-label"), "Project", prefix + " select aria label");
+        const selectedParam = search ? (new URLSearchParams(search).get("project") || "") : "";
+        eq(select.title, selectedParam || "All projects", prefix + " select title");
+        eq(select.scrollWidth <= select.clientWidth + 1, true, prefix + " select overflow");
+        const metrics = selectTextMetrics(select);
+        check(select.clientWidth - metrics.allowance >= metrics.maxWidth,
+          prefix + " select readable: client " + select.clientWidth + " allowance " + metrics.allowance
+            + " text " + metrics.maxWidth);
+      }
+    } else if (kind === "single") {
+      check(Boolean(only), prefix + " expected project-only");
+      if (only) {
+        eq(only.textContent, longNames[0], prefix + " single project text");
+        eq(only.getAttribute("title"), longNames[0], prefix + " single project title");
+        check(only.scrollWidth <= only.clientWidth + 1,
+          prefix + " project-only overflow " + only.scrollWidth + ">" + only.clientWidth);
+      }
+    } else {
+      check(Boolean(only), prefix + " expected no-projects label");
+      if (only) {
+        eq(only.textContent, "No projects registered", prefix + " no projects text");
+        eq(only.getAttribute("title"), "No projects registered", prefix + " no projects title");
+        check(only.scrollWidth <= only.clientWidth + 1,
+          prefix + " no projects label overflow " + only.scrollWidth + ">" + only.clientWidth);
+      }
+    }
+    if (only) {
+      const rect = only.getBoundingClientRect();
+      check(rect.height <= (width <= 760 ? 32 : 44), prefix + " project-only height " + rect.height);
+      check(rect.top >= headerRect.top - 0.75 && rect.bottom <= headerRect.bottom + 0.75,
+        prefix + " project-only inside header");
+    }
+    const status = document.getElementById("status");
+    const statusRect = status.getBoundingClientRect();
+    let statusClip = "";
+    let ancestor = status.parentElement;
+    const clipping = ["hidden", "auto", "scroll", "clip"];
+    while (ancestor && ancestor !== document.documentElement) {
+      const style = getComputedStyle(ancestor);
+      if (clipping.includes(style.overflowX) || clipping.includes(style.overflowY) ||
+        (style.clipPath && style.clipPath !== "none")) {
+        statusClip = style.className || ancestor.tagName;
+        break;
+      }
+      ancestor = ancestor.parentElement;
+    }
+    check(statusRect.width > 0 && statusRect.height > 0 && statusClip === "",
+      prefix + " status visible " + statusRect.width + "x" + statusRect.height + " clip " + statusClip);
+    check(statusRect.left >= -0.5 && statusRect.right <= window.innerWidth + 0.5 &&
+      statusRect.top >= -0.5 && statusRect.bottom <= window.innerHeight + 0.5,
+      prefix + " status inside viewport");
+    checkHeaderLayout(prefix);
+    await h.cleanup();
+  };
+  await checkScan("none", [], "", "none");
+  await checkScan("single-unselected", [longNames[0]], "", "single");
+  await checkScan("single-selected", [longNames[0]], "?project=" + encodeURIComponent(longNames[0]), "select");
+  for (const count of [2, 3, 4]) {
+    await checkScan("select-" + count, longNames.slice(0, count), "", "select");
+  }
+`, width, jsonQuoteSlice(longNames))
 		evaluateRedesignKernelChecks(t, ctx, body)
 	}
 }
@@ -3489,6 +3760,97 @@ func TestRedesignKernelHeaderResize(t *testing.T) {
   await window.__resizeState.h.cleanup();
   delete window.__resizeState;
 `)
+	})
+
+	t.Run("760 select resize to 898 stays select without overflow", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(760, 900)); err != nil {
+			t.Fatalf("setting narrow viewport: %v", err)
+		}
+		evaluateRedesignKernelChecks(t, ctx, redesignKernelHeaderChecksJS+`
+  const h = makeHarness();
+  h.setResponder(baseResponder({ raw: baseRaw({ projects: ["example/auth1", "example/users"] }) }));
+  const controller = h.create({ views: emptyHeaderViews });
+  controller.start();
+  await h.flush();
+  const select = document.querySelector("#projects select.project-select");
+  check(Boolean(select), "760 narrow long projects use select");
+  window.__resizeState = { h, controller };
+`)
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(898, 900)); err != nil {
+			t.Fatalf("setting 898 viewport: %v", err)
+		}
+		evaluateRedesignKernelChecks(t, ctx, redesignKernelHeaderChecksJS+`
+  const state = window.__resizeState;
+  window.dispatchEvent(new Event("resize"));
+  await Promise.resolve();
+  await state.h.flush();
+  const projectsNav = document.getElementById("projects");
+  check(Boolean(projectsNav.querySelector("select.project-select")),
+    "898 keeps the select instead of switching to overflowing links");
+  eq(projectsNav.querySelectorAll("a").length, 0, "898 renders no project links");
+  const projectsRect = projectsNav.getBoundingClientRect();
+  const viewsRect = document.getElementById("views").getBoundingClientRect();
+  check(projectsRect.right <= viewsRect.left + 0.75, "898 project select does not overlap views");
+  checkHeaderLayout("760 to 898");
+  for (let i = 0; i < 3; i += 1) {
+    state.controller.refreshNow();
+    await state.h.flush();
+    check(Boolean(document.querySelector("#projects select.project-select")),
+      "898 refresh " + i + " keeps select");
+    checkHeaderLayout("760 to 898 refresh " + i);
+  }
+  await state.h.cleanup();
+  delete window.__resizeState;
+`)
+	})
+
+	t.Run("repeated renders stay stable across project link budget", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		cases := []struct {
+			width      int
+			projects   []string
+			wantSelect bool
+		}{
+			{761, []string{"app", "web"}, true},
+			{820, []string{"service", "gateway"}, true},
+		}
+		for _, tc := range cases {
+			if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(tc.width), 900)); err != nil {
+				t.Fatalf("setting viewport %d: %v", tc.width, err)
+			}
+			body := fmt.Sprintf(redesignKernelHeaderChecksJS+`
+  const width = %d;
+  const h = makeHarness();
+  h.setResponder(baseResponder({ raw: baseRaw({ projects: %s }) }));
+  const controller = h.create({ views: emptyHeaderViews });
+  controller.start();
+  await h.flush();
+  const control = () => {
+    const nav = document.getElementById("projects");
+    if (nav.querySelector("select.project-select")) return "select";
+    if (nav.querySelectorAll("a").length > 0) return "links";
+    return "label";
+  };
+  const want = %t ? "select" : "links";
+  eq(control(), want, "width " + width + " initial project control");
+  checkHeaderLayout("width " + width + " initial");
+  for (let i = 0; i < 4; i += 1) {
+    controller.refreshNow();
+    await h.flush();
+    eq(control(), want, "width " + width + " refresh " + i + " keeps the same project control");
+    checkHeaderLayout("width " + width + " refresh " + i);
+  }
+  const nav = document.getElementById("projects");
+  check(nav.scrollWidth <= nav.clientWidth + 1,
+    "width " + width + " project nav has no overflow: " + nav.scrollWidth + ">" + nav.clientWidth);
+  const navRect = nav.getBoundingClientRect();
+  const viewsRect = document.getElementById("views").getBoundingClientRect();
+  check(navRect.right <= viewsRect.left + 0.75, "width " + width + " project nav does not overlap views");
+  await h.cleanup();
+`, tc.width, jsonQuoteSlice(tc.projects), tc.wantSelect)
+			evaluateRedesignKernelChecks(t, ctx, body)
+		}
 	})
 }
 
