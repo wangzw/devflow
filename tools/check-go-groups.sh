@@ -19,6 +19,7 @@ group_targets=(
   check-go-scenarios
   check-go-l1
   check-go-l2
+  check-go-l3
   check-go-services
   check-go-observe
   check-go-train
@@ -160,6 +161,10 @@ if [ "${#unexpected[@]}" -gt 0 ]; then
 fi
 
 if [ "$failed" -ne 0 ]; then
+  exit 1
+fi
+
+if ! python3 -I "$script_dir/check-go-shards.py" "$root"; then
   exit 1
 fi
 

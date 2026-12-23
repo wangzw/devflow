@@ -1,0 +1,806 @@
+#!/usr/bin/env python3
+"""Check that Go test shards and CI test targets cover every runnable test exactly once.
+
+The shard targets select exact top-level test names with -run. This guard reads the
+Makefile and CI workflow, discovers every runnable test in each sharded package, and
+fails if a test is missing from the shards, assigned twice, or unknown to the package.
+"""
+
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+SHARD_GO_TIMEOUT = "8m"
+SERVICES_GO_TIMEOUT = "8m"
+SHARD_JOB_TIMEOUT = "10"
+
+# (label, package, shard targets ordered as reported)
+SHARDED_PACKAGES = [
+    ("L3", "./internal/host/l3", ["check-go-l3-1", "check-go-l3-2"]),
+]
+FULL_PACKAGE_TARGETS = {
+    "./internal/host/l3": "check-go-l3",
+}
+SERVICES_PACKAGES = [
+    "./cmd/devflow",
+    "./internal/apperr",
+    "./internal/clock",
+    "./internal/dashboard",
+    "./internal/host",
+    "./internal/notify/...",
+    "./internal/peers/...",
+    "./internal/session",
+    "./internal/stats/...",
+    "./internal/telemetry",
+    "./internal/testkit/browser",
+    "./internal/worker",
+]
+EXPECTED_JOB_IDS = {
+    "repo-checks",
+    "go-static",
+    "go-test-external",
+    "go-test-ledger",
+    "go-test-scenarios",
+    "go-test-l2",
+    "go-test-l3",
+    "go-test-services",
+    "go-test-observe",
+    "go-test-train",
+    "go-test-l1",
+    "go-test-perf-notice",
+    "check",
+}
+EXPECTED_JOB_TIMEOUTS = {
+    "repo-checks": 5,
+    "go-static": 7,
+    "go-test-external": 6,
+    "go-test-ledger": 5,
+    "go-test-scenarios": 7,
+    "go-test-l2": 15,
+    "go-test-l3": 10,
+    "go-test-services": 10,
+    "go-test-observe": 9,
+    "go-test-train": 5,
+    "go-test-l1": 9,
+    "go-test-perf-notice": 4,
+    "check": 2,
+}
+
+
+class GuardError(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise GuardError(message)
+
+
+def makefile_recipe(lines, target):
+    found = []
+    index = 0
+    while index < len(lines):
+        if re.match(r"^" + re.escape(target) + r"(?=[\s:])", lines[index]):
+            recipe = []
+            cursor = index + 1
+            while cursor < len(lines):
+                line = lines[cursor]
+                if line.startswith("\t"):
+                    recipe.append(line)
+                    cursor += 1
+                elif not line.strip():
+                    cursor += 1
+                else:
+                    break
+            found.append(recipe)
+            index = cursor
+        else:
+            index += 1
+    require(
+        len(found) == 1,
+        f"Makefile: expected exactly one {target} target, found {len(found)}",
+    )
+    return found[0]
+
+
+def makefile_phony(lines):
+    names = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if line.startswith(".PHONY:"):
+            entry = line[len(".PHONY:") :].strip()
+            while entry.endswith("\\"):
+                entry = entry[:-1]
+                index += 1
+                require(index < len(lines), ".PHONY continuation has no next line")
+                entry += " " + lines[index].strip()
+            names.extend(entry.split())
+        index += 1
+    return set(names)
+
+
+def parse_recipe(recipe, target):
+    logical_lines = []
+    pending = ""
+    for raw in recipe:
+        line = raw.lstrip("\t").strip()
+        if not line:
+            continue
+        if pending:
+            line = pending + " " + line
+            pending = ""
+        if line.endswith("\\"):
+            pending = line[:-1].rstrip()
+            continue
+        logical_lines.append(line)
+    if pending:
+        logical_lines.append(pending)
+    commands = []
+    for line in logical_lines:
+        try:
+            tokens = shlex.split(line)
+        except ValueError as exc:
+            raise GuardError(f"{target}: cannot parse recipe line {line!r}: {exc}") from exc
+        if tokens:
+            commands.append(tokens)
+    return commands
+
+
+def go_test_commands(commands, target):
+    result = []
+    for tokens in commands:
+        if len(tokens) >= 2 and tokens[0] == "go" and tokens[1] == "test":
+            result.append(tokens[2:])
+        else:
+            raise GuardError(f"{target}: expected only go test commands, found {tokens!r}")
+    return result
+
+
+def single_go_test(recipe, target):
+    commands = go_test_commands(parse_recipe(recipe, target), target)
+    require(
+        len(commands) == 1,
+        f"{target}: expected exactly one go test command, found {len(commands)}",
+    )
+    return commands[0]
+
+
+def take_flag_value(args, index, name, target):
+    arg = args[index]
+    if arg == name:
+        require(index + 1 < len(args), f"{target}: {name} has no value")
+        return args[index + 1], index + 2
+    return arg.split("=", 1)[1], index + 1
+
+
+def parse_go_test_args(args, target):
+    parsed = {
+        "race": False,
+        "count": None,
+        "timeout": None,
+        "runs": [],
+        "packages": [],
+    }
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "-race":
+            parsed["race"] = True
+            index += 1
+        elif arg == "-count" or arg.startswith("-count="):
+            require(parsed["count"] is None, f"{target}: duplicate -count flag")
+            parsed["count"], index = take_flag_value(args, index, "-count", target)
+        elif arg == "-timeout" or arg.startswith("-timeout="):
+            require(parsed["timeout"] is None, f"{target}: duplicate -timeout flag")
+            parsed["timeout"], index = take_flag_value(args, index, "-timeout", target)
+        elif arg == "-run" or arg.startswith("-run="):
+            value, index = take_flag_value(args, index, "-run", target)
+            parsed["runs"].append(value)
+        elif arg == "$(GO_TEST_FLAGS)":
+            index += 1
+        elif arg.startswith("-"):
+            raise GuardError(f"{target}: unexpected go test flag {arg!r}")
+        elif arg.startswith("./"):
+            parsed["packages"].append(arg)
+            index += 1
+        else:
+            raise GuardError(f"{target}: unexpected go test argument {arg!r}")
+    return parsed
+
+
+def check_common_flags(parsed, target, timeout):
+    require(parsed["race"], f"{target}: missing -race")
+    require(parsed["count"] == "1", f"{target}: expected -count=1, found {parsed['count']!r}")
+    require(
+        parsed["timeout"] == timeout,
+        f"{target}: expected -timeout {timeout}, found {parsed['timeout']!r}",
+    )
+
+
+def discover_tests(root, package):
+    completed = subprocess.run(
+        ["go", "-C", str(root), "list", "-f", "{{.Dir}}", package],
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode != 0:
+        raise GuardError(
+            f"go list failed for {package}: {completed.stderr.strip() or completed.stdout.strip()}"
+        )
+    package_dir = Path(completed.stdout.strip())
+    require(package_dir.is_dir(), f"{package}: generated directory {package_dir} does not exist")
+    tests = set()
+    for path in sorted(package_dir.glob("*_test.go")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            match = re.match(r"^func (Test\w+)\(", line)
+            if match and match.group(1) != "TestMain":
+                tests.add(match.group(1))
+    require(tests, f"{package}: no runnable test functions found")
+    return tests
+
+
+def check_no_relaxed_timeout(recipe, target):
+    for tokens in parse_recipe(recipe, target):
+        for token in tokens:
+            require(
+                token not in ("15m", "20m"),
+                f"{target}: 15m/20m timeout is not allowed, found {token!r}",
+            )
+
+
+def check_shards(root, make_lines):
+    summaries = []
+    for label, package, targets in SHARDED_PACKAGES:
+        discovered = discover_tests(root, package)
+        owners = {}
+        for target in targets:
+            recipe = makefile_recipe(make_lines, target)
+            check_no_relaxed_timeout(recipe, target)
+            args = single_go_test(recipe, target)
+            parsed = parse_go_test_args(args, target)
+            check_common_flags(parsed, target, SHARD_GO_TIMEOUT)
+            require(
+                parsed["packages"] == [package],
+                f"{target}: expected only package {package}, found {parsed['packages']!r}",
+            )
+            require(
+                all("..." not in pattern and "*" not in pattern for pattern in parsed["packages"]),
+                f"{target}: wildcard package is not allowed",
+            )
+            require(
+                len(parsed["runs"]) == 1,
+                f"{target}: expected exactly one -run pattern, found {len(parsed['runs'])}",
+            )
+            pattern = parsed["runs"][0].replace("$$", "$")
+            require("/" not in pattern, f"{target}: -run pattern must not contain '/'")
+            match = re.fullmatch(r"\^\((Test\w+(?:\|Test\w+)*)\)\$", pattern)
+            require(
+                match is not None,
+                f"{target}: -run pattern must be an anchored alternation of exact test names",
+            )
+            names = match.group(1).split("|")
+            duplicates_in_pattern = sorted({name for name in names if names.count(name) > 1})
+            require(
+                not duplicates_in_pattern,
+                f"{target}: duplicate test names in -run pattern: {', '.join(duplicates_in_pattern)}",
+            )
+            unknown = sorted(name for name in names if name not in discovered)
+            require(not unknown, f"{target}: -run pattern names unknown tests: {', '.join(unknown)}")
+            try:
+                compiled = re.compile(pattern)
+            except re.error as exc:
+                raise GuardError(f"{target}: invalid -run pattern: {exc}") from exc
+            matched = {name for name in discovered if compiled.fullmatch(name)}
+            require(matched, f"{target}: -run pattern matches no tests")
+            require(
+                matched == set(names),
+                f"{target}: -run pattern matches tests outside its exact name list",
+            )
+            for name in matched:
+                owners.setdefault(name, []).append(target)
+        missing = sorted(discovered - set(owners))
+        require(not missing, f"{label} tests not covered by any shard: {', '.join(missing)}")
+        repeated = sorted(name for name, assigned in owners.items() if len(assigned) > 1)
+        require(not repeated, f"{label} tests covered by multiple shards: {', '.join(repeated)}")
+        counts = [str(len([name for name, assigned in owners.items() if target in assigned])) for target in targets]
+        summaries.append(f"{label} {len(discovered)} -> {'/'.join(counts)}")
+    return summaries
+
+
+def check_targets(make_lines):
+    require(
+        "check-go-l3" in makefile_phony(make_lines),
+        "Makefile: .PHONY must include check-go-l3",
+    )
+    for target in ("check-go-l3-1", "check-go-l3-2"):
+        require(
+            target in makefile_phony(make_lines),
+            f"Makefile: .PHONY must include {target}",
+        )
+
+    for package, target in FULL_PACKAGE_TARGETS.items():
+        recipe = makefile_recipe(make_lines, target)
+        check_no_relaxed_timeout(recipe, target)
+        args = single_go_test(recipe, target)
+        parsed = parse_go_test_args(args, target)
+        require(parsed["race"], f"{target}: missing -race")
+        require(parsed["count"] == "1", f"{target}: expected -count=1")
+        require(
+            parsed["timeout"] is None,
+            f"{target}: full local target must keep Go's default timeout, found {parsed['timeout']!r}",
+        )
+        require(not parsed["runs"], f"{target}: full target must not use -run")
+        require(
+            parsed["packages"] == [package],
+            f"{target}: expected only package {package}, found {parsed['packages']!r}",
+        )
+
+    check_recipe = makefile_recipe(make_lines, "check-go")
+    check_no_relaxed_timeout(check_recipe, "check-go")
+    for tokens in parse_recipe(check_recipe, "check-go"):
+        for index, token in enumerate(tokens):
+            if token == "-timeout" or token.startswith("-timeout="):
+                raise GuardError("check-go: must not set a timeout")
+
+    services_recipe = makefile_recipe(make_lines, "check-go-services")
+    check_no_relaxed_timeout(services_recipe, "check-go-services")
+    services_args = single_go_test(services_recipe, "check-go-services")
+    services = parse_go_test_args(services_args, "check-go-services")
+    check_common_flags(services, "check-go-services", SERVICES_GO_TIMEOUT)
+    require(not services["runs"], "check-go-services: must not use -run")
+    require(
+        "./internal/host" in services["packages"],
+        "check-go-services: missing ./internal/host",
+    )
+    require(
+        "./internal/host/..." not in services["packages"],
+        "check-go-services: must not include ./internal/host/...",
+    )
+    require(
+        "./internal/host/l3" not in services["packages"],
+        "check-go-services: must not include ./internal/host/l3",
+    )
+    require(
+        sorted(services["packages"]) == sorted(SERVICES_PACKAGES),
+        "check-go-services: package list changed from expected base list: "
+        + ", ".join(services["packages"]),
+    )
+
+
+def parse_ci_jobs(path):
+    lines = path.read_text(encoding="utf-8").splitlines()
+    jobs_index = next(
+        (index for index, line in enumerate(lines) if line.rstrip() == "jobs:"),
+        None,
+    )
+    require(jobs_index is not None, "ci.yml: jobs section not found")
+    jobs = {}
+    current = None
+    for line in lines[jobs_index + 1 :]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == 0:
+            break
+        require(indent >= 2, f"ci.yml: unexpected indentation: {line!r}")
+        if indent == 2:
+            match = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+            require(match is not None, f"ci.yml: unrecognized line in jobs section: {line!r}")
+            current = match.group(1)
+            require(current not in jobs, f"ci.yml: duplicate job {current}")
+            jobs[current] = []
+        else:
+            require(current is not None, f"ci.yml: content before first job: {line!r}")
+            jobs[current].append(line)
+    require(jobs, "ci.yml: no jobs parsed")
+    return jobs
+
+
+def job_property(block, job, key):
+    pattern = re.compile(r"^    " + re.escape(key) + r":\s*(.*?)\s*$")
+    values = [match.group(1) for line in block if (match := pattern.match(line))]
+    require(
+        len(values) == 1,
+        f"ci.yml: job {job} must have exactly one {key} property, found {len(values)}",
+    )
+    return values[0]
+
+
+def job_timeout(block, job):
+    value = job_property(block, job, "timeout-minutes")
+    require(value.isdigit(), f"ci.yml: job {job} has invalid timeout-minutes {value!r}")
+    return int(value)
+
+
+def job_needs(block, job):
+    indices = [index for index, line in enumerate(block) if line == "    needs:"]
+    require(len(indices) == 1, f"ci.yml: job {job} must have exactly one needs property")
+    needs = []
+    index = indices[0] + 1
+    while index < len(block):
+        line = block[index]
+        if not line.strip() or line.lstrip().startswith("#"):
+            index += 1
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent <= 4:
+            break
+        require(
+            indent == 6 and line.startswith("      - "),
+            f"ci.yml: job {job}: unrecognized needs entry {line!r}",
+        )
+        entry = line[8:].strip()
+        require(entry, f"ci.yml: job {job}: empty needs entry")
+        needs.append(entry)
+        index += 1
+    require(needs, f"ci.yml: job {job} has empty needs")
+    require(len(needs) == len(set(needs)), f"ci.yml: job {job} has duplicate needs entries")
+    return needs
+
+
+def job_matrix(block, job):
+    starts = [index for index, line in enumerate(block) if line == "    strategy:"]
+    require(len(starts) == 1, f"ci.yml: job {job} must have exactly one strategy block")
+    fail_fast = None
+    targets = None
+    index = starts[0] + 1
+    while index < len(block):
+        line = block[index]
+        if not line.strip() or line.lstrip().startswith("#"):
+            index += 1
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent <= 4:
+            break
+        require(indent == 6, f"ci.yml: job {job}: unexpected strategy indentation: {line!r}")
+        match = re.match(r"^      fail-fast:\s*(.*?)\s*$", line)
+        if match:
+            require(fail_fast is None, f"ci.yml: job {job}: duplicate fail-fast")
+            fail_fast = match.group(1)
+            index += 1
+            continue
+        require(
+            line == "      matrix:",
+            f"ci.yml: job {job}: unrecognized strategy property {line!r}",
+        )
+        index += 1
+        while index < len(block):
+            matrix_line = block[index]
+            if not matrix_line.strip() or matrix_line.lstrip().startswith("#"):
+                index += 1
+                continue
+            matrix_indent = len(matrix_line) - len(matrix_line.lstrip(" "))
+            if matrix_indent <= 6:
+                break
+            require(
+                matrix_indent == 8 and matrix_line == "        target:",
+                f"ci.yml: job {job}: unrecognized matrix property {matrix_line!r}",
+            )
+            index += 1
+            targets = []
+            while index < len(block):
+                target_line = block[index]
+                if not target_line.strip() or target_line.lstrip().startswith("#"):
+                    index += 1
+                    continue
+                target_indent = len(target_line) - len(target_line.lstrip(" "))
+                if target_indent <= 8:
+                    break
+                require(
+                    target_indent == 10 and target_line.startswith("          - "),
+                    f"ci.yml: job {job}: unrecognized matrix target entry {target_line!r}",
+                )
+                target = target_line[12:].strip()
+                require(target, f"ci.yml: job {job}: empty matrix target")
+                targets.append(target)
+                index += 1
+            require(targets, f"ci.yml: job {job}: matrix target list is empty")
+    require(fail_fast is not None, f"ci.yml: job {job}: missing fail-fast")
+    require(targets is not None, f"ci.yml: job {job}: missing matrix target list")
+    return fail_fast, targets
+
+
+def job_steps(block, job):
+    starts = [index for index, line in enumerate(block) if line == "    steps:"]
+    require(len(starts) == 1, f"ci.yml: job {job} must have exactly one steps property")
+    index = starts[0] + 1
+    steps_block = []
+    while index < len(block):
+        line = block[index]
+        if line.strip() and not line.lstrip().startswith("#"):
+            indent = len(line) - len(line.lstrip(" "))
+            if indent <= 4:
+                break
+        steps_block.append(line)
+        index += 1
+    steps = []
+    index = 0
+    while index < len(steps_block):
+        line = steps_block[index]
+        if not line.strip() or line.lstrip().startswith("#"):
+            index += 1
+            continue
+        require(
+            line.startswith("      - "),
+            f"ci.yml: job {job}: unrecognized content under steps: {line!r}",
+        )
+        end = index + 1
+        while end < len(steps_block):
+            candidate = steps_block[end]
+            if not candidate.strip() or candidate.lstrip().startswith("#"):
+                end += 1
+                continue
+            indent = len(candidate) - len(candidate.lstrip(" "))
+            if indent <= 6:
+                break
+            end += 1
+        steps.append(parse_step(steps_block[index:end], job))
+        index = end
+    return steps
+
+
+def parse_step(chunk, job):
+    first = chunk[0]
+    require(first.startswith("      - "), f"ci.yml: job {job}: malformed step {first!r}")
+    normalized = ["        " + first[8:]] + chunk[1:]
+    step = {"raw": "\n".join(chunk), "name": None, "run": None, "uses": None, "env": {}}
+    index = 0
+    while index < len(normalized):
+        line = normalized[index]
+        if not line.strip() or line.lstrip().startswith("#"):
+            index += 1
+            continue
+        match = re.match(r"^        ([A-Za-z0-9_-]+):\s*(.*?)\s*$", line)
+        require(
+            match is not None,
+            f"ci.yml: job {job}: unrecognized step line {line!r}",
+        )
+        key, value = match.groups()
+        index += 1
+        if key in ("name", "uses"):
+            require(step[key] is None, f"ci.yml: job {job}: duplicate step {key}")
+            require(value != "", f"ci.yml: job {job}: empty step {key}")
+            step[key] = value
+        elif key == "run":
+            if value in ("|", "|-", ">"):
+                lines = []
+                while index < len(normalized):
+                    block_line = normalized[index]
+                    if not block_line.strip():
+                        lines.append("")
+                        index += 1
+                        continue
+                    indent = len(block_line) - len(block_line.lstrip(" "))
+                    if indent <= 8:
+                        break
+                    lines.append(block_line[10:] if len(block_line) >= 10 else "")
+                    index += 1
+                step["run"] = "\n".join(lines).strip()
+            else:
+                require(value != "", f"ci.yml: job {job}: empty step run")
+                step["run"] = value
+        elif key == "env":
+            require(value == "", f"ci.yml: job {job}: inline env is not supported")
+            while index < len(normalized):
+                env_line = normalized[index]
+                if not env_line.strip():
+                    index += 1
+                    continue
+                indent = len(env_line) - len(env_line.lstrip(" "))
+                if indent <= 8:
+                    break
+                require(indent == 10, f"ci.yml: job {job}: unexpected env line {env_line!r}")
+                env_match = re.match(
+                    r"^          ([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\s*$", env_line
+                )
+                require(
+                    env_match is not None,
+                    f"ci.yml: job {job}: unrecognized env line {env_line!r}",
+                )
+                step["env"][env_match.group(1)] = env_match.group(2)
+                index += 1
+        elif key in ("with", "if", "id"):
+            while index < len(normalized):
+                nested = normalized[index]
+                if not nested.strip():
+                    index += 1
+                    continue
+                indent = len(nested) - len(nested.lstrip(" "))
+                if indent <= 8:
+                    break
+                index += 1
+        else:
+            raise GuardError(f"ci.yml: job {job}: unrecognized step property {key!r}")
+    require(step["name"] is not None, f"ci.yml: job {job}: step is missing name")
+    return step
+
+
+def job_simple_runs(block, job):
+    commands = []
+    for line in block:
+        match = re.match(r"^        run:\s*(.+?)\s*$", line)
+        if match and match.group(1) not in ("|", "|-", ">"):
+            commands.append(match.group(1))
+    return commands
+
+
+def make_targets_in_runs(commands, job):
+    targets = []
+    for command in commands:
+        if command == "make ${{ matrix.target }}":
+            targets.append("${{ matrix.target }}")
+            continue
+        if not command.startswith("make "):
+            continue
+        try:
+            tokens = shlex.split(command)
+        except ValueError as exc:
+            raise GuardError(f"ci.yml: job {job}: cannot parse run command {command!r}") from exc
+        index = 1
+        while index < len(tokens):
+            token = tokens[index]
+            if token.startswith("-"):
+                if token in ("-C", "-f", "--directory", "--file"):
+                    index += 2
+                    continue
+                index += 1
+                continue
+            require(
+                "${{" not in token,
+                f"ci.yml: job {job}: unrecognized make target expression {command!r}",
+            )
+            targets.append(token)
+            break
+    return targets
+
+
+def check_ci(path, make_lines):
+    jobs = parse_ci_jobs(path)
+    actual_ids = set(jobs)
+    missing_jobs = sorted(EXPECTED_JOB_IDS - actual_ids)
+    unexpected_jobs = sorted(actual_ids - EXPECTED_JOB_IDS)
+    require(not missing_jobs, f"ci.yml: missing jobs: {', '.join(missing_jobs)}")
+    require(not unexpected_jobs, f"ci.yml: unexpected jobs: {', '.join(unexpected_jobs)}")
+
+    for job, block in jobs.items():
+        expected_name = "go-test-l3 (${{ matrix.target }})" if job == "go-test-l3" else job
+        name = job_property(block, job, "name")
+        require(name == expected_name, f"ci.yml: job {job} name is {name!r}, expected {expected_name!r}")
+        timeout = job_timeout(block, job)
+        require(
+            timeout == EXPECTED_JOB_TIMEOUTS[job],
+            f"ci.yml: job {job} timeout-minutes is {timeout}, expected {EXPECTED_JOB_TIMEOUTS[job]}",
+        )
+
+    l3_block = jobs["go-test-l3"]
+    fail_fast, targets = job_matrix(l3_block, "go-test-l3")
+    require(fail_fast == "false", f"ci.yml: go-test-l3 fail-fast is {fail_fast!r}")
+    expected_targets = SHARDED_PACKAGES[0][2]
+    require(
+        targets == expected_targets,
+        f"ci.yml: go-test-l3 matrix targets are {targets!r}, expected {expected_targets!r}",
+    )
+
+    l3_steps = job_steps(l3_block, "go-test-l3")
+    require(
+        any(step["uses"] and step["uses"].startswith("actions/checkout@") for step in l3_steps),
+        "ci.yml: go-test-l3 is missing checkout step",
+    )
+    setup_steps = [
+        step for step in l3_steps if step["uses"] and step["uses"].startswith("actions/setup-go@")
+    ]
+    require(len(setup_steps) == 1, "ci.yml: go-test-l3 must have one setup-go step")
+    require(
+        "cache: false" in setup_steps[0]["raw"],
+        "ci.yml: go-test-l3 setup-go must set cache: false",
+    )
+    restore_steps = [
+        step
+        for step in l3_steps
+        if step["uses"] and step["uses"].startswith("actions/cache/restore@")
+    ]
+    require(len(restore_steps) == 2, "ci.yml: go-test-l3 must have module and build cache restore steps")
+    require(
+        any("env.GO_MOD_CACHE" in step["raw"] for step in restore_steps),
+        "ci.yml: go-test-l3 is missing Go module cache restore",
+    )
+    require(
+        any("env.GO_BUILD_CACHE" in step["raw"] for step in restore_steps),
+        "ci.yml: go-test-l3 is missing Go build cache restore",
+    )
+    require(
+        not any(step["uses"] and step["uses"].startswith("actions/cache/save@") for step in l3_steps),
+        "ci.yml: go-test-l3 must not save caches",
+    )
+    build_steps = [
+        step
+        for step in l3_steps
+        if step["run"] == 'go build -race -tags l3test -o "$RUNNER_TEMP/devflow-l3" ./cmd/devflow'
+    ]
+    require(len(build_steps) == 1, "ci.yml: go-test-l3 must prebuild the L3 devflow binary")
+    run_steps = [step for step in l3_steps if step["run"] == "make ${{ matrix.target }}"]
+    require(len(run_steps) == 1, "ci.yml: go-test-l3 must run make ${{ matrix.target }}")
+    require(
+        run_steps[0]["env"].get("DEVFLOW_L3_TEST_BINARY") == "${{ runner.temp }}/devflow-l3",
+        "ci.yml: go-test-l3 must set DEVFLOW_L3_TEST_BINARY to the prebuilt binary",
+    )
+    require(
+        l3_steps.index(build_steps[0]) < l3_steps.index(run_steps[0]),
+        "ci.yml: go-test-l3 must build the binary before running the shard",
+    )
+
+    services_commands = job_simple_runs(jobs["go-test-services"], "go-test-services")
+    require(
+        "make check-go-services" in services_commands,
+        "ci.yml: go-test-services must run make check-go-services",
+    )
+
+    save_count = 0
+    for job, block in jobs.items():
+        lines = [line for line in block if "actions/cache/save@" in line]
+        save_count += len(lines)
+        if job != "go-test-services":
+            require(not lines, f"ci.yml: job {job} must not save caches")
+    require(
+        save_count == 2,
+        f"ci.yml: go-test-services must keep its two cache save steps, found {save_count}",
+    )
+
+    for job, block in jobs.items():
+        commands = job_simple_runs(block, job)
+        targets = make_targets_in_runs(commands, job)
+        require(
+            "check-go" not in targets and "check-go-l3" not in targets,
+            f"ci.yml: job {job} must not invoke full check-go or check-go-l3",
+        )
+        if job == "go-test-l3":
+            require(
+                "${{ matrix.target }}" in targets,
+                f"ci.yml: job {job} must run matrix targets",
+            )
+
+    check_block = jobs["check"]
+    needs = job_needs(check_block, "check")
+    expected_needs = sorted(EXPECTED_JOB_IDS - {"check"})
+    require(
+        sorted(needs) == expected_needs,
+        f"ci.yml: check.needs is {needs!r}, expected {expected_needs!r}",
+    )
+    require(
+        any(line.strip() == "if: always()" for line in check_block),
+        "ci.yml: check job must keep if: always()",
+    )
+
+    for target in SHARDED_PACKAGES[0][2]:
+        makefile_recipe(make_lines, target)
+
+
+def main():
+    if len(sys.argv) != 2:
+        print("usage: tools/check-go-shards.py <repo-root>", file=sys.stderr)
+        return 2
+    root = Path(sys.argv[1])
+    makefile = root / "Makefile"
+    ci_path = root / ".github" / "workflows" / "ci.yml"
+    if not makefile.is_file():
+        print(f"Shard guard failed: Makefile not found: {makefile}", file=sys.stderr)
+        return 1
+    if not ci_path.is_file():
+        print(f"Shard guard failed: workflow not found: {ci_path}", file=sys.stderr)
+        return 1
+    try:
+        make_lines = makefile.read_text(encoding="utf-8").splitlines()
+        summaries = check_shards(root, make_lines)
+        check_targets(make_lines)
+        check_ci(ci_path, make_lines)
+    except GuardError as exc:
+        print(f"Shard guard failed: {exc}", file=sys.stderr)
+        return 1
+    print("Check passed: " + "; ".join(summaries) + "; services 10m job/8m Go; CI L3 wiring valid.")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

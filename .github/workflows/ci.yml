@@ -365,10 +365,65 @@ jobs:
       - name: Run make check-go-l2
         run: make check-go-l2
 
+  go-test-l3:
+    name: go-test-l3 (${{ matrix.target }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - check-go-l3-1
+          - check-go-l3-2
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Locate Go caches
+        run: |
+          printf 'GO_MOD_CACHE=%s\n' "$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+          printf 'GO_BUILD_CACHE=%s\n' "$(go env GOCACHE)" >> "$GITHUB_ENV"
+
+      - name: Restore Go module cache
+        id: go-mod-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.GO_MOD_CACHE }}
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+
+      - name: Restore Go build cache
+        id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.GO_BUILD_CACHE }}
+          key: go-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-build-${{ runner.os }}-
+
+      - name: Build devflow L3 binary
+        run: go build -race -tags l3test -o "$RUNNER_TEMP/devflow-l3" ./cmd/devflow
+
+      - name: Run make ${{ matrix.target }}
+        env:
+          DEVFLOW_L3_TEST_BINARY: ${{ runner.temp }}/devflow-l3
+        run: make ${{ matrix.target }}
+
   go-test-services:
     name: go-test-services
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -610,6 +665,7 @@ jobs:
       - go-test-ledger
       - go-test-scenarios
       - go-test-l2
+      - go-test-l3
       - go-test-services
       - go-test-observe
       - go-test-train
