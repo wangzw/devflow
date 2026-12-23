@@ -127,7 +127,7 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading sqlite migrations: %v", err)
 	}
-	wantFiles := []string{"0001_train_schema.sql", "0002_train_events_notifications.sql"}
+	wantFiles := []string{"0001_train_schema.sql", "0002_train_events_notifications.sql", "0003_train_target_unavailable.sql"}
 	if got := migrationTestNames(entries); !reflect.DeepEqual(got, wantFiles) {
 		t.Fatalf("sqlite migrations = %v, want %v", got, wantFiles)
 	}
@@ -158,6 +158,7 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 		"train_failures",
 		"train_runs",
 		"train_segments",
+		"train_target_unavailable",
 		"train_targets",
 	}
 	if !reflect.DeepEqual(tables, wantTables) {
@@ -177,6 +178,7 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 		}{
 			{Module: trainMigrationModuleName, File: "0001_train_schema.sql"},
 			{Module: trainMigrationModuleName, File: "0002_train_events_notifications.sql"},
+			{Module: trainMigrationModuleName, File: "0003_train_target_unavailable.sql"},
 		}
 		if !reflect.DeepEqual(records, wantRecords) {
 			t.Errorf("applied migration records = %+v, want %+v", records, wantRecords)
@@ -215,6 +217,9 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 		"train_events": {
 			"id", "repo", "target", "at", "type", "payload",
 			"segment_branch", "segment_head", "segment_session_id", "actor_session_id",
+		},
+		"train_target_unavailable": {
+			"id", "repo", "target", "condition", "started_at", "ended_at",
 		},
 	}
 	for table, want := range wantColumns {
@@ -258,6 +263,18 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 	}
 	if column := migrationTestColumnMap(t, db, "train_segments")["id"]; column.PK != 1 {
 		t.Errorf("train_segments.id is not the primary key: %+v", column)
+	}
+	if column := migrationTestColumnMap(t, db, "train_target_unavailable")["id"]; column.PK != 1 {
+		t.Errorf("train_target_unavailable.id is not the primary key: %+v", column)
+	}
+	if column := migrationTestColumnMap(t, db, "train_target_unavailable")["condition"]; column.NotNull != 1 || !strings.EqualFold(column.Type, "TEXT") {
+		t.Errorf("train_target_unavailable.condition = %+v, want TEXT NOT NULL", column)
+	}
+	if column := migrationTestColumnMap(t, db, "train_target_unavailable")["started_at"]; column.NotNull != 1 || !strings.EqualFold(column.Type, "DATETIME") {
+		t.Errorf("train_target_unavailable.started_at = %+v, want DATETIME NOT NULL", column)
+	}
+	if column := migrationTestColumnMap(t, db, "train_target_unavailable")["ended_at"]; column.NotNull != 0 || !strings.EqualFold(column.Type, "DATETIME") {
+		t.Errorf("train_target_unavailable.ended_at = %+v, want nullable DATETIME", column)
 	}
 	if column := migrationTestColumnMap(t, db, "train_targets")["last_cursor"]; !column.Default.Valid || column.Default.String != "0" {
 		t.Errorf("train_targets.last_cursor default = %+v, want 0", column.Default)
@@ -332,6 +349,8 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 		{"train_actions", []string{"repo", "status", "created"}, false, false},
 		{"train_events", []string{"repo", "target", "id"}, false, false},
 		{"train_events", []string{"repo", "at"}, false, false},
+		{"train_target_unavailable", []string{"repo", "target", "started_at", "id"}, false, false},
+		{"train_target_unavailable", []string{"repo", "target", "condition"}, true, true},
 	}
 	for _, check := range indexChecks {
 		if !migrationTestHasIndex(t, db, check.table, check.columns, check.unique, check.partial) {
@@ -354,6 +373,25 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToUpper(partialSQL), "WHERE ENDED IS NULL") {
 		t.Errorf("idx_train_segments_repo_branch_open does not filter ended IS NULL: %s", partialSQL)
+	}
+	var unavailableSQL string
+	if err := db.Raw("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'train_target_unavailable'").
+		Row().Scan(&unavailableSQL); err != nil {
+		t.Fatalf("reading train_target_unavailable table SQL: %v", err)
+	}
+	if !strings.Contains(strings.ToUpper(unavailableSQL), "AUTOINCREMENT") {
+		t.Errorf("train_target_unavailable.id is not declared INTEGER PRIMARY KEY AUTOINCREMENT: %s", unavailableSQL)
+	}
+	if !strings.Contains(unavailableSQL, "CHECK (condition IN ('broken', 'paused', 'full'))") {
+		t.Errorf("train_target_unavailable.condition lacks the allowed-value CHECK: %s", unavailableSQL)
+	}
+	var unavailableOpenSQL string
+	if err := db.Raw("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_train_target_unavailable_open'").
+		Row().Scan(&unavailableOpenSQL); err != nil {
+		t.Fatalf("reading train_target_unavailable open index SQL: %v", err)
+	}
+	if !strings.Contains(strings.ToUpper(unavailableOpenSQL), "WHERE ENDED_AT IS NULL") {
+		t.Errorf("idx_train_target_unavailable_open does not filter ended_at IS NULL: %s", unavailableOpenSQL)
 	}
 
 	foreignKeys := []struct {
@@ -380,7 +418,7 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 			t.Errorf("%s.%s has no ON DELETE CASCADE foreign key to %s.%s", want.table, want.from, want.toTable, want.toColumn)
 		}
 	}
-	for _, table := range []string{"train_targets", "train_segments", "train_actions", "train_events"} {
+	for _, table := range []string{"train_targets", "train_segments", "train_actions", "train_events", "train_target_unavailable"} {
 		if keys := migrationTestForeignKeys(t, db, table); len(keys) != 0 {
 			t.Errorf("%s declares foreign keys %v, want none", table, keys)
 		}
@@ -464,7 +502,7 @@ func TestMigrationIdempotentRecorded(t *testing.T) {
 	closeFirst()
 
 	db2, _ := openTrainMigrationsAt(t, path)
-	for _, file := range []string{"0001_train_schema.sql", "0002_train_events_notifications.sql"} {
+	for _, file := range []string{"0001_train_schema.sql", "0002_train_events_notifications.sql", "0003_train_target_unavailable.sql"} {
 		var records int64
 		if err := db2.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ? AND file = ?`,
 			trainMigrationModuleName, file).Scan(&records).Error; err != nil {
@@ -480,6 +518,13 @@ func TestMigrationIdempotentRecorded(t *testing.T) {
 	}
 	if targets != 1 {
 		t.Errorf("targets after the second run = %d, want 1", targets)
+	}
+	var unavailable int64
+	if err := db2.Raw(`SELECT COUNT(*) FROM train_target_unavailable`).Scan(&unavailable).Error; err != nil {
+		t.Fatalf("counting target unavailable intervals after the second run: %v", err)
+	}
+	if unavailable != 0 {
+		t.Errorf("target unavailable intervals after the second run = %d, want 0 (no seed rerun)", unavailable)
 	}
 }
 
@@ -799,10 +844,10 @@ func TestMigrationUpgradeBackfillFrom0001(t *testing.T) {
 	if err := db.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ?`, trainMigrationModuleName).Scan(&totalRecords).Error; err != nil {
 		t.Fatalf("counting migration records after upgrade: %v", err)
 	}
-	if totalRecords != 2 {
-		t.Errorf("migration records after upgrade = %d, want 2", totalRecords)
+	if totalRecords != 3 {
+		t.Errorf("migration records after upgrade = %d, want 3", totalRecords)
 	}
-	for _, file := range []string{"0001_train_schema.sql", "0002_train_events_notifications.sql"} {
+	for _, file := range []string{"0001_train_schema.sql", "0002_train_events_notifications.sql", "0003_train_target_unavailable.sql"} {
 		var records int64
 		if err := db.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ? AND file = ?`,
 			trainMigrationModuleName, file).Scan(&records).Error; err != nil {
@@ -832,6 +877,22 @@ func TestMigrationUpgradeBackfillFrom0001(t *testing.T) {
 		if got != want.value {
 			t.Errorf("at_capacity for %s/%s = %d, want %d", want.repo, want.target, got, want.value)
 		}
+	}
+
+	var unavailableCount int64
+	if err := db.Raw(`SELECT COUNT(*) FROM train_target_unavailable WHERE repo = 'project:1' AND target = 'main'
+		AND condition = 'full' AND ended_at IS NULL`).Scan(&unavailableCount).Error; err != nil {
+		t.Fatalf("counting seeded target unavailable intervals after upgrade: %v", err)
+	}
+	if unavailableCount != 1 {
+		t.Errorf("seeded target unavailable intervals after upgrade = %d, want 1", unavailableCount)
+	}
+	var totalUnavailable int64
+	if err := db.Raw(`SELECT COUNT(*) FROM train_target_unavailable`).Scan(&totalUnavailable).Error; err != nil {
+		t.Fatalf("counting all target unavailable intervals after upgrade: %v", err)
+	}
+	if totalUnavailable != 1 {
+		t.Errorf("all target unavailable intervals after upgrade = %d, want 1", totalUnavailable)
 	}
 
 	var segments []migrationTestSegmentBackfill
@@ -952,8 +1013,8 @@ func TestMigrationUpgradeBackfillFrom0001(t *testing.T) {
 	if err := db2.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ?`, trainMigrationModuleName).Scan(&rerunRecords).Error; err != nil {
 		t.Fatalf("counting migration records after rerun: %v", err)
 	}
-	if rerunRecords != 2 {
-		t.Errorf("migration records after rerun = %d, want 2", rerunRecords)
+	if rerunRecords != 3 {
+		t.Errorf("migration records after rerun = %d, want 3", rerunRecords)
 	}
 	var rerunSegment migrationTestSegmentBackfill
 	if err := db2.Raw(`SELECT id, session_id, void_reason, void_reason_detail, CAST(voided_at AS TEXT) AS voided_at
@@ -969,6 +1030,13 @@ func TestMigrationUpgradeBackfillFrom0001(t *testing.T) {
 	}
 	if rerunCapacity != 1 {
 		t.Errorf("target capacity after rerun = %d, want 1", rerunCapacity)
+	}
+	var rerunUnavailable int64
+	if err := db2.Raw(`SELECT COUNT(*) FROM train_target_unavailable`).Scan(&rerunUnavailable).Error; err != nil {
+		t.Fatalf("counting target unavailable intervals after rerun: %v", err)
+	}
+	if rerunUnavailable != 1 {
+		t.Errorf("target unavailable intervals after rerun = %d, want 1", rerunUnavailable)
 	}
 }
 
@@ -1042,5 +1110,292 @@ func TestSchemaNewColumnsPersistThroughUpdates(t *testing.T) {
 	}
 	if cleared.SessionID != nil || cleared.VoidReason != "" || cleared.VoidReasonDetail != "" || cleared.VoidedAt != nil {
 		t.Errorf("cleared segment columns = %+v, want NULL/empty/empty/NULL", cleared)
+	}
+}
+
+type migrationTestUnavailableRow struct {
+	Repo      string     `gorm:"column:repo"`
+	Target    string     `gorm:"column:target"`
+	Condition string     `gorm:"column:condition"`
+	StartedAt time.Time  `gorm:"column:started_at"`
+	EndedAt   *time.Time `gorm:"column:ended_at"`
+}
+
+// TestMigrationTargetUnavailableConstraints checks the target unavailable table's
+// condition check, partial open unique index, reopen behavior and lack of foreign keys.
+func TestMigrationTargetUnavailableConstraints(t *testing.T) {
+	db := newStoreTestDB(t)
+	started := "2026-12-14T09:00:00Z"
+	insert := func(repo, target, condition string, ended any) error {
+		return db.Exec(`INSERT INTO train_target_unavailable (repo, target, condition, started_at, ended_at)
+			VALUES (?, ?, ?, ?, ?)`, repo, target, condition, started, ended).Error
+	}
+
+	for _, condition := range []string{"broken", "paused", "full"} {
+		if err := insert("project:1", "main", condition, nil); err != nil {
+			t.Fatalf("inserting open %s interval: %v", condition, err)
+		}
+	}
+	if err := insert("project:1", "main", "broken", nil); err == nil {
+		t.Error("duplicate open (repo, target, condition) insert succeeded, want unique violation")
+	}
+	if err := insert("project:1", "main", "unknown", nil); err == nil {
+		t.Error("insert with unknown condition succeeded, want CHECK violation")
+	}
+	if err := db.Exec(`UPDATE train_target_unavailable SET ended_at = ?
+		WHERE repo = 'project:1' AND target = 'main' AND condition = 'broken'`, "2026-12-14T10:00:00Z").Error; err != nil {
+		t.Fatalf("closing broken interval: %v", err)
+	}
+	if err := insert("project:1", "main", "broken", nil); err != nil {
+		t.Fatalf("reopening broken interval after close: %v", err)
+	}
+	if err := insert("project:1", "release", "broken", nil); err != nil {
+		t.Fatalf("inserting open interval for another target: %v", err)
+	}
+	if err := insert("project:2", "main", "broken", nil); err != nil {
+		t.Fatalf("inserting open interval for another project: %v", err)
+	}
+
+	var open int64
+	if err := db.Raw(`SELECT COUNT(*) FROM train_target_unavailable WHERE ended_at IS NULL`).Scan(&open).Error; err != nil {
+		t.Fatalf("counting open intervals: %v", err)
+	}
+	if open != 5 {
+		t.Errorf("open intervals = %d, want 5", open)
+	}
+}
+
+// TestMigrationUpgradeSeedTargetUnavailable upgrades a 0002 database and checks
+// that 0003 seeds only currently active conditions for valid targets with the
+// documented started_at fallback order and preserves existing data.
+func TestMigrationUpgradeSeedTargetUnavailable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	readMigration := func(name string) string {
+		t.Helper()
+		data, err := fs.ReadFile(trainMigrations().FS, "sqlite/"+name)
+		if err != nil {
+			t.Fatalf("reading %s: %v", name, err)
+		}
+		return string(data)
+	}
+	raw, err := gorm.Open(sqlite.Dialector(dbtx.DSN(path)), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("opening the 0002 database: %v", err)
+	}
+	mustExec := func(statement string, args ...any) {
+		t.Helper()
+		if execErr := raw.Exec(statement, args...).Error; execErr != nil {
+			t.Fatalf("seeding %q: %v", statement, execErr)
+		}
+	}
+	mustExec(readMigration("0001_train_schema.sql"))
+	mustExec(readMigration("0002_train_events_notifications.sql"))
+	mustExec(`CREATE TABLE db_migrations (
+		module TEXT NOT NULL,
+		file TEXT NOT NULL,
+		applied_at TIMESTAMP NOT NULL,
+		PRIMARY KEY (module, file)
+	)`)
+	for _, file := range []string{"0001_train_schema.sql", "0002_train_events_notifications.sql"} {
+		mustExec(`INSERT INTO db_migrations (module, file, applied_at) VALUES (?, ?, ?)`,
+			trainMigrationModuleName, file, "2026-01-01T00:00:00Z")
+	}
+
+	const seedAt = "2026-12-01T00:00:00Z"
+	type targetSeed struct {
+		repo        string
+		target      string
+		invalidAt   any
+		brokenAt    any
+		brokenHead  string
+		paused      int
+		pausedSince any
+		atCapacity  int
+	}
+	targets := []targetSeed{
+		{repo: "project:1", target: "main", brokenAt: "2026-12-01T01:00:00Z", brokenHead: "head-main"},
+		{repo: "project:1", target: "stable", brokenAt: "2026-12-03T04:05:06Z", brokenHead: "head-stable"},
+		{repo: "project:1", target: "release", brokenHead: "head-release"},
+		{repo: "project:1", target: "paused-event", paused: 1, pausedSince: "2026-12-01T05:00:00Z"},
+		{repo: "project:1", target: "paused-col", paused: 1, pausedSince: "2026-12-05T06:07:08Z"},
+		{repo: "project:1", target: "paused-now", paused: 1},
+		{repo: "project:1", target: "full", atCapacity: 1},
+		{
+			repo: "project:1", target: "all", brokenAt: "2026-12-06T07:08:09Z", brokenHead: "head-all",
+			paused: 1, pausedSince: "2026-12-06T08:09:10Z", atCapacity: 1,
+		},
+		{
+			repo: "project:1", target: "invalid", invalidAt: "2026-12-01T00:00:00Z",
+			brokenAt: "2026-12-06T01:02:03Z", brokenHead: "head-invalid",
+			paused: 1, pausedSince: "2026-12-06T04:05:06Z", atCapacity: 1,
+		},
+		{repo: "project:1", target: "idle"},
+		{repo: "project:2", target: "main", paused: 1},
+	}
+	for _, target := range targets {
+		mustExec(`INSERT INTO train_targets
+			(repo, target, updated, invalid_at, broken_at, broken_head, paused, paused_since, at_capacity)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			target.repo, target.target, seedAt, target.invalidAt, target.brokenAt,
+			target.brokenHead, target.paused, target.pausedSince, target.atCapacity)
+	}
+
+	insertEvent := func(repo, target, eventType, payload string) {
+		t.Helper()
+		mustExec(`INSERT INTO train_events (repo, target, at, type, payload) VALUES (?, ?, ?, ?, ?)`,
+			repo, target, seedAt, eventType, payload)
+	}
+	// Latest opening event for project:1/main wins over an earlier opening event and broken_at.
+	insertEvent("project:1", "main", "target_breakage_opened", `{"schema_version":1,"since":"2026-11-01T00:00:00Z"}`)
+	insertEvent("project:1", "main", "target_breakage_opened", `{"schema_version":1,"since":"2026-12-02T03:04:05Z"}`)
+	insertEvent("project:1", "main", "target_breakage_closed",
+		`{"schema_version":1,"since":"2026-12-02T03:04:05Z","closed_at":"2026-12-03T00:00:00Z"}`)
+	// A paused event for a target that is not paused must not leak into project:2/main.
+	insertEvent("project:1", "main", "target_paused", `{"schema_version":1,"since":"2020-01-01T00:00:00Z"}`)
+	// Latest opening event missing since falls back to broken_at.
+	insertEvent("project:1", "stable", "target_breakage_opened", `{"schema_version":1}`)
+	insertEvent("project:1", "paused-event", "target_paused", `{"schema_version":1,"since":"2026-11-05T00:00:00Z"}`)
+	insertEvent("project:1", "paused-event", "target_paused", `{"schema_version":1,"since":"2026-12-04T05:06:07Z"}`)
+	insertEvent("project:1", "paused-now", "target_paused", `{"schema_version":1}`)
+	// Closed history for an inactive target and for an invalid target must not be backfilled.
+	insertEvent("project:1", "idle", "target_breakage_opened", `{"schema_version":1,"since":"2026-11-01T00:00:00Z"}`)
+	insertEvent("project:1", "idle", "target_breakage_closed",
+		`{"schema_version":1,"since":"2026-11-01T00:00:00Z","closed_at":"2026-11-02T00:00:00Z"}`)
+	insertEvent("project:1", "idle", "target_paused", `{"schema_version":1,"since":"2026-11-03T00:00:00Z"}`)
+	insertEvent("project:1", "invalid", "target_breakage_opened", `{"schema_version":1,"since":"2026-11-04T00:00:00Z"}`)
+	insertEvent("project:1", "invalid", "target_paused", `{"schema_version":1,"since":"2026-11-05T00:00:00Z"}`)
+
+	var seededEvents int64
+	if err := raw.Raw(`SELECT COUNT(*) FROM train_events`).Scan(&seededEvents).Error; err != nil {
+		t.Fatalf("counting seeded events: %v", err)
+	}
+	sqlDB, err := raw.DB()
+	if err != nil {
+		t.Fatalf("raw database handle: %v", err)
+	}
+	if closeErr := sqlDB.Close(); closeErr != nil {
+		t.Fatalf("closing the 0002 database: %v", closeErr)
+	}
+
+	before := time.Now().UTC().Truncate(time.Millisecond)
+	db, closeUpgraded := openTrainMigrationsAt(t, path)
+	after := time.Now().UTC().Add(time.Millisecond)
+
+	var rows []migrationTestUnavailableRow
+	if err := db.Raw(`SELECT repo, target, condition, started_at, ended_at
+		FROM train_target_unavailable ORDER BY repo, target, condition`).Scan(&rows).Error; err != nil {
+		t.Fatalf("reading upgraded target unavailable intervals: %v", err)
+	}
+	type intervalKey struct {
+		repo      string
+		target    string
+		condition string
+	}
+	got := make(map[intervalKey]migrationTestUnavailableRow, len(rows))
+	for _, row := range rows {
+		key := intervalKey{row.Repo, row.Target, row.Condition}
+		if _, duplicate := got[key]; duplicate {
+			t.Errorf("duplicate interval row for %+v", key)
+		}
+		got[key] = row
+		if row.EndedAt != nil {
+			t.Errorf("upgraded interval %+v ended_at = %v, want NULL", key, row.EndedAt)
+		}
+	}
+
+	exact := map[intervalKey]string{
+		{"project:1", "main", "broken"}:         "2026-12-02T03:04:05Z",
+		{"project:1", "stable", "broken"}:       "2026-12-03T04:05:06Z",
+		{"project:1", "paused-event", "paused"}: "2026-12-04T05:06:07Z",
+		{"project:1", "paused-col", "paused"}:   "2026-12-05T06:07:08Z",
+		{"project:1", "all", "broken"}:          "2026-12-06T07:08:09Z",
+		{"project:1", "all", "paused"}:          "2026-12-06T08:09:10Z",
+	}
+	nearMigration := []intervalKey{
+		{"project:1", "release", "broken"},
+		{"project:1", "paused-now", "paused"},
+		{"project:1", "full", "full"},
+		{"project:1", "all", "full"},
+		{"project:2", "main", "paused"},
+	}
+	wantKeys := map[intervalKey]bool{}
+	for key, want := range exact {
+		wantKeys[key] = true
+		row, ok := got[key]
+		if !ok {
+			t.Errorf("missing seeded interval %+v", key)
+			continue
+		}
+		wantTime, err := time.Parse(time.RFC3339Nano, want)
+		if err != nil {
+			t.Fatalf("parsing expected time %q: %v", want, err)
+		}
+		if !row.StartedAt.Equal(wantTime) {
+			t.Errorf("started_at for %+v = %v, want %v", key, row.StartedAt, wantTime)
+		}
+	}
+	for _, key := range nearMigration {
+		wantKeys[key] = true
+		row, ok := got[key]
+		if !ok {
+			t.Errorf("missing seeded interval %+v", key)
+			continue
+		}
+		if row.StartedAt.Before(before) || row.StartedAt.After(after) {
+			t.Errorf("started_at for %+v = %v, want within migration window [%v, %v]",
+				key, row.StartedAt, before, after)
+		}
+	}
+	if len(rows) != len(wantKeys) {
+		t.Errorf("seeded interval rows = %d (%+v), want %d", len(rows), rows, len(wantKeys))
+	}
+	for key := range got {
+		if !wantKeys[key] {
+			t.Errorf("unexpected seeded interval %+v", key)
+		}
+	}
+
+	var totalRecords int64
+	if err := db.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ?`, trainMigrationModuleName).Scan(&totalRecords).Error; err != nil {
+		t.Fatalf("counting migration records after upgrade: %v", err)
+	}
+	if totalRecords != 3 {
+		t.Errorf("migration records after upgrade = %d, want 3", totalRecords)
+	}
+	var eventsAfter int64
+	if err := db.Raw(`SELECT COUNT(*) FROM train_events`).Scan(&eventsAfter).Error; err != nil {
+		t.Fatalf("counting events after upgrade: %v", err)
+	}
+	if eventsAfter != seededEvents {
+		t.Errorf("events after upgrade = %d, want %d preserved", eventsAfter, seededEvents)
+	}
+	var mainBrokenAt sql.NullString
+	var mainBrokenHead string
+	var mainPaused, mainAtCapacity int
+	if err := db.Raw(`SELECT CAST(broken_at AS TEXT), broken_head, paused, at_capacity
+		FROM train_targets WHERE repo = 'project:1' AND target = 'main'`).
+		Row().Scan(&mainBrokenAt, &mainBrokenHead, &mainPaused, &mainAtCapacity); err != nil {
+		t.Fatalf("reading main target state after upgrade: %v", err)
+	}
+	if !mainBrokenAt.Valid || mainBrokenHead != "head-main" || mainPaused != 0 || mainAtCapacity != 0 {
+		t.Errorf("main target state after upgrade = broken_at %+v head %q paused %d capacity %d, want unchanged",
+			mainBrokenAt, mainBrokenHead, mainPaused, mainAtCapacity)
+	}
+
+	closeUpgraded()
+	db2, _ := openTrainMigrationsAt(t, path)
+	var rerunRows int64
+	if err := db2.Raw(`SELECT COUNT(*) FROM train_target_unavailable`).Scan(&rerunRows).Error; err != nil {
+		t.Fatalf("counting intervals after rerun: %v", err)
+	}
+	if rerunRows != int64(len(wantKeys)) {
+		t.Errorf("intervals after rerun = %d, want %d", rerunRows, len(wantKeys))
+	}
+	var rerunRecords int64
+	if err := db2.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ?`, trainMigrationModuleName).Scan(&rerunRecords).Error; err != nil {
+		t.Fatalf("counting migration records after rerun: %v", err)
+	}
+	if rerunRecords != 3 {
+		t.Errorf("migration records after rerun = %d, want 3", rerunRecords)
 	}
 }
