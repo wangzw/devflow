@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -100,6 +101,9 @@ func (l *moduleTestLogger) Named(name string) *slog.Logger {
 	l.mu.Lock()
 	l.named = append(l.named, name)
 	l.mu.Unlock()
+	if l.logger == nil {
+		return nil
+	}
 	return l.logger.With(speedlog.ModuleAttrKey, name)
 }
 
@@ -191,8 +195,13 @@ func TestMetricsModuleWithoutMeterProvider(t *testing.T) {
 
 // TestMetricsModuleUsesMeterProvider checks optional provider and logger
 // modules build before metrics, the logger is named metrics, warnings route
-// through it, and samples reach both the provider and the in-process reader.
+// through it or the fallback logger, and samples reach both the provider and
+// the in-process reader.
 func TestMetricsModuleUsesMeterProvider(t *testing.T) {
+	if scenario := os.Getenv(moduleFallbackScenarioEnv); scenario != "" {
+		runModuleFallbackScenario(t, scenario)
+		return
+	}
 	t.Parallel()
 
 	reader := sdkmetric.NewManualReader()
@@ -241,7 +250,7 @@ func TestMetricsModuleUsesMeterProvider(t *testing.T) {
 	}
 	reg.Register(desc)
 	labels := metrics.Labels{"target": "main", "project": "acme/app"}
-	failingName := "devflow_land_wait_seconds"
+	failingName := moduleFallbackFailingMetric
 	tracker.failMetric(failingName, errors.New("instrument creation failed"))
 	err := reg.Drive(context.Background(), core.Drive{
 		Depth:        core.StageNew,
@@ -253,8 +262,17 @@ func TestMetricsModuleUsesMeterProvider(t *testing.T) {
 			}
 			rec.RecordHistogram("devflow_tick_duration_seconds", labels, 0.5)
 			rec.RecordHistogram(failingName, labels, 0.25)
-			if got := rd.Histograms(); len(got) != 2 {
+			got := rd.Histograms()
+			if len(got) != 2 {
 				return fmt.Errorf("in-process histograms = %+v, want two samples", got)
+			}
+			tick, ok := findRecorderHistogramSafe(got, "devflow_tick_duration_seconds", labels)
+			if !ok || tick.Count != 1 || tick.Sum != 0.5 {
+				return fmt.Errorf("in-process tick histogram = %+v (found %v), want count 1 sum 0.5", tick, ok)
+			}
+			failed, ok := findRecorderHistogramSafe(got, failingName, labels)
+			if !ok || failed.Count != 1 || failed.Sum != 0.25 {
+				return fmt.Errorf("in-process failure histogram = %+v (found %v), want count 1 sum 0.25", failed, ok)
 			}
 			rm := collectResourceMetrics(t, reader)
 			hist, ok := findOTelHistogram(t, rm, "devflow_tick_duration_seconds")
@@ -302,6 +320,104 @@ func TestMetricsModuleUsesMeterProvider(t *testing.T) {
 	}
 	if got := warning.attrs["module"].String(); got != metrics.ModuleName {
 		t.Errorf("warning module = %q, want %q", got, metrics.ModuleName)
+	}
+	t.Run("fallback-named-returns-nil", func(t *testing.T) {
+		output := runModuleFallbackChild(t, "named-nil")
+		assertModuleFallbackWarning(t, output, failingName)
+	})
+	t.Run("fallback-without-log-provider", func(t *testing.T) {
+		output := runModuleFallbackChild(t, "no-log-provider")
+		assertModuleFallbackWarning(t, output, failingName)
+	})
+}
+
+const (
+	moduleFallbackScenarioEnv   = "DEVFLOW_TEST_METRICS_FALLBACK_SCENARIO"
+	moduleFallbackFailingMetric = "devflow_land_wait_seconds"
+)
+
+func runModuleFallbackChild(t *testing.T, scenario string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMetricsModuleUsesMeterProvider$")
+	cmd.Env = append(os.Environ(), moduleFallbackScenarioEnv+"="+scenario)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fallback scenario %q subprocess failed: %v\n%s", scenario, err, output)
+	}
+	return string(output)
+}
+
+func runModuleFallbackScenario(t *testing.T, scenario string) {
+	t.Helper()
+	reg := core.New()
+	reg.Register(core.Module{
+		Name:     "failing-meter-provider",
+		Provides: []core.Provision{{Token: (*observability.MeterProvider)(nil)}},
+		New: func(_ context.Context, _ *core.Registry) (any, error) {
+			return otelFailingMeterProvider{}, nil
+		},
+	})
+	participants := []string{metrics.ModuleName, "failing-meter-provider"}
+	var nilLogger *moduleTestLogger
+	switch scenario {
+	case "named-nil":
+		nilLogger = &moduleTestLogger{}
+		reg.Register(core.Module{
+			Name:     "nil-log-provider",
+			Provides: []core.Provision{{Token: (*speedlog.Logger)(nil)}},
+			New: func(_ context.Context, _ *core.Registry) (any, error) {
+				return nilLogger, nil
+			},
+		})
+		participants = append(participants, "nil-log-provider")
+	case "no-log-provider":
+	default:
+		t.Fatalf("unknown fallback scenario %q", scenario)
+	}
+	reg.Register(metrics.Module())
+	labels := metrics.Labels{"target": "main", "project": "acme/app"}
+	err := reg.Drive(context.Background(), core.Drive{
+		Depth:        core.StageNew,
+		Participants: participants,
+		Action: func(_ context.Context, reg *core.Registry) error {
+			rec, rd, err := moduleResolveCapabilities(reg)
+			if err != nil {
+				return err
+			}
+			rec.RecordHistogram(moduleFallbackFailingMetric, labels, 0.25)
+			got := rd.Histograms()
+			if len(got) != 1 || got[0].Name != moduleFallbackFailingMetric || got[0].Count != 1 || got[0].Sum != 0.25 {
+				return fmt.Errorf("in-process histograms = %+v, want one fallback sample", got)
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Drive: %v", err)
+	}
+	if nilLogger != nil {
+		if got := nilLogger.namedNames(); !slices.Equal(got, []string{metrics.ModuleName}) {
+			t.Fatalf("Named calls = %v, want [%q]", got, metrics.ModuleName)
+		}
+	}
+}
+
+func assertModuleFallbackWarning(t *testing.T, output, metricName string) {
+	t.Helper()
+	const message = "OTel histogram instrument creation failed; recording in-process only"
+	for _, want := range []string{
+		"level=WARN",
+		message,
+		"module=metrics",
+		"metric=" + metricName,
+		`error="instrument creation failed"`,
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("fallback warning output missing %q:\n%s", want, output)
+		}
+	}
+	if got := strings.Count(output, message); got != 1 {
+		t.Errorf("fallback warning occurrences = %d, want 1:\n%s", got, output)
 	}
 }
 
