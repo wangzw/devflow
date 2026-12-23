@@ -147,6 +147,20 @@ type Manager struct {
 
 	subMu sync.Mutex
 	subs  map[chan struct{}]struct{}
+	// subHook lets tests hold a subscriber table stage open; nil in production.
+	subHook func(stage string)
+}
+
+const (
+	managerSubHookSubscribeEnter = "subscribe-enter"
+	managerSubHookNotifyEnter    = "notify-enter"
+	managerSubHookCloseClosed    = "close-closed"
+)
+
+func (m *Manager) runSubHook(stage string) {
+	if m != nil && m.subHook != nil {
+		m.subHook(stage)
+	}
 }
 
 func newManagerLifecycleContext() (context.Context, context.CancelFunc) {
@@ -365,6 +379,7 @@ func (m *Manager) Subscribe() <-chan struct{} {
 	if m == nil {
 		return ch
 	}
+	m.runSubHook(managerSubHookSubscribeEnter)
 	m.subMu.Lock()
 	if m.subs == nil {
 		m.subs = make(map[chan struct{}]struct{})
@@ -379,6 +394,7 @@ func (m *Manager) notifyEventCommitted() {
 	if m == nil {
 		return
 	}
+	m.runSubHook(managerSubHookNotifyEnter)
 	m.subMu.Lock()
 	for ch := range m.subs {
 		select {
@@ -400,6 +416,7 @@ func (m *Manager) closeSubscribers() {
 		close(ch)
 	}
 	m.subs = nil
+	m.runSubHook(managerSubHookCloseClosed)
 	m.subMu.Unlock()
 }
 
