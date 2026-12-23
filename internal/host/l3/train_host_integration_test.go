@@ -1642,6 +1642,9 @@ func TestTrainHostExistingBaselineDefaultStart(t *testing.T) {
 	}
 
 	f.Start()
+	// The lock records the listener address only after the host action finishes
+	// writing the fingerprint, so wait for that before reading the first-start value.
+	f.waitStartupLock(t, f.Process().cmd.Process.Pid)
 	trainIntegrationAssertTrainTables(t, dbPath)
 	db := trainIntegrationOpenReadOnlyDB(t, dbPath)
 	if rows := trainIntegrationQueryInt(t, db, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 1 {
