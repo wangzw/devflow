@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -74,8 +73,8 @@ func runTestkitChildTest(t testing.TB, pattern string, env ...string) string {
 	return string(out)
 }
 
-// TestHarnessRestartRetriesWhenPortIsInUse checks that a harness whose chosen
-// port is held by a competing listener starts and restarts.
+// TestHarnessRestartRetriesWhenPortIsInUse checks that Restart reuses the bound
+// port so the URL does not change.
 func TestHarnessRestartRetriesWhenPortIsInUse(t *testing.T) {
 	h := NewHarness(t, withTestModules(staticModules()))
 	h.Start()
@@ -85,133 +84,6 @@ func TestHarnessRestartRetriesWhenPortIsInUse(t *testing.T) {
 		t.Fatalf("URL after Restart = %q, want %q", h.URL(), firstURL)
 	}
 	h.Stop()
-}
-
-// TestHarnessRestartRetriesWhenPortIsInUseWithCompetingListener checks that
-// the harness retries its first start when a competing listener holds the
-// chosen port, then restarts on the bound port.
-func TestHarnessRestartRetriesWhenPortIsInUseWithCompetingListener(t *testing.T) {
-	t.Parallel()
-
-	out := runTestkitChildTest(t, "^TestHarnessRestartRetriesWhenPortIsInUse$", competingHarnessPortEnv+"=1")
-	for _, want := range []string{
-		"--- PASS: TestHarnessRestartRetriesWhenPortIsInUse",
-		"competing harness listener occupied",
-		"while the port is in use; retrying",
-		"competing harness listener found",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("child test output does not contain %q:\n%s", want, out)
-		}
-	}
-}
-
-// TestHarnessCompetingPortStartsOnce checks that a competing listener on the
-// selected port does not repeat module callbacks or configuration callbacks.
-func TestHarnessCompetingPortStartsOnce(t *testing.T) {
-	recorder := &lifecycleRecorder{}
-	module := core.Module{
-		Name: "harness-competing-port-lifecycle",
-		New: func(context.Context, *core.Registry) (any, error) {
-			recorder.add("new")
-			return struct{}{}, nil
-		},
-		Migrate: func(context.Context, *core.Registry, any) error {
-			recorder.add("migrate")
-			return nil
-		},
-		Init: func(context.Context, *core.Registry, any) error {
-			recorder.add("init")
-			return nil
-		},
-		Start: func(context.Context, *core.Registry, any) error {
-			recorder.add("start")
-			return nil
-		},
-		Stop: func(context.Context, *core.Registry, any) error {
-			recorder.add("stop")
-			return nil
-		},
-	}
-	moduleConfigCalls := 0
-	withConfigCalls := 0
-	h := NewHarness(t,
-		withTestModules(func(host.Config, clock.Clock) []core.Module {
-			moduleConfigCalls++
-			return []core.Module{module}
-		}),
-		WithConfig(func(*host.Config) {
-			withConfigCalls++
-		}),
-	)
-	h.Start()
-	if moduleConfigCalls != 1 {
-		t.Fatalf("module config callback count after Start = %d, want 1", moduleConfigCalls)
-	}
-	if withConfigCalls != 1 {
-		t.Fatalf("WithConfig callback count after Start = %d, want 1", withConfigCalls)
-	}
-	if got, want := strings.Join(recorder.snapshot(), ","), "new,migrate,init,start"; got != want {
-		t.Fatalf("lifecycle events after Start = %s, want %s", got, want)
-	}
-	h.Stop()
-	if got, want := strings.Join(recorder.snapshot(), ","), "new,migrate,init,start,stop"; got != want {
-		t.Fatalf("lifecycle events after Stop = %s, want %s", got, want)
-	}
-}
-
-// TestHarnessCompetingPortStartsOnceWithCompetingListener runs
-// TestHarnessCompetingPortStartsOnce with a competing listener on the selected port.
-func TestHarnessCompetingPortStartsOnceWithCompetingListener(t *testing.T) {
-	t.Parallel()
-
-	out := runTestkitChildTest(t, "^TestHarnessCompetingPortStartsOnce$", competingHarnessPortEnv+"=1")
-	for _, want := range []string{
-		"--- PASS: TestHarnessCompetingPortStartsOnce",
-		"competing harness listener occupied",
-		"while the port is in use; retrying",
-		"competing harness listener found",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("child test output does not contain %q:\n%s", want, out)
-		}
-	}
-}
-
-// TestHarnessRestartStopsBeforeStartingWithCompetingListener runs
-// TestHarnessRestartStopsBeforeStarting with a competing listener on the selected port.
-func TestHarnessRestartStopsBeforeStartingWithCompetingListener(t *testing.T) {
-	t.Parallel()
-
-	out := runTestkitChildTest(t, "^TestHarnessRestartStopsBeforeStarting$", competingHarnessPortEnv+"=1")
-	for _, want := range []string{
-		"--- PASS: TestHarnessRestartStopsBeforeStarting",
-		"competing harness listener occupied",
-		"while the port is in use; retrying",
-		"competing harness listener found",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("child test output does not contain %q:\n%s", want, out)
-		}
-	}
-}
-
-// TestHarnessRestartChangesOptionsWithCompetingListener runs
-// TestHarnessRestartChangesOptions with a competing listener on the selected port.
-func TestHarnessRestartChangesOptionsWithCompetingListener(t *testing.T) {
-	t.Parallel()
-
-	out := runTestkitChildTest(t, "^TestHarnessRestartChangesOptions$", competingHarnessPortEnv+"=1")
-	for _, want := range []string{
-		"--- PASS: TestHarnessRestartChangesOptions",
-		"competing harness listener occupied",
-		"while the port is in use; retrying",
-		"competing harness listener found",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("child test output does not contain %q:\n%s", want, out)
-		}
-	}
 }
 
 // TestHarnessRestartFailsWhenBoundPortOccupied checks that Restart fails
@@ -256,28 +128,9 @@ func TestHarnessRestartFailsWhenBoundPortOccupied(t *testing.T) {
 	rec.runCleanups()
 }
 
-// TestHarnessStartStopRestartWithCompetingListener checks that
-// TestHarnessStartStopRestart passes when a competing listener holds the
-// harness's initially selected port.
-func TestHarnessStartStopRestartWithCompetingListener(t *testing.T) {
-	t.Parallel()
-
-	out := runTestkitChildTest(t, "^TestHarnessStartStopRestart$", competingHarnessPortEnv+"=1")
-	for _, want := range []string{
-		"--- PASS: TestHarnessStartStopRestart",
-		"competing harness listener occupied",
-		"while the port is in use; retrying",
-		"competing harness listener found",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("child test output does not contain %q:\n%s", want, out)
-		}
-	}
-}
-
-// TestHarnessStartStopRestart checks the clock start, the aliases, and that Stop and Kill
-// restart on the same directory and port with content preserved and without Kill running
-// module Stop.
+// TestHarnessStartStopRestart checks the clock start, the aliases, the system-assigned
+// first port, and that Stop and Kill restart on the same directory and port with content
+// preserved and without Kill running module Stop.
 func TestHarnessStartStopRestart(t *testing.T) {
 	factory := newProbeFactory("harness-probe", 0, nil)
 	migrations := harnessMigrations(t)
@@ -303,28 +156,25 @@ func TestHarnessStartStopRestart(t *testing.T) {
 	inst := h.inst
 	started := h.started
 	url := h.url
-	competingPort := h.competingPort
 	port := h.port
 	h.mu.Unlock()
-	if running || inst != nil || started || url != "" {
-		t.Fatalf("Harness is running before Start")
-	}
-	// A competing listener can hold the selected port; the synchronized state
-	// above is the observable check that this Harness has not started.
-	if !competingPort {
-		conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), 200*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			t.Fatalf("port %d is listening before Start", port)
-		}
-		if !errors.Is(err, syscall.ECONNREFUSED) {
-			t.Fatalf("checking port %d before Start: %v", port, err)
-		}
+	if running || inst != nil || started || url != "" || port != 0 {
+		t.Fatalf("Harness has started state before Start: running=%v inst=%v started=%v url=%q port=%d",
+			running, inst != nil, started, url, port)
 	}
 
 	h.Start()
 	firstURL := h.URL()
-	if !strings.HasPrefix(firstURL, "http://127.0.0.1:") {
+	boundAddress := strings.TrimPrefix(firstURL, "http://")
+	hostPart, portText, err := net.SplitHostPort(boundAddress)
+	if err != nil {
+		t.Fatalf("splitting first URL %q: %v", firstURL, err)
+	}
+	firstPort, err := strconv.Atoi(portText)
+	if err != nil || firstPort <= 0 {
+		t.Fatalf("first URL %q has port %q, want non-zero port", firstURL, portText)
+	}
+	if hostPart != "127.0.0.1" {
 		t.Fatalf("URL() = %q, want 127.0.0.1 address", firstURL)
 	}
 	firstClock := h.Clock()
@@ -411,6 +261,7 @@ func TestHarnessRestartChangesOptions(t *testing.T) {
 	if withConfigCalls != 1 {
 		t.Fatalf("WithConfig callback count after Start = %d, want 1", withConfigCalls)
 	}
+	boundAddress := strings.TrimPrefix(h.URL(), "http://")
 	defaultRules := seen[0].Reconcile.Rules
 	if !strings.HasSuffix(filepath.ToSlash(defaultRules), "skills/devflow-workflow/rules.yaml") {
 		t.Fatalf("default rules path = %q, want repository rules.yaml", defaultRules)
@@ -418,20 +269,23 @@ func TestHarnessRestartChangesOptions(t *testing.T) {
 	if _, err := os.Stat(defaultRules); err != nil {
 		t.Fatalf("default rules file %q: %v", defaultRules, err)
 	}
+	if defaultsSeen.Address != "127.0.0.1:0" {
+		t.Fatalf("WithConfig callback Address on first Start = %q, want 127.0.0.1:0", defaultsSeen.Address)
+	}
 	if defaultsSeen.External.PollInterval != time.Minute ||
 		defaultsSeen.Notify.Retention != 720*time.Hour ||
 		defaultsSeen.Reconcile.Grace != 20*time.Minute {
 		t.Fatalf("WithConfig did not run after defaults: %+v", defaultsSeen)
 	}
 	cfg := seen[0]
+	if cfg.Address != "127.0.0.1:0" {
+		t.Fatalf("first module config Address = %q, want 127.0.0.1:0", cfg.Address)
+	}
 	if cfg.DataDir != h.DataDir() {
 		t.Fatalf("config DataDir = %q, want %q", cfg.DataDir, h.DataDir())
 	}
 	if cfg.LogLevel != "info" || cfg.WriteTimeout != 5*time.Minute || cfg.Drain != 10*time.Second {
 		t.Fatalf("host defaults not filled: %+v", cfg)
-	}
-	if cfg.Address != strings.TrimPrefix(h.URL(), "http://") {
-		t.Fatalf("config Address = %q, want %q", cfg.Address, strings.TrimPrefix(h.URL(), "http://"))
 	}
 	if cfg.External.GitHubAPI != h.GitHub().URL() {
 		t.Fatalf("config GitHubAPI = %q, want %q", cfg.External.GitHubAPI, h.GitHub().URL())
@@ -442,15 +296,23 @@ func TestHarnessRestartChangesOptions(t *testing.T) {
 	if cfg.Reconcile.Interval != time.Minute || cfg.Reconcile.Grace != 20*time.Minute {
 		t.Fatalf("reconcile defaults changed: interval=%s grace=%s", cfg.Reconcile.Interval, cfg.Reconcile.Grace)
 	}
-	if got := h.Config(); got != seen[0] {
-		t.Fatalf("Config after Start = %+v, want started config %+v", got, seen[0])
+	startedCfg := h.Config()
+	if startedCfg.Address != boundAddress {
+		t.Fatalf("Config().Address after Start = %q, want bound address %q", startedCfg.Address, boundAddress)
+	}
+	expectedStarted := cfg
+	expectedStarted.Address = boundAddress
+	if startedCfg != expectedStarted {
+		t.Fatalf("Config after Start = %+v, want started config %+v", startedCfg, expectedStarted)
 	}
 	clockBefore := h.Clock()
 
 	secondRules := filepath.Join(t.TempDir(), "second-rules.yaml")
 	restartConfigCalls := 0
+	var restartAddressSeen string
 	h.Restart(WithConfig(func(c *host.Config) {
 		restartConfigCalls++
+		restartAddressSeen = c.Address
 		c.Reconcile.Grace = 2 * time.Hour
 	}), WithRules(secondRules))
 	if len(seen) != 2 {
@@ -459,10 +321,16 @@ func TestHarnessRestartChangesOptions(t *testing.T) {
 	if restartConfigCalls != 1 {
 		t.Fatalf("Restart WithConfig callback count = %d, want 1", restartConfigCalls)
 	}
+	if restartAddressSeen != boundAddress {
+		t.Fatalf("Restart WithConfig callback Address = %q, want reused bound address %q", restartAddressSeen, boundAddress)
+	}
 	if withConfigCalls != 1 {
 		t.Fatalf("initial WithConfig callback count after Restart = %d, want 1", withConfigCalls)
 	}
 	cfg = seen[1]
+	if cfg.Address != boundAddress {
+		t.Fatalf("Restart module config Address = %q, want reused bound address %q", cfg.Address, boundAddress)
+	}
 	if cfg.External.PollInterval != time.Minute || cfg.Notify.Retention != 720*time.Hour {
 		t.Fatalf("Restart WithConfig kept a previous callback: poll=%s retention=%s", cfg.External.PollInterval, cfg.Notify.Retention)
 	}
@@ -472,11 +340,13 @@ func TestHarnessRestartChangesOptions(t *testing.T) {
 	if cfg.Reconcile.Rules != secondRules {
 		t.Fatalf("Restart rules = %q, want %q", cfg.Reconcile.Rules, secondRules)
 	}
-	if cfg.Address != strings.TrimPrefix(h.URL(), "http://") {
-		t.Fatalf("Restart config Address = %q, want %q", cfg.Address, strings.TrimPrefix(h.URL(), "http://"))
+	if h.URL() != "http://"+boundAddress {
+		t.Fatalf("URL after Restart = %q, want %q", h.URL(), "http://"+boundAddress)
 	}
-	if got := h.Config(); got != seen[1] {
-		t.Fatalf("Config after Restart = %+v, want restarted config %+v", got, seen[1])
+	expectedRestarted := cfg
+	expectedRestarted.Address = boundAddress
+	if got := h.Config(); got != expectedRestarted {
+		t.Fatalf("Config after Restart = %+v, want restarted config %+v", got, expectedRestarted)
 	}
 	if h.Clock() != clockBefore || !h.Clock().Now().Equal(time.Date(2026, 1, 5, 1, 0, 0, 0, time.UTC)) {
 		t.Fatalf("Restart changed the manual clock")

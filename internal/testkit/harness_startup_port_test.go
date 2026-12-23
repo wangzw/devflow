@@ -124,35 +124,52 @@ func listenPort(t *testing.T, address string) int {
 	return port
 }
 
-// TestHarnessStartupDoesNotHoldPort checks that Harness does not keep a
-// listening socket bound to the selected port while module callbacks run. A
-// reserved listener inherited by a forked child (gh or git during module
-// startup) stays open after Close until the child execs and blocks the HTTP
-// listener with EADDRINUSE, so module startup must see the port unbound.
+// TestHarnessStartupDoesNotHoldPort checks that module Init sees port 0 on the
+// first default Start and an unbound reused port on restart.
 func TestHarnessStartupDoesNotHoldPort(t *testing.T) {
 	state := &inheritedListenerState{}
 	t.Cleanup(state.stopChildren)
+	var mu sync.Mutex
+	var moduleAddresses []string
+	var firstPort int
+	var firstStarted bool
+	var firstURL string
 	var moduleCalls int
+	var h *Harness
 	modules := func(c host.Config, clk clock.Clock) []core.Module {
+		mu.Lock()
 		moduleCalls++
 		startNumber := moduleCalls
-		port := listenPort(t, c.Address)
+		address := c.Address
+		moduleAddresses = append(moduleAddresses, address)
+		mu.Unlock()
 		return []core.Module{{
 			Name: "harness-startup-port-probe",
 			Init: func(context.Context, *core.Registry, any) error {
-				state.addBindable(portBindable(c.Address))
-				if startNumber == 2 {
-					if fd := listenerFDForPort(port); fd >= 0 {
-						state.addFound()
-						if err := clearCloseOnExec(fd); err != nil {
-							return err
-						}
-						cmd, err := startListenerChild()
-						if err != nil {
-							return err
-						}
-						state.addChild(cmd)
+				if startNumber == 1 {
+					h.mu.Lock()
+					port := h.port
+					started := h.started
+					url := h.url
+					h.mu.Unlock()
+					mu.Lock()
+					firstPort = port
+					firstStarted = started
+					firstURL = url
+					mu.Unlock()
+					return nil
+				}
+				state.addBindable(portBindable(address))
+				if fd := listenerFDForPort(listenPort(t, address)); fd >= 0 {
+					state.addFound()
+					if err := clearCloseOnExec(fd); err != nil {
+						return err
 					}
+					cmd, err := startListenerChild()
+					if err != nil {
+						return err
+					}
+					state.addChild(cmd)
 				}
 				return nil
 			},
@@ -162,25 +179,41 @@ func TestHarnessStartupDoesNotHoldPort(t *testing.T) {
 			},
 		}}
 	}
-	h := NewHarness(t, withTestModules(modules))
+	h = NewHarness(t, withTestModules(modules))
+	h.mu.Lock()
+	initialPort := h.port
+	h.mu.Unlock()
+	if initialPort != 0 {
+		t.Fatalf("Harness port before first Start = %d, want unset", initialPort)
+	}
 	h.Start()
-	firstURL := h.URL()
+	firstURLActual := h.URL()
+	boundAddress := strings.TrimPrefix(firstURLActual, "http://")
 	h.Restart()
-	if h.URL() != firstURL {
-		t.Fatalf("URL after Restart = %q, want %q", h.URL(), firstURL)
+	if h.URL() != firstURLActual {
+		t.Fatalf("URL after Restart = %q, want %q", h.URL(), firstURLActual)
 	}
 	h.Stop()
 	bindable, found, spawned := state.snapshot()
-	if len(bindable) != 2 {
-		t.Fatalf("module Init observations = %d, want 2", len(bindable))
+	mu.Lock()
+	calls := moduleCalls
+	addresses := append([]string(nil), moduleAddresses...)
+	firstObservedPort := firstPort
+	firstObservedStarted := firstStarted
+	firstObservedURL := firstURL
+	mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("module config callback count = %d, want 2", calls)
 	}
-	for i, ok := range bindable {
-		if !ok {
-			t.Fatalf("service port was bound during module Init of start %d", i+1)
-		}
+	if len(addresses) != 2 || addresses[0] != "127.0.0.1:0" || addresses[1] != boundAddress {
+		t.Fatalf("module config addresses = %v, want [127.0.0.1:0 %s]", addresses, boundAddress)
 	}
-	if moduleCalls != 2 {
-		t.Fatalf("module config callback count = %d, want 2", moduleCalls)
+	if firstObservedPort != 0 || firstObservedStarted || firstObservedURL != "" {
+		t.Fatalf("first module Init saw harness port=%d started=%v url=%q, want unset",
+			firstObservedPort, firstObservedStarted, firstObservedURL)
+	}
+	if len(bindable) != 1 || !bindable[0] {
+		t.Fatalf("restart module Init port bindable observations = %v, want [true]", bindable)
 	}
 	if found != 0 {
 		t.Fatalf("module Init found %d bound listener sockets during startup, want 0", found)
@@ -190,40 +223,246 @@ func TestHarnessStartupDoesNotHoldPort(t *testing.T) {
 	}
 }
 
-// TestHarnessStartSelectsAnotherPortWhenCandidateOccupied checks that a
-// competing listener on the chosen port before Start makes the harness pick
-// another free port and run host.Start and configuration callbacks once.
-func TestHarnessStartSelectsAnotherPortWhenCandidateOccupied(t *testing.T) {
-	recorder := &lifecycleRecorder{}
-	moduleCalls := 0
-	h := NewHarness(t, withTestModules(func(host.Config, clock.Clock) []core.Module {
-		moduleCalls++
-		return []core.Module{lifecycleModule("harness-selected-port", recorder, nil)}
+// TestHarnessDefaultStartUsesPortZero checks that the first default Start passes
+// 127.0.0.1:0 to module and WithConfig callbacks while exposing the system-assigned
+// address, and that later default starts reuse that bound address.
+func TestHarnessDefaultStartUsesPortZero(t *testing.T) {
+	var mu sync.Mutex
+	var moduleAddresses []string
+	var configAddresses []string
+	modules := withTestModules(func(c host.Config, _ clock.Clock) []core.Module {
+		mu.Lock()
+		moduleAddresses = append(moduleAddresses, c.Address)
+		mu.Unlock()
+		return nil
+	})
+	h := NewHarness(t, modules, WithConfig(func(c *host.Config) {
+		mu.Lock()
+		configAddresses = append(configAddresses, c.Address)
+		mu.Unlock()
 	}))
-	h.mu.Lock()
-	port := h.port
-	h.mu.Unlock()
-	address := "127.0.0.1:" + strconv.Itoa(port)
-	competitor, err := net.Listen("tcp", address)
-	if err != nil {
-		t.Fatalf("occupying selected port %s: %v", address, err)
+	if got := h.Config(); got != (host.Config{}) {
+		t.Fatalf("Config before Start = %+v, want zero Config", got)
 	}
-	t.Cleanup(func() { _ = competitor.Close() })
-
 	h.Start()
-	if h.URL() == "http://"+address {
-		t.Fatalf("Start bound occupied candidate %s", address)
+	firstURL := h.URL()
+	boundAddress := strings.TrimPrefix(firstURL, "http://")
+	hostPart, portText, err := net.SplitHostPort(boundAddress)
+	if err != nil {
+		t.Fatalf("splitting first URL %q: %v", firstURL, err)
 	}
-	if moduleCalls != 1 {
-		t.Fatalf("module config callback count after Start = %d, want 1", moduleCalls)
+	port, err := strconv.Atoi(portText)
+	if err != nil || port <= 0 || hostPart != "127.0.0.1" {
+		t.Fatalf("first URL = %q, want http://127.0.0.1:<non-zero port>", firstURL)
 	}
-	if got, want := strings.Join(recorder.snapshot(), ","), "new,start"; got != want {
-		t.Fatalf("lifecycle events after Start = %s, want %s", got, want)
+	if got := h.Config().Address; got != boundAddress {
+		t.Fatalf("Config().Address after Start = %q, want %q", got, boundAddress)
+	}
+	h.mu.Lock()
+	internalPort := h.port
+	h.mu.Unlock()
+	if internalPort != port {
+		t.Fatalf("Harness port after Start = %d, want %d", internalPort, port)
+	}
+	checkAddresses := func(want ...string) {
+		t.Helper()
+		mu.Lock()
+		gotModules := append([]string(nil), moduleAddresses...)
+		gotConfigs := append([]string(nil), configAddresses...)
+		mu.Unlock()
+		expected := strings.Join(want, ",")
+		if got := strings.Join(gotModules, ","); got != expected {
+			t.Fatalf("module config addresses = %q, want %q", got, expected)
+		}
+		if got := strings.Join(gotConfigs, ","); got != expected {
+			t.Fatalf("WithConfig callback addresses = %q, want %q", got, expected)
+		}
+	}
+	checkAddresses("127.0.0.1:0")
+	h.Restart()
+	if h.URL() != firstURL {
+		t.Fatalf("URL after Restart = %q, want %q", h.URL(), firstURL)
+	}
+	if got := h.Config().Address; got != boundAddress {
+		t.Fatalf("Config().Address after Restart = %q, want %q", got, boundAddress)
+	}
+	checkAddresses("127.0.0.1:0", boundAddress)
+	h.Stop()
+	h.Start()
+	if h.URL() != firstURL {
+		t.Fatalf("URL after Stop restart = %q, want %q", h.URL(), firstURL)
+	}
+	if got := h.Config().Address; got != boundAddress {
+		t.Fatalf("Config().Address after Stop restart = %q, want %q", got, boundAddress)
+	}
+	checkAddresses("127.0.0.1:0", boundAddress, boundAddress)
+	h.Kill()
+	h.Restart()
+	if h.URL() != firstURL {
+		t.Fatalf("URL after Kill restart = %q, want %q", h.URL(), firstURL)
+	}
+	if got := h.Config().Address; got != boundAddress {
+		t.Fatalf("Config().Address after Kill restart = %q, want %q", got, boundAddress)
+	}
+	checkAddresses("127.0.0.1:0", boundAddress, boundAddress, boundAddress)
+	h.Stop()
+}
+
+// TestHarnessWithConfigExplicitAddress checks that explicit fixed and port 0
+// Address values from WithConfig are honored and later default restarts reuse
+// the resulting bound address.
+func TestHarnessWithConfigExplicitAddress(t *testing.T) {
+	var mu sync.Mutex
+	var moduleAddresses []string
+	var configAddresses []string
+	snapshot := func() (modules, configs []string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), moduleAddresses...), append([]string(nil), configAddresses...)
+	}
+	recordConfig := func(c *host.Config) {
+		mu.Lock()
+		configAddresses = append(configAddresses, c.Address)
+		mu.Unlock()
+	}
+	firstAddress := "127.0.0.1:" + strconv.Itoa(Port(t))
+	h := NewHarness(t,
+		withTestModules(func(c host.Config, _ clock.Clock) []core.Module {
+			mu.Lock()
+			moduleAddresses = append(moduleAddresses, c.Address)
+			mu.Unlock()
+			return nil
+		}),
+		WithConfig(func(c *host.Config) {
+			recordConfig(c)
+			c.Address = firstAddress
+		}),
+	)
+	h.Start()
+	if h.URL() != "http://"+firstAddress {
+		t.Fatalf("URL after explicit first address = %q, want %q", h.URL(), "http://"+firstAddress)
+	}
+	if got := h.Config().Address; got != firstAddress {
+		t.Fatalf("Config().Address after explicit first address = %q, want %q", got, firstAddress)
+	}
+	modules, configs := snapshot()
+	if len(modules) != 1 || modules[0] != firstAddress {
+		t.Fatalf("module config addresses after explicit first address = %v, want [%s]", modules, firstAddress)
+	}
+	if len(configs) != 1 || configs[0] != "127.0.0.1:0" {
+		t.Fatalf("WithConfig callback addresses after explicit first address = %v, want [127.0.0.1:0]", configs)
+	}
+
+	h.Stop()
+	h.Restart(WithConfig(recordConfig))
+	if h.URL() != "http://"+firstAddress {
+		t.Fatalf("URL after default restart = %q, want %q", h.URL(), "http://"+firstAddress)
+	}
+	if got := h.Config().Address; got != firstAddress {
+		t.Fatalf("Config().Address after default restart = %q, want %q", got, firstAddress)
+	}
+	modules, configs = snapshot()
+	if len(modules) != 2 || modules[1] != firstAddress {
+		t.Fatalf("module config addresses after default restart = %v, want second %s", modules, firstAddress)
+	}
+	if len(configs) != 2 || configs[1] != firstAddress {
+		t.Fatalf("WithConfig callback addresses after default restart = %v, want second %s", configs, firstAddress)
+	}
+
+	secondAddress := "127.0.0.1:" + strconv.Itoa(Port(t))
+	h.Restart(WithConfig(func(c *host.Config) { c.Address = secondAddress }))
+	if h.URL() != "http://"+secondAddress {
+		t.Fatalf("URL after explicit second address = %q, want %q", h.URL(), "http://"+secondAddress)
+	}
+	if got := h.Config().Address; got != secondAddress {
+		t.Fatalf("Config().Address after explicit second address = %q, want %q", got, secondAddress)
+	}
+	modules, _ = snapshot()
+	if len(modules) != 3 || modules[2] != secondAddress {
+		t.Fatalf("module config addresses after explicit second address = %v, want third %s", modules, secondAddress)
+	}
+
+	h.Restart(WithConfig(recordConfig))
+	if h.URL() != "http://"+secondAddress {
+		t.Fatalf("URL after default restart of second address = %q, want %q", h.URL(), "http://"+secondAddress)
+	}
+	if got := h.Config().Address; got != secondAddress {
+		t.Fatalf("Config().Address after default restart of second address = %q, want %q", got, secondAddress)
+	}
+	modules, configs = snapshot()
+	if len(modules) != 4 || modules[3] != secondAddress {
+		t.Fatalf("module config addresses after default restart of second address = %v, want fourth %s", modules, secondAddress)
+	}
+	if len(configs) != 3 || configs[2] != secondAddress {
+		t.Fatalf("WithConfig callback addresses after default restart of second address = %v, want third %s", configs, secondAddress)
+	}
+
+	h.Restart(WithConfig(func(c *host.Config) { c.Address = "127.0.0.1:0" }))
+	newURL := h.URL()
+	newBoundAddress := strings.TrimPrefix(newURL, "http://")
+	hostPart, portText, err := net.SplitHostPort(newBoundAddress)
+	if err != nil {
+		t.Fatalf("splitting explicit port 0 URL %q: %v", newURL, err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port <= 0 || hostPart != "127.0.0.1" {
+		t.Fatalf("explicit port 0 URL = %q, want http://127.0.0.1:<non-zero port>", newURL)
+	}
+	if got := h.Config().Address; got != newBoundAddress {
+		t.Fatalf("Config().Address after explicit port 0 = %q, want %q", got, newBoundAddress)
+	}
+	modules, _ = snapshot()
+	if len(modules) != 5 || modules[4] != "127.0.0.1:0" {
+		t.Fatalf("module config addresses after explicit port 0 = %v, want fifth 127.0.0.1:0", modules)
+	}
+
+	h.Restart(WithConfig(recordConfig))
+	if h.URL() != newURL {
+		t.Fatalf("URL after default restart of port 0 result = %q, want %q", h.URL(), newURL)
+	}
+	if got := h.Config().Address; got != newBoundAddress {
+		t.Fatalf("Config().Address after default restart of port 0 result = %q, want %q", got, newBoundAddress)
+	}
+	modules, configs = snapshot()
+	if len(modules) != 6 || modules[5] != newBoundAddress {
+		t.Fatalf("module config addresses after default restart of port 0 result = %v, want sixth %s", modules, newBoundAddress)
+	}
+	if len(configs) != 4 || configs[3] != newBoundAddress {
+		t.Fatalf("WithConfig callback addresses after default restart of port 0 result = %v, want fourth %s", configs, newBoundAddress)
 	}
 	h.Stop()
-	if got, want := strings.Join(recorder.snapshot(), ","), "new,start,stop"; got != want {
-		t.Fatalf("lifecycle events after Stop = %s, want %s", got, want)
+}
+
+// TestHarnessConfigFailedStartKeepsPrevious checks that a failed Start leaves
+// Config and URL at the last successful Start's bound values.
+func TestHarnessConfigFailedStartKeepsPrevious(t *testing.T) {
+	rec := newHarnessTB(t)
+	var h *Harness
+	runInHarnessGoroutine(func() { h = newHarness(rec, withTestModules(staticModules())) })
+	if got := h.Config(); got != (host.Config{}) {
+		t.Fatalf("Config before Start = %+v, want zero Config", got)
 	}
+	runInHarnessGoroutine(func() { h.Start() })
+	started := h.Config()
+	startedURL := h.URL()
+	if started.Address != strings.TrimPrefix(startedURL, "http://") {
+		t.Fatalf("Config().Address after Start = %q, want %q", started.Address, strings.TrimPrefix(startedURL, "http://"))
+	}
+	runInHarnessGoroutine(func() {
+		h.Restart(WithConfig(func(c *host.Config) {
+			c.DataDir = c.DataDir + "-changed"
+		}))
+	})
+	if !rec.didFail() {
+		t.Fatalf("Restart with a changed DataDir did not fail the test")
+	}
+	if got := h.Config(); got != started {
+		t.Fatalf("Config after failed Start = %+v, want previous %+v", got, started)
+	}
+	if got := h.URL(); got != startedURL {
+		t.Fatalf("URL after failed Start = %q, want %q", got, startedURL)
+	}
+	rec.runCleanups()
 }
 
 func clearCloseOnExec(fd int) error {

@@ -48,8 +48,6 @@ const (
 	metricsRecorderModuleName = "testkit-harness-metrics-recorder"
 	sessionKeyByteSize        = 16
 	projectRoutePath          = "/api/v1/projects"
-	competingHarnessPortEnv   = "DEVFLOW_TESTKIT_COMPETING_HARNESS_PORT"
-	harnessPortAttempts       = 5
 )
 
 var (
@@ -68,10 +66,10 @@ type Harness struct {
 	env    *sandbox.Env
 	github *fakegithub.Server
 
-	dataDir       string
-	port          int
-	competingPort bool
-	stderr        *lockedBuffer
+	dataDir      string
+	port         int
+	boundAddress string
+	stderr       *lockedBuffer
 
 	mu            sync.Mutex
 	opts          options
@@ -174,102 +172,26 @@ func newHarness(tb testing.TB, opts ...Option) *Harness {
 	tb.Cleanup(h.reportFailureOnCleanup)
 	h.env = sandbox.Setup(tb)
 	h.github = fakegithub.New(tb, func() time.Time { return h.currentClock().Now() })
-	h.port, h.competingPort = competeForHarnessPort(tb, Port(tb))
 	tb.Cleanup(h.cleanup)
 	return h
 }
 
-func competeForHarnessPort(tb testing.TB, port int) (int, bool) {
-	tb.Helper()
-	if os.Getenv(competingHarnessPortEnv) != "1" {
-		return port, false
-	}
-	for attempt := 1; attempt <= harnessPortAttempts; attempt++ {
-		if attempt > 1 {
-			port = Port(tb)
-		}
-		address := "127.0.0.1:" + strconv.Itoa(port)
-		competitor, err := net.Listen("tcp", address)
-		if err == nil {
-			tb.Logf("competing harness listener occupied %s", address)
-			tb.Cleanup(func() { _ = competitor.Close() })
-			return port, true
-		}
-		if !errors.Is(err, syscall.EADDRINUSE) {
-			tb.Fatalf("competing harness listener on %s: %v", address, err)
-			return port, false
-		}
-		if attempt == harnessPortAttempts {
-			tb.Fatalf("competing harness listener could not occupy a free port after %d attempts (last %s: %v)",
-				harnessPortAttempts, address, err)
-			return port, false
-		}
-		tb.Logf("competing harness listener candidate %s is already in use (attempt %d/%d); trying another port",
-			address, attempt, harnessPortAttempts)
-	}
-	return port, false
-}
-
-func (h *Harness) selectPort(address string, started bool) (int, bool) {
+// selectPort probes address without holding its listener so an occupied reused
+// bound address fails before modules start.
+func (h *Harness) selectPort(address string) {
 	h.t.Helper()
-	retryLogged := false
-	for attempt := 1; attempt <= harnessPortAttempts; attempt++ {
-		if attempt > 1 {
-			address = "127.0.0.1:" + strconv.Itoa(Port(h.t))
-		}
-		ln, err := net.Listen("tcp", address)
-		if err == nil {
-			closeErr := ln.Close()
-			_, portText, splitErr := net.SplitHostPort(address)
-			if splitErr != nil {
-				h.t.Fatalf("testkit: parsing selected address %q: %v", address, splitErr)
-				return 0, false
-			}
-			port, convErr := strconv.Atoi(portText)
-			if convErr != nil {
-				h.t.Fatalf("testkit: parsing selected port in %q: %v", address, convErr)
-				return 0, false
-			}
-			if closeErr != nil {
-				h.t.Fatalf("testkit: closing the port probe on %s: %v", address, closeErr)
-				return 0, false
-			}
-			return port, true
-		}
-		if !errors.Is(err, syscall.EADDRINUSE) {
-			h.t.Fatalf("testkit: listening on %s: %v", address, err)
-			return 0, false
-		}
-		if started {
+	ln, err := net.Listen("tcp", address)
+	if err != nil {
+		if errors.Is(err, syscall.EADDRINUSE) {
 			h.t.Fatalf("testkit: restarting the service on bound address %s: address already in use", address)
-			return 0, false
+			return
 		}
-		if attempt == harnessPortAttempts {
-			h.t.Fatalf("testkit: starting the service: listen address %s is already in use after %d attempts", address, harnessPortAttempts)
-			return 0, false
-		}
-		if !retryLogged {
-			h.t.Logf("testkit: starting the service on %s while the port is in use; retrying", address)
-			retryLogged = true
-		}
-	}
-	return 0, false
-}
-
-func assertCompetingHarnessPortHeld(tb testing.TB, address string) {
-	tb.Helper()
-	if os.Getenv(competingHarnessPortEnv) != "1" {
+		h.t.Fatalf("testkit: listening on %s: %v", address, err)
 		return
 	}
-	competitor, err := net.Listen("tcp", address)
-	if err == nil {
-		_ = competitor.Close()
-		tb.Fatalf("competing harness listener bound %s while the service holds it", address)
+	if err := ln.Close(); err != nil {
+		h.t.Fatalf("testkit: closing the port probe on %s: %v", address, err)
 	}
-	if !errors.Is(err, syscall.EADDRINUSE) {
-		tb.Fatalf("competing harness listener on %s: %v", address, err)
-	}
-	tb.Logf("competing harness listener found %s already in use", address)
 }
 
 func (h *Harness) currentClock() clock.Clock {
@@ -309,10 +231,11 @@ func (h *Harness) cleanup() {
 }
 
 // Start builds the configured modules and starts the service on the Harness's
-// data directory. Before the first start it selects a free port by probing it
-// once, choosing another if the selected one is in use, and leaves the port
-// unbound for the service to bind; restarts reuse the bound port and fail when
-// it is occupied. It fails the test if startup fails.
+// data directory. A first Start without an explicit WithConfig Address uses
+// 127.0.0.1:0 and records the address the host binds; later Starts without an
+// explicit Address reuse that bound address and fail before starting modules
+// when it is occupied. An explicit WithConfig Address is passed to the host
+// unchanged. It fails the test if startup fails.
 func (h *Harness) Start() {
 	h.t.Helper()
 	h.start()
@@ -329,7 +252,10 @@ func (h *Harness) start() {
 	h.db = nil
 	h.registry = nil
 	o := h.opts.clone()
-	port := h.port
+	defaultAddress := "127.0.0.1:0"
+	if h.boundAddress != "" {
+		defaultAddress = h.boundAddress
+	}
 	started := h.started
 	h.mu.Unlock()
 
@@ -349,14 +275,9 @@ func (h *Harness) start() {
 		h.t.Fatalf("testkit: preparing the metrics provider: %v", err)
 		return
 	}
-	cfg := h.defaultConfig(o, port)
-	if cfg.Address == "127.0.0.1:"+strconv.Itoa(port) {
-		selected, ok := h.selectPort(cfg.Address, started)
-		if !ok {
-			return
-		}
-		port = selected
-		cfg.Address = "127.0.0.1:" + strconv.Itoa(port)
+	cfg := h.defaultConfig(o, defaultAddress)
+	if started && cfg.Address == defaultAddress {
+		h.selectPort(cfg.Address)
 	}
 	clk := h.currentClock()
 	inst, err := host.Start(context.Background(), host.StartOptions{
@@ -386,15 +307,17 @@ func (h *Harness) start() {
 		h.t.Fatalf("testkit: parsing the service port in %q: %v", address, portErr)
 		return
 	}
+	startedConfig := cfg
+	startedConfig.Address = address
 	h.mu.Lock()
 	h.inst = inst
 	h.port = boundPort
+	h.boundAddress = address
 	h.url = "http://" + address
 	h.running = true
 	h.started = true
-	h.config = cfg
+	h.config = startedConfig
 	h.mu.Unlock()
-	assertCompetingHarnessPortHeld(h.t, address)
 }
 
 func (h *Harness) modulesFor(c host.Config, clk clock.Clock, o options, provider observability.MeterProvider) []core.Module {
@@ -503,7 +426,7 @@ func (h *Harness) supportModule(plugins []speeddb.Plugin) core.Module {
 	}
 }
 
-func (h *Harness) defaultConfig(o options, port int) host.Config {
+func (h *Harness) defaultConfig(o options, address string) host.Config {
 	rules := o.rules
 	if !o.rulesSet {
 		rules = h.defaultRulesPath()
@@ -511,7 +434,7 @@ func (h *Harness) defaultConfig(o options, port int) host.Config {
 	c := host.Config{
 		DataDir:      h.dataDir,
 		LogLevel:     "info",
-		Address:      "127.0.0.1:" + strconv.Itoa(port),
+		Address:      address,
 		WriteTimeout: 5 * time.Minute,
 		Drain:        10 * time.Second,
 	}
@@ -621,8 +544,9 @@ func (h *Harness) Kill() {
 }
 
 // Restart stops a running service in order, applies opts over the current
-// options, and starts the service again on the same data directory and port.
-// A stopped or killed Harness is restarted without stopping it again.
+// options, and starts the service again on the same data directory and, unless
+// an option sets another Address, the last bound address. A stopped or killed
+// Harness is restarted without stopping it again.
 func (h *Harness) Restart(opts ...Option) {
 	h.t.Helper()
 	h.mu.Lock()
@@ -758,8 +682,11 @@ func (h *Harness) CollectMetrics() map[string]metricdata.Metrics {
 	return out
 }
 
-// Config returns the configuration used by the most recent Start, or the zero
-// Config before the first Start.
+// Config returns the configuration used by the most recent successful Start,
+// with Address set to the actual bound address, or the zero Config before the
+// first Start. Module and WithConfig callbacks on a first default Start see
+// Address 127.0.0.1:0; on later default Starts they see the reused bound
+// address. A failed Start leaves the previous Config unchanged.
 func (h *Harness) Config() host.Config {
 	h.mu.Lock()
 	defer h.mu.Unlock()
