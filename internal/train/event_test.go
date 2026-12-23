@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/wangzw/devflow/internal/session"
 )
 
 func TestEventHelpers(t *testing.T) {
@@ -368,6 +370,7 @@ func TestEventPayloadStructs(t *testing.T) {
 		{"SegmentFailedPayload", SegmentFailedPayload{}, []string{"target", "schema_version", "segment_id", "run_ids", "failure"}},
 		{"SegmentPassedPayload", SegmentPassedPayload{}, []string{"target", "schema_version", "segment_id", "run_ids", "accepted_failure", "reason"}},
 		{"SegmentVoidedPayload", SegmentVoidedPayload{}, []string{"target", "schema_version", "segment_id", "branch", "head", "reason", "reason_detail", "by", "next_base"}},
+		{"SegmentBlockedPayload", SegmentBlockedPayload{}, []string{"target", "schema_version", "segment_id", "blocked_by", "detail"}},
 		{"SegmentLandedPayload", SegmentLandedPayload{}, []string{"target", "schema_version", "segment_id", "base", "head", "landed_at", "duration_seconds"}},
 		{"TargetBreakageOpenedPayload", TargetBreakageOpenedPayload{}, []string{"target", "schema_version", "since", "failing", "last_passed"}},
 		{"TargetBreakageClosedPayload", TargetBreakageClosedPayload{}, []string{"target", "schema_version", "since", "closed_at", "fixed_by"}},
@@ -375,6 +378,7 @@ func TestEventPayloadStructs(t *testing.T) {
 		{"TargetResumedPayload", TargetResumedPayload{}, []string{"target", "schema_version", "since", "reason", "requested_by"}},
 		{"TargetChangedExternallyPayload", TargetChangedExternallyPayload{}, []string{"target", "schema_version", "previous_head", "new_head", "voided_segments"}},
 		{"TargetMissingPayload", TargetMissingPayload{}, []string{"target", "schema_version", "last_head", "voided_segments"}},
+		{"TargetCapacityAvailablePayload", TargetCapacityAvailablePayload{}, []string{"target", "schema_version", "open", "capacity"}},
 	}
 	for _, payload := range payloads {
 		got := wi1JSONFields(reflect.TypeOf(payload.value))
@@ -392,6 +396,172 @@ func TestEventPayloadStructs(t *testing.T) {
 	for _, field := range []string{"target", "schema_version", "since", "reason", "requested_by"} {
 		if !bytes.Contains(encoded, []byte(`"`+field+`"`)) {
 			t.Errorf("TargetPausedPayload JSON %s lacks %q", encoded, field)
+		}
+	}
+
+	tagCases := []struct {
+		value any
+		want  map[string]string
+	}{
+		{
+			value: SegmentBlockedPayload{},
+			want: map[string]string{
+				"Target":        "target,omitempty",
+				"SchemaVersion": "schema_version,omitempty",
+				"SegmentID":     "segment_id",
+				"BlockedBy":     "blocked_by",
+				"Detail":        "detail",
+			},
+		},
+		{
+			value: TargetCapacityAvailablePayload{},
+			want: map[string]string{
+				"Target":        "target",
+				"SchemaVersion": "schema_version,omitempty",
+				"Open":          "open",
+				"Capacity":      "capacity",
+			},
+		},
+	}
+	for _, testCase := range tagCases {
+		typ := reflect.TypeOf(testCase.value)
+		if typ.NumField() != len(testCase.want) {
+			t.Errorf("%s has %d fields, want %d", typ.Name(), typ.NumField(), len(testCase.want))
+		}
+		for name, wantTag := range testCase.want {
+			field, ok := typ.FieldByName(name)
+			if !ok {
+				t.Errorf("%s lacks field %s", typ.Name(), name)
+				continue
+			}
+			if got := field.Tag.Get("json"); got != wantTag {
+				t.Errorf("%s.%s json tag = %q, want %q", typ.Name(), name, got, wantTag)
+			}
+		}
+	}
+
+	blockedZero, err := json.Marshal(SegmentBlockedPayload{})
+	if err != nil {
+		t.Fatalf("marshalling zero SegmentBlockedPayload: %v", err)
+	}
+	blockedFields := wi1Decode(t, blockedZero)
+	if got, want := wi1MapKeys(blockedFields), []string{"blocked_by", "detail", "segment_id"}; !slices.Equal(got, want) {
+		t.Errorf("zero SegmentBlockedPayload keys = %v, want %v", got, want)
+	}
+	if blockedFields["segment_id"] != float64(0) || blockedFields["blocked_by"] != "" || blockedFields["detail"] != "" {
+		t.Errorf("zero SegmentBlockedPayload = %s", blockedZero)
+	}
+	blockedFull, err := json.Marshal(SegmentBlockedPayload{Target: "main", SchemaVersion: 1, SegmentID: 42, BlockedBy: "branch_protected", Detail: "rejected"})
+	if err != nil {
+		t.Fatalf("marshalling SegmentBlockedPayload: %v", err)
+	}
+	if got, want := wi1MapKeys(wi1Decode(t, blockedFull)), []string{"blocked_by", "detail", "schema_version", "segment_id", "target"}; !slices.Equal(got, want) {
+		t.Errorf("SegmentBlockedPayload keys = %v, want %v", got, want)
+	}
+
+	capacityZero, err := json.Marshal(TargetCapacityAvailablePayload{})
+	if err != nil {
+		t.Fatalf("marshalling zero TargetCapacityAvailablePayload: %v", err)
+	}
+	capacityFields := wi1Decode(t, capacityZero)
+	if got, want := wi1MapKeys(capacityFields), []string{"capacity", "open", "target"}; !slices.Equal(got, want) {
+		t.Errorf("zero TargetCapacityAvailablePayload keys = %v, want %v", got, want)
+	}
+	if capacityFields["target"] != "" || capacityFields["open"] != float64(0) || capacityFields["capacity"] != float64(0) {
+		t.Errorf("zero TargetCapacityAvailablePayload = %s", capacityZero)
+	}
+	capacityFull, err := json.Marshal(TargetCapacityAvailablePayload{Target: "main", SchemaVersion: 1, Open: 2, Capacity: 3})
+	if err != nil {
+		t.Fatalf("marshalling TargetCapacityAvailablePayload: %v", err)
+	}
+	if got, want := wi1MapKeys(wi1Decode(t, capacityFull)), []string{"capacity", "open", "schema_version", "target"}; !slices.Equal(got, want) {
+		t.Errorf("TargetCapacityAvailablePayload keys = %v, want %v", got, want)
+	}
+}
+
+func TestEventTypeConstants(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{"eventTypeSegmentAccepted", eventTypeSegmentAccepted, "segment_accepted"},
+		{"eventTypeSegmentRetryRequested", eventTypeSegmentRetryRequested, "segment_retry_requested"},
+		{"eventTypeRunStarted", eventTypeRunStarted, "run_started"},
+		{"eventTypeRunFinished", eventTypeRunFinished, "run_finished"},
+		{"eventTypeSegmentFailed", eventTypeSegmentFailed, "segment_failed"},
+		{"eventTypeSegmentPassed", eventTypeSegmentPassed, "segment_passed"},
+		{"eventTypeSegmentVoided", eventTypeSegmentVoided, "segment_voided"},
+		{"eventTypeSegmentBlocked", eventTypeSegmentBlocked, "segment_blocked"},
+		{"eventTypeSegmentLanded", eventTypeSegmentLanded, "segment_landed"},
+		{"eventTypeTargetBreakageOpened", eventTypeTargetBreakageOpened, "target_breakage_opened"},
+		{"eventTypeTargetBreakageClosed", eventTypeTargetBreakageClosed, "target_breakage_closed"},
+		{"eventTypeTargetPaused", eventTypeTargetPaused, "target_paused"},
+		{"eventTypeTargetResumed", eventTypeTargetResumed, "target_resumed"},
+		{"eventTypeTargetChangedExternally", eventTypeTargetChangedExternally, "target_changed_externally"},
+		{"eventTypeTargetMissing", eventTypeTargetMissing, "target_missing"},
+		{"eventTypeTargetCapacityAvailable", eventTypeTargetCapacityAvailable, "target_capacity_available"},
+	}
+	if len(cases) != 16 {
+		t.Fatalf("event type constant count = %d, want 16", len(cases))
+	}
+	seen := make(map[string]string, len(cases))
+	for _, testCase := range cases {
+		if testCase.value != testCase.want {
+			t.Errorf("%s = %q, want %q", testCase.name, testCase.value, testCase.want)
+		}
+		if previous, ok := seen[testCase.value]; ok {
+			t.Errorf("%s duplicates %s value %q", testCase.name, previous, testCase.value)
+		}
+		seen[testCase.value] = testCase.name
+	}
+}
+
+func TestEventBatchMetadataZeroValue(t *testing.T) {
+	var batch eventBatch
+	if len(batch.drafts) != 0 {
+		t.Errorf("zero eventBatch drafts = %v, want empty", batch.drafts)
+	}
+	if batch.actorSessionID != 0 {
+		t.Errorf("zero eventBatch actorSessionID = %d, want 0", batch.actorSessionID)
+	}
+	if batch.recheckCapacity {
+		t.Error("zero eventBatch recheckCapacity = true, want false")
+	}
+
+	typ := reflect.TypeOf(eventBatch{})
+	if field, ok := typ.FieldByName("actorSessionID"); !ok || field.Type != reflect.TypeOf(session.SessionID(0)) {
+		t.Errorf("eventBatch.actorSessionID field = %#v, want session.SessionID", field)
+	}
+	if field, ok := typ.FieldByName("recheckCapacity"); !ok || field.Type != reflect.TypeOf(false) {
+		t.Errorf("eventBatch.recheckCapacity field = %#v, want bool", field)
+	}
+
+	batch.actorSessionID = session.SessionID(7)
+	batch.recheckCapacity = true
+	at := time.Date(2026, 12, 14, 9, 42, 10, 0, time.UTC)
+	encoded, err := json.Marshal(Event{ID: 1, Type: eventTypeSegmentBlocked, At: at, Target: "main", SchemaVersion: 1})
+	if err != nil {
+		t.Fatalf("marshalling Event: %v", err)
+	}
+	fields := wi1Decode(t, encoded)
+	for _, internal := range []string{"actor_session_id", "recheck_capacity", "segment_branch", "segment_head", "segment_session_id"} {
+		if _, ok := fields[internal]; ok {
+			t.Errorf("Event JSON includes internal field %q: %s", internal, encoded)
+		}
+	}
+	for name, value := range map[string]any{
+		"SegmentBlockedPayload":          SegmentBlockedPayload{},
+		"TargetCapacityAvailablePayload": TargetCapacityAvailablePayload{},
+	} {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatalf("marshalling %s: %v", name, err)
+		}
+		for _, internal := range []string{"actor_session_id", "recheck_capacity"} {
+			if _, ok := wi1Decode(t, raw)[internal]; ok {
+				t.Errorf("%s JSON includes internal field %q: %s", name, internal, raw)
+			}
 		}
 	}
 }

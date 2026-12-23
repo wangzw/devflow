@@ -926,6 +926,25 @@ func eventFailureEvidence(failure FailureEvidence) FailureEvidence {
 	}
 }
 
+const (
+	eventTypeSegmentAccepted         = "segment_accepted"
+	eventTypeSegmentRetryRequested   = "segment_retry_requested"
+	eventTypeRunStarted              = "run_started"
+	eventTypeRunFinished             = "run_finished"
+	eventTypeSegmentFailed           = "segment_failed"
+	eventTypeSegmentPassed           = "segment_passed"
+	eventTypeSegmentVoided           = "segment_voided"
+	eventTypeSegmentBlocked          = "segment_blocked"
+	eventTypeSegmentLanded           = "segment_landed"
+	eventTypeTargetBreakageOpened    = "target_breakage_opened"
+	eventTypeTargetBreakageClosed    = "target_breakage_closed"
+	eventTypeTargetPaused            = "target_paused"
+	eventTypeTargetResumed           = "target_resumed"
+	eventTypeTargetChangedExternally = "target_changed_externally"
+	eventTypeTargetMissing           = "target_missing"
+	eventTypeTargetCapacityAvailable = "target_capacity_available"
+)
+
 // SegmentAcceptedPayload is the payload of segment_accepted.
 type SegmentAcceptedPayload struct {
 	// Target is the target branch name.
@@ -1062,6 +1081,20 @@ type SegmentVoidedPayload struct {
 	NextBase string `json:"next_base" description:"Final next base after the cascade."`
 }
 
+// SegmentBlockedPayload is the payload of segment_blocked.
+type SegmentBlockedPayload struct {
+	// Target is the target branch name.
+	Target string `json:"target,omitempty" description:"Target branch name."`
+	// SchemaVersion is the payload schema version.
+	SchemaVersion int `json:"schema_version,omitempty" description:"Payload schema version."`
+	// SegmentID is the segment identifier.
+	SegmentID int64 `json:"segment_id" description:"Segment identifier."`
+	// BlockedBy is the reason the segment is blocked.
+	BlockedBy string `json:"blocked_by" description:"Reason the segment is blocked."`
+	// Detail is the GitHub message.
+	Detail string `json:"detail" description:"GitHub message."`
+}
+
 // SegmentLandedPayload is the payload of segment_landed.
 type SegmentLandedPayload struct {
 	// Target is the target branch name.
@@ -1160,4 +1193,16 @@ type TargetMissingPayload struct {
 	LastHead string `json:"last_head" description:"Last known target head."`
 	// VoidedSegments are the voided segment identifiers.
 	VoidedSegments []int64 `json:"voided_segments" description:"Voided segment identifiers."`
+}
+
+// TargetCapacityAvailablePayload is the payload of target_capacity_available.
+type TargetCapacityAvailablePayload struct {
+	// Target is the target branch name.
+	Target string `json:"target" description:"Target branch name."`
+	// SchemaVersion is the payload schema version.
+	SchemaVersion int `json:"schema_version,omitempty" description:"Payload schema version."`
+	// Open is the number of open segments when capacity was checked.
+	Open int `json:"open" description:"Open segments when capacity was checked."`
+	// Capacity is the effective train capacity when checked.
+	Capacity int `json:"capacity" description:"Effective train capacity when checked."`
 }
