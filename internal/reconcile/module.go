@@ -19,6 +19,7 @@ import (
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/train"
 	"github.com/wangzw/devflow/internal/worker"
 )
 
@@ -51,6 +52,7 @@ func Module(o Options) core.Module {
 			{Token: (*session.Service)(nil)},
 			{Token: (*ledger.Service)(nil)},
 			{Token: (*notify.Service)(nil)},
+			{Token: (*train.TargetUnavailableReader)(nil), Optional: true},
 			{Token: (*speedlog.Logger)(nil), Optional: true},
 		},
 		Provides: []core.Provision{
@@ -86,9 +88,16 @@ func Module(o Options) core.Module {
 			if err != nil {
 				return nil, err
 			}
+			var targetUnavailable train.TargetUnavailableReader
+			if reader, readerErr := core.Resolve[train.TargetUnavailableReader](reg); readerErr == nil {
+				targetUnavailable = reader
+			} else if !errors.Is(readerErr, core.ErrMissingProvider) {
+				return nil, readerErr
+			}
 			svc := newService(database.DB(), ext, led, o)
 			svc.logger = logger
 			svc.notifier = notifier
+			svc.targetUnavailable = targetUnavailable
 			return svc, nil
 		},
 		Init: func(_ context.Context, reg *core.Registry, instance any) error {

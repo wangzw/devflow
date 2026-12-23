@@ -88,6 +88,9 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 				in.UnitOf[commit.Commit] = unit
 			}
 		}
+		if err := s.gatherTargetUnavailable(tx, &in); err != nil {
+			return gatherFail("target unavailable", err)
+		}
 	}
 
 	outages, err := s.external.Outages(tx, g.Project.ID, time.Time{})
@@ -202,6 +205,37 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 		return gatherFail("unit start blocked spans", err)
 	}
 	return in, seq, nil
+}
+
+// gatherTargetUnavailable records the project target's unavailable intervals.
+// It reads only when the target is read and some within rule times from
+// Approved or Unboarded; intervals are kept unclipped for the timing judge.
+func (s *service) gatherTargetUnavailable(tx *gorm.DB, in *judgeInput) error {
+	if s.targetUnavailable == nil || !gatherNeedsTargetUnavailable(in.Rules) {
+		return nil
+	}
+	intervals, err := s.targetUnavailable.TargetUnavailable(tx, in.Project.ID, in.Project.Target)
+	if err != nil {
+		return err
+	}
+	spans := make([]unavailableSpan, 0, len(intervals))
+	for _, interval := range intervals {
+		spans = append(spans, unavailableSpan{Start: interval.Start, End: interval.End})
+	}
+	in.TargetUnavailable = spans
+	return nil
+}
+
+func gatherNeedsTargetUnavailable(r *rules.Rules) bool {
+	if r == nil {
+		return false
+	}
+	for _, within := range r.Within {
+		if within.After == string(ledger.EventApproved) || within.After == string(ledger.EventUnboarded) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *service) gatherLimitSizes(tx *gorm.DB, in *judgeInput) error {

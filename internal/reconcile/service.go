@@ -17,6 +17,7 @@ import (
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/train"
 	"github.com/wangzw/devflow/internal/worker"
 )
 
@@ -26,15 +27,16 @@ var (
 )
 
 type service struct {
-	db        *gorm.DB
-	clock     clock.Clock
-	rules     string
-	rulesFile *rulesFile
-	interval  time.Duration
-	grace     time.Duration
-	external  external.Service
-	ledger    ledger.Service
-	notifier  notify.Service
+	db                *gorm.DB
+	clock             clock.Clock
+	rules             string
+	rulesFile         *rulesFile
+	interval          time.Duration
+	grace             time.Duration
+	external          external.Service
+	ledger            ledger.Service
+	notifier          notify.Service
+	targetUnavailable train.TargetUnavailableReader
 
 	checkMu sync.Mutex
 

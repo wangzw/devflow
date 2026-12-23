@@ -27,6 +27,7 @@ import (
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
+	"github.com/wangzw/devflow/internal/train"
 	"github.com/wangzw/devflow/internal/worker"
 )
 
@@ -46,6 +47,7 @@ func TestModuleDeclaration(t *testing.T) {
 		{Token: (*session.Service)(nil)},
 		{Token: (*ledger.Service)(nil)},
 		{Token: (*notify.Service)(nil)},
+		{Token: (*train.TargetUnavailableReader)(nil), Optional: true},
 		{Token: (*speedlog.Logger)(nil), Optional: true},
 	}
 	if !reflect.DeepEqual(m.Requires, wantRequires) {
@@ -180,6 +182,9 @@ func TestModuleNew(t *testing.T) {
 	}
 	if s.notifier != notifier {
 		t.Errorf("constructed notifier = %v, want %v", s.notifier, notifier)
+	}
+	if s.targetUnavailable != nil {
+		t.Errorf("constructed targetUnavailable = %v, want nil without a provider", s.targetUnavailable)
 	}
 	if s.rules != o.Rules || s.interval != o.Interval || s.grace != o.Grace {
 		t.Errorf("constructed rules/interval/grace = %q/%v/%v, want %q/%v/%v",
