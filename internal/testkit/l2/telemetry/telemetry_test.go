@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	statuspb "google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
@@ -20,19 +23,12 @@ func TestTelemetryReceiveHTTP(t *testing.T) {
 
 	t.Run("wrong content type", func(t *testing.T) {
 		response := rawPost(t, h, otelLogsPath, map[string]string{"Content-Type": "application/json"}, userPromptLogs(t, 1, 1, base))
-		if response.status != http.StatusUnsupportedMediaType {
-			t.Fatalf("status = %d, want 415; body %s", response.status, response.body)
-		}
-		if len(response.body) != 0 {
-			t.Errorf("415 body = %q, want empty", response.body)
-		}
+		decodeOTLPStatus(t, response, http.StatusUnsupportedMediaType, "unsupported Content-Type")
 	})
 	t.Run("oversized body", func(t *testing.T) {
 		body := make([]byte, (4<<20)+1)
 		response := rawPost(t, h, otelLogsPath, map[string]string{"Content-Type": "application/x-protobuf"}, body)
-		if response.status != http.StatusRequestEntityTooLarge {
-			t.Fatalf("status = %d, want 413; body %s", response.status, response.body)
-		}
+		decodeOTLPStatus(t, response, http.StatusRequestEntityTooLarge, "request body too large")
 	})
 	t.Run("unparseable protobuf", func(t *testing.T) {
 		noKey := h.Connect("")
@@ -41,14 +37,16 @@ func TestTelemetryReceiveHTTP(t *testing.T) {
 			t.Fatalf("export = %+v, want status 400", result)
 		}
 	})
+	t.Run("invalid protobuf payload", func(t *testing.T) {
+		response := rawPost(t, h, otelLogsPath, map[string]string{"Content-Type": "application/x-protobuf"}, []byte{0xff, 0xff, 0xff})
+		decodeOTLPStatus(t, response, http.StatusBadRequest, "invalid request payload")
+	})
 	t.Run("invalid gzip body", func(t *testing.T) {
 		response := rawPost(t, h, otelLogsPath, map[string]string{
 			"Content-Type":     "application/x-protobuf",
 			"Content-Encoding": "gzip",
 		}, []byte("not gzip"))
-		if response.status != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body %s", response.status, response.body)
-		}
+		decodeOTLPStatus(t, response, http.StatusBadRequest, "invalid request payload")
 	})
 
 	registered := h.Session("", "engineer-http")
@@ -347,6 +345,30 @@ func TestTelemetryReceiveWriteFailedInBackground(t *testing.T) {
 	if drops["write-failed"] != 2 {
 		t.Fatalf("write-failed drops = %+v, want 2", drops)
 	}
+}
+
+func decodeOTLPStatus(t *testing.T, response rawResponse, wantStatus int, wantMessage string) statuspb.Status {
+	t.Helper()
+	if response.status != wantStatus {
+		t.Fatalf("status = %d, want %d; body %x", response.status, wantStatus, response.body)
+	}
+	if got := response.header.Get("Content-Type"); got != "application/x-protobuf" {
+		t.Errorf("Content-Type = %q, want application/x-protobuf", got)
+	}
+	var decoded statuspb.Status
+	if err := proto.Unmarshal(response.body, &decoded); err != nil {
+		t.Fatalf("body is not a google.rpc.Status protobuf: %v", err)
+	}
+	if decoded.GetCode() != 0 {
+		t.Errorf("Status.code = %d, want 0", decoded.GetCode())
+	}
+	if len(decoded.GetDetails()) != 0 {
+		t.Errorf("Status.details = %v, want empty", decoded.GetDetails())
+	}
+	if decoded.GetMessage() != wantMessage {
+		t.Errorf("Status.message = %q, want %q", decoded.GetMessage(), wantMessage)
+	}
+	return decoded
 }
 
 func telemetryRunCount(t *testing.T, h *testkit.Harness) int64 {

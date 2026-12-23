@@ -71,64 +71,61 @@ func TestReceiveContentTypeBodyLimitsAndDecoding(t *testing.T) {
 	t.Parallel()
 	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
 	r, _ := newTestReceiver(t, clk, newFakeLookup())
+	dispatcher := newTelemetryDispatcher(t, r)
 
-	valid := userPromptLogs(t, "key", 1, 1, clk.Now())
+	key := "secret-session-key"
+	valid := userPromptLogs(t, key, 1, 1, clk.Now())
+	metrics := metricsRequestBytes(t, resourceMetrics(resourceWithAttrs(map[string]*commonv1.AnyValue{
+		"devflow.session": anyString(key),
+	}), gaugeMetric("claude_code.commit.count", numberDataPoint(clk.Now(), clk.Now(), 1, nil))))
+	checkError := func(t *testing.T, recorder *httptest.ResponseRecorder, status int, message string) {
+		t.Helper()
+		assertOTLPStatus(t, recorder, status, message)
+		assertNoResponseText(t, recorder, key)
+	}
 	t.Run("wrong content type", func(t *testing.T) {
-		recorder := postOTLP(t, r, otelLogsPath, signalLogs, valid, map[string]string{"Content-Type": "application/json"})
-		if recorder.Code != http.StatusUnsupportedMediaType {
-			t.Fatalf("status = %d, want 415", recorder.Code)
-		}
-		if recorder.Body.Len() != 0 {
-			t.Errorf("415 body = %q, want empty", recorder.Body.String())
-		}
+		recorder := dispatchOTLP(t, dispatcher, otelLogsPath, valid, map[string]string{"Content-Type": "application/json"})
+		checkError(t, recorder, http.StatusUnsupportedMediaType, "unsupported Content-Type")
 	})
 	t.Run("missing content type", func(t *testing.T) {
-		recorder := postOTLP(t, r, otelLogsPath, signalLogs, valid, map[string]string{"Content-Type": ""})
-		if recorder.Code != http.StatusUnsupportedMediaType {
-			t.Fatalf("status = %d, want 415", recorder.Code)
-		}
+		recorder := dispatchOTLP(t, dispatcher, otelLogsPath, valid, map[string]string{"Content-Type": ""})
+		checkError(t, recorder, http.StatusUnsupportedMediaType, "unsupported Content-Type")
 	})
 	t.Run("content type parameters accepted", func(t *testing.T) {
-		recorder := postOTLP(t, r, otelLogsPath, signalLogs, valid, map[string]string{"Content-Type": "application/x-protobuf; charset=utf-8"})
+		recorder := dispatchOTLP(t, dispatcher, otelLogsPath, valid, map[string]string{"Content-Type": "application/x-protobuf; charset=utf-8"})
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body %s", recorder.Code, recorder.Body.String())
 		}
 	})
 	t.Run("invalid protobuf", func(t *testing.T) {
-		recorder := postOTLP(t, r, otelLogsPath, signalLogs, []byte{0xff, 0xff, 0xff}, nil)
-		if recorder.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400", recorder.Code)
-		}
+		recorder := dispatchOTLP(t, dispatcher, otelLogsPath, []byte{0xff, 0xff, 0xff}, nil)
+		checkError(t, recorder, http.StatusBadRequest, "invalid request payload")
 	})
 	t.Run("raw body over 4 MiB", func(t *testing.T) {
 		body := bytes.Repeat([]byte{'a'}, maxRequestBodyBytes+1)
-		recorder := postOTLP(t, r, otelLogsPath, signalLogs, body, nil)
-		if recorder.Code != http.StatusRequestEntityTooLarge {
-			t.Fatalf("status = %d, want 413", recorder.Code)
-		}
+		recorder := dispatchOTLP(t, dispatcher, otelLogsPath, body, nil)
+		checkError(t, recorder, http.StatusRequestEntityTooLarge, "request body too large")
 	})
-	t.Run("body rejected by endpoint body limit", func(t *testing.T) {
+	t.Run("declared content length over 4 MiB", func(t *testing.T) {
+		req := newOTLPRequest(otelLogsPath, []byte("small"), nil)
+		req.ContentLength = maxRequestBodyBytes + 1
+		recorder := dispatchRequest(t, dispatcher, req)
+		checkError(t, recorder, http.StatusRequestEntityTooLarge, "request body too large")
+	})
+	t.Run("body rejected by max bytes reader", func(t *testing.T) {
 		body := bytes.Repeat([]byte{'a'}, 64)
-		req := httptest.NewRequest(http.MethodPost, otelLogsPath, bytes.NewReader(body))
-		req.Header.Set("Content-Type", otelContentType)
+		req := newOTLPRequest(otelLogsPath, body, nil)
 		req.Body = http.MaxBytesReader(httptest.NewRecorder(), io.NopCloser(bytes.NewReader(body)), 16)
-		recorder := httptest.NewRecorder()
-		r.serve(recorder, req, signalLogs)
-		if recorder.Code != http.StatusRequestEntityTooLarge {
-			t.Fatalf("status = %d, want 413", recorder.Code)
-		}
+		recorder := dispatchRequest(t, dispatcher, req)
+		checkError(t, recorder, http.StatusRequestEntityTooLarge, "request body too large")
 	})
 	t.Run("invalid gzip", func(t *testing.T) {
-		recorder := postOTLP(t, r, otelLogsPath, signalLogs, []byte("not gzip"), map[string]string{"Content-Encoding": "gzip"})
-		if recorder.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400", recorder.Code)
-		}
+		recorder := dispatchOTLP(t, dispatcher, otelLogsPath, []byte("not gzip"), map[string]string{"Content-Encoding": "gzip"})
+		checkError(t, recorder, http.StatusBadRequest, "invalid request payload")
 	})
 	t.Run("unknown content encoding", func(t *testing.T) {
-		recorder := postOTLP(t, r, otelLogsPath, signalLogs, valid, map[string]string{"Content-Encoding": "br"})
-		if recorder.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400", recorder.Code)
-		}
+		recorder := dispatchOTLP(t, dispatcher, otelLogsPath, valid, map[string]string{"Content-Encoding": "br"})
+		checkError(t, recorder, http.StatusBadRequest, "invalid request payload")
 	})
 	t.Run("gzip body decompressed over 16 MiB", func(t *testing.T) {
 		var raw bytes.Buffer
@@ -145,13 +142,20 @@ func TestReceiveContentTypeBodyLimitsAndDecoding(t *testing.T) {
 		if raw.Len() > maxRequestBodyBytes {
 			t.Fatalf("compressed test body is %d bytes, over the 4 MiB request limit", raw.Len())
 		}
-		recorder := postOTLP(t, r, otelLogsPath, signalLogs, raw.Bytes(), map[string]string{"Content-Encoding": "gzip"})
-		if recorder.Code != http.StatusRequestEntityTooLarge {
-			t.Fatalf("status = %d, want 413", recorder.Code)
-		}
+		recorder := dispatchOTLP(t, dispatcher, otelLogsPath, raw.Bytes(), map[string]string{"Content-Encoding": "gzip"})
+		checkError(t, recorder, http.StatusRequestEntityTooLarge, "request body too large")
+	})
+	t.Run("metrics wrong content type", func(t *testing.T) {
+		recorder := dispatchOTLP(t, dispatcher, otelMetricsPath, metrics, map[string]string{"Content-Type": "application/json"})
+		checkError(t, recorder, http.StatusUnsupportedMediaType, "unsupported Content-Type")
+	})
+	t.Run("metrics body over 4 MiB", func(t *testing.T) {
+		body := bytes.Repeat([]byte{'a'}, maxRequestBodyBytes+1)
+		recorder := dispatchOTLP(t, dispatcher, otelMetricsPath, body, nil)
+		checkError(t, recorder, http.StatusRequestEntityTooLarge, "request body too large")
 	})
 	t.Run("valid gzip", func(t *testing.T) {
-		recorder := postOTLP(t, r, otelLogsPath, signalLogs, gzipBytes(t, valid), map[string]string{"Content-Encoding": "gzip"})
+		recorder := dispatchOTLP(t, dispatcher, otelLogsPath, gzipBytes(t, valid), map[string]string{"Content-Encoding": "gzip"})
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body %s", recorder.Code, recorder.Body.String())
 		}
@@ -664,10 +668,10 @@ func TestReceiveLookupError(t *testing.T) {
 	var logBuffer bytes.Buffer
 	handle := openTelemetryTestDB(t)
 	r := newReceiver(handle, lookup, clk, slog.New(slog.NewTextHandler(&logBuffer, nil)))
-	recorder := postOTLP(t, r, otelLogsPath, signalLogs, userPromptLogs(t, "secret-key", 1, 1, clk.Now()), nil)
-	if recorder.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500", recorder.Code)
-	}
+	dispatcher := newTelemetryDispatcher(t, r)
+	recorder := dispatchOTLP(t, dispatcher, otelLogsPath, userPromptLogs(t, "secret-key", 1, 1, clk.Now()), nil)
+	assertOTLPStatus(t, recorder, http.StatusInternalServerError, "internal service error")
+	assertNoResponseText(t, recorder, "secret-key", "lookup for")
 	logs := logBuffer.String()
 	if strings.Contains(logs, "secret-key") {
 		t.Errorf("log contains session key: %s", logs)
@@ -685,12 +689,26 @@ func TestReceiveStopping(t *testing.T) {
 	t.Parallel()
 	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
 	lookup := newFakeLookup()
-	lookup.set("key", 1)
+	lookup.set("secret-session-key", 1)
 	r, _ := newTestReceiver(t, clk, lookup)
 	r.markStopping()
-	recorder := postOTLP(t, r, otelLogsPath, signalLogs, userPromptLogs(t, "key", 1, 1, clk.Now()), nil)
-	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503", recorder.Code)
+	dispatcher := newTelemetryDispatcher(t, r)
+	at := clk.Now()
+	for _, tc := range []struct {
+		name string
+		path string
+		body []byte
+	}{
+		{"logs", otelLogsPath, userPromptLogs(t, "secret-session-key", 1, 1, at)},
+		{"metrics", otelMetricsPath, metricsRequestBytes(t, resourceMetrics(resourceWithAttrs(map[string]*commonv1.AnyValue{
+			"devflow.session": anyString("secret-session-key"),
+		}), gaugeMetric("claude_code.commit.count", numberDataPoint(at, at, 1, nil))))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := dispatchOTLP(t, dispatcher, tc.path, tc.body, nil)
+			assertOTLPStatus(t, recorder, http.StatusServiceUnavailable, "the service is stopping")
+			assertNoResponseText(t, recorder, "secret-session-key")
+		})
 	}
 	if lookup.totalCalls() != 0 {
 		t.Errorf("lookup called %d times while stopping", lookup.totalCalls())
@@ -795,8 +813,7 @@ func TestReceiveRecordsArrivalTimeBeforeReadingBody(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, otelLogsPath, bytes.NewReader(body))
 	req.Header.Set("Content-Type", otelContentType)
 	req.Body = &advancingBody{reader: bytes.NewReader(body), clk: clk, advance: 2 * time.Second}
-	recorder := httptest.NewRecorder()
-	r.serve(recorder, req, signalLogs)
+	recorder := serveWithBareContext(r, req, signalLogs)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", recorder.Code)
 	}
@@ -847,7 +864,8 @@ func TestReceiveExactBodyLimits(t *testing.T) {
 }
 
 // TestReceiveStatusPriorityIndependentOfContentLength checks that 503 comes
-// before 415 and 415 before 413 for both Content-Length and chunked requests.
+// before 415 and 415 before 413 for both Content-Length and chunked requests,
+// each written as an OTLP Status.
 func TestReceiveStatusPriorityIndependentOfContentLength(t *testing.T) {
 	t.Parallel()
 	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
@@ -874,6 +892,7 @@ func TestReceiveStatusPriorityIndependentOfContentLength(t *testing.T) {
 			if tc.stopping {
 				r.markStopping()
 			}
+			dispatcher := newTelemetryDispatcher(t, r)
 			body := oversized
 			if tc.smallBody {
 				body = []byte("small")
@@ -887,11 +906,15 @@ func TestReceiveStatusPriorityIndependentOfContentLength(t *testing.T) {
 				req.ContentLength = -1
 				req.TransferEncoding = []string{"chunked"}
 			}
-			recorder := httptest.NewRecorder()
-			r.serve(recorder, req, signalLogs)
-			if recorder.Code != tc.want {
-				t.Fatalf("status = %d, want %d; body %s", recorder.Code, tc.want, recorder.Body.String())
+			recorder := dispatchRequest(t, dispatcher, req)
+			wantMessage := "request body too large"
+			switch tc.want {
+			case http.StatusServiceUnavailable:
+				wantMessage = "the service is stopping"
+			case http.StatusUnsupportedMediaType:
+				wantMessage = "unsupported Content-Type"
 			}
+			assertOTLPStatus(t, recorder, tc.want, wantMessage)
 		})
 	}
 }
@@ -962,9 +985,7 @@ func TestReceiveRateLimiterBucketsBoundedUnderConcurrentRequests(t *testing.T) {
 				defer wg.Done()
 				req := httptest.NewRequest(http.MethodPost, otelLogsPath, bytes.NewReader(bodies[index]))
 				req.Header.Set("Content-Type", otelContentType)
-				recorder := httptest.NewRecorder()
-				r.serve(recorder, req, signalLogs)
-				recorders[index] = recorder
+				recorders[index] = serveWithBareContext(r, req, signalLogs)
 			}(i)
 		}
 		wg.Wait()
@@ -1074,10 +1095,10 @@ func TestReceiveLookupErrorKeepsRequestDrops(t *testing.T) {
 			"devflow.session": anyString("secret-key"),
 		}), tail...),
 	)
-	recorder := postOTLP(t, r, otelLogsPath, signalLogs, body, nil)
-	if recorder.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500; body %s", recorder.Code, recorder.Body.String())
-	}
+	dispatcher := newTelemetryDispatcher(t, r)
+	recorder := dispatchOTLP(t, dispatcher, otelLogsPath, body, nil)
+	assertOTLPStatus(t, recorder, http.StatusInternalServerError, "internal service error")
+	assertNoResponseText(t, recorder, "secret-key", "lookup failed")
 	queue, staging, drops := stateCounts(r)
 	if queue != 0 || staging != 0 {
 		t.Fatalf("queue/staging = %d/%d, want 0/0", queue, staging)
@@ -1112,14 +1133,13 @@ func TestReceiveCanceledLookupKeepsRequestDrops(t *testing.T) {
 		}), testLogRecord("user_prompt", 1, at, nil), testLogRecord("safety_event", 2, at, nil)),
 		resourceLogs(resourceWithAttrs(nil), testLogRecord("user_prompt", 3, at, nil)),
 	)
+	dispatcher := newTelemetryDispatcher(t, r)
 	req := httptest.NewRequest(http.MethodPost, otelLogsPath, bytes.NewReader(body))
 	req.Header.Set("Content-Type", otelContentType)
 	req = req.WithContext(ctx)
-	recorder := httptest.NewRecorder()
-	r.serve(recorder, req, signalLogs)
-	if recorder.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500; body %s", recorder.Code, recorder.Body.String())
-	}
+	recorder := dispatchRequest(t, dispatcher, req)
+	assertOTLPStatus(t, recorder, http.StatusInternalServerError, "internal service error")
+	assertNoResponseText(t, recorder, "cancel-key")
 	queue, staging, drops := stateCounts(r)
 	if queue != 0 || staging != 0 {
 		t.Fatalf("queue/staging = %d/%d, want 0/0", queue, staging)

@@ -24,19 +24,26 @@ import (
 
 	speedhttp "github.com/vislake/speed/pkg/http"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/session"
 )
 
 const (
-	otelEndpointName = "otel"
+	otelEndpointName = apperr.OTLPEndpointName
 
 	maxRequestBodyBytes    = 4 << 20
 	maxDecompressedBytes   = 16 << 20
 	statusInternalError    = http.StatusInternalServerError
 	statusStopping         = http.StatusServiceUnavailable
 	statusUnsupportedMedia = http.StatusUnsupportedMediaType
+
+	messageInternalError        = "internal service error"
+	messageInvalidRequest       = "invalid request payload"
+	messageRequestTooLarge      = "request body too large"
+	messageStopping             = "the service is stopping"
+	messageUnsupportedMediaType = "unsupported Content-Type"
 )
 
 type signalKind uint8
@@ -106,28 +113,30 @@ func (r *receiver) registerRoutes(router speedhttp.Router) error {
 		return err
 	}
 	endpoint.Route(http.MethodPost, otelMetricsPath, func(c *gin.Context) {
-		r.serve(c.Writer, c.Request, signalMetrics)
+		r.serve(c, signalMetrics)
 	})
 	endpoint.Route(http.MethodPost, otelLogsPath, func(c *gin.Context) {
-		r.serve(c.Writer, c.Request, signalLogs)
+		r.serve(c, signalLogs)
 	})
 	return nil
 }
 
-func (r *receiver) serve(w http.ResponseWriter, req *http.Request, signal signalKind) {
+func (r *receiver) serve(c *gin.Context, signal signalKind) {
+	req := c.Request
+	w := c.Writer
 	if r.isStopping(req.Context()) {
-		w.WriteHeader(statusStopping)
+		failRequest(c, statusStopping, messageStopping)
 		return
 	}
 	receivedAt := r.clk.Now()
 	mediaType, _, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
 	if err != nil || !strings.EqualFold(mediaType, otelContentType) {
-		w.WriteHeader(statusUnsupportedMedia)
+		failRequest(c, statusUnsupportedMedia, messageUnsupportedMediaType)
 		return
 	}
 	payload, status := readRequestPayload(req)
 	if status != 0 {
-		w.WriteHeader(status)
+		failRequest(c, status, payloadStatusMessage(status))
 		return
 	}
 
@@ -142,7 +151,7 @@ func (r *receiver) serve(w http.ResponseWriter, req *http.Request, signal signal
 		records, tooMany, err = parseLogsRequest(payload)
 	}
 	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
+		failRequest(c, http.StatusBadRequest, messageInvalidRequest)
 		return
 	}
 
@@ -184,7 +193,7 @@ func (r *receiver) serve(w http.ResponseWriter, req *http.Request, signal signal
 
 	if acceptErr := r.accept(req.Context(), kept, receivedAt, drops); acceptErr != nil {
 		r.logger.Error("telemetry session lookup failed", "error", redactSessionKeys(acceptErr.Error(), keptRecordKeys(kept)))
-		w.WriteHeader(statusInternalError)
+		failRequest(c, statusInternalError, messageInternalError)
 		return
 	}
 
@@ -202,12 +211,23 @@ func (r *receiver) serve(w http.ResponseWriter, req *http.Request, signal signal
 	}
 	encoded, err := encodeResponse(signal, int64(rejected), message)
 	if err != nil {
-		w.WriteHeader(statusInternalError)
+		failRequest(c, statusInternalError, messageInternalError)
 		return
 	}
 	w.Header().Set("Content-Type", otelContentType)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(encoded)
+}
+
+func failRequest(c *gin.Context, status int, message string) {
+	speedhttp.Fail(c, speedhttp.Problem{Status: status, Detail: message})
+}
+
+func payloadStatusMessage(status int) string {
+	if status == http.StatusRequestEntityTooLarge {
+		return messageRequestTooLarge
+	}
+	return messageInvalidRequest
 }
 
 type keptRecord struct {
