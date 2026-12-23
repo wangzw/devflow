@@ -110,6 +110,7 @@ func (m *module) runRound(ctx context.Context, id ProjectID, r roundOptions) (ma
 func (m *module) runSourceRound(ctx context.Context, id ProjectID, in roundInput, source Source, parts []part, r roundOptions, logger *slog.Logger) sourceRoundResult {
 	result := sourceRoundResult{source: source}
 	startedAt := m.clock.Now()
+	in.startedAt = startedAt
 	if source == SourceGitHub {
 		if err := m.gh.Authenticate(ctx); err != nil {
 			if ctx.Err() != nil {

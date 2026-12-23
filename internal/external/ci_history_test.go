@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -2293,6 +2294,1318 @@ func TestExternalCICarriedAnnouncedDualWrite(t *testing.T) {
 		}
 		if got := ciTargetAnnounced(t, h.m, h.id); got["c1"] != 1 {
 			t.Errorf("target announced = %v, want c1=1", got)
+		}
+	})
+}
+
+func newCIHistoryHarness(t *testing.T, baseline, since time.Time) *ciHarness {
+	t.Helper()
+	h := newCIHarness(t)
+	if err := h.m.gh.Authenticate(t.Context()); err != nil {
+		t.Fatalf("authenticate fake GitHub: %v", err)
+	}
+	seedCIHistoryPosition(t, h.m.db, h.id, map[string]string{
+		ciBaselineKey: timeText(baseline),
+		ciSinceKey:    timeText(since),
+	}, ciPositionSeed{})
+	return h
+}
+
+func ciHistoryBaselineTimes() (time.Time, time.Time) {
+	baseline := ciAt(0)
+	return baseline, baseline.Add(-ciBaselineSpan)
+}
+
+func ciHistoryRoundInput(t *testing.T, m *module, id ProjectID) roundInput {
+	t.Helper()
+	in, err := m.loadRound(t.Context(), id)
+	if err != nil {
+		t.Fatalf("loadRound: %v", err)
+	}
+	return in
+}
+
+func ciHistoryRead(t *testing.T, m *module, fn func(tx *gorm.DB) error) {
+	t.Helper()
+	if err := dbtx.Read(t.Context(), m.db, fn); err != nil {
+		t.Fatalf("read CI history: %v", err)
+	}
+}
+
+func seedCIAttempts(t *testing.T, m *module, id ProjectID, rows ...ciAttemptRow) {
+	t.Helper()
+	snapshotWrite(t, m, id, func(w *snapshotWriter) error {
+		for _, row := range rows {
+			if err := w.SaveCIAttempt(row); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func seedCITracked(t *testing.T, m *module, id ProjectID, rows ...ciTrackedRow) {
+	t.Helper()
+	snapshotWrite(t, m, id, func(w *snapshotWriter) error {
+		for _, row := range rows {
+			if err := w.InsertCITracked(row); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func seedCICarried(t *testing.T, m *module, id ProjectID, rows ...ciCarriedRow) {
+	t.Helper()
+	snapshotWrite(t, m, id, func(w *snapshotWriter) error {
+		for _, row := range rows {
+			if err := w.tx.Exec(
+				`INSERT INTO external_ci_carried
+					(project_id, "commit", created_at, announced, listing, list_failed_at, list_failures)
+				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				id, row.Commit, timeText(row.CreatedAt), row.Announced, row.Listing,
+				nullableText(timeText(row.ListFailedAt)), row.ListFailures,
+			).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func applyCIHistoryStep2(t *testing.T, m *module, id ProjectID, result ciStep2Result) {
+	t.Helper()
+	snapshotWrite(t, m, id, result.apply)
+}
+
+func applyCIHistoryStep3(t *testing.T, m *module, id ProjectID, result ciStep3Result) {
+	t.Helper()
+	snapshotWrite(t, m, id, result.apply)
+}
+
+func ciHistoryRequestDescriptions(h *ciHarness) []string {
+	requests := h.gh.Requests()
+	out := make([]string, 0, len(requests))
+	for _, req := range requests {
+		text := req.Path
+		if req.Query != "" {
+			text += "?" + req.Query
+		}
+		out = append(out, text)
+	}
+	return out
+}
+
+func ciHistoryHasRequest(requests []string, want string) bool {
+	return slices.Contains(requests, want)
+}
+
+func ciHistoryHasPrefix(requests []string, prefix string) bool {
+	for _, request := range requests {
+		if strings.HasPrefix(request, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func ciHistoryTrackedIDs(t *testing.T, m *module, id ProjectID) []int64 {
+	t.Helper()
+	var rows []ciTrackedRow
+	ciHistoryRead(t, m, func(tx *gorm.DB) error {
+		loaded, err := loadCITracked(tx, id)
+		rows = loaded
+		return err
+	})
+	ids := make([]int64, len(rows))
+	for i, row := range rows {
+		ids[i] = row.Run
+	}
+	return ids
+}
+
+func newCIHistoryClockBudget(start time.Time) (*ciFetchBudget, func(time.Duration)) {
+	var mu sync.Mutex
+	now := start
+	readNow := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+	}
+	return &ciFetchBudget{startedAt: start, now: readNow}, advance
+}
+
+func ciHistoryAttemptCount(t *testing.T, m *module, id ProjectID) int {
+	t.Helper()
+	var count int
+	if err := m.db.Raw(`SELECT count(*) FROM external_ci_attempts WHERE project_id = ?`, id).Scan(&count).Error; err != nil {
+		t.Fatalf("count attempts: %v", err)
+	}
+	return count
+}
+
+func TestCIHistoryRerun(t *testing.T) {
+	t.Parallel()
+
+	t.Run("in progress rerun enters tracked", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		oldCreated := since.Add(-48 * time.Hour)
+		h := newCIHistoryHarness(t, baseline, since)
+		seedCIAttempts(t, h.m, h.id, ciAttemptRow{
+			Run: 10, Attempt: 1, Commit: "c1", CreatedAt: oldCreated,
+			StartedAt: oldCreated.Add(time.Minute), FinishedAt: oldCreated.Add(2 * time.Minute),
+			Conclusion: "success", URL: ciRunURL(h.project, 10),
+		})
+		h.setRun(ciFakeRun(10, "test", "main", "c1", "in_progress", "", 2,
+			oldCreated, ciAt(10), ciAt(20), ciRunURL(h.project, 10)))
+
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		budget := newCIFetchBudget(h.m, in)
+		result, err := h.m.fetchCIHistoryStep2(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err != nil {
+			t.Fatalf("step 2: %v", err)
+		}
+		if len(result.Runs) != 1 || !result.Complete {
+			t.Errorf("recent runs = %d complete %v, want 1 true", len(result.Runs), result.Complete)
+		}
+		if len(result.Attempts) != 0 {
+			t.Errorf("attempts = %+v, want none", result.Attempts)
+		}
+		if len(result.Tracked) != 1 {
+			t.Fatalf("tracked = %+v, want one row", result.Tracked)
+		}
+		tracked := result.Tracked[0]
+		if tracked.Run != 10 || tracked.Commit != "c1" || !tracked.CreatedAt.Equal(oldCreated) ||
+			!tracked.TrackedAt.Equal(h.clock.Now()) || !tracked.LastReadAt.IsZero() {
+			t.Errorf("tracked row = %+v", tracked)
+		}
+		if budget.list != 1 || budget.attempt != 0 || budget.jobs != 0 {
+			t.Errorf("budget counts = list %d attempt %d jobs %d, want 1 0 0", budget.list, budget.attempt, budget.jobs)
+		}
+		requests := ciHistoryRequestDescriptions(h)
+		if len(requests) != 1 || requests[0] != "/repos/example/app/actions/runs?branch=main&event=push&per_page=100" {
+			t.Errorf("requests = %v", requests)
+		}
+
+		applyCIHistoryStep2(t, h.m, h.id, result)
+		ciHistoryRead(t, h.m, func(tx *gorm.DB) error {
+			row, ok, err := loadCITrackedRun(tx, h.id, 10)
+			if err != nil {
+				return err
+			}
+			if !ok || row.Commit != "c1" || !row.LastReadAt.IsZero() {
+				t.Errorf("stored tracked = %+v ok %v", row, ok)
+			}
+			maxAttempt, err := loadMaxCIAttempt(tx, h.id, 10)
+			if err != nil {
+				return err
+			}
+			if maxAttempt != 1 {
+				t.Errorf("max attempt = %d, want 1", maxAttempt)
+			}
+			return nil
+		})
+	})
+
+	t.Run("completed new attempts classify and read jobs only when needed", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		oldCreated := since.Add(-48 * time.Hour)
+		h := newCIHistoryHarness(t, baseline, since)
+		h.setRun(ciFakeRun(20, "test", "main", "c2", "completed", "failure", 2,
+			oldCreated, baseline.Add(time.Hour), baseline.Add(2*time.Hour), ciRunURL(h.project, 20),
+			ciFakeJob("build", "completed", "failure", baseline.Add(2*time.Hour))))
+		h.gh.SetRunAttempt(h.project, 20, 1,
+			ciFakeRun(20, "old-workflow", "main", "c2", "completed", "failure", 1,
+				oldCreated, oldCreated.Add(time.Minute), oldCreated.Add(2*time.Minute), ciRunURL(h.project, 20)),
+			ciFakeJob("old", "completed", "failure", oldCreated.Add(2*time.Minute)))
+
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		budget := newCIFetchBudget(h.m, in)
+		result, err := h.m.fetchCIHistoryStep2(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err != nil {
+			t.Fatalf("step 2: %v", err)
+		}
+		if len(result.Attempts) != 2 {
+			t.Fatalf("attempts = %+v, want two", result.Attempts)
+		}
+		first, second := result.Attempts[0], result.Attempts[1]
+		if first.Attempt.Attempt != 1 || first.Result || !slices.Equal(first.Attempt.FailedJobs, []string{"old-workflow"}) {
+			t.Errorf("attempt 1 = %+v, want processed failure with fallback name", first)
+		}
+		if second.Attempt.Attempt != 2 || !second.Result || !slices.Equal(second.Attempt.FailedJobs, []string{"build"}) {
+			t.Errorf("attempt 2 = %+v, want result failure with build job", second)
+		}
+		if budget.list != 1 || budget.attempt != 1 || budget.jobs != 1 {
+			t.Errorf("budget counts = list %d attempt %d jobs %d, want 1 1 1", budget.list, budget.attempt, budget.jobs)
+		}
+		requests := ciHistoryRequestDescriptions(h)
+		if !ciHistoryHasRequest(requests, "/repos/example/app/actions/runs/20/attempts/1") {
+			t.Errorf("requests = %v, want attempt 1 read", requests)
+		}
+		if !ciHistoryHasRequest(requests, "/repos/example/app/actions/runs/20/attempts/2/jobs?page=1&per_page=100") {
+			t.Errorf("requests = %v, want attempt 2 jobs read", requests)
+		}
+		if ciHistoryHasPrefix(requests, "/repos/example/app/actions/runs/20/attempts/1/jobs") {
+			t.Errorf("requests = %v, processed attempt 1 must not read jobs", requests)
+		}
+
+		applyCIHistoryStep2(t, h.m, h.id, result)
+		ciHistoryRead(t, h.m, func(tx *gorm.DB) error {
+			rows, err := loadCIAttemptsByRun(tx, h.id, 20)
+			if err != nil {
+				return err
+			}
+			if len(rows) != 2 {
+				t.Fatalf("stored attempts = %+v, want two", rows)
+			}
+			if rows[0].Attempt != 1 || !rows[0].FinishedAt.Equal(oldCreated.Add(2*time.Minute)) ||
+				!slices.Equal(rows[0].FailedJobs, []string{"old-workflow"}) {
+				t.Errorf("stored attempt 1 = %+v", rows[0])
+			}
+			if rows[1].Attempt != 2 || rows[1].Conclusion != "failure" ||
+				!rows[1].FinishedAt.Equal(baseline.Add(2*time.Hour)) ||
+				!slices.Equal(rows[1].FailedJobs, []string{"build"}) {
+				t.Errorf("stored attempt 2 = %+v", rows[1])
+			}
+			return nil
+		})
+	})
+
+	t.Run("current attempt started before baseline skips intermediate attempts", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		oldCreated := since.Add(-48 * time.Hour)
+		h := newCIHistoryHarness(t, baseline, since)
+		h.setRun(ciFakeRun(30, "test", "main", "c3", "completed", "failure", 3,
+			oldCreated, oldCreated.Add(time.Minute), baseline.Add(time.Hour), ciRunURL(h.project, 30),
+			ciFakeJob("late", "completed", "failure", baseline.Add(time.Hour))))
+		for _, attempt := range []int{1, 2} {
+			h.gh.SetRunAttempt(h.project, 30, attempt,
+				ciFakeRun(30, "test", "main", "c3", "completed", "success", attempt,
+					oldCreated, oldCreated.Add(time.Minute), oldCreated.Add(2*time.Minute), ciRunURL(h.project, 30)))
+		}
+
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		budget := newCIFetchBudget(h.m, in)
+		result, err := h.m.fetchCIHistoryStep2(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err != nil {
+			t.Fatalf("step 2: %v", err)
+		}
+		if len(result.Attempts) != 1 || result.Attempts[0].Attempt.Attempt != 3 || !result.Attempts[0].Result ||
+			!slices.Equal(result.Attempts[0].Attempt.FailedJobs, []string{"late"}) {
+			t.Fatalf("attempts = %+v, want only attempt 3 result", result.Attempts)
+		}
+		if budget.list != 1 || budget.attempt != 0 || budget.jobs != 1 {
+			t.Errorf("budget counts = list %d attempt %d jobs %d, want 1 0 1", budget.list, budget.attempt, budget.jobs)
+		}
+		requests := ciHistoryRequestDescriptions(h)
+		if ciHistoryHasPrefix(requests, "/repos/example/app/actions/runs/30/attempts/1") ||
+			ciHistoryHasPrefix(requests, "/repos/example/app/actions/runs/30/attempts/2") {
+			t.Errorf("requests = %v, must not read intermediate attempts", requests)
+		}
+		if !ciHistoryHasRequest(requests, "/repos/example/app/actions/runs/30/attempts/3/jobs?page=1&per_page=100") {
+			t.Errorf("requests = %v, want current attempt jobs", requests)
+		}
+
+		applyCIHistoryStep2(t, h.m, h.id, result)
+		ciHistoryRead(t, h.m, func(tx *gorm.DB) error {
+			rows, err := loadCIAttemptsByRun(tx, h.id, 30)
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 || rows[0].Attempt != 3 {
+				t.Errorf("stored attempts = %+v, want only attempt 3", rows)
+			}
+			return nil
+		})
+	})
+
+	t.Run("carried classification and unfinished skip", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		oldCreated := since.Add(-48 * time.Hour)
+		h := newCIHistoryHarness(t, baseline, since)
+		seedCICarried(t, h.m, h.id,
+			ciCarriedRow{Commit: "cTrunc", CreatedAt: oldCreated, Listing: ciCarriedListingTruncated},
+			ciCarriedRow{Commit: "cAnn", CreatedAt: oldCreated, Announced: 1, Listing: ciCarriedListingDone},
+			ciCarriedRow{Commit: "cOpen", CreatedAt: oldCreated, Listing: ciCarriedListingOpen},
+			ciCarriedRow{Commit: "cDonePending", CreatedAt: oldCreated, Listing: ciCarriedListingDone},
+		)
+		seedCITracked(t, h.m, h.id, ciTrackedRow{
+			Run: 45, Commit: "cDonePending", CreatedAt: oldCreated,
+		})
+
+		h.setRun(ciFakeRun(40, "test", "main", "cTrunc", "completed", "failure", 1,
+			oldCreated, baseline.Add(time.Hour), baseline.Add(2*time.Hour), ciRunURL(h.project, 40),
+			ciFakeJob("tjob", "completed", "failure", baseline.Add(2*time.Hour))))
+		h.setRun(ciFakeRun(41, "test", "main", "cAnn", "completed", "failure", 2,
+			oldCreated, oldCreated.Add(time.Minute), baseline.Add(-time.Hour), ciRunURL(h.project, 41),
+			ciFakeJob("ann", "completed", "failure", baseline.Add(-time.Hour))))
+		h.gh.SetRunAttempt(h.project, 41, 1,
+			ciFakeRun(41, "old-ann", "main", "cAnn", "completed", "failure", 1,
+				oldCreated, oldCreated.Add(time.Minute), oldCreated.Add(2*time.Minute), ciRunURL(h.project, 41)),
+			ciFakeJob("old-ann", "completed", "failure", oldCreated.Add(2*time.Minute)))
+		h.setRun(ciFakeRun(42, "test", "main", "cOpen", "completed", "success", 2,
+			oldCreated, baseline.Add(time.Hour), baseline.Add(2*time.Hour), ciRunURL(h.project, 42)))
+		h.setRun(ciFakeRun(44, "test", "main", "cDonePending", "completed", "success", 1,
+			oldCreated, baseline.Add(time.Hour), baseline.Add(2*time.Hour), ciRunURL(h.project, 44)))
+
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		budget := newCIFetchBudget(h.m, in)
+		result, err := h.m.fetchCIHistoryStep2(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err != nil {
+			t.Fatalf("step 2: %v", err)
+		}
+		got := make(map[string]ciAttemptOutcome, len(result.Attempts))
+		for _, outcome := range result.Attempts {
+			key := fmt.Sprintf("%d/%d", outcome.Attempt.Run, outcome.Attempt.Attempt)
+			got[key] = outcome
+		}
+		if len(result.Attempts) != 3 {
+			t.Fatalf("attempts = %+v, want three", result.Attempts)
+		}
+		if outcome, ok := got["40/1"]; !ok || outcome.Result || !slices.Equal(outcome.Attempt.FailedJobs, []string{"test"}) {
+			t.Errorf("truncated carried attempt = %+v ok %v, want processed", outcome, ok)
+		}
+		if outcome, ok := got["41/1"]; !ok || outcome.Result || !slices.Equal(outcome.Attempt.FailedJobs, []string{"old-ann"}) {
+			t.Errorf("announced carried attempt 1 = %+v ok %v, want processed", outcome, ok)
+		}
+		if outcome, ok := got["41/2"]; !ok || !outcome.Result || !slices.Equal(outcome.Attempt.FailedJobs, []string{"ann"}) {
+			t.Errorf("announced carried attempt 2 = %+v ok %v, want result", outcome, ok)
+		}
+		if budget.list != 1 || budget.attempt != 1 || budget.jobs != 1 {
+			t.Errorf("budget counts = list %d attempt %d jobs %d, want 1 1 1", budget.list, budget.attempt, budget.jobs)
+		}
+		requests := ciHistoryRequestDescriptions(h)
+		if ciHistoryHasPrefix(requests, "/repos/example/app/actions/runs/40/attempts/1/jobs") ||
+			ciHistoryHasPrefix(requests, "/repos/example/app/actions/runs/41/attempts/1/jobs") {
+			t.Errorf("requests = %v, processed carried attempts must not read jobs", requests)
+		}
+		for _, run := range []string{"42", "44", "45"} {
+			if ciHistoryHasPrefix(requests, "/repos/example/app/actions/runs/"+run) {
+				t.Errorf("requests = %v, unfinished carried runs must be skipped", requests)
+			}
+		}
+
+		applyCIHistoryStep2(t, h.m, h.id, result)
+		ids := ciHistoryTrackedIDs(t, h.m, h.id)
+		if !slices.Equal(ids, []int64{45}) {
+			t.Errorf("tracked = %v, want only seeded run 45", ids)
+		}
+		if count := ciHistoryAttemptCount(t, h.m, h.id); count != 3 {
+			t.Errorf("attempt count = %d, want 3", count)
+		}
+	})
+}
+
+func TestCIHistoryTracked(t *testing.T) {
+	t.Parallel()
+
+	t.Run("orders by last read and limits to ten excluding unfinished carried", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		h := newCIHistoryHarness(t, baseline, since)
+		t0, t1, t2 := baseline.Add(10*time.Minute), baseline.Add(20*time.Minute), baseline.Add(30*time.Minute)
+		created := baseline.Add(-time.Hour)
+		seedCICarried(t, h.m, h.id,
+			ciCarriedRow{Commit: "cSkip", CreatedAt: created, Listing: ciCarriedListingOpen},
+			ciCarriedRow{Commit: "cDone", CreatedAt: created, Listing: ciCarriedListingDone},
+		)
+		rows := []ciTrackedRow{
+			{Run: 1, Commit: "c1", CreatedAt: created},
+			{Run: 2, Commit: "c2", CreatedAt: created},
+			{Run: 3, Commit: "c3", CreatedAt: created, LastReadAt: t1},
+			{Run: 4, Commit: "c4", CreatedAt: created, LastReadAt: t1},
+			{Run: 5, Commit: "c5", CreatedAt: created, LastReadAt: t0},
+			{Run: 100, Commit: "cSkip", CreatedAt: created},
+			{Run: 101, Commit: "cDone", CreatedAt: created},
+		}
+		for run := 6; run <= 12; run++ {
+			rows = append(rows, ciTrackedRow{
+				Run: int64(run), Commit: fmt.Sprintf("c%d", run), CreatedAt: created, LastReadAt: t2,
+			})
+		}
+		seedCITracked(t, h.m, h.id, rows...)
+		for run := int64(1); run <= 12; run++ {
+			h.setRun(ciFakeRun(run, "test", "main", fmt.Sprintf("c%d", run), "completed", "success", 1,
+				created, baseline.Add(-4*time.Minute), baseline.Add(time.Minute), ciRunURL(h.project, run)))
+		}
+		for _, run := range []int64{100, 101} {
+			h.setRun(ciFakeRun(run, "test", "main", "cSkip", "completed", "success", 1,
+				created, baseline.Add(-4*time.Minute), baseline.Add(time.Minute), ciRunURL(h.project, run)))
+		}
+
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		budget := newCIFetchBudget(h.m, in)
+		result, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err != nil {
+			t.Fatalf("step 3: %v", err)
+		}
+		wantOrder := []int64{1, 2, 5, 3, 4, 6, 7, 8, 9, 10}
+		if !slices.Equal(result.Removed, wantOrder) {
+			t.Errorf("removed = %v, want %v", result.Removed, wantOrder)
+		}
+		if len(result.Attempts) != len(wantOrder) {
+			t.Errorf("attempts = %d, want %d", len(result.Attempts), len(wantOrder))
+		}
+		if budget.attempt != 10 || budget.jobs != 0 || budget.list != 0 {
+			t.Errorf("budget counts = list %d attempt %d jobs %d, want 0 10 0", budget.list, budget.attempt, budget.jobs)
+		}
+		requests := ciHistoryRequestDescriptions(h)
+		if len(requests) != len(wantOrder) {
+			t.Fatalf("requests = %v, want %d", requests, len(wantOrder))
+		}
+		for i, run := range wantOrder {
+			want := fmt.Sprintf("/repos/example/app/actions/runs/%d", run)
+			if requests[i] != want {
+				t.Errorf("request %d = %q, want %q", i, requests[i], want)
+			}
+		}
+
+		applyCIHistoryStep3(t, h.m, h.id, result)
+		remaining := ciHistoryTrackedIDs(t, h.m, h.id)
+		remainingSet := make(map[int64]struct{}, len(remaining))
+		for _, id := range remaining {
+			remainingSet[id] = struct{}{}
+		}
+		for _, want := range []int64{11, 12, 100, 101} {
+			if _, ok := remainingSet[want]; !ok {
+				t.Errorf("remaining tracked = %v, want run %d", remaining, want)
+			}
+		}
+		if len(remaining) != 4 {
+			t.Errorf("remaining tracked = %v, want 4 rows", remaining)
+		}
+	})
+
+	t.Run("404 removes without attempts", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		h := newCIHistoryHarness(t, baseline, since)
+		created := baseline.Add(-time.Hour)
+		seedCITracked(t, h.m, h.id, ciTrackedRow{Run: 50, Commit: "c50", CreatedAt: created})
+
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		budget := newCIFetchBudget(h.m, in)
+		result, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err != nil {
+			t.Fatalf("step 3: %v", err)
+		}
+		if !slices.Equal(result.Removed, []int64{50}) || len(result.Attempts) != 0 || len(result.LastRead) != 0 {
+			t.Errorf("result = %+v, want only run 50 removed", result)
+		}
+		if budget.attempt != 1 || budget.jobs != 0 {
+			t.Errorf("budget counts = attempt %d jobs %d, want 1 0", budget.attempt, budget.jobs)
+		}
+		applyCIHistoryStep3(t, h.m, h.id, result)
+		if ids := ciHistoryTrackedIDs(t, h.m, h.id); len(ids) != 0 {
+			t.Errorf("tracked after 404 = %v, want none", ids)
+		}
+		if count := ciHistoryAttemptCount(t, h.m, h.id); count != 0 {
+			t.Errorf("attempts after 404 = %d, want 0", count)
+		}
+	})
+
+	t.Run("in progress updates last read", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		h := newCIHistoryHarness(t, baseline, since)
+		created := baseline.Add(-time.Hour)
+		trackedAt := baseline.Add(-30 * time.Minute)
+		seedCITracked(t, h.m, h.id, ciTrackedRow{Run: 60, Commit: "c60", CreatedAt: created, TrackedAt: trackedAt})
+		h.setRun(ciFakeRun(60, "test", "main", "c60", "in_progress", "", 1,
+			created, baseline.Add(-5*time.Minute), baseline.Add(-4*time.Minute), ciRunURL(h.project, 60)))
+		h.clock.Advance(10 * time.Minute)
+		now := h.clock.Now()
+
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = now
+		budget := newCIFetchBudget(h.m, in)
+		result, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err != nil {
+			t.Fatalf("step 3: %v", err)
+		}
+		if len(result.Removed) != 0 || len(result.Attempts) != 0 || len(result.LastRead) != 1 ||
+			result.LastRead[0].Run != 60 || !result.LastRead[0].At.Equal(now) {
+			t.Errorf("result = %+v", result)
+		}
+		applyCIHistoryStep3(t, h.m, h.id, result)
+		ciHistoryRead(t, h.m, func(tx *gorm.DB) error {
+			row, ok, err := loadCITrackedRun(tx, h.id, 60)
+			if err != nil {
+				return err
+			}
+			if !ok || !row.LastReadAt.Equal(now) || !row.TrackedAt.Equal(trackedAt) {
+				t.Errorf("tracked row = %+v ok %v", row, ok)
+			}
+			return nil
+		})
+	})
+
+	t.Run("completed reads attempts after last written", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		h := newCIHistoryHarness(t, baseline, since)
+		created := baseline.Add(-time.Hour)
+		seedCITracked(t, h.m, h.id, ciTrackedRow{Run: 70, Commit: "c70", CreatedAt: created})
+		seedCIAttempts(t, h.m, h.id, ciAttemptRow{
+			Run: 70, Attempt: 1, Commit: "c70", CreatedAt: created,
+			StartedAt: created.Add(time.Minute), FinishedAt: baseline.Add(-30 * time.Minute),
+			Conclusion: "success", URL: ciRunURL(h.project, 70),
+		})
+		h.setRun(ciFakeRun(70, "test", "main", "c70", "completed", "failure", 2,
+			created, baseline.Add(time.Minute), baseline.Add(2*time.Minute), ciRunURL(h.project, 70),
+			ciFakeJob("deploy", "completed", "failure", baseline.Add(2*time.Minute))))
+
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		budget := newCIFetchBudget(h.m, in)
+		result, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err != nil {
+			t.Fatalf("step 3: %v", err)
+		}
+		if !slices.Equal(result.Removed, []int64{70}) || len(result.Attempts) != 1 {
+			t.Fatalf("result = %+v, want one attempt and removed run 70", result)
+		}
+		outcome := result.Attempts[0]
+		if outcome.Attempt.Attempt != 2 || !outcome.Result || outcome.Attempt.Conclusion != "failure" ||
+			!outcome.Attempt.FinishedAt.Equal(baseline.Add(2*time.Minute)) ||
+			!slices.Equal(outcome.Attempt.FailedJobs, []string{"deploy"}) {
+			t.Errorf("outcome = %+v", outcome)
+		}
+		if budget.attempt != 1 || budget.jobs != 1 {
+			t.Errorf("budget counts = attempt %d jobs %d, want 1 1", budget.attempt, budget.jobs)
+		}
+		applyCIHistoryStep3(t, h.m, h.id, result)
+		ciHistoryRead(t, h.m, func(tx *gorm.DB) error {
+			rows, err := loadCIAttemptsByRun(tx, h.id, 70)
+			if err != nil {
+				return err
+			}
+			if len(rows) != 2 || rows[1].Attempt != 2 || !slices.Equal(rows[1].FailedJobs, []string{"deploy"}) {
+				t.Errorf("stored attempts = %+v", rows)
+			}
+			return nil
+		})
+	})
+
+	t.Run("waiting approval completes then reprocesses failed completion", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		h := newCIHistoryHarness(t, baseline, since)
+		created := baseline.Add(-time.Hour)
+		seedCITracked(t, h.m, h.id, ciTrackedRow{Run: 80, Commit: "c80", CreatedAt: created})
+		doneAt := baseline.Add(15 * time.Second)
+		h.setRun(ciFakeRun(80, "deploy-workflow", "main", "c80", "waiting", "", 1,
+			created, baseline.Add(-time.Minute), baseline.Add(-time.Minute), ciRunURL(h.project, 80),
+			ciFakeJob("deploy", "waiting", "", time.Time{}),
+			ciFakeJob("test", "completed", "success", doneAt)))
+
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		budget := newCIFetchBudget(h.m, in)
+		result, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err != nil {
+			t.Fatalf("step 3 first round: %v", err)
+		}
+		if len(result.Removed) != 0 || len(result.LastRead) != 1 || len(result.Attempts) != 1 {
+			t.Fatalf("first result = %+v", result)
+		}
+		outcome := result.Attempts[0]
+		if outcome.Attempt.Attempt != 1 || !outcome.Result || outcome.Attempt.Conclusion != "success" ||
+			!outcome.Attempt.FinishedAt.Equal(doneAt) || len(outcome.Attempt.FailedJobs) != 0 {
+			t.Errorf("waiting effective attempt = %+v", outcome)
+		}
+		if budget.attempt != 1 || budget.jobs != 1 {
+			t.Errorf("first budget = attempt %d jobs %d, want 1 1", budget.attempt, budget.jobs)
+		}
+		applyCIHistoryStep3(t, h.m, h.id, result)
+
+		h.clock.Advance(time.Minute)
+		in = ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		budget = newCIFetchBudget(h.m, in)
+		second, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err != nil {
+			t.Fatalf("step 3 second round: %v", err)
+		}
+		if len(second.Attempts) != 0 || len(second.Removed) != 0 || len(second.LastRead) != 1 {
+			t.Errorf("second result = %+v, want no new attempt and last read update", second)
+		}
+		applyCIHistoryStep3(t, h.m, h.id, second)
+		if count := ciHistoryAttemptCount(t, h.m, h.id); count != 1 {
+			t.Errorf("attempt count = %d, want 1", count)
+		}
+
+		completedAt := baseline.Add(2 * time.Minute)
+		h.setRun(ciFakeRun(80, "deploy-workflow", "main", "c80", "completed", "failure", 1,
+			created, baseline.Add(-time.Minute), completedAt, ciRunURL(h.project, 80),
+			ciFakeJob("deploy", "completed", "failure", completedAt),
+			ciFakeJob("test", "completed", "success", doneAt)))
+		in = ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		budget = newCIFetchBudget(h.m, in)
+		third, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err != nil {
+			t.Fatalf("step 3 third round: %v", err)
+		}
+		if !slices.Equal(third.Removed, []int64{80}) || len(third.Attempts) != 1 {
+			t.Fatalf("third result = %+v, want failed attempt reprocessed and run removed", third)
+		}
+		failed := third.Attempts[0]
+		if !failed.Result || failed.Attempt.Conclusion != "failure" ||
+			!failed.Attempt.FinishedAt.Equal(completedAt) ||
+			!slices.Equal(failed.Attempt.FailedJobs, []string{"deploy"}) {
+			t.Errorf("completed failure attempt = %+v", failed)
+		}
+		applyCIHistoryStep3(t, h.m, h.id, third)
+		if ids := ciHistoryTrackedIDs(t, h.m, h.id); len(ids) != 0 {
+			t.Errorf("tracked after completion = %v, want none", ids)
+		}
+		ciHistoryRead(t, h.m, func(tx *gorm.DB) error {
+			rows, err := loadCIAttemptsByRun(tx, h.id, 80)
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 || rows[0].Conclusion != "failure" ||
+				!rows[0].FinishedAt.Equal(completedAt) ||
+				!slices.Equal(rows[0].FailedJobs, []string{"deploy"}) {
+				t.Errorf("stored attempt = %+v", rows)
+			}
+			return nil
+		})
+	})
+
+	t.Run("waiting without effective end keeps tracking", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		h := newCIHistoryHarness(t, baseline, since)
+		created := baseline.Add(-time.Hour)
+		seedCITracked(t, h.m, h.id,
+			ciTrackedRow{Run: 81, Commit: "c81", CreatedAt: created},
+			ciTrackedRow{Run: 82, Commit: "c82", CreatedAt: created},
+		)
+		h.setRun(ciFakeRun(81, "test", "main", "c81", "waiting", "", 1,
+			created, baseline.Add(-time.Minute), baseline.Add(-time.Minute), ciRunURL(h.project, 81),
+			ciFakeJob("deploy", "waiting", "", time.Time{})))
+		updated82 := baseline.Add(time.Minute)
+		h.setRun(ciFakeRun(82, "test", "main", "c82", "waiting", "", 2,
+			created, baseline.Add(-time.Minute), updated82, ciRunURL(h.project, 82),
+			ciFakeJob("deploy", "waiting", "", time.Time{})))
+
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		budget := newCIFetchBudget(h.m, in)
+		result, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err != nil {
+			t.Fatalf("step 3: %v", err)
+		}
+		if len(result.Removed) != 0 || len(result.LastRead) != 2 {
+			t.Errorf("result = %+v, want both runs still tracked", result)
+		}
+		if len(result.Attempts) != 1 || result.Attempts[0].Attempt.Run != 82 ||
+			result.Attempts[0].Attempt.Conclusion != "" ||
+			!result.Attempts[0].Attempt.FinishedAt.Equal(updated82) || !result.Attempts[0].Result {
+			t.Errorf("attempts = %+v, want inconclusive attempt 2 for run 82 only", result.Attempts)
+		}
+		applyCIHistoryStep3(t, h.m, h.id, result)
+		if ids := ciHistoryTrackedIDs(t, h.m, h.id); len(ids) != 2 {
+			t.Errorf("tracked = %v, want both runs", ids)
+		}
+	})
+
+	t.Run("non 404 failure fails without writes", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		h := newCIHistoryHarness(t, baseline, since)
+		created := baseline.Add(-time.Hour)
+		seedCITracked(t, h.m, h.id,
+			ciTrackedRow{Run: 90, Commit: "c90", CreatedAt: created},
+			ciTrackedRow{Run: 91, Commit: "c91", CreatedAt: created},
+		)
+		h.setRun(ciFakeRun(90, "test", "main", "c90", "completed", "success", 1,
+			created, baseline.Add(-time.Minute), baseline.Add(time.Minute), ciRunURL(h.project, 90)))
+		h.setRun(ciFakeRun(91, "test", "main", "c91", "completed", "success", 1,
+			created, baseline.Add(-time.Minute), baseline.Add(time.Minute), ciRunURL(h.project, 91)))
+		h.gh.Fail(fakegithub.Fault{
+			Kind: "server-error", Path: "/repos/example/app/actions/runs/91", Times: 1,
+		})
+
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		budget := newCIFetchBudget(h.m, in)
+		result, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err == nil {
+			t.Fatal("step 3 error = nil, want failure")
+		}
+		ciRequireReadError(t, err)
+		if len(result.Attempts) != 0 || len(result.LastRead) != 0 || len(result.Removed) != 0 {
+			t.Errorf("result = %+v, want zero on failure", result)
+		}
+		ciHistoryRead(t, h.m, func(tx *gorm.DB) error {
+			rows, loadErr := loadCITracked(tx, h.id)
+			if loadErr != nil {
+				return loadErr
+			}
+			if len(rows) != 2 {
+				t.Errorf("tracked = %+v, want both rows unchanged", rows)
+			}
+			return nil
+		})
+		if count := ciHistoryAttemptCount(t, h.m, h.id); count != 0 {
+			t.Errorf("attempt count = %d, want 0", count)
+		}
+	})
+}
+
+func TestCIHistoryAttemptFetch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("classification follows baseline and carried rules", func(t *testing.T) {
+		t.Parallel()
+
+		baseline := ciBaselineInfo{State: ciBaselineValid, Baseline: ciAt(10)}
+		before, after := ciAt(5), ciAt(20)
+		attempt := func(number int, finished time.Time) ciAttemptRow {
+			return ciAttemptRow{Run: 1, Attempt: number, Commit: "c", FinishedAt: finished}
+		}
+		cases := []struct {
+			name    string
+			row     ciAttemptRow
+			carried *ciCarriedRow
+			want    bool
+		}{
+			{"normal before baseline", attempt(1, before), nil, false},
+			{"normal at baseline", attempt(1, baseline.Baseline), nil, true},
+			{"normal after baseline", attempt(1, after), nil, true},
+			{"truncated before baseline", attempt(1, before), &ciCarriedRow{Listing: ciCarriedListingTruncated}, false},
+			{"truncated after baseline", attempt(1, after), &ciCarriedRow{Listing: ciCarriedListingTruncated}, false},
+			{"carried announced covers attempt", attempt(2, before), &ciCarriedRow{Listing: ciCarriedListingDone, Announced: 2}, false},
+			{"carried announced below attempt", attempt(3, before), &ciCarriedRow{Listing: ciCarriedListingDone, Announced: 2}, true},
+			{"carried after baseline", attempt(1, after), &ciCarriedRow{Listing: ciCarriedListingDone, Announced: 5}, true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := ciAttemptIsResult(tc.row, baseline, tc.carried); got != tc.want {
+					t.Errorf("ciAttemptIsResult = %v, want %v", got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("history storage helpers and ordering", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		h := newCIHistoryHarness(t, baseline, since)
+		created := baseline.Add(-time.Hour)
+		seedCIAttempts(t, h.m, h.id, ciAttemptRow{
+			Run: 7, Attempt: 1, Commit: "c1", CreatedAt: created,
+			StartedAt: created.Add(time.Minute), FinishedAt: created.Add(2 * time.Minute),
+			Conclusion: "failure", FailedJobs: []string{"a", "b"}, URL: "u1",
+		})
+		seedCIAttempts(t, h.m, h.id, ciAttemptRow{
+			Run: 7, Attempt: 1, Commit: "c1", CreatedAt: created,
+			StartedAt: created.Add(time.Minute), FinishedAt: created.Add(3 * time.Minute),
+			Conclusion: "success", URL: "u2",
+		})
+		seedCIAttempts(t, h.m, h.id,
+			ciAttemptRow{Run: 7, Attempt: 2, Commit: "c1", CreatedAt: created, FinishedAt: created.Add(4 * time.Minute), Conclusion: "success"},
+			ciAttemptRow{Run: 8, Attempt: 1, Commit: "c1", CreatedAt: created, FinishedAt: created.Add(5 * time.Minute), Conclusion: "success"},
+		)
+		ciHistoryRead(t, h.m, func(tx *gorm.DB) error {
+			row, ok, err := loadCIAttempt(tx, h.id, 7, 1)
+			if err != nil {
+				return err
+			}
+			if !ok || row.Conclusion != "success" || !row.FinishedAt.Equal(created.Add(3*time.Minute)) ||
+				len(row.FailedJobs) != 0 || row.URL != "u2" {
+				t.Errorf("upserted attempt = %+v ok %v", row, ok)
+			}
+			rows, err := loadCIAttemptsByCommit(tx, h.id, "c1")
+			if err != nil {
+				return err
+			}
+			if len(rows) != 3 || rows[0].Attempt != 1 || rows[1].Attempt != 2 || rows[2].Run != 8 {
+				t.Errorf("attempts by commit = %+v", rows)
+			}
+			maxAttempt, err := loadMaxCIAttempt(tx, h.id, 7)
+			if err != nil {
+				return err
+			}
+			if maxAttempt != 2 {
+				t.Errorf("max attempt run 7 = %d, want 2", maxAttempt)
+			}
+			exists, err := ciAttemptExists(tx, h.id, 7, 1)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				t.Error("ciAttemptExists run 7 attempt 1 = false")
+			}
+			exists, err = ciAttemptExists(tx, h.id, 9, 1)
+			if err != nil {
+				return err
+			}
+			if exists {
+				t.Error("ciAttemptExists unknown = true")
+			}
+			return nil
+		})
+		if count := ciHistoryAttemptCount(t, h.m, h.id); count != 3 {
+			t.Errorf("attempt count = %d, want 3 unique rows", count)
+		}
+
+		t0, t1, t2 := baseline.Add(10*time.Minute), baseline.Add(20*time.Minute), baseline.Add(30*time.Minute)
+		seedCITracked(t, h.m, h.id,
+			ciTrackedRow{Run: 20, Commit: "c2", CreatedAt: baseline.Add(-time.Hour)},
+			ciTrackedRow{Run: 10, Commit: "c2", CreatedAt: baseline.Add(-2 * time.Hour), TrackedAt: t1, LastReadAt: t2},
+			ciTrackedRow{Run: 11, Commit: "c2", CreatedAt: baseline.Add(-2 * time.Hour), TrackedAt: t1, LastReadAt: t2},
+			ciTrackedRow{Run: 12, Commit: "c2", CreatedAt: baseline.Add(-2 * time.Hour), TrackedAt: t1, LastReadAt: t1},
+		)
+		ciHistoryRead(t, h.m, func(tx *gorm.DB) error {
+			rows, err := loadCITracked(tx, h.id)
+			if err != nil {
+				return err
+			}
+			got := make([]int64, len(rows))
+			for i, row := range rows {
+				got[i] = row.Run
+			}
+			if !slices.Equal(got, []int64{20, 12, 10, 11}) {
+				t.Errorf("tracked order = %v, want [20 12 10 11]", got)
+			}
+			pending, err := loadCITrackedPendingByCommit(tx, h.id, "c2")
+			if err != nil {
+				return err
+			}
+			if len(pending) != 1 || pending[0].Run != 20 {
+				t.Errorf("pending by commit = %+v, want run 20", pending)
+			}
+			row, ok, err := loadCITrackedRun(tx, h.id, 10)
+			if err != nil {
+				return err
+			}
+			if !ok || !row.CreatedAt.Equal(baseline.Add(-2*time.Hour)) || !row.TrackedAt.Equal(t1) || !row.LastReadAt.Equal(t2) {
+				t.Errorf("tracked run 10 = %+v ok %v", row, ok)
+			}
+			return nil
+		})
+		snapshotWrite(t, h.m, h.id, func(w *snapshotWriter) error {
+			if err := w.UpdateCITracked(ciTrackedRow{
+				Run: 10, Commit: "c2b", CreatedAt: t0, TrackedAt: t1, LastReadAt: t0,
+			}); err != nil {
+				return err
+			}
+			if err := w.SetCITrackedLastRead(20, t2); err != nil {
+				return err
+			}
+			return w.DeleteCITracked(11)
+		})
+		ciHistoryRead(t, h.m, func(tx *gorm.DB) error {
+			row, ok, err := loadCITrackedRun(tx, h.id, 10)
+			if err != nil {
+				return err
+			}
+			if !ok || row.Commit != "c2b" || !row.CreatedAt.Equal(t0) || !row.LastReadAt.Equal(t0) {
+				t.Errorf("updated tracked run 10 = %+v ok %v", row, ok)
+			}
+			row, ok, err = loadCITrackedRun(tx, h.id, 20)
+			if err != nil {
+				return err
+			}
+			if !ok || !row.LastReadAt.Equal(t2) {
+				t.Errorf("last read run 20 = %+v ok %v", row, ok)
+			}
+			if _, ok, err = loadCITrackedRun(tx, h.id, 11); err != nil || ok {
+				t.Errorf("deleted run 11 present = %v err %v", ok, err)
+			}
+			return nil
+		})
+
+		seedCICarried(t, h.m, h.id,
+			ciCarriedRow{Commit: "cA", CreatedAt: created.Add(-time.Hour), Announced: 1, Listing: ciCarriedListingOpen, ListFailedAt: t1, ListFailures: 2},
+			ciCarriedRow{Commit: "cB", CreatedAt: created, Announced: 0, Listing: ciCarriedListingDone},
+			ciCarriedRow{Commit: "cDonePending", CreatedAt: created, Listing: ciCarriedListingDone},
+			ciCarriedRow{Commit: "cDoneRead", CreatedAt: created, Listing: ciCarriedListingDone},
+			ciCarriedRow{Commit: "cTrunc", CreatedAt: created, Listing: ciCarriedListingTruncated},
+		)
+		seedCITracked(t, h.m, h.id,
+			ciTrackedRow{Run: 30, Commit: "cDonePending", CreatedAt: created},
+			ciTrackedRow{Run: 31, Commit: "cDoneRead", CreatedAt: created, LastReadAt: t1},
+		)
+		ciHistoryRead(t, h.m, func(tx *gorm.DB) error {
+			rows, err := loadCICarriedRows(tx, h.id)
+			if err != nil {
+				return err
+			}
+			if len(rows) != 5 || rows[0].Commit != "cA" || rows[1].Commit != "cB" {
+				t.Errorf("carried rows = %+v", rows)
+			}
+			row, ok, err := loadCICarriedByCommit(tx, h.id, "cA")
+			if err != nil {
+				return err
+			}
+			if !ok || row.Announced != 1 || row.Listing != ciCarriedListingOpen ||
+				!row.ListFailedAt.Equal(t1) || row.ListFailures != 2 {
+				t.Errorf("carried cA = %+v ok %v", row, ok)
+			}
+			unfinished, err := loadUnfinishedCICarriedCommits(tx, h.id)
+			if err != nil {
+				return err
+			}
+			want := map[string]struct{}{"cA": {}, "cDonePending": {}}
+			if !reflect.DeepEqual(unfinished, want) {
+				t.Errorf("unfinished carried = %v, want %v", unfinished, want)
+			}
+			return nil
+		})
+		snapshotWrite(t, h.m, h.id, func(w *snapshotWriter) error {
+			return w.UpdateCICarried(ciCarriedRow{
+				Commit: "cA", Announced: 3, Listing: ciCarriedListingDone, ListFailedAt: t2, ListFailures: 4,
+			})
+		})
+		ciHistoryRead(t, h.m, func(tx *gorm.DB) error {
+			row, ok, err := loadCICarriedByCommit(tx, h.id, "cA")
+			if err != nil {
+				return err
+			}
+			if !ok || row.Announced != 3 || row.Listing != ciCarriedListingDone ||
+				!row.ListFailedAt.Equal(t2) || row.ListFailures != 4 ||
+				!row.CreatedAt.Equal(created.Add(-time.Hour)) {
+				t.Errorf("updated carried cA = %+v ok %v", row, ok)
+			}
+			return nil
+		})
+		for _, tc := range []struct {
+			listing string
+			pending int
+			want    bool
+		}{
+			{ciCarriedListingOpen, 0, true},
+			{ciCarriedListingDone, 0, false},
+			{ciCarriedListingDone, 1, true},
+			{ciCarriedListingTruncated, 1, false},
+		} {
+			if got := ciCarriedListingUnfinished(tc.listing, tc.pending); got != tc.want {
+				t.Errorf("ciCarriedListingUnfinished(%q, %d) = %v, want %v", tc.listing, tc.pending, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("attempt jobs paginate with page parameter", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		h := newCIHistoryHarness(t, baseline, since)
+		created := baseline.Add(-time.Hour)
+		jobs := make([]fakegithub.Job, 0, 150)
+		for i := range 150 {
+			conclusion := "success"
+			if i == 149 {
+				conclusion = "failure"
+			}
+			jobs = append(jobs, ciFakeJob(fmt.Sprintf("job-%03d", i), "completed", conclusion, baseline.Add(time.Minute)))
+		}
+		h.setRun(ciFakeRun(100, "test", "main", "c100", "completed", "failure", 1,
+			created, baseline.Add(-time.Minute), baseline.Add(time.Minute), ciRunURL(h.project, 100), jobs...))
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		budget := newCIFetchBudget(h.m, in)
+		gotJobs, err := h.m.fetchCIAttemptJobs(t.Context(), Project{Name: h.project}, 100, 1, budget)
+		if err != nil {
+			t.Fatalf("fetch attempt jobs: %v", err)
+		}
+		if len(gotJobs) != 150 || gotJobs[0].Name != "job-000" || gotJobs[149].Name != "job-149" {
+			t.Errorf("jobs = len %d first %q last %q", len(gotJobs), gotJobs[0].Name, gotJobs[len(gotJobs)-1].Name)
+		}
+		if budget.jobs != 2 {
+			t.Errorf("job requests = %d, want 2", budget.jobs)
+		}
+		requests := ciHistoryRequestDescriptions(h)
+		if len(requests) != 2 {
+			t.Fatalf("requests = %v, want 2 pages", requests)
+		}
+		for i, req := range requests {
+			if !strings.HasPrefix(req, "/repos/example/app/actions/runs/100/attempts/1/jobs?") {
+				t.Errorf("request %d = %q, want attempt 1 jobs path", i, req)
+			}
+			if !strings.Contains(req, "per_page=100") || !strings.Contains(req, fmt.Sprintf("page=%d", i+1)) {
+				t.Errorf("request %d = %q, want per_page=100 page=%d", i, req, i+1)
+			}
+			if strings.Contains(req, "filter=") {
+				t.Errorf("request %d = %q, must not use filter=latest", i, req)
+			}
+		}
+	})
+
+	t.Run("attempt and job fetch errors propagate with no result", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		oldCreated := since.Add(-48 * time.Hour)
+
+		t.Run("attempt error", func(t *testing.T) {
+			t.Parallel()
+			h := newCIHistoryHarness(t, baseline, since)
+			h.setRun(ciFakeRun(200, "test", "main", "c200", "completed", "success", 2,
+				oldCreated, baseline.Add(time.Hour), baseline.Add(2*time.Hour), ciRunURL(h.project, 200)))
+			h.gh.SetRunAttempt(h.project, 200, 1,
+				ciFakeRun(200, "test", "main", "c200", "completed", "success", 1,
+					oldCreated, oldCreated.Add(time.Minute), oldCreated.Add(2*time.Minute), ciRunURL(h.project, 200)))
+			h.gh.Inject(fakegithub.Fault{
+				Endpoint: "GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}",
+				Status:   500,
+			})
+			in := ciHistoryRoundInput(t, h.m, h.id)
+			in.startedAt = h.clock.Now()
+			budget := newCIFetchBudget(h.m, in)
+			result, err := h.m.fetchCIHistoryStep2(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+			if err == nil {
+				t.Fatal("step 2 error = nil, want attempt fetch failure")
+			}
+			ciRequireReadError(t, err)
+			if len(result.Runs) != 0 || len(result.Attempts) != 0 || len(result.Tracked) != 0 {
+				t.Errorf("result = %+v, want zero on failure", result)
+			}
+			if budget.list != 1 || budget.attempt != 1 || budget.jobs != 0 {
+				t.Errorf("budget = list %d attempt %d jobs %d, want 1 1 0", budget.list, budget.attempt, budget.jobs)
+			}
+			if count := ciHistoryAttemptCount(t, h.m, h.id); count != 0 {
+				t.Errorf("attempt count = %d, want 0", count)
+			}
+		})
+
+		t.Run("job error", func(t *testing.T) {
+			t.Parallel()
+			h := newCIHistoryHarness(t, baseline, since)
+			h.setRun(ciFakeRun(201, "test", "main", "c201", "completed", "failure", 1,
+				oldCreated, baseline.Add(time.Hour), baseline.Add(2*time.Hour), ciRunURL(h.project, 201),
+				ciFakeJob("build", "completed", "failure", baseline.Add(2*time.Hour))))
+			h.gh.Inject(fakegithub.Fault{
+				Endpoint: "GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs",
+				Status:   500,
+			})
+			in := ciHistoryRoundInput(t, h.m, h.id)
+			in.startedAt = h.clock.Now()
+			budget := newCIFetchBudget(h.m, in)
+			result, err := h.m.fetchCIHistoryStep2(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+			if err == nil {
+				t.Fatal("step 2 error = nil, want job fetch failure")
+			}
+			ciRequireReadError(t, err)
+			if len(result.Attempts) != 0 || len(result.Tracked) != 0 {
+				t.Errorf("result = %+v, want zero on failure", result)
+			}
+			if budget.list != 1 || budget.attempt != 0 || budget.jobs != 1 {
+				t.Errorf("budget = list %d attempt %d jobs %d, want 1 0 1", budget.list, budget.attempt, budget.jobs)
+			}
+			if count := ciHistoryAttemptCount(t, h.m, h.id); count != 0 {
+				t.Errorf("attempt count = %d, want 0", count)
+			}
+		})
+	})
+}
+
+func TestCIHistoryBudget(t *testing.T) {
+	t.Parallel()
+
+	t.Run("already timed out makes no requests", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		h := newCIHistoryHarness(t, baseline, since)
+		created := baseline.Add(-time.Hour)
+		seedCITracked(t, h.m, h.id, ciTrackedRow{Run: 1, Commit: "c1", CreatedAt: created})
+		h.setRun(ciFakeRun(1, "test", "main", "c1", "completed", "success", 1,
+			created, baseline.Add(-time.Minute), baseline.Add(time.Minute), ciRunURL(h.project, 1)))
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now().Add(-61 * time.Second)
+		budget := newCIFetchBudget(h.m, in)
+		step2, err := h.m.fetchCIHistoryStep2(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err != nil {
+			t.Fatalf("step 2: %v", err)
+		}
+		if len(step2.Runs) != 0 || len(step2.Attempts) != 0 || len(step2.Tracked) != 0 {
+			t.Errorf("step 2 result = %+v, want empty", step2)
+		}
+		step3, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err != nil {
+			t.Fatalf("step 3: %v", err)
+		}
+		if len(step3.Attempts) != 0 || len(step3.LastRead) != 0 || len(step3.Removed) != 0 {
+			t.Errorf("step 3 result = %+v, want empty", step3)
+		}
+		if requests := h.gh.Requests(); len(requests) != 0 {
+			t.Errorf("requests = %v, want none", ciHistoryRequestDescriptions(h))
+		}
+		if budget.list != 0 || budget.attempt != 0 || budget.jobs != 0 {
+			t.Errorf("budget = list %d attempt %d jobs %d, want all zero", budget.list, budget.attempt, budget.jobs)
+		}
+		if ids := ciHistoryTrackedIDs(t, h.m, h.id); !slices.Equal(ids, []int64{1}) {
+			t.Errorf("tracked = %v, want run 1 unchanged", ids)
+		}
+	})
+
+	t.Run("step 3 finishes started run across 60 seconds", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		h := newCIHistoryHarness(t, baseline, since)
+		created := baseline.Add(-time.Hour)
+		seedCITracked(t, h.m, h.id,
+			ciTrackedRow{Run: 1, Commit: "c1", CreatedAt: created},
+			ciTrackedRow{Run: 2, Commit: "c2", CreatedAt: created},
+			ciTrackedRow{Run: 3, Commit: "c3", CreatedAt: created},
+		)
+		for run := int64(1); run <= 3; run++ {
+			h.setRun(ciFakeRun(run, "test", "main", fmt.Sprintf("c%d", run), "completed", "failure", 1,
+				created, baseline.Add(-time.Minute), baseline.Add(time.Minute), ciRunURL(h.project, run),
+				ciFakeJob("build", "completed", "failure", baseline.Add(time.Minute))))
+		}
+		var once sync.Once
+		budget, advance := newCIHistoryClockBudget(h.clock.Now())
+		h.gh.KillAt("GET /repos/{owner}/{repo}/actions/runs/{run_id}", fakegithub.HookBefore, func() {
+			once.Do(func() { advance(61 * time.Second) })
+		})
+
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		result, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err != nil {
+			t.Fatalf("step 3: %v", err)
+		}
+		if !budget.timedOut() {
+			t.Fatalf("budget elapsed = %v, want timed out", budget.elapsed())
+		}
+		if !slices.Equal(result.Removed, []int64{1}) || len(result.Attempts) != 1 {
+			t.Errorf("result = %+v, want only run 1 finished", result)
+		}
+		if result.Attempts[0].Attempt.Run != 1 || !result.Attempts[0].Result ||
+			!slices.Equal(result.Attempts[0].Attempt.FailedJobs, []string{"build"}) {
+			t.Errorf("attempts = %+v, want run 1 failed result", result.Attempts)
+		}
+		if budget.list != 0 || budget.attempt != 1 || budget.jobs != 1 {
+			t.Errorf("budget = list %d attempt %d jobs %d, want 0 1 1", budget.list, budget.attempt, budget.jobs)
+		}
+		requests := ciHistoryRequestDescriptions(h)
+		if !ciHistoryHasRequest(requests, "/repos/example/app/actions/runs/1") ||
+			!ciHistoryHasRequest(requests, "/repos/example/app/actions/runs/1/attempts/1/jobs?page=1&per_page=100") {
+			t.Errorf("requests = %v, want run 1 single run and jobs", requests)
+		}
+		if ciHistoryHasPrefix(requests, "/repos/example/app/actions/runs/2") ||
+			ciHistoryHasPrefix(requests, "/repos/example/app/actions/runs/3") {
+			t.Errorf("requests = %v, must not start run 2 or 3 after timeout", requests)
+		}
+		applyCIHistoryStep3(t, h.m, h.id, result)
+		if ids := ciHistoryTrackedIDs(t, h.m, h.id); len(ids) != 2 {
+			t.Errorf("tracked = %v, want runs 2 and 3", ids)
+		}
+	})
+
+	t.Run("step 2 stops starting further runs after 60 seconds", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		created := since.Add(-48 * time.Hour)
+		h := newCIHistoryHarness(t, baseline, since)
+		for run := int64(10); run <= 11; run++ {
+			h.setRun(ciFakeRun(run, "test", "main", fmt.Sprintf("c%d", run), "completed", "failure", 2,
+				created, baseline.Add(time.Hour), baseline.Add(2*time.Hour), ciRunURL(h.project, run),
+				ciFakeJob("build", "completed", "failure", baseline.Add(2*time.Hour))))
+			h.gh.SetRunAttempt(h.project, run, 1,
+				ciFakeRun(run, "test", "main", fmt.Sprintf("c%d", run), "completed", "success", 1,
+					created, created.Add(time.Minute), created.Add(2*time.Minute), ciRunURL(h.project, run)))
+		}
+		var once sync.Once
+		budget, advance := newCIHistoryClockBudget(h.clock.Now())
+		h.gh.KillAt("GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}", fakegithub.HookBefore, func() {
+			once.Do(func() { advance(61 * time.Second) })
+		})
+
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		result, err := h.m.fetchCIHistoryStep2(t.Context(), in, inspectCIBaseline(in.Positions), budget)
+		if err != nil {
+			t.Fatalf("step 2: %v", err)
+		}
+		if !budget.timedOut() {
+			t.Fatalf("budget elapsed = %v, want timed out", budget.elapsed())
+		}
+		if len(result.Attempts) != 2 {
+			t.Fatalf("attempts = %+v, want only run 10 attempts", result.Attempts)
+		}
+		for _, outcome := range result.Attempts {
+			if outcome.Attempt.Run != 10 {
+				t.Errorf("attempt = %+v, want only run 10", outcome.Attempt)
+			}
+		}
+		if budget.list != 1 || budget.attempt != 1 || budget.jobs != 1 {
+			t.Errorf("budget = list %d attempt %d jobs %d, want 1 1 1", budget.list, budget.attempt, budget.jobs)
+		}
+		requests := ciHistoryRequestDescriptions(h)
+		if ciHistoryHasPrefix(requests, "/repos/example/app/actions/runs/11") {
+			t.Errorf("requests = %v, must not start run 11 after timeout", requests)
+		}
+		applyCIHistoryStep2(t, h.m, h.id, result)
+		if count := ciHistoryAttemptCount(t, h.m, h.id); count != 2 {
+			t.Errorf("attempt count = %d, want 2 for run 10", count)
+		}
+	})
+
+	t.Run("round input receives source started time", func(t *testing.T) {
+		t.Parallel()
+
+		clk := testclock.New(testSnapshotStart)
+		m := openModule(t, Options{Clock: clk, PollInterval: time.Minute})
+		id := addProject(t, m, Project{
+			Name: "example/app", Target: "main", Baseline: "base", RegisteredAt: testSnapshotStart,
+		}, "/clone")
+		gotStarted := make(chan time.Time, 1)
+		m.register(part{
+			source: SourceRemote,
+			name:   "capture",
+			read: func(ctx context.Context, in roundInput) (apply, error) {
+				gotStarted <- in.startedAt
+				return nil, nil
+			},
+		})
+		in := ciHistoryRoundInput(t, m, id)
+		result := m.runSourceRound(t.Context(), id, in, SourceRemote, m.parts, roundOptions{}, slog.Default())
+		if result.err != nil {
+			t.Fatalf("runSourceRound: %v", result.err)
+		}
+		select {
+		case started := <-gotStarted:
+			if !started.Equal(clk.Now()) || started.IsZero() {
+				t.Errorf("part startedAt = %v, want %v", started, clk.Now())
+			}
+		default:
+			t.Fatal("part did not record startedAt")
 		}
 	})
 }

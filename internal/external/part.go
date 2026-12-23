@@ -26,6 +26,7 @@ type roundInput struct {
 	Clones    []cloneRow
 	Positions positions
 	Snapshot  Facts
+	startedAt time.Time
 }
 
 type apply func(w *snapshotWriter) error
