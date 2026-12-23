@@ -591,6 +591,111 @@ export function createController(options = {}) {
     return Number.isFinite(width) && width <= NARROW_PROJECT_WIDTH;
   }
 
+  function projectNavMetrics() {
+    const width = Number(win && win.innerWidth);
+    let gap = 2;
+    const container = doc.getElementById("projects");
+    if (container && typeof win.getComputedStyle === "function") {
+      const style = win.getComputedStyle(container);
+      const parsed = parseFloat(style.columnGap || style.gap || "");
+      if (Number.isFinite(parsed)) {
+        gap = parsed;
+      }
+    }
+    let fontSize = 13;
+    let paddingX = 20;
+    let fontFamily = "system-ui, -apple-system, sans-serif";
+    const link = container && typeof container.querySelector === "function"
+      ? container.querySelector(".nav-link")
+      : null;
+    if (link && typeof win.getComputedStyle === "function") {
+      const style = win.getComputedStyle(link);
+      const parsedSize = parseFloat(style.fontSize);
+      if (Number.isFinite(parsedSize)) {
+        fontSize = parsedSize;
+      }
+      paddingX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      if (style.fontFamily) {
+        fontFamily = style.fontFamily;
+      }
+    } else if (Number.isFinite(width)) {
+      // Fallback values mirror the breakpoints in style.css.
+      if (width <= 520) {
+        fontSize = 12;
+        paddingX = 0;
+      } else if (width <= 760) {
+        fontSize = 12;
+        paddingX = 8;
+      } else if (width <= 900) {
+        fontSize = 12;
+        paddingX = 8;
+      } else if (width <= 1100) {
+        fontSize = 12;
+        paddingX = 14;
+      } else {
+        fontSize = 13;
+        paddingX = 20;
+      }
+      if (doc.body && typeof win.getComputedStyle === "function") {
+        const bodyFont = win.getComputedStyle(doc.body).fontFamily;
+        if (bodyFont) {
+          fontFamily = bodyFont;
+        }
+      }
+    }
+    return { gap, fontSize, paddingX, fontFamily };
+  }
+
+  let measurementCanvas = null;
+
+  function measureProjectLabel(text, fontSize, fontFamily) {
+    const value = String(text);
+    if (!measurementCanvas && doc && typeof doc.createElement === "function") {
+      measurementCanvas = doc.createElement("canvas");
+    }
+    const context = measurementCanvas && typeof measurementCanvas.getContext === "function"
+      ? measurementCanvas.getContext("2d")
+      : null;
+    if (context) {
+      context.font = `${fontSize}px ${fontFamily}`;
+      const measured = context.measureText(value).width;
+      if (Number.isFinite(measured)) {
+        return measured;
+      }
+    }
+    return value.length * fontSize * 0.62;
+  }
+
+  function projectNavAvailableWidth() {
+    const header = typeof doc.querySelector === "function" ? doc.querySelector("header.topbar") : null;
+    if (!header || typeof win.getComputedStyle !== "function") {
+      return null;
+    }
+    const headerStyle = win.getComputedStyle(header);
+    const paddingLeft = parseFloat(headerStyle.paddingLeft) || 0;
+    const paddingRight = parseFloat(headerStyle.paddingRight) || 0;
+    const gap = parseFloat(headerStyle.columnGap || headerStyle.gap || "") || 0;
+    let used = 0;
+    let visibleCount = 0;
+    const children = header.children ? Array.from(header.children) : [];
+    for (const child of children) {
+      const style = win.getComputedStyle(child);
+      if (style.display === "none") {
+        continue;
+      }
+      visibleCount += 1;
+      if (child.id === "projects") {
+        continue;
+      }
+      used += child.getBoundingClientRect().width;
+    }
+    const contentWidth = Number.isFinite(header.clientWidth)
+      ? header.clientWidth - paddingLeft - paddingRight
+      : Number(win.innerWidth) - paddingLeft - paddingRight;
+    const available = contentWidth - used - gap * Math.max(0, visibleCount - 1);
+    return Number.isFinite(available) && available > 0 ? available - 8 : 0;
+  }
+
   function projectsNeedSelect(projects, selected) {
     if (projects.length > PROJECT_LINK_LIMIT) {
       return true;
@@ -606,15 +711,36 @@ export function createController(options = {}) {
     if (!Number.isFinite(width)) {
       return false;
     }
-    let chars = "All projects".length;
+    const metrics = projectNavMetrics();
+    const labels = [t("All projects")];
     for (const project of projects) {
-      chars += project.length;
+      labels.push(project);
     }
-    const compact = width <= 1100;
-    const estimated = chars * (compact ? 6.2 : 7.4) + linkCount * (compact ? 8 : 10);
-    const fixed = compact ? 450 : 700;
-    return estimated > Math.max(0, width - fixed);
+    let needed = metrics.gap * Math.max(0, labels.length - 1);
+    for (const label of labels) {
+      needed += measureProjectLabel(label, metrics.fontSize, metrics.fontFamily) + metrics.paddingX + 2;
+    }
+    const measured = projectNavAvailableWidth();
+    const fallback = Math.max(0, width - (width <= 900 ? 340 : width <= 1100 ? 560 : 700));
+    const budget = measured !== null ? measured : fallback;
+    return needed > budget;
   }
+
+  function currentProjectControl() {
+    const projects = projectList();
+    const selected = canonicalProject(state.project, projects);
+    const hasData = state.raw !== null || state.model !== null || state.unknownProject || state.noProjects
+      || state.projects.length > 0;
+    if (!hasData) {
+      return "links";
+    }
+    if (projects.length <= 1 && selected === "") {
+      return "label";
+    }
+    return projectsNeedSelect(projects, selected) ? "select" : "links";
+  }
+
+  let renderedProjectControl = "";
 
   function renderProjects(projects) {
     const container = doc.getElementById("projects");
@@ -626,6 +752,7 @@ export function createController(options = {}) {
     const hasData = state.raw !== null || state.model !== null || state.unknownProject || state.noProjects
       || state.projects.length > 0;
     if (!hasData) {
+      renderedProjectControl = "links";
       const link = make("a", "nav-link", t("All projects"));
       link.setAttribute("href", urlFor({ project: "" }));
       link.setAttribute("data-focus-key", "project:all");
@@ -637,18 +764,21 @@ export function createController(options = {}) {
       return;
     }
     if (projects.length <= 1 && selected === "") {
+      renderedProjectControl = "label";
       const label = projects.length === 1 ? projects[0] : t("No projects registered");
       const tag = make("span", "project-only", label);
-      tag.setAttribute("title", projects.length === 1 ? projects[0] : "");
+      tag.setAttribute("title", label);
       replaceChildren(container, [tag]);
       return;
     }
     if (projectsNeedSelect(projects, selected)) {
+      renderedProjectControl = "select";
       const select = make("select", "project-select");
       select.setAttribute("aria-label", t("Project"));
       select.setAttribute("data-focus-key", "project-select");
-      const all = make("option", null, t("All projects ({n})", { n: projects.length }));
+      const all = make("option", null, t("All projects"));
       all.setAttribute("value", "");
+      all.setAttribute("title", t("All projects"));
       if (selected === "") {
         all.setAttribute("selected", "");
       }
@@ -656,14 +786,17 @@ export function createController(options = {}) {
       for (const project of projects) {
         const option = make("option", null, project);
         option.setAttribute("value", project);
+        option.setAttribute("title", project);
         if (selected === project) {
           option.setAttribute("selected", "");
         }
         select.appendChild(option);
       }
+      select.setAttribute("title", selected === "" ? t("All projects") : selected);
       replaceChildren(container, [select]);
       return;
     }
+    renderedProjectControl = "links";
     const nodes = [];
     const allLink = make("a", "nav-link", t("All projects"));
     allLink.setAttribute("href", urlFor({ project: "" }));
@@ -722,19 +855,33 @@ export function createController(options = {}) {
     replaceChildren(container, nodes);
   }
 
+  function setToolLabel(button, text) {
+    if (!button) {
+      return;
+    }
+    const label = typeof button.querySelector === "function" ? button.querySelector(".tool-label") : null;
+    if (label) {
+      setTextIfChanged(label, text);
+    } else {
+      setTextIfChanged(button, text);
+    }
+  }
+
   function renderHeader() {
     const header = typeof doc.querySelector === "function" ? doc.querySelector("header") : null;
     const active = doc.activeElement;
     const activeKey = focusKey(active);
     const hadHeaderFocus = Boolean(active && header && header.contains(active));
+    const projectsContainer = doc.getElementById("projects");
+    const hadProjectsFocus = Boolean(active && projectsContainer && projectsContainer.contains(active));
 
     const skip = typeof doc.querySelector === "function" ? doc.querySelector(".skip-link") : null;
     if (skip) {
       setTextIfChanged(skip, t("Skip to content"));
     }
 
-    renderProjects(projectList());
     renderViewsNav();
+    renderProjects(projectList());
 
     const controls = typeof doc.querySelector === "function" ? doc.querySelector(".refresh-controls") : null;
     if (controls) {
@@ -742,12 +889,13 @@ export function createController(options = {}) {
     }
     const toggle = doc.getElementById("refresh-toggle");
     if (toggle) {
-      setTextIfChanged(toggle, t(state.paused ? "Resume refresh" : "Pause refresh"));
+      setToolLabel(toggle, t(state.paused ? "Resume refresh" : "Pause refresh"));
       toggle.setAttribute("aria-pressed", state.paused ? "true" : "false");
+      toggle.setAttribute("data-paused", state.paused ? "true" : "false");
     }
     const nowButton = doc.getElementById("refresh-now");
     if (nowButton) {
-      setTextIfChanged(nowButton, t("Refresh now"));
+      setToolLabel(nowButton, t("Refresh now"));
     }
     const language = doc.getElementById("language");
     if (language) {
@@ -775,6 +923,26 @@ export function createController(options = {}) {
       const next = findFocusKey(activeKey);
       if (next && next !== doc.activeElement) {
         focusNode(next);
+        return;
+      }
+    }
+    if (hadProjectsFocus) {
+      const selected = canonicalProject(state.project, projectList());
+      const candidates = [
+        renderedProjectControl === "select" ? "project-select" : "",
+        selected === "" ? "project:all" : `project:${selected}`,
+        "project:all",
+        "project-select",
+      ];
+      for (const key of candidates) {
+        if (!key) {
+          continue;
+        }
+        const next = findFocusKey(key);
+        if (next && next !== doc.activeElement) {
+          focusNode(next);
+          break;
+        }
       }
     }
   }
@@ -1547,6 +1715,9 @@ export function createController(options = {}) {
 
   function handleResize() {
     if (stopped) {
+      return;
+    }
+    if (currentProjectControl() === renderedProjectControl) {
       return;
     }
     renderHeader();

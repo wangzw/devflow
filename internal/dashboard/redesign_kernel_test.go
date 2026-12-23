@@ -2,6 +2,8 @@ package dashboard
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,14 @@ import (
 
 	"github.com/wangzw/devflow/internal/testkit/browser"
 )
+
+func jsonQuoteSlice(values []string) string {
+	encoded, err := json.Marshal(values)
+	if err != nil {
+		return "[]"
+	}
+	return string(encoded)
+}
 
 type redesignKernelCheckResult struct {
 	Failures []string `json:"failures"`
@@ -33,7 +43,7 @@ func openRedesignKernelTestPage(t *testing.T, actions ...chromedp.Action[chromed
 	}
 	files := http.FileServerFS(WebFS())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/harness" {
+		if r.URL.Path == "/redesign/harness" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = io.WriteString(w, index)
 			return
@@ -48,7 +58,7 @@ func openRedesignKernelTestPage(t *testing.T, actions ...chromedp.Action[chromed
 			t.Fatalf("failed to install kernel page script: %v", err)
 		}
 	}
-	if _, err := chromedp.Run(ctx, chromedp.Navigate(server.URL+"/harness")); err != nil {
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(server.URL+"/redesign/harness")); err != nil {
 		t.Fatalf("failed to open kernel harness page: %v", err)
 	}
 	return ctx
@@ -668,6 +678,9 @@ func TestRedesignKernel(t *testing.T) {
 	})
 
 	ctx := openRedesignKernelTestPage(t)
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 900)); err != nil {
+		t.Fatalf("setting kernel test viewport: %v", err)
+	}
 
 	t.Run("initial load and observe requests", func(t *testing.T) {
 		evaluateRedesignKernelChecks(t, ctx, `
@@ -1223,19 +1236,47 @@ func TestRedesignKernel(t *testing.T) {
     pending.report[0].resolve(jsonResponse(200, reportBody([reportTarget("release/v1", [landing(42)])])));
     pending.train[0].resolve(jsonResponse(200, trainBody("release/v1")));
     await h.flush();
+    eq(await detailWork, null, mode + ": late detail resolves null after transition");
     eq(pending.train.length, 1, mode + ": late fleet result starts no detail after transition");
     eq(document.getElementById("status").dataset.state, expectedState, mode + ": late results keep transition state");
     eq(h.counts.builds, buildsAfterTransition, mode + ": late results do not render");
     eq(h.observeCalls().length, observeCount, mode + ": late results send no observe requests");
     eq(h.dashboardCalls().length, dashboardCount, mode + ": transition sends no unexpected dashboard request");
 
+    const afterTransitionDetail = h.ctx.ensureTrainDetail("example/app", "release/v1");
+    await h.flush();
+    eq(pending.train.length, 1, mode + ": ensureTrainDetail after transition sends no detail request");
+    eq(await Promise.race([afterTransitionDetail, Promise.resolve("pending")]), null,
+      mode + ": ensureTrainDetail after transition returns null");
+    eq(h.observeCalls().length, observeCount, mode + ": ensureTrainDetail after transition sends no observe calls");
+
     dashboardMode = "ok";
     controller.refreshNow();
     await h.flush();
     eq(document.getElementById("status").dataset.state, "ok", mode + ": recovery status");
     check(document.querySelector('[data-block-key="view"]') !== null, mode + ": recovery shows view");
-    check(h.fleetCalls().length >= 2, mode + ": recovery starts a new fleet round");
-    check(h.reportCalls().length >= 2, mode + ": recovery starts a new report round");
+    eq(pending.fleet.length, 2, mode + ": recovery starts a new fleet round");
+    eq(pending.report.length, 2, mode + ": recovery starts a new report round");
+    pending.fleet[1].resolve(jsonResponse(200, fleetBody([fleetTarget("release/v1", 1, 0)])));
+    pending.report[1].resolve(jsonResponse(200, reportBody([reportTarget("release/v1", [landing(77)])])));
+    await h.flush();
+    eq(pending.train.length, 2, mode + ": recovery starts a new detail round");
+    check(h.lastModel && h.lastModel.trains[0] && h.lastModel.trains[0].targets[0] &&
+      h.lastModel.trains[0].targets[0].detail === null,
+      mode + ": recovery model keeps no late detail in observe cache");
+    const recoveryText = document.getElementById("content").textContent || "";
+    check(recoveryText.includes("target:release/v1"), mode + ": recovery renders fleet before detail");
+    check(!recoveryText.includes("detail=head-release/v1"),
+      mode + ": recovery does not render late detail before it resolves");
+    pending.train[1].resolve(jsonResponse(200, trainBody("release/v1")));
+    await h.flush();
+    const recoveredText = document.getElementById("content").textContent || "";
+    check(recoveredText.includes("landing:release/v1:77"), mode + ": recovery report renders landings");
+    check(recoveredText.includes("detail=head-release/v1"), mode + ": recovery detail renders on completion");
+    check(h.lastModel && h.lastModel.trains[0] && h.lastModel.trains[0].targets[0] &&
+      h.lastModel.trains[0].targets[0].detail &&
+      h.lastModel.trains[0].targets[0].detail.head === "head-release/v1",
+      mode + ": recovery model includes the new detail");
     await h.cleanup();
   };
   await exerciseTransition("unknown");
@@ -2483,7 +2524,7 @@ func TestRedesignKernel(t *testing.T) {
   eq(select.getAttribute("data-focus-key"), "project-select", "project select focus key");
   eq(select.getAttribute("aria-label"), "Project", "project select aria label");
   eq(Array.from(select.options).map((option) => option.value), ["", "p1", "p2", "p3", "p4", "p5"], "project option values");
-  eq(select.options[0].textContent, "All projects (5)", "all projects option text");
+  eq(select.options[0].textContent, "All projects", "all projects option text");
   check(select.options[0].selected, "all projects selected");
   eq(document.querySelector('#views [data-focus-key="nav:stats"]').getAttribute("aria-current"), "page", "view kept with select");
   eq(document.querySelector('#views [data-focus-key="nav:replay"]').getAttribute("href"), "/replay/", "replay href without project");
@@ -2507,7 +2548,7 @@ func TestRedesignKernel(t *testing.T) {
   const beforeLang = h.dashboardCalls().length;
   document.querySelector('#language [data-focus-key="language:zh"]').click();
   await h.flush();
-  eq(projectsNav.querySelector("select").options[0].textContent, "全部项目（5 个）", "zh all projects option");
+  eq(projectsNav.querySelector("select").options[0].textContent, "全部项目", "zh all projects option");
   eq(projectsNav.querySelector("select").value, "p3", "zh keeps select value");
   eq(document.querySelector('#views [data-focus-key="nav:stats"]').textContent, "统计", "zh keeps view tab");
   eq(h.dashboardCalls().length, beforeLang, "select language switch does not fetch");
@@ -3086,6 +3127,367 @@ func TestRedesignKernel(t *testing.T) {
     check(Array.isArray(blocks), "blocks returns array for " + view.key);
     eq(blocks.length, 0, "blocks is empty for " + view.key);
   }
+`)
+	})
+}
+
+const redesignKernelHeaderChecksJS = `
+  const visibleHeaderControls = () => Array.from(document.querySelectorAll(
+    "#projects a, #projects select, #views a, #refresh-toggle, #refresh-now, #language button, .brand"
+  )).filter((element) => {
+    const style = getComputedStyle(element);
+    const rect = element.getBoundingClientRect();
+    return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
+  });
+  const checkHeaderLayout = (prefix) => {
+    const header = document.querySelector("header.topbar");
+    check(document.documentElement.scrollWidth <= window.innerWidth + 1,
+      prefix + " document overflow " + document.documentElement.scrollWidth + ">" + window.innerWidth);
+    check(header.scrollWidth <= header.clientWidth + 1,
+      prefix + " header overflow " + header.scrollWidth + ">" + header.clientWidth);
+    check(getComputedStyle(header).flexWrap === "nowrap", prefix + " topbar wrap");
+    const headerHeight = header.getBoundingClientRect().height;
+    check(headerHeight <= 64, prefix + " header height " + headerHeight);
+    const controls = visibleHeaderControls();
+    const centers = controls.map((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.top + rect.height / 2;
+    });
+    const spread = centers.length > 0 ? Math.max(...centers) - Math.min(...centers) : 0;
+    check(spread <= 4, prefix + " control rows spread " + spread);
+    const sorted = controls.slice().sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    for (let i = 0; i < sorted.length; i += 1) {
+      const element = sorted[i];
+      const rect = element.getBoundingClientRect();
+      const key = element.getAttribute("data-focus-key") || element.className || element.tagName;
+      check(rect.width >= 24 && rect.height >= 32,
+        prefix + " target size " + key + " " + rect.width + "x" + rect.height);
+      check(rect.left >= 3.5 && rect.right <= window.innerWidth - 3.5
+        && rect.top >= 3.5 && rect.bottom <= window.innerHeight - 3.5,
+        prefix + " control rect " + key + " " + JSON.stringify([rect.left, rect.top, rect.right, rect.bottom]));
+      if (i > 0) {
+        const previous = sorted[i - 1];
+        const previousRect = previous.getBoundingClientRect();
+        check(previousRect.right <= rect.left + 0.75,
+          prefix + " control overlap " + (previous.getAttribute("data-focus-key") || "") + " -> " + key
+            + " " + previousRect.right + ">" + rect.left);
+      }
+    }
+    for (const element of Array.from(document.querySelectorAll(
+      "header .brand, #projects .nav-link, #projects .project-only, #projects select, #views .nav-link, .badge, #status, #status-time, .tool, .seg"
+    ))) {
+      const style = getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      if (style.display === "none" || (rect.width === 0 && rect.height === 0)) {
+        continue;
+      }
+      const size = parseFloat(style.fontSize);
+      check(Number.isFinite(size) && size >= 12,
+        prefix + " readable font " + (element.id || element.className) + " " + style.fontSize);
+    }
+    return { header, headerHeight, controls };
+  };
+  const selectTextMetrics = (select) => {
+    const style = getComputedStyle(select);
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    context.font = style.fontSize + " " + style.fontFamily;
+    const labels = Array.from(select.options).map((option) => option.textContent);
+    const maxWidth = Math.max(...labels.map((label) => context.measureText(label).width));
+    const appearance = style.appearance || style.webkitAppearance || "";
+    const allowance = appearance === "none" ? 4 : 28;
+    return { maxWidth, allowance, textWidth: context.measureText(labels[0]).width };
+  };
+  const emptyHeaderViews = ["now", "work", "audit", "stats"].map((key) => ({
+    key,
+    label: key === "now" ? "Now" : key === "work" ? "Work" : key === "audit" ? "Audit" : "Stats",
+    badge() { return null; },
+    blocks() { return []; },
+  }));
+`
+
+func TestRedesignKernelProjectNavLayout(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignKernelTestPage(t)
+	longNames := []string{
+		"example/alpha-service",
+		"example/beta-service",
+		"example/gamma-service",
+		"example/delta-service",
+	}
+	cases := []struct {
+		width int
+		count int
+	}{
+		{820, 2}, {820, 3}, {820, 4},
+		{1100, 2}, {1100, 3}, {1100, 4},
+		{1101, 3}, {1101, 4},
+		{1280, 3}, {1280, 4},
+		{1366, 3}, {1366, 4},
+		{1440, 3}, {1440, 4},
+	}
+	for _, tc := range cases {
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(tc.width), 900)); err != nil {
+			t.Fatalf("setting viewport %d: %v", tc.width, err)
+		}
+		body := fmt.Sprintf(redesignKernelHeaderChecksJS+`
+  const projects = %s.slice(0, %d);
+  const h = makeHarness();
+  h.setResponder(baseResponder({ raw: baseRaw({ projects }) }));
+  const controller = h.create();
+  controller.start();
+  await h.flush();
+  const projectsNav = document.getElementById("projects");
+  const select = projectsNav.querySelector("select.project-select");
+  check(Boolean(select), "expected select at %d with %d long projects");
+  eq(projectsNav.querySelectorAll("a").length, 0, "select replaces all project links");
+  if (select) {
+    const labels = ["All projects", ...projects];
+    eq(Array.from(select.options).map((option) => option.textContent), labels, "option labels stay complete");
+    eq(Array.from(select.options).map((option) => option.value), ["", ...projects], "option values stay complete");
+    eq(Array.from(select.options).map((option) => option.getAttribute("title") || ""), labels,
+      "option titles stay complete");
+    eq(select.getAttribute("aria-label"), "Project", "select aria label");
+    eq(select.title, "All projects", "select title starts at all projects");
+    eq(select.scrollWidth <= select.clientWidth + 1, true, "select has no horizontal overflow");
+    const metrics = selectTextMetrics(select);
+    check(select.clientWidth - metrics.allowance >= metrics.maxWidth,
+      "select shows full option labels: client " + select.clientWidth + " allowance " + metrics.allowance
+        + " text " + metrics.maxWidth);
+    select.value = projects[0];
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await h.flush();
+    const selected = projectsNav.querySelector("select.project-select");
+    check(Boolean(selected), "select remains after switching project");
+    eq(selected.value, projects[0], "select keeps selected project");
+    eq(selected.title, projects[0], "select title carries full selected project");
+  }
+  checkHeaderLayout("width %d count %d");
+  await h.cleanup();
+`, jsonQuoteSlice(longNames), tc.count, tc.width, tc.count, tc.width, tc.count)
+		evaluateRedesignKernelChecks(t, ctx, body)
+	}
+}
+
+func TestRedesignKernelNarrowProjectLabels(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignKernelTestPage(t)
+	longProjects := []string{
+		"example/alpha-service",
+		"example/beta-service",
+		"example/gamma-service",
+		"example/delta-service",
+	}
+	for _, width := range []int{360, 400, 520, 760} {
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
+			t.Fatalf("setting viewport %d: %v", width, err)
+		}
+		body := fmt.Sprintf(redesignKernelHeaderChecksJS+`
+  const projects = %s;
+  const h = makeHarness();
+  h.setResponder(baseResponder({ raw: baseRaw({ projects }) }));
+  const controller = h.create({ views: emptyHeaderViews });
+  controller.start();
+  await h.flush();
+  const projectsNav = document.getElementById("projects");
+  const select = projectsNav.querySelector("select.project-select");
+  check(Boolean(select), "narrow long projects use select at %d");
+  if (select) {
+    eq(Array.from(select.options).map((option) => option.textContent), ["All projects", ...projects],
+      "narrow select options stay complete");
+    eq(select.getAttribute("aria-label"), "Project", "narrow select aria label");
+    eq(select.title, "All projects", "narrow select default title");
+    eq(select.scrollWidth <= select.clientWidth + 1, true, "narrow select has no horizontal overflow");
+    const metrics = selectTextMetrics(select);
+    check(select.clientWidth - metrics.allowance >= metrics.textWidth,
+      "narrow select shows its default label: client " + select.clientWidth + " allowance " + metrics.allowance
+        + " text " + metrics.textWidth);
+    if (%d >= 520) {
+      check(select.clientWidth - metrics.allowance >= metrics.maxWidth,
+        "wide narrow select shows its longest option: client " + select.clientWidth + " allowance " + metrics.allowance
+          + " text " + metrics.maxWidth);
+    }
+    select.value = projects[0];
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await h.flush();
+    const selected = projectsNav.querySelector("select.project-select");
+    check(Boolean(selected), "narrow select remains after switching");
+    eq(selected.value, projects[0], "narrow select keeps selected value");
+    eq(selected.title, projects[0], "narrow select exposes full selected label in title");
+    eq(Array.from(selected.options).map((option) => option.textContent), ["All projects", ...projects],
+      "narrow select keeps full option labels");
+  }
+  checkHeaderLayout("narrow select width %d");
+  await h.cleanup();
+
+  const single = makeHarness();
+  single.setResponder(baseResponder({ raw: baseRaw({ projects: ["example/alpha-service"] }) }));
+  const singleController = single.create({ views: emptyHeaderViews });
+  singleController.start();
+  await single.flush();
+  const singleNav = document.getElementById("projects");
+  const singleLabel = singleNav.querySelector(".project-only");
+  check(Boolean(singleLabel), "single project uses project-only at %d");
+  eq(singleNav.querySelector("select"), null, "single project has no select");
+  eq(singleNav.querySelectorAll("a").length, 0, "single project has no links");
+  eq(singleLabel.textContent, "example/alpha-service", "single project label text");
+  eq(singleLabel.getAttribute("title"), "example/alpha-service", "single project full title");
+  check(singleLabel.scrollWidth <= singleLabel.clientWidth + 1,
+    "single project label has no horizontal overflow: " + singleLabel.scrollWidth + ">" + singleLabel.clientWidth);
+  checkHeaderLayout("single project width %d");
+  await single.cleanup();
+
+  const none = makeHarness();
+  none.setResponder(baseResponder({ raw: baseRaw({ projects: [] }) }));
+  const noneController = none.create({ views: emptyHeaderViews });
+  noneController.start();
+  await none.flush();
+  const noneLabel = document.querySelector("#projects .project-only");
+  check(Boolean(noneLabel), "no projects uses project-only at %d");
+  eq(noneLabel.textContent, "No projects registered", "no projects label text");
+  eq(noneLabel.getAttribute("title"), "No projects registered", "no projects label carries full title");
+  check(noneLabel.scrollWidth <= noneLabel.clientWidth + 1,
+    "no projects label has no horizontal overflow: " + noneLabel.scrollWidth + ">" + noneLabel.clientWidth);
+  checkHeaderLayout("no projects width %d");
+  if (%d == 360) {
+    document.querySelector('#language [data-focus-key="language:zh"]').click();
+    await none.flush();
+    const zhLabel = document.querySelector("#projects .project-only");
+    eq(zhLabel.textContent, "没有登记过项目", "no projects zh label text");
+    eq(zhLabel.getAttribute("title"), "没有登记过项目", "no projects zh label title");
+    check(zhLabel.scrollWidth <= zhLabel.clientWidth + 1, "no projects zh label has no horizontal overflow");
+  }
+  await none.cleanup();
+`, jsonQuoteSlice(longProjects), width, width, width, width, width, width, width, width)
+		evaluateRedesignKernelChecks(t, ctx, body)
+	}
+}
+
+func TestRedesignKernelHeaderResize(t *testing.T) {
+	t.Parallel()
+	t.Run("height only resize keeps header nodes", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 900)); err != nil {
+			t.Fatalf("setting viewport: %v", err)
+		}
+		evaluateRedesignKernelChecks(t, ctx, `
+  const h = makeHarness();
+  h.setResponder(baseResponder({ raw: baseRaw({ projects: ["example/app", "example/web"] }) }));
+  const controller = h.create();
+  controller.start();
+  await h.flush();
+  const projectLink = document.querySelector('#projects [data-focus-key="project:example/app"]');
+  const viewLink = document.querySelector('#views [data-focus-key="nav:work"]');
+  const toolLabel = document.querySelector("#refresh-toggle .tool-label");
+  check(Boolean(projectLink), "baseline project link");
+  check(Boolean(viewLink), "baseline view link");
+  check(Boolean(toolLabel), "baseline tool label");
+  window.__resizeState = { h, controller, projectLink, viewLink, toolLabel };
+`)
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 700)); err != nil {
+			t.Fatalf("setting height viewport: %v", err)
+		}
+		evaluateRedesignKernelChecks(t, ctx, `
+  const state = window.__resizeState;
+  window.dispatchEvent(new Event("resize"));
+  await Promise.resolve();
+  check(document.querySelector('#projects [data-focus-key="project:example/app"]') === state.projectLink,
+    "height-only resize keeps project link node");
+  check(document.querySelector('#views [data-focus-key="nav:work"]') === state.viewLink,
+    "height-only resize keeps view link node");
+  check(document.querySelector("#refresh-toggle .tool-label") === state.toolLabel,
+    "height-only resize keeps tool label node");
+  await state.h.cleanup();
+  delete window.__resizeState;
+`)
+	})
+
+	t.Run("focus migrates across the narrow threshold", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 900)); err != nil {
+			t.Fatalf("setting viewport: %v", err)
+		}
+		evaluateRedesignKernelChecks(t, ctx, `
+  const h = makeHarness({ search: "?project=p2" });
+  h.setResponder(baseResponder({ raw: baseRaw({ projects: ["p1", "p2", "p3", "p4"] }) }));
+  const controller = h.create();
+  controller.start();
+  await h.flush();
+  const link = document.querySelector('#projects [data-focus-key="project:p2"]');
+  check(Boolean(link), "wide narrow-threshold baseline link exists");
+  link.focus();
+  eq(document.activeElement, link, "project link focused before resize");
+  window.__resizeState = { h, controller, link };
+`)
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(500, 900)); err != nil {
+			t.Fatalf("setting narrow viewport: %v", err)
+		}
+		evaluateRedesignKernelChecks(t, ctx, `
+  window.dispatchEvent(new Event("resize"));
+  await Promise.resolve();
+  const select = document.querySelector("#projects select.project-select");
+  check(Boolean(select), "narrow threshold switches links to select");
+  eq(select.value, "p2", "narrow threshold select keeps selected project");
+  eq(document.activeElement, select, "narrow threshold moves focus to select");
+  eq(document.activeElement.getAttribute("data-focus-key"), "project-select", "narrow threshold select focus key");
+`)
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 900)); err != nil {
+			t.Fatalf("restoring wide viewport: %v", err)
+		}
+		evaluateRedesignKernelChecks(t, ctx, `
+  window.dispatchEvent(new Event("resize"));
+  await Promise.resolve();
+  eq(document.querySelector("#projects select"), null, "wide threshold restores project links");
+  const link = document.querySelector('#projects [data-focus-key="project:p2"]');
+  check(Boolean(link), "wide threshold restores selected project link");
+  eq(document.activeElement, link, "wide threshold moves focus back to selected project link");
+  await window.__resizeState.h.cleanup();
+  delete window.__resizeState;
+`)
+	})
+
+	t.Run("focus migrates across the budget threshold", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1440, 900)); err != nil {
+			t.Fatalf("setting viewport: %v", err)
+		}
+		const longProjects = `["example/alpha-01", "example/beta-01"]`
+		evaluateRedesignKernelChecks(t, ctx, fmt.Sprintf(`
+  const h = makeHarness({ search: "?project=example%%2Fbeta-01" });
+  h.setResponder(baseResponder({ raw: baseRaw({ projects: %s }) }));
+  const controller = h.create();
+  controller.start();
+  await h.flush();
+  const link = document.querySelector('#projects [data-focus-key="project:example/beta-01"]');
+  check(Boolean(link), "budget threshold baseline link exists");
+  eq(Boolean(document.querySelector("#projects select")), false, "budget threshold starts with links");
+  link.focus();
+  eq(document.activeElement, link, "budget threshold link focused");
+  window.__resizeState = { h, controller };
+`, longProjects))
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1100, 900)); err != nil {
+			t.Fatalf("setting budget viewport: %v", err)
+		}
+		evaluateRedesignKernelChecks(t, ctx, `
+  window.dispatchEvent(new Event("resize"));
+  await Promise.resolve();
+  const select = document.querySelector("#projects select.project-select");
+  check(Boolean(select), "budget threshold switches links to select");
+  eq(select.value, "example/beta-01", "budget threshold select keeps selected project");
+  eq(document.activeElement, select, "budget threshold moves focus to select");
+`)
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1440, 900)); err != nil {
+			t.Fatalf("restoring budget viewport: %v", err)
+		}
+		evaluateRedesignKernelChecks(t, ctx, `
+  window.dispatchEvent(new Event("resize"));
+  await Promise.resolve();
+  eq(document.querySelector("#projects select"), null, "budget threshold restores links");
+  const link = document.querySelector('#projects [data-focus-key="project:example/beta-01"]');
+  check(Boolean(link), "budget threshold restores selected project link");
+  eq(document.activeElement, link, "budget threshold moves focus back to link");
+  await window.__resizeState.h.cleanup();
+  delete window.__resizeState;
 `)
 	})
 }

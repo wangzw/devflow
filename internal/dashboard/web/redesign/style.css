@@ -7,17 +7,21 @@
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
   min-width: 0;
   max-width: 100%;
   min-height: 56px;
-  padding: 2px 24px;
+  max-height: 64px;
+  padding: 4px 16px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
 
 .brand {
+  display: inline-flex;
   flex: none;
+  align-items: center;
+  min-height: 32px;
   color: var(--ink);
   font-size: 16px;
   font-weight: 700;
@@ -27,23 +31,23 @@
 
 .projects {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
   gap: 4px;
   min-width: 0;
 }
 
 .projects .nav-link {
+  display: inline-flex;
   flex: none;
-  min-width: 0;
-  max-width: 28ch;
-  overflow: hidden;
-  padding: 3px 10px;
+  align-items: center;
+  min-height: 32px;
+  padding: 4px 10px;
   border-radius: 999px;
   color: var(--ink-2);
   font-size: 13px;
+  line-height: 1.2;
   text-decoration: none;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -61,7 +65,7 @@
   flex: 0 1 auto;
   min-width: 0;
   max-width: 240px;
-  min-height: 30px;
+  min-height: 32px;
   padding: 2px 8px;
   border: 1px solid var(--line-strong);
   border-radius: 7px;
@@ -76,32 +80,36 @@
   flex: 0 1 auto;
   min-width: 0;
   max-width: 28ch;
-  overflow: hidden;
-  padding: 3px 10px;
+  padding: 4px 10px;
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--ink-2);
   font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.15;
+  overflow-wrap: break-word;
+  white-space: normal;
 }
 
 .views {
   display: flex;
   flex: none;
-  align-items: stretch;
+  align-items: center;
   gap: 4px;
 }
 
 .views .nav-link {
   display: inline-flex;
+  flex: none;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  min-width: 24px;
   min-height: 44px;
   padding: 0 10px;
   border-bottom: 2px solid transparent;
   border-top: 2px solid transparent;
   color: var(--ink-2);
+  font-size: 13px;
   font-weight: 600;
   text-decoration: none;
   white-space: nowrap;
@@ -144,7 +152,8 @@
 
 .topbar-tools {
   display: flex;
-  flex: 0 1 auto;
+  flex: none;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -195,15 +204,18 @@
 .refresh-controls {
   display: inline-flex;
   flex: none;
+  flex-direction: row;
+  align-items: center;
   gap: 4px;
 }
 
 .tool {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  min-height: 30px;
-  padding: 0 9px;
+  min-height: 32px;
+  padding: 0 10px;
   border: 1px solid var(--line-strong);
   border-radius: 7px;
   background: var(--surface);
@@ -224,9 +236,21 @@
   color: var(--accent);
 }
 
+.tool-icon {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.tool-icon svg {
+  display: block;
+}
+
 .segmented {
   display: inline-flex;
   flex: none;
+  align-items: center;
   padding: 2px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -236,8 +260,11 @@
 .seg {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 2px 10px;
+  min-width: 28px;
+  min-height: 32px;
+  padding: 0 10px;
   border: 0;
   border-radius: 6px;
   background: none;
@@ -254,7 +281,14 @@
 }
 
 .language .seg {
-  padding: 2px 8px;
+  padding: 0 8px;
+}
+
+/* Header controls use an inset ring so a focus outline never lands under a neighbor. */
+.topbar a:focus-visible,
+.topbar button:focus-visible,
+.topbar select:focus-visible {
+  outline-offset: -2px;
 }
 
 main {
@@ -266,86 +300,156 @@ main {
   padding: 16px 24px 72px;
 }
 
+@media (min-width: 1101px) and (max-width: 1200px) {
+  .status-time {
+    display: none;
+  }
+}
+
 @media (max-width: 1100px) {
   .topbar {
-    gap: 6px;
-    min-height: 0;
-    padding: 1px 8px;
+    gap: 8px;
+    min-height: 48px;
+    padding: 4px 12px;
   }
 
   .brand {
-    font-size: 13px;
+    font-size: 14px;
   }
 
-  .projects .nav-link,
-  .project-only {
-    flex: 0 0 auto;
-    padding: 2px;
-    font-size: 10px;
+  .projects {
+    gap: 2px;
+  }
+
+  .projects .nav-link {
+    min-height: 32px;
+    padding: 4px 7px;
+    font-size: 12px;
   }
 
   .project-select {
-    max-width: 140px;
-    min-height: 26px;
-    padding: 1px 4px;
-    font-size: 10px;
+    max-width: 200px;
+    min-height: 32px;
+    padding: 2px 6px;
+    font-size: 12px;
+  }
+
+  .project-only {
+    padding: 4px 7px;
+    font-size: 12px;
+  }
+
+  .views {
+    gap: 2px;
   }
 
   .views .nav-link {
-    gap: 1px;
-    min-height: 40px;
-    padding: 0 3px;
-    font-size: 10px;
+    gap: 4px;
+    min-height: 44px;
+    padding: 0 6px;
+    font-size: 12px;
   }
 
   .topbar-tools {
-    display: grid;
-    flex: none;
-    grid-template-columns: auto;
-    gap: 1px;
+    gap: 6px;
   }
 
   .status-line {
     gap: 4px;
-    line-height: 1.2;
   }
 
   .status {
-    max-width: 12ch;
-    font-size: 11px;
+    max-width: 16ch;
+    font-size: 12px;
   }
 
   .status-time {
-    font-size: 10px;
+    font-size: 12px;
   }
 
   .refresh-controls {
-    gap: 2px;
+    gap: 4px;
   }
 
   .tool {
-    min-height: 18px;
-    padding: 0 4px;
-    font-size: 10px;
-    line-height: 1.2;
+    min-height: 32px;
+    padding: 0 7px;
+    font-size: 12px;
   }
 
   .segmented {
-    padding: 1px;
+    padding: 2px;
   }
 
   .seg,
   .language .seg {
-    padding: 1px 4px;
-    font-size: 10px;
-    line-height: 1.2;
+    min-height: 32px;
+    padding: 0 7px;
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 900px) {
+  .views .nav-link {
+    padding: 0 3px;
+  }
+
+  .status {
+    max-width: 10ch;
+  }
+
+  .tool {
+    min-width: 28px;
+    min-height: 32px;
+    padding: 0;
+    gap: 0;
+  }
+
+  .tool-icon {
+    display: inline-flex;
+    width: 14px;
+    height: 14px;
+  }
+
+  .tool-icon svg {
+    display: block;
+  }
+
+  .tool-icon-play {
+    display: none;
+  }
+
+  .tool[data-paused="true"] .tool-icon-pause {
+    display: none;
+  }
+
+  .tool[data-paused="true"] .tool-icon-play {
+    display: inline-flex;
+  }
+
+  .tool-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    border: 0;
+    white-space: nowrap;
+  }
+
+  .seg,
+  .language .seg {
+    padding: 0 4px;
   }
 }
 
 @media (max-width: 760px) {
   .topbar {
     gap: 4px;
-    padding: 1px 6px;
+    padding: 4px 8px;
   }
 
   .brand {
@@ -353,139 +457,170 @@ main {
   }
 
   .projects {
-    flex: none;
     gap: 2px;
   }
 
-  .projects .nav-link,
-  .project-only {
-    padding: 2px;
-    font-size: 10px;
+  .projects .nav-link {
+    padding: 4px 5px;
   }
 
   .project-select {
-    width: 72px;
-    max-width: 72px;
-    min-height: 24px;
-    padding: 1px 2px;
-    font-size: 10px;
-  }
-
-  .views .nav-link {
-    gap: 1px;
-    min-height: 36px;
-    padding: 0 3px;
-    font-size: 10px;
+    max-width: 220px;
   }
 
   .topbar-tools {
-    margin-left: auto;
-  }
-
-  .status {
-    max-width: 12ch;
-    font-size: 10px;
-  }
-
-  .status-time {
-    font-size: 9px;
+    gap: 4px;
   }
 
   .tool {
-    min-height: 17px;
-    padding: 0 3px;
-    font-size: 9px;
+    padding: 0 5px;
   }
 
   .seg,
   .language .seg {
-    padding: 1px 3px;
-    font-size: 9px;
+    padding: 0 4px;
   }
 }
 
 @media (max-width: 520px) {
   .topbar {
-    gap: 3px;
-    padding: 1px 5px;
+    gap: 1px;
+    padding: 4px 4px;
   }
 
   .projects {
+    position: relative;
+    flex: 1 1 auto;
     gap: 1px;
+    min-width: 0;
+    max-width: 260px;
   }
 
-  .projects .nav-link,
-  .project-only {
-    padding: 1px 2px;
-    font-size: 9px;
+  .projects:has(.project-select)::after {
+    content: "";
+    position: absolute;
+    right: 2px;
+    top: 50%;
+    width: 0;
+    height: 0;
+    border-left: 2px solid transparent;
+    border-right: 2px solid transparent;
+    border-top: 4px solid var(--ink-2);
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
+
+  .projects .nav-link {
+    min-height: 32px;
+    padding: 4px 4px;
   }
 
   .project-only {
-    max-width: 52px;
+    flex: 1 1 auto;
+    max-width: 100%;
+    padding: 2px 2px;
+    border-radius: 8px;
+    line-height: 1.15;
+    overflow-wrap: break-word;
+    white-space: normal;
   }
 
   .project-select {
-    width: 64px;
-    max-width: 64px;
-    min-height: 22px;
-    padding: 1px;
-    font-size: 9px;
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    min-height: 32px;
+    padding: 0 1px;
+    appearance: none;
+    -webkit-appearance: none;
+  }
+
+  .badge {
+    display: none;
+  }
+
+  .views {
+    gap: 0;
   }
 
   .views .nav-link {
-    gap: 0;
-    min-height: 34px;
-    padding: 0 2px;
-    font-size: 9px;
-  }
-
-  .topbar-tools {
-    gap: 0;
+    gap: 1px;
+    min-width: 24px;
+    min-height: 40px;
+    padding: 0;
+    letter-spacing: -0.05em;
   }
 
   .status-line {
-    gap: 2px;
-    line-height: 1.2;
-  }
-
-  .status {
-    max-width: 9ch;
-    font-size: 9px;
-    line-height: 1.2;
-  }
-
-  .status[data-state="stale"],
-  .status[data-state="unknown-project"],
-  .status[data-state="incomplete"] {
-    padding: 1px 4px;
-  }
-
-  .status-time {
-    font-size: 8px;
-    line-height: 1.2;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    border: 0;
+    white-space: nowrap;
   }
 
   .refresh-controls {
-    flex-direction: column;
-    gap: 0;
+    flex-direction: row;
+    gap: 1px;
+  }
+
+  .topbar-tools {
+    gap: 1px;
   }
 
   .tool {
-    min-height: 13px;
-    padding: 0 2px;
-    font-size: 8px;
-    line-height: 1.1;
+    min-width: 24px;
+    min-height: 32px;
+    padding: 0;
+    gap: 0;
+  }
+
+  .tool-icon {
+    display: inline-flex;
+    width: 14px;
+    height: 14px;
+  }
+
+  .tool-icon-play {
+    display: none;
+  }
+
+  .tool[data-paused="true"] .tool-icon-pause {
+    display: none;
+  }
+
+  .tool[data-paused="true"] .tool-icon-play {
+    display: inline-flex;
+  }
+
+  .tool-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    border: 0;
+    white-space: nowrap;
   }
 
   .segmented {
-    padding: 1px;
-    justify-self: start;
+    padding: 0;
   }
 
   .seg,
   .language .seg {
-    padding: 0 2px;
-    font-size: 8px;
-    line-height: 1.1;
+    min-width: 24px;
+    min-height: 32px;
+    padding: 0 1px;
+    gap: 0;
   }
 }
