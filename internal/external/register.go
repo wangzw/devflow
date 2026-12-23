@@ -427,6 +427,9 @@ func (m *module) saveRegistration(ctx context.Context, job registerJob) (Project
 		if err := tx.Create(&record).Error; err != nil {
 			return err
 		}
+		if err := setRegistrationCommentPositions(tx, record.ID, job.now); err != nil {
+			return err
+		}
 		if err := clearOtherProjectClones(tx, record.ID, job.clone); err != nil {
 			return err
 		}

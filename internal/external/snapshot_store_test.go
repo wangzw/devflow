@@ -2315,11 +2315,12 @@ func TestSnapshotRegisterTargetClearsTarget(t *testing.T) {
 				return err
 			}
 			for key, value := range map[string]string{
-				"issues.since":   "i",
-				"comments.since": "c",
-				"pulls.since":    "p",
-				"remote.since":   "r",
-				"clone.since":    "l",
+				"issues.since":      "i",
+				"comments.since":    "c",
+				"comments.baseline": "cb",
+				"pulls.since":       "p",
+				"remote.since":      "r",
+				"clone.since":       "l",
 			} {
 				if err := w.SetPosition(key, value); err != nil {
 					return err
@@ -2399,7 +2400,7 @@ func TestSnapshotRegisterTargetClearsTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readPositionKeys after change: %v", err)
 	}
-	for _, key := range []string{"issues.since", "comments.since", "pulls.since", "remote.since", "clone.since"} {
+	for _, key := range []string{"issues.since", "comments.since", "comments.baseline", "pulls.since", "remote.since", "clone.since"} {
 		if positions[key] == "" {
 			t.Errorf("position %s was cleared by target change", key)
 		}
@@ -2513,13 +2514,14 @@ func TestSnapshotClearTarget(t *testing.T) {
 			return err
 		}
 		for key, value := range map[string]string{
-			"issues.since":   "i",
-			"comments.since": "c",
-			"pulls.since":    "p",
-			"ci.last":        "c1",
-			"ci.processed":   "x",
-			"remote.since":   "r",
-			"clone.since":    "l",
+			"issues.since":      "i",
+			"comments.since":    "c",
+			"comments.baseline": "cb",
+			"pulls.since":       "p",
+			"ci.last":           "c1",
+			"ci.processed":      "x",
+			"remote.since":      "r",
+			"clone.since":       "l",
 		} {
 			if err := w.SetPosition(key, value); err != nil {
 				return err
@@ -2588,7 +2590,7 @@ func TestSnapshotClearTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadRound after clear: %v", err)
 	}
-	for _, key := range []string{"issues.since", "comments.since", "pulls.since", "remote.since", "clone.since"} {
+	for _, key := range []string{"issues.since", "comments.since", "comments.baseline", "pulls.since", "remote.since", "clone.since"} {
 		if got := in.Positions.Get(key); got == "" {
 			t.Errorf("position %s was cleared", key)
 		}

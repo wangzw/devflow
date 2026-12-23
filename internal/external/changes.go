@@ -82,18 +82,24 @@ func (m *module) wake() {
 // passed by value or pointer; a mismatch returns an internal error. Times are
 // stored in UTC.
 func (w *snapshotWriter) Emit(kind string, at time.Time, data any) error {
+	_, err := w.emit(kind, at, data)
+	return err
+}
+
+func (w *snapshotWriter) emit(kind string, at time.Time, data any) (int64, error) {
 	encoded, err := encodeChangeData(kind, data)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if err := w.tx.Exec(
-		`INSERT INTO external_changes (project_id, kind, at, data) VALUES (?, ?, ?, ?)`,
+	var seq int64
+	if err := w.tx.Raw(
+		`INSERT INTO external_changes (project_id, kind, at, data) VALUES (?, ?, ?, ?) RETURNING seq`,
 		w.project, kind, nullableText(timeText(at)), encoded,
-	).Error; err != nil {
-		return err
+	).Scan(&seq).Error; err != nil {
+		return 0, err
 	}
 	w.emitted = true
-	return nil
+	return seq, nil
 }
 
 func encodeChangeData(kind string, data any) (string, error) {
