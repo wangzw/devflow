@@ -375,10 +375,10 @@ func cliFlagLastValue(args []string, name string) string {
 
 func cliStatsArgumentError(args []string, err error) (string, bool) {
 	if cliStatsOriginsSelection(args) && cliFlagPresent(args, "table") &&
-		strings.Contains(err.Error(), "no argument --table") {
+		errors.Is(err, config.ErrUnknownKey) && cliStatsOriginsUnknownFlag(args) == "table" {
 		return statsTableMisuseMessage(cliFlagLastValue(args, "table")), true
 	}
-	if !strings.Contains(err.Error(), "positional argument(s)") {
+	if !errors.Is(err, config.ErrMalformedCommandLine) || cliStatsMalformedFlagSyntax(args) {
 		return "", false
 	}
 	path, extras, ok := cliStatsPositionalExtras(args)
@@ -391,6 +391,52 @@ func cliStatsArgumentError(args []string, err error) (string, bool) {
 	}
 	return fmt.Sprintf("invalid command-line arguments: %s takes no positional arguments (current value %s)",
 		path, strings.Join(quoted, ", ")), true
+}
+
+func cliStatsOriginsUnknownFlag(args []string) string {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return ""
+		}
+		name, _, hasValue := strings.Cut(arg, "=")
+		if strings.HasPrefix(name, "--") && len(name) > 2 {
+			flag := strings.TrimPrefix(name, "--")
+			switch flag {
+			case "project", "from", "to", "format", "config", "help":
+				if !hasValue && cliFlagTakesValue(arg) && i+1 < len(args) {
+					i++
+				}
+				continue
+			}
+			return flag
+		}
+		switch {
+		case arg == "-h":
+		case strings.HasPrefix(arg, "-") && arg != "-":
+			return arg
+		}
+	}
+	return ""
+}
+
+func cliStatsMalformedFlagSyntax(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return false
+		}
+		if strings.HasPrefix(arg, "---") || strings.HasPrefix(arg, "--=") {
+			return true
+		}
+		if cliFlagTakesValue(arg) {
+			if i+1 >= len(args) {
+				return true
+			}
+			i++
+		}
+	}
+	return false
 }
 
 func cliStatsPositionalExtras(args []string) (string, []string, bool) {

@@ -273,6 +273,60 @@ func TestStatsCLIParameterValidation(t *testing.T) {
 	}
 }
 
+// TestStatsCLIArgumentErrorBoundaries checks that real command lines keep missing-value, unknown-flag, table-misuse and syntax diagnostics.
+func TestStatsCLIArgumentErrorBoundaries(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	hits := &atomic.Int64{}
+	cliStatsTestServer(t, http.StatusOK, "application/json", cliStatsTestJSON(t, cliStatsTestReport()), nil, hits)
+
+	cases := []struct {
+		name     string
+		args     []string
+		wants    []string
+		notWants []string
+	}{
+		{
+			name:     "missing value wins over extra positional",
+			args:     []string{"stats", "--project", "example/app", "extra", "--to"},
+			wants:    []string{"--to", "flag needs an argument"},
+			notWants: []string{"takes no positional arguments"},
+		},
+		{
+			name:     "unknown flag before table wins",
+			args:     []string{"stats", "origins", "--nonesuch", "--table", "units"},
+			wants:    []string{"invalid command-line arguments", "--nonesuch"},
+			notWants: []string{"--table is only allowed"},
+		},
+		{
+			name:     "table before unknown flag stays table misuse",
+			args:     []string{"stats", "origins", "--table", "units", "--nonesuch"},
+			wants:    []string{"--table is only allowed", "csv", "units"},
+			notWants: []string{"--nonesuch"},
+		},
+		{
+			name:     "bad flag syntax wins over extra positional",
+			args:     []string{"stats", "--project", "example/app", "extra", "---bad"},
+			wants:    []string{"bad flag syntax", "---bad"},
+			notWants: []string{"takes no positional arguments"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := hits.Load()
+			result := cliRun(tc.args...)
+			cliTestAssertError(t, result, 2, tc.wants...)
+			for _, unwanted := range tc.notWants {
+				if strings.Contains(result.stderr, unwanted) {
+					t.Errorf("stderr = %q, want it not to contain %q", result.stderr, unwanted)
+				}
+			}
+			if got := hits.Load(); got != before {
+				t.Errorf("stub service received %d request(s), want none", got-before)
+			}
+		})
+	}
+}
+
 // TestStatsCLIEnvironmentVariablesAreIgnored checks that defaults and omitted
 // dates come only from flags when DEVFLOW_* variables are set.
 func TestStatsCLIEnvironmentVariablesAreIgnored(t *testing.T) {
