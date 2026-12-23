@@ -85,7 +85,7 @@ Dashboard 首页信息架构为四个视图：Now（默认，`view` 省略或 `v
 Dashboard 的 Now 视图必须有 Needs you 面板：仅在存在没有结果的待定事项时出现在 Now 顶部；按等待时间最久的 3 个全文展开，逐条写明问题、背景、选项、建议、提出人、哪些条目在等和已等多久，不列出异常；其余每个一行可展开查看全文，按每页 10 项展开；不显示条数折叠标题；没有待定事项时不显示本面板。被待定事项挡住的条目仍按 REQ-dashboard-011 在所在视图显示（REQ-dashboard-057、REQ-dashboard-060）。
 
 - **验收**：登记一个属于单元 19 的待定事项，Now 顶部出现 Needs you 并全文显示问题、背景、选项、建议、单元 19 和已经等了多久，不显示异常，没有条数折叠标题；有三个以上待定事项时，等待最久的 3 个全文展开，其余每个一行，点开一项显示全文，超过 10 个时按每页 10 个展开；登记结果之后，这条待定事项从 Needs you 消失，若没有其他待定事项则整个面板不显示；没有待定事项时即使存在异常也不显示 Needs you；被待定事项挡住的条目仍在 Tasks、Work Board 和 Plan 中显示挡住它的原因。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-008
@@ -93,7 +93,7 @@ Dashboard 的 Now 视图必须有 Needs you 面板：仅在存在没有结果的
 Now 视图的 Tasks 面板常驻、不折叠；按任务列出没有结束的任务，先显示 6 个任务，其余按每页 10 个展开并在刷新后保持展开页码（REQ-dashboard-060）；每行写明 issue 链接、标题、owner、进度条、进度条旁与 `aria-label` 分解一致的可见文字明细（例如 `2 done · 1 ready to land · 1 in progress · 2 queued`，没有单元时为 `No units`）、已落地与单元总数的文字，以及任务和其单元上开着的等待记录（REQ-dashboard-020）。渲染这行的单元里有 `blocked` 非空的单元时，摘要显示 `N blocked`，N 是被挡住的不同单元数，为 0 时不显示，“Units without a task”行也按 `active.units` 用同一口径显示；任务行摘要还显示按 Done、Ready to land、In review、In progress、Queued、Other 的次序只列非零列的 `Unit status: ...` 状态明细（任务行用 `all_units`，根级行用 `active.units`，没有单元时省略）。每行可展开查看任务的全部单元及各自的状态、会话、用时或被什么挡住，包括已落地、已完成和撤回的单元；不提供与 Units 视图之间的行内跳转链接。没有任务也没有任务之外的未结束单元时显示 `No open task.`。进度不只靠颜色表达（REQ-dashboard-046）。
 
 - **验收**：任务有六个单元、其中两个已落地，Tasks 常驻 Now 并显示一行：两个已落地和总数 6，进度条分成与六个单元对应的六段并按单元在 Work Board 所在列着色，旁边显示与 `aria-label` 一致的可见文字明细；任务有被挡单元时这一行摘要显示 `N blocked`，与展开后的被挡单元数一致，没有被挡单元时不显示，“Units without a task”行也按同样口径显示并带可见文字明细；展开任务行列出全部六个单元，包括已落地、已完成和撤回的；任务行的摘要显示按列次序排列的非零状态明细（例如 `Unit status: 2 Done, 1 Ready to land, 1 In progress, 2 Queued`），没有单元的根级行不显示状态明细；没有任务时显示 `No open task.`；没有“View units”行内链接；有 16 个任务时先显示 6 个，控件写明剩余数量，每次再显示 10 个，刷新后展开页码保持。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-009
@@ -159,7 +159,7 @@ Decisions 位于 Audit 视图，默认不折叠、不显示条数折叠标题；
 Now 右栏的 Sessions 面板必须用紧凑卡片列出全部会话，需要关注的会话排在前面，不提供健康会话折叠控件；先显示 6 个会话，其余按每页 12 个展开并在刷新和切换语言后保持展开页码（REQ-dashboard-060）；卡片写作为 owner 和 assignee 负责的未结束单元数量、各状态的单元数量、它登记的、不属于任何条目的开着的等待记录、最近一次登记的时间；需要关注的会话（没有收到遥测、有开着的等待记录，或过滤后的 `owner_units`/`assignee_units` 中有 `Returned` 或 `Unboarded` 单元）在每个项目范围内按接口顺序排在其余会话之前，卡片保留（REQ-dashboard-021、REQ-dashboard-022）。没有需要关注的会话时仍列出全部会话；没有会话时显示 `None`。卡片展开明细显示登记名字的时间；可选字段 `last_queried_at` 和 `wake` 存在时显示 `Last queried: <本地时间>`/`Never` 和 `Wake: peers|ineffective|none`，缺失时省略对应元素且不报错、不影响其他内容（REQ-dashboard-053）。
 
 - **验收**：engineer-1 负责两个未结束的单元，卡片显示 owner 和 assignee 的数量、各状态的数量和最近一次登记的时间，不逐条列出单元标题；只登记了名字、还没有登记过账的会话也列出，展开明细显示登记名字的时间；需要关注的会话（无遥测、有等待记录、有 Returned 或 Unboarded 单元）排在其余会话之前，卡片字段和接口顺序不变；超过 6 个会话时先显示 6 个，控件写明剩余数量，每次再显示 12 个，刷新和切换语言后展开页码保持；没有需要关注的会话时全部会话仍可见，没有健康会话折叠控件或“No sessions need attention.”替代列表；没有会话时显示 `None`；`sessions[].last_queried_at`/`wake` 存在时卡片显示 `Last queried`/`Never` 和 `Wake: peers|ineffective|none`，字段缺失时省略对应项、不报错、不影响其他卡片字段。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-017
@@ -199,7 +199,7 @@ Audit 视图的 Decisions 必须标明决定是用户作的还是 Agent 作的�
 不属于任何条目的开着的等待记录，必须显示在 Now 视图 Sessions 面板的登记会话卡片里；有开着的等待记录的会话属于需要关注的会话，排在其余会话之前；Sessions 全部列出，不使用健康会话折叠。
 
 - **验收**：engineer-1 没有负责任何单元，登记一条不属于任何条目的等 architect-a 答复，Sessions 里 engineer-1 的卡片显示这条等待、原因和已经等了多久，并排在需要关注的会话中；结束之后不再显示，排序按关注规则更新；全部会话仍可见。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-022
@@ -207,7 +207,7 @@ Audit 视图的 Decisions 必须标明决定是用户作的还是 Agent 作的�
 会话登记名字之后满 10 分钟，系统仍没有收到它在登记之后发出的遥测时，Now 的 Sessions 必须列出这个会话并在卡片上标出 `No telemetry received`，它没有负责任何单元也一样，并排在其余会话之前。
 
 - **验收**：engineer-1 用启动脚本启动，登记 10 分钟之后没有标记；设了退出遥测的开关启动的 engineer-2 没有负责任何单元，登记 10 分钟之后列在 Sessions 里，卡片标出 `No telemetry received` 并排在其余会话之前；engineer-2 退出之后不带开关恢复，重新登记并发出遥测，标记消失并按普通会话排序；没有健康会话折叠。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-023
@@ -390,7 +390,7 @@ Now 视图顶部必须按顺序显示状态横幅和流转条。状态横幅按�
 单元被依赖挡住不算关注项。每一类关注项只占一项，不随项目或 target 数量增加；target 类关注项在只有一个 target 时写出它的名字，多于一个时写数量。没有关注项时状态横幅只显示一行 `Nothing needs you`，后面写 In progress、In review、Ready to land 三列各有几个单元；有关注项时按上述次序每一类至多列出一项非零关注项，每项可点击或按键盘 Enter 跳到对应视图/面板并聚焦目标，不新增请求、不修改地址、查询参数、过滤条件、hash 或存储，不折叠其他内容；来源数据缺失或畸形时省略对应项而不报错。首次成功渲染前横幅不显示假的 0。有待定事项时浏览器标签页标题前带待定事项条数，无待定事项时不带。流转条共 5 格：前四格是未结束单元在 Queued、In progress、In review、Ready to land 四列的计数，最后一格 `Landed today` 是 `finished[]` 里今天落地的单元数（按本机日期）。刷新成功后按新数据重算并保留焦点，失败回滚恢复旧横幅、流转条和焦点。Now 的列表按 REQ-dashboard-060 的条数规则分页。
 
 - **验收**：无关注项时状态横幅显示 `Nothing needs you` 及 In progress、In review、Ready to land 计数，不显示等待、被挡或其他零项；有关注项时按待定事项、target 异常/暂停/失败合并段、Returned/Unboarded、5 倍超时未 blocked、未收到遥测、无接收者/满 24h/搁置变化的次序列出非零项，每一类只占一项，不随项目或 target 数量增加，target 类只有一个 target 时写名字、多于一个时写数量，被依赖挡住的单元不算关注项；点击一项跳到对应视图/面板并聚焦，不新增请求、不改地址，键盘 Enter 可用；来源缺失或畸形时省略对应项且页面不报错；流转条五格计数与接口数据对应，`Landed today` 只计今天落地的单元；有待定事项时浏览器标题带条数，无待定事项时不带；Now 列表按数据量大时的显示规则的首屏和每页条数显示；刷新重算并保持焦点，失败回滚恢复旧横幅和流转条。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 本验收交叉引用：REQ-dashboard-060。
@@ -400,7 +400,7 @@ Now 视图顶部必须按顺序显示状态横幅和流转条。状态横幅按�
 Now 视图右栏的 Merge train 面板显示合并列车，全部项目视图按状态最差的项目在前逐项目分组（有失败合并段的项目优先，其次按 target 状态严重程度，同档保持接口 `projects[]` 顺序），`?project=` 视图只请求并显示选中的项目。每个项目内的 target 按状态严重程度排列；空闲 target（没有暂停/断枝/失败/运行状态，也没有未落地或失败合并段）折成一行，只写数量和名字；只有一个项目且 target 不超过 3 个时不折；多个项目时项目组先显示 3 个，其余按每页 5 个展开并在刷新和切换语言后保持展开页码（REQ-dashboard-060）。target 名超长时截短，悬停显示完整名字。每个 target 行显示 target 名、状态、队列、来源、head 和 observed_at：状态为 `paused` 或 `paused=true` 时写“Paused”，优先于 broken；`broken` 或 `broken=true` 时写“Broken”；`phase` 为 `failed`、`running`、`idle` 时分别写“Failed”“Running”“Idle”；`phase` 为 `unknown` 或其他值时写“Disconnected”。队列写 `<open_segments> open, <failed_segments> failed`，两项为 0 也写明；source 非空时显示 `Source: <source>`；head 写完整文本，空时写“—”；observed_at 主显相对时长，完整本地时刻在 `title` 和明细中（REQ-dashboard-029），空时写“—”。项目之间和同名 target 之间互不影响，target 的展开键为 `train:<project>:<target>`；fleet 没有 target 时显示“No trains configured.”；没有项目时显示“No projects registered.”且不发 observe 请求，未知项目隐藏各面板且不发 observe 请求；observe 缺省启用，显式关闭按 REQ-dashboard-052 显示安全不可用。
 
 - **验收**：Now 右栏有 Merge train 面板；全部项目视图下两个项目的 target 按项目分组显示，状态最差的项目排在前面，同名 target 的状态、展开状态和详情键各自独立；单项目地址只请求和显示该项目；空闲 target 折成一行只写数量和名字，单项目且 target 不超过 3 个时不折；多个项目时项目组先显示 3 个，每次再显示 5 个，刷新和切换语言后展开页码保持；超长 target 名截短并有完整悬停提示；Paused、Broken、Failed、Running、Idle、Disconnected 文案正确，paused 与 broken 同时为真时显示 Paused；`open_segments` 与 `failed_segments` 为 0 和非零时都按 `<n> open, <m> failed` 显示；head 完整显示，空 head、空时间和空 target 名显示“—”；observed_at 显示相对时长，悬停或明细显示浏览器本地 `YYYY-MM-DD HH:MM:SS UTC±HH:MM`；单个 target 的 `phase` 为 `unknown` 时该项显示 Disconnected 且其他 target 照常显示；空的 fleet 显示“No trains configured.”；无项目和未知项目不发 observe 请求；面板在 Now 右栏，不新增请求或字段。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-049
@@ -408,7 +408,7 @@ Now 视图右栏的 Merge train 面板显示合并列车，全部项目视图按
 Now 的 Merge train 面板必须显示 recent landings：数据取自各可见项目的 `GET /api/v1/observe/report?project=<encoded>` 的 `targets[].landed[]`，跨项目汇总所有可见项目的落地后按 `landed_at` 从新到旧排序，跨项目合计最多显示 5 条，时刻缺失或无效的排在最后；每条显示项目（多项目视图时）、target、`Segment: <segment_id>`、`Tag: <tag>`（空时“—”）、`Landed: <相对时长>`（完整时刻在 `title` 或明细中，空或无效时“—”）和 `Duration: <时长>`，时长小于 60 秒写 `Ns`，否则把小时、分钟和秒的非零部分用空格连接，再写括号中的总秒数，例如 `1m 30s (90s)`、`1h (3600s)`。没有落地时显示“No recent landings.”；report 的 `errors[]` 每个失败 target 显示 `<target>: recent landings unavailable`（target 为空时写“unknown target”），不影响其他 target 的落地；report 整体失败时保留上次成功内容并显示 stale 与错误说明（REQ-dashboard-051）。页面不传 `since` 或 `target`，使用服务端默认 report 窗口。
 
 - **验收**：多个项目/多个 target 的落地跨项目合并后按 `landed_at` 从新到旧排列并合计截取前 5 条，超过 5 条的不显示；多项目视图每条标明项目，每条显示 target、`Segment:` 编号、tag（空 tag 写“—”）、落地时刻和时长，小于 60 秒和大于等于 60 秒的时长格式符合约定，落地时刻主显相对时长且完整本地时刻在悬停或明细中；没有落地时显示“No recent landings.”；report 部分 target 失败时显示对应备注且其他落地仍显示；report 请求失败、超时、404 或 schema 不匹配时保留上次落地并显示 stale 与对应错误；report 的 `total`、`voided`、`breakages`、`performance` 和 `has_more` 不展开。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 本验收交叉引用：REQ-dashboard-051。
@@ -418,7 +418,7 @@ Now 的 Merge train 面板必须显示 recent landings：数据取自各可见�
 有 `open_segments>0` 或 `failed_segments>0` 的 target，每轮刷新都请求 `GET /api/v1/observe/trains/<target~encoded>?project=<encoded>` 并直接显示队列；其他 target 不主动取 TrainView，展开 target 时再按需请求详情；刷新时已经展开或已有的详情按既有语义重新请求（已展开的 target 一起重新请求）。target 中的 `/` 替换为 `~`，路径段和 project 分别编码。一个 target 排队的合并段先显示失败的全部和队首 3 个（多个项目时队首 1 个），其余按每页 10 个展开并在刷新和切换语言后保持展开页码（REQ-dashboard-060）。队列和详情保留 TrainView 的完整字段：状态胶囊、`Head`、`Next base`、`Observed`、paused 的 `since` 和 `reason`、breakage 的 `since`、`last_passed` 和 `failing`、`Queued segments` 的 `Position`、`ID`、`Kind`、`State`、`Phase`、`Tag`、`Requested by`、`Age`、blocker 的 `reason` 和 `detail`、`failure`、`Resources` 的 `Pool`、`Kind`、`Online`、`Busy`、`Pending`、`In progress`、`Max concurrent jobs`（为空时写“unlimited”）和 `Available`（为空时写“—”）；队列里直接显示合并段标签、状态、已排多久、提交会话、阻塞和失败说明。空值显示“—”，字符串原样作为文字插入，对象序列化为 JSON 文本；没有 segment 显示“No queued segments.”，没有 resource 显示“No resource status.”；加载中显示“Loading train details...”，失败显示 `Train details unavailable: <错误文本>`，404 显示 `Train details unavailable: Trains data unavailable.`。展开状态、焦点和窗口滚动位置在刷新后保持；单个 target 的详情失败不影响其他 target 的详情；观察失败按 REQ-dashboard-051 保留上次成功内容并显示 stale。
 
 - **验收**：有未落地或失败合并段的 target 每轮刷新都请求 TrainView 并直接显示队列，其他 target 不主动请求；展开 target 才请求对应详情，路径中的 `/` 编码为 `~`、项目显式编码，请求是 GET 且带 observe 的 Accept 头；刷新时已展开的详情重新请求，展开状态、焦点和窗口滚动位置保持；一个 target 排队的合并段先显示失败的全部和队首 3 个（多项目时队首 1 个），其余每次再显示 10 个，刷新和切换语言后展开页码保持；详情显示完整 TrainView 字段（含 `Next base`、暂停和断枝明细、segment 的 `Position`/`ID`/`Kind`/`Phase`、`Resources` 各字段与 `unlimited`、“—”空值），空 segment 和 resource 分别显示“No queued segments.”和“No resource status.”；加载中、成功、失败、404 和 schema 不匹配状态分别显示约定文案；收起或打开一个 target 不影响其他 target 或已加载详情；失败时保留上次成功内容并显示 stale；展开详情不发送写请求，不修改地址或存储；详情键为 `train:<project>:<target>`，同名 target 在不同项目下互不影响。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-051
@@ -426,7 +426,7 @@ Now 的 Merge train 面板必须显示 recent landings：数据取自各可见�
 Merge train 面板必须按项目和数据类型独立处理 observe 请求失败，不阻断其他面板和页头：请求只发 `GET`，`cache: "no-store"`，只设置 `Accept: application/vnd.devflow.observe+json; version=1` 请求头，10 秒超时，不带 Cookie、Authorization 或自定义会话头；响应状态不是 200 时只把 `urn:devflow:` 开头的 problem `type` 和 `detail` 作为安全文字显示，否则写 `Observe request failed (HTTP <状态码>)`；JSON 无法解析或 `schema` 不是 `devflow.observe.fleet/v1`、`devflow.observe.report/v1`、`devflow.observe.train/v1` 时写“Unexpected observe response”，不按错误结构渲染；网络失败写“Request failed”，超时写“Request timed out”。fleet 失败显示 `Train status unavailable: <错误文本>`，report 失败显示 `Recent landings unavailable: <错误文本>`，target 详情失败显示 `Train details unavailable: <错误文本>`，三者互不隐藏。任一请求失败时保留上一次成功的内容，并显示 `Stale data, last updated <浏览器本地时间>` 与安全错误文本，恢复成功后清除错误和 stale；空数据按空状态显示，不当作错误或伪造数据。请求进行中不开始新的一轮 observe 请求；Merge train 的请求和失败不改变其他面板、页头 `#status` 和 `/api/v1/dashboard` 的刷新周期。显式关闭 observe 时的 404 视为安全不可用，按 REQ-dashboard-052 处理，不当作错误结构渲染。
 
 - **验收**：fleet 返回 502 而 report 成功时显示 fleet 错误和 report 落地，且保留上次 fleet 内容并显示 stale；report 返回 502、超时、404 或 schema 不匹配时显示对应错误并保留上次落地和当前 target；fleet 返回错误 schema 或畸形 JSON 时不渲染错误结构并保留上次有效 target；target 详情失败不影响其他 target；超时在 10 秒后中止请求，进行中的 observe 请求不会因 dashboard 刷新而重复发起；所有 observe 请求都是 GET、no-store、只设置 Accept 请求头且无 Cookie/Authorization，错误文本包含 problem 的 `urn:devflow:` type 和 detail；保留内容时显示带本地时间的 stale 文案，恢复后 stale 和错误消失；空 fleet 和空 report 显示“No trains configured.”和“No recent landings.”且不显示 stale 或错误；失败时其他面板、页头状态和 dashboard 刷新不变。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-052
@@ -434,7 +434,7 @@ Merge train 面板必须按项目和数据类型独立处理 observe 请求失�
 observe 缺省启用、显式关闭：加载配置时 `observe.enabled` 缺省 `true`（省略或空段落视为启用），显式 `observe.enabled: false` 才关闭；观察面启用要求 train 启用，`train.enabled: false` 时必须同时设置 `observe.enabled: false`，否则按 `config-error` 拒绝启动，不自动关闭 observe。`observe.metrics` 缺省仍为 `false`，只在观察面有效启用时可开启。缺省部署装配 observe 模块并注册 `/api/v1/observe/*` 路由，Now 的 Merge train 面板默认按项目读取并显示 fleet、report 与按需详情；显式关闭 observe 时全部 observe 路径返回 404。Merge train 面板必须把这种 404 当作预期的不可用状态：没有旧内容且项目和面板都不可用时显示“Trains data unavailable.”，只有 fleet 或 report 返回 404 时分别显示 `Train status unavailable: Trains data unavailable.` 或 `Recent landings unavailable: Trains data unavailable.`，另一侧成功的数据照常显示；有旧内容时保留旧内容并显示 stale 和不可用说明。显式关闭状态不得显示 `Unexpected observe response`、`HTTP 404`、`urn:devflow` 或“Request failed”等内部错误，不写控制台错误，不伪造 0 或空数据，不影响其他面板、页头 `#status`、`/api/v1/dashboard`、`/api/v1/replay`、CSP、`Host` 检查和无登录只读模型。Merge train 面板由浏览器同源直接调用 observe 的只读 HTTP API，不新增 dashboard 的 Go 服务端接口或字段；不改变 `GET /api/v1/dashboard` 和 `GET /api/v1/replay` 的字段、计算和路由，不新增 train 字段；dashboard Go 模块不依赖 observe，不改变架构的模块依赖图。observe 客户端模块加载失败时同样显示“Trains data unavailable.”，其他面板继续工作，下一次成功的 dashboard 刷新再重试。
 
 - **验收**：缺省配置（不写或省略 `train.enabled` 与 `observe.enabled`）下四个 `/api/v1/observe/*` JSON 路由返回 200 数据，页面打开后 Now 的 Merge train 面板按项目显示 fleet 与 recent landings 并可展开 target 详情，`/api/v1/observe/metrics` 返回 404（`observe.metrics` 缺省 false）；显式设置 `observe.enabled: false`（train 可保持缺省启用）时所有 `/api/v1/observe/*` 路径返回 404，Merge train 显示“Trains data unavailable.”且不包含 `Unexpected observe response`、`HTTP 404`、`urn:devflow` 或“Request failed”，控制台无错误，其他面板内容和 `Updated` 状态正常，5 秒后仍按周期只发一次 `/api/v1/dashboard` 加该项目的 observe fleet 和 report 请求；fleet 成功而 report 返回 404 时显示 `Recent landings unavailable: Trains data unavailable.` 且 target 照常显示，反之亦然；有旧内容后全部 404 时旧内容保留并显示 stale 和不可用说明；开启或关闭 observe 时 `/api/v1/dashboard` 和 `/api/v1/replay` 的响应字段和路由相同，没有 train 字段；页面只加载嵌入的现有文件，不引入外部资源、内联脚本或写操作；observe 客户端模块加载失败时显示不可用状态、其他面板正常并在下一次 dashboard 刷新重试；无项目和未知项目不发 observe 请求。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-053
@@ -468,7 +468,7 @@ Dashboard 页头只有一行，包含项目切换（只登记一个项目且地�
 Now 视图（默认视图）从上到下必须依次为状态横幅、仅在存在待定事项时出现的 Needs you（REQ-dashboard-006）、五格流转条（REQ-dashboard-047），下方分左右两栏：左栏 `In flight`、`Tasks`（含 `Units without a task`，REQ-dashboard-008、REQ-dashboard-009）和 `Up next`，右栏 `Sessions`、`Merge train`、`Agent anomalies` 简表和 `Latest`。Needs you 按等待最久的前 3 个全文展开、其余每个一行可展开，每页 10 项（REQ-dashboard-006）。`In flight` 列出不在 Queued 列的未结束单元，需要留意的单元（`Returned`、`Unboarded` 和达到 5 倍平时用时的超长单元）排在前面，首屏 15 个、每页 25 个展开；每行写 issue、标题、状态、会话和停留时间（有平时用时则带量表，REQ-dashboard-010、REQ-dashboard-020）；`Up next` 列出 Queued 列的未结束单元，按依赖步数分成三组：没有阻塞的（`Ready to start`，0 步）、差一步的（`Next`，1 步）和更靠后的（`Later`，≥2 步）；`Ready to start` 和 `Next` 各首屏 8 个、每页 20 个，`Later` 默认收起、展开后首屏 20 个、每页 20 个（REQ-dashboard-060）。依赖步数由页面从 `blocked[].item` 计算，不解析说明文字：不在 Queued 列的单元和没有阻塞的单元是 0 步；Queued 列里有阻塞的单元，步数是它依赖的未结束单元里最大的步数加 1；接口只给未满足的依赖，所以步数只反映还没满足的部分；单元行上的 `unblocks N` 是直接依赖它的未结束单元数。阻塞目标用 `blocked[].item` 的链接和标题，`item` 为空才用文字（REQ-dashboard-011）；等待记录按 REQ-dashboard-020 显示。`Sessions` 列出全部会话，需要关注的排在前面，首屏 6 个、每页 12 个（REQ-dashboard-016、REQ-dashboard-021、REQ-dashboard-022）；`Merge train` 按 REQ-dashboard-048 至 REQ-dashboard-052 显示，项目组按状态最差的项目在前；`Agent anomalies` 简表面板始终显示，按项目、种类和接收者的分组摘要列出当前异常（没有当前异常时写 `No active anomalies.`），先显示 6 个分组，其余链接到 Audit 的 Agent anomalies，异常分组没有接收者和超过一天的在前；有 7 天汇总时附上 `Last 7 days: <raised> raised · <cleared> cleared · <dismissed> dismissed · <recurring> recurring`（无论当前异常是否为空），不展开完整收敛和卡片明细。`Latest` 由五种时刻拼成：未结束单元的 `status_at`、`finished[].ended_at`、用户决策和 Agent 决策的 `at`、待定事项的 `raised_at`、异常的 `since`，取最近 12 条，按时间从新到旧；上次离开页面的时刻存在 `localStorage`（产品键，REQ-dashboard-045），晚于该时刻的条目标为新（fresh），在第一条不晚于该时刻的条目前显示 `Earlier than your last visit` 分隔（其前已有更新条目时），不使用手动已查看控件。所有时间按 REQ-dashboard-029 显示，页面生成的文字按 REQ-dashboard-059 切换语言；空数据按各面板空状态显示，不伪造数据。
 
 - **验收**：在 #758 前打开 `/redesign/`（`view` 省略或 `view=now`）显示 Now，根 `/` 仍是旧页面；#758 后打开 `/` 或缺省 `view` 显示 Now；从上到下依次是状态横幅、仅存在待定事项时的 Needs you、五格流转条，然后才是左右两栏；无关注项时状态横幅为 `Nothing needs you` 加三阶段计数，有关注项时按优先级列出并跳转，每一类只占一项；无待定事项不显示 Needs you，有时在顶部显示，最久等待的 3 个全文展开、其余每个一行可展开并按每页 10 个分页；流转条五格正确；左栏 `In flight` 只列非 Queued 未结束单元并含停留时间和量表，需要留意的单元在前，首屏 15 个、每页 25 个；`Tasks` 常驻并含 `Units without a task`，首屏 6 个、每页 10 个；`Up next` 把 Queued 单元按 0 步、1 步、≥2 步分成 `Ready to start`、`Next`、`Later` 三组且步数按 `blocked[].item` 计算、不解析文字，`Ready to start` 和 `Next` 各首屏 8 个、每页 20 个，`Later` 默认收起、展开后首屏 20 个、每页 20 个，`unblocks N` 正确；等待和 blocked 明细正确；右栏 `Sessions` 全部列出并需要关注在前，首屏 6 个、每页 12 个；`Merge train` 显示 target 队列、空闲 target 折叠和最近 5 条跨项目落地，状态最差的项目在前；`Agent anomalies` 简表始终显示，空时写 `No active anomalies.`，有当前异常时按分组摘要显示并先显示 6 个分组，其余链接到 Audit；有 7 天汇总时无论当前异常是否为空都附 `Last 7 days` 汇总，可跳到 Audit；`Latest` 合并五类时刻取最近 12 条并从新到旧，比上次离开时间晚的条目标新，第一条不晚于上次离开时间的条目前有 `Earlier than your last visit` 分隔；左栏与右栏各列表按数据量大时的显示规则的首屏和每页条数分页，展开页码在刷新和切换语言后保持；各面板空状态正确，时间显示符合相对时长和完整本地时刻规则，页面文字按界面语言切换规则切换语言；刷新只更新变化面板并保持状态和焦点。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 本验收交叉引用：REQ-dashboard-047、REQ-dashboard-006、REQ-dashboard-060、REQ-dashboard-029、REQ-dashboard-059。
