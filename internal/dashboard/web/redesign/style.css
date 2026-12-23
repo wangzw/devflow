@@ -353,7 +353,6 @@ main {
   }
 
   .status {
-    max-width: 16ch;
     font-size: 12px;
   }
 
@@ -380,6 +379,12 @@ main {
     min-height: 32px;
     padding: 0 7px;
     font-size: 12px;
+  }
+}
+
+@media (max-width: 1100px) {
+  .status {
+    max-width: 16ch;
   }
 }
 
@@ -545,16 +550,7 @@ main {
   }
 
   .status-time {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    clip-path: inset(50%);
-    border: 0;
-    white-space: nowrap;
+    flex: none;
   }
 
   .refresh-controls {
