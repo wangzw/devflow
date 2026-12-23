@@ -1943,6 +1943,11 @@ func TestCIHistoryFoldReadWaitingTrackedDoesNotBlockSiblingResult(t *testing.T) 
 		Run: 20, Commit: "c1", CreatedAt: baseline.Add(-90 * time.Minute),
 		LastReadAt: baseline.Add(-time.Minute),
 	})
+	seedCIAttempts(t, h.m, h.id, ciAttemptRow{
+		Run: 20, Attempt: 1, Commit: "c1", CreatedAt: baseline.Add(-90 * time.Minute),
+		StartedAt: baseline.Add(-80 * time.Minute), FinishedAt: baseline.Add(-30 * time.Minute),
+		Conclusion: "success", URL: ciRunURL(h.project, 20),
+	})
 	r1URL := ciRunURL(h.project, 10)
 	run10 := ciFoldRun(10, "c1", "CI", 1, "completed", "failure",
 		baseline.Add(-2*time.Hour), baseline.Add(-2*time.Hour), ciAt(5),
@@ -1979,6 +1984,50 @@ func TestCIHistoryFoldReadWaitingTrackedDoesNotBlockSiblingResult(t *testing.T) 
 	facts := h.facts()
 	if facts.CIFailure == nil || facts.CIFailure.Commit != "c1" {
 		t.Errorf("CIFailure = %+v, want c1", facts.CIFailure)
+	}
+}
+
+func TestCIHistoryFoldReadInProgressTrackedBlocksSiblingResult(t *testing.T) {
+	t.Parallel()
+
+	baseline, since := ciHistoryBaselineTimes()
+	h := newCIHistoryHarness(t, baseline, since)
+	seedCITracked(t, h.m, h.id, ciTrackedRow{
+		Run: 20, Commit: "c1", CreatedAt: baseline.Add(-90 * time.Minute),
+		LastReadAt: baseline.Add(-time.Minute),
+	})
+	r1URL := ciRunURL(h.project, 10)
+	run10 := ciFoldRun(10, "c1", "CI", 1, "completed", "failure",
+		baseline.Add(-2*time.Hour), baseline.Add(-2*time.Hour), ciAt(5),
+		ciFoldJob("unit", "completed", "failure", ciAt(5)))
+	run10.URL = r1URL
+
+	applyCIFoldPlan(t, h, ciFoldPlan{
+		Target: "main",
+		Attempts: []ciAttemptOutcome{
+			ciFoldOutcome(10, 1, "c1", run10.CreatedAt, run10.StartedAt, ciAt(5),
+				"failure", []string{"unit"}, r1URL, true),
+		},
+		SnapshotRuns: []ciRun{run10}, SnapshotComplete: true,
+		CurrentRuns: []ciRun{run10},
+	})
+	ciAssertChanges(t, h.m, nil)
+	order, deferred, err := decodeCIJudgedState(ciFoldPositions(t, h)[ciJudgedPositionKey])
+	if err != nil {
+		t.Fatalf("decode judged state: %v", err)
+	}
+	if order != nil {
+		t.Errorf("judged order = %+v, want none while in-progress tracked run blocks", order)
+	}
+	wantDeferred := []ciJudgedDeferredAttempt{{Run: 10, Attempt: 1, Commit: "c1"}}
+	if !slices.Equal(deferred, wantDeferred) {
+		t.Errorf("judged deferred attempts = %+v, want %+v", deferred, wantDeferred)
+	}
+	if facts := h.facts(); facts.CIFailure != nil {
+		t.Errorf("CIFailure = %+v, want none while in-progress tracked run blocks", facts.CIFailure)
+	}
+	if ids := ciHistoryTrackedIDs(t, h.m, h.id); !slices.Equal(ids, []int64{20}) {
+		t.Errorf("tracked = %v, want [20]", ids)
 	}
 }
 
