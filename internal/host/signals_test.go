@@ -120,7 +120,7 @@ func TestSignalsServeUntilStoppedStopsRunningService(t *testing.T) {
 	result := make(chan int, 1)
 	go func() { result <- serveUntilStopped(o, signals, exit.exit) }()
 
-	addr := signalsWaitForLockAddress(t, dir)
+	addr := signalsWaitForLockAddress(t, dir, result, stderr)
 	signalsWaitForHealthy(t, addr)
 	signals <- syscall.SIGTERM
 	if got := startTestWait(t, result, "serveUntilStopped returns"); got != 0 {
@@ -229,10 +229,15 @@ func TestSignalsServeUntilStoppedSignalDuringStartup(t *testing.T) {
 	startTestAssertLockFree(t, dir)
 }
 
-func signalsWaitForLockAddress(t *testing.T, dir string) string {
+func signalsWaitForLockAddress(t *testing.T, dir string, result <-chan int, stderr fmt.Stringer) string {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
+		select {
+		case code := <-result:
+			t.Fatalf("service exited with code %d before writing its listening address: stderr=%q", code, stderr.String())
+		default:
+		}
 		raw, err := os.ReadFile(pathsOf(dir).Lock)
 		if err == nil {
 			var info lockInfo
@@ -332,7 +337,7 @@ func TestSignalsRealStartDrainTimeoutWithModuleFailure(t *testing.T) {
 	result := make(chan int, 1)
 	go func() { result <- serveUntilStopped(o, signals, exit.exit) }()
 
-	addr := signalsWaitForLockAddress(t, dir)
+	addr := signalsWaitForLockAddress(t, dir, result, stderr)
 	client := startTestHTTPClient(t)
 	reqCh := make(chan startTestResponse, 1)
 	go func() {

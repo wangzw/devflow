@@ -30,18 +30,27 @@ func TestServeStartupMigratesAndWritesFingerprint(t *testing.T) {
 	modules := func(Config) []core.Module {
 		return migrateTestModules("serve-migration", files, nil)
 	}
+	stderr := &strings.Builder{}
 	o := StartOptions{
 		DataDir: dataDir,
-		Load:    func() (Config, error) { return LoadConfig(configPath) },
+		Load: func() (Config, error) {
+			c, err := LoadConfig(configPath)
+			if err != nil {
+				return Config{}, err
+			}
+			c.Address = "127.0.0.1:0"
+			return c, nil
+		},
 		Clock:   clock.Real(),
 		Modules: modules,
+		Stderr:  stderr,
 	}
 	signals := make(chan os.Signal, 1)
 	result := make(chan int, 1)
 	go func() {
 		result <- runUntilStopped(serveStart, o, signals, func(int) {})
 	}()
-	addr := signalsWaitForLockAddress(t, dataDir)
+	addr := signalsWaitForLockAddress(t, dataDir, result, stderr)
 	signalsWaitForHealthy(t, addr)
 
 	paths := pathsOf(dataDir)
