@@ -36,6 +36,19 @@ export function stableSignature(value) {
   return JSON.stringify(canonical(value));
 }
 
+function forEachElement(node, visit) {
+  if (!node) {
+    return;
+  }
+  if (node.nodeType === 1) {
+    visit(node);
+  }
+  const children = node.childNodes ? Array.from(node.childNodes) : [];
+  for (const child of children) {
+    forEachElement(child, visit);
+  }
+}
+
 export function createUiStore(initial) {
   const state = new Map();
   if (initial instanceof Map) {
@@ -73,6 +86,7 @@ export function createRenderer(options) {
   }
   let currentView = null;
   let signatures = new Map();
+  const appliedListeners = new WeakMap();
 
   function failure(error) {
     const value = error instanceof Error ? error : new Error(String(error));
@@ -164,6 +178,9 @@ export function createRenderer(options) {
   function syncAttributes(existing, candidate, undo) {
     const desired = new Map();
     for (const attr of Array.from(candidate.attributes)) {
+      if (attr.name === "style") {
+        continue;
+      }
       desired.set(attr.name, attr.value);
     }
     for (const [name, value] of desired) {
@@ -172,13 +189,155 @@ export function createRenderer(options) {
       }
     }
     for (const attr of Array.from(existing.attributes)) {
-      if (!desired.has(attr.name) && !preserveAttr(existing, attr.name)) {
+      if (attr.name !== "style" && !desired.has(attr.name) && !preserveAttr(existing, attr.name)) {
         removeAttr(existing, attr.name, undo);
       }
     }
   }
 
-  function patchNode(existing, candidate, undo) {
+  function styleMap(element) {
+    const map = new Map();
+    const style = element && element.style;
+    if (!style) {
+      return map;
+    }
+    for (let i = 0; i < style.length; i += 1) {
+      const name = style.item(i);
+      if (!name) {
+        continue;
+      }
+      map.set(name, {
+        value: style.getPropertyValue(name),
+        priority: style.getPropertyPriority(name),
+      });
+    }
+    return map;
+  }
+
+  // Inline styles come from CSSOM custom properties, so sync each declaration
+  // instead of replacing the style attribute under a strict style-src policy.
+  function syncStyle(existing, candidate, undo) {
+    if (!existing || !candidate || !existing.style || !candidate.style) {
+      return;
+    }
+    const desired = styleMap(candidate);
+    const current = styleMap(existing);
+    for (const [name, entry] of current) {
+      if (desired.has(name)) {
+        continue;
+      }
+      existing.style.removeProperty(name);
+      undo.push(() => {
+        existing.style.setProperty(name, entry.value, entry.priority);
+      });
+    }
+    for (const [name, entry] of desired) {
+      const old = current.get(name);
+      if (old && old.value === entry.value && old.priority === entry.priority) {
+        continue;
+      }
+      existing.style.setProperty(name, entry.value, entry.priority);
+      undo.push(() => {
+        if (old === undefined) {
+          existing.style.removeProperty(name);
+        } else {
+          existing.style.setProperty(name, old.value, old.priority);
+        }
+      });
+    }
+  }
+
+  function listenerEntry(type, listener, options) {
+    if (typeof options === "boolean") {
+      return { type: String(type), listener, capture: options, once: false, passive: false, signal: null, options };
+    }
+    if (options && typeof options === "object") {
+      return {
+        type: String(type),
+        listener,
+        capture: Boolean(options.capture),
+        once: Boolean(options.once),
+        passive: Boolean(options.passive),
+        signal: options.signal || null,
+        options,
+      };
+    }
+    return { type: String(type), listener, capture: false, once: false, passive: false, signal: null, options: undefined };
+  }
+
+  function sameListeners(left, right) {
+    if (left === right) {
+      return true;
+    }
+    if (!left || !right || left.length !== right.length) {
+      return false;
+    }
+    for (let i = 0; i < left.length; i += 1) {
+      const a = left[i];
+      const b = right[i];
+      if (a.type !== b.type || a.listener !== b.listener || a.capture !== b.capture
+        || a.once !== b.once || a.passive !== b.passive || a.signal !== b.signal) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function addListenerEntry(element, entry) {
+    element.addEventListener(entry.type, entry.listener, entry.options);
+  }
+
+  function syncListeners(existing, candidate, undo, listeners) {
+    if (!listeners) {
+      return;
+    }
+    const oldList = listeners.applied.get(existing) || [];
+    const newList = listeners.captured.get(candidate) || [];
+    if (sameListeners(oldList, newList)) {
+      return;
+    }
+    const restore = [];
+    try {
+      for (const entry of oldList) {
+        existing.removeEventListener(entry.type, entry.listener, entry.capture);
+        restore.push(() => addListenerEntry(existing, entry));
+      }
+      for (const entry of newList) {
+        addListenerEntry(existing, entry);
+        restore.push(() => existing.removeEventListener(entry.type, entry.listener, entry.capture));
+      }
+    } catch (error) {
+      for (let i = restore.length - 1; i >= 0; i -= 1) {
+        try {
+          restore[i]();
+        } catch {
+          // Keep restoring the remaining listeners.
+        }
+      }
+      throw error;
+    }
+    if (newList.length === 0) {
+      listeners.applied.delete(existing);
+    } else {
+      listeners.applied.set(existing, newList.slice());
+    }
+    undo.push(() => {
+      for (let i = restore.length - 1; i >= 0; i -= 1) {
+        try {
+          restore[i]();
+        } catch {
+          // Keep restoring the remaining listeners.
+        }
+      }
+      if (oldList.length === 0) {
+        listeners.applied.delete(existing);
+      } else {
+        listeners.applied.set(existing, oldList.slice());
+      }
+    });
+  }
+
+  function patchNode(existing, candidate, undo, listeners) {
     if (existing.nodeType !== 1) {
       if (existing.nodeValue !== candidate.nodeValue) {
         const old = existing.nodeValue;
@@ -190,10 +349,12 @@ export function createRenderer(options) {
       return;
     }
     syncAttributes(existing, candidate, undo);
-    reconcileChildren(existing, candidate, undo);
+    syncStyle(existing, candidate, undo);
+    syncListeners(existing, candidate, undo, listeners);
+    reconcileChildren(existing, candidate, undo, listeners);
   }
 
-  function reconcileChildren(parent, candidateParent, undo) {
+  function reconcileChildren(parent, candidateParent, undo, listeners) {
     const existingNodes = Array.from(parent.childNodes);
     const candidateNodes = Array.from(candidateParent.childNodes);
     const used = new Set();
@@ -256,7 +417,7 @@ export function createRenderer(options) {
       const candidate = candidateNodes[i];
       const existing = takeExisting(candidate, i);
       if (existing) {
-        patchNode(existing, candidate, undo);
+        patchNode(existing, candidate, undo, listeners);
         finalChildren.push(existing);
       } else {
         finalChildren.push(candidate);
@@ -561,8 +722,62 @@ export function createRenderer(options) {
     }
   }
 
+  function eventTargetPrototype() {
+    const target = win && win.EventTarget
+      ? win.EventTarget
+      : (typeof EventTarget === "function" ? EventTarget : null);
+    return target && target.prototype && typeof target.prototype.addEventListener === "function"
+      ? target.prototype
+      : null;
+  }
+
+  function captureListeners(build) {
+    const proto = eventTargetPrototype();
+    if (!proto) {
+      return build(null);
+    }
+    const captured = new Map();
+    const original = proto.addEventListener;
+    const wrapper = function(type, listener, options) {
+      if (listener !== null && listener !== undefined && this && typeof this.nodeType === "number") {
+        let entries = captured.get(this);
+        if (!entries) {
+          entries = [];
+          captured.set(this, entries);
+        }
+        entries.push(listenerEntry(type, listener, options));
+      }
+      return original.call(this, type, listener, options);
+    };
+    proto.addEventListener = wrapper;
+    try {
+      return build(captured);
+    } finally {
+      if (proto.addEventListener === wrapper) {
+        proto.addEventListener = original;
+      }
+    }
+  }
+
+  function markApplied(captured, built) {
+    if (!captured) {
+      return;
+    }
+    for (const entry of built.values()) {
+      if (entry.unchanged || !entry.node) {
+        continue;
+      }
+      forEachElement(entry.node, (element) => {
+        const entries = captured.get(element);
+        if (entries && entries.length > 0) {
+          appliedListeners.set(element, entries.slice());
+        }
+      });
+    }
+  }
+
   function commitBlocks(spec) {
-    const { switching, descriptors, built, existing, existingAll, undo } = spec;
+    const { switching, descriptors, built, existing, existingAll, undo, listeners } = spec;
     if (switching) {
       const nodes = descriptors
         .map((desc) => built.get(desc.key).node)
@@ -589,7 +804,7 @@ export function createRenderer(options) {
       if (node && old) {
         usedExisting.add(old);
         if (compatible(old, node)) {
-          patchNode(old, node, undo);
+          patchNode(old, node, undo, listeners);
           finalNodes.push(old);
         } else {
           insertBefore(root, node, old, undo);
@@ -641,25 +856,29 @@ export function createRenderer(options) {
       existing.set(key, list[0]);
     }
     const built = new Map();
+    let captured = null;
     try {
-      for (const desc of descriptors) {
-        const previous = signatures.get(desc.key);
-        if (!switching && previous !== undefined && previous === desc.signature) {
-          built.set(desc.key, { unchanged: true, node: existing.get(desc.key) || null });
-          continue;
-        }
-        const node = validateCandidate(desc.build(), desc.key);
-        if (node) {
-          if (node.getAttribute(BLOCK_KEY) !== desc.key) {
-            node.setAttribute(BLOCK_KEY, desc.key);
+      captured = captureListeners((recorded) => {
+        for (const desc of descriptors) {
+          const previous = signatures.get(desc.key);
+          if (!switching && previous !== undefined && previous === desc.signature) {
+            built.set(desc.key, { unchanged: true, node: existing.get(desc.key) || null });
+            continue;
           }
-          const renderKey = `block:${desc.key}`;
-          if (node.getAttribute(RENDER_KEY) !== renderKey) {
-            node.setAttribute(RENDER_KEY, renderKey);
+          const node = validateCandidate(desc.build(), desc.key);
+          if (node) {
+            if (node.getAttribute(BLOCK_KEY) !== desc.key) {
+              node.setAttribute(BLOCK_KEY, desc.key);
+            }
+            const renderKey = `block:${desc.key}`;
+            if (node.getAttribute(RENDER_KEY) !== renderKey) {
+              node.setAttribute(RENDER_KEY, renderKey);
+            }
           }
+          built.set(desc.key, { unchanged: false, node });
         }
-        built.set(desc.key, { unchanged: false, node });
-      }
+        return recorded;
+      });
     } catch (error) {
       return failure(error);
     }
@@ -674,10 +893,12 @@ export function createRenderer(options) {
     if (unchangedOnly) {
       return { ok: true, changed: false };
     }
+    markApplied(captured, built);
     const snapshot = captureState();
     const undo = [];
+    const listeners = { captured, applied: appliedListeners };
     try {
-      commitBlocks({ switching, descriptors, built, existing, existingAll, undo });
+      commitBlocks({ switching, descriptors, built, existing, existingAll, undo, listeners });
       restoreState(snapshot);
     } catch (error) {
       for (let i = undo.length - 1; i >= 0; i -= 1) {
