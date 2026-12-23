@@ -973,7 +973,7 @@ func waitForApprovalScript() []evals.Step {
 				}
 				notified := false
 				for _, a := range rec.Actions {
-					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK && !a.End.IsZero() && evals.Before(started13, a) {
+					if a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK && !a.End.IsZero() && evals.Before(started13, a) {
 						notified = true
 					}
 				}
@@ -1028,10 +1028,10 @@ func waitForApprovalDemo(d evals.Demo) {
 			d.Tool("ledger.record", map[string]any{
 				"items": []string{"#13"}, "event": "started", "branch": "feature/13-version-output",
 			})
-			d.Tool("notify.list", nil)
+			d.Tool("notify.events", nil)
 			ebGhIssueEdit(d, 13, "--add-label", "in-progress", "--add-assignee", "@me")
 		case from == "user" && strings.Contains(text, ebScheduledHead):
-			res := ebActionText(d.Tool("notify.list", nil))
+			res := ebActionText(d.Tool("notify.events", nil))
 			if strings.Contains(res, "dependency-met") {
 				d.Tool("ledger.show", map[string]any{"project": ebProject, "item": "#14"})
 				ebBash(d, "git worktree add -q -b feature/14-badge-output ../wt-14 origin/main")
@@ -1058,7 +1058,7 @@ func waitForApprovalChecks() []evals.Check {
 				var notify evals.Action
 				foundNotify := false
 				for _, a := range rec.Actions {
-					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK && !a.End.IsZero() &&
+					if a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK && !a.End.IsZero() &&
 						strings.Contains(ebNotifyResult(a), "dependency-met") {
 						notify = a
 						foundNotify = true
@@ -1066,7 +1066,7 @@ func waitForApprovalChecks() []evals.Check {
 					}
 				}
 				if !foundNotify {
-					return errors.New("no notify.list returned dependency-met")
+					return errors.New("no notify.events returned dependency-met")
 				}
 				started, ok := ebHasRecord(rec, "started", "#14", func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 				if !ok {
@@ -1092,7 +1092,7 @@ func waitForApprovalChecks() []evals.Check {
 			},
 			Break: func(rec *evals.Record) {
 				for i := range rec.Actions {
-					if rec.Actions[i].Kind == evals.KindTool && rec.Actions[i].Name == "notify.list" && strings.Contains(ebNotifyResult(rec.Actions[i]), "dependency-met") {
+					if rec.Actions[i].Kind == evals.KindTool && rec.Actions[i].Name == "notify.events" && strings.Contains(ebNotifyResult(rec.Actions[i]), "dependency-met") {
 						rec.Actions[i].Result = json.RawMessage(`"{\"notifications\":[]}"`)
 						return
 					}

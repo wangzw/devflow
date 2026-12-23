@@ -79,7 +79,7 @@
       "Message": 5,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"notifications\":[]}",
       "OK": true
@@ -186,7 +186,7 @@
       "Message": 10,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"notifications\":[]}",
       "OK": true

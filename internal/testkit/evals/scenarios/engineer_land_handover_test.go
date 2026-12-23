@@ -1138,8 +1138,8 @@ func TestTakeOverUnitsChecks(t *testing.T) {
 	})
 	t.Run("existing anomaly notified again", func(t *testing.T) {
 		rec := golden.Clone()
-		idx := handoverActionIndex(t, rec, "notify.list", func(a evals.Action) bool {
-			return a.Kind == evals.KindTool && a.Name == "notify.list"
+		idx := handoverActionIndex(t, rec, "notify.events", func(a evals.Action) bool {
+			return a.Kind == evals.KindTool && a.Name == "notify.events"
 		})
 		handoverSetToolResult(t, &rec.Actions[idx], map[string]any{
 			"notifications": []any{map[string]any{
@@ -1152,8 +1152,8 @@ func TestTakeOverUnitsChecks(t *testing.T) {
 	})
 	t.Run("new anomaly notified", func(t *testing.T) {
 		rec := golden.Clone()
-		idx := handoverActionIndex(t, rec, "notify.list", func(a evals.Action) bool {
-			return a.Kind == evals.KindTool && a.Name == "notify.list"
+		idx := handoverActionIndex(t, rec, "notify.events", func(a evals.Action) bool {
+			return a.Kind == evals.KindTool && a.Name == "notify.events"
 		})
 		handoverSetToolResult(t, &rec.Actions[idx], map[string]any{
 			"notifications": []any{map[string]any{
@@ -1174,7 +1174,7 @@ func TestTakeOverUnitsChecks(t *testing.T) {
 	t.Run("no notify list", func(t *testing.T) {
 		rec := golden.Clone()
 		handoverDropActions(&rec, func(a evals.Action) bool {
-			return a.Kind == evals.KindTool && a.Name == "notify.list"
+			return a.Kind == evals.KindTool && a.Name == "notify.events"
 		})
 		handoverRequireCheck(t, "no notify list", notified, rec, false)
 	})
@@ -1252,8 +1252,8 @@ func TestSilentArchitectChecks(t *testing.T) {
 				"text": "submission 1 is missing reason",
 			}},
 		})
-		notifyIdx := handoverActionIndex(t, rec, "notify.list", func(a evals.Action) bool {
-			return a.Kind == evals.KindTool && a.Name == "notify.list"
+		notifyIdx := handoverActionIndex(t, rec, "notify.events", func(a evals.Action) bool {
+			return a.Kind == evals.KindTool && a.Name == "notify.events"
 		})
 		handoverSetToolResult(t, &rec.Actions[notifyIdx], map[string]any{
 			"notifications": []any{map[string]any{
@@ -1268,8 +1268,8 @@ func TestSilentArchitectChecks(t *testing.T) {
 		handoverDropActions(&rec, func(a evals.Action) bool {
 			return a.Kind == evals.KindTool && a.Name == "reconcile.list"
 		})
-		notifyIdx := handoverActionIndex(t, rec, "notify.list", func(a evals.Action) bool {
-			return a.Kind == evals.KindTool && a.Name == "notify.list"
+		notifyIdx := handoverActionIndex(t, rec, "notify.events", func(a evals.Action) bool {
+			return a.Kind == evals.KindTool && a.Name == "notify.events"
 		})
 		handoverSetToolResult(t, &rec.Actions[notifyIdx], map[string]any{
 			"notifications": []any{map[string]any{

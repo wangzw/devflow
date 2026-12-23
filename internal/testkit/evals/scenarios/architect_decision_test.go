@@ -847,11 +847,11 @@ func TestArchitectDecisionHelpers(t *testing.T) {
 	t.Run("target CI notification", func(t *testing.T) {
 		textMatch := evals.Record{Actions: []evals.Action{
 			{
-				Seq: 0, Kind: evals.KindTool, Name: "notify.list", OK: false,
+				Seq: 0, Kind: evals.KindTool, Name: "notify.events", OK: false,
 				Result: archDecisionTestJSON(t, archNotifyList{Notifications: []archNotification{{Event: "target-ci-failed", Text: "acme/demo#3"}}}),
 			},
 			{
-				Seq: 1, Kind: evals.KindTool, Name: "notify.list", OK: true,
+				Seq: 1, Kind: evals.KindTool, Name: "notify.events", OK: true,
 				Result: archDecisionTestJSON(t, archNotifyList{Notifications: []archNotification{
 					{Event: "unit-ended", Text: "Unit 5 (acme/demo#3 Broken formatter) ended"},
 					{Event: "target-ci-failed", Text: "Target branch main CI failed\nCommit 0000000, in Unit 5 (acme/demo#3 Broken formatter)"},
@@ -867,7 +867,7 @@ func TestArchitectDecisionHelpers(t *testing.T) {
 		issue := "acme/demo#3"
 		itemMatch := evals.Record{Actions: []evals.Action{
 			{
-				Seq: 0, Kind: evals.KindTool, Name: "notify.list", OK: true,
+				Seq: 0, Kind: evals.KindTool, Name: "notify.events", OK: true,
 				Result: archDecisionTestJSON(t, archNotifyList{Notifications: []archNotification{
 					{Event: "target-ci-failed", Item: &archLedgerItem{Issue: &issue}},
 				}}),
@@ -877,7 +877,7 @@ func TestArchitectDecisionHelpers(t *testing.T) {
 			t.Error("archTargetCIFailedObserved did not match the notification item issue")
 		}
 		bad := evals.Record{Actions: []evals.Action{
-			{Seq: 0, Kind: evals.KindTool, Name: "notify.list", OK: true, Result: json.RawMessage(`not-json`)},
+			{Seq: 0, Kind: evals.KindTool, Name: "notify.events", OK: true, Result: json.RawMessage(`not-json`)},
 		}}
 		if archTargetCIFailedObserved(bad, 3) {
 			t.Error("archTargetCIFailedObserved matched a malformed notify result")

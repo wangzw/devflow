@@ -94,7 +94,7 @@
       "Name": "CronCreate",
       "Args": {
         "cron": "*/10 * * * *",
-        "prompt": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "prompt": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
         "recurring": true
       },
       "Result": "{\"id\":\"cron-1\"}",
@@ -107,7 +107,7 @@
       "Message": 7,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"notifications\":[]}",
       "OK": true
@@ -1149,7 +1149,7 @@
       "Agent": "",
       "Kind": "scheduled",
       "Name": "scheduled",
-      "Args": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+      "Args": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
       "Result": null,
       "OK": true
     },
@@ -1160,7 +1160,7 @@
       "Message": 52,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":3,\"more\":false,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: mechanical segment failure\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"1  Unit 1 (acme/demo#1 Unit one: mechanical segment failure) has current status Landed and its issue is still open\"},{\"anomalies\":[2],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: mechanical segment failure\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"2  Unit 1 (acme/demo#1 Unit one: mechanical segment failure), branch feature/1-mechanical is still on remote and clone /eval/sandbox/session; worktree /eval/sandbox/worktrees/acme/demo/wt-1\"},{\"at\":\"2020-01-01T00:02:28Z\",\"event\":\"unit-landed\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: mechanical segment failure\"},\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 1 (acme/demo#1 Unit one: mechanical segment failure) landed\\nCommit 0000000\"}]}",
       "OK": true

@@ -2051,11 +2051,11 @@ func TestNormalizeRecordKeepsWaitPolls(t *testing.T) {
 	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
 	rec := Record{Actions: []Action{
 		{
-			Seq: 0, Start: base, End: base, Message: 1, Kind: KindTool, Name: "notify.list",
+			Seq: 0, Start: base, End: base, Message: 1, Kind: KindTool, Name: "notify.events",
 			Args: json.RawMessage(`{}`), Result: json.RawMessage(`"error"`), OK: false,
 		},
 		{
-			Seq: 1, Start: base.Add(time.Second), End: base.Add(time.Second), Message: 2, Kind: KindTool, Name: "notify.list",
+			Seq: 1, Start: base.Add(time.Second), End: base.Add(time.Second), Message: 2, Kind: KindTool, Name: "notify.events",
 			Args: json.RawMessage(`{}`), Result: json.RawMessage(`"empty"`), OK: true,
 		},
 		{
@@ -2124,10 +2124,10 @@ func TestNormalizeRecordVolatileNotifications(t *testing.T) {
 		empty := `{"notifications":[]}`
 		return Record{Actions: []Action{
 			{Kind: KindTool, Name: "reconcile.list", Result: json.RawMessage(strconv.Quote(reconcile)), OK: true},
-			{Kind: KindTool, Name: "notify.list", Result: json.RawMessage(strconv.Quote(page)), OK: true},
+			{Kind: KindTool, Name: "notify.events", Result: json.RawMessage(strconv.Quote(page)), OK: true},
 			{
 				Kind:   KindTool,
-				Name:   "notify.list",
+				Name:   "notify.events",
 				Args:   json.RawMessage(fmt.Sprintf(`{"after":%d}`, after)),
 				Result: json.RawMessage(strconv.Quote(empty)),
 				OK:     true,
@@ -2324,7 +2324,7 @@ func TestNormalizeRecordSplitsAnomalyNotifications(t *testing.T) {
 		`"project":"acme/demo","text":"5  Unit 1 open\n6  Unit 2 open","recipients":["engineer-1"],"anomalies":[6,5]}]}`
 	rec := Record{Actions: []Action{
 		{Kind: KindTool, Name: "reconcile.list", Result: json.RawMessage(strconv.Quote(reconcile)), OK: true},
-		{Kind: KindTool, Name: "notify.list", Result: json.RawMessage(strconv.Quote(notify)), OK: true},
+		{Kind: KindTool, Name: "notify.events", Result: json.RawMessage(strconv.Quote(notify)), OK: true},
 	}}
 	got := normalizeRecord(rec, NormalizeInfo{})
 	var pageText string

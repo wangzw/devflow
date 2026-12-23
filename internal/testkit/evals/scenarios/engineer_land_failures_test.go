@@ -1145,8 +1145,8 @@ func TestDependencyLostChecks(t *testing.T) {
 	})
 	landFailTestExpectFail(t, "unboarded without reason", unboardCheck, blankNote, "no reason")
 
-	notifyIdx := landFailTestActionIndex(t, golden, "post-unboard notify.list", func(a evals.Action) bool {
-		return a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK &&
+	notifyIdx := landFailTestActionIndex(t, golden, "post-unboard notify.events", func(a evals.Action) bool {
+		return a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK &&
 			evals.Before(golden.Actions[unboardIdx], a)
 	})
 	noNotify := golden.Clone()

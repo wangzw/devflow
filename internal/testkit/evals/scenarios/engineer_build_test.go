@@ -659,7 +659,7 @@ func TestWaitForApprovalChecks(t *testing.T) {
 	ebTestCheckPass(t, "golden review", reviewCheck, golden)
 
 	notifyIdx := ebTestFindAction(t, golden, "dependency-met notify", func(a evals.Action) bool {
-		return a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK && !a.End.IsZero() &&
+		return a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK && !a.End.IsZero() &&
 			strings.Contains(ebNotifyResult(a), "dependency-met")
 	})
 	started14Idx := ebTestFindAction(t, golden, "started #14", ebTestRecordActionPred("started", "#14"))
@@ -675,7 +675,7 @@ func TestWaitForApprovalChecks(t *testing.T) {
 		} {
 			rec := golden.Clone()
 			tc.edit(&rec.Actions[notifyIdx])
-			ebTestCheckFail(t, tc.name, depCheck, rec, "no notify.list returned dependency-met")
+			ebTestCheckFail(t, tc.name, depCheck, rec, "no notify.events returned dependency-met")
 		}
 	})
 	t.Run("dependency started must be completed", func(t *testing.T) {

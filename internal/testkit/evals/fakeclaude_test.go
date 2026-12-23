@@ -123,7 +123,7 @@ func fakeClaudeTestBashCronDemo(d Demo) {
 	if bashOut != "cli-output" {
 		panic(fmt.Sprintf("Bash stdout = %q, want cli-output", bashOut))
 	}
-	createdRaw := d.Cron("CronCreate", map[string]any{"cron": "*/10 * * * *", "prompt": "定时查询 devflow 通知。调用一次 notify.list"})
+	createdRaw := d.Cron("CronCreate", map[string]any{"cron": "*/10 * * * *", "prompt": "定时查询 devflow 通知。调用一次 notify.events"})
 	var created struct {
 		ID string `json:"id"`
 	}
@@ -131,7 +131,7 @@ func fakeClaudeTestBashCronDemo(d Demo) {
 		panic(fmt.Sprintf("CronCreate response = %s (%v)", createdRaw, err))
 	}
 	listRaw := d.Cron("CronList", nil)
-	if !bytes.Contains(listRaw, []byte(created.ID)) || !bytes.Contains(listRaw, []byte("notify.list")) {
+	if !bytes.Contains(listRaw, []byte(created.ID)) || !bytes.Contains(listRaw, []byte("notify.events")) {
 		panic(fmt.Sprintf("CronList response = %s", listRaw))
 	}
 	deletedRaw := d.Cron("CronDelete", map[string]any{"id": created.ID})

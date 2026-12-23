@@ -79,7 +79,7 @@
       "Message": 5,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"anomalies\":[2],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"text\":\"2  Unit 1 (acme/demo#1 Config loader): recorded commit 0000000 is not on the target branch\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"}]}",
       "OK": true
@@ -404,7 +404,7 @@
       "Message": 20,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":3,\"more\":false,\"notifications\":[{\"anomalies\":[2],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"text\":\"2  Unit 1 (acme/demo#1 Config loader): recorded commit 0000000 is not on the target branch\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:01:03Z\",\"event\":\"unit-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Config loader\"},\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) ended: Landed\\nCommit 0000000\"}]}",
       "OK": true

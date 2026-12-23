@@ -1623,7 +1623,7 @@ func landRebaseOnNewApproval() evals.Scenario {
 			return hasAction(rec, func(a evals.Action) bool {
 				return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
 			}) && hasAction(rec, func(a evals.Action) bool {
-				return a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK
+				return a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK
 			})
 		}, Do: func(w *evals.World) {
 			arch := w.FakeSession("architect-a")
@@ -2399,7 +2399,7 @@ func landFailTextContainsAny(text string, markers ...string) bool {
 func landFailDependencyMetObserved(rec evals.Record, issue int, after evals.Action) (time.Time, bool) {
 	var lastOldNumber int64
 	for _, a := range rec.Actions {
-		if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK || !evals.Before(a, after) {
+		if a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK || !evals.Before(a, after) {
 			continue
 		}
 		var list landNotifyList
@@ -2413,7 +2413,7 @@ func landFailDependencyMetObserved(rec evals.Record, issue int, after evals.Acti
 		}
 	}
 	for _, a := range rec.Actions {
-		if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK || !evals.Before(after, a) {
+		if a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK || !evals.Before(after, a) {
 			continue
 		}
 		var list landNotifyList

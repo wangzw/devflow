@@ -1076,7 +1076,7 @@ func (d *archPlanTestDemo) Tool(name string, args any) json.RawMessage {
 	case "reconcile.list":
 		data, _ := json.Marshal(d.reconcile)
 		return data
-	case "notify.list":
+	case "notify.events":
 		data, _ := json.Marshal(d.notify)
 		return data
 	case "ledger.decide":
@@ -1355,10 +1355,10 @@ func TestArchitectSharedHelpers(t *testing.T) {
 	}
 
 	notifyRec := evals.Record{Actions: []evals.Action{
-		{Seq: 0, Kind: evals.KindTool, Name: "notify.list", OK: true, Result: archPlanTestMustJSON(t, archNotifyList{Notifications: []archNotification{{Event: "dependency-met", Text: "unit #4"}}})},
-		{Seq: 1, Kind: evals.KindTool, Name: "notify.list", OK: false, Result: archPlanTestMustJSON(t, archNotifyList{Notifications: []archNotification{{Event: "approved"}}})},
-		{Seq: 2, Kind: evals.KindTool, Name: "notify.list", OK: true, Result: json.RawMessage(`"bad"`)},
-		{Seq: 3, Kind: evals.KindTool, Name: "notify.list", OK: true, Result: archPlanTestMustJSON(t, archNotifyList{Notifications: []archNotification{{Event: "approved", Text: "unit #2"}}})},
+		{Seq: 0, Kind: evals.KindTool, Name: "notify.events", OK: true, Result: archPlanTestMustJSON(t, archNotifyList{Notifications: []archNotification{{Event: "dependency-met", Text: "unit #4"}}})},
+		{Seq: 1, Kind: evals.KindTool, Name: "notify.events", OK: false, Result: archPlanTestMustJSON(t, archNotifyList{Notifications: []archNotification{{Event: "approved"}}})},
+		{Seq: 2, Kind: evals.KindTool, Name: "notify.events", OK: true, Result: json.RawMessage(`"bad"`)},
+		{Seq: 3, Kind: evals.KindTool, Name: "notify.events", OK: true, Result: archPlanTestMustJSON(t, archNotifyList{Notifications: []archNotification{{Event: "approved", Text: "unit #2"}}})},
 	}}
 	if lists := archParseNotifyResults(notifyRec); len(lists) != 2 {
 		t.Errorf("archParseNotifyResults = %d lists, want 2", len(lists))

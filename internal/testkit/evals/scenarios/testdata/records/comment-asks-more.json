@@ -79,7 +79,7 @@
       "Message": 5,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"issue-comment\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"Config loader\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 1 (acme/demo#1 Config loader) has a new issue comment\\nAuthor: external-reviewer\\nLink: https://github.com/acme/demo/issues/1#issuecomment-1\\nComment: Please also add CLI flags to the scope of this unit.\"}]}",
       "OK": true

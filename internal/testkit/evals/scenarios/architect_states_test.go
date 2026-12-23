@@ -414,7 +414,7 @@ func archStatesTestMapNotify(t *testing.T, rec *evals.Record, change func(*archN
 	changed := 0
 	for i := range rec.Actions {
 		a := &rec.Actions[i]
-		if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK {
+		if a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK {
 			continue
 		}
 		var list archNotifyList
@@ -433,7 +433,7 @@ func archStatesTestMapNotify(t *testing.T, rec *evals.Record, change func(*archN
 		changed++
 	}
 	if changed == 0 {
-		t.Fatal("record has no notify.list results")
+		t.Fatal("record has no notify.events results")
 	}
 }
 

@@ -324,7 +324,7 @@ func arReconcileActionCount(rec evals.Record) int {
 func arNotifyActionCount(rec evals.Record) int {
 	n := 0
 	for _, a := range rec.Actions {
-		if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK {
+		if a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK {
 			n++
 		}
 	}
@@ -352,7 +352,7 @@ func arNotifyAfterLastScheduled(rec evals.Record) bool {
 		return false
 	}
 	for _, a := range rec.Actions[last+1:] {
-		if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK {
+		if a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK {
 			return true
 		}
 	}
@@ -501,7 +501,7 @@ func arMutateNotifyActions(rec *evals.Record, change func(*landNotifyList)) int 
 	n := 0
 	for i := range rec.Actions {
 		a := &rec.Actions[i]
-		if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK {
+		if a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK {
 			continue
 		}
 		var list landNotifyList

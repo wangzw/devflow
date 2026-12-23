@@ -79,7 +79,7 @@
       "Message": 5,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"task\",\"status\":\"Created\",\"title\":\"Config rollout\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"1  Task 1 (acme/demo#1 Config rollout) has current status Created, the issue has no state labels; rules allow in-progress, needs-acceptance\"},{\"at\":\"2020-01-01T00:00:10Z\",\"event\":\"task-units-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"task\",\"status\":\"Created\",\"title\":\"Config rollout\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"all units of Task 1 (acme/demo#1 Config rollout) have ended\\n1 unit, 1 landed\"}]}",
       "OK": true

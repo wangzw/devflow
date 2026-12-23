@@ -79,7 +79,7 @@
       "Message": 5,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":10,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"Export migration\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"1  Unit 10 (acme/demo#2 Export migration): plan estimates 4200 lines of code; limit 3000 (dispatched, event 24)\"}]}",
       "OK": true

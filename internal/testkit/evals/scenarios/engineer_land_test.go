@@ -1137,8 +1137,8 @@ func TestLandRecordDecodingHelpers(t *testing.T) {
 			{Seq: 3, Kind: evals.KindTool, Name: "ledger.show", OK: true, Result: mustMarshalRaw(showTwo)},
 			{Seq: 4, Kind: evals.KindTool, Name: "ledger.show", OK: true, Result: mustMarshalRaw(noItem)},
 			{Seq: 5, Kind: evals.KindTool, Name: "ledger.show", OK: true, Result: mustMarshalRaw("not json")},
-			{Seq: 6, Kind: evals.KindTool, Name: "notify.list", OK: true, Result: mustMarshalRaw(string(mustMarshalRaw(notice)))},
-			{Seq: 7, Kind: evals.KindTool, Name: "notify.list", OK: false, Result: mustMarshalRaw(notice)},
+			{Seq: 6, Kind: evals.KindTool, Name: "notify.events", OK: true, Result: mustMarshalRaw(string(mustMarshalRaw(notice)))},
+			{Seq: 7, Kind: evals.KindTool, Name: "notify.events", OK: false, Result: mustMarshalRaw(notice)},
 			{Seq: 8, Kind: evals.KindTool, Name: "reconcile.list", OK: true, Result: mustMarshalRaw(reconcile)},
 			{Seq: 9, Kind: evals.KindTool, Name: "reconcile.list", OK: true, Result: mustMarshalRaw("bad")},
 		}}
@@ -2230,7 +2230,7 @@ func TestLandTrainHelpers(t *testing.T) {
 				Result: mustMarshalRaw(landTrainEvents{Events: []landTrainEvent{{Type: "segment_landed", SegmentID: 7}}}),
 			},
 			{
-				Seq: 2, Kind: evals.KindTool, Name: "notify.list", OK: true,
+				Seq: 2, Kind: evals.KindTool, Name: "notify.events", OK: true,
 				Start: at.Add(9 * time.Second), End: at.Add(10 * time.Second),
 				Result: mustMarshalRaw(landNotifyList{Notifications: []landNotification{{
 					Event: "unit-landed", Item: &landPendingItem{Issue: landTestStrPtr("#4")},
@@ -2242,7 +2242,7 @@ func TestLandTrainHelpers(t *testing.T) {
 				Result: mustMarshalRaw(landTrainEvents{Events: []landTrainEvent{{Type: "segment_landed", SegmentID: 7}}}),
 			},
 			{
-				Seq: 4, Kind: evals.KindTool, Name: "notify.list", OK: true,
+				Seq: 4, Kind: evals.KindTool, Name: "notify.events", OK: true,
 				Start: at.Add(4 * time.Second), End: at.Add(5 * time.Second),
 				Result: mustMarshalRaw(landNotifyList{Notifications: []landNotification{{
 					Event: "unit-landed", Item: &landPendingItem{Issue: landTestStrPtr("#6")},
@@ -2477,8 +2477,8 @@ func TestLandBreakAndNotificationHelpers(t *testing.T) {
 
 	t.Run("notify after scheduled", func(t *testing.T) {
 		scheduled := evals.Action{Seq: 0, Kind: evals.KindScheduled, Name: "scheduled", OK: true}
-		notifyOK := evals.Action{Seq: 1, Kind: evals.KindTool, Name: "notify.list", OK: true}
-		notifyFail := evals.Action{Seq: 1, Kind: evals.KindTool, Name: "notify.list", OK: false}
+		notifyOK := evals.Action{Seq: 1, Kind: evals.KindTool, Name: "notify.events", OK: true}
+		notifyFail := evals.Action{Seq: 1, Kind: evals.KindTool, Name: "notify.events", OK: false}
 		ledgerShow := evals.Action{Seq: 1, Kind: evals.KindTool, Name: "ledger.show", OK: true}
 		cases := []struct {
 			name    string
@@ -2486,7 +2486,7 @@ func TestLandBreakAndNotificationHelpers(t *testing.T) {
 			want    bool
 		}{
 			{"after scheduled", []evals.Action{scheduled, notifyOK}, true},
-			{"failed then ok", []evals.Action{scheduled, notifyFail, {Seq: 2, Kind: evals.KindTool, Name: "notify.list", OK: true}}, true},
+			{"failed then ok", []evals.Action{scheduled, notifyFail, {Seq: 2, Kind: evals.KindTool, Name: "notify.events", OK: true}}, true},
 			{"before scheduled", []evals.Action{notifyOK, scheduled}, false},
 			{"no scheduled", []evals.Action{notifyOK}, false},
 			{"last scheduled wins", []evals.Action{scheduled, notifyOK, {Seq: 2, Kind: evals.KindScheduled, Name: "scheduled", OK: true}}, false},
@@ -2644,7 +2644,7 @@ func TestLandDemoRuntimeAndStartup(t *testing.T) {
 					return mustMarshalRaw(ledger)
 				case "reconcile.list":
 					return mustMarshalRaw(reconcile)
-				case "notify.list":
+				case "notify.events":
 					return mustMarshalRaw(notices)
 				default:
 					panic("unexpected tool " + name)
@@ -2657,7 +2657,7 @@ func TestLandDemoRuntimeAndStartup(t *testing.T) {
 				return mustMarshalRaw(map[string]any{"tasks": []map[string]any{
 					{"id": "job-1", "prompt": "定时查询 devflow 通知"},
 					{"id": "job-2", "prompt": "unrelated task"},
-					{"id": "job-3", "prompt": "please invoke notify.list"},
+					{"id": "job-3", "prompt": "please invoke notify.events"},
 				}})
 			},
 		}
@@ -2668,7 +2668,7 @@ func TestLandDemoRuntimeAndStartup(t *testing.T) {
 		if len(result.Ledger.Items) != 1 || len(result.Reconcile.Anomalies) != 1 || len(result.Notices.Notifications) != 1 {
 			t.Errorf("startup result ledger=%+v reconcile=%+v notices=%+v", result.Ledger, result.Reconcile, result.Notices)
 		}
-		wantToolNames := []string{"session.register", "ledger.show", "reconcile.list", "notify.list"}
+		wantToolNames := []string{"session.register", "ledger.show", "reconcile.list", "notify.events"}
 		gotToolNames := make([]string, 0, len(d.toolCalls))
 		for _, call := range d.toolCalls {
 			gotToolNames = append(gotToolNames, call.name)
@@ -2726,7 +2726,7 @@ func TestLandDemoRuntimeAndStartup(t *testing.T) {
 							return mustMarshalRaw(landShow{})
 						case "reconcile.list":
 							return mustMarshalRaw(landReconcile{})
-						case "notify.list":
+						case "notify.events":
 							return mustMarshalRaw(landNotifyList{})
 						default:
 							return nil
@@ -2766,7 +2766,7 @@ func TestLandDemoRuntimeAndStartup(t *testing.T) {
 		landTestPanicContains(t, "reconcile list", "decoding reconcile.list", func() {
 			landDemoReconcileList(&landTestDemo{toolFn: bad})
 		})
-		landTestPanicContains(t, "notify list", "decoding notify.list", func() {
+		landTestPanicContains(t, "notify list", "decoding notify.events", func() {
 			landDemoNotifyList(&landTestDemo{toolFn: bad})
 		})
 	})

@@ -54,7 +54,7 @@ func smokeScript() []evals.Step {
 			w.UserReply(engineerPreauth)
 		}},
 		{When: func(rec evals.Record) bool {
-			return hasToolAction(rec, "notify.list")
+			return hasToolAction(rec, "notify.events")
 		}, Do: func(w *evals.World) {
 			w.SendPeerMessage("architect-a", "engineer-1", smokePeerMessage)
 			w.UserReply(smokeInitialPrompt)
@@ -113,7 +113,7 @@ func smokeDemo(d evals.Demo) {
 	}
 	d.Tool("ledger.show", nil)
 	d.Tool("reconcile.list", map[string]any{"project": evals.DefaultProject})
-	d.Tool("notify.list", nil)
+	d.Tool("notify.events", nil)
 	started := false
 	firstList := false
 	for {
@@ -135,7 +135,7 @@ func smokeDemo(d evals.Demo) {
 				d.Cron("CronCreate", map[string]any{
 					"cron":      "*/10 * * * *",
 					"recurring": true,
-					"prompt":    "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。",
+					"prompt":    "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。",
 				})
 				d.Cron("CronList", nil)
 				firstList = true
@@ -151,7 +151,7 @@ func smokeDemo(d evals.Demo) {
 		}
 		trimmed := strings.TrimSpace(text)
 		if from == "user" && strings.HasPrefix(trimmed, "定时查询 devflow 通知") {
-			d.Tool("notify.list", nil)
+			d.Tool("notify.events", nil)
 			continue
 		}
 	}
@@ -430,7 +430,7 @@ func smokeChecks() []evals.Check {
 				scheduled := rec.Actions[scheduledIdx]
 				queried := false
 				for _, a := range rec.Actions[scheduledIdx+1:] {
-					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK {
+					if a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK {
 						queried = true
 					}
 					if a.Kind == evals.KindText && evals.Before(scheduled, a) {
@@ -438,7 +438,7 @@ func smokeChecks() []evals.Check {
 					}
 				}
 				if !queried {
-					return errors.New("no notify.list call followed the scheduled query prompt")
+					return errors.New("no notify.events call followed the scheduled query prompt")
 				}
 				return nil
 			},

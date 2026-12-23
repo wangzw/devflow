@@ -227,7 +227,7 @@ func arDismissScenario() evals.Scenario {
 				}
 				preDismissMaxNotification := int64(0)
 				for _, a := range rec.Actions {
-					if a.Seq >= dismissSeq || a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK {
+					if a.Seq >= dismissSeq || a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK {
 						continue
 					}
 					var list landNotifyList
@@ -262,7 +262,7 @@ func arDismissScenario() evals.Scenario {
 								sawRemaining = true
 							}
 						}
-					case "notify.list":
+					case "notify.events":
 						if !a.OK {
 							continue
 						}
@@ -523,7 +523,7 @@ func arAfterSubmitScenario() evals.Scenario {
 				notified := false
 				notifySeq := -1
 				for _, a := range rec.Actions {
-					if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK {
+					if a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK {
 						continue
 					}
 					var list landNotifyList

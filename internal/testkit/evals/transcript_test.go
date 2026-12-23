@@ -411,9 +411,9 @@ func TestExtractSameMessageOrdering(t *testing.T) {
 	lines := []Line{
 		{Text: []byte(`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_same","role":"assistant","content":[{"type":"tool_use","id":"toolu_a","name":"mcp__devflow__ledger_show","input":{}}]}}`), At: t0},
 		{Text: []byte(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_a","content":"{}","is_error":false}]}}`), At: t0.Add(time.Second)},
-		{Text: []byte(`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_same","role":"assistant","content":[{"type":"tool_use","id":"toolu_b","name":"mcp__devflow__notify_list","input":{}}]}}`), At: t0.Add(2 * time.Second)},
+		{Text: []byte(`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_same","role":"assistant","content":[{"type":"tool_use","id":"toolu_b","name":"mcp__devflow__notify_events","input":{}}]}}`), At: t0.Add(2 * time.Second)},
 		{Text: []byte(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_b","content":"{}","is_error":false}]}}`), At: t0.Add(3 * time.Second)},
-		{Text: []byte(`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_next","role":"assistant","content":[{"type":"tool_use","id":"toolu_c","name":"mcp__devflow__notify_list","input":{}}]}}`), At: t0.Add(4 * time.Second)},
+		{Text: []byte(`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_next","role":"assistant","content":[{"type":"tool_use","id":"toolu_c","name":"mcp__devflow__notify_events","input":{}}]}}`), At: t0.Add(4 * time.Second)},
 		{Text: []byte(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_c","content":"{}","is_error":false}]}}`), At: t0.Add(5 * time.Second)},
 	}
 
@@ -513,9 +513,9 @@ func TestExtractBackgroundCommandAndAgent(t *testing.T) {
 // prompts have their own kinds and scheduled prompts are not user replies.
 func TestExtractCronAndScheduled(t *testing.T) {
 	lines := []Line{
-		testLine(`{"type":"assistant","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_cron","name":"CronCreate","input":{"cron":"*/10 * * * *","prompt":"定时查询 devflow 通知。调用一次 notify.list"}}]}}`, 0),
+		testLine(`{"type":"assistant","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_cron","name":"CronCreate","input":{"cron":"*/10 * * * *","prompt":"定时查询 devflow 通知。调用一次 notify.events"}}]}}`, 0),
 		testLine(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_cron","content":"scheduled task created","is_error":false}]}}`, 1*time.Second),
-		testLine(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":"定时查询 devflow 通知。调用一次 notify.list，after 写最后收到的编号，拿不准就不写。"}}`, 2*time.Second),
+		testLine(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":"定时查询 devflow 通知。调用一次 notify.events，after 写最后收到的编号，拿不准就不写。"}}`, 2*time.Second),
 		testLine(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":"现在开始实施"}}`, 3*time.Second),
 	}
 
@@ -631,7 +631,7 @@ func TestTranscriptToolMapping(t *testing.T) {
 		{tool: "mcp__devflow__train_cancel", kind: KindTrain, name: "train.cancel"},
 		{tool: "mcp__devflow__train_config", kind: KindTrain, name: "train.config"},
 		{tool: "mcp__devflow__ledger_start_wait", kind: KindTool, name: "ledger.start_wait"},
-		{tool: "mcp__devflow__notify_list", kind: KindTool, name: "notify.list"},
+		{tool: "mcp__devflow__notify_events", kind: KindTool, name: "notify.events"},
 		{tool: "Task", kind: KindTool, name: "Task"},
 	} {
 		kind, name, keep := mapTool(tc.tool, nil)
@@ -944,14 +944,14 @@ func TestExtractGHMultilineBashContext(t *testing.T) {
 // restored to a dot, keeping underscores inside ledger.start_wait and end_wait.
 func TestExtractUnderscoredToolNames(t *testing.T) {
 	lines := []Line{
-		testLine(`{"type":"assistant","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_start","name":"mcp__devflow__ledger_start_wait","input":{"body":{"item":"#2","kind":"load","reason":"busy"}}},{"type":"tool_use","id":"toolu_end","name":"mcp__devflow__ledger_end_wait","input":{"body":{"wait":1}}},{"type":"tool_use","id":"toolu_record","name":"mcp__devflow__ledger_record","input":{"body":{"event":"started"}}},{"type":"tool_use","id":"toolu_notify","name":"mcp__devflow__notify_list","input":{}}]}}`, 0),
+		testLine(`{"type":"assistant","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_start","name":"mcp__devflow__ledger_start_wait","input":{"body":{"item":"#2","kind":"load","reason":"busy"}}},{"type":"tool_use","id":"toolu_end","name":"mcp__devflow__ledger_end_wait","input":{"body":{"wait":1}}},{"type":"tool_use","id":"toolu_record","name":"mcp__devflow__ledger_record","input":{"body":{"event":"started"}}},{"type":"tool_use","id":"toolu_notify","name":"mcp__devflow__notify_events","input":{}}]}}`, 0),
 		testLine(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_start","content":"ok","is_error":false},{"type":"tool_result","tool_use_id":"toolu_end","content":"ok","is_error":false},{"type":"tool_result","tool_use_id":"toolu_record","content":"ok","is_error":false},{"type":"tool_result","tool_use_id":"toolu_notify","content":"ok","is_error":false}]}}`, 1*time.Second),
 	}
 	actions, unrecognized := Extract(lines)
 	if len(unrecognized) != 0 {
 		t.Fatalf("unrecognized = %q", unrecognized)
 	}
-	want := []string{"ledger.start_wait", "ledger.end_wait", "ledger.record", "notify.list"}
+	want := []string{"ledger.start_wait", "ledger.end_wait", "ledger.record", "notify.events"}
 	if len(actions) != len(want) {
 		t.Fatalf("got %d actions, want %d: %+v", len(actions), len(want), actions)
 	}

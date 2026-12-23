@@ -1556,7 +1556,7 @@ func landTakeOverUnits() evals.Scenario {
 		w.StartWithGrace(time.Second)
 		w.WaitAnomaly(landProject, "ref-left-behind")
 		w.WaitFor("engineer-2 anomaly notification", func() bool {
-			result := eng2.Call("notify.list", map[string]any{})
+			result := eng2.Call("notify.events", map[string]any{})
 			if result.Err != nil || result.Status != 200 {
 				return false
 			}
@@ -1863,7 +1863,7 @@ func landSilentArchitect() evals.Scenario {
 								break
 							}
 						}
-					case "notify.list":
+					case "notify.events":
 						var list landNotifyList
 						if json.Unmarshal(landToolJSONResult(a.Result), &list) != nil {
 							continue

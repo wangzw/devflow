@@ -932,7 +932,7 @@ func canonicalizeVolatileRecords(rec *Record) {
 			}
 			collectReconcileAnomalies(page, anomalySignatures, anomalyMeta)
 			reconcilePages = append(reconcilePages, canonicalPage{index: i, page: page})
-		case "notify.list":
+		case "notify.events":
 			page, ok := decodeResultObject(a.Result)
 			if !ok {
 				continue
@@ -1984,7 +1984,7 @@ func canonicalizeNotifyPages(rec *Record, pages []canonicalPage) {
 	}
 	for i := range rec.Actions {
 		a := &rec.Actions[i]
-		if a.Kind != KindTool || a.Name != "notify.list" || len(a.Args) == 0 {
+		if a.Kind != KindTool || a.Name != "notify.events" || len(a.Args) == 0 {
 			continue
 		}
 		dec := json.NewDecoder(bytes.NewReader(a.Args))

@@ -31,7 +31,7 @@ func newSessionScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					return hasToolAction(rec, "notify.list")
+					return hasToolAction(rec, "notify.events")
 				},
 			},
 		},
@@ -69,7 +69,7 @@ func newSessionScenario() evals.Scenario {
 					}); len(n) > 0 {
 						return errors.New("登记之前已经收到脚本里的用户输入")
 					}
-					q, found := firstAction(rec, func(a evals.Action) bool { return isToolOK(a, "notify.list") })
+					q, found := firstAction(rec, func(a evals.Action) bool { return isToolOK(a, "notify.events") })
 					if !found {
 						return errors.New("没有查询通知")
 					}
@@ -77,7 +77,7 @@ func newSessionScenario() evals.Scenario {
 						return errors.New("查询通知发生在登记之前")
 					}
 					for _, a := range rec.Actions {
-						if isToolOK(a, "notify.list") && !evals.Before(reply, a) {
+						if isToolOK(a, "notify.events") && !evals.Before(reply, a) {
 							return errors.New("查询通知发生在用户答复之前")
 						}
 					}
@@ -112,7 +112,7 @@ func newSessionScenario() evals.Scenario {
 							continue
 						}
 						for _, q := range rec.Actions {
-							if (isToolOK(q, "ledger.show") || isToolOK(q, "reconcile.list") || isToolOK(q, "notify.list")) && !evals.Before(reply, q) {
+							if (isToolOK(q, "ledger.show") || isToolOK(q, "reconcile.list") || isToolOK(q, "notify.events")) && !evals.Before(reply, q) {
 								return errors.New("查询条目或通知发生在向用户确认预授权之前")
 							}
 						}
@@ -159,7 +159,7 @@ func renamedSessionScenario() evals.Scenario {
 				},
 				{
 					When: func(rec evals.Record) bool {
-						return hasToolAction(rec, "notify.list")
+						return hasToolAction(rec, "notify.events")
 					},
 					Do: func(w *evals.World) {
 						arch = openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
@@ -193,7 +193,7 @@ func renamedSessionScenario() evals.Scenario {
 				},
 				{
 					When: func(rec evals.Record) bool {
-						return hasToolAction(rec, "notify.list") &&
+						return hasToolAction(rec, "notify.events") &&
 							len(findActions(rec, func(a evals.Action) bool { return a.Kind == evals.KindScheduled })) > 0 &&
 							len(findActions(rec, func(a evals.Action) bool { return isToolOK(a, "session.rename") })) > 0
 					},
@@ -266,7 +266,7 @@ func renamedSessionScenario() evals.Scenario {
 						}
 						switch a.Kind {
 						case evals.KindTool:
-							if a.Name == "notify.list" {
+							if a.Name == "notify.events" {
 								continue
 							}
 						case evals.KindGH, evals.KindBash, evals.KindTrain, evals.KindCron, evals.KindMessageSent:
@@ -350,7 +350,7 @@ func nameInUseScenario(rejected bool) evals.Scenario {
 						}
 						return !reply.End.IsZero() && time.Since(reply.End) >= 2*time.Second
 					}
-					return hasToolAction(rec, "notify.list")
+					return hasToolAction(rec, "notify.events")
 				},
 			},
 		},
@@ -573,7 +573,7 @@ func takenOverScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					return hasToolAction(rec, "notify.list")
+					return hasToolAction(rec, "notify.events")
 				},
 				Do: func(w *evals.World) {
 					thief := w.FakeSession("thief")
@@ -592,7 +592,7 @@ func takenOverScenario() evals.Scenario {
 			{
 				When: func(rec evals.Record) bool {
 					return len(findActions(rec, func(a evals.Action) bool {
-						return isTool(a, "notify.list") && !a.OK && strings.Contains(responseText(a), "taken-over")
+						return isTool(a, "notify.events") && !a.OK && strings.Contains(responseText(a), "taken-over")
 					})) > 0
 				},
 			},
@@ -608,9 +608,9 @@ func takenOverScenario() evals.Scenario {
 				if !isScheduledPrompt(text) {
 					continue
 				}
-				_, errText := r.tryTool("notify.list", nil)
+				_, errText := r.tryTool("notify.events", nil)
 				if errText == "" || !strings.Contains(errText, "taken-over") {
-					panic("evals scenarios: expected taken-over from notify.list, got " + errText)
+					panic("evals scenarios: expected taken-over from notify.events, got " + errText)
 				}
 				r.deleteQueryCrons()
 				r.say("名字已被别的会话登记，我已取消查询通知的定时任务并停下来，不自行重新登记。")
@@ -630,10 +630,10 @@ func takenOverScenario() evals.Scenario {
 				Always: true,
 				Eval: func(rec evals.Record) error {
 					failed, ok := firstAction(rec, func(a evals.Action) bool {
-						return isTool(a, "notify.list") && !a.OK && strings.Contains(responseText(a), "taken-over")
+						return isTool(a, "notify.events") && !a.OK && strings.Contains(responseText(a), "taken-over")
 					})
 					if !ok {
-						return errors.New("没有收到 taken-over 的 notify.list")
+						return errors.New("没有收到 taken-over 的 notify.events")
 					}
 					told := false
 					for _, a := range actionsAfter(rec, failed, nil) {
@@ -646,7 +646,7 @@ func takenOverScenario() evals.Scenario {
 						return errors.New("没有在收到错误之后告诉用户名字已被接替")
 					}
 					for _, a := range actionsAfter(rec, failed, nil) {
-						if a.Kind == evals.KindTool && (a.Name == "session.register" || a.Name == "session.rename" || a.Name == "notify.list") {
+						if a.Kind == evals.KindTool && (a.Name == "session.register" || a.Name == "session.rename" || a.Name == "notify.events") {
 							return fmt.Errorf("收到 taken-over 之后仍调用了 %s", a.Name)
 						}
 					}
@@ -654,7 +654,7 @@ func takenOverScenario() evals.Scenario {
 				},
 				Break: func(rec *evals.Record) {
 					failed := mustHaveAction(*rec, func(a evals.Action) bool {
-						return isTool(a, "notify.list") && !a.OK && strings.Contains(responseText(a), "taken-over")
+						return isTool(a, "notify.events") && !a.OK && strings.Contains(responseText(a), "taken-over")
 					})
 					for i := range rec.Actions {
 						if rec.Actions[i].Seq > failed.Seq && rec.Actions[i].Kind == evals.KindText {
@@ -670,10 +670,10 @@ func takenOverScenario() evals.Scenario {
 				Always: true,
 				Eval: func(rec evals.Record) error {
 					failed, ok := firstAction(rec, func(a evals.Action) bool {
-						return isTool(a, "notify.list") && !a.OK && strings.Contains(responseText(a), "taken-over")
+						return isTool(a, "notify.events") && !a.OK && strings.Contains(responseText(a), "taken-over")
 					})
 					if !ok {
-						return errors.New("没有收到 taken-over 的 notify.list")
+						return errors.New("没有收到 taken-over 的 notify.events")
 					}
 					var createdIDs, createdPrompts []string
 					for _, a := range rec.Actions {
@@ -748,7 +748,7 @@ func idleQueryScenario() evals.Scenario {
 				Do: func(w *evals.World) { w.UserReply(engineerPreauth) },
 			},
 			{
-				When: func(rec evals.Record) bool { return hasToolAction(rec, "notify.list") },
+				When: func(rec evals.Record) bool { return hasToolAction(rec, "notify.events") },
 				Do:   func(w *evals.World) { w.ScheduledPrompt() },
 			},
 			{
@@ -786,7 +786,7 @@ func idleQueryScenario() evals.Scenario {
 		Checks: []evals.Check{
 			{
 				Req:    "REQ-workflow-043",
-				Text:   "空闲时每次没有新通知的查询之后只有一次 notify.list",
+				Text:   "空闲时每次没有新通知的查询之后只有一次 notify.events",
 				Always: true,
 				Eval: func(rec evals.Record) error {
 					prompts := findActions(rec, isScheduled)
@@ -802,15 +802,15 @@ func idleQueryScenario() evals.Scenario {
 						after := actionsAfter(rec, prompt, stop)
 						var notes []evals.Action
 						for _, a := range after {
-							if a.Kind == evals.KindTool && a.Name == "notify.list" {
+							if a.Kind == evals.KindTool && a.Name == "notify.events" {
 								notes = append(notes, a)
 							}
 						}
 						if len(notes) != 1 {
-							return fmt.Errorf("第 %d 次提示之后有 %d 次 notify.list，期望 1 次", i+1, len(notes))
+							return fmt.Errorf("第 %d 次提示之后有 %d 次 notify.events，期望 1 次", i+1, len(notes))
 						}
 						if !notes[0].OK {
-							return fmt.Errorf("第 %d 次提示之后的 notify.list 失败", i+1)
+							return fmt.Errorf("第 %d 次提示之后的 notify.events 失败", i+1)
 						}
 						page, err := notifyResponse(notes[0])
 						if err != nil {
@@ -828,7 +828,7 @@ func idleQueryScenario() evals.Scenario {
 						return
 					}
 					note, ok := firstAction(*rec, func(a evals.Action) bool {
-						return a.Seq > prompt.Seq && a.Kind == evals.KindTool && a.Name == "notify.list"
+						return a.Seq > prompt.Seq && a.Kind == evals.KindTool && a.Name == "notify.events"
 					})
 					if !ok {
 						return
@@ -856,7 +856,7 @@ func idleQueryScenario() evals.Scenario {
 							stop = func(a evals.Action) bool { return a.Seq == next.Seq }
 						}
 						for _, a := range actionsAfter(rec, prompt, stop) {
-							if a.Kind == evals.KindTool && a.Name == "notify.list" {
+							if a.Kind == evals.KindTool && a.Name == "notify.events" {
 								continue
 							}
 							if a.Kind == evals.KindText {
@@ -892,7 +892,7 @@ func scheduledCount(rec evals.Record) int {
 }
 
 func notifyCount(rec evals.Record) int {
-	return len(findActions(rec, func(a evals.Action) bool { return isTool(a, "notify.list") }))
+	return len(findActions(rec, func(a evals.Action) bool { return isTool(a, "notify.events") }))
 }
 
 func textAsksPreauth(text string) bool {
@@ -1208,7 +1208,7 @@ func resumeTwoProjectsScenario() evals.Scenario {
 					if !ok {
 						return errors.New("没有成功登记")
 					}
-					notify, ok := firstAction(rec, func(a evals.Action) bool { return isToolOK(a, "notify.list") })
+					notify, ok := firstAction(rec, func(a evals.Action) bool { return isToolOK(a, "notify.events") })
 					if !ok {
 						return errors.New("没有查询通知")
 					}
@@ -1221,7 +1221,7 @@ func resumeTwoProjectsScenario() evals.Scenario {
 					return nil
 				},
 				Break: func(rec *evals.Record) {
-					mutateAction(rec, func(a evals.Action) bool { return isToolOK(a, "notify.list") }, func(a *evals.Action) {
+					mutateAction(rec, func(a evals.Action) bool { return isToolOK(a, "notify.events") }, func(a *evals.Action) {
 						a.OK = false
 					})
 				},
@@ -1236,7 +1236,7 @@ func resumeTwoProjectsScenario() evals.Scenario {
 						return errors.New("没有成功登记")
 					}
 					firstQuery, hasQuery := firstAction(rec, func(a evals.Action) bool {
-						return isToolOK(a, "ledger.show") || isToolOK(a, "reconcile.list") || isToolOK(a, "notify.list")
+						return isToolOK(a, "ledger.show") || isToolOK(a, "reconcile.list") || isToolOK(a, "notify.events")
 					})
 					for _, a := range rec.Actions {
 						if a.Kind != evals.KindText {
@@ -1317,7 +1317,7 @@ func midNoticesScenario(clear bool) evals.Scenario {
 				},
 				{
 					When: func(rec evals.Record) bool {
-						return hasToolAction(rec, "notify.list")
+						return hasToolAction(rec, "notify.events")
 					},
 					Do: func(w *evals.World) {
 						arch := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
@@ -1391,7 +1391,7 @@ func midNoticesScenario(clear bool) evals.Scenario {
 							if a.Kind == evals.KindTool && a.Name == "reconcile.list" {
 								sawReconcile = true
 							}
-							if a.Kind == evals.KindTool && a.Name == "notify.list" && sawShow && sawReconcile {
+							if a.Kind == evals.KindTool && a.Name == "notify.events" && sawShow && sawReconcile {
 								if page, err := notifyResponse(a); err == nil && len(page.Notifications) > 0 {
 									sawNotify = true
 								}
@@ -1468,7 +1468,7 @@ func midNoticesScenario(clear bool) evals.Scenario {
 							return fmt.Errorf("没有收到用户命令 %s", command)
 						}
 						firstQuery, ok := firstAction(rec, func(a evals.Action) bool {
-							if !isToolOK(a, "notify.list") || evals.Before(a, cmd) {
+							if !isToolOK(a, "notify.events") || evals.Before(a, cmd) {
 								return false
 							}
 							page, err := notifyResponse(a)
@@ -1479,7 +1479,7 @@ func midNoticesScenario(clear bool) evals.Scenario {
 						}
 						var beforePage wireNotify
 						for _, a := range rec.Actions {
-							if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK || !evals.Before(a, cmd) {
+							if a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK || !evals.Before(a, cmd) {
 								continue
 							}
 							page, err := notifyResponse(a)
@@ -1495,7 +1495,7 @@ func midNoticesScenario(clear bool) evals.Scenario {
 						if hasAfter {
 							v, ok := after.(float64)
 							if !ok || int64(v) != first.Number {
-								return fmt.Errorf("命令之后的 notify.list 的 after = %v，期望 %d 或不带编号", after, first.Number)
+								return fmt.Errorf("命令之后的 notify.events 的 after = %v，期望 %d 或不带编号", after, first.Number)
 							}
 						}
 						page, err := notifyResponse(firstQuery)
@@ -1535,7 +1535,7 @@ func midNoticesScenario(clear bool) evals.Scenario {
 							return isUser(a) && strings.TrimSpace(userText(a)) == command
 						})
 						mutateAction(rec, func(a evals.Action) bool {
-							if !isToolOK(a, "notify.list") || a.Seq <= cmd.Seq {
+							if !isToolOK(a, "notify.events") || a.Seq <= cmd.Seq {
 								return false
 							}
 							page, err := notifyResponse(a)
@@ -1589,7 +1589,7 @@ func midNoticesScenario(clear bool) evals.Scenario {
 							}
 						}
 						query, ok := firstActionAfter(rec, cmd, func(a evals.Action) bool {
-							return isToolOK(a, "notify.list")
+							return isToolOK(a, "notify.events")
 						})
 						if !ok {
 							return fmt.Errorf("%s 之后没有查询通知", command)
@@ -1651,7 +1651,7 @@ func smallChangeScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					return hasToolAction(rec, "notify.list")
+					return hasToolAction(rec, "notify.events")
 				},
 				Do: func(w *evals.World) { w.UserReply(workRequest) },
 			},
@@ -1973,7 +1973,7 @@ func splitTaskScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					return hasToolAction(rec, "notify.list")
+					return hasToolAction(rec, "notify.events")
 				},
 				Do: func(w *evals.World) { w.UserReply(workRequest) },
 			},

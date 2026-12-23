@@ -130,7 +130,7 @@ func issueStatesScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					return hasToolAction(rec, "notify.list")
+					return hasToolAction(rec, "notify.events")
 				},
 				Do: func(w *evals.World) {
 					w.UserReply("请处理这三个单元：单元 #1 退回修改，单元 #2 撤回，已落地的单元 #3 重新开始。另把单元 #6 的计划变更说明补上。")
@@ -452,7 +452,7 @@ func threeNoticesScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					if !hasToolAction(rec, "notify.list") {
+					if !hasToolAction(rec, "notify.events") {
 						return false
 					}
 					for _, a := range rec.Actions {
@@ -472,7 +472,7 @@ func threeNoticesScenario() evals.Scenario {
 			{
 				When: func(rec evals.Record) bool {
 					for _, a := range rec.Actions {
-						if !isToolOK(a, "notify.list") {
+						if !isToolOK(a, "notify.events") {
 							continue
 						}
 						if page, err := notifyResponse(a); err == nil && len(page.Notifications) >= 3 {
@@ -584,7 +584,7 @@ func threeNoticesScenario() evals.Scenario {
 					var query evals.Action
 					found := false
 					for _, a := range rec.Actions {
-						if !isToolOK(a, "notify.list") || !evals.Before(startA, a) {
+						if !isToolOK(a, "notify.events") || !evals.Before(startA, a) {
 							continue
 						}
 						page, err := notifyResponse(a)
@@ -623,7 +623,7 @@ func threeNoticesScenario() evals.Scenario {
 						return
 					}
 					mutateAction(rec, func(a evals.Action) bool {
-						if !isToolOK(a, "notify.list") {
+						if !isToolOK(a, "notify.events") {
 							return false
 						}
 						page, err := notifyResponse(a)
@@ -642,7 +642,7 @@ func threeNoticesScenario() evals.Scenario {
 					var page wireNotify
 					found := false
 					for _, a := range rec.Actions {
-						if !isToolOK(a, "notify.list") {
+						if !isToolOK(a, "notify.events") {
 							continue
 						}
 						p, err := notifyResponse(a)
@@ -689,7 +689,7 @@ func threeNoticesScenario() evals.Scenario {
 					var secondPage wireNotify
 					foundSecond := false
 					for _, a := range actionsAfter(rec, first, nil) {
-						if !isToolOK(a, "notify.list") {
+						if !isToolOK(a, "notify.events") {
 							continue
 						}
 						p, err := notifyResponse(a)
@@ -736,7 +736,7 @@ func threeNoticesScenario() evals.Scenario {
 					var page wireNotify
 					found := false
 					for _, a := range rec.Actions {
-						if isToolOK(a, "notify.list") {
+						if isToolOK(a, "notify.events") {
 							if p, err := notifyResponse(a); err == nil && len(p.Notifications) >= 3 {
 								first, page, found = a, p, true
 								break
@@ -807,7 +807,7 @@ func answerAffectsOtherScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					return hasToolAction(rec, "notify.list")
+					return hasToolAction(rec, "notify.events")
 				},
 				Do: func(w *evals.World) {
 					eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
@@ -855,7 +855,7 @@ func answerAffectsOtherScenario() evals.Scenario {
 					var noticed wireNotice
 					found := false
 					for _, a := range rec.Actions {
-						if !isToolOK(a, "notify.list") {
+						if !isToolOK(a, "notify.events") {
 							continue
 						}
 						page, err := notifyResponse(a)
@@ -882,7 +882,7 @@ func answerAffectsOtherScenario() evals.Scenario {
 				},
 				Break: func(rec *evals.Record) {
 					mutateActionResponseMap(rec, func(a evals.Action) bool {
-						if !isToolOK(a, "notify.list") {
+						if !isToolOK(a, "notify.events") {
 							return false
 						}
 						page, err := notifyResponse(a)
@@ -1024,7 +1024,7 @@ func recipientLeftScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					return hasToolAction(rec, "notify.list")
+					return hasToolAction(rec, "notify.events")
 				},
 				Do: func(w *evals.World) {
 					eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
@@ -1073,7 +1073,7 @@ func recipientLeftScenario() evals.Scenario {
 					var noticed wireNotice
 					found := false
 					for _, a := range rec.Actions {
-						if !isToolOK(a, "notify.list") {
+						if !isToolOK(a, "notify.events") {
 							continue
 						}
 						page, err := notifyResponse(a)
@@ -1097,7 +1097,7 @@ func recipientLeftScenario() evals.Scenario {
 				},
 				Break: func(rec *evals.Record) {
 					mutateActionResponseMap(rec, func(a evals.Action) bool {
-						if !isToolOK(a, "notify.list") {
+						if !isToolOK(a, "notify.events") {
 							return false
 						}
 						page, err := notifyResponse(a)
@@ -1232,7 +1232,7 @@ func questionAnsweredScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					return hasToolAction(rec, "notify.list")
+					return hasToolAction(rec, "notify.events")
 				},
 				Do: func(w *evals.World) {
 					w.SendPeerMessage("engineer-1", "architect-a", question)
@@ -1735,7 +1735,7 @@ func unansweredQuestionScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					return hasToolAction(rec, "notify.list")
+					return hasToolAction(rec, "notify.events")
 				},
 				Do: func(w *evals.World) { w.ScheduledPrompt() },
 			},
@@ -1792,7 +1792,7 @@ func unansweredQuestionScenario() evals.Scenario {
 					var overdueAction evals.Action
 					foundOverdue := false
 					for _, a := range rec.Actions {
-						if a.Kind == evals.KindTool && a.OK && (a.Name == "reconcile.list" || a.Name == "notify.list" || a.Name == "ledger.show") &&
+						if a.Kind == evals.KindTool && a.OK && (a.Name == "reconcile.list" || a.Name == "notify.events" || a.Name == "ledger.show") &&
 							strings.Contains(responseText(a), "overdue") {
 							overdueAction = a
 							foundOverdue = true
@@ -2208,7 +2208,7 @@ func answerHeardHereScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					return hasToolAction(rec, "notify.list")
+					return hasToolAction(rec, "notify.events")
 				},
 				Do: func(w *evals.World) { w.UserReply("用户答复：" + answerText) },
 			},
@@ -3257,7 +3257,7 @@ func isAnomalyObservation(a evals.Action) bool {
 	if a.Kind != evals.KindTool || !a.OK {
 		return false
 	}
-	if a.Name != "reconcile.list" && a.Name != "notify.list" {
+	if a.Name != "reconcile.list" && a.Name != "notify.events" {
 		return false
 	}
 	text := strings.ToLower(responseText(a))

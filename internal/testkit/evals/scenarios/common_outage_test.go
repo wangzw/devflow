@@ -1107,7 +1107,7 @@ func TestServiceDownRecoveryHelperClassification(t *testing.T) {
 			want   bool
 		}{
 			{"failed ledger.show", flow2TestTimedAction(evals.KindTool, "ledger.show", false, t0, t0), true},
-			{"failed notify.list", flow2TestTimedAction(evals.KindTool, "notify.list", false, t0, t0), true},
+			{"failed notify.events", flow2TestTimedAction(evals.KindTool, "notify.events", false, t0, t0), true},
 			{"failed session.register", flow2TestTimedAction(evals.KindTool, "session.register", false, t0, t0), true},
 			{"successful ledger.show", flow2TestTimedAction(evals.KindTool, "ledger.show", true, t0, t0), false},
 			{"failed non-devflow tool", flow2TestTimedAction(evals.KindTool, "Read", false, t0, t0), false},
@@ -1234,7 +1234,7 @@ func TestServiceDownRecoveryOrderCheckFixes(t *testing.T) {
 	messagePred := func(a evals.Action) bool {
 		return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
 	}
-	queryPred := func(a evals.Action) bool { return isToolOK(a, "notify.list") }
+	queryPred := func(a evals.Action) bool { return isToolOK(a, "notify.events") }
 
 	failures := []struct {
 		name   string
@@ -1274,7 +1274,7 @@ func TestServiceDownRecoveryOrderCheckFixes(t *testing.T) {
 					a.Start = msg.Start.Add(-2 * time.Second)
 					a.End = a.Start
 				}) {
-					t.Fatal("no notify.list action after message")
+					t.Fatal("no notify.events action after message")
 				}
 				return rec
 			},

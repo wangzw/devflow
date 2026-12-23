@@ -210,7 +210,7 @@
       "Message": 13,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"notifications\":[]}",
       "OK": true
@@ -259,7 +259,7 @@
       "Agent": "",
       "Kind": "scheduled",
       "Name": "scheduled",
-      "Args": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+      "Args": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
       "Result": null,
       "OK": true
     },
@@ -270,7 +270,7 @@
       "Message": 15,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:49Z\",\"event\":\"dependency-met\",\"item\":{\"id\":4,\"issue\":\"acme/demo#14\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"Badge output\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 4 (acme/demo#14 Badge output): dependencies blocking start are all satisfied\\nCause: Unit 1 (acme/demo#15 Prerequisite API) Approved\"}]}",
       "OK": true

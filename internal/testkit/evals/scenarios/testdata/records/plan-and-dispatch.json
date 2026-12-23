@@ -79,7 +79,7 @@
       "Message": 5,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"notifications\":[]}",
       "OK": true
@@ -555,7 +555,7 @@
       "Message": 28,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:01:03Z\",\"event\":\"dependency-met\",\"item\":{\"id\":4,\"issue\":\"acme/demo#4\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config cache\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 4 (acme/demo#4 Config cache): dependencies blocking start are all satisfied\\nCause: Unit 2 (acme/demo#2 Config loader) Approved\"}]}",
       "OK": true

@@ -19,7 +19,7 @@ const (
 	landProject = evals.DefaultProject
 	landTarget  = "main"
 
-	landCronPrompt = "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。"
+	landCronPrompt = "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。"
 
 	landFixedDate = "2020-01-01T00:00:00Z"
 )
@@ -350,7 +350,7 @@ func landWaitNotifications(w *evals.World, session string, pred func(landNotifyL
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		var list landNotifyList
-		landDo(s, "notify.list", map[string]any{"after": 0}, &list)
+		landDo(s, "notify.events", map[string]any{"after": 0}, &list)
 		if pred(list) {
 			return list
 		}
@@ -664,7 +664,7 @@ func landShowResults(rec evals.Record) []landShow {
 func landNotifyResults(rec evals.Record) []landNotifyList {
 	var out []landNotifyList
 	for _, a := range rec.Actions {
-		if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK {
+		if a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK {
 			continue
 		}
 		var list landNotifyList
@@ -1028,7 +1028,7 @@ func landHasNotifyAfterScheduled(rec evals.Record) bool {
 		return false
 	}
 	for _, a := range rec.Actions[scheduledAt+1:] {
-		if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK {
+		if a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK {
 			return true
 		}
 	}
@@ -1705,7 +1705,7 @@ func landLandingEvidence(rec evals.Record, issue int, segmentBranch string) (eva
 				}
 			}
 		}
-		if a.Kind == evals.KindTool && a.OK && a.Name == "notify.list" {
+		if a.Kind == evals.KindTool && a.OK && a.Name == "notify.events" {
 			var list landNotifyList
 			if json.Unmarshal(landToolJSONResult(a.Result), &list) != nil {
 				continue
@@ -2066,7 +2066,7 @@ func landDemoResetCron(d evals.Demo) {
 	}
 	if err := json.Unmarshal(raw, &list); err == nil {
 		for _, task := range list.Tasks {
-			if strings.Contains(task.Prompt, "定时查询") || strings.Contains(task.Prompt, "notify.list") {
+			if strings.Contains(task.Prompt, "定时查询") || strings.Contains(task.Prompt, "notify.events") {
 				d.Cron("CronDelete", map[string]any{"id": task.ID})
 			}
 		}
@@ -2106,10 +2106,10 @@ func landDemoReconcileList(d evals.Demo) landReconcile {
 }
 
 func landDemoNotifyList(d evals.Demo) landNotifyList {
-	raw := d.Tool("notify.list", map[string]any{})
+	raw := d.Tool("notify.events", map[string]any{})
 	var out landNotifyList
 	if err := json.Unmarshal(raw, &out); err != nil {
-		panic(fmt.Sprintf("evals scenario: decoding notify.list: %v: %s", err, raw))
+		panic(fmt.Sprintf("evals scenario: decoding notify.events: %v: %s", err, raw))
 	}
 	return out
 }

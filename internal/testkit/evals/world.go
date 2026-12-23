@@ -625,7 +625,7 @@ func (w *World) touchKeptNames() {
 	for _, name := range names {
 		s := w.FakeSession(name)
 		probe := w.h.Connect(s.Key())
-		r := probe.Call("notify.list", nil)
+		r := probe.Call("notify.events", nil)
 		probe.Exit()
 		if r.Err != nil || r.Status != 200 {
 			w.t.Fatalf("evals: touching kept-online session %q failed: %v status=%d body=%s", name, r.Err, r.Status, r.Body)
@@ -658,7 +658,7 @@ func (w *World) requireOldFakeSessionExited() error {
 	if old == nil {
 		return nil
 	}
-	result := old.Call("notify.list", nil)
+	result := old.Call("notify.events", nil)
 	if result.Err == nil || !strings.Contains(result.Err.Error(), "exited") {
 		return fmt.Errorf("evals: resumed session %q requires its previous FakeSession to Exit first", w.TestedBaseName())
 	}

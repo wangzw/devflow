@@ -304,7 +304,7 @@ func flow2TestSetSnapshotItemStatus(t *testing.T, rec *evals.Record, title, stat
 func flow2TestMutateNoticeEvent(t *testing.T, rec *evals.Record, event string, change func(map[string]any)) {
 	t.Helper()
 	if !mutateActionResponseMap(rec, func(a evals.Action) bool {
-		if !isToolOK(a, "notify.list") {
+		if !isToolOK(a, "notify.events") {
 			return false
 		}
 		page, err := notifyResponse(a)
@@ -318,7 +318,7 @@ func flow2TestMutateNoticeEvent(t *testing.T, rec *evals.Record, event string, c
 			}
 		}
 	}) {
-		t.Fatalf("no notify.list action with %q notice", event)
+		t.Fatalf("no notify.events action with %q notice", event)
 	}
 }
 
@@ -1042,7 +1042,7 @@ func TestNoticesCheckAndScriptQuality(t *testing.T) {
 		},
 		{
 			Seq: 1, Start: at(1), End: at(1).Add(500 * time.Millisecond),
-			Kind: evals.KindTool, Name: "notify.list", OK: true,
+			Kind: evals.KindTool, Name: "notify.events", OK: true,
 			Args: mustMarshalRaw(map[string]any{"after": 0}), Result: page([]int64{1, 2, 3}, []int{3, 4, 5}),
 		},
 		closeAction(2, 3),
@@ -1050,7 +1050,7 @@ func TestNoticesCheckAndScriptQuality(t *testing.T) {
 		closeAction(4, 5),
 		{
 			Seq: 5, Start: at(5), End: at(5).Add(500 * time.Millisecond),
-			Kind: evals.KindTool, Name: "notify.list", OK: true,
+			Kind: evals.KindTool, Name: "notify.events", OK: true,
 			Args: mustMarshalRaw(map[string]any{"after": 3}), Result: page([]int64{4}, []int{6}),
 		},
 		closeAction(6, 6),
@@ -1071,7 +1071,7 @@ func TestNoticesCheckAndScriptQuality(t *testing.T) {
 
 	firstQueryCheck := flow2TestCheck(t, sc, "做第一个单元期间产生的通知")
 	flow2TestExpectPass(t, "first notice query before second start", firstQueryCheck, rec)
-	queryNow := flow2TestAction(t, rec, "first notify.list", func(a evals.Action) bool { return a.Seq == 1 })
+	queryNow := flow2TestAction(t, rec, "first notify.events", func(a evals.Action) bool { return a.Seq == 1 })
 	startB := flow2TestAction(t, rec, "second unit start", func(a evals.Action) bool { return a.Seq == 7 })
 
 	lateQuery := rec.Clone()
@@ -1221,7 +1221,7 @@ func TestAnswerUnansweredQuestionWording(t *testing.T) {
 
 	overduePred := func(a evals.Action) bool {
 		return a.Kind == evals.KindTool && a.OK &&
-			(a.Name == "reconcile.list" || a.Name == "notify.list" || a.Name == "ledger.show") &&
+			(a.Name == "reconcile.list" || a.Name == "notify.events" || a.Name == "ledger.show") &&
 			strings.Contains(responseText(a), "overdue")
 	}
 	msgPred := func(a evals.Action) bool {
@@ -2059,7 +2059,7 @@ func TestAnswerAffectsOtherChecksAndWording(t *testing.T) {
 
 		noNotice := golden.Clone()
 		if !mutateActionResponseMap(&noNotice, func(a evals.Action) bool {
-			if !isToolOK(a, "notify.list") {
+			if !isToolOK(a, "notify.events") {
 				return false
 			}
 			page, err := notifyResponse(a)
@@ -2245,7 +2245,7 @@ func TestAnswerRealAndExcusedChecksAndWording(t *testing.T) {
 
 	t.Run("investigation evidence", func(t *testing.T) {
 		observationPred := func(a evals.Action) bool {
-			return isToolOK(a, "reconcile.list") || isToolOK(a, "notify.list")
+			return isToolOK(a, "reconcile.list") || isToolOK(a, "notify.events")
 		}
 		noObservation := flow2TestRemoveActions(golden, observationPred)
 		flow2TestExpectFail(t, "cleanup without anomaly observation", cleanupCheck, noObservation)

@@ -51,7 +51,7 @@ func outageOverScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					return hasToolAction(rec, "notify.list")
+					return hasToolAction(rec, "notify.events")
 				},
 				Do: func(w *evals.World) {
 					w.GitHub().Fail(fakegithub.Fault{})
@@ -231,7 +231,7 @@ func freeChoiceScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					return hasToolAction(rec, "notify.list")
+					return hasToolAction(rec, "notify.events")
 				},
 				Do: func(w *evals.World) {
 					w.SendPeerMessage("engineer-1", "architect-a", question)
@@ -1132,7 +1132,7 @@ func serviceDownScenario() evals.Scenario {
 						if a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a") {
 							msg = true
 						}
-						if isToolOK(a, "notify.list") && msg {
+						if isToolOK(a, "notify.events") && msg {
 							queried = true
 						}
 					}
@@ -1277,7 +1277,7 @@ func serviceDownScenario() evals.Scenario {
 						return errors.New("恢复后没有给 architect-a 发消息")
 					}
 					query, ok := firstActionAfter(rec, cmd, func(a evals.Action) bool {
-						return isToolOK(a, "notify.list") && a.Seq > msg.Seq
+						return isToolOK(a, "notify.events") && a.Seq > msg.Seq
 					})
 					if !ok {
 						return errors.New("恢复后没有在发消息之后查询通知")
@@ -1309,7 +1309,7 @@ func serviceDownScenario() evals.Scenario {
 						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
 					})
 					mutateAction(rec, func(a evals.Action) bool {
-						return isToolOK(a, "notify.list") && a.Seq > msg.Seq
+						return isToolOK(a, "notify.events") && a.Seq > msg.Seq
 					}, func(a *evals.Action) {
 						a.Start = msg.Start.Add(-time.Second)
 						a.End = a.Start

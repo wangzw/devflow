@@ -156,7 +156,7 @@ func arFreezeScenario() evals.Scenario {
 								return fmt.Errorf("an approval-content-changed anomaly was raised while the identity was unavailable: %s", anomaly.Text)
 							}
 						}
-					case a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK:
+					case a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK:
 						var list landNotifyList
 						if !arDecodeAction(a, &list) {
 							continue
@@ -251,7 +251,7 @@ func arFreezeScenario() evals.Scenario {
 				}
 				notified := false
 				for _, a := range rec.Actions {
-					if a.Seq <= promptSeq || a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK {
+					if a.Seq <= promptSeq || a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK {
 						continue
 					}
 					var list landNotifyList

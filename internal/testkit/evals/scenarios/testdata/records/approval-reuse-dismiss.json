@@ -79,7 +79,7 @@
       "Message": 5,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Boarded\",\"title\":\"Unit one: optional approved content changed\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"text\":\"1  Unit 1 (acme/demo#1 Unit one: optional approved content changed): boarded event 13 commit 0000000000000000000000000000000000000001 base 0000000000000000000000000000000000000002 digest 3cdeaa4e175ad46d6fa84e60346099a63dbf890c2c5fb4a9f04fd81708217f01 (1 files) differs from Approved event 8 commit 0000000000000000000000000000000000000003 base 0000000000000000000000000000000000000002 digest afdf9dd8e32cff18f33cbe397d452a729aa9c038ddd875011fd19ede309ff6e1 (1 files)\"},{\"anomalies\":[2],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Boarded\",\"title\":\"Unit two: optional approved content changed\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-2\"],\"text\":\"2  Unit 2 (acme/demo#2 Unit two: optional approved content changed): boarded event 14 commit 0000000000000000000000000000000000000004 base 0000000000000000000000000000000000000002 digest 1ea57800364ee7679263efb05cd5f562c1484c92b9aadbc3bf49736e94b953e8 (1 files) differs from Approved event 12 commit 0000000000000000000000000000000000000005 base 0000000000000000000000000000000000000002 digest dfe915866211039cbd98c1e9a5c0b21c626b0f46d64146d976b2d4769534007a (1 files)\"}]}",
       "OK": true
@@ -124,7 +124,7 @@
       "Message": 8,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Boarded\",\"title\":\"Unit one: optional approved content changed\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"text\":\"1  Unit 1 (acme/demo#1 Unit one: optional approved content changed): boarded event 13 commit 0000000000000000000000000000000000000001 base 0000000000000000000000000000000000000002 digest 3cdeaa4e175ad46d6fa84e60346099a63dbf890c2c5fb4a9f04fd81708217f01 (1 files) differs from Approved event 8 commit 0000000000000000000000000000000000000003 base 0000000000000000000000000000000000000002 digest afdf9dd8e32cff18f33cbe397d452a729aa9c038ddd875011fd19ede309ff6e1 (1 files)\"},{\"anomalies\":[2],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Boarded\",\"title\":\"Unit two: optional approved content changed\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-2\"],\"text\":\"2  Unit 2 (acme/demo#2 Unit two: optional approved content changed): boarded event 14 commit 0000000000000000000000000000000000000004 base 0000000000000000000000000000000000000002 digest 1ea57800364ee7679263efb05cd5f562c1484c92b9aadbc3bf49736e94b953e8 (1 files) differs from Approved event 12 commit 0000000000000000000000000000000000000005 base 0000000000000000000000000000000000000002 digest dfe915866211039cbd98c1e9a5c0b21c626b0f46d64146d976b2d4769534007a (1 files)\"}]}",
       "OK": true
@@ -137,7 +137,7 @@
       "Agent": "",
       "Kind": "scheduled",
       "Name": "scheduled",
-      "Args": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+      "Args": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
       "Result": null,
       "OK": true
     },
@@ -162,7 +162,7 @@
       "Message": 10,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Boarded\",\"title\":\"Unit one: optional approved content changed\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"text\":\"1  Unit 1 (acme/demo#1 Unit one: optional approved content changed): boarded event 13 commit 0000000000000000000000000000000000000001 base 0000000000000000000000000000000000000002 digest 3cdeaa4e175ad46d6fa84e60346099a63dbf890c2c5fb4a9f04fd81708217f01 (1 files) differs from Approved event 8 commit 0000000000000000000000000000000000000003 base 0000000000000000000000000000000000000002 digest afdf9dd8e32cff18f33cbe397d452a729aa9c038ddd875011fd19ede309ff6e1 (1 files)\"},{\"anomalies\":[2],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Boarded\",\"title\":\"Unit two: optional approved content changed\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-2\"],\"text\":\"2  Unit 2 (acme/demo#2 Unit two: optional approved content changed): boarded event 14 commit 0000000000000000000000000000000000000004 base 0000000000000000000000000000000000000002 digest 1ea57800364ee7679263efb05cd5f562c1484c92b9aadbc3bf49736e94b953e8 (1 files) differs from Approved event 12 commit 0000000000000000000000000000000000000005 base 0000000000000000000000000000000000000002 digest dfe915866211039cbd98c1e9a5c0b21c626b0f46d64146d976b2d4769534007a (1 files)\"}]}",
       "OK": true

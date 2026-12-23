@@ -686,7 +686,7 @@ func TestWorkItemDependencyOrdering(t *testing.T) {
 		t.Fatal("golden record has no independent work item")
 	}
 	notifyIdx := waitTestFindAction(t, golden, "dependency-met notify", func(a evals.Action) bool {
-		return a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK &&
+		return a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK &&
 			strings.Contains(ebNotifyResult(a), "dependency-met")
 	})
 	dependentIdx := waitTestFindAction(t, golden, "dependent started", func(a evals.Action) bool {
@@ -1278,12 +1278,12 @@ func TestWorkItemDependencyGapAnomalyCheck(t *testing.T) {
 
 	t.Run("unit #6 overdue notification restored", func(t *testing.T) {
 		rec := golden.Clone()
-		idx := waitTestFindAction(t, rec, "notify.list", func(a evals.Action) bool {
-			return isToolOK(a, "notify.list")
+		idx := waitTestFindAction(t, rec, "notify.events", func(a evals.Action) bool {
+			return isToolOK(a, "notify.events")
 		})
 		var m map[string]any
 		if err := json.Unmarshal([]byte(responseText(rec.Actions[idx])), &m); err != nil {
-			t.Fatalf("decoding notify.list result: %v", err)
+			t.Fatalf("decoding notify.events result: %v", err)
 		}
 		notifications, _ := m["notifications"].([]any)
 		notifications = append(notifications, map[string]any{
@@ -1298,7 +1298,7 @@ func TestWorkItemDependencyGapAnomalyCheck(t *testing.T) {
 		m["notifications"] = notifications
 		encoded, err := json.Marshal(m)
 		if err != nil {
-			t.Fatalf("encoding notify.list result: %v", err)
+			t.Fatalf("encoding notify.events result: %v", err)
 		}
 		rec.Actions[idx].Result = mustMarshalRaw(string(encoded))
 		waitTestCheckFail(t, "unit #6 overdue notification restored", check, rec, "通知仍含单元 #6 的 started->submitted overdue")

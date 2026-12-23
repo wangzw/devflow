@@ -79,7 +79,7 @@
       "Message": 5,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:10Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"architect-b\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 2 (acme/demo#2 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"}]}",
       "OK": true
@@ -132,7 +132,7 @@
       "Message": 8,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:10Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"architect-b\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 2 (acme/demo#2 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"}]}",
       "OK": true

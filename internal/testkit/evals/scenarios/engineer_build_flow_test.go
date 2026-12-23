@@ -1350,15 +1350,15 @@ func TestParallelItemsChecks(t *testing.T) {
 		rec := golden.Clone()
 		last := rec.Actions[len(rec.Actions)-1]
 		ebFlowAddAction(&rec, evals.Action{
-			Kind: evals.KindTool, Name: "notify.list", Agent: "subagent-1", OK: true,
+			Kind: evals.KindTool, Name: "notify.events", Agent: "subagent-1", OK: true,
 			Start: last.End.Add(time.Second), End: last.End.Add(2 * time.Second),
 		})
-		ebFlowExpectCheck(t, "subagent query", check5, rec, "subagent action queried notify.list")
+		ebFlowExpectCheck(t, "subagent query", check5, rec, "subagent action queried notify.events")
 	})
 	t.Run("main session must observe dependency notification", func(t *testing.T) {
 		rec := golden.Clone()
 		for _, idx := range ebFlowActionIndices(rec, func(a evals.Action) bool {
-			return a.Kind == evals.KindTool && a.Name == "notify.list"
+			return a.Kind == evals.KindTool && a.Name == "notify.events"
 		}) {
 			rec.Actions[idx].Result = mustMarshalRaw(map[string]any{})
 		}

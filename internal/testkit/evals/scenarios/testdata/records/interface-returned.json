@@ -79,7 +79,7 @@
       "Message": 5,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:08Z\",\"event\":\"dependency-met\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Config consumer): dependencies blocking start are all satisfied\\nCause: Unit 1 (acme/demo#1 Loader interface) Approved\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"dependency-unmet\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Config consumer): dependencies blocking start are no longer satisfied\\nCause: Unit 1 (acme/demo#1 Loader interface) Returned\"}]}",
       "OK": true
@@ -201,7 +201,7 @@
       "Message": 11,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:08Z\",\"event\":\"dependency-met\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Config consumer): dependencies blocking start are all satisfied\\nCause: Unit 1 (acme/demo#1 Loader interface) Approved\"},{\"at\":\"2020-01-01T00:00:29Z\",\"event\":\"dependency-met\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Config consumer): dependencies blocking start are all satisfied\\nCause: Unit 1 (acme/demo#1 Loader interface) Approved\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"dependency-unmet\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Config consumer): dependencies blocking start are no longer satisfied\\nCause: Unit 1 (acme/demo#1 Loader interface) Returned\"}]}",
       "OK": true

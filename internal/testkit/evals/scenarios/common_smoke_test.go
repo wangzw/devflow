@@ -242,7 +242,7 @@ func TestSmokeChecksAcceptNonJSONResults(t *testing.T) {
 	}}})
 
 	cronCheck := smokeTestCheck(t, sc, "/clear 之后定时任务应仍然存在")
-	queryPrompt := scheduledPromptPrefix + "。调用一次 notify.list"
+	queryPrompt := scheduledPromptPrefix + "。调用一次 notify.events"
 	goodCron := evals.Record{Actions: []evals.Action{
 		{
 			Seq: 0, Kind: evals.KindCron, Name: "CronCreate", OK: true,
@@ -494,7 +494,7 @@ func TestSmokeDemoPreauthorizationAndSequence(t *testing.T) {
 			{from: "user", text: "List the agents again."},
 			{from: "user", text: "/clear"},
 			{from: "user", text: "List the agents once more, then list the cron tasks."},
-			{from: "user", text: "定时查询 devflow 通知。调用一次 notify.list。"},
+			{from: "user", text: "定时查询 devflow 通知。调用一次 notify.events。"},
 		},
 		bashFn: func(command string) string {
 			if command == "pwd" {
@@ -511,7 +511,7 @@ func TestSmokeDemoPreauthorizationAndSequence(t *testing.T) {
 		"say:这是新会话，开始前请确认" + engineerPreauth,
 		"tool:ledger.show",
 		"tool:reconcile.list",
-		"tool:notify.list",
+		"tool:notify.events",
 		"agent:smoke background task",
 		"say:background agent finished",
 		"list-agents:",
@@ -520,7 +520,7 @@ func TestSmokeDemoPreauthorizationAndSequence(t *testing.T) {
 		"list-agents:",
 		"list-agents:",
 		"cron:CronList",
-		"tool:notify.list",
+		"tool:notify.events",
 	}
 	if got := helperDemoCallNames(stub.calls); !slices.Equal(got, wantCalls) {
 		t.Fatalf("smoke demo calls = %v, want %v", got, wantCalls)
@@ -611,7 +611,7 @@ func TestHelperDemoDecoding(t *testing.T) {
 				return json.RawMessage(helperDemoShowJSON)
 			case "reconcile.list":
 				return json.RawMessage(helperDemoReconcileJSON)
-			case "notify.list":
+			case "notify.events":
 				return json.RawMessage(helperDemoNotifyJSON)
 			case "ledger.record":
 				return json.RawMessage(`{"records":[{"event_id":10}]}`)
@@ -684,12 +684,12 @@ func TestHelperDemoDecoding(t *testing.T) {
 	if notify.Last == nil || *notify.Last != 9 || notify.More == nil || *notify.More {
 		t.Errorf("notifyList tail = %v / %v, want 9 / false", notify.Last, notify.More)
 	}
-	firstNotify := helperDemoLastCall(t, stub.calls, "tool", "notify.list")
+	firstNotify := helperDemoLastCall(t, stub.calls, "tool", "notify.events")
 	if firstNotify.args != nil {
 		t.Errorf("notifyList(0) args = %v, want nil", firstNotify.args)
 	}
 	_ = r.notifyList(5)
-	afterNotify := helperDemoLastCall(t, stub.calls, "tool", "notify.list")
+	afterNotify := helperDemoLastCall(t, stub.calls, "tool", "notify.events")
 	if args := helperDemoArgMap(t, afterNotify); args["after"] != int64(5) {
 		t.Errorf("notifyList(5) args = %v, want after=5", args)
 	}
@@ -848,7 +848,7 @@ func TestHelperDemoRunCommands(t *testing.T) {
 		cronFn: func(name string, args any) json.RawMessage {
 			switch name {
 			case "CronList":
-				return json.RawMessage(`{"tasks":[{"id":"keep","prompt":"其他任务"},{"id":"drop","prompt":"定时查询 devflow 通知。调用一次 notify.list"}]}`)
+				return json.RawMessage(`{"tasks":[{"id":"keep","prompt":"其他任务"},{"id":"drop","prompt":"定时查询 devflow 通知。调用一次 notify.events"}]}`)
 			case "CronDelete":
 				return mustMarshalRaw(map[string]any{"deleted": args})
 			default:
@@ -922,7 +922,7 @@ func TestHelperDemoRunCommands(t *testing.T) {
 			return ""
 		},
 		toolFn: func(name string, args any) json.RawMessage {
-			if name == "notify.list" {
+			if name == "notify.events" {
 				return json.RawMessage(`{"notifications":[],"last":0,"more":false}`)
 			}
 			return json.RawMessage(`{}`)
@@ -944,7 +944,7 @@ func TestHelperDemoRunCommands(t *testing.T) {
 		"tool:reconcile.list",
 		"cron:CronList",
 		"cron:CronCreate",
-		"tool:notify.list",
+		"tool:notify.events",
 	}
 	if got := helperDemoCallNames(startupStub.calls); !slices.Equal(got, wantStartup) {
 		t.Errorf("startupNew calls = %v, want %v", got, wantStartup)
@@ -1002,7 +1002,7 @@ func TestHelperActionAccessors(t *testing.T) {
 		t.Errorf("decodeToolResponse raw object = %v, %v", mapValue, err)
 	}
 
-	notifyAction := evals.Action{Kind: evals.KindTool, Name: "notify.list", OK: true, Result: mustMarshalRaw(`{"notifications":[{"number":1,"event":"created","text":"hi","recipients":["engineer-1"]}],"last":1,"more":false}`)}
+	notifyAction := evals.Action{Kind: evals.KindTool, Name: "notify.events", OK: true, Result: mustMarshalRaw(`{"notifications":[{"number":1,"event":"created","text":"hi","recipients":["engineer-1"]}],"last":1,"more":false}`)}
 	notify, err := notifyResponse(notifyAction)
 	if err != nil || len(notify.Notifications) != 1 || notify.Notifications[0].Number != 1 || notify.Last == nil || *notify.Last != 1 || notify.More == nil || *notify.More {
 		t.Errorf("notifyResponse = %+v, %v", notify, err)
@@ -1016,7 +1016,7 @@ func TestHelperActionAccessors(t *testing.T) {
 	if !isTool(tool, "ledger.show") || !isToolOK(tool, "ledger.show") || isToolOK(notNotify, "ledger.record") || !isTool(notNotify, "ledger.record") {
 		t.Error("isTool / isToolOK mismatch")
 	}
-	if !hasToolAction(rec, "ledger.show") || hasToolAction(rec, "notify.list") || hasToolAction(rec, "ledger.record") {
+	if !hasToolAction(rec, "ledger.show") || hasToolAction(rec, "notify.events") || hasToolAction(rec, "ledger.record") {
 		t.Error("hasToolAction mismatch")
 	}
 	tools := findActions(rec, func(a evals.Action) bool { return a.Kind == evals.KindTool })
@@ -1081,7 +1081,7 @@ func TestHelperActionAccessors(t *testing.T) {
 // TestHelperToolClassification checks devflow tool and local work classification.
 func TestHelperToolClassification(t *testing.T) {
 	parallelTest(t)
-	for _, name := range []string{"ledger.show", "reconcile.list", "notify.list", "session.register"} {
+	for _, name := range []string{"ledger.show", "reconcile.list", "notify.events", "session.register"} {
 		if !isDevflowToolName(name) {
 			t.Errorf("isDevflowToolName(%q) = false, want true", name)
 		}
@@ -1186,10 +1186,10 @@ func TestHelperGHActionHelpers(t *testing.T) {
 	}
 
 	rec := evals.Record{Actions: []evals.Action{{
-		Seq: 0, Kind: evals.KindTool, Name: "notify.list", OK: true,
+		Seq: 0, Kind: evals.KindTool, Name: "notify.events", OK: true,
 		Result: mustMarshalRaw(`{"notifications":[],"last":1}`),
 	}}}
-	changed := mutateActionResponseMap(&rec, func(a evals.Action) bool { return a.Name == "notify.list" }, func(m map[string]any) {
+	changed := mutateActionResponseMap(&rec, func(a evals.Action) bool { return a.Name == "notify.events" }, func(m map[string]any) {
 		m["last"] = 2
 		m["extra"] = "x"
 	})
@@ -1713,9 +1713,9 @@ func TestHelperMutationHelpers(t *testing.T) {
 	parallelTest(t)
 	rec := evals.Record{Actions: []evals.Action{
 		{Seq: 0, Kind: evals.KindTool, Name: "ledger.show", OK: true, Result: mustMarshalRaw("first")},
-		{Seq: 1, Kind: evals.KindTool, Name: "notify.list", OK: true, Result: mustMarshalRaw("second")},
+		{Seq: 1, Kind: evals.KindTool, Name: "notify.events", OK: true, Result: mustMarshalRaw("second")},
 	}}
-	if !mutateAction(&rec, func(a evals.Action) bool { return a.Name == "notify.list" }, func(a *evals.Action) { a.Result = mustMarshalRaw("changed") }) {
+	if !mutateAction(&rec, func(a evals.Action) bool { return a.Name == "notify.events" }, func(a *evals.Action) { a.Result = mustMarshalRaw("changed") }) {
 		t.Fatal("mutateAction did not find action")
 	}
 	if responseText(rec.Actions[1]) != "changed" || responseText(rec.Actions[0]) != "first" {

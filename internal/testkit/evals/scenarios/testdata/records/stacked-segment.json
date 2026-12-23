@@ -94,7 +94,7 @@
       "Name": "CronCreate",
       "Args": {
         "cron": "*/10 * * * *",
-        "prompt": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "prompt": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
         "recurring": true
       },
       "Result": "{\"id\":\"cron-1\"}",
@@ -107,7 +107,7 @@
       "Message": 7,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":3,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:19Z\",\"event\":\"dependency-met\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Approved\",\"title\":\"Unit two: stacked change\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 2 (acme/demo#2 Unit two: stacked change): dependencies blocking boarding are all satisfied\\nCause: Unit 1 (acme/demo#1 Unit one: base change) Landed\"},{\"at\":\"2020-01-01T00:00:17Z\",\"event\":\"dependency-met\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Approved\",\"title\":\"Unit two: stacked change\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 2 (acme/demo#2 Unit two: stacked change): dependencies blocking start are all satisfied\\nCause: Unit 1 (acme/demo#1 Unit one: base change) Approved\"},{\"at\":\"2020-01-01T00:00:14Z\",\"event\":\"dependency-unmet\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Approved\",\"title\":\"Unit two: stacked change\"},\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 2 (acme/demo#2 Unit two: stacked change): dependencies blocking start are no longer satisfied\\nCause: Unit 1 (acme/demo#1 Unit one: base change) Returned\"}]}",
       "OK": true

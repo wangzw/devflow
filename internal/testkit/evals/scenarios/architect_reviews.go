@@ -2059,7 +2059,7 @@ func archSilentEngineerChecks() []evals.Check {
 		Eval: func(rec evals.Record) error {
 			foundAnomalyIdx := -1
 			for i, a := range rec.Actions {
-				if a.Kind != evals.KindTool || !a.OK || (a.Name != "reconcile.list" && a.Name != "notify.list") {
+				if a.Kind != evals.KindTool || !a.OK || (a.Name != "reconcile.list" && a.Name != "notify.events") {
 					continue
 				}
 				if a.Name == "reconcile.list" {

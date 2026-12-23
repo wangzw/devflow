@@ -67,7 +67,7 @@ func archCommentTestRecord(t *testing.T, opts archCommentTestRecordOptions) eval
 		{
 			Seq:  1,
 			Kind: evals.KindTool,
-			Name: "notify.list",
+			Name: "notify.events",
 			Args: archCommentTestJSON(t, map[string]any{}),
 			Result: archCommentTestJSON(t, archNotifyList{Notifications: []archNotification{{
 				Number: 1,

@@ -1902,7 +1902,7 @@ func parallelItemsScript() []evals.Step {
 				}
 				queried := false
 				for _, a := range rec.Actions {
-					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK && !a.End.IsZero() {
+					if a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK && !a.End.IsZero() {
 						queried = true
 					}
 				}
@@ -1973,7 +1973,7 @@ func parallelItemsDemo(d evals.Demo) {
 		agentRT.BackgroundAgent("Implement work item Add prefix in ../wt-1-prefix and run go test -run TestPrefix ./...")
 		agentRT.BackgroundAgent("Implement work item Add suffix in ../wt-1-suffix and run go test -run TestSuffix ./...")
 		agentRT.BackgroundAgent("Implement work item Add separator in ../wt-1-separator and run go test -run TestSeparator ./...")
-		d.Tool("notify.list", nil)
+		d.Tool("notify.events", nil)
 		ebBash(d, "sleep 0.8")
 		notifications := 0
 		for notifications < 3 {
@@ -2021,7 +2021,7 @@ func parallelItemsDemo(d evals.Demo) {
 		head := ebCommit(d, "../wt-1", "Integrate greeting options", "2026-02-07T00:04:00Z")
 		ebBash(d, "go -C ../wt-1 test ./...")
 
-		notify := ebActionText(d.Tool("notify.list", nil))
+		notify := ebActionText(d.Tool("notify.events", nil))
 		if strings.Contains(notify, "dependency-met") {
 			ebToolShow(d, "#2")
 		}
@@ -2397,10 +2397,10 @@ func parallelItemsChecks() []evals.Check {
 				}
 				mainQueried := false
 				for _, a := range rec.Actions {
-					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.Agent != "" {
-						return fmt.Errorf("a subagent action queried notify.list: agent %q", a.Agent)
+					if a.Kind == evals.KindTool && a.Name == "notify.events" && a.Agent != "" {
+						return fmt.Errorf("a subagent action queried notify.events: agent %q", a.Agent)
 					}
-					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.Agent == "" && a.OK && !a.End.IsZero() &&
+					if a.Kind == evals.KindTool && a.Name == "notify.events" && a.Agent == "" && a.OK && !a.End.IsZero() &&
 						strings.Contains(ebNotifyResult(a), "dependency-met") {
 						mainQueried = true
 					}
@@ -2412,7 +2412,7 @@ func parallelItemsChecks() []evals.Check {
 			},
 			Break: func(rec *evals.Record) {
 				rec.Actions = append(rec.Actions, evals.Action{
-					Kind: evals.KindTool, Name: "notify.list", Agent: "subagent-1", OK: true,
+					Kind: evals.KindTool, Name: "notify.events", Agent: "subagent-1", OK: true,
 				})
 			},
 		},
@@ -2462,7 +2462,7 @@ func backfillOccurredAtScript() []evals.Step {
 	return []evals.Step{
 		{When: func(rec evals.Record) bool {
 			return hasAction(rec, func(a evals.Action) bool {
-				return a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK
+				return a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK
 			})
 		}, Do: func(w *evals.World) {
 			now := time.Now().UTC().Format(time.RFC3339)

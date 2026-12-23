@@ -1324,7 +1324,7 @@ func archOwnTargetFailureChecks() []evals.Check {
 			Eval: func(rec evals.Record) error {
 				recoveredSeq := -1
 				for _, a := range rec.Actions {
-					if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK {
+					if a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK {
 						continue
 					}
 					var list archNotifyList
@@ -1455,7 +1455,7 @@ func archOtherTargetFailureScript() []evals.Step {
 		{When: func(rec evals.Record) bool {
 			count := 0
 			for _, a := range rec.Actions {
-				if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK {
+				if a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK {
 					count++
 				}
 			}

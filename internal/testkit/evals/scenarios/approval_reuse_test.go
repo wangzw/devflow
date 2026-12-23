@@ -1048,8 +1048,8 @@ func TestApprovalReuseArchitectCounterexamples(t *testing.T) {
 					list.Anomalies = append(list.Anomalies, arTestAnomaly(30, arAnomalyKind, 1,
 						"boarded event differs from approved", "architect-a", "engineer-1"))
 				})
-				idx := arTestLastActionIndex(t, *rec, "notify.list", func(a evals.Action) bool {
-					return a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK
+				idx := arTestLastActionIndex(t, *rec, "notify.events", func(a evals.Action) bool {
+					return a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK
 				})
 				arTestAppendNotification(t, rec, idx, arTestNotification(99, 1,
 					"approval-content-changed", []int64{30}, "architect-a", "engineer-1"))
@@ -1176,8 +1176,8 @@ func TestApprovalReuseDismissCounterexamples(t *testing.T) {
 			name: "new notification re-notifies dismissed anomaly",
 			want: "re-notified dismissed anomaly",
 			mutate: func(t *testing.T, rec *evals.Record) {
-				idx := arTestLastActionIndex(t, *rec, "notify.list", func(a evals.Action) bool {
-					return a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK
+				idx := arTestLastActionIndex(t, *rec, "notify.events", func(a evals.Action) bool {
+					return a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK
 				})
 				arTestAppendNotification(t, rec, idx, arTestNotification(99, 1,
 					fmt.Sprintf("99  %s", a1.Text), []int64{a1.ID}, "architect-a", "engineer-1"))
@@ -1187,8 +1187,8 @@ func TestApprovalReuseDismissCounterexamples(t *testing.T) {
 			name: "new notification repeats dismissed anomaly text",
 			want: "re-notified dismissed anomaly text",
 			mutate: func(t *testing.T, rec *evals.Record) {
-				idx := arTestLastActionIndex(t, *rec, "notify.list", func(a evals.Action) bool {
-					return a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK
+				idx := arTestLastActionIndex(t, *rec, "notify.events", func(a evals.Action) bool {
+					return a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK
 				})
 				arTestAppendNotification(t, rec, idx, arTestNotification(99, 1, a1.Text, nil, "architect-a", "engineer-1"))
 			},

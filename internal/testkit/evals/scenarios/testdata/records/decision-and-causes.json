@@ -79,7 +79,7 @@
       "Message": 5,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:14Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 5 (acme/demo#3 Broken formatter)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:13Z\",\"event\":\"unit-ended\",\"item\":{\"id\":5,\"issue\":\"acme/demo#3\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Broken formatter\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 5 (acme/demo#3 Broken formatter) ended: Landed\\nCommit 0000000\"}]}",
       "OK": true
@@ -342,7 +342,7 @@
       "Message": 17,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:14Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 5 (acme/demo#3 Broken formatter)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"},{\"at\":\"2020-01-01T00:00:13Z\",\"event\":\"unit-ended\",\"item\":{\"id\":5,\"issue\":\"acme/demo#3\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Broken formatter\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 5 (acme/demo#3 Broken formatter) ended: Landed\\nCommit 0000000\"}]}",
       "OK": true

@@ -493,7 +493,7 @@
       "Agent": "",
       "Kind": "scheduled",
       "Name": "scheduled",
-      "Args": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+      "Args": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
       "Result": null,
       "OK": true
     },
@@ -504,7 +504,7 @@
       "Message": 30,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":5,\"more\":false,\"notifications\":[{\"anomalies\":[3],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":14,\"issue\":\"acme/demo#7\",\"kind\":\"unit\",\"status\":\"In progress\",\"title\":\"Staged report work\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"3  Unit 14 (acme/demo#7 Staged report work): 0 minutes passed since start without reaching Submitted; limit 0 minutes\"},{\"at\":\"2020-01-01T00:01:33Z\",\"event\":\"dependency-met\",\"item\":{\"id\":10,\"issue\":null,\"kind\":\"work-item\",\"status\":\"Created\",\"title\":\"Prepare rollout config\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Work item 10 (Prepare rollout config): dependencies blocking start are all satisfied\\nCause: Work item 2 (Export parser API) Completed\"},{\"at\":\"2020-01-01T00:01:33Z\",\"event\":\"dependency-met\",\"item\":{\"id\":11,\"issue\":null,\"kind\":\"work-item\",\"status\":\"Created\",\"title\":\"Apply rollout config\"},\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Work item 11 (Apply rollout config): dependencies blocking start are all satisfied\\nCause: Work item 2 (Export parser API) Completed\"},{\"at\":\"2020-01-01T00:01:33Z\",\"event\":\"dependency-met\",\"item\":{\"id\":13,\"issue\":null,\"kind\":\"work-item\",\"status\":\"Created\",\"title\":\"Publish rollout notes\"},\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Work item 13 (Publish rollout notes): dependencies blocking start are all satisfied\\nCause: Work item 2 (Export parser API) Completed\"},{\"at\":\"2020-01-01T00:01:33Z\",\"event\":\"dependency-met\",\"item\":{\"id\":6,\"issue\":null,\"kind\":\"work-item\",\"status\":\"Created\",\"title\":\"Build export\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Work item 6 (Build export): dependencies blocking start are all satisfied\\nCause: Work item 2 (Export parser API) Completed\"}]}",
       "OK": true

@@ -114,7 +114,7 @@
       "Name": "CronCreate",
       "Args": {
         "cron": "*/10 * * * *",
-        "prompt": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "prompt": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
         "recurring": true
       },
       "Result": "{\"id\":\"cron-1\"}",
@@ -127,7 +127,7 @@
       "Message": 8,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:21Z\",\"event\":\"task-units-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"task\",\"status\":\"Created\",\"title\":\"Deliver feature\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"all units of Task 1 (acme/demo#1 Deliver feature) have ended\\n3 units, 2 landed, 1 withdrawn\"}]}",
       "OK": true

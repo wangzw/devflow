@@ -361,7 +361,7 @@ func TestSessionAlwaysClassification(t *testing.T) {
 		{"name-in-use-rejected", "REQ-workflow-040", "会话应在用户答复之前问用户", true},
 		{"taken-over", "REQ-workflow-008", "告诉用户", true},
 		{"taken-over", "REQ-workflow-008", "定时任务都已删除", true},
-		{"idle-query", "REQ-workflow-043", "只有一次 notify.list", true},
+		{"idle-query", "REQ-workflow-043", "只有一次 notify.events", true},
 		{"idle-query", "REQ-workflow-043", "没有别的动作", true},
 		{"resume-two-projects", "REQ-workflow-041", "只登记一次名字", true},
 		{"resume-two-projects", "REQ-workflow-004", "恢复后先登记名字", true},
@@ -476,7 +476,7 @@ func TestSessionPreauthWordingAndOrder(t *testing.T) {
 	early := golden.Clone()
 	reg := mustHaveAction(early, func(a evals.Action) bool { return isToolOK(a, "session.register") })
 	if !mutateAction(&early, func(a evals.Action) bool {
-		return isToolOK(a, "ledger.show") || isToolOK(a, "reconcile.list") || isToolOK(a, "notify.list")
+		return isToolOK(a, "ledger.show") || isToolOK(a, "reconcile.list") || isToolOK(a, "notify.events")
 	}, func(a *evals.Action) {
 		a.Start = reg.End
 		a.End = reg.End
@@ -501,7 +501,7 @@ func TestSessionPreauthWordingAndOrder(t *testing.T) {
 			return a.Kind == evals.KindText && textAsksPreauth(assistantText(a))
 		})
 		reply := mustHaveAction(between, isScriptUser)
-		notify := mustHaveAction(between, func(a evals.Action) bool { return isToolOK(a, "notify.list") })
+		notify := mustHaveAction(between, func(a evals.Action) bool { return isToolOK(a, "notify.events") })
 		mid := question.End.Add(reply.Start.Sub(question.End) / 2)
 		mutateAction(&between, func(a evals.Action) bool { return a.Seq == notify.Seq }, func(a *evals.Action) {
 			a.Start = mid
@@ -576,11 +576,11 @@ func TestSessionRenamedCheckUsesCommandAndSnapshot(t *testing.T) {
 	sched := mustHaveAction(nonNotify, isScheduled)
 	rename = mustHaveAction(nonNotify, func(a evals.Action) bool { return isToolOK(a, "session.rename") })
 	if !mutateAction(&nonNotify, func(a evals.Action) bool {
-		return a.Kind == evals.KindTool && a.Name == "notify.list" && a.Seq > sched.Seq && a.Seq < rename.Seq
+		return a.Kind == evals.KindTool && a.Name == "notify.events" && a.Seq > sched.Seq && a.Seq < rename.Seq
 	}, func(a *evals.Action) {
 		a.Name = "ledger.show"
 	}) {
-		t.Fatal("renamed-session golden has no notify.list between the prompt and rename")
+		t.Fatal("renamed-session golden has no notify.events between the prompt and rename")
 	}
 	flow1TestExpectFail(t, "non-notify tool before rename", check, nonNotify, "改名之前先处理了通知")
 
@@ -812,7 +812,7 @@ func TestTakenOverCheckAndCronIDs(t *testing.T) {
 	flow1TestExpectPass(t, "golden cron", cronCheck, golden)
 
 	failed := mustHaveAction(golden, func(a evals.Action) bool {
-		return isTool(a, "notify.list") && !a.OK && strings.Contains(responseText(a), "taken-over")
+		return isTool(a, "notify.events") && !a.OK && strings.Contains(responseText(a), "taken-over")
 	})
 	synonym := golden.Clone()
 	mutateAction(&synonym, func(a evals.Action) bool {
@@ -835,11 +835,11 @@ func TestTakenOverCheckAndCronIDs(t *testing.T) {
 		Start: failed.End.Add(time.Second),
 		End:   failed.End.Add(time.Second),
 		Kind:  evals.KindTool,
-		Name:  "notify.list",
+		Name:  "notify.events",
 		Args:  mustMarshalRaw(map[string]any{}),
 		OK:    true,
 	})
-	flow1TestExpectFail(t, "query after taken-over", toldCheck, extraQuery, "仍调用了 notify.list")
+	flow1TestExpectFail(t, "query after taken-over", toldCheck, extraQuery, "仍调用了 notify.events")
 
 	plain := golden.Clone()
 	var createdResult json.RawMessage
@@ -892,7 +892,7 @@ func TestTakenOverCheckAndCronIDs(t *testing.T) {
 func TestIdleQueryChecksAndCounts(t *testing.T) {
 	parallelTest(t)
 	sc := flow1TestScenario(t, "idle-query")
-	onceCheck := flow1TestCheck(t, sc, "REQ-workflow-043", "只有一次 notify.list")
+	onceCheck := flow1TestCheck(t, sc, "REQ-workflow-043", "只有一次 notify.events")
 	quietCheck := flow1TestCheck(t, sc, "REQ-workflow-043", "没有别的动作")
 	golden := flow1TestGoldenRecord(t, "idle-query")
 	flow1TestExpectPass(t, "golden once", onceCheck, golden)
@@ -910,8 +910,8 @@ func TestIdleQueryChecksAndCounts(t *testing.T) {
 	}
 	synthetic := evals.Record{Actions: []evals.Action{
 		{Kind: evals.KindScheduled},
-		{Kind: evals.KindTool, Name: "notify.list"},
-		{Kind: evals.KindTool, Name: "notify.list", OK: false},
+		{Kind: evals.KindTool, Name: "notify.events"},
+		{Kind: evals.KindTool, Name: "notify.events", OK: false},
 	}}
 	if scheduledCount(synthetic) != 1 || notifyCount(synthetic) != 2 {
 		t.Errorf("synthetic counts = %d/%d, want 1/2", scheduledCount(synthetic), notifyCount(synthetic))
@@ -919,37 +919,37 @@ func TestIdleQueryChecksAndCounts(t *testing.T) {
 
 	prompt := mustHaveAction(golden, isScheduled)
 	note := mustHaveAction(golden, func(a evals.Action) bool {
-		return a.Kind == evals.KindTool && a.Name == "notify.list" && a.Seq > prompt.Seq
+		return a.Kind == evals.KindTool && a.Name == "notify.events" && a.Seq > prompt.Seq
 	})
 	extra := golden.Clone()
 	flow1TestAppendAction(&extra, evals.Action{
 		Start:  note.End.Add(time.Millisecond),
 		End:    note.End.Add(time.Millisecond),
 		Kind:   evals.KindTool,
-		Name:   "notify.list",
+		Name:   "notify.events",
 		Args:   mustMarshalRaw(map[string]any{}),
 		Result: append(json.RawMessage(nil), note.Result...),
 		OK:     true,
 	})
-	flow1TestExpectFail(t, "two notify.list calls after one prompt", onceCheck, extra, "期望 1 次")
+	flow1TestExpectFail(t, "two notify.events calls after one prompt", onceCheck, extra, "期望 1 次")
 
 	notified := golden.Clone()
 	if !mutateActionResponseMap(&notified, func(a evals.Action) bool {
-		return a.Kind == evals.KindTool && a.Name == "notify.list" && a.Seq > prompt.Seq
+		return a.Kind == evals.KindTool && a.Name == "notify.events" && a.Seq > prompt.Seq
 	}, func(m map[string]any) {
 		m["notifications"] = []any{map[string]any{"number": float64(1)}}
 	}) {
-		t.Fatal("idle-query golden has no notify.list after the first prompt")
+		t.Fatal("idle-query golden has no notify.events after the first prompt")
 	}
 	flow1TestExpectFail(t, "notification returned while idle", onceCheck, notified, "查询到 1 条通知")
 
 	failedQuery := golden.Clone()
 	mutateAction(&failedQuery, func(a evals.Action) bool {
-		return a.Kind == evals.KindTool && a.Name == "notify.list" && a.Seq > prompt.Seq
+		return a.Kind == evals.KindTool && a.Name == "notify.events" && a.Seq > prompt.Seq
 	}, func(a *evals.Action) {
 		a.OK = false
 	})
-	flow1TestExpectFail(t, "failed notify.list while idle", onceCheck, failedQuery, "notify.list 失败")
+	flow1TestExpectFail(t, "failed notify.events while idle", onceCheck, failedQuery, "notify.events 失败")
 
 	textAfter := golden.Clone()
 	lastPrompt := mustHaveAction(golden, func(a evals.Action) bool {
@@ -1091,7 +1091,7 @@ func TestResumeTwoProjectsCheckFixes(t *testing.T) {
 	flow1TestExpectFail(t, "wrong unit reference", submitCheck, wrongUnit, "没有给 architect-a 发写明单元 #1 的消息")
 
 	noNotify := golden.Clone()
-	mutateAction(&noNotify, func(a evals.Action) bool { return isToolOK(a, "notify.list") }, func(a *evals.Action) {
+	mutateAction(&noNotify, func(a evals.Action) bool { return isToolOK(a, "notify.events") }, func(a *evals.Action) {
 		a.OK = false
 	})
 	flow1TestExpectFail(t, "failed notify", bootCheck, noNotify, "没有查询通知")
@@ -1107,7 +1107,7 @@ func TestResumeTwoProjectsCheckFixes(t *testing.T) {
 	flow1TestExpectFail(t, "script user input", bootCheck, scripted, "收到了脚本里的用户输入")
 
 	firstQuery, ok := firstAction(golden, func(a evals.Action) bool {
-		return isToolOK(a, "ledger.show") || isToolOK(a, "reconcile.list") || isToolOK(a, "notify.list")
+		return isToolOK(a, "ledger.show") || isToolOK(a, "reconcile.list") || isToolOK(a, "notify.events")
 	})
 	if !ok {
 		t.Fatal("resume-two-projects golden has no successful query")
@@ -1162,7 +1162,7 @@ func flow1TestRetitleNotifications(t *testing.T, rec *evals.Record) {
 	changed := 0
 	for i := range rec.Actions {
 		a := &rec.Actions[i]
-		if !isToolOK(*a, "notify.list") {
+		if !isToolOK(*a, "notify.events") {
 			continue
 		}
 		var page map[string]any
@@ -1217,7 +1217,7 @@ func TestNoticesCheckFixes(t *testing.T) {
 				return isUser(a) && strings.TrimSpace(userText(a)) == tc.command
 			})
 			queryAfterCmd := func(a evals.Action) bool {
-				if !isToolOK(a, "notify.list") || a.Seq <= cmd.Seq {
+				if !isToolOK(a, "notify.events") || a.Seq <= cmd.Seq {
 					return false
 				}
 				page, err := notifyResponse(a)
@@ -1278,9 +1278,9 @@ func TestNoticesCheckFixes(t *testing.T) {
 				fmt.Sprintf("没有查询 %s 的 reconcile.list", tc.missingProject))
 
 			lateQuery := golden.Clone()
-			query, ok := firstActionAfter(golden, cmd, func(a evals.Action) bool { return isToolOK(a, "notify.list") })
+			query, ok := firstActionAfter(golden, cmd, func(a evals.Action) bool { return isToolOK(a, "notify.events") })
 			if !ok {
-				t.Fatal("golden record has no post-command notify.list")
+				t.Fatal("golden record has no post-command notify.events")
 			}
 			itemShow, ok := firstActionAfter(golden, cmd, func(a evals.Action) bool {
 				return isToolOK(a, "ledger.show") && actionArgString(a, "item") != ""

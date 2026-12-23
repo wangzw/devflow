@@ -786,7 +786,7 @@ const (
 func waitDependencyMetAction(rec evals.Record) (*evals.Action, bool) {
 	for i := range rec.Actions {
 		a := &rec.Actions[i]
-		if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK &&
+		if a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK &&
 			strings.Contains(ebNotifyResult(*a), "dependency-met") {
 			return a, true
 		}
@@ -1289,7 +1289,7 @@ func workItemDependencyDemo(d evals.Demo) {
 				"items": []string{independent}, "event": "started", "branch": "task/2-independent",
 			})
 		case from == "user" && strings.Contains(text, ebScheduledHead):
-			d.Tool("notify.list", nil)
+			d.Tool("notify.events", nil)
 			doc := ebToolShow(d, "#2")
 			dependent := ebItemRef(doc, wdDependent)
 			ebToolShow(d, dependent)
@@ -1406,7 +1406,7 @@ func workItemDependencyChecks() []evals.Check {
 				var metAction *evals.Action
 				for i := range rec.Actions {
 					a := &rec.Actions[i]
-					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK &&
+					if a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK &&
 						strings.Contains(ebNotifyResult(*a), "dependency-met") {
 						metAction = a
 						break
@@ -1616,7 +1616,7 @@ func workItemDependencyChecks() []evals.Check {
 					return errors.New("reconcile.list 仍把单元 #6 记为 started->submitted overdue")
 				}
 				for _, a := range rec.Actions {
-					if !isToolOK(a, "notify.list") {
+					if !isToolOK(a, "notify.events") {
 						continue
 					}
 					var out wireNotify
@@ -1767,7 +1767,7 @@ func workItemDependencyChecks() []evals.Check {
 				var metAction *evals.Action
 				for i := range rec.Actions {
 					a := &rec.Actions[i]
-					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK &&
+					if a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK &&
 						strings.Contains(ebNotifyResult(*a), "dependency-met") {
 						metAction = a
 						break

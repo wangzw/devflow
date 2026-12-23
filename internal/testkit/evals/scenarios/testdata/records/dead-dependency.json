@@ -79,7 +79,7 @@
       "Message": 5,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"1  Unit 2 (acme/demo#2 Config consumer) waits for Unit 1 (acme/demo#1 Old provider) to become Approved: the dependency target was withdrawn\"}]}",
       "OK": true
@@ -243,7 +243,7 @@
       "Message": 14,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"1  Unit 2 (acme/demo#2 Config consumer) waits for Unit 1 (acme/demo#1 Old provider) to become Approved: the dependency target was withdrawn\"},{\"at\":\"2020-01-01T00:00:18Z\",\"event\":\"dependency-met\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Config consumer): dependencies blocking start are all satisfied\\nCause: dependency changed\"}]}",
       "OK": true

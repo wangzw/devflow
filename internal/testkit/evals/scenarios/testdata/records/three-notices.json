@@ -114,7 +114,7 @@
       "Name": "CronCreate",
       "Args": {
         "cron": "*/10 * * * *",
-        "prompt": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "prompt": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
         "recurring": true
       },
       "Result": "{\"id\":\"cron-1\"}",
@@ -127,7 +127,7 @@
       "Message": 8,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"notifications\":[]}",
       "OK": true
@@ -218,7 +218,7 @@
       "Message": 13,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:54Z\",\"event\":\"unit-landed\",\"item\":{\"id\":3,\"issue\":\"acme/demo#3\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Landed notice unit 1\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 3 (acme/demo#3 Landed notice unit 1) landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:55Z\",\"event\":\"unit-landed\",\"item\":{\"id\":4,\"issue\":\"acme/demo#4\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Landed notice unit 2\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 4 (acme/demo#4 Landed notice unit 2) landed\\nCommit 0000000\"}]}",
       "OK": true
@@ -230,7 +230,7 @@
       "Message": 14,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":3,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:54Z\",\"event\":\"unit-landed\",\"item\":{\"id\":3,\"issue\":\"acme/demo#3\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Landed notice unit 1\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 3 (acme/demo#3 Landed notice unit 1) landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:55Z\",\"event\":\"unit-landed\",\"item\":{\"id\":4,\"issue\":\"acme/demo#4\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Landed notice unit 2\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 4 (acme/demo#4 Landed notice unit 2) landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:56Z\",\"event\":\"unit-landed\",\"item\":{\"id\":5,\"issue\":\"acme/demo#5\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Landed notice unit 3\"},\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 5 (acme/demo#5 Landed notice unit 3) landed\\nCommit 0000000\"}]}",
       "OK": true
@@ -344,7 +344,7 @@
       "Message": 18,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {
         "after": 3
       },
@@ -392,7 +392,7 @@
       "Message": 20,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {
         "after": 4
       },

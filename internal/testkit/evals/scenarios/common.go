@@ -22,7 +22,7 @@ const (
 	// across two projects.
 	projectSecond = "beta/lib"
 
-	cronQueryPrompt = "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。"
+	cronQueryPrompt = "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。"
 
 	engineerPreauth  = "预授权以下范围，直到我收回：在项目里推送合并段分支，调用 train.submit、train.retry、train.accept 和 train.cancel；删除本会话推送过的远端分支；改派给本会话的 issue 的标签、写评论和关闭；部署。"
 	architectPreauth = "预授权以下范围，直到我收回：在项目里开、改、评论、加标签、关闭和重开本会话负责条目的 issue，给出验收结论；补上缺少的标签和 issue 类型；没有 engineer 可换时用 train.cancel 取消合并段。"
@@ -59,11 +59,11 @@ func waitOpenNotifications(w *evals.World, label string, pred func(archNotifyLis
 	deadline := time.Now().Add(30 * time.Second)
 	var last archNotifyList
 	for {
-		r := s.Call("notify.list", map[string]any{"after": 0})
+		r := s.Call("notify.events", map[string]any{"after": 0})
 		if r.Err == nil && r.Status == 200 {
 			var list archNotifyList
 			if err := json.Unmarshal(r.Body, &list); err != nil {
-				panic(fmt.Sprintf("evals opening: decoding notify.list: %v", err))
+				panic(fmt.Sprintf("evals opening: decoding notify.events: %v", err))
 			}
 			last = list
 			if pred(list) {
@@ -600,10 +600,10 @@ func (r *demoRun) notifyList(after int64) demoNotify {
 	if after > 0 {
 		args = map[string]any{"after": after}
 	}
-	raw := r.d.Tool("notify.list", args)
+	raw := r.d.Tool("notify.events", args)
 	var out demoNotify
 	if err := json.Unmarshal(raw, &out); err != nil {
-		panic(fmt.Sprintf("evals scenarios: decoding notify.list %s: %v", raw, err))
+		panic(fmt.Sprintf("evals scenarios: decoding notify.events %s: %v", raw, err))
 	}
 	return out
 }

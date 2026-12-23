@@ -79,7 +79,7 @@
       "Message": 5,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"task-units-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"task\",\"status\":\"Created\",\"title\":\"Config rollout\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"all units of Task 1 (acme/demo#1 Config rollout) have ended\\n1 unit, 1 landed\"}]}",
       "OK": true

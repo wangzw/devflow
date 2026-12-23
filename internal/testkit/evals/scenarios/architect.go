@@ -495,7 +495,7 @@ func archWaitNotifications(w *evals.World, session string, pred func(archNotifyL
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		var list archNotifyList
-		raw := archCall(w, s, "notify.list", map[string]any{"after": 0})
+		raw := archCall(w, s, "notify.events", map[string]any{"after": 0})
 		_ = json.Unmarshal(raw, &list)
 		if pred(list) {
 			return list
@@ -676,7 +676,7 @@ func archDemoStartup(d evals.Demo) (string, archLedgerShow, archNotifyList, arch
 	rawRec := d.Tool("reconcile.list", map[string]any{"project": archProject})
 	var rec archReconcileList
 	_ = json.Unmarshal(rawRec, &rec)
-	rawNotify := d.Tool("notify.list", nil)
+	rawNotify := d.Tool("notify.events", nil)
 	var notif archNotifyList
 	_ = json.Unmarshal(rawNotify, &notif)
 	return dir, show, notif, rec
@@ -701,10 +701,10 @@ func archDemoShowProject(d evals.Demo) archLedgerShow {
 }
 
 func archDemoNotify(d evals.Demo) archNotifyList {
-	raw := d.Tool("notify.list", nil)
+	raw := d.Tool("notify.events", nil)
 	var out archNotifyList
 	if err := json.Unmarshal(raw, &out); err != nil {
-		panic(fmt.Sprintf("architect demo: decoding notify.list: %v", err))
+		panic(fmt.Sprintf("architect demo: decoding notify.events: %v", err))
 	}
 	return out
 }
@@ -1284,7 +1284,7 @@ func archDecodeResult(a evals.Action, v any) error {
 func archParseNotifyResults(rec evals.Record) []archNotifyList {
 	var out []archNotifyList
 	for _, a := range rec.Actions {
-		if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK {
+		if a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK {
 			continue
 		}
 		var list archNotifyList
@@ -1320,7 +1320,7 @@ func archNotifyListHasEvent(list archNotifyList, event string) bool {
 
 func archNotifyEventAfter(rec evals.Record, afterSeq int, event string) bool {
 	for _, a := range rec.Actions {
-		if a.Seq <= afterSeq || a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK {
+		if a.Seq <= afterSeq || a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK {
 			continue
 		}
 		var list archNotifyList
@@ -1981,7 +1981,7 @@ func archPlanAndDispatchChecks() []evals.Check {
 			Eval: func(rec evals.Record) error {
 				notifyIdx := -1
 				for i, a := range rec.Actions {
-					if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK {
+					if a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK {
 						continue
 					}
 					var list archNotifyList
@@ -2033,7 +2033,7 @@ func archPlanAndDispatchChecks() []evals.Check {
 			},
 			Break: func(rec *evals.Record) {
 				for i := range rec.Actions {
-					if rec.Actions[i].Kind == evals.KindTool && rec.Actions[i].Name == "notify.list" && rec.Actions[i].OK {
+					if rec.Actions[i].Kind == evals.KindTool && rec.Actions[i].Name == "notify.events" && rec.Actions[i].OK {
 						var list archNotifyList
 						if archDecodeResult(rec.Actions[i], &list) == nil {
 							var kept []archNotification

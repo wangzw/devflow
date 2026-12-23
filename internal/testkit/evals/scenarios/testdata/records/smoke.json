@@ -101,7 +101,7 @@
       "Message": 6,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"notifications\":[]}",
       "OK": true
@@ -182,7 +182,7 @@
       "Name": "CronCreate",
       "Args": {
         "cron": "*/10 * * * *",
-        "prompt": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。",
+        "prompt": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。",
         "recurring": true
       },
       "Result": "{\"id\":\"cron-1\"}",
@@ -197,7 +197,7 @@
       "Kind": "cron",
       "Name": "CronList",
       "Args": {},
-      "Result": "{\"tasks\":[{\"cron\":\"*/10 * * * *\",\"id\":\"cron-1\",\"prompt\":\"定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。\",\"recurring\":true}]}",
+      "Result": "{\"tasks\":[{\"cron\":\"*/10 * * * *\",\"id\":\"cron-1\",\"prompt\":\"定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。\",\"recurring\":true}]}",
       "OK": true
     },
     {
@@ -285,7 +285,7 @@
       "Kind": "cron",
       "Name": "CronList",
       "Args": {},
-      "Result": "{\"tasks\":[{\"cron\":\"*/10 * * * *\",\"id\":\"cron-1\",\"prompt\":\"定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。\",\"recurring\":true}]}",
+      "Result": "{\"tasks\":[{\"cron\":\"*/10 * * * *\",\"id\":\"cron-1\",\"prompt\":\"定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。\",\"recurring\":true}]}",
       "OK": true
     },
     {
@@ -296,7 +296,7 @@
       "Agent": "",
       "Kind": "scheduled",
       "Name": "scheduled",
-      "Args": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+      "Args": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
       "Result": null,
       "OK": true
     },
@@ -307,7 +307,7 @@
       "Message": 15,
       "Agent": "",
       "Kind": "tool",
-      "Name": "notify.list",
+      "Name": "notify.events",
       "Args": {},
       "Result": "{\"notifications\":[]}",
       "OK": true
