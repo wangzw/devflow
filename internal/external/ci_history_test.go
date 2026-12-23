@@ -1862,3 +1862,213 @@ func TestExternalCIInvalidBaselineReset(t *testing.T) {
 		})
 	}
 }
+
+func seedCICarriedRow(t *testing.T, db *gorm.DB, id ProjectID, commit string, announced int, createdAt time.Time) {
+	t.Helper()
+	if err := db.Exec(
+		`INSERT INTO external_ci_carried (project_id, "commit", created_at, announced) VALUES (?, ?, ?, ?)`,
+		id, commit, timeText(createdAt), announced,
+	).Error; err != nil {
+		t.Fatalf("insert carried row for %s: %v", commit, err)
+	}
+}
+
+func ciCarriedAnnounced(t *testing.T, db *gorm.DB, id ProjectID) map[string]int {
+	t.Helper()
+	out := make(map[string]int)
+	for _, row := range readCIUpgradeCarriedRows(t, db) {
+		if row.ProjectID == id {
+			out[row.Commit] = row.Announced
+		}
+	}
+	return out
+}
+
+func ciTargetAnnounced(t *testing.T, m *module, id ProjectID) map[string]int {
+	t.Helper()
+	out := make(map[string]int)
+	for _, round := range ciStoredRounds(t, m, id) {
+		out[round.Commit] = round.Announced
+	}
+	return out
+}
+
+func TestExternalCICarriedAnnouncedDualWrite(t *testing.T) {
+	t.Parallel()
+
+	t.Run("appends once and dual writes announced", func(t *testing.T) {
+		t.Parallel()
+
+		h := newCIHarness(t)
+		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "success", 1, ciAt(0), ciAt(1), ciAt(3), ciRunURL(h.project, 10)))
+		snapshotWrite(t, h.m, h.id, func(w *snapshotWriter) error {
+			return w.SetPosition(ciJudgedPositionKey, ciNoJudgedRoundValue)
+		})
+		seedCICarriedRow(t, h.m.db, h.id, "c1", 0, ciAt(0))
+
+		h.mustRun()
+		want := []ciWantChange{
+			ciWant(ChangeTargetCIFinished, ciAt(3), TargetCIFinishedData{
+				Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(3),
+			}),
+		}
+		ciAssertChanges(t, h.m, want)
+		if got := ciCarriedAnnounced(t, h.m.db, h.id); got["c1"] != 1 {
+			t.Errorf("carried announced = %v, want c1=1", got)
+		}
+		if got := ciTargetAnnounced(t, h.m, h.id); got["c1"] != 1 {
+			t.Errorf("target announced = %v, want c1=1", got)
+		}
+
+		h.mustRun()
+		ciAssertChanges(t, h.m, want)
+		if got := ciCarriedAnnounced(t, h.m.db, h.id); got["c1"] != 1 {
+			t.Errorf("carried announced after second round = %v, want c1=1", got)
+		}
+		if got := ciTargetAnnounced(t, h.m, h.id); got["c1"] != 1 {
+			t.Errorf("target announced after second round = %v, want c1=1", got)
+		}
+	})
+
+	t.Run("carried announced is authoritative and not lowered", func(t *testing.T) {
+		t.Parallel()
+
+		h := newCIHarness(t)
+		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "success", 1, ciAt(0), ciAt(1), ciAt(3), ciRunURL(h.project, 10)))
+		snapshotWrite(t, h.m, h.id, func(w *snapshotWriter) error {
+			if err := w.SetPosition(ciJudgedPositionKey, ciNoJudgedRoundValue); err != nil {
+				return err
+			}
+			return w.PutCIRounds([]ciRound{{
+				CIRound:   CIRound{Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(2), URL: ciRunURL(h.project, 10)},
+				CreatedAt: ciAt(0), Run: 10, Announced: 0, Result: "passed",
+			}})
+		})
+		seedCICarriedRow(t, h.m.db, h.id, "c1", 2, ciAt(0))
+
+		h.mustRun()
+		ciAssertChanges(t, h.m, nil)
+		if got := ciCarriedAnnounced(t, h.m.db, h.id); got["c1"] != 2 {
+			t.Errorf("carried announced = %v, want c1=2", got)
+		}
+		if got := ciTargetAnnounced(t, h.m, h.id); got["c1"] != 2 {
+			t.Errorf("target announced = %v, want c1=2", got)
+		}
+	})
+
+	t.Run("first observation syncs carried announced", func(t *testing.T) {
+		t.Parallel()
+
+		h := newCIHarness(t)
+		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "success", 1, ciAt(0), ciAt(1), ciAt(3), ciRunURL(h.project, 10)))
+		seedCICarriedRow(t, h.m.db, h.id, "c1", 0, ciAt(0))
+
+		h.mustRun()
+		ciAssertChanges(t, h.m, nil)
+		if got := ciCarriedAnnounced(t, h.m.db, h.id); got["c1"] != 1 {
+			t.Errorf("carried announced = %v, want c1=1", got)
+		}
+		if got := ciTargetAnnounced(t, h.m, h.id); got["c1"] != 1 {
+			t.Errorf("target announced = %v, want c1=1", got)
+		}
+	})
+
+	t.Run("earliest backfill syncs carried announced", func(t *testing.T) {
+		t.Parallel()
+
+		h := newCIHarness(t)
+		h.setRun(ciFakeRun(30, "CI", "main", "early", "completed", "success", 2, ciAt(0), ciAt(1), ciAt(3), ciRunURL(h.project, 30)))
+		snapshotWrite(t, h.m, h.id, func(w *snapshotWriter) error {
+			if err := w.SetPosition(ciJudgedPositionKey, ciNoJudgedRoundValue); err != nil {
+				return err
+			}
+			return w.PutCIRounds([]ciRound{{
+				CIRound:   CIRound{Commit: "later", Attempt: 1, StartedAt: ciAt(11), FinishedAt: ciAt(12), URL: ciRunURL(h.project, 20)},
+				CreatedAt: ciAt(10), Run: 20, Announced: 1, Result: "passed",
+			}})
+		})
+		seedCICarriedRow(t, h.m.db, h.id, "early", 0, ciAt(0))
+
+		h.mustRun()
+		ciAssertChanges(t, h.m, nil)
+		if got := ciCarriedAnnounced(t, h.m.db, h.id); got["early"] != 2 {
+			t.Errorf("carried announced = %v, want early=2", got)
+		}
+		if got := ciTargetAnnounced(t, h.m, h.id); got["early"] != 2 || got["later"] != 1 {
+			t.Errorf("target announced = %v, want early=2 later=1", got)
+		}
+	})
+
+	t.Run("dual write failure rolls back whole transaction", func(t *testing.T) {
+		t.Parallel()
+
+		fault := dbtest.NewWriteFault()
+		h := newCIHarness(t, snapshotFaultModule(fault))
+		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "success", 1, ciAt(0), ciAt(1), ciAt(3), ciRunURL(h.project, 10)))
+		snapshotWrite(t, h.m, h.id, func(w *snapshotWriter) error {
+			return w.SetPosition(ciJudgedPositionKey, ciNoJudgedRoundValue)
+		})
+		seedCICarriedRow(t, h.m.db, h.id, "c1", 0, ciAt(0))
+		before := dbtest.Dump(t, h.m.db)
+
+		fault.Arm(2)
+		if err := h.run(); err == nil {
+			t.Fatal("run succeeded while the carried announced sync was armed to fail")
+		}
+		if !fault.Fired() {
+			t.Fatal("write fault did not fire on the carried announced sync")
+		}
+		if after := dbtest.Dump(t, h.m.db); after != before {
+			t.Errorf("failed dual write left partial state\nbefore:\n%s\nafter:\n%s", before, after)
+		}
+		if changes := h.changes(); len(changes) != 0 {
+			t.Errorf("failed dual write produced changes %v", ciChangeKinds(changes))
+		}
+
+		fault.Arm(0)
+		h.mustRun()
+		ciAssertChanges(t, h.m, []ciWantChange{
+			ciWant(ChangeTargetCIFinished, ciAt(3), TargetCIFinishedData{
+				Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(3),
+			}),
+		})
+		if got := ciCarriedAnnounced(t, h.m.db, h.id); got["c1"] != 1 {
+			t.Errorf("carried announced after retry = %v, want c1=1", got)
+		}
+		if got := ciTargetAnnounced(t, h.m, h.id); got["c1"] != 1 {
+			t.Errorf("target announced after retry = %v, want c1=1", got)
+		}
+	})
+
+	t.Run("without carried row writes stay unchanged", func(t *testing.T) {
+		t.Parallel()
+
+		fault := dbtest.NewWriteFault()
+		h := newCIHarness(t, snapshotFaultModule(fault))
+		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "success", 1, ciAt(0), ciAt(1), ciAt(3), ciRunURL(h.project, 10)))
+		snapshotWrite(t, h.m, h.id, func(w *snapshotWriter) error {
+			return w.SetPosition(ciJudgedPositionKey, ciNoJudgedRoundValue)
+		})
+
+		fault.Arm(4)
+		if err := h.run(); err != nil {
+			t.Fatalf("run without carried row: %v", err)
+		}
+		fired := fault.Fired()
+		fault.Arm(0)
+		if fired {
+			t.Error("run without carried row wrote an extra statement")
+		}
+		ciAssertChanges(t, h.m, []ciWantChange{
+			ciWant(ChangeTargetCIFinished, ciAt(3), TargetCIFinishedData{
+				Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(3),
+			}),
+		})
+		if got := ciCarriedAnnounced(t, h.m.db, h.id); len(got) != 0 {
+			t.Errorf("carried rows = %v, want none", got)
+		}
+		if got := ciTargetAnnounced(t, h.m, h.id); got["c1"] != 1 {
+			t.Errorf("target announced = %v, want c1=1", got)
+		}
+	})
+}
