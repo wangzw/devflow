@@ -24,8 +24,9 @@ type registrationAttempt struct {
 }
 
 // callbackPhase tracks one registration attempt from join success until all
-// callbacks return or the attempt is disconnected or stopped. done closes when
-// resolved, after resolved and registered are written under service.mu.
+// callbacks return. Disconnect or Stop detach it from service.callbackPhase so
+// new callers do not wait on it, while existing waiters keep a reference and
+// wait for done, closed by handleRegistered once the callback loop exits.
 type callbackPhase struct {
 	resolved   bool
 	registered bool
@@ -39,9 +40,11 @@ type service struct {
 	logger         *slog.Logger
 	gatewayFactory func(*slog.Logger) gateway
 
-	// beforeCallbacksHook, onGatewayWaitHook and onStopWaitHook synchronize
-	// tests with the registration lifecycle without waiting on real time.
+	// beforeCallbacksHook, afterCallbacksHook, onGatewayWaitHook and
+	// onStopWaitHook synchronize tests with the registration lifecycle without
+	// waiting on real time.
 	beforeCallbacksHook func()
+	afterCallbacksHook  func()
 	onGatewayWaitHook   func()
 	onStopWaitHook      func()
 
@@ -163,7 +166,7 @@ func (s *service) Stop() {
 	if s.active != nil {
 		s.active.cancel()
 	}
-	s.resolveCallbackPhaseLocked(false)
+	s.callbackPhase = nil
 	cancel := s.cancel
 	bgDone := s.bgDone
 	gw := s.gw
