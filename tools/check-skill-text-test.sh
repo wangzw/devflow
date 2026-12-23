@@ -82,12 +82,25 @@ sed -i "s/${tick}ledger\.show${tick}/${tick}ledger.shwo${tick}/g" "$case_dir/SKI
 expect_failure "misspelled tool name in backticks" "$case_dir/SKILL.md" "tool name ledger.shwo is not in the interface list"
 
 new_case unknown-notify-tool
-sed -i "s/${tick}notify\.list${tick}/${tick}notify.watch${tick}/g" "$case_dir/SKILL.md"
-expect_failure "unknown notify tool" "$case_dir/SKILL.md" "tool name notify.watch is not in the interface list"
+sed -i "s/${tick}notify\.events${tick}/${tick}notify.event${tick}/g" "$case_dir/SKILL.md"
+expect_failure "notify.event is not a tool" "$case_dir/SKILL.md" "tool name notify.event is not in the interface list"
+
+new_case removed-notify-tool
+sed -i "s/${tick}notify\.events${tick}/${tick}notify.list${tick}/g" "$case_dir/SKILL.md"
+expect_failure "removed notify.list tool" "$case_dir/SKILL.md" "tool name notify.list is not in the interface list"
 
 new_case engineer-tool-name
-sed -i "s/${tick}notify\.list${tick}/${tick}notify.lsit${tick}/g" "$case_dir/references/engineer.md"
-expect_failure "misspelled tool name in engineer file" "$case_dir/references/engineer.md" "tool name notify.lsit is not in the interface list"
+sed -i "s/${tick}notify\.events${tick}/${tick}notify.evnets${tick}/g" "$case_dir/references/engineer.md"
+expect_failure "misspelled tool name in engineer file" "$case_dir/references/engineer.md" "tool name notify.evnets is not in the interface list"
+
+new_case removed-train-events-tool
+sed -i "s/${tick}train\.segment${tick}/${tick}train.events${tick}/g" "$case_dir/references/engineer.md"
+expect_failure "removed train.events tool" "$case_dir/references/engineer.md" "tool name train.events is not in the interface list"
+
+new_case removed-train-event-source
+printf '\n%s\n' "${tick}train.event${tick} ${tick}train.watch${tick}" >> "$case_dir/SKILL.md"
+expect_failure "removed train.event source" "$case_dir/SKILL.md" "tool name train.event is not in the interface list"
+expect_failure "removed train.watch route" "$case_dir/SKILL.md" "tool name train.watch is not in the interface list"
 
 new_case display-name
 sed -i 's/mcp__devflow__ledger_record/mcp__devflow__ledger_recrod/g' "$case_dir/SKILL.md"
@@ -100,6 +113,45 @@ expect_failure "misspelled train display name" "$case_dir/SKILL.md" "display nam
 new_case train-tool-name
 sed -i "s/${tick}train\.status${tick}/${tick}train.stauts${tick}/g" "$case_dir/SKILL.md"
 expect_failure "misspelled train tool name" "$case_dir/SKILL.md" "tool name train.stauts is not in the interface list"
+
+new_case peer-display-name
+sed -i 's/mcp__peer__list_agents/mcp__peer__list_agent/g' "$case_dir/references/setup.md"
+expect_failure "misspelled peers display name" "$case_dir/references/setup.md" "display name mcp__peer__list_agent is not in the interface list"
+
+new_case peer-server-name
+sed -i 's/mcp__peer__join_topic/mcp__peers__join_topic/g' "$case_dir/references/setup.md"
+expect_failure "peers display name with a wrong server name" "$case_dir/references/setup.md" "display name mcp__peers__join_topic is not in the interface list"
+
+new_case peer-other-tool
+printf '\n%s\n' "${tick}mcp__peer__send_message${tick} ${tick}mcp__peer__*${tick}" >> "$case_dir/SKILL.md"
+expect_failure "peers tool a session does not call" "$case_dir/SKILL.md" "display name mcp__peer__send_message is not in the interface list"
+expect_failure "peers display name wildcard" "$case_dir/SKILL.md" "display name mcp__peer__* is not in the interface list"
+
+new_case peer-server-underscore
+printf '\n%s\n' "${tick}mcp__peer_mcp__list_agents${tick} ${tick}mcp__peer_mcp__*${tick}" >> "$case_dir/SKILL.md"
+expect_failure "server name with an underscore" "$case_dir/SKILL.md" "display name mcp__peer_mcp__list_agents is not in the interface list"
+expect_failure "wildcard after a server name with an underscore" "$case_dir/SKILL.md" "display name mcp__peer_mcp__* is not in the interface list"
+
+new_case peers-config-item
+sed -i "s/${tick}peers\.enabled${tick}/${tick}peers.enable${tick}/g" "$case_dir/references/setup.md"
+expect_failure "misspelled peers.enabled config item" "$case_dir/references/setup.md" "tool name peers.enable is not in the interface list"
+
+new_case peer-config-item
+sed -i "s/${tick}peers\.enabled${tick}/${tick}peer.enabled${tick}/g" "$case_dir/references/setup.md"
+expect_failure "peers.enabled config item with a singular section" "$case_dir/references/setup.md" "tool name peer.enabled is not in the interface list"
+
+new_case peers-url-allowed
+printf '\n%s\n' "${data[peers_url]}" >> "$case_dir/SKILL.md"
+if ! peers_url_output=$("$check" "$case_dir" 2>&1); then
+  echo "Case peers-url-allowed should pass but failed:" >&2
+  printf '%s\n' "$peers_url_output" >&2
+  failures=$((failures + 1))
+fi
+
+new_case peers-url-then-config-item
+printf '\n%s\n' "${data[peers_url]}" >> "$case_dir/SKILL.md"
+sed -i "s/${tick}peers\.enabled${tick}/${tick}peers.enable${tick}/g" "$case_dir/SKILL.md"
+expect_failure "misspelled config item after a URL on the same line" "$case_dir/SKILL.md" "tool name peers.enable is not in the interface list"
 
 new_case allowed-correct-tool
 printf '\n%s %s\n' "\`ledger.correct\`" "\`mcp__devflow__ledger_correct\`" >> "$case_dir/SKILL.md"
@@ -125,6 +177,22 @@ new_case engineer-notification-row
 sed -i "/^|[[:space:]]*${tick}unit-landed${tick}${colon}/d" "$case_dir/references/engineer.md"
 expect_failure "deleted notification row in engineer file" "$case_dir/references/engineer.md" "notification table is missing unit-landed"
 
+new_case engineer-train-notification-row
+sed -i "/^|[[:space:]]*${tick}segment-blocked${tick}${colon}/d" "$case_dir/references/engineer.md"
+expect_failure "deleted train notification row in engineer file" "$case_dir/references/engineer.md" "notification table is missing segment-blocked"
+
+new_case architect-train-notification-row
+sed -i "/^|[[:space:]]*${tick}target-capacity-available${tick}${colon}/d" "$case_dir/references/architect.md"
+expect_failure "deleted train notification row in architect file" "$case_dir/references/architect.md" "notification table is missing target-capacity-available"
+
+new_case architect-comments-before-row
+sed -i "/^|[[:space:]]*${tick}issue-comments-before${tick}${colon}/d" "$case_dir/references/architect.md"
+expect_failure "deleted issue-comments-before row in architect file" "$case_dir/references/architect.md" "notification table is missing issue-comments-before"
+
+new_case engineer-extra-notification-row
+sed -i "s/^|[[:space:]]*${tick}unit-landed${tick}${colon}/| ${tick}issue-comments-before${tick}${colon}/" "$case_dir/references/engineer.md"
+expect_failure "notification row for a kind the engineer does not receive" "$case_dir/references/engineer.md" "notification table has extra issue-comments-before"
+
 new_case anomaly-row
 sed -i "/^|[[:space:]]*${tick}branch-missing${tick}${colon}/d" "$case_dir/references/engineer.md"
 expect_failure "deleted anomaly row in engineer file" "$case_dir/references/engineer.md" "anomaly table is missing branch-missing"
@@ -132,6 +200,10 @@ expect_failure "deleted anomaly row in engineer file" "$case_dir/references/engi
 new_case architect-anomaly-row
 sed -i "/^|[[:space:]]*${tick}external-unreadable${tick}${colon}/d" "$case_dir/references/architect.md"
 expect_failure "deleted anomaly row in architect file" "$case_dir/references/architect.md" "anomaly table is missing external-unreadable"
+
+new_case architect-shelved-anomaly-row
+sed -i "/^|[[:space:]]*${tick}notification-shelved${tick}${colon}/d" "$case_dir/references/architect.md"
+expect_failure "deleted notification-shelved anomaly row in architect file" "$case_dir/references/architect.md" "anomaly table is missing notification-shelved"
 
 new_case architect-origin-unrecorded-anomaly-row
 sed -i "/^|[[:space:]]*${tick}origin-unrecorded${tick}${colon}/d" "$case_dir/references/architect.md"

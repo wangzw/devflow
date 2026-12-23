@@ -38,26 +38,33 @@ add_error() {
 # Tool names come from the external interface contract sections of
 # docs/design/modules/design-session.md, docs/design/modules/design-ledger.md,
 # docs/design/modules/design-notify.md, docs/design/modules/design-reconcile.md,
-# and docs/design/modules/design-train.md; train.event is the MCP events source
-# and train.watch is HTTP SSE only, also listed so prose can name them; the
-# config item reconcile.rules comes from the configuration section of
-# docs/design/modules/design-host.md.
+# and docs/design/modules/design-train.md; the config items reconcile.rules and
+# peers.enabled come from the configuration section of docs/design/modules/design-host.md.
 allowed_tools=(
   session.register session.rename
   ledger.create ledger.update ledger.record ledger.delete ledger.decide ledger.correct ledger.raise ledger.resolve ledger.start_wait ledger.end_wait ledger.link_agent ledger.unlink_agent ledger.show
-  notify.list
+  notify.events
   reconcile.list reconcile.dismiss
-  train.status train.submit train.cancel train.retry train.accept
-  train.events train.report train.sync train.watch train.pause train.resume
-  train.config train.event
+  train.status train.segment train.submit train.cancel train.retry train.accept
+  train.report train.sync train.pause train.resume
+  train.config
 )
+# The only peers tools a session calls, from the launch script section of
+# docs/design/modules/design-skill.md; no wildcard may stand for them.
+allowed_peer_tools=(list_agents join_topic)
 declare -A allowed_tool_set=()
 declare -A allowed_display_set=()
+declare -A devflow_display_set=()
 for tool in "${allowed_tools[@]}"; do
   allowed_tool_set["$tool"]=1
-  allowed_display_set["${tool//./_}"]=1
+  allowed_display_set["mcp__devflow__${tool//./_}"]=1
+  devflow_display_set["mcp__devflow__${tool//./_}"]=1
+done
+for tool in "${allowed_peer_tools[@]}"; do
+  allowed_display_set["mcp__peer__$tool"]=1
 done
 allowed_tool_set["reconcile.rules"]=1
+allowed_tool_set["peers.enabled"]=1
 for identifier in \
   train.enabled train.allowed-targets train.max-targets train.train-capacity \
   train.poll-interval train.failure-timeout train.max-concurrent-jobs \
@@ -76,7 +83,7 @@ is_allowed_display_name() {
 
 is_allowed_display_prefix() {
   local prefix="$1" name
-  for name in "${!allowed_display_set[@]}"; do
+  for name in "${!devflow_display_set[@]}"; do
     if [[ "$name" == "$prefix"* ]]; then
       return 0
     fi
@@ -212,26 +219,30 @@ check_table_names() {
   done <<<"$actual"
 }
 
-# Extract every mcp__devflow__<name> (except the prefix on its own), including
-# a trailing * wildcard such as mcp__devflow__train_*, and dotted names beginning
-# with one of the four tool prefixes or train, including forms in diagrams
-# without backticks. Print line number, kind, and name, where kind is display or dotted.
+# Extract every MCP display name mcp__<server>__<name> (except a prefix on its own),
+# where the server name may contain single underscores such as mcp__peer_mcp__list_agents
+# and the first double underscore after it separates server and tool,
+# including a trailing * wildcard such as mcp__devflow__train_* or mcp__peer__*,
+# and dotted names beginning with one of the four tool prefixes, train, peers or
+# peer, including forms in diagrams without backticks; dotted names inside http(s)
+# URLs are host or path parts and are skipped. Print line number, kind, and name,
+# where kind is display or dotted.
 extract_tool_names() {
   local file="$1"
   awk '
-    BEGIN { prefix = "mcp__devflow__" }
     {
       line = $0
       sub(/\r$/, "", line)
 
       rest = line
-      while (match(rest, prefix "[A-Za-z0-9_]+\\*?")) {
-        print NR "\tdisplay\t" substr(rest, RSTART + length(prefix), RLENGTH - length(prefix))
+      while (match(rest, /mcp__[A-Za-z0-9-]+(_[A-Za-z0-9-]+)*__([A-Za-z0-9_]+\*?|\*)/)) {
+        print NR "\tdisplay\t" substr(rest, RSTART, RLENGTH)
         rest = substr(rest, RSTART + RLENGTH)
       }
 
       rest = line
-      while (match(rest, /(ledger|session|notify|reconcile)\.[A-Za-z0-9_]+|train\.[A-Za-z0-9_-]+/)) {
+      gsub(/https?:\/\/[A-Za-z0-9._~:\/?#@!$&*+,;=%-]+/, " ", rest)
+      while (match(rest, /(ledger|session|notify|reconcile)\.[A-Za-z0-9_]+|(train|peers?)\.[A-Za-z0-9_-]+/)) {
         before = (RSTART > 1) ? substr(rest, RSTART - 1, 1) : ""
         if (before !~ /[A-Za-z0-9_-]/) {
           print NR "\tdotted\t" substr(rest, RSTART, RLENGTH)
@@ -262,10 +273,10 @@ check_tool_names() {
       display)
         if [[ "$name" == *'*' ]]; then
           if ! is_allowed_display_prefix "${name%\*}"; then
-            add_error "$file: line $line_no: display name mcp__devflow__$name is not in the interface list"
+            add_error "$file: line $line_no: display name $name is not in the interface list"
           fi
         elif ! is_allowed_display_name "$name"; then
-          add_error "$file: line $line_no: display name mcp__devflow__$name is not in the interface list"
+          add_error "$file: line $line_no: display name $name is not in the interface list"
         fi
         ;;
       dotted)
@@ -437,12 +448,21 @@ check_table_names "$skill_md" "${text_data[section_waits]}" "wait table" \
   answer load conflict external
 
 # Notification kinds come from the events and recipients section of docs/design/modules/design-notify.md.
+# Each role file lists the kinds sent to that role: the train notifications go to the
+# owner and assignee of the segment's unit and to every owner and open-unit assignee
+# of the project, so both roles receive them.
 check_table_names "$architect_md" "${text_data[section_notice]}" "notification table" \
   dependency-met dependency-unmet task-units-ended unit-ended issue-comment \
-  pending-resolved target-ci-failed target-ci-recovered anomaly
+  issue-comments-before pending-resolved target-ci-failed target-ci-recovered \
+  segment-failed segment-voided segment-blocked \
+  target-breakage-opened target-breakage-closed target-paused target-resumed \
+  target-changed-externally target-missing target-capacity-available anomaly
 
 check_table_names "$engineer_md" "${text_data[section_notice]}" "notification table" \
-  dependency-met dependency-unmet unit-landed pending-resolved anomaly
+  dependency-met dependency-unmet unit-landed pending-resolved \
+  segment-failed segment-voided segment-blocked \
+  target-breakage-opened target-breakage-closed target-paused target-resumed \
+  target-changed-externally target-missing target-capacity-available anomaly
 
 # Anomaly kinds come from the anomaly kinds section of docs/design/modules/design-reconcile.md.
 check_table_names "$architect_md" "${text_data[section_anomaly]}" "anomaly table" \
@@ -455,7 +475,7 @@ check_table_names "$architect_md" "${text_data[section_anomaly]}" "anomaly table
   approval-content-changed \
   origin-unrecorded origin-unknown origin-conflict \
   parallelism-imbalance shared-idle-prerequisite task-closeout-gate \
-  external-unreadable rules-invalid
+  external-unreadable rules-invalid notification-shelved
 
 check_table_names "$engineer_md" "${text_data[section_anomaly]}" "anomaly table" \
   issue-left-open issue-state-mismatch ref-left-behind commits-after-submit \

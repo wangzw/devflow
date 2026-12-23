@@ -63,6 +63,8 @@ telemetry_names=(
   OTEL_RESOURCE_ATTRIBUTES
 )
 mkdir -p "$work/home"
+# Tools the launched session may call without a permission prompt: the devflow tools, and the two peers tools that read its own address and join the service's topic.
+allow_json='["mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic"]'
 run_path=${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
 env_extra=()
 
@@ -146,7 +148,7 @@ check_telemetry_env() {
     env_is "$label launch env" "$key" "$value"
   done <<<"$expected"
   settings=$(settings_of)
-  if python3 -I - "$settings" "$expected" <<'PY'
+  if python3 -I - "$settings" "$expected" "$allow_json" <<'PY'
 import json, sys
 try:
     settings = json.loads(sys.argv[1])
@@ -158,7 +160,7 @@ for line in sys.argv[2].splitlines():
     expected[key] = value
 if set(settings) != {"permissions", "env"}:
     sys.exit(1)
-if settings["permissions"] != {"allow": ["mcp__devflow"]}:
+if settings["permissions"] != {"allow": json.loads(sys.argv[3])}:
     sys.exit(1)
 if settings["env"] != expected:
     sys.exit(1)
@@ -169,7 +171,7 @@ PY
 check_settings_without_env() {
   local label=$1 settings
   settings=$(settings_of)
-  if python3 -I -c 'import json,sys; sys.exit(json.loads(sys.argv[1]) != {"permissions": {"allow": ["mcp__devflow"]}})' "$settings"; then ok; else bad "$label --settings: $settings"; fi
+  if python3 -I -c 'import json,sys; sys.exit(json.loads(sys.argv[1]) != {"permissions": {"allow": json.loads(sys.argv[2])}})' "$settings" "$allow_json"; then ok; else bad "$label --settings: $settings"; fi
 }
 
 # Fail with an exit code, without starting claude; the error contains the expected text.
@@ -210,8 +212,13 @@ opus
 This is a new session."*) ok ;;
   *) bad "new session arguments: $args" ;;
 esac
-# Only the devflow tools are allowed, and the telemetry environment is set in both places.
+# The devflow tools and the two peers tools are allowed, and the telemetry environment is set in both places.
 check_telemetry_env "new session" "$session"
+# An unattended session reads its peers address and joins the topic without a prompt; no other peers tool is allowed.
+peers_allowed() {
+  python3 -I -c 'import json,sys; a = json.loads(sys.argv[1])["permissions"]["allow"]; sys.exit([t for t in a if t.startswith("mcp__peer")] != ["mcp__peer__list_agents", "mcp__peer__join_topic"])' "$(settings_of)"
+}
+if peers_allowed; then ok; else bad "new session does not allow exactly the peers list_agents and join_topic tools: $(settings_of)"; fi
 expected_names=$( { telemetry_expected "$url" "$session"; printf 'DEVFLOW_SESSION\t%s\nDEVFLOW_URL\t%s\n' "$session" "$url"; } | cut -f1 | sort)
 env_names_are "new session" "$expected_names"
 role_text() {
@@ -249,7 +256,7 @@ if [ "$status" -eq 0 ] && [ -e "$out" ]; then ok; else bad "control characters: 
 control_session=$(session_of)
 control_expected="${control_attributes},devflow.session=${control_session}"
 control_settings=$(settings_of)
-if python3 -I - "$control_settings" "$control_expected" <<'PY'
+if python3 -I - "$control_settings" "$control_expected" "$allow_json" <<'PY'
 import json, sys
 try:
     settings = json.loads(sys.argv[1])
@@ -257,7 +264,7 @@ except Exception:
     sys.exit(1)
 if set(settings) != {"permissions", "env"}:
     sys.exit(1)
-if settings["permissions"] != {"allow": ["mcp__devflow"]}:
+if settings["permissions"] != {"allow": json.loads(sys.argv[3])}:
     sys.exit(1)
 if settings["env"].get("OTEL_RESOURCE_ATTRIBUTES") != sys.argv[2]:
     sys.exit(1)
@@ -315,6 +322,7 @@ This is a resumed session."*) ok ;;
 esac
 if [ "$(grep '^DEVFLOW_SESSION=' "$out")" != "$first" ]; then ok; else bad "session key did not change on resume"; fi
 check_telemetry_env "resume" "$(session_of)"
+if peers_allowed; then ok; else bad "resumed session does not allow exactly the peers list_agents and join_topic tools: $(settings_of)"; fi
 if role_text | grep -q 'set takeover to true'; then ok; else bad "resumed role prompt does not mention takeover: $(role_text)"; fi
 run "$dir" engineer --resume
 args=$(sed -n 's/^arg://p' "$out")

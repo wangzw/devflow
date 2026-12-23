@@ -52,8 +52,11 @@ func TestLaunchSessionNamesAndPrompts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScheduledQueryPrompt: %v", err)
 	}
-	if !strings.HasPrefix(prompt, "定时查询 devflow 通知。调用一次 `notify.list`") {
+	if !strings.HasPrefix(prompt, "定时查询 devflow 通知。") {
 		t.Fatalf("ScheduledQueryPrompt = %q", prompt)
+	}
+	if !strings.Contains(prompt, "调用一次 `notify.events`") || strings.Contains(prompt, "notify.list") {
+		t.Fatalf("ScheduledQueryPrompt does not name notify.events: %q", prompt)
 	}
 	if strings.Contains(prompt, ">") || strings.Contains(prompt, "\n") {
 		t.Fatalf("ScheduledQueryPrompt kept quote markup or wrapped: %q", prompt)
