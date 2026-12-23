@@ -15,9 +15,9 @@ func TestContractGeneratedFiles(t *testing.T) {
 	assertToolsManifestMatchesGenerated(t)
 }
 
-// TestContractNewOperations runs the shared spec declaration checks for the four new operations; spec_test.go owns the declaration assertions.
+// TestContractNewOperations runs the shared spec declaration checks for the added operations; spec_test.go owns the declaration assertions.
 func TestContractNewOperations(t *testing.T) {
-	assertSpecDeclaresOperationsByID(t, "train.retry", "train.accept", "train.report", "train.sync")
+	assertSpecDeclaresOperationsByID(t, "train.retry", "train.accept", "train.segment", "train.report", "train.sync")
 }
 
 // TestContractStatusObservedAtDescription runs the shared observed_at description checks; spec_test.go owns the declaration assertions.
@@ -25,9 +25,9 @@ func TestContractStatusObservedAtDescription(t *testing.T) {
 	assertSpecObservedAtDescription(t)
 }
 
-// TestMCPToolsNewOperationInputSchemas checks the path, query and body input schema rules of the four new tools.
+// TestMCPToolsNewOperationInputSchemas checks the path, query and body input schema rules of the added tools.
 func TestMCPToolsNewOperationInputSchemas(t *testing.T) {
-	assertToolsInputSchemasForOperations(t, generatedToolsManifest(t), "train.retry", "train.accept", "train.report", "train.sync")
+	assertToolsInputSchemasForOperations(t, generatedToolsManifest(t), "train.retry", "train.accept", "train.segment", "train.report", "train.sync")
 }
 
 // TestMCPToolsManifestContract checks every exported tool matches its operation declaration and carries a JSON output schema.
@@ -103,7 +103,7 @@ func TestContractClosedErrorStatuses(t *testing.T) {
 	assertOpenAPIClosedResponseStatuses(t, generatedOpenAPIDocumentMap(t))
 }
 
-// TestContractOpenAPIDocument checks the generated fragment has unique operation IDs, every operation, watch event-stream media, request bodies and component schemas.
+// TestContractOpenAPIDocument checks the generated fragment has unique operation IDs, every operation, JSON success media, request bodies, component schemas and no removed event/watch responses.
 func TestContractOpenAPIDocument(t *testing.T) {
 	document := generatedOpenAPIDocumentMap(t)
 	assertOpenAPIDocumentStructure(t, document)

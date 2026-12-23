@@ -72,6 +72,53 @@ func TestToolsGeneratedSchemasAcceptContractValues(t *testing.T) {
 	if !schemaAllowsTypes(t, maxSchema, "null", "integer") {
 		t.Errorf("published max_concurrent_jobs schema = %#v, want nullable integer", maxSchema)
 	}
+
+	segment, ok := byName["train.segment"]
+	if !ok {
+		t.Fatal("train.segment is missing from the manifest")
+	}
+	resolvedSegment := resolveJSONSchema(t, segment.OutputSchema)
+	for _, state := range contractFixtureSegmentResponseState {
+		value := map[string]any{
+			"segment_id":       float64(7),
+			"target":           "main",
+			"branch":           "segment/7",
+			"base":             "base",
+			"head":             "head",
+			"tag":              "",
+			"state":            state,
+			"accepted_failure": false,
+			"failed":           false,
+		}
+		if err := resolvedSegment.Validate(value); err != nil {
+			t.Errorf("train.segment output schema rejects state %q: %v", state, err)
+		}
+	}
+	failedWithoutEvidence := map[string]any{
+		"segment_id":       float64(7),
+		"target":           "main",
+		"branch":           "segment/7",
+		"base":             "base",
+		"head":             "head",
+		"tag":              "",
+		"state":            "failed",
+		"accepted_failure": false,
+		"failed":           true,
+	}
+	if err := resolvedSegment.Validate(failedWithoutEvidence); err != nil {
+		t.Errorf("train.segment output schema rejects failed=true without failure evidence: %v", err)
+	}
+	for _, name := range []string{"train.status", "train.submit", "train.cancel", "train.retry", "train.accept", "train.sync"} {
+		tool, ok := byName[name]
+		if !ok {
+			t.Errorf("%s is missing from the manifest", name)
+			continue
+		}
+		properties := schemaProperties(t, tool.OutputSchema)
+		if _, ok := properties["cursor"]; ok {
+			t.Errorf("%s output schema exposes public cursor property", name)
+		}
+	}
 }
 
 func assertToolsManifestEntries(t *testing.T, manifest toolsManifest) {
@@ -139,11 +186,14 @@ func assertToolsManifestEntries(t *testing.T, manifest toolsManifest) {
 			t.Errorf("tool %q is missing from the manifest", name)
 		}
 	}
-	if _, ok := manifestToolsByName(manifest)["train.watch"]; ok {
-		t.Errorf("manifest contains train.watch")
-	}
 	if !slices.Equal(gotOrder, contractFixtureManifestOrder) {
 		t.Errorf("manifest tool order = %v, want %v", gotOrder, contractFixtureManifestOrder)
+	}
+	byName := manifestToolsByName(manifest)
+	for _, removed := range []string{"train.events", "train.watch", "train.event"} {
+		if _, ok := byName[removed]; ok {
+			t.Errorf("manifest contains removed tool %q", removed)
+		}
 	}
 }
 
@@ -277,17 +327,13 @@ func assertDescriptorManifestContract(t *testing.T, manifest toolsManifest) {
 		}
 		byID[tool.Name] = tool
 	}
+	for _, removed := range []string{"train.events", "train.watch", "train.event"} {
+		if _, ok := byID[removed]; ok {
+			t.Errorf("manifest contains removed tool %q", removed)
+		}
+	}
 	for _, declared := range trainOperations {
 		descriptor := declared.Descriptor()
-		if descriptor.ID == "train.watch" {
-			if descriptor.Tool != nil {
-				t.Errorf("train.watch exports a tool, want none")
-			}
-			if _, ok := byID["train.watch"]; ok {
-				t.Errorf("train.watch is in the manifest, want absent")
-			}
-			continue
-		}
 		if descriptor.Tool == nil {
 			t.Errorf("%s exports no tool", descriptor.ID)
 			continue
@@ -379,8 +425,10 @@ func assertManifestOutputSchemas(t *testing.T, manifest toolsManifest) {
 			t.Errorf("unexpected tool %q in manifest", tool.Name)
 		}
 	}
-	if _, ok := byName["train.watch"]; ok {
-		t.Errorf("train.watch is in the manifest, want absent")
+	for _, removed := range []string{"train.events", "train.watch", "train.event"} {
+		if _, ok := byName[removed]; ok {
+			t.Errorf("manifest contains removed tool %q", removed)
+		}
 	}
 	for name, fixture := range expected {
 		tool, ok := byName[name]

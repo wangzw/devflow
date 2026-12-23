@@ -37,7 +37,7 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	},
 	{
 		File: "contract_test.go", Test: "TestContractNewOperations", Layer: contractLayerDeclaration,
-		Assertions:                 "retry, accept, report and sync: method, path, non-empty summary/description, description needles, public access, devflow tool export and hints, required request body presence, closed declared statuses, 200 and error media types, 400 body structure and problem type",
+		Assertions:                 "retry, accept, segment, report and sync: method, path, non-empty summary/description, description needles, public access, devflow tool export and hints, required request body presence, closed declared statuses, 200 and error media types, 400 body structure and problem type",
 		Overlaps:                   "method, path, access, export, hints, statuses, 400 structure and problem type overlap TestSpecDeclaresOperationsAndAnnotations; retry/accept/report description needles overlap TestSpecOperationDescriptions; statuses/media overlap TestContractFilesOpenAPI and TestOpenAPIClosedResponseStatuses",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI2 moves unique declaration assertions (retry GitHub/rerun_failed_jobs, report SQLite/no GitHub call, sync GitHub/30 seconds, request body presence) into spec_test.go table-driven declaration tests, then removes the duplicate.",
@@ -54,11 +54,11 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 		Assertions:                 "generated MCP manifest input schemas for retry, accept, report and sync: property sets, required sets, closed root object, integer path id for retry/accept, success media types, body presence, closed body object, body fields, required fields and string property types",
 		Overlaps:                   "closed root object, hints, media types and output schema overlap TestToolsManifestEntries and TestMCPToolsManifestContract; committed-manifest equivalents overlap TestMCPManifestMatchesOperations; request body and query/path expectations overlap TestContractFilesOpenAPI and TestOpenAPIRequestAndResponseSchemas",
 		CrossLayerMirroringAllowed: true,
-		Destination:                "WI4 tools_test.go schema semantics using shared operation and manifest fixtures; retain unique integer path id and four-new-tool body schema constraints, drop duplicates.",
+		Destination:                "WI4 tools_test.go schema semantics using shared operation and manifest fixtures; retain unique integer path id and added-tool body schema constraints, drop duplicates.",
 	},
 	{
 		File: "contract_test.go", Test: "TestMCPToolsManifestContract", Layer: contractLayerSchemaSemantics,
-		Assertions:                 "every exported tool matches its operation descriptor: count, unique names, train.watch absent, devflow servers, name/summary/description/method/path, annotations, input properties and required derived from path/query tags and request body, object output schema and success media types",
+		Assertions:                 "every exported tool matches its operation descriptor: 11 tools, unique names, removed train.events and train.watch absent, devflow servers, name/summary/description/method/path, annotations, input properties and required derived from path/query tags and request body, object output schema and success media types",
 		Overlaps:                   "TestToolsManifestEntries (generated manifest), TestMCPManifestMatchesOperations (committed manifest), TestSpecDeclaresOperationsAndAnnotations (export and hints), TestContractOpenAPIDocument (OpenAPI operation presence)",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI4 tools_test.go schema semantics; retain one descriptor-to-manifest derivation check over shared fixtures and remove per-field duplicates.",
@@ -72,22 +72,22 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	},
 	{
 		File: "contract_test.go", Test: "TestContractRetryAfterHeader", Layer: contractLayerSchemaSemantics,
-		Assertions:                 "every operation declares a 503 response describing stopping; only rate-limited status, submit, watch and sync add a described Retry-After header on 503; generated OpenAPI 503 has a described string Retry-After header only for rate-limited operations",
+		Assertions:                 "every operation declares a 503 response describing stopping; only rate-limited status, submit and sync add a described Retry-After header on 503; generated OpenAPI 503 has a described string Retry-After header only for rate-limited operations",
 		Overlaps:                   "TestOpenAPIRetryAfterHeader asserts the same rules against the committed document; TestContractFilesOpenAPI checks the committed 503 Retry-After subset",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI4 openapi_test.go schema semantics with one Retry-After test driven by the shared RateLimited fixture; remove the generated/committed duplicate.",
 	},
 	{
 		File: "contract_test.go", Test: "TestContractClosedErrorStatuses", Layer: contractLayerSchemaSemantics,
-		Assertions:                 "closed response statuses per operation in generated OpenAPI and operation declarations; 400 problem type scope; non-400 responses carry no problem type; 200 media type JSON except watch event stream; error media type application/problem+json",
+		Assertions:                 "closed response statuses per operation in generated OpenAPI and operation declarations; 400 problem type scope; non-400 responses carry no problem type; 200 media type JSON; error media type application/problem+json; no 410 or event-stream responses",
 		Overlaps:                   "TestOpenAPIClosedResponseStatuses duplicates the same table against the committed document; TestContractFilesOpenAPI checks committed statuses and media types; TestSpecDeclaresOperationsAndAnnotations and TestSpecErrorContractMatchesScope check declared statuses and 400 problem types",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI4 openapi_test.go one closed-status test using shared operation fixtures; remove generated/committed duplicate.",
 	},
 	{
 		File: "contract_test.go", Test: "TestContractOpenAPIDocument", Layer: contractLayerSchemaSemantics,
-		Assertions:                 "generated OpenAPI unique operationIds and operation count; every operation present; watch only 200 event stream; other operations 200 JSON; requestBody required exactly for request-body operations; 32 component schema names; selected component property sets",
-		Overlaps:                   "TestOpenAPIDocumentStructure (committed operation IDs, method/path, watch media, x-speed-mcp, Problem), TestContractFilesOpenAPI (committed operations, statuses, media, request bodies, components and fields), TestContractErrorSchemas (refs), TestOpenAPIRequestAndResponseSchemas (component fields)",
+		Assertions:                 "generated OpenAPI unique operationIds and 11-operation count; every operation present; every operation 200 JSON and x-speed-mcp; no old event/watch paths, 410 or event-stream responses; requestBody required exactly for request-body operations; 31 component schema names; selected component property sets; SegmentResponse conditional fields",
+		Overlaps:                   "TestOpenAPIDocumentStructure (committed operation IDs, method/path, x-speed-mcp, Problem), TestContractFilesOpenAPI (committed operations, statuses, media, request bodies, components and fields), TestContractErrorSchemas (refs), TestOpenAPIRequestAndResponseSchemas (component fields)",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI4 openapi_test.go schema semantics with shared fixtures; retain generated-document coverage once and drop duplicate generated/committed field lists.",
 	},
@@ -111,14 +111,14 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	},
 	{
 		File: "contract_files_test.go", Test: "TestContractFilesOpenAPI", Layer: contractLayerSchemaSemantics,
-		Assertions:                 "committed train.json openapi and info version/title; unique operation IDs, count, method and path; closed statuses; watch only 200 2xx; non-empty response descriptions; 200 media types and schema refs; error media types and refs; Retry-After; watch without x-speed-mcp; six request body schemas; submit mode enum; 32 components; Problem fields, required and primitive types; 17 response component field sets; SegmentStatus blocked_by/state enums; ResourceStatus nullable max and optional fields; five error bodies; all refs resolve and Problem is referenced",
+		Assertions:                 "committed train.json openapi and info version/title; unique operation IDs, 11-operation count, method and path; closed statuses; non-empty response descriptions; 200 media types and schema refs; error media types and refs; Retry-After; every operation carries x-speed-mcp; six request body schemas; submit mode enum; 31 components; Problem fields, required and primitive types; component field sets including SegmentResponse conditional fields; SegmentStatus blocked_by/state enums; SegmentResponse state enum; ResourceStatus nullable max and optional fields; three error bodies; no public cursor properties; all refs resolve and Problem is referenced",
 		Overlaps:                   "TestOpenAPIDocumentStructure, TestOpenAPIClosedResponseStatuses, TestContractClosedErrorStatuses, TestOpenAPIRetryAfterHeader, TestContractRetryAfterHeader, TestContractOpenAPIDocument, TestOpenAPIRequestAndResponseSchemas, TestOpenAPIErrorSchemasCarryExtensions, TestContractErrorSchemas, TestOpenAPIResourceStatusHostedLimitNullability",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI4 handles remaining schema semantics in contract_files_test.go using shared fixtures; retain unique non-empty response descriptions, request property types, submit mode enum, SegmentStatus enums, all-refs-resolve and Problem-referenced checks; drop duplicates.",
 	},
 	{
 		File: "contract_files_test.go", Test: "TestMCPManifestMatchesOperations", Layer: contractLayerSchemaSemantics,
-		Assertions:                 "committed mcp/tools.json count equals exported operations; 11 tool entries with method, path, hints, input properties/required and required output fields; no duplicate tool; watch absent; descriptor servers, title and description; object output schema",
+		Assertions:                 "committed mcp/tools.json count equals exported operations; 11 tool entries with method, path, hints, input properties/required and required output fields; no duplicate tool; removed train.events, train.watch and train.event absent; no public cursor properties; descriptor servers, title and description; object output schema",
 		Overlaps:                   "TestToolsManifestEntries (generated manifest subset including order), TestMCPToolsManifestContract (descriptor-derived generated manifest), TestMCPToolsNewOperationInputSchemas, TestToolsInputSchemas (input subset), TestToolsGeneratedSchemasAcceptContractValues (output schema semantics)",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI4 handles remaining schema semantics in contract_files_test.go using shared manifest and schema fixtures; retain committed-manifest output required-field check once and drop generated duplicates.",
@@ -137,8 +137,8 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	},
 	{
 		File: "openapi_test.go", Test: "TestOpenAPIDocumentStructure", Layer: contractLayerSchemaSemantics,
-		Assertions:                 "committed train.json openapi 3.1.0, constant title devflow and info title/version; unique operation IDs and declared operation method/path; shared Problem schema; watch only 200 event stream and no x-speed-mcp; exported operations carry x-speed-mcp with devflow servers and 200 JSON media",
-		Overlaps:                   "TestContractFilesOpenAPI (version, info, operation IDs, method/path, watch media/x-speed-mcp, Problem), TestContractOpenAPIDocument (operation IDs/count, watch media, Problem), TestOpenAPIRequestAndResponseSchemas (Problem), TestSpecDeclaresOperationsAndAnnotations (export hints)",
+		Assertions:                 "committed train.json openapi 3.1.0, constant title devflow and info title/version; unique operation IDs and declared operation method/path; shared Problem schema; every operation carries x-speed-mcp with devflow servers and 200 JSON media; no old event/watch paths, 410 or event-stream responses",
+		Overlaps:                   "TestContractFilesOpenAPI (version, info, operation IDs, method/path, x-speed-mcp, Problem), TestContractOpenAPIDocument (operation IDs/count, Problem), TestOpenAPIRequestAndResponseSchemas (Problem), TestSpecDeclaresOperationsAndAnnotations (export hints)",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI4 openapi_test.go schema semantics using shared fixtures; retain unique trainOpenAPITitle constant and x-speed-mcp server coverage across all exported operations.",
 	},
@@ -151,7 +151,7 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	},
 	{
 		File: "openapi_test.go", Test: "TestOpenAPIClosedResponseStatuses", Layer: contractLayerSchemaSemantics,
-		Assertions:                 "committed train.json closed statuses per operation; declared statuses exclude 413 for request-body operations; 400 problem type scope and other responses empty; 200 media JSON except watch event stream; error media problem+json",
+		Assertions:                 "committed train.json closed statuses per operation; declared statuses exclude 413 for request-body operations; 400 problem type scope and other responses empty; 200 media JSON; error media problem+json; no 410 or event-stream responses",
 		Overlaps:                   "TestContractClosedErrorStatuses duplicates the generated-document version; TestContractFilesOpenAPI checks committed statuses and media; TestSpecDeclaresOperationsAndAnnotations checks declared statuses and 400 types",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI4 openapi_test.go one closed-status test using shared fixtures; remove generated/committed duplicate.",
@@ -165,7 +165,7 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	},
 	{
 		File: "openapi_test.go", Test: "TestOpenAPIErrorSchemasCarryExtensions", Layer: contractLayerSchemaSemantics,
-		Assertions:                 "committed ConflictErrorBody base and extension properties with optional extensions; InvalidRequestErrorBody, EventsInvalidRequestErrorBody and CursorExpiredErrorBody properties",
+		Assertions:                 "committed ConflictErrorBody base and extension properties with optional extensions; InvalidRequestErrorBody and Problem properties",
 		Overlaps:                   "TestContractErrorSchemas (generated full error schemas), TestContractFilesOpenAPI (error bodies), TestSpecErrorBodyFields (Go error structs)",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI4 openapi_test.go schema semantics using shared error-body fixtures; remove duplicates after moving unique property checks.",
@@ -233,14 +233,14 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	},
 	{
 		File: "tools_test.go", Test: "TestToolsManifestEntries", Layer: contractLayerSchemaSemantics,
-		Assertions:                 "generated manifest has 11 tools equal to trainOperations minus watch; each tool method/path/hints; non-empty title/description; annotations including destructive pointer and unset openWorld; closed input object; non-nil output schema; JSON success media; tool set complete; watch absent; exact manifest tool order",
+		Assertions:                 "generated manifest has 11 tools equal to trainOperations; each tool method/path/hints; non-empty title/description; annotations including destructive pointer and unset openWorld; closed input object; non-nil output schema; JSON success media; tool set complete; removed tools absent; exact manifest tool order",
 		Overlaps:                   "TestMCPToolsManifestContract (generated derivation), TestMCPManifestMatchesOperations (committed full fields), TestContractNewOperations (new-operation metadata), TestSpecDeclaresOperationsAndAnnotations (hints)",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI4 tools_test.go using manifest fixtures; retain exact manifest order and consolidate field checks into shared manifest schema tests.",
 	},
 	{
 		File: "tools_test.go", Test: "TestToolsInputSchemas", Layer: contractLayerSchemaSemantics,
-		Assertions:                 "generated manifest tools expose optional described project string; bodies exclude project and are closed; status target required without body; submit body fields/required/optional/closed; cancel id/body properties/required; events properties/required; config project only without required",
+		Assertions:                 "generated manifest tools expose optional described project string; bodies exclude project and are closed; status target required without body; submit body fields/required/optional/closed; cancel id/body properties/required; segment id/project; config project only without required; removed event tools absent",
 		Overlaps:                   "TestMCPToolsManifestContract derived input properties/required; TestMCPToolsNewOperationInputSchemas retry/accept/report/sync; TestMCPManifestMatchesOperations committed input properties/required; TestOpenAPIProjectQueryParameter project description",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI4 tools_test.go shared manifest and operation fixtures; retain full body schema constraints once and dedupe project description checks.",
@@ -254,7 +254,7 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	},
 	{
 		File: "spec_test.go", Test: "TestSpecDeclaresOperationsAndAnnotations", Layer: contractLayerDeclaration,
-		Assertions:                 "exact 12 operations; method/path; non-empty summary/description; public access; export tool presence, devflow servers and hints; sorted declared statuses; 400 problem type scope; 200 media JSON or watch event stream; 400/500/409/410 body structures; empty 500 problem type; 504 only on sync; watch reply descriptor simple status and nil success body",
+		Assertions:                 "exact 11 operations; method/path; non-empty summary/description; public access; export tool presence, devflow servers and hints; sorted declared statuses; 400 problem type scope; 200 media JSON; 400/500/409 body structures; empty 500 problem type; 504 only on sync; removed train.events and train.watch absent; no 410 or event-stream responses",
 		Overlaps:                   "TestContractNewOperations (four new operations), TestToolsManifestEntries and TestMCPToolsManifestContract (hints), TestSpecErrorContractMatchesScope and TestContractNewOperations (400 type), TestContractClosedErrorStatuses and TestOpenAPIClosedResponseStatuses (media)",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI2 declaration layer owner spec_test.go using operation fixtures; absorbs unique declaration assertions from contract_test.go and tools_test.go.",
@@ -319,7 +319,7 @@ type contractOperationFixture struct {
 	RequestBodyRequired bool
 	SuccessMediaType    string
 	SuccessSchema       string
-	// ResponseRefs maps each OpenAPI response status to its component schema; train.watch's 200 event stream has no component schema and is omitted.
+	// ResponseRefs maps each OpenAPI response status to its component schema.
 	ResponseRefs map[string]string
 	RateLimited  bool
 	PathParams   []string
@@ -474,11 +474,11 @@ var contractFixtureRateLimitedOperations = map[string]bool{
 
 var contractFixtureManifestOrder = []string{
 	"train.config",
+	"train.segment",
 	"train.accept",
 	"train.cancel",
 	"train.retry",
 	"train.submit",
-	"train.segment",
 	"train.pause",
 	"train.report",
 	"train.resume",
@@ -583,7 +583,7 @@ type contractGoSchemaFixture struct {
 var contractFixtureGoSchemas = []contractGoSchemaFixture{
 	{"StatusResponse", StatusResponse{}, []string{"target", "target_head", "next_base", "segments", "resources", "broken", "paused", "observed_at"}},
 	{"SegmentStatus", SegmentStatus{}, []string{"segment_id", "kind", "branch", "base", "head", "state", "check_pr", "tag", "requested_by", "accepted_at", "blocked_by", "blocked_detail", "failure"}},
-	{"SegmentRequest", SegmentRequest{}, []string{"id", "project"}},
+	{"SegmentRequest", SegmentRequest{}, nil},
 	{"SegmentResponse", SegmentResponse{}, []string{"segment_id", "target", "branch", "base", "head", "tag", "state", "accepted_failure", "failed", "voided", "landed_at", "failure"}},
 	{"SegmentVoided", SegmentVoided{}, []string{"reason", "reason_detail", "at"}},
 	{"SubmitRequest", SubmitRequest{}, []string{"target", "branch", "head", "base", "tag", "requested_by", "mode", "reason"}},
@@ -703,7 +703,9 @@ var contractFixtureComponentSchemasByType = []contractComponentSchemaFixture{
 	{Name: "ResourceStatus", Properties: []string{"available", "busy", "in_progress", "max_concurrent_jobs", "online", "pending"}, RequiredFields: []string{"available", "pending"}},
 	{Name: "ResumeResponse", Properties: []string{"state"}, RequiredFields: []string{"state"}},
 	{Name: "RetryResponse", Properties: []string{"state"}, RequiredFields: []string{"state"}},
+	{Name: "SegmentResponse", Properties: []string{"accepted_failure", "base", "branch", "failed", "failure", "head", "landed_at", "segment_id", "state", "tag", "target", "voided"}, RequiredFields: []string{"accepted_failure", "base", "branch", "failed", "head", "segment_id", "state", "tag", "target"}},
 	{Name: "SegmentStatus", Properties: []string{"accepted_at", "base", "blocked_by", "blocked_detail", "branch", "check_pr", "failure", "head", "kind", "requested_by", "segment_id", "state", "tag"}, RequiredFields: []string{"accepted_at", "base", "blocked_by", "blocked_detail", "branch", "check_pr", "failure", "head", "kind", "requested_by", "segment_id", "state", "tag"}},
+	{Name: "SegmentVoided", Properties: []string{"at", "reason", "reason_detail"}, RequiredFields: []string{"at", "reason", "reason_detail"}},
 	{Name: "StatusResponse", Properties: []string{"broken", "next_base", "observed_at", "paused", "resources", "segments", "target", "target_head"}, RequiredFields: []string{"broken", "next_base", "observed_at", "paused", "resources", "segments", "target", "target_head"}},
 	{Name: "SubmitResponse", Properties: []string{"accepted_at", "position", "segment_id", "state", "voided_segments"}, RequiredFields: []string{"accepted_at", "position", "segment_id", "state", "voided_segments"}},
 	{Name: "SyncResponse", Properties: []string{"observed_at"}, RequiredFields: []string{"observed_at"}},
@@ -750,10 +752,13 @@ var contractFixtureReportTagDescriptionNeedles = map[string][]string{
 }
 
 var (
-	contractFixtureSubmitStates   = []string{"accepted", "checking", "passed", "failed"}
-	contractFixtureSegmentStates  = []string{"accepted", "checking", "failed", "passed"}
-	contractFixtureBlockedByEnum  = []string{"failure_pending", "branch_protected", "breakage", "paused", "resources", "predecessor_not_landed", "waiting_for_check", "none"}
-	contractFixtureSubmitModeEnum = []string{"normal", "urgent"}
+	contractFixtureSubmitStates         = []string{"accepted", "checking", "passed", "failed"}
+	contractFixtureSegmentStates        = []string{"accepted", "checking", "failed", "passed"}
+	contractFixtureSegmentResponseState = []string{"accepted", "checking", "passed", "failed", "landed", "voided"}
+	contractFixtureBlockedByEnum        = []string{"failure_pending", "branch_protected", "breakage", "paused", "resources", "predecessor_not_landed", "waiting_for_check", "none"}
+	contractFixtureSubmitModeEnum       = []string{"normal", "urgent"}
+	contractFixturePublicCursorSchemas  = []string{"StatusResponse", "SubmitResponse", "CancelResponse", "RetryResponse", "AcceptResponse", "SyncResponse"}
+	contractFixtureSegmentOptional      = []string{"failure", "landed_at", "voided"}
 )
 
 func TestContractFixturesMatchSpec(t *testing.T) {
@@ -1024,6 +1029,38 @@ func TestContractFixturesMatchSpec(t *testing.T) {
 	blockedBySchema, _ := segmentProperties["blocked_by"].(map[string]any)
 	if got := stringSlice(blockedBySchema["enum"]); !slices.Equal(got, contractFixtureBlockedByEnum) {
 		t.Errorf("SegmentStatus blocked_by fixture = %v, want %v", contractFixtureBlockedByEnum, got)
+	}
+	segmentResponse := schemas["SegmentResponse"].(map[string]any)
+	segmentResponseProperties, _ := segmentResponse["properties"].(map[string]any)
+	segmentResponseStateSchema, _ := segmentResponseProperties["state"].(map[string]any)
+	gotSegmentResponseStates := stringSlice(segmentResponseStateSchema["enum"])
+	slices.Sort(gotSegmentResponseStates)
+	wantSegmentResponseStates := append([]string(nil), contractFixtureSegmentResponseState...)
+	slices.Sort(wantSegmentResponseStates)
+	if !slices.Equal(gotSegmentResponseStates, wantSegmentResponseStates) {
+		t.Errorf("SegmentResponse state fixture = %v, want %v", wantSegmentResponseStates, gotSegmentResponseStates)
+	}
+	segmentResponseRequired := stringSlice(segmentResponse["required"])
+	for _, optional := range contractFixtureSegmentOptional {
+		if !slices.Contains(keysAny(segmentResponseProperties), optional) {
+			t.Errorf("SegmentResponse lacks optional property %q", optional)
+		}
+		if slices.Contains(segmentResponseRequired, optional) {
+			t.Errorf("SegmentResponse marks conditional property %q required", optional)
+		}
+	}
+	segmentVoided := schemas["SegmentVoided"].(map[string]any)
+	segmentVoidedRequired := stringSlice(segmentVoided["required"])
+	for _, field := range []string{"reason", "reason_detail", "at"} {
+		if !slices.Contains(segmentVoidedRequired, field) {
+			t.Errorf("SegmentVoided marks %q optional, want required", field)
+		}
+	}
+	for _, name := range contractFixturePublicCursorSchemas {
+		properties, _ := schemas[name].(map[string]any)["properties"].(map[string]any)
+		if _, ok := properties["cursor"]; ok {
+			t.Errorf("%s exposes public cursor property", name)
+		}
 	}
 	submitOperation := operationByID(t, document, "train.submit")
 	submitBody, _ := submitOperation["requestBody"].(map[string]any)

@@ -18,7 +18,7 @@
         "additionalProperties": false,
         "properties": {
           "project": {
-            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it.",
+            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it.",
             "type": "string"
           }
         },
@@ -128,358 +128,11 @@
       }
     },
     {
-      "name": "train.accept",
-      "title": "Accept a failed merge segment's failure",
-      "description": "Accepts the failure of a failed segment, moves it to passed, records the accepted failure and reason, and appends segment_passed with accepted_failure=true. It updates only SQLite and triggers no GitHub action or rerun. Use it only when the caller decides to land with this failure instead of requiring a passing run, for example a registered intermittent failure. Returns 400 invalid-argument for malformed input, 404 not-found when the segment does not exist, 409 invalid-state when the segment is not failed, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
-      "method": "POST",
-      "path": "/trains/segments/{id}/accept",
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "readOnlyHint": false
-      },
-      "success_media_types": [
-        "application/json"
-      ],
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "body": {
-            "additionalProperties": false,
-            "properties": {
-              "reason": {
-                "description": "Reason for accepting the failure, at most 1024 bytes.",
-                "type": "string"
-              },
-              "requested_by": {
-                "description": "Identifier of the caller.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "reason",
-              "requested_by"
-            ],
-            "type": "object"
-          },
-          "id": {
-            "description": "Segment identifier.",
-            "format": "int64",
-            "type": "integer"
-          },
-          "project": {
-            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "body"
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "cursor": {
-            "description": "Latest event cursor of the target.",
-            "format": "int64",
-            "type": "integer"
-          },
-          "state": {
-            "description": "Segment state after accepting the failure.",
-            "enum": [
-              "passed"
-            ],
-            "type": "string"
-          }
-        },
-        "required": [
-          "state",
-          "cursor"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "name": "train.cancel",
-      "title": "Cancel a merge segment and supersede later segments",
-      "description": "Voids the identified open segment and every later open segment, rolls next_base back to the previous open segment head or the target head, appends one segment_voided event per segment, and queues pending cancel_run and close_check_request actions for affected checks. It does not delete segment branches: the service deletes a segment branch only when the segment lands, so the caller deletes the branch of a canceled or voided segment. Returns 400 invalid-argument for malformed input, 404 not-found when the segment does not exist, 409 invalid-state when the segment has already landed or been voided, or when its landing result is unknown: in that case nothing is cancelled, the response carries landing_segment_id, call train.sync to have the landing checked then repeat the request, or call train.pause first so that it is not pushed again and its result is known after about 45 seconds; cancelling a later segment still succeeds, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
-      "method": "POST",
-      "path": "/trains/segments/{id}/cancel",
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "readOnlyHint": false
-      },
-      "success_media_types": [
-        "application/json"
-      ],
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "body": {
-            "additionalProperties": false,
-            "properties": {
-              "reason": {
-                "description": "Reason for cancelling, at most 1024 bytes.",
-                "type": "string"
-              },
-              "requested_by": {
-                "description": "Identifier of the caller.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "reason",
-              "requested_by"
-            ],
-            "type": "object"
-          },
-          "id": {
-            "description": "Segment identifier.",
-            "format": "int64",
-            "type": "integer"
-          },
-          "project": {
-            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "body"
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "cursor": {
-            "description": "Latest event cursor of the target.",
-            "format": "int64",
-            "type": "integer"
-          },
-          "next_base": {
-            "description": "Next base after rolling back.",
-            "type": "string"
-          },
-          "voided_segments": {
-            "description": "Voided segments in acceptance order.",
-            "items": {
-              "format": "int64",
-              "type": "integer"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "voided_segments",
-          "next_base",
-          "cursor"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "name": "train.retry",
-      "title": "Retry failed checks of a failed merge segment",
-      "description": "Accepts a retry for a failed segment: moves it to checking, appends one segment_retry_requested event and queues rerun_failed_jobs pending actions for the affected workflow runs. GitHub rerun calls are performed asynchronously by the action executor. After the rerun passes, the segment moves to passed and lands as usual; train.accept is not needed. Returns 400 invalid-argument for malformed input, 404 not-found when the segment does not exist, and 409 invalid-state when the segment is not failed, the target is paused, a normal segment runs under breakage, or the failure came only from commit statuses, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
-      "method": "POST",
-      "path": "/trains/segments/{id}/retry",
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "readOnlyHint": false
-      },
-      "success_media_types": [
-        "application/json"
-      ],
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "body": {
-            "additionalProperties": false,
-            "properties": {
-              "requested_by": {
-                "description": "Identifier of the caller.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "requested_by"
-            ],
-            "type": "object"
-          },
-          "id": {
-            "description": "Segment identifier.",
-            "format": "int64",
-            "type": "integer"
-          },
-          "project": {
-            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "body"
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "cursor": {
-            "description": "Latest event cursor of the target.",
-            "format": "int64",
-            "type": "integer"
-          },
-          "state": {
-            "description": "Segment state after accepting the retry.",
-            "enum": [
-              "checking"
-            ],
-            "type": "string"
-          }
-        },
-        "required": [
-          "state",
-          "cursor"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "name": "train.submit",
-      "title": "Submit a merge segment to a target",
-      "description": "Validates and accepts a merge segment, writes the accepted segment, advances next_base and appends segment_accepted. Normal mode requires base to equal next_base; urgent mode inserts after an existing open segment head and voids the later segments through pending cancel_run and close_check_request actions. The service reads GitHub branch heads and the project git repository for validation; it does not wait for checks or landing. An identical open target, branch, head and mode is idempotent. A submission has a 60-second limit in total, covering target registration, GitHub reads, waiting for the fetch lock, git execution and the actor queue. If the limit expires before the write transaction starts, no segment is accepted: it returns 503 rate-limited with Retry-After while waiting for a GitHub rate limit, or 502 github-error otherwise. If the write transaction has already started, the service waits for it and returns its real result, so the total time may exceed 60 seconds; a transaction rolled back because the context ended returns 502. Git execution failure also returns 502 github-error. The service deletes a segment branch only when the segment lands. A rejected submission leaves its branch unregistered for the caller to delete, except that a response carrying branch_in_flight means an open segment uses the branch and it must not be deleted; a head mismatch, a missing branch or target, and an invalid branch prefix carry branch_in_flight when an open segment uses the branch. Canceled or voided segments also have their branches deleted by the caller. Returns 400 invalid-argument, 404 not-found, 409 conflict with next_base, current_target_head, insert_points, actual_head, branch_in_flight, capacity or max_targets, 409 invalid-state when the target is paused or broken, or when an urgent insert after its insertion point would void a segment whose landing result is unknown (carrying landing_segment_id and instructions to sync, or to pause, wait about 45 seconds, sync, cancel the segment, resume and submit again), 502 github-error or auth-error, 503 rate-limited, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
-      "method": "POST",
-      "path": "/trains/submit",
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": true,
-        "readOnlyHint": false
-      },
-      "success_media_types": [
-        "application/json"
-      ],
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "body": {
-            "additionalProperties": false,
-            "properties": {
-              "base": {
-                "description": "Next base in normal mode, or an insert point in urgent mode.",
-                "type": "string"
-              },
-              "branch": {
-                "description": "Remote merge segment branch, starting with train/<target>/.",
-                "type": "string"
-              },
-              "head": {
-                "description": "Merge segment head commit SHA.",
-                "type": "string"
-              },
-              "mode": {
-                "description": "Submission mode; normal is the default.",
-                "enum": [
-                  "normal",
-                  "urgent"
-                ],
-                "type": "string"
-              },
-              "reason": {
-                "description": "Required for urgent submissions, at most 1024 bytes.",
-                "type": "string"
-              },
-              "requested_by": {
-                "description": "Identifier of the caller.",
-                "type": "string"
-              },
-              "tag": {
-                "description": "Opaque caller association tag.",
-                "type": "string"
-              },
-              "target": {
-                "description": "Target branch name matching allowed-targets.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "target",
-              "branch",
-              "head",
-              "base",
-              "requested_by"
-            ],
-            "type": "object"
-          },
-          "project": {
-            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "body"
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "accepted_at": {
-            "description": "When the segment was accepted, in UTC.",
-            "format": "date-time",
-            "type": "string"
-          },
-          "cursor": {
-            "description": "Latest event cursor of the target.",
-            "format": "int64",
-            "type": "integer"
-          },
-          "position": {
-            "description": "Position among open segments, starting at 1.",
-            "type": "integer"
-          },
-          "segment_id": {
-            "description": "Accepted segment identifier, or the existing segment on an idempotent match.",
-            "format": "int64",
-            "type": "integer"
-          },
-          "state": {
-            "description": "Current state of the returned segment.",
-            "enum": [
-              "accepted",
-              "checking",
-              "passed",
-              "failed"
-            ],
-            "type": "string"
-          },
-          "voided_segments": {
-            "description": "Segments voided by an urgent insert; empty for a normal submission.",
-            "items": {
-              "format": "int64",
-              "type": "integer"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "segment_id",
-          "state",
-          "position",
-          "accepted_at",
-          "voided_segments",
-          "cursor"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "name": "train.events",
-      "title": "Read target events after a cursor",
-      "description": "Reads events after since in ascending id order, optionally long-polling up to wait seconds and stopping at until or the current latest cursor. The page is bounded by limit and a 512 KiB encoded byte budget and reports next_cursor and has_more. It reads only SQLite and performs no GitHub call. Returns 400 invalid-argument with target and allowed_targets for a disallowed target or latest_cursor for an out-of-range since, 404 not-found when the target is not registered or is invalid, and 410 cursor-expired with oldest_supported_cursor and latest_cursor when events after since have been cleaned up, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
+      "name": "train.segment",
+      "title": "Read a merge segment result",
+      "description": "Returns one merge segment of the selected project by id with its target, branch, base, head, tag, state, accepted_failure and whether its own check failure currently holds. A voided segment includes voided with reason, reason_detail and at read from the segment record; a landed segment includes landed_at; a failed segment includes the stored failure evidence from its most recent failure when available. It reads SQLite in one read-only transaction, does not go through the target actor and performs no GitHub call, so a segment remains readable when its target is invalid. Returns 400 invalid-argument for a non-positive or non-integer segment id or an invalid project, 404 not-found when the selected project does not exist or the segment is not found, belongs to another project or was cleaned up by history retention, 500 for an unexpected internal error, or 503 stopping when the service is stopping. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
       "method": "GET",
-      "path": "/trains/{target}/events",
+      "path": "/trains/segments/{id}",
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
@@ -491,249 +144,23 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "limit": {
-            "description": "Maximum events in the page, 1 to 1000; omitted is 200.",
-            "type": "string"
+          "id": {
+            "description": "Segment identifier.",
+            "format": "int64",
+            "type": "integer"
           },
           "project": {
-            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it.",
-            "type": "string"
-          },
-          "since": {
-            "description": "Exclusive start cursor; omitted starts at the current latest cursor.",
-            "type": "string"
-          },
-          "target": {
-            "description": "Target branch name; a slash is written as ~ in the path.",
-            "type": "string"
-          },
-          "until": {
-            "description": "Inclusive upper cursor bound; omitted reads up to the current latest cursor.",
-            "type": "string"
-          },
-          "wait": {
-            "description": "Long-poll wait in seconds, 0 to 30; omitted is 0.",
+            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it.",
             "type": "string"
           }
         },
         "required": [
-          "target"
+          "id"
         ],
         "type": "object"
       },
       "outputSchema": {
         "$defs": {
-          "Event": {
-            "properties": {
-              "accepted_failure": {
-                "description": "Whether a failure was explicitly accepted.",
-                "type": "boolean"
-              },
-              "at": {
-                "description": "When the event occurred.",
-                "format": "date-time",
-                "type": "string"
-              },
-              "base": {
-                "description": "Segment base commit.",
-                "type": "string"
-              },
-              "blocked_by": {
-                "description": "What blocked the segment.",
-                "type": "string"
-              },
-              "branch": {
-                "description": "Segment branch name.",
-                "type": "string"
-              },
-              "by": {
-                "description": "Actor that caused the event.",
-                "type": "string"
-              },
-              "capacity": {
-                "description": "Effective train capacity when checked.",
-                "type": "integer"
-              },
-              "closed_at": {
-                "description": "Breakage close time.",
-                "format": "date-time",
-                "type": "string"
-              },
-              "conclusion": {
-                "description": "Run conclusion.",
-                "type": "string"
-              },
-              "detail": {
-                "description": "Blocker detail.",
-                "type": "string"
-              },
-              "duration_seconds": {
-                "description": "Duration in whole seconds.",
-                "format": "int64",
-                "type": "integer"
-              },
-              "ended_at": {
-                "description": "Run end time.",
-                "format": "date-time",
-                "type": "string"
-              },
-              "failed_jobs": {
-                "description": "Failed job names.",
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "failed_tests": {
-                "description": "Failed test names.",
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "failing": {
-                "description": "Failed checks while broken.",
-                "items": {
-                  "$ref": "#/$defs/FailureCheck"
-                },
-                "type": "array"
-              },
-              "failure": {
-                "$ref": "#/$defs/FailureEvidence",
-                "description": "Failure evidence."
-              },
-              "fixed_by": {
-                "$ref": "#/$defs/FixedBy",
-                "description": "Segment that fixed the breakage."
-              },
-              "head": {
-                "description": "Segment head commit.",
-                "type": "string"
-              },
-              "id": {
-                "description": "Event cursor.",
-                "format": "int64",
-                "type": "integer"
-              },
-              "kind": {
-                "description": "Segment kind.",
-                "type": "string"
-              },
-              "landed_at": {
-                "description": "Landing time.",
-                "format": "date-time",
-                "type": "string"
-              },
-              "last_head": {
-                "description": "Last known target head when the target became missing.",
-                "type": "string"
-              },
-              "last_passed": {
-                "description": "Last passing target head.",
-                "type": "string"
-              },
-              "new_head": {
-                "description": "Target head after an external change.",
-                "type": "string"
-              },
-              "next_base": {
-                "description": "Next base after the event.",
-                "type": "string"
-              },
-              "open": {
-                "description": "Open segments when capacity was checked.",
-                "type": "integer"
-              },
-              "previous_head": {
-                "description": "Target head before an external change.",
-                "type": "string"
-              },
-              "reason": {
-                "description": "Event reason.",
-                "type": "string"
-              },
-              "reason_detail": {
-                "description": "Free-form reason detail.",
-                "type": "string"
-              },
-              "requested_by": {
-                "description": "Caller identifier.",
-                "type": "string"
-              },
-              "run_id": {
-                "description": "Related GitHub run identifier.",
-                "format": "int64",
-                "type": "integer"
-              },
-              "run_ids": {
-                "description": "Related GitHub run identifiers.",
-                "items": {
-                  "format": "int64",
-                  "type": "integer"
-                },
-                "type": "array"
-              },
-              "run_url": {
-                "description": "Related GitHub run URL.",
-                "type": "string"
-              },
-              "schema_version": {
-                "description": "Event payload schema major version.",
-                "type": "integer"
-              },
-              "segment_id": {
-                "description": "Segment identifier.",
-                "format": "int64",
-                "type": "integer"
-              },
-              "since": {
-                "description": "Start time of a breakage or pause.",
-                "format": "date-time",
-                "type": "string"
-              },
-              "started_at": {
-                "description": "Run start time.",
-                "format": "date-time",
-                "type": "string"
-              },
-              "tag": {
-                "description": "Opaque caller tag.",
-                "type": "string"
-              },
-              "target": {
-                "description": "Target branch name.",
-                "type": "string"
-              },
-              "trigger": {
-                "description": "Run trigger: initial or retry.",
-                "type": "string"
-              },
-              "type": {
-                "description": "Event type.",
-                "type": "string"
-              },
-              "verdict": {
-                "description": "Run verdict.",
-                "type": "string"
-              },
-              "voided_segments": {
-                "description": "Voided segment identifiers.",
-                "items": {
-                  "format": "int64",
-                  "type": "integer"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "id",
-              "type",
-              "at",
-              "target",
-              "schema_version"
-            ],
-            "type": "object"
-          },
           "FailureCheck": {
             "properties": {
               "app_id": {
@@ -850,47 +277,432 @@
             ],
             "type": "object"
           },
-          "FixedBy": {
+          "SegmentVoided": {
             "properties": {
-              "head": {
-                "description": "Target head after the fix landed.",
+              "at": {
+                "description": "When the segment was voided, in UTC.",
+                "format": "date-time",
                 "type": "string"
               },
-              "segment_id": {
-                "description": "Segment that landed the fix.",
-                "format": "int64",
-                "type": "integer"
+              "reason": {
+                "description": "Void reason.",
+                "enum": [
+                  "cancelled",
+                  "superseded",
+                  "timeout",
+                  "target_changed",
+                  "urgent_insert",
+                  "branch_changed",
+                  "target_missing"
+                ],
+                "type": "string"
+              },
+              "reason_detail": {
+                "description": "Free-form detail explaining the void.",
+                "type": "string"
               }
             },
             "required": [
-              "segment_id",
-              "head"
+              "reason",
+              "reason_detail",
+              "at"
             ],
             "type": "object"
           }
         },
         "properties": {
-          "events": {
-            "description": "Events after the requested cursor in ascending id order.",
-            "items": {
-              "$ref": "#/$defs/Event"
-            },
-            "type": "array"
-          },
-          "has_more": {
-            "description": "Whether more matching events remain after next_cursor.",
+          "accepted_failure": {
+            "description": "Whether the segment passed by accepting a failure.",
             "type": "boolean"
           },
-          "next_cursor": {
-            "description": "Cursor of the last returned event, or the requested since when empty.",
+          "base": {
+            "description": "Segment base commit.",
+            "type": "string"
+          },
+          "branch": {
+            "description": "Remote segment branch name.",
+            "type": "string"
+          },
+          "failed": {
+            "description": "Whether the segment's own check failure currently holds.",
+            "type": "boolean"
+          },
+          "failure": {
+            "$ref": "#/$defs/FailureEvidence",
+            "description": "Failure evidence from the most recent failure; present only when failed is true and stored evidence is available."
+          },
+          "head": {
+            "description": "Segment head commit.",
+            "type": "string"
+          },
+          "landed_at": {
+            "description": "When the segment landed, in UTC; present only when state is landed.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "segment_id": {
+            "description": "Segment identifier.",
             "format": "int64",
             "type": "integer"
+          },
+          "state": {
+            "description": "Segment state.",
+            "enum": [
+              "accepted",
+              "checking",
+              "passed",
+              "failed",
+              "landed",
+              "voided"
+            ],
+            "type": "string"
+          },
+          "tag": {
+            "description": "Opaque caller tag supplied at submission; empty when no tag was supplied.",
+            "type": "string"
+          },
+          "target": {
+            "description": "Target branch name.",
+            "type": "string"
+          },
+          "voided": {
+            "$ref": "#/$defs/SegmentVoided",
+            "description": "Void reason, detail and time; present only when state is voided."
           }
         },
         "required": [
-          "events",
-          "next_cursor",
-          "has_more"
+          "segment_id",
+          "target",
+          "branch",
+          "base",
+          "head",
+          "tag",
+          "state",
+          "accepted_failure",
+          "failed"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "train.accept",
+      "title": "Accept a failed merge segment's failure",
+      "description": "Accepts the failure of a failed segment, moves it to passed, records the accepted failure and reason, and appends segment_passed with accepted_failure=true. It updates only SQLite and triggers no GitHub action or rerun. Use it only when the caller decides to land with this failure instead of requiring a passing run, for example a registered intermittent failure. Returns 400 invalid-argument for malformed input, 404 not-found when the segment does not exist, 409 invalid-state when the segment is not failed, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
+      "method": "POST",
+      "path": "/trains/segments/{id}/accept",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "readOnlyHint": false
+      },
+      "success_media_types": [
+        "application/json"
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "additionalProperties": false,
+            "properties": {
+              "reason": {
+                "description": "Reason for accepting the failure, at most 1024 bytes.",
+                "type": "string"
+              },
+              "requested_by": {
+                "description": "Identifier of the caller.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "requested_by"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "description": "Segment identifier.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "project": {
+            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "body"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "state": {
+            "description": "Segment state after accepting the failure.",
+            "enum": [
+              "passed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "train.cancel",
+      "title": "Cancel a merge segment and supersede later segments",
+      "description": "Voids the identified open segment and every later open segment, rolls next_base back to the previous open segment head or the target head, appends one segment_voided event per segment, and queues pending cancel_run and close_check_request actions for affected checks. It does not delete segment branches: the service deletes a segment branch only when the segment lands, so the caller deletes the branch of a canceled or voided segment. Returns 400 invalid-argument for malformed input, 404 not-found when the segment does not exist, 409 invalid-state when the segment has already landed or been voided, or when its landing result is unknown: in that case nothing is cancelled, the response carries landing_segment_id, call train.sync to have the landing checked then repeat the request, or call train.pause first so that it is not pushed again and its result is known after about 45 seconds; cancelling a later segment still succeeds, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
+      "method": "POST",
+      "path": "/trains/segments/{id}/cancel",
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "readOnlyHint": false
+      },
+      "success_media_types": [
+        "application/json"
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "additionalProperties": false,
+            "properties": {
+              "reason": {
+                "description": "Reason for cancelling, at most 1024 bytes.",
+                "type": "string"
+              },
+              "requested_by": {
+                "description": "Identifier of the caller.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "requested_by"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "description": "Segment identifier.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "project": {
+            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "body"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "next_base": {
+            "description": "Next base after rolling back.",
+            "type": "string"
+          },
+          "voided_segments": {
+            "description": "Voided segments in acceptance order.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "voided_segments",
+          "next_base"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "train.retry",
+      "title": "Retry failed checks of a failed merge segment",
+      "description": "Accepts a retry for a failed segment: moves it to checking, appends one segment_retry_requested event and queues rerun_failed_jobs pending actions for the affected workflow runs. GitHub rerun calls are performed asynchronously by the action executor. After the rerun passes, the segment moves to passed and lands as usual; train.accept is not needed. Returns 400 invalid-argument for malformed input, 404 not-found when the segment does not exist, and 409 invalid-state when the segment is not failed, the target is paused, a normal segment runs under breakage, or the failure came only from commit statuses, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
+      "method": "POST",
+      "path": "/trains/segments/{id}/retry",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "readOnlyHint": false
+      },
+      "success_media_types": [
+        "application/json"
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "additionalProperties": false,
+            "properties": {
+              "requested_by": {
+                "description": "Identifier of the caller.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "requested_by"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "description": "Segment identifier.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "project": {
+            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "body"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "state": {
+            "description": "Segment state after accepting the retry.",
+            "enum": [
+              "checking"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "train.submit",
+      "title": "Submit a merge segment to a target",
+      "description": "Validates and accepts a merge segment, writes the accepted segment, advances next_base and appends segment_accepted. Normal mode requires base to equal next_base; urgent mode inserts after an existing open segment head and voids the later segments through pending cancel_run and close_check_request actions. The service reads GitHub branch heads and the project git repository for validation; it does not wait for checks or landing. An identical open target, branch, head and mode is idempotent. A submission has a 60-second limit in total, covering target registration, GitHub reads, waiting for the fetch lock, git execution and the actor queue. If the limit expires before the write transaction starts, no segment is accepted: it returns 503 rate-limited with Retry-After while waiting for a GitHub rate limit, or 502 github-error otherwise. If the write transaction has already started, the service waits for it and returns its real result, so the total time may exceed 60 seconds; a transaction rolled back because the context ended returns 502. Git execution failure also returns 502 github-error. The service deletes a segment branch only when the segment lands. A rejected submission leaves its branch unregistered for the caller to delete, except that a response carrying branch_in_flight means an open segment uses the branch and it must not be deleted; a head mismatch, a missing branch or target, and an invalid branch prefix carry branch_in_flight when an open segment uses the branch. Canceled or voided segments also have their branches deleted by the caller. Returns 400 invalid-argument, 404 not-found, 409 conflict with next_base, current_target_head, insert_points, actual_head, branch_in_flight, capacity or max_targets, 409 invalid-state when the target is paused or broken, or when an urgent insert after its insertion point would void a segment whose landing result is unknown (carrying landing_segment_id and instructions to sync, or to pause, wait about 45 seconds, sync, cancel the segment, resume and submit again), 502 github-error or auth-error, 503 rate-limited, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
+      "method": "POST",
+      "path": "/trains/submit",
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "readOnlyHint": false
+      },
+      "success_media_types": [
+        "application/json"
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "additionalProperties": false,
+            "properties": {
+              "base": {
+                "description": "Next base in normal mode, or an insert point in urgent mode.",
+                "type": "string"
+              },
+              "branch": {
+                "description": "Remote merge segment branch, starting with train/<target>/.",
+                "type": "string"
+              },
+              "head": {
+                "description": "Merge segment head commit SHA.",
+                "type": "string"
+              },
+              "mode": {
+                "description": "Submission mode; normal is the default.",
+                "enum": [
+                  "normal",
+                  "urgent"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "description": "Required for urgent submissions, at most 1024 bytes.",
+                "type": "string"
+              },
+              "requested_by": {
+                "description": "Identifier of the caller.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "Opaque caller association tag.",
+                "type": "string"
+              },
+              "target": {
+                "description": "Target branch name matching allowed-targets.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "target",
+              "branch",
+              "head",
+              "base",
+              "requested_by"
+            ],
+            "type": "object"
+          },
+          "project": {
+            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "accepted_at": {
+            "description": "When the segment was accepted, in UTC.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "position": {
+            "description": "Position among open segments, starting at 1.",
+            "type": "integer"
+          },
+          "segment_id": {
+            "description": "Accepted segment identifier, or the existing segment on an idempotent match.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "state": {
+            "description": "Current state of the returned segment.",
+            "enum": [
+              "accepted",
+              "checking",
+              "passed",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "voided_segments": {
+            "description": "Segments voided by an urgent insert; empty for a normal submission.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "segment_id",
+          "state",
+          "position",
+          "accepted_at",
+          "voided_segments"
         ],
         "type": "object"
       }
@@ -900,7 +712,7 @@
       "title": "Pause a target's intake and scheduling",
       "description": "Stops accepting new segments including urgent ones and stops starting checks and landing passed segments; checks already running continue. The first pause writes the paused state and appends target_paused; pausing an already paused target is idempotent and returns the existing state, since and reason without another event. The response includes landing_segment_id when a push started before the pause still has an unknown landing result; it is recomputed on every call, including repeated pauses, and the segment may still record segment_landed after target_paused. It updates only SQLite and performs no GitHub call. Returns 400 invalid-argument for a disallowed target, a missing or too long requested_by, or a reason longer than 1024 bytes, 404 not-found when the target is not registered or is invalid, and 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
       "method": "POST",
-      "path": "/trains/{target}/pause",
+      "path": "/trains/targets/{target}/pause",
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
@@ -931,7 +743,7 @@
             "type": "object"
           },
           "project": {
-            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it.",
+            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it.",
             "type": "string"
           },
           "target": {
@@ -982,7 +794,7 @@
       "title": "Read target history and performance metrics",
       "description": "Returns landed and voided segment history, check statistics, first-pass and landing rates, breakages, retry and urgent-insert counts, fixed report histograms and per-check job timings for the requested window. checks counts workflow runs that end after their segment is decided as well as while it is still in checking. It excludes runs the service itself stopped: runs with a cancel_run action that end with conclusion cancelled. A run still unfinished 24 hours after it started is no longer tracked. performance.jobs counts each check when it completes, so completed checks in a still-running workflow appear only in performance.jobs. The window defaults to the last 30 days; limit caps each list and has_more reports truncation while aggregates cover the full window. Reads only SQLite and performs no GitHub call. Returns 400 invalid-argument for a disallowed target or invalid since or limit, 404 not-found when the target does not exist, and 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
       "method": "GET",
-      "path": "/trains/{target}/report",
+      "path": "/trains/targets/{target}/report",
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
@@ -999,7 +811,7 @@
             "type": "string"
           },
           "project": {
-            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it.",
+            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it.",
             "type": "string"
           },
           "since": {
@@ -1503,7 +1315,7 @@
       "title": "Resume a paused target",
       "description": "Clears the manual pause, resumes intake, scheduling and landing, and appends target_resumed. It does not clear a breakage: the returned state is broken when the target is still broken, otherwise running. It updates only SQLite and performs no GitHub call. Returns 400 invalid-argument for a disallowed target, a missing or too long requested_by, or an optional reason longer than 1024 bytes, 404 not-found when the target is not registered or is invalid, 409 invalid-state when the target is not paused, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
       "method": "POST",
-      "path": "/trains/{target}/resume",
+      "path": "/trains/targets/{target}/resume",
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
@@ -1533,7 +1345,7 @@
             "type": "object"
           },
           "project": {
-            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it.",
+            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it.",
             "type": "string"
           },
           "target": {
@@ -1567,9 +1379,9 @@
     {
       "name": "train.status",
       "title": "Read a target status snapshot",
-      "description": "Returns the target head, next base, open segments with their blocked reasons, resources, breakage and pause state, observation time and event cursor. observed_at is the time the target head in the snapshot was last recorded from GitHub, updated by the periodic tick, sync or landing; submit validation also reads GitHub but does not update it. It is not the time of this query; it may be earlier than this call and earlier than accepted_at of a segment in the same response. New or invalid targets matching allowed-targets are registered by reading the remote target head from GitHub; existing valid targets read only the SQLite snapshot. Returns 400 invalid-argument with target and allowed_targets when the target is not allowed, 404 not-found when the target or branch does not exist, 409 conflict with max_targets when the target limit is reached, 502 github-error or auth-error when GitHub fails, 503 rate-limited, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
+      "description": "Returns the target head, next base, open segments with their blocked reasons, resources, breakage and pause state, and observation time. observed_at is the time the target head in the snapshot was last recorded from GitHub, updated by the periodic tick, sync or landing; submit validation also reads GitHub but does not update it. It is not the time of this query; it may be earlier than this call and earlier than accepted_at of a segment in the same response. New or invalid targets matching allowed-targets are registered by reading the remote target head from GitHub; existing valid targets read only the SQLite snapshot. Returns 400 invalid-argument with target and allowed_targets when the target is not allowed, 404 not-found when the target or branch does not exist, 409 conflict with max_targets when the target limit is reached, 502 github-error or auth-error when GitHub fails, 503 rate-limited, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
       "method": "GET",
-      "path": "/trains/{target}/status",
+      "path": "/trains/targets/{target}/status",
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
@@ -1582,7 +1394,7 @@
         "additionalProperties": false,
         "properties": {
           "project": {
-            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it.",
+            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it.",
             "type": "string"
           },
           "target": {
@@ -1925,11 +1737,6 @@
             ],
             "description": "Breakage state, or null when the target is healthy."
           },
-          "cursor": {
-            "description": "Latest event cursor of the target.",
-            "format": "int64",
-            "type": "integer"
-          },
           "next_base": {
             "description": "Base for the next segment: the last open segment head, or target_head when the queue is empty.",
             "type": "string"
@@ -1974,8 +1781,7 @@
           "resources",
           "broken",
           "paused",
-          "observed_at",
-          "cursor"
+          "observed_at"
         ],
         "type": "object"
       }
@@ -1983,9 +1789,9 @@
     {
       "name": "train.sync",
       "title": "Run an immediate target reconciliation tick",
-      "description": "Triggers one complete target tick and waits for it for up to 30 seconds, reading GitHub checks and branch state and advancing local state and pending remote actions as the tick requires, then returns the latest cursor and observation time. When another tick is already running, Sync first waits for it to finish and then runs a complete round, counting both toward the 30 seconds. When a passed segment has a pending landing intent whose result is unknown, the tick re-reads the target head and records the landing, ends the intent, or keeps waiting according to the target head. It writes no audit event and repeating it has no additional effect. Returns 400 invalid-argument for a disallowed target, 404 not-found when the target does not exist, 409 branch-protected when landing is rejected by protection rules, 502 github-error or auth-error, 503 rate-limited, 500 for an unexpected internal error, and 504 timeout when the tick does not finish in 30 seconds; 504 means no result was ready, a tick that has started keeps running in the background and may already have written partial results, and if the 30 seconds expire while waiting for the work lock no new round is run. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
+      "description": "Triggers one complete target tick and waits for it for up to 30 seconds, reading GitHub checks and branch state and advancing local state and pending remote actions as the tick requires, then returns the observation time. When another tick is already running, Sync first waits for it to finish and then runs a complete round, counting both toward the 30 seconds. When a passed segment has a pending landing intent whose result is unknown, the tick re-reads the target head and records the landing, ends the intent, or keeps waiting according to the target head. It writes no audit event and repeating it has no additional effect. Returns 400 invalid-argument for a disallowed target, 404 not-found when the target does not exist, 409 branch-protected when landing is rejected by protection rules, 502 github-error or auth-error, 503 rate-limited, 500 for an unexpected internal error, and 504 timeout when the tick does not finish in 30 seconds; 504 means no result was ready, a tick that has started keeps running in the background and may already have written partial results, and if the 30 seconds expire while waiting for the work lock no new round is run. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
       "method": "POST",
-      "path": "/trains/{target}/sync",
+      "path": "/trains/targets/{target}/sync",
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
@@ -1998,7 +1804,7 @@
         "additionalProperties": false,
         "properties": {
           "project": {
-            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it.",
+            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it.",
             "type": "string"
           },
           "target": {
@@ -2013,11 +1819,6 @@
       },
       "outputSchema": {
         "properties": {
-          "cursor": {
-            "description": "Latest event cursor after the tick.",
-            "format": "int64",
-            "type": "integer"
-          },
           "observed_at": {
             "description": "Time of the target head observation after the tick.",
             "format": "date-time",
@@ -2025,7 +1826,6 @@
           }
         },
         "required": [
-          "cursor",
           "observed_at"
         ],
         "type": "object"
