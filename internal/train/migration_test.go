@@ -707,8 +707,8 @@ func TestMigrationUpgradeBackfillFrom0001(t *testing.T) {
 	}
 	mustExec := func(statement string, args ...any) {
 		t.Helper()
-		if err := raw.Exec(statement, args...).Error; err != nil {
-			t.Fatalf("seeding %q: %v", statement, err)
+		if execErr := raw.Exec(statement, args...).Error; execErr != nil {
+			t.Fatalf("seeding %q: %v", statement, execErr)
 		}
 	}
 	mustExec(string(schema))
@@ -761,9 +761,9 @@ func TestMigrationUpgradeBackfillFrom0001(t *testing.T) {
 	insertEvent := func(repo, target, eventType, payload string) int64 {
 		t.Helper()
 		var id int64
-		if err := raw.Raw(`INSERT INTO train_events (repo, target, at, type, payload)
-			VALUES (?, ?, ?, ?, ?) RETURNING id`, repo, target, seedAt, eventType, payload).Scan(&id).Error; err != nil {
-			t.Fatalf("inserting %s event: %v", eventType, err)
+		if insertErr := raw.Raw(`INSERT INTO train_events (repo, target, at, type, payload)
+			VALUES (?, ?, ?, ?, ?) RETURNING id`, repo, target, seedAt, eventType, payload).Scan(&id).Error; insertErr != nil {
+			t.Fatalf("inserting %s event: %v", eventType, insertErr)
 		}
 		return id
 	}
@@ -989,15 +989,15 @@ func TestSchemaNewColumnsPersistThroughUpdates(t *testing.T) {
 		t.Error("created target at_capacity = false, want true")
 	}
 	target.AtCapacity = false
-	if err := st.updateTarget(db, target); err != nil {
-		t.Fatalf("clearing target at_capacity: %v", err)
+	if updateErr := st.updateTarget(db, target); updateErr != nil {
+		t.Fatalf("clearing target at_capacity: %v", updateErr)
 	}
 	if target, ok, err = st.targetByKey(db, "project:1", "main"); err != nil || !ok || target.AtCapacity {
 		t.Errorf("target after clearing at_capacity = %+v (ok=%v err=%v), want false", target, ok, err)
 	}
 	target.AtCapacity = true
-	if err := st.updateTarget(db, target); err != nil {
-		t.Fatalf("setting target at_capacity: %v", err)
+	if updateErr := st.updateTarget(db, target); updateErr != nil {
+		t.Fatalf("setting target at_capacity: %v", updateErr)
 	}
 	if target, ok, err = st.targetByKey(db, "project:1", "main"); err != nil || !ok || !target.AtCapacity {
 		t.Errorf("target after setting at_capacity = %+v (ok=%v err=%v), want true", target, ok, err)
@@ -1007,8 +1007,8 @@ func TestSchemaNewColumnsPersistThroughUpdates(t *testing.T) {
 		Repo: "project:1", Target: "main", Branch: "train/main/update", Kind: "segment",
 		Base: "base", Head: "head", RequestedBy: "tester", State: "queued", AcceptedAt: at,
 	}
-	if err := st.insertSegment(db, &segment); err != nil {
-		t.Fatalf("inserting segment: %v", err)
+	if insertErr := st.insertSegment(db, &segment); insertErr != nil {
+		t.Fatalf("inserting segment: %v", insertErr)
 	}
 	sessionID := int64(42)
 	voidedAt := at.Add(time.Hour)
@@ -1016,8 +1016,8 @@ func TestSchemaNewColumnsPersistThroughUpdates(t *testing.T) {
 	segment.VoidReason = "cancelled"
 	segment.VoidReasonDetail = "called by user"
 	segment.VoidedAt = &voidedAt
-	if err := st.updateSegment(db, segment); err != nil {
-		t.Fatalf("updating segment notification columns: %v", err)
+	if updateErr := st.updateSegment(db, segment); updateErr != nil {
+		t.Fatalf("updating segment notification columns: %v", updateErr)
 	}
 	loaded, ok, err := st.segmentByID(db, "project:1", segment.ID)
 	if err != nil || !ok {
@@ -1033,8 +1033,8 @@ func TestSchemaNewColumnsPersistThroughUpdates(t *testing.T) {
 	loaded.VoidReason = ""
 	loaded.VoidReasonDetail = ""
 	loaded.VoidedAt = nil
-	if err := st.updateSegment(db, loaded); err != nil {
-		t.Fatalf("clearing segment notification columns: %v", err)
+	if clearErr := st.updateSegment(db, loaded); clearErr != nil {
+		t.Fatalf("clearing segment notification columns: %v", clearErr)
 	}
 	cleared, ok, err := st.segmentByID(db, "project:1", segment.ID)
 	if err != nil || !ok {

@@ -543,7 +543,7 @@ func TestEventMetadataUnexpectedRequireErrorRollsBack(t *testing.T) {
 					t.Fatalf("loading target before: found=%v err=%v", found, err)
 				}
 				env.svc.sessions = sess
-				if _, err := env.svc.Submit(context.Background(), SubmitRequest{Target: "main", Branch: "train/main/fail", Head: head, Base: base, RequestedBy: "dev"}); err == nil {
+				if _, submitErr := env.svc.Submit(context.Background(), SubmitRequest{Target: "main", Branch: "train/main/fail", Head: head, Base: base, RequestedBy: "dev"}); submitErr == nil {
 					t.Fatal("Submit succeeded with unexpected Require error")
 				}
 				if count := submitTestCount(t, env.db, "train_segments"); count != 0 {
