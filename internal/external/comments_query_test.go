@@ -11,8 +11,6 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
-const commentsQueryBase = "2026-02-03T04:05:06.000000000Z"
-
 func commentsQueryModule(t *testing.T) (*gorm.DB, *module) {
 	t.Helper()
 	db := dbtest.Open(t, Module(Options{}))

@@ -263,6 +263,7 @@ func tableIndexColumns(t *testing.T, db *gorm.DB, table string) map[string][]str
 	if err != nil {
 		t.Fatalf("index_list(%s): %v", table, err)
 	}
+	defer func() { _ = rows.Close() }()
 	var names []string
 	for rows.Next() {
 		var (
@@ -273,46 +274,39 @@ func tableIndexColumns(t *testing.T, db *gorm.DB, table string) map[string][]str
 			partial int
 		)
 		if err := rows.Scan(&seq, &name, &unique, &origin, &partial); err != nil {
-			_ = rows.Close()
 			t.Fatalf("scan index_list(%s): %v", table, err)
 		}
 		names = append(names, name)
 	}
 	if err := rows.Err(); err != nil {
-		_ = rows.Close()
 		t.Fatalf("read index_list(%s): %v", table, err)
-	}
-	if err := rows.Close(); err != nil {
-		t.Fatalf("close index_list(%s): %v", table, err)
 	}
 
 	indexes := make(map[string][]string, len(names))
 	for _, name := range names {
-		info, err := db.Raw(fmt.Sprintf(`PRAGMA index_info('%s')`, name)).Rows()
-		if err != nil {
-			t.Fatalf("index_info(%s): %v", name, err)
-		}
-		var columns []string
-		for info.Next() {
-			var (
-				seqno  int
-				cid    int
-				column string
-			)
-			if err := info.Scan(&seqno, &cid, &column); err != nil {
-				_ = info.Close()
-				t.Fatalf("scan index_info(%s): %v", name, err)
+		indexes[name] = func() []string {
+			info, err := db.Raw(fmt.Sprintf(`PRAGMA index_info('%s')`, name)).Rows()
+			if err != nil {
+				t.Fatalf("index_info(%s): %v", name, err)
 			}
-			columns = append(columns, column)
-		}
-		if err := info.Err(); err != nil {
-			_ = info.Close()
-			t.Fatalf("read index_info(%s): %v", name, err)
-		}
-		if err := info.Close(); err != nil {
-			t.Fatalf("close index_info(%s): %v", name, err)
-		}
-		indexes[name] = columns
+			defer func() { _ = info.Close() }()
+			var columns []string
+			for info.Next() {
+				var (
+					seqno  int
+					cid    int
+					column string
+				)
+				if err := info.Scan(&seqno, &cid, &column); err != nil {
+					t.Fatalf("scan index_info(%s): %v", name, err)
+				}
+				columns = append(columns, column)
+			}
+			if err := info.Err(); err != nil {
+				t.Fatalf("read index_info(%s): %v", name, err)
+			}
+			return columns
+		}()
 	}
 	return indexes
 }
@@ -607,7 +601,7 @@ func TestExternalIssueCommentsMigration(t *testing.T) {
 			t.Fatalf("load before bad positions: %v", err)
 		}
 		var beforePositionRows int
-		if err := firstDB.Raw(`SELECT count(*) FROM external_positions`).Scan(&beforePositionRows).Error; err != nil {
+		if err = firstDB.Raw(`SELECT count(*) FROM external_positions`).Scan(&beforePositionRows).Error; err != nil {
 			t.Fatalf("count before positions: %v", err)
 		}
 		first.runCleanups()
@@ -617,7 +611,7 @@ func TestExternalIssueCommentsMigration(t *testing.T) {
 		db := dbtest.Open(second, Module(Options{Clock: testclock.New(testSnapshotStart)}))
 
 		var filesAfter []string
-		if err := db.Raw(`SELECT file FROM db_migrations WHERE module = ? ORDER BY file`, ModuleName).Scan(&filesAfter).Error; err != nil {
+		if err = db.Raw(`SELECT file FROM db_migrations WHERE module = ? ORDER BY file`, ModuleName).Scan(&filesAfter).Error; err != nil {
 			t.Fatalf("read migration records: %v", err)
 		}
 		wantFiles := []string{
@@ -699,7 +693,7 @@ func TestExternalIssueCommentsMigration(t *testing.T) {
 		}
 
 		var afterPositionRows int
-		if err := db.Raw(`SELECT count(*) FROM external_positions`).Scan(&afterPositionRows).Error; err != nil {
+		if err = db.Raw(`SELECT count(*) FROM external_positions`).Scan(&afterPositionRows).Error; err != nil {
 			t.Fatalf("count after positions: %v", err)
 		}
 		if afterPositionRows != beforePositionRows {
@@ -713,7 +707,7 @@ func TestExternalIssueCommentsMigration(t *testing.T) {
 			title, issueType string
 			createdIsNull    int
 		)
-		if err := db.Raw(
+		if err = db.Raw(
 			`SELECT title, type, created_at IS NULL FROM external_issues WHERE project_id = ? AND number = 7`, projectA,
 		).Row().Scan(&title, &issueType, &createdIsNull); err != nil {
 			t.Fatalf("read upgraded issue: %v", err)
@@ -722,7 +716,7 @@ func TestExternalIssueCommentsMigration(t *testing.T) {
 			t.Errorf("upgraded issue = %q/%q/%d, want old issue/empty/NULL", title, issueType, createdIsNull)
 		}
 		var subject string
-		if err := db.Raw(
+		if err = db.Raw(
 			`SELECT subject FROM external_target_commits WHERE project_id = ? AND "commit" = 'c1'`, projectA,
 		).Row().Scan(&subject); err != nil {
 			t.Fatalf("read upgraded target commit: %v", err)
@@ -734,7 +728,7 @@ func TestExternalIssueCommentsMigration(t *testing.T) {
 			run, announced int64
 			finishedIsNull int
 		)
-		if err := db.Raw(
+		if err = db.Raw(
 			`SELECT "run", announced, finished_at IS NULL FROM external_target_ci WHERE project_id = ? AND "commit" = 'c1'`, projectA,
 		).Row().Scan(&run, &announced, &finishedIsNull); err != nil {
 			t.Fatalf("read upgraded target CI: %v", err)
@@ -888,7 +882,7 @@ func TestSnapshotMigrationCommentHistoryUpgrade(t *testing.T) {
 		t.Fatalf("backfilled comments = %+v, want %+v", got, wantRows)
 	}
 
-	if err := runPart(t, m, id, p); err != nil {
+	if err = runPart(t, m, id, p); err != nil {
 		t.Fatalf("run comments part after upgrade: %v", err)
 	}
 	reqs := server.Requests()
@@ -925,7 +919,7 @@ func TestSnapshotMigrationCommentHistoryUpgrade(t *testing.T) {
 	clk.Advance(time.Minute)
 	editAt := clk.Now()
 	server.EditComment(project, oldIssue, 1, "old comment edited")
-	if err := runPart(t, m, id, p); err != nil {
+	if err = runPart(t, m, id, p); err != nil {
 		t.Fatalf("run comments part after editing old comment: %v", err)
 	}
 	reqs = server.Requests()
@@ -959,7 +953,7 @@ func TestSnapshotMigrationCommentHistoryUpgrade(t *testing.T) {
 		t.Errorf("IssueComments after editing old comment = %+v, want count 1 latest %v", count, oldCommentAt)
 	}
 
-	if _, err := m.saveRegistration(t.Context(), registerJob{
+	if _, err = m.saveRegistration(t.Context(), registerJob{
 		repoID: repoID, fullName: project, defaultBranch: "main",
 		target: "release", tip: "release-tip", clone: "/clone-old", now: clk.Now(),
 	}); err != nil {
