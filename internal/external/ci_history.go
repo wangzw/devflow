@@ -588,7 +588,8 @@ func (w *snapshotWriter) SaveCIAttempt(row ciAttemptRow) error {
 func (w *snapshotWriter) InsertCITracked(row ciTrackedRow) error {
 	return w.tx.Exec(
 		`INSERT INTO external_ci_tracked (project_id, "run", "commit", created_at, tracked_at, last_read_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (project_id, "run") DO NOTHING`,
 		w.project, row.Run, row.Commit, timeText(row.CreatedAt),
 		nullableText(timeText(row.TrackedAt)), nullableText(timeText(row.LastReadAt)),
 	).Error

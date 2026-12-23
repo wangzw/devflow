@@ -569,7 +569,8 @@ func (s *Server) SetJobs(project string, runID int64, jobs ...Job) {
 
 // SetRunAttempt stores the run and jobs for one attempt of runID in project.
 // When attempt is the run's current attempt it also updates the current run
-// and jobs; when no current run exists the attempt becomes current. A zero
+// and jobs; when no current run exists the attempt becomes current. Explicit
+// jobs take precedence; when jobs are omitted the run's Jobs are used. A zero
 // run.ID uses runID; attempt <= 0 fails the test.
 func (s *Server) SetRunAttempt(project string, runID int64, attempt int, run WorkflowRun, jobs ...Job) {
 	s.repoMu.Lock()
@@ -618,6 +619,9 @@ func (s *Server) SetRunAttempt(project string, runID int64, attempt int, run Wor
 		}
 	}
 	normalized := normalizeJobs(jobs, runID)
+	if len(jobs) == 0 {
+		normalized = normalizeJobs(run.Jobs, runID)
+	}
 	if normalized == nil {
 		normalized = []Job{}
 	}

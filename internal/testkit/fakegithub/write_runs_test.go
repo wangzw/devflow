@@ -765,6 +765,31 @@ func TestWorkflowRerunAttemptSetters(t *testing.T) {
 		t.Errorf("SetRunAttempt on current changed saved attempt 1: %+v", saved)
 	}
 
+	s.SetRunAttempt("acme/repo", 40, 1, WorkflowRun{
+		Name: "embedded", Status: "completed", Conclusion: "failure", Attempt: 1,
+		CreatedAt: t0, UpdatedAt: t0,
+		Jobs: []Job{
+			{ID: 401, Name: "embedded-a", Status: "completed", Conclusion: "failure"},
+			{ID: 402, Name: "embedded-b", Status: "completed", Conclusion: "skipped"},
+		},
+	})
+	embeddedRunPath := s.URL() + "/repos/acme/repo/actions/runs/40"
+	if jobs := fetchJobs(t, embeddedRunPath+"/attempts/1/jobs"); jobs.TotalCount != 2 ||
+		jobs.Jobs[0].Name != "embedded-a" || jobs.Jobs[1].Name != "embedded-b" {
+		t.Errorf("SetRunAttempt embedded jobs = %+v, want run Jobs fallback", jobs)
+	}
+	if jobs := fetchJobs(t, embeddedRunPath+"/jobs"); jobs.TotalCount != 2 || jobs.Jobs[0].Name != "embedded-a" {
+		t.Errorf("SetRunAttempt embedded current jobs = %+v, want run Jobs fallback", jobs)
+	}
+	s.SetRunAttempt("acme/repo", 40, 1, WorkflowRun{
+		Name: "embedded", Status: "completed", Conclusion: "failure", Attempt: 1,
+		CreatedAt: t0, UpdatedAt: t0,
+		Jobs: []Job{{ID: 403, Name: "ignored", Status: "completed", Conclusion: "failure"}},
+	}, Job{ID: 404, Name: "explicit", Status: "completed", Conclusion: "failure"})
+	if jobs := fetchJobs(t, embeddedRunPath+"/attempts/1/jobs"); jobs.TotalCount != 1 || jobs.Jobs[0].Name != "explicit" {
+		t.Errorf("SetRunAttempt explicit jobs = %+v, want explicit override", jobs)
+	}
+
 	s.SetRunAttempt("acme/repo", 30, 1, WorkflowRun{
 		Name: "new", Status: "completed", Conclusion: "success", CreatedAt: t0, UpdatedAt: t0,
 	})

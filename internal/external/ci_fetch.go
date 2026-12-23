@@ -41,13 +41,9 @@ type ciFetchBudget struct {
 	step5Requests int
 }
 
-func newCIFetchBudget(m *module, in roundInput) *ciFetchBudget {
-	started := in.startedAt
-	if started.IsZero() {
-		started = m.readNow()
-	}
+func newCIFetchBudget(m *module) *ciFetchBudget {
 	return &ciFetchBudget{
-		startedAt: started.UTC().Round(0),
+		startedAt: m.readNow().UTC().Round(0),
 		now:       m.readNow,
 	}
 }
@@ -210,10 +206,11 @@ type ciTrackedLastRead struct {
 // ciStep2Result is the fetched state from step 2: the recent runs page and
 // the new attempts and tracked runs discovered for already-processed runs.
 type ciStep2Result struct {
-	Runs     []ciRun
-	Complete bool
-	Attempts []ciAttemptOutcome
-	Tracked  []ciTrackedRow
+	Runs            []ciRun
+	Complete        bool
+	SnapshotSkipped bool
+	Attempts        []ciAttemptOutcome
+	Tracked         []ciTrackedRow
 }
 
 func (r ciStep2Result) apply(w *snapshotWriter) error {
@@ -431,10 +428,10 @@ func ciCarriedPointer(state ciHistoryReadState, commit string) *ciCarriedRow {
 // on runs created before the recorded CI position that are not tracked.
 func (m *module) fetchCIHistoryStep2(ctx context.Context, in roundInput, baseline ciBaselineInfo, budget *ciFetchBudget) (ciStep2Result, error) {
 	if budget == nil {
-		budget = newCIFetchBudget(m, in)
+		budget = newCIFetchBudget(m)
 	}
 	if budget.timedOut() {
-		return ciStep2Result{}, nil
+		return ciStep2Result{SnapshotSkipped: true}, nil
 	}
 	if baseline.State != ciBaselineValid {
 		runs, complete, err := m.fetchCIRecentRuns(ctx, in.Project, budget)
@@ -563,7 +560,7 @@ func (m *module) fetchCIHistoryStep3(ctx context.Context, in roundInput, baselin
 		return ciStep3Result{}, nil
 	}
 	if budget == nil {
-		budget = newCIFetchBudget(m, in)
+		budget = newCIFetchBudget(m)
 	}
 	state, err := m.loadCIHistoryReadState(ctx, in.Project.ID)
 	if err != nil {

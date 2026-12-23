@@ -148,7 +148,7 @@ func (m *module) fetchCIHistoryRound(ctx context.Context, in roundInput) (ciHist
 		warnCIBaseline(speedlog.FromContext(ctx), in.Project.Name, baseline)
 		roundCtx = withCIBaselineWarned(ctx)
 	}
-	budget := newCIFetchBudget(m, in)
+	budget := newCIFetchBudget(m)
 	step2, err := m.fetchCIHistoryStep2(roundCtx, in, baseline, budget)
 	if err != nil {
 		return ciHistoryRound{}, err

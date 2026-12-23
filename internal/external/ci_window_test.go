@@ -2,6 +2,7 @@ package external
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"reflect"
 	"slices"
@@ -105,10 +106,10 @@ func TestCIHistoryWindowBisection(t *testing.T) {
 		}, ciPositionSeed{})
 		h.clock.Advance(roundStart.Sub(h.clock.Now()))
 
-		runs := make([]fakegithub.WorkflowRun, 0, 1500)
+		runs := make([]fakegithub.WorkflowRun, 0, 1400)
 		runs = append(runs, ciFakeRun(10000, "test", "main", "c-run", "in_progress", "", 1,
 			ciAt(1), ciAt(1), ciAt(2), ciRunURL(h.project, 10000)))
-		for i := 2; i <= 1500; i++ {
+		for i := 2; i <= 1401; i++ {
 			created := ciAt(i)
 			runs = append(runs, ciFakeRun(int64(i), "test", "main", fmt.Sprintf("c%d", i),
 				"completed", "success", 1, created, created.Add(time.Second),
@@ -118,45 +119,48 @@ func TestCIHistoryWindowBisection(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		first, err := h.m.fetchCIHistoryStep4(t.Context(), in, budget)
 		if err != nil {
 			t.Fatalf("step 4 first round: %v", err)
 		}
-		if first.Outcome.Kind != ciWindowShrunk || !first.Outcome.NextEnd.Equal(ciAt(1000)) {
-			t.Fatalf("first outcome = %+v, want shrunk to %v", first.Outcome, ciAt(1000))
+		if first.Outcome.Kind != ciWindowShrunk || !first.Outcome.NextEnd.Equal(ciAt(500)) {
+			t.Fatalf("first outcome = %+v, want shrunk to %v", first.Outcome, ciAt(500))
 		}
 		if len(first.Runs) != 0 || len(first.Tracked) != 0 || len(first.Pending) != 0 {
 			t.Errorf("first result = runs %d tracked %d pending %d, want none", len(first.Runs), len(first.Tracked), len(first.Pending))
 		}
-		if budget.list != 1 || len(h.gh.Requests()) != 1 {
-			t.Errorf("first requests = budget %d recorded %d, want 1", budget.list, len(h.gh.Requests()))
+		if budget.list != 10 || len(h.gh.Requests()) != 10 {
+			t.Errorf("first requests = budget %d recorded %d, want 10", budget.list, len(h.gh.Requests()))
 		}
 		queries := ciWindowListQueries(t, h)
-		if len(queries) != 1 {
-			t.Fatalf("first queries = %v, want one", queries)
+		if len(queries) != 10 {
+			t.Fatalf("first queries = %v, want ten", queries)
 		}
 		ciWindowAssertListQuery(t, queries[0], 1, ciWindowCreatedRange(since, roundStart))
+		for page := 1; page <= 9; page++ {
+			ciWindowAssertListQuery(t, queries[page], page, ciWindowCreatedRange(since, ciAt(1000)))
+		}
 
 		applyCIHistoryStep4(t, h, first, nil)
 		_, keys := loadCIHistoryRow(t, h.m.db, h.id)
-		if keys[ciSinceKey] != timeText(since) || keys[ciWindowKey] != timeText(ciAt(1000)) {
-			t.Errorf("positions after bisect = %v, want since %q window %q",
-				keys, timeText(since), timeText(ciAt(1000)))
+		if keys[ciSinceKey] != timeText(since) || keys[ciWindowKey] != timeText(ciAt(500)) {
+			t.Errorf("positions after first round = %v, want since %q window %q",
+				keys, timeText(since), timeText(ciAt(500)))
 		}
 
 		in = ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget = newCIFetchBudget(h.m, in)
+		budget = newCIFetchBudget(h.m)
 		second, err := h.m.fetchCIHistoryStep4(t.Context(), in, budget)
 		if err != nil {
 			t.Fatalf("step 4 second round: %v", err)
 		}
-		if second.Outcome.Kind != ciWindowFullyRead || !second.Outcome.End.Equal(ciAt(1000)) {
-			t.Fatalf("second outcome = %+v, want fully read at %v", second.Outcome, ciAt(1000))
+		if second.Outcome.Kind != ciWindowFullyRead || !second.Outcome.End.Equal(ciAt(500)) {
+			t.Fatalf("second outcome = %+v, want fully read at %v", second.Outcome, ciAt(500))
 		}
-		if len(second.Runs) != 1000 || len(second.Pending) != 999 || len(second.Tracked) != 1 {
-			t.Fatalf("second result = runs %d pending %d tracked %d, want 1000 999 1",
+		if len(second.Runs) != 500 || len(second.Pending) != 499 || len(second.Tracked) != 1 {
+			t.Fatalf("second result = runs %d pending %d tracked %d, want 500 499 1",
 				len(second.Runs), len(second.Pending), len(second.Tracked))
 		}
 		tracked := second.Tracked[0]
@@ -164,13 +168,13 @@ func TestCIHistoryWindowBisection(t *testing.T) {
 			!tracked.LastReadAt.IsZero() || !tracked.TrackedAt.Equal(h.clock.Now()) {
 			t.Errorf("tracked row = %+v, want in-progress run 10000", tracked)
 		}
-		if budget.list != 10 {
-			t.Errorf("second budget list = %d, want 10 pages", budget.list)
+		if budget.list != 5 {
+			t.Errorf("second budget list = %d, want 5 pages", budget.list)
 		}
 		applyCIHistoryStep4(t, h, second, ciConsumedAll(second.Pending))
 		_, keys = loadCIHistoryRow(t, h.m.db, h.id)
-		if keys[ciSinceKey] != timeText(ciAt(1000)) {
-			t.Errorf("since after second round = %q, want %q", keys[ciSinceKey], timeText(ciAt(1000)))
+		if keys[ciSinceKey] != timeText(ciAt(500)) {
+			t.Errorf("since after second round = %q, want %q", keys[ciSinceKey], timeText(ciAt(500)))
 		}
 		if _, ok := keys[ciWindowKey]; ok {
 			t.Errorf("window after second round = %q, want cleared", keys[ciWindowKey])
@@ -188,7 +192,7 @@ func TestCIHistoryWindowBisection(t *testing.T) {
 
 		in = ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget = newCIFetchBudget(h.m, in)
+		budget = newCIFetchBudget(h.m)
 		third, err := h.m.fetchCIHistoryStep4(t.Context(), in, budget)
 		if err != nil {
 			t.Fatalf("step 4 third round: %v", err)
@@ -196,8 +200,12 @@ func TestCIHistoryWindowBisection(t *testing.T) {
 		if third.Outcome.Kind != ciWindowFullyRead || !third.Outcome.End.Equal(roundStart) {
 			t.Fatalf("third outcome = %+v, want fully read at round start", third.Outcome)
 		}
-		if len(third.Tracked) != 0 || len(third.Pending) != 501 {
-			t.Fatalf("third result = tracked %d pending %d, want 0 501", len(third.Tracked), len(third.Pending))
+		if len(third.Runs) != 902 || len(third.Tracked) != 0 || len(third.Pending) != 902 {
+			t.Fatalf("third result = runs %d tracked %d pending %d, want 902 0 902",
+				len(third.Runs), len(third.Tracked), len(third.Pending))
+		}
+		if budget.list != 10 {
+			t.Errorf("third budget list = %d, want 10 pages", budget.list)
 		}
 		applyCIHistoryStep4(t, h, third, ciConsumedAll(third.Pending))
 		_, keys = loadCIHistoryRow(t, h.m.db, h.id)
@@ -246,7 +254,7 @@ func TestCIHistoryPagination(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep4(t.Context(), in, budget)
 		if err != nil {
 			t.Fatalf("step 4: %v", err)
@@ -302,7 +310,7 @@ func TestCIHistoryPagination(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep4(t.Context(), in, budget)
 		if err != nil {
 			t.Fatalf("step 4: %v", err)
@@ -389,7 +397,7 @@ func TestCIHistoryPagination(t *testing.T) {
 
 		in = ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget = newCIFetchBudget(h.m, in)
+		budget = newCIFetchBudget(h.m)
 		second, err := h.m.fetchCIHistoryStep4(t.Context(), in, budget)
 		if err != nil {
 			t.Fatalf("step 4 second round: %v", err)
@@ -416,6 +424,87 @@ func TestCIHistoryPagination(t *testing.T) {
 		}
 	})
 
+	t.Run("multi-second partial pages shrink endpoint to midpoint", func(t *testing.T) {
+		t.Parallel()
+
+		baseline := ciAt(0)
+		since := ciAt(0)
+		window := ciAt(5)
+		roundStart := ciAt(100)
+		h := newCIWindowHarness(t, map[string]string{
+			ciBaselineKey: timeText(baseline),
+			ciSinceKey:    timeText(since),
+			ciWindowKey:   timeText(window),
+		}, ciPositionSeed{})
+		h.clock.Advance(roundStart.Sub(h.clock.Now()))
+		runs := make([]fakegithub.WorkflowRun, 0, 250)
+		for i := 1; i <= 250; i++ {
+			runs = append(runs, ciFakeRun(int64(i), "test", "main", fmt.Sprintf("c%d", i),
+				"completed", "success", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, int64(i))))
+		}
+		h.gh.SetWorkflowRuns(h.project, runs...)
+
+		budget, advance := newCIHistoryClockBudget(h.clock.Now())
+		var once sync.Once
+		h.gh.KillAt("GET /repos/{owner}/{repo}/actions/runs", fakegithub.HookAfter, func() {
+			once.Do(func() { advance(61 * time.Second) })
+		})
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		first, err := h.m.fetchCIHistoryStep4(t.Context(), in, budget)
+		if err != nil {
+			t.Fatalf("step 4 first round: %v", err)
+		}
+		if first.Outcome.Kind != ciWindowShrunk || !first.Outcome.NextEnd.Equal(ciAt(2)) {
+			t.Fatalf("first outcome = %+v, want shrunk to midpoint %v", first.Outcome, ciAt(2))
+		}
+		if len(first.Runs) != 0 || len(first.Tracked) != 0 || len(first.Pending) != 0 {
+			t.Errorf("first result = runs %d tracked %d pending %d, want none",
+				len(first.Runs), len(first.Tracked), len(first.Pending))
+		}
+		if budget.list != 1 {
+			t.Errorf("first budget list = %d, want 1", budget.list)
+		}
+		applyCIHistoryStep4(t, h, first, nil)
+		_, keys := loadCIHistoryRow(t, h.m.db, h.id)
+		if keys[ciSinceKey] != timeText(since) || keys[ciWindowKey] != timeText(ciAt(2)) {
+			t.Errorf("positions after shrink = %v, want since %q window %q",
+				keys, timeText(since), timeText(ciAt(2)))
+		}
+
+		in = ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		budget = newCIFetchBudget(h.m)
+		second, err := h.m.fetchCIHistoryStep4(t.Context(), in, budget)
+		if err != nil {
+			t.Fatalf("step 4 second round: %v", err)
+		}
+		if second.Outcome.Kind != ciWindowFullyRead || !second.Outcome.End.Equal(ciAt(2)) {
+			t.Fatalf("second outcome = %+v, want fully read at %v", second.Outcome, ciAt(2))
+		}
+		if len(second.Runs) != 250 || len(second.Pending) != 250 {
+			t.Fatalf("second result = runs %d pending %d, want 250 250", len(second.Runs), len(second.Pending))
+		}
+		if budget.list != 3 {
+			t.Errorf("second budget list = %d, want 3 pages", budget.list)
+		}
+		queries := ciWindowListQueries(t, h)
+		if len(queries) != 4 {
+			t.Fatalf("queries = %d, want 4", len(queries))
+		}
+		for i, values := range queries[1:] {
+			ciWindowAssertListQuery(t, values, i+1, ciWindowCreatedRange(since, ciAt(2)))
+		}
+		applyCIHistoryStep4(t, h, second, ciConsumedAll(second.Pending))
+		_, keys = loadCIHistoryRow(t, h.m.db, h.id)
+		if keys[ciSinceKey] != timeText(ciAt(2)) {
+			t.Errorf("since after half interval = %q, want %q", keys[ciSinceKey], timeText(ciAt(2)))
+		}
+		if _, ok := keys[ciWindowKey]; ok {
+			t.Errorf("window after half interval = %q, want cleared", keys[ciWindowKey])
+		}
+	})
+
 	t.Run("timed out before the first request leaves positions unchanged", func(t *testing.T) {
 		t.Parallel()
 
@@ -429,8 +518,8 @@ func TestCIHistoryPagination(t *testing.T) {
 		}, ciPositionSeed{})
 		h.clock.Advance(100 * time.Second)
 		in := ciHistoryRoundInput(t, h.m, h.id)
-		in.startedAt = h.clock.Now().Add(-61 * time.Second)
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
+		budget.startedAt = h.clock.Now().Add(-61 * time.Second)
 		result, err := h.m.fetchCIHistoryStep4(t.Context(), in, budget)
 		if err != nil {
 			t.Fatalf("step 4: %v", err)
@@ -582,7 +671,7 @@ func TestCIHistoryPositionAdvance(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		result, err := h.m.fetchCIHistoryStep4(t.Context(), in, newCIFetchBudget(h.m, in))
+		result, err := h.m.fetchCIHistoryStep4(t.Context(), in, newCIFetchBudget(h.m))
 		if err != nil {
 			t.Fatalf("step 4: %v", err)
 		}
@@ -617,7 +706,7 @@ func TestCIHistoryPositionAdvance(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		result, err := h.m.fetchCIHistoryStep4(t.Context(), in, newCIFetchBudget(h.m, in))
+		result, err := h.m.fetchCIHistoryStep4(t.Context(), in, newCIFetchBudget(h.m))
 		if err != nil {
 			t.Fatalf("step 4: %v", err)
 		}
@@ -851,7 +940,7 @@ func TestCIHistoryWindowClassification(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		result, err := h.m.fetchCIHistoryStep4(t.Context(), in, newCIFetchBudget(h.m, in))
+		result, err := h.m.fetchCIHistoryStep4(t.Context(), in, newCIFetchBudget(h.m))
 		if err != nil {
 			t.Fatalf("step 4: %v", err)
 		}
@@ -918,7 +1007,12 @@ func TestCIHistoryWindowBaselineCatchup2500(t *testing.T) {
 
 	baseline := ciAt(0)
 	since := baseline.Add(-ciBaselineSpan)
-	h := newCIHistoryFlowHarness(t, baseline, nil)
+	h := newCICarriedHarness(t, nil)
+	h.seedHistoryPosition(map[string]string{
+		ciBaselineKey: timeText(baseline),
+		ciSinceKey:    timeText(since),
+		ciRecheckKey:  ciRecheckPending,
+	})
 	mid1 := since.Add(baseline.Sub(since) / 2)
 	mid2 := mid1.Add(baseline.Sub(mid1) / 2)
 
@@ -945,31 +1039,38 @@ func TestCIHistoryWindowBaselineCatchup2500(t *testing.T) {
 	runs = append(runs, r1, r2)
 	h.gh.SetWorkflowRuns(h.project, runs...)
 
-	// Round 1: the startup snapshot judgement uses the latest conclusive round,
-	// which predates R1 and R2, then deletes ci.recheck; the full created range
-	// has more than 1000 runs, so its endpoint shrinks to mid1.
+	// Round 1 judges the startup snapshot and deletes ci.recheck; the full
+	// created range exceeds 1000, so it shrinks to mid1 and reads the 900-run
+	// interval in the same round, advancing since to mid1.
 	h.mustRun()
 	ciAssertChanges(t, h.m, nil)
 	_, keys := loadCIHistoryRow(t, h.m.db, h.id)
 	if _, ok := keys[ciRecheckKey]; ok {
 		t.Errorf("ci.recheck was not deleted after round 1: %v", keys)
 	}
-	if keys[ciSinceKey] != timeText(since) || keys[ciWindowKey] != timeText(mid1) {
-		t.Fatalf("positions after round 1 = %v, want since %q window %q", keys, timeText(since), timeText(mid1))
+	if keys[ciSinceKey] != timeText(mid1) {
+		t.Fatalf("since after round 1 = %q, want %q", keys[ciSinceKey], timeText(mid1))
+	}
+	if _, ok := keys[ciWindowKey]; ok {
+		t.Errorf("ci.window after round 1 = %q, want absent", keys[ciWindowKey])
+	}
+	if got := countCIHistoryRows(t, h.m.db, h.id)["external_ci_attempts"]; got != 900 {
+		t.Errorf("attempts after round 1 = %d, want 900", got)
 	}
 
-	// Round 2 reads the first 900-run interval and advances since to mid1.
+	// Round 2 shrinks [mid1, baseline] to mid2 in the same round and reads the
+	// second 900-run interval.
 	h.mustRun()
 	ciAssertChanges(t, h.m, nil)
 	_, keys = loadCIHistoryRow(t, h.m.db, h.id)
-	if keys[ciSinceKey] != timeText(mid1) {
-		t.Fatalf("since after round 2 = %q, want %q", keys[ciSinceKey], timeText(mid1))
+	if keys[ciSinceKey] != timeText(mid2) {
+		t.Fatalf("since after round 2 = %q, want %q", keys[ciSinceKey], timeText(mid2))
 	}
 	if _, ok := keys[ciWindowKey]; ok {
 		t.Errorf("ci.window after round 2 = %q, want absent", keys[ciWindowKey])
 	}
-	if got := countCIHistoryRows(t, h.m.db, h.id)["external_ci_attempts"]; got != 900 {
-		t.Errorf("attempts after round 2 = %d, want 900", got)
+	if got := countCIHistoryRows(t, h.m.db, h.id)["external_ci_attempts"]; got != 1800 {
+		t.Errorf("attempts after round 2 = %d, want 1800", got)
 	}
 
 	// R2 fails between round 2 and round 4.
@@ -977,39 +1078,38 @@ func TestCIHistoryWindowBaselineCatchup2500(t *testing.T) {
 		baseline.Add(-24*time.Hour+5*time.Second), baseline.Add(-24*time.Hour+6*time.Second), baseline.Add(10*time.Second),
 		ciRunURL(h.project, 3002), ciFakeJob("unit", "completed", "failure", baseline.Add(10*time.Second))))
 
-	// Round 3 fails while listing; nothing is written and nothing changes.
+	// Round 3 fails only when listing with created; Step 2 succeeds, but the
+	// failed round writes nothing.
 	before := dbtest.Dump(t, h.m.db)
-	h.gh.Fail(fakegithub.Fault{Kind: "server-error", Path: "/repos/example/app/actions/runs"})
+	sawCreated := false
+	h.proxy.setFail(func(r *http.Request) bool {
+		_, ok := r.URL.Query()["created"]
+		if ok {
+			sawCreated = true
+		}
+		return ok
+	})
 	if err := h.run(); err == nil {
-		t.Fatal("round 3 succeeded while the run list was failing")
+		t.Fatal("round 3 succeeded while the created run list was failing")
 	}
-	h.gh.Fail(fakegithub.Fault{})
+	h.proxy.setFail(nil)
+	if !sawCreated {
+		t.Fatal("round 3 never issued a created query")
+	}
 	if after := dbtest.Dump(t, h.m.db); after != before {
 		t.Errorf("failed round 3 changed the database\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 	ciAssertChanges(t, h.m, nil)
-
-	// Round 4 continues from the round-2 position and shrinks [mid1, baseline]
-	// to mid2.
-	h.mustRun()
-	_, keys = loadCIHistoryRow(t, h.m.db, h.id)
-	if keys[ciSinceKey] != timeText(mid1) || keys[ciWindowKey] != timeText(mid2) {
-		t.Fatalf("positions after round 4 = %v, want since %q window %q", keys, timeText(mid1), timeText(mid2))
-	}
-
-	// Round 5 reads the second 900-run interval.
-	h.mustRun()
-	ciAssertChanges(t, h.m, nil)
 	_, keys = loadCIHistoryRow(t, h.m.db, h.id)
 	if keys[ciSinceKey] != timeText(mid2) {
-		t.Fatalf("since after round 5 = %q, want %q", keys[ciSinceKey], timeText(mid2))
+		t.Fatalf("since after round 3 = %q, want %q", keys[ciSinceKey], timeText(mid2))
 	}
-	if got := countCIHistoryRows(t, h.m.db, h.id)["external_ci_attempts"]; got != 1800 {
-		t.Errorf("attempts after round 5 = %d, want 1800", got)
+	if _, ok := keys[ciWindowKey]; ok {
+		t.Errorf("ci.window after round 3 = %q, want absent", keys[ciWindowKey])
 	}
 
-	// Round 6 lists R1 and R2: R2 has already failed and emits failed; R1 is
-	// still in progress and enters the tracked table.
+	// Round 4 reads [mid2, baseline] in one round: R2 has already failed and
+	// emits failed; R1 is still in progress and enters the tracked table.
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
 		ciWant(ChangeTargetCIFailed, baseline.Add(10*time.Second), TargetCIFailedData{
@@ -1018,13 +1118,13 @@ func TestCIHistoryWindowBaselineCatchup2500(t *testing.T) {
 	})
 	tracked := ciCarriedTracked(t, h.m, h.id)
 	if len(tracked) != 1 || tracked[0].Run != 3001 || tracked[0].Commit != "cLatest" {
-		t.Errorf("tracked after round 6 = %+v, want R1 only", tracked)
+		t.Errorf("tracked after round 4 = %+v, want R1 only", tracked)
 	}
 	if got := countCIHistoryRows(t, h.m.db, h.id)["external_ci_attempts"]; got != 2501 {
-		t.Errorf("attempts after round 6 = %d, want 2501", got)
+		t.Errorf("attempts after round 4 = %d, want 2501", got)
 	}
 
-	// R1 ends after round 6; the tracked read produces the finished change and
+	// R1 ends after round 4; the tracked read produces the finished change and
 	// removes the tracked row.
 	h.advanceTo(baseline.Add(21 * time.Second))
 	h.setRun(ciFakeRun(3001, "build", "main", "cLatest", "completed", "success", 1,
@@ -1066,5 +1166,61 @@ func TestCIHistoryWindowBaselineCatchup2500(t *testing.T) {
 		if _, ok := values["head_sha"]; ok {
 			t.Errorf("list query has head_sha: %v", values)
 		}
+	}
+}
+
+func TestCIHistoryWindowFractionalPositionBoundary(t *testing.T) {
+	t.Parallel()
+
+	baseline := ciAt(10)
+	since := ciAt(0).Add(500 * time.Millisecond)
+	h := newCIHistoryHarness(t, baseline, since)
+	h.advanceTo(baseline)
+	sameSecond := ciAt(0)
+	nextSecond := ciAt(1)
+	h.setRun(ciFakeRun(1, "CI", "main", "cBoundary", "in_progress", "", 1,
+		sameSecond.Add(300*time.Millisecond), sameSecond.Add(300*time.Millisecond), sameSecond.Add(400*time.Millisecond),
+		ciRunURL(h.project, 1)))
+	h.setRun(ciFakeRun(2, "CI", "main", "cDoneBoundary", "completed", "success", 1,
+		sameSecond.Add(100*time.Millisecond), sameSecond.Add(100*time.Millisecond), ciAt(9),
+		ciRunURL(h.project, 2)))
+	h.setRun(ciFakeRun(3, "CI", "main", "cNext", "in_progress", "", 1,
+		nextSecond, ciAt(2), ciAt(3), ciRunURL(h.project, 3)))
+	h.setRun(ciFakeRun(4, "CI", "main", "cDoneNext", "completed", "success", 1,
+		nextSecond.Add(100*time.Millisecond), ciAt(2), ciAt(9), ciRunURL(h.project, 4)))
+
+	in := ciHistoryRoundInput(t, h.m, h.id)
+	in.startedAt = h.clock.Now()
+	budget := newCIFetchBudget(h.m)
+	step4, err := h.m.fetchCIHistoryStep4(t.Context(), in, budget)
+	if err != nil {
+		t.Fatalf("step 4: %v", err)
+	}
+	if step4.Outcome.Kind != ciWindowFullyRead || !step4.Outcome.End.Equal(baseline) {
+		t.Fatalf("step 4 outcome = %+v, want fully read at %v", step4.Outcome, baseline)
+	}
+	if len(step4.Runs) != 2 {
+		t.Fatalf("step 4 runs = %+v, want only next-second runs", step4.Runs)
+	}
+	if len(step4.Tracked) != 1 || step4.Tracked[0].Run != 3 {
+		t.Errorf("step 4 tracked = %+v, want only run 3", step4.Tracked)
+	}
+	if len(step4.Pending) != 1 || step4.Pending[0].ID != 4 {
+		t.Errorf("step 4 pending = %+v, want only run 4", step4.Pending)
+	}
+
+	h.mustRun()
+	ids := ciHistoryTrackedIDs(t, h.m, h.id)
+	if !slices.Equal(ids, []int64{1, 3}) {
+		t.Errorf("tracked = %v, want boundary and next-second runs", ids)
+	}
+	if attempts := ciFoldStoredAttempts(t, h.m, h.id, "cDoneBoundary"); len(attempts) != 1 {
+		t.Errorf("boundary completed attempts = %+v, want one from step 2", attempts)
+	}
+	if attempts := ciFoldStoredAttempts(t, h.m, h.id, "cDoneNext"); len(attempts) != 1 {
+		t.Errorf("next-second completed attempts = %+v, want one from step 4", attempts)
+	}
+	if got := countCIHistoryRows(t, h.m.db, h.id)["external_ci_attempts"]; got != 2 {
+		t.Errorf("total attempts = %d, want 2", got)
 	}
 }

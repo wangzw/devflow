@@ -255,7 +255,11 @@ type ciWindowListResult struct {
 	Issued     int
 }
 
-func (m *module) listCIWindowRuns(ctx context.Context, project Project, budget *ciFetchBudget, start, end time.Time) (ciWindowListResult, error) {
+func ciRunInWindow(run ciRun, start, end time.Time) bool {
+	return !run.CreatedAt.Before(start) && !run.CreatedAt.After(end)
+}
+
+func (m *module) listCIWindowRuns(ctx context.Context, project Project, budget *ciFetchBudget, start, end time.Time, maxRequests int) (ciWindowListResult, error) {
 	path := repositoryAPIPath(project.Name) + "/actions/runs"
 	base := url.Values{
 		"branch":   {project.Target},
@@ -265,7 +269,7 @@ func (m *module) listCIWindowRuns(ctx context.Context, project Project, budget *
 	}
 	var result ciWindowListResult
 	for page := 1; ; page++ {
-		if result.Issued >= ciWindowListMaxRequests {
+		if result.Issued >= maxRequests {
 			return result, nil
 		}
 		if budget != nil && budget.timedOut() {
@@ -293,21 +297,24 @@ func (m *module) listCIWindowRuns(ctx context.Context, project Project, budget *
 			}
 		}
 		for _, item := range payload.Runs {
-			result.Runs = append(result.Runs, ciRunOf(item))
-		}
-		collected := len(result.Runs)
-		if result.TotalCount > ciRunListCap {
-			if collected >= ciRunListCap || len(payload.Runs) == 0 {
-				result.Complete = true
-				return result, nil
+			run := ciRunOf(item)
+			if !ciRunInWindow(run, start, end) {
+				continue
 			}
-			if len(payload.Runs) < ciPageSize {
+			result.Runs = append(result.Runs, run)
+		}
+		if len(payload.Runs) < ciPageSize {
+			result.Complete = true
+			return result, nil
+		}
+		if result.TotalCount <= ciRunListCap {
+			if page*ciPageSize >= result.TotalCount {
 				result.Complete = true
 				return result, nil
 			}
 			continue
 		}
-		if len(payload.Runs) < ciPageSize || collected >= result.TotalCount {
+		if page*ciPageSize >= ciRunListCap {
 			result.Complete = true
 			return result, nil
 		}
@@ -340,7 +347,7 @@ func (m *module) fetchCIHistoryStep4(ctx context.Context, in roundInput, budget 
 		HasWindow: baseline.HasWindow,
 	}
 	if budget == nil {
-		budget = newCIFetchBudget(m, in)
+		budget = newCIFetchBudget(m)
 	}
 	start := baseline.Since
 	end := roundStart
@@ -358,33 +365,42 @@ func (m *module) fetchCIHistoryStep4(ctx context.Context, in roundInput, budget 
 		result.Outcome = ciWindowOutcome{Kind: ciWindowUnchanged, Start: start, End: end}
 		return result, nil
 	}
-	listed, err := m.listCIWindowRuns(ctx, in.Project, budget, start, end)
-	if err != nil {
-		return ciStep4Result{}, ciReadFail(err)
-	}
-	if listed.OverCap {
-		result.Outcome = ciWindowOutcome{
-			Kind:    ciWindowShrunk,
-			Start:   start,
-			End:     end,
-			NextEnd: ciWindowMidpoint(start, end),
+
+	currentEnd := end
+	issued := 0
+	var listed ciWindowListResult
+	for {
+		remaining := ciWindowListMaxRequests - issued
+		var err error
+		listed, err = m.listCIWindowRuns(ctx, in.Project, budget, start, currentEnd, remaining)
+		if err != nil {
+			return ciStep4Result{}, ciReadFail(err)
 		}
-		return result, nil
-	}
-	if !listed.Complete {
-		outcome := ciWindowOutcome{Start: start, End: end}
+		issued += listed.Issued
+		if listed.OverCap {
+			currentEnd = ciWindowMidpoint(start, currentEnd)
+			continue
+		}
+		if listed.Complete {
+			break
+		}
+		outcome := ciWindowOutcome{Start: start, End: currentEnd}
 		switch {
-		case listed.Issued == 0:
+		case issued == 0:
 			outcome.Kind = ciWindowUnchanged
-		case ciWindowCanShrink(start, end):
+		case listed.Issued == 0:
 			outcome.Kind = ciWindowShrunk
-			outcome.NextEnd = ciWindowMidpoint(start, end)
+			outcome.NextEnd = currentEnd
+		case ciWindowCanShrink(start, currentEnd):
+			outcome.Kind = ciWindowShrunk
+			outcome.NextEnd = ciWindowMidpoint(start, currentEnd)
 		default:
 			outcome.Kind = ciWindowKept
 		}
 		result.Outcome = outcome
 		return result, nil
 	}
+
 	result.Runs = dedupeCIRuns(listed.Runs)
 	readState, maxAttempts, err := m.loadCIStep4RunState(ctx, in.Project.ID)
 	if err != nil {
@@ -394,7 +410,7 @@ func (m *module) fetchCIHistoryStep4(ctx context.Context, in roundInput, budget 
 	result.Outcome = ciWindowOutcome{
 		Kind:    ciWindowFullyRead,
 		Start:   start,
-		End:     end,
+		End:     currentEnd,
 		Pending: result.Pending,
 	}
 	return result, nil

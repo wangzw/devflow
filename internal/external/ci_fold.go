@@ -92,7 +92,7 @@ func (m *module) filterUnchangedCIOutcomes(ctx context.Context, id ProjectID, ru
 func (m *module) fetchCIHistoryStep5(ctx context.Context, in roundInput, baseline ciBaselineInfo, budget *ciFetchBudget, pending []ciRun, tracked []ciTrackedRow) (ciStep5Result, error) {
 	result := ciStep5Result{Consumed: make(map[int64]struct{})}
 	if budget == nil {
-		budget = newCIFetchBudget(m, in)
+		budget = newCIFetchBudget(m)
 	}
 	if len(pending) == 0 && len(tracked) == 0 {
 		return result, nil
@@ -364,8 +364,9 @@ func (r ciHistoryRound) apply(w *snapshotWriter) error {
 	attempts = append(attempts, r.Step2.Attempts...)
 	attempts = append(attempts, r.Step3.Attempts...)
 	attempts = append(attempts, r.Step5.Attempts...)
-	currentRuns := make([]ciRun, 0, len(r.Step2.Runs)+len(r.Step3.Runs)+len(r.Step4.Runs)+len(r.Step5.Runs))
+	currentRuns := make([]ciRun, 0, len(r.Step2.Runs)+len(r.Carried.Runs)+len(r.Step3.Runs)+len(r.Step4.Runs)+len(r.Step5.Runs))
 	currentRuns = append(currentRuns, r.Step2.Runs...)
+	currentRuns = append(currentRuns, r.Carried.Runs...)
 	currentRuns = append(currentRuns, r.Step3.Runs...)
 	currentRuns = append(currentRuns, r.Step4.Runs...)
 	currentRuns = append(currentRuns, r.Step5.Runs...)
@@ -374,6 +375,8 @@ func (r ciHistoryRound) apply(w *snapshotWriter) error {
 		Attempts:         attempts,
 		SnapshotRuns:     r.Step2.Runs,
 		SnapshotComplete: r.Step2.Complete,
+		SnapshotSkipped:  r.Step2.SnapshotSkipped,
+		BaselineReset:    r.Step4.ResetBaseline,
 		CurrentRuns:      currentRuns,
 		CarriedFinished:  finishedCarried,
 		DeleteCarried:    deleteCarried,
@@ -388,6 +391,8 @@ type ciFoldPlan struct {
 	Attempts         []ciAttemptOutcome
 	SnapshotRuns     []ciRun
 	SnapshotComplete bool
+	SnapshotSkipped  bool
+	BaselineReset    bool
 	CurrentRuns      []ciRun
 	CarriedFinished  []string
 	DeleteCarried    []string
@@ -564,6 +569,44 @@ type ciAttemptKey struct {
 	attempt int
 }
 
+func ciRunAttemptProcessed(run ciRun, attempts []ciAttemptRow) bool {
+	if run.Commit == "" {
+		return false
+	}
+	attempt := ciNormalizeRunAttempt(run.Attempt)
+	for _, row := range attempts {
+		if row.Run == run.ID && row.Attempt == attempt {
+			return true
+		}
+	}
+	return false
+}
+
+func ciRunWouldBeResult(run ciRun, baseline ciBaselineInfo, carried *ciCarriedRow) bool {
+	row := ciAttemptRow{
+		Run:        run.ID,
+		Attempt:    ciNormalizeRunAttempt(run.Attempt),
+		Commit:     run.Commit,
+		CreatedAt:  run.CreatedAt,
+		StartedAt:  run.StartedAt,
+		FinishedAt: run.UpdatedAt,
+		Conclusion: run.Conclusion,
+		URL:        run.URL,
+	}
+	return ciAttemptIsResult(row, baseline, carried)
+}
+
+func ciResultOutcomeLess(left, right ciAttemptOutcome) bool {
+	l, r := left.Attempt, right.Attempt
+	if !l.FinishedAt.Equal(r.FinishedAt) {
+		return l.FinishedAt.Before(r.FinishedAt)
+	}
+	if l.Run != r.Run {
+		return l.Run < r.Run
+	}
+	return l.Attempt < r.Attempt
+}
+
 func (p ciFoldPlan) apply(w *snapshotWriter) error {
 	if err := ciCheckTargetUnchanged(w, p.Target); err != nil {
 		return err
@@ -601,18 +644,30 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 	if err != nil {
 		return err
 	}
-	if len(p.CarriedFinished) > 0 {
-		keys, readErr := readPositionKeys(w.tx, w.project)
-		if readErr != nil {
-			return readErr
+	keys, err := readPositionKeys(w.tx, w.project)
+	if err != nil {
+		return err
+	}
+	baseline := inspectCIBaseline(positionSnapshot(keys))
+	attemptsCache := make(map[string][]ciAttemptRow)
+	attemptsFor := func(commit string) ([]ciAttemptRow, error) {
+		if rows, ok := attemptsCache[commit]; ok {
+			return rows, nil
 		}
-		baseline := inspectCIBaseline(positionSnapshot(keys))
+		rows, loadErr := loadCIAttemptsByCommit(w.tx, w.project, commit)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		attemptsCache[commit] = rows
+		return rows, nil
+	}
+	if len(p.CarriedFinished) > 0 {
 		for _, commit := range p.CarriedFinished {
 			carriedRow, ok := carriedRows[commit]
 			if !ok || carriedRow.Listing != ciCarriedListingDone {
 				continue
 			}
-			rows, loadErr := loadCIAttemptsByCommit(w.tx, w.project, commit)
+			rows, loadErr := attemptsFor(commit)
 			if loadErr != nil {
 				return loadErr
 			}
@@ -651,18 +706,32 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 	recheck := w.Position(ciRecheckKey)
 	recheckPending := recheck == ciRecheckPending
 
-	currentRuns := ciBuildCurrentRuns(append(slices.Clone(p.CurrentRuns), p.SnapshotRuns...))
-	attemptsCache := make(map[string][]ciAttemptRow)
-	attemptsFor := func(commit string) ([]ciAttemptRow, error) {
-		if rows, ok := attemptsCache[commit]; ok {
-			return rows, nil
+	currentRuns := ciBuildCurrentRuns(append(slices.Clone(p.SnapshotRuns), p.CurrentRuns...))
+	changeRuns := make(map[int64]ciRun, len(currentRuns))
+	for id, run := range currentRuns {
+		changeRuns[id] = run
+		if p.BaselineReset || run.Status != "completed" {
+			continue
 		}
-		rows, loadErr := loadCIAttemptsByCommit(w.tx, w.project, commit)
+		attempts, loadErr := attemptsFor(run.Commit)
 		if loadErr != nil {
-			return nil, loadErr
+			return loadErr
 		}
-		attemptsCache[commit] = rows
-		return rows, nil
+		if ciRunAttemptProcessed(run, attempts) {
+			continue
+		}
+		var carried *ciCarriedRow
+		if row, ok := carriedRows[run.Commit]; ok {
+			copied := row
+			carried = &copied
+		}
+		if !ciRunWouldBeResult(run, baseline, carried) {
+			continue
+		}
+		adjusted := run
+		adjusted.Status = "in_progress"
+		adjusted.Conclusion = ""
+		changeRuns[id] = adjusted
 	}
 	finalRound := func(commit string) (ciRound, bool, error) {
 		attempts, loadErr := attemptsFor(commit)
@@ -680,9 +749,12 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 		return round, true, nil
 	}
 
-	recentRounds := make(map[string]ciRound)
-	recentFailureTimes := make(map[string]time.Time)
-	if len(p.SnapshotRuns) > 0 {
+	computeRecentRounds := func(runsMap map[int64]ciRun) (map[string]ciRound, map[string]time.Time, error) {
+		rounds := make(map[string]ciRound)
+		failureTimes := make(map[string]time.Time)
+		if p.SnapshotSkipped || len(p.SnapshotRuns) == 0 {
+			return rounds, failureTimes, nil
+		}
 		type commitOrder struct {
 			commit    string
 			createdAt time.Time
@@ -729,9 +801,9 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 			commit := info.commit
 			attempts, loadErr := attemptsFor(commit)
 			if loadErr != nil {
-				return loadErr
+				return nil, nil, loadErr
 			}
-			states := ciRunStatesAt(commit, attempts, currentRuns, runIDsByCommit[commit], nil)
+			states := ciRunStatesAt(commit, attempts, runsMap, runIDsByCommit[commit], nil)
 			if len(states) == 0 {
 				continue
 			}
@@ -740,7 +812,7 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 			if !ok {
 				continue
 			}
-			recentRounds[commit] = round
+			rounds[commit] = round
 			for _, state := range states {
 				if !state.ended || !state.failed {
 					continue
@@ -749,22 +821,27 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 				if at.IsZero() {
 					at = round.FinishedAt
 				}
-				current, exists := recentFailureTimes[commit]
+				current, exists := failureTimes[commit]
 				if !exists || at.Before(current) {
-					recentFailureTimes[commit] = at
+					failureTimes[commit] = at
 				}
 			}
 		}
+		return rounds, failureTimes, nil
+	}
+	snapshotRounds, snapshotFailureTimes, err := computeRecentRounds(currentRuns)
+	if err != nil {
+		return err
 	}
 
 	judgedValue := judgedText
 	if recheckPending {
-		baseObservedFinish := make(map[string]time.Time, len(recentRounds))
-		for commit, round := range recentRounds {
+		baseObservedFinish := make(map[string]time.Time, len(snapshotRounds))
+		for commit, round := range snapshotRounds {
 			baseObservedFinish[commit] = round.FinishedAt
 		}
-		base := make(map[string]ciRound, len(recentRounds)+len(oldByCommit))
-		for commit, round := range recentRounds {
+		base := make(map[string]ciRound, len(snapshotRounds)+len(oldByCommit))
+		for commit, round := range snapshotRounds {
 			var oldPtr *ciRound
 			if old, ok := oldByCommit[commit]; ok {
 				copied := old
@@ -790,7 +867,7 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 		} else if judged == nil || compareCIOrder(ciOrderOf(candidate), *judged) >= 0 {
 			switch candidate.Result {
 			case "failed":
-				failedAt := recentFailureTimes[candidate.Commit]
+				failedAt := snapshotFailureTimes[candidate.Commit]
 				if failedAt.IsZero() {
 					failedAt = candidate.FinishedAt
 				}
@@ -851,14 +928,7 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 		results = append(results, outcome)
 	}
 	sort.SliceStable(results, func(i, j int) bool {
-		left, right := results[i].Attempt, results[j].Attempt
-		if !left.FinishedAt.Equal(right.FinishedAt) {
-			return left.FinishedAt.Before(right.FinishedAt)
-		}
-		if left.Run != right.Run {
-			return left.Run < right.Run
-		}
-		return left.Attempt < right.Attempt
+		return ciResultOutcomeLess(results[i], results[j])
 	})
 
 	resultCommits := make(map[string]struct{})
@@ -871,7 +941,7 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 			return loadErr
 		}
 		cutoff := attempt.FinishedAt
-		states := ciRunStatesAt(commit, attempts, currentRuns, nil, &cutoff)
+		states := ciRunStatesAt(commit, attempts, changeRuns, nil, &cutoff)
 		if len(states) == 0 {
 			continue
 		}
@@ -934,23 +1004,8 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 		judged = &order
 	}
 
-	readCommits := make(map[string]struct{})
-	for _, outcome := range attemptByKey {
-		if outcome.Attempt.Commit != "" {
-			readCommits[outcome.Attempt.Commit] = struct{}{}
-		}
-	}
-	for _, run := range currentRuns {
-		if run.Commit != "" {
-			readCommits[run.Commit] = struct{}{}
-		}
-	}
-	for commit := range recentRounds {
-		readCommits[commit] = struct{}{}
-	}
-
-	desired := make(map[string]ciRound, len(recentRounds)+len(oldByCommit))
-	for commit, round := range recentRounds {
+	desired := make(map[string]ciRound, len(snapshotRounds)+len(oldByCommit))
+	for commit, round := range snapshotRounds {
 		var oldPtr *ciRound
 		if old, ok := oldByCommit[commit]; ok {
 			copied := old
@@ -981,32 +1036,13 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 		if _, ok := desired[commit]; ok {
 			continue
 		}
-		if !old.FinishedAt.IsZero() {
+		if p.SnapshotSkipped || !old.FinishedAt.IsZero() {
 			kept := old
 			if announced[commit] > kept.Announced {
 				kept.Announced = announced[commit]
 			}
 			desired[commit] = kept
 			continue
-		}
-		if _, ok := carriedRows[commit]; ok {
-			kept := old
-			if announced[commit] > kept.Announced {
-				kept.Announced = announced[commit]
-			}
-			desired[commit] = kept
-			continue
-		}
-		if _, ok := readCommits[commit]; ok {
-			round, ok, loadErr := finalRound(commit)
-			if loadErr != nil {
-				return loadErr
-			}
-			if ok {
-				copied := old
-				desired[commit] = ciMergeSnapshotRound(round, &copied, announced[commit])
-				continue
-			}
 		}
 		removed = append(removed, commit)
 	}
