@@ -765,7 +765,6 @@ func TestRedesignKernel(t *testing.T) {
         pendingCall = call;
         return pendingResponse(call);
       }
-      if (mode === "fail") return jsonResponse(500, {});
       version += 1;
       const units = [];
       for (let i = 0; i < version; i += 1) {
@@ -859,6 +858,76 @@ func TestRedesignKernel(t *testing.T) {
   eq(document.getElementById("status").dataset.state, "ok", "success after timeout recovers");
   eq(document.getElementById("status").textContent, "Updated", "recover status text");
   eq(h.dashboardCalls().length, 7, "manual recovery sends one request");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("pause keeps in-flight dashboard and cadence", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let pendingAuto = null;
+  const h = makeHarness();
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      if (pendingAuto === null && h.dashboardCalls().length === 2) {
+        pendingAuto = call;
+        return pendingResponse(call);
+      }
+      return jsonResponse(200, baseRaw({
+        active: { tasks: [], units: [mkUnit("example/app", h.dashboardCalls().length, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) return jsonResponse(200, trainBody(urlTarget(url)));
+    if (url.startsWith("/api/v1/observe/trains?")) return jsonResponse(200, fleetBody([]));
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const controller = h.create();
+  controller.start();
+  await h.flush();
+  eq(h.dashboardCalls().length, 1, "initial load sent once");
+  eq(document.getElementById("status").dataset.state, "ok", "initial ok");
+
+  await h.advance(2000);
+  eq(h.dashboardCalls().length, 1, "no request before first interval");
+  await h.advance(3000);
+  eq(h.dashboardCalls().length, 2, "auto request starts at five seconds");
+  check(Boolean(pendingAuto) && !pendingAuto.aborted, "auto request pending");
+  const inFlight = pendingAuto;
+
+  const toggle = document.getElementById("refresh-toggle");
+  toggle.click();
+  await h.flush();
+  eq(toggle.getAttribute("aria-pressed"), "true", "paused while request in flight");
+  eq(document.getElementById("status").dataset.state, "paused", "paused state while in flight");
+  check(!inFlight.aborted && !inFlight.signal.aborted, "pause does not abort in-flight dashboard request");
+  eq(h.dashboardCalls().length, 2, "pause does not start another request");
+
+  inFlight.resolve(jsonResponse(200, baseRaw({
+    active: { tasks: [], units: [mkUnit("example/app", 77, "In progress")] },
+  })));
+  await h.flush();
+  eq(h.dashboardCalls().length, 2, "resolving in-flight request sends no duplicate");
+  eq(document.getElementById("status").dataset.state, "paused", "in-flight result keeps paused state");
+  eq(document.getElementById("status").textContent, "Paused", "in-flight result keeps paused text");
+  check(document.querySelector('[data-render-key="fixture-summary"]').textContent.includes("units=1"), "in-flight result commits content");
+
+  await h.advance(2000);
+  eq(h.dashboardCalls().length, 2, "no auto request between intervals");
+  await h.advance(3000);
+  eq(h.dashboardCalls().length, 2, "paused tick does not refresh");
+  await h.advance(2000);
+  eq(h.dashboardCalls().length, 2, "still paused past the next interval");
+
+  toggle.click();
+  await h.flush();
+  eq(toggle.getAttribute("aria-pressed"), "false", "resumed");
+  eq(document.getElementById("status").dataset.state, "ok", "resumed status ok");
+  eq(h.dashboardCalls().length, 2, "resume does not request immediately");
+  await h.advance(2000);
+  eq(h.dashboardCalls().length, 2, "resume keeps interval cadence before next tick");
+  await h.advance(1000);
+  eq(h.dashboardCalls().length, 3, "next tick follows original five second cadence");
   await h.cleanup();
 `)
 	})
@@ -1122,7 +1191,6 @@ func TestRedesignKernel(t *testing.T) {
     }
     if (url.startsWith("/api/v1/observe/trains?")) {
       if (fleetMode === "pending") return pendingResponse(call);
-      if (fleetMode === "http500") return jsonResponse(500, {});
       if (fleetMode === "schema") return jsonResponse(200, { schema: "bad" });
       if (fleetMode === "unavailable") return jsonResponse(404, {});
       return jsonResponse(200, fleetBody([fleetTarget("release/v1", 1, 0), fleetTarget("main", 0, 0)]));
@@ -1202,6 +1270,15 @@ func TestRedesignKernel(t *testing.T) {
   document.querySelector('#language [data-focus-key="language:en"]').click();
   await h.flush();
 
+  fleetMode = "ok";
+  reportMode = "http500";
+  controller.refreshNow();
+  await h.flush();
+  eq(statusState(), "ok", "report 500 keeps header ok");
+  check(contentText().includes("landing:release/v1:43"), "old landing kept on report 500");
+  check(contentText().includes("Recent landings unavailable: Observe request failed (HTTP 500)"), "report 500 error");
+  check(h.ctx.model.trains[0].stale === true, "report 500 marks stale");
+
   reportMode = "ok";
   fleetMode = "schema";
   controller.refreshNow();
@@ -1232,6 +1309,60 @@ func TestRedesignKernel(t *testing.T) {
   eq(h.ctx.model.trains[0].stale, false, "recovery clears model stale");
   check(contentText().includes("landing:release/v1:42"), "recovery refreshes report");
   eq(statusState(), "ok", "recovery keeps header ok");
+
+  fleetMode = "unavailable";
+  reportMode = "ok";
+  controller.refreshNow();
+  await h.flush();
+  eq(statusState(), "ok", "fleet 404 keeps header ok");
+  check(contentText().includes("target:release/v1"), "old fleet targets kept on fleet 404");
+  check(contentText().includes("Train status unavailable: Trains data unavailable."), "fleet 404 unavailable error");
+  check(contentText().includes("landing:release/v1:42"), "report survives fleet 404");
+  check(h.ctx.model.trains[0].stale === true, "fleet 404 with old content is stale");
+  check(h.ctx.model.trains[0].unavailable === false, "single fleet 404 is not total unavailable");
+
+  fleetMode = "unavailable";
+  reportMode = "unavailable";
+  controller.refreshNow();
+  await h.flush();
+  eq(statusState(), "ok", "both 404 keeps header ok");
+  check(h.ctx.model.trains[0].unavailable === true, "both 404 with old content unavailable");
+  check(h.ctx.model.trains[0].stale === true, "both 404 with old content stale");
+  check(contentText().includes("target:release/v1"), "old fleet targets kept on both 404");
+  check(contentText().includes("landing:release/v1:42"), "old landing kept on both 404");
+  check(contentText().includes("Trains data unavailable."), "both 404 with old content shows unavailable");
+  check(contentText().includes("Stale data, last updated"), "both 404 with old content keeps stale label");
+
+  fleetMode = "ok";
+  reportMode = "ok";
+  controller.refreshNow();
+  await h.flush();
+  eq(h.ctx.model.trains[0].unavailable, false, "unavailable clears after recovery");
+  eq(h.ctx.model.trains[0].stale, false, "stale clears after both 404 recovery");
+  check(contentText().includes("landing:release/v1:42"), "recovery after both 404 keeps landing");
+
+  document.getElementById("refresh-toggle").click();
+  await h.flush();
+  eq(statusState(), "paused", "paused before report timeout");
+  reportMode = "pending";
+  controller.refreshNow();
+  await h.flush();
+  const timeoutReport = h.reportCalls().slice(-1)[0];
+  check(Boolean(timeoutReport && typeof timeoutReport.resolve === "function"), "report request pending");
+  await h.advance(10000);
+  check(timeoutReport.aborted, "report timeout aborts request");
+  check(contentText().includes("landing:release/v1:42"), "report timeout keeps old landing");
+  check(contentText().includes("Recent landings unavailable: Request timed out"), "report timeout error");
+  eq(statusState(), "paused", "report timeout does not change paused state");
+  eq(contentText().includes("Train status unavailable"), false, "report timeout keeps fleet success");
+  document.getElementById("refresh-toggle").click();
+  await h.flush();
+  reportMode = "ok";
+  controller.refreshNow();
+  await h.flush();
+  eq(statusState(), "ok", "recovered after report timeout");
+  check(!contentText().includes("Request timed out"), "report timeout error cleared");
+  eq(h.ctx.model.trains[0].stale, false, "report timeout stale cleared");
 
   document.getElementById("refresh-toggle").click();
   await h.flush();
@@ -1276,6 +1407,55 @@ func TestRedesignKernel(t *testing.T) {
   await h.flush();
   check(!contentText().includes("Train details unavailable"), "detail error cleared on recovery");
   check(!contentText().includes("Stale data"), "detail recovery clears stale");
+
+  trainMode = "unavailable";
+  controller.refreshNow();
+  await h.flush();
+  eq(statusState(), "ok", "detail 404 keeps header ok");
+  check(contentText().includes("Train details unavailable: Trains data unavailable."), "detail 404 error");
+  const releaseAfter404 = h.ctx.model.trains[0].targets.find((target) => target.target === "release/v1");
+  check(Boolean(releaseAfter404) && releaseAfter404.detail !== null && releaseAfter404.detail.head === "head-release/v1", "old detail kept on 404");
+  check(h.ctx.model.trains[0].stale === true, "detail 404 marks stale");
+  document.querySelector('#language [data-focus-key="language:zh"]').click();
+  await h.flush();
+  check(contentText().includes("读不到合并列车的明细：读不到合并列车的数据。"), "detail 404 localized");
+  eq(Array.from(i18n.missingKeys()).length, 0, "detail 404 zh has no missing keys");
+  document.querySelector('#language [data-focus-key="language:en"]').click();
+  await h.flush();
+
+  trainMode = "schema";
+  controller.refreshNow();
+  await h.flush();
+  eq(statusState(), "ok", "detail schema keeps header ok");
+  check(contentText().includes("Train details unavailable: Unexpected observe response"), "detail schema error");
+  const releaseAfterSchema = h.ctx.model.trains[0].targets.find((target) => target.target === "release/v1");
+  check(Boolean(releaseAfterSchema) && releaseAfterSchema.detail !== null && releaseAfterSchema.detail.head === "head-release/v1", "old detail kept on schema mismatch");
+
+  trainMode = "ok";
+  controller.refreshNow();
+  await h.flush();
+  eq(h.ctx.model.trains[0].stale, false, "detail recovery clears stale after 404 and schema");
+
+  document.getElementById("refresh-toggle").click();
+  await h.flush();
+  trainMode = "pending";
+  controller.refreshNow();
+  await h.flush();
+  const pendingDetail = h.trainCalls().slice(-1)[0];
+  check(Boolean(pendingDetail && typeof pendingDetail.resolve === "function"), "detail request pending");
+  await h.advance(10000);
+  check(pendingDetail.aborted, "detail timeout aborts request");
+  check(contentText().includes("Train details unavailable: Request timed out"), "detail timeout error");
+  const releaseAfterTimeout = h.ctx.model.trains[0].targets.find((target) => target.target === "release/v1");
+  check(Boolean(releaseAfterTimeout) && releaseAfterTimeout.detail !== null && releaseAfterTimeout.detail.head === "head-release/v1", "old detail kept on timeout");
+  eq(statusState(), "paused", "detail timeout does not change paused state");
+  document.getElementById("refresh-toggle").click();
+  await h.flush();
+  trainMode = "ok";
+  controller.refreshNow();
+  await h.flush();
+  eq(contentText().includes("Train details unavailable"), false, "detail error cleared after timeout recovery");
+  eq(h.ctx.model.trains[0].stale, false, "detail timeout stale cleared on recovery");
   await h.cleanup();
 
   const h2 = makeHarness();
@@ -1342,6 +1522,218 @@ func TestRedesignKernel(t *testing.T) {
   eq(h3.fleetCalls().length, 2, "next round starts after previous finishes");
   eq(h3.reportCalls().length, 2, "next report starts after previous finishes");
   await h3.cleanup();
+`)
+	})
+
+	t.Run("observe detail errors clear for targets that stop being busy", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let fleetMode = "busy";
+  let trainMode = "fail";
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      if (trainMode === "fail") return jsonResponse(500, {});
+      return jsonResponse(200, trainBody(urlTarget(url)));
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      if (fleetMode === "busy") {
+        return jsonResponse(200, fleetBody([fleetTarget("release/v1", 1, 0), fleetTarget("main", 0, 0)]));
+      }
+      if (fleetMode === "idle") {
+        return jsonResponse(200, fleetBody([fleetTarget("release/v1", 0, 0), fleetTarget("main", 0, 0)]));
+      }
+      return jsonResponse(200, fleetBody([fleetTarget("main", 0, 0)]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const controller = h.create();
+  controller.start();
+  await h.flush();
+  const contentText = () => document.getElementById("content").textContent;
+  const targetOf = (name) => h.ctx.model.trains[0].targets.find((target) => target.target === name);
+
+  eq(h.trainCalls().length, 1, "busy target detail requested");
+  eq(urlTarget(h.trainCalls()[0].url), "release/v1", "busy target name");
+  eq(targetOf("release/v1").detailError, "Observe request failed (HTTP 500)", "busy target detail error recorded");
+  eq(h.ctx.model.trains[0].stale, true, "detail error marks group stale");
+  check(contentText().includes("Train details unavailable: Observe request failed (HTTP 500)"), "detail error rendered");
+
+  fleetMode = "idle";
+  trainMode = "ok";
+  controller.refreshNow();
+  await h.flush();
+  eq(h.trainCalls().length, 1, "idle target does not request detail");
+  eq(targetOf("release/v1").detailError, "", "detail error cleared when target is no longer busy");
+  eq(h.ctx.model.trains[0].stale, false, "stale clears with detail error");
+  check(!contentText().includes("Train details unavailable"), "detail error removed from view");
+  check(!contentText().includes("Stale data"), "stale label removed from view");
+
+  trainMode = "fail";
+  await h.ctx.ensureTrainDetail("example/app", "main");
+  await h.flush();
+  eq(h.trainCalls().length, 2, "on-demand idle target detail requested once");
+  eq(urlTarget(h.trainCalls()[1].url), "main", "on-demand target name");
+  eq(targetOf("main").detailError, "Observe request failed (HTTP 500)", "on-demand detail error recorded");
+  eq(h.ctx.model.trains[0].stale, true, "on-demand detail error marks stale");
+
+  trainMode = "ok";
+  controller.refreshNow();
+  await h.flush();
+  eq(targetOf("main").detailError, "", "idle target detail error cleared by next fleet");
+  eq(h.ctx.model.trains[0].stale, false, "stale clears after idle target error");
+
+  fleetMode = "busy";
+  trainMode = "fail";
+  controller.refreshNow();
+  await h.flush();
+  eq(targetOf("release/v1").detailError, "Observe request failed (HTTP 500)", "busy target error recorded again");
+
+  fleetMode = "missing";
+  trainMode = "ok";
+  controller.refreshNow();
+  await h.flush();
+  eq(h.ctx.model.trains[0].targets.map((target) => target.target), ["main"], "disappeared target removed from fleet");
+  eq(h.ctx.model.trains[0].stale, false, "stale clears when target disappears");
+  check(!contentText().includes("Stale data"), "stale label removed after target disappears");
+  check(!contentText().includes("Train details unavailable"), "detail error removed after target disappears");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("observe project switch cancels old round and refreshes new project", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let appFleetMode = "hold";
+  const appFleetCalls = [];
+  const appReportCalls = [];
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      const selected = urlProject(url);
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app", "example/web"],
+        active: {
+          tasks: [],
+          units: [mkUnit(selected || "example/app", selected === "example/web" ? 2 : 1, "In progress")],
+        },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      const project = urlProject(url);
+      if (project === "example/app") {
+        appFleetCalls.push(call);
+        if (appFleetMode === "hold") {
+          return new Promise((resolve) => { call.resolve = resolve; });
+        }
+        return pendingResponse(call);
+      }
+      return jsonResponse(200, fleetBody([fleetTarget("web-target", 1, 0)]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) {
+      const project = urlProject(url);
+      if (project === "example/app") {
+        appReportCalls.push(call);
+        return pendingResponse(call);
+      }
+      return jsonResponse(200, reportBody([reportTarget("web-target", [landing(7)])]));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) return jsonResponse(200, trainBody(urlTarget(url)));
+    return jsonResponse(404, {});
+  });
+  const controller = h.create();
+  controller.start();
+  await h.flush();
+  const contentText = () => document.getElementById("content").textContent;
+  eq(appFleetCalls.length, 1, "old project fleet call pending");
+  eq(appReportCalls.length, 1, "old project report call pending");
+  check(!appFleetCalls[0].aborted && !appReportCalls[0].aborted, "old observe round pending before switch");
+
+  h.popstate("?project=example%2Fweb");
+  await h.flush();
+  check(appFleetCalls[0].aborted, "project switch aborts old fleet request");
+  check(appReportCalls[0].aborted, "project switch aborts old report request");
+  const webFleet = h.fleetCalls().filter((call) => urlProject(call.url) === "example/web");
+  const webReport = h.reportCalls().filter((call) => urlProject(call.url) === "example/web");
+  eq(webFleet.length, 1, "new project fleet requested despite old round");
+  eq(webReport.length, 1, "new project report requested despite old round");
+  eq(h.ctx.project, "example/web", "new project selected");
+  check(contentText().includes("landing:web-target:7"), "new project landing rendered");
+  check(contentText().includes("target:web-target"), "new project target rendered");
+  eq(h.ctx.model.trains[0].project, "example/web", "model shows new project");
+
+  appFleetCalls[0].resolve(jsonResponse(200, fleetBody([fleetTarget("stale-old-target", 0, 0)])));
+  await h.flush();
+  check(!contentText().includes("stale-old-target"), "old project result does not render while new project is selected");
+  eq(h.ctx.model.trains[0].project, "example/web", "old result does not replace new project model");
+
+  appFleetMode = "pending";
+  h.popstate("?project=example%2Fapp");
+  await h.flush();
+  eq(appFleetCalls.length, 2, "returning to old project starts a new observe round");
+  check(!contentText().includes("stale-old-target"), "discarded old fleet result stays out of cached old project");
+  eq(h.ctx.model.trains[0].project, "example/app", "old project selected again");
+  await h.cleanup();
+
+  let trainHold = true;
+  let heldTrainCall = null;
+  const h2 = makeHarness({ search: "?project=example%2Fapp" });
+  h2.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      const selected = urlProject(url);
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app", "example/web"],
+        active: {
+          tasks: [],
+          units: [mkUnit(selected || "example/app", selected === "example/web" ? 2 : 1, "In progress")],
+        },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      if (urlProject(url) === "example/app") {
+        return jsonResponse(200, fleetBody([fleetTarget("release/v1", 1, 0)]));
+      }
+      return jsonResponse(200, fleetBody([]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      if (trainHold) {
+        heldTrainCall = call;
+        return new Promise((resolve) => { call.resolve = resolve; });
+      }
+      return pendingResponse(call);
+    }
+    return jsonResponse(404, {});
+  });
+  const controller2 = h2.create();
+  controller2.start();
+  await h2.flush();
+  check(Boolean(heldTrainCall) && !heldTrainCall.aborted, "old detail request pending before switch");
+  const contentText2 = () => document.getElementById("content").textContent;
+
+  h2.popstate("?project=example%2Fweb");
+  await h2.flush();
+  check(heldTrainCall.aborted, "project switch aborts old detail request");
+  check(!contentText2().includes("head-release/v1"), "old detail not shown for new project");
+
+  heldTrainCall.resolve(jsonResponse(200, trainBody("release/v1")));
+  await h2.flush();
+  check(!contentText2().includes("head-release/v1"), "old detail result discarded after switch");
+
+  trainHold = false;
+  h2.popstate("?project=example%2Fapp");
+  await h2.flush();
+  check(!contentText2().includes("head-release/v1"), "discarded old detail stays out of cached old project");
+  check(Boolean(h2.trainCalls().slice(-1)[0]) && !h2.trainCalls().slice(-1)[0].signal.aborted, "new project detail request starts");
+  await h2.cleanup();
 `)
 	})
 
@@ -1532,6 +1924,208 @@ func TestRedesignKernel(t *testing.T) {
   eq(document.getElementById("status").dataset.state, "ok", "storage set failure keeps page working");
   check(!h5.storageData.has("devflow.dashboard.last-seen"), "storage set failure leaves storage untouched");
   await h5.cleanup();
+`)
+	})
+
+	t.Run("initial status, status priority and unknown notice cleanup", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let pendingDash = null;
+  const h = makeHarness();
+  h.setResponder((call) => {
+    if (call.url.startsWith("/api/v1/dashboard")) {
+      pendingDash = call;
+      return pendingResponse(call);
+    }
+    return jsonResponse(404, {});
+  });
+  const status = document.getElementById("status");
+  const statusTime = document.getElementById("status-time");
+  const records = [];
+  const observer = new MutationObserver((batch) => {
+    for (const record of batch) records.push(record);
+  });
+  observer.observe(status, { subtree: true, childList: true, characterData: true, attributes: true });
+  observer.observe(statusTime, { subtree: true, childList: true, characterData: true, attributes: true });
+  const controller = h.create();
+  controller.start();
+  await h.flush();
+  const late = observer.takeRecords();
+  observer.disconnect();
+  eq(records.length + late.length, 0, "initial loading does not mutate status or status time");
+  eq(status.getAttribute("data-state"), "loading", "initial loading state preserved");
+  eq(status.textContent, "Loading...", "initial loading text preserved");
+  eq(statusTime.textContent, "", "initial status time stays empty");
+  eq(statusTime.getAttribute("title"), null, "initial status time title stays absent");
+  check(Boolean(pendingDash), "initial dashboard request pending");
+  await h.cleanup();
+
+  let unknownMode = "unknown";
+  const h2 = makeHarness({ search: "?project=ghost%2Fapp" });
+  h2.setResponder((call) => {
+    if (call.url.startsWith("/api/v1/dashboard")) {
+      if (unknownMode === "unknown") return jsonResponse(404, { type: "urn:devflow:unknown-project" });
+      return jsonResponse(500, {});
+    }
+    return jsonResponse(404, {});
+  });
+  const controller2 = h2.create();
+  controller2.start();
+  await h2.flush();
+  eq(document.getElementById("status").dataset.state, "unknown-project", "unknown project status");
+  unknownMode = "fail";
+  controller2.refreshNow();
+  await h2.flush();
+  eq(document.getElementById("status").dataset.state, "stale", "network failure overrides unknown project status");
+  eq(document.getElementById("status").textContent, "Cannot reach the service", "unknown project network failure text");
+  eq(document.querySelector('[data-block-key="notice"]').textContent, "Project ghost/app is not registered.", "failed refresh keeps previous unknown notice");
+  unknownMode = "unknown";
+  controller2.refreshNow();
+  await h2.flush();
+  eq(document.getElementById("status").dataset.state, "unknown-project", "unknown project status recovers");
+  eq(document.getElementById("status").textContent, "Project ghost/app is not registered.", "unknown project text recovers");
+  await h2.cleanup();
+
+  let emptyMode = "empty";
+  const h3 = makeHarness();
+  h3.setResponder((call) => {
+    if (call.url.startsWith("/api/v1/dashboard")) {
+      if (emptyMode === "empty") return jsonResponse(200, baseRaw({ projects: [] }));
+      return jsonResponse(500, {});
+    }
+    return jsonResponse(404, {});
+  });
+  const controller3 = h3.create();
+  controller3.start();
+  await h3.flush();
+  eq(document.getElementById("status").dataset.state, "no-projects", "no projects status");
+  emptyMode = "fail";
+  controller3.refreshNow();
+  await h3.flush();
+  eq(document.getElementById("status").dataset.state, "stale", "network failure overrides no-projects status");
+  eq(document.getElementById("status").textContent, "Cannot reach the service", "no-projects network failure text");
+  emptyMode = "empty";
+  controller3.refreshNow();
+  await h3.flush();
+  eq(document.getElementById("status").dataset.state, "no-projects", "no projects status recovers");
+  eq(document.getElementById("status").textContent, "No projects registered", "no projects text recovers");
+  await h3.cleanup();
+
+  const h4 = makeHarness({ search: "?project=ghost%2Fapp" });
+  let appPending = null;
+  h4.setResponder((call) => {
+    if (call.url.startsWith("/api/v1/dashboard")) {
+      if (urlProject(call.url) === "ghost/app") {
+        return jsonResponse(404, { type: "urn:devflow:unknown-project" });
+      }
+      appPending = call;
+      return pendingResponse(call);
+    }
+    return jsonResponse(404, {});
+  });
+  const controller4 = h4.create();
+  controller4.start();
+  await h4.flush();
+  eq(document.querySelector('[data-block-key="notice"]').textContent, "Project ghost/app is not registered.", "unknown notice shown before leaving");
+  h4.popstate("?project=example%2Fapp");
+  await h4.flush();
+  check(Boolean(appPending), "leaving unknown project requests new dashboard");
+  eq(document.querySelector('[data-block-key="notice"]'), null, "leaving unknown project removes old notice");
+  eq(document.getElementById("content").children.length, 0, "leaving unknown project clears old content");
+  eq(document.getElementById("status").dataset.state, "loading", "leaving unknown project shows loading");
+  appPending.resolve(jsonResponse(500, {}));
+  await h4.flush();
+  eq(document.querySelector('[data-block-key="notice"]'), null, "failed new project keeps old notice gone");
+  eq(document.getElementById("content").children.length, 0, "failed new project shows no old content");
+  eq(document.getElementById("status").dataset.state, "stale", "failed new project shows stale");
+  eq(document.getElementById("status").textContent, "Cannot reach the service", "failed new project stale text");
+  eq(document.getElementById("status-time").textContent, "", "failed new project has no content age");
+  await h4.cleanup();
+`)
+	})
+
+	t.Run("project switch isolates raw model and header", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  const rawA = baseRaw({
+    projects: ["example/app", "example/web"],
+    waiting: [mkWaiting("example/app", 1)],
+    active: {
+      tasks: [],
+      units: [
+        mkUnit("example/app", 1, "In progress"),
+        mkUnit("example/app", 2, "In progress"),
+      ],
+    },
+  });
+  const rawB = baseRaw({
+    projects: ["example/app", "example/web"],
+    active: { tasks: [], units: [mkUnit("example/web", 3, "Queued")] },
+  });
+  let aMode = "ok";
+  let bMode = "pending";
+  let pendingB = null;
+  const h = makeHarness({ search: "?project=example%2Fapp&view=work" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      const project = urlProject(url);
+      if (project === "example/web") {
+        if (bMode === "pending") {
+          pendingB = call;
+          return pendingResponse(call);
+        }
+        return jsonResponse(200, rawB);
+      }
+      if (aMode === "fail") return jsonResponse(500, {});
+      return jsonResponse(200, rawA);
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) return jsonResponse(200, fleetBody([]));
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    if (url.startsWith("/api/v1/observe/trains/")) return jsonResponse(200, trainBody(urlTarget(url)));
+    return jsonResponse(404, {});
+  });
+  const controller = h.create();
+  controller.start();
+  await h.flush();
+  const summary = () => document.querySelector('[data-render-key="fixture-summary"]');
+  const workBadge = () => document.querySelector('#views [data-focus-key="nav:work"] .badge');
+  eq(summary().textContent.startsWith("work|example/app|board|"), true, "initial project view rendered");
+  eq(workBadge().textContent, "2", "initial project badge count");
+  eq(document.title, "(1) devflow Dashboard", "initial project title count");
+
+  document.querySelector('#projects [data-focus-key="project:example/web"]').click();
+  await h.flush();
+  check(Boolean(pendingB), "new project dashboard request pending");
+  eq(h.history.calls.slice(-1)[0], "./?project=example%2Fweb&view=work", "switch writes new project URL");
+  eq(summary(), null, "old project view removed before new response");
+  eq(document.getElementById("content").children.length, 0, "old project content cleared while loading");
+  eq(workBadge(), null, "old project badge cleared while loading");
+  eq(document.title, "devflow Dashboard", "old project title count cleared while loading");
+  eq(document.getElementById("status").dataset.state, "loading", "switch shows loading while pending");
+  eq(document.getElementById("status-time").textContent, "", "switch has no old content age");
+  eq(document.querySelector('#projects [data-focus-key="project:example/web"]').getAttribute("aria-current"), "page", "new project marked current while pending");
+  eq(document.querySelector('#projects [data-focus-key="project:example/app"]').getAttribute("aria-current"), null, "old project no longer current");
+
+  pendingB.resolve(jsonResponse(200, rawB));
+  await h.flush();
+  check(summary().textContent.startsWith("work|example/web|"), "new project view rendered after response");
+  eq(workBadge().textContent, "1", "new project badge count");
+  eq(document.title, "devflow Dashboard", "new project title without needs");
+
+  aMode = "fail";
+  const beforeFailSwitch = h.dashboardCalls().length;
+  document.querySelector('#projects [data-focus-key="project:example/app"]').click();
+  await h.flush();
+  eq(h.dashboardCalls().length, beforeFailSwitch + 1, "failed switch sends one dashboard request");
+  eq(h.dashboardCalls().slice(-1)[0].url, "/api/v1/dashboard?project=example%2Fapp", "failed project fetch URL");
+  eq(h.history.calls.slice(-1)[0], "./?project=example%2Fapp&view=work", "failed switch still writes URL");
+  eq(document.getElementById("status").dataset.state, "stale", "failed project switch shows stale");
+  eq(document.getElementById("status").textContent, "Cannot reach the service", "failed project switch stale text");
+  eq(summary(), null, "failed project switch removes previous project view");
+  eq(document.getElementById("content").children.length, 0, "failed project switch keeps content empty");
+  eq(workBadge(), null, "failed project switch clears previous badge");
+  eq(document.title, "devflow Dashboard", "failed project switch clears previous title count");
+  eq(document.getElementById("status-time").textContent, "", "failed project switch has no previous content age");
+  await h.cleanup();
 `)
 	})
 
@@ -2237,6 +2831,79 @@ func TestRedesignKernel(t *testing.T) {
   await h2.flush();
   eq(h2.calls.length, h2CallsBefore, "stopped observe controller sends no requests");
   await h2.cleanup();
+`)
+	})
+
+	t.Run("stop unsubscribes locale and DOM listeners", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let probeCalls = 0;
+  const removeProbe = i18n.onLocale(() => { probeCalls += 1; });
+  check(typeof removeProbe === "function", "onLocale returns unsubscribe function");
+  removeProbe();
+  i18n.setLocale("zh");
+  i18n.setLocale("en");
+  eq(probeCalls, 0, "unsubscribed locale listener is not called");
+
+  const kernelIds = new Set(["projects", "views", "language", "refresh-toggle", "refresh-now"]);
+  const watchedTarget = (target) => target === document || target === window
+    || (target && typeof target.id === "string" && kernelIds.has(target.id));
+  const domAdded = [];
+  const domRemoved = [];
+  const originalAdd = EventTarget.prototype.addEventListener;
+  const originalRemove = EventTarget.prototype.removeEventListener;
+  EventTarget.prototype.addEventListener = function (type, listener, options) {
+    if (watchedTarget(this)) domAdded.push({ target: this, type, listener });
+    return originalAdd.call(this, type, listener, options);
+  };
+  EventTarget.prototype.removeEventListener = function (type, listener, options) {
+    if (watchedTarget(this)) domRemoved.push({ target: this, type, listener });
+    return originalRemove.call(this, type, listener, options);
+  };
+  const setAdded = [];
+  const setDeleted = [];
+  const originalSetAdd = Set.prototype.add;
+  const originalSetDelete = Set.prototype.delete;
+  Set.prototype.add = function (value) {
+    if (typeof value === "function") setAdded.push({ set: this, fn: value });
+    return originalSetAdd.call(this, value);
+  };
+  Set.prototype.delete = function (value) {
+    if (typeof value === "function") setDeleted.push({ set: this, fn: value });
+    return originalSetDelete.call(this, value);
+  };
+  try {
+    const h = makeHarness();
+    h.setResponder(baseResponder({ raw: baseRaw() }));
+    const controller = h.create();
+    controller.start();
+    await h.flush();
+    eq(domAdded.length, 9, "controller registers document and header listeners");
+    const localeAdds = setAdded.filter((entry) => !domAdded.some((item) => item.listener === entry.fn));
+    check(localeAdds.length >= 1, "controller registers locale listener");
+    controller.stop();
+    await h.flush();
+    for (const entry of domAdded) {
+      check(
+        domRemoved.some((removed) =>
+          removed.target === entry.target && removed.type === entry.type && removed.listener === entry.listener),
+        "stop removes DOM listener " + entry.type,
+      );
+    }
+    for (const entry of localeAdds) {
+      check(
+        setDeleted.some((deleted) => deleted.set === entry.set && deleted.fn === entry.fn),
+        "stop releases locale subscription",
+      );
+    }
+    controller.stop();
+    eq(probeCalls, 0, "stopped controller leaves probe listener untouched");
+    await h.cleanup();
+  } finally {
+    EventTarget.prototype.addEventListener = originalAdd;
+    EventTarget.prototype.removeEventListener = originalRemove;
+    Set.prototype.add = originalSetAdd;
+    Set.prototype.delete = originalSetDelete;
+  }
 `)
 	})
 
