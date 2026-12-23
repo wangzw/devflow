@@ -76,7 +76,19 @@ func (s *service) handleDisconnected() {
 	if s.active != nil {
 		s.active.cancel()
 	}
+	s.resolveCallbackPhaseLocked(false)
 	s.mu.Unlock()
+}
+
+func (s *service) resolveCallbackPhaseLocked(registered bool) {
+	phase := s.callbackPhase
+	if phase == nil || phase.resolved {
+		return
+	}
+	phase.resolved = true
+	phase.registered = registered
+	s.callbackPhase = nil
+	close(phase.done)
 }
 
 func (s *service) handleVersionMismatch() {
@@ -128,15 +140,21 @@ func (s *service) handleRegistered(ctx context.Context, gw gateway, ev registrat
 		return
 	}
 
+	phase := &callbackPhase{done: make(chan struct{})}
 	s.mu.Lock()
-	if s.stopped || ev.epoch != s.epoch || regCtx.Err() != nil {
+	if s.stopped || ev.epoch != s.epoch || regCtx.Err() != nil || s.active != attempt {
 		s.mu.Unlock()
 		return
 	}
 	s.registered = false
+	s.callbackPhase = phase
 	callbacks := append([]func(){}, s.callbacks...)
+	beforeCallbacks := s.beforeCallbacksHook
 	s.mu.Unlock()
 
+	if beforeCallbacks != nil {
+		beforeCallbacks()
+	}
 	for _, callback := range callbacks {
 		if regCtx.Err() != nil {
 			break
@@ -147,8 +165,12 @@ func (s *service) handleRegistered(ctx context.Context, gw gateway, ev registrat
 	}
 
 	s.mu.Lock()
-	if !s.stopped && ev.epoch == s.epoch && regCtx.Err() == nil {
-		s.registered = true
+	if s.callbackPhase == phase {
+		succeeded := !s.stopped && ev.epoch == s.epoch && regCtx.Err() == nil && !phase.resolved
+		if succeeded {
+			s.registered = true
+		}
+		s.resolveCallbackPhaseLocked(succeeded)
 	}
 	s.mu.Unlock()
 }

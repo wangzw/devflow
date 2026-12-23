@@ -121,6 +121,26 @@ func TestSDKAdapterCallbacks(t *testing.T) {
 		})
 	}
 
+	for _, tc := range []struct {
+		name  string
+		state peersdk.State
+	}{
+		{name: "ordinary error", state: peersdk.State{Phase: peersdk.Connecting, Err: errors.New("connection refused")}},
+		{name: "other SDK error", state: peersdk.State{Phase: peersdk.Connecting, Err: &peersdk.Error{Code: peersdk.CodeBusy, Message: "busy"}}},
+		{name: "registered without error", state: peersdk.State{Phase: peersdk.Registered}},
+	} {
+		t.Run("non-mismatch state does not call VersionMismatch/"+tc.name, func(t *testing.T) {
+			var mismatches int
+			opts := sdkAgentOptions(gatewayCallbacks{
+				VersionMismatch: func() { mismatches++ },
+			})
+			opts.OnState(tc.state)
+			if mismatches != 0 {
+				t.Fatalf("version mismatch callbacks = %d, want 0", mismatches)
+			}
+		})
+	}
+
 	t.Run("nil callbacks are safe", func(t *testing.T) {
 		opts := sdkAgentOptions(gatewayCallbacks{})
 		opts.OnRegistered(context.Background(), nil, true, false)

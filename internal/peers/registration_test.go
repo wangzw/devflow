@@ -489,6 +489,21 @@ func TestVersionMismatchWarnsOnce(t *testing.T) {
 	if got := svc.Topic(); got != deterministicTopic {
 		t.Fatalf("Topic() = %q, want %q", got, deterministicTopic)
 	}
+	svc.OnRegistered(func() { t.Error("callback invoked on version mismatch") })
+	gw.fireVersionMismatch()
+	gw.fireVersionMismatch()
+	if got := svc.Topic(); got != deterministicTopic {
+		t.Fatalf("Topic() after repeated mismatch = %q, want %q", got, deterministicTopic)
+	}
+	if svc.Registered() {
+		t.Fatal("Registered() = true after repeated mismatch")
+	}
+	if _, err := svc.Members(context.Background()); !errors.Is(err, ErrNotRegistered) {
+		t.Fatalf("Members() error = %v, want ErrNotRegistered", err)
+	}
+	if err := svc.Send(context.Background(), "member@broker#1", "hello"); !errors.Is(err, ErrNotRegistered) {
+		t.Fatalf("Send() error = %v, want ErrNotRegistered", err)
+	}
 
 	logs := handler.snapshot()
 	if len(logs) != 1 {

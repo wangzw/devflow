@@ -261,6 +261,64 @@ func TestModuleStartTopicUnavailable(t *testing.T) {
 	}
 }
 
+func TestModuleStartGeneratesTopicFile(t *testing.T) {
+	dir := t.TempDir()
+	useTopicRand(t, deterministicBytes())
+	gw := newFakeGateway()
+	joined := make(chan string, 1)
+	gw.setJoinFn(func(_ context.Context, topic string) error {
+		joined <- topic
+		return nil
+	})
+	useModuleGateway(t, gw)
+	m := Module(Options{DataDir: dir, Clock: testclock.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))})
+	reg := core.New()
+	inst, err := m.New(context.Background(), reg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := m.Start(context.Background(), reg, inst); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	svc := inst.(Service)
+	if got := svc.Topic(); got != deterministicTopic {
+		t.Fatalf("Topic() = %q, want %q", got, deterministicTopic)
+	}
+	path := topicPath(dir)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat peers.topic: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("peers.topic mode = %o, want 0600", info.Mode().Perm())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read peers.topic: %v", err)
+	}
+	if string(data) != deterministicTopic+"\n" {
+		t.Fatalf("peers.topic content = %q, want %q", data, deterministicTopic+"\n")
+	}
+
+	select {
+	case <-gw.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background registration did not call gateway.Register")
+	}
+	gw.fireRegistered(context.Background())
+	select {
+	case got := <-joined:
+		if got != deterministicTopic {
+			t.Fatalf("Join topic = %q, want %q", got, deterministicTopic)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("background registration did not join the generated topic")
+	}
+	if err := m.Stop(context.Background(), reg, inst); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+}
+
 func TestModuleStartDoesNotBlockOnBackground(t *testing.T) {
 	dir := t.TempDir()
 	writeTestTopic(t, dir, deterministicTopic)
@@ -494,6 +552,8 @@ func TestStartStopModuleLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
+		stopWait := make(chan struct{})
+		inst.(*service).onStopWaitHook = func() { close(stopWait) }
 		if err := m.Start(context.Background(), reg, inst); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -516,9 +576,14 @@ func TestStartStopModuleLifecycle(t *testing.T) {
 			}()
 		}
 		select {
+		case <-stopWait:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Stop did not start waiting for the background")
+		}
+		select {
 		case err := <-stopErrs:
 			t.Fatalf("Stop returned %v before background exited", err)
-		case <-time.After(50 * time.Millisecond):
+		default:
 		}
 		if _, _, closes := gw.counts(); closes != 0 {
 			t.Fatalf("gateway Close calls while background running = %d, want 0", closes)
