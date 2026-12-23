@@ -80,6 +80,7 @@ from pathlib import Path
 
 SHARD_GO_TIMEOUT = "8m"
 SERVICES_GO_TIMEOUT = "8m"
+SCENARIOS_GO_TIMEOUT = "8m"
 TRAIN_GO_TIMEOUT = "6m"
 LEDGER_GO_TIMEOUT = "5m"
 LEDGER_JOB_TIMEOUT = 7
@@ -171,7 +172,7 @@ EXPECTED_JOB_TIMEOUTS = {
     "go-static": 7,
     "go-test-external": 6,
     "go-test-ledger": LEDGER_JOB_TIMEOUT,
-    "go-test-scenarios": 7,
+    "go-test-scenarios": 10,
     "go-test-l2": 10,
     "go-test-l3": 10,
     "go-test-services": 10,
@@ -835,6 +836,18 @@ def check_targets(root, make_lines):
         train_go["packages"] == ["./internal/train/..."],
         "check-go-train: expected only package ./internal/train/..., found "
         + ", ".join(train_go["packages"]),
+    )
+
+    scenarios_recipe = makefile_recipe(make_lines, "check-go-scenarios")
+    check_no_relaxed_timeout(scenarios_recipe, "check-go-scenarios")
+    scenarios_args = single_go_test(scenarios_recipe, "check-go-scenarios")
+    scenarios = parse_go_test_args(scenarios_args, "check-go-scenarios")
+    check_common_flags(scenarios, "check-go-scenarios", SCENARIOS_GO_TIMEOUT)
+    require(not scenarios["runs"], "check-go-scenarios: must not use -run")
+    require(
+        scenarios["packages"] == ["./internal/testkit/scenarios/..."],
+        "check-go-scenarios: expected only package ./internal/testkit/scenarios/..., found "
+        + ", ".join(scenarios["packages"]),
     )
     return summaries
 
