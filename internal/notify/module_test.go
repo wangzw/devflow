@@ -1022,6 +1022,19 @@ func TestModuleStoredData(t *testing.T) {
 			data: storedData{Item: &storedItem{Kind: ledger.KindTask, Title: "task", Status: "Created"}},
 			want: `{"item":{"kind":"task","title":"task","status":"Created"}}`,
 		},
+		{
+			name: "delayed",
+			data: storedData{Delayed: true},
+			want: `{"delayed":true}`,
+		},
+		{
+			name: "train and delayed",
+			data: storedData{
+				Train:   &storedTrainMetadata{Target: "main", EventID: 7, SegmentID: 9},
+				Delayed: true,
+			},
+			want: `{"train":{"target":"main","event_id":7,"segment_id":9},"delayed":true}`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -7,6 +7,51 @@ import (
 	"unicode/utf8"
 )
 
+// TestStoredEncodeMetadata checks internal metadata is included in stored
+// data only when set, leaving the zero-metadata JSON unchanged.
+func TestStoredEncodeMetadata(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		meta storedMetadata
+		want string
+	}{
+		{
+			name: "zero metadata",
+			want: `{"project":"example/app"}`,
+		},
+		{
+			name: "delayed",
+			meta: storedMetadata{Delayed: true},
+			want: `{"project":"example/app","delayed":true}`,
+		},
+		{
+			name: "train without segment",
+			meta: storedMetadata{Train: &storedTrainMetadata{Target: "main", EventID: 5}},
+			want: `{"project":"example/app","train":{"target":"main","event_id":5}}`,
+		},
+		{
+			name: "train with segment and delayed",
+			meta: storedMetadata{
+				Train:   &storedTrainMetadata{Target: "main", EventID: 5, SegmentID: 9},
+				Delayed: true,
+			},
+			want: `{"project":"example/app","train":{"target":"main","event_id":5,"segment_id":9},"delayed":true}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := encodeStoredData("example/app", nil, nil, tc.meta)
+			if err != nil {
+				t.Fatalf("encodeStoredData: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("encodeStoredData = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestTruncateKeepsTextWithinLimit checks that bodies of at most 8 KiB are
 // stored unchanged.
 func TestTruncateKeepsTextWithinLimit(t *testing.T) {

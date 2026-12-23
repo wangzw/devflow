@@ -243,19 +243,41 @@ func (h *changeHandler) handleTargetCIRecovered(tx *gorm.DB, c external.Change) 
 }
 
 func (h *changeHandler) publish(tx *gorm.DB, project external.ProjectID, item ledger.ItemID, at time.Time, results []recipients.Result) error {
+	meta := storedMetadataFor(tx)
 	for _, result := range results {
-		if _, err := h.m.Publish(tx, Notice{
+		if _, err := h.m.publishWithMetadata(tx, Notice{
 			Project:    project,
 			Item:       item,
 			Event:      result.Event,
 			Text:       result.Text,
 			Recipients: result.Recipients,
 			At:         at,
-		}); err != nil {
+		}, meta); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+const storedMetadataSetting = "devflow.notify.storedMetadata"
+
+func setStoredMetadata(tx *gorm.DB, meta storedMetadata) {
+	if tx == nil || tx.Statement == nil {
+		return
+	}
+	tx.Statement.Settings.Store(storedMetadataSetting, meta)
+}
+
+func storedMetadataFor(tx *gorm.DB) storedMetadata {
+	if tx == nil || tx.Statement == nil {
+		return storedMetadata{}
+	}
+	value, ok := tx.Statement.Settings.Load(storedMetadataSetting)
+	if !ok {
+		return storedMetadata{}
+	}
+	meta, _ := value.(storedMetadata)
+	return meta
 }
 
 func decodeChangeData[T any](raw json.RawMessage, what string) T {

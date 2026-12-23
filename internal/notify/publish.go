@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -15,8 +16,15 @@ import (
 )
 
 func (m *module) Publish(tx *gorm.DB, n Notice) (int64, error) {
+	return m.publishWithMetadata(tx, n, storedMetadata{})
+}
+
+func (m *module) publishWithMetadata(tx *gorm.DB, n Notice, meta storedMetadata) (int64, error) {
 	anomalies, err := validateNotice(n)
 	if err != nil {
+		return 0, err
+	}
+	if err := validateStoredMetadata(meta); err != nil {
 		return 0, err
 	}
 	var item *ledger.Item
@@ -42,7 +50,7 @@ func (m *module) Publish(tx *gorm.DB, n Notice) (int64, error) {
 		}
 		projectName = project.Name
 	}
-	data, err := encodeStoredData(projectName, item, anomalies)
+	data, err := encodeStoredData(projectName, item, anomalies, meta)
 	if err != nil {
 		return 0, err
 	}
@@ -67,7 +75,83 @@ func (m *module) Publish(tx *gorm.DB, n Notice) (int64, error) {
 	if err := insertNotificationRecipients(tx, number, recipientIDs); err != nil {
 		return 0, err
 	}
+	if meta.Delayed {
+		m.publishAfterCommit(tx)
+	}
 	return number, nil
+}
+
+// commitNotifier calls notify once after the underlying transaction commits.
+// It wraps the transaction's connection pool so the signal runs only after
+// SQLite has made the notifications visible, never on rollback or failed
+// commit.
+type commitNotifier struct {
+	gorm.ConnPool
+	committer gorm.TxCommitter
+	notify    func()
+	pending   bool
+}
+
+func (c *commitNotifier) Commit() error {
+	if err := c.committer.Commit(); err != nil {
+		return err
+	}
+	if c.pending {
+		c.pending = false
+		c.notify()
+	}
+	return nil
+}
+
+func (c *commitNotifier) Rollback() error {
+	return c.committer.Rollback()
+}
+
+func (c *commitNotifier) IsWriteTransaction() bool {
+	if tx, ok := c.ConnPool.(interface{ IsWriteTransaction() bool }); ok {
+		return tx.IsWriteTransaction()
+	}
+	return false
+}
+
+func (m *module) publishAfterCommit(tx *gorm.DB) {
+	if tx == nil || tx.Statement == nil {
+		return
+	}
+	if notifier, ok := tx.Statement.ConnPool.(*commitNotifier); ok {
+		notifier.pending = true
+		return
+	}
+	committer, ok := tx.Statement.ConnPool.(gorm.TxCommitter)
+	if !ok {
+		return
+	}
+	pool, ok := tx.Statement.ConnPool.(gorm.ConnPool)
+	if !ok {
+		return
+	}
+	tx.Statement.ConnPool = &commitNotifier{
+		ConnPool:  pool,
+		committer: committer,
+		notify:    m.Published,
+		pending:   true,
+	}
+}
+
+func validateStoredMetadata(meta storedMetadata) error {
+	if meta.Train == nil {
+		return nil
+	}
+	if strings.TrimSpace(meta.Train.Target) == "" {
+		return errors.New("notify: train metadata requires a target")
+	}
+	if meta.Train.EventID <= 0 {
+		return fmt.Errorf("notify: invalid train event id %d", meta.Train.EventID)
+	}
+	if meta.Train.SegmentID < 0 {
+		return fmt.Errorf("notify: invalid train segment id %d", meta.Train.SegmentID)
+	}
+	return nil
 }
 
 func validateNotice(n Notice) ([]int64, error) {

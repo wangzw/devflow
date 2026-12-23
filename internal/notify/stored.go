@@ -73,8 +73,13 @@ func omissionLine(count int) string {
 	return fmt.Sprintf("%d more lines omitted", count)
 }
 
-func encodeStoredData(projectName string, item *ledger.Item, anomalies []int64) (string, error) {
-	data := storedData{Project: projectName, Anomalies: anomalies}
+func encodeStoredData(projectName string, item *ledger.Item, anomalies []int64, meta storedMetadata) (string, error) {
+	data := storedData{
+		Project:   projectName,
+		Anomalies: anomalies,
+		Train:     meta.Train,
+		Delayed:   meta.Delayed,
+	}
 	if item != nil {
 		issue := ""
 		if item.Issue != 0 {

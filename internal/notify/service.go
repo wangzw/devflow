@@ -43,10 +43,23 @@ type storedNotice struct {
 	CreatedAt time.Time
 }
 
+type storedMetadata struct {
+	Train   *storedTrainMetadata `json:"train,omitempty"`
+	Delayed bool                 `json:"delayed,omitempty"`
+}
+
+type storedTrainMetadata struct {
+	Target    string `json:"target"`
+	EventID   int64  `json:"event_id"`
+	SegmentID int64  `json:"segment_id,omitempty"`
+}
+
 type storedData struct {
-	Project   string      `json:"project,omitempty"`
-	Item      *storedItem `json:"item,omitempty"`
-	Anomalies []int64     `json:"anomalies,omitempty"`
+	Project   string               `json:"project,omitempty"`
+	Item      *storedItem          `json:"item,omitempty"`
+	Anomalies []int64              `json:"anomalies,omitempty"`
+	Train     *storedTrainMetadata `json:"train,omitempty"`
+	Delayed   bool                 `json:"delayed,omitempty"`
 }
 
 type storedItem struct {

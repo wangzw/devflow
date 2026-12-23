@@ -49,9 +49,15 @@ func newHandleFixture(t *testing.T) *handleFixture {
 
 func (f *handleFixture) runLedger(t *testing.T, c ledger.Change) error {
 	t.Helper()
+	return f.runLedgerMeta(t, c, storedMetadata{})
+}
+
+func (f *handleFixture) runLedgerMeta(t *testing.T, c ledger.Change, meta storedMetadata) error {
+	t.Helper()
 	f.led.resetHandles()
 	f.ext.resetHandles()
 	return dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
+		setStoredMetadata(tx, meta)
 		handleErr := f.h.ledgerChange(tx, c)
 		f.requireHandlesInTx(t, tx)
 		return handleErr
@@ -60,9 +66,15 @@ func (f *handleFixture) runLedger(t *testing.T, c ledger.Change) error {
 
 func (f *handleFixture) runExternal(t *testing.T, c external.Change) error {
 	t.Helper()
+	return f.runExternalMeta(t, c, storedMetadata{})
+}
+
+func (f *handleFixture) runExternalMeta(t *testing.T, c external.Change, meta storedMetadata) error {
+	t.Helper()
 	f.led.resetHandles()
 	f.ext.resetHandles()
 	return dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
+		setStoredMetadata(tx, meta)
 		handleErr := f.h.externalChange(tx, c)
 		f.requireHandlesInTx(t, tx)
 		return handleErr
@@ -1344,6 +1356,63 @@ func TestHandleUsesCallerTransaction(t *testing.T) {
 		t.Errorf("rollback left data behind:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 	f.requireNotices(t)
+}
+
+// TestHandleDelayedMetadata checks a handler given delayed metadata stores
+// "delayed": true alongside the usual fields for both change sources.
+func TestHandleDelayedMetadata(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 17, 13, 30, 0, 0, time.UTC)
+	item := ledger.Item{
+		ID: 12, Parent: 9, Project: 2, Kind: ledger.KindUnit,
+		Title: "Use default on truncation", Issue: 41,
+		Owner: 30, Assignee: 40, Status: ledger.EventLanded,
+	}
+	wantData := `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Landed"},"delayed":true}`
+	t.Run("ledger", func(t *testing.T) {
+		t.Parallel()
+		f := newHandleFixture(t)
+		f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+		f.led.putItem(item)
+		f.led.putEvents(item.ID, ledger.EventRecord{
+			ID: 301, Item: item.ID, At: at, Event: ledger.EventLanded,
+			Commit: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", ChangesStatus: true,
+		})
+		change := ledger.Change{
+			Seq: 1, Project: 2, Item: item.ID, Kind: ledger.ChangeEvent, Ref: 301, At: at,
+			Data: handleData(t, ledger.EventData{Event: ledger.EventLanded}),
+		}
+		if err := f.runLedgerMeta(t, change, storedMetadata{Delayed: true}); err != nil {
+			t.Fatalf("ledgerChange: %v", err)
+		}
+		rows := f.storedNotices(t)
+		if len(rows) != 1 || rows[0].Data != wantData {
+			t.Fatalf("stored notices = %+v, want one with data %s", rows, wantData)
+		}
+	})
+	t.Run("external", func(t *testing.T) {
+		t.Parallel()
+		f := newHandleFixture(t)
+		f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+		f.led.putItem(item)
+		f.led.putByIssue(2, 41, item)
+		change := external.Change{
+			Seq: 1, ProjectID: 2, Kind: external.ChangeIssueComment, At: at,
+			Data: handleData(t, external.IssueCommentData{
+				Issue: 41, CommentID: 1, Author: "user", Body: "x", URL: "u",
+			}),
+		}
+		if err := f.runExternalMeta(t, change, storedMetadata{Delayed: true}); err != nil {
+			t.Fatalf("externalChange: %v", err)
+		}
+		rows := f.storedNotices(t)
+		if len(rows) != 1 || rows[0].Data != wantData {
+			t.Fatalf("stored notices = %+v, want one with data %s", rows, wantData)
+		}
+		if got := f.recipientsOf(t, rows[0].Number); !slices.Equal(got, []session.SessionID{30}) {
+			t.Errorf("recipients = %v, want [30]", got)
+		}
+	})
 }
 
 func (f *handleFixture) panicsLedger(t *testing.T, c ledger.Change) {

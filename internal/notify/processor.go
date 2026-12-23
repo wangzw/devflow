@@ -218,10 +218,26 @@ func (p *processor) apply(ctx context.Context, next nextChange) error {
 }
 
 func (p *processor) handleChange(tx *gorm.DB, next nextChange) error {
+	delayed, err := changeIsShelved(tx, next.key)
+	if err != nil {
+		return err
+	}
+	setStoredMetadata(tx, storedMetadata{Delayed: delayed})
 	if next.key.stream == streamLedger {
 		return p.h.ledgerChange(tx, next.ledger)
 	}
 	return p.h.externalChange(tx, next.external)
+}
+
+func changeIsShelved(tx *gorm.DB, key changeKey) (bool, error) {
+	var count int
+	if err := tx.Raw(
+		`SELECT count(*) FROM notify_shelved WHERE stream = ? AND seq = ?`,
+		key.stream, key.seq,
+	).Scan(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 func (p *processor) next(ctx context.Context) (nextChange, bool, error) {
