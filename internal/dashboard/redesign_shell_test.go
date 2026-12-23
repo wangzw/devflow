@@ -139,22 +139,37 @@ func checkRedesignScripts(t *testing.T) {
 		}
 	}
 	app := readSharedWebFile(t, "redesign/app.js")
-	for _, want := range []string{`/shared/i18n.js`, "applyDocumentLanguage"} {
+	for _, want := range []string{
+		`/shared/i18n.js`, "applyDocumentLanguage", `./kernel.js`, "createController", "controller.start()",
+	} {
 		if !strings.Contains(app, want) {
 			t.Errorf("redesign/app.js missing %q", want)
 		}
 	}
-	for _, forbidden := range []string{"fetch(", "setInterval", "setTimeout", "views.js", "kernel.js", "model.js", "patch.js"} {
+	for _, forbidden := range []string{
+		"fetch(", "setInterval", "setTimeout", "views.js", "model.js", "patch.js",
+		"proto-bar", "prototype-config", "devflow.prototype", "sample.js", "stress.js",
+		"server.py", "data-theme",
+	} {
 		if strings.Contains(app, forbidden) {
-			t.Errorf("redesign/app.js placeholder contains %q", forbidden)
+			t.Errorf("redesign/app.js entry contains %q", forbidden)
 		}
 	}
 	for _, name := range []string{"redesign/index.html", "redesign/boot.js", "redesign/app.js", "redesign/style.css"} {
 		content := strings.ToLower(readSharedWebFile(t, name))
 		for _, forbidden := range []string{
 			"proto-bar", "prototype-config", "devflow.prototype", "sample.js", "stress.js",
-			"server.py", "data-theme", "shared/ui.js", "shared/charts.js",
-			"charts.js", "model.js", "patch.js", "kernel.js", "views.js",
+			"server.py", "data-theme",
+		} {
+			if strings.Contains(content, forbidden) {
+				t.Errorf("%s contains forbidden marker %q", name, forbidden)
+			}
+		}
+	}
+	for _, name := range []string{"redesign/index.html", "redesign/boot.js", "redesign/style.css"} {
+		content := strings.ToLower(readSharedWebFile(t, name))
+		for _, forbidden := range []string{
+			"shared/ui.js", "shared/charts.js", "charts.js", "model.js", "patch.js", "kernel.js", "views.js",
 		} {
 			if strings.Contains(content, forbidden) {
 				t.Errorf("%s contains forbidden marker %q", name, forbidden)
@@ -469,10 +484,19 @@ func TestRedesignShell(t *testing.T) {
 			"server.py", "sample.js", "stress.js", "prototype-config.json",
 			"redesign/server.py", "redesign/sample.js", "redesign/stress.js",
 			"redesign/prototype-config.json", "redesign/components.css", "redesign/charts.js",
-			"redesign/model.js", "redesign/patch.js", "redesign/kernel.js", "redesign/views.js",
+			"redesign/views/now.js", "redesign/views/units.js", "redesign/views/work.js",
+			"redesign/views/audit.js", "redesign/views/stats.js",
 		} {
 			if _, err := fs.Stat(WebFS(), name); err == nil {
 				t.Errorf("demo-only or later-work-item file %s is present in WebFS", name)
+			}
+		}
+		for _, name := range []string{
+			"redesign/model.js", "redesign/patch.js", "redesign/kernel.js", "redesign/views.js",
+		} {
+			info, err := fs.Stat(WebFS(), name)
+			if err != nil || info.IsDir() || info.Size() == 0 {
+				t.Errorf("integrated redesign module %s is missing or empty: stat err=%v", name, err)
 			}
 		}
 
@@ -524,6 +548,7 @@ func TestRedesignShell(t *testing.T) {
 			StatusLive         string       `json:"statusLive"`
 			StatusAtomic       string       `json:"statusAtomic"`
 			StatusState        string       `json:"statusState"`
+			StatusText         string       `json:"statusText"`
 			StatusTimeLive     string       `json:"statusTimeLive"`
 			StatusTimeEmpty    bool         `json:"statusTimeEmpty"`
 			StatusContainsTime bool         `json:"statusContainsTime"`
@@ -579,6 +604,7 @@ func TestRedesignShell(t *testing.T) {
 				statusLive: status ? status.getAttribute("aria-live") || "" : "",
 				statusAtomic: status ? status.getAttribute("aria-atomic") || "" : "",
 				statusState: status ? status.dataset.state || "" : "",
+				statusText: status ? (status.textContent || "").trim() : "",
 				statusTimeLive: statusTime ? statusTime.getAttribute("aria-live") || "" : "",
 				statusTimeEmpty: Boolean(statusTime && (statusTime.textContent || "") === ""),
 				statusContainsTime: Boolean(status && statusTime && status.contains(statusTime)),
@@ -606,13 +632,13 @@ func TestRedesignShell(t *testing.T) {
 			t.Errorf("html lang after boot = %q, want zh-CN from stored locale", info.Lang)
 		}
 		if info.FirstTag != "a" || info.FirstClass != "skip-link" || info.FirstHref != "#content" ||
-			info.FirstKey != "skip-link" || info.FirstText != "Skip to content" {
-			t.Errorf("first body element = %+v, want skip link", info)
+			info.FirstKey != "skip-link" || info.FirstText != "跳到主内容" {
+			t.Errorf("first body element = %+v, want translated skip link", info)
 		}
 		if info.StatusRole != "status" || info.StatusLive != "polite" || info.StatusAtomic != "true" ||
-			info.StatusState != "loading" {
-			t.Errorf("status attributes = role %q live %q atomic %q state %q",
-				info.StatusRole, info.StatusLive, info.StatusAtomic, info.StatusState)
+			info.StatusState != "stale" || info.StatusText != "连不上服务" {
+			t.Errorf("status attributes = role %q live %q atomic %q state %q text %q, want stale Chinese status",
+				info.StatusRole, info.StatusLive, info.StatusAtomic, info.StatusState, info.StatusText)
 		}
 		if info.StatusTimeLive != "off" || !info.StatusTimeEmpty || info.StatusContainsTime {
 			t.Errorf("status time = live %q empty %t contained %t, want outside #status with aria-live off",
@@ -626,11 +652,11 @@ func TestRedesignShell(t *testing.T) {
 				info.HeaderPresent, info.ProjectsPresent, info.LanguageInHeader)
 		}
 		wantViews := []linkInfo{
-			{"./", "Now", "page", "nav:now"},
-			{"./?view=work", "Work", "", "nav:work"},
-			{"./?view=audit", "Audit", "", "nav:audit"},
-			{"./?view=stats", "Stats", "", "nav:stats"},
-			{"/replay/", "Replay", "", "nav:replay"},
+			{"./", "当前", "page", "nav:now"},
+			{"./?view=work", "工作", "", "nav:work"},
+			{"./?view=audit", "审计", "", "nav:audit"},
+			{"./?view=stats", "统计", "", "nav:stats"},
+			{"/replay/", "回放", "", "nav:replay"},
 		}
 		if len(info.Views) != len(wantViews) {
 			t.Errorf("header tabs = %d, want %d", len(info.Views), len(wantViews))
@@ -642,14 +668,15 @@ func TestRedesignShell(t *testing.T) {
 			}
 		}
 		wantLanguage := []buttonInfo{
-			{"EN", "en", "true", "language:en"},
-			{"中文", "zh-CN", "false", "language:zh"},
+			{"EN", "en", "false", "language:en"},
+			{"中文", "zh-CN", "true", "language:zh"},
 		}
 		if !slices.Equal(info.Language, wantLanguage) {
 			t.Errorf("language buttons = %+v, want %+v", info.Language, wantLanguage)
 		}
-		if info.RefreshToggleText != "Pause refresh" || info.RefreshNowText != "Refresh now" {
-			t.Errorf("refresh controls = %q / %q", info.RefreshToggleText, info.RefreshNowText)
+		if info.RefreshToggleText != "暂停刷新" || info.RefreshNowText != "立即刷新" {
+			t.Errorf("refresh controls = %q / %q, want translated Chinese labels",
+				info.RefreshToggleText, info.RefreshNowText)
 		}
 		if info.StyleTags != 0 || info.Scripts != 1 || info.InlineScripts != 0 {
 			t.Errorf("inline resources = style %d scripts %d inline %d, want 0/1/0",
