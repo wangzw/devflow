@@ -27,6 +27,7 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/peers"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
@@ -155,6 +156,7 @@ func TestModuleDescriptor(t *testing.T) {
 		reflect.TypeOf((*db.Database)(nil)):      false,
 		reflect.TypeOf((*speedhttp.Router)(nil)): false,
 		reflect.TypeOf((*external.Service)(nil)): false,
+		reflect.TypeOf((*peers.Service)(nil)):    true,
 		reflect.TypeOf((*log.Logger)(nil)):       true,
 	}
 	if len(requirements) != len(wantRequirements) {
@@ -249,6 +251,123 @@ func TestModuleNew(t *testing.T) {
 	if svcZero, ok := zeroClock.(*service); !ok || svcZero.clock == nil {
 		t.Fatalf("New with zero clock = %T, want service with real clock", zeroClock)
 	}
+}
+
+// TestModulePeerTopicOptional checks that Module resolves an optional peers
+// service token and exposes its topic after commit, while a missing token still
+// constructs the service and omits peers_topic.
+func TestModulePeerTopicOptional(t *testing.T) {
+	t.Parallel()
+	const topic = "devflow-0123456789abcdef"
+	clk := testclock.New(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))
+	ext := newFakeExternal()
+
+	newRegistry := func(handle *gorm.DB, peerService *fakePeersService) *core.Registry {
+		reg := core.New()
+		reg.Register(core.Module{
+			Name:     "test-db",
+			Provides: []core.Provision{{Token: (*db.Database)(nil)}},
+		})
+		reg.Register(core.Module{
+			Name:     "test-external",
+			Provides: []core.Provision{{Token: (*external.Service)(nil)}},
+		})
+		reg.Supply(&fakeDatabase{handle: handle}, "test-db")
+		reg.Supply(ext, "test-external")
+		if peerService != nil {
+			reg.Register(core.Module{
+				Name:     "test-peers",
+				Provides: []core.Provision{{Token: (*peers.Service)(nil)}},
+			})
+			reg.Supply(peerService, "test-peers")
+		}
+		return reg
+	}
+
+	requireTopic := func(t *testing.T, out sessionResponse, want string) {
+		t.Helper()
+		if out.PeersTopic == nil || *out.PeersTopic != want {
+			t.Fatalf("peers_topic = %v, want %q", out.PeersTopic, want)
+		}
+		raw, err := json.Marshal(out)
+		if err != nil {
+			t.Fatalf("marshal response: %v", err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if got, ok := fields["peers_topic"]; !ok || string(got) != `"`+want+`"` {
+			t.Fatalf("response JSON %s peers_topic = %s, want %q", raw, got, want)
+		}
+	}
+
+	t.Run("peer service token resolved", func(t *testing.T) {
+		handle := dbtest.Open(t, Module(Options{Clock: clk}))
+		peerService := newFakePeersService(topic)
+		reg := newRegistry(handle, peerService)
+		instance, err := Module(Options{Clock: clk}).New(context.Background(), reg)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		svc, ok := instance.(*service)
+		if !ok || svc == nil {
+			t.Fatalf("New instance = %T, want *service", instance)
+		}
+		if svc.topicSource != peerService {
+			t.Fatalf("topicSource = %#v, want injected peers service", svc.topicSource)
+		}
+
+		ctx, _ := withCall(context.Background(), "key-peer-1")
+		out, err := svc.handleRegister(ctx, sessionRegisterRequest{Name: "engineer-1"})
+		if err != nil {
+			t.Fatalf("handleRegister: %v", err)
+		}
+		requireTopic(t, out, topic)
+		if peerService.callCount() != 1 {
+			t.Fatalf("Topic calls after register = %d, want 1", peerService.callCount())
+		}
+
+		ctx, _ = withCall(context.Background(), "key-peer-1")
+		out, err = svc.handleRename(ctx, sessionRenameRequest{To: "engineer-9"})
+		if err != nil {
+			t.Fatalf("handleRename: %v", err)
+		}
+		requireTopic(t, out, topic)
+		if peerService.callCount() != 2 {
+			t.Fatalf("Topic calls after rename = %d, want 2", peerService.callCount())
+		}
+	})
+
+	t.Run("missing peer service token", func(t *testing.T) {
+		handle := dbtest.Open(t, Module(Options{Clock: clk}))
+		reg := newRegistry(handle, nil)
+		instance, err := Module(Options{Clock: clk}).New(context.Background(), reg)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		svc, ok := instance.(*service)
+		if !ok || svc == nil {
+			t.Fatalf("New instance = %T, want *service", instance)
+		}
+		if svc.topicSource != nil {
+			t.Fatalf("topicSource = %#v, want nil without peers token", svc.topicSource)
+		}
+
+		ctx, _ := withCall(context.Background(), "key-peer-1")
+		out, err := svc.handleRegister(ctx, sessionRegisterRequest{Name: "engineer-1"})
+		if err != nil {
+			t.Fatalf("handleRegister: %v", err)
+		}
+		requireResponsePeersTopicAbsent(t, out)
+
+		ctx, _ = withCall(context.Background(), "key-peer-1")
+		out, err = svc.handleRename(ctx, sessionRenameRequest{To: "engineer-9"})
+		if err != nil {
+			t.Fatalf("handleRename: %v", err)
+		}
+		requireResponsePeersTopicAbsent(t, out)
+	})
 }
 
 func requireResponsePeersTopicAbsent(t *testing.T, out sessionResponse) {

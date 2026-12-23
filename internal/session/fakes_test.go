@@ -11,6 +11,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/peers"
 )
 
 type fakeLocateCall struct {
@@ -226,6 +227,25 @@ func (f *fakeTopicSource) setFunc(fn func() string) {
 	f.mu.Lock()
 	f.fn = fn
 	f.mu.Unlock()
+}
+
+type fakePeersService struct {
+	*fakeTopicSource
+}
+
+var _ peers.Service = (*fakePeersService)(nil)
+
+func newFakePeersService(topic string) *fakePeersService {
+	return &fakePeersService{fakeTopicSource: newFakeTopicSource(topic)}
+}
+
+func (f *fakePeersService) Registered() bool    { return false }
+func (f *fakePeersService) OnRegistered(func()) {}
+func (f *fakePeersService) Members(context.Context) ([]string, error) {
+	return nil, peers.ErrNotRegistered
+}
+func (f *fakePeersService) Send(context.Context, string, string) error {
+	return peers.ErrNotRegistered
 }
 
 type fakeDatabase struct {
