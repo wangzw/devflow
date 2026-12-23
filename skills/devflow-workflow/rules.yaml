@@ -26,14 +26,14 @@ within:
   - {after: returned, expect: [started], limit: 30m, tell: [assignee]}
   - {after: returned, expect: [started], limit: 1h, tell: [owner]}
 
-  - {after: approved, expect: [boarded, completed], limit: 30m, tell: [assignee]}
-  - {after: approved, expect: [boarded, completed], limit: 1h, tell: [owner]}
+  - {after: approved, expect: [boarded, completed], limit: 10m, tell: [assignee]}
+  - {after: approved, expect: [boarded, completed], limit: 20m, tell: [owner]}
 
   - {after: boarded, expect: [landed, unboarded], limit: 3x, at-least: 1h, tell: [assignee]}
   - {after: boarded, expect: [landed, unboarded], limit: 6x, at-least: 2h, tell: [owner]}
 
-  - {after: unboarded, expect: [started, boarded], limit: 30m, tell: [assignee]}
-  - {after: unboarded, expect: [started, boarded], limit: 1h, tell: [owner]}
+  - {after: unboarded, expect: [started, boarded], limit: 10m, tell: [assignee]}
+  - {after: unboarded, expect: [started, boarded], limit: 20m, tell: [owner]}
 
   - {after: children-ended, kind: task, expect: [completed], limit: 1h, tell: [owner]}
 
