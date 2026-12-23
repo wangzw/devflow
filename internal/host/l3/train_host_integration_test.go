@@ -1362,6 +1362,9 @@ func TestTrainHostLazyAuth(t *testing.T) {
 
 func trainIntegrationAssertDisabledBaseline(t *testing.T, f *trainFixture, ghMarker string) {
 	t.Helper()
+	// The lock records the listener address only after the host action finishes
+	// writing the fingerprint, so wait for that before reading it.
+	f.waitStartupLock(t, f.Process().cmd.Process.Pid)
 	trainIntegrationAssertDisabledRuntime(t, f, ghMarker)
 
 	dbPath := filepath.Join(f.dataDir, "state.db")
@@ -1570,6 +1573,9 @@ func TestTrainHostDefaultEnabledStartup(t *testing.T) {
 	}
 
 	f.Start()
+	// The lock records the listener address only after the host action finishes
+	// writing the fingerprint, so wait for that before reading the first-start value.
+	f.waitStartupLock(t, f.Process().cmd.Process.Pid)
 	dbPath := filepath.Join(f.dataDir, "state.db")
 	trainIntegrationAssertTrainTables(t, dbPath)
 	db := trainIntegrationOpenReadOnlyDB(t, dbPath)
