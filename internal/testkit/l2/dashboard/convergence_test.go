@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -93,6 +94,96 @@ type convergenceDecisionRowView struct {
 	Who           string `json:"who"`
 	By            string `json:"by"`
 	At            string `json:"at"`
+}
+
+type convergenceObserveFetchEntry struct {
+	Queued  int `json:"queued"`
+	Started int `json:"started"`
+	Settled int `json:"settled"`
+}
+
+type convergenceObserveFetchState struct {
+	Trains convergenceObserveFetchEntry `json:"trains"`
+	Report convergenceObserveFetchEntry `json:"report"`
+}
+
+func convergenceObserveFetchScript(hold bool) string {
+	holdLiteral := "false"
+	if hold {
+		holdLiteral = "true"
+	}
+	return fmt.Sprintf(`(() => {
+  if (globalThis.__devflowConvergenceObserveFetch) {
+    return;
+  }
+  const original = globalThis.fetch.bind(globalThis);
+  const state = {
+    trains: { queued: 0, started: 0, settled: 0 },
+    report: { queued: 0, started: 0, settled: 0 },
+  };
+  let release = null;
+  const gate = %s ? new Promise((resolve) => { release = resolve; }) : null;
+  globalThis.__devflowConvergenceObserveFetch = state;
+  globalThis.__devflowConvergenceObserveRelease = () => {
+    if (release !== null) {
+      release();
+      release = null;
+    }
+  };
+  function endpoint(url) {
+    let path = "";
+    try {
+      path = new URL(url, globalThis.location.href).pathname;
+    } catch (_) {
+      return "";
+    }
+    if (path === "/api/v1/observe/trains") return "trains";
+    if (path === "/api/v1/observe/report") return "report";
+    return "";
+  }
+  globalThis.fetch = (...args) => {
+    const input = args[0];
+    const url = typeof input === "string" ? input : (input && input.url ? input.url : "");
+    const key = endpoint(url);
+    if (key === "") {
+      return original(...args);
+    }
+    const entry = state[key];
+    entry.queued += 1;
+    const start = () => {
+      entry.started += 1;
+      const pending = original(...args);
+      const done = () => {
+        entry.settled += 1;
+      };
+      pending.then(done, done);
+      return pending;
+    };
+    return gate === null ? start() : gate.then(start);
+  };
+})();`, holdLiteral)
+}
+
+func convergenceObserveFetch(t *testing.T, ctx context.Context) convergenceObserveFetchState {
+	t.Helper()
+	return pageEval[convergenceObserveFetchState](t, ctx, `(() => {
+  const state = globalThis.__devflowConvergenceObserveFetch;
+  return state ? { trains: state.trains, report: state.report } : {
+    trains: { queued: 0, started: 0, settled: 0 },
+    report: { queued: 0, started: 0, settled: 0 },
+  };
+})()`)
+}
+
+func convergenceWaitInitialObserveRequests(t *testing.T, ctx context.Context) {
+	t.Helper()
+	pageWait(t, ctx, 10*time.Second, "initial observe requests started and settled", `(() => {
+  const state = globalThis.__devflowConvergenceObserveFetch;
+  return Boolean(state &&
+    state.trains.started === 1 && state.trains.settled === 1 &&
+    state.report.started === 1 && state.report.settled === 1);
+})()`)
+	pageNextFrames(t, ctx)
 }
 
 // TestPageConvergence checks real anomaly history and dismissal decisions from
@@ -427,9 +518,11 @@ func TestPageConvergence(t *testing.T) {
 	ctx := browser.New(t, browser.WithManualTimers())
 	pageSetBrowserTimezone(t, ctx, pageBrowserTimezone)
 	requests := pageListenRequests(t, ctx)
+	pageInstallScriptOnNewDocument(t, ctx, convergenceObserveFetchScript(false))
 	pageNavigate(t, ctx, h.URL()+"/?project="+url.QueryEscape(dataApp))
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
 	pageNextFrames(t, ctx)
+	convergenceWaitInitialObserveRequests(t, ctx)
 	loadedRequests := requests.snapshot()
 	if len(loadedRequests) == 0 {
 		t.Fatal("convergence: the browser recorded no requests")
@@ -959,5 +1052,76 @@ func TestPageConvergence(t *testing.T) {
 	h.Settle()
 	if afterLedger := string(pageShowRaw(t, architect)); afterLedger != beforeLedger {
 		t.Fatalf("convergence: ledger.show changed after page interactions\nbefore: %s\nafter: %s", beforeLedger, afterLedger)
+	}
+}
+
+// TestPageConvergenceDelayedInitialObserveRefresh checks that interactions are
+// not charged for the initial fleet and report observe requests when they start
+// after the page reaches status ok.
+func TestPageConvergenceDelayedInitialObserveRefresh(t *testing.T) {
+	h := pageStartHarness(t)
+	architect := h.Session(pageProject, "architect-a")
+	engineer := h.Session(pageProject, "engineer-1")
+	unit := pageCreateUnit(t, architect, "delayed observe unit")
+	pageRecordEvents(t, architect, "dispatched", []int64{unit}, map[string]any{"assignee": "engineer-1"})
+	pageRecordEvents(t, engineer, "started", []int64{unit}, nil)
+	h.Settle()
+
+	ctx := browser.New(t, browser.WithManualTimers())
+	pageSetBrowserTimezone(t, ctx, pageBrowserTimezone)
+	requests := pageListenRequests(t, ctx)
+	pageInstallScriptOnNewDocument(t, ctx, convergenceObserveFetchScript(true))
+	pageNavigate(t, ctx, h.URL()+"/?project="+url.QueryEscape(pageProject))
+	pageWaitStatus(t, ctx, 10*time.Second, "ok")
+	pageNextFrames(t, ctx)
+
+	pageWait(t, ctx, 10*time.Second, "initial observe requests queued behind fixture gate", `(() => {
+  const state = globalThis.__devflowConvergenceObserveFetch;
+  return Boolean(state && state.trains.queued === 1 && state.report.queued === 1);
+})()`)
+	queued := convergenceObserveFetch(t, ctx)
+	if queued.Trains.Started != 0 || queued.Report.Started != 0 || queued.Trains.Settled != 0 || queued.Report.Settled != 0 {
+		t.Fatalf("convergence: delayed observe requests started before release: %+v", queued)
+	}
+	observeCounts := func(entries []pageRequest) (trains, report int) {
+		for _, entry := range entries {
+			parsed, err := url.Parse(entry.URL)
+			if err != nil {
+				t.Fatalf("convergence: parsing request URL %q: %v", entry.URL, err)
+			}
+			switch parsed.Path {
+			case "/api/v1/observe/trains":
+				trains++
+			case "/api/v1/observe/report":
+				report++
+			}
+		}
+		return trains, report
+	}
+	if trains, report := observeCounts(requests.snapshot()); trains != 0 || report != 0 {
+		t.Fatalf("convergence: delayed observe requests were sent before release: trains=%d report=%d", trains, report)
+	}
+
+	if !pageEval[bool](t, ctx, `(() => { globalThis.__devflowConvergenceObserveRelease(); return true; })()`) {
+		t.Fatal("convergence: releasing delayed observe requests failed")
+	}
+	convergenceWaitInitialObserveRequests(t, ctx)
+	loadedRequests := requests.snapshot()
+	if trains, report := observeCounts(loadedRequests); trains != 1 || report != 1 {
+		t.Fatalf("convergence: baseline captured before delayed observe refresh settled: trains=%d report=%d", trains, report)
+	}
+
+	if !pageEval[bool](t, ctx, `(() => {
+  const toggle = document.querySelector("#decisions > h2 > .section-toggle");
+  if (!toggle) return false;
+  toggle.click();
+  return true;
+})()`) {
+		t.Fatal("convergence: cannot click decisions toggle")
+	}
+	pageNextFrames(t, ctx)
+	finalRequests := requests.snapshot()
+	if len(finalRequests) != len(loadedRequests) {
+		t.Errorf("convergence: page interactions sent %d new requests: %+v", len(finalRequests)-len(loadedRequests), finalRequests[len(loadedRequests):])
 	}
 }
