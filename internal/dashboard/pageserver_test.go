@@ -45,7 +45,17 @@ func servePage(t *testing.T, api http.Handler) string {
 }
 
 func serveReplayPage(w http.ResponseWriter, r *http.Request) bool {
-	if r.URL.Path != "/replay" && r.URL.Path != "/replay/" {
+	if r.URL.Path == "/replay" {
+		location := "/replay/"
+		if query := r.URL.RawQuery; query != "" {
+			location += "?" + query
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Location", location)
+		w.WriteHeader(http.StatusMovedPermanently)
+		return true
+	}
+	if r.URL.Path != "/replay/" {
 		return false
 	}
 	page, err := fs.ReadFile(WebFS(), "replay/index.html")

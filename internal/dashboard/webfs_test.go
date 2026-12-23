@@ -1170,13 +1170,13 @@ func TestWebFSServePage(t *testing.T) {
 	})
 	base := servePage(t, api)
 
-	get := func(t *testing.T, method, path string) (*http.Response, string) {
+	getWith := func(t *testing.T, client *http.Client, method, path string) (*http.Response, string) {
 		t.Helper()
 		req, err := http.NewRequest(method, base+path, nil)
 		if err != nil {
 			t.Fatalf("new request: %v", err)
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatalf("%s %s: %v", method, path, err)
 		}
@@ -1194,6 +1194,10 @@ func TestWebFSServePage(t *testing.T) {
 			t.Errorf("%s %s X-Content-Type-Options = %q", method, path, got)
 		}
 		return resp, string(body)
+	}
+	get := func(t *testing.T, method, path string) (*http.Response, string) {
+		t.Helper()
+		return getWith(t, http.DefaultClient, method, path)
 	}
 
 	resp, body := get(t, http.MethodGet, "/")
@@ -1218,17 +1222,75 @@ func TestWebFSServePage(t *testing.T) {
 	}
 
 	replayPage := string(readReplayIndex(t))
-	for _, path := range []string{"/replay/", "/replay"} {
-		resp, body = get(t, http.MethodGet, path)
-		if resp.StatusCode != http.StatusOK {
-			t.Errorf("GET %s status = %d, want 200", path, resp.StatusCode)
-		}
-		if got := resp.Header.Get("Cache-Control"); got != "no-cache" {
-			t.Errorf("GET %s Cache-Control = %q, want no-cache", path, got)
-		}
-		if body != replayPage {
-			t.Errorf("GET %s body is not the replay page: %q", path, body)
-		}
+	resp, body = get(t, http.MethodGet, "/replay/")
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /replay/ status = %d, want 200", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Cache-Control"); got != "no-cache" {
+		t.Errorf("GET /replay/ Cache-Control = %q, want no-cache", got)
+	}
+	if body != replayPage {
+		t.Errorf("GET /replay/ body is not the replay page: %q", body)
+	}
+
+	// The default client follows the redirect from /replay to the replay page,
+	// matching browser and bookmark behavior.
+	resp, body = get(t, http.MethodGet, "/replay")
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /replay (following redirect) status = %d, want 200", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Cache-Control"); got != "no-cache" {
+		t.Errorf("GET /replay (following redirect) Cache-Control = %q, want no-cache", got)
+	}
+	if body != replayPage {
+		t.Errorf("GET /replay (following redirect) body is not the replay page: %q", body)
+	}
+
+	noRedirect := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, body = getWith(t, noRedirect, http.MethodGet, "/replay")
+	if resp.StatusCode != http.StatusMovedPermanently {
+		t.Errorf("GET /replay status = %d, want 301", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Location"); got != "/replay/" {
+		t.Errorf("GET /replay Location = %q, want /replay/", got)
+	}
+	if got := resp.Header.Get("Cache-Control"); got != "no-cache" {
+		t.Errorf("GET /replay Cache-Control = %q, want no-cache", got)
+	}
+	if body != "" {
+		t.Errorf("GET /replay body = %q, want empty", body)
+	}
+
+	resp, _ = getWith(t, noRedirect, http.MethodGet, "/replay?project=example%2Fapp")
+	if resp.StatusCode != http.StatusMovedPermanently {
+		t.Errorf("GET /replay?project=example%%2Fapp status = %d, want 301", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Location"); got != "/replay/?project=example%2Fapp" {
+		t.Errorf("GET /replay?project=example%%2Fapp Location = %q, want /replay/?project=example%%2Fapp", got)
+	}
+
+	// servePage registers GET only, so HEAD /replay is covered by calling
+	// serveReplayPage directly.
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodHead, "/replay", nil)
+	if !serveReplayPage(recorder, request) {
+		t.Fatal("serveReplayPage did not handle HEAD /replay")
+	}
+	if recorder.Code != http.StatusMovedPermanently {
+		t.Errorf("HEAD /replay status = %d, want 301", recorder.Code)
+	}
+	if got := recorder.Header().Get("Location"); got != "/replay/" {
+		t.Errorf("HEAD /replay Location = %q, want /replay/", got)
+	}
+	if got := recorder.Header().Get("Cache-Control"); got != "no-cache" {
+		t.Errorf("HEAD /replay Cache-Control = %q, want no-cache", got)
+	}
+	if recorder.Body.Len() != 0 {
+		t.Errorf("HEAD /replay body = %q, want empty", recorder.Body.String())
 	}
 
 	for _, asset := range []string{"/app.js", "/render.js", "/trend.js", "/trains.js", "/style.css", "/replay/app.js", "/replay/style.css"} {
