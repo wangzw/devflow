@@ -1432,3 +1432,9 @@ func TestReadEventsSixteenEventKindsAndInternalColumns(t *testing.T) {
 		t.Errorf("target_capacity_available JSON includes branch: %s", capacityRaw)
 	}
 }
+
+// TestReadEventsMethodExpressions freezes the I-11 Service method signatures.
+func TestReadEventsMethodExpressions(t *testing.T) {
+	var _ func(*Service, context.Context, StatusRequest) (StatusResponse, int64, error) = (*Service).StatusWithCursor
+	var _ func(*Service, context.Context, EventsQuery) (EventsPage, error) = (*Service).ReadEvents
+}
