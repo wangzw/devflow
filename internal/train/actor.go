@@ -395,9 +395,14 @@ func (a *targetActor) commitWithHooks(ctx context.Context, fn func(tx *gorm.DB, 
 		var events []Event
 		var cursor int64
 		err := a.s.db.Transaction(func(tx *gorm.DB) error {
+			beforeTarget, err := readTargetUnavailableBaseTx(a.s.store, tx, a.repo, a.target)
+			if err != nil {
+				return err
+			}
 			if err := fn(tx, batch); err != nil {
 				return err
 			}
+			var capacityAt time.Time
 			if batch.recheckCapacity {
 				at := a.s.clockNow()
 				for i := len(batch.drafts) - 1; i >= 0; i-- {
@@ -406,11 +411,18 @@ func (a *targetActor) commitWithHooks(ctx context.Context, fn func(tx *gorm.DB, 
 						break
 					}
 				}
+				capacityAt = at
 				if err := a.s.recheckCapacityTx(tx, a.repo, a.target, batch, at); err != nil {
 					return err
 				}
 			}
-			var err error
+			afterTarget, err := readTargetUnavailableBaseTx(a.s.store, tx, a.repo, a.target)
+			if err != nil {
+				return err
+			}
+			if err := a.s.store.recordTargetUnavailableTx(tx, a.repo, a.target, beforeTarget, afterTarget, batch, capacityAt, a.s.clockNow()); err != nil {
+				return err
+			}
 			events, cursor, err = a.s.store.appendEventsWithSession(tx, a.repo, a.target, batch.drafts, batch.actorSessionID)
 			return err
 		})
