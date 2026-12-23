@@ -3,6 +3,7 @@ package notify
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"runtime"
@@ -1278,5 +1279,539 @@ func TestProcessorChangesQueriesUseOneTransaction(t *testing.T) {
 	}
 	if m.db.Statement != nil && ledgerQuery.handle.Statement.ConnPool == m.db.Statement.ConnPool {
 		t.Fatal("Changes received the pool connection instead of a read transaction")
+	}
+}
+
+func processorShelvedRows(t *testing.T, db *gorm.DB) []ShelvedChange {
+	t.Helper()
+	rows, err := (&module{}).Shelved(db)
+	if err != nil {
+		t.Fatalf("read shelved rows: %v", err)
+	}
+	return rows
+}
+
+func processorRetryDelay(failures int) time.Duration {
+	delay := time.Second
+	for i := 1; i < failures; i++ {
+		if delay >= time.Minute/2 {
+			return time.Minute
+		}
+		delay *= 2
+	}
+	return delay
+}
+
+// TestProcessorShelvesAfterStrictlyTenMinutes checks a change retries at ten
+// minutes and is shelved on the next failure strictly after ten minutes.
+func TestProcessorShelvesAfterStrictlyTenMinutes(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	sentinel := errors.New("handler failed")
+
+	h := newTestHandler()
+	h.ledgerFn = func(ledger.Change) error { return sentinel }
+	m := e.newModule(e.clock)
+	p := newProcessor(m, h)
+	change := ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated}
+	next := nextChange{
+		key:    changeKey{stream: streamLedger, seq: change.Seq},
+		at:     change.At,
+		ledger: change,
+	}
+
+	if err := p.applyChecked(t.Context(), next); !errors.Is(err, sentinel) {
+		t.Fatalf("first failure error = %v, want it to wrap %v", err, sentinel)
+	}
+	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+		t.Fatalf("shelved after first failure = %+v, want none", rows)
+	}
+
+	e.clock.Reset(base.Add(10 * time.Minute))
+	if err := p.applyChecked(t.Context(), next); !errors.Is(err, sentinel) {
+		t.Fatalf("failure at exactly ten minutes = %v, want it to wrap %v", err, sentinel)
+	}
+	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+		t.Fatalf("shelved at exactly ten minutes = %+v, want none", rows)
+	}
+
+	attemptAt := base.Add(10*time.Minute + time.Nanosecond)
+	e.clock.Reset(attemptAt)
+	if err := p.applyChecked(t.Context(), next); err != nil {
+		t.Fatalf("failure after ten minutes = %v, want shelved", err)
+	}
+	rows := processorShelvedRows(t, e.db)
+	if len(rows) != 1 {
+		t.Fatalf("shelved after ten minutes = %+v, want one row", rows)
+	}
+	want := ShelvedChange{
+		Project:       0,
+		Source:        streamLedger,
+		Seq:           1,
+		Attempts:      1,
+		LastError:     sentinel.Error(),
+		FirstFailedAt: attemptAt,
+		LastFailedAt:  attemptAt,
+	}
+	if rows[0] != want {
+		t.Fatalf("shelved row = %+v, want %+v", rows[0], want)
+	}
+	e.requirePosition(t, streamLedger, 1)
+	if got := processorNotices(t, e.db); len(got) != 0 {
+		t.Fatalf("notifications = %+v, want none", got)
+	}
+}
+
+// TestProcessorShelvesFailingChangeAndContinues checks a repeatedly failing
+// change is shelved after ten minutes without a notification and later changes
+// from both sources continue in order.
+func TestProcessorShelvesFailingChangeAndContinues(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	e.led.putChange(ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated})
+	e.led.putChange(ledger.Change{Seq: 2, At: base.Add(time.Minute), Kind: ledger.ChangeItemUpdated})
+	e.ext.putChange(external.Change{Seq: 1, ProjectID: 1, At: base.Add(30 * time.Second), Kind: external.ChangeTargetMoved})
+
+	h := newTestHandler()
+	h.ledgerFn = func(c ledger.Change) error {
+		if c.Seq == 1 {
+			return errors.New("processing failed")
+		}
+		return nil
+	}
+	m := e.newModule(e.clock)
+	e.start(m, h)
+
+	for attempt := 1; attempt <= 16; attempt++ {
+		call := nextProcessorCall(t, h)
+		if call.stream != streamLedger || call.seq != 1 {
+			t.Fatalf("attempt %d handled %+v, want ledger change 1", attempt, call)
+		}
+		if attempt == 16 {
+			break
+		}
+		waitProcessorFor(t, "idle while waiting for retry", m.Idle)
+		requireNoProcessorCall(t, h)
+		if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+			t.Fatalf("attempt %d shelved before ten minutes: %+v", attempt, rows)
+		}
+		delay := processorRetryDelay(attempt)
+		e.clock.Advance(delay - time.Millisecond)
+		requireNoProcessorCall(t, h)
+		e.clock.Advance(time.Millisecond)
+	}
+
+	if call := nextProcessorCall(t, h); call.stream != streamExternal || call.seq != 1 {
+		t.Fatalf("first change after shelving = %+v, want external change 1", call)
+	}
+	if call := nextProcessorCall(t, h); call.stream != streamLedger || call.seq != 2 {
+		t.Fatalf("second change after shelving = %+v, want ledger change 2", call)
+	}
+	waitProcessorFor(t, "idle after later changes", m.Idle)
+
+	rows := processorShelvedRows(t, e.db)
+	if len(rows) != 1 {
+		t.Fatalf("shelved rows = %+v, want one row", rows)
+	}
+	if rows[0].Source != streamLedger || rows[0].Seq != 1 || rows[0].Attempts != 1 ||
+		rows[0].LastError != "processing failed" {
+		t.Fatalf("shelved row = %+v, want ledger 1 attempts 1 with processing failed", rows[0])
+	}
+	if !rows[0].FirstFailedAt.Equal(e.clock.Now()) || !rows[0].LastFailedAt.Equal(e.clock.Now()) {
+		t.Fatalf("shelved times = %v, %v, want %v", rows[0].FirstFailedAt, rows[0].LastFailedAt, e.clock.Now())
+	}
+	e.requirePosition(t, streamLedger, 2)
+	e.requirePosition(t, streamExternal, 1)
+	if got := processorNotices(t, e.db); len(got) != 0 {
+		t.Fatalf("notifications = %+v, want none", got)
+	}
+}
+
+// TestProcessorPanicFailureCanBeShelved checks a panic is counted as a failure
+// and, strictly after ten minutes, is shelved while its stack is logged naming
+// the change.
+func TestProcessorPanicFailureCanBeShelved(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	h := newTestHandler()
+	h.ledgerFn = func(ledger.Change) error { panic("handler panicked") }
+	m := e.newModule(e.clock)
+	logs := &lockedBuffer{}
+	m.logger = slog.New(slog.NewTextHandler(logs, nil))
+	p := newProcessor(m, h)
+	change := ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated}
+	next := nextChange{
+		key:    changeKey{stream: streamLedger, seq: change.Seq},
+		at:     change.At,
+		ledger: change,
+	}
+
+	func() {
+		defer func() {
+			r := recover()
+			if r == nil {
+				t.Fatal("first panic was not re-raised")
+			}
+			if !strings.Contains(fmt.Sprint(r), "ledger change 1") {
+				t.Fatalf("panic = %v, want it to name ledger change 1", r)
+			}
+		}()
+		_ = p.applyChecked(t.Context(), next)
+	}()
+	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+		t.Fatalf("shelved after first panic = %+v, want none", rows)
+	}
+
+	attemptAt := base.Add(10*time.Minute + time.Second)
+	e.clock.Reset(attemptAt)
+	if err := p.applyChecked(t.Context(), next); err != nil {
+		t.Fatalf("panic after ten minutes returned %v, want shelved", err)
+	}
+	rows := processorShelvedRows(t, e.db)
+	if len(rows) != 1 || rows[0].Source != streamLedger || rows[0].Seq != 1 ||
+		rows[0].Attempts != 1 || rows[0].LastError != "handler panicked" {
+		t.Fatalf("shelved rows after panic = %+v, want ledger 1 attempts 1", rows)
+	}
+	e.requirePosition(t, streamLedger, 1)
+	logged := logs.String()
+	if !strings.Contains(logged, "ledger change 1") || !strings.Contains(logged, "stack=") {
+		t.Fatalf("shelved panic log = %q, want change name and stack", logged)
+	}
+}
+
+// TestProcessorShelvesPanicAndContinues checks a panicking change shelved after
+// ten minutes no longer blocks later changes.
+func TestProcessorShelvesPanicAndContinues(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	e.led.putChange(ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated})
+	e.led.putChange(ledger.Change{Seq: 2, At: base.Add(time.Second), Kind: ledger.ChangeItemUpdated})
+	h := newTestHandler()
+	h.ledgerFn = func(c ledger.Change) error {
+		if c.Seq == 1 {
+			panic("handler panicked")
+		}
+		return nil
+	}
+	m := e.newModule(e.clock)
+	e.start(m, h)
+
+	for attempt := 1; attempt <= 16; attempt++ {
+		call := nextProcessorCall(t, h)
+		if call.stream != streamLedger || call.seq != 1 {
+			t.Fatalf("attempt %d handled %+v, want ledger change 1", attempt, call)
+		}
+		if attempt == 16 {
+			break
+		}
+		waitProcessorFor(t, "idle while waiting for retry after panic", m.Idle)
+		requireNoProcessorCall(t, h)
+		delay := processorRetryDelay(attempt)
+		e.clock.Advance(delay - time.Millisecond)
+		requireNoProcessorCall(t, h)
+		e.clock.Advance(time.Millisecond)
+	}
+	if call := nextProcessorCall(t, h); call.stream != streamLedger || call.seq != 2 {
+		t.Fatalf("change after panic shelving = %+v, want ledger change 2", call)
+	}
+	waitProcessorFor(t, "idle after panic shelving", m.Idle)
+	rows := processorShelvedRows(t, e.db)
+	if len(rows) != 1 || rows[0].Source != streamLedger || rows[0].Seq != 1 {
+		t.Fatalf("shelved rows = %+v, want ledger 1", rows)
+	}
+	e.requirePosition(t, streamLedger, 2)
+}
+
+type failOnceHandler struct {
+	handler
+	failed atomic.Bool
+}
+
+func (h *failOnceHandler) ledgerChange(tx *gorm.DB, c ledger.Change) error {
+	if h.failed.CompareAndSwap(false, true) {
+		return errors.New("temporary failure")
+	}
+	return h.handler.ledgerChange(tx, c)
+}
+
+func (h *failOnceHandler) externalChange(tx *gorm.DB, c external.Change) error {
+	return h.handler.externalChange(tx, c)
+}
+
+// TestProcessorShelvingRecoveryWithinTenMinutes checks a change that recovers
+// after a failure is processed normally without a shelved row or delayed
+// metadata.
+func TestProcessorShelvingRecoveryWithinTenMinutes(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+	item := ledger.Item{
+		ID: 12, Parent: 9, Project: 2, Kind: ledger.KindUnit,
+		Title: "Use default on truncation", Issue: 41,
+		Owner: 30, Assignee: 40, Status: ledger.EventLanded,
+	}
+	e.led.putItem(item)
+	e.led.putEvents(item.ID, ledger.EventRecord{
+		ID: 301, Item: item.ID, At: base, Event: ledger.EventLanded,
+		Commit: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", ChangesStatus: true,
+	})
+	e.led.putChange(ledger.Change{
+		Seq: 1, Project: 2, Item: item.ID, Kind: ledger.ChangeEvent, Ref: 301, At: base,
+		Data: handleData(t, ledger.EventData{Event: ledger.EventLanded}),
+	})
+
+	m := e.newModule(e.clock)
+	h := &failOnceHandler{handler: newHandler(m)}
+	e.start(m, h)
+	waitProcessorFor(t, "first failure handled", func() bool {
+		return h.failed.Load()
+	})
+	waitProcessorFor(t, "idle while waiting for retry", m.Idle)
+	e.clock.Advance(time.Second)
+	waitProcessorFor(t, "recovered change processed", func() bool {
+		return e.positions(t)[streamLedger] == 1 && m.Idle()
+	})
+	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+		t.Fatalf("shelved rows after recovery = %+v, want none", rows)
+	}
+	notices := processorNotices(t, e.db)
+	if len(notices) == 0 {
+		t.Fatal("recovered change produced no notifications")
+	}
+	var data []string
+	if err := e.db.Raw("SELECT data FROM notifications").Scan(&data).Error; err != nil {
+		t.Fatalf("read notification data: %v", err)
+	}
+	for _, stored := range data {
+		if strings.Contains(stored, `"delayed"`) {
+			t.Fatalf("notification data = %s, want no delayed metadata", stored)
+		}
+	}
+}
+
+// TestProcessorShelvingRollsBackOnWriteFailure checks a shelving transaction
+// writes neither the shelved row nor the position when either write fails, and
+// keeps retrying the change until shelving commits.
+func TestProcessorShelvingRollsBackOnWriteFailure(t *testing.T) {
+	t.Parallel()
+	fault := dbtest.NewWriteFault()
+	faultModule := core.Module{
+		Name:      "test-notify-shelve-fault",
+		Resources: []any{fault.Plugin()},
+	}
+	e := newProcessorEnv(t, faultModule)
+	base := e.base
+	e.led.putChange(ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated})
+	e.led.putChange(ledger.Change{Seq: 2, At: base.Add(time.Second), Kind: ledger.ChangeItemUpdated})
+	h := newTestHandler()
+	h.ledgerFn = func(c ledger.Change) error {
+		if c.Seq == 1 {
+			return errors.New("handler failed")
+		}
+		return nil
+	}
+	m := e.newModule(e.clock)
+	p := newProcessor(m, h)
+	change := ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated}
+	next := nextChange{
+		key:    changeKey{stream: streamLedger, seq: change.Seq},
+		at:     change.At,
+		ledger: change,
+	}
+	if err := p.applyChecked(t.Context(), next); err == nil {
+		t.Fatal("initial failure returned nil error")
+	}
+	<-h.events
+	e.clock.Advance(10*time.Minute + time.Second)
+
+	m.background = []background{p}
+	m.Start(t.Context())
+	t.Cleanup(m.Stop)
+
+	fault.Arm(1)
+	if call := nextProcessorCall(t, h); call.stream != streamLedger || call.seq != 1 {
+		t.Fatalf("handled %+v, want ledger change 1", call)
+	}
+	waitProcessorFor(t, "idle after failed shelved insert", m.Idle)
+	requireNoProcessorCall(t, h)
+	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+		t.Fatalf("shelved rows after failed insert = %+v, want none", rows)
+	}
+	if got := e.positions(t)[streamLedger]; got != 0 {
+		t.Fatalf("ledger position after failed insert = %d, want 0", got)
+	}
+
+	fault.Arm(2)
+	e.clock.Advance(time.Second)
+	if call := nextProcessorCall(t, h); call.stream != streamLedger || call.seq != 1 {
+		t.Fatalf("handled %+v, want ledger change 1", call)
+	}
+	waitProcessorFor(t, "idle after failed position write", m.Idle)
+	requireNoProcessorCall(t, h)
+	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+		t.Fatalf("shelved rows after failed position write = %+v, want none", rows)
+	}
+	if got := e.positions(t)[streamLedger]; got != 0 {
+		t.Fatalf("ledger position after failed position write = %d, want 0", got)
+	}
+
+	fault.Arm(0)
+	e.clock.Advance(2 * time.Second)
+	if call := nextProcessorCall(t, h); call.stream != streamLedger || call.seq != 1 {
+		t.Fatalf("handled %+v, want ledger change 1", call)
+	}
+	if call := nextProcessorCall(t, h); call.stream != streamLedger || call.seq != 2 {
+		t.Fatalf("handled %+v, want ledger change 2 after shelving", call)
+	}
+	waitProcessorFor(t, "idle after shelving succeeds", m.Idle)
+	rows := processorShelvedRows(t, e.db)
+	if len(rows) != 1 || rows[0].Source != streamLedger || rows[0].Seq != 1 {
+		t.Fatalf("shelved rows = %+v, want ledger 1", rows)
+	}
+	e.requirePosition(t, streamLedger, 2)
+}
+
+// TestProcessorShelvingProjectAttribution checks shelved rows take the ledger
+// item project, fall back to zero when the item is missing or lookup fails,
+// and keep the external change project including zero.
+func TestProcessorShelvingProjectAttribution(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		stream  string
+		itemID  ledger.ItemID
+		project external.ProjectID
+		ext     external.ProjectID
+		setup   func(*processorEnv)
+		want    external.ProjectID
+	}{
+		{
+			name:   "ledger item project",
+			stream: streamLedger,
+			itemID: 12,
+			setup: func(e *processorEnv) {
+				e.led.putItem(ledger.Item{ID: 12, Project: 2})
+			},
+			want: 2,
+		},
+		{
+			name:   "ledger missing item",
+			stream: streamLedger,
+			itemID: 99,
+			want:   0,
+		},
+		{
+			name:   "ledger lookup error",
+			stream: streamLedger,
+			itemID: 12,
+			setup: func(e *processorEnv) {
+				e.led.putItem(ledger.Item{ID: 12, Project: 2})
+				e.led.setGetErr(errors.New("ledger lookup failed"))
+			},
+			want: 0,
+		},
+		{
+			name:   "external project",
+			stream: streamExternal,
+			ext:    5,
+			want:   5,
+		},
+		{
+			name:   "external zero project",
+			stream: streamExternal,
+			ext:    0,
+			setup:  func(*processorEnv) {},
+			want:   0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newProcessorEnv(t)
+			if tc.setup != nil {
+				tc.setup(e)
+			}
+			m := e.newModule(e.clock)
+			h := newTestHandler()
+			h.ledgerFn = func(ledger.Change) error { return errors.New("handler failed") }
+			h.externalFn = func(external.Change) error { return errors.New("handler failed") }
+			p := newProcessor(m, h)
+			var next nextChange
+			if tc.stream == streamLedger {
+				c := ledger.Change{Seq: 4, Item: tc.itemID, At: e.base, Kind: ledger.ChangeItemUpdated}
+				next = nextChange{key: changeKey{stream: streamLedger, seq: c.Seq}, at: c.At, ledger: c}
+			} else {
+				c := external.Change{Seq: 7, ProjectID: tc.ext, At: e.base, Kind: external.ChangeTargetMoved}
+				next = nextChange{key: changeKey{stream: streamExternal, seq: c.Seq}, at: c.At, external: c}
+			}
+			if err := p.applyChecked(t.Context(), next); err == nil {
+				t.Fatal("initial failure returned nil error")
+			}
+			e.clock.Advance(10*time.Minute + time.Second)
+			if err := p.applyChecked(t.Context(), next); err != nil {
+				t.Fatalf("shelving call returned %v, want nil", err)
+			}
+			rows := processorShelvedRows(t, e.db)
+			if len(rows) != 1 {
+				t.Fatalf("shelved rows = %+v, want one row", rows)
+			}
+			if rows[0].Project != tc.want || rows[0].Source != tc.stream || rows[0].Seq != next.key.seq {
+				t.Fatalf("shelved row = %+v, want project %d source %s seq %d",
+					rows[0], tc.want, tc.stream, next.key.seq)
+			}
+		})
+	}
+}
+
+// TestProcessorShelvingResetsFirstFailureOnRestart checks a new processor
+// starts the ten-minute failure window from its own first failure.
+func TestProcessorShelvingResetsFirstFailureOnRestart(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	h := newTestHandler()
+	h.ledgerFn = func(ledger.Change) error { return errors.New("handler failed") }
+	change := ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated}
+	next := nextChange{
+		key:    changeKey{stream: streamLedger, seq: change.Seq},
+		at:     change.At,
+		ledger: change,
+	}
+	first := newProcessor(e.newModule(e.clock), h)
+	if err := first.applyChecked(t.Context(), next); err == nil {
+		t.Fatal("first processor failure returned nil error")
+	}
+
+	e.clock.Advance(20 * time.Minute)
+	second := newProcessor(e.newModule(e.clock), h)
+	if err := second.applyChecked(t.Context(), next); err == nil {
+		t.Fatal("restarted processor first failure returned nil error")
+	}
+	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+		t.Fatalf("shelved after restart = %+v, want none", rows)
+	}
+	e.clock.Advance(10 * time.Minute)
+	if err := second.applyChecked(t.Context(), next); err == nil {
+		t.Fatalf("failure exactly ten minutes after restart returned nil")
+	}
+	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+		t.Fatalf("shelved exactly ten minutes after restart = %+v, want none", rows)
+	}
+	e.clock.Advance(time.Nanosecond)
+	if err := second.applyChecked(t.Context(), next); err != nil {
+		t.Fatalf("failure after ten minutes from restart returned %v, want nil", err)
+	}
+	rows := processorShelvedRows(t, e.db)
+	if len(rows) != 1 {
+		t.Fatalf("shelved rows after restart window = %+v, want one row", rows)
+	}
+	if !rows[0].FirstFailedAt.Equal(base.Add(30*time.Minute+time.Nanosecond)) ||
+		!rows[0].LastFailedAt.Equal(base.Add(30*time.Minute+time.Nanosecond)) {
+		t.Fatalf("shelved times = %v, %v, want %v", rows[0].FirstFailedAt, rows[0].LastFailedAt, base.Add(30*time.Minute+time.Nanosecond))
 	}
 }
