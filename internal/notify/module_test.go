@@ -163,19 +163,32 @@ func appliedNotifyMigrations(t *testing.T, handle *gorm.DB) []string {
 	return out
 }
 
-// TestMigrationCreatesTables checks that the notify migrations create the four
+// notifyMigrationsBeforeReads drops N1's optional 0004 migration so assertions
+// do not depend on whether it has landed.
+func notifyMigrationsBeforeReads(files []string) []string {
+	out := make([]string, 0, len(files))
+	for _, file := range files {
+		if file == "0004_notify_reads.sql" {
+			continue
+		}
+		out = append(out, file)
+	}
+	return out
+}
+
+// TestMigrationCreatesTables checks that the notify migrations create the five
 // tables with their constraints, non-reused numbers, recipient cascade, allowed
-// position streams and empty shelved-change table.
+// position streams, empty shelved-change table and upgrade marker.
 func TestMigrationCreatesTables(t *testing.T) {
 	t.Parallel()
 	handle := dbtest.Open(t, Module(Options{}))
 	db := handle.WithContext(t.Context())
 
-	if got, want := appliedNotifyMigrations(t, db), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql"}; !slices.Equal(got, want) {
+	if got, want := notifyMigrationsBeforeReads(appliedNotifyMigrations(t, db)), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql"}; !slices.Equal(got, want) {
 		t.Errorf("applied notify migrations = %v, want %v", got, want)
 	}
 
-	for _, table := range []string{"notifications", "notification_recipients", "notify_positions", "notify_shelved"} {
+	for _, table := range []string{"notifications", "notification_recipients", "notify_positions", "notify_shelved", "notify_issue_marks"} {
 		if !db.Migrator().HasTable(table) {
 			t.Errorf("table %q was not created", table)
 		}
@@ -352,7 +365,7 @@ func TestMigrationCreatesTables(t *testing.T) {
 			t.Errorf("notify_shelved.%s notnull = %d, want 1", name, col.NotNull)
 		}
 	}
-	for _, table := range []string{"notify_positions", "notify_shelved"} {
+	for _, table := range []string{"notify_positions", "notify_shelved", "notify_issue_marks"} {
 		var foreignKeys []struct {
 			From  string `gorm:"column:from"`
 			Table string `gorm:"column:table"`
@@ -363,6 +376,43 @@ func TestMigrationCreatesTables(t *testing.T) {
 		if len(foreignKeys) != 0 {
 			t.Errorf("%s foreign keys = %+v, want none", table, foreignKeys)
 		}
+	}
+
+	marks := readColumns(t, db, "notify_issue_marks")
+	if len(marks) != 3 {
+		t.Errorf("notify_issue_marks has %d columns, want 3: %v", len(marks), marks)
+	}
+	if got := marks["project_id"].PK; got != 1 {
+		t.Errorf("notify_issue_marks.project_id pk = %d, want 1", got)
+	}
+	if got := marks["issue"].PK; got != 2 {
+		t.Errorf("notify_issue_marks.issue pk = %d, want 2", got)
+	}
+	if got := marks["seq"].PK; got != 0 {
+		t.Errorf("notify_issue_marks.seq pk = %d, want 0", got)
+	}
+	for _, name := range []string{"project_id", "issue", "seq"} {
+		col, ok := marks[name]
+		if !ok {
+			t.Errorf("notify_issue_marks has no column %q", name)
+			continue
+		}
+		if col.NotNull != 1 {
+			t.Errorf("notify_issue_marks.%s notnull = %d, want 1", name, col.NotNull)
+		}
+	}
+
+	type issueMarkRow struct {
+		ProjectID int64 `gorm:"column:project_id"`
+		Issue     int64 `gorm:"column:issue"`
+		Seq       int64 `gorm:"column:seq"`
+	}
+	var markerRows []issueMarkRow
+	if err := db.Raw("SELECT project_id, issue, seq FROM notify_issue_marks ORDER BY project_id, issue").Scan(&markerRows).Error; err != nil {
+		t.Fatalf("read notify_issue_marks: %v", err)
+	}
+	if want := []issueMarkRow{{ProjectID: 0, Issue: 0, Seq: 0}}; !slices.Equal(markerRows, want) {
+		t.Errorf("initial notify_issue_marks = %+v, want %+v", markerRows, want)
 	}
 
 	if err := db.Exec("INSERT INTO notify_shelved (stream, seq, attempts, last_error, first_failed_at, last_failed_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -430,7 +480,7 @@ func TestMigrationUpgradeTo0002(t *testing.T) {
 	closeOld()
 
 	db, _ := openNotifyMigrationsAt(t, path, Module(Options{}))
-	if got, want := appliedNotifyMigrations(t, db), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql"}; !slices.Equal(got, want) {
+	if got, want := notifyMigrationsBeforeReads(appliedNotifyMigrations(t, db)), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql"}; !slices.Equal(got, want) {
 		t.Fatalf("upgraded migrations = %v, want %v", got, want)
 	}
 	if !db.Migrator().HasTable("notify_shelved") {
@@ -457,6 +507,194 @@ func TestMigrationUpgradeTo0002(t *testing.T) {
 	wantRows = append(wantRows, positionRow{Stream: "train", Seq: 30})
 	if !slices.Equal(rows, wantRows) {
 		t.Errorf("positions after train insert = %+v, want %+v", rows, wantRows)
+	}
+}
+
+// TestMigrationUpgradeTo0003 checks that upgrading a 0002 database applies 0003,
+// writes the upgrade marker from the external position, keeps existing positions
+// and shelved rows, and defaults the marker to zero without an external position.
+func TestMigrationUpgradeTo0003(t *testing.T) {
+	t.Parallel()
+	type positionRow struct {
+		Stream string `gorm:"column:stream"`
+		Seq    int64  `gorm:"column:seq"`
+	}
+	type shelvedRow struct {
+		Stream        string    `gorm:"column:stream"`
+		Seq           int64     `gorm:"column:seq"`
+		ProjectID     int64     `gorm:"column:project_id"`
+		Attempts      int64     `gorm:"column:attempts"`
+		LastError     string    `gorm:"column:last_error"`
+		FirstFailedAt time.Time `gorm:"column:first_failed_at"`
+		LastFailedAt  time.Time `gorm:"column:last_failed_at"`
+	}
+	type markRow struct {
+		ProjectID int64 `gorm:"column:project_id"`
+		Issue     int64 `gorm:"column:issue"`
+		Seq       int64 `gorm:"column:seq"`
+	}
+	firstFailedAt := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	lastFailedAt := firstFailedAt.Add(2 * time.Minute)
+
+	for _, tc := range []struct {
+		name        string
+		externalSeq *int64
+		wantSeq     int64
+	}{
+		{name: "with external position", externalSeq: new(int64), wantSeq: 20},
+		{name: "without external position", externalSeq: nil, wantSeq: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if tc.externalSeq != nil {
+				*tc.externalSeq = 20
+			}
+			path := filepath.Join(t.TempDir(), "state.db")
+			old, closeOld := openNotifyMigrationsAt(t, path, notifyMigrationsThrough(t, "0002_notify_positions_shelved.sql"))
+			if got, want := appliedNotifyMigrations(t, old), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql"}; !slices.Equal(got, want) {
+				t.Fatalf("pre-upgrade migrations = %v, want %v", got, want)
+			}
+			if old.Migrator().HasTable("notify_issue_marks") {
+				t.Fatal("notify_issue_marks exists before 0003 is applied")
+			}
+			if err := old.Exec("INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", "ledger", 10).Error; err != nil {
+				t.Fatalf("seed ledger position: %v", err)
+			}
+			if tc.externalSeq != nil {
+				if err := old.Exec("INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", "external", *tc.externalSeq).Error; err != nil {
+					t.Fatalf("seed external position: %v", err)
+				}
+			}
+			if err := old.Exec("INSERT INTO notify_shelved (stream, seq, project_id, attempts, last_error, first_failed_at, last_failed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+				"external", 7, 3, 2, "boom", firstFailedAt, lastFailedAt).Error; err != nil {
+				t.Fatalf("seed shelved change: %v", err)
+			}
+			closeOld()
+
+			db, _ := openNotifyMigrationsAt(t, path, Module(Options{}))
+			if got, want := notifyMigrationsBeforeReads(appliedNotifyMigrations(t, db)), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql"}; !slices.Equal(got, want) {
+				t.Fatalf("upgraded migrations = %v, want %v", got, want)
+			}
+			var marks []markRow
+			if err := db.Raw("SELECT project_id, issue, seq FROM notify_issue_marks ORDER BY project_id, issue").Scan(&marks).Error; err != nil {
+				t.Fatalf("read notify_issue_marks after upgrade: %v", err)
+			}
+			if want := []markRow{{ProjectID: 0, Issue: 0, Seq: tc.wantSeq}}; !slices.Equal(marks, want) {
+				t.Errorf("upgraded notify_issue_marks = %+v, want %+v", marks, want)
+			}
+			var positions []positionRow
+			if err := db.Raw("SELECT stream, seq FROM notify_positions ORDER BY stream").Scan(&positions).Error; err != nil {
+				t.Fatalf("read positions after upgrade: %v", err)
+			}
+			wantPositions := []positionRow{{Stream: "ledger", Seq: 10}}
+			if tc.externalSeq != nil {
+				wantPositions = append(wantPositions, positionRow{Stream: "external", Seq: *tc.externalSeq})
+				slices.SortFunc(wantPositions, func(a, b positionRow) int { return strings.Compare(a.Stream, b.Stream) })
+			}
+			if !slices.Equal(positions, wantPositions) {
+				t.Errorf("positions after upgrade = %+v, want %+v", positions, wantPositions)
+			}
+			var shelved []shelvedRow
+			if err := db.Raw(`SELECT stream, seq, project_id, attempts, last_error, first_failed_at, last_failed_at FROM notify_shelved`).Scan(&shelved).Error; err != nil {
+				t.Fatalf("read shelved changes after upgrade: %v", err)
+			}
+			wantShelved := []shelvedRow{{
+				Stream: "external", Seq: 7, ProjectID: 3, Attempts: 2, LastError: "boom",
+				FirstFailedAt: firstFailedAt, LastFailedAt: lastFailedAt,
+			}}
+			if !slices.Equal(shelved, wantShelved) {
+				t.Errorf("shelved changes after upgrade = %+v, want %+v", shelved, wantShelved)
+			}
+		})
+	}
+}
+
+// TestIssueMarksMigration checks the notify_issue_marks table constraints,
+// upgrade marker deduplication and safe repeated execution of the 0003 SQL.
+func TestIssueMarksMigration(t *testing.T) {
+	t.Parallel()
+	handle := dbtest.Open(t, Module(Options{}))
+	db := handle.WithContext(t.Context())
+
+	marks := readColumns(t, db, "notify_issue_marks")
+	if len(marks) != 3 {
+		t.Fatalf("notify_issue_marks has %d columns, want 3: %v", len(marks), marks)
+	}
+	if marks["project_id"].PK != 1 || marks["issue"].PK != 2 || marks["seq"].PK != 0 {
+		t.Errorf("notify_issue_marks pk = project_id %d, issue %d, seq %d; want 1, 2, 0",
+			marks["project_id"].PK, marks["issue"].PK, marks["seq"].PK)
+	}
+	for _, name := range []string{"project_id", "issue", "seq"} {
+		if marks[name].NotNull != 1 {
+			t.Errorf("notify_issue_marks.%s notnull = %d, want 1", name, marks[name].NotNull)
+		}
+	}
+	var foreignKeys []struct {
+		From  string `gorm:"column:from"`
+		Table string `gorm:"column:table"`
+	}
+	if err := db.Raw(`SELECT "from", "table" FROM pragma_foreign_key_list(?)`, "notify_issue_marks").Scan(&foreignKeys).Error; err != nil {
+		t.Fatalf("read foreign keys of notify_issue_marks: %v", err)
+	}
+	if len(foreignKeys) != 0 {
+		t.Errorf("notify_issue_marks foreign keys = %+v, want none", foreignKeys)
+	}
+
+	if err := db.Exec("INSERT INTO notify_issue_marks (project_id, issue, seq) VALUES (?, ?, ?)", 1, 41, 100).Error; err != nil {
+		t.Fatalf("insert issue mark: %v", err)
+	}
+	if err := db.Exec("INSERT INTO notify_issue_marks (project_id, issue, seq) VALUES (?, ?, ?)", 1, 41, 200).Error; err == nil {
+		t.Error("inserting a duplicate issue mark succeeded")
+	}
+	if err := db.Exec("INSERT INTO notify_issue_marks (project_id, issue, seq) VALUES (?, ?, ?)", 0, 0, 99).Error; err == nil {
+		t.Error("inserting a duplicate upgrade marker succeeded")
+	}
+	if err := db.Exec("INSERT INTO notify_issue_marks (project_id, issue, seq) VALUES (?, ?, ?)", 1, 42, 101).Error; err != nil {
+		t.Errorf("insert a second issue in the same project: %v", err)
+	}
+	if err := db.Exec("INSERT INTO notify_issue_marks (project_id, issue, seq) VALUES (?, ?, ?)", 2, 41, 102).Error; err != nil {
+		t.Errorf("insert the same issue in another project: %v", err)
+	}
+	if err := db.Exec("INSERT INTO notify_issue_marks (project_id, issue, seq) VALUES (?, ?, NULL)", 3, 41).Error; err == nil {
+		t.Error("inserting a null issue mark seq succeeded")
+	}
+
+	type issueMarkRow struct {
+		ProjectID int64 `gorm:"column:project_id"`
+		Issue     int64 `gorm:"column:issue"`
+		Seq       int64 `gorm:"column:seq"`
+	}
+	readMarks := func() []issueMarkRow {
+		t.Helper()
+		var rows []issueMarkRow
+		if err := db.Raw("SELECT project_id, issue, seq FROM notify_issue_marks ORDER BY project_id, issue").Scan(&rows).Error; err != nil {
+			t.Fatalf("read notify_issue_marks: %v", err)
+		}
+		return rows
+	}
+	want := []issueMarkRow{
+		{ProjectID: 0, Issue: 0, Seq: 0},
+		{ProjectID: 1, Issue: 41, Seq: 100},
+		{ProjectID: 1, Issue: 42, Seq: 101},
+		{ProjectID: 2, Issue: 41, Seq: 102},
+	}
+	if got := readMarks(); !slices.Equal(got, want) {
+		t.Fatalf("notify_issue_marks = %+v, want %+v", got, want)
+	}
+
+	if err := db.Exec("UPDATE notify_issue_marks SET seq = ? WHERE project_id = 0 AND issue = 0", 50).Error; err != nil {
+		t.Fatalf("update upgrade marker: %v", err)
+	}
+	body, err := fs.ReadFile(migrationFS(), "sqlite/0003_notify_issue_marks.sql")
+	if err != nil {
+		t.Fatalf("read 0003 migration: %v", err)
+	}
+	if err := db.Exec(string(body)).Error; err != nil {
+		t.Fatalf("re-execute 0003 migration: %v", err)
+	}
+	want[0].Seq = 50
+	if got := readMarks(); !slices.Equal(got, want) {
+		t.Errorf("notify_issue_marks after re-execution = %+v, want %+v", got, want)
 	}
 }
 
