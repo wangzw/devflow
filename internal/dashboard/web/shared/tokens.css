@@ -1,0 +1,90 @@
+/* Shared design tokens. Lifecycle stages form one ordered ramp: gray for not
+   started, three steps of one blue for moving, green for done. Amber and red
+   are reserved for things that need attention and always come with an icon and
+   a label. Dark mode follows the system preference only. */
+:root {
+  color-scheme: light;
+  --page: #f4f5f7;
+  --surface: #ffffff;
+  --surface-2: #f6f7f9;
+  --ink: #171a1f;
+  --ink-2: #57606c;
+  --line: #e3e6eb;
+  --line-strong: #cbd1da;
+  --accent: #1b5bb5;
+  --accent-wash: #e8f0fb;
+  --stage-queued: #a3adba;
+  --stage-in-progress: #84b9f3;
+  --stage-in-review: #257de0;
+  --stage-ready: #0f4a96;
+  --stage-done: #008a17;
+  --stage-other: #8a929e;
+  --good: #0aac23;
+  --good-ink: #006c10;
+  --good-wash: #eaf7ed;
+  --good-line: #a9dcb2;
+  --warn: #fbb315;
+  --warn-ink: #734900;
+  --warn-wash: #fff6dd;
+  --warn-line: #ecc766;
+  --critical: #dc3c3d;
+  --critical-ink: #a51d1d;
+  --critical-wash: #fdeeee;
+  --critical-line: #efadad;
+  --series: #257de0;
+  --series-strong: #0f4a96;
+  --series-wash: rgba(37, 125, 224, 0.1);
+  --track: #dbe9fb;
+  --chart-grid: #e7e9ee;
+  --chart-axis: #c2c7cf;
+  --tip-bg: #171a1f;
+  --tip-ink: #ffffff;
+  --radius: 10px;
+  --ref-width: 52px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0d1014;
+    --surface: #171b22;
+    --surface-2: #1e232c;
+    --ink: #e9edf2;
+    --ink-2: #a4aebb;
+    --line: #2a313c;
+    --line-strong: #3d4653;
+    --accent: #8bb8ff;
+    --accent-wash: #1a2a42;
+    --stage-queued: #5b6573;
+    --stage-in-progress: #1757ac;
+    --stage-in-review: #338ced;
+    --stage-ready: #9dc8f7;
+    --stage-done: #0aac23;
+    --stage-other: #6b7480;
+    --good-ink: #5dcb68;
+    --good-wash: #13301b;
+    --good-line: #245c31;
+    --warn-ink: #ffd685;
+    --warn-wash: #33290f;
+    --warn-line: #6e581a;
+    --critical-ink: #ffa39d;
+    --critical-wash: #3a181a;
+    --critical-line: #7d3033;
+    --series: #338ced;
+    --series-strong: #9dc8f7;
+    --series-wash: rgba(51, 140, 237, 0.14);
+    --track: #1d3350;
+    --chart-grid: #2a313c;
+    --chart-axis: #474f5c;
+    --tip-bg: #e9edf2;
+    --tip-ink: #0d1014;
+  }
+}

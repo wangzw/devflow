@@ -1,4 +1,4 @@
-import { formatLocalTime } from "/render.js";
+import { formatLocalTime } from "/shared/time.js";
 
 const OBSERVE_ACCEPT = "application/vnd.devflow.observe+json; version=1";
 const FLEET_SCHEMA = "devflow.observe.fleet/v1";
@@ -7,7 +7,7 @@ const TRAIN_SCHEMA = "devflow.observe.train/v1";
 const OBSERVE_TIMEOUT_MS = 10000;
 const TRAINS_LOADING_MESSAGE = "Loading trains...";
 const TRAINS_NO_PROJECTS_MESSAGE = "No projects registered.";
-const TRAINS_UNAVAILABLE_MESSAGE = "Trains data unavailable.";
+export const TRAINS_UNAVAILABLE_MESSAGE = "Trains data unavailable.";
 const TRAINS_NO_TARGETS_MESSAGE = "No trains configured.";
 const TRAINS_RECENT_EMPTY_MESSAGE = "No recent landings.";
 const TRAINS_RECENT_UNAVAILABLE_PREFIX = "Recent landings unavailable: ";
@@ -87,6 +87,28 @@ export function normalizeReportView(body) {
       };
     }),
   };
+}
+
+/**
+ * Requests and validates the fleet view for one project through transport.
+ */
+export function requestObserveFleet(project, transport) {
+  return requestObserveJSON(observeFleetURL(project), FLEET_SCHEMA, transport);
+}
+
+/**
+ * Requests and validates the report view for one project through transport.
+ */
+export function requestObserveReport(project, transport) {
+  return requestObserveJSON(observeReportURL(project), REPORT_SCHEMA, transport);
+}
+
+/**
+ * Requests and validates the train view for one project and target through
+ * transport.
+ */
+export function requestObserveTrain(project, target, transport) {
+  return requestObserveJSON(observeTrainURL(project, target), TRAIN_SCHEMA, transport);
 }
 
 /**
@@ -856,7 +878,7 @@ function staleNode(doc, state) {
   return messageNode(doc, "trains-stale", text);
 }
 
-function fleetStatus(entry) {
+export function fleetStatus(entry) {
   const phase = textValue(entry.phase).toLowerCase();
   let key = "unknown";
   if (entry.paused || phase === "paused") {
@@ -869,7 +891,7 @@ function fleetStatus(entry) {
   return { key, label: TRAIN_PHASE_LABELS[key] || TRAIN_PHASE_LABELS.unknown };
 }
 
-function trainViewStatus(view) {
+export function trainViewStatus(view) {
   const phase = textValue(view.phase).toLowerCase();
   let key = "unknown";
   if (view.paused !== null || phase === "paused") {
@@ -1006,7 +1028,7 @@ function buildTrainView(doc, view) {
   return wrap;
 }
 
-function collectRecentLandings(report) {
+export function collectRecentLandings(report) {
   const items = [];
   for (const targetReport of report.targets) {
     for (const landing of targetReport.landed) {
@@ -1031,11 +1053,11 @@ function landingTimestamp(value) {
   return Number.isFinite(parsed) ? parsed : -Infinity;
 }
 
-function formatTrainTime(value) {
+export function formatTrainTime(value) {
   return formatLocalTime(value, "—");
 }
 
-function formatTrainDuration(seconds) {
+export function formatTrainDuration(seconds) {
   const value = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
   if (value < 60) {
     return `${value}s`;
@@ -1079,18 +1101,27 @@ function formatJSONText(value) {
   }
 }
 
-async function requestObserveJSON(url, expectedSchema, panel) {
+async function requestObserveJSON(url, expectedSchema, transport) {
   const controller = new AbortController();
+  const controllers =
+    transport !== null && typeof transport === "object" ? transport.controllers : undefined;
   let timedOut = false;
   const timeoutId = setTimeout(() => {
     timedOut = true;
     controller.abort();
   }, OBSERVE_TIMEOUT_MS);
-  if (panel.controllers !== undefined) {
-    panel.controllers.add(controller);
+  if (controllers !== undefined) {
+    controllers.add(controller);
   }
   try {
-    const response = await panel.fetch(url, {
+    const fetchImpl =
+      transport !== null && typeof transport === "object" && typeof transport.fetch === "function"
+        ? transport.fetch
+        : null;
+    if (fetchImpl === null) {
+      throw new Error(OBSERVE_REQUEST_FAILED_MESSAGE);
+    }
+    const response = await fetchImpl(url, {
       method: "GET",
       cache: "no-store",
       headers: { Accept: OBSERVE_ACCEPT },
@@ -1115,8 +1146,8 @@ async function requestObserveJSON(url, expectedSchema, panel) {
     };
   } finally {
     clearTimeout(timeoutId);
-    if (panel.controllers !== undefined) {
-      panel.controllers.delete(controller);
+    if (controllers !== undefined) {
+      controllers.delete(controller);
     }
   }
 }
