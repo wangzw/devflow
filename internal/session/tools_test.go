@@ -746,7 +746,7 @@ func TestToolsPeersAddressValidation(t *testing.T) {
 			address string
 		}{
 			{"empty", ""},
-			{"spaces preserved", "  peer address  "},
+			{"spaces preserved", "  self@alias  "},
 			{"exact 1024 bytes multibyte", maxMultibyte},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -765,6 +765,13 @@ func TestToolsPeersAddressValidation(t *testing.T) {
 				}
 				if c.PeersAddress != tc.address {
 					t.Fatalf("claim peers address = %q, want %q", c.PeersAddress, tc.address)
+				}
+				stored, err := f.svc.ByName(f.db, "engineer-1")
+				if err != nil {
+					t.Fatalf("ByName: %v", err)
+				}
+				if stored.PeersAddress != tc.address {
+					t.Fatalf("stored peers address = %q, want %q", stored.PeersAddress, tc.address)
 				}
 			})
 		}
@@ -802,6 +809,13 @@ func TestToolsPeersAddressValidation(t *testing.T) {
 		if c.PeersAddress != maxMultibyte {
 			t.Fatalf("claim peers address = %q, want exact input", c.PeersAddress)
 		}
+		stored, err := f.svc.ByName(f.db, "engineer-9")
+		if err != nil {
+			t.Fatalf("ByName: %v", err)
+		}
+		if stored.PeersAddress != maxMultibyte {
+			t.Fatalf("stored peers address = %q, want exact input", stored.PeersAddress)
+		}
 	})
 
 	t.Run("rename no-op accepts peers_address", func(t *testing.T) {
@@ -815,6 +829,13 @@ func TestToolsPeersAddressValidation(t *testing.T) {
 		}
 		if out.Name != "engineer-1" || out.PeersTopic != nil {
 			t.Fatalf("response = %+v, want engineer-1 without peers_topic", out)
+		}
+		stored, err := f.svc.ByName(f.db, "engineer-1")
+		if err != nil {
+			t.Fatalf("ByName: %v", err)
+		}
+		if stored.PeersAddress != "peer address" {
+			t.Fatalf("stored peers address = %q, want %q", stored.PeersAddress, "peer address")
 		}
 	})
 }

@@ -888,6 +888,23 @@ func TestPeersAddressWriteRenameRules(t *testing.T) {
 		assertDisplacedRows(t, f.db, displacedDBRow{Key: "f-key", SessionID: 1, At: claimTestStart})
 	})
 
+	t.Run("rename with from reconnect to same name without address clears stored address", func(t *testing.T) {
+		f := newClaimFixture(t, claimTestStart)
+		id := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "f-key", registeredAt: claimSeedAt})
+		updateSessionPeersAddress(t, f.db, id, oldAddress)
+		res, err := commitRename(context.Background(), f.svc, "engineer-1", "engineer-1", claim{Key: "new-key"})
+		if err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		if res.Session.PeersAddress != "" {
+			t.Fatalf("session peers address = %q, want empty", res.Session.PeersAddress)
+		}
+		assertStoredSessions(t, f.db, wantSessionRow{
+			ID: 1, Name: "engineer-1", Key: "new-key", RegisteredAt: claimTestStart,
+		})
+		assertDisplacedRows(t, f.db, displacedDBRow{Key: "f-key", SessionID: 1, At: claimTestStart})
+	})
+
 	t.Run("invalid argument preserves address", func(t *testing.T) {
 		f := newClaimFixture(t, claimTestStart)
 		id := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "cur-key", registeredAt: claimSeedAt})
