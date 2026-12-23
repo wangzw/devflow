@@ -1155,7 +1155,7 @@ func TestObserveIntegrationFleetAndTrainViews(t *testing.T) {
 		res := f.request(http.MethodGet, "/api/v1/observe/trains/main?project="+project, nil, nil)
 		observeIntegrationDecodeTrainView(t, res)
 	}
-	pauseRes := f.request(http.MethodPost, observeIntegrationProjectPath("/api/v1/trains/main/pause", observeIntegrationBeta), nil,
+	pauseRes := f.request(http.MethodPost, observeIntegrationProjectPath("/api/v1/trains/targets/main/pause", observeIntegrationBeta), nil,
 		map[string]any{"reason": "beta hold", "requested_by": "tester-beta"})
 	if pauseRes.status != http.StatusOK {
 		t.Fatalf("pause beta: status %d, body %s", pauseRes.status, pauseRes.body)
@@ -2609,7 +2609,7 @@ func TestObserveIntegrationChangesLongPollAndCursors(t *testing.T) {
 	}()
 	observeIntegrationWaitForClockWaiter(t, f.clk, baseline)
 	pauseRes := f.request(http.MethodPost,
-		observeIntegrationProjectPath("/api/v1/trains/main/pause", observeIntegrationAlpha), nil,
+		observeIntegrationProjectPath("/api/v1/trains/targets/main/pause", observeIntegrationAlpha), nil,
 		map[string]any{"reason": "hold changes", "requested_by": "tester-alpha"})
 	if pauseRes.status != http.StatusOK {
 		t.Fatalf("pause alpha main: status %d, body %s", pauseRes.status, pauseRes.body)
@@ -3221,7 +3221,7 @@ func TestObserveIntegrationDefaultConfigEnablesTrainAndObserve(t *testing.T) {
 		if metricsRes.status != http.StatusNotFound {
 			t.Errorf("GET observe metrics status = %d, want 404 while metrics defaults false; body %s", metricsRes.status, metricsRes.body)
 		}
-		statusRes := f.request(http.MethodGet, "/api/v1/trains/main/status?project="+observeIntegrationAlpha, nil, nil)
+		statusRes := f.request(http.MethodGet, "/api/v1/trains/targets/main/status?project="+observeIntegrationAlpha, nil, nil)
 		if statusRes.status != http.StatusOK {
 			t.Errorf("GET train status status = %d, want 200 with default train enabled; body %s", statusRes.status, statusRes.body)
 		}
@@ -3274,7 +3274,7 @@ func TestObserveIntegrationDefaultConfigEnablesTrainAndObserve(t *testing.T) {
 				t.Errorf("GET %s status = %d, want 404 while observe disabled; body %s", path, res.status, res.body)
 			}
 		}
-		statusRes := f.request(http.MethodGet, "/api/v1/trains/main/status?project="+observeIntegrationAlpha, nil, nil)
+		statusRes := f.request(http.MethodGet, "/api/v1/trains/targets/main/status?project="+observeIntegrationAlpha, nil, nil)
 		if statusRes.status != http.StatusOK {
 			t.Errorf("GET train status status = %d, want 200 with default train enabled; body %s", statusRes.status, statusRes.body)
 		}
@@ -3298,7 +3298,7 @@ func TestObserveIntegrationLegacyTrainStatsDashboardSmoke(t *testing.T) {
 	f.registerProject(observeIntegrationAlpha)
 	startTestAssertHealthy(t, f.client, f.inst)
 
-	statusRes := f.request(http.MethodGet, "/api/v1/trains/main/status?project="+observeIntegrationAlpha, nil, nil)
+	statusRes := f.request(http.MethodGet, "/api/v1/trains/targets/main/status?project="+observeIntegrationAlpha, nil, nil)
 	if statusRes.status != http.StatusOK {
 		t.Fatalf("train status status = %d, want 200; body %s", statusRes.status, statusRes.body)
 	}

@@ -51,7 +51,7 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	},
 	{
 		File: "contract_test.go", Test: "TestMCPToolsNewOperationInputSchemas", Layer: contractLayerSchemaSemantics,
-		Assertions:                 "generated MCP manifest input schemas for retry, accept, report and sync: property sets, required sets, closed root object, integer path id for retry/accept, success media types, body presence, closed body object, body fields, required fields and string property types",
+		Assertions:                 "generated MCP manifest input schemas for retry, accept, segment, report and sync: property sets, required sets, closed root object, integer path id for retry/accept/segment, success media types, body presence, closed body object, body fields, required fields and string property types",
 		Overlaps:                   "closed root object, hints, media types and output schema overlap TestToolsManifestEntries and TestMCPToolsManifestContract; committed-manifest equivalents overlap TestMCPManifestMatchesOperations; request body and query/path expectations overlap TestContractFilesOpenAPI and TestOpenAPIRequestAndResponseSchemas",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI4 tools_test.go schema semantics using shared operation and manifest fixtures; retain unique integer path id and added-tool body schema constraints, drop duplicates.",
@@ -247,7 +247,7 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	},
 	{
 		File: "tools_test.go", Test: "TestToolsGeneratedSchemasAcceptContractValues", Layer: contractLayerSchemaSemantics,
-		Assertions:                 "generated manifest train.submit output state enum and validation; train.status input validation accepts valid and rejects invalid values; published PausedStatus accepts false/object and rejects true; published ResourceStatus max_concurrent_jobs allows null and integer",
+		Assertions:                 "generated manifest train.submit output state enum and validation; train.segment output states and upgraded voided segment with empty reason; train.status input validation accepts valid and rejects invalid values; published PausedStatus accepts false/object and rejects true; published ResourceStatus max_concurrent_jobs allows null and integer",
 		Overlaps:                   "TestOpenAPISubmitResponseStateEnum (submit states), TestOpenAPIPausedStatusUnionSchema (paused union), TestOpenAPIResourceStatusHostedLimitNullability and TestContractFilesOpenAPI (nullable resource limit)",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI4 tools_test.go semantics using shared state and schema fixtures; retain unique manifest input validation examples and output $defs checks.",
@@ -255,7 +255,7 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	{
 		File: "spec_test.go", Test: "TestSpecDeclaresOperationsAndAnnotations", Layer: contractLayerDeclaration,
 		Assertions:                 "exact 11 operations; method/path; non-empty summary/description; public access; export tool presence, devflow servers and hints; sorted declared statuses; 400 problem type scope; 200 media JSON; 400/500/409 body structures; empty 500 problem type; 504 only on sync; removed train.events and train.watch absent; no 410 or event-stream responses",
-		Overlaps:                   "TestContractNewOperations (four new operations), TestToolsManifestEntries and TestMCPToolsManifestContract (hints), TestSpecErrorContractMatchesScope and TestContractNewOperations (400 type), TestContractClosedErrorStatuses and TestOpenAPIClosedResponseStatuses (media)",
+		Overlaps:                   "TestContractNewOperations (five new operations), TestToolsManifestEntries and TestMCPToolsManifestContract (hints), TestSpecErrorContractMatchesScope and TestContractNewOperations (400 type), TestContractClosedErrorStatuses and TestOpenAPIClosedResponseStatuses (media)",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI2 declaration layer owner spec_test.go using operation fixtures; absorbs unique declaration assertions from contract_test.go and tools_test.go.",
 	},
@@ -296,7 +296,7 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	},
 	{
 		File: "spec_test.go", Test: "TestSpecErrorBodyFields", Layer: contractLayerSchemaSemantics,
-		Assertions:                 "ErrorBody base problem fields; four error body Go struct field sets; only type and status required; ConflictErrorBody extension fields not required",
+		Assertions:                 "ErrorBody base problem fields; two error body Go struct field sets; only type and status required; ConflictErrorBody extension fields not required",
 		Overlaps:                   "TestContractErrorSchemas, TestOpenAPIErrorSchemasCarryExtensions and TestContractFilesOpenAPI error component schemas",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI4 schema semantics retained in spec_test.go using shared error-body fixtures; dedupe against OpenAPI error schema expectations.",
@@ -756,6 +756,7 @@ var (
 	contractFixtureSegmentStates        = []string{"accepted", "checking", "failed", "passed"}
 	contractFixtureSegmentResponseState = []string{"accepted", "checking", "passed", "failed", "landed", "voided"}
 	contractFixtureBlockedByEnum        = []string{"failure_pending", "branch_protected", "breakage", "paused", "resources", "predecessor_not_landed", "waiting_for_check", "none"}
+	contractFixtureSegmentVoidedReasons = []string{"", "cancelled", "superseded", "timeout", "target_changed", "urgent_insert", "branch_changed", "target_missing"}
 	contractFixtureSubmitModeEnum       = []string{"normal", "urgent"}
 	contractFixturePublicCursorSchemas  = []string{"StatusResponse", "SubmitResponse", "CancelResponse", "RetryResponse", "AcceptResponse", "SyncResponse"}
 	contractFixtureSegmentOptional      = []string{"failure", "landed_at", "voided"}
@@ -1055,6 +1056,11 @@ func TestContractFixturesMatchSpec(t *testing.T) {
 		if !slices.Contains(segmentVoidedRequired, field) {
 			t.Errorf("SegmentVoided marks %q optional, want required", field)
 		}
+	}
+	segmentVoidedProperties, _ := segmentVoided["properties"].(map[string]any)
+	segmentVoidedReason, _ := segmentVoidedProperties["reason"].(map[string]any)
+	if got := stringSlice(segmentVoidedReason["enum"]); !slices.Equal(got, contractFixtureSegmentVoidedReasons) {
+		t.Errorf("SegmentVoided reason enum fixture = %v, want %v", got, contractFixtureSegmentVoidedReasons)
 	}
 	for _, name := range contractFixturePublicCursorSchemas {
 		properties, _ := schemas[name].(map[string]any)["properties"].(map[string]any)

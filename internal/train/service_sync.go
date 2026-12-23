@@ -52,8 +52,8 @@ func (s *Service) syncStopping(ctx context.Context) bool {
 }
 
 // Sync runs one reconciliation tick for an existing target and waits up to 30
-// seconds for it to finish, returning the latest event cursor and observed
-// time. When a tick already holds the target work lock, Sync waits for it and
+// seconds for it to finish, returning the observation time. When a tick
+// already holds the target work lock, Sync waits for it and
 // then runs another complete round, both within the 30 seconds. A timeout
 // answer means only that no result was ready; a tick that has started keeps
 // running in the background and may have written partial results. Disallowed
