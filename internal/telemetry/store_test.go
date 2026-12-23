@@ -1205,6 +1205,34 @@ func TestAttrNumericValueParsing(t *testing.T) {
 		{name: "numeric negative fractional string", attrs: map[string]any{"value": "-12.5"}, wantFloat: -12.5, wantOK: true, wantInt: -13},
 		{name: "numeric zero string", attrs: map[string]any{"value": "0"}, wantFloat: 0, wantOK: true, wantInt: 0},
 		{name: "numeric scientific string", attrs: map[string]any{"value": "1.25e2"}, wantFloat: 125, wantOK: true, wantInt: 125},
+		{name: "signed positive exponent string", attrs: map[string]any{"value": "1e+2"}, wantFloat: 100, wantOK: true, wantInt: 100},
+		{name: "signed negative exponent string", attrs: map[string]any{"value": "1e-2"}, wantFloat: 0.01, wantOK: true, wantInt: 0},
+		{name: "leading dot string", attrs: map[string]any{"value": "+.5"}, wantFloat: 0.5, wantOK: true, wantInt: 1},
+		{name: "trailing dot exponent string", attrs: map[string]any{"value": "1.e2"}, wantFloat: 100, wantOK: true, wantInt: 100},
+		{name: "leading zero string", attrs: map[string]any{"value": "01"}, wantFloat: 1, wantOK: true, wantInt: 1},
+		{name: "half boundary positive below", attrs: map[string]any{"value": 0.49999999999999994}, wantFloat: 0.49999999999999994, wantOK: true, wantInt: 0},
+		{name: "half boundary negative below", attrs: map[string]any{"value": -0.49999999999999994}, wantFloat: -0.49999999999999994, wantOK: true, wantInt: 0},
+		{name: "half boundary positive", attrs: map[string]any{"value": 0.5}, wantFloat: 0.5, wantOK: true, wantInt: 1},
+		{name: "half boundary negative", attrs: map[string]any{"value": -0.5}, wantFloat: -0.5, wantOK: true, wantInt: -1},
+		{name: "round boundary positive below", attrs: map[string]any{"value": 1.4999999999999998}, wantFloat: 1.4999999999999998, wantOK: true, wantInt: 1},
+		{name: "round boundary negative below", attrs: map[string]any{"value": -1.4999999999999998}, wantFloat: -1.4999999999999998, wantOK: true, wantInt: -1},
+		{name: "out of int64 string", attrs: map[string]any{"value": "1e19"}, wantFloat: 1e19, wantOK: true, wantInt: 0},
+		{name: "out of int64 negative string", attrs: map[string]any{"value": "-1e19"}, wantFloat: -1e19, wantOK: true, wantInt: 0},
+		{name: "out of int64 JSON integer", attrs: decode(`{"value":9223372036854775807}`), wantFloat: 9223372036854775808.0, wantOK: true, wantInt: 0},
+		{name: "min int64 JSON integer", attrs: decode(`{"value":-9223372036854775808}`), wantFloat: -9223372036854775808.0, wantOK: true, wantInt: math.MinInt64},
+		{name: "max representing int64 string", attrs: map[string]any{"value": "9223372036854774784"}, wantFloat: 9223372036854774784, wantOK: true, wantInt: 9223372036854774784},
+		{name: "int64 upper boundary string", attrs: map[string]any{"value": "9223372036854775808"}, wantFloat: 9223372036854775808.0, wantOK: true, wantInt: 0},
+		{name: "underscore string", attrs: map[string]any{"value": "1_000"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "underscore exponent string", attrs: map[string]any{"value": "1e1_0"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "hex float string", attrs: map[string]any{"value": "0x1p4"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "hex fractional float string", attrs: map[string]any{"value": "0x1.8p1"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "hex integer string", attrs: map[string]any{"value": "0x10"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "empty exponent string", attrs: map[string]any{"value": "1e"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "signed empty exponent string", attrs: map[string]any{"value": "1e+"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "multiple dots string", attrs: map[string]any{"value": "1.2.3"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "multiple signs string", attrs: map[string]any{"value": "++1"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "dot only string", attrs: map[string]any{"value": "."}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "sign only string", attrs: map[string]any{"value": "+"}, wantFloat: 0, wantOK: false, wantInt: 0},
 		{name: "missing attribute", attrs: map[string]any{}, wantFloat: 0, wantOK: false, wantInt: 0},
 		{name: "nil attributes", attrs: nil, wantFloat: 0, wantOK: false, wantInt: 0},
 		{name: "nil value", attrs: map[string]any{"value": nil}, wantFloat: 0, wantOK: false, wantInt: 0},
@@ -1243,8 +1271,9 @@ func TestAttrNumericValueParsing(t *testing.T) {
 }
 
 // TestStoreBatchNumericAttributeStrings checks that summaries read JSON
-// numbers and numeric strings while missing, invalid, boolean and non-finite
-// values contribute zero.
+// numbers and decimal numeric strings while missing, invalid, boolean and
+// non-finite values contribute zero, and request token attribution reads only
+// JSON numbers.
 func TestStoreBatchNumericAttributeStrings(t *testing.T) {
 	t.Parallel()
 	handle := openTelemetryTestDB(t)
@@ -1340,9 +1369,80 @@ func TestStoreBatchNumericAttributeStrings(t *testing.T) {
 
 	wantSplit := append(
 		dailySplitRowsFor(1, day, overhead, 1, Tokens{Input: 1}),
-		dailySplitRowsFor(1, day, unattributed, 1, Tokens{Input: 100, Output: 20, CacheRead: 30, CacheCreation: 40})...,
+		dailySplitRowsFor(1, day, unattributed, 1, Tokens{})...,
 	)
 	requireDailySplitRows(t, handle, wantSplit)
+}
+
+// TestStoreBatchNumericInt64RangeAndSaturation checks integer summaries ignore
+// values outside int64, round half boundaries like math.Round and saturate
+// sums at the int64 limits.
+func TestStoreBatchNumericInt64RangeAndSaturation(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	base := time.Date(2026, 12, 17, 10, 0, 0, 0, time.Local)
+	at := func(sequence int) time.Time {
+		return base.Add(time.Duration(sequence) * time.Minute)
+	}
+	event := func(sequence int64, name string, attrs map[string]AttributeValue) BatchEvent {
+		return makeBatchEvent(t, "key-1", 1, at(int(sequence)).Add(time.Second), name, sequence, at(int(sequence)), attrs)
+	}
+
+	events := []BatchEvent{
+		event(1, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("1e19")}),
+		event(2, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("-1e19")}),
+		event(3, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("9223372036854774784")}),
+		event(4, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("-9223372036854775808")}),
+		event(5, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("0.49999999999999994")}),
+		event(6, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("-0.49999999999999994")}),
+	}
+	mustStoreBatch(t, handle, Batch{Events: events}, nil)
+	daily := readDaily(t, handle)
+	if len(daily) != 1 || daily[0].Prompts != 6 || daily[0].PromptLength != -1024 {
+		t.Fatalf("daily prompt summary = %+v, want 6 prompts and prompt_length -1024", daily)
+	}
+
+	saturated := openTelemetryTestDB(t)
+	overflowEvents := []BatchEvent{
+		makeBatchEvent(t, "key-1", 1, at(1).Add(time.Second), "user_prompt", 1, at(1), map[string]AttributeValue{
+			"prompt_length": StringValue("9223372036854774784"),
+		}),
+		makeBatchEvent(t, "key-1", 1, at(2).Add(time.Second), "user_prompt", 2, at(2), map[string]AttributeValue{
+			"prompt_length": StringValue("9223372036854774784"),
+		}),
+		makeBatchEvent(t, "key-1", 1, at(3).Add(time.Second), "compaction", 3, at(3), map[string]AttributeValue{
+			"pre_tokens": StringValue("-9223372036854775808"), "post_tokens": StringValue("9223372036854774784"),
+		}),
+		makeBatchEvent(t, "key-1", 1, at(4).Add(time.Second), "compaction", 4, at(4), map[string]AttributeValue{
+			"pre_tokens": StringValue("-9223372036854775808"), "post_tokens": StringValue("9223372036854774784"),
+		}),
+	}
+	mustStoreBatch(t, saturated, Batch{Events: overflowEvents}, nil)
+	daily = readDaily(t, saturated)
+	if len(daily) != 1 || daily[0].PromptLength != math.MaxInt64 ||
+		daily[0].CompactionPreTokens != math.MinInt64 || daily[0].CompactionPostTokens != math.MaxInt64 {
+		t.Fatalf("saturated daily summary = %+v, want prompt_length max, pre_tokens min, post_tokens max", daily)
+	}
+}
+
+// TestStoreBatchFloatSummationSequential confirms the store still adds float
+// duration attributes sequentially, unlike the compensated SQLite SUM used by
+// the numeric summary backfill.
+func TestStoreBatchFloatSummationSequential(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	base := time.Date(2026, 12, 17, 11, 0, 0, 0, time.Local)
+	events := make([]BatchEvent, 0, 3)
+	for i, value := range []float64{0.1, 0.2, 0.3} {
+		at := base.Add(time.Duration(i+1) * time.Minute)
+		events = append(events, makeBatchEvent(t, "key-1", 1, at, "subagent_completed", int64(i+1), at,
+			map[string]AttributeValue{"duration_ms": DoubleValue(value)}))
+	}
+	mustStoreBatch(t, handle, Batch{Events: events}, nil)
+	daily := readDaily(t, handle)
+	if len(daily) != 1 || daily[0].SubagentDurationMS != 0.6000000000000001 {
+		t.Fatalf("sequential float sum = %+v, want 0.6000000000000001", daily)
+	}
 }
 
 // TestStoreBatchToolSuccessParsing checks that tool_result success accepts

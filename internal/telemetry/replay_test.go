@@ -823,7 +823,7 @@ func TestBucketsFractionalBoundariesAndWholeSecondWidths(t *testing.T) {
 			want := []Bucket{
 				{
 					Start: from, Requests: 2, ToolCalls: 1, ToolFailures: 1,
-					Tokens: Tokens{Input: 20, CacheRead: 6, CacheCreation: 8},
+					Tokens: Tokens{CacheRead: 6, CacheCreation: 8},
 				},
 				{
 					Start: from.Add(tc.width), Requests: 1,
@@ -831,7 +831,7 @@ func TestBucketsFractionalBoundariesAndWholeSecondWidths(t *testing.T) {
 				},
 				{
 					Start: from.Add(2 * tc.width), Requests: 1, ToolCalls: 1, ToolFailures: 1,
-					Tokens: Tokens{Input: 10, CacheRead: 3, CacheCreation: 4},
+					Tokens: Tokens{CacheRead: 3, CacheCreation: 4},
 				},
 			}
 			if !reflect.DeepEqual(got[1], want) {

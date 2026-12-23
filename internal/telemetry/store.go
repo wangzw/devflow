@@ -426,7 +426,7 @@ func addEventSummary(delta *dailyDelta, name string, attrs map[string]any, tools
 	switch name {
 	case "user_prompt":
 		delta.prompts++
-		delta.promptLength += attrInt(attrs, "prompt_length")
+		delta.promptLength = addInt64Saturating(delta.promptLength, attrInt(attrs, "prompt_length"))
 	case "api_request":
 		delta.apiRequests++
 	case "api_error":
@@ -459,8 +459,8 @@ func addEventSummary(delta *dailyDelta, name string, attrs map[string]any, tools
 		}
 	case "compaction":
 		delta.compactions++
-		delta.compactionPreTokens += attrInt(attrs, "pre_tokens")
-		delta.compactionPostTokens += attrInt(attrs, "post_tokens")
+		delta.compactionPreTokens = addInt64Saturating(delta.compactionPreTokens, attrInt(attrs, "pre_tokens"))
+		delta.compactionPostTokens = addInt64Saturating(delta.compactionPostTokens, attrInt(attrs, "post_tokens"))
 	case "subagent_completed":
 		delta.subagents++
 		delta.subagentDurationMS += attrFloat(attrs, "duration_ms")
@@ -573,12 +573,12 @@ func storeDaily(tx *gorm.DB, deltas map[dayKey]*dailyDelta) error {
 		row.Commits += delta.commits
 		row.PullRequests += delta.pullRequests
 		row.Compactions += delta.compactions
-		row.CompactionPreTokens += delta.compactionPreTokens
-		row.CompactionPostTokens += delta.compactionPostTokens
+		row.CompactionPreTokens = addInt64Saturating(row.CompactionPreTokens, delta.compactionPreTokens)
+		row.CompactionPostTokens = addInt64Saturating(row.CompactionPostTokens, delta.compactionPostTokens)
 		row.Subagents += delta.subagents
 		row.SubagentDurationMS += delta.subagentDurationMS
 		row.Prompts += delta.prompts
-		row.PromptLength += delta.promptLength
+		row.PromptLength = addInt64Saturating(row.PromptLength, delta.promptLength)
 		if err := tx.Exec(
 			`INSERT INTO telemetry_daily (
 				session_id, day, first_at, last_at, starts, active_user_seconds, active_cli_seconds,
@@ -769,6 +769,37 @@ func attrFloat(attrs map[string]any, name string) float64 {
 }
 
 func attrFloatValue(attrs map[string]any, name string) (float64, bool) {
+	if text, ok := attrs[name].(string); ok {
+		return parseDecimalNumberString(text)
+	}
+	return attrJSONFloatValue(attrs, name)
+}
+
+func attrInt(attrs map[string]any, name string) int64 {
+	value, ok := attrFloatValue(attrs, name)
+	if !ok {
+		return 0
+	}
+	rounded, ok := roundInt64(value)
+	if !ok {
+		return 0
+	}
+	return rounded
+}
+
+func attrJSONInt(attrs map[string]any, name string) int64 {
+	value, ok := attrJSONFloatValue(attrs, name)
+	if !ok {
+		return 0
+	}
+	rounded, ok := roundInt64(value)
+	if !ok {
+		return 0
+	}
+	return rounded
+}
+
+func attrJSONFloatValue(attrs map[string]any, name string) (float64, bool) {
 	var value float64
 	switch typed := attrs[name].(type) {
 	case float64:
@@ -777,12 +808,6 @@ func attrFloatValue(attrs map[string]any, name string) (float64, bool) {
 		value = float64(typed)
 	case int:
 		value = float64(typed)
-	case string:
-		parsed, err := strconv.ParseFloat(typed, 64)
-		if err != nil {
-			return 0, false
-		}
-		value = parsed
 	default:
 		return 0, false
 	}
@@ -792,12 +817,72 @@ func attrFloatValue(attrs map[string]any, name string) (float64, bool) {
 	return value, true
 }
 
-func attrInt(attrs map[string]any, name string) int64 {
-	value, ok := attrFloatValue(attrs, name)
-	if !ok {
-		return 0
+func parseDecimalNumberString(text string) (float64, bool) {
+	if text == "" {
+		return 0, false
 	}
-	return int64(math.Round(value))
+	i := 0
+	if text[i] == '+' || text[i] == '-' {
+		i++
+	}
+	digits := 0
+	for i < len(text) && text[i] >= '0' && text[i] <= '9' {
+		i++
+		digits++
+	}
+	if i < len(text) && text[i] == '.' {
+		i++
+		for i < len(text) && text[i] >= '0' && text[i] <= '9' {
+			i++
+			digits++
+		}
+	}
+	if digits == 0 {
+		return 0, false
+	}
+	if i < len(text) && (text[i] == 'e' || text[i] == 'E') {
+		i++
+		if i < len(text) && (text[i] == '+' || text[i] == '-') {
+			i++
+		}
+		exponentDigits := 0
+		for i < len(text) && text[i] >= '0' && text[i] <= '9' {
+			i++
+			exponentDigits++
+		}
+		if exponentDigits == 0 {
+			return 0, false
+		}
+	}
+	if i != len(text) {
+		return 0, false
+	}
+	parsed, err := strconv.ParseFloat(text, 64)
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return 0, false
+	}
+	if !isFinite(parsed) {
+		return 0, false
+	}
+	return parsed, true
+}
+
+func roundInt64(value float64) (int64, bool) {
+	rounded := math.Round(value)
+	if !isFinite(rounded) || rounded < -9223372036854775808.0 || rounded >= 9223372036854775808.0 {
+		return 0, false
+	}
+	return int64(rounded), true
+}
+
+func addInt64Saturating(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	if b < 0 && a < math.MinInt64-b {
+		return math.MinInt64
+	}
+	return a + b
 }
 
 func attrSuccess(attrs map[string]any, name string) (bool, bool) {

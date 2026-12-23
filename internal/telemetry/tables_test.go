@@ -3,6 +3,7 @@ package telemetry
 import (
 	"context"
 	"database/sql"
+	"math"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
@@ -1428,6 +1430,91 @@ func rawEventsSnapshot(t testing.TB, handle *gorm.DB) []rawEventSnapshot {
 	return rows
 }
 
+type numericDailyNonTargetRow struct {
+	SessionID           int64   `gorm:"column:session_id"`
+	Day                 string  `gorm:"column:day"`
+	FirstAt             string  `gorm:"column:first_at"`
+	LastAt              string  `gorm:"column:last_at"`
+	Starts              int64   `gorm:"column:starts"`
+	ActiveUserSeconds   float64 `gorm:"column:active_user_seconds"`
+	ActiveCLISeconds    float64 `gorm:"column:active_cli_seconds"`
+	APIRequests         int64   `gorm:"column:api_requests"`
+	APIErrors           int64   `gorm:"column:api_errors"`
+	APIRefusals         int64   `gorm:"column:api_refusals"`
+	APIRetriesExhausted int64   `gorm:"column:api_retries_exhausted"`
+	ToolCalls           int64   `gorm:"column:tool_calls"`
+	ToolFailures        int64   `gorm:"column:tool_failures"`
+	PermissionAccepts   int64   `gorm:"column:permission_accepts"`
+	PermissionRejects   int64   `gorm:"column:permission_rejects"`
+	LinesAdded          int64   `gorm:"column:lines_added"`
+	LinesRemoved        int64   `gorm:"column:lines_removed"`
+	Commits             int64   `gorm:"column:commits"`
+	PullRequests        int64   `gorm:"column:pull_requests"`
+	Compactions         int64   `gorm:"column:compactions"`
+	Subagents           int64   `gorm:"column:subagents"`
+	Prompts             int64   `gorm:"column:prompts"`
+}
+
+type numericToolNonTargetRow struct {
+	SessionID int64  `gorm:"column:session_id"`
+	Day       string `gorm:"column:day"`
+	ToolName  string `gorm:"column:tool_name"`
+	Calls     int64  `gorm:"column:calls"`
+	Failures  int64  `gorm:"column:failures"`
+}
+
+type numericMigrationSnapshots struct {
+	Daily       []numericDailyNonTargetRow
+	Tools       []numericToolNonTargetRow
+	LinkTokens  []linkTokenRow
+	DailySplit  []dailySplitRow
+	DailyTokens []dailyTokenRow
+}
+
+func snapshotNumericMigration(t testing.TB, handle *gorm.DB) numericMigrationSnapshots {
+	t.Helper()
+	var out numericMigrationSnapshots
+	if err := handle.Raw(
+		`SELECT session_id, day, CAST(first_at AS TEXT) AS first_at, CAST(last_at AS TEXT) AS last_at,
+			starts, active_user_seconds, active_cli_seconds, api_requests, api_errors, api_refusals,
+			api_retries_exhausted, tool_calls, tool_failures, permission_accepts, permission_rejects,
+			lines_added, lines_removed, commits, pull_requests, compactions, subagents, prompts
+		 FROM telemetry_daily ORDER BY session_id, day`,
+	).Scan(&out.Daily).Error; err != nil {
+		t.Fatalf("snapshot numeric daily non-target columns: %v", err)
+	}
+	if err := handle.Raw(
+		`SELECT session_id, day, tool_name, calls, failures
+		 FROM telemetry_daily_tools ORDER BY session_id, day, tool_name`,
+	).Scan(&out.Tools).Error; err != nil {
+		t.Fatalf("snapshot numeric tool non-target columns: %v", err)
+	}
+	out.LinkTokens = sortedLinkTokenRows(readLinkTokenRows(t, handle))
+	out.DailySplit = sortedDailySplitRows(readDailySplitRows(t, handle))
+	out.DailyTokens = readTokens(t, handle)
+	return out
+}
+
+func assertNumericMigrationSnapshots(t testing.TB, handle *gorm.DB, want numericMigrationSnapshots) {
+	t.Helper()
+	got := snapshotNumericMigration(t, handle)
+	if !reflect.DeepEqual(got.Daily, want.Daily) {
+		t.Errorf("daily non-target columns changed:\n got %+v\nwant %+v", got.Daily, want.Daily)
+	}
+	if !reflect.DeepEqual(got.Tools, want.Tools) {
+		t.Errorf("tool non-target columns changed:\n got %+v\nwant %+v", got.Tools, want.Tools)
+	}
+	if !reflect.DeepEqual(got.LinkTokens, want.LinkTokens) {
+		t.Errorf("link token rows changed:\n got %+v\nwant %+v", got.LinkTokens, want.LinkTokens)
+	}
+	if !reflect.DeepEqual(got.DailySplit, want.DailySplit) {
+		t.Errorf("daily split rows changed:\n got %+v\nwant %+v", got.DailySplit, want.DailySplit)
+	}
+	if !reflect.DeepEqual(got.DailyTokens, want.DailyTokens) {
+		t.Errorf("daily token rows changed:\n got %+v\nwant %+v", got.DailyTokens, want.DailyTokens)
+	}
+}
+
 func seedRawEventWithTimeText(t *testing.T, handle *gorm.DB, runID, sid, seq int64, name, atText, attrs string) {
 	t.Helper()
 	if err := handle.Exec(
@@ -1499,6 +1586,8 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 	for i, ev := range session1Events {
 		seedBackfillEvent(t, old, run1, 1, int64(i+1), ev.name, ev.at, ev.attrs)
 	}
+	seedBackfillEvent(t, old, run1, 1, int64(len(session1Events)+1), "api_request", base1.Add(9*time.Minute),
+		`{"model":"sentinel","input_tokens":11,"output_tokens":22,"cache_read_tokens":33,"cache_creation_tokens":44}`)
 
 	// Session 2: overlapping intervals skip the whole session.
 	base2 := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
@@ -1624,6 +1713,29 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 	seedBackfillEvent(t, old, run6, 6, 8, "tool_result", base6.Add(62*time.Minute), `{"tool_name":"Read","duration_ms":"20"}`)
 	seedBackfillEvent(t, old, run6, 6, 9, "tool_result", base6.Add(63*time.Minute), `{"tool_name":"Bash","duration_ms":"30"}`)
 
+	// Day 5: tool names and daily totals match; only per-tool counts differ,
+	// so both count guards reject the day and keep every stored duration.
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 6, Day: "2026-12-05", FirstAt: base6.Add(80 * time.Minute), LastAt: base6.Add(90 * time.Minute), ToolCalls: 3,
+	})
+	seedNumericTool(t, old, 6, "2026-12-05", "Read", 1, 555.5)
+	seedNumericTool(t, old, 6, "2026-12-05", "Bash", 2, 666.6)
+	seedBackfillEvent(t, old, run6, 6, 10, "tool_result", base6.Add(81*time.Minute), `{"tool_name":"Read","duration_ms":"10"}`)
+	seedBackfillEvent(t, old, run6, 6, 11, "tool_result", base6.Add(82*time.Minute), `{"tool_name":"Read","duration_ms":"20"}`)
+	seedBackfillEvent(t, old, run6, 6, 12, "tool_result", base6.Add(83*time.Minute), `{"tool_name":"Bash","duration_ms":"30"}`)
+
+	// Day 6: tool names and daily totals match, but a stored zero-call row for
+	// a raw tool violates only the raw-to-stored call-count guard while the
+	// stored-to-raw guard ignores zero-call rows. All durations stay unchanged.
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 6, Day: "2026-12-06", FirstAt: base6.Add(100 * time.Minute), LastAt: base6.Add(110 * time.Minute), ToolCalls: 3,
+	})
+	seedNumericTool(t, old, 6, "2026-12-06", "Read", 2, 777.7)
+	seedNumericTool(t, old, 6, "2026-12-06", "Bash", 0, 888.8)
+	seedBackfillEvent(t, old, run6, 6, 13, "tool_result", base6.Add(101*time.Minute), `{"tool_name":"Read","duration_ms":"10"}`)
+	seedBackfillEvent(t, old, run6, 6, 14, "tool_result", base6.Add(102*time.Minute), `{"tool_name":"Read","duration_ms":"20"}`)
+	seedBackfillEvent(t, old, run6, 6, 15, "tool_result", base6.Add(103*time.Minute), `{"tool_name":"Bash","duration_ms":"30"}`)
+
 	// Session 7: missing raw events and partially deleted raw events keep the
 	// stored summaries because counts no longer match.
 	base7 := time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)
@@ -1697,7 +1809,88 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 	seedBackfillEvent(t, old, run11, 11, 3, "subagent_completed", base11.Add(3*time.Minute), `{"duration_ms":7.5}`)
 	seedBackfillEvent(t, old, run11, 11, 4, "tool_result", base11.Add(4*time.Minute), `{"tool_name":"Read","duration_ms":3.5}`)
 
+	// Session 12: a malformed last_at skips the whole session. The valid
+	// second day has a matching raw event that would update it without the
+	// invalid-interval guard, so removing the last_at clause changes the day.
+	base12 := time.Date(2026, 12, 22, 21, 30, 0, 0, time.UTC)
+	run12 := seedBackfillRun(t, old, 12, base12)
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 12, Day: "2026-12-01", FirstAt: base12, LastAt: base12.Add(10 * time.Minute),
+		Prompts: 1, PromptLength: 4321,
+	})
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 12, Day: "2026-12-02", FirstAt: base12.Add(20 * time.Minute), LastAt: base12.Add(30 * time.Minute),
+		Prompts: 1, PromptLength: 5678,
+	})
+	if err := old.Exec(`UPDATE telemetry_daily SET last_at = 'not-a-time' WHERE session_id = 12 AND day = '2026-12-01'`).Error; err != nil {
+		t.Fatalf("corrupt daily last_at timestamp: %v", err)
+	}
+	seedBackfillEvent(t, old, run12, 12, 1, "user_prompt", base12.Add(5*time.Minute), `{"prompt_length":"88"}`)
+	seedBackfillEvent(t, old, run12, 12, 2, "user_prompt", base12.Add(25*time.Minute), `{"prompt_length":"99"}`)
+
+	// Session 13: first_at after last_at skips the whole session. Its valid
+	// second day would be recomputed if the inverted-interval clause were
+	// removed, while the inverted row itself cannot map raw events.
+	base13 := time.Date(2026, 12, 22, 22, 0, 0, 0, time.UTC)
+	run13 := seedBackfillRun(t, old, 13, base13)
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 13, Day: "2026-12-01", FirstAt: base13.Add(20 * time.Minute), LastAt: base13.Add(10 * time.Minute),
+		Prompts: 1, PromptLength: 1111,
+	})
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 13, Day: "2026-12-02", FirstAt: base13.Add(30 * time.Minute), LastAt: base13.Add(40 * time.Minute),
+		Prompts: 1, PromptLength: 2222,
+	})
+	seedBackfillEvent(t, old, run13, 13, 1, "user_prompt", base13.Add(35*time.Minute), `{"prompt_length":"55"}`)
+
+	// Token rows use sentinel values different from raw recomputation and must
+	// survive both the upgrade and a rerun of the numeric migration unchanged.
+	if err := old.Exec(
+		`INSERT INTO telemetry_link_tokens (link_id, session_id, day, "type", tokens, requests) VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)`,
+		501, 1, "2026-12-01", "input", 777, 9,
+		502, 1, "2026-12-01", "output", 888, 8,
+	).Error; err != nil {
+		t.Fatalf("seed link token sentinels: %v", err)
+	}
+	if err := old.Exec(
+		`INSERT INTO telemetry_daily_split (session_id, day, attributed, "type", tokens, requests) VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)`,
+		1, "2026-12-01", link, "input", 777, 9,
+		1, "2026-12-01", overhead, "cache_read", 999, 7,
+	).Error; err != nil {
+		t.Fatalf("seed daily split sentinels: %v", err)
+	}
+	if err := old.Exec(
+		`INSERT INTO telemetry_daily_tokens (session_id, day, model, "type", tokens) VALUES (?, ?, ?, ?, ?), (?, ?, ?, ?, ?)`,
+		1, "2026-12-01", "sentinel-model", "input", 555,
+		1, "2026-12-01", "sentinel-model", "output", 666,
+	).Error; err != nil {
+		t.Fatalf("seed daily token sentinels: %v", err)
+	}
+	if err := old.Exec(
+		`UPDATE telemetry_daily SET
+			starts = session_id * 10 + 1,
+			active_user_seconds = session_id * 1.25,
+			active_cli_seconds = session_id * 2.5,
+			api_requests = session_id * 3 + 1,
+			api_errors = session_id * 3 + 2,
+			api_refusals = session_id * 3 + 3,
+			api_retries_exhausted = session_id * 3 + 4,
+			tool_failures = session_id * 5 + 1,
+			permission_accepts = session_id * 6 + 1,
+			permission_rejects = session_id * 6 + 2,
+			lines_added = session_id * 7 + 1,
+			lines_removed = session_id * 7 + 2,
+			commits = session_id * 8 + 1,
+			pull_requests = session_id * 9 + 1`,
+	).Error; err != nil {
+		t.Fatalf("seed daily non-target sentinels: %v", err)
+	}
+	if err := old.Exec(`UPDATE telemetry_daily_tools SET failures = calls + 7`).Error; err != nil {
+		t.Fatalf("seed tool failure sentinels: %v", err)
+	}
+
 	beforeRaw := rawEventsSnapshot(t, old)
+	beforeSnapshots := snapshotNumericMigration(t, old)
 	closeOld()
 
 	handle, _ := openTelemetryMigrationsAt(t, path, loadMigrationFiles(t))
@@ -1723,6 +1916,8 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 		{SessionID: 6, Day: "2026-12-02"}:  {},
 		{SessionID: 6, Day: "2026-12-03"}:  {},
 		{SessionID: 6, Day: "2026-12-04"}:  {},
+		{SessionID: 6, Day: "2026-12-05"}:  {},
+		{SessionID: 6, Day: "2026-12-06"}:  {},
 		{SessionID: 7, Day: "2026-12-01"}:  {PromptLength: 111, CompactionPreTokens: 222, CompactionPostTokens: 333, SubagentDurationMS: 444.5},
 		{SessionID: 7, Day: "2026-12-02"}:  {PromptLength: 666, CompactionPreTokens: 777, CompactionPostTokens: 888, SubagentDurationMS: 999.5},
 		{SessionID: 8, Day: "2026-12-01"}:  {PromptLength: 123},
@@ -1730,6 +1925,10 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 		{SessionID: 10, Day: "2026-12-01"}: {PromptLength: 111},
 		{SessionID: 10, Day: "2026-12-02"}: {PromptLength: 222},
 		{SessionID: 11, Day: "2026-12-01"}: {PromptLength: 42, CompactionPreTokens: 10, CompactionPostTokens: 20, SubagentDurationMS: 7.5},
+		{SessionID: 12, Day: "2026-12-01"}: {PromptLength: 4321},
+		{SessionID: 12, Day: "2026-12-02"}: {PromptLength: 5678},
+		{SessionID: 13, Day: "2026-12-01"}: {PromptLength: 1111},
+		{SessionID: 13, Day: "2026-12-02"}: {PromptLength: 2222},
 	}
 	wantTools := map[backfillToolKey]numericToolValue{
 		{SessionID: 1, Day: "2026-12-01", ToolName: "Read"}:  {Calls: 3, DurationMS: 20},
@@ -1742,11 +1941,16 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 		{SessionID: 6, Day: "2026-12-03", ToolName: "Read"}:  {Calls: 2, DurationMS: 333.3},
 		{SessionID: 6, Day: "2026-12-03", ToolName: "Bash"}:  {Calls: 1, DurationMS: 333.3},
 		{SessionID: 6, Day: "2026-12-04", ToolName: "Read"}:  {Calls: 2, DurationMS: 444.4},
+		{SessionID: 6, Day: "2026-12-05", ToolName: "Read"}:  {Calls: 1, DurationMS: 555.5},
+		{SessionID: 6, Day: "2026-12-05", ToolName: "Bash"}:  {Calls: 2, DurationMS: 666.6},
+		{SessionID: 6, Day: "2026-12-06", ToolName: "Read"}:  {Calls: 2, DurationMS: 777.7},
+		{SessionID: 6, Day: "2026-12-06", ToolName: "Bash"}:  {Calls: 0, DurationMS: 888.8},
 		{SessionID: 7, Day: "2026-12-01", ToolName: "Read"}:  {Calls: 2, DurationMS: 555.5},
 		{SessionID: 7, Day: "2026-12-02", ToolName: "Read"}:  {Calls: 2, DurationMS: 123.4},
 		{SessionID: 11, Day: "2026-12-01", ToolName: "Read"}: {Calls: 1, DurationMS: 3.5},
 	}
 	assertNumericSummaries(t, handle, wantDaily, wantTools)
+	assertNumericMigrationSnapshots(t, handle, beforeSnapshots)
 
 	afterRaw := rawEventsSnapshot(t, handle)
 	if !reflect.DeepEqual(afterRaw, beforeRaw) {
@@ -1757,6 +1961,7 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 		t.Fatalf("rerun numeric summary migration: %v", err)
 	}
 	assertNumericSummaries(t, handle, wantDaily, wantTools)
+	assertNumericMigrationSnapshots(t, handle, beforeSnapshots)
 }
 
 // TestNumericSummaryBackfillMigrationBoundaries checks inclusive interval
@@ -1821,6 +2026,72 @@ func TestNumericSummaryBackfillMigrationBoundaries(t *testing.T) {
 		seedBackfillEvent(t, handle, run2, 2, int64(i+1), ev.name, start2.Add(time.Duration(i+1)*time.Minute), ev.attrs)
 	}
 
+	// Session 3: signed exponents are accepted, rejected underscore and hex
+	// forms contribute zero, and half-boundary rounding matches math.Round.
+	run3 := seedBackfillRun(t, handle, 3, time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC))
+	start3 := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	seedNumericDaily(t, handle, numericDailySeed{
+		SessionID: 3, Day: "2026-12-01", FirstAt: start3, LastAt: start3.Add(80 * time.Second),
+		Prompts: 8, PromptLength: 999, Compactions: 2, CompactionPre: 999, CompactionPost: 999,
+	})
+	session3Events := []struct {
+		name  string
+		attrs string
+	}{
+		{"user_prompt", `{"prompt_length":"1e+2"}`},
+		{"user_prompt", `{"prompt_length":"1e-2"}`},
+		{"user_prompt", `{"prompt_length":"0.49999999999999994"}`},
+		{"user_prompt", `{"prompt_length":"-0.49999999999999994"}`},
+		{"user_prompt", `{"prompt_length":"1.4999999999999998"}`},
+		{"user_prompt", `{"prompt_length":"1_000"}`},
+		{"user_prompt", `{"prompt_length":"0x1p4"}`},
+		{"user_prompt", `{"prompt_length":"1e1_0"}`},
+		{"compaction", `{"pre_tokens":"1e+2","post_tokens":"-1e-2"}`},
+		{"compaction", `{"pre_tokens":"1_000","post_tokens":"0x1.8p1"}`},
+	}
+	for i, ev := range session3Events {
+		seedBackfillEvent(t, handle, run3, 3, int64(i+1), ev.name, start3.Add(time.Duration(i)*time.Second), ev.attrs)
+	}
+
+	// Session 4: out-of-int64 values contribute zero, valid int64 endpoints
+	// are kept, and large integer sums saturate instead of overflowing SQLite.
+	run4 := seedBackfillRun(t, handle, 4, time.Date(2026, 12, 21, 13, 0, 0, 0, time.UTC))
+	start4 := time.Date(2026, 12, 21, 13, 0, 0, 0, time.UTC)
+	seedNumericDaily(t, handle, numericDailySeed{
+		SessionID: 4, Day: "2026-12-01", FirstAt: start4, LastAt: start4.Add(80 * time.Second),
+		Prompts: 5, PromptLength: 999, Compactions: 2, CompactionPre: 999, CompactionPost: -999,
+	})
+	session4Events := []struct {
+		name  string
+		attrs string
+	}{
+		{"user_prompt", `{"prompt_length":"1e19"}`},
+		{"user_prompt", `{"prompt_length":9223372036854775807}`},
+		{"user_prompt", `{"prompt_length":"-1e19"}`},
+		{"user_prompt", `{"prompt_length":"9223372036854774784"}`},
+		{"user_prompt", `{"prompt_length":"-9223372036854775808"}`},
+		{"compaction", `{"pre_tokens":"9223372036854774784","post_tokens":"-9223372036854775808"}`},
+		{"compaction", `{"pre_tokens":"9223372036854774784","post_tokens":"-9223372036854775808"}`},
+	}
+	for i, ev := range session4Events {
+		seedBackfillEvent(t, handle, run4, 4, int64(i+1), ev.name, start4.Add(time.Duration(i)*time.Second), ev.attrs)
+	}
+
+	// Session 5: SQLite SUM for floating durations uses compensated summation,
+	// giving 0.6 for 0.1, 0.2, 0.3 instead of Go's sequential 0.6000000000000001.
+	run5 := seedBackfillRun(t, handle, 5, time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC))
+	start5 := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)
+	seedNumericDaily(t, handle, numericDailySeed{
+		SessionID: 5, Day: "2026-12-01", FirstAt: start5, LastAt: start5.Add(5 * time.Second),
+		Subagents: 3, SubagentDurationMS: 999, ToolCalls: 3,
+	})
+	seedNumericTool(t, handle, 5, "2026-12-01", "Read", 3, 999)
+	for i, value := range []string{"0.1", "0.2", "0.3"} {
+		at := start5.Add(time.Duration(i) * time.Second)
+		seedBackfillEvent(t, handle, run5, 5, int64(i+1), "subagent_completed", at, `{"duration_ms":"`+value+`"}`)
+		seedBackfillEvent(t, handle, run5, 5, int64(i+4), "tool_result", at, `{"tool_name":"Read","duration_ms":"`+value+`"}`)
+	}
+
 	if err := handle.Exec(loadMigrationFiles(t)["0004_backfill_tool_failures.sql"]).Error; err != nil {
 		t.Fatalf("run tool failure backfill migration: %v", err)
 	}
@@ -1840,11 +2111,15 @@ func TestNumericSummaryBackfillMigrationBoundaries(t *testing.T) {
 	wantDaily := map[backfillDayKey]numericSummaryValue{
 		{SessionID: 1, Day: "2026-12-01"}: {PromptLength: 102, CompactionPreTokens: -2, CompactionPostTokens: 128, SubagentDurationMS: 87.5},
 		{SessionID: 2, Day: "2026-12-01"}: {},
+		{SessionID: 3, Day: "2026-12-01"}: {PromptLength: 101, CompactionPreTokens: 100, CompactionPostTokens: 0},
+		{SessionID: 4, Day: "2026-12-01"}: {PromptLength: -1024, CompactionPreTokens: math.MaxInt64, CompactionPostTokens: math.MinInt64},
+		{SessionID: 5, Day: "2026-12-01"}: {SubagentDurationMS: 0.6},
 	}
 	wantTools := map[backfillToolKey]numericToolValue{
 		{SessionID: 1, Day: "2026-12-01", ToolName: "Read"}: {Calls: 2, DurationMS: 1},
 		{SessionID: 1, Day: "2026-12-01", ToolName: ""}:     {Calls: 1, DurationMS: 100},
 		{SessionID: 2, Day: "2026-12-01", ToolName: "Read"}: {Calls: 2, DurationMS: 0},
+		{SessionID: 5, Day: "2026-12-01", ToolName: "Read"}: {Calls: 3, DurationMS: 0.6},
 	}
 	assertNumericSummaries(t, handle, wantDaily, wantTools)
 }
@@ -1857,10 +2132,145 @@ func TestNumericSummaryBackfillMigrationEmptyDatabase(t *testing.T) {
 	if err := handle.Exec(loadMigrationFiles(t)["0005_recompute_numeric_summaries.sql"]).Error; err != nil {
 		t.Fatalf("run numeric summary migration on empty database: %v", err)
 	}
-	if daily := readDaily(t, handle); len(daily) != 0 {
-		t.Errorf("empty database daily rows = %+v, want none", daily)
+	for _, table := range []string{
+		"telemetry_runs",
+		"telemetry_events",
+		"telemetry_points",
+		"telemetry_daily",
+		"telemetry_daily_tokens",
+		"telemetry_daily_tools",
+		"telemetry_link_tokens",
+		"telemetry_daily_split",
+		"telemetry_sessions",
+		"telemetry_drops",
+	} {
+		if count := rowCount(t, handle, table); count != 0 {
+			t.Errorf("empty database %s rows = %d, want 0", table, count)
+		}
 	}
-	if tools := readTools(t, handle); len(tools) != 0 {
-		t.Errorf("empty database tool rows = %+v, want none", tools)
+}
+
+// TestMigrationUpgradeFrom0004StringRequestTokensStayNonNegative checks that
+// legacy link/split rows with zero tokens for string-token requests stay
+// non-negative when attribution is recomputed after the numeric summary
+// upgrade, because token tables are not rebuilt and requestTokens ignores
+// string token attributes on both initial writes and recomputation.
+func TestMigrationUpgradeFrom0004StringRequestTokensStayNonNegative(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "state.db")
+	old, closeOld := openTelemetryMigrationsAt(t, path, telemetryMigrationsThrough(t, "0004_backfill_tool_failures.sql"))
+
+	at := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	day := localDay(at)
+	runID := seedBackfillRun(t, old, 1, at)
+	if err := old.Exec(
+		`INSERT INTO telemetry_daily (session_id, day, first_at, last_at, api_requests) VALUES (?, ?, ?, ?, ?)`,
+		1, day, normalizeTime(at), normalizeTime(at), 2,
+	).Error; err != nil {
+		t.Fatalf("seed daily request summary: %v", err)
 	}
+	attrs := `{"agent_id":"a1","model":"m","input_tokens":"100","output_tokens":"20","cache_read_tokens":"30","cache_creation_tokens":"40"}`
+	for _, event := range []struct {
+		sequence   int64
+		attributed string
+		linkID     int64
+	}{
+		{sequence: 1, attributed: link, linkID: 7},
+		{sequence: 2, attributed: unattributed, linkID: 0},
+	} {
+		if err := old.Exec(
+			`INSERT INTO telemetry_events (run_id, session_id, name, sequence, at, received_at, attrs, agent_id, attributed, link_id)
+			 VALUES (?, ?, 'api_request', ?, ?, ?, ?, 'a1', ?, ?)`,
+			runID, 1, event.sequence, normalizeTime(at), normalizeTime(at), attrs, event.attributed, event.linkID,
+		).Error; err != nil {
+			t.Fatalf("seed legacy api_request %d: %v", event.sequence, err)
+		}
+	}
+	for _, tokenType := range []string{"input", "output", "cache_read", "cache_creation"} {
+		if err := old.Exec(
+			`INSERT INTO telemetry_link_tokens (link_id, session_id, day, "type", tokens, requests) VALUES (?, ?, ?, ?, 0, 1)`,
+			7, 1, day, tokenType,
+		).Error; err != nil {
+			t.Fatalf("seed legacy link token %s: %v", tokenType, err)
+		}
+		if err := old.Exec(
+			`INSERT INTO telemetry_daily_split (session_id, day, attributed, "type", tokens, requests) VALUES (?, ?, ?, ?, 0, 1), (?, ?, ?, ?, 0, 1)`,
+			1, day, link, tokenType,
+			1, day, unattributed, tokenType,
+		).Error; err != nil {
+			t.Fatalf("seed legacy daily split %s: %v", tokenType, err)
+		}
+	}
+	closeOld()
+
+	handle, _ := openTelemetryMigrationsAt(t, path, loadMigrationFiles(t))
+	requireLinkTokenRows(t, handle, linkTokenRowsFor(7, 1, day, 1, Tokens{}))
+	requireDailySplitRows(t, handle, append(
+		dailySplitRowsFor(1, day, link, 1, Tokens{}),
+		dailySplitRowsFor(1, day, unattributed, 1, Tokens{})...,
+	))
+
+	env := newWriterEnvWithDB(t, at.Add(time.Hour), DefaultRetention, handle, true)
+	env.ledger.setChanges([]ledger.Change{
+		unlinkedChange(1, 7, ledger.LinkAgent, "a1"),
+		linkedChange(2, 8, ledger.LinkAgent, "a1"),
+		unlinkedChange(3, 8, ledger.LinkAgent, "a1"),
+		linkedChange(4, 9, ledger.LinkAgent, "a1"),
+	})
+	env.start()
+
+	assertNoNegative := func(step string) {
+		t.Helper()
+		for _, row := range readLinkTokenRows(t, handle) {
+			if row.Tokens < 0 || row.Requests < 0 {
+				t.Fatalf("%s: negative link token row %+v", step, row)
+			}
+		}
+		var splitRequests int64
+		for _, row := range readDailySplitRows(t, handle) {
+			if row.Tokens < 0 || row.Requests < 0 {
+				t.Fatalf("%s: negative daily split row %+v", step, row)
+			}
+			if row.Type == tokenTypeInput {
+				splitRequests += row.Requests
+			}
+		}
+		var apiRequests int64
+		if err := handle.Raw(
+			`SELECT api_requests FROM telemetry_daily WHERE session_id = ? AND day = ?`, 1, day,
+		).Scan(&apiRequests).Error; err != nil {
+			t.Fatalf("%s: read daily api_requests: %v", step, err)
+		}
+		if splitRequests != apiRequests || splitRequests != 2 {
+			t.Fatalf("%s: split request total = %d, want daily api_requests %d and 2", step, splitRequests, apiRequests)
+		}
+	}
+
+	env.waitForTimer(batchGap)
+	assertNoNegative("after unlink")
+	requireLedgerSeq(t, handle, 1)
+	requireLinkTokenRows(t, handle, nil)
+	requireDailySplitRows(t, handle, dailySplitRowsFor(1, day, unattributed, 2, Tokens{}))
+
+	env.clk.Advance(batchGap)
+	env.waitForTimer(batchGap)
+	assertNoNegative("after link")
+	requireLedgerSeq(t, handle, 2)
+	requireLinkTokenRows(t, handle, linkTokenRowsFor(8, 1, day, 2, Tokens{}))
+	requireDailySplitRows(t, handle, dailySplitRowsFor(1, day, link, 2, Tokens{}))
+
+	env.clk.Advance(batchGap)
+	env.waitForTimer(batchGap)
+	assertNoNegative("after second unlink")
+	requireLedgerSeq(t, handle, 3)
+	requireLinkTokenRows(t, handle, nil)
+	requireDailySplitRows(t, handle, dailySplitRowsFor(1, day, unattributed, 2, Tokens{}))
+
+	env.clk.Advance(batchGap)
+	env.waitForTimer(batchGap)
+	assertNoNegative("after relink")
+	requireLedgerSeq(t, handle, 4)
+	requireLinkTokenRows(t, handle, linkTokenRowsFor(9, 1, day, 2, Tokens{}))
+	requireDailySplitRows(t, handle, dailySplitRowsFor(1, day, link, 2, Tokens{}))
+	env.stop()
 }

@@ -131,10 +131,10 @@ func resolveAttribution(links linkTable, lookup agentLookup, runID RunID, agentI
 
 func requestTokens(attrs map[string]any) Tokens {
 	return Tokens{
-		Input:         attrInt(attrs, "input_tokens"),
-		Output:        attrInt(attrs, "output_tokens"),
-		CacheRead:     attrInt(attrs, "cache_read_tokens"),
-		CacheCreation: attrInt(attrs, "cache_creation_tokens"),
+		Input:         attrJSONInt(attrs, "input_tokens"),
+		Output:        attrJSONInt(attrs, "output_tokens"),
+		CacheRead:     attrJSONInt(attrs, "cache_read_tokens"),
+		CacheCreation: attrJSONInt(attrs, "cache_creation_tokens"),
 	}
 }
 

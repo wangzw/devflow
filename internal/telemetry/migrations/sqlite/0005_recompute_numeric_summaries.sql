@@ -11,13 +11,16 @@
 --
 -- Numeric parsing mirrors attrFloatValue and attrInt: JSON numbers and finite
 -- decimal numeric strings are accepted, invalid, boolean, empty and non-finite
--- values contribute zero, and integer summaries round each attribute half away
--- from zero before summing.
+-- values contribute zero, integer summaries reject values outside the int64
+-- range and round half away from zero before saturating integer sums at the
+-- int64 limits. SQLite SUM uses compensated summation for floating durations.
 
 DROP TABLE IF EXISTS temp._telemetry_numeric_skipped_sessions;
 DROP TABLE IF EXISTS temp._telemetry_numeric_mapped;
 DROP TABLE IF EXISTS temp._telemetry_numeric_raw;
 DROP TABLE IF EXISTS temp._telemetry_numeric_parsed;
+DROP TABLE IF EXISTS temp._telemetry_numeric_int_ordered;
+DROP TABLE IF EXISTS temp._telemetry_numeric_int_totals;
 DROP TABLE IF EXISTS temp._telemetry_numeric_prompt_sums;
 DROP TABLE IF EXISTS temp._telemetry_numeric_compaction_sums;
 DROP TABLE IF EXISTS temp._telemetry_numeric_subagent_sums;
@@ -275,6 +278,32 @@ validated AS (
             THEN CAST(text_value AS REAL)
         END AS text_number
     FROM split
+),
+bounded AS (
+    SELECT
+        event_id,
+        session_id,
+        day,
+        name,
+        tool_name,
+        attr,
+        CASE
+            WHEN number_value BETWEEN -1.7976931348623157e308 AND 1.7976931348623157e308
+            THEN number_value
+            WHEN text_number BETWEEN -1.7976931348623157e308 AND 1.7976931348623157e308
+            THEN text_number
+            ELSE NULL
+        END AS value
+    FROM validated
+),
+truncated AS (
+    SELECT
+        *,
+        CASE
+            WHEN value >= -9223372036854775808.0 AND value < 9223372036854775808.0
+            THEN CAST(value AS INTEGER)
+        END AS whole
+    FROM bounded
 )
 SELECT
     event_id,
@@ -283,44 +312,100 @@ SELECT
     name,
     tool_name,
     attr,
+    value,
     CASE
-        WHEN number_value BETWEEN -1.7976931348623157e308 AND 1.7976931348623157e308
-        THEN number_value
-        WHEN text_number BETWEEN -1.7976931348623157e308 AND 1.7976931348623157e308
-        THEN text_number
-        ELSE NULL
-    END AS value
-FROM validated;
+        WHEN whole IS NULL THEN NULL
+        WHEN value >= 0 THEN
+            whole + CASE WHEN value - whole >= 0.5 THEN 1 ELSE 0 END
+        ELSE
+            whole - CASE WHEN value - whole <= -0.5 THEN 1 ELSE 0 END
+    END AS int_value
+FROM truncated;
+
+CREATE TEMP TABLE _telemetry_numeric_int_ordered AS
+SELECT
+    session_id,
+    day,
+    attr,
+    event_id,
+    COALESCE(int_value, 0) AS value,
+    ROW_NUMBER() OVER (
+        PARTITION BY session_id, day, attr
+        ORDER BY event_id
+    ) AS rn,
+    COUNT(*) OVER (PARTITION BY session_id, day, attr) AS total
+FROM temp._telemetry_numeric_parsed
+WHERE (name = 'user_prompt' AND attr = 'prompt_length')
+   OR (name = 'compaction' AND attr IN ('pre_tokens', 'post_tokens'));
+
+CREATE INDEX _telemetry_numeric_int_ordered_key
+    ON _telemetry_numeric_int_ordered (session_id, day, attr, rn);
+
+CREATE TEMP TABLE _telemetry_numeric_int_totals AS
+WITH RECURSIVE accumulated (
+    session_id,
+    day,
+    attr,
+    event_id,
+    rn,
+    total,
+    total_value
+) AS (
+    SELECT session_id, day, attr, event_id, rn, total, value
+    FROM temp._telemetry_numeric_int_ordered
+    WHERE rn = 1
+    UNION ALL
+    SELECT
+        o.session_id,
+        o.day,
+        o.attr,
+        o.event_id,
+        o.rn,
+        o.total,
+        CASE
+            WHEN o.value > 0 THEN
+                CASE
+                    WHEN a.total_value > 9223372036854775807 - o.value
+                    THEN 9223372036854775807
+                    ELSE a.total_value + o.value
+                END
+            WHEN o.value < 0 THEN
+                CASE
+                    WHEN a.total_value < (-9223372036854775807 - 1) - o.value
+                    THEN -9223372036854775807 - 1
+                    ELSE a.total_value + o.value
+                END
+            ELSE a.total_value
+        END
+    FROM accumulated AS a
+    JOIN temp._telemetry_numeric_int_ordered AS o
+      ON o.session_id = a.session_id
+     AND o.day = a.day
+     AND o.attr = a.attr
+     AND o.rn = a.rn + 1
+)
+SELECT session_id, day, attr, total AS events, total_value AS sum_value
+FROM accumulated
+WHERE rn = total;
 
 CREATE TEMP TABLE _telemetry_numeric_prompt_sums AS
 SELECT
     session_id,
     day,
-    COUNT(*) AS events,
-    SUM(COALESCE(CAST(ROUND(value) AS INTEGER), 0)) AS prompt_length
-FROM temp._telemetry_numeric_parsed
-WHERE name = 'user_prompt' AND attr = 'prompt_length'
-GROUP BY session_id, day;
+    events,
+    sum_value AS prompt_length
+FROM temp._telemetry_numeric_int_totals
+WHERE attr = 'prompt_length';
 
 CREATE TEMP TABLE _telemetry_numeric_compaction_sums AS
 SELECT
     session_id,
     day,
-    SUM(CASE WHEN attr = 'pre_tokens' THEN 1 ELSE 0 END) AS events,
-    SUM(
-        CASE
-            WHEN attr = 'pre_tokens' THEN COALESCE(CAST(ROUND(value) AS INTEGER), 0)
-            ELSE 0
-        END
-    ) AS pre_tokens,
-    SUM(
-        CASE
-            WHEN attr = 'post_tokens' THEN COALESCE(CAST(ROUND(value) AS INTEGER), 0)
-            ELSE 0
-        END
-    ) AS post_tokens
-FROM temp._telemetry_numeric_parsed
-WHERE name = 'compaction' AND attr IN ('pre_tokens', 'post_tokens')
+    SUM(CASE WHEN attr = 'pre_tokens' THEN events ELSE 0 END) AS events,
+    COALESCE(MAX(CASE WHEN attr = 'pre_tokens' THEN sum_value END), 0) AS pre_tokens,
+    COALESCE(MAX(CASE WHEN attr = 'post_tokens' THEN sum_value END), 0) AS post_tokens
+FROM temp._telemetry_numeric_int_totals
+WHERE attr IN ('pre_tokens', 'post_tokens')
 GROUP BY session_id, day;
 
 CREATE TEMP TABLE _telemetry_numeric_subagent_sums AS
@@ -475,6 +560,8 @@ DROP TABLE IF EXISTS temp._telemetry_numeric_skipped_sessions;
 DROP TABLE IF EXISTS temp._telemetry_numeric_mapped;
 DROP TABLE IF EXISTS temp._telemetry_numeric_raw;
 DROP TABLE IF EXISTS temp._telemetry_numeric_parsed;
+DROP TABLE IF EXISTS temp._telemetry_numeric_int_ordered;
+DROP TABLE IF EXISTS temp._telemetry_numeric_int_totals;
 DROP TABLE IF EXISTS temp._telemetry_numeric_prompt_sums;
 DROP TABLE IF EXISTS temp._telemetry_numeric_compaction_sums;
 DROP TABLE IF EXISTS temp._telemetry_numeric_subagent_sums;

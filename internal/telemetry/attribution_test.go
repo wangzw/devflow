@@ -205,18 +205,33 @@ func TestAttributionTokenParse(t *testing.T) {
 			want: Tokens{Input: 11, Output: 10, CacheRead: 3},
 		},
 		{
-			name: "numeric strings parsed and non numeric ignored",
+			name: "numeric strings ignored",
 			attrs: map[string]any{
 				"input_tokens": "10", "output_tokens": true,
 				"cache_read_tokens": "6.5", "cache_creation_tokens": "NaN",
 			},
-			want: Tokens{Input: 10, CacheRead: 7},
+			want: Tokens{},
 		},
 		{
 			name: "invalid and empty strings ignored",
 			attrs: map[string]any{
 				"input_tokens": "", "output_tokens": "abc",
 				"cache_read_tokens": "Infinity", "cache_creation_tokens": " 10 ",
+			},
+			want: Tokens{},
+		},
+		{
+			name: "decoded JSON numbers with string tokens",
+			attrs: map[string]any{
+				"input_tokens": "100", "output_tokens": float64(20),
+				"cache_read_tokens": "5", "cache_creation_tokens": float64(50),
+			},
+			want: Tokens{Output: 20, CacheCreation: 50},
+		},
+		{
+			name: "out of int64 numbers ignored",
+			attrs: map[string]any{
+				"input_tokens": float64(1e19), "output_tokens": float64(9223372036854775808.0),
 			},
 			want: Tokens{},
 		},
@@ -243,8 +258,9 @@ func TestAttributionTokenParse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decodeAttrs string tokens: %v", err)
 	}
-	if got := requestTokens(stringAttrs); got != want {
-		t.Errorf("requestTokens(decoded string tokens) = %+v, want %+v", got, want)
+	wantString := Tokens{Output: 20}
+	if got := requestTokens(stringAttrs); got != wantString {
+		t.Errorf("requestTokens(decoded string tokens) = %+v, want %+v", got, wantString)
 	}
 }
 
