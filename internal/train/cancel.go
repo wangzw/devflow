@@ -77,6 +77,9 @@ func (s *Service) Cancel(ctx context.Context, in CancelRequest) (CancelResponse,
 		if !ok {
 			return newInvalidStateProblem("segment is not open", "the segment is not open", nil)
 		}
+		if _, callerErr := s.setCallerSession(ctx, tx, b); callerErr != nil {
+			return callerErr
+		}
 		outcome, err = voidSegmentsTx(ctx, tx, s.store, repo, b, voidRequest{
 			Target:        target,
 			FromID:        current.ID,

@@ -77,6 +77,9 @@ func (s *Service) Retry(ctx context.Context, in RetryRequest) (RetryResponse, er
 		if len(runs) == 0 {
 			return newInvalidStateProblem("no workflow runs to retry", "the failure has no associated workflow run to retry", nil)
 		}
+		if _, callerErr := s.setCallerSession(ctx, tx, b); callerErr != nil {
+			return callerErr
+		}
 		pools = latestSegmentDemand(s.store, tx, repo, cur.ID)
 		cur.State = "checking"
 		cur.FailedAt = nil
@@ -192,6 +195,9 @@ func (s *Service) Accept(ctx context.Context, in AcceptRequest) (AcceptResponse,
 		runIDs := make([]int64, 0, len(runs))
 		for _, run := range runs {
 			runIDs = append(runIDs, run.RunID)
+		}
+		if _, callerErr := s.setCallerSession(ctx, tx, b); callerErr != nil {
+			return callerErr
 		}
 		cur.State = "passed"
 		cur.AcceptedFailure = true

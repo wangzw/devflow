@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/session"
 )
 
 const (
@@ -421,6 +423,37 @@ func eventFromRow(row eventRow) (Event, []byte, error) {
 }
 
 func (s *store) appendEvents(db *gorm.DB, repo, target string, drafts []EventDraft) ([]Event, int64, error) {
+	return s.appendEventsWithSession(db, repo, target, drafts, 0)
+}
+
+func eventDraftSegmentID(payload []byte) int64 {
+	var ref struct {
+		SegmentID *int64 `json:"segment_id"`
+	}
+	if err := json.Unmarshal(payload, &ref); err != nil || ref.SegmentID == nil {
+		return 0
+	}
+	return *ref.SegmentID
+}
+
+func (s *store) fillEventSegmentColumns(tx *gorm.DB, repo string, segmentID int64, record *eventRow) error {
+	segment, found, err := s.segmentByID(tx, repo, segmentID)
+	if err != nil {
+		return fmt.Errorf("load segment %d for event: %w", segmentID, err)
+	}
+	if !found {
+		return nil
+	}
+	record.SegmentBranch = segment.Branch
+	record.SegmentHead = segment.Head
+	if segment.SessionID != nil {
+		value := *segment.SessionID
+		record.SegmentSessionID = &value
+	}
+	return nil
+}
+
+func (s *store) appendEventsWithSession(db *gorm.DB, repo, target string, drafts []EventDraft, actorSessionID session.SessionID) ([]Event, int64, error) {
 	if err := requireRepo(repo); err != nil {
 		return nil, 0, err
 	}
@@ -459,11 +492,17 @@ func (s *store) appendEvents(db *gorm.DB, repo, target string, drafts []EventDra
 				return fmt.Errorf("append event %q: event exceeds %d bytes", draft.Type, storeMaxEventBytes)
 			}
 			record := eventRow{
-				Repo:    repo,
-				Target:  target,
-				At:      utcTime(draft.At),
-				Type:    draft.Type,
-				Payload: string(payload),
+				Repo:           repo,
+				Target:         target,
+				At:             utcTime(draft.At),
+				Type:           draft.Type,
+				Payload:        string(payload),
+				ActorSessionID: sessionIDPtr(actorSessionID),
+			}
+			if segmentID := eventDraftSegmentID(payload); segmentID > 0 {
+				if err = s.fillEventSegmentColumns(tx, repo, segmentID, &record); err != nil {
+					return err
+				}
 			}
 			if err = tx.Table("train_events").Create(&record).Error; err != nil {
 				return err
