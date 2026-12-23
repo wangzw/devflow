@@ -53,9 +53,19 @@ being silently skipped:
   instead of being parsed; GNU env split-string quoting and escape rules are not
   emulated. Nested shell invocations (sh, bash, dash, zsh, ksh, including path-qualified
   forms and those reached through wrappers) and eval in command position are rejected as
-  unsupported subset constructs rather than parsing their option and script grammar. It
-  rejects banned full Go test targets in any simple or compound command. Make goals
-  containing unresolved shell variables, command substitutions, backticks, or
+  unsupported subset constructs rather than parsing their option and script grammar.
+  Sudo shell-launching options (-s, -i, --shell, --login, including clustered short
+  options and unambiguous long-option abbreviations) are rejected as unsupported subset
+  constructs instead of being skipped as boolean options. Unsupported launchers
+  (timeout, nice, su, and find with -exec, -execdir, -ok, or -okdir) are rejected as
+  unsupported subset constructs. command -v and -V are treated as lookup-only, so the
+  remaining words are not analyzed as an executed command. It rejects banned full Go
+  test targets in any simple or compound command, and a conservative fail-safe scan
+  over each run script's shell text (quoted strings, command substitutions, backticks,
+  heredoc bodies, and word fragments, excluding shell comments) rejects a standalone
+  banned full target (check-go, check-go-l2, or check-go-l3, with surrounding characters
+  that are not alphanumeric or hyphen) regardless of command position or wrapper. Make
+  goals containing unresolved shell variables, command substitutions, backticks, or
   unknown GitHub expressions fail loudly.
 
 Makefile recipes are read with tab-based recipe lines, backslash continuations, and
@@ -218,6 +228,13 @@ SHELL_CONTROL_WORDS = {
 }
 SHELL_WRAPPERS = {"env", "sudo", "command", "builtin", "exec", "nohup", "time", "xargs"}
 ENV_SPLIT_STRING_LONG = "--split-string"
+SUDO_SHELL_SHORT_OPTIONS = {"-s", "-i"}
+SUDO_SHELL_LONG_OPTIONS = ("--shell", "--login")
+UNSUPPORTED_LAUNCHERS = {"timeout", "nice", "su"}
+FIND_EXEC_OPTIONS = {"-exec", "-execdir", "-ok", "-okdir"}
+BANNED_TARGET_RE = re.compile(
+    r"(?<![A-Za-z0-9-])(?:check-go-l2|check-go-l3|check-go)(?![A-Za-z0-9-])"
+)
 WRAPPER_VALUE_OPTIONS = {
     "env": {"-u", "-C", "--unset", "--chdir"},
     "sudo": {
@@ -1281,7 +1298,7 @@ def is_heredoc_operator(token):
     return SHELL_HEREDOC_RE.match(token) is not None
 
 
-def scan_shell(text, start, stop, job):
+def scan_shell(text, start, stop, job, fail_safe_chunks=None):
     commands = []
     tokens = []
     token_chars = []
@@ -1297,6 +1314,8 @@ def scan_shell(text, start, stop, job):
         word = "".join(token_chars)
         token_chars = []
         in_word = False
+        if fail_safe_chunks is not None:
+            fail_safe_chunks.append(word)
         if expect_heredoc is not None:
             pending_heredocs.append((word, expect_heredoc))
             expect_heredoc = None
@@ -1344,7 +1363,9 @@ def scan_shell(text, start, stop, job):
                 index += 1
                 continue
             if char == "$" and index + 1 < length and text[index + 1] == "(":
-                inner, index = scan_shell(text, index + 2, ")", job)
+                inner, index = scan_shell(
+                    text, index + 2, ")", job, fail_safe_chunks
+                )
                 commands.extend(inner)
                 token_chars.append(SHELL_SUBSTITUTION_PLACEHOLDER)
                 in_word = True
@@ -1359,7 +1380,9 @@ def scan_shell(text, start, stop, job):
                 index = end + 2
                 continue
             if char == "`":
-                inner, index = scan_shell(text, index + 1, "`", job)
+                inner, index = scan_shell(
+                    text, index + 1, "`", job, fail_safe_chunks
+                )
                 commands.extend(inner)
                 token_chars.append(SHELL_SUBSTITUTION_PLACEHOLDER)
                 in_word = True
@@ -1391,13 +1414,17 @@ def scan_shell(text, start, stop, job):
             if stop == "`":
                 finish_command()
                 return commands, index + 1
-            inner, index = scan_shell(text, index + 1, "`", job)
+            inner, index = scan_shell(
+                text, index + 1, "`", job, fail_safe_chunks
+            )
             commands.extend(inner)
             token_chars.append(SHELL_SUBSTITUTION_PLACEHOLDER)
             in_word = True
             continue
         if char == "$" and index + 1 < length and text[index + 1] == "(":
-            inner, index = scan_shell(text, index + 2, ")", job)
+            inner, index = scan_shell(
+                text, index + 2, ")", job, fail_safe_chunks
+            )
             commands.extend(inner)
             token_chars.append(SHELL_SUBSTITUTION_PLACEHOLDER)
             in_word = True
@@ -1435,6 +1462,8 @@ def scan_shell(text, start, stop, job):
                         else:
                             line = text[index:line_end]
                             index = line_end + 1
+                        if fail_safe_chunks is not None:
+                            fail_safe_chunks.append(line)
                         comparable = line.lstrip("\t") if strip_tabs else line
                         if comparable == delimiter:
                             found = True
@@ -1481,8 +1510,8 @@ def scan_shell(text, start, stop, job):
     return commands, index
 
 
-def shell_commands(script, job):
-    commands, _ = scan_shell(script, 0, None, job)
+def shell_commands(script, job, fail_safe_chunks=None):
+    commands, _ = scan_shell(script, 0, None, job, fail_safe_chunks)
     return commands
 
 
@@ -1568,6 +1597,22 @@ def reject_env_split_string(option, job, source):
     )
 
 
+def is_sudo_shell_long_option(option):
+    name = option.partition("=")[0]
+    if name in SUDO_SHELL_LONG_OPTIONS:
+        return True
+    return len(name) >= 4 and any(
+        target.startswith(name) for target in SUDO_SHELL_LONG_OPTIONS
+    )
+
+
+def reject_sudo_shell_option(option, job, source):
+    raise GuardError(
+        f"ci.yml: job {job}: unsupported subset construct: sudo shell-launching option "
+        f"{option!r} in command {source!r}"
+    )
+
+
 def command_make_invocations(tokens, job, source):
     words = command_without_redirections(tokens, job, source)
     while words:
@@ -1592,6 +1637,7 @@ def command_make_invocations(tokens, job, source):
                 if len(option) == 2 and option.startswith("-") and not option.startswith("--")
             }
             optional_attached = WRAPPER_OPTIONAL_ATTACHED_SHORT_OPTIONS.get(wrapper, set())
+            lookup_only = False
             words = words[1:]
             while words and words[0].startswith("-") and (
                 words[0] != "-" or wrapper == "env"
@@ -1603,6 +1649,8 @@ def command_make_invocations(tokens, job, source):
                 if option.startswith("--"):
                     if wrapper == "env" and is_env_split_string_long_option(option):
                         reject_env_split_string(option, job, source)
+                    if wrapper == "sudo" and is_sudo_shell_long_option(option):
+                        reject_sudo_shell_option(option, job, source)
                     name, separator, value = option.partition("=")
                     if separator:
                         continue
@@ -1622,6 +1670,12 @@ def command_make_invocations(tokens, job, source):
                     rest = chars[position + 1 :]
                     if wrapper == "env" and short == "-S":
                         reject_env_split_string(option, job, source)
+                    if wrapper == "sudo" and short in SUDO_SHELL_SHORT_OPTIONS:
+                        reject_sudo_shell_option(short, job, source)
+                    if wrapper == "command" and short in ("-v", "-V"):
+                        lookup_only = True
+                        position += 1
+                        continue
                     if short in short_value_options:
                         if rest:
                             value = rest
@@ -1637,9 +1691,23 @@ def command_make_invocations(tokens, job, source):
                     if short in optional_attached:
                         break
                     position += 1
+            if lookup_only:
+                return []
             while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
                 words = words[1:]
             continue
+        if command_name in UNSUPPORTED_LAUNCHERS:
+            raise GuardError(
+                f"ci.yml: job {job}: unsupported subset construct: unsupported launcher "
+                f"{command_name!r} in command {source!r}"
+            )
+        if command_name == "find":
+            if any(word in FIND_EXEC_OPTIONS for word in words[1:]):
+                raise GuardError(
+                    f"ci.yml: job {job}: unsupported subset construct: find -exec form "
+                    f"in command {source!r}"
+                )
+            return []
         if command_name in ("sh", "bash", "dash", "zsh", "ksh"):
             raise GuardError(
                 f"ci.yml: job {job}: unsupported subset construct: nested shell "
@@ -1656,11 +1724,21 @@ def command_make_invocations(tokens, job, source):
     return []
 
 
-def shell_make_invocations(script, job):
+def shell_make_invocations(script, job, fail_safe_chunks=None):
     invocations = []
-    for tokens in shell_commands(script, job):
+    for tokens in shell_commands(script, job, fail_safe_chunks):
         invocations.extend(command_make_invocations(tokens, job, script))
     return invocations
+
+
+def check_fail_safe_banned_targets(fail_safe_chunks, job, source):
+    for chunk in fail_safe_chunks:
+        match = BANNED_TARGET_RE.search(chunk)
+        if match is not None:
+            raise GuardError(
+                f"ci.yml: job {job}: fail-safe banned target scan found standalone "
+                f"{match.group(0)!r} in command {source!r}"
+            )
 
 
 def job_make_invocations(block, job):
@@ -1818,9 +1896,14 @@ def check_ci(path, make_lines):
 
     for job, steps in all_steps.items():
         invocations = []
+        run_scripts = []
         for step in steps:
             if step["run"] is not None:
-                invocations.extend(shell_make_invocations(step["run"], job))
+                fail_safe_chunks = []
+                invocations.extend(
+                    shell_make_invocations(step["run"], job, fail_safe_chunks)
+                )
+                run_scripts.append((step["run"], fail_safe_chunks))
         targets = [goal for goals in invocations for goal in goals]
         forbidden = sorted(set(targets) & BANNED_FULL_TARGETS)
         require(
@@ -1836,6 +1919,8 @@ def check_ci(path, make_lines):
                 targets == ["${{ matrix.target }}"],
                 f"ci.yml: job {job} must run only matrix targets, found {targets!r}",
             )
+        for source, fail_safe_chunks in run_scripts:
+            check_fail_safe_banned_targets(fail_safe_chunks, job, source)
 
     check_block = jobs["check"]
     check_steps = all_steps["check"]
