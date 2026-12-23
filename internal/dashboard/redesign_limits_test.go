@@ -46,13 +46,20 @@ func TestRedesignLimits(t *testing.T) {
 			}
 		}
 		for _, name := range []string{
-			"redesign/model.js", "redesign/patch.js", "redesign/kernel.js",
-			"redesign/views.js", "redesign/views/now.js", "redesign/views/units.js",
+			"redesign/views/now.js", "redesign/views/units.js",
 			"redesign/views/work.js", "redesign/views/audit.js", "redesign/views/stats.js",
 			"server.py", "sample.js", "stress.js", "prototype-config.json",
 		} {
 			if _, err := fs.Stat(WebFS(), name); err == nil {
 				t.Errorf("out-of-scope or demo file %s is present in WebFS", name)
+			}
+		}
+		for _, name := range []string{
+			"redesign/model.js", "redesign/patch.js", "redesign/kernel.js", "redesign/views.js",
+		} {
+			info, err := fs.Stat(WebFS(), name)
+			if err != nil || info.IsDir() || info.Size() == 0 {
+				t.Errorf("integrated redesign module %s is missing or empty: stat err=%v", name, err)
 			}
 		}
 
