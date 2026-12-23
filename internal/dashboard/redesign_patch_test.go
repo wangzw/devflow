@@ -1548,7 +1548,11 @@ func TestRedesignRenderer(t *testing.T) {
   }
   eq(first, { ok: true, changed: true }, "first render without EventTarget prototype");
   eq(second, { ok: true, changed: true }, "second render without EventTarget prototype");
-  check(root.querySelector(".action") !== null, "button remains after reuse without EventTarget prototype");
+  const button = root.querySelector(".action");
+  check(button !== null, "button remains after reuse without EventTarget prototype");
+  button.click();
+  button.click();
+  eq(calls, ["v2", "v2"], "without EventTarget prototype only the rebuilt v2 handler runs");
   root.remove();
 `)
 	})
@@ -1715,6 +1719,325 @@ func TestRedesignRenderer(t *testing.T) {
   button.click();
   eq(calls, ["v2:A", "v2:B"], "retry activates new listeners in order exactly once");
   root.remove();
+`)
+	})
+
+	t.Run("listener rollback keeps shared callbacks and dispatch order", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const sharedCalls = [];
+  const callsPush = (label) => sharedCalls.push(label);
+  const F = () => sharedCalls.push("F");
+  F.label = "F";
+  const G = () => sharedCalls.push("G");
+  G.label = "G";
+  const A = () => sharedCalls.push("A");
+  A.label = "A";
+  const B = () => sharedCalls.push("B");
+  B.label = "B";
+  // Keep per-scenario captures isolated while sharing callback identity across builds.
+  const run = (id, oldHandlers, newHandlers, oldLabels, newLabels) => {
+    sharedCalls.length = 0;
+    const root = makeRoot(id);
+    const store = patch.createUiStore();
+    const renderer = patch.createRenderer({ root: root, document: document, window: window });
+    const view = {
+      key: id,
+      blocks(model) {
+        return [{
+          key: "main",
+          signature: patch.stableSignature({ version: model.version, rows: model.rows, handlers: model.handlers.map((h) => h.label) }),
+          build: () => {
+            const button = ui.h("button", {
+              type: "button",
+              class: "action",
+              "data-render-key": "action",
+            }, "Run");
+            for (const handler of model.handlers) {
+              button.addEventListener("click", handler);
+            }
+            return ui.h("section", { class: "shared" },
+              button,
+              ui.h("div", { class: "rows" },
+                model.rows.map((row) => ui.h("span", { "data-render-key": "row:" + row }, row))));
+          },
+        }];
+      },
+    };
+    const context = { ui: store, locale: "en" };
+    eq(renderer.render(view, { version: "v1", rows: ["a"], handlers: oldHandlers }, context),
+      { ok: true, changed: true }, id + ": baseline");
+    const button = root.querySelector(".action");
+    button.click();
+    eq(sharedCalls, oldLabels, id + ": baseline dispatch");
+    sharedCalls.length = 0;
+    const originalInsert = Node.prototype.insertBefore;
+    let insertCalls = 0;
+    Node.prototype.insertBefore = function(node, ref) {
+      insertCalls += 1;
+      if (insertCalls === 1) {
+        Node.prototype.insertBefore = originalInsert;
+        throw new Error(id + " rollback failure");
+      }
+      return originalInsert.call(this, node, ref);
+    };
+    const originalRemove = EventTarget.prototype.removeEventListener;
+    const removed = [];
+    EventTarget.prototype.removeEventListener = function(type, listener, options) {
+      removed.push(listener);
+      return originalRemove.call(this, type, listener, options);
+    };
+    let failed;
+    try {
+      failed = renderer.render(view, { version: "v2", rows: ["a", "b"], handlers: newHandlers }, context);
+    } finally {
+      EventTarget.prototype.removeEventListener = originalRemove;
+      Node.prototype.insertBefore = originalInsert;
+    }
+    eq(failed.ok, false, id + ": rollback failure reported");
+    eq(insertCalls, 1, id + ": rollback failure injected once");
+    if (id === "shared-add") {
+      check(!removed.includes(F), id + ": rollback keeps shared callback without removing it");
+    } else {
+      const counts = new Map();
+      for (const fn of removed) {
+        counts.set(fn, (counts.get(fn) || 0) + 1);
+      }
+      check(removed.length === 2 && counts.get(A) === 1 && counts.get(B) === 1,
+        id + ": reorder moves each shared callback at most once");
+    }
+    button.click();
+    eq(sharedCalls, oldLabels, id + ": rollback restores shared listeners and dispatch order");
+    sharedCalls.length = 0;
+    eq(renderer.render(view, { version: "v2", rows: ["a", "b"], handlers: newHandlers }, context),
+      { ok: true, changed: true }, id + ": retry commits");
+    button.click();
+    eq(sharedCalls, newLabels, id + ": retry dispatches new listeners once in order");
+    root.remove();
+  };
+  run("shared-add", [F], [F, G], ["F"], ["F", "G"]);
+  run("shared-reorder", [A, B], [B, A], ["A", "B"], ["B", "A"]);
+`)
+	})
+
+	t.Run("removing an old listener failing restores the old order", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const root = makeRoot("patch-remove-throw");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  const calls = [];
+  const A = () => calls.push("A");
+  const B = () => calls.push("B");
+  const C = () => calls.push("C");
+  const view = {
+    key: "remove-throw",
+    blocks(model) {
+      return [{
+        key: "main",
+        signature: patch.stableSignature({ version: model.version, handlers: model.handlers.map((handler) => handler.tag) }),
+        build: () => {
+          const button = ui.h("button", {
+            type: "button",
+            class: "action",
+            "data-render-key": "action",
+          }, "Run");
+          for (const handler of model.handlers) {
+            button.addEventListener("click", handler.fn);
+          }
+          return button;
+        },
+      }];
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  eq(renderer.render(view, { version: "v1", handlers: [{ tag: "A", fn: A }, { tag: "B", fn: B }] }, context),
+    { ok: true, changed: true }, "remove throw baseline");
+  const button = root.querySelector(".action");
+  button.click();
+  eq(calls, ["A", "B"], "remove throw baseline order");
+  calls.length = 0;
+  const originalRemove = EventTarget.prototype.removeEventListener;
+  let removals = 0;
+  EventTarget.prototype.removeEventListener = function(type, listener, options) {
+    if (this === button && type === "click") {
+      removals += 1;
+      if (removals === 2) {
+        EventTarget.prototype.removeEventListener = originalRemove;
+        throw new Error("remove listener failure");
+      }
+    }
+    return originalRemove.call(this, type, listener, options);
+  };
+  let failed;
+  try {
+    failed = renderer.render(view, { version: "v2", handlers: [{ tag: "C", fn: C }] }, context);
+  } finally {
+    EventTarget.prototype.removeEventListener = originalRemove;
+  }
+  eq(failed.ok, false, "remove throw failure reported");
+  check(removals >= 2, "remove throw injected on second removal: " + removals);
+  button.click();
+  eq(calls, ["A", "B"], "remove throw restores old listeners in original order");
+  calls.length = 0;
+  eq(renderer.render(view, { version: "v2", handlers: [{ tag: "C", fn: C }] }, context),
+    { ok: true, changed: true }, "remove throw retry commits");
+  button.click();
+  eq(calls, ["C"], "remove throw retry activates only the new listener");
+  root.remove();
+`)
+	})
+
+	t.Run("lazy DocumentFragment subtrees replace untracked listeners", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const root = makeRoot("patch-lazy-fragment");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  const frame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const bodyCalls = [];
+  const pagerCalls = [];
+  const wrapFragment = (button) => {
+    const fragment = document.createDocumentFragment();
+    fragment.appendChild(button);
+    return fragment;
+  };
+  const view = {
+    key: "lazy-fragment",
+    blocks(model) {
+      return [{
+        key: "main",
+        signature: patch.stableSignature({ version: model.version }),
+        build: () => {
+          const version = model.version;
+          const details = ui.disclosure(store, "fragment-details", "Summary " + version, () => {
+            const button = ui.h("button", {
+              type: "button",
+              class: "body-button",
+              "data-render-key": "body-button",
+            }, "Body " + version);
+            button.addEventListener("click", () => bodyCalls.push(version + ":body"));
+            return wrapFragment(button);
+          }, { label: "More" });
+          const rows = ui.pager(store, "fragment-list", [1, 2, 3], (item) => {
+            const button = ui.h("button", {
+              type: "button",
+              class: "row-button",
+              "data-render-key": "row:" + item,
+            }, version + ":" + item);
+            button.addEventListener("click", () => pagerCalls.push(version + ":" + item));
+            return wrapFragment(button);
+          }, 1, 1);
+          return ui.h("section", { class: "lazy-fragment" }, details, rows);
+        },
+      }];
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  eq(renderer.render(view, { version: "v1" }, context), { ok: true, changed: true }, "fragment baseline");
+  const details = root.querySelector('details[data-state-key="fragment-details"]');
+  details.querySelector("summary").click();
+  await frame();
+  const bodyButton = details.querySelector(".body-button");
+  check(Boolean(bodyButton), "fragment disclosure body created on open");
+  bodyButton.click();
+  eq(bodyCalls, ["v1:body"], "fragment body handler fires once");
+  root.querySelector(".pager-more").click();
+  const rowTwo = root.querySelector('[data-render-key="row:2"]');
+  check(Boolean(rowTwo), "fragment pager row appended");
+  rowTwo.click();
+  eq(pagerCalls, ["v1:2"], "fragment pager row handler fires once");
+
+  eq(renderer.render(view, { version: "v2" }, context), { ok: true, changed: true }, "fragment rerender v2");
+  const bodyButtonV2 = details.querySelector(".body-button");
+  const rowTwoV2 = root.querySelector('[data-render-key="row:2"]');
+  check(bodyButtonV2 !== bodyButton, "fragment disclosure body rebuilt on reuse");
+  check(rowTwoV2 !== rowTwo, "fragment pager row rebuilt on reuse");
+  bodyCalls.length = 0;
+  pagerCalls.length = 0;
+  bodyButtonV2.click();
+  rowTwoV2.click();
+  eq(bodyCalls, ["v2:body"], "fragment disclosure body runs only the current handler");
+  eq(pagerCalls, ["v2:2"], "fragment pager row runs only the current handler");
+  root.remove();
+`)
+	})
+
+	t.Run("once listeners keep callback identity dedup and removal", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const makeOnceView = (rootId, setup) => {
+    const root = makeRoot(rootId);
+    const store = patch.createUiStore();
+    const renderer = patch.createRenderer({ root: root, document: document, window: window });
+    const calls = [];
+    const view = {
+      key: rootId,
+      blocks(model) {
+        return [{
+          key: "main",
+          signature: patch.stableSignature({ version: model.version }),
+          build: () => {
+            const button = ui.h("button", {
+              type: "button",
+              class: "action",
+              "data-render-key": "action",
+            }, "Run");
+            setup(button, calls);
+            return button;
+          },
+        }];
+      },
+    };
+    eq(renderer.render(view, { version: "v1" }, { ui: store, locale: "en" }),
+      { ok: true, changed: true }, rootId + ": render");
+    const button = root.querySelector(".action");
+    return { root, button, calls, renderer, view, store, context: { ui: store, locale: "en" } };
+  };
+
+  const duplicate = makeOnceView("once-duplicate", (button, calls) => {
+    const shared = () => calls.push("shared");
+    button.addEventListener("click", shared, { once: true });
+    button.addEventListener("click", shared, { once: true });
+    button.addEventListener("click", shared, { once: true });
+  });
+  duplicate.button.click();
+  duplicate.button.click();
+  eq(duplicate.calls, ["shared"], "duplicate once registration is deduped by callback identity");
+  duplicate.root.remove();
+
+  const removed = makeOnceView("once-removed", (button, calls) => {
+    const shared = () => calls.push("shared");
+    button.addEventListener("click", shared, { once: true });
+    button.removeEventListener("click", shared);
+  });
+  removed.button.click();
+  eq(removed.calls, [], "removeEventListener removes a once listener by callback identity");
+  removed.root.remove();
+
+  const captureRemoved = makeOnceView("once-capture-removed", (button, calls) => {
+    const shared = () => calls.push("shared");
+    button.addEventListener("click", shared, { once: true, capture: true });
+    button.removeEventListener("click", shared, true);
+  });
+  captureRemoved.button.click();
+  eq(captureRemoved.calls, [], "removeEventListener matches the capture flag for once listeners");
+  captureRemoved.root.remove();
+
+  const runtime = makeOnceView("once-runtime-removed", (button, calls) => {
+    button.sharedOnce = () => calls.push("shared");
+    button.addEventListener("click", button.sharedOnce, { once: true });
+  });
+  runtime.button.removeEventListener("click", runtime.button.sharedOnce);
+  runtime.button.click();
+  eq(runtime.calls, [], "runtime removeEventListener removes a once listener registered in build");
+
+  const lateDuplicate = makeOnceView("once-late-duplicate", (button, calls) => {
+    button.sharedOnce = () => calls.push("shared");
+    button.addEventListener("click", button.sharedOnce, { once: true });
+  });
+  lateDuplicate.button.addEventListener("click", lateDuplicate.button.sharedOnce, { once: true });
+  lateDuplicate.button.click();
+  lateDuplicate.button.click();
+  eq(lateDuplicate.calls, ["shared"], "late duplicate once registration keeps callback identity");
+  lateDuplicate.root.remove();
+  runtime.root.remove();
 `)
 	})
 

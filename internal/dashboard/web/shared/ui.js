@@ -13,8 +13,15 @@ const LAZY_SUBTREE = Symbol.for("devflow.lazy-listeners");
 // Subtrees created after the initial build carry listeners the renderer did
 // not observe, so it replaces them instead of reusing them on later renders.
 function markLazyNode(node) {
-  if (node && typeof node === "object" && node.nodeType === 1) {
+  if (!node || typeof node !== "object") {
+    return;
+  }
+  if (node.nodeType === 1) {
     node[LAZY_SUBTREE] = true;
+  }
+  const children = node.childNodes ? Array.from(node.childNodes) : [];
+  for (const child of children) {
+    markLazyNode(child);
   }
 }
 
@@ -50,8 +57,7 @@ const DANGEROUS_ATTRS = new Set([
 ]);
 const URL_ATTRS = new Set(["href", "src", "poster", "background", "cite", "action"]);
 
-function unsafeURL(value) {
-  const text = String(value);
+function unsafeURL(text) {
   const compact = text.replace(/[\u0000-\u0020\u007f-\u009f]/g, "").toLowerCase();
   return compact.startsWith("javascript:") || compact.startsWith("vbscript:") || compact.startsWith("data:");
 }
@@ -100,7 +106,12 @@ function applyAttrs(element, attrs) {
     if (DANGEROUS_ATTRS.has(lower)) {
       continue;
     }
-    if (URL_ATTRS.has(lower) && unsafeURL(value)) {
+    if (URL_ATTRS.has(lower)) {
+      const text = value === true ? "" : String(value);
+      if (unsafeURL(text)) {
+        continue;
+      }
+      element.setAttribute(name, text);
       continue;
     }
     if (value === true) {
