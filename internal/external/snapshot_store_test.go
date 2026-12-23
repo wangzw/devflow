@@ -85,13 +85,16 @@ var snapshotTables = []string{
 	"external_target_commits",
 	"external_target_ci",
 	"external_issue_comments",
+	"external_ci_attempts",
+	"external_ci_tracked",
+	"external_ci_carried",
 	"external_outages",
 	"external_changes",
 	"external_positions",
 }
 
-// TestSnapshotMigrations checks that the migration creates all ten tables with
-// their foreign keys, per-project uniqueness and non-reused change sequence.
+// TestSnapshotMigrations checks that the migration creates all thirteen tables
+// with their foreign keys, per-project uniqueness and non-reused change sequence.
 func TestSnapshotMigrations(t *testing.T) {
 	t.Parallel()
 
@@ -238,6 +241,7 @@ func TestSnapshotMigrationUpgrade(t *testing.T) {
 		"0002_observation.sql",
 		"0003_issue_metadata.sql",
 		"0004_external_issue_comments.sql",
+		"0005_external_ci_history.sql",
 	}
 	if !slices.Equal(files, wantFiles) {
 		t.Errorf("migration files = %v, want %v", files, wantFiles)
@@ -619,6 +623,7 @@ func TestExternalIssueCommentsMigration(t *testing.T) {
 			"0002_observation.sql",
 			"0003_issue_metadata.sql",
 			"0004_external_issue_comments.sql",
+			"0005_external_ci_history.sql",
 		}
 		if !slices.Equal(filesAfter, wantFiles) {
 			t.Errorf("migration files = %v, want %v", filesAfter, wantFiles)
