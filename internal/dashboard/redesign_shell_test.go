@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -520,7 +520,13 @@ func TestRedesignShell(t *testing.T) {
 			if (document.readyState !== "complete") return false;
 			if (document.documentElement.lang !== "zh-CN") return false;
 			const status = document.getElementById("status");
-			if (!status || status.dataset.state === "incomplete") return false;
+			if (!status || status.dataset.state !== "stale") return false;
+			if ((status.textContent || "").trim() !== "连不上服务") return false;
+			const skip = document.querySelector(".skip-link");
+			if (!skip || (skip.textContent || "").trim() !== "跳到主内容") return false;
+			const toggle = document.getElementById("refresh-toggle");
+			if (!toggle || (toggle.textContent || "").trim() !== "暂停刷新") return false;
+			if (document.querySelectorAll("#views > a").length !== 5) return false;
 			return performance.getEntriesByType("resource").some((entry) => entry.name.endsWith("/redesign/app.js"));
 		})()`)
 		settleAppFrames(t, ctx)
@@ -694,15 +700,16 @@ func TestRedesignShell(t *testing.T) {
 		if errors := appConsoleErrors(t, ctx); len(errors) != 0 {
 			t.Errorf("console errors on shell load = %v, want none", errors)
 		}
+		assertRedesignShellHeaderWidths(t, ctx)
 	})
 
 	t.Run("startup failure reload throttle", func(t *testing.T) {
 		t.Parallel()
 		initial := time.UnixMilli(1_765_000_000_000)
-		var loads atomic.Int32
+		loads := newRedesignShellLoads()
 		base := serveRedesignTestPage(t, func(r *http.Request, w http.ResponseWriter) bool {
 			if r.URL.Path == "/redesign/" {
-				loads.Add(1)
+				loads.Inc()
 			}
 			if r.URL.Path == "/redesign/app.js" {
 				w.Header().Set("Cache-Control", "no-store")
@@ -712,7 +719,7 @@ func TestRedesignShell(t *testing.T) {
 			return false
 		})
 		ctx := openRedesignTestPage(t, base, "/redesign/", installAppClock(initial))
-		waitRedesignPageLoads(t, &loads, 2)
+		loads.Wait(t, 2)
 		assertRedesignIncomplete(t, ctx)
 		if stored := redesignStoredReloadAt(t, ctx); stored != strconv.FormatInt(initial.UnixMilli(), 10) {
 			t.Errorf("stored reload time = %q, want %d", stored, initial.UnixMilli())
@@ -720,24 +727,30 @@ func TestRedesignShell(t *testing.T) {
 		if got := loads.Load(); got != 2 {
 			t.Fatalf("page loads after first automatic reload = %d, want 2", got)
 		}
-		advanceApp(t, ctx, 59*time.Second)
-		time.Sleep(50 * time.Millisecond)
+		at := initial
+		advanceRedesignClock(t, ctx, &at, 59*time.Second)
 		if got := loads.Load(); got != 2 {
 			t.Fatalf("page reloaded before the 60 second interval: loads = %d, want 2", got)
 		}
-		advanceApp(t, ctx, 1*time.Second)
-		waitRedesignPageLoads(t, &loads, 3)
+		if stored := redesignStoredReloadAt(t, ctx); stored != strconv.FormatInt(initial.UnixMilli(), 10) {
+			t.Errorf("stored reload time inside interval = %q, want %d", stored, initial.UnixMilli())
+		}
+		advanceRedesignClock(t, ctx, &at, 1*time.Second)
+		loads.Wait(t, 3)
 		assertRedesignIncomplete(t, ctx)
+		if stored := redesignStoredReloadAt(t, ctx); stored != strconv.FormatInt(at.UnixMilli(), 10) {
+			t.Errorf("stored reload time after scheduled reload = %q, want current clock %d", stored, at.UnixMilli())
+		}
 	})
 
 	t.Run("startup failure waits for the stored interval", func(t *testing.T) {
 		t.Parallel()
 		initial := time.UnixMilli(1_765_000_000_000)
 		recent := initial.Add(-10 * time.Second)
-		var loads atomic.Int32
+		loads := newRedesignShellLoads()
 		base := serveRedesignTestPage(t, func(r *http.Request, w http.ResponseWriter) bool {
 			if r.URL.Path == "/redesign/" {
-				loads.Add(1)
+				loads.Inc()
 			}
 			if r.URL.Path == "/redesign/app.js" {
 				w.Header().Set("Cache-Control", "no-store")
@@ -752,32 +765,68 @@ func TestRedesignShell(t *testing.T) {
 		)
 		waitAppState(t, ctx, "incomplete")
 		assertRedesignIncomplete(t, ctx)
-		time.Sleep(50 * time.Millisecond)
 		if got := loads.Load(); got != 1 {
 			t.Fatalf("page reloaded inside the stored 60 second interval: loads = %d, want 1", got)
 		}
 		if stored := redesignStoredReloadAt(t, ctx); stored != strconv.FormatInt(recent.UnixMilli(), 10) {
 			t.Errorf("stored reload time = %q, want %d", stored, recent.UnixMilli())
 		}
-		advanceApp(t, ctx, 49*time.Second)
-		time.Sleep(50 * time.Millisecond)
+		at := initial
+		advanceRedesignClock(t, ctx, &at, 49*time.Second)
 		if got := loads.Load(); got != 1 {
 			t.Fatalf("page reloaded before the remaining interval elapsed: loads = %d, want 1", got)
 		}
-		advanceApp(t, ctx, 1*time.Second)
-		waitRedesignPageLoads(t, &loads, 2)
+		if stored := redesignStoredReloadAt(t, ctx); stored != strconv.FormatInt(recent.UnixMilli(), 10) {
+			t.Errorf("stored reload time before remaining interval = %q, want %d", stored, recent.UnixMilli())
+		}
+		advanceRedesignClock(t, ctx, &at, 1*time.Second)
+		loads.Wait(t, 2)
+		assertRedesignIncomplete(t, ctx)
+		if stored := redesignStoredReloadAt(t, ctx); stored != strconv.FormatInt(at.UnixMilli(), 10) {
+			t.Errorf("stored reload time after scheduled reload = %q, want current clock %d", stored, at.UnixMilli())
+		}
+	})
+
+	t.Run("startup failure ignores a stale future reload timestamp", func(t *testing.T) {
+		t.Parallel()
+		initial := time.UnixMilli(1_765_000_000_000)
+		future := initial.Add(10 * time.Minute)
+		loads := newRedesignShellLoads()
+		base := serveRedesignTestPage(t, func(r *http.Request, w http.ResponseWriter) bool {
+			if r.URL.Path == "/redesign/" {
+				loads.Inc()
+			}
+			if r.URL.Path == "/redesign/app.js" {
+				w.Header().Set("Cache-Control", "no-store")
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return true
+			}
+			return false
+		})
+		ctx := openRedesignTestPage(t, base, "/redesign/",
+			installAppClock(initial),
+			redesignSeedReloadOnce(t, future),
+		)
+		loads.Wait(t, 2)
 		assertRedesignIncomplete(t, ctx)
 		if stored := redesignStoredReloadAt(t, ctx); stored != strconv.FormatInt(initial.UnixMilli(), 10) {
-			t.Errorf("stored reload time after scheduled reload = %q, want %d", stored, initial.UnixMilli())
+			t.Errorf("stored reload time after ignoring future timestamp = %q, want %d", stored, initial.UnixMilli())
+		}
+		at := initial
+		advanceRedesignClock(t, ctx, &at, 60*time.Second)
+		loads.Wait(t, 3)
+		assertRedesignIncomplete(t, ctx)
+		if stored := redesignStoredReloadAt(t, ctx); stored != strconv.FormatInt(at.UnixMilli(), 10) {
+			t.Errorf("stored reload time after second reload = %q, want current clock %d", stored, at.UnixMilli())
 		}
 	})
 
 	t.Run("startup failure without session storage", func(t *testing.T) {
 		t.Parallel()
-		var loads atomic.Int32
+		loads := newRedesignShellLoads()
 		base := serveRedesignTestPage(t, func(r *http.Request, w http.ResponseWriter) bool {
 			if r.URL.Path == "/redesign/" {
-				loads.Add(1)
+				loads.Inc()
 			}
 			if r.URL.Path == "/redesign/app.js" {
 				w.Header().Set("Cache-Control", "no-store")
@@ -793,7 +842,6 @@ func TestRedesignShell(t *testing.T) {
 		waitAppState(t, ctx, "incomplete")
 		assertRedesignIncomplete(t, ctx)
 		advanceApp(t, ctx, 120*time.Second)
-		time.Sleep(50 * time.Millisecond)
 		if got := loads.Load(); got != 1 {
 			t.Errorf("page loads without sessionStorage = %d, want 1 (no automatic reload)", got)
 		}
@@ -861,18 +909,181 @@ func openRedesignTestPage(t *testing.T, base, location string, actions ...chrome
 	return ctx
 }
 
-func waitRedesignPageLoads(t *testing.T, loads *atomic.Int32, want int32) {
+type redesignShellLoads struct {
+	mu      sync.Mutex
+	count   int32
+	changed chan struct{}
+}
+
+func newRedesignShellLoads() *redesignShellLoads {
+	return &redesignShellLoads{changed: make(chan struct{})}
+}
+
+func (l *redesignShellLoads) Inc() {
+	l.mu.Lock()
+	l.count++
+	close(l.changed)
+	l.changed = make(chan struct{})
+	l.mu.Unlock()
+}
+
+func (l *redesignShellLoads) Load() int32 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.count
+}
+
+func (l *redesignShellLoads) Wait(t *testing.T, want int32) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
 	for {
-		got := loads.Load()
+		l.mu.Lock()
+		got := l.count
+		changed := l.changed
+		l.mu.Unlock()
 		if got >= want {
 			return
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-changed:
+		case <-deadline.C:
 			t.Fatalf("page load count = %d, want at least %d", got, want)
 		}
-		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func advanceRedesignClock(t *testing.T, ctx context.Context, at *time.Time, d time.Duration) {
+	t.Helper()
+	*at = at.Add(d)
+	value := strconv.FormatInt(at.UnixMilli(), 10)
+	if !evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+		try {
+			window.sessionStorage.setItem(%s, %s);
+			return true;
+		} catch (_) {
+			return false;
+		}
+	})()`, jsLiteral(appClockStorageKey), value)) {
+		t.Fatalf("failed to advance page clock to %d", at.UnixMilli())
+	}
+	advanceApp(t, ctx, d)
+}
+
+type redesignShellHeaderWidthResult struct {
+	DocumentOverflow bool     `json:"documentOverflow"`
+	HeaderOverflow   bool     `json:"headerOverflow"`
+	TopbarWrap       string   `json:"topbarWrap"`
+	HeaderHeight     float64  `json:"headerHeight"`
+	CenterSpread     float64  `json:"centerSpread"`
+	LinkIssues       []string `json:"linkIssues"`
+	SelectOverflow   bool     `json:"selectOverflow"`
+	SelectIssue      string   `json:"selectIssue"`
+}
+
+func assertRedesignShellHeaderWidths(t *testing.T, ctx context.Context) {
+	t.Helper()
+	for _, width := range []int{360, 400, 820, 1100, 1440} {
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
+			t.Fatalf("setting viewport %d: %v", width, err)
+		}
+		got := evalValue[redesignShellHeaderWidthResult](t, ctx, `(() => {
+			const header = document.querySelector("header.topbar");
+			const projects = document.getElementById("projects");
+			const originalNodes = Array.from(projects.childNodes);
+			const headerClipped = (element) => {
+				let ancestor = element.parentElement;
+				while (ancestor && ancestor !== header) {
+					const style = getComputedStyle(ancestor);
+					const clipping = ["hidden", "auto", "scroll", "clip"];
+					if (clipping.includes(style.overflowX) || clipping.includes(style.overflowY)) {
+						return true;
+					}
+					ancestor = ancestor.parentElement;
+				}
+				return false;
+			};
+			const rectIssue = (element, label) => {
+				const rect = element.getBoundingClientRect();
+				if (rect.width <= 0 || rect.height <= 0 ||
+					rect.left < 4 || rect.right > window.innerWidth - 4 ||
+					rect.top < 4 || rect.bottom > window.innerHeight - 4) {
+					return label + ":rect:" + JSON.stringify([rect.left, rect.top, rect.right, rect.bottom]);
+				}
+				if (headerClipped(element)) {
+					return label + ":clip";
+				}
+				return "";
+			};
+			const linkIssues = [];
+			const added = [];
+			for (const name of ["example/alpha-service", "example/beta-service", "example/gamma-service"]) {
+				const link = document.createElement("a");
+				link.className = "nav-link";
+				link.textContent = name;
+				link.setAttribute("href", "./");
+				link.setAttribute("data-focus-key", "project:" + name);
+				projects.appendChild(link);
+				added.push(link);
+			}
+			for (const link of Array.from(projects.querySelectorAll("a"))) {
+				const issue = rectIssue(link, link.getAttribute("data-focus-key") || "link");
+				if (issue !== "") linkIssues.push(issue);
+			}
+			const linkDocumentOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+			const linkHeaderOverflow = header.scrollWidth > header.clientWidth + 1;
+			for (const link of added) link.remove();
+			projects.replaceChildren(...originalNodes);
+			const select = document.createElement("select");
+			select.className = "project-select";
+			select.setAttribute("aria-label", "Project");
+			select.setAttribute("data-focus-key", "project-select");
+			for (const label of ["All projects (5)", "example/alpha-service", "example/beta-service", "example/gamma-service", "example/delta-service", "example/epsilon-service"]) {
+				const option = document.createElement("option");
+				option.textContent = label;
+				option.value = label === "All projects (5)" ? "" : label;
+				select.appendChild(option);
+			}
+			projects.replaceChildren(select);
+			const selectDocumentOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+			const selectHeaderOverflow = header.scrollWidth > header.clientWidth + 1;
+			const selectIssue = rectIssue(select, "project-select");
+			projects.replaceChildren(...originalNodes);
+			const style = getComputedStyle(header);
+			const visibleChildren = Array.from(header.children).filter((child) => child.offsetParent !== null);
+			const centers = visibleChildren.map((child) => {
+				const rect = child.getBoundingClientRect();
+				return rect.top + rect.height / 2;
+			});
+			const spread = centers.length > 0 ? Math.max(0, Math.max(...centers) - Math.min(...centers)) : 0;
+			return {
+				documentOverflow: document.documentElement.scrollWidth > window.innerWidth + 1 || linkDocumentOverflow || selectDocumentOverflow,
+				headerOverflow: header.scrollWidth > header.clientWidth + 1 || linkHeaderOverflow || selectHeaderOverflow,
+				topbarWrap: style.flexWrap,
+				headerHeight: header.getBoundingClientRect().height,
+				centerSpread: spread,
+				linkIssues,
+				selectOverflow: selectDocumentOverflow || selectHeaderOverflow,
+				selectIssue,
+			};
+		})()`)
+		if got.DocumentOverflow || got.HeaderOverflow {
+			t.Errorf("width %d shell header overflow: document %t header %t", width, got.DocumentOverflow, got.HeaderOverflow)
+		}
+		if len(got.LinkIssues) != 0 {
+			t.Errorf("width %d project link clipping/focus issues: %v", width, got.LinkIssues)
+		}
+		if got.SelectOverflow || got.SelectIssue != "" {
+			t.Errorf("width %d project select overflow %t issue %q", width, got.SelectOverflow, got.SelectIssue)
+		}
+		if width >= 820 {
+			if got.TopbarWrap != "nowrap" || got.CenterSpread > 8 || got.HeaderHeight > 64 {
+				t.Errorf("width %d topbar = wrap %q spread %.1f height %.1f, want single line",
+					width, got.TopbarWrap, got.CenterSpread, got.HeaderHeight)
+			}
+		} else if got.TopbarWrap != "wrap" {
+			t.Errorf("width %d topbar wrap = %q, want wrap at narrow widths", width, got.TopbarWrap)
+		}
 	}
 }
 
