@@ -1620,13 +1620,13 @@ tick 读取目标分支的提交和必需检查，观察 check run、commit stat
 | 落地与断枝 | 已实现 | `internal/train/landing.go` `stageLanding`、`internal/train/landing.go` `claimLanding`、`internal/train/landing.go` `recordLanding`、`internal/train/breakage.go` `stageBreakage`、`internal/train/breakage.go` `applyBreakageFailure`、`internal/train/breakage.go` `applyBreakagePassed` |
 | `train.segment` 查询 | 未实现 | — |
 | 按 target 的路由位于 `/api/v1/trains/targets/{target}/` 之下 | 未实现 | — |
-| 记下提交合并段的会话 | 未实现 | — |
-| 事件行的内部列：合并段的分支、末端提交、提交它的会话与引起事件的会话 | 未实现 | — |
+| 记下提交合并段的会话 | 已实现 | `internal/train/submit.go` `Submit`、`internal/train/caller_session.go` `setCallerSession`、`internal/train/store.go` `insertSegment`、`internal/train/migrations/sqlite/0002_train_events_notifications.sql` |
+| 事件行的内部列：合并段的分支、末端提交、提交它的会话与引起事件的会话 | 已实现 | `internal/train/store.go` `fillEventSegmentColumns`、`internal/train/store.go` `appendEventsWithSession`、`internal/train/caller_session.go`、`internal/train/actor.go` `commit`、`internal/train/migrations/sqlite/0002_train_events_notifications.sql` |
 | notify 的事件来源 | 未实现 | — |
 | 事件只在进程内读取，operation 应答不带事件位置 | 未实现 | — |
-| `segment_blocked` 与 `target_capacity_available` 事件 | 未实现 | — |
-| 每个 target 的满员记录与启动时的满员判断 | 未实现 | — |
-| 合并段记录里作废的原因、细节与时刻及其回填 | 未实现 | — |
+| `segment_blocked` 与 `target_capacity_available` 事件 | 已实现 | `internal/train/segment_blocked.go` `appendSegmentBlockedIfNeededTx`、`internal/train/landing.go` `stageLanding`、`internal/train/capacity.go` `recheckCapacityTx`、`internal/train/types.go` |
+| 每个 target 的满员记录与启动时的满员判断 | 已实现 | `internal/train/capacity.go` `recheckCapacityTx`、`internal/train/capacity.go` `recheckStartupCapacity`、`internal/train/actor.go` `commit`、`internal/train/engine.go` `Start`、`internal/train/migrations/sqlite/0002_train_events_notifications.sql` |
+| 合并段记录里作废的原因、细节与时刻及其回填 | 已实现 | `internal/train/queue.go` `voidSegmentsTx`、`internal/train/models.go` `segmentRow`、`internal/train/store.go` `updateSegment`、`internal/train/migrations/sqlite/0002_train_events_notifications.sql` |
 | 单服务 Manager/ManagerService、项目范围与配置 | 已实现 | `internal/train/module.go` `Module`、`internal/train/manager.go` `Manager`/`ManagerService`、`internal/train/config.go`、`internal/host/config.go` `EffectiveTrainConfig` |
 | 共享 GitHub 客户端边界与必需检查保护 | 已实现 | `internal/train/errors.go` 错误边界映射、`internal/external/github/read_meta.go`、`internal/external/github/write_refs.go`、`internal/train/landing.go` |
 | 共享 metrics Recorder | 已实现（#420） | `internal/metrics`、`internal/train/manager.go` `projectMetricsRecorder`；缺省 noop，不引入参考 metrics 包 |
