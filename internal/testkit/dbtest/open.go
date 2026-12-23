@@ -6,10 +6,8 @@ package dbtest
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"path/filepath"
-	"reflect"
 	"sync"
 	"testing"
 	"testing/fstest"
@@ -48,7 +46,7 @@ func Open(t testing.TB, modules ...core.Module) *gorm.DB {
 		declarations = append(declarations, core.Declaration{Name: module.Name, AllResources: true})
 	}
 	path := filepath.Join(t.TempDir(), "state.db")
-	reg.Supply(dsnReader{dsn: dbtx.DSN(path)}, config.ModuleName)
+	reg.Supply(ConfigReader(t, dbtx.DSN(path)), config.ModuleName)
 
 	ctx := t.Context()
 	opened := make(chan *gorm.DB, 1)
@@ -129,24 +127,4 @@ func requireSQLiteMigrations(t testing.TB, module core.Module) {
 			return
 		}
 	}
-}
-
-type dsnReader struct {
-	dsn string
-}
-
-func (r dsnReader) Decode(path string, into any) error {
-	if path != sqlite.ConfigNamespace {
-		return fmt.Errorf("dbtest: configuration path %q is not the SQLite database configuration", path)
-	}
-	value := reflect.ValueOf(into)
-	if value.Kind() != reflect.Pointer || value.IsNil() {
-		return fmt.Errorf("dbtest: configuration target for %q is not a non-nil pointer", path)
-	}
-	field := value.Elem().FieldByName("DSN")
-	if !field.IsValid() || !field.CanSet() || field.Kind() != reflect.String {
-		return fmt.Errorf("dbtest: configuration target for %q has no settable DSN field", path)
-	}
-	field.SetString(r.dsn)
-	return nil
 }
