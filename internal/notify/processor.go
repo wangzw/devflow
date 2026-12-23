@@ -3,7 +3,6 @@ package notify
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -158,8 +157,8 @@ func (p *processor) applyChecked(ctx context.Context, next nextChange) (err erro
 	defer func() {
 		if r := recover(); r != nil {
 			failure := changePanicError(next.key, r)
-			if p.failChange(ctx, next, panicMessage(r)) {
-				p.logShelvedPanic(next, failure)
+			if project, shelved := p.failChange(ctx, next, panicMessage(r)); shelved {
+				p.logShelvedPanic(next, project, failure)
 				err = nil
 				return
 			}
@@ -168,7 +167,8 @@ func (p *processor) applyChecked(ctx context.Context, next nextChange) (err erro
 	}()
 	if applyErr := p.apply(ctx, next); applyErr != nil {
 		wrapped := fmt.Errorf("notify: %s change %d: %w", next.key.stream, next.key.seq, applyErr)
-		if p.failChange(ctx, next, applyErr.Error()) {
+		if project, shelved := p.failChange(ctx, next, applyErr.Error()); shelved {
+			p.logShelved(next, project, conciseFailure(applyErr.Error()))
 			return nil
 		}
 		return wrapped
@@ -190,22 +190,26 @@ func panicMessage(r any) string {
 	return conciseFailure(fmt.Sprint(r))
 }
 
-func (p *processor) failChange(ctx context.Context, next nextChange, message string) bool {
+func (p *processor) failChange(ctx context.Context, next nextChange, message string) (external.ProjectID, bool) {
 	now := p.m.clock.Now()
-	if !p.noteFailure(next.key, now) {
-		return false
+	shelvable, firstFailedAt := p.noteFailure(next.key, now)
+	if !shelvable {
+		return 0, false
 	}
-	return p.shelveChange(ctx, next, conciseFailure(message), now) == nil
+	project, err := p.shelveChange(ctx, next, conciseFailure(message), firstFailedAt, now)
+	if err != nil {
+		return 0, false
+	}
+	return project, true
 }
 
-func (p *processor) logShelvedPanic(next nextChange, failure error) {
-	logger := p.m.logger
-	if logger == nil {
-		logger = slog.Default()
-	}
-	logger.Error("notify: shelved change after panic",
-		"stream", next.key.stream, "seq", next.key.seq,
-		"panic", failure, "stack", string(debug.Stack()))
+func (p *processor) logShelvedPanic(next nextChange, project external.ProjectID, failure error) {
+	p.shelvedLogger().Error("notify: shelved change after panic",
+		"stream", next.key.stream,
+		"seq", next.key.seq,
+		"project", int64(project),
+		"panic", failure,
+		"stack", string(debug.Stack()))
 }
 
 func (p *processor) apply(ctx context.Context, next nextChange) error {
@@ -265,7 +269,7 @@ func (p *processor) next(ctx context.Context) (nextChange, bool, error) {
 	return chosen, ok, nil
 }
 
-func (p *processor) noteFailure(key changeKey, at time.Time) bool {
+func (p *processor) noteFailure(key changeKey, at time.Time) (bool, time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.failed == nil || *p.failed != key {
@@ -273,7 +277,7 @@ func (p *processor) noteFailure(key changeKey, at time.Time) bool {
 		p.failed = &k
 		p.firstFailedAt = at
 	}
-	return at.Sub(p.firstFailedAt) > processorShelveAfter
+	return at.Sub(p.firstFailedAt) > processorShelveAfter, p.firstFailedAt
 }
 
 func (p *processor) clearFailure() bool {

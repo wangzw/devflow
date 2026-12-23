@@ -1360,7 +1360,7 @@ func TestProcessorShelvesAfterStrictlyTenMinutes(t *testing.T) {
 		Seq:           1,
 		Attempts:      1,
 		LastError:     sentinel.Error(),
-		FirstFailedAt: attemptAt,
+		FirstFailedAt: base,
 		LastFailedAt:  attemptAt,
 	}
 	if rows[0] != want {
@@ -1428,8 +1428,9 @@ func TestProcessorShelvesFailingChangeAndContinues(t *testing.T) {
 		rows[0].LastError != "processing failed" {
 		t.Fatalf("shelved row = %+v, want ledger 1 attempts 1 with processing failed", rows[0])
 	}
-	if !rows[0].FirstFailedAt.Equal(e.clock.Now()) || !rows[0].LastFailedAt.Equal(e.clock.Now()) {
-		t.Fatalf("shelved times = %v, %v, want %v", rows[0].FirstFailedAt, rows[0].LastFailedAt, e.clock.Now())
+	if !rows[0].FirstFailedAt.Equal(base) || !rows[0].LastFailedAt.Equal(e.clock.Now()) {
+		t.Fatalf("shelved times = %v, %v, want first %v and last %v",
+			rows[0].FirstFailedAt, rows[0].LastFailedAt, base, e.clock.Now())
 	}
 	e.requirePosition(t, streamLedger, 2)
 	e.requirePosition(t, streamExternal, 1)
@@ -1445,13 +1446,14 @@ func TestProcessorPanicFailureCanBeShelved(t *testing.T) {
 	t.Parallel()
 	e := newProcessorEnv(t)
 	base := e.base
+	e.led.putItem(ledger.Item{ID: 12, Project: 2})
 	h := newTestHandler()
 	h.ledgerFn = func(ledger.Change) error { panic("handler panicked") }
 	m := e.newModule(e.clock)
 	logs := &lockedBuffer{}
 	m.logger = slog.New(slog.NewTextHandler(logs, nil))
 	p := newProcessor(m, h)
-	change := ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated}
+	change := ledger.Change{Seq: 1, Item: 12, At: base, Kind: ledger.ChangeItemUpdated}
 	next := nextChange{
 		key:    changeKey{stream: streamLedger, seq: change.Seq},
 		at:     change.At,
@@ -1480,14 +1482,18 @@ func TestProcessorPanicFailureCanBeShelved(t *testing.T) {
 		t.Fatalf("panic after ten minutes returned %v, want shelved", err)
 	}
 	rows := processorShelvedRows(t, e.db)
-	if len(rows) != 1 || rows[0].Source != streamLedger || rows[0].Seq != 1 ||
-		rows[0].Attempts != 1 || rows[0].LastError != "handler panicked" {
-		t.Fatalf("shelved rows after panic = %+v, want ledger 1 attempts 1", rows)
+	if len(rows) != 1 || rows[0].Project != 2 || rows[0].Source != streamLedger || rows[0].Seq != 1 ||
+		rows[0].Attempts != 1 || rows[0].LastError != "handler panicked" ||
+		!rows[0].FirstFailedAt.Equal(base) || !rows[0].LastFailedAt.Equal(attemptAt) {
+		t.Fatalf("shelved rows after panic = %+v, want project 2 ledger 1 attempts 1 first %v last %v",
+			rows, base, attemptAt)
 	}
 	e.requirePosition(t, streamLedger, 1)
 	logged := logs.String()
-	if !strings.Contains(logged, "ledger change 1") || !strings.Contains(logged, "stack=") {
-		t.Fatalf("shelved panic log = %q, want change name and stack", logged)
+	for _, want := range []string{"ledger change 1", "stack=", "stream=ledger", "seq=1", "project=2"} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("shelved panic log = %q, want it to contain %q", logged, want)
+		}
 	}
 }
 
@@ -1819,9 +1825,12 @@ func TestProcessorShelvingResetsFirstFailureOnRestart(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("shelved rows after restart window = %+v, want one row", rows)
 	}
-	if !rows[0].FirstFailedAt.Equal(base.Add(30*time.Minute+time.Nanosecond)) ||
-		!rows[0].LastFailedAt.Equal(base.Add(30*time.Minute+time.Nanosecond)) {
-		t.Fatalf("shelved times = %v, %v, want %v", rows[0].FirstFailedAt, rows[0].LastFailedAt, base.Add(30*time.Minute+time.Nanosecond))
+	restartedFirstFailedAt := base.Add(20 * time.Minute)
+	shelvedAt := base.Add(30*time.Minute + time.Nanosecond)
+	if !rows[0].FirstFailedAt.Equal(restartedFirstFailedAt) ||
+		!rows[0].LastFailedAt.Equal(shelvedAt) {
+		t.Fatalf("shelved times = %v, %v, want first %v and last %v",
+			rows[0].FirstFailedAt, rows[0].LastFailedAt, restartedFirstFailedAt, shelvedAt)
 	}
 }
 
@@ -3014,5 +3023,137 @@ func TestProcessorRetryWithoutNotificationsDoesNotPublish(t *testing.T) {
 	}
 	if notices := processorRetryNotices(t, e.db); len(notices) != 0 {
 		t.Fatalf("notifications = %+v, want none", notices)
+	}
+}
+
+// TestProcessorShelvingLogsProjectZeroAndRestore checks shelving and restoring
+// a project-zero change each log once with stream, sequence, and project.
+func TestProcessorShelvingLogsProjectZeroAndRestore(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	e.led.putChange(ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated})
+
+	var calls atomic.Int32
+	h := newTestHandler()
+	h.ledgerFn = func(ledger.Change) error {
+		if calls.Add(1) <= 2 {
+			return errors.New("handler failed")
+		}
+		return nil
+	}
+	m := e.newModule(e.clock)
+	logs := &lockedBuffer{}
+	m.logger = slog.New(slog.NewTextHandler(logs, nil))
+	p := newProcessor(m, h)
+	change := ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated}
+	next := nextChange{
+		key:    changeKey{stream: streamLedger, seq: change.Seq},
+		at:     change.At,
+		ledger: change,
+	}
+
+	if err := p.applyChecked(t.Context(), next); err == nil {
+		t.Fatal("first failure returned nil error")
+	}
+	e.clock.Advance(10*time.Minute + time.Second)
+	if err := p.applyChecked(t.Context(), next); err != nil {
+		t.Fatalf("shelving call returned %v, want nil", err)
+	}
+	rows := processorShelvedRows(t, e.db)
+	if len(rows) != 1 || !rows[0].FirstFailedAt.Equal(base) || !rows[0].LastFailedAt.Equal(e.clock.Now()) {
+		t.Fatalf("shelved rows = %+v, want first %v and last %v", rows, base, e.clock.Now())
+	}
+	if err := p.runShelvedRetries(t.Context()); err != nil {
+		t.Fatalf("runShelvedRetries: %v", err)
+	}
+	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+		t.Fatalf("shelved rows after restore = %+v, want none", rows)
+	}
+
+	var shelvedLogs, restoredLogs []string
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		switch {
+		case strings.Contains(line, `msg="notify: shelved change"`):
+			shelvedLogs = append(shelvedLogs, line)
+		case strings.Contains(line, `msg="notify: restored shelved change"`):
+			restoredLogs = append(restoredLogs, line)
+		}
+	}
+	if len(shelvedLogs) != 1 {
+		t.Fatalf("shelved logs = %q, want one", shelvedLogs)
+	}
+	for _, want := range []string{"stream=ledger", "seq=1", "project=0", "handler failed"} {
+		if !strings.Contains(shelvedLogs[0], want) {
+			t.Errorf("shelved log = %q, want it to contain %q", shelvedLogs[0], want)
+		}
+	}
+	if len(restoredLogs) != 1 {
+		t.Fatalf("restored logs = %q, want one", restoredLogs)
+	}
+	for _, want := range []string{"stream=ledger", "seq=1", "project=0"} {
+		if !strings.Contains(restoredLogs[0], want) {
+			t.Errorf("restored log = %q, want it to contain %q", restoredLogs[0], want)
+		}
+	}
+	for _, forbidden := range []string{"address=", "body="} {
+		if strings.Contains(logs.String(), forbidden) {
+			t.Fatalf("shelving logs = %q, want no %q attribute", logs.String(), forbidden)
+		}
+	}
+}
+
+// TestProcessorClearOtherFailureResetsFailure checks selecting and processing
+// another change clears the previous failure and its first failure time.
+func TestProcessorClearOtherFailureResetsFailure(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	ledgerChange := ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated}
+	e.led.putChange(ledgerChange)
+	e.ext.putChange(external.Change{
+		Seq: 1, ProjectID: 1, At: base.Add(-time.Minute), Kind: external.ChangeTargetMoved,
+	})
+
+	h := newTestHandler()
+	h.ledgerFn = func(ledger.Change) error { return errors.New("ledger failed") }
+	m := e.newModule(e.clock)
+	p := newProcessor(m, h)
+	ledgerNext := nextChange{
+		key:    changeKey{stream: streamLedger, seq: ledgerChange.Seq},
+		at:     ledgerChange.At,
+		ledger: ledgerChange,
+	}
+	if err := p.applyChecked(t.Context(), ledgerNext); err == nil {
+		t.Fatal("first ledger failure returned nil error")
+	}
+	p.mu.Lock()
+	failed, firstFailedAt := p.failed, p.firstFailedAt
+	p.mu.Unlock()
+	if failed == nil || *failed != ledgerNext.key || !firstFailedAt.Equal(base) {
+		t.Fatalf("failure state = %v, %v, want ledger 1 first failed %v", failed, firstFailedAt, base)
+	}
+
+	e.clock.Advance(5 * time.Minute)
+	if err := p.run(t.Context()); err == nil {
+		t.Fatal("second ledger failure returned nil error")
+	}
+	wantKeys := []changeKey{
+		{stream: streamLedger, seq: 1},
+		{stream: streamExternal, seq: 1},
+		{stream: streamLedger, seq: 1},
+	}
+	if got := h.recordedKeys(); !slices.Equal(got, wantKeys) {
+		t.Fatalf("handled changes = %v, want %v", got, wantKeys)
+	}
+	p.mu.Lock()
+	failed, firstFailedAt = p.failed, p.firstFailedAt
+	p.mu.Unlock()
+	if failed == nil || *failed != ledgerNext.key || !firstFailedAt.Equal(e.clock.Now()) {
+		t.Fatalf("failure state after other change = %v, %v, want ledger 1 first failed %v",
+			failed, firstFailedAt, e.clock.Now())
+	}
+	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+		t.Fatalf("shelved rows = %+v, want none", rows)
 	}
 }
