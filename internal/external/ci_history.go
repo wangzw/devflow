@@ -116,30 +116,6 @@ func ensureCIBaselines(tx *gorm.DB, projects []Project, now time.Time, logger *s
 	return nil
 }
 
-func loadCICarriedAnnounced(tx *gorm.DB, id ProjectID) (map[string]int, error) {
-	rows, err := tx.Raw(
-		`SELECT "commit", announced FROM external_ci_carried WHERE project_id = ?`, id,
-	).Rows()
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	out := make(map[string]int)
-	for rows.Next() {
-		var commit string
-		var announced int
-		if err := rows.Scan(&commit, &announced); err != nil {
-			return nil, err
-		}
-		out[commit] = announced
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func syncCICarriedAnnounced(tx *gorm.DB, id ProjectID, commit string, announced int) error {
 	return tx.Exec(
 		`UPDATE external_ci_carried SET announced = ?
