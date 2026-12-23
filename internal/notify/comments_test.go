@@ -150,8 +150,8 @@ func TestIssueRegistrationPendingBindingChanges(t *testing.T) {
 				t.Errorf("ByIssue calls while a binding change is pending = %d, want 0", got)
 			}
 
-			if err := writePosition(f.db, streamLedger, 12); err != nil {
-				t.Fatalf("advance ledger position: %v", err)
+			if writeErr := writePosition(f.db, streamLedger, 12); writeErr != nil {
+				t.Fatalf("advance ledger position: %v", writeErr)
 			}
 			item, ok, err = f.register(t, 1, 41)
 			if err != nil {
@@ -2095,8 +2095,8 @@ func TestIssueCommentScenarioNoRecountAfterRemoveAndMove(t *testing.T) {
 	mustApplyChange(t, p, "D1 unregistered", externalNextChange(externalCommentChange(t, 3, 2, 42, d1Created)))
 	mustApplyChange(t, p, "D2 unregistered", externalNextChange(externalCommentChange(t, 4, 2, 42, d2Created)))
 	requireNoIssueMark(t, e.db, 2, 42)
-	if rows := issueScenarioNotices(t, e.db); len(rows) != 2 {
-		t.Fatalf("notifications after unregistered issue 42 comments = %+v, want two", rows)
+	if gotRows := issueScenarioNotices(t, e.db); len(gotRows) != 2 {
+		t.Fatalf("notifications after unregistered issue 42 comments = %+v, want two", gotRows)
 	}
 
 	issue42 := 42
@@ -2128,8 +2128,8 @@ func TestIssueCommentScenarioNoRecountAfterRemoveAndMove(t *testing.T) {
 	e.led.removeByIssue(2, 42)
 	mustApplyChange(t, p, "remove issue 42 from item 13", ledgerNextChange(remove42))
 	requireIssueMark(t, e.db, 2, 42, 4)
-	if rows := issueScenarioNotices(t, e.db); len(rows) != 3 {
-		t.Fatalf("notifications after removing issue 42 = %+v, want still three", rows)
+	if gotRows := issueScenarioNotices(t, e.db); len(gotRows) != 3 {
+		t.Fatalf("notifications after removing issue 42 = %+v, want still three", gotRows)
 	}
 
 	add42 := itemUpdatedIssueChange(t, 6, 2, json.RawMessage("42"))
@@ -2280,8 +2280,8 @@ func TestIssueCommentScenarioShelvedC0C1C2(t *testing.T) {
 	if shelved := processorShelvedRows(t, e.db); len(shelved) != 0 {
 		t.Fatalf("shelved rows after C1 retry = %+v, want none", shelved)
 	}
-	if rows := issueScenarioNotices(t, e.db); len(rows) != 1 {
-		t.Fatalf("notifications after unregistered C1 retry = %+v, want original summary only", rows)
+	if gotRows := issueScenarioNotices(t, e.db); len(gotRows) != 1 {
+		t.Fatalf("notifications after unregistered C1 retry = %+v, want original summary only", gotRows)
 	}
 	requireIssueMark(t, e.db, 2, 41, 1)
 

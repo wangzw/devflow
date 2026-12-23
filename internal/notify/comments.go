@@ -69,17 +69,17 @@ func issueRegistration(tx *gorm.DB, svc ledger.Service, project external.Project
 	}
 	after := positions[streamLedger]
 	for {
-		changes, err := svc.Changes(tx, after, ledgerChangesPage)
-		if err != nil {
-			return ledger.Item{}, false, fmt.Errorf("notify: read ledger changes after %d: %w", after, err)
+		changes, changeErr := svc.Changes(tx, after, ledgerChangesPage)
+		if changeErr != nil {
+			return ledger.Item{}, false, fmt.Errorf("notify: read ledger changes after %d: %w", after, changeErr)
 		}
 		if len(changes) == 0 {
 			break
 		}
 		for _, c := range changes {
-			bound, err := changeBindsIssue(c, project, issue)
-			if err != nil {
-				return ledger.Item{}, false, err
+			bound, bindErr := changeBindsIssue(c, project, issue)
+			if bindErr != nil {
+				return ledger.Item{}, false, bindErr
 			}
 			if bound {
 				return ledger.Item{}, false, nil
@@ -100,16 +100,16 @@ func issueRegistration(tx *gorm.DB, svc ledger.Service, project external.Project
 		if row.Source != streamLedger {
 			continue
 		}
-		changes, err := svc.Changes(tx, row.Seq-1, 1)
-		if err != nil {
-			return ledger.Item{}, false, fmt.Errorf("notify: resolve shelved ledger change %d: %w", row.Seq, err)
+		changes, changeErr := svc.Changes(tx, row.Seq-1, 1)
+		if changeErr != nil {
+			return ledger.Item{}, false, fmt.Errorf("notify: resolve shelved ledger change %d: %w", row.Seq, changeErr)
 		}
 		if len(changes) == 0 || changes[0].Seq != row.Seq {
 			return ledger.Item{}, false, fmt.Errorf("notify: shelved ledger change %d not found", row.Seq)
 		}
-		bound, err := changeBindsIssue(changes[0], project, issue)
-		if err != nil {
-			return ledger.Item{}, false, err
+		bound, bindErr := changeBindsIssue(changes[0], project, issue)
+		if bindErr != nil {
+			return ledger.Item{}, false, bindErr
 		}
 		if bound {
 			return ledger.Item{}, false, nil
@@ -155,9 +155,9 @@ func advanceIssueMark(tx *gorm.DB, ext external.Service, project external.Projec
 		if row.Source != streamExternal || row.Seq == excludeSeq {
 			continue
 		}
-		ref, ok, err := resolveShelvedCommentRef(tx, ext, row.Seq)
-		if err != nil {
-			return err
+		ref, ok, refErr := resolveShelvedCommentRef(tx, ext, row.Seq)
+		if refErr != nil {
+			return refErr
 		}
 		if !ok || ref.project != project || ref.issue != issue {
 			continue
