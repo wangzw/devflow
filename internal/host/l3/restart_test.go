@@ -39,7 +39,7 @@ const (
 	restartCrashSeed        uint64 = 2026121701
 	restartKillDelayMin            = 20 * time.Millisecond
 	restartKillDelaySpread         = 80 * time.Millisecond
-	restartDrainWarning            = "HTTP listener drain timeout expired; remaining requests were cut"
+	restartDrainWarning            = "an HTTP listener's drain timed out and its remaining connections were cut"
 )
 
 type restartFixture struct {

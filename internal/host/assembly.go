@@ -34,7 +34,6 @@ import (
 
 const (
 	startConfigSourceModule = "host-config-document"
-	startHostLogName        = "host"
 )
 
 type memoryConfigSource struct{ document []byte }
@@ -123,7 +122,6 @@ func startRegistry(
 	webuiPresent := hasModuleNamed(modules, webui.ModuleName)
 
 	httpBaseModule := speedhttp.Module()
-	httpModule := wrapHTTPModule(httpBaseModule)
 	logModule := speedlog.Module()
 	dbModule := sqlite.Module()
 
@@ -137,7 +135,7 @@ func startRegistry(
 	reg.Register(guardModulePanics(logModule))
 	reg.Register(guardModulePanics(dbModule))
 	reg.Register(guardModulePanics(apperr.Module()))
-	reg.Register(guardModulePanics(httpModule))
+	reg.Register(guardModulePanics(httpBaseModule))
 	reg.Register(guardModulePanics(speedmcp.Module()))
 	reg.Register(guardModulePanics(speedops.Module()))
 	reg.Register(guardModulePanics(webModule(webuiPresent)))
@@ -374,22 +372,4 @@ func guardModuleCallback(name, stage string, callback func(context.Context, *cor
 		}()
 		return callback(ctx, reg, instance)
 	}
-}
-
-func wrapHTTPModule(base core.Module) core.Module {
-	module := base
-	stop := base.Stop
-	module.Stop = func(ctx context.Context, reg *core.Registry, instance any) error {
-		err := stop(ctx, reg, instance)
-		if errors.Is(err, ErrDrainTimeout) && reg != nil {
-			if delivered, resolveErr := core.Resolve[speedlog.Logger](reg); resolveErr == nil {
-				delivered.Named(startHostLogName).Warn(
-					"HTTP listener drain timeout expired; remaining requests were cut",
-					"error", err,
-				)
-			}
-		}
-		return err
-	}
-	return module
 }
