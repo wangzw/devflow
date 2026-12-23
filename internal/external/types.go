@@ -119,6 +119,19 @@ type Outage struct {
 	Detail string    // reason the source could not be read.
 }
 
+// CommentCount is the number of processed issue comments and the latest
+// comment creation time; Latest is zero when there are no comments.
+type CommentCount struct {
+	Count  int
+	Latest time.Time
+}
+
+// IssueRef identifies an issue in a project.
+type IssueRef struct {
+	ProjectID ProjectID
+	Issue     int
+}
+
 // Commit is a resolved commit's full ID and committer date.
 type Commit struct {
 	SHA string    // full commit ID.
@@ -275,6 +288,10 @@ type Service interface {
 	TargetCommits(tx *gorm.DB, id ProjectID) ([]TargetCommit, error)
 	// Outages returns outages overlapping the period after since.
 	Outages(tx *gorm.DB, id ProjectID, since time.Time) ([]Outage, error)
+	// IssueComments counts comments on issue in project id with change sequence after after and through through, excluding sequences in except, and returns the latest comment creation time. It reads only external_issue_comments inside the caller's transaction and returns plain errors.
+	IssueComments(tx *gorm.DB, id ProjectID, issue int, after, through int64, except []int64) (CommentCount, error)
+	// CommentedIssues returns distinct issues having at least one comment with change sequence at most through, sorted by project ID then issue. It reads only external_issue_comments inside the caller's transaction and returns plain errors.
+	CommentedIssues(tx *gorm.DB, through int64) ([]IssueRef, error)
 
 	// ResolveCommit resolves sha to its full commit ID and committer date. It
 	// returns invalid-argument when sha is not hexadecimal, shorter than 7
