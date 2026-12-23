@@ -568,12 +568,12 @@ func TestClaimFailEachWrite(t *testing.T) {
 		project := f.ext.addProject("acme/app")
 		dbtest.FailEachWrite(t, f.db, fault, func() error {
 			_, err := commitRegister(context.Background(), f.svc, "engineer-1", claim{
-				Key: "new-key", Project: project.Name, Directory: "/work", Clone: "/clone",
+				Key: "new-key", Project: project.Name, Directory: "/work", Clone: "/clone", PeersAddress: "addr-create",
 			})
 			return err
 		})
 		assertStoredSessions(t, f.db, wantSessionRow{
-			ID: 1, Name: "engineer-1", Key: "new-key", Project: project.ID, Directory: "/work", RegisteredAt: claimTestStart,
+			ID: 1, Name: "engineer-1", Key: "new-key", Project: project.ID, Directory: "/work", RegisteredAt: claimTestStart, PeersAddress: "addr-create",
 		})
 		if clones := f.ext.addCloneCalls(); len(clones) != 1 {
 			t.Fatalf("AddClone calls = %+v, want one", clones)
@@ -583,15 +583,16 @@ func TestClaimFailEachWrite(t *testing.T) {
 	t.Run("reconnect", func(t *testing.T) {
 		f, fault := newFaultFixture(t, claimTestStart)
 		project := f.ext.addProject("acme/app")
-		insertSession(t, f.db, sessionSeed{
+		id := insertSession(t, f.db, sessionSeed{
 			name: "engineer-1", key: "old-key", project: project.ID, registeredAt: claimSeedAt,
 		})
+		updateSessionPeersAddress(t, f.db, id, "addr-old")
 		f.svc.noteCall("old-key")
 		f.clock.Advance(10 * time.Minute)
 		now := claimTestStart.Add(10 * time.Minute)
 		dbtest.FailEachWrite(t, f.db, fault, func() error {
 			_, err := commitRegister(context.Background(), f.svc, "engineer-1", claim{
-				Key: "new-key", Project: project.Name, Directory: "/new", Clone: "/clone/new", Takeover: true,
+				Key: "new-key", Project: project.Name, Directory: "/new", Clone: "/clone/new", Takeover: true, PeersAddress: "addr-reconnect",
 			})
 			if err != nil {
 				assertLastCall(t, f.svc, "old-key", claimTestStart, true)
@@ -600,7 +601,7 @@ func TestClaimFailEachWrite(t *testing.T) {
 			return err
 		})
 		assertStoredSessions(t, f.db, wantSessionRow{
-			ID: 1, Name: "engineer-1", Key: "new-key", Project: project.ID, Directory: "/new", RegisteredAt: now,
+			ID: 1, Name: "engineer-1", Key: "new-key", Project: project.ID, Directory: "/new", RegisteredAt: now, PeersAddress: "addr-reconnect",
 		})
 		assertDisplacedRows(t, f.db, displacedDBRow{Key: "old-key", SessionID: 1, At: now})
 		assertLastCall(t, f.svc, "old-key", time.Time{}, false)
@@ -610,20 +611,21 @@ func TestClaimFailEachWrite(t *testing.T) {
 	t.Run("re-register", func(t *testing.T) {
 		f, fault := newFaultFixture(t, claimTestStart)
 		project := f.ext.addProject("acme/app")
-		insertSession(t, f.db, sessionSeed{
+		id := insertSession(t, f.db, sessionSeed{
 			name: "engineer-1", key: "cur-key", project: project.ID, directory: "/old", registeredAt: claimSeedAt,
 		})
+		updateSessionPeersAddress(t, f.db, id, "addr-old")
 		f.svc.noteCall("cur-key")
 		f.clock.Advance(10 * time.Minute)
 		now := claimTestStart.Add(10 * time.Minute)
 		dbtest.FailEachWrite(t, f.db, fault, func() error {
 			_, err := commitRegister(context.Background(), f.svc, "engineer-1", claim{
-				Key: "cur-key", Project: project.Name, Directory: "/new", Clone: "/clone/new",
+				Key: "cur-key", Project: project.Name, Directory: "/new", Clone: "/clone/new", PeersAddress: "addr-reregister",
 			})
 			return err
 		})
 		assertStoredSessions(t, f.db, wantSessionRow{
-			ID: 1, Name: "engineer-1", Key: "cur-key", Project: project.ID, Directory: "/new", RegisteredAt: now,
+			ID: 1, Name: "engineer-1", Key: "cur-key", Project: project.ID, Directory: "/new", RegisteredAt: now, PeersAddress: "addr-reregister",
 		})
 		assertLastCall(t, f.svc, "cur-key", claimTestStart, true)
 	})
@@ -631,15 +633,16 @@ func TestClaimFailEachWrite(t *testing.T) {
 	t.Run("rename with from", func(t *testing.T) {
 		f, fault := newFaultFixture(t, claimTestStart)
 		project := f.ext.addProject("acme/app")
-		insertSession(t, f.db, sessionSeed{
+		id := insertSession(t, f.db, sessionSeed{
 			name: "engineer-1", key: "f-key", project: project.ID, registeredAt: claimSeedAt,
 		})
+		updateSessionPeersAddress(t, f.db, id, "addr-old")
 		f.svc.noteCall("f-key")
 		f.clock.Advance(10 * time.Minute)
 		now := claimTestStart.Add(10 * time.Minute)
 		dbtest.FailEachWrite(t, f.db, fault, func() error {
 			_, err := commitRename(context.Background(), f.svc, "engineer-9", "engineer-1", claim{
-				Key: "new-key", Project: project.Name, Directory: "/new", Clone: "/clone/new", Takeover: true,
+				Key: "new-key", Project: project.Name, Directory: "/new", Clone: "/clone/new", Takeover: true, PeersAddress: "addr-rename-from",
 			})
 			if err != nil {
 				assertLastCall(t, f.svc, "f-key", claimTestStart, true)
@@ -648,7 +651,7 @@ func TestClaimFailEachWrite(t *testing.T) {
 			return err
 		})
 		assertStoredSessions(t, f.db, wantSessionRow{
-			ID: 1, Name: "engineer-9", Key: "new-key", Project: project.ID, Directory: "/new", RegisteredAt: now,
+			ID: 1, Name: "engineer-9", Key: "new-key", Project: project.ID, Directory: "/new", RegisteredAt: now, PeersAddress: "addr-rename-from",
 		})
 		assertDisplacedRows(t, f.db, displacedDBRow{Key: "f-key", SessionID: 1, At: now})
 		assertLastCall(t, f.svc, "f-key", time.Time{}, false)
@@ -658,19 +661,39 @@ func TestClaimFailEachWrite(t *testing.T) {
 	t.Run("rename without from", func(t *testing.T) {
 		f, fault := newFaultFixture(t, claimTestStart)
 		project := f.ext.addProject("acme/app")
-		insertSession(t, f.db, sessionSeed{
+		id := insertSession(t, f.db, sessionSeed{
 			name: "engineer-1", key: "cur-key", project: project.ID, directory: "/old", registeredAt: claimSeedAt,
 		})
+		updateSessionPeersAddress(t, f.db, id, "addr-old")
 		f.svc.noteCall("cur-key")
 		f.clock.Advance(10 * time.Minute)
 		dbtest.FailEachWrite(t, f.db, fault, func() error {
-			_, err := commitRename(context.Background(), f.svc, "engineer-9", "", claim{Key: "cur-key"})
+			_, err := commitRename(context.Background(), f.svc, "engineer-9", "", claim{
+				Key: "cur-key", PeersAddress: "addr-rename",
+			})
 			return err
 		})
 		assertStoredSessions(t, f.db, wantSessionRow{
-			ID: 1, Name: "engineer-9", Key: "cur-key", Project: project.ID, Directory: "/old", RegisteredAt: claimSeedAt,
+			ID: 1, Name: "engineer-9", Key: "cur-key", Project: project.ID, Directory: "/old", RegisteredAt: claimSeedAt, PeersAddress: "addr-rename",
 		})
 		assertLastCall(t, f.svc, "cur-key", claimTestStart, true)
+	})
+
+	t.Run("unchanged rename with address", func(t *testing.T) {
+		f, fault := newFaultFixture(t, claimTestStart)
+		id := insertSession(t, f.db, sessionSeed{
+			name: "engineer-1", key: "cur-key", registeredAt: claimSeedAt,
+		})
+		updateSessionPeersAddress(t, f.db, id, "addr-old")
+		dbtest.FailEachWrite(t, f.db, fault, func() error {
+			_, err := commitRename(context.Background(), f.svc, "engineer-1", "", claim{
+				Key: "cur-key", PeersAddress: "addr-unchanged",
+			})
+			return err
+		})
+		assertStoredSessions(t, f.db, wantSessionRow{
+			ID: 1, Name: "engineer-1", Key: "cur-key", RegisteredAt: claimSeedAt, PeersAddress: "addr-unchanged",
+		})
 	})
 
 	t.Run("create removes caller displaced key", func(t *testing.T) {
@@ -680,7 +703,7 @@ func TestClaimFailEachWrite(t *testing.T) {
 		insertDisplacedKey(t, f.db, "new-key", other, claimSeedAt)
 		dbtest.FailEachWrite(t, f.db, fault, func() error {
 			_, err := commitRegister(context.Background(), f.svc, "engineer-1", claim{
-				Key: "new-key", Project: project.Name, Directory: "/work", Clone: "/clone",
+				Key: "new-key", Project: project.Name, Directory: "/work", Clone: "/clone", PeersAddress: "addr-created-displaced",
 			})
 			if err != nil {
 				assertLastCall(t, f.svc, "new-key", time.Time{}, false)
@@ -690,7 +713,7 @@ func TestClaimFailEachWrite(t *testing.T) {
 		})
 		assertStoredSessions(t, f.db,
 			wantSessionRow{ID: 1, Name: "other", Key: "other-key", RegisteredAt: claimSeedAt},
-			wantSessionRow{ID: 2, Name: "engineer-1", Key: "new-key", Project: project.ID, Directory: "/work", RegisteredAt: claimTestStart},
+			wantSessionRow{ID: 2, Name: "engineer-1", Key: "new-key", Project: project.ID, Directory: "/work", RegisteredAt: claimTestStart, PeersAddress: "addr-created-displaced"},
 		)
 		assertDisplacedRows(t, f.db)
 		assertLastCall(t, f.svc, "new-key", claimTestStart, true)
@@ -702,13 +725,14 @@ func TestClaimFailEachWrite(t *testing.T) {
 		id := insertSession(t, f.db, sessionSeed{
 			name: "engineer-1", key: "old-key", project: project.ID, registeredAt: claimSeedAt,
 		})
+		updateSessionPeersAddress(t, f.db, id, "addr-old")
 		insertDisplacedKey(t, f.db, "new-key", id, claimSeedAt)
 		f.svc.noteCall("old-key")
 		f.clock.Advance(10 * time.Minute)
 		now := claimTestStart.Add(10 * time.Minute)
 		dbtest.FailEachWrite(t, f.db, fault, func() error {
 			_, err := commitRegister(context.Background(), f.svc, "engineer-1", claim{
-				Key: "new-key", Project: project.Name, Directory: "/new", Clone: "/clone/new", Takeover: true,
+				Key: "new-key", Project: project.Name, Directory: "/new", Clone: "/clone/new", Takeover: true, PeersAddress: "addr-reconnected-displaced",
 			})
 			if err != nil {
 				assertLastCall(t, f.svc, "old-key", claimTestStart, true)
@@ -718,7 +742,7 @@ func TestClaimFailEachWrite(t *testing.T) {
 			return err
 		})
 		assertStoredSessions(t, f.db, wantSessionRow{
-			ID: 1, Name: "engineer-1", Key: "new-key", Project: project.ID, Directory: "/new", RegisteredAt: now,
+			ID: 1, Name: "engineer-1", Key: "new-key", Project: project.ID, Directory: "/new", RegisteredAt: now, PeersAddress: "addr-reconnected-displaced",
 		})
 		assertDisplacedRows(t, f.db, displacedDBRow{Key: "old-key", SessionID: 1, At: now})
 		assertLastCall(t, f.svc, "old-key", time.Time{}, false)
@@ -731,13 +755,14 @@ func TestClaimFailEachWrite(t *testing.T) {
 		id := insertSession(t, f.db, sessionSeed{
 			name: "engineer-1", key: "f-key", project: project.ID, registeredAt: claimSeedAt,
 		})
+		updateSessionPeersAddress(t, f.db, id, "addr-old")
 		insertDisplacedKey(t, f.db, "new-key", id, claimSeedAt)
 		f.svc.noteCall("f-key")
 		f.clock.Advance(10 * time.Minute)
 		now := claimTestStart.Add(10 * time.Minute)
 		dbtest.FailEachWrite(t, f.db, fault, func() error {
 			_, err := commitRename(context.Background(), f.svc, "engineer-9", "engineer-1", claim{
-				Key: "new-key", Project: project.Name, Directory: "/new", Clone: "/clone/new", Takeover: true,
+				Key: "new-key", Project: project.Name, Directory: "/new", Clone: "/clone/new", Takeover: true, PeersAddress: "addr-renamed-displaced",
 			})
 			if err != nil {
 				assertLastCall(t, f.svc, "f-key", claimTestStart, true)
@@ -747,7 +772,7 @@ func TestClaimFailEachWrite(t *testing.T) {
 			return err
 		})
 		assertStoredSessions(t, f.db, wantSessionRow{
-			ID: 1, Name: "engineer-9", Key: "new-key", Project: project.ID, Directory: "/new", RegisteredAt: now,
+			ID: 1, Name: "engineer-9", Key: "new-key", Project: project.ID, Directory: "/new", RegisteredAt: now, PeersAddress: "addr-renamed-displaced",
 		})
 		assertDisplacedRows(t, f.db, displacedDBRow{Key: "f-key", SessionID: 1, At: now})
 		assertLastCall(t, f.svc, "f-key", time.Time{}, false)
