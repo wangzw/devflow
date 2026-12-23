@@ -8,6 +8,7 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
+// TestShelvedRoundTripAndOrder checks Shelved returns rows ordered by project, source, and sequence.
 func TestShelvedRoundTripAndOrder(t *testing.T) {
 	t.Parallel()
 	db := dbtest.Open(t, Module(Options{})).WithContext(t.Context())
@@ -68,6 +69,7 @@ func TestShelvedRoundTripAndOrder(t *testing.T) {
 	}
 }
 
+// TestShelvedReadsCallerTransactionWithoutCommit checks Shelved reads uncommitted rows in the caller transaction without committing.
 func TestShelvedReadsCallerTransactionWithoutCommit(t *testing.T) {
 	t.Parallel()
 	handle := dbtest.Open(t, Module(Options{})).WithContext(t.Context())
@@ -122,6 +124,7 @@ func TestShelvedReadsCallerTransactionWithoutCommit(t *testing.T) {
 	}
 }
 
+// TestShelvedReturnsDatabaseError checks Shelved returns a database error when notify_shelved is missing.
 func TestShelvedReturnsDatabaseError(t *testing.T) {
 	t.Parallel()
 	db := dbtest.Open(t, Module(Options{})).WithContext(t.Context())
@@ -133,6 +136,7 @@ func TestShelvedReturnsDatabaseError(t *testing.T) {
 	}
 }
 
+// TestShelvedTableHelpers checks the shelving table insert, list, claim, update, and delete helpers.
 func TestShelvedTableHelpers(t *testing.T) {
 	t.Parallel()
 	db := dbtest.Open(t, Module(Options{})).WithContext(t.Context())
@@ -202,7 +206,8 @@ func TestShelvedTableHelpers(t *testing.T) {
 	}
 }
 
-func TestShelvedPublishedPlaceholder(t *testing.T) {
+// TestShelvedPublishedCallsHook checks Published invokes the published hook on every call.
+func TestShelvedPublishedCallsHook(t *testing.T) {
 	original := publishedHook
 	t.Cleanup(func() { publishedHook = original })
 

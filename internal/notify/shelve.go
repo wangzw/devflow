@@ -139,6 +139,7 @@ func (p *processor) retryShelvedRow(ctx context.Context, row ShelvedChange) erro
 	}
 	err := p.retryApplyShelved(ctx, row, source)
 	if err == nil {
+		p.logShelvedRestored(row)
 		return nil
 	}
 	if ctx.Err() != nil {
@@ -186,12 +187,31 @@ func (p *processor) dropShelved(ctx context.Context, row ShelvedChange, lastErro
 	return nil
 }
 
-func (p *processor) logShelvedDrop(row ShelvedChange, lastError string) {
+func (p *processor) shelvedLogger() *slog.Logger {
 	logger := p.m.logger
 	if logger == nil {
 		logger = slog.Default()
 	}
-	logger.Error("notify: dropped shelved change after 7 days",
+	return logger
+}
+
+func (p *processor) logShelved(next nextChange, project external.ProjectID, lastError string) {
+	p.shelvedLogger().Error("notify: shelved change",
+		"stream", next.key.stream,
+		"seq", next.key.seq,
+		"project", int64(project),
+		"error", lastError)
+}
+
+func (p *processor) logShelvedRestored(row ShelvedChange) {
+	p.shelvedLogger().Info("notify: restored shelved change",
+		"stream", row.Source,
+		"seq", row.Seq,
+		"project", int64(row.Project))
+}
+
+func (p *processor) logShelvedDrop(row ShelvedChange, lastError string) {
+	p.shelvedLogger().Error("notify: dropped shelved change after 7 days",
 		"stream", row.Source,
 		"seq", row.Seq,
 		"project", int64(row.Project),
@@ -214,7 +234,7 @@ type shelvedRow struct {
 
 var publishedHook = func() {}
 
-// Published is a no-op placeholder until post-commit wake signals are implemented.
+// Published notifies the module that a caller committed new notifications.
 func (m *module) Published() {
 	publishedHook()
 }
@@ -282,21 +302,24 @@ func conciseFailure(message string) string {
 	return strings.TrimSpace(message)
 }
 
-func (p *processor) shelveChange(ctx context.Context, next nextChange, lastError string, at time.Time) error {
-	return dbtx.Write(ctx, p.m.db, func(tx *gorm.DB) error {
+func (p *processor) shelveChange(ctx context.Context, next nextChange, lastError string, firstFailedAt, at time.Time) (external.ProjectID, error) {
+	var project external.ProjectID
+	err := dbtx.Write(ctx, p.m.db, func(tx *gorm.DB) error {
+		project = p.shelvedProject(tx, next)
 		if err := insertShelved(tx, ShelvedChange{
-			Project:       p.shelvedProject(tx, next),
+			Project:       project,
 			Source:        next.key.stream,
 			Seq:           next.key.seq,
 			Attempts:      1,
 			LastError:     lastError,
-			FirstFailedAt: at,
+			FirstFailedAt: firstFailedAt,
 			LastFailedAt:  at,
 		}); err != nil {
 			return err
 		}
 		return writePosition(tx, next.key.stream, next.key.seq)
 	})
+	return project, err
 }
 
 func (p *processor) shelvedProject(tx *gorm.DB, next nextChange) external.ProjectID {
