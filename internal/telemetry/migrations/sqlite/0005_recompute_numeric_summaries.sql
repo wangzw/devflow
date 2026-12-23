@@ -22,14 +22,17 @@
 --
 -- Integer sums accumulate in event_id order with int64 saturation. Go
 -- accumulates and saturates each StoreBatch delta before adding it to the
--- stored row, so cross-batch saturation can differ from event-order
--- accumulation; any metric/day whose event-order accumulation saturates at any
--- step skips its update and keeps the existing value. Integer sums that never
--- saturate match Go, while extreme saturation cases are not guaranteed to
--- match; non-target columns and token tables stay unchanged. Floating duration
--- sums can differ in the last bit because SQLite SUM uses compensated
--- summation instead of Go's per-batch accumulation. Link and split token
--- history is intentionally not rebuilt.
+-- stored row, and batch boundaries are not stored. A metric/day therefore
+-- skips its update and keeps the existing value when event-order accumulation
+-- saturates at any step, or when the day's positive values alone exceed
+-- MaxInt64, or when its negative values alone fall below MinInt64. In those
+-- cases some partition into StoreBatch deltas could saturate, so parity with
+-- Go's per-batch accumulation cannot be guaranteed from raw events. When none
+-- of the three bounds overflows, every batch partial sum stays within int64
+-- and event-order accumulation matches Go. Non-target columns and token
+-- tables stay unchanged. Floating duration sums can differ in the last bit
+-- because SQLite SUM uses compensated summation instead of Go's per-batch
+-- accumulation. Link and split token history is intentionally not rebuilt.
 
 DROP TABLE IF EXISTS temp._telemetry_numeric_skipped_sessions;
 DROP TABLE IF EXISTS temp._telemetry_numeric_mapped;
@@ -367,9 +370,25 @@ WITH RECURSIVE accumulated (
     rn,
     total,
     total_value,
-    saturated
+    saturated,
+    positive_total,
+    positive_overflow,
+    negative_total,
+    negative_overflow
 ) AS (
-    SELECT session_id, day, attr, event_id, rn, total, value, 0
+    SELECT
+        session_id,
+        day,
+        attr,
+        event_id,
+        rn,
+        total,
+        value,
+        0,
+        CASE WHEN value > 0 THEN value ELSE 0 END,
+        0,
+        CASE WHEN value < 0 THEN value ELSE 0 END,
+        0
     FROM temp._telemetry_numeric_int_ordered
     WHERE rn = 1
     UNION ALL
@@ -400,6 +419,34 @@ WITH RECURSIVE accumulated (
               OR (o.value < 0 AND a.total_value < (-9223372036854775807 - 1) - o.value)
             THEN 1
             ELSE a.saturated
+        END,
+        CASE
+            WHEN o.value > 0 THEN
+                CASE
+                    WHEN a.positive_total > 9223372036854775807 - o.value
+                    THEN 9223372036854775807
+                    ELSE a.positive_total + o.value
+                END
+            ELSE a.positive_total
+        END,
+        CASE
+            WHEN o.value > 0 AND a.positive_total > 9223372036854775807 - o.value
+            THEN 1
+            ELSE a.positive_overflow
+        END,
+        CASE
+            WHEN o.value < 0 THEN
+                CASE
+                    WHEN a.negative_total < (-9223372036854775807 - 1) - o.value
+                    THEN -9223372036854775807 - 1
+                    ELSE a.negative_total + o.value
+                END
+            ELSE a.negative_total
+        END,
+        CASE
+            WHEN o.value < 0 AND a.negative_total < (-9223372036854775807 - 1) - o.value
+            THEN 1
+            ELSE a.negative_overflow
         END
     FROM accumulated AS a
     JOIN temp._telemetry_numeric_int_ordered AS o
@@ -408,7 +455,16 @@ WITH RECURSIVE accumulated (
      AND o.attr = a.attr
      AND o.rn = a.rn + 1
 )
-SELECT session_id, day, attr, total AS events, total_value AS sum_value, saturated
+SELECT
+    session_id,
+    day,
+    attr,
+    total AS events,
+    total_value AS sum_value,
+    CASE
+        WHEN saturated = 1 OR positive_overflow = 1 OR negative_overflow = 1 THEN 1
+        ELSE 0
+    END AS saturated
 FROM accumulated
 WHERE rn = total;
 

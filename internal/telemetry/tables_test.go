@@ -22,6 +22,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
@@ -2103,8 +2104,9 @@ func TestNumericSummaryBackfillMigrationBoundaries(t *testing.T) {
 	}
 
 	// Session 4: out-of-int64 values contribute zero, valid int64 endpoints
-	// are kept, and integer sums whose event-order accumulation saturates at
-	// any step keep their stored values instead of overflowing SQLite.
+	// are kept, and integer sums whose event-order, positive-total or
+	// negative-total accumulation overflows int64 keep their stored values
+	// instead of overflowing SQLite.
 	run4 := seedBackfillRun(t, handle, 4, time.Date(2026, 12, 21, 13, 0, 0, 0, time.UTC))
 	start4 := time.Date(2026, 12, 21, 13, 0, 0, 0, time.UTC)
 	seedNumericDaily(t, handle, numericDailySeed{
@@ -2289,11 +2291,12 @@ func TestNumericStringPrecisionParity(t *testing.T) {
 }
 
 // TestNumericSummaryBackfillSkipsCrossBatchSaturatedIntegerSums reproduces a
-// cross-batch saturation cancellation: Go saturates within each StoreBatch
-// delta, so the second batch adds zero and keeps the stored row, while the raw
-// events in event_id order would saturate when adding +2000 and then subtract
-// 2000. The 0005 migration must detect intermediate saturation and keep the
-// stored prompt_length and compaction pre_tokens unchanged.
+// cross-batch cancellation: Go accumulates and saturates each StoreBatch delta
+// before adding it to the stored row, so the second batch's +2000 and -2000
+// cancel to a zero delta and the stored row stays at the first batch's value,
+// while the raw events in event_id order would saturate when adding +2000 and
+// then subtract 2000. The 0005 migration must detect intermediate saturation
+// and keep the stored prompt_length and compaction pre_tokens unchanged.
 func TestNumericSummaryBackfillSkipsCrossBatchSaturatedIntegerSums(t *testing.T) {
 	t.Parallel()
 	handle := openTelemetryTestDB(t)
@@ -2336,11 +2339,89 @@ func TestNumericSummaryBackfillSkipsCrossBatchSaturatedIntegerSums(t *testing.T)
 	}
 }
 
+// TestNumericSummaryBackfillSkipsReverseCrossBatchSaturatedIntegerSums
+// reproduces reverse cross-batch saturation in both directions: session 1
+// stores MinInt64 and then adds batch 2's +9223372036854774784 followed by
+// +2000, which saturates the batch delta to MaxInt64 and gives -1; session 2
+// stores 9223372036854774784 and then adds batch 2's -9223372036854774784
+// followed by -2000, which saturates the batch delta to MinInt64 and gives
+// -1024. Raw events in event_id order instead stay within int64 (976 and -2000
+// respectively), so event-order recomputation would rewrite both correct rows.
+// The 0005 migration must detect that positive or negative values alone can
+// overflow int64 and keep the stored prompt_length, compaction pre_tokens and
+// compaction post_tokens unchanged.
+func TestNumericSummaryBackfillSkipsReverseCrossBatchSaturatedIntegerSums(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	base := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+	at := func(sequence int) time.Time {
+		return base.Add(time.Duration(sequence) * time.Minute)
+	}
+	event := func(key string, sid session.SessionID, sequence int64, name string, attrs map[string]AttributeValue) BatchEvent {
+		return makeBatchEvent(t, key, sid, at(int(sequence)).Add(time.Second), name, sequence, at(int(sequence)), attrs)
+	}
+	const (
+		minInt64         = "-9223372036854775808"
+		maxRepresentable = "9223372036854774784"
+	)
+	first := mustStoreBatch(t, handle, Batch{Events: []BatchEvent{
+		event("key-1", 1, 1, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue(minInt64)}),
+		event("key-1", 1, 2, "compaction", map[string]AttributeValue{
+			"pre_tokens": StringValue(minInt64), "post_tokens": StringValue(minInt64),
+		}),
+	}}, nil)
+	mustStoreBatch(t, handle, Batch{Events: []BatchEvent{
+		event("key-1", 1, 3, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue(maxRepresentable)}),
+		event("key-1", 1, 4, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("2000")}),
+		event("key-1", 1, 5, "compaction", map[string]AttributeValue{
+			"pre_tokens": StringValue(maxRepresentable), "post_tokens": StringValue(maxRepresentable),
+		}),
+		event("key-1", 1, 6, "compaction", map[string]AttributeValue{
+			"pre_tokens": StringValue("2000"), "post_tokens": StringValue("2000"),
+		}),
+	}}, first.NewRuns)
+
+	second := mustStoreBatch(t, handle, Batch{Events: []BatchEvent{
+		event("key-2", 2, 1, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue(maxRepresentable)}),
+		event("key-2", 2, 2, "compaction", map[string]AttributeValue{
+			"pre_tokens": StringValue(maxRepresentable), "post_tokens": StringValue(maxRepresentable),
+		}),
+	}}, nil)
+	mustStoreBatch(t, handle, Batch{Events: []BatchEvent{
+		event("key-2", 2, 3, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("-9223372036854774784")}),
+		event("key-2", 2, 4, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("-2000")}),
+		event("key-2", 2, 5, "compaction", map[string]AttributeValue{
+			"pre_tokens": StringValue("-9223372036854774784"), "post_tokens": StringValue("-9223372036854774784"),
+		}),
+		event("key-2", 2, 6, "compaction", map[string]AttributeValue{
+			"pre_tokens": StringValue("-2000"), "post_tokens": StringValue("-2000"),
+		}),
+	}}, second.NewRuns)
+
+	before := readDaily(t, handle)
+	if len(before) != 2 ||
+		before[0].SessionID != 1 || before[0].Prompts != 3 || before[0].Compactions != 3 ||
+		before[0].PromptLength != -1 || before[0].CompactionPreTokens != -1 ||
+		before[0].CompactionPostTokens != -1 ||
+		before[1].SessionID != 2 || before[1].Prompts != 3 || before[1].Compactions != 3 ||
+		before[1].PromptLength != -1024 || before[1].CompactionPreTokens != -1024 ||
+		before[1].CompactionPostTokens != -1024 {
+		t.Fatalf("stored daily before migration = %+v, want session 1 -1 and session 2 -1024 for prompt_length, pre_tokens and post_tokens", before)
+	}
+	if err := handle.Exec(loadMigrationFiles(t)["0005_recompute_numeric_summaries.sql"]).Error; err != nil {
+		t.Fatalf("run numeric summary migration: %v", err)
+	}
+	after := readDaily(t, handle)
+	if len(after) != 2 || !sameDaily(after[0], before[0]) || !sameDaily(after[1], before[1]) {
+		t.Fatalf("daily after migration = %+v, want unchanged %+v", after, before)
+	}
+}
+
 // TestNumericSummaryBackfillSQLValidation directly inspects the parsed rows of
-// the migration's validated CTE. SQLite CAST maps hex and underscore strings to
-// zero, so summed summaries cannot distinguish their rejection from valid zero
-// values; withholding the final cleanup drop of _telemetry_numeric_parsed lets
-// the test assertion observe that those rows stay NULL.
+// the migration's validated CTE. SQLite CAST maps hex strings to zero, so
+// summed summaries cannot distinguish their rejection from valid zero values;
+// withholding the final cleanup drop of _telemetry_numeric_parsed lets the
+// test assertion observe that rejected hex and underscore strings stay NULL.
 func TestNumericSummaryBackfillSQLValidation(t *testing.T) {
 	t.Parallel()
 	handle := openTelemetryTestDB(t)
