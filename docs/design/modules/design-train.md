@@ -883,6 +883,8 @@ train 配置位于顶层 `train.*`，由 [host](design-host.md) 统一解析、�
 3. 删除 `at` 早于 `now - event-retention` 的 `events`；同一事务里按 `repo`、`target` 汇总本批删除的最大事件 id，把每个受影响 target 的 `cleaned_event_id` 更新为原值与此 id 中较大的一个。
 4. 未落地合并段、它们关联的 `runs` 与 `check_runs`、`targets` 记录永不删除。备份文件由 host 的 `host.backup-keep` 单独清理。
 
+`train_target_unavailable` 保存的目标不可用区间是持久历史，不随 `train_events`、`train_segments`、`train_actions` 或 target 记录的清理删除。对应事件被保留期清理、合并段被删除之后，区间仍留在表中并继续供 reconcile 读取；清理循环不处理这张表。
+
 事件清理不改动合并段记录：作废的原因、细节与时刻在 `train_segments` 的 `void_reason`、`void_reason_detail`、`voided_at` 里，随合并段记录保留到 `history-retention` 到期，`train.segment` 在这段时间里返回的 `voided` 不变。
 
 `targets.cleaned_event_id` 记录该 target 已被清理事件的最大 id，新登记的 target 为 0；旧数据库升级时，有保留事件的 target 取最小事件 id 减一，没有保留事件的 target 取 `last_cursor`。进程内按位置读取在 `since` 小于该值时报告位置已过期：`oldest_supported_cursor` 等于该值，`latest_cursor` 取 `targets.last_cursor`；`since` 等于或大于该值不过期，没有事件时也一样；`since` 大于 `latest_cursor` 按参数错误拒绝。target 失效后又恢复时该值保留。observe.changes 把过期报告为 `cursor-expired`，调用方怎样重新开始见 [observe](design-observe.md)。
@@ -1089,7 +1091,7 @@ type TargetCapacityAvailablePayload struct { // target_capacity_available
 
 ### 数据库迁移
 
-模块拥有 `train_targets`、`train_segments`、`train_runs`、`train_check_runs`、`train_failures`、`train_actions`、`train_events` 七张表，迁移文件在 `internal/train/migrations/sqlite`，随模块声明，由 speed 的 db 模块执行。初始迁移建立全部表与索引。
+模块拥有 `train_targets`、`train_segments`、`train_runs`、`train_check_runs`、`train_failures`、`train_actions`、`train_events`、`train_target_unavailable` 八张表，迁移文件在 `internal/train/migrations/sqlite`，随模块声明，由 speed 的 db 模块执行。初始迁移建立全部原有表与索引，后续迁移只增不改。
 
 记下提交的会话、作废记录、满员记录与事件行内部列的迁移只加列，加在已有表的末尾，再回填：
 
@@ -1101,6 +1103,8 @@ type TargetCapacityAvailablePayload struct { // target_capacity_available
 | `train_events` | `segment_branch TEXT NOT NULL DEFAULT ''`、`segment_head TEXT NOT NULL DEFAULT ''`、`segment_session_id INTEGER`、`actor_session_id INTEGER`（两列可空） | 保持缺省，不回填 |
 
 作废记录的回填在同一个迁移里用 SQL 完成：对每个 `state='voided'` 的合并段，`voided_at` 取它的 `ended`；在 `train_events` 里找 `repo` 相同、`type='segment_voided'`、载荷的 `segment_id` 等于它的编号的事件，取 `id` 最大的一条，`void_reason` 与 `void_reason_detail` 取载荷的 `reason` 与 `reason_detail`（以 `json_extract` 读出）。事件已被清理、找不到的，这两列保持空字符串，`train.segment` 的 `voided` 只带 `at`。迁移不读 GitHub，也不改动事件行。
+
+迁移 `0003_train_target_unavailable.sql` 新建 `train_target_unavailable` 表、普通索引和开放行的部分唯一索引，并只在升级时为本项目仍然有效（`invalid_at` 为空）且条件当前活跃的 target 种入开放区间：`broken`（`broken_at` 非空或 `broken_head` 非空）、`paused`（`paused` 为真）、`full`（`at_capacity` 为真）。`broken` 与 `paused` 的起点依次尝试最近一条对应开启事件（`target_breakage_opened`、`target_paused`）载荷里的 `since`、`train_targets` 的 `broken_at` 或 `paused_since`、迁移执行时刻；事件已被保留期清理或载荷缺少 `since` 时逐级回退。`full` 没有开始事件，起点取迁移执行时刻，作为未知起点的保守回退；不在升级时猜测更早的时间。失效 target 不种入任何区间；迁移之前已经关闭的旧历史不回填，也不为它们补算。种子不修改 `train_targets` 的状态列、不追加事件，同一 `(repo, target, condition)` 已有开放行时不重复插入。`0001` 与 `0002` 保持不变；`0003` 属于已发布的 train 迁移，train 关闭但数据目录记录过 train 迁移时仍作为休眠 schema 参与迁移和指纹。
 
 ### 稳定性
 
@@ -1246,6 +1250,7 @@ sequenceDiagram
 | `train_failures` | `id, segment_id, run_id NULL, source, check_name, app_id, context, test, job, conclusion, state, log_url, target_url, evidence` | 失败证据，不判断类别；`run_id` 允许为空以容纳 commit status 失败 |
 | `train_actions` | `id, repo, target, kind, intent, result, status, created, finished` | 外部动作的意图与结果。`kind` 取 `create_check_request`、`close_check_request`、`delete_branch`、`land`、`cancel_run`、`rerun_failed_jobs`；`intent` 记录目标标识（如 run id、branch、sha、重跑前 attempt），`result` 记录确认结果 |
 | `train_events` | `id, repo, target, at, type, payload, segment_branch, segment_head, segment_session_id, actor_session_id` | 追加写的事件流水，只在进程内读取；后四列是 `payload` 之外另加的内部列，`observe.changes` 不输出，只供 notify 的事件来源读取，见“事件”一节 |
+| `train_target_unavailable` | `id, repo, target, condition, started_at, ended_at` | 项目 target 的不可用区间；`repo` 为 `project:<项目编号>`，`condition` 为 `broken`、`paused` 或 `full`，`ended_at` 为空表示条件仍持续；同一 `(repo, target, condition)` 至多一个开放行；不设外键或级联，不随 target、segment、event、action 清理删除 |
 
 上表是数据库里的表名。本文其余各节提到这些表时省略前缀 `train_`，例如 `segments.ended` 指 `train_segments.ended`。
 
@@ -1262,7 +1267,19 @@ sequenceDiagram
 - `failures` 的 `run_id` 可为空，外键 `run_id → runs.id ON DELETE CASCADE`；索引 `(run_id)`、`(segment_id)`。
 - `actions` 普通索引 `(status, created)`；不设外键，外部动作可以跨合并段。
 - `events` 主键 `id` 为 `INTEGER PRIMARY KEY AUTOINCREMENT`；索引 `(target, id)` 与 `(at)`，分别服务按 target 的位置读取与保留期清理；notify 的事件来源按主键顺序读取。
+- `target_unavailable` 主键 `id`；普通索引 `(repo, target, started_at, id)`；对开放行建部分唯一索引 `(repo, target, condition) WHERE ended_at IS NULL`，同一 target 的 `broken`、`paused`、`full` 可以同时开放；不设外键。
 - 连接启用 `foreign_keys=1`（DSN 已包含），清理依靠级联删除子表。迁移只增不改：初始迁移建立全部表与索引，每次结构变化新增一个迁移文件，不写回滚迁移；升级前的备份由 host 模块负责。
+
+### 目标不可用区间
+
+`train_target_unavailable` 由 train 在每个 target 的状态变更事务里维护，reconcile 经 `TargetUnavailableReader` 只读使用，不直接查询这张表。
+
+- 记录条件：只记录有效 target（`invalid_at` 为空）的 `broken`（`broken_at` 非空或 `broken_head` 非空）、`paused`（`paused` 为真）和 `full`（`at_capacity` 为真）。`target_missing`、未登记 target、达到登记上限、资源不足等不开启区间。
+- 同一事务：`targetActor.commitWithHooks` 在状态变更和必要的容量重判之后、追加事件之前比较变更前后的 target 行，并在同一个数据库事务里打开或关闭区间；区间与状态、事件的写入要么一起提交，要么一起回滚。转换时刻取本事务最后一条非零事件的时间，没有事件时取容量重判使用的时间，再没有时用时钟当前时间；target 失效时取 `invalid_at`。
+- 起点与关闭：有效 target 从没有某条件变为有时打开一条开放行。`broken` 与 `paused` 从有效 target 新开时，起点取本次新开的时间（与开启事件的 `since`、`paused_since` 一致）；`full` 取转换时刻；失效后重新登记的 target 从返回时刻重新开始，不把失效期间并入旧区间。同一条件已有开放行时不重复插入；条件消失时以转换时刻关闭，转换时刻早于起点（时钟回退）时把结束时间钳到起点，不写负长度区间。target 失效（包括 `target_missing`）时关闭全部开放行，失效期间不再打开。
+- 重启与清理：区间已持久化，重启、多次 tick 和无状态变化的操作不改变已提交的区间；清理事件、合并段和动作不删除区间。
+- 读取：`TargetUnavailableReader` 接口的 `TargetUnavailable(tx, project, target)` 由 `Manager` 实现，只使用调用方传入的事务，按 `repo = project:<项目编号>` 和传入的 target 返回全部区间，按 `started_at`、`id` 升序，开放区间的 `End` 为零值；无记录、项目为 0、空 target 或 target 未登记时返回空切片和空错误，`tx` 为空或数据库出错时返回错误。读取不写库、不访问 GitHub、不触发 target actor。不同条件的重叠区间全部返回，由 reconcile 统一裁剪合并。
+- 模块提供：`train.Module` 的 `Provides` 同时给出 `ManagerService` 和 `TargetUnavailableReader`，由同一个 `*Manager` 实现；`ManagerService` 的 `Start`、`Stop`、`Resolve` 方法不变。`train.enabled=false` 时 host 不装配 train 运行时，只保留迁移的 `MigrationModule` 不提供读取者。
 
 ### 状态一览
 
@@ -1626,6 +1643,8 @@ tick 读取目标分支的提交和必需检查，观察 check run、commit stat
 | 事件只在进程内读取，operation 应答不带事件位置 | 未实现 | — |
 | `segment_blocked` 与 `target_capacity_available` 事件 | 已实现 | `internal/train/segment_blocked.go` `appendSegmentBlockedIfNeededTx`、`internal/train/landing.go` `stageLanding`、`internal/train/capacity.go` `recheckCapacityTx`、`internal/train/types.go` |
 | 每个 target 的满员记录与启动时的满员判断 | 已实现 | `internal/train/capacity.go` `recheckCapacityTx`、`internal/train/capacity.go` `recheckStartupCapacity`、`internal/train/actor.go` `commit`、`internal/train/engine.go` `Start`、`internal/train/migrations/sqlite/0002_train_events_notifications.sql` |
+| 目标不可用区间记录 | 已实现 | `internal/train/unavailable.go`、`internal/train/actor.go` `commitWithHooks`、`internal/train/migrations/sqlite/0003_train_target_unavailable.sql` |
+| 目标不可用区间读取与模块提供 | 已实现 | `internal/train/unavailable_read.go` `TargetUnavailableReader`/`Manager.TargetUnavailable`、`internal/train/module.go` |
 | 合并段记录里作废的原因、细节与时刻及其回填 | 已实现 | `internal/train/queue.go` `voidSegmentsTx`、`internal/train/models.go` `segmentRow`、`internal/train/store.go` `updateSegment`、`internal/train/migrations/sqlite/0002_train_events_notifications.sql` |
 | 单服务 Manager/ManagerService、项目范围与配置 | 已实现 | `internal/train/module.go` `Module`、`internal/train/manager.go` `Manager`/`ManagerService`、`internal/train/config.go`、`internal/host/config.go` `EffectiveTrainConfig` |
 | 共享 GitHub 客户端边界与必需检查保护 | 已实现 | `internal/train/errors.go` 错误边界映射、`internal/external/github/read_meta.go`、`internal/external/github/write_refs.go`、`internal/train/landing.go` |
