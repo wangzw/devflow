@@ -43,4 +43,9 @@ type Service interface {
 	// ByKey returns the session that owns key or previously owned it in displaced_keys.
 	// It returns false when key was never registered and does not update the last call time.
 	ByKey(tx *gorm.DB, key string) (SessionID, bool, error)
+	// PeersAddress returns the saved peers address for id, or the empty string when none is saved.
+	// It returns unknown-session when id does not exist.
+	PeersAddress(tx *gorm.DB, id SessionID) (string, error)
+	// PeersAddresses returns every saved non-empty peers address keyed by session ID.
+	PeersAddresses(tx *gorm.DB) (map[SessionID]string, error)
 }

@@ -298,3 +298,39 @@ func (s *service) ByKey(tx *gorm.DB, key string) (SessionID, bool, error) {
 		return 0, false, nil
 	}
 }
+
+// PeersAddress returns the saved peers address for id, or the empty string
+// when none is saved.
+func (s *service) PeersAddress(tx *gorm.DB, id SessionID) (string, error) {
+	rows := make([]sessionRow, 0, 1)
+	if err := tx.Table("sessions").Select("id, peers_address").Where("id = ?", int64(id)).Limit(1).Find(&rows).Error; err != nil {
+		return "", apperr.Wrap(apperr.Internal, err, "")
+	}
+	if len(rows) == 0 {
+		return "", apperr.New(apperr.UnknownSession, "no session with ID %d", id)
+	}
+	if rows[0].PeersAddress == nil {
+		return "", nil
+	}
+	return *rows[0].PeersAddress, nil
+}
+
+// PeersAddresses returns every saved non-empty peers address keyed by session ID.
+func (s *service) PeersAddresses(tx *gorm.DB) (map[SessionID]string, error) {
+	rows := make([]sessionRow, 0)
+	if err := tx.Table("sessions").
+		Select("id, peers_address").
+		Where("peers_address IS NOT NULL AND peers_address <> ''").
+		Order("id").
+		Find(&rows).Error; err != nil {
+		return nil, apperr.Wrap(apperr.Internal, err, "")
+	}
+	out := make(map[SessionID]string, len(rows))
+	for _, row := range rows {
+		if row.PeersAddress == nil || *row.PeersAddress == "" {
+			continue
+		}
+		out[row.ID] = *row.PeersAddress
+	}
+	return out, nil
+}
