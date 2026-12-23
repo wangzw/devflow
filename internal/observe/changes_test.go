@@ -363,7 +363,7 @@ func TestChangesProjectEventsOrderingAndPayload(t *testing.T) {
 	t1 := time.Date(2026, 3, 4, 1, 0, 0, 0, time.UTC)
 	t2 := time.Date(2026, 3, 4, 2, 0, 0, 0, time.UTC)
 	t3 := time.Date(2026, 3, 4, 3, 0, 0, 0, time.UTC)
-	trainPage := train.EventsResponse{
+	trainPage := train.EventsPage{
 		Events: []train.Event{
 			{
 				ID: 3, Type: "segment_landed", At: t3, Target: "main", SchemaVersion: 1,
@@ -434,7 +434,7 @@ func TestChangesProjectEventsOrderingAndPayload(t *testing.T) {
 	}
 
 	emptyPage, emptyDelivered, emptyIncompatible, emptyErr := projectEvents(
-		context.Background(), "main", 7, 10, train.EventsResponse{})
+		context.Background(), "main", 7, 10, train.EventsPage{})
 	if emptyErr != nil || emptyIncompatible != nil {
 		t.Fatalf("projectEvents(empty) = (%+v, %v, %v), want empty page", emptyPage, emptyIncompatible, emptyErr)
 	}
@@ -454,7 +454,7 @@ func TestChangesProjectEventsIncompatibleAndTruncation(t *testing.T) {
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 
 	t.Run("incompatible stops page", func(t *testing.T) {
-		trainPage := train.EventsResponse{Events: []train.Event{
+		trainPage := train.EventsPage{Events: []train.Event{
 			{ID: 1, Type: "run_started", At: at, Target: "main", SchemaVersion: 1, SegmentID: 1},
 			{ID: 2, Type: "segment_landed", At: at, Target: "main", SchemaVersion: 2, SegmentID: 2},
 			{ID: 3, Type: "run_finished", At: at, Target: "main", SchemaVersion: 1, SegmentID: 3},
@@ -484,7 +484,7 @@ func TestChangesProjectEventsIncompatibleAndTruncation(t *testing.T) {
 	})
 
 	t.Run("incompatible first event", func(t *testing.T) {
-		trainPage := train.EventsResponse{Events: []train.Event{
+		trainPage := train.EventsPage{Events: []train.Event{
 			{ID: 5, Type: "target_paused", At: at, Target: "main", SchemaVersion: 2},
 		}}
 		page, delivered, incompatible, err := projectEvents(context.Background(), "main", 4, 10, trainPage)
@@ -513,7 +513,7 @@ func TestChangesProjectEventsIncompatibleAndTruncation(t *testing.T) {
 
 	for _, version := range []int{0, -1} {
 		t.Run("invalid schema version without major", func(t *testing.T) {
-			trainPage := train.EventsResponse{Events: []train.Event{
+			trainPage := train.EventsPage{Events: []train.Event{
 				{ID: 5, Type: "run_started", At: at, Target: "main", SchemaVersion: version},
 			}}
 			page, _, incompatible, err := projectEvents(context.Background(), "main", 0, 10, trainPage)
@@ -534,7 +534,7 @@ func TestChangesProjectEventsIncompatibleAndTruncation(t *testing.T) {
 	}
 
 	t.Run("page size truncates", func(t *testing.T) {
-		trainPage := train.EventsResponse{Events: []train.Event{
+		trainPage := train.EventsPage{Events: []train.Event{
 			{ID: 1, Type: "run_started", At: at, Target: "main", SchemaVersion: 1},
 			{ID: 2, Type: "run_finished", At: at, Target: "main", SchemaVersion: 1},
 			{ID: 3, Type: "segment_landed", At: at, Target: "main", SchemaVersion: 1},
@@ -557,7 +557,7 @@ func TestChangesProjectEventsIncompatibleAndTruncation(t *testing.T) {
 	})
 
 	t.Run("train page has more", func(t *testing.T) {
-		trainPage := train.EventsResponse{
+		trainPage := train.EventsPage{
 			Events: []train.Event{
 				{ID: 1, Type: "run_started", At: at, Target: "main", SchemaVersion: 1},
 			},
@@ -573,7 +573,7 @@ func TestChangesProjectEventsIncompatibleAndTruncation(t *testing.T) {
 	})
 
 	t.Run("exact page size is not truncated", func(t *testing.T) {
-		trainPage := train.EventsResponse{Events: []train.Event{
+		trainPage := train.EventsPage{Events: []train.Event{
 			{ID: 1, Type: "run_started", At: at, Target: "main", SchemaVersion: 1},
 			{ID: 2, Type: "run_finished", At: at, Target: "main", SchemaVersion: 1},
 		}}
@@ -587,7 +587,7 @@ func TestChangesProjectEventsIncompatibleAndTruncation(t *testing.T) {
 	})
 
 	t.Run("truncation hides later incompatible event", func(t *testing.T) {
-		trainPage := train.EventsResponse{Events: []train.Event{
+		trainPage := train.EventsPage{Events: []train.Event{
 			{ID: 1, Type: "run_started", At: at, Target: "main", SchemaVersion: 1},
 			{ID: 2, Type: "run_finished", At: at, Target: "main", SchemaVersion: 1},
 			{ID: 3, Type: "segment_landed", At: at, Target: "main", SchemaVersion: 1},
@@ -632,6 +632,7 @@ func TestChangesEventTypesAndErrors(t *testing.T) {
 		"segment_failed",
 		"segment_passed",
 		"segment_voided",
+		"segment_blocked",
 		"segment_landed",
 		"target_breakage_opened",
 		"target_breakage_closed",
@@ -639,6 +640,7 @@ func TestChangesEventTypesAndErrors(t *testing.T) {
 		"target_resumed",
 		"target_changed_externally",
 		"target_missing",
+		"target_capacity_available",
 	}
 	for _, eventType := range known {
 		if !isKnownEventType(eventType) {
@@ -659,6 +661,52 @@ func TestChangesEventTypesAndErrors(t *testing.T) {
 			t.Errorf("isKnownEventType(%q) = true, want false", eventType)
 		}
 	}
+
+	t.Run("new event types keep zero value payload fields", func(t *testing.T) {
+		at := time.Date(2026, 3, 4, 6, 7, 8, 0, time.UTC)
+		page, delivered, incompatible, err := projectEvents(context.Background(), "main", 0, 10, train.EventsPage{
+			Events: []train.Event{
+				{ID: 1, Type: "segment_blocked", At: at, Target: "main", SchemaVersion: 1, SegmentID: 9},
+				{ID: 2, Type: "target_capacity_available", At: at, Target: "main", SchemaVersion: 1},
+			},
+		})
+		if err != nil || incompatible != nil {
+			t.Fatalf("projectEvents() = (%+v, %v, %v), want two projected events", page, incompatible, err)
+		}
+		if len(page.Events) != 2 {
+			t.Fatalf("events = %+v, want two events", page.Events)
+		}
+		if !reflect.DeepEqual(delivered, []string{"segment_blocked", "target_capacity_available"}) {
+			t.Errorf("delivered = %v, want segment_blocked and target_capacity_available", delivered)
+		}
+		blocked := page.Events[0]
+		if !blocked.Known || blocked.SegmentID == nil || *blocked.SegmentID != 9 {
+			t.Errorf("segment_blocked = %+v, want known with segment_id 9", blocked)
+		}
+		wantBlocked := map[string]any{"schema_version": 1, "blocked_by": "", "detail": ""}
+		if !reflect.DeepEqual(blocked.Payload, wantBlocked) {
+			t.Errorf("segment_blocked payload = %#v, want %#v", blocked.Payload, wantBlocked)
+		}
+		capacity := page.Events[1]
+		if !capacity.Known || capacity.SegmentID != nil {
+			t.Errorf("target_capacity_available = %+v, want known with nil segment_id", capacity)
+		}
+		wantCapacity := map[string]any{
+			"schema_version": 1,
+			"open":           json.Number("0"),
+			"capacity":       json.Number("0"),
+		}
+		if !reflect.DeepEqual(capacity.Payload, wantCapacity) {
+			t.Errorf("target_capacity_available payload = %#v, want %#v", capacity.Payload, wantCapacity)
+		}
+		for _, change := range page.Events {
+			for _, internal := range []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id"} {
+				if _, exists := change.Payload[internal]; exists {
+					t.Errorf("%s payload leaks internal column %q", change.Type, internal)
+				}
+			}
+		}
+	})
 
 	errorCases := []struct {
 		name string
@@ -706,29 +754,35 @@ type changesHandlerTestStatusCall struct {
 
 type changesHandlerTestEventsCall struct {
 	project string
-	request train.EventsRequest
+	request train.EventsQuery
 	ctx     context.Context
 }
 
 type changesHandlerTestReader struct {
 	mu sync.Mutex
 
-	statusFn func(context.Context, string, string) (train.StatusResponse, error)
-	eventsFn func(context.Context, string, train.EventsRequest) (train.EventsResponse, error)
+	statusFn     func(context.Context, string, string) (train.StatusResponse, error)
+	statusCursor int64
+	eventsFn     func(context.Context, string, train.EventsQuery) (train.EventsPage, error)
 
 	statusCalls []changesHandlerTestStatusCall
 	eventsCalls []changesHandlerTestEventsCall
 }
 
-func (r *changesHandlerTestReader) Status(ctx context.Context, project, target string) (train.StatusResponse, error) {
+func (r *changesHandlerTestReader) StatusWithCursor(ctx context.Context, project, target string) (train.StatusResponse, int64, error) {
 	r.mu.Lock()
 	r.statusCalls = append(r.statusCalls, changesHandlerTestStatusCall{project: project, target: target})
 	fn := r.statusFn
+	cursor := r.statusCursor
 	r.mu.Unlock()
 	if fn == nil {
-		return train.StatusResponse{Target: target}, nil
+		return train.StatusResponse{Target: target}, cursor, nil
 	}
-	return fn(ctx, project, target)
+	status, err := fn(ctx, project, target)
+	if err != nil {
+		return train.StatusResponse{}, 0, err
+	}
+	return status, cursor, nil
 }
 
 func (r *changesHandlerTestReader) Config(context.Context, string) (train.ConfigResponse, error) {
@@ -743,15 +797,15 @@ func (r *changesHandlerTestReader) ReportWithAggregate(context.Context, string, 
 	return train.ReportResponse{}, train.ReportAggregate{VoidedByReason: map[string]int{}}, nil
 }
 
-func (r *changesHandlerTestReader) Events(ctx context.Context, project string, in train.EventsRequest) (train.EventsResponse, error) {
+func (r *changesHandlerTestReader) ReadEvents(ctx context.Context, project string, q train.EventsQuery) (train.EventsPage, error) {
 	r.mu.Lock()
-	r.eventsCalls = append(r.eventsCalls, changesHandlerTestEventsCall{project: project, request: in, ctx: ctx})
+	r.eventsCalls = append(r.eventsCalls, changesHandlerTestEventsCall{project: project, request: q, ctx: ctx})
 	fn := r.eventsFn
 	r.mu.Unlock()
 	if fn == nil {
-		return train.EventsResponse{}, nil
+		return train.EventsPage{}, nil
 	}
-	return fn(ctx, project, in)
+	return fn(ctx, project, q)
 }
 
 func (r *changesHandlerTestReader) statusSnapshot() []changesHandlerTestStatusCall {
@@ -971,8 +1025,9 @@ func TestObserveChangesHandlerLatestCursorNoEvents(t *testing.T) {
 				if project != "acme/app" || target != "main" {
 					t.Errorf("Status(%q, %q), want (acme/app, main)", project, target)
 				}
-				return train.StatusResponse{Target: target, Cursor: 10}, nil
+				return train.StatusResponse{Target: target}, nil
 			},
+			statusCursor: 10,
 		}
 		engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now }, nil)
 		query := url.Values{"project": {"acme/app"}, "wait": {"2"}}
@@ -1025,21 +1080,22 @@ func TestObserveChangesHandlerLatestCursorNoEvents(t *testing.T) {
 			cursor     string
 			wait       string
 			wantCursor Cursor
-			wantSince  string
-			wantWait   string
+			wantSince  int64
+			wantWait   int
 		}{
-			{name: "cursor_latest_wait_30", cursor: "10", wait: "30", wantCursor: 10, wantSince: "10", wantWait: "30"},
-			{name: "cursor_4_wait_0", cursor: "4", wait: "0", wantCursor: 4, wantSince: "4", wantWait: "0"},
-			{name: "cursor_0_default_wait", cursor: "0", wantCursor: 0, wantSince: "0", wantWait: "0"},
+			{name: "cursor_latest_wait_30", cursor: "10", wait: "30", wantCursor: 10, wantSince: 10, wantWait: 30},
+			{name: "cursor_4_wait_0", cursor: "4", wait: "0", wantCursor: 4, wantSince: 4, wantWait: 0},
+			{name: "cursor_0_default_wait", cursor: "0", wantCursor: 0, wantSince: 0, wantWait: 0},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				reader := &changesHandlerTestReader{
 					statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
-						return train.StatusResponse{Target: "main", Cursor: 10}, nil
+						return train.StatusResponse{Target: "main"}, nil
 					},
-					eventsFn: func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
-						return train.EventsResponse{NextCursor: 10}, nil
+					statusCursor: 10,
+					eventsFn: func(context.Context, string, train.EventsQuery) (train.EventsPage, error) {
+						return train.EventsPage{NextCursor: 10}, nil
 					},
 				}
 				engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now }, nil)
@@ -1062,9 +1118,10 @@ func TestObserveChangesHandlerLatestCursorNoEvents(t *testing.T) {
 				if len(calls) != 1 {
 					t.Fatalf("Events calls = %d, want 1", len(calls))
 				}
-				wantRequest := train.EventsRequest{Target: "main", Since: tc.wantSince, Wait: tc.wantWait, Limit: "10"}
-				if calls[0].project != "acme/app" || calls[0].request != wantRequest {
-					t.Errorf("Events call = %+v, want project acme/app request %+v", calls[0], wantRequest)
+				if calls[0].project != "acme/app" ||
+					!changesEventsQueryMatches(calls[0].request, "main", tc.wantSince, time.Duration(tc.wantWait)*time.Second, 10) {
+					t.Errorf("Events call = %+v, want project acme/app main since %d wait %ds limit 10",
+						calls[0], tc.wantSince, tc.wantWait)
 				}
 			})
 		}
@@ -1076,8 +1133,9 @@ func TestObserveChangesHandlerLatestCursorNoEvents(t *testing.T) {
 				if project != "acme/app" || target != "feature/foo" {
 					t.Errorf("Status(%q, %q), want (acme/app, feature/foo)", project, target)
 				}
-				return train.StatusResponse{Target: target, Cursor: 2}, nil
+				return train.StatusResponse{Target: target}, nil
 			},
+			statusCursor: 2,
 		}
 		engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now }, nil)
 		rec := changesHandlerTestDo(engine, "/api/v1/observe/trains/feature~foo/changes", projectQuery, nil, "")
@@ -1112,8 +1170,9 @@ func TestObserveChangesHandlerLatestCursorNoEvents(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				reader := &changesHandlerTestReader{
 					statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
-						return train.StatusResponse{Cursor: 10}, nil
+						return train.StatusResponse{}, nil
 					},
+					statusCursor: 10,
 				}
 				engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now }, nil)
 				query := url.Values{"project": {"acme/app"}}
@@ -1146,10 +1205,11 @@ func TestObserveChangesLongPollProjectionAndHeaders(t *testing.T) {
 	t.Run("sorted truncated page and projected events", func(t *testing.T) {
 		reader := &changesHandlerTestReader{
 			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
-				return train.StatusResponse{Target: "main", Cursor: 10}, nil
+				return train.StatusResponse{Target: "main"}, nil
 			},
-			eventsFn: func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
-				return train.EventsResponse{
+			statusCursor: 10,
+			eventsFn: func(context.Context, string, train.EventsQuery) (train.EventsPage, error) {
+				return train.EventsPage{
 					Events: []train.Event{
 						{
 							ID: 7, Type: "segment_landed", At: t3, Target: "main", SchemaVersion: 1,
@@ -1211,9 +1271,8 @@ func TestObserveChangesLongPollProjectionAndHeaders(t *testing.T) {
 		if calls[0].project != "acme/app" {
 			t.Errorf("Events project = %q, want acme/app", calls[0].project)
 		}
-		wantRequest := train.EventsRequest{Target: "main", Since: "0", Wait: "2", Limit: "2"}
-		if calls[0].request != wantRequest {
-			t.Errorf("Events request = %+v, want %+v", calls[0].request, wantRequest)
+		if !changesEventsQueryMatches(calls[0].request, "main", 0, 2*time.Second, 2) {
+			t.Errorf("Events request = %+v, want main since 0 wait 2s limit 2", calls[0].request)
 		}
 		delivered, incompatible := counters.snapshot()
 		wantDelivered := []changesHandlerTestDeliveredCall{
@@ -1231,10 +1290,11 @@ func TestObserveChangesLongPollProjectionAndHeaders(t *testing.T) {
 	t.Run("train has_more merges into page", func(t *testing.T) {
 		reader := &changesHandlerTestReader{
 			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
-				return train.StatusResponse{Target: "main", Cursor: 5}, nil
+				return train.StatusResponse{Target: "main"}, nil
 			},
-			eventsFn: func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
-				return train.EventsResponse{
+			statusCursor: 5,
+			eventsFn: func(context.Context, string, train.EventsQuery) (train.EventsPage, error) {
+				return train.EventsPage{
 					Events: []train.Event{
 						{ID: 2, Type: "segment_accepted", At: t2, Target: "main", SchemaVersion: 1, SegmentID: 2},
 					},
@@ -1257,7 +1317,7 @@ func TestObserveChangesLongPollProjectionAndHeaders(t *testing.T) {
 			t.Errorf("%s = %q, want 2", observeHeaderCursor, got)
 		}
 		calls := reader.eventsSnapshot()
-		if len(calls) != 1 || calls[0].request.Wait != "0" || calls[0].request.Limit != "10" {
+		if len(calls) != 1 || calls[0].request.Wait != 0 || calls[0].request.Limit != 10 {
 			t.Errorf("Events calls = %+v, want one with wait 0 limit 10", calls)
 		}
 	})
@@ -1267,10 +1327,11 @@ func TestObserveChangesLongPollProjectionAndHeaders(t *testing.T) {
 		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 		reader := &changesHandlerTestReader{
 			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
-				return train.StatusResponse{Target: "main", Cursor: 5}, nil
+				return train.StatusResponse{Target: "main"}, nil
 			},
-			eventsFn: func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
-				return train.EventsResponse{
+			statusCursor: 5,
+			eventsFn: func(context.Context, string, train.EventsQuery) (train.EventsPage, error) {
+				return train.EventsPage{
 					Events: []train.Event{
 						{ID: 2, Type: "segment_passed", At: t2, Target: "main", SchemaVersion: 1, SegmentID: 2},
 						{ID: 3, Type: "run_future", At: t3, Target: "main", SchemaVersion: 2, SegmentID: 3},
@@ -1326,12 +1387,13 @@ func TestObserveChangesLongPollProjectionAndHeaders(t *testing.T) {
 	t.Run("two projects stay isolated", func(t *testing.T) {
 		reader := &changesHandlerTestReader{
 			statusFn: func(_ context.Context, project, target string) (train.StatusResponse, error) {
-				return train.StatusResponse{Target: target, Cursor: 5}, nil
+				return train.StatusResponse{Target: target}, nil
 			},
-			eventsFn: func(_ context.Context, project string, in train.EventsRequest) (train.EventsResponse, error) {
-				return train.EventsResponse{
+			statusCursor: 5,
+			eventsFn: func(_ context.Context, project string, q train.EventsQuery) (train.EventsPage, error) {
+				return train.EventsPage{
 					Events: []train.Event{
-						{ID: 1, Type: "segment_accepted", At: t1, Target: in.Target, SchemaVersion: 1, SegmentID: 1},
+						{ID: 1, Type: "segment_accepted", At: t1, Target: q.Target, SchemaVersion: 1, SegmentID: 1},
 					},
 					NextCursor: 1,
 				}, nil
@@ -1444,10 +1506,11 @@ func TestObserveChangesCancelAndErrorMapping(t *testing.T) {
 	t.Run("events canceled returns empty page with base cursor", func(t *testing.T) {
 		reader := &changesHandlerTestReader{
 			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
-				return train.StatusResponse{Target: "main", Cursor: 10}, nil
+				return train.StatusResponse{Target: "main"}, nil
 			},
-			eventsFn: func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
-				return train.EventsResponse{}, context.Canceled
+			statusCursor: 10,
+			eventsFn: func(context.Context, string, train.EventsQuery) (train.EventsPage, error) {
+				return train.EventsPage{}, context.Canceled
 			},
 		}
 		engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now }, nil)
@@ -1460,11 +1523,12 @@ func TestObserveChangesCancelAndErrorMapping(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		reader := &changesHandlerTestReader{
 			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
-				return train.StatusResponse{Target: "main", Cursor: 10}, nil
+				return train.StatusResponse{Target: "main"}, nil
 			},
-			eventsFn: func(ctx context.Context, _ string, _ train.EventsRequest) (train.EventsResponse, error) {
+			statusCursor: 10,
+			eventsFn: func(ctx context.Context, _ string, _ train.EventsQuery) (train.EventsPage, error) {
 				cancel()
-				return train.EventsResponse{}, ctx.Err()
+				return train.EventsPage{}, ctx.Err()
 			},
 		}
 		engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now }, nil)
@@ -1570,10 +1634,11 @@ func TestObserveChangesCancelAndErrorMapping(t *testing.T) {
 						if tc.stage == "status" {
 							return train.StatusResponse{}, tc.err
 						}
-						return train.StatusResponse{Target: "main", Cursor: 10}, nil
+						return train.StatusResponse{Target: "main"}, nil
 					},
-					eventsFn: func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
-						return train.EventsResponse{}, tc.err
+					statusCursor: 10,
+					eventsFn: func(context.Context, string, train.EventsQuery) (train.EventsPage, error) {
+						return train.EventsPage{}, tc.err
 					},
 				}
 				engine := changesHandlerTestNewEngine(reader, nil, 10, func() time.Time { return now },
@@ -1631,6 +1696,11 @@ func changesJSONCursor(cursor Cursor) string {
 	return string(encoded)
 }
 
+func changesEventsQueryMatches(got train.EventsQuery, target string, since int64, wait time.Duration, limit int) bool {
+	return got.Target == target && got.Since != nil && *got.Since == since &&
+		got.Wait == wait && got.Limit == limit && got.Until == nil
+}
+
 // TestObserveChangesWaitMeterMaskingAndCounting checks the handler masks the
 // downstream WaitMeter, measures long-poll wait once from its clock and only
 // accumulates when wait is positive.
@@ -1639,12 +1709,13 @@ func TestObserveChangesWaitMeterMaskingAndCounting(t *testing.T) {
 	changesPath := "/api/v1/observe/trains/main/changes"
 	at := now.Add(-time.Hour)
 
-	newReader := func(eventsFn func(context.Context, string, train.EventsRequest) (train.EventsResponse, error)) *changesHandlerTestReader {
+	newReader := func(eventsFn func(context.Context, string, train.EventsQuery) (train.EventsPage, error)) *changesHandlerTestReader {
 		return &changesHandlerTestReader{
 			statusFn: func(context.Context, string, string) (train.StatusResponse, error) {
-				return train.StatusResponse{Target: "main", Cursor: 10}, nil
+				return train.StatusResponse{Target: "main"}, nil
 			},
-			eventsFn: eventsFn,
+			statusCursor: 10,
+			eventsFn:     eventsFn,
 		}
 	}
 
@@ -1653,13 +1724,13 @@ func TestObserveChangesWaitMeterMaskingAndCounting(t *testing.T) {
 		ctx := metrics.WithWaitMeter(context.Background(), meter)
 		var eventsCtx context.Context
 		var innerMeter *metrics.WaitMeter
-		reader := newReader(func(inner context.Context, _ string, _ train.EventsRequest) (train.EventsResponse, error) {
+		reader := newReader(func(inner context.Context, _ string, _ train.EventsQuery) (train.EventsPage, error) {
 			eventsCtx = inner
 			innerMeter = metrics.WaitMeterFrom(inner)
 			if innerMeter != nil {
 				innerMeter.AddWait(2 * time.Second)
 			}
-			return train.EventsResponse{
+			return train.EventsPage{
 				Events: []train.Event{
 					{ID: 6, Type: "run_started", At: at, Target: "main", SchemaVersion: 1, SegmentID: 1},
 				},
@@ -1692,7 +1763,7 @@ func TestObserveChangesWaitMeterMaskingAndCounting(t *testing.T) {
 		}
 		calls := reader.eventsSnapshot()
 		if len(calls) != 1 || calls[0].project != "acme/app" ||
-			calls[0].request != (train.EventsRequest{Target: "main", Since: "5", Wait: "2", Limit: "4"}) {
+			!changesEventsQueryMatches(calls[0].request, "main", 5, 2*time.Second, 4) {
 			t.Errorf("Events calls = %+v", calls)
 		}
 		delivered, _ := counters.snapshot()
@@ -1705,9 +1776,9 @@ func TestObserveChangesWaitMeterMaskingAndCounting(t *testing.T) {
 		meter := metrics.NewWaitMeter()
 		ctx := metrics.WithWaitMeter(context.Background(), meter)
 		var innerMeter *metrics.WaitMeter
-		reader := newReader(func(inner context.Context, _ string, in train.EventsRequest) (train.EventsResponse, error) {
+		reader := newReader(func(inner context.Context, _ string, q train.EventsQuery) (train.EventsPage, error) {
 			innerMeter = metrics.WaitMeterFrom(inner)
-			return train.EventsResponse{}, nil
+			return train.EventsPage{}, nil
 		})
 		nowFn, nowCalls := changesHandlerTestSequenceClock(now, now.Add(5*time.Second))
 		engine := changesHandlerTestNewEngine(reader, nil, 4, nowFn, nil)
@@ -1725,7 +1796,7 @@ func TestObserveChangesWaitMeterMaskingAndCounting(t *testing.T) {
 		if *nowCalls != 0 {
 			t.Errorf("clock calls = %d, want 0 for zero wait", *nowCalls)
 		}
-		if calls := reader.eventsSnapshot(); len(calls) != 1 || calls[0].request.Wait != "0" {
+		if calls := reader.eventsSnapshot(); len(calls) != 1 || calls[0].request.Wait != 0 {
 			t.Errorf("Events calls = %+v, want one with wait 0", calls)
 		}
 	})
@@ -1733,8 +1804,8 @@ func TestObserveChangesWaitMeterMaskingAndCounting(t *testing.T) {
 	t.Run("instant wait return is not counted", func(t *testing.T) {
 		meter := metrics.NewWaitMeter()
 		ctx := metrics.WithWaitMeter(context.Background(), meter)
-		reader := newReader(func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
-			return train.EventsResponse{}, nil
+		reader := newReader(func(context.Context, string, train.EventsQuery) (train.EventsPage, error) {
+			return train.EventsPage{}, nil
 		})
 		nowFn, nowCalls := changesHandlerTestSequenceClock(now, now)
 		engine := changesHandlerTestNewEngine(reader, nil, 4, nowFn, nil)
@@ -1768,8 +1839,8 @@ func TestObserveChangesWaitMeterMaskingAndCounting(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				meter := metrics.NewWaitMeter()
 				ctx := metrics.WithWaitMeter(context.Background(), meter)
-				reader := newReader(func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
-					return train.EventsResponse{}, tc.err
+				reader := newReader(func(context.Context, string, train.EventsQuery) (train.EventsPage, error) {
+					return train.EventsPage{}, tc.err
 				})
 				nowFn, nowCalls := changesHandlerTestSequenceClock(now, now.Add(3*time.Second))
 				engine := changesHandlerTestNewEngine(reader, nil, 4, nowFn, nil)
@@ -1798,9 +1869,9 @@ func TestObserveChangesWaitMeterMaskingAndCounting(t *testing.T) {
 
 	t.Run("no request meter is safe", func(t *testing.T) {
 		var innerMeter *metrics.WaitMeter
-		reader := newReader(func(inner context.Context, _ string, _ train.EventsRequest) (train.EventsResponse, error) {
+		reader := newReader(func(inner context.Context, _ string, _ train.EventsQuery) (train.EventsPage, error) {
 			innerMeter = metrics.WaitMeterFrom(inner)
-			return train.EventsResponse{}, nil
+			return train.EventsPage{}, nil
 		})
 		nowFn, nowCalls := changesHandlerTestSequenceClock(now, now.Add(time.Second))
 		engine := changesHandlerTestNewEngine(reader, nil, 4, nowFn, nil)
@@ -1818,9 +1889,9 @@ func TestObserveChangesWaitMeterMaskingAndCounting(t *testing.T) {
 	})
 
 	t.Run("validation failure does not start wait measurement", func(t *testing.T) {
-		reader := newReader(func(context.Context, string, train.EventsRequest) (train.EventsResponse, error) {
+		reader := newReader(func(context.Context, string, train.EventsQuery) (train.EventsPage, error) {
 			t.Fatal("Events called on invalid cursor")
-			return train.EventsResponse{}, nil
+			return train.EventsPage{}, nil
 		})
 		nowFn, nowCalls := changesHandlerTestSequenceClock(now, now.Add(time.Second))
 		engine := changesHandlerTestNewEngine(reader, nil, 4, nowFn, nil)
@@ -1837,18 +1908,20 @@ type changesHandlerTestOps struct {
 	mu sync.Mutex
 
 	statusResponse train.StatusResponse
-	eventsResponse train.EventsResponse
+	statusCursor   int64
+	eventsResponse train.EventsPage
 
 	statusRequests []train.StatusRequest
-	eventsRequests []train.EventsRequest
+	eventsRequests []train.EventsQuery
 }
 
-func (o *changesHandlerTestOps) Status(_ context.Context, in train.StatusRequest) (train.StatusResponse, error) {
+func (o *changesHandlerTestOps) StatusWithCursor(_ context.Context, in train.StatusRequest) (train.StatusResponse, int64, error) {
 	o.mu.Lock()
 	o.statusRequests = append(o.statusRequests, in)
 	response := o.statusResponse
+	cursor := o.statusCursor
 	o.mu.Unlock()
-	return response, nil
+	return response, cursor, nil
 }
 
 func (o *changesHandlerTestOps) Config(context.Context) (train.ConfigResponse, error) {
@@ -1863,19 +1936,19 @@ func (o *changesHandlerTestOps) ReportWithAggregate(context.Context, train.Repor
 	return train.ReportResponse{}, train.ReportAggregate{VoidedByReason: map[string]int{}}, nil
 }
 
-func (o *changesHandlerTestOps) Events(_ context.Context, in train.EventsRequest) (train.EventsResponse, error) {
+func (o *changesHandlerTestOps) ReadEvents(_ context.Context, q train.EventsQuery) (train.EventsPage, error) {
 	o.mu.Lock()
-	o.eventsRequests = append(o.eventsRequests, in)
+	o.eventsRequests = append(o.eventsRequests, q)
 	response := o.eventsResponse
 	o.mu.Unlock()
 	return response, nil
 }
 
-func (o *changesHandlerTestOps) snapshot() ([]train.StatusRequest, []train.EventsRequest) {
+func (o *changesHandlerTestOps) snapshot() ([]train.StatusRequest, []train.EventsQuery) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return append([]train.StatusRequest(nil), o.statusRequests...),
-		append([]train.EventsRequest(nil), o.eventsRequests...)
+		append([]train.EventsQuery(nil), o.eventsRequests...)
 }
 
 // TestObserveModuleChangesWiring checks the module wires changesService with
@@ -1889,8 +1962,9 @@ func TestObserveModuleChangesWiring(t *testing.T) {
 		router, api := observeModuleTestNewRouter()
 		reg := observeModuleTestRegistry(t, router)
 		ops := &changesHandlerTestOps{
-			statusResponse: train.StatusResponse{Target: "main", Cursor: 5},
-			eventsResponse: train.EventsResponse{
+			statusResponse: train.StatusResponse{Target: "main"},
+			statusCursor:   5,
+			eventsResponse: train.EventsPage{
 				Events: []train.Event{
 					{ID: 4, Type: "run_started", At: fixedNow, Target: "main", SchemaVersion: 1, SegmentID: 1},
 				},
@@ -1935,9 +2009,7 @@ func TestObserveModuleChangesWiring(t *testing.T) {
 		if len(statusRequests) != 1 || statusRequests[0].Target != "main" {
 			t.Errorf("Status requests = %+v, want one main request", statusRequests)
 		}
-		if len(eventsRequests) != 1 || eventsRequests[0] != (train.EventsRequest{
-			Target: "main", Since: "3", Wait: "0", Limit: "7",
-		}) {
+		if len(eventsRequests) != 1 || !changesEventsQueryMatches(eventsRequests[0], "main", 3, 0, 7) {
 			t.Errorf("Events requests = %+v, want main since 3 wait 0 limit 7", eventsRequests)
 		}
 		return m, api

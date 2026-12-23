@@ -243,7 +243,8 @@ func (s *metricsService) collect(ctx context.Context, projectFilter, targetFilte
 		for _, target := range plan.targets {
 			status, mapErr, readErr := readMetricsWithTimeout(s, ctx, mapReadError,
 				func(callCtx context.Context) (train.StatusResponse, error) {
-					return s.train.Status(callCtx, plan.project, target)
+					status, _, err := s.train.StatusWithCursor(callCtx, plan.project, target)
+					return status, err
 				})
 			if mapErr != nil {
 				if explicitTarget {

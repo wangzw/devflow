@@ -8,7 +8,7 @@ import (
 	"github.com/wangzw/devflow/internal/train"
 )
 
-func projectTrainView(status train.StatusResponse, now time.Time) TrainView {
+func projectTrainView(status train.StatusResponse, cursor int64, now time.Time) TrainView {
 	segments := make([]SegmentView, 0, len(status.Segments))
 	for index, segment := range status.Segments {
 		age := int64(now.Sub(segment.AcceptedAt) / time.Second)
@@ -38,7 +38,7 @@ func projectTrainView(status train.StatusResponse, now time.Time) TrainView {
 	return TrainView{
 		Schema:     trainViewSchema,
 		Target:     status.Target,
-		Cursor:     status.Cursor,
+		Cursor:     cursor,
 		ObservedAt: status.ObservedAt,
 		Head:       status.TargetHead,
 		NextBase:   status.NextBase,
@@ -148,7 +148,7 @@ func unknownFleetEntry(target train.TargetConfig) FleetEntry {
 	}
 }
 
-func fleetEntryFromStatus(target train.TargetConfig, status train.StatusResponse) FleetEntry {
+func fleetEntryFromStatus(target train.TargetConfig, status train.StatusResponse, cursor int64) FleetEntry {
 	failedSegments := 0
 	for _, segment := range status.Segments {
 		if segment.State == "failed" {
@@ -159,7 +159,7 @@ func fleetEntryFromStatus(target train.TargetConfig, status train.StatusResponse
 		Target:         target.Name,
 		Source:         target.Source,
 		Phase:          targetPhase(status),
-		Cursor:         status.Cursor,
+		Cursor:         cursor,
 		Head:           status.TargetHead,
 		NextBase:       status.NextBase,
 		OpenSegments:   len(status.Segments),
