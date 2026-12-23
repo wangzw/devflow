@@ -853,9 +853,10 @@ func (e *assemblyEnv) checkContains(text string, parts ...string) {
 }
 
 type sessionToolOut struct {
-	Name      string  `json:"name"`
-	Project   *string `json:"project"`
-	Directory *string `json:"directory"`
+	Name       string  `json:"name"`
+	Project    *string `json:"project"`
+	Directory  *string `json:"directory"`
+	PeersTopic *string `json:"peers_topic"`
 }
 
 func (e *assemblyEnv) decodeSessionOut(text string) (sessionToolOut, map[string]json.RawMessage) {
@@ -876,6 +877,12 @@ func (e *assemblyEnv) checkNullField(raw map[string]json.RawMessage, field strin
 	value, ok := raw[field]
 	e.check(ok, "response is missing field %q: %v", field, raw)
 	e.check(string(value) == "null", "response field %q = %s, want null", field, value)
+}
+
+func (e *assemblyEnv) checkAbsentField(raw map[string]json.RawMessage, field string) {
+	e.t.Helper()
+	_, ok := raw[field]
+	e.check(!ok, "response has unexpected field %q: %v", field, raw)
 }
 
 func (e *assemblyEnv) setLocate(clone, project string) {
@@ -1225,8 +1232,8 @@ func TestAssemblySessionToolsList(t *testing.T) {
 			fields   []string
 			required []string
 		}{
-			{"session.register", []string{"name", "directory", "project", "takeover"}, []string{"name"}},
-			{"session.rename", []string{"to", "from", "directory", "project", "takeover"}, []string{"to"}},
+			{"session.register", []string{"name", "directory", "project", "takeover", "peers_address"}, []string{"name"}},
+			{"session.rename", []string{"to", "from", "directory", "project", "takeover", "peers_address"}, []string{"to"}},
 		}
 		for _, tc := range cases {
 			schema, ok := byName[tc.tool]
@@ -1264,6 +1271,7 @@ func TestAssemblySessionToolsRegistration(t *testing.T) {
 		env.check(out.Name == "engineer-1", "registered name = %q, want engineer-1", out.Name)
 		env.checkNullField(raw, "project")
 		env.checkNullField(raw, "directory")
+		env.checkAbsentField(raw, "peers_topic")
 
 		text, isError = env.callTool("testtool.require", bodyArgs(nil), key1)
 		env.check(!isError, "require after register failed: %s", text)
@@ -1289,6 +1297,7 @@ func TestAssemblySessionToolsRegistration(t *testing.T) {
 		env.check(out.Name == "engineer-9", "renamed name = %q, want engineer-9", out.Name)
 		env.checkNullField(raw, "project")
 		env.checkNullField(raw, "directory")
+		env.checkAbsentField(raw, "peers_topic")
 		text, isError = env.callTool("testtool.require", bodyArgs(nil), key2)
 		env.check(!isError, "require after rename failed: %s", text)
 		env.check(env.decodeToolOut(text).Session == "engineer-9", "session after rename = %q, want engineer-9", env.decodeToolOut(text).Session)
@@ -1513,11 +1522,14 @@ func TestAssemblySessionToolLogs(t *testing.T) {
 	runAssembly(t, func(env *assemblyEnv) {
 		env.project("acme/app")
 		env.setLocate("/clones/app", "acme/app")
+		peersAddress := "SECRET-PEERS-ADDRESS-4c1d"
 		key1 := "key-log-1"
 		text, isError := env.callTool("session.register", bodyArgs(map[string]any{
-			"name": "engineer-1", "directory": "/repos/app", "project": "acme/app",
+			"name": "engineer-1", "directory": "/repos/app", "project": "acme/app", "peers_address": peersAddress,
 		}), key1)
 		env.check(!isError, "register with project failed: %s", text)
+		_, raw := env.decodeSessionOut(text)
+		env.checkAbsentField(raw, "peers_topic")
 		env.checkToolLog(env.lastToolCall(), "engineer-1", "acme/app", "session.register", "200", "", false)
 
 		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{"to": "engineer-9"}), key1)
@@ -1547,6 +1559,21 @@ func TestAssemblySessionToolLogs(t *testing.T) {
 		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{"to": "x", "from": "missing"}), key3)
 		env.requireProblem(text, isError, "urn:devflow:unknown-session", 404)
 		env.checkToolLog(env.lastToolCall(), "not registered", "", "session.rename", "404", "unknown-session", false)
+
+		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{
+			"to": "engineer-9", "peers_address": "SECRET-PEERS-BAD\nADDRESS",
+		}), key1)
+		doc = env.requireProblem(text, isError, "urn:devflow:invalid-argument", 400)
+		env.checkContains(doc.Detail, "peers_address")
+		env.check(!strings.Contains(doc.Detail, "SECRET-PEERS-BAD"), "problem detail echoes peers_address: %q", doc.Detail)
+		env.checkToolLog(env.lastToolCall(), "not registered", "", "session.rename", "400", "invalid-argument", false)
+
+		for _, record := range env.logs.snapshot() {
+			rendered := fmt.Sprintf("%s %s %s %v", record.Module, record.Level, record.Message, record.Attrs)
+			for _, secret := range []string{peersAddress, "SECRET-PEERS-BAD"} {
+				env.check(!strings.Contains(rendered, secret), "log contains peers address %q: %s", secret, rendered)
+			}
+		}
 	})
 }
 
