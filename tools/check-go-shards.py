@@ -43,16 +43,18 @@ being silently skipped:
   argument slot is preserved while their inner commands are scanned too; a candidate
   command word containing such a placeholder or an unresolved "$" fails loudly. It
   strips leading assignments and common wrappers (env, sudo, command, builtin, exec,
-  nohup, time, xargs, sh -c, bash -c, eval, and shell control words, including
-  path-qualified wrapper and make invocations) using per-wrapper option arity, parses
-  aggregated short options character by character, consumes xargs arguments only for
-  independent-value options (--max-lines is attached-only, --process-slot-var takes a
-  separate value), and skips a lone env "-" as -i. Every env -S / --split-string form
-  (separate or attached value, clustered short options containing S, --split-string=...,
-  and unambiguous long-option abbreviations such as --s or --split) is rejected as an
-  unsupported subset construct instead of being parsed; GNU env split-string quoting
-  and escape rules are not emulated. It rejects banned full Go test targets in any
-  simple or compound command. Make goals
+  nohup, time, xargs, and shell control words, including path-qualified wrapper and
+  make invocations) using per-wrapper option arity, parses aggregated short options
+  character by character, consumes xargs arguments only for independent-value options
+  (--max-lines is attached-only, --process-slot-var takes a separate value), and skips
+  a lone env "-" as -i. Every env -S / --split-string form (separate or attached value,
+  clustered short options containing S, --split-string=..., and unambiguous long-option
+  abbreviations such as --s or --split) is rejected as an unsupported subset construct
+  instead of being parsed; GNU env split-string quoting and escape rules are not
+  emulated. Nested shell invocations (sh, bash, dash, zsh, ksh, including path-qualified
+  forms and those reached through wrappers) and eval in command position are rejected as
+  unsupported subset constructs rather than parsing their option and script grammar. It
+  rejects banned full Go test targets in any simple or compound command. Make goals
   containing unresolved shell variables, command substitutions, backticks, or
   unknown GitHub expressions fail loudly.
 
@@ -1639,27 +1641,15 @@ def command_make_invocations(tokens, job, source):
                 words = words[1:]
             continue
         if command_name in ("sh", "bash", "dash", "zsh", "ksh"):
-            args = words[1:]
-            index = 0
-            script_arg = None
-            while index < len(args):
-                token = args[index]
-                if token == "--":
-                    index += 1
-                    break
-                if token.startswith("-") and token != "-":
-                    if not token.startswith("--") and "c" in token[1:]:
-                        if index + 1 < len(args):
-                            script_arg = args[index + 1]
-                        break
-                    index += 1
-                    continue
-                break
-            if script_arg is not None:
-                return shell_make_invocations(script_arg, job)
-            return []
+            raise GuardError(
+                f"ci.yml: job {job}: unsupported subset construct: nested shell "
+                f"invocation {command_name!r} in command {source!r}"
+            )
         if command_name == "eval":
-            return shell_make_invocations(" ".join(words[1:]), job)
+            raise GuardError(
+                f"ci.yml: job {job}: unsupported subset construct: eval invocation "
+                f"in command {source!r}"
+            )
         if command_name in ("make", "gmake"):
             return [make_goals(words[1:], job, source)]
         return []
