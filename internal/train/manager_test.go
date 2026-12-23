@@ -489,6 +489,33 @@ func managerTestWaitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+// TestManagerStopClosesSubscribers checks that Stop closes every current
+// subscriber channel and clears the subscribe table.
+func TestManagerStopClosesSubscribers(t *testing.T) {
+	db := newStoreTestDB(t)
+	m, _ := subscribeTestManager(t, db, nil, managerTestProject(77, "acme/app"))
+	first := m.Subscribe()
+	second := m.Subscribe()
+	if first == second {
+		t.Fatal("Subscribe returned the same channel twice")
+	}
+	managerTestStart(t, m, nil)
+	managerTestStop(t, m)
+	subscribeTestExpectClosed(t, first, "first subscriber after Stop")
+	subscribeTestExpectClosed(t, second, "second subscriber after Stop")
+
+	m.subMu.Lock()
+	remaining := len(m.subs)
+	m.subMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("subscriber table size after Stop = %d, want 0", remaining)
+	}
+
+	addedAfterStop := m.Subscribe()
+	managerTestStop(t, m)
+	subscribeTestExpectClosed(t, addedAfterStop, "subscriber added after Stop closed by next Stop")
+}
+
 func TestManagerNewValidatesOptionsAndDefaults(t *testing.T) {
 	base := managerTestOptions(t, nil, nil)
 
