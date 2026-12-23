@@ -14,6 +14,8 @@ from pathlib import Path
 
 SHARD_GO_TIMEOUT = "8m"
 SERVICES_GO_TIMEOUT = "8m"
+LEDGER_GO_TIMEOUT = "5m"
+LEDGER_JOB_TIMEOUT = 7
 SHARD_JOB_TIMEOUT = "10"
 
 # (label, package, shard targets ordered as reported)
@@ -63,6 +65,11 @@ L2_MATRIX_TARGETS = [
     "check-go-l2-train",
     "check-go-l2-rest",
 ]
+LEDGER_PACKAGES = [
+    "./internal/ledger/...",
+    "./internal/reconcile/...",
+    "./internal/dbtx/...",
+]
 SERVICES_PACKAGES = [
     "./cmd/devflow",
     "./internal/apperr",
@@ -96,7 +103,7 @@ EXPECTED_JOB_TIMEOUTS = {
     "repo-checks": 5,
     "go-static": 7,
     "go-test-external": 6,
-    "go-test-ledger": 5,
+    "go-test-ledger": LEDGER_JOB_TIMEOUT,
     "go-test-scenarios": 7,
     "go-test-l2": 10,
     "go-test-l3": 10,
@@ -478,6 +485,18 @@ def check_targets(root, make_lines):
         for index, token in enumerate(tokens):
             if token == "-timeout" or token.startswith("-timeout="):
                 raise GuardError("check-go: must not set a timeout")
+
+    ledger_recipe = makefile_recipe(make_lines, "check-go-ledger")
+    check_no_relaxed_timeout(ledger_recipe, "check-go-ledger")
+    ledger_args = single_go_test(ledger_recipe, "check-go-ledger")
+    ledger = parse_go_test_args(ledger_args, "check-go-ledger")
+    check_common_flags(ledger, "check-go-ledger", LEDGER_GO_TIMEOUT)
+    require(not ledger["runs"], "check-go-ledger: must not use -run")
+    require(
+        sorted(ledger["packages"]) == sorted(LEDGER_PACKAGES),
+        "check-go-ledger: package list changed from expected base list: "
+        + ", ".join(ledger["packages"]),
+    )
 
     services_recipe = makefile_recipe(make_lines, "check-go-services")
     check_no_relaxed_timeout(services_recipe, "check-go-services")
@@ -991,7 +1010,7 @@ def main():
     print(
         "Check passed: "
         + "; ".join(summaries)
-        + "; services 10m job/8m Go; CI L2/L3 wiring valid."
+        + f"; ledger {LEDGER_JOB_TIMEOUT}m job/{LEDGER_GO_TIMEOUT} Go; services 10m job/8m Go; CI L2/L3 wiring valid."
     )
 
 
