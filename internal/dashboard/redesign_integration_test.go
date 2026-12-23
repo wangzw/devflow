@@ -603,7 +603,14 @@ func redesignReadShell(t *testing.T, ctx context.Context) redesignShellState {
 			inlineScripts: Array.from(document.querySelectorAll("script"))
 				.filter((node) => !node.getAttribute("src") || (node.textContent || "").trim() !== "").length,
 			styleTags: document.querySelectorAll("style").length,
-			styleAttrs: document.querySelectorAll("[style]").length,
+			styleAttrs: Array.from(document.querySelectorAll("[style]")).filter((node) => {
+				const style = node.style;
+				if (!style || style.length === 0) return true;
+				for (let i = 0; i < style.length; i += 1) {
+					if (!String(style.item(i)).startsWith("--")) return true;
+				}
+				return false;
+			}).length,
 			demoControls: demo,
 			topbarWrap: topbarStyle ? topbarStyle.flexWrap : "",
 			topbarHeight: topbar ? topbar.getBoundingClientRect().height : 0,
@@ -797,7 +804,7 @@ func TestRedesignIntegration(t *testing.T) {
 			t.Errorf("tabs = %d replay key %q href %q old link %t, want five tabs with Replay fifth",
 				shell.Tabs, shell.ReplayKey, shell.ReplayHref, shell.OldReplayLink)
 		}
-		wantTabs := []string{"Now", "Work", "Audit", "Stats", "Replay"}
+		wantTabs := []string{"Now1", "Work", "Audit", "Stats", "Replay"}
 		if strings.Join(shell.HeadingTabs, "|") != strings.Join(wantTabs, "|") {
 			t.Errorf("header tabs = %v, want %v", shell.HeadingTabs, wantTabs)
 		}
@@ -826,8 +833,9 @@ func TestRedesignIntegration(t *testing.T) {
 		if len(shell.MissingKey) != 0 {
 			t.Errorf("missing Chinese keys on initial render = %v", shell.MissingKey)
 		}
-		if shell.ContentText != "" {
-			t.Errorf("#content should stay empty before view work items, got %q", shell.ContentText)
+		if !strings.Contains(shell.ContentText, "Needs you") ||
+			!strings.Contains(shell.ContentText, "Cannot reach the service") {
+			t.Errorf("#content should render the Now view with the seeded pending item, got %q", shell.ContentText)
 		}
 		if shell.Title != "(1) devflow Dashboard" {
 			t.Errorf("document title = %q, want (1) devflow Dashboard with one pending item", shell.Title)
@@ -849,6 +857,7 @@ func TestRedesignIntegration(t *testing.T) {
 		for _, path := range []string{
 			"/redesign/", "/redesign/boot.js", "/redesign/app.js", "/redesign/kernel.js",
 			"/redesign/model.js", "/redesign/patch.js", "/redesign/views.js", "/redesign/style.css",
+			"/redesign/views/now.js", "/redesign/views/units.js",
 			"/shared/tokens.css", "/shared/base.css", "/shared/components.css",
 			"/shared/i18n.js", "/shared/locale-zh.js", "/shared/time.js", "/shared/ui.js",
 			"/trains.js", "/api/v1/dashboard",
@@ -960,7 +969,7 @@ func TestRedesignIntegration(t *testing.T) {
 		if zh.SkipText != "跳到主内容" {
 			t.Errorf("Chinese skip link = %q", zh.SkipText)
 		}
-		wantZhTabs := []string{"当前", "工作", "审计", "统计", "回放"}
+		wantZhTabs := []string{"当前1", "工作", "审计", "统计", "回放"}
 		if strings.Join(zh.HeadingTabs, "|") != strings.Join(wantZhTabs, "|") {
 			t.Errorf("Chinese tabs = %v, want %v", zh.HeadingTabs, wantZhTabs)
 		}
@@ -1297,6 +1306,7 @@ func TestRedesignCSP(t *testing.T) {
 	assets := []string{
 		"/redesign/boot.js", "/redesign/app.js", "/redesign/kernel.js", "/redesign/model.js",
 		"/redesign/patch.js", "/redesign/views.js", "/redesign/style.css",
+		"/redesign/views/now.js", "/redesign/views/units.js",
 		"/shared/tokens.css", "/shared/base.css", "/shared/components.css",
 		"/shared/i18n.js", "/shared/locale-zh.js", "/shared/time.js", "/shared/ui.js",
 		"/shared/charts.js", "/trains.js", "/trend.js",

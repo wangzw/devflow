@@ -484,7 +484,7 @@ func TestRedesignShell(t *testing.T) {
 			"server.py", "sample.js", "stress.js", "prototype-config.json",
 			"redesign/server.py", "redesign/sample.js", "redesign/stress.js",
 			"redesign/prototype-config.json", "redesign/components.css", "redesign/charts.js",
-			"redesign/views/now.js", "redesign/views/units.js", "redesign/views/work.js",
+			"redesign/views/work.js",
 			"redesign/views/audit.js", "redesign/views/stats.js",
 		} {
 			if _, err := fs.Stat(WebFS(), name); err == nil {
