@@ -184,8 +184,8 @@ func TestRetention(t *testing.T) {
 	if got := l2TrainDBInt(t, h, "SELECT last_cursor FROM train_targets WHERE target = ?", "main"); got != oldCursor {
 		t.Fatalf("target last_cursor before cleanup = %d, want %d", got, oldCursor)
 	}
-	if status := l2TrainGetStatus(t, h, "main"); status.Cursor != oldCursor {
-		t.Fatalf("status cursor before cleanup = %d, want %d", status.Cursor, oldCursor)
+	if cursor := l2TrainStatusCursor(t, h, "main"); cursor != oldCursor {
+		t.Fatalf("status cursor before cleanup = %d, want %d", cursor, oldCursor)
 	}
 	oldMaxActionID := l2TrainDBInt(t, h, "SELECT COALESCE(MAX(id), 0) FROM train_actions")
 	if oldMaxActionID == 0 {
@@ -483,7 +483,7 @@ func TestRetention(t *testing.T) {
 	if got := l2TrainDBInt(t, h, "SELECT last_cursor FROM train_targets WHERE target = ?", "main"); got != newCursor || got <= lastOpen {
 		t.Fatalf("target last_cursor after new events = %d, want %d (> %d)", got, newCursor, lastOpen)
 	}
-	if got := l2TrainGetStatus(t, h, "main").Cursor; got != newCursor {
+	if got := l2TrainStatusCursor(t, h, "main"); got != newCursor {
 		t.Fatalf("status cursor after new events = %d, want %d", got, newCursor)
 	}
 	status, page, problem = l2TrainGetEvents(t, h, "main", strconv.FormatInt(lastOpen, 10))

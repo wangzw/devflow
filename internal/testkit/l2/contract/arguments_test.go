@@ -70,7 +70,9 @@ func validToolArgs(tool string) map[string]any {
 				"requested_by": "header-probe",
 			},
 		}
-	case "train.events", "train.report", "train.status", "train.sync":
+	case "train.segment":
+		return map[string]any{"id": 1}
+	case "train.report", "train.status", "train.sync":
 		return map[string]any{"target": "main"}
 	case "train.pause":
 		return map[string]any{

@@ -4,9 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -78,15 +77,23 @@ func entryEquivalenceStatusSegmentAcceptedAt(t testing.TB, status map[string]any
 	return ""
 }
 
-func entryEquivalenceResponseEvents(t testing.TB, httpClient *trainL2HTTP, target string) trainsvc.EventsResponse {
+func entryEquivalenceResponseEvents(t testing.TB, h *testkit.Harness, project, target string) trainsvc.EventsPage {
 	t.Helper()
-	response := httpClient.Get(trainL2TargetPath(target, "/events"),
-		trainL2WithQuery("since", "0"), trainL2WithQuery("limit", "1000"))
-	response.RequireOK(t)
-	return trainL2DecodeJSON[trainsvc.EventsResponse](t, response.Body, "train.events")
+	manager := testkit.Resolve[trainsvc.ManagerService](h)
+	ctx, cancel := context.WithTimeout(context.Background(), trainL2Timeout)
+	defer cancel()
+	svc, err := manager.Resolve(ctx, project)
+	if err != nil {
+		t.Fatalf("train l2: resolving project %q for events: %v", project, err)
+	}
+	page, err := readL2Events(ctx, svc, target, url.Values{"since": {"0"}, "limit": {"1000"}})
+	if err != nil {
+		t.Fatalf("train l2: reading events of project %q target %q: %v", project, target, err)
+	}
+	return page
 }
 
-func entryEquivalenceRequireEvent(t testing.TB, events trainsvc.EventsResponse, eventType string, wantFields map[string]any) trainsvc.Event {
+func entryEquivalenceRequireEvent(t testing.TB, events trainsvc.EventsPage, eventType string, wantFields map[string]any) trainsvc.Event {
 	t.Helper()
 	for _, event := range events.Events {
 		if event.Type != eventType {
@@ -164,15 +171,6 @@ func TestEntryEquivalenceOperationsMatch(t *testing.T) {
 			tool:      "train.report",
 			arguments: map[string]any{"target": trainL2Target, "limit": 5},
 		},
-		{
-			name:    "train.events",
-			path:    trainL2TargetPath(trainL2Target, "/events"),
-			options: []trainL2RequestOption{trainL2WithQuery("since", "0"), trainL2WithQuery("limit", "5")},
-			tool:    "train.events",
-			arguments: map[string]any{
-				"target": trainL2Target, "since": 0, "limit": 5,
-			},
-		},
 	}
 	for _, testCase := range readCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -193,8 +191,8 @@ func TestEntryEquivalenceOperationsMatch(t *testing.T) {
 		}
 		entryEquivalenceRequireMCPMatchesHTTP(t, "train.sync", result, httpBody)
 		document := trainL2DecodeMap(t, httpBody, "sync response")
-		if _, ok := document["cursor"]; !ok {
-			t.Errorf("train l2: sync response lacks cursor: %s", httpBody)
+		if _, ok := document["cursor"]; ok {
+			t.Errorf("train l2: sync response carries cursor: %s", httpBody)
 		}
 		if _, ok := document["observed_at"]; !ok {
 			t.Errorf("train l2: sync response lacks observed_at: %s", httpBody)
@@ -362,7 +360,7 @@ func TestEntryEquivalenceWriteOperationsMatch(t *testing.T) {
 			if decoded["next_base"] != base {
 				t.Errorf("train l2: cancel next_base = %v, want %s", decoded["next_base"], base)
 			}
-			events := entryEquivalenceResponseEvents(t, f.HTTP, trainL2Target)
+			events := entryEquivalenceResponseEvents(t, f.H, f.Project, trainL2Target)
 			voidedEvent := entryEquivalenceRequireEvent(t, events, "segment_voided", map[string]any{
 				"reason": "cancelled", "by": "ops", "reason_detail": "entry cancel",
 			})
@@ -413,8 +411,7 @@ func TestEntryEquivalenceWriteOperationsMatch(t *testing.T) {
 				t.Errorf("train l2: retry state = %v, want checking", decoded["state"])
 			}
 			loop.Harness.WaitTrainIdle()
-			httpClient := newTrainL2HTTP(t, loop.Harness, loop.Project)
-			events := entryEquivalenceResponseEvents(t, httpClient, trainL2Target)
+			events := entryEquivalenceResponseEvents(t, loop.Harness, loop.Project, trainL2Target)
 			retried := entryEquivalenceRequireEvent(t, events, "segment_retry_requested", map[string]any{"requested_by": "ops"})
 			if retried.SegmentID != id {
 				t.Errorf("train l2: segment_retry_requested segment_id = %d, want %d", retried.SegmentID, id)
@@ -458,8 +455,7 @@ func TestEntryEquivalenceWriteOperationsMatch(t *testing.T) {
 			if decoded["state"] != "passed" {
 				t.Errorf("train l2: accept state = %v, want passed", decoded["state"])
 			}
-			httpClient := newTrainL2HTTP(t, loop.Harness, loop.Project)
-			events := entryEquivalenceResponseEvents(t, httpClient, trainL2Target)
+			events := entryEquivalenceResponseEvents(t, loop.Harness, loop.Project, trainL2Target)
 			accepted := entryEquivalenceRequireEvent(t, events, "segment_passed", map[string]any{
 				"accepted_failure": true, "reason": "accepted failure",
 			})
@@ -533,7 +529,7 @@ func TestEntryEquivalenceWriteOperationsMatch(t *testing.T) {
 			if statusResumed.Paused.Paused {
 				t.Errorf("train l2: resume status paused = %v, want false", statusResumed.Paused.Paused)
 			}
-			events := entryEquivalenceResponseEvents(t, f.HTTP, trainL2Target)
+			events := entryEquivalenceResponseEvents(t, f.H, f.Project, trainL2Target)
 			entryEquivalenceRequireEvent(t, events, "target_paused", map[string]any{
 				"target": trainL2Target, "reason": "maintenance", "requested_by": "ops",
 			})
@@ -723,12 +719,11 @@ func TestEntryEquivalenceProblemDocuments(t *testing.T) {
 			wantCode:   apperr.NotFound,
 		},
 		{
-			name: "events invalid limit", method: http.MethodGet,
-			path:    trainL2TargetPath(trainL2Target, "/events"),
-			options: []trainL2RequestOption{trainL2WithQuery("limit", "abc")},
-			tool:    "train.events",
+			name: "segment invalid id", method: http.MethodGet,
+			path: "/api/v1/trains/segments/0",
+			tool: "train.segment",
 			arguments: map[string]any{
-				"target": trainL2Target, "limit": "abc",
+				"id": 0,
 			},
 			wantStatus: http.StatusBadRequest,
 			wantCode:   apperr.InvalidArgument,
@@ -758,297 +753,15 @@ func TestEntryEquivalenceProblemDocuments(t *testing.T) {
 	}
 }
 
-// TestEntryEquivalenceWatchStream checks HTTP SSE watch and MCP events/stream
-// deliver the same events in order and both end after target removal.
-func TestEntryEquivalenceWatchStream(t *testing.T) {
-	f := startTrainFixture(t)
-	f.Sync()
-
-	watch := f.OpenWatch(f.Project, f.Target)
-	t.Cleanup(watch.Close)
-	readyFrame := watch.Next(t)
-	if readyFrame.Event != "message" {
-		t.Fatalf("train l2: watch ready event = %q, want message", readyFrame.Event)
-	}
-	ready := trainL2DecodeMap(t, []byte(readyFrame.Data), "watch ready")
-	if ready["type"] != "ready" || ready["target"] != trainL2Target {
-		t.Errorf("train l2: watch ready = %v, want type ready target %q", ready, trainL2Target)
-	}
-	readyCursor := trainL2FieldInt(t, ready, "cursor")
-	if readyCursor != 0 {
-		t.Errorf("train l2: watch ready cursor = %d, want 0", readyCursor)
-	}
-	if observedAt := trainL2FieldString(t, ready, "observed_at"); observedAt != entryEquivalenceClockStart.Format(time.RFC3339) {
-		t.Errorf("train l2: watch ready observed_at = %q, want %v", observedAt, entryEquivalenceClockStart)
-	}
-
-	ctx, cancel := context.WithTimeout(t.Context(), trainL2Timeout)
-	defer cancel()
-	stream, err := f.Session.OpenEventStream(ctx, testkit.EventsStreamOptions{
-		Name:      "train.event",
-		Arguments: map[string]any{"project": f.Project, "target": f.Target},
-	})
-	if err != nil {
-		t.Fatalf("train l2: OpenEventStream: %v", err)
-	}
-	defer func() { _ = stream.Close() }()
-	active := entryEquivalenceNextEventFrame(t, stream, ctx)
-	if active.Kind != testkit.EventFrameActive || active.Active == nil {
-		t.Fatalf("train l2: first MCP event frame = %+v, want active", active)
-	}
-	if active.Active.Cursor != strconv.FormatInt(readyCursor, 10) {
-		t.Errorf("train l2: MCP active cursor = %q, want %d", active.Active.Cursor, readyCursor)
-	}
-	if active.Active.Truncated {
-		t.Errorf("train l2: MCP active frame truncated without requested cursor")
-	}
-	if active.SubscriptionID == "" {
-		t.Errorf("train l2: MCP active frame has empty subscription id")
-	}
-
-	pauseResponse := f.HTTPFor(f.Project).Post(trainL2TargetPath(f.Target, "/pause"),
-		map[string]any{"reason": "maintenance", "requested_by": "ops"})
-	pauseResponse.RequireOK(t)
-	resumeResponse := f.HTTPFor(f.Project).Post(trainL2TargetPath(f.Target, "/resume"),
-		map[string]any{"reason": "done", "requested_by": "ops"})
-	resumeResponse.RequireOK(t)
-
-	nextHTTPFrame := func(wantType string) (map[string]any, []byte) {
-		t.Helper()
-		frame := watch.Next(t)
-		if frame.Event != "message" {
-			t.Errorf("train l2: watch event name = %q, want message", frame.Event)
-		}
-		raw := []byte(frame.Data)
-		payload := trainL2DecodeMap(t, raw, "watch "+wantType)
-		if payload["type"] != wantType {
-			t.Errorf("train l2: watch event type = %v, want %q", payload["type"], wantType)
-		}
-		if payload["target"] != trainL2Target {
-			t.Errorf("train l2: watch event target = %v, want %q", payload["target"], trainL2Target)
-		}
-		return payload, raw
-	}
-
-	for _, wantType := range []string{"target_paused", "target_resumed"} {
-		payload, watchRaw := nextHTTPFrame(wantType)
-		if version, ok := payload["schema_version"].(json.Number); !ok || version.String() != "1" {
-			t.Errorf("train l2: %s schema_version = %v, want 1", wantType, payload["schema_version"])
-		}
-		switch wantType {
-		case "target_paused":
-			if payload["reason"] != "maintenance" || payload["requested_by"] != "ops" {
-				t.Errorf("train l2: target_paused payload = %v", payload)
-			}
-		case "target_resumed":
-			if payload["reason"] != "done" || payload["requested_by"] != "ops" {
-				t.Errorf("train l2: target_resumed payload = %v", payload)
-			}
-		}
-		eventFrame := entryEquivalenceNextEventFrame(t, stream, ctx)
-		if eventFrame.Kind != testkit.EventFrameEvent || eventFrame.Event == nil {
-			t.Fatalf("train l2: MCP event frame for %s = %+v, want event", wantType, eventFrame)
-		}
-		if eventFrame.Event.Name != "train.event" {
-			t.Errorf("train l2: MCP %s event name = %q, want train.event", wantType, eventFrame.Event.Name)
-		}
-		if got, want := trainL2CanonicalJSON(t, eventFrame.Event.Data, "MCP "+wantType),
-			trainL2CanonicalJSON(t, watchRaw, "HTTP watch "+wantType); got != want {
-			t.Errorf("train l2: %s MCP payload = %s, HTTP watch payload = %s", wantType, got, want)
-		}
-	}
-
-	mainHead, ok := f.Repo.RemoteHead(f.Target)
-	if !ok || mainHead == "" {
-		t.Fatalf("train l2: target %q has no remote head before removal", f.Target)
-	}
-	entryEquivalenceDeleteTargetAndSync(t, f)
-
-	missing, missingRaw := nextHTTPFrame("target_missing")
-	if missing["last_head"] != mainHead {
-		t.Errorf("train l2: target_missing last_head = %v, want %s", missing["last_head"], mainHead)
-	}
-	if voided, ok := missing["voided_segments"].([]any); !ok || len(voided) != 0 {
-		t.Errorf("train l2: target_missing voided_segments = %v, want empty array", missing["voided_segments"])
-	}
-	watch.ExpectEnd(t)
-
-	missingFrame := entryEquivalenceNextEventFrame(t, stream, ctx)
-	if missingFrame.Kind != testkit.EventFrameEvent || missingFrame.Event == nil {
-		t.Fatalf("train l2: MCP frame after target removal = %+v, want event", missingFrame)
-	}
-	missingPayload := trainL2DecodeMap(t, missingFrame.Event.Data, "MCP target_missing")
-	if missingPayload["type"] != "target_missing" {
-		t.Errorf("train l2: MCP target_missing type = %v, want target_missing", missingPayload["type"])
-	}
-	if got, want := trainL2CanonicalJSON(t, missingFrame.Event.Data, "MCP target_missing"),
-		trainL2CanonicalJSON(t, missingRaw, "HTTP watch target_missing"); got != want {
-		t.Errorf("train l2: target_missing MCP payload = %s, HTTP watch payload = %s", got, want)
-	}
-	terminated := entryEquivalenceNextEventFrame(t, stream, ctx)
-	if terminated.Kind != testkit.EventFrameTerminated || terminated.Error == nil {
-		t.Fatalf("train l2: frame after target_missing = %+v, want terminated", terminated)
-	}
-	if terminated.Error.Code != -32023 {
-		t.Errorf("train l2: terminated error code = %d, want -32023", terminated.Error.Code)
-	}
-	resultFrame := entryEquivalenceNextEventFrame(t, stream, ctx)
-	if resultFrame.Kind != testkit.EventFrameResult || resultFrame.Result == nil {
-		t.Fatalf("train l2: frame after terminated = %+v, want final result", resultFrame)
-	}
-	if resultFrame.Result.ResultType != "complete" {
-		t.Errorf("train l2: final result type = %q, want complete", resultFrame.Result.ResultType)
-	}
-	resultObject := entryEquivalenceResultObject(t, resultFrame.Raw, "final result")
-	if _, present := resultObject["events"]; present {
-		t.Errorf("train l2: final result carries events: %s", resultFrame.Raw)
-	}
-	if len(resultObject) != 2 {
-		t.Errorf("train l2: final result fields = %v, want resultType and _meta only", resultObject)
-	}
-	if _, err := stream.Next(ctx); !errors.Is(err, io.EOF) {
-		t.Errorf("train l2: Next after final result = %v, want io.EOF", err)
-	}
-}
-
-// TestEntryEquivalenceEmptyResultsAcrossSubscriptions checks two concurrent
-// subscriptions both receive target_missing, terminated and an empty final
-// result without mixing frames.
-func TestEntryEquivalenceEmptyResultsAcrossSubscriptions(t *testing.T) {
-	f := startTrainFixture(t)
-	f.Sync()
-
-	ctx, cancel := context.WithTimeout(t.Context(), trainL2Timeout)
-	defer cancel()
-	openStream := func() (*testkit.EventStream, testkit.EventFrame) {
-		t.Helper()
-		stream, err := f.Session.OpenEventStream(ctx, testkit.EventsStreamOptions{
-			Name:      "train.event",
-			Arguments: map[string]any{"project": f.Project, "target": f.Target},
-		})
-		if err != nil {
-			t.Fatalf("train l2: OpenEventStream: %v", err)
-		}
-		t.Cleanup(func() { _ = stream.Close() })
-		active := entryEquivalenceNextEventFrame(t, stream, ctx)
-		if active.Kind != testkit.EventFrameActive || active.Active == nil {
-			t.Fatalf("train l2: first event frame = %+v, want active", active)
-		}
-		if active.Active.Cursor != "0" {
-			t.Errorf("train l2: active cursor = %q, want 0", active.Active.Cursor)
-		}
-		return stream, active
-	}
-	streamA, activeA := openStream()
-	streamB, activeB := openStream()
-	if activeA.SubscriptionID == "" || activeB.SubscriptionID == "" {
-		t.Fatalf("train l2: subscription ids = %q and %q, want non-empty", activeA.SubscriptionID, activeB.SubscriptionID)
-	}
-	if activeA.SubscriptionID == activeB.SubscriptionID {
-		t.Fatalf("train l2: two subscriptions share subscription id %q", activeA.SubscriptionID)
-	}
-
-	mainHead, ok := f.Repo.RemoteHead(f.Target)
-	if !ok || mainHead == "" {
-		t.Fatalf("train l2: target %q has no remote head before removal", f.Target)
-	}
-	entryEquivalenceDeleteTargetAndSync(t, f)
-
-	readMissing := func(label string, stream *testkit.EventStream, wantSubscription string) {
-		t.Helper()
-		frame := entryEquivalenceNextEventFrame(t, stream, ctx)
-		if frame.Kind != testkit.EventFrameEvent || frame.Event == nil {
-			t.Fatalf("train l2: %s frame after target removal = %+v, want event", label, frame)
-		}
-		if frame.SubscriptionID != wantSubscription {
-			t.Errorf("train l2: %s target_missing subscription id = %q, want %q", label, frame.SubscriptionID, wantSubscription)
-		}
-		payload := trainL2DecodeMap(t, frame.Event.Data, label+" target_missing")
-		if payload["type"] != "target_missing" {
-			t.Errorf("train l2: %s event type = %v, want target_missing", label, payload["type"])
-		}
-		if payload["last_head"] != mainHead {
-			t.Errorf("train l2: %s target_missing last_head = %v, want %s", label, payload["last_head"], mainHead)
-		}
-		if voided, ok := payload["voided_segments"].([]any); !ok || len(voided) != 0 {
-			t.Errorf("train l2: %s target_missing voided_segments = %v, want empty array", label, payload["voided_segments"])
-		}
-	}
-	readMissing("first", streamA, activeA.SubscriptionID)
-	readMissing("second", streamB, activeB.SubscriptionID)
-
-	readTerminated := func(label string, stream *testkit.EventStream, wantSubscription string) {
-		t.Helper()
-		frame := entryEquivalenceNextEventFrame(t, stream, ctx)
-		if frame.Kind != testkit.EventFrameTerminated || frame.Error == nil {
-			t.Fatalf("train l2: %s frame after target_missing = %+v, want terminated", label, frame)
-		}
-		if frame.SubscriptionID != wantSubscription {
-			t.Errorf("train l2: %s terminated subscription id = %q, want %q", label, frame.SubscriptionID, wantSubscription)
-		}
-		if frame.Error.Code != -32023 {
-			t.Errorf("train l2: %s terminated error code = %d, want -32023", label, frame.Error.Code)
-		}
-	}
-	readTerminated("first", streamA, activeA.SubscriptionID)
-	readTerminated("second", streamB, activeB.SubscriptionID)
-
-	readResult := func(label string, stream *testkit.EventStream, wantSubscription string) {
-		t.Helper()
-		frame := entryEquivalenceNextEventFrame(t, stream, ctx)
-		if frame.Kind != testkit.EventFrameResult || frame.Result == nil {
-			t.Fatalf("train l2: %s frame after terminated = %+v, want final result", label, frame)
-		}
-		if frame.SubscriptionID != wantSubscription {
-			t.Errorf("train l2: %s result subscription id = %q, want %q", label, frame.SubscriptionID, wantSubscription)
-		}
-		if frame.Result.ResultType != "complete" {
-			t.Errorf("train l2: %s final result type = %q, want complete", label, frame.Result.ResultType)
-		}
-		resultObject := entryEquivalenceResultObject(t, frame.Raw, label+" final result")
-		if _, present := resultObject["events"]; present {
-			t.Errorf("train l2: %s final result carries events: %s", label, frame.Raw)
-		}
-		if len(resultObject) != 2 {
-			t.Errorf("train l2: %s final result fields = %v, want resultType and _meta only", label, resultObject)
-		}
-		if _, err := stream.Next(ctx); !errors.Is(err, io.EOF) {
-			t.Errorf("train l2: %s Next after final result = %v, want io.EOF", label, err)
-		}
-	}
-	readResult("first", streamA, activeA.SubscriptionID)
-	readResult("second", streamB, activeB.SubscriptionID)
-}
-
-func entryEquivalenceDeleteTargetAndSync(t testing.TB, f *trainL2Fixture) {
-	t.Helper()
-	if err := f.Repo.DeleteRemoteRef(f.Target); err != nil {
-		t.Fatalf("train l2: deleting remote target %q: %v", f.Target, err)
-	}
-	response := f.HTTP.Post(trainL2TargetPath(f.Target, "/sync"), nil)
-	response.RequireAppError(t, http.StatusNotFound, apperr.NotFound)
-	f.H.WaitTrainIdle()
-}
-
 // TestEntryEquivalenceScalarLiteralsAndProjectRules checks scalar literal path
 // and query arguments and project resolution rules produce equivalent HTTP and
-// MCP results and event scoping.
+// MCP results with per-project event isolation.
 func TestEntryEquivalenceScalarLiteralsAndProjectRules(t *testing.T) {
 	f := startTwoProjectFixture(t)
 	f.SyncTarget(f.A.Name, f.A.Target)
 	f.SyncTarget(f.B.Name, f.B.Target)
 
 	t.Run("scalar query arguments", func(t *testing.T) {
-		response := f.HTTPFor(f.A.Name).Get(trainL2TargetPath(f.A.Target, "/events"),
-			trainL2WithQuery("since", "0"), trainL2WithQuery("limit", "5"))
-		httpBody := entryEquivalenceRequireHTTPJSON(t, response, "HTTP events")
-		for _, arguments := range []map[string]any{
-			{"target": f.A.Target, "since": 0, "limit": 5},
-			{"target": f.A.Target, "since": "0", "limit": "5"},
-		} {
-			result := f.A.Session.CallRaw("train.events", arguments)
-			entryEquivalenceRequireMCPMatchesHTTP(t, "train.events scalar query", result, httpBody)
-		}
 		reportResponse := f.HTTPFor(f.A.Name).Get(trainL2TargetPath(f.A.Target, "/report"),
 			trainL2WithQuery("limit", "5"))
 		reportHTTPBody := entryEquivalenceRequireHTTPJSON(t, reportResponse, "HTTP report")
@@ -1144,57 +857,14 @@ func TestEntryEquivalenceScalarLiteralsAndProjectRules(t *testing.T) {
 		entryEquivalenceRequireMCPMatchesHTTP(t, "train.status explicit override",
 			f.A.Session.CallRaw("train.status", map[string]any{"project": f.B.Name, "target": f.B.Target}), httpStatusBBody)
 
-		eventsA := f.HTTPFor(f.A.Name).Get(trainL2TargetPath(f.A.Target, "/events"),
-			trainL2WithQuery("since", "0"), trainL2WithQuery("limit", "1000"))
-		eventsABody := entryEquivalenceRequireHTTPJSON(t, eventsA, "HTTP events A")
-		entryEquivalenceRequireMCPMatchesHTTP(t, "train.events session default",
-			f.A.Session.CallRaw("train.events", map[string]any{"target": f.A.Target, "since": 0, "limit": 1000}), eventsABody)
-		eventsB := f.HTTPFor(f.B.Name).Get(trainL2TargetPath(f.B.Target, "/events"),
-			trainL2WithQuery("since", "0"), trainL2WithQuery("limit", "1000"))
-		eventsBBody := entryEquivalenceRequireHTTPJSON(t, eventsB, "HTTP events B")
-		entryEquivalenceRequireMCPMatchesHTTP(t, "train.events explicit override",
-			f.A.Session.CallRaw("train.events", map[string]any{"project": f.B.Name, "target": f.B.Target, "since": 0, "limit": 1000}), eventsBBody)
-		eventsADoc := trainL2DecodeJSON[trainsvc.EventsResponse](t, eventsABody, "events A")
+		eventsADoc := entryEquivalenceResponseEvents(t, f.H, f.A.Name, f.A.Target)
 		if len(eventsADoc.Events) != 0 {
 			t.Errorf("train l2: project A events = %+v, want none after project B pause", eventsADoc.Events)
 		}
-		eventsBDoc := trainL2DecodeJSON[trainsvc.EventsResponse](t, eventsBBody, "events B")
+		eventsBDoc := entryEquivalenceResponseEvents(t, f.H, f.B.Name, f.B.Target)
 		if len(eventsBDoc.Events) != 1 || eventsBDoc.Events[0].Type != "target_paused" || eventsBDoc.Events[0].Target != f.B.Target {
 			t.Errorf("train l2: project B events = %+v, want one target_paused", eventsBDoc.Events)
 		}
 	})
 
-	t.Run("event project rule", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), trainL2Timeout)
-		defer cancel()
-		stream, err := f.A.Session.OpenEventStream(ctx, testkit.EventsStreamOptions{
-			Name:      "train.event",
-			Arguments: map[string]any{"target": f.A.Target},
-		})
-		if stream != nil {
-			_ = stream.Close()
-			t.Fatalf("train l2: missing project returned a stream: %#v", stream)
-		}
-		var refusal *testkit.EventsRefusalError
-		if !errors.As(err, &refusal) {
-			t.Fatalf("train l2: missing project error = %T %v, want *EventsRefusalError", err, err)
-		}
-		if refusal.HTTPStatus != http.StatusBadRequest || refusal.JSONRPCError.Code != -32602 ||
-			!strings.Contains(strings.ToLower(refusal.JSONRPCError.Message), "schema") {
-			t.Errorf("train l2: missing project refusal = HTTP %d code %d message %q, want 400 -32602 schema",
-				refusal.HTTPStatus, refusal.JSONRPCError.Code, refusal.JSONRPCError.Message)
-		}
-		stream, err = f.A.Session.OpenEventStream(ctx, testkit.EventsStreamOptions{
-			Name:      "train.event",
-			Arguments: map[string]any{"project": f.A.Name, "target": f.A.Target},
-		})
-		if err != nil {
-			t.Fatalf("train l2: OpenEventStream with explicit project: %v", err)
-		}
-		defer func() { _ = stream.Close() }()
-		frame := entryEquivalenceNextEventFrame(t, stream, ctx)
-		if frame.Kind != testkit.EventFrameActive || frame.Active == nil || frame.SubscriptionID == "" {
-			t.Errorf("train l2: explicit project event frame = %+v, want active with subscription id", frame)
-		}
-	})
 }

@@ -186,10 +186,6 @@ var expectedToolSchemas = map[string]objectExpect{
 	"train.config": {
 		Properties: []string{"project"},
 	},
-	"train.events": {
-		Properties: []string{"limit", "project", "since", "target", "until", "wait"},
-		Required:   []string{"target"},
-	},
 	"train.pause": {
 		Properties: []string{"body", "project", "target"},
 		Required:   []string{"body", "target"},
@@ -200,6 +196,10 @@ var expectedToolSchemas = map[string]objectExpect{
 	"train.report": {
 		Properties: []string{"limit", "project", "since", "target"},
 		Required:   []string{"target"},
+	},
+	"train.segment": {
+		Properties: []string{"id", "project"},
+		Required:   []string{"id"},
 	},
 	"train.resume": {
 		Properties: []string{"body", "project", "target"},

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -62,7 +61,7 @@ func TestTrainHarnessClosedLoopLand(t *testing.T) {
 	submitBody := requireTrainOK(t, submitResult, "train.submit")
 	responseBodies = append(responseBodies, submitBody)
 	submit := decodeLoopJSON[train.SubmitResponse](t, "train.submit", submitBody)
-	if submit.SegmentID <= 0 || submit.State != "accepted" || submit.Position != 1 || submit.AcceptedAt.IsZero() || len(submit.VoidedSegments) != 0 || submit.Cursor <= 0 {
+	if submit.SegmentID <= 0 || submit.State != "accepted" || submit.Position != 1 || submit.AcceptedAt.IsZero() || len(submit.VoidedSegments) != 0 {
 		t.Errorf("train.submit response = %+v, want accepted first segment", submit)
 	}
 
@@ -152,8 +151,8 @@ func TestTrainHarnessClosedLoopLand(t *testing.T) {
 	assertTrainLoopEventTypes(t, events.Events, []string{
 		"segment_accepted", "run_started", "run_finished", "segment_passed", "segment_landed",
 	})
-	if events.HasMore || events.NextCursor != events.Events[len(events.Events)-1].ID || status.Cursor != events.NextCursor {
-		t.Errorf("event cursor has_more=%v next_cursor=%d last=%d status_cursor=%d", events.HasMore, events.NextCursor, events.Events[len(events.Events)-1].ID, status.Cursor)
+	if events.HasMore || events.NextCursor != events.Events[len(events.Events)-1].ID {
+		t.Errorf("event cursor has_more=%v next_cursor=%d last=%d", events.HasMore, events.NextCursor, events.Events[len(events.Events)-1].ID)
 	}
 	if ev := events.Events[2]; ev.SegmentID != submit.SegmentID || ev.RunID != check.RunID || ev.RunURL == "" || ev.Verdict != "passed" || ev.Conclusion != "success" || ev.StartedAt.IsZero() || ev.EndedAt.IsZero() || len(ev.FailedJobs) != 0 {
 		t.Errorf("run_finished event = %+v, want passed run %d", ev, check.RunID)
@@ -264,8 +263,8 @@ func TestTrainHarnessClosedLoopCancel(t *testing.T) {
 	cancelBody := requireTrainOK(t, cancelResult, "train.cancel")
 	responseBodies = append(responseBodies, cancelBody)
 	cancel := decodeLoopJSON[train.CancelResponse](t, "train.cancel", cancelBody)
-	if !slices.Equal(cancel.VoidedSegments, []int64{submit2.SegmentID}) || cancel.NextBase != head1 || cancel.Cursor <= submit2.Cursor {
-		t.Errorf("cancel response = %+v, want voided %d next_base %q cursor > %d", cancel, submit2.SegmentID, head1, submit2.Cursor)
+	if !slices.Equal(cancel.VoidedSegments, []int64{submit2.SegmentID}) || cancel.NextBase != head1 {
+		t.Errorf("cancel response = %+v, want voided %d next_base %q", cancel, submit2.SegmentID, head1)
 	}
 	loop.Sync()
 	status, statusBody = trainLoopStatus(t, loop)
@@ -305,8 +304,8 @@ func TestTrainHarnessClosedLoopCancel(t *testing.T) {
 	if ev := events.Events[7]; ev.SegmentID != submit2.SegmentID || ev.Branch != branch2 || ev.Head != head2 || ev.Reason != "cancelled" || ev.ReasonDetail != "obsolete work" || ev.By != loop.SessionName || ev.NextBase != head1 {
 		t.Errorf("segment_voided = %+v, want cancelled segment %d rolled back to %q", ev, submit2.SegmentID, head1)
 	}
-	if events.HasMore || events.NextCursor != events.Events[len(events.Events)-1].ID || status.Cursor != events.NextCursor {
-		t.Errorf("event cursor has_more=%v next_cursor=%d last=%d status_cursor=%d", events.HasMore, events.NextCursor, events.Events[len(events.Events)-1].ID, status.Cursor)
+	if events.HasMore || events.NextCursor != events.Events[len(events.Events)-1].ID {
+		t.Errorf("event cursor has_more=%v next_cursor=%d last=%d", events.HasMore, events.NextCursor, events.Events[len(events.Events)-1].ID)
 	}
 
 	report, reportBody := trainLoopReport(t, loop)
@@ -378,7 +377,7 @@ func TestTrainHarnessClosedLoopMCPSurface(t *testing.T) {
 	responseBodies = append(responseBodies, body)
 
 	pauseBody := []byte(fmt.Sprintf(`{"reason":"scope probe","requested_by":%q}`, loop.SessionName))
-	pauseURL := loop.Harness.URL() + "/api/v1/trains/" + loop.Target + "/pause"
+	pauseURL := loop.Harness.URL() + "/api/v1/trains/targets/" + loop.Target + "/pause"
 	status, body = trainLoopHTTPDo(t, http.MethodPost, pauseURL, pauseBody)
 	if status != http.StatusBadRequest {
 		t.Errorf("POST pause without project or session = %d, want 400; body %s", status, body)
@@ -407,291 +406,6 @@ func TestTrainHarnessClosedLoopMCPSurface(t *testing.T) {
 	}
 	assertTrainLoopSharedProblem(t, "MCP pause unknown project", mcpPause.Status, []byte(mcpPause.Body), http.StatusNotFound, apperr.NotFound)
 
-	loop.AssertNoCredentialLeak(responseBodies...)
-}
-
-// TestTrainHarnessClosedLoopEventStream checks events/list declares train.event
-// with its explicit project schema and Guard semantics, then subscribes to
-// train.event through FakeSession and observes the accepted-through-landed
-// events of the closed-loop fixture until closing the stream.
-func TestTrainHarnessClosedLoopEventStream(t *testing.T) {
-	const project = "acme/stream"
-	loop := NewTrainLoop(t, project).Start()
-	var responseBodies [][]byte
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-
-	listed, err := loop.Session.ListEvents(ctx)
-	if err != nil {
-		t.Fatalf("ListEvents: %v", err)
-	}
-	if listed.ResultType != "complete" {
-		t.Errorf("events/list resultType = %q, want complete", listed.ResultType)
-	}
-	var eventType *EventType
-	for i := range listed.Events {
-		if listed.Events[i].Name != "train.event" {
-			continue
-		}
-		if eventType != nil {
-			t.Fatal("events/list lists train.event more than once")
-		}
-		eventType = &listed.Events[i]
-	}
-	if eventType == nil {
-		t.Fatalf("events/list does not include train.event: %+v", listed.Events)
-	}
-	if eventType.Title != "Train event" {
-		t.Errorf("train.event title = %q, want Train event", eventType.Title)
-	}
-	if !strings.Contains(strings.ToLower(eventType.Description), "explicit project") {
-		t.Errorf("train.event description = %q, want explicit project requirement", eventType.Description)
-	}
-	if !slices.Equal(eventType.Delivery, []string{"push"}) {
-		t.Errorf("train.event delivery = %v, want [push]", eventType.Delivery)
-	}
-	var inputSchema struct {
-		Type                 string   `json:"type"`
-		Required             []string `json:"required"`
-		AdditionalProperties *bool    `json:"additionalProperties"`
-		Properties           map[string]struct {
-			Type        string `json:"type"`
-			MinLength   int    `json:"minLength"`
-			Pattern     string `json:"pattern"`
-			Description string `json:"description"`
-		} `json:"properties"`
-	}
-	if inputErr := json.Unmarshal(eventType.InputSchema, &inputSchema); inputErr != nil {
-		t.Fatalf("decode train.event inputSchema %s: %v", eventType.InputSchema, inputErr)
-	}
-	if inputSchema.Type != "object" || inputSchema.AdditionalProperties == nil || *inputSchema.AdditionalProperties {
-		t.Errorf("train.event inputSchema = %s, want object with additionalProperties false", eventType.InputSchema)
-	}
-	for _, name := range []string{"project", "target"} {
-		if !slices.Contains(inputSchema.Required, name) {
-			t.Errorf("train.event inputSchema required = %v, want %q", inputSchema.Required, name)
-		}
-		if _, ok := inputSchema.Properties[name]; !ok {
-			t.Errorf("train.event inputSchema lacks %q property", name)
-		}
-	}
-	if prop := inputSchema.Properties["project"]; prop.Type != "string" || prop.MinLength != 1 || prop.Pattern == "" || !strings.Contains(strings.ToLower(prop.Description), "explicit") {
-		t.Errorf("train.event project schema = %+v, want non-empty patterned string with explicit description", prop)
-	}
-	var payloadSchema struct {
-		Type     string                     `json:"type"`
-		Required []string                   `json:"required"`
-		Defs     map[string]json.RawMessage `json:"$defs"`
-	}
-	if payloadErr := json.Unmarshal(eventType.PayloadSchema, &payloadSchema); payloadErr != nil {
-		t.Fatalf("decode train.event payloadSchema %s: %v", eventType.PayloadSchema, payloadErr)
-	}
-	if payloadSchema.Type != "object" {
-		t.Errorf("train.event payloadSchema type = %q, want object", payloadSchema.Type)
-	}
-	for _, name := range []string{"id", "type", "at", "target", "schema_version"} {
-		if !slices.Contains(payloadSchema.Required, name) {
-			t.Errorf("train.event payloadSchema required = %v, want %q", payloadSchema.Required, name)
-		}
-	}
-	for _, name := range []string{"FailureCheck", "FailureEvidence", "FixedBy"} {
-		if _, ok := payloadSchema.Defs[name]; !ok {
-			t.Errorf("train.event payloadSchema $defs lacks %q", name)
-		}
-	}
-
-	for _, tc := range []struct {
-		name        string
-		arguments   map[string]any
-		wantStatus  int
-		wantCode    int64
-		wantMessage string
-	}{
-		{
-			name:        "missing project",
-			arguments:   map[string]any{"target": loop.Target},
-			wantStatus:  http.StatusBadRequest,
-			wantCode:    -32602,
-			wantMessage: "schema",
-		},
-		{
-			name:        "disallowed target",
-			arguments:   map[string]any{"project": project, "target": "release"},
-			wantStatus:  http.StatusBadRequest,
-			wantCode:    -32602,
-			wantMessage: "guard",
-		},
-		{
-			name:        "unknown project",
-			arguments:   map[string]any{"project": "acme/unknown", "target": loop.Target},
-			wantStatus:  http.StatusOK,
-			wantCode:    -32024,
-			wantMessage: "guard",
-		},
-	} {
-		t.Run("refusal/"+tc.name, func(t *testing.T) {
-			stream, openErr := loop.Session.OpenEventStream(ctx, EventsStreamOptions{
-				Name:      "train.event",
-				Arguments: tc.arguments,
-			})
-			if stream != nil {
-				_ = stream.Close()
-				t.Fatalf("OpenEventStream returned stream %#v, want nil", stream)
-			}
-			requireEventStreamRefusal(t, tc.name, openErr, tc.wantStatus, tc.wantCode, tc.wantMessage)
-		})
-	}
-
-	statusBefore, statusBody := trainLoopStatus(t, loop)
-	responseBodies = append(responseBodies, statusBody)
-	stream, err := loop.Session.OpenEventStream(ctx, EventsStreamOptions{
-		Name:      "train.event",
-		Arguments: map[string]any{"project": project, "target": loop.Target},
-	})
-	if err != nil {
-		t.Fatalf("OpenEventStream: %v", err)
-	}
-	closed := false
-	defer func() {
-		if !closed {
-			_ = stream.Close()
-		}
-	}()
-	active, err := stream.Next(ctx)
-	if err != nil {
-		t.Fatalf("Next active frame: %v", err)
-	}
-	if active.Kind != EventFrameActive || active.Active == nil || active.SubscriptionID == "" {
-		t.Fatalf("first event frame = %+v, want active with subscription id", active)
-	}
-	wantActiveCursor := strconv.FormatInt(statusBefore.Cursor, 10)
-	if active.Active.Cursor != wantActiveCursor {
-		t.Errorf("active cursor = %q, want status cursor %q", active.Active.Cursor, wantActiveCursor)
-	}
-	if active.Active.Truncated {
-		t.Errorf("active frame truncated without a requested cursor")
-	}
-	if active.Active.HeartbeatMs <= 0 || active.Active.HeartbeatMs > 60000 {
-		t.Errorf("active heartbeatMs = %d, want positive within 60000", active.Active.HeartbeatMs)
-	}
-
-	const branch = "train/main/seg-stream"
-	head, base := loop.CreateSegmentBranch(branch, map[string]string{"stream.txt": "stream\n"})
-	check := loop.ScriptRequiredCheck("ci/unit", head, branch)
-	submitResult := loop.Submit(TrainLoopSubmit{
-		Project:     project,
-		Branch:      branch,
-		Head:        head,
-		Base:        base,
-		Tag:         "stream-smoke",
-		RequestedBy: loop.SessionName,
-	})
-	submitBody := requireTrainOK(t, submitResult, "train.submit")
-	responseBodies = append(responseBodies, submitBody)
-	submit := decodeLoopJSON[train.SubmitResponse](t, "train.submit", submitBody)
-	if submit.SegmentID <= 0 || submit.State != "accepted" {
-		t.Fatalf("train.submit = %+v, want accepted segment", submit)
-	}
-	loop.Sync()
-	loop.Advance(20 * time.Second)
-	loop.Sync()
-	loop.CompleteCheck(check, "success")
-	loop.Advance(20 * time.Second)
-	loop.Sync()
-
-	var wireEvents []train.Event
-collect:
-	for {
-		frame, err := stream.Next(ctx)
-		if err != nil {
-			t.Fatalf("Next after %d streamed events: %v", len(wireEvents), err)
-		}
-		switch frame.Kind {
-		case EventFrameHeartbeat:
-			continue
-		case EventFrameEvent:
-			if frame.Event == nil {
-				t.Fatal("event frame has nil Event")
-			}
-			if frame.SubscriptionID != active.SubscriptionID {
-				t.Errorf("event subscription id = %q, want %q", frame.SubscriptionID, active.SubscriptionID)
-			}
-			if frame.Event.Name != "train.event" {
-				t.Errorf("event name = %q, want train.event", frame.Event.Name)
-			}
-			var event train.Event
-			if err := json.Unmarshal(frame.Event.Data, &event); err != nil {
-				t.Fatalf("decode streamed event data %s: %v", frame.Event.Data, err)
-			}
-			idText := strconv.FormatInt(event.ID, 10)
-			if frame.Event.EventID != idText || frame.Event.Cursor != idText {
-				t.Errorf("streamed event id=%q cursor=%q, want both %q", frame.Event.EventID, frame.Event.Cursor, idText)
-			}
-			at, err := time.Parse(time.RFC3339Nano, frame.Event.Timestamp)
-			if err != nil {
-				t.Errorf("streamed event timestamp %q: %v", frame.Event.Timestamp, err)
-			} else if !at.Equal(event.At) {
-				t.Errorf("streamed event timestamp = %v, payload at = %v", at, event.At)
-			}
-			if event.Target != loop.Target || event.SchemaVersion != 1 || event.ID <= statusBefore.Cursor {
-				t.Errorf("streamed event = %+v, want target %q schema 1 and id above cursor %d", event, loop.Target, statusBefore.Cursor)
-			}
-			wireEvents = append(wireEvents, event)
-			if event.Type == "segment_landed" {
-				break collect
-			}
-		case EventFrameActive:
-			t.Fatalf("unexpected active frame before landing: %+v", frame)
-		case EventFrameError, EventFrameTerminated, EventFrameResult:
-			t.Fatalf("unexpected stream frame %+v", frame)
-		default:
-			t.Fatalf("unknown stream frame kind %q", frame.Kind)
-		}
-	}
-	assertTrainLoopEventTypes(t, wireEvents, []string{
-		"segment_accepted", "run_started", "run_finished", "segment_passed", "segment_landed",
-	})
-	assertTrainLoopEventEnvelope(t, loop.Target, wireEvents)
-	if event := wireEvents[0]; event.SegmentID != submit.SegmentID || event.Kind != "segment" || event.Branch != branch || event.Base != base || event.Head != head || event.Tag != "stream-smoke" || event.RequestedBy != loop.SessionName {
-		t.Errorf("streamed segment_accepted = %+v, want submitted segment fields", event)
-	}
-	if event := wireEvents[4]; event.SegmentID != submit.SegmentID || event.Base != base || event.Head != head || event.LandedAt.IsZero() || event.DurationSeconds != 40 {
-		t.Errorf("streamed segment_landed = %+v, want segment landed at +40s", event)
-	}
-
-	if err := stream.Close(); err != nil {
-		t.Errorf("stream.Close: %v", err)
-	}
-	closed = true
-	if _, err := stream.Next(ctx); !errors.Is(err, ErrEventStreamClosed) {
-		t.Errorf("Next after Close = %v, want ErrEventStreamClosed", err)
-	}
-
-	statusAfter, statusAfterBody := trainLoopStatus(t, loop)
-	responseBodies = append(responseBodies, statusAfterBody)
-	if statusAfter.TargetHead != head || statusAfter.Cursor != wireEvents[len(wireEvents)-1].ID {
-		t.Errorf("status after streamed landing = head %q cursor %d, want %q %d", statusAfter.TargetHead, statusAfter.Cursor, head, wireEvents[len(wireEvents)-1].ID)
-	}
-	persisted, persistedBody := trainLoopEvents(t, loop)
-	responseBodies = append(responseBodies, persistedBody)
-	assertTrainLoopEventEnvelope(t, loop.Target, persisted.Events)
-	assertTrainLoopEventTypes(t, persisted.Events, []string{
-		"segment_accepted", "run_started", "run_finished", "segment_passed", "segment_landed",
-	})
-	tail := make([]train.Event, 0, len(persisted.Events))
-	for _, event := range persisted.Events {
-		if event.ID > statusBefore.Cursor {
-			tail = append(tail, event)
-		}
-	}
-	if len(tail) != len(wireEvents) {
-		t.Fatalf("persisted events after cursor = %d, streamed = %d", len(tail), len(wireEvents))
-	}
-	for i := range wireEvents {
-		if tail[i].ID != wireEvents[i].ID || tail[i].Type != wireEvents[i].Type {
-			t.Errorf("persisted event[%d] = (%d, %q), streamed = (%d, %q)", i, tail[i].ID, tail[i].Type, wireEvents[i].ID, wireEvents[i].Type)
-		}
-	}
 	loop.AssertNoCredentialLeak(responseBodies...)
 }
 
@@ -819,8 +533,8 @@ func TestTrainHarnessClosedLoopKillRestart(t *testing.T) {
 	if landedCount != 1 {
 		t.Errorf("segment_landed events after recovery = %d, want 1", landedCount)
 	}
-	if events.HasMore || events.NextCursor != events.Events[len(events.Events)-1].ID || status.Cursor != events.NextCursor {
-		t.Errorf("event cursor has_more=%v next_cursor=%d last=%d status_cursor=%d", events.HasMore, events.NextCursor, events.Events[len(events.Events)-1].ID, status.Cursor)
+	if events.HasMore || events.NextCursor != events.Events[len(events.Events)-1].ID {
+		t.Errorf("event cursor has_more=%v next_cursor=%d last=%d", events.HasMore, events.NextCursor, events.Events[len(events.Events)-1].ID)
 	}
 	report, reportBody := trainLoopReport(t, loop)
 	responseBodies = append(responseBodies, reportBody)
@@ -867,15 +581,9 @@ func TestTrainHarnessClosedLoopTwoProjectIsolation(t *testing.T) {
 	if betaStatus.Target != loop.Target || betaStatus.TargetHead != betaHead || len(betaStatus.Segments) != 0 {
 		t.Errorf("beta status = %+v, want target %q head %q with no segments", betaStatus, loop.Target, betaHead)
 	}
-	betaEventsBeforeBody := requireTrainOK(t, betaSession.Call("train.events", map[string]any{
-		"target": loop.Target,
-		"since":  "0",
-		"limit":  "1000",
-	}), "train.events beta")
-	responseBodies = append(responseBodies, betaEventsBeforeBody)
-	betaEventsBefore := decodeLoopJSON[train.EventsResponse](t, "train.events beta", betaEventsBeforeBody)
-	if len(betaEventsBefore.Events) != 0 {
-		t.Errorf("beta events before alpha landing = %+v, want none", betaEventsBefore.Events)
+	betaEventsBefore := trainLoopReadEvents(t, loop.Harness, beta, loop.Target)
+	if len(betaEventsBefore) != 0 {
+		t.Errorf("beta events before alpha landing = %+v, want none", betaEventsBefore)
 	}
 
 	beforeRequests := len(gh.Requests())
@@ -950,15 +658,9 @@ func TestTrainHarnessClosedLoopTwoProjectIsolation(t *testing.T) {
 	if betaStatusAfter.TargetHead != betaHead || len(betaStatusAfter.Segments) != 0 || betaStatusAfter.Paused.Paused {
 		t.Errorf("beta status after alpha landing = %+v, want unchanged head %q and no segments", betaStatusAfter, betaHead)
 	}
-	betaEventsAfterBody := requireTrainOK(t, betaSession.Call("train.events", map[string]any{
-		"target": loop.Target,
-		"since":  "0",
-		"limit":  "1000",
-	}), "train.events beta after")
-	responseBodies = append(responseBodies, betaEventsAfterBody)
-	betaEventsAfter := decodeLoopJSON[train.EventsResponse](t, "train.events beta after", betaEventsAfterBody)
-	if len(betaEventsAfter.Events) != 0 {
-		t.Errorf("beta events after alpha landing = %+v, want none", betaEventsAfter.Events)
+	betaEventsAfter := trainLoopReadEvents(t, loop.Harness, beta, loop.Target)
+	if len(betaEventsAfter) != 0 {
+		t.Errorf("beta events after alpha landing = %+v, want none", betaEventsAfter)
 	}
 
 	writeStatus, writeBody := trainLoopHTTPDo(t, http.MethodPatch, gh.URL()+betaRefPath, []byte(fmt.Sprintf(`{"sha":%q,"force":false}`, betaHead)))
@@ -1006,29 +708,6 @@ func (b *allowedUnmodelledTB) Errorf(format string, args ...any) {
 	b.TB.Errorf(format, args...)
 }
 
-func requireEventStreamRefusal(t *testing.T, label string, err error, wantStatus int, wantCode int64, wantMessage string) *EventsRefusalError {
-	t.Helper()
-	if err == nil {
-		t.Fatalf("%s: OpenEventStream succeeded, want refusal", label)
-		return nil
-	}
-	var refusal *EventsRefusalError
-	if !errors.As(err, &refusal) {
-		t.Fatalf("%s: OpenEventStream error = %T %v, want *EventsRefusalError", label, err, err)
-		return nil
-	}
-	if refusal.HTTPStatus != wantStatus {
-		t.Errorf("%s: refusal HTTPStatus = %d, want %d", label, refusal.HTTPStatus, wantStatus)
-	}
-	if refusal.JSONRPCError.Code != wantCode {
-		t.Errorf("%s: refusal JSON-RPC code = %d, want %d (%s)", label, refusal.JSONRPCError.Code, wantCode, refusal.JSONRPCError.Message)
-	}
-	if wantMessage != "" && !strings.Contains(strings.ToLower(refusal.JSONRPCError.Message), strings.ToLower(wantMessage)) {
-		t.Errorf("%s: refusal message = %q, want containing %q", label, refusal.JSONRPCError.Message, wantMessage)
-	}
-	return refusal
-}
-
 func decodeLoopJSON[T any](t testing.TB, label string, body []byte) T {
 	t.Helper()
 	var value T
@@ -1044,14 +723,43 @@ func trainLoopStatus(t *testing.T, loop *TrainLoop) (train.StatusResponse, []byt
 	return decodeLoopJSON[train.StatusResponse](t, "train.status", body), body
 }
 
-func trainLoopEvents(t *testing.T, loop *TrainLoop) (train.EventsResponse, []byte) {
+func trainLoopReadEvents(t *testing.T, h *Harness, project, target string) []train.Event {
 	t.Helper()
-	body := requireTrainOK(t, loop.Session.Call("train.events", map[string]any{
-		"target": loop.Target,
-		"since":  "0",
-		"limit":  "1000",
-	}), "train.events")
-	return decodeLoopJSON[train.EventsResponse](t, "train.events", body), body
+	manager := Resolve[train.ManagerService](h)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	svc, err := manager.Resolve(ctx, project)
+	if err != nil {
+		t.Fatalf("train loop: resolving project %q: %v", project, err)
+	}
+	var since int64
+	var out []train.Event
+	for {
+		sinceValue := since
+		page, err := svc.ReadEvents(ctx, train.EventsQuery{Target: target, Since: &sinceValue, Limit: 1000})
+		if err != nil {
+			t.Fatalf("train loop: ReadEvents(%q, %q): %v", project, target, err)
+		}
+		out = append(out, page.Events...)
+		if !page.HasMore {
+			return out
+		}
+		since = page.NextCursor
+	}
+}
+
+func trainLoopEvents(t *testing.T, loop *TrainLoop) (train.EventsPage, []byte) {
+	t.Helper()
+	events := trainLoopReadEvents(t, loop.Harness, loop.Project, loop.Target)
+	page := train.EventsPage{Events: events}
+	if len(events) > 0 {
+		page.NextCursor = events[len(events)-1].ID
+	}
+	body, err := json.Marshal(page)
+	if err != nil {
+		t.Fatalf("train loop: encoding events: %v", err)
+	}
+	return page, body
 }
 
 func trainLoopReport(t *testing.T, loop *TrainLoop) (train.ReportResponse, []byte) {

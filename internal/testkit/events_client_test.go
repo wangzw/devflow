@@ -271,7 +271,7 @@ func eventsClientTestEventFrame(subscriptionID, eventID, cursor, timestamp strin
 		"method":  "notifications/events/event",
 		"params": map[string]any{
 			"eventId":   eventID,
-			"name":      "train.event",
+			"name":      "example.event",
 			"timestamp": timestamp,
 			"data":      data,
 			"cursor":    cursor,
@@ -393,7 +393,7 @@ func TestMCPEventsListRequestAndDecode(t *testing.T) {
 	result := map[string]any{
 		"events": []any{
 			map[string]any{
-				"name":          "train.event",
+				"name":          "example.event",
 				"title":         "Train event",
 				"description":   "Events from a merge train target.",
 				"delivery":      []string{"push"},
@@ -454,7 +454,7 @@ func TestMCPEventsListRequestAndDecode(t *testing.T) {
 				t.Fatalf("events = %d, want 1", len(got.Events))
 			}
 			event := got.Events[0]
-			if event.Name != "train.event" || event.Title != "Train event" {
+			if event.Name != "example.event" || event.Title != "Train event" {
 				t.Errorf("event = %+v", event)
 			}
 			if event.Description != "Events from a merge train target." {
@@ -695,7 +695,7 @@ func TestMCPEventsStreamRequestAndFrames(t *testing.T) {
 	session := newEventsClientTestSession(t, server, "stream-key")
 	ctx := eventsClientTestContext(t)
 	stream, err := session.OpenEventStream(ctx, EventsStreamOptions{
-		Name:      "train.event",
+		Name:      "example.event",
 		Arguments: map[string]any{"project": "acme/widget", "target": "main"},
 	})
 	if err != nil {
@@ -707,13 +707,13 @@ func TestMCPEventsStreamRequestAndFrames(t *testing.T) {
 		}
 	}()
 	req := eventsClientTestWait(t, requests, "events/stream request")
-	eventsClientTestAssertHeaders(t, req, "events/stream", "train.event")
+	eventsClientTestAssertHeaders(t, req, "events/stream", "example.event")
 	if got := req.Header.Get(sessionHeader); got != "stream-key" {
 		t.Errorf("Devflow-Session = %q, want stream-key", got)
 	}
 	params := eventsClientTestAssertEnvelope(t, req, "events/stream", "events-1")
-	if params["name"] != "train.event" {
-		t.Errorf("params.name = %v, want train.event", params["name"])
+	if params["name"] != "example.event" {
+		t.Errorf("params.name = %v, want example.event", params["name"])
 	}
 	wantArguments := map[string]any{"project": "acme/widget", "target": "main"}
 	if !reflect.DeepEqual(params["arguments"], wantArguments) {
@@ -774,7 +774,7 @@ func TestMCPEventsStreamRequestAndFrames(t *testing.T) {
 				if got.Event == nil {
 					t.Fatal("event frame has nil Event")
 				}
-				if got.Event.EventID != "1" || got.Event.Name != "train.event" ||
+				if got.Event.EventID != "1" || got.Event.Name != "example.event" ||
 					got.Event.Timestamp != "2026-12-17T13:00:00Z" || got.Event.Cursor != "1" {
 					t.Errorf("event = %+v", *got.Event)
 				}
@@ -890,15 +890,15 @@ func TestMCPEventsStreamCursorAndMaxAge(t *testing.T) {
 	session := newEventsClientTestSession(t, server, "")
 	ctx := eventsClientTestContext(t)
 
-	stream1, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "train.event"})
+	stream1, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "example.event"})
 	if err != nil {
 		t.Fatalf("OpenEventStream without optional options: %v", err)
 	}
 	req1 := eventsClientTestWait(t, requests, "first events/stream request")
-	eventsClientTestAssertHeaders(t, req1, "events/stream", "train.event")
+	eventsClientTestAssertHeaders(t, req1, "events/stream", "example.event")
 	params1 := eventsClientTestAssertEnvelope(t, req1, "events/stream", "events-1")
-	if params1["name"] != "train.event" {
-		t.Errorf("params.name = %v, want train.event", params1["name"])
+	if params1["name"] != "example.event" {
+		t.Errorf("params.name = %v, want example.event", params1["name"])
 	}
 	arguments1, ok := params1["arguments"].(map[string]any)
 	if !ok || len(arguments1) != 0 {
@@ -920,7 +920,7 @@ func TestMCPEventsStreamCursorAndMaxAge(t *testing.T) {
 	emptyCursor := ""
 	zeroMaxAge := int64(0)
 	stream2, err := session.OpenEventStream(ctx, EventsStreamOptions{
-		Name:      "train.event",
+		Name:      "example.event",
 		Arguments: map[string]any{"project": "acme/widget", "target": "main"},
 		Cursor:    &emptyCursor,
 		MaxAgeMs:  &zeroMaxAge,
@@ -929,7 +929,7 @@ func TestMCPEventsStreamCursorAndMaxAge(t *testing.T) {
 		t.Fatalf("OpenEventStream with explicit empty cursor and zero maxAgeMs: %v", err)
 	}
 	req2 := eventsClientTestWait(t, requests, "second events/stream request")
-	eventsClientTestAssertHeaders(t, req2, "events/stream", "train.event")
+	eventsClientTestAssertHeaders(t, req2, "events/stream", "example.event")
 	params2 := eventsClientTestAssertEnvelope(t, req2, "events/stream", "events-2")
 	if !reflect.DeepEqual(params2["arguments"], map[string]any{"project": "acme/widget", "target": "main"}) {
 		t.Errorf("params.arguments = %v", params2["arguments"])
@@ -1034,7 +1034,7 @@ func TestMCPEventsStreamRefusals(t *testing.T) {
 			})
 			session := newEventsClientTestSession(t, server, "")
 			stream, err := session.OpenEventStream(eventsClientTestContext(t), EventsStreamOptions{
-				Name:      "train.event",
+				Name:      "example.event",
 				Arguments: map[string]any{"project": "acme/widget", "target": "main"},
 			})
 			if stream != nil {
@@ -1045,7 +1045,7 @@ func TestMCPEventsStreamRefusals(t *testing.T) {
 				t.Fatal("OpenEventStream returned no error")
 			}
 			req := eventsClientTestWait(t, requests, "events/stream refusal request")
-			eventsClientTestAssertHeaders(t, req, "events/stream", "train.event")
+			eventsClientTestAssertHeaders(t, req, "events/stream", "example.event")
 			eventsClientTestAssertEnvelope(t, req, "events/stream", "events-1")
 			if got := count.Load(); got != 1 {
 				t.Errorf("request count = %d, want 1", got)
@@ -1110,7 +1110,7 @@ func TestEventStreamCloseAndEndSemantics(t *testing.T) {
 		})
 		session := newEventsClientTestSession(t, server, "")
 		ctx := eventsClientTestContext(t)
-		stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "train.event"})
+		stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "example.event"})
 		if err != nil {
 			t.Fatalf("OpenEventStream: %v", err)
 		}
@@ -1179,7 +1179,7 @@ func TestEventStreamCloseAndEndSemantics(t *testing.T) {
 		})
 		session := newEventsClientTestSession(t, server, "")
 		ctx := eventsClientTestContext(t)
-		stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "train.event"})
+		stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "example.event"})
 		if err != nil {
 			t.Fatalf("OpenEventStream: %v", err)
 		}
@@ -1204,7 +1204,7 @@ func TestEventStreamCloseAndEndSemantics(t *testing.T) {
 		t.Cleanup(releaseBody)
 
 		ctx := eventsClientTestContext(t)
-		stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "train.event"})
+		stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "example.event"})
 		if err != nil {
 			t.Fatalf("OpenEventStream: %v", err)
 		}
@@ -1258,7 +1258,7 @@ func TestEventStreamCloseAndEndSemantics(t *testing.T) {
 		t.Cleanup(releaseBody)
 
 		ctx := eventsClientTestContext(t)
-		stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "train.event"})
+		stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "example.event"})
 		if err != nil {
 			t.Fatalf("OpenEventStream: %v", err)
 		}
@@ -1306,7 +1306,7 @@ func TestEventStreamCloseAndEndSemantics(t *testing.T) {
 		session := newEventsClientTestSession(t, server, "")
 		parent, cancel := context.WithCancel(eventsClientTestContext(t))
 		defer cancel()
-		stream, err := session.OpenEventStream(parent, EventsStreamOptions{Name: "train.event"})
+		stream, err := session.OpenEventStream(parent, EventsStreamOptions{Name: "example.event"})
 		if err != nil {
 			t.Fatalf("OpenEventStream: %v", err)
 		}
@@ -1362,7 +1362,7 @@ func TestEventStreamCloseAndEndSemantics(t *testing.T) {
 		session := newEventsClientTestSession(t, server, "")
 		ctx := eventsClientTestContext(t)
 		stream, err := session.OpenEventStream(ctx, EventsStreamOptions{
-			Name:      "train.event",
+			Name:      "example.event",
 			Arguments: map[string]any{"project": "acme/widget", "target": "main"},
 		})
 		if err != nil {
@@ -1420,7 +1420,7 @@ func TestEventStreamConcurrentNextAndClose(t *testing.T) {
 		})
 		session := newEventsClientTestSession(t, server, "")
 		ctx := eventsClientTestContext(t)
-		stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "train.event"})
+		stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "example.event"})
 		if err != nil {
 			t.Fatalf("OpenEventStream: %v", err)
 		}
@@ -1509,7 +1509,7 @@ func TestEventStreamConcurrentNextAndClose(t *testing.T) {
 		})
 		session := newEventsClientTestSession(t, server, "")
 		ctx := eventsClientTestContext(t)
-		stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "train.event"})
+		stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "example.event"})
 		if err != nil {
 			t.Fatalf("OpenEventStream: %v", err)
 		}
@@ -1594,7 +1594,7 @@ func TestEventStreamSSEParsing(t *testing.T) {
 		})
 		session := newEventsClientTestSession(t, server, "")
 		ctx := eventsClientTestContext(t)
-		stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "train.event"})
+		stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "example.event"})
 		if err != nil {
 			t.Fatalf("OpenEventStream: %v", err)
 		}
@@ -1647,7 +1647,7 @@ func TestEventStreamSSEParsing(t *testing.T) {
 			},
 			{
 				name:          "missing event data",
-				frame:         `{"jsonrpc":"2.0","method":"notifications/events/event","params":{"eventId":"1","name":"train.event","timestamp":"2026-12-17T13:00:00Z","cursor":"1","_meta":{"io.modelcontextprotocol/subscriptionId":"events-1"}}}`,
+				frame:         `{"jsonrpc":"2.0","method":"notifications/events/event","params":{"eventId":"1","name":"example.event","timestamp":"2026-12-17T13:00:00Z","cursor":"1","_meta":{"io.modelcontextprotocol/subscriptionId":"events-1"}}}`,
 				wantSubstring: "data",
 			},
 		}
@@ -1663,7 +1663,7 @@ func TestEventStreamSSEParsing(t *testing.T) {
 				})
 				session := newEventsClientTestSession(t, server, "")
 				ctx := eventsClientTestContext(t)
-				stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "train.event"})
+				stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "example.event"})
 				if err != nil {
 					t.Fatalf("OpenEventStream: %v", err)
 				}
@@ -1705,7 +1705,7 @@ func TestMCPEventsExitCleanup(t *testing.T) {
 	session := Connect(t, server.URL, "exit-key")
 	t.Cleanup(session.Exit)
 	ctx := eventsClientTestContext(t)
-	stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "train.event"})
+	stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "example.event"})
 	if err != nil {
 		t.Fatalf("OpenEventStream: %v", err)
 	}
@@ -1732,7 +1732,7 @@ func TestMCPEventsExitCleanup(t *testing.T) {
 	if _, err := session.ListEvents(ctx); !errors.Is(err, errSessionExited) {
 		t.Fatalf("ListEvents after Exit = %v, want errSessionExited", err)
 	}
-	if stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "train.event"}); err == nil || stream != nil {
+	if stream, err := session.OpenEventStream(ctx, EventsStreamOptions{Name: "example.event"}); err == nil || stream != nil {
 		t.Fatalf("OpenEventStream after Exit = %+v, %v; want nil stream and error", stream, err)
 	} else if !errors.Is(err, errSessionExited) {
 		t.Fatalf("OpenEventStream after Exit error = %v, want errSessionExited", err)
@@ -1741,7 +1741,9 @@ func TestMCPEventsExitCleanup(t *testing.T) {
 }
 
 // TestMCPEventsHarnessTrainEventSource checks events/list and events/stream
-// refusal behavior against the real devflow MCP endpoint with train enabled.
+// against the real devflow MCP endpoint with train enabled: the service
+// declares no MCP event types after train.event was removed, so events/list is
+// refused as an unsupported method and subscriptions are refused too.
 func TestMCPEventsHarnessTrainEventSource(t *testing.T) {
 	h := NewHarness(t, WithTrain())
 	h.Start()
@@ -1750,88 +1752,43 @@ func TestMCPEventsHarnessTrainEventSource(t *testing.T) {
 	ctx := eventsClientTestContext(t)
 
 	result, err := session.ListEvents(ctx)
-	if err != nil {
-		t.Fatalf("ListEvents: %v", err)
+	if result != nil {
+		t.Errorf("ListEvents result = %+v, want nil without event types", result)
 	}
-	if result.ResultType != "complete" {
-		t.Errorf("resultType = %q, want complete", result.ResultType)
-	}
-	var trainEvent *EventType
-	for i := range result.Events {
-		if result.Events[i].Name == "train.event" {
-			if trainEvent != nil {
-				t.Fatal("events/list lists train.event more than once")
-			}
-			trainEvent = &result.Events[i]
-		}
-	}
-	if trainEvent == nil {
-		t.Fatalf("events/list does not include train.event: %+v", result.Events)
-	}
-	if !reflect.DeepEqual(trainEvent.Delivery, []string{"push"}) {
-		t.Errorf("train.event delivery = %v, want [push]", trainEvent.Delivery)
-	}
-	var inputSchema struct {
-		Required   []string `json:"required"`
-		Properties map[string]struct {
-			Type string `json:"type"`
-		} `json:"properties"`
-	}
-	if unmarshalErr := json.Unmarshal(trainEvent.InputSchema, &inputSchema); unmarshalErr != nil {
-		t.Fatalf("decode train.event inputSchema %s: %v", trainEvent.InputSchema, unmarshalErr)
-	}
-	for _, name := range []string{"project", "target"} {
-		found := false
-		for _, required := range inputSchema.Required {
-			if required == name {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Errorf("train.event required = %v, want %q", inputSchema.Required, name)
-		}
-	}
-	if inputSchema.Properties["project"].Type != "string" {
-		t.Errorf("train.event project property = %+v, want string", inputSchema.Properties["project"])
-	}
-
-	stream, err := session.OpenEventStream(ctx, EventsStreamOptions{
-		Name:      "train.event",
-		Arguments: map[string]any{"target": "main"},
-	})
-	if stream != nil {
-		_ = stream.Close()
-		t.Fatalf("OpenEventStream without project returned stream %+v, want nil", stream)
+	if err == nil {
+		t.Fatal("ListEvents returned no error, want unsupported method refusal")
 	}
 	var refusal *EventsRefusalError
 	if !errors.As(err, &refusal) {
-		t.Fatalf("OpenEventStream error = %T %v, want *EventsRefusalError", err, err)
+		t.Fatalf("ListEvents error = %T %v, want *EventsRefusalError", err, err)
 	}
-	if refusal.JSONRPCError.Message == "" {
-		t.Errorf("refusal JSON-RPC error = %+v, want a message", refusal.JSONRPCError)
+	if refusal.JSONRPCError.Code != -32601 {
+		t.Errorf("ListEvents refusal code = %d, want -32601", refusal.JSONRPCError.Code)
+	}
+	if strings.TrimSpace(refusal.JSONRPCError.Message) == "" {
+		t.Errorf("ListEvents refusal JSON-RPC error = %+v, want a message", refusal.JSONRPCError)
 	}
 
-	h.Register("acme/widget", "main")
-	stream, err = session.OpenEventStream(ctx, EventsStreamOptions{
-		Name:      "train.event",
+	stream, err := session.OpenEventStream(ctx, EventsStreamOptions{
+		Name:      "example.event",
 		Arguments: map[string]any{"project": "acme/widget", "target": "main"},
 	})
-	if err != nil {
-		t.Fatalf("OpenEventStream for registered target: %v", err)
+	if stream != nil {
+		_ = stream.Close()
+		t.Fatalf("OpenEventStream returned stream %+v, want nil", stream)
 	}
-	frame, err := stream.Next(ctx)
-	if err != nil {
-		t.Fatalf("Next active: %v", err)
+	if err == nil {
+		t.Fatal("OpenEventStream returned no error, want refusal")
 	}
-	if frame.Kind != EventFrameActive || frame.SubscriptionID == "" {
-		t.Fatalf("first frame = %+v, want active frame with subscription id", frame)
+	refusal = nil
+	if !errors.As(err, &refusal) {
+		t.Fatalf("OpenEventStream error = %T %v, want *EventsRefusalError", err, err)
 	}
-	if frame.Active == nil || frame.Active.HeartbeatMs <= 0 {
-		t.Errorf("active frame = %+v, want positive heartbeat", frame.Active)
+	if refusal.JSONRPCError.Code != -32601 {
+		t.Errorf("OpenEventStream refusal code = %d, want -32601", refusal.JSONRPCError.Code)
 	}
-	if err := stream.Close(); err != nil {
-		t.Fatalf("stream.Close: %v", err)
+	if strings.TrimSpace(refusal.JSONRPCError.Message) == "" {
+		t.Errorf("OpenEventStream refusal JSON-RPC error = %+v, want a message", refusal.JSONRPCError)
 	}
 	h.Stop()
 }

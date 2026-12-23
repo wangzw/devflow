@@ -24,7 +24,6 @@ type trainStatusWire struct {
 	TargetHead string            `json:"target_head"`
 	NextBase   string            `json:"next_base"`
 	ObservedAt time.Time         `json:"observed_at"`
-	Cursor     int64             `json:"cursor"`
 	Paused     json.RawMessage   `json:"paused"`
 	Segments   []json.RawMessage `json:"segments"`
 }
@@ -151,19 +150,15 @@ func assertNoTrainSecret(t *testing.T, h *Harness, body []byte, secrets ...strin
 
 // TestTrainHarnessStartsWithManifestTools checks the real train module is
 // assembled and exposes exactly the repository's train MCP manifest tools.
-// The plan text mentions "12 train tools"; internal/train/mcp/tools.json
-// declares 11 MCP tools (train.watch is SSE-only and omitted, and train.event
-// is an event type, not a tool).
 func TestTrainHarnessStartsWithManifestTools(t *testing.T) {
 	manifest := loadTrainToolsManifest(t)
 	if len(manifest.Tools) != 11 {
-		t.Fatalf("%s declares %d MCP tools, want 11 (train.watch is SSE-only and train.event is an event type)",
-			trainToolsManifestPath, len(manifest.Tools))
+		t.Fatalf("%s declares %d MCP tools, want 11", trainToolsManifestPath, len(manifest.Tools))
 	}
 	want := trainManifestToolNames(manifest)
 	for _, name := range want {
-		if name == "train.watch" {
-			t.Fatalf("%s declares SSE-only train.watch as an MCP tool", trainToolsManifestPath)
+		if name == "train.events" || name == "train.watch" || name == "train.event" {
+			t.Fatalf("%s declares removed tool %s", trainToolsManifestPath, name)
 		}
 	}
 
@@ -197,8 +192,10 @@ func TestTrainHarnessStartsWithManifestTools(t *testing.T) {
 			t.Errorf("Harness exposed legacy merge-train tool name %s", name)
 		}
 	}
-	if _, ok := byName["train.watch"]; ok {
-		t.Error("Harness exposed SSE-only train.watch as an MCP tool")
+	for _, absent := range []string{"train.events", "train.watch", "train.event"} {
+		if _, ok := byName[absent]; ok {
+			t.Errorf("Harness exposed removed MCP tool %s", absent)
+		}
 	}
 	h.Stop()
 }
@@ -302,7 +299,7 @@ func TestTrainHarnessLazyAuthAndRedaction(t *testing.T) {
 		t.Fatalf("gh invoked %d times before any train GitHub operation, want 0", got)
 	}
 
-	status, body = harnessHTTPGet(t, h.URL()+"/api/v1/trains/main/status?project=acme/lazy")
+	status, body = harnessHTTPGet(t, h.URL()+"/api/v1/trains/targets/main/status?project=acme/lazy")
 	if status == http.StatusOK {
 		t.Fatalf("train.status with failing gh succeeded, want an error; body %s", body)
 	}
@@ -382,15 +379,15 @@ func TestTrainHarnessHTTPProjectScope(t *testing.T) {
 	h.Start()
 	h.Register("acme/alpha", "main")
 
-	status, body := harnessHTTPGet(t, h.URL()+"/api/v1/trains/main/status")
+	status, body := harnessHTTPGet(t, h.URL()+"/api/v1/trains/targets/main/status")
 	if status != http.StatusBadRequest {
 		t.Errorf("GET status without project or session = %d, want 400; body %s", status, body)
 	}
-	status, body = harnessHTTPGet(t, h.URL()+"/api/v1/trains/main/status?project=acme/unknown")
+	status, body = harnessHTTPGet(t, h.URL()+"/api/v1/trains/targets/main/status?project=acme/unknown")
 	if status != http.StatusNotFound {
 		t.Errorf("GET status for unknown project = %d, want 404; body %s", status, body)
 	}
-	status, body = harnessHTTPGet(t, h.URL()+"/api/v1/trains/main/status?project=acme/alpha")
+	status, body = harnessHTTPGet(t, h.URL()+"/api/v1/trains/targets/main/status?project=acme/alpha")
 	if status != http.StatusOK {
 		t.Errorf("GET status for explicit project = %d, want 200; body %s", status, body)
 	}
@@ -452,19 +449,34 @@ func TestTrainHarnessTwoProjectsIndependent(t *testing.T) {
 		t.Errorf("beta paused = %v (%q), want false", paused, reason)
 	}
 
-	alphaEvents := requireTrainOK(t, alphaSession.Call("train.events", map[string]any{"target": "main", "since": "0"}), "train.events alpha")
-	betaEvents := requireTrainOK(t, betaSession.Call("train.events", map[string]any{"target": "main", "since": "0"}), "train.events beta")
-	var alphaPage, betaPage struct {
-		Events []Event `json:"events"`
+	manager := Resolve[train.ManagerService](h)
+	readEvents := func(project string) []Event {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		svc, err := manager.Resolve(ctx, project)
+		if err != nil {
+			t.Fatalf("resolve project %q: %v", project, err)
+		}
+		var since int64
+		var out []Event
+		for {
+			sinceValue := since
+			page, err := svc.ReadEvents(ctx, train.EventsQuery{Target: "main", Since: &sinceValue, Limit: 1000})
+			if err != nil {
+				t.Fatalf("ReadEvents(%q): %v", project, err)
+			}
+			out = append(out, page.Events...)
+			if !page.HasMore {
+				return out
+			}
+			since = page.NextCursor
+		}
 	}
-	if err := json.Unmarshal(alphaEvents, &alphaPage); err != nil {
-		t.Fatalf("decode alpha events %s: %v", alphaEvents, err)
-	}
-	if err := json.Unmarshal(betaEvents, &betaPage); err != nil {
-		t.Fatalf("decode beta events %s: %v", betaEvents, err)
-	}
+	alphaEvents := readEvents(alpha)
+	betaEvents := readEvents(beta)
 	pausedReasons := 0
-	for _, event := range alphaPage.Events {
+	for _, event := range alphaEvents {
 		if event.Type == "target_paused" {
 			pausedReasons++
 			if event.Reason != "alpha hold" {
@@ -478,7 +490,7 @@ func TestTrainHarnessTwoProjectsIndependent(t *testing.T) {
 	if pausedReasons != 1 {
 		t.Errorf("alpha target_paused events = %d, want 1", pausedReasons)
 	}
-	for _, event := range betaPage.Events {
+	for _, event := range betaEvents {
 		if event.Type == "target_paused" || event.Reason == "alpha hold" {
 			t.Errorf("beta events leak alpha state: %+v", event)
 		}

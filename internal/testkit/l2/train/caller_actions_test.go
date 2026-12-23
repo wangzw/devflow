@@ -1,16 +1,12 @@
 package train
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,10 +15,6 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	trainapi "github.com/wangzw/devflow/internal/train"
 )
-
-const cancelLogSlowBranchPath = "/repos/example/project/git/ref/heads/integ/slow"
-
-var cancelLogHTTPClient = &http.Client{Transport: &http.Transport{Proxy: nil}}
 
 type cancelLogRecord struct {
 	Level  string `json:"level"`
@@ -61,58 +53,6 @@ func cancelLogLines(t *testing.T, h *testkit.Harness) []string {
 		}
 	}
 	return lines
-}
-
-func cancelLogCount(t *testing.T, h *testkit.Harness, msg string) int {
-	t.Helper()
-	count := 0
-	for _, line := range cancelLogLines(t, h) {
-		var record cancelLogRecord
-		if json.Unmarshal([]byte(line), &record) != nil {
-			continue
-		}
-		if record.Msg == msg {
-			count++
-		}
-	}
-	return count
-}
-
-func cancelLogReadSSEData(t *testing.T, reader *bufio.Reader) string {
-	t.Helper()
-	var data []string
-	for {
-		line, err := reader.ReadString('\n')
-		if len(line) > 0 {
-			line = strings.TrimSuffix(line, "\n")
-			line = strings.TrimSuffix(line, "\r")
-			switch {
-			case line == "":
-				if len(data) > 0 {
-					return strings.Join(data, "\n")
-				}
-			case strings.HasPrefix(line, "data:"):
-				data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
-			}
-		}
-		if err != nil {
-			if err == io.EOF {
-				t.Fatalf("watch stream ended before a data frame")
-			}
-			t.Fatalf("reading watch stream: %v", err)
-		}
-	}
-}
-
-func waitCancelLogWithin(t *testing.T, done <-chan struct{}, what string, limit time.Duration) {
-	t.Helper()
-	timer := time.NewTimer(limit)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
-		t.Fatalf("%s did not finish within %s", what, limit)
-	}
 }
 
 // TestCancelReturnsWhileSyncTargetHeadReadIsSlow checks that an HTTP cancel does not wait for a train.sync whose target head read is blocked by a GitHub request hook.
@@ -177,158 +117,6 @@ func TestCancelReturnsWhileSyncTargetHeadReadIsSlow(t *testing.T) {
 		t.Fatalf("slow train.sync status=%d err=%v body=%s", syncResult.status, syncResult.err, syncResult.body)
 	}
 	h.WaitTrainIdle()
-}
-
-// TestCanceledWatchAndEventsRequestsLogNoWarnOrError checks canceling an open watch, a waiting events request, a watch blocked in target registration and closing an event subscription leaves no WARN or ERROR log records and records the cancellations at INFO.
-func TestCanceledWatchAndEventsRequestsLogNoWarnOrError(t *testing.T) {
-	h := l2TrainStart(t, func(env *l2TrainEnv) {
-		env.train = func(c *trainapi.Config) {
-			c.AllowedTargets = []string{"main", "integ/*"}
-		}
-	})
-	l2TrainPrepareTarget(t, h, "main")
-	session := h.Session(l2TrainProject, "cancel-log-probe")
-	t.Cleanup(session.Exit)
-	baseline := len(cancelLogLines(t, h))
-
-	watchCtx, watchCancel := context.WithCancel(context.Background())
-	t.Cleanup(watchCancel)
-	watchURL := h.URL() + l2TrainPathWithProject(l2TrainTargetPath("main", "/watch"))
-	watchReq, err := http.NewRequestWithContext(watchCtx, http.MethodGet, watchURL, nil)
-	if err != nil {
-		t.Fatalf("building watch request: %v", err)
-	}
-	watchResp, err := cancelLogHTTPClient.Do(watchReq)
-	if err != nil {
-		t.Fatalf("opening train.watch: %v", err)
-	}
-	ready := cancelLogReadSSEData(t, bufio.NewReader(watchResp.Body))
-	if !strings.Contains(ready, `"type":"ready"`) {
-		_ = watchResp.Body.Close()
-		t.Fatalf("train.watch first frame = %q, want ready", ready)
-	}
-	watchCancel()
-	_ = watchResp.Body.Close()
-	h.WaitTrainIdle()
-
-	cursor := l2TrainGetStatus(t, h, "main").Cursor
-	query := url.Values{}
-	query.Set("since", strconv.FormatInt(cursor, 10))
-	query.Set("wait", "30")
-	eventsCtx, eventsCancel := context.WithCancel(context.Background())
-	t.Cleanup(eventsCancel)
-	eventsReq, err := http.NewRequestWithContext(eventsCtx, http.MethodGet,
-		h.URL()+l2TrainPathWithProject(l2TrainTargetPath("main", "/events?"+query.Encode())), nil)
-	if err != nil {
-		t.Fatalf("building events request: %v", err)
-	}
-	canceledBeforeEvents := cancelLogCount(t, h, "train request canceled by caller")
-	eventsDone := make(chan struct{})
-	go func() {
-		defer close(eventsDone)
-		resp, doErr := cancelLogHTTPClient.Do(eventsReq)
-		if doErr == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
-		}
-	}()
-	h.WaitFor("train.events long poll waiting", func() bool {
-		return l2TrainStackBlockedIn(t, "internal/train.(*Service).ReadEvents(")
-	})
-	eventsCancel()
-	waitCancelLogWithin(t, eventsDone, "waiting train.events", l2TrainHangTimeout)
-	h.WaitFor("events cancellation logged", func() bool {
-		return cancelLogCount(t, h, "train request canceled by caller") > canceledBeforeEvents
-	})
-
-	enteredSlow, releaseSlow := callerActionsBlockFirst(h, "GET "+cancelLogSlowBranchPath, fakegithub.HookBefore)
-	t.Cleanup(releaseSlow)
-	slowCtx, slowCancel := context.WithCancel(context.Background())
-	t.Cleanup(slowCancel)
-	slowURL := h.URL() + l2TrainPathWithProject(l2TrainTargetPath("integ/slow", "/watch"))
-	slowReq, err := http.NewRequestWithContext(slowCtx, http.MethodGet, slowURL, nil)
-	if err != nil {
-		t.Fatalf("building slow watch request: %v", err)
-	}
-	slowDone := make(chan struct{})
-	go func() {
-		defer close(slowDone)
-		resp, doErr := cancelLogHTTPClient.Do(slowReq)
-		if doErr == nil {
-			_ = resp.Body.Close()
-		}
-	}()
-	l2TrainWaitSignal(t, enteredSlow, "slow watch target head read hook")
-	canceledBeforeSlow := cancelLogCount(t, h, "train request canceled by caller")
-	slowCancel()
-	releaseSlow()
-	waitCancelLogWithin(t, slowDone, "slow train.watch", l2TrainHangTimeout)
-	h.WaitFor("slow watch cancellation logged", func() bool {
-		return cancelLogCount(t, h, "train request canceled by caller") > canceledBeforeSlow
-	})
-
-	subscriptionCursor := strconv.FormatInt(l2TrainGetStatus(t, h, "main").Cursor, 10)
-	streamCtx, stopStream := context.WithTimeout(context.Background(), l2TrainHangTimeout)
-	defer stopStream()
-	stream, err := session.OpenEventStream(streamCtx, testkit.EventsStreamOptions{
-		Name:      "train.event",
-		Arguments: map[string]any{"project": l2TrainProject, "target": "main"},
-		Cursor:    &subscriptionCursor,
-	})
-	if err != nil {
-		t.Fatalf("opening train.event subscription: %v", err)
-	}
-	active, err := stream.Next(streamCtx)
-	if err != nil || active.Kind != testkit.EventFrameActive {
-		_ = stream.Close()
-		t.Fatalf("train.event first frame = %+v err=%v, want active", active, err)
-	}
-	endedBefore := cancelLogCount(t, h, "mcp: an event subscription has ended")
-	if err := stream.Close(); err != nil {
-		t.Fatalf("closing event subscription: %v", err)
-	}
-	h.WaitFor("event subscription ended log", func() bool {
-		return cancelLogCount(t, h, "mcp: an event subscription has ended") > endedBefore
-	})
-
-	lines := cancelLogLines(t, h)
-	if len(lines) < baseline {
-		t.Fatalf("log shrank from %d to %d lines", baseline, len(lines))
-	}
-	newLines := lines[baseline:]
-	var warnOrError, canceledInfo, subscriptionEndedInfo []string
-	for _, line := range newLines {
-		var record cancelLogRecord
-		if err := json.Unmarshal([]byte(line), &record); err != nil {
-			t.Fatalf("decoding log line %q: %v", line, err)
-		}
-		if (strings.EqualFold(record.Level, "WARN") || strings.EqualFold(record.Level, "ERROR")) &&
-			!trainL2IsEnvironmentalSlowStatementWarn(record.Level, record.Module, record.Msg) {
-			warnOrError = append(warnOrError, line)
-		}
-		if record.Level == "INFO" && record.Module == "train" && record.Msg == "train request canceled by caller" {
-			canceledInfo = append(canceledInfo, line)
-		}
-		if record.Level == "INFO" && record.Msg == "mcp: an event subscription has ended" {
-			subscriptionEndedInfo = append(subscriptionEndedInfo, line)
-		}
-	}
-	if len(warnOrError) != 0 {
-		t.Fatalf("canceled requests wrote %d WARN or ERROR log records:\n%s", len(warnOrError), strings.Join(warnOrError, "\n"))
-	}
-	if len(canceledInfo) < 2 {
-		t.Fatalf("canceled requests logged %d train request canceled by caller INFO records, want at least 2; log records:\n%s", len(canceledInfo), strings.Join(newLines, "\n"))
-	}
-	if len(subscriptionEndedInfo) == 0 {
-		t.Fatalf("closed subscription did not log %q at INFO; log records:\n%s", "mcp: an event subscription has ended", strings.Join(newLines, "\n"))
-	}
-	for _, line := range canceledInfo {
-		var record cancelLogRecord
-		_ = json.Unmarshal([]byte(line), &record)
-		if !strings.Contains(record.Error, "context canceled") {
-			t.Errorf("canceled INFO record error attribute = %q, want context canceled: %s", record.Error, line)
-		}
-	}
 }
 
 func callerActionStatusRaw(t *testing.T, h *testkit.Harness, target string) map[string]any {
@@ -506,9 +294,6 @@ func TestRetryFailedSegmentL2Path(t *testing.T) {
 	if state := l2TrainStringField(t, retryDoc, "state"); state != "checking" {
 		t.Errorf("retry state = %q, want checking", state)
 	}
-	if cursor := l2TrainRequireIntField(t, retryDoc, "cursor"); cursor <= 0 {
-		t.Errorf("retry cursor = %d, want positive", cursor)
-	}
 	h.WaitTrainIdle()
 
 	if state := l2TrainDBState(t, h, id); state != "checking" {
@@ -583,9 +368,6 @@ func TestAcceptFailedSegmentL2Path(t *testing.T) {
 	}
 	if state := l2TrainStringField(t, acceptDoc, "state"); state != "passed" {
 		t.Errorf("accept state = %q, want passed", state)
-	}
-	if cursor := l2TrainRequireIntField(t, acceptDoc, "cursor"); cursor <= 0 {
-		t.Errorf("accept cursor = %d, want positive", cursor)
 	}
 	if state := l2TrainDBState(t, h, id); state != "passed" {
 		t.Errorf("segment state after accept = %q, want passed", state)

@@ -1,7 +1,6 @@
 package observe
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,7 +10,6 @@ import (
 	"time"
 
 	"github.com/wangzw/devflow/internal/host"
-	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 )
 
@@ -517,8 +515,8 @@ func truncateForFailure(value string, limit int) string {
 }
 
 // TestObservabilityEventsWithoutPush paginates all retained events through
-// observe changes while an idle train.event subscription is open, proving
-// polling requires no pushed event frames.
+// observe changes with a page size of two; observe changes is the polling
+// path after the removed train.event subscription API.
 func TestObservabilityEventsWithoutPush(t *testing.T) {
 	f := startObserveL2FixtureWithConfig(t,
 		func(c *host.Config) {
@@ -545,29 +543,6 @@ func TestObservabilityEventsWithoutPush(t *testing.T) {
 		t.Fatalf("observe l2: stored events = %d, want 4: %+v", len(dbEvents), dbEvents)
 	}
 	latest := dbEvents[len(dbEvents)-1].ID
-	cursorText := strconv.FormatInt(latest, 10)
-
-	session := f.H.Connect("")
-	t.Cleanup(session.Exit)
-	streamCtx, cancelStream := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancelStream()
-	stream, err := session.OpenEventStream(streamCtx, testkit.EventsStreamOptions{
-		Name:      "train.event",
-		Arguments: map[string]any{"project": f.A.Name, "target": observeL2TargetMain},
-		Cursor:    &cursorText,
-	})
-	if err != nil {
-		t.Fatalf("observe l2: opening idle train.event subscription: %v", err)
-	}
-	defer func() { _ = stream.Close() }()
-	active, err := stream.Next(streamCtx)
-	if err != nil {
-		t.Fatalf("observe l2: reading subscription active frame: %v", err)
-	}
-	if active.Kind != testkit.EventFrameActive || active.Active == nil ||
-		active.SubscriptionID == "" || active.Active.Cursor != cursorText || active.Active.Truncated {
-		t.Fatalf("observe l2: active frame = %+v, want active cursor %s", active, cursorText)
-	}
 
 	var collected []observeL2Change
 	since := int64(0)
@@ -582,9 +557,6 @@ func TestObservabilityEventsWithoutPush(t *testing.T) {
 		if len(collected) > 20 {
 			t.Fatal("observe l2: observe changes pagination did not terminate")
 		}
-	}
-	if err := stream.Close(); err != nil {
-		t.Fatalf("observe l2: closing idle subscription: %v", err)
 	}
 	f.H.WaitTrainIdle()
 	if since != latest {
