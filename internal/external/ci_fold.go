@@ -319,15 +319,27 @@ func (m *module) fetchCIHistoryStep5(ctx context.Context, in roundInput, baselin
 // write transaction: tracked updates, positions, attempts, changes, snapshot
 // and failure state.
 type ciHistoryRound struct {
-	Target string
-	Step2  ciStep2Result
-	Step3  ciStep3Result
-	Step4  ciStep4Result
-	Step5  ciStep5Result
+	Target  string
+	Step2   ciStep2Result
+	Carried ciCarriedResult
+	Step3   ciStep3Result
+	Step4   ciStep4Result
+	Step5   ciStep5Result
 }
 
 func (r ciHistoryRound) apply(w *snapshotWriter) error {
 	if err := ciCheckTargetUnchanged(w, r.Target); err != nil {
+		return err
+	}
+	preCarried, err := loadCICarriedMap(w.tx, w.project)
+	if err != nil {
+		return err
+	}
+	prePending, err := loadCICarriedPendingByCommit(w.tx, w.project)
+	if err != nil {
+		return err
+	}
+	if err := r.Carried.apply(w); err != nil {
 		return err
 	}
 	if !r.Step4.RoundStart.IsZero() || r.Step4.ResetBaseline {
@@ -342,6 +354,10 @@ func (r ciHistoryRound) apply(w *snapshotWriter) error {
 		return err
 	}
 	if err := r.Step5.applyTracking(w); err != nil {
+		return err
+	}
+	finishedCarried, deleteCarried, err := ciCarriedLifecycleAfter(w, preCarried, prePending)
+	if err != nil {
 		return err
 	}
 	attempts := make([]ciAttemptOutcome, 0, len(r.Step2.Attempts)+len(r.Step3.Attempts)+len(r.Step5.Attempts))
@@ -359,6 +375,8 @@ func (r ciHistoryRound) apply(w *snapshotWriter) error {
 		SnapshotRuns:     r.Step2.Runs,
 		SnapshotComplete: r.Step2.Complete,
 		CurrentRuns:      currentRuns,
+		CarriedFinished:  finishedCarried,
+		DeleteCarried:    deleteCarried,
 	}
 	return plan.apply(w)
 }
@@ -371,6 +389,8 @@ type ciFoldPlan struct {
 	SnapshotRuns     []ciRun
 	SnapshotComplete bool
 	CurrentRuns      []ciRun
+	CarriedFinished  []string
+	DeleteCarried    []string
 }
 
 func ciMergeRunInfo(existing, next ciRun) ciRun {
@@ -580,6 +600,31 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 	carriedRows, err := loadCICarriedMap(w.tx, w.project)
 	if err != nil {
 		return err
+	}
+	if len(p.CarriedFinished) > 0 {
+		keys, readErr := readPositionKeys(w.tx, w.project)
+		if readErr != nil {
+			return readErr
+		}
+		baseline := inspectCIBaseline(positionSnapshot(keys))
+		for _, commit := range p.CarriedFinished {
+			carriedRow, ok := carriedRows[commit]
+			if !ok || carriedRow.Listing != ciCarriedListingDone {
+				continue
+			}
+			rows, loadErr := loadCIAttemptsByCommit(w.tx, w.project, commit)
+			if loadErr != nil {
+				return loadErr
+			}
+			for _, row := range rows {
+				key := ciAttemptKey{run: row.Run, attempt: row.Attempt}
+				rowCopy := carriedRow
+				attemptByKey[key] = ciAttemptOutcome{
+					Attempt: row,
+					Result:  ciAttemptIsResult(row, baseline, &rowCopy),
+				}
+			}
+		}
 	}
 	announced := make(map[string]int, len(oldByCommit)+len(carriedRows))
 	for commit, old := range oldByCommit {
@@ -980,6 +1025,24 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 	for commit, row := range carriedRows {
 		if announced[commit] > row.Announced {
 			if err := syncCICarriedAnnounced(w.tx, w.project, commit, announced[commit]); err != nil {
+				return err
+			}
+		}
+	}
+	if len(p.DeleteCarried) > 0 {
+		trackedCounts, countErr := loadCITrackedCountByCommit(w.tx, w.project)
+		if countErr != nil {
+			return countErr
+		}
+		for _, commit := range p.DeleteCarried {
+			row, ok := carriedRows[commit]
+			if !ok || row.Listing != ciCarriedListingDone {
+				continue
+			}
+			if trackedCounts[commit] > 0 {
+				continue
+			}
+			if err := w.DeleteCICarried(commit); err != nil {
 				return err
 			}
 		}

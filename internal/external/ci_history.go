@@ -640,3 +640,66 @@ func (w *snapshotWriter) UpdateCICarried(row ciCarriedRow) error {
 		w.project, row.Commit,
 	).Error
 }
+
+func (w *snapshotWriter) DeleteCICarried(commit string) error {
+	return w.tx.Exec(
+		`DELETE FROM external_ci_carried WHERE project_id = ? AND "commit" = ?`,
+		w.project, commit,
+	).Error
+}
+
+func loadCICarriedPendingByCommit(tx *gorm.DB, id ProjectID) (map[string]int, error) {
+	rows, err := tx.Raw(
+		`SELECT "commit", count(*) FROM external_ci_tracked
+		 WHERE project_id = ? AND (last_read_at IS NULL OR last_read_at = '')
+		 GROUP BY "commit"`,
+		id,
+	).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]int)
+	for rows.Next() {
+		var (
+			commit string
+			count  int
+		)
+		if err := rows.Scan(&commit, &count); err != nil {
+			return nil, err
+		}
+		out[commit] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func loadCITrackedCountByCommit(tx *gorm.DB, id ProjectID) (map[string]int, error) {
+	rows, err := tx.Raw(
+		`SELECT "commit", count(*) FROM external_ci_tracked
+		 WHERE project_id = ?
+		 GROUP BY "commit"`,
+		id,
+	).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]int)
+	for rows.Next() {
+		var (
+			commit string
+			count  int
+		)
+		if err := rows.Scan(&commit, &count); err != nil {
+			return nil, err
+		}
+		out[commit] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
