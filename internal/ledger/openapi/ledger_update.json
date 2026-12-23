@@ -2,7 +2,8 @@
   "components": {
     "schemas": {
       "Problem": {
-        "description": "An RFC 9457 problem document. This is the entry point's default error shape, which a host-supplied ErrorResponder may replace.",
+        "additionalProperties": true,
+        "description": "An RFC 9457 problem document. Beside the members listed here it may carry extension members, top-level members whose names and meaning the problem type defines; a client ignores those it does not know. This is the entry point's default error shape, which a host-supplied ErrorResponder may replace.",
         "properties": {
           "detail": {
             "description": "A longer explanation of this occurrence, present only when the answering module has one to give. It may be a sentence rendered in the request language or a language-neutral token such as \"forbidden\", so clients must not parse it.",
