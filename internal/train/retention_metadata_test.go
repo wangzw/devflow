@@ -522,8 +522,8 @@ func TestRetentionMetadataUpgradedVoidedSegmentMissingEvent(t *testing.T) {
 	}
 	mustExec := func(statement string, args ...any) {
 		t.Helper()
-		if err := raw.Exec(statement, args...).Error; err != nil {
-			t.Fatalf("seeding %q: %v", statement, err)
+		if execErr := raw.Exec(statement, args...).Error; execErr != nil {
+			t.Fatalf("seeding %q: %v", statement, execErr)
 		}
 	}
 	mustExec(string(schema))
@@ -552,8 +552,8 @@ func TestRetentionMetadataUpgradedVoidedSegmentMissingEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("raw database handle: %v", err)
 	}
-	if err := sqlDB.Close(); err != nil {
-		t.Fatalf("closing 0001-only database: %v", err)
+	if closeErr := sqlDB.Close(); closeErr != nil {
+		t.Fatalf("closing 0001-only database: %v", closeErr)
 	}
 
 	db, _ := openTrainMigrationsAt(t, path)

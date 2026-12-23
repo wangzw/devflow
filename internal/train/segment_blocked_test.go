@@ -209,8 +209,8 @@ func TestSegmentBlocked(t *testing.T) {
 			tickTestRequireProblem(t, err, http.StatusConflict, apperr.BranchProtected)
 
 			temporary := segmentBlockedClaimAgain(t, env)
-			if err := segmentBlockedRecord(t, env, temporary, tc.pushErr); err != nil {
-				t.Fatalf("temporary land failure error = %v, want nil", err)
+			if temporaryErr := segmentBlockedRecord(t, env, temporary, tc.pushErr); temporaryErr != nil {
+				t.Fatalf("temporary land failure error = %v, want nil", temporaryErr)
 			}
 			if result := decodeActionResult(env.loadAction(temporary.ActionID).Result); result.ErrorKind != tc.wantKind {
 				t.Errorf("temporary land result = %+v, want error_kind %q", result, tc.wantKind)

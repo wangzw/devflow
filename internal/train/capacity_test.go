@@ -855,8 +855,8 @@ func TestCapacitySeedUpgrade(t *testing.T) {
 	}
 	mustExec := func(statement string, args ...any) {
 		t.Helper()
-		if err := raw.Exec(statement, args...).Error; err != nil {
-			t.Fatalf("seeding %q: %v", statement, err)
+		if execErr := raw.Exec(statement, args...).Error; execErr != nil {
+			t.Fatalf("seeding %q: %v", statement, execErr)
 		}
 	}
 	mustExec(string(schema))
@@ -877,16 +877,16 @@ func TestCapacitySeedUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("raw db handle: %v", err)
 	}
-	if err := sqlDB.Close(); err != nil {
-		t.Fatalf("closing 0001-only database: %v", err)
+	if closeErr := sqlDB.Close(); closeErr != nil {
+		t.Fatalf("closing 0001-only database: %v", closeErr)
 	}
 
 	db, closeUpgraded := openTrainMigrationsAt(t, path)
 	t.Cleanup(closeUpgraded)
 	var seeded int64
-	if err := db.Raw(`SELECT at_capacity FROM train_targets WHERE repo = 'project:7' AND target = 'main'`).
-		Scan(&seeded).Error; err != nil {
-		t.Fatalf("reading migrated at_capacity: %v", err)
+	if scanErr := db.Raw(`SELECT at_capacity FROM train_targets WHERE repo = 'project:7' AND target = 'main'`).
+		Scan(&seeded).Error; scanErr != nil {
+		t.Fatalf("reading migrated at_capacity: %v", scanErr)
 	}
 	if seeded != 1 {
 		t.Fatalf("migrated main at_capacity = %d, want 1", seeded)

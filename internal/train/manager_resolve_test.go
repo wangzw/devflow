@@ -34,18 +34,13 @@ type managerResolveSessions struct {
 	onCall         func(int)
 	requireCalls   int
 	requireCaller  session.Caller
-	requireErr     error
 }
 
 func (s *managerResolveSessions) Require(ctx context.Context, tx *gorm.DB) (session.Caller, error) {
 	s.mu.Lock()
 	s.requireCalls++
 	caller := s.requireCaller
-	err := s.requireErr
 	s.mu.Unlock()
-	if err != nil {
-		return session.Caller{}, err
-	}
 	if ctx != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return session.Caller{}, ctxErr
@@ -57,12 +52,6 @@ func (s *managerResolveSessions) Require(ctx context.Context, tx *gorm.DB) (sess
 func (s *managerResolveSessions) setRequireCaller(caller session.Caller) {
 	s.mu.Lock()
 	s.requireCaller = caller
-	s.mu.Unlock()
-}
-
-func (s *managerResolveSessions) setRequireErr(err error) {
-	s.mu.Lock()
-	s.requireErr = err
 	s.mu.Unlock()
 }
 
