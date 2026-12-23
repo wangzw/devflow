@@ -357,7 +357,7 @@ func TestOpenUnitAssigneesCallerTransaction(t *testing.T) {
 	}
 
 	r.f.fault.Arm(1)
-	var svc Service = r.svc
+	svc := r.svc
 	got, err := svc.OpenUnitAssignees(tx, p)
 	fired := r.f.fault.Fired()
 	r.f.fault.Arm(0)
