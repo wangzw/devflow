@@ -400,7 +400,7 @@ train 关闭时没有第三个来源，来源是 `train` 的搁置的变化读�
 | `segment-voided` | `Segment 31 on main voided: timeout` | `Detail: ...`，没有时省去；单元、分支和末端提交，同上 |
 | `segment-blocked` | `Segment 31 on main blocked: branch_protected` | `Detail: ...`，没有时省去；单元、分支和末端提交，同上 |
 | `target-breakage-opened` | `Target main is broken` | 失败的检查和最近一次通过的提交，例如 `Failing: ...`、`Last passed a1b2c3d` |
-| `target-breakage-closed` | `Target main is no longer broken` | 修复它的合并段，例如 `Fixed by segment 35, head a1b2c3d` |
+| `target-breakage-closed` | `Target main is no longer broken` | 修复它的合并段，例如 `Fixed by segment 35, head a1b2c3d`；`fixed_by.segment_id` 为 0 表示没有合并段落地、由外部修复，写外部修复文案，例如 `Fixed externally, head a1b2c3d`，不输出 segment 0 |
 | `target-paused` | `Target main paused` | `Reason: ...`、`Requested by: ...` |
 | `target-resumed` | `Target main resumed` | 同上 |
 | `target-changed-externally` | `Target main changed outside the merge train` | `From a1b2c3d to e4f5a6b`、`Voided segments: 31, 32` |
