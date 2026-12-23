@@ -186,8 +186,35 @@ func (f *fakeExternal) Changes(handle *gorm.DB, after int64, limit int) ([]exter
 	return out, nil
 }
 
-func (f *fakeExternal) CommentedIssues(*gorm.DB, int64) ([]external.IssueRef, error) {
-	return nil, nil
+func (f *fakeExternal) CommentedIssues(handle *gorm.DB, through int64) ([]external.IssueRef, error) {
+	f.mu.Lock()
+	f.recordHandleLocked("CommentedIssues", handle)
+	err := f.issueCommentsErr
+	records := append([]fakeIssueComment(nil), f.issueComments...)
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[external.IssueRef]struct{})
+	out := make([]external.IssueRef, 0)
+	for _, rec := range records {
+		if rec.seq > through {
+			continue
+		}
+		ref := external.IssueRef{ProjectID: rec.project, Issue: rec.issue}
+		if _, ok := seen[ref]; ok {
+			continue
+		}
+		seen[ref] = struct{}{}
+		out = append(out, ref)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ProjectID != out[j].ProjectID {
+			return out[i].ProjectID < out[j].ProjectID
+		}
+		return out[i].Issue < out[j].Issue
+	})
+	return out, nil
 }
 
 func (f *fakeExternal) putIssueComment(project external.ProjectID, issue int, seq int64, at time.Time) {
@@ -679,6 +706,12 @@ func (f *fakeLedger) Get(handle *gorm.DB, id ledger.ItemID) (ledger.Item, error)
 		return ledger.Item{}, fmt.Errorf("fakeLedger: item %d not found", id)
 	}
 	return item, nil
+}
+
+func (f *fakeLedger) removeByIssue(project external.ProjectID, number int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.byIssue, issueKey{project: project, number: number})
 }
 
 func (f *fakeLedger) ByIssue(handle *gorm.DB, project external.ProjectID, number int) (ledger.Item, error) {
