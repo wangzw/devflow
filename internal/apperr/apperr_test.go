@@ -587,6 +587,15 @@ func TestCodedErrorWithForeignStatus(t *testing.T) {
 	if directErr != error(direct) { //nolint:errorlint // Handler must return a direct *Error unchanged.
 		t.Errorf("Handler returned %v (%T), want the original *Error %p", directErr, directErr, direct)
 	}
+
+	directCause := apperr.Wrap(apperr.NotFound, errors.New("item cause"), "item")
+	hDirectCause := apperr.Handler(func(context.Context, testInput) (testOutput, error) {
+		return testOutput{}, directCause
+	})
+	_, directCauseErr := hDirectCause(ctx, testInput{})
+	if directCauseErr != error(directCause) { //nolint:errorlint // Handler must return a direct *Error unchanged regardless of Cause.
+		t.Errorf("Handler returned %v (%T), want the original *Error %p", directCauseErr, directCauseErr, directCause)
+	}
 }
 
 // TestCodedErrorWithJoinedOrWrappedText checks that a coded error carrying another error or wrapping text is logged at Warn with the full text by Handler and Fail.

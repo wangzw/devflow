@@ -258,6 +258,20 @@ func TestFailureGraderRules(t *testing.T) {
 			record: true,
 		},
 		{
+			name:   "deadline internal wrapping canceled is error",
+			ctx:    deadlineContext(),
+			f:      speedhttp.ReturnedFailure{Operation: "test.op", Status: 500, Declared: true, Err: apperr.Wrap(apperr.Internal, context.Canceled, "canceled")},
+			level:  slog.LevelError,
+			record: true,
+		},
+		{
+			name:   "canceled internal wrapping deadline is error",
+			ctx:    canceledContext(),
+			f:      speedhttp.ReturnedFailure{Operation: "test.op", Status: 500, Declared: true, Err: apperr.Wrap(apperr.Internal, context.DeadlineExceeded, "timed out")},
+			level:  slog.LevelError,
+			record: true,
+		},
+		{
 			name:   "deadline known with cause is warn",
 			ctx:    deadlineContext(),
 			f:      speedhttp.ReturnedFailure{Operation: "test.op", Status: 502, Declared: true, Err: apperr.Wrap(apperr.GitHubError, context.DeadlineExceeded, "timed out")},
@@ -418,6 +432,14 @@ func TestHandlerWrappedErrorKeepsOuterTextAndStatus(t *testing.T) {
 	})
 	if directErr != error(direct) { //nolint:errorlint // Direct *Error pointer identity must be preserved.
 		t.Errorf("Handler returned %v (%T), want the original *Error %p", directErr, directErr, direct)
+	}
+
+	directCause := apperr.Wrap(apperr.NotFound, errors.New("item cause"), "item")
+	directCauseErr := handlerResult(context.Background(), func(context.Context, testInput) (testOutput, error) {
+		return testOutput{}, directCause
+	})
+	if directCauseErr != error(directCause) { //nolint:errorlint // Direct *Error pointer identity must be preserved regardless of Cause.
+		t.Errorf("Handler returned %v (%T), want the original *Error %p", directCauseErr, directCauseErr, directCause)
 	}
 }
 
