@@ -8,10 +8,11 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,9 +68,24 @@ type redesignNetRequest struct {
 }
 
 type redesignNetLog struct {
-	mu    sync.Mutex
-	order []*redesignNetRequest
-	byID  map[network.RequestID]*redesignNetRequest
+	mu      sync.Mutex
+	order   []*redesignNetRequest
+	byID    map[network.RequestID]*redesignNetRequest
+	pending map[network.RequestID]struct{}
+	changed chan struct{}
+}
+
+func newRedesignNetLog() *redesignNetLog {
+	return &redesignNetLog{
+		byID:    make(map[network.RequestID]*redesignNetRequest),
+		pending: make(map[network.RequestID]struct{}),
+		changed: make(chan struct{}),
+	}
+}
+
+func (l *redesignNetLog) signalLocked() {
+	close(l.changed)
+	l.changed = make(chan struct{})
 }
 
 func (l *redesignNetLog) handle(ev any) {
@@ -84,6 +100,7 @@ func (l *redesignNetLog) handle(ev any) {
 		}
 		l.byID[event.RequestID] = request
 		l.order = append(l.order, request)
+		l.pending[event.RequestID] = struct{}{}
 	case *network.EventResponseReceived:
 		if request, ok := l.byID[event.RequestID]; ok {
 			request.Status = int(event.Response.Status)
@@ -91,7 +108,13 @@ func (l *redesignNetLog) handle(ev any) {
 				request.URL = event.Response.URL
 			}
 		}
+		delete(l.pending, event.RequestID)
+	case *network.EventLoadingFailed:
+		delete(l.pending, event.RequestID)
+	default:
+		return
 	}
+	l.signalLocked()
 }
 
 func (l *redesignNetLog) snapshot() []redesignNetRequest {
@@ -104,9 +127,40 @@ func (l *redesignNetLog) snapshot() []redesignNetRequest {
 	return out
 }
 
+func (l *redesignNetLog) waitFor(t *testing.T, timeout time.Duration, what string, match func([]redesignNetRequest, int) bool) []redesignNetRequest {
+	t.Helper()
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for {
+		l.mu.Lock()
+		out := make([]redesignNetRequest, 0, len(l.order))
+		for _, request := range l.order {
+			out = append(out, *request)
+		}
+		pending := len(l.pending)
+		changed := l.changed
+		l.mu.Unlock()
+		if match(out, pending) {
+			return out
+		}
+		select {
+		case <-changed:
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for %s; requests=%+v pending=%d", what, out, pending)
+		}
+	}
+}
+
+func (l *redesignNetLog) waitIdle(t *testing.T, timeout time.Duration, what string) []redesignNetRequest {
+	t.Helper()
+	return l.waitFor(t, timeout, what, func(requests []redesignNetRequest, pending int) bool {
+		return len(requests) > 0 && pending == 0
+	})
+}
+
 func redesignListenNetwork(t *testing.T, ctx context.Context) *redesignNetLog {
 	t.Helper()
-	log := &redesignNetLog{byID: make(map[network.RequestID]*redesignNetRequest)}
+	log := newRedesignNetLog()
 	if err := chromedp.Listen(ctx, log.handle); err != nil {
 		t.Fatalf("listening for redesign network requests: %v", err)
 	}
@@ -283,6 +337,11 @@ func redesignOpenPage(t *testing.T, base string, actions ...chromedp.Action[chro
 
 func redesignOpenPageWithNetwork(t *testing.T, base string, actions ...chromedp.Action[chromedp.Void]) (context.Context, *redesignNetLog) {
 	t.Helper()
+	return redesignOpenLocationWithNetwork(t, base, "/redesign/", actions...)
+}
+
+func redesignOpenLocationWithNetwork(t *testing.T, base, location string, actions ...chromedp.Action[chromedp.Void]) (context.Context, *redesignNetLog) {
+	t.Helper()
 	ctx := browser.New(t, browser.WithManualTimers())
 	if len(actions) > 0 {
 		if err := chromedp.Do(ctx, actions...); err != nil {
@@ -291,7 +350,7 @@ func redesignOpenPageWithNetwork(t *testing.T, base string, actions ...chromedp.
 	}
 	redesignAddInitScript(t, ctx, redesignIntegrationInitSource)
 	log := redesignListenNetwork(t, ctx)
-	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/redesign/")); err != nil {
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+location)); err != nil {
 		t.Fatalf("opening redesign page: %v", err)
 	}
 	return ctx, log
@@ -306,13 +365,23 @@ type redesignCSPViolation struct {
 
 func redesignAssertClean(t *testing.T, ctx context.Context) {
 	t.Helper()
-	violations := redesignEval[[]redesignCSPViolation](t, ctx, `window.__redesignCSPViolations || []`)
-	if len(violations) != 0 {
-		t.Errorf("redesign CSP violations = %+v, want none", violations)
+	capture := redesignEval[struct {
+		Initialized bool                   `json:"initialized"`
+		Violations  []redesignCSPViolation `json:"violations"`
+		Errors      []string               `json:"errors"`
+	}](t, ctx, `(() => ({
+		initialized: Array.isArray(window.__redesignCSPViolations) && Array.isArray(window.__redesignConsoleErrors),
+		violations: Array.isArray(window.__redesignCSPViolations) ? window.__redesignCSPViolations.slice() : [],
+		errors: Array.isArray(window.__redesignConsoleErrors) ? window.__redesignConsoleErrors.slice() : [],
+	}))()`)
+	if !capture.Initialized {
+		t.Fatal("redesign CSP or console capture was not initialized")
 	}
-	errors := redesignEval[[]string](t, ctx, `window.__redesignConsoleErrors || []`)
-	if len(errors) != 0 {
-		t.Errorf("redesign console errors = %v, want none", errors)
+	if len(capture.Violations) != 0 {
+		t.Errorf("redesign CSP violations = %+v, want none", capture.Violations)
+	}
+	if len(capture.Errors) != 0 {
+		t.Errorf("redesign console errors = %v, want none", capture.Errors)
 	}
 }
 
@@ -483,58 +552,62 @@ func redesignReadShell(t *testing.T, ctx context.Context) redesignShellState {
 	})()`)
 }
 
+func redesignCountResponses(requests []redesignNetRequest, suffix string, status int) int {
+	count := 0
+	for _, request := range requests {
+		if request.Status == status && strings.HasSuffix(request.URL, suffix) {
+			count++
+		}
+	}
+	return count
+}
+
+func redesignCountPageRequests(requests []redesignNetRequest) int {
+	count := 0
+	for _, request := range requests {
+		if strings.HasSuffix(request.URL, "/favicon.ico") {
+			continue
+		}
+		count++
+	}
+	return count
+}
+
 func redesignWaitForObserveResponses(t *testing.T, log *redesignNetLog, projects []string, timeout time.Duration) []redesignNetRequest {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
-		snapshot := log.snapshot()
+	return log.waitFor(t, timeout, "observe fleet/report responses for "+strings.Join(projects, ","), func(requests []redesignNetRequest, _ int) bool {
 		trains := map[string]int{}
 		reports := map[string]int{}
-		for _, request := range snapshot {
+		for _, request := range requests {
 			if request.Status != http.StatusOK {
 				continue
 			}
-			trainsEntry := strings.Index(request.URL, "/api/v1/observe/trains?project=")
-			if trainsEntry >= 0 {
-				project, err := urlQueryProject(request.URL)
-				if err == nil {
+			if strings.Contains(request.URL, "/api/v1/observe/trains?project=") {
+				if project, err := urlQueryProject(request.URL); err == nil {
 					trains[project]++
 				}
 			}
-			reportEntry := strings.Index(request.URL, "/api/v1/observe/report?project=")
-			if reportEntry >= 0 {
-				project, err := urlQueryProject(request.URL)
-				if err == nil {
+			if strings.Contains(request.URL, "/api/v1/observe/report?project=") {
+				if project, err := urlQueryProject(request.URL); err == nil {
 					reports[project]++
 				}
 			}
 		}
-		complete := true
 		for _, project := range projects {
 			if trains[project] == 0 || reports[project] == 0 {
-				complete = false
-				break
+				return false
 			}
 		}
-		if complete {
-			return snapshot
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for observe fleet/report responses for %v (fleet=%v report=%v, requests=%+v)",
-				projects, trains, reports, snapshot)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return true
+	})
 }
 
 func redesignWaitForObserveAttempts(t *testing.T, log *redesignNetLog, projects []string, timeout time.Duration) []redesignNetRequest {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
-		snapshot := log.snapshot()
+	return log.waitFor(t, timeout, "observe attempts for "+strings.Join(projects, ","), func(requests []redesignNetRequest, _ int) bool {
 		trains := map[string]bool{}
 		reports := map[string]bool{}
-		for _, request := range snapshot {
+		for _, request := range requests {
 			if request.Status == 0 {
 				continue
 			}
@@ -549,44 +622,32 @@ func redesignWaitForObserveAttempts(t *testing.T, log *redesignNetLog, projects 
 				}
 			}
 		}
-		complete := true
 		for _, project := range projects {
 			if !trains[project] || !reports[project] {
-				complete = false
-				break
+				return false
 			}
 		}
-		if complete {
-			return snapshot
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for observe attempts for %v: %+v", projects, snapshot)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return true
+	})
 }
 
 func redesignWaitDashboardQuery(t *testing.T, log *redesignNetLog, base, query string, timeout time.Duration) {
 	t.Helper()
 	want := base + "/api/v1/dashboard?" + query
-	deadline := time.Now().Add(timeout)
-	for {
-		for _, request := range log.snapshot() {
+	log.waitFor(t, timeout, "GET "+want, func(requests []redesignNetRequest, _ int) bool {
+		for _, request := range requests {
 			if request.URL == want && request.Status == http.StatusOK {
-				return
+				return true
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for GET %s; requests=%+v", want, log.snapshot())
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+		return false
+	})
 }
 
-func redesignObserveCounts(log *redesignNetLog, project string) (int, int) {
+func redesignObserveCountsFrom(requests []redesignNetRequest, project string) (int, int) {
 	fleet := 0
 	report := 0
-	for _, request := range log.snapshot() {
+	for _, request := range requests {
 		if request.Status == 0 {
 			continue
 		}
@@ -604,41 +665,16 @@ func redesignObserveCounts(log *redesignNetLog, project string) (int, int) {
 	return fleet, report
 }
 
-func redesignWaitObserveAtLeast(t *testing.T, log *redesignNetLog, project string, fleetWant, reportWant int, timeout time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
-		fleet, report := redesignObserveCounts(log, project)
-		if fleet >= fleetWant && report >= reportWant {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for observe %s fleet=%d report=%d, want at least %d/%d",
-				project, fleet, report, fleetWant, reportWant)
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+func redesignObserveCounts(log *redesignNetLog, project string) (int, int) {
+	return redesignObserveCountsFrom(log.snapshot(), project)
 }
 
-func redesignWaitNetworkQuiet(t *testing.T, log *redesignNetLog, quiet, timeout time.Duration) []redesignNetRequest {
+func redesignWaitObserveAtLeast(t *testing.T, log *redesignNetLog, project string, fleetWant, reportWant int, timeout time.Duration) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	last := len(log.snapshot())
-	stableSince := time.Now()
-	for {
-		current := len(log.snapshot())
-		if current != last {
-			last = current
-			stableSince = time.Now()
-		}
-		if time.Since(stableSince) >= quiet {
-			return log.snapshot()
-		}
-		if time.Now().After(deadline) {
-			return log.snapshot()
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	log.waitFor(t, timeout, fmt.Sprintf("observe %s fleet>=%d report>=%d", project, fleetWant, reportWant), func(requests []redesignNetRequest, _ int) bool {
+		fleet, report := redesignObserveCountsFrom(requests, project)
+		return fleet >= fleetWant && report >= reportWant
+	})
 }
 
 func urlQueryProject(raw string) (string, error) {
@@ -785,8 +821,9 @@ func TestRedesignIntegration(t *testing.T) {
 		redesignWaitStatus(t, ctx, 10*time.Second, "ok")
 		redesignWait(t, ctx, 10*time.Second, "project dropdown", `Boolean(document.querySelector("#projects select.project-select"))`)
 		redesignWaitForObserveResponses(t, log, redesignIntegrationProjects, 10*time.Second)
+		redesignWait(t, ctx, 10*time.Second, "document complete", `document.readyState === "complete"`)
 		redesignSettleFrames(t, ctx)
-		redesignWaitNetworkQuiet(t, log, 150*time.Millisecond, 5*time.Second)
+		log.waitIdle(t, 10*time.Second, "initial page load requests")
 
 		// Choose a project, switch to Work and pause before changing language.
 		redesignEval[bool](t, ctx, `(() => {
@@ -799,7 +836,9 @@ func TestRedesignIntegration(t *testing.T) {
 		redesignWaitDashboardQuery(t, log, base, "project=example%2Fapp", 10*time.Second)
 		redesignWaitObserveAtLeast(t, log, redesignIntegrationProject, 2, 2, 10*time.Second)
 		redesignWait(t, ctx, 10*time.Second, "selected project data", `document.getElementById("status")?.dataset.state === "ok" && document.title.startsWith("(1) ")`)
-		redesignWaitNetworkQuiet(t, log, 150*time.Millisecond, 5*time.Second)
+		log.waitFor(t, 10*time.Second, "selected project dashboard response", func(requests []redesignNetRequest, pending int) bool {
+			return pending == 0 && redesignCountResponses(requests, "/api/v1/dashboard?project=example%2Fapp", http.StatusOK) >= 1
+		})
 		redesignEval[bool](t, ctx, `(() => {
 			document.querySelector('#views [data-focus-key="nav:work"]').click();
 			document.getElementById("refresh-toggle").click();
@@ -809,8 +848,21 @@ func TestRedesignIntegration(t *testing.T) {
 		})()`)
 		redesignWait(t, ctx, 5*time.Second, "work view and pause", `window.location.search === "?project=example%2Fapp&view=work" && document.getElementById("refresh-toggle").getAttribute("aria-pressed") === "true"`)
 		redesignSettleFrames(t, ctx)
-		redesignWaitNetworkQuiet(t, log, 150*time.Millisecond, 5*time.Second)
+		log.waitIdle(t, 10*time.Second, "work view and pause requests")
+		// Scroll the document so the language switch can preserve its position.
+		redesignEval[bool](t, ctx, `(() => {
+			const spacer = document.createElement("div");
+			spacer.id = "redesign-scroll-spacer";
+			spacer.style.height = "2400px";
+			document.body.appendChild(spacer);
+			window.scrollTo(0, 360);
+			return true;
+		})()`)
+		redesignSettleFrames(t, ctx)
 		before := redesignReadShell(t, ctx)
+		if scrollY := redesignEval[float64](t, ctx, `window.scrollY`); scrollY != 360 {
+			t.Fatalf("scroll before language switch = %.1f, want 360", scrollY)
+		}
 		if before.StatusState != "paused" || before.StatusText != "Paused" ||
 			before.PausedPressed != "true" || before.PauseText != "Resume refresh" {
 			t.Fatalf("paused state before language switch = state %q text %q pressed %q label %q",
@@ -867,6 +919,9 @@ func TestRedesignIntegration(t *testing.T) {
 		if got := redesignEval[string](t, ctx, `document.activeElement?.getAttribute("data-focus-key") || ""`); got != "nav:work" {
 			t.Errorf("language switch lost focus: active key %q, want nav:work", got)
 		}
+		if scrollY := redesignEval[float64](t, ctx, `window.scrollY`); scrollY != 360 {
+			t.Errorf("language switch changed scroll position: %.1f, want 360", scrollY)
+		}
 
 		// Real API recorded titles and error-like text keep their exact strings
 		// while the same English words translate through explicit t() calls.
@@ -912,7 +967,9 @@ func TestRedesignIntegration(t *testing.T) {
 		}
 
 		// The direct dashboard fetch above is not a language-switch request.
-		redesignWaitNetworkQuiet(t, log, 150*time.Millisecond, 5*time.Second)
+		log.waitFor(t, 10*time.Second, "direct dashboard fetch response", func(requests []redesignNetRequest, pending int) bool {
+			return pending == 0 && redesignCountResponses(requests, "/api/v1/dashboard", http.StatusOK) >= 2
+		})
 		requestsBeforeEnglish := len(log.snapshot())
 		redesignEval[bool](t, ctx, `(() => {
 			document.querySelector('#language [data-focus-key="language:en"]').click();
@@ -920,6 +977,14 @@ func TestRedesignIntegration(t *testing.T) {
 		})()`)
 		redesignWait(t, ctx, 5*time.Second, "English header restored", `document.documentElement.lang === "en" && document.getElementById("status").textContent === "Paused"`)
 		redesignSettleFrames(t, ctx)
+		if scrollY := redesignEval[float64](t, ctx, `window.scrollY`); scrollY != 360 {
+			t.Errorf("language switch back changed scroll position: %.1f, want 360", scrollY)
+		}
+		redesignEval[bool](t, ctx, `(() => {
+			document.getElementById("redesign-scroll-spacer")?.remove();
+			window.scrollTo(0, 0);
+			return true;
+		})()`)
 		en := redesignReadShell(t, ctx)
 		if en.Lang != "en" || en.StatusState != "paused" || en.StatusText != "Paused" ||
 			en.PausedPressed != "true" || en.PauseText != "Resume refresh" ||
@@ -935,6 +1000,111 @@ func TestRedesignIntegration(t *testing.T) {
 		if got := len(log.snapshot()); got != requestsBeforeEnglish {
 			t.Errorf("return to English made %d new requests, want 0", got-requestsBeforeEnglish)
 		}
+		redesignAssertClean(t, ctx)
+	})
+
+	t.Run("real browser URL startup and history", func(t *testing.T) {
+		ctx, log := redesignOpenLocationWithNetwork(t, base,
+			"/redesign/?project=%20EXAMPLE%2FAPP%20&view=work&layout=plan",
+			redesignLanguageScript("en-US"),
+		)
+		redesignWait(t, ctx, 10*time.Second, "canonical URL startup shell", `(() => {
+			const select = document.querySelector("#projects select.project-select");
+			if (!select || select.value !== "example/app") return false;
+			const status = document.getElementById("status");
+			if (!status || status.dataset.state !== "ok") return false;
+			if (document.querySelector('#views [data-focus-key="nav:work"]')?.getAttribute("aria-current") !== "page") return false;
+			if (document.querySelector('#views [data-focus-key="nav:replay"]')?.getAttribute("href") !== "/replay/?project=example%2Fapp") return false;
+			if (document.title !== "(1) devflow Dashboard") return false;
+			return true;
+		})()`)
+		redesignWaitForObserveResponses(t, log, []string{redesignIntegrationProject}, 10*time.Second)
+		redesignWait(t, ctx, 10*time.Second, "document complete", `document.readyState === "complete"`)
+		redesignSettleFrames(t, ctx)
+		log.waitIdle(t, 10*time.Second, "URL startup requests")
+		requests := log.snapshot()
+		if got := redesignCountResponses(requests, "/api/v1/dashboard?project=EXAMPLE%2FAPP", http.StatusOK); got != 1 {
+			t.Errorf("initial mixed-case dashboard requests = %d, want 1; requests=%+v", got, requests)
+		}
+		if got := redesignCountResponses(requests, "/api/v1/observe/trains?project=example%2Fapp", http.StatusOK); got != 1 {
+			t.Errorf("canonical observe fleet requests = %d, want 1", got)
+		}
+		redesignEval[bool](t, ctx, `(() => { window.__redesignHistoryMarker = "kept"; return true; })()`)
+
+		// View navigation writes the canonical project name and drops the work layout.
+		redesignEval[bool](t, ctx, `(() => {
+			document.querySelector('#views [data-focus-key="nav:audit"]').click();
+			return true;
+		})()`)
+		redesignWait(t, ctx, 5*time.Second, "audit URL", `(() => {
+			const params = new URLSearchParams(window.location.search);
+			return params.get("project") === "example/app" && params.get("view") === "audit" && !params.has("layout") &&
+				document.querySelector('#views [data-focus-key="nav:audit"]')?.getAttribute("aria-current") === "page";
+		})()`)
+		if got := redesignEval[string](t, ctx, `window.__redesignHistoryMarker || ""`); got != "kept" {
+			t.Errorf("view navigation reloaded the document: marker %q, want kept", got)
+		}
+
+		// Browser history restores both view-only and project-changing entries in place.
+		redesignEval[bool](t, ctx, `(() => { window.history.back(); return true; })()`)
+		redesignWait(t, ctx, 5*time.Second, "history back to work plan", `(() => {
+			const params = new URLSearchParams(window.location.search);
+			return params.get("project") === " EXAMPLE/APP " && params.get("view") === "work" && params.get("layout") === "plan" &&
+				document.querySelector('#views [data-focus-key="nav:work"]')?.getAttribute("aria-current") === "page" &&
+				document.querySelector("#projects select.project-select")?.value === "example/app";
+		})()`)
+		if got := redesignEval[string](t, ctx, `window.__redesignHistoryMarker || ""`); got != "kept" {
+			t.Errorf("history back reloaded the document: marker %q, want kept", got)
+		}
+		redesignEval[bool](t, ctx, `(() => { window.history.forward(); return true; })()`)
+		redesignWait(t, ctx, 5*time.Second, "history forward to audit", `(() => {
+			const params = new URLSearchParams(window.location.search);
+			return params.get("project") === "example/app" && params.get("view") === "audit" &&
+				document.querySelector('#views [data-focus-key="nav:audit"]')?.getAttribute("aria-current") === "page";
+		})()`)
+
+		// Switch projects, then walk back and forward through real history.
+		redesignEval[bool](t, ctx, `(() => {
+			const select = document.querySelector("#projects select.project-select");
+			select.value = "example/web";
+			select.dispatchEvent(new Event("change", { bubbles: true }));
+			return true;
+		})()`)
+		redesignWait(t, ctx, 10*time.Second, "web project selection", `(() => {
+			const params = new URLSearchParams(window.location.search);
+			const status = document.getElementById("status");
+			return params.get("project") === "example/web" && params.get("view") === "audit" &&
+				document.querySelector("#projects select.project-select")?.value === "example/web" &&
+				status?.dataset.state === "ok" && document.title === "devflow Dashboard";
+		})()`)
+		redesignWaitForObserveResponses(t, log, []string{"example/web"}, 10*time.Second)
+		log.waitFor(t, 10*time.Second, "web project dashboard response", func(requests []redesignNetRequest, pending int) bool {
+			return pending == 0 && redesignCountResponses(requests, "/api/v1/dashboard?project=example%2Fweb", http.StatusOK) >= 1
+		})
+		redesignEval[bool](t, ctx, `(() => { window.history.back(); return true; })()`)
+		redesignWait(t, ctx, 10*time.Second, "history back to app audit", `(() => {
+			const params = new URLSearchParams(window.location.search);
+			const status = document.getElementById("status");
+			return params.get("project") === "example/app" && params.get("view") === "audit" &&
+				document.querySelector("#projects select.project-select")?.value === "example/app" &&
+				status?.dataset.state === "ok" && document.title === "(1) devflow Dashboard" &&
+				document.querySelector('#views [data-focus-key="nav:audit"]')?.getAttribute("aria-current") === "page";
+		})()`)
+		log.waitFor(t, 10*time.Second, "app project history back response", func(requests []redesignNetRequest, pending int) bool {
+			return pending == 0 && redesignCountResponses(requests, "/api/v1/dashboard?project=example%2Fapp", http.StatusOK) >= 1
+		})
+		redesignEval[bool](t, ctx, `(() => { window.history.forward(); return true; })()`)
+		redesignWait(t, ctx, 10*time.Second, "history forward to web audit", `(() => {
+			const params = new URLSearchParams(window.location.search);
+			const status = document.getElementById("status");
+			return params.get("project") === "example/web" && params.get("view") === "audit" &&
+				document.querySelector("#projects select.project-select")?.value === "example/web" &&
+				status?.dataset.state === "ok" && document.title === "devflow Dashboard";
+		})()`)
+		if got := redesignEval[string](t, ctx, `window.__redesignHistoryMarker || ""`); got != "kept" {
+			t.Errorf("history navigation reloaded the document: marker %q, want kept", got)
+		}
+		redesignSettleFrames(t, ctx)
 		redesignAssertClean(t, ctx)
 	})
 
@@ -1085,6 +1255,97 @@ func TestRedesignCSP(t *testing.T) {
 	ctx, log := redesignOpenPageWithNetwork(t, base, redesignLanguageScript("en-US"))
 	redesignWaitStatus(t, ctx, 10*time.Second, "ok")
 	redesignSettleFrames(t, ctx)
+
+	// Custom properties must update and clear through CSSOM without tripping
+	// the strict style-src policy.
+	vars := redesignEval[struct {
+		FirstOk      bool   `json:"firstOk"`
+		FirstChanged bool   `json:"firstChanged"`
+		SecondOk     bool   `json:"secondOk"`
+		SecondChange bool   `json:"secondChanged"`
+		InitialShare string `json:"initialShare"`
+		InitialTone  string `json:"initialTone"`
+		InitialFill  string `json:"initialFill"`
+		Share        string `json:"share"`
+		Tone         string `json:"tone"`
+		Fill         string `json:"fill"`
+		Computed     string `json:"computed"`
+		Violations   *int   `json:"violations"`
+	}](t, ctx, `(async () => {
+		const patch = await import("/redesign/patch.js");
+		const ui = await import("/shared/ui.js");
+		const root = document.createElement("div");
+		root.id = "redesign-csp-vars";
+		document.body.appendChild(root);
+		const store = patch.createUiStore();
+		const renderer = patch.createRenderer({ root: root, document: document, window: window });
+		const view = {
+			key: "csp-vars",
+			blocks(model) {
+				return [{
+					key: "bars",
+					signature: patch.stableSignature({ stage: model.stage, segments: model.segments }),
+					build: () => ui.h("section", { class: "progress", "data-stage": model.stage },
+						model.segments.map((segment) => ui.h("i", {
+							class: "progress-seg",
+							"data-render-key": "seg:" + segment.id,
+							vars: segment.vars,
+						}))),
+				}];
+			},
+		};
+		const context = { ui: store, locale: "en" };
+		const first = renderer.render(view, {
+			stage: "done",
+			segments: [
+				{ id: "a", vars: { "--share": "40", "--tone": "warn" } },
+				{ id: "b", vars: { "--share": "10" } },
+			],
+		}, context);
+		const node = root.querySelector('[data-render-key="seg:a"]');
+		const initial = {
+			share: node.style.getPropertyValue("--share"),
+			tone: node.style.getPropertyValue("--tone"),
+			fill: node.style.getPropertyValue("--fill"),
+		};
+		const second = renderer.render(view, {
+			stage: "warn",
+			segments: [
+				{ id: "a", vars: { "--share": "70", "--fill": "20%" } },
+				{ id: "b", vars: { "--share": "10" } },
+			],
+		}, context);
+		const result = {
+			firstOk: first.ok,
+			firstChanged: first.changed,
+			secondOk: second.ok,
+			secondChanged: second.changed,
+			initialShare: initial.share,
+			initialTone: initial.tone,
+			initialFill: initial.fill,
+			share: node.style.getPropertyValue("--share"),
+			tone: node.style.getPropertyValue("--tone"),
+			fill: node.style.getPropertyValue("--fill"),
+			computed: getComputedStyle(node).getPropertyValue("--share").trim(),
+			violations: Array.isArray(window.__redesignCSPViolations) ? window.__redesignCSPViolations.length : null,
+		};
+		root.remove();
+		return result;
+	})()`)
+	if !vars.FirstOk || !vars.FirstChanged || !vars.SecondOk || !vars.SecondChange {
+		t.Errorf("CSP vars render results = %+v, want both renders committed", vars)
+	}
+	if vars.InitialShare != "40" || vars.InitialTone != "warn" || vars.InitialFill != "" {
+		t.Errorf("initial CSP vars = share %q tone %q fill %q, want 40/warn/empty",
+			vars.InitialShare, vars.InitialTone, vars.InitialFill)
+	}
+	if vars.Share != "70" || vars.Tone != "" || vars.Fill != "20%" || vars.Computed != "70" {
+		t.Errorf("updated CSP vars = share %q tone %q fill %q computed %q, want 70/empty/20 percent/70",
+			vars.Share, vars.Tone, vars.Fill, vars.Computed)
+	}
+	if vars.Violations == nil || *vars.Violations != 0 {
+		t.Errorf("CSSOM vars render securitypolicyviolation count = %v, want 0", vars.Violations)
+	}
 	redesignAssertClean(t, ctx)
 	redesignAssertRequests(t, base, log.snapshot())
 }
@@ -1102,7 +1363,9 @@ func TestRedesignLegacyIsolation(t *testing.T) {
 		header string
 	}{
 		{"/", "index.html", redesignIntegrationCSP},
+		{"/app.js", "app.js", redesignIntegrationCSP},
 		{"/replay/", "replay/index.html", redesignIntegrationCSP},
+		{"/replay/app.js", "replay/app.js", redesignIntegrationCSP},
 		{"/redesign/", "redesign/index.html", redesignIntegrationCSP},
 	} {
 		status, headers, body := redesignHTTPGet(t, client, base+tc.path)
@@ -1121,7 +1384,11 @@ func TestRedesignLegacyIsolation(t *testing.T) {
 	}
 	for _, name := range []string{"index.html", "style.css", "app.js", "replay/index.html", "replay/style.css", "replay/app.js"} {
 		content := string(redesignEmbedded(t, name))
-		for _, forbidden := range []string{"/redesign/", "/shared/tokens.css", "/shared/base.css", "/shared/i18n.js", "boot.js"} {
+		for _, forbidden := range []string{
+			"/redesign/", "/shared/tokens.css", "/shared/base.css", "/shared/components.css",
+			"/shared/i18n.js", "/shared/locale-zh.js", "/shared/time.js", "/shared/ui.js",
+			"/shared/charts.js", "boot.js", "kernel.js", "model.js", "patch.js", "views.js",
+		} {
 			if strings.Contains(content, forbidden) {
 				t.Errorf("legacy asset %s references redesign marker %q", name, forbidden)
 			}
@@ -1153,7 +1420,12 @@ func TestRedesignLegacyIsolation(t *testing.T) {
 		legacyShell.SkipText != "Skip to content" {
 		t.Errorf("legacy homepage shell = %+v, want old controls only", legacyShell)
 	}
-	for _, request := range legacy.snapshot() {
+	legacyRequests := legacy.snapshot()
+	sawLegacyApp := false
+	for _, request := range legacyRequests {
+		if strings.HasSuffix(request.URL, "/app.js") && request.Status == http.StatusOK {
+			sawLegacyApp = true
+		}
 		if strings.Contains(request.URL, "/redesign/") {
 			t.Errorf("legacy homepage requested redesign asset %s", request.URL)
 		}
@@ -1165,6 +1437,9 @@ func TestRedesignLegacyIsolation(t *testing.T) {
 				t.Errorf("legacy homepage requested redesign asset %s", request.URL)
 			}
 		}
+	}
+	if !sawLegacyApp {
+		t.Errorf("legacy homepage did not load legacy app.js; requests=%+v", legacyRequests)
 	}
 	redesignAssertClean(t, ctx)
 
@@ -1187,53 +1462,100 @@ func TestRedesignLegacyIsolation(t *testing.T) {
 	if !replayShell.Project || replayShell.Back == "" || replayShell.Proto {
 		t.Errorf("legacy replay shell = %+v, want replay controls only", replayShell)
 	}
+	replayRequests := legacy.snapshot()
+	sawReplayApp := false
+	for _, request := range replayRequests {
+		if strings.HasSuffix(request.URL, "/replay/app.js") && request.Status == http.StatusOK {
+			sawReplayApp = true
+		}
+		if strings.Contains(request.URL, "/redesign/") {
+			t.Errorf("legacy replay page requested redesign asset %s", request.URL)
+		}
+	}
+	if !sawReplayApp {
+		t.Errorf("legacy replay page did not load replay/app.js; requests=%+v", replayRequests)
+	}
 	redesignAssertClean(t, ctx)
 }
 
-func redesignStaticServer(t *testing.T, block func(*http.Request) bool) (*httptest.Server, *atomic.Int32) {
+type redesignLoadCounter struct {
+	mu      sync.Mutex
+	count   int32
+	changed chan struct{}
+}
+
+func newRedesignLoadCounter() *redesignLoadCounter {
+	return &redesignLoadCounter{changed: make(chan struct{})}
+}
+
+func (l *redesignLoadCounter) Inc() {
+	l.mu.Lock()
+	l.count++
+	close(l.changed)
+	l.changed = make(chan struct{})
+	l.mu.Unlock()
+}
+
+func (l *redesignLoadCounter) Load() int32 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.count
+}
+
+func (l *redesignLoadCounter) Wait(t *testing.T, want int32) {
 	t.Helper()
-	index := redesignEmbedded(t, "redesign/index.html")
-	files := http.FileServerFS(dashboard.WebFS())
-	loads := &atomic.Int32{}
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	for {
+		l.mu.Lock()
+		got := l.count
+		changed := l.changed
+		l.mu.Unlock()
+		if got >= want {
+			return
+		}
+		select {
+		case <-changed:
+		case <-deadline.C:
+			t.Fatalf("redesign shell loads = %d, want at least %d", got, want)
+		}
+	}
+}
+
+func redesignBlockingProxy(t *testing.T, targetBase string, block func(*http.Request) bool) (*httptest.Server, *redesignLoadCounter) {
+	t.Helper()
+	target, err := url.Parse(targetBase)
+	if err != nil {
+		t.Fatalf("parsing proxy target %q: %v", targetBase, err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	director := proxy.Director
+	proxy.Director = func(request *http.Request) {
+		director(request)
+		request.Host = target.Host
+	}
+	loads := newRedesignLoadCounter()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", redesignIntegrationCSP)
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		switch {
-		case r.URL.Path == "/redesign":
-			target := "/redesign/"
-			if r.URL.RawQuery != "" {
-				target += "?" + r.URL.RawQuery
-			}
-			http.Redirect(w, r, target, http.StatusPermanentRedirect)
-			return
-		case r.URL.Path == "/redesign/":
-			loads.Add(1)
-			w.Header().Set("Cache-Control", "no-cache")
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write(index)
-			return
-		case block != nil && block(r):
+		if r.URL.Path == "/redesign/" {
+			loads.Inc()
+		}
+		if block != nil && block(r) {
 			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
-		case strings.HasPrefix(r.URL.Path, "/redesign/"):
-			relative := strings.TrimPrefix(r.URL.Path, "/redesign/")
-			info, err := fs.Stat(dashboard.WebFS(), "redesign/"+relative)
-			if relative == "" || err != nil || info.IsDir() {
-				http.NotFound(w, r)
-				return
-			}
 		}
-		files.ServeHTTP(w, r)
+		proxy.ServeHTTP(w, r)
 	}))
 	t.Cleanup(server.Close)
 	return server, loads
 }
 
+const redesignAppClockKey = "devflow.testkit.redesign.app-clock"
+
 func redesignInstallClock(initial time.Time) chromedp.Action[chromedp.Void] {
 	initialMillis := strconv.FormatInt(initial.UnixMilli(), 10)
 	source := fmt.Sprintf(`(() => {
-  const key = "devflow.testkit.redesign.app-clock";
+  const key = %s;
   const initial = %s;
   Date.now = () => {
     try {
@@ -1248,7 +1570,7 @@ func redesignInstallClock(initial time.Time) chromedp.Action[chromedp.Void] {
       return initial;
     }
   };
-})();`, initialMillis)
+})();`, jsString(redesignAppClockKey), initialMillis)
 	return chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
 		runNow := false
 		_, err := cdp.Call(ctx, target, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{
@@ -1259,28 +1581,35 @@ func redesignInstallClock(initial time.Time) chromedp.Action[chromedp.Void] {
 	})
 }
 
-func redesignWaitLoads(t *testing.T, loads *atomic.Int32, want int32) {
+func redesignAdvanceClock(t *testing.T, ctx context.Context, at *time.Time, d time.Duration) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if loads.Load() >= want {
-			return
+	*at = at.Add(d)
+	value := strconv.FormatInt(at.UnixMilli(), 10)
+	if !redesignEval[bool](t, ctx, fmt.Sprintf(`(() => {
+		try {
+			window.sessionStorage.setItem(%s, %s);
+			return true;
+		} catch (_) {
+			return false;
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("redesign shell loads = %d, want at least %d", loads.Load(), want)
-		}
-		time.Sleep(10 * time.Millisecond)
+	})()`, jsString(redesignAppClockKey), value)) {
+		t.Fatalf("failed to advance redesign clock to %d", at.UnixMilli())
+	}
+	if err := browser.Advance(ctx, d); err != nil {
+		t.Fatalf("advancing page timers by %v: %v", d, err)
 	}
 }
 
-func redesignAssertIncomplete(t *testing.T, ctx context.Context) {
+func redesignAssertIncomplete(t *testing.T, ctx context.Context, wantText string) {
 	t.Helper()
 	redesignWaitStatus(t, ctx, 10*time.Second, "incomplete")
 	info := redesignEval[struct {
-		State string `json:"state"`
-		Text  string `json:"text"`
-		Time  string `json:"time"`
-		Live  string `json:"live"`
+		State  string `json:"state"`
+		Text   string `json:"text"`
+		Time   string `json:"time"`
+		Live   string `json:"live"`
+		Role   string `json:"role"`
+		Atomic string `json:"atomic"`
 	}](t, ctx, `(() => {
 		const status = document.getElementById("status");
 		const time = document.getElementById("status-time");
@@ -1289,59 +1618,147 @@ func redesignAssertIncomplete(t *testing.T, ctx context.Context) {
 			text: status ? (status.textContent || "").trim() : "",
 			time: time ? time.textContent || "" : "",
 			live: status ? status.getAttribute("aria-live") || "" : "",
+			role: status ? status.getAttribute("role") || "" : "",
+			atomic: status ? status.getAttribute("aria-atomic") || "" : "",
 		};
 	})()`)
-	if info.State != "incomplete" || info.Text != redesignIntegrationIncomplete || info.Time != "" || info.Live != "polite" {
-		t.Errorf("incomplete status = %+v, want state incomplete with message and no age", info)
+	if info.State != "incomplete" || info.Text != wantText || info.Time != "" ||
+		info.Live != "polite" || info.Role != "status" || info.Atomic != "true" {
+		t.Errorf("incomplete status = %+v, want state incomplete with %q and no age", info, wantText)
 	}
 }
 
-// TestRedesignBoot verifies that blocking a module boot.js imports shows the
-// incomplete state and reloads at most once per 60 seconds.
-func TestRedesignBoot(t *testing.T) {
-	initial := time.UnixMilli(1_765_000_000_000)
-	server, loads := redesignStaticServer(t, func(r *http.Request) bool {
-		return r.URL.Path == "/redesign/kernel.js"
-	})
+func redesignBootContext(t *testing.T, initial time.Time, actions ...chromedp.Action[chromedp.Void]) (context.Context, *redesignNetLog) {
+	t.Helper()
 	ctx := browser.New(t, browser.WithManualTimers())
-	if err := chromedp.Do(ctx, redesignInstallClock(initial)); err != nil {
-		t.Fatalf("installing redesign clock: %v", err)
+	steps := append([]chromedp.Action[chromedp.Void]{redesignInstallClock(initial)}, actions...)
+	if err := chromedp.Do(ctx, steps...); err != nil {
+		t.Fatalf("installing redesign boot page scripts: %v", err)
 	}
 	redesignAddInitScript(t, ctx, redesignIntegrationInitSource)
-	if _, err := chromedp.Run(ctx, chromedp.Navigate(server.URL+"/redesign/")); err != nil {
-		t.Fatalf("opening redesigned page with blocked kernel: %v", err)
-	}
-	redesignWaitLoads(t, loads, 2)
-	redesignAssertIncomplete(t, ctx)
-	stored := redesignEval[string](t, ctx, fmt.Sprintf(`window.sessionStorage.getItem(%s) || ""`, jsString(redesignIntegrationReloadKey)))
-	if stored != strconv.FormatInt(initial.UnixMilli(), 10) {
-		t.Errorf("stored reload timestamp = %q, want %d", stored, initial.UnixMilli())
-	}
-	if got := loads.Load(); got != 2 {
-		t.Fatalf("loads after first automatic reload = %d, want 2", got)
-	}
-	if err := browser.Advance(ctx, 59*time.Second); err != nil {
-		t.Fatalf("advancing 59 seconds: %v", err)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if got := loads.Load(); got != 2 {
-		t.Fatalf("page reloaded inside the 60 second interval: loads = %d, want 2", got)
-	}
-	if err := browser.Advance(ctx, time.Second); err != nil {
-		t.Fatalf("advancing to 60 seconds: %v", err)
-	}
-	redesignWaitLoads(t, loads, 3)
-	redesignAssertIncomplete(t, ctx)
-	if err := browser.Advance(ctx, 59*time.Second); err != nil {
-		t.Fatalf("advancing another 59 seconds: %v", err)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if got := loads.Load(); got != 3 {
-		t.Fatalf("page reloaded again inside the next 60 second interval: loads = %d, want 3", got)
-	}
-	redesignAssertClean(t, ctx)
+	return ctx, redesignListenNetwork(t, ctx)
 }
 
+// TestRedesignBoot verifies that the real host shell shows the incomplete
+// state and reloads at most once per 60 seconds when a boot module is blocked,
+// including localized messages and an i18n import failure.
+func TestRedesignBoot(t *testing.T) {
+	h := redesignHarness(t, false)
+	client := &http.Client{Timeout: 10 * time.Second}
+	initial := time.UnixMilli(1_765_000_000_000)
+
+	t.Run("real host shell and reload throttle", func(t *testing.T) {
+		server, loads := redesignBlockingProxy(t, h.URL(), func(r *http.Request) bool {
+			return r.URL.Path == "/redesign/kernel.js"
+		})
+		status, headers, body := redesignHTTPGet(t, client, h.URL()+"/redesign/")
+		if status != http.StatusOK {
+			t.Fatalf("GET /redesign/ through real host = %d, want 200", status)
+		}
+		if string(body) != string(redesignEmbedded(t, "redesign/index.html")) {
+			t.Error("GET /redesign/ through real host did not return the embedded shell")
+		}
+		if got := headers.Get("Content-Security-Policy"); got != redesignIntegrationCSP {
+			t.Errorf("GET /redesign/ Content-Security-Policy = %q, want %q", got, redesignIntegrationCSP)
+		}
+		if got := headers.Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Errorf("GET /redesign/ X-Content-Type-Options = %q, want nosniff", got)
+		}
+		if got := headers.Get("Cache-Control"); got != "no-cache" {
+			t.Errorf("GET /redesign/ Cache-Control = %q, want no-cache", got)
+		}
+
+		ctx, _ := redesignBootContext(t, initial)
+		if _, err := chromedp.Run(ctx, chromedp.Navigate(server.URL+"/redesign/")); err != nil {
+			t.Fatalf("opening redesign page with blocked kernel: %v", err)
+		}
+		loads.Wait(t, 2)
+		redesignAssertIncomplete(t, ctx, redesignIntegrationIncomplete)
+		stored := redesignEval[string](t, ctx, fmt.Sprintf(`window.sessionStorage.getItem(%s) || ""`, jsString(redesignIntegrationReloadKey)))
+		if stored != strconv.FormatInt(initial.UnixMilli(), 10) {
+			t.Errorf("stored reload timestamp = %q, want %d", stored, initial.UnixMilli())
+		}
+		if got := loads.Load(); got != 2 {
+			t.Fatalf("loads after first automatic reload = %d, want 2", got)
+		}
+
+		at := initial
+		redesignAdvanceClock(t, ctx, &at, 59*time.Second)
+		if got := loads.Load(); got != 2 {
+			t.Fatalf("page reloaded inside the 60 second interval: loads = %d, want 2", got)
+		}
+		if stored := redesignEval[string](t, ctx, fmt.Sprintf(`window.sessionStorage.getItem(%s) || ""`, jsString(redesignIntegrationReloadKey))); stored != strconv.FormatInt(initial.UnixMilli(), 10) {
+			t.Errorf("stored reload timestamp inside interval = %q, want %d", stored, initial.UnixMilli())
+		}
+		redesignAdvanceClock(t, ctx, &at, time.Second)
+		loads.Wait(t, 3)
+		redesignAssertIncomplete(t, ctx, redesignIntegrationIncomplete)
+		if stored := redesignEval[string](t, ctx, fmt.Sprintf(`window.sessionStorage.getItem(%s) || ""`, jsString(redesignIntegrationReloadKey))); stored != strconv.FormatInt(at.UnixMilli(), 10) {
+			t.Errorf("stored reload timestamp after scheduled reload = %q, want current clock %d", stored, at.UnixMilli())
+		}
+		if got := loads.Load(); got != 3 {
+			t.Fatalf("loads after second automatic reload = %d, want 3", got)
+		}
+
+		redesignAdvanceClock(t, ctx, &at, 59*time.Second)
+		if got := loads.Load(); got != 3 {
+			t.Fatalf("page reloaded again inside the next 60 second interval: loads = %d, want 3", got)
+		}
+		redesignAdvanceClock(t, ctx, &at, time.Second)
+		loads.Wait(t, 4)
+		redesignAssertIncomplete(t, ctx, redesignIntegrationIncomplete)
+		if stored := redesignEval[string](t, ctx, fmt.Sprintf(`window.sessionStorage.getItem(%s) || ""`, jsString(redesignIntegrationReloadKey))); stored != strconv.FormatInt(at.UnixMilli(), 10) {
+			t.Errorf("stored reload timestamp after third reload = %q, want current clock %d", stored, at.UnixMilli())
+		}
+		redesignAssertClean(t, ctx)
+	})
+
+	t.Run("localized incomplete message", func(t *testing.T) {
+		server, loads := redesignBlockingProxy(t, h.URL(), func(r *http.Request) bool {
+			return r.URL.Path == "/redesign/kernel.js"
+		})
+		ctx, _ := redesignBootContext(t, initial, redesignStoredLocaleScript("zh"))
+		if _, err := chromedp.Run(ctx, chromedp.Navigate(server.URL+"/redesign/")); err != nil {
+			t.Fatalf("opening redesigned page with blocked kernel: %v", err)
+		}
+		loads.Wait(t, 2)
+		redesignAssertIncomplete(t, ctx, "页面文件未完整加载，将自动重新载入")
+		if got := redesignEval[string](t, ctx, `document.documentElement.lang`); got != "zh-CN" {
+			t.Errorf("html lang after localized boot failure = %q, want zh-CN", got)
+		}
+		redesignAssertClean(t, ctx)
+	})
+
+	t.Run("i18n import failure falls back to English", func(t *testing.T) {
+		server, loads := redesignBlockingProxy(t, h.URL(), func(r *http.Request) bool {
+			return r.URL.Path == "/shared/i18n.js"
+		})
+		ctx, _ := redesignBootContext(t, initial)
+		if _, err := chromedp.Run(ctx, chromedp.Navigate(server.URL+"/redesign/")); err != nil {
+			t.Fatalf("opening redesigned page with blocked i18n: %v", err)
+		}
+		loads.Wait(t, 2)
+		redesignAssertIncomplete(t, ctx, redesignIntegrationIncomplete)
+		if got := redesignEval[string](t, ctx, `document.documentElement.lang`); got != "en" {
+			t.Errorf("html lang when i18n fails to load = %q, want en", got)
+		}
+		if stored := redesignEval[string](t, ctx, fmt.Sprintf(`window.sessionStorage.getItem(%s) || ""`, jsString(redesignIntegrationReloadKey))); stored != strconv.FormatInt(initial.UnixMilli(), 10) {
+			t.Errorf("stored reload timestamp when i18n fails = %q, want %d", stored, initial.UnixMilli())
+		}
+		if got := loads.Load(); got != 2 {
+			t.Fatalf("loads when i18n fails = %d, want 2", got)
+		}
+		at := initial
+		redesignAdvanceClock(t, ctx, &at, 59*time.Second)
+		if got := loads.Load(); got != 2 {
+			t.Fatalf("page reloaded inside interval when i18n fails: loads = %d, want 2", got)
+		}
+		redesignAdvanceClock(t, ctx, &at, time.Second)
+		loads.Wait(t, 3)
+		redesignAssertIncomplete(t, ctx, redesignIntegrationIncomplete)
+		redesignAssertClean(t, ctx)
+	})
+}
 func redesignEmulateMedia(t *testing.T, ctx context.Context, feature, value string) {
 	t.Helper()
 	action := chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
@@ -1397,9 +1814,70 @@ func TestRedesignAccessibility(t *testing.T) {
 	if len(shell.DemoControls) != 0 {
 		t.Errorf("demo controls = %v", shell.DemoControls)
 	}
+	semantics := redesignEval[struct {
+		ProjectsTag    string `json:"projectsTag"`
+		ProjectsLabel  string `json:"projectsLabel"`
+		ViewsLabel     string `json:"viewsLabel"`
+		LanguageRole   string `json:"languageRole"`
+		LanguageLabel  string `json:"languageLabel"`
+		RefreshRole    string `json:"refreshRole"`
+		RefreshLabel   string `json:"refreshLabel"`
+		SelectLabel    string `json:"selectLabel"`
+		TogglePressed  string `json:"togglePressed"`
+		ToggleText     string `json:"toggleText"`
+		StatusRole     string `json:"statusRole"`
+		StatusLive     string `json:"statusLive"`
+		StatusAtomic   string `json:"statusAtomic"`
+		StatusTimeLive string `json:"statusTimeLive"`
+		CurrentKey     string `json:"currentKey"`
+	}](t, ctx, `(() => {
+		const projectsNav = document.getElementById("projects");
+		const language = document.getElementById("language");
+		const refresh = document.querySelector(".refresh-controls");
+		const select = document.querySelector("#projects select.project-select");
+		const toggle = document.getElementById("refresh-toggle");
+		const status = document.getElementById("status");
+		const time = document.getElementById("status-time");
+		const current = document.querySelector('#views [aria-current="page"]');
+		return {
+			projectsTag: projectsNav ? projectsNav.tagName.toLowerCase() : "",
+			projectsLabel: projectsNav ? projectsNav.getAttribute("aria-label") || "" : "",
+			viewsLabel: document.getElementById("views")?.getAttribute("aria-label") || "",
+			languageRole: language ? language.getAttribute("role") || "" : "",
+			languageLabel: language ? language.getAttribute("aria-label") || "" : "",
+			refreshRole: refresh ? refresh.getAttribute("role") || "" : "",
+			refreshLabel: refresh ? refresh.getAttribute("aria-label") || "" : "",
+			selectLabel: select ? select.getAttribute("aria-label") || "" : "",
+			togglePressed: toggle ? toggle.getAttribute("aria-pressed") || "" : "",
+			toggleText: toggle ? (toggle.textContent || "").trim() : "",
+			statusRole: status ? status.getAttribute("role") || "" : "",
+			statusLive: status ? status.getAttribute("aria-live") || "" : "",
+			statusAtomic: status ? status.getAttribute("aria-atomic") || "" : "",
+			statusTimeLive: time ? time.getAttribute("aria-live") || "" : "",
+			currentKey: current ? current.getAttribute("data-focus-key") || "" : "",
+		};
+	})()`)
+	if semantics.ProjectsTag != "nav" || semantics.ProjectsLabel != "Projects" ||
+		semantics.ViewsLabel != "Views" ||
+		semantics.LanguageRole != "group" || semantics.LanguageLabel != "Language" ||
+		semantics.RefreshRole != "group" || semantics.RefreshLabel != "Refresh controls" ||
+		semantics.SelectLabel != "Project" ||
+		semantics.TogglePressed != "false" || semantics.ToggleText != "Pause refresh" ||
+		semantics.StatusRole != "status" || semantics.StatusLive != "polite" ||
+		semantics.StatusAtomic != "true" || semantics.StatusTimeLive != "off" ||
+		semantics.CurrentKey != "nav:now" {
+		t.Errorf("screen reader semantics = %+v", semantics)
+	}
+	redesignAssertHeaderWidths(t, ctx, []string{
+		"project-select", "nav:now", "nav:work", "nav:audit", "nav:stats", "nav:replay",
+		"refresh-toggle", "refresh-now", "language:en", "language:zh",
+	})
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 900)); err != nil {
+		t.Fatalf("restoring redesign viewport: %v", err)
+	}
 
 	// Keyboard activation of the skip link.
-	redesignEval[bool](t, ctx, `(() => { if (document.activeElement?.blur) document.activeElement.blur(); return true; })()`)
+	redesignFocusStart(t, ctx)
 	if _, err := chromedp.Run(ctx, chromedp.KeyEvent("\t")); err != nil {
 		t.Fatalf("pressing Tab: %v", err)
 	}
@@ -1428,7 +1906,7 @@ func TestRedesignAccessibility(t *testing.T) {
 		t.Fatalf("first Tab stop = %+v, want visible focus-visible skip link", skip)
 	}
 	redesignWaitForObserveAttempts(t, log, redesignIntegrationProjects, 10*time.Second)
-	beforeRequests := redesignWaitNetworkQuiet(t, log, 150*time.Millisecond, 5*time.Second)
+	beforeRequests := log.waitIdle(t, 10*time.Second, "accessibility initial requests")
 	if _, err := chromedp.Run(ctx, chromedp.KeyEvent("\r")); err != nil {
 		t.Fatalf("activating skip link: %v", err)
 	}
@@ -1524,6 +2002,365 @@ func TestRedesignAccessibility(t *testing.T) {
 	if !strings.Contains(baseCSS, ":focus-visible") || !strings.Contains(baseCSS, "prefers-reduced-motion: reduce") {
 		t.Error("shared/base.css lacks focus-visible or reduced-motion rules")
 	}
+	redesignAssertClean(t, ctx)
+}
+
+type redesignHeaderLayout struct {
+	DocumentOverflow bool     `json:"documentOverflow"`
+	HeaderOverflow   bool     `json:"headerOverflow"`
+	TopbarWrap       string   `json:"topbarWrap"`
+	HeaderHeight     float64  `json:"headerHeight"`
+	CenterSpread     float64  `json:"centerSpread"`
+	ProjectIssues    []string `json:"projectIssues"`
+	ControlIssues    []string `json:"controlIssues"`
+}
+
+type redesignFocusControl struct {
+	Key          string    `json:"key"`
+	FocusVisible bool      `json:"focusVisible"`
+	OutlineStyle string    `json:"outlineStyle"`
+	OutlineWidth float64   `json:"outlineWidth"`
+	OutlineColor string    `json:"outlineColor"`
+	Rect         []float64 `json:"rect"`
+	Clipped      string    `json:"clipped"`
+}
+
+func redesignFocusStart(t *testing.T, ctx context.Context) {
+	t.Helper()
+	ok := redesignEval[bool](t, ctx, `(() => {
+		if (document.activeElement && typeof document.activeElement.blur === "function") {
+			document.activeElement.blur();
+		}
+		const body = document.body;
+		const previous = body.getAttribute("tabindex");
+		body.setAttribute("tabindex", "-1");
+		body.focus();
+		if (previous === null) {
+			body.removeAttribute("tabindex");
+		} else {
+			body.setAttribute("tabindex", previous);
+		}
+		return document.activeElement === body;
+	})()`)
+	if !ok {
+		t.Fatal("failed to move focus to document body")
+	}
+}
+
+func redesignTabHeaderControls(t *testing.T, ctx context.Context, count int) []redesignFocusControl {
+	t.Helper()
+	redesignFocusStart(t, ctx)
+	out := make([]redesignFocusControl, 0, count)
+	for step := 0; step < count+4 && len(out) < count; step++ {
+		if _, err := chromedp.Run(ctx, chromedp.KeyEvent("	")); err != nil {
+			t.Fatalf("pressing Tab: %v", err)
+		}
+		info := redesignEval[redesignFocusControl](t, ctx, `(() => {
+			const element = document.activeElement;
+			if (!element) return { key: "" };
+			const style = getComputedStyle(element);
+			const rect = element.getBoundingClientRect();
+			let clipped = "";
+			let ancestor = element.parentElement;
+			while (ancestor && ancestor !== document.body) {
+				const ancestorStyle = getComputedStyle(ancestor);
+				const clipping = ["hidden", "auto", "scroll", "clip"];
+				if (clipping.includes(ancestorStyle.overflowX) || clipping.includes(ancestorStyle.overflowY)) {
+					clipped = (ancestor.className || ancestor.tagName || "").toString();
+					break;
+				}
+				ancestor = ancestor.parentElement;
+			}
+			return {
+				key: element.getAttribute("data-focus-key") || "",
+				focusVisible: element.matches(":focus-visible"),
+				outlineStyle: style.outlineStyle,
+				outlineWidth: parseFloat(style.outlineWidth) || 0,
+				outlineColor: style.outlineColor,
+				rect: [rect.left, rect.top, rect.right, rect.bottom],
+				clipped,
+			};
+		})()`)
+		if info.Key == "skip-link" {
+			continue
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
+func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys []string) {
+	t.Helper()
+	for _, width := range []int{360, 400, 820, 1100, 1440} {
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
+			t.Fatalf("setting viewport %d: %v", width, err)
+		}
+		redesignSettleFrames(t, ctx)
+		layout := redesignEval[redesignHeaderLayout](t, ctx, `(() => {
+			const header = document.querySelector("header.topbar");
+			const clippingAncestor = (element) => {
+				let ancestor = element.parentElement;
+				const clipping = ["hidden", "auto", "scroll", "clip"];
+				while (ancestor && ancestor !== header) {
+					const style = getComputedStyle(ancestor);
+					if (clipping.includes(style.overflowX) || clipping.includes(style.overflowY)) {
+						return (ancestor.className || ancestor.tagName || "").toString();
+					}
+					ancestor = ancestor.parentElement;
+				}
+				return "";
+			};
+			const issueFor = (element) => {
+				const label = element.getAttribute("data-focus-key") || element.tagName.toLowerCase();
+				const rect = element.getBoundingClientRect();
+				if (rect.width <= 0 || rect.height <= 0 ||
+					rect.left < 4 || rect.right > window.innerWidth - 4 ||
+					rect.top < 4 || rect.bottom > window.innerHeight - 4) {
+					return "rect:" + label + ":" + JSON.stringify([rect.left, rect.top, rect.right, rect.bottom]);
+				}
+				const clipped = clippingAncestor(element);
+				if (clipped !== "") {
+					return "clip:" + label + ":" + clipped;
+				}
+				return "";
+			};
+			const projectIssues = [];
+			for (const element of Array.from(document.querySelectorAll("#projects a, #projects select"))) {
+				const issue = issueFor(element);
+				if (issue !== "") projectIssues.push(issue);
+			}
+			const controlIssues = [];
+			for (const element of Array.from(document.querySelectorAll("#projects a, #projects select, #views a, #refresh-toggle, #refresh-now, #language button"))) {
+				const issue = issueFor(element);
+				if (issue !== "") controlIssues.push(issue);
+			}
+			const style = getComputedStyle(header);
+			const visibleChildren = Array.from(header.children).filter((child) => child.offsetParent !== null);
+			const centers = visibleChildren.map((child) => {
+				const rect = child.getBoundingClientRect();
+				return rect.top + rect.height / 2;
+			});
+			const spread = centers.length > 0 ? Math.max(0, Math.max(...centers) - Math.min(...centers)) : 0;
+			return {
+				documentOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+				headerOverflow: header.scrollWidth > header.clientWidth + 1,
+				topbarWrap: style.flexWrap,
+				headerHeight: header.getBoundingClientRect().height,
+				centerSpread: spread,
+				projectIssues,
+				controlIssues,
+			};
+		})()`)
+		if layout.DocumentOverflow || layout.HeaderOverflow {
+			t.Errorf("width %d overflow: document %t header %t", width, layout.DocumentOverflow, layout.HeaderOverflow)
+		}
+		if len(layout.ProjectIssues) != 0 {
+			t.Errorf("width %d project link/select clipping: %v", width, layout.ProjectIssues)
+		}
+		if len(layout.ControlIssues) != 0 {
+			t.Errorf("width %d header control clipping: %v", width, layout.ControlIssues)
+		}
+		if width >= 820 {
+			if layout.TopbarWrap != "nowrap" || layout.CenterSpread > 8 || layout.HeaderHeight > 64 {
+				t.Errorf("width %d topbar = wrap %q spread %.1f height %.1f, want single line",
+					width, layout.TopbarWrap, layout.CenterSpread, layout.HeaderHeight)
+			}
+		} else if layout.TopbarWrap != "wrap" {
+			t.Errorf("width %d topbar wrap = %q, want wrap at narrow widths", width, layout.TopbarWrap)
+		}
+		wantKeys := expectedKeys
+		if width >= 820 {
+			wantKeys = append([]string{"brand"}, expectedKeys...)
+		}
+		focus := redesignTabHeaderControls(t, ctx, len(wantKeys))
+		if len(focus) != len(wantKeys) {
+			t.Errorf("width %d header focus count = %d, want %d; got %+v", width, len(focus), len(wantKeys), focus)
+			continue
+		}
+		for index, want := range wantKeys {
+			got := focus[index]
+			if got.Key != want {
+				t.Errorf("width %d header focus %d = %q, want %q", width, index, got.Key, want)
+				continue
+			}
+			if !got.FocusVisible || got.OutlineStyle == "none" || got.OutlineStyle == "" ||
+				got.OutlineWidth < 2 || got.OutlineColor == "" || got.OutlineColor == "transparent" ||
+				got.OutlineColor == "rgba(0, 0, 0, 0)" {
+				t.Errorf("width %d focus outline for %s = visible %t style %q width %.1f color %q",
+					width, got.Key, got.FocusVisible, got.OutlineStyle, got.OutlineWidth, got.OutlineColor)
+			}
+			if len(got.Rect) != 4 || got.Rect[0] < 4 || got.Rect[2] > float64(width)-4 ||
+				got.Rect[1] < 4 || got.Rect[3] > 896 {
+				t.Errorf("width %d focused control %s rect = %v, want inside viewport", width, got.Key, got.Rect)
+			}
+			if got.Clipped != "" {
+				t.Errorf("width %d focused control %s clipped by %q", width, got.Key, got.Clipped)
+			}
+		}
+	}
+}
+
+// TestRedesignProjectLinksKeyboard verifies the real page with project links:
+// header layout at all required widths, keyboard focus outlines and activation
+// of project, view, refresh and language controls, and screen reader state.
+func TestRedesignProjectLinksKeyboard(t *testing.T) {
+	h := redesignHarness(t, false, "example/api", "example/app", "example/web")
+	base := h.URL()
+	ctx, log := redesignOpenPageWithNetwork(t, base, redesignLanguageScript("en-US"))
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 900)); err != nil {
+		t.Fatalf("setting redesign viewport: %v", err)
+	}
+	redesignWaitStatus(t, ctx, 10*time.Second, "ok")
+	redesignWait(t, ctx, 10*time.Second, "project links", `document.querySelectorAll("#projects a").length === 4`)
+	projects := []string{"example/api", "example/app", "example/web"}
+	redesignWaitForObserveAttempts(t, log, projects, 10*time.Second)
+	redesignWait(t, ctx, 10*time.Second, "document complete", `document.readyState === "complete"`)
+	redesignSettleFrames(t, ctx)
+	log.waitIdle(t, 10*time.Second, "project links initial requests")
+
+	links := redesignEval[struct {
+		Keys    []string `json:"keys"`
+		AllHref string   `json:"allHref"`
+		Current string   `json:"current"`
+		Select  bool     `json:"select"`
+	}](t, ctx, `(() => {
+		const anchors = Array.from(document.querySelectorAll("#projects a"));
+		const current = anchors.find((node) => node.getAttribute("aria-current") === "page");
+		return {
+			keys: anchors.map((node) => node.getAttribute("data-focus-key") || ""),
+			allHref: anchors[0]?.getAttribute("href") || "",
+			current: current?.getAttribute("data-focus-key") || "",
+			select: Boolean(document.querySelector("#projects select")),
+		};
+	})()`)
+	wantKeys := []string{"project:all", "project:example/api", "project:example/app", "project:example/web"}
+	if strings.Join(links.Keys, "|") != strings.Join(wantKeys, "|") || links.AllHref != "./" ||
+		links.Current != "project:all" || links.Select {
+		t.Errorf("project links = %+v, want keys %v with all current and no select", links, wantKeys)
+	}
+
+	redesignAssertHeaderWidths(t, ctx, []string{
+		"project:all", "project:example/api", "project:example/app", "project:example/web",
+		"nav:now", "nav:work", "nav:audit", "nav:stats", "nav:replay",
+		"refresh-toggle", "refresh-now", "language:en", "language:zh",
+	})
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 900)); err != nil {
+		t.Fatalf("restoring redesign viewport: %v", err)
+	}
+
+	// Activate a project link with Enter; focus and canonical URL update.
+	fleetBefore, reportBefore := redesignObserveCounts(log, "example/web")
+	redesignEval[bool](t, ctx, `(() => {
+		document.querySelector('#projects [data-focus-key="project:example/web"]').focus();
+		return document.activeElement?.getAttribute("data-focus-key") === "project:example/web";
+	})()`)
+	if _, err := chromedp.Run(ctx, chromedp.KeyEvent("\r")); err != nil {
+		t.Fatalf("activating project link: %v", err)
+	}
+	redesignWait(t, ctx, 10*time.Second, "keyboard project switch", `(() => {
+		const params = new URLSearchParams(window.location.search);
+		return params.get("project") === "example/web" && document.getElementById("status")?.dataset.state === "ok" &&
+			document.querySelector('#projects [data-focus-key="project:example/web"]')?.getAttribute("aria-current") === "page" &&
+			document.activeElement?.getAttribute("data-focus-key") === "project:example/web";
+	})()`)
+	log.waitFor(t, 10*time.Second, "keyboard project dashboard response", func(requests []redesignNetRequest, pending int) bool {
+		return pending == 0 && redesignCountResponses(requests, "/api/v1/dashboard?project=example%2Fweb", http.StatusOK) >= 1
+	})
+	log.waitFor(t, 10*time.Second, "keyboard project observe attempts", func(requests []redesignNetRequest, pending int) bool {
+		if pending != 0 {
+			return false
+		}
+		fleet, report := 0, 0
+		for _, request := range requests {
+			if request.Status == 0 {
+				continue
+			}
+			if strings.Contains(request.URL, "/api/v1/observe/trains?project=") {
+				if project, err := urlQueryProject(request.URL); err == nil && project == "example/web" {
+					fleet++
+				}
+			}
+			if strings.Contains(request.URL, "/api/v1/observe/report?project=") {
+				if project, err := urlQueryProject(request.URL); err == nil && project == "example/web" {
+					report++
+				}
+			}
+		}
+		return fleet > fleetBefore && report > reportBefore
+	})
+
+	// Activate a view tab with Enter without fetching new data.
+	dashboardBefore := redesignCountPageRequests(log.snapshot())
+	redesignEval[bool](t, ctx, `(() => {
+		document.querySelector('#views [data-focus-key="nav:audit"]').focus();
+		return true;
+	})()`)
+	if _, err := chromedp.Run(ctx, chromedp.KeyEvent("\r")); err != nil {
+		t.Fatalf("activating view tab: %v", err)
+	}
+	redesignWait(t, ctx, 5*time.Second, "keyboard view switch", `(() => {
+		const params = new URLSearchParams(window.location.search);
+		return params.get("project") === "example/web" && params.get("view") === "audit" &&
+			document.querySelector('#views [data-focus-key="nav:audit"]')?.getAttribute("aria-current") === "page" &&
+			document.activeElement?.getAttribute("data-focus-key") === "nav:audit";
+	})()`)
+	redesignSettleFrames(t, ctx)
+	log.waitIdle(t, 10*time.Second, "keyboard view switch requests")
+	if got := redesignCountPageRequests(log.snapshot()); got != dashboardBefore {
+		t.Errorf("keyboard view switch made %d new requests, want 0", got-dashboardBefore)
+	}
+
+	// Toggle refresh with Space and verify pressed/status updates.
+	redesignEval[bool](t, ctx, `(() => {
+		document.getElementById("refresh-toggle").focus();
+		return document.activeElement?.id === "refresh-toggle";
+	})()`)
+	if _, err := chromedp.Run(ctx, chromedp.KeyEvent(" ")); err != nil {
+		t.Fatalf("pausing refresh with Space: %v", err)
+	}
+	redesignWait(t, ctx, 5*time.Second, "keyboard pause", `document.getElementById("refresh-toggle").getAttribute("aria-pressed") === "true" &&
+		document.getElementById("status").dataset.state === "paused" && document.getElementById("status").textContent === "Paused" &&
+		document.activeElement?.id === "refresh-toggle"`)
+	if _, err := chromedp.Run(ctx, chromedp.KeyEvent(" ")); err != nil {
+		t.Fatalf("resuming refresh with Space: %v", err)
+	}
+	redesignWait(t, ctx, 5*time.Second, "keyboard resume", `document.getElementById("refresh-toggle").getAttribute("aria-pressed") === "false" &&
+		document.getElementById("status").dataset.state === "ok" && document.getElementById("status").textContent === "Updated"`)
+
+	// Switch language with Enter; state, focus and request counts stay stable.
+	requestsBeforeLanguage := redesignCountPageRequests(log.snapshot())
+	redesignEval[bool](t, ctx, `(() => {
+		document.querySelector('#language [data-focus-key="language:zh"]').focus();
+		return true;
+	})()`)
+	if _, err := chromedp.Run(ctx, chromedp.KeyEvent("\r")); err != nil {
+		t.Fatalf("activating Chinese language button: %v", err)
+	}
+	redesignWait(t, ctx, 5*time.Second, "keyboard Chinese switch", `document.documentElement.lang === "zh-CN" &&
+		document.getElementById("status").textContent === "已更新" &&
+		document.querySelector('#language [data-focus-key="language:zh"]').getAttribute("aria-pressed") === "true" &&
+		document.activeElement?.getAttribute("data-focus-key") === "language:zh"`)
+	redesignSettleFrames(t, ctx)
+	log.waitIdle(t, 10*time.Second, "keyboard language switch requests")
+	if got := redesignCountPageRequests(log.snapshot()); got != requestsBeforeLanguage {
+		t.Errorf("keyboard language switch made %d new requests, want 0", got-requestsBeforeLanguage)
+	}
+	missing := redesignEval[[]string](t, ctx, `(async () => {
+		const i18n = await import("/shared/i18n.js");
+		return Array.from(i18n.missingKeys()).sort();
+	})()`)
+	if len(missing) != 0 {
+		t.Errorf("missing keys after keyboard language switch = %v", missing)
+	}
+	redesignEval[bool](t, ctx, `(() => {
+		document.querySelector('#language [data-focus-key="language:en"]').focus();
+		return true;
+	})()`)
+	if _, err := chromedp.Run(ctx, chromedp.KeyEvent("\r")); err != nil {
+		t.Fatalf("activating English language button: %v", err)
+	}
+	redesignWait(t, ctx, 5*time.Second, "keyboard English switch", `document.documentElement.lang === "en" &&
+		document.getElementById("status").textContent === "Updated"`)
 	redesignAssertClean(t, ctx)
 }
 
