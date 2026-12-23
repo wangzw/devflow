@@ -442,8 +442,8 @@ func (s *FakeSession) Notifications(after int64) NotificationList {
 		s.t.Fatalf("testkit: notify.events response %s has a non-array notifications field", r.Body)
 		return NotificationList{}
 	}
-	var wake bool
-	if err := json.Unmarshal(envelope["wake"], &wake); err != nil {
+	var wake *bool
+	if err := json.Unmarshal(envelope["wake"], &wake); err != nil || wake == nil {
 		s.t.Fatalf("testkit: notify.events response %s has a non-boolean wake field", r.Body)
 		return NotificationList{}
 	}
@@ -452,10 +452,17 @@ func (s *FakeSession) Notifications(after int64) NotificationList {
 		s.t.Fatalf("testkit: decoding notify.events response %s: %v", r.Body, err)
 		return NotificationList{}
 	}
-	_, hasLast := envelope["last"]
+	rawLast, hasLast := envelope["last"]
 	if hasLast != (len(list.Notifications) > 0) {
 		s.t.Fatalf("testkit: notify.events response %s has %d notifications and last present=%v", r.Body, len(list.Notifications), hasLast)
 		return NotificationList{}
+	}
+	if hasLast {
+		var last *int64
+		if err := json.Unmarshal(rawLast, &last); err != nil || last == nil {
+			s.t.Fatalf("testkit: notify.events response %s has a non-integer last field", r.Body)
+			return NotificationList{}
+		}
 	}
 	if rawMore, ok := envelope["more"]; ok {
 		var more bool

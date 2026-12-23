@@ -1564,18 +1564,28 @@ func TestFakeSessionNotificationsErrorFailsTest(t *testing.T) {
 	}
 }
 
-// TestFakeSessionNotificationsMalformedResponseFailsTest checks that a
-// notify.events response without an array notifications field fails the test.
+// TestFakeSessionNotificationsMalformedResponseFailsTest checks that
+// notify.events responses with missing fields, wrong field types or values,
+// null wake or last, or unexpected fields fail the test.
 func TestFakeSessionNotificationsMalformedResponseFailsTest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		body string
+		name   string
+		body   string
+		substr string
 	}{
-		{name: "missing notifications", body: `{"last":61,"more":true,"wake":false}`},
-		{name: "empty object", body: `{}`},
-		{name: "null notifications", body: `{"notifications":null,"wake":false}`},
-		{name: "object notifications", body: `{"notifications":{},"wake":false}`},
+		{name: "missing notifications", body: `{"last":61,"more":true,"wake":false}`, substr: "notifications"},
+		{name: "empty object", body: `{}`, substr: "notifications"},
+		{name: "null notifications", body: `{"notifications":null,"wake":false}`, substr: "notifications"},
+		{name: "object notifications", body: `{"notifications":{},"wake":false}`, substr: "notifications"},
+		{name: "missing wake", body: `{"notifications":[]}`, substr: "wake"},
+		{name: "non-boolean wake", body: `{"notifications":[],"wake":"yes"}`, substr: "wake"},
+		{name: "null wake", body: `{"notifications":[],"wake":null}`, substr: "wake"},
+		{name: "more false", body: `{"notifications":[],"wake":false,"more":false}`, substr: "more"},
+		{name: "last without notifications", body: `{"notifications":[],"wake":false,"last":61}`, substr: "last"},
+		{name: "non-integer last", body: `{"notifications":[{}],"wake":false,"last":"61"}`, substr: "last"},
+		{name: "null last", body: `{"notifications":[{}],"wake":false,"last":null}`, substr: "last"},
+		{name: "unexpected field", body: `{"notifications":[],"wake":false,"extra":true}`, substr: "extra"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1593,8 +1603,8 @@ func TestFakeSessionNotificationsMalformedResponseFailsTest(t *testing.T) {
 				t.Fatalf("Notifications did not fail for response %s", tc.body)
 			}
 			joined := strings.Join(capture.messagesCopy(), "\n")
-			if !strings.Contains(joined, "notifications") {
-				t.Errorf("failure output = %q, want it to mention notifications", joined)
+			if !strings.Contains(joined, tc.substr) {
+				t.Errorf("failure output = %q, want it to mention %q", joined, tc.substr)
 			}
 		})
 	}
