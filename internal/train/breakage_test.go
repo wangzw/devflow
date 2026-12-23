@@ -73,6 +73,12 @@ func (g *breakageTestGitHub) setCheckRunsErr(err error) {
 	g.mu.Unlock()
 }
 
+func (g *breakageTestGitHub) setStatuses(sha string, statuses ...github.CommitStatus) {
+	g.mu.Lock()
+	g.statuses[sha] = append([]github.CommitStatus(nil), statuses...)
+	g.mu.Unlock()
+}
+
 func (g *breakageTestGitHub) setWorkflowRuns(sha string, runs ...github.WorkflowRun) {
 	g.mu.Lock()
 	g.workflowRuns[sha] = append([]github.WorkflowRun(nil), runs...)
@@ -315,6 +321,27 @@ func wi4DerefInt64(value *int64) int64 {
 	return *value
 }
 
+func (e *breakageTestEnv) seedBrokenTarget(targetHead, brokenHead string, brokenAt time.Time, mutate func(*targetRow)) targetRow {
+	e.t.Helper()
+	e.seedBaselineTarget("main", targetHead, tickTestBase.Add(-time.Hour))
+	target := e.loadTarget("main")
+	target.BrokenAt = &brokenAt
+	target.BrokenHead = brokenHead
+	target.BrokenDetail = `[{"check":"ci","app_id":0,"source":"check_run","tests":[]}]`
+	if mutate != nil {
+		mutate(&target)
+	}
+	if err := e.svc.store.updateTarget(e.db, target); err != nil {
+		e.t.Fatalf("seeding broken target: %v", err)
+	}
+	return e.loadTarget("main")
+}
+
+func (e *breakageTestEnv) setTargetHead(head string) {
+	e.t.Helper()
+	e.seedTarget("main", head, head, head, tickTestTimePtr(tickTestBase.Add(-time.Hour)), nil)
+}
+
 // TestBreakagePendingChecksStayHealthy checks pending target checks leave the
 // target healthy and record no breakage events.
 func TestBreakagePendingChecksStayHealthy(t *testing.T) {
@@ -455,7 +482,8 @@ func TestBreakageFailureOpensAndRefreshes(t *testing.T) {
 }
 
 // TestBreakagePassedPaths checks healthy heads record last_passed, same broken
-// heads do not close, and fix landings emit target_breakage_closed.
+// heads do not close, and fix landings or externally advanced passing heads
+// emit target_breakage_closed.
 func TestBreakagePassedPaths(t *testing.T) {
 	t.Run("healthy head records last passed idempotently", func(t *testing.T) {
 		env := newBreakageTestEnv(t)
@@ -505,8 +533,25 @@ func TestBreakagePassedPaths(t *testing.T) {
 		if after.BrokenLastPassed != "head-1" {
 			t.Errorf("last_passed = %q, want head-1", after.BrokenLastPassed)
 		}
+		if !after.Updated.Equal(tickTestBase) {
+			t.Errorf("updated = %v, want %v", after.Updated, tickTestBase)
+		}
 		if events := env.events("main"); len(events) != 0 {
 			t.Errorf("events = %+v, want none", events)
+		}
+		env.clk.Advance(5 * time.Minute)
+		if err := env.stageBreakage(context.Background()); err != nil {
+			t.Fatalf("second stageBreakage: %v", err)
+		}
+		repeated := env.loadTarget("main")
+		if repeated.BrokenAt == nil || !repeated.BrokenAt.Equal(brokenAt) || repeated.BrokenHead != "head-1" || repeated.BrokenLastPassed != "head-1" {
+			t.Errorf("breakage changed on repeated same-head pass: %+v", repeated)
+		}
+		if !repeated.Updated.Equal(tickTestBase) {
+			t.Errorf("updated on repeated same-head pass = %v, want %v", repeated.Updated, tickTestBase)
+		}
+		if events := env.events("main"); len(events) != 0 {
+			t.Errorf("events after repeated pass = %+v, want none", events)
 		}
 	})
 
@@ -549,7 +594,7 @@ func TestBreakagePassedPaths(t *testing.T) {
 		}
 	})
 
-	t.Run("broken advanced head without fix segment stays broken", func(t *testing.T) {
+	t.Run("broken advanced head without fix segment closes with zero segment id", func(t *testing.T) {
 		env := newBreakageTestEnv(t)
 		old := tickTestBase.Add(-time.Hour)
 		env.seedBaselineTarget("main", "head-2", old)
@@ -568,16 +613,348 @@ func TestBreakagePassedPaths(t *testing.T) {
 			t.Fatalf("stageBreakage: %v", err)
 		}
 		after := env.loadTarget("main")
-		if after.BrokenAt == nil || !after.BrokenAt.Equal(brokenAt) || after.BrokenHead != "head-1" {
-			t.Errorf("target = %+v, want breakage preserved", after)
+		if after.BrokenAt != nil || after.BrokenHead != "" || after.BrokenDetail != "" || after.FixSegmentID != nil {
+			t.Errorf("target after close = %+v, want breakage cleared", after)
 		}
-		if !after.Updated.Equal(old) {
-			t.Errorf("target updated = %v, want unchanged %v", after.Updated, old)
+		if after.BrokenLastPassed != "head-2" {
+			t.Errorf("last_passed = %q, want head-2", after.BrokenLastPassed)
 		}
-		if events := env.events("main"); len(events) != 0 {
-			t.Errorf("events = %+v, want none", events)
+		if !after.Updated.Equal(tickTestBase) {
+			t.Errorf("target updated = %v, want %v", after.Updated, tickTestBase)
+		}
+		events := env.events("main")
+		if len(events) != 1 || events[0].Type != "target_breakage_closed" {
+			t.Fatalf("events = %+v, want one target_breakage_closed", events)
+		}
+		closed := events[0]
+		if !closed.At.Equal(tickTestBase) || !closed.Since.Equal(brokenAt) || !closed.ClosedAt.Equal(tickTestBase) {
+			t.Errorf("closed event times = at %v since %v closed %v", closed.At, closed.Since, closed.ClosedAt)
+		}
+		if closed.FixedBy == nil || closed.FixedBy.SegmentID != 0 || closed.FixedBy.Head != "head-2" {
+			t.Errorf("fixed_by = %+v, want 0/head-2", closed.FixedBy)
 		}
 	})
+}
+
+// TestBreakageIncompleteChecksDoNotClose checks missing, pending or in-progress
+// target check evidence leaves an existing breakage untouched.
+func TestBreakageIncompleteChecksDoNotClose(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(*breakageTestEnv)
+	}{
+		{
+			name: "no required checks and no check outcomes",
+			setup: func(env *breakageTestEnv) {
+				env.bgh.setRequired(github.RequiredChecks{})
+			},
+		},
+		{
+			name: "required check without run or status",
+			setup: func(env *breakageTestEnv) {
+				env.bgh.setRequired(github.RequiredChecks{Checks: []github.RequiredCheck{{Context: "ci"}}})
+			},
+		},
+		{
+			name: "required check with pending commit status",
+			setup: func(env *breakageTestEnv) {
+				env.bgh.setRequired(github.RequiredChecks{Checks: []github.RequiredCheck{{Context: "ci"}}})
+				env.bgh.setStatuses("head-2", github.CommitStatus{
+					Context:   "ci",
+					State:     "pending",
+					CreatedAt: tickTestBase.Add(-time.Minute),
+				})
+			},
+		},
+		{
+			name: "required check with in-progress check run",
+			setup: func(env *breakageTestEnv) {
+				env.bgh.setRequired(github.RequiredChecks{Checks: []github.RequiredCheck{{Context: "ci"}}})
+				env.bgh.setCheckRuns("head-2", github.CheckRun{
+					ID:           31,
+					Name:         "ci",
+					Status:       "in_progress",
+					CheckSuiteID: 77,
+					HeadSHA:      "head-2",
+					StartedAt:    tickTestBase.Add(-time.Minute),
+				})
+			},
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			env := newBreakageTestEnv(t)
+			old := tickTestBase.Add(-time.Hour)
+			brokenAt := tickTestBase.Add(-10 * time.Minute)
+			env.seedBrokenTarget("head-2", "head-1", brokenAt, nil)
+			tc.setup(env)
+			if err := env.stageBreakage(context.Background()); err != nil {
+				t.Fatalf("stageBreakage: %v", err)
+			}
+			after := env.loadTarget("main")
+			if after.BrokenAt == nil || !after.BrokenAt.Equal(brokenAt) || after.BrokenHead != "head-1" {
+				t.Errorf("breakage = broken_at %v head %q, want preserved", after.BrokenAt, after.BrokenHead)
+			}
+			if after.BrokenDetail == "" || after.BrokenLastPassed != "" || after.FixSegmentID != nil {
+				t.Errorf("target = %+v, want detail preserved and no fix", after)
+			}
+			if !after.Updated.Equal(old) {
+				t.Errorf("target updated = %v, want unchanged %v", after.Updated, old)
+			}
+			if events := env.events("main"); len(events) != 0 {
+				t.Errorf("events = %+v, want none", events)
+			}
+		})
+	}
+}
+
+// TestBreakageConsecutiveExternalAdvancesCloseOnce checks consecutive external
+// head advances stay broken until the final head's required checks all pass,
+// close exactly once, and repeated later passes do not close again.
+func TestBreakageConsecutiveExternalAdvancesCloseOnce(t *testing.T) {
+	env := newBreakageTestEnv(t)
+	old := tickTestBase.Add(-time.Hour)
+	brokenAt := tickTestBase.Add(-10 * time.Minute)
+	env.seedBrokenTarget("head-1", "head-1", brokenAt, nil)
+
+	env.setTargetHead("head-2")
+	env.bgh.setRequired(github.RequiredChecks{Checks: []github.RequiredCheck{{Context: "ci"}}})
+	env.bgh.setCheckRuns("head-2", github.CheckRun{
+		ID: 41, Name: "ci", Status: "in_progress", CheckSuiteID: 77, HeadSHA: "head-2",
+		StartedAt: tickTestBase.Add(-time.Minute),
+	})
+	if err := env.stageBreakage(context.Background()); err != nil {
+		t.Fatalf("stageBreakage pending head-2: %v", err)
+	}
+	target := env.loadTarget("main")
+	if target.BrokenAt == nil || !target.BrokenAt.Equal(brokenAt) || target.BrokenHead != "head-1" {
+		t.Fatalf("target after pending head-2 = %+v, want breakage preserved", target)
+	}
+	if !target.Updated.Equal(old) {
+		t.Errorf("updated after pending head-2 = %v, want unchanged %v", target.Updated, old)
+	}
+	if events := env.events("main"); len(events) != 0 {
+		t.Errorf("events after pending head-2 = %+v, want none", events)
+	}
+
+	env.clk.Advance(5 * time.Minute)
+	env.setTargetHead("head-3")
+	env.seedPushFailure("head-3", "TestExternalAdvance", 930, 93)
+	if err := env.stageBreakage(context.Background()); err != nil {
+		t.Fatalf("stageBreakage failed head-3: %v", err)
+	}
+	target = env.loadTarget("main")
+	if target.BrokenAt == nil || !target.BrokenAt.Equal(brokenAt) || target.BrokenHead != "head-1" {
+		t.Fatalf("target after failed head-3 = %+v, want breakage preserved", target)
+	}
+	if !strings.Contains(target.BrokenDetail, "TestExternalAdvance") {
+		t.Errorf("broken detail = %q, want refreshed TestExternalAdvance", target.BrokenDetail)
+	}
+	if !target.Updated.Equal(tickTestBase.Add(5 * time.Minute)) {
+		t.Errorf("updated after failed head-3 = %v, want %v", target.Updated, tickTestBase.Add(5*time.Minute))
+	}
+	if events := env.events("main"); len(events) != 0 {
+		t.Errorf("events after failed head-3 = %+v, want none", events)
+	}
+
+	env.clk.Advance(5 * time.Minute)
+	env.setTargetHead("head-4")
+	env.bgh.setRequired(github.RequiredChecks{Checks: []github.RequiredCheck{{Context: "ci"}}})
+	env.bgh.setStatuses("head-4", github.CommitStatus{
+		Context: "ci", State: "pending", CreatedAt: tickTestBase.Add(-time.Minute),
+	})
+	if err := env.stageBreakage(context.Background()); err != nil {
+		t.Fatalf("stageBreakage pending head-4: %v", err)
+	}
+	target = env.loadTarget("main")
+	if target.BrokenAt == nil || target.BrokenHead != "head-1" {
+		t.Fatalf("target after pending head-4 = %+v, want breakage preserved", target)
+	}
+	if events := env.events("main"); len(events) != 0 {
+		t.Errorf("events after pending head-4 = %+v, want none", events)
+	}
+
+	env.clk.Advance(5 * time.Minute)
+	env.setTargetHead("head-5")
+	env.seedHealthyChecks("head-5")
+	if err := env.stageBreakage(context.Background()); err != nil {
+		t.Fatalf("stageBreakage healthy head-5: %v", err)
+	}
+	closedAt := tickTestBase.Add(15 * time.Minute)
+	target = env.loadTarget("main")
+	if target.BrokenAt != nil || target.BrokenHead != "" || target.BrokenDetail != "" || target.FixSegmentID != nil {
+		t.Errorf("target after close = %+v, want breakage cleared", target)
+	}
+	if target.BrokenLastPassed != "head-5" || !target.Updated.Equal(closedAt) {
+		t.Errorf("target after close = last_passed %q updated %v, want head-5 at %v", target.BrokenLastPassed, target.Updated, closedAt)
+	}
+	events := env.events("main")
+	if len(events) != 1 || events[0].Type != "target_breakage_closed" {
+		t.Fatalf("events = %+v, want one target_breakage_closed", events)
+	}
+	if !events[0].Since.Equal(brokenAt) || !events[0].ClosedAt.Equal(closedAt) || !events[0].At.Equal(closedAt) {
+		t.Errorf("closed event times = at %v since %v closed %v", events[0].At, events[0].Since, events[0].ClosedAt)
+	}
+	if events[0].FixedBy == nil || events[0].FixedBy.SegmentID != 0 || events[0].FixedBy.Head != "head-5" {
+		t.Errorf("fixed_by = %+v, want 0/head-5", events[0].FixedBy)
+	}
+
+	env.clk.Advance(time.Minute)
+	if err := env.stageBreakage(context.Background()); err != nil {
+		t.Fatalf("repeated stageBreakage after close: %v", err)
+	}
+	repeated := env.loadTarget("main")
+	if !repeated.Updated.Equal(closedAt) {
+		t.Errorf("updated after repeated pass = %v, want unchanged %v", repeated.Updated, closedAt)
+	}
+	if got := env.events("main"); len(got) != 1 {
+		t.Errorf("events after repeated pass = %+v, want still one closed", got)
+	}
+
+	env.setTargetHead("head-6")
+	env.seedHealthyChecks("head-6")
+	if err := env.stageBreakage(context.Background()); err != nil {
+		t.Fatalf("stageBreakage healthy head-6: %v", err)
+	}
+	later := env.loadTarget("main")
+	if later.BrokenAt != nil || later.BrokenHead != "" || later.BrokenLastPassed != "head-6" {
+		t.Errorf("target after later head-6 = %+v, want healthy last_passed head-6", later)
+	}
+	if got := env.events("main"); len(got) != 1 || got[0].FixedBy == nil || got[0].FixedBy.Head != "head-5" {
+		t.Errorf("events after later head-6 = %+v, want single head-5 closure", got)
+	}
+}
+
+// TestBreakageClosureIdempotentAlreadyClosed checks an already healthy target
+// whose last passed head equals the current head is left untouched on repeated passes.
+func TestBreakageClosureIdempotentAlreadyClosed(t *testing.T) {
+	env := newBreakageTestEnv(t)
+	old := tickTestBase.Add(-time.Hour)
+	env.seedBaselineTarget("main", "head-1", old)
+	target := env.loadTarget("main")
+	target.BrokenLastPassed = "head-1"
+	if err := env.svc.store.updateTarget(env.db, target); err != nil {
+		t.Fatalf("seeding passed target: %v", err)
+	}
+	env.seedHealthyChecks("head-1")
+	for i := 0; i < 2; i++ {
+		if err := env.stageBreakage(context.Background()); err != nil {
+			t.Fatalf("stageBreakage call %d: %v", i+1, err)
+		}
+		env.clk.Advance(time.Minute)
+	}
+	after := env.loadTarget("main")
+	if after.BrokenAt != nil || after.BrokenHead != "" || after.BrokenLastPassed != "head-1" {
+		t.Errorf("target after already closed passes = %+v, want healthy head-1", after)
+	}
+	if !after.Updated.Equal(old) {
+		t.Errorf("target updated = %v, want unchanged %v", after.Updated, old)
+	}
+	if events := env.events("main"); len(events) != 0 {
+		t.Errorf("events = %+v, want none", events)
+	}
+}
+
+// TestBreakageClosureDuringManualPause checks a paused broken target still
+// closes when an externally advanced head passes while pause fields remain.
+func TestBreakageClosureDuringManualPause(t *testing.T) {
+	env := newBreakageTestEnv(t)
+	brokenAt := tickTestBase.Add(-10 * time.Minute)
+	env.seedBrokenTarget("head-1", "head-1", brokenAt, nil)
+	if _, err := env.svc.Pause(context.Background(), PauseRequest{
+		Target: "main", RequestedBy: "operator", Reason: "incident",
+	}); err != nil {
+		t.Fatalf("Pause: %v", err)
+	}
+	env.clk.Advance(time.Minute)
+	env.setTargetHead("head-2")
+	env.seedHealthyChecks("head-2")
+	if err := env.stageBreakage(context.Background()); err != nil {
+		t.Fatalf("stageBreakage: %v", err)
+	}
+	after := env.loadTarget("main")
+	if after.BrokenAt != nil || after.BrokenHead != "" || after.BrokenDetail != "" || after.FixSegmentID != nil {
+		t.Errorf("target after close = %+v, want breakage cleared", after)
+	}
+	if after.BrokenLastPassed != "head-2" {
+		t.Errorf("last_passed = %q, want head-2", after.BrokenLastPassed)
+	}
+	if !after.Paused || after.PausedSince == nil || !after.PausedSince.Equal(tickTestBase) || after.PausedReason != "incident" {
+		t.Errorf("pause state = paused %v since %v reason %q, want preserved since %v incident", after.Paused, after.PausedSince, after.PausedReason, tickTestBase)
+	}
+	if !after.Updated.Equal(tickTestBase.Add(time.Minute)) {
+		t.Errorf("target updated = %v, want %v", after.Updated, tickTestBase.Add(time.Minute))
+	}
+	events := env.events("main")
+	if len(events) != 2 || events[0].Type != "target_paused" || events[1].Type != "target_breakage_closed" {
+		t.Fatalf("events = %+v, want target_paused then target_breakage_closed", events)
+	}
+	closed := events[1]
+	if !closed.Since.Equal(brokenAt) || !closed.ClosedAt.Equal(tickTestBase.Add(time.Minute)) {
+		t.Errorf("closed event times = since %v closed %v", closed.Since, closed.ClosedAt)
+	}
+	if closed.FixedBy == nil || closed.FixedBy.SegmentID != 0 || closed.FixedBy.Head != "head-2" {
+		t.Errorf("fixed_by = %+v, want 0/head-2", closed.FixedBy)
+	}
+}
+
+// TestBreakageExternalAdvancePreservesLandedSegment checks a landed fix keeps
+// its segment id when a later external head advance passes and closes breakage.
+func TestBreakageExternalAdvancePreservesLandedSegment(t *testing.T) {
+	env := newBreakageTestEnv(t)
+	brokenAt := tickTestBase.Add(-10 * time.Minute)
+	fixID := int64(9)
+	env.seedBrokenTarget("head-2", "head-1", brokenAt, func(target *targetRow) {
+		target.BrokenLastPassed = "head-0"
+		target.FixSegmentID = &fixID
+	})
+	env.clk.Advance(time.Minute)
+	env.setTargetHead("head-3")
+	env.seedHealthyChecks("head-3")
+	if err := env.stageBreakage(context.Background()); err != nil {
+		t.Fatalf("stageBreakage: %v", err)
+	}
+	after := env.loadTarget("main")
+	if after.BrokenAt != nil || after.BrokenHead != "" || after.BrokenDetail != "" || after.FixSegmentID != nil {
+		t.Errorf("target after close = %+v, want breakage cleared", after)
+	}
+	if after.BrokenLastPassed != "head-3" {
+		t.Errorf("last_passed = %q, want head-3", after.BrokenLastPassed)
+	}
+	events := env.events("main")
+	if len(events) != 1 || events[0].Type != "target_breakage_closed" {
+		t.Fatalf("events = %+v, want one target_breakage_closed", events)
+	}
+	if events[0].FixedBy == nil || events[0].FixedBy.SegmentID != fixID || events[0].FixedBy.Head != "head-3" {
+		t.Errorf("fixed_by = %+v, want %d/head-3", events[0].FixedBy, fixID)
+	}
+}
+
+// TestBreakageEmptyBrokenHeadDoesNotClose checks a broken target with an empty
+// broken_head never closes on a passing advanced head.
+func TestBreakageEmptyBrokenHeadDoesNotClose(t *testing.T) {
+	env := newBreakageTestEnv(t)
+	old := tickTestBase.Add(-time.Hour)
+	brokenAt := tickTestBase.Add(-10 * time.Minute)
+	env.seedBrokenTarget("head-2", "", brokenAt, nil)
+	env.seedHealthyChecks("head-2")
+	if err := env.stageBreakage(context.Background()); err != nil {
+		t.Fatalf("stageBreakage: %v", err)
+	}
+	after := env.loadTarget("main")
+	if after.BrokenAt == nil || !after.BrokenAt.Equal(brokenAt) || after.BrokenHead != "" {
+		t.Errorf("breakage = broken_at %v head %q, want preserved empty broken_head", after.BrokenAt, after.BrokenHead)
+	}
+	if after.BrokenDetail == "" || after.BrokenLastPassed != "" || after.FixSegmentID != nil {
+		t.Errorf("target = %+v, want detail preserved and no fix", after)
+	}
+	if !after.Updated.Equal(old) {
+		t.Errorf("target updated = %v, want unchanged %v", after.Updated, old)
+	}
+	if events := env.events("main"); len(events) != 0 {
+		t.Errorf("events = %+v, want none", events)
+	}
 }
 
 // TestBreakageGitHubErrors checks target check error classification: transient

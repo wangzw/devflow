@@ -325,6 +325,61 @@ func TestEventDocumentedZeroValues(t *testing.T) {
 	}
 }
 
+func TestEventBreakageClosedExternalFixedBySerialization(t *testing.T) {
+	at := time.Date(2026, 12, 14, 9, 42, 10, 0, time.UTC)
+	fixedBy := FixedBy{SegmentID: 0, Head: "external-head"}
+	payload := TargetBreakageClosedPayload{
+		Target:        "main",
+		SchemaVersion: 1,
+		Since:         at.Add(-time.Minute),
+		ClosedAt:      at,
+		FixedBy:       fixedBy,
+	}
+	payloadRaw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshalling TargetBreakageClosedPayload: %v", err)
+	}
+	var payloadFixed struct {
+		FixedBy json.RawMessage `json:"fixed_by"`
+	}
+	if err := json.Unmarshal(payloadRaw, &payloadFixed); err != nil {
+		t.Fatalf("decoding TargetBreakageClosedPayload fixed_by: %v", err)
+	}
+	if got := string(payloadFixed.FixedBy); got != `{"segment_id":0,"head":"external-head"}` {
+		t.Errorf("payload fixed_by JSON = %s, want exact segment_id 0 object", got)
+	}
+
+	event := Event{
+		ID:            12,
+		Type:          "target_breakage_closed",
+		At:            at,
+		Target:        "main",
+		SchemaVersion: 1,
+		Since:         at.Add(-time.Minute),
+		ClosedAt:      at,
+		FixedBy:       &fixedBy,
+	}
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshalling Event: %v", err)
+	}
+	fields := wi1Decode(t, encoded)
+	fixed, ok := fields["fixed_by"].(map[string]any)
+	if !ok {
+		t.Fatalf("Event fixed_by = %#v, want object: %s", fields["fixed_by"], encoded)
+	}
+	if len(fixed) != 2 || fixed["segment_id"] != float64(0) || fixed["head"] != "external-head" {
+		t.Errorf("Event fixed_by = %#v, want segment_id 0 and head external-head", fixed)
+	}
+	var decoded Event
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("unmarshalling Event: %v", err)
+	}
+	if decoded.FixedBy == nil || decoded.FixedBy.SegmentID != 0 || decoded.FixedBy.Head != "external-head" {
+		t.Errorf("decoded fixed_by = %+v, want 0/external-head", decoded.FixedBy)
+	}
+}
+
 func TestEventUnknownTypeAndUnmarshal(t *testing.T) {
 	at := time.Date(2026, 12, 14, 9, 42, 10, 0, time.UTC)
 	event := Event{
