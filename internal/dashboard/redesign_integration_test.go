@@ -2006,13 +2006,19 @@ func TestRedesignAccessibility(t *testing.T) {
 }
 
 type redesignHeaderLayout struct {
-	DocumentOverflow bool     `json:"documentOverflow"`
-	HeaderOverflow   bool     `json:"headerOverflow"`
-	TopbarWrap       string   `json:"topbarWrap"`
-	HeaderHeight     float64  `json:"headerHeight"`
-	CenterSpread     float64  `json:"centerSpread"`
-	ProjectIssues    []string `json:"projectIssues"`
-	ControlIssues    []string `json:"controlIssues"`
+	DocumentOverflow  bool     `json:"documentOverflow"`
+	HeaderOverflow    bool     `json:"headerOverflow"`
+	TopbarWrap        string   `json:"topbarWrap"`
+	HeaderHeight      float64  `json:"headerHeight"`
+	CenterSpread      float64  `json:"centerSpread"`
+	ProjectIssues     []string `json:"projectIssues"`
+	ControlIssues     []string `json:"controlIssues"`
+	TruncatedLinks    []string `json:"truncatedLinks"`
+	SelectPresent     bool     `json:"selectPresent"`
+	StatusTimeDisplay string   `json:"statusTimeDisplay"`
+	StatusTimeWidth   float64  `json:"statusTimeWidth"`
+	StatusTimeText    string   `json:"statusTimeText"`
+	StatusTimeTitle   string   `json:"statusTimeTitle"`
 }
 
 type redesignFocusControl struct {
@@ -2134,6 +2140,16 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 				const issue = issueFor(element);
 				if (issue !== "") controlIssues.push(issue);
 			}
+			const truncatedLinks = [];
+			for (const link of Array.from(document.querySelectorAll("#projects .nav-link"))) {
+				const label = (link.textContent || "").trim();
+				if (label.length > 0 && label.length < 22 && link.scrollWidth > link.clientWidth + 1) {
+					truncatedLinks.push(label + ":" + link.scrollWidth + ">" + link.clientWidth);
+				}
+			}
+			const statusTime = document.getElementById("status-time");
+			const statusTimeStyle = statusTime ? getComputedStyle(statusTime) : null;
+			const statusTimeRect = statusTime ? statusTime.getBoundingClientRect() : { width: 0 };
 			const style = getComputedStyle(header);
 			const visibleChildren = Array.from(header.children).filter((child) => child.offsetParent !== null);
 			const centers = visibleChildren.map((child) => {
@@ -2149,6 +2165,12 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 				centerSpread: spread,
 				projectIssues,
 				controlIssues,
+				truncatedLinks,
+				selectPresent: Boolean(document.querySelector("#projects select.project-select")),
+				statusTimeDisplay: statusTimeStyle ? statusTimeStyle.display : "",
+				statusTimeWidth: statusTimeRect.width,
+				statusTimeText: statusTime ? (statusTime.textContent || "") : "",
+				statusTimeTitle: statusTime ? (statusTime.getAttribute("title") || "") : "",
 			};
 		})()`)
 		if layout.DocumentOverflow || layout.HeaderOverflow {
@@ -2160,17 +2182,49 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 		if len(layout.ControlIssues) != 0 {
 			t.Errorf("width %d header control clipping: %v", width, layout.ControlIssues)
 		}
-		if width >= 820 {
-			if layout.TopbarWrap != "nowrap" || layout.CenterSpread > 8 || layout.HeaderHeight > 64 {
-				t.Errorf("width %d topbar = wrap %q spread %.1f height %.1f, want single line",
-					width, layout.TopbarWrap, layout.CenterSpread, layout.HeaderHeight)
-			}
-		} else if layout.TopbarWrap != "wrap" {
-			t.Errorf("width %d topbar wrap = %q, want wrap at narrow widths", width, layout.TopbarWrap)
+		if len(layout.TruncatedLinks) != 0 {
+			t.Errorf("width %d truncated project links: %v", width, layout.TruncatedLinks)
 		}
-		wantKeys := expectedKeys
+		if layout.TopbarWrap != "nowrap" || layout.CenterSpread > 8 || layout.HeaderHeight > 64 {
+			t.Errorf("width %d topbar = wrap %q spread %.1f height %.1f, want single line",
+				width, layout.TopbarWrap, layout.CenterSpread, layout.HeaderHeight)
+		}
+		if layout.StatusTimeDisplay == "none" || layout.StatusTimeWidth <= 0 ||
+			layout.StatusTimeText == "" || layout.StatusTimeTitle == "" {
+			t.Errorf("width %d status time invisible: display %q width %.1f text %q title %q",
+				width, layout.StatusTimeDisplay, layout.StatusTimeWidth,
+				layout.StatusTimeText, layout.StatusTimeTitle)
+		}
+		if !strings.HasPrefix(layout.StatusTimeText, "updated ") &&
+			!strings.HasPrefix(layout.StatusTimeText, "content from ") {
+			t.Errorf("width %d status time text = %q, want updated/content age", width, layout.StatusTimeText)
+		}
+		if width == 820 || width == 1100 {
+			if layout.StatusTimeWidth <= 0 || layout.StatusTimeText == "" {
+				t.Errorf("width %d status age missing: width %.1f text %q",
+					width, layout.StatusTimeWidth, layout.StatusTimeText)
+			}
+		}
+		projectKeys := []string{}
+		restKeys := []string{}
+		for _, key := range expectedKeys {
+			if strings.HasPrefix(key, "project") {
+				projectKeys = append(projectKeys, key)
+			} else {
+				restKeys = append(restKeys, key)
+			}
+		}
+		wantKeys := restKeys
+		if layout.SelectPresent {
+			wantKeys = append([]string{"project-select"}, restKeys...)
+		} else {
+			if len(projectKeys) == 1 && projectKeys[0] == "project-select" {
+				t.Errorf("width %d expected project select but links are rendered", width)
+			}
+			wantKeys = append(projectKeys, restKeys...)
+		}
 		if width >= 820 {
-			wantKeys = append([]string{"brand"}, expectedKeys...)
+			wantKeys = append([]string{"brand"}, wantKeys...)
 		}
 		focus := redesignTabHeaderControls(t, ctx, len(wantKeys))
 		if len(focus) != len(wantKeys) {

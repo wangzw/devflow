@@ -508,9 +508,11 @@ func TestRedesignShell(t *testing.T) {
 		t.Parallel()
 		base := serveRedesignTestPage(t, nil)
 		ctx := browser.New(t, browser.WithManualTimers())
-		if err := chromedp.Do(ctx, installPersistentConsoleErrorCapture(), redesignAddInitScript(
-			`try { window.localStorage.setItem("devflow.dashboard.locale", "zh"); } catch (_) {}`,
-		)); err != nil {
+		if err := chromedp.Do(ctx,
+			installPersistentConsoleErrorCapture(),
+			redesignAddInitScript(redesignCSPCaptureSource),
+			redesignAddInitScript(`try { window.localStorage.setItem("devflow.dashboard.locale", "zh"); } catch (_) {}`),
+		); err != nil {
 			t.Fatalf("failed to install page script: %v", err)
 		}
 		if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/redesign/")); err != nil {
@@ -697,9 +699,7 @@ func TestRedesignShell(t *testing.T) {
 		if info.StageQueued != "#a3adba" {
 			t.Errorf("shared token --stage-queued = %q, want #a3adba", info.StageQueued)
 		}
-		if errors := appConsoleErrors(t, ctx); len(errors) != 0 {
-			t.Errorf("console errors on shell load = %v, want none", errors)
-		}
+		assertRedesignClean(t, ctx)
 		assertRedesignShellHeaderWidths(t, ctx)
 	})
 
@@ -971,14 +971,19 @@ func advanceRedesignClock(t *testing.T, ctx context.Context, at *time.Time, d ti
 }
 
 type redesignShellHeaderWidthResult struct {
-	DocumentOverflow bool     `json:"documentOverflow"`
-	HeaderOverflow   bool     `json:"headerOverflow"`
-	TopbarWrap       string   `json:"topbarWrap"`
-	HeaderHeight     float64  `json:"headerHeight"`
-	CenterSpread     float64  `json:"centerSpread"`
-	LinkIssues       []string `json:"linkIssues"`
-	SelectOverflow   bool     `json:"selectOverflow"`
-	SelectIssue      string   `json:"selectIssue"`
+	DocumentOverflow        bool     `json:"documentOverflow"`
+	HeaderOverflow          bool     `json:"headerOverflow"`
+	UnknownDocumentOverflow bool     `json:"unknownDocumentOverflow"`
+	UnknownHeaderOverflow   bool     `json:"unknownHeaderOverflow"`
+	TopbarWrap              string   `json:"topbarWrap"`
+	HeaderHeight            float64  `json:"headerHeight"`
+	CenterSpread            float64  `json:"centerSpread"`
+	ProjectIssues           []string `json:"projectIssues"`
+	TruncatedLinks          []string `json:"truncatedLinks"`
+	SelectPresent           bool     `json:"selectPresent"`
+	SelectIssue             string   `json:"selectIssue"`
+	StatusTimeDisplay       string   `json:"statusTimeDisplay"`
+	StatusTimeWidth         float64  `json:"statusTimeWidth"`
 }
 
 func assertRedesignShellHeaderWidths(t *testing.T, ctx context.Context) {
@@ -991,6 +996,12 @@ func assertRedesignShellHeaderWidths(t *testing.T, ctx context.Context) {
 			const header = document.querySelector("header.topbar");
 			const projects = document.getElementById("projects");
 			const originalNodes = Array.from(projects.childNodes);
+			const status = document.getElementById("status");
+			const statusTime = document.getElementById("status-time");
+			const originalStatusText = status.textContent;
+			const originalStatusState = status.getAttribute("data-state") || "";
+			const originalTimeText = statusTime.textContent;
+			const originalTimeTitle = statusTime.getAttribute("title");
 			const headerClipped = (element) => {
 				let ancestor = element.parentElement;
 				while (ancestor && ancestor !== header) {
@@ -1015,40 +1026,60 @@ func assertRedesignShellHeaderWidths(t *testing.T, ctx context.Context) {
 				}
 				return "";
 			};
-			const linkIssues = [];
-			const added = [];
-			for (const name of ["example/alpha-service", "example/beta-service", "example/gamma-service"]) {
-				const link = document.createElement("a");
-				link.className = "nav-link";
-				link.textContent = name;
-				link.setAttribute("href", "./");
-				link.setAttribute("data-focus-key", "project:" + name);
-				projects.appendChild(link);
-				added.push(link);
+			const truncatedLinks = [];
+			const collectTruncated = () => {
+				for (const link of Array.from(projects.querySelectorAll("a"))) {
+					const label = (link.textContent || "").trim();
+					if (label.length > 0 && label.length < 22 && link.scrollWidth > link.clientWidth + 1) {
+						truncatedLinks.push(label + ":" + link.scrollWidth + ">" + link.clientWidth);
+					}
+				}
+			};
+			let selectNode = null;
+			if (window.innerWidth <= 760) {
+				collectTruncated();
+				selectNode = document.createElement("select");
+				selectNode.className = "project-select";
+				selectNode.setAttribute("aria-label", "Project");
+				selectNode.setAttribute("data-focus-key", "project-select");
+				for (const label of ["All projects (5)", "example/alpha-service", "example/beta-service", "example/gamma-service", "example/delta-service", "example/epsilon-service"]) {
+					const option = document.createElement("option");
+					option.textContent = label;
+					option.value = label === "All projects (5)" ? "" : label;
+					selectNode.appendChild(option);
+				}
+				projects.replaceChildren(selectNode);
+			} else {
+				const names = window.innerWidth === 820
+					? ["example/alpha-service", "example/beta-service"]
+					: ["example/alpha-service", "example/beta-service", "example/gamma-service"];
+				for (const name of names) {
+					const link = document.createElement("a");
+					link.className = "nav-link";
+					link.textContent = name;
+					link.setAttribute("href", "./");
+					link.setAttribute("data-focus-key", "project:" + name);
+					projects.appendChild(link);
+				}
 			}
-			for (const link of Array.from(projects.querySelectorAll("a"))) {
-				const issue = rectIssue(link, link.getAttribute("data-focus-key") || "link");
-				if (issue !== "") linkIssues.push(issue);
+			statusTime.textContent = "updated 30s ago";
+			const statusTimeStyle = getComputedStyle(statusTime);
+			const statusTimeWidth = statusTime.getBoundingClientRect().width;
+			const projectIssues = [];
+			for (const element of Array.from(projects.querySelectorAll("a, select"))) {
+				const issue = rectIssue(element, element.getAttribute("data-focus-key") || "project");
+				if (issue !== "") projectIssues.push(issue);
 			}
-			const linkDocumentOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
-			const linkHeaderOverflow = header.scrollWidth > header.clientWidth + 1;
-			for (const link of added) link.remove();
-			projects.replaceChildren(...originalNodes);
-			const select = document.createElement("select");
-			select.className = "project-select";
-			select.setAttribute("aria-label", "Project");
-			select.setAttribute("data-focus-key", "project-select");
-			for (const label of ["All projects (5)", "example/alpha-service", "example/beta-service", "example/gamma-service", "example/delta-service", "example/epsilon-service"]) {
-				const option = document.createElement("option");
-				option.textContent = label;
-				option.value = label === "All projects (5)" ? "" : label;
-				select.appendChild(option);
+			if (window.innerWidth > 760) {
+				collectTruncated();
 			}
-			projects.replaceChildren(select);
-			const selectDocumentOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
-			const selectHeaderOverflow = header.scrollWidth > header.clientWidth + 1;
-			const selectIssue = rectIssue(select, "project-select");
-			projects.replaceChildren(...originalNodes);
+			let selectIssue = "";
+			if (selectNode) {
+				const rect = selectNode.getBoundingClientRect();
+				if (rect.width < 48 || rect.right > window.innerWidth - 4 || selectNode.options.length !== 6) {
+					selectIssue = "rect:" + JSON.stringify([rect.left, rect.right]) + ":options:" + selectNode.options.length;
+				}
+			}
 			const style = getComputedStyle(header);
 			const visibleChildren = Array.from(header.children).filter((child) => child.offsetParent !== null);
 			const centers = visibleChildren.map((child) => {
@@ -1056,33 +1087,69 @@ func assertRedesignShellHeaderWidths(t *testing.T, ctx context.Context) {
 				return rect.top + rect.height / 2;
 			});
 			const spread = centers.length > 0 ? Math.max(0, Math.max(...centers) - Math.min(...centers)) : 0;
+			const documentOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+			const headerOverflow = header.scrollWidth > header.clientWidth + 1;
+			status.setAttribute("data-state", "unknown-project");
+			status.textContent = "Project example/" + "very-long-unknown-project-name-".repeat(10) + " is not registered.";
+			const unknownDocumentOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+			const unknownHeaderOverflow = header.scrollWidth > header.clientWidth + 1;
+			status.textContent = originalStatusText;
+			if (originalStatusState) {
+				status.setAttribute("data-state", originalStatusState);
+			} else {
+				status.removeAttribute("data-state");
+			}
+			statusTime.textContent = originalTimeText;
+			if (originalTimeTitle === null) {
+				statusTime.removeAttribute("title");
+			} else {
+				statusTime.setAttribute("title", originalTimeTitle);
+			}
+			projects.replaceChildren(...originalNodes);
 			return {
-				documentOverflow: document.documentElement.scrollWidth > window.innerWidth + 1 || linkDocumentOverflow || selectDocumentOverflow,
-				headerOverflow: header.scrollWidth > header.clientWidth + 1 || linkHeaderOverflow || selectHeaderOverflow,
+				documentOverflow,
+				headerOverflow,
+				unknownDocumentOverflow,
+				unknownHeaderOverflow,
 				topbarWrap: style.flexWrap,
 				headerHeight: header.getBoundingClientRect().height,
 				centerSpread: spread,
-				linkIssues,
-				selectOverflow: selectDocumentOverflow || selectHeaderOverflow,
+				projectIssues,
+				truncatedLinks,
+				selectPresent: Boolean(selectNode),
 				selectIssue,
+				statusTimeDisplay: statusTimeStyle.display,
+				statusTimeWidth,
 			};
 		})()`)
 		if got.DocumentOverflow || got.HeaderOverflow {
 			t.Errorf("width %d shell header overflow: document %t header %t", width, got.DocumentOverflow, got.HeaderOverflow)
 		}
-		if len(got.LinkIssues) != 0 {
-			t.Errorf("width %d project link clipping/focus issues: %v", width, got.LinkIssues)
+		if got.UnknownDocumentOverflow || got.UnknownHeaderOverflow {
+			t.Errorf("width %d long unknown project overflow: document %t header %t",
+				width, got.UnknownDocumentOverflow, got.UnknownHeaderOverflow)
 		}
-		if got.SelectOverflow || got.SelectIssue != "" {
-			t.Errorf("width %d project select overflow %t issue %q", width, got.SelectOverflow, got.SelectIssue)
+		if len(got.ProjectIssues) != 0 {
+			t.Errorf("width %d project control clipping/focus issues: %v", width, got.ProjectIssues)
 		}
-		if width >= 820 {
-			if got.TopbarWrap != "nowrap" || got.CenterSpread > 8 || got.HeaderHeight > 64 {
-				t.Errorf("width %d topbar = wrap %q spread %.1f height %.1f, want single line",
-					width, got.TopbarWrap, got.CenterSpread, got.HeaderHeight)
+		if len(got.TruncatedLinks) != 0 {
+			t.Errorf("width %d truncated project links: %v", width, got.TruncatedLinks)
+		}
+		if width <= 760 {
+			if !got.SelectPresent || got.SelectIssue != "" {
+				t.Errorf("width %d narrow project layout = select %t issue %q, want readable select",
+					width, got.SelectPresent, got.SelectIssue)
 			}
-		} else if got.TopbarWrap != "wrap" {
-			t.Errorf("width %d topbar wrap = %q, want wrap at narrow widths", width, got.TopbarWrap)
+		} else if got.SelectPresent {
+			t.Errorf("width %d unexpectedly switched project links to select", width)
+		}
+		if got.StatusTimeDisplay == "none" || got.StatusTimeWidth <= 0 {
+			t.Errorf("width %d status time display %q width %.1f, want visible",
+				width, got.StatusTimeDisplay, got.StatusTimeWidth)
+		}
+		if got.TopbarWrap != "nowrap" || got.CenterSpread > 8 || got.HeaderHeight > 64 {
+			t.Errorf("width %d topbar = wrap %q spread %.1f height %.1f, want single line",
+				width, got.TopbarWrap, got.CenterSpread, got.HeaderHeight)
 		}
 	}
 }

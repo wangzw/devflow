@@ -27,16 +27,16 @@
 
 .projects {
   display: flex;
-  flex: 1 1 auto;
+  flex: none;
   align-items: center;
   gap: 4px;
   min-width: 0;
 }
 
 .projects .nav-link {
-  flex: 0 1 auto;
+  flex: none;
   min-width: 0;
-  max-width: 22ch;
+  max-width: 28ch;
   overflow: hidden;
   padding: 3px 10px;
   border-radius: 999px;
@@ -75,7 +75,7 @@
 .project-only {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 22ch;
+  max-width: 28ch;
   overflow: hidden;
   padding: 3px 10px;
   border: 1px solid var(--line);
@@ -144,15 +144,16 @@
 
 .topbar-tools {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   margin-left: auto;
 }
 
 .status-line {
   display: inline-flex;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -161,6 +162,7 @@
 .status {
   display: inline-block;
   min-width: 0;
+  max-width: 28ch;
   overflow: hidden;
   font-size: 13px;
   text-overflow: ellipsis;
@@ -266,75 +268,224 @@ main {
 
 @media (max-width: 1100px) {
   .topbar {
-    gap: 8px;
-    padding: 2px 12px;
+    gap: 6px;
+    min-height: 0;
+    padding: 1px 8px;
   }
 
   .brand {
-    font-size: 14px;
+    font-size: 13px;
   }
 
   .projects .nav-link,
   .project-only {
-    padding: 3px 6px;
-    font-size: 12px;
+    flex: 0 0 auto;
+    padding: 2px;
+    font-size: 10px;
+  }
+
+  .project-select {
+    max-width: 140px;
+    min-height: 26px;
+    padding: 1px 4px;
+    font-size: 10px;
   }
 
   .views .nav-link {
+    gap: 1px;
+    min-height: 40px;
+    padding: 0 3px;
+    font-size: 10px;
+  }
+
+  .topbar-tools {
+    display: grid;
+    flex: none;
+    grid-template-columns: auto;
+    gap: 1px;
+  }
+
+  .status-line {
     gap: 4px;
-    padding: 0 6px;
-    font-size: 12px;
+    line-height: 1.2;
   }
 
   .status {
-    max-width: 18ch;
-    font-size: 12px;
+    max-width: 12ch;
+    font-size: 11px;
   }
 
   .status-time {
-    display: none;
+    font-size: 10px;
+  }
+
+  .refresh-controls {
+    gap: 2px;
   }
 
   .tool {
-    padding: 0 5px;
-    font-size: 11px;
+    min-height: 18px;
+    padding: 0 4px;
+    font-size: 10px;
+    line-height: 1.2;
+  }
+
+  .segmented {
+    padding: 1px;
   }
 
   .seg,
   .language .seg {
-    padding: 2px 5px;
-    font-size: 11px;
+    padding: 1px 4px;
+    font-size: 10px;
+    line-height: 1.2;
   }
 }
 
 @media (max-width: 760px) {
   .topbar {
-    flex-wrap: wrap;
-    gap: 6px;
-    row-gap: 4px;
-    min-height: 0;
-    padding: 6px 12px;
+    gap: 4px;
+    padding: 1px 6px;
   }
 
-  .brand,
-  .status-time {
+  .brand {
     display: none;
   }
 
-  .status {
-    max-width: 10ch;
-  }
-
   .projects {
-    flex: 1 1 0;
+    flex: none;
     gap: 2px;
   }
 
-  .topbar-tools {
-    margin-left: 0;
+  .projects .nav-link,
+  .project-only {
+    padding: 2px;
+    font-size: 10px;
+  }
+
+  .project-select {
+    width: 72px;
+    max-width: 72px;
+    min-height: 24px;
+    padding: 1px 2px;
+    font-size: 10px;
   }
 
   .views .nav-link {
-    padding: 0 5px;
+    gap: 1px;
+    min-height: 36px;
+    padding: 0 3px;
+    font-size: 10px;
+  }
+
+  .topbar-tools {
+    margin-left: auto;
+  }
+
+  .status {
+    max-width: 12ch;
+    font-size: 10px;
+  }
+
+  .status-time {
+    font-size: 9px;
+  }
+
+  .tool {
+    min-height: 17px;
+    padding: 0 3px;
+    font-size: 9px;
+  }
+
+  .seg,
+  .language .seg {
+    padding: 1px 3px;
+    font-size: 9px;
+  }
+}
+
+@media (max-width: 520px) {
+  .topbar {
+    gap: 3px;
+    padding: 1px 5px;
+  }
+
+  .projects {
+    gap: 1px;
+  }
+
+  .projects .nav-link,
+  .project-only {
+    padding: 1px 2px;
+    font-size: 9px;
+  }
+
+  .project-only {
+    max-width: 52px;
+  }
+
+  .project-select {
+    width: 64px;
+    max-width: 64px;
+    min-height: 22px;
+    padding: 1px;
+    font-size: 9px;
+  }
+
+  .views .nav-link {
+    gap: 0;
+    min-height: 34px;
+    padding: 0 2px;
+    font-size: 9px;
+  }
+
+  .topbar-tools {
+    gap: 0;
+  }
+
+  .status-line {
+    gap: 2px;
+    line-height: 1.2;
+  }
+
+  .status {
+    max-width: 9ch;
+    font-size: 9px;
+    line-height: 1.2;
+  }
+
+  .status[data-state="stale"],
+  .status[data-state="unknown-project"],
+  .status[data-state="incomplete"] {
+    padding: 1px 4px;
+  }
+
+  .status-time {
+    font-size: 8px;
+    line-height: 1.2;
+  }
+
+  .refresh-controls {
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .tool {
+    min-height: 13px;
+    padding: 0 2px;
+    font-size: 8px;
+    line-height: 1.1;
+  }
+
+  .segmented {
+    padding: 1px;
+    justify-self: start;
+  }
+
+  .seg,
+  .language .seg {
+    padding: 0 2px;
+    font-size: 8px;
+    line-height: 1.1;
   }
 }

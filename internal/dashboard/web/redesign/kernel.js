@@ -22,6 +22,7 @@ const REFRESH_MS = 5000;
 const CLOCK_MS = 1000;
 const TIMEOUT_MS = 10000;
 const PROJECT_LINK_LIMIT = 4;
+const NARROW_PROJECT_WIDTH = 760;
 const LAST_SEEN_KEY = "devflow.dashboard.last-seen";
 const DASHBOARD_URL = "/api/v1/dashboard";
 const DASHBOARD_ACCEPT = "application/json";
@@ -585,6 +586,36 @@ export function createController(options = {}) {
     return uniqueStrings(state.projects);
   }
 
+  function narrowProjectNav() {
+    const width = Number(win && win.innerWidth);
+    return Number.isFinite(width) && width <= NARROW_PROJECT_WIDTH;
+  }
+
+  function projectsNeedSelect(projects, selected) {
+    if (projects.length > PROJECT_LINK_LIMIT) {
+      return true;
+    }
+    const linkCount = projects.length + 1;
+    if (linkCount <= 1 || (projects.length <= 1 && selected === "")) {
+      return false;
+    }
+    if (narrowProjectNav()) {
+      return true;
+    }
+    const width = Number(win && win.innerWidth);
+    if (!Number.isFinite(width)) {
+      return false;
+    }
+    let chars = "All projects".length;
+    for (const project of projects) {
+      chars += project.length;
+    }
+    const compact = width <= 1100;
+    const estimated = chars * (compact ? 6.2 : 7.4) + linkCount * (compact ? 8 : 10);
+    const fixed = compact ? 450 : 700;
+    return estimated > Math.max(0, width - fixed);
+  }
+
   function renderProjects(projects) {
     const container = doc.getElementById("projects");
     if (!container) {
@@ -612,7 +643,7 @@ export function createController(options = {}) {
       replaceChildren(container, [tag]);
       return;
     }
-    if (projects.length > PROJECT_LINK_LIMIT) {
+    if (projectsNeedSelect(projects, selected)) {
       const select = make("select", "project-select");
       select.setAttribute("aria-label", t("Project"));
       select.setAttribute("data-focus-key", "project-select");
@@ -948,7 +979,8 @@ export function createController(options = {}) {
   }
 
   function ensureTrainDetail(project, target) {
-    if (stopped || typeof project !== "string" || project === "" ||
+    if (stopped || state.unknownProject || state.noProjects ||
+        typeof project !== "string" || project === "" ||
         typeof target !== "string" || target === "") {
       return Promise.resolve(null);
     }
@@ -1069,7 +1101,7 @@ export function createController(options = {}) {
   }
 
   function triggerObserveRound(raw, selectedProject) {
-    if (stopped || observeInFlight !== null) {
+    if (stopped || state.unknownProject || state.noProjects || observeInFlight !== null) {
       return observeInFlight;
     }
     const projects = selectedProject !== ""
@@ -1158,6 +1190,7 @@ export function createController(options = {}) {
   function commitDashboardRaw(raw) {
     state.project = canonicalProject(state.project, raw.projects);
     if (Array.isArray(raw.projects) && raw.projects.length === 0) {
+      cancelObserve();
       const result = renderNotice("no-projects");
       if (!result.ok) {
         state.statusIssue = "render";
@@ -1208,6 +1241,7 @@ export function createController(options = {}) {
 
   function handleDashboardResult(outcome) {
     if (outcome.kind === "unknown") {
+      cancelObserve();
       state.unknownProject = true;
       state.noProjects = false;
       state.statusIssue = "";
@@ -1511,6 +1545,13 @@ export function createController(options = {}) {
     writeLastSeen();
   }
 
+  function handleResize() {
+    if (stopped) {
+      return;
+    }
+    renderHeader();
+  }
+
   function autoRefreshTick() {
     if (stopped || state.paused || dashboardInFlight !== null) {
       return;
@@ -1538,6 +1579,7 @@ export function createController(options = {}) {
     addListener(doc, "visibilitychange", handleVisibilityChange);
     addListener(win, "popstate", handlePopState);
     addListener(win, "pagehide", handlePageHide);
+    addListener(win, "resize", handleResize);
     unsubscribeLocale = onLocale(handleLocaleChange);
   }
 
