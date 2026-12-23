@@ -2202,3 +2202,57 @@ func TestReplayDetailsOutOfOrder(t *testing.T) {
 		t.Errorf("late first response changed details: text %q error %q", after.DetailText, after.DetailError)
 	}
 }
+
+// TestReplayToolResultSuccessParsing checks that tool_result details accept
+// boolean and exact "true"/"false" string success values, keep bool semantics,
+// and treat missing or invalid values as unknown unless error fields exist.
+func TestReplayToolResultSuccessParsing(t *testing.T) {
+	ctx := openReplaySessionsPage(t)
+	replaySessionsLoad(t, ctx, "sessions-details")
+
+	cases := []struct {
+		name  string
+		attrs map[string]any
+		want  string
+	}{
+		{name: "string true", attrs: map[string]any{"tool_name": "A", "success": "true"}, want: "success"},
+		{name: "string false", attrs: map[string]any{"tool_name": "B", "success": "false"}, want: "failure"},
+		{name: "bool true", attrs: map[string]any{"tool_name": "C", "success": true}, want: "success"},
+		{name: "bool false", attrs: map[string]any{"tool_name": "D", "success": false}, want: "failure"},
+		{name: "missing", attrs: map[string]any{"tool_name": "E"}, want: "unknown"},
+		{name: "uppercase", attrs: map[string]any{"tool_name": "F", "success": "TRUE"}, want: "unknown"},
+		{name: "whitespace", attrs: map[string]any{"tool_name": "G", "success": " true "}, want: "unknown"},
+		{name: "non true false", attrs: map[string]any{"tool_name": "H", "success": "yes"}, want: "unknown"},
+		{name: "numeric", attrs: map[string]any{"tool_name": "I", "success": 1}, want: "unknown"},
+		{name: "missing with error", attrs: map[string]any{"tool_name": "J", "error": "boom"}, want: "failure"},
+		{name: "invalid with error type", attrs: map[string]any{"tool_name": "K", "success": "bogus", "error_type": "timeout"}, want: "failure"},
+	}
+	records := make([]map[string]any, 0, len(cases))
+	base := time.Date(2026, 9, 19, 16, 30, 10, 0, replayTestLoc)
+	for i, tc := range cases {
+		records = append(records, map[string]any{
+			"id":    600 + i,
+			"name":  "tool_result",
+			"at":    base.Add(time.Duration(i) * time.Second).Format(time.RFC3339),
+			"attrs": tc.attrs,
+		})
+	}
+	replaySessionsSetStepSpecs(t, ctx, map[string]any{
+		"status": http.StatusOK,
+		"body":   replaySessionsDetailPage(records...),
+	})
+	replaySessionsRender(t, ctx, "")
+	replaySessionsClick(t, ctx, `#replay-sessions article.replay-session[data-session="engineer-1"] [data-kind="busy"]`)
+	replaySessionsWaitDetails(t, ctx, len(cases))
+
+	snapshot := evalValue[replaySessionsSnapshot](t, ctx, `window.__inspectReplaySessions()`)
+	if len(snapshot.Details) != len(cases) {
+		t.Fatalf("detail records = %d, want %d: %+v", len(snapshot.Details), len(cases), snapshot.Details)
+	}
+	for i, tc := range cases {
+		got := snapshot.Details[i]
+		if got.Fields["result"] != tc.want || got.ResultAttr != tc.want {
+			t.Errorf("%s (%s): result = %q attr = %q, want %q", tc.name, got.Name, got.Fields["result"], got.ResultAttr, tc.want)
+		}
+	}
+}
