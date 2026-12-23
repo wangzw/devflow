@@ -1,9 +1,12 @@
 package external
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -17,6 +20,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
+	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
@@ -1071,4 +1075,790 @@ func TestExternalCIUpgradeSeed(t *testing.T) {
 			t.Fatalf("re-apply 0006 migration SQL on empty database: %v", err)
 		}
 	})
+}
+
+type ciPositionSeed struct {
+	targetHead     string
+	ciFailing      string
+	ciFailingSince string
+}
+
+func seedCIHistoryPosition(t *testing.T, db *gorm.DB, id ProjectID, keys map[string]string, seed ciPositionSeed) {
+	t.Helper()
+	encoded, err := encodePositions(keys)
+	if err != nil {
+		t.Fatalf("encode positions: %v", err)
+	}
+	if err := db.Exec(
+		`INSERT INTO external_positions
+			(project_id, source, read_at, failures, first_failure_at, positions, target_head, ci_failing, ci_failing_since)
+		 VALUES (?, ?, NULL, 0, NULL, ?, ?, ?, ?)`,
+		id, string(SourceGitHub), encoded, seed.targetHead,
+		nullableText(seed.ciFailing), nullableText(seed.ciFailingSince),
+	).Error; err != nil {
+		t.Fatalf("insert github position: %v", err)
+	}
+}
+
+func ciSeedFailureState(t *testing.T) (string, string) {
+	t.Helper()
+	failedAt := ciAt(1)
+	encoded, err := encodeCIFailure(&CIRound{
+		Commit: "old", Attempt: 2, StartedAt: ciAt(0), FinishedAt: failedAt,
+		Failed: []string{"unit"}, URL: "https://example.test/run/old",
+	})
+	if err != nil {
+		t.Fatalf("encode CI failure: %v", err)
+	}
+	return encoded, timeText(failedAt)
+}
+
+func ciOtherPositionKeys() map[string]string {
+	at := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	return map[string]string{
+		commentsSinceKey:    timeText(at.Add(time.Hour)),
+		commentsBaselineKey: timeText(at),
+		"issues.since":      timeText(at.Add(2 * time.Hour)),
+		ciJudgedPositionKey: ciNoJudgedRoundValue,
+		ciRecheckKey:        "old-value",
+	}
+}
+
+func mergeCIKeys(base, extra map[string]string) map[string]string {
+	out := make(map[string]string, len(base)+len(extra))
+	for key, value := range base {
+		out[key] = value
+	}
+	for key, value := range extra {
+		out[key] = value
+	}
+	return out
+}
+
+func expectedResetCIKeys(initial map[string]string, at time.Time) map[string]string {
+	out := make(map[string]string, len(initial)+3)
+	for key, value := range initial {
+		switch key {
+		case ciWindowKey:
+			continue
+		case ciBaselineKey, ciSinceKey, ciRecheckKey:
+			continue
+		}
+		out[key] = value
+	}
+	out[ciBaselineKey] = timeText(at)
+	out[ciSinceKey] = timeText(at.Add(-ciBaselineSpan))
+	out[ciRecheckKey] = ciRecheckPending
+	return out
+}
+
+func loadCIHistoryRow(t *testing.T, db *gorm.DB, id ProjectID) (positionRow, map[string]string) {
+	t.Helper()
+	row, err := loadPositionRow(db, id, string(SourceGitHub))
+	if err != nil {
+		t.Fatalf("loadPositionRow: %v", err)
+	}
+	keys, err := decodePositions(row.positions)
+	if err != nil {
+		t.Fatalf("decode positions: %v", err)
+	}
+	return row, keys
+}
+
+func requireCIBaselineReset(t *testing.T, db *gorm.DB, id ProjectID, wantKeys map[string]string, wantBaseline time.Time, seed ciPositionSeed) {
+	t.Helper()
+	row, keys := loadCIHistoryRow(t, db, id)
+	if !row.exists {
+		t.Fatal("github position row does not exist")
+	}
+	if !reflect.DeepEqual(keys, wantKeys) {
+		t.Errorf("positions = %v, want %v", keys, wantKeys)
+	}
+	if keys[ciBaselineKey] != timeText(wantBaseline) {
+		t.Errorf("ci.baseline = %q, want %q", keys[ciBaselineKey], timeText(wantBaseline))
+	}
+	if keys[ciSinceKey] != timeText(wantBaseline.Add(-ciBaselineSpan)) {
+		t.Errorf("ci.since = %q, want %q", keys[ciSinceKey], timeText(wantBaseline.Add(-ciBaselineSpan)))
+	}
+	if keys[ciRecheckKey] != ciRecheckPending {
+		t.Errorf("ci.recheck = %q, want %q", keys[ciRecheckKey], ciRecheckPending)
+	}
+	if _, ok := keys[ciWindowKey]; ok {
+		t.Errorf("ci.window was kept in positions = %v", keys)
+	}
+	if row.readAt != "" || row.failures != 0 || row.firstFailureAt != "" {
+		t.Errorf("read state = %q/%d/%q, want empty/0/empty", row.readAt, row.failures, row.firstFailureAt)
+	}
+	if row.targetHead != seed.targetHead || row.ciFailing != seed.ciFailing || row.ciFailingSince != seed.ciFailingSince {
+		t.Errorf("position columns = target_head %q ci_failing %q ci_failing_since %q, want %q %q %q",
+			row.targetHead, row.ciFailing, row.ciFailingSince, seed.targetHead, seed.ciFailing, seed.ciFailingSince)
+	}
+}
+
+func ciHistoryWarnings(t *testing.T, logs string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
+		if line == "" {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("decode log line %q: %v", line, err)
+		}
+		if record["level"] == slog.LevelWarn.String() {
+			out = append(out, record)
+		}
+	}
+	return out
+}
+
+func requireCIWarningRecord(t *testing.T, warns []map[string]any, project, key string, wantErr bool) {
+	t.Helper()
+	if len(warns) != 1 {
+		t.Fatalf("warnings = %d, want 1: %+v", len(warns), warns)
+	}
+	if warns[0]["project"] != project || warns[0]["key"] != key {
+		t.Errorf("warning fields = project %v key %v, want %q %q", warns[0]["project"], warns[0]["key"], project, key)
+	}
+	errValue, hasErr := warns[0]["error"]
+	if wantErr {
+		if !hasErr || errValue == nil || errValue == "" {
+			t.Errorf("warning error = %v, want parse error", errValue)
+		}
+	} else if hasErr && errValue != nil && errValue != "" {
+		t.Errorf("warning error = %v, want nil", errValue)
+	}
+}
+
+func requireSchedulerCIWarning(t *testing.T, logs roundLogBuffer, project, key string, wantErr bool) {
+	t.Helper()
+	output := logs.String()
+	if count := strings.Count(output, "level=WARN"); count != 1 {
+		t.Fatalf("warnings = %d, want 1; log=%s", count, output)
+	}
+	if !strings.Contains(output, project) {
+		t.Errorf("log lacks project %q: %s", project, output)
+	}
+	if !strings.Contains(output, key) {
+		t.Errorf("log lacks key %q: %s", key, output)
+	}
+	if wantErr {
+		if !strings.Contains(output, "error=") || strings.Contains(output, "error=<nil>") {
+			t.Errorf("log lacks parse error: %s", output)
+		}
+	}
+}
+
+func runCIPartWithContext(t *testing.T, m *module, id ProjectID, ctx context.Context) error {
+	t.Helper()
+	p := ciPartOf(t, m)
+	in, err := m.loadRound(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := m.gh.Authenticate(ctx); err != nil {
+		return err
+	}
+	a, err := p.read(ctx, in)
+	if err != nil {
+		return err
+	}
+	if a == nil {
+		return nil
+	}
+	return m.commitPart(ctx, id, a, nil)
+}
+
+func TestInspectCIBaseline(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	since := base.Add(-ciBaselineSpan)
+	window := base.Add(time.Hour)
+	cases := []struct {
+		name       string
+		positions  map[string]string
+		wantState  ciBaselineState
+		wantBase   time.Time
+		wantSince  time.Time
+		wantWindow time.Time
+		hasWindow  bool
+		problemKey string
+		wantErr    bool
+	}{
+		{
+			name:      "missing both",
+			positions: map[string]string{},
+			wantState: ciBaselineMissing,
+		},
+		{
+			name:      "missing with residual window",
+			positions: map[string]string{ciWindowKey: timeText(window)},
+			wantState: ciBaselineMissing,
+		},
+		{
+			name: "valid",
+			positions: map[string]string{
+				ciBaselineKey: timeText(base),
+				ciSinceKey:    timeText(since),
+			},
+			wantState: ciBaselineValid,
+			wantBase:  base,
+			wantSince: since,
+		},
+		{
+			name: "valid with window",
+			positions: map[string]string{
+				ciBaselineKey: timeText(base),
+				ciSinceKey:    timeText(since),
+				ciWindowKey:   timeText(window),
+			},
+			wantState:  ciBaselineValid,
+			wantBase:   base,
+			wantSince:  since,
+			wantWindow: window,
+			hasWindow:  true,
+		},
+		{
+			name: "only baseline",
+			positions: map[string]string{
+				ciBaselineKey: timeText(base),
+			},
+			wantState:  ciBaselineBroken,
+			problemKey: ciSinceKey,
+		},
+		{
+			name: "only since",
+			positions: map[string]string{
+				ciSinceKey: timeText(since),
+			},
+			wantState:  ciBaselineBroken,
+			problemKey: ciBaselineKey,
+		},
+		{
+			name: "bad baseline",
+			positions: map[string]string{
+				ciBaselineKey: "not-a-time",
+				ciSinceKey:    timeText(since),
+				ciWindowKey:   timeText(window),
+			},
+			wantState:  ciBaselineBroken,
+			problemKey: ciBaselineKey,
+			wantErr:    true,
+		},
+		{
+			name: "bad since",
+			positions: map[string]string{
+				ciBaselineKey: timeText(base),
+				ciSinceKey:    "not-a-time",
+				ciWindowKey:   timeText(window),
+			},
+			wantState:  ciBaselineBroken,
+			problemKey: ciSinceKey,
+			wantErr:    true,
+		},
+		{
+			name: "bad window",
+			positions: map[string]string{
+				ciBaselineKey: timeText(base),
+				ciSinceKey:    timeText(since),
+				ciWindowKey:   "not-a-time",
+			},
+			wantState:  ciBaselineBroken,
+			problemKey: ciWindowKey,
+			wantErr:    true,
+		},
+		{
+			name: "bad baseline before missing since",
+			positions: map[string]string{
+				ciBaselineKey: "not-a-time",
+				ciWindowKey:   timeText(window),
+			},
+			wantState:  ciBaselineBroken,
+			problemKey: ciBaselineKey,
+			wantErr:    true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			info := inspectCIBaseline(positionSnapshot(tc.positions))
+			if info.State != tc.wantState {
+				t.Errorf("State = %v, want %v", info.State, tc.wantState)
+			}
+			if !info.Baseline.Equal(tc.wantBase) {
+				t.Errorf("Baseline = %v, want %v", info.Baseline, tc.wantBase)
+			}
+			if !info.Since.Equal(tc.wantSince) {
+				t.Errorf("Since = %v, want %v", info.Since, tc.wantSince)
+			}
+			if !info.Window.Equal(tc.wantWindow) {
+				t.Errorf("Window = %v, want %v", info.Window, tc.wantWindow)
+			}
+			if info.HasWindow != tc.hasWindow {
+				t.Errorf("HasWindow = %v, want %v", info.HasWindow, tc.hasWindow)
+			}
+			if info.ProblemKey != tc.problemKey {
+				t.Errorf("ProblemKey = %q, want %q", info.ProblemKey, tc.problemKey)
+			}
+			if tc.wantErr && info.Err == nil {
+				t.Error("Err = nil, want parse error")
+			}
+			if !tc.wantErr && info.Err != nil {
+				t.Errorf("Err = %v, want nil", info.Err)
+			}
+		})
+	}
+}
+
+func TestExternalCIStartupBaseline(t *testing.T) {
+	t.Parallel()
+
+	t.Run("creates missing baseline before observation", func(t *testing.T) {
+		t.Parallel()
+
+		clk := testclock.New(schedulerBase)
+		m := openModule(t, Options{Clock: clk, PollInterval: time.Minute})
+		id := addProject(t, m, Project{
+			Name: "example/missing", Target: "main", Baseline: "base", RegisteredAt: schedulerBase,
+		}, "/clone/missing")
+		if row, err := loadPositionRow(m.db, id, string(SourceGitHub)); err != nil {
+			t.Fatalf("loadPositionRow before start: %v", err)
+		} else if row.exists {
+			t.Fatal("github position row exists before start")
+		}
+
+		type observedBaseline struct {
+			row  positionRow
+			keys map[string]string
+			err  error
+		}
+		observed := make(chan observedBaseline, 1)
+		rec := newSchedulerRecorder(clk)
+		m.register(rec.part(SourceRemote, "remote", func(context.Context, roundInput) error {
+			row, err := loadPositionRow(m.db, id, string(SourceGitHub))
+			if err != nil {
+				observed <- observedBaseline{err: err}
+				return nil
+			}
+			keys, err := decodePositions(row.positions)
+			observed <- observedBaseline{row: row, keys: keys, err: err}
+			return nil
+		}))
+		var logs roundLogBuffer
+		if err := m.startScheduler(t.Context(), schedulerRegistryWith(&logs)); err != nil {
+			t.Fatalf("startScheduler: %v", err)
+		}
+		t.Cleanup(m.stopScheduler)
+		events := waitSchedulerEvents(t, rec.events, 1)
+		requireEventTimes(t, events, schedulerBase)
+		select {
+		case got := <-observed:
+			if got.err != nil {
+				t.Fatalf("decode github positions during observation: %v", got.err)
+			}
+			if !got.row.exists {
+				t.Fatal("observation started before the baseline row existed")
+			}
+			want := map[string]string{
+				ciBaselineKey: timeText(schedulerBase),
+				ciSinceKey:    timeText(schedulerBase.Add(-ciBaselineSpan)),
+				ciRecheckKey:  ciRecheckPending,
+			}
+			if !reflect.DeepEqual(got.keys, want) {
+				t.Errorf("positions during observation = %v, want %v", got.keys, want)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("timed out waiting for the first observation")
+		}
+		waitSchedulerIdle(t, m)
+		if strings.Contains(logs.String(), "level=WARN") {
+			t.Errorf("missing baseline logged a warning: %s", logs.String())
+		}
+		row, keys := loadCIHistoryRow(t, m.db, id)
+		want := map[string]string{
+			ciBaselineKey: timeText(schedulerBase),
+			ciSinceKey:    timeText(schedulerBase.Add(-ciBaselineSpan)),
+			ciRecheckKey:  ciRecheckPending,
+		}
+		if !row.exists || !reflect.DeepEqual(keys, want) {
+			t.Errorf("stored positions = %v (exists %v), want %v", keys, row.exists, want)
+		}
+	})
+
+	t.Run("keeps valid baselines and state", func(t *testing.T) {
+		t.Parallel()
+
+		clk := testclock.New(schedulerBase)
+		m := openModule(t, Options{Clock: clk, PollInterval: time.Minute})
+		idA := addProject(t, m, Project{
+			Name: "example/valid", Target: "main", Baseline: "base", RegisteredAt: schedulerBase,
+		}, "/clone/valid")
+		idB := addProject(t, m, Project{
+			Name: "example/future", Target: "main", Baseline: "base", RegisteredAt: schedulerBase,
+		}, "/clone/future")
+		failing, failingSince := ciSeedFailureState(t)
+		seed := ciPositionSeed{targetHead: "tip", ciFailing: failing, ciFailingSince: failingSince}
+
+		baseA := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+		keysA := map[string]string{
+			commentsSinceKey:    timeText(baseA),
+			ciJudgedPositionKey: "-",
+			ciBaselineKey:       timeText(baseA),
+			ciSinceKey:          timeText(baseA.Add(-ciBaselineSpan)),
+			ciWindowKey:         timeText(baseA.Add(time.Hour)),
+			ciRecheckKey:        "old-recheck",
+		}
+		keysB := map[string]string{
+			ciJudgedPositionKey: "-",
+			ciBaselineKey:       timeText(schedulerBase.Add(2 * time.Hour)),
+			ciSinceKey:          timeText(schedulerBase.Add(time.Hour)),
+			ciWindowKey:         timeText(schedulerBase.Add(3 * time.Hour)),
+			ciRecheckKey:        ciRecheckPending,
+		}
+		seedCIHistoryPosition(t, m.db, idA, keysA, seed)
+		seedCIHistoryPosition(t, m.db, idB, keysB, seed)
+		insertCIHistoryRows(t, m.db, idA, baseA)
+		insertCIHistoryRows(t, m.db, idB, baseA)
+
+		before := dbtest.Dump(t, m.db)
+		var logs roundLogBuffer
+		if err := m.startScheduler(t.Context(), schedulerRegistryWith(&logs)); err != nil {
+			t.Fatalf("startScheduler: %v", err)
+		}
+		t.Cleanup(m.stopScheduler)
+		waitSchedulerIdle(t, m)
+		if strings.Contains(logs.String(), "level=WARN") {
+			t.Errorf("valid baselines logged a warning: %s", logs.String())
+		}
+		if after := dbtest.Dump(t, m.db); after != before {
+			t.Errorf("valid baseline startup changed the database\nbefore:\n%s\nafter:\n%s", before, after)
+		}
+		for id, want := range map[ProjectID]map[string]string{idA: keysA, idB: keysB} {
+			row, keys := loadCIHistoryRow(t, m.db, id)
+			if !row.exists || !reflect.DeepEqual(keys, want) {
+				t.Errorf("project %d positions = %v, want %v", id, keys, want)
+			}
+			if row.targetHead != seed.targetHead || row.ciFailing != seed.ciFailing || row.ciFailingSince != seed.ciFailingSince {
+				t.Errorf("project %d state changed: %+v", id, row)
+			}
+			if got := countCIHistoryRows(t, m.db, id); got["external_ci_attempts"] != 1 ||
+				got["external_ci_tracked"] != 1 || got["external_ci_carried"] != 1 {
+				t.Errorf("project %d history rows = %v, want 1 each", id, got)
+			}
+		}
+	})
+
+	t.Run("valid future baseline is kept by old read path", func(t *testing.T) {
+		t.Parallel()
+
+		h := newCIHarness(t)
+		h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
+		h.clock.Advance(5 * time.Minute)
+		failing, failingSince := ciSeedFailureState(t)
+		seed := ciPositionSeed{targetHead: "tip", ciFailing: failing, ciFailingSince: failingSince}
+		now := h.clock.Now()
+		keys := map[string]string{
+			commentsSinceKey:    timeText(now.Add(-time.Hour)),
+			ciJudgedPositionKey: ciNoJudgedRoundValue,
+			ciBaselineKey:       timeText(now.Add(2 * time.Hour)),
+			ciSinceKey:          timeText(now.Add(time.Hour)),
+			ciWindowKey:         timeText(now.Add(3 * time.Hour)),
+			ciRecheckKey:        ciRecheckPending,
+		}
+		seedCIHistoryPosition(t, h.m.db, h.id, keys, seed)
+		insertCIHistoryRows(t, h.m.db, h.id, ciAt(-30))
+
+		ctx, logs := registerCapturedContext()
+		if err := runCIPartWithContext(t, h.m, h.id, ctx); err != nil {
+			t.Fatalf("run CI part with valid future baseline: %v", err)
+		}
+		if warns := ciHistoryWarnings(t, logs.String()); len(warns) != 0 {
+			t.Errorf("valid future baseline warnings = %+v, want none", warns)
+		}
+		row, gotKeys := loadCIHistoryRow(t, h.m.db, h.id)
+		if !reflect.DeepEqual(gotKeys, keys) {
+			t.Errorf("positions = %v, want %v", gotKeys, keys)
+		}
+		if row.targetHead != seed.targetHead || row.ciFailing != seed.ciFailing || row.ciFailingSince != seed.ciFailingSince {
+			t.Errorf("state changed: %+v", row)
+		}
+		if got := countCIHistoryRows(t, h.m.db, h.id); got["external_ci_attempts"] != 1 ||
+			got["external_ci_tracked"] != 1 || got["external_ci_carried"] != 1 {
+			t.Errorf("history rows = %v, want 1 each", got)
+		}
+	})
+
+	t.Run("startup baseline write failure rolls back", func(t *testing.T) {
+		t.Parallel()
+
+		clk := testclock.New(schedulerBase)
+		fault := dbtest.NewWriteFault()
+		m := openModule(t, Options{Clock: clk, PollInterval: time.Minute}, snapshotFaultModule(fault))
+		rec := newSchedulerRecorder(clk)
+		m.register(rec.part(SourceRemote, "remote", nil))
+		id := addProject(t, m, Project{
+			Name: "example/fault", Target: "main", Baseline: "base", RegisteredAt: schedulerBase,
+		}, "/clone/fault")
+
+		fault.Arm(2)
+		if err := m.startScheduler(t.Context(), schedulerTestRegistry()); err == nil {
+			t.Fatal("startScheduler succeeded while baseline write was armed to fail")
+		}
+		if !fault.Fired() {
+			t.Fatal("write fault did not fire on baseline write")
+		}
+		requireNoSchedulerEvent(t, rec.events)
+		if state := m.currentSchedulerState(); state != schedulerIdle {
+			t.Errorf("scheduler state after failed Start = %v, want idle", state)
+		}
+		if row, err := loadPositionRow(m.db, id, string(SourceGitHub)); err != nil {
+			t.Fatalf("loadPositionRow after failed Start: %v", err)
+		} else if row.exists {
+			t.Error("failed Start left a github position row behind")
+		}
+
+		fault.Arm(0)
+		if err := m.startScheduler(t.Context(), schedulerTestRegistry()); err != nil {
+			t.Fatalf("second startScheduler: %v", err)
+		}
+		t.Cleanup(m.stopScheduler)
+		waitSchedulerEvents(t, rec.events, 1)
+		waitSchedulerIdle(t, m)
+		row, keys := loadCIHistoryRow(t, m.db, id)
+		want := map[string]string{
+			ciBaselineKey: timeText(schedulerBase),
+			ciSinceKey:    timeText(schedulerBase.Add(-ciBaselineSpan)),
+			ciRecheckKey:  ciRecheckPending,
+		}
+		if !row.exists || !reflect.DeepEqual(keys, want) {
+			t.Errorf("positions after retry = %v (exists %v), want %v", keys, row.exists, want)
+		}
+	})
+}
+
+func TestExternalCIInvalidBaselineReset(t *testing.T) {
+	t.Parallel()
+
+	valid := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	validSince := valid.Add(-ciBaselineSpan)
+	validWindow := valid.Add(time.Hour)
+	cases := []struct {
+		name           string
+		ciKeys         map[string]string
+		wantProblemKey string
+		wantErr        bool
+	}{
+		{
+			name: "invalid baseline",
+			ciKeys: map[string]string{
+				ciBaselineKey: "not-a-time",
+				ciSinceKey:    timeText(validSince),
+				ciWindowKey:   timeText(validWindow),
+			},
+			wantProblemKey: ciBaselineKey,
+			wantErr:        true,
+		},
+		{
+			name: "invalid since",
+			ciKeys: map[string]string{
+				ciBaselineKey: timeText(valid),
+				ciSinceKey:    "not-a-time",
+				ciWindowKey:   timeText(validWindow),
+			},
+			wantProblemKey: ciSinceKey,
+			wantErr:        true,
+		},
+		{
+			name: "invalid window",
+			ciKeys: map[string]string{
+				ciBaselineKey: timeText(valid),
+				ciSinceKey:    timeText(validSince),
+				ciWindowKey:   "not-a-time",
+			},
+			wantProblemKey: ciWindowKey,
+			wantErr:        true,
+		},
+		{
+			name: "only baseline",
+			ciKeys: map[string]string{
+				ciBaselineKey: timeText(valid),
+				ciWindowKey:   timeText(validWindow),
+			},
+			wantProblemKey: ciSinceKey,
+		},
+		{
+			name: "only since",
+			ciKeys: map[string]string{
+				ciSinceKey: timeText(validSince),
+			},
+			wantProblemKey: ciBaselineKey,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name+"/startup", func(t *testing.T) {
+			t.Parallel()
+
+			clk := testclock.New(schedulerBase)
+			m := openModule(t, Options{Clock: clk, PollInterval: time.Minute})
+			project := "example/broken"
+			id := addProject(t, m, Project{
+				Name: project, Target: "main", Baseline: "base", RegisteredAt: schedulerBase,
+			}, "/clone/broken")
+			initial := mergeCIKeys(ciOtherPositionKeys(), tc.ciKeys)
+			failing, failingSince := ciSeedFailureState(t)
+			seed := ciPositionSeed{targetHead: "tip", ciFailing: failing, ciFailingSince: failingSince}
+			seedCIHistoryPosition(t, m.db, id, initial, seed)
+			insertCIHistoryRows(t, m.db, id, schedulerBase.Add(-time.Hour))
+
+			var logs roundLogBuffer
+			if err := m.startScheduler(t.Context(), schedulerRegistryWith(&logs)); err != nil {
+				t.Fatalf("startScheduler: %v", err)
+			}
+			t.Cleanup(m.stopScheduler)
+			waitSchedulerIdle(t, m)
+
+			requireSchedulerCIWarning(t, logs, project, tc.wantProblemKey, tc.wantErr)
+			wantKeys := expectedResetCIKeys(initial, schedulerBase)
+			requireCIBaselineReset(t, m.db, id, wantKeys, schedulerBase, seed)
+			if got := countCIHistoryRows(t, m.db, id); got["external_ci_attempts"] != 1 ||
+				got["external_ci_tracked"] != 1 || got["external_ci_carried"] != 1 {
+				t.Errorf("history rows = %v, want 1 each", got)
+			}
+		})
+
+		t.Run(tc.name+"/old path", func(t *testing.T) {
+			t.Parallel()
+
+			h := newCIHarness(t)
+			h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
+			h.clock.Advance(7 * time.Minute)
+			resetAt := h.clock.Now()
+			initial := mergeCIKeys(ciOtherPositionKeys(), tc.ciKeys)
+			failing, failingSince := ciSeedFailureState(t)
+			seed := ciPositionSeed{targetHead: "tip", ciFailing: failing, ciFailingSince: failingSince}
+			seedCIHistoryPosition(t, h.m.db, h.id, initial, seed)
+			insertCIHistoryRows(t, h.m.db, h.id, ciAt(-30))
+
+			ctx, logs := registerCapturedContext()
+			if err := runCIPartWithContext(t, h.m, h.id, ctx); err != nil {
+				t.Fatalf("run CI part with broken baseline: %v", err)
+			}
+			requireCIWarningRecord(t, ciHistoryWarnings(t, logs.String()), h.project, tc.wantProblemKey, tc.wantErr)
+			wantKeys := expectedResetCIKeys(initial, resetAt)
+			requireCIBaselineReset(t, h.m.db, h.id, wantKeys, resetAt, seed)
+			if got := countCIHistoryRows(t, h.m.db, h.id); got["external_ci_attempts"] != 1 ||
+				got["external_ci_tracked"] != 1 || got["external_ci_carried"] != 1 {
+				t.Errorf("history rows = %v, want 1 each", got)
+			}
+			if changes := h.changes(); len(changes) != 0 {
+				t.Errorf("changes after reset = %+v, want none", ciChangeKinds(changes))
+			}
+
+			h.clock.Advance(time.Minute)
+			nextCtx, nextLogs := registerCapturedContext()
+			if err := runCIPartWithContext(t, h.m, h.id, nextCtx); err != nil {
+				t.Fatalf("second CI round with reset baseline: %v", err)
+			}
+			if warns := ciHistoryWarnings(t, nextLogs.String()); len(warns) != 0 {
+				t.Errorf("second round warnings = %+v, want none", warns)
+			}
+			_, nextKeys := loadCIHistoryRow(t, h.m.db, h.id)
+			if !reflect.DeepEqual(nextKeys, wantKeys) {
+				t.Errorf("positions after second round = %v, want %v", nextKeys, wantKeys)
+			}
+		})
+	}
+
+	t.Run("read failure keeps broken baseline and retries", func(t *testing.T) {
+		t.Parallel()
+
+		h := newCIHarness(t)
+		h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
+		h.clock.Advance(7 * time.Minute)
+		failing, failingSince := ciSeedFailureState(t)
+		seed := ciPositionSeed{targetHead: "tip", ciFailing: failing, ciFailingSince: failingSince}
+		initial := mergeCIKeys(ciOtherPositionKeys(), map[string]string{
+			ciBaselineKey: timeText(valid),
+			ciSinceKey:    "not-a-time",
+			ciWindowKey:   timeText(validWindow),
+		})
+		seedCIHistoryPosition(t, h.m.db, h.id, initial, seed)
+		insertCIHistoryRows(t, h.m.db, h.id, ciAt(-30))
+		before := dbtest.Dump(t, h.m.db)
+
+		h.gh.Fail(fakegithub.Fault{Kind: "server-error"})
+		ctx, logs := registerCapturedContext()
+		if err := runCIPartWithContext(t, h.m, h.id, ctx); err == nil {
+			t.Fatal("run CI part succeeded while GitHub read was failing")
+		}
+		if after := dbtest.Dump(t, h.m.db); after != before {
+			t.Errorf("failed read changed the database\nbefore:\n%s\nafter:\n%s", before, after)
+		}
+		requireCIWarningRecord(t, ciHistoryWarnings(t, logs.String()), h.project, ciSinceKey, true)
+
+		h.gh.Fail(fakegithub.Fault{})
+		h.clock.Advance(time.Minute)
+		resetAt := h.clock.Now()
+		nextCtx, nextLogs := registerCapturedContext()
+		if err := runCIPartWithContext(t, h.m, h.id, nextCtx); err != nil {
+			t.Fatalf("CI round after read recovery: %v", err)
+		}
+		requireCIWarningRecord(t, ciHistoryWarnings(t, nextLogs.String()), h.project, ciSinceKey, true)
+		wantKeys := expectedResetCIKeys(initial, resetAt)
+		requireCIBaselineReset(t, h.m.db, h.id, wantKeys, resetAt, seed)
+	})
+
+	for _, tc := range []struct {
+		name string
+		arm  int
+	}{
+		{name: "baseline write fails", arm: 1},
+		{name: "later CI write fails", arm: 2},
+	} {
+		t.Run(tc.name+"/write failure rolls back", func(t *testing.T) {
+			t.Parallel()
+
+			fault := dbtest.NewWriteFault()
+			h := newCIHarness(t, snapshotFaultModule(fault))
+			h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
+			h.clock.Advance(7 * time.Minute)
+			failing, failingSince := ciSeedFailureState(t)
+			seed := ciPositionSeed{targetHead: "tip", ciFailing: failing, ciFailingSince: failingSince}
+			initial := mergeCIKeys(ciOtherPositionKeys(), map[string]string{
+				ciBaselineKey: timeText(valid),
+				ciSinceKey:    timeText(validSince),
+				ciWindowKey:   "not-a-time",
+			})
+			seedCIHistoryPosition(t, h.m.db, h.id, initial, seed)
+			insertCIHistoryRows(t, h.m.db, h.id, ciAt(-30))
+			before := dbtest.Dump(t, h.m.db)
+
+			ctx, logs := registerCapturedContext()
+			fault.Arm(tc.arm)
+			if err := runCIPartWithContext(t, h.m, h.id, ctx); err == nil {
+				t.Fatal("run CI part succeeded while a write was armed to fail")
+			}
+			if !fault.Fired() {
+				t.Fatal("write fault did not fire")
+			}
+			if after := dbtest.Dump(t, h.m.db); after != before {
+				t.Errorf("failed write left partial state\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+			requireCIWarningRecord(t, ciHistoryWarnings(t, logs.String()), h.project, ciWindowKey, true)
+
+			fault.Arm(0)
+			h.clock.Advance(time.Minute)
+			resetAt := h.clock.Now()
+			nextCtx, nextLogs := registerCapturedContext()
+			if err := runCIPartWithContext(t, h.m, h.id, nextCtx); err != nil {
+				t.Fatalf("CI round after write recovery: %v", err)
+			}
+			requireCIWarningRecord(t, ciHistoryWarnings(t, nextLogs.String()), h.project, ciWindowKey, true)
+			wantKeys := expectedResetCIKeys(initial, resetAt)
+			requireCIBaselineReset(t, h.m.db, h.id, wantKeys, resetAt, seed)
+		})
+	}
 }

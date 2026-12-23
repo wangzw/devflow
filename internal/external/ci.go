@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	speedlog "github.com/vislake/speed/pkg/log"
 )
 
 const (
@@ -198,6 +200,12 @@ func (m *module) registerCIPart() {
 }
 
 func (m *module) readCIPart(ctx context.Context, in roundInput, cache *ciJobCache) (apply, error) {
+	baseline := inspectCIBaseline(in.Positions)
+	var resetAt time.Time
+	if baseline.State == ciBaselineBroken {
+		warnCIBaseline(speedlog.FromContext(ctx), in.Project.Name, baseline)
+		resetAt = m.clock.Now()
+	}
 	runs, complete, err := m.readCIRuns(ctx, in.Project)
 	if err != nil {
 		return nil, ciReadFail(err)
@@ -234,6 +242,11 @@ func (m *module) readCIPart(ctx context.Context, in roundInput, cache *ciJobCach
 	rounds := ciRoundsOf(runs, complete)
 	failureTimes := ciFailureTimes(runs)
 	return func(w *snapshotWriter) error {
+		if baseline.State == ciBaselineBroken {
+			if err := writeCIBaseline(w.tx, w.project, resetAt); err != nil {
+				return err
+			}
+		}
 		return applyCIRounds(w, in, rounds, failureTimes)
 	}, nil
 }
