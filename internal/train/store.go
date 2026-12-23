@@ -602,6 +602,40 @@ func recordCleanedEvents(tx *gorm.DB, repo, target string, maxDeletedID int64) e
 		UpdateColumn("cleaned_event_id", gorm.Expr("MAX(cleaned_event_id, ?)", maxDeletedID)).Error
 }
 
+func (s *store) sourceEventsAfter(db *gorm.DB, after int64, limit int) ([]eventRow, error) {
+	var rows []eventRow
+	if err := s.handle(db).Table("train_events").
+		Where("id > ?", after).
+		Order("id ASC").
+		Limit(limit).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i] = canonicalEvent(rows[i])
+	}
+	return rows, nil
+}
+
+func (s *store) sourceBounds(db *gorm.DB) (oldest, latest int64, err error) {
+	handle := s.handle(db)
+	var maxCursor sql.NullInt64
+	if err = handle.Table("train_targets").Select("MAX(last_cursor)").Row().Scan(&maxCursor); err != nil {
+		return 0, 0, err
+	}
+	if maxCursor.Valid {
+		latest = maxCursor.Int64
+	}
+	var minID sql.NullInt64
+	if err = handle.Table("train_events").Select("MIN(id)").Row().Scan(&minID); err != nil {
+		return 0, 0, err
+	}
+	if !minID.Valid {
+		return latest + 1, latest, nil
+	}
+	return minID.Int64, latest, nil
+}
+
 func (s *store) eventsAfter(db *gorm.DB, repo, target string, after, until int64, limit int) ([]Event, error) {
 	if err := requireRepo(repo); err != nil {
 		return nil, err
