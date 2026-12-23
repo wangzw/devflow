@@ -316,6 +316,32 @@ func loadMaxCIAttempt(tx *gorm.DB, id ProjectID, run int64) (int, error) {
 	return attempt, nil
 }
 
+func loadCIMaxAttemptsByRun(tx *gorm.DB, id ProjectID) (map[int64]int, error) {
+	rows, err := tx.Raw(
+		`SELECT "run", MAX(attempt) FROM external_ci_attempts WHERE project_id = ? GROUP BY "run"`,
+		id,
+	).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[int64]int)
+	for rows.Next() {
+		var (
+			run     int64
+			attempt int
+		)
+		if err := rows.Scan(&run, &attempt); err != nil {
+			return nil, err
+		}
+		out[run] = attempt
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func scanCITrackedRows(rows *sql.Rows) ([]ciTrackedRow, error) {
 	out := make([]ciTrackedRow, 0)
 	for rows.Next() {
