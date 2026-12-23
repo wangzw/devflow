@@ -511,15 +511,15 @@ export function disclosure(ui, key, summary, body, options = {}) {
   }
   const bodyNode = h("div", { class: "disclosure-body" });
   let built = false;
-  const appendBody = () => {
+  const appendBody = (target) => {
     if (built) {
       return;
     }
     built = true;
-    appendChildren(bodyNode, [typeof body === "function" ? body() : body]);
+    appendChildren(target || bodyNode, [typeof body === "function" ? body() : body]);
   };
   if (open || typeof body !== "function") {
-    appendBody();
+    appendBody(bodyNode);
   }
   const details = h(
     "details",
@@ -531,10 +531,16 @@ export function disclosure(ui, key, summary, body, options = {}) {
     summaryNode,
     bodyNode,
   );
-  details.addEventListener("toggle", () => {
-    const next = details.open;
+  // The renderer migrates listeners to reused live nodes, so resolve the
+  // toggled details and its body from the event rather than the build-time nodes.
+  details.addEventListener("toggle", (event) => {
+    const target = event && event.currentTarget && event.currentTarget.nodeType === 1
+      ? event.currentTarget
+      : details;
+    const next = target.open;
     if (next) {
-      appendBody();
+      const liveBody = target.querySelector(".disclosure-body") || bodyNode;
+      appendBody(liveBody);
     }
     uiSet(ui, key, next);
   });
@@ -586,28 +592,37 @@ export function pager(ui, key, items, render, initial, step) {
     class: "pager-more",
     "data-focus-key": storageKey,
   });
-  const label = () => {
+  const label = (target) => {
+    const controlNode = target || control;
     const left = list.length - shown;
-    control.replaceChildren(
+    controlNode.replaceChildren(
       icon("chevron"),
       h("span", null, t("Show {n} more", { n: num(Math.min(stepSize, left)) })),
       h("span", { class: "muted" }, t("{n} not shown", { n: num(left) })),
     );
   };
-  control.addEventListener("click", () => {
+  // Reused live controls keep this listener, so insert rows into the live
+  // container and update the live control rather than the build-time nodes.
+  control.addEventListener("click", (event) => {
+    const controlNode = event && event.currentTarget && event.currentTarget.nodeType === 1
+      ? event.currentTarget
+      : control;
+    const container = controlNode.parentNode && controlNode.parentNode.nodeType === 1
+      ? controlNode.parentNode
+      : box;
     const next = Math.min(list.length, shown + stepSize);
     for (const item of list.slice(shown, next)) {
-      insertRendered(box, render(item), control);
+      insertRendered(container, render(item), controlNode);
     }
     shown = next;
     uiSet(ui, storageKey, shown);
     if (shown >= list.length) {
-      control.remove();
+      controlNode.remove();
     } else {
-      label();
+      label(controlNode);
     }
   });
-  label();
+  label(control);
   box.appendChild(control);
   return box;
 }

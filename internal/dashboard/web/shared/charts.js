@@ -199,31 +199,46 @@ function chartPoints(plot) {
 function attachChartInteraction(root, plot, readout) {
   let active = -1;
 
-  const pointFrom = (target) => {
+  // The renderer migrates listeners to reused live nodes, so every event
+  // resolves the live plot and readout from its current target instead of the
+  // detached nodes created during build.
+  const liveParts = (node) => {
+    const rootNode = node && node.nodeType === 1 ? node : root;
+    let plotNode = plot;
+    if (rootNode.classList && rootNode.classList.contains("chart-plot")) {
+      plotNode = rootNode;
+    } else if (rootNode.querySelector) {
+      plotNode = rootNode.querySelector(".chart-plot") || plot;
+    }
+    const readoutNode = (plotNode.querySelector && plotNode.querySelector(".chart-readout")) || readout;
+    return { rootNode, plotNode, readoutNode };
+  };
+
+  const pointFrom = (target, plotNode) => {
     if (!target || typeof target.closest !== "function") {
       return null;
     }
     const point = target.closest("[data-point]");
-    if (!point || !plot.contains(point)) {
+    if (!point || !plotNode.contains(point)) {
       return null;
     }
     return point;
   };
 
-  const clearActive = () => {
-    for (const point of chartPoints(plot)) {
+  const clearActive = (parts) => {
+    for (const point of chartPoints(parts.plotNode)) {
       point.classList.remove("is-active");
       point.removeAttribute("data-active");
     }
     active = -1;
-    readout.textContent = "";
+    parts.readoutNode.textContent = "";
     hideTip();
   };
 
-  const setActive = (index) => {
-    const list = chartPoints(plot);
+  const setActive = (index, parts) => {
+    const list = chartPoints(parts.plotNode);
     if (index < 0 || index >= list.length) {
-      clearActive();
+      clearActive(parts);
       return;
     }
     list.forEach((point, current) => {
@@ -238,7 +253,7 @@ function attachChartInteraction(root, plot, readout) {
     active = index;
     const point = list[index];
     const text = pointText(point);
-    readout.textContent = text;
+    parts.readoutNode.textContent = text;
     const anchor = pointAnchor(point);
     showTip(anchor.x, anchor.y, text, "");
   };
@@ -247,15 +262,16 @@ function attachChartInteraction(root, plot, readout) {
     if (!CHART_KEYS.has(event.key)) {
       return;
     }
-    if (event.target !== root && !plot.contains(event.target)) {
+    const parts = liveParts(event.currentTarget);
+    if (event.target !== parts.rootNode && !parts.plotNode.contains(event.target)) {
       return;
     }
     event.preventDefault();
     if (event.key === "Escape") {
-      clearActive();
+      clearActive(parts);
       return;
     }
-    const list = chartPoints(plot);
+    const list = chartPoints(parts.plotNode);
     if (!list.length) {
       return;
     }
@@ -269,36 +285,39 @@ function attachChartInteraction(root, plot, readout) {
     } else {
       next = active < 0 ? list.length - 1 : Math.max(0, active - 1);
     }
-    setActive(next);
+    setActive(next, parts);
   });
 
   root.addEventListener("pointerover", (event) => {
-    const point = pointFrom(event.target);
+    const parts = liveParts(event.currentTarget);
+    const point = pointFrom(event.target, parts.plotNode);
     if (point) {
-      setActive(chartPoints(plot).indexOf(point));
+      setActive(chartPoints(parts.plotNode).indexOf(point), parts);
     }
   });
 
   root.addEventListener("pointerout", (event) => {
-    const point = pointFrom(event.target);
+    const parts = liveParts(event.currentTarget);
+    const point = pointFrom(event.target, parts.plotNode);
     if (!point) {
       return;
     }
     const related = event.relatedTarget;
-    if (related && plot.contains(related)) {
+    if (related && parts.plotNode.contains(related)) {
       return;
     }
-    clearActive();
+    clearActive(parts);
   });
 
   root.addEventListener("focusin", (event) => {
-    const point = pointFrom(event.target);
+    const parts = liveParts(event.currentTarget);
+    const point = pointFrom(event.target, parts.plotNode);
     if (point) {
-      setActive(chartPoints(plot).indexOf(point));
+      setActive(chartPoints(parts.plotNode).indexOf(point), parts);
       return;
     }
-    if ((event.target === root || event.target === plot) && active >= 0) {
-      setActive(active);
+    if ((event.target === parts.rootNode || event.target === parts.plotNode) && active >= 0) {
+      setActive(active, parts);
     }
   });
 
@@ -306,11 +325,12 @@ function attachChartInteraction(root, plot, readout) {
     if (active < 0) {
       return;
     }
+    const parts = liveParts(event.currentTarget);
     const related = event.relatedTarget;
-    if (related && plot.contains(related)) {
+    if (related && parts.plotNode.contains(related)) {
       return;
     }
-    clearActive();
+    clearActive(parts);
   });
 }
 
