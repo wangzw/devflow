@@ -1435,11 +1435,8 @@ func TestIssueCommentsBeforeAcceptedDuplicateAfterShelvedComment(t *testing.T) {
 	if err := f.runLedger(t, remove); err != nil {
 		t.Fatalf("remove issue: %v", err)
 	}
-	f.led.setByIssueErr(nil)
 	// Model ledger.ByIssue returning not-recorded after removal.
-	f.led.mu.Lock()
-	delete(f.led.byIssue, issueKey{project: 2, number: 41})
-	f.led.mu.Unlock()
+	f.led.removeByIssue(2, 41)
 	f.mustExternal(t, "C1 retry unregistered", externalCommentChange(t, 2, 2, 41, base.Add(2*time.Hour)))
 	if err := deleteShelved(f.db, streamExternal, 2); err != nil {
 		t.Fatalf("delete shelved C1: %v", err)
