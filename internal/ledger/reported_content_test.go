@@ -2,7 +2,6 @@ package ledger
 
 import (
 	"context"
-	"fmt"
 	"io/fs"
 	"path/filepath"
 	"reflect"
@@ -20,28 +19,9 @@ import (
 	"github.com/vislake/speed/pkg/db/sqlite"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
-
-type fixedDSN struct {
-	dsn string
-}
-
-func (r fixedDSN) Decode(path string, into any) error {
-	if path != sqlite.ConfigNamespace {
-		return fmt.Errorf("fixed DSN: configuration path %q is not the SQLite database configuration", path)
-	}
-	value := reflect.ValueOf(into)
-	if value.Kind() != reflect.Pointer || value.IsNil() {
-		return fmt.Errorf("fixed DSN: configuration target for %q is not a non-nil pointer", path)
-	}
-	field := value.Elem().FieldByName("DSN")
-	if !field.IsValid() || !field.CanSet() || field.Kind() != reflect.String {
-		return fmt.Errorf("fixed DSN: configuration target for %q has no settable DSN field", path)
-	}
-	field.SetString(r.dsn)
-	return nil
-}
 
 func openMigrationsAt(t *testing.T, path string, mod core.Module) (*gorm.DB, func()) {
 	t.Helper()
@@ -50,7 +30,7 @@ func openMigrationsAt(t *testing.T, path string, mod core.Module) (*gorm.DB, fun
 	reg.Register(config.Module())
 	reg.Register(mod)
 	declarations := []core.Declaration{{Name: mod.Name, AllResources: true}}
-	reg.Supply(fixedDSN{dsn: dbtx.DSN(path)}, config.ModuleName)
+	reg.Supply(dbtest.ConfigReader(t, dbtx.DSN(path)), config.ModuleName)
 
 	opened := make(chan *gorm.DB, 1)
 	finished := make(chan error, 1)

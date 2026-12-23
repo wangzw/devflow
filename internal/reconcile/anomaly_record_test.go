@@ -2,10 +2,8 @@ package reconcile
 
 import (
 	"context"
-	"fmt"
 	"io/fs"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -59,26 +57,6 @@ func TestAnomalyRecordMigrationColumns(t *testing.T) {
 	}
 }
 
-type arTestDSN struct {
-	dsn string
-}
-
-func (r arTestDSN) Decode(path string, into any) error {
-	if path != sqlite.ConfigNamespace {
-		return fmt.Errorf("arTestDSN: configuration path %q is not the SQLite database configuration", path)
-	}
-	value := reflect.ValueOf(into)
-	if value.Kind() != reflect.Pointer || value.IsNil() {
-		return fmt.Errorf("arTestDSN: configuration target for %q is not a non-nil pointer", path)
-	}
-	field := value.Elem().FieldByName("DSN")
-	if !field.IsValid() || !field.CanSet() || field.Kind() != reflect.String {
-		return fmt.Errorf("arTestDSN: configuration target for %q has no settable DSN field", path)
-	}
-	field.SetString(r.dsn)
-	return nil
-}
-
 func arTestMigrationsThrough(t *testing.T, last string) core.Module {
 	t.Helper()
 	entries, err := fs.ReadDir(migrationFiles, "migrations/sqlite")
@@ -116,7 +94,7 @@ func arTestOpenAt(t *testing.T, path string, mod core.Module) (*gorm.DB, func())
 	reg.Register(config.Module())
 	reg.Register(mod)
 	declarations := []core.Declaration{{Name: mod.Name, AllResources: true}}
-	reg.Supply(arTestDSN{dsn: dbtx.DSN(path)}, config.ModuleName)
+	reg.Supply(dbtest.ConfigReader(t, dbtx.DSN(path)), config.ModuleName)
 
 	opened := make(chan *gorm.DB, 1)
 	finished := make(chan error, 1)

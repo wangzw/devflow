@@ -3,7 +3,6 @@ package train
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"io/fs"
 	"path/filepath"
 	"reflect"
@@ -20,6 +19,7 @@ import (
 	"github.com/vislake/speed/pkg/db/sqlite"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 type migrationTestColumn struct {
@@ -355,27 +355,6 @@ func migrationTestNames(entries []fs.DirEntry) []string {
 	return names
 }
 
-// trainFixedDSN supplies an explicit SQLite path to the local registry used by openTrainMigrationsAt.
-type trainFixedDSN struct {
-	dsn string
-}
-
-func (r trainFixedDSN) Decode(path string, into any) error {
-	if path != sqlite.ConfigNamespace {
-		return fmt.Errorf("fixed DSN: configuration path %q is not the SQLite database configuration", path)
-	}
-	value := reflect.ValueOf(into)
-	if value.Kind() != reflect.Pointer || value.IsNil() {
-		return fmt.Errorf("fixed DSN: configuration target for %q is not a non-nil pointer", path)
-	}
-	field := value.Elem().FieldByName("DSN")
-	if !field.IsValid() || !field.CanSet() || field.Kind() != reflect.String {
-		return fmt.Errorf("fixed DSN: configuration target for %q has no settable DSN field", path)
-	}
-	field.SetString(r.dsn)
-	return nil
-}
-
 // openTrainMigrationsAt is the same-path reopen exception: dbtest.Open always creates a new
 // t.TempDir(), while TestMigrationIdempotentRecorded must reopen one database file. It keeps a
 // local registry bootstrap because no exported reopen API exists.
@@ -387,7 +366,7 @@ func openTrainMigrationsAt(t *testing.T, path string) (*gorm.DB, func()) {
 	reg.Register(config.Module())
 	reg.Register(mod)
 	declarations := []core.Declaration{{Name: mod.Name, AllResources: true}}
-	reg.Supply(trainFixedDSN{dsn: dbtx.DSN(path)}, config.ModuleName)
+	reg.Supply(dbtest.ConfigReader(t, dbtx.DSN(path)), config.ModuleName)
 
 	opened := make(chan *gorm.DB, 1)
 	finished := make(chan error, 1)
