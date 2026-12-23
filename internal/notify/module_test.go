@@ -163,32 +163,20 @@ func appliedNotifyMigrations(t *testing.T, handle *gorm.DB) []string {
 	return out
 }
 
-// notifyMigrationsBeforeReads drops N1's optional 0004 migration so assertions
-// do not depend on whether it has landed.
-func notifyMigrationsBeforeReads(files []string) []string {
-	out := make([]string, 0, len(files))
-	for _, file := range files {
-		if file == "0004_notify_reads.sql" {
-			continue
-		}
-		out = append(out, file)
-	}
-	return out
-}
-
-// TestMigrationCreatesTables checks that the notify migrations create the five
+// TestMigrationCreatesTables checks that the notify migrations create the six
 // tables with their constraints, non-reused numbers, recipient cascade, allowed
-// position streams, empty shelved-change table and upgrade marker.
+// position streams, empty shelved-change table, upgrade marker and empty
+// per-session reads.
 func TestMigrationCreatesTables(t *testing.T) {
 	t.Parallel()
 	handle := dbtest.Open(t, Module(Options{}))
 	db := handle.WithContext(t.Context())
 
-	if got, want := notifyMigrationsBeforeReads(appliedNotifyMigrations(t, db)), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql"}; !slices.Equal(got, want) {
+	if got, want := appliedNotifyMigrations(t, db), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql", "0004_notify_reads.sql"}; !slices.Equal(got, want) {
 		t.Errorf("applied notify migrations = %v, want %v", got, want)
 	}
 
-	for _, table := range []string{"notifications", "notification_recipients", "notify_positions", "notify_shelved", "notify_issue_marks"} {
+	for _, table := range []string{"notifications", "notification_recipients", "notify_positions", "notify_shelved", "notify_issue_marks", "notify_reads"} {
 		if !db.Migrator().HasTable(table) {
 			t.Errorf("table %q was not created", table)
 		}
@@ -365,7 +353,7 @@ func TestMigrationCreatesTables(t *testing.T) {
 			t.Errorf("notify_shelved.%s notnull = %d, want 1", name, col.NotNull)
 		}
 	}
-	for _, table := range []string{"notify_positions", "notify_shelved", "notify_issue_marks"} {
+	for _, table := range []string{"notify_positions", "notify_shelved", "notify_issue_marks", "notify_reads"} {
 		var foreignKeys []struct {
 			From  string `gorm:"column:from"`
 			Table string `gorm:"column:table"`
@@ -452,6 +440,50 @@ func TestMigrationCreatesTables(t *testing.T) {
 		!stored.FirstFailedAt.Equal(firstFailedAt) || !stored.LastFailedAt.Equal(lastFailedAt) {
 		t.Errorf("shelved change = %+v, want project 0, attempts 2, boom, %v, %v", stored, firstFailedAt, lastFailedAt)
 	}
+
+	reads := readColumns(t, db, "notify_reads")
+	if len(reads) != 2 {
+		t.Errorf("notify_reads has %d columns, want 2: %v", len(reads), reads)
+	}
+	if got := reads["session_id"].PK; got != 1 {
+		t.Errorf("notify_reads.session_id pk = %d, want 1", got)
+	}
+	for _, name := range []string{"session_id", "queried_at"} {
+		col, ok := reads[name]
+		if !ok {
+			t.Errorf("notify_reads has no column %q", name)
+			continue
+		}
+		if col.NotNull != 1 {
+			t.Errorf("notify_reads.%s notnull = %d, want 1", name, col.NotNull)
+		}
+	}
+	var readCount int
+	if err := db.Raw("SELECT count(*) FROM notify_reads").Scan(&readCount).Error; err != nil {
+		t.Fatalf("count notify_reads: %v", err)
+	}
+	if readCount != 0 {
+		t.Errorf("initial notify_reads count = %d, want 0", readCount)
+	}
+	queriedAt := time.Date(2026, 12, 17, 12, 30, 0, 0, time.UTC)
+	if err := db.Exec("INSERT INTO notify_reads (session_id, queried_at) VALUES (?, ?)", 5, queriedAt).Error; err != nil {
+		t.Fatalf("insert notify_reads: %v", err)
+	}
+	if err := db.Exec("INSERT INTO notify_reads (session_id, queried_at) VALUES (?, ?)", 5, queriedAt).Error; err == nil {
+		t.Error("inserting a duplicate notify_reads session_id succeeded")
+	}
+	if err := db.Exec("INSERT INTO notify_reads (session_id, queried_at) VALUES (?, NULL)", 6).Error; err == nil {
+		t.Error("inserting a null notify_reads queried_at succeeded")
+	}
+	if err := db.Exec("DELETE FROM notifications WHERE number = ?", 1).Error; err != nil {
+		t.Fatalf("delete notification 1: %v", err)
+	}
+	if err := db.Raw("SELECT count(*) FROM notify_reads").Scan(&readCount).Error; err != nil {
+		t.Fatalf("count notify_reads after notification delete: %v", err)
+	}
+	if readCount != 1 {
+		t.Errorf("notify_reads count after deleting notification = %d, want 1", readCount)
+	}
 }
 
 // TestMigrationUpgradeTo0002 checks that upgrading a 0001 database applies 0002,
@@ -480,7 +512,7 @@ func TestMigrationUpgradeTo0002(t *testing.T) {
 	closeOld()
 
 	db, _ := openNotifyMigrationsAt(t, path, Module(Options{}))
-	if got, want := notifyMigrationsBeforeReads(appliedNotifyMigrations(t, db)), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql"}; !slices.Equal(got, want) {
+	if got, want := appliedNotifyMigrations(t, db), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql", "0004_notify_reads.sql"}; !slices.Equal(got, want) {
 		t.Fatalf("upgraded migrations = %v, want %v", got, want)
 	}
 	if !db.Migrator().HasTable("notify_shelved") {
@@ -572,7 +604,7 @@ func TestMigrationUpgradeTo0003(t *testing.T) {
 			closeOld()
 
 			db, _ := openNotifyMigrationsAt(t, path, Module(Options{}))
-			if got, want := notifyMigrationsBeforeReads(appliedNotifyMigrations(t, db)), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql"}; !slices.Equal(got, want) {
+			if got, want := appliedNotifyMigrations(t, db), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql", "0004_notify_reads.sql"}; !slices.Equal(got, want) {
 				t.Fatalf("upgraded migrations = %v, want %v", got, want)
 			}
 			var marks []markRow
@@ -695,6 +727,155 @@ func TestIssueMarksMigration(t *testing.T) {
 	want[0].Seq = 50
 	if got := readMarks(); !slices.Equal(got, want) {
 		t.Errorf("notify_issue_marks after re-execution = %+v, want %+v", got, want)
+	}
+}
+
+// TestMigrationNotifyReadsUpgrade checks that upgrading a 0002 database applies
+// 0004, keeps existing notifications, recipients, positions and shelved rows,
+// and leaves notify_reads independent of notification deletion and retention.
+func TestMigrationNotifyReadsUpgrade(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "state.db")
+	old, closeOld := openNotifyMigrationsAt(t, path, notifyMigrationsThrough(t, "0002_notify_positions_shelved.sql"))
+	if got, want := appliedNotifyMigrations(t, old), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql"}; !slices.Equal(got, want) {
+		t.Fatalf("pre-upgrade migrations = %v, want %v", got, want)
+	}
+	if old.Migrator().HasTable("notify_reads") {
+		t.Fatal("notify_reads exists before 0004 is applied")
+	}
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	expiredAt := at.Add(-3 * time.Hour)
+	freshAt := at.Add(-time.Hour)
+	for _, row := range []struct {
+		createdAt time.Time
+		event     string
+		text      string
+	}{{expiredAt, "anomaly", "expired"}, {freshAt, "ledger", "fresh"}} {
+		if err := old.Exec("INSERT INTO notifications (event, at, text, data, created_at) VALUES (?, ?, ?, ?, ?)",
+			row.event, at, row.text, `{"anomalies":[1]}`, row.createdAt).Error; err != nil {
+			t.Fatalf("seed notification %s: %v", row.text, err)
+		}
+	}
+	for _, row := range []struct {
+		sessionID int64
+		number    int64
+	}{{5, 1}, {6, 1}, {7, 2}} {
+		if err := old.Exec("INSERT INTO notification_recipients (session_id, number) VALUES (?, ?)", row.sessionID, row.number).Error; err != nil {
+			t.Fatalf("seed recipient: %v", err)
+		}
+	}
+	for _, row := range []struct {
+		stream string
+		seq    int64
+	}{{"ledger", 10}, {"external", 20}, {"train", 30}} {
+		if err := old.Exec("INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", row.stream, row.seq).Error; err != nil {
+			t.Fatalf("seed position %s: %v", row.stream, err)
+		}
+	}
+	firstFailedAt := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC)
+	lastFailedAt := firstFailedAt.Add(time.Minute)
+	if err := old.Exec("INSERT INTO notify_shelved (stream, seq, attempts, last_error, first_failed_at, last_failed_at) VALUES (?, ?, ?, ?, ?, ?)",
+		"train", 7, 2, "boom", firstFailedAt, lastFailedAt).Error; err != nil {
+		t.Fatalf("seed shelved change: %v", err)
+	}
+	closeOld()
+
+	db, _ := openNotifyMigrationsAt(t, path, Module(Options{}))
+	if got, want := appliedNotifyMigrations(t, db), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql", "0004_notify_reads.sql"}; !slices.Equal(got, want) {
+		t.Fatalf("upgraded migrations = %v, want %v", got, want)
+	}
+	if !db.Migrator().HasTable("notify_reads") {
+		t.Fatal("notify_reads was not created by the upgrade")
+	}
+	if got := notificationNumbers(t, db); !slices.Equal(got, []int64{1, 2}) {
+		t.Fatalf("upgraded notification numbers = %v, want [1 2]", got)
+	}
+	var notification struct {
+		Event string    `gorm:"column:event"`
+		Text  string    `gorm:"column:text"`
+		At    time.Time `gorm:"column:at"`
+	}
+	if err := db.Raw("SELECT event, text, at FROM notifications WHERE number = ?", 2).Scan(&notification).Error; err != nil {
+		t.Fatalf("read upgraded notification: %v", err)
+	}
+	if notification.Event != "ledger" || notification.Text != "fresh" || !notification.At.Equal(at) {
+		t.Errorf("upgraded notification = %+v, want ledger, fresh, %v", notification, at)
+	}
+	wantRecipients := []retentionRecipientRow{{Number: 1, SessionID: 5}, {Number: 1, SessionID: 6}, {Number: 2, SessionID: 7}}
+	if got := retentionRecipients(t, db); !slices.Equal(got, wantRecipients) {
+		t.Errorf("upgraded recipients = %+v, want %+v", got, wantRecipients)
+	}
+	var positions []struct {
+		Stream string `gorm:"column:stream"`
+		Seq    int64  `gorm:"column:seq"`
+	}
+	if err := db.Raw("SELECT stream, seq FROM notify_positions ORDER BY stream").Scan(&positions).Error; err != nil {
+		t.Fatalf("read upgraded positions: %v", err)
+	}
+	wantPositions := []struct {
+		Stream string `gorm:"column:stream"`
+		Seq    int64  `gorm:"column:seq"`
+	}{{"external", 20}, {"ledger", 10}, {"train", 30}}
+	if !slices.Equal(positions, wantPositions) {
+		t.Errorf("upgraded positions = %+v, want %+v", positions, wantPositions)
+	}
+	var shelved struct {
+		ProjectID     int64     `gorm:"column:project_id"`
+		Attempts      int64     `gorm:"column:attempts"`
+		LastError     string    `gorm:"column:last_error"`
+		FirstFailedAt time.Time `gorm:"column:first_failed_at"`
+		LastFailedAt  time.Time `gorm:"column:last_failed_at"`
+	}
+	if err := db.Raw("SELECT project_id, attempts, last_error, first_failed_at, last_failed_at FROM notify_shelved WHERE stream = ? AND seq = ?", "train", 7).Scan(&shelved).Error; err != nil {
+		t.Fatalf("read upgraded shelved change: %v", err)
+	}
+	if shelved.ProjectID != 0 || shelved.Attempts != 2 || shelved.LastError != "boom" ||
+		!shelved.FirstFailedAt.Equal(firstFailedAt) || !shelved.LastFailedAt.Equal(lastFailedAt) {
+		t.Errorf("upgraded shelved change = %+v, want project 0, attempts 2, boom, %v, %v", shelved, firstFailedAt, lastFailedAt)
+	}
+
+	var readCount int
+	if err := db.Raw("SELECT count(*) FROM notify_reads").Scan(&readCount).Error; err != nil {
+		t.Fatalf("count notify_reads after upgrade: %v", err)
+	}
+	if readCount != 0 {
+		t.Errorf("notify_reads count after upgrade = %d, want 0", readCount)
+	}
+	queriedAt := time.Date(2026, 12, 17, 12, 30, 0, 0, time.UTC)
+	if err := db.Exec("INSERT INTO notify_reads (session_id, queried_at) VALUES (?, ?)", 5, queriedAt).Error; err != nil {
+		t.Fatalf("insert notify_reads: %v", err)
+	}
+	if err := db.Exec("INSERT INTO notify_reads (session_id, queried_at) VALUES (?, ?)", 8, queriedAt).Error; err != nil {
+		t.Fatalf("insert second notify_reads: %v", err)
+	}
+	if err := db.Exec("INSERT INTO notify_reads (session_id, queried_at) VALUES (?, ?)", 5, queriedAt).Error; err == nil {
+		t.Error("inserting a duplicate notify_reads session_id succeeded")
+	}
+	if err := db.Exec("INSERT INTO notify_reads (session_id, queried_at) VALUES (?, NULL)", 9).Error; err == nil {
+		t.Error("inserting a null notify_reads queried_at succeeded")
+	}
+	if err := db.Exec("DELETE FROM notifications WHERE number = ?", 2).Error; err != nil {
+		t.Fatalf("delete notification 2: %v", err)
+	}
+	m := &module{clock: testclock.New(at), retention: 2 * time.Hour, db: db}
+	if err := m.deleteExpired(t.Context()); err != nil {
+		t.Fatalf("delete expired notifications: %v", err)
+	}
+	if got := notificationNumbers(t, db); len(got) != 0 {
+		t.Fatalf("remaining notifications = %v, want none", got)
+	}
+	type readRow struct {
+		SessionID int64     `gorm:"column:session_id"`
+		QueriedAt time.Time `gorm:"column:queried_at"`
+	}
+	var reads []readRow
+	if err := db.Raw("SELECT session_id, queried_at FROM notify_reads ORDER BY session_id").Scan(&reads).Error; err != nil {
+		t.Fatalf("read notify_reads: %v", err)
+	}
+	wantReads := []readRow{{SessionID: 5, QueriedAt: queriedAt}, {SessionID: 8, QueriedAt: queriedAt}}
+	if len(reads) != len(wantReads) || reads[0].SessionID != 5 || reads[1].SessionID != 8 ||
+		!reads[0].QueriedAt.Equal(queriedAt) || !reads[1].QueriedAt.Equal(queriedAt) {
+		t.Errorf("notify_reads after notification deletion and retention = %+v, want %+v", reads, wantReads)
 	}
 }
 
