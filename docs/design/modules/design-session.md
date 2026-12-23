@@ -291,5 +291,5 @@ stateDiagram-v2
 | 最近一次成功调用和在线的判断 | 已实现 | `internal/session/service.go`、`internal/session/middleware.go` |
 | 登记、接替和改名 | 已实现 | `internal/session/register.go`、`internal/session/rename.go`、`internal/session/tools.go` |
 | 目录和项目的核对，默认项目，加入克隆 | 已实现 | `internal/session/tools.go`、`internal/session/register.go`、`internal/session/service.go` |
-| 加上 `sessions.peers_address` 的迁移，peers 地址的保存和 `peers_topic` 的返回 | 未实现 | — |
-| `PeersAddress` 和 `PeersAddresses` | 未实现 | — |
+| 加上 `sessions.peers_address` 的迁移，peers 地址的保存和 `peers_topic` 的返回 | 已实现 | `internal/session/migrations/sqlite/0002_sessions_peers_address.sql`、`internal/session/register.go`、`internal/session/rename.go`、`internal/session/tools.go`、`internal/session/module.go` |
+| `PeersAddress` 和 `PeersAddresses` | 已实现 | `internal/session/service.go` |

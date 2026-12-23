@@ -1,9 +1,18 @@
 package session
 
 import (
+	"context"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	speeddb "github.com/vislake/speed/pkg/db"
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/dbtx"
+	sessionpkg "github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit"
 )
 
 const (
@@ -323,6 +332,171 @@ func TestSessionContract(t *testing.T) {
 	})
 }
 
+// TestSessionPeersContract checks the peers address write rules and the
+// optional peers_topic response through MCP.
+func TestSessionPeersContract(t *testing.T) {
+	h := startSessionHarness(t, project, other)
+	appDir := repoDir(h, project)
+
+	t.Run("report-and-read", func(t *testing.T) {
+		s := h.Connect("peers-report-key")
+		registerPeersGood(t, s, "engineer-peers-report", project, appDir, false, "opaque address 1")
+		requirePeersAddress(t, h, "engineer-peers-report", "opaque address 1")
+	})
+
+	t.Run("same-identity-reregister", func(t *testing.T) {
+		s := h.Connect("peers-reregister-key")
+		registerPeersGood(t, s, "engineer-peers-reregister", project, appDir, false, "opaque-address-keep")
+		registerPeersGood(t, s, "engineer-peers-reregister", project, appDir, false, "")
+		requirePeersAddress(t, h, "engineer-peers-reregister", "opaque-address-keep")
+
+		registerPeersGood(t, s, "engineer-peers-reregister", project, appDir, false, "opaque-address-overwrite")
+		requirePeersAddress(t, h, "engineer-peers-reregister", "opaque-address-overwrite")
+	})
+
+	t.Run("fresh-identity-recovery-and-takeover", func(t *testing.T) {
+		old := h.Connect("peers-recovery-clear-old")
+		registerPeersGood(t, old, "engineer-peers-recovery-clear", project, appDir, false, "old-recovery-clear")
+		old.Exit()
+		h.Clock().Advance(31 * time.Minute)
+		recovered := h.Connect("peers-recovery-clear-new")
+		registerPeersGood(t, recovered, "engineer-peers-recovery-clear", project, appDir, false, "")
+		requirePeersAddress(t, h, "engineer-peers-recovery-clear", "")
+
+		old = h.Connect("peers-recovery-overwrite-old")
+		registerPeersGood(t, old, "engineer-peers-recovery-overwrite", project, appDir, false, "old-recovery-overwrite")
+		old.Exit()
+		h.Clock().Advance(31 * time.Minute)
+		recovered = h.Connect("peers-recovery-overwrite-new")
+		registerPeersGood(t, recovered, "engineer-peers-recovery-overwrite", project, appDir, false, "new-recovery-overwrite")
+		requirePeersAddress(t, h, "engineer-peers-recovery-overwrite", "new-recovery-overwrite")
+
+		old = h.Connect("peers-takeover-clear-old")
+		registerPeersGood(t, old, "engineer-peers-takeover-clear", project, appDir, false, "old-takeover-clear")
+		takeover := h.Connect("peers-takeover-clear-new")
+		registerPeersGood(t, takeover, "engineer-peers-takeover-clear", project, appDir, true, "")
+		requirePeersAddress(t, h, "engineer-peers-takeover-clear", "")
+
+		old = h.Connect("peers-takeover-overwrite-old")
+		registerPeersGood(t, old, "engineer-peers-takeover-overwrite", project, appDir, false, "old-takeover-overwrite")
+		takeover = h.Connect("peers-takeover-overwrite-new")
+		registerPeersGood(t, takeover, "engineer-peers-takeover-overwrite", project, appDir, true, "new-takeover-overwrite")
+		requirePeersAddress(t, h, "engineer-peers-takeover-overwrite", "new-takeover-overwrite")
+	})
+
+	t.Run("rename", func(t *testing.T) {
+		s := h.Connect("peers-rename-key")
+		registerPeersGood(t, s, "engineer-peers-rename", project, appDir, false, "rename-address-a")
+		renamePeersGood(t, s, map[string]any{"to": "engineer-peers-rename-2"}, "engineer-peers-rename-2", project, appDir)
+		requirePeersAddress(t, h, "engineer-peers-rename-2", "rename-address-a")
+
+		renamePeersGood(t, s, map[string]any{"to": "engineer-peers-rename-2"}, "engineer-peers-rename-2", project, appDir)
+		requirePeersAddress(t, h, "engineer-peers-rename-2", "rename-address-a")
+
+		renamePeersGood(t, s, map[string]any{
+			"to": "engineer-peers-rename-2", "peers_address": "rename-address-b",
+		}, "engineer-peers-rename-2", project, appDir)
+		requirePeersAddress(t, h, "engineer-peers-rename-2", "rename-address-b")
+
+		renamePeersGood(t, s, map[string]any{
+			"to": "engineer-peers-rename-3", "peers_address": "rename-address-c",
+		}, "engineer-peers-rename-3", project, appDir)
+		requirePeersAddress(t, h, "engineer-peers-rename-3", "rename-address-c")
+
+		renamePeersGood(t, s, map[string]any{"to": "engineer-peers-rename-4"}, "engineer-peers-rename-4", project, appDir)
+		requirePeersAddress(t, h, "engineer-peers-rename-4", "rename-address-c")
+
+		old := h.Connect("peers-rename-from-clear-old")
+		registerPeersGood(t, old, "engineer-peers-rename-from-clear", project, appDir, false, "from-old-clear")
+		old.Exit()
+		recovered := h.Connect("peers-rename-from-clear-new")
+		renamePeersGood(t, recovered, map[string]any{
+			"to":        "engineer-peers-rename-from-clear-2",
+			"from":      "engineer-peers-rename-from-clear",
+			"takeover":  true,
+			"directory": appDir,
+			"project":   project,
+		}, "engineer-peers-rename-from-clear-2", project, appDir)
+		requirePeersAddress(t, h, "engineer-peers-rename-from-clear-2", "")
+
+		old = h.Connect("peers-rename-from-overwrite-old")
+		registerPeersGood(t, old, "engineer-peers-rename-from-overwrite", project, appDir, false, "from-old-overwrite")
+		old.Exit()
+		recovered = h.Connect("peers-rename-from-overwrite-new")
+		renamePeersGood(t, recovered, map[string]any{
+			"to":            "engineer-peers-rename-from-overwrite-2",
+			"from":          "engineer-peers-rename-from-overwrite",
+			"takeover":      true,
+			"directory":     appDir,
+			"project":       project,
+			"peers_address": "from-new-overwrite",
+		}, "engineer-peers-rename-from-overwrite-2", project, appDir)
+		requirePeersAddress(t, h, "engineer-peers-rename-from-overwrite-2", "from-new-overwrite")
+	})
+
+	t.Run("invalid-peers-address", func(t *testing.T) {
+		s := h.Connect("peers-invalid-key")
+		controlValue := "SECRET-PEERS-CONTROL\nVALUE"
+		problem := callProblem(t, s, "session.register", map[string]any{
+			"name":          "engineer-peers-invalid",
+			"project":       project,
+			"directory":     appDir,
+			"peers_address": controlValue,
+		}, 400, "invalid-argument")
+		if strings.Contains(problem.Detail, "SECRET-PEERS-CONTROL") {
+			t.Fatalf("problem detail %q echoed the invalid peers_address", problem.Detail)
+		}
+		requireNoSession(t, h, "engineer-peers-invalid")
+
+		longValue := "SECRET-PEERS-LONG-" + strings.Repeat("x", 1024)
+		problem = callProblem(t, s, "session.register", map[string]any{
+			"name":          "engineer-peers-invalid-long",
+			"project":       project,
+			"directory":     appDir,
+			"peers_address": longValue,
+		}, 400, "invalid-argument")
+		if strings.Contains(problem.Detail, "SECRET-PEERS-LONG") {
+			t.Fatalf("problem detail %q echoed the long invalid peers_address", problem.Detail)
+		}
+		requireNoSession(t, h, "engineer-peers-invalid-long")
+
+		registerPeersGood(t, s, "engineer-peers-invalid-existing", project, appDir, false, "kept-address")
+		problem = callProblem(t, s, "session.rename", map[string]any{
+			"to":            "engineer-peers-invalid-existing-2",
+			"peers_address": controlValue,
+		}, 400, "invalid-argument")
+		if strings.Contains(problem.Detail, "SECRET-PEERS-CONTROL") {
+			t.Fatalf("problem detail %q echoed the invalid peers_address on rename", problem.Detail)
+		}
+		requirePeersAddress(t, h, "engineer-peers-invalid-existing", "kept-address")
+		requireNoSession(t, h, "engineer-peers-invalid-existing-2")
+	})
+
+	t.Run("peers-not-assembled", func(t *testing.T) {
+		s := h.Connect("peers-absent-key")
+		out, r := callSessionOK(t, s, "session.register", map[string]any{
+			"name":          "engineer-peers-absent",
+			"project":       project,
+			"directory":     appDir,
+			"peers_address": "absent-address",
+		})
+		requireNoPeersTopic(t, r, out)
+		if out.Name != "engineer-peers-absent" {
+			t.Fatalf("session.register name = %q, want engineer-peers-absent", out.Name)
+		}
+
+		out, r = callSessionOK(t, s, "session.rename", map[string]any{
+			"to":            "engineer-peers-absent-2",
+			"peers_address": "absent-address-2",
+		})
+		requireNoPeersTopic(t, r, out)
+		if out.Name != "engineer-peers-absent-2" {
+			t.Fatalf("session.rename name = %q, want engineer-peers-absent-2", out.Name)
+		}
+		requirePeersAddress(t, h, "engineer-peers-absent-2", "absent-address-2")
+	})
+}
+
 // TestSessionShowPendingItems checks strict ledger.show decoding of pending items with and without an owning item.
 func TestSessionShowPendingItems(t *testing.T) {
 	h := startSessionHarness(t, project)
@@ -405,4 +579,95 @@ func hasItem(items []listItemWire, id int64) bool {
 		}
 	}
 	return false
+}
+
+func callSessionOK(t *testing.T, s *testkit.FakeSession, tool string, args any) (sessionResponse, testkit.Result) {
+	t.Helper()
+	r := callOK(t, s, tool, args)
+	var out sessionResponse
+	decodeStrict(t, r.Body, &out)
+	return out, r
+}
+
+func requireNoPeersTopic(t *testing.T, r testkit.Result, out sessionResponse) {
+	t.Helper()
+	if out.PeersTopic != nil {
+		t.Fatalf("response %s has peers_topic %q, want omitted", r.Body, *out.PeersTopic)
+	}
+	if strings.Contains(string(r.Body), "peers_topic") {
+		t.Fatalf("response %s contains peers_topic, want omitted", r.Body)
+	}
+}
+
+func registerPeersGood(t *testing.T, s *testkit.FakeSession, name, project, directory string, takeover bool, peersAddress string) sessionResponse {
+	t.Helper()
+	args := registerArgs(name, project, directory, takeover)
+	if peersAddress != "" {
+		args["peers_address"] = peersAddress
+	}
+	out, r := callSessionOK(t, s, "session.register", args)
+	requireNoPeersTopic(t, r, out)
+	if out.Name != name {
+		t.Fatalf("session.register name = %q, want %q", out.Name, name)
+	}
+	if out.Project == nil || *out.Project != project {
+		t.Fatalf("session.register project = %v, want %q", out.Project, project)
+	}
+	if out.Directory == nil || *out.Directory != directory {
+		t.Fatalf("session.register directory = %v, want %q", out.Directory, directory)
+	}
+	return out
+}
+
+func renamePeersGood(t *testing.T, s *testkit.FakeSession, args map[string]any, wantName, wantProject, wantDirectory string) sessionResponse {
+	t.Helper()
+	out, r := callSessionOK(t, s, "session.rename", args)
+	requireNoPeersTopic(t, r, out)
+	if out.Name != wantName {
+		t.Fatalf("session.rename name = %q, want %q", out.Name, wantName)
+	}
+	if out.Project == nil || *out.Project != wantProject {
+		t.Fatalf("session.rename project = %v, want %q", out.Project, wantProject)
+	}
+	if out.Directory == nil || *out.Directory != wantDirectory {
+		t.Fatalf("session.rename directory = %v, want %q", out.Directory, wantDirectory)
+	}
+	return out
+}
+
+func requirePeersAddress(t *testing.T, h *testkit.Harness, name, want string) sessionpkg.Session {
+	t.Helper()
+	row := requireSession(t, h, name, 0)
+	if row.PeersAddress != want {
+		t.Fatalf("session %q peers address = %q, want %q", name, row.PeersAddress, want)
+	}
+	service := testkit.Resolve[sessionpkg.Service](h)
+	db := testkit.Resolve[speeddb.Database](h).DB()
+	var (
+		got string
+		all map[sessionpkg.SessionID]string
+	)
+	err := dbtx.Read(context.Background(), db, func(tx *gorm.DB) error {
+		var getErr error
+		got, getErr = service.PeersAddress(tx, row.ID)
+		if getErr != nil {
+			return getErr
+		}
+		all, getErr = service.PeersAddresses(tx)
+		return getErr
+	})
+	if err != nil {
+		t.Fatalf("reading peers address of session %q: %v", name, err)
+	}
+	if got != want {
+		t.Fatalf("service.PeersAddress(%q) = %q, want %q", name, got, want)
+	}
+	if want == "" {
+		if stored, ok := all[row.ID]; ok {
+			t.Fatalf("service.PeersAddresses() has %q = %q, want absent", name, stored)
+		}
+	} else if stored := all[row.ID]; stored != want {
+		t.Fatalf("service.PeersAddresses()[%q] = %q, want %q", name, stored, want)
+	}
+	return row
 }
