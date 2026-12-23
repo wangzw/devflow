@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -650,23 +651,27 @@ func (p *ProjectFixture) MustStatus() train.StatusResponse {
 
 // Events reads events of the project target from since, or from zero when
 // since is empty, up to the 1000-event page limit.
-func (p *ProjectFixture) Events(since string) (train.EventsResponse, error) {
+func (p *ProjectFixture) Events(since string) (train.EventsPage, error) {
 	p.t.Helper()
 	if since == "" {
 		since = "0"
 	}
+	sinceID, err := strconv.ParseInt(since, 10, 64)
+	if err != nil {
+		return train.EventsPage{}, fmt.Errorf("parsing since cursor %q: %w", since, err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), p.fx.cfg.timeout)
 	defer cancel()
-	return p.Service().Events(ctx, train.EventsRequest{Target: p.Target, Since: since, Limit: "1000"})
+	return p.Service().ReadEvents(ctx, train.EventsQuery{Target: p.Target, Since: &sinceID, Limit: 1000})
 }
 
 // MustEvents calls Events and fails the test on error.
-func (p *ProjectFixture) MustEvents(since string) train.EventsResponse {
+func (p *ProjectFixture) MustEvents(since string) train.EventsPage {
 	p.t.Helper()
 	events, err := p.Events(since)
 	if err != nil {
-		p.t.Fatalf("l1train: train.events for project %q target %q: %v", p.Name, p.Target, err)
-		return train.EventsResponse{}
+		p.t.Fatalf("l1train: train event read for project %q target %q: %v", p.Name, p.Target, err)
+		return train.EventsPage{}
 	}
 	return events
 }

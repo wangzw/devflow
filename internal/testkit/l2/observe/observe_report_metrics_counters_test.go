@@ -281,7 +281,7 @@ func TestObserveReportMetricsSnapshotGauges(t *testing.T) {
 	submit.RequireOK(t)
 	f.H.WaitTrainIdle()
 	f.Advance(7 * time.Second)
-	pause := f.Post(f.A.Name, "/api/v1/trains/"+observeL2TargetMain+"/pause",
+	pause := f.Post(f.A.Name, observeL2TrainTargetAPIPath(observeL2TargetMain, "/pause"),
 		map[string]any{"reason": "metrics snapshot", "requested_by": "observe-l2"},
 		observeL2WithContentType("application/json"))
 	pause.RequireOK(t)

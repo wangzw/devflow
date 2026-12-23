@@ -424,7 +424,7 @@ func TestObserveTrainsContract(t *testing.T) {
 		t.Errorf("observe l2: implicit fleet entry = %v, want implicit idle target", implicitEntry)
 	}
 
-	pause := f.Post(f.A.Name, "/api/v1/trains/"+observeL2TargetRelease+"/pause",
+	pause := f.Post(f.A.Name, observeL2TrainTargetAPIPath(observeL2TargetRelease, "/pause"),
 		map[string]any{"reason": "observe hold", "requested_by": "observe-l2"},
 		observeL2WithContentType("application/json"))
 	pause.RequireOK(t)
@@ -658,7 +658,7 @@ func TestObserveTrainContract(t *testing.T) {
 			etag304, cursor304, activeETag, activeCursor)
 	}
 
-	pause := f.Post(f.A.Name, "/api/v1/trains/"+observeL2TargetMain+"/pause",
+	pause := f.Post(f.A.Name, observeL2TrainTargetAPIPath(observeL2TargetMain, "/pause"),
 		map[string]any{"reason": "observe contract", "requested_by": "observe-l2"},
 		observeL2WithContentType("application/json"))
 	pause.RequireOK(t)
@@ -698,7 +698,7 @@ func TestObserveTrainContract(t *testing.T) {
 		t.Errorf("observe l2: stale conditional ETag = %q, want %q", got, pausedETag)
 	}
 
-	resume := f.Post(f.A.Name, "/api/v1/trains/"+observeL2TargetMain+"/resume",
+	resume := f.Post(f.A.Name, observeL2TrainTargetAPIPath(observeL2TargetMain, "/resume"),
 		map[string]any{"requested_by": "observe-l2"},
 		observeL2WithContentType("application/json"))
 	resume.RequireOK(t)
@@ -769,7 +769,7 @@ func TestObserveTrainBreakageView(t *testing.T) {
 		t.Errorf("observe l2: broken fleet entry = %v, want broken main", mainEntry)
 	}
 
-	pause := f.Post(f.A.Name, "/api/v1/trains/"+observeL2TargetMain+"/pause",
+	pause := f.Post(f.A.Name, observeL2TrainTargetAPIPath(observeL2TargetMain, "/pause"),
 		map[string]any{"reason": "pause broken", "requested_by": "observe-l2"},
 		observeL2WithContentType("application/json"))
 	pause.RequireOK(t)
@@ -816,7 +816,7 @@ func TestObserveTrainETag(t *testing.T) {
 // train views share target names without leaking state across projects.
 func TestObserveViewsTwoProjectIsolation(t *testing.T) {
 	f := startObserveL2TwoProjectFixture(t)
-	pause := f.Post(f.B.Name, "/api/v1/trains/"+observeL2TargetMain+"/pause",
+	pause := f.Post(f.B.Name, observeL2TrainTargetAPIPath(observeL2TargetMain, "/pause"),
 		map[string]any{"reason": "project B hold", "requested_by": "observe-l2"},
 		observeL2WithContentType("application/json"))
 	pause.RequireOK(t)

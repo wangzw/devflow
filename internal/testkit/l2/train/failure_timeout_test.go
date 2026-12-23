@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
@@ -278,7 +279,6 @@ type l2TrainStatusView struct {
 	NextBase   string                    `json:"next_base"`
 	Segments   []l2TrainSegmentView      `json:"segments"`
 	Resources  map[string]map[string]any `json:"resources"`
-	Cursor     int64                     `json:"cursor"`
 	ObservedAt time.Time                 `json:"observed_at"`
 }
 
@@ -293,19 +293,32 @@ func l2TrainEncodedTarget(target string) string {
 }
 
 func l2TrainTargetPath(target, suffix string) string {
-	return "/api/v1/trains/" + l2TrainEncodedTarget(target) + suffix
+	return "/api/v1/trains/targets/" + l2TrainEncodedTarget(target) + suffix
 }
 
 func l2TrainSync(t *testing.T, h *testkit.Harness, target string) {
 	t.Helper()
-	status, document, body := l2TrainDoJSON(t, h, http.MethodPost, l2TrainTargetPath(target, "/sync"), nil)
+	status, _, body := l2TrainDoJSON(t, h, http.MethodPost, l2TrainTargetPath(target, "/sync"), nil)
 	if status != http.StatusOK {
 		t.Fatalf("POST train.sync(%s) status = %d, body=%s", target, status, body)
 	}
-	if _, ok := document["cursor"]; !ok {
-		t.Fatalf("train.sync response = %s, want cursor", body)
-	}
 	h.WaitTrainIdle()
+}
+
+func l2TrainStatusCursor(t *testing.T, h *testkit.Harness, target string) int64 {
+	t.Helper()
+	manager := testkit.Resolve[trainapi.ManagerService](h)
+	ctx, cancel := context.WithTimeout(context.Background(), l2TrainHangTimeout)
+	defer cancel()
+	svc, err := manager.Resolve(ctx, l2TrainProject)
+	if err != nil {
+		t.Fatalf("resolving project %q for status cursor: %v", l2TrainProject, err)
+	}
+	_, cursor, err := svc.StatusWithCursor(ctx, trainapi.StatusRequest{Target: target})
+	if err != nil {
+		t.Fatalf("reading status cursor of target %q: %v", target, err)
+	}
+	return cursor
 }
 
 func l2TrainGetStatus(t *testing.T, h *testkit.Harness, target string) l2TrainStatusView {
@@ -539,19 +552,37 @@ func l2TrainPause(t *testing.T, h *testkit.Harness, target, reason string) {
 
 func l2TrainGetEvents(t *testing.T, h *testkit.Harness, target, since string) (int, l2TrainEventsResponse, map[string]any) {
 	t.Helper()
+	manager := testkit.Resolve[trainapi.ManagerService](h)
+	ctx, cancel := context.WithTimeout(context.Background(), l2TrainHangTimeout)
+	defer cancel()
+	svc, err := manager.Resolve(ctx, l2TrainProject)
+	if err != nil {
+		t.Fatalf("resolving project %q for events: %v", l2TrainProject, err)
+	}
 	query := url.Values{}
 	query.Set("since", since)
 	query.Set("limit", "1000")
-	path := l2TrainTargetPath(target, "/events?"+query.Encode())
-	res := l2TrainDo(t, h, http.MethodGet, path, "")
-	var response l2TrainEventsResponse
-	if res.status == http.StatusOK {
-		if err := json.Unmarshal(res.body, &response); err != nil {
-			t.Fatalf("decoding train.events response %s: %v", res.body, err)
-		}
-		return res.status, response, nil
+	page, err := readL2Events(ctx, svc, target, query)
+	if err == nil {
+		return http.StatusOK, l2TrainEventsResponse{
+			Events:     page.Events,
+			NextCursor: page.NextCursor,
+			HasMore:    page.HasMore,
+		}, nil
 	}
-	return res.status, response, l2TrainDecodeMap(t, res.body)
+	var perr *apperr.Error
+	if !errors.As(err, &perr) {
+		t.Fatalf("reading events target %q since %s: %v", target, since, err)
+	}
+	document := map[string]any{
+		"type":   apperr.ProblemType(perr.Code),
+		"status": apperr.Status(perr.Code),
+		"detail": perr.Detail,
+	}
+	for name, value := range perr.Extensions {
+		document[name] = value
+	}
+	return apperr.Status(perr.Code), l2TrainEventsResponse{}, document
 }
 
 // TestFailureTimeout checks failure timeout boundaries, voiding, next-base rollback, accept and pause behavior.

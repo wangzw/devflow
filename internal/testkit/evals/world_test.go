@@ -1219,15 +1219,17 @@ func TestWorldRealTrainWiring(t *testing.T) {
 		toolNames[tool.Name] = true
 	}
 	for _, name := range []string{
-		"train.status", "train.submit", "train.events", "train.report", "train.config",
+		"train.status", "train.submit", "train.segment", "train.report", "train.config",
 		"train.accept", "train.retry", "train.cancel", "train.pause", "train.resume", "train.sync",
 	} {
 		if !toolNames[name] {
 			t.Errorf("devflow MCP tools lack %s", name)
 		}
 	}
-	if toolNames["train.watch"] {
-		t.Error("devflow MCP tools expose SSE-only train.watch")
+	for _, removed := range []string{"train.events", "train.watch"} {
+		if toolNames[removed] {
+			t.Errorf("devflow MCP tools expose removed %s", removed)
+		}
 	}
 
 	callOK := func(tool string, args any, out any) {
@@ -1373,23 +1375,22 @@ func TestWorldRealTrainWiring(t *testing.T) {
 		t.Errorf("remote segment branch %q still exists after landing", branch)
 	}
 
-	var events struct {
-		Events []struct {
-			Type      string `json:"type"`
-			SegmentID int64  `json:"segment_id"`
-		} `json:"events"`
+	var segment struct {
+		SegmentID       int64      `json:"segment_id"`
+		Target          string     `json:"target"`
+		Branch          string     `json:"branch"`
+		Head            string     `json:"head"`
+		Tag             string     `json:"tag"`
+		State           string     `json:"state"`
+		AcceptedFailure bool       `json:"accepted_failure"`
+		Failed          bool       `json:"failed"`
+		LandedAt        *time.Time `json:"landed_at"`
 	}
-	callOK("train.events", map[string]any{"target": "main", "since": "0"}, &events)
-	seen := map[string]bool{}
-	for _, event := range events.Events {
-		if event.SegmentID == submit.SegmentID {
-			seen[event.Type] = true
-		}
-	}
-	for _, eventType := range []string{"segment_accepted", "run_started", "segment_landed"} {
-		if !seen[eventType] {
-			t.Errorf("train.events lacks %s for segment %d: %+v", eventType, submit.SegmentID, events.Events)
-		}
+	callOK("train.segment", map[string]any{"id": submit.SegmentID}, &segment)
+	if segment.SegmentID != submit.SegmentID || segment.Target != "main" || segment.Branch != branch ||
+		segment.Head != head || segment.Tag != "#1" || segment.State != "landed" ||
+		segment.AcceptedFailure || segment.Failed || segment.LandedAt == nil {
+		t.Errorf("train.segment after landing = %+v, want landed segment %d on main", segment, submit.SegmentID)
 	}
 }
 

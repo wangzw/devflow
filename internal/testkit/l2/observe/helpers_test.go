@@ -314,6 +314,10 @@ func observeL2ChangesTargetPath(target string) string {
 	return observeL2TrainTargetPath(target) + "/changes"
 }
 
+func observeL2TrainTargetAPIPath(target, suffix string) string {
+	return "/api/v1/trains/targets/" + strings.ReplaceAll(target, "/", "~") + suffix
+}
+
 func observeL2ObservePaths() []string {
 	return []string{
 		observeL2TrainsPath,
@@ -1011,11 +1015,11 @@ func TestObserveHelpersFixtureAndRequests(t *testing.T) {
 	})
 
 	t.Run("post_helper", func(t *testing.T) {
-		pause := f.Post(f.A.Name, "/api/v1/trains/"+observeL2TargetRelease+"/pause",
+		pause := f.Post(f.A.Name, observeL2TrainTargetAPIPath(observeL2TargetRelease, "/pause"),
 			map[string]any{"reason": "observe helper", "requested_by": "observe-l2"},
 			observeL2WithContentType("application/json"))
 		pause.RequireOK(t)
-		resume := f.Post(f.A.Name, "/api/v1/trains/"+observeL2TargetRelease+"/resume",
+		resume := f.Post(f.A.Name, observeL2TrainTargetAPIPath(observeL2TargetRelease, "/resume"),
 			map[string]any{"requested_by": "observe-l2"},
 			observeL2WithContentType("application/json"))
 		resume.RequireOK(t)

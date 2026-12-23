@@ -22,7 +22,6 @@ const perfLongWait = 30 * time.Second
 type perfSubmitResponse struct {
 	SegmentID      int64   `json:"segment_id"`
 	State          string  `json:"state"`
-	Cursor         int64   `json:"cursor"`
 	Position       int     `json:"position"`
 	VoidedSegments []int64 `json:"voided_segments"`
 }
@@ -161,30 +160,16 @@ func perfStartSync(t *testing.T, h *testkit.Harness, target string, timeout time
 	return result
 }
 
-// TestEventsTimeout checks train.events and observe.changes zero wait,
-// invalid wait rejection and the train.events fake-clock 30 second wait bound.
-// The observe.changes long-poll pass-through case belongs to the observe
-// contract suite owned by unit 3.10.
+// TestEventsTimeout checks observe.changes zero wait and invalid wait
+// rejection. The public train.events endpoint was removed with the event
+// subscription APIs; observe.changes is the only public event read path.
 func TestEventsTimeout(t *testing.T) {
 	h := l2TrainStart(t, func(env *l2TrainEnv) {
 		env.host = func(c *host.Config) { c.Observe.Enabled = true }
 	})
-	cursor := perfGetStatus(t, h, "main").Cursor
+	cursor := l2TrainStatusCursor(t, h, "main")
 
 	t.Run("zero wait returns immediately", func(t *testing.T) {
-		eventsRes := l2TrainDoWithin(t, h, http.MethodGet,
-			fmt.Sprintf("/api/v1/trains/main/events?since=%d&wait=0", cursor), "", l2TrainOperationWait)
-		if eventsRes.status != http.StatusOK {
-			t.Fatalf("train.events wait=0 status = %d, body=%s", eventsRes.status, eventsRes.body)
-		}
-		var events l2TrainEventsResponse
-		if err := json.Unmarshal(eventsRes.body, &events); err != nil {
-			t.Fatalf("decoding train.events wait=0 response %s: %v", eventsRes.body, err)
-		}
-		if len(events.Events) != 0 || events.NextCursor != cursor || events.HasMore {
-			t.Fatalf("train.events wait=0 = %+v, want empty at cursor %d", events, cursor)
-		}
-
 		changesRes := l2TrainDoWithin(t, h, http.MethodGet,
 			fmt.Sprintf("/api/v1/observe/trains/main/changes?cursor=%d&wait=0", cursor), "", l2TrainOperationWait)
 		if changesRes.status != http.StatusOK {
@@ -201,15 +186,11 @@ func TestEventsTimeout(t *testing.T) {
 
 	t.Run("out of range wait is invalid-argument", func(t *testing.T) {
 		const wantType = "urn:devflow:invalid-argument"
-		trainPath := fmt.Sprintf("/api/v1/trains/main/events?since=%d&wait=", cursor)
 		changesPath := fmt.Sprintf("/api/v1/observe/trains/main/changes?cursor=%d&wait=", cursor)
 		cases := []struct {
 			name string
 			path string
 		}{
-			{name: "train.events above maximum", path: trainPath + "31"},
-			{name: "train.events negative", path: trainPath + "-1"},
-			{name: "train.events non-integer", path: trainPath + "abc"},
 			{name: "observe.changes above maximum", path: changesPath + "31"},
 			{name: "observe.changes negative", path: changesPath + "-1"},
 			{name: "observe.changes non-integer", path: changesPath + "abc"},
@@ -223,29 +204,6 @@ func TestEventsTimeout(t *testing.T) {
 					t.Fatalf("%s detail = %q, want it to name wait", tc.name, detail)
 				}
 			})
-		}
-	})
-
-	t.Run("train.events waits until 30 seconds then returns empty", func(t *testing.T) {
-		result, _ := l2TrainStartRequest(t, h, http.MethodGet,
-			fmt.Sprintf("/api/v1/trains/main/events?since=%d&wait=30", cursor), "")
-		h.WaitFor("train.events long-poll handler waiting", func() bool {
-			return l2TrainStackBlockedIn(t, "internal/train.(*Service).ReadEvents(")
-		})
-		l2TrainAssertNotReturned(t, result, "before fake clock advance")
-		h.Clock().Advance(perfLongWait - time.Second)
-		l2TrainAssertNotReturned(t, result, "before the 30 second wait cap")
-		h.Clock().Advance(time.Second)
-		res := l2TrainAwaitResult(t, result, "train.events long poll")
-		if res.status != http.StatusOK {
-			t.Fatalf("train.events long poll status = %d, body=%s", res.status, res.body)
-		}
-		var page l2TrainEventsResponse
-		if err := json.Unmarshal(res.body, &page); err != nil {
-			t.Fatalf("decoding train.events long poll response %s: %v", res.body, err)
-		}
-		if len(page.Events) != 0 || page.NextCursor != cursor || page.HasMore {
-			t.Fatalf("train.events timeout page = %+v, want empty at cursor %d", page, cursor)
 		}
 	})
 }

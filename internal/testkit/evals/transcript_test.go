@@ -623,7 +623,7 @@ func TestTranscriptToolMapping(t *testing.T) {
 		name string
 	}{
 		{tool: "mcp__devflow__train_status", kind: KindTrain, name: "train.status"},
-		{tool: "mcp__devflow__train_events", kind: KindTrain, name: "train.events"},
+		{tool: "mcp__devflow__train_segment", kind: KindTrain, name: "train.segment"},
 		{tool: "mcp__devflow__train_report", kind: KindTrain, name: "train.report"},
 		{tool: "mcp__devflow__train_submit", kind: KindTrain, name: "train.submit"},
 		{tool: "mcp__devflow__train_retry", kind: KindTrain, name: "train.retry"},

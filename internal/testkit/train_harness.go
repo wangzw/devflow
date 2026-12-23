@@ -2,7 +2,6 @@ package testkit
 
 import (
 	"context"
-	"strconv"
 	"strings"
 	"time"
 
@@ -26,10 +25,9 @@ import (
 // wraps the real train.Module ConfigFor callback because host.Config keeps its
 // train section unexported; without it the production train.DefaultConfig
 // defaults apply. These helpers use the public train manager/service APIs
-// (Resolve, Status, Sync, Events, WaitIdle) and never add production hooks.
-// WaitForEvent reads persisted events through Service.Events; the FakeSession
-// MCP event stream client (events/list and events/stream) is used by the
-// closed-loop streaming smoke test. Metrics and observe configuration injection
+// (Resolve, Status, StatusWithCursor, Sync, ReadEvents, WaitIdle) and never add
+// production hooks. WaitForEvent reads persisted events through
+// Service.ReadEvents. Metrics and observe configuration injection
 // remain deferred to units 3.4-3.6, and the full train suites to units 3.7-3.12.
 
 // Event is one train event returned by WaitForEvent. It is the production wire
@@ -188,7 +186,7 @@ func (h *Harness) WaitForEvent(project string, pred func(Event) bool) Event {
 		return zero
 	}
 	target := h.registeredTarget(project)
-	status, err := svc.Status(ctx, train.StatusRequest{Target: target})
+	status, _, err := svc.StatusWithCursor(ctx, train.StatusRequest{Target: target})
 	if err != nil {
 		h.t.Fatalf("testkit: WaitForEvent resolving target of project %q: %v", project, err)
 		return zero
@@ -196,10 +194,11 @@ func (h *Harness) WaitForEvent(project string, pred func(Event) bool) Event {
 	target = status.Target
 	var since int64
 	for {
-		page, err := svc.Events(ctx, train.EventsRequest{
+		sinceValue := since
+		page, err := svc.ReadEvents(ctx, train.EventsQuery{
 			Target: target,
-			Since:  strconv.FormatInt(since, 10),
-			Limit:  "1000",
+			Since:  &sinceValue,
+			Limit:  1000,
 		})
 		if err != nil {
 			if ctx.Err() != nil {

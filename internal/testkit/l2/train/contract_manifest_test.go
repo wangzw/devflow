@@ -11,13 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	speedevents "github.com/vislake/speed/pkg/mcp/events"
-
 	"github.com/wangzw/devflow/internal/testkit"
-	trainsvc "github.com/wangzw/devflow/internal/train"
 )
 
-const trainContractManifestProjectDescription = "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."
+const trainContractManifestProjectDescription = "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."
 
 var trainContractManifestExpectedOperations = []struct {
 	id           string
@@ -27,7 +24,7 @@ var trainContractManifestExpectedOperations = []struct {
 	successMedia string
 }{
 	{
-		id: "train.status", method: http.MethodGet, path: "/api/v1/trains/{target}/status",
+		id: "train.status", method: http.MethodGet, path: "/api/v1/trains/targets/{target}/status",
 		statuses:     []string{"200", "400", "404", "409", "500", "502", "503"},
 		successMedia: "application/json",
 	},
@@ -52,32 +49,27 @@ var trainContractManifestExpectedOperations = []struct {
 		successMedia: "application/json",
 	},
 	{
-		id: "train.events", method: http.MethodGet, path: "/api/v1/trains/{target}/events",
-		statuses:     []string{"200", "400", "404", "410", "500", "503"},
-		successMedia: "application/json",
-	},
-	{
-		id: "train.watch", method: http.MethodGet, path: "/api/v1/trains/{target}/watch",
-		statuses:     []string{"200", "400", "404", "409", "500", "502", "503"},
-		successMedia: "text/event-stream",
-	},
-	{
-		id: "train.report", method: http.MethodGet, path: "/api/v1/trains/{target}/report",
+		id: "train.segment", method: http.MethodGet, path: "/api/v1/trains/segments/{id}",
 		statuses:     []string{"200", "400", "404", "500", "503"},
 		successMedia: "application/json",
 	},
 	{
-		id: "train.sync", method: http.MethodPost, path: "/api/v1/trains/{target}/sync",
+		id: "train.report", method: http.MethodGet, path: "/api/v1/trains/targets/{target}/report",
+		statuses:     []string{"200", "400", "404", "500", "503"},
+		successMedia: "application/json",
+	},
+	{
+		id: "train.sync", method: http.MethodPost, path: "/api/v1/trains/targets/{target}/sync",
 		statuses:     []string{"200", "400", "404", "409", "500", "502", "503", "504"},
 		successMedia: "application/json",
 	},
 	{
-		id: "train.pause", method: http.MethodPost, path: "/api/v1/trains/{target}/pause",
+		id: "train.pause", method: http.MethodPost, path: "/api/v1/trains/targets/{target}/pause",
 		statuses:     []string{"200", "400", "404", "413", "415", "500", "503"},
 		successMedia: "application/json",
 	},
 	{
-		id: "train.resume", method: http.MethodPost, path: "/api/v1/trains/{target}/resume",
+		id: "train.resume", method: http.MethodPost, path: "/api/v1/trains/targets/{target}/resume",
 		statuses:     []string{"200", "400", "404", "409", "413", "415", "500", "503"},
 		successMedia: "application/json",
 	},
@@ -90,18 +82,17 @@ var trainContractManifestExpectedOperations = []struct {
 
 var trainContractManifestExpectedSchemas = []string{
 	"AcceptResponse", "BreakageStatus", "CancelResponse", "ConfigResponse",
-	"ConflictErrorBody", "CursorExpiredErrorBody", "Event",
-	"EventsInvalidRequestErrorBody", "EventsResponse", "FailureCheck",
-	"FailureEvidence", "FixedBy", "InvalidRequestErrorBody", "PauseResponse",
-	"PausedStatus", "Problem", "ReportBreakage", "ReportChecks", "ReportHasMore",
-	"ReportHistogram", "ReportJob", "ReportLanded", "ReportPerformance",
-	"ReportRates", "ReportResponse", "ReportVoided", "ResourceStatus",
-	"ResumeResponse", "RetryResponse", "SegmentStatus", "StatusResponse",
-	"SubmitResponse", "SyncResponse", "TargetConfig",
+	"ConflictErrorBody", "FailureCheck", "FailureEvidence",
+	"InvalidRequestErrorBody", "PauseResponse", "PausedStatus", "Problem",
+	"ReportBreakage", "ReportChecks", "ReportHasMore", "ReportHistogram",
+	"ReportJob", "ReportLanded", "ReportPerformance", "ReportRates",
+	"ReportResponse", "ReportVoided", "ResourceStatus", "ResumeResponse",
+	"RetryResponse", "SegmentResponse", "SegmentStatus", "SegmentVoided",
+	"StatusResponse", "SubmitResponse", "SyncResponse", "TargetConfig",
 }
 
 var trainContractManifestExpectedTools = []string{
-	"train.accept", "train.cancel", "train.config", "train.events",
+	"train.accept", "train.cancel", "train.config", "train.segment",
 	"train.pause", "train.report", "train.resume", "train.retry",
 	"train.status", "train.submit", "train.sync",
 }
@@ -113,60 +104,12 @@ var trainContractManifestBodyTools = []string{
 
 var trainContractManifestExpectedDisplays = []string{
 	"mcp__devflow__train_accept", "mcp__devflow__train_cancel",
-	"mcp__devflow__train_config", "mcp__devflow__train_events",
+	"mcp__devflow__train_config", "mcp__devflow__train_segment",
 	"mcp__devflow__train_pause", "mcp__devflow__train_report",
 	"mcp__devflow__train_resume", "mcp__devflow__train_retry",
 	"mcp__devflow__train_status", "mcp__devflow__train_submit",
 	"mcp__devflow__train_sync",
 }
-
-var trainContractManifestEventTypes = []string{
-	"segment_accepted", "segment_retry_requested", "run_started",
-	"run_finished", "segment_failed", "segment_passed",
-	"segment_voided", "segment_landed", "target_breakage_opened",
-	"target_breakage_closed", "target_paused", "target_resumed",
-	"target_changed_externally", "target_missing",
-}
-
-const trainContractManifestEventInputSchema = `{
-  "type": "object",
-  "properties": {
-    "project": {
-      "type": "string",
-      "minLength": 1,
-      "pattern": "^(?:[A-Za-z0-9._-]{3,}|[A-Za-z0-9_-]|[A-Za-z0-9._-][A-Za-z0-9_-]|[A-Za-z0-9_-][A-Za-z0-9._-])/(?:[A-Za-z0-9._-]{3,}|[A-Za-z0-9_-]|[A-Za-z0-9._-][A-Za-z0-9_-]|[A-Za-z0-9_-][A-Za-z0-9._-])$",
-      "description": "Project full name owner/repo; a subscription must provide it explicitly."
-    },
-    "target": {
-      "type": "string",
-      "minLength": 1,
-      "description": "Target branch name; a slash is written as ~ in the path."
-    },
-    "segment_id": {
-      "type": "integer",
-      "minimum": 1,
-      "description": "Only events whose own segment_id equals this value; target-level events are excluded."
-    },
-    "types": {
-      "type": "array",
-      "minItems": 1,
-      "uniqueItems": true,
-      "items": {
-        "type": "string",
-        "enum": [
-          "segment_accepted", "segment_retry_requested", "run_started",
-          "run_finished", "segment_failed", "segment_passed",
-          "segment_voided", "segment_landed", "target_breakage_opened",
-          "target_breakage_closed", "target_paused", "target_resumed",
-          "target_changed_externally", "target_missing"
-        ]
-      },
-      "description": "Only these event types; absent means every type."
-    }
-  },
-  "required": ["project", "target"],
-  "additionalProperties": false
-}`
 
 type trainContractManifestToolEntry struct {
 	Name         string          `json:"name"`
@@ -539,12 +482,6 @@ func TestContractManifestOpenAPI(t *testing.T) {
 			}
 		}
 
-		if expected.id == "train.watch" {
-			if _, hasExtension := operation["x-speed-mcp"]; hasExtension {
-				t.Errorf("train contract manifest: train.watch carries x-speed-mcp, want no MCP export")
-			}
-			continue
-		}
 		extension, hasExtension := operation["x-speed-mcp"].(map[string]any)
 		if !hasExtension {
 			t.Errorf("train contract manifest: %s lacks x-speed-mcp extension", expected.id)
@@ -607,8 +544,10 @@ func TestContractManifestToolsList(t *testing.T) {
 		t.Fatalf("train contract manifest: encoding tools/list: %v", err)
 	}
 	trainContractManifestAssertNoLegacyNames(t, toolsDump, "tools/list")
-	if _, ok := listed["train.watch"]; ok {
-		t.Errorf("train contract manifest: tools/list exposes train.watch, want SSE watch only")
+	for _, removed := range []string{"train.events", "train.watch", "train.event"} {
+		if _, ok := listed[removed]; ok {
+			t.Errorf("train contract manifest: tools/list exposes removed tool %s", removed)
+		}
 	}
 
 	var gotTrain []string
@@ -641,8 +580,8 @@ func TestContractManifestToolsList(t *testing.T) {
 		}
 		manifestByName[entry.Name] = entry
 		manifestTrain = append(manifestTrain, entry.Name)
-		if entry.Name == "train.watch" {
-			t.Errorf("train contract manifest: tools.json declares SSE-only train.watch")
+		if entry.Name == "train.events" || entry.Name == "train.watch" || entry.Name == "train.event" {
+			t.Errorf("train contract manifest: tools.json declares removed tool %s", entry.Name)
 		}
 		if strings.Contains(entry.Name, "merge-train") {
 			t.Errorf("train contract manifest: tools.json declares legacy tool %q", entry.Name)
@@ -753,201 +692,28 @@ func trainContractManifestValidateToolSchema(t testing.TB, name string, raw json
 	}
 }
 
-// TestContractManifestEventsList checks events/list declares train.event with
-// the documented argument and payload schemas.
+// TestContractManifestEventsList checks the service declares no MCP event
+// types: train.event was removed, so events/list is refused as an unsupported
+// method and no train.event type is offered.
 func TestContractManifestEventsList(t *testing.T) {
 	f := startTrainFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), trainL2Timeout)
 	defer cancel()
 	result, err := f.Session.ListEvents(ctx)
-	if err != nil {
-		t.Fatalf("train contract manifest: ListEvents: %v", err)
+	if result != nil {
+		t.Errorf("train contract manifest: ListEvents = %+v, want nil without event types", result)
 	}
-	if result == nil {
-		t.Fatal("train contract manifest: ListEvents returned no result")
+	if err == nil {
+		t.Fatal("train contract manifest: ListEvents returned no error, want unsupported method refusal")
 	}
-	trainContractManifestAssertNoLegacyNames(t, result.Raw, "events/list")
-	if result.ResultType != "complete" {
-		t.Errorf("train contract manifest: events/list resultType = %q, want complete", result.ResultType)
+	var refusal *testkit.EventsRefusalError
+	if !errors.As(err, &refusal) {
+		t.Fatalf("train contract manifest: ListEvents error = %T %v, want *EventsRefusalError", err, err)
 	}
-	if result.NextCursor != "" {
-		t.Errorf("train contract manifest: events/list nextCursor = %q, want absent", result.NextCursor)
+	if refusal.JSONRPCError.Code != -32601 {
+		t.Errorf("train contract manifest: events/list refusal code = %d, want -32601", refusal.JSONRPCError.Code)
 	}
-	rawResult := trainL2DecodeMap(t, result.Raw, "events/list result")
-	if _, present := rawResult["nextCursor"]; present {
-		t.Errorf("train contract manifest: events/list result carries nextCursor: %s", result.Raw)
-	}
-	if len(result.Events) != 1 {
-		t.Fatalf("train contract manifest: events/list returned %d event types, want 1: %+v", len(result.Events), result.Events)
-	}
-	event := result.Events[0]
-	if event.Name != "train.event" {
-		t.Errorf("train contract manifest: event type name = %q, want train.event", event.Name)
-	}
-	if event.Title != "Train event" {
-		t.Errorf("train contract manifest: event type title = %q, want Train event", event.Title)
-	}
-	for _, phrase := range []string{"explicit project", "owner/repo", "decimal train_events.id value"} {
-		if !strings.Contains(event.Description, phrase) {
-			t.Errorf("train contract manifest: event type description lacks %q: %q", phrase, event.Description)
-		}
-	}
-	if !slices.Equal(event.Delivery, []string{"push"}) {
-		t.Errorf("train contract manifest: event type delivery = %v, want [push]", event.Delivery)
-	}
-	gotInput := trainL2CanonicalJSON(t, event.InputSchema, "train.event input schema")
-	wantInput := trainL2CanonicalJSON(t, []byte(trainContractManifestEventInputSchema), "expected train.event input schema")
-	if gotInput != wantInput {
-		t.Errorf("train contract manifest: train.event inputSchema = %s, want %s", gotInput, wantInput)
-	}
-
-	payloadSchema := trainL2DecodeMap(t, event.PayloadSchema, "train.event payload schema")
-	if payloadSchema["type"] != "object" {
-		t.Errorf("train contract manifest: payload schema root type = %v, want object", payloadSchema["type"])
-	}
-	properties := trainContractManifestObject(t, payloadSchema["properties"], "train.event payload properties")
-	required := trainContractManifestStrings(t, payloadSchema["required"], "train.event payload required")
-	for _, field := range []string{"id", "type", "at", "target", "schema_version"} {
-		if !slices.Contains(required, field) {
-			t.Errorf("train contract manifest: payload schema required = %v, want %q included", required, field)
-		}
-	}
-	if slices.Contains(required, "details_omitted") {
-		t.Errorf("train contract manifest: payload schema requires details_omitted, want optional")
-	}
-	details, ok := properties["details_omitted"].(map[string]any)
-	if !ok {
-		t.Errorf("train contract manifest: payload schema properties.details_omitted = %T, want object", properties["details_omitted"])
-	} else if details["type"] != "boolean" {
-		t.Errorf("train contract manifest: payload schema details_omitted type = %v, want boolean", details["type"])
-	}
-	typeProperty, ok := properties["type"].(map[string]any)
-	if !ok {
-		t.Fatalf("train contract manifest: payload schema properties.type = %T, want object", properties["type"])
-	}
-	typeEnum := trainContractManifestStrings(t, typeProperty["enum"], "train.event payload type enum")
-	if !slices.Equal(typeEnum, trainContractManifestEventTypes) {
-		t.Errorf("train contract manifest: payload schema type enum = %v, want %v", typeEnum, trainContractManifestEventTypes)
-	}
-	schemaVersion, ok := properties["schema_version"].(map[string]any)
-	if !ok {
-		t.Errorf("train contract manifest: payload schema properties.schema_version = %T, want object", properties["schema_version"])
-	} else if schemaVersion["type"] != "integer" {
-		t.Errorf("train contract manifest: payload schema schema_version type = %v, want integer", schemaVersion["type"])
-	}
-	defs, ok := payloadSchema["$defs"].(map[string]any)
-	if !ok {
-		t.Errorf("train contract manifest: payload schema $defs = %T, want object", payloadSchema["$defs"])
-	} else {
-		for _, name := range []string{"FailureCheck", "FailureEvidence", "FixedBy"} {
-			if _, ok := defs[name]; !ok {
-				t.Errorf("train contract manifest: payload schema $defs missing %q", name)
-			}
-		}
-	}
-}
-
-func trainContractManifestDeclaredEventType(t testing.TB) speedevents.Type {
-	t.Helper()
-	var found []speedevents.Type
-	for _, resource := range trainsvc.Module(trainsvc.ModuleOptions{}).Resources {
-		eventType, ok := resource.(speedevents.Type)
-		if !ok || eventType.Name != "train.event" {
-			continue
-		}
-		found = append(found, eventType)
-	}
-	if len(found) != 1 {
-		t.Fatalf("train contract manifest: train module declares %d train.event resources, want 1", len(found))
-	}
-	return found[0]
-}
-
-// TestContractManifestEventGuardAndServer checks train.event is registered with
-// Guard train.status by the devflow MCP server and its Guard refusals match it.
-func TestContractManifestEventGuardAndServer(t *testing.T) {
-	declared := trainContractManifestDeclaredEventType(t)
-	if declared.Guard != "train.status" {
-		t.Errorf("train contract manifest: train.event Guard = %q, want train.status", declared.Guard)
-	}
-	if !slices.Equal(declared.Servers, []string{"devflow"}) {
-		t.Errorf("train contract manifest: train.event Servers = %v, want [devflow]", declared.Servers)
-	}
-	f := startTrainFixture(t)
-	if serverName := trainContractManifestMCPInitializeServerName(t, f); serverName != "devflow" {
-		t.Errorf("train contract manifest: MCP serverInfo.name = %q, want devflow", serverName)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), trainL2Timeout)
-	defer cancel()
-
-	stream, err := f.Session.OpenEventStream(ctx, testkit.EventsStreamOptions{
-		Name:      "train.event",
-		Arguments: map[string]any{"project": f.Project, "target": f.Target},
-	})
-	if err != nil {
-		t.Fatalf("train contract manifest: OpenEventStream on devflow server: %v", err)
-	}
-	active, err := stream.Next(ctx)
-	if err != nil {
-		t.Fatalf("train contract manifest: event stream Next active: %v", err)
-	}
-	if active.Kind != testkit.EventFrameActive || active.Active == nil || active.SubscriptionID == "" {
-		t.Errorf("train contract manifest: first event frame = %+v, want active with subscription id", active)
-	}
-	if err := stream.Close(); err != nil {
-		t.Errorf("train contract manifest: closing event stream: %v", err)
-	}
-
-	for _, tc := range []struct {
-		name        string
-		arguments   map[string]any
-		wantStatus  int
-		wantCode    int64
-		wantMessage string
-	}{
-		{
-			name:        "missing project refused by schema",
-			arguments:   map[string]any{"target": f.Target},
-			wantStatus:  http.StatusBadRequest,
-			wantCode:    -32602,
-			wantMessage: "schema",
-		},
-		{
-			name:        "disallowed target refused by guard",
-			arguments:   map[string]any{"project": f.Project, "target": "release"},
-			wantStatus:  http.StatusBadRequest,
-			wantCode:    -32602,
-			wantMessage: "guard",
-		},
-		{
-			name:        "unknown project refused by guard",
-			arguments:   map[string]any{"project": "example/unknown", "target": f.Target},
-			wantStatus:  http.StatusOK,
-			wantCode:    -32024,
-			wantMessage: "guard",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			stream, openErr := f.Session.OpenEventStream(ctx, testkit.EventsStreamOptions{
-				Name:      "train.event",
-				Arguments: tc.arguments,
-			})
-			if stream != nil {
-				_ = stream.Close()
-				t.Fatalf("train contract manifest: refusal returned a stream: %#v", stream)
-			}
-			var refusal *testkit.EventsRefusalError
-			if !errors.As(openErr, &refusal) {
-				t.Fatalf("train contract manifest: refusal error = %T %v, want *EventsRefusalError", openErr, openErr)
-			}
-			if refusal.HTTPStatus != tc.wantStatus || refusal.JSONRPCError.Code != tc.wantCode {
-				t.Errorf("train contract manifest: refusal = HTTP %d code %d, want HTTP %d code %d",
-					refusal.HTTPStatus, refusal.JSONRPCError.Code, tc.wantStatus, tc.wantCode)
-			}
-			if !strings.Contains(strings.ToLower(refusal.JSONRPCError.Message), tc.wantMessage) {
-				t.Errorf("train contract manifest: refusal message = %q, want it to mention %q",
-					refusal.JSONRPCError.Message, tc.wantMessage)
-			}
-		})
+	if strings.TrimSpace(refusal.JSONRPCError.Message) == "" {
+		t.Errorf("train contract manifest: events/list refusal = %+v, want a message", refusal.JSONRPCError)
 	}
 }

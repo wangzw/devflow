@@ -97,8 +97,8 @@ func TestMCPMissingBodyReturnsOperationError(t *testing.T) {
 		httpSync := f.HTTPFor(f.Project).MustDo(t, http.MethodPost, syncPath, nil)
 		httpSync.RequireOK(t)
 		httpSyncDocument := httpSync.JSON(t)
-		if _, ok := httpSyncDocument["cursor"]; !ok {
-			t.Errorf("direct HTTP zero-input train.sync lacks cursor: %s", httpSync.Text())
+		if _, ok := httpSyncDocument["cursor"]; ok {
+			t.Errorf("direct HTTP zero-input train.sync carries cursor: %s", httpSync.Text())
 		}
 
 		cases := []struct {
@@ -125,7 +125,7 @@ func TestMCPMissingBodyReturnsOperationError(t *testing.T) {
 				check: func(document map[string]any) bool {
 					_, hasCursor := document["cursor"]
 					_, hasObservedAt := document["observed_at"]
-					return hasCursor && hasObservedAt
+					return !hasCursor && hasObservedAt
 				},
 			},
 		}

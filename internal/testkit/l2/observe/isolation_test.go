@@ -879,7 +879,7 @@ var observeBehaviorHandoffEntries = []observeBehaviorHandoff{
 		Tests:           []string{"TestObservabilityEventsWithoutPush"},
 		PRDRequirements: []string{"REQ-observability-003", "REQ-observability-004", "REQ-observability-008"},
 		ReferenceTests:  []string{"TestObservabilityEventsWithoutPush"},
-		Notes:           "All retained events paginate through observe changes while an idle train.event subscription is open, with no pushed event frame.",
+		Notes:           "All retained events paginate through observe changes with page size two after the train.event subscription API was removed.",
 	},
 	{
 		ID:              "observe-report-history",

@@ -814,12 +814,12 @@ func TestDBEventSequenceSurvivesCleanup(t *testing.T) {
 	if newSeq != newID {
 		t.Fatalf("l1train: events sqlite_sequence after new event = %d, want %d", newSeq, newID)
 	}
-	status, err := p.Status()
+	_, statusCursor, err := p.Service().StatusWithCursor(p.Context(), train.StatusRequest{Target: p.Target})
 	if err != nil {
 		t.Fatalf("l1train: train.status after new event: %v", err)
 	}
-	if status.Cursor != newID {
-		t.Fatalf("l1train: status cursor = %d, want %d", status.Cursor, newID)
+	if statusCursor != newID {
+		t.Fatalf("l1train: status cursor = %d, want %d", statusCursor, newID)
 	}
 }
 

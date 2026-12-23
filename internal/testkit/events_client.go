@@ -98,7 +98,7 @@ type EventsListResult struct {
 
 // EventsStreamOptions configures one events/stream subscription.
 type EventsStreamOptions struct {
-	// Name is the event type name, for example "train.event".
+	// Name is the event type name declared by the MCP server.
 	Name string
 	// Arguments are the event type arguments; nil sends an empty object.
 	Arguments map[string]any

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -197,52 +196,6 @@ func TestMCPErrorReplayAppErrorAndScalarLiterals(t *testing.T) {
 		}
 	})
 
-	t.Run("numeric query scalars paginate seeded events", func(t *testing.T) {
-		f := startTrainFixture(t)
-		f.Sync()
-		for _, action := range []struct {
-			path string
-			body map[string]any
-		}{
-			{trainL2TargetPath(f.Target, "/pause"), map[string]any{"requested_by": "ops", "reason": "numeric-limit"}},
-			{trainL2TargetPath(f.Target, "/resume"), map[string]any{"requested_by": "ops"}},
-			{trainL2TargetPath(f.Target, "/pause"), map[string]any{"requested_by": "ops", "reason": "numeric-since"}},
-		} {
-			f.HTTPFor(f.Project).Post(action.path, action.body).RequireOK(t)
-		}
-
-		allEvents := f.Events(f.Project, f.Target, url.Values{"since": {"0"}, "limit": {"1000"}})
-		if len(allEvents.Events) < 3 {
-			t.Fatalf("seeded train.events = %d events, want at least 3", len(allEvents.Events))
-		}
-
-		result := f.Session.Call("train.events", map[string]any{"target": f.Target, "since": 0, "limit": 2})
-		page := trainL2DecodeResult[trainsvc.EventsResponse](t, result, "MCP train.events numeric limit")
-		if len(page.Events) != 2 {
-			t.Fatalf("MCP train.events limit=2 returned %d events, want 2", len(page.Events))
-		}
-		for i := range page.Events {
-			if page.Events[i].ID != allEvents.Events[i].ID {
-				t.Errorf("MCP train.events limit=2 event %d id = %d, want %d", i, page.Events[i].ID, allEvents.Events[i].ID)
-			}
-		}
-		if !page.HasMore || page.NextCursor != allEvents.Events[1].ID {
-			t.Errorf("MCP train.events limit=2 = has_more %v next_cursor %d, want true %d",
-				page.HasMore, page.NextCursor, allEvents.Events[1].ID)
-		}
-
-		sinceEvent := allEvents.Events[0].ID
-		result = f.Session.Call("train.events", map[string]any{"target": f.Target, "since": sinceEvent, "limit": 1})
-		page = trainL2DecodeResult[trainsvc.EventsResponse](t, result, "MCP train.events numeric since")
-		if len(page.Events) != 1 || page.Events[0].ID != allEvents.Events[1].ID {
-			t.Fatalf("MCP train.events since=%d limit=1 = %+v, want event %d", sinceEvent, page.Events, allEvents.Events[1].ID)
-		}
-		if !page.HasMore || page.NextCursor != allEvents.Events[1].ID {
-			t.Errorf("MCP train.events since=%d limit=1 = has_more %v next_cursor %d, want true %d",
-				sinceEvent, page.HasMore, page.NextCursor, allEvents.Events[1].ID)
-		}
-	})
-
 	t.Run("boolean query scalar reaches HTTP binding", func(t *testing.T) {
 		f := startTrainFixture(t)
 		f.Sync()
@@ -296,7 +249,7 @@ func TestMCPErrorUnknownToolIsProtocolError(t *testing.T) {
 		args map[string]any
 	}{
 		{name: "train.nope", args: map[string]any{}},
-		{name: "train.watch", args: map[string]any{"target": trainL2Target}},
+		{name: "train.removed", args: map[string]any{"target": trainL2Target}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			result := f.Session.CallRaw(testCase.name, testCase.args)

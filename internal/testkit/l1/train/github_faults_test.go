@@ -183,7 +183,7 @@ func wi426WaitSignal(t *testing.T, f *Fixture, signal <-chan struct{}, what stri
 	}
 }
 
-func wi426EventCount(events train.EventsResponse, typ string) int {
+func wi426EventCount(events train.EventsPage, typ string) int {
 	count := 0
 	for _, event := range events.Events {
 		if event.Type == typ {
@@ -767,8 +767,12 @@ func TestGitHubFaults429RateLimitRecoversToFailure(t *testing.T) {
 	if outcome.err != nil {
 		t.Fatalf("Sync after rate limit reset: %v", outcome.err)
 	}
-	if outcome.resp.Cursor == 0 {
-		t.Fatal("Sync after rate limit reset cursor = 0, want non-zero")
+	_, cursor, statusErr := svc.StatusWithCursor(ctx, train.StatusRequest{Target: f.Target})
+	if statusErr != nil {
+		t.Fatalf("StatusWithCursor after rate limit reset: %v", statusErr)
+	}
+	if cursor == 0 {
+		t.Fatal("StatusWithCursor after rate limit reset cursor = 0, want non-zero")
 	}
 	f.WaitIdle()
 	f.RequireState(seg.ID, "failed")
@@ -1266,17 +1270,18 @@ func TestGitHubUnreachableMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("train.events reads SQLite snapshot", func(t *testing.T) {
+	t.Run("train event read uses SQLite snapshot", func(t *testing.T) {
 		reqBefore := len(f.GitHub().Requests())
-		got, err := svc.Events(ctx, train.EventsRequest{Target: "main", Since: "0", Limit: "1000"})
+		since := int64(0)
+		got, err := svc.ReadEvents(ctx, train.EventsQuery{Target: "main", Since: &since, Limit: 1000})
 		if err != nil {
-			t.Fatalf("Events during outage: %v", err)
+			t.Fatalf("ReadEvents during outage: %v", err)
 		}
 		if !reflect.DeepEqual(got, beforeEvents) {
 			t.Fatalf("events during outage = %+v, want %+v", got, beforeEvents)
 		}
 		if len(f.GitHub().Requests()) != reqBefore {
-			t.Fatal("Events during outage called GitHub")
+			t.Fatal("ReadEvents during outage called GitHub")
 		}
 	})
 

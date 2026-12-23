@@ -175,7 +175,7 @@ func observabilitySubmit(
 
 func observabilityPostSync(t *testing.T, f *observeL2Fixture, project, target string) *observeL2Response {
 	t.Helper()
-	return f.Post(project, "/api/v1/trains/"+target+"/sync", nil)
+	return f.Post(project, observeL2TrainTargetAPIPath(target, "/sync"), nil)
 }
 
 func observabilitySync(t *testing.T, f *observeL2Fixture, project, target string) (int64, time.Time) {
@@ -183,12 +183,13 @@ func observabilitySync(t *testing.T, f *observeL2Fixture, project, target string
 	resp := observabilityPostSync(t, f, project, target)
 	resp.RequireOK(t)
 	document := resp.JSON(t)
-	cursor := observeViewsInt(t, document, "cursor")
 	observed := observeViewsTime(t, document, "observed_at")
+	f.H.WaitTrainIdle()
+	view, _ := observabilityTrainView(t, f, project, target)
+	cursor := observeViewsInt(t, view, "cursor")
 	if cursor < 0 {
 		t.Fatalf("observe l2: sync cursor = %d, want non-negative", cursor)
 	}
-	f.H.WaitTrainIdle()
 	return cursor, observed
 }
 
@@ -451,7 +452,7 @@ func observabilityFailSegment(
 
 func observabilityPause(t *testing.T, f *observeL2Fixture, project, target, reason string) {
 	t.Helper()
-	resp := f.Post(project, "/api/v1/trains/"+target+"/pause", map[string]any{
+	resp := f.Post(project, observeL2TrainTargetAPIPath(target, "/pause"), map[string]any{
 		"reason":       reason,
 		"requested_by": observabilityRequestsBy,
 	}, observeL2WithContentType("application/json"))
@@ -465,7 +466,7 @@ func observabilityResume(t *testing.T, f *observeL2Fixture, project, target, rea
 	if reason != "" {
 		body["reason"] = reason
 	}
-	resp := f.Post(project, "/api/v1/trains/"+target+"/resume", body,
+	resp := f.Post(project, observeL2TrainTargetAPIPath(target, "/resume"), body,
 		observeL2WithContentType("application/json"))
 	resp.RequireOK(t)
 	f.H.WaitTrainIdle()

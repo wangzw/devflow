@@ -1,7 +1,6 @@
 package train
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -14,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -175,7 +173,7 @@ func (f *trainL2Fixture) HTTPFor(project string) *trainL2HTTP {
 }
 
 func trainL2TargetPath(target, suffix string) string {
-	return "/api/v1/trains/" + strings.ReplaceAll(target, "/", "~") + suffix
+	return "/api/v1/trains/targets/" + strings.ReplaceAll(target, "/", "~") + suffix
 }
 
 func trainL2ProjectPath(path, project string) string {
@@ -646,10 +644,6 @@ func (f *trainL2Fixture) SyncTarget(project, target string) {
 	f.t.Helper()
 	response := f.HTTPFor(project).Post(trainL2TargetPath(target, "/sync"), nil)
 	response.RequireOK(f.t)
-	document := response.JSON(f.t)
-	if _, ok := document["cursor"]; !ok {
-		f.t.Fatalf("train l2: train.sync response lacks cursor: %s", response.Text())
-	}
 	f.H.WaitTrainIdle()
 }
 
@@ -665,17 +659,55 @@ func (f *trainL2Fixture) Status(project, target string) trainsvc.StatusResponse 
 	return trainL2DecodeJSON[trainsvc.StatusResponse](f.t, response.Body, "train.status")
 }
 
-func (f *trainL2Fixture) Events(project, target string, query url.Values) trainsvc.EventsResponse {
+func (f *trainL2Fixture) Events(project, target string, query url.Values) trainsvc.EventsPage {
 	f.t.Helper()
-	options := make([]trainL2RequestOption, 0, len(query))
-	for name, values := range query {
-		for _, value := range values {
-			options = append(options, trainL2WithQuery(name, value))
-		}
+	manager := testkit.Resolve[trainsvc.ManagerService](f.H)
+	ctx, cancel := context.WithTimeout(context.Background(), trainL2Timeout)
+	defer cancel()
+	svc, err := manager.Resolve(ctx, project)
+	if err != nil {
+		f.t.Fatalf("train l2: resolving project %q for events: %v", project, err)
+		return trainsvc.EventsPage{}
 	}
-	response := f.HTTPFor(project).Get(trainL2TargetPath(target, "/events"), options...)
+	page, err := readL2Events(ctx, svc, target, query)
+	if err != nil {
+		f.t.Fatalf("train l2: reading events of project %q target %q: %v", project, target, err)
+		return trainsvc.EventsPage{}
+	}
+	return page
+}
+
+func readL2Events(ctx context.Context, svc *trainsvc.Service, target string, query url.Values) (trainsvc.EventsPage, error) {
+	q := trainsvc.EventsQuery{Target: target}
+	if value := query.Get("since"); value != "" {
+		since, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return trainsvc.EventsPage{}, err
+		}
+		q.Since = &since
+	}
+	if value := query.Get("limit"); value != "" {
+		limit, err := strconv.Atoi(value)
+		if err != nil {
+			return trainsvc.EventsPage{}, err
+		}
+		q.Limit = limit
+	}
+	if value := query.Get("wait"); value != "" {
+		wait, err := strconv.Atoi(value)
+		if err != nil {
+			return trainsvc.EventsPage{}, err
+		}
+		q.Wait = time.Duration(wait) * time.Second
+	}
+	return svc.ReadEvents(ctx, q)
+}
+
+func (f *trainL2Fixture) Segment(project string, id int64) trainsvc.SegmentResponse {
+	f.t.Helper()
+	response := f.HTTPFor(project).Get(fmt.Sprintf("/api/v1/trains/segments/%d", id))
 	response.RequireOK(f.t)
-	return trainL2DecodeJSON[trainsvc.EventsResponse](f.t, response.Body, "train.events")
+	return trainL2DecodeJSON[trainsvc.SegmentResponse](f.t, response.Body, "train.segment")
 }
 
 func (f *trainL2Fixture) Submit(project string, body any) *trainL2Response {
@@ -704,208 +736,6 @@ func (f *trainL2Fixture) PrepareTarget(project, target string) string {
 	})
 	f.SyncTarget(project, target)
 	return head
-}
-
-type trainL2SSEFrame struct {
-	Event string
-	ID    string
-	Data  string
-}
-
-type trainL2WatchRead struct {
-	frame trainL2SSEFrame
-	err   error
-}
-
-type trainL2WatchStream struct {
-	resp      *http.Response
-	cancel    context.CancelFunc
-	transport *http.Transport
-	header    http.Header
-	reads     chan trainL2WatchRead
-	done      chan struct{}
-	loopDone  chan struct{}
-	closeOnce sync.Once
-}
-
-func (c *trainL2HTTP) Watch(target string, opts ...trainL2RequestOption) *trainL2WatchStream {
-	c.t.Helper()
-	options := trainL2RequestOptions{}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&options)
-		}
-	}
-	parent := options.ctx
-	if parent == nil {
-		parent = context.Background()
-	}
-	ctx, cancel := context.WithCancel(parent)
-	address, err := c.targetURL(trainL2TargetPath(target, "/watch"), options)
-	if err != nil {
-		cancel()
-		c.t.Fatalf("train l2: building train.watch URL: %v", err)
-		return nil
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		cancel()
-		c.t.Fatalf("train l2: building train.watch request: %v", err)
-		return nil
-	}
-	if options.sessionKey != "" {
-		request.Header.Set("Devflow-Session", options.sessionKey)
-	}
-	for name, values := range options.headers {
-		for _, value := range values {
-			request.Header.Add(name, value)
-		}
-	}
-	transport := &http.Transport{Proxy: nil, DisableCompression: true}
-	client := &http.Client{Transport: transport}
-	response, err := client.Do(request)
-	if err != nil {
-		cancel()
-		transport.CloseIdleConnections()
-		c.t.Fatalf("train l2: opening train.watch %s: %v", address, err)
-		return nil
-	}
-	fail := func(format string, args ...any) *trainL2WatchStream {
-		cancel()
-		raw, _ := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		transport.CloseIdleConnections()
-		c.t.Fatalf(format+" (status %d, body %s)", append(args, response.StatusCode, strings.TrimSpace(string(raw)))...)
-		return nil
-	}
-	if response.StatusCode != http.StatusOK {
-		return fail("train l2: opening train.watch %s", address)
-	}
-	if contentType := response.Header.Get("Content-Type"); !strings.HasPrefix(contentType, "text/event-stream") {
-		return fail("train l2: train.watch %s Content-Type = %q, want text/event-stream", address, contentType)
-	}
-	if cacheControl := response.Header.Get("Cache-Control"); cacheControl != "no-store" {
-		return fail("train l2: train.watch %s Cache-Control = %q, want no-store", address, cacheControl)
-	}
-	stream := &trainL2WatchStream{
-		resp:      response,
-		cancel:    cancel,
-		transport: transport,
-		header:    response.Header.Clone(),
-		reads:     make(chan trainL2WatchRead, 16),
-		done:      make(chan struct{}),
-		loopDone:  make(chan struct{}),
-	}
-	go stream.readLoop()
-	return stream
-}
-
-func (f *trainL2Fixture) OpenWatch(project, target string, opts ...trainL2RequestOption) *trainL2WatchStream {
-	f.t.Helper()
-	return f.HTTPFor(project).Watch(target, opts...)
-}
-
-func (s *trainL2WatchStream) readLoop() {
-	defer close(s.loopDone)
-	reader := bufio.NewReader(s.resp.Body)
-	for {
-		frame, err := trainL2ReadSSE(reader)
-		select {
-		case s.reads <- trainL2WatchRead{frame: frame, err: err}:
-		case <-s.done:
-			return
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-func trainL2ReadSSE(reader *bufio.Reader) (trainL2SSEFrame, error) {
-	var frame trainL2SSEFrame
-	var data []string
-	for {
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			if errors.Is(err, io.EOF) && (frame.Event != "" || frame.ID != "" || len(data) > 0) {
-				frame.Data = strings.Join(data, "\n")
-				return frame, nil
-			}
-			return trainL2SSEFrame{}, err
-		}
-		line = strings.TrimRight(line, "\r\n")
-		if line == "" {
-			if frame.Event != "" || frame.ID != "" || len(data) > 0 {
-				frame.Data = strings.Join(data, "\n")
-				return frame, nil
-			}
-			continue
-		}
-		if strings.HasPrefix(line, ":") {
-			continue
-		}
-		field, value, found := strings.Cut(line, ":")
-		if !found {
-			field, value = line, ""
-		}
-		value = strings.TrimPrefix(value, " ")
-		switch field {
-		case "event":
-			frame.Event = value
-		case "id":
-			frame.ID = value
-		case "data":
-			data = append(data, value)
-		}
-	}
-}
-
-func (s *trainL2WatchStream) Header() http.Header {
-	return s.header.Clone()
-}
-
-func (s *trainL2WatchStream) read(t testing.TB) trainL2WatchRead {
-	t.Helper()
-	select {
-	case result := <-s.reads:
-		return result
-	case <-time.After(trainL2Timeout):
-		t.Fatalf("train l2: timed out waiting for a train.watch frame")
-		return trainL2WatchRead{}
-	}
-}
-
-func (s *trainL2WatchStream) Next(t testing.TB) trainL2SSEFrame {
-	t.Helper()
-	result := s.read(t)
-	if result.err != nil {
-		t.Fatalf("train l2: reading train.watch stream: %v", result.err)
-	}
-	return result.frame
-}
-
-func (s *trainL2WatchStream) ExpectEnd(t testing.TB) {
-	t.Helper()
-	result := s.read(t)
-	if result.err == nil {
-		t.Fatalf("train l2: train.watch stream carried an unexpected frame: %+v", result.frame)
-	}
-	if !errors.Is(result.err, io.EOF) {
-		t.Fatalf("train l2: train.watch stream ended with %v, want io.EOF", result.err)
-	}
-}
-
-func (s *trainL2WatchStream) Close() {
-	s.closeOnce.Do(func() {
-		close(s.done)
-		s.cancel()
-		_ = s.resp.Body.Close()
-		s.transport.CloseIdleConnections()
-	})
-	select {
-	case <-s.loopDone:
-	case <-time.After(time.Second):
-	}
 }
 
 type trainL2LogRecord struct {
@@ -1099,7 +929,7 @@ func TestHelperFixtureSetupAndProjectResolution(t *testing.T) {
 		byName[tool.Name] = tool
 	}
 	for _, name := range []string{
-		"train.accept", "train.cancel", "train.config", "train.events",
+		"train.accept", "train.cancel", "train.config", "train.segment",
 		"train.pause", "train.report", "train.resume", "train.retry",
 		"train.status", "train.submit", "train.sync",
 	} {
@@ -1107,7 +937,7 @@ func TestHelperFixtureSetupAndProjectResolution(t *testing.T) {
 			t.Errorf("train l2: tools/list lacks %q", name)
 		}
 	}
-	for _, absent := range []string{"train.watch", "train.event"} {
+	for _, absent := range []string{"train.events", "train.watch", "train.event"} {
 		if _, ok := byName[absent]; ok {
 			t.Errorf("train l2: tools/list exposes non-tool %q", absent)
 		}
@@ -1198,81 +1028,10 @@ func TestHelperHTTPClientProjectScopeAndIsolation(t *testing.T) {
 		t.Errorf("train l2: project path config status = %d, want 200; body %s", response.Status, response.Text())
 	}
 
-	eventsCtx, cancelEvents := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancelEvents()
-	eventsResponse := f.HTTP.MustDo(t, http.MethodGet, trainL2TargetPath(trainL2Target, "/events"), nil,
-		trainL2WithQueryValues(url.Values{"since": {"0"}, "limit": {"1000"}}),
-		trainL2WithHeader("Accept", "application/json"),
-		trainL2WithContext(eventsCtx))
-	eventsResponse.RequireOK(t)
-	eventsDocument := eventsResponse.JSON(t)
-	if _, ok := eventsDocument["events"].([]any); !ok {
-		t.Errorf("train l2: events response = %s, want events array", eventsResponse.Text())
+	events := f.Events(f.A.Name, f.A.Target, url.Values{"since": {"0"}, "limit": {"1000"}})
+	if events.Events == nil {
+		t.Errorf("train l2: events page = %+v, want events slice", events)
 	}
-}
-
-func TestHelperFakeSessionEventsAndWatch(t *testing.T) {
-	f := startTrainFixture(t)
-	f.Sync()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	listed, err := f.Session.ListEvents(ctx)
-	if err != nil {
-		t.Fatalf("train l2: ListEvents: %v", err)
-	}
-	foundEvent := false
-	for _, eventType := range listed.Events {
-		if eventType.Name == "train.event" {
-			foundEvent = true
-			break
-		}
-	}
-	if !foundEvent {
-		t.Fatalf("train l2: events/list = %+v, want train.event", listed.Events)
-	}
-
-	stream, err := f.Session.OpenEventStream(ctx, testkit.EventsStreamOptions{
-		Name:      "train.event",
-		Arguments: map[string]any{"project": f.Project, "target": f.Target},
-	})
-	if err != nil {
-		t.Fatalf("train l2: OpenEventStream: %v", err)
-	}
-	active, err := stream.Next(ctx)
-	if err != nil {
-		t.Fatalf("train l2: event stream Next active: %v", err)
-	}
-	if active.Kind != testkit.EventFrameActive || active.Active == nil || active.Active.Cursor != "0" {
-		t.Fatalf("train l2: first event stream frame = %+v, want active cursor 0", active)
-	}
-	if err := stream.Close(); err != nil {
-		t.Fatalf("train l2: closing event stream: %v", err)
-	}
-	if _, err := stream.Next(ctx); !errors.Is(err, testkit.ErrEventStreamClosed) {
-		t.Fatalf("train l2: Next after Close = %v, want ErrEventStreamClosed", err)
-	}
-
-	watch := f.OpenWatch(f.Project, f.Target)
-	t.Cleanup(watch.Close)
-	ready := watch.Next(t)
-	if ready.Event != "message" {
-		t.Fatalf("train l2: watch ready event = %q, want message", ready.Event)
-	}
-	readyDocument := trainL2DecodeMap(t, []byte(ready.Data), "watch ready")
-	if readyDocument["type"] != "ready" || readyDocument["target"] != f.Target {
-		t.Errorf("train l2: watch ready = %v, want type ready target %q", readyDocument, f.Target)
-	}
-
-	pauseResponse := f.HTTPFor(f.Project).Post(trainL2TargetPath(f.Target, "/pause"),
-		map[string]any{"reason": "watch-hold", "requested_by": "ops"})
-	pauseResponse.RequireOK(t)
-	pausedFrame := watch.Next(t)
-	pausedDocument := trainL2DecodeMap(t, []byte(pausedFrame.Data), "watch pause event")
-	if pausedDocument["type"] != "target_paused" || pausedDocument["target"] != f.Target || pausedDocument["reason"] != "watch-hold" {
-		t.Errorf("train l2: watch pause event = %v, want target_paused on %q with reason watch-hold", pausedDocument, f.Target)
-	}
-	watch.Close()
 }
 
 func TestHelperLoggingCapture(t *testing.T) {
@@ -1427,14 +1186,6 @@ func TestHelperIntegrationFlowsMapping(t *testing.T) {
 		t.Fatalf("train l2: status after sync = %+v, want open segment %d", status.Segments, submit.SegmentID)
 	}
 
-	watch := f.OpenWatch(f.Project, f.Target)
-	t.Cleanup(watch.Close)
-	ready := watch.Next(t)
-	readyDocument := trainL2DecodeMap(t, []byte(ready.Data), "watch ready")
-	if readyDocument["type"] != "ready" || readyDocument["target"] != f.Target {
-		t.Errorf("train l2: watch ready = %v, want ready %q", readyDocument, f.Target)
-	}
-
 	f.H.Clock().Advance(time.Minute)
 	pauseResponse := f.HTTPFor(f.Project).Post(trainL2TargetPath(f.Target, "/pause"),
 		map[string]any{"reason": "maintenance", "requested_by": "ops"})
@@ -1442,20 +1193,31 @@ func TestHelperIntegrationFlowsMapping(t *testing.T) {
 	if document := pauseResponse.JSON(t); document["state"] != "paused" || document["reason"] != "maintenance" {
 		t.Errorf("train l2: pause response = %v, want paused maintenance", document)
 	}
-	pausedEvent := trainL2DecodeMap(t, []byte(watch.Next(t).Data), "watch pause event")
-	if pausedEvent["type"] != "target_paused" || pausedEvent["target"] != f.Target || pausedEvent["reason"] != "maintenance" {
-		t.Errorf("train l2: watch pause event = %v, want target_paused maintenance", pausedEvent)
+	pausedEvents := f.Events(f.Project, f.Target, url.Values{"since": {"0"}, "limit": {"1000"}})
+	foundPaused := false
+	for _, event := range pausedEvents.Events {
+		if event.Type == "target_paused" && event.Target == f.Target && event.Reason == "maintenance" {
+			foundPaused = true
+		}
+	}
+	if !foundPaused {
+		t.Errorf("train l2: events after pause = %+v, want target_paused maintenance", pausedEvents.Events)
 	}
 
 	f.H.Clock().Advance(time.Minute)
 	resumeResponse := f.HTTPFor(f.Project).Post(trainL2TargetPath(f.Target, "/resume"),
 		map[string]any{"requested_by": "ops"})
 	resumeResponse.RequireOK(t)
-	resumedEvent := trainL2DecodeMap(t, []byte(watch.Next(t).Data), "watch resume event")
-	if resumedEvent["type"] != "target_resumed" || resumedEvent["target"] != f.Target {
-		t.Errorf("train l2: watch resume event = %v, want target_resumed", resumedEvent)
+	resumedEvents := f.Events(f.Project, f.Target, url.Values{"since": {"0"}, "limit": {"1000"}})
+	foundResumed := false
+	for _, event := range resumedEvents.Events {
+		if event.Type == "target_resumed" && event.Target == f.Target {
+			foundResumed = true
+		}
 	}
-	watch.Close()
+	if !foundResumed {
+		t.Errorf("train l2: events after resume = %+v, want target_resumed", resumedEvents.Events)
+	}
 
 	cancelResponse := f.HTTPFor(f.Project).Post(fmt.Sprintf("/api/v1/trains/segments/%d/cancel", submit.SegmentID),
 		map[string]any{"reason": "stop", "requested_by": "ops"})
@@ -1519,30 +1281,6 @@ func TestHelperMCPDispatchMapping(t *testing.T) {
 	})
 	trainL2ResultAppError(t, conflict, "MCP train.resume conflict", http.StatusConflict, apperr.InvalidState)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	stream, err := f.Session.OpenEventStream(ctx, testkit.EventsStreamOptions{
-		Name:      "train.event",
-		Arguments: map[string]any{"project": "example/unknown", "target": f.Target},
-	})
-	if stream != nil {
-		_ = stream.Close()
-		t.Fatalf("train l2: guard refusal returned a stream: %#v", stream)
-	}
-	var refusal *testkit.EventsRefusalError
-	if !errors.As(err, &refusal) {
-		t.Fatalf("train l2: guard refusal error = %T %v, want *EventsRefusalError", err, err)
-	}
-	if refusal.HTTPStatus != http.StatusOK || refusal.JSONRPCError.Code != -32024 || strings.TrimSpace(refusal.JSONRPCError.Message) == "" {
-		t.Errorf("train l2: guard refusal = HTTP %d code %d message %q, want 200 -32024 with message",
-			refusal.HTTPStatus, refusal.JSONRPCError.Code, refusal.JSONRPCError.Message)
-	}
-
-	eventTool, ok, err := f.Session.Tool(ctx, "train.event")
-	if err != nil {
-		t.Fatalf("train l2: Tool(train.event): %v", err)
-	}
-	if ok {
-		t.Errorf("train l2: tools/list exposes train.event: %+v", eventTool)
-	}
+	segment := f.Session.CallRaw("train.segment", map[string]any{"id": 1})
+	trainL2ResultAppError(t, segment, "MCP train.segment missing", http.StatusNotFound, apperr.NotFound)
 }

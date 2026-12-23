@@ -31,9 +31,10 @@
 //   - resources and admission: TestResources*;
 //   - submit, cancel, pause/resume, retry, accept and given-up actions:
 //     TestSubmitAcceptedAtNonUTCClock, TestCancel*,
-//     TestCanceledWatchAndEventsRequestsLogNoWarnOrError, TestPauseResumeL2Path,
-//     TestRetryFailedSegmentL2Path, TestAcceptFailedSegmentL2Path and
-//     TestGivenUp*;
+//     TestPauseResumeL2Path, TestRetryFailedSegmentL2Path,
+//     TestAcceptFailedSegmentL2Path and TestGivenUp*;
+//   - segment queries and reserved target names: TestSegmentQueryL2 and
+//     TestTargetRoutesReservedNamesL2;
 //   - slow-GitHub caller actions: TestCancelReturnsWhileSyncTargetHeadReadIsSlow
 //     and TestCallerActionsWhileGitHubIsSlow.
 //
@@ -97,7 +98,7 @@ var behaviorMap = []behaviorEntry{
 		Tests:     []string{"TestEventsTimeout"},
 		PRD:       []string{"REQ-observability-003", "REQ-observability-004"},
 		Reference: "reference l2 performance_timeout_test.go TestEventsTimeout",
-		Notes:     `train.events zero wait, invalid wait rejection and fake-clock 30 second wait bound; observe.changes zero and invalid wait checks; observe.changes field=="wait" long-poll pass-through is deferred to the observe suite in unit 3.10`,
+		Notes:     `observe.changes zero and invalid wait checks; observe.changes field=="wait" long-poll pass-through is deferred to the observe suite in unit 3.10`,
 	},
 	{
 		ID:        "L2-performance-submit-starts-check",
@@ -147,7 +148,7 @@ var behaviorMap = []behaviorEntry{
 		Tests:     []string{"TestRetention"},
 		PRD:       []string{"REQ-observability-003", "REQ-observability-005", "REQ-observability-009", "REQ-landing-009"},
 		Reference: "reference l2 retention_test.go",
-		Notes:     "retention cleanup deletes ended history and events, keeps active records, expires train.events cursors, reports contents and advances event ids; observe.changes cursor-expired/page and observe.report assertions are owned by the observe suite in unit 3.10",
+		Notes:     "retention cleanup deletes ended history and events, keeps active records, expires internal event read cursors, reports contents and advances event ids; observe.changes cursor-expired/page and observe.report assertions are owned by the observe suite in unit 3.10",
 	},
 	{
 		ID:        "L2-run-ending-after-decision",
@@ -266,14 +267,6 @@ var behaviorMap = []behaviorEntry{
 		Notes:     "an HTTP cancel does not wait for a train.sync whose target head read is blocked by a GitHub request hook",
 	},
 	{
-		ID:        "L2-cancel-logging-probe",
-		WI:        4,
-		Tests:     []string{"TestCanceledWatchAndEventsRequestsLogNoWarnOrError"},
-		PRD:       []string{"REQ-observability-003", "REQ-observability-008", "ref-prd-operations:REQ-operations-013"},
-		Reference: "reference l2 cancel_logging_probe_test.go",
-		Notes:     "cancelling watch, waiting events, target-registration watch and event subscription leaves no WARN or ERROR logs and logs cancellations at INFO",
-	},
-	{
 		ID:        "L2-pause-resume-path",
 		WI:        4,
 		Tests:     []string{"TestPauseResumeL2Path"},
@@ -345,6 +338,22 @@ var behaviorMap = []behaviorEntry{
 		Reference: "reference l2 given_up_actions_test.go abandoned action family",
 		Notes:     "a submit whose caller disconnects inside its transaction still commits and logs no caller cancellation",
 	},
+	{
+		ID:        "L2-segment-query",
+		WI:        4,
+		Tests:     []string{"TestSegmentQueryL2"},
+		PRD:       []string{"REQ-queue-012", "REQ-checking-011", "REQ-observability-005"},
+		Reference: "design-testing train.segment L2 rows",
+		Notes:     "train.segment returns all six states, voided reason/detail/at, survives event retention cleanup, upgrade backfill carries retained void reason and at, and scopes foreign or missing ids to not-found",
+	},
+	{
+		ID:        "L2-target-routes-reserved-names",
+		WI:        4,
+		Tests:     []string{"TestTargetRoutesReservedNamesL2"},
+		PRD:       []string{"REQ-targets-002", "REQ-targets-006", "REQ-targets-007", "REQ-observability-001"},
+		Reference: "design-testing target named segments L2 row",
+		Notes:     "a target named segments submits, answers all five target routes and MCP tools, is returned by observe.train and observe.changes, starts for another project, and foreign segment ids return not-found",
+	},
 }
 
 var t3Absorptions = []t3Absorption{
@@ -401,7 +410,6 @@ var expectedL2Tests = []string{
 	"TestResourcesGrowth",
 	"TestSubmitAcceptedAtNonUTCClock",
 	"TestCancelReturnsWhileSyncTargetHeadReadIsSlow",
-	"TestCanceledWatchAndEventsRequestsLogNoWarnOrError",
 	"TestPauseResumeL2Path",
 	"TestRetryFailedSegmentL2Path",
 	"TestAcceptFailedSegmentL2Path",
@@ -411,6 +419,8 @@ var expectedL2Tests = []string{
 	"TestGivenUpCanceledRetryStillApplies",
 	"TestGivenUpCanceledAcceptStillApplies",
 	"TestGivenUpCanceledSubmitStillAccepted",
+	"TestSegmentQueryL2",
+	"TestTargetRoutesReservedNamesL2",
 }
 
 // TestBehaviorMap checks that the behavior identifiers are unique, map every

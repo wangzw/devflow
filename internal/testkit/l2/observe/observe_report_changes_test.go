@@ -834,7 +834,7 @@ func TestObserveChangesContract(t *testing.T) {
 			observeL2WithQuery("wait", "5"),
 			observeL2WithAccept(observeL2AcceptMediaType))
 		observeL2WaitForClockWaiter(t, f.H, baseline)
-		pause := f.Post(f.A.Name, "/api/v1/trains/"+observeL2TargetMain+"/pause",
+		pause := f.Post(f.A.Name, observeL2TrainTargetAPIPath(observeL2TargetMain, "/pause"),
 			map[string]any{"reason": "hold changes", "requested_by": "observe-l2"},
 			observeL2WithContentType("application/json"))
 		pause.RequireOK(t)
