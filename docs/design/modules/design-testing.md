@@ -79,7 +79,7 @@ type Clock interface {
 package testkit
 
 func NewHarness(t *testing.T, opts ...Option) *Harness // 选项可以只装配到某个模块为止
-func WithTimeout(d time.Duration) Option               // Settle 与 WaitFor 的等待上限，缺省 10 秒
+func WithTimeout(d time.Duration) Option               // Settle 与 WaitFor 的等待上限，显式值原样使用；缺省十秒经 coretest.Scale 按竞态倍率和 GATE_TIME_SCALE 放宽
 
 func (h *Harness) Start()
 func (h *Harness) Stop()               // 有序停止
@@ -132,6 +132,8 @@ func (s *FakeSession) Export(signal string, body []byte, gzip bool) ExportResult
 `SandboxRepo` 的 `origin` 写成 GitHub 的地址，由测试专用的 git 配置用 `url.file://<目录>/.insteadOf` 指到本地的裸仓库，登记项目和抓取走的代码与生产相同。读取远端地址要用 `git config --get remote.origin.url`，`git remote get-url` 返回的是改写之后的目录。提交使用固定的作者和时间，同样的步骤得到同样的提交编号。`gh` 由一个只输出固定凭据的程序代替。
 
 `FakeSession` 不自己定时查询，也不自动行动，什么时候查询、接着做什么由测试决定。`Export` 的请求体由测试用 OTLP 的 protobuf 定义（[REF-otlp](../../references.md)）构造，指标和事件的名字与属性照 Claude Code 的说明（[REF-claude-code-monitoring](../../references.md)）；用 `Connect` 得到、没有登记名字的 `FakeSession` 发出的就是还没有登记的标识。
+
+testkit 的默认等待上限在用例运行时经 `coretest.Scale` 计算，包括 `Harness` 的 `Settle`、`WaitFor` 和经 `waitLimit` 取上限的 train 辅助方法，`FakeSession` 的默认调用超时，以及 perf 造账的默认构建超时。`-race` 下乘 3，再乘 `GATE_TIME_SCALE`（未设置或空白视为 1，非法值使测试进程启动失败）；显式 `WithTimeout` 和显式赋给 `callTimeout` 的值原样使用。性能 SLA 常量、`Measure` 和 `//go:build perf`/`!race` 的分层保持不变，其他写死的真实时间边界不在这次切换范围内。
 
 ## 依赖
 

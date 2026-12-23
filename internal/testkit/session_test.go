@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/vislake/speed/pkg/core/coretest"
 )
 
 const (
@@ -947,6 +948,33 @@ func TestFakeSessionExitReclaimsGoroutines(t *testing.T) {
 		if bytes.Contains(req.Body, []byte("notifications/cancelled")) {
 			t.Errorf("request %d is an MCP cancellation message after Exit: %s", i, req.Body)
 		}
+	}
+}
+
+// TestFakeSessionDefaultCallTimeoutScalesWithCoretest checks that a new
+// FakeSession's default call timeout follows coretest.Scale and that an
+// explicit assignment to callTimeout is kept as assigned.
+func TestFakeSessionDefaultCallTimeoutScalesWithCoretest(t *testing.T) {
+	t.Setenv("GATE_TIME_SCALE", "2")
+	s := Connect(t, "http://127.0.0.1:1", "")
+	t.Cleanup(s.Exit)
+	if want := coretest.Scale(defaultCallTimeout); s.callTimeout != want {
+		t.Fatalf("callTimeout = %s, want %s", s.callTimeout, want)
+	}
+	s.callTimeout = 200 * time.Millisecond
+	if s.callTimeout != 200*time.Millisecond {
+		t.Fatalf("callTimeout after assignment = %s, want 200ms", s.callTimeout)
+	}
+
+	t.Setenv("GATE_TIME_SCALE", "1")
+	s = Connect(t, "http://127.0.0.1:1", "")
+	t.Cleanup(s.Exit)
+	want := coretest.Scale(defaultCallTimeout)
+	if s.callTimeout != want {
+		t.Fatalf("callTimeout = %s, want %s", s.callTimeout, want)
+	}
+	if s.callTimeout < defaultCallTimeout {
+		t.Fatalf("callTimeout = %s, want at least %s", s.callTimeout, defaultCallTimeout)
 	}
 }
 

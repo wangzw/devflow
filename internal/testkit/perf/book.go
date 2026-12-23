@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vislake/speed/pkg/core/coretest"
+
 	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/testkit"
@@ -65,7 +67,8 @@ const (
 // Build registers a deterministic ledger of at least the requested size using
 // the service tools. The item count is exact, the event count is between
 // s.Events and 101% of s.Events including deleted events, and the returned
-// Harness has every module assembled and settled with a sixty-second timeout.
+// Harness has every module assembled and settled with a sixty-second base
+// timeout scaled by coretest.Scale.
 func Build(t testing.TB, s Size) *Book {
 	t.Helper()
 	start := time.Now()
@@ -77,7 +80,7 @@ func Build(t testing.TB, s Size) *Book {
 
 	h := testkit.NewHarness(t,
 		testkit.UpTo(notify.ModuleName),
-		testkit.WithTimeout(buildTimeout),
+		testkit.WithTimeout(coretest.Scale(buildTimeout)),
 		testkit.WithConfig(func(c *host.Config) {
 			// Clock advances over sixty days would otherwise run external
 			// observation and reconcile rounds after almost every batch.

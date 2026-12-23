@@ -17,13 +17,16 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/vislake/speed/pkg/core/coretest"
 
 	"github.com/wangzw/devflow/internal/apperr"
 )
 
 const (
-	sessionHeader      = "Devflow-Session"
-	mcpEndpointPath    = "/mcp"
+	sessionHeader   = "Devflow-Session"
+	mcpEndpointPath = "/mcp"
+	// defaultCallTimeout is scaled by coretest.Scale at session creation; an
+	// explicit callTimeout assignment is used as-is.
 	defaultCallTimeout = 10 * time.Second
 )
 
@@ -184,7 +187,7 @@ func newFakeSession(t testing.TB, rawURL, key string) *FakeSession {
 		key:         key,
 		endpoint:    endpoint,
 		baseURL:     baseURL,
-		callTimeout: defaultCallTimeout,
+		callTimeout: coretest.Scale(defaultCallTimeout),
 		conns:       map[net.Conn]struct{}{},
 	}
 	transport := &http.Transport{
@@ -351,7 +354,7 @@ func (s *FakeSession) ListTools(ctx context.Context) ([]Tool, error) {
 func (s *FakeSession) Tools() ([]Tool, error) {
 	timeout := s.callTimeout
 	if timeout <= 0 {
-		timeout = defaultCallTimeout
+		timeout = coretest.Scale(defaultCallTimeout)
 	}
 	ctx, _ := withCallDeadline(context.Background(), timeout)
 	return s.ListTools(ctx)
