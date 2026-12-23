@@ -567,6 +567,110 @@ func (s *Server) SetJobs(project string, runID int64, jobs ...Job) {
 	}
 }
 
+// SetRunAttempt stores the run and jobs for one attempt of runID in project.
+// When attempt is the run's current attempt it also updates the current run
+// and jobs; when no current run exists the attempt becomes current. A zero
+// run.ID uses runID; attempt <= 0 fails the test.
+func (s *Server) SetRunAttempt(project string, runID int64, attempt int, run WorkflowRun, jobs ...Job) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	repo := s.repoForSet(project, "SetRunAttempt")
+	if repo == nil {
+		return
+	}
+	if attempt <= 0 {
+		s.t.Fatalf("fakegithub: SetRunAttempt: attempt must be positive, got %d", attempt)
+		return
+	}
+	repo.initActionState()
+	now := normalizeTime(s.now())
+	out := cloneWorkflowRun(run)
+	out.branchDefaultsToRepo = true
+	if out.ID == 0 {
+		out.ID = runID
+	}
+	out.Attempt = attempt
+	out.RunAttempt = attempt
+	if out.Event == "" {
+		out.Event = "push"
+	}
+	out.CreatedAt = normalizeTime(out.CreatedAt)
+	out.StartedAt = normalizeTime(out.StartedAt)
+	out.UpdatedAt = normalizeTime(out.UpdatedAt)
+	prior, hadPrior := repo.runAttempts[runID][attempt]
+	current, hasCurrent := repo.runs[runID]
+	if out.CreatedAt.IsZero() {
+		switch {
+		case hadPrior && !prior.CreatedAt.IsZero():
+			out.CreatedAt = prior.CreatedAt
+		case hasCurrent && !current.CreatedAt.IsZero():
+			out.CreatedAt = current.CreatedAt
+		default:
+			out.CreatedAt = now
+		}
+	}
+	if out.UpdatedAt.IsZero() {
+		if hadPrior && !prior.UpdatedAt.IsZero() {
+			out.UpdatedAt = prior.UpdatedAt
+		} else {
+			out.UpdatedAt = now
+		}
+	}
+	normalized := normalizeJobs(jobs, runID)
+	if normalized == nil {
+		normalized = []Job{}
+	}
+	out.Jobs = cloneJobs(normalized)
+	if repo.runAttempts[runID] == nil {
+		repo.runAttempts[runID] = map[int]WorkflowRun{}
+	}
+	repo.runAttempts[runID][attempt] = cloneWorkflowRun(out)
+	if repo.attemptJobs[runID] == nil {
+		repo.attemptJobs[runID] = map[int][]Job{}
+	}
+	repo.attemptJobs[runID][attempt] = cloneJobs(normalized)
+	if !hasCurrent || effectiveRunAttempt(current) == attempt {
+		repo.runs[runID] = cloneWorkflowRun(out)
+		repo.jobs[runID] = cloneJobs(normalized)
+	}
+}
+
+// SetAttemptJobs replaces the jobs for one attempt of runID in project. When
+// attempt is the run's current attempt it also replaces the current jobs.
+// attempt <= 0 fails the test.
+func (s *Server) SetAttemptJobs(project string, runID int64, attempt int, jobs ...Job) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	repo := s.repoForSet(project, "SetAttemptJobs")
+	if repo == nil {
+		return
+	}
+	if attempt <= 0 {
+		s.t.Fatalf("fakegithub: SetAttemptJobs: attempt must be positive, got %d", attempt)
+		return
+	}
+	repo.initActionState()
+	normalized := normalizeJobs(jobs, runID)
+	if normalized == nil {
+		normalized = []Job{}
+	}
+	if repo.attemptJobs[runID] == nil {
+		repo.attemptJobs[runID] = map[int][]Job{}
+	}
+	repo.attemptJobs[runID][attempt] = cloneJobs(normalized)
+	if saved, ok := repo.runAttempts[runID][attempt]; ok {
+		saved.Jobs = cloneJobs(normalized)
+		repo.runAttempts[runID][attempt] = saved
+	}
+	if current, ok := repo.runs[runID]; ok && effectiveRunAttempt(current) == attempt {
+		current.Jobs = cloneJobs(normalized)
+		repo.runs[runID] = current
+		repo.jobs[runID] = cloneJobs(normalized)
+	}
+}
+
 // SetJobLog stores the log text for jobID in project. An empty text is a
 // present empty log; only jobs without a SetJobLog entry answer 410.
 func (s *Server) SetJobLog(project string, jobID int64, text string) {

@@ -688,6 +688,250 @@ func TestActionsRunJobsAndRerun(t *testing.T) {
 	}
 }
 
+// TestActionsRunsCreatedFilter checks inclusive created range filtering,
+// same-second ordering and combined filters.
+func TestActionsRunsCreatedFilter(t *testing.T) {
+	t.Parallel()
+
+	clk := newTestClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	s := New(t, clk.Now)
+	s.SetRepo("acme/repo", Repo{ID: 42})
+
+	base := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	runs := []WorkflowRun{
+		{ID: 1, Name: "CI", HeadSHA: "sha-old", Status: "completed", CreatedAt: base.Add(-time.Second), UpdatedAt: base.Add(-time.Second)},
+		{ID: 2, Name: "CI", HeadSHA: "sha-a", Status: "completed", CreatedAt: base, UpdatedAt: base},
+		{ID: 3, Name: "CI", HeadSHA: "sha-b", Status: "completed", CreatedAt: base, UpdatedAt: base},
+		{ID: 4, Name: "CI", Branch: "feature", Event: "pull_request", HeadSHA: "sha-a", Status: "completed", CreatedAt: base.Add(30 * time.Minute), UpdatedAt: base.Add(30 * time.Minute)},
+		{ID: 5, Name: "CI", HeadSHA: "sha-a", Status: "in_progress", CreatedAt: base.Add(time.Hour), UpdatedAt: base.Add(time.Hour)},
+		{ID: 6, Name: "CI", HeadSHA: "sha-b", Status: "queued", CreatedAt: base.Add(time.Hour + time.Second), UpdatedAt: base.Add(time.Hour + time.Second)},
+	}
+	for _, run := range runs {
+		s.SetRun("acme/repo", run)
+	}
+
+	basePath := s.URL() + "/repos/acme/repo/actions/runs"
+	created := "created=2026-06-01T10:00:00Z..2026-06-01T11:00:00Z"
+	cases := []struct {
+		name    string
+		query   string
+		wantIDs []int64
+	}{
+		{"inclusive window", "?" + created, []int64{5, 4, 3, 2}},
+		{"same second bounds", "?created=2026-06-01T10:00:00Z..2026-06-01T10:00:00Z", []int64{3, 2}},
+		{"window before runs", "?created=2026-06-01T08:00:00Z..2026-06-01T09:00:00Z", nil},
+		{"window after runs", "?created=2026-06-01T12:00:00Z..2026-06-01T13:00:00Z", nil},
+		{"branch", "?" + created + "&branch=main", []int64{5, 3, 2}},
+		{"event", "?" + created + "&event=push", []int64{5, 3, 2}},
+		{"head_sha", "?" + created + "&head_sha=sha-a", []int64{5, 4, 2}},
+		{"status", "?" + created + "&status=in_progress", []int64{5}},
+		{"combined", "?" + created + "&branch=main&event=push&head_sha=sha-a&status=completed", []int64{2}},
+		{"combined without status", "?" + created + "&branch=main&event=push&head_sha=sha-a", []int64{5, 2}},
+	}
+	for _, tc := range cases {
+		payload, body := fetchActionsRuns(t, basePath+tc.query)
+		if payload.TotalCount != len(tc.wantIDs) {
+			t.Errorf("%s: total_count = %d, want %d", tc.name, payload.TotalCount, len(tc.wantIDs))
+		}
+		if ids := actionsRunIDs(payload); !slices.Equal(ids, tc.wantIDs) {
+			t.Errorf("%s: run order = %v, want %v", tc.name, ids, tc.wantIDs)
+		}
+		if tc.wantIDs == nil && !strings.Contains(string(body), `"workflow_runs":[]`) {
+			t.Errorf("%s: body %s, want empty workflow_runs array", tc.name, body)
+		}
+	}
+
+	byID, _ := fetchActionsRuns(t, s.URL()+"/repositories/42/actions/runs?"+created)
+	if ids := actionsRunIDs(byID); !slices.Equal(ids, []int64{5, 4, 3, 2}) {
+		t.Errorf("by-id created filter = %v, want [5 4 3 2]", ids)
+	}
+}
+
+// TestActionsRunsConditionalCap checks that filtered listings report all
+// matches while returning at most 1000 runs, and unfiltered listings still
+// return every run.
+func TestActionsRunsConditionalCap(t *testing.T) {
+	t.Parallel()
+
+	clk := newTestClock(time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC))
+	s := New(t, clk.Now)
+	s.SetRepo("acme/repo", Repo{ID: 66})
+
+	base := time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC)
+	for i := 1; i <= 1005; i++ {
+		at := base.Add(time.Duration(i) * time.Second)
+		s.SetRun("acme/repo", WorkflowRun{
+			ID: int64(i), Name: "CI", Status: "completed", Conclusion: "success",
+			CreatedAt: at, UpdatedAt: at,
+		})
+	}
+	for i, id := range []int64{2001, 2002, 2003} {
+		at := base.Add(-time.Hour + time.Duration(i)*time.Second)
+		s.SetRun("acme/repo", WorkflowRun{
+			ID: id, Name: "other", Branch: "feature", Status: "completed",
+			CreatedAt: at, UpdatedAt: at,
+		})
+	}
+
+	basePath := s.URL() + "/repos/acme/repo/actions/runs"
+	filtered := basePath + "?branch=main&per_page=100"
+	resp, body := request(t, nil, http.MethodGet, filtered+"&page=1", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("filtered page 1 status = %d, want 200 (body %s)", resp.StatusCode, body)
+	}
+	page1 := decodeActionsRuns(t, body)
+	if page1.TotalCount != 1005 || len(page1.WorkflowRuns) != 100 ||
+		len(page1.WorkflowRuns) > 0 && (page1.WorkflowRuns[0].ID != 1005 || page1.WorkflowRuns[99].ID != 906) {
+		t.Errorf("filtered page 1 = total %d len %d, want total 1005 len 100 1005..906", page1.TotalCount, len(page1.WorkflowRuns))
+	}
+	links := parseLinks(t, resp.Header.Get("Link"))
+	checkLink(t, links["last"], basePath, map[string]string{"branch": "main", "per_page": "100", "page": "10"})
+	checkLink(t, links["next"], basePath, map[string]string{"branch": "main", "per_page": "100", "page": "2"})
+
+	resp, body = request(t, nil, http.MethodGet, filtered+"&page=10", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("filtered page 10 status = %d, want 200 (body %s)", resp.StatusCode, body)
+	}
+	page10 := decodeActionsRuns(t, body)
+	if page10.TotalCount != 1005 || len(page10.WorkflowRuns) != 100 || page10.WorkflowRuns[0].ID != 105 || page10.WorkflowRuns[99].ID != 6 {
+		t.Errorf("filtered page 10 = total %d len %d, want total 1005 len 100 105..6",
+			page10.TotalCount, len(page10.WorkflowRuns))
+	}
+	links = parseLinks(t, resp.Header.Get("Link"))
+	if _, ok := links["next"]; ok {
+		t.Error("filtered page 10 has next")
+	}
+	checkLink(t, links["last"], basePath, map[string]string{"page": "10"})
+	checkLink(t, links["prev"], basePath, map[string]string{"page": "9"})
+
+	resp, body = request(t, nil, http.MethodGet, filtered+"&page=11", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("filtered page 11 status = %d, want 200 (body %s)", resp.StatusCode, body)
+	}
+	page11 := decodeActionsRuns(t, body)
+	if page11.TotalCount != 1005 || len(page11.WorkflowRuns) != 0 {
+		t.Errorf("filtered page 11 = total %d len %d, want total 1005 empty", page11.TotalCount, len(page11.WorkflowRuns))
+	}
+	if !strings.Contains(string(body), `"workflow_runs":[]`) {
+		t.Errorf("filtered page 11 body = %s, want empty workflow_runs array", body)
+	}
+	links = parseLinks(t, resp.Header.Get("Link"))
+	if _, ok := links["next"]; ok {
+		t.Error("filtered page 11 has next")
+	}
+	checkLink(t, links["last"], basePath, map[string]string{"page": "10"})
+
+	created := base.Add(time.Second).Format(time.RFC3339) + ".." + base.Add(1005*time.Second).Format(time.RFC3339)
+	createdPath := basePath + "?created=" + created + "&per_page=100"
+	createdPage11, _ := fetchActionsRuns(t, createdPath+"&page=11")
+	if createdPage11.TotalCount != 1005 || len(createdPage11.WorkflowRuns) != 0 {
+		t.Errorf("created page 11 = total %d len %d, want total 1005 empty", createdPage11.TotalCount, len(createdPage11.WorkflowRuns))
+	}
+	createdPage10, _ := fetchActionsRuns(t, createdPath+"&page=10")
+	if createdPage10.TotalCount != 1005 || len(createdPage10.WorkflowRuns) != 100 {
+		t.Errorf("created page 10 = total %d len %d, want total 1005 len 100", createdPage10.TotalCount, len(createdPage10.WorkflowRuns))
+	}
+
+	unfiltered, _ := fetchActionsRuns(t, basePath+"?per_page=100&page=11")
+	if unfiltered.TotalCount != 1008 || len(unfiltered.WorkflowRuns) != 8 {
+		t.Errorf("unfiltered page 11 = total %d len %d, want total 1008 len 8", unfiltered.TotalCount, len(unfiltered.WorkflowRuns))
+	}
+	if got := actionsRunIDs(unfiltered); !slices.Equal(got, []int64{5, 4, 3, 2, 1, 2003, 2002, 2001}) {
+		t.Errorf("unfiltered page 11 ids = %v, want [5 4 3 2 1 2003 2002 2001]", got)
+	}
+	lastPage, _ := fetchActionsRuns(t, basePath+"?per_page=100&page=12")
+	if lastPage.TotalCount != 1008 || len(lastPage.WorkflowRuns) != 0 {
+		t.Errorf("unfiltered page 12 = total %d len %d, want total 1008 empty", lastPage.TotalCount, len(lastPage.WorkflowRuns))
+	}
+}
+
+// TestActionsAttemptJobs checks per-attempt job reads, paging, ETag/304,
+// the /repositories/{id} mirror and 404 responses.
+func TestActionsAttemptJobs(t *testing.T) {
+	t.Parallel()
+
+	clk := newTestClock(time.Date(2026, 11, 12, 13, 14, 15, 0, time.UTC))
+	s := New(t, clk.Now)
+	s.SetRepo("acme/repo", Repo{ID: 42})
+
+	t0 := clk.Now()
+	s.SetRun("acme/repo", WorkflowRun{
+		ID: 10, Name: "CI", Status: "completed", Conclusion: "failure", Attempt: 2,
+		CreatedAt: t0, StartedAt: t0.Add(time.Minute), UpdatedAt: t0.Add(2 * time.Minute),
+		Jobs: []Job{
+			{ID: 201, Name: "build", Status: "completed", Conclusion: "failure"},
+			{ID: 202, Name: "deploy", Status: "completed", Conclusion: "success"},
+			{ID: 203, Name: "lint", Status: "completed", Conclusion: "success"},
+		},
+	})
+	s.SetRunAttempt("acme/repo", 10, 1, WorkflowRun{
+		Name: "CI", Status: "completed", Conclusion: "failure", Attempt: 1,
+		CreatedAt: t0, StartedAt: t0, UpdatedAt: t0.Add(time.Minute),
+	},
+		Job{ID: 101, Name: "old-build", Status: "completed", Conclusion: "failure"},
+		Job{ID: 102, Name: "old-test", Status: "completed", Conclusion: "failure"},
+		Job{ID: 103, Name: "old-lint", Status: "completed", Conclusion: "success"},
+	)
+
+	attempt1URL := s.URL() + "/repos/acme/repo/actions/runs/10/attempts/1/jobs"
+	resp, body := request(t, nil, http.MethodGet, attempt1URL+"?per_page=2&page=1", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("attempt 1 jobs status = %d, want 200 (body %s)", resp.StatusCode, body)
+	}
+	page1 := decodeActionsJobs(t, body)
+	if page1.TotalCount != 3 || len(page1.Jobs) != 2 || page1.Jobs[0].Name != "old-build" || page1.Jobs[1].Name != "old-test" {
+		t.Errorf("attempt 1 jobs page 1 = total %d jobs %+v", page1.TotalCount, page1.Jobs)
+	}
+	links := parseLinks(t, resp.Header.Get("Link"))
+	checkLink(t, links["next"], attempt1URL, map[string]string{"page": "2", "per_page": "2"})
+	etag := resp.Header.Get("ETag")
+	if etag == "" {
+		t.Fatal("attempt jobs response has no ETag")
+	}
+	resp304, body304 := request(t, nil, http.MethodGet, attempt1URL+"?per_page=2&page=1", map[string]string{"If-None-Match": etag})
+	if resp304.StatusCode != http.StatusNotModified || len(body304) != 0 {
+		t.Errorf("conditional attempt jobs status = %d body %q, want 304 empty", resp304.StatusCode, body304)
+	}
+
+	page2, _ := fetchActionsJobs(t, attempt1URL+"?per_page=2&page=2")
+	if page2.TotalCount != 3 || len(page2.Jobs) != 1 || page2.Jobs[0].Name != "old-lint" {
+		t.Errorf("attempt 1 jobs page 2 = total %d jobs %+v", page2.TotalCount, page2.Jobs)
+	}
+	byID, _ := fetchActionsJobs(t, s.URL()+"/repositories/42/actions/runs/10/attempts/1/jobs?per_page=2")
+	if byID.TotalCount != 3 || len(byID.Jobs) != 2 || byID.Jobs[0].Name != "old-build" {
+		t.Errorf("by-id attempt 1 jobs = total %d jobs %+v", byID.TotalCount, byID.Jobs)
+	}
+
+	currentAttempt, _ := fetchActionsJobs(t, s.URL()+"/repos/acme/repo/actions/runs/10/attempts/2/jobs")
+	if currentAttempt.TotalCount != 3 || currentAttempt.Jobs[0].Name != "build" || currentAttempt.Jobs[1].Name != "deploy" || currentAttempt.Jobs[2].Name != "lint" {
+		t.Errorf("attempt 2 jobs = total %d jobs %+v", currentAttempt.TotalCount, currentAttempt.Jobs)
+	}
+	latest, _ := fetchActionsJobs(t, s.URL()+"/repos/acme/repo/actions/runs/10/jobs")
+	if latest.TotalCount != currentAttempt.TotalCount || latest.Jobs[0].Name != currentAttempt.Jobs[0].Name {
+		t.Errorf("latest jobs = %+v, want current attempt jobs", latest)
+	}
+
+	for _, path := range []string{
+		"/repos/acme/repo/actions/runs/999/attempts/1/jobs",
+		"/repos/acme/repo/actions/runs/10/attempts/3/jobs",
+		"/repos/acme/repo/actions/runs/10/attempts/0/jobs",
+		"/repos/acme/repo/actions/runs/10/attempts/not-a-number/jobs",
+		"/repos/acme/repo/actions/runs/not-a-number/attempts/1/jobs",
+		"/repositories/42/actions/runs/10/attempts/3/jobs",
+	} {
+		resp, body := request(t, nil, http.MethodGet, s.URL()+path, nil)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s status = %d, want 404 (body %s)", path, resp.StatusCode, body)
+		}
+		var got struct {
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(body, &got); err != nil || got.Message != "Not Found" {
+			t.Errorf("%s body = %s, want GitHub Not Found message", path, body)
+		}
+	}
+}
+
 // TestActionsRunJobsNotFound checks 404 responses for missing and unparseable run IDs.
 func TestActionsRunJobsNotFound(t *testing.T) {
 	t.Parallel()
@@ -728,9 +972,19 @@ func TestActionsUnsupportedQuery(t *testing.T) {
 		{"empty event", "/repos/acme/repo/actions/runs?event=", "event"},
 		{"empty status", "/repos/acme/repo/actions/runs?status=", "status"},
 		{"repeated branch", "/repos/acme/repo/actions/runs?branch=main&branch=develop", "branch"},
+		{"empty created", "/repos/acme/repo/actions/runs?created=", "created"},
+		{"created without range", "/repos/acme/repo/actions/runs?created=2026-06-01T10:00:00Z", "created"},
+		{"created extra range", "/repos/acme/repo/actions/runs?created=2026-06-01T10:00:00Z..2026-06-01T11:00:00Z..2026-06-01T12:00:00Z", "created"},
+		{"created missing from", "/repos/acme/repo/actions/runs?created=..2026-06-01T11:00:00Z", "created"},
+		{"created missing to", "/repos/acme/repo/actions/runs?created=2026-06-01T10:00:00Z..", "created"},
+		{"created malformed to", "/repos/acme/repo/actions/runs?created=2026-06-01T10:00:00Z..not-a-time", "created"},
+		{"created non-utc", "/repos/acme/repo/actions/runs?created=2026-06-01T10:00:00%2B08:00..2026-06-01T11:00:00Z", "created"},
+		{"created fractional", "/repos/acme/repo/actions/runs?created=2026-06-01T10:00:00.5Z..2026-06-01T11:00:00Z", "created"},
+		{"repeated created", "/repos/acme/repo/actions/runs?created=2026-06-01T10:00:00Z..2026-06-01T11:00:00Z&created=2026-06-01T10:00:00Z..2026-06-01T11:00:00Z", "created"},
 		{"unsupported jobs filter", "/repos/acme/repo/actions/runs/10/jobs?filter=all", "all"},
 		{"empty jobs filter", "/repos/acme/repo/actions/runs/10/jobs?filter=", "filter"},
 		{"unknown jobs parameter", "/repos/acme/repo/actions/runs/10/jobs?run_id=10", "run_id"},
+		{"unknown attempt jobs parameter", "/repos/acme/repo/actions/runs/10/attempts/1/jobs?filter=latest", "filter"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

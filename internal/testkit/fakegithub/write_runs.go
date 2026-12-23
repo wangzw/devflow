@@ -230,8 +230,24 @@ func (s *Server) rerunFailedJobs(r *repository, req *http.Request) reply {
 	if r.runAttempts[runID] == nil {
 		r.runAttempts[runID] = map[int]WorkflowRun{}
 	}
+	if r.attemptJobs == nil {
+		r.attemptJobs = map[int64]map[int][]Job{}
+	}
+	if r.attemptJobs[runID] == nil {
+		r.attemptJobs[runID] = map[int][]Job{}
+	}
 	oldAttempt := effectiveRunAttempt(run)
-	r.runAttempts[runID][oldAttempt] = cloneWorkflowRun(run)
+	oldJobs, hasJobs := r.jobs[runID]
+	if !hasJobs && run.Jobs != nil {
+		oldJobs = run.Jobs
+		hasJobs = true
+	}
+	saved := cloneWorkflowRun(run)
+	saved.Attempt = oldAttempt
+	saved.RunAttempt = oldAttempt
+	saved.Jobs = cloneJobs(oldJobs)
+	r.runAttempts[runID][oldAttempt] = saved
+	r.attemptJobs[runID][oldAttempt] = cloneJobs(oldJobs)
 	nextAttempt := oldAttempt + 1
 	run.Attempt = nextAttempt
 	run.RunAttempt = nextAttempt
@@ -239,9 +255,8 @@ func (s *Server) rerunFailedJobs(r *repository, req *http.Request) reply {
 	run.Conclusion = ""
 	run.StartedAt = now
 	run.UpdatedAt = now
-	r.runs[runID] = run
-	if jobs, ok := r.jobs[runID]; ok {
-		updated := cloneJobs(jobs)
+	if hasJobs {
+		updated := cloneJobs(oldJobs)
 		for i := range updated {
 			if isFailedConclusion(updated[i].Conclusion) {
 				updated[i].Status = "queued"
@@ -252,8 +267,8 @@ func (s *Server) rerunFailedJobs(r *repository, req *http.Request) reply {
 		}
 		r.jobs[runID] = updated
 		run.Jobs = cloneJobs(updated)
-		r.runs[runID] = run
 	}
+	r.runs[runID] = run
 	for head, checks := range r.checks {
 		changed := false
 		updated := cloneCheckRuns(checks)

@@ -30,9 +30,10 @@
 //	| GET /repos/{owner}/{repo}/commits/{ref}/check-runs | scripted CheckRun list with check_name, app_id, filter, page and per_page |
 //	| GET /repos/{owner}/{repo}/commits/{ref}/status | combined Status summary with page and per_page |
 //	| GET /repos/{owner}/{repo}/commits/{ref}/statuses | scripted Status list with page and per_page |
-//	| GET /repos/{owner}/{repo}/actions/runs | WorkflowRun list with branch, event, head_sha, status, page and per_page; synthetic in-progress runs |
+//	| GET /repos/{owner}/{repo}/actions/runs | WorkflowRun list with branch, created, event, head_sha, status, page and per_page; filtered lists cap at 1000 runs; synthetic in-progress runs |
 //	| GET /repos/{owner}/{repo}/actions/runs/{run_id} | one WorkflowRun, including synthetic in-progress runs |
 //	| GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number} | current run attempt or saved attempt history |
+//	| GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs | Job list for one current or saved run attempt with page and per_page; 404 when the run or attempt is absent |
 //	| GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs | Job list with filter, page and per_page |
 //	| GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs | 302 redirect to the log content route, or 410 when absent |
 //	| GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs/content | text log body truncated to max_bytes or Range suffix |
@@ -66,8 +67,10 @@
 //
 // Checks and statuses are stored per project and commit head. SetChecks and
 // CompleteCheck script CheckRun values; SetCommitStatuses scripts Status
-// values. SetWorkflowRuns, SetJobs, SetJobLog, SetInProgressJobs and SetRunners
-// script Actions runs, jobs, logs, synthetic in-progress work and runners.
+// values. SetWorkflowRuns, SetRunAttempt, SetAttemptJobs, SetJobs, SetJobLog,
+// SetInProgressJobs and SetRunners script Actions runs, attempts, jobs, logs,
+// synthetic in-progress work and runners. Reruns keep the previous attempt's
+// run and jobs readable at their attempt number.
 // SetProtection, SetRuleset and SetPushRestriction script branch protection,
 // ruleset checks and push restriction 422 ProtectedBranch responses. Ref
 // updates also answer message-only 422 required-check responses derived from
