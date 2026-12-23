@@ -3,8 +3,11 @@ package notify
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1704,4 +1707,1047 @@ func TestIssueCommentsBeforeRollbackFaultInjection(t *testing.T) {
 	if positions[streamLedger] != 3 {
 		t.Fatalf("ledger position = %d, want 3", positions[streamLedger])
 	}
+}
+
+type failByKeyHandler struct {
+	inner handler
+	mu    sync.Mutex
+	fails map[changeKey]bool
+}
+
+func newFailByKeyHandler(inner handler) *failByKeyHandler {
+	return &failByKeyHandler{inner: inner, fails: make(map[changeKey]bool)}
+}
+
+func (h *failByKeyHandler) setFail(key changeKey, fail bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if fail {
+		h.fails[key] = true
+		return
+	}
+	delete(h.fails, key)
+}
+
+func (h *failByKeyHandler) shouldFail(key changeKey) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.fails[key]
+}
+
+func (h *failByKeyHandler) ledgerChange(tx *gorm.DB, c ledger.Change) error {
+	if h.shouldFail(changeKey{stream: streamLedger, seq: c.Seq}) {
+		return errors.New("scripted failure")
+	}
+	return h.inner.ledgerChange(tx, c)
+}
+
+func (h *failByKeyHandler) externalChange(tx *gorm.DB, c external.Change) error {
+	if h.shouldFail(changeKey{stream: streamExternal, seq: c.Seq}) {
+		return errors.New("scripted failure")
+	}
+	return h.inner.externalChange(tx, c)
+}
+
+func ledgerNextChange(c ledger.Change) nextChange {
+	return nextChange{key: changeKey{stream: streamLedger, seq: c.Seq}, at: c.At, ledger: c}
+}
+
+func externalNextChange(c external.Change) nextChange {
+	return nextChange{key: changeKey{stream: streamExternal, seq: c.Seq}, at: c.At, external: c}
+}
+
+func mustApplyChange(t *testing.T, p *processor, what string, next nextChange) {
+	t.Helper()
+	if err := p.apply(t.Context(), next); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
+func issueScenarioNotices(t *testing.T, db *gorm.DB) []handleNoticeRow {
+	t.Helper()
+	var rows []handleNoticeRow
+	if err := db.Raw(
+		"SELECT number, project_id, item_id, event, at, text, data, created_at FROM notifications ORDER BY number",
+	).Scan(&rows).Error; err != nil {
+		t.Fatalf("read notifications: %v", err)
+	}
+	return rows
+}
+
+func shelvedRowByKey(t *testing.T, rows []ShelvedChange, source string, seq int64) ShelvedChange {
+	t.Helper()
+	for _, row := range rows {
+		if row.Source == source && row.Seq == seq {
+			return row
+		}
+	}
+	t.Fatalf("shelved row %s/%d not found in %+v", source, seq, rows)
+	return ShelvedChange{}
+}
+
+func TestIssueCommentScenarioRegistrationSummaryAndLaterComment(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+	item := ledger.Item{
+		ID: 12, Project: 2, Kind: ledger.KindUnit,
+		Title: "Use default on truncation", Issue: 41,
+		Owner: 30, Assignee: 40, Status: ledger.EventStarted,
+	}
+	e.led.putItem(item)
+	c1Created := base.Add(-2 * time.Hour)
+	c2Created := base.Add(-time.Hour)
+	c3Created := base.Add(-15 * time.Minute)
+	c3ChangeAt := base.Add(time.Minute)
+	e.ext.putIssueComment(2, 41, 1, c1Created)
+	e.ext.putIssueComment(2, 41, 2, c2Created)
+	e.ext.putIssueComment(2, 41, 3, c3Created)
+
+	m := e.newModule(e.clock)
+	p := newProcessor(m, newHandler(m))
+	mustApplyChange(t, p, "C1 unregistered", externalNextChange(externalCommentChange(t, 1, 2, 41, c1Created)))
+	mustApplyChange(t, p, "C2 unregistered", externalNextChange(externalCommentChange(t, 2, 2, 41, c2Created)))
+	e.requirePosition(t, streamExternal, 2)
+	requireNoIssueMark(t, e.db, 2, 41)
+	if rows := issueScenarioNotices(t, e.db); len(rows) != 0 {
+		t.Fatalf("notifications before registration = %+v, want none", rows)
+	}
+
+	issue := 41
+	bindAt := base
+	bind := ledger.Change{
+		Seq: 1, Project: 2, Item: 12, Kind: ledger.ChangeEvent, Ref: 1, At: bindAt,
+		Data: mustChangeJSON(t, ledger.EventData{
+			Event: ledger.EventCreated,
+			Item:  &ledger.ItemSnapshot{Issue: &issue},
+		}),
+	}
+	e.led.putChange(bind)
+	e.led.putByIssue(2, 41, item)
+	mustApplyChange(t, p, "register item with issue", ledgerNextChange(bind))
+
+	wantText := "Unit 12 (example/app#41 Use default on truncation) has earlier issue comments\n" +
+		"2 comments, latest at " + clock.Local(c2Created).Format(time.RFC3339)
+	rows := issueScenarioNotices(t, e.db)
+	if len(rows) != 1 || rows[0].Event != recipients.EventIssueCommentsBefore {
+		t.Fatalf("notifications after registration = %+v, want one issue-comments-before", rows)
+	}
+	if rows[0].Text != wantText {
+		t.Errorf("summary text = %q, want %q", rows[0].Text, wantText)
+	}
+	if rows[0].ProjectID != 2 || rows[0].ItemID != 12 || !rows[0].At.Equal(bindAt.UTC()) {
+		t.Errorf("summary row = %+v, want project 2 item 12 at %v", rows[0], bindAt)
+	}
+	if got := processorRecipients(t, e.db, 1); !slices.Equal(got, []session.SessionID{30}) {
+		t.Errorf("summary recipients = %v, want [30]", got)
+	}
+	if strings.Contains(rows[0].Data, `"delayed"`) {
+		t.Errorf("summary data = %s, want no delayed metadata", rows[0].Data)
+	}
+	requireIssueMark(t, e.db, 2, 41, 2)
+
+	// The third comment was written before registration, but its external
+	// change is processed after the binding ledger change.
+	mustApplyChange(t, p, "C3 after registration", externalNextChange(externalCommentChange(t, 3, 2, 41, c3ChangeAt)))
+	rows = issueScenarioNotices(t, e.db)
+	if len(rows) != 2 || rows[1].Event != recipients.EventIssueComment || rows[1].ItemID != 12 {
+		t.Fatalf("notifications after third comment = %+v, want a second issue-comment", rows)
+	}
+	if rows[0].Text != wantText {
+		t.Errorf("summary text after third comment = %q, want unchanged %q", rows[0].Text, wantText)
+	}
+	if rows[1].Text != "Unit 12 (example/app#41 Use default on truncation) has a new issue comment\n"+
+		"Author: user\nLink: https://example.test/comment\nComment: comment body" {
+		t.Errorf("third comment text = %q", rows[1].Text)
+	}
+	if got := processorRecipients(t, e.db, 2); !slices.Equal(got, []session.SessionID{30}) {
+		t.Errorf("third comment recipients = %v, want [30]", got)
+	}
+	if strings.Contains(rows[1].Data, `"delayed"`) {
+		t.Errorf("third comment data = %s, want no delayed metadata", rows[1].Data)
+	}
+	requireIssueMark(t, e.db, 2, 41, 3)
+	e.requirePosition(t, streamLedger, 1)
+	e.requirePosition(t, streamExternal, 3)
+}
+
+// TestIssueCommentScenarioShelvedRegistrationAndComment covers the shelved
+// registration and comment scenario from the design test table.
+func TestIssueCommentScenarioShelvedRegistrationAndComment(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+	item := ledger.Item{
+		ID: 12, Project: 2, Kind: ledger.KindUnit,
+		Title: "Use default on truncation", Issue: 41,
+		Owner: 30, Assignee: 40, Status: ledger.EventStarted,
+	}
+	e.led.putItem(item)
+	e.led.putByIssue(2, 41, item)
+	issue := 41
+	bindingAt := base
+	binding := ledger.Change{
+		Seq: 1, Project: 2, Item: 12, Kind: ledger.ChangeEvent, Ref: 1, At: bindingAt,
+		Data: mustChangeJSON(t, ledger.EventData{
+			Event: ledger.EventCreated,
+			Item:  &ledger.ItemSnapshot{Issue: &issue},
+		}),
+	}
+	e.led.putChange(binding)
+
+	newCommentCreated := base.Add(10*time.Minute + 30*time.Second)
+	shelvedCommentCreated := base.Add(11*time.Minute + 30*time.Second)
+	newCommentAt := base.Add(11 * time.Minute)
+	shelvedCommentAt := base.Add(12 * time.Minute)
+	e.ext.putIssueComment(2, 41, 1, newCommentCreated)
+	e.ext.putIssueComment(2, 41, 2, shelvedCommentCreated)
+	newComment := externalCommentChange(t, 1, 2, 41, newCommentAt)
+	shelvedComment := externalCommentChange(t, 2, 2, 41, shelvedCommentAt)
+	e.ext.putChange(newComment)
+	e.ext.putChange(shelvedComment)
+
+	m := e.newModule(e.clock)
+	h := newFailByKeyHandler(newHandler(m))
+	p := newProcessor(m, h)
+
+	bindingKey := changeKey{stream: streamLedger, seq: 1}
+	commentKey := changeKey{stream: streamExternal, seq: 2}
+	h.setFail(bindingKey, true)
+	if err := p.applyChecked(t.Context(), ledgerNextChange(binding)); err == nil {
+		t.Fatal("first registration failure returned nil")
+	}
+	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+		t.Fatalf("shelved rows after first failure = %+v, want none", rows)
+	}
+	shelveBindingAt := base.Add(10*time.Minute + time.Second)
+	e.clock.Reset(shelveBindingAt)
+	if err := p.applyChecked(t.Context(), ledgerNextChange(binding)); err != nil {
+		t.Fatalf("registration shelving: %v", err)
+	}
+	p.clearFailure()
+	rows := processorShelvedRows(t, e.db)
+	if len(rows) != 1 {
+		t.Fatalf("shelved rows after registration failure = %+v, want one", rows)
+	}
+	row := shelvedRowByKey(t, rows, streamLedger, 1)
+	if row.Project != 2 || row.Attempts != 1 || !row.FirstFailedAt.Equal(base) || !row.LastFailedAt.Equal(shelveBindingAt) {
+		t.Fatalf("shelved registration row = %+v", row)
+	}
+	e.requirePosition(t, streamLedger, 1)
+
+	// The new comment is processed while registration is shelved.
+	e.clock.Reset(newCommentAt)
+	mustApplyChange(t, p, "comment during shelved registration", externalNextChange(newComment))
+	p.clearFailure()
+	e.requirePosition(t, streamExternal, 1)
+	requireNoIssueMark(t, e.db, 2, 41)
+	if rows := issueScenarioNotices(t, e.db); len(rows) != 0 {
+		t.Fatalf("notifications for comment during shelved registration = %+v, want none", rows)
+	}
+
+	h.setFail(commentKey, true)
+	e.clock.Reset(shelvedCommentAt)
+	if err := p.applyChecked(t.Context(), externalNextChange(shelvedComment)); err == nil {
+		t.Fatal("first shelved comment failure returned nil")
+	}
+	shelveCommentAt := shelvedCommentAt.Add(10*time.Minute + time.Second)
+	e.clock.Reset(shelveCommentAt)
+	if err := p.applyChecked(t.Context(), externalNextChange(shelvedComment)); err != nil {
+		t.Fatalf("comment shelving: %v", err)
+	}
+	p.clearFailure()
+	h.setFail(bindingKey, false)
+	h.setFail(commentKey, false)
+
+	rows = processorShelvedRows(t, e.db)
+	if len(rows) != 2 {
+		t.Fatalf("shelved rows = %+v, want registration and comment", rows)
+	}
+	commentRow := shelvedRowByKey(t, rows, streamExternal, 2)
+	if commentRow.Project != 2 || !commentRow.FirstFailedAt.Equal(shelvedCommentAt) || !commentRow.LastFailedAt.Equal(shelveCommentAt) {
+		t.Fatalf("shelved comment row = %+v", commentRow)
+	}
+	e.requirePosition(t, streamLedger, 1)
+	e.requirePosition(t, streamExternal, 2)
+	if rows := issueScenarioNotices(t, e.db); len(rows) != 0 {
+		t.Fatalf("notifications before shelved retries = %+v, want none", rows)
+	}
+
+	e.clock.Reset(shelveCommentAt.Add(time.Hour))
+	if err := p.runShelvedRetries(t.Context()); err != nil {
+		t.Fatalf("runShelvedRetries: %v", err)
+	}
+	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+		t.Fatalf("shelved rows after retry = %+v, want none", rows)
+	}
+	notices := issueScenarioNotices(t, e.db)
+	if len(notices) != 2 {
+		t.Fatalf("notifications after retries = %+v, want two", notices)
+	}
+	wantSummary := "Unit 12 (example/app#41 Use default on truncation) has earlier issue comments\n" +
+		"1 comment, latest at " + clock.Local(newCommentCreated).Format(time.RFC3339)
+	if notices[0].Event != recipients.EventIssueCommentsBefore || notices[0].Text != wantSummary {
+		t.Errorf("retried registration notification = %+v, want summary %q", notices[0], wantSummary)
+	}
+	if notices[1].Event != recipients.EventIssueComment || notices[1].ItemID != 12 || !notices[1].At.Equal(shelvedCommentAt.UTC()) {
+		t.Errorf("retried comment notification = %+v, want issue-comment at %v", notices[1], shelvedCommentAt)
+	}
+	for _, notice := range notices {
+		if data := storedNotificationData(t, notice.Data); !data.Delayed {
+			t.Errorf("notification %d data = %s, want delayed true", notice.Number, notice.Data)
+		}
+	}
+	if got := processorRecipients(t, e.db, 1); !slices.Equal(got, []session.SessionID{30}) {
+		t.Errorf("summary recipients = %v, want [30]", got)
+	}
+	if got := processorRecipients(t, e.db, 2); !slices.Equal(got, []session.SessionID{30}) {
+		t.Errorf("comment recipients = %v, want [30]", got)
+	}
+	requireIssueMark(t, e.db, 2, 41, 2)
+	e.requirePosition(t, streamLedger, 1)
+	e.requirePosition(t, streamExternal, 2)
+}
+
+func TestIssueCommentScenarioNoRecountAfterRemoveAndMove(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+	item41 := ledger.Item{
+		ID: 12, Project: 2, Kind: ledger.KindUnit, Title: "Issue forty-one", Issue: 41,
+		Owner: 30, Assignee: 40, Status: ledger.EventStarted,
+	}
+	item41Removed := item41
+	item41Removed.Issue = 0
+	item42 := ledger.Item{
+		ID: 13, Project: 2, Kind: ledger.KindUnit, Title: "Issue forty-two", Issue: 42,
+		Owner: 40, Assignee: 50, Status: ledger.EventStarted,
+	}
+	item42Moved := ledger.Item{
+		ID: 14, Project: 2, Kind: ledger.KindUnit, Title: "Moved issue forty-two", Issue: 42,
+		Owner: 50, Assignee: 60, Status: ledger.EventStarted,
+	}
+	e.led.putItem(item41)
+	e.led.putItem(item42)
+	e.led.putItem(item42Moved)
+
+	m := e.newModule(e.clock)
+	p := newProcessor(m, newHandler(m))
+
+	issue41 := 41
+	bind41 := ledger.Change{
+		Seq: 1, Project: 2, Item: 12, Kind: ledger.ChangeEvent, Ref: 1, At: base,
+		Data: mustChangeJSON(t, ledger.EventData{
+			Event: ledger.EventCreated,
+			Item:  &ledger.ItemSnapshot{Issue: &issue41},
+		}),
+	}
+	e.led.putChange(bind41)
+	e.led.putByIssue(2, 41, item41)
+	mustApplyChange(t, p, "bind issue 41", ledgerNextChange(bind41))
+
+	e.ext.putIssueComment(2, 41, 1, base.Add(time.Minute))
+	mustApplyChange(t, p, "issue 41 comment", externalNextChange(externalCommentChange(t, 1, 2, 41, base.Add(time.Minute))))
+	requireIssueMark(t, e.db, 2, 41, 1)
+	if rows := issueScenarioNotices(t, e.db); len(rows) != 1 || rows[0].Event != recipients.EventIssueComment {
+		t.Fatalf("notifications after issue 41 comment = %+v, want one issue-comment", rows)
+	}
+
+	remove41 := itemUpdatedIssueChange(t, 2, 2, json.RawMessage("null"))
+	remove41.Item = 12
+	remove41.At = base.Add(2 * time.Minute)
+	e.led.putChange(remove41)
+	e.led.removeByIssue(2, 41)
+	e.led.putItem(item41Removed)
+	mustApplyChange(t, p, "remove issue 41", ledgerNextChange(remove41))
+	requireIssueMark(t, e.db, 2, 41, 1)
+	if rows := issueScenarioNotices(t, e.db); len(rows) != 1 {
+		t.Fatalf("notifications after removing issue 41 = %+v, want still one", rows)
+	}
+
+	writeBack41 := itemUpdatedIssueChange(t, 3, 2, json.RawMessage("41"))
+	writeBack41.Item = 12
+	writeBack41.At = base.Add(3 * time.Minute)
+	e.led.putChange(writeBack41)
+	e.led.putByIssue(2, 41, item41)
+	e.led.putItem(item41)
+	mustApplyChange(t, p, "write back issue 41", ledgerNextChange(writeBack41))
+	requireIssueMark(t, e.db, 2, 41, 1)
+	if rows := issueScenarioNotices(t, e.db); len(rows) != 1 {
+		t.Fatalf("notifications after writing back issue 41 = %+v, want no new summary", rows)
+	}
+
+	e.ext.putIssueComment(2, 41, 2, base.Add(4*time.Minute))
+	mustApplyChange(t, p, "later issue 41 comment", externalNextChange(externalCommentChange(t, 2, 2, 41, base.Add(4*time.Minute))))
+	requireIssueMark(t, e.db, 2, 41, 2)
+	rows := issueScenarioNotices(t, e.db)
+	if len(rows) != 2 || rows[1].Event != recipients.EventIssueComment || rows[1].ItemID != 12 {
+		t.Fatalf("notifications after later issue 41 comment = %+v, want issue-comment", rows)
+	}
+
+	d1Created := base.Add(5 * time.Minute)
+	d2Created := base.Add(6 * time.Minute)
+	e.ext.putIssueComment(2, 42, 3, d1Created)
+	e.ext.putIssueComment(2, 42, 4, d2Created)
+	mustApplyChange(t, p, "D1 unregistered", externalNextChange(externalCommentChange(t, 3, 2, 42, d1Created)))
+	mustApplyChange(t, p, "D2 unregistered", externalNextChange(externalCommentChange(t, 4, 2, 42, d2Created)))
+	requireNoIssueMark(t, e.db, 2, 42)
+	if rows := issueScenarioNotices(t, e.db); len(rows) != 2 {
+		t.Fatalf("notifications after unregistered issue 42 comments = %+v, want two", rows)
+	}
+
+	issue42 := 42
+	bind42 := ledger.Change{
+		Seq: 4, Project: 2, Item: 13, Kind: ledger.ChangeEvent, Ref: 2, At: base.Add(7 * time.Minute),
+		Data: mustChangeJSON(t, ledger.EventData{
+			Event: ledger.EventCreated,
+			Item:  &ledger.ItemSnapshot{Issue: &issue42},
+		}),
+	}
+	e.led.putChange(bind42)
+	e.led.putByIssue(2, 42, item42)
+	mustApplyChange(t, p, "bind issue 42", ledgerNextChange(bind42))
+	requireIssueMark(t, e.db, 2, 42, 4)
+	rows = issueScenarioNotices(t, e.db)
+	if len(rows) != 3 || rows[2].Event != recipients.EventIssueCommentsBefore || rows[2].ItemID != 13 {
+		t.Fatalf("notifications after binding issue 42 = %+v, want summary for item 13", rows)
+	}
+	wantSummary := "Unit 13 (example/app#42 Issue forty-two) has earlier issue comments\n" +
+		"2 comments, latest at " + clock.Local(d2Created).Format(time.RFC3339)
+	if rows[2].Text != wantSummary {
+		t.Errorf("issue 42 summary text = %q, want %q", rows[2].Text, wantSummary)
+	}
+
+	remove42 := itemUpdatedIssueChange(t, 5, 2, json.RawMessage("null"))
+	remove42.Item = 13
+	remove42.At = base.Add(8 * time.Minute)
+	e.led.putChange(remove42)
+	e.led.removeByIssue(2, 42)
+	mustApplyChange(t, p, "remove issue 42 from item 13", ledgerNextChange(remove42))
+	requireIssueMark(t, e.db, 2, 42, 4)
+	if rows := issueScenarioNotices(t, e.db); len(rows) != 3 {
+		t.Fatalf("notifications after removing issue 42 = %+v, want still three", rows)
+	}
+
+	add42 := itemUpdatedIssueChange(t, 6, 2, json.RawMessage("42"))
+	add42.Item = 14
+	add42.At = base.Add(9 * time.Minute)
+	e.led.putChange(add42)
+	e.led.putByIssue(2, 42, item42Moved)
+	e.led.putItem(item42Moved)
+	mustApplyChange(t, p, "move issue 42 to item 14", ledgerNextChange(add42))
+	requireIssueMark(t, e.db, 2, 42, 4)
+	rows = issueScenarioNotices(t, e.db)
+	if len(rows) != 3 {
+		t.Fatalf("notifications after moving issue 42 = %+v, want no new summary", rows)
+	}
+
+	e.ext.putIssueComment(2, 42, 5, base.Add(10*time.Minute))
+	mustApplyChange(t, p, "later issue 42 comment", externalNextChange(externalCommentChange(t, 5, 2, 42, base.Add(10*time.Minute))))
+	requireIssueMark(t, e.db, 2, 42, 5)
+	rows = issueScenarioNotices(t, e.db)
+	if len(rows) != 4 {
+		t.Fatalf("notifications after later issue 42 comment = %+v, want four", rows)
+	}
+	wantEvents := []string{
+		recipients.EventIssueComment,
+		recipients.EventIssueComment,
+		recipients.EventIssueCommentsBefore,
+		recipients.EventIssueComment,
+	}
+	wantItems := []int64{12, 12, 13, 14}
+	for i, row := range rows {
+		if row.Event != wantEvents[i] || row.ItemID != wantItems[i] {
+			t.Errorf("notification %d = %+v, want event %s item %d", i+1, row, wantEvents[i], wantItems[i])
+		}
+	}
+	if got := processorRecipients(t, e.db, 4); !slices.Equal(got, []session.SessionID{50}) {
+		t.Errorf("moved issue comment recipients = %v, want [50]", got)
+	}
+	requireIssueMark(t, e.db, 2, 41, 2)
+	e.requirePosition(t, streamLedger, 6)
+	e.requirePosition(t, streamExternal, 5)
+}
+
+// TestIssueCommentScenarioShelvedC0C1C2 covers the C0/C1/C2 shelved comment
+// scenario from the design test table.
+func TestIssueCommentScenarioShelvedC0C1C2(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+	item := ledger.Item{
+		ID: 12, Project: 2, Kind: ledger.KindUnit,
+		Title: "Use default on truncation", Issue: 41,
+		Owner: 30, Assignee: 40, Status: ledger.EventStarted,
+	}
+	itemRemoved := item
+	itemRemoved.Issue = 0
+	e.led.putItem(item)
+	c0Created := base.Add(-3 * time.Hour)
+	c1Created := base.Add(-2 * time.Hour)
+	c2Created := base.Add(-time.Hour)
+	e.ext.putIssueComment(2, 41, 1, c0Created)
+	e.ext.putIssueComment(2, 41, 2, c1Created)
+	e.ext.putIssueComment(2, 41, 3, c2Created)
+	c0 := externalCommentChange(t, 1, 2, 41, base)
+	c1 := externalCommentChange(t, 2, 2, 41, base.Add(time.Minute))
+	c2 := externalCommentChange(t, 3, 2, 41, base.Add(2*time.Minute))
+	e.ext.putChange(c0)
+	e.ext.putChange(c1)
+	e.ext.putChange(c2)
+
+	m := e.newModule(e.clock)
+	h := newFailByKeyHandler(newHandler(m))
+	p := newProcessor(m, h)
+
+	mustApplyChange(t, p, "C0 unregistered", externalNextChange(c0))
+	p.clearFailure()
+	requireNoIssueMark(t, e.db, 2, 41)
+	if rows := issueScenarioNotices(t, e.db); len(rows) != 0 {
+		t.Fatalf("notifications after C0 = %+v, want none", rows)
+	}
+	e.requirePosition(t, streamExternal, 1)
+
+	commentKey := changeKey{stream: streamExternal, seq: 2}
+	c1First := base.Add(time.Minute)
+	e.clock.Reset(c1First)
+	h.setFail(commentKey, true)
+	if err := p.applyChecked(t.Context(), externalNextChange(c1)); err == nil {
+		t.Fatal("first C1 failure returned nil")
+	}
+	c1Shelve := c1First.Add(10*time.Minute + time.Second)
+	e.clock.Reset(c1Shelve)
+	if err := p.applyChecked(t.Context(), externalNextChange(c1)); err != nil {
+		t.Fatalf("C1 shelving: %v", err)
+	}
+	p.clearFailure()
+	h.setFail(commentKey, false)
+	e.requirePosition(t, streamExternal, 2)
+
+	c2At := c1Shelve.Add(time.Minute)
+	e.clock.Reset(c2At)
+	mustApplyChange(t, p, "C2 unregistered", externalNextChange(c2))
+	p.clearFailure()
+	e.requirePosition(t, streamExternal, 3)
+	requireNoIssueMark(t, e.db, 2, 41)
+	if rows := issueScenarioNotices(t, e.db); len(rows) != 0 {
+		t.Fatalf("notifications after C2 = %+v, want none", rows)
+	}
+
+	registerAt := c2At.Add(time.Minute)
+	e.clock.Reset(registerAt)
+	issue := 41
+	register := ledger.Change{
+		Seq: 1, Project: 2, Item: 12, Kind: ledger.ChangeEvent, Ref: 1, At: registerAt,
+		Data: mustChangeJSON(t, ledger.EventData{
+			Event: ledger.EventCreated,
+			Item:  &ledger.ItemSnapshot{Issue: &issue},
+		}),
+	}
+	e.led.putChange(register)
+	e.led.putByIssue(2, 41, item)
+	mustApplyChange(t, p, "register unit with issue 41", ledgerNextChange(register))
+	requireIssueMark(t, e.db, 2, 41, 1)
+	wantSummary := "Unit 12 (example/app#41 Use default on truncation) has earlier issue comments\n" +
+		"2 comments, latest at " + clock.Local(c2Created).Format(time.RFC3339)
+	rows := issueScenarioNotices(t, e.db)
+	if len(rows) != 1 || rows[0].Event != recipients.EventIssueCommentsBefore || rows[0].Text != wantSummary {
+		t.Fatalf("registration notifications = %+v, want summary %q", rows, wantSummary)
+	}
+	e.requirePosition(t, streamLedger, 1)
+
+	removeAt := registerAt.Add(time.Minute)
+	e.clock.Reset(removeAt)
+	remove := itemUpdatedIssueChange(t, 2, 2, json.RawMessage("null"))
+	remove.Item = 12
+	remove.At = removeAt
+	e.led.putChange(remove)
+	e.led.removeByIssue(2, 41)
+	e.led.putItem(itemRemoved)
+	mustApplyChange(t, p, "remove issue 41", ledgerNextChange(remove))
+	requireIssueMark(t, e.db, 2, 41, 1)
+	e.requirePosition(t, streamLedger, 2)
+
+	retryAt := c1First.Add(time.Hour)
+	e.clock.Reset(retryAt)
+	if err := p.runShelvedRetries(t.Context()); err != nil {
+		t.Fatalf("runShelvedRetries: %v", err)
+	}
+	if shelved := processorShelvedRows(t, e.db); len(shelved) != 0 {
+		t.Fatalf("shelved rows after C1 retry = %+v, want none", shelved)
+	}
+	if rows := issueScenarioNotices(t, e.db); len(rows) != 1 {
+		t.Fatalf("notifications after unregistered C1 retry = %+v, want original summary only", rows)
+	}
+	requireIssueMark(t, e.db, 2, 41, 1)
+
+	writeBackAt := retryAt.Add(time.Minute)
+	e.clock.Reset(writeBackAt)
+	writeBack := itemUpdatedIssueChange(t, 3, 2, json.RawMessage("41"))
+	writeBack.Item = 12
+	writeBack.At = writeBackAt
+	e.led.putChange(writeBack)
+	e.led.putByIssue(2, 41, item)
+	e.led.putItem(item)
+	mustApplyChange(t, p, "write issue 41 back", ledgerNextChange(writeBack))
+	requireIssueMark(t, e.db, 2, 41, 3)
+	rows = issueScenarioNotices(t, e.db)
+	if len(rows) != 2 || rows[1].Event != recipients.EventIssueCommentsBefore || rows[1].Text != wantSummary {
+		t.Fatalf("write-back notifications = %+v, want second summary %q", rows, wantSummary)
+	}
+	if rows[0].Text != wantSummary {
+		t.Errorf("first summary text = %q, want %q", rows[0].Text, wantSummary)
+	}
+	for _, row := range rows {
+		if strings.Contains(row.Data, `"delayed"`) {
+			t.Errorf("notification %d data = %s, want no delayed metadata", row.Number, row.Data)
+		}
+	}
+	requireIssueMark(t, e.db, 2, 41, 3)
+	e.requirePosition(t, streamLedger, 3)
+	e.requirePosition(t, streamExternal, 3)
+}
+
+// TestIssueCommentScenarioUpgradePreUpgradeComments covers the pre-upgrade
+// comments scenario from the design test table.
+func TestIssueCommentScenarioUpgradePreUpgradeComments(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "state.db")
+	old, closeOld := openNotifyMigrationsAt(t, path, notifyMigrationsThrough(t, "0002_notify_positions_shelved.sql"))
+	if old.Migrator().HasTable("notify_issue_marks") {
+		t.Fatal("notify_issue_marks exists before 0003 is applied")
+	}
+	if err := old.Exec("INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", "external", 3).Error; err != nil {
+		t.Fatalf("seed external position: %v", err)
+	}
+	closeOld()
+
+	db, _ := openNotifyMigrationsAt(t, path, Module(Options{}))
+	if got, want := readIssueMarks(t, db), []migrateMark{{ProjectID: 0, Issue: 0, Seq: 3}}; !slices.Equal(got, want) {
+		t.Fatalf("notify_issue_marks after 0003 = %+v, want %+v", got, want)
+	}
+
+	base := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	clk := testclock.New(base)
+	ext := &fakeExternal{}
+	ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+	ext.putIssueComment(2, 41, 1, base.Add(-3*time.Hour))
+	ext.putIssueComment(2, 41, 2, base.Add(-2*time.Hour))
+	ext.putIssueComment(2, 42, 3, base.Add(-time.Hour))
+	led := &fakeLedger{}
+	mod := &module{
+		clock: clk, retention: time.Hour, db: db,
+		external: ext, ledger: led, session: &fakeSession{},
+	}
+	if err := Module(Options{}).Migrate(t.Context(), nil, mod); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	wantMarks := []migrateMark{
+		{ProjectID: 2, Issue: 41, Seq: 3},
+		{ProjectID: 2, Issue: 42, Seq: 3},
+	}
+	if got := readIssueMarks(t, db); !slices.Equal(got, wantMarks) {
+		t.Fatalf("notify_issue_marks after Migrate = %+v, want %+v", got, wantMarks)
+	}
+	before := dbtest.Dump(t, db)
+	if err := Module(Options{}).Migrate(t.Context(), nil, mod); err != nil {
+		t.Fatalf("second Migrate: %v", err)
+	}
+	if after := dbtest.Dump(t, db); after != before {
+		t.Fatalf("second Migrate changed the database\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+
+	oldItem41 := ledger.Item{
+		ID: 12, Project: 2, Kind: ledger.KindUnit, Title: "Old forty-one", Issue: 41,
+		Owner: 30, Assignee: 40, Status: ledger.EventStarted,
+	}
+	newItem42 := ledger.Item{
+		ID: 13, Project: 2, Kind: ledger.KindUnit, Title: "New forty-two", Issue: 42,
+		Owner: 50, Assignee: 60, Status: ledger.EventStarted,
+	}
+	led.putItem(oldItem41)
+	led.putItem(newItem42)
+	p := newProcessor(mod, newHandler(mod))
+
+	writeBackAt := base.Add(time.Minute)
+	writeBack := itemUpdatedIssueChange(t, 1, 2, json.RawMessage("41"))
+	writeBack.Item = 12
+	writeBack.At = writeBackAt
+	led.putChange(writeBack)
+	led.putByIssue(2, 41, oldItem41)
+	mustApplyChange(t, p, "write back old issue", ledgerNextChange(writeBack))
+	if rows := issueScenarioNotices(t, db); len(rows) != 0 {
+		t.Fatalf("notifications after writing back old issue = %+v, want none", rows)
+	}
+	requireIssueMark(t, db, 2, 41, 3)
+
+	registerAt := base.Add(2 * time.Minute)
+	issue42 := 42
+	register := ledger.Change{
+		Seq: 2, Project: 2, Item: 13, Kind: ledger.ChangeEvent, Ref: 1, At: registerAt,
+		Data: mustChangeJSON(t, ledger.EventData{
+			Event: ledger.EventCreated,
+			Item:  &ledger.ItemSnapshot{Issue: &issue42},
+		}),
+	}
+	led.putChange(register)
+	led.putByIssue(2, 42, newItem42)
+	mustApplyChange(t, p, "register issue 42", ledgerNextChange(register))
+	if rows := issueScenarioNotices(t, db); len(rows) != 0 {
+		t.Fatalf("notifications after registering issue 42 = %+v, want none", rows)
+	}
+	requireIssueMark(t, db, 2, 41, 3)
+	requireIssueMark(t, db, 2, 42, 3)
+	e := &processorEnv{t: t, base: base, clock: clk, db: db, ext: ext, led: led}
+	e.requirePosition(t, streamLedger, 2)
+	e.requirePosition(t, streamExternal, 3)
+
+	newCommentAt := base.Add(3 * time.Minute)
+	ext.putIssueComment(2, 41, 4, newCommentAt)
+	newComment := externalCommentChange(t, 4, 2, 41, newCommentAt)
+	ext.putChange(newComment)
+	mustApplyChange(t, p, "new comment on old issue", externalNextChange(newComment))
+	rows := issueScenarioNotices(t, db)
+	if len(rows) != 1 || rows[0].Event != recipients.EventIssueComment || rows[0].ItemID != 12 {
+		t.Fatalf("notifications after new comment = %+v, want one issue-comment for item 12", rows)
+	}
+	if got := processorRecipients(t, db, 1); !slices.Equal(got, []session.SessionID{30}) {
+		t.Errorf("new comment recipients = %v, want [30]", got)
+	}
+	requireIssueMark(t, db, 2, 41, 4)
+	requireIssueMark(t, db, 2, 42, 3)
+	e.requirePosition(t, streamExternal, 4)
+}
+
+func TestIssueCommentScenarioSummaryBodyAndRecipients(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		comments int
+	}{
+		{name: "single comment", comments: 1},
+		{name: "plural comments", comments: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newProcessorEnv(t)
+			base := e.base
+			e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+			item := ledger.Item{
+				ID: 12, Project: 2, Kind: ledger.KindUnit,
+				Title: "Use default on truncation", Issue: 41,
+				Owner: 30, Assignee: 40, Status: ledger.EventStarted,
+			}
+			e.led.putItem(item)
+			var latest time.Time
+			for i := 1; i <= tc.comments; i++ {
+				latest = base.Add(time.Duration(i) * time.Minute)
+				e.ext.putIssueComment(2, 41, int64(i), latest)
+			}
+			e.setPosition(t, streamExternal, int64(tc.comments))
+			binding := itemUpdatedIssueChange(t, 1, 2, json.RawMessage("41"))
+			binding.Item = 12
+			binding.At = base.Add(time.Hour)
+			e.led.putChange(binding)
+			m := e.newModule(e.clock)
+			p := newProcessor(m, newHandler(m))
+			mustApplyChange(t, p, "binding summary", ledgerNextChange(binding))
+			noun := "comments"
+			if tc.comments == 1 {
+				noun = "comment"
+			}
+			wantText := "Unit 12 (example/app#41 Use default on truncation) has earlier issue comments\n" +
+				fmt.Sprintf("%d %s, latest at %s", tc.comments, noun, clock.Local(latest).Format(time.RFC3339))
+			rows := issueScenarioNotices(t, e.db)
+			if len(rows) != 1 || rows[0].Event != recipients.EventIssueCommentsBefore || rows[0].Text != wantText {
+				t.Fatalf("notifications = %+v, want summary %q", rows, wantText)
+			}
+			if got := processorRecipients(t, e.db, 1); !slices.Equal(got, []session.SessionID{30}) {
+				t.Errorf("summary recipients = %v, want only owner [30]", got)
+			}
+			requireIssueMark(t, e.db, 2, 41, int64(tc.comments))
+		})
+	}
+
+	t.Run("missing owner advances mark without notification", func(t *testing.T) {
+		t.Parallel()
+		e := newProcessorEnv(t)
+		base := e.base
+		e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+		item := ledger.Item{
+			ID: 12, Project: 2, Kind: ledger.KindUnit,
+			Title: "Use default on truncation", Issue: 41,
+			Owner: 0, Assignee: 40, Status: ledger.EventStarted,
+		}
+		e.led.putItem(item)
+		e.ext.putIssueComment(2, 41, 1, base.Add(-time.Hour))
+		e.ext.putIssueComment(2, 41, 2, base.Add(-30*time.Minute))
+		e.setPosition(t, streamExternal, 2)
+		binding := itemUpdatedIssueChange(t, 1, 2, json.RawMessage("41"))
+		binding.Item = 12
+		binding.At = base
+		e.led.putChange(binding)
+		m := e.newModule(e.clock)
+		p := newProcessor(m, newHandler(m))
+		mustApplyChange(t, p, "ownerless binding", ledgerNextChange(binding))
+		if rows := issueScenarioNotices(t, e.db); len(rows) != 0 {
+			t.Fatalf("notifications without owner = %+v, want none", rows)
+		}
+		requireIssueMark(t, e.db, 2, 41, 2)
+	})
+
+	t.Run("project and issue marks are independent", func(t *testing.T) {
+		t.Parallel()
+		e := newProcessorEnv(t)
+		base := e.base
+		e.ext.putProject(external.Project{ID: 2, Name: "example/one", Target: "main"})
+		e.ext.putProject(external.Project{ID: 3, Name: "example/two", Target: "main"})
+		item2a := ledger.Item{
+			ID: 12, Project: 2, Kind: ledger.KindUnit, Title: "Two forty-one", Issue: 41,
+			Owner: 30, Assignee: 40, Status: ledger.EventStarted,
+		}
+		item3 := ledger.Item{
+			ID: 13, Project: 3, Kind: ledger.KindUnit, Title: "Three forty-one", Issue: 41,
+			Owner: 50, Assignee: 60, Status: ledger.EventStarted,
+		}
+		item2b := ledger.Item{
+			ID: 14, Project: 2, Kind: ledger.KindUnit, Title: "Two forty-two", Issue: 42,
+			Owner: 70, Assignee: 80, Status: ledger.EventStarted,
+		}
+		e.led.putItem(item2a)
+		e.led.putItem(item3)
+		e.led.putItem(item2b)
+		t1 := base.Add(-3 * time.Hour)
+		t2 := base.Add(-2 * time.Hour)
+		t3 := base.Add(-time.Hour)
+		e.ext.putIssueComment(2, 41, 1, t1)
+		e.ext.putIssueComment(3, 41, 2, t2)
+		e.ext.putIssueComment(2, 42, 3, t3)
+		e.setPosition(t, streamExternal, 3)
+		m := e.newModule(e.clock)
+		p := newProcessor(m, newHandler(m))
+		for i, tc := range []struct {
+			item    ledger.Item
+			issue   int
+			project external.ProjectID
+			at      time.Time
+		}{
+			{item2a, 41, 2, base.Add(time.Minute)},
+			{item3, 41, 3, base.Add(2 * time.Minute)},
+			{item2b, 42, 2, base.Add(3 * time.Minute)},
+		} {
+			change := itemUpdatedIssueChange(t, int64(i+1), tc.project, json.RawMessage(fmt.Sprint(tc.issue)))
+			change.Item = tc.item.ID
+			change.At = tc.at
+			e.led.putChange(change)
+			mustApplyChange(t, p, fmt.Sprintf("binding item %d", tc.item.ID), ledgerNextChange(change))
+		}
+		rows := issueScenarioNotices(t, e.db)
+		if len(rows) != 3 {
+			t.Fatalf("notifications = %+v, want three summaries", rows)
+		}
+		wantItems := []int64{12, 13, 14}
+		wantRecipients := [][]session.SessionID{{30}, {50}, {70}}
+		for i, row := range rows {
+			if row.Event != recipients.EventIssueCommentsBefore || row.ItemID != wantItems[i] {
+				t.Errorf("notification %d = %+v, want summary item %d", i+1, row, wantItems[i])
+			}
+			if got := processorRecipients(t, e.db, row.Number); !slices.Equal(got, wantRecipients[i]) {
+				t.Errorf("notification %d recipients = %v, want %v", i+1, got, wantRecipients[i])
+			}
+		}
+		requireIssueMark(t, e.db, 2, 41, 3)
+		requireIssueMark(t, e.db, 3, 41, 3)
+		requireIssueMark(t, e.db, 2, 42, 3)
+	})
+}
+
+func TestIssueCommentScenarioAtomicity(t *testing.T) {
+	t.Parallel()
+
+	t.Run("registered issue comment", func(t *testing.T) {
+		t.Parallel()
+		fault := dbtest.NewWriteFault()
+		e := newProcessorEnv(t, core.Module{
+			Name:      "notify-issue-comment-atomicity-comment",
+			Resources: []any{fault.Plugin()},
+		})
+		e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+		item := ledger.Item{
+			ID: 12, Project: 2, Kind: ledger.KindUnit,
+			Title: "Use default on truncation", Issue: 41,
+			Owner: 30, Assignee: 40, Status: ledger.EventStarted,
+		}
+		e.led.putItem(item)
+		e.led.putByIssue(2, 41, item)
+		change := externalCommentChange(t, 1, 2, 41, e.base)
+		e.ext.putChange(change)
+		m := e.newModule(e.clock)
+		p := newProcessor(m, newHandler(m))
+		dbtest.FailEachWrite(t, e.db, fault, func() error {
+			return p.apply(t.Context(), externalNextChange(change))
+		})
+		rows := issueScenarioNotices(t, e.db)
+		if len(rows) != 1 || rows[0].Event != recipients.EventIssueComment || rows[0].ItemID != 12 {
+			t.Fatalf("notifications after retry = %+v, want one issue-comment", rows)
+		}
+		if strings.Contains(rows[0].Data, `"delayed"`) {
+			t.Errorf("notification data = %s, want no delayed metadata", rows[0].Data)
+		}
+		if got := processorRecipients(t, e.db, 1); !slices.Equal(got, []session.SessionID{30}) {
+			t.Errorf("recipients = %v, want [30]", got)
+		}
+		requireIssueMark(t, e.db, 2, 41, 1)
+		e.requirePosition(t, streamExternal, 1)
+		if shelved := processorShelvedRows(t, e.db); len(shelved) != 0 {
+			t.Fatalf("shelved rows = %+v, want none", shelved)
+		}
+	})
+
+	t.Run("issue comments summary", func(t *testing.T) {
+		t.Parallel()
+		fault := dbtest.NewWriteFault()
+		e := newProcessorEnv(t, core.Module{
+			Name:      "notify-issue-comment-atomicity-summary",
+			Resources: []any{fault.Plugin()},
+		})
+		e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+		item := ledger.Item{
+			ID: 12, Project: 2, Kind: ledger.KindUnit,
+			Title: "Use default on truncation", Issue: 41,
+			Owner: 30, Assignee: 40, Status: ledger.EventStarted,
+		}
+		e.led.putItem(item)
+		latest := e.base.Add(-time.Hour)
+		e.ext.putIssueComment(2, 41, 1, latest.Add(-time.Minute))
+		e.ext.putIssueComment(2, 41, 2, latest)
+		e.setPosition(t, streamExternal, 2)
+		binding := itemUpdatedIssueChange(t, 1, 2, json.RawMessage("41"))
+		binding.Item = 12
+		binding.At = e.base
+		e.led.putChange(binding)
+		m := e.newModule(e.clock)
+		p := newProcessor(m, newHandler(m))
+		dbtest.FailEachWrite(t, e.db, fault, func() error {
+			return p.apply(t.Context(), ledgerNextChange(binding))
+		})
+		rows := issueScenarioNotices(t, e.db)
+		wantText := "Unit 12 (example/app#41 Use default on truncation) has earlier issue comments\n" +
+			"2 comments, latest at " + clock.Local(latest).Format(time.RFC3339)
+		if len(rows) != 1 || rows[0].Event != recipients.EventIssueCommentsBefore || rows[0].Text != wantText {
+			t.Fatalf("notifications after retry = %+v, want summary %q", rows, wantText)
+		}
+		if strings.Contains(rows[0].Data, `"delayed"`) {
+			t.Errorf("summary data = %s, want no delayed metadata", rows[0].Data)
+		}
+		if got := processorRecipients(t, e.db, 1); !slices.Equal(got, []session.SessionID{30}) {
+			t.Errorf("recipients = %v, want [30]", got)
+		}
+		requireIssueMark(t, e.db, 2, 41, 2)
+		e.requirePosition(t, streamLedger, 1)
+		e.requirePosition(t, streamExternal, 2)
+	})
+
+	t.Run("shelved issue comment retry and delete", func(t *testing.T) {
+		t.Parallel()
+		fault := dbtest.NewWriteFault()
+		e := newProcessorEnv(t, core.Module{
+			Name:      "notify-issue-comment-atomicity-comment-retry",
+			Resources: []any{fault.Plugin()},
+		})
+		e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+		item := ledger.Item{
+			ID: 12, Project: 2, Kind: ledger.KindUnit,
+			Title: "Use default on truncation", Issue: 41,
+			Owner: 30, Assignee: 40, Status: ledger.EventStarted,
+		}
+		e.led.putItem(item)
+		e.led.putByIssue(2, 41, item)
+		change := externalCommentChange(t, 2, 2, 41, e.base)
+		e.ext.putChange(change)
+		e.setPosition(t, streamExternal, 2)
+		row := ShelvedChange{
+			Project: 2, Source: streamExternal, Seq: 2, Attempts: 1, LastError: "failed",
+			FirstFailedAt: e.base.Add(-time.Hour), LastFailedAt: e.base.Add(-time.Hour),
+		}
+		seedProcessorShelved(t, e.db, row)
+		m := e.newModule(e.clock)
+		p := newProcessor(m, newHandler(m))
+		source := p.sources[streamExternal]
+		dbtest.FailEachWrite(t, e.db, fault, func() error {
+			return p.retryApplyShelved(t.Context(), row, source)
+		})
+		rows := issueScenarioNotices(t, e.db)
+		if len(rows) != 1 || rows[0].Event != recipients.EventIssueComment || rows[0].ItemID != 12 {
+			t.Fatalf("notifications after retry = %+v, want one issue-comment", rows)
+		}
+		if data := storedNotificationData(t, rows[0].Data); !data.Delayed {
+			t.Errorf("notification data = %s, want delayed true", rows[0].Data)
+		}
+		if got := processorRecipients(t, e.db, 1); !slices.Equal(got, []session.SessionID{30}) {
+			t.Errorf("recipients = %v, want [30]", got)
+		}
+		requireIssueMark(t, e.db, 2, 41, 2)
+		e.requirePosition(t, streamExternal, 2)
+		if shelved := processorShelvedRows(t, e.db); len(shelved) != 0 {
+			t.Fatalf("shelved rows after retry = %+v, want none", shelved)
+		}
+	})
+
+	t.Run("shelved summary retry and delete", func(t *testing.T) {
+		t.Parallel()
+		fault := dbtest.NewWriteFault()
+		e := newProcessorEnv(t, core.Module{
+			Name:      "notify-issue-comment-atomicity-summary-retry",
+			Resources: []any{fault.Plugin()},
+		})
+		e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+		item := ledger.Item{
+			ID: 12, Project: 2, Kind: ledger.KindUnit,
+			Title: "Use default on truncation", Issue: 41,
+			Owner: 30, Assignee: 40, Status: ledger.EventStarted,
+		}
+		e.led.putItem(item)
+		latest := e.base.Add(-time.Hour)
+		e.ext.putIssueComment(2, 41, 1, latest)
+		e.setPosition(t, streamExternal, 1)
+		binding := itemUpdatedIssueChange(t, 3, 2, json.RawMessage("41"))
+		binding.Item = 12
+		binding.At = e.base
+		e.led.putChange(binding)
+		e.setPosition(t, streamLedger, 3)
+		row := ShelvedChange{
+			Project: 2, Source: streamLedger, Seq: 3, Attempts: 1, LastError: "failed",
+			FirstFailedAt: e.base.Add(-time.Hour), LastFailedAt: e.base.Add(-time.Hour),
+		}
+		seedProcessorShelved(t, e.db, row)
+		m := e.newModule(e.clock)
+		p := newProcessor(m, newHandler(m))
+		source := p.sources[streamLedger]
+		dbtest.FailEachWrite(t, e.db, fault, func() error {
+			return p.retryApplyShelved(t.Context(), row, source)
+		})
+		rows := issueScenarioNotices(t, e.db)
+		wantText := "Unit 12 (example/app#41 Use default on truncation) has earlier issue comments\n" +
+			"1 comment, latest at " + clock.Local(latest).Format(time.RFC3339)
+		if len(rows) != 1 || rows[0].Event != recipients.EventIssueCommentsBefore || rows[0].Text != wantText {
+			t.Fatalf("notifications after retry = %+v, want summary %q", rows, wantText)
+		}
+		if data := storedNotificationData(t, rows[0].Data); !data.Delayed {
+			t.Errorf("notification data = %s, want delayed true", rows[0].Data)
+		}
+		if got := processorRecipients(t, e.db, 1); !slices.Equal(got, []session.SessionID{30}) {
+			t.Errorf("recipients = %v, want [30]", got)
+		}
+		requireIssueMark(t, e.db, 2, 41, 1)
+		e.requirePosition(t, streamLedger, 3)
+		e.requirePosition(t, streamExternal, 1)
+		if shelved := processorShelvedRows(t, e.db); len(shelved) != 0 {
+			t.Fatalf("shelved rows after retry = %+v, want none", shelved)
+		}
+	})
 }
