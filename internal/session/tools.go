@@ -178,8 +178,9 @@ func (s *service) handleRegister(ctx context.Context, in sessionRegisterRequest)
 	if err != nil {
 		return sessionResponse{}, err
 	}
+	topic := s.peersTopic()
 	callFrom(ctx).noteSession(result.Session.Name, result.Project.Name)
-	return sessionResponseFrom(result, ""), nil
+	return sessionResponseFrom(result, topic), nil
 }
 
 func (s *service) handleRename(ctx context.Context, in sessionRenameRequest) (sessionResponse, error) {
@@ -199,6 +200,7 @@ func (s *service) handleRename(ctx context.Context, in sessionRenameRequest) (se
 	if err != nil {
 		return sessionResponse{}, err
 	}
+	topic := s.peersTopic()
 	callFrom(ctx).noteSession(result.Session.Name, result.Project.Name)
-	return sessionResponseFrom(result, ""), nil
+	return sessionResponseFrom(result, topic), nil
 }

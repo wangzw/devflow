@@ -28,10 +28,16 @@ type identity struct {
 	Session Session
 }
 
+// topicSource is the private seam for the optional peers service's Topic.
+type topicSource interface {
+	Topic() string
+}
+
 type service struct {
-	ext   external.Service
-	clock clock.Clock
-	db    *gorm.DB
+	ext         external.Service
+	clock       clock.Clock
+	db          *gorm.DB
+	topicSource topicSource
 
 	mu     sync.Mutex
 	online map[string]time.Time
@@ -120,6 +126,15 @@ func (s *service) identify(tx *gorm.DB, key string) (identity, error) {
 		return identity{State: keyDisplaced, Session: displaced[0].session()}, nil
 	}
 	return identity{State: keyFresh}, nil
+}
+
+// peersTopic reads the optional peers service's dedicated topic once after a
+// successful write transaction. A nil source means peers is not assembled.
+func (s *service) peersTopic() string {
+	if s.topicSource == nil {
+		return ""
+	}
+	return s.topicSource.Topic()
 }
 
 func (s *service) noteCall(key string) {

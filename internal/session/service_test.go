@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -237,6 +238,9 @@ func TestModuleNew(t *testing.T) {
 	if svc.db != handle || svc.ext != ext || svc.clock != clk {
 		t.Fatalf("service fields = (%p, %v, %v), want injected dependencies", svc.db, svc.ext, svc.clock)
 	}
+	if svc.topicSource != nil {
+		t.Fatalf("topicSource = %#v, want nil when peers is not assembled", svc.topicSource)
+	}
 
 	zeroClock, err := Module(Options{}).New(context.Background(), reg)
 	if err != nil {
@@ -245,6 +249,356 @@ func TestModuleNew(t *testing.T) {
 	if svcZero, ok := zeroClock.(*service); !ok || svcZero.clock == nil {
 		t.Fatalf("New with zero clock = %T, want service with real clock", zeroClock)
 	}
+}
+
+func requireResponsePeersTopicAbsent(t *testing.T, out sessionResponse) {
+	t.Helper()
+	if out.PeersTopic != nil {
+		t.Fatalf("peers_topic = %q, want omitted", *out.PeersTopic)
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("marshal response: %v", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if _, ok := fields["peers_topic"]; ok {
+		t.Fatalf("response JSON %s contains peers_topic, want omitted", raw)
+	}
+}
+
+// TestPeersTopicRegister checks that a committed registration reads Topic once
+// outside the transaction and includes valid non-empty topics unchanged.
+func TestPeersTopicRegister(t *testing.T) {
+	t.Parallel()
+	const topic = "devflow-0123456789abcdef"
+
+	t.Run("reads topic once after commit", func(t *testing.T) {
+		f := newServiceFixture(t)
+		src := newFakeTopicSource(topic)
+		var (
+			seen      Session
+			seenErr   error
+			seenCalls int
+		)
+		src.setFunc(func() string {
+			seenCalls++
+			seen, seenErr = f.svc.ByName(f.db, "engineer-1")
+			return topic
+		})
+		f.svc.topicSource = src
+		ctx, _ := withCall(context.Background(), "key-1")
+
+		out, err := f.svc.handleRegister(ctx, sessionRegisterRequest{Name: "engineer-1", PeersAddress: "peer address"})
+		if err != nil {
+			t.Fatalf("handleRegister: %v", err)
+		}
+		if out.PeersTopic == nil || *out.PeersTopic != topic {
+			t.Fatalf("peers_topic = %v, want %q", out.PeersTopic, topic)
+		}
+		if src.callCount() != 1 || seenCalls != 1 {
+			t.Fatalf("Topic calls = %d (callback %d), want 1", src.callCount(), seenCalls)
+		}
+		if seenErr != nil {
+			t.Fatalf("Topic callback read committed session: %v", seenErr)
+		}
+		if seen.Name != "engineer-1" {
+			t.Fatalf("topic callback saw session name %q, want engineer-1", seen.Name)
+		}
+		saved, err := f.svc.ByName(f.db, "engineer-1")
+		if err != nil {
+			t.Fatalf("ByName: %v", err)
+		}
+		if saved.PeersAddress != seen.PeersAddress {
+			t.Fatalf("saved peers_address = %q, callback saw %q", saved.PeersAddress, seen.PeersAddress)
+		}
+	})
+
+	t.Run("topic read does not change saved state", func(t *testing.T) {
+		baseline := newServiceFixture(t)
+		ctx, _ := withCall(context.Background(), "key-1")
+		if _, err := baseline.svc.handleRegister(ctx, sessionRegisterRequest{Name: "engineer-1", PeersAddress: "peer address"}); err != nil {
+			t.Fatalf("baseline handleRegister: %v", err)
+		}
+		withTopic := newServiceFixture(t)
+		src := newFakeTopicSource(topic)
+		withTopic.svc.topicSource = src
+		ctx, _ = withCall(context.Background(), "key-1")
+		if _, err := withTopic.svc.handleRegister(ctx, sessionRegisterRequest{Name: "engineer-1", PeersAddress: "peer address"}); err != nil {
+			t.Fatalf("handleRegister with topic: %v", err)
+		}
+		if src.callCount() != 1 {
+			t.Fatalf("Topic calls = %d, want 1", src.callCount())
+		}
+		if got, want := dbtest.Dump(t, withTopic.db), dbtest.Dump(t, baseline.db); got != want {
+			t.Fatalf("saved state changed by Topic read\nwith topic:\n%s\nwithout topic:\n%s", got, want)
+		}
+	})
+
+	t.Run("empty topic omitted", func(t *testing.T) {
+		f := newServiceFixture(t)
+		src := newFakeTopicSource("")
+		f.svc.topicSource = src
+		ctx, _ := withCall(context.Background(), "key-1")
+		out, err := f.svc.handleRegister(ctx, sessionRegisterRequest{Name: "engineer-1"})
+		if err != nil {
+			t.Fatalf("handleRegister: %v", err)
+		}
+		requireResponsePeersTopicAbsent(t, out)
+		if src.callCount() != 1 {
+			t.Fatalf("Topic calls = %d, want 1", src.callCount())
+		}
+	})
+
+	t.Run("nil topic source omitted", func(t *testing.T) {
+		f := newServiceFixture(t)
+		if f.svc.topicSource != nil {
+			t.Fatalf("fixture topicSource = %#v, want nil", f.svc.topicSource)
+		}
+		ctx, _ := withCall(context.Background(), "key-1")
+		out, err := f.svc.handleRegister(ctx, sessionRegisterRequest{Name: "engineer-1"})
+		if err != nil {
+			t.Fatalf("handleRegister: %v", err)
+		}
+		requireResponsePeersTopicAbsent(t, out)
+	})
+
+	t.Run("invalid topic omitted", func(t *testing.T) {
+		f := newServiceFixture(t)
+		src := newFakeTopicSource("bad\ntopic")
+		f.svc.topicSource = src
+		ctx, _ := withCall(context.Background(), "key-1")
+		out, err := f.svc.handleRegister(ctx, sessionRegisterRequest{Name: "engineer-1"})
+		if err != nil {
+			t.Fatalf("handleRegister: %v", err)
+		}
+		requireResponsePeersTopicAbsent(t, out)
+		if src.callCount() != 1 {
+			t.Fatalf("Topic calls = %d, want 1", src.callCount())
+		}
+	})
+}
+
+// TestPeersTopicRename checks that a committed rename reads Topic once and
+// includes valid non-empty topics unchanged.
+func TestPeersTopicRename(t *testing.T) {
+	t.Parallel()
+	const topic = "devflow-fedcba9876543210"
+	seedAt := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+
+	t.Run("reads topic once after commit", func(t *testing.T) {
+		f := newServiceFixture(t)
+		insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "key-1", registeredAt: seedAt})
+		src := newFakeTopicSource(topic)
+		var seen Session
+		var seenErr error
+		src.setFunc(func() string {
+			seen, seenErr = f.svc.ByName(f.db, "engineer-9")
+			return topic
+		})
+		f.svc.topicSource = src
+		ctx, _ := withCall(context.Background(), "key-1")
+
+		out, err := f.svc.handleRename(ctx, sessionRenameRequest{To: "engineer-9", PeersAddress: "new address"})
+		if err != nil {
+			t.Fatalf("handleRename: %v", err)
+		}
+		if out.PeersTopic == nil || *out.PeersTopic != topic {
+			t.Fatalf("peers_topic = %v, want %q", out.PeersTopic, topic)
+		}
+		if src.callCount() != 1 {
+			t.Fatalf("Topic calls = %d, want 1", src.callCount())
+		}
+		if seenErr != nil {
+			t.Fatalf("Topic callback read committed session: %v", seenErr)
+		}
+		if seen.Name != "engineer-9" {
+			t.Fatalf("topic callback saw session name %q, want engineer-9", seen.Name)
+		}
+		saved, err := f.svc.ByName(f.db, "engineer-9")
+		if err != nil {
+			t.Fatalf("ByName: %v", err)
+		}
+		if saved.PeersAddress != seen.PeersAddress {
+			t.Fatalf("saved peers_address = %q, callback saw %q", saved.PeersAddress, seen.PeersAddress)
+		}
+	})
+
+	t.Run("no-op rename reads topic once", func(t *testing.T) {
+		f := newServiceFixture(t)
+		insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "key-1", registeredAt: seedAt})
+		src := newFakeTopicSource(topic)
+		f.svc.topicSource = src
+		ctx, _ := withCall(context.Background(), "key-1")
+		out, err := f.svc.handleRename(ctx, sessionRenameRequest{To: "engineer-1"})
+		if err != nil {
+			t.Fatalf("handleRename: %v", err)
+		}
+		if out.PeersTopic == nil || *out.PeersTopic != topic {
+			t.Fatalf("peers_topic = %v, want %q", out.PeersTopic, topic)
+		}
+		if src.callCount() != 1 {
+			t.Fatalf("Topic calls = %d, want 1", src.callCount())
+		}
+	})
+
+	t.Run("empty topic omitted", func(t *testing.T) {
+		f := newServiceFixture(t)
+		insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "key-1", registeredAt: seedAt})
+		src := newFakeTopicSource("")
+		f.svc.topicSource = src
+		ctx, _ := withCall(context.Background(), "key-1")
+		out, err := f.svc.handleRename(ctx, sessionRenameRequest{To: "engineer-9"})
+		if err != nil {
+			t.Fatalf("handleRename: %v", err)
+		}
+		requireResponsePeersTopicAbsent(t, out)
+		if src.callCount() != 1 {
+			t.Fatalf("Topic calls = %d, want 1", src.callCount())
+		}
+	})
+
+	t.Run("nil topic source omitted", func(t *testing.T) {
+		f := newServiceFixture(t)
+		insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "key-1", registeredAt: seedAt})
+		if f.svc.topicSource != nil {
+			t.Fatalf("fixture topicSource = %#v, want nil", f.svc.topicSource)
+		}
+		ctx, _ := withCall(context.Background(), "key-1")
+		out, err := f.svc.handleRename(ctx, sessionRenameRequest{To: "engineer-9"})
+		if err != nil {
+			t.Fatalf("handleRename: %v", err)
+		}
+		requireResponsePeersTopicAbsent(t, out)
+	})
+}
+
+// TestPeersTopicFailures checks that failed register and rename calls do not
+// read Topic and return no peers_topic.
+func TestPeersTopicFailures(t *testing.T) {
+	t.Parallel()
+	seedAt := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+
+	t.Run("register validation failure", func(t *testing.T) {
+		f := newServiceFixture(t)
+		src := newFakeTopicSource("devflow-0123456789abcdef")
+		f.svc.topicSource = src
+		ctx, _ := withCall(context.Background(), "key-1")
+		out, err := f.svc.handleRegister(ctx, sessionRegisterRequest{Name: "engineer-1", PeersAddress: "bad\naddress"})
+		requireAppError(t, err, apperr.InvalidArgument, "peers_address")
+		requireResponsePeersTopicAbsent(t, out)
+		if src.callCount() != 0 {
+			t.Fatalf("Topic calls = %d, want 0", src.callCount())
+		}
+	})
+
+	t.Run("register missing key", func(t *testing.T) {
+		f := newServiceFixture(t)
+		src := newFakeTopicSource("devflow-0123456789abcdef")
+		f.svc.topicSource = src
+		out, err := f.svc.handleRegister(context.Background(), sessionRegisterRequest{Name: "engineer-1"})
+		requireAppError(t, err, apperr.NoSessionKey)
+		requireResponsePeersTopicAbsent(t, out)
+		if src.callCount() != 0 {
+			t.Fatalf("Topic calls = %d, want 0", src.callCount())
+		}
+	})
+
+	t.Run("register locate failure", func(t *testing.T) {
+		f := newServiceFixture(t)
+		src := newFakeTopicSource("devflow-0123456789abcdef")
+		f.svc.topicSource = src
+		f.ext.locateErr = errors.New("locate failed")
+		ctx, _ := withCall(context.Background(), "key-1")
+		out, err := f.svc.handleRegister(ctx, sessionRegisterRequest{Name: "engineer-1", Directory: "/tmp/x", Project: "acme/app"})
+		if err == nil {
+			t.Fatal("handleRegister error = nil, want locate failure")
+		}
+		requireResponsePeersTopicAbsent(t, out)
+		if src.callCount() != 0 {
+			t.Fatalf("Topic calls = %d, want 0", src.callCount())
+		}
+	})
+
+	t.Run("register transaction failure", func(t *testing.T) {
+		f, fault := newFaultFixture(t, claimTestStart)
+		src := newFakeTopicSource("devflow-0123456789abcdef")
+		f.svc.topicSource = src
+		fault.Arm(1)
+		ctx, _ := withCall(context.Background(), "key-1")
+		out, err := f.svc.handleRegister(ctx, sessionRegisterRequest{Name: "engineer-1", PeersAddress: "peer address"})
+		if err == nil {
+			t.Fatal("handleRegister error = nil, want transaction failure")
+		}
+		if !fault.Fired() {
+			t.Fatal("write fault did not fire")
+		}
+		requireResponsePeersTopicAbsent(t, out)
+		if src.callCount() != 0 {
+			t.Fatalf("Topic calls = %d, want 0", src.callCount())
+		}
+	})
+
+	t.Run("rename validation failure", func(t *testing.T) {
+		f := newServiceFixture(t)
+		insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "key-1", registeredAt: seedAt})
+		src := newFakeTopicSource("devflow-0123456789abcdef")
+		f.svc.topicSource = src
+		ctx, _ := withCall(context.Background(), "key-1")
+		out, err := f.svc.handleRename(ctx, sessionRenameRequest{To: "engineer-9", Directory: "/tmp/x", Project: "acme/app"})
+		requireAppError(t, err, apperr.InvalidArgument, "from")
+		requireResponsePeersTopicAbsent(t, out)
+		if src.callCount() != 0 {
+			t.Fatalf("Topic calls = %d, want 0", src.callCount())
+		}
+	})
+
+	t.Run("rename missing key", func(t *testing.T) {
+		f := newServiceFixture(t)
+		src := newFakeTopicSource("devflow-0123456789abcdef")
+		f.svc.topicSource = src
+		out, err := f.svc.handleRename(context.Background(), sessionRenameRequest{To: "engineer-9"})
+		requireAppError(t, err, apperr.NoSessionKey)
+		requireResponsePeersTopicAbsent(t, out)
+		if src.callCount() != 0 {
+			t.Fatalf("Topic calls = %d, want 0", src.callCount())
+		}
+	})
+
+	t.Run("rename state failure", func(t *testing.T) {
+		f := newServiceFixture(t)
+		src := newFakeTopicSource("devflow-0123456789abcdef")
+		f.svc.topicSource = src
+		ctx, _ := withCall(context.Background(), "fresh-key")
+		out, err := f.svc.handleRename(ctx, sessionRenameRequest{To: "engineer-9"})
+		requireAppError(t, err, apperr.NotRegistered, "register first")
+		requireResponsePeersTopicAbsent(t, out)
+		if src.callCount() != 0 {
+			t.Fatalf("Topic calls = %d, want 0", src.callCount())
+		}
+	})
+
+	t.Run("rename transaction failure", func(t *testing.T) {
+		f, fault := newFaultFixture(t, claimTestStart)
+		insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "key-1", registeredAt: seedAt})
+		src := newFakeTopicSource("devflow-0123456789abcdef")
+		f.svc.topicSource = src
+		fault.Arm(1)
+		ctx, _ := withCall(context.Background(), "key-1")
+		out, err := f.svc.handleRename(ctx, sessionRenameRequest{To: "engineer-9", PeersAddress: "peer address"})
+		if err == nil {
+			t.Fatal("handleRename error = nil, want transaction failure")
+		}
+		if !fault.Fired() {
+			t.Fatal("write fault did not fire")
+		}
+		requireResponsePeersTopicAbsent(t, out)
+		if src.callCount() != 0 {
+			t.Fatalf("Topic calls = %d, want 0", src.callCount())
+		}
+	})
 }
 
 type pragmaColumn struct {
