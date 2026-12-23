@@ -15,7 +15,34 @@ import (
 
 const listPageSize = 100
 
+type listBudget struct {
+	maxRequests int
+	maxDuration time.Duration
+	started     time.Time
+	now         func() time.Time
+	requests    int
+}
+
+func (b *listBudget) take() bool {
+	if b == nil {
+		return true
+	}
+	if b.maxRequests > 0 && b.requests >= b.maxRequests {
+		return false
+	}
+	if b.maxDuration > 0 && b.now != nil && !b.now().Before(b.started.Add(b.maxDuration)) {
+		return false
+	}
+	b.requests++
+	return true
+}
+
 func listUpdated[T any](ctx context.Context, c pageReader, path string, query url.Values, since time.Time, updated func(T) time.Time) ([]T, error) {
+	items, _, err := listUpdatedBounded[T](ctx, c, path, query, since, updated, nil)
+	return items, err
+}
+
+func listUpdatedBounded[T any](ctx context.Context, c pageReader, path string, query url.Values, since time.Time, updated func(T) time.Time, budget *listBudget) ([]T, bool, error) {
 	base := cloneQuery(query)
 	base.Set("per_page", strconv.Itoa(listPageSize))
 	base.Set("sort", "updated")
@@ -27,14 +54,18 @@ func listUpdated[T any](ctx context.Context, c pageReader, path string, query ur
 	for {
 		pageQuery := cloneQuery(base)
 		pageQuery.Set("since", currentSince.Format(time.RFC3339))
+		if !budget.take() {
+			sortByUpdated(out, updated)
+			return out, false, nil
+		}
 		items, page, err := readListPage[T](ctx, c, path, pageQuery)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		out = append(out, items...)
 		if len(items) < listPageSize {
 			sortByUpdated(out, updated)
-			return out, nil
+			return out, true, nil
 		}
 		if nextSince := latestUpdated(items, updated).UTC().Truncate(time.Second); nextSince.After(currentSince) {
 			currentSince = nextSince
@@ -49,25 +80,29 @@ func listUpdated[T any](ctx context.Context, c pageReader, path string, query ur
 				currentQuery = nil
 			} else if page.Modified || len(items) != listPageSize || hasCursorQuery(currentPath, currentQuery) {
 				sortByUpdated(out, updated)
-				return out, nil
+				return out, true, nil
 			} else {
 				// A 304 may come without Link even though a page was added, so a
 				// cached full page without Next is followed by a read of the next page.
 				nextPath, nextQuery, ok := followingPageRequest(currentPath, currentQuery)
 				if !ok {
 					sortByUpdated(out, updated)
-					return out, nil
+					return out, true, nil
 				}
 				currentPath, currentQuery = nextPath, nextQuery
 			}
+			if !budget.take() {
+				sortByUpdated(out, updated)
+				return out, false, nil
+			}
 			items, page, err = readListPage[T](ctx, c, currentPath, currentQuery)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			out = append(out, items...)
 			if len(items) < listPageSize {
 				sortByUpdated(out, updated)
-				return out, nil
+				return out, true, nil
 			}
 			if nextSince := latestUpdated(items, updated).UTC().Truncate(time.Second); nextSince.After(currentSince) {
 				currentSince = nextSince

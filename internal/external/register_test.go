@@ -2096,3 +2096,73 @@ func TestRegisterReadMissingPredicate(t *testing.T) {
 		})
 	}
 }
+
+// TestRegisterTargetBaselineComments checks that a new project writes both
+// comment positions at registration time, and that re-registration and target
+// changes preserve them along with processed comments.
+func TestRegisterTargetBaselineComments(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	repo := f.Repo("example/comment-baseline")
+	clone := repo.Path()
+	registerCreateBranch(t, repo, clone, "release", map[string]string{"release.txt": "release\n"})
+
+	f.Clock.Advance(time.Hour + 750*time.Millisecond)
+	first, err := f.M.Register(ctx, clone, "")
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	want := first.RegisteredAt.UTC().Truncate(time.Second).Format(time.RFC3339)
+	positions, err := readPositionKeys(f.DB, first.ID)
+	if err != nil {
+		t.Fatalf("readPositionKeys: %v", err)
+	}
+	if positions[commentsSinceKey] != want || positions[commentsBaselineKey] != want {
+		t.Errorf("comment positions = since %q baseline %q, want both %q",
+			positions[commentsSinceKey], positions[commentsBaselineKey], want)
+	}
+	if err := f.DB.Exec(
+		`INSERT INTO external_issue_comments (project_id, comment_id, issue, created_at, seq) VALUES (?, ?, ?, ?, ?)`,
+		first.ID, 77, 7, timeText(first.RegisteredAt), 1,
+	).Error; err != nil {
+		t.Fatalf("insert external_issue_comments: %v", err)
+	}
+	wantRows := []issueCommentRow{
+		{ProjectID: first.ID, CommentID: 77, Issue: 7, CreatedAt: timeText(first.RegisteredAt), Seq: 1},
+	}
+
+	check := func(label string) {
+		t.Helper()
+		positions, err := readPositionKeys(f.DB, first.ID)
+		if err != nil {
+			t.Fatalf("%s readPositionKeys: %v", label, err)
+		}
+		if positions[commentsSinceKey] != want || positions[commentsBaselineKey] != want {
+			t.Errorf("%s comment positions = since %q baseline %q, want both %q",
+				label, positions[commentsSinceKey], positions[commentsBaselineKey], want)
+		}
+		if got := readIssueCommentRows(t, f.DB); !reflect.DeepEqual(got, wantRows) {
+			t.Errorf("%s external_issue_comments = %+v, want %+v", label, got, wantRows)
+		}
+	}
+
+	f.Clock.Advance(2 * time.Hour)
+	again, err := f.M.Register(ctx, clone, "")
+	if err != nil {
+		t.Fatalf("Register same target: %v", err)
+	}
+	if again.ID != first.ID {
+		t.Errorf("id after re-register = %d, want %d", again.ID, first.ID)
+	}
+	check("same target")
+
+	f.Clock.Advance(2 * time.Hour)
+	changed, err := f.M.Register(ctx, clone, "release")
+	if err != nil {
+		t.Fatalf("Register changed target: %v", err)
+	}
+	if changed.ID != first.ID || changed.Target != "release" {
+		t.Errorf("project after target change = %+v, want id %d target release", changed, first.ID)
+	}
+	check("changed target")
+}
