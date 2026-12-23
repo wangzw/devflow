@@ -8,7 +8,7 @@
 
 - devflow 单服务内的 train 模块：同一进程、SQLite 数据库、MCP 服务与监听。
 - 合并列车的状态、锁、日志与临时文件所在位置。
-- HTTP、MCP 与 MCP events 入口，项目范围和统一错误契约。
+- HTTP 与 MCP 入口，项目范围和统一错误契约。
 - 配置加载、重启生效与监听范围。
 - GitHub 访问、懒加载凭据、崩溃恢复、GitHub 不可达与慢请求时的调用方动作。
 
@@ -20,6 +20,7 @@
 - 生成或管理 launchd plist、systemd unit 等托管配置。
 - 导入旧独立状态目录；服务只读取 `<data-dir>/state.db`。
 - observe 的视图、报告、指标与缺省启用/显式关闭细节，见[观测与报告](prd-observability.md)。
+- 把合并段的结果和目标分支的变化告知会话，见[通知](prd-notice.md)。
 
 ## 参与者
 
@@ -34,17 +35,17 @@
 
 合并列车的状态、锁、日志、迁移安全快照与临时文件必须位于 devflow 服务的数据目录，项目克隆只用于只读校验与取出提交，不在克隆里写入运行数据。
 
-- **验收**：服务数据目录只有锁、SQLite 数据库及其 WAL/SHM、schema 指纹、日志和迁移所需备份；目录权限为 0700，文件为 0600；项目克隆和远端在服务操作后保持干净；train 缺省启用，其表和迁移缺省声明并加入 schema 指纹，缺省配置首次启动已有非空基线数据库时迁移前由 host 保存一次安全快照并更新指纹，空数据库不备份，重复启动不备份也不改变指纹；显式关闭 `train.enabled: false` 时，全新或纯基线数据目录保持纯基线，已有数据目录记录了 train 迁移时已发布的 train 迁移仍作为休眠 schema 留在迁移清单和指纹集内，pending train 迁移照常执行，已有表和记录保留且不自动删除；没有待定 train 迁移的开关切换（同一迁移集合）不产生额外备份或指纹变化，存在待定 train 迁移并执行时迁移集合变化，按正常迁移流程产生一次性安全备份并更新指纹，重新启用 train 同理，无待定迁移时不产生多余备份或指纹变化；旧独立服务留下的状态目录不导入。`devflow setup` 与 `serve --daemon` 不再提供，服务不改写用户的 launchd/systemd 配置。
+- **验收**：服务数据目录只有锁、SQLite 数据库及其 WAL/SHM、schema 指纹、日志和迁移所需备份，启用 peers（[REF-peers](../../references.md)）时保存[专用话题](../../glossary.md)名字的 `peers.topic` 不计在内，它由专用话题文件的需求验收；目录权限为 0700，文件为 0600；项目克隆和远端在服务操作后保持干净；train 缺省启用，其表和迁移缺省声明并加入 schema 指纹，缺省配置首次启动已有非空基线数据库时迁移前由 host 保存一次安全快照并更新指纹，空数据库不备份，重复启动不备份也不改变指纹；显式关闭 `train.enabled: false` 时，全新或纯基线数据目录保持纯基线，已有数据目录记录了 train 迁移时已发布的 train 迁移仍作为休眠 schema 留在迁移清单和指纹集内，pending train 迁移照常执行，已有表和记录保留且不自动删除；没有待定 train 迁移的开关切换（同一迁移集合）不产生额外备份或指纹变化，存在待定 train 迁移并执行时迁移集合变化，按正常迁移流程产生一次性安全备份并更新指纹，重新启用 train 同理，无待定迁移时不产生多余备份或指纹变化；旧独立服务留下的状态目录不导入。`devflow setup` 与 `serve --daemon` 不再提供，服务不改写用户的 launchd/systemd 配置。
 - **状态**：已实现
 - **端到端测试**：`internal/host/l3/train_host_lifecycle_test.go` `TestTrainHostDaemonManagedAndLayout`、`internal/host/l3/train_host_lifecycle_test.go` `TestTrainHostLockAndMigrate`、`internal/host/l3/train_host_lifecycle_test.go` `TestTrainHostMigrateBackupAndFailure`、`internal/host/l3/train_host_lifecycle_test.go` `TestTrainProjectIsolation`、`internal/host/l3/train_fixture_test.go` `TestTrainFixtureTwoProjectIsolation`、`internal/testkit/l1/train/linear_hostile_test.go` `TestLinearHostileGitConfig`
 
 ### REQ-train-operations-004
 
-调用方必须能通过 HTTP 接口、MCP 工具与 MCP events 事件订阅入口访问 train 能力；服务只有一个进程、一个名为 `devflow` 的 MCP 服务和一套 `/api/v1/trains` 路由。
+调用方必须能通过 HTTP 接口与 MCP 工具访问 train 能力；服务只有一个进程、一个名为 `devflow` 的 MCP 服务和一套 `/api/v1/trains` 路由。
 
-- **验收**：普通能力通过 HTTP 与 MCP 工具调用结果一致；HTTP 路径前缀 `/api/v1/trains` 挂在 `api` 端点，MCP 服务为 `devflow`（`/mcp`），Claude Code 的工具名为 `mcp__devflow__train_*`。`train.watch` 只提供 HTTP SSE，不是 MCP 工具；事件订阅入口提供 `events/list` 与 `events/stream`，事件来源为 `train.event`，事件模型与 `train.events` 一致。项目范围由可选查询参数或 MCP 会话默认项目解析，HTTP 没有会话时必须显式提供 `project=owner/repo`；项目无效返回 400 `invalid-argument`，不存在返回 404 `not-found`。observe 端点只提供 HTTP，不导出为 MCP 工具；Task 3 的 `/openapi.json` 不包含 observe 路径。对外错误统一使用 `internal/apperr.Error`、最终 29-code 目录和唯一 `urn:devflow:<code>` 前缀；共享 GitHub 客户端内部的 `github.Error` 只在 train 边界映射为 `apperr.Error`，`external` 的读取失败映射为 `external-unavailable` 或 `invalid-argument`，服务停止时各 operation 可返回 `stopping`（503）。显式关闭 train 时，没有 train 路由、MCP 工具、`train.event` 和后台工作；全新或纯基线数据目录也没有 train 迁移和 schema 指纹贡献，已记录 train 迁移的数据目录保留已发布的 train 迁移作为休眠 schema 参与迁移和指纹。
+- **验收**：每个 train 能力通过 HTTP 与 MCP 工具调用结果一致；HTTP 路径前缀 `/api/v1/trains` 挂在 `api` 端点，MCP 服务为 `devflow`（`/mcp`），Claude Code 的工具名为 `mcp__devflow__train_*`。项目范围由可选查询参数或 MCP 会话默认项目解析，HTTP 没有会话时必须显式提供 `project=owner/repo`；项目无效返回 400 `invalid-argument`，不存在返回 404 `not-found`。observe 端点只提供 HTTP，不导出为 MCP 工具；Task 3 的 `/openapi.json` 不包含 observe 路径。对外错误统一使用 `internal/apperr.Error`、最终 29-code 目录和唯一 `urn:devflow:<code>` 前缀；共享 GitHub 客户端内部的 `github.Error` 只在 train 边界映射为 `apperr.Error`，`external` 的读取失败映射为 `external-unavailable` 或 `invalid-argument`，服务停止时各 operation 可返回 `stopping`（503）。显式关闭 train 时，没有 train 路由、MCP 工具和后台工作，通知里也没有合并列车的事件；全新或纯基线数据目录也没有 train 迁移和 schema 指纹贡献，已记录 train 迁移的数据目录保留已发布的 train 迁移作为休眠 schema 参与迁移和指纹。
 - **状态**：已实现
-- **端到端测试**：`internal/testkit/l2/train/contract_manifest_test.go` `TestContractManifestOpenAPI`、`internal/testkit/l2/train/contract_manifest_test.go` `TestContractManifestToolsList`、`internal/testkit/l2/train/contract_manifest_test.go` `TestContractManifestEventsList`、`internal/testkit/l2/train/contract_manifest_test.go` `TestContractManifestEventGuardAndServer`、`internal/testkit/l2/train/entry_equivalence_test.go` `TestEntryEquivalenceOperationsMatch`、`internal/testkit/l2/train/entry_equivalence_test.go` `TestEntryEquivalenceWriteOperationsMatch`、`internal/testkit/l2/train/entry_equivalence_test.go` `TestEntryEquivalenceProblemDocuments`、`internal/testkit/l2/train/entry_equivalence_test.go` `TestEntryEquivalenceWatchStream`、`internal/testkit/l2/train/entry_equivalence_test.go` `TestEntryEquivalenceEmptyResultsAcrossSubscriptions`、`internal/testkit/l2/train/mcp_error_contract_test.go` `TestMCPErrorReplayAppErrorAndScalarLiterals`、`internal/testkit/l2/train/mcp_missing_body_test.go` `TestMCPMissingBodyReturnsOperationError`、`internal/host/train_integration_test.go` `TestTrainIntegrationOpenAPIAndMCPTools`、`internal/host/train_integration_test.go` `TestTrainIntegrationHTTPProjectScope`、`internal/host/train_integration_test.go` `TestTrainIntegrationTwoProjectsIsolation`、`internal/host/train_integration_test.go` `TestTrainIntegrationDisabledDefaultBaseline`
+- **端到端测试**：`internal/testkit/l2/train/contract_manifest_test.go` `TestContractManifestOpenAPI`、`internal/testkit/l2/train/contract_manifest_test.go` `TestContractManifestToolsList`、`internal/testkit/l2/train/entry_equivalence_test.go` `TestEntryEquivalenceOperationsMatch`、`internal/testkit/l2/train/entry_equivalence_test.go` `TestEntryEquivalenceWriteOperationsMatch`、`internal/testkit/l2/train/entry_equivalence_test.go` `TestEntryEquivalenceProblemDocuments`、`internal/testkit/l2/train/mcp_error_contract_test.go` `TestMCPErrorReplayAppErrorAndScalarLiterals`、`internal/testkit/l2/train/mcp_missing_body_test.go` `TestMCPMissingBodyReturnsOperationError`、`internal/host/train_integration_test.go` `TestTrainIntegrationOpenAPIAndMCPTools`、`internal/host/train_integration_test.go` `TestTrainIntegrationHTTPProjectScope`、`internal/host/train_integration_test.go` `TestTrainIntegrationTwoProjectsIsolation`、`internal/host/train_integration_test.go` `TestTrainIntegrationDisabledDefaultBaseline`
 
 ### REQ-train-operations-005
 
@@ -114,7 +115,7 @@ GitHub 不可达或变慢时，系统必须保留已接受状态，读取接口�
 
 调用方放弃请求时，系统不得在之后执行它，也不得把已执行的操作报告为失败。`train.sync` 是例外：到期或断开时立即应答，正在等锁或登记的 tick 不再执行，已经开始的 tick 继续执行并可能已经写入部分结果，调用方用 `train.status` 确认。
 
-- **验收**：放弃时尚未执行的操作（提交、取消、暂停、恢复、重试、接受）不再执行；已经开始的操作返回真实结果，并在事务内照常提交，不因调用方断开回滚；没有调用方取消日志。`train.sync` 按上述例外处理，超时返回 504 `timeout` 并保留状态，tick 先完成时返回其后的游标与观测时间。
+- **验收**：放弃时尚未执行的操作（提交、取消、暂停、恢复、重试、接受）不再执行；已经开始的操作返回真实结果，并在事务内照常提交，不因调用方断开回滚；没有调用方取消日志。`train.sync` 按上述例外处理，超时返回 504 `timeout` 并保留状态，tick 先完成时返回其后的观测时间。
 - **状态**：已实现
 - **端到端测试**：`internal/testkit/l2/train/given_up_actions_test.go` `TestGivenUpAbandonedCancelStillVoidsWithoutCancellationLog`、`internal/testkit/l2/train/given_up_actions_test.go` `TestGivenUpCanceledPauseStillApplies`、`internal/testkit/l2/train/given_up_actions_test.go` `TestGivenUpCanceledResumeStillApplies`、`internal/testkit/l2/train/given_up_actions_test.go` `TestGivenUpCanceledRetryStillApplies`、`internal/testkit/l2/train/given_up_actions_test.go` `TestGivenUpCanceledAcceptStillApplies`、`internal/testkit/l2/train/given_up_actions_test.go` `TestGivenUpCanceledSubmitStillAccepted`、`internal/testkit/l1/train/github_faults_test.go` `TestGitHubUnreachableMatrix`、`internal/train/given_up_actions_test.go` `TestActorAbandonedQueuedCancelDoesNotVoid`、`internal/train/given_up_actions_test.go` `TestPauseCanceledDuringCommitReturnsTrueResult`、`internal/train/given_up_actions_test.go` `TestCancelCascadeRollsBackWhenContextCanceledBetweenSegments`
 
@@ -124,7 +125,7 @@ GitHub 或 git 变慢时，取消、暂停、恢复、重试与接受必须及�
 
 - **验收**：GitHub 请求延迟、超时或配额用完期间，这些操作不等待 tick、提交与落地的网络操作，在超时时间内返回；取消落地结果未知的合并段时立即得到没有执行的答复；`train.status` 等只读查询仍可在慢 GitHub 请求期间返回快照；同步等待被阻塞时，取消等写操作不被同步阻塞。
 - **状态**：已实现
-- **端到端测试**：`internal/testkit/l2/train/status_availability_test.go` `TestCallerActionsWhileGitHubIsSlow`、`internal/testkit/l2/train/status_availability_test.go` `TestStatusAvailabilityWhileGitHubRequestIsSlow`、`internal/testkit/l2/train/caller_actions_test.go` `TestCancelReturnsWhileSyncTargetHeadReadIsSlow`、`internal/testkit/l2/train/caller_actions_test.go` `TestPauseResumeL2Path`、`internal/testkit/l2/train/caller_actions_test.go` `TestRetryFailedSegmentL2Path`、`internal/testkit/l2/train/caller_actions_test.go` `TestAcceptFailedSegmentL2Path`、`internal/testkit/l2/train/performance_timeout_test.go` `TestEventsTimeout`、`internal/testkit/l1/train/github_faults_test.go` `TestGitHubFaultsTimeoutRetainsAndResumes`
+- **端到端测试**：`internal/testkit/l2/train/status_availability_test.go` `TestCallerActionsWhileGitHubIsSlow`、`internal/testkit/l2/train/status_availability_test.go` `TestStatusAvailabilityWhileGitHubRequestIsSlow`、`internal/testkit/l2/train/caller_actions_test.go` `TestCancelReturnsWhileSyncTargetHeadReadIsSlow`、`internal/testkit/l2/train/caller_actions_test.go` `TestPauseResumeL2Path`、`internal/testkit/l2/train/caller_actions_test.go` `TestRetryFailedSegmentL2Path`、`internal/testkit/l2/train/caller_actions_test.go` `TestAcceptFailedSegmentL2Path`、`internal/testkit/l1/train/github_faults_test.go` `TestGitHubFaultsTimeoutRetainsAndResumes`
 
 ## 旧引用迁移映射
 
@@ -135,7 +136,7 @@ GitHub 或 git 变慢时，取消、暂停、恢复、重试与接受必须及�
 | operations 001 | `REQ-operations-001`、`REQ-operations-002`、`REQ-operations-003` | 每项目独立进程改为单服务进程管理全部项目；单例、项目隔离与会话退出后继续运行合并入既有 devflow 需求。 |
 | operations 002 | `REQ-operations-001` | 同一项目的单实例约束并入整机单服务约束。 |
 | operations 003 | `REQ-train-operations-003` | 项目目录内的状态、锁、日志与临时文件改为服务数据目录与 SQLite；项目克隆只读。 |
-| operations 004 | `REQ-train-operations-004` | 保留 HTTP/MCP/events 入口，按单服务、单一 `devflow` MCP 和统一错误契约重写。 |
+| operations 004 | `REQ-train-operations-004` | 保留 HTTP/MCP 入口，按单服务、单一 `devflow` MCP 和统一错误契约重写。 |
 | operations 005 | `REQ-train-operations-005` | 保留启动读取配置、重启生效；补充 train 全局/项目覆盖和 observe 配置校验。 |
 | operations 006 | `REQ-train-operations-006` | 保留缺省回环监听；改为单一监听由 train 与 observe 共用，显式配置其他地址时允许并明确安全边界。 |
 | operations 007 | `REQ-train-operations-007` | 保留崩溃恢复，并纳入单服务 SQLite 约束和迁移备份。 |
@@ -151,15 +152,15 @@ devflow 既有的运行与恢复需求编号保持不变；本表只把参考基
 
 ## 数据需求
 
-- 全部持久化数据位于 `<data-dir>/state.db`（缺省 `~/.local/share/devflow/state.db`）及同目录 WAL/SHM；train 表包括 target、未落地合并段、历史合并段、检查运行、失败证据、外部动作意图、事件与清理游标。`<data-dir>/devflow.lock` 是单例锁，`schema.fingerprint` 记录当前模块迁移集指纹，`backups/state-<UTC>.db` 是迁移安全快照（按 `host.backup-keep` 保留，缺省 5 份），`logs/devflow.log` 是 JSON 日志。
+- 除专用话题的名字之外，全部持久化数据位于 `<data-dir>/state.db`（缺省 `~/.local/share/devflow/state.db`）及同目录 WAL/SHM；专用话题的名字在启用 peers 时单独保存在 `<data-dir>/peers.topic`，不在数据库里；train 表包括 target、未落地合并段、历史合并段及提交它们的会话和作废的原因与时刻、检查运行、失败证据、外部动作意图、事件与清理游标。`<data-dir>/devflow.lock` 是单例锁，`schema.fingerprint` 记录当前模块迁移集指纹，`backups/state-<UTC>.db` 是迁移安全快照（按 `host.backup-keep` 保留，缺省 5 份），`logs/devflow.log` 是 JSON 日志。
 - 数据目录与备份目录权限为 0700，文件为 0600；数据不含 GitHub 凭据。临时 target 记录在分支删除后保留但不参与调度；未落地合并段、关联检查运行与事件保留规则见[观测与报告](prd-observability.md)的保留期需求。
 - 旧独立服务的状态目录（例如 `.merge-train/state.db`）不导入、不读取项目、配置或凭据；host 只读取当前数据目录中的 `state.db`。
 
 ## 外部接口需求
 
 - 命令行：`devflow serve --config` 前台运行、`devflow migrate --config` 离线迁移、`devflow project add <路径>` 登记项目、`devflow stats` / `stats origins` 和 `devflow version`；不提供 `setup` 或守护进程安装命令，不生成 launchd systemd 配置。
-- 配置：顶层 `host.*`、`external.*`、`reconcile.*`、`notify.*`、`telemetry.*`、`observe.*`、`train.*`、`observability.*`、`http.listeners.main.*`、`log.*`；`train` 与 `observe` 键在模块关闭时也校验。`train` 配置见 [target 管理](prd-targets.md) 与 [观测与报告](prd-observability.md)，GitHub 坐标来自项目登记，API 地址来自 `external.github-api`，凭据懒加载。
-- HTTP 与 MCP：服务唯一的 HTTP 监听提供 `api`、`ops`、`otel` 和 `dashboard` 端点；train 路由在 `api` 的 `/api/v1/trains`，MCP 服务 `devflow` 在 `/mcp`；observe 路由在 `/api/v1/observe`，只读且不导出 MCP。`train.watch` 只提供 HTTP SSE；`train.event` 提供 MCP events 订阅。
+- 配置：顶层 `host.*`、`external.*`、`reconcile.*`、`notify.*`、`peers.*`、`telemetry.*`、`observe.*`、`train.*`、`observability.*`、`http.listeners.main.*`、`log.*`；`train` 与 `observe` 键在模块关闭时也校验。`train` 配置见 [target 管理](prd-targets.md) 与 [观测与报告](prd-observability.md)，GitHub 坐标来自项目登记，API 地址来自 `external.github-api`，凭据懒加载。
+- HTTP 与 MCP：服务唯一的 HTTP 监听提供 `api`、`ops`、`otel` 和 `dashboard` 端点；train 路由在 `api` 的 `/api/v1/trains`，MCP 服务 `devflow` 在 `/mcp`；observe 路由在 `/api/v1/observe`，只读且不导出 MCP。train 不提供事件订阅或事件流，会话从[通知](prd-notice.md)得知合并段的结果和目标分支的变化。
 - GitHub：共享 GitHub 客户端位于 `internal/external/github`，由 external 提供，external 与 train 共用同一实现；读取 checks、required checks、workflow run、job、日志、runner 与仓库信息，写入仅限检查请求、落地 ref 更新与清理；凭据通过 `gh auth token --hostname github.com` 懒加载，去掉环境中的 `GH_TOKEN`/`GITHUB_TOKEN` 后只使用本机登录。
 - 错误：统一使用 `internal/apperr.Error`、最终 29-code 目录和唯一 `urn:devflow:<code>` 前缀；`github.Error` 只在 train 边界映射，`external` 读取失败映射为 `external-unavailable` 或 `invalid-argument`；不返回旧错误类型或旧前缀。
 
@@ -168,7 +169,7 @@ devflow 既有的运行与恢复需求编号保持不变；本表只把参考基
 - 系统面向单用户本机使用，不面向公网或多租户；服务不加密数据库，也不做身份认证。
 - 服务不生成或管理 launchd plist、systemd unit；托管程序由用户安装，非零退出码重启、正常停止退出码为 0、标准错误写入文件，`PATH` 包含 `git` 与 `gh`。
 - 项目托管在 GitHub，CI 在 GitHub Actions 上执行；target 分支必须保持线性历史，不允许合并提交；仓库能使用 GitHub 平台自带的 merge queue 时，使用平台队列而不是本模块。
-- `train.enabled` 与 `observe.enabled` 缺省均为 `true`（加载配置时省略、空段落或没有 `enabled` 键时启用），显式 `false` 才关闭；缺省配置装配 train/observe 并注册相关路由、工具、事件、observe 中间件及 train 迁移和 schema 指纹，但 `observe.metrics` 缺省仍为 `false`，只在显式设为 `true` 时装配 metrics/OTel 回调。离线迁移与 `serve` 一致：缺省配置首次在已有非空基线数据库上启动先保存一次迁移安全快照并执行 train 迁移、更新指纹，空库不备份，重复启动不备份。观察面启用要求 train 启用，`train.enabled: false` 必须同时设置 `observe.enabled: false`，否则按 `config-error` 拒绝启动，不自动关闭 observe；显式关闭 train 时，已有数据目录记录的已发布 train 迁移作为休眠 schema 保留在迁移和指纹集内，pending train 迁移照常执行，全新或纯基线数据目录保持纯基线。Go 零值 `Config{}` 与测试 Harness 保持显式基线关闭，这是测试隔离基线，不是生产缺省。
+- `train.enabled` 与 `observe.enabled` 缺省均为 `true`（加载配置时省略、空段落或没有 `enabled` 键时启用），显式 `false` 才关闭；缺省配置装配 train/observe 并注册相关路由、工具、observe 中间件及 train 迁移和 schema 指纹，但 `observe.metrics` 缺省仍为 `false`，只在显式设为 `true` 时装配 metrics/OTel 回调。离线迁移与 `serve` 一致：缺省配置首次在已有非空基线数据库上启动先保存一次迁移安全快照并执行 train 迁移、更新指纹，空库不备份，重复启动不备份。观察面启用要求 train 启用，`train.enabled: false` 必须同时设置 `observe.enabled: false`，否则按 `config-error` 拒绝启动，不自动关闭 observe；显式关闭 train 时，已有数据目录记录的已发布 train 迁移作为休眠 schema 保留在迁移和指纹集内，pending train 迁移照常执行，全新或纯基线数据目录保持纯基线。Go 零值 `Config{}` 与测试 Harness 保持显式基线关闭，这是测试隔离基线，不是生产缺省。
 - 参考基线的错误契约已收敛到共享 `apperr.Error` 和最终 29-code 目录；本文件不保留旧错误包、旧错误前缀或旧错误码别名。
 
 ## 假设与依赖

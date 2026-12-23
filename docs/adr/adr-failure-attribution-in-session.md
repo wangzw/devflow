@@ -34,7 +34,7 @@ devflow 的 train 模块在服务进程内运行，和账、遥测存在同一�
 
 ## 决策
 
-失败后服务不接收原因分类，也不自动选择动作。合并段置为 `failed`，`train.status` 给出失败证据：失败的 job、测试名、结论、日志链接和相对落点的变更文件；`train.event` 的 `segment_failed` 事件也携带这些证据。调用方选择 `train.retry`、`train.accept` 或 `train.cancel`，服务分别重跑失败 job、接受失败放行或作废，并以 `requested_by` 记录调用方、以 `reason` 记录接受或取消的理由。
+失败后服务不接收原因分类，也不自动选择动作。合并段置为 `failed`，`train.status` 给出失败证据：失败的 job、测试名、结论、日志链接和相对落点的变更文件；`train.segment` 也按合并段编号返回这些证据；`segment-failed` 通知告诉有关的会话，不带证据。调用方选择 `train.retry`、`train.accept` 或 `train.cancel`，服务分别重跑失败 job、接受失败放行或作废，并以 `requested_by` 记录调用方、以 `reason` 记录接受或取消的理由。
 
 `train.accept` 只把合并段改为 `passed`，记录接受的失败与原因，追加 `segment_passed` 事件，不修改 GitHub 上的检查结果，也不绕过分支保护。失败合并段超过 `train.failure-timeout`（缺省 `30m`，可按全局 `train.*` 与 `train.projects.<owner/repo>` 配置）没有动作时，服务作废该合并段与所有后续未落地合并段，下一基点回退；手动暂停不延长已经开始的失败超时。
 

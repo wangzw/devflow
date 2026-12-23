@@ -10,6 +10,7 @@
 - 普通提交的落点校验与接收顺序。
 - 紧急合并段的插入。
 - 合并段的取消。
+- 队列从满到空出位置时的记录。
 
 ### 范围之外
 
@@ -17,6 +18,7 @@
 - 工作分支的 rebase 与冲突解决。
 - 业务优先级与紧急程度的判断。
 - 合并段的检查和落地，见[检查与失败动作](prd-checking.md)和[落地与断枝](prd-landing.md)。
+- 把合并段的结果告知会话，见[通知](prd-notice.md)。
 
 ## 参与者
 
@@ -106,9 +108,33 @@
 - **状态**：已实现
 - **端到端测试**：`internal/host/l3/train_normal_journey_test.go` `TestNormalJourney`、`internal/testkit/l2/train/submit_accepted_at_test.go` `TestSubmitAcceptedAtNonUTCClock`
 
+### REQ-queue-011
+
+系统必须记下提交每个合并段的会话；提交者自报的标识文本不得用来认定提交的会话。
+
+- **验收**：会话 engineer-1 提交一个合并段，`requested_by` 写成 engineer-2；该合并段找不到对应单元时，它的检查失败通知发给 engineer-1，不发给 engineer-2（通知的接收者见[通知](prd-notice.md)）。没有会话的 HTTP 提交不记会话，照常接收。同一分支与末端的重复提交保留第一次记下的会话。
+- **状态**：未实现
+- **端到端测试**：未实现
+
+### REQ-queue-012
+
+调用方必须能按合并段编号查询一个合并段，不论它尚未落地、已落地还是已作废。
+
+- **验收**：查询返回合并段的 target、分支、base、末端提交、关联标识和当前状态，以及是否带着失败被接受；已作废的另给出作废原因、调用方给的原因文字和作废时间，已落地的另给出落地时间。一个合并段经 `train.cancel` 作废之后，把时间推进到超过 `train.event-retention`、未超过 `train.history-retention`，事件已经清理，再查询它，作废原因、原因文字和作废时间与作废当时查询的结果相同。服务升级之前作废的合并段，作废事件在升级时仍保留的，升级之后查询给出与事件相同的作废原因和原因文字；作废事件在升级之前已经清理的，只给出作废时间，作废原因与原因文字为空。编号属于别的项目、不存在，或记录已过历史保留期时返回 `not-found`；查询不改变任何状态，GitHub 不可达时照常返回。
+- **状态**：未实现
+- **端到端测试**：未实现
+
+### REQ-queue-013
+
+一个有效 target 由满员变为不满时，系统必须记下一条列车空出位置的事件；满员指未落地合并段数不少于当时生效的容量上限。未落地合并段数减少和重启时调高容量上限，都可能让 target 由满员变为不满。服务从不记录是否满员的版本升级时，有未落地合并段的 target 必须按升级之前满员对待，升级之前满员、升级时调高容量上限的 target 因此同样记下这条事件。target 已经失效时不得记。
+
+- **验收**：`train.train-capacity` 为 2，target 上已有两个未落地合并段，第三个提交因队列已满被拒绝；其中一个落地或作废之后，事件里出现一条 `target_capacity_available`，带 target、当时的未落地合并段数 1 与容量 2，经 `observe.changes` 读得到；之后未落地合并段数从 1 降到 0 时不再产生。同样的两个未落地合并段、第三个提交被拒绝之后，把 `train.train-capacity` 改为 3 并重启服务，启动之后事件里出现一条带未落地合并段数 2 与容量 3 的 `target_capacity_available`，再提交第三个合并段被接收；容量不变的重启不产生。容量改小之后重启，未落地合并段数超过容量，再一次落到容量以下时同样产生一条。target 分支被删除、未落地合并段全部作废时不产生。从不记录是否满员的版本升级：升级之前 `train.train-capacity` 为 2，target 上有两个未落地合并段，第三个提交被拒绝；升级时把容量改为 3，升级之后第一次启动，事件里出现一条带未落地合并段数 2 与容量 3 的 `target_capacity_available`；同一项目里另一个升级之前只有一个未落地合并段的 target，升级之后第一次启动也产生一条，带未落地合并段数 1 与容量 3；没有未落地合并段的 target 不产生；之后容量不变的重启都不产生。会话怎样得知可以重新提交，见[通知](prd-notice.md)。
+- **状态**：未实现
+- **端到端测试**：未实现
+
 ## 外部接口需求
 
-- train 的提交、取消、状态、配置和同步 operation 都位于服务唯一的 HTTP 监听上，HTTP 路径前缀为 `/api/v1/trains`，同时经名为 `devflow` 的 MCP 服务（`/mcp`）以 `mcp__devflow__train_*` 工具提供；`train.watch` 只提供 HTTP SSE。
+- train 的提交、取消、按编号查询、状态、配置和同步 operation 都位于服务唯一的 HTTP 监听上，HTTP 路径前缀为 `/api/v1/trains`，同时经名为 `devflow` 的 MCP 服务（`/mcp`）以 `mcp__devflow__train_*` 工具提供。
 - 每个 train operation 都接受可选查询参数 `project=owner/repo`；省略时使用当前会话的默认项目，HTTP 调用没有会话时必须显式提供。项目无效返回 `invalid-argument`，不存在返回 `not-found`。
 - 错误统一使用 `internal/apperr.Error`，`type` 为 `urn:devflow:<code>`，错误码来自最终 29-code 目录；参数错误或 target 不在允许模式内返回 `invalid-argument`（400），项目或 target 不存在返回 `not-found`（404），队列已满返回带 `capacity` 扩展的 409 `conflict`，落点过期返回带 `next_base` 的 409 `conflict`，状态冲突返回 `invalid-state`（409），不返回旧错误包或旧前缀。GitHub 客户端的错误只在 train 边界映射为 `apperr.Error`。
 

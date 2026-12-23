@@ -14,6 +14,8 @@
 
 共享客户端的读写能力只对 `train` 开放：写操作仅在 `train` 模块装配后使用，用于检查请求、落地时更新目标引用以及清理分支和检查请求（`train` 缺省启用，显式 `train.enabled: false` 关闭）。`external` 的只读观察与 `train` 使用同一包：`external` 通过 `Core` 在 `ExternalReadPolicy` 下只读观察，`train` 通过 `Factory` 和各 target 的 `Client` 视图在 `TrainPolicy` 下读写；`external` 只读 GitHub 和 git 并保存外部快照与变化，不保存 train 的队列、合并段、检查或落地状态。显式关闭 `train` 时，服务没有任何 GitHub 写操作。客户端自身不保存任何项目状态；请求预算、ETag 缓存、限流门与凭据缓存只在进程内存在，重启后重建。
 
+`external` 的读取只用 `Core.ReadPage`：一次调用读一页，返回 body、下一页地址与是否来自缓存，路径与查询参数由 `external` 给出。按历史增量读取 issue 评论与目标分支 CI 时，读到哪一页为止、每轮的页数与时间上限都由 `external` 决定（见 [external](design-external.md#按历史增量读取)），不受下文分页的 50 页上限约束；run 的单次尝试与这次尝试的 job 同样经 `ReadPage` 读取，不经过 `Client` 接口。目标分支 CI 的读取还要按 `created` 时间段列出 run，从现有的库升级时按提交列出一轮的 run（`GET /repos/{owner}/{repo}/actions/runs`，带 `head_sha`、`branch`、`event=push`、`per_page=100` 与 `page`，GitHub 对带条件的 run 列表最多返回 1000 个，即 10 页），并按编号读单个 run（`GET /repos/{owner}/{repo}/actions/runs/{run_id}`），这些也都是 `external` 给出路径与查询参数的 `ReadPage` 调用，客户端不为此增加方法；单个 run 不存在时按既有的错误映射归 `NotFound`。条件请求、ETag 缓存与 `ExternalReadPolicy` 的准入对这些读取照常生效。
+
 凭据从本机 GitHub CLI 懒加载：使用 `gh auth token --hostname github.com`，首次真正发送请求前不运行 `gh`；不读取 `GH_TOKEN`、`GITHUB_TOKEN` 或配置里的 token，也不从其他状态目录导入状态或配置。项目坐标取自登记项目的 `owner/repo`，GitHub API 地址取自 `external.github-api`，只接受 `https://api.github.com`（可带路径前缀）和本机回环地址的 http 或 https 地址，不支持 GitHub Enterprise。
 
 ## 职责

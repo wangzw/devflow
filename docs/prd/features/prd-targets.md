@@ -29,7 +29,7 @@ target 通常是项目的目标分支，但集成分支会临时出现、用完�
 
 项目登记时的目标分支必须作为该项目的默认 target，用于服务启动时建立初始 target 记录与配置默认值；默认 target 必须匹配允许的模式。train 配置不提供单独的默认 target 键。
 
-- **验收**：默认 target 来自项目登记的目标分支，写入 `train.default-target` 按未知键拒绝；默认 target 的远端分支不存在时服务仍可启动，但对该 target 的查询、提交或订阅返回 `not-found`，不阻塞其他 target；所有 operation 显式携带 target。
+- **验收**：默认 target 来自项目登记的目标分支，写入 `train.default-target` 按未知键拒绝；默认 target 的远端分支不存在时服务仍可启动，但对该 target 的查询或提交返回 `not-found`，不阻塞其他 target；所有作用于 target 的 operation 显式携带 target。
 - **状态**：已实现
 - **端到端测试**：`internal/host/train_config_test.go` `TestEffectiveTrainConfigAllowedTargetsDefault`、`internal/host/train_config_test.go` `TestTrainConfigInvalidKeys`、`internal/host/l3/train_host_lifecycle_test.go` `TestTrainHostConfigErrorsMatrix`、`internal/host/l3/train_targets_followup_test.go` `TestDynamicTargetsAutoRegistrationAndDisallowed`、`internal/host/l3/train_targets_followup_test.go` `TestDynamicTargetsRecoveryFirstCall`、`internal/testkit/l2/train/performance_timeout_test.go` `TestPerformanceMultiTargetConcurrency`
 
@@ -43,11 +43,11 @@ target 通常是项目的目标分支，但集成分支会临时出现、用完�
 
 ### REQ-targets-003
 
-匹配允许模式且远端存在的 target 必须能在第一次查询、提交或事件订阅时自动纳入，不需要修改配置。
+匹配允许模式且远端存在的 target 必须能在第一次查询或提交时自动纳入，不需要修改配置。
 
-- **验收**：新建一个匹配模式的集成分支后，第一次查询、提交或事件订阅即可使用该 target，配置文件不变；首次订阅由 Guard 重放 `train.status` 自动注册 target；`train.config` 与观测视图区分配置声明的 `configured` 与自动纳入的 `implicit`。
+- **验收**：新建一个匹配模式的集成分支后，第一次查询或提交即可使用该 target，配置文件不变；`train.config` 与观测视图区分配置声明的 `configured` 与自动纳入的 `implicit`。
 - **状态**：已实现
-- **端到端测试**：`internal/host/l3/train_targets_followup_test.go` `TestDynamicTargetsAutoRegistrationAndDisallowed`、`internal/host/l3/train_targets_followup_test.go` `TestDynamicTargetsRecoveryFirstCall`、`internal/testkit/l2/train/mcp_events_test.go` `TestMCPEventsAutoRegistersTarget`、`internal/testkit/l2/train/mcp_events_test.go` `TestMCPEventsDisallowedAndMissingTarget`
+- **端到端测试**：`internal/host/l3/train_targets_followup_test.go` `TestDynamicTargetsAutoRegistrationAndDisallowed`、`internal/host/l3/train_targets_followup_test.go` `TestDynamicTargetsRecoveryFirstCall`
 
 ### REQ-targets-004
 
@@ -55,15 +55,15 @@ target 通常是项目的目标分支，但集成分支会临时出现、用完�
 
 - **验收**：使用不匹配的 target 时，调用方收到 `invalid-argument` 拒绝和上述信息，系统状态不变；已注册 target 数达到 `train.max-targets` 时，新 target 被拒绝并返回 `conflict` 与 `max_targets`，已有 target 继续使用；项目不存在时返回 `not-found`。
 - **状态**：已实现
-- **端到端测试**：`internal/host/l3/train_targets_followup_test.go` `TestDynamicTargetsAutoRegistrationAndDisallowed`、`internal/host/l3/train_targets_followup_test.go` `TestDynamicTargetsMaxTargets`、`internal/testkit/l2/train/mcp_events_test.go` `TestMCPEventsDisallowedAndMissingTarget`、`internal/testkit/l1/train/checks_sources_test.go` `TestChecksSegmentAndTargetRules`
+- **端到端测试**：`internal/host/l3/train_targets_followup_test.go` `TestDynamicTargetsAutoRegistrationAndDisallowed`、`internal/host/l3/train_targets_followup_test.go` `TestDynamicTargetsMaxTargets`、`internal/testkit/l1/train/checks_sources_test.go` `TestChecksSegmentAndTargetRules`
 
 ### REQ-targets-005
 
 target 记录必须在临时分支删除后保留。
 
-- **验收**：临时分支删除后，target 记录仍在，不再参与调度，已建立的事件订阅在读出 `target_missing` 后结束，未落地合并段作废并释放资源，再次查询或提交返回 `not-found`；分支重新出现后，第一次查询、提交或订阅重新纳入。已经清理的事件游标不因 target 失效而丢失。
+- **验收**：临时分支删除后，target 记录仍在，不再参与调度，未落地合并段作废并释放资源，再次查询或提交返回 `not-found`；分支重新出现后，第一次查询或提交重新纳入。已经清理的事件位置不因 target 失效而丢失。
 - **状态**：已实现
-- **端到端测试**：`internal/host/l3/train_targets_followup_test.go` `TestDynamicTargetsBranchRemovalLifecycle`、`internal/testkit/l2/train/mcp_events_test.go` `TestMCPEventsTargetRemoved`
+- **端到端测试**：`internal/host/l3/train_targets_followup_test.go` `TestDynamicTargetsBranchRemovalLifecycle`
 
 ### REQ-targets-006
 
@@ -99,14 +99,14 @@ target 记录必须在临时分支删除后保留。
 
 ## 外部接口需求
 
-- target 相关 operation 为 `train.status`、`train.submit`、`train.events`、`train.watch`、`train.pause`、`train.resume`、`train.sync` 和 `train.config`，位于 `/api/v1/trains` 与 `devflow` MCP 工具；`train.watch` 仅 HTTP SSE。HTTP 调用没有会话时必须显式提供 `project=owner/repo`；MCP 与会话可省略而使用会话默认项目。
+- target 相关 operation 为 `train.status`、`train.submit`、`train.report`、`train.pause`、`train.resume`、`train.sync` 和 `train.config`，位于 `/api/v1/trains` 与 `devflow` MCP 工具。HTTP 调用没有会话时必须显式提供 `project=owner/repo`；MCP 与会话可省略而使用会话默认项目。
 - 路径参数中的 `target` 用 `~` 代替 `/`，例如 `integ/release-1` 写作 `integ~release-1`；请求体与查询参数中的 `target` 使用原名。
-- `train.config` 返回生效配置与每个 target 的来源（`configured` 或 `implicit`），不返回 GitHub 凭据；`train.status` 返回 target 当前末端、下一基点、未落地合并段、资源、断枝、暂停和游标。
+- `train.config` 返回生效配置与每个 target 的来源（`configured` 或 `implicit`），不返回 GitHub 凭据；`train.status` 返回 target 当前末端、下一基点、未落地合并段、资源、断枝和暂停。
 - 配置位于顶层 `train.*` 与 `train.projects.<owner/repo>`；项目级 `enabled` 与嵌套 `projects` 不接受；`train.default-target`、`train.github.*`、`train.observe.*` 按未知键以 `config-error` 拒绝；即使显式关闭 train 配置也会校验；有效的 observe 启用而 train 关闭时按 `config-error` 拒绝启动，关闭 train 时必须同时设置 `observe.enabled: false`。
 - 错误统一使用 `apperr.Error` 与 `urn:devflow:<code>` 最终 29-code 目录；不匹配模式、不存在、达到上限和状态冲突分别返回 `invalid-argument`、`not-found`、带 `max_targets` 的 `conflict`、`invalid-state`。
 
 ## 约束
 
-- target 记录属于已登记项目；不同项目同名 target 的队列、容量、事件和游标互相隔离。
+- target 记录属于已登记项目；不同项目同名 target 的队列、容量和事件互相隔离。
 - 模式匹配规则：单独的 `*` 匹配任意分支名，其他模式按 `path.Match` 匹配且 `*` 不跨 `/`。
 - 分支保护、必需检查与 target 级 CI 由项目在 GitHub 上声明；合并列车不保存 target 覆盖配置。
