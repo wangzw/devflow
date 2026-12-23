@@ -1411,6 +1411,175 @@ func TestRegisterTargetBaseline(t *testing.T) {
 	}
 }
 
+// TestRegisterCIBaseline checks that new projects, re-registrations and target
+// changes write and preserve the CI baseline position keys.
+func TestRegisterCIBaseline(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	repo := f.Repo("example/ci-baseline")
+	clone := repo.Path()
+	registerCreateBranch(t, repo, clone, "release", map[string]string{"release.txt": "release\n"})
+
+	f.Clock.Advance(time.Hour + 750*time.Millisecond)
+	first, err := f.M.Register(ctx, clone, "")
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	wantBaseline := timeText(first.RegisteredAt)
+	wantSince := timeText(first.RegisteredAt.Add(-ciBaselineSpan))
+	positions, err := readPositionKeys(f.DB, first.ID)
+	if err != nil {
+		t.Fatalf("readPositionKeys: %v", err)
+	}
+	if positions[ciBaselineKey] != wantBaseline {
+		t.Errorf("ci.baseline = %q, want %q", positions[ciBaselineKey], wantBaseline)
+	}
+	if positions[ciSinceKey] != wantSince {
+		t.Errorf("ci.since = %q, want %q", positions[ciSinceKey], wantSince)
+	}
+	if positions[ciRecheckKey] != ciRecheckPending {
+		t.Errorf("ci.recheck = %q, want %q", positions[ciRecheckKey], ciRecheckPending)
+	}
+	if got, ok := positions[ciWindowKey]; ok {
+		t.Errorf("ci.window after registration = %q, want absent", got)
+	}
+	if got, ok := positions[ciJudgedPositionKey]; ok {
+		t.Errorf("ci.judged after registration = %q, want absent", got)
+	}
+	row, err := loadPositionRow(f.DB, first.ID, string(SourceGitHub))
+	if err != nil {
+		t.Fatalf("loadPositionRow: %v", err)
+	}
+	if !row.exists {
+		t.Fatal("registration did not create the github position row")
+	}
+	wantCommentsSince := positions[commentsSinceKey]
+	wantCommentsBaseline := positions[commentsBaselineKey]
+	if wantCommentsSince == "" || wantCommentsBaseline == "" {
+		t.Fatalf("comment positions after registration = %q/%q, want set", wantCommentsSince, wantCommentsBaseline)
+	}
+
+	if err := f.DB.Exec(
+		`INSERT INTO external_issue_comments (project_id, comment_id, issue, created_at, seq)
+		 VALUES (?, 77, 7, ?, 1)`, first.ID, timeText(first.RegisteredAt),
+	).Error; err != nil {
+		t.Fatalf("insert external_issue_comments: %v", err)
+	}
+	insertCIHistoryRows(t, f.DB, first.ID, first.RegisteredAt)
+	positions[ciWindowKey] = timeText(f.Clock.Now())
+	positions[ciJudgedPositionKey] = "-"
+	positions["issues.since"] = "i"
+	encoded, err := encodePositions(positions)
+	if err != nil {
+		t.Fatalf("encode positions: %v", err)
+	}
+	if err := f.DB.Exec(
+		`UPDATE external_positions SET positions = ? WHERE project_id = ? AND source = ?`,
+		encoded, first.ID, string(SourceGitHub),
+	).Error; err != nil {
+		t.Fatalf("update positions: %v", err)
+	}
+	beforeRepeat, err := readPositionKeys(f.DB, first.ID)
+	if err != nil {
+		t.Fatalf("readPositionKeys before repeat: %v", err)
+	}
+	beforeCounts := countCIHistoryRows(t, f.DB, first.ID)
+
+	f.Clock.Advance(2 * time.Hour)
+	same, err := f.M.Register(ctx, clone, "")
+	if err != nil {
+		t.Fatalf("Register same target: %v", err)
+	}
+	if same.ID != first.ID {
+		t.Errorf("same target id = %d, want %d", same.ID, first.ID)
+	}
+	f.GitHub.Rename("example/ci-baseline", "example/ci-baseline-renamed")
+	renamed, err := f.M.Register(ctx, clone, "")
+	if err != nil {
+		t.Fatalf("Register renamed: %v", err)
+	}
+	if renamed.ID != first.ID {
+		t.Errorf("renamed id = %d, want %d", renamed.ID, first.ID)
+	}
+
+	afterRepeat, err := readPositionKeys(f.DB, first.ID)
+	if err != nil {
+		t.Fatalf("readPositionKeys after repeat: %v", err)
+	}
+	if !reflect.DeepEqual(afterRepeat, beforeRepeat) {
+		t.Errorf("positions changed after same-target registrations\nbefore: %v\nafter:  %v", beforeRepeat, afterRepeat)
+	}
+	if got := countCIHistoryRows(t, f.DB, first.ID); !reflect.DeepEqual(got, beforeCounts) {
+		t.Errorf("CI history rows changed after same-target registrations: got %v, want %v", got, beforeCounts)
+	}
+
+	f.Clock.Advance(3 * time.Hour)
+	targetAt := f.Clock.Now().UTC()
+	changed, err := f.M.Register(ctx, clone, "release")
+	if err != nil {
+		t.Fatalf("Register changed target: %v", err)
+	}
+	if changed.ID != first.ID || changed.Target != "release" {
+		t.Errorf("changed project = %+v, want id %d target release", changed, first.ID)
+	}
+	positions, err = readPositionKeys(f.DB, first.ID)
+	if err != nil {
+		t.Fatalf("readPositionKeys after target change: %v", err)
+	}
+	if positions[ciBaselineKey] != timeText(targetAt) {
+		t.Errorf("ci.baseline after target change = %q, want %q", positions[ciBaselineKey], timeText(targetAt))
+	}
+	if positions[ciSinceKey] != timeText(targetAt.Add(-ciBaselineSpan)) {
+		t.Errorf("ci.since after target change = %q, want %q", positions[ciSinceKey], timeText(targetAt.Add(-ciBaselineSpan)))
+	}
+	if positions[ciRecheckKey] != ciRecheckPending {
+		t.Errorf("ci.recheck after target change = %q, want %q", positions[ciRecheckKey], ciRecheckPending)
+	}
+	for _, key := range []string{ciWindowKey, ciJudgedPositionKey} {
+		if got, ok := positions[key]; ok {
+			t.Errorf("%s after target change = %q, want absent", key, got)
+		}
+	}
+	if positions[commentsSinceKey] != wantCommentsSince || positions[commentsBaselineKey] != wantCommentsBaseline {
+		t.Errorf("comment positions after target change = %q/%q, want %q/%q",
+			positions[commentsSinceKey], positions[commentsBaselineKey], wantCommentsSince, wantCommentsBaseline)
+	}
+	if positions["issues.since"] != "i" {
+		t.Errorf("issues.since after target change = %q, want i", positions["issues.since"])
+	}
+	if got := countCIHistoryRows(t, f.DB, first.ID); got["external_ci_attempts"] != 0 || got["external_ci_tracked"] != 0 || got["external_ci_carried"] != 0 {
+		t.Errorf("CI history rows after target change = %v, want all zero", got)
+	}
+	wantComments := []issueCommentRow{{ProjectID: first.ID, CommentID: 77, Issue: 7, CreatedAt: timeText(first.RegisteredAt), Seq: 1}}
+	if got := readIssueCommentRows(t, f.DB); !reflect.DeepEqual(got, wantComments) {
+		t.Errorf("external_issue_comments after target change = %+v, want %+v", got, wantComments)
+	}
+
+	t.Run("same target keeps absent github row", func(t *testing.T) {
+		m := openModule(t, Options{Clock: testclock.New(testSnapshotStart)})
+		id := addProject(t, m, Project{
+			Name: "example/no-github-row", Target: "main", Baseline: "base", RegisteredAt: testSnapshotStart,
+		}, "/clone")
+		var repoID int64
+		if err := m.db.Raw(`SELECT repo_id FROM projects WHERE id = ?`, id).Scan(&repoID).Error; err != nil {
+			t.Fatalf("read repo_id: %v", err)
+		}
+		if _, err := m.saveRegistration(t.Context(), registerJob{
+			repoID: repoID, fullName: "example/no-github-row", defaultBranch: "main",
+			tip: "tip", clone: "/clone", now: testSnapshotStart.Add(time.Hour),
+		}); err != nil {
+			t.Fatalf("saveRegistration: %v", err)
+		}
+		row, err := loadPositionRow(m.db, id, string(SourceGitHub))
+		if err != nil {
+			t.Fatalf("loadPositionRow: %v", err)
+		}
+		if row.exists {
+			t.Errorf("same-target registration created a github position row: %+v", row)
+		}
+	})
+}
+
 // TestRegisterConcurrent checks that two concurrent registrations of the same
 // repository return the same project ID.
 func TestRegisterConcurrent(t *testing.T) {
