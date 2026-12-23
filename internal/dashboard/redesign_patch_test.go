@@ -1207,6 +1207,139 @@ func TestRedesignRenderer(t *testing.T) {
 `)
 	})
 
+	t.Run("reused nodes gaining once listeners install runtime shims", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const makeScenario = (rootId, initialMode) => {
+    const root = makeRoot(rootId);
+    const store = patch.createUiStore();
+    const renderer = patch.createRenderer({ root: root, document: document, window: window });
+    const calls = [];
+    const shared = () => calls.push("shared");
+    const old = () => calls.push("old");
+    const view = {
+      key: rootId,
+      blocks(model) {
+        return [{
+          key: "main",
+          signature: patch.stableSignature({ version: model.version }),
+          build: () => {
+            const button = ui.h("button", {
+              type: "button",
+              class: "action",
+              "data-render-key": "action",
+            }, "Run");
+            if (model.version === "v1" && initialMode === "plain") {
+              button.addEventListener("click", old);
+            }
+            if (model.version === "v2") {
+              button.addEventListener("click", shared, { once: true });
+            }
+            return button;
+          },
+        }];
+      },
+    };
+    const context = { ui: store, locale: "en" };
+    eq(renderer.render(view, { version: "v1" }, context), { ok: true, changed: true }, rootId + ": v1");
+    const button = root.querySelector(".action");
+    eq(renderer.render(view, { version: "v2" }, context), { ok: true, changed: true }, rootId + ": v2");
+    check(root.querySelector(".action") === button, rootId + ": button reused");
+    return { root, button, calls, shared, old };
+  };
+
+  const removeNone = makeScenario("once-reuse-remove-none", "none");
+  removeNone.button.removeEventListener("click", removeNone.shared);
+  removeNone.button.click();
+  eq(removeNone.calls, [], "runtime remove drops once listener gained on listenerless reused node");
+  removeNone.root.remove();
+
+  const removePlain = makeScenario("once-reuse-remove-plain", "plain");
+  removePlain.button.removeEventListener("click", removePlain.shared);
+  removePlain.button.click();
+  eq(removePlain.calls, [], "runtime remove drops gained once listener and old listener on reused node");
+  removePlain.root.remove();
+
+  const duplicateNone = makeScenario("once-reuse-dup-none", "none");
+  duplicateNone.button.addEventListener("click", duplicateNone.shared, { once: true });
+  duplicateNone.button.addEventListener("click", duplicateNone.shared, { once: true });
+  duplicateNone.button.click();
+  duplicateNone.button.click();
+  eq(duplicateNone.calls, ["shared"], "runtime duplicate once add on reused listenerless node triggers once");
+  duplicateNone.root.remove();
+
+  const duplicatePlain = makeScenario("once-reuse-dup-plain", "plain");
+  duplicatePlain.button.addEventListener("click", duplicatePlain.shared, { once: true });
+  duplicatePlain.button.click();
+  duplicatePlain.button.click();
+  eq(duplicatePlain.calls, ["shared"], "runtime duplicate once add on reused plain node triggers once");
+  duplicatePlain.root.remove();
+`)
+	})
+
+	t.Run("listener reconcile keeps unaffected event groups in place", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const root = makeRoot("patch-cross-type-prepend");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  const calls = [];
+  const A = () => calls.push("A");
+  const C = () => calls.push("C");
+  const U = () => calls.push("U");
+  const view = {
+    key: "cross-type-prepend",
+    blocks(model) {
+      return [{
+        key: "main",
+        signature: patch.stableSignature({ version: model.version }),
+        build: () => {
+          const button = ui.h("button", {
+            type: "button",
+            class: "action",
+            "data-render-key": "action",
+          }, "Run");
+          if (model.version === "v1") {
+            button.addEventListener("click", A);
+          } else {
+            button.addEventListener("focus", C);
+            button.addEventListener("click", A);
+          }
+          return button;
+        },
+      }];
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  eq(renderer.render(view, { version: "v1" }, context), { ok: true, changed: true }, "prepend baseline");
+  const button = root.querySelector(".action");
+  button.addEventListener("click", U);
+  button.click();
+  eq(calls, ["A", "U"], "prepend baseline keeps untracked click after A");
+  calls.length = 0;
+  const removed = [];
+  const originalRemove = EventTarget.prototype.removeEventListener;
+  EventTarget.prototype.removeEventListener = function(type, listener, options) {
+    if (this === button) {
+      removed.push(type);
+    }
+    return originalRemove.call(this, type, listener, options);
+  };
+  let result;
+  try {
+    result = renderer.render(view, { version: "v2" }, context);
+  } finally {
+    EventTarget.prototype.removeEventListener = originalRemove;
+  }
+  eq(result, { ok: true, changed: true }, "cross-type prepend commits");
+  check(root.querySelector(".action") === button, "cross-type prepend reuses button");
+  eq(removed, [], "cross-type prepend removes no unchanged click listener");
+  button.click();
+  eq(calls, ["A", "U"], "cross-type prepend preserves click A before untracked U");
+  button.dispatchEvent(new Event("focus"));
+  eq(calls, ["A", "U", "C"], "cross-type prepend adds the new focus listener");
+  root.remove();
+`)
+	})
+
 	t.Run("listener migration rolls back with failed commit", func(t *testing.T) {
 		evaluateRedesignPatchChecks(t, ctx, `
   const root = makeRoot("patch-listener-rollback");
@@ -1896,7 +2029,9 @@ func TestRedesignRenderer(t *testing.T) {
   const pagerCalls = [];
   const wrapFragment = (button) => {
     const fragment = document.createDocumentFragment();
-    fragment.appendChild(button);
+    const wrap = ui.h("div", { class: "fragment-wrap" });
+    wrap.appendChild(button);
+    fragment.appendChild(wrap);
     return fragment;
   };
   const view = {
@@ -1945,11 +2080,17 @@ func TestRedesignRenderer(t *testing.T) {
   rowTwo.click();
   eq(pagerCalls, ["v1:2"], "fragment pager row handler fires once");
 
+  const bodyWrap = bodyButton.parentElement;
+  const rowWrap = rowTwo.parentElement;
+  check(bodyWrap && bodyWrap.classList.contains("fragment-wrap"), "fragment disclosure button sits at depth two");
+  check(rowWrap && rowWrap.classList.contains("fragment-wrap"), "fragment pager row sits at depth two");
   eq(renderer.render(view, { version: "v2" }, context), { ok: true, changed: true }, "fragment rerender v2");
   const bodyButtonV2 = details.querySelector(".body-button");
   const rowTwoV2 = root.querySelector('[data-render-key="row:2"]');
   check(bodyButtonV2 !== bodyButton, "fragment disclosure body rebuilt on reuse");
   check(rowTwoV2 !== rowTwo, "fragment pager row rebuilt on reuse");
+  check(bodyButtonV2.parentElement !== bodyWrap, "fragment disclosure wrapper rebuilt on reuse");
+  check(rowTwoV2.parentElement !== rowWrap, "fragment pager wrapper rebuilt on reuse");
   bodyCalls.length = 0;
   pagerCalls.length = 0;
   bodyButtonV2.click();
@@ -2038,6 +2179,97 @@ func TestRedesignRenderer(t *testing.T) {
   eq(lateDuplicate.calls, ["shared"], "late duplicate once registration keeps callback identity");
   lateDuplicate.root.remove();
   runtime.root.remove();
+`)
+	})
+
+	t.Run("once capture matching and consumed runtime re-add", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const makeOnceView = (rootId, setup) => {
+    const root = makeRoot(rootId);
+    const store = patch.createUiStore();
+    const renderer = patch.createRenderer({ root: root, document: document, window: window });
+    const calls = [];
+    const view = {
+      key: rootId,
+      blocks(model) {
+        return [{
+          key: "main",
+          signature: patch.stableSignature({ version: model.version }),
+          build: () => {
+            const button = ui.h("button", {
+              type: "button",
+              class: "action",
+              "data-render-key": "action",
+            }, "Run");
+            setup(button, calls);
+            return button;
+          },
+        }];
+      },
+    };
+    eq(renderer.render(view, { version: "v1" }, { ui: store, locale: "en" }),
+      { ok: true, changed: true }, rootId + ": render");
+    return { root, button: root.querySelector(".action"), calls };
+  };
+
+  const mismatch = makeOnceView("once-capture-mismatch", (button, calls) => {
+    button.shared = () => calls.push("shared");
+    button.addEventListener("click", button.shared, { once: true, capture: true });
+    button.removeEventListener("click", button.shared);
+  });
+  mismatch.button.click();
+  mismatch.button.click();
+  eq(mismatch.calls, ["shared"], "default remove keeps a capture once listener and it fires once");
+  mismatch.root.remove();
+
+  const both = makeOnceView("once-capture-both", (button, calls) => {
+    const child = document.createElement("span");
+    child.className = "inner";
+    button.appendChild(child);
+    child.addEventListener("click", () => calls.push("child"));
+    const shared = () => calls.push("shared");
+    button.shared = shared;
+    button.addEventListener("click", shared, { once: true, capture: true });
+    button.addEventListener("click", shared, { once: true });
+    button.removeEventListener("click", shared);
+  });
+  both.button.querySelector(".inner").click();
+  eq(both.calls, ["shared", "child"], "default remove drops only the matching bubble once listener");
+  both.button.querySelector(".inner").click();
+  eq(both.calls, ["shared", "child", "child"], "remaining capture once listener is consumed after firing");
+  both.root.remove();
+
+  const captureRemoved = makeOnceView("once-capture-only-removed", (button, calls) => {
+    const child = document.createElement("span");
+    child.className = "inner";
+    button.appendChild(child);
+    child.addEventListener("click", () => calls.push("child"));
+    const shared = () => calls.push("shared");
+    button.shared = shared;
+    button.addEventListener("click", shared, { once: true, capture: true });
+    button.addEventListener("click", shared, { once: true });
+    button.removeEventListener("click", shared, true);
+  });
+  captureRemoved.button.querySelector(".inner").click();
+  eq(captureRemoved.calls, ["child", "shared"], "capture remove drops only the matching capture once listener");
+  captureRemoved.button.querySelector(".inner").click();
+  eq(captureRemoved.calls, ["child", "shared", "child"], "remaining bubble once listener is consumed after firing");
+  captureRemoved.root.remove();
+
+  const consumed = makeOnceView("once-consumed-readd", (button, calls) => {
+    button.shared = () => calls.push("shared");
+    button.addEventListener("click", button.shared, { once: true });
+  });
+  consumed.button.click();
+  consumed.button.click();
+  eq(consumed.calls, ["shared"], "once listener fires once before runtime re-add");
+  consumed.button.addEventListener("click", consumed.button.shared, { once: true });
+  consumed.button.addEventListener("click", consumed.button.shared, { once: true });
+  consumed.button.click();
+  eq(consumed.calls, ["shared", "shared"], "runtime re-add after consumption fires the same callback again once");
+  consumed.button.click();
+  eq(consumed.calls, ["shared", "shared"], "runtime re-added once listener stays consumed after one trigger");
+  consumed.root.remove();
 `)
 	})
 

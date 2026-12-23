@@ -300,13 +300,7 @@ main {
   padding: 16px 24px 72px;
 }
 
-@media (min-width: 1101px) and (max-width: 1200px) {
-  .status-time {
-    display: none;
-  }
-}
-
-@media (max-width: 1100px) {
+@media (max-width: 1200px) {
   .topbar {
     gap: 8px;
     min-height: 48px;
@@ -390,6 +384,11 @@ main {
 }
 
 @media (max-width: 900px) {
+  .topbar {
+    gap: 4px;
+    padding: 4px 8px;
+  }
+
   .views .nav-link {
     padding: 0 3px;
   }
@@ -446,10 +445,21 @@ main {
   }
 }
 
+.nav-link-probe {
+  position: absolute;
+  left: 0;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 @media (max-width: 760px) {
   .topbar {
-    gap: 4px;
-    padding: 4px 8px;
+    gap: 2px;
+    padding: 4px 8px 28px;
+    min-height: 64px;
+    max-height: 64px;
+    border-bottom: 0;
   }
 
   .brand {
@@ -468,24 +478,114 @@ main {
     max-width: 220px;
   }
 
+  .project-only {
+    max-width: 28ch;
+    max-height: 32px;
+    padding: 1px 6px;
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-height: 1.15;
+    overflow-wrap: break-word;
+    white-space: normal;
+  }
+
+  .views {
+    gap: 0;
+  }
+
+  .views .nav-link {
+    gap: 1px;
+    min-width: 24px;
+    min-height: 32px;
+    padding: 0;
+    letter-spacing: -0.05em;
+  }
+
   .topbar-tools {
-    gap: 4px;
+    gap: 2px;
+  }
+
+  .status-line {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 6px;
+    min-width: 0;
+    height: 28px;
+    padding: 0 8px;
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  .status {
+    display: -webkit-box;
+    flex: 0 1 auto;
+    max-width: 100%;
+    max-height: 27px;
+    padding: 0;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font-size: 12px;
+    line-height: 1;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
+  .status[data-state="stale"],
+  .status[data-state="unknown-project"],
+  .status[data-state="incomplete"] {
+    padding: 0 8px;
+  }
+
+  .status-time {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    border: 0;
+    white-space: nowrap;
+  }
+
+  .refresh-controls {
+    flex-direction: row;
+    gap: 1px;
   }
 
   .tool {
-    padding: 0 5px;
+    min-width: 24px;
+    min-height: 32px;
+    padding: 0;
+    gap: 0;
+  }
+
+  .segmented {
+    padding: 0;
   }
 
   .seg,
   .language .seg {
-    padding: 0 4px;
+    min-width: 24px;
+    min-height: 32px;
+    padding: 0 1px;
+    gap: 0;
   }
 }
 
 @media (max-width: 520px) {
   .topbar {
     gap: 1px;
-    padding: 4px 4px;
+    padding: 4px 4px 28px;
   }
 
   .projects {
@@ -518,11 +618,8 @@ main {
   .project-only {
     flex: 1 1 auto;
     max-width: 100%;
-    padding: 2px 2px;
+    padding: 1px 2px;
     border-radius: 8px;
-    line-height: 1.15;
-    overflow-wrap: break-word;
-    white-space: normal;
   }
 
   .project-select {
@@ -540,87 +637,7 @@ main {
     display: none;
   }
 
-  .views {
-    gap: 0;
-  }
-
-  .views .nav-link {
-    gap: 1px;
-    min-width: 24px;
-    min-height: 40px;
-    padding: 0;
-    letter-spacing: -0.05em;
-  }
-
-  .status-line {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    clip-path: inset(50%);
-    border: 0;
-    white-space: nowrap;
-  }
-
-  .refresh-controls {
-    flex-direction: row;
-    gap: 1px;
-  }
-
   .topbar-tools {
     gap: 1px;
-  }
-
-  .tool {
-    min-width: 24px;
-    min-height: 32px;
-    padding: 0;
-    gap: 0;
-  }
-
-  .tool-icon {
-    display: inline-flex;
-    width: 14px;
-    height: 14px;
-  }
-
-  .tool-icon-play {
-    display: none;
-  }
-
-  .tool[data-paused="true"] .tool-icon-pause {
-    display: none;
-  }
-
-  .tool[data-paused="true"] .tool-icon-play {
-    display: inline-flex;
-  }
-
-  .tool-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    clip-path: inset(50%);
-    border: 0;
-    white-space: nowrap;
-  }
-
-  .segmented {
-    padding: 0;
-  }
-
-  .seg,
-  .language .seg {
-    min-width: 24px;
-    min-height: 32px;
-    padding: 0 1px;
-    gap: 0;
   }
 }

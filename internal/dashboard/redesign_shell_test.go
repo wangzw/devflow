@@ -972,7 +972,7 @@ func advanceRedesignClock(t *testing.T, ctx context.Context, at *time.Time, d ti
 
 func assertRedesignShellHeaderWidths(t *testing.T, ctx context.Context) {
 	t.Helper()
-	assertRedesignRealHeaderLayout(t, ctx, []int{360, 400, 820, 1100, 1440})
+	assertRedesignRealHeaderLayout(t, ctx, []int{360, 400, 521, 760, 820, 1100, 1101, 1150, 1200, 1440})
 }
 
 func redesignStoredReloadAt(t *testing.T, ctx context.Context) string {
