@@ -2,6 +2,8 @@ package train
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/metrics"
 )
 
@@ -168,6 +171,130 @@ func readEventsCloseActorDone(actor *targetActor) {
 	default:
 		close(actor.done)
 	}
+}
+
+// readEventsConnectionGate opens connections on the same database file and
+// blocks acquisitions after blockAfter connections until released or the
+// acquisition context ends, so a test can observe the read boundary directly.
+type readEventsConnectionGate struct {
+	inner       driver.Driver
+	dsn         string
+	blockAfter  int
+	mu          sync.Mutex
+	opens       int
+	blockedOnce sync.Once
+	blocked     chan struct{}
+	release     chan struct{}
+	releaseOnce sync.Once
+}
+
+func (g *readEventsConnectionGate) Connect(ctx context.Context) (driver.Conn, error) {
+	g.mu.Lock()
+	g.opens++
+	open := g.opens
+	g.mu.Unlock()
+	if g.blockAfter > 0 && open > g.blockAfter {
+		g.blockedOnce.Do(func() { close(g.blocked) })
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-g.release:
+		}
+	}
+	return g.inner.Open(g.dsn)
+}
+
+func (g *readEventsConnectionGate) Driver() driver.Driver { return g.inner }
+
+func (g *readEventsConnectionGate) openCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.opens
+}
+
+func (g *readEventsConnectionGate) blockedStarted() bool {
+	select {
+	case <-g.blocked:
+		return true
+	default:
+		return false
+	}
+}
+
+func (g *readEventsConnectionGate) releaseConnections() {
+	g.releaseOnce.Do(func() { close(g.release) })
+}
+
+// readEventsControlledPool delegates ordinary queries to the original pool
+// while dbtx.Read's Connection path uses the gated pool.
+type readEventsControlledPool struct {
+	gorm.ConnPool
+	db *sql.DB
+}
+
+func (p *readEventsControlledPool) GetDBConn() (*sql.DB, error) { return p.db, nil }
+
+func readEventsInstallConnectionGate(t *testing.T, db *gorm.DB, blockAfter int) *readEventsConnectionGate {
+	t.Helper()
+	rows, err := db.Raw("SELECT file FROM pragma_database_list WHERE name = 'main'").Rows()
+	if err != nil {
+		t.Fatalf("reading database path: %v", err)
+	}
+	var file string
+	if rows.Next() {
+		if scanErr := rows.Scan(&file); scanErr != nil {
+			_ = rows.Close()
+			t.Fatalf("scanning database path: %v", scanErr)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		t.Fatalf("iterating database path: %v", err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("closing database path rows: %v", err)
+	}
+	if file == "" {
+		t.Fatal("main database has no file path")
+	}
+	base, err := sql.Open("sqlite", "")
+	if err != nil {
+		t.Fatalf("opening sqlite driver: %v", err)
+	}
+	inner := base.Driver()
+	if err := base.Close(); err != nil {
+		t.Fatalf("closing sqlite driver handle: %v", err)
+	}
+	gate := &readEventsConnectionGate{
+		inner:      inner,
+		dsn:        dbtx.DSN(file),
+		blockAfter: blockAfter,
+		blocked:    make(chan struct{}),
+		release:    make(chan struct{}),
+	}
+	pool := sql.OpenDB(gate)
+	pool.SetMaxIdleConns(0)
+	original := db.ConnPool
+	originalStatement := original
+	if db.Statement != nil && db.Statement.ConnPool != nil {
+		originalStatement = db.Statement.ConnPool
+	}
+	wrapped := &readEventsControlledPool{ConnPool: original, db: pool}
+	db.ConnPool = wrapped
+	if db.Statement != nil {
+		db.Statement.ConnPool = wrapped
+	}
+	t.Cleanup(func() {
+		gate.releaseConnections()
+		db.ConnPool = original
+		if db.Statement != nil {
+			db.Statement.ConnPool = originalStatement
+		}
+		if closeErr := pool.Close(); closeErr != nil {
+			t.Errorf("closing gated pool: %v", closeErr)
+		}
+	})
+	return gate
 }
 
 // readEventsArmCancelAfterRead cancels ctx once the next read transaction has
@@ -1144,6 +1271,67 @@ func TestReadEventsWaitActorStopFinalCheck(t *testing.T) {
 		eventsTestRequireBaseProblem(t, result.err)
 		if errors.Is(result.err, errActorStopped) {
 			t.Errorf("error = %v, want context problem not errActorStopped", result.err)
+		}
+	})
+
+	t.Run("caller cancel before final read skips connection", func(t *testing.T) {
+		env := newEventsTestEnv(t, nil)
+		gate := readEventsInstallConnectionGate(t, env.db, 3)
+		actor := readEventsInstallControlledActor(t, env)
+		ctx := &eventsTestCanceledContext{Context: context.Background()}
+		armCancel := readEventsArmCancelAfterRead(t, env.db, ctx)
+		ch := readEventsAsync(t, env.svc, ctx, EventsQuery{Target: "main", Wait: 30 * time.Second})
+		if d := env.clk.waitForAfter(t); d != 30*time.Second {
+			t.Fatalf("wait timer = %v, want 30s", d)
+		}
+		armCancel()
+		readEventsCloseActorDone(actor)
+		select {
+		case result := <-ch:
+			eventsTestRequireBaseProblem(t, result.err)
+			if errors.Is(result.err, errActorStopped) {
+				t.Errorf("error = %v, want context problem not errActorStopped", result.err)
+			}
+			if got := gate.openCount(); got != 3 {
+				t.Errorf("connections opened = %d, want 3 without a fresh read", got)
+			}
+			if gate.blockedStarted() {
+				t.Error("fresh read started after caller cancellation")
+			}
+		case <-gate.blocked:
+			t.Fatalf("fresh read started a connection after caller cancellation: opens=%d ctxErr=%v", gate.openCount(), ctx.Err())
+		case <-time.After(eventsTestHangTimeout):
+			t.Fatal("timed out waiting for canceled ReadEvents result")
+		}
+	})
+
+	t.Run("deadline expires while final read waits for connection", func(t *testing.T) {
+		env := newEventsTestEnv(t, nil)
+		gate := readEventsInstallConnectionGate(t, env.db, 3)
+		actor := readEventsInstallControlledActor(t, env)
+		ctx := newEventsTestDeadlineContext(context.Background())
+		ch := readEventsAsync(t, env.svc, ctx, EventsQuery{Target: "main", Wait: 30 * time.Second})
+		if d := env.clk.waitForAfter(t); d != 30*time.Second {
+			t.Fatalf("wait timer = %v, want 30s", d)
+		}
+		readEventsCloseActorDone(actor)
+		select {
+		case <-gate.blocked:
+		case <-time.After(eventsTestHangTimeout):
+			t.Fatal("timed out waiting for final read connection acquisition")
+		}
+		ctx.expire(context.DeadlineExceeded)
+		select {
+		case result := <-ch:
+			eventsTestRequireBaseProblem(t, result.err)
+			if errors.Is(result.err, errActorStopped) {
+				t.Errorf("error = %v, want context problem not errActorStopped", result.err)
+			}
+			if got := gate.openCount(); got != 4 {
+				t.Errorf("connections opened = %d, want 4 with the fresh read", got)
+			}
+		case <-time.After(eventsTestHangTimeout):
+			t.Fatal("ReadEvents ignored the caller deadline while the final read waited for a connection")
 		}
 	})
 
