@@ -274,6 +274,10 @@
             "description": "Segment base commit.",
             "type": "string"
           },
+          "blocked_by": {
+            "description": "What blocked the segment.",
+            "type": "string"
+          },
           "branch": {
             "description": "Segment branch name.",
             "type": "string"
@@ -282,6 +286,10 @@
             "description": "Actor that caused the event.",
             "type": "string"
           },
+          "capacity": {
+            "description": "Effective train capacity when checked.",
+            "type": "integer"
+          },
           "closed_at": {
             "description": "Breakage close time.",
             "format": "date-time",
@@ -289,6 +297,10 @@
           },
           "conclusion": {
             "description": "Run conclusion.",
+            "type": "string"
+          },
+          "detail": {
+            "description": "Blocker detail.",
             "type": "string"
           },
           "duration_seconds": {
@@ -363,6 +375,10 @@
           "next_base": {
             "description": "Next base after the event.",
             "type": "string"
+          },
+          "open": {
+            "description": "Open segments when capacity was checked.",
+            "type": "integer"
           },
           "previous_head": {
             "description": "Target head before an external change.",
