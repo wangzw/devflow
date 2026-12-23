@@ -74,8 +74,15 @@ func TestModuleDeclaration(t *testing.T) {
 	if !ok || migrations.FS == nil {
 		t.Fatalf("Resources[0] = %#v, want db.Migrations with a filesystem", m.Resources[0])
 	}
-	if _, err := fs.Stat(migrations.FS, "sqlite/0001_projects.sql"); err != nil {
-		t.Errorf("migration file is missing: %v", err)
+	for _, name := range []string{
+		"sqlite/0001_projects.sql",
+		"sqlite/0002_observation.sql",
+		"sqlite/0003_issue_metadata.sql",
+		"sqlite/0004_external_issue_comments.sql",
+	} {
+		if _, err := fs.Stat(migrations.FS, name); err != nil {
+			t.Errorf("migration file %s is missing: %v", name, err)
+		}
 	}
 
 	clk := testclock.New(testModuleNow)
@@ -94,15 +101,17 @@ func TestModuleDeclaration(t *testing.T) {
 	}
 }
 
-// TestModuleTables checks that the migration creates projects and clones with
-// the expected columns, primary keys and constraints.
+// TestModuleTables checks that the migration creates projects, clones and
+// external_issue_comments with the expected columns, primary keys and
+// constraints.
 func TestModuleTables(t *testing.T) {
 	t.Parallel()
 
 	m := newTestModule(t)
 	want := map[string][]string{
-		"projects": {"id", "repo_id", "name", "target", "baseline", "clone", "registered_at"},
-		"clones":   {"project_id", "path", "registered_by_user"},
+		"projects":                {"id", "repo_id", "name", "target", "baseline", "clone", "registered_at"},
+		"clones":                  {"project_id", "path", "registered_by_user"},
+		"external_issue_comments": {"project_id", "comment_id", "issue", "created_at", "seq"},
 	}
 	for table, wantColumns := range want {
 		if !m.db.Migrator().HasTable(table) {
@@ -119,6 +128,9 @@ func TestModuleTables(t *testing.T) {
 	}
 	if got := testTablePrimaryKey(t, m.db, "clones"); !reflect.DeepEqual(got, []string{"project_id", "path"}) {
 		t.Errorf("primary key of clones = %v, want [project_id path]", got)
+	}
+	if got := testTablePrimaryKey(t, m.db, "external_issue_comments"); !reflect.DeepEqual(got, []string{"project_id", "comment_id"}) {
+		t.Errorf("primary key of external_issue_comments = %v, want [project_id comment_id]", got)
 	}
 }
 

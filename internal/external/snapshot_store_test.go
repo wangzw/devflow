@@ -83,12 +83,13 @@ var snapshotTables = []string{
 	"external_pull_requests",
 	"external_target_commits",
 	"external_target_ci",
+	"external_issue_comments",
 	"external_outages",
 	"external_changes",
 	"external_positions",
 }
 
-// TestSnapshotMigrations checks that the migration creates all nine tables with
+// TestSnapshotMigrations checks that the migration creates all ten tables with
 // their foreign keys, per-project uniqueness and non-reused change sequence.
 func TestSnapshotMigrations(t *testing.T) {
 	t.Parallel()
@@ -231,7 +232,12 @@ func TestSnapshotMigrationUpgrade(t *testing.T) {
 	if err := db.Raw(`SELECT file FROM db_migrations WHERE module = ? ORDER BY file`, ModuleName).Scan(&files).Error; err != nil {
 		t.Fatalf("read migration records: %v", err)
 	}
-	wantFiles := []string{"0001_projects.sql", "0002_observation.sql", "0003_issue_metadata.sql"}
+	wantFiles := []string{
+		"0001_projects.sql",
+		"0002_observation.sql",
+		"0003_issue_metadata.sql",
+		"0004_external_issue_comments.sql",
+	}
 	if !slices.Equal(files, wantFiles) {
 		t.Errorf("migration files = %v, want %v", files, wantFiles)
 	}
@@ -246,6 +252,655 @@ func TestSnapshotMigrationUpgrade(t *testing.T) {
 		42, timeText(testSnapshotStart),
 	).Error; err != nil {
 		t.Errorf("write into an upgraded table: %v", err)
+	}
+}
+
+func tableIndexColumns(t *testing.T, db *gorm.DB, table string) map[string][]string {
+	t.Helper()
+
+	rows, err := db.Raw(fmt.Sprintf(`PRAGMA index_list('%s')`, table)).Rows()
+	if err != nil {
+		t.Fatalf("index_list(%s): %v", table, err)
+	}
+	var names []string
+	for rows.Next() {
+		var (
+			seq     int
+			name    string
+			unique  int
+			origin  string
+			partial int
+		)
+		if err := rows.Scan(&seq, &name, &unique, &origin, &partial); err != nil {
+			_ = rows.Close()
+			t.Fatalf("scan index_list(%s): %v", table, err)
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		t.Fatalf("read index_list(%s): %v", table, err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("close index_list(%s): %v", table, err)
+	}
+
+	indexes := make(map[string][]string, len(names))
+	for _, name := range names {
+		info, err := db.Raw(fmt.Sprintf(`PRAGMA index_info('%s')`, name)).Rows()
+		if err != nil {
+			t.Fatalf("index_info(%s): %v", name, err)
+		}
+		var columns []string
+		for info.Next() {
+			var (
+				seqno  int
+				cid    int
+				column string
+			)
+			if err := info.Scan(&seqno, &cid, &column); err != nil {
+				_ = info.Close()
+				t.Fatalf("scan index_info(%s): %v", name, err)
+			}
+			columns = append(columns, column)
+		}
+		if err := info.Err(); err != nil {
+			_ = info.Close()
+			t.Fatalf("read index_info(%s): %v", name, err)
+		}
+		if err := info.Close(); err != nil {
+			t.Fatalf("close index_info(%s): %v", name, err)
+		}
+		indexes[name] = columns
+	}
+	return indexes
+}
+
+func assertExternalIssueCommentsForeignKey(t *testing.T, db *gorm.DB) {
+	t.Helper()
+
+	rows, err := db.Raw(`PRAGMA foreign_key_list('external_issue_comments')`).Rows()
+	if err != nil {
+		t.Fatalf("foreign_key_list(external_issue_comments): %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	found := false
+	for rows.Next() {
+		var (
+			id       int
+			seq      int
+			table    string
+			from     string
+			to       string
+			onUpdate string
+			onDelete string
+			match    string
+		)
+		if err := rows.Scan(&id, &seq, &table, &from, &to, &onUpdate, &onDelete, &match); err != nil {
+			t.Fatalf("scan foreign_key_list: %v", err)
+		}
+		if table == "projects" && from == "project_id" && to == "id" && strings.EqualFold(onDelete, "CASCADE") {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read foreign_key_list: %v", err)
+	}
+	if !found {
+		t.Error("external_issue_comments has no project_id foreign key to projects (id) ON DELETE CASCADE")
+	}
+}
+
+type issueCommentRow struct {
+	ProjectID ProjectID
+	CommentID int64
+	Issue     int64
+	CreatedAt string
+	Seq       int64
+}
+
+func readIssueCommentRows(t *testing.T, db *gorm.DB) []issueCommentRow {
+	t.Helper()
+
+	rows, err := db.Raw(
+		`SELECT project_id, comment_id, issue, COALESCE(created_at, ''), seq
+		 FROM external_issue_comments ORDER BY project_id, comment_id`,
+	).Rows()
+	if err != nil {
+		t.Fatalf("read external_issue_comments: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []issueCommentRow
+	for rows.Next() {
+		var row issueCommentRow
+		if err := rows.Scan(&row.ProjectID, &row.CommentID, &row.Issue, &row.CreatedAt, &row.Seq); err != nil {
+			t.Fatalf("scan external_issue_comments: %v", err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read external_issue_comments rows: %v", err)
+	}
+	return out
+}
+
+type storedChangeRow struct {
+	Seq       int64
+	ProjectID ProjectID
+	Kind      string
+	At        string
+	Data      string
+}
+
+func readStoredChangeRows(t *testing.T, db *gorm.DB) []storedChangeRow {
+	t.Helper()
+
+	rows, err := db.Raw(
+		`SELECT seq, project_id, kind, COALESCE(at, ''), data FROM external_changes ORDER BY seq`,
+	).Rows()
+	if err != nil {
+		t.Fatalf("read external_changes: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []storedChangeRow
+	for rows.Next() {
+		var row storedChangeRow
+		if err := rows.Scan(&row.Seq, &row.ProjectID, &row.Kind, &row.At, &row.Data); err != nil {
+			t.Fatalf("scan external_changes: %v", err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read external_changes rows: %v", err)
+	}
+	return out
+}
+
+// TestExternalIssueCommentsMigration checks the external_issue_comments table,
+// its constraints and cascade, the backfill and position key cleanup on
+// upgrade, migration idempotency and skipping recorded migrations.
+func TestExternalIssueCommentsMigration(t *testing.T) {
+	t.Parallel()
+
+	t.Run("schema and constraints", func(t *testing.T) {
+		t.Parallel()
+
+		m := openModule(t, Options{Clock: testclock.New(testSnapshotStart)})
+		wantColumns := []string{"project_id", "comment_id", "issue", "created_at", "seq"}
+		if got := testTableColumns(t, m.db, "external_issue_comments"); !slices.Equal(got, wantColumns) {
+			t.Errorf("external_issue_comments columns = %v, want %v", got, wantColumns)
+		}
+		wantPK := []string{"project_id", "comment_id"}
+		if got := testTablePrimaryKey(t, m.db, "external_issue_comments"); !slices.Equal(got, wantPK) {
+			t.Errorf("external_issue_comments primary key = %v, want %v", got, wantPK)
+		}
+		assertExternalIssueCommentsForeignKey(t, m.db)
+
+		indexes := tableIndexColumns(t, m.db, "external_issue_comments")
+		foundIssueIndex := false
+		for _, columns := range indexes {
+			if slices.Equal(columns, []string{"project_id", "issue", "seq"}) {
+				foundIssueIndex = true
+				break
+			}
+		}
+		if !foundIssueIndex {
+			t.Errorf("external_issue_comments indexes = %v, want (project_id, issue, seq)", indexes)
+		}
+
+		id := addProject(t, m, Project{
+			Name: "example/app", Target: "main", Baseline: "base", RegisteredAt: testSnapshotStart,
+		}, "/clone")
+		other := addProject(t, m, Project{
+			Name: "example/other", Target: "main", Baseline: "base", RegisteredAt: testSnapshotStart,
+		}, "/clone-other")
+		insert := func(project ProjectID, commentID, issue int64, seq int64) error {
+			return m.db.Exec(
+				`INSERT INTO external_issue_comments (project_id, comment_id, issue, created_at, seq)
+				 VALUES (?, ?, ?, ?, ?)`,
+				project, commentID, issue, timeText(testSnapshotStart), seq,
+			).Error
+		}
+		if err := insert(id, 100, 7, 1); err != nil {
+			t.Fatalf("insert comment: %v", err)
+		}
+		if err := insert(id, 100, 8, 2); err == nil {
+			t.Error("inserting a duplicate (project_id, comment_id) succeeded")
+		}
+		if err := insert(other, 100, 3, 3); err != nil {
+			t.Errorf("inserting the same comment_id in another project failed: %v", err)
+		}
+		if err := insert(ProjectID(9999), 101, 7, 4); err == nil {
+			t.Error("inserting a comment for a missing project succeeded")
+		}
+
+		if err := m.db.Exec(`DELETE FROM projects WHERE id = ?`, id).Error; err != nil {
+			t.Fatalf("delete project: %v", err)
+		}
+		var deletedCount, otherCount int
+		if err := m.db.Raw(`SELECT count(*) FROM external_issue_comments WHERE project_id = ?`, id).Scan(&deletedCount).Error; err != nil {
+			t.Fatalf("count deleted project comments: %v", err)
+		}
+		if err := m.db.Raw(`SELECT count(*) FROM external_issue_comments WHERE project_id = ?`, other).Scan(&otherCount).Error; err != nil {
+			t.Fatalf("count other project comments: %v", err)
+		}
+		if deletedCount != 0 || otherCount != 1 {
+			t.Errorf("comments after project delete = %d/%d, want 0/1", deletedCount, otherCount)
+		}
+	})
+
+	t.Run("upgrade", func(t *testing.T) {
+		t.Parallel()
+
+		files := fstest.MapFS{}
+		for _, name := range []string{"0001_projects.sql", "0002_observation.sql", "0003_issue_metadata.sql"} {
+			body, err := fs.ReadFile(migrationFiles, "migrations/sqlite/"+name)
+			if err != nil {
+				t.Fatalf("read %s: %v", name, err)
+			}
+			files["sqlite/"+name] = &fstest.MapFile{Data: body}
+		}
+		oldModule := core.Module{
+			Name:      ModuleName,
+			Resources: []any{speeddb.Migrations{FS: files}},
+		}
+		dir := t.TempDir()
+		first := &fixedTempDirTB{TB: t, dir: dir}
+		t.Cleanup(first.runCleanups)
+		firstDB := dbtest.Open(first, oldModule)
+		exec := func(db *gorm.DB, query string, args ...any) {
+			t.Helper()
+			if err := db.Exec(query, args...).Error; err != nil {
+				t.Fatalf("exec %q: %v", query, err)
+			}
+		}
+
+		exec(firstDB, `INSERT INTO projects (repo_id, name, target, baseline, clone, registered_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			42, "example/old", "main", "base", "/clone-old", timeText(testSnapshotStart))
+		exec(firstDB, `INSERT INTO projects (repo_id, name, target, baseline, clone, registered_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			43, "example/other", "main", "base", "/clone-other", timeText(testSnapshotStart))
+		var projectA, projectB ProjectID
+		if err := firstDB.Raw(`SELECT id FROM projects WHERE repo_id = ?`, 42).Scan(&projectA).Error; err != nil {
+			t.Fatalf("read project A id: %v", err)
+		}
+		if err := firstDB.Raw(`SELECT id FROM projects WHERE repo_id = ?`, 43).Scan(&projectB).Error; err != nil {
+			t.Fatalf("read project B id: %v", err)
+		}
+
+		exec(firstDB, `INSERT INTO external_issues (project_id, number, title, is_open, state_labels) VALUES (?, 7, 'old issue', 1, '[]')`, projectA)
+		exec(firstDB, `INSERT INTO external_target_commits (project_id, "commit", position, subject, author, seen_at) VALUES (?, 'c1', 1, 'subject', 'author', ?)`, projectA, timeText(testSnapshotStart))
+		exec(firstDB, `INSERT INTO external_target_ci (project_id, "commit", attempt, announced, "run", started_at, finished_at, result, failed, url, created_at)
+			VALUES (?, 'c1', 1, 0, 10, ?, NULL, 'none', '[]', 'https://example.test/run/10', ?)`,
+			projectA, timeText(testSnapshotStart), timeText(testSnapshotStart))
+
+		githubPositions := `{"comments.since":"2026-03-01T00:00:00Z","comments.processed":"{\"101\":\"2026-03-01T00:00:00Z\"}","issues.since":"2026-02-01T00:00:00Z","pulls.since":"2026-02-02T00:00:00Z","ci.since":"2026-02-03T00:00:00Z","ci.baseline":"2026-02-04T00:00:00Z","ci.window":"2026-02-05T00:00:00Z","ci.recheck":"pending","ci.judged":"-"}`
+		remotePositions := `{"remote.since":"r","comments.since":"2026-01-01T00:00:00Z"}`
+		clonePositions := `{"comments.processed":"{}","clone.since":"l"}`
+		exec(firstDB, `INSERT INTO external_positions
+			(project_id, source, read_at, failures, first_failure_at, positions, target_head, ci_failing, ci_failing_since)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			projectA, string(SourceGitHub), timeText(testSnapshotStart), 2, timeText(testSnapshotStart.Add(time.Hour)),
+			githubPositions, "tip-a", `{"commit":"c1"}`, timeText(testSnapshotStart.Add(time.Hour)))
+		exec(firstDB, `INSERT INTO external_positions
+			(project_id, source, read_at, failures, first_failure_at, positions, target_head, ci_failing, ci_failing_since)
+			VALUES (?, ?, ?, 0, NULL, ?, '', NULL, NULL)`,
+			projectA, string(SourceRemote), timeText(testSnapshotStart), remotePositions)
+		exec(firstDB, `INSERT INTO external_positions
+			(project_id, source, read_at, failures, first_failure_at, positions, target_head, ci_failing, ci_failing_since)
+			VALUES (?, ?, NULL, 0, NULL, ?, '', NULL, NULL)`,
+			projectA, string(SourceClone), clonePositions)
+		exec(firstDB, `INSERT INTO external_positions
+			(project_id, source, read_at, failures, first_failure_at, positions, target_head, ci_failing, ci_failing_since)
+			VALUES (?, ?, NULL, 0, NULL, ?, '', NULL, NULL)`,
+			projectB, string(SourceGitHub), "not json")
+
+		t1 := testSnapshotStart
+		t2 := t1.Add(time.Hour)
+		t3 := t2.Add(time.Hour)
+		t4 := t3.Add(time.Hour)
+		t5 := t4.Add(time.Hour)
+		t6 := t5.Add(time.Hour)
+		t7 := t6.Add(time.Hour)
+		t8 := t7.Add(time.Hour)
+		t9 := t8.Add(time.Hour)
+		t10 := t9.Add(time.Hour)
+		t11 := t10.Add(time.Hour)
+		insertChange := func(seq int64, project ProjectID, kind string, at time.Time, data string) {
+			exec(firstDB, `INSERT INTO external_changes (seq, project_id, kind, at, data) VALUES (?, ?, ?, ?, ?)`,
+				seq, project, kind, timeText(at), data)
+		}
+		const (
+			comment101Original = `{"issue":7,"comment_id":101,"author":"u","body":"original","url":"https://github.com/example/old/issues/7#issuecomment-101"}`
+			comment101Edited   = `{"issue":7,"comment_id":101,"author":"u","body":"edited","url":"https://github.com/example/old/issues/7#issuecomment-101"}`
+			comment102         = `{"issue":8,"comment_id":102,"author":"u","body":"two","url":"https://github.com/example/old/issues/8#issuecomment-102"}`
+			commentB           = `{"issue":3,"comment_id":101,"author":"u","body":"other","url":"https://github.com/example/other/issues/3#issuecomment-101"}`
+			comment105         = `{"issue":10,"comment_id":105,"author":"u","body":"five","url":"https://github.com/example/old/issues/10#issuecomment-105"}`
+		)
+		insertChange(100, projectA, ChangeIssueComment, t2, comment101Edited)
+		insertChange(90, projectA, ChangeIssueComment, t1, comment101Original)
+		insertChange(91, projectA, ChangeIssueComment, t3, comment102)
+		insertChange(92, projectA, ChangeIssueComment, t4, "{invalid")
+		insertChange(93, projectA, ChangeIssueComment, t5, `{"issue":9}`)
+		insertChange(94, projectA, ChangeIssueComment, t6, `{"comment_id":103}`)
+		insertChange(95, projectA, ChangeIssueComment, t7, `{"issue":9,"comment_id":null}`)
+		insertChange(96, projectA, ChangeIssueComment, t8, `{"issue":9,"comment_id":"104"}`)
+		insertChange(97, projectA, ChangeTargetMoved, t9, `{"issue":1,"comment_id":999}`)
+		insertChange(98, projectB, ChangeIssueComment, t10, commentB)
+		insertChange(99, projectA, ChangeIssueComment, t11, comment105)
+
+		beforeChanges := readStoredChangeRows(t, firstDB)
+		beforeGithub, err := loadPositionRow(firstDB, projectA, string(SourceGitHub))
+		if err != nil {
+			t.Fatalf("load before github positions: %v", err)
+		}
+		beforeRemote, err := loadPositionRow(firstDB, projectA, string(SourceRemote))
+		if err != nil {
+			t.Fatalf("load before remote positions: %v", err)
+		}
+		beforeClone, err := loadPositionRow(firstDB, projectA, string(SourceClone))
+		if err != nil {
+			t.Fatalf("load before clone positions: %v", err)
+		}
+		beforeBad, err := loadPositionRow(firstDB, projectB, string(SourceGitHub))
+		if err != nil {
+			t.Fatalf("load before bad positions: %v", err)
+		}
+		var beforePositionRows int
+		if err := firstDB.Raw(`SELECT count(*) FROM external_positions`).Scan(&beforePositionRows).Error; err != nil {
+			t.Fatalf("count before positions: %v", err)
+		}
+		first.runCleanups()
+
+		second := &fixedTempDirTB{TB: t, dir: dir}
+		t.Cleanup(second.runCleanups)
+		db := dbtest.Open(second, Module(Options{Clock: testclock.New(testSnapshotStart)}))
+
+		var filesAfter []string
+		if err := db.Raw(`SELECT file FROM db_migrations WHERE module = ? ORDER BY file`, ModuleName).Scan(&filesAfter).Error; err != nil {
+			t.Fatalf("read migration records: %v", err)
+		}
+		wantFiles := []string{
+			"0001_projects.sql",
+			"0002_observation.sql",
+			"0003_issue_metadata.sql",
+			"0004_external_issue_comments.sql",
+		}
+		if !slices.Equal(filesAfter, wantFiles) {
+			t.Errorf("migration files = %v, want %v", filesAfter, wantFiles)
+		}
+
+		wantComments := []issueCommentRow{
+			{ProjectID: projectA, CommentID: 101, Issue: 7, CreatedAt: timeText(t1), Seq: 90},
+			{ProjectID: projectA, CommentID: 102, Issue: 8, CreatedAt: timeText(t3), Seq: 91},
+			{ProjectID: projectA, CommentID: 105, Issue: 10, CreatedAt: timeText(t11), Seq: 99},
+			{ProjectID: projectB, CommentID: 101, Issue: 3, CreatedAt: timeText(t10), Seq: 98},
+		}
+		if got := readIssueCommentRows(t, db); !reflect.DeepEqual(got, wantComments) {
+			t.Errorf("backfilled comments = %+v, want %+v", got, wantComments)
+		}
+
+		afterGithub, err := loadPositionRow(db, projectA, string(SourceGitHub))
+		if err != nil {
+			t.Fatalf("load after github positions: %v", err)
+		}
+		if afterGithub.readAt != beforeGithub.readAt || afterGithub.failures != beforeGithub.failures ||
+			afterGithub.firstFailureAt != beforeGithub.firstFailureAt || afterGithub.targetHead != beforeGithub.targetHead ||
+			afterGithub.ciFailing != beforeGithub.ciFailing || afterGithub.ciFailingSince != beforeGithub.ciFailingSince {
+			t.Errorf("github position columns changed\nbefore: %+v\nafter:  %+v", beforeGithub, afterGithub)
+		}
+		githubKeys, err := decodePositions(afterGithub.positions)
+		if err != nil {
+			t.Fatalf("decode migrated github positions: %v", err)
+		}
+		wantGithubKeys := map[string]string{
+			"comments.since": "2026-03-01T00:00:00Z",
+			"issues.since":   "2026-02-01T00:00:00Z",
+			"pulls.since":    "2026-02-02T00:00:00Z",
+			"ci.since":       "2026-02-03T00:00:00Z",
+			"ci.baseline":    "2026-02-04T00:00:00Z",
+			"ci.window":      "2026-02-05T00:00:00Z",
+			"ci.recheck":     "pending",
+			"ci.judged":      "-",
+		}
+		if !reflect.DeepEqual(githubKeys, wantGithubKeys) {
+			t.Errorf("github positions after upgrade = %v, want %v", githubKeys, wantGithubKeys)
+		}
+
+		afterRemote, err := loadPositionRow(db, projectA, string(SourceRemote))
+		if err != nil {
+			t.Fatalf("load after remote positions: %v", err)
+		}
+		if afterRemote.positions != beforeRemote.positions {
+			t.Errorf("remote positions changed from %q to %q", beforeRemote.positions, afterRemote.positions)
+		}
+
+		afterClone, err := loadPositionRow(db, projectA, string(SourceClone))
+		if err != nil {
+			t.Fatalf("load after clone positions: %v", err)
+		}
+		if afterClone.positions == beforeClone.positions || afterClone.positions == "" {
+			t.Errorf("clone positions were not cleaned: %q", afterClone.positions)
+		}
+		cloneKeys, err := decodePositions(afterClone.positions)
+		if err != nil {
+			t.Fatalf("decode migrated clone positions: %v", err)
+		}
+		if want := map[string]string{"clone.since": "l"}; !reflect.DeepEqual(cloneKeys, want) {
+			t.Errorf("clone positions after upgrade = %v, want %v", cloneKeys, want)
+		}
+
+		afterBad, err := loadPositionRow(db, projectB, string(SourceGitHub))
+		if err != nil {
+			t.Fatalf("load after bad positions: %v", err)
+		}
+		if afterBad.positions != beforeBad.positions || afterBad.positions != "not json" {
+			t.Errorf("invalid positions changed from %q to %q", beforeBad.positions, afterBad.positions)
+		}
+
+		var afterPositionRows int
+		if err := db.Raw(`SELECT count(*) FROM external_positions`).Scan(&afterPositionRows).Error; err != nil {
+			t.Fatalf("count after positions: %v", err)
+		}
+		if afterPositionRows != beforePositionRows {
+			t.Errorf("external_positions rows = %d, want %d", afterPositionRows, beforePositionRows)
+		}
+
+		if got := readStoredChangeRows(t, db); !reflect.DeepEqual(got, beforeChanges) {
+			t.Errorf("external_changes changed\nbefore: %+v\nafter:  %+v", beforeChanges, got)
+		}
+		var (
+			title, issueType string
+			createdIsNull    int
+		)
+		if err := db.Raw(
+			`SELECT title, type, created_at IS NULL FROM external_issues WHERE project_id = ? AND number = 7`, projectA,
+		).Row().Scan(&title, &issueType, &createdIsNull); err != nil {
+			t.Fatalf("read upgraded issue: %v", err)
+		}
+		if title != "old issue" || issueType != "" || createdIsNull != 1 {
+			t.Errorf("upgraded issue = %q/%q/%d, want old issue/empty/NULL", title, issueType, createdIsNull)
+		}
+		var subject string
+		if err := db.Raw(
+			`SELECT subject FROM external_target_commits WHERE project_id = ? AND "commit" = 'c1'`, projectA,
+		).Row().Scan(&subject); err != nil {
+			t.Fatalf("read upgraded target commit: %v", err)
+		}
+		if subject != "subject" {
+			t.Errorf("target commit subject = %q, want subject", subject)
+		}
+		var (
+			run, announced int64
+			finishedIsNull int
+		)
+		if err := db.Raw(
+			`SELECT "run", announced, finished_at IS NULL FROM external_target_ci WHERE project_id = ? AND "commit" = 'c1'`, projectA,
+		).Row().Scan(&run, &announced, &finishedIsNull); err != nil {
+			t.Fatalf("read upgraded target CI: %v", err)
+		}
+		if run != 10 || announced != 0 || finishedIsNull != 1 {
+			t.Errorf("target CI = run %d announced %d finished null %d, want 10/0/1", run, announced, finishedIsNull)
+		}
+
+		body, err := fs.ReadFile(migrationFiles, "migrations/sqlite/0004_external_issue_comments.sql")
+		if err != nil {
+			t.Fatalf("read 0004 migration: %v", err)
+		}
+		if err := db.Exec(string(body)).Error; err != nil {
+			t.Fatalf("re-apply 0004 migration SQL: %v", err)
+		}
+		if got := readIssueCommentRows(t, db); !reflect.DeepEqual(got, wantComments) {
+			t.Errorf("comments after re-applying SQL = %+v, want %+v", got, wantComments)
+		}
+		if got := readStoredChangeRows(t, db); !reflect.DeepEqual(got, beforeChanges) {
+			t.Errorf("external_changes changed after re-applying SQL")
+		}
+
+		if err := db.Exec(
+			`DELETE FROM external_issue_comments WHERE project_id = ? AND comment_id = ?`, projectA, 102,
+		).Error; err != nil {
+			t.Fatalf("delete migrated comment: %v", err)
+		}
+		second.runCleanups()
+
+		third := &fixedTempDirTB{TB: t, dir: dir}
+		t.Cleanup(third.runCleanups)
+		db3 := dbtest.Open(third, Module(Options{Clock: testclock.New(testSnapshotStart)}))
+		var filesThird []string
+		if err := db3.Raw(`SELECT file FROM db_migrations WHERE module = ? ORDER BY file`, ModuleName).Scan(&filesThird).Error; err != nil {
+			t.Fatalf("read migration records on third open: %v", err)
+		}
+		if !slices.Equal(filesThird, wantFiles) {
+			t.Errorf("migration files on third open = %v, want %v", filesThird, wantFiles)
+		}
+		var recorded0004 int
+		if err := db3.Raw(
+			`SELECT count(*) FROM db_migrations WHERE module = ? AND file = ?`,
+			ModuleName, "0004_external_issue_comments.sql",
+		).Scan(&recorded0004).Error; err != nil {
+			t.Fatalf("count 0004 migration record: %v", err)
+		}
+		if recorded0004 != 1 {
+			t.Errorf("0004 migration records = %d, want 1", recorded0004)
+		}
+		wantAfterDelete := []issueCommentRow{wantComments[0], wantComments[2], wantComments[3]}
+		if got := readIssueCommentRows(t, db3); !reflect.DeepEqual(got, wantAfterDelete) {
+			t.Errorf("comments after third open = %+v, want %+v", got, wantAfterDelete)
+		}
+	})
+}
+
+// TestExternalIssueCommentsMigrationClearTarget checks that clearing the target
+// branch keeps external_issue_comments and comment position keys while
+// clearing target commits, CI snapshots and ci.* keys.
+func TestExternalIssueCommentsMigrationClearTarget(t *testing.T) {
+	t.Parallel()
+
+	m := openModule(t, Options{Clock: testclock.New(testSnapshotStart)})
+	id := addProject(t, m, Project{
+		Name: "example/app", Target: "main", Baseline: "base0", RegisteredAt: testSnapshotStart,
+	}, "/clone")
+	t1 := testSnapshotStart
+	t2 := t1.Add(time.Hour)
+	round := ciRound{
+		CIRound: CIRound{
+			Commit: "c1", Attempt: 1, StartedAt: t1, FinishedAt: t2,
+			Failed: []string{"test"}, URL: "https://example.test/1",
+		},
+		CreatedAt: t1,
+		Result:    "failed",
+	}
+	if err := m.db.Exec(
+		`INSERT INTO external_issue_comments (project_id, comment_id, issue, created_at, seq)
+		 VALUES (?, 500, 7, ?, 42)`,
+		id, timeText(t1),
+	).Error; err != nil {
+		t.Fatalf("insert comment row: %v", err)
+	}
+	snapshotWrite(t, m, id, func(w *snapshotWriter) error {
+		if err := w.PutTarget("tip", "base1", []TargetCommit{
+			{Commit: "c1", Subject: "subject", Author: "author", SeenAt: t1},
+		}); err != nil {
+			return err
+		}
+		if err := w.PutCIRounds([]ciRound{round}); err != nil {
+			return err
+		}
+		if err := w.SetCIFailing(&round.CIRound, t2); err != nil {
+			return err
+		}
+		positions := map[string]string{
+			"comments.since":    "2026-03-01T00:00:00Z",
+			"comments.baseline": "2026-03-02T00:00:00Z",
+			"issues.since":      "i",
+			"ci.since":          "c",
+			"ci.baseline":       "b",
+			"ci.window":         "w",
+			"ci.recheck":        "pending",
+			"ci.judged":         "-",
+		}
+		for key, value := range positions {
+			if err := w.SetPosition(key, value); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	if err := dbtx.Write(t.Context(), m.db, func(tx *gorm.DB) error {
+		return m.clearTarget(tx, id)
+	}); err != nil {
+		t.Fatalf("clearTarget: %v", err)
+	}
+
+	wantComments := []issueCommentRow{{ProjectID: id, CommentID: 500, Issue: 7, CreatedAt: timeText(t1), Seq: 42}}
+	if got := readIssueCommentRows(t, m.db); !reflect.DeepEqual(got, wantComments) {
+		t.Errorf("comments after clearTarget = %+v, want %+v", got, wantComments)
+	}
+	positions, err := readPositionKeys(m.db, id)
+	if err != nil {
+		t.Fatalf("readPositionKeys: %v", err)
+	}
+	for key, value := range map[string]string{
+		"comments.since":    "2026-03-01T00:00:00Z",
+		"comments.baseline": "2026-03-02T00:00:00Z",
+		"issues.since":      "i",
+	} {
+		if positions[key] != value {
+			t.Errorf("position %s = %q after clearTarget, want %q", key, positions[key], value)
+		}
+	}
+	for key := range positions {
+		if strings.HasPrefix(key, "ci.") {
+			t.Errorf("position %s = %q after clearTarget, want removed", key, positions[key])
+		}
+	}
+	commits, err := m.TargetCommits(m.db, id)
+	if err != nil {
+		t.Fatalf("TargetCommits: %v", err)
+	}
+	if commits == nil || len(commits) != 0 {
+		t.Errorf("TargetCommits after clearTarget = %#v, want empty", commits)
+	}
+	head, err := m.targetHead(m.db, id)
+	if err != nil || head != "" {
+		t.Errorf("targetHead after clearTarget = %q, %v; want empty", head, err)
+	}
+	facts, err := m.Facts(m.db, id)
+	if err != nil {
+		t.Fatalf("Facts: %v", err)
+	}
+	if facts.TargetHead != "" || facts.CI != nil || facts.CIFailure != nil || !facts.CIFailingSince.IsZero() {
+		t.Errorf("target facts after clearTarget = %+v", facts)
+	}
+	var rounds []ciRound
+	snapshotWrite(t, m, id, func(w *snapshotWriter) error {
+		var readErr error
+		rounds, readErr = w.CIRounds()
+		return readErr
+	})
+	if rounds == nil || len(rounds) != 0 {
+		t.Errorf("CIRounds after clearTarget = %#v, want empty", rounds)
 	}
 }
 
