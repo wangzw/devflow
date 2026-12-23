@@ -872,4 +872,606 @@ func TestRedesignRenderer(t *testing.T) {
   root.remove();
 `)
 	})
+	t.Run("keyed reorder commits and rolls back atomically", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const root = makeRoot("patch-reorder");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  let events = 0;
+  const onCommit = () => { events += 1; };
+  document.addEventListener("devflow:render-commit", onCommit);
+  const builds = { main: 0 };
+  const view = {
+    key: "reorder",
+    blocks(model) {
+      return [{
+        key: "main",
+        signature: patch.stableSignature({ order: model.order, labels: model.labels }),
+        build: () => {
+          builds.main += 1;
+          return ui.h("section", { class: "reorder" },
+            ui.h("ul", { class: "rows" },
+              model.order.map((id) => ui.h("li", { class: "row", "data-render-key": "row:" + id }, model.labels[id]))
+            )
+          );
+        },
+      }];
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  eq(renderer.render(view, { order: ["a", "b", "c"], labels: { a: "A", b: "B", c: "C" } }, context),
+    { ok: true, changed: true }, "reorder baseline");
+  const rowA = root.querySelector('[data-render-key="row:a"]');
+  const rowB = root.querySelector('[data-render-key="row:b"]');
+  const rowC = root.querySelector('[data-render-key="row:c"]');
+  const order = () => Array.from(root.querySelectorAll(".row")).map((node) => node.getAttribute("data-render-key"));
+  const labels = () => Array.from(root.querySelectorAll(".row")).map((node) => node.textContent);
+  eq(order(), ["row:a", "row:b", "row:c"], "initial row order");
+  eq(renderer.render(view, { order: ["c", "a", "b"], labels: { a: "A", b: "B", c: "C2" } }, context),
+    { ok: true, changed: true }, "reorder commit");
+  eq(builds.main, 2, "reorder rebuilds block once");
+  eq(events, 2, "reorder commit event");
+  eq(order(), ["row:c", "row:a", "row:b"], "keyed row order updated");
+  eq(labels(), ["C2", "A", "B"], "reordered labels follow nodes");
+  check(root.querySelector('[data-render-key="row:a"]') === rowA, "row a node reused");
+  check(root.querySelector('[data-render-key="row:b"]') === rowB, "row b node reused");
+  check(root.querySelector('[data-render-key="row:c"]') === rowC, "row c node reused");
+  const beforeOrder = order();
+  const beforeLabels = labels();
+  const beforeHTML = root.innerHTML;
+  const originalInsert = Node.prototype.insertBefore;
+  let inserted = 0;
+  Node.prototype.insertBefore = function(node, ref) {
+    inserted += 1;
+    if (inserted === 1) {
+      Node.prototype.insertBefore = originalInsert;
+      throw new Error("reorder failure");
+    }
+    return originalInsert.call(this, node, ref);
+  };
+  let failed;
+  try {
+    failed = renderer.render(view, { order: ["b", "c", "a"], labels: { a: "A2", b: "B2", c: "C2" } }, context);
+  } finally {
+    Node.prototype.insertBefore = originalInsert;
+  }
+  eq(failed.ok, false, "reorder failure reports failure");
+  eq(inserted, 1, "reorder failure injected once");
+  eq(order(), beforeOrder, "row order rolled back");
+  eq(labels(), beforeLabels, "reorder text rolled back");
+  eq(root.innerHTML, beforeHTML, "reorder markup rolled back");
+  check(root.querySelector('[data-render-key="row:a"]') === rowA, "row a survives rollback");
+  check(root.querySelector('[data-render-key="row:b"]') === rowB, "row b survives rollback");
+  check(root.querySelector('[data-render-key="row:c"]') === rowC, "row c survives rollback");
+  eq(events, 2, "failed reorder emits no commit");
+  eq(renderer.render(view, { order: ["b", "c", "a"], labels: { a: "A2", b: "B2", c: "C2" } }, context),
+    { ok: true, changed: true }, "reorder retry commits");
+  eq(order(), ["row:b", "row:c", "row:a"], "retry reorder order");
+  eq(labels(), ["B2", "C2", "A2"], "retry reorder labels");
+  eq(events, 3, "retry reorder commit event");
+  root.remove();
+  document.removeEventListener("devflow:render-commit", onCommit);
+`)
+	})
+
+	t.Run("block removal and null builds commit", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const root = makeRoot("patch-blocks");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  let events = 0;
+  const onCommit = () => { events += 1; };
+  document.addEventListener("devflow:render-commit", onCommit);
+  const builds = { a: 0, b: 0, c: 0, d: 0, e: 0 };
+  const view = {
+    key: "blocks",
+    blocks(model) {
+      const list = [];
+      list.push({
+        key: "a",
+        signature: patch.stableSignature({ fixed: true }),
+        build: () => {
+          builds.a += 1;
+          return ui.h("section", { class: "block a" },
+            ui.h("p", { "data-render-key": "text:a" }, model.aText));
+        },
+      });
+      if (!model.omitB) {
+        list.push({
+          key: "b",
+          signature: patch.stableSignature({ ver: model.bVersion, text: model.bText }),
+          build: () => {
+            builds.b += 1;
+            return ui.h("section", { class: "block b" },
+              ui.h("p", { "data-render-key": "text:b" }, model.bText));
+          },
+        });
+      }
+      list.push({
+        key: "c",
+        signature: patch.stableSignature({ ver: model.cVersion, text: model.cText }),
+        build: () => {
+          builds.c += 1;
+          return ui.h("section", { class: "block c" },
+            ui.h("p", { "data-render-key": "text:c" }, model.cText));
+        },
+      });
+      if (model.includeD) {
+        list.push({
+          key: "d",
+          signature: patch.stableSignature({ ver: model.dVersion, text: model.dText }),
+          build: () => {
+            builds.d += 1;
+            if (model.nullD) return null;
+            return ui.h("section", { class: "block d" },
+              ui.h("p", { "data-render-key": "text:d" }, model.dText));
+          },
+        });
+      }
+      if (model.includeE) {
+        list.push({
+          key: "e",
+          signature: patch.stableSignature({ ver: model.eVersion, text: model.eText }),
+          build: () => {
+            builds.e += 1;
+            if (model.nullE) return null;
+            return ui.h("section", { class: "block e" },
+              ui.h("p", { "data-render-key": "text:e" }, model.eText));
+          },
+        });
+      }
+      return list;
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  const blockKeys = () => Array.from(root.children).map((node) => node.getAttribute("data-block-key"));
+  const base = {
+    aText: "A", bText: "B", bVersion: 1, cText: "C", cVersion: 1,
+    dText: "D", dVersion: 1, eText: "E", eVersion: 1,
+  };
+  eq(renderer.render(view, base, context), { ok: true, changed: true }, "blocks baseline");
+  eq(events, 1, "blocks baseline event");
+  eq(blockKeys(), ["a", "b", "c"], "blocks baseline order");
+  const blockA = root.querySelector('[data-block-key="a"]');
+  const blockB = root.querySelector('[data-block-key="b"]');
+  const blockC = root.querySelector('[data-block-key="c"]');
+  const withoutB = { ...base, omitB: true };
+  eq(renderer.render(view, withoutB, context), { ok: true, changed: true }, "single block removal commits");
+  eq(blockKeys(), ["a", "c"], "removed block absent");
+  check(root.querySelector('[data-block-key="a"]') === blockA, "block a reused after removal");
+  check(root.querySelector('[data-block-key="c"]') === blockC, "block c reused after removal");
+  eq(root.querySelector('[data-block-key="b"]'), null, "removed block node detached");
+  eq(events, 2, "removal commit event");
+  eq(builds, { a: 1, b: 1, c: 1, d: 0, e: 0 }, "removal builds only missing blocks");
+  eq(renderer.render(view, withoutB, context), { ok: true, changed: false }, "repeated removal is unchanged");
+  eq(events, 2, "unchanged removal no event");
+  eq(renderer.render(view, base, context), { ok: true, changed: true }, "block reinstated");
+  eq(blockKeys(), ["a", "b", "c"], "reinstated block order");
+  const blockB2 = root.querySelector('[data-block-key="b"]');
+  check(blockB2 !== null && blockB2 !== blockB, "reinstated block is new");
+  eq(events, 3, "reinstall commit event");
+  const beforeRollback = root.innerHTML;
+  const rollbackModel = {
+    ...base,
+    bVersion: 2,
+    omitB: true,
+    cVersion: 2,
+    cText: "C2",
+    includeD: true,
+  };
+  const originalInsert = Node.prototype.insertBefore;
+  let insertCalls = 0;
+  Node.prototype.insertBefore = function(node, ref) {
+    insertCalls += 1;
+    if (insertCalls === 1) {
+      Node.prototype.insertBefore = originalInsert;
+      throw new Error("removal rollback failure");
+    }
+    return originalInsert.call(this, node, ref);
+  };
+  let failed;
+  try {
+    failed = renderer.render(view, rollbackModel, context);
+  } finally {
+    Node.prototype.insertBefore = originalInsert;
+  }
+  eq(failed.ok, false, "removal rollback failure reported");
+  eq(insertCalls, 1, "removal rollback failure injected once");
+  eq(blockKeys(), ["a", "b", "c"], "removed block restored on rollback");
+  eq(root.innerHTML, beforeRollback, "removal rollback restores markup");
+  check(root.querySelector('[data-block-key="a"]') === blockA, "block a kept after rollback");
+  check(root.querySelector('[data-block-key="b"]') === blockB2, "block b kept after rollback");
+  check(root.querySelector('[data-block-key="c"]') === blockC, "block c kept after rollback");
+  eq(events, 3, "failed removal emits no event");
+  eq(renderer.render(view, rollbackModel, context), { ok: true, changed: true }, "removal retry commits");
+  eq(blockKeys(), ["a", "c", "d"], "removal retry keeps remaining blocks");
+  check(root.querySelector('[data-block-key="a"]') === blockA, "block a reused on retry");
+  check(root.querySelector('[data-block-key="c"]') === blockC, "block c reused on retry");
+  eq(root.querySelector('[data-render-key="text:c"]').textContent, "C2", "retry updates changed block");
+  eq(root.querySelector('[data-render-key="text:d"]').textContent, "D", "retry inserts new block");
+  eq(events, 4, "retry removal commit event");
+  eq(builds, { a: 1, b: 2, c: 3, d: 2, e: 0 }, "removal retry build counts");
+  const nullModel = {
+    ...base,
+    omitB: true,
+    cVersion: 2,
+    cText: "C2",
+    includeD: true,
+    dVersion: 2,
+    dText: "D2",
+    nullD: true,
+    includeE: true,
+    nullE: true,
+  };
+  eq(renderer.render(view, nullModel, context), { ok: true, changed: true }, "null builds commit successfully");
+  eq(blockKeys(), ["a", "c"], "null build removes old block and adds none");
+  check(root.querySelector('[data-block-key="a"]') === blockA, "block a reused across null build");
+  check(root.querySelector('[data-block-key="c"]') === blockC, "block c reused across null build");
+  eq(root.querySelector('[data-block-key="d"]'), null, "null build old block removed");
+  eq(root.querySelector('[data-block-key="e"]'), null, "null build new block not inserted");
+  eq(events, 5, "null build commit event");
+  eq(builds, { a: 1, b: 2, c: 3, d: 3, e: 1 }, "null builds executed");
+  const observer = observe(root);
+  eq(renderer.render(view, nullModel, context), { ok: true, changed: false }, "null build signatures skipped next");
+  await observer.flush();
+  observer.stop();
+  eq(observer.records.length, 0, "null build unchanged render mutates nothing");
+  eq(events, 5, "null build unchanged render no event");
+  eq(builds, { a: 1, b: 2, c: 3, d: 3, e: 1 }, "null build unchanged render skips builds");
+  root.remove();
+  document.removeEventListener("devflow:render-commit", onCommit);
+`)
+	})
+
+	t.Run("reused nodes replace listeners after rerender", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const root = makeRoot("patch-listeners");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  const calls = [];
+  let builds = 0;
+  const view = {
+    key: "listeners",
+    blocks(model) {
+      return [{
+        key: "main",
+        signature: patch.stableSignature({ version: model.version, handler: model.handler }),
+        build: () => {
+          builds += 1;
+          const version = model.version;
+          const button = ui.h("button", {
+            type: "button",
+            class: "action",
+            "data-render-key": "action",
+            onclick: model.handler ? () => calls.push(version + ":click") : null,
+          }, "Run");
+          const direct = ui.h("button", { type: "button", class: "direct", "data-render-key": "direct" }, "Direct");
+          if (model.handler) {
+            direct.addEventListener("click", () => calls.push(version + ":direct"));
+          }
+          const input = ui.h("input", {
+            class: "field",
+            "data-render-key": "field",
+            oninput: model.handler ? () => calls.push(version + ":input") : null,
+          });
+          const select = ui.h("select", {
+            class: "choice",
+            "data-render-key": "choice",
+            onchange: model.handler ? () => calls.push(version + ":change") : null,
+          }, ui.h("option", { value: "x" }, "X"));
+          const keyarea = ui.h("div", {
+            class: "keyarea",
+            tabindex: "0",
+            "data-render-key": "keyarea",
+            onkeydown: model.handler ? () => calls.push(version + ":keydown") : null,
+          });
+          return ui.h("section", { class: "listeners" }, button, direct, input, select, keyarea);
+        },
+      }];
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  eq(renderer.render(view, { version: "v1", handler: true }, context), { ok: true, changed: true }, "listeners baseline");
+  const button = root.querySelector(".action");
+  const direct = root.querySelector(".direct");
+  const input = root.querySelector(".field");
+  const select = root.querySelector(".choice");
+  const keyarea = root.querySelector(".keyarea");
+  const fireAll = () => {
+    button.click();
+    direct.click();
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    keyarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  };
+  fireAll();
+  eq(calls, ["v1:click", "v1:direct", "v1:input", "v1:change", "v1:keydown"], "initial listeners fire");
+  calls.length = 0;
+  eq(renderer.render(view, { version: "v2", handler: true }, context), { ok: true, changed: true }, "listener rerender commits");
+  eq(builds, 2, "listener rerender builds block");
+  check(root.querySelector(".action") === button, "click node reused");
+  check(root.querySelector(".direct") === direct, "direct listener node reused");
+  check(root.querySelector(".field") === input, "input node reused");
+  check(root.querySelector(".choice") === select, "select node reused");
+  check(root.querySelector(".keyarea") === keyarea, "keydown node reused");
+  fireAll();
+  eq(calls, ["v2:click", "v2:direct", "v2:input", "v2:change", "v2:keydown"], "reused nodes fire only new handlers");
+  calls.length = 0;
+  eq(renderer.render(view, { version: "v3", handler: false }, context), { ok: true, changed: true }, "listener removal commits");
+  fireAll();
+  eq(calls, [], "removed listeners do not fire");
+  eq(renderer.render(view, { version: "v4", handler: true }, context), { ok: true, changed: true }, "listener reattach commits");
+  fireAll();
+  eq(calls, ["v4:click", "v4:direct", "v4:input", "v4:change", "v4:keydown"], "reattached listeners fire once");
+  root.remove();
+`)
+	})
+
+	t.Run("listener migration rolls back with failed commit", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const root = makeRoot("patch-listener-rollback");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  const calls = [];
+  let events = 0;
+  const onCommit = () => { events += 1; };
+  document.addEventListener("devflow:render-commit", onCommit);
+  const view = {
+    key: "listener-rollback",
+    blocks(model) {
+      return [{
+        key: "main",
+        signature: patch.stableSignature({ version: model.version, rows: model.rows }),
+        build: () => {
+          const version = model.version;
+          return ui.h("section", { class: "wrap" },
+            ui.h("button", {
+              type: "button",
+              class: "action",
+              "data-render-key": "action",
+              onclick: () => calls.push(version + ":click"),
+            }, "Run"),
+            ui.h("div", { class: "rows" },
+              model.rows.map((row) => ui.h("span", { "data-render-key": "row:" + row }, row)))
+          );
+        },
+      }];
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  eq(renderer.render(view, { version: "v1", rows: ["a"] }, context), { ok: true, changed: true }, "listener rollback baseline");
+  const button = root.querySelector(".action");
+  button.click();
+  eq(calls, ["v1:click"], "listener rollback baseline click");
+  calls.length = 0;
+  const beforeHTML = root.innerHTML;
+  const originalInsert = Node.prototype.insertBefore;
+  let insertCalls = 0;
+  Node.prototype.insertBefore = function(node, ref) {
+    insertCalls += 1;
+    if (insertCalls === 1) {
+      Node.prototype.insertBefore = originalInsert;
+      throw new Error("listener rollback failure");
+    }
+    return originalInsert.call(this, node, ref);
+  };
+  let failed;
+  try {
+    failed = renderer.render(view, { version: "v2", rows: ["a", "b"] }, context);
+  } finally {
+    Node.prototype.insertBefore = originalInsert;
+  }
+  eq(failed.ok, false, "listener rollback failure reported");
+  eq(insertCalls, 1, "listener rollback failure injected once");
+  eq(root.innerHTML, beforeHTML, "listener rollback restores markup");
+  check(root.querySelector(".action") === button, "button node kept after full rollback");
+  button.click();
+  eq(calls, ["v1:click"], "old listener restored after listener rollback");
+  calls.length = 0;
+  eq(events, 1, "failed listener render emits no commit");
+  eq(renderer.render(view, { version: "v2", rows: ["a", "b"] }, context), { ok: true, changed: true }, "listener retry commits");
+  eq(events, 2, "listener retry commit event");
+  button.click();
+  eq(calls, ["v2:click"], "retry activates new listener without duplicates");
+  root.remove();
+  document.removeEventListener("devflow:render-commit", onCommit);
+`)
+	})
+
+	t.Run("vars update and rollback use CSSOM custom properties", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const root = makeRoot("patch-vars");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  let events = 0;
+  const onCommit = () => { events += 1; };
+  document.addEventListener("devflow:render-commit", onCommit);
+  const builds = { bars: 0 };
+  const view = {
+    key: "vars",
+    blocks(model) {
+      return [{
+        key: "bars",
+        signature: patch.stableSignature({ tone: model.tone, segments: model.segments }),
+        build: () => {
+          builds.bars += 1;
+          return ui.h("section", { class: "bars", "data-tone": model.tone },
+            ui.h("div", { class: "segments" },
+              model.segments.map((seg) => ui.h("i", {
+                class: "segment",
+                "data-render-key": "seg:" + seg.id,
+                title: seg.title,
+                vars: seg.vars,
+              }))
+            )
+          );
+        },
+      }];
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  eq(renderer.render(view, {
+    tone: "idle",
+    segments: [
+      { id: "a", title: "A", vars: { "--share": "2", "--fill": "40%" } },
+      { id: "b", title: "B", vars: { "--share": "1" } },
+    ],
+  }, context), { ok: true, changed: true }, "vars baseline");
+  const segA = root.querySelector('[data-render-key="seg:a"]');
+  const segB = root.querySelector('[data-render-key="seg:b"]');
+  const segAStyle = segA.style;
+  const styleProto = Object.getPrototypeOf(segAStyle);
+  const originalSetProperty = styleProto.setProperty;
+  const originalRemoveProperty = styleProto.removeProperty;
+  const styleOps = [];
+  const setAttrStyleCalls = [];
+  const removeAttrStyleCalls = [];
+  const originalSetAttribute = Element.prototype.setAttribute;
+  const originalRemoveAttribute = Element.prototype.removeAttribute;
+  Element.prototype.setAttribute = function(name, value) {
+    if (name === "style") {
+      setAttrStyleCalls.push(value);
+      throw new Error("CSP blocked style attribute write");
+    }
+    return originalSetAttribute.call(this, name, value);
+  };
+  Element.prototype.removeAttribute = function(name) {
+    if (name === "style") {
+      removeAttrStyleCalls.push(name);
+      throw new Error("CSP blocked style attribute removal");
+    }
+    return originalRemoveAttribute.call(this, name);
+  };
+  styleProto.setProperty = function(name, value, priority) {
+    if (this === segAStyle) {
+      styleOps.push(["set", name, value]);
+    }
+    return originalSetProperty.call(this, name, value, priority);
+  };
+  styleProto.removeProperty = function(name) {
+    if (this === segAStyle) {
+      styleOps.push(["remove", name]);
+    }
+    return originalRemoveProperty.call(this, name);
+  };
+  let second;
+  try {
+    second = renderer.render(view, {
+      tone: "warn",
+      segments: [
+        { id: "a", title: "A2", vars: { "--share": "7", "--tone": "warn" } },
+        { id: "b", title: "B", vars: { "--share": "1" } },
+      ],
+    }, context);
+  } finally {
+    Element.prototype.setAttribute = originalSetAttribute;
+    Element.prototype.removeAttribute = originalRemoveAttribute;
+    styleProto.setProperty = originalSetProperty;
+    styleProto.removeProperty = originalRemoveProperty;
+  }
+  eq(second, { ok: true, changed: true }, "vars update commits");
+  eq(events, 2, "vars update commit event");
+  check(root.querySelector('[data-render-key="seg:a"]') === segA, "vars segment reused");
+  check(root.querySelector('[data-render-key="seg:b"]') === segB, "unchanged segment reused");
+  eq(segA.style.getPropertyValue("--share"), "7", "var updated via CSSOM");
+  eq(segA.style.getPropertyValue("--tone"), "warn", "new var added via CSSOM");
+  eq(segA.style.getPropertyValue("--fill"), "", "removed var cleared via CSSOM");
+  eq(segB.style.getPropertyValue("--share"), "1", "unchanged var intact");
+  eq(segA.getAttribute("title"), "A2", "non-style attribute updated");
+  eq(root.querySelector('[data-block-key="bars"]').getAttribute("data-tone"), "warn", "block attribute updated");
+  eq(setAttrStyleCalls, [], "no whole style attribute set");
+  eq(removeAttrStyleCalls, [], "no style attribute removal");
+  check(styleOps.some((op) => op[0] === "set" && op[1] === "--share" && op[2] === "7"), "setProperty called for changed var");
+  check(styleOps.some((op) => op[0] === "set" && op[1] === "--tone"), "setProperty called for added var");
+  check(styleOps.some((op) => op[0] === "remove" && op[1] === "--fill"), "removeProperty called for dropped var");
+  const beforeRollback = root.innerHTML;
+  const originalInsert = Node.prototype.insertBefore;
+  let insertCalls = 0;
+  Node.prototype.insertBefore = function(node, ref) {
+    insertCalls += 1;
+    if (insertCalls === 1) {
+      Node.prototype.insertBefore = originalInsert;
+      throw new Error("vars rollback failure");
+    }
+    return originalInsert.call(this, node, ref);
+  };
+  let failed;
+  try {
+    failed = renderer.render(view, {
+      tone: "critical",
+      segments: [
+        { id: "a", title: "A3", vars: { "--share": "9", "--fill": "50%" } },
+        { id: "b", title: "B", vars: { "--share": "1" } },
+        { id: "c", title: "C", vars: { "--share": "1" } },
+      ],
+    }, context);
+  } finally {
+    Node.prototype.insertBefore = originalInsert;
+  }
+  eq(failed.ok, false, "vars rollback failure reported");
+  eq(insertCalls, 1, "vars rollback failure injected once");
+  eq(events, 2, "failed vars render emits no commit");
+  eq(segA.style.getPropertyValue("--share"), "7", "share restored on rollback");
+  eq(segA.style.getPropertyValue("--tone"), "warn", "removed var restored on rollback");
+  eq(segA.style.getPropertyValue("--fill"), "", "added var removed on rollback");
+  eq(segA.getAttribute("title"), "A2", "title restored on rollback");
+  eq(root.querySelector('[data-render-key="seg:c"]'), null, "new segment absent after rollback");
+  eq(root.innerHTML, beforeRollback, "vars rollback restores markup");
+  const stableSegments = [
+    { id: "a", title: "A3", vars: { "--share": "9", "--fill": "50%" } },
+    { id: "b", title: "B", vars: { "--share": "1" } },
+    { id: "c", title: "C", vars: { "--share": "1" } },
+  ];
+  eq(renderer.render(view, { tone: "critical", segments: stableSegments }, context),
+    { ok: true, changed: true }, "vars retry commits");
+  eq(events, 3, "vars retry commit event");
+  eq(segA.style.getPropertyValue("--share"), "9", "retry updates share");
+  eq(segA.style.getPropertyValue("--fill"), "50%", "retry adds fill");
+  eq(segA.style.getPropertyValue("--tone"), "", "retry removes tone");
+  let failTone = true;
+  styleProto.setProperty = function(name, value, priority) {
+    if (failTone && this === segAStyle && name === "--tone") {
+      failTone = false;
+      throw new Error("injected CSSOM failure");
+    }
+    return originalSetProperty.call(this, name, value, priority);
+  };
+  let failedStyle;
+  try {
+    failedStyle = renderer.render(view, {
+      tone: "critical",
+      segments: [
+        { id: "a", title: "A4", vars: { "--share": "11", "--tone": "info" } },
+        { id: "b", title: "B", vars: { "--share": "1" } },
+        { id: "c", title: "C", vars: { "--share": "1" } },
+      ],
+    }, context);
+  } finally {
+    styleProto.setProperty = originalSetProperty;
+  }
+  eq(failedStyle.ok, false, "CSSOM failure returns failure");
+  eq(failTone, false, "CSSOM failure injected once");
+  eq(events, 3, "CSSOM failure emits no commit");
+  eq(segA.style.getPropertyValue("--share"), "9", "share restored after CSSOM failure");
+  eq(segA.style.getPropertyValue("--fill"), "50%", "fill restored after CSSOM failure");
+  eq(segA.style.getPropertyValue("--tone"), "", "tone not added after CSSOM failure");
+  eq(segA.getAttribute("title"), "A3", "title restored after CSSOM failure");
+  eq(renderer.render(view, {
+    tone: "critical",
+    segments: [
+      { id: "a", title: "A4", vars: { "--share": "11", "--tone": "info" } },
+      { id: "b", title: "B", vars: { "--share": "1" } },
+      { id: "c", title: "C", vars: { "--share": "1" } },
+    ],
+  }, context), { ok: true, changed: true }, "CSSOM failure retry commits");
+  eq(events, 4, "CSSOM retry commit event");
+  eq(segA.style.getPropertyValue("--share"), "11", "retry updates share after CSSOM failure");
+  eq(segA.style.getPropertyValue("--tone"), "info", "retry adds tone after CSSOM failure");
+  eq(segA.style.getPropertyValue("--fill"), "", "retry drops fill after CSSOM failure");
+  eq(segA.getAttribute("title"), "A4", "retry updates title after CSSOM failure");
+  root.remove();
+  document.removeEventListener("devflow:render-commit", onCommit);
+`)
+	})
+
 }
