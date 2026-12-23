@@ -221,7 +221,7 @@ observe 接口是公开的只读 `GET` 接口，不需要会话标识，与网�
 
 ### 回放页面
 
-回放页面在 `/replay/`，是同一个 webui 里的另一个页面文件。本任务组不改 `web/replay/`；新四视图页头的第五个 Replay 标签仍指向 `/replay/`，共享 token/base 可供未来回放重设计引用，但本次不应用到回放页面；回放页的语言切换由独立回放任务实现，允许暂时与主页面语言不一致。回放参数写在地址里，刷新页面和保存书签都不丢（REQ-replay-019）：`project` 写项目全名；`from` 和 `to` 写 RFC 3339 的时刻，不写时是此刻之前 24 小时到此刻（REQ-replay-002）。
+回放页面在 `/replay/`，是同一个 webui 里的另一个页面文件；不带斜杠的 `/replay` 由 webui 以 301 跳到 `/replay/`，查询串保留；页面仍以 `/replay/` 为地址，现有链接和书签不变。本任务组不改 `web/replay/`；新四视图页头的第五个 Replay 标签仍指向 `/replay/`，共享 token/base 可供未来回放重设计引用，但本次不应用到回放页面；回放页的语言切换由独立回放任务实现，允许暂时与主页面语言不一致。回放参数写在地址里，刷新页面和保存书签都不丢（REQ-replay-019）：`project` 写项目全名；`from` 和 `to` 写 RFC 3339 的时刻，不写时是此刻之前 24 小时到此刻（REQ-replay-002）。
 
 页面顶部有项目的选择，可选的项目取自数据接口的 `projects[]`；有时间段的选择，可以直接填起止时刻，也可以选最近一天、最近七天和最近 31 天。改了选择就改写地址，再重新读取。Dashboard 四视图页头有唯一的 Replay 第五标签，选定项目时带上项目；项目导航不再为每个项目重复生成回放链接。回放页面有回到主页面的链接，带上同一个项目（REQ-dashboard-033、REQ-replay-020）。
 
@@ -819,7 +819,7 @@ Merge train 不在这个事务里读取：浏览器在 Now 的 Merge train 面�
 | 没有收到遥测的会话 | 已实现 | `internal/dashboard/data.go`、`internal/dashboard/wire.go` |
 | 开着的等待记录 | 已实现 | `internal/dashboard/data.go`、`internal/dashboard/wire.go` |
 | 决定的来源和更正 | 已实现 | `internal/dashboard/wire.go`、`internal/dashboard/data.go` |
-| 回放页面 | 已实现 | `internal/dashboard/web/index.html`、`internal/dashboard/web/app.js`、`internal/dashboard/web/replay/`、`internal/host/replay_page.go` |
+| 回放页面 | 已实现 | `internal/dashboard/web/index.html`、`internal/dashboard/web/app.js`、`internal/dashboard/web/replay/`，入口由 speed webui 提供 |
 | 回放的数据接口和遥测明细接口 | 已实现 | `internal/dashboard/module.go`、`internal/dashboard/replay.go`、`internal/dashboard/replay_wire.go`、`internal/dashboard/replay_telemetry.go` |
 | 会话卡片的最近一次查询时间和唤醒状态（API 由 #729 提供） | 未实现 | —（页面在字段存在时显示、缺失时省略，测试覆盖存在和缺失两种输入） |
 | Agent anomalies 里认不出项目的搁置的变化（API 由 #729 提供） | 未实现 | —（页面在字段存在时显示、缺失时省略，测试覆盖存在和缺失两种输入） |
