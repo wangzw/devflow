@@ -2038,6 +2038,32 @@ func TestRegisterFailEachWrite(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Register initial target: %v", err)
 		}
+		positions, err := readPositionKeys(f.DB, first.ID)
+		if err != nil {
+			t.Fatalf("readPositionKeys: %v", err)
+		}
+		positions[ciWindowKey] = timeText(first.RegisteredAt.Add(time.Hour))
+		positions[ciJudgedPositionKey] = ciNoJudgedRoundValue
+		positions[ciRecheckKey] = "old-recheck"
+		encoded, err := encodePositions(positions)
+		if err != nil {
+			t.Fatalf("encode positions: %v", err)
+		}
+		if err = f.DB.Exec(
+			`UPDATE external_positions SET positions = ? WHERE project_id = ? AND source = ?`,
+			encoded, first.ID, string(SourceGitHub),
+		).Error; err != nil {
+			t.Fatalf("update positions: %v", err)
+		}
+		insertCIHistoryRows(t, f.DB, first.ID, first.RegisteredAt)
+		if err = f.DB.Exec(
+			`INSERT INTO external_issue_comments (project_id, comment_id, issue, created_at, seq)
+			 VALUES (?, 601, 7, ?, 3)`,
+			first.ID, timeText(first.RegisteredAt),
+		).Error; err != nil {
+			t.Fatalf("insert external_issue_comments: %v", err)
+		}
+		targetAt := f.Clock.Now().UTC()
 		do := func() error {
 			_, registerErr := f.M.Register(t.Context(), repo.Path(), "release")
 			return registerErr
@@ -2049,6 +2075,32 @@ func TestRegisterFailEachWrite(t *testing.T) {
 		}
 		if got.Target != "release" || got.Baseline != "release-tip" {
 			t.Errorf("project = %+v, want target release and baseline release-tip", got)
+		}
+		if counts := countCIHistoryRows(t, f.DB, first.ID); counts["external_ci_attempts"] != 0 ||
+			counts["external_ci_tracked"] != 0 || counts["external_ci_carried"] != 0 {
+			t.Errorf("CI history rows after target change = %v, want all zero", counts)
+		}
+		wantComments := []issueCommentRow{{ProjectID: first.ID, CommentID: 601, Issue: 7, CreatedAt: timeText(first.RegisteredAt), Seq: 3}}
+		if gotComments := readIssueCommentRows(t, f.DB); !reflect.DeepEqual(gotComments, wantComments) {
+			t.Errorf("external_issue_comments after target change = %+v, want %+v", gotComments, wantComments)
+		}
+		positions, err = readPositionKeys(f.DB, first.ID)
+		if err != nil {
+			t.Fatalf("readPositionKeys after target change: %v", err)
+		}
+		if positions[ciBaselineKey] != timeText(targetAt) {
+			t.Errorf("ci.baseline after target change = %q, want %q", positions[ciBaselineKey], timeText(targetAt))
+		}
+		if positions[ciSinceKey] != timeText(targetAt.Add(-ciBaselineSpan)) {
+			t.Errorf("ci.since after target change = %q, want %q", positions[ciSinceKey], timeText(targetAt.Add(-ciBaselineSpan)))
+		}
+		if positions[ciRecheckKey] != ciRecheckPending {
+			t.Errorf("ci.recheck after target change = %q, want %q", positions[ciRecheckKey], ciRecheckPending)
+		}
+		for _, key := range []string{ciWindowKey, ciJudgedPositionKey} {
+			if value, ok := positions[key]; ok {
+				t.Errorf("%s after target change = %q, want absent", key, value)
+			}
 		}
 	})
 
