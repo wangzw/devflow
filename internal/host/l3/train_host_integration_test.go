@@ -59,6 +59,7 @@ var trainIntegrationTrainTableNames = []string{
 	"train_failures",
 	"train_runs",
 	"train_segments",
+	"train_target_unavailable",
 	"train_targets",
 }
 
@@ -1653,8 +1654,8 @@ func TestTrainHostExistingBaselineDefaultStart(t *testing.T) {
 	f.waitStartupLock(t, f.Process().cmd.Process.Pid)
 	trainIntegrationAssertTrainTables(t, dbPath)
 	db := trainIntegrationOpenReadOnlyDB(t, dbPath)
-	if rows := trainIntegrationQueryInt(t, db, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 2 {
-		t.Errorf("default start train migration rows = %d, want 2", rows)
+	if rows := trainIntegrationQueryInt(t, db, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 3 {
+		t.Errorf("default start train migration rows = %d, want 3", rows)
 	}
 	enabledFingerprint, err := os.ReadFile(fingerprintPath)
 	if err != nil {
@@ -1915,8 +1916,8 @@ func TestTrainHostEnabledThenDisabledDormantSchema(t *testing.T) {
 	fingerprintPath := filepath.Join(f.dataDir, "schema.fingerprint")
 	trainIntegrationAssertTrainTables(t, dbPath)
 	db := trainIntegrationOpenReadOnlyDB(t, dbPath)
-	if rows := trainIntegrationQueryInt(t, db, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 2 {
-		t.Fatalf("enabled migrate train migration rows = %d, want 2", rows)
+	if rows := trainIntegrationQueryInt(t, db, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 3 {
+		t.Fatalf("enabled migrate train migration rows = %d, want 3", rows)
 	}
 	beforeFingerprint, err := os.ReadFile(fingerprintPath)
 	if err != nil {
@@ -1954,8 +1955,8 @@ func TestTrainHostEnabledThenDisabledDormantSchema(t *testing.T) {
 		t.Helper()
 		trainIntegrationAssertTrainTables(t, dbPath)
 		conn := trainIntegrationOpenReadOnlyDB(t, dbPath)
-		if rows := trainIntegrationQueryInt(t, conn, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 2 {
-			t.Errorf("%s train migration rows = %d, want retained 2", what, rows)
+		if rows := trainIntegrationQueryInt(t, conn, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 3 {
+			t.Errorf("%s train migration rows = %d, want retained 3", what, rows)
 		}
 		if rows := trainIntegrationQueryInt(t, conn,
 			"SELECT count(*) FROM train_targets WHERE repo = ? AND target = ?", trainIntegrationAlpha, "main",
