@@ -83,6 +83,7 @@ func canonicalSegment(row segmentRow) segmentRow {
 	row.AcceptedAt = utcTime(row.AcceptedAt)
 	row.Ended = utcTimePtr(row.Ended)
 	row.FailedAt = utcTimePtr(row.FailedAt)
+	row.VoidedAt = utcTimePtr(row.VoidedAt)
 	return row
 }
 
@@ -143,6 +144,7 @@ func (s *store) updateTarget(db *gorm.DB, row targetRow) error {
 		"paused_since":       timeValue(row.PausedSince),
 		"paused_reason":      row.PausedReason,
 		"updated":            row.Updated,
+		"at_capacity":        row.AtCapacity,
 	}
 	res := s.handle(db).Table("train_targets").
 		Where("repo = ? AND target = ?", row.Repo, row.Target).
@@ -266,24 +268,28 @@ func (s *store) updateSegment(db *gorm.DB, row segmentRow) error {
 	}
 	row = canonicalSegment(row)
 	updates := map[string]any{
-		"target":           row.Target,
-		"branch":           row.Branch,
-		"kind":             row.Kind,
-		"base":             row.Base,
-		"head":             row.Head,
-		"tag":              row.Tag,
-		"requested_by":     row.RequestedBy,
-		"state":            row.State,
-		"check_pr":         intValue(row.CheckPR),
-		"accepted_at":      row.AcceptedAt,
-		"ended":            timeValue(row.Ended),
-		"why":              row.Why,
-		"accepted_failure": row.AcceptedFailure,
-		"accept_reason":    row.AcceptReason,
-		"failed_at":        timeValue(row.FailedAt),
-		"diff_files":       row.DiffFiles,
-		"check_wait_count": row.CheckWaitCount,
-		"check_wait_names": row.CheckWaitNames,
+		"target":             row.Target,
+		"branch":             row.Branch,
+		"kind":               row.Kind,
+		"base":               row.Base,
+		"head":               row.Head,
+		"tag":                row.Tag,
+		"requested_by":       row.RequestedBy,
+		"state":              row.State,
+		"check_pr":           intValue(row.CheckPR),
+		"accepted_at":        row.AcceptedAt,
+		"ended":              timeValue(row.Ended),
+		"why":                row.Why,
+		"accepted_failure":   row.AcceptedFailure,
+		"accept_reason":      row.AcceptReason,
+		"failed_at":          timeValue(row.FailedAt),
+		"diff_files":         row.DiffFiles,
+		"check_wait_count":   row.CheckWaitCount,
+		"check_wait_names":   row.CheckWaitNames,
+		"session_id":         int64Value(row.SessionID),
+		"void_reason":        row.VoidReason,
+		"void_reason_detail": row.VoidReasonDetail,
+		"voided_at":          timeValue(row.VoidedAt),
 	}
 	res := s.handle(db).Table("train_segments").
 		Where("id = ? AND repo = ?", row.ID, row.Repo).

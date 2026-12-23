@@ -21,32 +21,37 @@ type targetRow struct {
 	PausedSince      *time.Time `gorm:"column:paused_since"`
 	PausedReason     string     `gorm:"column:paused_reason"`
 	Updated          time.Time  `gorm:"column:updated"`
+	AtCapacity       bool       `gorm:"column:at_capacity"`
 }
 
 // TableName returns the train_targets table name.
 func (targetRow) TableName() string { return "train_targets" }
 
 type segmentRow struct {
-	ID              int64      `gorm:"column:id;primaryKey;autoIncrement"`
-	Repo            string     `gorm:"column:repo"`
-	Target          string     `gorm:"column:target"`
-	Branch          string     `gorm:"column:branch"`
-	Kind            string     `gorm:"column:kind"`
-	Base            string     `gorm:"column:base"`
-	Head            string     `gorm:"column:head"`
-	Tag             string     `gorm:"column:tag"`
-	RequestedBy     string     `gorm:"column:requested_by"`
-	State           string     `gorm:"column:state"`
-	CheckPR         *int       `gorm:"column:check_pr"`
-	AcceptedAt      time.Time  `gorm:"column:accepted_at"`
-	Ended           *time.Time `gorm:"column:ended"`
-	Why             string     `gorm:"column:why"`
-	AcceptedFailure bool       `gorm:"column:accepted_failure"`
-	AcceptReason    string     `gorm:"column:accept_reason"`
-	FailedAt        *time.Time `gorm:"column:failed_at"`
-	DiffFiles       string     `gorm:"column:diff_files"`
-	CheckWaitCount  int        `gorm:"column:check_wait_count"`
-	CheckWaitNames  string     `gorm:"column:check_wait_names"`
+	ID               int64      `gorm:"column:id;primaryKey;autoIncrement"`
+	Repo             string     `gorm:"column:repo"`
+	Target           string     `gorm:"column:target"`
+	Branch           string     `gorm:"column:branch"`
+	Kind             string     `gorm:"column:kind"`
+	Base             string     `gorm:"column:base"`
+	Head             string     `gorm:"column:head"`
+	Tag              string     `gorm:"column:tag"`
+	RequestedBy      string     `gorm:"column:requested_by"`
+	State            string     `gorm:"column:state"`
+	CheckPR          *int       `gorm:"column:check_pr"`
+	AcceptedAt       time.Time  `gorm:"column:accepted_at"`
+	Ended            *time.Time `gorm:"column:ended"`
+	Why              string     `gorm:"column:why"`
+	AcceptedFailure  bool       `gorm:"column:accepted_failure"`
+	AcceptReason     string     `gorm:"column:accept_reason"`
+	FailedAt         *time.Time `gorm:"column:failed_at"`
+	DiffFiles        string     `gorm:"column:diff_files"`
+	CheckWaitCount   int        `gorm:"column:check_wait_count"`
+	CheckWaitNames   string     `gorm:"column:check_wait_names"`
+	SessionID        *int64     `gorm:"column:session_id"`
+	VoidReason       string     `gorm:"column:void_reason"`
+	VoidReasonDetail string     `gorm:"column:void_reason_detail"`
+	VoidedAt         *time.Time `gorm:"column:voided_at"`
 }
 
 // TableName returns the train_segments table name.
@@ -87,12 +92,16 @@ type actionRow struct {
 func (actionRow) TableName() string { return "train_actions" }
 
 type eventRow struct {
-	ID      int64     `gorm:"column:id;primaryKey;autoIncrement"`
-	Repo    string    `gorm:"column:repo"`
-	Target  string    `gorm:"column:target"`
-	At      time.Time `gorm:"column:at"`
-	Type    string    `gorm:"column:type"`
-	Payload string    `gorm:"column:payload"`
+	ID               int64     `gorm:"column:id;primaryKey;autoIncrement"`
+	Repo             string    `gorm:"column:repo"`
+	Target           string    `gorm:"column:target"`
+	At               time.Time `gorm:"column:at"`
+	Type             string    `gorm:"column:type"`
+	Payload          string    `gorm:"column:payload"`
+	SegmentBranch    string    `gorm:"column:segment_branch"`
+	SegmentHead      string    `gorm:"column:segment_head"`
+	SegmentSessionID *int64    `gorm:"column:segment_session_id"`
+	ActorSessionID   *int64    `gorm:"column:actor_session_id"`
 }
 
 // TableName returns the train_events table name.
