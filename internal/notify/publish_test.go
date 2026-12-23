@@ -360,6 +360,7 @@ func TestPublishAcceptsEveryEvent(t *testing.T) {
 		recipients.EventTaskUnitsEnded,
 		recipients.EventUnitEnded,
 		recipients.EventIssueComment,
+		recipients.EventIssueCommentsBefore,
 		recipients.EventPendingResolved,
 		recipients.EventTargetCIFailed,
 		recipients.EventTargetCIRecovered,
@@ -669,6 +670,72 @@ func TestPublishWithMetadata(t *testing.T) {
 	wantNormal := `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Landed"}}`
 	if row := f.noticeRow(t, normalNumber); row.Data != wantNormal {
 		t.Errorf("public Publish stored data = %s, want %s", row.Data, wantNormal)
+	}
+}
+
+// TestIssueCommentsBeforePublish checks the new summary event is accepted with
+// empty data, rejects non-empty data like other non-anomaly events, and saves
+// nothing when it has no recipients.
+func TestIssueCommentsBeforePublish(t *testing.T) {
+	t.Parallel()
+	f := newPublishFixture(t)
+	f.external.putProject(external.Project{ID: 2, Name: "example/app"})
+	f.ledger.putItem(ledger.Item{
+		ID: 12, Project: 2, Kind: ledger.KindUnit, Title: "Use default on truncation",
+		Issue: 41, Status: ledger.EventLanded,
+	})
+	at := time.Date(2026, 12, 17, 13, 30, 0, 0, time.UTC)
+	number, err := f.publish(t, Notice{
+		Project:    2,
+		Item:       12,
+		Event:      recipients.EventIssueCommentsBefore,
+		Text:       "Unit 12 (example/app#41 Use default on truncation) has earlier issue comments\n2 comments, latest at 2026-12-16T14:20:00+08:00",
+		Recipients: []session.SessionID{7},
+		At:         at,
+	})
+	if err != nil {
+		t.Fatalf("Publish(issue-comments-before): %v", err)
+	}
+	if number != 1 {
+		t.Fatalf("Publish returned number %d, want 1", number)
+	}
+	row := f.noticeRow(t, number)
+	if row.Event != recipients.EventIssueCommentsBefore {
+		t.Errorf("event = %q, want %q", row.Event, recipients.EventIssueCommentsBefore)
+	}
+	wantData := `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Landed"}}`
+	if row.Data != wantData {
+		t.Errorf("stored data = %s, want %s", row.Data, wantData)
+	}
+	if !row.At.Equal(at) {
+		t.Errorf("stored at = %v, want %v", row.At, at)
+	}
+
+	empty, err := f.publish(t, Notice{
+		Project: 2, Item: 12, Event: recipients.EventIssueCommentsBefore,
+		Text: "no recipients", At: at,
+	})
+	if err != nil {
+		t.Fatalf("Publish without recipients: %v", err)
+	}
+	if empty != 0 {
+		t.Errorf("Publish without recipients returned number %d, want 0", empty)
+	}
+
+	before := dbtest.Dump(t, f.db)
+	bad, err := f.publishAnyway(t, Notice{
+		Project: 2, Item: 12, Event: recipients.EventIssueCommentsBefore,
+		Text: "with data", Data: json.RawMessage(`{"delayed":true}`),
+		Recipients: []session.SessionID{7},
+	})
+	if err == nil {
+		t.Fatal("Publish(issue-comments-before) with data succeeded, want error")
+	}
+	if bad != 0 {
+		t.Errorf("rejected Publish returned number %d, want 0", bad)
+	}
+	if after := dbtest.Dump(t, f.db); after != before {
+		t.Errorf("rejected summary changed the database:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 }
 

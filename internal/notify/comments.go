@@ -137,6 +137,83 @@ func changeBindsIssue(c ledger.Change, project external.ProjectID, issue int) (b
 	return binding.Issue == issue, nil
 }
 
+// advanceIssueMark moves the issue mark to target unless a shelved issue
+// comment on the same issue lies earlier, excluding excludeSeq because a
+// retried comment still has its shelved row inside the retry transaction. It
+// never lowers or deletes an existing mark.
+func advanceIssueMark(tx *gorm.DB, ext external.Service, project external.ProjectID, issue int, target int64, excludeSeq int64) error {
+	if ext == nil {
+		return fmt.Errorf("notify: advance issue mark: external service is unavailable")
+	}
+	shelved, err := readShelved(tx)
+	if err != nil {
+		return err
+	}
+	var minShelved int64
+	var haveMin bool
+	for _, row := range shelved {
+		if row.Source != streamExternal || row.Seq == excludeSeq {
+			continue
+		}
+		ref, ok, err := resolveShelvedCommentRef(tx, ext, row.Seq)
+		if err != nil {
+			return err
+		}
+		if !ok || ref.project != project || ref.issue != issue {
+			continue
+		}
+		if !haveMin || row.Seq < minShelved {
+			minShelved = row.Seq
+			haveMin = true
+		}
+	}
+	if haveMin && target > minShelved-1 {
+		target = minShelved - 1
+	}
+	if target <= 0 {
+		return nil
+	}
+	existing, _, err := readIssueMark(tx, int64(project), issue)
+	if err != nil {
+		return err
+	}
+	if target <= existing {
+		return nil
+	}
+	return tx.Exec(
+		`INSERT INTO notify_issue_marks (project_id, issue, seq) VALUES (?, ?, ?)
+		ON CONFLICT(project_id, issue) DO UPDATE SET seq = excluded.seq`,
+		int64(project), issue, target,
+	).Error
+}
+
+type shelvedCommentRef struct {
+	project external.ProjectID
+	issue   int
+}
+
+func resolveShelvedCommentRef(tx *gorm.DB, ext external.Service, seq int64) (shelvedCommentRef, bool, error) {
+	changes, err := ext.Changes(tx, seq-1, 1)
+	if err != nil {
+		return shelvedCommentRef{}, false, fmt.Errorf("notify: resolve shelved external change %d: %w", seq, err)
+	}
+	if len(changes) == 0 {
+		return shelvedCommentRef{}, false, nil
+	}
+	c := changes[0]
+	if c.Seq != seq || c.Kind != external.ChangeIssueComment {
+		return shelvedCommentRef{}, false, nil
+	}
+	var data *external.IssueCommentData
+	if err := json.Unmarshal(c.Data, &data); err != nil {
+		return shelvedCommentRef{}, false, fmt.Errorf("notify: decode shelved issue comment change %d: %w", seq, err)
+	}
+	if data == nil {
+		return shelvedCommentRef{}, false, fmt.Errorf("notify: decode shelved issue comment change %d: null data", seq)
+	}
+	return shelvedCommentRef{project: c.ProjectID, issue: data.Issue}, true, nil
+}
+
 func decodeLedgerData[T any](raw json.RawMessage) (T, error) {
 	var out T
 	var value *T

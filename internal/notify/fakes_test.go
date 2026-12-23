@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -25,6 +26,22 @@ type handleCall struct {
 	handle *gorm.DB
 }
 
+type fakeIssueComment struct {
+	project   external.ProjectID
+	issue     int
+	seq       int64
+	createdAt time.Time
+}
+
+type issueCommentsQuery struct {
+	handle  *gorm.DB
+	project external.ProjectID
+	issue   int
+	after   int64
+	through int64
+	except  []int64
+}
+
 type fakeExternal struct {
 	external.Service
 
@@ -41,6 +58,10 @@ type fakeExternal struct {
 	handles      []handleCall
 	subscribers  map[int]chan struct{}
 	nextSub      int
+
+	issueComments      []fakeIssueComment
+	issueCommentsErr   error
+	issueCommentsCalls []issueCommentsQuery
 }
 
 func (f *fakeExternal) putProject(p external.Project) {
@@ -167,6 +188,64 @@ func (f *fakeExternal) Changes(handle *gorm.DB, after int64, limit int) ([]exter
 
 func (f *fakeExternal) CommentedIssues(*gorm.DB, int64) ([]external.IssueRef, error) {
 	return nil, nil
+}
+
+func (f *fakeExternal) putIssueComment(project external.ProjectID, issue int, seq int64, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.issueComments = append(f.issueComments, fakeIssueComment{
+		project: project, issue: issue, seq: seq, createdAt: at,
+	})
+}
+
+func (f *fakeExternal) setIssueCommentsErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.issueCommentsErr = err
+}
+
+func (f *fakeExternal) issueCommentsQueries() []issueCommentsQuery {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]issueCommentsQuery, len(f.issueCommentsCalls))
+	for i, q := range f.issueCommentsCalls {
+		q.except = append([]int64(nil), q.except...)
+		out[i] = q
+	}
+	return out
+}
+
+func (f *fakeExternal) IssueComments(handle *gorm.DB, id external.ProjectID, issue int, after, through int64, except []int64) (external.CommentCount, error) {
+	f.mu.Lock()
+	f.issueCommentsCalls = append(f.issueCommentsCalls, issueCommentsQuery{
+		handle: handle, project: id, issue: issue, after: after, through: through,
+		except: append([]int64(nil), except...),
+	})
+	f.recordHandleLocked("IssueComments", handle)
+	err := f.issueCommentsErr
+	records := append([]fakeIssueComment(nil), f.issueComments...)
+	f.mu.Unlock()
+	if err != nil {
+		return external.CommentCount{}, err
+	}
+	excluded := make(map[int64]struct{}, len(except))
+	for _, seq := range except {
+		excluded[seq] = struct{}{}
+	}
+	var out external.CommentCount
+	for _, rec := range records {
+		if rec.project != id || rec.issue != issue || rec.seq <= after || rec.seq > through {
+			continue
+		}
+		if _, skip := excluded[rec.seq]; skip {
+			continue
+		}
+		out.Count++
+		if rec.createdAt.After(out.Latest) {
+			out.Latest = rec.createdAt
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeExternal) Subscribe() <-chan struct{} {

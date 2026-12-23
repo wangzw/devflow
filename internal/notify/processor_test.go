@@ -3076,7 +3076,10 @@ func TestProcessorRetryRollbackDoesNotPublish(t *testing.T) {
 func TestProcessorRetryWithoutNotificationsDoesNotPublish(t *testing.T) {
 	e := newProcessorEnv(t)
 	base := e.base
-	e.led.putChange(ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated})
+	e.led.putChange(ledger.Change{
+		Seq: 1, At: base, Kind: ledger.ChangeItemUpdated,
+		Data: handleData(t, ledger.ItemUpdatedData{Fields: []string{"title"}}),
+	})
 	seedProcessorShelved(t, e.db, ShelvedChange{
 		Project:       0,
 		Source:        streamLedger,

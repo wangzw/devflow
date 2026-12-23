@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
@@ -14,8 +15,14 @@ import (
 type payload struct {
 	Dependency *ledger.DependencyData
 	Comment    *external.IssueCommentData
+	Earlier    *commentSummary
 	Failed     *external.TargetCIFailedData
 	Recovered  *external.TargetCIRecoveredData
+}
+
+type commentSummary struct {
+	Count  int
+	Latest time.Time
 }
 
 // FromLedger returns the notifications produced by a ledger change. A change
@@ -68,6 +75,19 @@ func FromExternal(c external.Change, f Facts) []Result {
 	default:
 		return out
 	}
+}
+
+// FromIssueCommentsBefore returns the summary notification for item after it
+// gained an issue with earlier comments. It uses the same recipients and body
+// rules as issue-comment. It returns an empty slice when count is not positive
+// or the item is missing.
+func FromIssueCommentsBefore(f Facts, count int, latest time.Time) []Result {
+	out := make([]Result, 0, 1)
+	if f.Item == nil || count <= 0 {
+		return out
+	}
+	return addResult(out, EventIssueCommentsBefore, []session.SessionID{f.Item.Owner}, 0, false,
+		payload{Earlier: &commentSummary{Count: count, Latest: latest}}, f)
 }
 
 func fromEventChange(c ledger.Change, f Facts) []Result {
