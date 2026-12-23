@@ -342,8 +342,8 @@ func TestEventBreakageClosedExternalFixedBySerialization(t *testing.T) {
 	var payloadFixed struct {
 		FixedBy json.RawMessage `json:"fixed_by"`
 	}
-	if err := json.Unmarshal(payloadRaw, &payloadFixed); err != nil {
-		t.Fatalf("decoding TargetBreakageClosedPayload fixed_by: %v", err)
+	if uerr := json.Unmarshal(payloadRaw, &payloadFixed); uerr != nil {
+		t.Fatalf("decoding TargetBreakageClosedPayload fixed_by: %v", uerr)
 	}
 	if got := string(payloadFixed.FixedBy); got != `{"segment_id":0,"head":"external-head"}` {
 		t.Errorf("payload fixed_by JSON = %s, want exact segment_id 0 object", got)
