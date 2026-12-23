@@ -879,7 +879,7 @@ train 配置位于顶层 `train.*`，由 [host](design-host.md) 统一解析、�
 保留期由 train 模块的一个项目级维护循环执行，周期为 `cleanup-interval`。每轮清理在独立事务里分批删除，每批最多 1000 行，避免长时间占用 SQLite 写锁；清理失败写日志并在下个周期重试，不改变合并列车状态。
 
 1. 删除 `ended` 早于 `now - history-retention` 的 `landed` 或 `voided` 合并段，并级联删除它们的 `runs`、`check_runs`、`failures`。
-2. 删除 `finished` 早于 `now - history-retention` 且 `status` 为 `done` 或 `failed` 的 `actions`；`pending` 动作永不删除。
+2. 删除 `finished` 早于 `now - history-retention` 且 `status` 为 `done` 或 `failed` 的 `actions`；`pending` 动作永不删除。例外：对仍处于未结束 `passed` 合并段的最近一条 `branch-protected` 失败 `land` 动作，即使超过保留期也保留，用于 `segment_blocked` 去重和状态显示；该合并段结束（落地或作废）后按正常保留期清理。
 3. 删除 `at` 早于 `now - event-retention` 的 `events`；同一事务里按 `repo`、`target` 汇总本批删除的最大事件 id，把每个受影响 target 的 `cleaned_event_id` 更新为原值与此 id 中较大的一个。
 4. 未落地合并段、它们关联的 `runs` 与 `check_runs`、`targets` 记录永不删除。备份文件由 host 的 `host.backup-keep` 单独清理。
 
