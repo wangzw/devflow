@@ -234,8 +234,10 @@ func TestClosedAnomaliesMappingAndDedupe(t *testing.T) {
 		t.Errorf("non-anomaly JSON = %s, must omit closed_anomalies", nonAnomalyJSON)
 	}
 	calls, lastTx, lastIDs := fake.snapshot()
-	if calls != 1 || lastTx != tx || !slices.Equal(lastIDs, []int64{2, 4, 7, 9}) {
-		t.Errorf("Closed call = (calls=%d, tx=%p, ids=%v), want (1, %p, [2 4 7 9])", calls, lastTx, lastIDs, tx)
+	sortedIDs := slices.Clone(lastIDs)
+	slices.Sort(sortedIDs)
+	if calls != 1 || lastTx != tx || !slices.Equal(sortedIDs, []int64{2, 4, 7, 9}) {
+		t.Errorf("Closed call = (calls=%d, tx=%p, ids=%v sorted=%v), want (1, %p, deduplicated set [2 4 7 9])", calls, lastTx, lastIDs, sortedIDs, tx)
 	}
 	if after := dbtest.Dump(t, f.db); after != before {
 		t.Errorf("readPage changed the database:\nbefore:\n%s\nafter:\n%s", before, after)

@@ -645,6 +645,53 @@ func TestEventsUsesOneWriteTransaction(t *testing.T) {
 	}
 }
 
+// TestEventsReadsRowsInsertedInRequireTransaction checks that maxNumber and
+// readPage see rows inserted through the write transaction returned by Require
+// instead of a separate connection.
+func TestEventsReadsRowsInsertedInRequireTransaction(t *testing.T) {
+	t.Parallel()
+	f := newEventsToolFixture(t)
+	f.setCaller(1, "engineer-1")
+	committed := f.seed(t, eventsToolSeed{Text: "committed", Recipients: []session.SessionID{1}})
+	const (
+		after  = int64(5)
+		target = int64(10)
+	)
+	if committed >= after {
+		t.Fatalf("committed notification number = %d, want below %d", committed, after)
+	}
+
+	var hookErr error
+	f.session.setRequireHook(func(_ context.Context, tx *gorm.DB) {
+		if hookErr != nil {
+			return
+		}
+		_, hookErr = insertPageRow(tx, pageInsert{
+			Number:     target,
+			Event:      recipients.EventUnitLanded,
+			Text:       "inserted in require",
+			Recipients: []session.SessionID{1},
+		}, f.clock.Now())
+	})
+
+	out := f.events(t, after)
+	if hookErr != nil {
+		t.Fatalf("insert notification in Require hook: %v", hookErr)
+	}
+	if got := eventsToolNumbers(out); !slices.Equal(got, []int64{target}) {
+		t.Fatalf("numbers = %v, want [%d] only; committed number %d must not be returned", got, target, committed)
+	}
+	if out.Last == nil || *out.Last != target {
+		t.Errorf("last = %v, want %d", out.Last, target)
+	}
+	if out.Notifications[0].Text != "inserted in require" {
+		t.Errorf("text = %q, want inserted in require", out.Notifications[0].Text)
+	}
+	if got := out.Notifications[0].Recipients; !slices.Equal(got, []string{"engineer-1"}) {
+		t.Errorf("recipients = %v, want [engineer-1]", got)
+	}
+}
+
 // TestEventsWoken checks that positive woken values do not change the
 // notification set, that woken=0 is treated as omitted under decision 578,
 // and that woken combines with after.

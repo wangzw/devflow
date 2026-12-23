@@ -178,6 +178,47 @@ func TestReadStatesReflectsCommittedRows(t *testing.T) {
 	}
 }
 
+// TestReadStatesReflectsEventsQuery checks that ReadStates sees the queried_at
+// written by a real notify.events query.
+func TestReadStatesReflectsEventsQuery(t *testing.T) {
+	t.Parallel()
+	f := newEventsToolFixture(t)
+	f.setCaller(1, "engineer-1")
+	f.session.setSessions(
+		session.Session{ID: 1, Name: "engineer-1"},
+		session.Session{ID: 2, Name: "architect"},
+	)
+	first := f.clock.Now()
+	f.events(t, 0)
+
+	states, err := f.mod.ReadStates(f.db)
+	if err != nil {
+		t.Fatalf("ReadStates after first query: %v", err)
+	}
+	bySession := readStatesBySession(t, states)
+	if len(bySession) != 2 {
+		t.Fatalf("ReadStates returned %d rows, want 2", len(bySession))
+	}
+	if state := bySession[1]; state.LastQueriedAt == nil || !state.LastQueriedAt.Equal(first) {
+		t.Errorf("session 1 LastQueriedAt = %v, want queried_at %v from notify.events", state.LastQueriedAt, first)
+	}
+	if state := bySession[2]; state.LastQueriedAt != nil {
+		t.Errorf("session 2 LastQueriedAt = %v, want nil", *state.LastQueriedAt)
+	}
+
+	f.clock.Advance(5 * time.Minute)
+	second := f.clock.Now()
+	f.events(t, 0)
+	states, err = f.mod.ReadStates(f.db)
+	if err != nil {
+		t.Fatalf("ReadStates after second query: %v", err)
+	}
+	bySession = readStatesBySession(t, states)
+	if state := bySession[1]; state.LastQueriedAt == nil || !state.LastQueriedAt.Equal(second) {
+		t.Errorf("session 1 LastQueriedAt after second query = %v, want %v", state.LastQueriedAt, second)
+	}
+}
+
 // TestReadStatesCallerTxWithoutCacheOrCommit checks ReadStates reads the passed transaction, sees changes between calls, and does not commit.
 func TestReadStatesCallerTxWithoutCacheOrCommit(t *testing.T) {
 	t.Parallel()
