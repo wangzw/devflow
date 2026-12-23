@@ -6,7 +6,7 @@ require (
 	github.com/chromedp/cdproto v0.161.4
 	github.com/chromedp/chromedp v0.24.8
 	github.com/gin-gonic/gin v1.12.0
-	github.com/google/jsonschema-go v0.4.3
+	github.com/google/jsonschema-go v0.4.4
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/vislake/speed/pkg v0.0.0
 	github.com/wangzw/peers v0.16.1
@@ -89,8 +89,8 @@ require (
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
 	go.opentelemetry.io/proto/slim/otlp v1.11.1 // indirect
 	golang.org/x/arch v0.33.0 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
-	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
@@ -104,4 +104,4 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
-replace github.com/vislake/speed/pkg => github.com/wangzw/speed/pkg v0.0.0-20261222005413-c525639ea934
+replace github.com/vislake/speed/pkg => github.com/wangzw/speed/pkg v0.0.0-20261223171757-17168044de1a
