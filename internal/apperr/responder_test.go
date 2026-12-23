@@ -20,6 +20,8 @@ import (
 	jsonformat "github.com/vislake/speed/pkg/config/format/json"
 	"github.com/vislake/speed/pkg/core"
 	speedhttp "github.com/vislake/speed/pkg/http"
+	statuspb "google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/wangzw/devflow/internal/apperr"
 )
@@ -793,4 +795,533 @@ func TestWriteErrorThroughSpeedContext(t *testing.T) {
 	if got := decodeResponderBody(t, recorder.Body.Bytes()); !reflect.DeepEqual(got, want) {
 		t.Errorf("body = %v, want %v", got, want)
 	}
+}
+
+func startResponderAssembly(t *testing.T, register func(test, otel speedhttp.Endpoint, dispatcher speedhttp.Dispatcher)) speedhttp.Dispatcher {
+	t.Helper()
+	document, err := json.Marshal(map[string]any{
+		"http": map[string]any{
+			"listeners": map[string]any{
+				"main": map[string]any{"address": "127.0.0.1:0"},
+			},
+			"endpoints": map[string]any{
+				"test":                  map[string]any{"listener": "main", "prefixes": []string{"/"}},
+				apperr.OTLPEndpointName: map[string]any{"listener": "main", "prefixes": []string{"/otel"}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshaling the speed config: %v", err)
+	}
+
+	ready := make(chan struct{})
+	reg := core.New()
+	reg.Register(speedconfig.Module())
+	reg.Register(jsonformat.Module())
+	reg.Register(speedhttp.Module())
+	reg.Register(apperr.Module())
+	reg.Register(core.Module{
+		Name:      "apperr-responder-test-config",
+		Resources: []any{responderConfigSource{document: document}},
+	})
+	reg.Register(core.Module{
+		Name: "apperr-responder-test-route",
+		Requires: []core.Requirement{
+			{Token: (*speedhttp.Router)(nil)},
+			{Token: (*speedhttp.Dispatcher)(nil)},
+		},
+		Init: func(_ context.Context, reg *core.Registry, _ any) error {
+			router, resolveErr := core.Resolve[speedhttp.Router](reg)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			dispatcher, resolveErr := core.Resolve[speedhttp.Dispatcher](reg)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			testEndpoint, endpointErr := router.Endpoint("test")
+			if endpointErr != nil {
+				return endpointErr
+			}
+			otelEndpoint, endpointErr := router.Endpoint(apperr.OTLPEndpointName)
+			if endpointErr != nil {
+				return endpointErr
+			}
+			register(testEndpoint, otelEndpoint, dispatcher)
+			return nil
+		},
+		Serve: func(context.Context, *core.Registry, any) error {
+			close(ready)
+			return nil
+		},
+	})
+
+	reader, err := speedconfig.Load(t.Context(), reg, []string{"--config", "responder:config"})
+	if err != nil {
+		t.Fatalf("loading the speed config: %v", err)
+	}
+	reg.Supply(reader, speedconfig.ModuleName)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() { result <- reg.Run(ctx) }()
+	select {
+	case <-ready:
+	case runErr := <-result:
+		cancel()
+		t.Fatalf("the assembly stopped before serving: %v", runErr)
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("the assembly did not reach Serve within 5s")
+	}
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case runErr := <-result:
+			if runErr != nil {
+				t.Errorf("the assembly stopped with an error: %v", runErr)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("the assembly did not stop within 5s")
+		}
+	})
+
+	dispatcher, err := core.Resolve[speedhttp.Dispatcher](reg)
+	if err != nil {
+		t.Fatalf("resolving the dispatcher: %v", err)
+	}
+	return dispatcher
+}
+
+func dispatchResponderRequest(t *testing.T, dispatcher speedhttp.Dispatcher, endpoint, method, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	if err := dispatcher.Dispatch(t.Context(), endpoint, recorder, httptest.NewRequest(method, path, nil)); err != nil {
+		t.Fatalf("dispatching %s %s to %s: %v", method, path, endpoint, err)
+	}
+	return recorder
+}
+
+func decodeOTLPStatusResponse(t *testing.T, recorder *httptest.ResponseRecorder, wantStatus int, wantMessage string) statuspb.Status {
+	t.Helper()
+	if recorder.Code != wantStatus {
+		t.Errorf("status = %d, want %d; body %x", recorder.Code, wantStatus, recorder.Body.Bytes())
+	}
+	if got := recorder.Header().Get("Content-Type"); got != "application/x-protobuf" {
+		t.Errorf("Content-Type = %q, want %q", got, "application/x-protobuf")
+	}
+	var decoded statuspb.Status
+	if err := proto.Unmarshal(recorder.Body.Bytes(), &decoded); err != nil {
+		t.Fatalf("body is not a google.rpc.Status protobuf: %v", err)
+	}
+	if decoded.GetCode() != 0 {
+		t.Errorf("Status.code = %d, want 0", decoded.GetCode())
+	}
+	if len(decoded.GetDetails()) != 0 {
+		t.Errorf("Status.details = %v, want empty", decoded.GetDetails())
+	}
+	if decoded.GetMessage() != wantMessage {
+		t.Errorf("Status.message = %q, want %q", decoded.GetMessage(), wantMessage)
+	}
+	return decoded
+}
+
+// TestResponderWritesOTLPStatusOnOTLEndpoint checks that the otel endpoint writes google.rpc.Status bodies without causes, extensions or problem fields.
+func TestResponderWritesOTLPStatusOnOTLEndpoint(t *testing.T) {
+	cases := []struct {
+		name        string
+		problem     speedhttp.Problem
+		wantStatus  int
+		wantMessage string
+		forbidden   []string
+	}{
+		{
+			name: "400 detail over title",
+			problem: speedhttp.Problem{
+				Status:   http.StatusBadRequest,
+				Title:    "Bad Request custom",
+				Detail:   "bad request detail",
+				Type:     "urn:devflow:secret-type",
+				Instance: "/secret-instance",
+				Cause:    errors.New("secret cause 400"),
+			},
+			wantStatus:  http.StatusBadRequest,
+			wantMessage: "bad request detail",
+			forbidden:   []string{"secret cause 400", "urn:devflow:secret-type", "/secret-instance"},
+		},
+		{
+			name:        "403 title over status text",
+			problem:     speedhttp.Problem{Status: http.StatusForbidden, Title: "Forbidden custom"},
+			wantStatus:  http.StatusForbidden,
+			wantMessage: "Forbidden custom",
+		},
+		{
+			name:        "404 status text",
+			problem:     speedhttp.Problem{Status: http.StatusNotFound},
+			wantStatus:  http.StatusNotFound,
+			wantMessage: http.StatusText(http.StatusNotFound),
+		},
+		{
+			name:        "405 detail over title",
+			problem:     speedhttp.Problem{Status: http.StatusMethodNotAllowed, Title: "Method title", Detail: "method detail"},
+			wantStatus:  http.StatusMethodNotAllowed,
+			wantMessage: "method detail",
+		},
+		{
+			name:        "413 payload too large",
+			problem:     speedhttp.Problem{Status: http.StatusRequestEntityTooLarge, Detail: "request body too large", Cause: errors.New("secret cause 413")},
+			wantStatus:  http.StatusRequestEntityTooLarge,
+			wantMessage: "request body too large",
+			forbidden:   []string{"secret cause 413"},
+		},
+		{
+			name:        "415 unsupported media type",
+			problem:     speedhttp.Problem{Status: http.StatusUnsupportedMediaType, Detail: "unsupported Content-Type"},
+			wantStatus:  http.StatusUnsupportedMediaType,
+			wantMessage: "unsupported Content-Type",
+		},
+		{
+			name:        "429 status text",
+			problem:     speedhttp.Problem{Status: http.StatusTooManyRequests},
+			wantStatus:  http.StatusTooManyRequests,
+			wantMessage: http.StatusText(http.StatusTooManyRequests),
+		},
+		{
+			name:        "500 title",
+			problem:     speedhttp.Problem{Status: http.StatusInternalServerError, Title: "Internal custom"},
+			wantStatus:  http.StatusInternalServerError,
+			wantMessage: "Internal custom",
+		},
+		{
+			name:        "502 status text",
+			problem:     speedhttp.Problem{Status: http.StatusBadGateway},
+			wantStatus:  http.StatusBadGateway,
+			wantMessage: http.StatusText(http.StatusBadGateway),
+		},
+		{
+			name:        "503 stopping",
+			problem:     speedhttp.Problem{Status: http.StatusServiceUnavailable, Detail: "the service is stopping"},
+			wantStatus:  http.StatusServiceUnavailable,
+			wantMessage: "the service is stopping",
+		},
+		{
+			name:        "504 detail",
+			problem:     speedhttp.Problem{Status: http.StatusGatewayTimeout, Detail: "gateway timeout detail"},
+			wantStatus:  http.StatusGatewayTimeout,
+			wantMessage: "gateway timeout detail",
+		},
+		{
+			name:        "invalid 0",
+			problem:     speedhttp.Problem{Status: 0},
+			wantStatus:  http.StatusInternalServerError,
+			wantMessage: http.StatusText(http.StatusInternalServerError),
+		},
+		{
+			name:        "invalid 99",
+			problem:     speedhttp.Problem{Status: 99},
+			wantStatus:  http.StatusInternalServerError,
+			wantMessage: http.StatusText(http.StatusInternalServerError),
+		},
+		{
+			name:        "invalid 600",
+			problem:     speedhttp.Problem{Status: 600},
+			wantStatus:  http.StatusInternalServerError,
+			wantMessage: http.StatusText(http.StatusInternalServerError),
+		},
+	}
+
+	dispatcher := startResponderAssembly(t, func(_ speedhttp.Endpoint, otel speedhttp.Endpoint, _ speedhttp.Dispatcher) {
+		for i, c := range cases {
+			c := c
+			path := fmt.Sprintf("/otel/cases/%d", i)
+			otel.Route(http.MethodPost, path, func(ctx *gin.Context) {
+				speedhttp.Fail(ctx, c.problem)
+			})
+		}
+		otel.Route(http.MethodPost, "/otel/v1/logs", func(ctx *gin.Context) {
+			speedhttp.Fail(ctx, speedhttp.Problem{Status: http.StatusInternalServerError, Detail: "wrong method"})
+		})
+		otel.Route(http.MethodPost, "/otel/strip-headers", func(ctx *gin.Context) {
+			header := ctx.Writer.Header()
+			header.Set("X-Caller", "keep")
+			header.Set("Content-Length", "1000")
+			header.Set("Content-Encoding", "gzip")
+			e := &apperr.Error{
+				Code:   apperr.Conflict,
+				Title:  "Conflict",
+				Detail: "head moved",
+				Cause:  errors.New("secret internal cause"),
+				Extensions: apperr.Extensions{
+					"next_base":        "abc123",
+					"secret_extension": "secret-extension-value",
+				},
+				Headers: map[string]string{
+					"Content-Type":     "text/plain",
+					"Content-Length":   "999",
+					"Content-Encoding": "gzip",
+					"Retry-After":      "5",
+					"X-Problem":        "yes",
+				},
+			}
+			speedhttp.Fail(ctx, e.Problem())
+		})
+	})
+
+	for i, c := range cases {
+		c := c
+		path := fmt.Sprintf("/otel/cases/%d", i)
+		t.Run(c.name, func(t *testing.T) {
+			recorder := dispatchResponderRequest(t, dispatcher, apperr.OTLPEndpointName, http.MethodPost, path)
+			decodeOTLPStatusResponse(t, recorder, c.wantStatus, c.wantMessage)
+			body := recorder.Body.Bytes()
+			for _, token := range c.forbidden {
+				if bytes.Contains(body, []byte(token)) {
+					t.Errorf("body contains forbidden text %q: %x", token, body)
+				}
+			}
+		})
+	}
+
+	t.Run("unmatched otel path", func(t *testing.T) {
+		recorder := dispatchResponderRequest(t, dispatcher, apperr.OTLPEndpointName, http.MethodPost, "/otel/v1/missing")
+		decodeOTLPStatusResponse(t, recorder, http.StatusNotFound, http.StatusText(http.StatusNotFound))
+	})
+
+	t.Run("method not allowed on otel path", func(t *testing.T) {
+		recorder := dispatchResponderRequest(t, dispatcher, apperr.OTLPEndpointName, http.MethodGet, "/otel/v1/logs")
+		decodeOTLPStatusResponse(t, recorder, http.StatusMethodNotAllowed, http.StatusText(http.StatusMethodNotAllowed))
+	})
+
+	t.Run("error headers preserved and representation headers stripped", func(t *testing.T) {
+		recorder := dispatchResponderRequest(t, dispatcher, apperr.OTLPEndpointName, http.MethodPost, "/otel/strip-headers")
+		decodeOTLPStatusResponse(t, recorder, http.StatusConflict, "head moved")
+		for name, want := range map[string]string{
+			"Content-Type": "application/x-protobuf",
+			"Retry-After":  "5",
+			"X-Problem":    "yes",
+			"X-Caller":     "keep",
+		} {
+			if got := recorder.Header().Get(name); got != want {
+				t.Errorf("header %s = %q, want %q", name, got, want)
+			}
+		}
+		for _, name := range []string{"Content-Length", "Content-Encoding"} {
+			if got := recorder.Header().Get(name); got != "" {
+				t.Errorf("header %s = %q, want removed", name, got)
+			}
+		}
+		body := recorder.Body.Bytes()
+		for _, token := range []string{"secret internal cause", "abc123", "secret_extension", "secret-extension-value", "next_base", "urn:devflow:conflict"} {
+			if bytes.Contains(body, []byte(token)) {
+				t.Errorf("body contains forbidden text %q: %x", token, body)
+			}
+		}
+	})
+}
+
+// TestResponderKeepsProblemJSONOnOtherEndpointsAndWithoutEntry checks that non-otel endpoints and requests without an entry keep problem+json.
+func TestResponderKeepsProblemJSONOnOtherEndpointsAndWithoutEntry(t *testing.T) {
+	dispatcher := startResponderAssembly(t, func(test, _ speedhttp.Endpoint, _ speedhttp.Dispatcher) {
+		test.Route(http.MethodGet, "/problem", func(c *gin.Context) {
+			e := &apperr.Error{
+				Code:       apperr.InvalidState,
+				Title:      "landing result is unknown",
+				Detail:     "state changed",
+				Extensions: apperr.Extensions{"landing_segment_id": "seg-1"},
+				Headers:    map[string]string{"Retry-After": "4", "X-Problem": "yes"},
+			}
+			speedhttp.Fail(c, e.Problem())
+		})
+		test.Route(http.MethodGet, "/normalize", func(c *gin.Context) {
+			speedhttp.Fail(c, speedhttp.Problem{
+				Status: 600,
+				Title:  "out of range title",
+				Detail: "out of range detail",
+				Cause: &apperr.Error{
+					Code:       apperr.Conflict,
+					Extensions: apperr.Extensions{"extra": "kept"},
+					Headers:    map[string]string{"Retry-After": "7", "X-Problem": "yes"},
+				},
+			})
+		})
+	})
+
+	t.Run("test endpoint keeps problem json with extensions and headers", func(t *testing.T) {
+		recorder := dispatchResponderRequest(t, dispatcher, "test", http.MethodGet, "/problem")
+		if recorder.Code != http.StatusConflict {
+			t.Errorf("status = %d, want %d; body %s", recorder.Code, http.StatusConflict, recorder.Body.String())
+		}
+		for name, want := range map[string]string{
+			"Content-Type": "application/problem+json",
+			"Retry-After":  "4",
+			"X-Problem":    "yes",
+		} {
+			if got := recorder.Header().Get(name); got != want {
+				t.Errorf("header %s = %q, want %q", name, got, want)
+			}
+		}
+		want := map[string]any{
+			"type":               "urn:devflow:invalid-state",
+			"title":              "landing result is unknown",
+			"status":             float64(http.StatusConflict),
+			"detail":             "state changed",
+			"landing_segment_id": "seg-1",
+		}
+		if got := decodeResponderBody(t, recorder.Body.Bytes()); !reflect.DeepEqual(got, want) {
+			t.Errorf("body = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("test endpoint normalizes illegal status", func(t *testing.T) {
+		recorder := dispatchResponderRequest(t, dispatcher, "test", http.MethodGet, "/normalize")
+		if recorder.Code != http.StatusInternalServerError {
+			t.Errorf("status = %d, want %d; body %s", recorder.Code, http.StatusInternalServerError, recorder.Body.String())
+		}
+		for name, want := range map[string]string{
+			"Content-Type": "application/problem+json",
+			"Retry-After":  "7",
+			"X-Problem":    "yes",
+		} {
+			if got := recorder.Header().Get(name); got != want {
+				t.Errorf("header %s = %q, want %q", name, got, want)
+			}
+		}
+		want := map[string]any{
+			"type":   "about:blank",
+			"title":  "out of range title",
+			"status": float64(http.StatusInternalServerError),
+			"detail": "out of range detail",
+			"extra":  "kept",
+		}
+		if got := decodeResponderBody(t, recorder.Body.Bytes()); !reflect.DeepEqual(got, want) {
+			t.Errorf("body = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("direct responder and WriteError without entry keep problem json", func(t *testing.T) {
+		e := &apperr.Error{
+			Code:       apperr.InvalidState,
+			Title:      "landing result is unknown",
+			Detail:     "state changed",
+			Extensions: apperr.Extensions{"landing_segment_id": "seg-1"},
+			Headers:    map[string]string{"Retry-After": "4", "X-Problem": "yes"},
+		}
+		p := e.Problem()
+		request := httptest.NewRequest(http.MethodPost, "/things", nil)
+
+		direct := httptest.NewRecorder()
+		apperr.Responder{}.RespondError(direct, request, p)
+		delegated := httptest.NewRecorder()
+		apperr.WriteError(delegated, request, p)
+
+		if direct.Code != http.StatusConflict {
+			t.Errorf("status = %d, want %d", direct.Code, http.StatusConflict)
+		}
+		if got := direct.Header().Get("Content-Type"); got != "application/problem+json" {
+			t.Errorf("Content-Type = %q, want %q", got, "application/problem+json")
+		}
+		if got := direct.Header().Get("Retry-After"); got != "4" {
+			t.Errorf("Retry-After = %q, want %q", got, "4")
+		}
+		want := map[string]any{
+			"type":               "urn:devflow:invalid-state",
+			"title":              "landing result is unknown",
+			"status":             float64(http.StatusConflict),
+			"detail":             "state changed",
+			"landing_segment_id": "seg-1",
+		}
+		if got := decodeResponderBody(t, direct.Body.Bytes()); !reflect.DeepEqual(got, want) {
+			t.Errorf("body = %v, want %v", got, want)
+		}
+		if delegated.Code != direct.Code {
+			t.Errorf("WriteError status = %d, want %d", delegated.Code, direct.Code)
+		}
+		if !reflect.DeepEqual(delegated.Header(), direct.Header()) {
+			t.Errorf("WriteError headers = %v, want %v", delegated.Header(), direct.Header())
+		}
+		if !bytes.Equal(delegated.Body.Bytes(), direct.Body.Bytes()) {
+			t.Errorf("WriteError body = %q, want %q", delegated.Body.String(), direct.Body.String())
+		}
+	})
+}
+
+func relayDerivedResponse(c *gin.Context, recorder *httptest.ResponseRecorder, err error) {
+	if err != nil {
+		c.String(http.StatusInternalServerError, "derived dispatch: %v", err)
+		return
+	}
+	for name, values := range recorder.Header() {
+		for _, value := range values {
+			c.Writer.Header().Add(name, value)
+		}
+	}
+	c.Writer.WriteHeader(recorder.Code)
+	_, _ = c.Writer.Write(recorder.Body.Bytes())
+}
+
+// TestResponderDerivedDispatchKeepsEntryEndpointShape checks that an in-process derived request reports its source entry endpoint and keeps that endpoint's error shape.
+func TestResponderDerivedDispatchKeepsEntryEndpointShape(t *testing.T) {
+	dispatcher := startResponderAssembly(t, func(test, otel speedhttp.Endpoint, dispatcher speedhttp.Dispatcher) {
+		test.Route(http.MethodGet, "/derive-to-otel", func(c *gin.Context) {
+			recorder := httptest.NewRecorder()
+			inner := httptest.NewRequest(http.MethodPost, "/otel/derived-fail", nil)
+			err := dispatcher.Dispatch(c.Request.Context(), apperr.OTLPEndpointName, recorder, inner)
+			relayDerivedResponse(c, recorder, err)
+		})
+		otel.Route(http.MethodPost, "/otel/derived-fail", func(c *gin.Context) {
+			entry, ok := speedhttp.EntryOf(c.Request.Context())
+			c.Header("X-Inner-Entry-Endpoint", entry.Endpoint)
+			c.Header("X-Inner-Entry-Derived", fmt.Sprintf("%t", entry.Derived))
+			c.Header("X-Inner-Entry-Present", fmt.Sprintf("%t", ok))
+			speedhttp.Fail(c, speedhttp.Problem{Status: http.StatusServiceUnavailable, Detail: "derived otel failure"})
+		})
+		otel.Route(http.MethodPost, "/otel/derive-to-otel", func(c *gin.Context) {
+			recorder := httptest.NewRecorder()
+			inner := httptest.NewRequest(http.MethodPost, "/otel/derived-fail", nil)
+			err := dispatcher.Dispatch(c.Request.Context(), apperr.OTLPEndpointName, recorder, inner)
+			relayDerivedResponse(c, recorder, err)
+		})
+	})
+
+	t.Run("from test endpoint", func(t *testing.T) {
+		recorder := dispatchResponderRequest(t, dispatcher, "test", http.MethodGet, "/derive-to-otel")
+		if recorder.Code != http.StatusServiceUnavailable {
+			t.Errorf("status = %d, want %d; body %s", recorder.Code, http.StatusServiceUnavailable, recorder.Body.String())
+		}
+		if got := recorder.Header().Get("Content-Type"); got != "application/problem+json" {
+			t.Errorf("Content-Type = %q, want %q", got, "application/problem+json")
+		}
+		for name, want := range map[string]string{
+			"X-Inner-Entry-Endpoint": "test",
+			"X-Inner-Entry-Derived":  "true",
+			"X-Inner-Entry-Present":  "true",
+		} {
+			if got := recorder.Header().Get(name); got != want {
+				t.Errorf("header %s = %q, want %q", name, got, want)
+			}
+		}
+		want := map[string]any{
+			"type":   "about:blank",
+			"title":  http.StatusText(http.StatusServiceUnavailable),
+			"status": float64(http.StatusServiceUnavailable),
+			"detail": "derived otel failure",
+		}
+		if got := decodeResponderBody(t, recorder.Body.Bytes()); !reflect.DeepEqual(got, want) {
+			t.Errorf("body = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("from otel endpoint", func(t *testing.T) {
+		recorder := dispatchResponderRequest(t, dispatcher, apperr.OTLPEndpointName, http.MethodPost, "/otel/derive-to-otel")
+		decodeOTLPStatusResponse(t, recorder, http.StatusServiceUnavailable, "derived otel failure")
+		for name, want := range map[string]string{
+			"X-Inner-Entry-Endpoint": apperr.OTLPEndpointName,
+			"X-Inner-Entry-Derived":  "true",
+			"X-Inner-Entry-Present":  "true",
+		} {
+			if got := recorder.Header().Get(name); got != want {
+				t.Errorf("header %s = %q, want %q", name, got, want)
+			}
+		}
+	})
 }
