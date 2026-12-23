@@ -2936,6 +2936,12 @@ func TestRedesignNowMergeTrain(t *testing.T) {
     "recent landings heading");
   eq(panel.querySelector(".trains-report .empty").textContent, "No recent landings.",
     "recent landings empty state");
+  i18n.setLocale("zh");
+  await h.flush();
+  eq(document.querySelector('#trains article.train[data-target="main"] .train-head .muted').textContent,
+    "15 个未落地，2 个失败", "Chinese main queue counts");
+  i18n.setLocale("en");
+  await h.flush();
   await h.cleanup();
 `)
 	})
@@ -3554,8 +3560,6 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   const zhPanel = document.getElementById("trains");
   check(zhPanel.querySelector("h2").textContent.includes("合并列车"), "Chinese merge train heading");
   check(zhPanel.textContent.includes("运行中"), "Chinese target status");
-  eq(zhPanel.querySelector('article.train[data-target="main"] .train-head .muted').textContent,
-    "15 个未落地，2 个失败", "Chinese main queue counts");
   check(zhPanel.textContent.includes("来源: src"), "Chinese source label");
   check(zhPanel.textContent.includes("位置: 1"), "Chinese detail field label");
   check(zhPanel.textContent.includes("没有资源状态。"), "Chinese empty resources text");
