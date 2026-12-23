@@ -1692,3 +1692,230 @@ func TestCIHistoryFoldRecheckPendingFailedRunWaitsForAttempt(t *testing.T) {
 		t.Errorf("attempts after B read = %d, want 22", len(attempts))
 	}
 }
+
+func TestCIHistoryFoldPendingReplaysDeferredResults(t *testing.T) {
+	t.Parallel()
+
+	t.Run("failed attempt keeps its finish-time failure before completion", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		h := newCIHistoryHarness(t, baseline, since)
+		aURL := ciRunURL(h.project, 10)
+		bURL := ciRunURL(h.project, 20)
+		runA := ciFoldRun(10, "c1", "CI", 1, "completed", "failure",
+			baseline.Add(-2*time.Hour), baseline.Add(-2*time.Hour), ciAt(5),
+			ciFoldJob("unit", "completed", "failure", ciAt(5)))
+		runA.URL = aURL
+		runB := ciFoldRun(20, "c1", "CI2", 1, "completed", "success",
+			baseline.Add(-90*time.Minute), baseline.Add(-90*time.Minute), ciAt(10))
+		runB.URL = bURL
+
+		applyCIFoldPlan(t, h, ciFoldPlan{
+			Target: "main",
+			Attempts: []ciAttemptOutcome{
+				ciFoldOutcome(10, 1, "c1", runA.CreatedAt, runA.StartedAt, ciAt(5),
+					"failure", []string{"unit"}, aURL, true),
+			},
+			SnapshotRuns: []ciRun{runA, runB}, SnapshotComplete: true,
+			CurrentRuns: []ciRun{runA, runB},
+		})
+		ciAssertChanges(t, h.m, nil)
+
+		applyCIFoldPlan(t, h, ciFoldPlan{
+			Target: "main",
+			Attempts: []ciAttemptOutcome{
+				ciFoldOutcome(20, 1, "c1", runB.CreatedAt, runB.StartedAt, ciAt(10),
+					"success", nil, bURL, true),
+			},
+			SnapshotRuns: []ciRun{runA, runB}, SnapshotComplete: true,
+			CurrentRuns: []ciRun{runA, runB},
+		})
+		ciAssertChanges(t, h.m, []ciWantChange{
+			ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
+				Commit: "c1", Failed: []string{"unit"}, URL: aURL,
+			}),
+			ciWant(ChangeTargetCIFinished, ciAt(10), TargetCIFinishedData{
+				Commit: "c1", Attempt: 1, StartedAt: baseline.Add(-2 * time.Hour), FinishedAt: ciAt(10),
+			}),
+		})
+	})
+
+	t.Run("passed attempt recovers after pending resolves", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		h := newCIHistoryHarness(t, baseline, since)
+		oldRound := &CIRound{
+			Commit: "cOld", Attempt: 1, StartedAt: baseline.Add(-time.Hour),
+			FinishedAt: baseline.Add(-30 * time.Minute), Failed: []string{"old"},
+			URL: ciRunURL(h.project, 900),
+		}
+		snapshotWrite(t, h.m, h.id, func(w *snapshotWriter) error {
+			return w.SetCIFailing(oldRound, oldRound.FinishedAt)
+		})
+		runA := ciFoldRun(10, "c1", "CI", 1, "completed", "success",
+			baseline.Add(-2*time.Hour), baseline.Add(time.Second), ciAt(10))
+		runB := ciFoldRun(20, "c1", "CI2", 1, "completed", "success",
+			baseline.Add(-90*time.Minute), baseline.Add(-time.Minute), ciAt(5))
+
+		applyCIFoldPlan(t, h, ciFoldPlan{
+			Target: "main",
+			Attempts: []ciAttemptOutcome{
+				ciFoldOutcome(10, 1, "c1", runA.CreatedAt, runA.StartedAt, ciAt(10),
+					"success", nil, runA.URL, true),
+			},
+			SnapshotRuns: []ciRun{runA, runB}, SnapshotComplete: true,
+			CurrentRuns: []ciRun{runA, runB},
+		})
+		ciAssertChanges(t, h.m, nil)
+		if facts := h.facts(); facts.CIFailure == nil || facts.CIFailure.Commit != "cOld" {
+			t.Errorf("failure after pending round = %+v, want cOld preserved", facts.CIFailure)
+		}
+
+		applyCIFoldPlan(t, h, ciFoldPlan{
+			Target: "main",
+			Attempts: []ciAttemptOutcome{
+				ciFoldOutcome(20, 1, "c1", runB.CreatedAt, runB.StartedAt, ciAt(5),
+					"success", nil, runB.URL, true),
+			},
+			SnapshotRuns: []ciRun{runA, runB}, SnapshotComplete: true,
+			CurrentRuns: []ciRun{runA, runB},
+		})
+		ciAssertChanges(t, h.m, []ciWantChange{
+			ciWant(ChangeTargetCIFinished, ciAt(10), TargetCIFinishedData{
+				Commit: "c1", Attempt: 1, StartedAt: baseline.Add(-time.Minute), FinishedAt: ciAt(10),
+			}),
+			ciWant(ChangeTargetCIRecovered, ciAt(10), TargetCIRecoveredData{Commit: "c1"}),
+		})
+		if facts := h.facts(); facts.CIFailure != nil || !facts.CIFailingSince.IsZero() {
+			t.Errorf("failure after recovery = %+v since %v", facts.CIFailure, facts.CIFailingSince)
+		}
+	})
+}
+
+func TestCIHistoryFoldDeferredResultsDeterministicOrder(t *testing.T) {
+	t.Parallel()
+
+	baseline, since := ciHistoryBaselineTimes()
+	for iteration := 0; iteration < 8; iteration++ {
+		h := newCIHistoryHarness(t, baseline, since)
+		r1URL := ciRunURL(h.project, 10)
+		r2URL := ciRunURL(h.project, 20)
+		run10 := ciFoldRun(10, "c1", "CI", 1, "completed", "failure",
+			baseline.Add(-10*time.Minute), baseline.Add(-10*time.Minute), ciAt(10),
+			ciFoldJob("unit", "completed", "failure", ciAt(10)))
+		run10.URL = r1URL
+		run11 := ciFoldRun(11, "c1", "CI2", 1, "completed", "success",
+			baseline.Add(-9*time.Minute), baseline.Add(-9*time.Minute), ciAt(15))
+		run20 := ciFoldRun(20, "c2", "Lint", 1, "completed", "failure",
+			baseline.Add(-8*time.Minute), baseline.Add(-8*time.Minute), ciAt(20),
+			ciFoldJob("lint", "completed", "failure", ciAt(20)))
+		run20.URL = r2URL
+		run21 := ciFoldRun(21, "c2", "Lint2", 1, "completed", "success",
+			baseline.Add(-7*time.Minute), baseline.Add(-7*time.Minute), ciAt(25))
+
+		applyCIFoldPlan(t, h, ciFoldPlan{
+			Target: "main",
+			Attempts: []ciAttemptOutcome{
+				ciFoldOutcome(20, 1, "c2", run20.CreatedAt, run20.StartedAt, ciAt(20),
+					"failure", []string{"lint"}, r2URL, true),
+				ciFoldOutcome(10, 1, "c1", run10.CreatedAt, run10.StartedAt, ciAt(10),
+					"failure", []string{"unit"}, r1URL, true),
+			},
+			SnapshotRuns: []ciRun{run10, run11, run20, run21}, SnapshotComplete: true,
+			CurrentRuns: []ciRun{run11, run21, run10, run20},
+		})
+		ciAssertChanges(t, h.m, nil)
+
+		applyCIFoldPlan(t, h, ciFoldPlan{
+			Target: "main",
+			Attempts: []ciAttemptOutcome{
+				ciFoldOutcome(21, 1, "c2", run21.CreatedAt, run21.StartedAt, ciAt(25),
+					"success", nil, run21.URL, true),
+				ciFoldOutcome(11, 1, "c1", run11.CreatedAt, run11.StartedAt, ciAt(15),
+					"success", nil, run11.URL, true),
+			},
+			SnapshotRuns: []ciRun{run10, run11, run20, run21}, SnapshotComplete: true,
+			CurrentRuns: []ciRun{run10, run11, run20, run21},
+		})
+		ciAssertChanges(t, h.m, []ciWantChange{
+			ciWant(ChangeTargetCIFailed, ciAt(10), TargetCIFailedData{
+				Commit: "c1", Failed: []string{"unit"}, URL: r1URL,
+			}),
+			ciWant(ChangeTargetCIFinished, ciAt(15), TargetCIFinishedData{
+				Commit: "c1", Attempt: 1, StartedAt: baseline.Add(-10 * time.Minute), FinishedAt: ciAt(15),
+			}),
+			ciWant(ChangeTargetCIFailed, ciAt(20), TargetCIFailedData{
+				Commit: "c2", Failed: []string{"lint"}, URL: r2URL,
+			}),
+			ciWant(ChangeTargetCIFinished, ciAt(25), TargetCIFinishedData{
+				Commit: "c2", Attempt: 1, StartedAt: baseline.Add(-8 * time.Minute), FinishedAt: ciAt(25),
+			}),
+		})
+		order, deferred, err := decodeCIJudgedState(ciFoldPositions(t, h)[ciJudgedPositionKey])
+		if err != nil {
+			t.Fatalf("decode judged state: %v", err)
+		}
+		if len(deferred) != 0 {
+			t.Errorf("judged deferred attempts = %+v, want none", deferred)
+		}
+		if order == nil || order.Commit != "c2" || order.Run != 20 {
+			t.Errorf("judged order after deterministic fold = %+v, want c2 run 20", order)
+		}
+	}
+}
+
+func TestCIHistoryFoldUnreadTrackedRunBlocksPendingConclusion(t *testing.T) {
+	t.Parallel()
+
+	baseline, since := ciHistoryBaselineTimes()
+	h := newCIHistoryHarness(t, baseline, since)
+	created := baseline.Add(-time.Hour)
+	seedCITracked(t, h.m, h.id, ciTrackedRow{
+		Run: 20, Commit: "c1", CreatedAt: created.Add(30 * time.Minute),
+	})
+	r1URL := ciRunURL(h.project, 10)
+	run10 := ciFoldRun(10, "c1", "CI", 1, "completed", "failure",
+		baseline.Add(-2*time.Hour), baseline.Add(-2*time.Hour), ciAt(5),
+		ciFoldJob("unit", "completed", "failure", ciAt(5)))
+	run10.URL = r1URL
+	run20 := ciFoldRun(20, "c1", "CI2", 1, "completed", "success",
+		created, created.Add(10*time.Minute), ciAt(10))
+
+	applyCIFoldPlan(t, h, ciFoldPlan{
+		Target: "main",
+		Attempts: []ciAttemptOutcome{
+			ciFoldOutcome(10, 1, "c1", run10.CreatedAt, run10.StartedAt, ciAt(5),
+				"failure", []string{"unit"}, r1URL, true),
+		},
+		SnapshotRuns: []ciRun{run10}, SnapshotComplete: true,
+		CurrentRuns: []ciRun{run10},
+	})
+	ciAssertChanges(t, h.m, nil)
+
+	applyCIFoldPlan(t, h, ciFoldPlan{
+		Target: "main",
+		Attempts: []ciAttemptOutcome{
+			ciFoldOutcome(20, 1, "c1", run20.CreatedAt, run20.StartedAt, ciAt(10),
+				"success", nil, run20.URL, true),
+		},
+		SnapshotRuns: []ciRun{run10, run20}, SnapshotComplete: true,
+		CurrentRuns: []ciRun{run10, run20},
+	})
+	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
+			Commit: "c1", Failed: []string{"unit"}, URL: r1URL,
+		}),
+		ciWant(ChangeTargetCIFinished, ciAt(10), TargetCIFinishedData{
+			Commit: "c1", Attempt: 1, StartedAt: baseline.Add(-2 * time.Hour), FinishedAt: ciAt(10),
+		}),
+	})
+	_, deferred, err := decodeCIJudgedState(ciFoldPositions(t, h)[ciJudgedPositionKey])
+	if err != nil {
+		t.Fatalf("decode judged state: %v", err)
+	}
+	if len(deferred) != 0 {
+		t.Errorf("judged deferred attempts = %+v, want none after resolution", deferred)
+	}
+}

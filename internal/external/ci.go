@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	speedlog "github.com/vislake/speed/pkg/log"
@@ -219,10 +220,17 @@ func compareCIOrder(a, b ciRoundOrder) int {
 	}
 }
 
+type ciJudgedDeferredAttempt struct {
+	Run     int64  `json:"run"`
+	Attempt int    `json:"attempt"`
+	Commit  string `json:"commit"`
+}
+
 type ciJudgedPayload struct {
-	CreatedAt string `json:"created_at"`
-	Run       int64  `json:"run"`
-	Commit    string `json:"commit"`
+	CreatedAt string                    `json:"created_at"`
+	Run       int64                     `json:"run"`
+	Commit    string                    `json:"commit"`
+	Deferred  []ciJudgedDeferredAttempt `json:"deferred,omitempty"`
 }
 
 func encodeCIJudged(round ciRound) (string, error) {
@@ -247,6 +255,57 @@ func decodeCIJudged(text string) (ciRoundOrder, error) {
 		return ciRoundOrder{}, err
 	}
 	return ciRoundOrder{CreatedAt: createdAt, Run: payload.Run, Commit: payload.Commit}, nil
+}
+
+// decodeCIJudgedState parses the judged position together with attempts whose
+// result changes were deferred while their commit still had unread runs.
+func decodeCIJudgedState(text string) (*ciRoundOrder, []ciJudgedDeferredAttempt, error) {
+	if text == "" || text == ciNoJudgedRoundValue {
+		return nil, nil, nil
+	}
+	var payload ciJudgedPayload
+	if err := json.Unmarshal([]byte(text), &payload); err != nil {
+		return nil, nil, err
+	}
+	var order *ciRoundOrder
+	if payload.CreatedAt != "" || payload.Run != 0 || payload.Commit != "" {
+		createdAt, err := parseTimeText(payload.CreatedAt)
+		if err != nil {
+			return nil, nil, err
+		}
+		order = &ciRoundOrder{CreatedAt: createdAt, Run: payload.Run, Commit: payload.Commit}
+	}
+	return order, payload.Deferred, nil
+}
+
+func encodeCIJudgedState(order *ciRoundOrder, deferred map[ciAttemptKey]ciJudgedDeferredAttempt) (string, error) {
+	payload := ciJudgedPayload{}
+	if order != nil {
+		payload.CreatedAt = timeText(order.CreatedAt)
+		payload.Run = order.Run
+		payload.Commit = order.Commit
+	}
+	if len(deferred) > 0 {
+		keys := make([]ciAttemptKey, 0, len(deferred))
+		for key := range deferred {
+			keys = append(keys, key)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			if keys[i].run != keys[j].run {
+				return keys[i].run < keys[j].run
+			}
+			return keys[i].attempt < keys[j].attempt
+		})
+		payload.Deferred = make([]ciJudgedDeferredAttempt, 0, len(keys))
+		for _, key := range keys {
+			payload.Deferred = append(payload.Deferred, deferred[key])
+		}
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
 }
 
 func ciRoundCompleted(round ciRound) bool {
