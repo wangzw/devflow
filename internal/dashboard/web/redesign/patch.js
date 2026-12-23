@@ -88,6 +88,8 @@ export function createRenderer(options) {
   let currentView = null;
   let signatures = new Map();
   const appliedListeners = new WeakMap();
+  const listenerRecords = new WeakMap();
+  const CALLBACK_SHIM = Symbol.for("devflow.listener-callback-shim");
 
   function failure(error) {
     const value = error instanceof Error ? error : new Error(String(error));
@@ -285,6 +287,14 @@ export function createRenderer(options) {
     if (!entry.native) {
       entry.native = function onceListener(...args) {
         entry.consumed = true;
+        const records = listenerRecords.get(this);
+        if (records) {
+          for (let i = records.length - 1; i >= 0; i -= 1) {
+            if (records[i].entry === entry) {
+              records.splice(i, 1);
+            }
+          }
+        }
         if (typeof entry.listener === "function") {
           return entry.listener.apply(this, args);
         }
@@ -299,6 +309,10 @@ export function createRenderer(options) {
 
   function listenerNative(entry) {
     return entry.once ? nativeListener(entry) : entry.listener;
+  }
+
+  function isActiveEntry(entry) {
+    return Boolean(entry) && !entry.removed && !(entry.once && entry.consumed);
   }
 
   function sameListeners(left, right) {
@@ -320,66 +334,234 @@ export function createRenderer(options) {
     return true;
   }
 
-  function addListenerEntry(element, entry) {
-    if (entry.once && entry.consumed) {
-      return;
-    }
-    element.addEventListener(entry.type, listenerNative(entry), entry.options);
+  function entryCompatible(a, b) {
+    return a.type === b.type && a.listener === b.listener && a.capture === b.capture
+      && a.once === b.once && a.passive === b.passive && a.signal === b.signal;
   }
 
-  function removeListenerEntry(element, entry) {
-    element.removeEventListener(entry.type, listenerNative(entry), entry.capture);
+  function captureFlag(options) {
+    if (typeof options === "boolean") {
+      return options;
+    }
+    if (options && typeof options === "object") {
+      return Boolean(options.capture);
+    }
+    return false;
+  }
+
+  function recordsFor(element) {
+    let records = listenerRecords.get(element);
+    if (!records) {
+      records = [];
+      listenerRecords.set(element, records);
+    }
+    return records;
+  }
+
+  function findRecord(element, type, listener, capture) {
+    for (const record of recordsFor(element)) {
+      if (record.type === type && record.listener === listener && record.capture === capture) {
+        return record;
+      }
+    }
+    return null;
+  }
+
+  function findRecordForEntry(element, entry) {
+    const records = recordsFor(element);
+    for (const record of records) {
+      if (record.entry === entry) {
+        return record;
+      }
+    }
+    for (const record of records) {
+      if (record.type === entry.type && record.listener === entry.listener
+        && record.capture === entry.capture) {
+        return record;
+      }
+    }
+    return null;
+  }
+
+  function removeRecord(element, record, ops) {
+    ops.remove.call(element, record.type, record.native, record.capture);
+    const records = recordsFor(element);
+    const index = records.indexOf(record);
+    if (index >= 0) {
+      records.splice(index, 1);
+    }
+  }
+
+  function addNativeEntry(element, entry, ops, managed) {
+    if (entry.once && entry.consumed) {
+      return false;
+    }
+    if (entry.signal && entry.signal.aborted) {
+      return false;
+    }
+    if (findRecord(element, entry.type, entry.listener, entry.capture)) {
+      return false;
+    }
+    const native = listenerNative(entry);
+    ops.add.call(element, entry.type, native, entry.options);
+    recordsFor(element).push({
+      type: entry.type,
+      listener: entry.listener,
+      capture: entry.capture,
+      native,
+      entry: managed ? entry : null,
+      managed: Boolean(managed),
+    });
+    return true;
+  }
+
+  function removeNativeEntry(element, entry, ops) {
+    const record = findRecordForEntry(element, entry);
+    if (record) {
+      removeRecord(element, record, ops);
+      return;
+    }
+    ops.remove.call(element, entry.type, listenerNative(entry), entry.capture);
+  }
+
+  function attachedManagedEntries(element) {
+    const result = [];
+    for (const record of recordsFor(element)) {
+      if (record.managed && record.entry && isActiveEntry(record.entry)) {
+        result.push(record.entry);
+      }
+    }
+    return result;
+  }
+
+  // Transforms the attached entries into target order with the smallest shared
+  // prefix kept in place; removed entries never disturb kept dispatch order.
+  function reconcileEntries(element, fromEntries, toEntries, listeners, restoring) {
+    const ops = listeners.capture.ops;
+    const from = (fromEntries || []).filter(isActiveEntry);
+    const to = (toEntries || []).filter(isActiveEntry);
+    const keptFrom = new Set();
+    const kept = [];
+    let cursor = 0;
+    let prefix = 0;
+    while (prefix < to.length) {
+      let match = -1;
+      for (let i = cursor; i < from.length; i += 1) {
+        if (entryCompatible(from[i], to[prefix])) {
+          match = i;
+          break;
+        }
+      }
+      if (match < 0) {
+        break;
+      }
+      keptFrom.add(from[match]);
+      kept.push(from[match]);
+      cursor = match + 1;
+      prefix += 1;
+    }
+    try {
+      for (const entry of from) {
+        if (!keptFrom.has(entry)) {
+          removeNativeEntry(element, entry, ops);
+        }
+      }
+      for (let i = prefix; i < to.length; i += 1) {
+        addNativeEntry(element, to[i], ops, true);
+      }
+    } catch (error) {
+      if (!restoring) {
+        try {
+          reconcileEntries(element, attachedManagedEntries(element), from,
+            { capture: listeners.capture }, true);
+        } catch {
+          // Keep the original failure; restoration is best effort.
+        }
+      }
+      throw error;
+    }
+    return kept.concat(to.slice(prefix));
+  }
+
+  function setApplied(element, entries, listeners) {
+    if (!entries || entries.length === 0) {
+      listeners.applied.delete(element);
+    } else {
+      listeners.applied.set(element, entries.slice());
+    }
   }
 
   function syncListeners(existing, candidate, undo, listeners) {
-    if (!listeners || !listeners.captured) {
+    if (!listeners || !listeners.capture) {
       return;
     }
-    const oldList = listeners.applied.get(existing) || [];
-    const newList = listeners.captured.get(candidate) || [];
-    if (sameListeners(oldList, newList)) {
+    const applied = listeners.applied.get(existing) || [];
+    const oldList = applied.filter((entry) => !entry.removed);
+    const newList = (listeners.capture.captured.get(candidate) || []).filter((entry) => !entry.removed);
+    const baseline = attachedManagedEntries(existing);
+    const newActive = newList.filter(isActiveEntry);
+    if (baseline.length === 0 && newActive.length === 0 && oldList.every((entry) => !isActiveEntry(entry))) {
       return;
     }
-    const restore = [];
+    if (sameListeners(baseline, newActive)) {
+      return;
+    }
+    let result;
     try {
-      for (const entry of oldList) {
-        removeListenerEntry(existing, entry);
-        if (!(entry.once && entry.consumed)) {
-          restore.push(() => addListenerEntry(existing, entry));
-        }
-      }
-      for (const entry of newList) {
-        addListenerEntry(existing, entry);
-        restore.push(() => removeListenerEntry(existing, entry));
-      }
+      result = reconcileEntries(existing, baseline, newActive, listeners, false);
     } catch (error) {
-      restoreEntries(restore);
       throw error;
     }
-    if (newList.length === 0) {
-      listeners.applied.delete(existing);
-    } else {
-      listeners.applied.set(existing, newList.slice());
-    }
+    setApplied(existing, result, listeners);
     undo.push(() => {
-      restoreEntries(restore);
-      if (oldList.length === 0) {
-        listeners.applied.delete(existing);
-      } else {
-        listeners.applied.set(existing, oldList.slice());
-      }
+      const restored = reconcileEntries(existing, attachedManagedEntries(existing), baseline, listeners, false);
+      setApplied(existing, restored, listeners);
     });
   }
 
-  function restoreEntries(restore) {
-    // Replay restoration in forward order so multiple listeners of one type
-    // come back in their original order; reverse order would swap them.
-    for (let i = 0; i < restore.length; i += 1) {
-      try {
-        restore[i]();
-      } catch {
-        // Keep restoring the remaining listeners.
+  function installCallbackShims(captured, ops) {
+    for (const [element, entries] of captured) {
+      if (!entries.some((entry) => entry.once) || element[CALLBACK_SHIM]) {
+        continue;
       }
+      element[CALLBACK_SHIM] = true;
+      element.addEventListener = function(type, listener, options) {
+        if (listener === null || listener === undefined || !this || typeof this.nodeType !== "number") {
+          return ops.add.call(this, type, listener, options);
+        }
+        const entry = listenerEntry(type, listener, options);
+        if (entry.signal && entry.signal.aborted) {
+          return undefined;
+        }
+        if (findRecord(this, entry.type, entry.listener, entry.capture)) {
+          return undefined;
+        }
+        addNativeEntry(this, entry, ops, true);
+        return undefined;
+      };
+      element.removeEventListener = function(type, listener, options) {
+        if (listener === null || listener === undefined || !this || typeof this.nodeType !== "number") {
+          return ops.remove.call(this, type, listener, options);
+        }
+        const record = findRecord(this, String(type), listener, captureFlag(options));
+        if (record) {
+          removeRecord(this, record, ops);
+          if (record.entry) {
+            record.entry.removed = true;
+            const applied = appliedListeners.get(this);
+            if (applied) {
+              const next = applied.filter((entry) => entry !== record.entry && !entry.removed);
+              if (next.length === 0) {
+                appliedListeners.delete(this);
+              } else {
+                appliedListeners.set(this, next);
+              }
+            }
+          }
+          return undefined;
+        }
+        return ops.remove.call(this, type, listener, options);
+      };
     }
   }
 
@@ -433,13 +615,15 @@ export function createRenderer(options) {
           return null;
         }
         const atIndex = existingNodes[index];
-        if (atIndex && !used.has(atIndex) && isUnkeyed(atIndex) && compatible(atIndex, candidate)
+        if (atIndex && !used.has(atIndex) && listeners && listeners.reuse
+          && isUnkeyed(atIndex) && compatible(atIndex, candidate)
           && !isLazySubtree(atIndex)) {
           used.add(atIndex);
           return atIndex;
         }
         for (const node of existingNodes) {
-          if (!used.has(node) && node.nodeType === 1 && isUnkeyed(node) && compatible(node, candidate)
+          if (!used.has(node) && node.nodeType === 1 && listeners && listeners.reuse
+            && isUnkeyed(node) && compatible(node, candidate)
             && !isLazySubtree(node)) {
             used.add(node);
             return node;
@@ -781,37 +965,84 @@ export function createRenderer(options) {
 
   function captureListeners(build) {
     const proto = eventTargetPrototype();
-    if (!proto) {
-      return build(new Map());
+    if (!proto || typeof proto.removeEventListener !== "function") {
+      build(null);
+      return null;
     }
     const captured = new Map();
-    const original = proto.addEventListener;
-    const wrapper = function(type, listener, options) {
-      let registered = listener;
+    const ops = { add: proto.addEventListener, remove: proto.removeEventListener };
+    const addWrapper = function(type, listener, options) {
       if (listener !== null && listener !== undefined && this && typeof this.nodeType === "number") {
-        let entries = captured.get(this);
-        if (!entries) {
-          entries = [];
-          captured.set(this, entries);
-        }
         const entry = listenerEntry(type, listener, options);
-        entries.push(entry);
-        registered = listenerNative(entry);
+        if (entry.signal && entry.signal.aborted) {
+          return undefined;
+        }
+        if (!findRecord(this, entry.type, entry.listener, entry.capture)) {
+          let entries = captured.get(this);
+          if (!entries) {
+            entries = [];
+            captured.set(this, entries);
+          }
+          entries.push(entry);
+          addNativeEntry(this, entry, ops, true);
+        }
+        return undefined;
       }
-      return original.call(this, type, registered, options);
+      return ops.add.call(this, type, listener, options);
     };
-    proto.addEventListener = wrapper;
+    const removeWrapper = function(type, listener, options) {
+      if (listener !== null && listener !== undefined && this && typeof this.nodeType === "number") {
+        const capture = captureFlag(options);
+        const entries = captured.get(this);
+        let entry = null;
+        if (entries) {
+          const index = entries.findIndex((item) => item.type === String(type)
+            && item.listener === listener && item.capture === capture);
+          if (index >= 0) {
+            entry = entries[index];
+          }
+        }
+        if (entry) {
+          removeNativeEntry(this, entry, ops);
+          const index = entries.indexOf(entry);
+          if (index >= 0) {
+            entries.splice(index, 1);
+          }
+          return undefined;
+        }
+        const record = findRecord(this, String(type), listener, capture);
+        if (record) {
+          removeRecord(this, record, ops);
+          if (record.entry && entries) {
+            const index = entries.indexOf(record.entry);
+            if (index >= 0) {
+              entries.splice(index, 1);
+            }
+          }
+          return undefined;
+        }
+        return ops.remove.call(this, type, listener, options);
+      }
+      return ops.remove.call(this, type, listener, options);
+    };
+    proto.addEventListener = addWrapper;
+    proto.removeEventListener = removeWrapper;
     try {
-      return build(captured);
+      build(captured);
+      installCallbackShims(captured, ops);
+      return { captured, ops };
     } finally {
-      if (proto.addEventListener === wrapper) {
-        proto.addEventListener = original;
+      if (proto.addEventListener === addWrapper) {
+        proto.addEventListener = ops.add;
+      }
+      if (proto.removeEventListener === removeWrapper) {
+        proto.removeEventListener = ops.remove;
       }
     }
   }
 
-  function markApplied(captured, built) {
-    if (!captured) {
+  function markApplied(capture, built) {
+    if (!capture) {
       return;
     }
     for (const entry of built.values()) {
@@ -819,7 +1050,7 @@ export function createRenderer(options) {
         continue;
       }
       forEachElement(entry.node, (element) => {
-        const entries = captured.get(element);
+        const entries = capture.captured.get(element);
         if (entries && entries.length > 0) {
           appliedListeners.set(element, entries.slice());
         }
@@ -854,7 +1085,7 @@ export function createRenderer(options) {
       const node = entry.node;
       if (node && old) {
         usedExisting.add(old);
-        if (compatible(old, node)) {
+        if (listeners && listeners.reuse && compatible(old, node)) {
           patchNode(old, node, undo, listeners);
           finalNodes.push(old);
         } else {
@@ -907,9 +1138,9 @@ export function createRenderer(options) {
       existing.set(key, list[0]);
     }
     const built = new Map();
-    let captured = null;
+    let capture = null;
     try {
-      captured = captureListeners((recorded) => {
+      capture = captureListeners((recorded) => {
         for (const desc of descriptors) {
           const previous = signatures.get(desc.key);
           if (!switching && previous !== undefined && previous === desc.signature) {
@@ -928,7 +1159,6 @@ export function createRenderer(options) {
           }
           built.set(desc.key, { unchanged: false, node });
         }
-        return recorded;
       });
     } catch (error) {
       return failure(error);
@@ -944,10 +1174,10 @@ export function createRenderer(options) {
     if (unchangedOnly) {
       return { ok: true, changed: false };
     }
-    markApplied(captured, built);
+    markApplied(capture, built);
     const snapshot = captureState();
     const undo = [];
-    const listeners = { captured, applied: appliedListeners };
+    const listeners = { capture, applied: appliedListeners, reuse: Boolean(capture) };
     try {
       commitBlocks({ switching, descriptors, built, existing, existingAll, undo, listeners });
       restoreState(snapshot);

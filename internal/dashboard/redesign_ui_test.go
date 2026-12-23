@@ -74,24 +74,90 @@ func readRedesignCleanCapture(t *testing.T, ctx context.Context) redesignCleanCa
 	})()`)
 }
 
-func assertRedesignClean(t *testing.T, ctx context.Context) {
-	t.Helper()
-	capture := readRedesignCleanCapture(t, ctx)
+type redesignCleanReporter interface {
+	Helper()
+	Fatal(args ...any)
+	Errorf(format string, args ...any)
+}
+
+// assertRedesignCapturedClean centralizes the capture guard so both the UI and
+// integration helpers reject missing capture arrays and report violations.
+func assertRedesignCapturedClean(tb redesignCleanReporter, capture redesignCleanCaptureSnapshot) {
+	tb.Helper()
 	if !capture.Initialized {
-		t.Fatal("redesign CSP or console capture was not initialized")
+		tb.Fatal("redesign CSP or console capture was not initialized")
+		return
 	}
 	if len(capture.Violations) != 0 {
-		t.Errorf("Content Security Policy violations = %+v, want none", capture.Violations)
+		tb.Errorf("Content Security Policy violations = %+v, want none", capture.Violations)
 	}
 	if len(capture.Errors) != 0 {
-		t.Errorf("console errors = %v, want none", capture.Errors)
+		tb.Errorf("console errors = %v, want none", capture.Errors)
 	}
+}
+
+func assertRedesignClean(t *testing.T, ctx context.Context) {
+	t.Helper()
+	assertRedesignCapturedClean(t, readRedesignCleanCapture(t, ctx))
+}
+
+type redesignFakeCleanReporter struct {
+	fatal  int
+	errors int
+}
+
+func (r *redesignFakeCleanReporter) Helper() {}
+
+func (r *redesignFakeCleanReporter) Fatal(args ...any) {
+	r.fatal++
+}
+
+func (r *redesignFakeCleanReporter) Errorf(format string, args ...any) {
+	r.errors++
 }
 
 func TestRedesignCleanCaptureGuard(t *testing.T) {
 	t.Parallel()
 	base := serveRedesignTestPage(t, nil)
-	cases := []struct {
+	violation := redesignCSPViolation{ViolatedDirective: "script-src", BlockedURI: "inline", SourceFile: "test.js", LineNumber: 1}
+	decisionCases := []struct {
+		name       string
+		capture    redesignCleanCaptureSnapshot
+		wantFatal  int
+		wantErrors int
+	}{
+		{name: "clean", capture: redesignCleanCaptureSnapshot{Initialized: true}},
+		{name: "no arrays", capture: redesignCleanCaptureSnapshot{}, wantFatal: 1},
+		{name: "console only", capture: redesignCleanCaptureSnapshot{Errors: []string{"console error"}}, wantFatal: 1},
+		{name: "csp only", capture: redesignCleanCaptureSnapshot{Violations: []redesignCSPViolation{violation}}, wantFatal: 1},
+		{
+			name: "csp violation after init",
+			capture: redesignCleanCaptureSnapshot{
+				Initialized: true,
+				Violations:  []redesignCSPViolation{violation},
+			},
+			wantErrors: 1,
+		},
+		{
+			name: "console error after init",
+			capture: redesignCleanCaptureSnapshot{
+				Initialized: true,
+				Errors:      []string{"console error"},
+			},
+			wantErrors: 1,
+		},
+	}
+	for _, tc := range decisionCases {
+		t.Run("decision "+tc.name, func(t *testing.T) {
+			reporter := &redesignFakeCleanReporter{}
+			assertRedesignCapturedClean(reporter, tc.capture)
+			if reporter.fatal != tc.wantFatal || reporter.errors != tc.wantErrors {
+				t.Fatalf("capture guard for %q = fatal %d errors %d, want fatal %d errors %d",
+					tc.name, reporter.fatal, reporter.errors, tc.wantFatal, tc.wantErrors)
+			}
+		})
+	}
+	actions := []struct {
 		name    string
 		actions []chromedp.Action[chromedp.Void]
 	}{
@@ -99,7 +165,7 @@ func TestRedesignCleanCaptureGuard(t *testing.T) {
 		{name: "console only", actions: []chromedp.Action[chromedp.Void]{installPersistentConsoleErrorCapture()}},
 		{name: "csp only", actions: []chromedp.Action[chromedp.Void]{redesignAddInitScript(redesignCSPCaptureSource)}},
 	}
-	for _, tc := range cases {
+	for _, tc := range actions {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := browser.New(t)
 			if len(tc.actions) > 0 {
@@ -113,6 +179,12 @@ func TestRedesignCleanCaptureGuard(t *testing.T) {
 			capture := readRedesignCleanCapture(t, ctx)
 			if capture.Initialized {
 				t.Fatalf("capture guard reported initialized without all init markers: %+v", capture)
+			}
+			reporter := &redesignFakeCleanReporter{}
+			assertRedesignCapturedClean(reporter, capture)
+			if reporter.fatal != 1 {
+				t.Fatalf("capture guard for %q did not fail on missing arrays: fatal %d errors %d",
+					tc.name, reporter.fatal, reporter.errors)
 			}
 		})
 	}
@@ -149,43 +221,47 @@ type redesignUIHelperNode struct {
 }
 
 type redesignUIHelperResult struct {
-	Exports              []string             `json:"exports"`
-	Node                 redesignUIHelperNode `json:"node"`
-	Img                  redesignUIHelperNode `json:"img"`
-	Injected             redesignUIHelperNode `json:"injected"`
-	RawNull              bool                 `json:"rawNull"`
-	RawUndefined         bool                 `json:"rawUndefined"`
-	RawEmpty             bool                 `json:"rawEmpty"`
-	RawNowType           int                  `json:"rawNowType"`
-	RawNowValue          string               `json:"rawNowValue"`
-	RawZeroValue         string               `json:"rawZeroValue"`
-	RawNowTranslated     bool                 `json:"rawNowTranslated"`
-	IconDecorativeHidden string               `json:"iconDecorativeHidden"`
-	IconDecorativeRole   string               `json:"iconDecorativeRole"`
-	IconDecorativeLabel  string               `json:"iconDecorativeLabel"`
-	IconLabeledTag       string               `json:"iconLabeledTag"`
-	IconLabeledRole      string               `json:"iconLabeledRole"`
-	IconLabeledLabel     string               `json:"iconLabeledLabel"`
-	IconLabeledHidden    bool                 `json:"iconLabeledHidden"`
-	IconPathLength       int                  `json:"iconPathLength"`
-	SVGTag               string               `json:"svgTag"`
-	SVGNamespace         string               `json:"svgNamespace"`
-	SVGCircleNamespace   string               `json:"svgCircleNamespace"`
-	SVGDataRole          string               `json:"svgDataRole"`
-	SVGVars              string               `json:"svgVars"`
-	SVGHiddenPresent     bool                 `json:"svgHiddenPresent"`
-	SVGClicks            int                  `json:"svgClicks"`
-	ExplicitNow          string               `json:"explicitNow"`
-	PanelRawNow          string               `json:"panelRawNow"`
-	MixedAttrs           []string             `json:"mixedAttrs"`
-	MixedClicks          int                  `json:"mixedClicks"`
-	MixedSrcdoc          bool                 `json:"mixedSrcdoc"`
-	MixedFormaction      bool                 `json:"mixedFormaction"`
-	MixedHref            bool                 `json:"mixedHref"`
-	MixedXlink           bool                 `json:"mixedXlink"`
-	DangerSVGGlyphAttrs  []string             `json:"dangerSvgGlyphAttrs"`
-	HrefSafeValue        string               `json:"hrefSafeValue"`
-	UnsafeURLAttrs       []string             `json:"unsafeUrlAttrs"`
+	Exports               []string             `json:"exports"`
+	Node                  redesignUIHelperNode `json:"node"`
+	Img                   redesignUIHelperNode `json:"img"`
+	Injected              redesignUIHelperNode `json:"injected"`
+	RawNull               bool                 `json:"rawNull"`
+	RawUndefined          bool                 `json:"rawUndefined"`
+	RawEmpty              bool                 `json:"rawEmpty"`
+	RawNowType            int                  `json:"rawNowType"`
+	RawNowValue           string               `json:"rawNowValue"`
+	RawZeroValue          string               `json:"rawZeroValue"`
+	RawNowTranslated      bool                 `json:"rawNowTranslated"`
+	IconDecorativeHidden  string               `json:"iconDecorativeHidden"`
+	IconDecorativeRole    string               `json:"iconDecorativeRole"`
+	IconDecorativeLabel   string               `json:"iconDecorativeLabel"`
+	IconLabeledTag        string               `json:"iconLabeledTag"`
+	IconLabeledRole       string               `json:"iconLabeledRole"`
+	IconLabeledLabel      string               `json:"iconLabeledLabel"`
+	IconLabeledHidden     bool                 `json:"iconLabeledHidden"`
+	IconPathLength        int                  `json:"iconPathLength"`
+	SVGTag                string               `json:"svgTag"`
+	SVGNamespace          string               `json:"svgNamespace"`
+	SVGCircleNamespace    string               `json:"svgCircleNamespace"`
+	SVGDataRole           string               `json:"svgDataRole"`
+	SVGVars               string               `json:"svgVars"`
+	SVGHiddenPresent      bool                 `json:"svgHiddenPresent"`
+	SVGClicks             int                  `json:"svgClicks"`
+	ExplicitNow           string               `json:"explicitNow"`
+	PanelRawNow           string               `json:"panelRawNow"`
+	MixedAttrs            []string             `json:"mixedAttrs"`
+	MixedClicks           int                  `json:"mixedClicks"`
+	MixedSrcdoc           bool                 `json:"mixedSrcdoc"`
+	MixedFormaction       bool                 `json:"mixedFormaction"`
+	MixedHref             bool                 `json:"mixedHref"`
+	MixedXlink            bool                 `json:"mixedXlink"`
+	DangerSVGGlyphAttrs   []string             `json:"dangerSvgGlyphAttrs"`
+	HrefSafeValue         string               `json:"hrefSafeValue"`
+	StatefulHref          string               `json:"statefulHref"`
+	StatefulCalls         int                  `json:"statefulCalls"`
+	UnsafeStatefulPresent bool                 `json:"unsafeStatefulPresent"`
+	UnsafeStatefulCalls   int                  `json:"unsafeStatefulCalls"`
+	UnsafeURLAttrs        []string             `json:"unsafeUrlAttrs"`
 }
 
 type redesignUIStageEntry struct {
@@ -564,6 +640,22 @@ func TestRedesignUI(t *testing.T) {
 				onLoad: "window.__injected = 11",
 			});
 			const safeLink = ui.h("a", { href: "https://example.com/a" }, "safe");
+			let statefulCalls = 0;
+			const statefulURL = {
+				toString() {
+					statefulCalls += 1;
+					return statefulCalls === 1 ? "https://example.com/stateful" : "javascript:window.__injected = 18";
+				},
+			};
+			const statefulLink = ui.h("a", { href: statefulURL }, "stateful");
+			let unsafeStatefulCalls = 0;
+			const unsafeStatefulURL = {
+				toString() {
+					unsafeStatefulCalls += 1;
+					return unsafeStatefulCalls === 1 ? "javascript:window.__injected = 19" : "https://example.com/safe";
+				},
+			};
+			const unsafeStatefulLink = ui.h("a", { href: unsafeStatefulURL }, "unsafe stateful");
 			const unsafeNodes = [
 				ui.h("a", { href: ["javascript:window.__injected = 12"] }, "array javascript"),
 				ui.h("a", { href: new String("vbscript:window.__injected = 13") }, "object vbscript"),
@@ -589,6 +681,10 @@ func TestRedesignUI(t *testing.T) {
 				mixedXlink: mixed.hasAttribute("xlink:href"),
 				dangerSvgGlyphAttrs: attrNames(dangerSVG),
 				hrefSafeValue: safeLink.getAttribute("href") || "",
+				statefulHref: statefulLink.getAttribute("href") || "",
+				statefulCalls,
+				unsafeStatefulPresent: unsafeStatefulLink.hasAttribute("href"),
+				unsafeStatefulCalls,
 				unsafeURLAttrs,
 				node: describe(node),
 				img: { ...describe(img), clicks: imgClicks },
@@ -707,6 +803,14 @@ func TestRedesignUI(t *testing.T) {
 		}
 		if got.HrefSafeValue != "https://example.com/a" {
 			t.Errorf("safe href = %q", got.HrefSafeValue)
+		}
+		if got.StatefulHref != "https://example.com/stateful" || got.StatefulCalls != 1 {
+			t.Errorf("stateful href = %q calls %d, want https://example.com/stateful after one conversion",
+				got.StatefulHref, got.StatefulCalls)
+		}
+		if got.UnsafeStatefulPresent || got.UnsafeStatefulCalls != 1 {
+			t.Errorf("unsafe stateful href present %t calls %d, want blocked after one conversion",
+				got.UnsafeStatefulPresent, got.UnsafeStatefulCalls)
 		}
 		if len(got.UnsafeURLAttrs) != 0 {
 			t.Errorf("unsafe URL attrs from arrays/String objects = %v, want none", got.UnsafeURLAttrs)
@@ -1614,139 +1718,184 @@ func TestRedesignUI(t *testing.T) {
 	})
 }
 
-type redesignHeaderLayoutResult struct {
-	DocumentOverflow        bool               `json:"documentOverflow"`
-	HeaderOverflow          bool               `json:"headerOverflow"`
-	UnknownDocumentOverflow bool               `json:"unknownDocumentOverflow"`
-	UnknownHeaderOverflow   bool               `json:"unknownHeaderOverflow"`
-	TopbarWrap              string             `json:"topbarWrap"`
-	CenterSpread            float64            `json:"centerSpread"`
-	HeaderHeight            float64            `json:"headerHeight"`
-	FocusIssues             []string           `json:"focusIssues"`
-	FocusCount              int                `json:"focusCount"`
-	TruncatedLinks          []string           `json:"truncatedLinks"`
-	SelectPresent           bool               `json:"selectPresent"`
-	SelectIssue             string             `json:"selectIssue"`
-	StatusTimeDisplay       string             `json:"statusTimeDisplay"`
-	StatusTimeWidth         float64            `json:"statusTimeWidth"`
-	Metrics                 map[string]float64 `json:"metrics"`
+type redesignRealHeaderControl struct {
+	Key          string  `json:"key"`
+	Tag          string  `json:"tag"`
+	Width        float64 `json:"width"`
+	Height       float64 `json:"height"`
+	Left         float64 `json:"left"`
+	Top          float64 `json:"top"`
+	Right        float64 `json:"right"`
+	Bottom       float64 `json:"bottom"`
+	FontSize     float64 `json:"fontSize"`
+	Outline      string  `json:"outline"`
+	OutlineWidth float64 `json:"outlineWidth"`
+	OutlineOff   float64 `json:"outlineOffset"`
+	FocusVisible bool    `json:"focusVisible"`
 }
 
-// TestRedesignUIHeaderLayout checks the shell header across the required
-// widths: a single line, no page/header overflow, visible focus outlines,
-// readable project controls and a visible status age.
-func TestRedesignUIHeaderLayout(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignModulePage(t, "UTC")
-	for _, width := range []int{360, 400, 820, 1100, 1440} {
+type redesignRealHeaderResult struct {
+	DocumentOverflow        bool                        `json:"documentOverflow"`
+	HeaderOverflow          bool                        `json:"headerOverflow"`
+	UnknownDocumentOverflow bool                        `json:"unknownDocumentOverflow"`
+	UnknownHeaderOverflow   bool                        `json:"unknownHeaderOverflow"`
+	TopbarWrap              string                      `json:"topbarWrap"`
+	HeaderHeight            float64                     `json:"headerHeight"`
+	RowSpread               float64                     `json:"rowSpread"`
+	Controls                []redesignRealHeaderControl `json:"controls"`
+	FontIssues              []string                    `json:"fontIssues"`
+	TargetIssues            []string                    `json:"targetIssues"`
+	OverlapIssues           []string                    `json:"overlapIssues"`
+	RectIssues              []string                    `json:"rectIssues"`
+	FocusIssues             []string                    `json:"focusIssues"`
+	TruncatedLinks          []string                    `json:"truncatedLinks"`
+	ProjectType             string                      `json:"projectType"`
+	ProjectText             string                      `json:"projectText"`
+	ProjectTitle            string                      `json:"projectTitle"`
+	StatusTimeVisible       bool                        `json:"statusTimeVisible"`
+	StatusTimeClipped       bool                        `json:"statusTimeClipped"`
+	StatusTimeWidth         float64                     `json:"statusTimeWidth"`
+}
+
+// assertRedesignRealHeaderLayout checks the actual rendered shell header at the
+// requested widths: one control row, readable fonts, operable targets, no
+// overlap/occlusion and no document or header overflow.
+func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []int) {
+	t.Helper()
+	for _, width := range widths {
 		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
 			t.Fatalf("setting viewport %d: %v", width, err)
 		}
-		got := homepageEval[redesignHeaderLayoutResult](t, ctx, `(() => {
+		got := homepageEval[redesignRealHeaderResult](t, ctx, `(() => {
 			const header = document.querySelector("header.topbar");
-			const projects = document.getElementById("projects");
-			const originalNodes = Array.from(projects.childNodes);
 			const status = document.getElementById("status");
 			const statusTime = document.getElementById("status-time");
 			const originalStatusText = status.textContent;
 			const originalStatusState = status.getAttribute("data-state") || "";
 			const originalTimeText = statusTime.textContent;
 			const originalTimeTitle = statusTime.getAttribute("title");
-			const width = window.innerWidth;
-			const truncatedLinks = [];
-			const collectTruncated = () => {
-				for (const link of Array.from(projects.querySelectorAll(".nav-link"))) {
-					const label = (link.textContent || "").trim();
-					if (label.length > 0 && label.length < 22 && link.scrollWidth > link.clientWidth + 1) {
-						truncatedLinks.push(label + ":" + link.scrollWidth + ">" + link.clientWidth);
-					}
-				}
-			};
-			let selectNode = null;
-			if (width <= 760) {
-				collectTruncated();
-				selectNode = document.createElement("select");
-				selectNode.className = "project-select";
-				selectNode.setAttribute("aria-label", "Project");
-				selectNode.setAttribute("data-focus-key", "project-select");
-				for (const label of ["All projects (5)", "example/alpha-service", "example/beta-service", "example/gamma-service", "example/delta-service", "example/epsilon-service"]) {
-					const option = document.createElement("option");
-					option.textContent = label;
-					option.value = label === "All projects (5)" ? "" : label;
-					selectNode.appendChild(option);
-				}
-				projects.replaceChildren(selectNode);
-			} else {
-				const names = width === 820
-					? ["example/alpha-service", "example/beta-service"]
-					: ["example/alpha-service", "example/beta-service", "example/gamma-service"];
-				for (const name of names) {
-					const link = document.createElement("a");
-					link.className = "nav-link";
-					link.textContent = name;
-					link.setAttribute("href", "./");
-					link.setAttribute("data-focus-key", "project:" + name);
-					projects.appendChild(link);
-				}
-			}
 			statusTime.textContent = "updated 30s ago";
-			const statusTimeStyle = getComputedStyle(statusTime);
-			const statusTimeRect = statusTime.getBoundingClientRect();
-			const focusables = Array.from(document.querySelectorAll("#projects .nav-link, #projects select, #views .nav-link"));
-			const focusIssues = [];
-			for (const element of focusables) {
-				const key = element.getAttribute("data-focus-key") || element.textContent || "";
+			const visibleControls = () => Array.from(document.querySelectorAll(
+				"#projects a, #projects select, #views a, #refresh-toggle, #refresh-now, #language button, .brand"
+			)).filter((element) => {
+				const style = getComputedStyle(element);
 				const rect = element.getBoundingClientRect();
-				if (rect.width <= 0 || rect.height <= 0 ||
-					rect.left < 4 || rect.right > window.innerWidth - 4 ||
-					rect.top < 4 || rect.bottom > window.innerHeight - 4) {
-					focusIssues.push("rect:" + key + ":" + JSON.stringify([
-						rect.left, rect.top, rect.right, rect.bottom,
-					]));
-				}
+				return style.display !== "none" && style.visibility !== "hidden" &&
+					rect.width > 0 && rect.height > 0;
+			});
+			const controls = visibleControls();
+			const centers = controls.map((element) => {
+				const rect = element.getBoundingClientRect();
+				return rect.top + rect.height / 2;
+			});
+			const rowSpread = centers.length > 0 ? Math.max(...centers) - Math.min(...centers) : 0;
+			const clippedByAncestor = (element) => {
 				let ancestor = element.parentElement;
-				while (ancestor && ancestor !== document.documentElement) {
+				const clipping = ["hidden", "auto", "scroll", "clip"];
+				while (ancestor && ancestor !== header) {
 					const style = getComputedStyle(ancestor);
-					const clipping = ["hidden", "auto", "scroll", "clip"];
 					if (clipping.includes(style.overflowX) || clipping.includes(style.overflowY)) {
-						focusIssues.push("clip:" + key + ":" + (ancestor.className || ancestor.tagName));
-						break;
+						return (ancestor.className || ancestor.tagName || "").toString();
 					}
 					ancestor = ancestor.parentElement;
 				}
-			}
-			if (width > 760) {
-				collectTruncated();
-			}
-			let selectIssue = "";
-			if (selectNode) {
-				const rect = selectNode.getBoundingClientRect();
-				if (rect.width < 48 || rect.height <= 0 ||
-					rect.left < 4 || rect.right > window.innerWidth - 4 ||
-					selectNode.options.length !== 6) {
-					selectIssue = "rect:" + JSON.stringify([rect.left, rect.right, rect.height]) +
-						":options:" + selectNode.options.length;
+				return "";
+			};
+			const fontIssues = [];
+			for (const element of Array.from(document.querySelectorAll(
+				"header .brand, #projects .nav-link, #projects .project-only, #projects select, #views .nav-link, .badge, #status, #status-time, .tool, .tool-label, .seg"
+			))) {
+				const style = getComputedStyle(element);
+				const rect = element.getBoundingClientRect();
+				if (style.display === "none" || (rect.width === 0 && rect.height === 0)) {
+					continue;
+				}
+				const size = parseFloat(style.fontSize);
+				if (!Number.isFinite(size) || size < 12) {
+					fontIssues.push((element.id || element.className || element.tagName) + ":" + style.fontSize);
 				}
 			}
+			const controlInfo = [];
+			const targetIssues = [];
+			const rectIssues = [];
+			const focusIssues = [];
+			for (const element of controls) {
+				const key = element.getAttribute("data-focus-key") || element.className || element.tagName;
+				const rect = element.getBoundingClientRect();
+				const style = getComputedStyle(element);
+				const fontSize = parseFloat(style.fontSize);
+				if (rect.width < 24 || rect.height < 32) {
+					targetIssues.push(key + ":" + rect.width + "x" + rect.height);
+				}
+				if (rect.left < 3.5 || rect.right > window.innerWidth - 3.5 ||
+					rect.top < 3.5 || rect.bottom > window.innerHeight - 3.5) {
+					rectIssues.push(key + ":" + JSON.stringify([rect.left, rect.top, rect.right, rect.bottom]));
+				}
+				const clipped = clippedByAncestor(element);
+				if (clipped !== "") {
+					focusIssues.push("clip:" + key + ":" + clipped);
+				}
+				element.focus();
+				const focusedStyle = getComputedStyle(element);
+				const focusVisible = element.matches(":focus-visible");
+				const outlineWidth = parseFloat(focusedStyle.outlineWidth) || 0;
+				const outlineOff = parseFloat(focusedStyle.outlineOffset);
+				if (!focusVisible || focusedStyle.outlineStyle === "none" || outlineWidth < 2 ||
+					!Number.isFinite(outlineOff) || outlineOff > -2) {
+					focusIssues.push("outline:" + key + ":" + focusVisible + ":" +
+						focusedStyle.outlineStyle + ":" + outlineWidth + ":" + focusedStyle.outlineOffset);
+				}
+				if (element.blur) element.blur();
+				controlInfo.push({
+					key,
+					tag: element.tagName.toLowerCase(),
+					width: rect.width,
+					height: rect.height,
+					left: rect.left,
+					top: rect.top,
+					right: rect.right,
+					bottom: rect.bottom,
+					fontSize,
+					outline: focusedStyle.outlineStyle,
+					outlineWidth,
+					outlineOff,
+					focusVisible,
+				});
+			}
+			const sorted = controlInfo.slice().sort((a, b) => a.left - b.left);
+			const overlapIssues = [];
+			for (let i = 1; i < sorted.length; i += 1) {
+				const previous = sorted[i - 1];
+				const current = sorted[i];
+				if (previous.right > current.left + 0.75) {
+					overlapIssues.push(previous.key + "->" + current.key + ":" +
+						previous.right + ">" + current.left);
+				}
+			}
+			const truncatedLinks = [];
+			for (const link of Array.from(document.querySelectorAll("#projects .nav-link"))) {
+				const label = (link.textContent || "").trim();
+				if (label.length > 0 && link.scrollWidth > link.clientWidth + 1) {
+					truncatedLinks.push(label + ":" + link.scrollWidth + ">" + link.clientWidth);
+				}
+			}
+			const projectLink = document.querySelector("#projects .nav-link");
+			const projectSelect = document.querySelector("#projects .project-select");
+			const projectOnly = document.querySelector("#projects .project-only");
+			const projectType = projectSelect ? "select" : projectOnly ? "label" : projectLink ? "link" : "none";
+			const projectNode = projectSelect || projectOnly || projectLink;
+			const statusTimeParent = statusTime.parentElement;
+			const statusTimeStyle = getComputedStyle(statusTime);
+			const statusLineStyle = statusTimeParent ? getComputedStyle(statusTimeParent) : null;
+			const statusTimeClipped = Boolean(statusLineStyle && (
+				(statusLineStyle.clipPath && statusLineStyle.clipPath !== "none") ||
+				(statusLineStyle.position === "absolute" && statusLineStyle.overflow === "hidden" &&
+					parseFloat(statusLineStyle.width) <= 1)));
+			const statusTimeRect = statusTime.getBoundingClientRect();
+			const statusTimeVisible = !statusTimeClipped && statusTimeStyle.display !== "none" &&
+				statusTimeRect.width > 0 && statusTimeRect.height > 0 &&
+				statusTimeRect.right <= window.innerWidth - 3.5 && statusTimeRect.left >= 3.5;
 			const style = getComputedStyle(header);
-			const visibleChildren = Array.from(header.children).filter((child) => child.offsetParent !== null);
-			const centers = visibleChildren.map((child) => {
-				const rect = child.getBoundingClientRect();
-				return rect.top + rect.height / 2;
-			});
-			const spread = centers.length > 0 ? Math.max(0, Math.max(...centers) - Math.min(...centers)) : 0;
-			const metrics = {
-				innerWidth: window.innerWidth,
-				docScroll: document.documentElement.scrollWidth,
-				headerClient: header.clientWidth,
-				headerScroll: header.scrollWidth,
-				brand: header.querySelector(".brand").getBoundingClientRect().width,
-				projects: projects.getBoundingClientRect().width,
-				views: document.getElementById("views").getBoundingClientRect().width,
-				tools: header.querySelector(".topbar-tools").getBoundingClientRect().width,
-				status: status.getBoundingClientRect().width,
-				statusTime: statusTimeRect.width,
-			};
 			const documentOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
 			const headerOverflow = header.scrollWidth > header.clientWidth + 1;
 			const longName = "example/" + "very-long-unknown-project-name-".repeat(10);
@@ -1766,64 +1915,91 @@ func TestRedesignUIHeaderLayout(t *testing.T) {
 			} else {
 				statusTime.setAttribute("title", originalTimeTitle);
 			}
-			projects.replaceChildren(...originalNodes);
 			return {
 				documentOverflow,
 				headerOverflow,
 				unknownDocumentOverflow,
 				unknownHeaderOverflow,
 				topbarWrap: style.flexWrap,
-				centerSpread: spread,
 				headerHeight: header.getBoundingClientRect().height,
+				rowSpread,
+				controls: controlInfo,
+				fontIssues,
+				targetIssues,
+				rectIssues,
 				focusIssues,
-				focusCount: focusables.length,
+				overlapIssues,
 				truncatedLinks,
-				selectPresent: Boolean(selectNode),
-				selectIssue,
-				statusTimeDisplay: statusTimeStyle.display,
+				projectType,
+				projectText: projectNode ? (projectNode.textContent || "").trim() : "",
+				projectTitle: projectNode ? (projectNode.getAttribute("title") || "") : "",
+				statusTimeVisible,
+				statusTimeClipped,
 				statusTimeWidth: statusTimeRect.width,
-				metrics,
 			};
 		})()`)
 		if got.DocumentOverflow || got.HeaderOverflow {
-			t.Errorf("width %d overflow: document %t header %t metrics %v", width, got.DocumentOverflow, got.HeaderOverflow, got.Metrics)
+			t.Errorf("width %d header/document overflow: document %t header %t", width, got.DocumentOverflow, got.HeaderOverflow)
 		}
 		if got.UnknownDocumentOverflow || got.UnknownHeaderOverflow {
-			t.Errorf("width %d long unknown project overflow: document %t header %t metrics %v",
-				width, got.UnknownDocumentOverflow, got.UnknownHeaderOverflow, got.Metrics)
+			t.Errorf("width %d long unknown project overflow: document %t header %t",
+				width, got.UnknownDocumentOverflow, got.UnknownHeaderOverflow)
+		}
+		if got.TopbarWrap != "nowrap" || got.RowSpread > 4 || got.HeaderHeight > 64 {
+			t.Errorf("width %d topbar = wrap %q control row spread %.1f height %.1f, want one row <=64px",
+				width, got.TopbarWrap, got.RowSpread, got.HeaderHeight)
+		}
+		if len(got.FontIssues) != 0 {
+			t.Errorf("width %d header fonts below 12px: %v", width, got.FontIssues)
+		}
+		if len(got.TargetIssues) != 0 {
+			t.Errorf("width %d header target sizes below 24x32: %v", width, got.TargetIssues)
+		}
+		if len(got.RectIssues) != 0 {
+			t.Errorf("width %d header controls outside viewport: %v", width, got.RectIssues)
 		}
 		if len(got.FocusIssues) != 0 {
-			t.Errorf("width %d focus outline clipping/offset issues: %v", width, got.FocusIssues)
+			t.Errorf("width %d header focus outline issues: %v", width, got.FocusIssues)
 		}
-		wantFocus := 9
-		if width <= 760 {
-			wantFocus = 6
-		} else if width == 820 {
-			wantFocus = 8
-		}
-		if got.FocusCount != wantFocus {
-			t.Errorf("width %d focusable header controls = %d, want %d", width, got.FocusCount, wantFocus)
+		if len(got.OverlapIssues) != 0 {
+			t.Errorf("width %d header controls overlap: %v", width, got.OverlapIssues)
 		}
 		if len(got.TruncatedLinks) != 0 {
 			t.Errorf("width %d truncated project links: %v", width, got.TruncatedLinks)
 		}
+		if got.ProjectType == "none" {
+			t.Errorf("width %d header has no project control", width)
+		}
+		if got.ProjectType == "link" && got.ProjectText != "" && got.ProjectTitle != "" &&
+			got.ProjectTitle != got.ProjectText {
+			t.Errorf("width %d project link text %q title %q differ", width, got.ProjectText, got.ProjectTitle)
+		}
 		if width <= 760 {
-			if !got.SelectPresent || got.SelectIssue != "" {
-				t.Errorf("width %d narrow project layout = select %t issue %q, want readable select",
-					width, got.SelectPresent, got.SelectIssue)
+			if got.StatusTimeVisible || !got.StatusTimeClipped {
+				t.Errorf("width %d narrow status time visible %t clipped %t, want visually hidden live region",
+					width, got.StatusTimeVisible, got.StatusTimeClipped)
 			}
-		} else if got.SelectPresent {
-			t.Errorf("width %d unexpectedly switched project links to select", width)
+		} else if !got.StatusTimeVisible {
+			t.Errorf("width %d status time visible %t clipped %t width %.1f, want visible",
+				width, got.StatusTimeVisible, got.StatusTimeClipped, got.StatusTimeWidth)
 		}
-		if got.StatusTimeDisplay == "none" || got.StatusTimeWidth <= 0 {
-			t.Errorf("width %d status time display %q width %.1f, want visible",
-				width, got.StatusTimeDisplay, got.StatusTimeWidth)
+		wantControls := 10
+		if width > 760 {
+			wantControls = 11
 		}
-		if got.TopbarWrap != "nowrap" || got.CenterSpread > 8 || got.HeaderHeight > 64 {
-			t.Errorf("width %d topbar = wrap %q spread %.1f height %.1f, want single line",
-				width, got.TopbarWrap, got.CenterSpread, got.HeaderHeight)
+		if len(got.Controls) != wantControls {
+			t.Errorf("width %d visible header controls = %d, want %d: %+v",
+				width, len(got.Controls), wantControls, got.Controls)
 		}
 	}
+}
+
+// TestRedesignUIHeaderLayout checks the real rendered shell header across the
+// required widths without synthesizing project controls.
+func TestRedesignUIHeaderLayout(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignModulePage(t, "UTC")
+	assertRedesignRealHeaderLayout(t, ctx, []int{360, 400, 520, 820, 1100, 1440})
 }
 
 // TestRedesignUIHeaderScrollOffset verifies anchors and the skip link leave

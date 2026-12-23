@@ -363,25 +363,98 @@ type redesignCSPViolation struct {
 	LineNumber        int    `json:"lineNumber"`
 }
 
+type redesignIntegrationCleanCapture struct {
+	Initialized bool                   `json:"initialized"`
+	Violations  []redesignCSPViolation `json:"violations"`
+	Errors      []string               `json:"errors"`
+}
+
+type redesignIntegrationCleanReporter interface {
+	Helper()
+	Fatal(args ...any)
+	Errorf(format string, args ...any)
+}
+
+// assertRedesignIntegrationCapturedClean keeps the integration capture guard
+// testable without a live page.
+func assertRedesignIntegrationCapturedClean(tb redesignIntegrationCleanReporter, capture redesignIntegrationCleanCapture) {
+	tb.Helper()
+	if !capture.Initialized {
+		tb.Fatal("redesign CSP or console capture was not initialized")
+		return
+	}
+	if len(capture.Violations) != 0 {
+		tb.Errorf("redesign CSP violations = %+v, want none", capture.Violations)
+	}
+	if len(capture.Errors) != 0 {
+		tb.Errorf("redesign console errors = %v, want none", capture.Errors)
+	}
+}
+
 func redesignAssertClean(t *testing.T, ctx context.Context) {
 	t.Helper()
-	capture := redesignEval[struct {
-		Initialized bool                   `json:"initialized"`
-		Violations  []redesignCSPViolation `json:"violations"`
-		Errors      []string               `json:"errors"`
-	}](t, ctx, `(() => ({
+	capture := redesignEval[redesignIntegrationCleanCapture](t, ctx, `(() => ({
 		initialized: Array.isArray(window.__redesignCSPViolations) && Array.isArray(window.__redesignConsoleErrors),
 		violations: Array.isArray(window.__redesignCSPViolations) ? window.__redesignCSPViolations.slice() : [],
 		errors: Array.isArray(window.__redesignConsoleErrors) ? window.__redesignConsoleErrors.slice() : [],
 	}))()`)
-	if !capture.Initialized {
-		t.Fatal("redesign CSP or console capture was not initialized")
+	assertRedesignIntegrationCapturedClean(t, capture)
+}
+
+type redesignFakeIntegrationCleanReporter struct {
+	fatal  int
+	errors int
+}
+
+func (r *redesignFakeIntegrationCleanReporter) Helper() {}
+
+func (r *redesignFakeIntegrationCleanReporter) Fatal(args ...any) {
+	r.fatal++
+}
+
+func (r *redesignFakeIntegrationCleanReporter) Errorf(format string, args ...any) {
+	r.errors++
+}
+
+func TestRedesignIntegrationCleanCaptureGuard(t *testing.T) {
+	t.Parallel()
+	violation := redesignCSPViolation{ViolatedDirective: "script-src", BlockedURI: "inline", SourceFile: "test.js", LineNumber: 1}
+	cases := []struct {
+		name       string
+		capture    redesignIntegrationCleanCapture
+		wantFatal  int
+		wantErrors int
+	}{
+		{name: "clean", capture: redesignIntegrationCleanCapture{Initialized: true}},
+		{name: "no arrays", capture: redesignIntegrationCleanCapture{}, wantFatal: 1},
+		{name: "console only", capture: redesignIntegrationCleanCapture{Errors: []string{"console error"}}, wantFatal: 1},
+		{name: "csp only", capture: redesignIntegrationCleanCapture{Violations: []redesignCSPViolation{violation}}, wantFatal: 1},
+		{
+			name: "csp violation after init",
+			capture: redesignIntegrationCleanCapture{
+				Initialized: true,
+				Violations:  []redesignCSPViolation{violation},
+			},
+			wantErrors: 1,
+		},
+		{
+			name: "console error after init",
+			capture: redesignIntegrationCleanCapture{
+				Initialized: true,
+				Errors:      []string{"console error"},
+			},
+			wantErrors: 1,
+		},
 	}
-	if len(capture.Violations) != 0 {
-		t.Errorf("redesign CSP violations = %+v, want none", capture.Violations)
-	}
-	if len(capture.Errors) != 0 {
-		t.Errorf("redesign console errors = %v, want none", capture.Errors)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reporter := &redesignFakeIntegrationCleanReporter{}
+			assertRedesignIntegrationCapturedClean(reporter, tc.capture)
+			if reporter.fatal != tc.wantFatal || reporter.errors != tc.wantErrors {
+				t.Fatalf("integration capture guard for %q = fatal %d errors %d, want fatal %d errors %d",
+					tc.name, reporter.fatal, reporter.errors, tc.wantFatal, tc.wantErrors)
+			}
+		})
 	}
 }
 
@@ -729,7 +802,7 @@ func TestRedesignIntegration(t *testing.T) {
 		}
 		if !shell.ProjectSelect.Present || shell.ProjectSelect.Key != "project-select" ||
 			len(shell.ProjectSelect.Options) != 6 ||
-			shell.ProjectSelect.Options[0] != "All projects (5)" {
+			shell.ProjectSelect.Options[0] != "All projects" {
 			t.Errorf("project dropdown = %+v, want select with All projects and five projects", shell.ProjectSelect)
 		}
 		if shell.TopbarWrap != "nowrap" || shell.TopbarHeight > 64 || shell.CenterSpread > 8 {
@@ -897,7 +970,7 @@ func TestRedesignIntegration(t *testing.T) {
 			t.Errorf("Replay href after project selection = %q, want project parameter", zh.ReplayHref)
 		}
 		if zh.ProjectSelect.Value != "example/app" ||
-			zh.ProjectSelect.Options[0] != "全部项目（5 个）" ||
+			zh.ProjectSelect.Options[0] != "全部项目" ||
 			strings.Join(zh.ProjectOptions[1:], "|") != strings.Join(redesignIntegrationProjects, "|") {
 			t.Errorf("project dropdown after language switch = %+v options %v", zh.ProjectSelect, zh.ProjectOptions)
 		}
@@ -2013,22 +2086,29 @@ type redesignHeaderLayout struct {
 	CenterSpread      float64  `json:"centerSpread"`
 	ProjectIssues     []string `json:"projectIssues"`
 	ControlIssues     []string `json:"controlIssues"`
+	ControlSpread     float64  `json:"controlSpread"`
+	FontIssues        []string `json:"fontIssues"`
+	TargetIssues      []string `json:"targetIssues"`
+	OverlapIssues     []string `json:"overlapIssues"`
 	TruncatedLinks    []string `json:"truncatedLinks"`
 	SelectPresent     bool     `json:"selectPresent"`
 	StatusTimeDisplay string   `json:"statusTimeDisplay"`
 	StatusTimeWidth   float64  `json:"statusTimeWidth"`
 	StatusTimeText    string   `json:"statusTimeText"`
 	StatusTimeTitle   string   `json:"statusTimeTitle"`
+	StatusTimeClipped bool     `json:"statusTimeClipped"`
+	StatusTimeVisible bool     `json:"statusTimeVisible"`
 }
 
 type redesignFocusControl struct {
-	Key          string    `json:"key"`
-	FocusVisible bool      `json:"focusVisible"`
-	OutlineStyle string    `json:"outlineStyle"`
-	OutlineWidth float64   `json:"outlineWidth"`
-	OutlineColor string    `json:"outlineColor"`
-	Rect         []float64 `json:"rect"`
-	Clipped      string    `json:"clipped"`
+	Key           string    `json:"key"`
+	FocusVisible  bool      `json:"focusVisible"`
+	OutlineStyle  string    `json:"outlineStyle"`
+	OutlineWidth  float64   `json:"outlineWidth"`
+	OutlineOffset float64   `json:"outlineOffset"`
+	OutlineColor  string    `json:"outlineColor"`
+	Rect          []float64 `json:"rect"`
+	Clipped       string    `json:"clipped"`
 }
 
 func redesignFocusStart(t *testing.T, ctx context.Context) {
@@ -2082,6 +2162,7 @@ func redesignTabHeaderControls(t *testing.T, ctx context.Context, count int) []r
 				focusVisible: element.matches(":focus-visible"),
 				outlineStyle: style.outlineStyle,
 				outlineWidth: parseFloat(style.outlineWidth) || 0,
+				outlineOffset: parseFloat(style.outlineOffset),
 				outlineColor: style.outlineColor,
 				rect: [rect.left, rect.top, rect.right, rect.bottom],
 				clipped,
@@ -2149,7 +2230,16 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 			}
 			const statusTime = document.getElementById("status-time");
 			const statusTimeStyle = statusTime ? getComputedStyle(statusTime) : null;
-			const statusTimeRect = statusTime ? statusTime.getBoundingClientRect() : { width: 0 };
+			const statusTimeRect = statusTime ? statusTime.getBoundingClientRect() : { width: 0, height: 0, left: 0, right: 0 };
+			const statusLine = statusTime ? statusTime.parentElement : null;
+			const statusLineStyle = statusLine ? getComputedStyle(statusLine) : null;
+			const statusTimeClipped = Boolean(statusLineStyle && (
+				(statusLineStyle.clipPath && statusLineStyle.clipPath !== "none") ||
+				(statusLineStyle.position === "absolute" && statusLineStyle.overflow === "hidden" &&
+					parseFloat(statusLineStyle.width) <= 1)));
+			const statusTimeVisible = !statusTimeClipped && Boolean(statusTimeStyle) &&
+				statusTimeStyle.display !== "none" && statusTimeRect.width > 0 && statusTimeRect.height > 0 &&
+				statusTimeRect.right <= window.innerWidth - 3.5 && statusTimeRect.left >= 3.5;
 			const style = getComputedStyle(header);
 			const visibleChildren = Array.from(header.children).filter((child) => child.offsetParent !== null);
 			const centers = visibleChildren.map((child) => {
@@ -2157,6 +2247,51 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 				return rect.top + rect.height / 2;
 			});
 			const spread = centers.length > 0 ? Math.max(0, Math.max(...centers) - Math.min(...centers)) : 0;
+			const realControls = Array.from(document.querySelectorAll(
+				"#projects a, #projects select, #views a, #refresh-toggle, #refresh-now, #language button, .brand"
+			)).filter((element) => {
+				const elementStyle = getComputedStyle(element);
+				const rect = element.getBoundingClientRect();
+				return elementStyle.display !== "none" && elementStyle.visibility !== "hidden" &&
+					rect.width > 0 && rect.height > 0;
+			});
+			const controlCenters = realControls.map((element) => {
+				const rect = element.getBoundingClientRect();
+				return rect.top + rect.height / 2;
+			});
+			const controlSpread = controlCenters.length > 0
+				? Math.max(0, Math.max(...controlCenters) - Math.min(...controlCenters)) : 0;
+			const fontIssues = [];
+			for (const element of Array.from(document.querySelectorAll(
+				"header .brand, #projects .nav-link, #projects .project-only, #projects select, #views .nav-link, .badge, #status, #status-time, .tool, .tool-label, .seg"
+			))) {
+				const elementStyle = getComputedStyle(element);
+				const rect = element.getBoundingClientRect();
+				if (elementStyle.display === "none" || (rect.width === 0 && rect.height === 0)) {
+					continue;
+				}
+				const size = parseFloat(elementStyle.fontSize);
+				if (!Number.isFinite(size) || size < 12) {
+					fontIssues.push((element.id || element.className || element.tagName) + ":" + elementStyle.fontSize);
+				}
+			}
+			const targetIssues = [];
+			const controlRects = [];
+			for (const element of realControls) {
+				const key = element.getAttribute("data-focus-key") || element.className || element.tagName;
+				const rect = element.getBoundingClientRect();
+				if (rect.width < 24 || rect.height < 32) {
+					targetIssues.push(key + ":" + rect.width + "x" + rect.height);
+				}
+				controlRects.push({ key, left: rect.left, right: rect.right });
+			}
+			controlRects.sort((a, b) => a.left - b.left);
+			const overlapIssues = [];
+			for (let i = 1; i < controlRects.length; i += 1) {
+				if (controlRects[i - 1].right > controlRects[i].left + 0.75) {
+					overlapIssues.push(controlRects[i - 1].key + "->" + controlRects[i].key);
+				}
+			}
 			return {
 				documentOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
 				headerOverflow: header.scrollWidth > header.clientWidth + 1,
@@ -2165,12 +2300,18 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 				centerSpread: spread,
 				projectIssues,
 				controlIssues,
+				controlSpread,
+				fontIssues,
+				targetIssues,
+				overlapIssues,
 				truncatedLinks,
 				selectPresent: Boolean(document.querySelector("#projects select.project-select")),
 				statusTimeDisplay: statusTimeStyle ? statusTimeStyle.display : "",
 				statusTimeWidth: statusTimeRect.width,
 				statusTimeText: statusTime ? (statusTime.textContent || "") : "",
 				statusTimeTitle: statusTime ? (statusTime.getAttribute("title") || "") : "",
+				statusTimeClipped,
+				statusTimeVisible,
 			};
 		})()`)
 		if layout.DocumentOverflow || layout.HeaderOverflow {
@@ -2189,21 +2330,35 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 			t.Errorf("width %d topbar = wrap %q spread %.1f height %.1f, want single line",
 				width, layout.TopbarWrap, layout.CenterSpread, layout.HeaderHeight)
 		}
-		if layout.StatusTimeDisplay == "none" || layout.StatusTimeWidth <= 0 ||
-			layout.StatusTimeText == "" || layout.StatusTimeTitle == "" {
-			t.Errorf("width %d status time invisible: display %q width %.1f text %q title %q",
-				width, layout.StatusTimeDisplay, layout.StatusTimeWidth,
-				layout.StatusTimeText, layout.StatusTimeTitle)
+		if layout.ControlSpread > 4 {
+			t.Errorf("width %d header controls spread %.1f, want one row", width, layout.ControlSpread)
+		}
+		if len(layout.FontIssues) != 0 {
+			t.Errorf("width %d header fonts below 12px: %v", width, layout.FontIssues)
+		}
+		if len(layout.TargetIssues) != 0 {
+			t.Errorf("width %d header target sizes below 24x32: %v", width, layout.TargetIssues)
+		}
+		if len(layout.OverlapIssues) != 0 {
+			t.Errorf("width %d header controls overlap: %v", width, layout.OverlapIssues)
+		}
+		if layout.StatusTimeText == "" || layout.StatusTimeTitle == "" {
+			t.Errorf("width %d status time missing text %q title %q",
+				width, layout.StatusTimeText, layout.StatusTimeTitle)
 		}
 		if !strings.HasPrefix(layout.StatusTimeText, "updated ") &&
 			!strings.HasPrefix(layout.StatusTimeText, "content from ") {
 			t.Errorf("width %d status time text = %q, want updated/content age", width, layout.StatusTimeText)
 		}
-		if width == 820 || width == 1100 {
-			if layout.StatusTimeWidth <= 0 || layout.StatusTimeText == "" {
-				t.Errorf("width %d status age missing: width %.1f text %q",
-					width, layout.StatusTimeWidth, layout.StatusTimeText)
+		if width <= 520 {
+			if layout.StatusTimeVisible || !layout.StatusTimeClipped {
+				t.Errorf("width %d narrow status time visible %t clipped %t, want visually hidden live region",
+					width, layout.StatusTimeVisible, layout.StatusTimeClipped)
 			}
+		} else if !layout.StatusTimeVisible {
+			t.Errorf("width %d status time visible %t clipped %t display %q width %.1f, want visible",
+				width, layout.StatusTimeVisible, layout.StatusTimeClipped,
+				layout.StatusTimeDisplay, layout.StatusTimeWidth)
 		}
 		projectKeys := []string{}
 		restKeys := []string{}
@@ -2242,6 +2397,10 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 				got.OutlineColor == "rgba(0, 0, 0, 0)" {
 				t.Errorf("width %d focus outline for %s = visible %t style %q width %.1f color %q",
 					width, got.Key, got.FocusVisible, got.OutlineStyle, got.OutlineWidth, got.OutlineColor)
+			}
+			if got.OutlineOffset > -2 {
+				t.Errorf("width %d focus outline for %s offset %.1f, want inset so neighbors cannot occlude it",
+					width, got.Key, got.OutlineOffset)
 			}
 			if len(got.Rect) != 4 || got.Rect[0] < 4 || got.Rect[2] > float64(width)-4 ||
 				got.Rect[1] < 4 || got.Rect[3] > 896 {
