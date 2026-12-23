@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/vislake/speed/pkg/log"
@@ -30,6 +31,9 @@ type module struct {
 	ledger     ledger.Service
 	background []background
 	logger     *slog.Logger
+
+	anomalyMu   sync.RWMutex
+	anomalyImpl AnomalyStates
 }
 
 type storedNotice struct {

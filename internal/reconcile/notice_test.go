@@ -91,6 +91,18 @@ func (f *fakeNotifier) Publish(tx *gorm.DB, n notify.Notice) (int64, error) {
 	return row.ID, nil
 }
 
+func (f *fakeNotifier) Published() {}
+
+func (f *fakeNotifier) SetAnomalyStates(notify.AnomalyStates) {}
+
+func (f *fakeNotifier) ReadStates(tx *gorm.DB) ([]notify.ReadState, error) {
+	return []notify.ReadState{}, nil
+}
+
+func (f *fakeNotifier) Shelved(tx *gorm.DB) ([]notify.ShelvedChange, error) {
+	return []notify.ShelvedChange{}, nil
+}
+
 func (f *fakeNotifier) callCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -2,18 +2,22 @@ package notify
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
-// TestServiceExposesOnlyPublish checks that Service's method set is Publish alone.
-func TestServiceExposesOnlyPublish(t *testing.T) {
+// TestServiceExposesFiveMethods checks that Service has exactly the five
+// methods shared by other modules.
+func TestServiceExposesFiveMethods(t *testing.T) {
 	t.Parallel()
 	typ := reflect.TypeOf((*Service)(nil)).Elem()
-	if typ.NumMethod() != 1 || typ.Method(0).Name != "Publish" {
-		names := make([]string, typ.NumMethod())
-		for i := range typ.NumMethod() {
-			names[i] = typ.Method(i).Name
-		}
-		t.Errorf("Service methods = %v, want only Publish", names)
+	names := make([]string, typ.NumMethod())
+	for i := range typ.NumMethod() {
+		names[i] = typ.Method(i).Name
+	}
+	slices.Sort(names)
+	want := []string{"Publish", "Published", "ReadStates", "SetAnomalyStates", "Shelved"}
+	if !slices.Equal(names, want) {
+		t.Errorf("Service methods = %v, want %v", names, want)
 	}
 }

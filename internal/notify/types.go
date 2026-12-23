@@ -37,7 +37,32 @@ type ShelvedChange struct {
 	LastFailedAt  time.Time
 }
 
-// Service saves notifications.
+// AnomalyStates reports which anomalies are closed.
+type AnomalyStates interface {
+	// Closed returns the IDs among ids that are closed, in ascending order.
+	Closed(tx *gorm.DB, ids []int64) ([]int64, error)
+}
+
+// Wake is the wake state of a session.
+type Wake string
+
+const (
+	// WakePeers means the session can be woken through peers.
+	WakePeers Wake = "peers"
+	// WakeIneffective means peers is enabled but the wake channel is not effective.
+	WakeIneffective Wake = "ineffective"
+	// WakeNone means the session has no wake channel.
+	WakeNone Wake = "none"
+)
+
+// ReadState is the notification read state of one session.
+type ReadState struct {
+	Session       session.SessionID
+	LastQueriedAt *time.Time // nil when the session has never queried.
+	Wake          Wake
+}
+
+// Service provides notification operations to other modules.
 type Service interface {
 	// Publish saves n in the caller's transaction and returns its number. It
 	// drops duplicate and zero recipients; if none remain, nothing is saved and
@@ -48,4 +73,12 @@ type Service interface {
 	// Text longer than 8 KiB is truncated at whole-line boundaries; an overlong
 	// first line is cut at a character boundary.
 	Publish(tx *gorm.DB, n Notice) (int64, error)
+	// Published notifies the module that a caller committed new notifications.
+	Published()
+	// SetAnomalyStates installs the anomaly states used to project closed anomalies.
+	SetAnomalyStates(a AnomalyStates)
+	// ReadStates returns the read state of every session in the caller's transaction.
+	ReadStates(tx *gorm.DB) ([]ReadState, error)
+	// Shelved returns every shelved change in the caller's transaction.
+	Shelved(tx *gorm.DB) ([]ShelvedChange, error)
 }

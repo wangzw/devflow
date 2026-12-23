@@ -317,6 +317,11 @@ type fakeSession struct {
 	namesCalls    int
 	namesIDs      []session.SessionID
 	namesHandle   *gorm.DB
+
+	sessions  []session.Session
+	allErr    error
+	allCalls  int
+	allHandle *gorm.DB
 }
 
 func (f *fakeSession) setCaller(c session.Caller) {
@@ -353,6 +358,30 @@ func (f *fakeSession) setNamesErr(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.namesErr = err
+}
+
+func (f *fakeSession) setSessions(sessions ...session.Session) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sessions = append([]session.Session(nil), sessions...)
+}
+
+func (f *fakeSession) setAllErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.allErr = err
+}
+
+func (f *fakeSession) allCallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.allCalls
+}
+
+func (f *fakeSession) lastAllHandle() *gorm.DB {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.allHandle
 }
 
 func (f *fakeSession) setRequireHook(hook func(context.Context, *gorm.DB)) {
@@ -413,6 +442,17 @@ func (f *fakeSession) Require(ctx context.Context, tx *gorm.DB) (session.Caller,
 		return session.Caller{}, err
 	}
 	return caller, nil
+}
+
+func (f *fakeSession) All(tx *gorm.DB) ([]session.Session, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.allCalls++
+	f.allHandle = tx
+	if f.allErr != nil {
+		return nil, f.allErr
+	}
+	return append([]session.Session(nil), f.sessions...), nil
 }
 
 func (f *fakeSession) Names(tx *gorm.DB, ids []session.SessionID) (map[session.SessionID]string, error) {
