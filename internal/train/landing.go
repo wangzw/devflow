@@ -287,7 +287,7 @@ func (a *targetActor) recordLanding(claim landingClaim, pushErr error) error {
 		case isGH:
 			switch ghErr.Kind {
 			case github.BranchProtected:
-				result = actionResult{Error: pushErr.Error(), ErrorKind: "branch-protected"}
+				result = actionResult{Error: branchProtectedDetailMessage(ghErr), ErrorKind: "branch-protected"}
 				returnErr = problemFromGitHub(pushErr, "", "target branch protection rejected the update")
 				special = true
 			case github.Auth:
@@ -311,12 +311,21 @@ func (a *targetActor) recordLanding(claim landingClaim, pushErr error) error {
 		if err != nil {
 			return err
 		}
-		_, err = a.commit(context.Background(), func(tx *gorm.DB, _ *eventBatch) error {
+		_, err = a.commit(context.Background(), func(tx *gorm.DB, b *eventBatch) error {
 			txNow := s.clockNow()
-			if _, _, valErr := validateLandingRecordTx(s, tx, repo, a.target, claim); valErr != nil {
+			_, seg, valErr := validateLandingRecordTx(s, tx, repo, a.target, claim)
+			if valErr != nil {
 				return valErr
 			}
-			return finishActionRowTx(s, tx, repo, claim.ActionID, string(actionFailed), string(raw), txNow)
+			if finishErr := finishActionRowTx(s, tx, repo, claim.ActionID, string(actionFailed), string(raw), txNow); finishErr != nil {
+				return finishErr
+			}
+			if blockedBy, ok := segmentBlockedByForLandResult(result.ErrorKind); ok {
+				if blockErr := appendSegmentBlockedIfNeededTx(s, tx, b, repo, a.target, seg, claim.ActionID, blockedBy, result.Error, txNow); blockErr != nil {
+					return blockErr
+				}
+			}
+			return nil
 		})
 		if err != nil {
 			return err

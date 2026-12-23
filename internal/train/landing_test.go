@@ -884,6 +884,9 @@ func TestLandRecordFailurePaths(t *testing.T) {
 			if res.ErrorKind != tc.wantKind || res.ConflictHead != tc.wantConflict || res.Error == "" || res.UnknownAt != nil {
 				t.Errorf("result = %+v, want kind %q conflict %q", res, tc.wantKind, tc.wantConflict)
 			}
+			if tc.wantKind == "branch-protected" && res.Error != "protected" {
+				t.Errorf("branch-protected result error = %q, want GitHub message %q", res.Error, "protected")
+			}
 			if got := env.loadSegment(seg.ID); got.State != "passed" || got.Ended != nil {
 				t.Errorf("segment = %+v, want passed", got)
 			}
@@ -891,7 +894,12 @@ func TestLandRecordFailurePaths(t *testing.T) {
 			if target.TargetHead != "base-0" || target.LastLandedHead != "base-0" {
 				t.Errorf("target = %+v, want unchanged base-0", target)
 			}
-			if events := env.events("main"); len(events) != 0 {
+			events := env.events("main")
+			if tc.wantKind == "branch-protected" {
+				if len(events) != 1 || events[0].Type != "segment_blocked" || events[0].SegmentID != seg.ID {
+					t.Errorf("events = %+v, want one segment_blocked for segment %d", events, seg.ID)
+				}
+			} else if len(events) != 0 {
 				t.Errorf("events = %+v, want none", events)
 			}
 			if actions := env.actions("main"); len(actions) != 1 {
@@ -1815,8 +1823,8 @@ func TestLandingRequiredStatusCheckProtected(t *testing.T) {
 	t.Run("required status check 422 blocks landing", func(t *testing.T) {
 		env, gh, recorder, seg, before := newLandingProtectedTestEnv(t, "passed")
 		events := landingAssertBranchProtectedLanding(t, env, gh, recorder, seg, before)
-		if len(events) != 0 {
-			t.Errorf("events after branch-protected landing = %+v, want none", events)
+		if len(events) != 1 || events[0].Type != "segment_blocked" || events[0].SegmentID != seg.ID {
+			t.Errorf("events after branch-protected landing = %+v, want one segment_blocked", events)
 		}
 	})
 
@@ -1844,8 +1852,9 @@ func TestLandingRequiredStatusCheckProtected(t *testing.T) {
 		}
 
 		events := landingAssertBranchProtectedLanding(t, env, gh, recorder, seg, before)
-		if len(events) != 1 || events[0].Type != "segment_passed" || events[0].SegmentID != seg.ID || !events[0].AcceptedFailure {
-			t.Errorf("events after accepted failure landing = %+v, want one segment_passed accepted_failure", events)
+		if len(events) != 2 || events[0].Type != "segment_passed" || events[0].SegmentID != seg.ID || !events[0].AcceptedFailure ||
+			events[1].Type != "segment_blocked" || events[1].SegmentID != seg.ID {
+			t.Errorf("events after accepted failure landing = %+v, want one segment_passed accepted_failure and one segment_blocked", events)
 		}
 		if got := env.loadSegment(seg.ID); got.State != "passed" || got.Ended != nil || !got.AcceptedFailure {
 			t.Errorf("segment after blocked accepted landing = %+v, want passed accepted failure not landed", got)
