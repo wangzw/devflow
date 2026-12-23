@@ -436,6 +436,7 @@ flowchart TB
 | 核对缺陷来源 | L0 | REQ-reconcile-057、REQ-reconcile-058、REQ-reconcile-059、REQ-reconcile-060、REQ-reconcile-061、REQ-reconcile-062 |
 | 核对单元规模的上限 | L0 | REQ-reconcile-063、REQ-reconcile-064、REQ-reconcile-065、REQ-reconcile-066、REQ-reconcile-067、REQ-reconcile-068、REQ-reconcile-069 |
 | 核对单元开工被工作项挡住 | L0 | REQ-reconcile-072、REQ-reconcile-073 |
+| 核对目标不可用期间的计时 | L0 | REQ-reconcile-081、REQ-reconcile-082、REQ-reconcile-083 |
 | 核对复查提示 | L0 | REQ-reconcile-075、REQ-reconcile-076、REQ-reconcile-077 |
 | 随 skill 交付的规则文件 | L0 | REQ-workflow-033、REQ-workflow-034、REQ-workflow-035、REQ-workflow-036、REQ-workflow-037、REQ-workflow-051、REQ-workflow-056、REQ-workflow-058、REQ-workflow-062 |
 | 建立和修改条目 | L1 | REQ-ledger-001、REQ-ledger-002、REQ-ledger-003、REQ-ledger-004、REQ-ledger-006、REQ-ledger-007、REQ-ledger-010、REQ-ledger-022、REQ-ledger-023、REQ-ledger-039、REQ-ledger-042、REQ-ledger-062 |
