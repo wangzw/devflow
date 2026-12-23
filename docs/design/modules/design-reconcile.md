@@ -561,7 +561,7 @@ flowchart TB
 | 服务没有运行，包括电脑休眠（REQ-reconcile-041） | `reconcile_gaps` | 全部 |
 | 项目 target 不可用 | [train](design-train.md) 的 `train_target_unavailable` 表保存的 `broken`、`paused`、`full` 区间，经 `train.TargetUnavailableReader` 按项目编号和规范 target 读取（REQ-reconcile-081、REQ-reconcile-082） | `after` 为 `Approved` 或 `Unboarded` 的条目规则，不论 `expect`、不限条目种类 |
 
-后两种时段在恢复之后再延长一个核对间隔。恢复时 `ledger` 还要登记期间的落地，延长这一段可以避免把已经落地的单元当成超时。
+读不到来源和服务没有运行这两种时段在恢复之后再延长一个核对间隔。恢复时 `ledger` 还要登记期间的落地，延长这一段可以避免把已经落地的单元当成超时。
 
 项目 target 不可用时段来自 train 持久化的区间。reconcile 在完整 gather 中通过可选依赖 `train.TargetUnavailableReader` 按 `g.Project.ID` 和规范 `g.Project.Target` 读取一次，只使用本次核对的只读事务，不写库、不访问 GitHub、不触发 train 的 target actor。`train.enabled=false` 时 host 不装配 train 运行时，读取者为空，按没有区间处理；没有区间记录、项目或 target 为空、target 未在 train 登记也按没有区间处理；规则文件没有任何 `after` 为 `Approved` 或 `Unboarded` 的 `within` 规则时也不读取。读取失败使本次核对失败，清单和通知保持不变，不把错误当成没有区间而继续判定（REQ-reconcile-082）。只取本项目规范 target 的区间，其他项目和其他 target 的区间不参与计时。
 
