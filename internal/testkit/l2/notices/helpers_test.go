@@ -71,21 +71,32 @@ type noticeItemWire struct {
 	Status string  `json:"status"`
 }
 
+type noticeTrainWire struct {
+	Target    string `json:"target"`
+	EventID   int64  `json:"event_id"`
+	SegmentID *int64 `json:"segment_id"`
+}
+
 type noticeWire struct {
-	Number     int64           `json:"number"`
-	At         time.Time       `json:"at"`
-	Project    *string         `json:"project"`
-	Event      string          `json:"event"`
-	Item       *noticeItemWire `json:"item"`
-	Text       string          `json:"text"`
-	Recipients []string        `json:"recipients"`
-	Anomalies  []int64         `json:"anomalies"`
+	Number          int64            `json:"number"`
+	At              time.Time        `json:"at"`
+	Project         *string          `json:"project"`
+	Event           string           `json:"event"`
+	Item            *noticeItemWire  `json:"item"`
+	Text            string           `json:"text"`
+	Recipients      []string         `json:"recipients"`
+	Anomalies       []int64          `json:"anomalies"`
+	ClosedAnomalies []int64          `json:"closed_anomalies"`
+	Train           *noticeTrainWire `json:"train"`
+	Delayed         bool             `json:"delayed"`
 }
 
 type noticeListWire struct {
-	Notifications []noticeWire `json:"notifications"`
-	Last          *int64       `json:"last"`
-	More          *bool        `json:"more"`
+	Notifications      []noticeWire `json:"notifications"`
+	Last               *int64       `json:"last"`
+	More               *bool        `json:"more"`
+	Wake               bool         `json:"wake"`
+	ReportPeersAddress *bool        `json:"report_peers_address"`
 }
 
 func decodeStrict(t *testing.T, raw []byte, out any) {
@@ -227,14 +238,56 @@ func notifyRaw(t *testing.T, s *testkit.FakeSession, after *int64) (testkit.Resu
 	if after != nil {
 		args = map[string]any{"after": *after}
 	}
-	r := callOK(t, s, "notify.list", args)
+	r := callOK(t, s, "notify.events", args)
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(r.Body, &body); err != nil {
-		t.Fatalf("decoding notify.list body %s: %v", r.Body, err)
+		t.Fatalf("decoding notify.events body %s: %v", r.Body, err)
 	}
 	var out noticeListWire
 	decodeStrict(t, r.Body, &out)
+	requireNoticeListShape(t, body, len(out.Notifications), r.Body)
 	return r, body, out
+}
+
+func requireNoticeListShape(t *testing.T, body map[string]json.RawMessage, notificationCount int, rawBody []byte) {
+	t.Helper()
+	for _, key := range []string{"notifications", "wake"} {
+		if _, ok := body[key]; !ok {
+			t.Fatalf("notify.events body keys = %v, missing %q; body %s", rawKeys(body), key, rawBody)
+		}
+	}
+	for key := range body {
+		switch key {
+		case "notifications", "last", "more", "wake", "report_peers_address":
+		default:
+			t.Fatalf("notify.events body keys = %v, unexpected %q; body %s", rawKeys(body), key, rawBody)
+		}
+	}
+	if trimmed := strings.TrimSpace(string(body["wake"])); trimmed != "true" && trimmed != "false" {
+		t.Fatalf("notify.events wake = %s, want boolean; body %s", body["wake"], rawBody)
+	}
+	rawLast, hasLast := body["last"]
+	if hasLast != (notificationCount > 0) {
+		t.Fatalf("notify.events body has %d notifications and last present=%v; body %s", notificationCount, hasLast, rawBody)
+	}
+	if hasLast {
+		var last int64
+		if err := json.Unmarshal(rawLast, &last); err != nil {
+			t.Fatalf("notify.events last = %s, want integer; body %s", rawLast, rawBody)
+		}
+	}
+	if rawMore, ok := body["more"]; ok {
+		var more bool
+		if err := json.Unmarshal(rawMore, &more); err != nil || !more {
+			t.Fatalf("notify.events more = %s, want only true when present; body %s", rawMore, rawBody)
+		}
+	}
+	if rawReport, ok := body["report_peers_address"]; ok {
+		var report bool
+		if err := json.Unmarshal(rawReport, &report); err != nil || !report {
+			t.Fatalf("notify.events report_peers_address = %s, want only true when present; body %s", rawReport, rawBody)
+		}
+	}
 }
 
 func listNotifications(t *testing.T, s *testkit.FakeSession, after *int64) noticeListWire {
@@ -245,27 +298,44 @@ func listNotifications(t *testing.T, s *testkit.FakeSession, after *int64) notic
 
 func requireEmptyNoticeBody(t *testing.T, body map[string]json.RawMessage) {
 	t.Helper()
-	if len(body) != 1 {
-		t.Fatalf("empty notify.list body keys = %v, want only notifications", rawKeys(body))
+	if len(body) != 2 {
+		t.Fatalf("empty notify.events body keys = %v, want exactly notifications and wake", rawKeys(body))
 	}
 	raw, ok := body["notifications"]
 	if !ok {
-		t.Fatalf("empty notify.list body has keys %v, want notifications", rawKeys(body))
+		t.Fatalf("empty notify.events body has keys %v, want notifications and wake", rawKeys(body))
 	}
 	if strings.TrimSpace(string(raw)) != "[]" {
-		t.Fatalf("empty notify.list notifications = %s, want []", raw)
+		t.Fatalf("empty notify.events notifications = %s, want []", raw)
+	}
+	rawWake, ok := body["wake"]
+	if !ok {
+		t.Fatalf("empty notify.events body has keys %v, want wake", rawKeys(body))
+	}
+	if strings.TrimSpace(string(rawWake)) != "false" {
+		t.Fatalf("empty notify.events wake = %s, want false", rawWake)
 	}
 }
 
 func requireNoticeBody(t *testing.T, body map[string]json.RawMessage) {
 	t.Helper()
-	if len(body) != 3 {
-		t.Fatalf("notify.list body keys = %v, want notifications, last, more", rawKeys(body))
-	}
-	for _, key := range []string{"notifications", "last", "more"} {
+	for _, key := range []string{"notifications", "last", "wake"} {
 		if _, ok := body[key]; !ok {
-			t.Fatalf("notify.list body keys = %v, missing %q", rawKeys(body), key)
+			t.Fatalf("notify.events body keys = %v, missing %q", rawKeys(body), key)
 		}
+	}
+	for key := range body {
+		switch key {
+		case "notifications", "last", "wake", "more", "report_peers_address":
+		default:
+			t.Fatalf("notify.events body keys = %v, unexpected %q", rawKeys(body), key)
+		}
+	}
+	if rawMore, ok := body["more"]; ok && strings.TrimSpace(string(rawMore)) != "true" {
+		t.Fatalf("notify.events body has more = %s, want omitted unless true", rawMore)
+	}
+	if rawReport, ok := body["report_peers_address"]; ok && strings.TrimSpace(string(rawReport)) != "true" {
+		t.Fatalf("notify.events body has report_peers_address = %s, want omitted unless true", rawReport)
 	}
 }
 
@@ -299,10 +369,10 @@ func requireOneNotification(t *testing.T, page noticeListWire, wantNumber int64,
 		t.Fatalf("notification item = %+v, want item %d", notice.Item, wantItem)
 	}
 	if page.Last == nil || *page.Last != notice.Number {
-		t.Fatalf("notify.list last = %v, want %d", page.Last, notice.Number)
+		t.Fatalf("notify.events last = %v, want %d", page.Last, notice.Number)
 	}
-	if page.More == nil || *page.More {
-		t.Fatalf("notify.list more = %v, want false", page.More)
+	if page.More != nil {
+		t.Fatalf("notify.events more = %v, want absent when no more remain", *page.More)
 	}
 	return notice
 }
@@ -320,7 +390,7 @@ func collectPages(t *testing.T, s *testkit.FakeSession, wantTotal int) pageResul
 	var after *int64
 	for pageIndex := 0; ; pageIndex++ {
 		if pageIndex > 20 {
-			t.Fatalf("notify.list pagination did not finish after %d pages", pageIndex)
+			t.Fatalf("notify.events pagination did not finish after %d pages", pageIndex)
 		}
 		r, body, page := notifyRaw(t, s, after)
 		if len(page.Notifications) == 0 {
@@ -330,18 +400,16 @@ func collectPages(t *testing.T, s *testkit.FakeSession, wantTotal int) pageResul
 			break
 		}
 		requireNoticeBody(t, body)
-		if len(body) != 3 {
-			t.Fatalf("page %d body keys = %v, want notifications, last, more", pageIndex, rawKeys(body))
-		}
-		if page.Last == nil || page.More == nil {
-			t.Fatalf("page %d has %d notifications but last/more missing; body %s", pageIndex, len(page.Notifications), r.Body)
+		if page.Last == nil {
+			t.Fatalf("page %d has %d notifications but last missing; body %s", pageIndex, len(page.Notifications), r.Body)
 		}
 		if *page.Last != page.Notifications[len(page.Notifications)-1].Number {
 			t.Fatalf("page %d last = %d, want %d", pageIndex, *page.Last, page.Notifications[len(page.Notifications)-1].Number)
 		}
+		more := page.More != nil && *page.More
 		if pageIndex == 0 {
 			result.firstLen = len(page.Notifications)
-			result.firstMore = *page.More
+			result.firstMore = more
 		}
 		result.pages = append(result.pages, page.Notifications)
 		for i, notice := range page.Notifications {
@@ -353,7 +421,7 @@ func collectPages(t *testing.T, s *testkit.FakeSession, wantTotal int) pageResul
 			}
 			result.notifications = append(result.notifications, notice)
 		}
-		if !*page.More {
+		if !more {
 			break
 		}
 		next := *page.Last

@@ -151,7 +151,7 @@ func TestSessionContract(t *testing.T) {
 		registerGood(t, second, "engineer-1-006", project, appDir, false)
 		requireSession(t, h, "engineer-1-006", row.ID)
 
-		problem = callProblem(t, first, "notify.list", nil, 409, "taken-over")
+		problem = callProblem(t, first, "notify.events", nil, 409, "taken-over")
 		requireDetailContains(t, problem, "engineer-1-006", "registered by another session")
 	})
 

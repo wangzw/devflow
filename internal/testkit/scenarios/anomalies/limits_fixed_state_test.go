@@ -213,13 +213,13 @@ func limitsStateNotifications(t *testing.T, s *testkit.FakeSession, after int64)
 			args["after"] = cursor
 		}
 		var list testkit.NotificationList
-		callRaw(t, s, "notify.list", args, false, &list)
+		callRaw(t, s, "notify.events", args, false, &list)
 		out = append(out, list.Notifications...)
 		if !list.More {
 			break
 		}
 		if list.Last <= cursor {
-			t.Fatalf("notify.list reported more after %d but last is %d", cursor, list.Last)
+			t.Fatalf("notify.events reported more after %d but last is %d", cursor, list.Last)
 		}
 		cursor = list.Last
 	}

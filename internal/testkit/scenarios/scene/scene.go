@@ -433,7 +433,7 @@ func Received(t testing.TB, h *testkit.Harness, s *testkit.FakeSession, after in
 			break
 		}
 		if list.Last <= cursor {
-			t.Fatalf("scene: notify.list reported more notifications after %d but last is %d", cursor, list.Last)
+			t.Fatalf("scene: notify.events reported more notifications after %d but last is %d", cursor, list.Last)
 			break
 		}
 		cursor = list.Last

@@ -235,9 +235,11 @@ type noticeWire struct {
 }
 
 type noticeListWire struct {
-	Notifications []noticeWire `json:"notifications"`
-	Last          *int64       `json:"last"`
-	More          *bool        `json:"more"`
+	Notifications      []noticeWire `json:"notifications"`
+	Last               *int64       `json:"last"`
+	More               *bool        `json:"more"`
+	Wake               bool         `json:"wake"`
+	ReportPeersAddress *bool        `json:"report_peers_address"`
 }
 
 func decodeStrict(t *testing.T, raw []byte, out any) {
@@ -445,7 +447,7 @@ func listNotices(t *testing.T, s *testkit.FakeSession, after *int64) noticeListW
 	if after != nil {
 		args = map[string]any{"after": *after}
 	}
-	r := callOK(t, s, "notify.list", args)
+	r := callOK(t, s, "notify.events", args)
 	var out noticeListWire
 	decodeStrict(t, r.Body, &out)
 	return out
@@ -529,9 +531,9 @@ func probeSessionKey(t *testing.T, h *testkit.Harness, key string) (int, string,
 	t.Helper()
 	s := h.Connect(key)
 	defer s.Exit()
-	r := s.Call("notify.list", nil)
+	r := s.Call("notify.events", nil)
 	if r.Err != nil {
-		t.Fatalf("tool notify.list with key %q failed: %v", key, r.Err)
+		t.Fatalf("tool notify.events with key %q failed: %v", key, r.Err)
 	}
 	if r.Status == http.StatusOK {
 		return r.Status, "", problemDocument{}

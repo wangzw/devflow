@@ -156,8 +156,8 @@ var expectedToolSchemas = map[string]objectExpect{
 	"ledger.show": {
 		Properties: []string{"item", "project"},
 	},
-	"notify.list": {
-		Properties: []string{"after"},
+	"notify.events": {
+		Properties: []string{"after", "woken"},
 	},
 	"reconcile.list": {
 		Properties: []string{"item", "project"},

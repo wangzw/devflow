@@ -197,7 +197,7 @@ func TestOperations002(t *testing.T) {
 		s := sessions[name]
 		go func() {
 			show := s.session.Call("ledger.show", nil)
-			notifies := s.session.Call("notify.list", nil)
+			notifies := s.session.Call("notify.events", nil)
 			queryCh <- queryOutcome{name: s.name, show: show, notifies: notifies}
 		}()
 	}
@@ -226,10 +226,10 @@ func TestOperations002(t *testing.T) {
 			requireProjectShow(t, outcome.name, show, projectB, expectedItemsB, nil)
 		}
 		if outcome.notifies.Err != nil {
-			t.Fatalf("%s notify.list failed: %v", outcome.name, outcome.notifies.Err)
+			t.Fatalf("%s notify.events failed: %v", outcome.name, outcome.notifies.Err)
 		}
 		if outcome.notifies.Status != http.StatusOK {
-			t.Fatalf("%s notify.list answered status %d, code %q, body %s",
+			t.Fatalf("%s notify.events answered status %d, code %q, body %s",
 				outcome.name, outcome.notifies.Status, outcome.notifies.Code, outcome.notifies.Body)
 		}
 		var page noticeListWire

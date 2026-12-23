@@ -72,6 +72,12 @@ type upgradeReconcileList struct {
 	Anomalies []upgradeAnomaly `json:"anomalies"`
 }
 
+type upgradeNotificationList struct {
+	testkit.NotificationList
+	Wake               bool  `json:"wake"`
+	ReportPeersAddress *bool `json:"report_peers_address"`
+}
+
 // TestUpgradeMigrationFailureResumes checks that a failed new migration leaves
 // no content behind, reports its module and file, and resumes on the next start
 // without redoing the earlier migration or losing ledger data.
@@ -258,12 +264,12 @@ func TestUpgradeCorruptDatabaseRebuildsLedger(t *testing.T) {
 	}
 
 	second := f.startServeReady(t)
-	notRegistered := session.Call("notify.list", nil)
+	notRegistered := session.Call("notify.events", nil)
 	if notRegistered.Err != nil {
-		t.Fatalf("notify.list on rebuilt ledger failed: %v", notRegistered.Err)
+		t.Fatalf("notify.events on rebuilt ledger failed: %v", notRegistered.Err)
 	}
 	if notRegistered.Status != http.StatusUnauthorized || notRegistered.Code != "not-registered" {
-		t.Errorf("notify.list before re-registering name = HTTP %d code %q, want 401 not-registered; body %s",
+		t.Errorf("notify.events before re-registering name = HTTP %d code %q, want 401 not-registered; body %s",
 			notRegistered.Status, notRegistered.Code, notRegistered.Body)
 	}
 
@@ -309,16 +315,16 @@ func TestUpgradeCorruptDatabaseRebuildsLedger(t *testing.T) {
 		t.Errorf("issue-unrecorded anomaly text = %q, want it to mention acme/widget#1", anomaly.Text)
 	}
 
-	var notifications testkit.NotificationList
+	var notifications upgradeNotificationList
 	waitUntil(t, upgradeWaitTimeout, upgradeWaitInterval, "notification number 1 for the anomaly", func() bool {
-		res := session.Call("notify.list", map[string]any{"after": upgradeStaleNotificationNum})
+		res := session.Call("notify.events", map[string]any{"after": upgradeStaleNotificationNum})
 		if res.Err != nil {
 			return false
 		}
 		if res.Status != http.StatusOK {
-			t.Fatalf("notify.list after rebuild = HTTP %d code %q; body %s", res.Status, res.Code, res.Body)
+			t.Fatalf("notify.events after rebuild = HTTP %d code %q; body %s", res.Status, res.Code, res.Body)
 		}
-		var list testkit.NotificationList
+		var list upgradeNotificationList
 		res.Decode(t, &list)
 		if len(list.Notifications) == 1 && list.Notifications[0].Number == 1 {
 			notifications = list

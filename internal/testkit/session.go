@@ -67,7 +67,7 @@ func (r Result) Decode(t testing.TB, v any) {
 	}
 }
 
-// NotificationList is the response of notify.list.
+// NotificationList is the response of notify.events.
 type NotificationList struct {
 	// Notifications are the new notifications in ascending order.
 	Notifications []Notification `json:"notifications"`
@@ -400,7 +400,7 @@ func (s *FakeSession) Do(t testing.TB, tool string, args, out any) {
 	}
 }
 
-// Notifications calls notify.list once and returns its response without
+// Notifications calls notify.events once and returns its response without
 // waiting. after is omitted when zero. Any failed call or malformed response
 // fails the session's test.
 func (s *FakeSession) Notifications(after int64) NotificationList {
@@ -409,33 +409,67 @@ func (s *FakeSession) Notifications(after int64) NotificationList {
 	if after != 0 {
 		args = map[string]any{"after": after}
 	}
-	r := s.call("notify.list", args, false)
+	r := s.call("notify.events", args, false)
 	if r.Err != nil {
-		s.t.Fatalf("testkit: notify.list failed: %v", r.Err)
+		s.t.Fatalf("testkit: notify.events failed: %v", r.Err)
 		return NotificationList{}
 	}
 	if r.Status != http.StatusOK {
-		s.t.Fatalf("testkit: notify.list failed with status %d and code %q; body %s", r.Status, r.Code, r.Body)
+		s.t.Fatalf("testkit: notify.events failed with status %d and code %q; body %s", r.Status, r.Code, r.Body)
 		return NotificationList{}
 	}
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(r.Body, &envelope); err != nil {
-		s.t.Fatalf("testkit: decoding notify.list response %s: %v", r.Body, err)
+		s.t.Fatalf("testkit: decoding notify.events response %s: %v", r.Body, err)
 		return NotificationList{}
 	}
-	rawNotifications, ok := envelope["notifications"]
-	if !ok {
-		s.t.Fatalf("testkit: notify.list response %s is missing the notifications field", r.Body)
-		return NotificationList{}
+	for _, key := range []string{"notifications", "wake"} {
+		if _, ok := envelope[key]; !ok {
+			s.t.Fatalf("testkit: notify.events response %s is missing the %s field", r.Body, key)
+			return NotificationList{}
+		}
 	}
+	for key := range envelope {
+		switch key {
+		case "notifications", "wake", "last", "more", "report_peers_address":
+		default:
+			s.t.Fatalf("testkit: notify.events response %s has unexpected field %q", r.Body, key)
+			return NotificationList{}
+		}
+	}
+	rawNotifications := envelope["notifications"]
 	if trimmed := bytes.TrimSpace(rawNotifications); len(trimmed) == 0 || trimmed[0] != '[' {
-		s.t.Fatalf("testkit: notify.list response %s has a non-array notifications field", r.Body)
+		s.t.Fatalf("testkit: notify.events response %s has a non-array notifications field", r.Body)
+		return NotificationList{}
+	}
+	var wake bool
+	if err := json.Unmarshal(envelope["wake"], &wake); err != nil {
+		s.t.Fatalf("testkit: notify.events response %s has a non-boolean wake field", r.Body)
 		return NotificationList{}
 	}
 	var list NotificationList
 	if err := json.Unmarshal(r.Body, &list); err != nil {
-		s.t.Fatalf("testkit: decoding notify.list response %s: %v", r.Body, err)
+		s.t.Fatalf("testkit: decoding notify.events response %s: %v", r.Body, err)
 		return NotificationList{}
+	}
+	_, hasLast := envelope["last"]
+	if hasLast != (len(list.Notifications) > 0) {
+		s.t.Fatalf("testkit: notify.events response %s has %d notifications and last present=%v", r.Body, len(list.Notifications), hasLast)
+		return NotificationList{}
+	}
+	if rawMore, ok := envelope["more"]; ok {
+		var more bool
+		if err := json.Unmarshal(rawMore, &more); err != nil || !more {
+			s.t.Fatalf("testkit: notify.events response %s has more=%s, want only true when present", r.Body, rawMore)
+			return NotificationList{}
+		}
+	}
+	if rawReport, ok := envelope["report_peers_address"]; ok {
+		var report bool
+		if err := json.Unmarshal(rawReport, &report); err != nil || !report {
+			s.t.Fatalf("testkit: notify.events response %s has report_peers_address=%s, want only true when present", r.Body, rawReport)
+			return NotificationList{}
+		}
 	}
 	return list
 }

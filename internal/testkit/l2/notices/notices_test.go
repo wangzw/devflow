@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// TestNoticeList checks the notify.list requirements.
-func TestNoticeList(t *testing.T) {
+// TestNoticeEvents checks the notify.events requirements.
+func TestNoticeEvents(t *testing.T) {
 	h, architect, commit := setupNotificationHarness(t)
 
 	t.Run("REQ-notice-001-030", func(t *testing.T) {
@@ -19,7 +19,7 @@ func TestNoticeList(t *testing.T) {
 		_, body, page := notifyRaw(t, engineer, nil)
 		requireEmptyNoticeBody(t, body)
 		if len(page.Notifications) != 0 || page.Last != nil || page.More != nil {
-			t.Fatalf("initial notify.list = %+v, want only empty notifications", page)
+			t.Fatalf("initial notify.events = %+v, want only empty notifications", page)
 		}
 
 		ids := createAndLand(t, architect, recipient, []string{"landed unit 001"}, commit)
@@ -36,7 +36,7 @@ func TestNoticeList(t *testing.T) {
 		_, body, page = notifyRaw(t, engineer, &after)
 		requireEmptyNoticeBody(t, body)
 		if len(page.Notifications) != 0 || page.Last != nil || page.More != nil {
-			t.Fatalf("notify.list after %d = %+v, want only empty notifications", after, page)
+			t.Fatalf("notify.events after %d = %+v, want only empty notifications", after, page)
 		}
 		if !h.Clock().Now().Equal(startClock) {
 			t.Fatalf("manual clock moved from %v to %v", startClock, h.Clock().Now())
@@ -51,7 +51,7 @@ func TestNoticeList(t *testing.T) {
 
 		all := listNotifications(t, engineer, nil)
 		if len(all.Notifications) != 3 {
-			t.Fatalf("notify.list without after returned %d notifications, want 3", len(all.Notifications))
+			t.Fatalf("notify.events without after returned %d notifications, want 3", len(all.Notifications))
 		}
 		first := all.Notifications[0].Number
 		for i, notice := range all.Notifications {
@@ -65,8 +65,8 @@ func TestNoticeList(t *testing.T) {
 				t.Fatalf("notification %d recipients = %v, want [%s]", i, notice.Recipients, recipient)
 			}
 		}
-		if all.Last == nil || *all.Last != first+2 || all.More == nil || *all.More {
-			t.Fatalf("notify.list all last=%v more=%v, want %d and false", all.Last, all.More, first+2)
+		if all.Last == nil || *all.Last != first+2 || all.More != nil {
+			t.Fatalf("notify.events all last=%v more=%v, want %d and no more", all.Last, all.More, first+2)
 		}
 
 		afterFirst := first
@@ -74,27 +74,27 @@ func TestNoticeList(t *testing.T) {
 		if len(rest.Notifications) != 2 ||
 			rest.Notifications[0].Number != first+1 ||
 			rest.Notifications[1].Number != first+2 {
-			t.Fatalf("notify.list after %d = %+v, want numbers %d and %d",
+			t.Fatalf("notify.events after %d = %+v, want numbers %d and %d",
 				first, rest.Notifications, first+1, first+2)
 		}
-		if rest.Last == nil || *rest.Last != first+2 || rest.More == nil || *rest.More {
-			t.Fatalf("notify.list after %d last=%v more=%v, want %d and false",
+		if rest.Last == nil || *rest.Last != first+2 || rest.More != nil {
+			t.Fatalf("notify.events after %d last=%v more=%v, want %d and no more",
 				first, rest.Last, rest.More, first+2)
 		}
 
 		afterMax := first + 99
 		beyond := listNotifications(t, engineer, &afterMax)
 		if len(beyond.Notifications) != 3 {
-			t.Fatalf("notify.list after %d returned %d notifications, want all 3", afterMax, len(beyond.Notifications))
+			t.Fatalf("notify.events after %d returned %d notifications, want all 3", afterMax, len(beyond.Notifications))
 		}
 		for i, notice := range beyond.Notifications {
 			if notice.Number != first+int64(i) {
-				t.Fatalf("notify.list after %d notification %d number = %d, want %d",
+				t.Fatalf("notify.events after %d notification %d number = %d, want %d",
 					afterMax, i, notice.Number, first+int64(i))
 			}
 		}
-		if beyond.Last == nil || *beyond.Last != first+2 || beyond.More == nil || *beyond.More {
-			t.Fatalf("notify.list after %d last=%v more=%v, want %d and false",
+		if beyond.Last == nil || *beyond.Last != first+2 || beyond.More != nil {
+			t.Fatalf("notify.events after %d last=%v more=%v, want %d and no more",
 				afterMax, beyond.Last, beyond.More, first+2)
 		}
 
@@ -102,7 +102,7 @@ func TestNoticeList(t *testing.T) {
 		_, body, empty := notifyRaw(t, engineer, &afterLast)
 		requireEmptyNoticeBody(t, body)
 		if len(empty.Notifications) != 0 {
-			t.Fatalf("notify.list after %d = %+v, want empty", afterLast, empty)
+			t.Fatalf("notify.events after %d = %+v, want empty", afterLast, empty)
 		}
 	})
 
@@ -133,8 +133,8 @@ func TestNoticeList(t *testing.T) {
 				t.Fatalf("recovered notification %d recipients = %v, want [%s]", i, notice.Recipients, recipient)
 			}
 		}
-		if page.Last == nil || *page.Last != first+1 || page.More == nil || *page.More {
-			t.Fatalf("recovered notify.list last=%v more=%v, want %d and false", page.Last, page.More, first+1)
+		if page.Last == nil || *page.Last != first+1 || page.More != nil {
+			t.Fatalf("recovered notify.events last=%v more=%v, want %d and no more", page.Last, page.More, first+1)
 		}
 	})
 
@@ -255,7 +255,7 @@ func TestNoticeList(t *testing.T) {
 		h.Settle()
 
 		before := listNotifications(t, engineer, nil)
-		if len(before.Notifications) != 2 || before.Last == nil || before.More == nil || *before.More {
+		if len(before.Notifications) != 2 || before.Last == nil || before.More != nil {
 			t.Fatalf("notifications before restart = %+v, want two and no more", before)
 		}
 		first := before.Notifications[0].Number
@@ -295,18 +295,18 @@ func TestNoticeList(t *testing.T) {
 		if len(added.Recipients) != 1 || added.Recipients[0] != recipient {
 			t.Fatalf("new notification recipients = %v, want [%s]", added.Recipients, recipient)
 		}
-		if all.Last == nil || *all.Last != added.Number || all.More == nil || *all.More {
-			t.Fatalf("notify.list after restart last=%v more=%v, want %d and false", all.Last, all.More, added.Number)
+		if all.Last == nil || *all.Last != added.Number || all.More != nil {
+			t.Fatalf("notify.events after restart last=%v more=%v, want %d and no more", all.Last, all.More, added.Number)
 		}
 
 		afterOld := listNotifications(t, engineer, &oldLast)
 		if len(afterOld.Notifications) != 1 {
-			t.Fatalf("notify.list after %d after restart returned %d notifications, want the new one: %+v",
+			t.Fatalf("notify.events after %d after restart returned %d notifications, want the new one: %+v",
 				oldLast, len(afterOld.Notifications), afterOld.Notifications)
 		}
 		requireSameNotification(t, afterOld.Notifications[0], added)
-		if afterOld.Last == nil || *afterOld.Last != added.Number || afterOld.More == nil || *afterOld.More {
-			t.Fatalf("notify.list after %d after restart last=%v more=%v, want %d and false",
+		if afterOld.Last == nil || *afterOld.Last != added.Number || afterOld.More != nil {
+			t.Fatalf("notify.events after %d after restart last=%v more=%v, want %d and no more",
 				oldLast, afterOld.Last, afterOld.More, added.Number)
 		}
 	})

@@ -159,7 +159,7 @@ var trainIntegrationLegacyOperations = []string{
 	"ledger.delete", "ledger.correct", "ledger.decide", "ledger.raise",
 	"ledger.resolve", "ledger.start_wait", "ledger.end_wait",
 	"ledger.link_agent", "ledger.unlink_agent",
-	"notify.list", "reconcile.list", "reconcile.dismiss",
+	"notify.events", "reconcile.list", "reconcile.dismiss",
 }
 
 func trainIntegrationMediaType(value string) string {
@@ -1140,7 +1140,7 @@ func TestTrainHostHealthReadyAndLegacyTools(t *testing.T) {
 	for _, path := range []string{
 		"/api/v1/session/register", "/api/v1/session/rename",
 		"/api/v1/ledger/create", "/api/v1/ledger/record",
-		"/api/v1/notify/list", "/api/v1/reconcile/list",
+		"/api/v1/notify/events", "/api/v1/reconcile/list",
 		"/api/v1/trains/config", "/api/v1/trains/targets/{target}/status",
 	} {
 		if _, ok := paths[path]; !ok {
@@ -1165,7 +1165,7 @@ func TestTrainHostHealthReadyAndLegacyTools(t *testing.T) {
 	}
 	for _, display := range []string{
 		"mcp__devflow__session_register", "mcp__devflow__ledger_create",
-		"mcp__devflow__notify_list", "mcp__devflow__train_status",
+		"mcp__devflow__notify_events", "mcp__devflow__train_status",
 	} {
 		found := false
 		for name := range byName {
@@ -1205,18 +1205,19 @@ func TestTrainHostHealthReadyAndLegacyTools(t *testing.T) {
 		t.Errorf("ledger.create item = %+v, want task with positive id and title", created.Items[0])
 	}
 
-	notify := trainIntegrationCallTool(t, f, "notify.list", nil, sessionKey)
+	notify := trainIntegrationCallTool(t, f, "notify.events", nil, sessionKey)
 	if notify.isError {
-		t.Fatalf("notify.list failed: %s", notify.text)
+		t.Fatalf("notify.events failed: %s", notify.text)
 	}
 	var notifications struct {
 		Notifications []any `json:"notifications"`
+		Wake          bool  `json:"wake"`
 	}
 	if err := json.Unmarshal([]byte(notify.text), &notifications); err != nil {
-		t.Fatalf("decode notify.list response %q: %v", notify.text, err)
+		t.Fatalf("decode notify.events response %q: %v", notify.text, err)
 	}
 	if len(notifications.Notifications) != 0 {
-		t.Errorf("notify.list returned %d notifications for a new session, want 0", len(notifications.Notifications))
+		t.Errorf("notify.events returned %d notifications for a new session, want 0", len(notifications.Notifications))
 	}
 }
 

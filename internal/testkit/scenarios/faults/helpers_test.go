@@ -367,7 +367,7 @@ func recordREST(t testing.TB, h *testkit.Harness, s *testkit.FakeSession, args m
 	}
 }
 
-// listNotificationsREST reads notify.list through the session's MCP client and
+// listNotificationsREST reads notify.events through the session's MCP client and
 // follows more pages. It returns the same notification fields as
 // FakeSession.Notifications.
 func listNotificationsREST(t testing.TB, s *testkit.FakeSession, after int64) []testkit.Notification {
@@ -379,8 +379,8 @@ func listNotificationsREST(t testing.TB, s *testkit.FakeSession, after int64) []
 		if cursor != 0 {
 			args = map[string]any{"after": cursor}
 		}
-		res := callTool(t, s, "notify.list", args)
-		if err := toolCallError("notify.list", res); err != nil {
+		res := callTool(t, s, "notify.events", args)
+		if err := toolCallError("notify.events", res); err != nil {
 			t.Fatalf("listNotificationsREST: %v", err)
 		}
 		var page struct {
@@ -389,14 +389,14 @@ func listNotificationsREST(t testing.TB, s *testkit.FakeSession, after int64) []
 			More          bool                   `json:"more"`
 		}
 		if err := json.Unmarshal(res.Body, &page); err != nil {
-			t.Fatalf("decoding notify.list response %s: %v", res.Body, err)
+			t.Fatalf("decoding notify.events response %s: %v", res.Body, err)
 		}
 		out = append(out, page.Notifications...)
 		if !page.More {
 			break
 		}
 		if page.Last <= cursor {
-			t.Fatalf("notify.list reported more after %d but last is %d", cursor, page.Last)
+			t.Fatalf("notify.events reported more after %d but last is %d", cursor, page.Last)
 		}
 		cursor = page.Last
 	}

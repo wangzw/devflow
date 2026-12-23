@@ -44,7 +44,7 @@ func validToolArgs(tool string) map[string]any {
 		return map[string]any{"item": "1", "kind": "workflow", "ref": "wf_header"}
 	case "ledger.unlink_agent":
 		return map[string]any{"link": 1, "reason": "header probe"}
-	case "ledger.show", "notify.list", "reconcile.list":
+	case "ledger.show", "notify.events", "reconcile.list":
 		return nil
 	case "reconcile.dismiss":
 		return map[string]any{"ids": []int64{}, "reason": "header probe"}

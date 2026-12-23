@@ -1452,14 +1452,14 @@ func TestFakeSessionReleasesClosedConnections(t *testing.T) {
 	}
 }
 
-// TestFakeSessionNotifications checks notify.list decoding for empty and
+// TestFakeSessionNotifications checks notify.events decoding for empty and
 // non-empty responses and that after is omitted when zero.
 func TestFakeSessionNotifications(t *testing.T) {
 	t.Parallel()
-	const fullResponse = `{"notifications":[{"number":61,"at":"2026-12-16T15:02:10+08:00","project":"example/app","event":"unit-landed","item":{"id":12,"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Landed"},"text":"Unit 12 landed","recipients":["engineer-1"],"anomalies":[4,5]}],"last":61,"more":true}`
+	const fullResponse = `{"notifications":[{"number":61,"at":"2026-12-16T15:02:10+08:00","project":"example/app","event":"unit-landed","item":{"id":12,"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Landed"},"text":"Unit 12 landed","recipients":["engineer-1"],"anomalies":[4,5]}],"last":61,"more":true,"wake":false}`
 	state := &sessionTestMCP{}
 	seen := make(chan map[string]json.RawMessage, 4)
-	state.add("notify.list", map[string]any{
+	state.add("notify.events", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"after": map[string]any{"type": "integer"},
@@ -1474,7 +1474,7 @@ func TestFakeSessionNotifications(t *testing.T) {
 		seen <- args
 		rawAfter, hasAfter := args["after"]
 		if !hasAfter {
-			return sessionTestText(`{"notifications":[]}`), nil
+			return sessionTestText(`{"notifications":[],"wake":false}`), nil
 		}
 		var after int64
 		if err := json.Unmarshal(rawAfter, &after); err != nil {
@@ -1483,7 +1483,7 @@ func TestFakeSessionNotifications(t *testing.T) {
 		if after == 55 {
 			return sessionTestText(fullResponse), nil
 		}
-		return sessionTestText(`{"notifications":[]}`), nil
+		return sessionTestText(`{"notifications":[],"wake":false}`), nil
 	})
 	srv := state.start(t, "")
 	s := Connect(t, srv.URL, "notify-key")
@@ -1499,7 +1499,7 @@ func TestFakeSessionNotifications(t *testing.T) {
 			t.Errorf("Notifications(0) sent after argument %s, want it omitted", args["after"])
 		}
 	case <-time.After(sessionTestTimeout):
-		t.Fatal("notify.list handler was not called for after 0")
+		t.Fatal("notify.events handler was not called for after 0")
 	}
 
 	list := s.Notifications(55)
@@ -1514,7 +1514,7 @@ func TestFakeSessionNotifications(t *testing.T) {
 			t.Errorf("after argument = %s (err %v), want 55", raw, err)
 		}
 	case <-time.After(sessionTestTimeout):
-		t.Fatal("notify.list handler was not called for after 55")
+		t.Fatal("notify.events handler was not called for after 55")
 	}
 	if list.Last != 61 || !list.More || len(list.Notifications) != 1 {
 		t.Fatalf("Notifications(55) = %+v, want last 61, more true and one notification", list)
@@ -1542,11 +1542,11 @@ func TestFakeSessionNotifications(t *testing.T) {
 }
 
 // TestFakeSessionNotificationsErrorFailsTest checks that an error response to
-// notify.list fails the test with the status and error code.
+// notify.events fails the test with the status and error code.
 func TestFakeSessionNotificationsErrorFailsTest(t *testing.T) {
 	t.Parallel()
 	state := &sessionTestMCP{}
-	state.add("notify.list", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	state.add("notify.events", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return sessionTestError(`{"type":"urn:devflow:not-registered","title":"Unauthorized","status":401,"detail":"session is not registered"}`), nil
 	})
 	srv := state.start(t, "")
@@ -1565,22 +1565,22 @@ func TestFakeSessionNotificationsErrorFailsTest(t *testing.T) {
 }
 
 // TestFakeSessionNotificationsMalformedResponseFailsTest checks that a
-// notify.list response without an array notifications field fails the test.
+// notify.events response without an array notifications field fails the test.
 func TestFakeSessionNotificationsMalformedResponseFailsTest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		body string
 	}{
-		{name: "missing notifications", body: `{"last":61,"more":true}`},
+		{name: "missing notifications", body: `{"last":61,"more":true,"wake":false}`},
 		{name: "empty object", body: `{}`},
-		{name: "null notifications", body: `{"notifications":null}`},
-		{name: "object notifications", body: `{"notifications":{}}`},
+		{name: "null notifications", body: `{"notifications":null,"wake":false}`},
+		{name: "object notifications", body: `{"notifications":{},"wake":false}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			state := &sessionTestMCP{}
-			state.add("notify.list", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			state.add("notify.events", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				return sessionTestText(tc.body), nil
 			})
 			srv := state.start(t, "")

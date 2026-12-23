@@ -131,37 +131,37 @@ func TestQueries(t *testing.T) {
 		Measure(t, "reconcile.list item", queryLimit, queryCall(session, "reconcile.list", args))
 	})
 
-	t.Run("notify.list backlog", func(t *testing.T) {
+	t.Run("notify.events backlog", func(t *testing.T) {
 		args := map[string]any{"after": int64(0)}
-		res := session.Call("notify.list", args)
-		requireQueryOK(t, "notify.list backlog", res)
+		res := session.Call("notify.events", args)
+		requireQueryOK(t, "notify.events backlog", res)
 		var page struct {
 			Notifications []json.RawMessage `json:"notifications"`
 			More          bool              `json:"more"`
 		}
 		res.Decode(t, &page)
 		if len(page.Notifications) == 0 || !page.More {
-			t.Fatalf("perf: notify.list after 0 returned %d notifications and more=%v, want a backlog over one page",
+			t.Fatalf("perf: notify.events after 0 returned %d notifications and more=%v, want a backlog over one page",
 				len(page.Notifications), page.More)
 		}
-		t.Logf("perf: notify.list backlog page returned %d notifications, more=%v", len(page.Notifications), page.More)
-		Measure(t, "notify.list backlog", queryLimit, queryCall(session, "notify.list", args))
+		t.Logf("perf: notify.events backlog page returned %d notifications, more=%v", len(page.Notifications), page.More)
+		Measure(t, "notify.events backlog", queryLimit, queryCall(session, "notify.events", args))
 	})
 
-	t.Run("notify.list idle", func(t *testing.T) {
+	t.Run("notify.events idle", func(t *testing.T) {
 		after := highestNotificationNumber(t, book.Sessions)
 		args := map[string]any{"after": after}
-		res := session.Call("notify.list", args)
-		requireQueryOK(t, "notify.list idle", res)
+		res := session.Call("notify.events", args)
+		requireQueryOK(t, "notify.events idle", res)
 		var page struct {
 			Notifications []json.RawMessage `json:"notifications"`
 		}
 		res.Decode(t, &page)
 		if len(page.Notifications) != 0 {
-			t.Fatalf("perf: notify.list after %d returned %d notifications, want an empty list", after, len(page.Notifications))
+			t.Fatalf("perf: notify.events after %d returned %d notifications, want an empty list", after, len(page.Notifications))
 		}
-		t.Logf("perf: notify.list idle after %d returned an empty list", after)
-		Measure(t, "notify.list idle", queryLimit, queryCall(session, "notify.list", args))
+		t.Logf("perf: notify.events idle after %d returned an empty list", after)
+		Measure(t, "notify.events idle", queryLimit, queryCall(session, "notify.events", args))
 	})
 
 	prepareGrowthLedger(t, book)
@@ -317,8 +317,8 @@ func highestNotificationNumber(t *testing.T, sessions []*testkit.FakeSession) in
 	for _, session := range sessions {
 		after := int64(0)
 		for {
-			res := session.Call("notify.list", map[string]any{"after": after})
-			requireQueryOK(t, "notify.list pagination", res)
+			res := session.Call("notify.events", map[string]any{"after": after})
+			requireQueryOK(t, "notify.events pagination", res)
 			var page struct {
 				Notifications []json.RawMessage `json:"notifications"`
 				Last          int64             `json:"last"`
@@ -335,7 +335,7 @@ func highestNotificationNumber(t *testing.T, sessions []*testkit.FakeSession) in
 				break
 			}
 			if page.Last <= after {
-				t.Fatalf("perf: notify.list pagination did not advance past %d", after)
+				t.Fatalf("perf: notify.events pagination did not advance past %d", after)
 			}
 			after = page.Last
 		}

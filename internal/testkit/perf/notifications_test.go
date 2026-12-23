@@ -17,7 +17,7 @@ func sessionNotifications(t *testing.T, session *testkit.FakeSession) []testkit.
 			return all
 		}
 		if page.Last <= after {
-			t.Fatalf("perf: notify.list pagination did not advance past %d", after)
+			t.Fatalf("perf: notify.events pagination did not advance past %d", after)
 		}
 		after = page.Last
 	}

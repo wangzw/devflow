@@ -236,9 +236,11 @@ type noticeWire struct {
 }
 
 type noticeListWire struct {
-	Notifications []noticeWire `json:"notifications"`
-	Last          *int64       `json:"last"`
-	More          *bool        `json:"more"`
+	Notifications      []noticeWire `json:"notifications"`
+	Last               *int64       `json:"last"`
+	More               *bool        `json:"more"`
+	Wake               bool         `json:"wake"`
+	ReportPeersAddress *bool        `json:"report_peers_address"`
 }
 
 func decodeStrict(t *testing.T, raw []byte, out any) {
@@ -394,7 +396,7 @@ func listNotices(t *testing.T, s *testkit.FakeSession, after *int64) noticeListW
 	if after != nil {
 		args = map[string]any{"after": *after}
 	}
-	r := callOK(t, s, "notify.list", args)
+	r := callOK(t, s, "notify.events", args)
 	var out noticeListWire
 	decodeStrict(t, r.Body, &out)
 	if out.Notifications == nil {
