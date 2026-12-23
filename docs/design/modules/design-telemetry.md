@@ -198,7 +198,7 @@ sequenceDiagram
 
 - 会话标识不写进任何一张表。标识到会话编号、标识到 `telemetry_runs` 的对应都只在内存里，服务重启之后，同一个标识再送来遥测就得到新的一行 run。
 - `sequence` 是事件的 `event.sequence`，合法值是 int64（含 0 和负数）、int64 范围内的有限 double（小数截断）和能解析为 int64 的十进制字符串；缺失或无效的值不保存，按 `invalid-sequence` 丢弃（REQ-telemetry-029）。Claude Code 在每个进程里递增；`at` 是事件的 `event.timestamp`，数据点的 `at` 是它的结束时刻，`start_at` 是开始时刻。`attrs` 是白名单里的属性，JSON 对象。
-- `day` 是 `at` 在本机时区的日期。
+- `day` 是 `at` 在写入时本机时区的日期。
 - `telemetry_daily` 的数：最早和最晚的 `at`，启动次数，按 `user` 和 `cli` 分的活跃秒数，模型请求数、请求出错数、拒绝数、重试用尽数，工具调用数和失败数，权限决定的接受数和拒绝数，增加和删除的代码行数，提交数，PR 数，上下文压缩的次数和压缩前后 token 的合计，subagent 的个数和总耗时，提示的次数和长度的合计。
 - token 的合计取自指标 `claude_code.token.usage`，不从请求事件相加，因为 Claude Code 说明 token 的合计以这个指标为准（[REF-claude-code-monitoring](../../references.md)）。启动脚本要求按增量报告这个指标，所以每个数据点直接加进合计。
 - `telemetry_events` 的 `agent_id` 和 `workflow_run_id` 从 `attrs` 抄出，供按编号查找；`attributed` 和 `link_id` 只写在 `api_request` 上，`attributed` 取 `overhead`、`link` 或 `unattributed`，是 `link` 时 `link_id` 是 agent 归属的编号。按 `(session_id, at)`、`(agent_id)`、`(workflow_run_id)` 和 `(name, id)` 建索引。
@@ -243,7 +243,7 @@ sequenceDiagram
 
 事件和数据点另外保存这几个通用属性：`app.version`、`terminal.type`，以及只出现在事件上的 `prompt.id`、`agent_id`、`parent_agent_id` 和 `workflow.run_id`。`event.timestamp` 和 `event.sequence` 存进 `at` 和 `sequence`。
 
-`api_request` 记录每次模型请求，包括失败和取消的请求；请求失败时另有对应的 `api_error` 事件，记录状态码和尝试次数，不带 token。
+`api_request` 记录每次模型请求，包括失败和取消的请求；请求失败时另有对应的 `api_error` 事件，记录状态码和尝试次数，不带 token。`api_request` 不带布尔 `success` 或 `ok`，成功、失败和取消看事件名和 `request_status` 字符串。回放页的模型请求结果因此以 `api_error` 和 `request_status` 为准，其余按成功显示；页面的 `requestResult` 仍只把布尔 `success`、`ok` 当作结果属性，不解析字符串形式，但这两个属性不出现在 `api_request` 上。
 
 不保存的有以下几类，满足其中一条的属性或种类一律丢掉，Claude Code 打开了相应的导出也一样：
 
@@ -306,6 +306,14 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 写者自己缓存标识到 run 的对应，只在写事务提交之后才把新建的 run 记进缓存；事务失败的不记，所以缓存里不会有指向不存在的 run 的对应。只有写者建立 run，同一个标识的几个请求同时到达，也只在写者这里建一次。这份缓存最多 1000 个标识，最久没用的先去掉。
 
 重复送来的同一条由唯一约束挡住，只对有效序号的事件生效：事件按 run 和序号，数据点按 run、指标、属性和起止时刻；无效序号的事件在接收时已经丢弃，不会进入唯一约束。服务重启之后，或者写者的缓存去掉了这个标识之后，同一个标识对应新的 run，所以恰好跨越这一刻的重发会再算一次。
+
+### 工具调用的成败
+
+工具调用的成败只取自 `tool_result` 的 `success` 属性。写入汇总和按段回放使用同一口径：布尔 `true`、`false` 和恰好是小写 `"true"`、`"false"` 的字符串是有效值；属性缺失、空字符串、大小写或空白不同、其他字符串以及数字都算无效。无效值不计为失败，这次调用仍计入调用次数。回放明细里的 `toolResult` 采用同样的解析，有效值显示 success 或 failure；缺失或无效显示 unknown，带 `error_type` 时显示 failure。
+
+失败数有两条独立的计算路径。写入时，`StoreBatch` 只在事件真正插入之后，把 `tool_result` 按 `day` 加进 `telemetry_daily.tool_calls`、`tool_failures` 和 `telemetry_daily_tools` 的 `calls`、`failures`；重复送达的事件不重复计数。`Daily` 读 `telemetry_daily.tool_failures` 作为每天汇总的 `ToolFailures`，`/api/v1/replay` 在 `sessions[].days[].tool_failures` 返回；`SessionUsage` 按日期范围汇总 `telemetry_daily_tools.failures`，给 `stats` 报告的 `sessions[].tools[].failures`、表格和 CSV 使用。Dashboard 的统计只读 token，不用这个字段。查询时，`Buckets` 和 `BucketsWithRawSince` 读原始 `telemetry_events`，只统计不早于 `RawSince` 的记录，把每段的失败数放进 `Bucket.ToolFailures`，`/api/v1/replay` 在 `sessions[].buckets[].tool_failures` 返回；回放页目前只用 `tool_calls`，没有显示这两处失败数。回放明细接口 `/api/v1/replay/telemetry` 返回原始 `tool_result`，由回放页按上面的口径显示结果。
+
+按日汇总只在写入时更新，清理不回改汇总。旧版本没有把字符串 `"false"` 计为失败，这些历史汇总不会自动重算；原始事件仍完整保留的会话和日子可以另行从原始事件重算，已经过保留期、原始事件被清理的部分无法恢复，不能凭现有数据补出或虚构。原始事件不记录写入时的本机时区，`day` 按写入时的本机日期划分，写入之后本机时区改变的部署不能只用当前时区从原始事件重算原来的日期归属。当前没有自动重算历史汇总的迁移。
 
 ### token 的归属
 
@@ -370,7 +378,7 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 - 写者是遥测各表唯一的写入者，写入、归属的重新计算和清理不同时进行。遥测的写事务不涉及账的表，账的写事务也不涉及遥测的表；写者读 agent 归属和账的变化用单独的只读事务，在写事务之前。
 - 回放和统计的读取方法在调用方的只读事务里执行，与写者并行。归属正在重新计算时，读到的是已经提交的那几批，一次统计里单元和会话的数可能差着还没改完的那部分。
 - 写事务开始时取得写锁，与其他模块一样等锁最多 5 秒；停止排空和收尾写等待写锁的时间计入停止预算。
-- 停止时，`host` 先不再接收请求；写者最多用 5 秒写完队列里剩下的记录。写者给收尾的丢弃计数写留出预算，把排空后剩下的队列和暂存、以及因停止而没写完的批次按 `stopped` 计数写进 `telemetry_drops`；等写锁到预算届满仍拿不到的，记警告日志，这些计数不落库。
+- 停止时，`host` 先不再接收请求；写者最多用 5 秒写完队列里剩下的记录。写者给收尾的丢弃计数写留出预算，把排空后剩下的队列、暂存以及因停止而没写完的批次按 `stopped` 计数写进 `telemetry_drops`；等写锁到预算届满仍拿不到的，记警告日志，这些计数不落库。
 
 ## 实现状态
 
