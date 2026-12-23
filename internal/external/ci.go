@@ -251,6 +251,50 @@ func (m *module) readCIPart(ctx context.Context, in roundInput, cache *ciJobCach
 	}, nil
 }
 
+// fetchCIHistoryRound fetches one CI history round in step order: recent
+// runs, one carried row listing, tracked re-reads, created interval and
+// pending attempts. All writes happen later in one transaction.
+func (m *module) fetchCIHistoryRound(ctx context.Context, in roundInput) (ciHistoryRound, error) {
+	baseline := inspectCIBaseline(in.Positions)
+	budget := newCIFetchBudget(m, in)
+	step2, err := m.fetchCIHistoryStep2(ctx, in, baseline, budget)
+	if err != nil {
+		return ciHistoryRound{}, err
+	}
+	carried, err := m.fetchCIHistoryCarried(ctx, in, budget)
+	if err != nil {
+		return ciHistoryRound{}, err
+	}
+	roundCtx := ctx
+	if carried.Selected != nil {
+		roundCtx = withCICarriedReadOverlay(ctx, &carried)
+	}
+	step3, err := m.fetchCIHistoryStep3(roundCtx, in, baseline, budget)
+	if err != nil {
+		return ciHistoryRound{}, err
+	}
+	step4, err := m.fetchCIHistoryStep4(roundCtx, in, budget)
+	if err != nil {
+		return ciHistoryRound{}, err
+	}
+	pendingTracked, err := m.loadCICarriedPendingTracked(roundCtx, in.Project.ID)
+	if err != nil {
+		return ciHistoryRound{}, err
+	}
+	step5, err := m.fetchCIHistoryStep5(roundCtx, in, baseline, budget, step4.Pending, pendingTracked)
+	if err != nil {
+		return ciHistoryRound{}, err
+	}
+	return ciHistoryRound{
+		Target:  in.Project.Target,
+		Step2:   step2,
+		Carried: carried,
+		Step3:   step3,
+		Step4:   step4,
+		Step5:   step5,
+	}, nil
+}
+
 func (m *module) readCIRuns(ctx context.Context, project Project) ([]ciRun, bool, error) {
 	query := url.Values{
 		"branch":   {project.Target},

@@ -304,6 +304,9 @@ func (m *module) loadCIHistoryReadState(ctx context.Context, id ProjectID) (ciHi
 			state.carried[row.Commit] = row
 		}
 		state.unfinished = unfinished
+		if carried := ciCarriedReadOverlay(ctx); carried != nil {
+			carried.applyReadState(&state)
+		}
 		return nil
 	})
 	return state, err

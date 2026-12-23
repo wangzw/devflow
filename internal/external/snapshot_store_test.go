@@ -3081,3 +3081,115 @@ func TestSnapshotWritesOnlyChangedRows(t *testing.T) {
 		})
 	})
 }
+
+// TestSnapshotCIHistoryRows checks the CI history writer helpers: attempts,
+// tracked rows with nullable times, carried row updates and deletion, and
+// cross-project isolation.
+func TestSnapshotCIHistoryRows(t *testing.T) {
+	t.Parallel()
+
+	m := openModule(t, Options{Clock: testclock.New(testSnapshotStart)})
+	t1 := testSnapshotStart
+	t2 := t1.Add(time.Hour)
+	a := addProject(t, m, Project{Name: "example/a", Target: "main", Baseline: "base", RegisteredAt: t1}, "/clone-a")
+	b := addProject(t, m, Project{Name: "example/b", Target: "main", Baseline: "base", RegisteredAt: t1}, "/clone-b")
+
+	seed := func(id ProjectID, label string) {
+		snapshotWrite(t, m, id, func(w *snapshotWriter) error {
+			if err := w.SaveCIAttempt(ciAttemptRow{
+				Run: 10, Attempt: 2, Commit: label, CreatedAt: t1, StartedAt: t1,
+				FinishedAt: t2, Conclusion: "failure", FailedJobs: []string{"unit"},
+				URL: "https://example.test/" + label,
+			}); err != nil {
+				return err
+			}
+			if err := w.InsertCITracked(ciTrackedRow{
+				Run: 10, Commit: label, CreatedAt: t1, TrackedAt: t1, LastReadAt: t2,
+			}); err != nil {
+				return err
+			}
+			if err := w.InsertCITracked(ciTrackedRow{
+				Run: 11, Commit: label, CreatedAt: t1,
+			}); err != nil {
+				return err
+			}
+			if err := w.tx.Exec(
+				`INSERT INTO external_ci_carried
+					(project_id, "commit", created_at, announced, listing, list_failed_at, list_failures)
+				 VALUES (?, ?, ?, 0, '', NULL, 0)`,
+				id, label, timeText(t1),
+			).Error; err != nil {
+				return err
+			}
+			return w.UpdateCICarried(ciCarriedRow{
+				Commit: label, CreatedAt: t1, Announced: 2, Listing: ciCarriedListingDone,
+				ListFailedAt: t1, ListFailures: 1,
+			})
+		})
+	}
+	seed(a, "c-a")
+	seed(b, "c-b")
+
+	verify := func(id ProjectID, label string) {
+		t.Helper()
+		var (
+			attempts []ciAttemptRow
+			tracked  []ciTrackedRow
+			carried  ciCarriedRow
+			exists   bool
+		)
+		ciHistoryRead(t, m, func(tx *gorm.DB) error {
+			var err error
+			if attempts, err = loadCIAttemptsByCommit(tx, id, label); err != nil {
+				return err
+			}
+			if tracked, err = loadCITracked(tx, id); err != nil {
+				return err
+			}
+			carried, exists, err = loadCICarriedByCommit(tx, id, label)
+			return err
+		})
+		if len(attempts) != 1 || attempts[0].Run != 10 || attempts[0].Attempt != 2 ||
+			!slices.Equal(attempts[0].FailedJobs, []string{"unit"}) ||
+			!attempts[0].FinishedAt.Equal(t2) {
+			t.Errorf("attempts for %s = %+v", label, attempts)
+		}
+		if len(tracked) != 2 || tracked[0].Run != 11 || !tracked[0].LastReadAt.IsZero() ||
+			tracked[1].Run != 10 || !tracked[1].LastReadAt.Equal(t2) ||
+			!tracked[1].TrackedAt.Equal(t1) {
+			t.Errorf("tracked rows for %s = %+v", label, tracked)
+		}
+		if !exists || carried.Commit != label || carried.Announced != 2 ||
+			carried.Listing != ciCarriedListingDone || !carried.ListFailedAt.Equal(t1) ||
+			carried.ListFailures != 1 {
+			t.Errorf("carried row for %s = %+v exists %v", label, carried, exists)
+		}
+	}
+	verify(a, "c-a")
+	verify(b, "c-b")
+
+	// Update one project's tracked row and delete only its carried row.
+	snapshotWrite(t, m, a, func(w *snapshotWriter) error {
+		if err := w.SetCITrackedLastRead(11, t2); err != nil {
+			return err
+		}
+		return w.DeleteCICarried("c-a")
+	})
+	ciHistoryRead(t, m, func(tx *gorm.DB) error {
+		if _, exists, err := loadCICarriedByCommit(tx, a, "c-a"); err != nil || exists {
+			t.Errorf("carried c-a after delete: exists %v err %v", exists, err)
+		}
+		if _, exists, err := loadCICarriedByCommit(tx, b, "c-b"); err != nil || !exists {
+			t.Errorf("carried c-b after other project delete: exists %v err %v", exists, err)
+		}
+		row, found, err := loadCITrackedRun(tx, a, 11)
+		if err != nil || !found || !row.LastReadAt.Equal(t2) {
+			t.Errorf("updated tracked run 11 = %+v found %v err %v", row, found, err)
+		}
+		other, found, err := loadCITrackedRun(tx, b, 11)
+		if err != nil || !found || !other.LastReadAt.IsZero() {
+			t.Errorf("other project tracked run 11 = %+v found %v err %v", other, found, err)
+		}
+		return nil
+	})
+}
