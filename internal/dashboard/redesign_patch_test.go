@@ -1278,6 +1278,150 @@ func TestRedesignRenderer(t *testing.T) {
 `)
 	})
 
+	t.Run("shared component handlers follow reused live nodes", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const charts = await import("/shared/charts.js");
+  const root = makeRoot("patch-shared-handlers");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  const frame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const bodyCalls = [];
+  const items = [1, 2, 3, 4, 5];
+  let builds = 0;
+  const view = {
+    key: "shared-handlers",
+    blocks(model) {
+      return [{
+        key: "main",
+        signature: patch.stableSignature({
+          version: model.version,
+          open: Boolean(store.get("shared:details", false)),
+          shown: Number(store.get("pager:shared:list", 0)) || 0,
+        }),
+        build: () => {
+          builds += 1;
+          const version = model.version;
+          const rows = ui.pager(store, "shared:list", items, (item) => ui.h("span", {
+            class: "pager-item",
+            "data-render-key": "pager-item:" + item,
+          }, version + ":" + item), 1, 1);
+          const chart = charts.dailyColumns({
+            title: "Units " + version,
+            unit: "units",
+            key: "shared:chart",
+            points: [
+              { date: "2026-12-20", value: 1, tooltip: version + ":first" },
+              { date: "2026-12-21", value: 2, tooltip: version + ":second" },
+            ],
+            format: (value) => version + ":" + value,
+          });
+          return ui.h("section", { class: "shared-handlers" },
+            ui.disclosure(store, "shared:details", "Summary " + version, () => {
+              bodyCalls.push(version);
+              return ui.h("p", { class: "disclosure-copy" }, "Body " + version);
+            }, { label: "More" }),
+            rows,
+            chart
+          );
+        },
+      }];
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  eq(renderer.render(view, { version: "v1" }, context), { ok: true, changed: true }, "shared handlers baseline");
+  const liveDetails = root.querySelector('details[data-state-key="shared:details"]');
+  const liveSummary = liveDetails.querySelector("summary");
+  const livePager = root.querySelector(".pager-more");
+  const liveChart = root.querySelector("figure.chart");
+  const livePlot = liveChart.querySelector(".chart-plot");
+  const liveReadout = liveChart.querySelector(".chart-readout");
+  const livePoints = Array.from(livePlot.querySelectorAll("[data-point]"));
+  eq(livePoints.length, 2, "chart renders two points");
+  eq(liveDetails.querySelector(".disclosure-copy"), null, "closed disclosure has no body");
+  eq(Array.from(root.querySelectorAll(".pager-item")).map((node) => node.textContent), ["v1:1"], "initial pager row");
+  eq(liveChart.querySelector(".chart-latest strong").textContent, "v1:2", "initial chart latest");
+
+  // Rebuild with new callbacks while the candidate subtree is still closed.
+  eq(renderer.render(view, { version: "v2" }, context), { ok: true, changed: true }, "v2 rerender");
+  eq(builds, 2, "v2 rebuilt block");
+  check(root.querySelector('details[data-state-key="shared:details"]') === liveDetails, "disclosure node reused");
+  check(root.querySelector("summary") === liveSummary, "disclosure summary reused");
+  check(root.querySelector(".pager-more") === livePager, "pager control reused");
+  check(root.querySelector("figure.chart") === liveChart, "chart figure reused");
+  check(root.querySelector(".chart-plot") === livePlot, "chart plot reused");
+  check(Array.from(root.querySelectorAll("[data-point]")).every((point, index) => point === livePoints[index]), "chart points reused");
+  eq(liveChart.querySelector(".chart-latest strong").textContent, "v2:2", "v2 chart latest updated");
+  eq(Array.from(root.querySelectorAll(".pager-item")).map((node) => node.textContent), ["v2:1"], "v2 pager row updated");
+
+  // The disclosure listener is re-bound to the v2 body callback and toggles live nodes.
+  liveSummary.click();
+  await frame();
+  eq(liveDetails.open, true, "v2 disclosure opens on live subtree");
+  eq(store.get("shared:details", false), true, "v2 disclosure stores open");
+  eq(liveDetails.querySelector(".disclosure-copy")?.textContent || "", "Body v2", "v2 disclosure body rendered live");
+  eq(bodyCalls, ["v2"], "only v2 disclosure body callback ran");
+  liveSummary.click();
+  await frame();
+  eq(liveDetails.open, false, "v2 disclosure closes");
+  eq(store.get("shared:details", null), false, "v2 disclosure stores closed");
+
+  // Closing then rebuilding must still append the next callback into the live body.
+  eq(renderer.render(view, { version: "v3" }, context), { ok: true, changed: true }, "v3 rerender");
+  eq(liveDetails.querySelector(".disclosure-copy"), null, "closed v3 disclosure cleared live body");
+  liveSummary.click();
+  await frame();
+  eq(liveDetails.open, true, "v3 disclosure opens on live subtree");
+  eq(liveDetails.querySelector(".disclosure-copy")?.textContent || "", "Body v3", "v3 disclosure body rendered live");
+  eq(bodyCalls, ["v2", "v3"], "v3 disclosure body callback ran");
+
+  // While open, a rerender keeps the live open state and updates body + handlers.
+  eq(renderer.render(view, { version: "v4" }, context), { ok: true, changed: true }, "v4 rerender while open");
+  eq(liveDetails.open, true, "v4 keeps live disclosure open");
+  eq(liveDetails.querySelector(".disclosure-copy")?.textContent || "", "Body v4", "v4 disclosure body updated");
+  eq(bodyCalls, ["v2", "v3", "v4"], "v4 open build renders new body callback");
+  liveSummary.click();
+  await frame();
+  eq(liveDetails.open, false, "v4 disclosure closes");
+  eq(store.get("shared:details", null), false, "v4 disclosure stores closed");
+
+  // The pager listener is re-bound to the v4 render callback and inserts into the live box.
+  livePager.click();
+  eq(Array.from(root.querySelectorAll(".pager-item")).map((node) => node.textContent), ["v4:1", "v4:2"], "v4 pager adds second live row");
+  eq(store.get("pager:shared:list", 0), 2, "v4 pager stores count 2");
+  eq(livePager.querySelectorAll("span").length, 2, "v4 pager label stays on live control");
+  livePager.click();
+  livePager.click();
+  livePager.click();
+  eq(Array.from(root.querySelectorAll(".pager-item")).map((node) => node.textContent), ["v4:1", "v4:2", "v4:3", "v4:4", "v4:5"], "v4 pager exhausts live rows");
+  eq(store.get("pager:shared:list", 0), 5, "v4 pager stores full count");
+  eq(root.querySelector(".pager-more"), null, "v4 pager removes live control when exhausted");
+
+  // Chart keyboard, pointer and focus handlers operate on the reused live plot and points.
+  livePlot.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  eq(liveReadout.textContent, "v4:first", "chart ArrowRight activates first live point");
+  check(livePoints[0].classList.contains("is-active") && livePoints[0].dataset.active === "true", "first live point active");
+  check(!livePoints[1].classList.contains("is-active"), "second live point inactive");
+  livePoints[1].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+  eq(liveReadout.textContent, "v4:second", "chart End on live point activates last");
+  check(livePoints[1].classList.contains("is-active") && livePoints[0].dataset.active === undefined, "active state moves to last live point");
+  livePlot.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  eq(liveReadout.textContent, "", "chart Escape clears live readout");
+  check(livePoints.every((point) => !point.classList.contains("is-active") && point.dataset.active === undefined), "chart Escape clears live points");
+  livePoints[1].dispatchEvent(new Event("pointerover", { bubbles: true }));
+  eq(liveReadout.textContent, "v4:second", "chart pointerover activates live point");
+  check(livePoints[1].classList.contains("is-active"), "pointerover marks live point");
+  livePoints[1].dispatchEvent(new Event("pointerout", { bubbles: true }));
+  eq(liveReadout.textContent, "", "chart pointerout clears live readout");
+  livePoints[0].dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+  eq(liveReadout.textContent, "v4:first", "chart focusin activates live point");
+  check(livePoints[0].classList.contains("is-active"), "focusin marks live point");
+  livePoints[0].dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+  eq(liveReadout.textContent, "", "chart focusout clears live readout");
+  charts.hideTip();
+  root.remove();
+`)
+	})
+
 	t.Run("vars update and rollback use CSSOM custom properties", func(t *testing.T) {
 		evaluateRedesignPatchChecks(t, ctx, `
   const root = makeRoot("patch-vars");
