@@ -40,12 +40,16 @@ being silently skipped:
   quoting, comments, line continuations, heredocs, here-strings, command separators,
   subshell grouping, command substitutions, backticks, and GitHub ${{ ... }}
   expressions. Command substitutions and backticks keep a placeholder word so their
-  argument slot is preserved while their inner commands are scanned too. It strips
-  leading assignments and common wrappers (env, sudo, command, builtin, exec, nohup,
-  time, xargs, sh -c, bash -c, eval, and shell control words) using per-wrapper
-  option arity, and rejects banned full Go test targets in any simple or compound
-  command. Make goals containing unresolved shell variables, command substitutions,
-  backticks, or unknown GitHub expressions fail loudly.
+  argument slot is preserved while their inner commands are scanned too; a candidate
+  command word containing such a placeholder or an unresolved "$" fails loudly. It
+  strips leading assignments and common wrappers (env, sudo, command, builtin, exec,
+  nohup, time, xargs, sh -c, bash -c, eval, and shell control words) using per-wrapper
+  option arity, parses aggregated short options character by character, and handles
+  attached optional arguments for xargs instead of consuming the next word. env -S
+  and --split-string payloads are split with shlex and scanned as env input. It
+  rejects banned full Go test targets in any simple or compound command. Make goals
+  containing unresolved shell variables, command substitutions, backticks, or
+  unknown GitHub expressions fail loudly.
 
 Makefile recipes are read with tab-based recipe lines, backslash continuations, and
 shlex word splitting. Checked targets must have exactly one go test command.
@@ -246,18 +250,19 @@ WRAPPER_VALUE_OPTIONS = {
         "-d",
         "-E",
         "-a",
-        "-i",
         "-J",
         "-R",
         "--max-args",
         "--max-procs",
-        "--replace",
         "--max-lines",
         "--max-chars",
         "--delimiter",
-        "--eof",
         "--arg-file",
     },
+}
+# Short options whose optional value is only accepted when attached to the token.
+WRAPPER_OPTIONAL_ATTACHED_SHORT_OPTIONS = {
+    "xargs": {"-i", "-e", "-l"},
 }
 SHELL_REDIRECT_RE = re.compile(r"^[0-9]*(?:<<<|<<-|<<|>>|>&|<&|<>|>\||>|<)$")
 SHELL_HEREDOC_RE = re.compile(r"^[0-9]*(?:<<|<<-)$")
@@ -1541,6 +1546,17 @@ def make_goals(words, job, source):
     return goals
 
 
+def env_split_string_invocations(payload, remaining_words, job, source):
+    try:
+        payload_words = shlex.split(payload)
+    except ValueError as exc:
+        raise GuardError(
+            f"ci.yml: job {job}: invalid env split-string {payload!r} in command "
+            f"{source!r}: {exc}"
+        ) from exc
+    return command_make_invocations(["env"] + payload_words + remaining_words, job, source)
+
+
 def command_make_invocations(tokens, job, source):
     words = command_without_redirections(tokens, job, source)
     while words:
@@ -1548,26 +1564,70 @@ def command_make_invocations(tokens, job, source):
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", first) or first in SHELL_CONTROL_WORDS:
             words = words[1:]
             continue
+        if SHELL_SUBSTITUTION_PLACEHOLDER in first or (
+            "$" in first and first != "${{ matrix.target }}"
+        ):
+            raise GuardError(
+                f"ci.yml: job {job}: unrecognized command expression {first!r} "
+                f"in command {source!r}"
+            )
         if first in SHELL_WRAPPERS:
             wrapper = first
             value_options = WRAPPER_VALUE_OPTIONS[wrapper]
+            short_value_options = {
+                option
+                for option in value_options
+                if len(option) == 2 and option.startswith("-") and not option.startswith("--")
+            }
+            optional_attached = WRAPPER_OPTIONAL_ATTACHED_SHORT_OPTIONS.get(wrapper, set())
             words = words[1:]
             while words and words[0].startswith("-") and words[0] != "-":
                 option = words[0]
                 words = words[1:]
                 if option == "--":
                     break
-                if option in value_options:
-                    require(
-                        words,
-                        f"ci.yml: job {job}: wrapper {wrapper} option {option!r} has no "
-                        f"value in command {source!r}",
-                    )
-                    words = words[1:]
-                elif option.startswith("--") and "=" in option:
+                if option.startswith("--"):
+                    name, separator, value = option.partition("=")
+                    if separator:
+                        if wrapper == "env" and name == "--split-string":
+                            return env_split_string_invocations(value, words, job, source)
+                        continue
+                    if option in value_options:
+                        require(
+                            words,
+                            f"ci.yml: job {job}: wrapper {wrapper} option {option!r} has no "
+                            f"value in command {source!r}",
+                        )
+                        value = words[0]
+                        words = words[1:]
+                        if wrapper == "env" and option == "--split-string":
+                            return env_split_string_invocations(value, words, job, source)
                     continue
-                elif len(option) > 2 and option[1] != "-" and option[:2] in value_options:
-                    continue
+                chars = option[1:]
+                split_payload = None
+                position = 0
+                while position < len(chars):
+                    short = "-" + chars[position]
+                    rest = chars[position + 1 :]
+                    if short in short_value_options:
+                        if rest:
+                            value = rest
+                        else:
+                            require(
+                                words,
+                                f"ci.yml: job {job}: wrapper {wrapper} option {short!r} has no "
+                                f"value in command {source!r}",
+                            )
+                            value = words[0]
+                            words = words[1:]
+                        if wrapper == "env" and short == "-S":
+                            split_payload = value
+                        break
+                    if short in optional_attached:
+                        break
+                    position += 1
+                if split_payload is not None:
+                    return env_split_string_invocations(split_payload, words, job, source)
             while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
                 words = words[1:]
             continue
