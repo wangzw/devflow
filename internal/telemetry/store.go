@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"time"
 
 	"gorm.io/gorm"
@@ -768,16 +769,27 @@ func attrFloat(attrs map[string]any, name string) float64 {
 }
 
 func attrFloatValue(attrs map[string]any, name string) (float64, bool) {
-	switch value := attrs[name].(type) {
+	var value float64
+	switch typed := attrs[name].(type) {
 	case float64:
-		return value, true
+		value = typed
 	case int64:
-		return float64(value), true
+		value = float64(typed)
 	case int:
-		return float64(value), true
+		value = float64(typed)
+	case string:
+		parsed, err := strconv.ParseFloat(typed, 64)
+		if err != nil {
+			return 0, false
+		}
+		value = parsed
 	default:
 		return 0, false
 	}
+	if !isFinite(value) {
+		return 0, false
+	}
+	return value, true
 }
 
 func attrInt(attrs map[string]any, name string) int64 {

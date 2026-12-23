@@ -1175,6 +1175,176 @@ func TestStoreBatchRollsBackOnEveryWriteFailure(t *testing.T) {
 	}
 }
 
+// TestAttrNumericValueParsing checks numeric attribute parsing accepts JSON
+// numbers and numeric strings, rounds integer attributes, and treats missing,
+// invalid, boolean and non-finite values as absent.
+func TestAttrNumericValueParsing(t *testing.T) {
+	t.Parallel()
+	decode := func(raw string) map[string]any {
+		t.Helper()
+		attrs, err := decodeAttrs(raw)
+		if err != nil {
+			t.Fatalf("decodeAttrs(%s): %v", raw, err)
+		}
+		return attrs
+	}
+	cases := []struct {
+		name      string
+		attrs     map[string]any
+		wantFloat float64
+		wantOK    bool
+		wantInt   int64
+	}{
+		{name: "json integer number", attrs: decode(`{"value":123}`), wantFloat: 123, wantOK: true, wantInt: 123},
+		{name: "json fractional number", attrs: decode(`{"value":12.5}`), wantFloat: 12.5, wantOK: true, wantInt: 13},
+		{name: "json zero number", attrs: decode(`{"value":0}`), wantFloat: 0, wantOK: true, wantInt: 0},
+		{name: "int64 value", attrs: map[string]any{"value": int64(7)}, wantFloat: 7, wantOK: true, wantInt: 7},
+		{name: "int value", attrs: map[string]any{"value": 8}, wantFloat: 8, wantOK: true, wantInt: 8},
+		{name: "numeric integer string", attrs: decode(`{"value":"123"}`), wantFloat: 123, wantOK: true, wantInt: 123},
+		{name: "numeric fractional string", attrs: decode(`{"value":"12.5"}`), wantFloat: 12.5, wantOK: true, wantInt: 13},
+		{name: "numeric negative fractional string", attrs: map[string]any{"value": "-12.5"}, wantFloat: -12.5, wantOK: true, wantInt: -13},
+		{name: "numeric zero string", attrs: map[string]any{"value": "0"}, wantFloat: 0, wantOK: true, wantInt: 0},
+		{name: "numeric scientific string", attrs: map[string]any{"value": "1.25e2"}, wantFloat: 125, wantOK: true, wantInt: 125},
+		{name: "missing attribute", attrs: map[string]any{}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "nil attributes", attrs: nil, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "nil value", attrs: map[string]any{"value": nil}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "empty string", attrs: map[string]any{"value": ""}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "invalid string", attrs: map[string]any{"value": "abc"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "string with suffix", attrs: map[string]any{"value": "12abc"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "string with spaces", attrs: map[string]any{"value": " 123 "}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "boolean string", attrs: map[string]any{"value": "true"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "boolean true", attrs: map[string]any{"value": true}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "boolean false", attrs: map[string]any{"value": false}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "NaN string", attrs: map[string]any{"value": "NaN"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "Infinity string", attrs: map[string]any{"value": "Infinity"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "negative inf string", attrs: map[string]any{"value": "-Inf"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "overflow string", attrs: map[string]any{"value": "1e400"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "NaN number", attrs: map[string]any{"value": math.NaN()}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "positive infinity number", attrs: map[string]any{"value": math.Inf(1)}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "negative infinity number", attrs: map[string]any{"value": math.Inf(-1)}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "object value", attrs: map[string]any{"value": map[string]any{"n": 1}}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "array value", attrs: map[string]any{"value": []any{1}}, wantFloat: 0, wantOK: false, wantInt: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gotFloat, gotOK := attrFloatValue(tc.attrs, "value")
+			if gotFloat != tc.wantFloat || gotOK != tc.wantOK {
+				t.Errorf("attrFloatValue(%v) = (%v, %v), want (%v, %v)", tc.attrs, gotFloat, gotOK, tc.wantFloat, tc.wantOK)
+			}
+			if got := attrFloat(tc.attrs, "value"); got != tc.wantFloat {
+				t.Errorf("attrFloat(%v) = %v, want %v", tc.attrs, got, tc.wantFloat)
+			}
+			if got := attrInt(tc.attrs, "value"); got != tc.wantInt {
+				t.Errorf("attrInt(%v) = %v, want %v", tc.attrs, got, tc.wantInt)
+			}
+		})
+	}
+}
+
+// TestStoreBatchNumericAttributeStrings checks that summaries read JSON
+// numbers and numeric strings while missing, invalid, boolean and non-finite
+// values contribute zero.
+func TestStoreBatchNumericAttributeStrings(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	base := time.Date(2026, 12, 17, 9, 0, 0, 0, time.Local)
+	day := localDay(base)
+	at := func(sequence int) time.Time {
+		return base.Add(time.Duration(sequence) * time.Minute)
+	}
+	event := func(sequence int64, name string, attrs map[string]AttributeValue) BatchEvent {
+		return makeBatchEvent(t, "key-1", 1, at(int(sequence)).Add(time.Second), name, sequence, at(int(sequence)), attrs)
+	}
+
+	events := []BatchEvent{
+		event(1, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("123")}),
+		event(2, "user_prompt", map[string]AttributeValue{"prompt_length": IntValue(100)}),
+		event(3, "user_prompt", map[string]AttributeValue{}),
+		event(4, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("abc")}),
+		event(5, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("")}),
+		event(6, "user_prompt", map[string]AttributeValue{"prompt_length": BoolValue(true)}),
+		event(7, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("NaN")}),
+		event(8, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("Infinity")}),
+		event(9, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("12.5")}),
+
+		event(10, "tool_result", map[string]AttributeValue{"tool_name": StringValue("Read"), "success": BoolValue(true), "duration_ms": StringValue("12.5")}),
+		event(11, "tool_result", map[string]AttributeValue{"tool_name": StringValue("Read"), "success": BoolValue(true), "duration_ms": DoubleValue(7.5)}),
+		event(12, "tool_result", map[string]AttributeValue{"tool_name": StringValue("Read"), "success": BoolValue(true)}),
+		event(13, "tool_result", map[string]AttributeValue{"tool_name": StringValue("Read"), "success": BoolValue(true), "duration_ms": StringValue("abc")}),
+		event(14, "tool_result", map[string]AttributeValue{"tool_name": StringValue("Read"), "success": BoolValue(true), "duration_ms": StringValue("")}),
+		event(15, "tool_result", map[string]AttributeValue{"tool_name": StringValue("Read"), "success": BoolValue(true), "duration_ms": BoolValue(false)}),
+		event(16, "tool_result", map[string]AttributeValue{"tool_name": StringValue("Read"), "success": BoolValue(true), "duration_ms": StringValue("NaN")}),
+		event(17, "tool_result", map[string]AttributeValue{"tool_name": StringValue("Read"), "success": BoolValue(true), "duration_ms": StringValue("Inf")}),
+		event(18, "tool_result", map[string]AttributeValue{"tool_name": StringValue("Read"), "success": BoolValue(true), "duration_ms": StringValue("1e400")}),
+		event(19, "tool_result", map[string]AttributeValue{"tool_name": StringValue("Bash"), "success": BoolValue(true), "duration_ms": StringValue("123")}),
+		event(20, "tool_result", map[string]AttributeValue{"tool_name": StringValue("Bash"), "success": BoolValue(false), "duration_ms": StringValue("0.5")}),
+
+		event(21, "compaction", map[string]AttributeValue{"pre_tokens": StringValue("1000"), "post_tokens": StringValue("200"), "duration_ms": StringValue("150.5")}),
+		event(22, "compaction", map[string]AttributeValue{"pre_tokens": IntValue(300), "post_tokens": IntValue(50), "duration_ms": DoubleValue(10)}),
+		event(23, "compaction", map[string]AttributeValue{"pre_tokens": StringValue("bad"), "post_tokens": StringValue(""), "duration_ms": StringValue("bad")}),
+		event(24, "compaction", map[string]AttributeValue{"pre_tokens": BoolValue(true), "post_tokens": StringValue("NaN"), "duration_ms": BoolValue(true)}),
+
+		event(25, "subagent_completed", map[string]AttributeValue{"duration_ms": StringValue("5000.5")}),
+		event(26, "subagent_completed", map[string]AttributeValue{"duration_ms": DoubleValue(100)}),
+		event(27, "subagent_completed", map[string]AttributeValue{"duration_ms": StringValue("Infinity")}),
+
+		event(28, "api_request", map[string]AttributeValue{
+			"model":                 StringValue("claude-x"),
+			"request_status":        StringValue("ok"),
+			"agent_id":              StringValue("agent-1"),
+			"input_tokens":          StringValue("100"),
+			"output_tokens":         StringValue("20"),
+			"cache_read_tokens":     StringValue("30"),
+			"cache_creation_tokens": StringValue("40"),
+		}),
+		event(29, "api_request", map[string]AttributeValue{
+			"model":                 StringValue("claude-x"),
+			"request_status":        StringValue("ok"),
+			"input_tokens":          IntValue(1),
+			"output_tokens":         BoolValue(true),
+			"cache_read_tokens":     StringValue(""),
+			"cache_creation_tokens": StringValue("NaN"),
+		}),
+	}
+	mustStoreBatch(t, handle, Batch{Events: events}, nil)
+
+	daily := readDaily(t, handle)
+	wantDaily := dailyRow{
+		SessionID:            1,
+		Day:                  day,
+		FirstAt:              at(1),
+		LastAt:               at(29),
+		APIRequests:          2,
+		ToolCalls:            11,
+		ToolFailures:         1,
+		Compactions:          4,
+		CompactionPreTokens:  1300,
+		CompactionPostTokens: 250,
+		Subagents:            3,
+		SubagentDurationMS:   5100.5,
+		Prompts:              9,
+		PromptLength:         236,
+	}
+	if len(daily) != 1 || !sameDaily(daily[0], wantDaily) {
+		t.Fatalf("daily = %+v, want %+v", daily, wantDaily)
+	}
+
+	wantTools := []dailyToolRow{
+		{SessionID: 1, Day: day, ToolName: "Bash", Calls: 2, Failures: 1, DurationMS: 123.5},
+		{SessionID: 1, Day: day, ToolName: "Read", Calls: 9, Failures: 0, DurationMS: 20},
+	}
+	if tools := readTools(t, handle); !sameTools(tools, wantTools) {
+		t.Fatalf("tools = %+v, want %+v", tools, wantTools)
+	}
+
+	wantSplit := append(
+		dailySplitRowsFor(1, day, overhead, 1, Tokens{Input: 1}),
+		dailySplitRowsFor(1, day, unattributed, 1, Tokens{Input: 100, Output: 20, CacheRead: 30, CacheCreation: 40})...,
+	)
+	requireDailySplitRows(t, handle, wantSplit)
+}
+
 // TestStoreBatchToolSuccessParsing checks that tool_result success accepts
 // boolean and exact "true"/"false" strings while missing or invalid values are
 // not counted as failures, and that daily and session tool totals match.
