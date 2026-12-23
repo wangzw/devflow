@@ -835,7 +835,7 @@ func TestMigrationUpgradeFrom0001(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -973,7 +973,7 @@ func TestMigrationUpgradeFrom0002(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -998,4 +998,269 @@ func TestMigrationUpgradeFrom0002(t *testing.T) {
 		agents[0].ParentAgentID != "a_old" || agents[0].WorkflowRunID != "wf_old" {
 		t.Errorf("upgraded telemetry_agents = %+v, want preserved agent", agents)
 	}
+}
+
+type backfillDayKey struct {
+	SessionID int64
+	Day       string
+}
+
+type backfillToolKey struct {
+	SessionID int64
+	Day       string
+	ToolName  string
+}
+
+func seedBackfillRun(t *testing.T, handle *gorm.DB, sid int64, at time.Time) int64 {
+	t.Helper()
+	var runID int64
+	if err := handle.Raw(
+		`INSERT INTO telemetry_runs (session_id, first_received_at, last_received_at) VALUES (?, ?, ?) RETURNING id`,
+		sid, normalizeTime(at), normalizeTime(at),
+	).Scan(&runID).Error; err != nil {
+		t.Fatalf("seed backfill run: %v", err)
+	}
+	return runID
+}
+
+func seedBackfillEvent(t *testing.T, handle *gorm.DB, runID, sid, seq int64, name string, at time.Time, attrs string) {
+	t.Helper()
+	if err := handle.Exec(
+		`INSERT INTO telemetry_events (run_id, session_id, name, sequence, at, received_at, attrs) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		runID, sid, name, seq, normalizeTime(at), normalizeTime(at), attrs,
+	).Error; err != nil {
+		t.Fatalf("seed backfill event %s seq %d: %v", name, seq, err)
+	}
+}
+
+func seedBackfillToolEvent(t *testing.T, handle *gorm.DB, runID, sid, seq int64, at time.Time, attrs string) {
+	t.Helper()
+	seedBackfillEvent(t, handle, runID, sid, seq, "tool_result", at, attrs)
+}
+
+func seedBackfillDaily(t *testing.T, handle *gorm.DB, sid int64, day string, firstAt, lastAt time.Time, calls, failures int64) {
+	t.Helper()
+	if err := handle.Exec(
+		`INSERT INTO telemetry_daily (session_id, day, first_at, last_at, tool_calls, tool_failures) VALUES (?, ?, ?, ?, ?, ?)`,
+		sid, day, normalizeTime(firstAt), normalizeTime(lastAt), calls, failures,
+	).Error; err != nil {
+		t.Fatalf("seed backfill daily %d/%s: %v", sid, day, err)
+	}
+}
+
+func seedBackfillTool(t *testing.T, handle *gorm.DB, sid int64, day, toolName string, calls, failures int64) {
+	t.Helper()
+	if err := handle.Exec(
+		`INSERT INTO telemetry_daily_tools (session_id, day, tool_name, calls, failures) VALUES (?, ?, ?, ?, ?)`,
+		sid, day, toolName, calls, failures,
+	).Error; err != nil {
+		t.Fatalf("seed backfill tool %d/%s/%s: %v", sid, day, toolName, err)
+	}
+}
+
+func backfillFailureMaps(t testing.TB, handle *gorm.DB) (map[backfillDayKey][2]int64, map[backfillToolKey][2]int64) {
+	t.Helper()
+	daily := make(map[backfillDayKey][2]int64)
+	for _, row := range readDaily(t, handle) {
+		daily[backfillDayKey{SessionID: int64(row.SessionID), Day: row.Day}] = [2]int64{row.ToolCalls, row.ToolFailures}
+	}
+	tools := make(map[backfillToolKey][2]int64)
+	for _, row := range readTools(t, handle) {
+		tools[backfillToolKey{SessionID: int64(row.SessionID), Day: row.Day, ToolName: row.ToolName}] = [2]int64{row.Calls, row.Failures}
+	}
+	return daily, tools
+}
+
+func assertBackfillRows(t testing.TB, handle *gorm.DB, wantDaily map[backfillDayKey][2]int64, wantTools map[backfillToolKey][2]int64) {
+	t.Helper()
+	gotDaily, gotTools := backfillFailureMaps(t, handle)
+	if !reflect.DeepEqual(gotDaily, wantDaily) {
+		t.Errorf("daily calls/failures = %v, want %v", gotDaily, wantDaily)
+	}
+	if !reflect.DeepEqual(gotTools, wantTools) {
+		t.Errorf("tool calls/failures = %v, want %v", gotTools, wantTools)
+	}
+}
+
+// TestMigrationUpgradeFrom0003BackfillsToolFailures checks upgrading a 0003
+// database recomputes failures from retained raw tool_result events for days
+// whose mapped calls match both daily and per-tool totals, while preserving
+// overlapping, missing-raw, partially-cleaned and mismatched rows.
+func TestMigrationUpgradeFrom0003BackfillsToolFailures(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "state.db")
+	old, closeOld := openTelemetryMigrationsAt(t, path, telemetryMigrationsThrough(t, "0003_recompute_indexes.sql"))
+
+	// Session 1: day labels predate an ingest-time timezone change; only the
+	// daily intervals map the raw events to the stored days. Existing failure
+	// counts are wrong and must be replaced, not incremented.
+	run1 := seedBackfillRun(t, old, 1, time.Date(2026, 12, 21, 11, 55, 0, 0, time.UTC))
+	day1Start := time.Date(2026, 12, 21, 11, 55, 0, 0, time.UTC)
+	seedBackfillDaily(t, old, 1, "2026-12-01", day1Start, day1Start.Add(10*time.Minute), 10, 99)
+	seedBackfillTool(t, old, 1, "2026-12-01", "Read", 7, 7)
+	seedBackfillTool(t, old, 1, "2026-12-01", "Bash", 2, 5)
+	seedBackfillTool(t, old, 1, "2026-12-01", "", 1, 3)
+	day1Events := []struct {
+		at    time.Time
+		attrs string
+	}{
+		{day1Start, `{"tool_name":"Read","success":"false"}`},
+		{day1Start.Add(1 * time.Minute), `{"tool_name":"Read","success":"true"}`},
+		{day1Start.Add(2 * time.Minute), `{"tool_name":"Read","success":false}`},
+		{day1Start.Add(3 * time.Minute), `{"tool_name":"Read","success":"TRUE"}`},
+		{day1Start.Add(4 * time.Minute), `{"tool_name":"Read","success":" false "}`},
+		{day1Start.Add(5 * time.Minute), `{"tool_name":"Read","success":0}`},
+		{day1Start.Add(6 * time.Minute), `{"tool_name":"Read"}`},
+		{day1Start.Add(7 * time.Minute), `{"tool_name":"Bash","success":"yes"}`},
+		{day1Start.Add(8 * time.Minute), `{"tool_name":"Bash","success":"false"}`},
+		{day1Start.Add(10 * time.Minute), `{"success":"false"}`},
+	}
+	for i, ev := range day1Events {
+		seedBackfillToolEvent(t, old, run1, 1, int64(i+1), ev.at, ev.attrs)
+	}
+	day2Start := day1Start.Add(15 * time.Minute)
+	seedBackfillDaily(t, old, 1, "2026-12-02", day2Start, day2Start.Add(10*time.Minute), 2, 3)
+	seedBackfillTool(t, old, 1, "2026-12-02", "Read", 2, 2)
+	seedBackfillToolEvent(t, old, run1, 1, 11, day2Start, `{"tool_name":"Read","success":"false"}`)
+	seedBackfillToolEvent(t, old, run1, 1, 12, day2Start.Add(10*time.Minute), `{"tool_name":"Read","success":true}`)
+
+	// Session 2: overlapping daily intervals skip the whole session even though
+	// each raw event lies in only one interval.
+	run2 := seedBackfillRun(t, old, 2, time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC))
+	seedBackfillDaily(t, old, 2, "2026-12-01", time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC), time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC), 1, 7)
+	seedBackfillDaily(t, old, 2, "2026-12-02", time.Date(2026, 12, 20, 10, 20, 0, 0, time.UTC), time.Date(2026, 12, 20, 10, 40, 0, 0, time.UTC), 1, 8)
+	seedBackfillTool(t, old, 2, "2026-12-01", "Read", 1, 5)
+	seedBackfillTool(t, old, 2, "2026-12-02", "Read", 1, 6)
+	seedBackfillToolEvent(t, old, run2, 2, 1, time.Date(2026, 12, 20, 10, 5, 0, 0, time.UTC), `{"tool_name":"Read","success":"false"}`)
+	seedBackfillToolEvent(t, old, run2, 2, 2, time.Date(2026, 12, 20, 10, 35, 0, 0, time.UTC), `{"tool_name":"Read","success":"false"}`)
+
+	// Session 3: one day has no raw events and the other has only part of its
+	// raw events; both keep their stored counts.
+	run3 := seedBackfillRun(t, old, 3, time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC))
+	seedBackfillDaily(t, old, 3, "2026-12-01", time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC), time.Date(2026, 12, 20, 10, 10, 0, 0, time.UTC), 2, 4)
+	seedBackfillDaily(t, old, 3, "2026-12-02", time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC), time.Date(2026, 12, 20, 11, 10, 0, 0, time.UTC), 2, 5)
+	seedBackfillTool(t, old, 3, "2026-12-01", "Read", 2, 3)
+	seedBackfillTool(t, old, 3, "2026-12-02", "Read", 2, 4)
+	seedBackfillToolEvent(t, old, run3, 3, 1, time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC), `{"tool_name":"Read","success":"false"}`)
+
+	// Session 4: daily total matches raw calls, but per-tool calls mismatch
+	// (missing calls and an extra tool row); both days keep their stored counts.
+	run4 := seedBackfillRun(t, old, 4, time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC))
+	seedBackfillDaily(t, old, 4, "2026-12-01", time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC), time.Date(2026, 12, 20, 14, 10, 0, 0, time.UTC), 2, 6)
+	seedBackfillTool(t, old, 4, "2026-12-01", "Read", 2, 4)
+	seedBackfillTool(t, old, 4, "2026-12-01", "Bash", 1, 2)
+	seedBackfillToolEvent(t, old, run4, 4, 1, time.Date(2026, 12, 20, 14, 1, 0, 0, time.UTC), `{"tool_name":"Read","success":"false"}`)
+	seedBackfillToolEvent(t, old, run4, 4, 2, time.Date(2026, 12, 20, 14, 2, 0, 0, time.UTC), `{"tool_name":"Bash","success":"false"}`)
+	seedBackfillDaily(t, old, 4, "2026-12-02", time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC), time.Date(2026, 12, 20, 15, 10, 0, 0, time.UTC), 1, 9)
+	seedBackfillTool(t, old, 4, "2026-12-02", "Read", 1, 1)
+	seedBackfillTool(t, old, 4, "2026-12-02", "Bash", 1, 2)
+	seedBackfillToolEvent(t, old, run4, 4, 3, time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC), `{"tool_name":"Read","success":"false"}`)
+	closeOld()
+
+	handle, _ := openTelemetryMigrationsAt(t, path, loadMigrationFiles(t))
+	var applied []string
+	if err := handle.Raw(
+		`SELECT file FROM db_migrations WHERE module = ? ORDER BY file`, telemetryMigrationsModuleName,
+	).Scan(&applied).Error; err != nil {
+		t.Fatalf("read applied migrations: %v", err)
+	}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql"}
+	if !slices.Equal(applied, wantApplied) {
+		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
+	}
+
+	wantDaily := map[backfillDayKey][2]int64{
+		{SessionID: 1, Day: "2026-12-01"}: {10, 4},
+		{SessionID: 1, Day: "2026-12-02"}: {2, 1},
+		{SessionID: 2, Day: "2026-12-01"}: {1, 7},
+		{SessionID: 2, Day: "2026-12-02"}: {1, 8},
+		{SessionID: 3, Day: "2026-12-01"}: {2, 4},
+		{SessionID: 3, Day: "2026-12-02"}: {2, 5},
+		{SessionID: 4, Day: "2026-12-01"}: {2, 6},
+		{SessionID: 4, Day: "2026-12-02"}: {1, 9},
+	}
+	wantTools := map[backfillToolKey][2]int64{
+		{SessionID: 1, Day: "2026-12-01", ToolName: "Bash"}: {2, 1},
+		{SessionID: 1, Day: "2026-12-01", ToolName: "Read"}: {7, 2},
+		{SessionID: 1, Day: "2026-12-01", ToolName: ""}:     {1, 1},
+		{SessionID: 1, Day: "2026-12-02", ToolName: "Read"}: {2, 1},
+		{SessionID: 2, Day: "2026-12-01", ToolName: "Read"}: {1, 5},
+		{SessionID: 2, Day: "2026-12-02", ToolName: "Read"}: {1, 6},
+		{SessionID: 3, Day: "2026-12-01", ToolName: "Read"}: {2, 3},
+		{SessionID: 3, Day: "2026-12-02", ToolName: "Read"}: {2, 4},
+		{SessionID: 4, Day: "2026-12-01", ToolName: "Bash"}: {1, 2},
+		{SessionID: 4, Day: "2026-12-01", ToolName: "Read"}: {2, 4},
+		{SessionID: 4, Day: "2026-12-02", ToolName: "Bash"}: {1, 2},
+		{SessionID: 4, Day: "2026-12-02", ToolName: "Read"}: {1, 1},
+	}
+	assertBackfillRows(t, handle, wantDaily, wantTools)
+
+	if err := handle.Exec(loadMigrationFiles(t)["0004_backfill_tool_failures.sql"]).Error; err != nil {
+		t.Fatalf("rerun backfill migration: %v", err)
+	}
+	assertBackfillRows(t, handle, wantDaily, wantTools)
+}
+
+// TestToolFailureBackfillMigrationBoundaries checks inclusive interval
+// boundaries, events outside intervals, non-tool_result events, malformed JSON,
+// non-string tool names and missing-success values, and verifies temporary
+// tables do not remain.
+func TestToolFailureBackfillMigrationBoundaries(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	run1 := seedBackfillRun(t, handle, 1, time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC))
+	start := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	seedBackfillDaily(t, handle, 1, "2026-12-01", start, start.Add(2*time.Second), 2, 7)
+	seedBackfillTool(t, handle, 1, "2026-12-01", "Read", 2, 7)
+	seedBackfillToolEvent(t, handle, run1, 1, 1, start, `{"tool_name":"Read","success":"false"}`)
+	seedBackfillEvent(t, handle, run1, 1, 2, "user_prompt", start.Add(time.Second), "{}")
+	seedBackfillToolEvent(t, handle, run1, 1, 3, start.Add(2*time.Second), `{"tool_name":"Read","success":false}`)
+
+	seedBackfillDaily(t, handle, 1, "2026-12-02", start.Add(1*time.Hour), start.Add(1*time.Hour+10*time.Minute), 1, 5)
+	seedBackfillTool(t, handle, 1, "2026-12-02", "Read", 1, 4)
+	seedBackfillToolEvent(t, handle, run1, 1, 4, start.Add(1*time.Hour+10*time.Minute+time.Second), `{"tool_name":"Read","success":"false"}`)
+
+	seedBackfillDaily(t, handle, 1, "2026-12-03", start.Add(2*time.Hour), start.Add(2*time.Hour+10*time.Minute), 1, 9)
+	seedBackfillTool(t, handle, 1, "2026-12-03", "", 1, 9)
+	seedBackfillToolEvent(t, handle, run1, 1, 5, start.Add(2*time.Hour+5*time.Minute), "not-json")
+
+	seedBackfillDaily(t, handle, 1, "2026-12-04", start.Add(3*time.Hour), start.Add(3*time.Hour+10*time.Minute), 1, 8)
+	seedBackfillTool(t, handle, 1, "2026-12-04", "", 1, 8)
+	seedBackfillToolEvent(t, handle, run1, 1, 6, start.Add(3*time.Hour+5*time.Minute), `{"tool_name":123,"success":"false"}`)
+
+	run2 := seedBackfillRun(t, handle, 2, time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC))
+	seedBackfillDaily(t, handle, 2, "2026-12-01", time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC), time.Date(2026, 12, 21, 14, 10, 0, 0, time.UTC), 1, 6)
+	seedBackfillTool(t, handle, 2, "2026-12-01", "Read", 1, 6)
+	seedBackfillToolEvent(t, handle, run2, 2, 1, time.Date(2026, 12, 21, 14, 5, 0, 0, time.UTC), `{"tool_name":"Read"}`)
+	seedBackfillDaily(t, handle, 2, "2026-12-02", time.Date(2026, 12, 21, 15, 0, 0, 0, time.UTC), time.Date(2026, 12, 21, 15, 10, 0, 0, time.UTC), 0, 4)
+
+	if err := handle.Exec(loadMigrationFiles(t)["0004_backfill_tool_failures.sql"]).Error; err != nil {
+		t.Fatalf("run backfill migration: %v", err)
+	}
+	var tempTables int64
+	if err := handle.Raw(
+		`SELECT COUNT(*) FROM sqlite_temp_master WHERE type = 'table' AND name LIKE '_telemetry_tool_result_backfill%'`,
+	).Scan(&tempTables).Error; err != nil {
+		t.Fatalf("count temporary tables: %v", err)
+	}
+	if tempTables != 0 {
+		t.Errorf("temporary backfill tables = %d, want 0", tempTables)
+	}
+
+	wantDaily := map[backfillDayKey][2]int64{
+		{SessionID: 1, Day: "2026-12-01"}: {2, 2},
+		{SessionID: 1, Day: "2026-12-02"}: {1, 5},
+		{SessionID: 1, Day: "2026-12-03"}: {1, 0},
+		{SessionID: 1, Day: "2026-12-04"}: {1, 1},
+		{SessionID: 2, Day: "2026-12-01"}: {1, 0},
+		{SessionID: 2, Day: "2026-12-02"}: {0, 4},
+	}
+	wantTools := map[backfillToolKey][2]int64{
+		{SessionID: 1, Day: "2026-12-01", ToolName: "Read"}: {2, 2},
+		{SessionID: 1, Day: "2026-12-02", ToolName: "Read"}: {1, 4},
+		{SessionID: 1, Day: "2026-12-03", ToolName: ""}:     {1, 0},
+		{SessionID: 1, Day: "2026-12-04", ToolName: ""}:     {1, 1},
+		{SessionID: 2, Day: "2026-12-01", ToolName: "Read"}: {1, 0},
+	}
+	assertBackfillRows(t, handle, wantDaily, wantTools)
 }

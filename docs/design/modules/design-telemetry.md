@@ -243,7 +243,7 @@ sequenceDiagram
 
 事件和数据点另外保存这几个通用属性：`app.version`、`terminal.type`，以及只出现在事件上的 `prompt.id`、`agent_id`、`parent_agent_id` 和 `workflow.run_id`。`event.timestamp` 和 `event.sequence` 存进 `at` 和 `sequence`。
 
-`api_request` 记录每次模型请求，包括失败和取消的请求；请求失败时另有对应的 `api_error` 事件，记录状态码和尝试次数，不带 token。`api_request` 不带布尔 `success` 或 `ok`，成功、失败和取消看事件名和 `request_status` 字符串。回放页的模型请求结果因此以 `api_error` 和 `request_status` 为准，其余按成功显示；页面的 `requestResult` 仍只把布尔 `success`、`ok` 当作结果属性，不解析字符串形式，但这两个属性不出现在 `api_request` 上。
+`api_request` 记录每次模型请求，包括失败和取消的请求；请求失败时另有对应的 `api_error` 事件，记录状态码和尝试次数，不带 token。真实 `api_request` 不使用 `success` 或 `ok`，成功、失败和取消看事件名和 `request_status` 字符串。回放页的模型请求结果因此以 `api_error` 和 `request_status` 为准，其余按成功显示；现有回放页不扩大这次修改范围，`requestResult` 仍只把布尔 `success`、`ok` 当作结果属性，不解析字符串形式；新的回放页（#778）要求接受布尔和字符串两种形式，且不依赖这两个字段。
 
 不保存的有以下几类，满足其中一条的属性或种类一律丢掉，Claude Code 打开了相应的导出也一样：
 
@@ -313,7 +313,9 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 
 失败数有两条独立的计算路径。写入时，`StoreBatch` 只在事件真正插入之后，把 `tool_result` 按 `day` 加进 `telemetry_daily.tool_calls`、`tool_failures` 和 `telemetry_daily_tools` 的 `calls`、`failures`；重复送达的事件不重复计数。`Daily` 读 `telemetry_daily.tool_failures` 作为每天汇总的 `ToolFailures`，`/api/v1/replay` 在 `sessions[].days[].tool_failures` 返回；`SessionUsage` 按日期范围汇总 `telemetry_daily_tools.failures`，给 `stats` 报告的 `sessions[].tools[].failures`、表格和 CSV 使用。Dashboard 的统计只读 token，不用这个字段。查询时，`Buckets` 和 `BucketsWithRawSince` 读原始 `telemetry_events`，只统计不早于 `RawSince` 的记录，把每段的失败数放进 `Bucket.ToolFailures`，`/api/v1/replay` 在 `sessions[].buckets[].tool_failures` 返回；回放页目前只用 `tool_calls`，没有显示这两处失败数。回放明细接口 `/api/v1/replay/telemetry` 返回原始 `tool_result`，由回放页按上面的口径显示结果。
 
-按日汇总只在写入时更新，清理不回改汇总。旧版本没有把字符串 `"false"` 计为失败，这些历史汇总不会自动重算；原始事件仍完整保留的会话和日子可以另行从原始事件重算，已经过保留期、原始事件被清理的部分无法恢复，不能凭现有数据补出或虚构。原始事件不记录写入时的本机时区，`day` 按写入时的本机日期划分，写入之后本机时区改变的部署不能只用当前时区从原始事件重算原来的日期归属。当前没有自动重算历史汇总的迁移。
+按日汇总只在写入时更新，清理不回改汇总。旧版本没有把字符串 `"false"` 计为失败，这些历史汇总由单向迁移 `0004_backfill_tool_failures.sql` 在升级时重算：它把同一会话仍保留的原始 `tool_result` 事件按 `at` 落在哪一行 `telemetry_daily` 的 `first_at` 到 `last_at` 区间归到那一行，不按当前时区重新分天，所以写入之后本机时区改变的部署仍能还原原来的日期归属。区间重叠的会话整体跳过。只有映射到的每日调用数与 `telemetry_daily.tool_calls` 一致、每工具调用数与 `telemetry_daily_tools.calls` 完全一致且双方工具行互相对应的日期，才把失败数精确重算为布尔 `false` 和字符串 `"false"` 的条数，不累加；其他日期保持原值。原始事件已过保留期、被清理或只剩部分的日期无法恢复，保留原来的汇总，不补造数据。迁移不改变表结构，新增迁移文件会改变 schema 指纹，升级前按 host 的迁移流程保存迁移安全快照。
+
+已知限制：`attrInt` 和 `attrFloat` 只接受 JSON 数字，数值字符串不算有效。Claude Code 把 `tool_result.duration_ms`、`user_prompt.prompt_length`、`compaction.duration_ms`、`compaction.pre_tokens`、`compaction.post_tokens`、`mcp_server_connection.duration_ms` 和 `tool_input_size_bytes`、`tool_result_size_bytes` 等属性作为字符串发出，所以 `telemetry_daily_tools.duration_ms`、`telemetry_daily.prompt_length`、`telemetry_daily.compaction_pre_tokens` 和 `telemetry_daily.compaction_post_tokens` 的汇总目前为 0；其余这些属性和没有汇总的相关字段只保存为字符串。回放明细页的耗时显示接受数值字符串，所以显示正常。这个问题不在 #774 的修改范围内。
 
 ### token 的归属
 
@@ -388,6 +390,7 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 | 认出会话和暂存 | 已实现 | `internal/telemetry/receive.go`、`internal/telemetry/queue.go`、`internal/telemetry/writer.go` |
 | 白名单和限量 | 已实现 | `internal/telemetry/whitelist.go`、`internal/telemetry/queue.go`、`internal/telemetry/receive.go` |
 | 批量写入和汇总 | 已实现 | `internal/telemetry/writer.go`、`internal/telemetry/store.go` |
+| 工具成败解析和历史失败重算 | 已实现 | `internal/telemetry/store.go`、`internal/telemetry/replay.go`、`internal/telemetry/migrations/sqlite/0004_backfill_tool_failures.sql`、`internal/dashboard/web/replay/sessions.js` |
 | 清理 | 已实现 | `internal/telemetry/cleanup.go`、`internal/telemetry/writer.go`、`internal/host/config.go` |
 | `LastReceived` | 已实现 | `internal/telemetry/sessions.go`、`internal/telemetry/module.go` |
 | token 的归属和重新计算 | 已实现 | `internal/telemetry/attribution.go`、`internal/telemetry/recompute.go`、`internal/telemetry/store.go`、`internal/telemetry/writer.go`、`internal/telemetry/migrations/sqlite/0002_agent_attribution.sql`、`internal/telemetry/migrations/sqlite/0003_recompute_indexes.sql` |
