@@ -116,8 +116,8 @@ func TestIssueCommentsLargeExclusionAndTimeErrors(t *testing.T) {
 	insertCommentsQueryRow(t, db, 1, 1002, 7, "", 1002)
 	insertCommentsQueryRow(t, db, 1, 1003, 7, commentsQueryAt(3), 1003)
 
-	// More exclusion values than one SQLite parameter list safely holds;
-	// the matching sequences sit in the final batch.
+	// Exclusion values are filtered in memory while rows stream in keyset
+	// batches, so many values do not affect the query parameters.
 	except := make([]int64, 0, 1003)
 	for seq := int64(-1000); seq < 0; seq++ {
 		except = append(except, seq)
