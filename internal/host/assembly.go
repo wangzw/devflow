@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/url"
 	"runtime"
-	"runtime/debug"
 	"sync/atomic"
 	"time"
 
@@ -127,27 +126,27 @@ func startRegistry(
 	dbModule := sqlite.Module()
 
 	reg := core.New()
-	reg.Register(guardModulePanics(speedconfig.Module()))
-	reg.Register(guardModulePanics(jsonformat.Module()))
+	reg.Register(speedconfig.Module())
+	reg.Register(jsonformat.Module())
 	reg.Register(core.Module{
 		Name:      startConfigSourceModule,
 		Resources: []any{speedconfig.Source(memoryConfigSource{document: document})},
 	})
-	reg.Register(guardModulePanics(logModule))
-	reg.Register(guardModulePanics(dbModule))
-	reg.Register(guardModulePanics(apperr.Module()))
-	reg.Register(guardModulePanics(httpBaseModule))
-	reg.Register(guardModulePanics(speedmcp.Module()))
-	reg.Register(guardModulePanics(speedops.Module()))
-	reg.Register(guardModulePanics(webModule(webuiPresent)))
+	reg.Register(logModule)
+	reg.Register(dbModule)
+	reg.Register(apperr.Module())
+	reg.Register(httpBaseModule)
+	reg.Register(speedmcp.Module())
+	reg.Register(speedops.Module())
+	reg.Register(webModule(webuiPresent))
 	for _, module := range observabilitySpeedModules(c) {
-		reg.Register(guardModulePanics(module))
+		reg.Register(module)
 	}
 	if metricsModuleEnabled(c) {
-		reg.Register(guardModulePanics(metrics.Module()))
+		reg.Register(metrics.Module())
 	}
 	for _, module := range modules {
-		reg.Register(guardModulePanics(module))
+		reg.Register(module)
 	}
 
 	reader, err := speedconfig.Load(ctx, reg, []string{"--config", configSourceLocator})
@@ -238,21 +237,17 @@ func hasModuleNamed(modules []core.Module, name string) bool {
 	return false
 }
 
+// speed core recovers lifecycle callback panics and rolls back started
+// modules; module-owned goroutines and the host's direct Stop and Close calls
+// are not covered. finishDrive is not deferred so runtime.Goexit() skips it.
 func (i *Instance) runDrive(
 	ctx context.Context,
 	reg *core.Registry,
 	participants []string,
 	action func(context.Context, *core.Registry) error,
 ) {
-	var err error
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("module runtime panic: %v\n%s", recovered, debug.Stack())
-			i.finishDrive(err)
-		}
-		close(i.driveDone)
-	}()
-	err = reg.Drive(ctx, core.Drive{
+	defer close(i.driveDone)
+	err := reg.Drive(ctx, core.Drive{
 		Depth:        core.StageServe,
 		Participants: participants,
 		Action:       action,
@@ -350,27 +345,4 @@ func listenerAddress(router speedhttp.Router) (string, error) {
 		return "", fmt.Errorf("listener %q reported an empty bound address", mainListenerName)
 	}
 	return addr, nil
-}
-
-// guardModulePanics converts a panic in a module lifecycle callback into an error
-// so speed can finish the remaining lifecycle steps and shut down cleanly.
-func guardModulePanics(module core.Module) core.Module {
-	module.Start = guardModuleCallback(module.Name, "Start", module.Start)
-	module.Stop = guardModuleCallback(module.Name, "Stop", module.Stop)
-	module.Close = guardModuleCallback(module.Name, "Close", module.Close)
-	return module
-}
-
-func guardModuleCallback(name, stage string, callback func(context.Context, *core.Registry, any) error) func(context.Context, *core.Registry, any) error {
-	if callback == nil {
-		return nil
-	}
-	return func(ctx context.Context, reg *core.Registry, instance any) (err error) {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				err = fmt.Errorf("module %s %s callback panicked: %v\n%s", name, stage, recovered, debug.Stack())
-			}
-		}()
-		return callback(ctx, reg, instance)
-	}
 }

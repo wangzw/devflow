@@ -2241,21 +2241,26 @@ func TestStartEnvironmentIgnored(t *testing.T) {
 
 const startTestPanicIterations = 40
 
-// TestStartModuleStartPanicReportsPanicAndExitsNonZero checks that a panic in a
-// module's Start becomes a startup error with its stack, exits 1, and frees the lock.
+// TestStartModuleStartPanicReportsPanicAndExitsNonZero checks that speed core
+// recovers a panic in a module's Start, rolls the module back, reports a startup
+// error with its stack, exits 1, and frees the lock.
 func TestStartModuleStartPanicReportsPanicAndExitsNonZero(t *testing.T) {
 	t.Parallel()
 	for iteration := 1; iteration <= startTestPanicIterations; iteration++ {
 		dir := t.TempDir()
 		stderr := &bytes.Buffer{}
+		recorder := &startTestRecorder{}
 		o := startTestOptions(dir, startTestConfig(dir), func(Config) []core.Module {
 			return []core.Module{newStartTestModule(startTestModuleSpec{
 				name:     "start-panic-module",
 				instance: &struct{}{},
+				recorder: recorder,
 				cb: startTestCallbacks{
 					start: func(context.Context, *core.Registry, any) error {
 						panic("module Start panic")
 					},
+					stop:  startTestNoopStage,
+					close: startTestNoopStage,
 				},
 			})}
 		})
@@ -2270,12 +2275,19 @@ func TestStartModuleStartPanicReportsPanicAndExitsNonZero(t *testing.T) {
 				t.Fatalf("run %d stderr = %q, does not contain %q", iteration, text, want)
 			}
 		}
+		events := recorder.snapshot()
+		for _, want := range []string{"stop start-panic-module", "close start-panic-module"} {
+			if !slices.Contains(events, want) {
+				t.Fatalf("run %d rollback events = %v, does not contain %q", iteration, events, want)
+			}
+		}
 		startTestAssertLockFree(t, dir)
 	}
 }
 
-// TestStartModuleStopPanicReportsPanicAndExitsNonZero checks that a panic in a
-// module's Stop becomes a stop error with its stack, exits 1, and frees the lock.
+// TestStartModuleStopPanicReportsPanicAndExitsNonZero checks that speed core
+// recovers a panic in a module's Stop, reports a stop error with its stack,
+// exits 1, and frees the lock.
 func TestStartModuleStopPanicReportsPanicAndExitsNonZero(t *testing.T) {
 	t.Parallel()
 	for iteration := 1; iteration <= startTestPanicIterations; iteration++ {
