@@ -49,7 +49,7 @@ func goldenStatusCodes() []string {
 func goldenOperationValues() []string {
 	return []string{
 		"train.status", "train.submit", "train.cancel", "train.retry", "train.accept",
-		"train.events", "train.report", "train.sync", "train.pause", "train.resume",
+		"train.segment", "train.report", "train.sync", "train.pause", "train.resume",
 		"train.config", "observe.trains", "observe.train", "observe.changes",
 		"observe.report", "observe.metrics",
 	}
@@ -62,7 +62,7 @@ func goldenObserveOperationValues() []string {
 }
 
 func goldenEventsWaitOperationValues() []string {
-	return []string{"train.events", "observe.changes"}
+	return []string{"observe.changes"}
 }
 
 func goldenGitHubMethodValues() []string {
@@ -114,9 +114,10 @@ func goldenFailureActionValues() []string {
 func goldenEventTypeValues() []string {
 	return []string{
 		"segment_accepted", "segment_retry_requested", "run_started", "run_finished",
-		"segment_failed", "segment_passed", "segment_voided", "segment_landed",
-		"target_breakage_opened", "target_breakage_closed", "target_paused",
-		"target_resumed", "target_changed_externally", "target_missing",
+		"segment_failed", "segment_passed", "segment_voided", "segment_blocked",
+		"segment_landed", "target_breakage_opened", "target_breakage_closed",
+		"target_paused", "target_resumed", "target_changed_externally",
+		"target_missing", "target_capacity_available",
 	}
 }
 
@@ -485,12 +486,12 @@ func TestCatalogLabelEnumsAndProjectConstraint(t *testing.T) {
 		{"devflow_segment_duration_seconds", "outcome", 2},
 		{"devflow_operation_duration_seconds", "operation", 16},
 		{"devflow_operation_duration_seconds", "status", 500},
-		{"devflow_events_wait_seconds", "operation", 2},
+		{"devflow_events_wait_seconds", "operation", 1},
 		{"devflow_github_request_duration_seconds", "method", 19},
 		{"devflow_github_request_duration_seconds", "outcome", 3},
 		{"devflow_observe_requests_total", "operation", 5},
 		{"devflow_observe_requests_total", "status", 500},
-		{"devflow_observe_events_delivered_total", "type", 14},
+		{"devflow_observe_events_delivered_total", "type", 16},
 	}
 	cardinalities := make(map[string]map[string]int)
 	for _, item := range wantCardinalities {
@@ -893,6 +894,9 @@ func TestValidLabelsRejectsMissingProjectAndWrongEnums(t *testing.T) {
 		{"first operation and status", "train.status", "100", true},
 		{"last operation and status", "observe.metrics", "599", true},
 		{"train config", "train.config", "200", true},
+		{"train segment", "train.segment", "200", true},
+		{"removed train events", "train.events", "200", false},
+		{"removed train watch", "train.watch", "200", false},
 		{"observe report", "observe.report", "404", true},
 		{"unknown operation", "observe.invalid", "200", false},
 		{"status too low", "train.status", "99", false},
@@ -931,6 +935,7 @@ func TestValidLabelsRejectsMissingProjectAndWrongEnums(t *testing.T) {
 		{"observe.report", true},
 		{"observe.metrics", true},
 		{"train.status", false},
+		{"train.segment", false},
 		{"train.events", false},
 	} {
 		labels := metrics.Labels{"operation": tc.op, "status": "200", "project": "acme/app"}
@@ -966,8 +971,10 @@ func TestValidLabelsRejectsMissingProjectAndWrongEnums(t *testing.T) {
 		op   string
 		want bool
 	}{
-		{"train.events", true},
 		{"observe.changes", true},
+		{"train.events", false},
+		{"train.segment", false},
+		{"train.watch", false},
 		{"observe.metrics", false},
 		{"train.status", false},
 	} {

@@ -366,12 +366,12 @@ func TestObserveMiddlewareRecordsOperationAndWaitHistograms(t *testing.T) {
 			wantEventsWait: true, wantDuration: 1.0, wantWait: 0.5,
 		},
 		{
-			name:   "train events records wait",
-			method: http.MethodGet, route: "/api/v1/trains/:target/events",
-			requestPath: "/api/v1/trains/main/events?project=acme/app",
-			operation:   "train.events", elapsed: 2 * time.Second,
+			name:   "train segment records ordinary duration without events wait",
+			method: http.MethodGet, route: "/api/v1/trains/segments/:id",
+			requestPath: "/api/v1/trains/segments/101?project=acme/app",
+			operation:   "train.segment", elapsed: 2 * time.Second,
 			wait: 250 * time.Millisecond, status: http.StatusOK,
-			wantEventsWait: true, wantDuration: 1.75, wantWait: 0.25,
+			wantDuration: 1.75,
 		},
 		{
 			name:   "observe train excludes wait without wait histogram",
@@ -551,8 +551,8 @@ func TestObserveMiddlewareRecordsOperationAndWaitHistograms(t *testing.T) {
 // session project resolution, ordering inside the session layer and skip rules.
 func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 	t.Run("project resolution precedence", func(t *testing.T) {
-		const trainStatusPath = "/api/v1/trains/:target/status"
-		const trainStatusRequest = "/api/v1/trains/main/status"
+		const trainStatusPath = "/api/v1/trains/targets/:target/status"
+		const trainStatusRequest = "/api/v1/trains/targets/main/status"
 		cases := []struct {
 			name             string
 			operation        string
@@ -784,7 +784,7 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 			t.Fatalf("middleware Order = %d, want > 0", mw.Order)
 		}
 		operation := newObserveMiddlewareTestOperation(
-			"train.status", http.MethodGet, "/api/v1/trains/:target/status", http.StatusOK,
+			"train.status", http.MethodGet, "/api/v1/trains/targets/:target/status", http.StatusOK,
 		)
 		server := newObserveMiddlewareTestServer(t, func(api speedhttp.Endpoint) {
 			api.Use(speedhttp.Middleware{
@@ -808,7 +808,7 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 			))
 		})
 
-		response := server.dispatch(t, http.MethodGet, "/api/v1/trains/main/status")
+		response := server.dispatch(t, http.MethodGet, "/api/v1/trains/targets/main/status")
 		if response.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", response.Code)
 		}
@@ -864,18 +864,6 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 				registerOperation: true,
 				wantStatus:        http.StatusMethodNotAllowed,
 				wantProbe:         observeMiddlewareTestObservation{waited: true},
-			},
-			{
-				name: "watch operation skipped", method: http.MethodGet,
-				requestPath:       "/api/v1/trains/main/watch?project=acme/app",
-				operationID:       "train.watch",
-				operationMethod:   http.MethodGet,
-				operationPath:     "/api/v1/trains/:target/watch",
-				operationStatus:   http.StatusNoContent,
-				registerOperation: true,
-				wantStatus:        http.StatusNoContent,
-				wantProbe:         observeMiddlewareTestObservation{waited: true, id: "train.watch", ok: true},
-				handlerRuns:       true, wantHandlerWait: true,
 			},
 			{
 				name: "empty operation skipped", method: http.MethodGet,
@@ -1029,8 +1017,8 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 }
 
 // TestObserveMiddlewareOperationOfFiltering checks the operation-ID predicate:
-// only train.* and observe.* operations except train.watch are recorded, while
-// WaitMeter injection still applies to every request that is not skipped.
+// only train.* and observe.* operations are recorded, while WaitMeter injection
+// still applies to every request that is not skipped.
 func TestObserveMiddlewareOperationOfFiltering(t *testing.T) {
 	recorder, reader := metrics.NewWithMeterProvider(nil, nil)
 	spy := &observeMiddlewareTestRecorderSpy{delegate: recorder}
@@ -1095,7 +1083,7 @@ func TestObserveMiddlewareOperationOfFiltering(t *testing.T) {
 		}
 		register("observe.trains", http.MethodGet, observeTrainsPath, http.StatusOK, "skip")
 		register("observe.report", http.MethodGet, observeReportPath, http.StatusOK, "control")
-		register("train.watch", http.MethodGet, "/api/v1/trains/:target/watch", http.StatusNoContent, "watch")
+		register("train.segment", http.MethodGet, "/api/v1/trains/segments/:id", http.StatusOK, "segment")
 		register("session.register", http.MethodPost, "/api/v1/session/register", http.StatusNoContent, "session")
 		register("notify.list", http.MethodGet, "/api/v1/notify/list", http.StatusNoContent, "notify")
 		register("reconcile.list", http.MethodGet, "/api/v1/reconcile/list", http.StatusNoContent, "reconcile")
@@ -1134,11 +1122,11 @@ func TestObserveMiddlewareOperationOfFiltering(t *testing.T) {
 			handlerName: "control", wantHandler: observeMiddlewareTestObservation{waited: true, id: "observe.report", ok: true}, expectHandler: true,
 		},
 		{
-			name: "train watch", method: http.MethodGet,
-			path:        "/api/v1/trains/main/watch?project=acme/app",
-			wantStatus:  http.StatusNoContent,
-			wantProbe:   observeMiddlewareTestObservation{waited: true, id: "train.watch", ok: true},
-			handlerName: "watch", wantHandler: observeMiddlewareTestObservation{waited: true, id: "train.watch", ok: true}, expectHandler: true,
+			name: "train segment", method: http.MethodGet,
+			path:        "/api/v1/trains/segments/101?project=acme/app",
+			wantStatus:  http.StatusOK,
+			wantProbe:   observeMiddlewareTestObservation{waited: true, id: "train.segment", ok: true},
+			handlerName: "segment", wantHandler: observeMiddlewareTestObservation{waited: true, id: "train.segment", ok: true}, expectHandler: true,
 		},
 		{
 			name: "session operation", method: http.MethodPost,
@@ -1236,18 +1224,42 @@ func TestObserveMiddlewareOperationOfFiltering(t *testing.T) {
 	if duration.Count != 1 || math.Abs(duration.Sum) > 1e-9 {
 		t.Errorf("control duration = count %d sum %v, want count 1 sum 0", duration.Count, duration.Sum)
 	}
-	if len(histograms) != 1 {
-		t.Errorf("histograms = %d, want only the observe.report control: %+v", len(histograms), histograms)
-	}
-	requireObserveMiddlewareHistogramCalls(t, spy.snapshot(), observeMiddlewareTestHistogramCall{
-		name: metricsNameOperationDuration,
-		labels: metrics.Labels{
-			"project":   "acme/app",
-			"operation": "observe.report",
-			"status":    strconv.Itoa(http.StatusOK),
-		},
-		seconds: 0,
+	segmentDuration := findObserveMiddlewareHistogram(t, histograms, metricsNameOperationDuration, metrics.Labels{
+		"project":   "acme/app",
+		"operation": "train.segment",
+		"status":    strconv.Itoa(http.StatusOK),
 	})
+	if segmentDuration.Count != 1 || math.Abs(segmentDuration.Sum) > 1e-9 {
+		t.Errorf("train.segment duration = count %d sum %v, want count 1 sum 0", segmentDuration.Count, segmentDuration.Sum)
+	}
+	for _, histogram := range histograms {
+		if histogram.Name == metricsNameEventsWait {
+			t.Errorf("unexpected events wait histogram: %+v", histogram)
+		}
+	}
+	if len(histograms) != 2 {
+		t.Errorf("histograms = %d, want the observe.report and train.segment controls: %+v", len(histograms), histograms)
+	}
+	requireObserveMiddlewareHistogramCalls(t, spy.snapshot(),
+		observeMiddlewareTestHistogramCall{
+			name: metricsNameOperationDuration,
+			labels: metrics.Labels{
+				"project":   "acme/app",
+				"operation": "observe.report",
+				"status":    strconv.Itoa(http.StatusOK),
+			},
+			seconds: 0,
+		},
+		observeMiddlewareTestHistogramCall{
+			name: metricsNameOperationDuration,
+			labels: metrics.Labels{
+				"project":   "acme/app",
+				"operation": "train.segment",
+				"status":    strconv.Itoa(http.StatusOK),
+			},
+			seconds: 0,
+		},
+	)
 	requests := counters.snapshot()
 	wantRequests := []observeMiddlewareTestRequest{{
 		project:   "acme/app",
@@ -1260,8 +1272,8 @@ func TestObserveMiddlewareOperationOfFiltering(t *testing.T) {
 	resolveMu.Lock()
 	callCount := resolveCalls
 	resolveMu.Unlock()
-	if callCount != 1 {
-		t.Errorf("project resolver calls = %d, want 1 for the recorded control request", callCount)
+	if callCount != 2 {
+		t.Errorf("project resolver calls = %d, want 2 for the recorded observe.report and train.segment requests", callCount)
 	}
 }
 
@@ -1289,7 +1301,7 @@ func TestObserveMiddlewareReplayAccounting(t *testing.T) {
 	var server *observeMiddlewareTestServer
 
 	targetOperation := newObserveMiddlewareTestOperation(
-		"train.status", http.MethodGet, "/api/v1/trains/:target/status", http.StatusOK,
+		"train.status", http.MethodGet, "/api/v1/trains/targets/:target/status", http.StatusOK,
 	)
 	guardOuter := newObserveMiddlewareTestOperation(
 		"session.register", http.MethodPost, "/api/v1/session/register", http.StatusNoContent,
@@ -1318,7 +1330,7 @@ func TestObserveMiddlewareReplayAccounting(t *testing.T) {
 					id:     id,
 					ok:     ok,
 				}
-				request := httptest.NewRequest(http.MethodGet, "/api/v1/trains/main/status?project=acme/app", nil)
+				request := httptest.NewRequest(http.MethodGet, "/api/v1/trains/targets/main/status?project=acme/app", nil)
 				response := httptest.NewRecorder()
 				err := server.dispatcher.Dispatch(ctx, "api", response, request)
 				mu.Lock()
@@ -1335,7 +1347,7 @@ func TestObserveMiddlewareReplayAccounting(t *testing.T) {
 				id:     id,
 				ok:     ok,
 			}
-			request := httptest.NewRequest(http.MethodGet, "/api/v1/trains/main/status?project=acme/app", nil)
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/trains/targets/main/status?project=acme/app", nil)
 			response := httptest.NewRecorder()
 			err := server.dispatcher.Dispatch(c.Request.Context(), "api", response, request)
 			mu.Lock()
@@ -1438,13 +1450,13 @@ func TestObserveMiddlewareCountersOnlyObserveOperations(t *testing.T) {
 			"observe.report", http.MethodGet, observeReportPath, http.StatusOK, http.StatusUnprocessableEntity,
 		)
 		submit := newObserveMiddlewareTestOperation("train.submit", http.MethodPost, "/api/v1/trains/submit", http.StatusOK)
-		events := newObserveMiddlewareTestOperation(
-			"train.events", http.MethodGet, "/api/v1/trains/:target/events", http.StatusOK,
+		segment := newObserveMiddlewareTestOperation(
+			"train.segment", http.MethodGet, "/api/v1/trains/segments/:id", http.StatusOK,
 		)
 		api.Route(trains.Method, trains.Path, trains.Handle(recordHandler(http.StatusOK)))
 		api.Route(report.Method, report.Path, report.Handle(recordHandler(http.StatusUnprocessableEntity)))
 		api.Route(submit.Method, submit.Path, submit.Handle(recordHandler(http.StatusOK)))
-		api.Route(events.Method, events.Path, events.Handle(recordHandler(http.StatusOK)))
+		api.Route(segment.Method, segment.Path, segment.Handle(recordHandler(http.StatusOK)))
 	})
 
 	requests := []struct {
@@ -1454,7 +1466,7 @@ func TestObserveMiddlewareCountersOnlyObserveOperations(t *testing.T) {
 		{http.MethodGet, observeTrainsPath + "?project=acme/app", http.StatusOK},
 		{http.MethodGet, observeReportPath + "?project=acme/app", http.StatusUnprocessableEntity},
 		{http.MethodPost, "/api/v1/trains/submit?project=acme/app", http.StatusOK},
-		{http.MethodGet, "/api/v1/trains/main/events?project=acme/app", http.StatusOK},
+		{http.MethodGet, "/api/v1/trains/segments/101?project=acme/app", http.StatusOK},
 		{http.MethodGet, observeTrainsPath + "?project=bad", http.StatusOK},
 		{http.MethodGet, observeTrainsPath, http.StatusOK},
 		{http.MethodGet, observeTrainsPath + "?project=acme/app", http.StatusOK},
@@ -1503,16 +1515,14 @@ func TestObserveMiddlewareCountersOnlyObserveOperations(t *testing.T) {
 	assertDuration("observe.trains", http.StatusOK, 2)
 	assertDuration("observe.report", http.StatusUnprocessableEntity, 1)
 	assertDuration("train.submit", http.StatusOK, 1)
-	assertDuration("train.events", http.StatusOK, 1)
-	wait := findObserveMiddlewareHistogram(t, histograms, metricsNameEventsWait, metrics.Labels{
-		"project":   "acme/app",
-		"operation": "train.events",
-	})
-	if wait.Count != 1 || math.Abs(wait.Sum) > 1e-9 {
-		t.Errorf("train.events wait = count %d sum %v, want count 1 sum 0", wait.Count, wait.Sum)
+	assertDuration("train.segment", http.StatusOK, 1)
+	for _, histogram := range histograms {
+		if histogram.Name == metricsNameEventsWait {
+			t.Errorf("unexpected events wait histogram: %+v", histogram)
+		}
 	}
-	if len(histograms) != 5 {
-		t.Errorf("histograms = %d, want 5: %+v", len(histograms), histograms)
+	if len(histograms) != 4 {
+		t.Errorf("histograms = %d, want 4: %+v", len(histograms), histograms)
 	}
 }
 
@@ -1569,20 +1579,20 @@ func TestObserveMiddlewareRegistersOnAPIEndpoint(t *testing.T) {
 		t.Fatalf("middleware after repeated Init = %#v, want one", api.uses)
 	}
 
-	var eventWaitMeter bool
+	var segmentWaitMeter bool
 	var mu sync.Mutex
-	eventsOperation := newObserveMiddlewareTestOperation(
-		"train.events", http.MethodGet, "/api/v1/trains/:target/events", http.StatusOK,
+	segmentOperation := newObserveMiddlewareTestOperation(
+		"train.segment", http.MethodGet, "/api/v1/trains/segments/:id", http.StatusOK,
 	)
 	server := newObserveMiddlewareTestServer(t, func(endpoint speedhttp.Endpoint) {
 		endpoint.Use(mw)
 		for _, route := range api.routes {
 			endpoint.Route(route.method, route.path, route.handlers...)
 		}
-		endpoint.Route(eventsOperation.Method, eventsOperation.Path, eventsOperation.Handle(
+		endpoint.Route(segmentOperation.Method, segmentOperation.Path, segmentOperation.Handle(
 			func(ctx context.Context, _ struct{}, _ *speedhttp.Meta) (speedhttp.Reply, error) {
 				mu.Lock()
-				eventWaitMeter = metrics.WaitMeterFrom(ctx) != nil
+				segmentWaitMeter = metrics.WaitMeterFrom(ctx) != nil
 				mu.Unlock()
 				return speedhttp.EmptyReply(http.StatusOK), nil
 			},
@@ -1593,15 +1603,15 @@ func TestObserveMiddlewareRegistersOnAPIEndpoint(t *testing.T) {
 	if observeResponse.Code != http.StatusNotFound {
 		t.Fatalf("observe trains status = %d, want 404: %s", observeResponse.Code, observeResponse.Body.String())
 	}
-	trainResponse := server.dispatch(t, http.MethodGet, "/api/v1/trains/main/events?project=acme/app")
-	if trainResponse.Code != http.StatusOK {
-		t.Fatalf("train events status = %d, want 200: %s", trainResponse.Code, trainResponse.Body.String())
+	segmentResponse := server.dispatch(t, http.MethodGet, "/api/v1/trains/segments/101?project=acme/app")
+	if segmentResponse.Code != http.StatusOK {
+		t.Fatalf("train segment status = %d, want 200: %s", segmentResponse.Code, segmentResponse.Body.String())
 	}
 	mu.Lock()
-	sawWaitMeter := eventWaitMeter
+	sawWaitMeter := segmentWaitMeter
 	mu.Unlock()
 	if !sawWaitMeter {
-		t.Error("train events handler has no WaitMeter")
+		t.Error("train segment handler has no WaitMeter")
 	}
 
 	histograms := reader.Histograms()
@@ -1612,15 +1622,16 @@ func TestObserveMiddlewareRegistersOnAPIEndpoint(t *testing.T) {
 	})
 	findObserveMiddlewareHistogram(t, histograms, metricsNameOperationDuration, metrics.Labels{
 		"project":   "acme/app",
-		"operation": "train.events",
+		"operation": "train.segment",
 		"status":    strconv.Itoa(http.StatusOK),
 	})
-	findObserveMiddlewareHistogram(t, histograms, metricsNameEventsWait, metrics.Labels{
-		"project":   "acme/app",
-		"operation": "train.events",
-	})
-	if len(histograms) != 3 {
-		t.Errorf("histograms = %d, want 3: %+v", len(histograms), histograms)
+	for _, histogram := range histograms {
+		if histogram.Name == metricsNameEventsWait {
+			t.Errorf("unexpected events wait histogram: %+v", histogram)
+		}
+	}
+	if len(histograms) != 2 {
+		t.Errorf("histograms = %d, want 2: %+v", len(histograms), histograms)
 	}
 
 	samples := m.counters.samples()

@@ -76,7 +76,7 @@ func catalogStatusValues() []string {
 func catalogOperationValues() []string {
 	return []string{
 		"train.status", "train.submit", "train.cancel", "train.retry", "train.accept",
-		"train.events", "train.report", "train.sync", "train.pause", "train.resume",
+		"train.segment", "train.report", "train.sync", "train.pause", "train.resume",
 		"train.config", "observe.trains", "observe.train", "observe.changes",
 		"observe.report", "observe.metrics",
 	}
@@ -89,7 +89,7 @@ func catalogObserveOperationValues() []string {
 }
 
 func catalogEventsWaitOperationValues() []string {
-	return []string{"train.events", "observe.changes"}
+	return []string{"observe.changes"}
 }
 
 func catalogGitHubMethodValues() []string {
@@ -141,9 +141,10 @@ func catalogFailureActionValues() []string {
 func catalogEventTypeValues() []string {
 	return []string{
 		"segment_accepted", "segment_retry_requested", "run_started", "run_finished",
-		"segment_failed", "segment_passed", "segment_voided", "segment_landed",
-		"target_breakage_opened", "target_breakage_closed", "target_paused",
-		"target_resumed", "target_changed_externally", "target_missing",
+		"segment_failed", "segment_passed", "segment_voided", "segment_blocked",
+		"segment_landed", "target_breakage_opened", "target_breakage_closed",
+		"target_paused", "target_resumed", "target_changed_externally",
+		"target_missing", "target_capacity_available",
 	}
 }
 

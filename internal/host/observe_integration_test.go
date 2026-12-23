@@ -2776,9 +2776,16 @@ func TestObserveIntegrationObserveCountersAndMiddleware(t *testing.T) {
 	}
 
 	sessionKey := f.registerSession("observe-metrics-alpha", observeIntegrationAlpha)
-	trainEventsRes := f.request(http.MethodGet, "/api/v1/trains/main/events?since=0",
+	alphaRepoKey := observeIntegrationReportRepoKey(t, f.dataDir, observeIntegrationAlpha)
+	segmentID := observeIntegrationInsertReportSegment(t, f.dataDir, observeIntegrationReportSegmentSeed{
+		Repo: alphaRepoKey, Target: "main", Branch: "train/main/metrics-segment", Kind: "segment",
+		Base: alphaHead, Head: strings.Repeat("6", 40), Tag: "alpha-metrics-segment",
+		RequestedBy: "tester-alpha", State: "landed",
+		AcceptedAt: startTestFixedTime.Add(-2 * time.Minute), Ended: startTestFixedTime.Add(-time.Minute),
+	})
+	trainSegmentRes := f.request(http.MethodGet, "/api/v1/trains/segments/"+strconv.FormatInt(segmentID, 10),
 		map[string]string{"Devflow-Session": sessionKey}, nil)
-	observeIntegrationExpectSuccess(t, trainEventsRes)
+	observeIntegrationExpectSuccess(t, trainSegmentRes)
 
 	chains := observeIntegrationEndpointChains(t, f.dataDir)
 	if !observeIntegrationChainHasObserveMiddleware(chains["api"]) {
@@ -2859,9 +2866,8 @@ func TestObserveIntegrationObserveCountersAndMiddleware(t *testing.T) {
 		"# TYPE devflow_operation_duration_seconds histogram",
 		`devflow_operation_duration_seconds_count{operation="observe.changes",project="acme/alpha",status="200"} 3`,
 		`devflow_operation_duration_seconds_count{operation="observe.train",project="acme/alpha",status="200"} 1`,
+		`devflow_operation_duration_seconds_count{operation="train.segment",project="acme/alpha",status="200"} 1`,
 		"# TYPE devflow_events_wait_seconds histogram",
-		`devflow_operation_duration_seconds_count{operation="train.events",project="acme/alpha",status="200"} 1`,
-		`devflow_events_wait_seconds_count{operation="train.events",project="acme/alpha"} 1`,
 		`devflow_events_wait_seconds_count{operation="observe.changes",project="acme/alpha"} 3`,
 		`devflow_events_wait_seconds_sum{operation="observe.changes",project="acme/alpha"} 2`,
 	} {
@@ -2877,8 +2883,13 @@ func TestObserveIntegrationObserveCountersAndMiddleware(t *testing.T) {
 			t.Errorf("metrics sample lacks project label: %s", line)
 		}
 		if strings.HasPrefix(line, "devflow_observe_requests_total{") &&
-			strings.Contains(line, `operation="train.events"`) {
-			t.Errorf("train events request counted as observe request: %s", line)
+			strings.Contains(line, `operation="train.segment"`) {
+			t.Errorf("train segment request counted as observe request: %s", line)
+		}
+		if (strings.HasPrefix(line, "devflow_events_wait_seconds_count{") ||
+			strings.HasPrefix(line, "devflow_events_wait_seconds_sum{")) &&
+			!strings.Contains(line, `operation="observe.changes"`) {
+			t.Errorf("events wait sample is not observe.changes: %s", line)
 		}
 	}
 	foundLog := false

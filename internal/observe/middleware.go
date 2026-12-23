@@ -53,7 +53,7 @@ func newObserveMiddleware(opts middlewareOptions) speedhttp.Middleware {
 			elapsed := clk.Now().Sub(start)
 
 			operation, ok := speedhttp.OperationOf(c.Request.Context())
-			if !ok || operation == "" || operation == "train.watch" ||
+			if !ok || operation == "" ||
 				(!strings.HasPrefix(operation, "train.") && !strings.HasPrefix(operation, "observe.")) {
 				return
 			}
@@ -91,7 +91,7 @@ func newObserveMiddleware(opts middlewareOptions) speedhttp.Middleware {
 					},
 					duration.Seconds(),
 				)
-				if operation == "train.events" || operation == "observe.changes" {
+				if operation == "observe.changes" {
 					opts.Recorder.RecordHistogram(
 						metricsNameEventsWait,
 						metrics.Labels{
