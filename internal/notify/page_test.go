@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -137,10 +138,15 @@ func (f *pageFixture) insert(t *testing.T, in pageInsert) int64 {
 
 func (f *pageFixture) publish(t *testing.T, n Notice) int64 {
 	t.Helper()
+	return f.publishMeta(t, n, storedMetadata{})
+}
+
+func (f *pageFixture) publishMeta(t *testing.T, n Notice, meta storedMetadata) int64 {
+	t.Helper()
 	var number int64
 	err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
 		var publishErr error
-		number, publishErr = f.svc.Publish(tx, n)
+		number, publishErr = f.svc.publishWithMetadata(tx, n, meta)
 		return publishErr
 	})
 	if err != nil {
@@ -148,6 +154,30 @@ func (f *pageFixture) publish(t *testing.T, n Notice) int64 {
 	}
 	if number == 0 {
 		t.Fatal("publish notification returned number 0")
+	}
+	return number
+}
+
+func (f *pageFixture) insertRaw(t *testing.T, event, text, data string, recipients ...session.SessionID) int64 {
+	t.Helper()
+	var number int64
+	now := f.clock.Now()
+	err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
+		var insertErr error
+		number, insertErr = insertStoredNotice(tx, storedNotice{
+			Event:     event,
+			At:        now,
+			Text:      text,
+			Data:      data,
+			CreatedAt: now,
+		})
+		if insertErr != nil {
+			return insertErr
+		}
+		return insertNotificationRecipients(tx, number, recipients)
+	})
+	if err != nil {
+		t.Fatalf("insert raw notification: %v", err)
 	}
 	return number
 }
@@ -889,6 +919,179 @@ func TestPageInvalidStoredData(t *testing.T) {
 	}
 	if problem := apperr.Problem(err); problem.Type != "urn:devflow:internal" {
 		t.Errorf("problem type = %q, want urn:devflow:internal", problem.Type)
+	}
+}
+
+// TestPageSeededLegacyJSONBytes checks that old stored JSON without metadata
+// projects to byte-identical notification JSON and is never rewritten.
+func TestPageSeededLegacyJSONBytes(t *testing.T) {
+	t.Parallel()
+	f := newPageFixture(t)
+	f.session.setNames(map[session.SessionID]string{7: "engineer-1"})
+	const legacy = `{"project":"example/app","anomalies":[4,9]}`
+	f.insertRaw(t, recipients.EventAnomaly, "legacy body", legacy, 7)
+
+	got, err := f.read(t, 7, 0)
+	if err != nil {
+		t.Fatalf("readPage: %v", err)
+	}
+	if len(got.Notifications) != 1 {
+		t.Fatalf("got %d notifications, want 1", len(got.Notifications))
+	}
+	n := got.Notifications[0]
+	if n.ClosedAnomalies != nil || n.Train != nil || n.Delayed {
+		t.Errorf("new fields = (%v, %v, %v), want nil, nil, false", n.ClosedAnomalies, n.Train, n.Delayed)
+	}
+	raw, err := json.Marshal(n)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	atLocal := clock.Local(f.clock.Now()).Format(time.RFC3339Nano)
+	want := `{"number":1,"at":"` + atLocal + `","project":"example/app","event":"anomaly","item":null,"text":"legacy body","recipients":["engineer-1"],"anomalies":[4,9]}`
+	if string(raw) != want {
+		t.Errorf("notification JSON:\n got: %s\nwant: %s", raw, want)
+	}
+	var row struct {
+		Text string `gorm:"column:text"`
+		Data string `gorm:"column:data"`
+	}
+	if err := f.db.Raw(`SELECT text, data FROM notifications WHERE number = 1`).Scan(&row).Error; err != nil {
+		t.Fatalf("read stored notification: %v", err)
+	}
+	if row.Text != "legacy body" || row.Data != legacy {
+		t.Errorf("stored row = (%q, %q), want unchanged (%q, %q)", row.Text, row.Data, "legacy body", legacy)
+	}
+}
+
+// TestTrainFieldProjection checks that stored train metadata projects to the
+// train object with target and event_id and only omits segment_id when zero.
+func TestTrainFieldProjection(t *testing.T) {
+	t.Parallel()
+	f := newPageFixture(t)
+	f.session.setNames(map[session.SessionID]string{7: "engineer-1"})
+	notice := func(text string) Notice {
+		return Notice{Event: recipients.EventUnitLanded, Text: text, Recipients: []session.SessionID{7}}
+	}
+	f.publishMeta(t, notice("target"), storedMetadata{Train: &storedTrainMetadata{Target: "main", EventID: 12}})
+	f.publishMeta(t, notice("segment"), storedMetadata{Train: &storedTrainMetadata{Target: "main", EventID: 12, SegmentID: 34}})
+	f.publishMeta(t, notice("zero"), storedMetadata{})
+	f.publishMeta(t, notice("plain"), storedMetadata{})
+
+	got, err := f.read(t, 7, 0)
+	if err != nil {
+		t.Fatalf("readPage: %v", err)
+	}
+	if len(got.Notifications) != 4 {
+		t.Fatalf("got %d notifications, want 4", len(got.Notifications))
+	}
+	target := got.Notifications[0].Train
+	if target == nil || target.Target != "main" || target.EventID != 12 || target.SegmentID != 0 {
+		t.Errorf("target train = %+v, want main/12/0", target)
+	}
+	segment := got.Notifications[1].Train
+	if segment == nil || segment.Target != "main" || segment.EventID != 12 || segment.SegmentID != 34 {
+		t.Errorf("segment train = %+v, want main/12/34", segment)
+	}
+	if got.Notifications[2].Train != nil || got.Notifications[3].Train != nil {
+		t.Errorf("notifications without metadata have train = %+v, %+v, want nil", got.Notifications[2].Train, got.Notifications[3].Train)
+	}
+
+	targetJSON, err := json.Marshal(got.Notifications[0])
+	if err != nil {
+		t.Fatalf("marshal target: %v", err)
+	}
+	if !bytes.Contains(targetJSON, []byte(`"train":{"target":"main","event_id":12}`)) {
+		t.Errorf("target JSON = %s, want train without segment_id", targetJSON)
+	}
+	if bytes.Contains(targetJSON, []byte("segment_id")) {
+		t.Errorf("target JSON = %s, must omit segment_id", targetJSON)
+	}
+	segmentJSON, err := json.Marshal(got.Notifications[1])
+	if err != nil {
+		t.Fatalf("marshal segment: %v", err)
+	}
+	if !bytes.Contains(segmentJSON, []byte(`"train":{"target":"main","event_id":12,"segment_id":34}`)) {
+		t.Errorf("segment JSON = %s, want train with segment_id", segmentJSON)
+	}
+	for _, i := range []int{2, 3} {
+		raw, marshalErr := json.Marshal(got.Notifications[i])
+		if marshalErr != nil {
+			t.Fatalf("marshal notification %d: %v", i+1, marshalErr)
+		}
+		if bytes.Contains(raw, []byte(`"train"`)) {
+			t.Errorf("notification %d JSON = %s, must omit train", i+1, raw)
+		}
+	}
+}
+
+// TestDelayedFieldProjection checks that delayed appears only when stored data
+// contains delayed:true.
+func TestDelayedFieldProjection(t *testing.T) {
+	t.Parallel()
+	f := newPageFixture(t)
+	f.session.setNames(map[session.SessionID]string{7: "engineer-1"})
+	notice := func(text string) Notice {
+		return Notice{Event: recipients.EventUnitLanded, Text: text, Recipients: []session.SessionID{7}}
+	}
+	f.publishMeta(t, notice("delayed"), storedMetadata{Delayed: true})
+	f.publishMeta(t, notice("plain"), storedMetadata{})
+	f.publishMeta(t, notice("train delayed"), storedMetadata{
+		Train:   &storedTrainMetadata{Target: "main", EventID: 12},
+		Delayed: true,
+	})
+	f.insertRaw(t, recipients.EventUnitLanded, "legacy", `{"project":"example/app"}`, 7)
+
+	got, err := f.read(t, 7, 0)
+	if err != nil {
+		t.Fatalf("readPage: %v", err)
+	}
+	if len(got.Notifications) != 4 {
+		t.Fatalf("got %d notifications, want 4", len(got.Notifications))
+	}
+	if !got.Notifications[0].Delayed {
+		t.Error("delayed notification Delayed = false, want true")
+	}
+	if got.Notifications[1].Delayed || got.Notifications[3].Delayed {
+		t.Errorf("non-delayed flags = (%v, %v), want false", got.Notifications[1].Delayed, got.Notifications[3].Delayed)
+	}
+	if !got.Notifications[2].Delayed {
+		t.Error("train delayed notification Delayed = false, want true")
+	}
+	delayedJSON, err := json.Marshal(got.Notifications[0])
+	if err != nil {
+		t.Fatalf("marshal delayed: %v", err)
+	}
+	if !bytes.HasSuffix(delayedJSON, []byte(`,"delayed":true}`)) {
+		t.Errorf("delayed JSON = %s, want trailing delayed:true", delayedJSON)
+	}
+	combinedJSON, err := json.Marshal(got.Notifications[2])
+	if err != nil {
+		t.Fatalf("marshal combined: %v", err)
+	}
+	if !bytes.HasSuffix(combinedJSON, []byte(`,"train":{"target":"main","event_id":12},"delayed":true}`)) {
+		t.Errorf("combined JSON = %s, want train then delayed", combinedJSON)
+	}
+	for _, i := range []int{1, 3} {
+		raw, marshalErr := json.Marshal(got.Notifications[i])
+		if marshalErr != nil {
+			t.Fatalf("marshal notification %d: %v", i+1, marshalErr)
+		}
+		if bytes.Contains(raw, []byte(`"delayed"`)) {
+			t.Errorf("notification %d JSON = %s, must omit delayed", i+1, raw)
+		}
+	}
+	var stored []struct {
+		Text string `gorm:"column:text"`
+		Data string `gorm:"column:data"`
+	}
+	if err := f.db.Raw(`SELECT text, data FROM notifications ORDER BY number`).Scan(&stored).Error; err != nil {
+		t.Fatalf("read stored rows: %v", err)
+	}
+	if stored[0].Text != "delayed" || stored[0].Data != `{"delayed":true}` {
+		t.Errorf("delayed stored row = (%q, %q), want unchanged body and data", stored[0].Text, stored[0].Data)
+	}
+	if stored[2].Data != `{"train":{"target":"main","event_id":12},"delayed":true}` {
+		t.Errorf("combined stored data = %q", stored[2].Data)
 	}
 }
 

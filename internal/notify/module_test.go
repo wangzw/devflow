@@ -27,6 +27,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/notify/recipients"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
@@ -1465,5 +1466,93 @@ func TestModuleStoredData(t *testing.T) {
 				t.Errorf("json = %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestModuleStoredDataMetadataRead checks that publishWithMetadata stores the
+// frozen U19 metadata including zero metadata and that seeded legacy JSON
+// reads back with the same outward fields.
+func TestModuleStoredDataMetadataRead(t *testing.T) {
+	t.Parallel()
+	f := newPageFixture(t)
+	f.session.setNames(map[session.SessionID]string{7: "engineer-1"})
+	notice := func(text string) Notice {
+		return Notice{Event: recipients.EventUnitLanded, Text: text, Recipients: []session.SessionID{7}}
+	}
+	zero := f.publishMeta(t, notice("zero"), storedMetadata{})
+	train := f.publishMeta(t, notice("train"), storedMetadata{
+		Train: &storedTrainMetadata{Target: "main", EventID: 12},
+	})
+	segment := f.publishMeta(t, notice("segment"), storedMetadata{
+		Train:   &storedTrainMetadata{Target: "main", EventID: 12, SegmentID: 34},
+		Delayed: true,
+	})
+	const legacy = `{"anomalies":[4]}`
+	old := f.insertRaw(t, recipients.EventAnomaly, "legacy", legacy, 7)
+
+	var rows []struct {
+		Number int64  `gorm:"column:number"`
+		Text   string `gorm:"column:text"`
+		Data   string `gorm:"column:data"`
+	}
+	readRows := func() []struct {
+		Number int64  `gorm:"column:number"`
+		Text   string `gorm:"column:text"`
+		Data   string `gorm:"column:data"`
+	} {
+		t.Helper()
+		var got []struct {
+			Number int64  `gorm:"column:number"`
+			Text   string `gorm:"column:text"`
+			Data   string `gorm:"column:data"`
+		}
+		if err := f.db.Raw(`SELECT number, text, data FROM notifications ORDER BY number`).Scan(&got).Error; err != nil {
+			t.Fatalf("read stored rows: %v", err)
+		}
+		return got
+	}
+	rows = readRows()
+	wantData := []string{
+		`{}`,
+		`{"train":{"target":"main","event_id":12}}`,
+		`{"train":{"target":"main","event_id":12,"segment_id":34},"delayed":true}`,
+		legacy,
+	}
+	wantNumbers := []int64{zero, train, segment, old}
+	for i := range rows {
+		if rows[i].Number != wantNumbers[i] || rows[i].Data != wantData[i] {
+			t.Errorf("row %d = (number %d, data %s), want (%d, %s)",
+				i+1, rows[i].Number, rows[i].Data, wantNumbers[i], wantData[i])
+		}
+	}
+
+	got, err := f.read(t, 7, 0)
+	if err != nil {
+		t.Fatalf("readPage: %v", err)
+	}
+	if len(got.Notifications) != 4 {
+		t.Fatalf("got %d notifications, want 4", len(got.Notifications))
+	}
+	if zeroNotif := got.Notifications[0]; zeroNotif.Train != nil || zeroNotif.Delayed || zeroNotif.ClosedAnomalies != nil {
+		t.Errorf("zero metadata notification = (%+v, %v, %v), want omitted metadata",
+			zeroNotif.Train, zeroNotif.Delayed, zeroNotif.ClosedAnomalies)
+	}
+	if trainNotif := got.Notifications[1]; trainNotif.Train == nil ||
+		trainNotif.Train.Target != "main" || trainNotif.Train.EventID != 12 || trainNotif.Train.SegmentID != 0 ||
+		trainNotif.Delayed {
+		t.Errorf("target train notification = (%+v, %v), want main/12/0, false", trainNotif.Train, trainNotif.Delayed)
+	}
+	if segNotif := got.Notifications[2]; segNotif.Train == nil ||
+		segNotif.Train.Target != "main" || segNotif.Train.EventID != 12 || segNotif.Train.SegmentID != 34 ||
+		!segNotif.Delayed {
+		t.Errorf("segment train notification = (%+v, %v), want main/12/34, true", segNotif.Train, segNotif.Delayed)
+	}
+	if oldNotif := got.Notifications[3]; !slices.Equal(oldNotif.Anomalies, []int64{4}) ||
+		oldNotif.Train != nil || oldNotif.Delayed || oldNotif.ClosedAnomalies != nil {
+		t.Errorf("legacy notification = %+v, want anomaly [4] and no new fields", oldNotif)
+	}
+	after := readRows()
+	if !slices.Equal(rows, after) {
+		t.Errorf("readPage changed stored rows:\nbefore: %+v\nafter:  %+v", rows, after)
 	}
 }

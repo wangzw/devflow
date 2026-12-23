@@ -26,14 +26,23 @@ type page struct {
 }
 
 type notifyNotification struct {
-	Number     int64       `json:"number"`
-	At         time.Time   `json:"at"`
-	Project    *string     `json:"project" nullable:"true"`
-	Event      string      `json:"event"`
-	Item       *notifyItem `json:"item" nullable:"true"`
-	Text       string      `json:"text"`
-	Recipients []string    `json:"recipients"`
-	Anomalies  []int64     `json:"anomalies,omitempty"`
+	Number          int64                `json:"number"`
+	At              time.Time            `json:"at"`
+	Project         *string              `json:"project" nullable:"true"`
+	Event           string               `json:"event"`
+	Item            *notifyItem          `json:"item" nullable:"true"`
+	Text            string               `json:"text"`
+	Recipients      []string             `json:"recipients"`
+	Anomalies       []int64              `json:"anomalies,omitempty"`
+	ClosedAnomalies []int64              `json:"closed_anomalies,omitempty"`
+	Train           *notifyTrainMetadata `json:"train,omitempty"`
+	Delayed         bool                 `json:"delayed,omitempty"`
+}
+
+type notifyTrainMetadata struct {
+	Target    string `json:"target" required:"true" description:"Train target"`
+	EventID   int64  `json:"event_id" required:"true" description:"Train event id"`
+	SegmentID int64  `json:"segment_id,omitempty" description:"Merge segment id; omitted for target-level notifications"`
 }
 
 type notifyItem struct {
@@ -145,6 +154,9 @@ func (m *module) readPage(tx *gorm.DB, id session.SessionID, after int64) (page,
 			notification.Recipients = append(notification.Recipients, name)
 		}
 	}
+	if err := m.projectClosedAnomalies(tx, result.Notifications); err != nil {
+		return page{}, err
+	}
 	return result, nil
 }
 
@@ -178,6 +190,16 @@ func notificationFromRow(row pageRow) (notifyNotification, error) {
 	}
 	if row.Event == recipients.EventAnomaly {
 		notification.Anomalies = data.Anomalies
+	}
+	if data.Train != nil {
+		notification.Train = &notifyTrainMetadata{
+			Target:    data.Train.Target,
+			EventID:   data.Train.EventID,
+			SegmentID: data.Train.SegmentID,
+		}
+	}
+	if data.Delayed {
+		notification.Delayed = true
 	}
 	return notification, nil
 }
