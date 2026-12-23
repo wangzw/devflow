@@ -3,6 +3,8 @@ package host
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -290,6 +292,17 @@ func TestFingerprintReadWrite(t *testing.T) {
 		t.Errorf("rewritten fingerprint permissions = %04o, want 0600", info.Mode().Perm())
 	}
 
+	if writeErr := writeFingerprint(fingerprintPath, "sha256:ghi\r\n\r\n"); writeErr != nil {
+		t.Fatalf("writeFingerprint(CRLF) error = %v", writeErr)
+	}
+	raw, err = os.ReadFile(fingerprintPath)
+	if err != nil {
+		t.Fatalf("reading CRLF fingerprint: %v", err)
+	}
+	if string(raw) != "sha256:ghi\n" {
+		t.Errorf("fingerprint file content after CRLF input = %q, want %q", raw, "sha256:ghi\n")
+	}
+
 	emptyPath := filepath.Join(dir, "empty.fingerprint")
 	if writeErr := os.WriteFile(emptyPath, nil, 0o600); writeErr != nil {
 		t.Fatalf("creating empty fingerprint: %v", writeErr)
@@ -311,6 +324,136 @@ func TestFingerprintReadWrite(t *testing.T) {
 	if err := writeFingerprint(filepath.Join(dir, "missing-dir", "schema.fingerprint"), "sha256:abc"); err == nil {
 		t.Error("writeFingerprint() into missing directory succeeded, want error")
 	}
+	targetDir := filepath.Join(dir, "target-dir")
+	if err := os.Mkdir(targetDir, 0o700); err != nil {
+		t.Fatalf("create target directory: %v", err)
+	}
+	if err := writeFingerprint(targetDir, "sha256:abc"); err == nil {
+		t.Error("writeFingerprint() over directory succeeded, want error")
+	}
+	info, err = os.Stat(targetDir)
+	if err != nil {
+		t.Fatalf("stat target directory: %v", err)
+	}
+	if !info.IsDir() {
+		t.Error("target directory was replaced by a file")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("reading directory after failed write: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "target-dir.tmp-") {
+			t.Errorf("failed write left temp file %q", entry.Name())
+		}
+	}
+}
+
+// TestFingerprintAtomicWrite checks that replacement is atomic: an open reader
+// keeps the previous complete fingerprint, injected rename failure preserves
+// the previous file and removes the temporary file, and replacement leaves only
+// the target with 0600 permissions and normalized newlines.
+func TestFingerprintAtomicWrite(t *testing.T) {
+	t.Run("open reader keeps previous complete fingerprint", func(t *testing.T) {
+		dir := t.TempDir()
+		fingerprintPath := filepath.Join(dir, "schema.fingerprint")
+		if err := writeFingerprint(fingerprintPath, "sha256:old"); err != nil {
+			t.Fatalf("writeFingerprint(old) error = %v", err)
+		}
+		previous, err := os.Open(fingerprintPath)
+		if err != nil {
+			t.Fatalf("open previous fingerprint: %v", err)
+		}
+		defer func() { _ = previous.Close() }()
+		if err := writeFingerprint(fingerprintPath, "sha256:new\r\n\r\n"); err != nil {
+			t.Fatalf("writeFingerprint(new) error = %v", err)
+		}
+		previousRaw, err := io.ReadAll(previous)
+		if err != nil {
+			t.Fatalf("read previous fingerprint: %v", err)
+		}
+		if string(previousRaw) != "sha256:old\n" {
+			t.Errorf("open reader saw %q, want previous complete fingerprint %q", previousRaw, "sha256:old\n")
+		}
+		currentRaw, err := os.ReadFile(fingerprintPath)
+		if err != nil {
+			t.Fatalf("read current fingerprint: %v", err)
+		}
+		if string(currentRaw) != "sha256:new\n" {
+			t.Errorf("fingerprint after replacement = %q, want %q", currentRaw, "sha256:new\n")
+		}
+		info, err := os.Stat(fingerprintPath)
+		if err != nil {
+			t.Fatalf("stat replaced fingerprint: %v", err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("replaced fingerprint permissions = %04o, want 0600", info.Mode().Perm())
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("reading directory: %v", err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "schema.fingerprint" {
+			t.Errorf("directory entries after replacement = %v, want only schema.fingerprint", entries)
+		}
+	})
+
+	t.Run("rename failure preserves previous fingerprint and removes temp", func(t *testing.T) {
+		dir := t.TempDir()
+		fingerprintPath := filepath.Join(dir, "schema.fingerprint")
+		if err := writeFingerprint(fingerprintPath, "sha256:old"); err != nil {
+			t.Fatalf("writeFingerprint(old) error = %v", err)
+		}
+		originalRename := renameFingerprint
+		defer func() { renameFingerprint = originalRename }()
+		var tempPath string
+		var tempContent []byte
+		renameFingerprint = func(from, to string) error {
+			tempPath = from
+			var readErr error
+			tempContent, readErr = os.ReadFile(from)
+			if readErr == nil {
+				return os.ErrInvalid
+			}
+			return readErr
+		}
+		if err := writeFingerprint(fingerprintPath, "sha256:new"); !errors.Is(err, os.ErrInvalid) {
+			t.Fatalf("writeFingerprint() error = %v, want injected rename error", err)
+		}
+		if tempPath == "" {
+			t.Fatal("rename was not called")
+		}
+		if got, want := filepath.Dir(tempPath), dir; got != want {
+			t.Errorf("temp file directory = %q, want %q", got, want)
+		}
+		if string(tempContent) != "sha256:new\n" {
+			t.Errorf("temp file content = %q, want %q", tempContent, "sha256:new\n")
+		}
+		if _, err := os.Stat(tempPath); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("temp file %s still exists after failed rename: %v", tempPath, err)
+		}
+		currentRaw, err := os.ReadFile(fingerprintPath)
+		if err != nil {
+			t.Fatalf("read fingerprint after failed rename: %v", err)
+		}
+		if string(currentRaw) != "sha256:old\n" {
+			t.Errorf("fingerprint after failed rename = %q, want previous %q", currentRaw, "sha256:old\n")
+		}
+		info, err := os.Stat(fingerprintPath)
+		if err != nil {
+			t.Fatalf("stat fingerprint after failed rename: %v", err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("fingerprint permissions after failed rename = %04o, want 0600", info.Mode().Perm())
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("reading directory: %v", err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "schema.fingerprint" {
+			t.Errorf("directory entries after failed rename = %v, want only schema.fingerprint", entries)
+		}
+	})
 }
 
 // TestFingerprintReadErrors checks that filesystem read failures surface as
