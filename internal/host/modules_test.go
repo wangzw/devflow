@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -562,18 +563,18 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				"start " + session.ModuleName,
 				"start " + ledger.ModuleName,
 				"start " + notify.ModuleName,
-				"start " + reconcile.ModuleName,
 				"start " + telemetry.ModuleName,
+				"start " + train.ModuleName,
+				"start " + reconcile.ModuleName,
 				"start " + dashboard.ModuleName,
 				"start " + stats.ModuleName,
-				"start " + train.ModuleName,
 			},
 			wantStop: []string{
-				"stop " + train.ModuleName,
 				"stop " + stats.ModuleName,
 				"stop " + dashboard.ModuleName,
-				"stop " + telemetry.ModuleName,
 				"stop " + reconcile.ModuleName,
+				"stop " + train.ModuleName,
+				"stop " + telemetry.ModuleName,
 				"stop " + notify.ModuleName,
 				"stop " + ledger.ModuleName,
 				"stop " + session.ModuleName,
@@ -589,20 +590,20 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				"start " + session.ModuleName,
 				"start " + ledger.ModuleName,
 				"start " + notify.ModuleName,
-				"start " + reconcile.ModuleName,
 				"start " + telemetry.ModuleName,
-				"start " + dashboard.ModuleName,
-				"start " + stats.ModuleName,
 				"start " + train.ModuleName,
 				"start " + observe.ModuleName,
+				"start " + reconcile.ModuleName,
+				"start " + dashboard.ModuleName,
+				"start " + stats.ModuleName,
 			},
 			wantStop: []string{
-				"stop " + observe.ModuleName,
-				"stop " + train.ModuleName,
 				"stop " + stats.ModuleName,
 				"stop " + dashboard.ModuleName,
-				"stop " + telemetry.ModuleName,
 				"stop " + reconcile.ModuleName,
+				"stop " + observe.ModuleName,
+				"stop " + train.ModuleName,
+				"stop " + telemetry.ModuleName,
 				"stop " + notify.ModuleName,
 				"stop " + ledger.ModuleName,
 				"stop " + session.ModuleName,
@@ -619,20 +620,20 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				"start " + session.ModuleName,
 				"start " + ledger.ModuleName,
 				"start " + notify.ModuleName,
-				"start " + reconcile.ModuleName,
 				"start " + telemetry.ModuleName,
-				"start " + dashboard.ModuleName,
-				"start " + stats.ModuleName,
 				"start " + train.ModuleName,
 				"start " + observe.ModuleName,
+				"start " + reconcile.ModuleName,
+				"start " + dashboard.ModuleName,
+				"start " + stats.ModuleName,
 			},
 			wantStop: []string{
-				"stop " + observe.ModuleName,
-				"stop " + train.ModuleName,
 				"stop " + stats.ModuleName,
 				"stop " + dashboard.ModuleName,
-				"stop " + telemetry.ModuleName,
 				"stop " + reconcile.ModuleName,
+				"stop " + observe.ModuleName,
+				"stop " + train.ModuleName,
+				"stop " + telemetry.ModuleName,
 				"stop " + notify.ModuleName,
 				"stop " + ledger.ModuleName,
 				"stop " + session.ModuleName,
@@ -714,6 +715,78 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestDefaultModulesDisabledTrainReconcileWithoutReader checks that disabling
+// train leaves reconcile's TargetUnavailableReader dependency optional: the
+// disabled module list declares no train runtime or reader provider, reconcile
+// marks the reader optional, and the production modules start with reconcile
+// available and no reader in the registry.
+func TestDefaultModulesDisabledTrainReconcileWithoutReader(t *testing.T) {
+	clk := testclock.New(startTestFixedTime)
+	disabled := DefaultModules(Config{}, clk)
+	readerToken := any((*train.TargetUnavailableReader)(nil))
+	reconcileIndex := slices.IndexFunc(disabled, func(module core.Module) bool {
+		return module.Name == reconcile.ModuleName
+	})
+	if reconcileIndex < 0 {
+		t.Fatalf("disabled modules do not include reconcile: %v", moduleNamesOf(disabled))
+	}
+	wantRequirement := core.Requirement{Token: readerToken, Optional: true}
+	if !slices.ContainsFunc(disabled[reconcileIndex].Requires, func(req core.Requirement) bool {
+		return reflect.DeepEqual(req, wantRequirement)
+	}) {
+		t.Errorf("reconcile requires = %#v, want optional train.TargetUnavailableReader", disabled[reconcileIndex].Requires)
+	}
+	for _, module := range disabled {
+		if module.Name == train.ModuleName {
+			t.Errorf("disabled modules include train: %v", moduleNamesOf(disabled))
+		}
+		for _, provision := range module.Provides {
+			if reflect.DeepEqual(provision.Token, readerToken) {
+				t.Errorf("disabled module %s provides train.TargetUnavailableReader", module.Name)
+			}
+		}
+	}
+	enabledProvidesReader := false
+	for _, module := range DefaultModules(Config{TrainEnabled: true}, clk) {
+		if module.Name != train.ModuleName {
+			continue
+		}
+		for _, provision := range module.Provides {
+			if reflect.DeepEqual(provision.Token, readerToken) {
+				enabledProvidesReader = true
+			}
+		}
+	}
+	if !enabledProvidesReader {
+		t.Error("enabled train module does not provide train.TargetUnavailableReader")
+	}
+
+	dir := t.TempDir()
+	cfg := startTestConfig(dir)
+	cfg.External.PollInterval = 24 * time.Hour
+	cfg.External.GitHubAPI = "http://127.0.0.1:1"
+	rulesPath := filepath.Join(dir, "rules.yaml")
+	if err := os.WriteFile(rulesPath, []byte("version: 1\n"), 0o600); err != nil {
+		t.Fatalf("write rules file: %v", err)
+	}
+	cfg.Reconcile.Rules = rulesPath
+	cfg.Reconcile.Interval = 24 * time.Hour
+	cfg.Reconcile.Grace = 20 * time.Minute
+	cfg.Notify.Retention = 720 * time.Hour
+	cfg.Telemetry.Retention = 2160 * time.Hour
+	opts := startTestOptions(dir, cfg, func(Config) []core.Module {
+		return DefaultModules(Config{}, clk)
+	})
+	opts.Clock = clk
+	inst := startTestStart(t, context.Background(), opts)
+	if _, err := core.Resolve[reconcile.Service](inst.registry); err != nil {
+		t.Errorf("Resolve[reconcile.Service] while train disabled: %v", err)
+	}
+	if _, err := core.Resolve[train.TargetUnavailableReader](inst.registry); !errors.Is(err, core.ErrMissingProvider) {
+		t.Errorf("Resolve[train.TargetUnavailableReader] while train disabled = %v, want ErrMissingProvider", err)
 	}
 }
 
