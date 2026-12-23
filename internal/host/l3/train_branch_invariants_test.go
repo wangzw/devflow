@@ -260,9 +260,9 @@ func branchInvariantsNormalIdempotent(t *testing.T) {
 	}
 	replay := branchInvariantsDecode[train.SubmitResponse](t, replayBody)
 	if replay.SegmentID != firstResponse.SegmentID || replay.State != "accepted" || replay.Position != 1 ||
-		replay.Cursor != statusBefore.Cursor || replay.VoidedSegments == nil || len(replay.VoidedSegments) != 0 {
-		t.Fatalf("idempotent response = %+v, want segment %d accepted position 1 cursor %d with empty voided_segments",
-			replay, firstResponse.SegmentID, statusBefore.Cursor)
+		replay.VoidedSegments == nil || len(replay.VoidedSegments) != 0 {
+		t.Fatalf("idempotent response = %+v, want segment %d accepted position 1 with empty voided_segments",
+			replay, firstResponse.SegmentID)
 	}
 	branchInvariantsRequireStatusUnchanged(t, statusBefore, f.Status(branchInvariantsProject, "main"))
 	branchInvariantsRequireEventsUnchanged(t, eventsBefore, api.events("main"))
@@ -384,9 +384,9 @@ func branchInvariantsUrgentIdempotent(t *testing.T) {
 	}
 	replay := branchInvariantsDecode[train.SubmitResponse](t, replayBody)
 	if replay.SegmentID != urgentResponse.SegmentID || replay.State != "accepted" || replay.Position != 2 ||
-		replay.Cursor != statusBefore.Cursor || replay.VoidedSegments == nil || len(replay.VoidedSegments) != 0 {
-		t.Fatalf("urgent replay response = %+v, want segment %d accepted position 2 cursor %d with empty voided_segments",
-			replay, urgentResponse.SegmentID, statusBefore.Cursor)
+		replay.VoidedSegments == nil || len(replay.VoidedSegments) != 0 {
+		t.Fatalf("urgent replay response = %+v, want segment %d accepted position 2 with empty voided_segments",
+			replay, urgentResponse.SegmentID)
 	}
 	branchInvariantsRequireStatusUnchanged(t, statusBefore, f.Status(branchInvariantsProject, "main"))
 	branchInvariantsRequireEventsUnchanged(t, eventsBefore, api.events("main"))
@@ -477,7 +477,7 @@ func branchInvariantsOtherTargetNoShortcut(t *testing.T) {
 	api := &branchInvariantsAPI{t: t, f: f}
 	git.createBranch("release", base)
 	releaseStatus := f.Status(branchInvariantsProject, "release")
-	if releaseStatus.TargetHead != base || releaseStatus.NextBase != base || releaseStatus.Cursor != 0 {
+	if releaseStatus.TargetHead != base || releaseStatus.NextBase != base || f.EventCursor(branchInvariantsProject, "release") != 0 {
 		t.Fatalf("initial release status = %+v, want target_head and next_base %s with cursor 0", releaseStatus, base)
 	}
 	releaseAPI := &branchInvariantsAPI{t: t, f: f, target: "release"}
@@ -512,7 +512,7 @@ func branchInvariantsOtherTargetNoShortcut(t *testing.T) {
 	branchInvariantsRequireEventsUnchanged(t, mainEventsBefore, api.events("main"))
 	branchInvariantsRequireStatusUnchanged(t, releaseStatusBefore, f.Status(branchInvariantsProject, "release"))
 	branchInvariantsRequireEventsUnchanged(t, releaseEventsBefore, releaseAPI.events("release"))
-	if got := branchInvariantsQueryInt(t, f, "SELECT COUNT(*) FROM train_events WHERE target = ?", "release"); got != 0 {
+	if got := len(releaseEventsBefore.Events); got != 0 {
 		t.Fatalf("release events after refused same branch submit = %d, want 0", got)
 	}
 
@@ -1439,7 +1439,7 @@ func (a *branchInvariantsAPI) retryResponse(id int64, requestedBy string) trainF
 
 func (a *branchInvariantsAPI) pause(target, reason, requestedBy string) train.PauseResponse {
 	a.t.Helper()
-	res := a.do(http.MethodPost, "/api/v1/trains/"+trainFixtureTargetPath(target)+"/pause", map[string]string{
+	res := a.do(http.MethodPost, "/api/v1/trains/targets/"+trainFixtureTargetPath(target)+"/pause", map[string]string{
 		"reason":       reason,
 		"requested_by": requestedBy,
 	})
@@ -1449,7 +1449,7 @@ func (a *branchInvariantsAPI) pause(target, reason, requestedBy string) train.Pa
 	return branchInvariantsDecode[train.PauseResponse](a.t, res.Body)
 }
 
-func (a *branchInvariantsAPI) events(target string) train.EventsResponse {
+func (a *branchInvariantsAPI) events(target string) train.EventsPage {
 	a.t.Helper()
 	return a.f.Events(branchInvariantsProject, target, 0, 1000)
 }
@@ -1629,7 +1629,7 @@ func branchInvariantsRequireStatusUnchanged(t *testing.T, before, after train.St
 	}
 }
 
-func branchInvariantsRequireEventsUnchanged(t *testing.T, before, after train.EventsResponse) {
+func branchInvariantsRequireEventsUnchanged(t *testing.T, before, after train.EventsPage) {
 	t.Helper()
 	if !reflect.DeepEqual(before, after) {
 		t.Fatalf("events changed:\nbefore=%+v\nafter=%+v", before, after)

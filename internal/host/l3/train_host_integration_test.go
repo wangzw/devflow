@@ -29,7 +29,7 @@ const (
 	trainIntegrationBeta  = "acme/beta"
 	trainIntegrationLazy  = "acme/lazy"
 
-	trainIntegrationProjectDescription = "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."
+	trainIntegrationProjectDescription = "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."
 
 	trainIntegrationSecret = "gho_train_integration_secret_do_not_leak_9f3a"
 
@@ -75,7 +75,7 @@ type trainIntegrationExpectedOperation struct {
 
 var trainIntegrationExpectedOperations = []trainIntegrationExpectedOperation{
 	{
-		id: "train.status", method: http.MethodGet, path: "/api/v1/trains/{target}/status",
+		id: "train.status", method: http.MethodGet, path: "/api/v1/trains/targets/{target}/status",
 		statuses:     []string{"200", "400", "404", "409", "500", "502", "503"},
 		successMedia: "application/json",
 	},
@@ -100,32 +100,27 @@ var trainIntegrationExpectedOperations = []trainIntegrationExpectedOperation{
 		successMedia: "application/json",
 	},
 	{
-		id: "train.events", method: http.MethodGet, path: "/api/v1/trains/{target}/events",
-		statuses:     []string{"200", "400", "404", "410", "500", "503"},
-		successMedia: "application/json",
-	},
-	{
-		id: "train.watch", method: http.MethodGet, path: "/api/v1/trains/{target}/watch",
-		statuses:     []string{"200", "400", "404", "409", "500", "502", "503"},
-		successMedia: "text/event-stream",
-	},
-	{
-		id: "train.report", method: http.MethodGet, path: "/api/v1/trains/{target}/report",
+		id: "train.segment", method: http.MethodGet, path: "/api/v1/trains/segments/{id}",
 		statuses:     []string{"200", "400", "404", "500", "503"},
 		successMedia: "application/json",
 	},
 	{
-		id: "train.sync", method: http.MethodPost, path: "/api/v1/trains/{target}/sync",
+		id: "train.report", method: http.MethodGet, path: "/api/v1/trains/targets/{target}/report",
+		statuses:     []string{"200", "400", "404", "500", "503"},
+		successMedia: "application/json",
+	},
+	{
+		id: "train.sync", method: http.MethodPost, path: "/api/v1/trains/targets/{target}/sync",
 		statuses:     []string{"200", "400", "404", "409", "500", "502", "503", "504"},
 		successMedia: "application/json",
 	},
 	{
-		id: "train.pause", method: http.MethodPost, path: "/api/v1/trains/{target}/pause",
+		id: "train.pause", method: http.MethodPost, path: "/api/v1/trains/targets/{target}/pause",
 		statuses:     []string{"200", "400", "404", "413", "415", "500", "503"},
 		successMedia: "application/json",
 	},
 	{
-		id: "train.resume", method: http.MethodPost, path: "/api/v1/trains/{target}/resume",
+		id: "train.resume", method: http.MethodPost, path: "/api/v1/trains/targets/{target}/resume",
 		statuses:     []string{"200", "400", "404", "409", "413", "415", "500", "503"},
 		successMedia: "application/json",
 	},
@@ -138,19 +133,18 @@ var trainIntegrationExpectedOperations = []trainIntegrationExpectedOperation{
 
 var trainIntegrationExpectedSchemas = []string{
 	"AcceptResponse", "BreakageStatus", "CancelResponse", "ConfigResponse",
-	"ConflictErrorBody", "CursorExpiredErrorBody", "Event",
-	"EventsInvalidRequestErrorBody", "EventsResponse", "FailureCheck",
-	"FailureEvidence", "FixedBy", "InvalidRequestErrorBody", "PauseResponse",
-	"PausedStatus", "Problem", "ReportBreakage", "ReportChecks", "ReportHasMore",
-	"ReportHistogram", "ReportJob", "ReportLanded", "ReportPerformance",
-	"ReportRates", "ReportResponse", "ReportVoided", "ResourceStatus",
-	"ResumeResponse", "RetryResponse", "SegmentStatus", "StatusResponse",
-	"SubmitResponse", "SyncResponse", "TargetConfig",
+	"ConflictErrorBody", "FailureCheck", "FailureEvidence",
+	"InvalidRequestErrorBody", "PauseResponse", "PausedStatus", "Problem",
+	"ReportBreakage", "ReportChecks", "ReportHasMore", "ReportHistogram",
+	"ReportJob", "ReportLanded", "ReportPerformance", "ReportRates",
+	"ReportResponse", "ReportVoided", "ResourceStatus", "ResumeResponse",
+	"RetryResponse", "SegmentResponse", "SegmentStatus", "SegmentVoided",
+	"StatusResponse", "SubmitResponse", "SyncResponse", "TargetConfig",
 }
 
 var trainIntegrationExpectedTools = []string{
-	"train.accept", "train.cancel", "train.config", "train.events",
-	"train.pause", "train.report", "train.resume", "train.retry",
+	"train.accept", "train.cancel", "train.config", "train.pause",
+	"train.report", "train.resume", "train.retry", "train.segment",
 	"train.status", "train.submit", "train.sync",
 }
 
@@ -544,16 +538,6 @@ func trainIntegrationEventsListRaw(t *testing.T, f *trainFixture) trainFixtureRe
 	})
 }
 
-func trainIntegrationEventsList(t *testing.T, f *trainFixture) map[string]any {
-	t.Helper()
-	resultRaw, _ := trainIntegrationMCPEnvelope(t, trainIntegrationEventsListRaw(t, f))
-	var result map[string]any
-	if err := json.Unmarshal(resultRaw, &result); err != nil {
-		t.Fatalf("decode events/list result %s: %v", resultRaw, err)
-	}
-	return result
-}
-
 type trainIntegrationEndpointCase struct {
 	name   string
 	method string
@@ -565,7 +549,7 @@ func trainIntegrationScopeEndpoints() []trainIntegrationEndpointCase {
 	head := strings.Repeat("a", 40)
 	base := strings.Repeat("b", 40)
 	return []trainIntegrationEndpointCase{
-		{name: "status", method: http.MethodGet, path: "/api/v1/trains/main/status"},
+		{name: "status", method: http.MethodGet, path: "/api/v1/trains/targets/main/status"},
 		{
 			name: "submit", method: http.MethodPost, path: "/api/v1/trains/submit",
 			body: map[string]any{
@@ -585,16 +569,15 @@ func trainIntegrationScopeEndpoints() []trainIntegrationEndpointCase {
 			name: "accept", method: http.MethodPost, path: "/api/v1/trains/segments/1/accept",
 			body: map[string]any{"reason": "r", "requested_by": "tester"},
 		},
-		{name: "events", method: http.MethodGet, path: "/api/v1/trains/main/events"},
-		{name: "watch", method: http.MethodGet, path: "/api/v1/trains/main/watch"},
-		{name: "report", method: http.MethodGet, path: "/api/v1/trains/main/report"},
-		{name: "sync", method: http.MethodPost, path: "/api/v1/trains/main/sync"},
+		{name: "segment", method: http.MethodGet, path: "/api/v1/trains/segments/1"},
+		{name: "report", method: http.MethodGet, path: "/api/v1/trains/targets/main/report"},
+		{name: "sync", method: http.MethodPost, path: "/api/v1/trains/targets/main/sync"},
 		{
-			name: "pause", method: http.MethodPost, path: "/api/v1/trains/main/pause",
+			name: "pause", method: http.MethodPost, path: "/api/v1/trains/targets/main/pause",
 			body: map[string]any{"reason": "r", "requested_by": "tester"},
 		},
 		{
-			name: "resume", method: http.MethodPost, path: "/api/v1/trains/main/resume",
+			name: "resume", method: http.MethodPost, path: "/api/v1/trains/targets/main/resume",
 			body: map[string]any{"reason": "r", "requested_by": "tester"},
 		},
 		{name: "config", method: http.MethodGet, path: "/api/v1/trains/config"},
@@ -645,7 +628,7 @@ func trainIntegrationAssertNoBackups(t *testing.T, f *trainFixture) {
 }
 
 // TestTrainHostOpenAPIAndMCPTools verifies the merged OpenAPI document, the
-// MCP devflow tool schemas, the train.event registration and the absence of
+// MCP devflow tool schemas, the absence of MCP event types and the absence of
 // legacy merge-train MCP or HTTP routes.
 func TestTrainHostOpenAPIAndMCPTools(t *testing.T) {
 	f := newTrainFixture(t)
@@ -659,19 +642,13 @@ func TestTrainHostOpenAPIAndMCPTools(t *testing.T) {
 	for id, op := range operations {
 		if strings.HasPrefix(id, "train.") {
 			seenTrain++
-			if id == "train.watch" {
-				if _, ok := op["x-speed-mcp"]; ok {
-					t.Errorf("train.watch carries x-speed-mcp, want no MCP export")
-				}
+			ext, ok := op["x-speed-mcp"].(map[string]any)
+			if !ok {
+				t.Errorf("%s lacks x-speed-mcp extension", id)
 			} else {
-				ext, ok := op["x-speed-mcp"].(map[string]any)
-				if !ok {
-					t.Errorf("%s lacks x-speed-mcp extension", id)
-				} else {
-					servers, _ := ext["servers"].([]any)
-					if len(servers) != 1 || servers[0] != "devflow" {
-						t.Errorf("%s x-speed-mcp.servers = %v, want [devflow]", id, ext["servers"])
-					}
+				servers, _ := ext["servers"].([]any)
+				if len(servers) != 1 || servers[0] != "devflow" {
+					t.Errorf("%s x-speed-mcp.servers = %v, want [devflow]", id, ext["servers"])
 				}
 			}
 		}
@@ -780,8 +757,10 @@ func TestTrainHostOpenAPIAndMCPTools(t *testing.T) {
 	for _, tool := range tools {
 		byTool[tool.Name] = tool
 	}
-	if _, ok := byTool["train.watch"]; ok {
-		t.Errorf("tools/list exposes train.watch, want no MCP tool")
+	for _, removed := range []string{"train.watch", "train.events"} {
+		if _, ok := byTool[removed]; ok {
+			t.Errorf("tools/list exposes %s, want no MCP tool", removed)
+		}
 	}
 	var gotTrainTools []string
 	for name := range byTool {
@@ -856,9 +835,9 @@ func TestTrainHostOpenAPIAndMCPTools(t *testing.T) {
 	sort.Strings(displayNames)
 	wantDisplay := []string{
 		"mcp__devflow__train_accept", "mcp__devflow__train_cancel",
-		"mcp__devflow__train_config", "mcp__devflow__train_events",
-		"mcp__devflow__train_pause", "mcp__devflow__train_report",
-		"mcp__devflow__train_resume", "mcp__devflow__train_retry",
+		"mcp__devflow__train_config", "mcp__devflow__train_pause",
+		"mcp__devflow__train_report", "mcp__devflow__train_resume",
+		"mcp__devflow__train_retry", "mcp__devflow__train_segment",
 		"mcp__devflow__train_status", "mcp__devflow__train_submit",
 		"mcp__devflow__train_sync",
 	}
@@ -887,75 +866,35 @@ func TestTrainHostOpenAPIAndMCPTools(t *testing.T) {
 		t.Errorf("MCP serverInfo.name = %q, want devflow", initResult.ServerInfo.Name)
 	}
 
-	eventListResult := trainIntegrationEventsList(t, f)
-	if eventListResult["resultType"] != "complete" {
-		t.Errorf("events/list resultType = %v, want complete", eventListResult["resultType"])
+	eventsRaw := trainIntegrationEventsListRaw(t, f)
+	var eventsEnvelope struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
 	}
-	rawEvents, ok := eventListResult["events"].([]any)
-	if !ok {
-		t.Fatalf("events/list has no events array: %v", eventListResult)
+	if err := json.Unmarshal(eventsRaw.Body, &eventsEnvelope); err != nil {
+		t.Fatalf("decode events/list envelope %s: %v", eventsRaw.Body, err)
 	}
-	var listedTrainEvent map[string]any
-	for _, rawEvent := range rawEvents {
-		event, _ := rawEvent.(map[string]any)
-		if event["name"] == "train.event" {
-			if listedTrainEvent != nil {
-				t.Fatalf("events/list lists train.event more than once")
-			}
-			listedTrainEvent = event
+	if eventsEnvelope.Error != nil {
+		if eventsEnvelope.Error.Code != -32601 || !strings.Contains(eventsEnvelope.Error.Message, "events/list") {
+			t.Errorf("events/list error = %+v, want unsupported method without event types", eventsEnvelope.Error)
 		}
-	}
-	if listedTrainEvent == nil {
-		t.Fatalf("events/list does not include train.event: %v", rawEvents)
-	}
-	if listedTrainEvent["title"] != "Train event" {
-		t.Errorf("train.event title = %v, want Train event", listedTrainEvent["title"])
-	}
-	if description, _ := listedTrainEvent["description"].(string); !strings.Contains(description, "explicit project") {
-		t.Errorf("train.event description lacks explicit project requirement: %q", description)
-	}
-	if delivery, _ := listedTrainEvent["delivery"].([]any); len(delivery) != 1 || delivery[0] != "push" {
-		t.Errorf("train.event delivery = %v, want [push]", listedTrainEvent["delivery"])
-	}
-	inputSchema, _ := listedTrainEvent["inputSchema"].(map[string]any)
-	if inputSchema["type"] != "object" {
-		t.Errorf("train.event inputSchema type = %v, want object", inputSchema["type"])
-	}
-	if additional, valid := inputSchema["additionalProperties"].(bool); !valid || additional {
-		t.Errorf("train.event inputSchema additionalProperties = %v, want false", inputSchema["additionalProperties"])
-	}
-	requiredArgs := trainIntegrationRequiredStrings(t, inputSchema["required"])
-	for _, name := range []string{"project", "target"} {
-		if !slices.Contains(requiredArgs, name) {
-			t.Errorf("train.event inputSchema required = %v, want %q included", requiredArgs, name)
-		}
-	}
-	inputProps, _ := inputSchema["properties"].(map[string]any)
-	projectArg, ok := inputProps["project"].(map[string]any)
-	if !ok {
-		t.Errorf("train.event inputSchema lacks project property")
 	} else {
-		if projectArg["type"] != "string" || projectArg["minLength"] != float64(1) {
-			t.Errorf("train.event project schema = %v, want non-empty string", projectArg)
+		var listed map[string]any
+		if err := json.Unmarshal(eventsEnvelope.Result, &listed); err != nil {
+			t.Fatalf("decode events/list result %s: %v", eventsEnvelope.Result, err)
 		}
-		if pattern, _ := projectArg["pattern"].(string); pattern == "" {
-			t.Errorf("train.event project schema lacks project name pattern: %v", projectArg)
+		rawEvents, ok := listed["events"].([]any)
+		if !ok {
+			t.Fatalf("events/list has no events array: %v", listed)
 		}
-		if projectDescription, _ := projectArg["description"].(string); !strings.Contains(strings.ToLower(projectDescription), "explicit") {
-			t.Errorf("train.event project description = %q, want explicit requirement", projectDescription)
-		}
-	}
-	payloadSchema, _ := listedTrainEvent["payloadSchema"].(map[string]any)
-	payloadRequired := trainIntegrationRequiredStrings(t, payloadSchema["required"])
-	for _, name := range []string{"id", "type", "at", "target", "schema_version"} {
-		if !slices.Contains(payloadRequired, name) {
-			t.Errorf("train.event payloadSchema required = %v, want %q included", payloadRequired, name)
-		}
-	}
-	defs, _ := payloadSchema["$defs"].(map[string]any)
-	for _, name := range []string{"FailureCheck", "FailureEvidence", "FixedBy"} {
-		if _, ok := defs[name]; !ok {
-			t.Errorf("train.event payloadSchema $defs missing %q", name)
+		for _, rawEvent := range rawEvents {
+			event, _ := rawEvent.(map[string]any)
+			if event["name"] == "train.event" {
+				t.Errorf("events/list declares removed train.event")
+			}
 		}
 	}
 
@@ -997,8 +936,8 @@ func TestTrainHostHTTPProjectScope(t *testing.T) {
 	}
 
 	endpoints := trainIntegrationScopeEndpoints()
-	if len(endpoints) != 12 {
-		t.Fatalf("scope test lists %d endpoints, want 12", len(endpoints))
+	if len(endpoints) != 11 {
+		t.Fatalf("scope test lists %d endpoints, want 11", len(endpoints))
 	}
 	for _, endpoint := range endpoints {
 		t.Run("missing project/"+endpoint.name, func(t *testing.T) {
@@ -1071,7 +1010,7 @@ func TestTrainHostHTTPProjectScope(t *testing.T) {
 		t.Errorf("explicit alpha config max_targets = %d, want 64", explicitConfig.MaxTargets)
 	}
 
-	res = f.Request(http.MethodGet, "/api/v1/trains/main/status", alphaHeader, nil)
+	res = f.Request(http.MethodGet, "/api/v1/trains/targets/main/status", alphaHeader, nil)
 	var status train.StatusResponse
 	if res.Status != http.StatusOK {
 		t.Fatalf("session default status status = %d, want 200; body %s", res.Status, res.Body)
@@ -1086,15 +1025,7 @@ func TestTrainHostHTTPProjectScope(t *testing.T) {
 	if status.Paused.Paused {
 		t.Errorf("status paused = true, want false: %+v", status.Paused)
 	}
-	res = f.Request(http.MethodGet, "/api/v1/trains/main/events?since=0", alphaHeader, nil)
-	if res.Status != http.StatusOK {
-		t.Fatalf("session default events status = %d, want 200; body %s", res.Status, res.Body)
-	}
-	eventsPage := trainIntegrationDecodeJSON(t, res)
-	if eventsPage["events"] == nil {
-		t.Errorf("events response lacks events array: %s", res.Body)
-	}
-	res = f.Request(http.MethodGet, "/api/v1/trains/main/report", alphaHeader, nil)
+	res = f.Request(http.MethodGet, "/api/v1/trains/targets/main/report", alphaHeader, nil)
 	var report train.ReportResponse
 	if res.Status != http.StatusOK {
 		t.Fatalf("session default report status = %d, want 200; body %s", res.Status, res.Body)
@@ -1104,7 +1035,7 @@ func TestTrainHostHTTPProjectScope(t *testing.T) {
 		t.Errorf("report target = %q, want main", report.Target)
 	}
 
-	res = f.Request(http.MethodPost, "/api/v1/trains/main/pause", alphaHeader, map[string]any{
+	res = f.Request(http.MethodPost, "/api/v1/trains/targets/main/pause", alphaHeader, map[string]any{
 		"reason": "session default hold", "requested_by": "tester-alpha",
 	})
 	if res.Status != http.StatusOK {
@@ -1115,7 +1046,7 @@ func TestTrainHostHTTPProjectScope(t *testing.T) {
 	if pause.State != "paused" || pause.Reason != "session default hold" {
 		t.Errorf("pause alpha response = %+v, want paused with session default hold", pause)
 	}
-	res = f.Request(http.MethodGet, "/api/v1/trains/main/status", alphaHeader, nil)
+	res = f.Request(http.MethodGet, "/api/v1/trains/targets/main/status", alphaHeader, nil)
 	var alphaStatus train.StatusResponse
 	if res.Status != http.StatusOK {
 		t.Fatalf("alpha status after pause status = %d, want 200; body %s", res.Status, res.Body)
@@ -1128,7 +1059,7 @@ func TestTrainHostHTTPProjectScope(t *testing.T) {
 	if betaAfterPause.Paused.Paused || betaAfterPause.Paused.Reason != "" {
 		t.Errorf("beta paused after alpha session default pause = %+v, want false", betaAfterPause.Paused)
 	}
-	res = f.Request(http.MethodPost, "/api/v1/trains/main/resume", alphaHeader, map[string]any{
+	res = f.Request(http.MethodPost, "/api/v1/trains/targets/main/resume", alphaHeader, map[string]any{
 		"reason": "session default go", "requested_by": "tester-alpha",
 	})
 	if res.Status != http.StatusOK {
@@ -1139,7 +1070,7 @@ func TestTrainHostHTTPProjectScope(t *testing.T) {
 	if resume.State != "running" {
 		t.Errorf("resume alpha state = %q, want running", resume.State)
 	}
-	res = f.Request(http.MethodGet, "/api/v1/trains/main/status", alphaHeader, nil)
+	res = f.Request(http.MethodGet, "/api/v1/trains/targets/main/status", alphaHeader, nil)
 	if res.Status != http.StatusOK {
 		t.Fatalf("alpha status after resume status = %d, want 200; body %s", res.Status, res.Body)
 	}
@@ -1210,7 +1141,7 @@ func TestTrainHostHealthReadyAndLegacyTools(t *testing.T) {
 		"/api/v1/session/register", "/api/v1/session/rename",
 		"/api/v1/ledger/create", "/api/v1/ledger/record",
 		"/api/v1/notify/list", "/api/v1/reconcile/list",
-		"/api/v1/trains/config", "/api/v1/trains/{target}/status",
+		"/api/v1/trains/config", "/api/v1/trains/targets/{target}/status",
 	} {
 		if _, ok := paths[path]; !ok {
 			t.Errorf("merged OpenAPI is missing path %s", path)
@@ -1326,7 +1257,7 @@ func TestTrainHostLazyAuth(t *testing.T) {
 	if count := trainIntegrationGHMarkerCount(t, ghMarker); count != 0 {
 		t.Fatalf("gh token invocation count = %d after seeding project, want none before a train GitHub operation", count)
 	}
-	statusPath := trainIntegrationProjectPath("/api/v1/trains/main/status", trainIntegrationLazy)
+	statusPath := trainIntegrationProjectPath("/api/v1/trains/targets/main/status", trainIntegrationLazy)
 	res := f.Request(http.MethodGet, statusPath, nil, nil)
 	problem := trainIntegrationRequireProblem(t, res, apperr.AuthError, "GitHub authentication failed")
 	const loginPrefix = "GitHub login problem: cannot get GitHub login credentials:"

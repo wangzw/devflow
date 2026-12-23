@@ -1,20 +1,17 @@
 package l3
 
 import (
-	"bufio"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -36,7 +33,7 @@ func wi436EnableObserve(t *testing.T, f *trainFixture) {
 }
 
 func wi436TargetStatusResult(f *trainFixture, project, target string) trainFixtureResponse {
-	path := wi436ProjectPath("/api/v1/trains/"+wi436TargetPath(target)+"/status", project)
+	path := wi436ProjectPath("/api/v1/trains/targets/"+wi436TargetPath(target)+"/status", project)
 	return f.Request(http.MethodGet, path, nil, nil)
 }
 
@@ -48,30 +45,17 @@ func wi436SubmitResult(f *trainFixture, project string, body map[string]any) tra
 }
 
 func wi436SyncResult(f *trainFixture, project, target string) trainFixtureResponse {
-	path := wi436ProjectPath("/api/v1/trains/"+wi436TargetPath(target)+"/sync", project)
+	path := wi436ProjectPath("/api/v1/trains/targets/"+wi436TargetPath(target)+"/sync", project)
 	return f.Request(http.MethodPost, path, nil, nil)
 }
 
-func wi436EventsResult(f *trainFixture, project, target string, since int64) trainFixtureResponse {
-	query := url.Values{}
-	query.Set("project", project)
-	query.Set("since", strconv.FormatInt(since, 10))
-	path := "/api/v1/trains/" + wi436TargetPath(target) + "/events?" + query.Encode()
-	return f.Request(http.MethodGet, path, nil, nil)
-}
-
-func wi436WatchResult(f *trainFixture, project, target string) trainFixtureResponse {
-	path := wi436ProjectPath("/api/v1/trains/"+wi436TargetPath(target)+"/watch", project)
-	return f.Request(http.MethodGet, path, nil, nil)
-}
-
 func wi436PauseResult(f *trainFixture, project, target string, body any) trainFixtureResponse {
-	path := wi436ProjectPath("/api/v1/trains/"+wi436TargetPath(target)+"/pause", project)
+	path := wi436ProjectPath("/api/v1/trains/targets/"+wi436TargetPath(target)+"/pause", project)
 	return f.Request(http.MethodPost, path, nil, body)
 }
 
 func wi436ResumeResult(f *trainFixture, project, target string, body any) trainFixtureResponse {
-	path := wi436ProjectPath("/api/v1/trains/"+wi436TargetPath(target)+"/resume", project)
+	path := wi436ProjectPath("/api/v1/trains/targets/"+wi436TargetPath(target)+"/resume", project)
 	return f.Request(http.MethodPost, path, nil, body)
 }
 
@@ -95,217 +79,6 @@ func wi436TargetRecord(t *testing.T, f *trainFixture, target string) (exists, in
 		t.Fatalf("querying target record %q: %v", target, err)
 	}
 	return true, invalidValue != 0, head
-}
-
-type wi436StoredEvent struct {
-	Type    string
-	Payload map[string]any
-}
-
-func wi436StoredEvents(t *testing.T, f *trainFixture, target string) []wi436StoredEvent {
-	t.Helper()
-	rows, err := f.DB().Query("SELECT type, payload FROM train_events WHERE target = ? ORDER BY id", target)
-	if err != nil {
-		t.Fatalf("querying train_events for %q: %v", target, err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []wi436StoredEvent
-	for rows.Next() {
-		var typ, payload string
-		if err := rows.Scan(&typ, &payload); err != nil {
-			t.Fatalf("scanning train_events row: %v", err)
-		}
-		item := wi436StoredEvent{Type: typ, Payload: map[string]any{}}
-		if strings.TrimSpace(payload) != "" {
-			if err := json.Unmarshal([]byte(payload), &item.Payload); err != nil {
-				t.Fatalf("decoding event %s payload %s: %v", typ, payload, err)
-			}
-		}
-		out = append(out, item)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterating train_events rows: %v", err)
-	}
-	return out
-}
-
-func wi436PayloadInt(value any) (int64, bool) {
-	switch typed := value.(type) {
-	case float64:
-		return int64(typed), true
-	case int64:
-		return typed, true
-	case json.Number:
-		parsed, err := typed.Int64()
-		return parsed, err == nil
-	case string:
-		parsed, err := strconv.ParseInt(typed, 10, 64)
-		return parsed, err == nil
-	default:
-		return 0, false
-	}
-}
-
-func wi436PayloadContainsInt(payload map[string]any, key string, want int64) bool {
-	values, ok := payload[key].([]any)
-	if !ok {
-		return false
-	}
-	for _, value := range values {
-		if got, ok := wi436PayloadInt(value); ok && got == want {
-			return true
-		}
-	}
-	return false
-}
-
-type wi436WatchFrame struct {
-	Data []byte
-	Err  error
-}
-
-type wi436Watch struct {
-	cancel context.CancelFunc
-	body   io.ReadCloser
-	frames chan wi436WatchFrame
-	once   sync.Once
-}
-
-func wi436OpenWatch(t *testing.T, f *trainFixture, project, target string) *wi436Watch {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	path := wi436ProjectPath("/api/v1/trains/"+wi436TargetPath(target)+"/watch", project)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.URL()+path, nil)
-	if err != nil {
-		cancel()
-		t.Fatalf("building watch %s: %v", path, err)
-	}
-	client := &http.Client{Transport: &http.Transport{Proxy: nil}}
-	resp, err := client.Do(req)
-	if err != nil {
-		cancel()
-		t.Fatalf("opening watch %s: %v", path, err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		raw, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		cancel()
-		t.Fatalf("watch %s answered %d: %s", path, resp.StatusCode, raw)
-	}
-	if contentType := resp.Header.Get("Content-Type"); !strings.HasPrefix(contentType, "text/event-stream") {
-		_ = resp.Body.Close()
-		cancel()
-		t.Fatalf("watch %s Content-Type = %q, want text/event-stream", path, contentType)
-	}
-	if cacheControl := resp.Header.Get("Cache-Control"); cacheControl != "no-store" {
-		_ = resp.Body.Close()
-		cancel()
-		t.Fatalf("watch %s Cache-Control = %q, want no-store", path, cacheControl)
-	}
-	watch := &wi436Watch{cancel: cancel, body: resp.Body, frames: make(chan wi436WatchFrame, 32)}
-	t.Cleanup(watch.close)
-	go func() {
-		scanner := bufio.NewScanner(resp.Body)
-		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-		for scanner.Scan() {
-			line := scanner.Text()
-			data, ok := strings.CutPrefix(line, "data:")
-			if !ok {
-				continue
-			}
-			data = strings.TrimSpace(data)
-			if data == "" {
-				continue
-			}
-			watch.frames <- wi436WatchFrame{Data: []byte(data)}
-		}
-		err := scanner.Err()
-		if err == nil {
-			err = io.EOF
-		}
-		select {
-		case watch.frames <- wi436WatchFrame{Err: err}:
-		case <-ctx.Done():
-		}
-	}()
-	return watch
-}
-
-func (w *wi436Watch) close() {
-	if w == nil {
-		return
-	}
-	w.once.Do(func() {
-		if w.cancel != nil {
-			w.cancel()
-		}
-		if w.body != nil {
-			_ = w.body.Close()
-		}
-	})
-}
-
-func (w *wi436Watch) read(t *testing.T, timeout time.Duration) (wi436WatchFrame, error) {
-	t.Helper()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case frame := <-w.frames:
-		return frame, nil
-	case <-timer.C:
-		w.close()
-		t.Fatalf("timed out after %s reading watch stream", timeout)
-		return wi436WatchFrame{}, nil
-	}
-}
-
-func wi436ReadWatchReady(t *testing.T, watch *wi436Watch, target string) struct {
-	Type   string `json:"type"`
-	Target string `json:"target"`
-	Cursor int64  `json:"cursor"`
-} {
-	t.Helper()
-	frame, err := watch.read(t, 15*time.Second)
-	if err != nil {
-		t.Fatalf("reading watch ready frame: %v", err)
-	}
-	if frame.Err != nil {
-		t.Fatalf("reading watch ready frame: %v", frame.Err)
-	}
-	var ready struct {
-		Type   string `json:"type"`
-		Target string `json:"target"`
-		Cursor int64  `json:"cursor"`
-	}
-	if err := json.Unmarshal(frame.Data, &ready); err != nil {
-		t.Fatalf("decoding watch ready %s: %v", frame.Data, err)
-	}
-	if ready.Type != "ready" || ready.Target != target || ready.Cursor < 0 {
-		t.Fatalf("watch ready = %+v, want ready for %q with non-negative cursor", ready, target)
-	}
-	return ready
-}
-
-func wi436WatchUntilEnd(t *testing.T, watch *wi436Watch, timeout time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			watch.close()
-			t.Fatalf("watch stream did not end within %s", timeout)
-		}
-		frame, err := watch.read(t, remaining)
-		if err != nil {
-			t.Fatalf("reading watch stream: %v", err)
-		}
-		if frame.Err != nil {
-			if errors.Is(frame.Err, io.EOF) {
-				return
-			}
-			t.Fatalf("watch stream ended with %v", frame.Err)
-		}
-	}
 }
 
 func wi436RequireProblemDocument(t *testing.T, res trainFixtureResponse, wantCode apperr.Code) apperr.Document {
@@ -399,10 +172,10 @@ func TestDynamicTargetsAutoRegistrationAndDisallowed(t *testing.T) {
 		t.Fatalf("submit auto-registered target state = %q, want accepted", submitOut.State)
 	}
 
-	wi436CreateBranch(t, f, project, mainBase, "integ/watch", map[string]string{"dynamic/watch.txt": "watch\n"})
-	watch := wi436OpenWatch(t, f, project, "integ/watch")
-	wi436ReadWatchReady(t, watch, "integ/watch")
-	watch.close()
+	integObserveHead := wi436CreateBranch(t, f, project, mainBase, "integ/observe", map[string]string{"dynamic/observe.txt": "observe\n"})
+	if status := f.Status(project, "integ/observe"); status.TargetHead != integObserveHead {
+		t.Fatalf("registered integ/observe status = %+v, want head %s", status, integObserveHead)
+	}
 
 	cfg := f.Config(project)
 	if cfg.DefaultTarget != "main" {
@@ -414,7 +187,7 @@ func TestDynamicTargetsAutoRegistrationAndDisallowed(t *testing.T) {
 	if source, ok := wi436TargetSource(cfg, "main"); !ok || source != "configured" {
 		t.Fatalf("main source = %q (present=%t), want configured", source, ok)
 	}
-	for _, name := range []string{"integ/status", "integ/submit", "integ/watch"} {
+	for _, name := range []string{"integ/status", "integ/submit", "integ/observe"} {
 		if source, ok := wi436TargetSource(cfg, name); !ok || source != "implicit" {
 			t.Fatalf("target %q source = %q (present=%t), want implicit", name, source, ok)
 		}
@@ -438,8 +211,6 @@ func TestDynamicTargetsAutoRegistrationAndDisallowed(t *testing.T) {
 		"target": "feature/blocked", "branch": "train/feature/blocked/s1", "head": mainBase, "base": mainBase,
 		"tag": "blocked", "requested_by": "dynamic-test",
 	}), "feature/blocked", allowed)
-	wi436RequireProblemTarget(t, wi436WatchResult(f, project, "feature/blocked"), "feature/blocked", allowed)
-	wi436RequireProblemTarget(t, wi436EventsResult(f, project, "feature/blocked", 0), "feature/blocked", allowed)
 	wi436RequireProblemTarget(t, wi436PauseResult(f, project, "feature/blocked", map[string]any{"reason": "hold", "requested_by": "dynamic-test"}), "feature/blocked", allowed)
 	wi436RequireProblemTarget(t, wi436ResumeResult(f, project, "feature/blocked", map[string]any{"requested_by": "dynamic-test"}), "feature/blocked", allowed)
 	if after := len(f.GitHub().Requests()); after != requestsBefore {
@@ -498,15 +269,6 @@ func TestDynamicTargetsMaxTargets(t *testing.T) {
 	statusRes.DecodeJSON(t, &statusProblem)
 	if statusProblem.MaxTargets != 3 {
 		t.Fatalf("status conflict max_targets = %d, want 3", statusProblem.MaxTargets)
-	}
-	watchRes := wi436WatchResult(f, project, "integ/three")
-	wi436RequireProblemStatus(t, watchRes, apperr.Conflict)
-	var watchProblem struct {
-		MaxTargets int `json:"max_targets"`
-	}
-	watchRes.DecodeJSON(t, &watchProblem)
-	if watchProblem.MaxTargets != 3 {
-		t.Fatalf("watch conflict max_targets = %d, want 3", watchProblem.MaxTargets)
 	}
 	submitRes := wi436SubmitResult(f, project, map[string]any{
 		"target": "integ/three", "branch": "train/integ/three/s1", "head": segmentThree, "base": headThree,
@@ -613,9 +375,8 @@ func TestDynamicTargetsBranchRemovalLifecycle(t *testing.T) {
 		t.Fatalf("unfinished runs for temp segment before deletion = %d, want 1", got)
 	}
 
-	watch := wi436OpenWatch(t, f, project, "staging-temp")
-	if ready := wi436ReadWatchReady(t, watch, "staging-temp"); ready.Cursor < 1 {
-		t.Fatalf("staging-temp ready cursor = %d, want at least 1 after segment acceptance", ready.Cursor)
+	if cursor := f.EventCursor(project, "staging-temp"); cursor < 1 {
+		t.Fatalf("staging-temp observe cursor = %d, want at least 1 after segment acceptance", cursor)
 	}
 	if err := f.Repo(project).DeleteRemoteRef("staging-temp"); err != nil {
 		t.Fatalf("deleting remote staging-temp: %v", err)
@@ -624,8 +385,10 @@ func TestDynamicTargetsBranchRemovalLifecycle(t *testing.T) {
 		t.Fatal("remote staging-temp branch still exists after deletion")
 	}
 	wi436RequireProblemStatus(t, wi436SyncResult(f, project, "staging-temp"), apperr.NotFound)
-	wi436WatchUntilEnd(t, watch, f.wait)
-	watch.close()
+	f.WaitFor("staging-temp invalid target", func() bool {
+		exists, invalid, recordedHead := wi436TargetRecord(t, f, "staging-temp")
+		return exists && invalid && recordedHead == tempHead
+	})
 	f.WaitFor("target_missing cleanup actions", func() bool {
 		return wi436DBInt(t, f, "SELECT COUNT(*) FROM train_actions WHERE status = 'pending'") == 0
 	})
@@ -664,38 +427,12 @@ func TestDynamicTargetsBranchRemovalLifecycle(t *testing.T) {
 	if state := wi436DBString(t, f, "SELECT state FROM train_segments WHERE id = ?", tempSegment.SegmentID); state != "voided" {
 		t.Fatalf("temp segment state after deletion = %q, want voided", state)
 	}
-	foundMissing, foundVoid := false, false
-	for _, event := range wi436StoredEvents(t, f, "staging-temp") {
-		switch event.Type {
-		case "target_missing":
-			foundMissing = true
-			if event.Payload["target"] != "staging-temp" || event.Payload["last_head"] != tempHead {
-				t.Fatalf("target_missing payload = %#v, want target and last_head %s", event.Payload, tempHead)
-			}
-			if !wi436PayloadContainsInt(event.Payload, "voided_segments", tempSegment.SegmentID) {
-				t.Fatalf("target_missing voided_segments = %#v, want segment %d", event.Payload["voided_segments"], tempSegment.SegmentID)
-			}
-		case "segment_voided":
-			segmentID, _ := wi436PayloadInt(event.Payload["segment_id"])
-			if segmentID != 0 && segmentID != tempSegment.SegmentID {
-				continue
-			}
-			if event.Payload["reason"] != "target_missing" || event.Payload["next_base"] != tempHead {
-				t.Fatalf("segment_voided payload = %#v, want target_missing and next_base %s", event.Payload, tempHead)
-			}
-			foundVoid = true
-		}
-	}
-	if !foundMissing || !foundVoid {
-		t.Fatalf("stored events missing target_missing=%t segment_voided=%t", foundMissing, foundVoid)
-	}
 
 	cfg := f.Config(project)
 	if source, ok := wi436TargetSource(cfg, "staging-temp"); !ok || source != "implicit" {
 		t.Fatalf("invalid target source = %q (present=%t), want implicit", source, ok)
 	}
 	wi436RequireProblemStatus(t, wi436TargetStatusResult(f, project, "staging-temp"), apperr.NotFound)
-	wi436RequireProblemStatus(t, wi436WatchResult(f, project, "staging-temp"), apperr.NotFound)
 	wi436RequireProblemStatus(t, wi436SubmitResult(f, project, map[string]any{
 		"target": "staging-temp", "branch": "train/staging-temp/s1", "head": tempSegmentHead, "base": tempHead,
 		"tag": "missing-target", "requested_by": "dynamic-test",
@@ -736,6 +473,30 @@ func TestDynamicTargetsBranchRemovalLifecycle(t *testing.T) {
 	}
 	if source, ok := wi436TargetSource(f.Config(project), "staging-temp"); !ok || source != "implicit" {
 		t.Fatalf("recovered target source = %q (present=%t), want implicit", source, ok)
+	}
+	foundMissing, foundVoid := false, false
+	for _, event := range f.Events(project, "staging-temp", 0, 1000).Events {
+		switch event.Type {
+		case "target_missing":
+			foundMissing = true
+			if event.Target != "staging-temp" || event.LastHead != tempHead {
+				t.Fatalf("target_missing event = %+v, want target and last_head %s", event, tempHead)
+			}
+			if !slices.Contains(event.VoidedSegments, tempSegment.SegmentID) {
+				t.Fatalf("target_missing voided_segments = %v, want segment %d", event.VoidedSegments, tempSegment.SegmentID)
+			}
+		case "segment_voided":
+			if event.SegmentID != 0 && event.SegmentID != tempSegment.SegmentID {
+				continue
+			}
+			if event.Reason != "target_missing" || event.NextBase != tempHead {
+				t.Fatalf("segment_voided event = %+v, want target_missing and next_base %s", event, tempHead)
+			}
+			foundVoid = true
+		}
+	}
+	if !foundMissing || !foundVoid {
+		t.Fatalf("observed events missing target_missing=%t segment_voided=%t", foundMissing, foundVoid)
 	}
 	recoveredSegment := wi436Submit(t, f, project, map[string]any{
 		"target": "staging-temp", "branch": "train/staging-temp/s1", "head": tempSegmentHead, "base": tempHead,
@@ -829,20 +590,20 @@ func TestDynamicTargetsRecoveryFirstCall(t *testing.T) {
 		wi436RequireTargetRecovered(t, f, project, target, targetHead)
 	})
 
-	t.Run("watch", func(t *testing.T) {
+	t.Run("observe", func(t *testing.T) {
 		const project = wi436Project
 		f := start(t)
-		target := "recover-watch"
+		target := "recover-observe"
 		base := wi436RemoteHead(t, f, project, "main")
-		head, clone := wi436CreateBranchClone(t, f, project, base, target, map[string]string{"dynamic/recover-watch.txt": "watch\n"})
+		head, clone := wi436CreateBranchClone(t, f, project, base, target, map[string]string{"dynamic/recover-observe.txt": "observe\n"})
 		if status := f.Status(project, target); status.TargetHead != head {
 			t.Fatalf("registered target status = %+v, want %s", status, head)
 		}
 		wi436InvalidateTarget(t, f, project, target, head)
 		f.Repo(project).Push(clone, target)
-		watch := wi436OpenWatch(t, f, project, target)
-		wi436ReadWatchReady(t, watch, target)
-		watch.close()
+		if cursor := f.EventCursor(project, target); cursor < 0 {
+			t.Fatalf("recovered observe cursor = %d, want non-negative", cursor)
+		}
 		wi436RequireTargetRecovered(t, f, project, target, head)
 	})
 }
@@ -1066,7 +827,7 @@ func wi436ReportHTTP(t *testing.T, f *trainFixture, project, target, since, limi
 	if limit != "" {
 		query.Set("limit", limit)
 	}
-	path := "/api/v1/trains/" + wi436TargetPath(target) + "/report?" + query.Encode()
+	path := "/api/v1/trains/targets/" + wi436TargetPath(target) + "/report?" + query.Encode()
 	res := f.Request(http.MethodGet, path, nil, nil)
 	if res.Status != http.StatusOK {
 		t.Fatalf("train.report answered %d: %s", res.Status, res.Body)
@@ -1400,30 +1161,6 @@ func TestReportPerformance(t *testing.T) {
 		t.Fatalf("MCP train.report differs from HTTP report\nhttp=%+v\nmcp=%+v", httpCompare, mcpCompare)
 	}
 
-	status := f.Status(project, "main")
-	if status.Cursor <= 0 {
-		t.Fatalf("status cursor = %d, want positive", status.Cursor)
-	}
-	eventsQuery := url.Values{}
-	eventsQuery.Set("project", project)
-	eventsQuery.Set("since", strconv.FormatInt(status.Cursor, 10))
-	eventsQuery.Set("wait", "2")
-	eventsQuery.Set("limit", "10")
-	eventsStart := time.Now()
-	eventsRes := f.Request(http.MethodGet, "/api/v1/trains/main/events?"+eventsQuery.Encode(), nil, nil)
-	eventsElapsed := time.Since(eventsStart)
-	if eventsRes.Status != http.StatusOK {
-		t.Fatalf("train.events wait answered %d: %s", eventsRes.Status, eventsRes.Body)
-	}
-	var page train.EventsResponse
-	eventsRes.DecodeJSON(t, &page)
-	if len(page.Events) != 0 {
-		t.Fatalf("train.events wait returned events %+v, want empty after latest cursor", page.Events)
-	}
-	if eventsElapsed < 1500*time.Millisecond {
-		t.Fatalf("train.events wait=2 returned after %s, want at least 1.5s", eventsElapsed)
-	}
-
 	observeQuery := url.Values{}
 	observeQuery.Set("project", project)
 	trainViewRes := f.Request(http.MethodGet, "/api/v1/observe/trains/main?"+observeQuery.Encode(), nil, nil)
@@ -1483,12 +1220,6 @@ func TestReportPerformance(t *testing.T) {
 		}
 		if urgentGauge, ok := wi436MetricScalar(samples, "devflow_urgent_inserts_30d", map[string]string{"project": project, "target": "main"}); !ok || urgentGauge != 1 {
 			t.Fatalf("devflow_urgent_inserts_30d = %v (present=%t), want 1", urgentGauge, ok)
-		}
-		if count, ok := wi436MetricScalar(samples, "devflow_events_wait_seconds_count", map[string]string{"project": project, "operation": "train.events"}); !ok || count < 1 {
-			t.Fatalf("devflow_events_wait_seconds count for train.events = %v (present=%t), want >=1", count, ok)
-		}
-		if sum, ok := wi436MetricScalar(samples, "devflow_events_wait_seconds_sum", map[string]string{"project": project, "operation": "train.events"}); !ok || sum < 1.5 {
-			t.Fatalf("devflow_events_wait_seconds sum for train.events = %v (present=%t), want >=1.5", sum, ok)
 		}
 		if count, ok := wi436MetricScalar(samples, "devflow_events_wait_seconds_count", map[string]string{"project": project, "operation": "observe.changes"}); !ok || count < 1 {
 			t.Fatalf("devflow_events_wait_seconds count for observe.changes = %v (present=%t), want >=1", count, ok)

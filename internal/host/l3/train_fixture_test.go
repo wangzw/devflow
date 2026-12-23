@@ -281,14 +281,14 @@ func TestTrainFixtureProcessLifecycle(t *testing.T) {
 		if strings.HasPrefix(tool.Name, "train.") {
 			trainTools = append(trainTools, tool.Name)
 		}
-		if strings.Contains(tool.Name, "merge-train") || tool.Name == "train.watch" {
+		if strings.Contains(tool.Name, "merge-train") || tool.Name == "train.watch" || tool.Name == "train.events" {
 			t.Errorf("tools/list declared unexpected tool %q", tool.Name)
 		}
 	}
 	sort.Strings(trainTools)
 	wantTools := []string{
-		"train.accept", "train.cancel", "train.config", "train.events",
-		"train.pause", "train.report", "train.resume", "train.retry",
+		"train.accept", "train.cancel", "train.config", "train.pause",
+		"train.report", "train.resume", "train.retry", "train.segment",
 		"train.status", "train.submit", "train.sync",
 	}
 	if !slices.Equal(trainTools, wantTools) {
@@ -376,7 +376,7 @@ func TestTrainFixtureProcessLifecycle(t *testing.T) {
 		t.Errorf("status after pause = %+v, want paused hold", st.Paused)
 	}
 
-	resumePath := trainFixtureProjectPath("/api/v1/trains/main/resume", project)
+	resumePath := trainFixtureProjectPath("/api/v1/trains/targets/main/resume", project)
 	resumeRes := f.Request(http.MethodPost, resumePath, nil, map[string]any{
 		"reason":       "go",
 		"requested_by": "engineer-1",
@@ -408,7 +408,7 @@ func TestTrainFixtureProcessLifecycle(t *testing.T) {
 	f.AssertNoCredentialLeak(initializeResult, pauseResult.Body, resumeRes.Body)
 
 	fired := f.HookKillOn("GET /repos/" + project + "/git/ref/heads/main")
-	syncPath := trainFixtureProjectPath("/api/v1/trains/main/sync", project)
+	syncPath := trainFixtureProjectPath("/api/v1/trains/targets/main/sync", project)
 	_, _ = f.DoRequest(http.MethodPost, syncPath, nil, nil)
 	select {
 	case <-fired:
@@ -472,7 +472,7 @@ func TestTrainFixtureTwoProjectIsolation(t *testing.T) {
 		t.Fatalf("session-scoped train.status targets = %q/%q, want main/main", alphaStatus.Target, betaStatus.Target)
 	}
 
-	pausePath := trainFixtureProjectPath("/api/v1/trains/main/pause", alpha)
+	pausePath := trainFixtureProjectPath("/api/v1/trains/targets/main/pause", alpha)
 	pauseRes := f.Request(http.MethodPost, pausePath, nil, map[string]any{
 		"reason":       "alpha hold",
 		"requested_by": "operator",

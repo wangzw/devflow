@@ -113,7 +113,7 @@ func normalCancel(t *testing.T, f *trainFixture, id int64, reason, requestedBy s
 
 func normalReport(t *testing.T, f *trainFixture) train.ReportResponse {
 	t.Helper()
-	res := f.Request(http.MethodGet, trainFixtureProjectPath("/api/v1/trains/main/report", normalProject), nil, nil)
+	res := f.Request(http.MethodGet, trainFixtureProjectPath("/api/v1/trains/targets/main/report", normalProject), nil, nil)
 	if res.Status != http.StatusOK {
 		t.Fatalf("train.report answered %d: %s", res.Status, res.Body)
 	}
@@ -122,7 +122,7 @@ func normalReport(t *testing.T, f *trainFixture) train.ReportResponse {
 	return report
 }
 
-func normalEvents(t *testing.T, f *trainFixture) train.EventsResponse {
+func normalEvents(t *testing.T, f *trainFixture) train.EventsPage {
 	t.Helper()
 	return f.Events(normalProject, "main", 0, 1000)
 }
@@ -259,8 +259,8 @@ func TestNormalJourney(t *testing.T) {
 		if submitted1.SegmentID <= 0 || submitted1.State != "accepted" || submitted1.Position != 1 {
 			t.Fatalf("first submit = %+v, want accepted at position 1", submitted1)
 		}
-		if len(submitted1.VoidedSegments) != 0 || submitted1.Cursor <= 0 {
-			t.Fatalf("first submit voided/cursor = %+v", submitted1)
+		if len(submitted1.VoidedSegments) != 0 {
+			t.Fatalf("first submit voided_segments = %+v", submitted1)
 		}
 
 		afterFirst := normalStatus(f)
@@ -491,7 +491,7 @@ func TestNormalJourney(t *testing.T) {
 		})
 
 		retried := normalRetry(t, f, submitted.SegmentID, "engineer/session-a")
-		if retried.State != "checking" || retried.Cursor <= 0 {
+		if retried.State != "checking" {
 			t.Fatalf("step 7 retry response = %+v, want checking", retried)
 		}
 		f.WaitTrainIdle()

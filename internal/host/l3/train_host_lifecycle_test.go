@@ -638,7 +638,7 @@ func TestTrainHostDaemonManagedAndLayout(t *testing.T) {
 	f.Start()
 	f.Register(wi445Alpha, wi445Target)
 	f.SyncTrain(wi445Alpha, wi445Target)
-	pauseRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/main/pause", wi445Alpha), nil, map[string]any{
+	pauseRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/targets/main/pause", wi445Alpha), nil, map[string]any{
 		"reason":       "layout hold",
 		"requested_by": "operator-445",
 	})
@@ -648,7 +648,7 @@ func TestTrainHostDaemonManagedAndLayout(t *testing.T) {
 	f.WaitForEvent(wi445Alpha, wi445Target, func(event testkit.Event) bool {
 		return event.Type == "target_paused" && event.Reason == "layout hold"
 	})
-	resumeRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/main/resume", wi445Alpha), nil, map[string]any{
+	resumeRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/targets/main/resume", wi445Alpha), nil, map[string]any{
 		"reason":       "layout go",
 		"requested_by": "operator-445",
 	})
@@ -790,7 +790,7 @@ func TestTrainHostLockAndMigrate(t *testing.T) {
 	firstLock := f.waitStartupLock(t, first.cmd.Process.Pid)
 	f.Register(wi445Alpha, wi445Target)
 	f.SyncTrain(wi445Alpha, wi445Target)
-	pausePath := trainFixtureProjectPath("/api/v1/trains/main/pause", wi445Alpha)
+	pausePath := trainFixtureProjectPath("/api/v1/trains/targets/main/pause", wi445Alpha)
 	pauseRes := f.Request(http.MethodPost, pausePath, nil, map[string]any{
 		"reason":       "lock hold",
 		"requested_by": "operator-445",
@@ -868,7 +868,7 @@ func TestTrainHostLockAndMigrate(t *testing.T) {
 	if status := f.Status(wi445Alpha, wi445Target); !status.Paused.Paused || status.Paused.Reason != "lock hold" {
 		t.Errorf("status after restart = %+v, want paused lock hold persisted", status.Paused)
 	}
-	resumeRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/main/resume", wi445Alpha), nil, map[string]any{
+	resumeRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/targets/main/resume", wi445Alpha), nil, map[string]any{
 		"reason":       "lock clear",
 		"requested_by": "operator-445",
 	})
@@ -1141,7 +1141,7 @@ func TestTrainHostGracefulShutdownAndSecondSignal(t *testing.T) {
 		}
 		resultCh := make(chan wi445SyncOutcome, 1)
 		go func() {
-			res, err := f.DoRequest(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/main/sync", wi445Alpha), nil, nil)
+			res, err := f.DoRequest(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/targets/main/sync", wi445Alpha), nil, nil)
 			resultCh <- wi445SyncOutcome{res: res, err: err}
 		}()
 		select {
@@ -1223,7 +1223,7 @@ func TestTrainHostGracefulShutdownAndSecondSignal(t *testing.T) {
 		})
 		resultCh := make(chan error, 1)
 		go func() {
-			_, err := f.DoRequest(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/main/sync", wi445Alpha), nil, nil)
+			_, err := f.DoRequest(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/targets/main/sync", wi445Alpha), nil, nil)
 			resultCh <- err
 		}()
 		select {
@@ -1350,7 +1350,7 @@ func TestTrainProjectIsolation(t *testing.T) {
 		}
 	}
 
-	pausePath := trainFixtureProjectPath("/api/v1/trains/main/pause", wi445Alpha)
+	pausePath := trainFixtureProjectPath("/api/v1/trains/targets/main/pause", wi445Alpha)
 	pauseRes := f.Request(http.MethodPost, pausePath, nil, map[string]any{
 		"reason": "alpha hold", "requested_by": "tester-alpha",
 	})
@@ -1369,7 +1369,7 @@ func TestTrainProjectIsolation(t *testing.T) {
 		t.Errorf("beta paused after alpha pause = %+v, want false", st.Paused)
 	}
 
-	pauseBetaRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/main/pause", wi445Beta), nil, map[string]any{
+	pauseBetaRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/targets/main/pause", wi445Beta), nil, map[string]any{
 		"reason": "beta hold", "requested_by": "tester-beta",
 	})
 	if pauseBetaRes.Status != http.StatusOK {
@@ -1427,7 +1427,7 @@ func TestTrainProjectIsolation(t *testing.T) {
 		}
 	}
 
-	resumeAlphaRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/main/resume", wi445Alpha), nil, map[string]any{
+	resumeAlphaRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/targets/main/resume", wi445Alpha), nil, map[string]any{
 		"reason": "alpha go", "requested_by": "tester-alpha",
 	})
 	if resumeAlphaRes.Status != http.StatusOK {
@@ -1459,7 +1459,7 @@ func TestTrainProjectIsolation(t *testing.T) {
 		t.Errorf("beta resumed event reasons after alpha resume = %v, want none", got)
 	}
 
-	resumeBetaRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/main/resume", wi445Beta), nil, map[string]any{
+	resumeBetaRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/targets/main/resume", wi445Beta), nil, map[string]any{
 		"reason": "beta go", "requested_by": "tester-beta",
 	})
 	if resumeBetaRes.Status != http.StatusOK {
@@ -1509,8 +1509,8 @@ func TestTrainProjectIsolation(t *testing.T) {
 	wi445AssertEventsOnly(t, f.Events(wi445Alpha, wi445Target, 0, 1000).Events, alphaSubmitted.SegmentID, betaSubmitted.SegmentID)
 	wi445AssertEventsOnly(t, f.Events(wi445Beta, wi445Target, 0, 1000).Events, betaSubmitted.SegmentID, alphaSubmitted.SegmentID)
 
-	missingPausePath := "/api/v1/trains/main/pause"
-	missingResumePath := "/api/v1/trains/main/resume"
+	missingPausePath := "/api/v1/trains/targets/main/pause"
+	missingResumePath := "/api/v1/trains/targets/main/resume"
 	pauseBody := map[string]any{"reason": "scope check", "requested_by": "operator-445"}
 	wi445RequireAppProblem(t, f.Request(http.MethodPost, missingPausePath, nil, pauseBody), apperr.InvalidArgument)
 	wi445RequireAppProblem(t, f.Request(http.MethodPost, trainFixtureProjectPath(missingPausePath, "acme/unknown"), nil, pauseBody), apperr.NotFound)
@@ -1614,8 +1614,8 @@ func TestTrainProjectIsolation(t *testing.T) {
 	if landed := wi445FindEvents(betaEvents, "segment_landed"); len(landed) != 1 || landed[0].SegmentID != betaSubmitted.SegmentID || landed[0].Head != betaHead {
 		t.Errorf("beta landed events = %+v, want one for %d head %s", landed, betaSubmitted.SegmentID, betaHead)
 	}
-	alphaReport := f.Request(http.MethodGet, trainFixtureProjectPath("/api/v1/trains/main/report", wi445Alpha), nil, nil)
-	betaReport := f.Request(http.MethodGet, trainFixtureProjectPath("/api/v1/trains/main/report", wi445Beta), nil, nil)
+	alphaReport := f.Request(http.MethodGet, trainFixtureProjectPath("/api/v1/trains/targets/main/report", wi445Alpha), nil, nil)
+	betaReport := f.Request(http.MethodGet, trainFixtureProjectPath("/api/v1/trains/targets/main/report", wi445Beta), nil, nil)
 	for _, item := range []struct {
 		project string
 		res     trainFixtureResponse

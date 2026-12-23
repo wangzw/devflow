@@ -54,6 +54,7 @@ func TestExternalChangeVoidsOpenSegments(t *testing.T) {
 	wi435Sync(t, f)
 
 	snapshot := wi435Status(t, f)
+	snapshotCursor := f.EventCursor(wi435Project, wi435Target)
 	if snapshot.TargetHead != externalHead || snapshot.NextBase != externalHead || snapshot.Broken != nil || len(snapshot.Segments) != 0 {
 		t.Fatalf("status after external change = target_head %q next_base %q broken=%+v segments=%d, want new head %s and empty queue",
 			snapshot.TargetHead, snapshot.NextBase, snapshot.Broken, len(snapshot.Segments), externalHead)
@@ -83,8 +84,8 @@ func TestExternalChangeVoidsOpenSegments(t *testing.T) {
 			t.Fatalf("event %d = %+v, want %s for main schema 1", i, events[i], wantType)
 		}
 	}
-	if page.NextCursor != events[len(events)-1].ID || page.NextCursor != snapshot.Cursor {
-		t.Fatalf("next_cursor = %d snapshot cursor = %d last event = %d", page.NextCursor, snapshot.Cursor, events[len(events)-1].ID)
+	if page.NextCursor != events[len(events)-1].ID || page.NextCursor != snapshotCursor {
+		t.Fatalf("next_cursor = %d snapshot cursor = %d last event = %d", page.NextCursor, snapshotCursor, events[len(events)-1].ID)
 	}
 	for i, id := range []int64{1, 2} {
 		event := events[2+i]
@@ -226,7 +227,7 @@ func TestNonFastForwardLandingConflictReconciles(t *testing.T) {
 
 	resultCh := make(chan wi435SyncResult, 1)
 	go func() {
-		res, err := f.DoRequest(http.MethodPost, wi435Path("/api/v1/trains/main/sync"), nil, nil)
+		res, err := f.DoRequest(http.MethodPost, wi435Path("/api/v1/trains/targets/main/sync"), nil, nil)
 		resultCh <- wi435SyncResult{status: res.Status, body: res.Body, err: err}
 	}()
 	select {
@@ -478,17 +479,19 @@ func TestUrgentInsertionAndBreakageLifecycle(t *testing.T) {
 	openedSince := opened.Since
 
 	beforeReject := wi435Status(t, f)
+	beforeRejectCursor := f.EventCursor(wi435Project, wi435Target)
 	res := wi435Do(t, f, http.MethodPost, "/api/v1/trains/submit", wi435SubmitBodyFor(branch5, head5, head4, "rejected-normal", "engineer/session-e"))
 	rejected := wi435RequireProblem(t, res, apperr.InvalidState)
 	if rejected["title"] != "target is broken" {
 		t.Fatalf("normal submit during breakage = %v, want broken target refusal", rejected)
 	}
 	afterReject := wi435Status(t, f)
-	if afterReject.Cursor != beforeReject.Cursor || len(afterReject.Segments) != 4 {
+	if f.EventCursor(wi435Project, wi435Target) != beforeRejectCursor || len(afterReject.Segments) != 4 {
 		t.Fatalf("normal rejection changed state: before=%+v after=%+v", beforeReject, afterReject)
 	}
 
 	beforeInsert := wi435Status(t, f)
+	beforeInsertCursor := f.EventCursor(wi435Project, wi435Target)
 	res = wi435Do(t, f, http.MethodPost, "/api/v1/trains/submit", wi435SubmitBody{
 		Target: wi435Target, Branch: branch5, Head: head5, Base: head5, Mode: "urgent",
 		Reason: "wrong insert point", Tag: "bad-urgent", RequestedBy: "engineer/session-urgent",
@@ -504,7 +507,7 @@ func TestUrgentInsertionAndBreakageLifecycle(t *testing.T) {
 	if got := wi435DocStringList(t, badInsert, "insert_points"); !slices.Equal(got, wantInsertPoints) {
 		t.Fatalf("insert_points = %v, want %v", got, wantInsertPoints)
 	}
-	if afterBad := wi435Status(t, f); afterBad.Cursor != beforeInsert.Cursor || len(afterBad.Segments) != 4 {
+	if afterBad := wi435Status(t, f); f.EventCursor(wi435Project, wi435Target) != beforeInsertCursor || len(afterBad.Segments) != 4 {
 		t.Fatalf("invalid urgent submit changed state: before=%+v after=%+v", beforeInsert, afterBad)
 	}
 
@@ -518,7 +521,7 @@ func TestUrgentInsertionAndBreakageLifecycle(t *testing.T) {
 	})
 
 	const urgentReason = "urgent fix for broken target"
-	beforeInsertCursor := wi435Status(t, f).Cursor
+	beforeInsertCursor = f.EventCursor(wi435Project, wi435Target)
 	inserted := wi435Submit(t, f, wi435SubmitBody{
 		Target: wi435Target, Branch: fixBranch, Head: fixHead, Base: head1, Tag: "urgent-fix",
 		RequestedBy: "engineer/session-urgent", Mode: "urgent", Reason: urgentReason,
@@ -526,13 +529,14 @@ func TestUrgentInsertionAndBreakageLifecycle(t *testing.T) {
 	if inserted.SegmentID != 5 || inserted.State != "accepted" || inserted.Position != 2 || !slices.Equal(inserted.VoidedSegments, []int64{2, 3, 4}) {
 		t.Fatalf("urgent submit response = %+v, want segment 5 accepted at position 2 voiding 2,3,4", inserted)
 	}
-	if inserted.Cursor <= beforeInsertCursor {
-		t.Fatalf("urgent submit cursor = %d, want greater than %d", inserted.Cursor, beforeInsertCursor)
+	afterInsertCursor := f.EventCursor(wi435Project, wi435Target)
+	if afterInsertCursor <= beforeInsertCursor {
+		t.Fatalf("urgent submit cursor = %d, want greater than %d", afterInsertCursor, beforeInsertCursor)
 	}
 
 	insertPage := wi435Events(t, f, beforeInsertCursor, 1000)
-	if insertPage.HasMore || insertPage.NextCursor != inserted.Cursor || len(insertPage.Events) != 4 {
-		t.Fatalf("urgent insert events: len=%d next_cursor=%d has_more=%v, want 4 events ending at %d", len(insertPage.Events), insertPage.NextCursor, insertPage.HasMore, inserted.Cursor)
+	if insertPage.HasMore || insertPage.NextCursor != afterInsertCursor || len(insertPage.Events) != 4 {
+		t.Fatalf("urgent insert events: len=%d next_cursor=%d has_more=%v, want 4 events ending at %d", len(insertPage.Events), insertPage.NextCursor, insertPage.HasMore, afterInsertCursor)
 	}
 	wantVoided := []int64{2, 3, 4}
 	wantVoidBranches := []string{branch2, branch3, branch4}
@@ -799,7 +803,7 @@ func TestUrgentInsertAtTargetHeadVoidsOpenQueue(t *testing.T) {
 	urgentHead := urgentSession.commit(urgentBranch, map[string]string{"urgent/head-urgent.txt": "urgent\n"})
 	urgentSession.push(urgentBranch)
 	const urgentReason = "urgent insert at target head"
-	beforeInsert := wi435Status(t, f)
+	beforeInsertCursor := f.EventCursor(wi435Project, wi435Target)
 	inserted := wi435Submit(t, f, wi435SubmitBody{
 		Target: wi435Target, Branch: urgentBranch, Head: urgentHead, Base: base, Mode: "urgent",
 		Reason: urgentReason, Tag: "head-urgent", RequestedBy: "engineer/session-urgent",
@@ -808,8 +812,9 @@ func TestUrgentInsertAtTargetHeadVoidsOpenQueue(t *testing.T) {
 	if inserted.SegmentID != 4 || inserted.State != "accepted" || inserted.Position != 1 || !slices.Equal(inserted.VoidedSegments, wantVoided) {
 		t.Fatalf("urgent submit response = %+v, want segment 4 accepted at position 1 voiding %v", inserted, wantVoided)
 	}
-	if inserted.Cursor <= beforeInsert.Cursor {
-		t.Fatalf("urgent submit cursor = %d, want greater than %d", inserted.Cursor, beforeInsert.Cursor)
+	afterInsertCursor := f.EventCursor(wi435Project, wi435Target)
+	if afterInsertCursor <= beforeInsertCursor {
+		t.Fatalf("urgent submit cursor = %d, want greater than %d", afterInsertCursor, beforeInsertCursor)
 	}
 	afterInsert := wi435Status(t, f)
 	if afterInsert.TargetHead != base || afterInsert.NextBase != urgentHead || len(afterInsert.Segments) != 1 {
@@ -819,9 +824,9 @@ func TestUrgentInsertAtTargetHeadVoidsOpenQueue(t *testing.T) {
 		t.Fatalf("status after urgent insert segment = %+v, want accepted or checking segment 4", afterInsert.Segments[0])
 	}
 
-	insertPage := wi435Events(t, f, beforeInsert.Cursor, 1000)
-	if insertPage.HasMore || insertPage.NextCursor != inserted.Cursor || len(insertPage.Events) != 4 {
-		t.Fatalf("urgent insert events: len=%d next_cursor=%d has_more=%v, want 4 events ending at %d", len(insertPage.Events), insertPage.NextCursor, insertPage.HasMore, inserted.Cursor)
+	insertPage := wi435Events(t, f, beforeInsertCursor, 1000)
+	if insertPage.HasMore || insertPage.NextCursor != afterInsertCursor || len(insertPage.Events) != 4 {
+		t.Fatalf("urgent insert events: len=%d next_cursor=%d has_more=%v, want 4 events ending at %d", len(insertPage.Events), insertPage.NextCursor, insertPage.HasMore, afterInsertCursor)
 	}
 	wantBranches := []string{branch1, branch2, branch3}
 	wantHeads := []string{head1, head2, head3}

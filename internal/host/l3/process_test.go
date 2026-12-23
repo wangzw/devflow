@@ -1034,7 +1034,7 @@ func TestProcessDefaultTrainObserveStartup(t *testing.T) {
 			{path: "/api/v1/observe/trains?project=example/app", wantStatus: http.StatusOK, wantSchema: "devflow.observe.fleet/v1"},
 			{path: "/api/v1/observe/report?project=example/app", wantStatus: http.StatusOK, wantSchema: "devflow.observe.report/v1"},
 			{path: "/api/v1/observe/metrics?project=example/app", wantStatus: http.StatusNotFound},
-			{path: "/api/v1/trains/main/status?project=example/app", wantStatus: http.StatusOK},
+			{path: "/api/v1/trains/targets/main/status?project=example/app", wantStatus: http.StatusOK},
 			{path: "/api/v1/dashboard", wantStatus: http.StatusOK},
 			{path: "/", wantStatus: http.StatusOK},
 		} {
