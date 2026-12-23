@@ -7,10 +7,14 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/session"
 )
 
 type eventBatch struct {
-	drafts []EventDraft
+	drafts          []EventDraft
+	actorSessionID  session.SessionID
+	recheckCapacity bool
 }
 
 // Add appends d to the batch.
