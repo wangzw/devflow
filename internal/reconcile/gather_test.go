@@ -130,6 +130,8 @@ func TestGatherFields(t *testing.T) {
 
 	now := time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)
 	db, led, ext, svc := newGatherService(t, now)
+	reader := &fakeTargetUnavailableReader{}
+	svc.targetUnavailable = reader
 	project := external.Project{ID: 1, Name: "example/app", Target: "main", Baseline: "base", RegisteredAt: now.Add(-48 * time.Hour)}
 	otherProject := external.Project{ID: 2, Name: "example/lib", Target: "main", RegisteredAt: now.Add(-24 * time.Hour)}
 	thirdProject := external.Project{ID: 3, Name: "example/tool", Target: "main", RegisteredAt: now.Add(-24 * time.Hour)}
@@ -454,6 +456,12 @@ func TestGatherFields(t *testing.T) {
 	}
 	if in.Reach != nil {
 		t.Errorf("Reach = %v, want nil", in.Reach)
+	}
+	if len(in.TargetUnavailable) != 0 {
+		t.Errorf("TargetUnavailable = %+v, want empty without Approved or Unboarded timing rules", in.TargetUnavailable)
+	}
+	if calls := reader.callList(); len(calls) != 0 {
+		t.Errorf("TargetUnavailable calls = %+v, want none without Approved or Unboarded timing rules", calls)
 	}
 
 	listCalls := gatherCallsByMethod(led.calls, "List")
