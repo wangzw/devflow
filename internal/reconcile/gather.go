@@ -88,8 +88,8 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 				in.UnitOf[commit.Commit] = unit
 			}
 		}
-		if err := s.gatherTargetUnavailable(tx, &in); err != nil {
-			return gatherFail("target unavailable", err)
+		if gatherErr := s.gatherTargetUnavailable(tx, &in); gatherErr != nil {
+			return gatherFail("target unavailable", gatherErr)
 		}
 	}
 

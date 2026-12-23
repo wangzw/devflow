@@ -259,8 +259,8 @@ func TestTargetUnavailableReaderCallerTransactionAndReadOnly(t *testing.T) {
 	unavailableReadRequireIntervals(t, got, err, []TargetUnavailableInterval{
 		{Condition: TargetUnavailableBroken, Start: insertedStart},
 	})
-	if err := tx.Rollback().Error; err != nil {
-		t.Fatalf("rolling back caller transaction: %v", err)
+	if rollbackErr := tx.Rollback().Error; rollbackErr != nil {
+		t.Fatalf("rolling back caller transaction: %v", rollbackErr)
 	}
 	manager.db = handle
 
@@ -268,8 +268,8 @@ func TestTargetUnavailableReaderCallerTransactionAndReadOnly(t *testing.T) {
 	unavailableReadRequireEmpty(t, got, err)
 	for _, table := range []string{"train_target_unavailable", "train_events", "train_actions"} {
 		var count int64
-		if err := handle.Table(table).Count(&count).Error; err != nil {
-			t.Fatalf("counting %s: %v", table, err)
+		if countErr := handle.Table(table).Count(&count).Error; countErr != nil {
+			t.Fatalf("counting %s: %v", table, countErr)
 		}
 		if count != 0 {
 			t.Errorf("%s rows = %d, want 0", table, count)
