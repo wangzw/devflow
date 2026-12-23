@@ -1895,10 +1895,11 @@ func TestCommentIncompleteRoundWithoutLatestKeepsPosition(t *testing.T) {
 
 	f := newCommentFixture(t)
 	f.addIssue(1)
-	f.clock.Advance(2 * time.Minute)
+	f.clock.Advance(8 * time.Minute)
 	f.addComment(1, "pending")
-	since := commentStart.Add(10 * time.Minute)
-	baseline := commentStart.Add(2 * time.Minute)
+	// since is below roundStart-overlap, so a complete round would advance it.
+	since := commentStart.Add(time.Minute)
+	baseline := commentStart.Add(time.Minute)
 	snapshotWrite(t, f.m, f.id, func(w *snapshotWriter) error {
 		if err := w.SetPosition(commentsSinceKey, since.Format(time.RFC3339)); err != nil {
 			return err
