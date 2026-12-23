@@ -50,11 +50,18 @@ func segmentBlockedRecord(t *testing.T, env *tickTestEnv, claim landingClaim, pu
 	return landingRecordWithLock(t, actor, claim, pushErr)
 }
 
+// TestSegmentBlocked verifies branch-protected landing rejection appends one
+// deduplicated segment_blocked event per passed episode and keeps status detail.
 func TestSegmentBlocked(t *testing.T) {
 	t.Run("first rejection appends event and unifies detail", func(t *testing.T) {
 		env := newTickTestEnv(t)
 		env.svc.statusSource = &serviceStatusSource{svc: env.svc}
 		actor, claim, seg := landingClaimFresh(t, env, nil)
+		sessionID := int64(42)
+		seg.SessionID = &sessionID
+		if err := env.svc.store.updateSegment(env.db, seg); err != nil {
+			t.Fatalf("setting segment session: %v", err)
+		}
 		const message = `Required status check "ci/test" is failing.`
 		err := landingRecordWithLock(t, actor, claim, &github.Error{Kind: github.BranchProtected, Status: 422, Message: message})
 		tickTestRequireProblem(t, err, http.StatusConflict, apperr.BranchProtected)
@@ -83,6 +90,16 @@ func TestSegmentBlocked(t *testing.T) {
 		rows := segmentBlockedRows(t, env, "main")
 		if len(rows) != 1 || rows[0].Target != "main" || !rows[0].At.Equal(tickTestBase) {
 			t.Fatalf("segment_blocked rows = %+v, want one row for main at %v", rows, tickTestBase)
+		}
+		if rows[0].SegmentBranch != seg.Branch || rows[0].SegmentHead != seg.Head {
+			t.Errorf("segment_blocked internal columns = (%q, %q), want (%q, %q)",
+				rows[0].SegmentBranch, rows[0].SegmentHead, seg.Branch, seg.Head)
+		}
+		if rows[0].SegmentSessionID == nil || *rows[0].SegmentSessionID != sessionID {
+			t.Errorf("segment_blocked segment_session_id = %v, want %d", rows[0].SegmentSessionID, sessionID)
+		}
+		if rows[0].ActorSessionID != nil {
+			t.Errorf("segment_blocked actor_session_id = %d, want NULL on service path", *rows[0].ActorSessionID)
 		}
 		payload := segmentBlockedPayloadFor(t, rows[0])
 		if payload.Target != "main" || payload.SchemaVersion != storeEventSchemaVersion || payload.SegmentID != seg.ID ||
@@ -364,6 +381,94 @@ func TestSegmentBlocked(t *testing.T) {
 		}
 		if count != 0 {
 			t.Errorf("segment_blocked count = %d, want 0 for non-landing branch-protected", count)
+		}
+	})
+
+	t.Run("cleanup past retention keeps dedupe evidence for repeated rejection", func(t *testing.T) {
+		env := newTickTestEnv(t)
+		env.svc.statusSource = &serviceStatusSource{svc: env.svc}
+		env.svc.cfg.HistoryRetention = 30 * 24 * time.Hour
+		env.svc.cfg.EventRetention = 45 * 24 * time.Hour
+		actor, claim, seg := landingClaimFresh(t, env, nil)
+		err := landingRecordWithLock(t, actor, claim, &github.Error{Kind: github.BranchProtected, Status: 422, Message: "first message"})
+		tickTestRequireProblem(t, err, http.StatusConflict, apperr.BranchProtected)
+		if _, pauseErr := env.svc.Pause(context.Background(), PauseRequest{Target: "main", Reason: "maintenance", RequestedBy: "ops"}); pauseErr != nil {
+			t.Fatalf("Pause: %v", pauseErr)
+		}
+
+		env.clk.Advance(31 * 24 * time.Hour)
+		loop := newCleanupLoop(env.svc)
+		stats, err := loop.runRound(context.Background())
+		if err != nil {
+			t.Fatalf("runRound: %v", err)
+		}
+		if stats.actions != 0 {
+			t.Errorf("cleanup deleted %d actions, want 0 while preserved action awaited segment end", stats.actions)
+		}
+		preserved := env.loadAction(claim.ActionID)
+		if preserved.Status != string(actionFailed) {
+			t.Fatalf("preserved land action = %+v, want failed", preserved)
+		}
+		status, statusErr := env.svc.Status(context.Background(), StatusRequest{Target: "main"})
+		if statusErr != nil {
+			t.Fatalf("Status after cleanup: %v", statusErr)
+		}
+		if len(status.Segments) != 1 || status.Segments[0].BlockedBy != "branch_protected" ||
+			status.Segments[0].BlockedDetail == nil || *status.Segments[0].BlockedDetail != "first message" {
+			t.Errorf("status segments after cleanup = %+v, want branch_protected with first message", status.Segments)
+		}
+
+		if _, resumeErr := env.svc.Resume(context.Background(), ResumeRequest{Target: "main", Reason: "maintenance", RequestedBy: "ops"}); resumeErr != nil {
+			t.Fatalf("Resume: %v", resumeErr)
+		}
+		second := segmentBlockedClaimAgain(t, env)
+		if second.SegmentID != seg.ID {
+			t.Fatalf("second claim segment = %d, want %d", second.SegmentID, seg.ID)
+		}
+		err = segmentBlockedRecord(t, env, second, &github.Error{Kind: github.BranchProtected, Status: 422, Message: "second message"})
+		tickTestRequireProblem(t, err, http.StatusConflict, apperr.BranchProtected)
+
+		rows := segmentBlockedRows(t, env, "main")
+		if len(rows) != 1 {
+			t.Fatalf("segment_blocked rows = %+v, want only the first rejection after cleanup", rows)
+		}
+		if payload := segmentBlockedPayloadFor(t, rows[0]); payload.SegmentID != seg.ID || payload.Detail != "first message" {
+			t.Errorf("segment_blocked payload = %+v, want first message for segment %d", payload, seg.ID)
+		}
+		status, statusErr = env.svc.Status(context.Background(), StatusRequest{Target: "main"})
+		if statusErr != nil {
+			t.Fatalf("Status after repeated rejection: %v", statusErr)
+		}
+		if len(status.Segments) != 1 || status.Segments[0].BlockedBy != "branch_protected" ||
+			status.Segments[0].BlockedDetail == nil || *status.Segments[0].BlockedDetail != "second message" {
+			t.Errorf("status segments after repeated rejection = %+v, want branch_protected with second message", status.Segments)
+		}
+	})
+
+	t.Run("cleanup removes preserved branch-protected action after segment ends", func(t *testing.T) {
+		env := newTickTestEnv(t)
+		env.svc.cfg.HistoryRetention = 30 * 24 * time.Hour
+		env.svc.cfg.EventRetention = 45 * 24 * time.Hour
+		actor, claim, seg := landingClaimFresh(t, env, nil)
+		err := landingRecordWithLock(t, actor, claim, &github.Error{Kind: github.BranchProtected, Status: 422, Message: "first message"})
+		tickTestRequireProblem(t, err, http.StatusConflict, apperr.BranchProtected)
+		env.clk.Advance(31 * 24 * time.Hour)
+
+		loop := newCleanupLoop(env.svc)
+		if _, err := loop.runRound(context.Background()); err != nil {
+			t.Fatalf("first runRound: %v", err)
+		}
+		env.loadAction(claim.ActionID)
+		if _, cancelErr := env.svc.Cancel(context.Background(), CancelRequest{ID: seg.ID, Reason: "rebuild", RequestedBy: "ops"}); cancelErr != nil {
+			t.Fatalf("Cancel: %v", cancelErr)
+		}
+		if _, err := loop.runRound(context.Background()); err != nil {
+			t.Fatalf("second runRound: %v", err)
+		}
+		for _, action := range env.actions("main") {
+			if action.ID == claim.ActionID {
+				t.Errorf("preserved branch-protected action %d still present after segment ended", claim.ActionID)
+			}
 		}
 	})
 
