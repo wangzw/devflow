@@ -322,9 +322,17 @@ jobs:
         run: make check-go-scenarios
 
   go-test-l2:
-    name: go-test-l2
+    name: go-test-l2 (${{ matrix.target }})
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - check-go-l2-dashboard-1
+          - check-go-l2-dashboard-2
+          - check-go-l2-train
+          - check-go-l2-rest
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -362,8 +370,8 @@ jobs:
             go-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
             go-build-${{ runner.os }}-
 
-      - name: Run make check-go-l2
-        run: make check-go-l2
+      - name: Run make ${{ matrix.target }}
+        run: make ${{ matrix.target }}
 
   go-test-l3:
     name: go-test-l3 (${{ matrix.target }})

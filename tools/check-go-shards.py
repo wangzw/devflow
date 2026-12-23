@@ -19,10 +19,50 @@ SHARD_JOB_TIMEOUT = "10"
 # (label, package, shard targets ordered as reported)
 SHARDED_PACKAGES = [
     ("L3", "./internal/host/l3", ["check-go-l3-1", "check-go-l3-2"]),
+    (
+        "dashboard",
+        "./internal/testkit/l2/dashboard",
+        ["check-go-l2-dashboard-1", "check-go-l2-dashboard-2"],
+    ),
 ]
 FULL_PACKAGE_TARGETS = {
     "./internal/host/l3": "check-go-l3",
 }
+L2_FULL_TARGET = "check-go-l2"
+L2_FULL_PACKAGES = [
+    "./internal/testkit",
+    "./internal/testkit/l2/...",
+    "./internal/testkit/sandbox",
+    "./internal/testkit/dbtest",
+    "./internal/testkit/fakegithub",
+    "./internal/testkit/testclock",
+    "./internal/testkit/evals/...",
+]
+L2_DASHBOARD_PACKAGE = "./internal/testkit/l2/dashboard"
+L2_TRAIN_TARGET = "check-go-l2-train"
+L2_TRAIN_PACKAGE = "./internal/testkit/l2/train"
+L2_REST_TARGET = "check-go-l2-rest"
+L2_REST_PACKAGES = [
+    "./internal/testkit",
+    "./internal/testkit/l2/contract",
+    "./internal/testkit/l2/notices",
+    "./internal/testkit/l2/observe",
+    "./internal/testkit/l2/query",
+    "./internal/testkit/l2/session",
+    "./internal/testkit/l2/stats",
+    "./internal/testkit/l2/telemetry",
+    "./internal/testkit/sandbox",
+    "./internal/testkit/dbtest",
+    "./internal/testkit/fakegithub",
+    "./internal/testkit/testclock",
+    "./internal/testkit/evals/...",
+]
+L2_MATRIX_TARGETS = [
+    "check-go-l2-dashboard-1",
+    "check-go-l2-dashboard-2",
+    "check-go-l2-train",
+    "check-go-l2-rest",
+]
 SERVICES_PACKAGES = [
     "./cmd/devflow",
     "./internal/apperr",
@@ -58,7 +98,7 @@ EXPECTED_JOB_TIMEOUTS = {
     "go-test-external": 6,
     "go-test-ledger": 5,
     "go-test-scenarios": 7,
-    "go-test-l2": 15,
+    "go-test-l2": 10,
     "go-test-l3": 10,
     "go-test-services": 10,
     "go-test-observe": 9,
@@ -242,6 +282,25 @@ def discover_tests(root, package):
     return tests
 
 
+def go_list_packages(root, patterns, context):
+    completed = subprocess.run(
+        ["go", "-C", str(root), "list", *patterns],
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode != 0:
+        raise GuardError(
+            f"go list failed for {context}: {completed.stderr.strip() or completed.stdout.strip()}"
+        )
+    packages = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+    require(packages, f"{context}: go list returned no packages")
+    require(
+        len(packages) == len(set(packages)),
+        f"{context}: go list returned duplicate packages: {', '.join(sorted(packages))}",
+    )
+    return set(packages)
+
+
 def check_no_relaxed_timeout(recipe, target):
     for tokens in parse_recipe(recipe, target):
         for token in tokens:
@@ -310,16 +369,20 @@ def check_shards(root, make_lines):
     return summaries
 
 
-def check_targets(make_lines):
-    require(
-        "check-go-l3" in makefile_phony(make_lines),
-        "Makefile: .PHONY must include check-go-l3",
-    )
-    for target in ("check-go-l3-1", "check-go-l3-2"):
-        require(
-            target in makefile_phony(make_lines),
-            f"Makefile: .PHONY must include {target}",
-        )
+def check_targets(root, make_lines):
+    summaries = []
+    phony = makefile_phony(make_lines)
+    for target in (
+        "check-go-l2",
+        "check-go-l2-dashboard-1",
+        "check-go-l2-dashboard-2",
+        "check-go-l2-train",
+        "check-go-l2-rest",
+        "check-go-l3",
+        "check-go-l3-1",
+        "check-go-l3-2",
+    ):
+        require(target in phony, f"Makefile: .PHONY must include {target}")
 
     for package, target in FULL_PACKAGE_TARGETS.items():
         recipe = makefile_recipe(make_lines, target)
@@ -337,6 +400,77 @@ def check_targets(make_lines):
             parsed["packages"] == [package],
             f"{target}: expected only package {package}, found {parsed['packages']!r}",
         )
+
+    l2_recipe = makefile_recipe(make_lines, L2_FULL_TARGET)
+    check_no_relaxed_timeout(l2_recipe, L2_FULL_TARGET)
+    l2_args = single_go_test(l2_recipe, L2_FULL_TARGET)
+    l2 = parse_go_test_args(l2_args, L2_FULL_TARGET)
+    require(l2["race"], f"{L2_FULL_TARGET}: missing -race")
+    require(l2["count"] == "1", f"{L2_FULL_TARGET}: expected -count=1")
+    require(
+        l2["timeout"] is None,
+        f"{L2_FULL_TARGET}: full target must keep Go's default timeout, found {l2['timeout']!r}",
+    )
+    require(not l2["runs"], f"{L2_FULL_TARGET}: full target must not use -run")
+    require(
+        sorted(l2["packages"]) == sorted(L2_FULL_PACKAGES),
+        f"{L2_FULL_TARGET}: package list changed from expected base list: "
+        + ", ".join(l2["packages"]),
+    )
+
+    rest_recipe = makefile_recipe(make_lines, L2_REST_TARGET)
+    check_no_relaxed_timeout(rest_recipe, L2_REST_TARGET)
+    rest_args = single_go_test(rest_recipe, L2_REST_TARGET)
+    rest = parse_go_test_args(rest_args, L2_REST_TARGET)
+    check_common_flags(rest, L2_REST_TARGET, SHARD_GO_TIMEOUT)
+    require(not rest["runs"], f"{L2_REST_TARGET}: must not use -run")
+    require(
+        sorted(rest["packages"]) == sorted(L2_REST_PACKAGES),
+        f"{L2_REST_TARGET}: package list changed from expected explicit rest list: "
+        + ", ".join(rest["packages"]),
+    )
+    require(
+        "./internal/testkit/l2/..." not in rest["packages"],
+        f"{L2_REST_TARGET}: must not include ./internal/testkit/l2/...",
+    )
+    require(
+        L2_DASHBOARD_PACKAGE not in rest["packages"]
+        and L2_TRAIN_PACKAGE not in rest["packages"],
+        f"{L2_REST_TARGET}: must exclude dashboard and train packages",
+    )
+
+    full_packages = go_list_packages(root, L2_FULL_PACKAGES, L2_FULL_TARGET)
+    dashboard_packages = go_list_packages(root, [L2_DASHBOARD_PACKAGE], L2_REST_TARGET)
+    train_packages = go_list_packages(root, [L2_TRAIN_PACKAGE], L2_TRAIN_TARGET)
+    require(
+        dashboard_packages <= full_packages and train_packages <= full_packages,
+        f"{L2_FULL_TARGET}: full package set must include dashboard and train packages",
+    )
+    expected_rest = full_packages - dashboard_packages - train_packages
+    actual_rest = go_list_packages(root, rest["packages"], L2_REST_TARGET)
+    require(
+        actual_rest == expected_rest,
+        f"{L2_REST_TARGET}: package set differs from full L2 set minus dashboard and train: "
+        f"missing={sorted(expected_rest - actual_rest)!r} "
+        f"extra={sorted(actual_rest - expected_rest)!r}",
+    )
+
+    train_recipe = makefile_recipe(make_lines, L2_TRAIN_TARGET)
+    check_no_relaxed_timeout(train_recipe, L2_TRAIN_TARGET)
+    train_args = single_go_test(train_recipe, L2_TRAIN_TARGET)
+    train = parse_go_test_args(train_args, L2_TRAIN_TARGET)
+    check_common_flags(train, L2_TRAIN_TARGET, SHARD_GO_TIMEOUT)
+    require(
+        not train["runs"],
+        f"{L2_TRAIN_TARGET}: must not use -run; the full train package runs in one job",
+    )
+    require(
+        train["packages"] == [L2_TRAIN_PACKAGE],
+        f"{L2_TRAIN_TARGET}: expected only package {L2_TRAIN_PACKAGE}, found {train['packages']!r}",
+    )
+    train_tests = discover_tests(root, L2_TRAIN_PACKAGE)
+    summaries.append(f"train {len(train_tests)} -> {len(train_tests)} (full package)")
+    summaries.append(f"rest {len(actual_rest)} packages")
 
     check_recipe = makefile_recipe(make_lines, "check-go")
     check_no_relaxed_timeout(check_recipe, "check-go")
@@ -368,6 +502,7 @@ def check_targets(make_lines):
         "check-go-services: package list changed from expected base list: "
         + ", ".join(services["packages"]),
     )
+    return summaries
 
 
 def parse_ci_jobs(path):
@@ -666,7 +801,9 @@ def check_ci(path, make_lines):
     require(not unexpected_jobs, f"ci.yml: unexpected jobs: {', '.join(unexpected_jobs)}")
 
     for job, block in jobs.items():
-        expected_name = "go-test-l3 (${{ matrix.target }})" if job == "go-test-l3" else job
+        expected_name = job
+        if job in ("go-test-l3", "go-test-l2"):
+            expected_name = f"{job} (${{{{ matrix.target }}}})"
         name = job_property(block, job, "name")
         require(name == expected_name, f"ci.yml: job {job} name is {name!r}, expected {expected_name!r}")
         timeout = job_timeout(block, job)
@@ -732,6 +869,51 @@ def check_ci(path, make_lines):
         "ci.yml: go-test-l3 must build the binary before running the shard",
     )
 
+    l2_block = jobs["go-test-l2"]
+    l2_fail_fast, l2_targets = job_matrix(l2_block, "go-test-l2")
+    require(l2_fail_fast == "false", f"ci.yml: go-test-l2 fail-fast is {l2_fail_fast!r}")
+    require(
+        l2_targets == L2_MATRIX_TARGETS,
+        f"ci.yml: go-test-l2 matrix targets are {l2_targets!r}, expected {L2_MATRIX_TARGETS!r}",
+    )
+
+    l2_steps = job_steps(l2_block, "go-test-l2")
+    require(
+        any(step["uses"] and step["uses"].startswith("actions/checkout@") for step in l2_steps),
+        "ci.yml: go-test-l2 is missing checkout step",
+    )
+    l2_setup_steps = [
+        step for step in l2_steps if step["uses"] and step["uses"].startswith("actions/setup-go@")
+    ]
+    require(len(l2_setup_steps) == 1, "ci.yml: go-test-l2 must have one setup-go step")
+    require(
+        "cache: false" in l2_setup_steps[0]["raw"],
+        "ci.yml: go-test-l2 setup-go must set cache: false",
+    )
+    l2_restore_steps = [
+        step
+        for step in l2_steps
+        if step["uses"] and step["uses"].startswith("actions/cache/restore@")
+    ]
+    require(
+        len(l2_restore_steps) == 2,
+        "ci.yml: go-test-l2 must have module and build cache restore steps",
+    )
+    require(
+        any("env.GO_MOD_CACHE" in step["raw"] for step in l2_restore_steps),
+        "ci.yml: go-test-l2 is missing Go module cache restore",
+    )
+    require(
+        any("env.GO_BUILD_CACHE" in step["raw"] for step in l2_restore_steps),
+        "ci.yml: go-test-l2 is missing Go build cache restore",
+    )
+    require(
+        not any(step["uses"] and step["uses"].startswith("actions/cache/save@") for step in l2_steps),
+        "ci.yml: go-test-l2 must not save caches",
+    )
+    l2_run_steps = [step for step in l2_steps if step["run"] == "make ${{ matrix.target }}"]
+    require(len(l2_run_steps) == 1, "ci.yml: go-test-l2 must run make ${{ matrix.target }}")
+
     services_commands = job_simple_runs(jobs["go-test-services"], "go-test-services")
     require(
         "make check-go-services" in services_commands,
@@ -753,13 +935,19 @@ def check_ci(path, make_lines):
         commands = job_simple_runs(block, job)
         targets = make_targets_in_runs(commands, job)
         require(
-            "check-go" not in targets and "check-go-l3" not in targets,
-            f"ci.yml: job {job} must not invoke full check-go or check-go-l3",
+            "check-go" not in targets
+            and "check-go-l2" not in targets
+            and "check-go-l3" not in targets,
+            f"ci.yml: job {job} must not invoke full check-go, check-go-l2 or check-go-l3",
         )
-        if job == "go-test-l3":
+        if job in ("go-test-l3", "go-test-l2"):
             require(
                 "${{ matrix.target }}" in targets,
                 f"ci.yml: job {job} must run matrix targets",
+            )
+            require(
+                targets == ["${{ matrix.target }}"],
+                f"ci.yml: job {job} must run only matrix targets, found {targets!r}",
             )
 
     check_block = jobs["check"]
@@ -774,8 +962,9 @@ def check_ci(path, make_lines):
         "ci.yml: check job must keep if: always()",
     )
 
-    for target in SHARDED_PACKAGES[0][2]:
-        makefile_recipe(make_lines, target)
+    for _, _, shard_targets in SHARDED_PACKAGES:
+        for target in shard_targets:
+            makefile_recipe(make_lines, target)
 
 
 def main():
@@ -794,12 +983,16 @@ def main():
     try:
         make_lines = makefile.read_text(encoding="utf-8").splitlines()
         summaries = check_shards(root, make_lines)
-        check_targets(make_lines)
+        summaries.extend(check_targets(root, make_lines))
         check_ci(ci_path, make_lines)
     except GuardError as exc:
         print(f"Shard guard failed: {exc}", file=sys.stderr)
         return 1
-    print("Check passed: " + "; ".join(summaries) + "; services 10m job/8m Go; CI L3 wiring valid.")
+    print(
+        "Check passed: "
+        + "; ".join(summaries)
+        + "; services 10m job/8m Go; CI L2/L3 wiring valid."
+    )
 
 
 if __name__ == "__main__":
