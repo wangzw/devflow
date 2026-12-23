@@ -40,6 +40,8 @@ type compatibilityServerSurface interface {
 	CompleteCheck(string, string, int64, string)
 	SetCommitStatuses(string, string, ...Status)
 	SetWorkflowRuns(string, ...WorkflowRun)
+	SetRunAttempt(string, int64, int, WorkflowRun, ...Job)
+	SetAttemptJobs(string, int64, int, ...Job)
 	SetJobs(string, int64, ...Job)
 	SetJobLog(string, int64, string)
 	SetInProgressJobs(string, int)
@@ -87,6 +89,7 @@ var matrixEndpoints = []matrixEndpoint{
 	{Method: http.MethodGet, Pattern: "/actions/runs"},
 	{Method: http.MethodGet, Pattern: "/actions/runs/{run_id}"},
 	{Method: http.MethodGet, Pattern: "/actions/runs/{run_id}/attempts/{attempt_number}"},
+	{Method: http.MethodGet, Pattern: "/actions/runs/{run_id}/attempts/{attempt_number}/jobs"},
 	{Method: http.MethodGet, Pattern: "/actions/runs/{run_id}/jobs"},
 	{Method: http.MethodGet, Pattern: "/actions/jobs/{job_id}/logs"},
 	{Method: http.MethodGet, Pattern: "/actions/jobs/{job_id}/logs/content"},

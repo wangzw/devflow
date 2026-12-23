@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -13,6 +14,7 @@ func init() {
 	addRoutes(func(s *Server) {
 		s.route("/actions/runs", s.readActionsRuns)
 		s.route("/actions/runs/{run_id}/jobs", s.readActionsRunJobs)
+		s.route("/actions/runs/{run_id}/attempts/{attempt_number}/jobs", s.readActionsRunAttemptJobs)
 	})
 }
 
@@ -75,7 +77,7 @@ func (s *Server) readActionsRuns(r *repository, req *http.Request) reply {
 	if reason != "" {
 		return s.actionsBadRequest(req, reason)
 	}
-	if reason = actionsUnsupportedQuery(q, "branch", "event", "head_sha", "page", "per_page", "status"); reason != "" {
+	if reason = actionsUnsupportedQuery(q, "branch", "created", "event", "head_sha", "page", "per_page", "status"); reason != "" {
 		return s.actionsBadRequest(req, reason)
 	}
 	branch := q.Get("branch")
@@ -94,6 +96,23 @@ func (s *Server) readActionsRuns(r *repository, req *http.Request) reply {
 	if _, ok := q["status"]; ok && status == "" {
 		return s.actionsBadRequest(req, `query parameter "status" must not be empty`)
 	}
+	var createdFrom, createdTo time.Time
+	hasCreated := false
+	if _, ok := q["created"]; ok {
+		from, to, reason := parseActionsCreated(q.Get("created"))
+		if reason != "" {
+			return s.actionsBadRequest(req, reason)
+		}
+		createdFrom, createdTo = from, to
+		hasCreated = true
+	}
+	filtered := hasCreated
+	for _, key := range []string{"branch", "event", "head_sha", "status"} {
+		if _, ok := q[key]; ok {
+			filtered = true
+			break
+		}
+	}
 
 	runs := make([]WorkflowRun, 0, len(r.runs))
 	for _, run := range r.runs {
@@ -109,6 +128,9 @@ func (s *Server) readActionsRuns(r *repository, req *http.Request) reply {
 		if status != "" && run.Status != status {
 			continue
 		}
+		if hasCreated && !actionsWithinCreated(run.CreatedAt, createdFrom, createdTo) {
+			continue
+		}
 		runs = append(runs, cloneWorkflowRun(run))
 	}
 	sort.SliceStable(runs, func(i, j int) bool {
@@ -119,19 +141,68 @@ func (s *Server) readActionsRuns(r *repository, req *http.Request) reply {
 	})
 	if status == "in_progress" && headSHA == "" && event == "" && branch == "" {
 		if synthetic, _, ok := r.syntheticStateLocked(); ok {
-			runs = append(runs, synthetic)
+			if !hasCreated || actionsWithinCreated(synthetic.CreatedAt, createdFrom, createdTo) {
+				runs = append(runs, synthetic)
+			}
 		}
 	}
+	fullTotal := len(runs)
 	items := make([]any, len(runs))
 	for i, run := range runs {
 		items[i] = actionsRunJSON(r, run)
 	}
+	var listed []any
+	if filtered && len(items) > actionsRunListCap {
+		listed = items[:actionsRunListCap]
+	} else {
+		listed = items
+	}
 	return reply{
-		List: items,
+		List: listed,
 		Wrap: func(page []any, total int) any {
-			return actionsRunsEnvelope{TotalCount: total, WorkflowRuns: page}
+			return actionsRunsEnvelope{TotalCount: fullTotal, WorkflowRuns: page}
 		},
 	}
+}
+
+const actionsRunListCap = 1000
+
+func parseActionsCreated(raw string) (time.Time, time.Time, string) {
+	if raw == "" {
+		return time.Time{}, time.Time{}, `query parameter "created" must not be empty`
+	}
+	if strings.Count(raw, "..") != 1 {
+		return time.Time{}, time.Time{}, `query parameter "created" must be <from>..<to>`
+	}
+	fromRaw, toRaw, _ := strings.Cut(raw, "..")
+	if fromRaw == "" || toRaw == "" {
+		return time.Time{}, time.Time{}, `query parameter "created" must have both <from> and <to>`
+	}
+	from, ok := parseActionsCreatedTime(fromRaw)
+	if !ok {
+		return time.Time{}, time.Time{}, fmt.Sprintf("query parameter \"created\" from %q must be a UTC RFC3339 timestamp in seconds", fromRaw)
+	}
+	to, ok := parseActionsCreatedTime(toRaw)
+	if !ok {
+		return time.Time{}, time.Time{}, fmt.Sprintf("query parameter \"created\" to %q must be a UTC RFC3339 timestamp in seconds", toRaw)
+	}
+	return from, to, ""
+}
+
+func parseActionsCreatedTime(raw string) (time.Time, bool) {
+	if !strings.HasSuffix(raw, "Z") {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil || parsed.Nanosecond() != 0 {
+		return time.Time{}, false
+	}
+	return parsed.UTC(), true
+}
+
+func actionsWithinCreated(at, from, to time.Time) bool {
+	at = at.UTC().Truncate(time.Second)
+	return !at.Before(from) && !at.After(to)
 }
 
 func (s *Server) readActionsRunJobs(r *repository, req *http.Request) reply {
@@ -176,6 +247,65 @@ func (s *Server) readActionsRunJobs(r *repository, req *http.Request) reply {
 			return actionsJobsEnvelope{TotalCount: total, Jobs: page}
 		},
 	}
+}
+
+func (s *Server) readActionsRunAttemptJobs(r *repository, req *http.Request) reply {
+	q, reason := actionsParseQuery(req)
+	if reason != "" {
+		return s.actionsBadRequest(req, reason)
+	}
+	if reason = actionsUnsupportedQuery(q, "page", "per_page"); reason != "" {
+		return s.actionsBadRequest(req, reason)
+	}
+
+	runID, err := strconv.ParseInt(req.PathValue("run_id"), 10, 64)
+	if err != nil {
+		return actionsNotFound()
+	}
+	attempt, err := strconv.Atoi(req.PathValue("attempt_number"))
+	if err != nil || attempt <= 0 {
+		return actionsNotFound()
+	}
+	run, jobsInput, ok := actionsAttemptJobs(r, runID, attempt)
+	if !ok {
+		return actionsNotFound()
+	}
+
+	jobs := make([]any, len(jobsInput))
+	for i, job := range jobsInput {
+		jobs[i] = actionsJobJSON(job, run)
+	}
+	return reply{
+		List: jobs,
+		Wrap: func(page []any, total int) any {
+			return actionsJobsEnvelope{TotalCount: total, Jobs: page}
+		},
+	}
+}
+
+func actionsAttemptJobs(r *repository, runID int64, attempt int) (WorkflowRun, []Job, bool) {
+	if run, ok := r.runs[runID]; ok {
+		if effectiveRunAttempt(run) == attempt {
+			jobsInput := r.jobs[runID]
+			if jobsInput == nil {
+				jobsInput = run.Jobs
+			}
+			return run, jobsInput, true
+		}
+		if saved, ok := r.runAttempts[runID][attempt]; ok {
+			if jobs, ok := r.attemptJobs[runID][attempt]; ok {
+				return saved, jobs, true
+			}
+			return saved, saved.Jobs, true
+		}
+		return WorkflowRun{}, nil, false
+	}
+	if synthetic, syntheticJobs, ok := r.syntheticStateLocked(); ok && synthetic.ID == runID {
+		if effectiveRunAttempt(synthetic) == attempt {
+			return synthetic, syntheticJobs, true
+		}
+	}
+	return WorkflowRun{}, nil, false
 }
 
 func actionsRunJSON(r *repository, run WorkflowRun) actionsRunBody {

@@ -594,6 +594,221 @@ func TestWorkflowRunsAndJobs(t *testing.T) {
 	}
 }
 
+// TestWorkflowRerunAttemptHistory checks that rerun-failed-jobs keeps the old
+// attempt's run and jobs readable while the current attempt gets the requeued
+// jobs.
+func TestWorkflowRerunAttemptHistory(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, 5, 7, 8, 9, 10, 0, time.UTC)
+	clk := newTestClock(start)
+	s := New(t, clk.Now)
+	s.SetRepo("acme/repo", Repo{ID: 9, WriteEnabled: true})
+
+	started := start
+	completed := start.Add(2 * time.Minute)
+	s.SetRun("acme/repo", WorkflowRun{
+		ID: 20, Name: "CI", Status: "completed", Conclusion: "failure", Attempt: 1,
+		CreatedAt: start, StartedAt: started, UpdatedAt: completed,
+		Jobs: []Job{
+			{ID: 101, Name: "build", Status: "completed", Conclusion: "failure", StartedAt: started, CompletedAt: completed},
+			{ID: 102, Name: "unit", Status: "completed", Conclusion: "failure", StartedAt: started, CompletedAt: completed},
+			{ID: 103, Name: "lint", Status: "completed", Conclusion: "success", StartedAt: started, CompletedAt: completed},
+		},
+	})
+
+	rerunAt := clk.Advance(10 * time.Minute)
+	runPath := s.URL() + "/repos/acme/repo/actions/runs/20"
+	resp, body := request(t, nil, http.MethodPost, runPath+"/rerun-failed-jobs", nil)
+	if resp.StatusCode != http.StatusCreated || len(body) != 0 {
+		t.Fatalf("rerun status = %d body = %q, want 201 empty", resp.StatusCode, body)
+	}
+
+	saved := fetchSingleRun(t, runPath+"/attempts/1")
+	if saved.RunAttempt != 1 || saved.Status != "completed" || saved.Conclusion == nil || *saved.Conclusion != "failure" ||
+		saved.UpdatedAt == nil || !saved.UpdatedAt.Equal(completed) {
+		t.Errorf("saved attempt 1 = %+v", saved)
+	}
+	oldJobs := fetchJobs(t, runPath+"/attempts/1/jobs")
+	if oldJobs.TotalCount != 3 || len(oldJobs.Jobs) != 3 {
+		t.Fatalf("attempt 1 jobs = total %d len %d, want 3", oldJobs.TotalCount, len(oldJobs.Jobs))
+	}
+	if oldJobs.Jobs[0].Name != "build" || oldJobs.Jobs[0].Status != "completed" ||
+		oldJobs.Jobs[0].Conclusion == nil || *oldJobs.Jobs[0].Conclusion != "failure" ||
+		oldJobs.Jobs[1].Name != "unit" || oldJobs.Jobs[1].Conclusion == nil || *oldJobs.Jobs[1].Conclusion != "failure" ||
+		oldJobs.Jobs[2].Name != "lint" || oldJobs.Jobs[2].Conclusion == nil || *oldJobs.Jobs[2].Conclusion != "success" {
+		t.Errorf("attempt 1 jobs were changed by rerun: %+v", oldJobs.Jobs)
+	}
+	if oldJobs.Jobs[0].StartedAt == nil || !oldJobs.Jobs[0].StartedAt.Equal(started) ||
+		oldJobs.Jobs[0].CompletedAt == nil || !oldJobs.Jobs[0].CompletedAt.Equal(completed) {
+		t.Errorf("attempt 1 job times = %v, %v; want %v, %v", oldJobs.Jobs[0].StartedAt, oldJobs.Jobs[0].CompletedAt, started, completed)
+	}
+
+	current := fetchSingleRun(t, runPath+"/attempts/2")
+	latestRun := fetchSingleRun(t, runPath)
+	if current.RunAttempt != 2 || current.Status != "queued" || current.Conclusion != nil ||
+		current.RunStartedAt == nil || !current.RunStartedAt.Equal(rerunAt) ||
+		current.RunAttempt != latestRun.RunAttempt || current.Status != latestRun.Status {
+		t.Errorf("current attempt 2 = %+v, latest run = %+v", current, latestRun)
+	}
+	currentJobs := fetchJobs(t, runPath+"/jobs")
+	attempt2Jobs := fetchJobs(t, runPath+"/attempts/2/jobs")
+	filterLatest := fetchJobs(t, runPath+"/jobs?filter=latest")
+	for _, got := range []jobsWire{attempt2Jobs, filterLatest} {
+		if got.TotalCount != currentJobs.TotalCount || len(got.Jobs) != len(currentJobs.Jobs) {
+			t.Errorf("current attempt jobs = %+v, want %+v", got, currentJobs)
+		}
+	}
+	if currentJobs.TotalCount != 3 || currentJobs.Jobs[0].Status != "queued" || currentJobs.Jobs[0].Conclusion != nil ||
+		currentJobs.Jobs[0].StartedAt == nil || !currentJobs.Jobs[0].StartedAt.Equal(rerunAt) || currentJobs.Jobs[0].CompletedAt != nil ||
+		currentJobs.Jobs[1].Status != "queued" || currentJobs.Jobs[1].Conclusion != nil ||
+		currentJobs.Jobs[2].Status != "completed" || currentJobs.Jobs[2].Conclusion == nil || *currentJobs.Jobs[2].Conclusion != "success" ||
+		currentJobs.Jobs[2].CompletedAt == nil || !currentJobs.Jobs[2].CompletedAt.Equal(completed) {
+		t.Errorf("current attempt jobs = %+v", currentJobs.Jobs)
+	}
+
+	byID := fetchJobs(t, s.URL()+"/repositories/9/actions/runs/20/attempts/1/jobs")
+	if byID.TotalCount != 3 || byID.Jobs[0].Name != "build" || byID.Jobs[0].Conclusion == nil || *byID.Jobs[0].Conclusion != "failure" {
+		t.Errorf("by-id attempt 1 jobs = %+v", byID)
+	}
+	if resp, _ := request(t, nil, http.MethodGet, runPath+"/attempts/3", nil); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("missing attempt 3 status = %d, want 404", resp.StatusCode)
+	}
+	if resp, _ := request(t, nil, http.MethodGet, runPath+"/attempts/3/jobs", nil); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("missing attempt 3 jobs status = %d, want 404", resp.StatusCode)
+	}
+}
+
+// TestWorkflowRerunAttemptSetters checks SetRunAttempt and SetAttemptJobs for
+// saved and current attempts, zero run IDs and invalid calls.
+func TestWorkflowRerunAttemptSetters(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, 5, 8, 9, 10, 11, 0, time.UTC)
+	clk := newTestClock(start)
+	s := New(t, clk.Now)
+	s.SetRepo("acme/repo", Repo{ID: 7})
+
+	t0 := start
+	t1 := start.Add(10 * time.Minute)
+	s.SetRun("acme/repo", WorkflowRun{
+		ID: 20, Name: "CI", Status: "completed", Conclusion: "failure", Attempt: 2,
+		CreatedAt: t0, StartedAt: t0, UpdatedAt: t0.Add(2 * time.Minute),
+		Jobs: []Job{{ID: 201, Name: "current", Status: "completed", Conclusion: "failure"}},
+	})
+	s.SetRunAttempt("acme/repo", 20, 1, WorkflowRun{
+		Name: "CI", Status: "completed", Conclusion: "failure", Attempt: 1,
+		CreatedAt: t0, StartedAt: t0, UpdatedAt: t0.Add(time.Minute),
+	}, Job{ID: 101, Name: "old", Status: "completed", Conclusion: "failure"})
+
+	runPath := s.URL() + "/repos/acme/repo/actions/runs/20"
+	saved := fetchSingleRun(t, runPath+"/attempts/1")
+	if saved.ID != 20 || saved.RunAttempt != 1 || saved.Status != "completed" || saved.Conclusion == nil || *saved.Conclusion != "failure" {
+		t.Errorf("saved attempt 1 = %+v", saved)
+	}
+	oldJobs := fetchJobs(t, runPath+"/attempts/1/jobs")
+	if oldJobs.TotalCount != 1 || oldJobs.Jobs[0].Name != "old" {
+		t.Errorf("saved attempt 1 jobs = %+v", oldJobs)
+	}
+	if latest := fetchSingleRun(t, runPath); latest.RunAttempt != 2 || latest.Status != "completed" || latest.Conclusion == nil || *latest.Conclusion != "failure" {
+		t.Errorf("current run after saving attempt 1 = %+v", latest)
+	}
+	if currentJobs := fetchJobs(t, runPath+"/jobs"); currentJobs.TotalCount != 1 || currentJobs.Jobs[0].Name != "current" {
+		t.Errorf("current jobs after saving attempt 1 = %+v", currentJobs)
+	}
+
+	s.SetAttemptJobs("acme/repo", 20, 1,
+		Job{ID: 102, Name: "replacement-a", Status: "completed", Conclusion: "success"},
+		Job{ID: 103, Name: "replacement-b", Status: "completed", Conclusion: "skipped"},
+	)
+	replaced := fetchJobs(t, runPath+"/attempts/1/jobs")
+	if replaced.TotalCount != 2 || replaced.Jobs[0].Name != "replacement-a" || replaced.Jobs[1].Name != "replacement-b" {
+		t.Errorf("replaced attempt 1 jobs = %+v", replaced)
+	}
+	if currentJobs := fetchJobs(t, runPath+"/jobs"); currentJobs.TotalCount != 1 || currentJobs.Jobs[0].Name != "current" {
+		t.Errorf("replacing attempt 1 jobs changed current jobs: %+v", currentJobs)
+	}
+	if saved := fetchSingleRun(t, runPath+"/attempts/1"); saved.RunAttempt != 1 {
+		t.Errorf("replacing attempt 1 jobs changed saved run: %+v", saved)
+	}
+
+	s.SetAttemptJobs("acme/repo", 20, 2, Job{ID: 202, Name: "synced", Status: "queued"})
+	for _, path := range []string{"/jobs", "/attempts/2/jobs"} {
+		got := fetchJobs(t, runPath+path)
+		if got.TotalCount != 1 || got.Jobs[0].Name != "synced" || got.Jobs[0].Status != "queued" {
+			t.Errorf("%s after syncing current attempt jobs = %+v", path, got)
+		}
+	}
+	if latest := fetchSingleRun(t, runPath); latest.RunAttempt != 2 || latest.Status != "completed" {
+		t.Errorf("syncing current jobs changed current run: %+v", latest)
+	}
+
+	s.SetRunAttempt("acme/repo", 20, 2, WorkflowRun{
+		ID: 20, Name: "CI", Status: "in_progress", Attempt: 2,
+		CreatedAt: t0, StartedAt: t1, UpdatedAt: t1,
+	}, Job{ID: 203, Name: "updated-current", Status: "in_progress"})
+	current := fetchSingleRun(t, runPath)
+	if current.RunAttempt != 2 || current.Status != "in_progress" || current.Conclusion != nil ||
+		current.RunStartedAt == nil || !current.RunStartedAt.Equal(t1) || current.UpdatedAt == nil || !current.UpdatedAt.Equal(t1) {
+		t.Errorf("current run after SetRunAttempt = %+v", current)
+	}
+	if currentJobs := fetchJobs(t, runPath+"/jobs"); currentJobs.TotalCount != 1 || currentJobs.Jobs[0].Name != "updated-current" {
+		t.Errorf("current jobs after SetRunAttempt = %+v", currentJobs)
+	}
+	if attemptJobs := fetchJobs(t, runPath+"/attempts/2/jobs"); attemptJobs.TotalCount != 1 || attemptJobs.Jobs[0].Name != "updated-current" {
+		t.Errorf("attempt 2 jobs after SetRunAttempt = %+v", attemptJobs)
+	}
+	if attempt2 := fetchSingleRun(t, runPath+"/attempts/2"); attempt2.Status != "in_progress" || attempt2.RunAttempt != 2 {
+		t.Errorf("attempt 2 run after SetRunAttempt = %+v", attempt2)
+	}
+	if saved := fetchSingleRun(t, runPath+"/attempts/1"); saved.RunAttempt != 1 || saved.ID != 20 {
+		t.Errorf("SetRunAttempt on current changed saved attempt 1: %+v", saved)
+	}
+
+	s.SetRunAttempt("acme/repo", 30, 1, WorkflowRun{
+		Name: "new", Status: "completed", Conclusion: "success", CreatedAt: t0, UpdatedAt: t0,
+	})
+	newRun := fetchSingleRun(t, s.URL()+"/repos/acme/repo/actions/runs/30")
+	if newRun.ID != 30 || newRun.RunAttempt != 1 || newRun.Status != "completed" {
+		t.Errorf("new run from SetRunAttempt = %+v", newRun)
+	}
+	if newJobs := fetchJobs(t, s.URL()+"/repos/acme/repo/actions/runs/30/attempts/1/jobs"); newJobs.TotalCount != 0 {
+		t.Errorf("new run attempt jobs = %+v, want empty", newJobs)
+	}
+
+	tb := newRecordingTB(t)
+	bad := New(tb, nil)
+	defer tb.runCleanups()
+	bad.SetRepo("acme/repo", Repo{ID: 1})
+	for _, tc := range []struct {
+		name string
+		call func()
+	}{
+		{"SetRunAttempt zero attempt", func() { bad.SetRunAttempt("acme/repo", 10, 0, WorkflowRun{}) }},
+		{"SetRunAttempt negative attempt", func() { bad.SetRunAttempt("acme/repo", 10, -1, WorkflowRun{}) }},
+		{"SetAttemptJobs zero attempt", func() { bad.SetAttemptJobs("acme/repo", 10, 0) }},
+		{"SetAttemptJobs negative attempt", func() { bad.SetAttemptJobs("acme/repo", 10, -1) }},
+		{"SetRunAttempt unregistered project", func() { bad.SetRunAttempt("acme/missing", 10, 1, WorkflowRun{}) }},
+		{"SetAttemptJobs unregistered project", func() { bad.SetAttemptJobs("acme/missing", 10, 1) }},
+	} {
+		if callAndWait(tc.call) {
+			t.Errorf("%s returned normally, want test failure", tc.name)
+		}
+	}
+	tb.runCleanups()
+	joined := strings.Join(tb.messagesCopy(), "\n")
+	for _, want := range []string{
+		"SetRunAttempt: attempt must be positive",
+		"SetAttemptJobs: attempt must be positive",
+		`SetRunAttempt: project "acme/missing" has no repository`,
+		`SetAttemptJobs: project "acme/missing" has no repository`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("setter failure messages %q do not contain %q", joined, want)
+		}
+	}
+}
+
 func fetchSingleRun(t *testing.T, rawURL string) workflowRunWire {
 	t.Helper()
 	resp, body := request(t, nil, http.MethodGet, rawURL, nil)

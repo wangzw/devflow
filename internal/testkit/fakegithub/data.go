@@ -268,6 +268,7 @@ type repository struct {
 	runs           map[int64]WorkflowRun
 	runAttempts    map[int64]map[int]WorkflowRun
 	jobs           map[int64][]Job
+	attemptJobs    map[int64]map[int][]Job
 	jobLogs        map[int64]string
 	inProgressJobs int
 	syntheticAt    time.Time
@@ -375,6 +376,7 @@ func (s *Server) SetRepo(project string, r Repo) {
 		runs:             map[int64]WorkflowRun{},
 		runAttempts:      map[int64]map[int]WorkflowRun{},
 		jobs:             map[int64][]Job{},
+		attemptJobs:      map[int64]map[int][]Job{},
 		jobLogs:          map[int64]string{},
 		checks:           map[string][]CheckRun{},
 		statuses:         map[string][]Status{},
@@ -554,6 +556,9 @@ func (r *repository) initActionState() {
 	}
 	if r.jobs == nil {
 		r.jobs = map[int64][]Job{}
+	}
+	if r.attemptJobs == nil {
+		r.attemptJobs = map[int64]map[int][]Job{}
 	}
 	if r.jobLogs == nil {
 		r.jobLogs = map[int64]string{}
