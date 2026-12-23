@@ -30,7 +30,7 @@ func TestBindingProjectQuery(t *testing.T) {
 			return StatusResponse{Target: in.Target}, nil
 		})
 		recorder := serveTrainBinding(t, http.MethodGet, pathStatus, handler,
-			httptest.NewRequest(http.MethodGet, "/trains/main/status?project=owner%2Frepo", nil))
+			httptest.NewRequest(http.MethodGet, "/trains/targets/main/status?project=owner%2Frepo", nil))
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("status answered %d, want 200: %s", recorder.Code, recorder.Body.String())
 		}
@@ -39,7 +39,7 @@ func TestBindingProjectQuery(t *testing.T) {
 		}
 
 		recorder = serveTrainBinding(t, http.MethodGet, pathStatus, handler,
-			httptest.NewRequest(http.MethodGet, "/trains/main/status", nil))
+			httptest.NewRequest(http.MethodGet, "/trains/targets/main/status", nil))
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("status without project answered %d, want 200: %s", recorder.Code, recorder.Body.String())
 		}

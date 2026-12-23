@@ -22,7 +22,7 @@ var trainSpec = speedhttp.Spec{
 const (
 	trainOpenAPITitle = "devflow"
 
-	pathStatus  = "/trains/:target/status"
+	pathStatus  = "/trains/targets/:target/status"
 	pathSubmit  = "/trains/submit"
 	pathCancel  = "/trains/segments/:id/cancel"
 	pathRetry   = "/trains/segments/:id/retry"
@@ -30,10 +30,10 @@ const (
 	pathSegment = "/trains/segments/:id"
 	pathEvents  = "/trains/:target/events"
 	pathWatch   = "/trains/:target/watch"
-	pathReport  = "/trains/:target/report"
-	pathSync    = "/trains/:target/sync"
-	pathPause   = "/trains/:target/pause"
-	pathResume  = "/trains/:target/resume"
+	pathReport  = "/trains/targets/:target/report"
+	pathSync    = "/trains/targets/:target/sync"
+	pathPause   = "/trains/targets/:target/pause"
+	pathResume  = "/trains/targets/:target/resume"
 	pathConfig  = "/trains/config"
 
 	projectScopeDescription = " The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist."

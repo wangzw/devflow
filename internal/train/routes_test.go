@@ -60,21 +60,33 @@ func TestTrainRoutesRegisterAllOperations(t *testing.T) {
 		method string
 		path   string
 	}{
-		{http.MethodGet, "/api/v1/trains/:target/status"},
+		{http.MethodGet, "/api/v1/trains/targets/:target/status"},
 		{http.MethodPost, "/api/v1/trains/submit"},
 		{http.MethodPost, "/api/v1/trains/segments/:id/cancel"},
 		{http.MethodPost, "/api/v1/trains/segments/:id/retry"},
 		{http.MethodPost, "/api/v1/trains/segments/:id/accept"},
+		{http.MethodGet, "/api/v1/trains/segments/:id"},
 		{http.MethodGet, "/api/v1/trains/:target/events"},
 		{http.MethodGet, "/api/v1/trains/:target/watch"},
-		{http.MethodGet, "/api/v1/trains/:target/report"},
-		{http.MethodPost, "/api/v1/trains/:target/sync"},
-		{http.MethodPost, "/api/v1/trains/:target/pause"},
-		{http.MethodPost, "/api/v1/trains/:target/resume"},
+		{http.MethodGet, "/api/v1/trains/targets/:target/report"},
+		{http.MethodPost, "/api/v1/trains/targets/:target/sync"},
+		{http.MethodPost, "/api/v1/trains/targets/:target/pause"},
+		{http.MethodPost, "/api/v1/trains/targets/:target/resume"},
 		{http.MethodGet, "/api/v1/trains/config"},
 	}
 	if len(expected) != len(trainOperations) {
 		t.Fatalf("expected route count %d, want %d", len(expected), len(trainOperations))
+	}
+
+	legacyTargetRoutes := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/trains/:target/status"},
+		{http.MethodGet, "/api/v1/trains/:target/report"},
+		{http.MethodPost, "/api/v1/trains/:target/sync"},
+		{http.MethodPost, "/api/v1/trains/:target/pause"},
+		{http.MethodPost, "/api/v1/trains/:target/resume"},
 	}
 
 	root := trainSpec.APIRoot()
@@ -90,6 +102,11 @@ func TestTrainRoutesRegisterAllOperations(t *testing.T) {
 		}
 		if strings.Contains(route.path, "/mcp/train") {
 			t.Errorf("legacy merge-train route registered: %s", key)
+		}
+		for _, legacy := range legacyTargetRoutes {
+			if route.method == legacy.method && route.path == legacy.path {
+				t.Errorf("legacy target route registered: %s", key)
+			}
 		}
 		if seen[key] > 1 {
 			t.Errorf("route %s registered %d times", key, seen[key])
