@@ -377,6 +377,75 @@ func TestAdvanceNegativePanics(t *testing.T) {
 	}
 }
 
+// TestChangedClosesOnClockChanges checks Changed wakes waiters when a wait
+// registers, time advances or Reset changes the clock.
+func TestChangedClosesOnClockChanges(t *testing.T) {
+	t.Parallel()
+
+	c := testclock.New(testOrigin)
+	assertOpen := func(ch <-chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-ch:
+			t.Fatalf("Changed closed before %s", what)
+		default:
+		}
+	}
+	assertClosed := func(ch <-chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-ch:
+		default:
+			t.Fatalf("Changed did not close on %s", what)
+		}
+	}
+
+	changed := c.Changed()
+	assertOpen(changed, "After")
+	c.After(time.Second)
+	assertClosed(changed, "After")
+
+	changed = c.Changed()
+	assertOpen(changed, "Advance")
+	c.Advance(time.Second)
+	assertClosed(changed, "Advance")
+
+	changed = c.Changed()
+	assertOpen(changed, "Reset")
+	c.Reset(testOrigin.Add(time.Hour))
+	assertClosed(changed, "Reset")
+}
+
+// TestChangedWakesForSpecificWaiterRegistration checks that an unrelated
+// waiter does not satisfy a caller waiting for a different duration.
+func TestChangedWakesForSpecificWaiterRegistration(t *testing.T) {
+	t.Parallel()
+
+	c := testclock.New(testOrigin)
+	const wait = 2 * time.Second
+	baseline := c.WaitersFor(wait)
+	c.After(20 * time.Second)
+	if got := c.WaitersFor(wait); got != baseline {
+		t.Fatalf("WaitersFor(%v) after unrelated waiter = %d, want %d", wait, got, baseline)
+	}
+
+	changed := c.Changed()
+	registered := make(chan struct{})
+	go func() {
+		c.After(wait)
+		close(registered)
+	}()
+	select {
+	case <-changed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Changed did not close after waiter registration")
+	}
+	<-registered
+	if got := c.WaitersFor(wait); got != baseline+1 {
+		t.Fatalf("WaitersFor(%v) = %d, want %d", wait, got, baseline+1)
+	}
+}
+
 // TestConcurrentUse checks that concurrent use of a clock is race-free.
 func TestConcurrentUse(t *testing.T) {
 	t.Parallel()

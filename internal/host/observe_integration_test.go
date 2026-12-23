@@ -396,14 +396,47 @@ func (f *observeIntegrationFixture) asyncGet(ctx context.Context, path string, h
 	}}
 }
 
-func observeIntegrationWaitForClockWaiter(t *testing.T, clk *testclock.Clock, baseline int) {
+type observeIntegrationClockWaiterBaseline struct {
+	wait       time.Duration
+	deadline   time.Time
+	byDuration int
+	byDeadline int
+}
+
+func observeIntegrationClockWaiters(clk *testclock.Clock, wait time.Duration) observeIntegrationClockWaiterBaseline {
+	deadline := clk.Now().Add(wait)
+	return observeIntegrationClockWaiterBaseline{
+		wait:       wait,
+		deadline:   deadline,
+		byDuration: clk.WaitersFor(wait),
+		byDeadline: clk.WaitersAt(deadline),
+	}
+}
+
+func (b observeIntegrationClockWaiterBaseline) ready(clk *testclock.Clock) bool {
+	return clk.WaitersFor(b.wait) > b.byDuration &&
+		clk.WaitersAt(b.deadline) > b.byDeadline
+}
+
+func observeIntegrationWaitForClockWaiter(
+	t *testing.T, clk *testclock.Clock, baseline observeIntegrationClockWaiterBaseline,
+) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for clk.Waiters() <= baseline {
-		if time.Now().After(deadline) {
-			t.Fatalf("clock waiters = %d, want more than baseline %d", clk.Waiters(), baseline)
+	timeout := time.NewTimer(3 * time.Second)
+	defer timeout.Stop()
+	for {
+		changed := clk.Changed()
+		if baseline.ready(clk) {
+			return
 		}
-		time.Sleep(5 * time.Millisecond)
+		select {
+		case <-changed:
+		case <-timeout.C:
+			t.Fatalf("clock waiters for %s at %s: by duration %d (baseline %d), by deadline %d (baseline %d)",
+				baseline.wait, baseline.deadline.Format(time.RFC3339Nano),
+				clk.WaitersFor(baseline.wait), baseline.byDuration,
+				clk.WaitersAt(baseline.deadline), baseline.byDeadline)
+		}
 	}
 }
 
@@ -2545,7 +2578,7 @@ func TestObserveIntegrationChangesLongPollAndCursors(t *testing.T) {
 		t.Errorf("log lacks observe.schema_incompatible for feature/x run_finished v2: %s", f.logText())
 	}
 
-	baseline := f.clk.Waiters()
+	baseline := observeIntegrationClockWaiters(f.clk, 2*time.Second)
 	timeoutCh := make(chan observeIntegrationAsyncResult, 1)
 	go func() {
 		timeoutCh <- f.asyncGet(context.Background(),
@@ -2563,7 +2596,7 @@ func TestObserveIntegrationChangesLongPollAndCursors(t *testing.T) {
 		t.Errorf("long-poll timeout page = %+v, want empty page at cursor %d", timeoutPage, featureIDs[2])
 	}
 
-	baseline = f.clk.Waiters()
+	baseline = observeIntegrationClockWaiters(f.clk, 5*time.Second)
 	wakeCh := make(chan observeIntegrationAsyncResult, 1)
 	go func() {
 		wakeCh <- f.asyncGet(context.Background(),
@@ -2588,6 +2621,70 @@ func TestObserveIntegrationChangesLongPollAndCursors(t *testing.T) {
 		wakePage.NextCursor <= observe.Cursor(mainIDs[2]) {
 		t.Errorf("long-poll wake-up page = %+v, want target_paused after cursor %d", wakePage, mainIDs[2])
 	}
+}
+
+// TestObserveIntegrationWaitForClockWaiterIgnoresUnrelatedWaiter covers the
+// race where a background clock waiter registers after baseline before the
+// long-poll timer; only the long-poll's own duration and deadline may advance.
+func TestObserveIntegrationWaitForClockWaiterIgnoresUnrelatedWaiter(t *testing.T) {
+	t.Run("predicate ignores unrelated waiters", func(t *testing.T) {
+		clk := testclock.New(startTestFixedTime)
+		baseline := observeIntegrationClockWaiters(clk, 2*time.Second)
+		clk.After(20 * time.Second)
+		if baseline.ready(clk) {
+			t.Fatal("unrelated 20s waiter satisfied the 2s long-poll baseline")
+		}
+		clk.After(2 * time.Second)
+		if !baseline.ready(clk) {
+			t.Fatal("long-poll 2s waiter did not satisfy the baseline")
+		}
+	})
+
+	t.Run("long poll advances only after its own timer", func(t *testing.T) {
+		f := newObserveIntegrationFixture(t, observeIntegrationTrainObserveEnabled)
+		f.start()
+		alphaRepo := f.registerProject(observeIntegrationAlpha)
+		alphaHead := alphaRepo.RemoteHeads()["main"]
+		if alphaHead == "" {
+			t.Fatal("alpha repository has no main head")
+		}
+		ids := observeIntegrationSeedEvents(t, f.dataDir, observeIntegrationAlpha, "main", alphaHead,
+			[]observeIntegrationEventSeed{
+				{
+					Type: "segment_accepted",
+					Payload: map[string]any{
+						"schema_version": 1, "segment_id": 101, "kind": "segment",
+						"branch": "train/main/feature", "head": "head-1",
+						"tag": "alpha-tag-1", "requested_by": "tester-alpha",
+					},
+				},
+			})
+		if len(ids) != 1 {
+			t.Fatalf("seeded events = %d, want 1", len(ids))
+		}
+		accept := map[string]string{"Accept": observeIntegrationObserveACCEPTMedia + "; version=1"}
+		base := "/api/v1/observe/trains/main/changes?project=" + observeIntegrationAlpha
+		observeIntegrationDecodeChangePage(t, f.request(http.MethodGet, base+"&cursor=0&wait=0", accept, nil))
+
+		baseline := observeIntegrationClockWaiters(f.clk, 2*time.Second)
+		f.clk.After(20 * time.Second)
+		longPollCh := make(chan observeIntegrationAsyncResult, 1)
+		go func() {
+			longPollCh <- f.asyncGet(context.Background(),
+				base+"&cursor="+strconv.FormatInt(ids[0], 10)+"&wait=2", accept)
+		}()
+		observeIntegrationWaitForClockWaiter(t, f.clk, baseline)
+		f.clk.Advance(2 * time.Second)
+		result := <-longPollCh
+		if result.err != nil {
+			t.Fatalf("long-poll GET: %v", result.err)
+		}
+		page := observeIntegrationDecodeChangePage(t, result.res)
+		if len(page.Events) != 0 || page.HasMore ||
+			page.Cursor != observe.Cursor(ids[0]) || page.NextCursor != observe.Cursor(ids[0]) {
+			t.Errorf("long-poll page = %+v, want empty page at cursor %d", page, ids[0])
+		}
+	})
 }
 
 // TestObserveIntegrationObserveCountersAndMiddleware checks Prometheus counter
@@ -2655,7 +2752,7 @@ func TestObserveIntegrationObserveCountersAndMiddleware(t *testing.T) {
 		t.Fatalf("page two = %+v, want incompatible event %d schema v2", pageTwo, ids[2])
 	}
 
-	baseline := f.clk.Waiters()
+	baseline := observeIntegrationClockWaiters(f.clk, 2*time.Second)
 	longPollCh := make(chan observeIntegrationAsyncResult, 1)
 	go func() {
 		longPollCh <- f.asyncGet(context.Background(),
@@ -2872,7 +2969,7 @@ func TestObserveIntegrationChangesCancelAndIsolation(t *testing.T) {
 		t.Errorf("beta changes leak alpha events: %s", betaRes.body)
 	}
 
-	baseline := f.clk.Waiters()
+	baseline := observeIntegrationClockWaiters(f.clk, 5*time.Second)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cancelCh := make(chan observeIntegrationAsyncResult, 1)
