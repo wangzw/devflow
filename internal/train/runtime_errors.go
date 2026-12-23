@@ -58,7 +58,9 @@ func contextProblem(s *Service, err error) *apperr.Error {
 			s.logger.Error("train request context ended", "error", err)
 		}
 	}
-	return baseServerProblem()
+	p := baseServerProblem()
+	p.Cause = err
+	return p
 }
 
 func githubContextProblem(s *Service, err error) *apperr.Error {
@@ -73,7 +75,9 @@ func githubContextProblem(s *Service, err error) *apperr.Error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		detail = "GitHub request timed out"
 	}
-	return newProblemError(apperr.GitHubError, "GitHub request failed", detail, nil, nil)
+	p := newProblemError(apperr.GitHubError, "GitHub request failed", detail, nil, nil)
+	p.Cause = err
+	return p
 }
 
 func baseServerProblem() *apperr.Error {

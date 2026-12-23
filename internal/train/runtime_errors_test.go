@@ -209,6 +209,39 @@ func TestProblemHelperContextClassification(t *testing.T) {
 	}
 }
 
+// TestProblemHelperContextProblemsCarryCause checks that context problem
+// helpers keep the triggering error as Cause for cancellation classification.
+func TestProblemHelperContextProblemsCarryCause(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want error
+	}{
+		{name: "canceled", err: context.Canceled, want: context.Canceled},
+		{name: "wrapped canceled", err: fmt.Errorf("wrapped: %w", context.Canceled), want: context.Canceled},
+		{name: "deadline", err: context.DeadlineExceeded, want: context.DeadlineExceeded},
+		{name: "joined", err: errors.Join(errors.New("other"), context.DeadlineExceeded), want: context.DeadlineExceeded},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for name, got := range map[string]*apperr.Error{
+				"contextProblem":       contextProblem(nil, tc.err),
+				"githubContextProblem": githubContextProblem(nil, tc.err),
+			} {
+				if got == nil {
+					t.Fatalf("%s = nil", name)
+				}
+				if got.Cause != tc.err {
+					t.Errorf("%s Cause = %v, want %v", name, got.Cause, tc.err)
+				}
+				if !errors.Is(got, tc.want) {
+					t.Errorf("%s %v does not match %v", name, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 // TestProblemHelperSubmitTimeLimitError checks the submit time limit error
 // message, deadline unwrap and service deadline marker.
 func TestProblemHelperSubmitTimeLimitError(t *testing.T) {
