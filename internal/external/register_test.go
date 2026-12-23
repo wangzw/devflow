@@ -2121,7 +2121,7 @@ func TestRegisterTargetBaselineComments(t *testing.T) {
 		t.Errorf("comment positions = since %q baseline %q, want both %q",
 			positions[commentsSinceKey], positions[commentsBaselineKey], want)
 	}
-	if err := f.DB.Exec(
+	if err = f.DB.Exec(
 		`INSERT INTO external_issue_comments (project_id, comment_id, issue, created_at, seq) VALUES (?, ?, ?, ?, ?)`,
 		first.ID, 77, 7, timeText(first.RegisteredAt), 1,
 	).Error; err != nil {
@@ -2133,9 +2133,9 @@ func TestRegisterTargetBaselineComments(t *testing.T) {
 
 	check := func(label string) {
 		t.Helper()
-		positions, err := readPositionKeys(f.DB, first.ID)
-		if err != nil {
-			t.Fatalf("%s readPositionKeys: %v", label, err)
+		positions, readErr := readPositionKeys(f.DB, first.ID)
+		if readErr != nil {
+			t.Fatalf("%s readPositionKeys: %v", label, readErr)
 		}
 		if positions[commentsSinceKey] != want || positions[commentsBaselineKey] != want {
 			t.Errorf("%s comment positions = since %q baseline %q, want both %q",

@@ -103,7 +103,7 @@ func (f *commentFixture) runWithContext(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := f.m.gh.Authenticate(ctx); err != nil {
+	if err = f.m.gh.Authenticate(ctx); err != nil {
 		return err
 	}
 	a, err := f.p.read(ctx, in)

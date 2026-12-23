@@ -33,7 +33,7 @@ func IssueComments(tx *gorm.DB, id ProjectID, issue int, after, through int64, e
 	if err != nil {
 		return CommentCount{}, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out CommentCount
 	for rows.Next() {
@@ -71,7 +71,7 @@ func CommentedIssues(tx *gorm.DB, through int64) ([]IssueRef, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]IssueRef, 0)
 	for rows.Next() {
