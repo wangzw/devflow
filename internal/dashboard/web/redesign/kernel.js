@@ -253,10 +253,28 @@ export function createController(options = {}) {
     return "";
   }
 
+  function canonicalProject(value, projects) {
+    if (typeof value !== "string") {
+      return "";
+    }
+    const trimmed = value.trim();
+    if (trimmed === "") {
+      return "";
+    }
+    const registered = Array.isArray(projects) ? uniqueStrings(projects) : projectList();
+    const lower = trimmed.toLowerCase();
+    for (const project of registered) {
+      if (project.trim().toLowerCase() === lower) {
+        return project;
+      }
+    }
+    return trimmed;
+  }
+
   function parseLocation() {
     const params = new URLSearchParams(searchOf());
     const rawProject = params.get("project");
-    const project = rawProject === null ? "" : rawProject;
+    const project = canonicalProject(rawProject === null ? "" : rawProject);
     const rawView = params.get("view");
     const view = rawView !== null && viewKeys.has(rawView)
       ? rawView
@@ -266,12 +284,14 @@ export function createController(options = {}) {
   }
 
   function urlFor(overrides = {}) {
+    const rawProject = hasOwn(overrides, "project") ? overrides.project : state.project;
     const next = {
       project: state.project,
       view: state.view,
       layout: state.layout,
       ...overrides,
     };
+    next.project = canonicalProject(rawProject);
     const params = new URLSearchParams();
     if (next.project !== "") {
       params.set("project", next.project);
@@ -571,6 +591,7 @@ export function createController(options = {}) {
       return;
     }
     container.setAttribute("aria-label", t("Projects"));
+    const selected = canonicalProject(state.project, projects);
     const hasData = state.raw !== null || state.model !== null || state.unknownProject || state.noProjects
       || state.projects.length > 0;
     if (!hasData) {
@@ -578,13 +599,13 @@ export function createController(options = {}) {
       link.setAttribute("href", urlFor({ project: "" }));
       link.setAttribute("data-focus-key", "project:all");
       link.setAttribute("data-project", "");
-      if (state.project === "") {
+      if (selected === "") {
         link.setAttribute("aria-current", "page");
       }
       replaceChildren(container, [link]);
       return;
     }
-    if (projects.length <= 1 && state.project === "") {
+    if (projects.length <= 1 && selected === "") {
       const label = projects.length === 1 ? projects[0] : t("No projects registered");
       const tag = make("span", "project-only", label);
       tag.setAttribute("title", projects.length === 1 ? projects[0] : "");
@@ -597,14 +618,14 @@ export function createController(options = {}) {
       select.setAttribute("data-focus-key", "project-select");
       const all = make("option", null, t("All projects ({n})", { n: projects.length }));
       all.setAttribute("value", "");
-      if (state.project === "") {
+      if (selected === "") {
         all.setAttribute("selected", "");
       }
       select.appendChild(all);
       for (const project of projects) {
         const option = make("option", null, project);
         option.setAttribute("value", project);
-        if (state.project === project) {
+        if (selected === project) {
           option.setAttribute("selected", "");
         }
         select.appendChild(option);
@@ -617,7 +638,7 @@ export function createController(options = {}) {
     allLink.setAttribute("href", urlFor({ project: "" }));
     allLink.setAttribute("data-focus-key", "project:all");
     allLink.setAttribute("data-project", "");
-    if (state.project === "") {
+    if (selected === "") {
       allLink.setAttribute("aria-current", "page");
     }
     nodes.push(allLink);
@@ -626,7 +647,7 @@ export function createController(options = {}) {
       link.setAttribute("href", urlFor({ project }));
       link.setAttribute("data-focus-key", `project:${project}`);
       link.setAttribute("data-project", project);
-      if (state.project === project) {
+      if (selected === project) {
         link.setAttribute("aria-current", "page");
       }
       nodes.push(link);
@@ -662,7 +683,8 @@ export function createController(options = {}) {
       nodes.push(link);
     }
     const replay = make("a", "nav-link", t("Replay"));
-    const query = state.project === "" ? "" : `?project=${encodeURIComponent(state.project)}`;
+    const activeProject = canonicalProject(state.project);
+    const query = activeProject === "" ? "" : `?project=${encodeURIComponent(activeProject)}`;
     replay.setAttribute("href", `/replay/${query}`);
     replay.setAttribute("data-focus-key", "nav:replay");
     nodes.push(replay);
@@ -1134,6 +1156,7 @@ export function createController(options = {}) {
   }
 
   function commitDashboardRaw(raw) {
+    state.project = canonicalProject(state.project, raw.projects);
     if (Array.isArray(raw.projects) && raw.projects.length === 0) {
       const result = renderNotice("no-projects");
       if (!result.ok) {
@@ -1331,8 +1354,8 @@ export function createController(options = {}) {
   }
 
   function switchProject(project) {
-    const next = typeof project === "string" ? project : "";
-    if (next === state.project) {
+    const next = canonicalProject(typeof project === "string" ? project : "");
+    if (next === canonicalProject(state.project)) {
       return;
     }
     cancelDashboardRequest();
@@ -1348,7 +1371,11 @@ export function createController(options = {}) {
       return;
     }
     const parsed = parseLocation();
-    const projectChanged = parsed.project !== state.project;
+    const currentProject = canonicalProject(state.project);
+    if (currentProject !== state.project) {
+      state.project = currentProject;
+    }
+    const projectChanged = parsed.project !== currentProject;
     const viewChanged = parsed.view !== state.view || parsed.layout !== state.layout;
     if (projectChanged) {
       cancelDashboardRequest();

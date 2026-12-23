@@ -2297,6 +2297,97 @@ func TestRedesignKernel(t *testing.T) {
 `)
 	})
 
+	t.Run("mixed-case project selection canonicalizes against registered projects", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  const rawApp = baseRaw({
+    projects: ["Example/App", "Example/Web"],
+    active: { tasks: [], units: [mkUnit("Example/App", 1, "In progress")] },
+  });
+  const rawWeb = baseRaw({
+    projects: ["Example/App", "Example/Web"],
+    active: { tasks: [], units: [mkUnit("Example/Web", 2, "Queued")] },
+  });
+  let webMode = "ok";
+  let pendingWeb = null;
+  const h = makeHarness({ search: "?project=%20example%2Fapp%20&view=work" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      const project = urlProject(url);
+      if (project.toLowerCase() === "ghost/app") {
+        return jsonResponse(404, { type: "urn:devflow:unknown-project", detail: project });
+      }
+      if (project.toLowerCase() === "example/web") {
+        if (webMode === "pending") {
+          pendingWeb = call;
+          return pendingResponse(call);
+        }
+        return jsonResponse(200, rawWeb);
+      }
+      return jsonResponse(200, rawApp);
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) return jsonResponse(200, trainBody(urlTarget(url)));
+    if (url.startsWith("/api/v1/observe/trains?")) return jsonResponse(200, fleetBody([]));
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const controller = h.create();
+  controller.start();
+  await h.flush();
+  eq(h.dashboardCalls().length, 1, "initial mixed-case dashboard request count");
+  eq(h.dashboardCalls()[0].url, "/api/v1/dashboard?project=example%2Fapp", "initial project URL is trimmed before registry is known");
+  eq(h.ctx.project, "Example/App", "ctx project uses canonical registered name");
+  eq(h.ctx.model.project, "Example/App", "model project uses canonical registered name");
+  eq(document.querySelector('#projects [data-focus-key="project:Example/App"]').getAttribute("aria-current"), "page", "canonical project link current");
+  eq(document.querySelector('#projects [data-focus-key="project:Example/Web"]').getAttribute("aria-current"), null, "other project link not current");
+  eq(document.querySelector('#projects [data-focus-key="project:all"]').getAttribute("aria-current"), null, "all projects link not current");
+  eq(document.querySelector('#views [data-focus-key="nav:replay"]').getAttribute("href"), "/replay/?project=Example%2FApp", "replay href uses canonical project");
+  eq(urlProject(h.fleetCalls()[0].url), "Example/App", "observe fleet uses canonical project");
+  eq(urlProject(h.reportCalls()[0].url), "Example/App", "observe report uses canonical project");
+  eq(document.querySelector('[data-render-key="fixture-summary"]').textContent.split("|")[1], "Example/App", "fixture ctx project canonical");
+
+  h.ctx.navigate("audit");
+  await h.flush();
+  eq(h.history.calls.slice(-1)[0], "./?project=Example%2FApp&view=audit", "URL written with canonical project");
+
+  const link = document.querySelector('#projects [data-focus-key="project:Example/App"]');
+  link.setAttribute("data-project", " example/app ");
+  const dashBeforeSame = h.dashboardCalls().length;
+  const historyBeforeSame = h.history.calls.length;
+  link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+  await h.flush();
+  eq(h.dashboardCalls().length, dashBeforeSame, "mixed-case click on current project does not refetch");
+  eq(h.history.calls.length, historyBeforeSame, "mixed-case click on current project does not push history");
+
+  webMode = "pending";
+  h.popstate("?project=%20EXAMPLE%2FWEB%20&view=audit");
+  await h.flush();
+  check(Boolean(pendingWeb), "web project dashboard request pending");
+  eq(pendingWeb.url, "/api/v1/dashboard?project=Example%2FWeb", "popstate requests canonical project");
+  eq(document.getElementById("status").dataset.state, "loading", "popstate shows loading while pending");
+  eq(document.querySelector('#projects [data-focus-key="project:Example/Web"]').getAttribute("aria-current"), "page", "canonical new project current while loading");
+  eq(document.querySelector('#projects [data-focus-key="project:Example/App"]').getAttribute("aria-current"), null, "old project not current while loading");
+  eq(document.querySelector('#views [data-focus-key="nav:audit"]').getAttribute("aria-current"), "page", "view stays current while loading");
+  pendingWeb.resolve(jsonResponse(200, rawWeb));
+  await h.flush();
+  eq(h.ctx.project, "Example/Web", "resolved popstate project canonical");
+  eq(document.getElementById("status").dataset.state, "ok", "resolved popstate status ok");
+  eq(document.querySelector('#projects [data-focus-key="project:Example/Web"]').getAttribute("aria-current"), "page", "resolved canonical project current");
+
+  webMode = "ok";
+  h.popstate("?project=%20GHOST%2FApp%20");
+  await h.flush();
+  eq(h.dashboardCalls().slice(-1)[0].url, "/api/v1/dashboard?project=GHOST%2FApp", "unknown project preserves case and trims whitespace");
+  eq(document.getElementById("status").dataset.state, "unknown-project", "unknown project state");
+  eq(document.getElementById("status").textContent, "Project GHOST/App is not registered.", "unknown project text preserves value");
+  eq(document.querySelector('[data-block-key="notice"]').textContent, "Project GHOST/App is not registered.", "unknown notice preserves value");
+  h.ctx.navigate("stats");
+  await h.flush();
+  eq(h.history.calls.slice(-1)[0], "./?project=GHOST%2FApp&view=stats", "unknown project URL keeps original value");
+  await h.cleanup();
+`)
+	})
+
 	t.Run("project navigation dropdown and single project", func(t *testing.T) {
 		evaluateRedesignKernelChecks(t, ctx, `
   const five = ["p1", "p2", "p3", "p4", "p5"];
