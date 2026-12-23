@@ -22,6 +22,7 @@ Never add Co-Authored-By trailers to commit messages.
 
 - `host`: `cmd/devflow`, `internal/host`
 - `external`: `internal/external`, the module that registers projects and provides the shared GitHub client and git access
+- `peers`: `internal/peers`, the module that registers the service with the local peers Broker and owns the dedicated topic
 - `session`: `internal/session`
 - `train`: `internal/train`
 - `observe`: `internal/observe`

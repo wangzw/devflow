@@ -28,6 +28,7 @@ const (
 	externalImportPath         = modulePath + "/internal/external"
 	externalGitHubImportPath   = modulePath + "/internal/external/github"
 	externalGitImportPath      = modulePath + "/internal/external/git"
+	peersImportPath            = modulePath + "/internal/peers"
 	trainImportPath            = modulePath + "/internal/train"
 	observeImportPath          = modulePath + "/internal/observe"
 	metricsImportPath          = modulePath + "/internal/metrics"
@@ -35,12 +36,13 @@ const (
 	modcontractImportPath      = modulePath + "/internal/modcontract"
 	versionImportPath          = modulePath + "/internal/version"
 	legacyModulePath           = "github.com/wangzw/merge-train"
+	peersSDKImportPath         = "github.com/wangzw/peers"
 	openAPIGeneratorImportPath = "github.com/vislake/speed/pkg/http/openapigen"
 	observeOpenAPIRelativePath = "internal/observe/openapi"
 )
 
 // businessPackages lists the business packages from highest to lowest in the dependency order.
-var businessPackages = []string{"host", "dashboard", "observe", "stats", "telemetry", "reconcile", "notify", "ledger", "train", "session", "external"}
+var businessPackages = []string{"host", "dashboard", "observe", "stats", "telemetry", "reconcile", "notify", "ledger", "train", "session", "external", "peers"}
 
 var commonPackages = []string{"clock", "apperr", "dbtx", "metrics", "worker"}
 
@@ -60,6 +62,7 @@ const (
 	ruleObserveOpenAPI             = "observe-openapi-forbidden"
 	ruleOpenAPIGeneratorProduction = "openapi-generator-production-forbidden"
 	ruleGitHubErrorBoundary        = "github-error-boundary"
+	rulePeersSDKBoundary           = "peers-sdk-boundary"
 	ruleLegacyMarkers              = "legacy-marker-forbidden"
 	ruleLegacyTables               = "legacy-table-forbidden"
 	ruleErrorContract              = "error-contract-urn"
@@ -432,6 +435,18 @@ func checkGitHubErrorBoundary(pairs []importPair) []violation {
 	return out
 }
 
+// checkPeersSDKBoundary keeps the peers SDK inside internal/peers.
+func checkPeersSDKBoundary(pairs []importPair) []violation {
+	var out []violation
+	for _, p := range pairs {
+		if !isPackageOrSubpackage(p.importer, peersImportPath) &&
+			isPackageOrSubpackage(p.imported, peersSDKImportPath) {
+			out = append(out, violation{rulePeersSDKBoundary, p.importer, p.imported})
+		}
+	}
+	return out
+}
+
 func isDeriveOrJudgeFile(file string) bool {
 	file = path.Clean(filepath.ToSlash(file))
 	base := path.Base(file)
@@ -463,6 +478,7 @@ var packageRules = []importRule{
 	{ruleObserveOpenAPI, checkObserveOpenAPIImports},
 	{ruleOpenAPIGeneratorProduction, checkOpenAPIGeneratorProductionImports},
 	{ruleGitHubErrorBoundary, checkGitHubErrorBoundary},
+	{rulePeersSDKBoundary, checkPeersSDKBoundary},
 }
 
 func checkPackageImports(pairs []importPair, scannedPackages []string) []violation {
@@ -1014,6 +1030,12 @@ func TestBusinessOrderRule(t *testing.T) {
 		{"notify imports recipients", importPair{internalImport("notify"), internalImport("notify", "recipients")}, false},
 		{"reconcile imports rules", importPair{internalImport("reconcile"), internalImport("reconcile", "rules")}, false},
 		{"testkit l2 observe imports train", importPair{internalImport("testkit", "l2", "observe"), trainImportPath}, false},
+		{"host imports peers", importPair{internalImport("host"), peersImportPath}, false},
+		{"session imports peers", importPair{internalImport("session"), peersImportPath}, false},
+		{"notify imports peers", importPair{internalImport("notify"), peersImportPath}, false},
+		{"peers imports external", importPair{peersImportPath, internalImport("external")}, true},
+		{"peers imports ledger", importPair{peersImportPath, internalImport("ledger")}, true},
+		{"external imports peers", importPair{internalImport("external"), peersImportPath}, true},
 	})
 }
 
@@ -1438,6 +1460,21 @@ func TestImportGitHubErrorBoundaryRule(t *testing.T) {
 	})
 }
 
+// TestImportPeersSDKBoundary checks that only internal/peers imports the peers SDK.
+func TestImportPeersSDKBoundary(t *testing.T) {
+	runRuleCases(t, rulePeersSDKBoundary, checkPeersSDKBoundary, []ruleCase{
+		{"peers imports peers SDK", importPair{peersImportPath, peersSDKImportPath + "/pkg/peers"}, false},
+		{"peers imports peers SDK root", importPair{peersImportPath, peersSDKImportPath}, false},
+		{"peers subpackage imports peers SDK", importPair{peersImportPath + "/sub", peersSDKImportPath + "/pkg/peers"}, false},
+		{"peers imports standard library", importPair{peersImportPath, "context"}, false},
+		{"host imports peers SDK", importPair{internalImport("host"), peersSDKImportPath + "/pkg/peers"}, true},
+		{"session imports peers SDK", importPair{internalImport("session"), peersSDKImportPath + "/pkg/peers"}, true},
+		{"notify imports peers SDK", importPair{internalImport("notify"), peersSDKImportPath + "/pkg/peers"}, true},
+		{"testkit imports peers SDK", importPair{internalImport("testkit"), peersSDKImportPath + "/pkg/peers"}, true},
+		{"command imports peers SDK", importPair{modulePath + "/cmd/devflow", peersSDKImportPath}, true},
+	})
+}
+
 type contentRuleCase struct {
 	name      string
 	file      contentFile
@@ -1547,8 +1584,8 @@ func TestInternalPackageOrder(t *testing.T) {
 	}
 	if rank("host") >= rank("dashboard") || rank("dashboard") >= rank("observe") ||
 		rank("observe") >= rank("stats") || rank("stats") >= rank("train") ||
-		rank("train") >= rank("external") {
-		t.Fatalf("businessPackages order = %v, want host < dashboard < observe < stats < train < external", businessPackages)
+		rank("train") >= rank("external") || rank("external") >= rank("peers") {
+		t.Fatalf("businessPackages order = %v, want host < dashboard < observe < stats < train < external < peers", businessPackages)
 	}
 	if slices.Contains(businessPackages, "metrics") {
 		t.Fatalf("businessPackages = %v, must not include common package metrics", businessPackages)
@@ -1574,6 +1611,8 @@ func TestClassifyInternalPackage(t *testing.T) {
 		{internalImport("train", "mcp"), packageBusiness, "train"},
 		{internalImport("external", "github"), packageBusiness, "external"},
 		{externalGitHubImportPath, packageBusiness, "external"},
+		{peersImportPath, packageBusiness, "peers"},
+		{internalImport("peers", "sub"), packageBusiness, "peers"},
 		{internalImport("notify", "recipients"), packageBusiness, "notify"},
 		{internalImport("reconcile", "rules"), packageBusiness, "reconcile"},
 		{internalImport("clock"), packageCommon, "clock"},
@@ -1640,6 +1679,7 @@ func TestCheckPackageImportsReportsEveryRule(t *testing.T) {
 		{observeImportPath, openAPIGeneratorImportPath},
 		{trainImportPath, openAPIGeneratorImportPath},
 		{externalGitHubImportPath, internalImport("apperr")},
+		{internalImport("host"), peersSDKImportPath + "/pkg/peers"},
 	}
 	scanned := []string{
 		testkitImportPath,
