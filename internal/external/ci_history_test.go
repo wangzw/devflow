@@ -383,8 +383,9 @@ func TestExternalCIHistoryMigrations(t *testing.T) {
 			if !m.db.Migrator().HasTable(table) {
 				t.Fatalf("table %q was not created", table)
 			}
-			if got := readCIHistoryColumns(t, m.db, table); !reflect.DeepEqual(got, wantColumns[table]) {
-				t.Errorf("%s columns = %+v, want %+v", table, got, wantColumns[table])
+			columns := readCIHistoryColumns(t, m.db, table)
+			if !reflect.DeepEqual(columns, wantColumns[table]) {
+				t.Errorf("%s columns = %+v, want %+v", table, columns, wantColumns[table])
 			}
 			if got := testTablePrimaryKey(t, m.db, table); !slices.Equal(got, wantPKs[table]) {
 				t.Errorf("%s primary key = %v, want %v", table, got, wantPKs[table])
@@ -395,7 +396,7 @@ func TestExternalCIHistoryMigrations(t *testing.T) {
 			if got := readCIHistoryIndexes(t, m.db, table); !reflect.DeepEqual(got, wantIndexes[table]) {
 				t.Errorf("%s indexes = %+v, want %+v", table, got, wantIndexes[table])
 			}
-			for _, column := range wantColumns[table] {
+			for _, column := range columns {
 				switch column.Name {
 				case "processed_at", "applied", "checked_at":
 					t.Errorf("%s has forbidden marker column %q", table, column.Name)
@@ -1248,6 +1249,8 @@ func requireSchedulerCIWarning(t *testing.T, logs *roundLogBuffer, project, key 
 		if !strings.Contains(output, "error=") || strings.Contains(output, "error=<nil>") {
 			t.Errorf("log lacks parse error: %s", output)
 		}
+	} else if strings.Contains(output, "error=") && !strings.Contains(output, "error=<nil>") {
+		t.Errorf("log has unexpected error: %s", output)
 	}
 }
 
@@ -1485,6 +1488,39 @@ func TestExternalCIStartupBaseline(t *testing.T) {
 		}
 		if !row.exists || !reflect.DeepEqual(keys, want) {
 			t.Errorf("stored positions = %v (exists %v), want %v", keys, row.exists, want)
+		}
+	})
+
+	t.Run("residual window without baseline is reset silently", func(t *testing.T) {
+		t.Parallel()
+
+		clk := testclock.New(schedulerBase)
+		m := openModule(t, Options{Clock: clk, PollInterval: time.Minute})
+		id := addProject(t, m, Project{
+			Name: "example/window-only", Target: "main", Baseline: "base", RegisteredAt: schedulerBase,
+		}, "/clone/window-only")
+		failing, failingSince := ciSeedFailureState(t)
+		seed := ciPositionSeed{targetHead: "tip", ciFailing: failing, ciFailingSince: failingSince}
+		initial := mergeCIKeys(ciOtherPositionKeys(), map[string]string{
+			ciWindowKey: timeText(schedulerBase.Add(time.Hour)),
+		})
+		seedCIHistoryPosition(t, m.db, id, initial, seed)
+		insertCIHistoryRows(t, m.db, id, schedulerBase.Add(-time.Hour))
+
+		var logs roundLogBuffer
+		if err := m.startScheduler(t.Context(), schedulerRegistryWith(&logs)); err != nil {
+			t.Fatalf("startScheduler: %v", err)
+		}
+		t.Cleanup(m.stopScheduler)
+		waitSchedulerIdle(t, m)
+		if strings.Contains(logs.String(), "level=WARN") {
+			t.Errorf("residual window logged a warning: %s", logs.String())
+		}
+		want := expectedResetCIKeys(initial, schedulerBase)
+		requireCIBaselineReset(t, m.db, id, want, schedulerBase, seed)
+		if got := countCIHistoryRows(t, m.db, id); got["external_ci_attempts"] != 1 ||
+			got["external_ci_tracked"] != 1 || got["external_ci_carried"] != 1 {
+			t.Errorf("history rows = %v, want 1 each", got)
 		}
 	})
 
@@ -1744,12 +1780,31 @@ func TestExternalCIInvalidBaselineReset(t *testing.T) {
 			insertCIHistoryRows(t, h.m.db, h.id, ciAt(-30))
 
 			ctx, logs := registerCapturedContext()
-			if err := runCIPartWithContext(t, h.m, h.id, ctx); err != nil {
-				t.Fatalf("run CI part with broken baseline: %v", err)
+			p := ciPartOf(t, h.m)
+			in, err := h.m.loadRound(ctx, h.id)
+			if err != nil {
+				t.Fatalf("load round with broken baseline: %v", err)
+			}
+			if err = h.m.gh.Authenticate(ctx); err != nil {
+				t.Fatalf("authenticate GitHub: %v", err)
+			}
+			a, err := p.read(ctx, in)
+			if err != nil {
+				t.Fatalf("read CI part with broken baseline: %v", err)
+			}
+			if a == nil {
+				t.Fatal("read CI part with broken baseline returned no apply")
+			}
+			h.clock.Advance(time.Minute)
+			if err := h.m.commitPart(ctx, h.id, a, nil); err != nil {
+				t.Fatalf("commit CI part with broken baseline: %v", err)
 			}
 			requireCIWarningRecord(t, ciHistoryWarnings(t, logs.String()), h.project, tc.wantProblemKey, tc.wantErr)
 			wantKeys := expectedResetCIKeys(initial, resetAt)
 			requireCIBaselineReset(t, h.m.db, h.id, wantKeys, resetAt, seed)
+			if _, keys := loadCIHistoryRow(t, h.m.db, h.id); keys[ciBaselineKey] != timeText(resetAt) {
+				t.Errorf("ci.baseline = %q, want read-start time %q", keys[ciBaselineKey], timeText(resetAt))
+			}
 			if got := countCIHistoryRows(t, h.m.db, h.id); got["external_ci_attempts"] != 1 ||
 				got["external_ci_tracked"] != 1 || got["external_ci_carried"] != 1 {
 				t.Errorf("history rows = %v, want 1 each", got)
@@ -1772,6 +1827,112 @@ func TestExternalCIInvalidBaselineReset(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("missing baseline old path keeps positions", func(t *testing.T) {
+		t.Parallel()
+
+		h := newCIHarness(t)
+		h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
+		h.clock.Advance(7 * time.Minute)
+		failing, failingSince := ciSeedFailureState(t)
+		seed := ciPositionSeed{targetHead: "tip", ciFailing: failing, ciFailingSince: failingSince}
+		initial := mergeCIKeys(ciOtherPositionKeys(), map[string]string{
+			ciWindowKey: timeText(h.clock.Now().Add(time.Hour)),
+		})
+		seedCIHistoryPosition(t, h.m.db, h.id, initial, seed)
+		insertCIHistoryRows(t, h.m.db, h.id, ciAt(-30))
+
+		ctx, logs := registerCapturedContext()
+		if err := runCIPartWithContext(t, h.m, h.id, ctx); err != nil {
+			t.Fatalf("run CI part with missing baseline: %v", err)
+		}
+		if warns := ciHistoryWarnings(t, logs.String()); len(warns) != 0 {
+			t.Errorf("missing baseline warnings = %+v, want none", warns)
+		}
+		row, keys := loadCIHistoryRow(t, h.m.db, h.id)
+		if !reflect.DeepEqual(keys, initial) {
+			t.Errorf("positions = %v, want %v", keys, initial)
+		}
+		if _, ok := keys[ciBaselineKey]; ok {
+			t.Errorf("ci.baseline = %q, want absent", keys[ciBaselineKey])
+		}
+		if row.targetHead != seed.targetHead || row.ciFailing != seed.ciFailing || row.ciFailingSince != seed.ciFailingSince {
+			t.Errorf("position columns changed: %+v", row)
+		}
+		if changes := h.changes(); len(changes) != 0 {
+			t.Errorf("changes = %+v, want none", ciChangeKinds(changes))
+		}
+	})
+
+	t.Run("missing baseline old path writes no baseline keys", func(t *testing.T) {
+		t.Parallel()
+
+		h := newCIHarness(t)
+		h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
+		ctx, logs := registerCapturedContext()
+		if err := runCIPartWithContext(t, h.m, h.id, ctx); err != nil {
+			t.Fatalf("run CI part with missing baseline: %v", err)
+		}
+		if warns := ciHistoryWarnings(t, logs.String()); len(warns) != 0 {
+			t.Errorf("missing baseline warnings = %+v, want none", warns)
+		}
+		_, keys := loadCIHistoryRow(t, h.m.db, h.id)
+		for _, key := range []string{ciBaselineKey, ciSinceKey, ciWindowKey, ciRecheckKey} {
+			if value, ok := keys[key]; ok {
+				t.Errorf("position %s = %q after missing baseline run, want absent", key, value)
+			}
+		}
+	})
+
+	t.Run("missing baseline old path does not create github row", func(t *testing.T) {
+		t.Parallel()
+
+		h := newCIHarness(t)
+		h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
+		ctx, logs := registerCapturedContext()
+		p := ciPartOf(t, h.m)
+		in, err := h.m.loadRound(ctx, h.id)
+		if err != nil {
+			t.Fatalf("load round with missing baseline: %v", err)
+		}
+		if err = h.m.gh.Authenticate(ctx); err != nil {
+			t.Fatalf("authenticate GitHub: %v", err)
+		}
+		a, err := p.read(ctx, in)
+		if err != nil {
+			t.Fatalf("read CI part with missing baseline: %v", err)
+		}
+		if a == nil {
+			t.Fatal("read CI part with missing baseline returned no apply")
+		}
+		if row, err := loadPositionRow(h.m.db, h.id, string(SourceGitHub)); err != nil {
+			t.Fatalf("loadPositionRow after read: %v", err)
+		} else if row.exists {
+			t.Errorf("legacy read created a github position row: %+v", row)
+		}
+
+		h.gh.Fail(fakegithub.Fault{Kind: "server-error"})
+		failCtx, failLogs := registerCapturedContext()
+		if err := runCIPartWithContext(t, h.m, h.id, failCtx); err == nil {
+			t.Fatal("run CI part succeeded while GitHub read was failing")
+		}
+		if warns := ciHistoryWarnings(t, failLogs.String()); len(warns) != 0 {
+			t.Errorf("missing baseline warnings = %+v, want none", warns)
+		}
+		if row, err := loadPositionRow(h.m.db, h.id, string(SourceGitHub)); err != nil {
+			t.Fatalf("loadPositionRow after run: %v", err)
+		} else if row.exists {
+			t.Errorf("legacy path created a github position row: %+v", row)
+		}
+		if keys, err := readPositionKeys(h.m.db, h.id); err != nil {
+			t.Fatalf("readPositionKeys: %v", err)
+		} else if len(keys) != 0 {
+			t.Errorf("positions after missing baseline run = %v, want none", keys)
+		}
+		if warns := ciHistoryWarnings(t, logs.String()); len(warns) != 0 {
+			t.Errorf("missing baseline read warnings = %+v, want none", warns)
+		}
+	})
 
 	t.Run("read failure keeps broken baseline and retries", func(t *testing.T) {
 		t.Parallel()
@@ -1954,6 +2115,68 @@ func TestExternalCICarriedAnnouncedDualWrite(t *testing.T) {
 		}
 		if got := ciTargetAnnounced(t, h.m, h.id); got["c1"] != 2 {
 			t.Errorf("target announced = %v, want c1=2", got)
+		}
+	})
+
+	t.Run("snapshot announced is synced up to carried", func(t *testing.T) {
+		t.Parallel()
+
+		h := newCIHarness(t)
+		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "success", 2, ciAt(0), ciAt(1), ciAt(3), ciRunURL(h.project, 10)))
+		snapshotWrite(t, h.m, h.id, func(w *snapshotWriter) error {
+			if err := w.SetPosition(ciJudgedPositionKey, ciNoJudgedRoundValue); err != nil {
+				return err
+			}
+			return w.PutCIRounds([]ciRound{{
+				CIRound:   CIRound{Commit: "c1", Attempt: 2, StartedAt: ciAt(1), FinishedAt: ciAt(2), URL: ciRunURL(h.project, 10)},
+				CreatedAt: ciAt(0), Run: 10, Announced: 2, Result: "passed",
+			}})
+		})
+		seedCICarriedRow(t, h.m.db, h.id, "c1", 0, ciAt(0))
+
+		h.mustRun()
+		ciAssertChanges(t, h.m, nil)
+		if got := ciCarriedAnnounced(t, h.m.db, h.id); got["c1"] != 2 {
+			t.Errorf("carried announced = %v, want c1=2", got)
+		}
+		if got := ciTargetAnnounced(t, h.m, h.id); got["c1"] != 2 {
+			t.Errorf("target announced = %v, want c1=2", got)
+		}
+		if got := countCIHistoryRows(t, h.m.db, h.id); got["external_ci_attempts"] != 0 || got["external_ci_tracked"] != 0 {
+			t.Errorf("history rows = %v, want empty attempts and tracked", got)
+		}
+	})
+
+	t.Run("carried announced gates next attempt", func(t *testing.T) {
+		t.Parallel()
+
+		h := newCIHarness(t)
+		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "success", 3, ciAt(0), ciAt(1), ciAt(3), ciRunURL(h.project, 10)))
+		snapshotWrite(t, h.m, h.id, func(w *snapshotWriter) error {
+			if err := w.SetPosition(ciJudgedPositionKey, ciNoJudgedRoundValue); err != nil {
+				return err
+			}
+			return w.PutCIRounds([]ciRound{{
+				CIRound:   CIRound{Commit: "c1", Attempt: 2, StartedAt: ciAt(1), FinishedAt: ciAt(2), URL: ciRunURL(h.project, 10)},
+				CreatedAt: ciAt(0), Run: 10, Announced: 2, Result: "passed",
+			}})
+		})
+		seedCICarriedRow(t, h.m.db, h.id, "c1", 2, ciAt(0))
+
+		h.mustRun()
+		ciAssertChanges(t, h.m, []ciWantChange{
+			ciWant(ChangeTargetCIFinished, ciAt(3), TargetCIFinishedData{
+				Commit: "c1", Attempt: 3, StartedAt: ciAt(1), FinishedAt: ciAt(3),
+			}),
+		})
+		if got := ciCarriedAnnounced(t, h.m.db, h.id); got["c1"] != 3 {
+			t.Errorf("carried announced = %v, want c1=3", got)
+		}
+		if got := ciTargetAnnounced(t, h.m, h.id); got["c1"] != 3 {
+			t.Errorf("target announced = %v, want c1=3", got)
+		}
+		if got := countCIHistoryRows(t, h.m.db, h.id); got["external_ci_attempts"] != 0 || got["external_ci_tracked"] != 0 {
+			t.Errorf("history rows = %v, want empty attempts and tracked", got)
 		}
 	})
 

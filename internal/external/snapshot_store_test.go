@@ -2253,6 +2253,7 @@ func TestSnapshotCrossProjectIsolation(t *testing.T) {
 			}
 			return nil
 		})
+		insertCIHistoryRows(t, m.db, id, t1)
 	}
 	seed(a, "base")
 	seed(b, "base-b")
@@ -2319,6 +2320,7 @@ func TestSnapshotCrossProjectIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("clonesOf(b): %v", err)
 	}
+	beforeHistoryB := countCIHistoryRows(t, m.db, b)
 
 	updatedRound := ciRound{
 		CIRound: CIRound{
@@ -2414,6 +2416,15 @@ func TestSnapshotCrossProjectIsolation(t *testing.T) {
 		return m.clearTarget(tx, a)
 	}); writeErr != nil {
 		t.Fatalf("clearTarget(a): %v", writeErr)
+	}
+	if got := countCIHistoryRows(t, m.db, a); got["external_ci_attempts"] != 0 ||
+		got["external_ci_tracked"] != 0 || got["external_ci_carried"] != 0 {
+		t.Errorf("CI history rows for a after clearTarget = %v, want all zero", got)
+	}
+	afterHistoryB := countCIHistoryRows(t, m.db, b)
+	if !reflect.DeepEqual(afterHistoryB, beforeHistoryB) || afterHistoryB["external_ci_attempts"] != 1 ||
+		afterHistoryB["external_ci_tracked"] != 1 || afterHistoryB["external_ci_carried"] != 1 {
+		t.Errorf("CI history rows for b after clearTarget(a) = %v, want %v", afterHistoryB, beforeHistoryB)
 	}
 
 	afterFacts, err := m.Facts(m.db, b)
