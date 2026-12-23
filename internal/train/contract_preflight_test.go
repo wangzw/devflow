@@ -705,7 +705,15 @@ func preflightCheckEventContract(t *testing.T, fixtures map[string]contractOpera
 	if eventFixture == nil {
 		t.Errorf("contract fixtures have no Event component schema")
 	} else {
-		wantPayloadProperties := append(slices.Clone(eventFixture.Properties), "details_omitted")
+		// train.event stays on the old 14-type static schema until T3 drops these four properties.
+		wantPayloadProperties := slices.DeleteFunc(slices.Clone(eventFixture.Properties), func(property string) bool {
+			switch property {
+			case "blocked_by", "capacity", "detail", "open":
+				return true
+			}
+			return false
+		})
+		wantPayloadProperties = append(wantPayloadProperties, "details_omitted")
 		preflightEqualStrings(t, "train.event Payload properties", preflightKeys(payloadProperties), wantPayloadProperties)
 		preflightEqualStrings(t, "train.event Payload required", preflightSchemaRequired(t, payload, "train.event Payload"), eventFixture.RequiredFields)
 	}
