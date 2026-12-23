@@ -339,21 +339,21 @@ func (r ciHistoryRound) apply(w *snapshotWriter) error {
 	if err != nil {
 		return err
 	}
-	if err := r.Carried.apply(w); err != nil {
+	if err = r.Carried.apply(w); err != nil {
 		return err
 	}
 	if !r.Step4.RoundStart.IsZero() || r.Step4.ResetBaseline {
-		if err := r.Step4.apply(w, r.Step5.Consumed); err != nil {
+		if err = r.Step4.apply(w, r.Step5.Consumed); err != nil {
 			return err
 		}
 	}
-	if err := r.Step2.applyTracked(w); err != nil {
+	if err = r.Step2.applyTracked(w); err != nil {
 		return err
 	}
-	if err := r.Step3.applyTracking(w); err != nil {
+	if err = r.Step3.applyTracking(w); err != nil {
 		return err
 	}
-	if err := r.Step5.applyTracking(w); err != nil {
+	if err = r.Step5.applyTracking(w); err != nil {
 		return err
 	}
 	finishedCarried, deleteCarried, err := ciCarriedLifecycleAfter(w, preCarried, prePending)
