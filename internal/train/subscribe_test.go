@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -512,102 +513,94 @@ func TestManagerSubscribeConcurrentWithStop(t *testing.T) {
 	db := newStoreTestDB(t)
 	m, _ := subscribeTestManager(t, db, nil, managerTestProject(13, "acme/app"))
 	managerTestStart(t, m, nil)
-	svc := subscribeTestRuntime(t, m, 13).svc
-	actor := subscribeTestActor(t, svc, "main")
+	baseline := m.Subscribe()
 
-	// Pause the first post-commit notification so the Subscribe loop can wait
-	// for the commit transaction to finish before its second half.
-	notifyReached := make(chan struct{})
+	subscribeEntered := make(chan struct{})
+	closeClosed := make(chan struct{})
+	releaseClose := make(chan struct{})
+	notifyEntered := make(chan struct{})
 	releaseNotify := make(chan struct{})
-	var notifyOnce atomic.Bool
-	originalCallback := svc.onEventsCommitted
-	svc.onEventsCommitted = func() {
-		if notifyOnce.CompareAndSwap(false, true) {
-			close(notifyReached)
-			<-releaseNotify
-		}
-		originalCallback()
+	var releaseCloseOnce, releaseNotifyOnce sync.Once
+	release := func(once *sync.Once, ch chan struct{}) {
+		once.Do(func() { close(ch) })
 	}
-
-	commitEntered := make(chan struct{})
-	releaseCommit := make(chan struct{})
-	commitResultCh := make(chan error, 1)
-	go func() {
-		for i := 0; i < 20; i++ {
-			at := storeTestBaseTime.Add(time.Duration(i) * time.Second)
-			_, err := actor.commit(context.Background(), func(_ *gorm.DB, b *eventBatch) error {
-				if i == 0 {
-					close(commitEntered)
-					<-releaseCommit
-				}
-				b.Add(actorTestPausedDraft(at, "concurrent"))
-				return nil
+	t.Cleanup(func() {
+		release(&releaseCloseOnce, releaseClose)
+		release(&releaseNotifyOnce, releaseNotify)
+	})
+	var subscribeOnce, closeOnce, notifyOnce sync.Once
+	m.subHook = func(stage string) {
+		switch stage {
+		case managerSubHookSubscribeEnter:
+			subscribeOnce.Do(func() { close(subscribeEntered) })
+		case managerSubHookNotifyEnter:
+			notifyOnce.Do(func() {
+				close(notifyEntered)
+				<-releaseNotify
 			})
-			if err != nil {
-				commitResultCh <- err
-				return
-			}
+		case managerSubHookCloseClosed:
+			closeOnce.Do(func() {
+				close(closeClosed)
+				<-releaseClose
+			})
 		}
-		commitResultCh <- nil
-	}()
-	select {
-	case <-commitEntered:
-	case <-time.After(subscribeTestTimeout):
-		t.Fatal("timed out waiting for commit to enter its transaction")
 	}
-
-	startSubscribing := make(chan struct{})
-	subscribed := make(chan []<-chan struct{}, 1)
-	go func() {
-		<-startSubscribing
-		channels := make([]<-chan struct{}, 0, 40)
-		for i := 0; i < 40; i++ {
-			if i == 20 {
-				<-notifyReached
-			}
-			ch := m.Subscribe()
-			channels = append(channels, ch)
-			select {
-			case _, ok := <-ch:
-				if ok {
-					// A signal was delivered before Stop closed the channel.
-				}
-			default:
-			}
-		}
-		subscribed <- channels
-	}()
 
 	stopCtx, cancel := context.WithTimeout(context.Background(), managerTestHang)
 	defer cancel()
 	stopDone := make(chan error, 1)
 	go func() { stopDone <- m.Stop(stopCtx) }()
-	close(startSubscribing)
-	close(releaseCommit)
 
+	// Stop holds the subscriber table lock inside closeSubscribers after closing
+	// the pre-existing subscriber; waiting here proves Stop reached it and that
+	// the baseline channel was closed.
 	select {
-	case <-notifyReached:
+	case <-closeClosed:
 	case <-time.After(subscribeTestTimeout):
-		t.Fatal("timed out waiting for commit notification")
-	}
-	// The Subscribe loop still has twenty calls left; release notification now
-	// so Subscribe, notifyEventCommitted and Stop run concurrently.
-	close(releaseNotify)
-
-	var channels []<-chan struct{}
-	select {
-	case channels = <-subscribed:
-	case <-time.After(subscribeTestTimeout):
-		t.Fatal("timed out waiting for concurrent Subscribe")
+		t.Fatal("timed out waiting for Stop to close subscribers")
 	}
 	select {
-	case err := <-commitResultCh:
-		if err != nil && !errors.Is(err, errActorStopped) && !errors.Is(err, errServiceStopping) &&
-			!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("concurrent commit error = %v, want completion or a stopping error", err)
+	case _, ok := <-baseline:
+		if ok {
+			t.Fatal("baseline subscriber received a signal, want closed channel")
 		}
+	default:
+		t.Fatal("baseline subscriber was not closed inside closeSubscribers")
+	}
+
+	subscribed := make(chan (<-chan struct{}), 1)
+	go func() { subscribed <- m.Subscribe() }()
+	select {
+	case <-subscribeEntered:
 	case <-time.After(subscribeTestTimeout):
-		t.Fatal("timed out waiting for concurrent commit")
+		t.Fatal("timed out waiting for Subscribe to enter while Stop closed subscribers")
+	}
+	notifyDone := make(chan struct{})
+	go func() {
+		defer close(notifyDone)
+		m.notifyEventCommitted()
+	}()
+	select {
+	case <-notifyEntered:
+	case <-time.After(subscribeTestTimeout):
+		t.Fatal("timed out waiting for notifyEventCommitted to enter while Stop closed subscribers")
+	}
+
+	release(&releaseCloseOnce, releaseClose)
+	var raced <-chan struct{}
+	select {
+	case raced = <-subscribed:
+	case <-time.After(subscribeTestTimeout):
+		t.Fatal("timed out waiting for Subscribe concurrent with Stop")
+	}
+	if raced == nil || cap(raced) != 1 {
+		t.Fatalf("Subscribe during Stop = %v cap %d, want capacity-1 channel", raced, cap(raced))
+	}
+	release(&releaseNotifyOnce, releaseNotify)
+	select {
+	case <-notifyDone:
+	case <-time.After(subscribeTestTimeout):
+		t.Fatal("timed out waiting for notifyEventCommitted")
 	}
 	select {
 	case err := <-stopDone:
@@ -617,17 +610,10 @@ func TestManagerSubscribeConcurrentWithStop(t *testing.T) {
 	case <-time.After(subscribeTestTimeout):
 		t.Fatal("timed out waiting for concurrent Stop")
 	}
-	for i, ch := range channels {
-		if ch == nil || cap(ch) != 1 {
-			t.Fatalf("subscriber %d during Stop = %v cap %d, want capacity-1 channel", i, ch, cap(ch))
-		}
-		select {
-		case _, _ = <-ch:
-			// Racing Stop may have closed the channel or a commit may have
-			// signaled it; either receive is valid.
-		default:
-		}
-	}
+	subscribeTestExpectSignal(t, raced, "subscriber registered during Stop race")
+	subscribeTestExpectNoSignal(t, raced, "subscriber registered during Stop race duplicate")
+
+	m.subHook = nil
 	late := m.Subscribe()
 	if late == nil || cap(late) != 1 {
 		t.Fatalf("Subscribe after Stop = %v cap %d, want capacity-1 channel", late, cap(late))
