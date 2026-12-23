@@ -191,7 +191,7 @@ func TestNotifyMigrateSQLOnlyKeepsMarkerThenBackfills(t *testing.T) {
 	closeOld()
 
 	db, _ := openNotifyMigrationsAt(t, path, Module(Options{}))
-	if got, want := notifyMigrationsBeforeReads(appliedNotifyMigrations(t, db)), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql"}; !slices.Equal(got, want) {
+	if got, want := appliedNotifyMigrations(t, db), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql", "0004_notify_reads.sql"}; !slices.Equal(got, want) {
 		t.Fatalf("applied notify migrations = %v, want %v", got, want)
 	}
 	if got, want := readIssueMarks(t, db), []migrateMark{{ProjectID: 0, Issue: 0, Seq: 42}}; !slices.Equal(got, want) {

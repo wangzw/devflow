@@ -129,7 +129,7 @@
       "Kind": "tool",
       "Name": "notify.events",
       "Args": {},
-      "Result": "{\"notifications\":[]}",
+      "Result": "{\"notifications\":[],\"wake\":false}",
       "OK": true
     },
     {
