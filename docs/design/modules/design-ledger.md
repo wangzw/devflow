@@ -1323,8 +1323,8 @@ sequenceDiagram
 | 当前状态、依赖和变化的推导 | 已实现 | `internal/ledger/derive_status.go`、`internal/ledger/derive_deps.go`、`internal/ledger/derive_diff.go`、`internal/ledger/queries.go` |
 | 决策和待定事项 | 已实现 | `internal/ledger/decisions.go`、`internal/ledger/pendings.go` |
 | 落地登记和合并段的提交 | 已实现 | `internal/ledger/landing.go`、`internal/ledger/landing_changes.go`、`internal/ledger/landing_check.go`、`internal/ledger/segments.go` |
-| 按合并段找单元（`UnitsOfSegment`） | 未实现 | — |
-| 项目里未结束单元的 assignee（`OpenUnitAssignees`） | 未实现 | — |
+| 按合并段找单元（`UnitsOfSegment`） | 已实现 | `internal/ledger/types.go`、`internal/ledger/segment_recipients.go` |
+| 项目里未结束单元的 assignee（`OpenUnitAssignees`） | 已实现 | `internal/ledger/types.go`、`internal/ledger/open_unit_assignees.go` |
 | 缘由、起因、发生时间和更正 | 已实现 | `internal/ledger/record.go`、`internal/ledger/correct.go`、`internal/ledger/show.go` |
 | 用户的决定 | 已实现 | `internal/ledger/decisions.go`、`internal/ledger/correct.go`、`internal/ledger/show.go` |
 | 条目修改前后的内容 | 已实现 | `internal/ledger/history.go`、`internal/ledger/history_created.go`、`internal/ledger/history_update.go` |
