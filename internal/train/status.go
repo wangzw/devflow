@@ -74,29 +74,40 @@ func (d defaultStatusSource) TargetRuntime(*gorm.DB, targetRow) (targetRuntimeIn
 // request target uses the service's default target. The request Project field
 // is ignored; the service always reads its own project's rows.
 func (s *Service) Status(ctx context.Context, in StatusRequest) (StatusResponse, error) {
+	response, _, err := s.statusWithCursor(ctx, in)
+	return response, err
+}
+
+// StatusWithCursor returns the same persisted snapshot as Status together with
+// the target's last event cursor, both read in one read-only transaction.
+func (s *Service) StatusWithCursor(ctx context.Context, in StatusRequest) (StatusResponse, int64, error) {
+	return s.statusWithCursor(ctx, in)
+}
+
+func (s *Service) statusWithCursor(ctx context.Context, in StatusRequest) (StatusResponse, int64, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if s == nil {
-		return StatusResponse{}, newInternalProblem(nil, errors.New("train: service is nil"))
+		return StatusResponse{}, 0, newInternalProblem(nil, errors.New("train: service is nil"))
 	}
 	target := in.Target
 	if target == "" {
 		target = s.cfg.DefaultTarget
 	}
 	if _, perr := s.actorFor(ctx, target, targetAutoRegister); perr != nil {
-		return StatusResponse{}, perr
+		return StatusResponse{}, 0, perr
 	}
-	response, err := s.statusSnapshotContext(ctx, target)
+	response, cursor, err := s.statusSnapshotContext(ctx, target)
 	if err != nil {
-		return StatusResponse{}, readProblemFromError(s, ctx, "reading status snapshot", err)
+		return StatusResponse{}, 0, readProblemFromError(s, ctx, "reading status snapshot", err)
 	}
-	return response, nil
+	return response, cursor, nil
 }
 
-func (s *Service) statusSnapshotContext(ctx context.Context, target string) (StatusResponse, error) {
+func (s *Service) statusSnapshotContext(ctx context.Context, target string) (StatusResponse, int64, error) {
 	if s.store == nil || s.db == nil {
-		return StatusResponse{}, errors.New("train: database is not configured")
+		return StatusResponse{}, 0, errors.New("train: database is not configured")
 	}
 	repo := s.repoKey()
 	src := s.resolveStatusSource()
@@ -135,7 +146,7 @@ func (s *Service) statusSnapshotContext(ctx context.Context, target string) (Sta
 		return nil
 	})
 	if err != nil {
-		return StatusResponse{}, err
+		return StatusResponse{}, 0, err
 	}
 
 	blockedSource, _ := src.(resourceBlockedStatusSource)
@@ -221,7 +232,7 @@ func (s *Service) statusSnapshotContext(ctx context.Context, target string) (Sta
 		Paused:     paused,
 		ObservedAt: observedAt,
 		Cursor:     row.LastCursor,
-	}, nil
+	}, row.LastCursor, nil
 }
 
 func statusBlockedBy(seg segmentRow, index int, open []segmentRow, target targetRow, targetInfo targetRuntimeInfo, info segmentRuntimeInfo) (string, *string) {

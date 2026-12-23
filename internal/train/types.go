@@ -321,6 +321,30 @@ type EventsResponse struct {
 	HasMore bool `json:"has_more" required:"true" description:"Whether more matching events remain after next_cursor."`
 }
 
+// EventsQuery is the in-process read request for ReadEvents.
+type EventsQuery struct {
+	// Target is the target branch name.
+	Target string
+	// Since is the exclusive start cursor; nil starts at the target's current event position.
+	Since *int64
+	// Wait is the long-poll wait, from 0 to 30 seconds.
+	Wait time.Duration
+	// Limit is the maximum number of events; zero uses 200.
+	Limit int
+	// Until is the inclusive upper bound; nil reads to the current event position.
+	Until *int64
+}
+
+// EventsPage is the in-process page returned by ReadEvents.
+type EventsPage struct {
+	// Events are the events after the requested cursor in ascending id order.
+	Events []Event
+	// NextCursor is the last returned id, or the start position when empty.
+	NextCursor int64
+	// HasMore reports whether more events exist after NextCursor.
+	HasMore bool
+}
+
 // WatchRequest is the request of train.watch.
 type WatchRequest struct {
 	// Target is the target branch name; a slash is written as ~ in the path.
