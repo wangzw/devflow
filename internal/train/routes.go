@@ -24,6 +24,7 @@ func registerRoutes(endpoint speedhttp.Endpoint, spec speedhttp.Spec, m *Manager
 	registerOperation(endpoint, spec, trainCancelOperation, ops.cancel)
 	registerOperation(endpoint, spec, trainRetryOperation, ops.retry)
 	registerOperation(endpoint, spec, trainAcceptOperation, ops.accept)
+	registerOperation(endpoint, spec, trainSegmentsOperation, ops.segment)
 	registerOperation(endpoint, spec, trainEventsOperation, ops.events)
 	endpoint.Route(trainWatchOperation.Method, spec.ResolvePath(trainWatchOperation.Path), trainWatchOperation.Handle(watchHandler(m, speedhttp.Draining)))
 	registerOperation(endpoint, spec, trainReportOperation, ops.report)

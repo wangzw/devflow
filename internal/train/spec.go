@@ -22,18 +22,19 @@ var trainSpec = speedhttp.Spec{
 const (
 	trainOpenAPITitle = "devflow"
 
-	pathStatus = "/trains/:target/status"
-	pathSubmit = "/trains/submit"
-	pathCancel = "/trains/segments/:id/cancel"
-	pathRetry  = "/trains/segments/:id/retry"
-	pathAccept = "/trains/segments/:id/accept"
-	pathEvents = "/trains/:target/events"
-	pathWatch  = "/trains/:target/watch"
-	pathReport = "/trains/:target/report"
-	pathSync   = "/trains/:target/sync"
-	pathPause  = "/trains/:target/pause"
-	pathResume = "/trains/:target/resume"
-	pathConfig = "/trains/config"
+	pathStatus  = "/trains/:target/status"
+	pathSubmit  = "/trains/submit"
+	pathCancel  = "/trains/segments/:id/cancel"
+	pathRetry   = "/trains/segments/:id/retry"
+	pathAccept  = "/trains/segments/:id/accept"
+	pathSegment = "/trains/segments/:id"
+	pathEvents  = "/trains/:target/events"
+	pathWatch   = "/trains/:target/watch"
+	pathReport  = "/trains/:target/report"
+	pathSync    = "/trains/:target/sync"
+	pathPause   = "/trains/:target/pause"
+	pathResume  = "/trains/:target/resume"
+	pathConfig  = "/trains/config"
 
 	projectScopeDescription = " The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist."
 )
@@ -222,6 +223,24 @@ var (
 		trainTool(false, false, false),
 	)
 
+	trainSegmentsOperation = speedhttp.NewOperation[SegmentRequest, SegmentResponse](
+		"train.segment",
+		http.MethodGet,
+		pathSegment,
+		"Read a merge segment result",
+		"Returns one merge segment of the selected project by id with its target, branch, base, head, tag, state, accepted_failure and whether its own check failure currently holds. A voided segment includes voided with reason, reason_detail and at read from the segment record; a landed segment includes landed_at; a failed segment includes the stored failure evidence from its most recent failure when available. It reads SQLite in one read-only transaction, does not go through the target actor and performs no GitHub call, so a segment remains readable when its target is invalid. Returns 400 invalid-argument for a non-positive or non-integer segment id or an invalid project, 404 not-found when the selected project does not exist or the segment is not found, belongs to another project or was cleaned up by history retention, 500 for an unexpected internal error, or 503 stopping when the service is stopping."+projectScopeDescription,
+		nil,
+		[]speedhttp.Response{
+			jsonSuccess("The merge segment result"),
+			invalidArgument("The project is invalid or cannot be resolved, or the segment id is not a positive integer"),
+			notFound("The selected project does not exist, or the segment is not found, belongs to another project or was cleaned up by history retention"),
+			internalError(),
+			stopping(),
+		},
+		speedhttp.Public(),
+		trainTool(true, false, true),
+	)
+
 	trainEventsOperation = speedhttp.NewOperation[EventsRequest, EventsResponse](
 		"train.events",
 		http.MethodGet,
@@ -367,6 +386,7 @@ var trainOperations = speedhttp.Operations{
 	trainCancelOperation,
 	trainRetryOperation,
 	trainAcceptOperation,
+	trainSegmentsOperation,
 	trainEventsOperation,
 	trainWatchOperation,
 	trainReportOperation,

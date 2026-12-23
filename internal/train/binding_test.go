@@ -94,3 +94,50 @@ func TestBindingProjectQuery(t *testing.T) {
 		}
 	})
 }
+
+// TestBindingSegment checks train.segment binds the segment id from the path
+// and project only from the query, with no request body.
+func TestBindingSegment(t *testing.T) {
+	var seen SegmentRequest
+	handler := trainSegmentsOperation.Handle(func(_ context.Context, in SegmentRequest) (SegmentResponse, error) {
+		seen = in
+		return SegmentResponse{SegmentID: in.ID}, nil
+	})
+
+	t.Run("GET segment binds path id and project query without body", func(t *testing.T) {
+		seen = SegmentRequest{}
+		recorder := serveTrainBinding(t, http.MethodGet, pathSegment, handler,
+			httptest.NewRequest(http.MethodGet, "/trains/segments/42?id=99&project=owner%2Frepo", nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("segment answered %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		if seen.ID != 42 || seen.Project != "owner/repo" {
+			t.Errorf("bound request = %+v, want id 42 from path and project owner/repo from query", seen)
+		}
+	})
+
+	t.Run("GET segment without project leaves project empty", func(t *testing.T) {
+		seen = SegmentRequest{}
+		recorder := serveTrainBinding(t, http.MethodGet, pathSegment, handler,
+			httptest.NewRequest(http.MethodGet, "/trains/segments/7", nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("segment answered %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		if seen.ID != 7 || seen.Project != "" {
+			t.Errorf("bound request = %+v, want id 7 and empty project", seen)
+		}
+	})
+
+	t.Run("GET segment ignores project and id in body", func(t *testing.T) {
+		seen = SegmentRequest{}
+		request := httptest.NewRequest(http.MethodGet, "/trains/segments/5", strings.NewReader(`{"project":"body/ignored","id":88}`))
+		request.Header.Set("Content-Type", "application/json")
+		recorder := serveTrainBinding(t, http.MethodGet, pathSegment, handler, request)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("segment with body answered %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		if seen.ID != 5 || seen.Project != "" {
+			t.Errorf("bound request = %+v, want path id 5 and empty project; body must not bind", seen)
+		}
+	})
+}

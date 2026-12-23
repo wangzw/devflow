@@ -81,6 +81,90 @@ func TestReportReturnsWhileAnotherConnectionHoldsWriteLock(t *testing.T) {
 	}
 }
 
+func TestReadOnlySegmentReturnsWhileAnotherConnectionHoldsWriteLock(t *testing.T) {
+	db := newWALStoreTestDB(t)
+	svc, _, _ := reportTestServiceOnDB(t, db, 7, "acme/app")
+	reportTestCreateTarget(t, svc, db, "main", nil, "")
+	failedAt := reportTestNow.Add(-time.Minute)
+	seg := reportTestInsertSegment(t, svc, db, segmentRow{
+		State:      "failed",
+		AcceptedAt: reportTestNow,
+		FailedAt:   &failedAt,
+	})
+	if err := svc.store.insertFailure(db, svc.repoKey(), seg.ID, failureRow{
+		Source:     "check_run",
+		CheckName:  "unit",
+		Conclusion: "failure",
+	}, `["a.go"]`, 1); err != nil {
+		t.Fatalf("inserting failure: %v", err)
+	}
+	readOnlyHoldWALWriteLock(t, db, svc.repoKey(), "main")
+
+	var resp SegmentResponse
+	readOnlyCallUnderWriteLock(t, "Segment", func(ctx context.Context) error {
+		var err error
+		resp, err = svc.Segment(ctx, SegmentRequest{ID: seg.ID})
+		return err
+	})
+	if resp.SegmentID != seg.ID || resp.State != "failed" || !resp.Failed || resp.Failure == nil {
+		t.Errorf("segment = %+v, want failed segment %d with failure evidence", resp, seg.ID)
+	}
+}
+
+func TestReadOnlySegmentDoesNotHoldWriteLockDuringReads(t *testing.T) {
+	db := newWALStoreTestDB(t)
+	svc, _, _ := reportTestServiceOnDB(t, db, 7, "acme/app")
+	reportTestCreateTarget(t, svc, db, "main", nil, "")
+	failedAt := reportTestNow.Add(-time.Minute)
+	seg := reportTestInsertSegment(t, svc, db, segmentRow{
+		State:      "failed",
+		AcceptedAt: reportTestNow,
+		FailedAt:   &failedAt,
+	})
+	if err := svc.store.insertFailure(db, svc.repoKey(), seg.ID, failureRow{
+		Source:     "check_run",
+		CheckName:  "unit",
+		Conclusion: "failure",
+	}, `["a.go"]`, 1); err != nil {
+		t.Fatalf("inserting failure: %v", err)
+	}
+
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatalf("reaching test connection pool: %v", err)
+	}
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), eventsTestHangTimeout)
+	defer probeCancel()
+	probeConn, err := pool.Conn(probeCtx)
+	if err != nil {
+		t.Fatalf("taking probe connection: %v", err)
+	}
+	defer func() { _ = probeConn.Close() }()
+	if _, execErr := probeConn.ExecContext(probeCtx, "PRAGMA busy_timeout = 0"); execErr != nil {
+		t.Fatalf("disabling probe busy timeout: %v", execErr)
+	}
+
+	probe := &readOnlyTestProbe{conn: probeConn}
+	const callbackName = "test:segment_read_only_write_lock_probe"
+	db.Callback().Query().After("gorm:query").Register(callbackName, func(queryDB *gorm.DB) {
+		if _, ok := queryDB.Statement.ConnPool.(gorm.TxCommitter); !ok {
+			return
+		}
+		probe.observe()
+	})
+	t.Cleanup(func() { db.Callback().Query().Remove(callbackName) })
+
+	probe.arm()
+	resp, err := svc.Segment(context.Background(), SegmentRequest{ID: seg.ID})
+	if err != nil {
+		t.Fatalf("Segment: %v", err)
+	}
+	if resp.SegmentID != seg.ID || resp.Failure == nil {
+		t.Errorf("segment = %+v, want failed segment %d with failure evidence", resp, seg.ID)
+	}
+	probe.requireNoWriteLock(t, "Segment")
+}
+
 func TestEventsReturnsWhileAnotherConnectionHoldsWriteLock(t *testing.T) {
 	env := newEventsTestEnvOnDB(t, newWALStoreTestDB(t), nil)
 	seeded := eventsTestSeed(t, env, 1)
