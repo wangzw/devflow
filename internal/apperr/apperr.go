@@ -252,7 +252,7 @@ func Problem(err error) speedhttp.Problem {
 	}
 }
 
-// Fail writes the error response and stops the handler chain; it is only for handwritten gin handlers and middleware. It logs err under the same rules as Handler.
+// Fail writes the error response and stops the handler chain; it is only for handwritten gin handlers and middleware. It logs err with the devflow failure grading rules, because these routes do not go through an operation's returned-failure grader.
 func Fail(c *gin.Context, err error) {
 	logError(c.Request.Context(), err)
 	speedhttp.Fail(c, Problem(err))
@@ -274,15 +274,11 @@ func (e *Error) Problem() speedhttp.Problem {
 	return Problem(e)
 }
 
-// Handler wraps a typed operation's handler. Ordinary errors become internal errors with their cause logged, and *Error values, direct or wrapped, keep their error code. After logging the original error, Handler returns the *Error found in the chain when there is one, so speed sees only that error.
+// Handler wraps a typed operation's handler. Ordinary errors become internal errors with their original error as the cause, and *Error values, direct or wrapped, keep their error code. Returned failures are logged by speed's FailureGrader, implemented by Responder.GradeFailure, not by Handler.
 //
-// Handler logs each non-nil error once through the request context's logger under the "error" key:
-//   - Debug when the request context is canceled and the error matches context.Canceled;
-//   - Error for internal codes, codes outside the table, and errors that are not an *Error;
-//   - Warn for a known non-internal code that carries a Cause or is wrapped or joined with another error, logging the full error text;
-//   - nothing for a known non-internal code with no Cause when the error itself is the *Error.
+// A direct *Error is returned unchanged, preserving its pointer identity. Any other error is returned in an internal wrapper whose Error method keeps the full outer error text, whose Unwrap keeps the cause chain, and whose StatusCode and Problem delegate to the *Error found in the chain; an ordinary error is normalized to an internal *Error first. This lets speed answer with the devflow status and lets the grader distinguish a wrapped, joined or caused error from a direct causeless one.
 //
-// A panic whose value is an *Error is logged at Error with the "error" key holding the panic error text and the "stack" key holding the panic stack, and is answered as an internal error. Any other panic is propagated unchanged.
+// A panic whose value is an *Error is logged at Error with the "error" key holding the panic error text and the "stack" key holding the panic stack once, and is answered as an internal error carrying an internal already-logged marker so the grader writes no second record. Any other panic is propagated unchanged.
 func Handler[In, Out any](h func(context.Context, In) (Out, error)) func(context.Context, In) (Out, error) {
 	return func(ctx context.Context, in In) (out Out, err error) {
 		defer func() {
@@ -299,21 +295,13 @@ func Handler[In, Out any](h func(context.Context, In) (Out, error)) func(context
 			if e != nil {
 				cause = e
 			}
-			err = Wrap(Internal, cause, "%s", internalDetail)
+			err = newLoggedFailure(Wrap(Internal, cause, "%s", internalDetail))
 		}()
 		out, err = h(ctx, in)
 		if err == nil {
 			return out, nil
 		}
-		logError(ctx, err)
-		if e, ok := asError(err); ok {
-			return out, e
-		}
-		cause := err
-		if isDirectNilError(err) {
-			cause = nil
-		}
-		return out, Wrap(Internal, cause, "%s", internalDetail)
+		return out, wrapReturnedError(err)
 	}
 }
 

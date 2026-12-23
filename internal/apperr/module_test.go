@@ -15,7 +15,7 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 )
 
-// TestModuleDescriptor checks the module name and its single non-exclusive ErrorResponder provision.
+// TestModuleDescriptor checks the module name and its two non-exclusive provisions: ErrorResponder and the optional FailureGrader.
 func TestModuleDescriptor(t *testing.T) {
 	t.Parallel()
 
@@ -26,18 +26,36 @@ func TestModuleDescriptor(t *testing.T) {
 	if module.Name != apperr.ModuleName {
 		t.Errorf("Module().Name = %q, want %q", module.Name, apperr.ModuleName)
 	}
-	if len(module.Provides) != 1 {
-		t.Fatalf("Module().Provides has %d entries, want 1", len(module.Provides))
+	wantTokens := []struct {
+		name string
+		typ  reflect.Type
+	}{
+		{"ErrorResponder", reflect.TypeOf((*speedhttp.ErrorResponder)(nil))},
+		{"FailureGrader", reflect.TypeOf((*speedhttp.FailureGrader)(nil))},
 	}
-	provision := module.Provides[0]
-	if reflect.TypeOf(provision.Token) != reflect.TypeOf((*speedhttp.ErrorResponder)(nil)) {
-		t.Errorf("Provides token type = %T, want *http.ErrorResponder", provision.Token)
+	if len(module.Provides) != len(wantTokens) {
+		t.Fatalf("Module().Provides has %d entries, want %d", len(module.Provides), len(wantTokens))
 	}
-	if !reflect.ValueOf(provision.Token).IsNil() {
-		t.Errorf("Provides token = %v, want a typed nil pointer token", provision.Token)
+	for i, want := range wantTokens {
+		provision := module.Provides[i]
+		if reflect.TypeOf(provision.Token) != want.typ {
+			t.Errorf("Provides[%d] token type = %T, want %s", i, provision.Token, want.name)
+		}
+		if !reflect.ValueOf(provision.Token).IsNil() {
+			t.Errorf("Provides[%d] token = %v, want a typed nil pointer token", i, provision.Token)
+		}
+		if provision.Exclusive {
+			t.Errorf("Provides[%d] token is exclusive, want non-exclusive", i)
+		}
 	}
-	if provision.Exclusive {
-		t.Error("Provides token is exclusive, want non-exclusive")
+	optionalGrader := false
+	for _, requirement := range speedhttp.Module().Requires {
+		if reflect.TypeOf(requirement.Token) == reflect.TypeOf((*speedhttp.FailureGrader)(nil)) && requirement.Optional {
+			optionalGrader = true
+		}
+	}
+	if !optionalGrader {
+		t.Error("speed http module does not declare FailureGrader as an optional requirement")
 	}
 }
 
@@ -64,6 +82,17 @@ func TestModuleNewResolvesResponder(t *testing.T) {
 			}
 			if value != (apperr.Responder{}) {
 				return fmt.Errorf("resolved instance is %+v, want zero Responder", value)
+			}
+			grader, err := core.Resolve[speedhttp.FailureGrader](reg)
+			if err != nil {
+				return fmt.Errorf("resolving FailureGrader: %w", err)
+			}
+			graderValue, ok := grader.(apperr.Responder)
+			if !ok {
+				return fmt.Errorf("resolved grader is %T, want apperr.Responder", grader)
+			}
+			if graderValue != (apperr.Responder{}) {
+				return fmt.Errorf("resolved grader is %+v, want zero Responder", graderValue)
 			}
 			recorder := httptest.NewRecorder()
 			value.RespondError(recorder, httptest.NewRequest(http.MethodGet, "/things", nil), speedhttp.Problem{Status: http.StatusNotFound})

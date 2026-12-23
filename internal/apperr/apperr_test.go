@@ -46,10 +46,12 @@ func decodeProblem(t *testing.T, rec *httptest.ResponseRecorder) problemBody {
 }
 
 type logEntry struct {
-	Level string `json:"level"`
-	Msg   string `json:"msg"`
-	Error string `json:"error"`
-	Stack string `json:"stack"`
+	Level     string `json:"level"`
+	Msg       string `json:"msg"`
+	Error     string `json:"error"`
+	Stack     string `json:"stack"`
+	Operation string `json:"operation"`
+	Status    int    `json:"status"`
 }
 
 func decodeLogs(t *testing.T, data []byte) []logEntry {
@@ -94,29 +96,25 @@ func serveHandlerOperation(t *testing.T, returned error, canceled bool) (*httpte
 func serveHandler(t *testing.T, fn func(context.Context, testInput) (testOutput, error), canceled bool) (*httptest.ResponseRecorder, []logEntry) {
 	t.Helper()
 
-	var buf bytes.Buffer
-	logger := newTestLogger(&buf)
 	op := speedhttp.NewOperation[testInput, testOutput](
 		"apperr.test", http.MethodGet, "/test", "test", "test",
 		nil,
 		speedhttp.Failures(apperr.Responses(), speedhttp.Response{Status: http.StatusOK, Description: "ok"}),
 		speedhttp.Public(),
 	)
-	router := gin.New()
-	router.GET("/test", op.Handle(apperr.Handler(fn)))
+	dispatcher, capture := startGradedAssembly(t, func(endpoint speedhttp.Endpoint) {
+		endpoint.Route(http.MethodGet, "/test", op.Handle(apperr.Handler(fn)))
+	})
 
 	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-	req = req.WithContext(withTestLogger(req.Context(), logger, canceled))
+	if canceled {
+		req = req.WithContext(canceledContext())
+	}
 	rec := httptest.NewRecorder()
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				t.Fatalf("handler panicked: %v", r)
-			}
-		}()
-		router.ServeHTTP(rec, req)
-	}()
-	return rec, decodeLogs(t, buf.Bytes())
+	if err := dispatcher.Dispatch(t.Context(), "test", rec, req); err != nil {
+		t.Fatalf("dispatching the request: %v", err)
+	}
+	return rec, failureRecords(t, capture)
 }
 
 func serveFail(t *testing.T, returned error, canceled bool) (*httptest.ResponseRecorder, []logEntry, bool) {
@@ -562,14 +560,32 @@ func TestCodedErrorWithForeignStatus(t *testing.T) {
 		})
 	}
 
-	var buf bytes.Buffer
-	ctx := withTestLogger(context.Background(), newTestLogger(&buf), false)
+	ctx := context.Background()
 	h := apperr.Handler(func(context.Context, testInput) (testOutput, error) {
 		return testOutput{}, returned
 	})
 	_, err := h(ctx, testInput{})
-	if err != error(coded) { //nolint:errorlint // Handler must return the exact *Error pointer from the chain.
-		t.Errorf("Handler returned %v (%T), want the *Error %p from the chain", err, err, coded)
+	if code, ok := apperr.CodeOf(err); !ok || code != apperr.ExternalUnavailable {
+		t.Errorf("CodeOf(Handler result) = (%q, %v), want (%q, true)", code, ok, apperr.ExternalUnavailable)
+	}
+	if err.Error() != returned.Error() {
+		t.Errorf("Handler result Error() = %q, want the full outer text %q", err.Error(), returned.Error())
+	}
+	var failure interface{ StatusCode() int }
+	if !errors.As(err, &failure) || failure.StatusCode() != http.StatusBadGateway {
+		t.Errorf("Handler result StatusCode() = %v, want 502", failure)
+	}
+	if p := apperr.Problem(err); p.Type != "urn:devflow:external-unavailable" || p.Status != http.StatusBadGateway {
+		t.Errorf("Problem(Handler result) = %+v, want external-unavailable 502", p)
+	}
+
+	direct := apperr.New(apperr.NotFound, "item")
+	hDirect := apperr.Handler(func(context.Context, testInput) (testOutput, error) {
+		return testOutput{}, direct
+	})
+	_, directErr := hDirect(ctx, testInput{})
+	if directErr != error(direct) { //nolint:errorlint // Handler must return a direct *Error unchanged.
+		t.Errorf("Handler returned %v (%T), want the original *Error %p", directErr, directErr, direct)
 	}
 }
 
