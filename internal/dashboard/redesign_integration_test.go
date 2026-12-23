@@ -1702,47 +1702,71 @@ func redesignAssertIncomplete(t *testing.T, ctx context.Context, wantText string
 	}
 }
 
-func redesignAssertStatusVisible(t *testing.T, ctx context.Context, wantState, wantText string) {
+func redesignAssertStatusVisible(t *testing.T, ctx context.Context, wantState, wantText, wantTimePrefix string) {
 	t.Helper()
 	info := redesignEval[struct {
-		State          string    `json:"state"`
-		Text           string    `json:"text"`
-		Role           string    `json:"role"`
-		Live           string    `json:"live"`
-		Atomic         string    `json:"atomic"`
-		LiveCount      int       `json:"liveCount"`
-		LiveIsStatus   bool      `json:"liveIsStatus"`
-		Display        string    `json:"display"`
-		Visibility     string    `json:"visibility"`
-		StyleClip      string    `json:"styleClip"`
-		ClipAncestor   string    `json:"clipAncestor"`
-		Rect           []float64 `json:"rect"`
-		InsideViewport bool      `json:"insideViewport"`
-		ScrollFits     bool      `json:"scrollFits"`
-		ScrollWidth    float64   `json:"scrollWidth"`
-		ScrollHeight   float64   `json:"scrollHeight"`
-		ClientWidth    float64   `json:"clientWidth"`
-		ClientHeight   float64   `json:"clientHeight"`
+		State              string    `json:"state"`
+		Text               string    `json:"text"`
+		Role               string    `json:"role"`
+		Live               string    `json:"live"`
+		Atomic             string    `json:"atomic"`
+		LiveCount          int       `json:"liveCount"`
+		LiveIsStatus       bool      `json:"liveIsStatus"`
+		Display            string    `json:"display"`
+		Visibility         string    `json:"visibility"`
+		StyleClip          string    `json:"styleClip"`
+		StyleClipRect      string    `json:"styleClipRect"`
+		ClipAncestor       string    `json:"clipAncestor"`
+		Rect               []float64 `json:"rect"`
+		InsideViewport     bool      `json:"insideViewport"`
+		ScrollFits         bool      `json:"scrollFits"`
+		ScrollWidth        float64   `json:"scrollWidth"`
+		ScrollHeight       float64   `json:"scrollHeight"`
+		ClientWidth        float64   `json:"clientWidth"`
+		ClientHeight       float64   `json:"clientHeight"`
+		TimeText           string    `json:"timeText"`
+		TimeDisplay        string    `json:"timeDisplay"`
+		TimeVisibility     string    `json:"timeVisibility"`
+		TimeStyleClip      string    `json:"timeStyleClip"`
+		TimeStyleClipRect  string    `json:"timeStyleClipRect"`
+		TimeClipAncestor   string    `json:"timeClipAncestor"`
+		TimeRect           []float64 `json:"timeRect"`
+		TimeInsideViewport bool      `json:"timeInsideViewport"`
+		TimeInsideHeader   bool      `json:"timeInsideHeader"`
 	}](t, ctx, `(() => {
 		const status = document.getElementById("status");
+		const time = document.getElementById("status-time");
+		const header = document.querySelector("header.topbar");
 		const style = status ? getComputedStyle(status) : null;
+		const timeStyle = time ? getComputedStyle(time) : null;
 		const rect = status ? status.getBoundingClientRect() : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+		const timeRect = time ? time.getBoundingClientRect() : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+		const headerRect = header ? header.getBoundingClientRect() : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
 		const live = Array.from(document.querySelectorAll('[role="status"], [aria-live]'))
 			.filter((node) => !(node.id === "status-time" && node.getAttribute("aria-live") === "off"));
-		let clipAncestor = "";
-		let ancestor = status ? status.parentElement : null;
-		const clipping = ["hidden", "auto", "scroll", "clip"];
-		while (ancestor && ancestor !== document.documentElement) {
-			const ancestorStyle = getComputedStyle(ancestor);
-			if (clipping.includes(ancestorStyle.overflowX) || clipping.includes(ancestorStyle.overflowY) ||
-				(ancestorStyle.clipPath && ancestorStyle.clipPath !== "none") ||
-				(ancestorStyle.position === "absolute" && ancestorStyle.overflow === "hidden" &&
-					parseFloat(ancestorStyle.width) <= 1)) {
-				clipAncestor = (ancestor.id || ancestor.className || ancestor.tagName || "").toString();
-				break;
+		const clipRectSet = (value) => Boolean(value && value !== "auto" && value !== "none");
+		const clippedByStyle = (nodeStyle) => Boolean(nodeStyle && (
+			(nodeStyle.clipPath && nodeStyle.clipPath !== "none") ||
+			clipRectSet(nodeStyle.clip) ||
+			(nodeStyle.position === "absolute" && nodeStyle.overflow === "hidden" &&
+				parseFloat(nodeStyle.width) <= 1) ||
+			nodeStyle.display === "none" || nodeStyle.visibility === "hidden"));
+		const clippingAncestor = (element) => {
+			let ancestor = element ? element.parentElement : null;
+			const clipping = ["hidden", "auto", "scroll", "clip"];
+			while (ancestor && ancestor !== document.documentElement) {
+				const ancestorStyle = getComputedStyle(ancestor);
+				if (clipping.includes(ancestorStyle.overflowX) || clipping.includes(ancestorStyle.overflowY) ||
+					(ancestorStyle.clipPath && ancestorStyle.clipPath !== "none") ||
+					clipRectSet(ancestorStyle.clip) ||
+					(ancestorStyle.position === "absolute" && ancestorStyle.overflow === "hidden" &&
+						parseFloat(ancestorStyle.width) <= 1)) {
+					return (ancestor.id || ancestor.className || ancestor.tagName || "").toString();
+				}
+				ancestor = ancestor.parentElement;
 			}
-			ancestor = ancestor.parentElement;
-		}
+			return "";
+		};
 		return {
 			state: status ? status.dataset.state || "" : "",
 			text: status ? (status.textContent || "").trim() : "",
@@ -1754,7 +1778,8 @@ func redesignAssertStatusVisible(t *testing.T, ctx context.Context, wantState, w
 			display: style ? style.display : "",
 			visibility: style ? style.visibility : "",
 			styleClip: style ? style.clipPath : "",
-			clipAncestor: clipAncestor,
+			styleClipRect: style ? style.clip : "",
+			clipAncestor: clippedByStyle(style) ? "self" : clippingAncestor(status),
 			rect: [rect.left, rect.top, rect.right, rect.bottom, rect.width, rect.height],
 			insideViewport: Boolean(status) && rect.width > 0 && rect.height > 0 &&
 				rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
@@ -1764,21 +1789,53 @@ func redesignAssertStatusVisible(t *testing.T, ctx context.Context, wantState, w
 			scrollHeight: status ? status.scrollHeight : 0,
 			clientWidth: status ? status.clientWidth : 0,
 			clientHeight: status ? status.clientHeight : 0,
+			timeText: time ? (time.textContent || "").trim() : "",
+			timeDisplay: timeStyle ? timeStyle.display : "",
+			timeVisibility: timeStyle ? timeStyle.visibility : "",
+			timeStyleClip: timeStyle ? timeStyle.clipPath : "",
+			timeStyleClipRect: timeStyle ? timeStyle.clip : "",
+			timeClipAncestor: clippedByStyle(timeStyle) ? "self" : clippingAncestor(time),
+			timeRect: [timeRect.left, timeRect.top, timeRect.right, timeRect.bottom, timeRect.width, timeRect.height],
+			timeInsideViewport: Boolean(time) && timeRect.width > 0 && timeRect.height > 0 &&
+				timeRect.left >= 0 && timeRect.top >= 0 && timeRect.right <= window.innerWidth && timeRect.bottom <= window.innerHeight,
+			timeInsideHeader: Boolean(time && header) && timeRect.width > 0 && timeRect.height > 0 &&
+				timeRect.left >= headerRect.left && timeRect.right <= headerRect.right &&
+				timeRect.top >= headerRect.top && timeRect.bottom <= headerRect.bottom,
 		};
 	})()`)
 	if info.State != wantState || info.Text != wantText {
-		t.Errorf("narrow status = state %q text %q, want %q %q", info.State, info.Text, wantState, wantText)
+		t.Errorf("status = state %q text %q, want %q %q", info.State, info.Text, wantState, wantText)
 	}
 	if info.Role != "status" || info.Live != "polite" || info.Atomic != "true" ||
 		info.LiveCount != 1 || !info.LiveIsStatus {
-		t.Errorf("narrow status live region = role %q live %q atomic %q count %d isStatus %t",
+		t.Errorf("status live region = role %q live %q atomic %q count %d isStatus %t",
 			info.Role, info.Live, info.Atomic, info.LiveCount, info.LiveIsStatus)
 	}
 	if info.Display == "none" || info.Visibility == "hidden" ||
-		(info.StyleClip != "" && info.StyleClip != "none") || info.ClipAncestor != "" ||
+		(info.StyleClip != "" && info.StyleClip != "none") ||
+		(info.StyleClipRect != "" && info.StyleClipRect != "auto") || info.ClipAncestor != "" ||
 		!info.InsideViewport || !info.ScrollFits || len(info.Rect) != 6 || info.Rect[4] <= 0 || info.Rect[5] <= 0 {
-		t.Errorf("narrow status not visibly shown: display %q visibility %q styleClip %q ancestorClip %q rect %v inside %t scrollFits %t scroll %vx%v client %vx%v",
-			info.Display, info.Visibility, info.StyleClip, info.ClipAncestor, info.Rect, info.InsideViewport, info.ScrollFits, info.ScrollWidth, info.ScrollHeight, info.ClientWidth, info.ClientHeight)
+		t.Errorf("status not visibly shown: display %q visibility %q styleClip %q clip %q ancestorClip %q rect %v inside %t scrollFits %t scroll %vx%v client %vx%v",
+			info.Display, info.Visibility, info.StyleClip, info.StyleClipRect, info.ClipAncestor, info.Rect, info.InsideViewport, info.ScrollFits, info.ScrollWidth, info.ScrollHeight, info.ClientWidth, info.ClientHeight)
+	}
+	if wantTimePrefix == "" {
+		if info.TimeText != "" {
+			t.Errorf("status time text = %q, want empty", info.TimeText)
+		}
+		return
+	}
+	if !strings.HasPrefix(info.TimeText, wantTimePrefix) || !strings.HasSuffix(info.TimeText, " ago") {
+		t.Errorf("status time text = %q, want %q... ago", info.TimeText, wantTimePrefix)
+	}
+	if info.TimeDisplay == "none" || info.TimeVisibility == "hidden" ||
+		(info.TimeStyleClip != "" && info.TimeStyleClip != "none") ||
+		(info.TimeStyleClipRect != "" && info.TimeStyleClipRect != "auto") ||
+		info.TimeClipAncestor != "" || len(info.TimeRect) != 6 ||
+		info.TimeRect[4] <= 0 || info.TimeRect[5] <= 0 ||
+		!info.TimeInsideViewport || !info.TimeInsideHeader {
+		t.Errorf("status time not visibly shown: display %q visibility %q styleClip %q clip %q ancestorClip %q rect %v insideViewport %t insideHeader %t",
+			info.TimeDisplay, info.TimeVisibility, info.TimeStyleClip, info.TimeStyleClipRect,
+			info.TimeClipAncestor, info.TimeRect, info.TimeInsideViewport, info.TimeInsideHeader)
 	}
 }
 
@@ -1916,14 +1973,16 @@ func TestRedesignBoot(t *testing.T) {
 func TestRedesignStatusNarrowVisibility(t *testing.T) {
 	h := redesignHarness(t, false, "example/app")
 	initial := time.UnixMilli(1_765_000_000_000)
-	checkWidths := func(t *testing.T, ctx context.Context, wantState, wantText string) {
+	narrowWidths := []int{360, 400, 520, 521, 600, 760}
+	wideWidths := []int{1101, 1150, 1200}
+	checkWidths := func(t *testing.T, ctx context.Context, widths []int, wantState, wantText, wantTimePrefix string) {
 		t.Helper()
-		for _, width := range []int{360, 400, 520} {
+		for _, width := range widths {
 			if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
 				t.Fatalf("setting viewport %d: %v", width, err)
 			}
 			redesignSettleFrames(t, ctx)
-			redesignAssertStatusVisible(t, ctx, wantState, wantText)
+			redesignAssertStatusVisible(t, ctx, wantState, wantText, wantTimePrefix)
 		}
 	}
 
@@ -1937,7 +1996,7 @@ func TestRedesignStatusNarrowVisibility(t *testing.T) {
 		}
 		loads.Wait(t, 2)
 		redesignWaitStatus(t, ctx, 10*time.Second, "incomplete")
-		checkWidths(t, ctx, "incomplete", redesignIntegrationIncomplete)
+		checkWidths(t, ctx, narrowWidths, "incomplete", redesignIntegrationIncomplete, "")
 	})
 
 	t.Run("network failure", func(t *testing.T) {
@@ -1946,7 +2005,8 @@ func TestRedesignStatusNarrowVisibility(t *testing.T) {
 		})
 		ctx := redesignOpenPage(t, server.URL, redesignLanguageScript("en-US"))
 		redesignWaitStatus(t, ctx, 10*time.Second, "stale")
-		checkWidths(t, ctx, "stale", "Cannot reach the service")
+		checkWidths(t, ctx, narrowWidths, "stale", "Cannot reach the service", "")
+		checkWidths(t, ctx, wideWidths, "stale", "Cannot reach the service", "")
 	})
 
 	t.Run("stale after previous content", func(t *testing.T) {
@@ -1964,7 +2024,8 @@ func TestRedesignStatusNarrowVisibility(t *testing.T) {
 			t.Fatal("clicking refresh-now failed")
 		}
 		redesignWait(t, ctx, 10*time.Second, "stale status", `document.getElementById("status").dataset.state === "stale"`)
-		checkWidths(t, ctx, "stale", "Cannot reach the service")
+		checkWidths(t, ctx, narrowWidths, "stale", "Cannot reach the service", "content from ")
+		checkWidths(t, ctx, wideWidths, "stale", "Cannot reach the service", "content from ")
 	})
 }
 
@@ -2367,12 +2428,15 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 			}
 			const statusTime = document.getElementById("status-time");
 			const statusTimeStyle = statusTime ? getComputedStyle(statusTime) : null;
-			const statusTimeRect = statusTime ? statusTime.getBoundingClientRect() : { width: 0, height: 0, left: 0, right: 0 };
+			const statusTimeRect = statusTime ? statusTime.getBoundingClientRect() : { width: 0, height: 0, left: 0, right: 0, top: 0, bottom: 0 };
 			const status = document.getElementById("status");
 			const statusStyle = status ? getComputedStyle(status) : null;
 			const statusRect = status ? status.getBoundingClientRect() : { width: 0, height: 0, left: 0, right: 0, top: 0, bottom: 0 };
+			const headerRect = header.getBoundingClientRect();
+			const clipRectSet = (value) => Boolean(value && value !== "auto" && value !== "none");
 			const clippedStyle = (nodeStyle) => Boolean(nodeStyle && (
 				(nodeStyle.clipPath && nodeStyle.clipPath !== "none") ||
+				clipRectSet(nodeStyle.clip) ||
 				(nodeStyle.position === "absolute" && nodeStyle.overflow === "hidden" &&
 					parseFloat(nodeStyle.width) <= 1) ||
 				nodeStyle.display === "none" || nodeStyle.visibility === "hidden"));
@@ -2382,7 +2446,8 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 				while (ancestor && ancestor !== header) {
 					const ancestorStyle = getComputedStyle(ancestor);
 					if (clipping.includes(ancestorStyle.overflowX) || clipping.includes(ancestorStyle.overflowY) ||
-						(ancestorStyle.clipPath && ancestorStyle.clipPath !== "none")) {
+						(ancestorStyle.clipPath && ancestorStyle.clipPath !== "none") ||
+						clipRectSet(ancestorStyle.clip)) {
 						return (ancestor.className || ancestor.tagName || "").toString();
 					}
 					ancestor = ancestor.parentElement;
@@ -2392,7 +2457,9 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 			const statusTimeClipped = clippedStyle(statusTimeStyle) || ancestorClip(statusTime) !== "";
 			const statusTimeVisible = !statusTimeClipped && Boolean(statusTimeStyle) &&
 				statusTimeStyle.display !== "none" && statusTimeRect.width > 0 && statusTimeRect.height > 0 &&
-				statusTimeRect.right <= window.innerWidth - 3.5 && statusTimeRect.left >= 3.5;
+				statusTimeRect.right <= window.innerWidth - 3.5 && statusTimeRect.left >= 3.5 &&
+				statusTimeRect.top >= headerRect.top && statusTimeRect.bottom <= headerRect.bottom &&
+				statusTimeRect.left >= headerRect.left && statusTimeRect.right <= headerRect.right;
 			const statusVisible = Boolean(statusStyle) && !clippedStyle(statusStyle) &&
 				ancestorClip(status) === "" && statusRect.width > 0 && statusRect.height > 0 &&
 				statusRect.left >= 3.5 && statusRect.right <= window.innerWidth - 3.5 &&
@@ -2508,13 +2575,8 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 			!strings.HasPrefix(layout.StatusTimeText, "content from ") {
 			t.Errorf("width %d status time text = %q, want updated/content age", width, layout.StatusTimeText)
 		}
-		if width <= 760 {
-			if layout.StatusTimeVisible || !layout.StatusTimeClipped {
-				t.Errorf("width %d narrow status time visible %t clipped %t, want visually hidden live region",
-					width, layout.StatusTimeVisible, layout.StatusTimeClipped)
-			}
-		} else if !layout.StatusTimeVisible {
-			t.Errorf("width %d status time visible %t clipped %t display %q width %.1f, want visible",
+		if !layout.StatusTimeVisible {
+			t.Errorf("width %d status time visible %t clipped %t display %q width %.1f, want visibly shown",
 				width, layout.StatusTimeVisible, layout.StatusTimeClipped,
 				layout.StatusTimeDisplay, layout.StatusTimeWidth)
 		}

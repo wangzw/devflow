@@ -1789,18 +1789,21 @@ func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []
 				return rect.top + rect.height / 2;
 			});
 			const rowSpread = centers.length > 0 ? Math.max(...centers) - Math.min(...centers) : 0;
+			const clipRectSet = (value) => Boolean(value && value !== "auto" && value !== "none");
 			const clippedByAncestor = (element) => {
 				let ancestor = element.parentElement;
 				const clipping = ["hidden", "auto", "scroll", "clip"];
 				while (ancestor && ancestor !== header) {
 					const style = getComputedStyle(ancestor);
-					if (clipping.includes(style.overflowX) || clipping.includes(style.overflowY)) {
+					if (clipping.includes(style.overflowX) || clipping.includes(style.overflowY) ||
+						(style.clipPath && style.clipPath !== "none") || clipRectSet(style.clip)) {
 						return (ancestor.className || ancestor.tagName || "").toString();
 					}
 					ancestor = ancestor.parentElement;
 				}
 				return "";
 			};
+			const headerRect = header.getBoundingClientRect();
 			const fontIssues = [];
 			for (const element of Array.from(document.querySelectorAll(
 				"header .brand, #projects .nav-link, #projects .project-only, #projects select, #views .nav-link, .badge, #status, #status-time, .tool, .tool-label, .seg"
@@ -1887,6 +1890,7 @@ func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []
 			const statusTimeStyle = getComputedStyle(statusTime);
 			const statusTimeOwnClipped = Boolean(
 				(statusTimeStyle.clipPath && statusTimeStyle.clipPath !== "none") ||
+				clipRectSet(statusTimeStyle.clip) ||
 				(statusTimeStyle.position === "absolute" && statusTimeStyle.overflow === "hidden" &&
 					parseFloat(statusTimeStyle.width) <= 1) ||
 				statusTimeStyle.display === "none" || statusTimeStyle.visibility === "hidden");
@@ -1894,7 +1898,9 @@ func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []
 			const statusTimeRect = statusTime.getBoundingClientRect();
 			const statusTimeVisible = !statusTimeClipped && statusTimeStyle.display !== "none" &&
 				statusTimeRect.width > 0 && statusTimeRect.height > 0 &&
-				statusTimeRect.right <= window.innerWidth - 3.5 && statusTimeRect.left >= 3.5;
+				statusTimeRect.right <= window.innerWidth - 3.5 && statusTimeRect.left >= 3.5 &&
+				statusTimeRect.top >= headerRect.top && statusTimeRect.bottom <= headerRect.bottom &&
+				statusTimeRect.left >= headerRect.left && statusTimeRect.right <= headerRect.right;
 			const style = getComputedStyle(header);
 			const documentOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
 			const headerOverflow = header.scrollWidth > header.clientWidth + 1;
@@ -1974,13 +1980,8 @@ func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []
 			got.ProjectTitle != got.ProjectText {
 			t.Errorf("width %d project link text %q title %q differ", width, got.ProjectText, got.ProjectTitle)
 		}
-		if width <= 760 {
-			if got.StatusTimeVisible || !got.StatusTimeClipped {
-				t.Errorf("width %d narrow status time visible %t clipped %t, want visually hidden live region",
-					width, got.StatusTimeVisible, got.StatusTimeClipped)
-			}
-		} else if !got.StatusTimeVisible {
-			t.Errorf("width %d status time visible %t clipped %t width %.1f, want visible",
+		if !got.StatusTimeVisible {
+			t.Errorf("width %d status time visible %t clipped %t width %.1f, want visibly shown",
 				width, got.StatusTimeVisible, got.StatusTimeClipped, got.StatusTimeWidth)
 		}
 		wantControls := 10
