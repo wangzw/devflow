@@ -395,12 +395,12 @@ func (a *targetActor) commitWithHooks(ctx context.Context, fn func(tx *gorm.DB, 
 		var events []Event
 		var cursor int64
 		err := a.s.db.Transaction(func(tx *gorm.DB) error {
-			beforeTarget, err := readTargetUnavailableBaseTx(a.s.store, tx, a.repo, a.target)
-			if err != nil {
-				return err
+			beforeTarget, beforeErr := readTargetUnavailableBaseTx(a.s.store, tx, a.repo, a.target)
+			if beforeErr != nil {
+				return beforeErr
 			}
-			if err := fn(tx, batch); err != nil {
-				return err
+			if fnErr := fn(tx, batch); fnErr != nil {
+				return fnErr
 			}
 			var capacityAt time.Time
 			if batch.recheckCapacity {
@@ -412,19 +412,20 @@ func (a *targetActor) commitWithHooks(ctx context.Context, fn func(tx *gorm.DB, 
 					}
 				}
 				capacityAt = at
-				if err := a.s.recheckCapacityTx(tx, a.repo, a.target, batch, at); err != nil {
-					return err
+				if capacityErr := a.s.recheckCapacityTx(tx, a.repo, a.target, batch, at); capacityErr != nil {
+					return capacityErr
 				}
 			}
-			afterTarget, err := readTargetUnavailableBaseTx(a.s.store, tx, a.repo, a.target)
-			if err != nil {
-				return err
+			afterTarget, afterErr := readTargetUnavailableBaseTx(a.s.store, tx, a.repo, a.target)
+			if afterErr != nil {
+				return afterErr
 			}
-			if err := a.s.store.recordTargetUnavailableTx(tx, a.repo, a.target, beforeTarget, afterTarget, batch, capacityAt, a.s.clockNow()); err != nil {
-				return err
+			if recordErr := a.s.store.recordTargetUnavailableTx(tx, a.repo, a.target, beforeTarget, afterTarget, batch, capacityAt, a.s.clockNow()); recordErr != nil {
+				return recordErr
 			}
-			events, cursor, err = a.s.store.appendEventsWithSession(tx, a.repo, a.target, batch.drafts, batch.actorSessionID)
-			return err
+			var appendErr error
+			events, cursor, appendErr = a.s.store.appendEventsWithSession(tx, a.repo, a.target, batch.drafts, batch.actorSessionID)
+			return appendErr
 		})
 		if err != nil {
 			return err

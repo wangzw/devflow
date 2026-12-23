@@ -385,8 +385,8 @@ func TestTargetUnavailableInvalidTarget(t *testing.T) {
 		if _, perr := env.svc.actorFor(ctx, "main", targetExistingOnly); perr == nil {
 			t.Fatal("actorFor existingOnly on invalid target succeeded")
 		}
-		if rows := unavailableTestRows(t, env.db, env.repo, "main"); len(rows) != 3 {
-			t.Fatalf("rows while invalid = %d, want 3", len(rows))
+		if invalidRows := unavailableTestRows(t, env.db, env.repo, "main"); len(invalidRows) != 3 {
+			t.Fatalf("rows while invalid = %d, want 3", len(invalidRows))
 		}
 		if open := unavailableTestOpenRows(t, env.db, env.repo, "main"); len(open) != 0 {
 			t.Fatalf("open rows while invalid = %+v, want none", open)
