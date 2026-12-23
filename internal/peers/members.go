@@ -4,10 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 )
-
-const callbackWaitPollInterval = time.Millisecond
 
 // Members lists the unique addresses in the dedicated topic other than the
 // service's own unique address.
@@ -49,39 +46,50 @@ func mapMembersError(err error) error {
 }
 
 // readyForGatewayCall returns the gateway and dedicated topic when the service
-// is registered, or ErrNotRegistered otherwise. While registration callbacks
-// are running it waits for them to finish before deciding.
+// is registered, or ErrNotRegistered otherwise. While a registration attempt
+// is in its callback phase it waits for that attempt to resolve.
 func (s *service) readyForGatewayCall(ctx context.Context) (gateway, string, error) {
-	for {
-		s.mu.Lock()
-		if s.stopped {
-			s.mu.Unlock()
-			return nil, "", ErrNotRegistered
-		}
-		if s.registered && s.gw != nil && s.topic != "" {
-			gw := s.gw
-			topic := s.topic
-			s.mu.Unlock()
-			return gw, topic, nil
-		}
-		waiting := s.callbackAttempt != nil && s.callbackAttempt == s.active
-		s.mu.Unlock()
-		if !waiting {
-			return nil, "", ErrNotRegistered
-		}
-		timer := time.NewTimer(callbackWaitPollInterval)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			return nil, "", ctx.Err()
-		case <-timer.C:
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
 	}
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return nil, "", ErrNotRegistered
+	}
+	if s.registered && s.gw != nil && s.topic != "" {
+		gw := s.gw
+		topic := s.topic
+		s.mu.Unlock()
+		return gw, topic, nil
+	}
+	phase := s.callbackPhase
+	if phase == nil {
+		s.mu.Unlock()
+		return nil, "", ErrNotRegistered
+	}
+	done := phase.done
+	onWait := s.onGatewayWaitHook
+	s.mu.Unlock()
+
+	if onWait != nil {
+		onWait()
+	}
+	select {
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	case <-done:
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !phase.registered || s.stopped {
+		return nil, "", ErrNotRegistered
+	}
+	if !s.registered || s.gw == nil || s.topic == "" {
+		return nil, "", ErrNotRegistered
+	}
+	return s.gw, s.topic, nil
 }
 
 func isContextError(err error) bool {

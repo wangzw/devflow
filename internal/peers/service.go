@@ -23,12 +23,27 @@ type registrationAttempt struct {
 	cancel context.CancelFunc
 }
 
+// callbackPhase tracks one registration attempt from join success until all
+// callbacks return or the attempt is disconnected or stopped. done closes when
+// resolved, after resolved and registered are written under service.mu.
+type callbackPhase struct {
+	resolved   bool
+	registered bool
+	done       chan struct{}
+}
+
 // service implements the registration lifecycle behind Service.
 type service struct {
 	dataDir        string
 	clock          clock.Clock
 	logger         *slog.Logger
 	gatewayFactory func(*slog.Logger) gateway
+
+	// beforeCallbacksHook, onGatewayWaitHook and onStopWaitHook synchronize
+	// tests with the registration lifecycle without waiting on real time.
+	beforeCallbacksHook func()
+	onGatewayWaitHook   func()
+	onStopWaitHook      func()
 
 	mu                    sync.Mutex
 	topic                 string
@@ -38,7 +53,7 @@ type service struct {
 	versionMismatchLogged bool
 	epoch                 uint64
 	active                *registrationAttempt
-	callbackAttempt       *registrationAttempt
+	callbackPhase         *callbackPhase
 	callbacks             []func()
 	cancel                context.CancelFunc
 	bgDone                chan struct{}
@@ -95,16 +110,8 @@ func (s *service) OnRegistered(f func()) {
 	if f == nil {
 		return
 	}
-	wrapped := func() {
-		s.mu.Lock()
-		if s.active != nil {
-			s.callbackAttempt = s.active
-		}
-		s.mu.Unlock()
-		f()
-	}
 	s.mu.Lock()
-	s.callbacks = append(s.callbacks, wrapped)
+	s.callbacks = append(s.callbacks, f)
 	s.mu.Unlock()
 }
 
@@ -156,15 +163,20 @@ func (s *service) Stop() {
 	if s.active != nil {
 		s.active.cancel()
 	}
+	s.resolveCallbackPhaseLocked(false)
 	cancel := s.cancel
 	bgDone := s.bgDone
 	gw := s.gw
+	onStopWait := s.onStopWaitHook
 	stopDone := make(chan struct{})
 	s.stopDone = stopDone
 	s.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
+	}
+	if onStopWait != nil {
+		onStopWait()
 	}
 	if bgDone != nil {
 		<-bgDone
