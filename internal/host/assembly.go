@@ -97,7 +97,8 @@ func runtimeDataSections(c Config, paths dataPaths) map[string]any {
 		},
 		"db": map[string]any{
 			"sqlite": map[string]any{
-				"dsn": dbtx.DSN(paths.Database),
+				"dsn":        dbtx.DSN(paths.Database),
+				"close-wait": "0s",
 			},
 		},
 	}

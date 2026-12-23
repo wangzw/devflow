@@ -75,6 +75,9 @@ func TestStartConfigDocumentValues(t *testing.T) {
 	if sqliteSection["dsn"] != dbtx.DSN(paths.Database) {
 		t.Errorf("db.sqlite.dsn = %v, want %q", sqliteSection["dsn"], dbtx.DSN(paths.Database))
 	}
+	if sqliteSection["close-wait"] != "0s" {
+		t.Errorf("db.sqlite.close-wait = %v, want %q", sqliteSection["close-wait"], "0s")
+	}
 	if _, present := tree["webui"]; present {
 		t.Errorf("document carries a webui section without a webui module: %s", document)
 	}
