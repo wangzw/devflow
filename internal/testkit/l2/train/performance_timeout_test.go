@@ -230,7 +230,7 @@ func TestEventsTimeout(t *testing.T) {
 		result, _ := l2TrainStartRequest(t, h, http.MethodGet,
 			fmt.Sprintf("/api/v1/trains/main/events?since=%d&wait=30", cursor), "")
 		h.WaitFor("train.events long-poll handler waiting", func() bool {
-			return l2TrainStackBlockedIn(t, "internal/train.(*Service).Events(")
+			return l2TrainStackBlockedIn(t, "internal/train.(*Service).ReadEvents(")
 		})
 		l2TrainAssertNotReturned(t, result, "before fake clock advance")
 		h.Clock().Advance(perfLongWait - time.Second)

@@ -233,7 +233,7 @@ func TestCanceledWatchAndEventsRequestsLogNoWarnOrError(t *testing.T) {
 		}
 	}()
 	h.WaitFor("train.events long poll waiting", func() bool {
-		return l2TrainStackBlockedIn(t, "internal/train.(*Service).Events(")
+		return l2TrainStackBlockedIn(t, "internal/train.(*Service).ReadEvents(")
 	})
 	eventsCancel()
 	waitCancelLogWithin(t, eventsDone, "waiting train.events", l2TrainHangTimeout)
