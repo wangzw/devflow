@@ -75,7 +75,7 @@ func TestServiceContract(t *testing.T) {
 				continue
 			}
 			typ := reflect.TypeOf(item.err)
-			if typ.Kind() != reflect.Ptr || typ.Elem().PkgPath() != "errors" {
+			if typ.Kind() != reflect.Pointer || typ.Elem().PkgPath() != "errors" {
 				t.Errorf("%s type = %s, want a plain sentinel from errors", item.name, typ)
 			}
 			wrapped := fmt.Errorf("wrapped %s: %w", item.name, item.err)
@@ -86,7 +86,7 @@ func TestServiceContract(t *testing.T) {
 				if i == j {
 					continue
 				}
-				if item.err == other.err {
+				if errors.Is(item.err, other.err) {
 					t.Errorf("%s and %s are the same value", item.name, other.name)
 				}
 				if errors.Is(item.err, other.err) {

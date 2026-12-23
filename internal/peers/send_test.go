@@ -101,7 +101,7 @@ func TestSendErrorMappingAndSingleAttempt(t *testing.T) {
 		if !errors.Is(err, boom) {
 			t.Fatalf("Send() error = %v, want errors.Is boom", err)
 		}
-		if err == boom {
+		if errors.Unwrap(err) == nil {
 			t.Fatalf("Send() error = %v, want wrapped error", err)
 		}
 		if errors.Is(err, ErrNotRegistered) {

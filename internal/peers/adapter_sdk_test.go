@@ -162,20 +162,20 @@ func TestSDKAdapterDiscardsMessages(t *testing.T) {
 }
 
 func TestSDKAdapterBeforeRegisterAndClose(t *testing.T) {
-	gateway := newSDKGateway(nil)
-	if err := gateway.Join(context.Background(), "devflow-0123456789abcdef"); !errors.Is(err, ErrNotRegistered) {
+	gw := newSDKGateway(nil)
+	if err := gw.Join(context.Background(), "devflow-0123456789abcdef"); !errors.Is(err, ErrNotRegistered) {
 		t.Errorf("Join before Register = %v, want ErrNotRegistered", err)
 	}
-	if _, err := gateway.ListTopic(context.Background(), "devflow-0123456789abcdef"); !errors.Is(err, ErrNotRegistered) {
+	if _, err := gw.ListTopic(context.Background(), "devflow-0123456789abcdef"); !errors.Is(err, ErrNotRegistered) {
 		t.Errorf("ListTopic before Register = %v, want ErrNotRegistered", err)
 	}
-	if err := gateway.Send(context.Background(), "agent@broker#abc", "text"); !errors.Is(err, ErrNotRegistered) {
+	if err := gw.Send(context.Background(), "agent@broker#abc", "text"); !errors.Is(err, ErrNotRegistered) {
 		t.Errorf("Send before Register = %v, want ErrNotRegistered", err)
 	}
-	if err := gateway.Close(); err != nil {
+	if err := gw.Close(); err != nil {
 		t.Errorf("Close before Register = %v, want nil", err)
 	}
-	if err := gateway.Close(); err != nil {
+	if err := gw.Close(); err != nil {
 		t.Errorf("second Close = %v, want nil", err)
 	}
 }
@@ -200,7 +200,7 @@ func TestSDKErrorMapping(t *testing.T) {
 					t.Errorf("mapSendError(%v) = %v, want errors.Is %v", err, got, tc.want)
 				}
 				for _, other := range all {
-					if other != tc.want && errors.Is(got, other) {
+					if !errors.Is(other, tc.want) && errors.Is(got, other) {
 						t.Errorf("mapSendError(%v) also matches %v", err, other)
 					}
 				}
@@ -236,7 +236,7 @@ func TestSDKErrorMapping(t *testing.T) {
 		if !errors.Is(got, orig) {
 			t.Error("wrapped error does not match the original error")
 		}
-		if got == orig {
+		if errors.Unwrap(got) == nil {
 			t.Error("ordinary error was not wrapped")
 		}
 	})

@@ -67,6 +67,7 @@ func loadTopic(dataDir string, logger *slog.Logger) string {
 		return ""
 	}
 
+	//nolint:gosec // G304: the topic path is derived from the configured data directory.
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:

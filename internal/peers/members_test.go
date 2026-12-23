@@ -237,7 +237,7 @@ func TestMembersListErrors(t *testing.T) {
 		if !errors.Is(err, boom) {
 			t.Fatalf("Members() error = %v, want errors.Is boom", err)
 		}
-		if err == boom {
+		if errors.Unwrap(err) == nil {
 			t.Fatalf("Members() error = %v, want wrapped error", err)
 		}
 		if !strings.Contains(err.Error(), boom.Error()) {

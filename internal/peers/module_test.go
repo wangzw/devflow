@@ -149,8 +149,11 @@ func TestModuleRegistersInCoreRegistry(t *testing.T) {
 		if got := svc.Topic(); got != "" {
 			return fmt.Errorf("Topic() before Start = %q, want empty string", got)
 		}
-		if _, err := os.Stat(topicPath(dir)); !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("peers.topic exists after New: %v", err)
+		if _, err := os.Stat(topicPath(dir)); err == nil || !errors.Is(err, fs.ErrNotExist) {
+			if err == nil {
+				return errors.New("peers.topic exists after New")
+			}
+			return fmt.Errorf("peers.topic exists after New: %w", err)
 		}
 		return nil
 	})
@@ -243,11 +246,19 @@ func TestModuleStartTopicUnavailable(t *testing.T) {
 				if svc.Registered() {
 					return errors.New("Registered() = true with unavailable topic")
 				}
-				if _, err := svc.Members(context.Background()); !errors.Is(err, ErrNotRegistered) {
-					return fmt.Errorf("Members error = %v, want ErrNotRegistered", err)
+				_, err = svc.Members(context.Background())
+				if err == nil {
+					return errors.New("Members error = nil, want ErrNotRegistered")
 				}
-				if err := svc.Send(context.Background(), "some-address", "text"); !errors.Is(err, ErrNotRegistered) {
-					return fmt.Errorf("Send error = %v, want ErrNotRegistered", err)
+				if !errors.Is(err, ErrNotRegistered) {
+					return fmt.Errorf("Members error = %w, want ErrNotRegistered", err)
+				}
+				err = svc.Send(context.Background(), "some-address", "text")
+				if err == nil {
+					return errors.New("Send error = nil, want ErrNotRegistered")
+				}
+				if !errors.Is(err, ErrNotRegistered) {
+					return fmt.Errorf("Send error = %w, want ErrNotRegistered", err)
 				}
 				return nil
 			})
@@ -277,7 +288,7 @@ func TestModuleStartGeneratesTopicFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if err := m.Start(context.Background(), reg, inst); err != nil {
+	if err = m.Start(context.Background(), reg, inst); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	svc := inst.(Service)
@@ -399,11 +410,19 @@ func TestModuleNoBroker(t *testing.T) {
 		if svc.Registered() {
 			return errors.New("Registered() = true with no broker")
 		}
-		if _, err := svc.Members(context.Background()); !errors.Is(err, ErrNotRegistered) {
-			return fmt.Errorf("Members error = %v, want ErrNotRegistered", err)
+		_, err = svc.Members(context.Background())
+		if err == nil {
+			return errors.New("Members error = nil, want ErrNotRegistered")
 		}
-		if err := svc.Send(context.Background(), "some-address", "text"); !errors.Is(err, ErrNotRegistered) {
-			return fmt.Errorf("Send error = %v, want ErrNotRegistered", err)
+		if !errors.Is(err, ErrNotRegistered) {
+			return fmt.Errorf("Members error = %w, want ErrNotRegistered", err)
+		}
+		err = svc.Send(context.Background(), "some-address", "text")
+		if err == nil {
+			return errors.New("Send error = nil, want ErrNotRegistered")
+		}
+		if !errors.Is(err, ErrNotRegistered) {
+			return fmt.Errorf("Send error = %w, want ErrNotRegistered", err)
 		}
 		return nil
 	})
