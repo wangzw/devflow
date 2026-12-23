@@ -131,6 +131,7 @@ func eventMetadataAssertNoInternalFields(t *testing.T, event Event) {
 	}
 }
 
+// TestEventMetadataSubmitSessionAndReplay checks submit records the caller session on segment and event columns and preserves it on replay.
 func TestEventMetadataSubmitSessionAndReplay(t *testing.T) {
 	base := submitTestSHA('1')
 	segHead := submitTestSHA('2')
@@ -195,6 +196,7 @@ func TestEventMetadataSubmitSessionAndReplay(t *testing.T) {
 	eventMetadataAssertSegmentColumns(t, rows[0], req.Branch, req.Head, 41)
 }
 
+// TestEventMetadataUrgentCascadeSharesActor checks urgent submission cascade events share the calling session as actor.
 func TestEventMetadataUrgentCascadeSharesActor(t *testing.T) {
 	base := submitTestSHA('1')
 	seg1Head := submitTestSHA('2')
@@ -266,6 +268,7 @@ func TestEventMetadataUrgentCascadeSharesActor(t *testing.T) {
 	}
 }
 
+// TestEventMetadataCancelSegmentColumnsAndActor checks cancel events record segment columns and the calling session as actor.
 func TestEventMetadataCancelSegmentColumnsAndActor(t *testing.T) {
 	env := newLCEnv(t, nil)
 	env.seedTarget(nil)
@@ -303,6 +306,7 @@ func TestEventMetadataCancelSegmentColumnsAndActor(t *testing.T) {
 	}
 }
 
+// TestEventMetadataRetryAndAcceptSession checks retry and accept events carry the calling session as actor.
 func TestEventMetadataRetryAndAcceptSession(t *testing.T) {
 	env := newLCEnv(t, nil)
 	env.seedTarget(nil)
@@ -340,6 +344,7 @@ func TestEventMetadataRetryAndAcceptSession(t *testing.T) {
 	eventMetadataAssertSegmentColumns(t, rows[1], "train/main/accept-meta", "head-accept-meta", 303)
 }
 
+// TestEventMetadataPauseResumeTargetEvents checks pause and resume target events carry the calling session and no segment columns.
 func TestEventMetadataPauseResumeTargetEvents(t *testing.T) {
 	env := newLCEnv(t, nil)
 	env.seedTarget(nil)
@@ -380,6 +385,7 @@ func eventMetadataCallerError(mode string) error {
 	}
 }
 
+// TestEventMetadataCallerFallbacks checks missing or unavailable caller sessions leave event actor columns NULL without failing operations.
 func TestEventMetadataCallerFallbacks(t *testing.T) {
 	modes := []string{"nil-service", "no-session-key", "not-registered", "taken-over"}
 	operations := []string{"submit", "cancel", "retry", "accept", "pause", "resume"}
@@ -516,6 +522,7 @@ func TestEventMetadataCallerFallbacks(t *testing.T) {
 	}
 }
 
+// TestEventMetadataUnexpectedRequireErrorRollsBack checks an unexpected session lookup error rolls back the operation and writes no events.
 func TestEventMetadataUnexpectedRequireErrorRollsBack(t *testing.T) {
 	lookupErr := errors.New("session lookup failed")
 	operations := []string{"submit", "cancel", "retry", "accept", "pause", "resume"}
@@ -644,6 +651,7 @@ func TestEventMetadataUnexpectedRequireErrorRollsBack(t *testing.T) {
 	}
 }
 
+// TestEventMetadataStoreAppendColumns checks store event appends fill segment columns from the segment row and write NULL actor sessions when unset.
 func TestEventMetadataStoreAppendColumns(t *testing.T) {
 	db := newStoreTestDB(t)
 	st := newStore(db)
@@ -768,6 +776,7 @@ func TestEventMetadataStoreAppendColumns(t *testing.T) {
 	}
 }
 
+// TestEventMetadataServicePathLeavesActorNull checks service-originated events leave actor_session_id NULL without consulting sessions.
 func TestEventMetadataServicePathLeavesActorNull(t *testing.T) {
 	env := newLCEnv(t, nil)
 	env.seedTarget(nil)
@@ -799,6 +808,7 @@ func TestEventMetadataServicePathLeavesActorNull(t *testing.T) {
 	}
 }
 
+// TestEventMetadataManagerSessionsWiring checks NewManager passes its sessions service to resolved train services.
 func TestEventMetadataManagerSessionsWiring(t *testing.T) {
 	managerTestUseBaselineSeams(t)
 	ext := &managerTestExternal{}
@@ -836,6 +846,7 @@ func TestEventMetadataManagerSessionsWiring(t *testing.T) {
 	managerTestStop(t, m)
 }
 
+// TestEventMetadataEventJSONExcludesInternals checks Event JSON omits the four internal event columns.
 func TestEventMetadataEventJSONExcludesInternals(t *testing.T) {
 	at := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
 	event := Event{

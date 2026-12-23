@@ -479,6 +479,7 @@ func TestEventPayloadStructs(t *testing.T) {
 	}
 }
 
+// TestEventTypeConstants checks the 16 train event type constants have their documented wire values and do not collide.
 func TestEventTypeConstants(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -517,6 +518,7 @@ func TestEventTypeConstants(t *testing.T) {
 	}
 }
 
+// TestEventBatchMetadataZeroValue checks eventBatch internal metadata fields default to zero and never appear in event JSON.
 func TestEventBatchMetadataZeroValue(t *testing.T) {
 	var batch eventBatch
 	if len(batch.drafts) != 0 {
