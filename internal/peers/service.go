@@ -38,6 +38,7 @@ type service struct {
 	versionMismatchLogged bool
 	epoch                 uint64
 	active                *registrationAttempt
+	callbackAttempt       *registrationAttempt
 	callbacks             []func()
 	cancel                context.CancelFunc
 	bgDone                chan struct{}
@@ -48,6 +49,8 @@ type service struct {
 	events    []registrationEvent
 	eventWake chan struct{}
 }
+
+var _ Service = (*service)(nil)
 
 func newService(o Options, logger *slog.Logger) *service {
 	return newServiceWithGateway(o, logger, newGateway)
@@ -92,8 +95,16 @@ func (s *service) OnRegistered(f func()) {
 	if f == nil {
 		return
 	}
+	wrapped := func() {
+		s.mu.Lock()
+		if s.active != nil {
+			s.callbackAttempt = s.active
+		}
+		s.mu.Unlock()
+		f()
+	}
 	s.mu.Lock()
-	s.callbacks = append(s.callbacks, f)
+	s.callbacks = append(s.callbacks, wrapped)
 	s.mu.Unlock()
 }
 
