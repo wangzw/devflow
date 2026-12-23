@@ -80,6 +80,7 @@ func TestModuleDeclaration(t *testing.T) {
 		"sqlite/0003_issue_metadata.sql",
 		"sqlite/0004_external_issue_comments.sql",
 		"sqlite/0005_external_ci_history.sql",
+		"sqlite/0006_external_ci_upgrade_seed.sql",
 	} {
 		if _, err := fs.Stat(migrations.FS, name); err != nil {
 			t.Errorf("migration file %s is missing: %v", name, err)
