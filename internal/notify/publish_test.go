@@ -631,3 +631,74 @@ func TestPublishFaultInjection(t *testing.T) {
 		t.Errorf("recipients after retry = %v, want %v", got, want)
 	}
 }
+
+// TestPublishWithMetadata checks delayed metadata is stored only through the
+// internal helper while public Publish keeps the existing JSON bytes.
+func TestPublishWithMetadata(t *testing.T) {
+	t.Parallel()
+	f := newPublishFixture(t)
+	f.external.putProject(external.Project{ID: 2, Name: "example/app"})
+	f.ledger.putItem(ledger.Item{
+		ID: 12, Project: 2, Kind: ledger.KindUnit, Title: "Use default on truncation",
+		Issue: 41, Status: ledger.EventLanded,
+	})
+	notice := Notice{
+		Project:    2,
+		Item:       12,
+		Event:      recipients.EventUnitLanded,
+		Text:       "delayed notice",
+		Recipients: []session.SessionID{7},
+	}
+	var delayedNumber int64
+	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
+		var err error
+		delayedNumber, err = f.svc.publishWithMetadata(tx, notice, storedMetadata{Delayed: true})
+		return err
+	}); err != nil {
+		t.Fatalf("publishWithMetadata: %v", err)
+	}
+	wantDelayed := `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Landed"},"delayed":true}`
+	if row := f.noticeRow(t, delayedNumber); row.Data != wantDelayed {
+		t.Errorf("delayed stored data = %s, want %s", row.Data, wantDelayed)
+	}
+
+	normalNumber, err := f.publish(t, notice)
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	wantNormal := `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Landed"}}`
+	if row := f.noticeRow(t, normalNumber); row.Data != wantNormal {
+		t.Errorf("public Publish stored data = %s, want %s", row.Data, wantNormal)
+	}
+}
+
+// TestPublishMetadataValidation checks malformed internal metadata is rejected
+// before any notification is saved.
+func TestPublishMetadataValidation(t *testing.T) {
+	t.Parallel()
+	f := newPublishFixture(t)
+	notice := Notice{Event: recipients.EventDependencyMet, Text: "x", Recipients: []session.SessionID{7}}
+	cases := []struct {
+		name string
+		meta storedMetadata
+	}{
+		{name: "train without target", meta: storedMetadata{Train: &storedTrainMetadata{EventID: 1}}},
+		{name: "train without event id", meta: storedMetadata{Train: &storedTrainMetadata{Target: "main"}}},
+		{name: "train with negative segment", meta: storedMetadata{Train: &storedTrainMetadata{Target: "main", EventID: 1, SegmentID: -1}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := dbtest.Dump(t, f.db)
+			err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
+				_, err := f.svc.publishWithMetadata(tx, notice, tc.meta)
+				return err
+			})
+			if err == nil {
+				t.Fatal("publishWithMetadata returned nil error")
+			}
+			if after := dbtest.Dump(t, f.db); after != before {
+				t.Errorf("rejected metadata changed the database:\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+		})
+	}
+}

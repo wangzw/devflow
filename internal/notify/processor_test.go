@@ -2,6 +2,7 @@ package notify
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify/recipients"
@@ -2536,5 +2538,481 @@ func TestProcessorIdleWithUnregisteredShelvedRow(t *testing.T) {
 	rows := processorShelvedRows(t, e.db)
 	if len(rows) != 1 || rows[0].Source != "train" || rows[0].Attempts != 1 {
 		t.Fatalf("unregistered shelved row = %+v, want it unchanged", rows)
+	}
+}
+
+type retryNoticeRow struct {
+	Number    int64     `gorm:"column:number"`
+	Event     string    `gorm:"column:event"`
+	Data      string    `gorm:"column:data"`
+	At        time.Time `gorm:"column:at"`
+	CreatedAt time.Time `gorm:"column:created_at"`
+}
+
+func processorRetryNotices(t *testing.T, db *gorm.DB) []retryNoticeRow {
+	t.Helper()
+	var rows []retryNoticeRow
+	if err := db.Raw(
+		"SELECT number, event, data, at, created_at FROM notifications ORDER BY number",
+	).Scan(&rows).Error; err != nil {
+		t.Fatalf("read notifications: %v", err)
+	}
+	return rows
+}
+
+func storedNotificationData(t *testing.T, raw string) storedData {
+	t.Helper()
+	var data storedData
+	if err := json.Unmarshal([]byte(raw), &data); err != nil {
+		t.Fatalf("decode stored data %q: %v", raw, err)
+	}
+	return data
+}
+
+func observePublished(t *testing.T, fn func()) {
+	t.Helper()
+	original := publishedHook
+	publishedHook = fn
+	t.Cleanup(func() { publishedHook = original })
+}
+
+// TestProcessorRetryMarksDelayedAndPublishes checks a successful retry stores
+// delayed metadata on every notification it produces, and calls Published only
+// after the transaction commits, once for the retry.
+func TestProcessorRetryMarksDelayedAndPublishes(t *testing.T) {
+	e := newProcessorEnv(t)
+	base := e.base
+	eventAt := base.Add(-time.Hour)
+	e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+	item := ledger.Item{
+		ID: 12, Parent: 0, Project: 2, Kind: ledger.KindUnit,
+		Title: "Use default on truncation", Issue: 41,
+		Owner: 60, Assignee: 50, Status: ledger.EventLanded,
+	}
+	e.led.putItem(item)
+	e.led.putEvents(item.ID, ledger.EventRecord{
+		ID: 301, Item: item.ID, At: eventAt, Event: ledger.EventLanded,
+		Commit: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", ChangesStatus: true,
+	})
+	change := ledger.Change{
+		Seq: 7, Project: 2, Item: item.ID, Kind: ledger.ChangeEvent, Ref: 301, At: eventAt,
+		Data: handleData(t, ledger.EventData{Event: ledger.EventLanded}),
+	}
+	e.led.putChange(change)
+	e.setPosition(t, streamLedger, 7)
+	seedProcessorShelved(t, e.db, ShelvedChange{
+		Project:       2,
+		Source:        streamLedger,
+		Seq:           7,
+		Attempts:      2,
+		LastError:     "old failure",
+		FirstFailedAt: base.Add(-2 * time.Hour),
+		LastFailedAt:  base.Add(-time.Hour),
+	})
+
+	var hookCalls int
+	var hookedNotices, hookedDelayed, hookedShelved int
+	var hookErr error
+	observePublished(t, func() {
+		hookCalls++
+		if err := e.db.Raw("SELECT count(*) FROM notifications").Scan(&hookedNotices).Error; err != nil {
+			hookErr = err
+			return
+		}
+		if err := e.db.Raw(`SELECT count(*) FROM notifications WHERE data LIKE '%"delayed":true%'`).Scan(&hookedDelayed).Error; err != nil {
+			hookErr = err
+			return
+		}
+		if err := e.db.Raw("SELECT count(*) FROM notify_shelved").Scan(&hookedShelved).Error; err != nil {
+			hookErr = err
+		}
+	})
+
+	m := e.newModule(e.clock)
+	p := newProcessor(m, newHandler(m))
+	if err := p.runShelvedRetries(t.Context()); err != nil {
+		t.Fatalf("runShelvedRetries: %v", err)
+	}
+	if hookCalls != 1 {
+		t.Fatalf("Published calls = %d, want 1", hookCalls)
+	}
+	if hookErr != nil {
+		t.Fatalf("Published observed database error: %v", hookErr)
+	}
+	if hookedNotices != 2 || hookedDelayed != 2 || hookedShelved != 0 {
+		t.Fatalf("Published observed notices=%d delayed=%d shelved=%d, want 2, 2, 0 after commit",
+			hookedNotices, hookedDelayed, hookedShelved)
+	}
+	notices := processorRetryNotices(t, e.db)
+	if len(notices) != 2 {
+		t.Fatalf("notifications = %+v, want 2", notices)
+	}
+	wantEvents := []string{recipients.EventUnitLanded, recipients.EventUnitEnded}
+	for i, row := range notices {
+		if row.Number != int64(i+1) || row.Event != wantEvents[i] {
+			t.Errorf("notification %d = %+v, want number %d event %s", i, row, i+1, wantEvents[i])
+		}
+		if data := storedNotificationData(t, row.Data); !data.Delayed {
+			t.Errorf("notification %d data = %s, want delayed true", row.Number, row.Data)
+		}
+		if !row.At.Equal(eventAt) {
+			t.Errorf("notification %d at = %v, want original event time %v", row.Number, row.At, eventAt)
+		}
+		if !row.CreatedAt.Equal(e.clock.Now().UTC()) {
+			t.Errorf("notification %d created_at = %v, want %v", row.Number, row.CreatedAt, e.clock.Now().UTC())
+		}
+	}
+	if got := processorRecipients(t, e.db, notices[0].Number); !slices.Equal(got, []session.SessionID{50}) {
+		t.Errorf("recipients of first notice = %v, want [50]", got)
+	}
+	if got := processorRecipients(t, e.db, notices[1].Number); !slices.Equal(got, []session.SessionID{60}) {
+		t.Errorf("recipients of second notice = %v, want [60]", got)
+	}
+	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+		t.Fatalf("shelved rows after retry = %+v, want none", rows)
+	}
+	e.requirePosition(t, streamLedger, 7)
+}
+
+// TestProcessorRetryRecomputesCurrentState checks a retry computes recipients
+// and text from the current item state and leaves older notifications intact.
+func TestProcessorRetryRecomputesCurrentState(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	eventAt := base.Add(-2 * time.Hour)
+	e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+	item := ledger.Item{
+		ID: 12, Parent: 9, Project: 2, Kind: ledger.KindUnit,
+		Title: "Old title", Issue: 41,
+		Owner: 30, Assignee: 40, Status: ledger.EventLanded,
+	}
+	e.led.putItem(item)
+	e.led.putEvents(item.ID, ledger.EventRecord{
+		ID: 301, Item: item.ID, At: eventAt, Event: ledger.EventLanded,
+		Commit: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", ChangesStatus: true,
+	})
+	change := ledger.Change{
+		Seq: 1, Project: 2, Item: item.ID, Kind: ledger.ChangeEvent, Ref: 301, At: eventAt,
+		Data: handleData(t, ledger.EventData{Event: ledger.EventLanded}),
+	}
+	e.led.putChange(change)
+	m := e.newModule(e.clock)
+	if err := dbtx.Write(t.Context(), e.db, func(tx *gorm.DB) error {
+		_, err := m.Publish(tx, Notice{
+			Project:    2,
+			Item:       item.ID,
+			Event:      recipients.EventUnitLanded,
+			Text:       "old snapshot",
+			Recipients: []session.SessionID{40},
+			At:         base.Add(-3 * time.Hour),
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("seed old notification: %v", err)
+	}
+
+	updated := item
+	updated.Title = "New title"
+	updated.Assignee = 50
+	updated.Owner = 60
+	e.led.putItem(updated)
+	seedProcessorShelved(t, e.db, ShelvedChange{
+		Project:       2,
+		Source:        streamLedger,
+		Seq:           1,
+		Attempts:      1,
+		LastError:     "old failure",
+		FirstFailedAt: base.Add(-time.Hour),
+		LastFailedAt:  base.Add(-30 * time.Minute),
+	})
+	p := newProcessor(m, newHandler(m))
+	if err := p.runShelvedRetries(t.Context()); err != nil {
+		t.Fatalf("runShelvedRetries: %v", err)
+	}
+	notices := processorRetryNotices(t, e.db)
+	if len(notices) != 2 {
+		t.Fatalf("notifications = %+v, want 2", notices)
+	}
+	oldData := `{"project":"example/app","item":{"kind":"unit","title":"Old title","issue":"example/app#41","status":"Landed"}}`
+	if notices[0].Number != 1 || notices[0].Data != oldData || notices[0].Event != recipients.EventUnitLanded {
+		t.Errorf("old notification = %+v, want unchanged number 1 with data %s", notices[0], oldData)
+	}
+	if got := processorRecipients(t, e.db, 1); !slices.Equal(got, []session.SessionID{40}) {
+		t.Errorf("old notification recipients = %v, want [40]", got)
+	}
+	var oldText string
+	if err := e.db.Raw("SELECT text FROM notifications WHERE number = 1").Scan(&oldText).Error; err != nil {
+		t.Fatalf("read old text: %v", err)
+	}
+	if oldText != "old snapshot" {
+		t.Errorf("old notification text = %q, want old snapshot", oldText)
+	}
+
+	newData := `{"project":"example/app","item":{"kind":"unit","title":"New title","issue":"example/app#41","status":"Landed"},"delayed":true}`
+	if notices[1].Number != 2 || notices[1].Data != newData || notices[1].Event != recipients.EventUnitLanded {
+		t.Errorf("retried notification = %+v, want number 2 with data %s", notices[1], newData)
+	}
+	if got := processorRecipients(t, e.db, 2); !slices.Equal(got, []session.SessionID{50}) {
+		t.Errorf("retried notification recipients = %v, want [50]", got)
+	}
+	var newText string
+	if err := e.db.Raw("SELECT text FROM notifications WHERE number = 2").Scan(&newText).Error; err != nil {
+		t.Fatalf("read new text: %v", err)
+	}
+	wantText := "Unit 12 (example/app#41 New title) landed\nCommit a1b2c3d"
+	if newText != wantText {
+		t.Errorf("retried notification text = %q, want %q", newText, wantText)
+	}
+	if !notices[1].At.Equal(eventAt) {
+		t.Errorf("retried notification at = %v, want original event time %v", notices[1].At, eventAt)
+	}
+	if !notices[1].CreatedAt.Equal(e.clock.Now().UTC()) {
+		t.Errorf("retried notification created_at = %v, want %v", notices[1].CreatedAt, e.clock.Now().UTC())
+	}
+}
+
+// TestProcessorRetryNumberAfterLaterNotifications_REQNotice058 checks a
+// shelved change retried after later changes gets a number greater than the
+// notifications saved after it was shelved.
+func TestProcessorRetryNumberAfterLaterNotifications_REQNotice058(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+	earlyAt := base.Add(-2 * time.Hour)
+	lateAt := base.Add(-time.Hour)
+	early := ledger.Item{
+		ID: 12, Parent: 9, Project: 2, Kind: ledger.KindUnit,
+		Title: "Early unit", Issue: 41, Owner: 30, Assignee: 40, Status: ledger.EventLanded,
+	}
+	late := ledger.Item{
+		ID: 13, Parent: 9, Project: 2, Kind: ledger.KindUnit,
+		Title: "Later unit", Issue: 42, Owner: 31, Assignee: 41, Status: ledger.EventLanded,
+	}
+	e.led.putItem(early)
+	e.led.putItem(late)
+	e.led.putEvents(early.ID, ledger.EventRecord{
+		ID: 301, Item: early.ID, At: earlyAt, Event: ledger.EventLanded,
+		Commit: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", ChangesStatus: true,
+	})
+	e.led.putEvents(late.ID, ledger.EventRecord{
+		ID: 302, Item: late.ID, At: lateAt, Event: ledger.EventLanded,
+		Commit: "b1b2c3d4e5f60718293a4b5c6d7e8f9012345678", ChangesStatus: true,
+	})
+	earlyChange := ledger.Change{
+		Seq: 1, Project: 2, Item: early.ID, Kind: ledger.ChangeEvent, Ref: 301, At: earlyAt,
+		Data: handleData(t, ledger.EventData{Event: ledger.EventLanded}),
+	}
+	lateChange := ledger.Change{
+		Seq: 2, Project: 2, Item: late.ID, Kind: ledger.ChangeEvent, Ref: 302, At: lateAt,
+		Data: handleData(t, ledger.EventData{Event: ledger.EventLanded}),
+	}
+	e.led.putChange(earlyChange)
+	e.led.putChange(lateChange)
+	m := e.newModule(e.clock)
+	p := newProcessor(m, newHandler(m))
+	if err := p.apply(t.Context(), nextChange{
+		key:    changeKey{stream: streamLedger, seq: lateChange.Seq},
+		at:     lateChange.At,
+		ledger: lateChange,
+	}); err != nil {
+		t.Fatalf("process later change: %v", err)
+	}
+	seedProcessorShelved(t, e.db, ShelvedChange{
+		Project:       2,
+		Source:        streamLedger,
+		Seq:           1,
+		Attempts:      1,
+		LastError:     "old failure",
+		FirstFailedAt: base.Add(-time.Hour),
+		LastFailedAt:  base.Add(-30 * time.Minute),
+	})
+	if err := p.runShelvedRetries(t.Context()); err != nil {
+		t.Fatalf("runShelvedRetries: %v", err)
+	}
+	notices := processorRetryNotices(t, e.db)
+	if len(notices) != 2 {
+		t.Fatalf("notifications = %+v, want 2", notices)
+	}
+	if notices[0].Number != 1 || notices[1].Number != 2 || notices[1].Number <= notices[0].Number {
+		t.Fatalf("notification numbers = %d, %d, want later change 1 then retried change 2",
+			notices[0].Number, notices[1].Number)
+	}
+	if notices[0].Event != recipients.EventUnitLanded || storedNotificationData(t, notices[0].Data).Delayed {
+		t.Errorf("later change notification = %+v, want non-delayed unit-landed", notices[0])
+	}
+	if !notices[0].At.Equal(lateAt) {
+		t.Errorf("later change notification at = %v, want %v", notices[0].At, lateAt)
+	}
+	if notices[1].Event != recipients.EventUnitLanded || !storedNotificationData(t, notices[1].Data).Delayed {
+		t.Errorf("retried notification = %+v, want delayed unit-landed", notices[1])
+	}
+	if !notices[1].At.Equal(earlyAt) {
+		t.Errorf("retried notification at = %v, want %v", notices[1].At, earlyAt)
+	}
+	if got := processorRecipients(t, e.db, 1); !slices.Equal(got, []session.SessionID{41}) {
+		t.Errorf("later change recipients = %v, want [41]", got)
+	}
+	if got := processorRecipients(t, e.db, 2); !slices.Equal(got, []session.SessionID{40}) {
+		t.Errorf("retried change recipients = %v, want [40]", got)
+	}
+	e.requirePosition(t, streamLedger, 2)
+}
+
+// TestProcessorRetryWriteFaultRollsBack checks failing any notification,
+// recipient or shelved-row write rolls back the whole retry, keeps the shelved
+// row, and only publishes the signal after the successful commit.
+func TestProcessorRetryWriteFaultRollsBack(t *testing.T) {
+	fault := dbtest.NewWriteFault()
+	faultModule := core.Module{
+		Name:      "test-notify-retry-fault",
+		Resources: []any{fault.Plugin()},
+	}
+	e := newProcessorEnv(t, faultModule)
+	base := e.base
+	eventAt := base.Add(-time.Hour)
+	e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+	item := ledger.Item{
+		ID: 12, Parent: 0, Project: 2, Kind: ledger.KindUnit,
+		Title: "Use default on truncation", Issue: 41,
+		Owner: 60, Assignee: 50, Status: ledger.EventLanded,
+	}
+	e.led.putItem(item)
+	e.led.putEvents(item.ID, ledger.EventRecord{
+		ID: 301, Item: item.ID, At: eventAt, Event: ledger.EventLanded,
+		Commit: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", ChangesStatus: true,
+	})
+	change := ledger.Change{
+		Seq: 7, Project: 2, Item: item.ID, Kind: ledger.ChangeEvent, Ref: 301, At: eventAt,
+		Data: handleData(t, ledger.EventData{Event: ledger.EventLanded}),
+	}
+	e.led.putChange(change)
+	row := ShelvedChange{
+		Project:       2,
+		Source:        streamLedger,
+		Seq:           7,
+		Attempts:      1,
+		LastError:     "old failure",
+		FirstFailedAt: base.Add(-time.Hour),
+		LastFailedAt:  base.Add(-30 * time.Minute),
+	}
+	seedProcessorShelved(t, e.db, row)
+
+	m := e.newModule(e.clock)
+	p := newProcessor(m, newHandler(m))
+	source := p.sources[streamLedger]
+	var hookCalls int
+	observePublished(t, func() { hookCalls++ })
+	dbtest.FailEachWrite(t, e.db, fault, func() error {
+		return p.retryApplyShelved(t.Context(), row, source)
+	})
+	if hookCalls != 1 {
+		t.Fatalf("Published calls across write faults = %d, want 1 (only final commit)", hookCalls)
+	}
+	notices := processorRetryNotices(t, e.db)
+	if len(notices) != 2 {
+		t.Fatalf("notifications = %+v, want 2", notices)
+	}
+	for _, notice := range notices {
+		if !storedNotificationData(t, notice.Data).Delayed {
+			t.Errorf("notification %d data = %s, want delayed true", notice.Number, notice.Data)
+		}
+	}
+	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+		t.Fatalf("shelved rows after successful retry = %+v, want none", rows)
+	}
+}
+
+type delayedThenFailHandler struct {
+	m   *module
+	err error
+}
+
+func (h *delayedThenFailHandler) ledgerChange(tx *gorm.DB, c ledger.Change) error {
+	if _, err := h.m.publishWithMetadata(tx, Notice{
+		Event:      recipients.EventAnomaly,
+		Text:       "rolled back",
+		Data:       []byte(`{"anomalies":[1]}`),
+		Recipients: []session.SessionID{1},
+		At:         c.At,
+	}, storedMetadata{Delayed: true}); err != nil {
+		return err
+	}
+	return h.err
+}
+
+func (h *delayedThenFailHandler) externalChange(*gorm.DB, external.Change) error {
+	return nil
+}
+
+// TestProcessorRetryRollbackDoesNotPublish checks a retry transaction that
+// wrote delayed notifications but then failed rolls back without publishing,
+// leaving the shelved row updated by the failure path.
+func TestProcessorRetryRollbackDoesNotPublish(t *testing.T) {
+	e := newProcessorEnv(t)
+	base := e.base
+	e.led.putChange(ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated})
+	row := ShelvedChange{
+		Project:       0,
+		Source:        streamLedger,
+		Seq:           1,
+		Attempts:      1,
+		LastError:     "old failure",
+		FirstFailedAt: base.Add(-time.Hour),
+		LastFailedAt:  base.Add(-30 * time.Minute),
+	}
+	seedProcessorShelved(t, e.db, row)
+	m := e.newModule(e.clock)
+	logs := &lockedBuffer{}
+	m.logger = slog.New(slog.NewTextHandler(logs, nil))
+	p := newProcessor(m, &delayedThenFailHandler{m: m, err: errors.New("handler failed")})
+	var hookCalls int
+	observePublished(t, func() { hookCalls++ })
+	if err := p.retryShelvedRow(t.Context(), row); err != nil {
+		t.Fatalf("retryShelvedRow: %v", err)
+	}
+	if hookCalls != 0 {
+		t.Fatalf("Published calls on rolled-back retry = %d, want 0", hookCalls)
+	}
+	if notices := processorRetryNotices(t, e.db); len(notices) != 0 {
+		t.Fatalf("notifications after rolled-back retry = %+v, want none", notices)
+	}
+	rows := processorShelvedRows(t, e.db)
+	if len(rows) != 1 || rows[0].Attempts != 2 || rows[0].LastError != "handler failed" {
+		t.Fatalf("shelved rows after failed retry = %+v, want one attempts 2 handler failed", rows)
+	}
+}
+
+// TestProcessorRetryWithoutNotificationsDoesNotPublish checks a successful
+// retry that saves no notification does not call Published.
+func TestProcessorRetryWithoutNotificationsDoesNotPublish(t *testing.T) {
+	e := newProcessorEnv(t)
+	base := e.base
+	e.led.putChange(ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated})
+	seedProcessorShelved(t, e.db, ShelvedChange{
+		Project:       0,
+		Source:        streamLedger,
+		Seq:           1,
+		Attempts:      1,
+		LastError:     "old failure",
+		FirstFailedAt: base.Add(-time.Hour),
+		LastFailedAt:  base.Add(-30 * time.Minute),
+	})
+	m := e.newModule(e.clock)
+	p := newProcessor(m, newHandler(m))
+	var hookCalls int
+	observePublished(t, func() { hookCalls++ })
+	if err := p.runShelvedRetries(t.Context()); err != nil {
+		t.Fatalf("runShelvedRetries: %v", err)
+	}
+	if hookCalls != 0 {
+		t.Fatalf("Published calls without notifications = %d, want 0", hookCalls)
+	}
+	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+		t.Fatalf("shelved rows after retry = %+v, want none", rows)
+	}
+	if notices := processorRetryNotices(t, e.db); len(notices) != 0 {
+		t.Fatalf("notifications = %+v, want none", notices)
 	}
 }
