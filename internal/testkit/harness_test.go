@@ -347,7 +347,7 @@ func TestHarnessRestartStopsBeforeStarting(t *testing.T) {
 	recorder := &lifecycleRecorder{}
 	h := NewHarness(t, withTestModules(staticModules(lifecycleModule("harness-restart-order", recorder, nil))))
 	h.Start()
-	h.Restart()
+	h.Restart(WithConfig(func(c *host.Config) { c.Address = "127.0.0.1:0" }))
 	got := strings.Join(recorder.snapshot(), ",")
 	if want := "new,start,stop,new,start"; got != want {
 		t.Fatalf("lifecycle events after Restart = %s, want %s", got, want)
