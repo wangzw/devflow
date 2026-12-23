@@ -43,6 +43,8 @@
 - **L2**：验证 speed `http`、`mcp` 与网页入口上的行为：operation 的请求/应答、统一 `apperr.Error` 响应、`otel` 端点的错误响应为 OTLP Status、MCP 重放、ETag/cursor/schema 头、生产缺省（通过 `LoadConfig` 或真实启动缺省启用 train/observe）、显式关闭、observe/train 依赖校验与 Harness 显式基线关闭行为；不启动真实进程，可注入手动时钟。
 - **L3**：启动真实 `devflow serve` 进程，使用临时数据目录、sandbox 仓库和 FakeGitHub；验证单例锁、配置/迁移/备份、停止与崩溃恢复、真实时间路径以及完整的单服务 MCP 和 train 旅程。需要精确控制时钟、长轮询和 observe 指标时间的用例放在 L2。
 
+必需检查把耗时的测试包拆成独立的 job：`internal/host/l3` 分成两个分片 job，`internal/testkit/l2/dashboard` 分成两个分片 job，`internal/testkit/l2/train` 整个包单独一个 job，其余 L2 包合在一个 job，`go-test-services` 只含 `./internal/host`，不再包含 L3。分片按精确的顶层测试名用 `-run` 选择：L3 的 128 个测试分成 60/68，dashboard 的 56 个分成 29/27，train 的 72 个由整个包的目标覆盖；`tools/check-go-shards.py` 每次检查所有可运行的测试恰好属于一个分片（train 由整包目标覆盖），新增、改名或移走的测试没有分片就会使检查失败。各分片是独立的进程和 job，同一个进程里用到沙箱仓库和代替 `gh` 的测试仍依次运行；测试不使用重试，也不放宽断言，`check-go-l2` 和 `check-go-l3` 整包目标只用于本地完整运行。
+
 train 与 observe 共用 FakeGitHub 的端点与状态机，不复制两套 fake：
 
 | 能力 | FakeGitHub 行为 |
@@ -396,6 +398,8 @@ flowchart TB
 
 查询的测量由 `make perf` 运行，不在必需检查里；GitHub 上用手动触发的 `perf` workflow。造账的代码在必需检查里用小的规模、不带竞态检测运行，`Measure` 的自测带竞态运行，免得它们过时。`make perf` 的测试超时是 45 分钟，`perf` workflow 的 job 超时是 60 分钟；同一性能包里为后续测量的完整造账共用这个上限。造账结束时记录装配全部模块后第一次 `Settle` 的用时，也就是首次核对整本账的用时。
 
+必需检查按慢速 runner 估算，最慢的 L3 分片或整个 train 包预期约 7.4 至 7.6 分钟，距 10 分钟上限至少约 2.4 分钟余量；这是 WI1 量到并发合并段排队之后选定的 Option 3 布局。L3 和 dashboard 的分片、整个 train 包、其余 L2 包以及 `go-test-services` 都用 Go 的 `-timeout 8m` 和 job 的 `timeout-minutes: 10`；`go-test-ledger` 用 Go 的 `-timeout 5m` 和 job 的 `timeout-minutes: 7`，预期约 260 至 288 秒。L3 的分片 job 先用 `go build -race -tags l3test` 构建 `cmd/devflow`，经 `DEVFLOW_L3_TEST_BINARY` 复用，不在各分片的测试超时里重复构建。必需检查的 job 超时不超过 10 分钟，不为迁就超过 10 分钟的 CI 放宽超时；Go 的超时都短于所在 job 的超时，让卡住的包先由 Go 输出堆栈。
+
 ### 评测
 
 评测给一个真实的会话设好开局：角色和会话名，账上有哪些条目和通知，仓库和 issue 是什么样子。devflow 服务是真实的，装配真实的 `train` 模块（启用 train）并只暴露单一 MCP 服务 `devflow`，配沙箱仓库和 `FakeGitHub`；会话通过同一个 `devflow` MCP 调用记账工具与 train 工具，评测内不设独立的 train 服务或工具替身。会话用的 `gh` 由记录调用的替身代替，对方会话的消息由脚本发送。替身 `gh` 除了记录调用，还通过测试的控制接口，把 issue 的建立、开关、关闭原因、标签、上下级和评论写进同一个 `FakeGitHub`，查询也从它取得，否则会话关了 issue，服务仍会当作开着；这些改动不经过 GitHub API，所以服务发出的未建模写请求仍使测试失败。train 的状态、检查与落地由真实 `train` 模块通过 `FakeGitHub` 驱动沙箱仓库；会话做完之后，从会话记录、账、train 状态与 `FakeGitHub` 的记录取出全部动作，检查做了什么、次序对不对、有没有做不该做的。
@@ -568,7 +572,7 @@ flowchart TB
 
 ## 并发与事务边界
 
-每个 `Harness` 有自己的临时目录、数据库、监听端口、时钟和替身，服务没有包级的可变状态，几个服务可以同在一个测试进程里。默认 `Harness` 首次 `Start` 的地址是 `127.0.0.1:0`，由 host 经 speed 的 `ListenerAddresses` 取得系统分配的绑定地址；之后未显式改地址的 `Start` 和 `Restart` 复用最近一次成功启动绑定到的地址（默认路径下就是首次绑定到的端口），测试持有的 URL、`FakeSession` 等客户端因此继续可达；`WithConfig` 显式给出的固定地址仍按原地址绑定，不被端口 0 覆盖。`testkit.Port` 和跨进程文件锁仍用于需要固定不可变地址的测试和进程夹具，例如 CLI、L3、`FakeSession` 以及占用或拒绝地址的测试，不再用于默认 `Harness` 的首次启动。`Port` 从系统临时端口范围之外选端口，优先 10000 至 19999；这个区间与系统临时端口范围重叠时，用 10000 至 65535 中系统范围以外的端口，仍不足时用 1024 以上系统范围以外的端口；读不到系统范围时用 20000 至 32000，始终排除缺省的服务端口 40700，并用文件锁占住到测试结束。沙箱仓库和代替的 `gh` 要设置进程的环境变量，所以用到它们的测试在同一个包里依次运行，包与包之间可以同时运行。L3 的每个测试用自己的数据目录和端口，不使用缺省的 40700。
+每个 `Harness` 有自己的临时目录、数据库、监听端口、时钟和替身，服务没有包级的可变状态，几个服务可以同在一个测试进程里。默认 `Harness` 首次 `Start` 的地址是 `127.0.0.1:0`，由 host 经 speed 的 `ListenerAddresses` 取得系统分配的绑定地址；之后未显式改地址的 `Start` 和 `Restart` 复用最近一次成功启动绑定到的地址（默认路径下就是首次绑定到的端口），测试持有的 URL、`FakeSession` 等客户端因此继续可达；`WithConfig` 显式给出的固定地址仍按原地址绑定，不被端口 0 覆盖。`testkit.Port` 和跨进程文件锁仍用于需要固定不可变地址的测试和进程夹具，例如 CLI、L3、`FakeSession` 以及占用或拒绝地址的测试，不再用于默认 `Harness` 的首次启动。`Port` 从系统临时端口范围之外选端口，优先 10000 至 19999；这个区间与系统临时端口范围重叠时，用 10000 至 65535 中系统范围以外的端口，仍不足时用 1024 以上系统范围以外的端口；读不到系统范围时用 20000 至 32000，始终排除缺省的服务端口 40700，并用文件锁占住到测试结束。沙箱仓库和代替的 `gh` 要设置进程的环境变量，所以用到它们的测试在同一个包里依次运行，包与包之间可以同时运行。L3 的每个测试用自己的数据目录和端口，不使用缺省的 40700。默认 `Harness` 的 `127.0.0.1:0` 绑定、`testkit.Port` 的文件锁和 L3 每进程随机端口使并行的分片 job 之间不互相占用端口。
 
 ## 实现状态
 
