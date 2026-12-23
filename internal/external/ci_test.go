@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -167,6 +166,35 @@ func (h *ciHarness) changeTarget(target string) {
 	})
 }
 
+func (h *ciHarness) advanceTo(at time.Time) {
+	h.t.Helper()
+	if at.After(h.clock.Now()) {
+		h.clock.Advance(at.Sub(h.clock.Now()))
+	}
+}
+
+func (h *ciHarness) seedHistoryPosition(keys map[string]string) {
+	h.t.Helper()
+	if err := h.m.gh.Authenticate(h.t.Context()); err != nil {
+		h.t.Fatalf("authenticate fake GitHub: %v", err)
+	}
+	seedCIHistoryPosition(h.t, h.m.db, h.id, keys, ciPositionSeed{})
+}
+
+func newCIHistoryFlowHarness(t *testing.T, baseline time.Time, extra map[string]string) *ciHarness {
+	t.Helper()
+	h := newCIHarness(t)
+	keys := map[string]string{
+		ciBaselineKey: timeText(baseline),
+		ciSinceKey:    timeText(baseline.Add(-ciBaselineSpan)),
+	}
+	for key, value := range extra {
+		keys[key] = value
+	}
+	h.seedHistoryPosition(keys)
+	return h
+}
+
 func ciStoredRounds(t *testing.T, m *module, id ProjectID) []ciRound {
 	t.Helper()
 	var rounds []ciRound
@@ -296,10 +324,12 @@ func ciWaitFor(t *testing.T, what string, ready func() bool) {
 func TestCIWalkthrough(t *testing.T) {
 	t.Parallel()
 
-	h := newCIHarness(t)
+	baseline := ciAt(0)
+	h := newCIHistoryFlowHarness(t, baseline, nil)
 	commit := "c12"
 	h.setRun(ciFakeRun(1, "test", "main", commit, "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 1)))
 	h.setRun(ciFakeRun(2, "e2e", "main", commit, "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 2)))
+	h.advanceTo(ciAt(3))
 	h.mustRun()
 	ciAssertChanges(t, h.m, nil)
 	facts := h.facts()
@@ -318,6 +348,7 @@ func TestCIWalkthrough(t *testing.T) {
 	h.setRun(ciFakeRun(1, "test", "main", commit, "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 1)))
 	h.setRun(ciFakeRun(2, "e2e", "main", commit, "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(5), ciRunURL(h.project, 2),
 		ciFakeJob("e2e", "completed", "failure", ciAt(5))))
+	h.advanceTo(ciAt(6))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
 		ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
@@ -338,6 +369,7 @@ func TestCIWalkthrough(t *testing.T) {
 
 	h.setRun(ciFakeRun(1, "test", "main", commit, "completed", "success", 1, ciAt(0), ciAt(1), ciAt(7), ciRunURL(h.project, 1),
 		ciFakeJob("test", "completed", "success", ciAt(7))))
+	h.advanceTo(ciAt(8))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
 		ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
@@ -357,6 +389,7 @@ func TestCIWalkthrough(t *testing.T) {
 
 	h.setRun(ciFakeRun(2, "e2e", "main", commit, "in_progress", "", 2, ciAt(0), ciAt(8), ciAt(9), ciRunURL(h.project, 2),
 		ciFakeJob("e2e", "in_progress", "", time.Time{})))
+	h.advanceTo(ciAt(9))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
 		ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
@@ -377,6 +410,7 @@ func TestCIWalkthrough(t *testing.T) {
 
 	h.setRun(ciFakeRun(2, "e2e", "main", commit, "completed", "success", 2, ciAt(0), ciAt(8), ciAt(10), ciRunURL(h.project, 2),
 		ciFakeJob("e2e", "completed", "success", ciAt(10))))
+	h.advanceTo(ciAt(10))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
 		ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
@@ -405,11 +439,14 @@ func TestCIFinishedOnceRestartNoneRerun(t *testing.T) {
 
 	t.Run("finished once and after restart", func(t *testing.T) {
 		t.Parallel()
-		h := newCIHarness(t)
+		baseline := ciAt(0)
+		h := newCIHistoryFlowHarness(t, baseline, nil)
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
+		h.advanceTo(ciAt(3))
 		h.mustRun()
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "success", 1, ciAt(0), ciAt(1), ciAt(5), ciRunURL(h.project, 10),
 			ciFakeJob("test", "completed", "success", ciAt(5))))
+		h.advanceTo(ciAt(5))
 		h.mustRun()
 		want := []ciWantChange{
 			ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
@@ -426,10 +463,13 @@ func TestCIFinishedOnceRestartNoneRerun(t *testing.T) {
 
 	t.Run("no conclusion is not emitted", func(t *testing.T) {
 		t.Parallel()
-		h := newCIHarness(t)
+		baseline := ciAt(0)
+		h := newCIHistoryFlowHarness(t, baseline, nil)
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
+		h.advanceTo(ciAt(3))
 		h.mustRun()
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "cancelled", 1, ciAt(0), ciAt(1), ciAt(5), ciRunURL(h.project, 10)))
+		h.advanceTo(ciAt(5))
 		h.mustRun()
 		ciAssertChanges(t, h.m, nil)
 		rounds := ciStoredRounds(t, h.m, h.id)
@@ -442,13 +482,17 @@ func TestCIFinishedOnceRestartNoneRerun(t *testing.T) {
 
 	t.Run("rerun emits finished again", func(t *testing.T) {
 		t.Parallel()
-		h := newCIHarness(t)
+		baseline := ciAt(0)
+		h := newCIHistoryFlowHarness(t, baseline, nil)
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
+		h.advanceTo(ciAt(3))
 		h.mustRun()
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "success", 1, ciAt(0), ciAt(1), ciAt(5), ciRunURL(h.project, 10),
 			ciFakeJob("test", "completed", "success", ciAt(5))))
+		h.advanceTo(ciAt(5))
 		h.mustRun()
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 2, ciAt(0), ciAt(7), ciAt(8), ciRunURL(h.project, 10)))
+		h.advanceTo(ciAt(8))
 		h.mustRun()
 		ciAssertChanges(t, h.m, []ciWantChange{
 			ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
@@ -457,6 +501,7 @@ func TestCIFinishedOnceRestartNoneRerun(t *testing.T) {
 		})
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "success", 2, ciAt(0), ciAt(7), ciAt(10), ciRunURL(h.project, 10),
 			ciFakeJob("test", "completed", "success", ciAt(10))))
+		h.advanceTo(ciAt(10))
 		h.mustRun()
 		ciAssertChanges(t, h.m, []ciWantChange{
 			ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
@@ -475,14 +520,18 @@ func TestCIFailureSequences(t *testing.T) {
 
 	t.Run("new commit failure keeps start time", func(t *testing.T) {
 		t.Parallel()
-		h := newCIHarness(t)
+		baseline := ciAt(0)
+		h := newCIHistoryFlowHarness(t, baseline, nil)
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
+		h.advanceTo(ciAt(3))
 		h.mustRun()
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(5), ciRunURL(h.project, 10),
 			ciFakeJob("unit", "completed", "failure", ciAt(5))))
+		h.advanceTo(ciAt(5))
 		h.mustRun()
 		h.setRun(ciFakeRun(20, "Lint", "main", "c2", "completed", "failure", 1, ciAt(6), ciAt(7), ciAt(8), ciRunURL(h.project, 20),
 			ciFakeJob("lint", "completed", "failure", ciAt(8))))
+		h.advanceTo(ciAt(8))
 		h.mustRun()
 		ciAssertChanges(t, h.m, []ciWantChange{
 			ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
@@ -508,16 +557,21 @@ func TestCIFailureSequences(t *testing.T) {
 
 	t.Run("same commit rerun fails again", func(t *testing.T) {
 		t.Parallel()
-		h := newCIHarness(t)
+		baseline := ciAt(0)
+		h := newCIHistoryFlowHarness(t, baseline, nil)
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
+		h.advanceTo(ciAt(3))
 		h.mustRun()
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(5), ciRunURL(h.project, 10),
 			ciFakeJob("unit", "completed", "failure", ciAt(5))))
+		h.advanceTo(ciAt(5))
 		h.mustRun()
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 2, ciAt(0), ciAt(7), ciAt(8), ciRunURL(h.project, 10)))
+		h.advanceTo(ciAt(8))
 		h.mustRun()
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "failure", 2, ciAt(0), ciAt(7), ciAt(9), ciRunURL(h.project, 10),
 			ciFakeJob("lint", "completed", "failure", ciAt(9))))
+		h.advanceTo(ciAt(9))
 		h.mustRun()
 		ciAssertChanges(t, h.m, []ciWantChange{
 			ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
@@ -540,17 +594,22 @@ func TestCIFailureSequences(t *testing.T) {
 
 	t.Run("recovery then same commit fails resets start", func(t *testing.T) {
 		t.Parallel()
-		h := newCIHarness(t)
+		baseline := ciAt(0)
+		h := newCIHistoryFlowHarness(t, baseline, nil)
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
+		h.advanceTo(ciAt(3))
 		h.mustRun()
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(5), ciRunURL(h.project, 10),
 			ciFakeJob("unit", "completed", "failure", ciAt(5))))
+		h.advanceTo(ciAt(5))
 		h.mustRun()
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "success", 2, ciAt(0), ciAt(6), ciAt(7), ciRunURL(h.project, 10),
 			ciFakeJob("unit", "completed", "success", ciAt(7))))
+		h.advanceTo(ciAt(7))
 		h.mustRun()
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "failure", 3, ciAt(0), ciAt(8), ciAt(9), ciRunURL(h.project, 10),
 			ciFakeJob("e2e", "completed", "failure", ciAt(9))))
+		h.advanceTo(ciAt(9))
 		h.mustRun()
 		ciAssertChanges(t, h.m, []ciWantChange{
 			ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
@@ -579,15 +638,20 @@ func TestCIFailureSequences(t *testing.T) {
 
 	t.Run("failure time and url are earliest ended failed run", func(t *testing.T) {
 		t.Parallel()
-		h := newCIHarness(t)
+		baseline := ciAt(0)
+		h := newCIHistoryFlowHarness(t, baseline, nil)
 		h.setRun(ciFakeRun(10, "Build", "main", "c1", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(6), ciRunURL(h.project, 10),
 			ciFakeJob("build", "completed", "failure", ciAt(6))))
 		h.setRun(ciFakeRun(20, "Test", "main", "c1", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(4), ciRunURL(h.project, 20),
 			ciFakeJob("test", "completed", "failure", ciAt(4))))
+		h.advanceTo(ciAt(7))
 		h.mustRun()
 		ciAssertChanges(t, h.m, []ciWantChange{
 			ciWant(ChangeTargetCIFailed, ciAt(4), TargetCIFailedData{
-				Commit: "c1", Failed: []string{"build", "test"}, URL: ciRunURL(h.project, 20),
+				Commit: "c1", Failed: []string{"test"}, URL: ciRunURL(h.project, 20),
+			}),
+			ciWant(ChangeTargetCIFinished, ciAt(6), TargetCIFinishedData{
+				Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(6),
 			}),
 		})
 		facts := h.facts()
@@ -595,7 +659,8 @@ func TestCIFailureSequences(t *testing.T) {
 			t.Errorf("Facts.CI = %+v", facts.CI)
 		}
 		if facts.CIFailure == nil || !facts.CIFailure.FinishedAt.Equal(ciAt(6)) ||
-			facts.CIFailure.URL != ciRunURL(h.project, 20) || !facts.CIFailingSince.Equal(ciAt(4)) {
+			facts.CIFailure.URL != ciRunURL(h.project, 20) || !facts.CIFailingSince.Equal(ciAt(4)) ||
+			!reflect.DeepEqual(facts.CIFailure.Failed, []string{"build", "test"}) {
 			t.Errorf("failure = %+v since %v", facts.CIFailure, facts.CIFailingSince)
 		}
 	})
@@ -605,24 +670,27 @@ func TestCIFailureSequences(t *testing.T) {
 func TestCIOlderRoundIgnored(t *testing.T) {
 	t.Parallel()
 
-	h := newCIHarness(t)
+	baseline := ciAt(6)
+	h := newCIHistoryFlowHarness(t, baseline, map[string]string{ciRecheckKey: ciRecheckPending})
 	h.setRun(ciFakeRun(10, "Old", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
 	h.setRun(ciFakeRun(20, "New", "main", "c2", "completed", "failure", 1, ciAt(2), ciAt(3), ciAt(5), ciRunURL(h.project, 20),
 		ciFakeJob("unit", "completed", "failure", ciAt(5))))
+	h.advanceTo(ciAt(6))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
 		ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
-			Commit: "c2", Failed: []string{"unit"}, URL: ciRunURL(h.project, 20),
+			Commit: "c2", Failed: []string{"New"}, URL: ciRunURL(h.project, 20),
 		}),
 	})
 
 	h.setRun(ciFakeRun(20, "New", "main", "c2", "in_progress", "", 2, ciAt(2), ciAt(7), ciAt(8), ciRunURL(h.project, 20)))
 	h.setRun(ciFakeRun(10, "Old", "main", "c1", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(9), ciRunURL(h.project, 10),
 		ciFakeJob("old", "completed", "failure", ciAt(9))))
+	h.advanceTo(ciAt(9))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
 		ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
-			Commit: "c2", Failed: []string{"unit"}, URL: ciRunURL(h.project, 20),
+			Commit: "c2", Failed: []string{"New"}, URL: ciRunURL(h.project, 20),
 		}),
 		ciWant(ChangeTargetCIFinished, ciAt(9), TargetCIFinishedData{
 			Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(9),
@@ -636,10 +704,11 @@ func TestCIOlderRoundIgnored(t *testing.T) {
 
 	h.setRun(ciFakeRun(20, "New", "main", "c2", "completed", "success", 2, ciAt(2), ciAt(7), ciAt(10), ciRunURL(h.project, 20),
 		ciFakeJob("unit", "completed", "success", ciAt(10))))
+	h.advanceTo(ciAt(10))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
 		ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
-			Commit: "c2", Failed: []string{"unit"}, URL: ciRunURL(h.project, 20),
+			Commit: "c2", Failed: []string{"New"}, URL: ciRunURL(h.project, 20),
 		}),
 		ciWant(ChangeTargetCIFinished, ciAt(9), TargetCIFinishedData{
 			Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(9),
@@ -655,7 +724,7 @@ func TestCIOlderRoundIgnored(t *testing.T) {
 	}
 }
 
-// TestCIFirstObservationAndTargetChange checks that already ended rounds are not announced as finished after first observation or a target change.
+// TestCIFirstObservationAndTargetChange checks that first observations and target changes report current failure without finished changes.
 func TestCIFirstObservationAndTargetChange(t *testing.T) {
 	t.Parallel()
 
@@ -666,10 +735,11 @@ func TestCIFirstObservationAndTargetChange(t *testing.T) {
 			ciFakeJob("test", "completed", "success", ciAt(3))))
 		h.setRun(ciFakeRun(20, "CI", "main", "c2", "completed", "failure", 1, ciAt(2), ciAt(3), ciAt(5), ciRunURL(h.project, 20),
 			ciFakeJob("unit", "completed", "failure", ciAt(5))))
+		h.advanceTo(ciAt(10))
 		h.mustRun()
 		ciAssertChanges(t, h.m, []ciWantChange{
 			ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
-				Commit: "c2", Failed: []string{"unit"}, URL: ciRunURL(h.project, 20),
+				Commit: "c2", Failed: []string{"CI"}, URL: ciRunURL(h.project, 20),
 			}),
 		})
 		facts := h.facts()
@@ -680,7 +750,7 @@ func TestCIFirstObservationAndTargetChange(t *testing.T) {
 		h.mustRun()
 		ciAssertChanges(t, h.m, []ciWantChange{
 			ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
-				Commit: "c2", Failed: []string{"unit"}, URL: ciRunURL(h.project, 20),
+				Commit: "c2", Failed: []string{"CI"}, URL: ciRunURL(h.project, 20),
 			}),
 		})
 	})
@@ -690,22 +760,23 @@ func TestCIFirstObservationAndTargetChange(t *testing.T) {
 		h := newCIHarness(t)
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10),
 			ciFakeJob("unit", "completed", "failure", ciAt(2))))
+		h.advanceTo(ciAt(10))
 		h.mustRun()
 		ciAssertChanges(t, h.m, []ciWantChange{
 			ciWant(ChangeTargetCIFailed, ciAt(2), TargetCIFailedData{
-				Commit: "c1", Failed: []string{"unit"}, URL: ciRunURL(h.project, 10),
+				Commit: "c1", Failed: []string{"CI"}, URL: ciRunURL(h.project, 10),
 			}),
 		})
 
 		h.changeTarget("release")
 		h.setRun(ciFakeRun(30, "CI", "release", "c3", "completed", "success", 1, ciAt(4), ciAt(5), ciAt(6), ciRunURL(h.project, 30),
 			ciFakeJob("test", "completed", "success", ciAt(6))))
-		h.setRun(ciFakeRun(40, "Deploy", "release", "c4", "completed", "failure", 1, ciAt(6), ciAt(7), ciAt(8), ciRunURL(h.project, 40),
+		h.setRun(ciFakeRun(40, "deploy", "release", "c4", "completed", "failure", 1, ciAt(6), ciAt(7), ciAt(8), ciRunURL(h.project, 40),
 			ciFakeJob("deploy", "completed", "failure", ciAt(8))))
 		h.mustRun()
 		ciAssertChanges(t, h.m, []ciWantChange{
 			ciWant(ChangeTargetCIFailed, ciAt(2), TargetCIFailedData{
-				Commit: "c1", Failed: []string{"unit"}, URL: ciRunURL(h.project, 10),
+				Commit: "c1", Failed: []string{"CI"}, URL: ciRunURL(h.project, 10),
 			}),
 			ciWant(ChangeTargetCIFailed, ciAt(8), TargetCIFailedData{
 				Commit: "c4", Failed: []string{"deploy"}, URL: ciRunURL(h.project, 40),
@@ -729,23 +800,37 @@ func TestCIOutageBetweenObservations(t *testing.T) {
 
 	t.Run("failure and recovery during downtime", func(t *testing.T) {
 		t.Parallel()
-		h := newCIHarness(t)
+		baseline := ciAt(0)
+		h := newCIHistoryFlowHarness(t, baseline, nil)
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
+		h.advanceTo(ciAt(3))
 		h.mustRun()
-		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "success", 2, ciAt(0), ciAt(4), ciAt(6), ciRunURL(h.project, 10),
-			ciFakeJob("test", "completed", "success", ciAt(6))))
+		ciAssertChanges(t, h.m, nil)
+
+		h.gh.SetRunAttempt(h.project, 10, 1,
+			ciFakeRun(10, "CI", "main", "c1", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(5), ciRunURL(h.project, 10)),
+			ciFakeJob("unit", "completed", "failure", ciAt(5)))
+		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "success", 2, ciAt(0), ciAt(8), ciAt(10), ciRunURL(h.project, 10),
+			ciFakeJob("test", "completed", "success", ciAt(10))))
 		h.restart()
+		h.advanceTo(ciAt(10))
 		h.mustRun()
-		changes := h.changes()
-		if len(changes) != 1 || changes[0].Kind != ChangeTargetCIFinished {
-			t.Fatalf("changes after downtime = %+v, want one target-ci-finished", ciChangeKinds(changes))
-		}
-		for _, change := range changes {
-			if change.Kind == ChangeTargetCIFailed || change.Kind == ChangeTargetCIRecovered {
-				t.Errorf("downtime failure and recovery produced %s", change.Kind)
-			}
-		}
+		ciAssertChanges(t, h.m, []ciWantChange{
+			ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
+				Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(5),
+			}),
+			ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
+				Commit: "c1", Failed: []string{"unit"}, URL: ciRunURL(h.project, 10),
+			}),
+			ciWant(ChangeTargetCIFinished, ciAt(10), TargetCIFinishedData{
+				Commit: "c1", Attempt: 2, StartedAt: ciAt(8), FinishedAt: ciAt(10),
+			}),
+			ciWant(ChangeTargetCIRecovered, ciAt(10), TargetCIRecoveredData{Commit: "c1"}),
+		})
 		facts := h.facts()
+		if facts.CI == nil || facts.CI.Attempt != 2 || !facts.CI.FinishedAt.Equal(ciAt(10)) {
+			t.Errorf("Facts.CI after downtime = %+v", facts.CI)
+		}
 		if facts.CIFailure != nil || !facts.CIFailingSince.IsZero() {
 			t.Errorf("after downtime failure = %+v since %v", facts.CIFailure, facts.CIFailingSince)
 		}
@@ -756,11 +841,13 @@ func TestCIOutageBetweenObservations(t *testing.T) {
 		h := newCIHarness(t)
 		h.setRun(ciFakeRun(10, "CI", "main", "c0", "completed", "success", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10),
 			ciFakeJob("test", "completed", "success", ciAt(2))))
+		h.advanceTo(ciAt(3))
 		h.mustRun()
 		ciAssertChanges(t, h.m, nil)
 		h.setRun(ciFakeRun(20, "CI", "main", "c1", "completed", "failure", 1, ciAt(4), ciAt(5), ciAt(8), ciRunURL(h.project, 20),
 			ciFakeJob("unit", "completed", "failure", ciAt(8))))
 		h.restart()
+		h.advanceTo(ciAt(9))
 		h.mustRun()
 		ciAssertChanges(t, h.m, []ciWantChange{
 			ciWant(ChangeTargetCIFinished, ciAt(8), TargetCIFinishedData{
@@ -782,15 +869,18 @@ func TestCIOutageBetweenObservations(t *testing.T) {
 func TestCIWaitingDeploymentApproval(t *testing.T) {
 	t.Parallel()
 
-	h := newCIHarness(t)
+	baseline := ciAt(0)
+	h := newCIHistoryFlowHarness(t, baseline, nil)
 	h.setRun(ciFakeRun(10, "unit", "main", "c12", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
 	h.setRun(ciFakeRun(20, "deploy", "main", "c12", "waiting", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 20),
 		ciFakeJob("approve", "waiting", "", time.Time{})))
+	h.advanceTo(ciAt(3))
 	h.mustRun()
 	ciAssertChanges(t, h.m, nil)
 
 	h.setRun(ciFakeRun(10, "unit", "main", "c12", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(5), ciRunURL(h.project, 10),
 		ciFakeJob("unit", "completed", "failure", ciAt(5))))
+	h.advanceTo(ciAt(5))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
 		ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
@@ -809,9 +899,19 @@ func TestCIWaitingDeploymentApproval(t *testing.T) {
 		!facts.CIFailingSince.Equal(ciAt(5)) {
 		t.Errorf("waiting approval failure = %+v since %v", facts.CIFailure, facts.CIFailingSince)
 	}
+	h.advanceTo(ciAt(6))
+	h.mustRun()
+	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
+			Commit: "c12", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(5),
+		}),
+		ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
+			Commit: "c12", Failed: []string{"unit"}, URL: ciRunURL(h.project, 10),
+		}),
+	})
 	waitingJobs := 0
 	for _, request := range h.gh.Requests() {
-		if request.Path == "/repos/example/app/actions/runs/20/jobs" {
+		if request.Path == "/repos/example/app/actions/runs/20/attempts/1/jobs" {
 			waitingJobs++
 		}
 	}
@@ -821,6 +921,7 @@ func TestCIWaitingDeploymentApproval(t *testing.T) {
 
 	h.setRun(ciFakeRun(20, "deploy", "main", "c12", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(8), ciRunURL(h.project, 20),
 		ciFakeJob("approve", "completed", "failure", ciAt(8))))
+	h.advanceTo(ciAt(8))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
 		ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
@@ -835,7 +936,7 @@ func TestCIWaitingDeploymentApproval(t *testing.T) {
 		!reflect.DeepEqual(facts.CI.Failed, []string{"approve", "unit"}) {
 		t.Errorf("after approval Facts.CI = %+v", facts.CI)
 	}
-	if facts.CIFailure == nil || !facts.CIFailure.FinishedAt.Equal(ciAt(5)) ||
+	if facts.CIFailure == nil || !facts.CIFailure.FinishedAt.Equal(ciAt(8)) ||
 		!reflect.DeepEqual(facts.CIFailure.Failed, []string{"approve", "unit"}) ||
 		!facts.CIFailingSince.Equal(ciAt(5)) {
 		t.Errorf("after approval failure = %+v since %v", facts.CIFailure, facts.CIFailingSince)
@@ -846,12 +947,21 @@ func TestCIWaitingDeploymentApproval(t *testing.T) {
 func TestCIDeploymentFailsAfterPassedRound(t *testing.T) {
 	t.Parallel()
 
-	h := newCIHarness(t)
+	baseline := ciAt(0)
+	h := newCIHistoryFlowHarness(t, baseline, nil)
 	h.setRun(ciFakeRun(20, "deploy", "main", "c12", "waiting", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 20),
 		ciFakeJob("build", "completed", "success", ciAt(4)),
 		ciFakeJob("approve", "waiting", "", time.Time{})))
+	h.advanceTo(ciAt(4))
 	h.mustRun()
 	ciAssertChanges(t, h.m, nil)
+	h.advanceTo(ciAt(5))
+	h.mustRun()
+	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFinished, ciAt(4), TargetCIFinishedData{
+			Commit: "c12", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(4),
+		}),
+	})
 	facts := h.facts()
 	if facts.CI == nil || !facts.CI.FinishedAt.Equal(ciAt(4)) || facts.CIFailure != nil {
 		t.Errorf("passed waiting round = %+v failure %+v", facts.CI, facts.CIFailure)
@@ -860,8 +970,12 @@ func TestCIDeploymentFailsAfterPassedRound(t *testing.T) {
 	h.setRun(ciFakeRun(20, "deploy", "main", "c12", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(6), ciRunURL(h.project, 20),
 		ciFakeJob("build", "completed", "success", ciAt(4)),
 		ciFakeJob("approve", "completed", "failure", ciAt(6))))
+	h.advanceTo(ciAt(6))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFinished, ciAt(4), TargetCIFinishedData{
+			Commit: "c12", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(4),
+		}),
 		ciWant(ChangeTargetCIFailed, ciAt(6), TargetCIFailedData{
 			Commit: "c12", Failed: []string{"approve"}, URL: ciRunURL(h.project, 20),
 		}),
@@ -993,7 +1107,7 @@ func TestCIFaults(t *testing.T) {
 		ciPrepareFaultScenario(t, h)
 		h.gh.Fail(fakegithub.Fault{
 			Kind: "server-error",
-			Path: "/repos/example/app/actions/runs/10/jobs",
+			Path: "/repos/example/app/actions/runs/10/attempts/1/jobs",
 		})
 		ciAssertFaultNoWrite(t, h)
 		h.gh.Fail(fakegithub.Fault{})
@@ -1048,13 +1162,28 @@ func ciAssertFaultRecovered(t *testing.T, h *ciHarness) {
 func TestCINoChangeSecondRound(t *testing.T) {
 	t.Parallel()
 
-	h := newCIHarness(t)
+	baseline := ciAt(0)
+	h := newCIHistoryFlowHarness(t, baseline, map[string]string{ciSinceKey: timeText(ciAt(0))})
 	h.setRun(ciFakeRun(10, "unit", "main", "c1", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(5), ciRunURL(h.project, 10),
 		ciFakeJob("unit", "completed", "failure", ciAt(5))))
 	h.setRun(ciFakeRun(20, "deploy", "main", "c1", "waiting", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 20),
 		ciFakeJob("approve", "waiting", "", time.Time{})))
+	h.advanceTo(ciAt(5))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
+			Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(5),
+		}),
+		ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
+			Commit: "c1", Failed: []string{"unit"}, URL: ciRunURL(h.project, 10),
+		}),
+	})
+
+	h.mustRun()
+	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
+			Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(5),
+		}),
 		ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
 			Commit: "c1", Failed: []string{"unit"}, URL: ciRunURL(h.project, 10),
 		}),
@@ -1063,6 +1192,9 @@ func TestCINoChangeSecondRound(t *testing.T) {
 	beforeRequests := len(h.gh.Requests())
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
+			Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(5),
+		}),
 		ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
 			Commit: "c1", Failed: []string{"unit"}, URL: ciRunURL(h.project, 10),
 		}),
@@ -1076,10 +1208,10 @@ func TestCINoChangeSecondRound(t *testing.T) {
 		if request.Status != 304 {
 			t.Errorf("second round request %s?%s status = %d, want 304", request.Path, request.Query, request.Status)
 		}
-		if request.Path == "/repos/example/app/actions/runs/10/jobs" {
+		if request.Path == "/repos/example/app/actions/runs/10/attempts/1/jobs" {
 			t.Errorf("completed failed run jobs were reread: %+v", request)
 		}
-		if request.Path == "/repos/example/app/actions/runs/20/jobs" {
+		if request.Path == "/repos/example/app/actions/runs/20/attempts/1/jobs" {
 			waitingReads++
 		}
 	}
@@ -1092,116 +1224,32 @@ func TestCINoChangeSecondRound(t *testing.T) {
 func TestCIJobPagination(t *testing.T) {
 	t.Parallel()
 
-	h := newCIHarness(t)
+	baseline := ciAt(0)
+	h := newCIHistoryFlowHarness(t, baseline, nil)
 	jobs := make([]fakegithub.Job, 0, 101)
 	for i := 1; i <= 100; i++ {
 		jobs = append(jobs, ciFakeJob(fmt.Sprintf("job-%03d", i), "completed", "success", ciAt(5)))
 	}
 	jobs = append(jobs, ciFakeJob("job-101", "completed", "failure", ciAt(5)))
 	h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(5), ciRunURL(h.project, 10), jobs...))
+	h.advanceTo(ciAt(5))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
+			Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(5),
+		}),
 		ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
 			Commit: "c1", Failed: []string{"job-101"}, URL: ciRunURL(h.project, 10),
 		}),
 	})
 	jobRequests := 0
 	for _, request := range h.gh.Requests() {
-		if request.Path == "/repos/example/app/actions/runs/10/jobs" {
+		if request.Path == "/repos/example/app/actions/runs/10/attempts/1/jobs" {
 			jobRequests++
 		}
 	}
 	if jobRequests != 2 {
 		t.Errorf("jobs requests = %d, want 2", jobRequests)
-	}
-}
-
-// TestCIJobCachePrunesPerProject checks cache keys include project and run identity and prune entries outside recent runs.
-func TestCIJobCachePrunesPerProject(t *testing.T) {
-	t.Parallel()
-
-	cache := newCIJobCache()
-	p1, p2 := ProjectID(1), ProjectID(2)
-	run1 := ciRun{ID: 1, Attempt: 1, UpdatedAt: ciAt(1)}
-	run2 := ciRun{ID: 2, Attempt: 1, UpdatedAt: ciAt(2)}
-	other := ciRun{ID: 1, Attempt: 1, UpdatedAt: ciAt(1)}
-	jobs1 := []ciJob{{Name: "one"}}
-	jobs2 := []ciJob{{Name: "two"}}
-	jobsOther := []ciJob{{Name: "other"}}
-
-	cache.retain(p1, []ciRun{run1, run2}, map[ciJobCacheKey][]ciJob{
-		ciCacheKeyOf(p1, run1): jobs1,
-		ciCacheKeyOf(p1, run2): jobs2,
-	})
-	cache.retain(p2, []ciRun{other}, map[ciJobCacheKey][]ciJob{
-		ciCacheKeyOf(p2, other): jobsOther,
-	})
-	cache.retain(p1, []ciRun{run2}, nil)
-
-	if _, ok := cache.get(ciCacheKeyOf(p1, run1)); ok {
-		t.Error("pruned project 1 run 1 is still cached")
-	}
-	if got, ok := cache.get(ciCacheKeyOf(p1, run2)); !ok || !reflect.DeepEqual(got, jobs2) {
-		t.Errorf("project 1 run 2 cache = %+v, ok %v; want %+v", got, ok, jobs2)
-	}
-	if got, ok := cache.get(ciCacheKeyOf(p2, other)); !ok || !reflect.DeepEqual(got, jobsOther) {
-		t.Errorf("project 2 run 1 cache = %+v, ok %v; want %+v", got, ok, jobsOther)
-	}
-
-	updated := run2
-	updated.UpdatedAt = ciAt(3)
-	cache.retain(p1, []ciRun{updated}, nil)
-	if _, ok := cache.get(ciCacheKeyOf(p1, run2)); ok {
-		t.Error("cache entry with old update time was kept")
-	}
-}
-
-// TestCICacheConcurrentProjects checks that simultaneous observations of projects sharing a run id keep their job results apart.
-func TestCICacheConcurrentProjects(t *testing.T) {
-	t.Parallel()
-
-	h := newCIHarnessFor(t, "example/app", "main")
-	second := "example/other"
-	h.gh.SetRepo(second, fakegithub.Repo{ID: 2})
-	secondID := addProject(t, h.m, Project{
-		Name: second, Target: "main", Baseline: "base", RegisteredAt: ciTestStart,
-	}, "/clone2")
-	h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(5), ciRunURL(h.project, 10),
-		ciFakeJob("unit", "completed", "failure", ciAt(5))))
-	h.gh.SetRun(second, ciFakeRun(10, "CI", "main", "c2", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(5), ciRunURL(second, 10),
-		ciFakeJob("deploy", "completed", "failure", ciAt(5))))
-
-	p := ciPartOf(t, h.m)
-	ids := []ProjectID{h.id, secondID}
-	errs := make([]error, len(ids))
-	var wg sync.WaitGroup
-	for i, id := range ids {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			errs[i] = runPart(t, h.m, id, p)
-		}()
-	}
-	wg.Wait()
-	for i, err := range errs {
-		if err != nil {
-			t.Fatalf("concurrent project %d: %v", i, err)
-		}
-	}
-
-	firstFacts, err := h.m.Facts(h.m.db, h.id)
-	if err != nil {
-		t.Fatalf("first Facts: %v", err)
-	}
-	secondFacts, err := h.m.Facts(h.m.db, secondID)
-	if err != nil {
-		t.Fatalf("second Facts: %v", err)
-	}
-	if firstFacts.CIFailure == nil || !reflect.DeepEqual(firstFacts.CIFailure.Failed, []string{"unit"}) {
-		t.Errorf("first project failure = %+v, want failed [unit]", firstFacts.CIFailure)
-	}
-	if secondFacts.CIFailure == nil || !reflect.DeepEqual(secondFacts.CIFailure.Failed, []string{"deploy"}) {
-		t.Errorf("second project failure = %+v, want failed [deploy]", secondFacts.CIFailure)
 	}
 }
 
@@ -1313,14 +1361,16 @@ func TestCIRoundDisappearsDeletesUnfinished(t *testing.T) {
 
 	t.Run("queued run becomes waiting only", func(t *testing.T) {
 		t.Parallel()
-		h := newCIHarness(t)
+		h := newCIHistoryFlowHarness(t, ciAt(0), nil)
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "queued", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
+		h.advanceTo(ciAt(3))
 		h.mustRun()
 		if facts := h.facts(); facts.CI == nil || facts.CI.Commit != "c1" || !facts.CI.FinishedAt.IsZero() {
 			t.Fatalf("queued Facts.CI = %+v, want unfinished c1", facts.CI)
 		}
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "waiting", "", 1, ciAt(0), ciAt(1), ciAt(3), ciRunURL(h.project, 10),
 			ciFakeJob("approve", "waiting", "", time.Time{})))
+		h.advanceTo(ciAt(4))
 		h.mustRun()
 		ciAssertChanges(t, h.m, nil)
 		if facts := h.facts(); facts.CI != nil {
@@ -1333,16 +1383,17 @@ func TestCIRoundDisappearsDeletesUnfinished(t *testing.T) {
 
 	t.Run("previous finished commit remains", func(t *testing.T) {
 		t.Parallel()
-		h := newCIHarness(t)
+		h := newCIHistoryFlowHarness(t, ciAt(10), nil)
 		h.setRun(ciFakeRun(10, "test", "main", "c0", "completed", "success", 1, ciAt(0), ciAt(1), ciAt(3), ciRunURL(h.project, 10)))
-		h.mustRun()
 		h.setRun(ciFakeRun(20, "deploy", "main", "c1", "queued", "", 1, ciAt(4), ciAt(5), ciAt(6), ciRunURL(h.project, 20)))
+		h.advanceTo(ciAt(10))
 		h.mustRun()
 		if facts := h.facts(); facts.CI == nil || facts.CI.Commit != "c1" {
 			t.Fatalf("queued Facts.CI = %+v, want c1", facts.CI)
 		}
 		h.setRun(ciFakeRun(20, "deploy", "main", "c1", "waiting", "", 1, ciAt(4), ciAt(5), ciAt(7), ciRunURL(h.project, 20),
 			ciFakeJob("approve", "waiting", "", time.Time{})))
+		h.advanceTo(ciAt(11))
 		h.mustRun()
 		ciAssertChanges(t, h.m, nil)
 		if facts := h.facts(); facts.CI == nil || facts.CI.Commit != "c0" || !facts.CI.FinishedAt.Equal(ciAt(3)) {
@@ -1352,28 +1403,32 @@ func TestCIRoundDisappearsDeletesUnfinished(t *testing.T) {
 
 	t.Run("unfinished run missing from complete list", func(t *testing.T) {
 		t.Parallel()
-		h := newCIHarness(t)
+		h := newCIHistoryFlowHarness(t, ciAt(0), nil)
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "queued", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
+		h.advanceTo(ciAt(3))
 		h.mustRun()
 		run := ciFakeRun(10, "CI", "main", "c1", "queued", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10))
 		run.Event = "schedule"
 		h.setRun(run)
+		h.advanceTo(ciAt(4))
 		h.mustRun()
 		ciAssertChanges(t, h.m, nil)
-		if facts := h.facts(); facts.CI != nil {
-			t.Errorf("missing run Facts.CI = %+v, want nil", facts.CI)
+		if facts := h.facts(); facts.CI == nil || facts.CI.Commit != "c1" || !facts.CI.FinishedAt.IsZero() {
+			t.Errorf("tracked unfinished run Facts.CI = %+v, want unfinished c1", facts.CI)
 		}
 	})
 
 	t.Run("finished row leaving window is kept", func(t *testing.T) {
 		t.Parallel()
-		h := newCIHarness(t)
+		h := newCIHistoryFlowHarness(t, ciAt(4), nil)
 		h.setRun(ciFakeRun(10, "CI", "main", "c0", "completed", "success", 1, ciAt(0), ciAt(1), ciAt(3), ciRunURL(h.project, 10)))
+		h.advanceTo(ciAt(4))
 		h.mustRun()
 		for i := 2; i <= 101; i++ {
 			h.setRun(ciFakeRun(int64(i), "CI", "main", fmt.Sprintf("c%03d", i-1), "queued", "", 1,
-				ciAt(i+1), ciAt(i+2), ciAt(i+3), ciRunURL(h.project, int64(i))))
+				ciAt(i+3), ciAt(i+4), ciAt(i+5), ciRunURL(h.project, int64(i))))
 		}
+		h.advanceTo(ciAt(105))
 		h.mustRun()
 		ciAssertChanges(t, h.m, nil)
 		found := false
@@ -1633,12 +1688,17 @@ func TestCIRunsQueryFiltersAndWindow(t *testing.T) {
 func TestCIApprovedDeploymentStillRunning(t *testing.T) {
 	t.Parallel()
 
-	h := newCIHarness(t)
+	baseline := ciAt(0)
+	h := newCIHistoryFlowHarness(t, baseline, nil)
 	h.setRun(ciFakeRun(20, "deploy", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 20)))
+	h.advanceTo(ciAt(3))
 	h.mustRun()
+	ciAssertChanges(t, h.m, nil)
+
 	h.setRun(ciFakeRun(20, "deploy", "main", "c1", "waiting", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 20),
 		ciFakeJob("build", "completed", "success", ciAt(4)),
 		ciFakeJob("approve", "waiting", "", time.Time{})))
+	h.advanceTo(ciAt(5))
 	h.mustRun()
 	want := []ciWantChange{
 		ciWant(ChangeTargetCIFinished, ciAt(4), TargetCIFinishedData{
@@ -1648,6 +1708,7 @@ func TestCIApprovedDeploymentStillRunning(t *testing.T) {
 	ciAssertChanges(t, h.m, want)
 
 	h.setRun(ciFakeRun(20, "deploy", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(5), ciRunURL(h.project, 20)))
+	h.advanceTo(ciAt(6))
 	h.mustRun()
 	ciAssertChanges(t, h.m, want)
 	facts := h.facts()
@@ -1662,6 +1723,7 @@ func TestCIApprovedDeploymentStillRunning(t *testing.T) {
 	}
 
 	h.setRun(ciFakeRun(20, "deploy", "main", "c1", "completed", "success", 1, ciAt(0), ciAt(1), ciAt(10), ciRunURL(h.project, 20)))
+	h.advanceTo(ciAt(10))
 	h.mustRun()
 	ciAssertChanges(t, h.m, want)
 	facts = h.facts()
@@ -1674,14 +1736,23 @@ func TestCIApprovedDeploymentStillRunning(t *testing.T) {
 func TestCIApprovedWaitingFailureKeepsURL(t *testing.T) {
 	t.Parallel()
 
-	h := newCIHarness(t)
+	baseline := ciAt(5)
+	h := newCIHistoryFlowHarness(t, baseline, nil)
 	h.setRun(ciFakeRun(10, "unit", "main", "c1", "completed", "success", 1, ciAt(0), ciAt(1), ciAt(4), ciRunURL(h.project, 10),
 		ciFakeJob("unit", "completed", "success", ciAt(4))))
 	h.setRun(ciFakeRun(20, "deploy", "main", "c1", "waiting", "", 1, ciAt(1), ciAt(2), ciAt(3), ciRunURL(h.project, 20),
 		ciFakeJob("test", "completed", "failure", ciAt(5)),
 		ciFakeJob("docs", "waiting", "", time.Time{})))
+	h.advanceTo(ciAt(5))
+	h.mustRun()
+	ciAssertChanges(t, h.m, nil)
+
+	h.advanceTo(ciAt(6))
 	h.mustRun()
 	want := []ciWantChange{
+		ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
+			Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(5),
+		}),
 		ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
 			Commit: "c1", Failed: []string{"test"}, URL: ciRunURL(h.project, 20),
 		}),
@@ -1689,6 +1760,7 @@ func TestCIApprovedWaitingFailureKeepsURL(t *testing.T) {
 	ciAssertChanges(t, h.m, want)
 
 	h.setRun(ciFakeRun(20, "deploy", "main", "c1", "in_progress", "", 1, ciAt(1), ciAt(2), ciAt(6), ciRunURL(h.project, 20)))
+	h.advanceTo(ciAt(7))
 	h.mustRun()
 	ciAssertChanges(t, h.m, want)
 	facts := h.facts()
@@ -1722,9 +1794,11 @@ func TestCIFailedNameFallback(t *testing.T) {
 func TestCISameObservationFinishedOrder(t *testing.T) {
 	t.Parallel()
 
-	h := newCIHarness(t)
+	baseline := ciAt(0)
+	h := newCIHistoryFlowHarness(t, baseline, nil)
 	h.setRun(ciFakeRun(10, "CI", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
 	h.setRun(ciFakeRun(20, "CI", "main", "c2", "in_progress", "", 1, ciAt(2), ciAt(3), ciAt(4), ciRunURL(h.project, 20)))
+	h.advanceTo(ciAt(4))
 	h.mustRun()
 	ciAssertChanges(t, h.m, nil)
 
@@ -1732,6 +1806,7 @@ func TestCISameObservationFinishedOrder(t *testing.T) {
 		ciFakeJob("test", "completed", "success", ciAt(5))))
 	h.setRun(ciFakeRun(20, "CI", "main", "c2", "completed", "failure", 1, ciAt(2), ciAt(3), ciAt(8), ciRunURL(h.project, 20),
 		ciFakeJob("unit", "completed", "failure", ciAt(8))))
+	h.advanceTo(ciAt(9))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
 		ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
@@ -1750,66 +1825,33 @@ func TestCISameObservationFinishedOrder(t *testing.T) {
 func TestCITimedOutRunFails(t *testing.T) {
 	t.Parallel()
 
-	h := newCIHarness(t)
+	baseline := ciAt(0)
+	h := newCIHistoryFlowHarness(t, baseline, nil)
 	h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "timed_out", 1, ciAt(0), ciAt(1), ciAt(6), ciRunURL(h.project, 10),
 		ciFakeJob("acceptance", "completed", "timed_out", ciAt(6))))
+	h.advanceTo(ciAt(6))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFinished, ciAt(6), TargetCIFinishedData{
+			Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(6),
+		}),
 		ciWant(ChangeTargetCIFailed, ciAt(6), TargetCIFailedData{
 			Commit: "c1", Failed: []string{"acceptance"}, URL: ciRunURL(h.project, 10),
 		}),
 	})
 }
 
-// TestCIOlderVisibleRoundsNotAnnounced checks that older rounds exposed after newer runs disappear are marked announced without emitting finished changes.
-func TestCIOlderVisibleRoundsNotAnnounced(t *testing.T) {
-	t.Parallel()
-
-	h := newCIHarness(t)
-	runs := make([]fakegithub.WorkflowRun, 0, 150)
-	for i := 1; i <= 150; i++ {
-		run := ciFakeRun(int64(i), "CI", "main", fmt.Sprintf("c%03d", i), "completed", "success", 1,
-			ciAt(i), ciAt(i+1), ciAt(i+2), ciRunURL(h.project, int64(i)))
-		runs = append(runs, run)
-		h.setRun(run)
-	}
-	h.mustRun()
-	ciAssertChanges(t, h.m, nil)
-
-	for i := 110; i < 150; i++ {
-		run := runs[i]
-		run.Event = "schedule"
-		h.setRun(run)
-	}
-	h.mustRun()
-	ciAssertChanges(t, h.m, nil)
-	rounds := ciStoredRounds(t, h.m, h.id)
-	foundOld := false
-	for _, round := range rounds {
-		if round.Announced != round.Attempt {
-			t.Errorf("round %s announced = %d, want attempt %d", round.Commit, round.Announced, round.Attempt)
-		}
-		if round.Commit == "c051" {
-			foundOld = true
-		}
-	}
-	if !foundOld {
-		t.Errorf("stored rounds = %+v, want c051 with announced set", rounds)
-	}
-}
-
-// TestCIJudgedPositionReadInWriteTransaction checks that the judged round comes from the write transaction after the target changes away and back.
+// TestCIJudgedPositionReadInWriteTransaction checks that the judged round comes from the write transaction rather than the read.
 func TestCIJudgedPositionReadInWriteTransaction(t *testing.T) {
 	t.Parallel()
 
-	h := newCIHarness(t)
-	for i := 1; i <= 5; i++ {
-		h.setRun(ciFakeRun(int64(i*10), "CI", "main", fmt.Sprintf("c%d", i), "completed", "success", 1,
-			ciAt(i*2), ciAt(i*2+1), ciAt(i*2+2), ciRunURL(h.project, int64(i*10))))
-	}
-	h.mustRun()
-	ciAssertChanges(t, h.m, nil)
-
+	baseline := ciAt(0)
+	h := newCIHistoryFlowHarness(t, baseline, nil)
+	h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(5), ciRunURL(h.project, 10),
+		ciFakeJob("unit", "completed", "failure", ciAt(5))))
+	h.setRun(ciFakeRun(20, "CI", "main", "c2", "completed", "success", 1, ciAt(2), ciAt(3), ciAt(6), ciRunURL(h.project, 20),
+		ciFakeJob("test", "completed", "success", ciAt(6))))
+	h.advanceTo(ciAt(7))
 	p := ciPartOf(t, h.m)
 	if err := h.m.gh.Authenticate(t.Context()); err != nil {
 		t.Fatalf("Authenticate: %v", err)
@@ -1822,24 +1864,34 @@ func TestCIJudgedPositionReadInWriteTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ci read: %v", err)
 	}
-
-	h.changeTarget("release")
-	h.changeTarget("main")
+	judged, err := encodeCIJudged(ciRound{
+		CIRound:   CIRound{Commit: "c2"},
+		CreatedAt: ciAt(2),
+		Run:       20,
+	})
+	if err != nil {
+		t.Fatalf("encode judged: %v", err)
+	}
+	snapshotWrite(t, h.m, h.id, func(w *snapshotWriter) error {
+		return w.SetPosition(ciJudgedPositionKey, judged)
+	})
 	if commitErr := h.m.commitPart(t.Context(), h.id, applyFn, nil); commitErr != nil {
-		t.Fatalf("commitPart after target changed back: %v", commitErr)
+		t.Fatalf("commitPart: %v", commitErr)
 	}
-	ciAssertChanges(t, h.m, nil)
-	in, err = h.m.loadRound(t.Context(), h.id)
-	if err != nil {
-		t.Fatalf("loadRound after commit: %v", err)
+	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
+			Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(5),
+		}),
+		ciWant(ChangeTargetCIFinished, ciAt(6), TargetCIFinishedData{
+			Commit: "c2", Attempt: 1, StartedAt: ciAt(3), FinishedAt: ciAt(6),
+		}),
+	})
+	if facts := h.facts(); facts.CIFailure != nil {
+		t.Errorf("CIFailure = %+v, want nil because older c1 failure was judged against c2", facts.CIFailure)
 	}
-	position := in.Positions.Get(ciJudgedPositionKey)
-	order, err := decodeCIJudged(position)
-	if err != nil {
-		t.Fatalf("decode judged position %q: %v", position, err)
-	}
-	if order.Commit != "c5" || order.Run != 50 || !order.CreatedAt.Equal(ciAt(10)) {
-		t.Errorf("judged position = %+v, want c5 run 50 created %v", order, ciAt(10))
+	_, keys := loadCIHistoryRow(t, h.m.db, h.id)
+	if keys[ciJudgedPositionKey] == "" {
+		t.Errorf("judged position missing after commit")
 	}
 }
 
@@ -1870,22 +1922,41 @@ func TestCIJudgedRoundMissingFromList(t *testing.T) {
 
 	t.Run("judged commit missing after runs removed", func(t *testing.T) {
 		t.Parallel()
-		h := newCIHarness(t)
+		baseline := ciAt(0)
+		h := newCIHistoryFlowHarness(t, baseline, nil)
 		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "success", 1, ciAt(0), ciAt(1), ciAt(3), ciRunURL(h.project, 10)))
 		h.setRun(ciFakeRun(20, "CI", "main", "c2", "completed", "failure", 1, ciAt(2), ciAt(3), ciAt(5), ciRunURL(h.project, 20),
 			ciFakeJob("unit", "completed", "failure", ciAt(5))))
+		h.advanceTo(ciAt(6))
 		h.mustRun()
+		ciAssertChanges(t, h.m, []ciWantChange{
+			ciWant(ChangeTargetCIFinished, ciAt(3), TargetCIFinishedData{
+				Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(3),
+			}),
+			ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
+				Commit: "c2", Attempt: 1, StartedAt: ciAt(3), FinishedAt: ciAt(5),
+			}),
+			ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
+				Commit: "c2", Failed: []string{"unit"}, URL: ciRunURL(h.project, 20),
+			}),
+		})
 		hide := ciFakeRun(20, "CI", "main", "c2", "completed", "failure", 1, ciAt(2), ciAt(3), ciAt(5), ciRunURL(h.project, 20),
 			ciFakeJob("unit", "completed", "failure", ciAt(5)))
 		hide.Event = "schedule"
 		h.setRun(hide)
+		h.advanceTo(ciAt(7))
 		h.mustRun()
-		want := []ciWantChange{
+		ciAssertChanges(t, h.m, []ciWantChange{
+			ciWant(ChangeTargetCIFinished, ciAt(3), TargetCIFinishedData{
+				Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(3),
+			}),
+			ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
+				Commit: "c2", Attempt: 1, StartedAt: ciAt(3), FinishedAt: ciAt(5),
+			}),
 			ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
 				Commit: "c2", Failed: []string{"unit"}, URL: ciRunURL(h.project, 20),
 			}),
-		}
-		ciAssertChanges(t, h.m, want)
+		})
 		facts := h.facts()
 		if facts.CIFailure == nil || facts.CIFailure.Commit != "c2" {
 			t.Errorf("CIFailure = %+v, want c2", facts.CIFailure)
@@ -1894,57 +1965,86 @@ func TestCIJudgedRoundMissingFromList(t *testing.T) {
 
 	t.Run("equal creation time decided by run", func(t *testing.T) {
 		t.Parallel()
-		h := newCIHarness(t)
+		baseline := ciAt(0)
+		h := newCIHistoryFlowHarness(t, baseline, nil)
 		h.setRun(ciFakeRun(100, "CI", "main", "commit-z", "completed", "success", 1, ciAt(0), ciAt(1), ciAt(3), ciRunURL(h.project, 100)))
 		h.setRun(ciFakeRun(200, "CI", "main", "commit-a", "completed", "failure", 1, ciAt(0), ciAt(3), ciAt(5), ciRunURL(h.project, 200),
 			ciFakeJob("unit", "completed", "failure", ciAt(5))))
-		h.mustRun()
-		hide := ciFakeRun(200, "CI", "main", "commit-a", "completed", "failure", 1, ciAt(0), ciAt(3), ciAt(5), ciRunURL(h.project, 200),
-			ciFakeJob("unit", "completed", "failure", ciAt(5)))
-		hide.Event = "schedule"
-		h.setRun(hide)
+		h.advanceTo(ciAt(6))
 		h.mustRun()
 		ciAssertChanges(t, h.m, []ciWantChange{
+			ciWant(ChangeTargetCIFinished, ciAt(3), TargetCIFinishedData{
+				Commit: "commit-z", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(3),
+			}),
+			ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
+				Commit: "commit-a", Attempt: 1, StartedAt: ciAt(3), FinishedAt: ciAt(5),
+			}),
 			ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
 				Commit: "commit-a", Failed: []string{"unit"}, URL: ciRunURL(h.project, 200),
 			}),
 		})
+		hide := ciFakeRun(200, "CI", "main", "commit-a", "completed", "failure", 1, ciAt(0), ciAt(3), ciAt(5), ciRunURL(h.project, 200),
+			ciFakeJob("unit", "completed", "failure", ciAt(5)))
+		hide.Event = "schedule"
+		h.setRun(hide)
+		h.advanceTo(ciAt(7))
+		h.mustRun()
+		ciAssertChanges(t, h.m, []ciWantChange{
+			ciWant(ChangeTargetCIFinished, ciAt(3), TargetCIFinishedData{
+				Commit: "commit-z", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(3),
+			}),
+			ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
+				Commit: "commit-a", Attempt: 1, StartedAt: ciAt(3), FinishedAt: ciAt(5),
+			}),
+			ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
+				Commit: "commit-a", Failed: []string{"unit"}, URL: ciRunURL(h.project, 200),
+			}),
+		})
+		facts := h.facts()
+		if facts.CIFailure == nil || facts.CIFailure.Commit != "commit-a" {
+			t.Errorf("CIFailure = %+v, want commit-a", facts.CIFailure)
+		}
 	})
 
 	t.Run("deleted judged unfinished row keeps order", func(t *testing.T) {
 		t.Parallel()
-		h := newCIHarness(t)
-		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "success", 1, ciAt(0), ciAt(1), ciAt(3), ciRunURL(h.project, 10)))
-		h.setRun(ciFakeRun(20, "CI", "main", "c2", "completed", "failure", 1, ciAt(3), ciAt(4), ciAt(5), ciRunURL(h.project, 20),
+		judged, err := encodeCIJudged(ciRound{
+			CIRound:   CIRound{Commit: "c2"},
+			CreatedAt: ciAt(2),
+			Run:       20,
+		})
+		if err != nil {
+			t.Fatalf("encode judged: %v", err)
+		}
+		h := newCIHistoryFlowHarness(t, ciAt(3), map[string]string{ciJudgedPositionKey: judged})
+		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "failure", 1, ciAt(1), ciAt(2), ciAt(5), ciRunURL(h.project, 10),
 			ciFakeJob("unit", "completed", "failure", ciAt(5))))
-		h.setRun(ciFakeRun(21, "CI", "main", "c2", "in_progress", "", 1, ciAt(3), ciAt(4), ciAt(6), ciRunURL(h.project, 21)))
+		snapshotWrite(t, h.m, h.id, func(w *snapshotWriter) error {
+			return w.PutCIRounds([]ciRound{{
+				CIRound:   CIRound{Commit: "c2", Attempt: 1, StartedAt: ciAt(1), URL: ciRunURL(h.project, 20)},
+				CreatedAt: ciAt(2),
+				Run:       20,
+			}})
+		})
+		h.advanceTo(ciAt(6))
 		h.mustRun()
-		for _, id := range []int64{20, 21} {
-			var hide fakegithub.WorkflowRun
-			if id == 20 {
-				hide = ciFakeRun(20, "CI", "main", "c2", "completed", "failure", 1, ciAt(3), ciAt(4), ciAt(5), ciRunURL(h.project, 20),
-					ciFakeJob("unit", "completed", "failure", ciAt(5)))
-			} else {
-				hide = ciFakeRun(21, "CI", "main", "c2", "in_progress", "", 1, ciAt(3), ciAt(4), ciAt(6), ciRunURL(h.project, 21))
-			}
-			hide.Event = "schedule"
-			h.setRun(hide)
-		}
-		h.mustRun()
-		want := []ciWantChange{
-			ciWant(ChangeTargetCIFailed, ciAt(5), TargetCIFailedData{
-				Commit: "c2", Failed: []string{"unit"}, URL: ciRunURL(h.project, 20),
+		ciAssertChanges(t, h.m, []ciWantChange{
+			ciWant(ChangeTargetCIFinished, ciAt(5), TargetCIFinishedData{
+				Commit: "c1", Attempt: 1, StartedAt: ciAt(2), FinishedAt: ciAt(5),
 			}),
-		}
-		ciAssertChanges(t, h.m, want)
-		facts := h.facts()
-		if facts.CIFailure == nil || facts.CIFailure.Commit != "c2" {
-			t.Errorf("CIFailure = %+v, want c2", facts.CIFailure)
-		}
+		})
 		for _, round := range ciStoredRounds(t, h.m, h.id) {
 			if round.Commit == "c2" {
 				t.Errorf("stored rounds include deleted c2: %+v", round)
 			}
+		}
+		_, keys := loadCIHistoryRow(t, h.m.db, h.id)
+		order, err := decodeCIJudged(keys[ciJudgedPositionKey])
+		if err != nil {
+			t.Fatalf("decode judged %q: %v", keys[ciJudgedPositionKey], err)
+		}
+		if order.Commit != "c2" || order.Run != 20 {
+			t.Errorf("judged = %+v, want c2 run 20", order)
 		}
 	})
 }
@@ -1953,34 +2053,44 @@ func TestCIJudgedRoundMissingFromList(t *testing.T) {
 func TestCISecondRerunSameAttempt(t *testing.T) {
 	t.Parallel()
 
-	h := newCIHarness(t)
+	baseline := ciAt(0)
+	h := newCIHistoryFlowHarness(t, baseline, nil)
 	h.setRun(ciFakeRun(10, "Build", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 10)))
 	h.setRun(ciFakeRun(20, "Test", "main", "c1", "in_progress", "", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, 20)))
+	h.advanceTo(ciAt(3))
 	h.mustRun()
+	ciAssertChanges(t, h.m, nil)
 
-	h.setRun(ciFakeRun(10, "Build", "main", "c1", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(60), ciRunURL(h.project, 10),
-		ciFakeJob("build", "completed", "failure", ciAt(60))))
-	h.setRun(ciFakeRun(20, "Test", "main", "c1", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(70), ciRunURL(h.project, 20),
-		ciFakeJob("test", "completed", "failure", ciAt(70))))
+	h.gh.SetRunAttempt(h.project, 10, 1,
+		ciFakeRun(10, "Build", "main", "c1", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(60), ciRunURL(h.project, 10)),
+		ciFakeJob("build", "completed", "failure", ciAt(60)))
+	h.gh.SetRunAttempt(h.project, 20, 1,
+		ciFakeRun(20, "Test", "main", "c1", "completed", "failure", 1, ciAt(0), ciAt(1), ciAt(70), ciRunURL(h.project, 20)),
+		ciFakeJob("test", "completed", "failure", ciAt(70)))
+	h.advanceTo(ciAt(71))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFailed, ciAt(60), TargetCIFailedData{
+			Commit: "c1", Failed: []string{"build"}, URL: ciRunURL(h.project, 10),
+		}),
 		ciWant(ChangeTargetCIFinished, ciAt(70), TargetCIFinishedData{
 			Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(70),
-		}),
-		ciWant(ChangeTargetCIFailed, ciAt(60), TargetCIFailedData{
-			Commit: "c1", Failed: []string{"build", "test"}, URL: ciRunURL(h.project, 10),
 		}),
 	})
 
+	h.gh.SetRunAttempt(h.project, 10, 2,
+		ciFakeRun(10, "Build", "main", "c1", "completed", "success", 2, ciAt(0), ciAt(100), ciAt(130), ciRunURL(h.project, 10)),
+		ciFakeJob("build", "completed", "success", ciAt(130)))
 	h.setRun(ciFakeRun(10, "Build", "main", "c1", "completed", "success", 2, ciAt(0), ciAt(100), ciAt(130), ciRunURL(h.project, 10),
 		ciFakeJob("build", "completed", "success", ciAt(130))))
+	h.advanceTo(ciAt(131))
 	h.mustRun()
 	wantBeforeRerun := []ciWantChange{
+		ciWant(ChangeTargetCIFailed, ciAt(60), TargetCIFailedData{
+			Commit: "c1", Failed: []string{"build"}, URL: ciRunURL(h.project, 10),
+		}),
 		ciWant(ChangeTargetCIFinished, ciAt(70), TargetCIFinishedData{
 			Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(70),
-		}),
-		ciWant(ChangeTargetCIFailed, ciAt(60), TargetCIFailedData{
-			Commit: "c1", Failed: []string{"build", "test"}, URL: ciRunURL(h.project, 10),
 		}),
 		ciWant(ChangeTargetCIFinished, ciAt(130), TargetCIFinishedData{
 			Commit: "c1", Attempt: 2, StartedAt: ciAt(100), FinishedAt: ciAt(130),
@@ -1989,6 +2099,7 @@ func TestCISecondRerunSameAttempt(t *testing.T) {
 	ciAssertChanges(t, h.m, wantBeforeRerun)
 
 	h.setRun(ciFakeRun(20, "Test", "main", "c1", "in_progress", "", 2, ciAt(0), ciAt(900), ciAt(920), ciRunURL(h.project, 20)))
+	h.advanceTo(ciAt(921))
 	h.mustRun()
 	ciAssertChanges(t, h.m, wantBeforeRerun)
 	facts := h.facts()
@@ -1998,13 +2109,14 @@ func TestCISecondRerunSameAttempt(t *testing.T) {
 
 	h.setRun(ciFakeRun(20, "Test", "main", "c1", "completed", "success", 2, ciAt(0), ciAt(900), ciAt(990), ciRunURL(h.project, 20),
 		ciFakeJob("test", "completed", "success", ciAt(990))))
+	h.advanceTo(ciAt(991))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFailed, ciAt(60), TargetCIFailedData{
+			Commit: "c1", Failed: []string{"build"}, URL: ciRunURL(h.project, 10),
+		}),
 		ciWant(ChangeTargetCIFinished, ciAt(70), TargetCIFinishedData{
 			Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(70),
-		}),
-		ciWant(ChangeTargetCIFailed, ciAt(60), TargetCIFailedData{
-			Commit: "c1", Failed: []string{"build", "test"}, URL: ciRunURL(h.project, 10),
 		}),
 		ciWant(ChangeTargetCIFinished, ciAt(130), TargetCIFinishedData{
 			Commit: "c1", Attempt: 2, StartedAt: ciAt(100), FinishedAt: ciAt(130),

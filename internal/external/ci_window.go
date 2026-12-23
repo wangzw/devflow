@@ -124,6 +124,13 @@ func advanceCIFullyReadWindowPosition(current ciWindowPosition, roundStart time.
 
 func (r ciStep4Result) apply(w *snapshotWriter, consumed map[int64]struct{}) error {
 	if r.ResetBaseline {
+		keys, err := readPositionKeys(w.tx, w.project)
+		if err != nil {
+			return err
+		}
+		if inspectCIBaseline(positionSnapshot(keys)).State == ciBaselineValid {
+			return nil
+		}
 		return writeCIBaseline(w.tx, w.project, r.ResetAt)
 	}
 	for _, row := range r.Tracked {
@@ -131,7 +138,19 @@ func (r ciStep4Result) apply(w *snapshotWriter, consumed map[int64]struct{}) err
 			return err
 		}
 	}
-	next := advanceCIWindowPosition(r.Previous, r.RoundStart, r.Outcome, consumed)
+	keys, err := readPositionKeys(w.tx, w.project)
+	if err != nil {
+		return err
+	}
+	current := inspectCIBaseline(positionSnapshot(keys))
+	if current.State != ciBaselineValid {
+		return nil
+	}
+	previous := ciWindowPosition{Since: current.Since, Window: current.Window, HasWindow: current.HasWindow}
+	if previous != r.Previous {
+		return nil
+	}
+	next := advanceCIWindowPosition(previous, r.RoundStart, r.Outcome, consumed)
 	if err := w.SetPosition(ciSinceKey, timeText(next.Since)); err != nil {
 		return err
 	}
@@ -310,7 +329,7 @@ func (m *module) fetchCIHistoryStep4(ctx context.Context, in roundInput, budget 
 		result.ResetBaseline = true
 		result.ResetAt = roundStart
 		result.Outcome = ciWindowOutcome{Kind: ciWindowUnchanged}
-		if baseline.State == ciBaselineBroken {
+		if baseline.State == ciBaselineBroken && !ciBaselineWarned(ctx) {
 			warnCIBaseline(speedlog.FromContext(ctx), in.Project.Name, baseline)
 		}
 		return result, nil

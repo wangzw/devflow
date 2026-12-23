@@ -265,10 +265,19 @@ func (r ciCarriedResult) apply(w *snapshotWriter) error {
 			return err
 		}
 	}
-	row := *r.Selected
+	row, exists, err := loadCICarriedByCommit(w.tx, w.project, r.Selected.Commit)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
 	row.Listing = r.Listing
 	row.ListFailedAt = r.ListFailedAt
 	row.ListFailures = r.ListFailures
+	if r.Selected.Announced > row.Announced {
+		row.Announced = r.Selected.Announced
+	}
 	return w.UpdateCICarried(row)
 }
 
