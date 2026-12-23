@@ -168,7 +168,7 @@ stateDiagram-v2
 
 | 能力 | 状态 | 代码 |
 |---|---|---|
-| 专用话题的生成与 `peers.topic` | 未实现 | — |
-| 登记到 Broker、加入专用话题与重连 | 未实现 | — |
-| 列出专用话题与发送消息 | 未实现 | — |
-| 丢弃发给服务的消息 | 未实现 | — |
+| 专用话题的生成与 `peers.topic` | 已实现 | `internal/peers/topic.go` |
+| 登记到 Broker、加入专用话题与重连 | 已实现 | `internal/peers/adapter_sdk.go`、`internal/peers/service.go`、`internal/peers/registration.go` |
+| 列出专用话题与发送消息 | 已实现 | `internal/peers/members.go`、`internal/peers/send.go` |
+| 丢弃发给服务的消息 | 已实现 | `internal/peers/adapter_sdk.go` |

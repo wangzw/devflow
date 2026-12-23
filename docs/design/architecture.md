@@ -485,6 +485,6 @@ speed 没有、不够用或者行为不对的地方，devflow 不自己补一套
 | [ledger](modules/design-ledger.md) | 部分实现 |
 | [session](modules/design-session.md) | 部分实现 |
 | [external](modules/design-external.md) | 部分实现 |
-| [peers](modules/design-peers.md) | 未实现 |
+| [peers](modules/design-peers.md) | 部分实现（`internal/peers` 模块与专用话题文件；host 装配与 `peers.enabled` 在 #726） |
 | [skill](modules/design-skill.md) | 部分实现 |
 | [testing](modules/design-testing.md) | 部分实现 |
