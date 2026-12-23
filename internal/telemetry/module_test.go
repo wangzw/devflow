@@ -143,13 +143,9 @@ func TestReceiveReturns503WhileDraining(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, otelLogsPath, bytes.NewReader(body))
 		req.Header.Set("Content-Type", otelContentType)
 		req = req.WithContext(drainingContext{Context: req.Context(), draining: draining})
-		recorder := httptest.NewRecorder()
-		r.serve(recorder, req, signalLogs)
+		recorder := serveWithBareContext(r, req, signalLogs)
 		if recorder.Code != http.StatusServiceUnavailable {
 			t.Fatalf("status during draining = %d, want 503; body %s", recorder.Code, recorder.Body.String())
-		}
-		if recorder.Body.Len() != 0 {
-			t.Errorf("503 body = %q, want empty", recorder.Body.String())
 		}
 	})
 
@@ -158,8 +154,7 @@ func TestReceiveReturns503WhileDraining(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, otelLogsPath, nil)
 		req.Header.Set("Content-Type", "application/json")
 		req = req.WithContext(drainingContext{Context: req.Context(), draining: draining})
-		recorder := httptest.NewRecorder()
-		r.serve(recorder, req, signalLogs)
+		recorder := serveWithBareContext(r, req, signalLogs)
 		if recorder.Code != http.StatusUnsupportedMediaType {
 			t.Fatalf("status with open drain signal = %d, want 415; body %s", recorder.Code, recorder.Body.String())
 		}

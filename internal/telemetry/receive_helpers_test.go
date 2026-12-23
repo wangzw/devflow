@@ -2,25 +2,35 @@ package telemetry
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sort"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+	speedconfig "github.com/vislake/speed/pkg/config"
+	jsonformat "github.com/vislake/speed/pkg/config/format/json"
+	"github.com/vislake/speed/pkg/core"
+	speedhttp "github.com/vislake/speed/pkg/http"
 	collectorlogs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	collectormetrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
 	logsv1 "go.opentelemetry.io/proto/otlp/logs/v1"
 	metricsv1 "go.opentelemetry.io/proto/otlp/metrics/v1"
 	resourcev1 "go.opentelemetry.io/proto/otlp/resource/v1"
+	statuspb "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
@@ -218,6 +228,10 @@ func paddedProtobufBody(t *testing.T, base []byte, target int) []byte {
 
 func postOTLP(t *testing.T, r *receiver, path string, signal signalKind, body []byte, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
+	return serveWithBareContext(r, newOTLPRequest(path, body, headers), signal)
+}
+
+func newOTLPRequest(path string, body []byte, headers map[string]string) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
 	req.Header.Set("Content-Type", otelContentType)
 	for name, value := range headers {
@@ -227,9 +241,153 @@ func postOTLP(t *testing.T, r *receiver, path string, signal signalKind, body []
 			req.Header.Set(name, value)
 		}
 	}
+	return req
+}
+
+func serveWithBareContext(r *receiver, req *http.Request, signal signalKind) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
-	r.serve(recorder, req, signal)
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = req
+	r.serve(c, signal)
 	return recorder
+}
+
+type telemetryConfigSource struct {
+	document []byte
+}
+
+func (telemetryConfigSource) Scheme() string { return "telemetrytest" }
+
+func (s telemetryConfigSource) Fetch(context.Context, *url.URL) ([]byte, string, error) {
+	return bytes.Clone(s.document), "json", nil
+}
+
+func newTelemetryDispatcher(t *testing.T, r *receiver) speedhttp.Dispatcher {
+	t.Helper()
+	document, err := json.Marshal(map[string]any{
+		"http": map[string]any{
+			"listeners": map[string]any{
+				"main": map[string]any{"address": "127.0.0.1:0"},
+			},
+			"endpoints": map[string]any{
+				apperr.OTLPEndpointName: map[string]any{
+					"listener":       "main",
+					"prefixes":       []string{"/otel"},
+					"max-body-bytes": 0,
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshaling the speed config: %v", err)
+	}
+	ready := make(chan struct{})
+	reg := core.New()
+	reg.Register(speedconfig.Module())
+	reg.Register(jsonformat.Module())
+	reg.Register(speedhttp.Module())
+	reg.Register(apperr.Module())
+	reg.Register(core.Module{
+		Name:      "telemetry-test-config",
+		Resources: []any{telemetryConfigSource{document: document}},
+	})
+	reg.Register(core.Module{
+		Name:     "telemetry-test-route",
+		Requires: []core.Requirement{{Token: (*speedhttp.Router)(nil)}},
+		Init: func(_ context.Context, reg *core.Registry, _ any) error {
+			router, resolveErr := core.Resolve[speedhttp.Router](reg)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			return r.registerRoutes(router)
+		},
+		Serve: func(context.Context, *core.Registry, any) error {
+			close(ready)
+			return nil
+		},
+	})
+	reader, err := speedconfig.Load(t.Context(), reg, []string{"--config", "telemetrytest:config"})
+	if err != nil {
+		t.Fatalf("loading the speed config: %v", err)
+	}
+	reg.Supply(reader, speedconfig.ModuleName)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() { result <- reg.Run(ctx) }()
+	select {
+	case <-ready:
+	case runErr := <-result:
+		cancel()
+		t.Fatalf("the assembly stopped before serving: %v", runErr)
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("the assembly did not reach Serve within 5s")
+	}
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case runErr := <-result:
+			if runErr != nil {
+				t.Errorf("the assembly stopped with an error: %v", runErr)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("the assembly did not stop within 5s")
+		}
+	})
+	dispatcher, err := core.Resolve[speedhttp.Dispatcher](reg)
+	if err != nil {
+		t.Fatalf("resolving the dispatcher: %v", err)
+	}
+	return dispatcher
+}
+
+func dispatchRequest(t *testing.T, dispatcher speedhttp.Dispatcher, req *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	if err := dispatcher.Dispatch(t.Context(), apperr.OTLPEndpointName, recorder, req); err != nil {
+		t.Fatalf("dispatching %s %s: %v", req.Method, req.URL.Path, err)
+	}
+	return recorder
+}
+
+func dispatchOTLP(t *testing.T, dispatcher speedhttp.Dispatcher, path string, body []byte, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	return dispatchRequest(t, dispatcher, newOTLPRequest(path, body, headers))
+}
+
+func assertOTLPStatus(t *testing.T, recorder *httptest.ResponseRecorder, wantStatus int, wantMessage string) statuspb.Status {
+	t.Helper()
+	if recorder.Code != wantStatus {
+		t.Errorf("status = %d, want %d; body %x", recorder.Code, wantStatus, recorder.Body.Bytes())
+	}
+	if got := recorder.Header().Get("Content-Type"); got != otelContentType {
+		t.Errorf("Content-Type = %q, want %q", got, otelContentType)
+	}
+	var decoded statuspb.Status
+	if err := proto.Unmarshal(recorder.Body.Bytes(), &decoded); err != nil {
+		t.Fatalf("body is not a google.rpc.Status protobuf: %v", err)
+	}
+	if decoded.GetCode() != 0 {
+		t.Errorf("Status.code = %d, want 0", decoded.GetCode())
+	}
+	if len(decoded.GetDetails()) != 0 {
+		t.Errorf("Status.details = %v, want empty", decoded.GetDetails())
+	}
+	if decoded.GetMessage() != wantMessage {
+		t.Errorf("Status.message = %q, want %q", decoded.GetMessage(), wantMessage)
+	}
+	return decoded
+}
+
+func assertNoResponseText(t *testing.T, recorder *httptest.ResponseRecorder, forbidden ...string) {
+	t.Helper()
+	body := recorder.Body.Bytes()
+	for _, text := range forbidden {
+		if bytes.Contains(body, []byte(text)) {
+			t.Errorf("response body contains %q: %x", text, body)
+		}
+	}
 }
 
 type partialInfo struct {

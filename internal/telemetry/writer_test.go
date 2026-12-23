@@ -564,9 +564,7 @@ func TestWriterConcurrentRequestsCreateOneRun(t *testing.T) {
 			defer wg.Done()
 			req := httptest.NewRequest(http.MethodPost, otelLogsPath, bytes.NewReader(bodies[index]))
 			req.Header.Set("Content-Type", otelContentType)
-			recorder := httptest.NewRecorder()
-			env.r.serve(recorder, req, signalLogs)
-			results[index] = recorder
+			results[index] = serveWithBareContext(env.r, req, signalLogs)
 		}(i)
 	}
 	wg.Wait()
