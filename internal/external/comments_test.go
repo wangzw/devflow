@@ -2419,6 +2419,68 @@ func TestCommentTimeLimitAfterUniformBaseAdvance(t *testing.T) {
 	f.requireNoCursor()
 }
 
+// TestCommentInnerLoopUniformBaseAdvanceSavesPageOne checks that a fresh round
+// whose first page is a full uniform block at the current base and whose
+// second page is a full uniform block at a later time resets to page one of
+// the later time and saves that page when the time budget runs out.
+func TestCommentInnerLoopUniformBaseAdvanceSavesPageOne(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	t0 := commentStart.Add(10 * time.Minute)
+	t2 := commentStart.Add(11 * time.Minute)
+	addCommentBlocks(t, f, t2, commentBlock(1, 100, t0), commentBlock(101, 100, t2))
+	snapshotWrite(t, f.m, f.id, func(w *snapshotWriter) error {
+		if err := w.SetPosition(commentsSinceKey, t0.Format(time.RFC3339)); err != nil {
+			return err
+		}
+		return w.SetPosition(commentsBaselineKey, commentStart.Format(time.RFC3339))
+	})
+	f.useTransport(&commentClockAdvanceTransport{
+		after: func(call int) {
+			if call == 2 {
+				f.clock.Advance(time.Minute)
+			}
+		},
+	}, func(cfg *github.CoreConfig) {
+		cfg.Clock = commentNoTimeoutClock{now: f.clock.Now}
+		cfg.After = func(time.Duration) <-chan time.Time { return make(chan time.Time) }
+	})
+	f.mustRun()
+	reqs := f.server.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("first round requests = %d, want 2", len(reqs))
+	}
+	second := requestQuery(t, reqs[1])
+	if second.Get("since") != t0.Format(time.RFC3339) || second.Get("page") != "2" {
+		t.Errorf("second request query = %q, want since %s page 2", reqs[1].Query, t0.Format(time.RFC3339))
+	}
+	requireCommentIDs(t, f.changes(), 200)
+	if got := f.rows(); len(got) != 200 {
+		t.Errorf("external_issue_comments rows = %d, want 200", len(got))
+	}
+	if got, want := f.position(commentsSinceKey), t0.Format(time.RFC3339); got != want {
+		t.Errorf("stored since after first round = %q, want %q", got, want)
+	}
+	f.requireCursor(t2, 1)
+
+	f.useTransport(http.DefaultTransport)
+	f.mustRun()
+	reqs = f.server.Requests()
+	if len(reqs) != 3 {
+		t.Fatalf("total requests = %d, want 3", len(reqs))
+	}
+	resume := requestQuery(t, reqs[2])
+	if resume.Get("since") != t2.Format(time.RFC3339) || resume.Get("page") != "" {
+		t.Errorf("resume request query = %q, want since %s page 1", reqs[2].Query, t2.Format(time.RFC3339))
+	}
+	f.requireNoCursor()
+	requireCommentIDs(t, readChanges(t, f.m, 0, 210), 200)
+	if got := f.rows(); len(got) != 200 {
+		t.Errorf("external_issue_comments rows after second round = %d, want 200", len(got))
+	}
+}
+
 // TestCommentResumePageUniformLaterBlockResetsBase checks that resuming from
 // page two onto a uniform later block restarts at page one of the new base
 // rather than saving a shifted cursor page.
@@ -2576,6 +2638,30 @@ func TestCommentResumePageUniformLaterBlock304NoLink(t *testing.T) {
 	if got := transport.NotModified(); got != 1 {
 		t.Fatalf("304 responses = %d, want 1", got)
 	}
+	reqs := f.server.Requests()
+	if len(reqs) != 4 {
+		t.Fatalf("requests = %d, want 4", len(reqs))
+	}
+	wantRequests := []struct {
+		since string
+		page  string
+	}{
+		{since: commentStart.Format(time.RFC3339), page: "1"},
+		{since: t0.Format(time.RFC3339), page: "2"},
+		{since: t1.Format(time.RFC3339), page: "1"},
+		{since: t1.Format(time.RFC3339), page: "2"},
+	}
+	for i, want := range wantRequests {
+		q := requestQuery(t, reqs[i])
+		page := q.Get("page")
+		if page == "" {
+			page = "1"
+		}
+		if reqs[i].Path != commentPath || q.Get("since") != want.since || page != want.page {
+			t.Errorf("request %d = path %s query %q, want path %s since %s page %s",
+				i, reqs[i].Path, reqs[i].Query, commentPath, want.since, want.page)
+		}
+	}
 	const total = 250
 	requireCommentIDs(t, readChanges(t, f.m, 0, total+10), total)
 	if got := f.rows(); len(got) != total {
@@ -2585,21 +2671,22 @@ func TestCommentResumePageUniformLaterBlock304NoLink(t *testing.T) {
 }
 
 // TestCommentIncompleteWriteFailureRollsBackCursor checks that a failed write
-// in an incomplete round that would save a cursor leaves no cursor, position,
-// change or comment row behind.
+// in an incomplete round writing new comment rows, changes, positions and a
+// cursor rolls all of them back, and a retry commits the work once.
 func TestCommentIncompleteWriteFailureRollsBackCursor(t *testing.T) {
 	t.Parallel()
 
 	fault := dbtest.NewWriteFault()
 	f := newCommentFixture(t, snapshotFaultModule(fault))
 	f.addIssue(1)
-	f.clock.Advance(150 * time.Second)
+	f.clock.Advance(10 * time.Minute)
 	const total = 150
 	for i := 1; i <= total; i++ {
 		f.clock.Advance(time.Second)
 		f.addComment(1, "c"+strconv.Itoa(i))
 	}
-	for i := 1; i <= listPageSize; i++ {
+	const existing = 95
+	for i := 1; i <= existing; i++ {
 		if err := f.m.db.Exec(
 			`INSERT INTO external_issue_comments (project_id, comment_id, issue, created_at, seq) VALUES (?, ?, ?, ?, ?)`,
 			f.id, int64(i), 1, timeText(commentStart), i,
@@ -2608,11 +2695,9 @@ func TestCommentIncompleteWriteFailureRollsBackCursor(t *testing.T) {
 		}
 	}
 	snapshotWrite(t, f.m, f.id, func(w *snapshotWriter) error {
-		if err := w.SetPosition(commentsSinceKey, commentStart.Format(time.RFC3339)); err != nil {
-			return err
-		}
-		return w.SetPosition(commentsBaselineKey, commentStart.Format(time.RFC3339))
+		return w.SetPosition(commentsSinceKey, commentStart.Format(time.RFC3339))
 	})
+	beforeRows := f.rows()
 	f.useTransport(&commentClockAdvanceTransport{
 		after: func(int) {
 			f.clock.Advance(time.Minute)
@@ -2623,37 +2708,82 @@ func TestCommentIncompleteWriteFailureRollsBackCursor(t *testing.T) {
 	})
 	dbtest.FailEachWrite(t, f.m.db, fault, func() error {
 		err := f.run()
-		if err != nil {
-			if got := f.position(commentsCursorKey); got != "" {
-				t.Errorf("failed incomplete round left cursor %q", got)
-			}
-			if got, want := f.position(commentsSinceKey), commentStart.Format(time.RFC3339); got != want {
-				t.Errorf("failed incomplete round changed since to %q, want %q", got, want)
-			}
-			if got, want := f.position(commentsBaselineKey), commentStart.Format(time.RFC3339); got != want {
-				t.Errorf("failed incomplete round changed baseline to %q, want %q", got, want)
-			}
-			if got := f.changes(); len(got) != 0 {
-				t.Errorf("failed incomplete round left %d changes", len(got))
-			}
-			if got := f.rows(); len(got) != listPageSize {
-				t.Errorf("failed incomplete round changed comment rows to %d, want %d", len(got), listPageSize)
-			}
+		if err == nil {
+			return nil
+		}
+		if got := f.position(commentsCursorKey); got != "" {
+			t.Errorf("failed incomplete round left cursor %q", got)
+		}
+		if got := f.rows(); !reflect.DeepEqual(got, beforeRows) {
+			t.Errorf("failed incomplete round changed comment rows to %d, want %d unchanged", len(got), len(beforeRows))
+		}
+		if got := f.changes(); len(got) != 0 {
+			t.Errorf("failed incomplete round left %d changes", len(got))
+		}
+		if got, want := f.position(commentsSinceKey), commentStart.Format(time.RFC3339); got != want {
+			t.Errorf("failed incomplete round changed since to %q, want %q", got, want)
+		}
+		if got := f.position(commentsBaselineKey); got != "" {
+			t.Errorf("failed incomplete round left baseline %q, want absent", got)
 		}
 		return err
 	})
 
-	if got := f.changes(); len(got) != 0 {
-		t.Errorf("changes = %d, want 0", len(got))
-	}
-	if got := f.rows(); len(got) != listPageSize {
-		t.Errorf("external_issue_comments rows = %d, want %d", len(got), listPageSize)
-	}
-	f.requireCursor(commentStart.Add(250*time.Second), 1)
-	if got, want := f.position(commentsSinceKey), commentStart.Format(time.RFC3339); got != want {
+	latest := commentStart.Add(10*time.Minute + 100*time.Second)
+	if got, want := f.position(commentsSinceKey), latest.Add(-commentOverlap).Format(time.RFC3339); got != want {
 		t.Errorf("stored since = %q, want %q", got, want)
 	}
 	if got, want := f.position(commentsBaselineKey), commentStart.Format(time.RFC3339); got != want {
 		t.Errorf("stored baseline = %q, want %q", got, want)
 	}
+	f.requireCursor(latest, 1)
+	changes := readChanges(t, f.m, 0, total+10)
+	if len(changes) != 5 {
+		t.Fatalf("changes after incomplete round = %d, want 5", len(changes))
+	}
+	for i, change := range changes {
+		if data := decodeCommentData(t, change); data.CommentID != int64(existing+i+1) {
+			t.Errorf("change %d comment id = %d, want %d", i, data.CommentID, existing+i+1)
+		}
+	}
+	rows := f.rows()
+	if len(rows) != listPageSize {
+		t.Fatalf("external_issue_comments rows = %d, want %d", len(rows), listPageSize)
+	}
+	for i, row := range rows {
+		if row.CommentID != int64(i+1) {
+			t.Errorf("row %d comment id = %d, want %d", i, row.CommentID, i+1)
+		}
+	}
+
+	f.useTransport(http.DefaultTransport)
+	f.mustRun()
+	changes = readChanges(t, f.m, 0, total+10)
+	if len(changes) != total-existing {
+		t.Fatalf("changes after retry = %d, want %d", len(changes), total-existing)
+	}
+	for i, change := range changes {
+		if data := decodeCommentData(t, change); data.CommentID != int64(existing+i+1) {
+			t.Errorf("retry change %d comment id = %d, want %d", i, data.CommentID, existing+i+1)
+		}
+	}
+	rows = f.rows()
+	if len(rows) != total {
+		t.Fatalf("external_issue_comments rows after retry = %d, want %d", len(rows), total)
+	}
+	for i, row := range rows {
+		if row.CommentID != int64(i+1) {
+			t.Errorf("retry row %d comment id = %d, want %d", i, row.CommentID, i+1)
+		}
+	}
+	if got, want := f.position(commentsBaselineKey), commentStart.Format(time.RFC3339); got != want {
+		t.Errorf("stored baseline after retry = %q, want %q", got, want)
+	}
+	f.requireNoCursor()
+
+	f.mustRun()
+	if got := len(readChanges(t, f.m, 0, total+10)); got != total-existing {
+		t.Errorf("changes after another round = %d, want %d", got, total-existing)
+	}
+	f.requireNoCursor()
 }
