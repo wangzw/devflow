@@ -399,7 +399,7 @@ func (a *targetActor) commitWithHooks(ctx context.Context, fn func(tx *gorm.DB, 
 				return err
 			}
 			var err error
-			events, cursor, err = a.s.store.appendEvents(tx, a.repo, a.target, batch.drafts)
+			events, cursor, err = a.s.store.appendEventsWithSession(tx, a.repo, a.target, batch.drafts, batch.actorSessionID)
 			return err
 		})
 		if err != nil {

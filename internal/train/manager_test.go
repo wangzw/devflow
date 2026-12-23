@@ -138,6 +138,10 @@ type managerTestSessions struct {
 	session.Service
 }
 
+func (*managerTestSessions) Require(context.Context, *gorm.DB) (session.Caller, error) {
+	return session.Caller{}, apperr.New(apperr.NoSessionKey, "session has no identifier; start it with the startup script")
+}
+
 type managerTestRecorder struct {
 	mu      sync.Mutex
 	names   []string

@@ -32,6 +32,44 @@ type managerResolveSessions struct {
 	writeTx        bool
 	projectFactory func(string) external.Project
 	onCall         func(int)
+	requireCalls   int
+	requireCaller  session.Caller
+	requireErr     error
+}
+
+func (s *managerResolveSessions) Require(ctx context.Context, tx *gorm.DB) (session.Caller, error) {
+	s.mu.Lock()
+	s.requireCalls++
+	caller := s.requireCaller
+	err := s.requireErr
+	s.mu.Unlock()
+	if err != nil {
+		return session.Caller{}, err
+	}
+	if ctx != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return session.Caller{}, ctxErr
+		}
+	}
+	return caller, nil
+}
+
+func (s *managerResolveSessions) setRequireCaller(caller session.Caller) {
+	s.mu.Lock()
+	s.requireCaller = caller
+	s.mu.Unlock()
+}
+
+func (s *managerResolveSessions) setRequireErr(err error) {
+	s.mu.Lock()
+	s.requireErr = err
+	s.mu.Unlock()
+}
+
+func (s *managerResolveSessions) requireCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requireCalls
 }
 
 func (s *managerResolveSessions) ProjectOf(ctx context.Context, tx *gorm.DB, explicit string) (external.Project, error) {

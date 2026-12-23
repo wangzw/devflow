@@ -15,6 +15,7 @@ import (
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github"
 	"github.com/wangzw/devflow/internal/metrics"
+	"github.com/wangzw/devflow/internal/session"
 )
 
 // Options configures a train Service.
@@ -27,6 +28,8 @@ type Options struct {
 	DB *gorm.DB
 	// External is the external module service.
 	External external.Service
+	// Sessions resolves the calling session for operation events; nil means no session.
+	Sessions session.Service
 	// Logger receives service logs; nil uses slog.Default.
 	Logger *slog.Logger
 	// Clock supplies time; nil uses clock.Real.
@@ -46,6 +49,7 @@ type Service struct {
 	db       *gorm.DB
 	store    *store
 	external external.Service
+	sessions session.Service
 	logger   *slog.Logger
 	clock    clock.Clock
 	recorder metrics.Recorder
@@ -137,6 +141,7 @@ func New(opts Options) (*Service, error) {
 		cfg:             cfg,
 		db:              opts.DB,
 		external:        opts.External,
+		sessions:        opts.Sessions,
 		logger:          logger,
 		clock:           clk,
 		recorder:        recorder,

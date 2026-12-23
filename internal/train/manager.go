@@ -626,6 +626,7 @@ func (m *Manager) reconcileProjectInner(ctx context.Context, project external.Pr
 		Config:        cfg,
 		DB:            m.db,
 		External:      m.external,
+		Sessions:      m.sessions,
 		Logger:        m.logger,
 		Clock:         m.clock,
 		Recorder:      recorder,
