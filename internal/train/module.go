@@ -59,7 +59,7 @@ func MigrationModule() core.Module {
 // Module returns the train module descriptor. It requires the database, API
 // router, external service and session service, with optional logger, event
 // registry and metric recorder capabilities, and provides *Manager through
-// ManagerService.
+// ManagerService and TargetUnavailableReader.
 //
 // The host registers this module only when train.enabled is true; when
 // constructed, the module is active for every registered project and there is
@@ -80,6 +80,7 @@ func Module(o ModuleOptions) core.Module {
 		},
 		Provides: []core.Provision{
 			{Token: (*ManagerService)(nil)},
+			{Token: (*TargetUnavailableReader)(nil)},
 		},
 		Resources: []any{
 			trainSpec,
