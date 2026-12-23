@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -119,18 +120,21 @@ func migrationTestColumnMap(t *testing.T, db *gorm.DB, table string) map[string]
 	return out
 }
 
-// TestMigrationCreatesTrainSchema checks that the single fresh migration creates every train table, column, constraint and index.
+// TestMigrationCreatesTrainSchema checks that the fresh migrations create every train table, column, constraint and index.
 func TestMigrationCreatesTrainSchema(t *testing.T) {
 	resource := trainMigrations()
 	entries, err := fs.ReadDir(resource.FS, "sqlite")
 	if err != nil {
 		t.Fatalf("reading sqlite migrations: %v", err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "0001_train_schema.sql" {
-		t.Fatalf("sqlite migrations = %v, want only 0001_train_schema.sql", migrationTestNames(entries))
+	wantFiles := []string{"0001_train_schema.sql", "0002_train_events_notifications.sql"}
+	if got := migrationTestNames(entries); !reflect.DeepEqual(got, wantFiles) {
+		t.Fatalf("sqlite migrations = %v, want %v", got, wantFiles)
 	}
-	if _, err := fs.Stat(resource.FS, "sqlite/0001_train_schema.sql"); err != nil {
-		t.Fatalf("the migration set does not hold sqlite/0001_train_schema.sql: %v", err)
+	for _, file := range wantFiles {
+		if _, err := fs.Stat(resource.FS, "sqlite/"+file); err != nil {
+			t.Fatalf("the migration set does not hold sqlite/%s: %v", file, err)
+		}
 	}
 
 	db := newStoreTestDB(t)
@@ -172,6 +176,7 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 			File   string `gorm:"column:file"`
 		}{
 			{Module: trainMigrationModuleName, File: "0001_train_schema.sql"},
+			{Module: trainMigrationModuleName, File: "0002_train_events_notifications.sql"},
 		}
 		if !reflect.DeepEqual(records, wantRecords) {
 			t.Errorf("applied migration records = %+v, want %+v", records, wantRecords)
@@ -183,11 +188,13 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 			"repo", "target", "target_head", "next_base", "last_landed_head", "last_cursor",
 			"cleaned_event_id", "observed_at", "invalid_at", "broken_at", "broken_head", "broken_detail",
 			"broken_last_passed", "fix_segment_id", "paused", "paused_since", "paused_reason", "updated",
+			"at_capacity",
 		},
 		"train_segments": {
 			"id", "repo", "target", "branch", "kind", "base", "head", "tag", "requested_by",
 			"state", "check_pr", "accepted_at", "ended", "why", "accepted_failure",
 			"accept_reason", "failed_at", "diff_files", "check_wait_count", "check_wait_names",
+			"session_id", "void_reason", "void_reason_detail", "voided_at",
 		},
 		"train_runs": {
 			"id", "repo", "segment_id", "github_run_id", "run_attempt", "url", "started", "ended",
@@ -207,6 +214,7 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 		},
 		"train_events": {
 			"id", "repo", "target", "at", "type", "payload",
+			"segment_branch", "segment_head", "segment_session_id", "actor_session_id",
 		},
 	}
 	for table, want := range wantColumns {
@@ -259,6 +267,45 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 	}
 	if column := migrationTestColumnMap(t, db, "train_segments")["check_wait_count"]; !column.Default.Valid || column.Default.String != "0" {
 		t.Errorf("train_segments.check_wait_count default = %+v, want 0", column.Default)
+	}
+
+	addedColumns := []struct {
+		table   string
+		name    string
+		typ     string
+		notNull bool
+		hasDef  bool
+		def     string
+	}{
+		{"train_targets", "at_capacity", "BOOLEAN", true, true, "0"},
+		{"train_segments", "session_id", "INTEGER", false, false, ""},
+		{"train_segments", "void_reason", "TEXT", true, true, "''"},
+		{"train_segments", "void_reason_detail", "TEXT", true, true, "''"},
+		{"train_segments", "voided_at", "DATETIME", false, false, ""},
+		{"train_events", "segment_branch", "TEXT", true, true, "''"},
+		{"train_events", "segment_head", "TEXT", true, true, "''"},
+		{"train_events", "segment_session_id", "INTEGER", false, false, ""},
+		{"train_events", "actor_session_id", "INTEGER", false, false, ""},
+	}
+	for _, want := range addedColumns {
+		column, ok := migrationTestColumnMap(t, db, want.table)[want.name]
+		if !ok {
+			t.Errorf("%s has no %s column", want.table, want.name)
+			continue
+		}
+		if !strings.EqualFold(column.Type, want.typ) {
+			t.Errorf("%s.%s type = %q, want %s", want.table, want.name, column.Type, want.typ)
+		}
+		if (column.NotNull == 1) != want.notNull {
+			t.Errorf("%s.%s notnull = %d, want notNull=%v", want.table, want.name, column.NotNull, want.notNull)
+		}
+		if want.hasDef {
+			if !column.Default.Valid || column.Default.String != want.def {
+				t.Errorf("%s.%s default = %+v, want %s", want.table, want.name, column.Default, want.def)
+			}
+		} else if column.Default.Valid {
+			t.Errorf("%s.%s default = %+v, want no default", want.table, want.name, column.Default)
+		}
 	}
 
 	indexChecks := []struct {
@@ -407,26 +454,28 @@ func openTrainMigrationsAt(t *testing.T, path string) (*gorm.DB, func()) {
 	}
 }
 
-// TestMigrationIdempotentRecorded checks that rerunning migrations on the same database keeps data and does not reapply the migration.
+// TestMigrationIdempotentRecorded checks that rerunning migrations on the same database keeps data and does not reapply either migration.
 func TestMigrationIdempotentRecorded(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 	db, closeFirst := openTrainMigrationsAt(t, path)
-	if err := db.Exec(`INSERT INTO train_targets (repo, target, updated) VALUES ('project:1', 'main', '2026-12-14T09:00:00Z')`).Error; err != nil {
+	if err := db.Exec(`INSERT INTO train_targets (repo, target, updated, at_capacity) VALUES ('project:1', 'main', '2026-12-14T09:00:00Z', 1)`).Error; err != nil {
 		t.Fatalf("inserting a target before the second migration run: %v", err)
 	}
 	closeFirst()
 
 	db2, _ := openTrainMigrationsAt(t, path)
-	var records int64
-	if err := db2.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ? AND file = ?`,
-		trainMigrationModuleName, "0001_train_schema.sql").Scan(&records).Error; err != nil {
-		t.Fatalf("counting migration records after the second run: %v", err)
-	}
-	if records != 1 {
-		t.Errorf("migration records after the second run = %d, want 1", records)
+	for _, file := range []string{"0001_train_schema.sql", "0002_train_events_notifications.sql"} {
+		var records int64
+		if err := db2.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ? AND file = ?`,
+			trainMigrationModuleName, file).Scan(&records).Error; err != nil {
+			t.Fatalf("counting migration records for %s after the second run: %v", file, err)
+		}
+		if records != 1 {
+			t.Errorf("migration records for %s after the second run = %d, want 1", file, records)
+		}
 	}
 	var targets int64
-	if err := db2.Raw(`SELECT COUNT(*) FROM train_targets WHERE repo = 'project:1' AND target = 'main'`).Scan(&targets).Error; err != nil {
+	if err := db2.Raw(`SELECT COUNT(*) FROM train_targets WHERE repo = 'project:1' AND target = 'main' AND at_capacity = 1`).Scan(&targets).Error; err != nil {
 		t.Fatalf("counting targets after the second run: %v", err)
 	}
 	if targets != 1 {
@@ -623,5 +672,375 @@ func TestSchemaForeignKeyCascade(t *testing.T) {
 	db.Raw(`SELECT COUNT(*) FROM train_failures WHERE run_id = ?`, runCascade.ID).Scan(&runFailures)
 	if runCheckRuns != 0 || runFailures != 0 {
 		t.Errorf("after deleting run: check_runs=%d failures=%d, want 0", runCheckRuns, runFailures)
+	}
+}
+
+type migrationTestSegmentBackfill struct {
+	ID               int64          `gorm:"column:id"`
+	SessionID        sql.NullInt64  `gorm:"column:session_id"`
+	VoidReason       string         `gorm:"column:void_reason"`
+	VoidReasonDetail string         `gorm:"column:void_reason_detail"`
+	VoidedAt         sql.NullString `gorm:"column:voided_at"`
+}
+
+type migrationTestEventColumns struct {
+	ID               int64         `gorm:"column:id"`
+	Repo             string        `gorm:"column:repo"`
+	Type             string        `gorm:"column:type"`
+	Payload          string        `gorm:"column:payload"`
+	SegmentBranch    string        `gorm:"column:segment_branch"`
+	SegmentHead      string        `gorm:"column:segment_head"`
+	SegmentSessionID sql.NullInt64 `gorm:"column:segment_session_id"`
+	ActorSessionID   sql.NullInt64 `gorm:"column:actor_session_id"`
+}
+
+// TestMigrationUpgradeBackfillFrom0001 checks that upgrading a 0001-only database adds the new columns with defaults, backfills void records and target capacity, and keeps old rows untouched.
+func TestMigrationUpgradeBackfillFrom0001(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	schema, err := fs.ReadFile(trainMigrations().FS, "sqlite/0001_train_schema.sql")
+	if err != nil {
+		t.Fatalf("reading 0001_train_schema.sql: %v", err)
+	}
+	raw, err := gorm.Open(sqlite.Dialector(dbtx.DSN(path)), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("opening the 0001-only database: %v", err)
+	}
+	mustExec := func(statement string, args ...any) {
+		t.Helper()
+		if err := raw.Exec(statement, args...).Error; err != nil {
+			t.Fatalf("seeding %q: %v", statement, err)
+		}
+	}
+	mustExec(string(schema))
+	mustExec(`CREATE TABLE db_migrations (
+		module TEXT NOT NULL,
+		file TEXT NOT NULL,
+		applied_at TIMESTAMP NOT NULL,
+		PRIMARY KEY (module, file)
+	)`)
+	mustExec(`INSERT INTO db_migrations (module, file, applied_at) VALUES (?, ?, ?)`,
+		trainMigrationModuleName, "0001_train_schema.sql", "2026-01-01T00:00:00Z")
+
+	const seedAt = "2026-12-01T00:00:00Z"
+	for _, seed := range []struct {
+		repo         string
+		target       string
+		brokenDetail string
+	}{
+		{"project:1", "main", "legacy blocked detail"},
+		{"project:1", "stable", ""},
+		{"project:1", "release", ""},
+		{"project:1", "empty", ""},
+		{"project:2", "main", ""},
+	} {
+		mustExec(`INSERT INTO train_targets (repo, target, updated, broken_detail) VALUES (?, ?, ?, ?)`,
+			seed.repo, seed.target, seedAt, seed.brokenDetail)
+	}
+
+	for _, seed := range []struct {
+		id     int64
+		repo   string
+		target string
+		branch string
+		state  string
+		ended  any
+	}{
+		{1, "project:1", "main", "train/main/one", "voided", "2026-12-01T01:00:00Z"},
+		{2, "project:1", "main", "train/main/two", "voided", "2026-12-01T02:00:00Z"},
+		{3, "project:1", "stable", "train/stable/three", "voided", "2026-12-01T03:00:00Z"},
+		{4, "project:1", "stable", "train/stable/four", "landed", "2026-12-01T04:00:00Z"},
+		{5, "project:1", "main", "train/main/five", "checking", nil},
+		{6, "project:1", "release", "train/release/six", "voided", "2026-12-01T05:00:00Z"},
+	} {
+		mustExec(`INSERT INTO train_segments
+			(id, repo, target, branch, kind, base, head, requested_by, state, accepted_at, ended)
+			VALUES (?, ?, ?, ?, 'segment', 'base', 'head', 'tester', ?, ?, ?)`,
+			seed.id, seed.repo, seed.target, seed.branch, seed.state, seedAt, seed.ended)
+	}
+
+	insertEvent := func(repo, target, eventType, payload string) int64 {
+		t.Helper()
+		var id int64
+		if err := raw.Raw(`INSERT INTO train_events (repo, target, at, type, payload)
+			VALUES (?, ?, ?, ?, ?) RETURNING id`, repo, target, seedAt, eventType, payload).Scan(&id).Error; err != nil {
+			t.Fatalf("inserting %s event: %v", eventType, err)
+		}
+		return id
+	}
+	insertEvent("project:1", "main", "segment_voided",
+		`{"schema_version":1,"segment_id":1,"branch":"train/main/one","head":"head","reason":"cancelled","reason_detail":"stale detail"}`)
+	insertEvent("project:1", "main", "segment_voided",
+		`{"schema_version":1,"segment_id":1,"branch":"train/main/one","head":"head","reason":"superseded","reason_detail":"latest detail"}`)
+	insertEvent("project:1", "main", "segment_passed",
+		`{"schema_version":1,"segment_id":1,"reason":"not a void event"}`)
+	const otherRepoPayload = `{"schema_version":1,"segment_id":1,"branch":"train/main/one","head":"head","reason":"other repo","reason_detail":"wrong detail"}`
+	insertEvent("project:2", "main", "segment_voided", otherRepoPayload)
+	cleanedID := insertEvent("project:1", "stable", "segment_voided",
+		`{"schema_version":1,"segment_id":3,"reason":"cancelled","reason_detail":"cleaned detail"}`)
+	mustExec(`DELETE FROM train_events WHERE id = ?`, cleanedID)
+	insertEvent("project:1", "stable", "segment_voided",
+		`{"schema_version":1,"segment_id":4,"reason":"ignored","reason_detail":"not voided"}`)
+	insertEvent("project:1", "release", "segment_voided",
+		`{"schema_version":1,"segment_id":6,"reason":"cancelled"}`)
+
+	mustExec(`INSERT INTO train_actions (repo, target, kind, intent, result, status, created)
+		VALUES (?, ?, 'land', '{}', ?, 'failed', ?)`,
+		"project:1", "main", "legacy action result", seedAt)
+	sqlDB, err := raw.DB()
+	if err != nil {
+		t.Fatalf("raw db handle: %v", err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatalf("closing the 0001-only database: %v", err)
+	}
+
+	db, closeUpgraded := openTrainMigrationsAt(t, path)
+	var totalRecords int64
+	if err := db.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ?`, trainMigrationModuleName).Scan(&totalRecords).Error; err != nil {
+		t.Fatalf("counting migration records after upgrade: %v", err)
+	}
+	if totalRecords != 2 {
+		t.Errorf("migration records after upgrade = %d, want 2", totalRecords)
+	}
+	for _, file := range []string{"0001_train_schema.sql", "0002_train_events_notifications.sql"} {
+		var records int64
+		if err := db.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ? AND file = ?`,
+			trainMigrationModuleName, file).Scan(&records).Error; err != nil {
+			t.Fatalf("counting %s records after upgrade: %v", file, err)
+		}
+		if records != 1 {
+			t.Errorf("%s records after upgrade = %d, want 1", file, records)
+		}
+	}
+
+	for _, want := range []struct {
+		repo   string
+		target string
+		value  int64
+	}{
+		{"project:1", "main", 1},
+		{"project:1", "stable", 0},
+		{"project:1", "release", 0},
+		{"project:1", "empty", 0},
+		{"project:2", "main", 0},
+	} {
+		var got int64
+		if err := db.Raw(`SELECT at_capacity FROM train_targets WHERE repo = ? AND target = ?`,
+			want.repo, want.target).Scan(&got).Error; err != nil {
+			t.Fatalf("reading at_capacity for %s/%s: %v", want.repo, want.target, err)
+		}
+		if got != want.value {
+			t.Errorf("at_capacity for %s/%s = %d, want %d", want.repo, want.target, got, want.value)
+		}
+	}
+
+	var segments []migrationTestSegmentBackfill
+	if err := db.Raw(`SELECT id, session_id, void_reason, void_reason_detail, CAST(voided_at AS TEXT) AS voided_at
+		FROM train_segments WHERE id <= 6 ORDER BY id`).Scan(&segments).Error; err != nil {
+		t.Fatalf("reading backfilled segments: %v", err)
+	}
+	if len(segments) != 6 {
+		t.Fatalf("backfilled segments = %d, want 6", len(segments))
+	}
+	wantSegments := map[int64]struct {
+		reason   string
+		detail   string
+		voidedAt sql.NullString
+	}{
+		1: {"superseded", "latest detail", sql.NullString{String: "2026-12-01T01:00:00Z", Valid: true}},
+		2: {"", "", sql.NullString{String: "2026-12-01T02:00:00Z", Valid: true}},
+		3: {"", "", sql.NullString{String: "2026-12-01T03:00:00Z", Valid: true}},
+		4: {"", "", sql.NullString{}},
+		5: {"", "", sql.NullString{}},
+		6: {"cancelled", "", sql.NullString{String: "2026-12-01T05:00:00Z", Valid: true}},
+	}
+	for _, got := range segments {
+		want, ok := wantSegments[got.ID]
+		if !ok {
+			t.Errorf("unexpected segment id %d", got.ID)
+			continue
+		}
+		if got.SessionID.Valid {
+			t.Errorf("segment %d session_id = %d, want NULL", got.ID, got.SessionID.Int64)
+		}
+		if got.VoidReason != want.reason || got.VoidReasonDetail != want.detail {
+			t.Errorf("segment %d void reason/detail = %q/%q, want %q/%q",
+				got.ID, got.VoidReason, got.VoidReasonDetail, want.reason, want.detail)
+		}
+		if got.VoidedAt != want.voidedAt {
+			t.Errorf("segment %d voided_at = %+v, want %+v", got.ID, got.VoidedAt, want.voidedAt)
+		}
+	}
+
+	var events []migrationTestEventColumns
+	if err := db.Raw(`SELECT id, repo, type, payload, segment_branch, segment_head, segment_session_id, actor_session_id
+		FROM train_events ORDER BY id`).Scan(&events).Error; err != nil {
+		t.Fatalf("reading events after upgrade: %v", err)
+	}
+	if len(events) != 6 {
+		t.Fatalf("events after upgrade = %d, want 6", len(events))
+	}
+	otherRepoFound := false
+	for _, got := range events {
+		if got.SegmentBranch != "" || got.SegmentHead != "" || got.SegmentSessionID.Valid || got.ActorSessionID.Valid {
+			t.Errorf("old event %d internal columns = %q/%q/%v/%v, want defaults",
+				got.ID, got.SegmentBranch, got.SegmentHead, got.SegmentSessionID, got.ActorSessionID)
+		}
+		if got.Repo == "project:2" && got.Type == "segment_voided" {
+			otherRepoFound = true
+			if got.Payload != otherRepoPayload {
+				t.Errorf("old event payload = %q, want unchanged %q", got.Payload, otherRepoPayload)
+			}
+		}
+	}
+	if !otherRepoFound {
+		t.Error("the other-repo event is missing after upgrade")
+	}
+
+	var text string
+	if err := db.Raw(`SELECT broken_detail FROM train_targets WHERE repo = 'project:1' AND target = 'main'`).Scan(&text).Error; err != nil {
+		t.Fatalf("reading legacy blocked_detail: %v", err)
+	}
+	if text != "legacy blocked detail" {
+		t.Errorf("legacy blocked_detail = %q, want unchanged", text)
+	}
+	if err := db.Raw(`SELECT result FROM train_actions WHERE repo = 'project:1' AND target = 'main'`).Scan(&text).Error; err != nil {
+		t.Fatalf("reading legacy action: %v", err)
+	}
+	if text != "legacy action result" {
+		t.Errorf("legacy action result = %q, want unchanged", text)
+	}
+
+	if err := db.Exec(`INSERT INTO train_targets (repo, target, updated) VALUES ('project:3', 'main', ?)`, seedAt).Error; err != nil {
+		t.Fatalf("inserting a post-upgrade target: %v", err)
+	}
+	var newCapacity int64
+	if err := db.Raw(`SELECT at_capacity FROM train_targets WHERE repo = 'project:3' AND target = 'main'`).Scan(&newCapacity).Error; err != nil {
+		t.Fatalf("reading post-upgrade target default: %v", err)
+	}
+	if newCapacity != 0 {
+		t.Errorf("post-upgrade target at_capacity = %d, want 0", newCapacity)
+	}
+	if err := db.Exec(`INSERT INTO train_segments (repo, target, branch, kind, base, head, requested_by, state, accepted_at)
+		VALUES ('project:3', 'main', 'train/main/new', 'segment', 'base', 'head', 'tester', 'checking', ?)`, seedAt).Error; err != nil {
+		t.Fatalf("inserting a post-upgrade segment: %v", err)
+	}
+	var newSegment migrationTestSegmentBackfill
+	if err := db.Raw(`SELECT session_id, void_reason, void_reason_detail, CAST(voided_at AS TEXT) AS voided_at
+		FROM train_segments WHERE repo = 'project:3' ORDER BY id DESC LIMIT 1`).Scan(&newSegment).Error; err != nil {
+		t.Fatalf("reading post-upgrade segment defaults: %v", err)
+	}
+	if newSegment.SessionID.Valid || newSegment.VoidReason != "" || newSegment.VoidReasonDetail != "" || newSegment.VoidedAt.Valid {
+		t.Errorf("post-upgrade segment defaults = %+v, want NULL/empty/empty/NULL", newSegment)
+	}
+	if err := db.Exec(`INSERT INTO train_events (repo, target, at, type, payload)
+		VALUES ('project:3', 'main', ?, 'target_paused', '{}')`, seedAt).Error; err != nil {
+		t.Fatalf("inserting a post-upgrade event: %v", err)
+	}
+	var newEvent migrationTestEventColumns
+	if err := db.Raw(`SELECT segment_branch, segment_head, segment_session_id, actor_session_id
+		FROM train_events WHERE repo = 'project:3' ORDER BY id DESC LIMIT 1`).Scan(&newEvent).Error; err != nil {
+		t.Fatalf("reading post-upgrade event defaults: %v", err)
+	}
+	if newEvent.SegmentBranch != "" || newEvent.SegmentHead != "" || newEvent.SegmentSessionID.Valid || newEvent.ActorSessionID.Valid {
+		t.Errorf("post-upgrade event defaults = %+v, want empty/empty/NULL/NULL", newEvent)
+	}
+
+	closeUpgraded()
+	db2, _ := openTrainMigrationsAt(t, path)
+	var rerunRecords int64
+	if err := db2.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ?`, trainMigrationModuleName).Scan(&rerunRecords).Error; err != nil {
+		t.Fatalf("counting migration records after rerun: %v", err)
+	}
+	if rerunRecords != 2 {
+		t.Errorf("migration records after rerun = %d, want 2", rerunRecords)
+	}
+	var rerunSegment migrationTestSegmentBackfill
+	if err := db2.Raw(`SELECT id, session_id, void_reason, void_reason_detail, CAST(voided_at AS TEXT) AS voided_at
+		FROM train_segments WHERE id = 1`).Scan(&rerunSegment).Error; err != nil {
+		t.Fatalf("reading backfilled segment after rerun: %v", err)
+	}
+	if rerunSegment.VoidReason != "superseded" || rerunSegment.VoidReasonDetail != "latest detail" {
+		t.Errorf("rerun changed segment 1 void reason/detail = %q/%q", rerunSegment.VoidReason, rerunSegment.VoidReasonDetail)
+	}
+	var rerunCapacity int64
+	if err := db2.Raw(`SELECT at_capacity FROM train_targets WHERE repo = 'project:1' AND target = 'main'`).Scan(&rerunCapacity).Error; err != nil {
+		t.Fatalf("reading target capacity after rerun: %v", err)
+	}
+	if rerunCapacity != 1 {
+		t.Errorf("target capacity after rerun = %d, want 1", rerunCapacity)
+	}
+}
+
+// TestSchemaNewColumnsPersistThroughUpdates checks that the explicit update column sets persist the new notification columns.
+func TestSchemaNewColumnsPersistThroughUpdates(t *testing.T) {
+	db := newStoreTestDB(t)
+	st := newStore(db)
+	at := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+
+	if err := st.createTarget(db, targetRow{Repo: "project:1", Target: "main", Updated: at, AtCapacity: true}); err != nil {
+		t.Fatalf("creating target with at_capacity: %v", err)
+	}
+	target, ok, err := st.targetByKey(db, "project:1", "main")
+	if err != nil || !ok {
+		t.Fatalf("loading target: ok=%v err=%v", ok, err)
+	}
+	if !target.AtCapacity {
+		t.Error("created target at_capacity = false, want true")
+	}
+	target.AtCapacity = false
+	if err := st.updateTarget(db, target); err != nil {
+		t.Fatalf("clearing target at_capacity: %v", err)
+	}
+	if target, ok, err = st.targetByKey(db, "project:1", "main"); err != nil || !ok || target.AtCapacity {
+		t.Errorf("target after clearing at_capacity = %+v (ok=%v err=%v), want false", target, ok, err)
+	}
+	target.AtCapacity = true
+	if err := st.updateTarget(db, target); err != nil {
+		t.Fatalf("setting target at_capacity: %v", err)
+	}
+	if target, ok, err = st.targetByKey(db, "project:1", "main"); err != nil || !ok || !target.AtCapacity {
+		t.Errorf("target after setting at_capacity = %+v (ok=%v err=%v), want true", target, ok, err)
+	}
+
+	segment := segmentRow{
+		Repo: "project:1", Target: "main", Branch: "train/main/update", Kind: "segment",
+		Base: "base", Head: "head", RequestedBy: "tester", State: "queued", AcceptedAt: at,
+	}
+	if err := st.insertSegment(db, &segment); err != nil {
+		t.Fatalf("inserting segment: %v", err)
+	}
+	sessionID := int64(42)
+	voidedAt := at.Add(time.Hour)
+	segment.SessionID = &sessionID
+	segment.VoidReason = "cancelled"
+	segment.VoidReasonDetail = "called by user"
+	segment.VoidedAt = &voidedAt
+	if err := st.updateSegment(db, segment); err != nil {
+		t.Fatalf("updating segment notification columns: %v", err)
+	}
+	loaded, ok, err := st.segmentByID(db, "project:1", segment.ID)
+	if err != nil || !ok {
+		t.Fatalf("loading updated segment: ok=%v err=%v", ok, err)
+	}
+	if loaded.SessionID == nil || *loaded.SessionID != sessionID ||
+		loaded.VoidReason != "cancelled" || loaded.VoidReasonDetail != "called by user" ||
+		loaded.VoidedAt == nil || !loaded.VoidedAt.Equal(voidedAt) {
+		t.Errorf("updated segment columns = %+v session=%v voided_at=%v", loaded, loaded.SessionID, loaded.VoidedAt)
+	}
+
+	loaded.SessionID = nil
+	loaded.VoidReason = ""
+	loaded.VoidReasonDetail = ""
+	loaded.VoidedAt = nil
+	if err := st.updateSegment(db, loaded); err != nil {
+		t.Fatalf("clearing segment notification columns: %v", err)
+	}
+	cleared, ok, err := st.segmentByID(db, "project:1", segment.ID)
+	if err != nil || !ok {
+		t.Fatalf("loading cleared segment: ok=%v err=%v", ok, err)
+	}
+	if cleared.SessionID != nil || cleared.VoidReason != "" || cleared.VoidReasonDetail != "" || cleared.VoidedAt != nil {
+		t.Errorf("cleared segment columns = %+v, want NULL/empty/empty/NULL", cleared)
 	}
 }

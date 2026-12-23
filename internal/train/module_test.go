@@ -352,8 +352,9 @@ func TestTrainModuleResources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("globbing train migrations: %v", err)
 	}
-	if !slices.Contains(files, "sqlite/0001_train_schema.sql") {
-		t.Errorf("migration files = %v, want sqlite/0001_train_schema.sql", files)
+	wantFiles := []string{"sqlite/0001_train_schema.sql", "sqlite/0002_train_events_notifications.sql"}
+	if !slices.Equal(files, wantFiles) {
+		t.Errorf("migration files = %v, want %v", files, wantFiles)
 	}
 	if len(eventTypes) != 1 || !reflect.DeepEqual(eventTypes[0], trainEventType) {
 		t.Errorf("event type resources = %#v, want trainEventType", eventTypes)
