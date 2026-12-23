@@ -1,7 +1,4 @@
-/* Shared design tokens. Lifecycle stages form one ordered ramp: gray for not
-   started, three steps of one blue for moving, green for done. Amber and red
-   are reserved for things that need attention and always come with an icon and
-   a label. Dark mode follows the system preference only. */
+/* Shared design tokens. */
 :root {
   color-scheme: light;
   --page: #f4f5f7;

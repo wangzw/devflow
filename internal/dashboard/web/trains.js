@@ -1114,14 +1114,14 @@ async function requestObserveJSON(url, expectedSchema, transport) {
     controllers.add(controller);
   }
   try {
-    const fetchImpl =
+    const fetchTransport =
       transport !== null && typeof transport === "object" && typeof transport.fetch === "function"
-        ? transport.fetch
+        ? transport
         : null;
-    if (fetchImpl === null) {
+    if (fetchTransport === null) {
       throw new Error(OBSERVE_REQUEST_FAILED_MESSAGE);
     }
-    const response = await fetchImpl(url, {
+    const response = await fetchTransport.fetch(url, {
       method: "GET",
       cache: "no-store",
       headers: { Accept: OBSERVE_ACCEPT },

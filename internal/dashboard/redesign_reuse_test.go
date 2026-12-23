@@ -16,6 +16,36 @@ func readSharedWebFile(t *testing.T, name string) string {
 	return string(data)
 }
 
+func cssRootDeclarations(t *testing.T, css, label string) map[string]string {
+	t.Helper()
+	root := strings.Index(css, ":root")
+	if root < 0 {
+		t.Fatalf("%s has no :root block", label)
+	}
+	openOffset := strings.Index(css[root:], "{")
+	if openOffset < 0 {
+		t.Fatalf("%s :root block has no opening brace", label)
+	}
+	open := root + openOffset
+	closeOffset := strings.Index(css[open:], "}")
+	if closeOffset < 0 {
+		t.Fatalf("%s :root block has no closing brace", label)
+	}
+	declarations := map[string]string{}
+	for _, part := range strings.Split(css[open+1:open+closeOffset], ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name, value, ok := strings.Cut(part, ":")
+		if !ok {
+			continue
+		}
+		declarations[strings.TrimSpace(name)] = strings.TrimSpace(value)
+	}
+	return declarations
+}
+
 // TestSharedReuse verifies the shared tokens, base CSS, time module and the
 // reusable trains data exports used by the redesigned Dashboard.
 func TestSharedReuse(t *testing.T) {
@@ -23,8 +53,32 @@ func TestSharedReuse(t *testing.T) {
 
 	t.Run("tokens and base css", func(t *testing.T) {
 		tokens := readSharedWebFile(t, "shared/tokens.css")
-		if !strings.Contains(tokens, "@media (prefers-color-scheme: dark)") {
+		const darkMedia = "@media (prefers-color-scheme: dark)"
+		darkIndex := strings.Index(tokens, darkMedia)
+		if darkIndex < 0 {
 			t.Error("tokens.css has no prefers-color-scheme dark media query")
+		} else {
+			lightRoot := cssRootDeclarations(t, tokens[:darkIndex], "light")
+			darkRoot := cssRootDeclarations(t, tokens[darkIndex:], "dark media")
+			stageColors := []struct {
+				name  string
+				light string
+				dark  string
+			}{
+				{"--stage-queued", "#a3adba", "#5b6573"},
+				{"--stage-in-progress", "#84b9f3", "#1757ac"},
+				{"--stage-in-review", "#257de0", "#338ced"},
+				{"--stage-ready", "#0f4a96", "#9dc8f7"},
+				{"--stage-done", "#008a17", "#0aac23"},
+			}
+			for _, tc := range stageColors {
+				if got := lightRoot[tc.name]; got != tc.light {
+					t.Errorf("light :root %s = %q, want %q", tc.name, got, tc.light)
+				}
+				if got := darkRoot[tc.name]; got != tc.dark {
+					t.Errorf("dark media :root %s = %q, want %q", tc.name, got, tc.dark)
+				}
+			}
 		}
 		for _, forbidden := range []string{"data-theme", "proto-bar", "prototype-config", "devflow.prototype"} {
 			if strings.Contains(tokens, forbidden) {
@@ -41,14 +95,6 @@ func TestSharedReuse(t *testing.T) {
 		for _, name := range requiredVars {
 			if !strings.Contains(tokens, name) {
 				t.Errorf("tokens.css missing variable %s", name)
-			}
-		}
-		for _, color := range []string{
-			"#a3adba", "#5b6573", "#84b9f3", "#1757ac", "#257de0", "#338ced",
-			"#0f4a96", "#9dc8f7", "#008a17", "#0aac23",
-		} {
-			if !strings.Contains(tokens, color) {
-				t.Errorf("tokens.css missing demo-validated stage color %s", color)
 			}
 		}
 
@@ -477,9 +523,11 @@ func TestSharedReuse(t *testing.T) {
 			const calls = [];
 			const controllers = new Set();
 			let activeControllers = -1;
+			let receiver = null;
 			const transport = {
 				controllers,
 				async fetch(input, init) {
+					receiver = this;
 					activeControllers = controllers.size;
 					calls.push({
 						url: input,
@@ -511,6 +559,7 @@ func TestSharedReuse(t *testing.T) {
 				trainSchema: train.kind === "ok" ? train.body.schema : "",
 				activeControllers,
 				remainingControllers: controllers.size,
+				receiverIsTransport: receiver === transport,
 			};
 		})()`)
 
@@ -542,6 +591,9 @@ func TestSharedReuse(t *testing.T) {
 		if success.ActiveControllers != 1 || success.RemainingControllers != 0 {
 			t.Errorf("controllers during/after request = %d/%d, want 1/0",
 				success.ActiveControllers, success.RemainingControllers)
+		}
+		if !success.ReceiverIsTransport {
+			t.Error("observe transport fetch was called without the transport receiver")
 		}
 		if success.FleetKind != "ok" || success.FleetSchema != "devflow.observe.fleet/v1" ||
 			success.ReportKind != "ok" || success.ReportSchema != "devflow.observe.report/v1" ||
@@ -716,6 +768,7 @@ type sharedReuseRequestSuccess struct {
 	TrainSchema          string                   `json:"trainSchema"`
 	ActiveControllers    int                      `json:"activeControllers"`
 	RemainingControllers int                      `json:"remainingControllers"`
+	ReceiverIsTransport  bool                     `json:"receiverIsTransport"`
 }
 
 type sharedReuseRequestErrors struct {
