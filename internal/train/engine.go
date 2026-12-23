@@ -64,19 +64,27 @@ func (s *Service) Start(ctx context.Context) error {
 		return fmt.Errorf("train: listing targets: %w", err)
 	}
 	workCtx, workCancel := context.WithCancel(ctx)
+	var recheckActors []*targetActor
 	s.mu.Lock()
 	oldCancel := s.workCancel
 	s.workCtx = workCtx
 	s.workCancel = workCancel
 	for _, row := range rows {
 		if row.Repo == repo && row.InvalidAt == nil {
-			s.ensureActorLocked(row.Target)
+			recheckActors = append(recheckActors, s.ensureActorLocked(row.Target))
 		}
 	}
 	exts := append([]backgroundService(nil), s.extensions...)
 	s.mu.Unlock()
 	if oldCancel != nil {
 		oldCancel()
+	}
+	for _, a := range recheckActors {
+		if err := a.recheckStartupCapacity(ctx); err != nil {
+			workCancel()
+			_ = s.stopActors(ctx)
+			return fmt.Errorf("train: checking capacity for target %s: %w", a.target, err)
+		}
 	}
 
 	startedExts := make([]backgroundService, 0, len(exts))

@@ -291,6 +291,7 @@ func (s *Service) submitWriteAttempt(ctx context.Context, req SubmitRequest, mod
 				return submitInsertError(tx, repo, req.Branch, err)
 			}
 			inserted = true
+			b.recheckCapacity = true
 			updated := facts.Target
 			updated.NextBase = req.Head
 			updated.Updated = now
@@ -360,6 +361,7 @@ func (s *Service) submitWriteAttempt(ctx context.Context, req SubmitRequest, mod
 			return submitInsertError(tx, repo, req.Branch, err)
 		}
 		inserted = true
+		b.recheckCapacity = true
 		updated := facts.Target
 		updated.NextBase = req.Head
 		updated.Updated = now

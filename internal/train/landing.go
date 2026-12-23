@@ -466,6 +466,9 @@ func completeLandingTx(ctx context.Context, s *Service, act actionRuntime, tx *g
 		if err := s.store.updateSegment(tx, seg); err != nil {
 			return err
 		}
+		if b != nil {
+			b.recheckCapacity = true
+		}
 		open, err := s.store.openSegments(tx, repo, targetName)
 		if err != nil {
 			return err

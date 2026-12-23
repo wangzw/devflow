@@ -398,6 +398,18 @@ func (a *targetActor) commitWithHooks(ctx context.Context, fn func(tx *gorm.DB, 
 			if err := fn(tx, batch); err != nil {
 				return err
 			}
+			if batch.recheckCapacity {
+				at := a.s.clockNow()
+				for i := len(batch.drafts) - 1; i >= 0; i-- {
+					if !batch.drafts[i].At.IsZero() {
+						at = batch.drafts[i].At
+						break
+					}
+				}
+				if err := a.s.recheckCapacityTx(tx, a.repo, a.target, batch, at); err != nil {
+					return err
+				}
+			}
 			var err error
 			events, cursor, err = a.s.store.appendEventsWithSession(tx, a.repo, a.target, batch.drafts, batch.actorSessionID)
 			return err

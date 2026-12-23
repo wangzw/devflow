@@ -118,6 +118,7 @@ func voidSegmentsTx(ctx context.Context, tx *gorm.DB, s *store, repo string, b *
 	startDrafts := 0
 	if b != nil {
 		startDrafts = len(b.drafts)
+		b.recheckCapacity = true
 	}
 	fail := func(err error) (voidOutcome, error) {
 		if b != nil && len(b.drafts) > startDrafts {
