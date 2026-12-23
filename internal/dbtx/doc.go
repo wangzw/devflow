@@ -13,6 +13,9 @@
 // wraps sql.ErrTxDone or the closed-rows error cancellation causes
 // ("sql: Rows are closed"), Write and Read return ctx.Err() instead. Other
 // errors from fn are returned unchanged even when the context has ended.
+// Read transactions run with SQLite's query_only enforcement: a write or
+// schema change made through the transaction is refused with SQLITE_READONLY
+// and reported as an internal error with that SQLite error as its cause.
 // SQLite statements run with a context whose Done is nil, so cancellation
 // takes effect at statement boundaries: a statement started after cancellation
 // does not run, and a running statement is not interrupted. A running statement

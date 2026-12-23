@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	lockTimeoutDetail = "Timed out waiting for the database write lock; nothing changed"
-	nestedDetail      = "Cannot start a transaction inside a transaction"
+	lockTimeoutDetail   = "Timed out waiting for the database write lock; nothing changed"
+	nestedDetail        = "Cannot start a transaction inside a transaction"
+	readOnlyWriteDetail = "Write refused inside a read-only transaction; nothing changed"
 )
 
 var (
@@ -83,15 +84,18 @@ func Write(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
 // Read runs fn in a read-only transaction on the pool handle db, whose snapshot
 // starts at fn's first query. It always rolls the transaction back.
 //
-// A write or schema change made through tx is rolled back and reported as
-// apperr.Internal with its cause. An error from fn is returned unchanged after
-// rolling back, except that when ctx has ended and the error's chain matches
-// sql.ErrTxDone or the closed-rows error cancellation causes
-// ("sql: Rows are closed"), Read returns ctx.Err() instead; other errors are
-// returned unchanged even when ctx has ended. A panic in fn rolls back and
-// continues the panic. Failures to
-// obtain a connection, to begin or to read the transaction's state return
-// apperr.Internal with the underlying cause. Passing a handle already inside a
+// A write or schema change made through tx is refused by SQLite with
+// SQLITE_READONLY and reported as apperr.Internal with the SQLite error as its
+// cause and a detail saying the write was refused and nothing changed. Any
+// write or schema change that still takes effect is rolled back and reported as
+// apperr.Internal with its cause. An error from fn not caused by a refused
+// write is returned unchanged after rolling back, except that when ctx has
+// ended and the error's chain matches sql.ErrTxDone or the closed-rows error
+// cancellation causes ("sql: Rows are closed"), Read returns ctx.Err() instead;
+// other errors are returned unchanged even when ctx has ended. A panic in fn
+// rolls back and continues the panic. Failures to obtain a connection, to
+// begin or to read the transaction's state return apperr.Internal with the
+// underlying cause. Passing a handle already inside a
 // transaction returns apperr.Internal without creating a savepoint; use the tx
 // that was passed in instead. A nil ctx is treated as context.Background().
 func Read(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
@@ -133,6 +137,9 @@ func runRead(conn *gorm.DB, ctx context.Context, fn func(tx *gorm.DB) error) err
 	tx.Statement.ConnPool = tracker
 	defer func() { tx.Statement.ConnPool = base }()
 	if fnErr := fn(tx); fnErr != nil {
+		if isReadOnly(fnErr) {
+			return apperr.Wrap(apperr.Internal, fnErr, "%s", readOnlyWriteDetail)
+		}
 		return normalizeCancellation(ctx, fnErr)
 	}
 	tx.Statement.ConnPool = pool
@@ -366,6 +373,20 @@ func isBusy(err error) bool {
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked")
+}
+
+func isReadOnly(err error) bool {
+	if err == nil {
+		return false
+	}
+	var coded interface{ Code() int }
+	if errors.As(err, &coded) {
+		if coded.Code()&0xff == 8 { // SQLITE_READONLY
+			return true
+		}
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "SQLITE_READONLY") || strings.Contains(msg, "readonly database")
 }
 
 type failingConnector struct{ err error }

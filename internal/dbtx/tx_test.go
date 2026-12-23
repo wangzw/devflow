@@ -261,9 +261,11 @@ func TestReadPanicRollsBackAndReleasesConnection(t *testing.T) {
 	recovered := func() (value any) {
 		defer func() { value = recover() }()
 		_ = dbtx.Read(ctx, db, func(tx *gorm.DB) error {
-			if err := tx.Exec("DELETE FROM notes").Error; err != nil {
+			var body string
+			if err := tx.Raw("SELECT body FROM notes WHERE id = 1").Scan(&body).Error; err != nil {
 				return err
 			}
+			_ = tx.Exec("DELETE FROM notes").Error
 			panic("read boom")
 		})
 		return nil
