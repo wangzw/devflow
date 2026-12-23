@@ -87,6 +87,7 @@ func voidColumnsDecodePayload(t *testing.T, raw string) map[string]any {
 	return payload
 }
 
+// TestVoidColumnsPrimitiveCascade checks cascading voids write matching reason, detail and time columns and repeat voids do not change them.
 func TestVoidColumnsPrimitiveCascade(t *testing.T) {
 	db := newStoreTestDB(t)
 	st := newStore(db)
@@ -148,6 +149,7 @@ func TestVoidColumnsPrimitiveCascade(t *testing.T) {
 	}
 }
 
+// TestVoidColumnsPrimitiveAutomaticPath checks automatic voids write empty detail and target reason to segment columns.
 func TestVoidColumnsPrimitiveAutomaticPath(t *testing.T) {
 	db := newStoreTestDB(t)
 	st := newStore(db)
@@ -192,6 +194,7 @@ func mustVoidColumnsEventPayload(t *testing.T, db *gorm.DB, eventID int64) strin
 	return row.Payload
 }
 
+// TestVoidColumnsCancelCascade checks cancel cascades write void columns and matching payloads for every voided segment.
 func TestVoidColumnsCancelCascade(t *testing.T) {
 	env := wi1NewEnv(t, nil)
 	env.start()
@@ -238,6 +241,7 @@ func TestVoidColumnsCancelCascade(t *testing.T) {
 	}
 }
 
+// TestVoidColumnsUrgentInsert checks urgent insertion voids subsequent segments with urgent_insert reason and detail columns.
 func TestVoidColumnsUrgentInsert(t *testing.T) {
 	base := submitTestSHA('1')
 	seg1 := submitTestSHA('2')
@@ -295,6 +299,7 @@ func TestVoidColumnsUrgentInsert(t *testing.T) {
 	}
 }
 
+// TestVoidColumnsFailureTimeout checks failure timeout voids write timeout reason with empty detail.
 func TestVoidColumnsFailureTimeout(t *testing.T) {
 	env := newTickTestEnv(t)
 	now := tickTestBase
@@ -328,6 +333,7 @@ func TestVoidColumnsFailureTimeout(t *testing.T) {
 	}
 }
 
+// TestVoidColumnsTickTargetMissing checks a tick with a missing target voids segments with target_missing columns that stay stable.
 func TestVoidColumnsTickTargetMissing(t *testing.T) {
 	env := newTickTestEnv(t)
 	env.seedBaselineTarget("main", "head-0", tickTestBase.Add(-time.Hour))
@@ -362,6 +368,7 @@ func TestVoidColumnsTickTargetMissing(t *testing.T) {
 	}
 }
 
+// TestVoidColumnsTickTargetExternalChange checks external target changes void segments with target_changed columns that stay stable.
 func TestVoidColumnsTickTargetExternalChange(t *testing.T) {
 	env := newTickTestEnv(t)
 	env.seedBaselineTarget("main", "head-0", tickTestBase.Add(-time.Hour))
@@ -406,6 +413,7 @@ func TestVoidColumnsTickTargetExternalChange(t *testing.T) {
 	}
 }
 
+// TestVoidColumnsTickBranchChange checks branch content changes void affected segments with branch_changed and superseded columns.
 func TestVoidColumnsTickBranchChange(t *testing.T) {
 	env := newTickTestEnv(t)
 	env.seedBaselineTarget("main", "head-0", tickTestBase.Add(-time.Hour))
