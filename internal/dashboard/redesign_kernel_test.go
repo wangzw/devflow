@@ -3212,7 +3212,22 @@ const redesignKernelHeaderChecksJS = `
     const labels = Array.from(select.options).map((option) => option.textContent);
     const maxWidth = Math.max(...labels.map((label) => context.measureText(label).width));
     const appearance = style.appearance || style.webkitAppearance || "";
-    const allowance = appearance === "none" ? 4 : 28;
+    let allowance = 28;
+    if (appearance === "none") {
+      const paddingLeft = parseFloat(style.paddingLeft) || 0;
+      const paddingRight = parseFloat(style.paddingRight) || 0;
+      const borderRight = parseFloat(style.borderRightWidth) || 0;
+      const arrow = select.parentElement ? getComputedStyle(select.parentElement, "::after") : null;
+      const arrowShown = Boolean(arrow && arrow.content !== "none" && arrow.content !== "normal" &&
+        arrow.display !== "none");
+      const arrowWidth = arrowShown
+        ? (parseFloat(arrow.width) || 0) + (parseFloat(arrow.borderLeftWidth) || 0) +
+          (parseFloat(arrow.borderRightWidth) || 0)
+        : 0;
+      const arrowRight = arrowShown ? parseFloat(arrow.right) || 0 : 0;
+      const arrowOverhang = Math.max(0, arrowWidth + arrowRight - (borderRight + paddingRight));
+      allowance = paddingLeft + paddingRight + arrowOverhang;
+    }
     return { maxWidth, allowance, textWidth: context.measureText(labels[0]).width };
   };
   const emptyHeaderViews = ["now", "work", "audit", "stats"].map((key) => ({

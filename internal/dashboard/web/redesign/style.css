@@ -398,6 +398,11 @@ main {
     position: relative;
   }
 
+  .projects:has(.project-select) {
+    flex: 1 1 auto;
+    max-width: 200px;
+  }
+
   .projects:has(.project-select)::after {
     content: "";
     position: absolute;
@@ -413,6 +418,7 @@ main {
   }
 
   .project-select {
+    flex: 1 1 auto;
     appearance: none;
     -webkit-appearance: none;
   }
@@ -503,6 +509,10 @@ main {
   }
 
   .project-select {
+    max-width: 220px;
+  }
+
+  .projects:has(.project-select) {
     max-width: 220px;
   }
 
@@ -612,6 +622,10 @@ main {
     flex: 1 1 auto;
     gap: 1px;
     min-width: 0;
+    max-width: 260px;
+  }
+
+  .projects:has(.project-select) {
     max-width: 260px;
   }
 
