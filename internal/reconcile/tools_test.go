@@ -32,6 +32,7 @@ import (
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 type toolsResolveCall struct {
@@ -1370,6 +1371,7 @@ func TestToolsModuleDeclarationAndInit(t *testing.T) {
 		(*session.Service)(nil),
 		(*ledger.Service)(nil),
 		(*notify.Service)(nil),
+		(*train.TargetUnavailableReader)(nil),
 		(*speedlog.Logger)(nil),
 	}
 	var gotTokens []any
