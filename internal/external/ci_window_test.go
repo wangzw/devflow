@@ -11,6 +11,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 )
 
@@ -910,4 +911,160 @@ func TestCIHistoryWindowClassification(t *testing.T) {
 			t.Errorf("dedupeCIRuns = %+v, want %+v", got, want)
 		}
 	})
+}
+
+func TestCIHistoryWindowBaselineCatchup2500(t *testing.T) {
+	t.Parallel()
+
+	baseline := ciAt(0)
+	since := baseline.Add(-ciBaselineSpan)
+	h := newCIHistoryFlowHarness(t, baseline, nil)
+	mid1 := since.Add(baseline.Sub(since) / 2)
+	mid2 := mid1.Add(baseline.Sub(mid1) / 2)
+
+	var runs []fakegithub.WorkflowRun
+	id := int64(1)
+	addOld := func(count int, start time.Time) {
+		for i := 0; i < count; i++ {
+			created := start.Add(time.Duration(i+1) * time.Second)
+			commit := fmt.Sprintf("c%04d", id)
+			runs = append(runs, ciFakeRun(id, "CI", "main", commit, "completed", "success", 1,
+				created, created.Add(time.Second), created.Add(2*time.Second), ciRunURL(h.project, id)))
+			id++
+		}
+	}
+	addOld(900, since)
+	addOld(900, mid1)
+	addOld(700, mid2)
+	r1 := ciFakeRun(3001, "build", "main", "cLatest", "in_progress", "", 1,
+		baseline.Add(-24*time.Hour), baseline.Add(-24*time.Hour+time.Second), baseline.Add(-24*time.Hour+time.Second),
+		ciRunURL(h.project, 3001))
+	r2 := ciFakeRun(3002, "e2e", "main", "cLatest", "in_progress", "", 1,
+		baseline.Add(-24*time.Hour+5*time.Second), baseline.Add(-24*time.Hour+6*time.Second), baseline.Add(-24*time.Hour+6*time.Second),
+		ciRunURL(h.project, 3002))
+	runs = append(runs, r1, r2)
+	h.gh.SetWorkflowRuns(h.project, runs...)
+
+	// Round 1: the startup snapshot judgement uses the latest conclusive round,
+	// which predates R1 and R2, then deletes ci.recheck; the full created range
+	// has more than 1000 runs, so its endpoint shrinks to mid1.
+	h.mustRun()
+	ciAssertChanges(t, h.m, nil)
+	_, keys := loadCIHistoryRow(t, h.m.db, h.id)
+	if _, ok := keys[ciRecheckKey]; ok {
+		t.Errorf("ci.recheck was not deleted after round 1: %v", keys)
+	}
+	if keys[ciSinceKey] != timeText(since) || keys[ciWindowKey] != timeText(mid1) {
+		t.Fatalf("positions after round 1 = %v, want since %q window %q", keys, timeText(since), timeText(mid1))
+	}
+
+	// Round 2 reads the first 900-run interval and advances since to mid1.
+	h.mustRun()
+	ciAssertChanges(t, h.m, nil)
+	_, keys = loadCIHistoryRow(t, h.m.db, h.id)
+	if keys[ciSinceKey] != timeText(mid1) {
+		t.Fatalf("since after round 2 = %q, want %q", keys[ciSinceKey], timeText(mid1))
+	}
+	if _, ok := keys[ciWindowKey]; ok {
+		t.Errorf("ci.window after round 2 = %q, want absent", keys[ciWindowKey])
+	}
+	if got := countCIHistoryRows(t, h.m.db, h.id)["external_ci_attempts"]; got != 900 {
+		t.Errorf("attempts after round 2 = %d, want 900", got)
+	}
+
+	// R2 fails between round 2 and round 4.
+	h.setRun(ciFakeRun(3002, "e2e", "main", "cLatest", "completed", "failure", 1,
+		baseline.Add(-24*time.Hour+5*time.Second), baseline.Add(-24*time.Hour+6*time.Second), baseline.Add(10*time.Second),
+		ciRunURL(h.project, 3002), ciFakeJob("unit", "completed", "failure", baseline.Add(10*time.Second))))
+
+	// Round 3 fails while listing; nothing is written and nothing changes.
+	before := dbtest.Dump(t, h.m.db)
+	h.gh.Fail(fakegithub.Fault{Kind: "server-error", Path: "/repos/example/app/actions/runs"})
+	if err := h.run(); err == nil {
+		t.Fatal("round 3 succeeded while the run list was failing")
+	}
+	h.gh.Fail(fakegithub.Fault{})
+	if after := dbtest.Dump(t, h.m.db); after != before {
+		t.Errorf("failed round 3 changed the database\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	ciAssertChanges(t, h.m, nil)
+
+	// Round 4 continues from the round-2 position and shrinks [mid1, baseline]
+	// to mid2.
+	h.mustRun()
+	_, keys = loadCIHistoryRow(t, h.m.db, h.id)
+	if keys[ciSinceKey] != timeText(mid1) || keys[ciWindowKey] != timeText(mid2) {
+		t.Fatalf("positions after round 4 = %v, want since %q window %q", keys, timeText(mid1), timeText(mid2))
+	}
+
+	// Round 5 reads the second 900-run interval.
+	h.mustRun()
+	ciAssertChanges(t, h.m, nil)
+	_, keys = loadCIHistoryRow(t, h.m.db, h.id)
+	if keys[ciSinceKey] != timeText(mid2) {
+		t.Fatalf("since after round 5 = %q, want %q", keys[ciSinceKey], timeText(mid2))
+	}
+	if got := countCIHistoryRows(t, h.m.db, h.id)["external_ci_attempts"]; got != 1800 {
+		t.Errorf("attempts after round 5 = %d, want 1800", got)
+	}
+
+	// Round 6 lists R1 and R2: R2 has already failed and emits failed; R1 is
+	// still in progress and enters the tracked table.
+	h.mustRun()
+	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFailed, baseline.Add(10*time.Second), TargetCIFailedData{
+			Commit: "cLatest", Failed: []string{"unit"}, URL: ciRunURL(h.project, 3002),
+		}),
+	})
+	tracked := ciCarriedTracked(t, h.m, h.id)
+	if len(tracked) != 1 || tracked[0].Run != 3001 || tracked[0].Commit != "cLatest" {
+		t.Errorf("tracked after round 6 = %+v, want R1 only", tracked)
+	}
+	if got := countCIHistoryRows(t, h.m.db, h.id)["external_ci_attempts"]; got != 2501 {
+		t.Errorf("attempts after round 6 = %d, want 2501", got)
+	}
+
+	// R1 ends after round 6; the tracked read produces the finished change and
+	// removes the tracked row.
+	h.advanceTo(baseline.Add(21 * time.Second))
+	h.setRun(ciFakeRun(3001, "build", "main", "cLatest", "completed", "success", 1,
+		baseline.Add(-24*time.Hour), baseline.Add(-24*time.Hour+time.Second), baseline.Add(20*time.Second),
+		ciRunURL(h.project, 3001), ciFakeJob("build", "completed", "success", baseline.Add(20*time.Second))))
+	h.mustRun()
+	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFailed, baseline.Add(10*time.Second), TargetCIFailedData{
+			Commit: "cLatest", Failed: []string{"unit"}, URL: ciRunURL(h.project, 3002),
+		}),
+		ciWant(ChangeTargetCIFinished, baseline.Add(20*time.Second), TargetCIFinishedData{
+			Commit: "cLatest", Attempt: 1, StartedAt: baseline.Add(-24*time.Hour + time.Second), FinishedAt: baseline.Add(20 * time.Second),
+		}),
+	})
+	if tracked := ciCarriedTracked(t, h.m, h.id); len(tracked) != 0 {
+		t.Errorf("tracked after R1 ended = %+v, want none", tracked)
+	}
+	if got := countCIHistoryRows(t, h.m.db, h.id)["external_ci_attempts"]; got != 2502 {
+		t.Errorf("attempts after R1 ended = %d, want 2502", got)
+	}
+
+	// Older runs produced no changes, and no list request carried status or
+	// head_sha filters.
+	changes := h.changes()
+	if len(changes) != 2 {
+		t.Errorf("changes = %v, want failed and finished only", ciChangeKinds(changes))
+	}
+	for _, request := range h.gh.Requests() {
+		if request.Path != "/repos/example/app/actions/runs" {
+			continue
+		}
+		values, err := url.ParseQuery(request.Query)
+		if err != nil {
+			t.Fatalf("parse list query %q: %v", request.Query, err)
+		}
+		if _, ok := values["status"]; ok {
+			t.Errorf("list query has status: %v", values)
+		}
+		if _, ok := values["head_sha"]; ok {
+			t.Errorf("list query has head_sha: %v", values)
+		}
+	}
 }

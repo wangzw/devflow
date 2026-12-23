@@ -454,15 +454,15 @@ func TestCIHistoryFoldStep5Budget(t *testing.T) {
 		baseline, since := ciHistoryBaselineTimes()
 		h := newCIHistoryHarness(t, baseline, since)
 		base := ciAt(0)
-		for attempt := 1; attempt <= 24; attempt++ {
+		for attempt := 1; attempt <= 29; attempt++ {
 			at := base.Add(time.Duration(attempt) * time.Second)
 			h.gh.SetRunAttempt(h.project, 100, attempt,
 				ciFakeRun(100, "CI", "main", "cBig", "completed", "success", attempt,
 					ciAt(0), at, at.Add(time.Second), ciRunURL(h.project, 100)))
 		}
-		failedAt := base.Add(30 * time.Second)
-		h.setRun(ciFakeRun(100, "CI", "main", "cBig", "completed", "failure", 25,
-			ciAt(0), base.Add(25*time.Second), failedAt, ciRunURL(h.project, 100),
+		failedAt := base.Add(31 * time.Second)
+		h.setRun(ciFakeRun(100, "CI", "main", "cBig", "completed", "failure", 30,
+			ciAt(0), base.Add(30*time.Second), failedAt, ciRunURL(h.project, 100),
 			ciFakeJob("unit", "completed", "failure", failedAt)))
 		second := ciFoldRun(101, "cOther", "CI", 1, "completed", "failure",
 			ciAt(40), ciAt(41), ciAt(42), ciFoldJob("unit", "completed", "failure", ciAt(42)))
@@ -470,7 +470,7 @@ func TestCIHistoryFoldStep5Budget(t *testing.T) {
 			ciAt(40), ciAt(41), ciAt(42), second.URL, ciFakeJob("unit", "completed", "failure", ciAt(42))))
 
 		pending := []ciRun{
-			ciFoldRun(100, "cBig", "CI", 25, "completed", "failure", ciAt(0), base.Add(25*time.Second), failedAt),
+			ciFoldRun(100, "cBig", "CI", 30, "completed", "failure", ciAt(0), base.Add(30*time.Second), failedAt),
 			second,
 		}
 		in := ciHistoryRoundInput(t, h.m, h.id)
@@ -489,8 +489,8 @@ func TestCIHistoryFoldStep5Budget(t *testing.T) {
 		if _, ok := result.Consumed[101]; ok {
 			t.Error("run 101 was started after the request limit")
 		}
-		if len(result.Attempts) != 25 {
-			t.Errorf("attempts = %d, want 25", len(result.Attempts))
+		if len(result.Attempts) != 30 {
+			t.Errorf("attempts = %d, want 30", len(result.Attempts))
 		}
 	})
 

@@ -1,6 +1,7 @@
 package external
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log/slog"
@@ -70,6 +71,17 @@ func inspectCIBaseline(p positions) ciBaselineInfo {
 		info.HasWindow = true
 	}
 	return info
+}
+
+type ciBaselineWarnedKey struct{}
+
+func withCIBaselineWarned(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ciBaselineWarnedKey{}, true)
+}
+
+func ciBaselineWarned(ctx context.Context) bool {
+	warned, _ := ctx.Value(ciBaselineWarnedKey{}).(bool)
+	return warned
 }
 
 func warnCIBaseline(logger *slog.Logger, project string, info ciBaselineInfo) {
