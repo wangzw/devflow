@@ -1984,9 +1984,9 @@ func TestModuleShelvingStartupHourlyIdleAndStop(t *testing.T) {
 	}
 }
 
-// TestShelvedRetrySuccessDeletesRowsInOrder checks shelved rows retry in
-// source and sequence order, each success deletes its row, and positions stay
-// unchanged.
+// TestShelvedRetrySuccessDeletesRowsInOrder checks shelved rows with the same
+// first failure time retry in source and sequence order, each success deletes
+// its row, and positions stay unchanged.
 func TestShelvedRetrySuccessDeletesRowsInOrder(t *testing.T) {
 	t.Parallel()
 	e := newProcessorEnv(t)
@@ -2014,9 +2014,9 @@ func TestShelvedRetrySuccessDeletesRowsInOrder(t *testing.T) {
 	})
 	got := h.recorded()
 	wantCalls := []processorCall{
-		{stream: streamExternal, seq: 2, at: base.Add(-2 * time.Minute)},
 		{stream: streamLedger, seq: 3, at: base.Add(-3 * time.Minute)},
 		{stream: streamLedger, seq: 9, at: base.Add(-time.Minute)},
+		{stream: streamExternal, seq: 2, at: base.Add(-2 * time.Minute)},
 	}
 	if !slices.Equal(got, wantCalls) {
 		t.Fatalf("retried changes = %+v, want %+v", got, wantCalls)
@@ -2026,6 +2026,49 @@ func TestShelvedRetrySuccessDeletesRowsInOrder(t *testing.T) {
 	if notices := processorNotices(t, e.db); len(notices) != 0 {
 		t.Fatalf("notifications = %+v, want none", notices)
 	}
+}
+
+// TestShelvedRetryOrdersByFirstFailureAcrossSources checks retries are ordered
+// by first failure time across sources before source and sequence break ties.
+func TestShelvedRetryOrdersByFirstFailureAcrossSources(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	e.ext.putChange(external.Change{Seq: 1, ProjectID: 1, At: base.Add(-4 * time.Minute), Kind: external.ChangeTargetMoved})
+	e.ext.putChange(external.Change{Seq: 2, ProjectID: 1, At: base.Add(-3 * time.Minute), Kind: external.ChangeTargetMoved})
+	e.led.putChange(ledger.Change{Seq: 1, At: base.Add(-2 * time.Minute), Kind: ledger.ChangeItemUpdated})
+	e.led.putChange(ledger.Change{Seq: 2, At: base.Add(-time.Minute), Kind: ledger.ChangeItemUpdated})
+	e.setPosition(t, streamExternal, 2)
+	e.setPosition(t, streamLedger, 2)
+	first := base.Add(-time.Hour)
+	seed := []ShelvedChange{
+		{Project: 1, Source: streamExternal, Seq: 1, Attempts: 1, LastError: "old one", FirstFailedAt: first.Add(2 * time.Minute), LastFailedAt: first},
+		{Project: 1, Source: streamLedger, Seq: 1, Attempts: 1, LastError: "old one", FirstFailedAt: first, LastFailedAt: first},
+		{Project: 1, Source: streamExternal, Seq: 2, Attempts: 1, LastError: "old two", FirstFailedAt: first.Add(time.Minute), LastFailedAt: first},
+		{Project: 1, Source: streamLedger, Seq: 2, Attempts: 1, LastError: "old two", FirstFailedAt: first.Add(3 * time.Minute), LastFailedAt: first},
+	}
+	for _, row := range seed {
+		seedProcessorShelved(t, e.db, row)
+	}
+
+	h := newTestHandler()
+	m := e.newModule(e.clock)
+	e.start(m, h)
+	waitProcessorFor(t, "all shelved rows retried in first failure order", func() bool {
+		return len(h.recorded()) == 4 && len(processorShelvedRows(t, e.db)) == 0 && m.Idle()
+	})
+	got := h.recorded()
+	wantCalls := []processorCall{
+		{stream: streamLedger, seq: 1, at: base.Add(-2 * time.Minute)},
+		{stream: streamExternal, seq: 2, at: base.Add(-3 * time.Minute)},
+		{stream: streamExternal, seq: 1, at: base.Add(-4 * time.Minute)},
+		{stream: streamLedger, seq: 2, at: base.Add(-time.Minute)},
+	}
+	if !slices.Equal(got, wantCalls) {
+		t.Fatalf("retried changes = %+v, want %+v", got, wantCalls)
+	}
+	e.requirePosition(t, streamExternal, 2)
+	e.requirePosition(t, streamLedger, 2)
 }
 
 // TestShelvedRetrySuccessSavesNotification checks a successful retry uses the
