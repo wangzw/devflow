@@ -622,14 +622,11 @@ export function createController(options = {}) {
       // Fallback values mirror the breakpoints in style.css.
       if (width <= 520) {
         fontSize = 12;
-        paddingX = 0;
+        paddingX = 8;
       } else if (width <= 760) {
         fontSize = 12;
-        paddingX = 8;
-      } else if (width <= 900) {
-        fontSize = 12;
-        paddingX = 8;
-      } else if (width <= 1100) {
+        paddingX = 10;
+      } else if (width <= 1200) {
         fontSize = 12;
         paddingX = 14;
       } else {
@@ -648,7 +645,7 @@ export function createController(options = {}) {
 
   let measurementCanvas = null;
 
-  function measureProjectLabel(text, fontSize, fontFamily) {
+  function measureProjectLabel(text, fontSize, fontFamily, fontWeight) {
     const value = String(text);
     if (!measurementCanvas && doc && typeof doc.createElement === "function") {
       measurementCanvas = doc.createElement("canvas");
@@ -657,13 +654,65 @@ export function createController(options = {}) {
       ? measurementCanvas.getContext("2d")
       : null;
     if (context) {
-      context.font = `${fontSize}px ${fontFamily}`;
+      context.font = `${fontWeight || 400} ${fontSize}px ${fontFamily}`;
       const measured = context.measureText(value).width;
       if (Number.isFinite(measured)) {
         return measured;
       }
     }
     return value.length * fontSize * 0.62;
+  }
+
+  // Measure a hidden link probe inside the real project container so the
+  // decision always uses the stylesheet's current breakpoint, padding and
+  // current-page weight even while the container shows a select.
+  function measureProjectLinks(projects, selected) {
+    const container = doc.getElementById("projects");
+    if (!container || !doc || typeof doc.createElement !== "function" ||
+        typeof container.appendChild !== "function" ||
+        typeof win.getComputedStyle !== "function") {
+      return null;
+    }
+    const probe = doc.createElement("span");
+    probe.className = "nav-link nav-link-probe";
+    probe.setAttribute("aria-hidden", "true");
+    container.appendChild(probe);
+    try {
+      let gap = 2;
+      const containerStyle = win.getComputedStyle(container);
+      const parsedGap = parseFloat(containerStyle.columnGap || containerStyle.gap || "");
+      if (Number.isFinite(parsedGap)) {
+        gap = parsedGap;
+      }
+      const labels = [{ text: t("All projects"), active: selected === "" }];
+      for (const project of projects) {
+        labels.push({ text: project, active: selected === project });
+      }
+      let needed = gap * Math.max(0, labels.length - 1);
+      for (const label of labels) {
+        probe.textContent = label.text;
+        if (label.active) {
+          probe.setAttribute("aria-current", "page");
+        } else {
+          probe.removeAttribute("aria-current");
+        }
+        const rect = typeof probe.getBoundingClientRect === "function"
+          ? probe.getBoundingClientRect()
+          : null;
+        const width = rect && Number.isFinite(rect.width) ? rect.width : NaN;
+        if (!Number.isFinite(width) || width <= 0) {
+          return null;
+        }
+        needed += width;
+      }
+      return needed;
+    } finally {
+      if (probe.parentNode === container) {
+        container.removeChild(probe);
+      } else if (typeof probe.remove === "function") {
+        probe.remove();
+      }
+    }
   }
 
   function projectNavAvailableWidth() {
@@ -711,17 +760,22 @@ export function createController(options = {}) {
     if (!Number.isFinite(width)) {
       return false;
     }
-    const metrics = projectNavMetrics();
-    const labels = [t("All projects")];
-    for (const project of projects) {
-      labels.push(project);
-    }
-    let needed = metrics.gap * Math.max(0, labels.length - 1);
-    for (const label of labels) {
-      needed += measureProjectLabel(label, metrics.fontSize, metrics.fontFamily) + metrics.paddingX + 2;
+    let needed = measureProjectLinks(projects, selected);
+    if (needed === null) {
+      const metrics = projectNavMetrics();
+      const labels = [{ text: t("All projects"), active: selected === "" }];
+      for (const project of projects) {
+        labels.push({ text: project, active: selected === project });
+      }
+      needed = metrics.gap * Math.max(0, labels.length - 1);
+      for (const label of labels) {
+        needed += measureProjectLabel(
+          label.text, metrics.fontSize, metrics.fontFamily, label.active ? 600 : 400,
+        ) + metrics.paddingX + 2;
+      }
     }
     const measured = projectNavAvailableWidth();
-    const fallback = Math.max(0, width - (width <= 900 ? 340 : width <= 1100 ? 560 : 700));
+    const fallback = Math.max(0, width - (width <= 900 ? 340 : width <= 1200 ? 560 : 700));
     const budget = measured !== null ? measured : fallback;
     return needed > budget;
   }

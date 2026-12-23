@@ -1884,13 +1884,13 @@ func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []
 			const projectOnly = document.querySelector("#projects .project-only");
 			const projectType = projectSelect ? "select" : projectOnly ? "label" : projectLink ? "link" : "none";
 			const projectNode = projectSelect || projectOnly || projectLink;
-			const statusTimeParent = statusTime.parentElement;
 			const statusTimeStyle = getComputedStyle(statusTime);
-			const statusLineStyle = statusTimeParent ? getComputedStyle(statusTimeParent) : null;
-			const statusTimeClipped = Boolean(statusLineStyle && (
-				(statusLineStyle.clipPath && statusLineStyle.clipPath !== "none") ||
-				(statusLineStyle.position === "absolute" && statusLineStyle.overflow === "hidden" &&
-					parseFloat(statusLineStyle.width) <= 1)));
+			const statusTimeOwnClipped = Boolean(
+				(statusTimeStyle.clipPath && statusTimeStyle.clipPath !== "none") ||
+				(statusTimeStyle.position === "absolute" && statusTimeStyle.overflow === "hidden" &&
+					parseFloat(statusTimeStyle.width) <= 1) ||
+				statusTimeStyle.display === "none" || statusTimeStyle.visibility === "hidden");
+			const statusTimeClipped = statusTimeOwnClipped || clippedByAncestor(statusTime) !== "";
 			const statusTimeRect = statusTime.getBoundingClientRect();
 			const statusTimeVisible = !statusTimeClipped && statusTimeStyle.display !== "none" &&
 				statusTimeRect.width > 0 && statusTimeRect.height > 0 &&
@@ -1999,7 +1999,7 @@ func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []
 func TestRedesignUIHeaderLayout(t *testing.T) {
 	t.Parallel()
 	ctx := openRedesignModulePage(t, "UTC")
-	assertRedesignRealHeaderLayout(t, ctx, []int{360, 400, 520, 820, 1100, 1440})
+	assertRedesignRealHeaderLayout(t, ctx, []int{360, 400, 520, 521, 760, 820, 1100, 1101, 1150, 1200, 1440})
 }
 
 // TestRedesignUIHeaderScrollOffset verifies anchors and the skip link leave
