@@ -425,10 +425,11 @@ func TestObservabilityBlockedByPriority(t *testing.T) {
 			observeViewsString(t, first, "phase") != "blocked" {
 			t.Errorf("observe l2: protected first segment = %v, want passed/blocked", first)
 		}
-		observabilityRequireBlocker(t, first, "protected segment", "branch_protected", "branch-protected")
+		const protectedDetail = "Cannot update protected ref"
+		observabilityRequireBlocker(t, first, "protected segment", "branch_protected", protectedDetail)
 		_, detail := observabilityBlocker(t, first)
-		if detail == nil || !strings.Contains(strings.ToLower(*detail), "protect") {
-			t.Errorf("observe l2: protected blocker detail = %v, want protection detail", detail)
+		if detail == nil || *detail != protectedDetail {
+			t.Errorf("observe l2: protected blocker detail = %v, want %q", detail, protectedDetail)
 		}
 		second = observabilitySegment(t, view, secondID)
 		observabilityRequireBlocker(t, second, "second predecessor segment", "predecessor_not_landed",
@@ -437,7 +438,10 @@ func TestObservabilityBlockedByPriority(t *testing.T) {
 		observabilityPause(t, f, f.A.Name, observeL2TargetMain, "maintenance")
 		view, _ = observabilityTrainView(t, f, f.A.Name, observeL2TargetMain)
 		first = observabilitySegment(t, view, firstID)
-		observabilityRequireBlocker(t, first, "paused protected segment", "branch_protected", "branch-protected")
+		observabilityRequireBlocker(t, first, "paused protected segment", "branch_protected", protectedDetail)
+		if _, detail := observabilityBlocker(t, first); detail == nil || *detail != protectedDetail {
+			t.Errorf("observe l2: paused protected blocker detail = %v, want %q", detail, protectedDetail)
+		}
 		second = observabilitySegment(t, view, secondID)
 		if observeViewsString(t, second, "state") != "passed" {
 			t.Errorf("observe l2: paused second segment state = %v, want passed", second["state"])
