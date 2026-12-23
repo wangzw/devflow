@@ -1459,7 +1459,7 @@ func TestRegisterCIBaseline(t *testing.T) {
 		t.Fatalf("comment positions after registration = %q/%q, want set", wantCommentsSince, wantCommentsBaseline)
 	}
 
-	if err := f.DB.Exec(
+	if err = f.DB.Exec(
 		`INSERT INTO external_issue_comments (project_id, comment_id, issue, created_at, seq)
 		 VALUES (?, 77, 7, ?, 1)`, first.ID, timeText(first.RegisteredAt),
 	).Error; err != nil {
@@ -1473,7 +1473,7 @@ func TestRegisterCIBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode positions: %v", err)
 	}
-	if err := f.DB.Exec(
+	if err = f.DB.Exec(
 		`UPDATE external_positions SET positions = ? WHERE project_id = ? AND source = ?`,
 		encoded, first.ID, string(SourceGitHub),
 	).Error; err != nil {

@@ -115,7 +115,7 @@ func TestExternalCIWriteBaseline(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode old positions: %v", err)
 		}
-		if err := m.db.Exec(
+		if err = m.db.Exec(
 			`INSERT INTO external_positions
 				(project_id, source, read_at, failures, first_failure_at, positions, target_head, ci_failing, ci_failing_since)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -125,7 +125,7 @@ func TestExternalCIWriteBaseline(t *testing.T) {
 			t.Fatalf("insert github position: %v", err)
 		}
 		at := t2.Add(456 * time.Millisecond)
-		if err := dbtx.Write(t.Context(), m.db, func(tx *gorm.DB) error {
+		if err = dbtx.Write(t.Context(), m.db, func(tx *gorm.DB) error {
 			return writeCIBaseline(tx, id, at)
 		}); err != nil {
 			t.Fatalf("writeCIBaseline: %v", err)
@@ -275,28 +275,28 @@ func readCIHistoryIndexes(t *testing.T, db *gorm.DB, table string) map[string]ci
 	}
 	indexes := make(map[string]ciHistoryIndex, len(listed))
 	for _, index := range listed {
-		info, err := db.Raw(fmt.Sprintf(`PRAGMA index_info('%s')`, index.name)).Rows()
-		if err != nil {
-			t.Fatalf("index_info(%s): %v", index.name, err)
-		}
-		var columns []string
-		for info.Next() {
-			var (
-				seqno, cid int
-				column     string
-			)
-			if err := info.Scan(&seqno, &cid, &column); err != nil {
-				_ = info.Close()
-				t.Fatalf("scan index_info(%s): %v", index.name, err)
+		func() {
+			info, err := db.Raw(fmt.Sprintf(`PRAGMA index_info('%s')`, index.name)).Rows()
+			if err != nil {
+				t.Fatalf("index_info(%s): %v", index.name, err)
 			}
-			columns = append(columns, column)
-		}
-		if err := info.Err(); err != nil {
-			_ = info.Close()
-			t.Fatalf("read index_info(%s): %v", index.name, err)
-		}
-		_ = info.Close()
-		indexes[index.name] = ciHistoryIndex{Columns: columns, Unique: index.unique}
+			defer func() { _ = info.Close() }()
+			var columns []string
+			for info.Next() {
+				var (
+					seqno, cid int
+					column     string
+				)
+				if err := info.Scan(&seqno, &cid, &column); err != nil {
+					t.Fatalf("scan index_info(%s): %v", index.name, err)
+				}
+				columns = append(columns, column)
+			}
+			if err := info.Err(); err != nil {
+				t.Fatalf("read index_info(%s): %v", index.name, err)
+			}
+			indexes[index.name] = ciHistoryIndex{Columns: columns, Unique: index.unique}
+		}()
 	}
 	return indexes
 }
@@ -921,7 +921,7 @@ func TestExternalCIUpgradeSeed(t *testing.T) {
 		beforeComments := readIssueCommentRows(t, firstDB)
 		beforeChanges := readStoredChangeRows(t, firstDB)
 		var beforePositionRows int
-		if err := firstDB.Raw(`SELECT count(*) FROM external_positions`).Scan(&beforePositionRows).Error; err != nil {
+		if err = firstDB.Raw(`SELECT count(*) FROM external_positions`).Scan(&beforePositionRows).Error; err != nil {
 			t.Fatalf("count before positions: %v", err)
 		}
 		first.runCleanups()
@@ -931,7 +931,7 @@ func TestExternalCIUpgradeSeed(t *testing.T) {
 		db := dbtest.Open(second, Module(Options{Clock: testclock.New(testSnapshotStart)}))
 
 		var filesAfter []string
-		if err := db.Raw(`SELECT file FROM db_migrations WHERE module = ? ORDER BY file`, ModuleName).Scan(&filesAfter).Error; err != nil {
+		if err = db.Raw(`SELECT file FROM db_migrations WHERE module = ? ORDER BY file`, ModuleName).Scan(&filesAfter).Error; err != nil {
 			t.Fatalf("read migration records: %v", err)
 		}
 		wantFiles := []string{
@@ -965,7 +965,7 @@ func TestExternalCIUpgradeSeed(t *testing.T) {
 			t.Errorf("seeded tracked rows = %+v, want %+v", got, wantTracked)
 		}
 		var attempts int
-		if err := db.Raw(`SELECT count(*) FROM external_ci_attempts`).Scan(&attempts).Error; err != nil {
+		if err = db.Raw(`SELECT count(*) FROM external_ci_attempts`).Scan(&attempts).Error; err != nil {
 			t.Fatalf("count attempts: %v", err)
 		}
 		if attempts != 0 {
@@ -1020,19 +1020,20 @@ func TestExternalCIUpgradeSeed(t *testing.T) {
 			t.Errorf("external_changes changed\nbefore: %+v\nafter:  %+v", beforeChanges, got)
 		}
 		var afterPositionRows int
-		if err := db.Raw(`SELECT count(*) FROM external_positions`).Scan(&afterPositionRows).Error; err != nil {
+		if err = db.Raw(`SELECT count(*) FROM external_positions`).Scan(&afterPositionRows).Error; err != nil {
 			t.Fatalf("count after positions: %v", err)
 		}
 		if afterPositionRows != beforePositionRows {
 			t.Errorf("external_positions rows = %d, want %d", afterPositionRows, beforePositionRows)
 		}
-		if row, err := loadPositionRow(db, projectC, string(SourceGitHub)); err != nil {
+		var row positionRow
+		if row, err = loadPositionRow(db, projectC, string(SourceGitHub)); err != nil {
 			t.Fatalf("load project C positions: %v", err)
 		} else if row.exists {
 			t.Error("upgrade created a position row for a project without one")
 		}
 		var subject string
-		if err := db.Raw(`SELECT subject FROM external_target_commits WHERE project_id = ? AND "commit" = 'c-open'`, projectA).Scan(&subject).Error; err != nil {
+		if err = db.Raw(`SELECT subject FROM external_target_commits WHERE project_id = ? AND "commit" = 'c-open'`, projectA).Scan(&subject).Error; err != nil {
 			t.Fatalf("read target commit after upgrade: %v", err)
 		}
 		if subject != "subject" {
@@ -1043,7 +1044,7 @@ func TestExternalCIUpgradeSeed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read 0006 migration: %v", err)
 		}
-		if err := db.Exec(string(body)).Error; err != nil {
+		if err = db.Exec(string(body)).Error; err != nil {
 			t.Fatalf("re-apply 0006 migration SQL: %v", err)
 		}
 		if got := readCIUpgradeCarriedRows(t, db); !reflect.DeepEqual(got, wantCarried) {
@@ -1071,7 +1072,7 @@ func TestExternalCIUpgradeSeed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read 0006 migration: %v", err)
 		}
-		if err := m.db.Exec(string(body)).Error; err != nil {
+		if err = m.db.Exec(string(body)).Error; err != nil {
 			t.Fatalf("re-apply 0006 migration SQL on empty database: %v", err)
 		}
 	})
@@ -1231,7 +1232,7 @@ func requireCIWarningRecord(t *testing.T, warns []map[string]any, project, key s
 	}
 }
 
-func requireSchedulerCIWarning(t *testing.T, logs roundLogBuffer, project, key string, wantErr bool) {
+func requireSchedulerCIWarning(t *testing.T, logs *roundLogBuffer, project, key string, wantErr bool) {
 	t.Helper()
 	output := logs.String()
 	if count := strings.Count(output, "level=WARN"); count != 1 {
@@ -1257,7 +1258,7 @@ func runCIPartWithContext(t *testing.T, m *module, id ProjectID, ctx context.Con
 	if err != nil {
 		return err
 	}
-	if err := m.gh.Authenticate(ctx); err != nil {
+	if err = m.gh.Authenticate(ctx); err != nil {
 		return err
 	}
 	a, err := p.read(ctx, in)
@@ -1720,7 +1721,7 @@ func TestExternalCIInvalidBaselineReset(t *testing.T) {
 			t.Cleanup(m.stopScheduler)
 			waitSchedulerIdle(t, m)
 
-			requireSchedulerCIWarning(t, logs, project, tc.wantProblemKey, tc.wantErr)
+			requireSchedulerCIWarning(t, &logs, project, tc.wantProblemKey, tc.wantErr)
 			wantKeys := expectedResetCIKeys(initial, schedulerBase)
 			requireCIBaselineReset(t, m.db, id, wantKeys, schedulerBase, seed)
 			if got := countCIHistoryRows(t, m.db, id); got["external_ci_attempts"] != 1 ||
