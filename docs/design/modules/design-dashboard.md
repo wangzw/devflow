@@ -1,13 +1,13 @@
 # dashboard 模块
 
-`dashboard` 给用户看三件事：有什么在等人处理，工作进展到哪里，大概还要多久。首页提供四个视图：Now（默认，`view` 省略或 `view=now`）、Work（`view=work`，`layout` 省略或 `layout=board` 显示 Board，`layout=plan` 显示 Plan）、Audit（`view=audit`）和 Stats（`view=stats`）。Now 汇总状态横幅、流转条、Needs you、In flight、Tasks、Up next、Sessions、Merge train、Agent anomalies 简表和 Latest；Work 用 Board 看各阶段和用 Plan 看依赖步数；Audit 查看 Decisions 和 Agent anomalies；Stats 给出最近 30 个本地日历日的关键数字和图表，多个项目时先显示项目对比表。页头只有一行，包含项目切换（登记项目超过 4 个时改为下拉框）、四个视图标签与第五个 Replay 标签、读取状态、暂停/恢复自动刷新、手动刷新和位于右侧的语言切换（EN/中文）；视图和布局写在地址的 `view`/`layout` 参数里，`project` 参数的含义不变。新页面支持英文/中文界面切换，页面自己生成的文字使用显式消息键和完整的中英文消息资源，账上内容和服务错误说明按原文显示；各列表按统一的首屏和每页条数分页，展开页码跨自动刷新和语言切换保持。在 #758 切换前，新页面只通过临时非默认入口 `/redesign/` 提供，根路径 `/` 保留旧首页，旧首页不链接 `/redesign/`；#758 把根路径切到四视图（默认显示 Now）并删除临时入口，之后 `/` 默认打开 Now。共享颜色 token、基础样式、共享组件、语言资源和分页组件放在可供未来回放重设计复用的中性位置，本任务组不改 `web/replay/`。新页面只读，只调用现有 `GET /api/v1/dashboard`、`GET /api/v1/observe/trains`、`GET /api/v1/observe/report`、`GET /api/v1/observe/trains/<target~encoded>` 和 `GET /api/v1/replay`；`GET /api/v1/dashboard` 不新增字段，`shelved_changes[]`、`sessions[].last_queried_at` 和 `sessions[].wake` 按可选字段处理，由 #729 另行提供 API；本任务组不改后端、路由、MCP 工具、OpenAPI、schema、错误码或 observe/notify 行为。
+`dashboard` 给用户看三件事：有什么在等人处理，工作进展到哪里，大概还要多久。首页提供四个视图：Now（默认，`view` 省略或 `view=now`）、Work（`view=work`，`layout` 省略或 `layout=board` 显示 Board，`layout=plan` 显示 Plan）、Audit（`view=audit`）和 Stats（`view=stats`）。Now 汇总状态横幅、流转条、Needs you、In flight、Tasks、Up next、Sessions、Merge train、Agent anomalies 简表和 Latest；Work 用 Board 看各阶段和用 Plan 看依赖步数；Audit 查看 Decisions 和 Agent anomalies；Stats 给出最近 30 个本地日历日的关键数字和图表，多个项目时先显示项目对比表。页头只有一行，包含项目切换（只登记一个项目且未指定 `project` 时显示单项目标签，登记项目超过 4 个时改为下拉框）、四个视图标签与第五个 Replay 标签、读取状态、暂停/恢复自动刷新、手动刷新和位于右侧的语言切换（EN/中文）；视图和布局写在地址的 `view`/`layout` 参数里，`project` 参数的含义不变。新页面支持英文/中文界面切换，页面自己生成的文字使用显式消息键和完整的中英文消息资源，账上内容和服务错误说明按原文显示；各列表按统一的首屏和每页条数分页，展开页码跨自动刷新和语言切换保持。在 #758 切换前，新页面只通过临时非默认入口 `/redesign/` 提供，根路径 `/` 保留旧首页，旧首页不链接 `/redesign/`；#758 把根路径切到四视图（默认显示 Now）并删除临时入口，之后 `/` 默认打开 Now。共享颜色 token、基础样式、共享组件、语言资源和分页组件放在可供未来回放重设计复用的中性位置，本任务组不改 `web/replay/`。新页面只读，只调用现有 `GET /api/v1/dashboard`、`GET /api/v1/observe/trains`、`GET /api/v1/observe/report`、`GET /api/v1/observe/trains/<target~encoded>` 和 `GET /api/v1/replay`；`GET /api/v1/dashboard` 不新增字段，`shelved_changes[]`、`sessions[].last_queried_at` 和 `sessions[].wake` 按可选字段处理，由 #729 另行提供 API；本任务组不改后端、路由、MCP 工具、OpenAPI、schema、错误码或 observe/notify 行为。
 
 另有一个[回放](../../glossary.md)页面，按时间播放一个项目一段时间里的经过。它的数据取自同样几个模块，外加 `telemetry` 按时间段的活动和明细、`reconcile` 的异常历史和停机时段；单元的阶段和会话没有活动时的说明由本模块算出，起因只显示账上登记的，播放在浏览器里进行。回放页面和 `/api/v1/replay`、遥测明细接口以及 `web/replay/` 在本任务组中都不改动。
 
 ## 职责
 
 - 提供四个视图的首页网页，在一页里显示全部项目，也可以只看一个。Now 顶部按顺序显示状态横幅、仅在存在待定事项时出现的 Needs you 和五格流转条，下方分左右两栏：左栏 In flight、Tasks、Up next，右栏 Sessions、Merge train、Agent anomalies 简表和 Latest；状态横幅每一类关注项只占一项，不随项目或 target 数量增加；Needs you 只把最久等待的 3 个全文展开、其余每项一行可展开；Merge train 隐藏空闲 target 的明细并折成一行、最近落地跨项目合计 5 条。Work 提供五列全部展开的 Board 和按依赖步数排列的 Plan，Plan 缺省只展开一个任务。Audit 提供 Decisions 和完整的 Agent anomalies。Stats 单项目时显示六个关键数字和分组图表，多项目时先显示项目对比表，选中行后显示该项目的统计。各列表按统一的首屏和每页条数分页（REQ-dashboard-005、REQ-dashboard-012、REQ-dashboard-015、REQ-dashboard-041、REQ-dashboard-057、REQ-dashboard-058、REQ-dashboard-060）。
-- 提供一行页头：项目切换、Now/Work/Audit/Stats 四个视图标签和第五个 Replay 标签、读取状态、暂停/恢复自动刷新、手动刷新和位于右侧的语言切换（EN/中文）。项目切换在登记项目不超过 4 个时是链接，超过 4 个时是下拉框；视图和布局写入地址参数，视图切换和项目切换使用浏览器历史，刷新和书签保持视图；有待定事项时浏览器标签标题带条数。页面按视图/面板的规范化数据、当前语言和显示文字签名局部更新，保持焦点、滚动、展开、分页页码、筛选和选中状态，失败时原子回滚并显示 stale（REQ-dashboard-004、REQ-dashboard-028、REQ-dashboard-029、REQ-dashboard-032、REQ-dashboard-033、REQ-dashboard-044、REQ-dashboard-045、REQ-dashboard-056、REQ-dashboard-059、REQ-dashboard-060）。
+- 提供一行页头：项目切换、Now/Work/Audit/Stats 四个视图标签和第五个 Replay 标签、读取状态、暂停/恢复自动刷新、手动刷新和位于右侧的语言切换（EN/中文）。项目切换在只登记一个项目且未指定 `project` 时是单项目标签，其余情况登记项目不超过 4 个时是链接，超过 4 个时是下拉框；视图和布局写入地址参数，视图切换和项目切换使用浏览器历史，刷新和书签保持视图；有待定事项时浏览器标签标题带条数。页面按视图/面板的规范化数据、当前语言和显示文字签名局部更新，保持焦点、滚动、展开、分页页码、筛选和选中状态，失败时原子回滚并显示 stale（REQ-dashboard-004、REQ-dashboard-028、REQ-dashboard-029、REQ-dashboard-032、REQ-dashboard-033、REQ-dashboard-044、REQ-dashboard-045、REQ-dashboard-056、REQ-dashboard-059、REQ-dashboard-060）。
 - 提供主页面四视图和共享壳层的界面语言切换：页头右侧 EN/中文按钮，缺省按浏览器语言，手动选择保存在 `devflow.dashboard.locale`，`html lang` 随语言更新；页面自己生成的文字使用显式消息键和完整中英文消息资源，账上内容和服务错误说明按原文显示；时长、相对时间、数量、大数和日期随语言格式化，完整时刻写法不变；切换语言不改变地址、接口和刷新周期，也不丢展开、分页、筛选、Plan 选择、焦点/滚动和回放播放位置（REQ-dashboard-059、REQ-dashboard-060）。
 - 在 Now 的 Merge train 面板里只读显示合并列车的 target 状态、队列、最近落地和按需展开的详情，数据来自 observe 的同源只读 HTTP API。缺省配置启用 observe 与 train，面板默认就有数据，不需要额外配置；`observe.metrics` 仍缺省关闭，不影响面板数据。显式设置 `observe.enabled: false` 时面板显示安全不可用状态，不伪造数据，不调用写接口，也没有修改入口（REQ-dashboard-048、REQ-dashboard-049、REQ-dashboard-050、REQ-dashboard-051、REQ-dashboard-052）。
 - 提供网页用的数据接口，在一个只读事务里读出四个视图使用的数据和页面用的结构化字段，包括异常历史汇总、决策分类，以及可选的选择会话最近一次查询通知的时间、唤醒状态和认不出项目的[搁置](../../glossary.md)的变化（由 #729 提供）。
@@ -320,7 +320,7 @@ sequenceDiagram
 
 | 账上和别处的情况 | 出现在哪里 | 显示 |
 |---|---|---|
-| 打开 `/redesign/?project=example/app`（#758 后是 `/?project=example/app`） | 页头 | 一行页头：项目切换（单项目上下文显示 `example/app` 单项目标签，其他项目在全部项目视图可选；登记项目超过 4 个时改为下拉框）、四个标签 `Now`、`Work`、`Audit`、`Stats` 和第五个 `Replay` 标签（带 `project=example%2Fapp`）、读取状态 `Live` 和更新时间、`Pause refresh`、`Refresh now` 和右侧语言切换 `EN`/`中文`；有待定事项时标签标题为 `(1) devflow Dashboard`；跳过链接 `Skip to content` 在第一个可聚焦位置（REQ-dashboard-056、REQ-dashboard-059） |
+| 打开 `/redesign/?project=example/app`（#758 后是 `/?project=example/app`） | 页头 | 一行页头：项目切换（选中 `example/app` 时显示 `All projects` 和 `example/app` 链接；地址未指定 `project` 且只登记该项目时显示 `example/app` 单项目标签；登记项目超过 4 个时改为下拉框）、四个标签 `Now`、`Work`、`Audit`、`Stats` 和第五个 `Replay` 标签（带 `project=example%2Fapp`）、读取状态 `Live` 和更新时间、`Pause refresh`、`Refresh now` 和右侧语言切换 `EN`/`中文`；有待定事项时标签标题为 `(1) devflow Dashboard`；跳过链接 `Skip to content` 在第一个可聚焦位置（REQ-dashboard-056、REQ-dashboard-059） |
 | 当前没有任何关注项 | Now 的状态横幅 | `Nothing needs you`，后面按序写非零的 `In progress`、`In review`、`Ready to land` 计数；三项都为零时写 `no unit is moving`；存在已落地条目时追加 `last landing <相对时间>`（REQ-dashboard-047） |
 | 单元 19 的待定事项；单元 18 被挡住不算关注项 | Now 的状态横幅 | 有严重待定事项，标题 `Waiting for you`，chip 按固定次序排列，每一类只占一项、不随项目或 target 数量增加，例如 `1 decision needs you`，以及若有超长单元时的 `N unit(s) running long`；点击 chip 跳到对应视图/面板并聚焦，不新增请求、不改地址。被依赖挡住的单元 18 不出现在关注项里（REQ-dashboard-047） |
 | 单元 19 已派发，有一个没有结果的待定事项“Deploy to the test environment?” | Now 的 Needs you，仅在存在待定事项时出现，位于状态横幅之后、流转条之前，最久等待的 3 条全文展开 | `Decision needed`、问题、`Context`、`Options`、`Recommendation`、`Raised by` 和正在等它的单元 19 以及已经等了多久；最久等待的 3 条全文展开，其余每条一行可展开，按每页 10 条分页；没有条数折叠标题，也不列出异常（REQ-dashboard-006、REQ-dashboard-060） |
@@ -662,7 +662,7 @@ Other 列使用灰暗中性色（演示令牌 `#8a929e` / `#6b7480`），仍须�
 
 **不分页的规则。**
 
-- 登记项目超过 4 个时，页头的项目链接换成下拉框，选项仍含全部项目和每个项目，选后保留当前视图；不超过 4 个时保留 `All projects` 和各项目链接，页头保持一行不换行溢出。
+- 只登记一个项目且地址未指定 `project` 时，页头的项目导航显示该项目名的单项目标签（`<span class="project-only" title="<项目名>">`），不显示 `All projects` 和各项目链接；登记多个项目或已选定项目时，登记项目超过 4 个时页头的项目链接换成下拉框，选项仍含全部项目和每个项目，选后保留当前视图，不超过 4 个时保留 `All projects` 和各项目链接，页头保持一行不换行溢出。
 - Merge train 的空闲 target 折成一行，只写数量和名字；只有一个项目且 target 不超过 3 个时不折。跨项目最近落地合在一起按 `landed_at` 从新到旧取 5 条。
 - Stats 有多个项目时用项目对比表加选中项目显示，对比表不按项目分页；对比表的 `Units finished`、`Returns`、`Token usage` 带 30 天走势线，选中行后显示该项目统计。
 - 跨项目显示 issue 时写 `repo#N`（不带 owner），仓库名超过 9 个字符时截短到 9 个字符并带省略号；完整 `owner/repo#N` 留在链接 `aria-label` 或文本引用 `title` 的悬停提示中。标题最多两行，会话名、target 名和项目名超长时截短并保留完整 `title`；缘由、说明等自由文本允许在任意位置断行，不产生页面横向溢出。
@@ -690,7 +690,7 @@ Merge train 不在 `/api/v1/dashboard` 的签名里：它在自身状态签名�
 
 页面把跳到主内容作为 `body` 的第一个可聚焦元素：`a.skip-link`（`Skip to content`，焦点键 `skip-link`）平时用 clip 和 1px 尺寸视觉隐藏但仍在可访问树和 Tab 顺序中，获得焦点时显示在页头之上；用键盘激活后移动到 `main#content`，地址 hash 为 `#content`，不触发请求，吸顶页头的 `scroll-margin-top` 不遮挡目标（REQ-dashboard-046）。
 
-主页面只有一个名为 Replay 的链接，即页头第五个 `Replay` 标签；项目导航在登记项目不超过 4 个时保留 `All projects` 和各项目链接，超过 4 个时是带可访问名称 `Project` 的下拉框，不再有每项目重复的 Replay 链接；回放页面 `#back-link` 保持带项目的返回行为（REQ-dashboard-033、REQ-dashboard-056、REQ-replay-020）。
+主页面只有一个名为 Replay 的链接，即页头第五个 `Replay` 标签；只登记一个项目且地址未指定 `project` 时项目导航显示该项目名的单项目标签，其余情况登记项目不超过 4 个时保留 `All projects` 和各项目链接，超过 4 个时是带可访问名称 `Project` 的下拉框，不再有每项目重复的 Replay 链接；回放页面 `#back-link` 保持带项目的返回行为（REQ-dashboard-033、REQ-dashboard-056、REQ-replay-020）。
 
 所有链接、按钮、`summary`、下拉框、分页控件、图表和带 `tabindex` 的控件都有统一的 `:focus-visible` 轮廓（2px 实线、2px 偏移，与相邻背景对比度至少 3:1），包括视图标签、项目切换、语言切换、刷新控件、行首展开按钮、任务/单元/决策/异常/Plan/图表/Data table 的切换控件、分页按钮、跳转链接和图表图形。所有原生按钮、链接、`summary` 和项目下拉框可用 Tab 到达并用 Enter、Space（下拉框用键盘选择）操作，不覆盖原生键盘行为，不设置键盘陷阱；方向键、Home、End、Escape 只用于可聚焦图表读数，不拦截其他控件的键盘操作。页头 EN/中文语言切换按钮可键盘到达和操作，当前语言用 `aria-pressed` 表示，两个按钮的可访问名称可区分。
 
@@ -703,6 +703,19 @@ Merge train 不在 `/api/v1/dashboard` 的签名里：它在自身状态签名�
 验收必须包含真实浏览器里的键盘和读屏走查，而不只看配色脚本或 DOM 断言：按 Tab 首先到 `Skip to content` 并跳到 `main#content`，用真实键盘 Tab/Space/Enter 走遍页头（含项目下拉框、第五个 Replay 标签和 EN/中文语言切换）、四个视图标签、筛选、分页控件、展开控件、Plan 任务组和节点、Stats 对比表行和图表，确认没有键盘陷阱、焦点轮廓清晰且对比度达标、可访问名称可区分、`aria-expanded`/`aria-controls`/`aria-pressed` 正确；用读屏检查状态区域不每秒刷屏、切换语言后 `html lang` 和界面文字更新而账上内容不变、图表方向键/Home/End/Escape 读出日期与精确值、Data table 可展开读取，确认 38px 视觉行的命中区和焦点满足 WCAG 2.2 AA；同一走查在浅色/深色、强制颜色、减少动态效果和 360/400/820/1100/1440 宽度下各做一遍并记录结果（REQ-dashboard-046、REQ-dashboard-056、REQ-dashboard-059、REQ-dashboard-060）。
 
 ### 回放
+
+回放页的重设计由独立回放任务实现：本任务组不改 `web/replay/`、`prd-replay.md` 或回放的数据接口，当前 `web/replay/` 仍是现行页面。下面先记录第二版演示已批准的 v2 规则，独立回放任务按这些规则实现；未特别提到的现行规则（包括 REQ-replay-017 的 `days[]` 汇总、`raw_since` 当天早于它的部分标“Raw telemetry deleted”、决策更正 `corrections[]`、遥测明细里的 token 分项/错误说明/重试次数、经过按纳秒排序）保持不变。已批准的 v2 规则：
+
+- 页面布局：整页是不随内容变长的播放器。页头与主页面相同，四个视图标签是回主页面的入口，第五个 `Replay` 标签指向本页；页头下面是时间段工具栏（Last day、Last 7 days、Last 31 days 三个常用项，以及两个按本机时区填写的日期时间输入框；只登记一个项目而地址里没写项目时自动选中它）和播放工具栏（上一件、播放或暂停、下一件、每秒 1、3、10、60 分钟的速度、当前时刻和三个计数、单元筛选框、`At the playhead` 开关、1 到 32 倍缩放）。再下面是左侧时间线、右侧经过和遥测明细面板，两边各自在内部滚动。地址里仍用 `project`、`from`、`to` 三个参数。
+- 共享时间线：所有行共用一条时间轴，播放头是贯穿各行的竖线。在时间线上点击或拖动就能定位，不另设拖动条；时间线聚焦时，左右方向键每次移动一段，Shift 加方向键移动十段，Home 和 End 到两端，Page Up 和 Page Down 到上一件和下一件，空格播放或暂停。缩放时播放头在屏幕上的位置不变，播放时视图跟着播放头走。服务没有运行的时段画成贯穿各行的阴影。
+- 会话行：缺省只列这段时间最活跃的 6 个会话，可以展开全部；经过里选了某个会话时，它的行一定显示。每个会话一行，上面一条按遥测画忙闲（五档），下面一条细线画它登记的等待记录和它提出的待定事项，有没有遥测都画；行首标签写播放头所在时刻这个会话的情况。
+- 单元行：只画这段时间里进入过阶段或者结束了的单元，按最早有动静的时刻排列；只有建立、派发这类事件而没有进入过阶段的单元收在缺省收起的 `No work phase in this range` 组里。单元行先显示 60 条，每次再显示 60 条；可以按编号或标题筛选，`At the playhead` 只留播放头所在时刻有阶段的单元。
+- 标记行：`Decisions and questions` 一行和 `Anomalies raised` 一行。任一行标记超过 200 个时改画密度：把时间段分成 160 格，每格一根柱子。
+- 经过：只列播放头之前的事，最近的在上面；先显示最近的 120 条，其余往前继续取。可以只看一个会话，这时其他会话的行变淡；也可以按事件、等待、待定事项和决策、异常四类开关。每条写时刻、会话、做了什么、哪个条目、缘由和起因，没有登记起因的写 `No registered cause`，补登的带标记；点一条的时刻，播放头移到那里，时间线滚到对应的单元行。
+- 异常合并：同一秒、同一组接收者的异常提出合成一条，消失同样合成一条，条目里列出各条异常；同一条决策说明原因的异常仍合成一条“说明原因”的经过条，决策只出现一次。
+- 遥测明细：先给汇总（模型请求和工具调用各多少次、各失败多少次、token 合计，以及按工具名统计的次数），下面是明细列表，可以只看失败的；明细一次取接口的一页，最多 500 条，其余用 `Load more records` 再取。
+- 丢弃的遥测：没有保存的遥测按天的计数合成一句，写总数和天数，逐天的数放在悬停提示里。
+- 忙闲分档：改为每项除以非零值的第 95 百分位并封顶 1，五档保持原样，详见下文会话一行的深浅规则；事件的时刻只解析一次。
 
 回放 example/app 在 12 月 17 日 10:00 到 18:00 的经过，跨度不到一天，所以会话按 60 秒切段：
 
@@ -758,7 +771,7 @@ Merge train 不在 `/api/v1/dashboard` 的签名里：它在自身状态签名�
 
 等待的两条和会话一行上的等待段都写明种类、等谁或等什么，以及原因（REQ-replay-015）。说明异常的原因时账上会多一条决策，它就是那条异常的“说明原因”：按 `dismiss_decision` 对应，显示在说明原因的那一条上，带着原因，不另列为决策。几条异常一起说明原因、共用一条决策的，经过里合成一条“说明原因”，列出这几条异常，决策只出现这一次。
 
-会话一行的每一段，有遥测记录的画成忙（REQ-replay-011）。深浅由活跃秒数、模型请求数和工具调用次数三项综合得出：页面取完全部会话之后，每一项除以这个时间段里全部会话、全部段的这一项的最大值，最大值为零的按零计，再取三者的平均值。深浅分五档，按平均值落档：不超过 0.2 的是第一档，平均值为零而有记录的段也在这一档；大于 0.2、不超过 0.4 的是第二档；依此类推，大于 0.8 的是第五档。非零的低值同样按区间落档。所以连续活动、活跃秒数都满的几段里，请求和工具调用多的颜色更深。等待记录另外按自己的起止区间画成一段，画在登记人的一行上，独立于按遥测切的段：与忙的段可以叠在一起，不被遥测盖住，所以会话在等的时候仍在活动也看得出来（REQ-replay-015）。没有遥测记录的段按下面的次序取第一个成立的说明，都按区间是否与这一段重叠判断，不看现在的状态（REQ-replay-013、REQ-replay-014）：与服务没有运行的时段重叠，写不知道；与这个会话登记的一条等待记录的起止区间重叠，写在等，等答复的记录因此画在提问的一方、也就是在等的那个会话的一行上；与它提出的一个待定事项从提出到有结果的区间重叠，写在等用户决定；其余写没有收到遥测。还没有结束的等待记录和待定事项，区间算到现在。丢弃的计数不分会话，写在那一天上方的说明里。
+会话一行的每一段，有遥测记录的画成忙（REQ-replay-011）。深浅由活跃秒数、模型请求数和工具调用次数三项综合得出，按第二版演示批准的 v2 规则计算：页面取完全部会话之后，对每一项分别取这个时间段里全部会话、全部段的非零值（零值不参与）的第 95 百分位，即把非零值按升序排列后取第 ceil(0.95 × n) 个，n 是非零值的个数，没有非零值时除数为 0；每一项的值除以这一项的除数后以 1 封顶（除数为 0 时按 0 计），再取三者的平均值。除数和封顶与现行页面的最大值规则不同，避免一次并发的 subagent 把最大值抬高。深浅仍是原来的五档，按平均值落档：不超过 0.2 的是第一档，平均值为零而有记录的段也在这一档；大于 0.2、不超过 0.4 的是第二档；依此类推，大于 0.8 的是第五档。非零的低值同样按区间落档。所以连续活动、活跃秒数都满的几段里，请求和工具调用多的颜色更深。等待记录另外按自己的起止区间画成一段，画在登记人的一行上，独立于按遥测切的段：与忙的段可以叠在一起，不被遥测盖住，所以会话在等的时候仍在活动也看得出来（REQ-replay-015）。没有遥测记录的段按下面的次序取第一个成立的说明，都按区间是否与这一段重叠判断，不看现在的状态（REQ-replay-013、REQ-replay-014）：与服务没有运行的时段重叠，写不知道；与这个会话登记的一条等待记录的起止区间重叠，写在等，等答复的记录因此画在提问的一方、也就是在等的那个会话的一行上；与它提出的一个待定事项从提出到有结果的区间重叠，写在等用户决定；其余写没有收到遥测。还没有结束的等待记录和待定事项，区间算到现在。丢弃的计数不分会话，写在那一天上方的说明里。
 
 播放在浏览器里进行，按时间走：每秒前进的时长可以选 1、3、10 或 60 分钟，当前时刻之前的事出现在经过里；上一件、下一件跳到前后最近的事的时刻；拖动时间轴跳到任意时刻（REQ-replay-005、REQ-replay-006）。经过可以按会话筛选（REQ-replay-010）。事件和会话取不完时，页面分别带 `after` 和 `sessions_after` 依次续取，全部取完才开始播放。
 
