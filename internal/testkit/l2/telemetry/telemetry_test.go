@@ -347,7 +347,7 @@ func TestTelemetryReceiveWriteFailedInBackground(t *testing.T) {
 	}
 }
 
-func decodeOTLPStatus(t *testing.T, response rawResponse, wantStatus int, wantMessage string) statuspb.Status {
+func decodeOTLPStatus(t *testing.T, response rawResponse, wantStatus int, wantMessage string) *statuspb.Status {
 	t.Helper()
 	if response.status != wantStatus {
 		t.Fatalf("status = %d, want %d; body %x", response.status, wantStatus, response.body)
@@ -368,7 +368,7 @@ func decodeOTLPStatus(t *testing.T, response rawResponse, wantStatus int, wantMe
 	if decoded.GetMessage() != wantMessage {
 		t.Errorf("Status.message = %q, want %q", decoded.GetMessage(), wantMessage)
 	}
-	return decoded
+	return &decoded
 }
 
 func telemetryRunCount(t *testing.T, h *testkit.Harness) int64 {

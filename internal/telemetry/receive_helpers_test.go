@@ -356,7 +356,7 @@ func dispatchOTLP(t *testing.T, dispatcher speedhttp.Dispatcher, path string, bo
 	return dispatchRequest(t, dispatcher, newOTLPRequest(path, body, headers))
 }
 
-func assertOTLPStatus(t *testing.T, recorder *httptest.ResponseRecorder, wantStatus int, wantMessage string) statuspb.Status {
+func assertOTLPStatus(t *testing.T, recorder *httptest.ResponseRecorder, wantStatus int, wantMessage string) *statuspb.Status {
 	t.Helper()
 	if recorder.Code != wantStatus {
 		t.Errorf("status = %d, want %d; body %x", recorder.Code, wantStatus, recorder.Body.Bytes())
@@ -377,7 +377,7 @@ func assertOTLPStatus(t *testing.T, recorder *httptest.ResponseRecorder, wantSta
 	if decoded.GetMessage() != wantMessage {
 		t.Errorf("Status.message = %q, want %q", decoded.GetMessage(), wantMessage)
 	}
-	return decoded
+	return &decoded
 }
 
 func assertNoResponseText(t *testing.T, recorder *httptest.ResponseRecorder, forbidden ...string) {
