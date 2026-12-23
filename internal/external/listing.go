@@ -67,7 +67,12 @@ func listUpdatedBounded[T any](ctx context.Context, c pageReader, path string, q
 			sortByUpdated(out, updated)
 			return out, true, nil
 		}
-		if nextSince := latestUpdated(items, updated).UTC().Truncate(time.Second); nextSince.After(currentSince) {
+		if uniformAt, uniform := uniformUpdated(items, updated); uniform {
+			if uniformAt.After(currentSince) {
+				currentSince = uniformAt
+				pageQuery.Set("since", currentSince.Format(time.RFC3339))
+			}
+		} else if nextSince := latestUpdated(items, updated).UTC().Truncate(time.Second); nextSince.After(currentSince) {
 			currentSince = nextSince
 			continue
 		}
@@ -103,6 +108,12 @@ func listUpdatedBounded[T any](ctx context.Context, c pageReader, path string, q
 			if len(items) < listPageSize {
 				sortByUpdated(out, updated)
 				return out, true, nil
+			}
+			if uniformAt, uniform := uniformUpdated(items, updated); uniform {
+				if uniformAt.After(currentSince) {
+					currentSince = uniformAt
+				}
+				continue
 			}
 			if nextSince := latestUpdated(items, updated).UTC().Truncate(time.Second); nextSince.After(currentSince) {
 				currentSince = nextSince
@@ -168,6 +179,19 @@ func latestUpdated[T any](items []T, updated func(T) time.Time) time.Time {
 		}
 	}
 	return latest
+}
+
+func uniformUpdated[T any](items []T, updated func(T) time.Time) (time.Time, bool) {
+	if len(items) == 0 {
+		return time.Time{}, true
+	}
+	at := updated(items[0]).UTC().Truncate(time.Second)
+	for _, item := range items[1:] {
+		if !updated(item).UTC().Truncate(time.Second).Equal(at) {
+			return time.Time{}, false
+		}
+	}
+	return at, true
 }
 
 func followingPageRequest(path string, query url.Values) (string, url.Values, bool) {

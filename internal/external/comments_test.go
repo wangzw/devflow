@@ -714,14 +714,14 @@ func TestCommentEditOldCommentNoChange(t *testing.T) {
 		{ProjectID: f.id, CommentID: 2, Issue: 1, CreatedAt: timeText(commentStart.Add(7 * time.Minute)), Seq: 2},
 	}
 	if got := f.rows(); !reflect.DeepEqual(got, wantRows) {
-		t.Errorf("external_issue_comments after pruning = %+v, want %+v", got, wantRows)
+		t.Errorf("external_issue_comments after second comment = %+v, want %+v", got, wantRows)
 	}
 
 	f.clock.Advance(time.Minute)
-	f.server.EditComment(f.project, 1, 1, "old edit after prune")
+	f.server.EditComment(f.project, 1, 1, "old edit after position advance")
 	f.mustRun()
 	if changes := f.changes(); len(changes) != 2 {
-		t.Fatalf("changes after editing pruned old comment = %d, want 2", len(changes))
+		t.Fatalf("changes after editing recorded old comment = %d, want 2", len(changes))
 	}
 	if got, want := f.position(commentsSinceKey), commentStart.Add(3*time.Minute).Format(time.RFC3339); got != want {
 		t.Errorf("stored since = %q, want %q", got, want)
@@ -1765,5 +1765,162 @@ func TestCommentTimeLimitStopsRequests(t *testing.T) {
 	}
 	if rows := f.rows(); len(rows) != total {
 		t.Errorf("external_issue_comments rows = %d, want %d", len(rows), total)
+	}
+}
+
+func addSameTimeComments(t *testing.T, f *commentFixture, count int, at time.Time) {
+	t.Helper()
+	comments := make([]fakegithub.IssueComment, count)
+	for i := range comments {
+		comments[i] = fakegithub.IssueComment{
+			ID:        int64(i + 1),
+			Body:      "c" + strconv.Itoa(i+1),
+			CreatedAt: at,
+		}
+	}
+	f.server.CreateIssue(f.project, fakegithub.IssueDetail{
+		Issue:    fakegithub.Issue{Title: "issue", CreatedAt: commentStart, UpdatedAt: at},
+		Comments: comments,
+	})
+}
+
+// TestCommentSameUpdatedTimePagesCompleteWithinBudget checks that a full page
+// whose comments all share one update time follows pagination instead of
+// reading page 1 again, so all ten pages are read within the page budget.
+func TestCommentSameUpdatedTimePagesCompleteWithinBudget(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	at := commentStart.Add(time.Minute)
+	const total = 1000
+	addSameTimeComments(t, f, total, at)
+	f.mustRun()
+
+	changes := f.changes()
+	if len(changes) != total {
+		t.Fatalf("changes = %d, want %d", len(changes), total)
+	}
+	for i, change := range changes {
+		if data := decodeCommentData(t, change); data.CommentID != int64(i+1) {
+			t.Errorf("change %d comment id = %d, want %d", i, data.CommentID, i+1)
+		}
+	}
+	reqs := f.server.Requests()
+	if len(reqs) != commentMaxPages {
+		t.Fatalf("requests = %d, want %d", len(reqs), commentMaxPages)
+	}
+	for i, req := range reqs {
+		q := requestQuery(t, req)
+		wantPage := ""
+		if i > 0 {
+			wantPage = strconv.Itoa(i + 1)
+		}
+		if q.Get("page") != wantPage {
+			t.Errorf("request %d page = %q, want %q", i, q.Get("page"), wantPage)
+		}
+	}
+}
+
+// TestCommentSameUpdatedTimeBudgetInterruptionContinuesNextRound checks that
+// a time-limited round saves the start from the latest update and the next
+// round reads the remaining pages of the same update time without skipping.
+func TestCommentSameUpdatedTimeBudgetInterruptionContinuesNextRound(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	at := commentStart.Add(10 * time.Minute)
+	const total = 1000
+	addSameTimeComments(t, f, total, at)
+	f.useTransport(&commentClockAdvanceTransport{
+		after: func(call int) {
+			if call == 1 {
+				f.clock.Advance(commentMaxDuration)
+			}
+		},
+	}, func(cfg *github.CoreConfig) {
+		cfg.Clock = commentNoTimeoutClock{now: f.clock.Now}
+		cfg.After = func(time.Duration) <-chan time.Time { return make(chan time.Time) }
+	})
+	f.mustRun()
+	if got := len(f.server.Requests()); got != 1 {
+		t.Fatalf("first round requests = %d, want 1", got)
+	}
+	if got := len(f.changes()); got != 100 {
+		t.Fatalf("first round changes = %d, want 100", got)
+	}
+	if got, want := f.position(commentsSinceKey), at.Add(-commentOverlap).Format(time.RFC3339); got != want {
+		t.Errorf("stored since after interrupted round = %q, want %q", got, want)
+	}
+
+	f.useTransport(http.DefaultTransport)
+	f.mustRun()
+	if got := len(f.server.Requests()); got != 1+commentMaxPages {
+		t.Fatalf("total requests after second round = %d, want %d", got, 1+commentMaxPages)
+	}
+	changes := f.changes()
+	if len(changes) != total {
+		t.Fatalf("changes after second round = %d, want %d", len(changes), total)
+	}
+	for i, change := range changes {
+		if data := decodeCommentData(t, change); data.CommentID != int64(i+1) {
+			t.Errorf("change %d comment id = %d, want %d", i, data.CommentID, i+1)
+		}
+	}
+	if got := f.rows(); len(got) != total {
+		t.Errorf("external_issue_comments rows = %d, want %d", len(got), total)
+	}
+}
+
+type commentStepClock struct {
+	base  *testclock.Clock
+	calls int
+}
+
+func (c *commentStepClock) Now() time.Time {
+	c.calls++
+	if c.calls == 1 {
+		return c.base.Now()
+	}
+	return c.base.Now().Add(commentMaxDuration)
+}
+
+func (c *commentStepClock) After(d time.Duration) <-chan time.Time {
+	return c.base.After(d)
+}
+
+// TestCommentIncompleteRoundWithoutLatestKeepsPosition checks that an
+// incomplete round with no items leaves both comment positions unchanged.
+func TestCommentIncompleteRoundWithoutLatestKeepsPosition(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	f.addIssue(1)
+	f.clock.Advance(2 * time.Minute)
+	f.addComment(1, "pending")
+	since := commentStart.Add(10 * time.Minute)
+	baseline := commentStart.Add(2 * time.Minute)
+	snapshotWrite(t, f.m, f.id, func(w *snapshotWriter) error {
+		if err := w.SetPosition(commentsSinceKey, since.Format(time.RFC3339)); err != nil {
+			return err
+		}
+		return w.SetPosition(commentsBaselineKey, baseline.Format(time.RFC3339))
+	})
+	f.m.clock = &commentStepClock{base: f.clock}
+	f.mustRun()
+
+	if reqs := f.server.Requests(); len(reqs) != 0 {
+		t.Errorf("requests = %d, want 0", len(reqs))
+	}
+	if changes := f.changes(); len(changes) != 0 {
+		t.Errorf("changes = %d, want 0", len(changes))
+	}
+	if rows := f.rows(); len(rows) != 0 {
+		t.Errorf("external_issue_comments = %+v, want empty", rows)
+	}
+	if got, want := f.position(commentsSinceKey), since.Format(time.RFC3339); got != want {
+		t.Errorf("stored since = %q, want unchanged %q", got, want)
+	}
+	if got, want := f.position(commentsBaselineKey), baseline.Format(time.RFC3339); got != want {
+		t.Errorf("stored baseline = %q, want unchanged %q", got, want)
 	}
 }
