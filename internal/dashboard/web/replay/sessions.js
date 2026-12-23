@@ -752,12 +752,27 @@ function requestErrorText(attrs) {
   return parts.join(", ");
 }
 
-function toolResult(attrs) {
-  if (typeof attrs.success === "boolean") {
-    return attrs.success ? "success" : "failure";
+function toolSuccessValue(value) {
+  if (typeof value === "boolean") {
+    return value;
   }
-  if (typeof attrs.ok === "boolean") {
-    return attrs.ok ? "success" : "failure";
+  if (value === "true") {
+    return true;
+  }
+  if (value === "false") {
+    return false;
+  }
+  return null;
+}
+
+function toolResult(attrs) {
+  const success = toolSuccessValue(attrs.success);
+  if (success !== null) {
+    return success ? "success" : "failure";
+  }
+  const ok = toolSuccessValue(attrs.ok);
+  if (ok !== null) {
+    return ok ? "success" : "failure";
   }
   if (textOf(attrs.error_type) !== "" || textOf(attrs.error) !== "") {
     return "failure";

@@ -61,7 +61,7 @@ func replayDecodeEventAttrs(raw string) (replayEventAttrs, error) {
 	}
 	var out replayEventAttrs
 	out.tokens = requestTokens(attrs)
-	if success, ok := attrBool(attrs, "success"); ok && !success {
+	if success, ok := attrSuccess(attrs, "success"); ok && !success {
 		out.toolFailures = 1
 	}
 	return out, nil
