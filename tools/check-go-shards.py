@@ -21,20 +21,31 @@ being silently skipped:
   value; the block properties are needs (a sequence at six spaces), strategy
   (fail-fast plus matrix.target, a sequence at ten spaces), and steps.
 - Each step starts at six spaces with "- " and accepts properties at eight spaces:
-  name, uses, run, env, with, if, and id. name, uses, if, and id are single-line
-  scalars. env is a mapping at ten spaces with single-line values. with is a mapping
-  at ten spaces; a with value may be a block scalar ("|", "|-", ">", ">-") with
-  content indented more than ten spaces. run is either a single-line scalar or a
-  block scalar ("|", "|-", ">", ">-") with content indented to at least ten spaces.
-- Comments and blank lines are ignored where YAML comments are expected. Inline
-  comments on scalar values and YAML anchors/aliases are not supported.
+  name, uses, run, env, with, if, and id. Every step must have a name. name, uses,
+  if, and id are single-line scalars. env is a mapping at ten spaces with single-line
+  values; a step may have at most one env block, and duplicate env keys are rejected.
+  with is a mapping at ten spaces; a step may have at most one with block, duplicate
+  with keys are rejected, and a with value may be a block scalar ("|", "|-", ">",
+  ">-") with content indented more than ten spaces. run is either a single-line
+  scalar or a block scalar ("|", "|-", ">", ">-") with content indented to at least
+  ten spaces. A single-line run may be plain or a simple single- or double-quoted
+  YAML scalar; quoted run scalars are decoded before shell scanning (single-quote
+  doubling and the escapes \\, \", \n, \r, \t are supported, other escapes fail).
+- Comments and blank lines are ignored where YAML comments are expected: full-line
+  comments and trailing comments on single-line property values and sequence entries
+  (outside quotes, or after a quoted scalar) are stripped. Comments inside block
+  scalar content are preserved. Inline comments on mapping keys and YAML
+  anchors/aliases are not supported.
 - Shell scripts in run: steps are scanned with a small shell lexer that understands
-  quoting, comments, line continuations, heredocs, command separators, subshell
-  grouping, command substitutions, backticks, and GitHub ${{ ... }} expressions. It
-  strips leading assignments and common wrappers (env, sudo, command, xargs, sh -c,
-  bash -c, eval, and shell control words) and rejects banned full Go test targets in
-  any simple or compound command. Make goals containing unresolved shell variables
-  or unknown GitHub expressions fail loudly.
+  quoting, comments, line continuations, heredocs, here-strings, command separators,
+  subshell grouping, command substitutions, backticks, and GitHub ${{ ... }}
+  expressions. Command substitutions and backticks keep a placeholder word so their
+  argument slot is preserved while their inner commands are scanned too. It strips
+  leading assignments and common wrappers (env, sudo, command, builtin, exec, nohup,
+  time, xargs, sh -c, bash -c, eval, and shell control words) using per-wrapper
+  option arity, and rejects banned full Go test targets in any simple or compound
+  command. Make goals containing unresolved shell variables, command substitutions,
+  backticks, or unknown GitHub expressions fail loudly.
 
 Makefile recipes are read with tab-based recipe lines, backslash continuations, and
 shlex word splitting. Checked targets must have exactly one go test command.
@@ -195,7 +206,62 @@ SHELL_CONTROL_WORDS = {
     "set",
 }
 SHELL_WRAPPERS = {"env", "sudo", "command", "builtin", "exec", "nohup", "time", "xargs"}
+WRAPPER_VALUE_OPTIONS = {
+    "env": {"-u", "-C", "-S", "--unset", "--chdir", "--split-string"},
+    "sudo": {
+        "-u",
+        "-g",
+        "-C",
+        "-D",
+        "-p",
+        "-r",
+        "-t",
+        "-T",
+        "-U",
+        "-h",
+        "-o",
+        "--user",
+        "--group",
+        "--close-from",
+        "--chdir",
+        "--prompt",
+        "--role",
+        "--type",
+        "--command-timeout",
+        "--other-user",
+        "--host",
+        "--option",
+    },
+    "command": set(),
+    "builtin": set(),
+    "exec": {"-a"},
+    "nohup": set(),
+    "time": {"-o", "-f", "--output", "--format"},
+    "xargs": {
+        "-n",
+        "-P",
+        "-I",
+        "-L",
+        "-s",
+        "-d",
+        "-E",
+        "-a",
+        "-i",
+        "-J",
+        "-R",
+        "--max-args",
+        "--max-procs",
+        "--replace",
+        "--max-lines",
+        "--max-chars",
+        "--delimiter",
+        "--eof",
+        "--arg-file",
+    },
+}
 SHELL_REDIRECT_RE = re.compile(r"^[0-9]*(?:<<<|<<-|<<|>>|>&|<&|<>|>\||>|<)$")
+SHELL_HEREDOC_RE = re.compile(r"^[0-9]*(?:<<|<<-)$")
+SHELL_SUBSTITUTION_PLACEHOLDER = "$(...)"
 SHELL_OPERATORS = (
     "<<<",
     "<<-",
@@ -226,6 +292,91 @@ class GuardError(Exception):
 def require(condition, message):
     if not condition:
         raise GuardError(message)
+
+
+def strip_yaml_comment(value):
+    value = value.rstrip()
+    if not value:
+        return value
+    if value[0] in ("'", '"'):
+        quote = value[0]
+        index = 1
+        while index < len(value):
+            char = value[index]
+            if quote == "'":
+                if char == "'":
+                    if index + 1 < len(value) and value[index + 1] == "'":
+                        index += 2
+                        continue
+                    rest = value[index + 1 :].strip()
+                    if not rest or rest.startswith("#"):
+                        return value[: index + 1]
+                    return value
+            else:
+                if char == "\\":
+                    index += 2
+                    continue
+                if char == '"':
+                    rest = value[index + 1 :].strip()
+                    if not rest or rest.startswith("#"):
+                        return value[: index + 1]
+                    return value
+            index += 1
+        return value
+    for index, char in enumerate(value):
+        if char == "#" and (index == 0 or value[index - 1] in " \t"):
+            return value[:index].rstrip()
+    return value
+
+
+def decode_run_scalar(value, job):
+    if not value.startswith(("'", '"')):
+        return value
+    quote = value[0]
+    require(
+        len(value) >= 2 and value.endswith(quote),
+        f"ci.yml: job {job}: unterminated quoted run scalar {value!r}",
+    )
+    inner = value[1:-1]
+    result = []
+    index = 0
+    if quote == "'":
+        while index < len(inner):
+            char = inner[index]
+            if char == "'":
+                require(
+                    index + 1 < len(inner) and inner[index + 1] == "'",
+                    f"ci.yml: job {job}: invalid single quote in run scalar {value!r}",
+                )
+                result.append("'")
+                index += 2
+                continue
+            result.append(char)
+            index += 1
+        return "".join(result)
+    escapes = {"\\": "\\", '"': '"', "n": "\n", "r": "\r", "t": "\t"}
+    while index < len(inner):
+        char = inner[index]
+        require(
+            char != '"',
+            f"ci.yml: job {job}: unescaped double quote in run scalar {value!r}",
+        )
+        if char == "\\":
+            require(
+                index + 1 < len(inner),
+                f"ci.yml: job {job}: dangling backslash in run scalar {value!r}",
+            )
+            escape = inner[index + 1]
+            require(
+                escape in escapes,
+                f"ci.yml: job {job}: unsupported escape \\{escape} in run scalar {value!r}",
+            )
+            result.append(escapes[escape])
+            index += 2
+            continue
+        result.append(char)
+        index += 1
+    return "".join(result)
 
 
 def makefile_recipe(lines, target):
@@ -662,7 +813,7 @@ def parse_ci_jobs(path):
             continue
         match = re.match(r"^([A-Za-z0-9_-]+):(?:\s*(.*?))?\s*$", line)
         require(match is not None, f"ci.yml: unrecognized top-level line: {line!r}")
-        key, value = match.group(1), match.group(2) or ""
+        key, value = match.group(1), strip_yaml_comment(match.group(2) or "")
         require(key in TOP_LEVEL_KEYS, f"ci.yml: unrecognized top-level key {key!r}")
         require(key not in top_keys, f"ci.yml: duplicate top-level key {key!r}")
         top_keys.append(key)
@@ -715,7 +866,7 @@ def validate_job_block(block, job):
         )
         match = re.match(r"^    ([A-Za-z0-9_-]+):(?:\s*(.*?))?\s*$", line)
         require(match is not None, f"ci.yml: job {job}: unrecognized job property line {line!r}")
-        key, value = match.group(1), match.group(2) or ""
+        key, value = match.group(1), strip_yaml_comment(match.group(2) or "")
         require(key in JOB_KEYS, f"ci.yml: job {job}: unrecognized job property {key!r}")
         require(key not in seen, f"ci.yml: job {job}: duplicate job property {key!r}")
         seen.add(key)
@@ -764,7 +915,9 @@ def validate_job_block(block, job):
 
 def job_property(block, job, key):
     pattern = re.compile(r"^    " + re.escape(key) + r":\s*(.*?)\s*$")
-    values = [match.group(1) for line in block if (match := pattern.match(line))]
+    values = [
+        strip_yaml_comment(match.group(1)) for line in block if (match := pattern.match(line))
+    ]
     require(
         len(values) == 1,
         f"ci.yml: job {job} must have exactly one {key} property, found {len(values)}",
@@ -795,7 +948,7 @@ def job_needs(block, job):
             indent == 6 and line.startswith("      - "),
             f"ci.yml: job {job}: unrecognized needs entry {line!r}",
         )
-        entry = line[8:].strip()
+        entry = strip_yaml_comment(line[8:].strip())
         require(entry, f"ci.yml: job {job}: empty needs entry")
         needs.append(entry)
         index += 1
@@ -823,7 +976,7 @@ def job_matrix(block, job):
         match = re.match(r"^      fail-fast:\s*(.*?)\s*$", line)
         if match:
             require(fail_fast is None, f"ci.yml: job {job}: duplicate fail-fast")
-            fail_fast = match.group(1)
+            fail_fast = strip_yaml_comment(match.group(1))
             require(fail_fast != "", f"ci.yml: job {job}: empty fail-fast")
             index += 1
             continue
@@ -863,7 +1016,7 @@ def job_matrix(block, job):
                     target_indent == 10 and target_line.startswith("          - "),
                     f"ci.yml: job {job}: unrecognized matrix target entry {target_line!r}",
                 )
-                target = target_line[12:].strip()
+                target = strip_yaml_comment(target_line[12:].strip())
                 require(target, f"ci.yml: job {job}: empty matrix target")
                 require(
                     target not in targets,
@@ -929,6 +1082,9 @@ def parse_step(chunk, job):
         "if": None,
         "id": None,
     }
+    seen_env = False
+    seen_with = False
+    seen_with_keys = set()
     index = 0
     while index < len(normalized):
         line = normalized[index]
@@ -944,7 +1100,7 @@ def parse_step(chunk, job):
             match is not None,
             f"ci.yml: job {job}: unrecognized step line {line!r}",
         )
-        key, value = match.group(1), match.group(2) or ""
+        key, value = match.group(1), strip_yaml_comment(match.group(2) or "")
         require(key in STEP_KEYS, f"ci.yml: job {job}: unrecognized step property {key!r}")
         index += 1
         if key in ("name", "uses", "if", "id"):
@@ -1003,8 +1159,10 @@ def parse_step(chunk, job):
                 )
             else:
                 require(value != "", f"ci.yml: job {job}: empty step run")
-                step["run"] = value
+                step["run"] = decode_run_scalar(value, job)
         elif key == "env":
+            require(not seen_env, f"ci.yml: job {job}: duplicate step env block")
+            seen_env = True
             require(value == "", f"ci.yml: job {job}: inline env is not supported")
             while index < len(normalized):
                 env_line = normalized[index]
@@ -1026,6 +1184,7 @@ def parse_step(chunk, job):
                     f"ci.yml: job {job}: unrecognized env line {env_line!r}",
                 )
                 env_key, env_value = env_match.groups()
+                env_value = strip_yaml_comment(env_value)
                 require(env_key not in step["env"], f"ci.yml: job {job}: duplicate env {env_key!r}")
                 require(env_value != "", f"ci.yml: job {job}: empty env value for {env_key!r}")
                 require(
@@ -1037,8 +1196,9 @@ def parse_step(chunk, job):
                 step["env"][env_key] = env_value
                 index += 1
         elif key == "with":
+            require(not seen_with, f"ci.yml: job {job}: duplicate step with block")
+            seen_with = True
             require(value == "", f"ci.yml: job {job}: inline with is not supported")
-            seen_with = set()
             while index < len(normalized):
                 with_line = normalized[index]
                 if not with_line.strip():
@@ -1058,12 +1218,13 @@ def parse_step(chunk, job):
                     with_match is not None,
                     f"ci.yml: job {job}: unrecognized with line {with_line!r}",
                 )
-                with_key, with_value = with_match.group(1), with_match.group(2) or ""
+                with_key = with_match.group(1)
+                with_value = strip_yaml_comment(with_match.group(2) or "")
                 require(
-                    with_key not in seen_with,
+                    with_key not in seen_with_keys,
                     f"ci.yml: job {job}: duplicate with key {with_key!r}",
                 )
-                seen_with.add(with_key)
+                seen_with_keys.add(with_key)
                 index += 1
                 if with_value in BLOCK_SCALARS:
                     nested = []
@@ -1101,6 +1262,10 @@ def parse_step(chunk, job):
 
 def is_shell_redirect(token):
     return token == "&>" or SHELL_REDIRECT_RE.match(token) is not None
+
+
+def is_heredoc_operator(token):
+    return SHELL_HEREDOC_RE.match(token) is not None
 
 
 def scan_shell(text, start, stop, job):
@@ -1168,6 +1333,8 @@ def scan_shell(text, start, stop, job):
             if char == "$" and index + 1 < length and text[index + 1] == "(":
                 inner, index = scan_shell(text, index + 2, ")", job)
                 commands.extend(inner)
+                token_chars.append(SHELL_SUBSTITUTION_PLACEHOLDER)
+                in_word = True
                 continue
             if text.startswith("${{", index):
                 end = text.find("}}", index + 3)
@@ -1181,6 +1348,8 @@ def scan_shell(text, start, stop, job):
             if char == "`":
                 inner, index = scan_shell(text, index + 1, "`", job)
                 commands.extend(inner)
+                token_chars.append(SHELL_SUBSTITUTION_PLACEHOLDER)
+                in_word = True
                 continue
             token_chars.append(char)
             index += 1
@@ -1211,10 +1380,14 @@ def scan_shell(text, start, stop, job):
                 return commands, index + 1
             inner, index = scan_shell(text, index + 1, "`", job)
             commands.extend(inner)
+            token_chars.append(SHELL_SUBSTITUTION_PLACEHOLDER)
+            in_word = True
             continue
         if char == "$" and index + 1 < length and text[index + 1] == "(":
             inner, index = scan_shell(text, index + 2, ")", job)
             commands.extend(inner)
+            token_chars.append(SHELL_SUBSTITUTION_PLACEHOLDER)
+            in_word = True
             continue
         if text.startswith("${{", index):
             end = text.find("}}", index + 3)
@@ -1309,7 +1482,7 @@ def command_without_redirections(tokens, job, source):
             words.append(token)
             index += 1
             continue
-        if token.endswith("<<") or token.endswith("<<-"):
+        if is_heredoc_operator(token):
             index += 1
             continue
         require(
@@ -1376,12 +1549,25 @@ def command_make_invocations(tokens, job, source):
             words = words[1:]
             continue
         if first in SHELL_WRAPPERS:
+            wrapper = first
+            value_options = WRAPPER_VALUE_OPTIONS[wrapper]
             words = words[1:]
-            while words and words[0].startswith("-"):
+            while words and words[0].startswith("-") and words[0] != "-":
                 option = words[0]
                 words = words[1:]
-                if option in ("-u", "-g", "-C", "-n", "-d", "-I", "-i") and words:
+                if option == "--":
+                    break
+                if option in value_options:
+                    require(
+                        words,
+                        f"ci.yml: job {job}: wrapper {wrapper} option {option!r} has no "
+                        f"value in command {source!r}",
+                    )
                     words = words[1:]
+                elif option.startswith("--") and "=" in option:
+                    continue
+                elif len(option) > 2 and option[1] != "-" and option[:2] in value_options:
+                    continue
             while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
                 words = words[1:]
             continue
