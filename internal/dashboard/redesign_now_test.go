@@ -707,7 +707,7 @@ func TestRedesignNowBanner(t *testing.T) {
   };
   const spyBlocks = nowMod.nowView.blocks(h.nowModel, spyCtx);
   eq(spyBlocks.map((block) => block.key),
-    ["banner", "needs", "flow", "flight", "tasks", "queue", "sessions", "trains"], "WI2 and WI3 block keys");
+    ["banner", "needs", "flow", "flight", "tasks", "queue", "sessions", "trains", "anomalies", "activity"], "WI2 and WI3 block keys");
   const spyBanner = spyBlocks.find((block) => block.key === "banner").build();
   const pageHref = window.location.href;
   const spyStorage = storageSnapshot(h);
@@ -1209,7 +1209,7 @@ func TestRedesignNowFlow(t *testing.T) {
   }
   if (!threw) {
     eq(emptyBlocks.map((block) => block.key),
-      ["banner", "needs", "flow", "flight", "tasks", "queue", "sessions", "trains"], "empty model blocks");
+      ["banner", "needs", "flow", "flight", "tasks", "queue", "sessions", "trains", "anomalies", "activity"], "empty model blocks");
     eq(emptyBlocks[0].build().querySelector(".banner-note").textContent,
       "no unit is moving", "empty model banner");
     eq(emptyBlocks[1].build(), null, "empty model needs");
@@ -3382,6 +3382,634 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   i18n.setLocale("en");
   await h2.flush();
   await h2.cleanup();
+`)
+	})
+}
+
+// TestRedesignNowAnomalies covers the always-visible anomaly summary, its
+// priority ordering, six-group cap, Audit entry points, weekly summary, labels
+// and the localized/raw boundaries.
+func TestRedesignNowAnomalies(t *testing.T) {
+	t.Run("summary ordering limits navigation and Chinese", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const mkAnomaly = (project, id, kind, since, recipients) => ({
+    project, id, kind, since, recipients, text: "raw anomaly " + id,
+  });
+  const anomalies = [
+    mkAnomaly("example/app", 1, "overdue", "2026-12-20T11:50:00Z", []),
+    mkAnomaly("example/app", 2, "overdue", "2026-12-20T11:50:00Z", []),
+    mkAnomaly("example/app", 3, "branch-missing", "2026-12-18T10:00:00Z", []),
+    mkAnomaly("example/app", 4, "issue-unrecorded", "2026-12-18T10:00:00Z", ["architect"]),
+    mkAnomaly("example/app", 5, "issue-unrecorded", "2026-12-18T10:00:00Z", ["architect"]),
+    mkAnomaly("example/app", 6, "issue-unrecorded", "2026-12-18T10:00:00Z", ["architect"]),
+    mkAnomaly("example/web", 7, "branch-missing", "2026-12-19T10:00:00Z", ["engineer"]),
+    mkAnomaly("example/app", 8, "commits-after-submit", "2026-12-20T11:30:00Z", ["bot"]),
+    mkAnomaly("example/app", 9, "commits-after-submit", "2026-12-20T11:30:00Z", ["bot"]),
+    mkAnomaly("example/app", 10, "issue-closed-early", "2026-12-20T11:30:00Z", ["architect"]),
+    mkAnomaly("example/app", 11, "overdue", "2026-12-20T11:00:00Z", ["bot"]),
+    mkAnomaly("example/web", 12, "branch-missing", "2026-12-20T11:15:00Z", ["bot"]),
+  ];
+  const raw = baseRaw({
+    projects: ["example/app", "example/web"],
+    anomalies,
+    anomaly_summary: {
+      active: 12,
+      windows: { "7d": { raised: 5, cleared: 2, dismissed: 1, recurring: 0 } },
+      improvement_signals: [{ kind: "repeated-dismissal" }],
+      active_details: [{ id: "1", title: "detail not shown in summary" }],
+    },
+  });
+  const h = makeHarness({ responder: baseResponder({ raw }) });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  eq(h.nowModel.ctx.single, false, "multi-project anomaly fixture");
+  eq(h.nowModel.anomalies.length, 12, "model anomaly count");
+  eq(h.nowModel.anomalyGroups.length, 8, "model anomaly groups");
+
+  const panel = document.getElementById("anomalies-now");
+  check(Boolean(panel), "anomaly summary panel exists");
+  eq(panel.tagName, "SECTION", "anomaly summary is a section");
+  check(panel.classList.contains("panel") && panel.classList.contains("panel-anomalies")
+    && panel.classList.contains("now-block"), "anomaly summary classes");
+  eq(panel.querySelector("h2").textContent, "Agent anomalies12", "anomaly heading and count");
+  eq(panel.querySelector(".panel-head .count").textContent, "12", "anomaly count");
+  eq(panel.querySelector(".panel-note").textContent,
+    "Handled by agent sessions, not by you.", "anomaly note");
+  const audit = panel.querySelector('.panel-aside button[data-key="anomalies:open-audit"]');
+  check(Boolean(audit), "audit button exists");
+  eq(audit.textContent, "Audit", "audit button label");
+  eq(audit.getAttribute("data-focus-key"), "anomalies:open-audit", "audit focus key");
+  check(audit.classList.contains("link"), "audit button link class");
+  check(Boolean(audit.querySelector("svg.icon-arrow")), "audit arrow icon");
+  eq(panel.querySelector(".empty"), null, "no empty state with active anomalies");
+  eq(panel.querySelectorAll("details").length, 0, "summary does not expand cards");
+  check(!panel.textContent.includes("Convergence"), "no convergence chart in summary");
+  check(!panel.textContent.includes("Top dismiss reasons"), "no top dismiss reasons in summary");
+  check(!panel.textContent.includes("Rule improvement signals"), "no improvement signals in summary");
+  check(!panel.textContent.includes("detail not shown"), "no anomaly detail in summary");
+
+  const rows = Array.from(panel.querySelectorAll(".anomaly-groups > li"));
+  eq(rows.length, 6, "anomaly summary caps at six groups");
+  eq(rows.map((row) => row.getAttribute("data-render-key")), [
+    "anomaly-group:example/app:overdue:unassigned",
+    "anomaly-group:example/app:branch-missing:unassigned",
+    "anomaly-group:example/app:issue-unrecorded:architect",
+    "anomaly-group:example/web:branch-missing:engineer",
+    "anomaly-group:example/app:commits-after-submit:bot",
+    "anomaly-group:example/app:issue-closed-early:architect",
+  ], "anomaly group sort order and keys");
+  eq(rows.map((row) => row.querySelector(".anomaly-kind").textContent), [
+    "overdue", "branch missing", "issue not recorded", "branch missing",
+    "new commits after submission", "issue closed early",
+  ], "anomaly group kinds");
+  eq(rows.map((row) => row.querySelector(".count").textContent),
+    ["2", "1", "3", "1", "2", "1"], "anomaly group counts");
+  eq(rows.map((row) => row.querySelector(".project").textContent), [
+    "example/app", "example/app", "example/app", "example/web",
+    "example/app", "example/app",
+  ], "project badges");
+  eq(rows.map((row) => row.querySelector(".project").getAttribute("title")), [
+    "example/app", "example/app", "example/app", "example/web",
+    "example/app", "example/app",
+  ], "project badge titles");
+  eq(rows[0].querySelectorAll(".tag").length, 2, "unassigned row tags");
+  eq(rows[0].querySelectorAll(".tag")[0].textContent, "unassigned", "unassigned tag");
+  eq(rows[0].querySelectorAll(".tag")[0].getAttribute("data-tone"), "warn", "unassigned tone");
+  check(Boolean(rows[0].querySelector(".tag svg.icon-alert")), "unassigned alert icon");
+  eq(rows[0].querySelectorAll(".tag")[1].textContent, "fresh", "fresh age label");
+  eq(rows[0].querySelectorAll(".tag")[1].getAttribute("data-tone"), "info", "fresh age tone");
+  eq(rows[1].querySelectorAll(".tag")[1].textContent, "stalled", "stalled age label");
+  eq(rows[1].querySelectorAll(".tag")[1].getAttribute("data-tone"), "warn", "stalled age tone");
+  eq(rows[2].querySelector(".muted").textContent, "handled by architect", "handled text");
+  eq(rows[2].querySelectorAll(".tag").length, 1, "handled row only age tag");
+  eq(rows[2].querySelector(".tag").textContent, "stalled", "handled stalled age");
+  eq(rows[2].querySelector(".tag").getAttribute("data-tone"), "warn", "handled stalled tone");
+  eq(rows[3].querySelector(".muted").textContent, "handled by engineer", "second handled text");
+  eq(rows[4].querySelector(".muted").textContent, "handled by bot", "third handled text");
+  eq(rows[4].querySelector(".tag").textContent, "fresh", "handled fresh age");
+  eq(rows[4].querySelector(".tag").getAttribute("data-tone"), "info", "handled fresh tone");
+  eq(rows[5].querySelector(".muted").textContent, "handled by architect", "tied key group handled");
+  eq(rows[5].querySelector(".anomaly-kind").textContent, "issue closed early",
+    "model key breaks group count ties");
+
+  const more = panel.querySelector('.more-line button[data-key="anomalies:more-groups"]');
+  check(Boolean(more), "more groups link exists");
+  eq(more.textContent, "2 more groups", "more groups label");
+  eq(more.getAttribute("data-focus-key"), "anomalies:more-groups", "more groups focus key");
+  check(Boolean(more.querySelector("svg.icon-arrow")), "more groups arrow icon");
+  const week = panel.querySelector(".anomaly-week");
+  check(Boolean(week) && week.classList.contains("muted"), "weekly summary exists");
+  eq(week.textContent,
+    "Last 7 days: 5 raised · 2 cleared · 1 dismissed · 0 recurring", "weekly summary text");
+  eq(Array.from(panel.children).map((child) => child.className), [
+    "panel-head", "muted panel-note", "anomaly-groups", "more-line", "muted anomaly-week",
+  ], "anomaly summary child order");
+
+  const calls = [];
+  const spyBlocks = nowMod.nowView.blocks(h.nowModel, {
+    ui: patch.createUiStore(), locale: "en", lastSeen: 0,
+    navigate(...args) { calls.push(args); },
+  });
+  const spyPanel = spyBlocks.find((block) => block.key === "anomalies").build();
+  eq(spyPanel.getAttribute("data-render-key"), "panel:anomalies-now", "direct panel render key");
+  spyPanel.querySelector('[data-key="anomalies:open-audit"]').click();
+  eq(calls[0], ["audit", "anomalies", { keepUrl: true }], "audit navigation call");
+  spyPanel.querySelector('[data-key="anomalies:more-groups"]').click();
+  eq(calls[1], ["audit", "anomalies", { keepUrl: true }], "more groups navigation call");
+  eq(calls.length, 2, "only the two anomaly links navigate");
+
+  const beforeCalls = h.calls.length;
+  const beforeSearch = h.location.search;
+  const beforeHistory = h.history.calls.length;
+  i18n.setLocale("zh");
+  await h.flush();
+  eq(h.calls.length, beforeCalls, "language switch makes no request");
+  eq(h.location.search, beforeSearch, "language switch keeps URL");
+  eq(h.history.calls.length, beforeHistory, "language switch keeps history");
+  const zhPanel = document.getElementById("anomalies-now");
+  eq(zhPanel.querySelector(".panel-head .count").textContent, "12", "Chinese anomaly count");
+  check(zhPanel.querySelector("h2").textContent.includes("Agent 异常"), "Chinese heading");
+  eq(zhPanel.querySelector(".panel-aside button").textContent, "审计", "Chinese audit label");
+  eq(zhPanel.querySelector(".panel-note").textContent,
+    "由 Agent 会话处理，不需要你处理。", "Chinese anomaly note");
+  const zhRows = Array.from(zhPanel.querySelectorAll(".anomaly-groups > li"));
+  eq(zhRows.map((row) => row.querySelector(".anomaly-kind").textContent), [
+    "超时", "分支不存在", "issue 没有登记", "分支不存在", "送审之后有新提交", "issue 提前关闭",
+  ], "Chinese anomaly kinds");
+  eq(zhRows[0].querySelectorAll(".tag")[0].textContent, "没有负责的会话", "Chinese unassigned");
+  eq(zhRows[0].querySelectorAll(".tag")[1].textContent, "不到 1 小时", "Chinese fresh age");
+  eq(zhRows[1].querySelectorAll(".tag")[1].textContent, "超过 1 天", "Chinese stalled age");
+  eq(zhRows[2].querySelector(".muted").textContent, "由 architect 处理", "Chinese handled text");
+  eq(zhRows[0].querySelector(".project").textContent, "example/app", "Chinese project raw");
+  eq(zhPanel.querySelector(".more-line button").textContent, "另有 2 组", "Chinese more groups");
+  eq(zhPanel.querySelector(".anomaly-week").textContent,
+    "近 7 天：提出 5 · 消失 2 · 说明原因 1 · 重现 0", "Chinese weekly summary");
+  eq(Array.from(i18n.missingKeys()).sort(), [], "no missing Chinese keys in anomalies fixture");
+  i18n.setLocale("en");
+  await h.flush();
+  await h.cleanup();
+
+  const emptyRaw = baseRaw({
+    projects: ["example/app"],
+    anomalies: [],
+    anomaly_summary: {
+      active: 0,
+      windows: { "7d": { raised: 2 } },
+      improvement_signals: [],
+      active_details: [],
+    },
+  });
+  const empty = makeHarness({ responder: baseResponder({ raw: emptyRaw }) });
+  empty.create({ views: nowViews(empty) }).start();
+  await empty.flush();
+  const emptyPanel = document.getElementById("anomalies-now");
+  check(Boolean(emptyPanel), "empty anomaly panel still rendered");
+  eq(emptyPanel.querySelector(".panel-head .count").textContent, "0", "empty anomaly count");
+  eq(emptyPanel.querySelector(".panel-note").textContent,
+    "Handled by agent sessions, not by you.", "empty anomaly note");
+  eq(emptyPanel.querySelector(".empty").textContent,
+    "No active anomalies.", "empty anomaly state");
+  eq(emptyPanel.querySelector(".anomaly-groups"), null, "no groups without anomalies");
+  eq(emptyPanel.querySelector(".more-line"), null, "no more groups link without anomalies");
+  eq(emptyPanel.querySelector(".anomaly-week").textContent,
+    "Last 7 days: 2 raised · 0 cleared · 0 dismissed · 0 recurring", "zero-filled weekly summary");
+  eq(Array.from(emptyPanel.children).map((child) => child.className), [
+    "panel-head", "muted panel-note", "empty", "muted anomaly-week",
+  ], "empty anomaly child order");
+  i18n.setLocale("zh");
+  await empty.flush();
+  const zhEmpty = document.getElementById("anomalies-now");
+  eq(zhEmpty.querySelector(".panel-note").textContent,
+    "由 Agent 会话处理，不需要你处理。", "Chinese empty note");
+  eq(zhEmpty.querySelector(".empty").textContent, "当前没有异常。", "Chinese empty state");
+  eq(zhEmpty.querySelector(".anomaly-week").textContent,
+    "近 7 天：提出 2 · 消失 0 · 说明原因 0 · 重现 0", "Chinese zero-filled weekly summary");
+  eq(zhEmpty.querySelector(".panel-aside button").textContent, "审计", "Chinese empty audit label");
+  eq(Array.from(i18n.missingKeys()).sort(), [], "no missing Chinese keys in empty anomalies");
+  i18n.setLocale("en");
+  await empty.flush();
+  await empty.cleanup();
+
+  const bare = makeHarness({
+    responder: baseResponder({ raw: baseRaw({ projects: ["example/app"] }) }),
+  });
+  bare.create({ views: nowViews(bare) }).start();
+  await bare.flush();
+  const barePanel = document.getElementById("anomalies-now");
+  check(Boolean(barePanel), "summary shown without anomaly_summary");
+  eq(barePanel.querySelector(".panel-head .count").textContent, "0", "bare anomaly count");
+  eq(barePanel.querySelector(".empty").textContent, "No active anomalies.", "bare empty state");
+  eq(barePanel.querySelector(".anomaly-week"), null, "no weekly summary without anomaly_summary");
+  await bare.cleanup();
+`)
+	})
+
+	t.Run("single project, custom order and malformed data", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const nowMs = Date.parse("2026-12-20T12:00:00Z");
+  const custom = {
+    now: nowMs,
+    ctx: { single: true, now: nowMs },
+    anomalies: [{}, {}, {}, {}, {}, {}],
+    anomalyGroups: [
+      { key: "z", project: "example/app", kind: "overdue", recipients: ["bot"], items: [{}], age: "fresh" },
+      { key: "b", project: "example/app", kind: "overdue", recipients: [], items: [{}], age: "stalled" },
+      { key: "c", project: "example/app", kind: "branch-missing", recipients: ["architect"], items: [{}, {}], age: "stalled" },
+      { key: "y", project: "example/app", kind: "issue-reopened", recipients: ["bot"], items: [{}, {}], age: "fresh" },
+      { key: "a", project: "example/app", kind: "issue-closed-early", recipients: ["bot"], items: [{}], age: "fresh" },
+    ],
+    anomalySummary: { windows: { "7d": { raised: 3 } } },
+  };
+  const blocks = nowMod.nowView.blocks(custom, {
+    ui: patch.createUiStore(), locale: "en", navigate() {},
+  });
+  eq(blocks.map((block) => block.key).slice(-2), ["anomalies", "activity"], "WI5 block keys");
+  const panel = blocks.find((block) => block.key === "anomalies").build();
+  eq(panel.id, "anomalies-now", "direct anomaly panel id");
+  eq(panel.querySelector(".panel-head .count").textContent, "6", "direct anomaly count");
+  const rows = Array.from(panel.querySelectorAll(".anomaly-groups > li"));
+  eq(rows.map((row) => row.getAttribute("data-render-key")), [
+    "anomaly-group:example/app:overdue:unassigned",
+    "anomaly-group:example/app:branch-missing:architect",
+    "anomaly-group:example/app:issue-reopened:bot",
+    "anomaly-group:example/app:issue-closed-early:bot",
+    "anomaly-group:example/app:overdue:bot",
+  ], "tier count and key ordering");
+  eq(rows.map((row) => row.querySelector(".anomaly-kind").textContent), [
+    "overdue", "branch missing", "issue reopened", "issue closed early", "overdue",
+  ], "custom group kinds");
+  eq(rows.map((row) => row.querySelector(".count").textContent),
+    ["1", "2", "2", "1", "1"], "custom group counts");
+  check(rows.every((row) => row.querySelector(".project") === null),
+    "single project hides project badges");
+  eq(rows[0].querySelectorAll(".tag")[0].textContent, "unassigned",
+    "unassigned stalled group sorts first");
+  eq(panel.querySelector(".more-line"), null, "five groups need no more link");
+  eq(panel.querySelector(".anomaly-week").textContent,
+    "Last 7 days: 3 raised · 0 cleared · 0 dismissed · 0 recurring", "custom weekly summary");
+
+  const badWeek = {
+    ...custom,
+    anomalySummary: { windows: { "7d": "bad" } },
+  };
+  const badWeekPanel = nowMod.nowView.blocks(badWeek, {
+    ui: patch.createUiStore(), locale: "en", navigate() {},
+  }).find((block) => block.key === "anomalies").build();
+  eq(badWeekPanel.querySelector(".anomaly-week"), null, "malformed weekly window omitted");
+
+  const malformed = {
+    now: nowMs,
+    ctx: { single: true },
+    anomalies: "bad",
+    anomalyGroups: "bad",
+    anomalySummary: "bad",
+    activity: "bad",
+  };
+  const malformedBlocks = nowMod.nowView.blocks(malformed, {
+    ui: patch.createUiStore(), locale: "en", navigate() {},
+  });
+  eq(malformedBlocks.map((block) => block.key),
+    ["banner", "needs", "flow", "anomalies", "activity"], "malformed block keys");
+  const malformedPanel = malformedBlocks.find((block) => block.key === "anomalies").build();
+  check(malformedPanel.classList.contains("now-block"), "malformed anomaly now-block");
+  eq(malformedPanel.querySelector(".panel-head .count").textContent, "0",
+    "malformed anomaly count");
+  eq(malformedPanel.querySelector(".empty").textContent, "No active anomalies.",
+    "malformed anomaly empty state");
+  eq(malformedPanel.querySelector(".anomaly-week"), null, "malformed anomaly week omitted");
+  const malformedActivity = malformedBlocks.find((block) => block.key === "activity").build();
+  eq(malformedActivity.querySelector(".empty").textContent, "Nothing recorded yet.",
+    "malformed activity empty state");
+  eq(malformedActivity.querySelector("ul.activities"), null, "malformed activity no list");
+`)
+	})
+}
+
+// TestRedesignNowActivity covers the Latest panel, all five event kinds, local
+// clock titles, freshness markers, the last-visit divider, empty state,
+// Chinese text boundaries and node reuse by stable render key.
+func TestRedesignNowActivity(t *testing.T) {
+	t.Run("events descriptions freshness Chinese and reuse", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const longQuestion = "Should we ship <b>now</b> " + "x".repeat(90) + " END";
+  const unit101 = mkUnit("example/app", 101, "In progress", {
+    status_at: "2026-12-20T11:55:00Z",
+    session: "engineer",
+    item: { id: 101, kind: "unit", title: "Raw <b>unit</b>", issue: "example/app#101", status: "In progress" },
+  });
+  const raw = baseRaw({
+    projects: ["example/app", "example/web"],
+    waiting: [
+      { project: "example/app", id: 301, kind: "decision",
+        question: "Need <b>question</b> " + "y".repeat(80) + " END",
+        context: "", options: [], recommendation: "", raised_by: "engineer",
+        raised_at: "2026-12-20T11:35:00Z", item: null },
+      { project: "example/app", id: 302, kind: "decision", question: "Older need",
+        context: "", options: [], recommendation: "", raised_by: "engineer",
+        raised_at: "2026-12-20T11:05:00Z", item: null },
+    ],
+    anomalies: [
+      { project: "example/web", id: "a1", kind: "issue-unrecorded",
+        since: "2026-12-20T11:30:00Z", recipients: ["architect"], text: "raw anomaly <script>" },
+    ],
+    active: { tasks: [], units: [
+      unit101,
+      mkUnit("example/web", 104, "Returned", {
+        status_at: "2026-12-20T11:20:00Z", session: "",
+      }),
+      mkUnit("example/app", 105, "Dispatched", {
+        status_at: "2026-12-20T11:10:00Z", session: "architect",
+      }),
+      mkUnit("example/app", 107, "In progress", { status_at: "2026-12-20T10:55:00Z" }),
+      mkUnit("example/app", 108, "In progress", { status_at: "2026-12-20T10:50:00Z" }),
+    ] },
+    finished: [
+      { project: "example/app", item: { id: 102, kind: "unit", title: "Landed unit",
+        issue: "example/app#102", status: "Landed" }, ended_at: "2026-12-20T11:50:00Z" },
+      { project: "example/app", item: { id: 103, kind: "task", title: "Task raw",
+        issue: "example/app#103", status: "Completed" }, ended_at: "2026-12-20T11:25:00Z" },
+      { project: "example/app", item: { id: 106, kind: "unit", title: "Completed unit",
+        issue: "example/app#106", status: "Completed" }, ended_at: "2026-12-20T11:00:00Z" },
+    ],
+    decisions: [
+      { project: "example/app", id: 201, source: "user", question: longQuestion,
+        options: [], choice: "Yes", reason: "", undo: "", by: "architect",
+        at: "2026-12-20T11:45:00Z", corrected_at: null, item: null,
+        category: "user", dismiss_anomaly_ids: [] },
+      { project: "example/app", id: 202, source: "agent",
+        question: "Agent choice <script>alert(1)</script>",
+        options: [], choice: "No", reason: "", undo: "", by: "engineer",
+        at: "2026-12-20T11:40:00Z", corrected_at: null, item: null,
+        category: "agent", dismiss_anomaly_ids: [] },
+      { project: "example/app", id: 203, source: "agent", question: "Dismiss an anomaly",
+        options: [], choice: "Dismiss", reason: "", undo: "", by: "engineer",
+        at: "2026-12-20T11:15:00Z", corrected_at: null, item: null,
+        category: "anomaly_dismissal", dismiss_anomaly_ids: [1] },
+    ],
+  });
+  const h = makeHarness({ responder: baseResponder({ raw }) });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  eq(h.nowModel.ctx.single, false, "multi-project activity fixture");
+  eq(h.nowModel.activity.length, 12, "model activity capped at twelve");
+  eq(h.nowModel.activity.map((event) => event.kind), [
+    "unit", "finished", "decision", "decision", "needs", "anomaly",
+    "finished", "unit", "unit", "needs", "finished", "unit",
+  ], "model activity kinds and order");
+
+  const panel = document.getElementById("activity");
+  check(Boolean(panel), "latest panel exists");
+  eq(panel.tagName, "SECTION", "latest panel is a section");
+  check(panel.classList.contains("panel") && panel.classList.contains("panel-activity")
+    && panel.classList.contains("now-block"), "latest panel classes");
+  eq(panel.querySelector("h2").textContent, "Latest", "latest heading");
+  eq(panel.querySelector(".panel-head .count"), null, "latest has no count");
+  eq(panel.querySelector(".panel-aside"), null, "latest has no aside");
+  const list = panel.querySelector("ul.activities");
+  check(Boolean(list), "activity list exists");
+  const rows = Array.from(panel.querySelectorAll("ul.activities > li.activity"));
+  eq(rows.length, 12, "latest renders twelve events");
+  eq(rows.map((row) => row.getAttribute("data-render-key")), [
+    "activity:unit:example/app:101",
+    "activity:finished:example/app:102",
+    "activity:decision:example/app:201",
+    "activity:decision:example/app:202",
+    "activity:needs:example/app:301",
+    "activity:anomaly:example/web:a1",
+    "activity:finished:example/app:103",
+    "activity:unit:example/web:104",
+    "activity:unit:example/app:105",
+    "activity:needs:example/app:302",
+    "activity:finished:example/app:106",
+    "activity:unit:example/app:107",
+  ], "activity stable render keys and order");
+  eq(document.querySelector('#activity li[data-render-key="activity:unit:example/app:108"]'), null,
+    "thirteenth activity event omitted");
+  check(!panel.textContent.includes("Dismiss an anomaly"), "anomaly dismissal excluded");
+  eq(panel.querySelector(".activity-divider"), null, "no divider with zero lastSeen");
+  check(rows.every((row) => row.getAttribute("data-fresh") === "false"),
+    "no fresh marker with zero lastSeen");
+
+  eq(rows.map((row) => row.querySelector("time").textContent), [
+    "11:55", "11:50", "11:45", "11:40", "11:35", "11:30",
+    "11:25", "11:20", "11:10", "11:05", "11:00", "10:55",
+  ], "local HH:MM times");
+  check(rows.every((row) => {
+    const time = row.querySelector("time");
+    return time.classList.contains("mono") && time.classList.contains("muted");
+  }), "time has muted mono classes");
+  eq(rows[0].querySelector("time").getAttribute("title"),
+    ui.absTime(Date.parse("2026-12-20T11:55:00Z")), "full local time title");
+  eq(rows[0].querySelector("time").getAttribute("datetime"),
+    "2026-12-20T11:55:00.000Z", "time datetime");
+
+  const unitBody = rows[0].querySelector(".activity-body");
+  const unitLink = unitBody.querySelector("a.ref");
+  check(Boolean(unitLink), "unit issue link");
+  eq(unitLink.textContent, "app#101", "unit issue label");
+  eq(unitLink.getAttribute("href"), "https://github.com/example/app/issues/101",
+    "unit issue href");
+  eq(unitLink.getAttribute("title"), "example/app#101 Raw <b>unit</b>",
+    "unit issue raw title");
+  eq(unitLink.getAttribute("data-focus-key"),
+    "activity-issue:activity:unit:example/app:101", "unit issue focus key");
+  eq(unitBody.querySelector(".pill").textContent, "In progress", "unit status pill");
+  eq(unitBody.querySelector(".muted").textContent, "engineer", "unit session");
+  eq(rows[0].querySelector("b"), null, "unit title markup not parsed");
+  const focusKeys = Array.from(panel.querySelectorAll("a.ref"))
+    .map((link) => link.getAttribute("data-focus-key"));
+  check(new Set(focusKeys).size === focusKeys.length && focusKeys.every((key) => key),
+    "activity link focus keys unique");
+
+  const finishedUnitBody = rows[1].querySelector(".activity-body");
+  eq(finishedUnitBody.querySelector("a.ref").textContent, "app#102",
+    "finished unit issue label");
+  eq(finishedUnitBody.querySelector(".pill").textContent, "Landed",
+    "finished unit status pill");
+  eq(finishedUnitBody.querySelectorAll(".muted").length, 0,
+    "finished unit has no task label");
+
+  const userTag = rows[2].querySelector(".tag");
+  eq(userTag.textContent, "User decision", "user decision label");
+  eq(userTag.getAttribute("data-tone"), "user", "user decision tone");
+  check(Boolean(userTag.querySelector("svg.icon-user")), "user decision icon");
+  eq(userTag.querySelector("svg.icon-bot"), null, "user decision has no bot icon");
+  const userText = rows[2].querySelector(".activity-text");
+  eq(userText.getAttribute("title"), longQuestion, "full decision question title");
+  check(userText.textContent.length <= 70 && userText.textContent.endsWith("…"),
+    "decision question truncated");
+  check(!userText.textContent.includes("END"), "decision question tail hidden");
+  eq(rows[2].querySelector("b"), null, "decision markup not parsed");
+
+  const agentTag = rows[3].querySelector(".tag");
+  eq(agentTag.textContent, "Agent decision", "agent decision label");
+  eq(agentTag.getAttribute("data-tone"), "info", "agent decision tone");
+  check(Boolean(agentTag.querySelector("svg.icon-bot")), "agent decision bot icon");
+  eq(rows[3].querySelector(".activity-text").textContent,
+    "Agent choice <script>alert(1)</script>", "agent decision raw question");
+  eq(rows[3].querySelector("script"), null, "agent question script not parsed");
+
+  const needsTag = rows[4].querySelector(".tag");
+  eq(needsTag.textContent, "Needs you", "needs label");
+  eq(needsTag.getAttribute("data-tone"), "critical", "needs tone");
+  check(Boolean(needsTag.querySelector("svg.icon-stop")), "needs stop icon");
+  const needsText = rows[4].querySelector(".activity-text");
+  check(needsText.textContent.length <= 70 && needsText.textContent.endsWith("…"),
+    "needs question truncated");
+  check(needsText.textContent.startsWith("Need <b>question</b>"),
+    "needs recorded question raw prefix");
+  eq(rows[4].querySelector("b"), null, "needs markup not parsed");
+
+  const anomalyTag = rows[5].querySelector(".tag");
+  eq(anomalyTag.textContent, "Anomaly", "anomaly label");
+  eq(anomalyTag.getAttribute("data-tone"), "info", "anomaly tone");
+  eq(anomalyTag.querySelector("svg"), null, "anomaly tag has no icon");
+  eq(rows[5].querySelector(".activity-text").textContent, "issue not recorded",
+    "anomaly readable kind");
+
+  const finishedTaskBody = rows[6].querySelector(".activity-body");
+  eq(finishedTaskBody.querySelector("a.ref").textContent, "app#103",
+    "finished task issue label");
+  eq(finishedTaskBody.querySelector(".muted").textContent, "task", "finished task label");
+  eq(finishedTaskBody.querySelector(".pill").textContent, "Completed",
+    "finished task status pill");
+
+  eq(rows[7].querySelector("a.ref").textContent, "web#104", "second project issue label");
+  eq(rows[7].querySelector(".pill").textContent, "Returned", "returned unit pill");
+  eq(rows[7].querySelector(".activity-body .muted").textContent, "",
+    "missing session renders empty");
+
+  const buildActivity = (lastSeen) => nowMod.nowView.blocks(h.nowModel, {
+    ui: patch.createUiStore(), locale: "en", lastSeen, navigate() {},
+  }).find((block) => block.key === "activity").build();
+  const freshKeys = Array.from(rows).slice(0, 4).map((row) => row.getAttribute("data-render-key"));
+  const zeroSeen = buildActivity(0);
+  const zeroRows = Array.from(zeroSeen.querySelectorAll("ul.activities > li.activity"));
+  eq(zeroRows.length, 12, "zero lastSeen rows");
+  check(zeroRows.every((row) => row.getAttribute("data-fresh") === "false"),
+    "zero lastSeen no fresh markers");
+  eq(zeroSeen.querySelectorAll(".activity-divider").length, 0, "zero lastSeen no divider");
+
+  const beforeAll = buildActivity(Date.parse("2026-12-20T09:00:00Z"));
+  const beforeAllRows = Array.from(beforeAll.querySelectorAll("ul.activities > li.activity"));
+  check(beforeAllRows.every((row) => row.getAttribute("data-fresh") === "true"),
+    "all events fresh when lastSeen precedes all");
+  eq(beforeAll.querySelectorAll(".activity-divider").length, 0,
+    "no divider when all events fresh");
+
+  const middle = buildActivity(Date.parse("2026-12-20T11:35:00Z"));
+  const middleRows = Array.from(middle.querySelectorAll("ul.activities > li.activity"));
+  eq(middleRows.map((row) => row.getAttribute("data-render-key"))
+    .filter((key, index) => middleRows[index].getAttribute("data-fresh") === "true"),
+    freshKeys, "fresh markers stop at lastSeen boundary");
+  eq(middleRows.filter((row) => row.getAttribute("data-fresh") === "true").length, 4,
+    "four events are newer than lastSeen");
+  const middleList = Array.from(middle.querySelectorAll("ul.activities > li"));
+  eq(middleList.length, 13, "middle list includes divider");
+  eq(middleList[4].className, "activity-divider", "divider position in middle");
+  eq(middleList[4].textContent, "Earlier than your last visit", "divider text");
+  eq(middleList[4].getAttribute("data-render-key"), "activity:divider", "divider render key");
+  eq(middleList[5].getAttribute("data-render-key"), "activity:needs:example/app:301",
+    "divider precedes first older event");
+  eq(middleList[5].getAttribute("data-fresh"), "false", "equal timestamp is not fresh");
+
+  const late = buildActivity(Date.parse("2026-12-20T12:00:00Z"));
+  const lateRows = Array.from(late.querySelectorAll("ul.activities > li.activity"));
+  check(lateRows.every((row) => row.getAttribute("data-fresh") === "false"),
+    "all events old when lastSeen is later than all");
+  eq(late.querySelectorAll(".activity-divider").length, 0,
+    "no divider when lastSeen is later than all events");
+  const badSeen = buildActivity("bad");
+  eq(badSeen.querySelectorAll(".activity-divider").length, 0,
+    "malformed lastSeen behaves as zero");
+  check(Array.from(badSeen.querySelectorAll("li.activity"))
+    .every((row) => row.getAttribute("data-fresh") === "false"),
+    "malformed lastSeen has no fresh markers");
+
+  const beforeCalls = h.calls.length;
+  const beforeSearch = h.location.search;
+  const beforeHistory = h.history.calls.length;
+  i18n.setLocale("zh");
+  await h.flush();
+  eq(h.calls.length, beforeCalls, "Chinese switch makes no request");
+  eq(h.location.search, beforeSearch, "Chinese switch keeps URL");
+  eq(h.history.calls.length, beforeHistory, "Chinese switch keeps history");
+  const zhPanel = document.getElementById("activity");
+  eq(zhPanel.querySelector("h2").textContent, "最近动态", "Chinese latest heading");
+  const zhRows = Array.from(zhPanel.querySelectorAll("ul.activities > li.activity"));
+  eq(zhRows.length, 12, "Chinese latest rows");
+  eq(zhRows[0].querySelector(".pill").textContent, "进行中", "Chinese unit status");
+  eq(zhRows[0].querySelector("a.ref").textContent, "app#101", "Chinese issue raw");
+  eq(zhRows[0].querySelector(".activity-body .muted").textContent, "engineer",
+    "Chinese session raw");
+  eq(zhRows[1].querySelector(".pill").textContent, "已落地", "Chinese landed status");
+  eq(zhRows[2].querySelector(".tag").textContent, "用户决策", "Chinese user decision label");
+  eq(zhRows[3].querySelector(".tag").textContent, "Agent 决策", "Chinese agent decision label");
+  eq(zhRows[4].querySelector(".tag").textContent, "等你处理", "Chinese needs label");
+  eq(zhRows[5].querySelector(".tag").textContent, "异常", "Chinese anomaly label");
+  eq(zhRows[5].querySelector(".activity-text").textContent, "issue 没有登记",
+    "Chinese anomaly kind");
+  eq(zhRows[6].querySelector(".activity-body .muted").textContent, "任务", "Chinese task label");
+  eq(zhRows[2].querySelector(".activity-text").getAttribute("title"), longQuestion,
+    "Chinese decision full title raw");
+  eq(zhRows[3].querySelector(".activity-text").textContent,
+    "Agent choice <script>alert(1)</script>", "Chinese agent question raw");
+  eq(zhPanel.querySelector("b"), null, "Chinese recorded markup not parsed");
+  eq(zhPanel.querySelector("script"), null, "Chinese script text not parsed");
+  eq(Array.from(i18n.missingKeys()).sort(), [], "no missing Chinese keys in activity fixture");
+  i18n.setLocale("en");
+  await h.flush();
+
+  const beforeUnitNode = document.querySelector(
+    '#activity li[data-render-key="activity:unit:example/app:101"]'
+  );
+  const beforeDecisionNode = document.querySelector(
+    '#activity li[data-render-key="activity:decision:example/app:201"]'
+  );
+  const beforeDashboard = h.dashboardCalls().length;
+  unit101.session = "architect";
+  await h.advance(5000);
+  await h.flush();
+  check(h.dashboardCalls().length > beforeDashboard, "refresh fetched dashboard");
+  const afterUnitNode = document.querySelector(
+    '#activity li[data-render-key="activity:unit:example/app:101"]'
+  );
+  const afterDecisionNode = document.querySelector(
+    '#activity li[data-render-key="activity:decision:example/app:201"]'
+  );
+  check(afterUnitNode === beforeUnitNode, "unit activity node reused by render key");
+  check(afterDecisionNode === beforeDecisionNode, "decision activity node reused by render key");
+  check(afterUnitNode.textContent.includes("architect"), "reused node shows updated session");
+  check(!afterUnitNode.textContent.includes("engineer"), "reused node drops old session");
+  await h.cleanup();
+
+  const emptyModel = {
+    now: Date.parse("2026-12-20T12:00:00Z"),
+    ctx: { single: true, now: Date.parse("2026-12-20T12:00:00Z") },
+    attention: [], needs: [], units: [], finishedUnits: [], stageCounts: {}, activity: [],
+  };
+  const emptyBlocks = nowMod.nowView.blocks(emptyModel, {
+    ui: patch.createUiStore(), locale: "en", navigate() {},
+  });
+  const emptyActivity = emptyBlocks.find((block) => block.key === "activity").build();
+  eq(emptyActivity.id, "activity", "direct activity panel id");
+  eq(emptyActivity.getAttribute("data-render-key"), "panel:activity",
+    "direct activity panel render key");
+  eq(emptyActivity.querySelector("h2").textContent, "Latest", "direct activity heading");
+  eq(emptyActivity.querySelector(".empty").textContent, "Nothing recorded yet.",
+    "empty activity state");
+  eq(emptyActivity.querySelector("ul.activities"), null, "empty activity has no list");
+  i18n.setLocale("zh");
+  const zhEmptyActivity = nowMod.nowView.blocks(emptyModel, {
+    ui: patch.createUiStore(), locale: "zh", navigate() {},
+  }).find((block) => block.key === "activity").build();
+  eq(zhEmptyActivity.querySelector(".empty").textContent, "还没有登记过任何事。",
+    "Chinese empty activity state");
+  eq(Array.from(i18n.missingKeys()).sort(), [], "no missing Chinese keys in empty activity");
+  i18n.setLocale("en");
 `)
 	})
 }

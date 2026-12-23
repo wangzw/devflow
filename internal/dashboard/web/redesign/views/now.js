@@ -3039,6 +3039,420 @@ function buildTrains(snapshot, view) {
   return section;
 }
 
+// ---- Agent anomalies summary ------------------------------------------------
+
+function anomalyGroupTier(group) {
+  if (group.recipients.length === 0) {
+    return 0;
+  }
+  return group.age === "stalled" ? 1 : 2;
+}
+
+function anomalyGroupRows(root) {
+  const groups = objectList(root.anomalyGroups).map((group) => {
+    const recipients = Array.isArray(group.recipients)
+      ? group.recipients.filter((entry) => typeof entry === "string" && entry !== "")
+      : [];
+    const items = Array.isArray(group.items) ? group.items : [];
+    const project = text(group.project);
+    const kind = text(group.kind);
+    const age = typeof group.age === "string" && group.age !== "" ? group.age : "unknown";
+    const key =
+      text(group.key) || `${project}|${kind}|${recipients.join(",") || "unassigned"}`;
+    return { key, project, kind, recipients, itemCount: items.length, age };
+  });
+  groups.sort(
+    (left, right) =>
+      anomalyGroupTier(left) - anomalyGroupTier(right) ||
+      right.itemCount - left.itemCount ||
+      compareText(left.key, right.key),
+  );
+  return groups;
+}
+
+function anomaliesSnapshot(model, ctx) {
+  const root = isObject(model) ? model : {};
+  const view = isObject(ctx) ? ctx : {};
+  const single = Boolean(root.ctx && root.ctx.single);
+  const anomalies = objectList(root.anomalies);
+  const hasAnomalies = anomalies.length > 0;
+  const groups = anomalyGroupRows(root);
+  const shown = hasAnomalies ? groups.slice(0, ANOMALY_GROUPS_SHOWN) : [];
+  const more = hasAnomalies ? groups.length - shown.length : 0;
+  const summary = isObject(root.anomalySummary) ? root.anomalySummary : null;
+  const windows = summary && isObject(summary.windows) ? summary.windows : null;
+  const week = windows && isObject(windows["7d"]) ? windows["7d"] : null;
+  const weekText = week
+    ? t(
+        "Last 7 days: {raised} raised · {cleared} cleared · {dismissed} dismissed · {recurring} recurring",
+        {
+          raised: num(countValue(week.raised)),
+          cleared: num(countValue(week.cleared)),
+          dismissed: num(countValue(week.dismissed)),
+          recurring: num(countValue(week.recurring)),
+        },
+      )
+    : null;
+  return {
+    locale: currentLocale(view),
+    single,
+    count: anomalies.length,
+    title: t("Agent anomalies"),
+    note: t("Handled by agent sessions, not by you."),
+    emptyText: t("No active anomalies."),
+    auditLabel: t("Audit"),
+    moreLabel: more > 0 ? t("{n} more groups", { n: num(more) }) : "",
+    more,
+    hasAnomalies,
+    weekText,
+    groups: shown.map((group) => ({
+      key: `anomaly-group:${group.project}:${group.kind}:${group.recipients.join(",") || "unassigned"}`,
+      kindText: t(anomalyKindName(group.kind)),
+      countText: num(group.itemCount),
+      projectBadge: !single && group.project !== "" ? group.project : "",
+      handledText:
+        group.recipients.length > 0
+          ? t("handled by {names}", { names: group.recipients.join(", ") })
+          : "",
+      unassignedText: group.recipients.length === 0 ? t("unassigned") : "",
+      ageText: t(group.age),
+      ageTone: group.age === "stalled" ? "warn" : "info",
+    })),
+  };
+}
+
+function auditLinkButton(key, label, view) {
+  return h(
+    "button",
+    {
+      type: "button",
+      class: "link",
+      data: { key },
+      "data-render-key": key,
+      "data-focus-key": key,
+      onclick: () => {
+        if (view && typeof view.navigate === "function") {
+          view.navigate("audit", "anomalies", { keepUrl: true });
+        }
+      },
+    },
+    label,
+    icon("arrow"),
+  );
+}
+
+function buildAnomalies(snapshot, ctx) {
+  const view = isObject(ctx) ? ctx : {};
+  const children = [h("p", { class: "muted panel-note" }, snapshot.note)];
+  if (snapshot.hasAnomalies) {
+    children.push(
+      h(
+        "ul",
+        { class: "anomaly-groups" },
+        snapshot.groups.map((group) =>
+          h(
+            "li",
+            { "data-render-key": group.key },
+            h("span", { class: "anomaly-kind" }, group.kindText),
+            h("span", { class: "count" }, group.countText),
+            group.projectBadge !== ""
+              ? h("span", { class: "project", title: group.projectBadge }, raw(group.projectBadge))
+              : null,
+            group.handledText !== ""
+              ? h("span", { class: "muted" }, group.handledText)
+              : tag(group.unassignedText, "warn", "alert"),
+            tag(group.ageText, group.ageTone),
+          ),
+        ),
+      ),
+    );
+  } else {
+    children.push(empty(snapshot.emptyText));
+  }
+  if (snapshot.more > 0) {
+    children.push(
+      h(
+        "p",
+        { class: "more-line" },
+        auditLinkButton("anomalies:more-groups", snapshot.moreLabel, view),
+      ),
+    );
+  }
+  if (snapshot.weekText !== null) {
+    children.push(h("p", { class: "muted anomaly-week" }, snapshot.weekText));
+  }
+  const section = panel(
+    snapshot.title,
+    {
+      id: "anomalies-now",
+      count: snapshot.count,
+      class: "panel-anomalies now-block",
+      aside: auditLinkButton("anomalies:open-audit", snapshot.auditLabel, view),
+    },
+    ...children,
+  );
+  section.setAttribute("data-render-key", "panel:anomalies-now");
+  return section;
+}
+
+// ---- Latest -----------------------------------------------------------------
+
+function eventTime(value) {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : Number.NaN;
+  }
+  return parseTime(value);
+}
+
+function refItemOf(item) {
+  const entry = isObject(item) ? item : {};
+  return {
+    issue: text(entry.issue),
+    title: text(entry.title),
+    id: entry.id === undefined ? null : entry.id,
+    kind: text(entry.kind),
+    status: text(entry.status),
+  };
+}
+
+function activityEventSnapshot(event, index, hasLastSeen, lastSeen) {
+  const kind = text(event.kind);
+  const parsedAt = eventTime(event.at);
+  const at = Number.isFinite(parsedAt) ? parsedAt : null;
+  const base = {
+    type: "event",
+    kind,
+    at,
+    clock: clockTime(at === null ? Number.NaN : at),
+    timeTitle: at === null ? "" : absTime(at),
+    datetime: at === null ? "" : new Date(at).toISOString(),
+    fresh: Boolean(hasLastSeen && at !== null && at > lastSeen),
+  };
+  if (kind === "unit") {
+    const unit = isObject(event.unit) ? event.unit : {};
+    const item = isObject(unit.item) ? unit.item : {};
+    const status = text(unit.status) || text(item.status);
+    return {
+      ...base,
+      key: `activity:unit:${itemKeyOf(unit)}`,
+      description: {
+        type: "unit",
+        refItem: refItemOf(item),
+        status,
+        statusText: t(status || "Unknown"),
+        session: text(unit.session),
+      },
+    };
+  }
+  if (kind === "finished") {
+    const entry = isObject(event.entry) ? event.entry : {};
+    const item = isObject(entry.item) ? entry.item : {};
+    const status = text(item.status);
+    const isTask = text(item.kind) === "task";
+    return {
+      ...base,
+      key: `activity:finished:${itemKeyOf(entry)}`,
+      description: {
+        type: "finished",
+        refItem: refItemOf(item),
+        isTask,
+        taskLabel: isTask ? t("task") : "",
+        status,
+        statusText: t(status || "Unknown"),
+      },
+    };
+  }
+  if (kind === "decision") {
+    const decision = isObject(event.decision) ? event.decision : {};
+    const category = text(decision.category);
+    const isUser = category === "user" || (category === "" && decision.source === "user");
+    const question = text(decision.question);
+    return {
+      ...base,
+      key: `activity:decision:${text(decision.project)}:${idText(decision.id)}`,
+      description: {
+        type: "decision",
+        label: t(isUser ? "User decision" : "Agent decision"),
+        tone: isUser ? "user" : "info",
+        iconName: isUser ? "user" : "bot",
+        question: truncate(question, ACTIVITY_QUESTION_LIMIT),
+        title: question,
+      },
+    };
+  }
+  if (kind === "needs") {
+    const pending = isObject(event.pending) ? event.pending : {};
+    const question = text(pending.question);
+    return {
+      ...base,
+      key: `activity:needs:${text(pending.project)}:${idText(pending.id)}`,
+      description: {
+        type: "needs",
+        label: t("Needs you"),
+        tone: "critical",
+        iconName: "stop",
+        question: truncate(question, ACTIVITY_QUESTION_LIMIT),
+      },
+    };
+  }
+  if (kind === "anomaly") {
+    const anomaly = isObject(event.anomaly) ? event.anomaly : {};
+    return {
+      ...base,
+      key: `activity:anomaly:${text(anomaly.project)}:${idText(anomaly.id)}`,
+      description: {
+        type: "anomaly",
+        label: t("Anomaly"),
+        tone: "info",
+        iconName: null,
+        kindText: t(anomalyKindName(anomaly.kind)),
+      },
+    };
+  }
+  return {
+    ...base,
+    key: `activity:${kind || "event"}:${index}`,
+    description: { type: "raw", text: kind },
+  };
+}
+
+function activitySnapshot(model, ctx) {
+  const root = isObject(model) ? model : {};
+  const view = isObject(ctx) ? ctx : {};
+  const lastSeenRaw = Number(view.lastSeen);
+  const lastSeen = Number.isFinite(lastSeenRaw) && lastSeenRaw > 0 ? lastSeenRaw : 0;
+  const hasLastSeen = lastSeen > 0;
+  const events = Array.isArray(root.activity)
+    ? root.activity.slice(0, ACTIVITY_LIMIT)
+    : [];
+  const items = [];
+  let entries = 0;
+  let sawOld = false;
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index];
+    if (!isObject(event)) {
+      continue;
+    }
+    const item = activityEventSnapshot(event, index, hasLastSeen, lastSeen);
+    const old = hasLastSeen && item.at !== null && item.at <= lastSeen;
+    if (!sawOld && old) {
+      if (entries > 0) {
+        items.push({
+          type: "divider",
+          key: "activity:divider",
+          text: t("Earlier than your last visit"),
+        });
+      }
+      sawOld = true;
+    }
+    items.push(item);
+    entries += 1;
+  }
+  return {
+    locale: currentLocale(view),
+    single: Boolean(root.ctx && root.ctx.single),
+    lastSeen,
+    title: t("Latest"),
+    emptyText: t("Nothing recorded yet."),
+    items,
+  };
+}
+
+function buildActivityDescription(description, item, rctx) {
+  const kind = description.type;
+  if (kind === "unit") {
+    return [
+      addFocusKey(ref(description.refItem, rctx), `activity-issue:${item.key}`),
+      pill(description.status),
+      h("span", { class: "muted" }, raw(description.session)),
+    ];
+  }
+  if (kind === "finished") {
+    return [
+      addFocusKey(ref(description.refItem, rctx), `activity-issue:${item.key}`),
+      description.isTask
+        ? h("span", { class: "muted" }, description.taskLabel)
+        : null,
+      pill(description.status),
+    ];
+  }
+  if (kind === "decision") {
+    return [
+      tag(description.label, description.tone, description.iconName),
+      h(
+        "span",
+        { class: "activity-text", title: description.title },
+        raw(description.question),
+      ),
+    ];
+  }
+  if (kind === "needs") {
+    return [
+      tag(description.label, description.tone, description.iconName),
+      h("span", { class: "activity-text" }, raw(description.question)),
+    ];
+  }
+  if (kind === "anomaly") {
+    return [
+      tag(description.label, description.tone),
+      h("span", { class: "activity-text" }, description.kindText),
+    ];
+  }
+  return [h("span", { class: "activity-text" }, raw(description.text))];
+}
+
+function buildActivityItem(item, rctx) {
+  if (item.type === "divider") {
+    return h(
+      "li",
+      { class: "activity-divider", "data-render-key": item.key },
+      item.text,
+    );
+  }
+  return h(
+    "li",
+    {
+      class: "activity",
+      "data-render-key": item.key,
+      data: { fresh: String(Boolean(item.fresh)) },
+    },
+    h(
+      "time",
+      {
+        class: "muted mono",
+        datetime: item.datetime || null,
+        title: item.timeTitle,
+      },
+      item.clock,
+    ),
+    h(
+      "span",
+      { class: "activity-body" },
+      buildActivityDescription(item.description, item, rctx),
+    ),
+  );
+}
+
+function buildActivity(snapshot, model, ctx) {
+  const rctx = displayContext(model, ctx);
+  const children = snapshot.items.length > 0
+    ? [
+        h(
+          "ul",
+          { class: "activities" },
+          snapshot.items.map((item) => buildActivityItem(item, rctx)),
+        ),
+      ]
+    : [empty(snapshot.emptyText)];
+  const section = panel(
+    snapshot.title,
+    { id: "activity", class: "panel-activity now-block" },
+    ...children,
+  );
+  section.setAttribute("data-render-key", "panel:activity");
+  return section;
+}
+
 // ---- view -------------------------------------------------------------------
 
 export const nowView = {
@@ -3071,6 +3485,8 @@ export const nowView = {
     const queue = queueSnapshot(model, view);
     const sessions = sessionsSnapshot(model, view);
     const trains = trainsSnapshot(model, view);
+    const anomalies = anomaliesSnapshot(model, view);
+    const activity = activitySnapshot(model, view);
     return [
       {
         key: "banner",
@@ -3111,6 +3527,16 @@ export const nowView = {
         key: "trains",
         signature: stableSignature(trains),
         build: () => buildTrains(trains, view),
+      },
+      {
+        key: "anomalies",
+        signature: stableSignature(anomalies),
+        build: () => buildAnomalies(anomalies, view),
+      },
+      {
+        key: "activity",
+        signature: stableSignature(activity),
+        build: () => buildActivity(activity, model, view),
       },
     ];
   },
