@@ -985,8 +985,8 @@ func TestSessionPeersMigration(t *testing.T) {
 		var nullFlag struct {
 			PeersNull int `gorm:"column:peers_null"`
 		}
-		if err := upgraded.Raw(`SELECT peers_address IS NULL AS peers_null FROM sessions WHERE id = ?`, int64(id)).Scan(&nullFlag).Error; err != nil {
-			t.Fatalf("read upgraded peers_address: %v", err)
+		if scanErr := upgraded.Raw(`SELECT peers_address IS NULL AS peers_null FROM sessions WHERE id = ?`, int64(id)).Scan(&nullFlag).Error; scanErr != nil {
+			t.Fatalf("read upgraded peers_address: %v", scanErr)
 		}
 		if nullFlag.PeersNull != 1 {
 			t.Fatalf("upgraded row peers_address NULL flag = %d, want 1", nullFlag.PeersNull)
@@ -1010,16 +1010,16 @@ func TestSessionPeersMigration(t *testing.T) {
 			SessionID SessionID `gorm:"column:session_id"`
 			At        time.Time `gorm:"column:at"`
 		}
-		if err := upgraded.Raw(`SELECT "key", session_id, at FROM displaced_keys`).Scan(&displaced).Error; err != nil {
-			t.Fatalf("read displaced_keys after upgrade: %v", err)
+		if scanErr := upgraded.Raw(`SELECT "key", session_id, at FROM displaced_keys`).Scan(&displaced).Error; scanErr != nil {
+			t.Fatalf("read displaced_keys after upgrade: %v", scanErr)
 		}
 		if displaced.Key != "old-key" || displaced.SessionID != id || !displaced.At.Equal(at) {
 			t.Fatalf("displaced_keys after upgrade = %+v, want old-key/%d/%v", displaced, id, at)
 		}
 
 		const storedAddress = "self@alias#frame"
-		if err := upgraded.Exec(`UPDATE sessions SET peers_address = ? WHERE id = ?`, storedAddress, int64(id)).Error; err != nil {
-			t.Fatalf("store peers_address: %v", err)
+		if execErr := upgraded.Exec(`UPDATE sessions SET peers_address = ? WHERE id = ?`, storedAddress, int64(id)).Error; execErr != nil {
+			t.Fatalf("store peers_address: %v", execErr)
 		}
 		closeUpgraded()
 
@@ -1028,8 +1028,8 @@ func TestSessionPeersMigration(t *testing.T) {
 			t.Fatalf("reopened migrations = %v, want %v", got, wantMigrations)
 		}
 		var count int64
-		if err := reopened.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ?`, ModuleName).Scan(&count).Error; err != nil {
-			t.Fatalf("count migration records: %v", err)
+		if scanErr := reopened.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ?`, ModuleName).Scan(&count).Error; scanErr != nil {
+			t.Fatalf("count migration records: %v", scanErr)
 		}
 		if count != int64(len(wantMigrations)) {
 			t.Fatalf("db_migrations rows after reopen = %d, want %d", count, len(wantMigrations))
@@ -1748,9 +1748,9 @@ func TestServicePeersAddresses(t *testing.T) {
 	beforeDump := dbtest.Dump(t, f.db)
 	for i := 0; i < 2; i++ {
 		err = dbtx.Read(context.Background(), f.db, func(tx *gorm.DB) error {
-			got, err := f.svc.PeersAddresses(tx)
-			if err != nil {
-				return err
+			got, readErr := f.svc.PeersAddresses(tx)
+			if readErr != nil {
+				return readErr
 			}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("PeersAddresses = %#v, want %#v", got, want)

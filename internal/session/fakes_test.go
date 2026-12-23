@@ -244,6 +244,7 @@ func (f *fakePeersService) OnRegistered(func()) {}
 func (f *fakePeersService) Members(context.Context) ([]string, error) {
 	return nil, peers.ErrNotRegistered
 }
+
 func (f *fakePeersService) Send(context.Context, string, string) error {
 	return peers.ErrNotRegistered
 }
