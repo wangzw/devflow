@@ -658,12 +658,13 @@ type ConflictErrorBody struct {
 	LandingSegmentID int64 `json:"landing_segment_id,omitempty" description:"Segment whose landing result is unknown."`
 }
 
-// FixedBy identifies the segment that fixed a breakage.
+// FixedBy identifies what fixed a breakage. SegmentID is 0 when no merge
+// segment landed during the breakage and the target head was fixed externally.
 type FixedBy struct {
-	// SegmentID is the segment that landed the fix.
-	SegmentID int64 `json:"segment_id" required:"true" description:"Segment that landed the fix."`
-	// Head is the target head after the fix landed.
-	Head string `json:"head" required:"true" description:"Target head after the fix landed."`
+	// SegmentID is the segment that landed the fix, or 0 for an external fix.
+	SegmentID int64 `json:"segment_id" required:"true" description:"Segment that landed the fix; 0 when no merge segment landed during the breakage (external fix)."`
+	// Head is the target head that fixed the breakage.
+	Head string `json:"head" required:"true" description:"Target head that fixed the breakage."`
 }
 
 // Event is one event on the wire, with payload fields flattened into the object.
@@ -739,8 +740,8 @@ type Event struct {
 	Failing []FailureCheck `json:"failing,omitempty" description:"Failed checks while broken."`
 	// LastPassed is the last passing target head.
 	LastPassed string `json:"last_passed,omitempty" description:"Last passing target head."`
-	// FixedBy is the segment that fixed the breakage.
-	FixedBy *FixedBy `json:"fixed_by,omitempty" description:"Segment that fixed the breakage."`
+	// FixedBy is what fixed the breakage; segment_id 0 means an external fix.
+	FixedBy *FixedBy `json:"fixed_by,omitempty" description:"What fixed the breakage; segment_id 0 means no merge segment landed during the breakage (external fix)."`
 	// PreviousHead is the target head before an external change.
 	PreviousHead string `json:"previous_head,omitempty" description:"Target head before an external change."`
 	// NewHead is the target head after an external change.
@@ -1157,8 +1158,8 @@ type TargetBreakageClosedPayload struct {
 	Since time.Time `json:"since" description:"When the breakage opened."`
 	// ClosedAt is when the breakage closed.
 	ClosedAt time.Time `json:"closed_at" description:"When the breakage closed."`
-	// FixedBy is the segment that fixed the breakage.
-	FixedBy FixedBy `json:"fixed_by" description:"Segment that fixed the breakage."`
+	// FixedBy is what fixed the breakage; segment_id 0 means an external fix.
+	FixedBy FixedBy `json:"fixed_by" description:"What fixed the breakage; segment_id 0 means no merge segment landed during the breakage (external fix)."`
 }
 
 // TargetPausedPayload is the payload of target_paused.

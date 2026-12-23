@@ -170,11 +170,14 @@ func applyBreakagePassed(ctx context.Context, s *Service, a *targetActor, repo, 
 				updated.Updated = now
 				return s.store.updateTarget(tx, updated)
 			}
-			if target.BrokenHead == "" || target.FixSegmentID == nil || *target.FixSegmentID <= 0 {
+			if target.BrokenHead == "" {
 				return nil
 			}
 			since := target.BrokenAt.UTC()
-			fixedBy := *target.FixSegmentID
+			var fixedBy int64
+			if target.FixSegmentID != nil && *target.FixSegmentID > 0 {
+				fixedBy = *target.FixSegmentID
+			}
 			updated := target
 			updated.BrokenAt = nil
 			updated.BrokenHead = ""
