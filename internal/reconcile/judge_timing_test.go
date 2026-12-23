@@ -1888,3 +1888,36 @@ func TestJudgeTimingTestingFixedCases(t *testing.T) {
 		timingTestSingle(t, timingTestRun(f, rule))
 	})
 }
+
+// TestJudgeTimingTargetUnavailableEmptyInputs checks nil and empty target
+// interval inputs leave the existing mixed untimed timing result and text
+// unchanged.
+func TestJudgeTimingTargetUnavailableEmptyInputs(t *testing.T) {
+	t.Parallel()
+	now := timingTestNow()
+	run := func(spans []unavailableSpan) candidate {
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventApproved})
+		f.in.Interval = 5 * time.Minute
+		f.in.Pendings[unit] = []ledger.Span{{From: now.Add(10 * time.Minute), To: now.Add(20 * time.Minute)}}
+		f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{
+			ledger.StepBoard: {{From: now.Add(15 * time.Minute), To: now.Add(25 * time.Minute)}},
+		}
+		f.in.Outages = []external.Outage{{Source: external.SourceRemote, From: now.Add(20 * time.Minute), To: now.Add(30 * time.Minute)}}
+		f.in.Gaps = []ledger.Span{{From: now.Add(30 * time.Minute), To: now.Add(40 * time.Minute)}}
+		f.in.TargetUnavailable = spans
+		rule := timingTestFixed(ledger.EventApproved, ledger.KindUnit, timingTestNames(ledger.EventLanded), 2*time.Hour, rules.RoleOwner)
+		f.advance(3 * time.Hour)
+		return timingTestSingle(t, timingTestRun(f, rule))
+	}
+	baseline := run(nil)
+	if strings.Contains(baseline.Text, timingTargetUnavailableSuffix) {
+		t.Fatalf("baseline Text = %q, want no target suffix", baseline.Text)
+	}
+	for _, spans := range [][]unavailableSpan{nil, {}} {
+		if got := run(spans); !reflect.DeepEqual(got, baseline) {
+			t.Errorf("spans %v: candidate = %+v, want baseline %+v", spans, got, baseline)
+		}
+	}
+}

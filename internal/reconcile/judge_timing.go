@@ -11,7 +11,10 @@ import (
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 )
 
-const timingMinUsualCount = 5
+const (
+	timingMinUsualCount           = 5
+	timingTargetUnavailableSuffix = "; target unavailable time excluded"
+)
 
 type timingSpan struct {
 	from time.Time
@@ -248,7 +251,7 @@ func timingCandidate(in judgeInput, x *judgeIndex, r rules.Within, it *ledger.It
 	if !start.Before(in.Now) {
 		return candidate{}, false
 	}
-	untimed := timingCollectUntimed(in, r, it, start, in.Now, sources)
+	untimed, targetExcluded := timingCollectUntimed(in, r, it, start, in.Now, sources)
 	elapsed := in.Now.Sub(start) - timingMergeSpans(untimed)
 	if elapsed < 0 {
 		elapsed = 0
@@ -268,15 +271,22 @@ func timingCandidate(in judgeInput, x *judgeIndex, r rules.Within, it *ledger.It
 		Item:         itemID,
 		Tell:         append([]rules.Role(nil), r.Tell...),
 		Basis:        "from:" + start.UTC().Format(time.RFC3339Nano),
-		Text:         timingText(in, x, r, it, elapsed, limit),
+		Text:         timingText(in, x, r, it, elapsed, limit, targetExcluded),
 		Sources:      append([]external.Source(nil), sources...),
 		Grace:        false,
 	}, true
 }
 
-func timingCollectUntimed(in judgeInput, r rules.Within, it *ledger.Item, start, now time.Time, sources []external.Source) []timingSpan {
+func timingDeductsTargetUnavailable(r rules.Within) bool {
+	if timingIsProjectRule(r) {
+		return false
+	}
+	return r.After == string(ledger.EventApproved) || r.After == string(ledger.EventUnboarded)
+}
+
+func timingCollectUntimed(in judgeInput, r rules.Within, it *ledger.Item, start, now time.Time, sources []external.Source) ([]timingSpan, bool) {
 	var spans []timingSpan
-	add := func(from, to time.Time, extend bool) {
+	add := func(from, to time.Time, extend bool) bool {
 		end := to
 		if extend {
 			if end.IsZero() {
@@ -295,7 +305,9 @@ func timingCollectUntimed(in judgeInput, r rules.Within, it *ledger.Item, start,
 		}
 		if end.After(from) {
 			spans = append(spans, timingSpan{from: from, to: end})
+			return true
 		}
+		return false
 	}
 
 	if it != nil {
@@ -333,7 +345,18 @@ func timingCollectUntimed(in judgeInput, r rules.Within, it *ledger.Item, start,
 	for _, g := range in.Gaps {
 		add(g.From, g.To, true)
 	}
-	return spans
+	targetExcluded := false
+	if timingDeductsTargetUnavailable(r) {
+		for _, s := range in.TargetUnavailable {
+			if s.Start.IsZero() {
+				continue
+			}
+			if add(s.Start, s.End, false) {
+				targetExcluded = true
+			}
+		}
+	}
+	return spans, targetExcluded
 }
 
 func timingUnitStartBlocked(in judgeInput, r rules.Within, it ledger.Item) []timingSpan {
@@ -454,7 +477,7 @@ func timingLimit(in judgeInput, r rules.Within, kind ledger.Kind) time.Duration 
 	return limit
 }
 
-func timingText(in judgeInput, x *judgeIndex, r rules.Within, it *ledger.Item, elapsed, limit time.Duration) string {
+func timingText(in judgeInput, x *judgeIndex, r rules.Within, it *ledger.Item, elapsed, limit time.Duration, targetExcluded bool) string {
 	elapsedText := timingFormatDuration(elapsed)
 	limitText := timingFormatDuration(limit)
 	expectText := timingExpectText(r.Expect)
@@ -469,14 +492,20 @@ func timingText(in judgeInput, x *judgeIndex, r rules.Within, it *ledger.Item, e
 	}
 
 	desc := x.describe(it.ID)
+	var text string
 	if r.After == rules.DependencyWaiting {
 		wait := timingWaitTargets(x, in.Blocking[it.ID])
 		expectText = timingWaitCondition(in.Blocking[it.ID], expectText)
-		return fmt.Sprintf("%s is waiting for %s; %s passed without %s; limit %s",
+		text = fmt.Sprintf("%s is waiting for %s; %s passed without %s; limit %s",
 			desc, wait, elapsedText, expectText, limitText)
+	} else {
+		text = fmt.Sprintf("%s: %s passed since %s without %s; limit %s",
+			desc, elapsedText, timingAfterLabel(r.After), expectText, limitText)
 	}
-	return fmt.Sprintf("%s: %s passed since %s without %s; limit %s",
-		desc, elapsedText, timingAfterLabel(r.After), expectText, limitText)
+	if targetExcluded {
+		text += timingTargetUnavailableSuffix
+	}
+	return text
 }
 
 func timingWaitCondition(b *ledger.Blocking, fallback string) string {
