@@ -1112,6 +1112,19 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
+func requireNoShelvedOrRestoredLogs(t *testing.T, logged string) {
+	t.Helper()
+	for _, forbidden := range []string{
+		`msg="notify: shelved change"`,
+		`msg="notify: shelved change after panic"`,
+		`msg="notify: restored shelved change"`,
+	} {
+		if strings.Contains(logged, forbidden) {
+			t.Fatalf("logs = %q, want no %s", logged, forbidden)
+		}
+	}
+}
+
 // TestProcessorFailureLogNamesChange checks errors and panics from handling a
 // change are logged with the stream and sequence, and returned errors keep the
 // original error discoverable with errors.Is.
@@ -1631,6 +1644,8 @@ func TestProcessorShelvingRollsBackOnWriteFailure(t *testing.T) {
 		return nil
 	}
 	m := e.newModule(e.clock)
+	logs := &lockedBuffer{}
+	m.logger = slog.New(slog.NewTextHandler(logs, nil))
 	p := newProcessor(m, h)
 	change := ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated}
 	next := nextChange{
@@ -1654,6 +1669,7 @@ func TestProcessorShelvingRollsBackOnWriteFailure(t *testing.T) {
 	}
 	waitProcessorFor(t, "idle after failed shelved insert", m.Idle)
 	requireNoProcessorCall(t, h)
+	requireNoShelvedOrRestoredLogs(t, logs.String())
 	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
 		t.Fatalf("shelved rows after failed insert = %+v, want none", rows)
 	}
@@ -1668,6 +1684,7 @@ func TestProcessorShelvingRollsBackOnWriteFailure(t *testing.T) {
 	}
 	waitProcessorFor(t, "idle after failed position write", m.Idle)
 	requireNoProcessorCall(t, h)
+	requireNoShelvedOrRestoredLogs(t, logs.String())
 	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
 		t.Fatalf("shelved rows after failed position write = %+v, want none", rows)
 	}
@@ -1684,6 +1701,12 @@ func TestProcessorShelvingRollsBackOnWriteFailure(t *testing.T) {
 		t.Fatalf("handled %+v, want ledger change 2 after shelving", call)
 	}
 	waitProcessorFor(t, "idle after shelving succeeds", m.Idle)
+	if got := strings.Count(logs.String(), `msg="notify: shelved change"`); got != 1 {
+		t.Fatalf("shelved logs = %d, want 1: %q", got, logs.String())
+	}
+	if strings.Contains(logs.String(), `msg="notify: restored shelved change"`) {
+		t.Fatalf("unexpected restored log after shelving: %q", logs.String())
+	}
 	rows := processorShelvedRows(t, e.db)
 	if len(rows) != 1 || rows[0].Source != streamLedger || rows[0].Seq != 1 {
 		t.Fatalf("shelved rows = %+v, want ledger 1", rows)
@@ -2186,6 +2209,8 @@ func TestShelvedRetryFailureAndPanic(t *testing.T) {
 				LastFailedAt:  lastFailedAt,
 			})
 			m := e.newModule(e.clock)
+			logs := &lockedBuffer{}
+			m.logger = slog.New(slog.NewTextHandler(logs, nil))
 			h := &publishThenFailHandler{m: m, err: tc.err, panicValue: tc.panicValue}
 			e.start(m, h)
 
@@ -2209,6 +2234,7 @@ func TestShelvedRetryFailureAndPanic(t *testing.T) {
 			if notices := processorNotices(t, e.db); len(notices) != 0 {
 				t.Fatalf("notifications after failed retry = %+v, want none", notices)
 			}
+			requireNoShelvedOrRestoredLogs(t, logs.String())
 			e.requirePosition(t, streamLedger, 1)
 		})
 	}
@@ -2317,6 +2343,7 @@ func TestShelvedRetryDropsAfterSevenDays(t *testing.T) {
 				if got := strings.Count(logged, "dropped shelved change"); got != 1 {
 					t.Fatalf("drop log entries = %d, want 1: %q", got, logged)
 				}
+				requireNoShelvedOrRestoredLogs(t, logged)
 			} else {
 				waitProcessorFor(t, "unexpired row kept and updated", func() bool {
 					rows := processorShelvedRows(t, e.db)
@@ -2335,9 +2362,11 @@ func TestShelvedRetryDropsAfterSevenDays(t *testing.T) {
 				if rows[0] != want {
 					t.Fatalf("shelved row = %+v, want %+v", rows[0], want)
 				}
-				if logged := logs.String(); strings.Contains(logged, "dropped shelved change") {
+				logged := logs.String()
+				if strings.Contains(logged, "dropped shelved change") {
 					t.Fatalf("unexpected drop log before seven days: %q", logged)
 				}
+				requireNoShelvedOrRestoredLogs(t, logged)
 			}
 			e.requirePosition(t, streamLedger, 4)
 			if got := len(h.recorded()); got != 1 {
@@ -2415,6 +2444,7 @@ func TestShelvedRetryUnregisteredSource(t *testing.T) {
 		if got := strings.Count(logged, "dropped shelved change"); got != 1 {
 			t.Fatalf("drop log entries = %d, want 1: %q", got, logged)
 		}
+		requireNoShelvedOrRestoredLogs(t, logged)
 		if notices := processorNotices(t, e.db); len(notices) != 0 {
 			t.Fatalf("notifications after drop = %+v, want none", notices)
 		}
@@ -2952,6 +2982,8 @@ func TestProcessorRetryWriteFaultRollsBack(t *testing.T) {
 	seedProcessorShelved(t, e.db, row)
 
 	m := e.newModule(e.clock)
+	logs := &lockedBuffer{}
+	m.logger = slog.New(slog.NewTextHandler(logs, nil))
 	p := newProcessor(m, newHandler(m))
 	source := p.sources[streamLedger]
 	var hookCalls int
@@ -2959,6 +2991,7 @@ func TestProcessorRetryWriteFaultRollsBack(t *testing.T) {
 	dbtest.FailEachWrite(t, e.db, fault, func() error {
 		return p.retryApplyShelved(t.Context(), row, source)
 	})
+	requireNoShelvedOrRestoredLogs(t, logs.String())
 	if hookCalls != 1 {
 		t.Fatalf("Published calls across write faults = %d, want 1 (only final commit)", hookCalls)
 	}
@@ -3034,6 +3067,7 @@ func TestProcessorRetryRollbackDoesNotPublish(t *testing.T) {
 	if len(rows) != 1 || rows[0].Attempts != 2 || rows[0].LastError != "handler failed" {
 		t.Fatalf("shelved rows after failed retry = %+v, want one attempts 2 handler failed", rows)
 	}
+	requireNoShelvedOrRestoredLogs(t, logs.String())
 }
 
 // TestProcessorRetryWithoutNotificationsDoesNotPublish checks a successful
