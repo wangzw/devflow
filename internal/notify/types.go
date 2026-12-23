@@ -26,6 +26,17 @@ type Notice struct {
 	At         time.Time           // When the event happened; zero uses the current time.
 }
 
+// ShelvedChange is a change whose repeated failures caused it to be shelved.
+type ShelvedChange struct {
+	Project       external.ProjectID // Zero when the project cannot be identified.
+	Source        string             // ledger, external, or train.
+	Seq           int64
+	Attempts      int
+	LastError     string
+	FirstFailedAt time.Time
+	LastFailedAt  time.Time
+}
+
 // Service saves notifications.
 type Service interface {
 	// Publish saves n in the caller's transaction and returns its number. It
