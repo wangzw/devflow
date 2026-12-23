@@ -39,6 +39,14 @@ func (m *fakeManagerService) Resolve(ctx context.Context, project string) (*trai
 	return &train.Service{}, nil
 }
 
+func (m *fakeManagerService) SourceEvents(*gorm.DB, int64, int) ([]train.SourceEvent, error) {
+	return []train.SourceEvent{}, nil
+}
+
+func (m *fakeManagerService) SourceBounds(*gorm.DB) (int64, int64, error) { return 0, 0, nil }
+
+func (m *fakeManagerService) Subscribe() <-chan struct{} { return nil }
+
 type fakeTrainServiceOps struct {
 	svc *train.Service
 

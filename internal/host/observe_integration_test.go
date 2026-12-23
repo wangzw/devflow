@@ -23,6 +23,7 @@ import (
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dashboard"
@@ -3425,6 +3426,16 @@ func (m *observeIntegrationFakeManager) Resolve(ctx context.Context, project str
 	}
 	return nil, errors.New("observe integration fake manager: unexpected resolve")
 }
+
+func (m *observeIntegrationFakeManager) SourceEvents(*gorm.DB, int64, int) ([]train.SourceEvent, error) {
+	return []train.SourceEvent{}, nil
+}
+
+func (m *observeIntegrationFakeManager) SourceBounds(*gorm.DB) (int64, int64, error) {
+	return 0, 0, nil
+}
+
+func (m *observeIntegrationFakeManager) Subscribe() <-chan struct{} { return nil }
 
 type observeIntegrationMeterProviderSnapshot struct {
 	scopes                []string

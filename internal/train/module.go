@@ -12,6 +12,7 @@ import (
 	speedhttp "github.com/vislake/speed/pkg/http"
 	speedlog "github.com/vislake/speed/pkg/log"
 	"github.com/vislake/speed/pkg/mcp/events"
+	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
@@ -29,6 +30,16 @@ type ManagerService interface {
 	Start(ctx context.Context) error
 	Stop(ctx context.Context) error
 	Resolve(ctx context.Context, project string) (*Service, error)
+
+	// SourceEvents returns events with ID greater than after, across all
+	// projects and targets, in ascending ID order, at most limit.
+	SourceEvents(tx *gorm.DB, after int64, limit int) ([]SourceEvent, error)
+	// SourceBounds returns the oldest retained ID and latest assigned ID;
+	// when the table has no events, oldest is latest + 1.
+	SourceBounds(tx *gorm.DB) (oldest, latest int64, err error)
+	// Subscribe returns a channel that receives an empty value after a
+	// transaction writing events commits.
+	Subscribe() <-chan struct{}
 }
 
 var _ ManagerService = (*Manager)(nil)

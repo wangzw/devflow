@@ -41,6 +41,14 @@ func (m *observeModuleTestManager) Resolve(ctx context.Context, project string) 
 	return &train.Service{}, nil
 }
 
+func (m *observeModuleTestManager) SourceEvents(*gorm.DB, int64, int) ([]train.SourceEvent, error) {
+	return []train.SourceEvent{}, nil
+}
+
+func (m *observeModuleTestManager) SourceBounds(*gorm.DB) (int64, int64, error) { return 0, 0, nil }
+
+func (m *observeModuleTestManager) Subscribe() <-chan struct{} { return nil }
+
 type observeModuleTestExternal struct {
 	external.Service
 	projects []external.Project
