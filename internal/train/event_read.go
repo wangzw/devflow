@@ -81,35 +81,21 @@ func (s *Service) ReadEvents(ctx context.Context, q EventsQuery) (EventsPage, er
 		if err := ctx.Err(); err != nil {
 			return EventsPage{}, contextProblem(s, err)
 		}
-		var (
-			loopLatest int64
-			page       EventsPage
-		)
-		txErr := dbtx.Read(ctx, s.db, func(tx *gorm.DB) error {
-			oldest, latest, boundsProblem := s.eventsBounds(ctx, tx, q.Target)
-			if boundsProblem != nil {
-				return boundsProblem
-			}
-			loopLatest = latest
-			if params.since < oldest {
-				return newCursorExpiredProblem(oldest, latest)
-			}
-			if params.since > latest {
-				return eventsInvalidSinceProblem(latest)
-			}
-			var pageProblem *apperr.Error
-			page, pageProblem = s.readEventsPage(ctx, tx, q.Target, params)
-			if pageProblem != nil {
-				return pageProblem
-			}
-			return nil
-		})
+		page, loopLatest, txErr := s.readEventsSnapshot(ctx, q.Target, params)
 		if txErr != nil {
 			return EventsPage{}, readProblemFromError(s, ctx, "reading events", txErr)
 		}
 		if params.wait > 0 && actorDone(actor) {
+			// A read transaction that overlapped target retirement or a commit
+			// can still hold an older WAL snapshot. Re-read outside that
+			// snapshot with an uncancelled context so the final state decides,
+			// then report caller cancellation before the result.
+			page, _, txErr = s.readEventsSnapshot(context.WithoutCancel(ctx), q.Target, params)
 			if err := ctx.Err(); err != nil {
 				return EventsPage{}, contextProblem(s, err)
+			}
+			if txErr != nil {
+				return EventsPage{}, readProblemFromError(s, ctx, "reading events", txErr)
 			}
 			if len(page.Events) > 0 {
 				return page, nil
@@ -143,6 +129,32 @@ func (s *Service) ReadEvents(ctx context.Context, q EventsQuery) (EventsPage, er
 			// Re-read the target and events before reporting stopping.
 		}
 	}
+}
+
+// readEventsSnapshot validates the target and cursor and reads one page in a
+// single read-only transaction. It returns the latest assigned cursor even when
+// the transaction later fails.
+func (s *Service) readEventsSnapshot(ctx context.Context, target string, params eventsReadParams) (page EventsPage, latest int64, txErr error) {
+	txErr = dbtx.Read(ctx, s.db, func(tx *gorm.DB) error {
+		oldest, currentLatest, boundsProblem := s.eventsBounds(ctx, tx, target)
+		if boundsProblem != nil {
+			return boundsProblem
+		}
+		latest = currentLatest
+		if params.since < oldest {
+			return newCursorExpiredProblem(oldest, currentLatest)
+		}
+		if params.since > currentLatest {
+			return eventsInvalidSinceProblem(currentLatest)
+		}
+		var pageProblem *apperr.Error
+		page, pageProblem = s.readEventsPage(ctx, tx, target, params)
+		if pageProblem != nil {
+			return pageProblem
+		}
+		return nil
+	})
+	return page, latest, txErr
 }
 
 func (s *Service) eventBoundsSnapshot(ctx context.Context, target string) (oldest, latest int64, perr *apperr.Error) {

@@ -48,6 +48,166 @@ func readEventsWaitResult(t *testing.T, ch <-chan readEventsTestResult) readEven
 	}
 }
 
+// readEventsReadTxHold blocks a read-only transaction after its first SELECT,
+// leaving its WAL snapshot open while the test completes competing writes.
+type readEventsReadTxHold struct {
+	entered     chan struct{}
+	release     chan struct{}
+	releaseOnce sync.Once
+	mu          sync.Mutex
+	armed       bool
+	triggered   bool
+}
+
+func newReadEventsReadTxHold(t *testing.T, db *gorm.DB) *readEventsReadTxHold {
+	t.Helper()
+	hold := &readEventsReadTxHold{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	const callbackName = "test:readevents-hold-read-transaction"
+	if err := db.Callback().Query().After("gorm:query").Register(callbackName, func(queryDB *gorm.DB) {
+		if _, ok := queryDB.Statement.ConnPool.(gorm.TxCommitter); !ok {
+			return
+		}
+		if writeTx, ok := queryDB.Statement.ConnPool.(interface{ IsWriteTransaction() bool }); ok && writeTx.IsWriteTransaction() {
+			return
+		}
+		statement := queryDB.Statement.SQL.String()
+		if queryDB.Statement.Table != "train_targets" && !strings.Contains(statement, "train_targets") {
+			return
+		}
+		hold.mu.Lock()
+		if !hold.armed || hold.triggered {
+			hold.mu.Unlock()
+			return
+		}
+		hold.triggered = true
+		hold.mu.Unlock()
+		close(hold.entered)
+		<-hold.release
+	}); err != nil {
+		t.Fatalf("registering read transaction hold callback: %v", err)
+	}
+	t.Cleanup(func() {
+		hold.releaseRead()
+		_ = db.Callback().Query().Remove(callbackName)
+	})
+	return hold
+}
+
+func (h *readEventsReadTxHold) arm() {
+	h.mu.Lock()
+	h.armed = true
+	h.mu.Unlock()
+}
+
+func (h *readEventsReadTxHold) waitEntered(t *testing.T) {
+	t.Helper()
+	select {
+	case <-h.entered:
+	case <-time.After(eventsTestHangTimeout):
+		t.Fatal("timed out waiting for held read transaction")
+	}
+}
+
+func (h *readEventsReadTxHold) releaseRead() {
+	h.releaseOnce.Do(func() { close(h.release) })
+}
+
+func readEventsAllowOverlappingConnections(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("reaching test connection pool: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(4)
+	sqlDB.SetMaxIdleConns(4)
+	t.Cleanup(func() {
+		sqlDB.SetMaxOpenConns(0)
+		sqlDB.SetMaxIdleConns(2)
+	})
+}
+
+// readEventsInstallControlledActor stops the real target actor and replaces it
+// with one whose done channel the test closes without waking the signal.
+func readEventsInstallControlledActor(t *testing.T, env *eventsTestEnv) *targetActor {
+	t.Helper()
+	stopCtx, cancel := context.WithTimeout(context.Background(), eventsTestHangTimeout)
+	defer cancel()
+	if err := env.actor.stop(stopCtx); err != nil {
+		t.Fatalf("stopping original actor: %v", err)
+	}
+	controlled := &targetActor{
+		s:        env.svc,
+		target:   env.actor.target,
+		repo:     env.repo,
+		ready:    make(chan struct{}),
+		done:     make(chan struct{}),
+		watchers: make(map[watcher]struct{}),
+		change:   make(chan struct{}),
+		eventCh:  make(chan struct{}),
+	}
+	env.svc.mu.Lock()
+	env.svc.actors[controlled.target] = controlled
+	env.svc.mu.Unlock()
+	env.actor = controlled
+	t.Cleanup(func() {
+		select {
+		case <-controlled.done:
+		default:
+			close(controlled.done)
+		}
+	})
+	return controlled
+}
+
+func readEventsCloseActorDone(actor *targetActor) {
+	select {
+	case <-actor.done:
+	default:
+		close(actor.done)
+	}
+}
+
+// readEventsArmCancelAfterRead cancels ctx once the next read transaction has
+// run its final post-state query, after the loop-top context check.
+func readEventsArmCancelAfterRead(t *testing.T, db *gorm.DB, ctx *eventsTestCanceledContext) func() {
+	t.Helper()
+	var (
+		mu           sync.Mutex
+		armed        bool
+		totalChanges int
+		canceled     bool
+	)
+	const callbackName = "test:readevents-cancel-after-read"
+	if err := db.Callback().Row().After("gorm:row").Register(callbackName, func(queryDB *gorm.DB) {
+		statement := strings.ToLower(queryDB.Statement.SQL.String())
+		mu.Lock()
+		defer mu.Unlock()
+		if !armed || canceled {
+			return
+		}
+		if strings.Contains(statement, "total_changes") {
+			totalChanges++
+			return
+		}
+		if totalChanges >= 2 && strings.Contains(statement, "pragma schema_version") {
+			canceled = true
+			ctx.cancel()
+		}
+	}); err != nil {
+		t.Fatalf("registering read completion callback: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Row().Remove(callbackName) })
+	return func() {
+		mu.Lock()
+		armed = true
+		totalChanges = 0
+		mu.Unlock()
+	}
+}
+
 func TestReadEventsEmptyPageSinceAndUntil(t *testing.T) {
 	env := newEventsTestEnv(t, nil)
 	seeded := eventsTestSeed(t, env, 3)
@@ -931,11 +1091,18 @@ func (c *eventsTestCanceledContext) cancel() {
 
 func TestReadEventsWaitActorStopFinalCheck(t *testing.T) {
 	t.Run("invalidated retired target returns not found", func(t *testing.T) {
-		env := newEventsTestEnv(t, nil)
+		env := newEventsTestEnvOnDB(t, newWALStoreTestDB(t), nil)
+		readEventsAllowOverlappingConnections(t, env.db)
+		hold := newReadEventsReadTxHold(t, env.db)
 		ch := readEventsAsync(t, env.svc, context.Background(), EventsQuery{Target: "main", Wait: 30 * time.Second})
 		if d := env.clk.waitForAfter(t); d != 30*time.Second {
 			t.Fatalf("wait timer = %v, want 30s", d)
 		}
+		hold.arm()
+		// Timeout the wait so a stale page would otherwise be returned immediately.
+		env.clk.Advance(30 * time.Second)
+		hold.waitEntered(t)
+
 		row, found, err := env.svc.store.targetByKey(env.db, env.repo, "main")
 		if err != nil || !found {
 			t.Fatalf("loading target row: found=%v err=%v", found, err)
@@ -952,6 +1119,7 @@ func TestReadEventsWaitActorStopFinalCheck(t *testing.T) {
 		case <-time.After(eventsTestHangTimeout):
 			t.Fatal("timed out waiting for actor retirement")
 		}
+		hold.releaseRead()
 		result := readEventsWaitResult(t, ch)
 		code, status, _ := eventsTestProblem(t, result.err)
 		if code != "urn:devflow:not-found" || status != 404 {
@@ -961,17 +1129,17 @@ func TestReadEventsWaitActorStopFinalCheck(t *testing.T) {
 
 	t.Run("context cancel outranks actor stop", func(t *testing.T) {
 		env := newEventsTestEnv(t, nil)
+		actor := readEventsInstallControlledActor(t, env)
 		ctx := &eventsTestCanceledContext{Context: context.Background()}
+		armCancel := readEventsArmCancelAfterRead(t, env.db, ctx)
 		ch := readEventsAsync(t, env.svc, ctx, EventsQuery{Target: "main", Wait: 30 * time.Second})
 		if d := env.clk.waitForAfter(t); d != 30*time.Second {
 			t.Fatalf("wait timer = %v, want 30s", d)
 		}
-		ctx.cancel()
-		stopCtx, stopCancel := context.WithTimeout(context.Background(), eventsTestHangTimeout)
-		defer stopCancel()
-		if err := env.actor.stop(stopCtx); err != nil {
-			t.Fatalf("stopping actor: %v", err)
-		}
+		// Closing done without closing the event signal wakes the wait loop
+		// directly; cancellation then happens after the loop-top context check.
+		armCancel()
+		readEventsCloseActorDone(actor)
 		result := readEventsWaitResult(t, ch)
 		eventsTestRequireBaseProblem(t, result.err)
 		if errors.Is(result.err, errActorStopped) {
@@ -980,18 +1148,25 @@ func TestReadEventsWaitActorStopFinalCheck(t *testing.T) {
 	})
 
 	t.Run("committed events returned when actor stops", func(t *testing.T) {
-		env := newEventsTestEnv(t, nil)
+		env := newEventsTestEnvOnDB(t, newWALStoreTestDB(t), nil)
+		readEventsAllowOverlappingConnections(t, env.db)
+		hold := newReadEventsReadTxHold(t, env.db)
 		ch := readEventsAsync(t, env.svc, context.Background(), EventsQuery{Target: "main", Wait: 30 * time.Second})
 		if d := env.clk.waitForAfter(t); d != 30*time.Second {
 			t.Fatalf("wait timer = %v, want 30s", d)
 		}
-		// Direct append commits the event before the actor stops without waking the waiter early.
-		committed, _ := storeTestAppend(t, env.db, env.svc.store, env.repo, "main", eventsTestDraft(env.clk.Now(), "before-stop"))
+		hold.arm()
+		// Timeout the wait so a stale page would otherwise be returned immediately.
+		env.clk.Advance(30 * time.Second)
+		hold.waitEntered(t)
+
+		committed := eventsTestCommit(t, env, eventsTestDraft(env.clk.Now(), "before-stop"))
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), eventsTestHangTimeout)
 		defer stopCancel()
 		if err := env.actor.stop(stopCtx); err != nil {
 			t.Fatalf("stopping actor: %v", err)
 		}
+		hold.releaseRead()
 		result := readEventsWaitResult(t, ch)
 		if result.err != nil {
 			t.Fatalf("ReadEvents after committed event and actor stop: %v", result.err)
