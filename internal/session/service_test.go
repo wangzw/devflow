@@ -5,17 +5,21 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"gorm.io/gorm"
 
+	"github.com/vislake/speed/pkg/config"
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
+	"github.com/vislake/speed/pkg/db/sqlite"
 	speedhttp "github.com/vislake/speed/pkg/http"
 	"github.com/vislake/speed/pkg/log"
 
@@ -124,7 +128,7 @@ func requireAppError(t *testing.T, err error, want apperr.Code, parts ...string)
 
 func assertSession(t *testing.T, got, want Session) {
 	t.Helper()
-	if got.ID != want.ID || got.Name != want.Name || got.Project != want.Project || got.Directory != want.Directory {
+	if got.ID != want.ID || got.Name != want.Name || got.Project != want.Project || got.Directory != want.Directory || got.PeersAddress != want.PeersAddress {
 		t.Fatalf("session = %+v, want %+v", got, want)
 	}
 	if !got.RegisteredAt.Equal(want.RegisteredAt) {
@@ -181,8 +185,15 @@ func TestModuleDescriptor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read migration directory: %v", err)
 	}
-	if len(entries) == 0 || entries[0].Name() != "0001_sessions.sql" {
-		t.Fatalf("migration files = %v, want 0001_sessions.sql", entries)
+	migrationNames := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			migrationNames = append(migrationNames, entry.Name())
+		}
+	}
+	wantMigrations := []string{"0001_sessions.sql", "0002_sessions_peers_address.sql"}
+	if !slices.Equal(migrationNames, wantMigrations) {
+		t.Fatalf("migration files = %v, want %v", migrationNames, wantMigrations)
 	}
 	if mod.New == nil {
 		t.Fatal("module has no New")
@@ -275,6 +286,7 @@ func TestModuleTables(t *testing.T) {
 		"project_id":    "INTEGER",
 		"directory":     "TEXT",
 		"registered_at": "DATETIME",
+		"peers_address": "TEXT",
 	}
 	if got := tableColumns(t, handle, "sessions"); !reflect.DeepEqual(got, wantSessionColumns) {
 		t.Fatalf("sessions columns = %v, want %v", got, wantSessionColumns)
@@ -301,12 +313,13 @@ func TestModuleTables(t *testing.T) {
 	var nulls struct {
 		ProjectNull int `gorm:"column:project_null"`
 		DirNull     int `gorm:"column:dir_null"`
+		PeersNull   int `gorm:"column:peers_null"`
 	}
-	if err := handle.Raw(`SELECT project_id IS NULL AS project_null, directory IS NULL AS dir_null FROM sessions WHERE id = ?`, int64(first)).Scan(&nulls).Error; err != nil {
+	if err := handle.Raw(`SELECT project_id IS NULL AS project_null, directory IS NULL AS dir_null, peers_address IS NULL AS peers_null FROM sessions WHERE id = ?`, int64(first)).Scan(&nulls).Error; err != nil {
 		t.Fatalf("read null columns: %v", err)
 	}
-	if nulls.ProjectNull != 1 || nulls.DirNull != 1 {
-		t.Fatalf("null flags = (%d, %d), want (1, 1)", nulls.ProjectNull, nulls.DirNull)
+	if nulls.ProjectNull != 1 || nulls.DirNull != 1 || nulls.PeersNull != 1 {
+		t.Fatalf("null flags = (%d, %d, %d), want (1, 1, 1)", nulls.ProjectNull, nulls.DirNull, nulls.PeersNull)
 	}
 
 	if err := insertSessionRow(t, handle, sessionSeed{name: "auto-1", key: "unique-k1"}); err == nil {
@@ -322,6 +335,319 @@ func TestModuleTables(t *testing.T) {
 	}
 	if err := insertDisplacedRow(handle, "displaced-k2", first+1000, clk.Now()); err == nil {
 		t.Fatal("displaced key with missing session was accepted")
+	}
+}
+
+type sessionColumnInfo struct {
+	Name    string `gorm:"column:name"`
+	Type    string `gorm:"column:type"`
+	NotNull int    `gorm:"column:notnull"`
+}
+
+func sessionTableColumnInfo(t *testing.T, handle *gorm.DB, table string) []sessionColumnInfo {
+	t.Helper()
+	var columns []sessionColumnInfo
+	if err := handle.Raw("PRAGMA table_info(" + table + ")").Scan(&columns).Error; err != nil {
+		t.Fatalf("PRAGMA table_info(%s): %v", table, err)
+	}
+	return columns
+}
+
+func sessionAppliedMigrations(t *testing.T, handle *gorm.DB) []string {
+	t.Helper()
+	var applied []struct {
+		File string `gorm:"column:file"`
+	}
+	if err := handle.Raw(`SELECT file FROM db_migrations WHERE module = ? ORDER BY file`, ModuleName).Scan(&applied).Error; err != nil {
+		t.Fatalf("read applied migrations: %v", err)
+	}
+	out := make([]string, len(applied))
+	for i, row := range applied {
+		out[i] = row.File
+	}
+	return out
+}
+
+func openSessionMigrationsAt(t *testing.T, path string, mod core.Module) (*gorm.DB, func()) {
+	t.Helper()
+	reg := core.New()
+	reg.Register(sqlite.Module())
+	reg.Register(config.Module())
+	reg.Register(mod)
+	declarations := []core.Declaration{{Name: mod.Name, AllResources: true}}
+	reg.Supply(dbtest.ConfigReader(t, dbtx.DSN(path)), config.ModuleName)
+
+	opened := make(chan *gorm.DB, 1)
+	finished := make(chan error, 1)
+	release := make(chan struct{})
+	go func() {
+		finished <- reg.Drive(t.Context(), core.Drive{
+			Depth:         core.StageMigrate,
+			Participants:  []string{sqlite.ModuleName},
+			DeclaringOnly: declarations,
+			Action: func(_ context.Context, r *core.Registry) error {
+				database, err := core.Resolve[db.Database](r)
+				if err != nil {
+					return err
+				}
+				opened <- database.DB()
+				<-release
+				return nil
+			},
+		})
+	}()
+
+	select {
+	case handle := <-opened:
+		var once sync.Once
+		closePool := func() {
+			once.Do(func() {
+				close(release)
+				if err := <-finished; err != nil {
+					t.Errorf("%v", err)
+				}
+			})
+		}
+		t.Cleanup(closePool)
+		return handle, closePool
+	case err := <-finished:
+		t.Fatalf("%v", err)
+		return nil, nil
+	}
+}
+
+// TestSessionPeersMigration checks the new peers_address column on a fresh database
+// and when upgrading a database that only has 0001_sessions.sql.
+func TestSessionPeersMigration(t *testing.T) {
+	t.Parallel()
+	wantMigrations := []string{"0001_sessions.sql", "0002_sessions_peers_address.sql"}
+	wantColumns := map[string]string{
+		"id":            "INTEGER",
+		"name":          "TEXT",
+		"key":           "TEXT",
+		"project_id":    "INTEGER",
+		"directory":     "TEXT",
+		"registered_at": "DATETIME",
+		"peers_address": "TEXT",
+	}
+
+	t.Run("fresh database", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "state.db")
+		handle, closeDB := openSessionMigrationsAt(t, path, Module(Options{}))
+		if got := sessionAppliedMigrations(t, handle); !slices.Equal(got, wantMigrations) {
+			t.Fatalf("applied migrations = %v, want %v", got, wantMigrations)
+		}
+		if got := tableColumns(t, handle, "sessions"); !reflect.DeepEqual(got, wantColumns) {
+			t.Fatalf("sessions columns = %v, want %v", got, wantColumns)
+		}
+		peersColumn := false
+		for _, column := range sessionTableColumnInfo(t, handle, "sessions") {
+			if column.Name == "peers_address" {
+				peersColumn = true
+				if column.Type != "TEXT" || column.NotNull != 0 {
+					t.Fatalf("peers_address column = %+v, want nullable TEXT", column)
+				}
+			}
+		}
+		if !peersColumn {
+			t.Fatal("sessions has no peers_address column")
+		}
+		closeDB()
+
+		reopened, _ := openSessionMigrationsAt(t, path, Module(Options{}))
+		if got := sessionAppliedMigrations(t, reopened); !slices.Equal(got, wantMigrations) {
+			t.Fatalf("applied migrations after reopen = %v, want %v", got, wantMigrations)
+		}
+		var count int64
+		if err := reopened.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ?`, ModuleName).Scan(&count).Error; err != nil {
+			t.Fatalf("count migration records: %v", err)
+		}
+		if count != int64(len(wantMigrations)) {
+			t.Fatalf("db_migrations rows = %d, want %d", count, len(wantMigrations))
+		}
+	})
+
+	t.Run("upgrade from 0001", func(t *testing.T) {
+		t.Parallel()
+		body, err := fs.ReadFile(sessionMigrations(), "sqlite/0001_sessions.sql")
+		if err != nil {
+			t.Fatalf("read 0001_sessions.sql: %v", err)
+		}
+		oldModule := core.Module{
+			Name: ModuleName,
+			Resources: []any{db.Migrations{FS: fstest.MapFS{
+				"sqlite/0001_sessions.sql": &fstest.MapFile{Data: body},
+			}}},
+		}
+		path := filepath.Join(t.TempDir(), "state.db")
+		old, closeOld := openSessionMigrationsAt(t, path, oldModule)
+		if got := sessionAppliedMigrations(t, old); !slices.Equal(got, wantMigrations[:1]) {
+			t.Fatalf("pre-upgrade migrations = %v, want %v", got, wantMigrations[:1])
+		}
+		if _, ok := tableColumns(t, old, "sessions")["peers_address"]; ok {
+			t.Fatal("pre-upgrade sessions already has peers_address")
+		}
+
+		at := time.Date(2026, 12, 17, 9, 15, 0, 0, time.UTC)
+		id := insertSession(t, old, sessionSeed{
+			name: "engineer-1", key: "key-1", project: 7, directory: "/work/app", registeredAt: at,
+		})
+		insertDisplacedKey(t, old, "old-key", id, at)
+		closeOld()
+
+		upgraded, closeUpgraded := openSessionMigrationsAt(t, path, Module(Options{}))
+		if got := sessionAppliedMigrations(t, upgraded); !slices.Equal(got, wantMigrations) {
+			t.Fatalf("upgraded migrations = %v, want %v", got, wantMigrations)
+		}
+		if got := tableColumns(t, upgraded, "sessions"); !reflect.DeepEqual(got, wantColumns) {
+			t.Fatalf("upgraded sessions columns = %v, want %v", got, wantColumns)
+		}
+		for _, column := range sessionTableColumnInfo(t, upgraded, "sessions") {
+			if column.Name == "peers_address" && (column.Type != "TEXT" || column.NotNull != 0) {
+				t.Fatalf("peers_address column = %+v, want nullable TEXT", column)
+			}
+		}
+
+		var nullFlag struct {
+			PeersNull int `gorm:"column:peers_null"`
+		}
+		if err := upgraded.Raw(`SELECT peers_address IS NULL AS peers_null FROM sessions WHERE id = ?`, int64(id)).Scan(&nullFlag).Error; err != nil {
+			t.Fatalf("read upgraded peers_address: %v", err)
+		}
+		if nullFlag.PeersNull != 1 {
+			t.Fatalf("upgraded row peers_address NULL flag = %d, want 1", nullFlag.PeersNull)
+		}
+
+		clk := testclock.New(at)
+		svc := newService(upgraded, newFakeExternal(), clk)
+		sessions, err := svc.All(upgraded)
+		if err != nil {
+			t.Fatalf("All after upgrade: %v", err)
+		}
+		if len(sessions) != 1 {
+			t.Fatalf("sessions after upgrade = %+v, want 1", sessions)
+		}
+		assertSession(t, sessions[0], Session{
+			ID: id, Name: "engineer-1", Project: 7, Directory: "/work/app", RegisteredAt: at,
+		})
+
+		var displaced struct {
+			Key       string    `gorm:"column:key"`
+			SessionID SessionID `gorm:"column:session_id"`
+			At        time.Time `gorm:"column:at"`
+		}
+		if err := upgraded.Raw(`SELECT "key", session_id, at FROM displaced_keys`).Scan(&displaced).Error; err != nil {
+			t.Fatalf("read displaced_keys after upgrade: %v", err)
+		}
+		if displaced.Key != "old-key" || displaced.SessionID != id || !displaced.At.Equal(at) {
+			t.Fatalf("displaced_keys after upgrade = %+v, want old-key/%d/%v", displaced, id, at)
+		}
+
+		const storedAddress = "self@alias#frame"
+		if err := upgraded.Exec(`UPDATE sessions SET peers_address = ? WHERE id = ?`, storedAddress, int64(id)).Error; err != nil {
+			t.Fatalf("store peers_address: %v", err)
+		}
+		closeUpgraded()
+
+		reopened, _ := openSessionMigrationsAt(t, path, Module(Options{}))
+		if got := sessionAppliedMigrations(t, reopened); !slices.Equal(got, wantMigrations) {
+			t.Fatalf("reopened migrations = %v, want %v", got, wantMigrations)
+		}
+		var count int64
+		if err := reopened.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ?`, ModuleName).Scan(&count).Error; err != nil {
+			t.Fatalf("count migration records: %v", err)
+		}
+		if count != int64(len(wantMigrations)) {
+			t.Fatalf("db_migrations rows after reopen = %d, want %d", count, len(wantMigrations))
+		}
+		svc = newService(reopened, newFakeExternal(), clk)
+		got, err := svc.ByName(reopened, "engineer-1")
+		if err != nil {
+			t.Fatalf("ByName after reopen: %v", err)
+		}
+		assertSession(t, got, Session{
+			ID: id, Name: "engineer-1", Project: 7, Directory: "/work/app", RegisteredAt: at, PeersAddress: storedAddress,
+		})
+	})
+}
+
+func updateSessionPeersAddress(t *testing.T, handle *gorm.DB, id SessionID, value any) {
+	t.Helper()
+	if err := handle.Exec(`UPDATE sessions SET peers_address = ? WHERE id = ?`, value, int64(id)).Error; err != nil {
+		t.Fatalf("update peers_address for session %d: %v", id, err)
+	}
+}
+
+// TestSessionPeersMigrationReadModel checks that All, ByName and Require map NULL,
+// empty and non-empty peers_address values into Session.PeersAddress.
+func TestSessionPeersMigrationReadModel(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	project := f.ext.addProject("acme/app")
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+
+	idNull := insertSession(t, f.db, sessionSeed{name: "alpha", key: "key-alpha", registeredAt: at})
+	idEmpty := insertSession(t, f.db, sessionSeed{
+		name: "beta", key: "key-beta", project: project.ID, directory: "/work/beta", registeredAt: at.Add(time.Minute),
+	})
+	idValue := insertSession(t, f.db, sessionSeed{
+		name: "gamma", key: "key-gamma", project: project.ID, directory: "/work/gamma", registeredAt: at.Add(2 * time.Minute),
+	})
+	const storedAddress = "  self@alias#abcd/café  "
+	updateSessionPeersAddress(t, f.db, idNull, nil)
+	updateSessionPeersAddress(t, f.db, idEmpty, "")
+	updateSessionPeersAddress(t, f.db, idValue, storedAddress)
+
+	var storage struct {
+		NullNull   int    `gorm:"column:null_null"`
+		EmptyValue string `gorm:"column:empty_value"`
+		EmptyNull  int    `gorm:"column:empty_null"`
+	}
+	if err := f.db.Raw(`SELECT
+		(SELECT peers_address IS NULL FROM sessions WHERE id = ?) AS null_null,
+		(SELECT peers_address FROM sessions WHERE id = ?) AS empty_value,
+		(SELECT peers_address IS NULL FROM sessions WHERE id = ?) AS empty_null`,
+		int64(idNull), int64(idEmpty), int64(idEmpty)).Scan(&storage).Error; err != nil {
+		t.Fatalf("read stored peers_address values: %v", err)
+	}
+	if storage.NullNull != 1 || storage.EmptyValue != "" || storage.EmptyNull != 0 {
+		t.Fatalf("stored values = %+v, want NULL, empty, not NULL", storage)
+	}
+
+	want := []Session{
+		{ID: idNull, Name: "alpha", RegisteredAt: at},
+		{ID: idEmpty, Name: "beta", Project: project.ID, Directory: "/work/beta", RegisteredAt: at.Add(time.Minute)},
+		{ID: idValue, Name: "gamma", Project: project.ID, Directory: "/work/gamma", RegisteredAt: at.Add(2 * time.Minute), PeersAddress: storedAddress},
+	}
+
+	all, err := f.svc.All(f.db)
+	if err != nil {
+		t.Fatalf("All: %v", err)
+	}
+	if len(all) != len(want) {
+		t.Fatalf("All sessions = %+v, want %d", all, len(want))
+	}
+	for i, session := range all {
+		assertSession(t, session, want[i])
+	}
+
+	for _, expected := range want {
+		got, err := f.svc.ByName(f.db, expected.Name)
+		if err != nil {
+			t.Fatalf("ByName(%q): %v", expected.Name, err)
+		}
+		assertSession(t, got, expected)
+
+		ctx, _ := withCall(context.Background(), "key-"+expected.Name)
+		caller, err := f.svc.Require(ctx, f.db)
+		if err != nil {
+			t.Fatalf("Require(%q): %v", expected.Name, err)
+		}
+		assertSession(t, caller.Session, expected)
+		if caller.Key != "key-"+expected.Name {
+			t.Fatalf("caller key = %q, want key-%s", caller.Key, expected.Name)
+		}
 	}
 }
 
