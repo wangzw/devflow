@@ -706,7 +706,8 @@ func TestRedesignNowBanner(t *testing.T) {
     navigate(view, anchor, options) { spyCalls.push([view, anchor, options]); },
   };
   const spyBlocks = nowMod.nowView.blocks(h.nowModel, spyCtx);
-  eq(spyBlocks.map((block) => block.key), ["banner", "needs", "flow"], "WI2 block keys");
+  eq(spyBlocks.map((block) => block.key),
+    ["banner", "needs", "flow", "flight", "tasks", "queue"], "WI2 and WI3 block keys");
   const spyBanner = spyBlocks.find((block) => block.key === "banner").build();
   const pageHref = window.location.href;
   const spyStorage = storageSnapshot(h);
@@ -1207,7 +1208,8 @@ func TestRedesignNowFlow(t *testing.T) {
     check(false, "empty model threw: " + error);
   }
   if (!threw) {
-    eq(emptyBlocks.map((block) => block.key), ["banner", "needs", "flow"], "empty model blocks");
+    eq(emptyBlocks.map((block) => block.key),
+      ["banner", "needs", "flow", "flight", "tasks", "queue"], "empty model blocks");
     eq(emptyBlocks[0].build().querySelector(".banner-note").textContent,
       "no unit is moving", "empty model banner");
     eq(emptyBlocks[1].build(), null, "empty model needs");
@@ -1253,6 +1255,909 @@ func TestRedesignNowFlow(t *testing.T) {
     eq(weirdFlow.querySelector('[data-stage="done"] .flow-note').textContent,
       "1 unit finished in 7 days", "malformed finished plural");
   }
+`)
+	})
+}
+
+// TestRedesignNowFlight covers the In flight filtering, ordering, paging,
+// elapsed meters, blocked waiting rows, expansion and navigation.
+func TestRedesignNowFlight(t *testing.T) {
+	t.Run("sorting paging meters waits and expansion", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (secondsAgo) => new Date(Date.parse("2026-12-20T12:00:00Z") - secondsAgo * 1000).toISOString();
+  const depItem = (id, status, title) => ({
+    id, kind: "unit", title: title || ("Target " + id),
+    issue: "example/app#" + id, status: status || "In progress",
+  });
+  const dep = (id, status, title) => ({
+    kind: "dependency", item: depItem(id, status, title), text: "waiting for " + id,
+  });
+  const units = [
+    mkUnit("example/app", 1, "Returned", { status_at: at(100) }),
+    mkUnit("example/app", 2, "In progress", { status_at: at(300), usual_seconds: 60, usual_count: 5 }),
+    mkUnit("example/app", 3, "Boarded", { status_at: at(50) }),
+    mkUnit("example/app", 4, "Submitted", { status_at: at(400) }),
+    mkUnit("example/app", 5, "In progress", { status_at: at(600) }),
+    mkUnit("example/app", 6, "In progress", { status_at: at(200) }),
+    mkUnit("example/app", 7, "In progress", {
+      status_at: at(700),
+      blocked: [
+        dep(101), dep(102), dep(103),
+        { kind: "pending", item: null, text: "Need a decision" },
+      ],
+      waits: [{
+        project: "example/app", id: 70, kind: "answer", waited_session: "architect",
+        waited_item: null, reason: "which environment", started_at: at(120),
+        work_item: { id: 7, kind: "unit", title: "Blocked work",
+          issue: "example/app#7", status: "In progress" },
+      }],
+    }),
+  ];
+  for (let id = 10; id <= 46; id += 1) {
+    units.push(mkUnit("example/app", id, "In progress", { status_at: at(5 + (id - 10)) }));
+  }
+  for (let id = 200; id <= 225; id += 1) {
+    units.push(mkUnit("example/app", id, "Dispatched", {
+      status_at: at(600),
+      blocked: [dep(7, "In progress", "Unit 7")],
+    }));
+  }
+  units.push(mkUnit("example/app", 500, "Dispatched", { status_at: at(600) }));
+  const raw = baseRaw({
+    projects: ["example/app"],
+    active: { tasks: [], units },
+    sessions: [],
+    anomalies: [],
+  });
+  const h = makeHarness({ responder: baseResponder({ raw }) });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+
+  const panelNode = document.getElementById("flight");
+  check(Boolean(panelNode), "flight panel exists");
+  check(panelNode.tagName === "SECTION", "flight is a section");
+  check(panelNode.classList.contains("now-block"), "flight now-block");
+  check(panelNode.querySelector("h2").textContent.includes("In flight"), "flight heading");
+  eq(panelNode.querySelector(".panel-head .count").textContent, "44", "flight count");
+  const head = panelNode.querySelector(".urow-head");
+  check(Boolean(head), "flight table head");
+  eq(head.getAttribute("data-mode"), "flight", "flight table head mode");
+  eq(head.getAttribute("aria-hidden"), "true", "flight table head aria-hidden");
+  eq(Array.from(head.querySelectorAll("span")).map((node) => node.textContent),
+    ["", "Unit", "", "Status", "Session", "Time in status"], "flight table labels");
+
+  let rows = Array.from(panelNode.querySelectorAll(".urow[data-mode='flight']"));
+  eq(rows.length, 15, "flight first page");
+  eq(rows.slice(0, 7).map((row) => row.getAttribute("data-unit")), [
+    "example/app:2", "example/app:1", "example/app:3", "example/app:4",
+    "example/app:7", "example/app:5", "example/app:6",
+  ], "flight sorting");
+
+  const row2 = panelNode.querySelector(".urow[data-unit='example/app:2']");
+  eq(row2.getAttribute("data-tone"), "warn", "long row tone");
+  check(row2.textContent.includes("Unusually long (5× usual)"), "long flag");
+  check(row2.querySelector(".urow-title svg.icon-clock"), "long clock icon");
+  eq(row2.querySelector(".elapsed-value").textContent, "5m", "long elapsed value");
+  check(row2.querySelector(".elapsed-usual").textContent.includes("usual 1m"), "long usual text");
+  const meter = row2.querySelector(".meter");
+  check(Boolean(meter), "long elapsed meter");
+  eq(meter.getAttribute("role"), "img", "meter role");
+  eq(meter.getAttribute("aria-label"), "5m in this status, usually 1m (5.0× usual)",
+    "meter aria label");
+
+  const row1 = panelNode.querySelector(".urow[data-unit='example/app:1']");
+  eq(row1.getAttribute("data-tone"), "warn", "returned row tone");
+  const returnedPill = row1.querySelector(".urow-status .pill");
+  eq(returnedPill.getAttribute("data-tone"), "warn", "returned pill tone");
+  check(returnedPill.querySelector("svg.icon-alert"), "returned alert icon");
+
+  const row7 = panelNode.querySelector(".urow[data-unit='example/app:7']");
+  eq(row7.getAttribute("data-tone"), "", "blocked normal row tone");
+  const waits = row7.querySelector(".urow-time .waits-for");
+  check(Boolean(waits), "blocked row waiting targets");
+  eq(waits.querySelectorAll(".dep").length, 2, "waiting targets capped at two");
+  check(waits.textContent.includes("+1"), "waiting target remainder");
+  const pendingTag = waits.querySelector(".tag");
+  check(Boolean(pendingTag), "pending decision tag");
+  eq(pendingTag.getAttribute("data-tone"), "critical", "pending decision tone");
+  check(pendingTag.textContent.includes("a decision"), "pending decision label");
+  eq(row7.querySelector(".urow-time .elapsed"), null, "blocked row hides elapsed meter");
+
+  let more = panelNode.querySelector(".pager-more");
+  check(Boolean(more), "flight pager control");
+  eq(more.getAttribute("data-focus-key"), "pager:flight", "flight pager focus key");
+  check(more.textContent.includes("Show 25 more"), "flight pager step label");
+  check(more.textContent.includes("29 not shown"), "flight pager remainder");
+  more.click();
+  await h.flush();
+  rows = Array.from(panelNode.querySelectorAll(".urow[data-mode='flight']"));
+  eq(rows.length, 40, "flight second page");
+  more = panelNode.querySelector(".pager-more");
+  check(Boolean(more), "flight pager control after second page");
+  check(more.textContent.includes("Show 4 more"), "flight last pager step");
+  check(more.textContent.includes("4 not shown"), "flight last pager remainder");
+  more.click();
+  await h.flush();
+  eq(panelNode.querySelectorAll(".urow[data-mode='flight']").length, 44, "flight all rows");
+  eq(panelNode.querySelector(".pager-more"), null, "flight pager removed at end");
+  eq(h.nowCtx.ui.get("pager:flight", 0), 44, "flight pager state");
+
+  const aside = panelNode.querySelector(".panel-aside");
+  check(Boolean(aside), "flight overflow aside");
+  check(aside.textContent.includes("units that need a look come first"), "flight aside note");
+  const boardButton = aside.querySelector('[data-key="flight:open-board"]');
+  check(Boolean(boardButton), "flight Board button");
+  check(boardButton.textContent.includes("Board"), "flight Board label");
+
+  const toggle7 = panelNode.querySelector(".urow[data-unit='example/app:7'] .row-toggle");
+  eq(toggle7.tagName, "BUTTON", "unit toggle is a button");
+  eq(toggle7.getAttribute("aria-expanded"), "false", "unit row starts closed");
+  toggle7.click();
+  await h.flush();
+  const row7Live = panelNode.querySelector(".urow[data-unit='example/app:7']");
+  eq(row7Live.querySelector(".row-toggle").getAttribute("aria-expanded"), "true",
+    "unit row opens");
+  const detail = row7Live.querySelector(".urow-detail");
+  check(detail && !detail.hidden, "unit detail visible");
+  check(Boolean(detail.querySelector("dl.details")), "unit details built");
+  check(detail.textContent.includes("Blocked by"), "blocked by details");
+  eq(detail.querySelectorAll(".detail-list li").length, 3, "all dependency targets listed");
+  check(detail.textContent.includes("Waiting for a decision"), "pending block detail");
+  check(detail.querySelector(".wait-line").textContent.includes("Blocked work"),
+    "open wait work title");
+  const unblocks = detail.querySelector(".ref-list");
+  check(Boolean(unblocks), "unblocks list");
+  eq(unblocks.querySelectorAll(".ref").length, 24, "unblocks capped at 24");
+  check(unblocks.textContent.includes("and 2 more"), "unblocks remainder");
+
+  const row5 = panelNode.querySelector(".urow[data-unit='example/app:5']");
+  const link = row5.querySelector(".urow-ref a.ref");
+  check(Boolean(link), "unit issue link");
+  link.addEventListener("click", (event) => event.preventDefault());
+  link.click();
+  await h.flush();
+  eq(row5.querySelector(".row-toggle").getAttribute("aria-expanded"), "false",
+    "issue link does not toggle row");
+  row5.querySelector(".urow-title").click();
+  await h.flush();
+  eq(row5.querySelector(".row-toggle").getAttribute("aria-expanded"), "true",
+    "row line toggles detail");
+
+  panelNode.querySelector(".urow[data-unit='example/app:7'] .row-toggle").focus();
+  await h.advance(5000);
+  await h.flush();
+  check(h.dashboardCalls().length >= 2, "flight refresh requested");
+  const refreshed = document.getElementById("flight");
+  eq(refreshed.querySelectorAll(".urow[data-mode='flight']").length, 44,
+    "flight pager kept after refresh");
+  const refreshed7 = refreshed.querySelector(".urow[data-unit='example/app:7']");
+  eq(refreshed7.querySelector(".row-toggle").getAttribute("aria-expanded"), "true",
+    "unit open kept after refresh");
+  check(!refreshed7.querySelector(".urow-detail").hidden, "unit detail visible after refresh");
+  eq(h.nowCtx.ui.get("pager:flight", 0), 44, "flight pager ui kept");
+  eq(document.activeElement.getAttribute("data-focus-key"), "unit:example/app:7",
+    "unit focus kept after refresh");
+
+  const beforeCalls = h.calls.length;
+  const beforeHistory = h.history.calls.length;
+  document.querySelector('[data-key="flight:open-board"]').click();
+  await h.flush();
+  eq(h.history.calls.length, beforeHistory + 1, "Board click updates history");
+  check(h.history.calls[h.history.calls.length - 1].includes("view=work"), "Board URL view");
+  check(h.location.search.includes("view=work"), "Board location view");
+  check(Boolean(document.querySelector(".fixture-view")), "Board renders Work");
+  check(Boolean(document.getElementById("board")), "Board anchor rendered");
+  eq(h.calls.length, beforeCalls, "Board click makes no request");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("empty flight", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const h = makeHarness({
+    responder: baseResponder({ raw: baseRaw({ projects: ["example/app"] }) }),
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  const panelNode = document.getElementById("flight");
+  eq(panelNode.querySelector(".panel-head .count").textContent, "0", "empty flight count");
+  eq(panelNode.querySelector(".empty").textContent,
+    "No unit is in progress, in review or ready to land.", "empty flight message");
+  eq(panelNode.querySelector(".urow-head"), null, "empty flight has no table head");
+  eq(panelNode.querySelector(".panel-aside"), null, "empty flight has no aside");
+  eq(panelNode.querySelector(".pager"), null, "empty flight has no pager");
+  await h.cleanup();
+`)
+	})
+}
+
+// TestRedesignNowTasks covers task summary cards, progress details, paging,
+// expansion rows, root rows, refreshes, localization and Open plan.
+func TestRedesignNowTasks(t *testing.T) {
+	ctx := openRedesignKernelTestPage(t)
+	evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (secondsAgo) => new Date(Date.parse("2026-12-20T12:00:00Z") - secondsAgo * 1000).toISOString();
+  const mkItem = (project, id, kind, title, status) => ({
+    id, kind, title, issue: project + "#" + id, status,
+  });
+  const dep = (project, id, status) => ({
+    kind: "dependency",
+    text: "waiting for Unit " + id,
+    item: { id, kind: "unit", title: "Unit " + id, issue: project + "#" + id, status: status || "In progress" },
+  });
+  const specialAll = [
+    mkUnit("example/app", 91, "Landed", { status_at: at(10000) }),
+    mkUnit("example/app", 92, "Completed", { status_at: at(20000) }),
+    mkUnit("example/app", 93, "Withdrawn", { status_at: at(30000) }),
+    mkUnit("example/app", 94, "Boarded", { status_at: at(600) }),
+    mkUnit("example/app", 95, "Approved", { status_at: at(600) }),
+    mkUnit("example/app", 96, "Submitted", { status_at: at(600) }),
+    mkUnit("example/app", 97, "In progress", {
+      status_at: at(600),
+      blocked: [{ kind: "pending", item: null, text: "Need decision" }],
+    }),
+    mkUnit("example/app", 98, "Dispatched", {
+      status_at: at(600),
+      blocked: [dep("example/app", 97, "In progress")],
+    }),
+    mkUnit("example/app", 99, "Dispatched", {
+      status_at: at(600),
+      blocked: [dep("example/app", 98, "Dispatched")],
+    }),
+    mkUnit("example/app", 100, "Mystery", { status_at: at(600) }),
+  ];
+  const specialItem = mkItem("example/app", 9, "task", "Special task", "In progress");
+  const specialActiveIds = new Set([94, 95, 96, 97, 98, 99, 100]);
+  const special = {
+    project: "example/app",
+    item: specialItem,
+    owner: "architect",
+    summary: "10 units",
+    waits: [{
+      project: "example/app", id: 80, kind: "answer", waited_session: "architect",
+      waited_item: null, reason: "task wait reason", started_at: at(900),
+      work_item: specialItem,
+    }],
+    units: specialAll.filter((unit) => specialActiveIds.has(unit.item.id)),
+    all_units: specialAll,
+    total_units: 10,
+    landed_units: 2,
+  };
+  const blank = {
+    project: "example/app",
+    item: mkItem("example/app", 3, "task", "", "In progress"),
+    owner: null,
+    waits: [],
+    units: [],
+    all_units: [],
+    total_units: 0,
+    landed_units: 0,
+  };
+  const webTasks = [];
+  for (let i = 0; i < 13; i += 1) {
+    const id = 200 + i;
+    webTasks.push({
+      project: "example/web",
+      item: mkItem("example/web", id, "task", "Web task " + id, "In progress"),
+      owner: i === 0 ? "webowner" : null,
+      waits: [],
+      units: [],
+      all_units: [],
+      total_units: 0,
+      landed_units: 0,
+    });
+  }
+  const root50 = mkUnit("example/app", 50, "In progress", {
+    status_at: at(600),
+    blocked: [{ kind: "pending", item: null, text: "root decision" }],
+  });
+  const root51 = mkUnit("example/app", 51, "Dispatched", { status_at: at(600) });
+  const finished = [
+    { project: "example/app", item: mkItem("example/app", 51, "unit", "Unit 51", "Landed"),
+      ended_at: at(3600), task: null, session: "engineer" },
+    { project: "example/app", item: mkItem("example/app", 52, "unit", "Finished root 52", "Completed"),
+      ended_at: at(7200), task: null, session: "engineer" },
+    { project: "example/app", item: mkItem("example/app", 53, "unit", "Withdrawn root 53", "Withdrawn"),
+      ended_at: at(10800), task: null, session: "engineer" },
+    { project: "example/app", item: mkItem("example/app", 54, "unit", "Task finished 54", "Landed"),
+      ended_at: at(1800), task: specialItem, session: "engineer" },
+  ];
+  const raw = baseRaw({
+    projects: ["example/app", "example/web"],
+    active: {
+      tasks: [special, ...webTasks, blank],
+      units: [root50, root51],
+    },
+    finished,
+    sessions: [],
+    anomalies: [],
+  });
+  const h = makeHarness({ responder: baseResponder({ raw }) });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  eq(h.nowModel.tasks.length, 15, "task count");
+  eq(h.nowModel.rootUnits.length, 2, "active root unit count");
+
+  const panel = document.getElementById("tasks");
+  check(Boolean(panel), "tasks panel exists");
+  check(panel.tagName === "SECTION", "tasks is a section");
+  check(panel.classList.contains("now-block"), "tasks now-block");
+  check(panel.querySelector("h2").textContent.includes("Tasks"), "tasks heading");
+  eq(panel.querySelector(".panel-head .count").textContent, "15", "tasks panel count");
+  const openPlan = panel.querySelector('[data-key="tasks:open-work"]');
+  check(Boolean(openPlan), "Open plan button exists");
+  check(openPlan.textContent.includes("Open plan"), "Open plan label");
+
+  let rows = Array.from(panel.querySelectorAll("article.task"));
+  eq(rows.length, 6, "tasks first page");
+  eq(rows.map((row) => row.getAttribute("data-render-key")), [
+    "task:example/app:3", "task:example/app:9",
+    "task:example/web:200", "task:example/web:201",
+    "task:example/web:202", "task:example/web:203",
+  ], "tasks sorting");
+
+  const blankRow = rows[0];
+  eq(blankRow.querySelector(".task-title").textContent, "Untitled task", "empty task title");
+  eq(blankRow.querySelector(".task-owner").textContent, "no owner", "missing owner label");
+  eq(blankRow.querySelector(".project").textContent, "example/app", "task project badge");
+  eq(blankRow.querySelector(".task-head a.ref").getAttribute("aria-label"),
+    "example/app#3", "task issue label");
+  eq(blankRow.querySelector(".task-breakdown").textContent, "No units", "empty task breakdown");
+  eq(blankRow.querySelector(".task-landed").textContent, "0 / 0 landed", "empty task landed");
+  eq(blankRow.querySelector(".task-status-breakdown"), null, "empty task no unit status");
+  eq(blankRow.querySelector(".blocked-count"), null, "empty task no blocked count");
+  eq(blankRow.querySelector(".task-steps"), null, "empty task no steps");
+
+  const specialRow = rows[1];
+  eq(specialRow.querySelector(".task-head a.ref").getAttribute("aria-label"),
+    "example/app#9 Special task", "special issue label");
+  eq(specialRow.querySelector(".task-title").textContent, "Special task", "special title");
+  eq(specialRow.querySelector(".task-owner").textContent, "owner architect", "task owner");
+  eq(specialRow.querySelector(".project").textContent, "example/app", "special project badge");
+  const specialToggle = specialRow.querySelector('[data-state-key="task:example/app:9"]');
+  eq(specialToggle.tagName, "BUTTON", "task toggle button");
+  eq(specialToggle.getAttribute("aria-expanded"), "false", "special task starts closed");
+  eq(specialToggle.getAttribute("data-focus-key"), "task:example/app:9", "task toggle focus key");
+  const specialBodyId = specialToggle.getAttribute("aria-controls");
+  check(Boolean(specialBodyId), "task toggle controls body");
+  const specialBodyInitial = specialRow.querySelector(".task-body");
+  check(specialBodyInitial && specialBodyInitial.id === specialBodyId && specialBodyInitial.hidden,
+    "closed task body hidden");
+  eq(specialBodyInitial.querySelectorAll(".urow").length, 0, "closed task body lazy");
+
+  const breakdown = "2 done · 2 ready to land · 1 in review · 1 in progress · 2 queued · 1 other · 1 withdrawn";
+  const expectedLabel = breakdown + "; 2 of 10 landed";
+  eq(specialRow.querySelector(".task-foot .task-breakdown").textContent, breakdown,
+    "task breakdown text");
+  const bar = specialRow.querySelector(".task-progress .progress");
+  check(Boolean(bar), "task progress bar");
+  eq(bar.getAttribute("role"), "img", "task progress role");
+  eq(bar.getAttribute("aria-label"), expectedLabel, "task progress aria label");
+  eq(bar.getAttribute("title"), expectedLabel, "task progress title");
+  eq(bar.querySelectorAll(".progress-seg").length, 7, "task progress segments");
+  eq(specialRow.querySelector(".task-progress .task-landed").textContent,
+    "2 / 10 landed", "task landed text");
+  eq(specialRow.querySelector(".task-progress .task-landed strong").textContent,
+    "2", "task landed strong");
+  eq(specialRow.querySelector(".task-status-breakdown").textContent,
+    "Unit status: 3 Done, 2 Ready to land, 1 In review, 1 In progress, 2 Queued, 1 Other",
+    "unit status order");
+  eq(specialRow.querySelector(".blocked-count").textContent, "3 blocked", "task blocked count");
+  const steps = specialRow.querySelector(".task-steps");
+  check(Boolean(steps), "task steps node");
+  eq(steps.textContent, "2 dependency steps to go", "task steps text");
+  eq(steps.getAttribute("title"),
+    "Longest chain of unmet dependencies behind the units that are moving now",
+    "task steps title");
+  const taskWaits = specialRow.querySelector(".task-waits");
+  check(Boolean(taskWaits), "task waits container");
+  eq(taskWaits.querySelectorAll(".wait-line").length, 1, "task wait line count");
+  check(taskWaits.textContent.includes("Special task")
+    && taskWaits.textContent.includes("task wait reason")
+    && taskWaits.textContent.includes("architect"), "task wait line content");
+
+  let more = panel.querySelector(".pager-more");
+  check(Boolean(more), "tasks pager control");
+  eq(more.getAttribute("data-focus-key"), "pager:tasks", "tasks pager focus key");
+  check(more.textContent.includes("Show 10 more"), "tasks pager step label");
+  check(more.textContent.includes("10 not shown"), "tasks pager remainder");
+  more.click();
+  await h.flush();
+  rows = Array.from(panel.querySelectorAll("article.task"));
+  eq(rows.length, 16, "tasks second page");
+  eq(rows.slice(14).map((row) => row.getAttribute("data-render-key")),
+    ["task:example/web:212", "task:root"], "tasks last rows");
+  eq(panel.querySelector(".pager-more"), null, "tasks pager removed at end");
+  eq(h.nowCtx.ui.get("pager:tasks", 0), 16, "tasks pager state");
+
+  const rootRow = rows[15];
+  check(rootRow.classList.contains("task-root"), "root row class");
+  eq(rootRow.getAttribute("data-render-key"), "task:root", "root row key");
+  eq(rootRow.querySelector(".task-title").textContent, "Units without a task", "root title");
+  check(rootRow.querySelector(".task-head").textContent.includes("2 open"), "root open text");
+  const rootBar = rootRow.querySelector(".task-progress .progress");
+  eq(rootBar.getAttribute("aria-label"), "1 in progress · 1 queued", "root progress label");
+  eq(rootBar.getAttribute("title"), "1 in progress · 1 queued", "root progress title");
+  eq(rootRow.querySelector(".task-breakdown").textContent, "1 in progress · 1 queued",
+    "root breakdown");
+  eq(rootRow.querySelector(".task-status-breakdown").textContent,
+    "Unit status: 1 In progress, 1 Queued", "root unit status");
+  eq(rootRow.querySelector(".blocked-count").textContent, "1 blocked", "root blocked count");
+  eq(rootRow.querySelector(".task-landed"), null, "root row has no landed text");
+  eq(rootRow.querySelector('[data-state-key="task:root"]').getAttribute("aria-expanded"),
+    "false", "root row starts closed");
+
+  const specialLive = panel.querySelector('[data-render-key="task:example/app:9"]');
+  specialLive.querySelector('[data-state-key="task:example/app:9"]').click();
+  await h.flush();
+  eq(specialLive.querySelector('[data-state-key="task:example/app:9"]').getAttribute("aria-expanded"),
+    "true", "special task opens");
+  const specialBody = specialLive.querySelector(".task-body");
+  check(!specialBody.hidden, "special task body visible");
+  eq(specialBody.querySelectorAll(".urow.urow-compact").length, 10, "all task units rendered");
+  eq(Array.from(specialBody.querySelectorAll(".urow")).map((row) => row.getAttribute("data-render-key")),
+    Array.from({ length: 10 }, (_, index) => "unit:example/app:" + (91 + index)),
+    "task all units order");
+  check(specialBody.textContent.includes("Withdrawn"), "withdrawn unit listed");
+  check(specialBody.textContent.includes("Completed"), "completed unit listed");
+  check(specialBody.textContent.includes("Landed"), "landed unit listed");
+  check(Boolean(specialBody.querySelector(".task-marker")), "task unit marker");
+  eq(h.nowCtx.ui.get("task:example/app:9", false), true, "special open state stored");
+
+  const rootLive = panel.querySelector('[data-render-key="task:root"]');
+  rootLive.querySelector('[data-state-key="task:root"]').click();
+  await h.flush();
+  eq(rootLive.querySelector('[data-state-key="task:root"]').getAttribute("aria-expanded"),
+    "true", "root row opens");
+  const rootBody = rootLive.querySelector(".task-body");
+  check(!rootBody.hidden, "root body visible");
+  eq(Array.from(rootBody.querySelectorAll(".urow")).map((row) => row.getAttribute("data-render-key")),
+    ["unit:example/app:50", "unit:example/app:51", "unit:example/app:52", "unit:example/app:53"],
+    "root merged units sorted and deduped");
+  eq(rootBody.querySelector('[data-render-key="unit:example/app:54"]'), null,
+    "task-owned finished unit excluded from root");
+  eq(rootBody.querySelectorAll('[data-render-key="unit:example/app:51"]').length, 1,
+    "duplicate root unit deduped");
+  const finishedRoot = rootBody.querySelector('[data-render-key="unit:example/app:52"]');
+  check(Boolean(finishedRoot.querySelector(".urow-time time")), "finished root unit relative time");
+  eq(finishedRoot.querySelector(".wait-line"), null, "finished root unit no waits");
+  check(Boolean(rootBody.querySelector('[data-render-key="unit:example/app:50"] .urow-blocked')),
+    "active blocked root unit reason");
+
+  const blankLive = panel.querySelector('[data-render-key="task:example/app:3"]');
+  const blankToggle = blankLive.querySelector('[data-state-key="task:example/app:3"]');
+  eq(blankToggle.getAttribute("aria-expanded"), "false", "blank task starts closed");
+  const blankLink = blankLive.querySelector(".task-head a.ref");
+  blankLink.addEventListener("click", (event) => event.preventDefault());
+  blankLink.click();
+  await h.flush();
+  eq(blankLive.querySelector('[data-state-key="task:example/app:3"]').getAttribute("aria-expanded"),
+    "false", "task issue link does not toggle");
+  blankLive.querySelector(".task-title").click();
+  await h.flush();
+  eq(blankLive.querySelector('[data-state-key="task:example/app:3"]').getAttribute("aria-expanded"),
+    "true", "task head click toggles");
+  eq(blankLive.querySelector(".task-body").hidden, false, "blank task body visible");
+  check(blankLive.querySelector(".task-body .empty").textContent.includes("No units"),
+    "empty task body message");
+
+  document.querySelector('[data-state-key="task:example/app:9"]').focus();
+  await h.advance(5000);
+  await h.flush();
+  check(h.dashboardCalls().length >= 2, "tasks refresh requested");
+  const refreshed = document.getElementById("tasks");
+  eq(refreshed.querySelectorAll("article.task").length, 16, "tasks rows kept after refresh");
+  eq(refreshed.querySelector('[data-state-key="task:example/app:9"]').getAttribute("aria-expanded"),
+    "true", "special task open kept after refresh");
+  eq(refreshed.querySelector('[data-state-key="task:root"]').getAttribute("aria-expanded"),
+    "true", "root open kept after refresh");
+  eq(refreshed.querySelector('[data-render-key="task:example/app:9"] .task-body').hidden,
+    false, "special body kept visible after refresh");
+  eq(refreshed.querySelector('[data-render-key="task:root"] .task-body').hidden,
+    false, "root body kept visible after refresh");
+  eq(h.nowCtx.ui.get("pager:tasks", 0), 16, "tasks pager ui kept");
+  eq(h.nowCtx.ui.get("task:example/app:9", false), true, "task ui kept");
+  eq(h.nowCtx.ui.get("task:root", false), true, "root ui kept");
+  eq(document.activeElement.getAttribute("data-focus-key"), "task:example/app:9",
+    "task focus kept after refresh");
+
+  const callsBeforeLocale = h.calls.length;
+  const searchBeforeLocale = h.location.search;
+  const historyBeforeLocale = h.history.calls.length;
+  i18n.setLocale("zh");
+  await h.flush();
+  eq(h.calls.length, callsBeforeLocale, "task locale switch makes no request");
+  eq(h.location.search, searchBeforeLocale, "task locale switch keeps URL");
+  eq(h.history.calls.length, historyBeforeLocale, "task locale switch keeps history");
+  const zhPanel = document.getElementById("tasks");
+  check(zhPanel.querySelector("h2").textContent.includes("任务"), "Chinese tasks heading");
+  eq(zhPanel.querySelectorAll("article.task").length, 16, "Chinese tasks rows kept");
+  eq(zhPanel.querySelector('[data-state-key="task:example/app:9"]').getAttribute("aria-expanded"),
+    "true", "Chinese special task open");
+  eq(zhPanel.querySelector('[data-state-key="task:root"]').getAttribute("aria-expanded"),
+    "true", "Chinese root open");
+  eq(zhPanel.querySelector('[data-render-key="task:example/app:9"] .task-body').hidden,
+    false, "Chinese special body visible");
+  eq(zhPanel.querySelector('[data-render-key="task:root"] .task-body').hidden,
+    false, "Chinese root body visible");
+  eq(h.nowCtx.ui.get("pager:tasks", 0), 16, "Chinese tasks pager kept");
+  check(zhPanel.querySelector('[data-render-key="task:example/app:9"] .task-status-breakdown')
+    .textContent.startsWith("单元状态："), "Chinese unit status");
+  check(zhPanel.querySelector('[data-render-key="task:example/app:9"] .wait-line')
+    .textContent.includes("Special task"), "Chinese wait work title raw");
+  eq(document.activeElement.getAttribute("data-focus-key"), "task:example/app:9",
+    "task focus kept across language switch");
+  i18n.setLocale("en");
+  await h.flush();
+
+  const callsBeforePlan = h.calls.length;
+  const historyBeforePlan = h.history.calls.length;
+  document.querySelector('[data-key="tasks:open-work"]').click();
+  await h.flush();
+  eq(h.history.calls.length, historyBeforePlan + 1, "Open plan updates history");
+  const planUrl = h.history.calls[h.history.calls.length - 1];
+  check(planUrl.includes("view=work") && planUrl.includes("layout=plan"), "Open plan URL");
+  check(h.location.search.includes("view=work") && h.location.search.includes("layout=plan"),
+    "Open plan location");
+  check(Boolean(document.getElementById("plan")), "Plan anchor rendered");
+  eq(h.calls.length, callsBeforePlan, "Open plan makes no request");
+  await h.cleanup();
+`)
+}
+
+// TestRedesignNowUpNext covers the queued groups, dependency ranks, impact
+// ordering, Later disclosure, paging, state preservation and empty/malformed data.
+func TestRedesignNowUpNext(t *testing.T) {
+	t.Run("groups ordering later disclosure paging and state", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (secondsAgo) => new Date(Date.parse("2026-12-20T12:00:00Z") - secondsAgo * 1000).toISOString();
+  const mkDep = (project, id, status, title) => ({
+    kind: "dependency",
+    text: "waiting for " + id,
+    item: {
+      project, id, kind: "unit", title: title || ("Unit " + id),
+      issue: project + "#" + id, status: status || "Dispatched",
+    },
+  });
+  const units = [];
+  for (let id = 100; id <= 109; id += 1) {
+    units.push(mkUnit("example/app", id, "Dispatched", { status_at: at(600) }));
+  }
+  const addBlocked = (project, id, blocked) => {
+    units.push(mkUnit(project, id, "Dispatched", { status_at: at(600), blocked }));
+  };
+  addBlocked("example/app", 141, [mkDep("example/app", 101)]);
+  addBlocked("example/app", 142, [mkDep("example/app", 101)]);
+  addBlocked("example/app", 143, [mkDep("example/app", 101)]);
+  addBlocked("example/app", 144, [mkDep("example/app", 100)]);
+  addBlocked("example/app", 145, [mkDep("example/app", 102)]);
+  addBlocked("example/app", 110, [mkDep("example/app", 100)]);
+  units[units.length - 1].project = "example/web";
+  units[units.length - 1].item.issue = "example/web#110";
+  addBlocked("example/app", 111, [mkDep("example/app", 9999, "In progress", "Missing target")]);
+  addBlocked("example/app", 112, [{ kind: "pending", item: null, text: "Need a decision" }]);
+  addBlocked("example/app", 201, [mkDep("example/app", 141)]);
+  addBlocked("example/app", 202, [mkDep("example/app", 144)]);
+  addBlocked("example/app", 203, [mkDep("example/app", 144)]);
+  addBlocked("example/app", 204, [mkDep("example/app", 201)]);
+  for (let id = 205; id <= 222; id += 1) {
+    addBlocked("example/app", id, [mkDep("example/app", id - 1)]);
+  }
+  units.push(mkUnit("example/app", 300, "In progress", { status_at: at(600) }));
+  const raw = baseRaw({
+    projects: ["example/app", "example/web"],
+    active: { tasks: [], units },
+    sessions: [],
+    anomalies: [],
+  });
+  const h = makeHarness({ responder: baseResponder({ raw }) });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  eq(h.nowModel.units.filter((unit) => unit.stage === "queued").length, 40, "queued model count");
+  const modelLater = h.nowModel.units.filter((unit) => unit.stage === "queued" && !unit.ready && unit.rank >= 2);
+  eq(modelLater.length, 22, "later model count");
+  eq(Math.max(...modelLater.map((unit) => unit.rank)), 21, "maximum later rank");
+
+  const panel = document.getElementById("queue");
+  check(Boolean(panel), "queue panel exists");
+  check(panel.tagName === "SECTION", "queue is a section");
+  check(panel.classList.contains("now-block"), "queue now-block");
+  check(panel.querySelector("h2").textContent.includes("Up next"), "queue heading");
+  eq(panel.querySelector(".panel-head .count").textContent, "40", "queue panel count");
+  eq(panel.querySelector(".panel-aside").textContent,
+    "Queued units, in the order their dependencies allow", "queue aside");
+
+  const titles = Array.from(panel.querySelectorAll("h3.group-title"));
+  eq(titles.length, 2, "visible group titles initially");
+  check(titles[0].textContent.includes("Ready to start")
+    && titles[0].querySelector(".count").textContent === "10"
+    && titles[0].textContent.includes("nothing in the way, most unblocking first"),
+    "ready group title");
+  check(titles[1].textContent.includes("Next")
+    && titles[1].querySelector(".count").textContent === "8"
+    && titles[1].textContent.includes("waiting only on units that are moving now"),
+    "next group title");
+
+  let readyPager = panel.querySelector('[data-render-key="pager:queue:ready"]');
+  check(Boolean(readyPager), "ready pager exists");
+  let readyRows = Array.from(readyPager.querySelectorAll(".urow[data-mode='queue']"));
+  eq(readyRows.length, 8, "ready first page");
+  eq(readyRows.map((row) => row.getAttribute("data-unit")), [
+    "example/app:101", "example/app:100", "example/app:102", "example/app:103",
+    "example/app:104", "example/app:105", "example/app:106", "example/app:107",
+  ], "ready ordering");
+  const readyTag = readyRows[0].querySelector(".urow-deps .tag");
+  check(Boolean(readyTag), "ready tag exists");
+  eq(readyTag.getAttribute("data-tone"), "good", "ready tag tone");
+  check(Boolean(readyTag.querySelector("svg.icon-check")), "ready check icon");
+  check(readyTag.textContent.includes("ready to start"), "ready tag label");
+  eq(readyRows[0].querySelector(".urow-unblocks").textContent, "unblocks 3", "ready unblocks 3");
+  eq(readyRows[1].querySelector(".urow-unblocks").textContent, "unblocks 2", "ready unblocks 2");
+  eq(readyRows[2].querySelector(".urow-unblocks").textContent, "unblocks 1", "ready unblocks 1");
+  eq(readyRows[3].querySelector(".urow-unblocks").textContent, "", "ready unblocks zero omitted");
+
+  let readyMore = readyPager.querySelector(".pager-more");
+  check(Boolean(readyMore), "ready pager control");
+  eq(readyMore.getAttribute("data-focus-key"), "pager:queue:ready", "ready pager focus key");
+  check(readyMore.textContent.includes("Show 2 more"), "ready pager step label");
+  check(readyMore.textContent.includes("2 not shown"), "ready pager remainder");
+  readyMore.click();
+  await h.flush();
+  readyPager = panel.querySelector('[data-render-key="pager:queue:ready"]');
+  readyRows = Array.from(readyPager.querySelectorAll(".urow[data-mode='queue']"));
+  eq(readyRows.length, 10, "ready second page");
+  eq(readyRows.slice(-2).map((row) => row.getAttribute("data-unit")),
+    ["example/app:108", "example/app:109"], "ready end order");
+  eq(readyPager.querySelector(".pager-more"), null, "ready pager gone");
+  eq(h.nowCtx.ui.get("pager:queue:ready", 0), 10, "ready pager state");
+
+  const nextPager = panel.querySelector('[data-render-key="pager:queue:next"]');
+  check(Boolean(nextPager), "next pager exists");
+  const nextRows = Array.from(nextPager.querySelectorAll(".urow[data-mode='queue']"));
+  eq(nextRows.length, 8, "next group rows");
+  eq(nextRows.map((row) => row.getAttribute("data-unit")), [
+    "example/app:144", "example/app:141", "example/web:110", "example/app:111",
+    "example/app:112", "example/app:142", "example/app:143", "example/app:145",
+  ], "next ordering");
+  eq(nextPager.querySelector(".pager-more"), null, "next group fits on one page");
+
+  const row144 = nextRows[0];
+  eq(row144.querySelector(".urow-unblocks").textContent, "unblocks 2", "next unblocks 2");
+  const dep144 = row144.querySelector(".urow-deps .dep");
+  check(Boolean(dep144), "next row dependency chip");
+  eq(dep144.getAttribute("title"), "Unit 100 — Dispatched", "dependency chip title");
+  check(dep144.querySelector("a.ref").textContent.includes("app#100"), "multi-project dependency label");
+  const row141 = nextRows[1];
+  eq(row141.querySelector(".urow-unblocks").textContent, "unblocks 1", "next unblocks 1");
+  const row110 = nextRows[2];
+  const dep110 = row110.querySelector(".urow-deps .dep");
+  check(Boolean(dep110), "cross-project dependency chip");
+  eq(dep110.getAttribute("title"), "Unit 100 — Dispatched", "cross-project dependency title");
+  const row111 = nextRows[3];
+  const missingDep = row111.querySelector(".urow-deps .dep");
+  check(Boolean(missingDep), "missing-target dependency chip");
+  eq(missingDep.getAttribute("title"), "Missing target — In progress", "missing target title");
+  eq(missingDep.getAttribute("data-stage"), "outside", "missing target stage");
+  const row112 = nextRows[4];
+  const pendingOnly = row112.querySelector(".urow-deps .waits-for");
+  check(Boolean(pendingOnly), "pending-only waiting tag");
+  eq(pendingOnly.querySelectorAll(".dep").length, 0, "pending-only has no dependency links");
+  check(pendingOnly.querySelector(".tag").textContent.includes("a decision"), "pending-only tag text");
+  eq(pendingOnly.querySelector(".tag").getAttribute("data-tone"), "critical", "pending-only tag tone");
+
+  const later = panel.querySelector('details.disclosure[data-state-key="queue:later"]');
+  check(Boolean(later), "Later disclosure exists");
+  eq(later.open, false, "Later starts closed");
+  const laterSummary = later.querySelector("summary");
+  eq(laterSummary.getAttribute("data-focus-key"), "disclosure:queue:later", "Later summary focus key");
+  check(laterSummary.textContent.includes("Later")
+    && laterSummary.textContent.includes("22")
+    && laterSummary.textContent.includes("2 to 21 dependency steps away"), "Later summary text");
+  eq(later.querySelector(".pager"), null, "Later body lazy while closed");
+
+  laterSummary.click();
+  later.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  const laterLive = panel.querySelector('details[data-state-key="queue:later"]');
+  check(laterLive.open, "Later opens");
+  eq(h.nowCtx.ui.get("queue:later", false), true, "Later state stored");
+  let laterPager = laterLive.querySelector('[data-render-key="pager:queue:later"]');
+  check(Boolean(laterPager), "Later pager exists");
+  let laterRows = Array.from(laterPager.querySelectorAll(".urow[data-mode='queue']"));
+  eq(laterRows.length, 20, "Later first page");
+  eq(laterRows.slice(0, 5).map((row) => row.getAttribute("data-unit")), [
+    "example/app:201", "example/app:202", "example/app:203",
+    "example/app:204", "example/app:205",
+  ], "Later ordering");
+  let laterMore = laterPager.querySelector(".pager-more");
+  check(Boolean(laterMore), "Later pager control");
+  eq(laterMore.getAttribute("data-focus-key"), "pager:queue:later", "Later pager focus key");
+  check(laterMore.textContent.includes("Show 2 more"), "Later pager step label");
+  check(laterMore.textContent.includes("2 not shown"), "Later pager remainder");
+  laterMore.click();
+  await h.flush();
+  laterPager = laterLive.querySelector('[data-render-key="pager:queue:later"]');
+  laterRows = Array.from(laterPager.querySelectorAll(".urow[data-mode='queue']"));
+  eq(laterRows.length, 22, "Later second page");
+  eq(laterRows.slice(-2).map((row) => row.getAttribute("data-unit")),
+    ["example/app:221", "example/app:222"], "Later end order");
+  eq(laterLive.querySelector(".pager-more"), null, "Later pager gone");
+  eq(h.nowCtx.ui.get("pager:queue:later", 0), 22, "Later pager state");
+
+  row111.querySelector(".row-toggle").click();
+  await h.flush();
+  eq(row111.querySelector(".row-toggle").getAttribute("aria-expanded"), "true",
+    "queue row opens");
+  const detail111 = row111.querySelector(".urow-detail");
+  check(detail111 && !detail111.hidden && detail111.querySelector("dl.details"),
+    "queue row detail built");
+  check(detail111.textContent.includes("Blocked by")
+    && detail111.textContent.includes("Missing target"), "queue detail blocked target");
+
+  panel.querySelector('details[data-state-key="queue:later"] summary').focus();
+  await h.advance(5000);
+  await h.flush();
+  check(h.dashboardCalls().length >= 2, "queue refresh requested");
+  const refreshed = document.getElementById("queue");
+  eq(refreshed.querySelectorAll('[data-render-key="pager:queue:ready"] .urow').length, 10,
+    "ready pager kept after refresh");
+  eq(refreshed.querySelectorAll('[data-render-key="pager:queue:next"] .urow').length, 8,
+    "next rows kept after refresh");
+  const refreshedLater = refreshed.querySelector('details[data-state-key="queue:later"]');
+  check(refreshedLater && refreshedLater.open, "Later open kept after refresh");
+  eq(refreshedLater.querySelectorAll(".urow").length, 22, "Later rows kept after refresh");
+  eq(refreshed.querySelector(".pager-more"), null, "pagers stay complete after refresh");
+  eq(h.nowCtx.ui.get("pager:queue:ready", 0), 10, "ready pager ui kept");
+  eq(h.nowCtx.ui.get("pager:queue:later", 0), 22, "Later pager ui kept");
+  eq(h.nowCtx.ui.get("queue:later", false), true, "Later ui kept");
+  eq(document.activeElement.getAttribute("data-focus-key"), "disclosure:queue:later",
+    "Later focus kept after refresh");
+
+  const callsBeforeLocale = h.calls.length;
+  const searchBeforeLocale = h.location.search;
+  const historyBeforeLocale = h.history.calls.length;
+  i18n.setLocale("zh");
+  await h.flush();
+  eq(h.calls.length, callsBeforeLocale, "queue locale switch makes no request");
+  eq(h.location.search, searchBeforeLocale, "queue locale switch keeps URL");
+  eq(h.history.calls.length, historyBeforeLocale, "queue locale switch keeps history");
+  const zh = document.getElementById("queue");
+  check(zh.querySelector("h2").textContent.includes("接下来"), "Chinese Up next heading");
+  check(zh.querySelector(".panel-aside").textContent.includes("排队的单元"), "Chinese queue aside");
+  const zhTitles = Array.from(zh.querySelectorAll("h3.group-title"));
+  check(zhTitles[0].textContent.includes("可以开工"), "Chinese ready title");
+  check(zhTitles[1].textContent.includes("下一步"), "Chinese next title");
+  eq(zh.querySelectorAll('[data-render-key="pager:queue:ready"] .urow').length, 10,
+    "Chinese ready rows kept");
+  const zhLater = zh.querySelector('details[data-state-key="queue:later"]');
+  check(zhLater && zhLater.open, "Chinese Later open kept");
+  check(zhLater.querySelector("summary").textContent.includes("更靠后")
+    && zhLater.querySelector("summary").textContent.includes("还差 2 到 21 步依赖"),
+    "Chinese Later summary");
+  eq(zhLater.querySelectorAll(".urow").length, 22, "Chinese Later rows kept");
+  eq(document.activeElement.getAttribute("data-focus-key"), "disclosure:queue:later",
+    "Later focus kept across language switch");
+  i18n.setLocale("en");
+  await h.flush();
+  await h.cleanup();
+`)
+	})
+
+	t.Run("empty cycle missing target and malformed data", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const empty = makeHarness({
+    responder: baseResponder({ raw: baseRaw({ projects: ["example/app"] }) }),
+  });
+  empty.create({ views: nowViews(empty) }).start();
+  await empty.flush();
+  const emptyQueue = document.getElementById("queue");
+  eq(emptyQueue.querySelector(".panel-head .count").textContent, "0", "empty queue count");
+  eq(emptyQueue.querySelector(".empty").textContent, "Nothing is queued.", "empty queue message");
+  eq(emptyQueue.querySelector(".group-title"), null, "empty queue has no group titles");
+  eq(emptyQueue.querySelector('details[data-state-key="queue:later"]'), null,
+    "empty queue has no Later disclosure");
+  await empty.cleanup();
+
+  const at = (secondsAgo) => new Date(Date.parse("2026-12-20T12:00:00Z") - secondsAgo * 1000).toISOString();
+  const mkDep = (id, status) => ({
+    kind: "dependency",
+    text: "waiting for " + id,
+    item: { id, kind: "unit", title: "Unit " + id, issue: "example/app#" + id, status: status || "Dispatched" },
+  });
+  const cycleRaw = baseRaw({
+    projects: ["example/app"],
+    active: { tasks: [], units: [
+      mkUnit("example/app", 120, "Dispatched", { status_at: at(600), blocked: [mkDep(121)] }),
+      mkUnit("example/app", 121, "Dispatched", { status_at: at(600), blocked: [mkDep(120)] }),
+      mkUnit("example/app", 130, "Dispatched", { status_at: at(600), blocked: [mkDep(9999, "In progress")] }),
+    ] },
+    sessions: [],
+    anomalies: [],
+  });
+  const cycle = makeHarness({ responder: baseResponder({ raw: cycleRaw }) });
+  cycle.create({ views: nowViews(cycle) }).start();
+  await cycle.flush();
+  const cycleQueue = document.getElementById("queue");
+  eq(cycleQueue.querySelector(".panel-head .count").textContent, "3", "cycle queue count");
+  const cycleTitles = Array.from(cycleQueue.querySelectorAll("h3.group-title"));
+  eq(cycleTitles.length, 1, "cycle visible group title count");
+  check(cycleTitles[0].textContent.includes("Next"), "cycle next title");
+  const cycleNext = cycleQueue.querySelector('[data-render-key="pager:queue:next"]');
+  eq(Array.from(cycleNext.querySelectorAll(".urow")).map((row) => row.getAttribute("data-unit")),
+    ["example/app:121", "example/app:130"], "cycle and missing target in Next");
+  const cycleLater = cycleQueue.querySelector('details[data-state-key="queue:later"]');
+  check(Boolean(cycleLater), "cycle Later exists");
+  eq(cycleLater.open, false, "cycle Later starts closed");
+  check(cycleLater.querySelector("summary").textContent.includes("2 dependency steps away"),
+    "cycle Later summary exact two steps");
+  cycleLater.querySelector("summary").click();
+  cycleLater.dispatchEvent(new Event("toggle"));
+  await cycle.flush();
+  const cycleLaterLive = cycleQueue.querySelector('details[data-state-key="queue:later"]');
+  eq(Array.from(cycleLaterLive.querySelectorAll(".urow")).map((row) => row.getAttribute("data-unit")),
+    ["example/app:120"], "cycle remaining unit in Later");
+  await cycle.cleanup();
+
+  const testUi = patch.createUiStore();
+  let malformedError = "";
+  let malformedBlocks = [];
+  try {
+    const malformed = {
+      ctx: { single: false }, now: 1765000000000,
+      units: "bad", tasks: "bad", rootUnits: "bad", finishedUnits: "bad",
+    };
+    malformedBlocks = nowMod.nowView.blocks(malformed, {
+      ui: testUi, locale: "en", navigate() {},
+    });
+  } catch (error) {
+    malformedError = String(error);
+  }
+  eq(malformedError, "", "malformed model does not throw");
+  if (malformedError === "") {
+    eq(malformedBlocks.map((block) => block.key),
+      ["banner", "needs", "flow", "flight", "tasks", "queue"], "malformed block keys");
+    eq(malformedBlocks.find((block) => block.key === "flight").build()
+      .querySelector(".empty").textContent,
+      "No unit is in progress, in review or ready to land.", "malformed flight empty");
+    eq(malformedBlocks.find((block) => block.key === "tasks").build()
+      .querySelector(".empty").textContent,
+      "No open task.", "malformed tasks empty");
+    eq(malformedBlocks.find((block) => block.key === "queue").build()
+      .querySelector(".empty").textContent,
+      "Nothing is queued.", "malformed queue empty");
+  }
+
+  let weirdError = "";
+  try {
+    const weird = {
+      ctx: { single: false }, now: 1765000000000,
+      units: [
+        null, "bad",
+        { stage: "queued", status: "Dispatched", ready: true, item: null, dependents: "bad" },
+        { stage: "queued", status: "Dispatched", ready: false, rank: "bad",
+          item: { id: 5, title: "" }, blocked: [{ kind: "pending", item: null, text: "x" }] },
+        { stage: "in-progress", status: "In progress", item: null },
+      ],
+      tasks: [null, { project: "p", item: null, all: "bad", units: "bad", waits: "bad" }],
+      rootUnits: null,
+      finishedUnits: {},
+    };
+    const weirdBlocks = nowMod.nowView.blocks(weird, {
+      ui: testUi, locale: "en", navigate() {},
+    });
+    for (const block of weirdBlocks) {
+      if (block.key === "flight" || block.key === "tasks" || block.key === "queue") {
+        block.build();
+      }
+    }
+  } catch (error) {
+    weirdError = String(error);
+  }
+  eq(weirdError, "", "malformed arrays do not throw");
 `)
 	})
 }
