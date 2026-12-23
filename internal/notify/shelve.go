@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -258,11 +259,33 @@ func readShelved(tx *gorm.DB) ([]ShelvedChange, error) {
 func listShelvedForRetry(tx *gorm.DB) ([]ShelvedChange, error) {
 	var rows []shelvedRow
 	if err := tx.Raw(`SELECT project_id, stream, seq, attempts, last_error, first_failed_at, last_failed_at
-		FROM notify_shelved
-		ORDER BY stream ASC, seq ASC`).Scan(&rows).Error; err != nil {
+		FROM notify_shelved`).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
+	sort.Slice(rows, func(i, j int) bool {
+		if !rows[i].FirstFailedAt.Equal(rows[j].FirstFailedAt) {
+			return rows[i].FirstFailedAt.Before(rows[j].FirstFailedAt)
+		}
+		left, right := retryStreamRank(rows[i].Stream), retryStreamRank(rows[j].Stream)
+		if left != right {
+			return left < right
+		}
+		return rows[i].Seq < rows[j].Seq
+	})
 	return convertShelvedRows(rows), nil
+}
+
+func retryStreamRank(stream string) int {
+	switch stream {
+	case streamLedger:
+		return 0
+	case streamExternal:
+		return 1
+	case "train":
+		return 2
+	default:
+		return 3
+	}
 }
 
 func claimShelved(tx *gorm.DB, stream string, seq int64) (ShelvedChange, bool, error) {

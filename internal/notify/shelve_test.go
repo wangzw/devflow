@@ -170,8 +170,8 @@ func TestShelvedTableHelpers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listShelvedForRetry: %v", err)
 	}
-	if len(listed) != 2 || listed[0].Source != "external" || listed[1].Source != "train" {
-		t.Fatalf("listShelvedForRetry = %+v, want external then train", listed)
+	if len(listed) != 2 || listed[0].Source != "train" || listed[1].Source != "external" {
+		t.Fatalf("listShelvedForRetry = %+v, want train then external by first failure time", listed)
 	}
 
 	claimed, ok, err := claimShelved(db, "train", 7)
@@ -203,6 +203,48 @@ func TestShelvedTableHelpers(t *testing.T) {
 	}
 	if _, ok, err := claimShelved(db, "train", 7); err != nil || ok {
 		t.Fatalf("claimShelved after delete = %v, %v, want false, nil", ok, err)
+	}
+}
+
+// TestListShelvedForRetryOrder confirms earlier first failure times come first
+// across sources, with ties broken by ledger, external, train, then sequence.
+func TestListShelvedForRetryOrder(t *testing.T) {
+	t.Parallel()
+	db := dbtest.Open(t, Module(Options{})).WithContext(t.Context())
+	base := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	rows := []ShelvedChange{
+		{Project: 1, Source: "train", Seq: 4, Attempts: 1, LastError: "tie train", FirstFailedAt: base, LastFailedAt: base},
+		{Project: 1, Source: "external", Seq: 9, Attempts: 1, LastError: "tie external nine", FirstFailedAt: base, LastFailedAt: base},
+		{Project: 1, Source: "ledger", Seq: 5, Attempts: 1, LastError: "tie ledger five", FirstFailedAt: base, LastFailedAt: base},
+		{Project: 1, Source: "train", Seq: 1, Attempts: 1, LastError: "earliest train", FirstFailedAt: base.Add(-time.Hour), LastFailedAt: base},
+		{Project: 1, Source: "external", Seq: 2, Attempts: 1, LastError: "tie external two", FirstFailedAt: base, LastFailedAt: base},
+		{Project: 1, Source: "ledger", Seq: 1, Attempts: 1, LastError: "tie ledger one", FirstFailedAt: base, LastFailedAt: base},
+	}
+	for _, row := range rows {
+		if err := insertShelved(db, row); err != nil {
+			t.Fatalf("insert shelved %s/%d: %v", row.Source, row.Seq, err)
+		}
+	}
+	got, err := listShelvedForRetry(db)
+	if err != nil {
+		t.Fatalf("listShelvedForRetry: %v", err)
+	}
+	want := []ShelvedChange{
+		rows[3],
+		rows[5],
+		rows[2],
+		rows[4],
+		rows[1],
+		rows[0],
+	}
+	if len(got) != len(want) {
+		t.Fatalf("listShelvedForRetry returned %d rows, want %d: %+v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i].Source != want[i].Source || got[i].Seq != want[i].Seq ||
+			!got[i].FirstFailedAt.Equal(want[i].FirstFailedAt) {
+			t.Errorf("listShelvedForRetry[%d] = %+v, want %+v", i, got[i], want[i])
+		}
 	}
 }
 
