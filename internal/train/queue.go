@@ -153,6 +153,9 @@ func voidSegmentsTx(ctx context.Context, tx *gorm.DB, s *store, repo string, b *
 		segment.State = "voided"
 		segment.Ended = &ended
 		segment.Why = req.Why
+		segment.VoidReason = reason
+		segment.VoidReasonDetail = req.ReasonDetail
+		segment.VoidedAt = &ended
 		if err := s.updateSegment(tx, segment); err != nil {
 			return fail(fmt.Errorf("void segment %d: %w", segment.ID, err))
 		}
