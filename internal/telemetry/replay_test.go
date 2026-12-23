@@ -899,3 +899,48 @@ func TestBucketsWholeSecondFromBoundaries(t *testing.T) {
 		}
 	}
 }
+
+// TestReplayToolSuccessParsing checks that replay buckets and daily summaries
+// count failures for both boolean false and string "false" tool results and
+// ignore missing or invalid success values.
+func TestReplayToolSuccessParsing(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	base := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	day := Day(localDay(base))
+	svc := newReplayTestService(handle, base.Add(2*time.Hour), 48*time.Hour)
+
+	attrsList := []map[string]AttributeValue{
+		{"tool_name": StringValue("Read"), "success": StringValue("true")},
+		{"tool_name": StringValue("Read"), "success": StringValue("false")},
+		{"tool_name": StringValue("Read")},
+		{"tool_name": StringValue("Read"), "success": StringValue("TRUE")},
+		{"tool_name": StringValue("Read"), "success": StringValue(" true ")},
+		{"tool_name": StringValue("Read"), "success": StringValue("yes")},
+		{"tool_name": StringValue("Read"), "success": StringValue("1")},
+		{"tool_name": StringValue("Bash"), "success": BoolValue(true)},
+		{"tool_name": StringValue("Bash"), "success": BoolValue(false)},
+		{"tool_name": StringValue("Bash"), "success": StringValue("")},
+	}
+	events := make([]BatchEvent, 0, len(attrsList))
+	for i, attrs := range attrsList {
+		at := base.Add(time.Duration(i+1) * time.Second)
+		events = append(events, makeBatchEvent(t, "key-1", 1, at, "tool_result", int64(i+1), at, attrs))
+	}
+	mustStoreBatch(t, handle, Batch{Events: events}, nil)
+
+	buckets := queryBuckets(t, handle, svc, []session.SessionID{1}, base, base.Add(time.Minute), time.Minute)
+	if len(buckets[1]) != 1 {
+		t.Fatalf("buckets = %+v, want 1 bucket", buckets[1])
+	}
+	if buckets[1][0].ToolCalls != 10 || buckets[1][0].ToolFailures != 2 {
+		t.Fatalf("bucket tool calls/failures = (%d, %d), want (10, 2)", buckets[1][0].ToolCalls, buckets[1][0].ToolFailures)
+	}
+	days := queryDaily(t, handle, svc, []session.SessionID{1}, day, day)
+	if len(days[1]) != 1 {
+		t.Fatalf("daily summaries = %+v, want 1 day", days[1])
+	}
+	if days[1][0].ToolCalls != 10 || days[1][0].ToolFailures != 2 {
+		t.Fatalf("day tool calls/failures = (%d, %d), want (10, 2)", days[1][0].ToolCalls, days[1][0].ToolFailures)
+	}
+}

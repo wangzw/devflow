@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
@@ -1171,5 +1172,72 @@ func TestStoreBatchRollsBackOnEveryWriteFailure(t *testing.T) {
 	}
 	if drops := readDrops(t, handle); len(drops) != 1 {
 		t.Fatalf("drops = %+v, want 1", drops)
+	}
+}
+
+// TestStoreBatchToolSuccessParsing checks that tool_result success accepts
+// boolean and exact "true"/"false" strings while missing or invalid values are
+// not counted as failures, and that daily and session tool totals match.
+func TestStoreBatchToolSuccessParsing(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	base := time.Date(2026, 12, 17, 9, 0, 0, 0, time.Local)
+	day := localDay(base)
+	read := func(success AttributeValue, include bool) map[string]AttributeValue {
+		attrs := map[string]AttributeValue{"tool_name": StringValue("Read"), "duration_ms": DoubleValue(5)}
+		if include {
+			attrs["success"] = success
+		}
+		return attrs
+	}
+	bash := func(success AttributeValue, include bool) map[string]AttributeValue {
+		attrs := map[string]AttributeValue{"tool_name": StringValue("Bash"), "duration_ms": DoubleValue(7)}
+		if include {
+			attrs["success"] = success
+		}
+		return attrs
+	}
+	cases := []map[string]AttributeValue{
+		read(StringValue("true"), true),
+		read(StringValue("false"), true),
+		read(AttributeValue{}, false),
+		read(StringValue("TRUE"), true),
+		read(StringValue(" true "), true),
+		read(StringValue("yes"), true),
+		read(StringValue("1"), true),
+		read(StringValue(""), true),
+		bash(BoolValue(true), true),
+		bash(BoolValue(false), true),
+		bash(IntValue(0), true),
+	}
+	events := make([]BatchEvent, 0, len(cases))
+	for i, attrs := range cases {
+		at := base.Add(time.Duration(i+1) * time.Minute)
+		events = append(events, makeBatchEvent(t, "key-1", 1, at.Add(time.Second), "tool_result", int64(i+1), at, attrs))
+	}
+	mustStoreBatch(t, handle, Batch{Events: events}, nil)
+
+	daily := readDaily(t, handle)
+	if len(daily) != 1 {
+		t.Fatalf("daily = %+v, want 1 row", daily)
+	}
+	if daily[0].ToolCalls != 11 || daily[0].ToolFailures != 2 {
+		t.Fatalf("daily tool calls/failures = (%d, %d), want (11, 2)", daily[0].ToolCalls, daily[0].ToolFailures)
+	}
+	wantTools := []dailyToolRow{
+		{SessionID: 1, Day: day, ToolName: "Bash", Calls: 3, Failures: 1, DurationMS: 21},
+		{SessionID: 1, Day: day, ToolName: "Read", Calls: 8, Failures: 1, DurationMS: 40},
+	}
+	if tools := readTools(t, handle); !sameTools(tools, wantTools) {
+		t.Fatalf("tools = %+v, want %+v", tools, wantTools)
+	}
+
+	usage := querySessionUsage(t, handle, []session.SessionID{1}, Day(day), Day(day))
+	wantUsage := []ToolUse{
+		{Name: "Bash", Calls: 3, Failures: 1},
+		{Name: "Read", Calls: 8, Failures: 1},
+	}
+	if got := usage[1].Tools; !reflect.DeepEqual(got, wantUsage) {
+		t.Fatalf("SessionUsage tools = %+v, want %+v", got, wantUsage)
 	}
 }
