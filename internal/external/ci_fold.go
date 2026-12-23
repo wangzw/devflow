@@ -709,8 +709,8 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 	currentRuns := ciBuildCurrentRuns(append(slices.Clone(p.SnapshotRuns), p.CurrentRuns...))
 	changeRuns := make(map[int64]ciRun, len(currentRuns))
 	for id, run := range currentRuns {
-		changeRuns[id] = run
 		if p.BaselineReset || run.Status != "completed" {
+			changeRuns[id] = run
 			continue
 		}
 		attempts, loadErr := attemptsFor(run.Commit)
@@ -718,6 +718,7 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 			return loadErr
 		}
 		if ciRunAttemptProcessed(run, attempts) {
+			changeRuns[id] = run
 			continue
 		}
 		var carried *ciCarriedRow
@@ -725,13 +726,13 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 			copied := row
 			carried = &copied
 		}
-		if !ciRunWouldBeResult(run, baseline, carried) {
+		if ciRunWouldBeResult(run, baseline, carried) {
+			// A result run whose attempt has not been read is not part of the
+			// processed round state yet; hiding it keeps its workflow name from
+			// producing a fallback failure before its jobs are read.
 			continue
 		}
-		adjusted := run
-		adjusted.Status = "in_progress"
-		adjusted.Conclusion = ""
-		changeRuns[id] = adjusted
+		changeRuns[id] = run
 	}
 	finalRound := func(commit string) (ciRound, bool, error) {
 		attempts, loadErr := attemptsFor(commit)
@@ -829,19 +830,23 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 		}
 		return rounds, failureTimes, nil
 	}
-	snapshotRounds, snapshotFailureTimes, err := computeRecentRounds(currentRuns)
+	snapshotRounds, _, err := computeRecentRounds(currentRuns)
 	if err != nil {
 		return err
 	}
 
 	judgedValue := judgedText
 	if recheckPending {
-		baseObservedFinish := make(map[string]time.Time, len(snapshotRounds))
-		for commit, round := range snapshotRounds {
+		recheckRounds, recheckFailureTimes, recheckErr := computeRecentRounds(changeRuns)
+		if recheckErr != nil {
+			return recheckErr
+		}
+		baseObservedFinish := make(map[string]time.Time, len(recheckRounds))
+		for commit, round := range recheckRounds {
 			baseObservedFinish[commit] = round.FinishedAt
 		}
-		base := make(map[string]ciRound, len(snapshotRounds)+len(oldByCommit))
-		for commit, round := range snapshotRounds {
+		base := make(map[string]ciRound, len(recheckRounds)+len(oldByCommit))
+		for commit, round := range recheckRounds {
 			var oldPtr *ciRound
 			if old, ok := oldByCommit[commit]; ok {
 				copied := old
@@ -867,7 +872,7 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 		} else if judged == nil || compareCIOrder(ciOrderOf(candidate), *judged) >= 0 {
 			switch candidate.Result {
 			case "failed":
-				failedAt := snapshotFailureTimes[candidate.Commit]
+				failedAt := recheckFailureTimes[candidate.Commit]
 				if failedAt.IsZero() {
 					failedAt = candidate.FinishedAt
 				}

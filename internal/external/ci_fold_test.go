@@ -807,6 +807,10 @@ func TestCIHistoryRecheck(t *testing.T) {
 		run := ciFoldRun(10, "c1", "CI", 1, "completed", "failure", ciAt(0), ciAt(1), ciAt(5),
 			ciFoldJob("unit", "completed", "failure", ciAt(5)))
 		run.URL = url
+		seedCIAttempts(t, h.m, h.id, ciAttemptRow{
+			Run: 10, Attempt: 1, Commit: "c1", CreatedAt: ciAt(0), StartedAt: ciAt(1),
+			FinishedAt: ciAt(5), Conclusion: "failure", FailedJobs: []string{"unit"}, URL: url,
+		})
 		plan := ciFoldPlan{
 			Target: "main", SnapshotRuns: []ciRun{run}, SnapshotComplete: true, CurrentRuns: []ciRun{run},
 		}
@@ -860,6 +864,10 @@ func TestCIHistoryRecheck(t *testing.T) {
 		passURL := ciRunURL(h.project, 20)
 		passRun := ciFoldRun(20, "c1", "CI", 1, "completed", "success", ciAt(10), ciAt(18), ciAt(20))
 		passRun.URL = passURL
+		seedCIAttempts(t, h.m, h.id, ciAttemptRow{
+			Run: 20, Attempt: 1, Commit: "c1", CreatedAt: ciAt(10), StartedAt: ciAt(18),
+			FinishedAt: ciAt(20), Conclusion: "success", URL: passURL,
+		})
 		applyCIFoldPlan(t, h, ciFoldPlan{
 			Target: "main", SnapshotRuns: []ciRun{passRun}, SnapshotComplete: true, CurrentRuns: []ciRun{passRun},
 		})
@@ -1463,6 +1471,14 @@ func TestCIHistoryFoldEqualFinishedOrder(t *testing.T) {
 	) {
 		t.Error("ciResultOutcomeLess ordered run 20 before run 10")
 	}
+	crossLow := ciAttemptOutcome{Attempt: ciAttemptRow{Run: 10, Attempt: 2, FinishedAt: ciAt(10)}}
+	crossHigh := ciAttemptOutcome{Attempt: ciAttemptRow{Run: 20, Attempt: 1, FinishedAt: ciAt(10)}}
+	if !ciResultOutcomeLess(crossLow, crossHigh) {
+		t.Error("ciResultOutcomeLess did not order run 10 attempt 2 before run 20 attempt 1")
+	}
+	if ciResultOutcomeLess(crossHigh, crossLow) {
+		t.Error("ciResultOutcomeLess ordered run 20 attempt 1 before run 10 attempt 2")
+	}
 }
 
 func TestCIHistoryFoldCurrentRunsUsesUpdatedAttempt(t *testing.T) {
@@ -1511,8 +1527,11 @@ func TestCIHistoryFoldPendingFailedRunWaitsForAttempt(t *testing.T) {
 		bCreated, baseline.Add(4*time.Second), bEnd, bURL))
 	h.gh.SetAttemptJobs(h.project, 200, 1, ciFakeJob("unit", "completed", "failure", bEnd))
 
+	finished := ciWant(ChangeTargetCIFinished, baseline.Add(10*time.Second), TargetCIFinishedData{
+		Commit: "cLatest", Attempt: 21, StartedAt: baseline.Add(time.Second), FinishedAt: baseline.Add(10 * time.Second),
+	})
 	h.mustRun()
-	ciAssertChanges(t, h.m, nil)
+	ciAssertChanges(t, h.m, []ciWantChange{finished})
 	if attempts := ciFoldStoredAttempts(t, h.m, h.id, "cLatest"); len(attempts) != 21 {
 		t.Errorf("attempts after budget-shortage round = %d, want 21 for A only", len(attempts))
 	}
@@ -1524,6 +1543,53 @@ func TestCIHistoryFoldPendingFailedRunWaitsForAttempt(t *testing.T) {
 	h.advanceTo(baseline.Add(20 * time.Second))
 	h.mustRun()
 	ciAssertChanges(t, h.m, []ciWantChange{
+		finished,
+		ciWant(ChangeTargetCIFailed, bEnd, TargetCIFailedData{
+			Commit: "cLatest", Failed: []string{"unit"}, URL: bURL,
+		}),
+	})
+	if attempts := ciFoldStoredAttempts(t, h.m, h.id, "cLatest"); len(attempts) != 22 {
+		t.Errorf("attempts after B read = %d, want 22", len(attempts))
+	}
+}
+
+func TestCIHistoryFoldRecheckPendingFailedRunWaitsForAttempt(t *testing.T) {
+	t.Parallel()
+
+	baseline := ciAt(0)
+	h := newCIHistoryFlowHarness(t, baseline, map[string]string{ciRecheckKey: ciRecheckPending})
+	aCreated := baseline.Add(-2 * time.Hour)
+	aURL := ciRunURL(h.project, 100)
+	for attempt := 1; attempt <= 20; attempt++ {
+		started := aCreated.Add(time.Duration(attempt) * time.Second)
+		h.gh.SetRunAttempt(h.project, 100, attempt, ciFakeRun(100, "A", "main", "cLatest", "completed", "success", attempt,
+			aCreated, started, started.Add(time.Second), aURL))
+	}
+	h.setRun(ciFakeRun(100, "A", "main", "cLatest", "completed", "success", 21,
+		aCreated, baseline.Add(time.Second), baseline.Add(10*time.Second), aURL))
+	bCreated := baseline.Add(-30 * time.Minute)
+	bEnd := baseline.Add(5 * time.Second)
+	bURL := ciRunURL(h.project, 200)
+	h.setRun(ciFakeRun(200, "workflow-B", "main", "cLatest", "completed", "failure", 1,
+		bCreated, baseline.Add(4*time.Second), bEnd, bURL))
+	h.gh.SetAttemptJobs(h.project, 200, 1, ciFakeJob("unit", "completed", "failure", bEnd))
+
+	finished := ciWant(ChangeTargetCIFinished, baseline.Add(10*time.Second), TargetCIFinishedData{
+		Commit: "cLatest", Attempt: 21, StartedAt: baseline.Add(time.Second), FinishedAt: baseline.Add(10 * time.Second),
+	})
+	h.mustRun()
+	ciAssertChanges(t, h.m, []ciWantChange{finished})
+	if _, ok := ciFoldPositions(t, h)[ciRecheckKey]; ok {
+		t.Errorf("ci.recheck was not deleted after first round")
+	}
+	if attempts := ciFoldStoredAttempts(t, h.m, h.id, "cLatest"); len(attempts) != 21 {
+		t.Errorf("attempts after recheck round = %d, want 21 for A only", len(attempts))
+	}
+
+	h.advanceTo(baseline.Add(20 * time.Second))
+	h.mustRun()
+	ciAssertChanges(t, h.m, []ciWantChange{
+		finished,
 		ciWant(ChangeTargetCIFailed, bEnd, TargetCIFailedData{
 			Commit: "cLatest", Failed: []string{"unit"}, URL: bURL,
 		}),

@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -502,6 +503,55 @@ func TestCIHistoryPagination(t *testing.T) {
 		}
 		if _, ok := keys[ciWindowKey]; ok {
 			t.Errorf("window after half interval = %q, want cleared", keys[ciWindowKey])
+		}
+	})
+
+	t.Run("over-cap shrink with no budget keeps shrunk endpoint", func(t *testing.T) {
+		t.Parallel()
+
+		baseline := ciAt(0)
+		since := ciAt(0)
+		window := ciAt(10)
+		roundStart := ciAt(100)
+		h := newCIWindowHarness(t, map[string]string{
+			ciBaselineKey: timeText(baseline),
+			ciSinceKey:    timeText(since),
+			ciWindowKey:   timeText(window),
+		}, ciPositionSeed{})
+		h.clock.Advance(roundStart.Sub(h.clock.Now()))
+		runs := make([]fakegithub.WorkflowRun, 0, 1200)
+		for i := 1; i <= 1200; i++ {
+			runs = append(runs, ciFakeRun(int64(i), "test", "main", fmt.Sprintf("c%d", i),
+				"completed", "success", 1, ciAt(0), ciAt(1), ciAt(2), ciRunURL(h.project, int64(i))))
+		}
+		h.gh.SetWorkflowRuns(h.project, runs...)
+
+		budget, advance := newCIHistoryClockBudget(h.clock.Now())
+		var once sync.Once
+		h.gh.KillAt("GET /repos/{owner}/{repo}/actions/runs", fakegithub.HookAfter, func() {
+			once.Do(func() { advance(61 * time.Second) })
+		})
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		in.startedAt = h.clock.Now()
+		result, err := h.m.fetchCIHistoryStep4(t.Context(), in, budget)
+		if err != nil {
+			t.Fatalf("step 4: %v", err)
+		}
+		if result.Outcome.Kind != ciWindowShrunk || !result.Outcome.NextEnd.Equal(ciAt(5)) {
+			t.Fatalf("outcome = %+v, want shrunk to midpoint %v", result.Outcome, ciAt(5))
+		}
+		if len(result.Runs) != 0 || len(result.Tracked) != 0 || len(result.Pending) != 0 {
+			t.Errorf("result = runs %d tracked %d pending %d, want none",
+				len(result.Runs), len(result.Tracked), len(result.Pending))
+		}
+		if budget.list != 1 || len(h.gh.Requests()) != 1 {
+			t.Errorf("requests = budget %d recorded %d, want 1", budget.list, len(h.gh.Requests()))
+		}
+		applyCIHistoryStep4(t, h, result, nil)
+		_, keys := loadCIHistoryRow(t, h.m.db, h.id)
+		if keys[ciSinceKey] != timeText(since) || keys[ciWindowKey] != timeText(ciAt(5)) {
+			t.Errorf("positions = %v, want since %q window %q",
+				keys, timeText(since), timeText(ciAt(5)))
 		}
 	})
 
@@ -1081,11 +1131,11 @@ func TestCIHistoryWindowBaselineCatchup2500(t *testing.T) {
 	// Round 3 fails only when listing with created; Step 2 succeeds, but the
 	// failed round writes nothing.
 	before := dbtest.Dump(t, h.m.db)
-	sawCreated := false
+	var sawCreated atomic.Bool
 	h.proxy.setFail(func(r *http.Request) bool {
 		_, ok := r.URL.Query()["created"]
 		if ok {
-			sawCreated = true
+			sawCreated.Store(true)
 		}
 		return ok
 	})
@@ -1093,7 +1143,7 @@ func TestCIHistoryWindowBaselineCatchup2500(t *testing.T) {
 		t.Fatal("round 3 succeeded while the created run list was failing")
 	}
 	h.proxy.setFail(nil)
-	if !sawCreated {
+	if !sawCreated.Load() {
 		t.Fatal("round 3 never issued a created query")
 	}
 	if after := dbtest.Dump(t, h.m.db); after != before {
