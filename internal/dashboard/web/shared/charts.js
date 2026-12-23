@@ -70,11 +70,23 @@ function installCommitHook() {
 installCommitHook();
 
 export function dataTable(columns, rows, caption, key) {
-  const captionText = typeof caption === "string" && caption.trim() !== "" ? caption : t("Data table");
+  const base = t("Data table");
+  const captionText = typeof caption === "string" && caption.trim() !== "" ? caption : base;
+  const keyText = key === null || key === undefined ? "" : String(key).trim();
+  const titleText = captionText.trim() !== base ? captionText.trim() : "";
+  let accessible = base;
+  if (titleText !== "" && keyText !== "") {
+    accessible = `${base}: ${titleText} (${keyText})`;
+  } else if (titleText !== "") {
+    accessible = `${base}: ${titleText}`;
+  } else if (keyText !== "") {
+    accessible = `${base}: ${keyText}`;
+  }
   const details = trendDataTable(columns, rows, captionText, key);
   const summary = details.querySelector("summary");
   if (summary) {
-    summary.textContent = t("Data table");
+    summary.textContent = base;
+    summary.setAttribute("aria-label", accessible);
   }
   return details;
 }
@@ -103,14 +115,21 @@ export function sparkline(values, label) {
   const present = list
     .map((value, index) => ({ value, index }))
     .filter((point) => typeof point.value === "number" && Number.isFinite(point.value));
-  const svg = s("svg", {
+  const labelText =
+    label === null || label === undefined ? "" : String(label).trim();
+  const attrs = {
     class: "spark",
     viewBox: `0 0 ${width} ${height}`,
     width,
     height,
-    role: "img",
-    "aria-label": label === null || label === undefined ? "" : String(label),
-  });
+  };
+  if (labelText !== "") {
+    attrs.role = "img";
+    attrs["aria-label"] = labelText;
+  } else {
+    attrs["aria-hidden"] = "true";
+  }
+  const svg = s("svg", attrs);
   if (!present.length) {
     return svg;
   }
@@ -288,13 +307,35 @@ function attachChartInteraction(root, plot, readout) {
       return;
     }
     const related = event.relatedTarget;
-    if (related && root.contains(related)) {
+    if (related && plot.contains(related)) {
       return;
     }
     clearActive();
   });
 }
 
+function parseDay(date) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date));
+  if (!match) {
+    return null;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const time = Date.UTC(year, month - 1, day);
+  const check = new Date(time);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return Math.round(time / 86400000);
+}
+
+// Mirrors trend.js prepare() so chart, latest value and table share one order,
+// filter and value coercion without touching the caller's array.
 function normalizeDailyPoints(points) {
   const list = Array.isArray(points) ? points : [];
   const normalized = [];
@@ -302,24 +343,27 @@ function normalizeDailyPoints(points) {
     if (point === null || typeof point !== "object" || Array.isArray(point)) {
       continue;
     }
-    const dateValue = point.date !== undefined && point.date !== null
-      ? point.date
-      : point.label !== undefined && point.label !== null
-        ? point.label
-        : "";
-    const date = String(dateValue);
-    if (date === "") {
+    const day = parseDay(point.date);
+    if (day === null) {
       continue;
     }
-    const entry = {
-      date,
-      value: point.value === undefined ? null : point.value,
-    };
-    if (point.tooltip !== undefined && point.tooltip !== null && String(point.tooltip).trim() !== "") {
-      entry.tooltip = String(point.tooltip);
+    const raw = point.value;
+    let value = null;
+    if (raw !== null && raw !== undefined) {
+      const number = Number(raw);
+      value = Number.isFinite(number) && number > 0 ? number : 0;
     }
-    normalized.push(entry);
+    const tooltip = point.tooltip === null || point.tooltip === undefined
+      ? ""
+      : String(point.tooltip).trim();
+    normalized.push({
+      date: String(point.date),
+      day,
+      value,
+      tooltip,
+    });
   }
+  normalized.sort((a, b) => a.day - b.day);
   return normalized;
 }
 
@@ -454,15 +498,13 @@ function barsChart(kind, list, items, options) {
     : [t("Item"), unit !== "" ? unit : t("Share")];
   const rows = Array.isArray(opts.rows)
     ? opts.rows
-    : source
-        .filter((item) => item && typeof item === "object" && !Array.isArray(item) && String(item.label ?? "").trim() !== "")
-        .map((item) => [
-          String(item.label ?? ""),
-          String(
-            item.display || item.exact ||
-              (kind === "ranking" ? formatCompactCount(item.value) : formatExactCount(item.value)),
-          ),
-        ]);
+    : source.map((item) => [
+        item.label,
+        String(
+          item.display || item.exact ||
+            (kind === "ranking" ? formatCompactCount(item.value) : formatExactCount(item.value)),
+        ),
+      ]);
   const children = [];
   if (title !== "") {
     children.push(
@@ -483,13 +525,54 @@ function barsChart(kind, list, items, options) {
   return figure;
 }
 
+function barText(value) {
+  return value === null || value === undefined ? "" : String(value);
+}
+
+function barCount(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) {
+    return 0;
+  }
+  return Math.round(number);
+}
+
+// Mirrors trend.js validBarItems() so table rows and rendered bars are
+// filtered, trimmed and rounded from the same entries.
+function normalizeBarItems(items) {
+  const source = Array.isArray(items) ? items : [];
+  const normalized = [];
+  source.forEach((item, index) => {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      return;
+    }
+    const label = barText(item.label).trim();
+    if (label === "") {
+      return;
+    }
+    normalized.push({
+      order: index,
+      key: barText(item.key).trim(),
+      label,
+      value: barCount(item.value),
+      display: barText(item.display).trim(),
+      meta: barText(item.meta).trim(),
+      exact: barText(item.exact).trim(),
+      share: barText(item.share).trim(),
+      tooltip: barText(item.tooltip).trim(),
+    });
+  });
+  return normalized;
+}
+
 export function comparisonBars(items, options = {}) {
   const opts = options && typeof options === "object" ? options : {};
   const emptyText = opts.emptyText !== null && opts.emptyText !== undefined && String(opts.emptyText).trim() !== ""
     ? String(opts.emptyText)
     : t("No records");
-  const list = trendComparisonBars(items, { ...opts, emptyText });
-  return barsChart("comparison", list, items, opts);
+  const entries = normalizeBarItems(items);
+  const list = trendComparisonBars(entries, { ...opts, emptyText });
+  return barsChart("comparison", list, entries, opts);
 }
 
 export function rankingBars(items, options = {}) {
@@ -497,6 +580,8 @@ export function rankingBars(items, options = {}) {
   const emptyText = opts.emptyText !== null && opts.emptyText !== undefined && String(opts.emptyText).trim() !== ""
     ? String(opts.emptyText)
     : t("No records");
-  const list = trendRankingBars(items, { ...opts, emptyText });
-  return barsChart("ranking", list, items, opts);
+  const entries = normalizeBarItems(items);
+  entries.sort((a, b) => b.value - a.value || a.order - b.order);
+  const list = trendRankingBars(entries, { ...opts, emptyText });
+  return barsChart("ranking", list, entries, opts);
 }

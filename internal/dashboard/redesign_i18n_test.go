@@ -15,6 +15,7 @@ var redesignZhEntryRE = regexp.MustCompile(`(?m)^\s*"([^"\n]+)"\s*:\s*"([^"\n]*)
 // boundaries.
 func TestRedesignI18n(t *testing.T) {
 	t.Parallel()
+	var catalogKeys []string
 
 	t.Run("catalog and shared boundaries", func(t *testing.T) {
 		i18nSource := readSharedWebFile(t, "shared/i18n.js")
@@ -47,7 +48,7 @@ func TestRedesignI18n(t *testing.T) {
 		if regexp.MustCompile(`(?m)^\s*import\b`).MatchString(catalogSource) {
 			t.Error("shared/locale-zh.js should not import other modules")
 		}
-		for _, name := range []string{"index.html", "style.css", "replay/index.html", "replay/style.css", "replay/app.js"} {
+		for _, name := range []string{"index.html", "style.css", "app.js", "replay/index.html", "replay/style.css", "replay/app.js"} {
 			content := readSharedWebFile(t, name)
 			for _, forbidden := range []string{"shared/i18n.js", "shared/locale-zh.js"} {
 				if strings.Contains(content, forbidden) {
@@ -63,8 +64,8 @@ func TestRedesignI18n(t *testing.T) {
 		}
 		body := catalogSource[start+len("export const ZH = {") : end]
 		matches := redesignZhEntryRE.FindAllStringSubmatch(body, -1)
-		if len(matches) != 534 {
-			t.Errorf("shared/locale-zh.js entry count = %d, want 534", len(matches))
+		if len(matches) == 0 {
+			t.Fatal("shared/locale-zh.js has no catalog entries")
 		}
 		entries := make(map[string]string, len(matches))
 		for _, match := range matches {
@@ -77,8 +78,19 @@ func TestRedesignI18n(t *testing.T) {
 			}
 			entries[key] = value
 		}
-		if len(entries) != 534 {
-			t.Errorf("shared/locale-zh.js unique key count = %d, want 534", len(entries))
+		catalogKeys = make([]string, 0, len(entries))
+		for key := range entries {
+			catalogKeys = append(catalogKeys, key)
+		}
+		slices.Sort(catalogKeys)
+		placeholderRE := regexp.MustCompile(`\{(\w+)\}`)
+		for key, value := range entries {
+			keyPlaceholders := redesignPlaceholders(placeholderRE, key)
+			valuePlaceholders := redesignPlaceholders(placeholderRE, value)
+			if !slices.Equal(keyPlaceholders, valuePlaceholders) {
+				t.Errorf("shared/locale-zh.js key %q placeholders %v do not match translation %q placeholders %v",
+					key, keyPlaceholders, value, valuePlaceholders)
+			}
 		}
 		wantTerms := map[string]string{
 			"Unit": "单元", "Task": "任务", "Work item": "工作项", "Session": "会话",
@@ -114,6 +126,7 @@ func TestRedesignI18n(t *testing.T) {
 			const collected = {
 				exports: Object.keys(mod).sort(),
 				zhExports: Object.keys(zhMod).sort(),
+				zhKeys: zhKeys.slice().sort(),
 				zhKeyCount: zhKeys.length,
 				zhAllStrings: zhKeys.every((key) => typeof zhMod.ZH[key] === "string" && zhMod.ZH[key].length > 0),
 				storedBefore,
@@ -157,13 +170,37 @@ func TestRedesignI18n(t *testing.T) {
 			collected.applyZhLang = document.documentElement.lang;
 			collected.missingBefore = Array.from(mod.missingKeys()).sort();
 			collected.catalogMismatches = [];
+			collected.placeholderFailures = [];
 			for (const key of zhKeys) {
 				if (mod.t(key) !== zhMod.ZH[key]) {
 					collected.catalogMismatches.push(key);
 				}
+				const names = Array.from(key.matchAll(/\{(\w+)\}/g)).map((match) => match[1]);
+				if (names.length > 0) {
+					const params = {};
+					for (const name of names) {
+						params[name] = "⟦" + name + "⟧";
+					}
+					const text = mod.t(key, params);
+					if (/\{\w+\}/.test(text) || names.some((name) => !text.includes("⟦" + name + "⟧"))) {
+						collected.placeholderFailures.push(key);
+					}
+				}
 			}
+			collected.tnZh = {
+				one: mod.tn(1, "{n} unit", "{n} units"),
+				many: mod.tn(2, "{n} unit", "{n} units"),
+				grouped: mod.tn(1200, "{n} unit", "{n} units"),
+				params: mod.tn(2, "{n} failed on train {name}", "{n} failed on train {name}", { name: "app main" }),
+			};
 			collected.missingAfter = Array.from(mod.missingKeys()).sort();
 			mod.setLocale("en");
+			collected.tnEn = {
+				one: mod.tn(1, "{n} unit", "{n} units"),
+				many: mod.tn(2, "{n} unit", "{n} units"),
+				grouped: mod.tn(1200, "{n} unit", "{n} units"),
+				params: mod.tn(2, "{n} failed on train {name}", "{n} failed on train {name}", { name: "app main" }),
+			};
 			collected.listenerSeen = listenerSeen.slice();
 			collected.finalLocale = mod.locale();
 			collected.finalLang = document.documentElement.lang;
@@ -185,8 +222,9 @@ func TestRedesignI18n(t *testing.T) {
 		if !slices.Equal(got.ZhExports, []string{"ZH"}) {
 			t.Errorf("shared/locale-zh.js exports = %v, want [ZH]", got.ZhExports)
 		}
-		if got.ZhKeyCount != 534 {
-			t.Errorf("ZH key count = %d, want 534", got.ZhKeyCount)
+		if len(catalogKeys) == 0 || got.ZhKeyCount != len(catalogKeys) || !slices.Equal(got.ZhKeys, catalogKeys) {
+			t.Errorf("ZH runtime keys (%d) differ from parsed catalog keys (%d): runtime %v parsed %v",
+				got.ZhKeyCount, len(catalogKeys), got.ZhKeys, catalogKeys)
 		}
 		if !got.ZhAllStrings {
 			t.Error("ZH has non-string or empty values")
@@ -265,6 +303,27 @@ func TestRedesignI18n(t *testing.T) {
 		}
 		if len(got.CatalogMismatches) != 0 {
 			t.Errorf("catalog lookups that did not return their translation = %v", got.CatalogMismatches)
+		}
+		if len(got.PlaceholderFailures) != 0 {
+			t.Errorf("catalog keys whose placeholders were not substituted = %v", got.PlaceholderFailures)
+		}
+		wantTnEn := redesignI18nTnResult{
+			One:     "1 unit",
+			Many:    "2 units",
+			Grouped: "1,200 units",
+			Params:  "2 failed on train app main",
+		}
+		wantTnZh := redesignI18nTnResult{
+			One:     "1 个单元",
+			Many:    "2 个单元",
+			Grouped: "1,200 个单元",
+			Params:  "合并列车 app main 有 2 个合并段失败",
+		}
+		if got.TnEn != wantTnEn {
+			t.Errorf("tn English = %+v, want %+v", got.TnEn, wantTnEn)
+		}
+		if got.TnZh != wantTnZh {
+			t.Errorf("tn Chinese = %+v, want %+v", got.TnZh, wantTnZh)
 		}
 
 		missing := homepageEval[redesignI18nMissingResult](t, ctx, `(async () => {
@@ -467,6 +526,182 @@ func TestRedesignI18n(t *testing.T) {
 			t.Errorf("locale storage after failed write = %q, want empty", *failure.StoredAfterRestore)
 		}
 	})
+
+	t.Run("model message descriptors in en and zh", func(t *testing.T) {
+		ctx := openHomepageShellPageInTimezone(t, "UTC")
+		got := homepageEval[redesignModelI18nResult](t, ctx, `(async () => {
+			const trainsMod = await import("/trains.js");
+			const mod = await import("/redesign/model.js");
+			const i18n = await import("/shared/i18n.js");
+`+redesignModelFixtureJS+`
+			const messageText = (message) => {
+				const resolve = (value) =>
+					value !== null && typeof value === "object" && typeof value.key === "string"
+						? messageText(value)
+						: value;
+				const params = {};
+				for (const [key, value] of Object.entries(message.params || {})) {
+					params[key] = resolve(value);
+				}
+				return message.one !== undefined
+					? i18n.tn(message.count, message.one, message.key, params)
+					: i18n.t(message.key, params);
+			};
+			i18n.setLocale("en");
+			const coreEnModel = mod.buildModel(raw, "", {}, {});
+			const observedEnModel = mod.buildModel(raw, "", observe, {});
+			const coreEn = coreEnModel.attention.map((item) => messageText(item.label));
+			const observedKeys = observedEnModel.attention.map((item) => item.key);
+			const observedEn = observedEnModel.attention.map((item) => messageText(item.label));
+			const reasonEn = observedEnModel.sessions
+				.find((session) => session.name === "architect").reasons.map(messageText);
+			const anomalyEn = {};
+			for (const kind of Object.keys(mod.ANOMALY_KIND_NAMES)) {
+				anomalyEn[kind] = i18n.t(mod.anomalyKindName(kind));
+			}
+			i18n.setLocale("zh");
+			const coreZhModel = mod.buildModel(raw, "", {}, {});
+			const observedZhModel = mod.buildModel(raw, "", observe, {});
+			const coreZh = coreZhModel.attention.map((item) => messageText(item.label));
+			const observedZh = observedZhModel.attention.map((item) => messageText(item.label));
+			const reasonZh = observedZhModel.sessions
+				.find((session) => session.name === "architect").reasons.map(messageText);
+			const anomalyZh = {};
+			for (const kind of Object.keys(mod.ANOMALY_KIND_NAMES)) {
+				anomalyZh[kind] = i18n.t(mod.anomalyKindName(kind));
+			}
+			const customKind = mod.anomalyKindName("custom-kind");
+			const emptyKind = mod.anomalyKindName("");
+			i18n.setLocale("en");
+			return {
+				coreEn,
+				coreZh,
+				observedKeys,
+				observedEn,
+				observedZh,
+				reasonEn,
+				reasonZh,
+				anomalyEn,
+				anomalyZh,
+				customKind,
+				emptyKind,
+				modelStable:
+					JSON.stringify(coreEnModel.attention) === JSON.stringify(coreZhModel.attention) &&
+					JSON.stringify(observedEnModel.attention) === JSON.stringify(observedZhModel.attention) &&
+					JSON.stringify(coreEnModel.sessions.map((session) => session.reasons)) ===
+						JSON.stringify(coreZhModel.sessions.map((session) => session.reasons)) &&
+					JSON.stringify(coreEnModel.units.map((unit) => [unit.key, unit.stage, unit.status, unit.warn, unit.long, unit.ready])) ===
+						JSON.stringify(coreZhModel.units.map((unit) => [unit.key, unit.stage, unit.status, unit.warn, unit.long, unit.ready])),
+				missing: Array.from(i18n.missingKeys()).sort(),
+			};
+		})()`)
+		wantCoreEn := []string{
+			"3 decisions need you",
+			"1 unit returned",
+			"1 unit unboarded",
+			"1 unit running long",
+			"1 session without telemetry",
+			"2 anomalies unassigned",
+			"1 anomaly open over a day",
+		}
+		wantCoreZh := []string{
+			"3 个待定事项等你处理",
+			"1 个单元已退回",
+			"1 个单元已下车",
+			"1 个单元超过平时 5 倍",
+			"1 个会话没有遥测",
+			"2 条异常没有接收者",
+			"1 条异常超过一天未结",
+		}
+		if !slices.Equal(got.CoreEn, wantCoreEn) {
+			t.Errorf("core model attention en = %v, want %v", got.CoreEn, wantCoreEn)
+		}
+		if !slices.Equal(got.CoreZh, wantCoreZh) {
+			t.Errorf("core model attention zh = %v, want %v", got.CoreZh, wantCoreZh)
+		}
+		wantObservedKeys := []string{
+			"needs", "train-down", "train-paused", "train-failed",
+			"returned", "unboarded", "long", "telemetry", "unassigned", "stalled",
+		}
+		if !slices.Equal(got.ObservedKeys, wantObservedKeys) {
+			t.Errorf("observed attention keys = %v, want %v", got.ObservedKeys, wantObservedKeys)
+		}
+		wantObservedEn := []string{
+			"3 decisions need you",
+			"2 trains broken or failed",
+			"Train app paused: Paused",
+			"1 failed on train app main",
+			"1 unit returned",
+			"1 unit unboarded",
+			"1 unit running long",
+			"1 session without telemetry",
+			"2 anomalies unassigned",
+			"1 anomaly open over a day",
+		}
+		wantObservedZh := []string{
+			"3 个待定事项等你处理",
+			"2 个合并列车断枝或失败",
+			"合并列车 app paused：已暂停",
+			"合并列车 app main 有 1 个合并段失败",
+			"1 个单元已退回",
+			"1 个单元已下车",
+			"1 个单元超过平时 5 倍",
+			"1 个会话没有遥测",
+			"2 条异常没有接收者",
+			"1 条异常超过一天未结",
+		}
+		if !slices.Equal(got.ObservedEn, wantObservedEn) {
+			t.Errorf("observed model attention en = %v, want %v", got.ObservedEn, wantObservedEn)
+		}
+		if !slices.Equal(got.ObservedZh, wantObservedZh) {
+			t.Errorf("observed model attention zh = %v, want %v", got.ObservedZh, wantObservedZh)
+		}
+		wantReasonEn := []string{"No telemetry received", "1 open wait", "1 returned or unboarded"}
+		wantReasonZh := []string{"没有收到遥测", "1 条等待未结束", "1 个已退回或已下车"}
+		if !slices.Equal(got.ReasonEn, wantReasonEn) {
+			t.Errorf("session reason descriptors en = %v, want %v", got.ReasonEn, wantReasonEn)
+		}
+		if !slices.Equal(got.ReasonZh, wantReasonZh) {
+			t.Errorf("session reason descriptors zh = %v, want %v", got.ReasonZh, wantReasonZh)
+		}
+		if got.AnomalyEn["notification-shelved"] != "notification changes shelved" ||
+			got.AnomalyZh["notification-shelved"] != "有搁置的通知变化" ||
+			got.AnomalyEn["overdue"] != "overdue" || got.AnomalyZh["overdue"] != "超时" ||
+			got.AnomalyEn["issue-unrecorded"] != "issue not recorded" ||
+			got.AnomalyZh["issue-unrecorded"] != "issue 没有登记" {
+			t.Errorf("anomaly kind texts en/zh = %v / %v", got.AnomalyEn, got.AnomalyZh)
+		}
+		for kind := range got.AnomalyEn {
+			if got.AnomalyEn[kind] == "" || got.AnomalyZh[kind] == "" || got.AnomalyEn[kind] == got.AnomalyZh[kind] {
+				t.Errorf("anomaly kind %q not translated: en %q zh %q", kind, got.AnomalyEn[kind], got.AnomalyZh[kind])
+			}
+		}
+		if got.CustomKind != "custom-kind" || got.EmptyKind != "unknown" {
+			t.Errorf("fallback anomaly kinds = %q / %q, want custom-kind/unknown", got.CustomKind, got.EmptyKind)
+		}
+		if !got.ModelStable {
+			t.Error("model output changed when interface locale changed")
+		}
+		if len(got.Missing) != 0 {
+			t.Errorf("missing keys for model descriptors = %v, want empty", got.Missing)
+		}
+	})
+}
+
+type redesignModelI18nResult struct {
+	CoreEn       []string          `json:"coreEn"`
+	CoreZh       []string          `json:"coreZh"`
+	ObservedKeys []string          `json:"observedKeys"`
+	ObservedEn   []string          `json:"observedEn"`
+	ObservedZh   []string          `json:"observedZh"`
+	ReasonEn     []string          `json:"reasonEn"`
+	ReasonZh     []string          `json:"reasonZh"`
+	AnomalyEn    map[string]string `json:"anomalyEn"`
+	AnomalyZh    map[string]string `json:"anomalyZh"`
+	CustomKind   string            `json:"customKind"`
+	EmptyKind    string            `json:"emptyKind"`
+	ModelStable  bool              `json:"modelStable"`
+	Missing      []string          `json:"missing"`
 }
 
 func stringPointer(value string) *string {
@@ -501,26 +736,37 @@ type redesignI18nLocaleResult struct {
 	PrototypeStorage     *string `json:"prototypeStorage"`
 }
 
+type redesignI18nTnResult struct {
+	One     string `json:"one"`
+	Many    string `json:"many"`
+	Grouped string `json:"grouped"`
+	Params  string `json:"params"`
+}
+
 type redesignI18nRuntimeResult struct {
-	Exports           []string                 `json:"exports"`
-	ZhExports         []string                 `json:"zhExports"`
-	ZhKeyCount        int                      `json:"zhKeyCount"`
-	ZhAllStrings      bool                     `json:"zhAllStrings"`
-	StoredBefore      *string                  `json:"storedBefore"`
-	InitialLocale     string                   `json:"initialLocale"`
-	BrowserLanguage   string                   `json:"browserLanguage"`
-	Detect            redesignI18nDetectResult `json:"detect"`
-	En                redesignI18nLocaleResult `json:"en"`
-	Zh                redesignI18nLocaleResult `json:"zh"`
-	ApplyZhLang       string                   `json:"applyZhLang"`
-	ApplyEnLang       string                   `json:"applyEnLang"`
-	MissingBefore     []string                 `json:"missingBefore"`
-	CatalogMismatches []string                 `json:"catalogMismatches"`
-	MissingAfter      []string                 `json:"missingAfter"`
-	ListenerSeen      []string                 `json:"listenerSeen"`
-	FinalLocale       string                   `json:"finalLocale"`
-	FinalLang         string                   `json:"finalLang"`
-	FinalStorage      string                   `json:"finalStorage"`
+	Exports             []string                 `json:"exports"`
+	ZhExports           []string                 `json:"zhExports"`
+	ZhKeys              []string                 `json:"zhKeys"`
+	ZhKeyCount          int                      `json:"zhKeyCount"`
+	ZhAllStrings        bool                     `json:"zhAllStrings"`
+	TnEn                redesignI18nTnResult     `json:"tnEn"`
+	TnZh                redesignI18nTnResult     `json:"tnZh"`
+	PlaceholderFailures []string                 `json:"placeholderFailures"`
+	StoredBefore        *string                  `json:"storedBefore"`
+	InitialLocale       string                   `json:"initialLocale"`
+	BrowserLanguage     string                   `json:"browserLanguage"`
+	Detect              redesignI18nDetectResult `json:"detect"`
+	En                  redesignI18nLocaleResult `json:"en"`
+	Zh                  redesignI18nLocaleResult `json:"zh"`
+	ApplyZhLang         string                   `json:"applyZhLang"`
+	ApplyEnLang         string                   `json:"applyEnLang"`
+	MissingBefore       []string                 `json:"missingBefore"`
+	CatalogMismatches   []string                 `json:"catalogMismatches"`
+	MissingAfter        []string                 `json:"missingAfter"`
+	ListenerSeen        []string                 `json:"listenerSeen"`
+	FinalLocale         string                   `json:"finalLocale"`
+	FinalLang           string                   `json:"finalLang"`
+	FinalStorage        string                   `json:"finalStorage"`
 }
 
 type redesignI18nMissingResult struct {
@@ -560,4 +806,14 @@ type redesignI18nStorageFailureResult struct {
 	Seen               []string `json:"seen"`
 	Missing            []string `json:"missing"`
 	StoredAfterRestore *string  `json:"storedAfterRestore"`
+}
+
+func redesignPlaceholders(re *regexp.Regexp, text string) []string {
+	matches := re.FindAllStringSubmatch(text, -1)
+	names := make([]string, 0, len(matches))
+	for _, match := range matches {
+		names = append(names, match[1])
+	}
+	slices.Sort(names)
+	return names
 }

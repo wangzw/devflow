@@ -28,6 +28,24 @@ function dataAttributeName(key) {
   return `data-${String(key).replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
 }
 
+const DANGEROUS_ATTRS = new Set([
+  "srcdoc",
+  "formaction",
+  "xlink:href",
+  "xlinkhref",
+  "xmlns:xlink",
+  "xmlnsxlink",
+]);
+const URL_ATTRS = new Set(["href", "src", "poster", "background", "cite", "action"]);
+
+function unsafeURL(value) {
+  if (typeof value !== "string") {
+    return false;
+  }
+  const compact = value.replace(/[\u0000-\u0020\u007f-\u009f]/g, "").toLowerCase();
+  return compact.startsWith("javascript:") || compact.startsWith("vbscript:") || compact.startsWith("data:");
+}
+
 function applyAttrs(element, attrs) {
   if (attrs === null || attrs === undefined || typeof attrs !== "object" || Array.isArray(attrs)) {
     return;
@@ -36,11 +54,12 @@ function applyAttrs(element, attrs) {
     if (value === null || value === undefined || value === false) {
       continue;
     }
-    if (name === "class") {
+    const lower = name.toLowerCase();
+    if (lower === "class") {
       element.setAttribute("class", value === true ? "" : String(value));
       continue;
     }
-    if (name === "data") {
+    if (lower === "data") {
       if (value && typeof value === "object" && !Array.isArray(value)) {
         for (const [key, entry] of Object.entries(value)) {
           if (entry === null || entry === undefined || entry === false) {
@@ -51,7 +70,7 @@ function applyAttrs(element, attrs) {
       }
       continue;
     }
-    if (name === "vars") {
+    if (lower === "vars") {
       if (value && typeof value === "object" && !Array.isArray(value) && element.style) {
         for (const [key, entry] of Object.entries(value)) {
           if (!key.startsWith("--") || entry === null || entry === undefined || entry === false) {
@@ -62,10 +81,16 @@ function applyAttrs(element, attrs) {
       }
       continue;
     }
-    if (/^on[a-z]/.test(name)) {
+    if (lower.startsWith("on") && lower.length > 2) {
       if (typeof value === "function") {
-        element.addEventListener(name.slice(2), value);
+        element.addEventListener(lower.slice(2), value);
       }
+      continue;
+    }
+    if (DANGEROUS_ATTRS.has(lower)) {
+      continue;
+    }
+    if (URL_ATTRS.has(lower) && unsafeURL(value)) {
       continue;
     }
     if (value === true) {
@@ -207,7 +232,7 @@ export function compact(value) {
   const abs = Math.abs(value);
   const units = zh
     ? [[1e8, " 亿", 1e8], [1e4, " 万", 1e4]]
-    : [[1e12, "T", 1e12], [1e9, "B", 1e9], [1e6, "M", 1e6], [1e4, "K", 1e3]];
+    : [[1e12, "T", 1e12], [1e9, "B", 1e9], [1e6, "M", 1e6], [1e3, "K", 1e3]];
   const format = numberFormat();
   for (const [limit, suffix, divisor] of units) {
     if (abs >= limit) {
@@ -472,7 +497,10 @@ export function disclosure(ui, key, summary, body, options = {}) {
   const open = Boolean(uiGet(ui, key, false));
   const summaryNode = h(
     "summary",
-    { class: `disclosure-toggle${opts.class ? ` ${opts.class}` : ""}` },
+    {
+      class: `disclosure-toggle${opts.class ? ` ${opts.class}` : ""}`,
+      "data-focus-key": `disclosure:${key}`,
+    },
     icon("chevron"),
     summary,
   );

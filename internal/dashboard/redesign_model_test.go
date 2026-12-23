@@ -59,8 +59,6 @@ func evaluateRedesignModelChecks(t *testing.T, ctx context.Context, body string)
   };
   const mod = await import("/redesign/model.js");
   const trainsMod = await import("/trains.js");
-  const i18n = await import("/shared/i18n.js");
-  i18n.setLocale("en");
 `
 	const suffix = `
   return { failures: failures, checks: checks };
@@ -398,7 +396,11 @@ const lazy = model.sessions[3];
 const weird = model.sessions[4];
 eq([architect.owner, architect.assignee, architect.waits.length], [1, 0, 1], "architect counts");
 eq(architect.statusCounts, [["Returned", 1]], "architect status counts");
-eq(architect.reasons, ["No telemetry received", "1 open wait", "1 returned or unboarded"], "architect reasons");
+eq(architect.reasons, [
+  { key: "No telemetry received", params: {} },
+  { key: "{n} open waits", one: "{n} open wait", count: 1, params: {} },
+  { key: "{n} returned or unboarded", params: { n: 1 } },
+], "architect reason descriptors");
 eq([architect.flagged, architect.noTelemetry], [true, true], "architect flagged");
 check(Number.isNaN(architect.lastReceived), "missing lastReceived NaN");
 eq([architect.lastRecorded, architect.registeredAt, architect.lastQueried, architect.wake], [nowMs - 600000, nowMs - 3600000, nowMs - 120000, "peers"], "architect times and wake");
@@ -444,7 +446,15 @@ check(model.trains.every((group) => group.targets.length === 0 && group.landings
 
 eq(model.attention.map((item) => item.key), ["needs", "returned", "unboarded", "long", "telemetry", "unassigned", "stalled"], "core attention keys");
 eq(model.attention.map((item) => item.count), [3, 1, 1, 1, 1, 2, 1], "core attention counts");
-eq(model.attention.map((item) => item.label), ["3 decisions need you", "1 unit returned", "1 unit unboarded", "1 unit running long", "1 session without telemetry", "2 anomalies unassigned", "1 anomaly open over a day"], "core attention labels");
+eq(model.attention.map((item) => item.label), [
+  { key: "{n} decisions need you", one: "{n} decision needs you", count: 3, params: {} },
+  { key: "{n} units returned", one: "{n} unit returned", count: 1, params: {} },
+  { key: "{n} units unboarded", one: "{n} unit unboarded", count: 1, params: {} },
+  { key: "{n} units running long", one: "{n} unit running long", count: 1, params: {} },
+  { key: "{n} sessions without telemetry", one: "{n} session without telemetry", count: 1, params: {} },
+  { key: "{n} anomalies unassigned", one: "{n} anomaly unassigned", count: 2, params: {} },
+  { key: "{n} anomalies open over a day", one: "{n} anomaly open over a day", count: 1, params: {} },
+], "core attention label descriptors");
 eq(model.attention.map((item) => item.tone), ["critical", "warn", "warn", "warn", "warn", "warn", "warn"], "core attention tones");
 eq(model.attention[0].target, { view: "now", anchor: "needs" }, "needs target");
 eq(model.attention[1].target, { view: "now", anchor: "flight" }, "flight target");
@@ -481,7 +491,11 @@ eq(filtered.trains[0].targets.length, 5, "filtered observe targets kept");
 
 eq(filtered.sessions.length, 5, "sessions all kept");
 const arch = filtered.sessions.find((session) => session.name === "architect");
-eq([arch.owner, arch.assignee, arch.waits.length, arch.statusCounts, arch.reasons, arch.flagged], [1, 0, 1, [["Returned", 1]], ["No telemetry received", "1 open wait", "1 returned or unboarded"], true], "filtered session keeps selected project relations");
+eq([arch.owner, arch.assignee, arch.waits.length, arch.statusCounts, arch.reasons, arch.flagged], [1, 0, 1, [["Returned", 1]], [
+  { key: "No telemetry received", params: {} },
+  { key: "{n} open waits", one: "{n} open wait", count: 1, params: {} },
+  { key: "{n} returned or unboarded", params: { n: 1 } },
+], true], "filtered session keeps selected project relations");
 const eng = filtered.sessions.find((session) => session.name === "engineer");
 eq([eng.owner, eng.assignee, eng.statusCounts, eng.waits.length], [1, 1, [["In progress", 1]], 0], "filtered engineer relations");
 
@@ -489,6 +503,46 @@ eq(filtered.attention.map((item) => [item.key, item.count]), [
   ["needs", 2], ["train-down", 2], ["train-paused", 1], ["train-failed", 1],
   ["returned", 1], ["unboarded", 1], ["long", 1], ["telemetry", 1], ["unassigned", 1], ["stalled", 1],
 ], "filtered attention counts");
+
+const mixedCase = mod.buildModel(raw, " EXAMPLE/APP ", observe, {});
+eq([mixedCase.project, mixedCase.ctx.single], ["example/app", true], "mixed case project resolves to registered name");
+eq(mixedCase.units.length, 16, "mixed case project filters units");
+eq(mixedCase.rootUnits.length, 9, "mixed case project filters root units");
+eq(mixedCase.finished.map((entry) => entry.item.id), [2010, 2011, 1, 2013], "mixed case project filters finished");
+eq(mixedCase.needs.map((entry) => entry.id), [1, 2], "mixed case project filters needs");
+eq(mixedCase.anomalies.map((anomaly) => anomaly.id), [1, 2, 3, 4, 5], "mixed case project filters anomalies");
+eq(mixedCase.decisions.map((decision) => decision.id), [1, 2, 4, 5], "mixed case project filters decisions");
+eq(mixedCase.stats.map((entry) => entry.mark), ["app"], "mixed case project filters stats");
+eq(mixedCase.trains.map((group) => group.project), ["example/app"], "mixed case project keeps canonical train group");
+eq(mixedCase.trains[0].targets.length, 5, "mixed case project finds observe cache");
+const mixedObserve = { "Example/App": observe["example/app"] };
+const mixedObserveModel = mod.buildModel(raw, "EXAMPLE/APP", mixedObserve, {});
+eq(mixedObserveModel.trains.map((group) => group.project), ["example/app"], "mixed case observe key resolves canonical group");
+eq(mixedObserveModel.trains[0].targets.length, 5, "mixed case observe cache entry used");
+
+const recase = (value) => {
+  if (Array.isArray(value)) return value.map(recase);
+  if (value !== null && typeof value === "object") {
+    const out = {};
+    for (const key of Object.keys(value)) {
+      if (key === "project" && typeof value[key] === "string") {
+        out[key] = value[key].toUpperCase();
+      } else if (key === "projects" && Array.isArray(value[key])) {
+        out[key] = value[key].map((entry) => typeof entry === "string" ? entry.toUpperCase() : recase(entry));
+      } else {
+        out[key] = recase(value[key]);
+      }
+    }
+    return out;
+  }
+  return value;
+};
+const upperRaw = recase(raw);
+const upperModel = mod.buildModel(upperRaw, "example/app", {}, {});
+eq([upperModel.project, upperModel.units.length, upperModel.rootUnits.length, upperModel.tasks.length, upperModel.finished.length, upperModel.needs.length, upperModel.anomalies.length, upperModel.decisions.length, upperModel.stats.length], ["EXAMPLE/APP", 16, 9, 1, 4, 2, 5, 4, 1], "lowercase selection matches uppercase response projects");
+check(upperModel.units.every((unit) => unit.project === "EXAMPLE/APP"), "uppercase response projects filtered");
+const unknownCase = mod.buildModel(raw, "Example/Other", {}, {});
+eq([unknownCase.project, unknownCase.units.length, unknownCase.trains.map((group) => group.project)], ["Example/Other", 0, ["Example/Other"]], "unknown mixed case project keeps trimmed name and filters all");
 
 const singleProject = clone(raw);
 singleProject.projects = ["example/app"];
@@ -611,25 +665,29 @@ const attentionModel = mod.buildModel(attentionRaw, "", attentionObserve, {});
 eq(attentionModel.attention.map((item) => item.key), ["needs", "train-down", "train-paused", "train-failed", "returned", "unboarded", "long", "telemetry", "unassigned", "stalled", "shelved"], "full attention order");
 eq(attentionModel.attention.map((item) => item.count), [3, 1, 1, 2, 1, 1, 1, 1, 2, 1, 3], "full attention counts");
 eq(attentionModel.attention.map((item) => item.label), [
-  "3 decisions need you",
-  "Train app broken: Broken",
-  "Train app paused: Paused",
-  "2 failed on train app main",
-  "1 unit returned",
-  "1 unit unboarded",
-  "1 unit running long",
-  "1 session without telemetry",
-  "2 anomalies unassigned",
-  "1 anomaly open over a day",
-  "3 shelved notification changes",
-], "full attention labels");
+  { key: "{n} decisions need you", one: "{n} decision needs you", count: 3, params: {} },
+  { key: "Train {name}: {state}", params: { name: "app broken", state: { key: "Broken", params: {} } } },
+  { key: "Train {name}: {state}", params: { name: "app paused", state: { key: "Paused", params: {} } } },
+  { key: "{n} failed on train {name}", params: { n: 2, name: "app main" } },
+  { key: "{n} units returned", one: "{n} unit returned", count: 1, params: {} },
+  { key: "{n} units unboarded", one: "{n} unit unboarded", count: 1, params: {} },
+  { key: "{n} units running long", one: "{n} unit running long", count: 1, params: {} },
+  { key: "{n} sessions without telemetry", one: "{n} session without telemetry", count: 1, params: {} },
+  { key: "{n} anomalies unassigned", one: "{n} anomaly unassigned", count: 2, params: {} },
+  { key: "{n} anomalies open over a day", one: "{n} anomaly open over a day", count: 1, params: {} },
+  { key: "{n} shelved notification changes", one: "{n} shelved notification change", count: 3, params: {} },
+], "full attention label descriptors");
 eq(attentionModel.attention.map((item) => item.tone), ["critical", "critical", "warn", "warn", "warn", "warn", "warn", "warn", "warn", "warn", "warn"], "full attention tones");
 eq(attentionModel.attention[1].target, { view: "now", anchor: "trains" }, "train attention target");
 eq(attentionModel.attention[10].target, { view: "audit", anchor: "anomalies" }, "shelved attention target");
 
 const singleAttention = mod.buildModel(attentionRaw, "example/app", attentionObserve, {});
 const trainLabels = singleAttention.attention.filter((item) => item.key.startsWith("train-")).map((item) => item.label);
-eq(trainLabels, ["Train broken: Broken", "Train paused: Paused", "2 failed on train main"], "single project train names");
+eq(trainLabels, [
+  { key: "Train {name}: {state}", params: { name: "broken", state: { key: "Broken", params: {} } } },
+  { key: "Train {name}: {state}", params: { name: "paused", state: { key: "Paused", params: {} } } },
+  { key: "{n} failed on train {name}", params: { n: 2, name: "main" } },
+], "single project train label descriptors");
 
 const actRaw = {
   now: nowIso,
@@ -776,14 +834,22 @@ func TestRedesignModelSourceBoundaries(t *testing.T) {
 		"textContent", "createElement", "querySelector", "setTimeout", "setInterval",
 		"sample.js", "stress.js", "server.py", "prototype-config", "devflow.prototype",
 		"data-theme", "proto-bar", "/app.js", "render.js", "devflow.dashboard.locale",
-		"setLocale(", "onLocale(",
+		"setLocale(", "onLocale(", `"/shared/i18n.js"`, "locale()",
 	} {
 		if strings.Contains(source, forbidden) {
 			t.Errorf("redesign/model.js contains forbidden marker %q", forbidden)
 		}
 	}
+	callRE := regexp.MustCompile(`\b(?:t|tn)\(`)
+	for _, line := range strings.Split(source, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "//") {
+			continue
+		}
+		if callRE.MatchString(line) {
+			t.Errorf("redesign/model.js calls t() or tn() instead of returning message keys: %s", strings.TrimSpace(line))
+		}
+	}
 	for _, want := range []string{
-		`from "/shared/i18n.js"`,
 		`from "/shared/time.js"`,
 		`from "/trains.js"`,
 		`from "/shared/ui.js"`,
@@ -793,8 +859,8 @@ func TestRedesignModelSourceBoundaries(t *testing.T) {
 		}
 	}
 	imports := regexp.MustCompile(`(?m)^\s*import\s+.*$`).FindAllString(source, -1)
-	if len(imports) != 4 {
-		t.Errorf("redesign/model.js imports = %v, want four shared imports", imports)
+	if len(imports) != 3 {
+		t.Errorf("redesign/model.js imports = %v, want three shared imports", imports)
 	}
 	for _, want := range []string{
 		"export function buildModel(raw, selectedProject, observeState = {}, options = {})",
