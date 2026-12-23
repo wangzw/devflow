@@ -25,7 +25,7 @@ func TestOpenAPIGenerationIsStable(t *testing.T) {
 	assertOpenAPIGenerationIsStable(t)
 }
 
-// TestOpenAPIDocumentStructure checks the OpenAPI title, version, paths, methods, operation ids, watch stream and tool export hints.
+// TestOpenAPIDocumentStructure checks the OpenAPI title, version, paths, methods, operation ids, tool export hints and removed event/watch contract absence.
 func TestOpenAPIDocumentStructure(t *testing.T) {
 	assertOpenAPIDocumentStructure(t, readOpenAPIDocumentMap(t))
 }
@@ -147,6 +147,9 @@ func assertOpenAPIDocumentStructure(t *testing.T, document map[string]any) {
 	paths, _ := document["paths"].(map[string]any)
 	seen := map[string]struct{ method, path string }{}
 	for path, rawItem := range paths {
+		if strings.Contains(path, "/events") || strings.Contains(path, "/watch") || strings.Contains(path, "/trains/{target}/") {
+			t.Errorf("train.json contains removed path %q", path)
+		}
 		item, _ := rawItem.(map[string]any)
 		for method, rawOperation := range item {
 			operation, ok := rawOperation.(map[string]any)
@@ -182,45 +185,29 @@ func assertOpenAPIDocumentStructure(t *testing.T, document map[string]any) {
 
 		operation := operationByID(t, document, descriptor.ID)
 		responses, _ := operation["responses"].(map[string]any)
-		if descriptor.ID == "train.watch" {
-			var success2xx []string
-			for status, rawResponse := range responses {
-				if len(status) != 3 || status[0] != '2' {
-					continue
-				}
-				success2xx = append(success2xx, status)
-				response, _ := rawResponse.(map[string]any)
-				content, _ := response["content"].(map[string]any)
-				if got := keysAny(content); !slices.Equal(got, []string{"text/event-stream"}) {
-					t.Errorf("train.watch response %s media types = %v, want [text/event-stream]", status, got)
-				}
-			}
-			slices.Sort(success2xx)
-			if !slices.Equal(success2xx, []string{"200"}) {
-				t.Errorf("train.watch 2xx statuses = %v, want [200]", success2xx)
-			}
-		} else {
-			response, _ := responses["200"].(map[string]any)
+		response, _ := responses["200"].(map[string]any)
+		content, _ := response["content"].(map[string]any)
+		if got := keysAny(content); !slices.Equal(got, []string{"application/json"}) {
+			t.Errorf("%s 200 media types = %v, want [application/json]", descriptor.ID, got)
+		}
+		if _, ok := responses["410"]; ok {
+			t.Errorf("%s declares removed 410 response", descriptor.ID)
+		}
+		for status, rawResponse := range responses {
+			response, _ := rawResponse.(map[string]any)
 			content, _ := response["content"].(map[string]any)
-			if got := keysAny(content); !slices.Equal(got, []string{"application/json"}) {
-				t.Errorf("%s 200 media types = %v, want [application/json]", descriptor.ID, got)
+			if _, ok := content["text/event-stream"]; ok {
+				t.Errorf("%s %s declares removed event stream media", descriptor.ID, status)
 			}
 		}
-
 		extension, hasExtension := operation["x-speed-mcp"]
-		if descriptor.ID == "train.watch" {
-			if hasExtension {
-				t.Errorf("train.watch operation carries x-speed-mcp, want no MCP export")
-			}
+		if !hasExtension {
+			t.Errorf("%s operation lacks x-speed-mcp, want an MCP export", descriptor.ID)
 		} else {
-			if !hasExtension {
-				t.Errorf("%s operation lacks x-speed-mcp, want an MCP export", descriptor.ID)
-			} else {
-				extensionObject, _ := extension.(map[string]any)
-				servers, _ := extensionObject["servers"].([]any)
-				if !slices.Equal(servers, []any{"devflow"}) {
-					t.Errorf("%s x-speed-mcp servers = %v, want [devflow]", descriptor.ID, servers)
-				}
+			extensionObject, _ := extension.(map[string]any)
+			servers, _ := extensionObject["servers"].([]any)
+			if !slices.Equal(servers, []any{"devflow"}) {
+				t.Errorf("%s x-speed-mcp servers = %v, want [devflow]", descriptor.ID, servers)
 			}
 		}
 
@@ -237,6 +224,7 @@ func assertOpenAPIDocumentStructure(t *testing.T, document map[string]any) {
 	if _, ok := openAPISchemas(t, document)["Problem"]; !ok {
 		t.Errorf("train.json has no shared Problem schema")
 	}
+	assertNoRemovedContractTokens(t, "OpenAPI document", document)
 }
 
 func assertOpenAPIProjectQueryParameter(t *testing.T, document map[string]any) {
@@ -493,9 +481,6 @@ func assertOpenAPIResponseRefs(t *testing.T, document map[string]any) {
 		responses, _ := operation["responses"].(map[string]any)
 		var statuses []string
 		for status := range responses {
-			if fixture.ID == "train.watch" && status == "200" {
-				continue
-			}
 			statuses = append(statuses, status)
 		}
 		slices.Sort(statuses)
@@ -555,6 +540,40 @@ func assertOpenAPIRequestAndResponseSchemas(t *testing.T, document map[string]an
 		if !strings.Contains(observedAtDescription, needle) {
 			t.Errorf("StatusResponse.observed_at description = %q, want it to mention %q", observedAtDescription, needle)
 		}
+	}
+	for _, name := range contractFixturePublicCursorSchemas {
+		properties, _ := openAPIComponentSchema(t, document, name)["properties"].(map[string]any)
+		if _, ok := properties["cursor"]; ok {
+			t.Errorf("%s exposes public cursor property", name)
+		}
+	}
+	segmentResponse := openAPIComponentSchema(t, document, "SegmentResponse")
+	segmentResponseProperties, _ := segmentResponse["properties"].(map[string]any)
+	segmentStateSchema, _ := segmentResponseProperties["state"].(map[string]any)
+	gotSegmentResponseStates := stringSlice(segmentStateSchema["enum"])
+	slices.Sort(gotSegmentResponseStates)
+	wantSegmentResponseStates := append([]string(nil), contractFixtureSegmentResponseState...)
+	slices.Sort(wantSegmentResponseStates)
+	if !slices.Equal(gotSegmentResponseStates, wantSegmentResponseStates) {
+		t.Errorf("SegmentResponse state enum = %v, want %v", gotSegmentResponseStates, wantSegmentResponseStates)
+	}
+	segmentResponseRequired := stringSlice(segmentResponse["required"])
+	for _, optional := range contractFixtureSegmentOptional {
+		if _, ok := segmentResponseProperties[optional]; !ok {
+			t.Errorf("SegmentResponse lacks optional property %q", optional)
+		}
+		if slices.Contains(segmentResponseRequired, optional) {
+			t.Errorf("SegmentResponse marks conditional property %q required", optional)
+		}
+	}
+	if landedAtSchema, _ := segmentResponseProperties["landed_at"].(map[string]any); landedAtSchema["format"] != "date-time" || landedAtSchema["type"] != "string" {
+		t.Errorf("SegmentResponse.landed_at schema = %#v, want date-time string", landedAtSchema)
+	}
+	if voidedSchema, _ := segmentResponseProperties["voided"].(map[string]any); voidedSchema["$ref"] != "#/components/schemas/SegmentVoided" {
+		t.Errorf("SegmentResponse.voided schema = %#v, want SegmentVoided reference", voidedSchema)
+	}
+	if failureSchema, _ := segmentResponseProperties["failure"].(map[string]any); failureSchema["$ref"] != "#/components/schemas/FailureEvidence" {
+		t.Errorf("SegmentResponse.failure schema = %#v, want FailureEvidence reference", failureSchema)
 	}
 
 	for _, fixture := range contractFixtureOperations {
@@ -664,7 +683,6 @@ func assertSubmitResponseStateSchema(t *testing.T, schema map[string]any, label 
 			"position":        float64(1),
 			"accepted_at":     "2026-12-14T09:00:00Z",
 			"voided_segments": []any{},
-			"cursor":          float64(2),
 		}
 		if err := resolved.Validate(doc); err != nil {
 			t.Errorf("%s schema rejects state %q: %v", label, state, err)
@@ -676,7 +694,6 @@ func assertSubmitResponseStateSchema(t *testing.T, schema map[string]any, label 
 		"position":        float64(1),
 		"accepted_at":     "2026-12-14T09:00:00Z",
 		"voided_segments": []any{},
-		"cursor":          float64(2),
 	}
 	if err := resolved.Validate(bad); err == nil {
 		t.Errorf("%s schema accepts state voided", label)
@@ -879,6 +896,43 @@ func schemaAllowsTypes(t *testing.T, schema map[string]any, want ...string) bool
 	slices.Sort(got)
 	slices.Sort(wantCopy)
 	return slices.Equal(got, wantCopy)
+}
+
+var (
+	removedContractTokens = []string{"train.events", "train.watch", "train.event", "EventsResponse", "latest cursor", "text/event-stream"}
+)
+
+func assertNoRemovedContractTokens(t *testing.T, label string, value any) {
+	t.Helper()
+	switch typed := value.(type) {
+	case []byte:
+		text := string(typed)
+		if strings.Contains(text, `"cursor":`) {
+			t.Errorf("%s contains a public cursor property", label)
+		}
+		for _, token := range removedContractTokens {
+			if strings.Contains(text, token) {
+				t.Errorf("%s contains removed contract token %q", label, token)
+			}
+		}
+	case map[string]any:
+		for key, child := range typed {
+			if key == "cursor" {
+				t.Errorf("%s contains a public cursor property", label)
+			}
+			assertNoRemovedContractTokens(t, label, child)
+		}
+	case []any:
+		for _, child := range typed {
+			assertNoRemovedContractTokens(t, label, child)
+		}
+	case string:
+		for _, token := range removedContractTokens {
+			if strings.Contains(typed, token) {
+				t.Errorf("%s contains removed contract token %q", label, token)
+			}
+		}
+	}
 }
 
 func openAPIPath(path string) string {

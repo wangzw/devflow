@@ -49,7 +49,7 @@ func TestSpecDeclaresOperationsAndAnnotations(t *testing.T) {
 			t.Errorf("operation %q is missing from trainOperations", id)
 		}
 	}
-	for _, removed := range []string{"train.events", "train.watch"} {
+	for _, removed := range []string{"train.events", "train.watch", "train.event"} {
 		for _, declared := range trainOperations {
 			if declared.Descriptor().ID == removed {
 				t.Errorf("removed operation %q is still declared", removed)
@@ -207,6 +207,15 @@ func TestSpecOperationDescriptions(t *testing.T) {
 	}
 	for _, declared := range trainOperations {
 		descriptor := declared.Descriptor()
+		text := descriptor.Summary + "\n" + descriptor.Description
+		for _, forbidden := range []string{"train.events", "train.watch", "train.event", "/events", "/watch", "latest cursor", "cursor"} {
+			if strings.Contains(text, forbidden) {
+				t.Errorf("%s summary or description contains removed contract wording %q: %q", descriptor.ID, forbidden, text)
+			}
+		}
+		if strings.Contains(descriptor.Path, "/events") || strings.Contains(descriptor.Path, "/watch") {
+			t.Errorf("%s path %q is a removed event/watch route", descriptor.ID, descriptor.Path)
+		}
 		for _, needle := range contractFixtureProjectScopeNeedles {
 			if !strings.Contains(descriptor.Description, needle) {
 				t.Errorf("%s description lacks project scope note %q: %q", descriptor.ID, needle, descriptor.Description)
@@ -368,6 +377,8 @@ func TestSpecRequestAndResponseFields(t *testing.T) {
 	}{
 		{"StatusResponse", StatusResponse{}, []string{"target", "target_head", "next_base", "segments", "resources", "broken", "paused", "observed_at"}},
 		{"SegmentStatus", SegmentStatus{}, []string{"segment_id", "kind", "branch", "base", "head", "state", "check_pr", "tag", "requested_by", "accepted_at", "blocked_by", "blocked_detail", "failure"}},
+		{"SegmentResponse", SegmentResponse{}, []string{"segment_id", "target", "branch", "base", "head", "tag", "state", "accepted_failure", "failed", "voided", "landed_at", "failure"}},
+		{"SegmentVoided", SegmentVoided{}, []string{"reason", "reason_detail", "at"}},
 		{"SubmitRequest", SubmitRequest{}, []string{"target", "branch", "head", "base", "tag", "requested_by", "mode", "reason"}},
 		{"SubmitResponse", SubmitResponse{}, []string{"segment_id", "state", "position", "accepted_at", "voided_segments"}},
 		{"CancelRequest", CancelRequest{}, []string{"reason", "requested_by"}},
@@ -426,6 +437,8 @@ func TestSpecRequestAndResponseFields(t *testing.T) {
 		{"RetryRequest", RetryRequest{}, "query", []string{"project"}},
 		{"AcceptRequest", AcceptRequest{}, "path", []string{"id"}},
 		{"AcceptRequest", AcceptRequest{}, "query", []string{"project"}},
+		{"SegmentRequest", SegmentRequest{}, "path", []string{"id"}},
+		{"SegmentRequest", SegmentRequest{}, "query", []string{"project"}},
 		{"ReportRequest", ReportRequest{}, "path", []string{"target"}},
 		{"ReportRequest", ReportRequest{}, "query", []string{"project", "since", "limit"}},
 		{"SyncRequest", SyncRequest{}, "path", []string{"target"}},

@@ -197,6 +197,10 @@ func TestContractFilesOpenAPI(t *testing.T) {
 	if bytes.Contains(raw, []byte("invalid-request")) {
 		t.Errorf("train.json contains stale invalid-request text")
 	}
+	if bytes.Contains(raw, []byte(`"cursor":`)) {
+		t.Errorf("train.json contains a public cursor property")
+	}
+	assertNoRemovedContractTokens(t, "train.json", raw)
 	assertOnlyPlatformURNFormats(t, "train.json", raw)
 	document := decodeOpenAPIDocument(t, raw)
 	for _, fixture := range contractFixtureOperations {
@@ -229,7 +233,7 @@ func TestContractFilesOpenAPI(t *testing.T) {
 	if typeSchema, _ := problemProperties["type"].(map[string]any); typeSchema["type"] != "string" {
 		t.Errorf("Problem.type schema = %v, want string", problemProperties["type"])
 	}
-	for _, name := range []string{"InvalidRequestErrorBody", "EventsInvalidRequestErrorBody", "ConflictErrorBody", "CursorExpiredErrorBody"} {
+	for _, name := range []string{"InvalidRequestErrorBody", "ConflictErrorBody"} {
 		schema := openAPIComponentSchema(t, document, name)
 		properties, _ := schema["properties"].(map[string]any)
 		typeSchema, _ := properties["type"].(map[string]any)
@@ -284,6 +288,26 @@ func TestContractFilesOpenAPI(t *testing.T) {
 	}
 
 	paths, _ := document["paths"].(map[string]any)
+	for path, rawItem := range paths {
+		if strings.Contains(path, "/events") || strings.Contains(path, "/watch") || strings.Contains(path, "/trains/{target}/status") || strings.Contains(path, "/trains/{target}/report") || strings.Contains(path, "/trains/{target}/sync") || strings.Contains(path, "/trains/{target}/pause") || strings.Contains(path, "/trains/{target}/resume") {
+			t.Errorf("train.json contains removed path %q", path)
+		}
+		item, _ := rawItem.(map[string]any)
+		for method, rawOperation := range item {
+			operation, _ := rawOperation.(map[string]any)
+			responses, _ := operation["responses"].(map[string]any)
+			if _, ok := responses["410"]; ok {
+				t.Errorf("train.json operation %s %s declares removed 410 response", method, path)
+			}
+			for status, rawResponse := range responses {
+				response, _ := rawResponse.(map[string]any)
+				content, _ := response["content"].(map[string]any)
+				if _, ok := content["text/event-stream"]; ok {
+					t.Errorf("train.json %s %s %s declares removed event stream media", method, path, status)
+				}
+			}
+		}
+	}
 	schemas := openAPISchemas(t, document)
 	refs := contractFileRefs(paths)
 	for _, name := range refs {
@@ -306,5 +330,9 @@ func TestMCPManifestMatchesOperations(t *testing.T) {
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatalf("decoding mcp/tools.json: %v", err)
 	}
+	if bytes.Contains(raw, []byte(`"cursor":`)) {
+		t.Errorf("mcp/tools.json contains a public cursor property")
+	}
+	assertNoRemovedContractTokens(t, "mcp/tools.json", raw)
 	assertManifestOutputSchemas(t, manifest)
 }

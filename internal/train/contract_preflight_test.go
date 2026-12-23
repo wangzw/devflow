@@ -41,7 +41,7 @@ type preflightOpenAPIOperation struct {
 
 // TestTrainContractPreflight is a fast, no-DB, no-network, no-GitHub check of
 // the train spec, registered HTTP routes, committed OpenAPI fragment, MCP tool
-// manifest, shared contract fixtures and train.event declaration.
+// manifest, shared contract fixtures and removed event/watch/event-type absence.
 func TestTrainContractPreflight(t *testing.T) {
 	if got := apperr.ProblemType(apperr.InvalidArgument); got != preflightErrorContract.SharedPrefix+preflightErrorContract.InvalidArgumentCode {
 		t.Errorf("apperr.ProblemType(InvalidArgument) = %q, want shared fixture %q", got, preflightErrorContract.SharedPrefix+preflightErrorContract.InvalidArgumentCode)
@@ -53,8 +53,8 @@ func TestTrainContractPreflight(t *testing.T) {
 		t.Errorf("apperr.Status(InvalidArgument) = %d, want 400", got)
 	}
 
-	if len(contractFixtureOperations) != 12 {
-		t.Fatalf("contract fixtures have %d operations, want 12", len(contractFixtureOperations))
+	if len(contractFixtureOperations) != 11 {
+		t.Fatalf("contract fixtures have %d operations, want 11", len(contractFixtureOperations))
 	}
 	fixtures := make(map[string]contractOperationFixture, len(contractFixtureOperations))
 	exported := make(map[string]contractOperationFixture, 11)
@@ -123,6 +123,18 @@ func TestTrainContractPreflight(t *testing.T) {
 	var manifest toolsManifest
 	if err := json.Unmarshal(committedManifest, &manifest); err != nil {
 		t.Fatalf("decoding mcp/tools.json: %v", err)
+	}
+	var manifestEnvelope map[string]any
+	if err := json.Unmarshal(committedManifest, &manifestEnvelope); err != nil {
+		t.Fatalf("decoding mcp/tools.json envelope: %v", err)
+	}
+	for _, removedKey := range []string{"events", "event_types"} {
+		if _, ok := manifestEnvelope[removedKey]; ok {
+			t.Errorf("mcp/tools.json declares removed top-level %q entry", removedKey)
+		}
+	}
+	if len(manifest.Tools) != 11 {
+		t.Errorf("mcp/tools.json has %d tools, want 11", len(manifest.Tools))
 	}
 
 	routeCounts := preflightCheckRoutes(t, fixtures)
@@ -240,11 +252,10 @@ func preflightCheckManifestIndex(t *testing.T, manifest toolsManifest, exported 
 		}
 		byName[tool.Name] = tool
 	}
-	if _, ok := byName["train.watch"]; ok {
-		t.Errorf("MCP manifest contains train.watch, want absent")
-	}
-	if _, ok := byName["train.event"]; ok {
-		t.Errorf("MCP manifest contains train.event, want absent")
+	for _, removed := range []string{"train.events", "train.watch", "train.event"} {
+		if _, ok := byName[removed]; ok {
+			t.Errorf("MCP manifest contains %s, want absent", removed)
+		}
 	}
 	if !slices.Equal(order, contractFixtureManifestOrder) {
 		t.Errorf("MCP manifest tool order = %v, want fixture %v", order, contractFixtureManifestOrder)
@@ -600,10 +611,15 @@ func preflightCheckOpenAPIOperation(t *testing.T, fixture contractOperationFixtu
 	preflightEqualStrings(t, fixture.ID+" OpenAPI query parameters", queryParams, fixture.QueryParams)
 }
 
-func preflightCheckEventContract(t *testing.T, _ map[string]contractOperationFixture, manifestByName map[string]toolsManifestEntry, _ map[string]contractManifestEntryFixture) {
+func preflightCheckEventContract(t *testing.T, fixtures map[string]contractOperationFixture, manifestByName map[string]toolsManifestEntry, _ map[string]contractManifestEntryFixture) {
 	t.Helper()
-	if _, ok := manifestByName["train.event"]; ok {
-		t.Errorf("MCP manifest contains train.event, want absent")
+	for _, removed := range []string{"train.events", "train.watch", "train.event"} {
+		if _, ok := manifestByName[removed]; ok {
+			t.Errorf("MCP manifest contains %s, want absent", removed)
+		}
+		if _, ok := fixtures[removed]; ok {
+			t.Errorf("contract fixtures contain removed operation %s, want absent", removed)
+		}
 	}
 }
 

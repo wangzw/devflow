@@ -539,6 +539,92 @@ func TestTypesResponsePayloads(t *testing.T) {
 
 }
 
+func TestTypesSegmentResponsePayloads(t *testing.T) {
+	at := time.Date(2026, 12, 14, 9, 42, 10, 0, time.UTC)
+	base := SegmentResponse{
+		SegmentID: 7,
+		Target:    "main",
+		Branch:    "segment/7",
+		Base:      "base",
+		Head:      "head",
+		State:     "accepted",
+	}
+
+	fields := wi1Decode(t, mustMarshalJSON(t, base))
+	wantKeys := []string{"accepted_failure", "base", "branch", "failed", "head", "segment_id", "state", "tag", "target"}
+	if got := wi1MapKeys(fields); !slices.Equal(got, wantKeys) {
+		t.Errorf("SegmentResponse keys = %v, want %v", got, wantKeys)
+	}
+	if tag, ok := fields["tag"].(string); !ok || tag != "" {
+		t.Errorf("SegmentResponse tag = %#v, want empty string", fields["tag"])
+	}
+	for _, optional := range []string{"voided", "landed_at", "failure"} {
+		if _, ok := fields[optional]; ok {
+			t.Errorf("SegmentResponse emitted %q for accepted state: %#v", optional, fields)
+		}
+	}
+
+	landed := base
+	landed.State = "landed"
+	landed.LandedAt = &at
+	fields = wi1Decode(t, mustMarshalJSON(t, landed))
+	if fields["landed_at"] != at.Format(time.RFC3339) {
+		t.Errorf("SegmentResponse landed_at = %#v, want %s", fields["landed_at"], at.Format(time.RFC3339))
+	}
+	for _, optional := range []string{"voided", "failure"} {
+		if _, ok := fields[optional]; ok {
+			t.Errorf("SegmentResponse emitted %q for landed state: %#v", optional, fields)
+		}
+	}
+
+	voided := base
+	voided.State = "voided"
+	voided.Voided = &SegmentVoided{Reason: "cancelled", ReasonDetail: "no longer needed", At: at}
+	fields = wi1Decode(t, mustMarshalJSON(t, voided))
+	voidedObject, ok := fields["voided"].(map[string]any)
+	if !ok {
+		t.Fatalf("SegmentResponse voided = %#v, want object", fields["voided"])
+	}
+	if got := wi1MapKeys(voidedObject); !slices.Equal(got, []string{"at", "reason", "reason_detail"}) {
+		t.Errorf("SegmentResponse voided keys = %v, want [at reason reason_detail]", got)
+	}
+	if voidedObject["reason"] != "cancelled" || voidedObject["reason_detail"] != "no longer needed" || voidedObject["at"] != at.Format(time.RFC3339) {
+		t.Errorf("SegmentResponse voided = %#v", voidedObject)
+	}
+	for _, optional := range []string{"landed_at", "failure"} {
+		if _, ok := fields[optional]; ok {
+			t.Errorf("SegmentResponse emitted %q for voided state: %#v", optional, fields)
+		}
+	}
+
+	failed := base
+	failed.State = "failed"
+	failed.Failed = true
+	fields = wi1Decode(t, mustMarshalJSON(t, failed))
+	if _, ok := fields["failure"]; ok {
+		t.Errorf("SegmentResponse emitted failure without stored evidence: %#v", fields)
+	}
+	failed.Failure = &FailureEvidence{Checks: []FailureCheck{}, DiffFiles: []string{}, DiffFileCount: 0, Attempts: 1}
+	fields = wi1Decode(t, mustMarshalJSON(t, failed))
+	if _, ok := fields["failure"].(map[string]any); !ok {
+		t.Errorf("SegmentResponse failure = %#v, want object", fields["failure"])
+	}
+	for _, optional := range []string{"voided", "landed_at"} {
+		if _, ok := fields[optional]; ok {
+			t.Errorf("SegmentResponse emitted %q for failed state: %#v", optional, fields)
+		}
+	}
+}
+
+func mustMarshalJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("marshalling %T: %v", value, err)
+	}
+	return encoded
+}
+
 func TestTypesReportPayloads(t *testing.T) {
 	from := time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)
 	to := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
