@@ -2,7 +2,6 @@
 // shared by the four views. It reads structured fields only, never the DOM,
 // storage, network or recorded text.
 
-import { t, tn } from "/shared/i18n.js";
 import { localDate, parseTime } from "/shared/time.js";
 import { collectRecentLandings, fleetStatus } from "/trains.js";
 import { STAGES, WARN_STATUSES, stageOf, statusRank } from "/shared/ui.js";
@@ -56,7 +55,21 @@ export const ANOMALY_KIND_NAMES = {
 
 export function anomalyKindName(kind) {
   const name = typeof kind === "string" ? kind : "";
-  return t(ANOMALY_KIND_NAMES[name] || name || "unknown");
+  return ANOMALY_KIND_NAMES[name] || name || "unknown";
+}
+
+// Structured message descriptors keep localization in the view layer. A
+// descriptor has key/params, or one/count/params for pluralized view text.
+function messageLabel(key, params) {
+  return { key, params: params && typeof params === "object" ? params : {} };
+}
+
+function countedLabel(count, one, many) {
+  return { key: many, one, count, params: {} };
+}
+
+function sameProject(left, right) {
+  return text(left).toLowerCase() === text(right).toLowerCase();
 }
 
 function isObject(value) {
@@ -346,16 +359,16 @@ function normSession(rawSession, matchesProject) {
   );
   const reasons = [];
   if (rawSession.no_telemetry_received === true) {
-    reasons.push(t("No telemetry received"));
+    reasons.push(messageLabel("No telemetry received"));
   }
   if (waits.length) {
-    reasons.push(tn(waits.length, "{n} open wait", "{n} open waits"));
+    reasons.push(countedLabel(waits.length, "{n} open wait", "{n} open waits"));
   }
   const bounced = [...owner, ...assignee].filter(
     (entry) => isObject(entry.item) && WARN_STATUSES.has(entry.item.status),
   ).length;
   if (bounced) {
-    reasons.push(t("{n} returned or unboarded", { n: bounced }));
+    reasons.push(messageLabel("{n} returned or unboarded", { n: bounced }));
   }
   let lastQueried;
   if (hasOwn(rawSession, "last_queried_at")) {
@@ -406,11 +419,23 @@ function compareAnomalyGroups(left, right) {
   return compareText(left.key, right.key);
 }
 
+function observeEntry(stateRoot, project) {
+  if (hasOwn(stateRoot, project) && isObject(stateRoot[project])) {
+    return stateRoot[project];
+  }
+  for (const key of Object.keys(stateRoot)) {
+    if (sameProject(key, project) && isObject(stateRoot[key])) {
+      return stateRoot[key];
+    }
+  }
+  return {};
+}
+
 function buildTrainGroups(projects, selectedProject, observeState) {
   const requested = selectedProject !== "" ? [selectedProject] : projects;
   const stateRoot = isObject(observeState) ? observeState : {};
   return requested.map((project) => {
-    const entry = isObject(stateRoot[project]) ? stateRoot[project] : {};
+    const entry = observeEntry(stateRoot, project);
     const fleet = isObject(entry.fleet) ? entry.fleet : null;
     const report = isObject(entry.report) ? entry.report : null;
     const details = isObject(entry.details) ? entry.details : {};
@@ -499,7 +524,7 @@ function buildAttention(model) {
   const items = [];
   const add = (tone, key, count, one, many, target) => {
     if (count > 0) {
-      items.push({ tone, key, count, label: tn(count, one, many), target });
+      items.push({ tone, key, count, label: countedLabel(count, one, many), target });
     }
   };
   add(
@@ -530,9 +555,9 @@ function buildAttention(model) {
       tone: "critical",
       key: "train-down",
       count: 1,
-      label: t("Train {name}: {state}", {
+      label: messageLabel("Train {name}: {state}", {
         name: name(down[0]),
-        state: t(down[0].target.status.label),
+        state: messageLabel(down[0].target.status.label),
       }),
       target: where,
     });
@@ -551,7 +576,10 @@ function buildAttention(model) {
       tone: "warn",
       key: "train-paused",
       count: 1,
-      label: t("Train {name}: {state}", { name: name(paused[0]), state: t("Paused") }),
+      label: messageLabel("Train {name}: {state}", {
+        name: name(paused[0]),
+        state: messageLabel("Paused"),
+      }),
       target: where,
     });
   } else {
@@ -566,7 +594,7 @@ function buildAttention(model) {
       tone: "warn",
       key: "train-failed",
       count: failedSegments,
-      label: t("{n} failed on train {name}", {
+      label: messageLabel("{n} failed on train {name}", {
         n: failedSegments,
         name: name(failing[0]),
       }),
@@ -577,7 +605,7 @@ function buildAttention(model) {
       tone: "warn",
       key: "train-failed",
       count: failedSegments,
-      label: t("{n} failed segments on {trains} trains", {
+      label: messageLabel("{n} failed segments on {trains} trains", {
         n: failedSegments,
         trains: failing.length,
       }),
@@ -681,11 +709,16 @@ function buildActivity(model) {
 
 export function buildModel(raw, selectedProject, observeState = {}, options = {}) {
   const root = isObject(raw) ? raw : {};
-  const project = typeof selectedProject === "string" ? selectedProject.trim() : "";
+  const requestedProject =
+    typeof selectedProject === "string" ? selectedProject.trim() : "";
   const now = resolveNow(root, options);
   const projects = strings(root.projects);
+  const project =
+    requestedProject === ""
+      ? ""
+      : projects.find((entry) => sameProject(entry, requestedProject)) || requestedProject;
   const single = project !== "" || projects.length <= 1;
-  const matchesProject = (entry) => project === "" || text(entry.project) === project;
+  const matchesProject = (entry) => project === "" || sameProject(entry.project, project);
   const active = isObject(root.active) ? root.active : {};
 
   const tasks = list(active.tasks)
