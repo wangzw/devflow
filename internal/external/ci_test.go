@@ -1413,8 +1413,11 @@ func TestCIRoundDisappearsDeletesUnfinished(t *testing.T) {
 		h.advanceTo(ciAt(4))
 		h.mustRun()
 		ciAssertChanges(t, h.m, nil)
-		if facts := h.facts(); facts.CI == nil || facts.CI.Commit != "c1" || !facts.CI.FinishedAt.IsZero() {
-			t.Errorf("tracked unfinished run Facts.CI = %+v, want unfinished c1", facts.CI)
+		if facts := h.facts(); facts.CI != nil {
+			t.Errorf("tracked unfinished run out of page Facts.CI = %+v, want nil", facts.CI)
+		}
+		if rounds := ciStoredRounds(t, h.m, h.id); len(rounds) != 0 {
+			t.Errorf("stored rounds = %+v, want none for unfinished run out of page", rounds)
 		}
 	})
 

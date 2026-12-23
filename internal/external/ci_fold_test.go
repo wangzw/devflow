@@ -250,7 +250,7 @@ func TestCIHistoryFoldWaitingApproval(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		pending := []ciRun{ciFoldRun(20, "c1", "deploy", 1, "waiting", "", ciAt(0), ciAt(1), ciAt(2))}
 		step5, err := h.m.fetchCIHistoryStep5(t.Context(), in, inspectCIBaseline(in.Positions), budget, pending, nil)
 		if err != nil {
@@ -286,7 +286,7 @@ func TestCIHistoryFoldWaitingApproval(t *testing.T) {
 		h.setRun(completed)
 		in = ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget = newCIFetchBudget(h.m, in)
+		budget = newCIFetchBudget(h.m)
 		step5, err = h.m.fetchCIHistoryStep5(t.Context(), in, inspectCIBaseline(in.Positions), budget, nil,
 			[]ciTrackedRow{{Run: 20, Commit: "c1", CreatedAt: ciAt(0)}})
 		if err != nil {
@@ -371,7 +371,7 @@ func TestCIHistoryFoldWaitingApproval(t *testing.T) {
 			ciFakeJob("approve", "waiting", "", time.Time{})))
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		pending := []ciRun{
 			ciFoldRun(30, "c1", "deploy", 1, "waiting", "", ciAt(0), ciAt(1), ciAt(2)),
 			ciFoldRun(31, "c2", "deploy", 2, "waiting", "", ciAt(0), ciAt(1), ciAt(5)),
@@ -427,7 +427,7 @@ func TestCIHistoryFoldStep5Budget(t *testing.T) {
 		}
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep5(t.Context(), in, inspectCIBaseline(in.Positions), budget, pending, nil)
 		if err != nil {
 			t.Fatalf("step 5: %v", err)
@@ -475,7 +475,7 @@ func TestCIHistoryFoldStep5Budget(t *testing.T) {
 		}
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep5(t.Context(), in, inspectCIBaseline(in.Positions), budget, pending, nil)
 		if err != nil {
 			t.Fatalf("step 5: %v", err)
@@ -513,7 +513,7 @@ func TestCIHistoryFoldStep5Budget(t *testing.T) {
 		}
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		budget.startedAt = budget.startedAt.Add(-61 * time.Second)
 		result, err := h.m.fetchCIHistoryStep5(t.Context(), in, inspectCIBaseline(in.Positions), budget, pending, nil)
 		if err != nil {
@@ -552,7 +552,7 @@ func TestCIHistoryFoldStep5Budget(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep5(t.Context(), in, inspectCIBaseline(in.Positions), budget, []ciRun{pageRun, quickRun}, nil)
 		if err != nil {
 			t.Fatalf("step 5: %v", err)
@@ -585,7 +585,7 @@ func TestCIHistoryFoldStep5Budget(t *testing.T) {
 		run.URL = ciRunURL(h.project, 300)
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep5(t.Context(), in, inspectCIBaseline(in.Positions), budget, []ciRun{run}, nil)
 		if err != nil {
 			t.Fatalf("step 5: %v", err)
@@ -602,7 +602,7 @@ func TestCIHistoryFoldStep5Budget(t *testing.T) {
 func TestCIHistoryProjection(t *testing.T) {
 	t.Parallel()
 
-	t.Run("merges finished rows keeps carried and deletes unread unfinished", func(t *testing.T) {
+	t.Run("merges finished rows and deletes unfinished rows out of page", func(t *testing.T) {
 		t.Parallel()
 
 		baseline, since := ciHistoryBaselineTimes()
@@ -639,6 +639,7 @@ func TestCIHistoryProjection(t *testing.T) {
 			SnapshotRuns:     []ciRun{newRun},
 			SnapshotComplete: true,
 			CurrentRuns:      []ciRun{newRun, readRun},
+			DeleteCarried:    []string{"c-carried"},
 		})
 		rounds := map[string]ciRound{}
 		for _, round := range ciStoredRounds(t, h.m, h.id) {
@@ -647,7 +648,12 @@ func TestCIHistoryProjection(t *testing.T) {
 		if _, ok := rounds["c-gone"]; ok {
 			t.Errorf("stored rounds kept unread unfinished c-gone: %+v", rounds["c-gone"])
 		}
-		for _, commit := range []string{"c-old", "c-carried", "c-new", "c-read"} {
+		for _, commit := range []string{"c-carried", "c-read"} {
+			if _, ok := rounds[commit]; ok {
+				t.Errorf("stored rounds kept unread unfinished %s: %+v", commit, rounds[commit])
+			}
+		}
+		for _, commit := range []string{"c-old", "c-new"} {
 			if _, ok := rounds[commit]; !ok {
 				t.Errorf("stored rounds missing %s: %+v", commit, rounds)
 			}
@@ -655,11 +661,34 @@ func TestCIHistoryProjection(t *testing.T) {
 		if rounds["c-old"].Result != "passed" || !rounds["c-old"].FinishedAt.Equal(ciAt(3)) {
 			t.Errorf("old finished round = %+v, want preserved passed", rounds["c-old"])
 		}
-		if rounds["c-read"].Result != "" || !rounds["c-read"].StartedAt.Equal(ciAt(3)) {
-			t.Errorf("read unfinished round = %+v, want updated in-progress round", rounds["c-read"])
-		}
 		if rounds["c-new"].Result != "passed" || rounds["c-new"].Run != 10 {
 			t.Errorf("new round = %+v, want passed run 10", rounds["c-new"])
+		}
+		if got := ciCarriedRows(t, h.m, h.id); len(got) != 0 {
+			t.Errorf("carried rows = %+v, want deleted c-carried", got)
+		}
+	})
+
+	t.Run("skipped recent page preserves unfinished rows", func(t *testing.T) {
+		t.Parallel()
+
+		baseline, since := ciHistoryBaselineTimes()
+		h := newCIHistoryHarness(t, baseline, since)
+		url := ciRunURL(h.project, 1)
+		snapshotWrite(t, h.m, h.id, func(w *snapshotWriter) error {
+			return w.PutCIRounds([]ciRound{{
+				CIRound:   CIRound{Commit: "c-open", Attempt: 1, StartedAt: ciAt(1), URL: url},
+				CreatedAt: ciAt(0), Run: 1, Result: "",
+			}})
+		})
+		applyCIFoldPlan(t, h, ciFoldPlan{
+			Target:           "main",
+			SnapshotSkipped:  true,
+			SnapshotComplete: false,
+		})
+		rounds := ciStoredRounds(t, h.m, h.id)
+		if len(rounds) != 1 || rounds[0].Commit != "c-open" {
+			t.Errorf("stored rounds = %+v, want c-open preserved when snapshot skipped", rounds)
 		}
 	})
 
@@ -1023,7 +1052,7 @@ func TestCIHistoryFoldStep4Integration(t *testing.T) {
 
 	in := ciHistoryRoundInput(t, h.m, h.id)
 	in.startedAt = ciAt(100)
-	budget := newCIFetchBudget(h.m, in)
+	budget := newCIFetchBudget(h.m)
 	step4, err := h.m.fetchCIHistoryStep4(t.Context(), in, budget)
 	if err != nil {
 		t.Fatalf("step 4: %v", err)
@@ -1207,7 +1236,7 @@ func TestCIHistoryErrors(t *testing.T) {
 		run := ciFoldRun(10, "c1", "CI", 1, "completed", "failure", ciAt(0), ciAt(1), ciAt(5))
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		_, err := h.m.fetchCIHistoryStep5(t.Context(), in, inspectCIBaseline(in.Positions), budget, []ciRun{run}, nil)
 		if err == nil {
 			t.Fatal("step 5 error = nil, want read failure")
@@ -1271,7 +1300,7 @@ func TestCIHistoryFoldStagedCarriedAttempts(t *testing.T) {
 		ciFakeJob("unit", "completed", "failure", created.Add(2*time.Second))))
 	in := ciHistoryRoundInput(t, h.m, h.id)
 	in.startedAt = h.clock.Now()
-	budget := newCIFetchBudget(h.m, in)
+	budget := newCIFetchBudget(h.m)
 	step5, err := h.m.fetchCIHistoryStep5(t.Context(), in, inspectCIBaseline(in.Positions), budget,
 		nil, []ciTrackedRow{{Run: 20, Commit: "c1", CreatedAt: created}})
 	if err != nil {
@@ -1381,5 +1410,125 @@ func TestCIHistoryFoldCarriedUpdatesExistingSnapshotRow(t *testing.T) {
 	}
 	if got := ciTargetAnnounced(t, h.m, h.id); got["cHad"] != 2 {
 		t.Errorf("target announced = %v, want cHad 2", got)
+	}
+}
+
+func TestCIHistoryFoldEqualFinishedOrder(t *testing.T) {
+	t.Parallel()
+
+	baseline, since := ciHistoryBaselineTimes()
+	h := newCIHistoryHarness(t, baseline, since)
+	r1 := ciFoldRun(10, "c1", "CI", 1, "completed", "success", ciAt(0), ciAt(1), ciAt(10))
+	r2 := ciFoldRun(20, "c2", "CI", 1, "completed", "failure", ciAt(2), ciAt(3), ciAt(10),
+		ciFoldJob("unit", "completed", "failure", ciAt(10)))
+	applyCIFoldPlan(t, h, ciFoldPlan{
+		Target: "main",
+		Attempts: []ciAttemptOutcome{
+			ciFoldOutcome(20, 1, "c2", ciAt(2), ciAt(3), ciAt(10), "failure", []string{"unit"}, r2.URL, true),
+			ciFoldOutcome(10, 1, "c1", ciAt(0), ciAt(1), ciAt(10), "success", nil, r1.URL, true),
+		},
+		SnapshotRuns: []ciRun{r1, r2}, SnapshotComplete: true, CurrentRuns: []ciRun{r1, r2},
+	})
+	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFinished, ciAt(10), TargetCIFinishedData{
+			Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(10),
+		}),
+		ciWant(ChangeTargetCIFinished, ciAt(10), TargetCIFinishedData{
+			Commit: "c2", Attempt: 1, StartedAt: ciAt(3), FinishedAt: ciAt(10),
+		}),
+		ciWant(ChangeTargetCIFailed, ciAt(10), TargetCIFailedData{
+			Commit: "c2", Failed: []string{"unit"}, URL: r2.URL,
+		}),
+	})
+	facts := h.facts()
+	if facts.CIFailure == nil || facts.CIFailure.Commit != "c2" || !facts.CIFailingSince.Equal(ciAt(10)) {
+		t.Errorf("failure = %+v since %v, want c2 at 10", facts.CIFailure, facts.CIFailingSince)
+	}
+
+	if !ciResultOutcomeLess(
+		ciAttemptOutcome{Attempt: ciAttemptRow{Run: 10, Attempt: 1, FinishedAt: ciAt(10)}},
+		ciAttemptOutcome{Attempt: ciAttemptRow{Run: 10, Attempt: 2, FinishedAt: ciAt(10)}},
+	) {
+		t.Error("ciResultOutcomeLess did not order attempt 1 before attempt 2")
+	}
+	if ciResultOutcomeLess(
+		ciAttemptOutcome{Attempt: ciAttemptRow{Run: 10, Attempt: 2, FinishedAt: ciAt(10)}},
+		ciAttemptOutcome{Attempt: ciAttemptRow{Run: 10, Attempt: 1, FinishedAt: ciAt(10)}},
+	) {
+		t.Error("ciResultOutcomeLess ordered attempt 2 before attempt 1")
+	}
+	if ciResultOutcomeLess(
+		ciAttemptOutcome{Attempt: ciAttemptRow{Run: 20, Attempt: 1, FinishedAt: ciAt(10)}},
+		ciAttemptOutcome{Attempt: ciAttemptRow{Run: 10, Attempt: 1, FinishedAt: ciAt(10)}},
+	) {
+		t.Error("ciResultOutcomeLess ordered run 20 before run 10")
+	}
+}
+
+func TestCIHistoryFoldCurrentRunsUsesUpdatedAttempt(t *testing.T) {
+	t.Parallel()
+
+	baseline, since := ciHistoryBaselineTimes()
+	h := newCIHistoryHarness(t, baseline, since)
+	old := ciFoldRun(10, "c1", "CI", 1, "completed", "failure", ciAt(0), ciAt(1), ciAt(12),
+		ciFoldJob("unit", "completed", "failure", ciAt(12)))
+	updated := ciFoldRun(10, "c1", "CI", 1, "completed", "success", ciAt(0), ciAt(1), ciAt(13))
+	outcome := ciFoldOutcome(10, 1, "c1", ciAt(0), ciAt(1), ciAt(13), "success", nil, updated.URL, true)
+	applyCIFoldPlan(t, h, ciFoldPlan{
+		Target: "main", Attempts: []ciAttemptOutcome{outcome},
+		SnapshotRuns: []ciRun{old}, SnapshotComplete: true,
+		CurrentRuns: []ciRun{updated},
+	})
+	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFinished, ciAt(13), TargetCIFinishedData{
+			Commit: "c1", Attempt: 1, StartedAt: ciAt(1), FinishedAt: ciAt(13),
+		}),
+	})
+	rounds := ciStoredRounds(t, h.m, h.id)
+	if len(rounds) != 1 || rounds[0].Result != "passed" || !rounds[0].FinishedAt.Equal(ciAt(13)) {
+		t.Errorf("stored rounds = %+v, want passed finished at 13", rounds)
+	}
+}
+
+func TestCIHistoryFoldPendingFailedRunWaitsForAttempt(t *testing.T) {
+	t.Parallel()
+
+	baseline := ciAt(0)
+	h := newCIHistoryFlowHarness(t, baseline, nil)
+	aCreated := baseline.Add(-2 * time.Hour)
+	aURL := ciRunURL(h.project, 100)
+	for attempt := 1; attempt <= 20; attempt++ {
+		started := aCreated.Add(time.Duration(attempt) * time.Second)
+		h.gh.SetRunAttempt(h.project, 100, attempt, ciFakeRun(100, "A", "main", "cLatest", "completed", "success", attempt,
+			aCreated, started, started.Add(time.Second), aURL))
+	}
+	h.setRun(ciFakeRun(100, "A", "main", "cLatest", "completed", "success", 21,
+		aCreated, baseline.Add(time.Second), baseline.Add(10*time.Second), aURL))
+	bCreated := baseline.Add(-30 * time.Minute)
+	bEnd := baseline.Add(5 * time.Second)
+	bURL := ciRunURL(h.project, 200)
+	h.setRun(ciFakeRun(200, "B", "main", "cLatest", "completed", "failure", 1,
+		bCreated, baseline.Add(4*time.Second), bEnd, bURL))
+	h.gh.SetAttemptJobs(h.project, 200, 1, ciFakeJob("unit", "completed", "failure", bEnd))
+
+	h.mustRun()
+	ciAssertChanges(t, h.m, nil)
+	if attempts := ciFoldStoredAttempts(t, h.m, h.id, "cLatest"); len(attempts) != 21 {
+		t.Errorf("attempts after budget-shortage round = %d, want 21 for A only", len(attempts))
+	}
+	keys := ciFoldPositions(t, h)
+	if keys[ciSinceKey] != timeText(aCreated) {
+		t.Errorf("since after partial step 5 = %q, want %q", keys[ciSinceKey], timeText(aCreated))
+	}
+
+	h.advanceTo(baseline.Add(20 * time.Second))
+	h.mustRun()
+	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFailed, bEnd, TargetCIFailedData{
+			Commit: "cLatest", Failed: []string{"unit"}, URL: bURL,
+		}),
+	})
+	if attempts := ciFoldStoredAttempts(t, h.m, h.id, "cLatest"); len(attempts) != 22 {
+		t.Errorf("attempts after B read = %d, want 22", len(attempts))
 	}
 }

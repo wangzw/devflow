@@ -2395,7 +2395,7 @@ func TestCIHistoryRerun(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep2(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 		if err != nil {
 			t.Fatalf("step 2: %v", err)
@@ -2458,7 +2458,7 @@ func TestCIHistoryRerun(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep2(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 		if err != nil {
 			t.Fatalf("step 2: %v", err)
@@ -2526,7 +2526,7 @@ func TestCIHistoryRerun(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep2(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 		if err != nil {
 			t.Fatalf("step 2: %v", err)
@@ -2593,7 +2593,7 @@ func TestCIHistoryRerun(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep2(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 		if err != nil {
 			t.Fatalf("step 2: %v", err)
@@ -2680,7 +2680,7 @@ func TestCIHistoryTracked(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 		if err != nil {
 			t.Fatalf("step 3: %v", err)
@@ -2732,7 +2732,7 @@ func TestCIHistoryTracked(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 		if err != nil {
 			t.Fatalf("step 3: %v", err)
@@ -2767,7 +2767,7 @@ func TestCIHistoryTracked(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = now
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 		if err != nil {
 			t.Fatalf("step 3: %v", err)
@@ -2807,7 +2807,7 @@ func TestCIHistoryTracked(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 		if err != nil {
 			t.Fatalf("step 3: %v", err)
@@ -2852,7 +2852,7 @@ func TestCIHistoryTracked(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 		if err != nil {
 			t.Fatalf("step 3 first round: %v", err)
@@ -2873,7 +2873,7 @@ func TestCIHistoryTracked(t *testing.T) {
 		h.clock.Advance(time.Minute)
 		in = ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget = newCIFetchBudget(h.m, in)
+		budget = newCIFetchBudget(h.m)
 		second, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 		if err != nil {
 			t.Fatalf("step 3 second round: %v", err)
@@ -2893,7 +2893,7 @@ func TestCIHistoryTracked(t *testing.T) {
 			ciFakeJob("test", "completed", "success", doneAt)))
 		in = ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget = newCIFetchBudget(h.m, in)
+		budget = newCIFetchBudget(h.m)
 		third, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 		if err != nil {
 			t.Fatalf("step 3 third round: %v", err)
@@ -2945,7 +2945,7 @@ func TestCIHistoryTracked(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 		if err != nil {
 			t.Fatalf("step 3: %v", err)
@@ -2984,7 +2984,7 @@ func TestCIHistoryTracked(t *testing.T) {
 
 		in := ciHistoryRoundInput(t, h.m, h.id)
 		in.startedAt = h.clock.Now()
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		result, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 		if err == nil {
 			t.Fatal("step 3 error = nil, want failure")
@@ -3260,8 +3260,7 @@ func TestCIHistoryAttemptFetch(t *testing.T) {
 		}
 		h.setRun(ciFakeRun(100, "test", "main", "c100", "completed", "failure", 1,
 			created, baseline.Add(-time.Minute), baseline.Add(time.Minute), ciRunURL(h.project, 100), jobs...))
-		in := ciHistoryRoundInput(t, h.m, h.id)
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
 		gotJobs, err := h.m.fetchCIAttemptJobs(t.Context(), Project{Name: h.project}, 100, 1, budget)
 		if err != nil {
 			t.Fatalf("fetch attempt jobs: %v", err)
@@ -3309,7 +3308,7 @@ func TestCIHistoryAttemptFetch(t *testing.T) {
 			})
 			in := ciHistoryRoundInput(t, h.m, h.id)
 			in.startedAt = h.clock.Now()
-			budget := newCIFetchBudget(h.m, in)
+			budget := newCIFetchBudget(h.m)
 			result, err := h.m.fetchCIHistoryStep2(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 			if err == nil {
 				t.Fatal("step 2 error = nil, want attempt fetch failure")
@@ -3338,7 +3337,7 @@ func TestCIHistoryAttemptFetch(t *testing.T) {
 			})
 			in := ciHistoryRoundInput(t, h.m, h.id)
 			in.startedAt = h.clock.Now()
-			budget := newCIFetchBudget(h.m, in)
+			budget := newCIFetchBudget(h.m)
 			result, err := h.m.fetchCIHistoryStep2(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 			if err == nil {
 				t.Fatal("step 2 error = nil, want job fetch failure")
@@ -3370,14 +3369,14 @@ func TestCIHistoryBudget(t *testing.T) {
 		h.setRun(ciFakeRun(1, "test", "main", "c1", "completed", "success", 1,
 			created, baseline.Add(-time.Minute), baseline.Add(time.Minute), ciRunURL(h.project, 1)))
 		in := ciHistoryRoundInput(t, h.m, h.id)
-		in.startedAt = h.clock.Now().Add(-61 * time.Second)
-		budget := newCIFetchBudget(h.m, in)
+		budget := newCIFetchBudget(h.m)
+		budget.startedAt = budget.startedAt.Add(-61 * time.Second)
 		step2, err := h.m.fetchCIHistoryStep2(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 		if err != nil {
 			t.Fatalf("step 2: %v", err)
 		}
-		if len(step2.Runs) != 0 || len(step2.Attempts) != 0 || len(step2.Tracked) != 0 {
-			t.Errorf("step 2 result = %+v, want empty", step2)
+		if !step2.SnapshotSkipped || len(step2.Runs) != 0 || len(step2.Attempts) != 0 || len(step2.Tracked) != 0 {
+			t.Errorf("step 2 result = %+v, want empty skipped snapshot", step2)
 		}
 		step3, err := h.m.fetchCIHistoryStep3(t.Context(), in, inspectCIBaseline(in.Positions), budget)
 		if err != nil {
@@ -3501,6 +3500,51 @@ func TestCIHistoryBudget(t *testing.T) {
 		if count := ciHistoryAttemptCount(t, h.m, h.id); count != 2 {
 			t.Errorf("attempt count = %d, want 2 for run 10", count)
 		}
+	})
+
+	t.Run("CI budget starts at CI part entry", func(t *testing.T) {
+		t.Parallel()
+
+		baseline := ciAt(0)
+		since := baseline.Add(-100 * time.Second)
+		h := newCIHistoryHarness(t, baseline, since)
+		created := since.Add(time.Second)
+		h.setRun(ciFakeRun(10, "CI", "main", "c1", "completed", "success", 1,
+			created, created.Add(time.Second), created.Add(2*time.Second), ciRunURL(h.project, 10)))
+		delay := part{
+			source: SourceGitHub,
+			name:   "issues",
+			read: func(context.Context, roundInput) (apply, error) {
+				h.clock.Advance(61 * time.Second)
+				return nil, nil
+			},
+		}
+		in := ciHistoryRoundInput(t, h.m, h.id)
+		result := h.m.runSourceRound(t.Context(), h.id, in, SourceGitHub,
+			[]part{delay, ciPartOf(t, h.m)}, roundOptions{}, slog.Default())
+		if result.err != nil || result.failed {
+			t.Fatalf("source round = %+v, want success", result)
+		}
+		if h.clock.Now().Before(baseline.Add(61 * time.Second)) {
+			t.Fatalf("clock = %v, want advanced past 60s before CI", h.clock.Now())
+		}
+		if attempts := ciFoldStoredAttempts(t, h.m, h.id, "c1"); len(attempts) != 1 {
+			t.Errorf("attempts = %+v, want one read with a fresh CI budget", attempts)
+		}
+		requests := h.gh.Requests()
+		if len(requests) == 0 {
+			t.Error("CI part made no requests after the preceding part exceeded 60 seconds")
+		}
+		sawList := false
+		for _, request := range requests {
+			if request.Path == "/repos/example/app/actions/runs" {
+				sawList = true
+			}
+		}
+		if !sawList {
+			t.Errorf("requests = %v, want CI run list", ciHistoryRequestDescriptions(h))
+		}
+		ciAssertChanges(t, h.m, nil)
 	})
 
 	t.Run("round input receives source started time", func(t *testing.T) {

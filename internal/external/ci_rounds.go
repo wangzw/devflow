@@ -32,57 +32,6 @@ type ciRunState struct {
 	failedJobs []string
 }
 
-func ciRoundsOf(runs []ciRun, complete bool) []ciRound {
-	byCommit := make(map[string][]ciRun)
-	firstCreated := make(map[string]time.Time)
-	firstRunID := make(map[string]int64)
-	for _, run := range runs {
-		byCommit[run.Commit] = append(byCommit[run.Commit], run)
-		current, ok := firstCreated[run.Commit]
-		if !ok || run.CreatedAt.Before(current) || (run.CreatedAt.Equal(current) && run.ID < firstRunID[run.Commit]) {
-			firstCreated[run.Commit] = run.CreatedAt
-			firstRunID[run.Commit] = run.ID
-		}
-	}
-
-	commits := make([]string, 0, len(byCommit))
-	for commit := range byCommit {
-		commits = append(commits, commit)
-	}
-	sort.Slice(commits, func(i, j int) bool {
-		left, right := commits[i], commits[j]
-		if !firstCreated[left].Equal(firstCreated[right]) {
-			return firstCreated[left].Before(firstCreated[right])
-		}
-		if firstRunID[left] != firstRunID[right] {
-			return firstRunID[left] < firstRunID[right]
-		}
-		return left < right
-	})
-	if !complete && len(commits) > 0 {
-		commits = commits[1:]
-	}
-
-	rounds := make([]ciRound, 0, len(commits))
-	for _, commit := range commits {
-		round, ok := ciRoundForCommit(commit, byCommit[commit])
-		if !ok {
-			continue
-		}
-		rounds = append(rounds, round)
-	}
-	sort.Slice(rounds, func(i, j int) bool {
-		if !rounds[i].CreatedAt.Equal(rounds[j].CreatedAt) {
-			return rounds[i].CreatedAt.Before(rounds[j].CreatedAt)
-		}
-		if rounds[i].Run != rounds[j].Run {
-			return rounds[i].Run < rounds[j].Run
-		}
-		return rounds[i].Commit < rounds[j].Commit
-	})
-	return rounds
-}
-
 func ciRoundForCommit(commit string, runs []ciRun) (ciRound, bool) {
 	states := make([]ciRunState, 0, len(runs))
 	for _, run := range runs {

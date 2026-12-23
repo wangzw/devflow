@@ -517,11 +517,8 @@ func TestCIHistoryCarriedC70BackfillAndRetention(t *testing.T) {
 			ciJudgedPositionKey: "-",
 		}), "", "")
 	})
-	// Simulate the snapshot row leaving the recent-100 window before the
-	// result is processed; the backfilled row must take carried announced.
-	if err := h.m.db.Exec(`DELETE FROM external_target_ci WHERE project_id = ? AND "commit" = 'c70'`, h.id).Error; err != nil {
-		t.Fatalf("delete old snapshot row: %v", err)
-	}
+	// The 100 newer runs fill the recent-100 snapshot page, so the full round
+	// drops the old unfinished snapshot row instead of a manual DELETE.
 	runURL := ciRunURL("example/app", 70)
 	h.gh.SetRunAttempt("example/app", 70, 1, ciFakeRun(70, "CI", "main", "c70", "completed", "failure", 1,
 		ciAt(-100), ciAt(-100), ciAt(-50), runURL))
@@ -531,6 +528,20 @@ func TestCIHistoryCarriedC70BackfillAndRetention(t *testing.T) {
 	h.setRun(ciFakeRun(71, "deploy", "main", "c70", "waiting", "", 1,
 		ciAt(2), ciAt(2), ciAt(2), ciRunURL("example/app", 71),
 		ciFakeJob("approve", "waiting", "", time.Time{})))
+	var fillerAttempts []ciAttemptRow
+	for i := 0; i < 100; i++ {
+		id := int64(1000 + i)
+		commit := fmt.Sprintf("filler-%03d", i)
+		created := ciAt(3)
+		h.setRun(ciFakeRun(id, "CI", "main", commit, "completed", "neutral", 1,
+			created, created, created.Add(time.Second), ciRunURL("example/app", id)))
+		fillerAttempts = append(fillerAttempts, ciAttemptRow{
+			Run: id, Attempt: 1, Commit: commit, CreatedAt: created,
+			StartedAt: created, FinishedAt: created.Add(time.Second),
+			Conclusion: "neutral", URL: ciRunURL("example/app", id),
+		})
+	}
+	seedCIAttempts(t, h.m, h.id, fillerAttempts...)
 	h.clock.Advance(20 * time.Second)
 
 	mustRunCICarriedRound(t, h)
@@ -1192,7 +1203,7 @@ func TestCIHistoryCarriedC80ListingBudgetExemption(t *testing.T) {
 	h.gh.SetWorkflowRuns("example/app", current...)
 
 	in := ciHistoryRoundInput(t, h.m, h.id)
-	budget := newCIFetchBudget(h.m, in)
+	budget := newCIFetchBudget(h.m)
 	budget.startedAt = ciAt(0)
 	budget.now = func() time.Time { return ciAt(0).Add(2 * ciReadBudgetWindow) }
 	budget.list = ciWindowListMaxRequests
@@ -1355,5 +1366,81 @@ func TestCIHistoryCarriedC80Rounds(t *testing.T) {
 	}
 	if got := ciHistoryAttemptCount(t, h.m, h.id); got != 801 {
 		t.Errorf("attempts after window round = %d, want 801", got)
+	}
+}
+
+func TestCIHistoryCarriedListedRunsBlockEarlyConclusion(t *testing.T) {
+	t.Parallel()
+
+	day := 24 * time.Hour
+	r1Created := ciAt(0).Add(-40 * day)
+	r2Created := r1Created.Add(10 * time.Minute)
+	r1End := ciAt(0).Add(-20 * day)
+	r2End := ciAt(20)
+
+	h := newCICarriedHarness(t, func(t *testing.T, db *gorm.DB, id ProjectID) {
+		insertCIOldTargetCI(t, db, id, ciOldTargetCI{
+			Commit: "cCarried", Attempt: 1, Announced: 0, Run: 100,
+			Started: r1Created, Created: r1Created, URL: ciRunURL("example/app", 100),
+		})
+		insertCIOldPosition(t, db, id, ciCarriedOldPositionKeys(map[string]string{
+			ciJudgedPositionKey: "-",
+		}), "", "")
+	})
+	var fillerAttempts []ciAttemptRow
+	r1 := ciFakeRun(100, "CI", "main", "cCarried", "completed", "success", 1,
+		r1Created, r1Created, r1End, ciRunURL("example/app", 100))
+	r2 := ciFakeRun(102, "CI", "main", "cCarried", "in_progress", "", 1,
+		r2Created, r2Created, r2Created, ciRunURL("example/app", 102))
+	h.setRun(r1)
+	h.setRun(r2)
+	base := ciAt(0).Add(-39 * day)
+	for i := 0; i < 100; i++ {
+		id := int64(1000 + i)
+		created := base.Add(time.Duration(i) * time.Second)
+		commit := fmt.Sprintf("filler-%03d", i)
+		h.setRun(ciFakeRun(id, "CI", "main", commit, "completed", "neutral", 1,
+			created, created, created.Add(time.Second), ciRunURL("example/app", id)))
+		fillerAttempts = append(fillerAttempts, ciAttemptRow{
+			Run: id, Attempt: 1, Commit: commit, CreatedAt: created,
+			StartedAt: created, FinishedAt: created.Add(time.Second),
+			Conclusion: "neutral", URL: ciRunURL("example/app", id),
+		})
+	}
+	seedCIAttempts(t, h.m, h.id, fillerAttempts...)
+
+	mustRunCICarriedRound(t, h)
+	ciAssertChanges(t, h.m, nil)
+	carried := ciCarriedRows(t, h.m, h.id)["cCarried"]
+	if carried.Listing != ciCarriedListingDone {
+		t.Errorf("carried row = %+v, want listing done", carried)
+	}
+	tracked := ciCarriedTracked(t, h.m, h.id)
+	if len(tracked) != 1 || tracked[0].Run != 102 || tracked[0].LastReadAt.IsZero() {
+		t.Errorf("tracked after first round = %+v, want R2 in progress", tracked)
+	}
+
+	h.advanceTo(ciAt(21))
+	h.setRun(ciFakeRun(102, "CI", "main", "cCarried", "completed", "failure", 1,
+		r2Created, r2Created, r2End, ciRunURL("example/app", 102),
+		ciFakeJob("unit", "completed", "failure", r2End)))
+	mustRunCICarriedRound(t, h)
+	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFinished, r2End, TargetCIFinishedData{
+			Commit: "cCarried", Attempt: 1, StartedAt: r1Created, FinishedAt: r2End,
+		}),
+		ciWant(ChangeTargetCIFailed, r2End, TargetCIFailedData{
+			Commit: "cCarried", Failed: []string{"unit"}, URL: ciRunURL("example/app", 102),
+		}),
+	})
+	if got := ciCarriedRows(t, h.m, h.id); len(got) != 0 {
+		t.Errorf("carried rows = %+v, want cCarried deleted", got)
+	}
+	if rows := ciCarriedTracked(t, h.m, h.id); len(rows) != 0 {
+		t.Errorf("tracked = %+v, want none", rows)
+	}
+	attempts := ciFoldStoredAttempts(t, h.m, h.id, "cCarried")
+	if len(attempts) != 2 {
+		t.Errorf("attempts for cCarried = %+v, want two", attempts)
 	}
 }
