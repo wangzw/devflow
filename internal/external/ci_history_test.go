@@ -3579,3 +3579,36 @@ func TestCIHistoryBudget(t *testing.T) {
 		}
 	})
 }
+
+func TestCIHistoryTrackedInsertIdempotent(t *testing.T) {
+	t.Parallel()
+
+	baseline, since := ciHistoryBaselineTimes()
+	h := newCIHistoryHarness(t, baseline, since)
+	first := ciTrackedRow{
+		Run: 10, Commit: "c-first", CreatedAt: ciAt(1), TrackedAt: ciAt(2), LastReadAt: ciAt(3),
+	}
+	second := ciTrackedRow{
+		Run: 10, Commit: "c-second", CreatedAt: ciAt(4), TrackedAt: ciAt(5), LastReadAt: ciAt(6),
+	}
+	snapshotWrite(t, h.m, h.id, func(w *snapshotWriter) error {
+		if err := w.InsertCITracked(first); err != nil {
+			return err
+		}
+		return w.InsertCITracked(second)
+	})
+	var rows []ciTrackedRow
+	ciHistoryRead(t, h.m, func(tx *gorm.DB) error {
+		loaded, err := loadCITracked(tx, h.id)
+		rows = loaded
+		return err
+	})
+	if len(rows) != 1 {
+		t.Fatalf("tracked rows = %+v, want one row", rows)
+	}
+	got := rows[0]
+	if got.Run != first.Run || got.Commit != first.Commit || !got.CreatedAt.Equal(first.CreatedAt) ||
+		!got.TrackedAt.Equal(first.TrackedAt) || !got.LastReadAt.Equal(first.LastReadAt) {
+		t.Errorf("tracked row = %+v, want first insert preserved %+v", got, first)
+	}
+}
