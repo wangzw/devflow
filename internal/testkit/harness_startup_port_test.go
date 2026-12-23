@@ -2,9 +2,12 @@ package testkit
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -111,22 +114,97 @@ func portBindable(address string) bool {
 	return true
 }
 
-func listenPort(t *testing.T, address string) int {
-	t.Helper()
+func parseListenPort(address string) (int, error) {
 	_, portText, err := net.SplitHostPort(address)
 	if err != nil {
-		t.Fatalf("splitting listen address %q: %v", address, err)
+		return 0, fmt.Errorf("splitting listen address %q: %w", address, err)
 	}
 	port, err := strconv.Atoi(portText)
 	if err != nil {
-		t.Fatalf("parsing listen port in %q: %v", address, err)
+		return 0, fmt.Errorf("parsing listen port in %q: %w", address, err)
 	}
-	return port
+	return port, nil
+}
+
+func listeningSocketAddrs() ([]string, error) {
+	var addrs []string
+	if err := eachTestFD(func(fd int, _ string) {
+		sa, err := syscall.Getsockname(fd)
+		if err != nil {
+			return
+		}
+		accepting, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_ACCEPTCONN)
+		if err != nil || accepting != 1 {
+			return
+		}
+		switch a := sa.(type) {
+		case *syscall.SockaddrInet4:
+			addrs = append(addrs, net.JoinHostPort(net.IPv4(a.Addr[0], a.Addr[1], a.Addr[2], a.Addr[3]).String(), strconv.Itoa(a.Port)))
+		case *syscall.SockaddrInet6:
+			addrs = append(addrs, net.JoinHostPort(net.IP(a.Addr[:]).String(), strconv.Itoa(a.Port)))
+		default:
+			addrs = append(addrs, fmt.Sprintf("%T:%v", sa, sa))
+		}
+	}); err != nil {
+		return nil, err
+	}
+	slices.Sort(addrs)
+	return addrs, nil
+}
+
+func openPortLockFDs() ([]string, error) {
+	dir := filepath.Join(portLockRoot, fmt.Sprintf("devflow-testkit-ports-%d", os.Getuid()))
+	var paths []string
+	if err := eachTestFD(func(_ int, target string) {
+		if target == dir || strings.HasPrefix(target, dir+string(os.PathSeparator)) {
+			paths = append(paths, target)
+		}
+	}); err != nil {
+		return nil, err
+	}
+	slices.Sort(paths)
+	return paths, nil
+}
+
+func addedEntries(before, after []string) []string {
+	var added []string
+	for _, entry := range after {
+		if !slices.Contains(before, entry) {
+			added = append(added, entry)
+		}
+	}
+	return added
+}
+
+func eachTestFD(fn func(fd int, target string)) error {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		fd, err := strconv.Atoi(entry.Name())
+		if err != nil || fd < 3 {
+			continue
+		}
+		target, err := os.Readlink(filepath.Join("/proc/self/fd", entry.Name()))
+		if err != nil {
+			continue
+		}
+		fn(fd, target)
+	}
+	return nil
 }
 
 // TestHarnessStartupDoesNotHoldPort checks that module Init sees port 0 on the
-// first default Start and an unbound reused port on restart.
+// first default Start without any pre-selected port or occupied listener, and
+// an unbound reused port on restart.
 func TestHarnessStartupDoesNotHoldPort(t *testing.T) {
+	if os.Getenv(competingPortHookEnv) != "1" {
+		out := runTestkitChildTest(t, "^TestHarnessStartupDoesNotHoldPort$", competingPortHookEnv+"=1")
+		if strings.Contains(out, "competing port hook") {
+			t.Fatalf("default first Start invoked testkit.Port port pre-selection:\n%s", out)
+		}
+	}
 	state := &inheritedListenerState{}
 	t.Cleanup(state.stopChildren)
 	var mu sync.Mutex
@@ -134,6 +212,8 @@ func TestHarnessStartupDoesNotHoldPort(t *testing.T) {
 	var firstPort int
 	var firstStarted bool
 	var firstURL string
+	var firstListeners []string
+	var firstLockFDs []string
 	var moduleCalls int
 	var h *Harness
 	modules := func(c host.Config, clk clock.Clock) []core.Module {
@@ -152,15 +232,26 @@ func TestHarnessStartupDoesNotHoldPort(t *testing.T) {
 					started := h.started
 					url := h.url
 					h.mu.Unlock()
+					listeners, listenersErr := listeningSocketAddrs()
+					lockFDs, lockErr := openPortLockFDs()
 					mu.Lock()
 					firstPort = port
 					firstStarted = started
 					firstURL = url
+					firstListeners = listeners
+					firstLockFDs = lockFDs
 					mu.Unlock()
-					return nil
+					if listenersErr != nil {
+						return listenersErr
+					}
+					return lockErr
+				}
+				port, err := parseListenPort(address)
+				if err != nil {
+					return err
 				}
 				state.addBindable(portBindable(address))
-				if fd := listenerFDForPort(listenPort(t, address)); fd >= 0 {
+				if fd := listenerFDForPort(port); fd >= 0 {
 					state.addFound()
 					if err := clearCloseOnExec(fd); err != nil {
 						return err
@@ -180,6 +271,14 @@ func TestHarnessStartupDoesNotHoldPort(t *testing.T) {
 		}}
 	}
 	h = NewHarness(t, withTestModules(modules))
+	baselineListeners, err := listeningSocketAddrs()
+	if err != nil {
+		t.Fatalf("listing baseline listeners: %v", err)
+	}
+	baselineLockFDs, err := openPortLockFDs()
+	if err != nil {
+		t.Fatalf("listing baseline port lock fds: %v", err)
+	}
 	h.mu.Lock()
 	initialPort := h.port
 	h.mu.Unlock()
@@ -189,6 +288,13 @@ func TestHarnessStartupDoesNotHoldPort(t *testing.T) {
 	h.Start()
 	firstURLActual := h.URL()
 	boundAddress := strings.TrimPrefix(firstURLActual, "http://")
+	lockFDsAfterFirstStart, err := openPortLockFDs()
+	if err != nil {
+		t.Fatalf("listing port lock fds after first Start: %v", err)
+	}
+	if added := addedEntries(baselineLockFDs, lockFDsAfterFirstStart); len(added) > 0 {
+		t.Fatalf("port lock fds opened by first Start = %v", added)
+	}
 	h.Restart()
 	if h.URL() != firstURLActual {
 		t.Fatalf("URL after Restart = %q, want %q", h.URL(), firstURLActual)
@@ -201,6 +307,8 @@ func TestHarnessStartupDoesNotHoldPort(t *testing.T) {
 	firstObservedPort := firstPort
 	firstObservedStarted := firstStarted
 	firstObservedURL := firstURL
+	firstObservedListeners := append([]string(nil), firstListeners...)
+	firstObservedLockFDs := append([]string(nil), firstLockFDs...)
 	mu.Unlock()
 	if calls != 2 {
 		t.Fatalf("module config callback count = %d, want 2", calls)
@@ -211,6 +319,12 @@ func TestHarnessStartupDoesNotHoldPort(t *testing.T) {
 	if firstObservedPort != 0 || firstObservedStarted || firstObservedURL != "" {
 		t.Fatalf("first module Init saw harness port=%d started=%v url=%q, want unset",
 			firstObservedPort, firstObservedStarted, firstObservedURL)
+	}
+	if added := addedEntries(baselineListeners, firstObservedListeners); len(added) > 0 {
+		t.Fatalf("first module Init listening sockets added during first Start = %v", added)
+	}
+	if added := addedEntries(baselineLockFDs, firstObservedLockFDs); len(added) > 0 {
+		t.Fatalf("first module Init port lock fds added during first Start = %v", added)
 	}
 	if len(bindable) != 1 || !bindable[0] {
 		t.Fatalf("restart module Init port bindable observations = %v, want [true]", bindable)
@@ -461,6 +575,26 @@ func TestHarnessConfigFailedStartKeepsPrevious(t *testing.T) {
 	}
 	if got := h.URL(); got != startedURL {
 		t.Fatalf("URL after failed Start = %q, want %q", got, startedURL)
+	}
+	rec.runCleanups()
+}
+
+// TestHarnessConfigFailedFirstStartKeepsZero checks that a failed first Start
+// leaves Config at its zero value.
+func TestHarnessConfigFailedFirstStartKeepsZero(t *testing.T) {
+	rec := newHarnessTB(t)
+	var h *Harness
+	runInHarnessGoroutine(func() {
+		h = newHarness(rec, withTestModules(staticModules()), WithConfig(func(c *host.Config) {
+			c.DataDir = c.DataDir + "-changed"
+		}))
+	})
+	runInHarnessGoroutine(func() { h.Start() })
+	if !rec.didFail() {
+		t.Fatalf("Start with a changed DataDir did not fail the test")
+	}
+	if got := h.Config(); got != (host.Config{}) {
+		t.Fatalf("Config after failed first Start = %+v, want zero Config", got)
 	}
 	rec.runCleanups()
 }

@@ -233,9 +233,9 @@ func (h *Harness) cleanup() {
 // Start builds the configured modules and starts the service on the Harness's
 // data directory. A first Start without an explicit WithConfig Address uses
 // 127.0.0.1:0 and records the address the host binds; later Starts without an
-// explicit Address reuse that bound address and fail before starting modules
-// when it is occupied. An explicit WithConfig Address is passed to the host
-// unchanged. It fails the test if startup fails.
+// explicit Address reuse the most recently bound address and fail before
+// starting modules when it is occupied. An explicit WithConfig Address is
+// passed to the host unchanged. It fails the test if startup fails.
 func (h *Harness) Start() {
 	h.t.Helper()
 	h.start()
@@ -545,8 +545,8 @@ func (h *Harness) Kill() {
 
 // Restart stops a running service in order, applies opts over the current
 // options, and starts the service again on the same data directory and, unless
-// an option sets another Address, the last bound address. A stopped or killed
-// Harness is restarted without stopping it again.
+// an option sets another Address, the most recently bound address. A stopped
+// or killed Harness is restarted without stopping it again.
 func (h *Harness) Restart(opts ...Option) {
 	h.t.Helper()
 	h.mu.Lock()
@@ -685,8 +685,8 @@ func (h *Harness) CollectMetrics() map[string]metricdata.Metrics {
 // Config returns the configuration used by the most recent successful Start,
 // with Address set to the actual bound address, or the zero Config before the
 // first Start. Module and WithConfig callbacks on a first default Start see
-// Address 127.0.0.1:0; on later default Starts they see the reused bound
-// address. A failed Start leaves the previous Config unchanged.
+// Address 127.0.0.1:0; on later default Starts they see the most recently
+// bound address. A failed Start leaves the previous Config unchanged.
 func (h *Harness) Config() host.Config {
 	h.mu.Lock()
 	defer h.mu.Unlock()

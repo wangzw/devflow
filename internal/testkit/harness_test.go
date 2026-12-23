@@ -129,7 +129,7 @@ func TestHarnessRestartFailsWhenBoundPortOccupied(t *testing.T) {
 }
 
 // TestHarnessStartStopRestart checks the clock start, the aliases, the system-assigned
-// first port, and that Stop and Kill restart on the same directory and port with content
+// bound port, and that Stop and Kill restart on the same directory and port with content
 // preserved and without Kill running module Stop.
 func TestHarnessStartStopRestart(t *testing.T) {
 	factory := newProbeFactory("harness-probe", 0, nil)
