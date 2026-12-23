@@ -1422,6 +1422,302 @@ func TestRedesignRenderer(t *testing.T) {
 `)
 	})
 
+	t.Run("lazy component subtrees replace untracked listeners", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const root = makeRoot("patch-lazy");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  const frame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const bodyCalls = [];
+  const pagerCalls = [];
+  const items = [1, 2, 3];
+  const view = {
+    key: "lazy-components",
+    blocks(model) {
+      return [{
+        key: "main",
+        signature: patch.stableSignature({
+          version: model.version,
+          bodyHandler: model.bodyHandler,
+          pagerHandler: model.pagerHandler,
+        }),
+        build: () => {
+          const version = model.version;
+          const details = ui.disclosure(store, "lazy-details", "Summary " + version, () => {
+            const button = ui.h("button", {
+              type: "button",
+              class: "body-button",
+              "data-render-key": "body-button",
+            }, "Body " + version);
+            if (model.bodyHandler) {
+              button.addEventListener("click", () => bodyCalls.push(version + ":body"));
+            }
+            return button;
+          }, { label: "More" });
+          const rows = ui.pager(store, "lazy-list", items, (item) => {
+            const button = ui.h("button", {
+              type: "button",
+              class: "row-button",
+              "data-render-key": "row:" + item,
+            }, version + ":" + item);
+            if (model.pagerHandler) {
+              button.addEventListener("click", () => pagerCalls.push(version + ":" + item));
+            }
+            return button;
+          }, 1, 1);
+          return ui.h("section", { class: "lazy-components" }, details, rows);
+        },
+      }];
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  eq(renderer.render(view, { version: "v1", bodyHandler: true, pagerHandler: true }, context),
+    { ok: true, changed: true }, "lazy baseline");
+  const details = root.querySelector('details[data-state-key="lazy-details"]');
+  const summary = details.querySelector("summary");
+  eq(details.querySelector(".body-button"), null, "lazy disclosure starts closed");
+  summary.click();
+  await frame();
+  const bodyButton = details.querySelector(".body-button");
+  check(Boolean(bodyButton), "lazy disclosure body created on first open");
+  bodyButton.click();
+  eq(bodyCalls, ["v1:body"], "lazy disclosure body handler fires once");
+  root.querySelector('.pager-more').click();
+  const rowTwo = root.querySelector('[data-render-key="row:2"]');
+  check(Boolean(rowTwo), "lazy pager row appended");
+  rowTwo.click();
+  eq(pagerCalls, ["v1:2"], "lazy pager row handler fires once");
+
+  eq(renderer.render(view, { version: "v2", bodyHandler: true, pagerHandler: true }, context),
+    { ok: true, changed: true }, "lazy rerender v2");
+  check(root.querySelector('details[data-state-key="lazy-details"]') === details, "disclosure reused across rerender");
+  const bodyButtonV2 = details.querySelector(".body-button");
+  const rowTwoV2 = root.querySelector('[data-render-key="row:2"]');
+  check(bodyButtonV2 !== bodyButton, "first-open disclosure body rebuilt on reuse");
+  check(rowTwoV2 !== rowTwo, "appended pager row rebuilt on reuse");
+  bodyCalls.length = 0;
+  bodyButtonV2.click();
+  eq(bodyCalls, ["v2:body"], "rebuilt disclosure body runs only the current handler");
+  pagerCalls.length = 0;
+  rowTwoV2.click();
+  eq(pagerCalls, ["v2:2"], "rebuilt pager row runs only the current handler");
+
+  eq(renderer.render(view, { version: "v3", bodyHandler: false, pagerHandler: false }, context),
+    { ok: true, changed: true }, "lazy rerender v3 without handlers");
+  bodyCalls.length = 0;
+  pagerCalls.length = 0;
+  details.querySelector(".body-button").click();
+  root.querySelector('[data-render-key="row:2"]').click();
+  eq(bodyCalls, [], "candidate without body handler does not run old closure");
+  eq(pagerCalls, [], "candidate without pager handler does not run old closure");
+  root.remove();
+`)
+	})
+
+	t.Run("renderer reuses nodes without EventTarget prototype", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const root = makeRoot("patch-no-event-target");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  const calls = [];
+  const view = {
+    key: "no-event-target",
+    blocks(model) {
+      return [{
+        key: "main",
+        signature: patch.stableSignature({ version: model.version }),
+        build: () => ui.h("button", {
+          type: "button",
+          class: "action",
+          "data-render-key": "action",
+          onclick: () => calls.push(model.version),
+        }, "Run"),
+      }];
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  const originalEventTarget = window.EventTarget;
+  let first;
+  let second;
+  try {
+    window.EventTarget = { prototype: {} };
+    first = renderer.render(view, { version: "v1" }, context);
+    second = renderer.render(view, { version: "v2" }, context);
+  } finally {
+    window.EventTarget = originalEventTarget;
+  }
+  eq(first, { ok: true, changed: true }, "first render without EventTarget prototype");
+  eq(second, { ok: true, changed: true }, "second render without EventTarget prototype");
+  check(root.querySelector(".action") !== null, "button remains after reuse without EventTarget prototype");
+  root.remove();
+`)
+	})
+
+	t.Run("consumed once listeners rebind and stay consumed on rollback", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const root = makeRoot("patch-once");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  const calls = [];
+  const shared = () => calls.push("once");
+  const view = {
+    key: "once-listeners",
+    blocks(model) {
+      return [{
+        key: "main",
+        signature: patch.stableSignature({ version: model.version, once: model.once }),
+        build: () => {
+          const button = ui.h("button", {
+            type: "button",
+            class: "action",
+            "data-render-key": "action",
+          }, "Run");
+          if (model.once) {
+            button.addEventListener("click", shared, { once: true });
+          }
+          return button;
+        },
+      }];
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  eq(renderer.render(view, { version: "v1", once: true }, context), { ok: true, changed: true }, "once baseline");
+  const button = root.querySelector(".action");
+  button.click();
+  eq(calls, ["once"], "once listener fires first time");
+  button.click();
+  eq(calls, ["once"], "once listener does not fire twice on same node");
+  eq(renderer.render(view, { version: "v2", once: true }, context), { ok: true, changed: true }, "once rerender");
+  check(root.querySelector(".action") === button, "once button reused");
+  button.click();
+  eq(calls, ["once", "once"], "consumed once listener rebinds on reuse");
+  button.click();
+  eq(calls, ["once", "once"], "rebound once listener fires only once");
+  root.remove();
+
+  const rollbackRoot = makeRoot("patch-once-rollback");
+  const rollbackRenderer = patch.createRenderer({ root: rollbackRoot, document: document, window: window });
+  const rollbackCalls = [];
+  const oldOnce = () => rollbackCalls.push("old-once");
+  const rollbackView = {
+    key: "once-rollback",
+    blocks(model) {
+      return [{
+        key: "main",
+        signature: patch.stableSignature({ version: model.version, rows: model.rows }),
+        build: () => {
+          const action = ui.h("button", {
+            type: "button",
+            class: "action",
+            "data-render-key": "action",
+          }, "Run");
+          if (model.once) {
+            action.addEventListener("click", oldOnce, { once: true });
+          }
+          return ui.h("section", { class: "once-rollback" },
+            action,
+            ui.h("div", { class: "rows" },
+              model.rows.map((row) => ui.h("span", { "data-render-key": "row:" + row }, row))));
+        },
+      }];
+    },
+  };
+  eq(rollbackRenderer.render(rollbackView, { version: "v1", once: true, rows: ["a"] }, context),
+    { ok: true, changed: true }, "once rollback baseline");
+  const rollbackButton = rollbackRoot.querySelector(".action");
+  rollbackButton.click();
+  eq(rollbackCalls, ["old-once"], "once listener consumed before rollback");
+  const originalInsert = Node.prototype.insertBefore;
+  let insertCalls = 0;
+  Node.prototype.insertBefore = function(node, ref) {
+    insertCalls += 1;
+    if (insertCalls === 1) {
+      Node.prototype.insertBefore = originalInsert;
+      throw new Error("once rollback failure");
+    }
+    return originalInsert.call(this, node, ref);
+  };
+  let failed;
+  try {
+    failed = rollbackRenderer.render(rollbackView, { version: "v2", once: false, rows: ["a", "b"] }, context);
+  } finally {
+    Node.prototype.insertBefore = originalInsert;
+  }
+  eq(failed.ok, false, "once rollback failure reported");
+  eq(insertCalls, 1, "once rollback failure injected once");
+  rollbackButton.click();
+  eq(rollbackCalls, ["old-once"], "rollback does not revive a consumed once listener");
+  eq(rollbackRenderer.render(rollbackView, { version: "v2", once: false, rows: ["a", "b"] }, context),
+    { ok: true, changed: true }, "once rollback retry commits");
+  rollbackButton.click();
+  eq(rollbackCalls, ["old-once"], "retry without once listener keeps old closure gone");
+  rollbackRoot.remove();
+`)
+	})
+
+	t.Run("listener rollback preserves trigger order", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const root = makeRoot("patch-listener-order");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  const calls = [];
+  const view = {
+    key: "listener-order",
+    blocks(model) {
+      return [{
+        key: "main",
+        signature: patch.stableSignature({ version: model.version, rows: model.rows }),
+        build: () => {
+          const version = model.version;
+          const button = ui.h("button", {
+            type: "button",
+            class: "action",
+            "data-render-key": "action",
+          }, "Run");
+          button.addEventListener("click", () => calls.push(version + ":A"));
+          button.addEventListener("click", () => calls.push(version + ":B"));
+          return ui.h("section", { class: "order" },
+            button,
+            ui.h("div", { class: "rows" },
+              model.rows.map((row) => ui.h("span", { "data-render-key": "row:" + row }, row))));
+        },
+      }];
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  eq(renderer.render(view, { version: "v1", rows: ["a"] }, context), { ok: true, changed: true }, "order baseline");
+  const button = root.querySelector(".action");
+  button.click();
+  eq(calls, ["v1:A", "v1:B"], "baseline listener order");
+  calls.length = 0;
+  const originalInsert = Node.prototype.insertBefore;
+  let insertCalls = 0;
+  Node.prototype.insertBefore = function(node, ref) {
+    insertCalls += 1;
+    if (insertCalls === 1) {
+      Node.prototype.insertBefore = originalInsert;
+      throw new Error("listener order rollback failure");
+    }
+    return originalInsert.call(this, node, ref);
+  };
+  let failed;
+  try {
+    failed = renderer.render(view, { version: "v2", rows: ["a", "b"] }, context);
+  } finally {
+    Node.prototype.insertBefore = originalInsert;
+  }
+  eq(failed.ok, false, "listener order rollback failure reported");
+  eq(insertCalls, 1, "listener order failure injected once");
+  button.click();
+  eq(calls, ["v1:A", "v1:B"], "rollback restores listeners in original order");
+  calls.length = 0;
+  eq(renderer.render(view, { version: "v2", rows: ["a", "b"] }, context), { ok: true, changed: true }, "listener order retry");
+  button.click();
+  eq(calls, ["v2:A", "v2:B"], "retry activates new listeners in order exactly once");
+  root.remove();
+`)
+	})
+
 	t.Run("vars update and rollback use CSSOM custom properties", func(t *testing.T) {
 		evaluateRedesignPatchChecks(t, ctx, `
   const root = makeRoot("patch-vars");
