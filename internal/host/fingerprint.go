@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -132,19 +133,32 @@ func readFingerprint(path string) (string, bool, error) {
 
 func writeFingerprint(path, fingerprint string) error {
 	content := strings.TrimRight(fingerprint, "\r\n") + "\n"
-	//nolint:gosec // G304: the fingerprint path is derived from the configured data directory.
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	temp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
-	if err := file.Chmod(0o600); err != nil {
-		_ = file.Close()
+	tempPath := temp.Name()
+	cleanup := func() {
+		_ = temp.Close()
+		_ = os.Remove(tempPath)
+	}
+	if err := temp.Chmod(0o600); err != nil {
+		cleanup()
 		return err
 	}
-	_, writeErr := file.WriteString(content)
-	closeErr := file.Close()
-	if writeErr != nil {
-		return writeErr
+	if _, err := temp.WriteString(content); err != nil {
+		cleanup()
+		return err
 	}
-	return closeErr
+	if err := temp.Close(); err != nil {
+		_ = os.Remove(tempPath)
+		return err
+	}
+	if err := renameFingerprint(tempPath, path); err != nil {
+		_ = os.Remove(tempPath)
+		return err
+	}
+	return nil
 }
+
+var renameFingerprint = os.Rename
