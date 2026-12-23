@@ -105,16 +105,6 @@ func isTrainTool(tool string) bool {
 	return strings.HasPrefix(tool, "train.")
 }
 
-// toolNames returns the invoked MCP tool names, which equal the speed operation IDs
-// logged by the session middleware.
-func toolNames(tools []*mcp.Tool) map[string]bool {
-	out := make(map[string]bool, len(tools))
-	for _, tool := range tools {
-		out[tool.Name] = true
-	}
-	return out
-}
-
 func trainInvalidRequestContract() (wantType, wantTitle, wantCode string) {
 	return apperr.ProblemType(apperr.InvalidArgument), "Bad Request", string(apperr.InvalidArgument)
 }
@@ -211,13 +201,24 @@ func checkSessionHeaderRejections(t *testing.T, h *testkit.Harness, tools []*mcp
 	if len(lines) != len(modes)*len(tools) {
 		t.Fatalf("header calls wrote %d tool call log lines, want %d", len(lines), len(modes)*len(tools))
 	}
-	names := toolNames(tools)
-	seen := make(map[string]int, len(lines))
+	order := make(map[string]int, len(tools))
+	for i, tool := range tools {
+		order[tool.Name] = i
+	}
+	emitted := make([]int, len(tools))
 	for _, line := range lines {
-		if !names[line.Tool] {
+		idx, ok := order[line.Tool]
+		if !ok {
 			t.Fatalf("header call logged tool %q, want an invoked MCP tool name", line.Tool)
 		}
-		seen[line.Tool]++
+		if emitted[idx] >= len(modes) {
+			t.Fatalf("header calls logged tool %q %d times, want %d", line.Tool, emitted[idx]+1, len(modes))
+		}
+		if idx > 0 && emitted[idx] >= emitted[idx-1] {
+			t.Fatalf("header calls logged tool %q before tool %q completed its call on the same client, want each client's tool calls in tools/list order",
+				line.Tool, tools[idx-1].Name)
+		}
+		emitted[idx]++
 		if isTrainTool(line.Tool) {
 			_, _, wantCode := trainInvalidRequestContract()
 			requireToolLog(t, line, toolCallRecord{
@@ -231,9 +232,9 @@ func checkSessionHeaderRejections(t *testing.T, h *testkit.Harness, tools []*mcp
 			Status: 401, Code: "no-session-key",
 		})
 	}
-	for _, tool := range tools {
-		if seen[tool.Name] != len(modes) {
-			t.Fatalf("header calls logged tool %q %d times, want %d", tool.Name, seen[tool.Name], len(modes))
+	for i, tool := range tools {
+		if emitted[i] != len(modes) {
+			t.Fatalf("header calls logged tool %q %d times, want %d", tool.Name, emitted[i], len(modes))
 		}
 	}
 }
@@ -385,12 +386,7 @@ func checkUnregisteredSession(t *testing.T, h *testkit.Harness, tools []*mcp.Too
 	t.Helper()
 	s := h.Connect("unregistered-session-key")
 	t.Cleanup(s.Exit)
-	before := len(toolCalls(t, h))
 
-	type toolOutcome struct {
-		tool string
-		r    testkit.Result
-	}
 	checkedTools := make([]string, 0, len(tools))
 	for _, tool := range tools {
 		if tool.Name == "session.register" || tool.Name == "session.rename" {
@@ -401,23 +397,22 @@ func checkUnregisteredSession(t *testing.T, h *testkit.Harness, tools []*mcp.Too
 	if len(checkedTools) == 0 {
 		t.Fatal("no tools other than session.register and session.rename were found")
 	}
-	outcomes := make(chan toolOutcome, len(checkedTools))
-	for _, name := range checkedTools {
-		name := name
-		go func() {
-			var r testkit.Result
-			if isTrainTool(name) {
-				r = s.CallRaw(name, rawToolArguments(name, validToolArgs(name)))
-			} else {
-				r = s.Call(name, validToolArgs(name))
-			}
-			outcomes <- toolOutcome{tool: name, r: r}
-		}()
-	}
 	byTool := make(map[string]testkit.Result, len(checkedTools))
-	for range checkedTools {
-		outcome := <-outcomes
-		byTool[outcome.tool] = outcome.r
+	logsByTool := make(map[string]toolCallRecord, len(checkedTools))
+	for _, name := range checkedTools {
+		before := len(toolCalls(t, h))
+		var r testkit.Result
+		if isTrainTool(name) {
+			r = s.CallRaw(name, rawToolArguments(name, validToolArgs(name)))
+		} else {
+			r = s.Call(name, validToolArgs(name))
+		}
+		byTool[name] = r
+		lines := newToolCallLines(t, h, before)
+		if len(lines) != 1 {
+			t.Fatalf("unregistered session call to tool %q wrote %d tool call log lines, want 1", name, len(lines))
+		}
+		logsByTool[name] = lines[0]
 	}
 	for _, name := range checkedTools {
 		name := name
@@ -431,36 +426,19 @@ func checkUnregisteredSession(t *testing.T, h *testkit.Harness, tools []*mcp.Too
 		})
 	}
 
-	lines := newToolCallLines(t, h, before)
-	if len(lines) != len(checkedTools) {
-		t.Fatalf("unregistered session wrote %d tool call log lines, want %d", len(lines), len(checkedTools))
-	}
-	checked := make(map[string]bool, len(checkedTools))
 	for _, name := range checkedTools {
-		checked[name] = true
-	}
-	seen := make(map[string]int, len(lines))
-	for _, line := range lines {
-		if !checked[line.Tool] {
-			t.Fatalf("unregistered session logged tool %q, want an invoked MCP tool name", line.Tool)
-		}
-		seen[line.Tool]++
-		if isTrainTool(line.Tool) {
+		line := logsByTool[name]
+		if isTrainTool(name) {
 			_, _, wantCode := trainInvalidRequestContract()
 			requireToolLog(t, line, toolCallRecord{
-				Session: "not registered", Project: "", Tool: line.Tool,
+				Session: "not registered", Project: "", Tool: name,
 				Status: 400, Code: wantCode,
 			})
 			continue
 		}
 		requireToolLog(t, line, toolCallRecord{
-			Session: "not registered", Project: "", Tool: line.Tool,
+			Session: "not registered", Project: "", Tool: name,
 			Status: 401, Code: "not-registered",
 		})
-	}
-	for _, name := range checkedTools {
-		if seen[name] != 1 {
-			t.Fatalf("unregistered session logged tool %q %d times, want 1", name, seen[name])
-		}
 	}
 }
