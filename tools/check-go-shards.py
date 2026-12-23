@@ -44,10 +44,14 @@ being silently skipped:
   command word containing such a placeholder or an unresolved "$" fails loudly. It
   strips leading assignments and common wrappers (env, sudo, command, builtin, exec,
   nohup, time, xargs, sh -c, bash -c, eval, and shell control words) using per-wrapper
-  option arity, parses aggregated short options character by character, and handles
-  attached optional arguments for xargs instead of consuming the next word. env -S
-  and --split-string payloads are split with shlex and scanned as env input. It
-  rejects banned full Go test targets in any simple or compound command. Make goals
+  option arity, parses aggregated short options character by character, consumes
+  xargs arguments only for independent-value options (--max-lines is attached-only,
+  --process-slot-var takes a separate value), and skips a lone env "-" as -i. env -S
+  and --split-string payloads apply GNU env lexical rules before shlex splitting:
+  unquoted \\_ separates words, an unquoted leading # or \\c ends the payload, and
+  double-quoted \\_ becomes a space while double-quoted \\c fails. Payload words are
+  scanned as env input. It rejects banned full Go test targets in any simple or
+  compound command. Make goals
   containing unresolved shell variables, command substitutions, backticks, or
   unknown GitHub expressions fail loudly.
 
@@ -254,10 +258,10 @@ WRAPPER_VALUE_OPTIONS = {
         "-R",
         "--max-args",
         "--max-procs",
-        "--max-lines",
         "--max-chars",
         "--delimiter",
         "--arg-file",
+        "--process-slot-var",
     },
 }
 # Short options whose optional value is only accepted when attached to the token.
@@ -1546,9 +1550,72 @@ def make_goals(words, job, source):
     return goals
 
 
+def preprocess_env_split_string(payload):
+    result = []
+    quote = None
+    at_word_start = True
+    index = 0
+    length = len(payload)
+    while index < length:
+        char = payload[index]
+        if quote == "'":
+            result.append(char)
+            if char == "'":
+                quote = None
+            index += 1
+            continue
+        if quote == '"':
+            if char == "\\" and index + 1 < length:
+                escaped = payload[index + 1]
+                if escaped == "_":
+                    result.append(" ")
+                    index += 2
+                    continue
+                if escaped == "c":
+                    raise ValueError("'\\c' must not appear in double-quoted -S string")
+                result.append(char)
+                result.append(escaped)
+                index += 2
+                continue
+            result.append(char)
+            if char == '"':
+                quote = None
+            index += 1
+            continue
+        if char in ("'", '"'):
+            quote = char
+            result.append(char)
+            at_word_start = False
+            index += 1
+            continue
+        if char == "\\" and index + 1 < length:
+            escaped = payload[index + 1]
+            if escaped == "_":
+                result.append(" ")
+                at_word_start = True
+                index += 2
+                continue
+            if escaped == "c":
+                break
+            result.append(char)
+            result.append(escaped)
+            at_word_start = False
+            index += 2
+            continue
+        if char == "#" and at_word_start:
+            break
+        result.append(char)
+        if char.isspace():
+            at_word_start = True
+        else:
+            at_word_start = False
+        index += 1
+    return "".join(result)
+
+
 def env_split_string_invocations(payload, remaining_words, job, source):
     try:
-        payload_words = shlex.split(payload)
+        payload_words = shlex.split(preprocess_env_split_string(payload))
     except ValueError as exc:
         raise GuardError(
             f"ci.yml: job {job}: invalid env split-string {payload!r} in command "
@@ -1581,7 +1648,9 @@ def command_make_invocations(tokens, job, source):
             }
             optional_attached = WRAPPER_OPTIONAL_ATTACHED_SHORT_OPTIONS.get(wrapper, set())
             words = words[1:]
-            while words and words[0].startswith("-") and words[0] != "-":
+            while words and words[0].startswith("-") and (
+                words[0] != "-" or wrapper == "env"
+            ):
                 option = words[0]
                 words = words[1:]
                 if option == "--":
