@@ -122,6 +122,14 @@ type redesignUIHelperResult struct {
 	SVGClicks            int                  `json:"svgClicks"`
 	ExplicitNow          string               `json:"explicitNow"`
 	PanelRawNow          string               `json:"panelRawNow"`
+	MixedAttrs           []string             `json:"mixedAttrs"`
+	MixedClicks          int                  `json:"mixedClicks"`
+	MixedSrcdoc          bool                 `json:"mixedSrcdoc"`
+	MixedFormaction      bool                 `json:"mixedFormaction"`
+	MixedHref            bool                 `json:"mixedHref"`
+	MixedXlink           bool                 `json:"mixedXlink"`
+	DangerSVGGlyphAttrs  []string             `json:"dangerSvgGlyphAttrs"`
+	HrefSafeValue        string               `json:"hrefSafeValue"`
 }
 
 type redesignUIStageEntry struct {
@@ -184,6 +192,10 @@ type redesignUIFormatCase struct {
 	CompactBig    string              `json:"compactBig"`
 	CompactZh     string              `json:"compactZh"`
 	CompactSmall  string              `json:"compactSmall"`
+	Compact999    string              `json:"compact999"`
+	Compact1000   string              `json:"compact1000"`
+	Compact1250   string              `json:"compact1250"`
+	Compact9999   string              `json:"compact9999"`
 	PluralOne     string              `json:"pluralOne"`
 	PluralMany    string              `json:"pluralMany"`
 	DurSeconds    string              `json:"durSeconds"`
@@ -295,6 +307,7 @@ type redesignUIDisclosureResult struct {
 		RenderKey    string `json:"renderKey"`
 		SummaryCls   string `json:"summaryCls"`
 		SummaryLabel string `json:"summaryLabel"`
+		SummaryFocus string `json:"summaryFocus"`
 		SummaryText  string `json:"summaryText"`
 		HasIcon      bool   `json:"hasIcon"`
 		IconHidden   string `json:"iconHidden"`
@@ -322,6 +335,23 @@ type redesignUIDisclosureResult struct {
 	} `json:"staticInfo"`
 }
 
+type redesignUIDisclosureFocusResult struct {
+	FirstOK     bool `json:"firstOk"`
+	SecondOK    bool `json:"secondOk"`
+	BeforeFocus struct {
+		Key       string `json:"key"`
+		Connected bool   `json:"connected"`
+	} `json:"beforeFocus"`
+	After struct {
+		Key            string `json:"key"`
+		Connected      bool   `json:"connected"`
+		Rebuilt        bool   `json:"rebuilt"`
+		SummaryRebuilt bool   `json:"summaryRebuilt"`
+		SummaryKey     string `json:"summaryKey"`
+		Text           string `json:"text"`
+	} `json:"after"`
+}
+
 type redesignUIPagerSnapshot struct {
 	Rows        []string `json:"rows"`
 	HasButton   bool     `json:"hasButton"`
@@ -335,6 +365,31 @@ type redesignUIPagerSnapshot struct {
 	ButtonSame  bool     `json:"buttonSame"`
 	RenderCount int      `json:"renderCount"`
 	RawNow      string   `json:"rawNow"`
+}
+
+type redesignUIPagerSignatureResult struct {
+	Initial struct {
+		Rows   int `json:"rows"`
+		Builds int `json:"builds"`
+	} `json:"initial"`
+	Unchanged struct {
+		Rows   int `json:"rows"`
+		Builds int `json:"builds"`
+	} `json:"unchanged"`
+	Grown struct {
+		Rows   int `json:"rows"`
+		Builds int `json:"builds"`
+	} `json:"grown"`
+	Full struct {
+		Rows      int  `json:"rows"`
+		Builds    int  `json:"builds"`
+		HasButton bool `json:"hasButton"`
+	} `json:"full"`
+	Zh struct {
+		Rows   int      `json:"rows"`
+		Builds int      `json:"builds"`
+		Spans  []string `json:"spans"`
+	} `json:"zh"`
 }
 
 type redesignUIHugePager struct {
@@ -355,8 +410,6 @@ type redesignUIPagerResult struct {
 	ZhAfterClick       redesignUIPagerSnapshot `json:"zhAfterClick"`
 	HugeEn             redesignUIHugePager     `json:"hugeEn"`
 	HugeZh             redesignUIHugePager     `json:"hugeZh"`
-	SigInitial         string                  `json:"sigInitial"`
-	SigAfter           string                  `json:"sigAfter"`
 	OtherKey           int                     `json:"otherKey"`
 	InitialRenderCount int                     `json:"initialRenderCount"`
 }
@@ -438,8 +491,34 @@ func TestRedesignUI(t *testing.T) {
 			}, ui.s("circle", { r: 3 }));
 			svg.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 			const panelNode = ui.panel("Now", null, "body");
+			let mixedClicks = 0;
+			const mixed = ui.h("div", {
+				onClick: () => { mixedClicks += 1; },
+				OnMouseOver: () => { mixedClicks += 100; },
+				ONERROR: "window.__injected = 5",
+				SRCDOC: "<script>window.__injected = 6</script>",
+				FORMACTION: "javascript:window.__injected = 7",
+				href: " javascript:window.__injected = 8",
+				"xlink:href": "javascript:window.__injected = 9",
+			}, "mixed");
+			mixed.click();
+			mixed.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+			const dangerSVG = ui.s("svg", {
+				XLinkHref: "javascript:window.__injected = 10",
+				onLoad: "window.__injected = 11",
+			});
+			const safeLink = ui.h("a", { href: "https://example.com/a" }, "safe");
+			const attrNames = (element) => Array.from(element.attributes).map((attr) => attr.name).sort();
 			return {
 				exports: Object.keys(ui).sort(),
+				mixedAttrs: attrNames(mixed),
+				mixedClicks,
+				mixedSrcdoc: mixed.hasAttribute("srcdoc"),
+				mixedFormaction: mixed.hasAttribute("formaction"),
+				mixedHref: mixed.hasAttribute("href"),
+				mixedXlink: mixed.hasAttribute("xlink:href"),
+				dangerSvgGlyphAttrs: attrNames(dangerSVG),
+				hrefSafeValue: safeLink.getAttribute("href") || "",
 				node: describe(node),
 				img: { ...describe(img), clicks: imgClicks },
 				injected: { ...describe(injected), injectedRan: window.__injected !== 0, clicks: 0 },
@@ -546,6 +625,17 @@ func TestRedesignUI(t *testing.T) {
 		}
 		if got.ExplicitNow != "当前" || got.PanelRawNow != "Now" {
 			t.Errorf("explicit/raw translation = %q/%q, want 当前/Now", got.ExplicitNow, got.PanelRawNow)
+		}
+		if len(got.MixedAttrs) != 0 || got.MixedClicks != 101 || got.MixedSrcdoc ||
+			got.MixedFormaction || got.MixedHref || got.MixedXlink {
+			t.Errorf("mixed-case event/dangerous attrs = attrs %v clicks %d srcdoc %t formaction %t href %t xlink %t",
+				got.MixedAttrs, got.MixedClicks, got.MixedSrcdoc, got.MixedFormaction, got.MixedHref, got.MixedXlink)
+		}
+		if len(got.DangerSVGGlyphAttrs) != 0 {
+			t.Errorf("mixed-case SVG dangerous attrs = %v, want none", got.DangerSVGGlyphAttrs)
+		}
+		if got.HrefSafeValue != "https://example.com/a" {
+			t.Errorf("safe href = %q", got.HrefSafeValue)
 		}
 	})
 
@@ -730,6 +820,10 @@ func TestRedesignUI(t *testing.T) {
 				compactBig: ui.compact(7300000000),
 				compactZh: ui.compact(7290000000),
 				compactSmall: ui.compact(999),
+				compact999: ui.compact(999),
+				compact1000: ui.compact(1000),
+				compact1250: ui.compact(1250),
+				compact9999: ui.compact(9999),
 				pluralOne: ui.plural(1, "unit", "units"),
 				pluralMany: ui.plural(3, "unit", "units"),
 				durSeconds: ui.dur(45),
@@ -761,6 +855,7 @@ func TestRedesignUI(t *testing.T) {
 
 		wantEn := redesignUIFormatCase{
 			Num: "1,234,567", NumInvalid: "—", CompactBig: "7.3B", CompactZh: "7.3B", CompactSmall: "999",
+			Compact999: "999", Compact1000: "1.0K", Compact1250: "1.3K", Compact9999: "10.0K",
 			PluralOne: "1 unit", PluralMany: "3 units",
 			DurSeconds: "45s", DurMinutes: "18m", DurHourMin: "1h 20m", DurDays: "3d 4h",
 			LocalDate: "Dec 23", LocalInvalid: "—",
@@ -775,6 +870,7 @@ func TestRedesignUI(t *testing.T) {
 		}
 		wantZh := redesignUIFormatCase{
 			Num: "1,234,567", NumInvalid: "—", CompactBig: "73.0 亿", CompactZh: "72.9 亿", CompactSmall: "999",
+			Compact999: "999", Compact1000: "1,000", Compact1250: "1,250", Compact9999: "9,999",
 			PluralOne: "1 个单元", PluralMany: "3 个单元",
 			DurSeconds: "45 秒", DurMinutes: "18 分钟", DurHourMin: "1 小时 20 分", DurDays: "3 天 4 小时",
 			LocalDate: "12月23日", LocalInvalid: "—",
@@ -1055,6 +1151,7 @@ func TestRedesignUI(t *testing.T) {
 				renderKey: details.dataset.renderKey || "",
 				summaryCls: summary.className,
 				summaryLabel: summary.getAttribute("aria-label") || "",
+				summaryFocus: summary.getAttribute("data-focus-key") || "",
 				summaryText: summary.textContent || "",
 				hasIcon: Boolean(icon),
 				iconHidden: icon ? icon.getAttribute("aria-hidden") || "" : "",
@@ -1111,6 +1208,7 @@ func TestRedesignUI(t *testing.T) {
 		init := got.Init
 		if init.Tag != "details" || init.Cls != "disclosure" || init.StateKey != "d1" ||
 			init.RenderKey != "disclosure:d1" || init.SummaryCls != "disclosure-toggle extra" ||
+			init.SummaryFocus != "disclosure:d1" ||
 			init.SummaryLabel != "Summary text More info" || !strings.Contains(init.SummaryText, "Summary text") ||
 			!init.HasIcon || init.IconHidden != "true" || init.BodyText != "" || init.Open || init.Calls != 0 {
 			t.Errorf("disclosure initial = %+v", init)
@@ -1130,6 +1228,61 @@ func TestRedesignUI(t *testing.T) {
 		}
 		if got.StaticInfo.Open || got.StaticInfo.BodyText != "Static body" {
 			t.Errorf("disclosure static body = %+v", got.StaticInfo)
+		}
+	})
+
+	t.Run("disclosure summary focus across rebuilds", func(t *testing.T) {
+		got := homepageEval[redesignUIDisclosureFocusResult](t, ctx, `(async () => {
+			const ui = await import("/shared/ui.js");
+			const patch = await import("/redesign/patch.js");
+			const store = patch.createUiStore();
+			const root = document.createElement("div");
+			document.body.appendChild(root);
+			const renderer = patch.createRenderer({ root: root, document: document, window: window });
+			const view = {
+				key: "focus",
+				blocks(model) {
+					return [{
+						key: "main",
+						signature: patch.stableSignature({ variant: model.variant, label: model.label }),
+						build: () => ui.h(model.variant === 1 ? "section" : "article", { class: "focus-block" },
+							ui.disclosure(store, "focus-demo", model.label, () => ui.h("p", null, "Body"), { label: "More" }),
+						),
+					}];
+				},
+			};
+			const first = renderer.render(view, { variant: 1, label: "First summary" }, { ui: store, locale: "en" });
+			const oldDetails = root.querySelector('details[data-state-key="focus-demo"]');
+			const oldSummary = oldDetails.querySelector("summary");
+			oldSummary.focus();
+			const beforeFocus = {
+				key: document.activeElement?.getAttribute("data-focus-key") || "",
+				connected: root.contains(document.activeElement),
+			};
+			const second = renderer.render(view, { variant: 2, label: "Second summary" }, { ui: store, locale: "en" });
+			const newDetails = root.querySelector('details[data-state-key="focus-demo"]');
+			const newSummary = newDetails.querySelector("summary");
+			const after = {
+				key: document.activeElement?.getAttribute("data-focus-key") || "",
+				connected: root.contains(document.activeElement),
+				rebuilt: newDetails !== oldDetails,
+				summaryRebuilt: newSummary !== oldSummary,
+				summaryKey: newSummary.getAttribute("data-focus-key") || "",
+				text: newSummary.textContent || "",
+			};
+			root.remove();
+			return { firstOk: first.ok, secondOk: second.ok, beforeFocus, after };
+		})()`)
+		if !got.FirstOK || !got.SecondOK {
+			t.Fatalf("disclosure focus render failed: %+v", got)
+		}
+		if got.BeforeFocus.Key != "disclosure:focus-demo" || !got.BeforeFocus.Connected {
+			t.Errorf("initial disclosure focus = %+v", got.BeforeFocus)
+		}
+		if !got.After.Rebuilt || !got.After.SummaryRebuilt || got.After.SummaryKey != "disclosure:focus-demo" ||
+			got.After.Key != "disclosure:focus-demo" || !got.After.Connected ||
+			!strings.Contains(got.After.Text, "Second summary") {
+			t.Errorf("disclosure focus after rebuild = %+v", got.After)
 		}
 	})
 
@@ -1243,8 +1396,6 @@ func TestRedesignUI(t *testing.T) {
 				zhAfterClick,
 				hugeEn,
 				hugeZh,
-				sigInitial,
-				sigAfter,
 				otherKey,
 				initialRenderCount,
 			};
@@ -1280,8 +1431,8 @@ func TestRedesignUI(t *testing.T) {
 		if len(got.Exhausted.Rows) != 2 || got.Exhausted.HasButton || got.Exhausted.Store != 0 {
 			t.Errorf("pager exhausted = %+v", got.Exhausted)
 		}
-		if got.SigInitial == got.SigAfter || got.OtherKey != 0 {
-			t.Errorf("pager signature/other key = initial %q after %q other %d", got.SigInitial, got.SigAfter, got.OtherKey)
+		if got.OtherKey != 0 {
+			t.Errorf("pager wrote unrelated key = %d, want 0", got.OtherKey)
 		}
 		if got.ZhBefore.Store != 5 || !got.ZhBefore.HasButton || len(got.ZhBefore.Rows) != 5 {
 			t.Errorf("pager zh before = %+v", got.ZhBefore)
@@ -1302,6 +1453,81 @@ func TestRedesignUI(t *testing.T) {
 		}
 	})
 
+	t.Run("pager state enters block signature", func(t *testing.T) {
+		got := homepageEval[redesignUIPagerSignatureResult](t, ctx, `(async () => {
+			const ui = await import("/shared/ui.js");
+			const patch = await import("/redesign/patch.js");
+			const i18n = await import("/shared/i18n.js");
+			i18n.setLocale("en");
+			const store = patch.createUiStore();
+			const root = document.createElement("div");
+			document.body.appendChild(root);
+			const renderer = patch.createRenderer({ root: root, document: document, window: window });
+			const items = Array.from({ length: 7 }, (_, index) => ({ id: String(index + 1), label: "Row " + (index + 1) }));
+			let builds = 0;
+			const render = (item) => ui.h("div", { class: "row", data: { id: item.id } }, item.label);
+			const view = {
+				key: "pager-sig",
+				blocks() {
+					return [{
+						key: "list",
+						signature: patch.stableSignature({
+							shown: store.get("pager:list", 0),
+							locale: i18n.locale(),
+							count: items.length,
+						}),
+						build: () => {
+							builds += 1;
+							return ui.pager(store, "list", items, render, 2, 3);
+						},
+					}];
+				},
+			};
+			const renderNow = () => renderer.render(view, {}, { ui: store, locale: i18n.locale() });
+			renderNow();
+			const initial = { rows: root.querySelectorAll(".row").length, builds };
+			renderNow();
+			const unchanged = { rows: root.querySelectorAll(".row").length, builds };
+			store.set("pager:list", 5);
+			renderNow();
+			const grown = { rows: root.querySelectorAll(".row").length, builds };
+			store.set("pager:list", 7);
+			renderNow();
+			const full = {
+				rows: root.querySelectorAll(".row").length,
+				builds,
+				hasButton: Boolean(root.querySelector(".pager-more")),
+			};
+			store.set("pager:list", 2);
+			renderNow();
+			i18n.setLocale("zh");
+			renderNow();
+			const zh = {
+				rows: root.querySelectorAll(".row").length,
+				builds,
+				spans: Array.from(root.querySelectorAll(".pager-more span")).map((span) => span.textContent || ""),
+			};
+			root.remove();
+			return { initial, unchanged, grown, full, zh };
+		})()`)
+		if got.Initial.Rows != 2 || got.Initial.Builds != 1 {
+			t.Errorf("pager signature initial = %+v", got.Initial)
+		}
+		if got.Unchanged.Rows != 2 || got.Unchanged.Builds != 1 {
+			t.Errorf("unchanged pager signature rebuilt: %+v", got.Unchanged)
+		}
+		if got.Grown.Rows != 5 || got.Grown.Builds != 2 {
+			t.Errorf("pager state did not enter signature: %+v", got.Grown)
+		}
+		if got.Full.Rows != 7 || got.Full.Builds != 3 || got.Full.HasButton {
+			t.Errorf("pager full state = %+v", got.Full)
+		}
+		if got.Zh.Rows != 2 || got.Zh.Builds != 5 ||
+			!slices.Equal(got.Zh.Spans, []string{"再显示 3 项", "还有 5 项没有显示"}) {
+			t.Errorf("pager locale signature change = %+v", got.Zh)
+		}
+	})
+
 	t.Run("missing keys and page cleanliness", func(t *testing.T) {
 		missing := homepageEval[[]string](t, ctx, `(async () => {
 			const i18n = await import("/shared/i18n.js");
@@ -1314,48 +1540,206 @@ func TestRedesignUI(t *testing.T) {
 	})
 }
 
+type redesignHeaderLayoutResult struct {
+	DocumentOverflow bool               `json:"documentOverflow"`
+	HeaderOverflow   bool               `json:"headerOverflow"`
+	TopbarWrap       string             `json:"topbarWrap"`
+	CenterSpread     float64            `json:"centerSpread"`
+	HeaderHeight     float64            `json:"headerHeight"`
+	FocusIssues      []string           `json:"focusIssues"`
+	LinkCount        int                `json:"linkCount"`
+	Metrics          map[string]float64 `json:"metrics"`
+	SelectOverflow   bool               `json:"selectOverflow"`
+	SelectFocusIssue string             `json:"selectFocusIssue"`
+}
+
+// TestRedesignUIHeaderLayout checks the shell header across the required
+// widths: no page/header overflow, visible focus outlines and a single line
+// from 820px up.
+func TestRedesignUIHeaderLayout(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignModulePage(t, "UTC")
+	for _, width := range []int{360, 400, 820, 1100, 1440} {
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
+			t.Fatalf("setting viewport %d: %v", width, err)
+		}
+		got := homepageEval[redesignHeaderLayoutResult](t, ctx, `(() => {
+			const header = document.querySelector("header.topbar");
+			const projects = document.getElementById("projects");
+			const originalNodes = Array.from(projects.childNodes);
+			const added = [];
+			for (const name of ["example/alpha-service", "example/beta-service", "example/gamma-service"]) {
+				const link = document.createElement("a");
+				link.className = "nav-link";
+				link.textContent = name;
+				link.setAttribute("href", "./");
+				link.setAttribute("data-focus-key", "project:" + name);
+				projects.appendChild(link);
+				added.push(link);
+			}
+			const documentOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+			const headerOverflow = header.scrollWidth > header.clientWidth + 1;
+			const focusables = Array.from(document.querySelectorAll("#projects .nav-link, #views .nav-link"));
+			const focusIssues = [];
+			for (const element of focusables) {
+				const key = element.getAttribute("data-focus-key") || element.textContent || "";
+				const rect = element.getBoundingClientRect();
+				if (rect.width <= 0 || rect.height <= 0 ||
+					rect.left < 4 || rect.right > window.innerWidth - 4 ||
+					rect.top < 4 || rect.bottom > window.innerHeight - 4) {
+					focusIssues.push("rect:" + key + ":" + JSON.stringify([
+						rect.left, rect.top, rect.right, rect.bottom,
+					]));
+				}
+				let ancestor = element.parentElement;
+				while (ancestor && ancestor !== document.documentElement) {
+					const style = getComputedStyle(ancestor);
+					const clipping = ["hidden", "auto", "scroll", "clip"];
+					if (clipping.includes(style.overflowX) || clipping.includes(style.overflowY)) {
+						focusIssues.push("clip:" + key + ":" + (ancestor.className || ancestor.tagName));
+						break;
+					}
+					ancestor = ancestor.parentElement;
+				}
+			}
+			const style = getComputedStyle(header);
+			const visibleChildren = Array.from(header.children).filter((child) => child.offsetParent !== null);
+			const centers = visibleChildren.map((child) => {
+				const rect = child.getBoundingClientRect();
+				return rect.top + rect.height / 2;
+			});
+			const spread = centers.length > 0 ? Math.max(0, Math.max(...centers) - Math.min(...centers)) : 0;
+			const metrics = {
+				innerWidth: window.innerWidth,
+				docScroll: document.documentElement.scrollWidth,
+				headerClient: header.clientWidth,
+				headerScroll: header.scrollWidth,
+				brand: header.querySelector(".brand").getBoundingClientRect().width,
+				projects: projects.getBoundingClientRect().width,
+				views: document.getElementById("views").getBoundingClientRect().width,
+				tools: header.querySelector(".topbar-tools").getBoundingClientRect().width,
+				status: document.getElementById("status").getBoundingClientRect().width,
+				statusText: (document.getElementById("status").textContent || "").length,
+				statusTime: document.getElementById("status-time").getBoundingClientRect().width,
+				refresh: document.querySelector(".refresh-controls").getBoundingClientRect().width,
+				language: document.getElementById("language").getBoundingClientRect().width,
+			};
+			for (const link of added) link.remove();
+			const select = document.createElement("select");
+			select.className = "project-select";
+			select.setAttribute("aria-label", "Project");
+			select.setAttribute("data-focus-key", "project-select");
+			for (const label of ["All projects (5)", "example/alpha-service", "example/beta-service", "example/gamma-service", "example/delta-service", "example/epsilon-service"]) {
+				const option = document.createElement("option");
+				option.textContent = label;
+				option.value = label === "All projects (5)" ? "" : label;
+				select.appendChild(option);
+			}
+			projects.replaceChildren(select);
+			const selectOverflow = document.documentElement.scrollWidth > window.innerWidth + 1 ||
+				header.scrollWidth > header.clientWidth + 1;
+			const selectRect = select.getBoundingClientRect();
+			let selectFocusIssue = "";
+			if (selectRect.width <= 0 || selectRect.left < 4 || selectRect.right > window.innerWidth - 4) {
+				selectFocusIssue = "rect:" + JSON.stringify([selectRect.left, selectRect.right]);
+			}
+			let selectAncestor = select.parentElement;
+			while (selectAncestor && selectAncestor !== document.documentElement) {
+				const ancestorStyle = getComputedStyle(selectAncestor);
+				const clipping = ["hidden", "auto", "scroll", "clip"];
+				if (clipping.includes(ancestorStyle.overflowX) || clipping.includes(ancestorStyle.overflowY)) {
+					selectFocusIssue = "clip:" + (selectAncestor.className || selectAncestor.tagName);
+					break;
+				}
+				selectAncestor = selectAncestor.parentElement;
+			}
+			projects.replaceChildren(...originalNodes);
+			return {
+				documentOverflow,
+				headerOverflow,
+				topbarWrap: style.flexWrap,
+				centerSpread: spread,
+				headerHeight: header.getBoundingClientRect().height,
+				focusIssues,
+				linkCount: focusables.length,
+				metrics,
+				selectOverflow,
+				selectFocusIssue,
+			};
+		})()`)
+		if got.DocumentOverflow || got.HeaderOverflow {
+			t.Errorf("width %d overflow: document %t header %t metrics %v", width, got.DocumentOverflow, got.HeaderOverflow, got.Metrics)
+		}
+		if len(got.FocusIssues) != 0 {
+			t.Errorf("width %d focus outline clipping/offset issues: %v", width, got.FocusIssues)
+		}
+		if got.LinkCount != 9 {
+			t.Errorf("width %d focusable header links = %d, want 9", width, got.LinkCount)
+		}
+		if got.SelectOverflow || got.SelectFocusIssue != "" {
+			t.Errorf("width %d project select overflow %t issue %q", width, got.SelectOverflow, got.SelectFocusIssue)
+		}
+		if width >= 820 {
+			if got.TopbarWrap != "nowrap" || got.CenterSpread > 8 || got.HeaderHeight > 64 {
+				t.Errorf("width %d topbar = wrap %q spread %.1f height %.1f, want single line",
+					width, got.TopbarWrap, got.CenterSpread, got.HeaderHeight)
+			}
+		} else if got.TopbarWrap != "wrap" {
+			t.Errorf("width %d topbar wrap = %q, want wrap at narrow widths", width, got.TopbarWrap)
+		}
+	}
+}
+
 // ---- chart adapter ---------------------------------------------------------
 
 type redesignChartLineResult struct {
-	Exports         []string          `json:"exports"`
-	LineSame        bool              `json:"lineSame"`
-	ColumnsSame     bool              `json:"columnsSame"`
-	CompareSame     bool              `json:"compareSame"`
-	RankSame        bool              `json:"rankSame"`
-	TableSame       bool              `json:"tableSame"`
-	FormatterSame   bool              `json:"formatterSame"`
-	FormatSamples   map[string]string `json:"formatSamples"`
-	PointCount      int               `json:"pointCount"`
-	PlotTabindex    string            `json:"plotTabindex"`
-	PlotFocusKey    string            `json:"plotFocusKey"`
-	PlotRole        string            `json:"plotRole"`
-	PlotLabel       string            `json:"plotLabel"`
-	ReadoutRole     string            `json:"readoutRole"`
-	ReadoutLive     string            `json:"readoutLive"`
-	ReadoutAtomic   string            `json:"readoutAtomic"`
-	ReadoutClass    string            `json:"readoutClass"`
-	ReadoutText     string            `json:"readoutText"`
-	ReadoutPosition string            `json:"readoutPosition"`
-	DetailsOpen     bool              `json:"detailsOpen"`
-	DetailsKey      string            `json:"detailsKey"`
-	SummaryFocus    string            `json:"summaryFocus"`
-	SummaryText     string            `json:"summaryText"`
-	TableHeaders    []string          `json:"tableHeaders"`
-	TableRows       int               `json:"tableRows"`
-	FigCaption      string            `json:"figCaption"`
-	SparkTag        string            `json:"sparkTag"`
-	SparkClass      string            `json:"sparkClass"`
-	SparkRole       string            `json:"sparkRole"`
-	SparkLabel      string            `json:"sparkLabel"`
-	SparkLines      int               `json:"sparkLines"`
-	SparkCircles    int               `json:"sparkCircles"`
-	SparkEmptyKids  int               `json:"sparkEmptyKids"`
-	ZhSummary       string            `json:"zhSummary"`
-	ZhCaption       string            `json:"zhCaption"`
-	ZhOpen          bool              `json:"zhOpen"`
-	ZhKey           string            `json:"zhKey"`
-	ZhFocus         string            `json:"zhFocus"`
-	ZhMissing       []string          `json:"zhMissing"`
+	Exports          []string          `json:"exports"`
+	LineSame         bool              `json:"lineSame"`
+	ColumnsSame      bool              `json:"columnsSame"`
+	CompareSame      bool              `json:"compareSame"`
+	RankSame         bool              `json:"rankSame"`
+	TableSame        bool              `json:"tableSame"`
+	FormatterSame    bool              `json:"formatterSame"`
+	FormatSamples    map[string]string `json:"formatSamples"`
+	PointCount       int               `json:"pointCount"`
+	PlotTabindex     string            `json:"plotTabindex"`
+	PlotFocusKey     string            `json:"plotFocusKey"`
+	PlotRole         string            `json:"plotRole"`
+	PlotLabel        string            `json:"plotLabel"`
+	ReadoutRole      string            `json:"readoutRole"`
+	ReadoutLive      string            `json:"readoutLive"`
+	ReadoutAtomic    string            `json:"readoutAtomic"`
+	ReadoutClass     string            `json:"readoutClass"`
+	ReadoutText      string            `json:"readoutText"`
+	ReadoutPosition  string            `json:"readoutPosition"`
+	DetailsOpen      bool              `json:"detailsOpen"`
+	DetailsKey       string            `json:"detailsKey"`
+	SummaryFocus     string            `json:"summaryFocus"`
+	SummaryText      string            `json:"summaryText"`
+	SummaryAria      string            `json:"summaryAria"`
+	TableAria        string            `json:"tableAria"`
+	MultiAriaEn      []string          `json:"multiAriaEn"`
+	MultiAriaZh      []string          `json:"multiAriaZh"`
+	TableHeaders     []string          `json:"tableHeaders"`
+	TableRows        int               `json:"tableRows"`
+	FigCaption       string            `json:"figCaption"`
+	SparkTag         string            `json:"sparkTag"`
+	SparkClass       string            `json:"sparkClass"`
+	SparkRole        string            `json:"sparkRole"`
+	SparkLabel       string            `json:"sparkLabel"`
+	SparkLines       int               `json:"sparkLines"`
+	SparkCircles     int               `json:"sparkCircles"`
+	SparkEmptyKids   int               `json:"sparkEmptyKids"`
+	SparkPlainRole   bool              `json:"sparkPlainRole"`
+	SparkPlainLabel  bool              `json:"sparkPlainLabel"`
+	SparkPlainHidden string            `json:"sparkPlainHidden"`
+	ZhSummary        string            `json:"zhSummary"`
+	ZhSummaryAria    string            `json:"zhSummaryAria"`
+	ZhCaption        string            `json:"zhCaption"`
+	ZhOpen           bool              `json:"zhOpen"`
+	ZhKey            string            `json:"zhKey"`
+	ZhFocus          string            `json:"zhFocus"`
+	ZhMissing        []string          `json:"zhMissing"`
 }
 
 type redesignChartInteractionResult struct {
@@ -1372,6 +1756,8 @@ type redesignChartInteractionResult struct {
 	AfterHover         redesignChartActive `json:"afterHover"`
 	AfterHoverOut      redesignChartActive `json:"afterHoverOut"`
 	AfterFocus         redesignChartActive `json:"afterFocus"`
+	BeforeSummaryFocus redesignChartActive `json:"beforeSummaryFocus"`
+	AfterSummaryFocus  redesignChartActive `json:"afterSummaryFocus"`
 	AfterBlur          redesignChartActive `json:"afterBlur"`
 	ColumnRight        redesignChartActive `json:"columnRight"`
 	ColumnEnd          redesignChartActive `json:"columnEnd"`
@@ -1390,6 +1776,23 @@ type redesignChartInteractionResult struct {
 	TipHiddenAfter     bool                `json:"tipHiddenAfter"`
 	TableSummaryOnKey  bool                `json:"tableSummaryOnKey"`
 	DetailsRows        []string            `json:"detailsRows"`
+}
+
+type redesignChartNormalizedResult struct {
+	DailyRows        []string `json:"dailyRows"`
+	ColumnsRows      []string `json:"columnsRows"`
+	DailyPoints      []string `json:"dailyPoints"`
+	ColumnPoints     []string `json:"columnPoints"`
+	DailyLatest      string   `json:"dailyLatest"`
+	DailyInputSame   bool     `json:"dailyInputSame"`
+	CompareRows      []string `json:"compareRows"`
+	CompareLabels    []string `json:"compareLabels"`
+	CompareValues    []string `json:"compareValues"`
+	CompareInputSame bool     `json:"compareInputSame"`
+	RankRows         []string `json:"rankRows"`
+	RankLabels       []string `json:"rankLabels"`
+	RankValues       []string `json:"rankValues"`
+	RankInputSame    bool     `json:"rankInputSame"`
 }
 
 type redesignChartActive struct {
@@ -1443,6 +1846,13 @@ func TestRedesignCharts(t *testing.T) {
 			const style = getComputedStyle(readout);
 			const spark = charts.sparkline([3, null, 5, 7], "Now");
 			const sparkEmpty = charts.sparkline([], "Empty");
+			const sparkPlain = charts.sparkline([1, 2, 3]);
+			const multiEn = [
+				charts.dailyLine({ title: "Units", points, key: "chart:multi-a" }),
+				charts.dailyLine({ title: "Tokens", points, key: "chart:multi-b" }),
+				charts.dailyLine({ title: "", points, key: "chart:multi-c" }),
+				charts.dailyLine({ title: "", points, key: "chart:multi-d" }),
+			].map((figure) => figure.querySelector("details summary").getAttribute("aria-label") || "");
 			const labels = {
 				zip: charts.formatCompactCount(1500000),
 				exact: charts.formatExactCount(1200),
@@ -1451,13 +1861,23 @@ func TestRedesignCharts(t *testing.T) {
 			i18n.setLocale("zh");
 			const zhTable = charts.dataTable(["Date", "Value"], rows, "", "chart:zh");
 			const zhSummary = zhTable.querySelector("summary");
+			const multiZh = [
+				charts.dailyLine({ title: "Units", points, key: "chart:multi-a" }),
+				charts.dailyLine({ title: "Tokens", points, key: "chart:multi-b" }),
+				charts.dailyLine({ title: "", points, key: "chart:multi-c" }),
+				charts.dailyLine({ title: "", points, key: "chart:multi-d" }),
+			].map((figure) => figure.querySelector("details summary").getAttribute("aria-label") || "");
 			return {
 				exports: Object.keys(charts).sort(),
 				lineSame: lineSvg.outerHTML === directLine.outerHTML,
 				columnsSame: colsSvg.outerHTML === directCols.outerHTML,
 				compareSame: compare.querySelector(".comparison-bars").outerHTML === directCompare.outerHTML,
 				rankSame: rank.querySelector(".ranking-bars").outerHTML === directRank.outerHTML,
-				tableSame: table.outerHTML === directTable.outerHTML,
+				tableSame: (() => {
+					const copy = table.cloneNode(true);
+					copy.querySelector("summary").removeAttribute("aria-label");
+					return copy.outerHTML === directTable.outerHTML;
+				})(),
 				formatterSame: charts.formatCompactCount === trend.formatCompactCount &&
 					charts.formatExactCount === trend.formatExactCount &&
 					charts.formatShare === trend.formatShare,
@@ -1477,6 +1897,9 @@ func TestRedesignCharts(t *testing.T) {
 				detailsKey: details.dataset.key || "",
 				summaryFocus: summary.getAttribute("data-focus-key") || "",
 				summaryText: summary.textContent || "",
+				summaryAria: summary.getAttribute("aria-label") || "",
+				tableAria: table.querySelector("summary").getAttribute("aria-label") || "",
+				multiAriaEn: multiEn,
 				tableHeaders: Array.from(details.querySelectorAll("thead th")).map((th) => th.textContent || ""),
 				tableRows: details.querySelectorAll("tbody tr").length,
 				figCaption: line.querySelector("figcaption")?.textContent || "",
@@ -1487,7 +1910,12 @@ func TestRedesignCharts(t *testing.T) {
 				sparkLines: spark.querySelectorAll(".spark-line").length,
 				sparkCircles: spark.querySelectorAll(".spark-end").length,
 				sparkEmptyKids: sparkEmpty.children.length,
+				sparkPlainRole: sparkPlain.hasAttribute("role"),
+				sparkPlainLabel: sparkPlain.hasAttribute("aria-label"),
+				sparkPlainHidden: sparkPlain.getAttribute("aria-hidden") || "",
 				zhSummary: zhSummary.textContent || "",
+				zhSummaryAria: zhSummary.getAttribute("aria-label") || "",
+				multiAriaZh: multiZh,
 				zhCaption: zhTable.querySelector("caption")?.textContent || "",
 				zhOpen: zhTable.open,
 				zhKey: zhTable.dataset.key || "",
@@ -1525,7 +1953,8 @@ func TestRedesignCharts(t *testing.T) {
 				got.ReadoutText, got.ReadoutPosition)
 		}
 		if got.DetailsOpen || got.DetailsKey != "chart:line" || got.SummaryFocus != "chart:line" ||
-			got.SummaryText != "Data table" ||
+			got.SummaryText != "Data table" || got.SummaryAria != "Data table: Units (chart:line)" ||
+			got.TableAria != "Data table: Caption (chart:key)" ||
 			!slices.Equal(got.TableHeaders, []string{"Date", "units"}) || got.TableRows != 3 ||
 			!strings.Contains(got.FigCaption, "Units") || !strings.Contains(got.FigCaption, "30 u") {
 			t.Errorf("chart table/caption = open %t key %q focus %q summary %q headers %v rows %d caption %q",
@@ -1537,9 +1966,157 @@ func TestRedesignCharts(t *testing.T) {
 			t.Errorf("sparkline = %+v", got)
 		}
 		if got.ZhSummary != "数据表" || got.ZhCaption != "数据表" || got.ZhOpen ||
-			got.ZhKey != "chart:zh" || got.ZhFocus != "chart:zh" || len(got.ZhMissing) != 0 {
-			t.Errorf("zh data table = summary %q caption %q open %t key %q focus %q missing %v",
-				got.ZhSummary, got.ZhCaption, got.ZhOpen, got.ZhKey, got.ZhFocus, got.ZhMissing)
+			got.ZhKey != "chart:zh" || got.ZhFocus != "chart:zh" || len(got.ZhMissing) != 0 ||
+			got.ZhSummaryAria != "数据表: chart:zh" {
+			t.Errorf("zh data table = summary %q aria %q caption %q open %t key %q focus %q missing %v",
+				got.ZhSummary, got.ZhSummaryAria, got.ZhCaption, got.ZhOpen, got.ZhKey, got.ZhFocus, got.ZhMissing)
+		}
+		if !slices.Equal(got.MultiAriaEn, []string{
+			"Data table: Units (chart:multi-a)",
+			"Data table: Tokens (chart:multi-b)",
+			"Data table: chart:multi-c",
+			"Data table: chart:multi-d",
+		}) || !slices.Equal(got.MultiAriaZh, []string{
+			"数据表: Units (chart:multi-a)",
+			"数据表: Tokens (chart:multi-b)",
+			"数据表: chart:multi-c",
+			"数据表: chart:multi-d",
+		}) {
+			t.Errorf("multi-chart table names en = %v zh = %v", got.MultiAriaEn, got.MultiAriaZh)
+		}
+		if got.SparkPlainRole || got.SparkPlainLabel || got.SparkPlainHidden != "true" {
+			t.Errorf("unlabeled sparkline = role %t label %t aria-hidden %q, want hidden decorative",
+				got.SparkPlainRole, got.SparkPlainLabel, got.SparkPlainHidden)
+		}
+	})
+
+	t.Run("normalized chart data", func(t *testing.T) {
+		got := homepageEval[redesignChartNormalizedResult](t, ctx, `(async () => {
+			const charts = await import("/shared/charts.js");
+			const i18n = await import("/shared/i18n.js");
+			i18n.setLocale("en");
+			const fmt = (value) => String(value) + " u";
+			const rowsOf = (figure) => Array.from(figure.querySelectorAll("details.trend-details tbody tr"))
+				.map((row) => Array.from(row.children).map((cell) => cell.textContent || "").join("|"));
+			const pointDates = (figure) => Array.from(figure.querySelectorAll("[data-point]"))
+				.map((point) => point.getAttribute("data-date") || "");
+			const barLabels = (figure) => Array.from(figure.querySelectorAll(".bar-label"))
+				.map((node) => node.textContent || "");
+			const barValues = (figure) => Array.from(figure.querySelectorAll(".bar-value"))
+				.map((node) => node.textContent || "");
+			const dailyInput = [
+				{ date: "2026-12-23", value: 30 },
+				{ date: "2026-12-21", value: 10 },
+				{ date: "2026-02-30", value: 99 },
+				{ date: "bad", value: 77 },
+				null,
+				{ date: "2026-12-22", value: -5 },
+				{ date: "2026-12-24", value: null },
+				{ date: "2026-12-25", value: "12" },
+			];
+			const dailyBefore = JSON.stringify(dailyInput);
+			const line = charts.dailyLine({ title: "Units", unit: "units", points: dailyInput, format: fmt, key: "chart:norm-line" });
+			const columns = charts.dailyColumns({ title: "Units", unit: "units", points: dailyInput, format: fmt, key: "chart:norm-cols" });
+			const dailyRows = rowsOf(line);
+			const columnsRows = rowsOf(columns);
+			const dailyPoints = pointDates(line);
+			const columnPoints = pointDates(columns);
+			const dailyLatest = line.querySelector(".chart-latest")?.textContent || "";
+			const dailyInputSame = JSON.stringify(dailyInput) === dailyBefore;
+
+			const compareInput = [
+				{ label: " Queued ", value: 4.4, display: " 4 " },
+				{ label: "", value: 99 },
+				{ label: "Done", value: 2.6 },
+				{ label: "Neg", value: -3 },
+				{ label: "Bad", value: "x" },
+				{ label: "Exact", value: 5.2, exact: " 5 " },
+			];
+			const compareBefore = JSON.stringify(compareInput);
+			const compare = charts.comparisonBars(compareInput, { title: "Stages", unit: "units", key: "chart:norm-cmp" });
+			const compareRows = rowsOf(compare);
+			const compareLabels = barLabels(compare);
+			const compareValues = barValues(compare);
+			const compareInputSame = JSON.stringify(compareInput) === compareBefore;
+
+			const rankInput = [
+				{ label: "Low", value: 2.2 },
+				{ label: "", value: 100 },
+				{ label: "High", value: 10.6 },
+				{ label: "Mid", value: 5, display: " 5x " },
+				{ label: "TieA", value: 5 },
+				{ label: "TieB", value: 5 },
+				{ label: "Neg", value: -4 },
+				{ label: "Bad", value: "nope" },
+			];
+			const rankBefore = JSON.stringify(rankInput);
+			const rank = charts.rankingBars(rankInput, { title: "Classes", unit: "Tokens", key: "chart:norm-rank" });
+			const rankRows = rowsOf(rank);
+			const rankLabels = barLabels(rank);
+			const rankValues = barValues(rank);
+			const rankInputSame = JSON.stringify(rankInput) === rankBefore;
+			return {
+				dailyRows,
+				columnsRows,
+				dailyPoints,
+				columnPoints,
+				dailyLatest,
+				dailyInputSame,
+				compareRows,
+				compareLabels,
+				compareValues,
+				compareInputSame,
+				rankRows,
+				rankLabels,
+				rankValues,
+				rankInputSame,
+			};
+		})()`)
+		wantDailyRows := []string{
+			"2026-12-21|10 u",
+			"2026-12-22|0 u",
+			"2026-12-23|30 u",
+			"2026-12-24|—",
+			"2026-12-25|12 u",
+		}
+		if !slices.Equal(got.DailyRows, wantDailyRows) || !slices.Equal(got.ColumnsRows, wantDailyRows) {
+			t.Errorf("normalized daily rows = %v / %v, want %v", got.DailyRows, got.ColumnsRows, wantDailyRows)
+		}
+		wantDailyPoints := []string{"2026-12-21", "2026-12-22", "2026-12-23", "2026-12-25"}
+		if !slices.Equal(got.DailyPoints, wantDailyPoints) || !slices.Equal(got.ColumnPoints, wantDailyPoints) {
+			t.Errorf("normalized daily points = %v / %v, want %v", got.DailyPoints, got.ColumnPoints, wantDailyPoints)
+		}
+		if !strings.Contains(got.DailyLatest, "12 u") || !strings.Contains(got.DailyLatest, "12-25") {
+			t.Errorf("normalized daily latest = %q, want 12 u at 12-25", got.DailyLatest)
+		}
+		if !got.DailyInputSame {
+			t.Error("daily chart mutated its input")
+		}
+		wantCompareLabels := []string{"Queued", "Done", "Neg", "Bad", "Exact"}
+		wantCompareValues := []string{"4", "3", "0", "0", "5"}
+		wantCompareRows := []string{"Queued|4", "Done|3", "Neg|0", "Bad|0", "Exact|5"}
+		if !slices.Equal(got.CompareLabels, wantCompareLabels) ||
+			!slices.Equal(got.CompareValues, wantCompareValues) ||
+			!slices.Equal(got.CompareRows, wantCompareRows) {
+			t.Errorf("normalized comparison labels/values/rows = %v / %v / %v, want %v / %v / %v",
+				got.CompareLabels, got.CompareValues, got.CompareRows,
+				wantCompareLabels, wantCompareValues, wantCompareRows)
+		}
+		if !got.CompareInputSame {
+			t.Error("comparison chart mutated its input")
+		}
+		wantRankLabels := []string{"High", "Mid", "TieA", "TieB", "Low", "Neg", "Bad"}
+		wantRankValues := []string{"11", "5x", "5", "5", "2", "0", "0"}
+		wantRankRows := []string{"High|11", "Mid|5x", "TieA|5", "TieB|5", "Low|2", "Neg|0", "Bad|0"}
+		if !slices.Equal(got.RankLabels, wantRankLabels) ||
+			!slices.Equal(got.RankValues, wantRankValues) ||
+			!slices.Equal(got.RankRows, wantRankRows) {
+			t.Errorf("normalized ranking labels/values/rows = %v / %v / %v, want %v / %v / %v",
+				got.RankLabels, got.RankValues, got.RankRows,
+				wantRankLabels, wantRankValues, wantRankRows)
+		}
+		if !got.RankInputSame {
+			t.Error("ranking chart mutated its input")
 		}
 	})
 
@@ -1609,6 +2186,12 @@ func TestRedesignCharts(t *testing.T) {
 			const afterHoverOut = activeInfo(line);
 			linePoints[0].focus();
 			const afterFocus = activeInfo(line);
+			const tableSummary = line.querySelector("details.trend-details summary");
+			linePlot.focus();
+			press(linePlot, "ArrowRight");
+			const beforeSummaryFocus = activeInfo(line);
+			tableSummary.focus();
+			const afterSummaryFocus = activeInfo(line);
 			document.querySelector(".skip-link").focus();
 			const afterBlur = activeInfo(line);
 
@@ -1669,6 +2252,8 @@ func TestRedesignCharts(t *testing.T) {
 				afterHover,
 				afterHoverOut,
 				afterFocus,
+				beforeSummaryFocus,
+				afterSummaryFocus,
 				afterBlur,
 				columnRight,
 				columnEnd,
@@ -1725,6 +2310,8 @@ func TestRedesignCharts(t *testing.T) {
 		checkActive("hover", got.AfterHover, 1, true)
 		checkActive("hover out", got.AfterHoverOut, -1, false)
 		checkActive("focus point", got.AfterFocus, 0, true)
+		checkActive("plot key before summary", got.BeforeSummaryFocus, 1, true)
+		checkActive("focus moved to table summary", got.AfterSummaryFocus, -1, false)
 		checkActive("blur", got.AfterBlur, -1, false)
 		if !got.Right1Prevented || !got.Right2Prevented || !got.EscapePrevented {
 			t.Errorf("keydown default prevented = %t/%t/%t, want true",

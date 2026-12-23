@@ -9,8 +9,9 @@
   align-items: center;
   gap: 16px;
   min-width: 0;
-  min-height: 52px;
-  padding: 0 24px;
+  max-width: 100%;
+  min-height: 56px;
+  padding: 2px 24px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
@@ -30,11 +31,11 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
-  overflow: hidden;
 }
 
 .projects .nav-link {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 22ch;
   overflow: hidden;
   padding: 3px 10px;
@@ -57,6 +58,8 @@
 }
 
 .project-select {
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 240px;
   min-height: 30px;
   padding: 2px 8px;
@@ -70,6 +73,8 @@
 }
 
 .project-only {
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 22ch;
   overflow: hidden;
   padding: 3px 10px;
@@ -92,7 +97,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 52px;
+  min-height: 44px;
   padding: 0 10px;
   border-bottom: 2px solid transparent;
   border-top: 2px solid transparent;
@@ -132,9 +137,9 @@
 }
 
 .badge[data-tone="critical"] {
-  background: var(--critical);
-  border-color: var(--critical);
-  color: #ffffff;
+  background: var(--critical-ink);
+  border-color: var(--critical-ink);
+  color: var(--surface);
 }
 
 .topbar-tools {
@@ -143,21 +148,23 @@
   align-items: center;
   gap: 8px;
   margin-left: auto;
-  min-width: 0;
 }
 
 .status-line {
   display: inline-flex;
+  flex: 1 1 auto;
   align-items: center;
   gap: 6px;
   min-width: 0;
 }
 
 .status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  display: inline-block;
+  min-width: 0;
+  overflow: hidden;
   font-size: 13px;
+  text-overflow: ellipsis;
+  vertical-align: middle;
   white-space: nowrap;
 }
 
@@ -185,6 +192,7 @@
 
 .refresh-controls {
   display: inline-flex;
+  flex: none;
   gap: 4px;
 }
 
@@ -259,21 +267,74 @@ main {
 @media (max-width: 1100px) {
   .topbar {
     gap: 8px;
-    padding: 0 12px;
+    padding: 2px 12px;
+  }
+
+  .brand {
+    font-size: 14px;
+  }
+
+  .projects .nav-link,
+  .project-only {
+    padding: 3px 6px;
+    font-size: 12px;
   }
 
   .views .nav-link {
-    padding: 0 8px;
-    font-size: 13px;
+    gap: 4px;
+    padding: 0 6px;
+    font-size: 12px;
+  }
+
+  .status {
+    max-width: 18ch;
+    font-size: 12px;
+  }
+
+  .status-time {
+    display: none;
+  }
+
+  .tool {
+    padding: 0 5px;
+    font-size: 11px;
+  }
+
+  .seg,
+  .language .seg {
+    padding: 2px 5px;
+    font-size: 11px;
   }
 }
 
 @media (max-width: 760px) {
   .topbar {
-    overflow-x: auto;
+    flex-wrap: wrap;
+    gap: 6px;
+    row-gap: 4px;
+    min-height: 0;
+    padding: 6px 12px;
   }
 
-  .brand {
+  .brand,
+  .status-time {
     display: none;
+  }
+
+  .status {
+    max-width: 10ch;
+  }
+
+  .projects {
+    flex: 1 1 0;
+    gap: 2px;
+  }
+
+  .topbar-tools {
+    margin-left: 0;
+  }
+
+  .views .nav-link {
+    padding: 0 5px;
   }
 }
