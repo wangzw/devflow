@@ -5,6 +5,7 @@ import {
   STAGES,
   absTime,
   breakdownText,
+  clockTime,
   disclosure,
   dur,
   empty,
@@ -15,6 +16,7 @@ import {
   pager,
   panel,
   parseTime,
+  pill,
   plural,
   progressBar,
   raw,
@@ -23,7 +25,9 @@ import {
   tag,
   truncate,
 } from "/shared/ui.js";
+import { formatTrainDuration, trainViewStatus } from "/trains.js";
 import { stableSignature } from "../patch.js";
+import { anomalyKindName } from "../model.js";
 import {
   displayContext,
   messageText,
@@ -43,6 +47,26 @@ const QUEUE_INITIAL = 8;
 const QUEUE_STEP = 20;
 const LATER_INITIAL = 20;
 const LATER_STEP = 20;
+const SESSIONS_INITIAL = 6;
+const SESSIONS_STEP = 12;
+const TRAIN_GROUPS_INITIAL = 3;
+const TRAIN_GROUPS_STEP = 5;
+const SEGMENT_HEAD_SINGLE = 3;
+const SEGMENT_HEAD_MULTI = 1;
+const SEGMENT_STEP = 10;
+const LANDINGS_LIMIT = 5;
+const TRAIN_TONE_RANK = { critical: 0, warn: 1, active: 2, idle: 3 };
+const TRAIN_DETAIL_TONES = {
+  paused: "warn",
+  broken: "critical",
+  failed: "critical",
+  running: "active",
+  idle: "idle",
+  unknown: "warn",
+};
+const ANOMALY_GROUPS_SHOWN = 6;
+const ACTIVITY_LIMIT = 12;
+const ACTIVITY_QUESTION_LIMIT = 70;
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -57,6 +81,23 @@ function text(value) {
     return value;
   }
   return value === null || value === undefined ? "" : String(value);
+}
+
+function idText(value) {
+  return value === null || value === undefined ? "" : String(value);
+}
+
+function countValue(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function itemKeyOf(entry) {
+  const value = isObject(entry) ? entry : {};
+  if (typeof value.key === "string" && value.key !== "") {
+    return value.key;
+  }
+  const item = isObject(value.item) ? value.item : {};
+  return `${text(value.project)}:${idText(item.id)}`;
 }
 
 function currentLocale(ctx) {
@@ -1628,6 +1669,1376 @@ function buildQueue(snapshot, model, ctx) {
   return section;
 }
 
+// ---- shared time and disclosure helpers ------------------------------------
+
+function isoTime(ms) {
+  try {
+    return new Date(ms).toISOString();
+  } catch (_) {
+    return "";
+  }
+}
+
+function timeInfo(value, now, fallback) {
+  const ms = typeof value === "number" ? value : parseTime(value);
+  const formatted = absTime(ms);
+  if (!Number.isFinite(ms) || formatted === "") {
+    return { ms: null, text: fallback, title: "", iso: "" };
+  }
+  const reference = Number.isFinite(now) ? now : Date.now();
+  return {
+    ms,
+    text: t("{d} ago", { d: dur((reference - ms) / 1000) }),
+    title: formatted,
+    iso: isoTime(ms),
+  };
+}
+
+function absoluteInfo(value, fallback) {
+  const ms = typeof value === "number" ? value : parseTime(value);
+  const formatted = absTime(ms);
+  if (!Number.isFinite(ms) || formatted === "") {
+    return { ms: null, text: fallback, title: fallback, iso: "" };
+  }
+  return { ms, text: formatted, title: formatted, iso: isoTime(ms) };
+}
+
+function timeNode(info, fallback) {
+  if (info && info.ms !== null && info.iso !== "") {
+    return h("time", { datetime: info.iso, title: info.title }, info.text);
+  }
+  const textValue = info && typeof info.text === "string" ? info.text : fallback;
+  return h("span", { class: "muted" }, textValue);
+}
+
+function countOrZero(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
+}
+
+function pagerCount(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
+}
+
+function textOrDash(value) {
+  if (value === null || value === undefined) {
+    return "—";
+  }
+  const rendered = text(value);
+  return rendered === "" ? "—" : rendered;
+}
+
+function rawText(value) {
+  if (value === null || value === undefined) {
+    return "—";
+  }
+  if (typeof value === "string") {
+    return value.trim() === "" ? "—" : value;
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  try {
+    const encoded = JSON.stringify(value);
+    return encoded === undefined || encoded === "" ? "—" : encoded;
+  } catch (_) {
+    return "—";
+  }
+}
+
+function appendText(parent, value) {
+  if (value === null || value === undefined || value === "") {
+    return;
+  }
+  parent.appendChild(document.createTextNode(String(value)));
+}
+
+function numberOrDash(value) {
+  if (value === null || value === undefined || value === "") {
+    return "—";
+  }
+  const number = Number(value);
+  return Number.isFinite(number) ? String(value) : "—";
+}
+
+function expandableDisclosure(ui, key, summary, body, idPrefix, onToggle) {
+  const node = disclosure(ui, key, summary, body);
+  const bodyId = `${idPrefix}-${String(key).replace(/[^A-Za-z0-9_-]+/g, "-")}`;
+  const bodyNode = node.querySelector(".disclosure-body");
+  if (bodyNode) {
+    bodyNode.id = bodyId;
+  }
+  const toggle = node.querySelector("summary");
+  if (toggle) {
+    toggle.setAttribute("aria-expanded", String(Boolean(node.open)));
+    if (bodyNode) {
+      toggle.setAttribute("aria-controls", bodyId);
+    }
+  }
+  node.addEventListener("toggle", (event) => {
+    const target =
+      event && event.currentTarget && event.currentTarget.nodeType === 1
+        ? event.currentTarget
+        : node;
+    const liveToggle = target.querySelector("summary");
+    if (liveToggle) {
+      liveToggle.setAttribute("aria-expanded", String(Boolean(target.open)));
+    }
+    if (typeof onToggle === "function") {
+      onToggle(target.open === true, target);
+    }
+  });
+  return node;
+}
+
+// ---- Sessions ---------------------------------------------------------------
+
+const WAKE_VALUES = new Set(["peers", "ineffective", "none"]);
+
+function sessionKeys(sessions) {
+  const counts = new Map();
+  const used = new Set();
+  return sessions.map((session) => {
+    const name = text(session && session.name) || "unnamed";
+    const base = `session:${name}`;
+    let count = (counts.get(base) || 0) + 1;
+    counts.set(base, count);
+    let key = count === 1 ? base : `${base}:${count}`;
+    while (used.has(key)) {
+      count += 1;
+      counts.set(base, count);
+      key = `${base}:${count}`;
+    }
+    used.add(key);
+    return key;
+  });
+}
+
+function waitItemSnapshot(value) {
+  if (isObject(value)) {
+    const item = {
+      issue: text(value.issue),
+      kind: text(value.kind),
+      title: text(value.title),
+    };
+    if (value.id !== undefined) {
+      item.id = value.id;
+    }
+    return item;
+  }
+  return text(value);
+}
+
+function waitSnapshot(wait, now) {
+  const entry = isObject(wait) ? wait : {};
+  const startedAt = typeof entry.started_at === "string" ? entry.started_at : "";
+  const started = parseTime(startedAt);
+  const elapsed = Number.isFinite(started)
+    ? dur(((Number.isFinite(now) ? now : Date.now()) - started) / 1000)
+    : t("time unknown");
+  const workItem = isObject(entry.work_item) ? entry.work_item : null;
+  return {
+    kind: text(entry.kind),
+    waitedSession: text(entry.waited_session),
+    waitedItem: waitItemSnapshot(entry.waited_item),
+    reason: text(entry.reason),
+    startedAt,
+    elapsed,
+    workItemTitle: workItem ? text(workItem.title) : "",
+  };
+}
+
+function waitFromSnapshot(item) {
+  const wait = {
+    kind: item.kind,
+    waited_session: item.waitedSession,
+    waited_item: item.waitedItem,
+    reason: item.reason,
+    started_at: item.startedAt,
+    work_item: item.workItemTitle !== "" ? { title: item.workItemTitle } : null,
+  };
+  return wait;
+}
+
+function sessionItemSnapshot(session, key, now, labels) {
+  const entry = isObject(session) ? session : {};
+  const name = text(entry.name) || "unnamed";
+  const flagged = entry.flagged === true;
+  const assignee = countOrZero(entry.assignee);
+  const owner = countOrZero(entry.owner);
+  const loadParts = [];
+  if (assignee > 0) {
+    loadParts.push(t("assignee of {n}", { n: num(assignee) }));
+  }
+  if (owner > 0) {
+    loadParts.push(t("owner of {n}", { n: num(owner) }));
+  }
+  const statusCounts = [];
+  if (Array.isArray(entry.statusCounts)) {
+    for (const pair of entry.statusCounts) {
+      if (!Array.isArray(pair) || pair.length < 2) {
+        continue;
+      }
+      const status = text(pair[0]) || "Unknown";
+      const rawCount = Number(pair[1]);
+      const count = Number.isFinite(rawCount) ? rawCount : 0;
+      statusCounts.push({
+        status,
+        label: t(status),
+        count,
+        countText: num(count),
+      });
+    }
+  }
+  const reasons = Array.isArray(entry.reasons) ? entry.reasons : [];
+  const flags = reasons.map((reason) => messageText(reason));
+  const waitsRaw = Array.isArray(entry.waits) ? entry.waits : [];
+  const waits = waitsRaw.map((wait) => waitSnapshot(wait, now));
+  const recorded = timeInfo(entry.lastRecorded, now, labels.never);
+  const telemetry = entry.noTelemetry === true
+    ? null
+    : timeInfo(entry.lastReceived, now, labels.never);
+  let lastQueried = null;
+  if (entry.lastQueried === null) {
+    lastQueried = { kind: "never", text: labels.never };
+  } else if (entry.lastQueried !== undefined) {
+    const info = timeInfo(entry.lastQueried, now, "");
+    if (info.ms !== null) {
+      lastQueried = { kind: "time", ...info };
+    }
+  }
+  const wake =
+    typeof entry.wake === "string" && WAKE_VALUES.has(entry.wake) ? entry.wake : null;
+  const metaItems = [];
+  if (telemetry !== null) {
+    metaItems.push({
+      key: "telemetry",
+      label: `${labels.telemetry} `,
+      time: telemetry,
+    });
+  }
+  if (lastQueried !== null) {
+    if (lastQueried.kind === "never") {
+      metaItems.push({
+        key: "queried",
+        label: `${labels.lastQueried}: `,
+        text: lastQueried.text,
+      });
+    } else {
+      metaItems.push({
+        key: "queried",
+        label: `${labels.lastQueried}: `,
+        time: {
+          ms: lastQueried.ms,
+          text: lastQueried.text,
+          title: lastQueried.title,
+          iso: lastQueried.iso,
+        },
+      });
+    }
+  }
+  if (wake !== null) {
+    metaItems.push({
+      key: "wake",
+      label: `${labels.wake}: `,
+      text: wake,
+    });
+  }
+  return {
+    key,
+    name,
+    flagged,
+    recorded,
+    telemetry,
+    lastQueried,
+    wake,
+    metaItems,
+    loadParts,
+    noOpenUnits: labels.noOpenUnits,
+    statusCounts,
+    flags,
+    waits,
+    registered: absoluteInfo(entry.registeredAt, "—"),
+  };
+}
+
+function sessionsSnapshot(model, ctx) {
+  const root = isObject(model) ? model : {};
+  const view = isObject(ctx) ? ctx : {};
+  const sessions = objectList(root.sessions);
+  const now = Number.isFinite(root.now) ? root.now : Date.now();
+  const labels = {
+    attention: t("Needs attention"),
+    recorded: t("recorded"),
+    telemetry: t("telemetry"),
+    lastQueried: t("Last queried"),
+    wake: t("Wake"),
+    never: t("Never"),
+    noOpenUnits: t("no open units"),
+    nameRegistered: t("Name registered"),
+  };
+  const keys = sessionKeys(sessions);
+  const open = {};
+  for (const key of keys) {
+    open[key] = Boolean(uiGet(view, key, false));
+  }
+  const items = sessions.map((session, index) =>
+    sessionItemSnapshot(session, keys[index], now, labels),
+  );
+  const flagged = items.filter((item) => item.flagged).length;
+  return {
+    locale: currentLocale(view),
+    single: Boolean(root.ctx && root.ctx.single),
+    title: t("Sessions"),
+    count: sessions.length,
+    flagged,
+    flaggedText: flagged > 0 ? t("{n} flagged", { n: num(flagged) }) : "",
+    emptyText: t("No sessions."),
+    pager: pagerCount(uiGet(view, "pager:sessions", 0)),
+    open,
+    labels,
+    items,
+  };
+}
+
+function buildSessionHead(item, labels) {
+  return h(
+    "div",
+    { class: "session-head" },
+    item.flagged
+      ? icon("alert", labels.attention)
+      : h("i", { class: "dot live", "aria-hidden": "true" }),
+    h("strong", { class: "session-name", title: item.name }, raw(item.name)),
+    h(
+      "span",
+      { class: "muted nowrap" },
+      labels.recorded,
+      " ",
+      timeNode(item.recorded, labels.never),
+    ),
+  );
+}
+
+function buildSessionLoad(item, labels) {
+  const load = h("p", { class: "session-load" });
+  if (item.loadParts.length > 0) {
+    item.loadParts.forEach((part, index) => {
+      if (index > 0) {
+        appendText(load, " · ");
+      }
+      appendText(load, part);
+    });
+  } else {
+    appendText(load, labels.noOpenUnits);
+  }
+  if (item.statusCounts.length > 0) {
+    const tally = h("span", { class: "session-status" });
+    for (const entry of item.statusCounts) {
+      tally.appendChild(
+        h("span", { class: "nowrap" }, pill(entry.status, "pill-bare"), entry.countText),
+      );
+    }
+    load.appendChild(tally);
+  }
+  return load;
+}
+
+function buildSessionMeta(item, labels) {
+  const meta = h("p", { class: "session-meta muted" });
+  item.metaItems.forEach((entry, index) => {
+    if (index > 0) {
+      appendText(meta, " · ");
+    }
+    appendText(meta, entry.label);
+    if (entry.time) {
+      meta.appendChild(timeNode(entry.time, labels.never));
+    } else {
+      appendText(meta, entry.text);
+    }
+  });
+  return meta;
+}
+
+function buildSessionDetail(item, labels) {
+  const registered =
+    item.registered && item.registered.ms !== null
+      ? h(
+          "time",
+          { datetime: item.registered.iso, title: item.registered.title },
+          item.registered.text,
+        )
+      : h("span", { class: "muted" }, item.registered ? item.registered.text : "—");
+  return h(
+    "div",
+    { class: "session-detail" },
+    h(
+      "dl",
+      { class: "details" },
+      h(
+        "div",
+        { class: "detail-row" },
+        h("dt", null, labels.nameRegistered),
+        h("dd", null, registered),
+      ),
+    ),
+  );
+}
+
+function buildSessionCard(item, snapshot, ui, rctx) {
+  const summary = h(
+    "span",
+    { class: "session-summary" },
+    buildSessionHead(item, snapshot.labels),
+    buildSessionLoad(item, snapshot.labels),
+    item.metaItems.length > 0 ? buildSessionMeta(item, snapshot.labels) : null,
+    item.flags.length > 0
+      ? h(
+          "p",
+          { class: "session-flags" },
+          item.flags.map((flag) => tag(flag, "warn")),
+        )
+      : null,
+    item.waits.length > 0
+      ? h(
+          "div",
+          { class: "session-waits" },
+          item.waits.map((wait) => waitLine(waitFromSnapshot(wait), rctx)),
+        )
+      : null,
+  );
+  const details = expandableDisclosure(
+    ui,
+    item.key,
+    summary,
+    () => buildSessionDetail(item, snapshot.labels),
+    "session-detail",
+  );
+  return h(
+    "article",
+    {
+      class: "session",
+      "data-key": item.key,
+      "data-render-key": item.key,
+      data: { tone: item.flagged ? "warn" : "" },
+    },
+    details,
+  );
+}
+
+function buildSessions(snapshot, model, ctx) {
+  const root = isObject(model) ? model : {};
+  const view = isObject(ctx) ? ctx : {};
+  const rctx = displayContext(root, view);
+  const body = [];
+  if (snapshot.items.length === 0) {
+    body.push(empty(snapshot.emptyText));
+  } else {
+    const list = pager(
+      view.ui,
+      "sessions",
+      snapshot.items,
+      (item) => buildSessionCard(item, snapshot, view.ui, rctx),
+      SESSIONS_INITIAL,
+      SESSIONS_STEP,
+    );
+    list.setAttribute("data-render-key", "pager:sessions");
+    body.push(list);
+  }
+  const aside =
+    snapshot.flaggedText !== ""
+      ? tag(snapshot.flaggedText, "warn", "alert")
+      : null;
+  const section = panel(
+    snapshot.title,
+    {
+      id: "sessions",
+      count: snapshot.count,
+      class: "panel-sessions now-block",
+      aside,
+    },
+    body,
+  );
+  section.setAttribute("data-render-key", "panel:sessions");
+  return section;
+}
+
+// ---- Merge train ------------------------------------------------------------
+
+function targetStatus(entry) {
+  const source = isObject(entry) ? entry : {};
+  const status = isObject(source.status) ? source.status : {};
+  return {
+    key: text(status.key) || "unknown",
+    labelKey: text(status.label) || "Disconnected",
+    tone: text(status.tone) || "warn",
+  };
+}
+
+function targetToneRank(entry) {
+  const rank = TRAIN_TONE_RANK[targetStatus(entry).tone];
+  return Number.isFinite(rank) ? rank : 4;
+}
+
+function isIdleTarget(entry) {
+  const status = targetStatus(entry);
+  return (
+    status.key === "idle" &&
+    countOrZero(entry && entry.open_segments) === 0 &&
+    countOrZero(entry && entry.failed_segments) === 0
+  );
+}
+
+function groupSortKey(group) {
+  const targets = objectList(group && group.targets);
+  let worst = 4;
+  let failed = false;
+  for (const target of targets) {
+    const rank = targetToneRank(target);
+    if (rank < worst) {
+      worst = rank;
+    }
+    if (countOrZero(target.failed_segments) > 0) {
+      failed = true;
+    }
+  }
+  return { failed, worst };
+}
+
+function segmentDetailFields(segment) {
+  const entry = isObject(segment) ? segment : {};
+  const age =
+    typeof entry.age_seconds === "number" && Number.isFinite(entry.age_seconds)
+      ? formatTrainDuration(entry.age_seconds)
+      : "—";
+  return [
+    { label: t("Position"), value: textOrDash(entry.position) },
+    { label: t("ID"), value: textOrDash(entry.id) },
+    { label: t("Kind"), value: textOrDash(entry.kind) },
+    { label: t("State"), value: textOrDash(entry.state) },
+    { label: t("Phase"), value: textOrDash(entry.phase) },
+    { label: t("Tag"), value: textOrDash(entry.tag) },
+    { label: t("Requested by"), value: textOrDash(entry.requested_by) },
+    { label: t("Age"), value: age },
+  ];
+}
+
+function segmentDetailSnapshot(segment, index) {
+  const entry = isObject(segment) ? segment : {};
+  const blocker = isObject(entry.blocker) ? entry.blocker : null;
+  let blockerText = "";
+  if (
+    blocker !== null &&
+    (text(blocker.reason) !== "" ||
+      (blocker.detail !== null && blocker.detail !== undefined))
+  ) {
+    blockerText = t("Blocker reason: {reason}; Detail: {detail}", {
+      reason: text(blocker.reason) || "—",
+      detail: rawText(blocker.detail),
+    });
+  }
+  const failurePresent =
+    entry.failure !== null &&
+    entry.failure !== undefined &&
+    !(typeof entry.failure === "string" && entry.failure.trim() === "");
+  const failureText = failurePresent
+    ? t("Failure: {failure}", { failure: rawText(entry.failure) })
+    : "";
+  return {
+    key: `train-segment:${textOrDash(entry.id)}:${index}`,
+    fields: segmentDetailFields(entry),
+    blockerText,
+    failureText,
+  };
+}
+
+function resourceDetailFields(resource) {
+  const entry = isObject(resource) ? resource : {};
+  const maxJobs =
+    entry.max_concurrent_jobs === null || entry.max_concurrent_jobs === undefined
+      ? t("unlimited")
+      : numberOrDash(entry.max_concurrent_jobs);
+  return [
+    { label: t("Pool"), value: textOrDash(entry.pool) },
+    { label: t("Kind"), value: textOrDash(entry.kind) },
+    { label: t("Online"), value: numberOrDash(entry.online) },
+    { label: t("Busy"), value: numberOrDash(entry.busy) },
+    { label: t("Pending"), value: numberOrDash(entry.pending) },
+    { label: t("In progress"), value: numberOrDash(entry.in_progress) },
+    { label: t("Max concurrent jobs"), value: maxJobs },
+    { label: t("Available"), value: numberOrDash(entry.available) },
+  ];
+}
+
+function detailSnapshot(detail) {
+  if (!isObject(detail)) {
+    return null;
+  }
+  const status = trainViewStatus(detail);
+  const statusKey = text(status.key) || "unknown";
+  const statusLabel = text(status.label) || "Disconnected";
+  const paused = isObject(detail.paused) ? detail.paused : null;
+  const breakage = isObject(detail.breakage) ? detail.breakage : null;
+  const segments = Array.isArray(detail.segments) ? detail.segments : [];
+  const resources = Array.isArray(detail.resources) ? detail.resources : [];
+  const breakageLast =
+    breakage !== null &&
+    typeof breakage.last_passed === "string" &&
+    breakage.last_passed !== ""
+      ? breakage.last_passed
+      : "—";
+  return {
+    statusKey,
+    statusText: t(statusLabel),
+    statusTone: TRAIN_DETAIL_TONES[statusKey] || "warn",
+    headLabel: t("Head"),
+    headText: text(detail.head) || "—",
+    nextBaseLabel: t("Next base"),
+    nextBaseText: text(detail.next_base) || "—",
+    observedLabel: t("Observed"),
+    observedText: absoluteInfo(detail.observed_at, "—").text,
+    pausedText:
+      paused === null
+        ? ""
+        : t("Paused since: {time}; Reason: {reason}", {
+            time: absoluteInfo(paused.since, "—").text,
+            reason: text(paused.reason) || "—",
+          }),
+    breakageText:
+      breakage === null
+        ? ""
+        : t("Breakage since: {time}; Last passed: {last}; Failing: {failing}", {
+            time: absoluteInfo(breakage.since, "—").text,
+            last: breakageLast,
+            failing: rawText(breakage.failing),
+          }),
+    segmentsHeading: t("Queued segments"),
+    segmentsEmpty: t("No queued segments."),
+    segments: segments.map((segment, index) =>
+      segmentDetailSnapshot(segment, index),
+    ),
+    resourcesHeading: t("Resources"),
+    resourcesEmpty: t("No resource status."),
+    resources: resources.map((resource) => ({
+      fields: resourceDetailFields(resource),
+    })),
+  };
+}
+
+function queueSegmentSnapshot(segment, single, index) {
+  const entry = isObject(segment) ? segment : {};
+  const failurePresent =
+    entry.failure !== null &&
+    entry.failure !== undefined &&
+    !(typeof entry.failure === "string" && entry.failure.trim() === "");
+  const idText = textOrDash(entry.id);
+  const tag = text(entry.tag);
+  const blocker = isObject(entry.blocker) ? entry.blocker : null;
+  const detailValue = blocker === null ? null : blocker.detail;
+  const hasBlocker =
+    detailValue !== null &&
+    detailValue !== undefined &&
+    !(typeof detailValue === "string" && detailValue.trim() === "");
+  const blockerFull = hasBlocker ? rawText(detailValue) : "";
+  const age =
+    typeof entry.age_seconds === "number" && Number.isFinite(entry.age_seconds)
+      ? dur(entry.age_seconds)
+      : "—";
+  return {
+    key: `queue-segment:${idText}:${index}`,
+    label: tag !== "" ? tag : t("segment {id}", { id: idText }),
+    stateLabel: text(entry.state) || text(entry.phase) || "queued",
+    tone: failurePresent ? "critical" : "info",
+    hasFailure: failurePresent,
+    ageText: age,
+    requestedBy: text(entry.requested_by),
+    blockerText: blockerFull === "" ? "" : truncate(blockerFull, 90),
+    blockerTitle: blockerFull,
+    failureText: failurePresent
+      ? t("Failure: {failure}", { failure: rawText(entry.failure) })
+      : "",
+  };
+}
+
+function trainQueueSnapshot(entry, single) {
+  const detail = isObject(entry.detail) ? entry.detail : null;
+  const segments =
+    detail !== null && Array.isArray(detail.segments)
+      ? detail.segments.filter(isObject)
+      : [];
+  const normalized = segments.map((segment, index) =>
+    queueSegmentSnapshot(segment, single, index),
+  );
+  const failed = normalized.filter((segment) => segment.hasFailure);
+  const queued = normalized.filter((segment) => !segment.hasFailure);
+  const head = single ? SEGMENT_HEAD_SINGLE : SEGMENT_HEAD_MULTI;
+  return {
+    hasDetail: detail !== null,
+    first: [...failed, ...queued.slice(0, head)],
+    rest: queued.slice(head),
+    emptyText:
+      detail !== null && normalized.length === 0 ? t("No queued segments.") : "",
+  };
+}
+
+function targetSnapshot(project, target, single, view, now) {
+  const entry = isObject(target) ? target : {};
+  const name = text(entry.target);
+  const key = `train:${project}:${name}`;
+  const status = targetStatus(entry);
+  const openSegments = countOrZero(entry.open_segments);
+  const failedSegments = countOrZero(entry.failed_segments);
+  const busy =
+    entry.busy === true || openSegments > 0 || failedSegments > 0;
+  const detail = detailSnapshot(entry.detail);
+  const detailError = text(entry.detailError);
+  const source = text(entry.source);
+  const head = text(entry.head);
+  return {
+    key,
+    project,
+    target: name,
+    nameText: name || "—",
+    statusKey: status.key,
+    statusText: t(status.labelKey),
+    statusTone: status.tone,
+    statusIcon:
+      status.tone === "critical" || status.tone === "warn" ? "alert" : "dot",
+    openSegments,
+    failedSegments,
+    queueText: t("{open} open · {failed} failed", {
+      open: num(openSegments),
+      failed: num(failedSegments),
+    }),
+    sourceLabel: t("Source"),
+    sourceText: source,
+    headLabel: t("Head"),
+    headText: head || "—",
+    headTitle: head,
+    observedLabel: t("Observed"),
+    observed: timeInfo(entry.observed_at, now, "—"),
+    busy,
+    idle: isIdleTarget(entry),
+    open: Boolean(uiGet(view, key, false)),
+    loading: entry.loading === true,
+    detail,
+    detailErrorText:
+      detailError !== ""
+        ? t("Train details unavailable: {error}", { error: detailError })
+        : "",
+    loadingText: t("Loading train details..."),
+    queue: busy ? trainQueueSnapshot(entry, single) : null,
+    pager: pagerCount(uiGet(view, `pager:segments:${project}:${name}`, 0)),
+  };
+}
+
+function groupSnapshot(group, single, view, now) {
+  const entry = isObject(group) ? group : {};
+  const project = text(entry.project);
+  const targetsRaw = objectList(entry.targets);
+  const sortedTargets = targetsRaw
+    .map((target, index) => ({ target, index }))
+    .sort(
+      (left, right) =>
+        targetToneRank(left.target) - targetToneRank(right.target) ||
+        left.index - right.index,
+    )
+    .map((item) => item.target);
+  const fold = !single || sortedTargets.length > 3;
+  const idleTargets = fold ? sortedTargets.filter(isIdleTarget) : [];
+  const visibleTargets = fold
+    ? sortedTargets.filter((target) => !isIdleTarget(target))
+    : sortedTargets;
+  const idleNames = idleTargets
+    .map((target) => text(target && target.target) || "—")
+    .join(", ");
+  const idleText =
+    idleTargets.length === 0
+      ? ""
+      : tn(
+          idleTargets.length,
+          "{n} idle target: {names}",
+          "{n} idle targets: {names}",
+          { names: truncate(idleNames, 64) },
+        );
+  const stale = entry.stale === true;
+  const staleInfo = absoluteInfo(entry.updatedAt, "");
+  const staleText = stale
+    ? staleInfo.ms !== null
+      ? t("Stale data, last updated {time}", { time: staleInfo.text })
+      : t("Stale data")
+    : "";
+  const fleetError = text(entry.fleetError);
+  const reportError = text(entry.reportError);
+  const reportErrors = objectList(entry.reportErrors).map((error) =>
+    t("{target}: recent landings unavailable", {
+      target: text(error.target) || t("unknown target"),
+    }),
+  );
+  const unavailable = entry.unavailable === true;
+  const landingsRaw = Array.isArray(entry.landings) ? entry.landings : [];
+  const unavailableOnly =
+    unavailable &&
+    !stale &&
+    targetsRaw.length === 0 &&
+    landingsRaw.length === 0;
+  const targets = visibleTargets.map((target) =>
+    targetSnapshot(project, target, single, view, now),
+  );
+  return {
+    project,
+    heading: single ? "" : project,
+    staleText,
+    unavailable,
+    unavailableOnly,
+    unavailableText: unavailable ? t("Trains data unavailable.") : "",
+    fleetErrorText:
+      fleetError !== ""
+        ? t("Train status unavailable: {error}", { error: fleetError })
+        : "",
+    reportErrorText:
+      reportError !== ""
+        ? t("Recent landings unavailable: {error}", { error: reportError })
+        : "",
+    reportErrors,
+    emptyTrainsText:
+      !unavailable && fleetError === "" && targetsRaw.length === 0
+        ? t("No trains configured.")
+        : "",
+    targets,
+    idleText,
+    idleTitle: idleNames,
+  };
+}
+
+function landingSnapshot(landing, group, single, now, index) {
+  const entry = isObject(landing) ? landing : {};
+  const project = text(group && group.project);
+  const target = text(entry.target);
+  const repo = project.split("/").pop() || project;
+  const whereText = single ? target || "—" : `${repo} · ${target || "—"}`;
+  const whereTitle = single ? target : `${project} ${target}`;
+  const segmentIdText = textOrDash(entry.segment_id);
+  const tag = text(entry.tag);
+  const durationSeconds =
+    typeof entry.duration_seconds === "number" &&
+    Number.isFinite(entry.duration_seconds)
+      ? formatTrainDuration(entry.duration_seconds)
+      : "—";
+  return {
+    key: `landing:${project}:${target}:${segmentIdText}:${index}`,
+    whereText,
+    whereTitle,
+    segmentText: t("Segment: {id}", { id: segmentIdText }),
+    tagText: t("Tag: {tag}", { tag: tag || "—" }),
+    landedLabel: t("Landed"),
+    landed: timeInfo(entry.landed_at, now, "—"),
+    durationText: t("Duration: {duration}", { duration: durationSeconds }),
+  };
+}
+
+function recentLandingsSnapshot(groups, single, now) {
+  const entries = [];
+  let total = 0;
+  for (const group of groups) {
+    const project = text(group && group.project);
+    const landings = Array.isArray(group && group.landings)
+      ? group.landings.filter(isObject)
+      : [];
+    const rawTotal =
+      typeof (group && group.landingsTotal) === "number" &&
+      Number.isFinite(group.landingsTotal)
+        ? group.landingsTotal
+        : landings.length;
+    total += Math.max(0, rawTotal);
+    for (const landing of landings) {
+      entries.push({ landing, group, order: entries.length });
+    }
+  }
+  entries.sort((left, right) => {
+    const leftMs = parseTime(left.landing.landed_at);
+    const rightMs = parseTime(right.landing.landed_at);
+    const leftValid = Number.isFinite(leftMs);
+    const rightValid = Number.isFinite(rightMs);
+    if (leftValid !== rightValid) {
+      return leftValid ? -1 : 1;
+    }
+    if (leftValid && leftMs !== rightMs) {
+      return rightMs - leftMs;
+    }
+    return left.order - right.order;
+  });
+  const shown = entries
+    .slice(0, LANDINGS_LIMIT)
+    .map((entry, index) =>
+      landingSnapshot(entry.landing, entry.group, single, now, index),
+    );
+  return {
+    heading: t("Recent landings"),
+    totalText:
+      total > LANDINGS_LIMIT
+        ? t("{n} in the report window", { n: num(total) })
+        : "",
+    emptyText: t("No recent landings."),
+    items: shown,
+  };
+}
+
+function trainsSnapshot(model, ctx) {
+  const root = isObject(model) ? model : {};
+  const view = isObject(ctx) ? ctx : {};
+  const single = Boolean(root.ctx && root.ctx.single);
+  const now = Number.isFinite(root.now) ? root.now : Date.now();
+  const rawGroups = objectList(root.trains);
+  const sortedGroups = rawGroups
+    .map((group, index) => ({ group, index, key: groupSortKey(group) }))
+    .sort(
+      (left, right) =>
+        Number(right.key.failed) - Number(left.key.failed) ||
+        left.key.worst - right.key.worst ||
+        left.index - right.index,
+    )
+    .map((entry) => entry.group);
+  const groups = sortedGroups.map((group) =>
+    groupSnapshot(group, single, view, now),
+  );
+  const allUnavailable =
+    groups.length > 0 && groups.every((group) => group.unavailableOnly);
+  return {
+    locale: currentLocale(view),
+    single,
+    title: t("Merge train"),
+    mode:
+      rawGroups.length === 0
+        ? "empty"
+        : allUnavailable
+          ? "unavailable"
+          : "groups",
+    emptyText: t("No trains configured."),
+    unavailableText: t("Trains data unavailable."),
+    pager: pagerCount(uiGet(view, "pager:trains", 0)),
+    groups,
+    recentLandings: recentLandingsSnapshot(rawGroups, single, now),
+  };
+}
+
+function appendDetailFields(parent, fields) {
+  fields.forEach((field, index) => {
+    if (index > 0) {
+      appendText(parent, " · ");
+    }
+    appendText(parent, `${field.label}: `);
+    appendText(parent, field.value);
+  });
+}
+
+function buildTrainHead(target) {
+  const indicator =
+    target.statusIcon === "alert"
+      ? icon("alert")
+      : h("i", { class: "dot", "aria-hidden": "true" });
+  return h(
+    "div",
+    { class: "train-head" },
+    h("strong", { class: "train-name", title: target.target }, raw(target.nameText)),
+    h(
+      "span",
+      { class: "state", data: { tone: target.statusTone } },
+      indicator,
+      target.statusText,
+    ),
+    h("span", { class: "muted nowrap" }, target.queueText),
+  );
+}
+
+function buildTrainMeta(target) {
+  const meta = h("div", { class: "train-meta muted" });
+  const parts = [];
+  if (target.sourceText !== "") {
+    parts.push({ label: target.sourceLabel, value: target.sourceText });
+  }
+  parts.push({
+    label: target.headLabel,
+    value: target.headText,
+    title: target.headTitle,
+  });
+  parts.push({ label: target.observedLabel, time: target.observed });
+  parts.forEach((part, index) => {
+    if (index > 0) {
+      appendText(meta, " · ");
+    }
+    appendText(meta, `${part.label}: `);
+    if (part.time) {
+      meta.appendChild(timeNode(part.time, "—"));
+    } else if (part.title !== undefined && part.title !== "") {
+      meta.appendChild(h("span", { class: "mono", title: part.title }, raw(part.value)));
+    } else {
+      appendText(meta, part.value);
+    }
+  });
+  return meta;
+}
+
+function buildDetailFieldsLine(fields) {
+  const box = h("span", { class: "detail-fields" });
+  appendDetailFields(box, fields);
+  return box;
+}
+
+function buildDetailStatus(statusKey, statusText, statusTone) {
+  return h(
+    "span",
+    {
+      class: `state status-pill train-status train-status-${statusKey}`,
+      data: { tone: statusTone },
+    },
+    statusTone === "critical" || statusTone === "warn"
+      ? icon("alert")
+      : h("i", { class: "dot", "aria-hidden": "true" }),
+    statusText,
+  );
+}
+
+function buildTrainDetail(target) {
+  const wrap = h("div", { class: "train-detail" });
+  if (target.loading) {
+    wrap.appendChild(h("p", { class: "muted trains-loading" }, target.loadingText));
+  }
+  if (target.detailErrorText !== "") {
+    wrap.appendChild(
+      h(
+        "p",
+        { class: "notice trains-error", data: { tone: "warn" } },
+        target.detailErrorText,
+      ),
+    );
+  }
+  if (target.detail === null) {
+    if (!target.loading && target.detailErrorText === "") {
+      wrap.appendChild(h("p", { class: "muted trains-loading" }, target.loadingText));
+    }
+    return wrap;
+  }
+  const detail = target.detail;
+  wrap.appendChild(
+    h(
+      "div",
+      { class: "train-detail-meta" },
+      buildDetailStatus(detail.statusKey, detail.statusText, detail.statusTone),
+      h("span", { class: "trains-head" }, `${detail.headLabel}: `, raw(detail.headText)),
+      h(
+        "span",
+        { class: "trains-next-base" },
+        `${detail.nextBaseLabel}: `,
+        raw(detail.nextBaseText),
+      ),
+      h("span", { class: "trains-observed" }, `${detail.observedLabel}: `, detail.observedText),
+    ),
+  );
+  if (detail.pausedText !== "") {
+    wrap.appendChild(h("p", { class: "train-detail-paused" }, detail.pausedText));
+  }
+  if (detail.breakageText !== "") {
+    wrap.appendChild(h("p", { class: "train-detail-breakage" }, detail.breakageText));
+  }
+  wrap.appendChild(h("h4", { class: "train-detail-heading" }, detail.segmentsHeading));
+  if (detail.segments.length === 0) {
+    wrap.appendChild(empty(detail.segmentsEmpty));
+  } else {
+    const segments = h("div", { class: "train-segments" });
+    for (const segment of detail.segments) {
+      const row = h("div", { class: "train-segment", "data-render-key": segment.key });
+      const meta = h("div", { class: "train-segment-meta" });
+      appendDetailFields(meta, segment.fields);
+      row.appendChild(meta);
+      if (segment.blockerText !== "") {
+        row.appendChild(h("div", { class: "train-segment-blocker" }, segment.blockerText));
+      }
+      if (segment.failureText !== "") {
+        row.appendChild(
+          h(
+            "div",
+            { class: "train-segment-failure", data: { tone: "critical" } },
+            segment.failureText,
+          ),
+        );
+      }
+      segments.appendChild(row);
+    }
+    wrap.appendChild(segments);
+  }
+  wrap.appendChild(h("h4", { class: "train-detail-heading" }, detail.resourcesHeading));
+  if (detail.resources.length === 0) {
+    wrap.appendChild(empty(detail.resourcesEmpty));
+  } else {
+    const resources = h("div", { class: "train-resources" });
+    for (const resource of detail.resources) {
+      resources.appendChild(
+        h("div", { class: "train-resource" }, buildDetailFieldsLine(resource.fields)),
+      );
+    }
+    wrap.appendChild(resources);
+  }
+  return wrap;
+}
+
+function buildQueueSegment(segment) {
+  const main = h(
+    "span",
+    { class: "segment-main" },
+    h("span", { class: "mono" }, raw(segment.label)),
+    tag(segment.stateLabel, segment.tone),
+    h("span", { class: "muted nowrap" }, segment.ageText),
+    h("span", { class: "muted" }, raw(segment.requestedBy)),
+  );
+  const row = h("li", { class: "segment", "data-render-key": segment.key }, main);
+  if (segment.blockerText !== "") {
+    row.appendChild(
+      h(
+        "span",
+        { class: "segment-note muted", title: segment.blockerTitle },
+        raw(segment.blockerText),
+      ),
+    );
+  }
+  if (segment.failureText !== "") {
+    row.appendChild(
+      h(
+        "span",
+        { class: "segment-note", data: { tone: "critical" } },
+        raw(segment.failureText),
+      ),
+    );
+  }
+  return row;
+}
+
+function buildTrainTarget(target, view) {
+  let detailRequested = false;
+  const summary = h(
+    "div",
+    { class: "train-summary" },
+    buildTrainHead(target),
+    buildTrainMeta(target),
+  );
+  const details = expandableDisclosure(
+    view.ui,
+    target.key,
+    summary,
+    () => buildTrainDetail(target),
+    "train-detail",
+    (open) => {
+      if (
+        open &&
+        !detailRequested &&
+        target.detail === null &&
+        !target.loading &&
+        typeof view.ensureTrainDetail === "function"
+      ) {
+        detailRequested = true;
+        view.ensureTrainDetail(target.project, target.target);
+      }
+    },
+  );
+  details.classList.add("train-disclosure");
+  const article = h(
+    "article",
+    {
+      class: "train",
+      "data-key": target.key,
+      "data-project": target.project,
+      "data-target": target.target,
+      "data-render-key": target.key,
+    },
+    details,
+  );
+  if (target.busy) {
+    if (target.loading || (target.detail === null && target.detailErrorText === "")) {
+      article.appendChild(
+        h("p", { class: "muted trains-loading" }, target.loadingText),
+      );
+    }
+    if (target.detailErrorText !== "") {
+      article.appendChild(
+        h(
+          "p",
+          { class: "notice trains-error", data: { tone: "warn" } },
+          target.detailErrorText,
+        ),
+      );
+    }
+    const queue = target.queue;
+    if (queue !== null) {
+      if (queue.emptyText !== "") {
+        article.appendChild(empty(queue.emptyText));
+      }
+      if (queue.first.length > 0 || queue.rest.length > 0) {
+        const list = h("ol", { class: "segments train-queue" });
+        for (const segment of queue.first) {
+          list.appendChild(buildQueueSegment(segment));
+        }
+        if (queue.rest.length > 0) {
+          const pagerNode = pager(
+            view.ui,
+            `segments:${target.project}:${target.target}`,
+            queue.rest,
+            (segment) => buildQueueSegment(segment),
+            0,
+            SEGMENT_STEP,
+          );
+          pagerNode.setAttribute(
+            "data-render-key",
+            `pager:segments:${target.project}:${target.target}`,
+          );
+          list.appendChild(pagerNode);
+        }
+        article.appendChild(list);
+      }
+    }
+  }
+  return article;
+}
+
+function buildTrainGroup(group, view) {
+  const nodes = [];
+  if (group.heading !== "") {
+    nodes.push(
+      h(
+        "h3",
+        { class: "group-title" },
+        h("span", { class: "train-project", title: group.heading }, raw(group.heading)),
+      ),
+    );
+  }
+  if (group.unavailableOnly) {
+    nodes.push(empty(group.unavailableText));
+  } else {
+    if (group.staleText !== "") {
+      nodes.push(
+        h("p", { class: "notice trains-stale", data: { tone: "warn" } }, group.staleText),
+      );
+    }
+    if (group.unavailableText !== "") {
+      nodes.push(
+        h(
+          "p",
+          { class: "notice trains-unavailable", data: { tone: "warn" } },
+          group.unavailableText,
+        ),
+      );
+    }
+    if (group.fleetErrorText !== "") {
+      nodes.push(
+        h("p", { class: "notice trains-error", data: { tone: "warn" } }, group.fleetErrorText),
+      );
+    }
+    if (group.emptyTrainsText !== "" && group.targets.length === 0 && group.idleText === "") {
+      nodes.push(empty(group.emptyTrainsText));
+    }
+    for (const target of group.targets) {
+      nodes.push(buildTrainTarget(target, view));
+    }
+    if (group.idleText !== "") {
+      nodes.push(
+        h("p", { class: "muted train-idle", title: group.idleTitle }, group.idleText),
+      );
+    }
+    for (const line of group.reportErrors) {
+      nodes.push(h("p", { class: "muted trains-report-error" }, line));
+    }
+    if (group.reportErrorText !== "") {
+      nodes.push(
+        h("p", { class: "notice trains-error", data: { tone: "warn" } }, group.reportErrorText),
+      );
+    }
+  }
+  return h(
+    "div",
+    { class: "train-group", "data-render-key": `train-group:${group.project}` },
+    nodes,
+  );
+}
+
+function buildRecentLandings(snapshot) {
+  const nodes = [
+    h(
+      "h3",
+      { class: "group-title trains-report-heading" },
+      snapshot.heading,
+      snapshot.totalText !== ""
+        ? h("span", { class: "muted report-window" }, snapshot.totalText)
+        : null,
+    ),
+  ];
+  if (snapshot.items.length === 0) {
+    nodes.push(empty(snapshot.emptyText));
+  } else {
+    const list = h("ul", { class: "landings" });
+    for (const item of snapshot.items) {
+      list.appendChild(
+        h(
+          "li",
+          { class: "train-landing", "data-render-key": item.key },
+          h(
+            "span",
+            { class: "landing-where muted", title: item.whereTitle },
+            raw(item.whereText),
+          ),
+          h("span", { class: "train-landing-segment" }, item.segmentText),
+          h("span", { class: "train-landing-tag" }, item.tagText),
+          h(
+            "span",
+            { class: "train-landing-time" },
+            `${item.landedLabel}: `,
+            timeNode(item.landed, "—"),
+          ),
+          h("span", { class: "train-landing-duration" }, item.durationText),
+        ),
+      );
+    }
+    nodes.push(list);
+  }
+  return h(
+    "div",
+    { class: "trains-report", "data-render-key": "trains-report" },
+    nodes,
+  );
+}
+
+function buildTrains(snapshot, view) {
+  const body = [];
+  if (snapshot.mode === "empty") {
+    body.push(empty(snapshot.emptyText));
+  } else if (snapshot.mode === "unavailable") {
+    body.push(empty(snapshot.unavailableText));
+  } else {
+    if (snapshot.single) {
+      for (const group of snapshot.groups) {
+        body.push(buildTrainGroup(group, view));
+      }
+    } else {
+      const list = pager(
+        view.ui,
+        "trains",
+        snapshot.groups,
+        (group) => buildTrainGroup(group, view),
+        TRAIN_GROUPS_INITIAL,
+        TRAIN_GROUPS_STEP,
+      );
+      list.setAttribute("data-render-key", "pager:trains");
+      body.push(list);
+    }
+    body.push(buildRecentLandings(snapshot.recentLandings));
+  }
+  const section = panel(
+    snapshot.title,
+    { id: "trains", class: "panel-trains now-block" },
+    body,
+  );
+  section.setAttribute("data-render-key", "panel:trains");
+  return section;
+}
+
 // ---- view -------------------------------------------------------------------
 
 export const nowView = {
@@ -1658,6 +3069,8 @@ export const nowView = {
     const flight = flightSnapshot(model, view);
     const tasks = tasksSnapshot(model, view);
     const queue = queueSnapshot(model, view);
+    const sessions = sessionsSnapshot(model, view);
+    const trains = trainsSnapshot(model, view);
     return [
       {
         key: "banner",
@@ -1688,6 +3101,16 @@ export const nowView = {
         key: "queue",
         signature: stableSignature(queue),
         build: () => buildQueue(queue, model, view),
+      },
+      {
+        key: "sessions",
+        signature: stableSignature(sessions),
+        build: () => buildSessions(sessions, model, view),
+      },
+      {
+        key: "trains",
+        signature: stableSignature(trains),
+        build: () => buildTrains(trains, view),
       },
     ];
   },

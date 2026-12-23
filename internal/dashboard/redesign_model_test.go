@@ -600,7 +600,7 @@ const observed = mod.buildModel(raw, "", observe, {});
 eq(observed.trains.map((group) => group.project), ["example/app", "example/web"], "train groups by project");
 const appGroup = observed.trains[0];
 const webGroup = observed.trains[1];
-eq(Object.keys(appGroup).sort(), ["project", "targets", "landings", "reportErrors", "fleetError", "reportError", "stale", "unavailable", "updatedAt"].sort(), "train group fields");
+eq(Object.keys(appGroup).sort(), ["project", "targets", "landings", "landingsTotal", "reportErrors", "fleetError", "reportError", "stale", "unavailable", "updatedAt"].sort(), "train group fields");
 eq([appGroup.fleetError, appGroup.reportError, appGroup.stale, appGroup.unavailable, appGroup.updatedAt], ["", "", true, false, "2026-12-20T11:59:00Z"], "train group state");
 eq(appGroup.targets.map((target) => target.target), ["main", "release/1", "paused", "broken", "failed"], "target order");
 const mainTarget = appGroup.targets[0];
@@ -618,10 +618,11 @@ eq(brokenTarget.status, { key: "broken", label: "Broken", tone: "critical" }, "b
 eq(failedTarget.status, { key: "failed", label: "Failed", tone: "critical" }, "failed status");
 eq([brokenTarget.busy, failedTarget.busy], [true, false], "busy flags");
 eq(appGroup.landings.length, 5, "recent landings capped at five");
+eq(appGroup.landingsTotal, 7, "landings total counts raw report window before cap");
 eq(appGroup.landings, trainsMod.collectRecentLandings(reportApp), "landings reuse trains.js");
 eq(appGroup.landings[0], { target: "main", segment_id: 6, tag: "t6", landed_at: iso(-60), duration_seconds: 65 }, "first landing");
 eq(appGroup.reportErrors, [{ target: "main", cause: "boom" }, { target: "release/1", cause: "" }], "report errors preserved");
-eq([webGroup.targets, webGroup.landings, webGroup.fleetError, webGroup.reportError, webGroup.stale, webGroup.unavailable, webGroup.updatedAt], [[], [], "Request timed out", "Recent landings unavailable: unavailable", true, false, ""], "failed project group");
+eq([webGroup.targets, webGroup.landings, webGroup.landingsTotal, webGroup.fleetError, webGroup.reportError, webGroup.stale, webGroup.unavailable, webGroup.updatedAt], [[], [], 0, "Request timed out", "Recent landings unavailable: unavailable", true, false, ""], "failed project group");
 
 const failedFetch = clone(observe);
 failedFetch["example/app"].fleetError = "Train status unavailable: boom";
@@ -645,7 +646,7 @@ const emptyObserve = {
 };
 const emptyModel = mod.buildModel(raw, "example/app", emptyObserve, {});
 const emptyGroup = emptyModel.trains[0];
-eq([emptyGroup.targets, emptyGroup.landings, emptyGroup.reportErrors, emptyGroup.fleetError, emptyGroup.reportError, emptyGroup.stale, emptyGroup.unavailable], [[], [], [], "", "", false, true], "unavailable empty observe");
+eq([emptyGroup.targets, emptyGroup.landings, emptyGroup.landingsTotal, emptyGroup.reportErrors, emptyGroup.fleetError, emptyGroup.reportError, emptyGroup.stale, emptyGroup.unavailable], [[], [], 0, [], "", "", false, true], "unavailable empty observe");
 check(!emptyModel.attention.some((item) => item.key.startsWith("train-")), "empty observe has no train attention");
 
 const attentionRaw = clone(raw);

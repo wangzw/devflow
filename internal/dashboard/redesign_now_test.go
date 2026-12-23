@@ -707,7 +707,7 @@ func TestRedesignNowBanner(t *testing.T) {
   };
   const spyBlocks = nowMod.nowView.blocks(h.nowModel, spyCtx);
   eq(spyBlocks.map((block) => block.key),
-    ["banner", "needs", "flow", "flight", "tasks", "queue"], "WI2 and WI3 block keys");
+    ["banner", "needs", "flow", "flight", "tasks", "queue", "sessions", "trains"], "WI2 and WI3 block keys");
   const spyBanner = spyBlocks.find((block) => block.key === "banner").build();
   const pageHref = window.location.href;
   const spyStorage = storageSnapshot(h);
@@ -1209,7 +1209,7 @@ func TestRedesignNowFlow(t *testing.T) {
   }
   if (!threw) {
     eq(emptyBlocks.map((block) => block.key),
-      ["banner", "needs", "flow", "flight", "tasks", "queue"], "empty model blocks");
+      ["banner", "needs", "flow", "flight", "tasks", "queue", "sessions", "trains"], "empty model blocks");
     eq(emptyBlocks[0].build().querySelector(".banner-note").textContent,
       "no unit is moving", "empty model banner");
     eq(emptyBlocks[1].build(), null, "empty model needs");
@@ -2158,6 +2158,1230 @@ func TestRedesignNowUpNext(t *testing.T) {
     weirdError = String(error);
   }
   eq(weirdError, "", "malformed arrays do not throw");
+`)
+	})
+}
+
+// TestRedesignNowSessions covers session ordering, cards, optional fields,
+// paging, Name registered details and state preservation.
+func TestRedesignNowSessions(t *testing.T) {
+	t.Run("cards paging details refresh and language", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
+  const unitRef = (id, status) => ({
+    project: "example/app",
+    item: { id, kind: "unit", title: "Unit " + id, issue: "example/app#" + id, status },
+  });
+  const sessions = [
+    { ...mkSession("quiet", {
+      owner_units: [unitRef(41, "In progress")],
+      last_recorded: at(-600), last_received: at(-120),
+    }) },
+    { ...mkSession("engineer", {
+      owner_units: [unitRef(42, "Dispatched"), unitRef(43, "Dispatched")],
+      assignee_units: [
+        unitRef(31, "Returned"), unitRef(32, "In progress"), unitRef(33, "In progress"),
+      ],
+      waits: [{
+        kind: "answer", waited_session: "architect", waited_item: null,
+        reason: "Which env?", started_at: at(-600), work_item: null,
+      }],
+      last_recorded: at(-300), registered_at: at(-7200), last_received: at(-60),
+      last_queried_at: at(-120), wake: "peers",
+    }) },
+    { ...mkSession("lazy", {
+      last_recorded: null, last_received: at(-120),
+      last_queried_at: "not-a-time", wake: "bogus",
+    }) },
+    { ...mkSession("architect", {
+      no_telemetry_received: true, last_recorded: null, registered_at: null,
+      last_received: null, last_queried_at: null, wake: "ineffective",
+    }) },
+  ];
+  for (let i = 0; i < 5; i += 1) {
+    sessions.push({ ...mkSession("extra" + i, {
+      last_recorded: at(-1200), last_received: at(-120),
+    }) });
+  }
+  const raw = baseRaw({ projects: ["example/app"], sessions });
+  const updated = {
+    ...raw,
+    sessions: raw.sessions.map((session) =>
+      session.name === "quiet" ? { ...session, last_recorded: at(-30) } : session),
+  };
+  let dashboardReads = 0;
+  const h = makeHarness({
+    responder: (call) => {
+      const url = call.url;
+      if (url.startsWith("/api/v1/dashboard")) {
+        dashboardReads += 1;
+        return jsonResponse(200, dashboardReads === 1 ? raw : updated);
+      }
+      if (url.startsWith("/api/v1/observe/trains?")) return jsonResponse(200, fleetBody([]));
+      if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+      return jsonResponse(404, {});
+    },
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  eq(h.nowModel.sessions.map((session) => session.name),
+    ["engineer", "architect", "quiet", "lazy", "extra0", "extra1", "extra2", "extra3", "extra4"],
+    "flagged sessions first then model order");
+
+  const panel = document.getElementById("sessions");
+  check(Boolean(panel), "sessions panel exists");
+  check(panel.tagName === "SECTION", "sessions panel is a section");
+  check(panel.classList.contains("panel-sessions") && panel.classList.contains("now-block"),
+    "sessions panel classes");
+  eq(panel.getAttribute("data-render-key"), "block:sessions", "sessions panel block key");
+  check(panel.querySelector("h2").textContent.includes("Sessions"), "sessions heading");
+  eq(panel.querySelector(".panel-head .count").textContent, "9", "sessions total count");
+  const asideTag = panel.querySelector(".panel-aside .tag");
+  check(Boolean(asideTag), "flagged aside tag exists");
+  eq(asideTag.textContent, "2 flagged", "flagged aside text");
+  eq(asideTag.getAttribute("data-tone"), "warn", "flagged aside tone");
+  check(Boolean(asideTag.querySelector("svg.icon-alert")), "flagged aside alert icon");
+
+  let cards = Array.from(panel.querySelectorAll("article.session"));
+  eq(cards.length, 6, "first page shows six sessions");
+  eq(cards.map((card) => card.querySelector(".session-name").textContent),
+    ["engineer", "architect", "quiet", "lazy", "extra0", "extra1"], "session order on first page");
+  eq(cards.map((card) => card.getAttribute("data-tone")),
+    ["warn", "warn", "", "", "", ""], "session card tones");
+  eq(cards.map((card) => card.getAttribute("data-render-key")),
+    ["session:engineer", "session:architect", "session:quiet", "session:lazy",
+      "session:extra0", "session:extra1"], "session card render keys");
+  eq(cards.map((card) => card.querySelector("details").getAttribute("data-state-key")),
+    cards.map((card) => card.getAttribute("data-render-key")), "session disclosure state keys");
+  eq(cards.map((card) => card.querySelector("summary").getAttribute("data-focus-key")),
+    ["disclosure:session:engineer", "disclosure:session:architect", "disclosure:session:quiet",
+      "disclosure:session:lazy", "disclosure:session:extra0", "disclosure:session:extra1"],
+    "session summary focus keys");
+  check(cards.every((card) => card.querySelector("summary").getAttribute("aria-expanded") === "false"),
+    "session summaries start collapsed");
+  check(cards.every((card) => {
+    const summary = card.querySelector("summary");
+    const body = card.querySelector(".disclosure-body");
+    return body && summary.getAttribute("aria-controls") === body.id;
+  }), "session aria-controls points to body");
+
+  const engineer = cards[0];
+  const engineerHead = engineer.querySelector(".session-head");
+  const engineerAlert = engineerHead.querySelector("svg.icon-alert");
+  check(Boolean(engineerAlert), "flagged session alert icon");
+  eq(engineerAlert.getAttribute("aria-label"), "Needs attention", "flagged alert label");
+  eq(engineer.querySelector(".session-name").textContent, "engineer", "session name raw");
+  eq(engineer.querySelector(".session-name").getAttribute("title"), "engineer", "session name title");
+  const recordedTime = engineerHead.querySelector("time");
+  check(Boolean(recordedTime), "recorded relative time element");
+  eq(recordedTime.textContent, "5m ago", "recorded relative text");
+  eq(recordedTime.getAttribute("datetime"), at(-300), "recorded datetime");
+  eq(recordedTime.getAttribute("title"), ui.absTime(Date.parse(at(-300))), "recorded full title");
+  check(engineerHead.textContent.includes("recorded 5m ago"), "recorded prefix");
+  const engineerLoad = engineer.querySelector(".session-load");
+  check(engineerLoad.textContent.includes("assignee of 3 · owner of 2"), "session load counts");
+  eq(Array.from(engineerLoad.querySelectorAll(".session-status .pill")).map((node) => node.textContent),
+    ["Returned", "In progress"], "status pills in stage order");
+  eq(Array.from(engineerLoad.querySelectorAll(".session-status .nowrap")).map((node) => node.textContent),
+    ["Returned1", "In progress2"], "status pill counts");
+  const engineerMeta = engineer.querySelector(".session-meta");
+  check(Boolean(engineerMeta), "engineer meta exists");
+  eq(engineerMeta.textContent,
+    "telemetry 1m ago · Last queried: 2m ago · Wake: peers", "engineer meta text");
+  const metaTimes = Array.from(engineerMeta.querySelectorAll("time"));
+  eq(metaTimes.map((node) => node.textContent), ["1m ago", "2m ago"], "meta relative times");
+  eq(metaTimes.map((node) => node.getAttribute("datetime")), [at(-60), at(-120)], "meta datetimes");
+  eq(metaTimes.map((node) => node.getAttribute("title")),
+    [ui.absTime(Date.parse(at(-60))), ui.absTime(Date.parse(at(-120)))], "meta full titles");
+  eq(Array.from(engineer.querySelectorAll(".session-flags .tag")).map((node) => node.textContent),
+    ["1 open wait", "1 returned or unboarded"], "engineer reason tags");
+  check(Array.from(engineer.querySelectorAll(".session-flags .tag"))
+    .every((node) => node.getAttribute("data-tone") === "warn"), "reason tag tone");
+  const engineerWait = engineer.querySelector(".session-waits .wait-line");
+  check(Boolean(engineerWait), "engineer wait line exists");
+  check(engineerWait.textContent.includes("Waiting for an answer from architect: Which env?"),
+    "engineer wait phrase");
+  check(engineerWait.textContent.includes("10m"), "engineer wait elapsed");
+
+  const architect = cards[1];
+  check(Boolean(architect.querySelector(".session-head svg.icon-alert")), "architect flagged alert");
+  check(architect.querySelector(".session-head .dot") === null, "flagged architect has no status dot");
+  check(architect.querySelector(".session-head").textContent.includes("recorded Never"),
+    "architect recorded Never");
+  eq(architect.querySelector(".session-load").textContent, "no open units", "architect load empty");
+  const architectMeta = architect.querySelector(".session-meta");
+  eq(architectMeta.textContent, "Last queried: Never · Wake: ineffective", "architect meta");
+  eq(architectMeta.querySelectorAll("time").length, 0, "architect meta has no time elements");
+  eq(Array.from(architect.querySelectorAll(".session-flags .tag")).map((node) => node.textContent),
+    ["No telemetry received"], "architect reason tag");
+  eq(architect.querySelector(".session-waits"), null, "architect has no waits");
+
+  const quiet = cards[2];
+  check(Boolean(quiet.querySelector(".session-head .dot.live")), "healthy session status dot");
+  eq(quiet.querySelector(".session-head .dot").getAttribute("aria-hidden"), "true", "dot hidden");
+  check(quiet.querySelector(".session-head").textContent.includes("recorded 10m ago"),
+    "quiet recorded");
+  check(quiet.querySelector(".session-load").textContent.includes("owner of 1"), "quiet load");
+  eq(Array.from(quiet.querySelectorAll(".session-status .pill")).map((node) => node.textContent),
+    ["In progress"], "quiet status pill");
+  const quietMeta = quiet.querySelector(".session-meta");
+  eq(quietMeta.textContent, "telemetry 2m ago", "quiet meta only telemetry");
+  eq(quietMeta.textContent.includes("Last queried"), false, "quiet omits last queried");
+  eq(quietMeta.textContent.includes("Wake"), false, "quiet omits wake");
+  eq(quiet.querySelector(".session-flags"), null, "quiet has no flags");
+  eq(quiet.querySelector(".session-waits"), null, "quiet has no waits");
+
+  const lazy = cards[3];
+  check(lazy.querySelector(".session-head").textContent.includes("recorded Never"), "lazy recorded Never");
+  eq(lazy.querySelector(".session-load").textContent, "no open units", "lazy no open units");
+  eq(lazy.querySelector(".session-meta").textContent, "telemetry 2m ago", "lazy invalid optional omitted");
+
+  const pagerNode = panel.querySelector(".pager");
+  const more = pagerNode.querySelector(".pager-more");
+  check(Boolean(more), "sessions pager control exists");
+  eq(more.getAttribute("data-focus-key"), "pager:sessions", "sessions pager focus key");
+  check(more.textContent.includes("Show 3 more"), "sessions pager label");
+  check(more.textContent.includes("3 not shown"), "sessions pager remainder");
+  more.click();
+  await h.flush();
+  cards = Array.from(panel.querySelectorAll("article.session"));
+  eq(cards.length, 9, "second page shows all sessions");
+  eq(cards.slice(6).map((card) => card.getAttribute("data-key")),
+    ["session:extra2", "session:extra3", "session:extra4"], "remaining session keys");
+  eq(panel.querySelector(".pager-more"), null, "pager removed after all shown");
+  eq(h.nowCtx.ui.get("pager:sessions", 0), 9, "session pager state stored");
+
+  const engineerDetails = panel.querySelector('article[data-key="session:engineer"] details');
+  const engineerSummary = engineerDetails.querySelector("summary");
+  engineerSummary.click();
+  engineerDetails.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  check(engineerDetails.open, "session card opens");
+  eq(engineerSummary.getAttribute("aria-expanded"), "true", "open session aria-expanded");
+  const detailBody = engineerDetails.querySelector(".session-detail");
+  check(Boolean(detailBody), "session detail body built on open");
+  eq(detailBody.querySelector("dt").textContent, "Name registered", "session detail label");
+  const registered = detailBody.querySelector("dd time");
+  check(Boolean(registered), "Name registered uses time element");
+  eq(registered.textContent, "2026-12-20 10:00:00 UTC+00:00", "Name registered full local time");
+  eq(registered.getAttribute("datetime"), at(-7200), "Name registered datetime");
+  eq(h.nowCtx.ui.get("session:engineer", false), true, "session open state stored");
+  engineerSummary.focus();
+  eq(document.activeElement.getAttribute("data-focus-key"),
+    "disclosure:session:engineer", "session summary focused before refresh");
+
+  await h.advance(5000);
+  await h.flush();
+  check(h.dashboardCalls().length >= 2, "refresh fetched dashboard");
+  eq(document.getElementById("sessions").querySelectorAll("article.session").length, 9,
+    "pager page kept after refresh");
+  const refreshedEngineer = document.getElementById("sessions")
+    .querySelector('article[data-key="session:engineer"] details');
+  check(refreshedEngineer.open, "session open state kept after refresh");
+  check(Boolean(refreshedEngineer.querySelector(".session-detail")), "session body kept after refresh");
+  eq(document.getElementById("sessions").querySelector('article[data-key="session:quiet"] .session-head time')
+    .textContent, "30s ago", "refreshed session content rendered");
+  eq(document.activeElement.getAttribute("data-focus-key"),
+    "disclosure:session:engineer", "session focus kept after refresh");
+  eq(h.nowCtx.ui.get("pager:sessions", 0), 9, "pager state kept after refresh");
+  eq(h.nowCtx.ui.get("session:engineer", false), true, "session ui state kept after refresh");
+
+  const callsBeforeLocale = h.calls.length;
+  const searchBeforeLocale = h.location.search;
+  const historyBeforeLocale = h.history.calls.length;
+  i18n.setLocale("zh");
+  await h.flush();
+  eq(h.calls.length, callsBeforeLocale, "session language switch makes no request");
+  eq(h.location.search, searchBeforeLocale, "session language switch keeps URL");
+  eq(h.history.calls.length, historyBeforeLocale, "session language switch keeps history");
+  const zhPanel = document.getElementById("sessions");
+  check(zhPanel.querySelector("h2").textContent.includes("会话"), "Chinese sessions heading");
+  eq(zhPanel.querySelector(".panel-head .count").textContent, "9", "Chinese session count");
+  eq(zhPanel.querySelector(".panel-aside .tag").textContent, "2 个需要关注", "Chinese flagged aside");
+  const zhEngineer = zhPanel.querySelector('article[data-key="session:engineer"]');
+  eq(zhEngineer.querySelector(".session-head svg.icon-alert").getAttribute("aria-label"),
+    "需要关注", "Chinese alert label");
+  check(zhEngineer.querySelector(".session-head").textContent.includes("最近登记 5 分钟前"),
+    "Chinese recorded text");
+  check(zhEngineer.querySelector(".session-load").textContent.includes(
+    "作为 assignee 负责 3 个 · 作为 owner 负责 2 个"), "Chinese load text");
+  eq(Array.from(zhEngineer.querySelectorAll(".session-status .pill")).map((node) => node.textContent),
+    ["已退回", "进行中"], "Chinese status pills");
+  eq(zhEngineer.querySelector(".session-meta").textContent,
+    "遥测 1 分钟前 · 最近查询: 2 分钟前 · 唤醒: peers", "Chinese meta text");
+  eq(Array.from(zhEngineer.querySelectorAll(".session-flags .tag")).map((node) => node.textContent),
+    ["1 条等待未结束", "1 个已退回或已下车"], "Chinese reason tags");
+  check(zhEngineer.querySelector(".session-waits .wait-line").textContent.includes(
+    "等 architect 答复：Which env?"), "Chinese wait phrase");
+  const zhDetails = zhEngineer.querySelector("details");
+  check(zhDetails.open && zhDetails.querySelector(".session-detail"), "Chinese open state kept");
+  eq(zhDetails.querySelector("dt").textContent, "登记名字时间", "Chinese detail label");
+  eq(zhDetails.querySelector("dd time").textContent, "2026-12-20 10:00:00 UTC+00:00",
+    "Chinese detail full local time raw");
+  eq(zhEngineer.querySelector(".session-flags").querySelectorAll(".tag").length, 2,
+    "Chinese reason tag count");
+  eq(Array.from(i18n.missingKeys()).sort(), [], "no missing Chinese session keys");
+  eq(document.activeElement.getAttribute("data-focus-key"),
+    "disclosure:session:engineer", "Chinese focus kept");
+  i18n.setLocale("en");
+  await h.flush();
+  await h.cleanup();
+`)
+	})
+
+	t.Run("empty and duplicate session names", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const h = makeHarness({
+    responder: baseResponder({
+      raw: baseRaw({ projects: ["example/app"], sessions: [] }),
+    }),
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  const emptyPanel = document.getElementById("sessions");
+  eq(emptyPanel.querySelector(".panel-head .count").textContent, "0", "empty session count");
+  eq(emptyPanel.querySelector(".empty").textContent, "No sessions.", "empty session text");
+  eq(emptyPanel.querySelector(".pager"), null, "empty sessions have no pager");
+  eq(emptyPanel.querySelector(".panel-aside"), null, "empty sessions have no aside");
+  await h.cleanup();
+
+  const duplicate = makeHarness({
+    responder: baseResponder({
+      raw: baseRaw({
+        projects: ["example/app"],
+        sessions: [mkSession("dup"), mkSession("dup", { no_telemetry_received: true })],
+      }),
+    }),
+  });
+  duplicate.create({ views: nowViews(duplicate) }).start();
+  await duplicate.flush();
+  const dupCards = Array.from(document.querySelectorAll("#sessions article.session"));
+  eq(dupCards.map((card) => card.getAttribute("data-key")),
+    ["session:dup", "session:dup:2"], "flagged duplicate comes first with unique suffix");
+  eq(dupCards.map((card) => card.querySelector("details").getAttribute("data-state-key")),
+    ["session:dup", "session:dup:2"], "duplicate state keys");
+  eq(dupCards.map((card) => card.querySelector("summary").getAttribute("data-focus-key")),
+    ["disclosure:session:dup", "disclosure:session:dup:2"], "duplicate focus keys");
+  const second = dupCards[1];
+  const secondSummary = second.querySelector("summary");
+  secondSummary.click();
+  second.querySelector("details").dispatchEvent(new Event("toggle"));
+  await duplicate.flush();
+  eq(duplicate.nowCtx.ui.get("session:dup:2", false), true, "second duplicate open state");
+  eq(duplicate.nowCtx.ui.get("session:dup", false), false, "first duplicate stays closed");
+  await duplicate.cleanup();
+`)
+	})
+}
+
+// TestRedesignNowOptionalFields covers the three optional notify fields in the
+// Now view: presence, null, invalid values and shelved changes attention.
+func TestRedesignNowOptionalFields(t *testing.T) {
+	ctx := openRedesignKernelTestPage(t)
+	evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
+  const baseSession = (name, extra) => ({ ...mkSession(name, {
+    last_recorded: at(-60), last_received: at(-60),
+  }), ...(extra || {}) });
+  const sessions = [
+    baseSession("missing"),
+    baseSession("null-query", { last_queried_at: null }),
+    baseSession("valid", { last_queried_at: at(-120), wake: "peers" }),
+    baseSession("invalid", { last_queried_at: "not-a-time", wake: "bogus" }),
+    baseSession("none-wake", { last_queried_at: at(-60), wake: "none" }),
+    baseSession("ineffective-wake", { last_queried_at: at(-60), wake: "ineffective" }),
+  ];
+  const raw = baseRaw({
+    projects: ["example/app"],
+    sessions,
+    shelved_changes: [{
+      source: "notify", sequence: 4, failures: 2, last_error: "disk full",
+      first_failed_at: at(-7200), last_failed_at: at(-3600),
+    }],
+  });
+  const h = makeHarness({
+    responder: baseResponder({ raw }),
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  eq(h.nowModel.sessions.map((session) => session.flagged), [false, false, false, false, false, false],
+    "optional fields do not flag sessions");
+  eq(document.querySelector("#sessions .panel-aside"), null, "no flagged aside from optional fields");
+  eq(Array.from(document.querySelectorAll("#sessions article.session")).map((card) => card.getAttribute("data-tone")),
+    ["", "", "", "", "", ""], "optional fields keep empty tone");
+  eq(document.querySelectorAll("#sessions article.session").length, 6, "six optional session cards");
+
+  const card = (name) => Array.from(document.querySelectorAll("#sessions article.session"))
+    .find((entry) => entry.getAttribute("data-key") === "session:" + name);
+  const metaText = (name) => {
+    const meta = card(name).querySelector(".session-meta");
+    return meta ? meta.textContent : "";
+  };
+
+  eq(metaText("missing"), "telemetry 1m ago", "missing optional fields omitted");
+  eq(metaText("null-query"), "telemetry 1m ago · Last queried: Never", "null last queried shows Never");
+  eq(card("null-query").querySelectorAll(".session-meta time").length, 1,
+    "null last queried adds no time element");
+  eq(metaText("valid"), "telemetry 1m ago · Last queried: 2m ago · Wake: peers",
+    "valid optional fields shown");
+  const validQueried = card("valid").querySelectorAll(".session-meta time")[1];
+  check(Boolean(validQueried), "valid last queried time element");
+  eq(validQueried.getAttribute("datetime"), at(-120), "valid last queried datetime");
+  eq(validQueried.getAttribute("title"), ui.absTime(Date.parse(at(-120))),
+    "valid last queried full title");
+  eq(card("valid").querySelector(".session-meta").textContent.includes("Wake: peers"), true,
+    "wake peers raw");
+  eq(metaText("invalid"), "telemetry 1m ago", "invalid optional fields omitted");
+  eq(card("invalid").querySelector(".session-meta").textContent.includes("Last queried"), false,
+    "invalid last queried omitted");
+  eq(card("invalid").querySelector(".session-meta").textContent.includes("Wake"), false,
+    "invalid wake omitted");
+  eq(metaText("none-wake"), "telemetry 1m ago · Last queried: 1m ago · Wake: none",
+    "wake none raw");
+  eq(metaText("ineffective-wake"),
+    "telemetry 1m ago · Last queried: 1m ago · Wake: ineffective",
+    "wake ineffective raw");
+
+  const shelved = document.querySelector('.banner [data-key="attention:shelved"]');
+  check(Boolean(shelved), "shelved changes become an attention chip");
+  eq(shelved.textContent, "1 shelved notification change", "shelved attention label");
+  eq(document.querySelector(".banner").querySelectorAll(".chip").length, 1,
+    "only shelved attention chip rendered");
+  check(!document.getElementById("content").textContent.includes("disk full"),
+    "Now does not expand shelved change details");
+  check(!document.getElementById("content").textContent.includes("sequence 4"),
+    "Now does not list shelved change sequence");
+
+  i18n.setLocale("zh");
+  await h.flush();
+  eq(metaText("valid"), "遥测 1 分钟前 · 最近查询: 2 分钟前 · 唤醒: peers",
+    "Chinese optional fields preserve raw wake");
+  eq(metaText("null-query"), "遥测 1 分钟前 · 最近查询: 从未",
+    "Chinese null last queried");
+  eq(metaText("none-wake"), "遥测 1 分钟前 · 最近查询: 1 分钟前 · 唤醒: none",
+    "Chinese wake none stays raw");
+  eq(shelved.textContent, "1 条搁置的通知变化", "Chinese shelved attention label");
+  eq(Array.from(i18n.missingKeys()).sort(), [], "no missing Chinese optional keys");
+  i18n.setLocale("en");
+  await h.flush();
+  await h.cleanup();
+
+  const modelMod = await import("/redesign/model.js");
+  const base = {
+    now: "2026-12-20T12:00:00Z",
+    projects: ["example/app"],
+    waiting: [], anomalies: [], stats: [], finished: [], decisions: [], sessions: [],
+    active: { tasks: [], units: [] },
+  };
+  const without = modelMod.buildModel(base, "", {}, {});
+  eq(without.attention.some((item) => item.key === "shelved"), false,
+    "missing shelved changes produce no attention item");
+  const wrongType = modelMod.buildModel({ ...base, shelved_changes: "bad" }, "", {}, {});
+  eq(wrongType.attention.some((item) => item.key === "shelved"), false,
+    "non-array shelved changes produce no attention item");
+  const emptyList = modelMod.buildModel({ ...base, shelved_changes: [] }, "", {}, {});
+  eq(emptyList.attention.some((item) => item.key === "shelved"), false,
+    "empty shelved changes produce no attention item");
+  const populated = modelMod.buildModel({
+    ...base,
+    shelved_changes: [{ source: "train", sequence: 1, failures: 1, last_error: "x" }],
+  }, "", {}, {});
+  eq(populated.attention.some((item) => item.key === "shelved"), true,
+    "non-empty shelved changes produce attention item");
+`)
+}
+
+// TestRedesignNowMergeTrain covers the Merge train panel: busy queues, detail
+// expansion, idle folding, group ordering, recent landings and observe errors.
+func TestRedesignNowMergeTrain(t *testing.T) {
+	t.Run("busy queue direct display and detail expansion", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
+  const longDetail = "x".repeat(120);
+  const mainSegments = [
+    { id: 1, position: 1, kind: "fix", state: "failed", phase: "", tag: "",
+      requested_by: "engineer-f", accepted_at: at(-120), age_seconds: 120,
+      blocker: { reason: "", detail: null }, failure: { job: "test", log: "boom" } },
+    { id: 2, position: 2, kind: "fix", state: "", phase: "checking", tag: "f2",
+      requested_by: "", accepted_at: at(-30), age_seconds: 30,
+      blocker: { reason: "conflict", detail: null }, failure: "boom" },
+    { id: 10, position: 3, kind: "fix", state: "checking", phase: "waiting", tag: "t10",
+      requested_by: "eng10", accepted_at: at(-90), age_seconds: 90,
+      blocker: { reason: "", detail: { files: ["a.go", "b.go"] } }, failure: null },
+    { id: 11, position: 4, kind: "docs", state: "", phase: "", tag: "",
+      requested_by: "", accepted_at: at(0), age_seconds: 0,
+      blocker: { reason: "", detail: longDetail }, failure: null },
+    { id: 12, position: 5, kind: "fix", state: "queued", phase: "", tag: "t12",
+      requested_by: "eng12", accepted_at: at(-1800), age_seconds: 1800,
+      blocker: { reason: "", detail: null }, failure: null },
+  ];
+  for (let i = 13; i <= 22; i += 1) {
+    mainSegments.push({
+      id: i, position: i, kind: "fix", state: "queued", phase: "", tag: "t" + i,
+      requested_by: "eng" + i, accepted_at: at(-60), age_seconds: 60,
+      blocker: { reason: "", detail: null }, failure: null,
+    });
+  }
+  const mainDetail = {
+    ...trainBody("main", mainSegments),
+    head: "head-main", next_base: "next-main", phase: "running",
+    observed_at: at(-30), paused: null, breakage: null, resources: [],
+  };
+  const quietDetail = {
+    ...trainBody("quiet", [
+      { id: 7, position: 2, kind: "fix", branch: "b", base: "ba", head: "h",
+        state: "checking", phase: "waiting", tag: "v2", requested_by: "engineer-2",
+        accepted_at: at(-200), age_seconds: 90,
+        blocker: { reason: "conflict", detail: { files: ["a.go"] } }, failure: null },
+      { id: 8, position: 3, kind: "docs", branch: "b", base: "ba", head: "h",
+        state: "passed", phase: "", tag: "", requested_by: "",
+        accepted_at: at(-3600), age_seconds: 3600,
+        blocker: { reason: "", detail: null }, failure: { job: "lint" } },
+    ]),
+    head: "hq", next_base: "bq", phase: "paused", observed_at: at(-45),
+    paused: { since: at(-300), reason: "GitHub incident" },
+    breakage: { since: at(-600), last_passed: "abc123", failing: { check: "unit", attempts: 2 } },
+    resources: [
+      { pool: "hosted", kind: "github", online: 1, busy: 0, pending: 0,
+        max_concurrent_jobs: null, in_progress: 0, available: 2 },
+      { pool: "", kind: "", online: 0, busy: 0, pending: 0,
+        max_concurrent_jobs: 4, in_progress: 0, available: null },
+    ],
+  };
+  const emptyDetail = {
+    ...trainBody("empty", []),
+    head: "he", next_base: "be", phase: "idle", observed_at: at(-90),
+    paused: null, breakage: null, resources: [],
+  };
+  const fleet = fleetBody([
+    fleetTarget("main", 15, 2, {
+      source: "configured", head: "abcdef1234567890", observed_at: at(-30),
+    }),
+    fleetTarget("quiet", 0, 0, {
+      phase: "running", source: "", head: "head-quiet", observed_at: at(-45),
+    }),
+    fleetTarget("empty", 0, 0, {
+      phase: "idle", source: "cfg", head: "head-empty", observed_at: at(-90),
+    }),
+  ]);
+  let quietPending = true;
+  const h = makeHarness({
+    responder: (call) => {
+      const url = call.url;
+      if (url.startsWith("/api/v1/dashboard")) {
+        return jsonResponse(200, baseRaw({ projects: ["example/app"] }));
+      }
+      if (url.startsWith("/api/v1/observe/trains/")) {
+        const target = urlTarget(url);
+        if (target === "main") return jsonResponse(200, mainDetail);
+        if (target === "quiet" && quietPending) return pendingResponse(call);
+        if (target === "quiet") return jsonResponse(200, quietDetail);
+        if (target === "empty") return jsonResponse(200, emptyDetail);
+        return jsonResponse(404, {});
+      }
+      if (url.startsWith("/api/v1/observe/trains?")) return jsonResponse(200, fleet);
+      if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+      return jsonResponse(404, {});
+    },
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+
+  const panel = document.getElementById("trains");
+  check(Boolean(panel), "trains panel exists");
+  check(panel.tagName === "SECTION", "trains panel is a section");
+  check(panel.classList.contains("panel-trains") && panel.classList.contains("now-block"),
+    "trains panel classes");
+  eq(panel.getAttribute("data-render-key"), "block:trains", "trains panel block key");
+  check(panel.querySelector("h2").textContent.includes("Merge train"), "merge train heading");
+  eq(panel.querySelector(".train-project"), null, "single project hides project heading");
+
+  const articles = Array.from(panel.querySelectorAll("article.train"));
+  eq(articles.length, 3, "three target rows shown");
+  eq(articles.map((article) => article.getAttribute("data-key")),
+    ["train:example/app:main", "train:example/app:quiet", "train:example/app:empty"],
+    "target row order and keys");
+  eq(articles.map((article) => article.getAttribute("data-render-key")), articles.map((article) => article.getAttribute("data-key")),
+    "target render keys");
+  eq(articles.map((article) => article.getAttribute("data-project")),
+    ["example/app", "example/app", "example/app"], "target project attributes");
+  eq(articles.map((article) => article.getAttribute("data-target")), ["main", "quiet", "empty"],
+    "target attributes");
+  check(articles.every((article) => article.querySelector("details").getAttribute("data-state-key") === article.getAttribute("data-key")),
+    "target state keys");
+  check(articles.every((article) => {
+    const summary = article.querySelector("summary");
+    const body = article.querySelector(".disclosure-body");
+    return summary.getAttribute("aria-expanded") === "false"
+      && summary.getAttribute("aria-controls") === body.id;
+  }), "target disclosures start collapsed with aria controls");
+  check(articles.every((article) => article.querySelector("summary").getAttribute("data-focus-key") === "disclosure:" + article.getAttribute("data-key")),
+    "target summary focus keys");
+
+  const [main, quiet, emptyTarget] = articles;
+  eq(main.querySelector(".train-name").textContent, "main", "main target name");
+  eq(main.querySelector(".train-name").getAttribute("title"), "main", "main target title");
+  eq(main.querySelector(".state").textContent, "Running", "main status text");
+  eq(main.querySelector(".state").getAttribute("data-tone"), "active", "main status tone");
+  check(main.querySelector(".train-head .muted").textContent.includes("15 open · 2 failed"),
+    "main queue counts");
+  const mainMeta = main.querySelector(".train-meta");
+  check(mainMeta.textContent.includes("Source: configured"), "main source shown");
+  check(mainMeta.querySelector(".mono").textContent === "abcdef1234567890", "main head full text");
+  check(mainMeta.textContent.includes("Head: abcdef1234567890"), "main head label");
+  const mainObserved = mainMeta.querySelector("time");
+  check(Boolean(mainObserved), "main observed time element");
+  eq(mainObserved.textContent, "30s ago", "main observed relative");
+  eq(mainObserved.getAttribute("datetime"), at(-30), "main observed datetime");
+  eq(mainObserved.getAttribute("title"), ui.absTime(Date.parse(at(-30))), "main observed title");
+  check(mainMeta.textContent.includes("Observed: 30s ago"), "main observed label");
+
+  eq(quiet.querySelector(".state").textContent, "Running", "quiet fleet status");
+  check(!quiet.querySelector(".train-meta").textContent.includes("Source"), "empty source omitted");
+  check(quiet.querySelector(".train-meta").textContent.includes("Head: head-quiet"), "quiet head");
+  eq(emptyTarget.querySelector(".state").textContent, "Idle", "empty target idle status");
+  eq(emptyTarget.querySelector(".state").getAttribute("data-tone"), "idle", "idle tone");
+  eq(emptyTarget.querySelector(".train-meta time").textContent, "1m ago", "empty observed relative");
+
+  eq(h.trainCalls().length, 1, "only busy target detail requested initially");
+  eq(urlTarget(h.trainCalls()[0].url), "main", "busy target detail URL");
+  check(h.trainCalls()[0].url.includes("project=example%2Fapp"), "detail request project query");
+  check(h.fleetCalls().length === 1 && h.reportCalls().length === 1, "fleet and report requested once");
+  for (const call of h.observeCalls()) {
+    eq(call.method, "GET", "observe call is GET");
+    eq(call.accept, "application/vnd.devflow.observe+json; version=1", "observe Accept header");
+    eq(call.headerKeys, ["Accept"], "observe sends only Accept header");
+    eq(call.cache, "no-store", "observe cache no-store");
+  }
+
+  check(!main.querySelector("details").open, "busy queue shows while target is collapsed");
+  const mainQueue = main.querySelector("ol.segments.train-queue");
+  check(Boolean(mainQueue), "main direct queue exists");
+  let rows = Array.from(mainQueue.querySelectorAll("li.segment"));
+  eq(rows.length, 5, "failed segments plus three queued head shown directly");
+  eq(rows.map((row) => row.querySelector(".segment-main .mono").textContent),
+    ["segment 1", "f2", "t10", "segment 11", "t12"], "direct queue labels");
+  eq(rows.map((row) => row.querySelector(".segment-main .tag").textContent),
+    ["failed", "checking", "checking", "queued", "queued"], "direct queue state labels");
+  eq(rows.map((row) => row.querySelector(".segment-main .tag").getAttribute("data-tone")),
+    ["critical", "critical", "info", "info", "info"], "direct queue failure tone");
+  eq(rows.map((row) => row.querySelector(".segment-main .nowrap").textContent),
+    ["2m", "30s", "1m", "0s", "30m"], "direct queue ages");
+  eq(rows.map((row) => row.querySelectorAll(".segment-main .muted")[1].textContent),
+    ["engineer-f", "", "eng10", "", "eng12"], "direct queue requested by");
+  const firstFailure = rows[0].querySelector('.segment-note[data-tone="critical"]');
+  check(Boolean(firstFailure), "failure note rendered");
+  eq(firstFailure.textContent, 'Failure: {"job":"test","log":"boom"}', "failure object JSON");
+  eq(rows[1].querySelector('.segment-note[data-tone="critical"]').textContent, "Failure: boom",
+    "string failure raw");
+  const jsonBlocker = rows[2].querySelector(".segment-note.muted");
+  eq(jsonBlocker.textContent, '{"files":["a.go","b.go"]}', "object blocker detail JSON");
+  eq(jsonBlocker.getAttribute("title"), '{"files":["a.go","b.go"]}', "object blocker full title");
+  const longBlocker = rows[3].querySelector(".segment-note.muted");
+  eq(longBlocker.textContent.length, 90, "long blocker detail truncated");
+  check(longBlocker.textContent.endsWith("…"), "truncated blocker ellipsis");
+  eq(longBlocker.getAttribute("title"), longDetail, "long blocker full title");
+  eq(rows[4].querySelector(".segment-note"), null, "no blocker or failure note when absent");
+
+  const mainPager = main.querySelector(".pager-more");
+  check(Boolean(mainPager), "main queue pager exists");
+  eq(mainPager.getAttribute("data-focus-key"), "pager:segments:example/app:main",
+    "queue pager focus key");
+  check(mainPager.textContent.includes("Show 10 more"), "queue pager label");
+  check(mainPager.textContent.includes("10 not shown"), "queue pager remainder");
+  mainPager.click();
+  await h.flush();
+  rows = Array.from(main.querySelectorAll("ol.train-queue li.segment"));
+  eq(rows.length, 15, "queue pager shows ten more segments");
+  eq(rows[14].querySelector(".segment-main .mono").textContent, "t22", "last queue segment");
+  eq(main.querySelector(".pager-more"), null, "queue pager removed when all shown");
+  eq(h.nowCtx.ui.get("pager:segments:example/app:main", 0), 10, "queue pager state stored");
+
+  const quietDetails = quiet.querySelector("details");
+  const quietSummary = quietDetails.querySelector("summary");
+  quietSummary.click();
+  quietDetails.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  const quietCalls = h.trainCalls().filter((call) => urlTarget(call.url) === "quiet");
+  eq(quietCalls.length, 1, "non-busy target requests detail on expand");
+  check(quietCalls[0].url.includes("project=example%2Fapp"), "expanded detail project query");
+  check(quietDetails.open, "quiet target opens");
+  eq(quietSummary.getAttribute("aria-expanded"), "true", "quiet open aria-expanded");
+  check(quietDetails.querySelector(".train-detail").textContent.includes("Loading train details..."),
+    "expanded target shows loading text");
+  quietSummary.click();
+  quietDetails.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  quietSummary.click();
+  quietDetails.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  eq(h.trainCalls().filter((call) => urlTarget(call.url) === "quiet").length, 1,
+    "reopening while loading does not duplicate request");
+
+  quietPending = false;
+  quietCalls[0].resolve(jsonResponse(200, quietDetail));
+  await h.flush();
+  const quietBody = quietDetails.querySelector(".train-detail");
+  check(Boolean(quietBody), "quiet detail body exists");
+  const quietStatus = quietBody.querySelector(".train-detail-meta .state");
+  eq(quietStatus.textContent, "Paused", "detail status paused wins");
+  eq(quietStatus.getAttribute("data-tone"), "warn", "detail paused tone");
+  check(quietStatus.classList.contains("train-status-paused"), "detail status class");
+  eq(quietBody.querySelector(".trains-head").textContent, "Head: hq", "detail head");
+  eq(quietBody.querySelector(".trains-next-base").textContent, "Next base: bq", "detail next base");
+  eq(quietBody.querySelector(".trains-observed").textContent,
+    "Observed: " + ui.absTime(Date.parse(at(-45))), "detail observed full local time");
+  eq(quietBody.querySelector(".train-detail-paused").textContent,
+    "Paused since: " + ui.absTime(Date.parse(at(-300))) + "; Reason: GitHub incident",
+    "detail paused text");
+  eq(quietBody.querySelector(".train-detail-breakage").textContent,
+    "Breakage since: " + ui.absTime(Date.parse(at(-600))) +
+      '; Last passed: abc123; Failing: {"check":"unit","attempts":2}',
+    "detail breakage text");
+  eq(Array.from(quietBody.querySelectorAll(".train-detail-heading")).map((node) => node.textContent),
+    ["Queued segments", "Resources"], "detail headings");
+  const quietSegments = Array.from(quietBody.querySelectorAll(".train-segments .train-segment"));
+  eq(quietSegments.length, 2, "detail segment count");
+  eq(quietSegments[0].querySelector(".train-segment-meta").textContent,
+    "Position: 2 · ID: 7 · Kind: fix · State: checking · Phase: waiting · Tag: v2 · Requested by: engineer-2 · Age: 1m 30s (90s)",
+    "detail segment fields");
+  eq(quietSegments[0].querySelector(".train-segment-blocker").textContent,
+    'Blocker reason: conflict; Detail: {"files":["a.go"]}', "detail segment blocker");
+  eq(quietSegments[1].querySelector(".train-segment-meta").textContent,
+    "Position: 3 · ID: 8 · Kind: docs · State: passed · Phase: — · Tag: — · Requested by: — · Age: 1h (3600s)",
+    "detail segment empty values");
+  eq(quietSegments[1].querySelector(".train-segment-blocker"), null, "detail blocker omitted");
+  eq(quietSegments[1].querySelector(".train-segment-failure").textContent,
+    'Failure: {"job":"lint"}', "detail segment failure");
+  const quietResources = Array.from(quietBody.querySelectorAll(".train-resources .train-resource"));
+  eq(quietResources.length, 2, "detail resource count");
+  eq(quietResources[0].textContent,
+    "Pool: hosted · Kind: github · Online: 1 · Busy: 0 · Pending: 0 · In progress: 0 · Max concurrent jobs: unlimited · Available: 2",
+    "detail first resource");
+  eq(quietResources[1].textContent,
+    "Pool: — · Kind: — · Online: 0 · Busy: 0 · Pending: 0 · In progress: 0 · Max concurrent jobs: 4 · Available: —",
+    "detail resource empty values");
+
+  const emptyDetails = emptyTarget.querySelector("details");
+  const emptySummary = emptyDetails.querySelector("summary");
+  emptySummary.click();
+  emptyDetails.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  const emptyCalls = h.trainCalls().filter((call) => urlTarget(call.url) === "empty");
+  eq(emptyCalls.length, 1, "idle target requests detail once when expanded");
+  await h.flush();
+  const emptyBody = emptyDetails.querySelector(".train-detail");
+  eq(emptyBody.querySelector(".train-detail-meta .state").textContent, "Idle", "empty detail status");
+  check(emptyBody.textContent.includes("No queued segments."), "empty detail segments state");
+  check(emptyBody.textContent.includes("No resource status."), "empty detail resources state");
+
+  check(panel.querySelector(".trains-report-heading").textContent.includes("Recent landings"),
+    "recent landings heading");
+  eq(panel.querySelector(".trains-report .empty").textContent, "No recent landings.",
+    "recent landings empty state");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("idle folding group order paging and target status priority", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const fleetByProject = {};
+  const longIdle = "idle-target-with-a-very-long-name-that-must-be-truncated-in-the-idle-line";
+  fleetByProject["example/app"] = fleetBody([
+    fleetTarget("idle-1", 0, 0, { phase: "idle" }),
+    fleetTarget(longIdle, 0, 0, { phase: "idle" }),
+    fleetTarget("run", 0, 0, { phase: "running" }),
+    fleetTarget("both", 0, 0, { phase: "broken", broken: true, paused: true }),
+    fleetTarget("broken", 0, 0, { phase: "broken" }),
+  ]);
+  fleetByProject["example/web"] = fleetBody([
+    fleetTarget("main", 0, 0, { phase: "idle" }),
+  ]);
+  const h = makeHarness({
+    responder: (call) => {
+      const url = call.url;
+      if (url.startsWith("/api/v1/dashboard")) {
+        return jsonResponse(200, baseRaw({ projects: ["example/app", "example/web"] }));
+      }
+      if (url.startsWith("/api/v1/observe/trains/")) return jsonResponse(200, trainBody(urlTarget(url)));
+      if (url.startsWith("/api/v1/observe/trains?")) {
+        return jsonResponse(200, fleetByProject[urlProject(url)] || fleetBody([]));
+      }
+      if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+      return jsonResponse(404, {});
+    },
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  const panel = document.getElementById("trains");
+  const groupNames = () => Array.from(panel.querySelectorAll(".train-project")).map((node) => node.textContent);
+  eq(groupNames(), ["example/app", "example/web"], "two project groups on first page?");
+  eq(panel.querySelector(".pager-more"), null, "two projects fit on one page");
+  const appGroup = panel.querySelector('.train-group[data-render-key="train-group:example/app"]');
+  const appTargets = Array.from(appGroup.querySelectorAll("article.train"));
+  eq(appTargets.map((article) => article.getAttribute("data-target")),
+    ["broken", "both", "run"], "targets sorted by severity and idle folded in multi view");
+  eq(appTargets.map((article) => article.querySelector(".state").textContent),
+    ["Broken", "Paused", "Running"], "paused status wins over broken");
+  eq(appTargets.map((article) => article.querySelector(".state").getAttribute("data-tone")),
+    ["critical", "warn", "active"], "target status tones");
+  const idleLine = appGroup.querySelector(".train-idle");
+  check(Boolean(idleLine), "idle targets folded into one line");
+  const idleNames = "idle-1, " + longIdle;
+  eq(idleLine.getAttribute("title"), idleNames, "idle line full names in title");
+  check(idleLine.textContent.startsWith("2 idle targets: "), "idle line count text");
+  check(idleLine.textContent.endsWith("…"), "idle line names truncated");
+  eq(appGroup.querySelectorAll("article.train").length, 3, "folded idle targets are not expandable");
+  const webGroup = panel.querySelector('.train-group[data-render-key="train-group:example/web"]');
+  eq(webGroup.querySelectorAll("article.train").length, 0, "multi idle target folded");
+  check(webGroup.querySelector(".train-idle").textContent.startsWith("1 idle target"), "singular idle fold");
+  await h.cleanup();
+
+  const projectOrder = [
+    "p/idle", "p/active", "p/warn", "p/critical", "p/fail-a", "p/fail-b",
+  ];
+  const fleet = (name) => {
+    if (name === "p/idle") return fleetBody([fleetTarget("main", 0, 0, { phase: "idle" })]);
+    if (name === "p/active") return fleetBody([fleetTarget("main", 0, 0, { phase: "running" })]);
+    if (name === "p/warn") return fleetBody([fleetTarget("main", 0, 0, { phase: "paused", paused: true })]);
+    if (name === "p/critical") return fleetBody([fleetTarget("main", 0, 0, { phase: "broken" })]);
+    if (name === "p/fail-a") return fleetBody([fleetTarget("main", 0, 1, { phase: "running" })]);
+    if (name === "p/fail-b") return fleetBody([fleetTarget("main", 0, 1, { phase: "idle" })]);
+    return fleetBody([]);
+  };
+  const multi = makeHarness({
+    responder: (call) => {
+      const url = call.url;
+      if (url.startsWith("/api/v1/dashboard")) {
+        return jsonResponse(200, baseRaw({ projects: projectOrder }));
+      }
+      if (url.startsWith("/api/v1/observe/trains/")) return jsonResponse(200, trainBody(urlTarget(url)));
+      if (url.startsWith("/api/v1/observe/trains?")) return jsonResponse(200, fleet(urlProject(url)));
+      if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+      return jsonResponse(404, {});
+    },
+  });
+  multi.create({ views: nowViews(multi) }).start();
+  await multi.flush();
+  const multiPanel = document.getElementById("trains");
+  const multiNames = () => Array.from(multiPanel.querySelectorAll(".train-project"))
+    .map((node) => node.textContent);
+  eq(multiNames(), ["p/fail-a", "p/fail-b", "p/critical"],
+    "failed segment projects first then worst status, first page of three");
+  const groupPager = multiPanel.querySelector('.pager-more[data-focus-key="pager:trains"]');
+  check(Boolean(groupPager), "group pager exists");
+  check(groupPager.textContent.includes("Show 3 more"), "group pager label");
+  check(groupPager.textContent.includes("3 not shown"), "group pager remainder");
+  groupPager.click();
+  await multi.flush();
+  eq(multiNames(),
+    ["p/fail-a", "p/fail-b", "p/critical", "p/warn", "p/active", "p/idle"],
+    "group ordering after paging");
+  eq(multiPanel.querySelector(".pager-more"), null, "group pager removed after all shown");
+  eq(multi.nowCtx.ui.get("pager:trains", 0), 6, "group pager state stored");
+  await multi.cleanup();
+
+  const single = makeHarness({
+    responder: baseResponder({
+      raw: baseRaw({ projects: ["example/app"] }),
+      fleet: () => jsonResponse(200, fleetBody([
+        fleetTarget("one", 0, 0, { phase: "idle" }),
+        fleetTarget("two", 0, 0, { phase: "idle" }),
+      ])),
+      report: () => jsonResponse(200, reportBody([])),
+    }),
+  });
+  single.create({ views: nowViews(single) }).start();
+  await single.flush();
+  const singlePanel = document.getElementById("trains");
+  eq(Array.from(singlePanel.querySelectorAll("article.train")).map((node) => node.getAttribute("data-target")),
+    ["one", "two"], "single project with at most three targets keeps idle rows");
+  eq(singlePanel.querySelector(".train-idle"), null, "single project does not fold idle targets");
+  await single.cleanup();
+`)
+	})
+
+	t.Run("recent landings cross project ordering fields and totals", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
+  const mkLanding = (id, tag, seconds, duration) => ({
+    segment_id: id, tag, base: "b", head: "h",
+    landed_at: seconds === null ? "bad" : at(seconds), duration_seconds: duration,
+  });
+  const singleFleet = fleetBody([fleetTarget("main", 0, 0, { phase: "running" })]);
+  const singleReport = reportBody([{
+    ...reportTarget("main", [
+      mkLanding(11, "v1.1", -60, 90),
+      mkLanding(12, "", -120, 30),
+      mkLanding(13, "v3", -180, 3600),
+      mkLanding(14, "t4", -240, 5),
+      mkLanding(15, "t5", -300, 60),
+      mkLanding(16, "t6", -360, 45),
+      mkLanding(17, "t7", -420, 10),
+    ]),
+  }]);
+  const single = makeHarness({
+    responder: baseResponder({
+      raw: baseRaw({ projects: ["example/app"] }),
+      fleet: () => jsonResponse(200, singleFleet),
+      report: () => jsonResponse(200, singleReport),
+    }),
+  });
+  single.create({ views: nowViews(single) }).start();
+  await single.flush();
+  eq(single.nowModel.trains[0].landings.length, 5, "model caps landings per project");
+  eq(single.nowModel.trains[0].landingsTotal, 7, "model landings total before cap");
+  const singlePanel = document.getElementById("trains");
+  const singleRows = Array.from(singlePanel.querySelectorAll(".landings .train-landing"));
+  eq(singleRows.length, 5, "recent landings show five");
+  eq(singlePanel.querySelector(".trains-report-heading").textContent,
+    "Recent landings7 in the report window", "single project window total");
+  eq(singleRows.map((row) => row.querySelector(".train-landing-segment").textContent),
+    ["Segment: 11", "Segment: 12", "Segment: 13", "Segment: 14", "Segment: 15"],
+    "single landings newest first");
+  eq(singleRows.map((row) => row.querySelector(".train-landing-tag").textContent),
+    ["Tag: v1.1", "Tag: —", "Tag: v3", "Tag: t4", "Tag: t5"], "landing tags");
+  eq(singleRows.map((row) => row.querySelector(".train-landing-duration").textContent),
+    ["Duration: 1m 30s (90s)", "Duration: 30s", "Duration: 1h (3600s)",
+      "Duration: 5s", "Duration: 1m (60s)"], "landing durations");
+  eq(singleRows[0].querySelector(".landing-where").textContent, "main", "single landing target");
+  const landedTime = singleRows[0].querySelector(".train-landing-time time");
+  check(Boolean(landedTime), "landing landed time element");
+  eq(landedTime.textContent, "1m ago", "landing landed relative");
+  eq(landedTime.getAttribute("datetime"), at(-60), "landing landed datetime");
+  eq(landedTime.getAttribute("title"), ui.absTime(Date.parse(at(-60))), "landing landed title");
+  eq(singleRows[0].querySelector(".train-landing-time").textContent, "Landed: 1m ago",
+    "landing landed label");
+  await single.cleanup();
+
+  const appReport = reportBody([{
+    ...reportTarget("main", [
+      mkLanding(21, "app1", -30, 60),
+      mkLanding(22, "", -200, 15),
+      mkLanding(23, "app3", -500, 20),
+      mkLanding(24, "app-invalid", null, 5),
+    ]),
+  }], [{ target: "main", cause: "boom" }, { target: "", cause: "x" }]);
+  const webReport = reportBody([{
+    ...reportTarget("main", [
+      mkLanding(31, "web1", -10, 30),
+      mkLanding(32, "web2", -90, 40),
+      mkLanding(33, "web3", -150, 50),
+      mkLanding(34, "web4", -400, 60),
+    ]),
+  }]);
+  const multi = makeHarness({
+    responder: (call) => {
+      const url = call.url;
+      if (url.startsWith("/api/v1/dashboard")) {
+        return jsonResponse(200, baseRaw({ projects: ["example/app", "example/web"] }));
+      }
+      if (url.startsWith("/api/v1/observe/trains/")) return jsonResponse(200, trainBody(urlTarget(url)));
+      if (url.startsWith("/api/v1/observe/trains?")) {
+        return jsonResponse(200, fleetBody([fleetTarget("main", 0, 0, { phase: "running" })]));
+      }
+      if (url.startsWith("/api/v1/observe/report?")) {
+        return jsonResponse(200, urlProject(url) === "example/app" ? appReport : webReport);
+      }
+      return jsonResponse(404, {});
+    },
+  });
+  multi.create({ views: nowViews(multi) }).start();
+  await multi.flush();
+  const multiPanel = document.getElementById("trains");
+  eq(multiPanel.querySelector(".trains-report-heading").textContent,
+    "Recent landings8 in the report window", "cross project window total");
+  const multiRows = Array.from(multiPanel.querySelectorAll(".landings .train-landing"));
+  eq(multiRows.length, 5, "cross project landings show five");
+  eq(multiRows.map((row) => row.querySelector(".train-landing-segment").textContent),
+    ["Segment: 31", "Segment: 21", "Segment: 32", "Segment: 33", "Segment: 22"],
+    "cross project landings newest first");
+  eq(multiRows.map((row) => row.querySelector(".landing-where").textContent),
+    ["web · main", "app · main", "web · main", "web · main", "app · main"],
+    "cross project landing project and target");
+  eq(multiRows[0].querySelector(".landing-where").getAttribute("title"),
+    "example/web main", "cross project landing full title");
+  eq(multiRows.map((row) => row.querySelector(".train-landing-tag").textContent),
+    ["Tag: web1", "Tag: app1", "Tag: web2", "Tag: web3", "Tag: —"], "cross project tags");
+  const appGroup = multiPanel.querySelector('.train-group[data-render-key="train-group:example/app"]');
+  eq(Array.from(appGroup.querySelectorAll(".trains-report-error")).map((node) => node.textContent),
+    ["main: recent landings unavailable", "unknown target: recent landings unavailable"],
+    "report target errors");
+  eq(multiPanel.querySelector(".trains-report-error") === appGroup.querySelector(".trains-report-error"),
+    true, "report errors stay in their project group");
+  await multi.cleanup();
+
+  const invalid = makeHarness({
+    responder: baseResponder({
+      raw: baseRaw({ projects: ["example/app"] }),
+      fleet: () => jsonResponse(200, fleetBody([fleetTarget("main", 0, 0, { phase: "running" })])),
+      report: () => jsonResponse(200, reportBody([{
+        ...reportTarget("main", [
+          { segment_id: 41, tag: "ok", base: "b", head: "h", landed_at: at(-30), duration_seconds: 10 },
+          { segment_id: 42, tag: "bad", base: "b", head: "h", landed_at: "not-a-time", duration_seconds: 10 },
+        ]),
+      }])),
+    }),
+  });
+  invalid.create({ views: nowViews(invalid) }).start();
+  await invalid.flush();
+  const invalidRows = Array.from(document.querySelectorAll("#trains .landings .train-landing"));
+  eq(invalidRows.length, 2, "invalid landing still shown when under limit");
+  eq(invalidRows.map((row) => row.querySelector(".train-landing-segment").textContent),
+    ["Segment: 41", "Segment: 42"], "invalid landing sorts last");
+  eq(invalidRows[1].querySelector(".train-landing-time").textContent, "Landed: —",
+    "invalid landing landed dash");
+  await invalid.cleanup();
+`)
+	})
+
+	t.Run("observe failures stale recovery and unavailable", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const modes = { fleet: "ok", report: "ok", train: "ok" };
+  let reportLanding = 51;
+  const mainSegments = (tag) => [{
+    id: 1, position: 1, kind: "fix", branch: "b", base: "ba", head: "h",
+    state: "queued", phase: "", tag, requested_by: "eng", accepted_at: "2026-12-20T11:59:00Z",
+    age_seconds: 60, blocker: { reason: "", detail: null }, failure: null,
+  }];
+  const h = makeHarness();
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      if (modes.train === "pending") return pendingResponse(call);
+      if (modes.train === "unavailable") return jsonResponse(404, {});
+      if (modes.train === "schema") return jsonResponse(200, { schema: "bad" });
+      return jsonResponse(200, trainBody(urlTarget(url), mainSegments("v1")));
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      if (modes.fleet === "pending") return pendingResponse(call);
+      if (modes.fleet === "error") return Promise.reject(new Error("down"));
+      if (modes.fleet === "unavailable") return jsonResponse(404, {});
+      if (modes.fleet === "schema") return jsonResponse(200, { schema: "bad" });
+      return jsonResponse(200, fleetBody([
+        fleetTarget("main", 1, 0, { phase: "running", source: "src", head: "h-main" }),
+      ]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) {
+      if (modes.report === "pending") return pendingResponse(call);
+      if (modes.report === "error") return Promise.reject(new Error("down"));
+      if (modes.report === "unavailable") return jsonResponse(404, {});
+      if (modes.report === "schema") return jsonResponse(200, { schema: "bad" });
+      return jsonResponse(200, reportBody([
+        reportTarget("main", [landing(reportLanding)]),
+      ]));
+    }
+    return jsonResponse(404, {});
+  });
+  const controller = h.create({ views: nowViews(h) });
+  controller.start();
+  await h.flush();
+  const panelText = () => document.getElementById("trains").textContent;
+  const statusState = () => document.getElementById("status").dataset.state;
+  const statusText = () => document.getElementById("status").textContent;
+  const timeTitle = () => document.getElementById("status-time").getAttribute("title");
+
+  eq(statusState(), "ok", "initial header ok");
+  eq(statusText(), "Updated", "initial header updated");
+  const initialStatus = statusText();
+  const initialTime = timeTitle();
+  const bannerBefore = document.querySelector("#content .banner");
+  const sessionsBefore = document.getElementById("sessions");
+  check(panelText().includes("v1"), "initial queue segment rendered");
+  check(panelText().includes("Segment: 51"), "initial landing rendered");
+  check(!panelText().includes("Stale data"), "initial trains not stale");
+  const mainDetails = document.querySelector('#trains article[data-key="train:example/app:main"] details');
+  const mainSummary = mainDetails.querySelector("summary");
+  mainSummary.click();
+  mainDetails.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  check(mainDetails.open, "main target expanded before errors");
+  check(mainDetails.textContent.includes("v1"), "expanded detail rendered initially");
+
+  modes.fleet = "error";
+  modes.report = "ok";
+  reportLanding = 52;
+  controller.refreshNow();
+  await h.flush();
+  eq(statusState(), "ok", "fleet failure keeps header ok");
+  eq(statusText(), initialStatus, "fleet failure keeps header text");
+  eq(timeTitle(), initialTime, "fleet failure keeps header time title");
+  check(document.querySelector("#content .banner") === bannerBefore, "fleet failure keeps banner node");
+  check(document.getElementById("sessions") === sessionsBefore, "fleet failure keeps sessions node");
+  check(panelText().includes("Train status unavailable: Request failed"), "fleet failure error");
+  check(panelText().includes("Stale data, last updated " + ui.absTime(h.fakeNow)),
+    "fleet failure stale label with update time");
+  check(panelText().includes("v1"), "fleet failure keeps old queue");
+  check(panelText().includes("Segment: 52"), "report update survives fleet failure");
+  check(h.nowModel.trains[0].stale === true, "fleet failure marks model stale");
+  check(document.querySelector('#trains article[data-key="train:example/app:main"]') !== null,
+    "old target kept on fleet failure");
+
+  modes.fleet = "ok";
+  modes.report = "error";
+  controller.refreshNow();
+  await h.flush();
+  eq(statusState(), "ok", "report failure keeps header ok");
+  check(panelText().includes("Recent landings unavailable: Request failed"), "report failure error");
+  check(panelText().includes("Stale data, last updated"), "report failure keeps stale label");
+  check(panelText().includes("Segment: 52"), "report failure keeps old landing");
+  check(panelText().includes("v1"), "report failure keeps fleet and detail");
+  eq(statusText(), initialStatus, "report failure keeps header text");
+
+  modes.report = "ok";
+  modes.fleet = "schema";
+  controller.refreshNow();
+  await h.flush();
+  check(panelText().includes("Train status unavailable: Unexpected observe response"),
+    "fleet schema error");
+  check(panelText().includes("v1"), "fleet schema keeps old fleet");
+  check(panelText().includes("Stale data"), "fleet schema marks stale");
+  eq(statusState(), "ok", "fleet schema keeps header ok");
+
+  modes.fleet = "ok";
+  modes.report = "ok";
+  reportLanding = 53;
+  modes.train = "schema";
+  controller.refreshNow();
+  await h.flush();
+  check(panelText().includes("Train details unavailable: Unexpected observe response"),
+    "detail schema error");
+  check(panelText().includes("v1"), "detail failure keeps old detail");
+  check(panelText().includes("Segment: 53"), "detail failure keeps fresh landings");
+  check(document.querySelector('#trains article[data-key="train:example/app:main"] details').open,
+    "detail failure keeps target open");
+
+  document.getElementById("refresh-toggle").click();
+  await h.flush();
+  eq(statusState(), "paused", "paused before detail timeout");
+  eq(statusText(), "Paused", "paused header text");
+  modes.train = "pending";
+  controller.refreshNow();
+  await h.flush();
+  const pendingDetail = h.trainCalls().slice(-1)[0];
+  check(Boolean(pendingDetail && typeof pendingDetail.resolve === "function"),
+    "detail request pending");
+  await h.advance(10000);
+  check(pendingDetail.aborted, "detail timeout aborts request");
+  check(panelText().includes("Train details unavailable: Request timed out"),
+    "detail timeout error");
+  check(panelText().includes("v1"), "detail timeout keeps old detail");
+  eq(statusState(), "paused", "detail timeout keeps paused header state");
+  check(panelText().includes("Stale data"), "detail timeout marks stale");
+  document.getElementById("refresh-toggle").click();
+  await h.flush();
+
+  modes.train = "ok";
+  controller.refreshNow();
+  await h.flush();
+  eq(statusState(), "ok", "resumed after detail timeout");
+  check(!panelText().includes("Train details unavailable"), "detail recovery clears error");
+  check(!panelText().includes("Stale data"), "detail recovery clears stale");
+
+  modes.train = "unavailable";
+  controller.refreshNow();
+  await h.flush();
+  check(panelText().includes("Train details unavailable: Trains data unavailable."),
+    "detail 404 safe error");
+  check(panelText().includes("v1"), "detail 404 keeps old detail");
+  check(panelText().includes("Stale data"), "detail 404 marks stale");
+  check(!panelText().includes("HTTP 404") && !panelText().includes("urn:devflow"),
+    "detail 404 hides internal text");
+
+  modes.train = "ok";
+  modes.fleet = "unavailable";
+  modes.report = "ok";
+  controller.refreshNow();
+  await h.flush();
+  check(panelText().includes("Train status unavailable: Trains data unavailable."),
+    "fleet 404 error with report content");
+  check(panelText().includes("v1"), "fleet 404 keeps old target");
+  check(panelText().includes("Segment: 53"), "report survives fleet 404");
+  check(panelText().includes("Stale data"), "fleet 404 marks stale");
+
+  modes.fleet = "ok";
+  modes.report = "unavailable";
+  controller.refreshNow();
+  await h.flush();
+  check(panelText().includes("Recent landings unavailable: Trains data unavailable."),
+    "report 404 error with fleet content");
+  check(panelText().includes("Segment: 53"), "report 404 keeps old landing");
+  check(panelText().includes("v1"), "fleet survives report 404");
+
+  modes.fleet = "unavailable";
+  modes.report = "unavailable";
+  controller.refreshNow();
+  await h.flush();
+  check(panelText().includes("Trains data unavailable."), "both 404 with old content note");
+  check(panelText().includes("Stale data, last updated"), "both 404 with old content stale");
+  check(panelText().includes("v1"), "both 404 keeps old queue");
+  check(panelText().includes("Segment: 53"), "both 404 keeps old landing");
+  eq(statusState(), "ok", "both 404 keeps header ok");
+  check(!panelText().includes("HTTP 404") && !panelText().includes("urn:devflow"),
+    "both 404 hides internal text");
+
+  modes.fleet = "ok";
+  modes.report = "ok";
+  controller.refreshNow();
+  await h.flush();
+  check(!panelText().includes("Stale data"), "recovery clears stale");
+  check(!panelText().includes("Trains data unavailable."), "recovery clears unavailable note");
+  check(panelText().includes("Segment: 53"), "recovery keeps landing");
+
+  i18n.setLocale("zh");
+  await h.flush();
+  const zhPanel = document.getElementById("trains");
+  check(zhPanel.querySelector("h2").textContent.includes("合并列车"), "Chinese merge train heading");
+  check(zhPanel.textContent.includes("运行中"), "Chinese target status");
+  check(zhPanel.textContent.includes("来源: src"), "Chinese source label");
+  check(zhPanel.textContent.includes("位置: 1"), "Chinese detail field label");
+  check(zhPanel.textContent.includes("没有资源状态。"), "Chinese empty resources text");
+  eq(Array.from(i18n.missingKeys()).sort(), [], "no missing Chinese train keys");
+  i18n.setLocale("en");
+  await h.flush();
+  await h.cleanup();
+
+  const h2 = makeHarness();
+  h2.setResponder(baseResponder({
+    dashboard: () => jsonResponse(200, baseRaw({ projects: ["example/app", "example/web"] })),
+    fleet: () => jsonResponse(404, {}),
+    report: () => jsonResponse(404, {}),
+  }));
+  const controller2 = h2.create({ views: nowViews(h2) });
+  controller2.start();
+  await h2.flush();
+  const panel2 = document.getElementById("trains");
+  eq(h2.nowModel.trains.every((group) => group.unavailable === true && group.stale === false),
+    true, "both 404 without old content unavailable");
+  eq(h2.trainCalls().length, 0, "both 404 does not request details");
+  eq(panel2.querySelectorAll(".train-group").length, 0, "all unavailable panel omits groups");
+  eq(panel2.querySelectorAll(".trains-report").length, 0, "all unavailable panel omits landings");
+  eq(panel2.querySelector(".empty").textContent,
+    "Trains data unavailable.", "all unavailable panel single line");
+  const text2 = panel2.textContent;
+  check(!text2.includes("HTTP 404") && !text2.includes("urn:devflow") && !text2.includes("Request failed"),
+    "unavailable hides internal text");
+  eq(document.getElementById("status").dataset.state, "ok", "unavailable keeps header ok");
+  i18n.setLocale("zh");
+  await h2.flush();
+  check(panel2.textContent.includes("读不到合并列车的数据。"), "Chinese unavailable text");
+  eq(h2.fleetCalls().length, 2, "unavailable language switch does not refetch");
+  eq(Array.from(i18n.missingKeys()).sort(), [], "no missing Chinese unavailable keys");
+  i18n.setLocale("en");
+  await h2.flush();
+  await h2.cleanup();
 `)
 	})
 }

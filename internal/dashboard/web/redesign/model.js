@@ -469,10 +469,21 @@ function buildTrainGroups(projects, selectedProject, observeState) {
     });
     const landings =
       report !== null && Array.isArray(report.targets) ? collectRecentLandings(report) : [];
+    const landingsTotal =
+      report !== null && Array.isArray(report.targets)
+        ? report.targets.reduce((sum, targetReport) => {
+            const landed =
+              isObject(targetReport) && Array.isArray(targetReport.landed)
+                ? targetReport.landed
+                : [];
+            return sum + landed.length;
+          }, 0)
+        : 0;
     return {
       project,
       targets,
       landings,
+      landingsTotal,
       reportErrors: list(report && report.errors),
       fleetError: typeof entry.fleetError === "string" ? entry.fleetError : "",
       reportError: typeof entry.reportError === "string" ? entry.reportError : "",
