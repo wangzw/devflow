@@ -19,6 +19,7 @@ type Session struct {
 	Project      external.ProjectID // default project; zero when none.
 	Directory    string             // directory of registration; empty when none.
 	RegisteredAt time.Time          // most recent registration of the name.
+	PeersAddress string             // peer address reported by the session; empty when none.
 }
 
 // Caller is the session making the current request and its session key.
