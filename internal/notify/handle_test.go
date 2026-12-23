@@ -939,8 +939,10 @@ func TestHandleUnlistedLedgerKinds_REQNotice017(t *testing.T) {
 	changes := []ledger.Change{
 		{Seq: 1, Project: 2, Item: 12, Kind: ledger.ChangeEventDeleted, Ref: 101, At: f.clock.Now()},
 		{Seq: 2, Project: 2, Item: 12, Kind: ledger.ChangePendingRaised, Ref: 5, At: f.clock.Now()},
-		{Seq: 3, Project: 2, Item: 12, Kind: ledger.ChangeItemUpdated, At: f.clock.Now(),
-			Data: handleData(t, ledger.ItemUpdatedData{Fields: []string{"title"}})},
+		{
+			Seq: 3, Project: 2, Item: 12, Kind: ledger.ChangeItemUpdated, At: f.clock.Now(),
+			Data: handleData(t, ledger.ItemUpdatedData{Fields: []string{"title"}}),
+		},
 		{Seq: 4, Project: 2, Item: 12, Kind: "unknown-kind-a", At: f.clock.Now()},
 		{Seq: 5, Project: 2, Item: 12, Kind: "unknown-kind-b", At: f.clock.Now()},
 	}
