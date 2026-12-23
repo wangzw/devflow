@@ -337,9 +337,9 @@ func TestServiceWithoutMetricsRecorderRecordsNoHistogramsAndBehaviorUnchanged(t 
 	if err != nil {
 		t.Fatalf("Status() with default recorder error = %v", err)
 	}
-	defaultEvents, err := defaultEnv.svc.Events(context.Background(), EventsRequest{Target: "main"})
+	defaultEvents, err := defaultEnv.svc.ReadEvents(context.Background(), EventsQuery{Target: "main"})
 	if err != nil {
-		t.Fatalf("Events() with default recorder error = %v", err)
+		t.Fatalf("ReadEvents() with default recorder error = %v", err)
 	}
 	defaultEnv.svc.recordTickDuration("main", defaultEnv.clk.Now())
 	if got := reader.Histograms(); len(got) != 0 {
@@ -353,9 +353,9 @@ func TestServiceWithoutMetricsRecorderRecordsNoHistogramsAndBehaviorUnchanged(t 
 	if err != nil {
 		t.Fatalf("Status() with recorder error = %v", err)
 	}
-	recordedEvents, err := recordedEnv.svc.Events(context.Background(), EventsRequest{Target: "main"})
+	recordedEvents, err := recordedEnv.svc.ReadEvents(context.Background(), EventsQuery{Target: "main"})
 	if err != nil {
-		t.Fatalf("Events() with recorder error = %v", err)
+		t.Fatalf("ReadEvents() with recorder error = %v", err)
 	}
 	if !reflect.DeepEqual(defaultStatus, recordedStatus) {
 		t.Errorf("status changed without recorder: default=%+v recorded=%+v", defaultStatus, recordedStatus)

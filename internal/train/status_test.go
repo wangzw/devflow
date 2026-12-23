@@ -566,15 +566,15 @@ func TestStatusSnapshotShapeAndFields(t *testing.T) {
 		},
 	}
 
-	resp, err := env.svc.Status(context.Background(), StatusRequest{Target: "main"})
+	resp, cursor, err := env.svc.StatusWithCursor(context.Background(), StatusRequest{Target: "main"})
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
 	if resp.Target != "main" || resp.TargetHead != targetHead || resp.NextBase != nextBase {
 		t.Errorf("target fields = %q/%q/%q, want main/%q/%q", resp.Target, resp.TargetHead, resp.NextBase, targetHead, nextBase)
 	}
-	if !resp.ObservedAt.Equal(observed) || resp.Cursor != 1842 {
-		t.Errorf("observed_at=%v cursor=%d, want %v/1842", resp.ObservedAt, resp.Cursor, observed)
+	if !resp.ObservedAt.Equal(observed) || cursor != 1842 {
+		t.Errorf("observed_at=%v cursor=%d, want %v/1842", resp.ObservedAt, cursor, observed)
 	}
 	if resp.Broken != nil {
 		t.Errorf("broken = %+v, want nil", resp.Broken)
@@ -638,8 +638,8 @@ func TestStatusSnapshotShapeAndFields(t *testing.T) {
 	if got := doc["observed_at"]; got != observed.Format(time.RFC3339) {
 		t.Errorf("observed_at JSON = %#v, want %s", got, observed.Format(time.RFC3339))
 	}
-	if got := doc["cursor"]; got != float64(1842) {
-		t.Errorf("cursor JSON = %#v, want 1842", got)
+	if _, ok := doc["cursor"]; ok {
+		t.Errorf("cursor JSON = %#v, want absent", doc["cursor"])
 	}
 	segmentsJSON, ok := doc["segments"].([]any)
 	if !ok || len(segmentsJSON) != 3 {
@@ -708,15 +708,15 @@ func TestStatusTargetDefaultExplicitInvalid(t *testing.T) {
 			gh.setBranch("integ/release-1", "head-rel")
 		})
 		ctx := context.Background()
-		resp, err := env.svc.Status(ctx, StatusRequest{Target: "integ/release-1", Project: "other/ignored"})
+		resp, cursor, err := env.svc.StatusWithCursor(ctx, StatusRequest{Target: "integ/release-1", Project: "other/ignored"})
 		if err != nil {
 			t.Fatalf("registering status: %v", err)
 		}
 		if resp.Target != "integ/release-1" || resp.TargetHead != "head-rel" || resp.NextBase != "head-rel" {
 			t.Errorf("registered snapshot = %+v", resp)
 		}
-		if !resp.ObservedAt.Equal(env.now) || resp.Cursor != 0 {
-			t.Errorf("observed_at=%v cursor=%d, want %v/0", resp.ObservedAt, resp.Cursor, env.now)
+		if !resp.ObservedAt.Equal(env.now) || cursor != 0 {
+			t.Errorf("observed_at=%v cursor=%d, want %v/0", resp.ObservedAt, cursor, env.now)
 		}
 		if resp.Segments == nil || len(resp.Segments) != 0 {
 			t.Errorf("segments = %#v, want empty non-nil slice", resp.Segments)

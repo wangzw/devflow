@@ -36,17 +36,6 @@ const (
 	targetExistingOnly
 )
 
-type watcher interface {
-	enqueue(event Event) bool
-	close()
-}
-
-type watchSubscription struct {
-	Target     string
-	Cursor     int64
-	ObservedAt time.Time
-}
-
 func (st *tickState) hasBranchChanged(segmentID int64) bool {
 	if st == nil {
 		return false
@@ -88,7 +77,6 @@ type targetActor struct {
 	activeCommits int
 	stopping      bool
 	stopped       bool
-	watchers      map[watcher]struct{}
 	change        chan struct{}
 	eventCh       chan struct{}
 
@@ -104,14 +92,13 @@ func newTargetActor(s *Service, target string) *targetActor {
 		repo = s.repoKey()
 	}
 	a := &targetActor{
-		s:        s,
-		target:   target,
-		repo:     repo,
-		ready:    make(chan struct{}),
-		done:     make(chan struct{}),
-		watchers: make(map[watcher]struct{}),
-		change:   make(chan struct{}),
-		eventCh:  make(chan struct{}),
+		s:       s,
+		target:  target,
+		repo:    repo,
+		ready:   make(chan struct{}),
+		done:    make(chan struct{}),
+		change:  make(chan struct{}),
+		eventCh: make(chan struct{}),
 	}
 	go func() {
 		a.loop()
@@ -147,8 +134,8 @@ func currentGoroutineID() uint64 {
 	return id
 }
 
-// loop runs actor tasks strictly one at a time, so commits, watcher
-// registration and target mutations never interleave.
+// loop runs actor tasks strictly one at a time, so commits and target
+// mutations never interleave.
 func (a *targetActor) loop() {
 	a.goid = currentGoroutineID()
 	close(a.ready)
@@ -166,16 +153,8 @@ func (a *targetActor) loop() {
 		task.done <- err
 	}
 	a.mu.Lock()
-	closed := make([]watcher, 0, len(a.watchers))
-	for w := range a.watchers {
-		closed = append(closed, w)
-	}
-	a.watchers = make(map[watcher]struct{})
 	a.broadcastChangeLocked()
 	a.mu.Unlock()
-	for _, w := range closed {
-		w.close()
-	}
 	a.wakeEvents()
 }
 
@@ -432,7 +411,6 @@ func (a *targetActor) commitWithHooks(ctx context.Context, fn func(tx *gorm.DB, 
 		}
 		result = commitResult{Events: events, Cursor: cursor}
 		a.noteCursor(cursor)
-		a.deliverEvents(events)
 		a.wakeEvents()
 		if len(events) > 0 {
 			a.s.eventCommitted()
@@ -448,144 +426,13 @@ func (a *targetActor) commitWithHooks(ctx context.Context, fn func(tx *gorm.DB, 
 	return result, nil
 }
 
-func (a *targetActor) deliverEvents(events []Event) {
-	if len(events) == 0 {
-		return
-	}
-	for _, event := range events {
-		a.mu.Lock()
-		targets := make([]watcher, 0, len(a.watchers))
-		for w := range a.watchers {
-			targets = append(targets, w)
-		}
-		a.mu.Unlock()
-		for _, w := range targets {
-			if w.enqueue(event) {
-				continue
-			}
-			a.mu.Lock()
-			_, present := a.watchers[w]
-			if present {
-				delete(a.watchers, w)
-				a.broadcastChangeLocked()
-			}
-			a.mu.Unlock()
-			w.close()
-		}
-	}
-}
-
-func (a *targetActor) subscribeWatch(ctx context.Context, w watcher) (watchSubscription, bool) {
-	if a == nil || w == nil {
-		return watchSubscription{}, false
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return watchSubscription{}, false
-	}
-	if a.s == nil || a.s.store == nil || a.s.db == nil {
-		return watchSubscription{}, false
-	}
-	var sub watchSubscription
-	registered := false
-	err := a.run(ctx, func() error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		row, found, err := a.s.store.targetByKey(a.s.db, a.repo, a.target)
-		if err != nil {
-			return err
-		}
-		if !found || row.InvalidAt != nil {
-			return errTargetUnavailable
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		a.mu.Lock()
-		if a.watchers == nil {
-			a.watchers = make(map[watcher]struct{})
-		}
-		a.watchers[w] = struct{}{}
-		a.broadcastChangeLocked()
-		a.mu.Unlock()
-		observed := time.Time{}
-		if row.ObservedAt != nil {
-			observed = row.ObservedAt.UTC()
-		}
-		sub = watchSubscription{Target: a.target, Cursor: row.LastCursor, ObservedAt: observed}
-		registered = true
-		return nil
-	})
-	if err != nil || !registered {
-		return watchSubscription{}, false
-	}
-	return sub, true
-}
-
-func (a *targetActor) removeWatcher(w watcher) {
-	a.mu.Lock()
-	if _, ok := a.watchers[w]; ok {
-		delete(a.watchers, w)
-		a.broadcastChangeLocked()
-	}
-	a.mu.Unlock()
-}
-
-func (a *targetActor) unsubscribeWatch(w watcher) {
-	if a == nil || w == nil {
-		return
-	}
-	_ = a.run(context.Background(), func() error {
-		a.removeWatcher(w)
-		return nil
-	})
-}
-
-func (a *targetActor) closeWatchers() {
-	a.closeWatchersWith(false)
-}
-
-func (a *targetActor) closeWatchersGraceful() {
-	a.closeWatchersWith(true)
-}
-
-func (a *targetActor) closeWatchersWith(graceful bool) {
-	if a == nil {
-		return
-	}
-	_ = a.run(context.Background(), func() error {
-		a.mu.Lock()
-		closed := make([]watcher, 0, len(a.watchers))
-		for w := range a.watchers {
-			closed = append(closed, w)
-		}
-		a.watchers = make(map[watcher]struct{})
-		a.broadcastChangeLocked()
-		a.mu.Unlock()
-		for _, w := range closed {
-			if graceful {
-				if gw, ok := w.(interface{ closeGraceful() }); ok {
-					gw.closeGraceful()
-					continue
-				}
-			}
-			w.close()
-		}
-		a.wakeEvents()
-		return nil
-	})
-}
-
 func (a *targetActor) idleState() (bool, <-chan struct{}) {
 	if a == nil {
 		return true, nil
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	idle := a.pending == 0 && a.activeCommits == 0 && len(a.watchers) == 0
+	idle := a.pending == 0 && a.activeCommits == 0
 	return idle, a.change
 }
 

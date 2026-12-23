@@ -231,7 +231,6 @@ func (s *Service) statusSnapshotContext(ctx context.Context, target string) (Sta
 		Broken:     broken,
 		Paused:     paused,
 		ObservedAt: observedAt,
-		Cursor:     row.LastCursor,
 	}, row.LastCursor, nil
 }
 

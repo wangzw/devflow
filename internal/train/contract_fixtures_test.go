@@ -330,7 +330,7 @@ type contractOperationFixture struct {
 
 var contractFixtureOperations = []contractOperationFixture{
 	{
-		ID: "train.status", Method: http.MethodGet, Path: pathStatus, OpenAPIPath: "/trains/{target}/status",
+		ID: "train.status", Method: http.MethodGet, Path: pathStatus, OpenAPIPath: "/trains/targets/{target}/status",
 		Exported: true, ToolServers: []string{"devflow"}, ReadOnly: true, Destructive: false, Idempotent: true,
 		DeclaredStatuses: []int{200, 400, 404, 409, 500, 502, 503},
 		OpenAPIStatuses:  []string{"200", "400", "404", "409", "500", "502", "503"},
@@ -397,28 +397,17 @@ var contractFixtureOperations = []contractOperationFixture{
 		BodyRequired: []string{"reason", "requested_by"},
 	},
 	{
-		ID: "train.events", Method: http.MethodGet, Path: pathEvents, OpenAPIPath: "/trains/{target}/events",
+		ID: "train.segment", Method: http.MethodGet, Path: pathSegment, OpenAPIPath: "/trains/segments/{id}",
 		Exported: true, ToolServers: []string{"devflow"}, ReadOnly: true, Destructive: false, Idempotent: true,
-		DeclaredStatuses: []int{200, 400, 404, 410, 500, 503},
-		OpenAPIStatuses:  []string{"200", "400", "404", "410", "500", "503"},
-		SuccessMediaType: "application/json", SuccessSchema: "EventsResponse",
-		ResponseRefs: map[string]string{"200": "EventsResponse", "400": "EventsInvalidRequestErrorBody", "404": "Problem", "410": "CursorExpiredErrorBody", "500": "Problem", "503": "Problem"},
-		PathParams:   []string{"target"},
-		QueryParams:  []string{"project", "since", "wait", "limit", "until"},
-	},
-	{
-		ID: "train.watch", Method: http.MethodGet, Path: pathWatch, OpenAPIPath: "/trains/{target}/watch",
-		Exported: false, ToolServers: nil, ReadOnly: true, Destructive: false, Idempotent: true,
-		DeclaredStatuses: []int{200, 400, 404, 409, 500, 502, 503},
-		OpenAPIStatuses:  []string{"200", "400", "404", "409", "500", "502", "503"},
-		SuccessMediaType: "text/event-stream", SuccessSchema: "",
-		ResponseRefs: map[string]string{"400": "InvalidRequestErrorBody", "404": "Problem", "409": "ConflictErrorBody", "500": "Problem", "502": "Problem", "503": "Problem"},
-		RateLimited:  true,
-		PathParams:   []string{"target"},
+		DeclaredStatuses: []int{200, 400, 404, 500, 503},
+		OpenAPIStatuses:  []string{"200", "400", "404", "500", "503"},
+		SuccessMediaType: "application/json", SuccessSchema: "SegmentResponse",
+		ResponseRefs: map[string]string{"200": "SegmentResponse", "400": "Problem", "404": "Problem", "500": "Problem", "503": "Problem"},
+		PathParams:   []string{"id"},
 		QueryParams:  []string{"project"},
 	},
 	{
-		ID: "train.report", Method: http.MethodGet, Path: pathReport, OpenAPIPath: "/trains/{target}/report",
+		ID: "train.report", Method: http.MethodGet, Path: pathReport, OpenAPIPath: "/trains/targets/{target}/report",
 		Exported: true, ToolServers: []string{"devflow"}, ReadOnly: true, Destructive: false, Idempotent: true,
 		DeclaredStatuses: []int{200, 400, 404, 500, 503},
 		OpenAPIStatuses:  []string{"200", "400", "404", "500", "503"},
@@ -428,7 +417,7 @@ var contractFixtureOperations = []contractOperationFixture{
 		QueryParams:  []string{"project", "since", "limit"},
 	},
 	{
-		ID: "train.sync", Method: http.MethodPost, Path: pathSync, OpenAPIPath: "/trains/{target}/sync",
+		ID: "train.sync", Method: http.MethodPost, Path: pathSync, OpenAPIPath: "/trains/targets/{target}/sync",
 		Exported: true, ToolServers: []string{"devflow"}, ReadOnly: false, Destructive: false, Idempotent: true,
 		DeclaredStatuses: []int{200, 400, 404, 409, 500, 502, 503, 504},
 		OpenAPIStatuses:  []string{"200", "400", "404", "409", "500", "502", "503", "504"},
@@ -439,7 +428,7 @@ var contractFixtureOperations = []contractOperationFixture{
 		QueryParams:  []string{"project"},
 	},
 	{
-		ID: "train.pause", Method: http.MethodPost, Path: pathPause, OpenAPIPath: "/trains/{target}/pause",
+		ID: "train.pause", Method: http.MethodPost, Path: pathPause, OpenAPIPath: "/trains/targets/{target}/pause",
 		Exported: true, ToolServers: []string{"devflow"}, ReadOnly: false, Destructive: false, Idempotent: true,
 		DeclaredStatuses:    []int{200, 400, 404, 415, 500, 503},
 		OpenAPIStatuses:     []string{"200", "400", "404", "413", "415", "500", "503"},
@@ -453,7 +442,7 @@ var contractFixtureOperations = []contractOperationFixture{
 		BodyRequired: []string{"reason", "requested_by"},
 	},
 	{
-		ID: "train.resume", Method: http.MethodPost, Path: pathResume, OpenAPIPath: "/trains/{target}/resume",
+		ID: "train.resume", Method: http.MethodPost, Path: pathResume, OpenAPIPath: "/trains/targets/{target}/resume",
 		Exported: true, ToolServers: []string{"devflow"}, ReadOnly: false, Destructive: false, Idempotent: false,
 		DeclaredStatuses:    []int{200, 400, 404, 409, 415, 500, 503},
 		OpenAPIStatuses:     []string{"200", "400", "404", "409", "413", "415", "500", "503"},
@@ -480,7 +469,6 @@ var contractFixtureOperations = []contractOperationFixture{
 var contractFixtureRateLimitedOperations = map[string]bool{
 	"train.status": true,
 	"train.submit": true,
-	"train.watch":  true,
 	"train.sync":   true,
 }
 
@@ -490,7 +478,7 @@ var contractFixtureManifestOrder = []string{
 	"train.cancel",
 	"train.retry",
 	"train.submit",
-	"train.events",
+	"train.segment",
 	"train.pause",
 	"train.report",
 	"train.resume",
@@ -511,43 +499,43 @@ var contractFixtureManifestEntries = []contractManifestEntryFixture{
 		Name:             "train.status",
 		InputProperties:  []string{"project", "target"},
 		InputRequired:    []string{"target"},
-		OutputProperties: []string{"broken", "cursor", "next_base", "observed_at", "paused", "resources", "segments", "target", "target_head"},
-		OutputRequired:   []string{"broken", "cursor", "next_base", "observed_at", "paused", "resources", "segments", "target", "target_head"},
+		OutputProperties: []string{"broken", "next_base", "observed_at", "paused", "resources", "segments", "target", "target_head"},
+		OutputRequired:   []string{"broken", "next_base", "observed_at", "paused", "resources", "segments", "target", "target_head"},
 	},
 	{
 		Name:             "train.submit",
 		InputProperties:  []string{"body", "project"},
 		InputRequired:    []string{"body"},
-		OutputProperties: []string{"accepted_at", "cursor", "position", "segment_id", "state", "voided_segments"},
-		OutputRequired:   []string{"accepted_at", "cursor", "position", "segment_id", "state", "voided_segments"},
+		OutputProperties: []string{"accepted_at", "position", "segment_id", "state", "voided_segments"},
+		OutputRequired:   []string{"accepted_at", "position", "segment_id", "state", "voided_segments"},
 	},
 	{
 		Name:             "train.cancel",
 		InputProperties:  []string{"body", "id", "project"},
 		InputRequired:    []string{"body", "id"},
-		OutputProperties: []string{"cursor", "next_base", "voided_segments"},
-		OutputRequired:   []string{"cursor", "next_base", "voided_segments"},
+		OutputProperties: []string{"next_base", "voided_segments"},
+		OutputRequired:   []string{"next_base", "voided_segments"},
 	},
 	{
 		Name:             "train.retry",
 		InputProperties:  []string{"body", "id", "project"},
 		InputRequired:    []string{"body", "id"},
-		OutputProperties: []string{"cursor", "state"},
-		OutputRequired:   []string{"cursor", "state"},
+		OutputProperties: []string{"state"},
+		OutputRequired:   []string{"state"},
 	},
 	{
 		Name:             "train.accept",
 		InputProperties:  []string{"body", "id", "project"},
 		InputRequired:    []string{"body", "id"},
-		OutputProperties: []string{"cursor", "state"},
-		OutputRequired:   []string{"cursor", "state"},
+		OutputProperties: []string{"state"},
+		OutputRequired:   []string{"state"},
 	},
 	{
-		Name:             "train.events",
-		InputProperties:  []string{"limit", "project", "since", "target", "until", "wait"},
-		InputRequired:    []string{"target"},
-		OutputProperties: []string{"events", "has_more", "next_cursor"},
-		OutputRequired:   []string{"events", "has_more", "next_cursor"},
+		Name:             "train.segment",
+		InputProperties:  []string{"id", "project"},
+		InputRequired:    []string{"id"},
+		OutputProperties: []string{"accepted_failure", "base", "branch", "failed", "failure", "head", "landed_at", "segment_id", "state", "tag", "target", "voided"},
+		OutputRequired:   []string{"accepted_failure", "base", "branch", "failed", "head", "segment_id", "state", "tag", "target"},
 	},
 	{
 		Name:             "train.report",
@@ -560,8 +548,8 @@ var contractFixtureManifestEntries = []contractManifestEntryFixture{
 		Name:             "train.sync",
 		InputProperties:  []string{"project", "target"},
 		InputRequired:    []string{"target"},
-		OutputProperties: []string{"cursor", "observed_at"},
-		OutputRequired:   []string{"cursor", "observed_at"},
+		OutputProperties: []string{"observed_at"},
+		OutputRequired:   []string{"observed_at"},
 	},
 	{
 		Name:             "train.pause",
@@ -593,17 +581,19 @@ type contractGoSchemaFixture struct {
 }
 
 var contractFixtureGoSchemas = []contractGoSchemaFixture{
-	{"StatusResponse", StatusResponse{}, []string{"target", "target_head", "next_base", "segments", "resources", "broken", "paused", "observed_at", "cursor"}},
+	{"StatusResponse", StatusResponse{}, []string{"target", "target_head", "next_base", "segments", "resources", "broken", "paused", "observed_at"}},
 	{"SegmentStatus", SegmentStatus{}, []string{"segment_id", "kind", "branch", "base", "head", "state", "check_pr", "tag", "requested_by", "accepted_at", "blocked_by", "blocked_detail", "failure"}},
+	{"SegmentRequest", SegmentRequest{}, []string{"id", "project"}},
+	{"SegmentResponse", SegmentResponse{}, []string{"segment_id", "target", "branch", "base", "head", "tag", "state", "accepted_failure", "failed", "voided", "landed_at", "failure"}},
+	{"SegmentVoided", SegmentVoided{}, []string{"reason", "reason_detail", "at"}},
 	{"SubmitRequest", SubmitRequest{}, []string{"target", "branch", "head", "base", "tag", "requested_by", "mode", "reason"}},
-	{"SubmitResponse", SubmitResponse{}, []string{"segment_id", "state", "position", "accepted_at", "voided_segments", "cursor"}},
+	{"SubmitResponse", SubmitResponse{}, []string{"segment_id", "state", "position", "accepted_at", "voided_segments"}},
 	{"CancelRequest", CancelRequest{}, []string{"reason", "requested_by"}},
-	{"CancelResponse", CancelResponse{}, []string{"voided_segments", "next_base", "cursor"}},
+	{"CancelResponse", CancelResponse{}, []string{"voided_segments", "next_base"}},
 	{"RetryRequest", RetryRequest{}, []string{"requested_by"}},
-	{"RetryResponse", RetryResponse{}, []string{"state", "cursor"}},
+	{"RetryResponse", RetryResponse{}, []string{"state"}},
 	{"AcceptRequest", AcceptRequest{}, []string{"reason", "requested_by"}},
-	{"AcceptResponse", AcceptResponse{}, []string{"state", "cursor"}},
-	{"EventsResponse", EventsResponse{}, []string{"events", "next_cursor", "has_more"}},
+	{"AcceptResponse", AcceptResponse{}, []string{"state"}},
 	{"ReportResponse", ReportResponse{}, []string{"target", "from", "to", "landed", "voided", "checks", "rates", "breakages", "retries", "urgent_inserts", "performance", "has_more"}},
 	{"ReportLanded", ReportLanded{}, []string{"segment_id", "tag", "base", "head", "landed_at", "duration_seconds"}},
 	{"ReportVoided", ReportVoided{}, []string{"segment_id", "tag", "reason", "reason_detail", "voided_at"}},
@@ -615,7 +605,7 @@ var contractFixtureGoSchemas = []contractGoSchemaFixture{
 	{"ReportJob", ReportJob{}, []string{"name", "runs", "passed", "failed", "median_seconds", "p90_seconds"}},
 	{"ReportHasMore", ReportHasMore{}, []string{"landed", "voided", "breakages"}},
 	{"SyncRequest", SyncRequest{}, nil},
-	{"SyncResponse", SyncResponse{}, []string{"cursor", "observed_at"}},
+	{"SyncResponse", SyncResponse{}, []string{"observed_at"}},
 	{"PauseRequest", PauseRequest{}, []string{"reason", "requested_by"}},
 	{"PauseResponse", PauseResponse{}, []string{"state", "since", "reason", "landing_segment_id"}},
 	{"ResumeRequest", ResumeRequest{}, []string{"reason", "requested_by"}},
@@ -645,10 +635,8 @@ var contractFixtureGoBindings = []contractGoBindingFixture{
 	{"RetryRequest", RetryRequest{}, "query", []string{"project"}},
 	{"AcceptRequest", AcceptRequest{}, "path", []string{"id"}},
 	{"AcceptRequest", AcceptRequest{}, "query", []string{"project"}},
-	{"EventsRequest", EventsRequest{}, "path", []string{"target"}},
-	{"EventsRequest", EventsRequest{}, "query", []string{"project", "since", "wait", "limit", "until"}},
-	{"WatchRequest", WatchRequest{}, "path", []string{"target"}},
-	{"WatchRequest", WatchRequest{}, "query", []string{"project"}},
+	{"SegmentRequest", SegmentRequest{}, "path", []string{"id"}},
+	{"SegmentRequest", SegmentRequest{}, "query", []string{"project"}},
 	{"ReportRequest", ReportRequest{}, "path", []string{"target"}},
 	{"ReportRequest", ReportRequest{}, "query", []string{"project", "since", "limit"}},
 	{"SyncRequest", SyncRequest{}, "path", []string{"target"}},
@@ -673,18 +661,16 @@ var (
 var contractFixtureErrorBodies = []contractErrorBodyFixture{
 	{"Problem", nil},
 	{"InvalidRequestErrorBody", []string{"target", "allowed_targets"}},
-	{"EventsInvalidRequestErrorBody", []string{"target", "allowed_targets", "latest_cursor"}},
 	{"ConflictErrorBody", []string{"next_base", "current_target_head", "insert_points", "actual_head", "branch_in_flight", "capacity", "max_targets", "landing_segment_id"}},
-	{"CursorExpiredErrorBody", []string{"oldest_supported_cursor", "latest_cursor"}},
 }
 
 var contractFixtureComponentSchemas = []string{
-	"Problem", "StatusResponse", "SegmentStatus", "FailureEvidence", "FailureCheck", "BreakageStatus",
+	"Problem", "StatusResponse", "SegmentStatus", "SegmentResponse", "SegmentVoided", "FailureEvidence", "FailureCheck", "BreakageStatus",
 	"ResourceStatus", "PausedStatus", "SubmitResponse", "CancelResponse", "RetryResponse", "AcceptResponse",
-	"EventsResponse", "ReportResponse", "ReportLanded", "ReportVoided", "ReportBreakage", "ReportChecks",
+	"ReportResponse", "ReportLanded", "ReportVoided", "ReportBreakage", "ReportChecks",
 	"ReportRates", "ReportPerformance", "ReportHistogram", "ReportJob", "ReportHasMore", "SyncResponse",
 	"PauseResponse", "ResumeResponse", "ConfigResponse", "TargetConfig", "InvalidRequestErrorBody",
-	"EventsInvalidRequestErrorBody", "ConflictErrorBody", "CursorExpiredErrorBody",
+	"ConflictErrorBody",
 }
 
 type contractComponentSchemaFixture struct {
@@ -694,15 +680,11 @@ type contractComponentSchemaFixture struct {
 }
 
 var contractFixtureComponentSchemasByType = []contractComponentSchemaFixture{
-	{Name: "AcceptResponse", Properties: []string{"cursor", "state"}, RequiredFields: []string{"cursor", "state"}},
+	{Name: "AcceptResponse", Properties: []string{"state"}, RequiredFields: []string{"state"}},
 	{Name: "BreakageStatus", Properties: []string{"failing", "last_passed", "since"}, RequiredFields: []string{"failing", "last_passed", "since"}},
-	{Name: "CancelResponse", Properties: []string{"cursor", "next_base", "voided_segments"}, RequiredFields: []string{"cursor", "next_base", "voided_segments"}},
+	{Name: "CancelResponse", Properties: []string{"next_base", "voided_segments"}, RequiredFields: []string{"next_base", "voided_segments"}},
 	{Name: "ConfigResponse", Properties: []string{"allowed_targets", "cleanup_interval", "default_target", "event_retention", "failure_timeout", "history_retention", "max_concurrent_jobs", "max_targets", "poll_interval", "self_hosted_labels", "targets", "train_capacity"}, RequiredFields: []string{"allowed_targets", "cleanup_interval", "default_target", "event_retention", "failure_timeout", "history_retention", "max_concurrent_jobs", "max_targets", "poll_interval", "self_hosted_labels", "targets", "train_capacity"}},
 	{Name: "ConflictErrorBody", Properties: []string{"actual_head", "branch_in_flight", "capacity", "current_target_head", "detail", "insert_points", "instance", "landing_segment_id", "max_targets", "next_base", "status", "title", "type"}, RequiredFields: []string{"status", "type"}},
-	{Name: "CursorExpiredErrorBody", Properties: []string{"detail", "instance", "latest_cursor", "oldest_supported_cursor", "status", "title", "type"}, RequiredFields: []string{"status", "type"}},
-	{Name: "Event", Properties: []string{"accepted_failure", "at", "base", "blocked_by", "branch", "by", "capacity", "closed_at", "conclusion", "detail", "duration_seconds", "ended_at", "failed_jobs", "failed_tests", "failing", "failure", "fixed_by", "head", "id", "kind", "landed_at", "last_head", "last_passed", "new_head", "next_base", "open", "previous_head", "reason", "reason_detail", "requested_by", "run_id", "run_ids", "run_url", "schema_version", "segment_id", "since", "started_at", "tag", "target", "trigger", "type", "verdict", "voided_segments"}, RequiredFields: []string{"at", "id", "schema_version", "target", "type"}},
-	{Name: "EventsInvalidRequestErrorBody", Properties: []string{"allowed_targets", "detail", "instance", "latest_cursor", "status", "target", "title", "type"}, RequiredFields: []string{"status", "type"}},
-	{Name: "EventsResponse", Properties: []string{"events", "has_more", "next_cursor"}, RequiredFields: []string{"events", "has_more", "next_cursor"}},
 	{Name: "FailureCheck", Properties: []string{"app_id", "check", "conclusion", "job", "log_url", "run_id", "source", "state", "target_url", "tests"}, RequiredFields: []string{"app_id", "check", "conclusion", "job", "log_url", "run_id", "source", "state", "target_url", "tests"}},
 	{Name: "FailureEvidence", Properties: []string{"attempts", "checks", "diff_file_count", "diff_files"}, RequiredFields: []string{"attempts", "checks", "diff_file_count", "diff_files"}},
 	{Name: "InvalidRequestErrorBody", Properties: []string{"allowed_targets", "detail", "instance", "status", "target", "title", "type"}, RequiredFields: []string{"status", "type"}},
@@ -720,15 +702,15 @@ var contractFixtureComponentSchemasByType = []contractComponentSchemaFixture{
 	{Name: "ReportVoided", Properties: []string{"reason", "reason_detail", "segment_id", "tag", "voided_at"}, RequiredFields: []string{"reason", "reason_detail", "segment_id", "tag", "voided_at"}},
 	{Name: "ResourceStatus", Properties: []string{"available", "busy", "in_progress", "max_concurrent_jobs", "online", "pending"}, RequiredFields: []string{"available", "pending"}},
 	{Name: "ResumeResponse", Properties: []string{"state"}, RequiredFields: []string{"state"}},
-	{Name: "RetryResponse", Properties: []string{"cursor", "state"}, RequiredFields: []string{"cursor", "state"}},
+	{Name: "RetryResponse", Properties: []string{"state"}, RequiredFields: []string{"state"}},
 	{Name: "SegmentStatus", Properties: []string{"accepted_at", "base", "blocked_by", "blocked_detail", "branch", "check_pr", "failure", "head", "kind", "requested_by", "segment_id", "state", "tag"}, RequiredFields: []string{"accepted_at", "base", "blocked_by", "blocked_detail", "branch", "check_pr", "failure", "head", "kind", "requested_by", "segment_id", "state", "tag"}},
-	{Name: "StatusResponse", Properties: []string{"broken", "cursor", "next_base", "observed_at", "paused", "resources", "segments", "target", "target_head"}, RequiredFields: []string{"broken", "cursor", "next_base", "observed_at", "paused", "resources", "segments", "target", "target_head"}},
-	{Name: "SubmitResponse", Properties: []string{"accepted_at", "cursor", "position", "segment_id", "state", "voided_segments"}, RequiredFields: []string{"accepted_at", "cursor", "position", "segment_id", "state", "voided_segments"}},
-	{Name: "SyncResponse", Properties: []string{"cursor", "observed_at"}, RequiredFields: []string{"cursor", "observed_at"}},
+	{Name: "StatusResponse", Properties: []string{"broken", "next_base", "observed_at", "paused", "resources", "segments", "target", "target_head"}, RequiredFields: []string{"broken", "next_base", "observed_at", "paused", "resources", "segments", "target", "target_head"}},
+	{Name: "SubmitResponse", Properties: []string{"accepted_at", "position", "segment_id", "state", "voided_segments"}, RequiredFields: []string{"accepted_at", "position", "segment_id", "state", "voided_segments"}},
+	{Name: "SyncResponse", Properties: []string{"observed_at"}, RequiredFields: []string{"observed_at"}},
 	{Name: "TargetConfig", Properties: []string{"name", "source"}, RequiredFields: []string{"name", "source"}},
 }
 
-const contractFixtureProjectDescription = "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."
+const contractFixtureProjectDescription = "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."
 
 var contractFixtureProjectScopeNeedles = []string{
 	"project query parameter",
@@ -778,8 +760,8 @@ func TestContractFixturesMatchSpec(t *testing.T) {
 	if err := checkContractCoverageMatrix(); err != nil {
 		t.Fatal(err)
 	}
-	if len(contractFixtureOperations) != 12 {
-		t.Fatalf("contract fixtures have %d operations, want 12 (11 MCP tools plus train.watch)", len(contractFixtureOperations))
+	if len(contractFixtureOperations) != 11 {
+		t.Fatalf("contract fixtures have %d operations, want 11", len(contractFixtureOperations))
 	}
 	byID := make(map[string]contractOperationFixture, len(contractFixtureOperations))
 	for _, fixture := range contractFixtureOperations {

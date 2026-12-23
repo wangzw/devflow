@@ -2,7 +2,6 @@ package train
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,7 +21,6 @@ import (
 	"github.com/vislake/speed/pkg/db"
 	speedhttp "github.com/vislake/speed/pkg/http"
 	speedlog "github.com/vislake/speed/pkg/log"
-	"github.com/vislake/speed/pkg/mcp/events"
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
@@ -162,47 +160,6 @@ func (r *trainModuleTestRedactionCapture) snapshot() ([]string, []speedlog.Match
 
 var _ speedlog.Logger = (*trainModuleTestLogProvider)(nil)
 
-type trainModuleTestEventRegistry struct {
-	mu      sync.Mutex
-	names   []string
-	sources map[string]events.Source
-	err     error
-}
-
-func newTrainModuleTestEventRegistry() *trainModuleTestEventRegistry {
-	return &trainModuleTestEventRegistry{sources: make(map[string]events.Source)}
-}
-
-func (r *trainModuleTestEventRegistry) Register(name string, source events.Source) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.err != nil {
-		return r.err
-	}
-	if source == nil {
-		return errors.New("nil event source")
-	}
-	if _, exists := r.sources[name]; exists {
-		return fmt.Errorf("event type %q already registered", name)
-	}
-	r.names = append(r.names, name)
-	r.sources[name] = source
-	return nil
-}
-
-func (r *trainModuleTestEventRegistry) registration(name string) (events.Source, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	source, ok := r.sources[name]
-	return source, ok
-}
-
-func (r *trainModuleTestEventRegistry) registeredNames() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]string(nil), r.names...)
-}
-
 func trainModuleTestProvide(reg *core.Registry, name string, token, instance any) {
 	reg.Register(core.Module{Name: name, Provides: []core.Provision{{Token: token}}})
 	reg.Supply(instance, name)
@@ -282,7 +239,6 @@ func TestTrainModuleDescriptor(t *testing.T) {
 		{Token: (*external.Service)(nil)},
 		{Token: (*session.Service)(nil)},
 		{Token: (*speedlog.Logger)(nil), Optional: true},
-		{Token: (*events.Registry)(nil), Optional: true},
 		{Token: (*metrics.Recorder)(nil), Optional: true},
 	}
 	if !reflect.DeepEqual(desc.Requires, wantRequires) {
@@ -342,31 +298,25 @@ func TestTrainModuleDescriptor(t *testing.T) {
 	})
 }
 
-// TestTrainModuleResources checks every declared resource: spec, operations,
-// watch operation, migrations and event type.
+// TestTrainModuleResources checks every declared resource: spec, operations
+// and migrations.
 func TestTrainModuleResources(t *testing.T) {
 	desc := Module(ModuleOptions{})
-	if len(desc.Resources) != 5 {
-		t.Fatalf("Resources len = %d, want 5: %#v", len(desc.Resources), desc.Resources)
+	if len(desc.Resources) != 3 {
+		t.Fatalf("Resources len = %d, want 3: %#v", len(desc.Resources), desc.Resources)
 	}
 
 	var specs []speedhttp.Spec
 	var ops []speedhttp.Operations
-	var watches []speedhttp.ReplyOperation[WatchRequest]
 	var migrations []db.Migrations
-	var eventTypes []events.Type
 	for _, resource := range desc.Resources {
 		switch value := resource.(type) {
 		case speedhttp.Spec:
 			specs = append(specs, value)
 		case speedhttp.Operations:
 			ops = append(ops, value)
-		case speedhttp.ReplyOperation[WatchRequest]:
-			watches = append(watches, value)
 		case db.Migrations:
 			migrations = append(migrations, value)
-		case events.Type:
-			eventTypes = append(eventTypes, value)
 		default:
 			t.Errorf("unexpected resource %T %#v", resource, resource)
 		}
@@ -380,9 +330,6 @@ func TestTrainModuleResources(t *testing.T) {
 	if len(ops) == 1 && len(ops[0]) != len(trainOperations) {
 		t.Errorf("operations resource has %d entries, want %d", len(ops[0]), len(trainOperations))
 	}
-	if len(watches) != 1 || !reflect.DeepEqual(watches[0], trainWatchOperation) {
-		t.Errorf("watch operation resources = %#v, want trainWatchOperation", watches)
-	}
 	if len(migrations) != 1 {
 		t.Fatalf("migrations resources = %d, want 1", len(migrations))
 	}
@@ -394,14 +341,11 @@ func TestTrainModuleResources(t *testing.T) {
 	if !slices.Equal(files, wantFiles) {
 		t.Errorf("migration files = %v, want %v", files, wantFiles)
 	}
-	if len(eventTypes) != 1 || !reflect.DeepEqual(eventTypes[0], trainEventType) {
-		t.Errorf("event type resources = %#v, want trainEventType", eventTypes)
-	}
 }
 
 // TestTrainModuleOptionalCapabilities checks New and Init resolve optional
-// logger, event registry and recorder capabilities, apply defaults when they
-// are absent, and report missing required capabilities.
+// logger and recorder capabilities, apply defaults when they are absent, and
+// report missing required capabilities.
 func TestTrainModuleOptionalCapabilities(t *testing.T) {
 	t.Run("with optional capabilities", func(t *testing.T) {
 		handle := newStoreTestDB(t)
@@ -411,8 +355,6 @@ func TestTrainModuleOptionalCapabilities(t *testing.T) {
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 		logProvider := &trainModuleTestLogProvider{logger: logger}
 		trainModuleTestProvide(reg, "train-module-test-log", (*speedlog.Logger)(nil), logProvider)
-		eventRegistry := newTrainModuleTestEventRegistry()
-		trainModuleTestProvide(reg, "train-module-test-events", (*events.Registry)(nil), eventRegistry)
 		recorder := &managerTestRecorder{}
 		trainModuleTestProvide(reg, "train-module-test-recorder", (*metrics.Recorder)(nil), recorder)
 
@@ -447,17 +389,6 @@ func TestTrainModuleOptionalCapabilities(t *testing.T) {
 		if err := desc.Init(t.Context(), reg, manager); err != nil {
 			t.Fatalf("Module.Init: %v", err)
 		}
-		if got, want := eventRegistry.registeredNames(), []string{trainEventType.Name}; !slices.Equal(got, want) {
-			t.Errorf("registered event names = %v, want %v", got, want)
-		}
-		source, ok := eventRegistry.registration(trainEventType.Name)
-		if !ok {
-			t.Fatalf("event %q was not registered", trainEventType.Name)
-		}
-		trainSource, ok := source.(*trainEventSource)
-		if !ok || trainSource.m != manager {
-			t.Errorf("event source = %T (%p), want *trainEventSource bound to manager %p", source, source, manager)
-		}
 	})
 
 	t.Run("without optional capabilities", func(t *testing.T) {
@@ -482,7 +413,7 @@ func TestTrainModuleOptionalCapabilities(t *testing.T) {
 			t.Errorf("manager.syncInterval = %s, want default %s", manager.syncInterval, defaultProjectSyncInterval)
 		}
 		if err := desc.Init(t.Context(), reg, manager); err != nil {
-			t.Fatalf("Module.Init without events registry: %v", err)
+			t.Fatalf("Module.Init without optional capabilities: %v", err)
 		}
 		if got := len(router.endpoint("api").routes); got != len(trainOperations) {
 			t.Errorf("registered routes = %d, want %d", got, len(trainOperations))
@@ -630,16 +561,13 @@ func TestTrainModuleOptionalMetricsRecorder(t *testing.T) {
 	})
 }
 
-// TestTrainModuleRouteAndEventRegistration checks Init registers every train
-// route and the event source when the registry exists, tolerates a missing
-// registry, and propagates registration and router errors.
-func TestTrainModuleRouteAndEventRegistration(t *testing.T) {
-	t.Run("routes and event source", func(t *testing.T) {
+// TestTrainModuleRouteRegistration checks Init registers every train route
+// and propagates router errors.
+func TestTrainModuleRouteRegistration(t *testing.T) {
+	t.Run("routes", func(t *testing.T) {
 		handle := newStoreTestDB(t)
 		router := newTrainModuleTestRouter("api")
 		reg := trainModuleTestBaseRegistry(t, handle, router, &managerTestExternal{}, &managerResolveSessions{})
-		eventRegistry := newTrainModuleTestEventRegistry()
-		trainModuleTestProvide(reg, "train-module-test-events", (*events.Registry)(nil), eventRegistry)
 
 		desc := Module(trainModuleTestOptions(nil))
 		manager := trainModuleTestNewManager(t, reg, desc)
@@ -672,39 +600,6 @@ func TestTrainModuleRouteAndEventRegistration(t *testing.T) {
 			if strings.Contains(route.path, "/mcp/train") {
 				t.Errorf("legacy merge-train route registered: %s", key)
 			}
-		}
-		watchKey := trainWatchOperation.Method + " " + trainSpec.ResolvePath(trainWatchOperation.Path)
-		if !seen[watchKey] {
-			t.Errorf("watch route %s is missing", watchKey)
-		}
-
-		if got, want := eventRegistry.registeredNames(), []string{trainEventType.Name}; !slices.Equal(got, want) {
-			t.Fatalf("registered event names = %v, want %v", got, want)
-		}
-		source, ok := eventRegistry.registration(trainEventType.Name)
-		if !ok {
-			t.Fatalf("event %q was not registered", trainEventType.Name)
-		}
-		trainSource, ok := source.(*trainEventSource)
-		if !ok || trainSource.m != manager {
-			t.Errorf("event source = %T, want *trainEventSource bound to manager %p", source, manager)
-		}
-		if _, err := source.Open(t.Context(), events.Caller{}, json.RawMessage(`{}`)); !errors.Is(err, events.ErrInvalidArguments) {
-			t.Errorf("event source Open({}) error = %v, want ErrInvalidArguments", err)
-		}
-	})
-
-	t.Run("missing events registry still registers routes", func(t *testing.T) {
-		handle := newStoreTestDB(t)
-		router := newTrainModuleTestRouter("api")
-		reg := trainModuleTestBaseRegistry(t, handle, router, &managerTestExternal{}, &managerResolveSessions{})
-		desc := Module(trainModuleTestOptions(nil))
-		manager := trainModuleTestNewManager(t, reg, desc)
-		if err := desc.Init(t.Context(), reg, manager); err != nil {
-			t.Fatalf("Module.Init: %v", err)
-		}
-		if got := len(router.endpoint("api").routes); got != len(trainOperations) {
-			t.Errorf("registered routes = %d, want %d", got, len(trainOperations))
 		}
 	})
 
@@ -741,21 +636,6 @@ func TestTrainModuleRouteAndEventRegistration(t *testing.T) {
 		}
 	})
 
-	t.Run("event registry error propagates", func(t *testing.T) {
-		handle := newStoreTestDB(t)
-		router := newTrainModuleTestRouter("api")
-		reg := trainModuleTestBaseRegistry(t, handle, router, &managerTestExternal{}, &managerResolveSessions{})
-		sentinel := errors.New("registry refused source")
-		eventRegistry := newTrainModuleTestEventRegistry()
-		eventRegistry.err = sentinel
-		trainModuleTestProvide(reg, "train-module-test-events", (*events.Registry)(nil), eventRegistry)
-		desc := Module(trainModuleTestOptions(nil))
-		manager := trainModuleTestNewManager(t, reg, desc)
-		err := desc.Init(t.Context(), reg, manager)
-		if !errors.Is(err, sentinel) {
-			t.Errorf("Module.Init error = %v, want wrapping %v", err, sentinel)
-		}
-	})
 }
 
 // TestTrainModuleStartStop checks the module Start and Stop callbacks start and

@@ -28,8 +28,6 @@ const (
 	pathRetry   = "/trains/segments/:id/retry"
 	pathAccept  = "/trains/segments/:id/accept"
 	pathSegment = "/trains/segments/:id"
-	pathEvents  = "/trains/:target/events"
-	pathWatch   = "/trains/:target/watch"
 	pathReport  = "/trains/targets/:target/report"
 	pathSync    = "/trains/targets/:target/sync"
 	pathPause   = "/trains/targets/:target/pause"
@@ -72,16 +70,8 @@ func invalidArgumentTarget(description string) speedhttp.Response {
 	return apperr.Response(apperr.Status(apperr.InvalidArgument), description, InvalidRequestErrorBody{}, problemTypeInvalidArgument)
 }
 
-func eventsInvalidArgument(description string) speedhttp.Response {
-	return apperr.Response(apperr.Status(apperr.InvalidArgument), description, EventsInvalidRequestErrorBody{}, problemTypeInvalidArgument)
-}
-
 func conflict(description string) speedhttp.Response {
 	return apperr.Response(apperr.Status(apperr.Conflict), description, ConflictErrorBody{})
-}
-
-func cursorExpired(description string) speedhttp.Response {
-	return apperr.Response(apperr.Status(apperr.CursorExpired), description, CursorExpiredErrorBody{})
 }
 
 func jsonBody(description string) *speedhttp.RequestBody {
@@ -127,7 +117,7 @@ var (
 		http.MethodGet,
 		pathStatus,
 		"Read a target status snapshot",
-		"Returns the target head, next base, open segments with their blocked reasons, resources, breakage and pause state, observation time and event cursor. observed_at is the time the target head in the snapshot was last recorded from GitHub, updated by the periodic tick, sync or landing; submit validation also reads GitHub but does not update it. It is not the time of this query; it may be earlier than this call and earlier than accepted_at of a segment in the same response. New or invalid targets matching allowed-targets are registered by reading the remote target head from GitHub; existing valid targets read only the SQLite snapshot. Returns 400 invalid-argument with target and allowed_targets when the target is not allowed, 404 not-found when the target or branch does not exist, 409 conflict with max_targets when the target limit is reached, 502 github-error or auth-error when GitHub fails, 503 rate-limited, or 500 for an unexpected internal error."+projectScopeDescription,
+		"Returns the target head, next base, open segments with their blocked reasons, resources, breakage and pause state, and observation time. observed_at is the time the target head in the snapshot was last recorded from GitHub, updated by the periodic tick, sync or landing; submit validation also reads GitHub but does not update it. It is not the time of this query; it may be earlier than this call and earlier than accepted_at of a segment in the same response. New or invalid targets matching allowed-targets are registered by reading the remote target head from GitHub; existing valid targets read only the SQLite snapshot. Returns 400 invalid-argument with target and allowed_targets when the target is not allowed, 404 not-found when the target or branch does not exist, 409 conflict with max_targets when the target limit is reached, 502 github-error or auth-error when GitHub fails, 503 rate-limited, or 500 for an unexpected internal error."+projectScopeDescription,
 		nil,
 		[]speedhttp.Response{
 			jsonSuccess("The target snapshot"),
@@ -171,7 +161,7 @@ var (
 		"Voids the identified open segment and every later open segment, rolls next_base back to the previous open segment head or the target head, appends one segment_voided event per segment, and queues pending cancel_run and close_check_request actions for affected checks. It does not delete segment branches: the service deletes a segment branch only when the segment lands, so the caller deletes the branch of a canceled or voided segment. Returns 400 invalid-argument for malformed input, 404 not-found when the segment does not exist, 409 invalid-state when the segment has already landed or been voided, or when its landing result is unknown: in that case nothing is cancelled, the response carries landing_segment_id, call train.sync to have the landing checked then repeat the request, or call train.pause first so that it is not pushed again and its result is known after about 45 seconds; cancelling a later segment still succeeds, or 500 for an unexpected internal error."+projectScopeDescription,
 		jsonBody("The cancellation reason and the required requested_by identifier."),
 		[]speedhttp.Response{
-			jsonSuccess("The voided segments, the rolled-back next_base and the latest cursor"),
+			jsonSuccess("The voided segments and the rolled-back next_base"),
 			invalidArgument("The project is invalid or cannot be resolved, the reason or requested_by is missing, malformed or too long, or the segment id is not an integer"),
 			notFound("The selected project or the segment does not exist"),
 			conflict("The segment has already landed or been voided, or its landing result is unknown; landing_segment_id is set in the unknown case, which explains how to sync or to pause and wait about 45 seconds"),
@@ -191,7 +181,7 @@ var (
 		"Accepts a retry for a failed segment: moves it to checking, appends one segment_retry_requested event and queues rerun_failed_jobs pending actions for the affected workflow runs. GitHub rerun calls are performed asynchronously by the action executor. After the rerun passes, the segment moves to passed and lands as usual; train.accept is not needed. Returns 400 invalid-argument for malformed input, 404 not-found when the segment does not exist, and 409 invalid-state when the segment is not failed, the target is paused, a normal segment runs under breakage, or the failure came only from commit statuses, or 500 for an unexpected internal error."+projectScopeDescription,
 		jsonBody("The required requested_by identifier."),
 		[]speedhttp.Response{
-			jsonSuccess("The segment state after accepting the retry and the latest cursor"),
+			jsonSuccess("The segment state after accepting the retry"),
 			invalidArgument("The project is invalid or cannot be resolved, the requested_by field is missing, malformed or too long, or the segment id is not an integer"),
 			notFound("The selected project or the segment does not exist"),
 			baseProblem(apperr.Status(apperr.InvalidState), "The segment is not in a retryable state"),
@@ -211,7 +201,7 @@ var (
 		"Accepts the failure of a failed segment, moves it to passed, records the accepted failure and reason, and appends segment_passed with accepted_failure=true. It updates only SQLite and triggers no GitHub action or rerun. Use it only when the caller decides to land with this failure instead of requiring a passing run, for example a registered intermittent failure. Returns 400 invalid-argument for malformed input, 404 not-found when the segment does not exist, 409 invalid-state when the segment is not failed, or 500 for an unexpected internal error."+projectScopeDescription,
 		jsonBody("The acceptance reason and the required requested_by identifier."),
 		[]speedhttp.Response{
-			jsonSuccess("The segment state after accepting the failure and the latest cursor"),
+			jsonSuccess("The segment state after accepting the failure"),
 			invalidArgument("The project is invalid or cannot be resolved, the requested_by or reason is missing, malformed or too long, or the segment id is not an integer"),
 			notFound("The selected project or the segment does not exist"),
 			baseProblem(apperr.Status(apperr.InvalidState), "The segment is not in the failed state"),
@@ -241,48 +231,6 @@ var (
 		trainTool(true, false, true),
 	)
 
-	trainEventsOperation = speedhttp.NewOperation[EventsRequest, EventsResponse](
-		"train.events",
-		http.MethodGet,
-		pathEvents,
-		"Read target events after a cursor",
-		"Reads events after since in ascending id order, optionally long-polling up to wait seconds and stopping at until or the current latest cursor. The page is bounded by limit and a 512 KiB encoded byte budget and reports next_cursor and has_more. It reads only SQLite and performs no GitHub call. Returns 400 invalid-argument with target and allowed_targets for a disallowed target or latest_cursor for an out-of-range since, 404 not-found when the target is not registered or is invalid, and 410 cursor-expired with oldest_supported_cursor and latest_cursor when events after since have been cleaned up, or 500 for an unexpected internal error."+projectScopeDescription,
-		nil,
-		[]speedhttp.Response{
-			jsonSuccess("The events page and continuation cursor"),
-			eventsInvalidArgument("The project is invalid or cannot be resolved, a parameter is out of range or malformed, the target is not allowed, or since is outside the cursor range"),
-			notFound("The selected project does not exist, or the target is not registered or is invalid"),
-			cursorExpired("Events after the requested since cursor have been cleaned up"),
-			internalError(),
-			stopping(),
-		},
-		speedhttp.Public(),
-		trainTool(true, false, true),
-	)
-
-	trainWatchOperation = speedhttp.NewReplyOperation[WatchRequest](
-		"train.watch",
-		http.MethodGet,
-		pathWatch,
-		"Stream target events as server-sent events",
-		"Opens a text/event-stream response that first sends a ready frame and then pushes every event committed for the target in order. New or invalid targets matching allowed-targets are registered by reading the remote target head from GitHub; existing valid targets stream from SQLite without GitHub calls. The stream ends on client disconnect, overflow, target removal, or service drain. Returns 400 invalid-argument with target and allowed_targets when the target is not allowed, 404 not-found when the target or branch does not exist, 409 conflict with max_targets when the target limit is reached, 502 github-error or auth-error, 503 rate-limited before the stream starts, or 500 for an unexpected internal error."+projectScopeDescription,
-		nil,
-		[]speedhttp.Response{
-			{
-				Status:      http.StatusOK,
-				Description: "A server-sent event stream of ready and event frames",
-				Body:        &speedhttp.Body{MediaType: "text/event-stream"},
-			},
-			invalidArgumentTarget("The project is invalid or cannot be resolved, or the target does not match allowed_targets"),
-			notFound("The selected project, the target or its remote branch does not exist"),
-			conflict("The registered target limit max_targets has been reached"),
-			internalError(),
-			githubError(),
-			rateLimited(),
-		},
-		speedhttp.Public(),
-	)
-
 	trainReportOperation = speedhttp.NewOperation[ReportRequest, ReportResponse](
 		"train.report",
 		http.MethodGet,
@@ -306,10 +254,10 @@ var (
 		http.MethodPost,
 		pathSync,
 		"Run an immediate target reconciliation tick",
-		"Triggers one complete target tick and waits for it for up to 30 seconds, reading GitHub checks and branch state and advancing local state and pending remote actions as the tick requires, then returns the latest cursor and observation time. When another tick is already running, Sync first waits for it to finish and then runs a complete round, counting both toward the 30 seconds. When a passed segment has a pending landing intent whose result is unknown, the tick re-reads the target head and records the landing, ends the intent, or keeps waiting according to the target head. It writes no audit event and repeating it has no additional effect. Returns 400 invalid-argument for a disallowed target, 404 not-found when the target does not exist, 409 branch-protected when landing is rejected by protection rules, 502 github-error or auth-error, 503 rate-limited, 500 for an unexpected internal error, and 504 timeout when the tick does not finish in 30 seconds; 504 means no result was ready, a tick that has started keeps running in the background and may already have written partial results, and if the 30 seconds expire while waiting for the work lock no new round is run."+projectScopeDescription,
+		"Triggers one complete target tick and waits for it for up to 30 seconds, reading GitHub checks and branch state and advancing local state and pending remote actions as the tick requires, then returns the observation time. When another tick is already running, Sync first waits for it to finish and then runs a complete round, counting both toward the 30 seconds. When a passed segment has a pending landing intent whose result is unknown, the tick re-reads the target head and records the landing, ends the intent, or keeps waiting according to the target head. It writes no audit event and repeating it has no additional effect. Returns 400 invalid-argument for a disallowed target, 404 not-found when the target does not exist, 409 branch-protected when landing is rejected by protection rules, 502 github-error or auth-error, 503 rate-limited, 500 for an unexpected internal error, and 504 timeout when the tick does not finish in 30 seconds; 504 means no result was ready, a tick that has started keeps running in the background and may already have written partial results, and if the 30 seconds expire while waiting for the work lock no new round is run."+projectScopeDescription,
 		nil,
 		[]speedhttp.Response{
-			jsonSuccess("The cursor and observation time after the tick"),
+			jsonSuccess("The observation time after the tick"),
 			invalidArgumentTarget("The project is invalid or cannot be resolved, or the target does not match allowed_targets"),
 			notFound("The selected project or the target does not exist"),
 			baseProblem(apperr.Status(apperr.BranchProtected), "Branch protection rejected landing the next passed segment"),
@@ -387,8 +335,6 @@ var trainOperations = speedhttp.Operations{
 	trainRetryOperation,
 	trainAcceptOperation,
 	trainSegmentsOperation,
-	trainEventsOperation,
-	trainWatchOperation,
 	trainReportOperation,
 	trainSyncOperation,
 	trainPauseOperation,

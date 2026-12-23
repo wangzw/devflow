@@ -392,11 +392,6 @@ func TestSubmitTargetRestoredDuringValidation(t *testing.T) {
 		env.release()
 		t.Fatal("target re-registration reused the retired actor")
 	}
-	watcher := &submitTestWatcher{}
-	if _, ok := newActor.subscribeWatch(context.Background(), watcher); !ok {
-		env.release()
-		t.Fatal("subscribing watcher to re-registered target actor failed")
-	}
 	env.release()
 	outcome := submitOutsideAwaited(t, env.results, "submit after target restore")
 	if outcome.err != nil {
@@ -405,15 +400,8 @@ func TestSubmitTargetRestoredDuringValidation(t *testing.T) {
 	if outcome.resp.State != "accepted" || outcome.resp.SegmentID == 0 {
 		t.Errorf("restored submit response = %+v, want accepted with segment id", outcome.resp)
 	}
-	events := watcher.snapshot()
-	accepted := 0
-	for _, event := range events {
-		if event.Type == "segment_accepted" && event.SegmentID == outcome.resp.SegmentID {
-			accepted++
-		}
-	}
-	if accepted != 1 {
-		t.Errorf("new watcher segment_accepted events = %d (events %+v), want 1 for segment %d", accepted, events, outcome.resp.SegmentID)
+	if accepted := submitOutsideEventCount(t, env.env, "main", "segment_accepted"); accepted != 1 {
+		t.Errorf("segment_accepted events = %d, want 1 for segment %d", accepted, outcome.resp.SegmentID)
 	}
 }
 
@@ -708,7 +696,7 @@ func TestSubmitReplayDoesNotEnterActor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replay while actor is blocked returned %v, want immediate replay", err)
 	}
-	if replay.SegmentID != first.SegmentID || replay.Position != first.Position || replay.Cursor != first.Cursor {
+	if replay.SegmentID != first.SegmentID || replay.Position != first.Position {
 		t.Errorf("replay response = %+v, want matching original %+v", replay, first)
 	}
 	if count := submitTestCount(t, env.db, "train_segments"); count != 1 {
@@ -944,10 +932,6 @@ func TestSubmitRetriesOnceWhenActorStops(t *testing.T) {
 	env.gh.setBranch("main", base)
 	env.gh.setBranch(branch, head)
 	oldActor := submitRegisterTarget(t, env, "main", base)
-	oldWatcher := &submitTestWatcher{}
-	if _, ok := oldActor.subscribeWatch(context.Background(), oldWatcher); !ok {
-		t.Fatal("subscribing watcher to old actor failed")
-	}
 	unblock := submitOutsideBlockActor(t, oldActor)
 	results := make(chan submitOutsideOutcome, 1)
 	go func() {
@@ -972,11 +956,6 @@ func TestSubmitRetriesOnceWhenActorStops(t *testing.T) {
 	}
 	if count := submitOutsideEventCount(t, env, "main", "segment_accepted"); count != 1 {
 		t.Errorf("segment_accepted events = %d, want 1", count)
-	}
-	for _, event := range oldWatcher.snapshot() {
-		if event.Type == "segment_accepted" {
-			t.Errorf("retired actor watcher received segment_accepted: %+v", event)
-		}
 	}
 	current, ok := env.svc.actorByTarget("main")
 	if !ok || current == oldActor {

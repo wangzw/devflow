@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 )
@@ -93,14 +95,6 @@ func opsTestTypedCalls() []opsTestCall {
 				return resp, err
 			},
 			zero: AcceptResponse{},
-		},
-		{
-			name: "train.events",
-			call: func(ctx context.Context, o httpOperations, project string) (any, error) {
-				resp, err := o.events(ctx, EventsRequest{Target: "main", Project: project})
-				return resp, err
-			},
-			zero: EventsResponse{},
 		},
 		{
 			name: "train.report",
@@ -241,10 +235,30 @@ func TestTrainHTTPOperationsResolveProject(t *testing.T) {
 	})
 
 	t.Run("maps project failures before calling service", func(t *testing.T) {
-		project := watchTestProject(501, "acme/app")
-		sess := watchTestSessions(map[string]external.Project{"acme/app": project}, external.Project{})
-		env := newWatchTestManager(t, nil, sess)
-		ops := newHTTPOperations(env.manager)
+		managerTestUseBaselineSeams(t)
+		project := managerResolveProject(501, "acme/app", "main")
+		sess := &managerResolveSessions{}
+		sess.fn = func(_ context.Context, _ *gorm.DB, explicit string) (external.Project, error) {
+			switch explicit {
+			case "acme/app":
+				return project, nil
+			case "", "invalid":
+				return external.Project{}, apperr.New(apperr.InvalidArgument, "session was registered without a project; this call must specify project")
+			default:
+				return external.Project{}, apperr.New(apperr.UnknownProject, "registered projects: acme/app")
+			}
+		}
+		ext := &managerTestExternal{}
+		hook := &managerTestFactoryHook{factory: &managerTestFactory{}}
+		hook.install(t)
+		opts := managerTestOptions(t, ext, newManagerTestClock())
+		opts.Sessions = sess
+		manager, err := NewManager(opts)
+		if err != nil {
+			t.Fatalf("NewManager() error = %v", err)
+		}
+		managerTestStart(t, manager, nil)
+		ops := newHTTPOperations(manager)
 		cases := []struct {
 			name    string
 			project string
@@ -312,13 +326,6 @@ func TestTrainHTTPOperationsTargetDecode(t *testing.T) {
 		}
 		if resp.Target != "release/v1" {
 			t.Errorf("status target = %q, want release/v1", resp.Target)
-		}
-	})
-
-	t.Run("events", func(t *testing.T) {
-		ops, _ := newOps(t)
-		if _, err := ops.events(context.Background(), EventsRequest{Target: "release~v1", Project: "acme/app"}); err != nil {
-			t.Fatalf("events: %v", err)
 		}
 	})
 

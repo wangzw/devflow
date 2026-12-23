@@ -170,10 +170,10 @@ func TestEventsReturnsWhileAnotherConnectionHoldsWriteLock(t *testing.T) {
 	seeded := eventsTestSeed(t, env, 1)
 	readOnlyHoldWALWriteLock(t, env.db, env.repo, "main")
 
-	var resp EventsResponse
+	var resp EventsPage
 	readOnlyCallUnderWriteLock(t, "Events", func(ctx context.Context) error {
 		var err error
-		resp, err = env.svc.Events(ctx, EventsRequest{Target: "main", Since: "0"})
+		resp, err = env.svc.ReadEvents(ctx, EventsQuery{Target: "main", Since: readEventsInt64Ptr(0)})
 		return err
 	})
 	if len(resp.Events) != 1 || resp.Events[0].ID != seeded[0].ID {
@@ -276,7 +276,7 @@ func TestReportAndEventsDoNotHoldWriteLockDuringReads(t *testing.T) {
 	probe.requireNoWriteLock(t, "Report")
 
 	probe.arm()
-	resp, err := svc.Events(context.Background(), EventsRequest{Target: "main", Since: "0"})
+	resp, err := svc.ReadEvents(context.Background(), EventsQuery{Target: "main", Since: readEventsInt64Ptr(0)})
 	if err != nil {
 		t.Fatalf("Events: %v", err)
 	}
@@ -413,7 +413,7 @@ func TestEventsCanceledDuringTransactionLogsCanceledAtInfo(t *testing.T) {
 		queryDB.AddError(errors.New("injected storage failure"))
 	})
 
-	if _, err := env.svc.Events(ctx, EventsRequest{Target: "main", Since: "0"}); err == nil {
+	if _, err := env.svc.ReadEvents(ctx, EventsQuery{Target: "main", Since: readEventsInt64Ptr(0)}); err == nil {
 		t.Fatal("Events after request cancellation returned nil error")
 	} else {
 		eventsTestRequireBaseProblem(t, err)
@@ -443,7 +443,7 @@ func TestEventsTimeoutDuringTransactionLogsContextEnded(t *testing.T) {
 		queryDB.AddError(errors.New("injected storage failure"))
 	})
 
-	if _, err := env.svc.Events(ctx, EventsRequest{Target: "main", Since: "0"}); err == nil {
+	if _, err := env.svc.ReadEvents(ctx, EventsQuery{Target: "main", Since: readEventsInt64Ptr(0)}); err == nil {
 		t.Fatal("Events after request timeout returned nil error")
 	} else {
 		eventsTestRequireBaseProblem(t, err)

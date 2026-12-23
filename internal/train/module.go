@@ -11,7 +11,6 @@ import (
 	"github.com/vislake/speed/pkg/db"
 	speedhttp "github.com/vislake/speed/pkg/http"
 	speedlog "github.com/vislake/speed/pkg/log"
-	"github.com/vislake/speed/pkg/mcp/events"
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/clock"
@@ -68,9 +67,9 @@ func MigrationModule() core.Module {
 }
 
 // Module returns the train module descriptor. It requires the database, API
-// router, external service and session service, with optional logger, event
-// registry and metric recorder capabilities, and provides *Manager through
-// ManagerService and TargetUnavailableReader.
+// router, external service and session service, with optional logger and
+// metric recorder capabilities, declares no MCP event types, and provides
+// *Manager through ManagerService and TargetUnavailableReader.
 //
 // The host registers this module only when train.enabled is true; when
 // constructed, the module is active for every registered project and there is
@@ -86,7 +85,6 @@ func Module(o ModuleOptions) core.Module {
 			{Token: (*external.Service)(nil)},
 			{Token: (*session.Service)(nil)},
 			{Token: (*speedlog.Logger)(nil), Optional: true},
-			{Token: (*events.Registry)(nil), Optional: true},
 			{Token: (*metrics.Recorder)(nil), Optional: true},
 		},
 		Provides: []core.Provision{
@@ -96,9 +94,7 @@ func Module(o ModuleOptions) core.Module {
 		Resources: []any{
 			trainSpec,
 			trainOperations,
-			trainWatchOperation,
 			trainMigrations(),
-			trainEventType,
 		},
 		New: func(_ context.Context, reg *core.Registry) (any, error) {
 			manager, err := newModule(o, reg)
@@ -182,16 +178,5 @@ func initModule(reg *core.Registry, instance any) error {
 		return err
 	}
 	registerRoutes(endpoint, trainSpec, manager)
-
-	registry, err := core.Resolve[events.Registry](reg)
-	if err != nil {
-		if errors.Is(err, core.ErrMissingProvider) {
-			return nil
-		}
-		return err
-	}
-	if err := registry.Register(trainEventType.Name, newTrainEventSource(manager)); err != nil {
-		return fmt.Errorf("train: registering the MCP event source: %w", err)
-	}
 	return nil
 }

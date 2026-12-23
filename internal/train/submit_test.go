@@ -232,34 +232,6 @@ func (g *submitTestGitHub) BranchHead(ctx context.Context, branch string) (strin
 	return "", &github.Error{Kind: github.NotFound, Message: "branch not found"}
 }
 
-type submitTestWatcher struct {
-	mu     sync.Mutex
-	events []Event
-	closed bool
-}
-
-func (w *submitTestWatcher) enqueue(event Event) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed {
-		return false
-	}
-	w.events = append(w.events, event)
-	return true
-}
-
-func (w *submitTestWatcher) close() {
-	w.mu.Lock()
-	w.closed = true
-	w.mu.Unlock()
-}
-
-func (w *submitTestWatcher) snapshot() []Event {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return append([]Event(nil), w.events...)
-}
-
 type submitTestVoidCall struct {
 	kind       string
 	target     string
@@ -654,7 +626,7 @@ func TestSubmitRequestValidation(t *testing.T) {
 			req := baseReq
 			tc.mutate(&req)
 			resp, err := env.svc.Submit(context.Background(), req)
-			if resp.SegmentID != 0 || resp.State != "" || resp.Position != 0 || resp.Cursor != 0 {
+			if resp.SegmentID != 0 || resp.State != "" || resp.Position != 0 {
 				t.Errorf("response = %+v, want zero value", resp)
 			}
 			submitCheckProblem(t, err, http.StatusBadRequest, "invalid-argument")
@@ -1067,11 +1039,7 @@ func TestSubmitNormalAcceptAndIdempotency(t *testing.T) {
 	env.gh.setBranch("main", base)
 	env.gh.setBranch("train/main/1", seg1)
 	env.gh.setBranch("train/main/2", seg2)
-	actor := submitRegisterTarget(t, env, "main", base)
-	watcher := &submitTestWatcher{}
-	if _, ok := actor.subscribeWatch(context.Background(), watcher); !ok {
-		t.Fatal("subscribeWatch returned false")
-	}
+	submitRegisterTarget(t, env, "main", base)
 
 	req1 := SubmitRequest{
 		Target:      "main",
@@ -1086,8 +1054,8 @@ func TestSubmitNormalAcceptAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("submitting first segment: %v", err)
 	}
-	if resp1.SegmentID != 1 || resp1.State != "accepted" || resp1.Position != 1 || resp1.Cursor == 0 {
-		t.Fatalf("first response = %+v, want accepted id 1 position 1 cursor", resp1)
+	if resp1.SegmentID != 1 || resp1.State != "accepted" || resp1.Position != 1 {
+		t.Fatalf("first response = %+v, want accepted id 1 position 1", resp1)
 	}
 	if resp1.VoidedSegments == nil || len(resp1.VoidedSegments) != 0 {
 		t.Errorf("first voided_segments = %#v, want empty array", resp1.VoidedSegments)
@@ -1113,7 +1081,7 @@ func TestSubmitNormalAcceptAndIdempotency(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("loading target after submit: found=%v err=%v", found, err)
 	}
-	if target.NextBase != seg1 || target.TargetHead != base || target.LastCursor != resp1.Cursor {
+	if target.NextBase != seg1 || target.TargetHead != base || target.LastCursor == 0 {
 		t.Errorf("target after submit = %+v", target)
 	}
 	if target.ObservedAt == nil || !target.ObservedAt.Equal(submitTestTime) {
@@ -1128,8 +1096,8 @@ func TestSubmitNormalAcceptAndIdempotency(t *testing.T) {
 	if event.Type != "segment_accepted" || event.Target != "main" || event.Repo != env.svc.repoKey() || !event.At.UTC().Equal(submitTestTime) {
 		t.Errorf("segment_accepted event row = %+v", event)
 	}
-	if event.ID != resp1.Cursor {
-		t.Errorf("event id = %d, want response cursor %d", event.ID, resp1.Cursor)
+	if event.ID != target.LastCursor {
+		t.Errorf("event id = %d, want target last_cursor %d", event.ID, target.LastCursor)
 	}
 	payload := submitStoredPayload(t, event)
 	if payload["target"] != "main" || payload["schema_version"] != float64(1) {
@@ -1147,15 +1115,15 @@ func TestSubmitNormalAcceptAndIdempotency(t *testing.T) {
 	if reason, ok := payload["reason"]; ok && reason != "" {
 		t.Errorf("normal accepted payload unexpectedly has reason %v", reason)
 	}
-	if got := watcher.snapshot(); len(got) != 1 || got[0].ID != event.ID || got[0].Type != "segment_accepted" {
-		t.Errorf("watcher events = %+v, want one segment_accepted", got)
+	if len(events) != 1 || events[0].Type != "segment_accepted" {
+		t.Errorf("stored events = %+v, want one segment_accepted", events)
 	}
 
 	replay, err := env.svc.Submit(context.Background(), req1)
 	if err != nil {
 		t.Fatalf("idempotent resubmit: %v", err)
 	}
-	if replay.SegmentID != resp1.SegmentID || replay.State != "accepted" || replay.Position != 1 || replay.Cursor != resp1.Cursor || len(replay.VoidedSegments) != 0 {
+	if replay.SegmentID != resp1.SegmentID || replay.State != "accepted" || replay.Position != 1 || len(replay.VoidedSegments) != 0 {
 		t.Errorf("idempotent response = %+v, want segment %d accepted at position 1", replay, resp1.SegmentID)
 	}
 	if !replay.AcceptedAt.Equal(resp1.AcceptedAt) {
@@ -1163,9 +1131,6 @@ func TestSubmitNormalAcceptAndIdempotency(t *testing.T) {
 	}
 	if got := len(submitStoredEvents(t, env.db, env.svc.repoKey(), "main")); got != 1 {
 		t.Errorf("events after idempotent resubmit = %d, want 1", got)
-	}
-	if got := len(watcher.snapshot()); got != 1 {
-		t.Errorf("watcher events after idempotent resubmit = %d, want 1", got)
 	}
 
 	seg.State = "checking"
@@ -1176,7 +1141,7 @@ func TestSubmitNormalAcceptAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("idempotent resubmit after state change: %v", err)
 	}
-	if replay.State != "checking" || replay.Position != 1 || replay.SegmentID != resp1.SegmentID || replay.Cursor != resp1.Cursor {
+	if replay.State != "checking" || replay.Position != 1 || replay.SegmentID != resp1.SegmentID {
 		t.Errorf("idempotent response with checking segment = %+v", replay)
 	}
 	if got := len(submitStoredEvents(t, env.db, env.svc.repoKey(), "main")); got != 1 {
@@ -1217,9 +1182,6 @@ func TestSubmitNormalAcceptAndIdempotency(t *testing.T) {
 	}
 	if resp2.SegmentID != 2 || resp2.State != "accepted" || resp2.Position != 2 || len(resp2.VoidedSegments) != 0 {
 		t.Errorf("second response = %+v, want accepted id 2 position 2", resp2)
-	}
-	if resp2.Cursor <= resp1.Cursor {
-		t.Errorf("second cursor = %d, want greater than %d", resp2.Cursor, resp1.Cursor)
 	}
 	target, found, err = env.svc.store.targetByKey(env.db, env.svc.repoKey(), "main")
 	if err != nil || !found {
@@ -1473,10 +1435,6 @@ func TestSubmitUrgentInsertReplacesOpenHead(t *testing.T) {
 	env.gh.setBranch("train/main/3", seg3)
 	env.gh.setBranch("train/main/urgent", urgentHead)
 	submitRegisterTarget(t, env, "main", base)
-	actor, ok := env.svc.actorByTarget("main")
-	if !ok {
-		t.Fatal("registered target actor is missing")
-	}
 
 	var initial []SubmitResponse
 	for _, req := range []SubmitRequest{
@@ -1509,10 +1467,6 @@ func TestSubmitUrgentInsertReplacesOpenHead(t *testing.T) {
 	hooks := &submitTestVoidHooks{}
 	env.svc.voidSegmentHook = hooks
 	env.svc.pendingActionHook = hooks
-	watcher := &submitTestWatcher{}
-	if _, ok := actor.subscribeWatch(context.Background(), watcher); !ok {
-		t.Fatal("subscribeWatch returned false")
-	}
 
 	req := SubmitRequest{
 		Target: "main", Branch: "train/main/urgent", Head: urgentHead, Base: seg1,
@@ -1537,8 +1491,8 @@ func TestSubmitUrgentInsertReplacesOpenHead(t *testing.T) {
 	if newEvents[0].Type != "segment_voided" || newEvents[1].Type != "segment_voided" || newEvents[2].Type != "segment_accepted" {
 		t.Fatalf("new event types = [%s %s %s], want [segment_voided segment_voided segment_accepted]", newEvents[0].Type, newEvents[1].Type, newEvents[2].Type)
 	}
-	if newEvents[2].ID != resp.Cursor {
-		t.Errorf("urgent accepted event id = %d, want response cursor %d", newEvents[2].ID, resp.Cursor)
+	if newEvents[2].Type != "segment_accepted" {
+		t.Errorf("urgent accepted event = %+v, want segment_accepted", newEvents[2])
 	}
 	for i, wantID := range []int64{second.ID, initial[2].SegmentID} {
 		event := newEvents[i]
@@ -1607,6 +1561,9 @@ func TestSubmitUrgentInsertReplacesOpenHead(t *testing.T) {
 	if target.NextBase != urgentHead {
 		t.Errorf("target next_base = %q, want %q", target.NextBase, urgentHead)
 	}
+	if target.LastCursor != newEvents[2].ID {
+		t.Errorf("target last_cursor = %d, want last event id %d", target.LastCursor, newEvents[2].ID)
+	}
 
 	actions := submitStoredActions(t, env.db, env.svc.repoKey())
 	if len(actions) != 2 {
@@ -1629,26 +1586,18 @@ func TestSubmitUrgentInsertReplacesOpenHead(t *testing.T) {
 		t.Errorf("cancel action = %+v intent=%+v", actions[1], cancelIntent)
 	}
 
-	delivered := watcher.snapshot()
-	if len(delivered) != 3 || delivered[0].Type != "segment_voided" || delivered[1].Type != "segment_voided" || delivered[2].Type != "segment_accepted" {
-		t.Errorf("watcher delivered = %+v, want two segment_voided then segment_accepted", delivered)
-	}
-
 	replay, err := env.svc.Submit(context.Background(), req)
 	if err != nil {
 		t.Fatalf("urgent idempotent replay: %v", err)
 	}
-	if replay.SegmentID != resp.SegmentID || replay.State != "accepted" || replay.Position != 2 || replay.Cursor != resp.Cursor || len(replay.VoidedSegments) != 0 {
-		t.Errorf("urgent replay response = %+v, want id %d position 2 cursor %d", replay, resp.SegmentID, resp.Cursor)
+	if replay.SegmentID != resp.SegmentID || replay.State != "accepted" || replay.Position != 2 || len(replay.VoidedSegments) != 0 {
+		t.Errorf("urgent replay response = %+v, want id %d position 2", replay, resp.SegmentID)
 	}
 	if got := len(submitStoredEvents(t, env.db, env.svc.repoKey(), "main")); got != len(events) {
 		t.Errorf("events after urgent replay = %d, want %d", got, len(events))
 	}
 	if got := submitTestCount(t, env.db, "train_actions"); got != 2 {
 		t.Errorf("actions after urgent replay = %d, want 2", got)
-	}
-	if got := len(watcher.snapshot()); got != 3 {
-		t.Errorf("watcher events after urgent replay = %d, want 3", got)
 	}
 }
 
@@ -2845,8 +2794,8 @@ func TestSubmitReplayMiddleSegmentDoesNotChangeLaterRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replaying middle segment: %v", err)
 	}
-	if replay.SegmentID != second.ID || replay.State != "checking" || replay.Position != 2 || replay.Cursor != targetBefore.LastCursor || len(replay.VoidedSegments) != 0 {
-		t.Errorf("middle replay response = %+v, want id %d state checking position 2 cursor %d", replay, second.ID, targetBefore.LastCursor)
+	if replay.SegmentID != second.ID || replay.State != "checking" || replay.Position != 2 || len(replay.VoidedSegments) != 0 {
+		t.Errorf("middle replay response = %+v, want id %d state checking position 2", replay, second.ID)
 	}
 	if got := len(submitStoredEvents(t, env.db, env.svc.repoKey(), "main")); got != eventsBefore {
 		t.Errorf("events after middle replay = %d, want %d", got, eventsBefore)

@@ -421,15 +421,15 @@ func TestStatusReflectsWriteImmediately(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Submit: %v", err)
 		}
-		status, err := env.svc.Status(context.Background(), StatusRequest{Target: "main"})
+		status, cursor, err := env.svc.StatusWithCursor(context.Background(), StatusRequest{Target: "main"})
 		if err != nil {
 			t.Fatalf("Status after Submit: %v", err)
 		}
 		if len(status.Segments) != 1 || status.Segments[0].SegmentID != resp.SegmentID || status.Segments[0].State != "accepted" || status.Segments[0].Head != head {
 			t.Errorf("status after Submit segments = %+v, want accepted segment %d", status.Segments, resp.SegmentID)
 		}
-		if status.NextBase != head || status.Cursor != resp.Cursor {
-			t.Errorf("status after Submit next_base/cursor = %q/%d, want %q/%d", status.NextBase, status.Cursor, head, resp.Cursor)
+		if status.NextBase != head || cursor == 0 {
+			t.Errorf("status after Submit next_base/cursor = %q/%d, want %q with an event cursor", status.NextBase, cursor, head)
 		}
 	})
 
@@ -443,19 +443,18 @@ func TestStatusReflectsWriteImmediately(t *testing.T) {
 			row.ObservedAt = lcTimePtr(observed)
 		})
 		seg := env.seedSegment("train/main/cancel", "head-cancel", "segment", "accepted", nil, nil)
-		resp, err := env.svc.Cancel(context.Background(), CancelRequest{ID: seg.ID, Reason: "stop", RequestedBy: "ops"})
-		if err != nil {
+		if _, err := env.svc.Cancel(context.Background(), CancelRequest{ID: seg.ID, Reason: "stop", RequestedBy: "ops"}); err != nil {
 			t.Fatalf("Cancel: %v", err)
 		}
-		status, err := env.svc.Status(context.Background(), StatusRequest{Target: "main"})
+		status, cursor, err := env.svc.StatusWithCursor(context.Background(), StatusRequest{Target: "main"})
 		if err != nil {
 			t.Fatalf("Status after Cancel: %v", err)
 		}
 		if len(status.Segments) != 0 || status.NextBase != statusDirectTargetHead {
 			t.Errorf("status after Cancel = %+v, want no segments and next_base %s", status, statusDirectTargetHead)
 		}
-		if status.Cursor != resp.Cursor {
-			t.Errorf("status cursor after Cancel = %d, want %d", status.Cursor, resp.Cursor)
+		if cursor == 0 {
+			t.Error("status cursor after Cancel = 0, want an event cursor")
 		}
 	})
 
@@ -470,19 +469,18 @@ func TestStatusReflectsWriteImmediately(t *testing.T) {
 		})
 		seg := wi2FailedSegment(t, env, "train/main/retry", "head-retry", nil)
 		wi2SeedRunFailure(t, env, seg.ID, 701, 1, `{"hosted":1}`)
-		resp, err := env.svc.Retry(context.Background(), RetryRequest{ID: seg.ID, RequestedBy: "ops"})
-		if err != nil {
+		if _, err := env.svc.Retry(context.Background(), RetryRequest{ID: seg.ID, RequestedBy: "ops"}); err != nil {
 			t.Fatalf("Retry: %v", err)
 		}
-		status, err := env.svc.Status(context.Background(), StatusRequest{Target: "main"})
+		status, cursor, err := env.svc.StatusWithCursor(context.Background(), StatusRequest{Target: "main"})
 		if err != nil {
 			t.Fatalf("Status after Retry: %v", err)
 		}
 		if len(status.Segments) != 1 || status.Segments[0].SegmentID != seg.ID || status.Segments[0].State != "checking" {
 			t.Errorf("status after Retry segments = %+v, want segment %d checking", status.Segments, seg.ID)
 		}
-		if status.Cursor != resp.Cursor {
-			t.Errorf("status cursor after Retry = %d, want %d", status.Cursor, resp.Cursor)
+		if cursor == 0 {
+			t.Error("status cursor after Retry = 0, want an event cursor")
 		}
 	})
 
@@ -497,19 +495,18 @@ func TestStatusReflectsWriteImmediately(t *testing.T) {
 		})
 		seg := wi2FailedSegment(t, env, "train/main/accept", "head-accept", nil)
 		wi2SeedRunFailure(t, env, seg.ID, 702, 1, `{"hosted":1}`)
-		resp, err := env.svc.Accept(context.Background(), AcceptRequest{ID: seg.ID, Reason: "flaky", RequestedBy: "ops"})
-		if err != nil {
+		if _, err := env.svc.Accept(context.Background(), AcceptRequest{ID: seg.ID, Reason: "flaky", RequestedBy: "ops"}); err != nil {
 			t.Fatalf("Accept: %v", err)
 		}
-		status, err := env.svc.Status(context.Background(), StatusRequest{Target: "main"})
+		status, cursor, err := env.svc.StatusWithCursor(context.Background(), StatusRequest{Target: "main"})
 		if err != nil {
 			t.Fatalf("Status after Accept: %v", err)
 		}
 		if len(status.Segments) != 1 || status.Segments[0].SegmentID != seg.ID || status.Segments[0].State != "passed" {
 			t.Errorf("status after Accept segments = %+v, want segment %d passed", status.Segments, seg.ID)
 		}
-		if status.Cursor != resp.Cursor {
-			t.Errorf("status cursor after Accept = %d, want %d", status.Cursor, resp.Cursor)
+		if cursor == 0 {
+			t.Error("status cursor after Accept = 0, want an event cursor")
 		}
 	})
 
@@ -654,7 +651,7 @@ func TestStatusSnapshotConsistentWithConcurrentCommit(t *testing.T) {
 		},
 	}
 
-	resp, err := env.svc.Status(context.Background(), StatusRequest{Target: "main"})
+	resp, cursor, err := env.svc.StatusWithCursor(context.Background(), StatusRequest{Target: "main"})
 	if err != nil {
 		t.Fatalf("Status with concurrent commit: %v", err)
 	}
@@ -664,9 +661,9 @@ func TestStatusSnapshotConsistentWithConcurrentCommit(t *testing.T) {
 	if !committed {
 		t.Fatal("concurrent commit did not run between targets and segments reads")
 	}
-	if resp.TargetHead != oldHead || resp.NextBase != oldSegmentHead || resp.Cursor != 41 || !resp.ObservedAt.Equal(oldObserved) {
+	if resp.TargetHead != oldHead || resp.NextBase != oldSegmentHead || cursor != 41 || !resp.ObservedAt.Equal(oldObserved) {
 		t.Errorf("target snapshot = head %q next_base %q cursor %d observed_at %v, want head %q next_base %q cursor 41 observed_at %v",
-			resp.TargetHead, resp.NextBase, resp.Cursor, resp.ObservedAt, oldHead, oldSegmentHead, oldObserved)
+			resp.TargetHead, resp.NextBase, cursor, resp.ObservedAt, oldHead, oldSegmentHead, oldObserved)
 	}
 	if len(resp.Segments) != 1 || resp.Segments[0].SegmentID != oldSegment.ID || resp.Segments[0].Head != oldSegmentHead {
 		t.Errorf("segments = %+v, want only old segment %d head %q", resp.Segments, oldSegment.ID, oldSegmentHead)

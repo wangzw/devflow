@@ -49,9 +49,12 @@ func TestSpecDeclaresOperationsAndAnnotations(t *testing.T) {
 			t.Errorf("operation %q is missing from trainOperations", id)
 		}
 	}
-	watch := operationDescriptor(t, trainOperations, "train.watch")
-	if watch.Simple || watch.SuccessStatus != http.StatusOK || watch.SuccessBody != nil {
-		t.Errorf("train.watch descriptor = simple:%v status:%d successBody:%v, want reply operation with nil success body", watch.Simple, watch.SuccessStatus, watch.SuccessBody)
+	for _, removed := range []string{"train.events", "train.watch"} {
+		for _, declared := range trainOperations {
+			if declared.Descriptor().ID == removed {
+				t.Errorf("removed operation %q is still declared", removed)
+			}
+		}
 	}
 }
 
@@ -163,12 +166,8 @@ func contractResponseStructure(ref string) reflect.Type {
 		return reflect.TypeOf(speedhttp.ProblemDocument{})
 	case "InvalidRequestErrorBody":
 		return reflect.TypeOf(InvalidRequestErrorBody{})
-	case "EventsInvalidRequestErrorBody":
-		return reflect.TypeOf(EventsInvalidRequestErrorBody{})
 	case "ConflictErrorBody":
 		return reflect.TypeOf(ConflictErrorBody{})
-	case "CursorExpiredErrorBody":
-		return reflect.TypeOf(CursorExpiredErrorBody{})
 	default:
 		return nil
 	}
@@ -249,7 +248,6 @@ func TestSpecErrorContractUsesUnifiedCodes(t *testing.T) {
 	rateLimitedOperations := map[string]bool{
 		"train.status": true,
 		"train.submit": true,
-		"train.watch":  true,
 		"train.sync":   true,
 	}
 	for _, declared := range trainOperations {
@@ -368,17 +366,16 @@ func TestSpecRequestAndResponseFields(t *testing.T) {
 		value  any
 		fields []string
 	}{
-		{"StatusResponse", StatusResponse{}, []string{"target", "target_head", "next_base", "segments", "resources", "broken", "paused", "observed_at", "cursor"}},
+		{"StatusResponse", StatusResponse{}, []string{"target", "target_head", "next_base", "segments", "resources", "broken", "paused", "observed_at"}},
 		{"SegmentStatus", SegmentStatus{}, []string{"segment_id", "kind", "branch", "base", "head", "state", "check_pr", "tag", "requested_by", "accepted_at", "blocked_by", "blocked_detail", "failure"}},
 		{"SubmitRequest", SubmitRequest{}, []string{"target", "branch", "head", "base", "tag", "requested_by", "mode", "reason"}},
-		{"SubmitResponse", SubmitResponse{}, []string{"segment_id", "state", "position", "accepted_at", "voided_segments", "cursor"}},
+		{"SubmitResponse", SubmitResponse{}, []string{"segment_id", "state", "position", "accepted_at", "voided_segments"}},
 		{"CancelRequest", CancelRequest{}, []string{"reason", "requested_by"}},
-		{"CancelResponse", CancelResponse{}, []string{"voided_segments", "next_base", "cursor"}},
+		{"CancelResponse", CancelResponse{}, []string{"voided_segments", "next_base"}},
 		{"RetryRequest", RetryRequest{}, []string{"requested_by"}},
-		{"RetryResponse", RetryResponse{}, []string{"state", "cursor"}},
+		{"RetryResponse", RetryResponse{}, []string{"state"}},
 		{"AcceptRequest", AcceptRequest{}, []string{"reason", "requested_by"}},
-		{"AcceptResponse", AcceptResponse{}, []string{"state", "cursor"}},
-		{"EventsResponse", EventsResponse{}, []string{"events", "next_cursor", "has_more"}},
+		{"AcceptResponse", AcceptResponse{}, []string{"state"}},
 		{"ReportResponse", ReportResponse{}, []string{"target", "from", "to", "landed", "voided", "checks", "rates", "breakages", "retries", "urgent_inserts", "performance", "has_more"}},
 		{"ReportLanded", ReportLanded{}, []string{"segment_id", "tag", "base", "head", "landed_at", "duration_seconds"}},
 		{"ReportVoided", ReportVoided{}, []string{"segment_id", "tag", "reason", "reason_detail", "voided_at"}},
@@ -390,7 +387,7 @@ func TestSpecRequestAndResponseFields(t *testing.T) {
 		{"ReportJob", ReportJob{}, []string{"name", "runs", "passed", "failed", "median_seconds", "p90_seconds"}},
 		{"ReportHasMore", ReportHasMore{}, []string{"landed", "voided", "breakages"}},
 		{"SyncRequest", SyncRequest{}, nil},
-		{"SyncResponse", SyncResponse{}, []string{"cursor", "observed_at"}},
+		{"SyncResponse", SyncResponse{}, []string{"observed_at"}},
 		{"PauseRequest", PauseRequest{}, []string{"reason", "requested_by"}},
 		{"PauseResponse", PauseResponse{}, []string{"state", "since", "reason", "landing_segment_id"}},
 		{"ResumeRequest", ResumeRequest{}, []string{"reason", "requested_by"}},
@@ -429,10 +426,6 @@ func TestSpecRequestAndResponseFields(t *testing.T) {
 		{"RetryRequest", RetryRequest{}, "query", []string{"project"}},
 		{"AcceptRequest", AcceptRequest{}, "path", []string{"id"}},
 		{"AcceptRequest", AcceptRequest{}, "query", []string{"project"}},
-		{"EventsRequest", EventsRequest{}, "path", []string{"target"}},
-		{"EventsRequest", EventsRequest{}, "query", []string{"project", "since", "wait", "limit", "until"}},
-		{"WatchRequest", WatchRequest{}, "path", []string{"target"}},
-		{"WatchRequest", WatchRequest{}, "query", []string{"project"}},
 		{"ReportRequest", ReportRequest{}, "path", []string{"target"}},
 		{"ReportRequest", ReportRequest{}, "query", []string{"project", "since", "limit"}},
 		{"SyncRequest", SyncRequest{}, "path", []string{"target"}},
@@ -461,7 +454,7 @@ func TestSpecAcceptedAtAndObservedAtFields(t *testing.T) {
 		field := submitType.Field(i)
 		ordered = append(ordered, strings.Split(field.Tag.Get("json"), ",")[0])
 	}
-	wantOrder := []string{"segment_id", "state", "position", "accepted_at", "voided_segments", "cursor"}
+	wantOrder := []string{"segment_id", "state", "position", "accepted_at", "voided_segments"}
 	if !slices.Equal(ordered, wantOrder) {
 		t.Errorf("SubmitResponse JSON fields = %v, want %v", ordered, wantOrder)
 	}
@@ -508,9 +501,7 @@ func TestSpecErrorBodyFields(t *testing.T) {
 		fields []string
 	}{
 		{"InvalidRequestErrorBody", InvalidRequestErrorBody{}, []string{"type", "title", "status", "detail", "instance", "target", "allowed_targets"}},
-		{"EventsInvalidRequestErrorBody", EventsInvalidRequestErrorBody{}, []string{"type", "title", "status", "detail", "instance", "target", "allowed_targets", "latest_cursor"}},
 		{"ConflictErrorBody", ConflictErrorBody{}, []string{"type", "title", "status", "detail", "instance", "next_base", "current_target_head", "insert_points", "actual_head", "branch_in_flight", "capacity", "max_targets", "landing_segment_id"}},
-		{"CursorExpiredErrorBody", CursorExpiredErrorBody{}, []string{"type", "title", "status", "detail", "instance", "oldest_supported_cursor", "latest_cursor"}},
 	}
 	for _, testCase := range cases {
 		got := jsonFieldNames(reflect.TypeOf(testCase.value))

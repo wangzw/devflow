@@ -263,7 +263,7 @@ func TestRegisterSlowBranchHeadDoesNotBlockValidTarget(t *testing.T) {
 		err  error
 	}, 1)
 	eventsCh := make(chan struct {
-		resp EventsResponse
+		resp EventsPage
 		err  error
 	}, 1)
 	go func() {
@@ -274,9 +274,9 @@ func TestRegisterSlowBranchHeadDoesNotBlockValidTarget(t *testing.T) {
 		}{resp: resp, err: err}
 	}()
 	go func() {
-		resp, err := svc.Events(ctx, EventsRequest{Target: "main"})
+		resp, err := svc.ReadEvents(ctx, EventsQuery{Target: "main"})
 		eventsCh <- struct {
-			resp EventsResponse
+			resp EventsPage
 			err  error
 		}{resp: resp, err: err}
 	}()
@@ -284,7 +284,7 @@ func TestRegisterSlowBranchHeadDoesNotBlockValidTarget(t *testing.T) {
 	var (
 		statusResp StatusResponse
 		statusErr  error
-		eventsResp EventsResponse
+		eventsResp EventsPage
 		eventsErr  error
 	)
 	for pending := 2; pending > 0; {

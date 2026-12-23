@@ -11,7 +11,7 @@ type StatusRequest struct {
 	// Target is the target branch name; a slash is written as ~ in the path.
 	Target string `path:"target" description:"Target branch name; a slash is written as ~ in the path."`
 	// Project is the project full name owner/repo; omitted uses the current session's default project.
-	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."`
+	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."`
 }
 
 // StatusResponse is the target snapshot returned by train.status.
@@ -32,8 +32,6 @@ type StatusResponse struct {
 	Paused PausedStatus `json:"paused" required:"true" description:"False when the target is not paused, otherwise an object with since and reason."`
 	// ObservedAt is the time the target head in the snapshot was last recorded from GitHub, updated by the periodic tick, sync or landing; submit validation also reads GitHub but does not update it. It is not the time of this query; it may be earlier than this call and earlier than accepted_at of a segment in the same response.
 	ObservedAt time.Time `json:"observed_at" required:"true" description:"Time the target head in the snapshot was last recorded from GitHub, updated by the periodic tick, sync or landing; submit validation also reads GitHub but does not update it. It is not the time of this query; it may be earlier than this call and earlier than accepted_at of a segment in the same response."`
-	// Cursor is the latest event cursor of the target.
-	Cursor int64 `json:"cursor" required:"true" description:"Latest event cursor of the target."`
 }
 
 // SegmentStatus is one open merge segment in a target snapshot.
@@ -262,7 +260,7 @@ type SubmitRequest struct {
 	// Reason is the urgent submission reason, at most 1024 bytes; normal mode ignores it.
 	Reason string `json:"reason,omitempty" description:"Required for urgent submissions, at most 1024 bytes."`
 	// Project is the project full name owner/repo; omitted uses the current session's default project.
-	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."`
+	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."`
 }
 
 // SubmitResponse is the answer of train.submit.
@@ -277,8 +275,6 @@ type SubmitResponse struct {
 	AcceptedAt time.Time `json:"accepted_at" required:"true" description:"When the segment was accepted, in UTC."`
 	// VoidedSegments are the segments voided by an urgent insert; empty for a normal submission.
 	VoidedSegments []int64 `json:"voided_segments" required:"true" description:"Segments voided by an urgent insert; empty for a normal submission."`
-	// Cursor is the latest event cursor of the target.
-	Cursor int64 `json:"cursor" required:"true" description:"Latest event cursor of the target."`
 }
 
 // CancelRequest is the request of train.cancel.
@@ -290,7 +286,7 @@ type CancelRequest struct {
 	// RequestedBy is the identifier of the caller.
 	RequestedBy string `json:"requested_by" required:"true" description:"Identifier of the caller."`
 	// Project is the project full name owner/repo; omitted uses the current session's default project.
-	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."`
+	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."`
 }
 
 // CancelResponse is the answer of train.cancel.
@@ -299,8 +295,6 @@ type CancelResponse struct {
 	VoidedSegments []int64 `json:"voided_segments" required:"true" description:"Voided segments in acceptance order."`
 	// NextBase is the next base after rolling back.
 	NextBase string `json:"next_base" required:"true" description:"Next base after rolling back."`
-	// Cursor is the latest event cursor of the target.
-	Cursor int64 `json:"cursor" required:"true" description:"Latest event cursor of the target."`
 }
 
 // RetryRequest is the request of train.retry.
@@ -310,15 +304,13 @@ type RetryRequest struct {
 	// RequestedBy is the identifier of the caller.
 	RequestedBy string `json:"requested_by" required:"true" description:"Identifier of the caller."`
 	// Project is the project full name owner/repo; omitted uses the current session's default project.
-	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."`
+	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."`
 }
 
 // RetryResponse is the answer of train.retry.
 type RetryResponse struct {
 	// State is the segment state after accepting the retry.
 	State string `json:"state" required:"true" enum:"checking" description:"Segment state after accepting the retry."`
-	// Cursor is the latest event cursor of the target.
-	Cursor int64 `json:"cursor" required:"true" description:"Latest event cursor of the target."`
 }
 
 // AcceptRequest is the request of train.accept.
@@ -330,41 +322,13 @@ type AcceptRequest struct {
 	// RequestedBy is the identifier of the caller.
 	RequestedBy string `json:"requested_by" required:"true" description:"Identifier of the caller."`
 	// Project is the project full name owner/repo; omitted uses the current session's default project.
-	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."`
+	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."`
 }
 
 // AcceptResponse is the answer of train.accept.
 type AcceptResponse struct {
 	// State is the segment state after accepting the failure.
 	State string `json:"state" required:"true" enum:"passed" description:"Segment state after accepting the failure."`
-	// Cursor is the latest event cursor of the target.
-	Cursor int64 `json:"cursor" required:"true" description:"Latest event cursor of the target."`
-}
-
-// EventsRequest is the request of train.events.
-type EventsRequest struct {
-	// Target is the target branch name; a slash is written as ~ in the path.
-	Target string `path:"target" description:"Target branch name; a slash is written as ~ in the path."`
-	// Since is the exclusive start cursor; omitted starts at the current latest cursor.
-	Since string `query:"since" description:"Exclusive start cursor; omitted starts at the current latest cursor."`
-	// Wait is the long-poll wait in seconds, 0 to 30; omitted is 0.
-	Wait string `query:"wait" description:"Long-poll wait in seconds, 0 to 30; omitted is 0."`
-	// Limit is the maximum number of events in the page, 1 to 1000; omitted is 200.
-	Limit string `query:"limit" description:"Maximum events in the page, 1 to 1000; omitted is 200."`
-	// Until is the inclusive upper cursor bound; omitted reads up to the current latest cursor.
-	Until string `query:"until" description:"Inclusive upper cursor bound; omitted reads up to the current latest cursor."`
-	// Project is the project full name owner/repo; omitted uses the current session's default project.
-	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."`
-}
-
-// EventsResponse is the answer of train.events.
-type EventsResponse struct {
-	// Events are the events after the requested cursor in ascending id order.
-	Events []Event `json:"events" required:"true" description:"Events after the requested cursor in ascending id order."`
-	// NextCursor is the cursor of the last returned event, or the requested since when empty.
-	NextCursor int64 `json:"next_cursor" required:"true" description:"Cursor of the last returned event, or the requested since when empty."`
-	// HasMore reports whether more matching events remain after next_cursor.
-	HasMore bool `json:"has_more" required:"true" description:"Whether more matching events remain after next_cursor."`
 }
 
 // EventsQuery is the in-process read request for ReadEvents.
@@ -391,14 +355,6 @@ type EventsPage struct {
 	HasMore bool
 }
 
-// WatchRequest is the request of train.watch.
-type WatchRequest struct {
-	// Target is the target branch name; a slash is written as ~ in the path.
-	Target string `path:"target" description:"Target branch name; a slash is written as ~ in the path."`
-	// Project is the project full name owner/repo; omitted uses the current session's default project.
-	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."`
-}
-
 // ReportRequest is the request of train.report.
 type ReportRequest struct {
 	// Target is the target branch name; a slash is written as ~ in the path.
@@ -408,7 +364,7 @@ type ReportRequest struct {
 	// Limit is the maximum number of entries per list, 1 to 1000; omitted is 200.
 	Limit string `query:"limit" description:"Maximum entries per list, 1 to 1000; omitted is 200."`
 	// Project is the project full name owner/repo; omitted uses the current session's default project.
-	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."`
+	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."`
 }
 
 // ReportResponse is the report returned by train.report.
@@ -564,13 +520,11 @@ type SyncRequest struct {
 	// Target is the target branch name; a slash is written as ~ in the path.
 	Target string `path:"target" description:"Target branch name; a slash is written as ~ in the path."`
 	// Project is the project full name owner/repo; omitted uses the current session's default project.
-	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."`
+	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."`
 }
 
 // SyncResponse is the answer of train.sync.
 type SyncResponse struct {
-	// Cursor is the latest event cursor after the tick.
-	Cursor int64 `json:"cursor" required:"true" description:"Latest event cursor after the tick."`
 	// ObservedAt is the time of the target head observation after the tick.
 	ObservedAt time.Time `json:"observed_at" required:"true" description:"Time of the target head observation after the tick."`
 }
@@ -584,7 +538,7 @@ type PauseRequest struct {
 	// RequestedBy is the identifier of the caller, at most 1024 bytes.
 	RequestedBy string `json:"requested_by" required:"true" description:"Identifier of the caller, at most 1024 bytes."`
 	// Project is the project full name owner/repo; omitted uses the current session's default project.
-	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."`
+	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."`
 }
 
 // PauseResponse is the answer of train.pause.
@@ -608,7 +562,7 @@ type ResumeRequest struct {
 	// RequestedBy is the identifier of the caller, at most 1024 bytes.
 	RequestedBy string `json:"requested_by" required:"true" description:"Identifier of the caller, at most 1024 bytes."`
 	// Project is the project full name owner/repo; omitted uses the current session's default project.
-	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."`
+	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."`
 }
 
 // ResumeResponse is the answer of train.resume.
@@ -620,7 +574,7 @@ type ResumeResponse struct {
 // ConfigRequest is the request of train.config.
 type ConfigRequest struct {
 	// Project is the project full name owner/repo; omitted uses the current session's default project.
-	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."`
+	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."`
 }
 
 // ConfigResponse is the effective configuration returned by train.config.
@@ -682,17 +636,6 @@ type InvalidRequestErrorBody struct {
 	AllowedTargets []string `json:"allowed_targets,omitempty" description:"Patterns the target must match."`
 }
 
-// EventsInvalidRequestErrorBody is the 400 problem of train.events.
-type EventsInvalidRequestErrorBody struct {
-	ErrorBody
-	// Target is the rejected target name.
-	Target string `json:"target,omitempty" description:"Rejected target name."`
-	// AllowedTargets are the patterns the target must match.
-	AllowedTargets []string `json:"allowed_targets,omitempty" description:"Patterns the target must match."`
-	// LatestCursor is the current latest cursor of the target.
-	LatestCursor int64 `json:"latest_cursor,omitempty" description:"Current latest cursor of the target."`
-}
-
 // ConflictErrorBody is the 409 problem carrying conflict extensions.
 type ConflictErrorBody struct {
 	ErrorBody
@@ -712,15 +655,6 @@ type ConflictErrorBody struct {
 	MaxTargets int `json:"max_targets,omitempty" description:"Configured maximum registered targets."`
 	// LandingSegmentID is the segment whose landing result is unknown.
 	LandingSegmentID int64 `json:"landing_segment_id,omitempty" description:"Segment whose landing result is unknown."`
-}
-
-// CursorExpiredErrorBody is the 410 problem of train.events.
-type CursorExpiredErrorBody struct {
-	ErrorBody
-	// OldestSupportedCursor is the smallest cursor that will not expire.
-	OldestSupportedCursor int64 `json:"oldest_supported_cursor,omitempty" description:"Smallest cursor that will not expire."`
-	// LatestCursor is the current latest cursor of the target.
-	LatestCursor int64 `json:"latest_cursor,omitempty" description:"Current latest cursor of the target."`
 }
 
 // FixedBy identifies the segment that fixed a breakage.

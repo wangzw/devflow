@@ -253,14 +253,6 @@ func TestPauseFirstWritesStateAndEventWithoutTouchingSegments(t *testing.T) {
 			t.Fatalf("seeded open segments = %d, want 4", len(openBefore))
 		}
 		rowBefore := wi1LoadTarget(t, env, "main")
-		actor, ok := env.svc.actorByTarget("main")
-		if !ok || actor == nil {
-			t.Fatal("actor for main is not running")
-		}
-		watcher := newActorTestWatcher(10)
-		if _, ok := actor.subscribeWatch(ctx, watcher); !ok {
-			t.Fatal("subscribeWatch returned false")
-		}
 
 		resp, err := env.svc.Pause(ctx, PauseRequest{Target: "main", Reason: "GitHub incident", RequestedBy: "operator/one"})
 		if err != nil {
@@ -333,12 +325,6 @@ func TestPauseFirstWritesStateAndEventWithoutTouchingSegments(t *testing.T) {
 		if actions := wi1Actions(t, env, "main"); len(actions) != 0 {
 			t.Errorf("pause wrote actions: %+v", actions)
 		}
-		if delivered := watcher.snapshot(); len(delivered) != 1 || delivered[0].ID != event.ID || delivered[0].Type != "target_paused" {
-			t.Errorf("watcher events = %+v, want the paused event", delivered)
-		}
-		if watcher.isClosed() {
-			t.Error("watcher closed by pause")
-		}
 		if calls := env.gh.totalCalls(); calls != 0 {
 			t.Errorf("GitHub calls = %d, want 0", calls)
 		}
@@ -386,14 +372,6 @@ func TestPauseAlreadyPausedIsIdempotent(t *testing.T) {
 	})
 	env.start()
 	ctx := context.Background()
-	actor, ok := env.svc.actorByTarget("main")
-	if !ok || actor == nil {
-		t.Fatal("actor for main is not running")
-	}
-	watcher := newActorTestWatcher(10)
-	if _, ok := actor.subscribeWatch(ctx, watcher); !ok {
-		t.Fatal("subscribeWatch returned false")
-	}
 
 	first, err := env.svc.Pause(ctx, PauseRequest{Target: "main", Reason: "first reason", RequestedBy: "op-one"})
 	if err != nil {
@@ -427,9 +405,6 @@ func TestPauseAlreadyPausedIsIdempotent(t *testing.T) {
 	eventsSecond := wi1Events(t, env, "main")
 	if len(eventsSecond) != 1 || !reflect.DeepEqual(eventsSecond, eventsFirst) {
 		t.Errorf("events after repeat = %+v, want unchanged %+v", eventsSecond, eventsFirst)
-	}
-	if delivered := watcher.snapshot(); len(delivered) != 1 {
-		t.Errorf("watcher received %d events after repeat pause, want 1", len(delivered))
 	}
 	if actions := wi1Actions(t, env, "main"); len(actions) != 0 {
 		t.Errorf("repeat pause wrote actions: %+v", actions)
@@ -799,14 +774,6 @@ func TestResumeClearsPauseAppendsEventAndReturnsRunning(t *testing.T) {
 	ctx := context.Background()
 	observedAt := env.now().Add(-45 * time.Minute)
 	wi1SetBaseline(t, env, "main", "head-0", observedAt)
-	actor, ok := env.svc.actorByTarget("main")
-	if !ok || actor == nil {
-		t.Fatal("actor for main is not running")
-	}
-	watcher := newActorTestWatcher(10)
-	if _, ok := actor.subscribeWatch(ctx, watcher); !ok {
-		t.Fatal("subscribeWatch returned false")
-	}
 
 	pausedAt := env.now()
 	if _, err := env.svc.Pause(ctx, PauseRequest{Target: "main", Reason: "maintenance", RequestedBy: "op-one"}); err != nil {
@@ -870,13 +837,6 @@ func TestResumeClearsPauseAppendsEventAndReturnsRunning(t *testing.T) {
 		t.Errorf("resumed stored schema_version = %#v, want 1", resumedPayload["schema_version"])
 	}
 
-	delivered := watcher.snapshot()
-	if len(delivered) != 2 || delivered[0].Type != "target_paused" || delivered[1].Type != "target_resumed" || delivered[1].ID != resumed.ID {
-		t.Errorf("watcher events = %+v, want paused then resumed", delivered)
-	}
-	if watcher.isClosed() {
-		t.Error("watcher closed by resume")
-	}
 	if actions := wi1Actions(t, env, "main"); len(actions) != 0 {
 		t.Errorf("resume wrote actions: %+v", actions)
 	}

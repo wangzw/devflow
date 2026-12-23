@@ -220,46 +220,6 @@ func coreTestWaitGoroutinesAtMost(t *testing.T, max int, what string) {
 	}
 }
 
-type coreTestWatcher struct {
-	mu     sync.Mutex
-	events []Event
-	closed bool
-}
-
-func newCoreTestWatcher() *coreTestWatcher {
-	return &coreTestWatcher{}
-}
-
-func (w *coreTestWatcher) enqueue(event Event) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed {
-		return false
-	}
-	w.events = append(w.events, event)
-	return true
-}
-
-func (w *coreTestWatcher) close() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.closed = true
-}
-
-func (w *coreTestWatcher) snapshotEvents() []Event {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return append([]Event(nil), w.events...)
-}
-
-func (w *coreTestWatcher) isClosed() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.closed
-}
-
-var _ watcher = (*coreTestWatcher)(nil)
-
 // TestCoreConcurrencyStartStopWaitIdleTickNow runs Start, Stop, WaitIdle and
 // TickNow concurrently on one service, then checks clean shutdown and restart.
 func TestCoreConcurrencyStartStopWaitIdleTickNow(t *testing.T) {
@@ -424,11 +384,6 @@ func TestCoreRaceActorCommitVsServiceStop(t *testing.T) {
 	if !ok {
 		t.Fatal("default actor missing after Start")
 	}
-	watcher := newCoreTestWatcher()
-	if _, ok := actor.subscribeWatch(context.Background(), watcher); !ok {
-		t.Fatal("subscribeWatch returned false")
-	}
-
 	gate := make(chan struct{})
 	var gateOnce sync.Once
 	releaseGate := func() { gateOnce.Do(func() { close(gate) }) }
@@ -539,12 +494,6 @@ func TestCoreRaceActorCommitVsServiceStop(t *testing.T) {
 	}
 	if row.LastCursor != maxID {
 		t.Errorf("target last_cursor = %d, want %d", row.LastCursor, maxID)
-	}
-	if got := len(watcher.snapshotEvents()); got != queued+1 {
-		t.Errorf("watcher events = %d, want %d", got, queued+1)
-	}
-	if !watcher.isClosed() {
-		t.Error("watcher was not closed by Stop")
 	}
 	if cursor, ok := actor.finalCursor(); !ok || cursor > row.LastCursor {
 		t.Errorf("finalCursor = (%d, %v), want captured cursor <= %d", cursor, ok, row.LastCursor)
@@ -657,14 +606,6 @@ func TestProjectKeyServicesIsolateStateAndRows(t *testing.T) {
 	unlockRegB()
 	unlockRegA()
 
-	watcherA := newCoreTestWatcher()
-	watcherB := newCoreTestWatcher()
-	if _, ok := actorA.subscribeWatch(ctx, watcherA); !ok {
-		t.Fatal("subscribeWatch A returned false")
-	}
-	if _, ok := actorB.subscribeWatch(ctx, watcherB); !ok {
-		t.Fatal("subscribeWatch B returned false")
-	}
 	const perProject = 3
 	var wg sync.WaitGroup
 	commitErrs := make(chan error, 2)
@@ -711,12 +652,6 @@ func TestProjectKeyServicesIsolateStateAndRows(t *testing.T) {
 			t.Errorf("project B event reason = %q, want b- prefix", event.Reason)
 		}
 	}
-	if got := watcherA.snapshotEvents(); len(got) != perProject {
-		t.Errorf("watcher A events = %d, want %d", len(got), perProject)
-	}
-	if got := watcherB.snapshotEvents(); len(got) != perProject {
-		t.Errorf("watcher B events = %d, want %d", len(got), perProject)
-	}
 	maxIDA := eventsA[0].ID
 	for _, event := range eventsA[1:] {
 		if event.ID > maxIDA {
@@ -753,18 +688,12 @@ func TestProjectKeyServicesIsolateStateAndRows(t *testing.T) {
 	default:
 		t.Error("actor A goroutine still running after Stop")
 	}
-	if !watcherA.isClosed() {
-		t.Error("watcher A not closed by Stop A")
-	}
 	startedB, stoppingB, actorsB, _ := coreTestServiceState(svcB)
 	if !startedB || stoppingB || actorsB != 1 {
 		t.Errorf("service B state after Stop A = started:%v stopping:%v actors:%d", startedB, stoppingB, actorsB)
 	}
 	if actorB.isStopping() {
 		t.Error("service B actor stopping after Stop A")
-	}
-	if watcherB.isClosed() {
-		t.Error("watcher B closed by Stop A")
 	}
 	if _, commitErr := actorB.commit(ctx, func(_ *gorm.DB, b *eventBatch) error {
 		b.Add(coreTestEventDraft(coreTestBaseTime.Add(time.Second), "main", "b-after-a-stop"))
@@ -783,9 +712,6 @@ func TestProjectKeyServicesIsolateStateAndRows(t *testing.T) {
 	if eventsB[len(eventsB)-1].Reason != "b-after-a-stop" {
 		t.Errorf("last B event reason = %q, want b-after-a-stop", eventsB[len(eventsB)-1].Reason)
 	}
-	if got := watcherB.snapshotEvents(); len(got) != perProject+1 {
-		t.Errorf("watcher B events = %d, want %d", len(got), perProject+1)
-	}
 
 	stopB, cancelB := context.WithTimeout(ctx, coreTestHang)
 	err = svcB.Stop(stopB)
@@ -793,13 +719,10 @@ func TestProjectKeyServicesIsolateStateAndRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stop B error = %v", err)
 	}
-	if !watcherB.isClosed() {
-		t.Error("watcher B not closed by Stop B")
-	}
 }
 
 // TestCoreConcurrencyStopLetsGoroutinesExit checks that repeated start/stop
-// cycles close actor, watcher and ticker goroutines and leak none.
+// cycles close actor and ticker goroutines and leak none.
 func TestCoreConcurrencyStopLetsGoroutinesExit(t *testing.T) {
 	coreTestUseSeams(t, coreTestDefaultSeams())
 	db := newStoreTestDB(t)
@@ -841,18 +764,11 @@ func TestCoreConcurrencyStopLetsGoroutinesExit(t *testing.T) {
 		if err != nil {
 			t.Fatalf("cycle %d WaitIdle() error = %v", cycle, err)
 		}
-		watcher := newCoreTestWatcher()
-		if _, ok := actor.subscribeWatch(context.Background(), watcher); !ok {
-			t.Fatalf("cycle %d subscribeWatch returned false", cycle)
-		}
 		stopCtx, cancelStop := context.WithTimeout(context.Background(), coreTestHang)
 		err = svc.Stop(stopCtx)
 		cancelStop()
 		if err != nil {
 			t.Fatalf("cycle %d Stop() error = %v", cycle, err)
-		}
-		if !watcher.isClosed() {
-			t.Errorf("cycle %d watcher was not closed by Stop", cycle)
 		}
 		coreTestWaitSignal(t, actor.done, fmt.Sprintf("cycle %d actor exit", cycle))
 		coreTestWaitSignal(t, tickDone, fmt.Sprintf("cycle %d ticker exit", cycle))

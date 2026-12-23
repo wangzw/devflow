@@ -520,7 +520,6 @@ func wi2SyncTestTickTargetMissing(a *targetActor, ctx context.Context, readAt ti
 			return nil
 		}
 		s.retireActor(a)
-		a.closeWatchersGraceful()
 		hookErr := s.runVoidHooks(hookCtx, a.target, outcome)
 		if s.targetMissingHook != nil {
 			st := &tickState{Target: updatedTarget, Open: []segmentRow{}, At: readAt, ObservedAt: readAt}
@@ -571,8 +570,8 @@ func wi2SyncProblem(t *testing.T, err error) *apperr.Error {
 	return perr
 }
 
-// TestSyncWaitsForTickAndReturnsPostTickCursorAndObservedAt checks that Sync waits for the tick and its extension to finish and returns the updated cursor and observation time.
-func TestSyncWaitsForTickAndReturnsPostTickCursorAndObservedAt(t *testing.T) {
+// TestSyncWaitsForTickAndReturnsPostTickObservedAt checks that Sync waits for the tick and its extension to finish and returns the updated observation time.
+func TestSyncWaitsForTickAndReturnsPostTickObservedAt(t *testing.T) {
 	env := newWi2SyncEnv(t, func(_ *Config, gh *wi2SyncGitHub) {
 		gh.setBranch("main", "head-0")
 	})
@@ -620,8 +619,8 @@ func TestSyncWaitsForTickAndReturnsPostTickCursorAndObservedAt(t *testing.T) {
 		t.Fatalf("Sync: %v", result.err)
 	}
 	wantObserved := env.clk.Now()
-	if result.resp.Cursor != 1 || !result.resp.ObservedAt.Equal(wantObserved) {
-		t.Errorf("Sync response = %+v, want cursor 1 observed_at %v", result.resp, wantObserved)
+	if !result.resp.ObservedAt.Equal(wantObserved) {
+		t.Errorf("Sync response = %+v, want observed_at %v", result.resp, wantObserved)
 	}
 	row := env.loadTarget(t, "main")
 	if row.TargetHead != "head-1" || row.LastCursor != 1 || row.ObservedAt == nil || !row.ObservedAt.Equal(wantObserved) {
@@ -707,8 +706,8 @@ func TestSyncTimeoutReturns504AndKeepsState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sync after timeout recovery: %v", err)
 	}
-	if resp.Cursor != 0 || !resp.ObservedAt.Equal(wi2SyncBaseTime.Add(30*time.Second)) {
-		t.Errorf("Sync after timeout = %+v, want cursor 0 observed_at %v", resp, wi2SyncBaseTime.Add(30*time.Second))
+	if !resp.ObservedAt.Equal(wi2SyncBaseTime.Add(30 * time.Second)) {
+		t.Errorf("Sync after timeout = %+v, want observed_at %v", resp, wi2SyncBaseTime.Add(30*time.Second))
 	}
 }
 
@@ -719,13 +718,13 @@ func TestSyncResultWinsOverTimeout(t *testing.T) {
 		workCtx, cancel := context.WithCancelCause(context.Background())
 		cancel(errSyncTimeout)
 		done := make(chan syncWorkResult, 1)
-		want := SyncResponse{Cursor: int64(i + 1), ObservedAt: wi2SyncBaseTime}
+		want := SyncResponse{ObservedAt: wi2SyncBaseTime.Add(time.Duration(i+1) * time.Second)}
 		done <- syncWorkResult{response: want}
 		resp, err := s.awaitSyncResult(context.Background(), workCtx, done, cancel)
 		if err != nil {
 			t.Fatalf("awaitSyncResult() error = %v; want successful result", err)
 		}
-		if resp.Cursor != want.Cursor || !resp.ObservedAt.Equal(want.ObservedAt) {
+		if !resp.ObservedAt.Equal(want.ObservedAt) {
 			t.Fatalf("awaitSyncResult() response = %+v; want %+v", resp, want)
 		}
 	}
@@ -927,8 +926,8 @@ func TestSyncRecoversInvalidTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sync after branch recovery: %v", err)
 	}
-	if resp.Cursor != 1 || !resp.ObservedAt.Equal(wantObserved) {
-		t.Errorf("recovered Sync response = %+v, want cursor 1 observed_at %v", resp, wantObserved)
+	if !resp.ObservedAt.Equal(wantObserved) {
+		t.Errorf("recovered Sync response = %+v, want observed_at %v", resp, wantObserved)
 	}
 	row = env.loadTarget(t, "main")
 	if row.InvalidAt != nil || row.TargetHead != "head-2" || row.NextBase != "head-2" || row.LastLandedHead != "head-2" ||
@@ -949,8 +948,8 @@ func TestSyncRecoversInvalidTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("repeated Sync after recovery: %v", err)
 	}
-	if resp.Cursor != 1 || !resp.ObservedAt.Equal(wantObserved) {
-		t.Errorf("repeated recovered response = %+v, want cursor 1 observed_at %v", resp, wantObserved)
+	if !resp.ObservedAt.Equal(wantObserved) {
+		t.Errorf("repeated recovered response = %+v, want observed_at %v", resp, wantObserved)
 	}
 	if events := env.events(t, "main"); len(events) != 1 {
 		t.Errorf("repeated recovered events = %+v, want one", events)
@@ -1083,16 +1082,12 @@ func TestSyncProjectIsolation(t *testing.T) {
 	envA.gh.setBranch("main", "head-a1")
 	envB.gh.setBranch("main", "head-b1")
 
-	respA, err := envA.svc.Sync(context.Background(), SyncRequest{Target: "main"})
-	if err != nil {
+	if _, err := envA.svc.Sync(context.Background(), SyncRequest{Target: "main"}); err != nil {
 		t.Fatalf("Sync A: %v", err)
 	}
 	eventsA := envA.events(t, "main")
 	if len(eventsA) != 1 || eventsA[0].Type != "target_changed_externally" || eventsA[0].PreviousHead != "head-a0" || eventsA[0].NewHead != "head-a1" {
 		t.Fatalf("events A = %+v, want one head-a0 -> head-a1 event", eventsA)
-	}
-	if respA.Cursor != eventsA[0].ID {
-		t.Fatalf("Sync A cursor = %d, want event id %d", respA.Cursor, eventsA[0].ID)
 	}
 	rowA := envA.loadTarget(t, "main")
 	if rowA.TargetHead != "head-a1" || rowA.LastCursor != eventsA[0].ID || rowA.InvalidAt != nil {
@@ -1106,16 +1101,12 @@ func TestSyncProjectIsolation(t *testing.T) {
 		t.Fatalf("events B after Sync A = %+v, want none", events)
 	}
 
-	respB, err := envB.svc.Sync(context.Background(), SyncRequest{Target: "main"})
-	if err != nil {
+	if _, err := envB.svc.Sync(context.Background(), SyncRequest{Target: "main"}); err != nil {
 		t.Fatalf("Sync B: %v", err)
 	}
 	eventsB := envB.events(t, "main")
 	if len(eventsB) != 1 || eventsB[0].PreviousHead != "head-b0" || eventsB[0].NewHead != "head-b1" {
 		t.Fatalf("events B = %+v, want one head-b0 -> head-b1 event", eventsB)
-	}
-	if respB.Cursor != eventsB[0].ID {
-		t.Fatalf("Sync B cursor = %d, want event id %d", respB.Cursor, eventsB[0].ID)
 	}
 	rowB = envB.loadTarget(t, "main")
 	if rowB.TargetHead != "head-b1" || rowB.LastCursor != eventsB[0].ID || rowB.InvalidAt != nil {

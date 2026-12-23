@@ -416,28 +416,6 @@ func wi1TableCount(t *testing.T, db *gorm.DB, table string) int64 {
 	return count
 }
 
-func wi1WatchEventIDs(events []Event) []int64 {
-	ids := make([]int64, 0, len(events))
-	for _, event := range events {
-		ids = append(ids, event.ID)
-	}
-	return ids
-}
-
-func wi1Subscribe(t *testing.T, env *wi1TestEnv, target string, max int) (*actorTestWatcher, *targetActor, watchSubscription) {
-	t.Helper()
-	actor, err := env.svc.ensureActor(target)
-	if err != nil {
-		t.Fatalf("ensuring actor %s: %v", target, err)
-	}
-	watcher := newActorTestWatcher(max)
-	sub, ok := actor.subscribeWatch(context.Background(), watcher)
-	if !ok {
-		t.Fatalf("subscribeWatch for %s returned false", target)
-	}
-	return watcher, actor, sub
-}
-
 func wi1TimePtrEqual(a, b *time.Time) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
@@ -569,7 +547,10 @@ func TestCancelRequestValidation(t *testing.T) {
 	_, segs := wi1SeedQueue(t, env, "target-head", []wi1SegmentSpec{{State: "accepted"}})
 	seg := segs[0]
 	beforeTarget := wi1LoadTarget(t, env, "main")
-	watcher, actor, _ := wi1Subscribe(t, env, "main", 10)
+	actor, actorErr := env.svc.ensureActor("main")
+	if actorErr != nil {
+		t.Fatalf("ensuring actor main: %v", actorErr)
+	}
 	signal := actor.eventSignal()
 
 	cases := []struct {
@@ -640,9 +621,6 @@ func TestCancelRequestValidation(t *testing.T) {
 	if ids := wi1OpenSegmentIDs(t, env, "main"); !reflect.DeepEqual(ids, []int64{seg.ID}) {
 		t.Errorf("open segments after rejected requests = %v, want [%d]", ids, seg.ID)
 	}
-	if received := watcher.snapshot(); len(received) != 0 {
-		t.Errorf("watcher received %d events on rejected requests, want 0", len(received))
-	}
 	select {
 	case <-signal:
 		t.Error("event waiter was woken by rejected requests")
@@ -697,8 +675,8 @@ func TestCancelReasonBoundaries(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Cancel with %d byte reason: %v", len(tc.reason), err)
 			}
-			if !reflect.DeepEqual(resp.VoidedSegments, []int64{seg.ID}) || resp.NextBase != target.TargetHead || resp.Cursor == 0 {
-				t.Errorf("response = %+v, want voided [%d] next_base %s cursor > 0", resp, seg.ID, target.TargetHead)
+			if !reflect.DeepEqual(resp.VoidedSegments, []int64{seg.ID}) || resp.NextBase != target.TargetHead {
+				t.Errorf("response = %+v, want voided [%d] next_base %s", resp, seg.ID, target.TargetHead)
 			}
 			got, found, err := env.svc.store.segmentByID(env.db, env.repo, seg.ID)
 			if err != nil || !found {
@@ -787,14 +765,11 @@ func TestCancelCascadeFirstMiddleLastAndFailed(t *testing.T) {
 				wantOpen = append(wantOpen, segment.ID)
 			}
 
-			var watcher *actorTestWatcher
 			var signal <-chan struct{}
 			if sc.subscribe {
-				var actor *targetActor
-				var sub watchSubscription
-				watcher, actor, sub = wi1Subscribe(t, env, "main", 32)
-				if sub.Cursor != 0 {
-					t.Fatalf("subscription cursor = %d, want 0", sub.Cursor)
+				actor, actorErr := env.svc.ensureActor("main")
+				if actorErr != nil {
+					t.Fatalf("ensuring actor main: %v", actorErr)
 				}
 				signal = actor.eventSignal()
 			}
@@ -817,9 +792,6 @@ func TestCancelCascadeFirstMiddleLastAndFailed(t *testing.T) {
 			events := wi1Events(t, env, "main")
 			if len(events) != len(wantVoided) {
 				t.Fatalf("events = %d, want %d", len(events), len(wantVoided))
-			}
-			if resp.Cursor != events[len(events)-1].ID {
-				t.Errorf("response cursor = %d, want last event id %d", resp.Cursor, events[len(events)-1].ID)
 			}
 			payloads := wi1Payloads(t, env, "main")
 			if len(payloads) != len(wantVoided) {
@@ -895,8 +867,8 @@ func TestCancelCascadeFirstMiddleLastAndFailed(t *testing.T) {
 			}
 
 			gotTarget := wi1LoadTarget(t, env, "main")
-			if gotTarget.NextBase != wantNextBase || gotTarget.LastCursor != resp.Cursor {
-				t.Errorf("target next_base/cursor = %q/%d, want %q/%d", gotTarget.NextBase, gotTarget.LastCursor, wantNextBase, resp.Cursor)
+			if gotTarget.NextBase != wantNextBase || gotTarget.LastCursor != events[len(events)-1].ID {
+				t.Errorf("target next_base/cursor = %q/%d, want %q/%d", gotTarget.NextBase, gotTarget.LastCursor, wantNextBase, events[len(events)-1].ID)
 			}
 			if gotTarget.TargetHead != beforeTarget.TargetHead || gotTarget.LastLandedHead != beforeTarget.LastLandedHead {
 				t.Errorf("target heads = %q/%q, want %q/%q", gotTarget.TargetHead, gotTarget.LastLandedHead, beforeTarget.TargetHead, beforeTarget.LastLandedHead)
@@ -916,18 +888,6 @@ func TestCancelCascadeFirstMiddleLastAndFailed(t *testing.T) {
 			}
 
 			if sc.subscribe {
-				if watcher.isClosed() {
-					t.Error("watcher was closed by cancel")
-				}
-				received := watcher.snapshot()
-				if !reflect.DeepEqual(wi1WatchEventIDs(received), wi1WatchEventIDs(events)) {
-					t.Errorf("watcher event ids = %v, want %v", wi1WatchEventIDs(received), wi1WatchEventIDs(events))
-				}
-				for i := range received {
-					if received[i].Type != events[i].Type || received[i].SegmentID != events[i].SegmentID || received[i].Reason != events[i].Reason || received[i].NextBase != events[i].NextBase {
-						t.Errorf("watcher event %d = %+v, want %+v", i, received[i], events[i])
-					}
-				}
 				select {
 				case <-signal:
 				default:
@@ -1050,9 +1010,6 @@ func TestCancelQueuesPendingActionsWithoutBranchDeletion(t *testing.T) {
 			t.Errorf("event %d locator = %+v, want segment %d fields", i, event, segs[i].ID)
 		}
 	}
-	if resp.Cursor != events[len(events)-1].ID {
-		t.Errorf("response cursor = %d, want %d", resp.Cursor, events[len(events)-1].ID)
-	}
 	if calls := env.gh.totalCalls(); calls != 0 {
 		t.Errorf("GitHub calls = %d, want 0", calls)
 	}
@@ -1071,7 +1028,6 @@ func TestCancelPostCommitHooks(t *testing.T) {
 			{State: "checking", CheckPR: wi1TestIntPtr(101)},
 		})
 		wi1SeedRun(t, env, segs[1].ID, 9301, false)
-		watcher, _, _ := wi1Subscribe(t, env, "main", 10)
 
 		var obs []string
 		var errs []error
@@ -1082,8 +1038,8 @@ func TestCancelPostCommitHooks(t *testing.T) {
 			if target != "main" {
 				errs = append(errs, fmt.Errorf("hook target = %q, want main", target))
 			}
-			if received := watcher.snapshot(); len(received) != 2 || received[0].Type != "segment_voided" || received[1].Type != "segment_voided" {
-				errs = append(errs, fmt.Errorf("watcher events at %s hook = %+v, want two segment_voided", kind, received))
+			if received := wi1Events(t, env, "main"); len(received) != 2 || received[0].Type != "segment_voided" || received[1].Type != "segment_voided" {
+				errs = append(errs, fmt.Errorf("events at %s hook = %+v, want two segment_voided", kind, received))
 			}
 			targetAfterHook := wi1LoadTarget(t, env, "main")
 			if targetAfterHook.NextBase != "target-head" {
@@ -1163,8 +1119,8 @@ func TestCancelPostCommitHooks(t *testing.T) {
 			t.Errorf("committed segment = %+v found=%v err=%v", seg, found, err)
 		}
 		events := wi1Events(t, env, "main")
-		if len(events) != 1 || events[0].Type != "segment_voided" || events[0].ID != resp.Cursor {
-			t.Errorf("committed events = %+v, want segment_voided at cursor %d", events, resp.Cursor)
+		if len(events) != 1 || events[0].Type != "segment_voided" {
+			t.Errorf("committed events = %+v, want one segment_voided", events)
 		}
 		actions := wi1Actions(t, env, "main")
 		if len(actions) != 2 || actions[0].Kind != "close_check_request" || actions[1].Kind != "cancel_run" {
@@ -1222,7 +1178,10 @@ func TestCancelInvalidStatesAndTargetInvalid(t *testing.T) {
 			Ended:       &endedAt,
 		}
 		seg := wi1InsertSegment(t, env, row)
-		watcher, actor, _ := wi1Subscribe(t, env, "main", 10)
+		actor, actorErr := env.svc.ensureActor("main")
+		if actorErr != nil {
+			t.Fatalf("ensuring actor main: %v", actorErr)
+		}
 		signal := actor.eventSignal()
 
 		resp, err := env.svc.Cancel(context.Background(), CancelRequest{ID: seg.ID, RequestedBy: "engineer/session-b"})
@@ -1242,9 +1201,6 @@ func TestCancelInvalidStatesAndTargetInvalid(t *testing.T) {
 		}
 		if count := wi1TableCount(t, env.db, "train_actions"); count != 0 {
 			t.Errorf("actions = %d, want 0", count)
-		}
-		if received := watcher.snapshot(); len(received) != 0 {
-			t.Errorf("watcher received %d events, want 0", len(received))
 		}
 		select {
 		case <-signal:
@@ -1412,7 +1368,7 @@ func TestCancelInvalidStatesAndTargetInvalid(t *testing.T) {
 	})
 }
 
-// TestCancelRollbackOnCommitFailure checks a failed event insert rolls back segment, target, action and watcher effects.
+// TestCancelRollbackOnCommitFailure checks a failed event insert rolls back segment, target and action effects.
 func TestCancelRollbackOnCommitFailure(t *testing.T) {
 	env := wi1NewEnv(t, nil)
 	logs := &wi1SyncBuffer{}
@@ -1423,7 +1379,10 @@ func TestCancelRollbackOnCommitFailure(t *testing.T) {
 	})
 	seg := segs[0]
 	wi1SeedRun(t, env, seg.ID, 9100, false)
-	watcher, actor, _ := wi1Subscribe(t, env, "main", 10)
+	actor, actorErr := env.svc.ensureActor("main")
+	if actorErr != nil {
+		t.Fatalf("ensuring actor main: %v", actorErr)
+	}
 	signal := actor.eventSignal()
 
 	if err := env.db.Exec("CREATE TRIGGER cancel_test_fail_events BEFORE INSERT ON train_events BEGIN SELECT RAISE(ABORT, 'event insert failed'); END;").Error; err != nil {
@@ -1461,9 +1420,6 @@ func TestCancelRollbackOnCommitFailure(t *testing.T) {
 	}
 	if ids := wi1OpenSegmentIDs(t, env, "main"); !reflect.DeepEqual(ids, []int64{seg.ID}) {
 		t.Errorf("open segments after rollback = %v, want [%d]", ids, seg.ID)
-	}
-	if received := watcher.snapshot(); len(received) != 0 {
-		t.Errorf("watcher received %d events after rollback, want 0", len(received))
 	}
 	select {
 	case <-signal:
@@ -1538,15 +1494,12 @@ func TestCancelConcurrentRequests(t *testing.T) {
 	if len(events) != 2 {
 		t.Fatalf("events = %d, want 2", len(events))
 	}
-	if successResp.Cursor != events[len(events)-1].ID {
-		t.Errorf("response cursor = %d, want %d", successResp.Cursor, events[len(events)-1].ID)
-	}
 	if ids := wi1OpenSegmentIDs(t, env, "main"); !reflect.DeepEqual(ids, []int64{segs[0].ID}) {
 		t.Errorf("open segments = %v, want [%d]", ids, segs[0].ID)
 	}
 	gotTarget := wi1LoadTarget(t, env, "main")
-	if gotTarget.NextBase != segs[0].Head || gotTarget.LastCursor != successResp.Cursor {
-		t.Errorf("target next_base/cursor = %q/%d, want %q/%d", gotTarget.NextBase, gotTarget.LastCursor, segs[0].Head, successResp.Cursor)
+	if gotTarget.NextBase != segs[0].Head || gotTarget.LastCursor != events[len(events)-1].ID {
+		t.Errorf("target next_base/cursor = %q/%d, want %q/%d", gotTarget.NextBase, gotTarget.LastCursor, segs[0].Head, events[len(events)-1].ID)
 	}
 	if gotTarget.TargetHead != target.TargetHead {
 		t.Errorf("target head = %q, want unchanged %q", gotTarget.TargetHead, target.TargetHead)
