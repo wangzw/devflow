@@ -435,11 +435,12 @@ func checkGitHubErrorBoundary(pairs []importPair) []violation {
 	return out
 }
 
-// checkPeersSDKBoundary keeps the peers SDK inside internal/peers.
+// checkPeersSDKBoundary keeps the peers SDK inside internal/peers, not its
+// subpackages.
 func checkPeersSDKBoundary(pairs []importPair) []violation {
 	var out []violation
 	for _, p := range pairs {
-		if !isPackageOrSubpackage(p.importer, peersImportPath) &&
+		if p.importer != peersImportPath &&
 			isPackageOrSubpackage(p.imported, peersSDKImportPath) {
 			out = append(out, violation{rulePeersSDKBoundary, p.importer, p.imported})
 		}
@@ -1035,7 +1036,7 @@ func TestBusinessOrderRule(t *testing.T) {
 		{"notify imports peers", importPair{internalImport("notify"), peersImportPath}, false},
 		{"peers imports external", importPair{peersImportPath, internalImport("external")}, true},
 		{"peers imports ledger", importPair{peersImportPath, internalImport("ledger")}, true},
-		{"external imports peers", importPair{internalImport("external"), peersImportPath}, true},
+		{"external imports peers", importPair{internalImport("external"), peersImportPath}, false},
 	})
 }
 
@@ -1465,7 +1466,8 @@ func TestImportPeersSDKBoundary(t *testing.T) {
 	runRuleCases(t, rulePeersSDKBoundary, checkPeersSDKBoundary, []ruleCase{
 		{"peers imports peers SDK", importPair{peersImportPath, peersSDKImportPath + "/pkg/peers"}, false},
 		{"peers imports peers SDK root", importPair{peersImportPath, peersSDKImportPath}, false},
-		{"peers subpackage imports peers SDK", importPair{peersImportPath + "/sub", peersSDKImportPath + "/pkg/peers"}, false},
+		{"peers subpackage imports peers SDK", importPair{peersImportPath + "/sub", peersSDKImportPath + "/pkg/peers"}, true},
+		{"peers subpackage imports peers SDK root", importPair{peersImportPath + "/sub", peersSDKImportPath}, true},
 		{"peers imports standard library", importPair{peersImportPath, "context"}, false},
 		{"host imports peers SDK", importPair{internalImport("host"), peersSDKImportPath + "/pkg/peers"}, true},
 		{"session imports peers SDK", importPair{internalImport("session"), peersSDKImportPath + "/pkg/peers"}, true},
@@ -1473,6 +1475,51 @@ func TestImportPeersSDKBoundary(t *testing.T) {
 		{"testkit imports peers SDK", importPair{internalImport("testkit"), peersSDKImportPath + "/pkg/peers"}, true},
 		{"command imports peers SDK", importPair{modulePath + "/cmd/devflow", peersSDKImportPath}, true},
 	})
+}
+
+// TestImportPeersSDKBoundaryCoversTestFiles checks repository scanning feeds
+// test imports into the peers SDK boundary rule.
+func TestImportPeersSDKBoundaryCoversTestFiles(t *testing.T) {
+	cases := []struct {
+		name      string
+		files     map[string]string
+		violating []violation
+	}{
+		{
+			name: "other package test imports peers SDK",
+			files: map[string]string{
+				"internal/host/host.go":      "package host\n",
+				"internal/host/host_test.go": "package host\nimport _ \"" + peersSDKImportPath + "/pkg/peers\"\n",
+			},
+			violating: []violation{{rulePeersSDKBoundary, internalImport("host"), peersSDKImportPath + "/pkg/peers"}},
+		},
+		{
+			name: "peers package test imports peers SDK",
+			files: map[string]string{
+				"internal/peers/adapter_test.go": "package peers\nimport _ \"" + peersSDKImportPath + "/pkg/peers\"\n",
+			},
+		},
+		{
+			name: "peers subpackage test imports peers SDK",
+			files: map[string]string{
+				"internal/peers/sub/sub_test.go": "package sub\nimport _ \"" + peersSDKImportPath + "/pkg/peers\"\n",
+			},
+			violating: []violation{{rulePeersSDKBoundary, peersImportPath + "/sub", peersSDKImportPath + "/pkg/peers"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, root, "internal/testkit/testkit.go", "package testkit\n")
+			for rel, content := range tc.files {
+				writeFile(t, root, rel, content)
+			}
+			got := repositoryImportViolations(t, root)
+			if !slices.Equal(got, tc.violating) {
+				t.Errorf("violations = %v, want %v", got, tc.violating)
+			}
+		})
+	}
 }
 
 type contentRuleCase struct {
@@ -1808,6 +1855,7 @@ func repositoryImportViolations(t *testing.T, root string) []violation {
 	violations = append(violations, checkFileImports(scan.filePairs)...)
 	violations = append(violations, checkLegacyImports(scan.testFilePairs)...)
 	violations = append(violations, checkObserveOpenAPIImports(scan.testPackagePairs)...)
+	violations = append(violations, checkPeersSDKBoundary(scan.testPackagePairs)...)
 	return violations
 }
 
