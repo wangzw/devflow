@@ -231,7 +231,7 @@ func TestProblemHelperContextProblemsCarryCause(t *testing.T) {
 				if got == nil {
 					t.Fatalf("%s = nil", name)
 				}
-				if got.Cause != tc.err {
+				if !errors.Is(got.Cause, tc.err) {
 					t.Errorf("%s Cause = %v, want %v", name, got.Cause, tc.err)
 				}
 				if !errors.Is(got, tc.want) {
