@@ -456,12 +456,12 @@ flowchart TB
 | 读不到外部系统 | L1 | REQ-operations-018、REQ-operations-020、REQ-operations-021 |
 | 外部变化到通知（含按历史增量读取的评论和目标分支 CI、CI 的跟踪表、从现有的库升级，以及服务停着期间 CI 失败又重跑通过） | L1 | REQ-notice-007、REQ-notice-010、REQ-notice-017、REQ-notice-052、REQ-notice-053、REQ-operations-035 |
 | train 事件到通知（含 `segment-blocked` 与 `target-capacity-available`） | L1 | REQ-notice-014、REQ-notice-031、REQ-notice-032、REQ-notice-033、REQ-notice-034、REQ-notice-054、REQ-notice-055 |
-| train 事件 `segment_blocked` 与 `target_capacity_available` | L1 | REQ-landing-011、REQ-queue-013 |
+| train 事件 `segment_blocked` 与 `target_capacity_available`（`internal/train/segment_blocked_test.go` 的 `TestSegmentBlocked`，`internal/train/capacity_test.go` 的 `TestTargetCapacityWritePaths`、`TestTargetCapacityEvents`、`TestTargetCapacityStartup`、`TestCapacityAvailableEvent`、`TestCapacitySeedUpgrade`） | L1 | REQ-landing-011、REQ-queue-013 |
 | 通知的保存与内容 | L1 | REQ-notice-011、REQ-notice-020、REQ-notice-021、REQ-notice-022、REQ-notice-023、REQ-notice-024、REQ-notice-028 |
 | 通知处理器的搁置与 `notification-shelved` | L1 | REQ-notice-049、REQ-notice-050、REQ-reconcile-078、REQ-reconcile-080 |
 | 经 peers 唤醒，含发送的四种结果、列出专用话题的结果、登记成功之后的列出、发送出错时的唤醒失效，以及服务重启和重新登记成功之后的补发 | L1 | REQ-notice-041、REQ-notice-043、REQ-notice-044、REQ-notice-045、REQ-notice-046、REQ-notice-059、REQ-notice-060、REQ-notice-061 |
 | 搁置之后重试产生的通知带 `delayed`，编号大于在它之前产生的通知 | L1 | REQ-notice-051、REQ-notice-058 |
-| 记下提交合并段的会话 | L1 | REQ-queue-011 |
+| 记下提交合并段的会话（`internal/train/event_metadata_test.go` 的 `TestEventMetadataSubmitSessionAndReplay`、`TestEventMetadataUrgentCascadeSharesActor`、`TestEventMetadataRetryAndAcceptSession`） | L1 | REQ-queue-011 |
 | 异常的提出、消失与说明 | L1 | REQ-reconcile-001、REQ-reconcile-002、REQ-reconcile-003、REQ-reconcile-004、REQ-reconcile-016、REQ-reconcile-017、REQ-reconcile-018、REQ-reconcile-031、REQ-reconcile-032、REQ-reconcile-033、REQ-reconcile-035、REQ-reconcile-040、REQ-reconcile-050 |
 | 改动身份的核对与保存（`internal/external/identity_test.go`、`internal/ledger/changes_test.go`、`internal/ledger/changes_lifecycle_test.go`、`internal/ledger/change_worker_test.go`、`internal/ledger/show_change_test.go`、`internal/reconcile/judge_change_test.go`、`internal/reconcile/rulesfile_test.go`） | L1 | REQ-ledger-098、REQ-reconcile-070、REQ-reconcile-071 |
 | 查询与条目的写法 | L2 | REQ-ledger-035、REQ-ledger-036、REQ-ledger-037、REQ-ledger-038、REQ-ledger-040、REQ-ledger-041、REQ-ledger-043、REQ-ledger-079、REQ-ledger-080、REQ-ledger-087、REQ-reconcile-034 |
@@ -605,8 +605,8 @@ flowchart TB
 | 会话的 `peers_address` 及加上 `sessions.peers_address` 的迁移，`PeersAddress`、`PeersAddresses` 查询和 `peers_topic` 的返回 | 已实现 | `internal/session/migrations/sqlite/0002_sessions_peers_address.sql`、`internal/session/register.go`、`internal/session/rename.go`、`internal/session/tools.go`、`internal/session/service.go`、`internal/session/module.go` |
 | 经 peers 唤醒、`woken` 确认、发送返回 `ErrNotFound`、`ErrNotVisible`、`ErrInboxUnwritable` 和其他错误时的处理、列出专用话题的结果统一处理、登记成功之后列出专用话题并把不在列表里的保存地址判为失效（含数据库换回之后）、这一次列出做完之前不发唤醒、`OnRegistered` 的回调都返回之后 `Registered` 才为真、服务没有登记到 Broker 时不要求重新上报也不在查询时列出话题、发送出错时判唤醒失效、服务启动时和 peers 每次登记成功时补发的信号、peers 模块与 `FakePeers`（含 `SetTopic` 和 `ErrNotVisible` 的注入）、`peers.topic` 内容不合格式或者丢失时换一个新话题，以及 `TestTrainHostDaemonManagedAndLayout` 在启用 peers 时把 `peers.topic` 算作数据目录里允许的文件 | 未实现 | REQ-notice-041、REQ-notice-043 至 REQ-notice-047、REQ-notice-059 至 REQ-notice-061、REQ-session-022 至 REQ-session-026、REQ-operations-030 至 REQ-operations-034、REQ-operations-036 |
 | train 事件到通知与提交合并段的会话，含过程事件不产生通知，以及放行之后落地被拒的合并段取消、用同一批准重建之后新合并段再被拒时的 `segment-blocked` | 未实现 | REQ-notice-014、REQ-notice-031 至 REQ-notice-034、REQ-notice-054、REQ-notice-055、REQ-queue-011 |
-| train 事件行的内部列与引起事件的会话 | 未实现 | REQ-queue-011、REQ-notice-032 |
-| `segment_blocked` 与 `target_capacity_available` 事件的测试，含调高 `train.train-capacity` 之后重启产生 `target_capacity_available`，以及 `train_targets.at_capacity` 的迁移把有未落地合并段的 target 记为满员 | 未实现 | REQ-landing-011、REQ-queue-013 |
+| train 事件行的内部列与引起事件的会话 | 已实现 | `internal/train/event_metadata_test.go`、`internal/train/retention_metadata_test.go`、`internal/train/migration_test.go` |
+| `segment_blocked` 与 `target_capacity_available` 事件的测试，含调高 `train.train-capacity` 之后重启产生 `target_capacity_available`，以及 `train_targets.at_capacity` 的迁移把有未落地合并段的 target 记为满员 | 已实现 | `internal/train/segment_blocked_test.go`、`internal/train/capacity_test.go`、`internal/train/retention_metadata_test.go`、`internal/train/migration_test.go` |
 | `train.segment` 的测试，含事件按保留期清理之后 `voided` 不变、升级时从仍保留的 `segment_voided` 回填，以及名叫 `segments` 的目标分支照常提交和经按目标分支的路由读写 | 未实现 | REQ-queue-012、REQ-checking-011 |
 | 按目标分支的路由在 `/api/v1/trains/targets/{target}/` 之下的测试：核对 `train.status`、`train.report`、`train.sync`、`train.pause`、`train.resume` 注册的路由和 `internal/train/openapi/train.json` 写出的路径；覆盖映射里经 HTTP 调用这几条路由的测试，例如 `internal/testkit/l2/train` 与 `internal/host/l3` 的 train 测试，改用这里的路径 | 未实现 | REQ-train-operations-004 |
 | 没有合并列车事件接口和 `cursor` 应答字段的测试 | 未实现 | REQ-observability-008 |
