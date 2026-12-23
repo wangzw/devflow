@@ -27,17 +27,18 @@ import (
 )
 
 const (
-	processReadyTimeout   = 10 * time.Second
-	processExitTimeout    = 10 * time.Second
-	processCleanupTimeout = 5 * time.Second
-	processProbeTimeout   = time.Second
-	processPollInterval   = 20 * time.Millisecond
-	processWaitDelay      = time.Second
-	processRaceExitCode   = 66
-	processGoraceOption   = "exitcode=66"
-	processLogTailBytes   = 16 * 1024
-	processLogTailLines   = 40
-	processStartAttempts  = 5
+	processReadyTimeout       = 10 * time.Second
+	processExitTimeout        = 10 * time.Second
+	processCleanupTimeout     = 5 * time.Second
+	processChildStatusTimeout = 20 * time.Second
+	processProbeTimeout       = time.Second
+	processPollInterval       = 20 * time.Millisecond
+	processWaitDelay          = time.Second
+	processRaceExitCode       = 66
+	processGoraceOption       = "exitcode=66"
+	processLogTailBytes       = 16 * 1024
+	processLogTailLines       = 40
+	processStartAttempts      = 5
 )
 
 const (
@@ -45,6 +46,8 @@ const (
 	competingClientEnv      = "DEVFLOW_L3_COMPETING_CLIENT_ADDRESS"
 	childLeakProbeEnv       = "DEVFLOW_L3_CHILD_LEAK_PROBE"
 	childLeakStatusEnv      = "DEVFLOW_L3_CHILD_LEAK_STATUS"
+	childLeakFixtureEnv     = "DEVFLOW_L3_CHILD_LEAK_FIXTURE"
+	childLeakAbortEnv       = "DEVFLOW_L3_CHILD_LEAK_ABORT"
 )
 
 type processStartRetryMode int
@@ -1334,16 +1337,75 @@ func l3ProcessRunning(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
-// TestL3ChildLeakProbe starts a devflow serve and blocks for the parent to cancel it.
+func waitForProcessCondition(timeout time.Duration, condition func() bool) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if condition() {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		waitProcessPollInterval()
+	}
+}
+
+func waitProcessPollInterval() {
+	timer := time.NewTimer(processPollInterval)
+	<-timer.C
+}
+
+func tailProcessOutput(text string) string {
+	if len(text) <= processLogTailBytes {
+		return text
+	}
+	return fmt.Sprintf("... (%d bytes omitted)\n%s", len(text)-processLogTailBytes, text[len(text)-processLogTailBytes:])
+}
+
+func parseChildLeakStatus(data []byte) (int, string, bool) {
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "pid=") || !strings.HasPrefix(lines[1], "address=") {
+		return 0, "", false
+	}
+	pid, err := strconv.Atoi(strings.TrimPrefix(lines[0], "pid="))
+	if err != nil {
+		return 0, "", false
+	}
+	return pid, strings.TrimPrefix(lines[1], "address="), true
+}
+
+// TestL3ChildLeakProbe starts a devflow serve for a parent test to terminate
+// abnormally, either by blocking, exiting, or panicking from a separate goroutine.
 func TestL3ChildLeakProbe(t *testing.T) {
 	if os.Getenv(childLeakProbeEnv) != "1" {
-		t.Skip("helper test runs only from TestChildTestTimeoutKillsDevflowProcessGroup")
+		t.Skip("helper test runs only from child leak tests")
 	}
-	f := newProcessFixture(t)
-	p := f.startServeReady(t)
-	status := fmt.Sprintf("pid=%d\naddress=%s\n", p.cmd.Process.Pid, f.address)
+	var p *testProcess
+	var address string
+	if os.Getenv(childLeakFixtureEnv) == "train" {
+		f := newTrainFixture(t)
+		f.Start()
+		p = f.Process()
+		address = f.address
+	} else {
+		f := newProcessFixture(t)
+		p = f.startServeReady(t)
+		address = f.address
+	}
+	status := fmt.Sprintf("pid=%d\naddress=%s\n", p.cmd.Process.Pid, address)
 	if err := os.WriteFile(os.Getenv(childLeakStatusEnv), []byte(status), 0o600); err != nil {
 		t.Fatalf("writing child leak status: %v", err)
+	}
+	switch os.Getenv(childLeakAbortEnv) {
+	case "os-exit":
+		os.Exit(1)
+	case "timeout":
+		go func() {
+			panic("simulated test timeout")
+		}()
+	case "":
+	default:
+		t.Fatalf("unknown child leak abort mode %q", os.Getenv(childLeakAbortEnv))
 	}
 	time.Sleep(time.Hour)
 }
@@ -1424,6 +1486,225 @@ func TestChildTestTimeoutKillsDevflowProcessGroup(t *testing.T) {
 				pid, alive, address, out.String())
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestDevflowServeStopsWhenParentTestProcessDies checks that devflow serve
+// started by a child test process exits and releases its listener when the
+// child test process terminates abnormally without running its test cleanups.
+func TestDevflowServeStopsWhenParentTestProcessDies(t *testing.T) {
+	t.Parallel()
+
+	noOp := func(t *testing.T, _ *exec.Cmd, _ context.CancelFunc) {
+		t.Helper()
+	}
+	signalChild := func(sig syscall.Signal) func(*testing.T, *exec.Cmd, context.CancelFunc) {
+		return func(t *testing.T, cmd *exec.Cmd, _ context.CancelFunc) {
+			t.Helper()
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatalf("sending %s to child test process %d: %v", sig, cmd.Process.Pid, err)
+			}
+		}
+	}
+	killChild := func(t *testing.T, cmd *exec.Cmd, _ context.CancelFunc) {
+		t.Helper()
+		if err := cmd.Process.Kill(); err != nil {
+			t.Fatalf("killing child test process %d: %v", cmd.Process.Pid, err)
+		}
+	}
+	cancelChild := func(t *testing.T, _ *exec.Cmd, cancel context.CancelFunc) {
+		t.Helper()
+		cancel()
+	}
+
+	cases := []struct {
+		name            string
+		fixture         string
+		abort           string
+		cancelKillsOnly bool
+		terminate       func(*testing.T, *exec.Cmd, context.CancelFunc)
+		wantExitCode    int
+		wantExitSignal  syscall.Signal
+	}{
+		{
+			name:         "os.Exit skips cleanup",
+			abort:        "os-exit",
+			terminate:    noOp,
+			wantExitCode: 1,
+		},
+		{
+			name:           "SIGTERM timeout signal",
+			terminate:      signalChild(syscall.SIGTERM),
+			wantExitCode:   -1,
+			wantExitSignal: syscall.SIGTERM,
+		},
+		{
+			name:           "SIGKILL force termination",
+			terminate:      killChild,
+			wantExitCode:   -1,
+			wantExitSignal: syscall.SIGKILL,
+		},
+		{
+			name:            "context cancellation kills only child test process",
+			cancelKillsOnly: true,
+			terminate:       cancelChild,
+			wantExitCode:    -1,
+			wantExitSignal:  syscall.SIGKILL,
+		},
+		{
+			name:         "simulated Go test timeout",
+			abort:        "timeout",
+			terminate:    noOp,
+			wantExitCode: 2,
+		},
+		{
+			name:           "train fixture SIGKILL",
+			fixture:        "train",
+			terminate:      killChild,
+			wantExitCode:   -1,
+			wantExitSignal: syscall.SIGKILL,
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			statusPath := filepath.Join(t.TempDir(), "status.txt")
+			childTemp := t.TempDir()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			env := []string{
+				childLeakProbeEnv + "=1",
+				childLeakStatusEnv + "=" + statusPath,
+				reuseTestBinaryEnv + "=" + testDevflowBinary,
+				"TMPDIR=" + childTemp,
+			}
+			if tc.fixture != "" {
+				env = append(env, childLeakFixtureEnv+"="+tc.fixture)
+			}
+			if tc.abort != "" {
+				env = append(env, childLeakAbortEnv+"="+tc.abort)
+			}
+			cmd := newL3ChildTestCommand(ctx, "^TestL3ChildLeakProbe$", []string{"-test.count=1", "-test.v"}, env)
+			if tc.cancelKillsOnly {
+				cmd.Cancel = func() error {
+					if cmd.Process == nil {
+						return nil
+					}
+					err := cmd.Process.Kill()
+					if errors.Is(err, os.ErrProcessDone) {
+						return nil
+					}
+					return err
+				}
+			}
+			var out bytes.Buffer
+			cmd.Stdout = &out
+			cmd.Stderr = &out
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("starting child leak probe: %v", err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			childExited := false
+			waitChild := func(timeout time.Duration) bool {
+				if childExited {
+					return true
+				}
+				timer := time.NewTimer(timeout)
+				defer timer.Stop()
+				select {
+				case <-done:
+					childExited = true
+					return true
+				case <-timer.C:
+					return false
+				}
+			}
+			var devflowPID int
+			t.Cleanup(func() {
+				if !childExited && cmd.Process != nil {
+					if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+						t.Logf("killing child leak probe process group %d: %v", cmd.Process.Pid, err)
+					}
+					waitChild(processExitTimeout)
+				}
+				if devflowPID > 0 && l3ProcessRunning(devflowPID) {
+					if err := syscall.Kill(devflowPID, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+						t.Errorf("cleaning up devflow serve process %d: %v", devflowPID, err)
+					}
+					if !waitForProcessCondition(processCleanupTimeout, func() bool {
+						return !l3ProcessRunning(devflowPID)
+					}) {
+						t.Errorf("devflow serve process %d survived test cleanup", devflowPID)
+					}
+				}
+				if devflowPID == 0 && cmd.Process != nil {
+					if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+						t.Errorf("cleaning up child leak probe process group %d: %v", cmd.Process.Pid, err)
+					}
+				}
+			})
+
+			statusDeadline := time.Now().Add(processChildStatusTimeout)
+			var address string
+			for {
+				if data, err := os.ReadFile(statusPath); err == nil {
+					if pid, addr, ok := parseChildLeakStatus(data); ok {
+						devflowPID = pid
+						address = addr
+						break
+					}
+				}
+				if !time.Now().Before(statusDeadline) {
+					t.Fatalf("child leak probe did not report a running devflow process:\n%s", tailProcessOutput(out.String()))
+				}
+				waitProcessPollInterval()
+			}
+			conn, err := net.DialTimeout("tcp", address, time.Second)
+			if err != nil {
+				t.Fatalf("devflow listener at %s was not reachable before child termination: %v\n%s",
+					address, err, tailProcessOutput(out.String()))
+			}
+			_ = conn.Close()
+
+			tc.terminate(t, cmd, cancel)
+			if !waitChild(processExitTimeout) {
+				t.Fatalf("child test process did not exit within %s after termination:\n%s",
+					processExitTimeout, tailProcessOutput(out.String()))
+			}
+			if cmd.ProcessState == nil {
+				t.Fatalf("child test process exited without a process state:\n%s", tailProcessOutput(out.String()))
+			}
+			var gotSignal syscall.Signal
+			if waitStatus, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && waitStatus.Signaled() {
+				gotSignal = waitStatus.Signal()
+			}
+			if gotCode := cmd.ProcessState.ExitCode(); gotCode != tc.wantExitCode || gotSignal != tc.wantExitSignal {
+				t.Fatalf("child test process exited with %s, want %s:\n%s",
+					exitDescription(gotCode, gotSignal), exitDescription(tc.wantExitCode, tc.wantExitSignal),
+					tailProcessOutput(out.String()))
+			}
+
+			releaseDeadline := time.Now().Add(processExitTimeout)
+			for {
+				alive := l3ProcessRunning(devflowPID)
+				ln, listenErr := net.Listen("tcp", address)
+				released := listenErr == nil
+				if released {
+					_ = ln.Close()
+				}
+				if !alive && released {
+					return
+				}
+				if !time.Now().Before(releaseDeadline) {
+					t.Fatalf("devflow serve process %d (running=%v) or listener %s survived child test process termination (%s):\n%s",
+						devflowPID, alive, address, tc.name, tailProcessOutput(out.String()))
+				}
+				waitProcessPollInterval()
+			}
+		})
 	}
 }
 
