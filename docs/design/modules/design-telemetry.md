@@ -315,7 +315,21 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 
 按日汇总只在写入时更新，清理不回改汇总。旧版本没有把字符串 `"false"` 计为失败，这些历史汇总由单向迁移 `0004_backfill_tool_failures.sql` 在升级时重算：它把同一会话仍保留的原始 `tool_result` 事件按 `at` 落在哪一行 `telemetry_daily` 的 `first_at` 到 `last_at` 区间归到那一行，不按当前时区重新分天，所以写入之后本机时区改变的部署仍能还原原来的日期归属。区间重叠的会话整体跳过。只有映射到的每日调用数与 `telemetry_daily.tool_calls` 一致、每工具调用数与 `telemetry_daily_tools.calls` 完全一致且双方工具行互相对应的日期，才把失败数精确重算为布尔 `false` 和字符串 `"false"` 的条数，不累加；其他日期保持原值。原始事件已过保留期、被清理或只剩部分的日期无法恢复，保留原来的汇总，不补造数据。迁移不改变表结构，新增迁移文件会改变 schema 指纹，升级前按 host 的迁移流程保存迁移安全快照。
 
-已知限制：`attrInt` 和 `attrFloat` 只接受 JSON 数字，数值字符串不算有效。Claude Code 把 `tool_result.duration_ms`、`user_prompt.prompt_length`、`compaction.duration_ms`、`compaction.pre_tokens`、`compaction.post_tokens`、`mcp_server_connection.duration_ms` 和 `tool_input_size_bytes`、`tool_result_size_bytes` 等属性作为字符串发出，所以 `telemetry_daily_tools.duration_ms`、`telemetry_daily.prompt_length`、`telemetry_daily.compaction_pre_tokens` 和 `telemetry_daily.compaction_post_tokens` 的汇总目前为 0；其余这些属性和没有汇总的相关字段只保存为字符串。回放明细页的耗时显示接受数值字符串，所以显示正常。这个问题不在 #774 的修改范围内，由后续的 #779 处理。
+### 数值属性
+
+数值属性的读取统一经过 `attrFloatValue`：JSON 数字和能解析为有限浮点数的字符串都有效，字符串按 Go 的 `strconv.ParseFloat` 解析。缺失、空字符串、首尾带空白的字符串、其他文本、布尔值以及 `NaN`、`±Inf` 等非有限值都按缺失处理。`attrInt` 先按同样的规则取有限值，再四舍五入为整数；`attrFloat` 取浮点值。非有限的浮点属性在接收时已经被白名单丢掉，数值字符串里的非有限写法在读取时仍按缺失处理。`attrSuccess` 只接受布尔值和恰好为 `"true"`、`"false"` 的字符串，口径与[工具调用的成败](#工具调用的成败)一致。
+
+受影响和读取这些属性的地方如下：
+
+- `telemetry_daily.prompt_length` 由 `user_prompt.prompt_length` 相加得到，`telemetry_daily.compaction_pre_tokens` 和 `telemetry_daily.compaction_post_tokens` 由 `compaction.pre_tokens`、`compaction.post_tokens` 相加得到，`telemetry_daily.subagent_duration_ms` 由 `subagent_completed.duration_ms` 相加得到。写入时用 `attrInt` 或 `attrFloat`，数值字符串以前按 0 计。`Daily` 只返回请求数、错误数、工具调用和失败数、压缩次数、subagent 个数和 token，不返回这几列，所以回放和统计目前不显示它们。
+- `telemetry_daily_tools.duration_ms` 按工具名累加 `tool_result.duration_ms`，也受原来只认数字的影响。`SessionUsage` 只读 `telemetry_daily_tools.calls` 和 `failures`，stats 报告目前不显示工具耗时。
+- `telemetry_link_tokens.tokens` 和 `telemetry_daily_split.tokens` 来自 `api_request` 的四类 token，由 `requestTokens` 调用 `attrInt` 读取；`LinkTokens`、`LinkTokensByDay` 和 `SessionUsage` 读这两张表，供 stats 报告的 Token usage、Dashboard 的统计和会话用量使用。`requests` 列按请求条数增加，不受数值解析影响。
+- 回放的 `Buckets` 和 `BucketsWithRawSince` 读原始 `api_request` 计算每段的 token，返回在回放接口的 `sessions[].buckets[].tokens`；`Details` 原样返回保存的属性，由回放页读取。回放页的 `attrNumber` 本来就接受数字和数值字符串，耗时、token、`status_code` 和 `attempt` 的显示不受影响；`requestResult` 的布尔限制见上。
+- 其余数值属性只保存在原始事件里，不进入按日汇总，例如 `assistant_response.response_length`、`tool_result.tool_input_size_bytes` 和 `tool_result_size_bytes`、`api_request` 的 `duration_ms`、`ttft_ms`、`cache_creation_5m_tokens`、`cache_creation_1h_tokens`，以及 `api_error`、`api_refusal`、`api_retries_exhausted`、`subagent_completed`、`mcp_server_connection`、`hook_execution_start`、`hook_execution_complete` 里的数值。布尔属性里，只有 `tool_result.success` 进入汇总；`compaction.success` 和其他开关（如 `is_plugin`、`has_hooks`、`has_mcp`、`is_async`、`is_built_in`、`model_swapped`）只保存原始事件，目前没有解析规则。原始事件里，`tool_result.success` 和 `compaction.success` 是字符串，其余开关是 JSON 布尔值。
+
+原始事件里，`compaction`、`mcp_server_connection`、`tool_result` 和 `user_prompt` 的上述数值属性是纯十进制整数字符串，`api_request` 的四类 token 和 `subagent_completed.duration_ms` 是 JSON 数字；没有看到带小数、科学记数法或非法的数值字符串。`telemetry_daily_tokens` 的 token 来自指标数据点的值，不是属性，不受这个问题影响。
+
+历史汇总只在写入时累加，清理不回改。修改前写入的 `telemetry_daily`、`telemetry_daily_tools`、`telemetry_link_tokens` 和 `telemetry_daily_split` 仍是旧值，数值字符串当时按 0 计入。仍保留原始事件的日期可以按 `0004_backfill_tool_failures.sql` 的带守卫方式从原始事件重算：事件按会话和 `telemetry_daily` 行的 `first_at` 到 `last_at` 区间归到原来的日期，区间重叠的会话整体跳过；`prompt_length` 要求映射到的 `user_prompt` 条数等于 `prompts`，压缩前后 token 要求 `compaction` 条数等于 `compactions`，`subagent_duration_ms` 要求条数等于 `subagents`，工具耗时要求每日和每工具调用数与 `tool_calls`、`telemetry_daily_tools.calls` 完全一致，token 合计要求 `api_request` 条数等于 `api_requests`；只有守卫通过的日期才替换。原始事件已过保留期、被清理或只剩部分的日期无法恢复，保留原来的汇总，不补造数据。当前修改没有新增重算迁移，因此历史汇总保持原值。
 
 ### token 的归属
 
@@ -391,6 +405,7 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 | 白名单和限量 | 已实现 | `internal/telemetry/whitelist.go`、`internal/telemetry/queue.go`、`internal/telemetry/receive.go` |
 | 批量写入和汇总 | 已实现 | `internal/telemetry/writer.go`、`internal/telemetry/store.go` |
 | 工具成败解析和历史失败重算 | 已实现 | `internal/telemetry/store.go`、`internal/telemetry/replay.go`、`internal/telemetry/migrations/sqlite/0004_backfill_tool_failures.sql`、`internal/dashboard/web/replay/sessions.js` |
+| 数值属性解析 | 已实现 | `internal/telemetry/store.go`、`internal/telemetry/attribution.go`、`internal/telemetry/replay.go` |
 | 清理 | 已实现 | `internal/telemetry/cleanup.go`、`internal/telemetry/writer.go`、`internal/host/config.go` |
 | `LastReceived` | 已实现 | `internal/telemetry/sessions.go`、`internal/telemetry/module.go` |
 | token 的归属和重新计算 | 已实现 | `internal/telemetry/attribution.go`、`internal/telemetry/recompute.go`、`internal/telemetry/store.go`、`internal/telemetry/writer.go`、`internal/telemetry/migrations/sqlite/0002_agent_attribution.sql`、`internal/telemetry/migrations/sqlite/0003_recompute_indexes.sql` |
