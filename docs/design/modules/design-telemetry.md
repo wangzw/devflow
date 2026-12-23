@@ -315,7 +315,7 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 
 按日汇总只在写入时更新，清理不回改汇总。旧版本没有把字符串 `"false"` 计为失败，这些历史汇总由单向迁移 `0004_backfill_tool_failures.sql` 在升级时重算：它把同一会话仍保留的原始 `tool_result` 事件按 `at` 落在哪一行 `telemetry_daily` 的 `first_at` 到 `last_at` 区间归到那一行，不按当前时区重新分天，所以写入之后本机时区改变的部署仍能还原原来的日期归属。区间重叠的会话整体跳过。只有映射到的每日调用数与 `telemetry_daily.tool_calls` 一致、每工具调用数与 `telemetry_daily_tools.calls` 完全一致且双方工具行互相对应的日期，才把失败数精确重算为布尔 `false` 和字符串 `"false"` 的条数，不累加；其他日期保持原值。原始事件已过保留期、被清理或只剩部分的日期无法恢复，保留原来的汇总，不补造数据。迁移不改变表结构，新增迁移文件会改变 schema 指纹，升级前按 host 的迁移流程保存迁移安全快照。
 
-已知限制：`attrInt` 和 `attrFloat` 只接受 JSON 数字，数值字符串不算有效。Claude Code 把 `tool_result.duration_ms`、`user_prompt.prompt_length`、`compaction.duration_ms`、`compaction.pre_tokens`、`compaction.post_tokens`、`mcp_server_connection.duration_ms` 和 `tool_input_size_bytes`、`tool_result_size_bytes` 等属性作为字符串发出，所以 `telemetry_daily_tools.duration_ms`、`telemetry_daily.prompt_length`、`telemetry_daily.compaction_pre_tokens` 和 `telemetry_daily.compaction_post_tokens` 的汇总目前为 0；其余这些属性和没有汇总的相关字段只保存为字符串。回放明细页的耗时显示接受数值字符串，所以显示正常。这个问题不在 #774 的修改范围内。
+已知限制：`attrInt` 和 `attrFloat` 只接受 JSON 数字，数值字符串不算有效。Claude Code 把 `tool_result.duration_ms`、`user_prompt.prompt_length`、`compaction.duration_ms`、`compaction.pre_tokens`、`compaction.post_tokens`、`mcp_server_connection.duration_ms` 和 `tool_input_size_bytes`、`tool_result_size_bytes` 等属性作为字符串发出，所以 `telemetry_daily_tools.duration_ms`、`telemetry_daily.prompt_length`、`telemetry_daily.compaction_pre_tokens` 和 `telemetry_daily.compaction_post_tokens` 的汇总目前为 0；其余这些属性和没有汇总的相关字段只保存为字符串。回放明细页的耗时显示接受数值字符串，所以显示正常。这个问题不在 #774 的修改范围内，由后续的 #779 处理。
 
 ### token 的归属
 
@@ -380,7 +380,7 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 - 写者是遥测各表唯一的写入者，写入、归属的重新计算和清理不同时进行。遥测的写事务不涉及账的表，账的写事务也不涉及遥测的表；写者读 agent 归属和账的变化用单独的只读事务，在写事务之前。
 - 回放和统计的读取方法在调用方的只读事务里执行，与写者并行。归属正在重新计算时，读到的是已经提交的那几批，一次统计里单元和会话的数可能差着还没改完的那部分。
 - 写事务开始时取得写锁，与其他模块一样等锁最多 5 秒；停止排空和收尾写等待写锁的时间计入停止预算。
-- 停止时，`host` 先不再接收请求；写者最多用 5 秒写完队列里剩下的记录。写者给收尾的丢弃计数写留出预算，把排空后剩下的队列、暂存以及因停止而没写完的批次按 `stopped` 计数写进 `telemetry_drops`；等写锁到预算届满仍拿不到的，记警告日志，这些计数不落库。
+- 停止时，`host` 先不再接收请求；写者最多用 5 秒写完队列里剩下的记录。写者给收尾的丢弃计数写留出预算，把排空后剩下的队列和暂存、以及因停止而没写完的批次按 `stopped` 计数写进 `telemetry_drops`；等写锁到预算届满仍拿不到的，记警告日志，这些计数不落库。
 
 ## 实现状态
 
