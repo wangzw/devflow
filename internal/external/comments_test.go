@@ -594,6 +594,94 @@ func TestCommentRestartNoDuplicateOrMiss(t *testing.T) {
 	}
 }
 
+// TestCommentTenDayOutageResumesWithoutRebaseline checks that a ten-day outage
+// keeps the saved comment position and baseline, emits the comments added while
+// stopped once, and advances a complete round to the round start minus the overlap.
+func TestCommentTenDayOutageResumesWithoutRebaseline(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	f.addIssue(1)
+	f.clock.Advance(time.Minute)
+	oldAt := f.clock.Now()
+	f.addComment(1, "before outage")
+	f.clock.Advance(10 * time.Minute)
+	f.mustRun()
+
+	savedSince := commentStart.Add(6 * time.Minute).Format(time.RFC3339)
+	if got := f.position(commentsSinceKey); got != savedSince {
+		t.Fatalf("stored since before outage = %q, want %q", got, savedSince)
+	}
+	if got, want := f.position(commentsBaselineKey), commentStart.Format(time.RFC3339); got != want {
+		t.Fatalf("stored baseline before outage = %q, want %q", got, want)
+	}
+
+	f.clock.Advance(9 * 24 * time.Hour)
+	firstOutageAt := f.clock.Now()
+	f.addComment(1, "during outage one")
+	f.clock.Advance(24 * time.Hour)
+	secondOutageAt := f.clock.Now()
+	f.addComment(1, "during outage two")
+	restartAt := f.clock.Now()
+	f.mustRun()
+
+	reqs := f.server.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests after restart = %d, want 2", len(reqs))
+	}
+	if got := requestQuery(t, reqs[1]).Get("since"); got != savedSince {
+		t.Errorf("request since after restart = %q, want saved position %q", got, savedSince)
+	}
+	if got, want := f.position(commentsSinceKey), restartAt.Add(-commentOverlap).Format(time.RFC3339); got != want {
+		t.Errorf("stored since after restart = %q, want %q", got, want)
+	}
+	if got, want := f.position(commentsBaselineKey), commentStart.Format(time.RFC3339); got != want {
+		t.Errorf("stored baseline after restart = %q, want unchanged %q", got, want)
+	}
+	wantRows := []issueCommentRow{
+		{ProjectID: f.id, CommentID: 1, Issue: 1, CreatedAt: timeText(oldAt), Seq: 1},
+		{ProjectID: f.id, CommentID: 2, Issue: 1, CreatedAt: timeText(firstOutageAt), Seq: 2},
+		{ProjectID: f.id, CommentID: 3, Issue: 1, CreatedAt: timeText(secondOutageAt), Seq: 3},
+	}
+	if got := f.rows(); !reflect.DeepEqual(got, wantRows) {
+		t.Errorf("external_issue_comments after restart = %+v, want %+v", got, wantRows)
+	}
+	changes := f.changes()
+	if len(changes) != 3 {
+		t.Fatalf("changes after restart = %d, want 3", len(changes))
+	}
+	wantAt := []time.Time{oldAt, firstOutageAt, secondOutageAt}
+	wantBodies := []string{"before outage", "during outage one", "during outage two"}
+	for i, change := range changes {
+		data := decodeCommentData(t, change)
+		if data.CommentID != int64(i+1) || data.Body != wantBodies[i] {
+			t.Errorf("change %d data = %+v, want comment %d body %q", i, data, i+1, wantBodies[i])
+		}
+		if !change.At.Equal(wantAt[i]) {
+			t.Errorf("change %d at = %v, want %v", i, change.At, wantAt[i])
+		}
+	}
+
+	f.clock.Advance(time.Minute)
+	nextAt := f.clock.Now()
+	f.mustRun()
+	if got := len(f.server.Requests()); got != 3 {
+		t.Errorf("requests after quiet follow-up round = %d, want 3", got)
+	}
+	if got := f.changes(); len(got) != 3 {
+		t.Errorf("changes after quiet follow-up round = %d, want 3", len(got))
+	}
+	if got := f.rows(); !reflect.DeepEqual(got, wantRows) {
+		t.Errorf("external_issue_comments after quiet follow-up round = %+v, want %+v", got, wantRows)
+	}
+	if got, want := f.position(commentsSinceKey), nextAt.Add(-commentOverlap).Format(time.RFC3339); got != want {
+		t.Errorf("stored since after quiet follow-up round = %q, want %q", got, want)
+	}
+	if got, want := f.position(commentsBaselineKey), commentStart.Format(time.RFC3339); got != want {
+		t.Errorf("stored baseline after quiet follow-up round = %q, want %q", got, want)
+	}
+}
+
 // TestCommentEditOldCommentNoChange checks that editing an old issue comment
 // produces no new change, both inside and after the overlap window.
 func TestCommentEditOldCommentNoChange(t *testing.T) {
@@ -1033,9 +1121,9 @@ func TestCommentKeepsLastDuplicateBody(t *testing.T) {
 	}
 }
 
-// TestCommentPrunesProcessedIDsAsStartAdvances checks that the dedupe table
-// keeps every processed comment while the position advances with rounds.
-func TestCommentPrunesProcessedIDsAsStartAdvances(t *testing.T) {
+// TestCommentKeepsDedupRowsWhilePositionAdvances checks that the dedupe table
+// keeps every recorded comment while the position advances with rounds.
+func TestCommentKeepsDedupRowsWhilePositionAdvances(t *testing.T) {
 	t.Parallel()
 
 	f := newCommentFixture(t)
@@ -1555,6 +1643,68 @@ func (t *commentClockAdvanceTransport) RoundTrip(req *http.Request) (*http.Respo
 		t.after(call)
 	}
 	return resp, nil
+}
+
+// TestCommentPartialRoundPositionDoesNotRetreat checks that a round stopped by
+// the time limit never moves the position earlier than the previous one and
+// that the next round reads the rest without losing or duplicating comments.
+func TestCommentPartialRoundPositionDoesNotRetreat(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	f.addIssue(1)
+	f.clock.Advance(150 * time.Second)
+	const total = 150
+	for i := 1; i <= total; i++ {
+		f.clock.Advance(time.Second)
+		f.addComment(1, "c"+strconv.Itoa(i))
+	}
+	f.useTransport(&commentClockAdvanceTransport{
+		after: func(call int) {
+			if call == 1 {
+				f.clock.Advance(commentMaxDuration)
+			}
+		},
+	}, func(cfg *github.CoreConfig) {
+		cfg.Clock = commentNoTimeoutClock{now: f.clock.Now}
+		cfg.After = func(time.Duration) <-chan time.Time { return make(chan time.Time) }
+	})
+	f.mustRun()
+	if got := len(f.server.Requests()); got != 1 {
+		t.Fatalf("first round requests = %d, want 1", got)
+	}
+	if got := f.changes(); len(got) != 100 {
+		t.Fatalf("first round changes = %d, want 100", len(got))
+	}
+	if got, want := f.position(commentsSinceKey), commentStart.Format(time.RFC3339); got != want {
+		t.Errorf("stored since after partial round = %q, want previous position %q", got, want)
+	}
+	if got, want := f.position(commentsBaselineKey), commentStart.Format(time.RFC3339); got != want {
+		t.Errorf("stored baseline after partial round = %q, want %q", got, want)
+	}
+
+	f.useTransport(http.DefaultTransport)
+	f.clock.Advance(10 * time.Minute)
+	secondStart := f.clock.Now()
+	f.mustRun()
+	if got := len(f.server.Requests()); got != 3 {
+		t.Fatalf("total requests after second round = %d, want 3", got)
+	}
+	changes := f.changes()
+	if len(changes) != total {
+		t.Fatalf("changes after second round = %d, want %d", len(changes), total)
+	}
+	for i, change := range changes {
+		if data := decodeCommentData(t, change); data.CommentID != int64(i+1) {
+			t.Errorf("change %d comment id = %d, want %d", i, data.CommentID, i+1)
+		}
+	}
+	if got, want := f.position(commentsSinceKey), secondStart.Add(-commentOverlap).Format(time.RFC3339); got != want {
+		t.Errorf("stored since after complete round = %q, want %q", got, want)
+	}
+	if got := f.rows(); len(got) != total {
+		t.Errorf("external_issue_comments rows = %d, want %d", len(got), total)
+	}
 }
 
 // TestCommentTimeLimitStopsRequests checks that reaching sixty seconds stops
