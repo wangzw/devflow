@@ -288,7 +288,10 @@ func TestTrainModuleDescriptor(t *testing.T) {
 	if !reflect.DeepEqual(desc.Requires, wantRequires) {
 		t.Errorf("Requires = %#v, want %#v", desc.Requires, wantRequires)
 	}
-	wantProvides := []core.Provision{{Token: (*ManagerService)(nil)}}
+	wantProvides := []core.Provision{
+		{Token: (*ManagerService)(nil)},
+		{Token: (*TargetUnavailableReader)(nil)},
+	}
 	if !reflect.DeepEqual(desc.Provides, wantProvides) {
 		t.Errorf("Provides = %#v, want %#v", desc.Provides, wantProvides)
 	}
@@ -302,6 +305,41 @@ func TestTrainModuleDescriptor(t *testing.T) {
 	if _, ok := core.ProcessRegistry.Lookup(ModuleName); ok {
 		t.Error("train module was registered in the process registry during init")
 	}
+
+	t.Run("resolves both capabilities to the same manager", func(t *testing.T) {
+		handle := newStoreTestDB(t)
+		router := newTrainModuleTestRouter("api")
+		reg := trainModuleTestBaseRegistry(t, handle, router, &managerTestExternal{}, &managerResolveSessions{})
+		reg.Register(desc)
+		instance, err := desc.New(t.Context(), reg)
+		if err != nil {
+			t.Fatalf("Module.New: %v", err)
+		}
+		manager, ok := instance.(*Manager)
+		if !ok || manager == nil {
+			t.Fatalf("Module.New returned %T, want *Manager", instance)
+		}
+		reg.Supply(manager, ModuleName)
+		reader, err := core.Resolve[TargetUnavailableReader](reg)
+		if err != nil {
+			t.Fatalf("Resolve[TargetUnavailableReader]: %v", err)
+		}
+		service, err := core.Resolve[ManagerService](reg)
+		if err != nil {
+			t.Fatalf("Resolve[ManagerService]: %v", err)
+		}
+		readerManager, ok := reader.(*Manager)
+		if !ok || readerManager != manager {
+			t.Errorf("Resolve[TargetUnavailableReader] returned %T (%p), want *Manager %p", reader, reader, manager)
+		}
+		serviceManager, ok := service.(*Manager)
+		if !ok || serviceManager != manager {
+			t.Errorf("Resolve[ManagerService] returned %T (%p), want *Manager %p", service, service, manager)
+		}
+		if any(reader) != any(service) {
+			t.Errorf("capabilities resolved to different instances: %p and %p", reader, service)
+		}
+	})
 }
 
 // TestTrainModuleResources checks every declared resource: spec, operations,
