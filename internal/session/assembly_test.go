@@ -399,6 +399,23 @@ func (m *testToolModule) module() core.Module {
 			for _, op := range m.ops {
 				endpoint.Route("POST", "/api/v1"+op.Path, op.Handle(apperr.Handler(handlers[op.ID])))
 			}
+			emptyID := speedhttp.NewOperation[struct{}, testToolOut](
+				"", "POST", "/testtool/empty-id", "empty ID test tool", "empty ID test tool",
+				nil, speedhttp.Failures(apperr.Responses(), speedhttp.Response{Status: 200, Description: "Success"}),
+				speedhttp.Public(),
+			)
+			endpoint.Route("POST", "/api/v1/testtool/empty-id", emptyID.Handle(func(ctx context.Context, _ struct{}) (testToolOut, error) {
+				var out testToolOut
+				err := dbtx.Read(ctx, tools.db, func(tx *gorm.DB) error {
+					caller, err := tools.svc.Require(ctx, tx)
+					if err != nil {
+						return err
+					}
+					out.Session = caller.Session.Name
+					return nil
+				})
+				return out, err
+			}))
 			endpoint.Route("POST", "/api/v1/testtool/echo", func(c *gin.Context) {
 				c.Header("X-Echo", "preserved")
 				if c.GetHeader("X-Echo-Mode") == "problem" {
@@ -408,27 +425,48 @@ func (m *testToolModule) module() core.Module {
 				}
 				c.JSON(201, map[string]string{"hello": "world"})
 			})
-			endpoint.Route("POST", "/api/v1/testtool/forward", func(c *gin.Context) {
-				req := httptest.NewRequest("POST", "/api/v1/testtool/echo", nil)
-				if key := c.GetHeader(sessionHeader); key != "" {
-					req.Header.Set(sessionHeader, key)
-				}
-				if mode := c.GetHeader("X-Echo-Mode"); mode != "" {
-					req.Header.Set("X-Echo-Mode", mode)
-				}
-				w := httptest.NewRecorder()
-				if err := dispatcher.Dispatch(c.Request.Context(), "api", w, req); err != nil {
+			endpoint.Route("POST", "/api/v1/testtool/require-plain", func(c *gin.Context) {
+				var out testToolOut
+				err := dbtx.Read(c.Request.Context(), tools.db, func(tx *gorm.DB) error {
+					caller, err := tools.svc.Require(c.Request.Context(), tx)
+					if err != nil {
+						return err
+					}
+					out.Session = caller.Session.Name
+					return nil
+				})
+				if err != nil {
 					c.String(500, "%v", err)
 					return
 				}
-				for name, values := range w.Header() {
-					for _, value := range values {
-						c.Writer.Header().Add(name, value)
-					}
-				}
-				c.Writer.WriteHeader(w.Code)
-				_, _ = c.Writer.Write(w.Body.Bytes())
+				c.JSON(200, out)
 			})
+			forward := func(target string) gin.HandlerFunc {
+				return func(c *gin.Context) {
+					req := httptest.NewRequest("POST", target, nil)
+					if key := c.GetHeader(sessionHeader); key != "" {
+						req.Header.Set(sessionHeader, key)
+					}
+					if mode := c.GetHeader("X-Echo-Mode"); mode != "" {
+						req.Header.Set("X-Echo-Mode", mode)
+					}
+					w := httptest.NewRecorder()
+					if err := dispatcher.Dispatch(c.Request.Context(), "api", w, req); err != nil {
+						c.String(500, "%v", err)
+						return
+					}
+					for name, values := range w.Header() {
+						for _, value := range values {
+							c.Writer.Header().Add(name, value)
+						}
+					}
+					c.Writer.WriteHeader(w.Code)
+					_, _ = c.Writer.Write(w.Body.Bytes())
+				}
+			}
+			endpoint.Route("POST", "/api/v1/testtool/forward", forward("/api/v1/testtool/echo"))
+			endpoint.Route("POST", "/api/v1/testtool/forward-plain-require", forward("/api/v1/testtool/require-plain"))
+			endpoint.Route("POST", "/api/v1/testtool/forward-empty-id", forward("/api/v1/testtool/empty-id"))
 			return nil
 		},
 	}
@@ -1020,7 +1058,7 @@ func TestAssemblyLogFields(t *testing.T) {
 	})
 }
 
-// TestAssemblyResponsePreservation checks that wrapping derived responses preserves status, headers and body.
+// TestAssemblyResponsePreservation checks that wrapping derived responses preserves status, headers and body and writes no tool call log without a non-empty operation ID.
 func TestAssemblyResponsePreservation(t *testing.T) {
 	t.Parallel()
 	runAssembly(t, func(env *assemblyEnv) {
@@ -1031,9 +1069,7 @@ func TestAssemblyResponsePreservation(t *testing.T) {
 		env.check(w.Code == 201, "forward success status = %d, want 201", w.Code)
 		env.check(w.Header().Get("X-Echo") == "preserved", "forward success X-Echo = %q, want preserved", w.Header().Get("X-Echo"))
 		env.check(w.Body.String() == `{"hello":"world"}`, "forward success body = %q", w.Body.String())
-		records := env.toolCalls()
-		env.check(len(records) == 1, "tool call logs after forward = %d, want 1", len(records))
-		env.checkToolLog(records[0], "not registered", "", "testtool.echo", "201", "", false)
+		env.check(len(env.toolCalls()) == 0, "tool call logs after forward = %d, want 0", len(env.toolCalls()))
 		if at, online := env.svc.lastCall("SECRET-alpha-key-6a09"); !at.IsZero() || online {
 			env.check(false, "forward without Require recorded lastCall = (%v, %v), want zero false", at, online)
 		}
@@ -1047,11 +1083,36 @@ func TestAssemblyResponsePreservation(t *testing.T) {
 		env.check(w2.Header().Get("X-Echo") == "preserved", "forward problem X-Echo = %q, want preserved", w2.Header().Get("X-Echo"))
 		env.check(w2.Body.String() == `{"type":"urn:devflow:name-in-use","title":"Conflict","status":409,"detail":"name is already in use"}`,
 			"forward problem body = %q", w2.Body.String())
-		records = env.toolCalls()
-		env.check(len(records) == 2, "tool call logs after forward problem = %d, want 2", len(records))
-		env.checkToolLog(records[1], "not registered", "", "testtool.echo", "409", "name-in-use", false)
+		env.check(len(env.toolCalls()) == 0, "tool call logs after forward problem = %d, want 0", len(env.toolCalls()))
 		if at, online := env.svc.lastCall("SECRET-alpha-key-6a09"); !at.IsZero() || online {
 			env.check(false, "forward problem recorded lastCall = (%v, %v), want zero false", at, online)
+		}
+	})
+}
+
+// TestAssemblyNoOperationIDToolCalls checks that derived requests on a plain route or an empty-ID operation write no tool call log and record no successful call.
+func TestAssemblyNoOperationIDToolCalls(t *testing.T) {
+	t.Parallel()
+	runAssembly(t, func(env *assemblyEnv) {
+		alphaKey := "SECRET-alpha-key-8b41"
+		env.seedSession("alpha", alphaKey, "acme/app")
+
+		w, err := env.post("/api/v1/testtool/forward-plain-require", "", alphaKey)
+		env.noErr(err, "forward plain require")
+		env.check(w.Code == 200, "forward plain require status = %d, want 200", w.Code)
+		env.check(env.decodeToolOut(w.Body.String()).Session == "alpha", "forward plain require session = %q, want alpha", w.Body.String())
+		env.check(len(env.toolCalls()) == 0, "plain derived request wrote %d tool call logs, want 0", len(env.toolCalls()))
+		if at, online := env.svc.lastCall(alphaKey); !at.IsZero() || online {
+			env.check(false, "plain derived request recorded lastCall = (%v, %v), want zero false", at, online)
+		}
+
+		w, err = env.post("/api/v1/testtool/forward-empty-id", "", alphaKey)
+		env.noErr(err, "forward empty ID operation")
+		env.check(w.Code == 200, "forward empty ID operation status = %d, want 200", w.Code)
+		env.check(env.decodeToolOut(w.Body.String()).Session == "alpha", "forward empty ID operation session = %q, want alpha", w.Body.String())
+		env.check(len(env.toolCalls()) == 0, "empty operation ID derived request wrote %d tool call logs, want 0", len(env.toolCalls()))
+		if at, online := env.svc.lastCall(alphaKey); !at.IsZero() || online {
+			env.check(false, "empty operation ID derived request recorded lastCall = (%v, %v), want zero false", at, online)
 		}
 	})
 }

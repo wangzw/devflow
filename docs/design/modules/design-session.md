@@ -20,7 +20,7 @@
 - 给出一次调用默认指哪个项目，并把会话所在的克隆交给 `external` 记入项目（REQ-operations-012）。
 - 在编号和名字之间转换，供其他模块保存和显示。
 - 由标识找到会话，已被接替的标识也算，供 [telemetry](design-telemetry.md) 把遥测归到会话名下（REQ-telemetry-002）。
-- 为每次工具调用写一条日志，含会话名、项目、工具名、状态码和错误码。
+- 为每次工具调用写一条日志，含会话名、项目、工具名（speed 的 operation ID）、状态码和错误码。
 
 ### 非职责
 
@@ -42,10 +42,11 @@
 
 同一个中间件在处理函数返回之后写工具调用的日志，并记下最近一次成功调用的时刻：
 
+- 工具名取 speed 向请求上下文写入的 operation ID，在处理函数返回后用 `speedhttp.OperationOf` 读取，不再由路由路径推算。MCP 工具名就是各自的 operation ID；11 个 train 工具和 `train.event` 订阅时 Guard 重放的 `train.status` 都按 operation ID 记录。
 - 会话名由 `Require`、`session.register` 和 `session.rename` 在成功时写进调用记录，没有得到的写“not registered”。项目由 `ProjectOf` 写入，一次调用里有几次的记第一次，没有调用它的用会话的默认项目。会话标识不写进日志。
 - 错误码取自应答的 problem document。应答里没有错误码而状态码是 500 的，记为 `internal`。客户端在应答之前断开的另外标明。
-- 只记 speed 在进程内转发的那次请求，也就是 `EntryOf` 的 `Derived` 为真的。外层的 `/mcp` 请求状态总是 200，不记。写了工具没有声明的参数名的调用，在转发之前就被 speed 拒绝，不在这份日志里；请求体不符合声明的在转发之后才被拒绝，记为 `invalid-argument`。
-- 记进日志的请求里，认出了会话而且应答不是错误的，算标识的一次成功调用。不论哪个工具都算，subagent 的调用也算，因为它们用同一个标识。
+- 只记 speed 在进程内转发的那次请求，也就是 `EntryOf` 的 `Derived` 为真的。外层的 `/mcp` 请求状态总是 200，不记。普通路由或未匹配路由的派生请求、在到达 operation 之前被中间件拒绝的请求，以及声明为空 operation ID 的派生请求，不写工具调用日志，也不记成功调用；应答、响应头和响应体以及处理函数的行为不变。写了工具没有声明的参数名的调用，在转发之前就被 speed 拒绝，不在这份日志里；请求体不符合声明的在转发之后才被拒绝，记为 `invalid-argument`。
+- 写进日志的请求里，认出了会话而且应答不是错误的，算标识的一次成功调用。不论哪个工具都算，subagent 的调用也算，因为它们用同一个标识。
 
 ### `session.register`
 

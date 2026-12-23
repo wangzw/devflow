@@ -29,18 +29,6 @@ func sessionKeyFromHeader(raw string) string {
 	return raw
 }
 
-func toolFromRoute(route string) string {
-	rest, ok := strings.CutPrefix(route, "/api/v1/")
-	if !ok {
-		return route
-	}
-	parts := strings.Split(rest, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return route
-	}
-	return parts[0] + "." + parts[1]
-}
-
 type problemCapture struct {
 	gin.ResponseWriter
 	problem bytes.Buffer
@@ -95,6 +83,10 @@ func (s *service) middleware(logger *slog.Logger) speedhttp.Middleware {
 }
 
 func (s *service) logToolCall(logger *slog.Logger, c *gin.Context, call *call, capture *problemCapture, key string) {
+	operation, ok := speedhttp.OperationOf(c.Request.Context())
+	if !ok || operation == "" {
+		return
+	}
 	status := c.Writer.Status()
 	code := errorCodeFromProblem(c.Writer.Header().Get("Content-Type"), capture.problem.Bytes(), status)
 	notedName, project := call.noted()
@@ -106,7 +98,7 @@ func (s *service) logToolCall(logger *slog.Logger, c *gin.Context, call *call, c
 	attrs := []any{
 		"session", sessionName,
 		"project", project,
-		"tool", toolFromRoute(c.FullPath()),
+		"tool", operation,
 		"status", status,
 		"code", code,
 	}

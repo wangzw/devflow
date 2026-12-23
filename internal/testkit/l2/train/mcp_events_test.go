@@ -347,6 +347,36 @@ func mcpEventsWaitLogAtLeast(t *testing.T, f *trainL2Fixture, msg string, want i
 	})
 }
 
+func mcpEventsRequireGuardToolLog(t *testing.T, f *trainL2Fixture, mark int) {
+	t.Helper()
+	record := f.WaitForLog(mark, "train.status guard tool call log", func(record trainL2LogRecord) bool {
+		return record.Msg == "tool call"
+	})
+	if tool := record.StringField("tool"); tool != "train.status" {
+		t.Errorf("event subscription tool call log tool = %q, want train.status, not a route path: %s", tool, record.Line)
+	}
+	if status := trainL2LogIntField(t, record, "status"); status != http.StatusOK {
+		t.Errorf("event subscription tool call log status = %d, want 200: %s", status, record.Line)
+	}
+	if code := record.StringField("code"); code != "" {
+		t.Errorf("event subscription tool call log code = %q, want empty: %s", code, record.Line)
+	}
+	toolCalls := 0
+	for _, record := range f.LogRecordsSince(mark) {
+		if record.Msg != "tool call" {
+			continue
+		}
+		toolCalls++
+		if record.StringField("tool") != "train.status" {
+			t.Errorf("event subscription wrote tool call log tool = %q, want only train.status: %s",
+				record.StringField("tool"), record.Line)
+		}
+	}
+	if toolCalls != 1 {
+		t.Errorf("event subscription wrote %d tool call logs, want 1", toolCalls)
+	}
+}
+
 func mcpEventsRequireProblem(t *testing.T, response *trainL2Response, wantStatus int) apperr.Document {
 	t.Helper()
 	if response.Status != wantStatus {
@@ -457,11 +487,13 @@ func TestMCPEventsOpenActiveAndLiveEvent(t *testing.T) {
 		t.Fatalf("train.status cursor = %d, want baseline event id %d", status.Cursor, baselineID)
 	}
 
+	mark := f.MarkLogs()
 	stream := mcpEventsOpen(t, session, testkit.EventsStreamOptions{
 		Name:      "train.event",
 		Arguments: map[string]any{"project": f.Project, "target": f.Target},
 	})
 	active := mcpEventsExpectActive(t, stream, strconv.FormatInt(status.Cursor, 10), false)
+	mcpEventsRequireGuardToolLog(t, f, mark)
 
 	mcpEventsResume(t, f, f.Target)
 	events := mcpEventsTrainEvents(t, f)
@@ -1094,11 +1126,13 @@ func TestMCPEventsAutoRegistersTarget(t *testing.T) {
 
 	session := mcpEventsSession(t, f)
 	beforeRequests := len(f.H.GitHub().Requests())
+	mark := f.MarkLogs()
 	stream := mcpEventsOpen(t, session, testkit.EventsStreamOptions{
 		Name:      "train.event",
 		Arguments: map[string]any{"project": f.Project, "target": "integ~release-1"},
 	})
 	active := mcpEventsExpectActive(t, stream, "0", false)
+	mcpEventsRequireGuardToolLog(t, f, mark)
 	requestsAfterOpen := f.H.GitHub().Requests()
 	newRequests := requestsAfterOpen[beforeRequests:]
 	if len(newRequests) != 1 {

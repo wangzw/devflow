@@ -43,31 +43,6 @@ func TestMiddlewareHeaderValues(t *testing.T) {
 	}
 }
 
-// TestMiddlewareToolNames checks the tool name derived from each API route.
-func TestMiddlewareToolNames(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		route string
-		want  string
-	}{
-		{"/api/v1/session/register", "session.register"},
-		{"/api/v1/ledger/show", "ledger.show"},
-		{"/api/v1/testtool/echo", "testtool.echo"},
-		{"/api/v2/session/register", "/api/v2/session/register"},
-		{"/api/v1/session", "/api/v1/session"},
-		{"/api/v1/session/register/extra", "/api/v1/session/register/extra"},
-		{"/api/v1//register", "/api/v1//register"},
-		{"/api/v1/session/", "/api/v1/session/"},
-		{"/mcp", "/mcp"},
-		{"", ""},
-	}
-	for _, row := range cases {
-		if got := toolFromRoute(row.route); got != row.want {
-			t.Errorf("toolFromRoute(%q) = %q, want %q", row.route, got, row.want)
-		}
-	}
-}
-
 // TestMiddlewareErrorCode checks error codes extracted from problem responses and uncoded failures.
 func TestMiddlewareErrorCode(t *testing.T) {
 	t.Parallel()

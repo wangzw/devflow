@@ -1282,13 +1282,13 @@ func TestHelperLoggingCapture(t *testing.T) {
 	trainL2ResultOK(t, result, "train.config")
 
 	record := f.WaitForLog(mark, "tool call log", func(record trainL2LogRecord) bool {
-		return record.Msg == "tool call" && record.StringField("tool") != ""
+		return record.Msg == "tool call"
 	})
 	if record.Level != "INFO" {
 		t.Errorf("train l2: tool call log level = %q, want INFO", record.Level)
 	}
-	if tool := record.StringField("tool"); tool == "" {
-		t.Errorf("train l2: tool call log tool is empty: %s", record.Line)
+	if tool := record.StringField("tool"); tool != "train.config" {
+		t.Errorf("train l2: tool call log tool = %q, want train.config: %s", tool, record.Line)
 	}
 	if status := trainL2LogIntField(t, record, "status"); status != http.StatusOK {
 		t.Errorf("train l2: tool call log status = %d, want 200", status)

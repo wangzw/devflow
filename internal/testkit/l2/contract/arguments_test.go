@@ -105,30 +105,15 @@ func isTrainTool(tool string) bool {
 	return strings.HasPrefix(tool, "train.")
 }
 
-// Session middleware logs the tool name derived from the HTTP route. Train
-// routes carry a module prefix or path parameters, so their logged names differ
-// from the MCP tool names.
-var trainToolLogNames = map[string]string{
-	"train.accept": "/api/v1/trains/segments/:id/accept",
-	"train.cancel": "/api/v1/trains/segments/:id/cancel",
-	"train.config": "trains.config",
-	"train.events": "/api/v1/trains/:target/events",
-	"train.pause":  "/api/v1/trains/:target/pause",
-	"train.report": "/api/v1/trains/:target/report",
-	"train.resume": "/api/v1/trains/:target/resume",
-	"train.retry":  "/api/v1/trains/segments/:id/retry",
-	"train.status": "/api/v1/trains/:target/status",
-	"train.submit": "trains.submit",
-	"train.sync":   "/api/v1/trains/:target/sync",
-}
-
-var trainToolByLogName = func() map[string]string {
-	out := make(map[string]string, len(trainToolLogNames))
-	for tool, logged := range trainToolLogNames {
-		out[logged] = tool
+// toolNames returns the invoked MCP tool names, which equal the speed operation IDs
+// logged by the session middleware.
+func toolNames(tools []*mcp.Tool) map[string]bool {
+	out := make(map[string]bool, len(tools))
+	for _, tool := range tools {
+		out[tool.Name] = true
 	}
 	return out
-}()
+}
 
 func trainInvalidRequestContract() (wantType, wantTitle, wantCode string) {
 	return apperr.ProblemType(apperr.InvalidArgument), "Bad Request", string(apperr.InvalidArgument)
@@ -226,10 +211,14 @@ func checkSessionHeaderRejections(t *testing.T, h *testkit.Harness, tools []*mcp
 	if len(lines) != len(modes)*len(tools) {
 		t.Fatalf("header calls wrote %d tool call log lines, want %d", len(lines), len(modes)*len(tools))
 	}
+	names := toolNames(tools)
 	seen := make(map[string]int, len(lines))
 	for _, line := range lines {
-		if tool, ok := trainToolByLogName[line.Tool]; ok {
-			seen[tool]++
+		if !names[line.Tool] {
+			t.Fatalf("header call logged tool %q, want an invoked MCP tool name", line.Tool)
+		}
+		seen[line.Tool]++
+		if isTrainTool(line.Tool) {
 			_, _, wantCode := trainInvalidRequestContract()
 			requireToolLog(t, line, toolCallRecord{
 				Session: "not registered", Project: "", Tool: line.Tool,
@@ -237,7 +226,6 @@ func checkSessionHeaderRejections(t *testing.T, h *testkit.Harness, tools []*mcp
 			})
 			continue
 		}
-		seen[line.Tool]++
 		requireToolLog(t, line, toolCallRecord{
 			Session: "not registered", Project: "", Tool: line.Tool,
 			Status: 401, Code: "no-session-key",
@@ -447,10 +435,17 @@ func checkUnregisteredSession(t *testing.T, h *testkit.Harness, tools []*mcp.Too
 	if len(lines) != len(checkedTools) {
 		t.Fatalf("unregistered session wrote %d tool call log lines, want %d", len(lines), len(checkedTools))
 	}
+	checked := make(map[string]bool, len(checkedTools))
+	for _, name := range checkedTools {
+		checked[name] = true
+	}
 	seen := make(map[string]int, len(lines))
 	for _, line := range lines {
-		if tool, ok := trainToolByLogName[line.Tool]; ok {
-			seen[tool]++
+		if !checked[line.Tool] {
+			t.Fatalf("unregistered session logged tool %q, want an invoked MCP tool name", line.Tool)
+		}
+		seen[line.Tool]++
+		if isTrainTool(line.Tool) {
 			_, _, wantCode := trainInvalidRequestContract()
 			requireToolLog(t, line, toolCallRecord{
 				Session: "not registered", Project: "", Tool: line.Tool,
@@ -458,10 +453,6 @@ func checkUnregisteredSession(t *testing.T, h *testkit.Harness, tools []*mcp.Too
 			})
 			continue
 		}
-		if line.Tool == "session.register" || line.Tool == "session.rename" {
-			t.Fatalf("unregistered session log contains excluded tool %q", line.Tool)
-		}
-		seen[line.Tool]++
 		requireToolLog(t, line, toolCallRecord{
 			Session: "not registered", Project: "", Tool: line.Tool,
 			Status: 401, Code: "not-registered",
