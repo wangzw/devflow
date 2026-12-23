@@ -88,7 +88,7 @@ func (s *changesService) handleChanges(ctx context.Context, in ChangesRequest, _
 		return nil, errInternal(errors.New("observe: train reader is unavailable"))
 	}
 	target := decodeTargetPath(in.Target)
-	status, err := s.train.Status(ctx, in.Project, target)
+	_, latestCursor, err := s.train.StatusWithCursor(ctx, in.Project, target)
 	if err != nil {
 		if callerCanceled(ctx, err) {
 			return canceledChangesReply(canceledCursor(in)), nil
@@ -96,7 +96,7 @@ func (s *changesService) handleChanges(ctx context.Context, in ChangesRequest, _
 		s.logReadFailed(in.Project, target, err)
 		return nil, mapReaderError(ctx, err, mapReadError)
 	}
-	baseCursor, cursorProvided, cursorErr := parseCursor(in.Cursor, status.Cursor)
+	baseCursor, cursorProvided, cursorErr := parseCursor(in.Cursor, latestCursor)
 	if cursorErr != nil {
 		return nil, cursorErr
 	}
@@ -107,12 +107,12 @@ func (s *changesService) handleChanges(ctx context.Context, in ChangesRequest, _
 	if !cursorProvided {
 		page := ChangePage{
 			Schema:          observeChangesSchema,
-			Cursor:          Cursor(status.Cursor),
-			NextCursor:      Cursor(status.Cursor),
+			Cursor:          Cursor(latestCursor),
+			NextCursor:      Cursor(latestCursor),
 			SupportedSchema: observeEventSchema,
 			Events:          []Change{},
 		}
-		return withObserveCursor(speedhttp.JSONReply(http.StatusOK, page), status.Cursor), nil
+		return withObserveCursor(speedhttp.JSONReply(http.StatusOK, page), latestCursor), nil
 	}
 
 	downstreamCtx := ctx
@@ -124,11 +124,11 @@ func (s *changesService) handleChanges(ctx context.Context, in ChangesRequest, _
 	if wait > 0 {
 		started = s.currentTime()
 	}
-	trainPage, err := s.train.Events(downstreamCtx, in.Project, train.EventsRequest{
+	trainPage, err := s.train.ReadEvents(downstreamCtx, in.Project, train.EventsQuery{
 		Target: target,
-		Since:  strconv.FormatInt(baseCursor, 10),
-		Wait:   strconv.Itoa(wait),
-		Limit:  strconv.Itoa(s.pageSize),
+		Since:  &baseCursor,
+		Wait:   time.Duration(wait) * time.Second,
+		Limit:  s.pageSize,
 	})
 	if wait > 0 {
 		if waited := s.currentTime().Sub(started); waited > 0 {
@@ -214,7 +214,7 @@ type incompatibleEvent struct {
 	eventType string
 }
 
-func projectEvents(_ context.Context, target string, baseCursor int64, pageSize int, trainPage train.EventsResponse) (ChangePage, []string, *incompatibleEvent, error) {
+func projectEvents(_ context.Context, target string, baseCursor int64, pageSize int, trainPage train.EventsPage) (ChangePage, []string, *incompatibleEvent, error) {
 	rows := make([]changesRawEvent, 0, len(trainPage.Events))
 	for index, event := range trainPage.Events {
 		raw, err := json.Marshal(event)
@@ -447,9 +447,9 @@ func eventSegmentID(fields map[string]any) (*int64, *apperr.Error) {
 func isKnownEventType(eventType string) bool {
 	switch eventType {
 	case "segment_accepted", "segment_retry_requested", "run_started", "run_finished",
-		"segment_failed", "segment_passed", "segment_voided", "segment_landed",
+		"segment_failed", "segment_passed", "segment_voided", "segment_blocked", "segment_landed",
 		"target_breakage_opened", "target_breakage_closed", "target_paused",
-		"target_resumed", "target_changed_externally", "target_missing":
+		"target_resumed", "target_changed_externally", "target_missing", "target_capacity_available":
 		return true
 	default:
 		return false

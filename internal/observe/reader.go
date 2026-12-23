@@ -19,19 +19,19 @@ import (
 
 // trainReader reads one project's train state by project name.
 type trainReader interface {
-	Status(ctx context.Context, project, target string) (train.StatusResponse, error)
+	StatusWithCursor(ctx context.Context, project, target string) (train.StatusResponse, int64, error)
 	Config(ctx context.Context, project string) (train.ConfigResponse, error)
 	Report(ctx context.Context, project string, in train.ReportRequest) (train.ReportResponse, error)
 	ReportWithAggregate(ctx context.Context, project string, in train.ReportRequest) (train.ReportResponse, train.ReportAggregate, error)
-	Events(ctx context.Context, project string, in train.EventsRequest) (train.EventsResponse, error)
+	ReadEvents(ctx context.Context, project string, q train.EventsQuery) (train.EventsPage, error)
 }
 
 type trainServiceOps interface {
-	Status(ctx context.Context, in train.StatusRequest) (train.StatusResponse, error)
+	StatusWithCursor(ctx context.Context, in train.StatusRequest) (train.StatusResponse, int64, error)
 	Config(ctx context.Context) (train.ConfigResponse, error)
 	Report(ctx context.Context, in train.ReportRequest) (train.ReportResponse, error)
 	ReportWithAggregate(ctx context.Context, in train.ReportRequest) (train.ReportResponse, train.ReportAggregate, error)
-	Events(ctx context.Context, in train.EventsRequest) (train.EventsResponse, error)
+	ReadEvents(ctx context.Context, q train.EventsQuery) (train.EventsPage, error)
 }
 
 type managerTrainReader struct {
@@ -71,16 +71,16 @@ func (r *managerTrainReader) resolve(ctx context.Context, project string) (train
 	return ops, nil
 }
 
-func (r *managerTrainReader) Status(ctx context.Context, project, target string) (train.StatusResponse, error) {
+func (r *managerTrainReader) StatusWithCursor(ctx context.Context, project, target string) (train.StatusResponse, int64, error) {
 	ops, mapErr := r.resolve(ctx, project)
 	if mapErr != nil {
-		return train.StatusResponse{}, mapErr
+		return train.StatusResponse{}, 0, mapErr
 	}
-	out, err := ops.Status(ctx, train.StatusRequest{Target: target})
+	out, cursor, err := ops.StatusWithCursor(ctx, train.StatusRequest{Target: target})
 	if err != nil {
-		return train.StatusResponse{}, mapCallError(ctx, err, mapReadError)
+		return train.StatusResponse{}, 0, mapCallError(ctx, err, mapReadError)
 	}
-	return out, nil
+	return out, cursor, nil
 }
 
 func (r *managerTrainReader) Config(ctx context.Context, project string) (train.ConfigResponse, error) {
@@ -121,15 +121,14 @@ func (r *managerTrainReader) ReportWithAggregate(ctx context.Context, project st
 	return out, aggregate, nil
 }
 
-func (r *managerTrainReader) Events(ctx context.Context, project string, in train.EventsRequest) (train.EventsResponse, error) {
+func (r *managerTrainReader) ReadEvents(ctx context.Context, project string, q train.EventsQuery) (train.EventsPage, error) {
 	ops, mapErr := r.resolve(ctx, project)
 	if mapErr != nil {
-		return train.EventsResponse{}, mapErr
+		return train.EventsPage{}, mapErr
 	}
-	in.Project = ""
-	out, err := ops.Events(ctx, in)
+	out, err := ops.ReadEvents(ctx, q)
 	if err != nil {
-		return train.EventsResponse{}, mapCallError(ctx, err, mapReadError)
+		return train.EventsPage{}, mapCallError(ctx, err, mapReadError)
 	}
 	return out, nil
 }

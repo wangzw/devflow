@@ -386,7 +386,7 @@ func TestObserveEventsPreserveCursorExpiredAndTimeout(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ops := &fakeTrainServiceOps{eventsErr: tc.err}
 			reader := newTestTrainReader(&fakeManagerService{}, ops)
-			_, err := reader.Events(context.Background(), "acme/app", train.EventsRequest{Target: "main"})
+			_, err := reader.ReadEvents(context.Background(), "acme/app", train.EventsQuery{Target: "main"})
 			var appErr *apperr.Error
 			if !errors.As(err, &appErr) || appErr == nil {
 				t.Fatalf("error = %T %v, want *apperr.Error", err, err)

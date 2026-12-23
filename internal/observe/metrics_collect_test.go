@@ -43,9 +43,11 @@ type collectTestTrainReader struct {
 
 	configFn              func(context.Context, string) (train.ConfigResponse, error)
 	statusFn              func(context.Context, string, string) (train.StatusResponse, error)
+	statusCursor          int64
+	statusCursorFn        func(context.Context, string, string) int64
 	reportFn              func(context.Context, string, train.ReportRequest) (train.ReportResponse, error)
 	reportWithAggregateFn func(context.Context, string, train.ReportRequest) (train.ReportResponse, train.ReportAggregate, error)
-	eventsFn              func(context.Context, string, train.EventsRequest) (train.EventsResponse, error)
+	eventsFn              func(context.Context, string, train.EventsQuery) (train.EventsPage, error)
 
 	configCalls []collectTestConfigCall
 	statusCalls []collectTestStatusCall
@@ -64,15 +66,27 @@ func (f *collectTestTrainReader) Config(ctx context.Context, project string) (tr
 	return fn(ctx, project)
 }
 
-func (f *collectTestTrainReader) Status(ctx context.Context, project, target string) (train.StatusResponse, error) {
+func (f *collectTestTrainReader) StatusWithCursor(ctx context.Context, project, target string) (train.StatusResponse, int64, error) {
 	f.mu.Lock()
 	f.statusCalls = append(f.statusCalls, collectTestStatusCall{project: project, target: target})
 	fn := f.statusFn
+	cursorFn := f.statusCursorFn
+	cursor := f.statusCursor
 	f.mu.Unlock()
+	var status train.StatusResponse
 	if fn == nil {
-		return train.StatusResponse{Target: target}, nil
+		status = train.StatusResponse{Target: target}
+	} else {
+		var err error
+		status, err = fn(ctx, project, target)
+		if err != nil {
+			return train.StatusResponse{}, 0, err
+		}
 	}
-	return fn(ctx, project, target)
+	if cursorFn != nil {
+		cursor = cursorFn(ctx, project, target)
+	}
+	return status, cursor, nil
 }
 
 func (f *collectTestTrainReader) Report(ctx context.Context, project string, in train.ReportRequest) (train.ReportResponse, error) {
@@ -131,15 +145,15 @@ func collectTestReportAggregate(report train.ReportResponse) train.ReportAggrega
 	return aggregate
 }
 
-func (f *collectTestTrainReader) Events(ctx context.Context, project string, in train.EventsRequest) (train.EventsResponse, error) {
+func (f *collectTestTrainReader) ReadEvents(ctx context.Context, project string, q train.EventsQuery) (train.EventsPage, error) {
 	f.mu.Lock()
 	f.eventsCalls++
 	fn := f.eventsFn
 	f.mu.Unlock()
 	if fn == nil {
-		return train.EventsResponse{}, errors.New("unexpected events call")
+		return train.EventsPage{}, errors.New("unexpected events call")
 	}
-	return fn(ctx, project, in)
+	return fn(ctx, project, q)
 }
 
 func (f *collectTestTrainReader) configSnapshot() []collectTestConfigCall {

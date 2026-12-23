@@ -421,7 +421,6 @@ func TestObserveTrainsFullFleetView(t *testing.T) {
 					Target:     target,
 					TargetHead: "alpha-head",
 					NextBase:   "alpha-base",
-					Cursor:     7,
 					ObservedAt: observed,
 				}, nil
 			case "main":
@@ -429,7 +428,6 @@ func TestObserveTrainsFullFleetView(t *testing.T) {
 					Target:     target,
 					TargetHead: "main-head",
 					NextBase:   "main-base",
-					Cursor:     42,
 					ObservedAt: observed,
 					Segments: []train.SegmentStatus{
 						{SegmentID: 1, State: "passed", BlockedBy: "none"},
@@ -444,7 +442,6 @@ func TestObserveTrainsFullFleetView(t *testing.T) {
 					Target:     target,
 					TargetHead: "side-head",
 					NextBase:   "side-base",
-					Cursor:     9,
 					ObservedAt: observed,
 					Segments: []train.SegmentStatus{
 						{SegmentID: 4, State: "failed", BlockedBy: "failure_pending"},
@@ -455,6 +452,18 @@ func TestObserveTrainsFullFleetView(t *testing.T) {
 			default:
 				t.Errorf("unexpected Status target %q", target)
 				return train.StatusResponse{}, nil
+			}
+		},
+		statusCursorFn: func(_ context.Context, _, target string) int64 {
+			switch target {
+			case "alpha":
+				return 7
+			case "main":
+				return 42
+			case "side":
+				return 9
+			default:
+				return 0
 			}
 		},
 	}
@@ -556,12 +565,22 @@ func TestObserveTrainsFullFleetView(t *testing.T) {
 				}
 				switch project {
 				case "acme/one":
-					return train.StatusResponse{Target: target, Cursor: 11, TargetHead: "one-head", ObservedAt: observed}, nil
+					return train.StatusResponse{Target: target, TargetHead: "one-head", ObservedAt: observed}, nil
 				case "acme/two":
-					return train.StatusResponse{Target: target, Cursor: 22, TargetHead: "two-head", ObservedAt: observed}, nil
+					return train.StatusResponse{Target: target, TargetHead: "two-head", ObservedAt: observed}, nil
 				default:
 					t.Errorf("Status project = %q, want acme/one or acme/two", project)
 					return train.StatusResponse{}, nil
+				}
+			},
+			statusCursorFn: func(_ context.Context, project, _ string) int64 {
+				switch project {
+				case "acme/one":
+					return 11
+				case "acme/two":
+					return 22
+				default:
+					return 0
 				}
 			},
 		}
@@ -603,7 +622,6 @@ func TestObserveTrainsPartialFailureUnknownEntry(t *testing.T) {
 					Target:     target,
 					TargetHead: "main-head",
 					NextBase:   "main-base",
-					Cursor:     17,
 					ObservedAt: observed,
 					Segments:   []train.SegmentStatus{{SegmentID: 1, State: "passed", BlockedBy: "none"}},
 				}, nil
@@ -618,6 +636,7 @@ func TestObserveTrainsPartialFailureUnknownEntry(t *testing.T) {
 				return train.StatusResponse{}, nil
 			}
 		},
+		statusCursor: 17,
 	}
 	var logBuf bytes.Buffer
 	handlers := observeHandlersTestNewHandlers(reader, now)
@@ -758,10 +777,11 @@ func TestObserveTrainsAllFailedAndConfigErrors(t *testing.T) {
 			},
 			statusFn: func(_ context.Context, _ string, target string) (train.StatusResponse, error) {
 				if target == "main" {
-					return train.StatusResponse{Target: target, Cursor: 4, ObservedAt: now}, nil
+					return train.StatusResponse{Target: target, ObservedAt: now}, nil
 				}
 				return train.StatusResponse{}, apperr.New(apperr.Stopping, "train is stopping")
 			},
+			statusCursor: 4,
 		}
 		engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
 		recorder := observeHandlersTestDo(engine, observeTrainsPath, projectQuery, nil)
@@ -886,8 +906,9 @@ func TestObserveTrainsRequiresExplicitProjectAndAccept(t *testing.T) {
 				}, nil
 			},
 			statusFn: func(_ context.Context, _ string, target string) (train.StatusResponse, error) {
-				return train.StatusResponse{Target: target, Cursor: 3, ObservedAt: now}, nil
+				return train.StatusResponse{Target: target, ObservedAt: now}, nil
 			},
+			statusCursor: 3,
 		}
 	}
 
@@ -973,7 +994,6 @@ func TestObserveTrainFullViewAndETag(t *testing.T) {
 			Target:     "feature/foo",
 			TargetHead: head,
 			NextBase:   "basesha",
-			Cursor:     42,
 			ObservedAt: observedAt,
 			Segments: []train.SegmentStatus{
 				{
@@ -1042,6 +1062,7 @@ func TestObserveTrainFullViewAndETag(t *testing.T) {
 			}
 			return statusFor(), nil
 		},
+		statusCursor: 42,
 	}
 	handlers := observeHandlersTestNewHandlers(reader, now)
 	handlers.now = func() time.Time { return current }
@@ -1065,7 +1086,7 @@ func TestObserveTrainFullViewAndETag(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &view); err != nil {
 		t.Fatalf("decode TrainView: %v; body=%s", err, recorder.Body.String())
 	}
-	want := projectTrainView(statusFor(), now)
+	want := projectTrainView(statusFor(), 42, now)
 	if !reflect.DeepEqual(view, want) {
 		t.Errorf("TrainView = %+v, want %+v", view, want)
 	}
@@ -1162,7 +1183,6 @@ func TestObserveTrainIfNoneMatch304AndHeaders(t *testing.T) {
 			}
 			return train.StatusResponse{
 				Target:     target,
-				Cursor:     42,
 				ObservedAt: observedAt,
 				TargetHead: head,
 				NextBase:   "basesha",
@@ -1174,6 +1194,7 @@ func TestObserveTrainIfNoneMatch304AndHeaders(t *testing.T) {
 				}},
 			}, nil
 		},
+		statusCursor: 42,
 	}
 	engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
 	path := "/api/v1/observe/trains/main"
@@ -1278,8 +1299,9 @@ func TestObserveTrainTargetDecodeAndErrors(t *testing.T) {
 	t.Run("target_tilde_decoded", func(t *testing.T) {
 		reader := &collectTestTrainReader{
 			statusFn: func(_ context.Context, project, target string) (train.StatusResponse, error) {
-				return train.StatusResponse{Target: target, Cursor: 3, ObservedAt: observedAt}, nil
+				return train.StatusResponse{Target: target, ObservedAt: observedAt}, nil
 			},
+			statusCursor: 3,
 		}
 		engine := observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now))
 		rec := observeHandlersTestDo(engine, "/api/v1/observe/trains/feature~foo", projectQuery, nil)
@@ -1670,12 +1692,12 @@ func TestObserveRoutesAcceptNegotiationAndHeaders(t *testing.T) {
 				}
 				return train.StatusResponse{
 					Target:     target,
-					Cursor:     5,
 					ObservedAt: observedAt,
 					TargetHead: "head",
 					NextBase:   "base",
 				}, nil
 			},
+			statusCursor: 5,
 		}
 		return observeHandlersTestEngine(observeHandlersTestNewHandlers(reader, now)), reader
 	}

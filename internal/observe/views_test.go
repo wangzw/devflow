@@ -125,10 +125,9 @@ func TestProjectTrainViewMapping(t *testing.T) {
 		},
 		Paused:     train.PausedStatus{Paused: true, Since: pausedSince, Reason: "maintenance"},
 		ObservedAt: observed,
-		Cursor:     1842,
 	}
 
-	view := projectTrainView(status, now)
+	view := projectTrainView(status, 1842, now)
 
 	if view.Schema != trainViewSchema {
 		t.Errorf("Schema = %q, want %q", view.Schema, trainViewSchema)
@@ -269,9 +268,8 @@ func TestProjectTrainViewEmptyCollections(t *testing.T) {
 	observed := time.Date(2026, 12, 14, 9, 40, 5, 0, time.UTC)
 	view := projectTrainView(train.StatusResponse{
 		Target:     "empty",
-		Cursor:     3,
 		ObservedAt: observed,
-	}, now)
+	}, 3, now)
 	if view.Phase != "idle" {
 		t.Errorf("Phase = %q, want idle", view.Phase)
 	}
@@ -340,7 +338,7 @@ func TestSegmentPhaseMapping(t *testing.T) {
 					AcceptedAt: now,
 				}},
 			}
-			view := projectTrainView(status, now)
+			view := projectTrainView(status, 0, now)
 			if len(view.Segments) != 1 {
 				t.Fatalf("len(Segments) = %d, want 1", len(view.Segments))
 			}
@@ -425,7 +423,7 @@ func TestTargetPhasePriority(t *testing.T) {
 			if got := targetPhase(tc.status); got != tc.want {
 				t.Errorf("targetPhase = %q, want %q", got, tc.want)
 			}
-			view := projectTrainView(tc.status, now)
+			view := projectTrainView(tc.status, 0, now)
 			if view.Phase != tc.want {
 				t.Errorf("Phase = %q, want %q", view.Phase, tc.want)
 			}
@@ -624,7 +622,6 @@ func TestFleetEntryFromStatus(t *testing.T) {
 		Target:     "integ/release-1",
 		TargetHead: "head-integ",
 		NextBase:   "base-integ",
-		Cursor:     30,
 		ObservedAt: now,
 		Segments: []train.SegmentStatus{
 			{State: "passed"},
@@ -633,7 +630,7 @@ func TestFleetEntryFromStatus(t *testing.T) {
 			{State: "failed"},
 		},
 	}
-	entry := fleetEntryFromStatus(target, status)
+	entry := fleetEntryFromStatus(target, status, 30)
 	want := FleetEntry{
 		Target:         "integ/release-1",
 		Source:         "configured",
@@ -652,7 +649,7 @@ func TestFleetEntryFromStatus(t *testing.T) {
 	}
 
 	implicit := train.TargetConfig{Name: "side", Source: "implicit"}
-	idle := fleetEntryFromStatus(implicit, train.StatusResponse{Target: "side", Cursor: 7, ObservedAt: now})
+	idle := fleetEntryFromStatus(implicit, train.StatusResponse{Target: "side", ObservedAt: now}, 7)
 	if idle.Target != "side" || idle.Source != "implicit" || idle.Phase != "idle" ||
 		idle.OpenSegments != 0 || idle.FailedSegments != 0 || idle.Broken || idle.Paused || idle.Cursor != 7 {
 		t.Errorf("idle fleet entry = %+v", idle)
@@ -660,14 +657,14 @@ func TestFleetEntryFromStatus(t *testing.T) {
 
 	pausedStatus := status
 	pausedStatus.Paused = train.PausedStatus{Paused: true, Since: now, Reason: "maintenance"}
-	paused := fleetEntryFromStatus(target, pausedStatus)
+	paused := fleetEntryFromStatus(target, pausedStatus, 30)
 	if paused.Phase != "paused" || !paused.Paused || paused.FailedSegments != 2 {
 		t.Errorf("paused fleet entry = %+v", paused)
 	}
 
 	brokenStatus := status
 	brokenStatus.Broken = &train.BreakageStatus{Since: now}
-	broken := fleetEntryFromStatus(target, brokenStatus)
+	broken := fleetEntryFromStatus(target, brokenStatus, 30)
 	if broken.Phase != "broken" || !broken.Broken || broken.Paused {
 		t.Errorf("broken fleet entry = %+v", broken)
 	}
@@ -686,7 +683,7 @@ func TestFleetEntryFromStatus(t *testing.T) {
 		t.Errorf("unknown observed_at = %v, want zero time", document["observed_at"])
 	}
 
-	emptyView := projectTrainView(train.StatusResponse{Target: "side", Cursor: 7, ObservedAt: now}, now)
+	emptyView := projectTrainView(train.StatusResponse{Target: "side", ObservedAt: now}, 7, now)
 	if emptyView.Phase != "idle" || emptyView.Target != "side" || emptyView.Cursor != 7 {
 		t.Errorf("empty train view = %+v", emptyView)
 	}

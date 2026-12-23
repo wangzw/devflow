@@ -325,7 +325,7 @@ func (s *viewsService) handleTrains(ctx context.Context, in TrainsRequest, _ *sp
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, mapReaderError(ctx, ctxErr, mapReadError)
 		}
-		status, statusErr := s.train.Status(ctx, in.Project, target.Name)
+		status, cursor, statusErr := s.train.StatusWithCursor(ctx, in.Project, target.Name)
 		if statusErr != nil {
 			s.logReadFailed("observe.trains", in.Project, target.Name, statusErr)
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -341,7 +341,7 @@ func (s *viewsService) handleTrains(ctx context.Context, in TrainsRequest, _ *sp
 			continue
 		}
 		succeeded++
-		entries = append(entries, fleetEntryFromStatus(target, status))
+		entries = append(entries, fleetEntryFromStatus(target, status, cursor))
 	}
 	if len(targets) > 0 && succeeded == 0 {
 		if stopping == len(targets) {
@@ -366,12 +366,12 @@ func (s *viewsService) handleTrain(ctx context.Context, in TrainRequest, _ *spee
 		return nil, errInternal(errors.New("observe: train reader is unavailable"))
 	}
 	target := decodeTargetPath(in.Target)
-	status, err := s.train.Status(ctx, in.Project, target)
+	status, cursor, err := s.train.StatusWithCursor(ctx, in.Project, target)
 	if err != nil {
 		s.logReadFailed("observe.train", in.Project, target, err)
 		return nil, mapReaderError(ctx, err, mapReadError)
 	}
-	view := projectTrainView(status, s.currentTime())
+	view := projectTrainView(status, cursor, s.currentTime())
 	etag := trainViewETag(view)
 	if etagMatches(in.IfNoneMatch, etag) {
 		reply := speedhttp.EmptyReply(http.StatusNotModified)

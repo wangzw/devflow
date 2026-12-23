@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	speeddb "github.com/vislake/speed/pkg/db"
 	"github.com/vislake/speed/pkg/db/sqlite"
@@ -44,13 +45,14 @@ type fakeTrainServiceOps struct {
 	statusCalls []train.StatusRequest
 	configCalls int
 	reportCalls []train.ReportRequest
-	eventsCalls []train.EventsRequest
+	eventsCalls []train.EventsQuery
 
 	statusResp      train.StatusResponse
+	statusCursor    int64
 	configResp      train.ConfigResponse
 	reportResp      train.ReportResponse
 	reportAggregate train.ReportAggregate
-	eventsResp      train.EventsResponse
+	eventsResp      train.EventsPage
 
 	statusErr error
 	configErr error
@@ -58,9 +60,9 @@ type fakeTrainServiceOps struct {
 	eventsErr error
 }
 
-func (f *fakeTrainServiceOps) Status(_ context.Context, in train.StatusRequest) (train.StatusResponse, error) {
+func (f *fakeTrainServiceOps) StatusWithCursor(_ context.Context, in train.StatusRequest) (train.StatusResponse, int64, error) {
 	f.statusCalls = append(f.statusCalls, in)
-	return f.statusResp, f.statusErr
+	return f.statusResp, f.statusCursor, f.statusErr
 }
 
 func (f *fakeTrainServiceOps) Config(context.Context) (train.ConfigResponse, error) {
@@ -78,8 +80,8 @@ func (f *fakeTrainServiceOps) ReportWithAggregate(_ context.Context, in train.Re
 	return f.reportResp, f.reportAggregate, f.reportErr
 }
 
-func (f *fakeTrainServiceOps) Events(_ context.Context, in train.EventsRequest) (train.EventsResponse, error) {
-	f.eventsCalls = append(f.eventsCalls, in)
+func (f *fakeTrainServiceOps) ReadEvents(_ context.Context, q train.EventsQuery) (train.EventsPage, error) {
+	f.eventsCalls = append(f.eventsCalls, q)
 	return f.eventsResp, f.eventsErr
 }
 
@@ -103,18 +105,19 @@ func TestManagerTrainReaderResolvesProjectAndClearsRequestProject(t *testing.T) 
 		},
 	}
 	ops := &fakeTrainServiceOps{
-		statusResp:      train.StatusResponse{Target: "main", Cursor: 11},
+		statusResp:      train.StatusResponse{Target: "main"},
+		statusCursor:    11,
 		configResp:      train.ConfigResponse{Targets: []train.TargetConfig{{Name: "main", Source: "configured"}}},
 		reportResp:      train.ReportResponse{Target: "main"},
 		reportAggregate: train.ReportAggregate{LandedDurations: []int64{12}, VoidedByReason: map[string]int{"cancelled": 1}},
-		eventsResp:      train.EventsResponse{NextCursor: 12},
+		eventsResp:      train.EventsPage{NextCursor: 12},
 	}
 	reader := newTestTrainReader(manager, ops)
 
 	ctx := context.Background()
-	status, err := reader.Status(ctx, "acme/app", "main")
-	if err != nil || status.Cursor != 11 {
-		t.Fatalf("Status = (%+v, %v), want cursor 11", status, err)
+	status, cursor, err := reader.StatusWithCursor(ctx, "acme/app", "main")
+	if err != nil || status.Target != "main" || cursor != 11 {
+		t.Fatalf("StatusWithCursor = (%+v, %d, %v), want cursor 11", status, cursor, err)
 	}
 	cfg, err := reader.Config(ctx, "acme/app")
 	if err != nil || len(cfg.Targets) != 1 || cfg.Targets[0].Name != "main" {
@@ -132,11 +135,13 @@ func TestManagerTrainReaderResolvesProjectAndClearsRequestProject(t *testing.T) 
 	if err != nil || aggregateReport.Target != "main" || len(aggregate.LandedDurations) != 1 || aggregate.VoidedByReason["cancelled"] != 1 {
 		t.Fatalf("ReportWithAggregate = (%+v, %+v, %v)", aggregateReport, aggregate, err)
 	}
-	events, err := reader.Events(ctx, "acme/app", train.EventsRequest{
-		Target: "main", Since: "1", Wait: "2", Limit: "10", Until: "20", Project: "leaked/project",
+	since := int64(1)
+	until := int64(20)
+	events, err := reader.ReadEvents(ctx, "acme/app", train.EventsQuery{
+		Target: "main", Since: &since, Wait: 2 * time.Second, Limit: 10, Until: &until,
 	})
 	if err != nil || events.NextCursor != 12 {
-		t.Fatalf("Events = (%+v, %v)", events, err)
+		t.Fatalf("ReadEvents = (%+v, %v)", events, err)
 	}
 
 	if len(manager.resolveCalls) != 5 {
@@ -165,12 +170,13 @@ func TestManagerTrainReaderResolvesProjectAndClearsRequestProject(t *testing.T) 
 		}
 	}
 	if len(ops.eventsCalls) != 1 {
-		t.Fatalf("Events calls = %+v, want 1", ops.eventsCalls)
+		t.Fatalf("ReadEvents calls = %+v, want 1", ops.eventsCalls)
 	}
 	eventsCall := ops.eventsCalls[0]
-	if eventsCall.Target != "main" || eventsCall.Since != "1" || eventsCall.Wait != "2" ||
-		eventsCall.Limit != "10" || eventsCall.Until != "20" || eventsCall.Project != "" {
-		t.Errorf("Events request = %+v, want fields preserved and project cleared", eventsCall)
+	if eventsCall.Target != "main" || eventsCall.Since == nil || *eventsCall.Since != 1 ||
+		eventsCall.Wait != 2*time.Second || eventsCall.Limit != 10 ||
+		eventsCall.Until == nil || *eventsCall.Until != 20 {
+		t.Errorf("ReadEvents query = %+v, want fields preserved", eventsCall)
 	}
 }
 
@@ -271,7 +277,7 @@ func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
 		{
 			name: "status legacy not found",
 			call: func(r *managerTrainReader) error {
-				_, err := r.Status(context.Background(), "acme/app", "main")
+				_, _, err := r.StatusWithCursor(context.Background(), "acme/app", "main")
 				return err
 			},
 			ops: &fakeTrainServiceOps{statusErr: legacyProblemStub{
@@ -319,7 +325,7 @@ func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
 		{
 			name: "events stopping",
 			call: func(r *managerTrainReader) error {
-				_, err := r.Events(context.Background(), "acme/app", train.EventsRequest{Target: "main"})
+				_, err := r.ReadEvents(context.Background(), "acme/app", train.EventsQuery{Target: "main"})
 				return err
 			},
 			ops: &fakeTrainServiceOps{eventsErr: legacyProblemStub{
@@ -331,7 +337,7 @@ func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
 		{
 			name: "apperr preserved",
 			call: func(r *managerTrainReader) error {
-				_, err := r.Status(context.Background(), "acme/app", "main")
+				_, _, err := r.StatusWithCursor(context.Background(), "acme/app", "main")
 				return err
 			},
 			ops:      &fakeTrainServiceOps{statusErr: apperr.New(apperr.NotFound, "target not found")},
@@ -340,7 +346,7 @@ func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
 		{
 			name: "plain error redacted",
 			call: func(r *managerTrainReader) error {
-				_, err := r.Status(context.Background(), "acme/app", "main")
+				_, _, err := r.StatusWithCursor(context.Background(), "acme/app", "main")
 				return err
 			},
 			ops:      &fakeTrainServiceOps{statusErr: errors.New("upstream token=secret failed")},
@@ -394,7 +400,7 @@ func TestManagerTrainReaderMapsDownstreamErrorsToAppErr(t *testing.T) {
 		cancel()
 		ops := &fakeTrainServiceOps{statusErr: legacyProblemStub{status: 500, detail: "internal server error"}}
 		reader := newTestTrainReader(&fakeManagerService{}, ops)
-		_, err := reader.Status(ctx, "acme/app", "main")
+		_, _, err := reader.StatusWithCursor(ctx, "acme/app", "main")
 		var appErr *apperr.Error
 		if !errors.As(err, &appErr) || appErr == nil {
 			t.Fatalf("error = %T %v, want *apperr.Error", err, err)
