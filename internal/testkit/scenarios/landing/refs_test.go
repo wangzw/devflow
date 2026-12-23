@@ -331,8 +331,8 @@ func TestLandingForceWithLeaseRejected(t *testing.T) {
 func assertApprovedUnitOverdue(t *testing.T, anomalies []scene.Anomaly, item string) {
 	t.Helper()
 	want := map[string]string{
-		"engineer-1":  "limit 10 minutes",
-		"architect-a": "limit 20 minutes",
+		"engineer-1":  "limit 5 minutes",
+		"architect-a": "limit 10 minutes",
 	}
 	seen := make(map[string]bool, len(want))
 	for _, anomaly := range anomalies {
