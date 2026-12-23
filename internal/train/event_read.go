@@ -13,7 +13,13 @@ import (
 	"github.com/wangzw/devflow/internal/metrics"
 )
 
-const eventsMaxWait = time.Duration(eventsMaxWaitSeconds) * time.Second
+const (
+	eventsDefaultLimit   = 200
+	eventsMaxLimit       = 1000
+	eventsMaxWaitSeconds = 30
+	eventsPageBudget     = 512 * 1024
+	eventsMaxWait        = time.Duration(eventsMaxWaitSeconds) * time.Second
+)
 
 type eventsReadParams struct {
 	since         int64
@@ -42,16 +48,9 @@ func (s *Service) ReadEvents(ctx context.Context, q EventsQuery) (EventsPage, er
 	// the read and the wait.
 	signal := actor.eventSignal()
 
-	var oldest, latest int64
-	if txErr := dbtx.Read(ctx, s.db, func(tx *gorm.DB) error {
-		var boundsProblem *apperr.Error
-		oldest, latest, boundsProblem = s.eventsBounds(ctx, tx, q.Target)
-		if boundsProblem != nil {
-			return boundsProblem
-		}
-		return nil
-	}); txErr != nil {
-		return EventsPage{}, readProblemFromError(s, ctx, "reading event bounds", txErr)
+	oldest, latest, boundsProblem := s.eventBoundsSnapshot(ctx, q.Target)
+	if boundsProblem != nil {
+		return EventsPage{}, boundsProblem
 	}
 	params, perr := parseReadEventsQuery(q, latest)
 	if perr != nil {
@@ -137,6 +136,20 @@ func (s *Service) ReadEvents(ctx context.Context, q EventsQuery) (EventsPage, er
 	}
 }
 
+func (s *Service) eventBoundsSnapshot(ctx context.Context, target string) (oldest, latest int64, perr *apperr.Error) {
+	if txErr := dbtx.Read(ctx, s.db, func(tx *gorm.DB) error {
+		var boundsProblem *apperr.Error
+		oldest, latest, boundsProblem = s.eventsBounds(ctx, tx, target)
+		if boundsProblem != nil {
+			return boundsProblem
+		}
+		return nil
+	}); txErr != nil {
+		return 0, 0, readProblemFromError(s, ctx, "reading event bounds", txErr)
+	}
+	return oldest, latest, nil
+}
+
 func parseReadEventsQuery(q EventsQuery, latest int64) (eventsReadParams, *apperr.Error) {
 	params := eventsReadParams{wait: q.Wait}
 	if q.Since == nil {
@@ -171,6 +184,65 @@ func readEventsActorStoppedProblem() *apperr.Error {
 	perr := newProblemError(apperr.Stopping, "", errActorStopped.Error(), nil, nil)
 	perr.Cause = errActorStopped
 	return perr
+}
+
+// passThroughProblem returns the *apperr.Error in err when it was created by this service. dbtx wraps transaction failures as untitled internal errors, which stay on the context and storage mapping paths below.
+func passThroughProblem(err error) *apperr.Error {
+	var perr *apperr.Error
+	if errors.As(err, &perr) && perr != nil && (perr.Code != apperr.Internal || perr.Title != "") {
+		return perr
+	}
+	return nil
+}
+
+func eventsInvalidSinceProblem(latest int64) *apperr.Error {
+	return newInvalidRequestProblem("since is outside the cursor range", apperr.Extensions{
+		"latest_cursor": latest,
+	})
+}
+
+func (s *Service) eventsBounds(ctx context.Context, db *gorm.DB, target string) (oldest, latest int64, perr *apperr.Error) {
+	repo := s.repoKey()
+	row, found, err := s.store.targetByKey(db, repo, target)
+	if err != nil {
+		return 0, 0, s.eventsReadProblem(ctx, "loading target", err)
+	}
+	if !found || row.InvalidAt != nil {
+		return 0, 0, newNotFoundProblem("target not found", "target is not registered or is invalid")
+	}
+	oldest, latest, err = s.store.eventBounds(db, repo, target)
+	if err != nil {
+		return 0, 0, s.eventsReadProblem(ctx, "reading event bounds", err)
+	}
+	return oldest, latest, nil
+}
+
+func (s *Service) eventsReadProblem(ctx context.Context, action string, err error) *apperr.Error {
+	if perr := contextProblemFromError(s, ctx, err); perr != nil {
+		return perr
+	}
+	return newStoreProblem(s, action, err)
+}
+
+// pageBudget tracks the serialized bytes of events on one page, charging a
+// separator byte between events while always admitting the first event.
+type pageBudget struct {
+	limit int
+	used  int
+	count int
+}
+
+func (b *pageBudget) tryAppend(size int) bool {
+	cost := size
+	if b.count > 0 {
+		cost++
+		if b.used+cost > b.limit {
+			return false
+		}
+	}
+	b.used += cost
+	b.count++
+	return true
 }
 
 func (s *Service) readEventsPage(ctx context.Context, db *gorm.DB, target string, params eventsReadParams) (EventsPage, *apperr.Error) {
