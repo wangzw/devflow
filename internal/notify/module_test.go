@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/vislake/speed/pkg/config"
@@ -68,15 +70,112 @@ func notificationNumbers(t *testing.T, handle *gorm.DB) []int64 {
 	return out
 }
 
-// TestMigrationCreatesTables checks that the notify migration creates the three
-// tables with their constraints, non-reused numbers, recipient cascade and
-// allowed position streams.
+func openNotifyMigrationsAt(t *testing.T, path string, mod core.Module) (*gorm.DB, func()) {
+	t.Helper()
+	reg := core.New()
+	reg.Register(sqlite.Module())
+	reg.Register(config.Module())
+	reg.Register(mod)
+	declarations := []core.Declaration{{Name: mod.Name, AllResources: true}}
+	reg.Supply(dbtest.ConfigReader(t, dbtx.DSN(path)), config.ModuleName)
+
+	opened := make(chan *gorm.DB, 1)
+	finished := make(chan error, 1)
+	release := make(chan struct{})
+	go func() {
+		finished <- reg.Drive(t.Context(), core.Drive{
+			Depth:         core.StageMigrate,
+			Participants:  []string{sqlite.ModuleName},
+			DeclaringOnly: declarations,
+			Action: func(_ context.Context, r *core.Registry) error {
+				database, err := core.Resolve[db.Database](r)
+				if err != nil {
+					return err
+				}
+				opened <- database.DB()
+				<-release
+				return nil
+			},
+		})
+	}()
+
+	select {
+	case handle := <-opened:
+		var once sync.Once
+		closePool := func() {
+			once.Do(func() {
+				close(release)
+				if err := <-finished; err != nil {
+					t.Errorf("%v", err)
+				}
+			})
+		}
+		t.Cleanup(closePool)
+		return handle, closePool
+	case err := <-finished:
+		t.Fatalf("%v", err)
+		return nil, nil
+	}
+}
+
+func notifyMigrationsThrough(t *testing.T, last string) core.Module {
+	t.Helper()
+	entries, err := fs.ReadDir(migrationFS(), "sqlite")
+	if err != nil {
+		t.Fatalf("reading notify migrations: %v", err)
+	}
+	files := fstest.MapFS{}
+	included := false
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Name() > last {
+			continue
+		}
+		body, readErr := fs.ReadFile(migrationFS(), "sqlite/"+entry.Name())
+		if readErr != nil {
+			t.Fatalf("reading migration %s: %v", entry.Name(), readErr)
+		}
+		files["sqlite/"+entry.Name()] = &fstest.MapFile{Data: body}
+		if entry.Name() == last {
+			included = true
+		}
+	}
+	if !included {
+		t.Fatalf("migration %s not found", last)
+	}
+	return core.Module{
+		Name:      ModuleName,
+		Resources: []any{db.Migrations{FS: files}},
+	}
+}
+
+func appliedNotifyMigrations(t *testing.T, handle *gorm.DB) []string {
+	t.Helper()
+	var rows []struct {
+		File string `gorm:"column:file"`
+	}
+	if err := handle.Raw(`SELECT file FROM db_migrations WHERE module = ? ORDER BY rowid`, ModuleName).Scan(&rows).Error; err != nil {
+		t.Fatalf("reading applied notify migrations: %v", err)
+	}
+	out := make([]string, len(rows))
+	for i, row := range rows {
+		out[i] = row.File
+	}
+	return out
+}
+
+// TestMigrationCreatesTables checks that the notify migrations create the four
+// tables with their constraints, non-reused numbers, recipient cascade, allowed
+// position streams and empty shelved-change table.
 func TestMigrationCreatesTables(t *testing.T) {
 	t.Parallel()
 	handle := dbtest.Open(t, Module(Options{}))
 	db := handle.WithContext(t.Context())
 
-	for _, table := range []string{"notifications", "notification_recipients", "notify_positions"} {
+	if got, want := appliedNotifyMigrations(t, db), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql"}; !slices.Equal(got, want) {
+		t.Errorf("applied notify migrations = %v, want %v", got, want)
+	}
+
+	for _, table := range []string{"notifications", "notification_recipients", "notify_positions", "notify_shelved"} {
 		if !db.Migrator().HasTable(table) {
 			t.Errorf("table %q was not created", table)
 		}
@@ -210,7 +309,7 @@ func TestMigrationCreatesTables(t *testing.T) {
 	for _, row := range []struct {
 		stream string
 		seq    int64
-	}{{"ledger", 10}, {"external", 20}} {
+	}{{"ledger", 10}, {"external", 20}, {"train", 10}} {
 		if err := db.Exec("INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", row.stream, row.seq).Error; err != nil {
 			t.Fatalf("insert position %s: %v", row.stream, err)
 		}
@@ -221,8 +320,143 @@ func TestMigrationCreatesTables(t *testing.T) {
 	if err := db.Raw("SELECT count(*) FROM notify_positions").Scan(&positionCount).Error; err != nil {
 		t.Fatalf("count positions after failures: %v", err)
 	}
-	if positionCount != 2 {
-		t.Errorf("notify_positions count after failed inserts = %d, want 2", positionCount)
+	if positionCount != 3 {
+		t.Errorf("notify_positions count after failed inserts = %d, want 3", positionCount)
+	}
+
+	var shelvedCount int
+	if err := db.Raw("SELECT count(*) FROM notify_shelved").Scan(&shelvedCount).Error; err != nil {
+		t.Fatalf("count shelved changes: %v", err)
+	}
+	if shelvedCount != 0 {
+		t.Errorf("initial notify_shelved count = %d, want 0", shelvedCount)
+	}
+
+	shelved := readColumns(t, db, "notify_shelved")
+	if len(shelved) != 7 {
+		t.Errorf("notify_shelved has %d columns, want 7: %v", len(shelved), shelved)
+	}
+	if got := shelved["stream"].PK; got != 1 {
+		t.Errorf("notify_shelved.stream pk = %d, want 1", got)
+	}
+	if got := shelved["seq"].PK; got != 2 {
+		t.Errorf("notify_shelved.seq pk = %d, want 2", got)
+	}
+	for _, name := range []string{"stream", "seq", "project_id", "attempts", "last_error", "first_failed_at", "last_failed_at"} {
+		col, ok := shelved[name]
+		if !ok {
+			t.Errorf("notify_shelved has no column %q", name)
+			continue
+		}
+		if col.NotNull != 1 {
+			t.Errorf("notify_shelved.%s notnull = %d, want 1", name, col.NotNull)
+		}
+	}
+	for _, table := range []string{"notify_positions", "notify_shelved"} {
+		var foreignKeys []struct {
+			From  string `gorm:"column:from"`
+			Table string `gorm:"column:table"`
+		}
+		if err := db.Raw(`SELECT "from", "table" FROM pragma_foreign_key_list(?)`, table).Scan(&foreignKeys).Error; err != nil {
+			t.Fatalf("read foreign keys of %s: %v", table, err)
+		}
+		if len(foreignKeys) != 0 {
+			t.Errorf("%s foreign keys = %+v, want none", table, foreignKeys)
+		}
+	}
+
+	if err := db.Exec("INSERT INTO notify_shelved (stream, seq, attempts, last_error, first_failed_at, last_failed_at) VALUES (?, ?, ?, ?, ?, ?)",
+		"other", 1, 1, "boom", at, at).Error; err == nil {
+		t.Error("inserting an unknown shelved stream succeeded")
+	}
+	firstFailedAt := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC)
+	lastFailedAt := firstFailedAt.Add(time.Minute)
+	for _, stream := range []string{"ledger", "external", "train"} {
+		if err := db.Exec("INSERT INTO notify_shelved (stream, seq, attempts, last_error, first_failed_at, last_failed_at) VALUES (?, ?, ?, ?, ?, ?)",
+			stream, 7, 2, "boom", firstFailedAt, lastFailedAt).Error; err != nil {
+			t.Fatalf("insert shelved change %s: %v", stream, err)
+		}
+	}
+	if err := db.Exec("INSERT INTO notify_shelved (stream, seq, attempts, last_error, first_failed_at, last_failed_at) VALUES (?, ?, ?, ?, ?, ?)",
+		"ledger", 7, 1, "duplicate", at, at).Error; err == nil {
+		t.Error("inserting a duplicate shelved change succeeded")
+	}
+	if err := db.Raw("SELECT count(*) FROM notify_shelved").Scan(&shelvedCount).Error; err != nil {
+		t.Fatalf("count shelved changes after failures: %v", err)
+	}
+	if shelvedCount != 3 {
+		t.Errorf("notify_shelved count after failed inserts = %d, want 3", shelvedCount)
+	}
+	var stored struct {
+		ProjectID     int64     `gorm:"column:project_id"`
+		Attempts      int64     `gorm:"column:attempts"`
+		LastError     string    `gorm:"column:last_error"`
+		FirstFailedAt time.Time `gorm:"column:first_failed_at"`
+		LastFailedAt  time.Time `gorm:"column:last_failed_at"`
+	}
+	if err := db.Raw(`SELECT project_id, attempts, last_error, first_failed_at, last_failed_at
+		FROM notify_shelved WHERE stream = ? AND seq = ?`, "train", 7).Scan(&stored).Error; err != nil {
+		t.Fatalf("read shelved change: %v", err)
+	}
+	if stored.ProjectID != 0 || stored.Attempts != 2 || stored.LastError != "boom" ||
+		!stored.FirstFailedAt.Equal(firstFailedAt) || !stored.LastFailedAt.Equal(lastFailedAt) {
+		t.Errorf("shelved change = %+v, want project 0, attempts 2, boom, %v, %v", stored, firstFailedAt, lastFailedAt)
+	}
+}
+
+// TestMigrationUpgradeTo0002 checks that upgrading a 0001 database applies 0002,
+// keeps existing positions and accepts train.
+func TestMigrationUpgradeTo0002(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "state.db")
+	old, closeOld := openNotifyMigrationsAt(t, path, notifyMigrationsThrough(t, "0001_notifications.sql"))
+	if got, want := appliedNotifyMigrations(t, old), []string{"0001_notifications.sql"}; !slices.Equal(got, want) {
+		t.Fatalf("pre-upgrade migrations = %v, want %v", got, want)
+	}
+	if old.Migrator().HasTable("notify_shelved") {
+		t.Fatal("notify_shelved exists before 0002 is applied")
+	}
+	for _, row := range []struct {
+		stream string
+		seq    int64
+	}{{"ledger", 10}, {"external", 20}} {
+		if err := old.Exec("INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", row.stream, row.seq).Error; err != nil {
+			t.Fatalf("seed position %s: %v", row.stream, err)
+		}
+	}
+	if err := old.Exec("INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", "train", 30).Error; err == nil {
+		t.Error("inserting a train position before the upgrade succeeded")
+	}
+	closeOld()
+
+	db, _ := openNotifyMigrationsAt(t, path, Module(Options{}))
+	if got, want := appliedNotifyMigrations(t, db), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql"}; !slices.Equal(got, want) {
+		t.Fatalf("upgraded migrations = %v, want %v", got, want)
+	}
+	if !db.Migrator().HasTable("notify_shelved") {
+		t.Fatal("notify_shelved was not created by the upgrade")
+	}
+	type positionRow struct {
+		Stream string `gorm:"column:stream"`
+		Seq    int64  `gorm:"column:seq"`
+	}
+	var rows []positionRow
+	if err := db.Raw("SELECT stream, seq FROM notify_positions ORDER BY stream").Scan(&rows).Error; err != nil {
+		t.Fatalf("read upgraded positions: %v", err)
+	}
+	wantRows := []positionRow{{Stream: "external", Seq: 20}, {Stream: "ledger", Seq: 10}}
+	if !slices.Equal(rows, wantRows) {
+		t.Fatalf("upgraded positions = %+v, want %+v", rows, wantRows)
+	}
+	if err := db.Exec("INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", "train", 30).Error; err != nil {
+		t.Fatalf("insert train position after upgrade: %v", err)
+	}
+	if err := db.Raw("SELECT stream, seq FROM notify_positions ORDER BY stream").Scan(&rows).Error; err != nil {
+		t.Fatalf("read positions after train insert: %v", err)
+	}
+	wantRows = append(wantRows, positionRow{Stream: "train", Seq: 30})
+	if !slices.Equal(rows, wantRows) {
+		t.Errorf("positions after train insert = %+v, want %+v", rows, wantRows)
 	}
 }
 
