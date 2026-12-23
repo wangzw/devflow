@@ -403,6 +403,10 @@ func applyCIRounds(w *snapshotWriter, in roundInput, rounds []ciRound, failureTi
 	if err != nil {
 		return err
 	}
+	carried, err := loadCICarriedAnnounced(w.tx, w.project)
+	if err != nil {
+		return err
+	}
 	oldByCommit := make(map[string]ciRound, len(existing))
 	for _, round := range existing {
 		oldByCommit[round.Commit] = round
@@ -456,6 +460,9 @@ func applyCIRounds(w *snapshotWriter, in roundInput, rounds []ciRound, failureTi
 				}
 			}
 		}
+		if carriedAnnounced, ok := carried[round.Commit]; ok && carriedAnnounced > round.Announced {
+			round.Announced = carriedAnnounced
+		}
 		merged[i] = round
 	}
 
@@ -473,6 +480,12 @@ func applyCIRounds(w *snapshotWriter, in roundInput, rounds []ciRound, failureTi
 	if firstObservation {
 		for i := range merged {
 			if ciRoundCompleted(merged[i]) {
+				if _, ok := carried[merged[i].Commit]; ok {
+					if merged[i].Announced < merged[i].Attempt {
+						merged[i].Announced = merged[i].Attempt
+					}
+					continue
+				}
 				merged[i].Announced = merged[i].Attempt
 			}
 		}
@@ -485,6 +498,12 @@ func applyCIRounds(w *snapshotWriter, in roundInput, rounds []ciRound, failureTi
 				continue
 			}
 			if compareCIOrder(ciOrderOf(merged[i]), *earliest) < 0 {
+				if _, ok := carried[merged[i].Commit]; ok {
+					if merged[i].Announced < merged[i].Attempt {
+						merged[i].Announced = merged[i].Attempt
+					}
+					continue
+				}
 				merged[i].Announced = merged[i].Attempt
 			}
 		}
@@ -504,6 +523,13 @@ func applyCIRounds(w *snapshotWriter, in roundInput, rounds []ciRound, failureTi
 			return err
 		}
 		round.Announced = round.Attempt
+	}
+	for _, round := range merged {
+		if carriedAnnounced, ok := carried[round.Commit]; ok && round.Announced > carriedAnnounced {
+			if err := syncCICarriedAnnounced(w.tx, w.project, round.Commit, round.Announced); err != nil {
+				return err
+			}
+		}
 	}
 	if err := w.PutCIRounds(merged); err != nil {
 		return err
