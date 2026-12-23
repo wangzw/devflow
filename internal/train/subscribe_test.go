@@ -512,9 +512,23 @@ func TestManagerSubscribeConcurrentWithStop(t *testing.T) {
 	db := newStoreTestDB(t)
 	m, _ := subscribeTestManager(t, db, nil, managerTestProject(13, "acme/app"))
 	managerTestStart(t, m, nil)
-	actor := subscribeTestActor(t, subscribeTestRuntime(t, m, 13).svc, "main")
+	svc := subscribeTestRuntime(t, m, 13).svc
+	actor := subscribeTestActor(t, svc, "main")
 
-	recorded := m.Subscribe()
+	// Pause the first post-commit notification so the Subscribe loop can wait
+	// for the commit transaction to finish before its second half.
+	notifyReached := make(chan struct{})
+	releaseNotify := make(chan struct{})
+	var notifyOnce atomic.Bool
+	originalCallback := svc.onEventsCommitted
+	svc.onEventsCommitted = func() {
+		if notifyOnce.CompareAndSwap(false, true) {
+			close(notifyReached)
+			<-releaseNotify
+		}
+		originalCallback()
+	}
+
 	commitEntered := make(chan struct{})
 	releaseCommit := make(chan struct{})
 	commitResultCh := make(chan error, 1)
@@ -542,17 +556,15 @@ func TestManagerSubscribeConcurrentWithStop(t *testing.T) {
 		t.Fatal("timed out waiting for commit to enter its transaction")
 	}
 
-	stopCtx, cancel := context.WithTimeout(context.Background(), managerTestHang)
-	defer cancel()
-	stopDone := make(chan error, 1)
-	go func() { stopDone <- m.Stop(stopCtx) }()
-	// Closing the recorded subscriber proves Stop has begun before commit is released.
-	subscribeTestExpectClosed(t, recorded, "recorded subscriber during Stop")
-
+	startSubscribing := make(chan struct{})
 	subscribed := make(chan []<-chan struct{}, 1)
 	go func() {
+		<-startSubscribing
 		channels := make([]<-chan struct{}, 0, 40)
 		for i := 0; i < 40; i++ {
+			if i == 20 {
+				<-notifyReached
+			}
 			ch := m.Subscribe()
 			channels = append(channels, ch)
 			select {
@@ -565,14 +577,29 @@ func TestManagerSubscribeConcurrentWithStop(t *testing.T) {
 		}
 		subscribed <- channels
 	}()
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), managerTestHang)
+	defer cancel()
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- m.Stop(stopCtx) }()
+	close(startSubscribing)
+	close(releaseCommit)
+
+	select {
+	case <-notifyReached:
+	case <-time.After(subscribeTestTimeout):
+		t.Fatal("timed out waiting for commit notification")
+	}
+	// The Subscribe loop still has twenty calls left; release notification now
+	// so Subscribe, notifyEventCommitted and Stop run concurrently.
+	close(releaseNotify)
+
 	var channels []<-chan struct{}
 	select {
 	case channels = <-subscribed:
 	case <-time.After(subscribeTestTimeout):
 		t.Fatal("timed out waiting for concurrent Subscribe")
 	}
-	close(releaseCommit)
-
 	select {
 	case err := <-commitResultCh:
 		if err != nil && !errors.Is(err, errActorStopped) && !errors.Is(err, errServiceStopping) &&
@@ -592,16 +619,20 @@ func TestManagerSubscribeConcurrentWithStop(t *testing.T) {
 	}
 	for i, ch := range channels {
 		if ch == nil || cap(ch) != 1 {
-			t.Fatalf("subscriber %d after Stop began = %v cap %d, want capacity-1 channel", i, ch, cap(ch))
+			t.Fatalf("subscriber %d during Stop = %v cap %d, want capacity-1 channel", i, ch, cap(ch))
 		}
 		select {
-		case _, ok := <-ch:
-			if !ok {
-				t.Errorf("subscriber %d created after Stop began was closed", i)
-			}
+		case _, _ = <-ch:
+			// Racing Stop may have closed the channel or a commit may have
+			// signaled it; either receive is valid.
 		default:
 		}
 	}
+	late := m.Subscribe()
+	if late == nil || cap(late) != 1 {
+		t.Fatalf("Subscribe after Stop = %v cap %d, want capacity-1 channel", late, cap(late))
+	}
+	subscribeTestExpectNoSignal(t, late, "Subscribe after Stop")
 }
 
 func TestManagerSubscribeZeroValueAndDirectService(t *testing.T) {
