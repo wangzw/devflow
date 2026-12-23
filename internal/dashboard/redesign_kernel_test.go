@@ -1168,6 +1168,81 @@ func TestRedesignKernel(t *testing.T) {
 `)
 	})
 
+	t.Run("leaving views cancels in-flight observe", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  const exerciseTransition = async (mode) => {
+    const pending = { fleet: [], report: [], train: [] };
+    let dashboardMode = "ok";
+    const deferred = (list, call) => {
+      let resolve;
+      const promise = new Promise((done) => { resolve = done; });
+      list.push({ call: call, resolve: resolve });
+      return promise;
+    };
+    const h = makeHarness();
+    h.setResponder((call) => {
+      const url = call.url;
+      if (url.startsWith("/api/v1/dashboard")) {
+        if (dashboardMode === "unknown") return jsonResponse(404, { type: "urn:devflow:unknown-project" });
+        if (dashboardMode === "none") return jsonResponse(200, baseRaw({ projects: [] }));
+        return jsonResponse(200, baseRaw({
+          projects: ["example/app"],
+          active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+        }));
+      }
+      if (url.startsWith("/api/v1/observe/trains?")) return deferred(pending.fleet, call);
+      if (url.startsWith("/api/v1/observe/report?")) return deferred(pending.report, call);
+      if (url.startsWith("/api/v1/observe/trains/")) return deferred(pending.train, call);
+      return jsonResponse(404, {});
+    });
+    const controller = h.create();
+    controller.start();
+    await h.flush();
+    eq(h.dashboardCalls().length, 1, mode + ": initial dashboard");
+    eq(pending.fleet.length, 1, mode + ": fleet request started");
+    eq(pending.report.length, 1, mode + ": report request started");
+    const detailWork = h.ctx.ensureTrainDetail("example/app", "release/v1");
+    check(detailWork instanceof Promise, mode + ": ensureTrainDetail returns a promise");
+    await h.flush();
+    eq(pending.train.length, 1, mode + ": detail request started");
+
+    dashboardMode = mode;
+    await h.advance(5000);
+    await h.flush();
+    const expectedState = mode === "unknown" ? "unknown-project" : "no-projects";
+    eq(document.getElementById("status").dataset.state, expectedState, mode + ": transition state");
+    check(document.querySelector('[data-block-key="view"]') === null, mode + ": transition hides view");
+    check(pending.fleet[0].call.aborted, mode + ": fleet aborted on transition");
+    check(pending.report[0].call.aborted, mode + ": report aborted on transition");
+    check(pending.train[0].call.aborted, mode + ": detail aborted on transition");
+    const observeCount = h.observeCalls().length;
+    const dashboardCount = h.dashboardCalls().length;
+    const buildsAfterTransition = h.counts.builds;
+
+    pending.fleet[0].resolve(jsonResponse(200, fleetBody([fleetTarget("release/v1", 1, 0)])));
+    pending.report[0].resolve(jsonResponse(200, reportBody([reportTarget("release/v1", [landing(42)])])));
+    pending.train[0].resolve(jsonResponse(200, trainBody("release/v1")));
+    await h.flush();
+    eq(pending.train.length, 1, mode + ": late fleet result starts no detail after transition");
+    eq(document.getElementById("status").dataset.state, expectedState, mode + ": late results keep transition state");
+    eq(h.counts.builds, buildsAfterTransition, mode + ": late results do not render");
+    eq(h.observeCalls().length, observeCount, mode + ": late results send no observe requests");
+    eq(h.dashboardCalls().length, dashboardCount, mode + ": transition sends no unexpected dashboard request");
+
+    dashboardMode = "ok";
+    controller.refreshNow();
+    await h.flush();
+    eq(document.getElementById("status").dataset.state, "ok", mode + ": recovery status");
+    check(document.querySelector('[data-block-key="view"]') !== null, mode + ": recovery shows view");
+    check(h.fleetCalls().length >= 2, mode + ": recovery starts a new fleet round");
+    check(h.reportCalls().length >= 2, mode + ": recovery starts a new report round");
+    await h.cleanup();
+  };
+  await exerciseTransition("unknown");
+  await exerciseTransition("none");
+`)
+	})
+
 	t.Run("observe failures stay local", func(t *testing.T) {
 		evaluateRedesignKernelChecks(t, ctx, `
   let fleetMode = "ok";
@@ -2968,7 +3043,7 @@ func TestRedesignKernel(t *testing.T) {
     const controller = h.create();
     controller.start();
     await h.flush();
-    eq(domAdded.length, 9, "controller registers document and header listeners");
+    eq(domAdded.length, 10, "controller registers document, window and header listeners");
     const localeAdds = setAdded.filter((entry) => !domAdded.some((item) => item.listener === entry.fn));
     check(localeAdds.length >= 1, "controller registers locale listener");
     controller.stop();
@@ -3013,4 +3088,37 @@ func TestRedesignKernel(t *testing.T) {
   }
 `)
 	})
+}
+
+func TestRedesignKernelLongUnknownProjectHeader(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignKernelTestPage(t)
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1440, 900)); err != nil {
+		t.Fatalf("setting viewport: %v", err)
+	}
+	evaluateRedesignKernelChecks(t, ctx, `
+  const longProject = "example/" + "very-long-unknown-project-name-".repeat(12);
+  const h = makeHarness({ search: "?project=" + encodeURIComponent(longProject) });
+  h.setResponder((call) => {
+    if (call.url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(404, { type: "urn:devflow:unknown-project", detail: longProject });
+    }
+    return jsonResponse(404, {});
+  });
+  const controller = h.create();
+  controller.start();
+  await h.flush();
+  eq(document.getElementById("status").dataset.state, "unknown-project", "long unknown state");
+  const statusText = document.getElementById("status").textContent || "";
+  check(statusText.includes(longProject), "long unknown status shows project name");
+  const header = document.querySelector("header.topbar");
+  check(document.documentElement.scrollWidth <= window.innerWidth + 1,
+    "long unknown project does not overflow document: " + document.documentElement.scrollWidth);
+  check(header.scrollWidth <= header.clientWidth + 1,
+    "long unknown project does not overflow header: " + header.scrollWidth + ">" + header.clientWidth);
+  const status = document.getElementById("status");
+  const statusRect = status.getBoundingClientRect();
+  check(statusRect.right <= window.innerWidth - 4, "long unknown status stays inside viewport");
+  await h.cleanup();
+`)
 }

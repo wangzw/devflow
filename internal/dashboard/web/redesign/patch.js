@@ -8,6 +8,7 @@ const RENDER_KEY = "data-render-key";
 const FOCUS_KEY = "data-focus-key";
 const STATE_KEY = "data-state-key";
 const SCROLL_KEY = "data-scroll-key";
+const LAZY_SUBTREE = Symbol.for("devflow.lazy-listeners");
 
 function canonical(value) {
   if (value === null || value === undefined) {
@@ -249,7 +250,10 @@ export function createRenderer(options) {
 
   function listenerEntry(type, listener, options) {
     if (typeof options === "boolean") {
-      return { type: String(type), listener, capture: options, once: false, passive: false, signal: null, options };
+      return {
+        type: String(type), listener, capture: options, once: false, passive: false,
+        signal: null, options, native: null, consumed: false,
+      };
     }
     if (options && typeof options === "object") {
       return {
@@ -260,9 +264,41 @@ export function createRenderer(options) {
         passive: Boolean(options.passive),
         signal: options.signal || null,
         options,
+        native: null,
+        consumed: false,
       };
     }
-    return { type: String(type), listener, capture: false, once: false, passive: false, signal: null, options: undefined };
+    return {
+      type: String(type), listener, capture: false, once: false, passive: false,
+      signal: null, options: undefined, native: null, consumed: false,
+    };
+  }
+
+  function isLazySubtree(node) {
+    return Boolean(node && node[LAZY_SUBTREE]);
+  }
+
+  function nativeListener(entry) {
+    if (!entry.once) {
+      return entry.listener;
+    }
+    if (!entry.native) {
+      entry.native = function onceListener(...args) {
+        entry.consumed = true;
+        if (typeof entry.listener === "function") {
+          return entry.listener.apply(this, args);
+        }
+        if (entry.listener && typeof entry.listener.handleEvent === "function") {
+          return entry.listener.handleEvent.apply(entry.listener, args);
+        }
+        return undefined;
+      };
+    }
+    return entry.native;
+  }
+
+  function listenerNative(entry) {
+    return entry.once ? nativeListener(entry) : entry.listener;
   }
 
   function sameListeners(left, right) {
@@ -276,7 +312,8 @@ export function createRenderer(options) {
       const a = left[i];
       const b = right[i];
       if (a.type !== b.type || a.listener !== b.listener || a.capture !== b.capture
-        || a.once !== b.once || a.passive !== b.passive || a.signal !== b.signal) {
+        || a.once !== b.once || a.passive !== b.passive || a.signal !== b.signal
+        || (a.once && a.consumed)) {
         return false;
       }
     }
@@ -284,11 +321,18 @@ export function createRenderer(options) {
   }
 
   function addListenerEntry(element, entry) {
-    element.addEventListener(entry.type, entry.listener, entry.options);
+    if (entry.once && entry.consumed) {
+      return;
+    }
+    element.addEventListener(entry.type, listenerNative(entry), entry.options);
+  }
+
+  function removeListenerEntry(element, entry) {
+    element.removeEventListener(entry.type, listenerNative(entry), entry.capture);
   }
 
   function syncListeners(existing, candidate, undo, listeners) {
-    if (!listeners) {
+    if (!listeners || !listeners.captured) {
       return;
     }
     const oldList = listeners.applied.get(existing) || [];
@@ -299,21 +343,17 @@ export function createRenderer(options) {
     const restore = [];
     try {
       for (const entry of oldList) {
-        existing.removeEventListener(entry.type, entry.listener, entry.capture);
-        restore.push(() => addListenerEntry(existing, entry));
+        removeListenerEntry(existing, entry);
+        if (!(entry.once && entry.consumed)) {
+          restore.push(() => addListenerEntry(existing, entry));
+        }
       }
       for (const entry of newList) {
         addListenerEntry(existing, entry);
-        restore.push(() => existing.removeEventListener(entry.type, entry.listener, entry.capture));
+        restore.push(() => removeListenerEntry(existing, entry));
       }
     } catch (error) {
-      for (let i = restore.length - 1; i >= 0; i -= 1) {
-        try {
-          restore[i]();
-        } catch {
-          // Keep restoring the remaining listeners.
-        }
-      }
+      restoreEntries(restore);
       throw error;
     }
     if (newList.length === 0) {
@@ -322,19 +362,25 @@ export function createRenderer(options) {
       listeners.applied.set(existing, newList.slice());
     }
     undo.push(() => {
-      for (let i = restore.length - 1; i >= 0; i -= 1) {
-        try {
-          restore[i]();
-        } catch {
-          // Keep restoring the remaining listeners.
-        }
-      }
+      restoreEntries(restore);
       if (oldList.length === 0) {
         listeners.applied.delete(existing);
       } else {
         listeners.applied.set(existing, oldList.slice());
       }
     });
+  }
+
+  function restoreEntries(restore) {
+    // Replay restoration in forward order so multiple listeners of one type
+    // come back in their original order; reverse order would swap them.
+    for (let i = 0; i < restore.length; i += 1) {
+      try {
+        restore[i]();
+      } catch {
+        // Keep restoring the remaining listeners.
+      }
+    }
   }
 
   function patchNode(existing, candidate, undo, listeners) {
@@ -376,7 +422,7 @@ export function createRenderer(options) {
           const queue = keyed.get(key);
           if (queue) {
             for (let i = 0; i < queue.length; i += 1) {
-              if (!used.has(queue[i]) && compatible(queue[i], candidate)) {
+              if (!used.has(queue[i]) && compatible(queue[i], candidate) && !isLazySubtree(queue[i])) {
                 const match = queue[i];
                 queue.splice(i, 1);
                 used.add(match);
@@ -387,12 +433,14 @@ export function createRenderer(options) {
           return null;
         }
         const atIndex = existingNodes[index];
-        if (atIndex && !used.has(atIndex) && isUnkeyed(atIndex) && compatible(atIndex, candidate)) {
+        if (atIndex && !used.has(atIndex) && isUnkeyed(atIndex) && compatible(atIndex, candidate)
+          && !isLazySubtree(atIndex)) {
           used.add(atIndex);
           return atIndex;
         }
         for (const node of existingNodes) {
-          if (!used.has(node) && node.nodeType === 1 && isUnkeyed(node) && compatible(node, candidate)) {
+          if (!used.has(node) && node.nodeType === 1 && isUnkeyed(node) && compatible(node, candidate)
+            && !isLazySubtree(node)) {
             used.add(node);
             return node;
           }
@@ -734,20 +782,23 @@ export function createRenderer(options) {
   function captureListeners(build) {
     const proto = eventTargetPrototype();
     if (!proto) {
-      return build(null);
+      return build(new Map());
     }
     const captured = new Map();
     const original = proto.addEventListener;
     const wrapper = function(type, listener, options) {
+      let registered = listener;
       if (listener !== null && listener !== undefined && this && typeof this.nodeType === "number") {
         let entries = captured.get(this);
         if (!entries) {
           entries = [];
           captured.set(this, entries);
         }
-        entries.push(listenerEntry(type, listener, options));
+        const entry = listenerEntry(type, listener, options);
+        entries.push(entry);
+        registered = listenerNative(entry);
       }
-      return original.call(this, type, listener, options);
+      return original.call(this, type, registered, options);
     };
     proto.addEventListener = wrapper;
     try {

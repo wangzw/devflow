@@ -8,15 +8,27 @@ import { absTime, clockTime, parseTime } from "./time.js";
 export { absTime, clockTime, parseTime };
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+const LAZY_SUBTREE = Symbol.for("devflow.lazy-listeners");
 
-function appendChildren(parent, children) {
+// Subtrees created after the initial build carry listeners the renderer did
+// not observe, so it replaces them instead of reusing them on later renders.
+function markLazyNode(node) {
+  if (node && typeof node === "object" && node.nodeType === 1) {
+    node[LAZY_SUBTREE] = true;
+  }
+}
+
+function appendChildren(parent, children, lazy) {
   for (const child of children) {
     if (child === null || child === undefined || child === false) {
       continue;
     }
     if (Array.isArray(child)) {
-      appendChildren(parent, child);
+      appendChildren(parent, child, lazy);
     } else if (typeof child === "object" && typeof child.nodeType === "number") {
+      if (lazy) {
+        markLazyNode(child);
+      }
       parent.appendChild(child);
     } else if (typeof child === "string" || typeof child === "number") {
       parent.appendChild(document.createTextNode(String(child)));
@@ -39,10 +51,8 @@ const DANGEROUS_ATTRS = new Set([
 const URL_ATTRS = new Set(["href", "src", "poster", "background", "cite", "action"]);
 
 function unsafeURL(value) {
-  if (typeof value !== "string") {
-    return false;
-  }
-  const compact = value.replace(/[\u0000-\u0020\u007f-\u009f]/g, "").toLowerCase();
+  const text = String(value);
+  const compact = text.replace(/[\u0000-\u0020\u007f-\u009f]/g, "").toLowerCase();
   return compact.startsWith("javascript:") || compact.startsWith("vbscript:") || compact.startsWith("data:");
 }
 
@@ -511,15 +521,15 @@ export function disclosure(ui, key, summary, body, options = {}) {
   }
   const bodyNode = h("div", { class: "disclosure-body" });
   let built = false;
-  const appendBody = (target) => {
+  const appendBody = (target, lazy) => {
     if (built) {
       return;
     }
     built = true;
-    appendChildren(target || bodyNode, [typeof body === "function" ? body() : body]);
+    appendChildren(target || bodyNode, [typeof body === "function" ? body() : body], lazy === true);
   };
   if (open || typeof body !== "function") {
-    appendBody(bodyNode);
+    appendBody(bodyNode, false);
   }
   const details = h(
     "details",
@@ -540,24 +550,27 @@ export function disclosure(ui, key, summary, body, options = {}) {
     const next = target.open;
     if (next) {
       const liveBody = target.querySelector(".disclosure-body") || bodyNode;
-      appendBody(liveBody);
+      appendBody(liveBody, true);
     }
     uiSet(ui, key, next);
   });
   return details;
 }
 
-function insertRendered(parent, child, before) {
+function insertRendered(parent, child, before, lazy) {
   if (child === null || child === undefined || child === false) {
     return;
   }
   if (Array.isArray(child)) {
     for (const entry of child) {
-      insertRendered(parent, entry, before);
+      insertRendered(parent, entry, before, lazy);
     }
     return;
   }
   if (typeof child === "object" && typeof child.nodeType === "number") {
+    if (lazy) {
+      markLazyNode(child);
+    }
     parent.insertBefore(child, before);
   } else if (typeof child === "string" || typeof child === "number") {
     parent.insertBefore(document.createTextNode(String(child)), before);
@@ -612,7 +625,7 @@ export function pager(ui, key, items, render, initial, step) {
       : box;
     const next = Math.min(list.length, shown + stepSize);
     for (const item of list.slice(shown, next)) {
-      insertRendered(container, render(item), controlNode);
+      insertRendered(container, render(item), controlNode, true);
     }
     shown = next;
     uiSet(ui, storageKey, shown);

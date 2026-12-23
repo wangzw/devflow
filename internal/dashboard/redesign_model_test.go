@@ -307,6 +307,14 @@ eq(mod.anomalyKindName("notification-shelved"), "notification changes shelved", 
 eq(mod.anomalyKindName("issue-unrecorded"), "issue not recorded", "anomalyKindName mapped");
 eq(mod.anomalyKindName("custom-kind"), "custom-kind", "anomalyKindName unknown");
 eq(mod.anomalyKindName(""), "unknown", "anomalyKindName empty");
+const i18nMod = await import("/shared/i18n.js");
+for (const prototypeKind of ["constructor", "toString", "__proto__"]) {
+  const kindName = mod.anomalyKindName(prototypeKind);
+  check(typeof kindName === "string", "anomalyKindName prototype kind is string: " + prototypeKind);
+  eq(kindName, prototypeKind, "anomalyKindName prototype kind passes through: " + prototypeKind);
+  check(typeof i18nMod.t(kindName) === "string", "i18n.t receives a string kind: " + prototypeKind);
+  eq(i18nMod.t(kindName), prototypeKind, "i18n.t key for prototype kind: " + prototypeKind);
+}
 
 const mkCmp = (stage, status, project, id) => ({ stage: stage, status: status, project: project, item: { id: id } });
 check(mod.compareUnits(mkCmp("queued", "Dispatched", "a", 5), mkCmp("queued", "Created", "a", 1)) < 0, "Dispatched before Created");

@@ -55,7 +55,8 @@ export const ANOMALY_KIND_NAMES = {
 
 export function anomalyKindName(kind) {
   const name = typeof kind === "string" ? kind : "";
-  return ANOMALY_KIND_NAMES[name] || name || "unknown";
+  const mapped = hasOwn(ANOMALY_KIND_NAMES, name) ? ANOMALY_KIND_NAMES[name] : "";
+  return mapped || name || "unknown";
 }
 
 // Structured message descriptors keep localization in the view layer. A
