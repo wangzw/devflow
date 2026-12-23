@@ -44,7 +44,7 @@ func TestRecorderBoundaryPlacementEveryHistogram(t *testing.T) {
 			}
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
-					rec, rd := metrics.NewWithMeterProvider(nil)
+					rec, rd := metrics.NewWithMeterProvider(nil, nil)
 					rec.RecordHistogram(def.Name, labels, tc.seconds)
 					got := rd.Histograms()
 					if len(got) != 1 {
@@ -90,11 +90,11 @@ func TestRecorderStableOrderAcrossInsertionOrders(t *testing.T) {
 		{"devflow_breakage_duration_seconds", metrics.Labels{"target": "alpha", "project": "acme/app"}, 120},
 		{"devflow_operation_duration_seconds", metrics.Labels{"operation": "observe.train", "status": "200", "project": "acme/app"}, 0.03},
 	}
-	forwardRec, forwardReader := metrics.NewWithMeterProvider(nil)
+	forwardRec, forwardReader := metrics.NewWithMeterProvider(nil, nil)
 	for _, item := range samples {
 		forwardRec.RecordHistogram(item.name, item.labels, item.value)
 	}
-	reverseRec, reverseReader := metrics.NewWithMeterProvider(nil)
+	reverseRec, reverseReader := metrics.NewWithMeterProvider(nil, nil)
 	for i := len(samples) - 1; i >= 0; i-- {
 		reverseRec.RecordHistogram(samples[i].name, samples[i].labels, samples[i].value)
 	}
@@ -145,7 +145,7 @@ func TestRecorderStableOrderAcrossInsertionOrders(t *testing.T) {
 
 // TestRecorderConcurrentValidSamplesAndInvalidDrops checks that concurrent valid samples are exact while invalid samples are discarded.
 func TestRecorderConcurrentValidSamplesAndInvalidDrops(t *testing.T) {
-	rec, rd := metrics.NewWithMeterProvider(nil)
+	rec, rd := metrics.NewWithMeterProvider(nil, nil)
 
 	invalids := []struct {
 		name   string
@@ -296,7 +296,7 @@ func TestRecorderConcurrentValidSamplesAndInvalidDrops(t *testing.T) {
 }
 
 func TestRecorderHistogramsEmptyInitially(t *testing.T) {
-	_, rd := metrics.NewWithMeterProvider(nil)
+	_, rd := metrics.NewWithMeterProvider(nil, nil)
 	if got := rd.Histograms(); len(got) != 0 {
 		t.Fatalf("new recorder has %d histograms, want 0", len(got))
 	}

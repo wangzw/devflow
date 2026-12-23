@@ -131,7 +131,7 @@ func findObserveMiddlewareHistogram(t *testing.T, histograms []metrics.Histogram
 
 func observeMiddlewareTestSupplyMetrics(t *testing.T, reg *core.Registry) (metrics.Recorder, metrics.Reader) {
 	t.Helper()
-	recorder, reader := metrics.NewWithMeterProvider(nil)
+	recorder, reader := metrics.NewWithMeterProvider(nil, nil)
 	reg.Register(core.Module{
 		Name: "test-metrics",
 		Provides: []core.Provision{
@@ -417,7 +417,7 @@ func TestObserveMiddlewareRecordsOperationAndWaitHistograms(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			recorder, reader := metrics.NewWithMeterProvider(nil)
+			recorder, reader := metrics.NewWithMeterProvider(nil, nil)
 			clock := newObserveMiddlewareTestClock()
 			mw := newObserveMiddleware(middlewareOptions{
 				Recorder:       recorder,
@@ -497,7 +497,7 @@ func TestObserveMiddlewareRecordsOperationAndWaitHistograms(t *testing.T) {
 	}
 
 	t.Run("binding refusal recorded once", func(t *testing.T) {
-		recorder, reader := metrics.NewWithMeterProvider(nil)
+		recorder, reader := metrics.NewWithMeterProvider(nil, nil)
 		counters := &observeMiddlewareTestCounters{}
 		mw := newObserveMiddleware(middlewareOptions{
 			Recorder:       recorder,
@@ -641,7 +641,7 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				recorder, reader := metrics.NewWithMeterProvider(nil)
+				recorder, reader := metrics.NewWithMeterProvider(nil, nil)
 				counters := &observeMiddlewareTestCounters{}
 				resolveCalls := 0
 				mw := newObserveMiddleware(middlewareOptions{
@@ -708,7 +708,7 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 	})
 
 	t.Run("nil resolver skips recording", func(t *testing.T) {
-		recorder, reader := metrics.NewWithMeterProvider(nil)
+		recorder, reader := metrics.NewWithMeterProvider(nil, nil)
 		counters := &observeMiddlewareTestCounters{}
 		mw := newObserveMiddleware(middlewareOptions{
 			Recorder: recorder,
@@ -770,7 +770,7 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 			mu.Unlock()
 		}
 
-		recorder, reader := metrics.NewWithMeterProvider(nil)
+		recorder, reader := metrics.NewWithMeterProvider(nil, nil)
 		mw := newObserveMiddleware(middlewareOptions{
 			Recorder: recorder,
 			Clock:    newObserveMiddlewareTestClock(),
@@ -918,7 +918,7 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				recorder, reader := metrics.NewWithMeterProvider(nil)
+				recorder, reader := metrics.NewWithMeterProvider(nil, nil)
 				counters := &observeMiddlewareTestCounters{}
 				options := middlewareOptions{
 					Recorder: recorder,
@@ -996,7 +996,7 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 	})
 
 	t.Run("default resolver without session context skips", func(t *testing.T) {
-		recorder, reader := metrics.NewWithMeterProvider(nil)
+		recorder, reader := metrics.NewWithMeterProvider(nil, nil)
 		resolveCalls := 0
 		mw := newObserveMiddleware(middlewareOptions{
 			Recorder: recorder,
@@ -1032,7 +1032,7 @@ func TestObserveMiddlewareProjectResolutionAndSkipRules(t *testing.T) {
 // only train.* and observe.* operations except train.watch are recorded, while
 // WaitMeter injection still applies to every request that is not skipped.
 func TestObserveMiddlewareOperationOfFiltering(t *testing.T) {
-	recorder, reader := metrics.NewWithMeterProvider(nil)
+	recorder, reader := metrics.NewWithMeterProvider(nil, nil)
 	spy := &observeMiddlewareTestRecorderSpy{delegate: recorder}
 	counters := &observeMiddlewareTestCounters{}
 	var resolveMu sync.Mutex
@@ -1268,7 +1268,7 @@ func TestObserveMiddlewareOperationOfFiltering(t *testing.T) {
 // TestObserveMiddlewareReplayAccounting checks that a replayed request counts
 // its target operation once while the outer replay route is not recorded.
 func TestObserveMiddlewareReplayAccounting(t *testing.T) {
-	recorder, reader := metrics.NewWithMeterProvider(nil)
+	recorder, reader := metrics.NewWithMeterProvider(nil, nil)
 	spy := &observeMiddlewareTestRecorderSpy{delegate: recorder}
 	counters := &observeMiddlewareTestCounters{}
 	mw := newObserveMiddleware(middlewareOptions{
@@ -1411,7 +1411,7 @@ func TestObserveMiddlewareReplayAccounting(t *testing.T) {
 // TestObserveMiddlewareCountersOnlyObserveOperations checks observe request
 // counters and that train operations and invalid projects are not counted.
 func TestObserveMiddlewareCountersOnlyObserveOperations(t *testing.T) {
-	recorder, reader := metrics.NewWithMeterProvider(nil)
+	recorder, reader := metrics.NewWithMeterProvider(nil, nil)
 	counters := &observeMiddlewareTestCounters{}
 	mw := newObserveMiddleware(middlewareOptions{
 		Recorder:       recorder,

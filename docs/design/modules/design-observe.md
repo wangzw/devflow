@@ -346,7 +346,7 @@ Prometheus 文本由同一个收集函数生成，不依赖 OpenTelemetry 导出
 
 ### 日志字段
 
-observe 经 speed log 的 `Named("observe")` 取得 logger，模块名写入 `module` 属性。追踪模块在请求路径上绑定的 `trace_id` 与 `span_id` 原样保留。observe 不改变日志格式、目的地、级别过滤与脱敏；脱敏仍由 speed log 处理，值形态规则含启动时登记的 GitHub token 形态。
+observe 经 speed log 的 `Named("observe")` 取得 logger，模块名写入 `module` 属性。共享 `internal/metrics` 也经 speed log 的 `Named("metrics")` 取得 logger，模块名写入 `module=metrics`；它不改变日志格式、目的地、级别过滤与脱敏。追踪模块在请求路径上绑定的 `trace_id` 与 `span_id` 原样保留。observe 不改变日志格式、目的地、级别过滤与脱敏；脱敏仍由 speed log 处理，值形态规则含启动时登记的 GitHub token 形态。
 
 领域字段：
 
@@ -366,7 +366,7 @@ observe 经 speed log 的 `Named("observe")` 取得 logger，模块名写入 `mo
 | `error_type` | string | 失败的类别 |
 | `cause` | string | 失败原因文本，不含请求体、查询串或凭据 |
 
-observe 写出的记录：
+observe 与共享 `internal/metrics` 写出的记录：
 
 | 消息 | 级别 | 字段 | 触发 |
 |---|---|---|---|
@@ -374,6 +374,7 @@ observe 写出的记录：
 | `observe.schema_incompatible` | warn | `target`、`event_type`、`event_schema`、`cursor` | 事件主版本高于本服务支持的主版本 |
 | `observe.report_target_failed` | warn | `target`、`cause` | 单个 target 的报告读取失败 |
 | `observe.metrics_collect_failed` | warn | `target`、`cause` | 单个 target 的指标收集失败 |
+| `OTel histogram instrument creation failed; recording in-process only` | warn | `metric`、`error` | OTel histogram 仪器创建失败；每个指标只写一次，之后回退为进程内记录 |
 
 请求本身的访问日志由 speed http 写出，observe 不重复记录。
 
@@ -399,7 +400,7 @@ observe 配置位于顶层 `observe.*`，由 [host](design-host.md) 解析和校
 | train 的读取接口 | 视图、变更、报告与 target 列表的唯一数据来源 | 直接调用 `Service` 的读取方法；不读取 train 的 SQLite 表，不依赖 train 的执行细节 |
 | speed `log` | `Named("observe")`、上下文 logger、字段绑定 | 不定义格式与目的地，不绕过脱敏；值形态规则含 GitHub token 形态 |
 | speed `observability` 的 `MeterProvider` | OpenTelemetry 指标上报 | 可选；缺席时跳过上报，指标端点仍工作 |
-| 共享 `internal/metrics` 记录器与读取器 | 保存接口、长轮询等待、GitHub 请求与 tick 的直方图，并提供 Prometheus/OTel 共享指标目录；不是参考实现 metrics 包的移植 | `observe.enabled && observe.metrics` 时由宿主装配 `metrics.Module()`；不持久化，重启归零 |
+| 共享 `internal/metrics` 记录器与读取器 | 保存接口、长轮询等待、GitHub 请求与 tick 的直方图，并提供 Prometheus/OTel 共享指标目录；不是参考实现 metrics 包的移植 | `observe.enabled && observe.metrics` 时由宿主装配 `metrics.Module()`；经可选 speed `log.Logger` 的 `Named("metrics")` 取得 logger，未提供时回退 `speedlog.Default` 且不写全局 slog；不持久化，重启归零 |
 | `internal/clock` | 计算 `age_seconds`、默认报告窗口与指标时间戳 | 测试注入 |
 
 依赖方向满足[架构](../architecture.md)的不变量：observe 依赖 speed 的 http、log 与 observability，依赖 `train.ManagerService` 的只读能力；train 不依赖 observe。共享 `internal/metrics` 由宿主在 observe/metrics 启用时装配并注入；train、共享 GitHub 客户端与 observe 只依赖其记录接口，observe 直接读取其进程内直方图。observe 自身不读取 train 的 SQLite 表，只在枚举已登记项目与解析项目规范名称时分别经 `external.List` 与 `external.Find` 做只读查询；它不写数据库、不调用 git、不调用 GitHub；读取接口由 train 执行，首次 `train.status` 可能让 train 注册 target 并读取远端 head。observe 直接读取 `Service` 的只读结果，不经过 HTTP operation 路由，因此不会重复计量。
@@ -500,7 +501,7 @@ type HistogramSample struct {
 
 ### 进程内指标记录器
 
-共享组件位于 `internal/metrics`，不依赖任何业务模块；宿主在 `observe.enabled` 与 `observe.metrics` 同时为 true 时装配 `metrics.Module()`，并把它的记录器和读取器交给 observe、train，train 再传给共享 GitHub 客户端。观察中间件、train、github 与 observe 都只依赖这个包，业务模块之间不互相 import。
+共享组件位于 `internal/metrics`，不依赖任何业务模块；宿主在 `observe.enabled` 与 `observe.metrics` 同时为 true 时装配 `metrics.Module()`，并把它的记录器和读取器交给 observe、train，train 再传给共享 GitHub 客户端。共享组件经可选 speed `log.Logger` 的 `Named("metrics")` 取得 logger，未提供时回退 `speedlog.Default` 且不写全局 slog。观察中间件、train、github 与 observe 都只依赖这个包，业务模块之间不互相 import。
 
 ```go
 type Labels map[string]string

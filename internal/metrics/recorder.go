@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"cmp"
+	"log/slog"
 	"math"
 	"slices"
 	"strconv"
@@ -33,6 +34,7 @@ type recorder struct {
 	instMu            sync.Mutex
 	instruments       map[string]metric.Float64Histogram
 	failedInstruments map[string]struct{}
+	logger            *slog.Logger
 }
 
 var (
@@ -43,12 +45,17 @@ var (
 // NewWithMeterProvider returns a Recorder and Reader sharing one implementation
 // instance; both are safe for concurrent use. A non-nil provider also receives
 // synchronous OTel samples; instruments are created lazily per metric, and
-// creation failure falls back to in-process-only recording.
-func NewWithMeterProvider(mp observability.MeterProvider) (Recorder, Reader) {
+// creation failure falls back to in-process-only recording and logs one
+// warning per failed metric through logger. A nil logger discards warnings.
+func NewWithMeterProvider(mp observability.MeterProvider, logger *slog.Logger) (Recorder, Reader) {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	r := &recorder{
 		series:            make(map[seriesKey]*series),
 		instruments:       make(map[string]metric.Float64Histogram),
 		failedInstruments: make(map[string]struct{}),
+		logger:            logger,
 	}
 	if mp != nil {
 		r.meter = mp.Meter(MeterScopeName)

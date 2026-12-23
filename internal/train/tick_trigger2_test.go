@@ -451,7 +451,7 @@ func TestTickNowContextEndDoesNotStopRunningTick(t *testing.T) {
 // TestTickDurationExcludesWorkLockWait checks the first round's duration covers its blocked run and the waiting second round records a zero duration.
 func TestTickDurationExcludesWorkLockWait(t *testing.T) {
 	env := newTickTestEnv(t)
-	recorder, reader := metrics.NewWithMeterProvider(nil)
+	recorder, reader := metrics.NewWithMeterProvider(nil, nil)
 	env.svc.recorder = projectMetricsRecorder{base: recorder, project: env.project.Name}
 	env.seedBaselineTarget("main", "head-16", tickTestBase.Add(-time.Hour))
 	env.gh.setBranch("main", "head-16")
