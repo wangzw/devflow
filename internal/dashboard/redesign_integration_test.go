@@ -528,6 +528,9 @@ type redesignShellState struct {
 	NowText        string   `json:"nowText"`
 	ContentText    string   `json:"contentText"`
 	HeadingTabs    []string `json:"headingTabs"`
+	TabBadges      []string `json:"tabBadges"`
+	TabBadgeLabels []string `json:"tabBadgeLabels"`
+	TabBadgeTones  []string `json:"tabBadgeTones"`
 	ProjectOptions []string `json:"projectOptions"`
 }
 
@@ -566,6 +569,7 @@ func redesignReadShell(t *testing.T, ctx context.Context) redesignShellState {
 		if (document.querySelector("[data-theme]")) demo.push("data-theme");
 		if ((document.body.textContent || "").includes("Mark as viewed")) demo.push("Mark as viewed");
 		const views = Array.from(document.querySelectorAll("#views > a"));
+		const badges = views.map((node) => node.querySelector(".badge"));
 		return {
 			lang: document.documentElement.lang,
 			statusState: status ? status.dataset.state || "" : "",
@@ -627,7 +631,14 @@ func redesignReadShell(t *testing.T, ctx context.Context) redesignShellState {
 			pauseText: toggle ? (toggle.textContent || "").trim() : "",
 			nowText: now ? (now.textContent || "").trim() : "",
 			contentText: (document.getElementById("content")?.textContent || "").trim(),
-			headingTabs: views.map((node) => (node.textContent || "").trim()),
+			headingTabs: views.map((node) => Array.from(node.childNodes)
+				.filter((child) => child.nodeType === Node.TEXT_NODE)
+				.map((child) => child.textContent || "")
+				.join("")
+				.trim()),
+			tabBadges: badges.map((node) => (node ? (node.textContent || "").trim() : "")),
+			tabBadgeLabels: badges.map((node) => (node ? node.getAttribute("aria-label") || "" : "")),
+			tabBadgeTones: badges.map((node) => (node ? node.getAttribute("data-tone") || "" : "")),
 			projectOptions: select ? Array.from(select.options).map((option) => option.value || "") : [],
 		};
 	})()`)
@@ -804,9 +815,15 @@ func TestRedesignIntegration(t *testing.T) {
 			t.Errorf("tabs = %d replay key %q href %q old link %t, want five tabs with Replay fifth",
 				shell.Tabs, shell.ReplayKey, shell.ReplayHref, shell.OldReplayLink)
 		}
-		wantTabs := []string{"Now1", "Work", "Audit", "Stats", "Replay"}
+		wantTabs := []string{"Now", "Work", "Audit", "Stats", "Replay"}
 		if strings.Join(shell.HeadingTabs, "|") != strings.Join(wantTabs, "|") {
-			t.Errorf("header tabs = %v, want %v", shell.HeadingTabs, wantTabs)
+			t.Errorf("header tab labels = %v, want %v", shell.HeadingTabs, wantTabs)
+		}
+		if strings.Join(shell.TabBadges, "|") != "1||||" ||
+			strings.Join(shell.TabBadgeLabels, "|") != "1 attention items||||" ||
+			strings.Join(shell.TabBadgeTones, "|") != "critical||||" {
+			t.Errorf("header tab badges = text %v labels %v tones %v, want Now badge only",
+				shell.TabBadges, shell.TabBadgeLabels, shell.TabBadgeTones)
 		}
 		if !shell.ProjectSelect.Present || shell.ProjectSelect.Key != "project-select" ||
 			len(shell.ProjectSelect.Options) != 6 ||
@@ -857,7 +874,7 @@ func TestRedesignIntegration(t *testing.T) {
 		for _, path := range []string{
 			"/redesign/", "/redesign/boot.js", "/redesign/app.js", "/redesign/kernel.js",
 			"/redesign/model.js", "/redesign/patch.js", "/redesign/views.js", "/redesign/style.css",
-			"/redesign/views/now.js", "/redesign/views/units.js",
+			"/redesign/views/now.js", "/redesign/views/units.js", "/redesign/trains-loader.js",
 			"/shared/tokens.css", "/shared/base.css", "/shared/components.css",
 			"/shared/i18n.js", "/shared/locale-zh.js", "/shared/time.js", "/shared/ui.js",
 			"/trains.js", "/api/v1/dashboard",
@@ -969,9 +986,15 @@ func TestRedesignIntegration(t *testing.T) {
 		if zh.SkipText != "跳到主内容" {
 			t.Errorf("Chinese skip link = %q", zh.SkipText)
 		}
-		wantZhTabs := []string{"当前1", "工作", "审计", "统计", "回放"}
+		wantZhTabs := []string{"当前", "工作", "审计", "统计", "回放"}
 		if strings.Join(zh.HeadingTabs, "|") != strings.Join(wantZhTabs, "|") {
-			t.Errorf("Chinese tabs = %v, want %v", zh.HeadingTabs, wantZhTabs)
+			t.Errorf("Chinese tab labels = %v, want %v", zh.HeadingTabs, wantZhTabs)
+		}
+		if strings.Join(zh.TabBadges, "|") != "1||||" ||
+			strings.Join(zh.TabBadgeLabels, "|") != "1 项需要关注||||" ||
+			strings.Join(zh.TabBadgeTones, "|") != "critical||||" {
+			t.Errorf("Chinese tab badges = text %v labels %v tones %v, want Now badge only",
+				zh.TabBadges, zh.TabBadgeLabels, zh.TabBadgeTones)
 		}
 		if zh.Views[1].Key != "nav:work" || zh.Views[1].Current != "page" {
 			t.Errorf("current view after language switch = %+v, want work", zh.Views[1])
@@ -1306,7 +1329,7 @@ func TestRedesignCSP(t *testing.T) {
 	assets := []string{
 		"/redesign/boot.js", "/redesign/app.js", "/redesign/kernel.js", "/redesign/model.js",
 		"/redesign/patch.js", "/redesign/views.js", "/redesign/style.css",
-		"/redesign/views/now.js", "/redesign/views/units.js",
+		"/redesign/views/now.js", "/redesign/views/units.js", "/redesign/trains-loader.js",
 		"/shared/tokens.css", "/shared/base.css", "/shared/components.css",
 		"/shared/i18n.js", "/shared/locale-zh.js", "/shared/time.js", "/shared/ui.js",
 		"/shared/charts.js", "/trains.js", "/trend.js",

@@ -3,7 +3,7 @@
 // storage, network or recorded text.
 
 import { localDate, parseTime } from "/shared/time.js";
-import { collectRecentLandings, fleetStatus } from "/trains.js";
+import { collectRecentLandings, fleetStatus } from "./trains-loader.js";
 import { STAGES, WARN_STATUSES, stageOf, statusRank } from "/shared/ui.js";
 
 const ACTIVITY_LIMIT = 12;

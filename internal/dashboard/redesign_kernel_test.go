@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/chromedp/chromedp"
@@ -62,6 +63,39 @@ func openRedesignKernelTestPage(t *testing.T, actions ...chromedp.Action[chromed
 		t.Fatalf("failed to open kernel harness page: %v", err)
 	}
 	return ctx
+}
+
+// openRedesignTrainsFailureTestPage serves the embedded shell while failing the
+// first /trains.js request, then serves it normally for the refresh retry.
+func openRedesignTrainsFailureTestPage(t *testing.T) (context.Context, *atomic.Int32) {
+	t.Helper()
+	index := strings.Replace(
+		readSharedWebFile(t, "redesign/index.html"),
+		`<script src="./boot.js" defer></script>`,
+		"",
+		1,
+	)
+	var attempts atomic.Int32
+	files := http.FileServerFS(WebFS())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/trains.js" && attempts.Add(1) == 1 {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path == "/redesign/harness" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, index)
+			return
+		}
+		files.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	ctx := browser.New(t, browser.WithManualTimers())
+	setHomepageBrowserTimezone(t, ctx, "UTC")
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(server.URL+"/redesign/harness")); err != nil {
+		t.Fatalf("failed to open trains failure harness page: %v", err)
+	}
+	return ctx, &attempts
 }
 
 const redesignKernelHarnessPrefix = `(async () => {
@@ -601,7 +635,7 @@ const redesignKernelHarnessPrefix = `(async () => {
   };
 `
 
-func evaluateRedesignKernelChecks(t *testing.T, ctx context.Context, body string) {
+func evaluateRedesignKernelChecksRaw(t *testing.T, ctx context.Context, body string) {
 	t.Helper()
 	const suffix = `
   return { failures: failures, checks: checks };
@@ -615,6 +649,14 @@ func evaluateRedesignKernelChecks(t *testing.T, ctx context.Context, body string
 	}
 }
 
+func evaluateRedesignKernelChecks(t *testing.T, ctx context.Context, body string) {
+	t.Helper()
+	const preload = `
+  await (await import("/redesign/trains-loader.js")).loadTrains();
+`
+	evaluateRedesignKernelChecksRaw(t, ctx, preload+body)
+}
+
 func TestRedesignKernel(t *testing.T) {
 	t.Run("source boundaries", func(t *testing.T) {
 		kernelSource := readSharedWebFile(t, "redesign/kernel.js")
@@ -624,7 +666,7 @@ func TestRedesignKernel(t *testing.T) {
 		for _, want := range []string{
 			"export function createController",
 			`from "/shared/i18n.js"`,
-			`from "/trains.js"`,
+			`from "./trains-loader.js"`,
 			"requestObserveFleet", "requestObserveReport", "requestObserveTrain",
 			"normalizeFleetView", "normalizeReportView", "normalizeTrainView",
 			"createRenderer", "createUiStore", "stableSignature",
@@ -1742,6 +1784,178 @@ func TestRedesignKernel(t *testing.T) {
 `)
 	})
 
+	t.Run("detail errors remain while retry is pending", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let fleetBusy = true;
+  let trainMode = "ok";
+  let heldMain = null;
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      if (trainMode === "hold") {
+        const p = pendingResponse(call);
+        heldMain = { call, p };
+        return p;
+      }
+      if (trainMode === "fail") return jsonResponse(500, {});
+      return jsonResponse(200, trainBody(urlTarget(url)));
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      return jsonResponse(200, fleetBody([
+        fleetTarget("main", fleetBusy ? 1 : 0, 0),
+      ]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const captureViews = (harness) => viewsMod.VIEWS.map((view) => ({
+    key: view.key,
+    label: view.label,
+    badge(model) { return view.badge(model); },
+    blocks(model, ctx) {
+      harness.ctx = ctx;
+      return view.blocks(model, ctx);
+    },
+  }));
+  const controller = h.create({ views: captureViews(h) });
+  controller.start();
+  await h.flush();
+  const targetOf = (name) => h.ctx.model.trains[0].targets.find((target) => target.target === name);
+  const details = document.querySelector('[data-key="train:example/app:main"] details');
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  check(targetOf("main").detail !== null && targetOf("main").detail.head === "head-main", "initial detail loaded");
+
+  fleetBusy = false;
+  trainMode = "fail";
+  controller.refreshNow();
+  await h.flush();
+  check(targetOf("main").detailError.includes("Observe request failed"), "expanded idle target error recorded");
+  eq(h.ctx.model.trains[0].stale, true, "detail error marks stale");
+  eq(targetOf("main").detail.head, "head-main", "error keeps old detail");
+
+  trainMode = "hold";
+  controller.refreshNow();
+  await h.flush();
+  check(Boolean(heldMain), "retry detail request pending");
+  check(targetOf("main").loading === true, "retry pending marks loading");
+  check(targetOf("main").detailError.includes("Observe request failed"), "retry pending keeps existing error");
+  eq(h.ctx.model.trains[0].stale, true, "retry pending keeps stale");
+  check(document.getElementById("content").textContent.includes("Train details unavailable"),
+    "retry pending keeps error visible");
+  check(document.getElementById("content").textContent.includes("Stale data"),
+    "retry pending keeps stale visible");
+  heldMain.call.resolve(jsonResponse(500, {}));
+  heldMain = null;
+  await h.flush();
+  check(targetOf("main").detailError.includes("Observe request failed"), "failed retry keeps error");
+  eq(h.ctx.model.trains[0].stale, true, "failed retry keeps stale");
+  eq(targetOf("main").detail.head, "head-main", "failed retry keeps old detail");
+
+  controller.refreshNow();
+  await h.flush();
+  check(Boolean(heldMain), "second retry pending");
+  check(targetOf("main").detailError.includes("Observe request failed"), "second retry pending keeps error");
+  heldMain.call.resolve(jsonResponse(200, trainBody("main")));
+  heldMain = null;
+  await h.flush();
+  eq(targetOf("main").detailError, "", "successful retry clears error");
+  eq(h.ctx.model.trains[0].stale, false, "successful retry clears stale");
+  eq(targetOf("main").loading, false, "successful retry clears loading");
+  eq(targetOf("main").detail.head, "head-main", "successful retry keeps detail");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("fleet failure still refreshes retained expanded detail", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let fleetMode = "ok";
+  let fleetBusy = true;
+  let trainHead = "head-main-v1";
+  let trainFail = false;
+  const requested = [];
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      const name = urlTarget(url);
+      requested.push(name);
+      if (trainFail) return jsonResponse(500, {});
+      return jsonResponse(200, { ...trainBody(name), head: trainHead });
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      if (fleetMode === "fail") return jsonResponse(500, {});
+      return jsonResponse(200, fleetBody([
+        fleetTarget("main", fleetBusy ? 1 : 0, 0),
+      ]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const captureViews = (harness) => viewsMod.VIEWS.map((view) => ({
+    key: view.key,
+    label: view.label,
+    badge(model) { return view.badge(model); },
+    blocks(model, ctx) {
+      harness.ctx = ctx;
+      return view.blocks(model, ctx);
+    },
+  }));
+  const controller = h.create({ views: captureViews(h) });
+  controller.start();
+  await h.flush();
+  const targetOf = (name) => h.ctx.model.trains[0].targets.find((target) => target.target === name);
+  eq(targetOf("main").detail.head, "head-main-v1", "initial detail loaded");
+  const details = document.querySelector('[data-key="train:example/app:main"] details');
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  await h.flush();
+
+  fleetBusy = false;
+  trainHead = "head-main-v2";
+  controller.refreshNow();
+  await h.flush();
+  eq(targetOf("main").detail.head, "head-main-v2", "expanded idle detail refreshed");
+  check(details.isConnected && details.open, "expanded detail stays open");
+
+  fleetMode = "fail";
+  trainHead = "head-main-v3";
+  controller.refreshNow();
+  await h.flush();
+  eq(h.ctx.model.trains[0].fleetError, "Observe request failed (HTTP 500)", "fleet failure recorded");
+  eq(targetOf("main").detail.head, "head-main-v3", "fleet failure still refreshes retained expanded detail");
+  eq(h.ctx.model.trains[0].stale, true, "fleet failure marks stale");
+  check(document.getElementById("content").textContent.includes("Train status unavailable"),
+    "fleet failure note rendered with detail");
+  check(document.getElementById("content").textContent.includes("head-main-v3"),
+    "refreshed detail rendered after fleet failure");
+  eq(requested.slice(-2), ["main", "main"], "fleet failure requested retained detail");
+
+  trainFail = true;
+  controller.refreshNow();
+  await h.flush();
+  check(targetOf("main").detailError.includes("Observe request failed"), "detail failure recorded under fleet failure");
+  eq(targetOf("main").detail.head, "head-main-v3", "detail failure keeps old detail");
+  eq(h.ctx.model.trains[0].fleetError, "Observe request failed (HTTP 500)", "fleet error kept independently");
+  eq(h.ctx.model.trains[0].stale, true, "independent failures stay stale");
+  await h.cleanup();
+`)
+	})
+
 	t.Run("observe project switch cancels old round and refreshes new project", func(t *testing.T) {
 		evaluateRedesignKernelChecks(t, ctx, `
   let appFleetMode = "hold";
@@ -2330,6 +2544,7 @@ func TestRedesignKernel(t *testing.T) {
   eq(h.history.calls.slice(-1)[0], "./?project=example%2Fapp&view=work", "board URL omits layout");
   check(document.getElementById("board") !== null, "board anchor rendered");
   eq(document.getElementById("board").getAttribute("tabindex"), "-1", "anchor tabindex");
+  eq(document.getElementById("board").getAttribute("data-focus-key"), "section:board", "board anchor focus key");
   eq(document.activeElement.id, "board", "board anchor focused");
   check(scrolled.includes("board"), "board anchor scrolled");
 
@@ -2338,6 +2553,7 @@ func TestRedesignKernel(t *testing.T) {
   eq(h.ctx.layout, "plan", "plan navigate layout");
   eq(h.history.calls.slice(-1)[0], "./?project=example%2Fapp&view=work&layout=plan", "plan URL includes layout");
   check(document.getElementById("plan") !== null, "plan anchor rendered");
+  eq(document.getElementById("plan").getAttribute("data-focus-key"), "section:plan", "plan anchor focus key");
   eq(document.activeElement.id, "plan", "plan anchor focused");
   check(scrolled.includes("plan"), "plan anchor scrolled");
 
@@ -3232,9 +3448,17 @@ func TestRedesignKernel(t *testing.T) {
   check(mainTargetNode().querySelector("details").open, "expanded non-busy target stays open");
   eq(requested.includes("idle2"), false, "other idle target not requested");
 
+  const spacer = document.createElement("div");
+  spacer.style.height = "1600px";
+  document.body.appendChild(spacer);
+  window.scrollTo(0, 300);
+  const scrollBefore = window.scrollY;
+  check(scrollBefore > 0, "page scrolled before detail refresh");
   controller.refreshNow();
   await h.flush();
   eq(requested.slice(), ["release/v1", "release/v1", "main", "release/v1", "main"], "expanded target re-requested on refresh");
+  check(Math.abs(window.scrollY - scrollBefore) <= 1, "detail refresh preserves scroll position");
+  spacer.remove();
 
   setMainOpen(false);
   await h.flush();
@@ -3281,6 +3505,85 @@ func TestRedesignKernel(t *testing.T) {
   eq(h.ctx.model.trains[0].stale, false, "successful refresh clears stale");
   await h.cleanup();
 `)
+	})
+
+	t.Run("trains module load failure keeps the shell usable and retries on refresh", func(t *testing.T) {
+		failureCtx, attempts := openRedesignTrainsFailureTestPage(t)
+		evaluateRedesignKernelChecksRaw(t, failureCtx, `
+  const nowMod = await import("/redesign/views/now.js");
+  const nowViews = (harness) => [{
+    key: nowMod.nowView.key,
+    label: nowMod.nowView.label,
+    badge(model) { return nowMod.nowView.badge(model); },
+    blocks(model, ctx) {
+      harness.nowCtx = ctx;
+      return nowMod.nowView.blocks(model, ctx);
+    },
+  }, ...harness.views.filter((view) => view.key !== "now")];
+  const raw = baseRaw({
+    projects: ["example/app"],
+    active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+  });
+  const h = makeHarness({
+    search: "?project=example%2Fapp",
+    responder: baseResponder({
+      raw,
+      fleetBody: fleetBody([fleetTarget("main", 0, 0)]),
+      reportBody: reportBody([]),
+    }),
+  });
+  const controller = h.create({ views: nowViews(h) });
+  controller.start();
+  const tick = () => new Promise((resolve) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => resolve();
+    channel.port2.postMessage(null);
+  });
+  const settle = async (ready) => {
+    for (let index = 0; index < 120; index += 1) {
+      await h.flush();
+      if (ready && ready()) return true;
+      await tick();
+    }
+    return ready ? ready() : true;
+  };
+  await settle(() => {
+    const panel = document.getElementById("trains");
+    return Boolean(panel && panel.textContent.includes("Trains data unavailable."));
+  });
+  check(document.getElementById("status").dataset.state === "ok", "status stays ok on module failure");
+  const flight = document.getElementById("flight");
+  check(Boolean(flight) && flight.textContent.includes("Unit 1"), "other Now blocks usable on module failure");
+  const trains = document.getElementById("trains");
+  check(Boolean(trains) && trains.textContent.includes("Trains data unavailable."),
+    "trains module failure shows unavailable fallback");
+  check(Boolean(trains) && !trains.textContent.includes("Train status unavailable") &&
+    !trains.textContent.includes("Recent landings unavailable") &&
+    !trains.textContent.includes("HTTP"), "module failure hides internal markers");
+  eq(h.observeCalls().length, 0, "module failure makes no observe calls");
+
+  const dashboardBefore = h.dashboardCalls().length;
+  controller.refreshNow();
+  await settle(() => {
+    const panel = document.getElementById("trains");
+    return Boolean(panel && panel.textContent.includes("main") &&
+      panel.textContent.includes("Running"));
+  });
+  eq(h.dashboardCalls().length, dashboardBefore + 1, "refresh requests a new dashboard");
+  check(h.fleetCalls().length >= 1 && h.reportCalls().length >= 1,
+    "refresh retries trains module and observe requests");
+  const recovered = document.getElementById("trains");
+  check(recovered && recovered.textContent.includes("main") &&
+    recovered.textContent.includes("Running"), "trains data appears after retry");
+  check(recovered && !recovered.textContent.includes("Trains data unavailable."),
+    "unavailable fallback clears after retry");
+  check(document.getElementById("flight").textContent.includes("Unit 1"),
+    "other blocks remain usable after retry");
+  await h.cleanup();
+`)
+		if got := attempts.Load(); got != 2 {
+			t.Errorf("trains.js requests = %d, want first failure and one refresh retry", got)
+		}
 	})
 
 	t.Run("view registry registers Now and keeps three empty entries", func(t *testing.T) {

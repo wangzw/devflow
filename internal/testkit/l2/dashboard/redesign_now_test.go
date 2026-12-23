@@ -36,26 +36,27 @@ type redesignNowPageProbe struct {
 }
 
 type redesignNowStateProbe struct {
-	UnitOpen      bool   `json:"unitOpen"`
-	NeedOpen      bool   `json:"needOpen"`
-	NeedFolded    int    `json:"needFolded"`
-	NeedPager     bool   `json:"needPager"`
-	SessionOpen   bool   `json:"sessionOpen"`
-	LaterOpen     bool   `json:"laterOpen"`
-	FocusKey      string `json:"focusKey"`
-	FocusTag      string `json:"focusTag"`
-	Title         string `json:"title"`
-	TrainsText    string `json:"trainsText"`
-	EngineerMeta  string `json:"engineerMeta"`
-	QuietMeta     string `json:"quietMeta"`
-	NeedsHeading  string `json:"needsHeading"`
-	NowLabel      string `json:"nowLabel"`
-	SelectedLang  string `json:"selectedLang"`
-	StatusState   string `json:"statusState"`
-	StatusText    string `json:"statusText"`
-	ActivityCount int    `json:"activityCount"`
-	FreshCount    int    `json:"freshCount"`
-	DividerCount  int    `json:"dividerCount"`
+	UnitOpen      bool    `json:"unitOpen"`
+	NeedOpen      bool    `json:"needOpen"`
+	NeedFolded    int     `json:"needFolded"`
+	NeedPager     bool    `json:"needPager"`
+	SessionOpen   bool    `json:"sessionOpen"`
+	LaterOpen     bool    `json:"laterOpen"`
+	FocusKey      string  `json:"focusKey"`
+	FocusTag      string  `json:"focusTag"`
+	Title         string  `json:"title"`
+	TrainsText    string  `json:"trainsText"`
+	EngineerMeta  string  `json:"engineerMeta"`
+	QuietMeta     string  `json:"quietMeta"`
+	NeedsHeading  string  `json:"needsHeading"`
+	NowLabel      string  `json:"nowLabel"`
+	SelectedLang  string  `json:"selectedLang"`
+	StatusState   string  `json:"statusState"`
+	StatusText    string  `json:"statusText"`
+	ActivityCount int     `json:"activityCount"`
+	FreshCount    int     `json:"freshCount"`
+	DividerCount  int     `json:"dividerCount"`
+	ScrollY       float64 `json:"scrollY"`
 }
 
 func redesignNowFocusClick(t *testing.T, ctx context.Context, selector string) {
@@ -132,21 +133,21 @@ func TestRedesignNowPage(t *testing.T) {
 	h.Settle()
 
 	taskID := dataCreateItem(t, architect, map[string]any{
-		"kind": "task", "title": "Now seeded task",
+		"kind": "task", "title": "Now seeded task", "issue": 1,
 	})
 	taskRef := strconv.FormatInt(taskID, 10)
 	taskActiveID := dataCreateItem(t, architect, map[string]any{
-		"kind": "unit", "title": "Task active unit", "parent": taskRef,
+		"kind": "unit", "title": "Task active unit", "parent": taskRef, "issue": 2,
 	})
 	dataRecord(t, architect, "dispatched", []int64{taskActiveID}, map[string]any{"assignee": "engineer-now"})
 	dataRecord(t, engineer, "started", []int64{taskActiveID}, nil)
 	activeRef := strconv.FormatInt(taskActiveID, 10)
 	taskDoneID := dataCreateItem(t, architect, map[string]any{
-		"kind": "unit", "title": "Task done unit", "parent": taskRef,
+		"kind": "unit", "title": "Task done unit", "parent": taskRef, "issue": 3,
 	})
 	dataRecord(t, architect, "completed", []int64{taskDoneID}, map[string]any{"note": "finished for Now"})
 	taskBlockedID := dataCreateItem(t, architect, map[string]any{
-		"kind": "unit", "title": "Task blocked unit", "parent": taskRef,
+		"kind": "unit", "title": "Task blocked unit", "parent": taskRef, "issue": 4,
 		"depends_on": []map[string]any{{
 			"on": activeRef, "until": "landed", "blocks": "start",
 			"reason": "needs the active task unit",
@@ -156,11 +157,11 @@ func TestRedesignNowPage(t *testing.T) {
 	blockedRef := strconv.FormatInt(taskBlockedID, 10)
 
 	readyID := dataCreateItem(t, architect, map[string]any{
-		"kind": "unit", "title": "Root ready unit",
+		"kind": "unit", "title": "Root ready unit", "issue": 5,
 	})
 	dataRecord(t, architect, "dispatched", []int64{readyID}, map[string]any{"assignee": "engineer-now"})
 	laterID := dataCreateItem(t, architect, map[string]any{
-		"kind": "unit", "title": "Root later unit",
+		"kind": "unit", "title": "Root later unit", "issue": 6,
 		"depends_on": []map[string]any{{
 			"on": blockedRef, "until": "landed", "blocks": "start",
 			"reason": "needs the blocked task unit",
@@ -168,13 +169,13 @@ func TestRedesignNowPage(t *testing.T) {
 	})
 	dataRecord(t, architect, "dispatched", []int64{laterID}, map[string]any{"assignee": "engineer-now"})
 	returnedID := dataCreateItem(t, architect, map[string]any{
-		"kind": "unit", "title": "Returned root unit",
+		"kind": "unit", "title": "Returned root unit", "issue": 7,
 	})
 	dataRecord(t, architect, "dispatched", []int64{returnedID}, map[string]any{"assignee": "engineer-now"})
 	dataRecord(t, engineer, "started", []int64{returnedID}, nil)
 	dataRecord(t, engineer, "returned", []int64{returnedID}, map[string]any{"note": "needs rework for Now"})
 	pendingUnitID := dataCreateItem(t, architect, map[string]any{
-		"kind": "unit", "title": "Decision waiting unit",
+		"kind": "unit", "title": "Decision waiting unit", "issue": 8,
 	})
 	dataRecord(t, architect, "dispatched", []int64{pendingUnitID}, map[string]any{"assignee": "engineer-now"})
 	pendingUnitRef := strconv.FormatInt(pendingUnitID, 10)
@@ -445,6 +446,86 @@ func TestRedesignNowPage(t *testing.T) {
 		t.Errorf("redesign now: later disclosure closed=%v summary=%q", left.LaterClosed, left.LaterSummary)
 	}
 
+	taskToggleSelector := fmt.Sprintf(`#tasks article.task[data-render-key=%s] .row-toggle`,
+		pageJS(fmt.Sprintf("task:%s:%d", dataApp, taskID)))
+	redesignNowFocusClick(t, ctx, taskToggleSelector)
+	taskBlockedRowSelector := fmt.Sprintf(`#tasks .urow[data-unit=%s]`,
+		pageJS(fmt.Sprintf("%s:%d", dataApp, taskBlockedID)))
+	taskBlocked := pageEval[struct {
+		Present  bool   `json:"present"`
+		Title    string `json:"title"`
+		Status   string `json:"status"`
+		Blocked  string `json:"blocked"`
+		RefTitle string `json:"refTitle"`
+		RefHref  string `json:"refHref"`
+	}](t, ctx, fmt.Sprintf(`(() => {
+  const row = document.querySelector(%s);
+  if (!row) return { present: false };
+  const ref = row.querySelector(".urow-ref a.ref, .urow-ref span.ref");
+  return {
+    present: true,
+    title: (row.querySelector(".urow-text") || {}).textContent || "",
+    status: ((row.querySelector(".urow-status .pill")) || {}).textContent || "",
+    blocked: (row.querySelector(".urow-blocked") || {}).textContent || "",
+    refTitle: ref ? ref.getAttribute("title") || "" : "",
+    refHref: ref ? ref.getAttribute("href") || "" : "",
+  };
+})()`, pageJS(taskBlockedRowSelector)))
+	if !taskBlocked.Present || taskBlocked.Title != "Task blocked unit" ||
+		taskBlocked.Status != "Dispatched" ||
+		!strings.Contains(taskBlocked.Blocked, fmt.Sprintf("waiting for Unit %d to land", taskActiveID)) ||
+		taskBlocked.RefTitle != "example/app#4 Task blocked unit" ||
+		taskBlocked.RefHref != fmt.Sprintf("https://github.com/example/app/issues/4") {
+		t.Errorf("redesign now: blocked task unit row = %+v, want title/status/blocked reason/ref", taskBlocked)
+	}
+
+	blockedQueueRowSelector := fmt.Sprintf(`#queue .urow[data-unit=%s]`,
+		pageJS(fmt.Sprintf("%s:%d", dataApp, taskBlockedID)))
+	blockedQueueToggle := blockedQueueRowSelector + " .row-toggle"
+	redesignNowFocusClick(t, ctx, blockedQueueToggle)
+	blockedDetail := pageEval[struct {
+		Present     bool   `json:"present"`
+		Hidden      bool   `json:"hidden"`
+		BlockedText string `json:"blockedText"`
+		LinkText    string `json:"linkText"`
+		RepoText    string `json:"repoText"`
+		LinkTitle   string `json:"linkTitle"`
+		LinkAria    string `json:"linkAria"`
+		LinkHref    string `json:"linkHref"`
+		TitleText   string `json:"titleText"`
+		StatusText  string `json:"statusText"`
+	}](t, ctx, fmt.Sprintf(`(() => {
+  const row = document.querySelector(%s);
+  if (!row) return { present: false };
+  const detail = row.querySelector(".urow-detail");
+  if (!detail) return { present: false };
+  const blocked = Array.from(detail.querySelectorAll(".detail-row"))
+    .find((node) => node.textContent.startsWith("Blocked by"));
+  if (!blocked) return { present: false, hidden: detail.hidden };
+  const link = blocked.querySelector("a.ref");
+  return {
+    present: true,
+    hidden: detail.hidden,
+    blockedText: blocked.textContent || "",
+    linkText: link ? (link.textContent || "") : "",
+    repoText: link && link.querySelector(".ref-repo") ? link.querySelector(".ref-repo").textContent || "" : "",
+    linkTitle: link ? link.getAttribute("title") || "" : "",
+    linkAria: link ? link.getAttribute("aria-label") || "" : "",
+    linkHref: link ? link.getAttribute("href") || "" : "",
+    titleText: blocked.textContent || "",
+    statusText: (blocked.querySelector(".pill") || {}).textContent || "",
+  };
+})()`, pageJS(blockedQueueRowSelector)))
+	if !blockedDetail.Present || blockedDetail.Hidden ||
+		blockedDetail.LinkText != "app#2" || blockedDetail.RepoText != "app" ||
+		blockedDetail.LinkTitle != "example/app#2 Task active unit" ||
+		blockedDetail.LinkAria != "example/app#2 Task active unit" ||
+		blockedDetail.LinkHref != fmt.Sprintf("https://github.com/example/app/issues/%d", taskActiveID) ||
+		!strings.Contains(blockedDetail.TitleText, "Task active unit") ||
+		blockedDetail.StatusText != "In progress" {
+		t.Errorf("redesign now: blocked dependency detail = %+v", blockedDetail)
+	}
+
 	right := pageEval[struct {
 		SessionsCount string   `json:"sessionsCount"`
 		Flagged       string   `json:"flagged"`
@@ -578,6 +659,13 @@ func TestRedesignNowPage(t *testing.T) {
 	if state.FocusKey != "disclosure:session:engineer-now" {
 		t.Errorf("redesign now: focus key = %q, want disclosure:session:engineer-now", state.FocusKey)
 	}
+	scrollBefore := pageEval[float64](t, ctx, `(() => {
+  window.scrollTo(0, Math.min(320, Math.max(0, document.documentElement.scrollHeight - window.innerHeight)));
+  return window.scrollY;
+})()`)
+	if scrollBefore <= 0 {
+		t.Fatal("redesign now: page did not scroll before refresh")
+	}
 
 	// Add one real pending item, then run the automatic refresh through the
 	// manual browser timer. The page must show the new count while preserving
@@ -626,6 +714,7 @@ func TestRedesignNowPage(t *testing.T) {
     trainsText: (document.getElementById("trains") || {}).textContent || "",
     statusState: (document.getElementById("status") || {}).getAttribute("data-state") || "",
     statusText: (document.getElementById("status") || {}).textContent || "",
+    scrollY: window.scrollY,
   };
 })()`, pageJS(unitSelector), pageJS("#sessions "+sessionSelector+" details")))
 	if !afterRefresh.UnitOpen || !afterRefresh.NeedOpen || afterRefresh.NeedFolded != 11 ||
@@ -637,6 +726,9 @@ func TestRedesignNowPage(t *testing.T) {
 	}
 	if !strings.Contains(afterRefresh.TrainsText, "Trains data unavailable.") {
 		t.Errorf("redesign now: trains unavailable after refresh = %q", afterRefresh.TrainsText)
+	}
+	if diff := afterRefresh.ScrollY - scrollBefore; diff < -1 || diff > 1 {
+		t.Errorf("redesign now: scroll position after refresh = %.0f, want %.0f", afterRefresh.ScrollY, scrollBefore)
 	}
 
 	// #729 has not landed yet, so the real dashboard response has no optional
@@ -697,6 +789,7 @@ func TestRedesignNowPage(t *testing.T) {
     focusKey: active ? (active.getAttribute("data-focus-key") || "") : "",
     engineerMeta: engineer ? (engineer.querySelector(".session-meta") || {}).textContent || "" : "",
     quietMeta: quiet ? (quiet.querySelector(".session-meta") || {}).textContent || "" : "",
+    scrollY: window.scrollY,
   };
 })()`, pageJS(unitSelector), pageJS("#sessions "+sessionSelector+" details")))
 	if !optionalProbe.UnitOpen || !optionalProbe.NeedOpen || !optionalProbe.SessionOpen ||
@@ -707,6 +800,10 @@ func TestRedesignNowPage(t *testing.T) {
 		strings.Contains(optionalProbe.QuietMeta, "Last queried") ||
 		strings.Contains(optionalProbe.QuietMeta, "Wake") {
 		t.Errorf("redesign now: optional fields probe = %+v", optionalProbe)
+	}
+	if diff := optionalProbe.ScrollY - scrollBefore; diff < -1 || diff > 1 {
+		t.Errorf("redesign now: scroll position after optional detail refresh = %.0f, want %.0f",
+			optionalProbe.ScrollY, scrollBefore)
 	}
 
 	// Switch the real interface to Chinese while focus is on the open session.

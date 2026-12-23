@@ -74,7 +74,10 @@ export function displayContext(model, ctx) {
   const source = isObject(model) ? model : {};
   const single = Boolean(source.ctx && source.ctx.single);
   const now = Number.isFinite(source.now) ? source.now : base.now;
-  return { ...base, single, now };
+  const selected = typeof source.project === "string" ? source.project.trim() : "";
+  const projects = Array.isArray(source.projects) ? source.projects : [];
+  const project = selected || (single && projects.length === 1 ? projects[0] : "");
+  return { ...base, single, project, now };
 }
 
 function waitObject(wait) {

@@ -111,6 +111,21 @@ func TestRedesignNowUnits(t *testing.T) {
   const multi = mod.displayContext({ now: 50, ctx: { single: false } }, { marker: 1 });
   eq(multi.single, false, "displayContext single false");
   eq(multi.now, 50, "displayContext now fallback");
+  eq(multi.project, "", "displayContext multi project empty");
+  const selected = mod.displayContext({
+    now: 80, ctx: { single: true }, project: "example/app",
+    projects: ["example/app", "example/web"],
+  }, {});
+  eq(selected.project, "example/app", "displayContext keeps selected project");
+  const sole = mod.displayContext({
+    now: 80, ctx: { single: true }, project: "", projects: ["example/app"],
+  }, {});
+  eq(sole.project, "example/app", "displayContext derives sole registered project");
+  const many = mod.displayContext({
+    now: 80, ctx: { single: false }, project: "example/app",
+    projects: ["example/app", "example/web"],
+  }, {});
+  eq(many.project, "example/app", "displayContext keeps explicit project with single false");
   i18n.setLocale("en");
 `)
 	})
@@ -128,6 +143,11 @@ func TestRedesignNowUnits(t *testing.T) {
   eq(mod.waitPhrase({ kind: "load" }, view), "Waiting for machine load", "load phrase");
   eq(mod.waitPhrase({ kind: "conflict", waited_item: { issue: "example/app#12", id: 12 } }, view),
     "Waiting because of a conflict with #12", "conflict phrase single");
+  const scopedView = { single: true, project: "example/app", now };
+  eq(mod.waitPhrase({ kind: "conflict", waited_item: { issue: "example/app#12", id: 12 } }, scopedView),
+    "Waiting because of a conflict with #12", "conflict phrase selected project");
+  eq(mod.waitPhrase({ kind: "conflict", waited_item: { issue: "example/web#12", id: 12 } }, scopedView),
+    "Waiting because of a conflict with web#12", "conflict phrase cross project");
   eq(mod.waitPhrase({ kind: "conflict" }, view),
     "Waiting because of a conflict with an item", "conflict missing item");
   eq(mod.waitPhrase({ kind: "external" }, view),
@@ -235,6 +255,36 @@ func TestRedesignNowUnits(t *testing.T) {
   check(multi.textContent.includes("Raw blocked note"), "null item dependency text");
   check(multi.querySelector(".detail-row a.ref").getAttribute("aria-label").includes("app#17"), "multi issue label");
   check(multi.textContent.includes("Blocked"), "null item dependency label");
+
+  const scopedView = { single: true, project: "example/app", now };
+  const scoped = append(mod.unitDetails({
+    ...unit,
+    task: null,
+    deps: [{
+      item: { id: 17, kind: "unit", title: "Unit seventeen", issue: "example/web#17", status: "In progress" },
+      unit: null, text: "waiting for Unit 17 to land",
+    }],
+    pending: [],
+    waits: [{
+      kind: "conflict", waited_item: { issue: "example/web#22", title: "Other" },
+      reason: "keep scope", started_at: "2026-12-20T11:50:00Z",
+    }],
+    dependents: [],
+  }, scopedView));
+  const scopedBlocked = Array.from(scoped.querySelectorAll(".detail-row"))
+    .find((row) => row.textContent.startsWith("Blocked by"));
+  check(Boolean(scopedBlocked), "scoped blocked row");
+  const scopedLink = scopedBlocked.querySelector("a.ref");
+  eq(scopedLink.textContent, "web#17", "scoped cross-project blocked label keeps repo");
+  eq(scopedLink.querySelector(".ref-repo").textContent, "web", "scoped cross-project repo span");
+  check(scopedLink.getAttribute("aria-label").includes("example/web#17 Unit seventeen"),
+    "scoped cross-project full issue label");
+  eq(scopedLink.getAttribute("href"), "https://github.com/example/web/issues/17",
+    "scoped cross-project link href");
+  check(scoped.textContent.includes("Unit seventeen") && scoped.textContent.includes("In progress"),
+    "scoped dependency title and status");
+  check(scoped.textContent.includes("Waiting because of a conflict with web#22"),
+    "scoped cross-project wait label keeps repo");
 
   const bare = append(mod.unitDetails({
     key: "example/app:111", project: "example/app",
@@ -700,6 +750,8 @@ func TestRedesignNowBanner(t *testing.T) {
   eq(storageSnapshot(h), beforeStorage, "same-view click keeps storage");
   check(document.querySelector(".flow") === flowBefore, "same-view click keeps flow panel");
   eq(document.activeElement && document.activeElement.id, "needs", "same-view click focuses anchor");
+  eq(document.getElementById("needs").getAttribute("data-focus-key"), "section:needs",
+    "same-view click sets anchor focus key");
 
   const spyCalls = [];
   const spyCtx = {
@@ -2444,7 +2496,7 @@ func TestRedesignNowSessions(t *testing.T) {
   await h.flush();
   const emptyPanel = document.getElementById("sessions");
   eq(emptyPanel.querySelector(".panel-head .count").textContent, "0", "empty session count");
-  eq(emptyPanel.querySelector(".empty").textContent, "No sessions.", "empty session text");
+  eq(emptyPanel.querySelector(".empty").textContent, "None", "empty session text");
   eq(emptyPanel.querySelector(".pager"), null, "empty sessions have no pager");
   eq(emptyPanel.querySelector(".panel-aside"), null, "empty sessions have no aside");
   await h.cleanup();
@@ -2728,7 +2780,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   eq(main.querySelector(".train-name").getAttribute("title"), "main", "main target title");
   eq(main.querySelector(".state").textContent, "Running", "main status text");
   eq(main.querySelector(".state").getAttribute("data-tone"), "active", "main status tone");
-  check(main.querySelector(".train-head .muted").textContent.includes("15 open · 2 failed"),
+  check(main.querySelector(".train-head .muted").textContent.includes("15 open, 2 failed"),
     "main queue counts");
   const mainMeta = main.querySelector(".train-meta");
   check(mainMeta.textContent.includes("Source: configured"), "main source shown");
@@ -2888,6 +2940,68 @@ func TestRedesignNowMergeTrain(t *testing.T) {
 `)
 	})
 
+	t.Run("single-project context keeps cross-project dependency chips", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const webDep = {
+    kind: "dependency",
+    text: "waiting for Unit 100",
+    item: { project: "example/web", id: 100, kind: "unit", title: "Web blocker",
+      issue: "example/web#100", status: "In progress" },
+  };
+  const appDep = {
+    kind: "dependency",
+    text: "waiting for Unit 9",
+    item: { project: "example/app", id: 9, kind: "unit", title: "App blocker",
+      issue: "example/app#9", status: "In progress" },
+  };
+  const raw = baseRaw({
+    projects: ["example/app", "example/web"],
+    active: { tasks: [], units: [
+      mkUnit("example/app", 9, "In progress"),
+      mkUnit("example/app", 10, "Dispatched", { blocked: [appDep] }),
+      mkUnit("example/app", 11, "Dispatched", { blocked: [webDep] }),
+    ] },
+  });
+  const h = makeHarness({ search: "?project=example%2Fapp", responder: baseResponder({ raw }) });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  eq(h.nowModel.ctx.single, true, "selected project is single context");
+  eq(h.nowModel.project, "example/app", "selected project kept");
+  const rowOf = (id) => document.querySelector("#queue .urow[data-unit='example/app:" + id + "']");
+  const row10 = rowOf(10);
+  const row11 = rowOf(11);
+  check(Boolean(row10 && row11), "selected project queue rows rendered");
+
+  const sameChip = row10.querySelector(".urow-deps .dep a.ref");
+  check(Boolean(sameChip), "same-project dependency link");
+  eq(sameChip.textContent, "#9", "same-project dependency uses compact label");
+  eq(sameChip.querySelector(".ref-repo"), null, "same-project dependency omits repo span");
+
+  const crossChip = row11.querySelector(".urow-deps .dep a.ref");
+  check(Boolean(crossChip), "cross-project dependency link");
+  eq(crossChip.textContent, "web#100", "cross-project dependency keeps repository");
+  eq(crossChip.querySelector(".ref-repo").textContent, "web", "cross-project dependency repo span");
+  check(crossChip.getAttribute("aria-label").includes("example/web#100 Web blocker"),
+    "cross-project dependency full aria label");
+  eq(crossChip.getAttribute("href"), "https://github.com/example/web/issues/100",
+    "cross-project dependency href");
+
+  row11.querySelector(".row-toggle").click();
+  await h.flush();
+  const detail = row11.querySelector(".urow-detail");
+  const detailBlocked = Array.from(detail.querySelectorAll(".detail-row"))
+    .find((row) => row.textContent.startsWith("Blocked by"));
+  check(Boolean(detailBlocked), "cross-project dependency detail row");
+  const detailLink = detailBlocked.querySelector("a.ref");
+  eq(detailLink.textContent, "web#100", "detail keeps cross-project repository");
+  eq(detailLink.querySelector(".ref-repo").textContent, "web", "detail repo span");
+  check(detailBlocked.textContent.includes("Web blocker") && detailBlocked.textContent.includes("In progress"),
+    "detail dependency title and status");
+  await h.cleanup();
+`)
+	})
+
 	t.Run("idle folding group order paging and target status priority", func(t *testing.T) {
 		ctx := openRedesignKernelTestPage(t)
 		evaluateRedesignNowKernelChecks(t, ctx, `
@@ -3004,6 +3118,99 @@ func TestRedesignNowMergeTrain(t *testing.T) {
     ["one", "two"], "single project with at most three targets keeps idle rows");
   eq(singlePanel.querySelector(".train-idle"), null, "single project does not fold idle targets");
   await single.cleanup();
+`)
+	})
+
+	t.Run("empty fleet state and same-name target isolation", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const empty = makeHarness({
+    responder: baseResponder({
+      raw: baseRaw({ projects: ["example/app"] }),
+      fleet: () => jsonResponse(200, fleetBody([])),
+      report: () => jsonResponse(200, reportBody([])),
+    }),
+  });
+  empty.create({ views: nowViews(empty) }).start();
+  await empty.flush();
+  const emptyPanel = document.getElementById("trains");
+  const emptyGroup = emptyPanel.querySelector(".train-group");
+  check(Boolean(emptyGroup), "empty fleet keeps project group");
+  eq(emptyGroup.querySelector(".empty").textContent, "No trains configured.", "empty fleet text");
+  eq(emptyPanel.querySelectorAll("article.train").length, 0, "empty fleet has no target rows");
+  eq(emptyPanel.querySelector(".trains-report .empty").textContent, "No recent landings.",
+    "empty fleet still shows recent landings empty");
+  i18n.setLocale("zh");
+  await empty.flush();
+  check(document.querySelector("#trains .train-group .empty").textContent.includes("没有配置合并列车。"),
+    "empty fleet Chinese text");
+  i18n.setLocale("en");
+  await empty.flush();
+  await empty.cleanup();
+
+  const requested = [];
+  const h = makeHarness({
+    responder: (call) => {
+      const url = call.url;
+      if (url.startsWith("/api/v1/dashboard")) {
+        return jsonResponse(200, baseRaw({ projects: ["example/app", "example/web"] }));
+      }
+      if (url.startsWith("/api/v1/observe/trains/")) {
+        const project = urlProject(url);
+        const targetName = urlTarget(url);
+        requested.push(project + ":" + targetName);
+        return jsonResponse(200, {
+          ...trainBody(targetName),
+          head: "head-" + project + "-" + targetName,
+        });
+      }
+      if (url.startsWith("/api/v1/observe/trains?")) {
+        return jsonResponse(200, fleetBody([
+          fleetTarget("main", 0, 0, { phase: "running" }),
+        ]));
+      }
+      if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+      return jsonResponse(404, {});
+    },
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  const panel = document.getElementById("trains");
+  const appNode = () => panel.querySelector('article.train[data-key="train:example/app:main"]');
+  const webNode = () => panel.querySelector('article.train[data-key="train:example/web:main"]');
+  check(Boolean(appNode() && webNode()), "same-name targets keyed separately by project");
+  eq(appNode().getAttribute("data-project"), "example/app", "app target project");
+  eq(webNode().getAttribute("data-project"), "example/web", "web target project");
+  eq(appNode().querySelector("details").open, false, "app target starts closed");
+  eq(webNode().querySelector("details").open, false, "web target starts closed");
+
+  appNode().querySelector("summary").click();
+  appNode().querySelector("details").dispatchEvent(new Event("toggle"));
+  await h.flush();
+  eq(requested.slice(), ["example/app:main"], "app expansion requests only app detail");
+  eq(appNode().querySelector("details").open, true, "app expansion opens app target");
+  eq(webNode().querySelector("details").open, false, "web target remains closed");
+  check(appNode().querySelector(".train-detail").textContent.includes("head-example/app-main"),
+    "app detail content isolated");
+  check(!webNode().querySelector(".train-detail"), "web detail not built before expansion");
+
+  webNode().querySelector("summary").click();
+  webNode().querySelector("details").dispatchEvent(new Event("toggle"));
+  await h.flush();
+  eq(requested.slice(), ["example/app:main", "example/web:main"], "web expansion requests web detail");
+  eq(webNode().querySelector("details").open, true, "web expansion opens web target");
+  check(appNode().querySelector(".train-detail").textContent.includes("head-example/app-main"),
+    "app detail content remains isolated");
+  check(webNode().querySelector(".train-detail").textContent.includes("head-example/web-main"),
+    "web detail content isolated");
+
+  h.controller.refreshNow();
+  await h.flush();
+  eq(requested.slice(), ["example/app:main", "example/web:main", "example/app:main", "example/web:main"],
+    "refresh re-requests both open same-name targets independently");
+  eq(appNode().querySelector("details").open, true, "app target stays open after refresh");
+  eq(webNode().querySelector("details").open, true, "web target stays open after refresh");
+  await h.cleanup();
 `)
 	})
 
@@ -4345,6 +4552,66 @@ func TestRedesignNowIncremental(t *testing.T) {
   await h.flush();
   await h.cleanup();
 `)
+
+	t.Run("needs signature tracks structured item kind id and project", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const pending = {
+    ...mkWaiting("example/app", 1, "2026-12-20T10:00:00Z"),
+    kind: "blocker",
+    question: "Held item identity",
+    item: {
+      kind: "unit", id: 1, project: "example/app", title: "Held target",
+      issue: "", status: "Dispatched",
+    },
+  };
+  const h = makeHarness({
+    responder: baseResponder({
+      raw: baseRaw({ projects: ["example/app"], waiting: [pending] }),
+      fleet: () => jsonResponse(200, fleetBody([])),
+      report: () => jsonResponse(200, reportBody([])),
+    }),
+  });
+  const builds = {};
+  const wrappedNow = (harness) => [{
+    key: nowMod.nowView.key,
+    label: nowMod.nowView.label,
+    badge(model) { return nowMod.nowView.badge(model); },
+    blocks(model, ctx) {
+      harness.nowCtx = ctx;
+      return nowMod.nowView.blocks(model, ctx).map((block) => ({
+        key: block.key,
+        signature: block.signature,
+        build() {
+          builds[block.key] = (builds[block.key] || 0) + 1;
+          return block.build();
+        },
+      }));
+    },
+  }, ...harness.views.filter((view) => view.key !== "now")];
+  const controller = h.create({ views: wrappedNow(h) });
+  controller.start();
+  await h.flush();
+  const needsText = () => document.getElementById("needs").textContent;
+  check(needsText().includes("unit 1"), "empty issue renders structured kind and id");
+
+  builds.needs = 0;
+  pending.item.kind = "task";
+  pending.item.id = 2;
+  await controller.refreshNow();
+  await h.flush();
+  eq(builds.needs, 1, "kind and id change rebuilds Needs block");
+  check(needsText().includes("task 2"), "changed kind and id rendered");
+
+  builds.needs = 0;
+  pending.item.project = "example/web";
+  await controller.refreshNow();
+  await h.flush();
+  eq(builds.needs, 1, "project change rebuilds Needs block");
+  check(needsText().includes("task 2"), "project change keeps structured label");
+  await h.cleanup();
+`)
+	})
 }
 
 // TestRedesignNowAccessibility verifies the responsive two-column layout,

@@ -382,6 +382,8 @@ type redesignUIIssueResult struct {
 	Long         redesignUIRefInfo `json:"long"`
 	Invalid      redesignUIRefInfo `json:"invalid"`
 	Unlinked     redesignUIRefInfo `json:"unlinked"`
+	ScopedSame   redesignUIRefInfo `json:"scopedSame"`
+	ScopedCross  redesignUIRefInfo `json:"scopedCross"`
 	ParentClicks int               `json:"parentClicks"`
 }
 
@@ -1080,6 +1082,7 @@ func TestRedesignUI(t *testing.T) {
 			const longItem = { issue: "acme/very-long-repository-name#9" };
 			const invalidItem = { issue: "not-an-issue" };
 			const singleCtx = { single: true };
+			const scopedCtx = { single: true, project: "acme/app" };
 			const multiCtx = { single: false };
 			const describe = (node) => {
 				const repo = node.querySelector(".ref-repo");
@@ -1109,6 +1112,8 @@ func TestRedesignUI(t *testing.T) {
 			const long = ui.ref(longItem, multiCtx);
 			const invalid = ui.ref(invalidItem, multiCtx);
 			const unlinked = ui.ref(item, multiCtx, { link: false });
+			const scopedSame = ui.ref(item, scopedCtx);
+			const scopedCross = ui.ref({ issue: "acme/web#7", title: "Elsewhere" }, scopedCtx);
 			document.body.appendChild(long);
 			const longInfo = describe(long);
 			const holder = ui.h("div", null);
@@ -1132,12 +1137,16 @@ func TestRedesignUI(t *testing.T) {
 					invalid: ui.issueLabel(invalidItem, multiCtx),
 					kindId: ui.issueLabel({ kind: "unit", id: 7 }, multiCtx),
 					bare: ui.issueLabel({}, multiCtx),
+					scopedSame: ui.issueLabel(item, scopedCtx),
+					scopedCross: ui.issueLabel({ issue: "acme/web#7" }, scopedCtx),
 				},
 				single: describe(single),
 				multi: describe(multi),
 				long: longInfo,
 				invalid: describe(invalid),
 				unlinked: describe(unlinked),
+				scopedSame: describe(scopedSame),
+				scopedCross: describe(scopedCross),
 				parentClicks,
 			};
 		})()`)
@@ -1151,6 +1160,7 @@ func TestRedesignUI(t *testing.T) {
 		wantLabels := map[string]string{
 			"single": "#12", "multi": "app#12", "long": "very-long-repository-name#9",
 			"invalid": "not-an-issue", "kindId": "unit 7", "bare": "item",
+			"scopedSame": "#12", "scopedCross": "web#7",
 		}
 		for key, want := range wantLabels {
 			if got.Labels[key] != want {
@@ -1185,6 +1195,17 @@ func TestRedesignUI(t *testing.T) {
 		if got.Unlinked.Tag != "span" || got.Unlinked.Cls != "ref" || got.Unlinked.Text != "app#12" ||
 			got.Unlinked.Href != "" || got.Unlinked.Title != wantFull || !got.Unlinked.HasRepo {
 			t.Errorf("unlinked ref = %+v", got.Unlinked)
+		}
+		if got.ScopedSame.Text != "#12" || got.ScopedSame.HasRepo ||
+			got.ScopedSame.Title != wantFull || got.ScopedSame.AriaLabel != wantFull {
+			t.Errorf("scoped same-project ref = %+v", got.ScopedSame)
+		}
+		if got.ScopedCross.Text != "web#7" || !got.ScopedCross.HasRepo ||
+			got.ScopedCross.RepoText != "web" ||
+			got.ScopedCross.Title != "acme/web#7 Elsewhere" ||
+			got.ScopedCross.AriaLabel != "acme/web#7 Elsewhere" ||
+			got.ScopedCross.Href != "https://github.com/acme/web/issues/7" {
+			t.Errorf("scoped cross-project ref = %+v", got.ScopedCross)
 		}
 		if got.ParentClicks != 0 {
 			t.Errorf("ref click bubbled to parent %d times, want 0", got.ParentClicks)

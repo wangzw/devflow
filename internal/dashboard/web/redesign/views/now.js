@@ -25,7 +25,7 @@ import {
   tag,
   truncate,
 } from "/shared/ui.js";
-import { formatTrainDuration, trainViewStatus } from "/trains.js";
+import { formatTrainDuration, trainViewStatus } from "../trains-loader.js";
 import { stableSignature } from "../patch.js";
 import { anomalyKindName } from "../model.js";
 import {
@@ -414,6 +414,9 @@ function needsSnapshot(model, ctx) {
         raisedAt: at === null ? "" : new Date(at).toISOString(),
         item: isObject(pending.item)
           ? {
+              kind: text(pending.item.kind),
+              id: pending.item.id === undefined || pending.item.id === null ? null : pending.item.id,
+              project: text(pending.item.project),
               issue: text(pending.item.issue),
               title: text(pending.item.title),
               status: text(pending.item.status),
@@ -1994,7 +1997,7 @@ function sessionsSnapshot(model, ctx) {
     count: sessions.length,
     flagged,
     flaggedText: flagged > 0 ? t("{n} flagged", { n: num(flagged) }) : "",
-    emptyText: t("No sessions."),
+    emptyText: t("None"),
     pager: pagerCount(uiGet(view, "pager:sessions", 0)),
     open,
     labels,
@@ -2406,7 +2409,7 @@ function targetSnapshot(project, target, single, view, now) {
       status.tone === "critical" || status.tone === "warn" ? "alert" : "dot",
     openSegments,
     failedSegments,
-    queueText: t("{open} open · {failed} failed", {
+    queueText: t("{open} open, {failed} failed", {
       open: num(openSegments),
       failed: num(failedSegments),
     }),

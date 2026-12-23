@@ -860,7 +860,7 @@ func TestRedesignModelSourceBoundaries(t *testing.T) {
 	}
 	for _, want := range []string{
 		`from "/shared/time.js"`,
-		`from "/trains.js"`,
+		`from "./trains-loader.js"`,
 		`from "/shared/ui.js"`,
 	} {
 		if !strings.Contains(source, want) {

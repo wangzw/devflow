@@ -272,8 +272,11 @@ func TestRedesignLimits(t *testing.T) {
 		}
 		for _, name := range []string{
 			"redesign/model.js", "redesign/patch.js", "redesign/kernel.js", "redesign/views.js",
-			"redesign/views/now.js", "redesign/views/units.js",
+			"redesign/views/now.js", "redesign/views/units.js", "redesign/trains-loader.js",
 		} {
+			if source := readSharedWebFile(t, name); strings.Contains(source, `from "/trains.js"`) {
+				t.Errorf("%s statically imports /trains.js; use the lazy loader", name)
+			}
 			info, err := fs.Stat(WebFS(), name)
 			if err != nil || info.IsDir() || info.Size() == 0 {
 				t.Errorf("integrated redesign module %s is missing or empty: stat err=%v", name, err)

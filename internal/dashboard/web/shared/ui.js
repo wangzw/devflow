@@ -341,7 +341,19 @@ export function issueHref(issue) {
   return match ? `https://github.com/${match[1]}/${match[2]}/issues/${match[3]}` : "";
 }
 
-// "#721" inside a single-project context, "repo#721" across projects.
+function sameProjectIssue(match, ctx) {
+  if (!(ctx && ctx.single) || !match) {
+    return false;
+  }
+  const project = typeof ctx.project === "string" ? ctx.project.trim() : "";
+  if (project === "") {
+    return true;
+  }
+  return `${match[1]}/${match[2]}`.toLowerCase() === project.toLowerCase();
+}
+
+// "#721" for the selected project in a single-project context; other projects
+// and multi-project views keep "repo#721".
 export function issueLabel(item, ctx) {
   const issue = item && typeof item.issue === "string" ? item.issue.trim() : "";
   const match = ISSUE.exec(issue);
@@ -351,7 +363,7 @@ export function issueLabel(item, ctx) {
     }
     return item && item.id !== undefined ? `${item.kind || "item"} ${item.id}` : "item";
   }
-  return ctx && ctx.single ? `#${match[3]}` : `${match[2]}#${match[3]}`;
+  return sameProjectIssue(match, ctx) ? `#${match[3]}` : `${match[2]}#${match[3]}`;
 }
 
 // Across projects the repository name is cut to a fixed width in CSS, so a long
@@ -364,7 +376,8 @@ export function ref(item, ctx, options = {}) {
   const href = opts.link === false ? "" : issueHref(issue);
   const itemTitle = entry.title === null || entry.title === undefined ? "" : String(entry.title);
   const full = issue ? `${issue}${itemTitle ? ` ${itemTitle}` : ""}` : issueLabel(entry, ctx);
-  const content = match && !(ctx && ctx.single)
+  const compact = Boolean(match && ctx && ctx.single && sameProjectIssue(match, ctx));
+  const content = match && !compact
     ? [h("span", { class: "ref-repo" }, match[2]), `#${match[3]}`]
     : [issueLabel(entry, ctx)];
   if (!href) {

@@ -226,7 +226,7 @@ export const ZH = {
   "Broken": "断枝",
   "Failed": "失败",
   "Disconnected": "未连接",
-  "{open} open · {failed} failed": "{open} 个未落地 · {failed} 个失败",
+  "{open} open, {failed} failed": "{open} 个未落地，{failed} 个失败",
   "head": "head",
   "observed": "观测于",
   "segment {id}": "合并段 {id}",

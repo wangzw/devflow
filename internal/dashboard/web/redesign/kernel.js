@@ -5,15 +5,7 @@
 import { applyDocumentLanguage, locale, onLocale, setLocale, t } from "/shared/i18n.js";
 import { absTime } from "/shared/time.js";
 import { dur } from "/shared/ui.js";
-import {
-  TRAINS_UNAVAILABLE_MESSAGE,
-  normalizeFleetView,
-  normalizeReportView,
-  normalizeTrainView,
-  requestObserveFleet,
-  requestObserveReport,
-  requestObserveTrain,
-} from "/trains.js";
+import { TRAINS_UNAVAILABLE_MESSAGE, loadTrains } from "./trains-loader.js";
 import { buildModel } from "./model.js";
 import { createRenderer, createUiStore, stableSignature } from "./patch.js";
 import { VIEWS } from "./views.js";
@@ -1169,16 +1161,26 @@ export function createController(options = {}) {
     const epoch = observeEpoch;
     const entry = ensureObserveEntry(project);
     entry.loading[target] = true;
-    delete entry.detailErrors[target];
     renderViews({ header: false });
     const work = (async () => {
-      const result = await requestObserveTrain(project, target, observeTransport);
+      const trains = await loadTrains();
+      if (stopped || epoch !== observeEpoch) {
+        return null;
+      }
+      if (trains === null) {
+        delete entry.loading[target];
+        entry.detailErrors[target] = TRAINS_UNAVAILABLE_MESSAGE;
+        recomputeObserveStale(entry);
+        renderViews({ header: true });
+        return hasOwn(entry.details, target) ? entry.details[target] : null;
+      }
+      const result = await trains.requestObserveTrain(project, target, observeTransport);
       if (stopped || epoch !== observeEpoch) {
         return null;
       }
       delete entry.loading[target];
       if (result.kind === "ok") {
-        const detail = normalizeTrainView(result.body);
+        const detail = trains.normalizeTrainView(result.body);
         entry.details[target] = detail;
         delete entry.detailErrors[target];
         recomputeObserveStale(entry);
@@ -1230,30 +1232,37 @@ export function createController(options = {}) {
       (Number(target.open_segments) > 0 || Number(target.failed_segments) > 0);
   }
 
-  function pruneDetailErrors(entry) {
+  function pruneDetailErrors(entry, project) {
     if (!entry.fleet || !Array.isArray(entry.fleet.targets)) {
       return;
     }
-    const busy = new Set();
+    const present = new Map();
     for (const target of entry.fleet.targets) {
-      if (targetBusy(target)) {
-        busy.add(target.target);
+      if (isObject(target) && typeof target.target === "string" && target.target !== "") {
+        present.set(target.target, targetBusy(target));
       }
     }
     for (const target of Object.keys(entry.detailErrors)) {
-      if (!busy.has(target)) {
+      if (!present.has(target)) {
+        delete entry.detailErrors[target];
+        continue;
+      }
+      const expanded = ui.get(`train:${project}:${target}`, false) === true;
+      const hasDetail =
+        hasOwn(entry.details, target) && entry.details[target] !== null && entry.details[target] !== undefined;
+      if (!present.get(target) && !expanded && !hasDetail) {
         delete entry.detailErrors[target];
       }
     }
   }
 
-  function applyObserveStreams(entry, fleetResult, reportResult) {
+  function applyObserveStreams(entry, fleetResult, reportResult, project, trains) {
     const flags = { fleetUnavailable: false, reportUnavailable: false };
     let anyOk = false;
     if (fleetResult.kind === "ok") {
-      entry.fleet = normalizeFleetView(fleetResult.body);
+      entry.fleet = trains.normalizeFleetView(fleetResult.body);
       entry.fleetError = "";
-      pruneDetailErrors(entry);
+      pruneDetailErrors(entry, project);
       anyOk = true;
     } else if (fleetResult.kind === "unavailable") {
       flags.fleetUnavailable = true;
@@ -1261,7 +1270,7 @@ export function createController(options = {}) {
       entry.fleetError = fleetResult.message;
     }
     if (reportResult.kind === "ok") {
-      entry.report = normalizeReportView(reportResult.body);
+      entry.report = trains.normalizeReportView(reportResult.body);
       entry.reportError = "";
       anyOk = true;
     } else if (reportResult.kind === "unavailable") {
@@ -1292,16 +1301,28 @@ export function createController(options = {}) {
   async function refreshObserveProject(project) {
     const epoch = observeEpoch;
     const entry = ensureObserveEntry(project);
+    const trains = await loadTrains();
+    if (stopped || epoch !== observeEpoch) {
+      return;
+    }
+    if (trains === null) {
+      entry.fleetError = "";
+      entry.reportError = "";
+      entry.unavailable = true;
+      entry.stale = entry.fleet !== null || entry.report !== null;
+      renderViews({ header: true });
+      return;
+    }
     const [fleetResult, reportResult] = await Promise.all([
-      requestObserveFleet(project, observeTransport).catch(() => ({ kind: "error", message: "Request failed" })),
-      requestObserveReport(project, observeTransport).catch(() => ({ kind: "error", message: "Request failed" })),
+      trains.requestObserveFleet(project, observeTransport).catch(() => ({ kind: "error", message: "Request failed" })),
+      trains.requestObserveReport(project, observeTransport).catch(() => ({ kind: "error", message: "Request failed" })),
     ]);
     if (stopped || epoch !== observeEpoch) {
       return;
     }
-    applyObserveStreams(entry, fleetResult, reportResult);
+    applyObserveStreams(entry, fleetResult, reportResult, project, trains);
     renderViews({ header: true });
-    if (fleetResult.kind !== "ok" || !entry.fleet) {
+    if (entry.unavailable || !entry.fleet || !Array.isArray(entry.fleet.targets)) {
       return;
     }
     const targets = new Set();
@@ -1598,6 +1619,7 @@ export function createController(options = {}) {
       const target = doc.getElementById(String(anchor));
       if (target) {
         target.setAttribute("tabindex", "-1");
+        target.setAttribute("data-focus-key", `section:${String(anchor)}`);
         if (typeof target.scrollIntoView === "function") {
           try {
             target.scrollIntoView({ block: "start" });
