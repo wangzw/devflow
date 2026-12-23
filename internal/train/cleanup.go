@@ -314,7 +314,15 @@ func (l *cleanupLoop) deleteInBatches(ctx context.Context, table, where string, 
 		}
 		var ids []int64
 		err := l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			selected, err := selectCleanupIDs(tx, table, where, args...)
+			var preserve []int64
+			if table == "train_actions" {
+				var preserveErr error
+				preserve, preserveErr = branchProtectedActionIDsToPreserve(tx, l.repo)
+				if preserveErr != nil {
+					return preserveErr
+				}
+			}
+			selected, err := selectCleanupIDs(tx, table, where, preserve, args...)
 			if err != nil {
 				return err
 			}
@@ -436,15 +444,69 @@ func deleteCleanupRows(tx *gorm.DB, table, repo string, ids []int64) error {
 	}
 }
 
-func selectCleanupIDs(tx *gorm.DB, table, where string, args ...any) ([]int64, error) {
+func selectCleanupIDs(tx *gorm.DB, table, where string, exclude []int64, args ...any) ([]int64, error) {
+	query := tx.Table(table).Where(where, args...)
+	if len(exclude) > 0 {
+		query = query.Where("id NOT IN ?", exclude)
+	}
 	var ids []int64
-	err := tx.Table(table).
-		Where(where, args...).
+	err := query.
 		Order("id ASC").
 		Limit(cleanupBatchSize).
 		Pluck("id", &ids).Error
 	if err != nil {
 		return nil, err
 	}
+	return ids, nil
+}
+
+// branchProtectedActionIDsToPreserve returns the latest branch-protected
+// failed land action for each open passed segment in repo so cleanup keeps the
+// dedupe and status evidence until the segment ends.
+func branchProtectedActionIDsToPreserve(tx *gorm.DB, repo string) ([]int64, error) {
+	var segments []segmentRow
+	if err := tx.Table("train_segments").
+		Where("repo = ? AND state = ? AND ended IS NULL", repo, "passed").
+		Find(&segments).Error; err != nil {
+		return nil, err
+	}
+	if len(segments) == 0 {
+		return nil, nil
+	}
+	var actions []actionRow
+	if err := tx.Table("train_actions").
+		Where("repo = ? AND kind = ? AND status IN ?", repo, actionKindLand, []string{string(actionFailed), string(actionDone)}).
+		Order("id DESC").
+		Find(&actions).Error; err != nil {
+		return nil, err
+	}
+	preserve := make(map[int64]bool, len(segments))
+	for _, seg := range segments {
+		for _, row := range actions {
+			if row.Target != seg.Target {
+				continue
+			}
+			intent, err := decodeActionIntent(row)
+			if err != nil {
+				continue
+			}
+			if !landIntentMatches(intent, seg.ID, seg.Head) {
+				continue
+			}
+			if storedActionResult(row.Result).ErrorKind != "branch-protected" {
+				continue
+			}
+			preserve[row.ID] = true
+			break
+		}
+	}
+	if len(preserve) == 0 {
+		return nil, nil
+	}
+	ids := make([]int64, 0, len(preserve))
+	for id := range preserve {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	return ids, nil
 }
