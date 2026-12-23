@@ -43,7 +43,7 @@
 - **L2**：验证 speed `http`、`mcp` 与网页入口上的行为：operation 的请求/应答、统一 `apperr.Error` 响应、`otel` 端点的错误响应为 OTLP Status、MCP 重放、ETag/cursor/schema 头、生产缺省（通过 `LoadConfig` 或真实启动缺省启用 train/observe）、显式关闭、observe/train 依赖校验与 Harness 显式基线关闭行为；不启动真实进程，可注入手动时钟。
 - **L3**：启动真实 `devflow serve` 进程，使用临时数据目录、sandbox 仓库和 FakeGitHub；验证单例锁、配置/迁移/备份、停止与崩溃恢复、真实时间路径以及完整的单服务 MCP 和 train 旅程。需要精确控制时钟、长轮询和 observe 指标时间的用例放在 L2。
 
-必需检查把耗时的测试包拆成独立的 job：`internal/host/l3` 分成两个分片 job，`internal/testkit/l2/dashboard` 分成两个分片 job，`internal/testkit/l2/train` 整个包单独一个 job，其余 L2 包合在一个 job，`go-test-services` 只含 `./internal/host`，不再包含 L3。分片按精确的顶层测试名用 `-run` 选择：L3 的 128 个测试分成 60/68，dashboard 的 56 个分成 29/27，train 的 72 个由整个包的目标覆盖；`tools/check-go-shards.py` 每次检查所有可运行的测试恰好属于一个分片（train 由整包目标覆盖），新增、改名或移走的测试没有分片就会使检查失败。各分片是独立的进程和 job，同一个进程里用到沙箱仓库和代替 `gh` 的测试仍依次运行；测试不使用重试，也不放宽断言，`check-go-l2` 和 `check-go-l3` 整包目标只用于本地完整运行。
+必需检查把耗时的测试包拆成独立的 job：`internal/host/l3` 分成两个分片 job，`internal/testkit/l2/dashboard` 分成两个分片 job，`internal/testkit/l2/train` 整个包单独一个 job，其余 L2 包合在一个 job；`go-test-services` 只把 host 部分从 `./internal/host/...` 收窄为 `./internal/host`，不再包含 L3，其余 11 项包参数保持不变（共 12 项包参数）。分片按精确的顶层测试名用 `-run` 选择：L3 的 128 个测试分成 60/68，dashboard 的 56 个分成 29/27，train 的 72 个由整个包的目标覆盖；`tools/check-go-shards.py` 每次检查每个分片包（L3 和 dashboard）的所有可运行测试恰好属于一个分片，train 由整包目标覆盖，新增、改名或移走的测试没有分片就会使检查失败。各分片是独立的进程和 job，同一个进程里用到沙箱仓库和代替 `gh` 的测试仍依次运行；测试不使用重试，也不放宽断言，`check-go-l2` 和 `check-go-l3` 整包目标只用于本地完整运行。
 
 train 与 observe 共用 FakeGitHub 的端点与状态机，不复制两套 fake：
 
@@ -398,7 +398,7 @@ flowchart TB
 
 查询的测量由 `make perf` 运行，不在必需检查里；GitHub 上用手动触发的 `perf` workflow。造账的代码在必需检查里用小的规模、不带竞态检测运行，`Measure` 的自测带竞态运行，免得它们过时。`make perf` 的测试超时是 45 分钟，`perf` workflow 的 job 超时是 60 分钟；同一性能包里为后续测量的完整造账共用这个上限。造账结束时记录装配全部模块后第一次 `Settle` 的用时，也就是首次核对整本账的用时。
 
-必需检查按慢速 runner 估算，最慢的 L3 分片或整个 train 包预期约 7.4 至 7.6 分钟，距 10 分钟上限至少约 2.4 分钟余量；这是 WI1 量到并发合并段排队之后选定的 Option 3 布局。L3 和 dashboard 的分片、整个 train 包、其余 L2 包以及 `go-test-services` 都用 Go 的 `-timeout 8m` 和 job 的 `timeout-minutes: 10`；`go-test-ledger` 用 Go 的 `-timeout 5m` 和 job 的 `timeout-minutes: 7`，预期约 260 至 288 秒。L3 的分片 job 先用 `go build -race -tags l3test` 构建 `cmd/devflow`，经 `DEVFLOW_L3_TEST_BINARY` 复用，不在各分片的测试超时里重复构建。必需检查的 job 超时不超过 10 分钟，不为迁就超过 10 分钟的 CI 放宽超时；Go 的超时都短于所在 job 的超时，让卡住的包先由 Go 输出堆栈。
+必需检查按慢速 runner 估算，最慢的 L3 分片预期约 7.6 分钟，整个 train 包预期约 7.3 分钟，距 10 分钟上限至少约 2.4 分钟余量；这是 WI1 量到并发合并段排队之后选定的 Option 3 布局。L3 和 dashboard 的分片、整个 train 包、其余 L2 包以及 `go-test-services` 都用 Go 的 `-timeout 8m` 和 job 的 `timeout-minutes: 10`；`go-test-ledger` 用 Go 的 `-timeout 5m` 和 job 的 `timeout-minutes: 7`，预期约 260 至 288 秒。L3 的分片 job 先用 `go build -race -tags l3test` 构建 `cmd/devflow`，经 `DEVFLOW_L3_TEST_BINARY` 复用，不在各分片的测试超时里重复构建。必需检查的 job 超时不超过 10 分钟，不为迁就超过 10 分钟的 CI 放宽超时；显式设置了 Go 超时的目标（`-timeout 8m` 或 `-timeout 5m`）都让 Go 的超时短于所在 job 的超时，让卡住的包先由 Go 输出堆栈。
 
 ### 评测
 
