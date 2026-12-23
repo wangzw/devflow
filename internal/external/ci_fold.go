@@ -596,6 +596,19 @@ func ciRunWouldBeResult(run ciRun, baseline ciBaselineInfo, carried *ciCarriedRo
 	return ciAttemptIsResult(row, baseline, carried)
 }
 
+func ciRunHasEndedAttempt(attempts []ciAttemptRow, run int64) bool {
+	latest := -1
+	ended := false
+	for _, attempt := range attempts {
+		if attempt.Run != run || attempt.Attempt < latest {
+			continue
+		}
+		latest = attempt.Attempt
+		ended = !attempt.FinishedAt.IsZero()
+	}
+	return latest >= 0 && ended
+}
+
 func ciResultOutcomeLess(left, right ciAttemptOutcome) bool {
 	l, r := left.Attempt, right.Attempt
 	if !l.FinishedAt.Equal(r.FinishedAt) {
@@ -758,11 +771,20 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 		return err
 	}
 	for _, row := range trackedRows {
-		if row.Run == 0 || row.Commit == "" || !row.LastReadAt.IsZero() {
+		if row.Run == 0 || row.Commit == "" {
 			continue
 		}
 		if _, read := readRunIDs[row.Run]; read {
 			continue
+		}
+		if !row.LastReadAt.IsZero() {
+			attempts, loadErr := attemptsFor(row.Commit)
+			if loadErr != nil {
+				return loadErr
+			}
+			if ciRunHasEndedAttempt(attempts, row.Run) {
+				continue
+			}
 		}
 		pendingCommits[row.Commit] = struct{}{}
 	}
