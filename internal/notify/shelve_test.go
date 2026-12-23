@@ -32,7 +32,7 @@ func TestShelvedRoundTripAndOrder(t *testing.T) {
 		{Project: 1, Source: "train", Seq: 4, Attempts: 1, LastError: "train four", FirstFailedAt: base.Add(4 * time.Minute), LastFailedAt: base.Add(6 * time.Minute)},
 	}
 	for _, row := range rows {
-		if err := db.Exec(`INSERT INTO notify_shelved
+		if err = db.Exec(`INSERT INTO notify_shelved
 			(stream, seq, project_id, attempts, last_error, first_failed_at, last_failed_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			row.Source, row.Seq, row.Project, row.Attempts, row.LastError,
@@ -181,12 +181,12 @@ func TestShelvedTableHelpers(t *testing.T) {
 	if !ok || claimed.Project != 2 || claimed.Seq != 7 || claimed.Attempts != 1 {
 		t.Fatalf("claimShelved = %+v, %v, want train/7 attempts 1", claimed, ok)
 	}
-	if _, ok, err := claimShelved(db, "train", 99); err != nil || ok {
+	if _, ok, err = claimShelved(db, "train", 99); err != nil || ok {
 		t.Fatalf("claimShelved missing row = %v, %v, want false, nil", ok, err)
 	}
 
 	lastFailedAt := at.Add(time.Hour)
-	if err := updateShelvedFailure(db, "train", 7, "retry error", lastFailedAt); err != nil {
+	if err = updateShelvedFailure(db, "train", 7, "retry error", lastFailedAt); err != nil {
 		t.Fatalf("updateShelvedFailure: %v", err)
 	}
 	updated, ok, err := claimShelved(db, "train", 7)

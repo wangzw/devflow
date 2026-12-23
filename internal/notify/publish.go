@@ -24,7 +24,7 @@ func (m *module) publishWithMetadata(tx *gorm.DB, n Notice, meta storedMetadata)
 	if err != nil {
 		return 0, err
 	}
-	if err := validateStoredMetadata(meta); err != nil {
+	if err = validateStoredMetadata(meta); err != nil {
 		return 0, err
 	}
 	var item *ledger.Item
@@ -126,12 +126,8 @@ func (m *module) publishAfterCommit(tx *gorm.DB) {
 	if !ok {
 		return
 	}
-	pool, ok := tx.Statement.ConnPool.(gorm.ConnPool)
-	if !ok {
-		return
-	}
 	tx.Statement.ConnPool = &commitNotifier{
-		ConnPool:  pool,
+		ConnPool:  tx.Statement.ConnPool,
 		committer: committer,
 		notify:    m.Published,
 		pending:   true,
