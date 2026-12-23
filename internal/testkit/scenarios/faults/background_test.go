@@ -436,6 +436,7 @@ func TestBackgroundLandingRegistrationWriteFault(t *testing.T) {
 				advanceAndSettle(t, h, time.Minute)
 			}
 		}
+		fault.Arm(0)
 		item, events, afterTarget, moved, latestSeq := landingIterationState(t, h, pid, unitID, beforeSeq)
 		landed := 0
 		for _, ev := range events {
@@ -462,7 +463,6 @@ func TestBackgroundLandingRegistrationWriteFault(t *testing.T) {
 		}
 		beforeTarget = afterTarget
 		beforeSeq = latestSeq
-		fault.Arm(0)
 		if !fired {
 			golden = got
 			goldenTargetCommit = targetCommit
@@ -557,6 +557,7 @@ func TestBackgroundNotifyChangeWriteFault(t *testing.T) {
 				h.Settle()
 			}
 		}
+		fault.Arm(0)
 		norm := noticeNormalizer{
 			project:     project,
 			ownerName:   ownerName,
@@ -570,7 +571,6 @@ func TestBackgroundNotifyChangeWriteFault(t *testing.T) {
 			Notifications: notifications,
 			Changes:       changesSinceKinds(t, h, pid, afterSeq),
 		}
-		fault.Arm(0)
 		if !fired {
 			golden = got
 			break
@@ -644,6 +644,7 @@ func TestBackgroundCheckApplicationWriteFault(t *testing.T) {
 		if fired {
 			advanceAndSettle(t, h, time.Minute)
 		}
+		fault.Arm(0)
 		all := listAnomaliesREST(t, owner, projectName)
 		anomalies := make([]scene.Anomaly, 0, len(all))
 		ids := make([]int64, 0, len(all))
@@ -679,7 +680,6 @@ func TestBackgroundCheckApplicationWriteFault(t *testing.T) {
 			notifications[i] = note
 		}
 		got := checkResult{Anomalies: anomalies, Notifications: notifications}
-		fault.Arm(0)
 		if len(ids) > 0 {
 			res := callTool(t, owner, "reconcile.dismiss", map[string]any{
 				"ids": ids, "reason": "test cleanup",
