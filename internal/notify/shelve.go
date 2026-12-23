@@ -2,6 +2,9 @@ package notify
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -9,7 +12,195 @@ import (
 
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/ledger"
 )
+
+const (
+	shelvedRetryWorkerName = "notify-shelved-retry"
+	shelvedRetryEvery      = time.Hour
+	shelvedDropAfter       = 7 * 24 * time.Hour
+)
+
+type shelvedSource interface {
+	resolveChange(tx *gorm.DB, seq int64) (nextChange, bool, error)
+}
+
+type ledgerShelvedSource struct {
+	svc ledger.Service
+}
+
+func (s ledgerShelvedSource) resolveChange(tx *gorm.DB, seq int64) (nextChange, bool, error) {
+	changes, err := s.svc.Changes(tx, seq-1, 1)
+	if err != nil {
+		return nextChange{}, false, err
+	}
+	if len(changes) == 0 {
+		return nextChange{}, false, nil
+	}
+	c := changes[0]
+	return nextChange{
+		key:    changeKey{stream: streamLedger, seq: c.Seq},
+		at:     c.At,
+		ledger: c,
+	}, true, nil
+}
+
+type externalShelvedSource struct {
+	svc external.Service
+}
+
+func (s externalShelvedSource) resolveChange(tx *gorm.DB, seq int64) (nextChange, bool, error) {
+	changes, err := s.svc.Changes(tx, seq-1, 1)
+	if err != nil {
+		return nextChange{}, false, err
+	}
+	if len(changes) == 0 {
+		return nextChange{}, false, nil
+	}
+	c := changes[0]
+	return nextChange{
+		key:      changeKey{stream: streamExternal, seq: c.Seq},
+		at:       c.At,
+		external: c,
+	}, true, nil
+}
+
+func (p *processor) registerShelvedSource(stream string, source shelvedSource) {
+	if p.sources == nil {
+		p.sources = make(map[string]shelvedSource)
+	}
+	p.sources[stream] = source
+}
+
+func resolveShelvedChange(source shelvedSource, tx *gorm.DB, stream string, seq int64) (nextChange, error) {
+	next, ok, err := source.resolveChange(tx, seq)
+	if err != nil {
+		return nextChange{}, fmt.Errorf("notify: resolve %s change %d: %w", stream, seq, err)
+	}
+	if !ok || next.key.seq != seq {
+		return nextChange{}, fmt.Errorf("notify: %s change %d not found", stream, seq)
+	}
+	if next.key.stream != stream {
+		return nextChange{}, fmt.Errorf("notify: %s change %d resolved with stream %q", stream, seq, next.key.stream)
+	}
+	return next, nil
+}
+
+func (p *processor) runShelvedRetries(ctx context.Context) error {
+	p.execMu.Lock()
+	defer p.execMu.Unlock()
+	if ctx.Err() != nil {
+		return nil
+	}
+	rows, err := p.listShelved(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+	var firstErr error
+	for _, row := range rows {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err := p.retryShelvedRow(ctx, row); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
+func (p *processor) listShelved(ctx context.Context) ([]ShelvedChange, error) {
+	var rows []ShelvedChange
+	err := dbtx.Read(ctx, p.m.db, func(tx *gorm.DB) error {
+		var err error
+		rows, err = listShelvedForRetry(tx)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (p *processor) retryShelvedRow(ctx context.Context, row ShelvedChange) error {
+	source, ok := p.sources[row.Source]
+	if !ok {
+		if !shelvedExpired(p.m.clock.Now(), row.FirstFailedAt) {
+			return nil
+		}
+		return p.dropShelved(ctx, row, row.LastError)
+	}
+	err := p.retryApplyShelved(ctx, row, source)
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	now := p.m.clock.Now()
+	lastError := conciseFailure(err.Error())
+	if shelvedExpired(now, row.FirstFailedAt) {
+		return p.dropShelved(ctx, row, lastError)
+	}
+	return dbtx.Write(ctx, p.m.db, func(tx *gorm.DB) error {
+		return updateShelvedFailure(tx, row.Source, row.Seq, lastError, now)
+	})
+}
+
+func (p *processor) retryApplyShelved(ctx context.Context, row ShelvedChange, source shelvedSource) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = errors.New(panicMessage(r))
+		}
+	}()
+	return dbtx.Write(ctx, p.m.db, func(tx *gorm.DB) error {
+		next, err := resolveShelvedChange(source, tx, row.Source, row.Seq)
+		if err != nil {
+			return err
+		}
+		if err := p.handleChange(tx, next); err != nil {
+			return err
+		}
+		return deleteShelved(tx, row.Source, row.Seq)
+	})
+}
+
+func (p *processor) dropShelved(ctx context.Context, row ShelvedChange, lastError string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err := dbtx.Write(ctx, p.m.db, func(tx *gorm.DB) error {
+		return deleteShelved(tx, row.Source, row.Seq)
+	})
+	if err != nil {
+		return err
+	}
+	p.logShelvedDrop(row, lastError)
+	return nil
+}
+
+func (p *processor) logShelvedDrop(row ShelvedChange, lastError string) {
+	logger := p.m.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Error("notify: dropped shelved change after 7 days",
+		"stream", row.Source,
+		"seq", row.Seq,
+		"project", int64(row.Project),
+		"error", lastError)
+}
+
+func shelvedExpired(now, firstFailedAt time.Time) bool {
+	return now.Sub(firstFailedAt) >= shelvedDropAfter
+}
 
 type shelvedRow struct {
 	ProjectID     int64     `gorm:"column:project_id"`

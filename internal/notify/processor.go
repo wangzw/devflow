@@ -40,9 +40,12 @@ type nextChange struct {
 }
 
 type processor struct {
-	m    *module
-	h    handler
-	loop *worker.Loop
+	m         *module
+	h         handler
+	loop      *worker.Loop
+	retryLoop *worker.Loop
+	execMu    sync.Mutex
+	sources   map[string]shelvedSource
 
 	mu            sync.Mutex
 	startCalled   bool
@@ -64,6 +67,12 @@ func newProcessor(m *module, h handler) *processor {
 		MinBackoff: processorMinBackoff,
 		MaxBackoff: processorMaxBackoff,
 	}, p.run)
+	p.retryLoop = worker.New(m.clock, worker.Options{
+		Name:  shelvedRetryWorkerName,
+		Every: shelvedRetryEvery,
+	}, p.runShelvedRetries)
+	p.registerShelvedSource(streamLedger, ledgerShelvedSource{svc: m.ledger})
+	p.registerShelvedSource(streamExternal, externalShelvedSource{svc: m.external})
 	return p
 }
 
@@ -86,6 +95,7 @@ func (p *processor) Start(ctx context.Context) {
 	go p.watch(runCtx, ledgerSignals)
 	go p.watch(runCtx, externalSignals)
 	p.loop.Start(runCtx)
+	p.retryLoop.Start(runCtx)
 }
 
 func (p *processor) Stop() {
@@ -97,6 +107,7 @@ func (p *processor) Stop() {
 		cancel()
 	}
 	p.loop.Stop()
+	p.retryLoop.Stop()
 	p.wg.Wait()
 }
 
@@ -116,6 +127,8 @@ func (p *processor) watch(ctx context.Context, signals <-chan struct{}) {
 }
 
 func (p *processor) run(ctx context.Context) error {
+	p.execMu.Lock()
+	defer p.execMu.Unlock()
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -197,17 +210,18 @@ func (p *processor) logShelvedPanic(next nextChange, failure error) {
 
 func (p *processor) apply(ctx context.Context, next nextChange) error {
 	return dbtx.Write(ctx, p.m.db, func(tx *gorm.DB) error {
-		var err error
-		if next.key.stream == streamLedger {
-			err = p.h.ledgerChange(tx, next.ledger)
-		} else {
-			err = p.h.externalChange(tx, next.external)
-		}
-		if err != nil {
+		if err := p.handleChange(tx, next); err != nil {
 			return err
 		}
 		return writePosition(tx, next.key.stream, next.key.seq)
 	})
+}
+
+func (p *processor) handleChange(tx *gorm.DB, next nextChange) error {
+	if next.key.stream == streamLedger {
+		return p.h.ledgerChange(tx, next.ledger)
+	}
+	return p.h.externalChange(tx, next.external)
 }
 
 func (p *processor) next(ctx context.Context) (nextChange, bool, error) {
@@ -270,7 +284,10 @@ func (p *processor) Idle() bool {
 	failed := p.failed
 	p.mu.Unlock()
 	if !started || stopped {
-		return p.loop.Idle()
+		return p.loop.Idle() && p.retryLoop.Idle()
+	}
+	if !p.retryLoop.Idle() {
+		return false
 	}
 	// Read the position before asking Loop.Idle. Reversing the two checks can
 	// report idle while work started between them is still running.
@@ -281,7 +298,7 @@ func (p *processor) Idle() bool {
 	if ok && (failed == nil || next.key != *failed) {
 		return false
 	}
-	return p.loop.Idle()
+	return p.loop.Idle() && p.retryLoop.Idle()
 }
 
 func readPositions(tx *gorm.DB) (map[string]int64, error) {

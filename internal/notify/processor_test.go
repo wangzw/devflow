@@ -377,13 +377,13 @@ func TestProcessorRetriesSameChangeWithBackoff(t *testing.T) {
 		}
 		waitProcessorFor(t, "idle while waiting for retry", m.Idle)
 		requireNoProcessorCall(t, h)
-		if got := e.clock.Waiters(); got != 1 {
-			t.Fatalf("after attempt %d there are %d timers, want 1", i+1, got)
+		if got := e.clock.Waiters(); got != 2 {
+			t.Fatalf("after attempt %d there are %d timers, want 2 (change retry and hourly shelved retry)", i+1, got)
 		}
 		e.clock.Advance(delay - time.Millisecond)
 		requireNoProcessorCall(t, h)
-		if got := e.clock.Waiters(); got != 1 {
-			t.Fatalf("attempt %d retried before %v: %d timers remain", i+1, delay, got)
+		if got := e.clock.Waiters(); got != 2 {
+			t.Fatalf("attempt %d retried before %v: %d timers remain, want 2", i+1, delay, got)
 		}
 		e.clock.Advance(time.Millisecond)
 	}
@@ -443,13 +443,13 @@ func TestProcessorRetriesAfterHandlerPanic(t *testing.T) {
 		}
 		waitProcessorFor(t, "idle while waiting after panic", m.Idle)
 		requireNoProcessorCall(t, h)
-		if got := e.clock.Waiters(); got != 1 {
-			t.Fatalf("after panic %d there are %d timers, want 1", i+1, got)
+		if got := e.clock.Waiters(); got != 2 {
+			t.Fatalf("after panic %d there are %d timers, want 2 (change retry and hourly shelved retry)", i+1, got)
 		}
 		e.clock.Advance(delay - time.Millisecond)
 		requireNoProcessorCall(t, h)
-		if got := e.clock.Waiters(); got != 1 {
-			t.Fatalf("panic attempt %d retried before %v: %d timers remain", i+1, delay, got)
+		if got := e.clock.Waiters(); got != 2 {
+			t.Fatalf("panic attempt %d retried before %v: %d timers remain, want 2", i+1, delay, got)
 		}
 		e.clock.Advance(time.Millisecond)
 	}
@@ -877,8 +877,8 @@ func TestProcessorIdleWhenRetryDueWithoutStarting(t *testing.T) {
 		t.Fatalf("handled %+v, want ledger change 1", call)
 	}
 	waitProcessorFor(t, "idle while waiting for retry", m.Idle)
-	if got := e.clock.Waiters(); got != 1 {
-		t.Fatalf("retry registered %d timers, want 1", got)
+	if got := e.clock.Waiters(); got != 2 {
+		t.Fatalf("retry registered %d timers, want 2 (change retry and hourly shelved retry)", got)
 	}
 
 	skew.addSkew(time.Second)
@@ -1050,13 +1050,13 @@ func TestProcessorRetryBackoffResetsForNextChange(t *testing.T) {
 	}
 	waitProcessorFor(t, "idle while change 2 waits for retry", m.Idle)
 	requireNoProcessorCall(t, h)
-	if got := e.clock.Waiters(); got != 1 {
-		t.Fatalf("change 2 first failure registered %d timers, want 1", got)
+	if got := e.clock.Waiters(); got != 2 {
+		t.Fatalf("change 2 first failure registered %d timers, want 2 (change retry and hourly shelved retry)", got)
 	}
 	e.clock.Advance(999 * time.Millisecond)
 	requireNoProcessorCall(t, h)
-	if got := e.clock.Waiters(); got != 1 {
-		t.Fatalf("change 2 retried before 1s: %d timers remain", got)
+	if got := e.clock.Waiters(); got != 2 {
+		t.Fatalf("change 2 retried before 1s: %d timers remain, want 2", got)
 	}
 	e.clock.Advance(time.Millisecond)
 	retry := nextProcessorCall(t, h)
@@ -1227,8 +1227,8 @@ func TestProcessorIdleChecksPositionBeforeLoop(t *testing.T) {
 		t.Fatalf("handled %+v, want ledger change 1", call)
 	}
 	waitProcessorFor(t, "idle while waiting for retry", m.Idle)
-	if got := e.clock.Waiters(); got != 1 {
-		t.Fatalf("retry registered %d timers, want 1", got)
+	if got := e.clock.Waiters(); got != 2 {
+		t.Fatalf("retry registered %d timers, want 2 (change retry and hourly shelved retry)", got)
 	}
 
 	wrapper.armed.Store(true)
@@ -1289,6 +1289,13 @@ func processorShelvedRows(t *testing.T, db *gorm.DB) []ShelvedChange {
 		t.Fatalf("read shelved rows: %v", err)
 	}
 	return rows
+}
+
+func seedProcessorShelved(t *testing.T, db *gorm.DB, row ShelvedChange) {
+	t.Helper()
+	if err := insertShelved(db, row); err != nil {
+		t.Fatalf("seed shelved change %s/%d: %v", row.Source, row.Seq, err)
+	}
 }
 
 func processorRetryDelay(failures int) time.Duration {
@@ -1813,5 +1820,721 @@ func TestProcessorShelvingResetsFirstFailureOnRestart(t *testing.T) {
 	if !rows[0].FirstFailedAt.Equal(base.Add(30*time.Minute+time.Nanosecond)) ||
 		!rows[0].LastFailedAt.Equal(base.Add(30*time.Minute+time.Nanosecond)) {
 		t.Fatalf("shelved times = %v, %v, want %v", rows[0].FirstFailedAt, rows[0].LastFailedAt, base.Add(30*time.Minute+time.Nanosecond))
+	}
+}
+
+func waitProcessorEntry(t *testing.T, entered <-chan struct{}, what string) {
+	t.Helper()
+	timer := time.NewTimer(processorWaitLimit)
+	defer timer.Stop()
+	select {
+	case <-entered:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+// TestModuleShelvingStartupHourlyIdleAndStop checks a shelved change retries
+// when the module starts without a change signal, does not retry again until the
+// hourly deadline, keeps module Idle busy while a round runs and idle between
+// rounds, and that Stop waits for the running retry and leaves no goroutines.
+func TestModuleShelvingStartupHourlyIdleAndStop(t *testing.T) {
+	e := newProcessorEnv(t)
+	base := e.base
+	e.led.putChange(ledger.Change{Seq: 7, At: base.Add(-time.Minute), Kind: ledger.ChangeItemUpdated})
+	e.setPosition(t, streamLedger, 7)
+	firstFailedAt := base.Add(-2 * time.Hour)
+	lastFailedAt := base.Add(-90 * time.Minute)
+	seedProcessorShelved(t, e.db, ShelvedChange{
+		Project:       2,
+		Source:        streamLedger,
+		Seq:           7,
+		Attempts:      1,
+		LastError:     "old failure",
+		FirstFailedAt: firstFailedAt,
+		LastFailedAt:  lastFailedAt,
+	})
+
+	enteredFirst := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	enteredSecond := make(chan struct{})
+	releaseSecond := make(chan struct{})
+	var calls atomic.Int32
+	h := newTestHandler()
+	h.ledgerFn = func(ledger.Change) error {
+		switch calls.Add(1) {
+		case 1:
+			close(enteredFirst)
+			<-releaseFirst
+			return errors.New("first retry failed")
+		case 2:
+			close(enteredSecond)
+			<-releaseSecond
+			return nil
+		default:
+			return errors.New("unexpected retry")
+		}
+	}
+	m := e.newModule(e.clock)
+	p := newProcessor(m, h)
+	m.background = []background{p}
+	if !m.Idle() {
+		t.Fatal("module is not idle before Start")
+	}
+	m.Start(t.Context())
+	t.Cleanup(m.Stop)
+
+	if call := nextProcessorCall(t, h); call.stream != streamLedger || call.seq != 7 {
+		t.Fatalf("startup retry handled %+v, want ledger change 7", call)
+	}
+	waitProcessorEntry(t, enteredFirst, "startup retry handler entry")
+	if m.Idle() {
+		t.Fatal("module Idle is true while the startup retry round is running")
+	}
+	close(releaseFirst)
+	waitProcessorFor(t, "startup retry failure recorded", func() bool {
+		rows := processorShelvedRows(t, e.db)
+		return len(rows) == 1 && rows[0].Attempts == 2
+	})
+	waitProcessorFor(t, "module idle after startup retry", m.Idle)
+	rows := processorShelvedRows(t, e.db)
+	wantRow := ShelvedChange{
+		Project:       2,
+		Source:        streamLedger,
+		Seq:           7,
+		Attempts:      2,
+		LastError:     "first retry failed",
+		FirstFailedAt: firstFailedAt,
+		LastFailedAt:  base,
+	}
+	if len(rows) != 1 || rows[0] != wantRow {
+		t.Fatalf("shelved rows = %+v, want %+v", rows, wantRow)
+	}
+	if got := len(h.recorded()); got != 1 {
+		t.Fatalf("handler calls = %d, want 1", got)
+	}
+	if got := e.clock.WaitersAt(base.Add(time.Hour)); got != 1 {
+		t.Fatalf("hourly retry timers = %d, want 1", got)
+	}
+
+	e.clock.Advance(time.Hour - time.Millisecond)
+	waitProcessorFor(t, "module idle before hourly retry deadline", m.Idle)
+	if got := len(h.recorded()); got != 1 {
+		t.Fatalf("handler calls within the hour = %d, want 1", got)
+	}
+	requireNoProcessorCall(t, h)
+
+	e.clock.Advance(time.Millisecond)
+	if call := nextProcessorCall(t, h); call.stream != streamLedger || call.seq != 7 {
+		t.Fatalf("hourly retry handled %+v, want ledger change 7", call)
+	}
+	waitProcessorEntry(t, enteredSecond, "hourly retry handler entry")
+	if m.Idle() {
+		t.Fatal("module Idle is true while the hourly retry round is running")
+	}
+
+	stopDone := make(chan struct{})
+	go func() {
+		m.Stop()
+		close(stopDone)
+	}()
+	waitProcessorFor(t, "Stop to begin", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.stopped
+	})
+	select {
+	case <-stopDone:
+		t.Fatal("Stop returned while a shelved retry was still running")
+	default:
+	}
+	close(releaseSecond)
+	<-stopDone
+
+	if !m.Idle() {
+		t.Fatal("module is not idle after Stop")
+	}
+	buf := make([]byte, 1<<20)
+	deadline := time.Now().Add(processorWaitLimit)
+	for {
+		n := runtime.Stack(buf, true)
+		if n >= len(buf) {
+			t.Fatal("goroutine stacks exceed buffer")
+		}
+		stacks := buf[:n]
+		if !bytes.Contains(stacks, []byte("notify.(*processor).watch")) &&
+			!bytes.Contains(stacks, []byte("notify.(*processor).run")) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("processor goroutines remain after Stop")
+		}
+		runtime.Gosched()
+	}
+}
+
+// TestShelvedRetrySuccessDeletesRowsInOrder checks shelved rows retry in
+// source and sequence order, each success deletes its row, and positions stay
+// unchanged.
+func TestShelvedRetrySuccessDeletesRowsInOrder(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	e.ext.putChange(external.Change{Seq: 2, ProjectID: 1, At: base.Add(-2 * time.Minute), Kind: external.ChangeTargetMoved})
+	e.led.putChange(ledger.Change{Seq: 3, At: base.Add(-3 * time.Minute), Kind: ledger.ChangeItemUpdated})
+	e.led.putChange(ledger.Change{Seq: 9, At: base.Add(-time.Minute), Kind: ledger.ChangeItemUpdated})
+	e.setPosition(t, streamExternal, 2)
+	e.setPosition(t, streamLedger, 9)
+	first := base.Add(-time.Hour)
+	seed := []ShelvedChange{
+		{Project: 2, Source: streamLedger, Seq: 9, Attempts: 1, LastError: "old nine", FirstFailedAt: first, LastFailedAt: first},
+		{Project: 1, Source: streamLedger, Seq: 3, Attempts: 1, LastError: "old three", FirstFailedAt: first, LastFailedAt: first},
+		{Project: 1, Source: streamExternal, Seq: 2, Attempts: 1, LastError: "old two", FirstFailedAt: first, LastFailedAt: first},
+	}
+	for _, row := range seed {
+		seedProcessorShelved(t, e.db, row)
+	}
+
+	h := newTestHandler()
+	m := e.newModule(e.clock)
+	e.start(m, h)
+	waitProcessorFor(t, "all shelved rows retried", func() bool {
+		return len(h.recorded()) == 3 && len(processorShelvedRows(t, e.db)) == 0 && m.Idle()
+	})
+	got := h.recorded()
+	wantCalls := []processorCall{
+		{stream: streamExternal, seq: 2, at: base.Add(-2 * time.Minute)},
+		{stream: streamLedger, seq: 3, at: base.Add(-3 * time.Minute)},
+		{stream: streamLedger, seq: 9, at: base.Add(-time.Minute)},
+	}
+	if !slices.Equal(got, wantCalls) {
+		t.Fatalf("retried changes = %+v, want %+v", got, wantCalls)
+	}
+	e.requirePosition(t, streamExternal, 2)
+	e.requirePosition(t, streamLedger, 9)
+	if notices := processorNotices(t, e.db); len(notices) != 0 {
+		t.Fatalf("notifications = %+v, want none", notices)
+	}
+}
+
+// TestShelvedRetrySuccessSavesNotification checks a successful retry uses the
+// normal handler to save a notification and delete the shelved row together.
+func TestShelvedRetrySuccessSavesNotification(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+	item := ledger.Item{
+		ID: 12, Parent: 9, Project: 2, Kind: ledger.KindUnit,
+		Title: "Use default on truncation", Issue: 41,
+		Owner: 30, Assignee: 40, Status: ledger.EventLanded,
+	}
+	e.led.putItem(item)
+	e.led.putEvents(item.ID, ledger.EventRecord{
+		ID: 301, Item: item.ID, At: base.Add(-time.Hour), Event: ledger.EventLanded,
+		Commit: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", ChangesStatus: true,
+	})
+	change := ledger.Change{
+		Seq: 7, Project: 2, Item: item.ID, Kind: ledger.ChangeEvent, Ref: 301, At: base.Add(-time.Hour),
+		Data: handleData(t, ledger.EventData{Event: ledger.EventLanded}),
+	}
+	e.led.putChange(change)
+	e.setPosition(t, streamLedger, 7)
+	seedProcessorShelved(t, e.db, ShelvedChange{
+		Project:       2,
+		Source:        streamLedger,
+		Seq:           7,
+		Attempts:      2,
+		LastError:     "old failure",
+		FirstFailedAt: base.Add(-2 * time.Hour),
+		LastFailedAt:  base.Add(-time.Hour),
+	})
+
+	m := e.newModule(e.clock)
+	e.start(m, newHandler(m))
+	waitProcessorFor(t, "retry notification saved and row deleted", func() bool {
+		return len(processorNotices(t, e.db)) == 1 && len(processorShelvedRows(t, e.db)) == 0 && m.Idle()
+	})
+	notices := processorNotices(t, e.db)
+	want := []processorNotice{{Number: 1, Event: recipients.EventUnitLanded}}
+	if !slices.Equal(notices, want) {
+		t.Fatalf("notifications = %+v, want %+v", notices, want)
+	}
+	if got := processorRecipients(t, e.db, 1); !slices.Equal(got, []session.SessionID{40}) {
+		t.Fatalf("recipients of 1 = %v, want [40]", got)
+	}
+	var at time.Time
+	if err := e.db.Raw("SELECT at FROM notifications WHERE number = 1").Scan(&at).Error; err != nil {
+		t.Fatalf("read notification at: %v", err)
+	}
+	if !at.Equal(change.At) {
+		t.Fatalf("notification at = %v, want original change time %v", at, change.At)
+	}
+	e.requirePosition(t, streamLedger, 7)
+}
+
+type publishThenFailHandler struct {
+	m          *module
+	err        error
+	panicValue any
+}
+
+func (h *publishThenFailHandler) ledgerChange(tx *gorm.DB, c ledger.Change) error {
+	if _, err := h.m.Publish(tx, Notice{
+		Event:      recipients.EventAnomaly,
+		Text:       "rolled back",
+		Data:       []byte(`{"anomalies":[1]}`),
+		Recipients: []session.SessionID{1},
+		At:         c.At,
+	}); err != nil {
+		return err
+	}
+	if h.panicValue != nil {
+		panic(h.panicValue)
+	}
+	return h.err
+}
+
+func (h *publishThenFailHandler) externalChange(*gorm.DB, external.Change) error {
+	return nil
+}
+
+// TestShelvedRetryFailureAndPanic checks a failed or panicking retry rolls back
+// its transaction, then increments attempts and updates the error and last
+// failure time in a separate transaction while keeping first_failed_at.
+func TestShelvedRetryFailureAndPanic(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		err        error
+		panicValue any
+		wantError  string
+	}{
+		{name: "error", err: errors.New("retry failed"), wantError: "retry failed"},
+		{name: "panic", panicValue: "retry panicked", wantError: "retry panicked"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newProcessorEnv(t)
+			base := e.base
+			e.led.putChange(ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated})
+			e.setPosition(t, streamLedger, 1)
+			firstFailedAt := base.Add(-time.Hour)
+			lastFailedAt := base.Add(-30 * time.Minute)
+			seedProcessorShelved(t, e.db, ShelvedChange{
+				Project:       0,
+				Source:        streamLedger,
+				Seq:           1,
+				Attempts:      1,
+				LastError:     "old failure",
+				FirstFailedAt: firstFailedAt,
+				LastFailedAt:  lastFailedAt,
+			})
+			m := e.newModule(e.clock)
+			h := &publishThenFailHandler{m: m, err: tc.err, panicValue: tc.panicValue}
+			e.start(m, h)
+
+			waitProcessorFor(t, "failed retry recorded", func() bool {
+				rows := processorShelvedRows(t, e.db)
+				return len(rows) == 1 && rows[0].Attempts == 2 && m.Idle()
+			})
+			rows := processorShelvedRows(t, e.db)
+			want := ShelvedChange{
+				Project:       0,
+				Source:        streamLedger,
+				Seq:           1,
+				Attempts:      2,
+				LastError:     tc.wantError,
+				FirstFailedAt: firstFailedAt,
+				LastFailedAt:  base,
+			}
+			if rows[0] != want {
+				t.Fatalf("shelved row = %+v, want %+v", rows[0], want)
+			}
+			if notices := processorNotices(t, e.db); len(notices) != 0 {
+				t.Fatalf("notifications after failed retry = %+v, want none", notices)
+			}
+			e.requirePosition(t, streamLedger, 1)
+		})
+	}
+}
+
+// TestShelvedRetryFailureDoesNotBlockOtherRows checks one shelved row failing
+// does not prevent later shelved rows from being retried.
+func TestShelvedRetryFailureDoesNotBlockOtherRows(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	e.led.putChange(ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated})
+	e.led.putChange(ledger.Change{Seq: 2, At: base.Add(time.Minute), Kind: ledger.ChangeItemUpdated})
+	e.setPosition(t, streamLedger, 2)
+	firstFailedAt := base.Add(-time.Hour)
+	for _, seq := range []int64{1, 2} {
+		seedProcessorShelved(t, e.db, ShelvedChange{
+			Project:       1,
+			Source:        streamLedger,
+			Seq:           seq,
+			Attempts:      1,
+			LastError:     "old failure",
+			FirstFailedAt: firstFailedAt,
+			LastFailedAt:  firstFailedAt,
+		})
+	}
+	h := newTestHandler()
+	h.ledgerFn = func(c ledger.Change) error {
+		if c.Seq == 1 {
+			return errors.New("first row failed")
+		}
+		return nil
+	}
+	m := e.newModule(e.clock)
+	e.start(m, h)
+	waitProcessorFor(t, "second row retried after first failed", func() bool {
+		rows := processorShelvedRows(t, e.db)
+		return len(h.recorded()) == 2 && len(rows) == 1 && rows[0].Seq == 1 && rows[0].Attempts == 2 && m.Idle()
+	})
+	rows := processorShelvedRows(t, e.db)
+	if rows[0].LastError != "first row failed" {
+		t.Fatalf("first row last error = %q, want first row failed", rows[0].LastError)
+	}
+	if got := h.recordedKeys(); !slices.Equal(got, []changeKey{
+		{stream: streamLedger, seq: 1},
+		{stream: streamLedger, seq: 2},
+	}) {
+		t.Fatalf("handler calls = %v, want ledger 1 then ledger 2", got)
+	}
+}
+
+// TestShelvedRetryDropsAfterSevenDays checks rows failing for less than seven
+// days stay shelved, while rows failing at or over seven days are deleted in a
+// transaction with one error log naming source, sequence, project and error.
+func TestShelvedRetryDropsAfterSevenDays(t *testing.T) {
+	t.Parallel()
+	const sevenDays = 7 * 24 * time.Hour
+	cases := []struct {
+		name         string
+		age          time.Duration
+		wantDropped  bool
+		wantAttempts int
+	}{
+		{name: "under seven days", age: sevenDays - time.Nanosecond, wantAttempts: 2},
+		{name: "exactly seven days", age: sevenDays, wantDropped: true},
+		{name: "over seven days", age: sevenDays + time.Hour, wantDropped: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newProcessorEnv(t)
+			base := e.base
+			e.led.putChange(ledger.Change{Seq: 4, At: base, Kind: ledger.ChangeItemUpdated})
+			e.setPosition(t, streamLedger, 4)
+			firstFailedAt := base.Add(-tc.age)
+			lastFailedAt := base.Add(-time.Hour)
+			seedProcessorShelved(t, e.db, ShelvedChange{
+				Project:       3,
+				Source:        streamLedger,
+				Seq:           4,
+				Attempts:      1,
+				LastError:     "old failure",
+				FirstFailedAt: firstFailedAt,
+				LastFailedAt:  lastFailedAt,
+			})
+			h := newTestHandler()
+			h.ledgerFn = func(ledger.Change) error { return errors.New("still failing") }
+			m := e.newModule(e.clock)
+			logs := &lockedBuffer{}
+			m.logger = slog.New(slog.NewTextHandler(logs, nil))
+			e.start(m, h)
+
+			if tc.wantDropped {
+				waitProcessorFor(t, "expired shelved row dropped", func() bool {
+					return len(processorShelvedRows(t, e.db)) == 0 && m.Idle()
+				})
+				if notices := processorNotices(t, e.db); len(notices) != 0 {
+					t.Fatalf("notifications after drop = %+v, want none", notices)
+				}
+				logged := logs.String()
+				for _, want := range []string{"stream=ledger", "seq=4", "project=3", "still failing"} {
+					if !strings.Contains(logged, want) {
+						t.Fatalf("drop log = %q, want it to contain %q", logged, want)
+					}
+				}
+				if got := strings.Count(logged, "dropped shelved change"); got != 1 {
+					t.Fatalf("drop log entries = %d, want 1: %q", got, logged)
+				}
+			} else {
+				waitProcessorFor(t, "unexpired row kept and updated", func() bool {
+					rows := processorShelvedRows(t, e.db)
+					return len(rows) == 1 && rows[0].Attempts == tc.wantAttempts && m.Idle()
+				})
+				rows := processorShelvedRows(t, e.db)
+				want := ShelvedChange{
+					Project:       3,
+					Source:        streamLedger,
+					Seq:           4,
+					Attempts:      tc.wantAttempts,
+					LastError:     "still failing",
+					FirstFailedAt: firstFailedAt,
+					LastFailedAt:  base,
+				}
+				if rows[0] != want {
+					t.Fatalf("shelved row = %+v, want %+v", rows[0], want)
+				}
+				if logged := logs.String(); strings.Contains(logged, "dropped shelved change") {
+					t.Fatalf("unexpected drop log before seven days: %q", logged)
+				}
+			}
+			e.requirePosition(t, streamLedger, 4)
+			if got := len(h.recorded()); got != 1 {
+				t.Fatalf("handler calls = %d, want 1", got)
+			}
+		})
+	}
+}
+
+// TestShelvedRetryUnregisteredSource checks rows from a stream without a
+// registered source are not retried and stay unchanged until seven days, then
+// are dropped with a log, and that registering a source later enables retries.
+func TestShelvedRetryUnregisteredSource(t *testing.T) {
+	t.Parallel()
+	t.Run("stays unchanged before seven days", func(t *testing.T) {
+		t.Parallel()
+		e := newProcessorEnv(t)
+		base := e.base
+		firstFailedAt := base.Add(-7*24*time.Hour + time.Hour)
+		lastFailedAt := base.Add(-30 * time.Minute)
+		row := ShelvedChange{
+			Project:       1,
+			Source:        "train",
+			Seq:           4,
+			Attempts:      3,
+			LastError:     "train error",
+			FirstFailedAt: firstFailedAt,
+			LastFailedAt:  lastFailedAt,
+		}
+		seedProcessorShelved(t, e.db, row)
+		h := newTestHandler()
+		m := e.newModule(e.clock)
+		logs := &lockedBuffer{}
+		m.logger = slog.New(slog.NewTextHandler(logs, nil))
+		e.start(m, h)
+		waitProcessorFor(t, "module idle with unregistered shelved row", m.Idle)
+		requireNoProcessorCall(t, h)
+		rows := processorShelvedRows(t, e.db)
+		if len(rows) != 1 || rows[0] != row {
+			t.Fatalf("shelved rows = %+v, want unchanged %+v", rows, row)
+		}
+		if logged := logs.String(); logged != "" {
+			t.Fatalf("logs before expiry = %q, want none", logged)
+		}
+	})
+
+	t.Run("dropped at seven days", func(t *testing.T) {
+		t.Parallel()
+		e := newProcessorEnv(t)
+		base := e.base
+		seedProcessorShelved(t, e.db, ShelvedChange{
+			Project:       1,
+			Source:        "train",
+			Seq:           4,
+			Attempts:      3,
+			LastError:     "train gave up",
+			FirstFailedAt: base.Add(-7 * 24 * time.Hour),
+			LastFailedAt:  base.Add(-time.Hour),
+		})
+		h := newTestHandler()
+		m := e.newModule(e.clock)
+		logs := &lockedBuffer{}
+		m.logger = slog.New(slog.NewTextHandler(logs, nil))
+		e.start(m, h)
+		waitProcessorFor(t, "expired unregistered row dropped", func() bool {
+			return len(processorShelvedRows(t, e.db)) == 0 && m.Idle()
+		})
+		requireNoProcessorCall(t, h)
+		logged := logs.String()
+		for _, want := range []string{"stream=train", "seq=4", "project=1", "train gave up"} {
+			if !strings.Contains(logged, want) {
+				t.Fatalf("drop log = %q, want it to contain %q", logged, want)
+			}
+		}
+		if got := strings.Count(logged, "dropped shelved change"); got != 1 {
+			t.Fatalf("drop log entries = %d, want 1: %q", got, logged)
+		}
+		if notices := processorNotices(t, e.db); len(notices) != 0 {
+			t.Fatalf("notifications after drop = %+v, want none", notices)
+		}
+	})
+
+	t.Run("registered test source retries", func(t *testing.T) {
+		t.Parallel()
+		e := newProcessorEnv(t)
+		base := e.base
+		at := base.Add(-time.Minute)
+		seedProcessorShelved(t, e.db, ShelvedChange{
+			Project:       1,
+			Source:        "train",
+			Seq:           4,
+			Attempts:      1,
+			LastError:     "old failure",
+			FirstFailedAt: base.Add(-time.Hour),
+			LastFailedAt:  base.Add(-30 * time.Minute),
+		})
+		source := &fakeShelvedSource{changes: map[int64]nextChange{
+			4: {
+				key: changeKey{stream: "train", seq: 4},
+				at:  at,
+				external: external.Change{
+					Seq: 4, ProjectID: 1, At: at, Kind: external.ChangeTargetMoved,
+				},
+			},
+		}}
+		h := newTestHandler()
+		m := e.newModule(e.clock)
+		p := newProcessor(m, h)
+		p.registerShelvedSource("train", source)
+		m.background = []background{p}
+		m.Start(t.Context())
+		t.Cleanup(m.Stop)
+		waitProcessorFor(t, "registered source row retried and deleted", func() bool {
+			return len(h.recorded()) == 1 && len(processorShelvedRows(t, e.db)) == 0 && m.Idle()
+		})
+		if got := source.queriesSnapshot(); !slices.Equal(got, []int64{4}) {
+			t.Fatalf("source queries = %v, want [4]", got)
+		}
+		if got := h.recorded(); len(got) != 1 || got[0].seq != 4 || !got[0].at.Equal(at) {
+			t.Fatalf("handler calls = %+v, want one call for seq 4 at %v", got, at)
+		}
+	})
+}
+
+type fakeShelvedSource struct {
+	mu      sync.Mutex
+	changes map[int64]nextChange
+	queries []int64
+}
+
+func (s *fakeShelvedSource) resolveChange(_ *gorm.DB, seq int64) (nextChange, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.queries = append(s.queries, seq)
+	next, ok := s.changes[seq]
+	return next, ok, nil
+}
+
+func (s *fakeShelvedSource) queriesSnapshot() []int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]int64(nil), s.queries...)
+}
+
+// TestShelvedRetryMissingChange checks a missing or mismatched source change is
+// recorded as a failed retry and never replaced by an adjacent sequence.
+func TestShelvedRetryMissingChange(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		stream string
+		seq    int64
+		setup  func(*processorEnv, time.Time)
+	}{
+		{
+			name:   "missing ledger change",
+			stream: streamLedger,
+			seq:    5,
+			setup:  func(*processorEnv, time.Time) {},
+		},
+		{
+			name:   "adjacent ledger change",
+			stream: streamLedger,
+			seq:    5,
+			setup: func(e *processorEnv, base time.Time) {
+				e.led.putChange(ledger.Change{Seq: 6, At: base, Kind: ledger.ChangeItemUpdated})
+				e.setPosition(e.t, streamLedger, 6)
+			},
+		},
+		{
+			name:   "adjacent external change",
+			stream: streamExternal,
+			seq:    3,
+			setup: func(e *processorEnv, base time.Time) {
+				e.ext.putChange(external.Change{Seq: 4, ProjectID: 1, At: base, Kind: external.ChangeTargetMoved})
+				e.setPosition(e.t, streamExternal, 4)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newProcessorEnv(t)
+			base := e.base
+			e.setPosition(t, tc.stream, tc.seq)
+			tc.setup(e, base)
+			firstFailedAt := base.Add(-time.Hour)
+			lastFailedAt := base.Add(-30 * time.Minute)
+			seedProcessorShelved(t, e.db, ShelvedChange{
+				Project:       2,
+				Source:        tc.stream,
+				Seq:           tc.seq,
+				Attempts:      1,
+				LastError:     "old failure",
+				FirstFailedAt: firstFailedAt,
+				LastFailedAt:  lastFailedAt,
+			})
+			h := newTestHandler()
+			m := e.newModule(e.clock)
+			e.start(m, h)
+			waitProcessorFor(t, "missing source change recorded", func() bool {
+				rows := processorShelvedRows(t, e.db)
+				return len(rows) == 1 && rows[0].Attempts == 2 && m.Idle()
+			})
+			requireNoProcessorCall(t, h)
+			rows := processorShelvedRows(t, e.db)
+			wantPrefix := fmt.Sprintf("%s change %d", tc.stream, tc.seq)
+			if !strings.Contains(rows[0].LastError, wantPrefix) {
+				t.Fatalf("last error = %q, want it to contain %q", rows[0].LastError, wantPrefix)
+			}
+			if !rows[0].FirstFailedAt.Equal(firstFailedAt) || !rows[0].LastFailedAt.Equal(base) {
+				t.Fatalf("shelved times = %v, %v, want first %v and last %v",
+					rows[0].FirstFailedAt, rows[0].LastFailedAt, firstFailedAt, base)
+			}
+			if notices := processorNotices(t, e.db); len(notices) != 0 {
+				t.Fatalf("notifications = %+v, want none", notices)
+			}
+		})
+	}
+}
+
+// TestProcessorIdleWithUnregisteredShelvedRow checks a future hourly retry
+// deadline leaves the module idle while an unregistered shelved row waits for
+// its seven-day expiry.
+func TestProcessorIdleWithUnregisteredShelvedRow(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	base := e.base
+	seedProcessorShelved(t, e.db, ShelvedChange{
+		Project:       1,
+		Source:        "train",
+		Seq:           4,
+		Attempts:      1,
+		LastError:     "train error",
+		FirstFailedAt: base.Add(-time.Hour),
+		LastFailedAt:  base.Add(-time.Hour),
+	})
+	m := e.newModule(e.clock)
+	p := newProcessor(m, newTestHandler())
+	m.background = []background{p}
+	if !m.Idle() {
+		t.Fatal("module Idle is false before Start")
+	}
+	m.Start(t.Context())
+	t.Cleanup(m.Stop)
+	waitProcessorFor(t, "module idle after startup retry round", m.Idle)
+	if !m.Idle() {
+		t.Fatal("module Idle is false while only a future hourly retry remains")
+	}
+	rows := processorShelvedRows(t, e.db)
+	if len(rows) != 1 || rows[0].Source != "train" || rows[0].Attempts != 1 {
+		t.Fatalf("unregistered shelved row = %+v, want it unchanged", rows)
 	}
 }
