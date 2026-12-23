@@ -1,10 +1,13 @@
 package notify
 
 import (
+	"context"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 )
 
@@ -82,6 +85,42 @@ func updateShelvedFailure(tx *gorm.DB, stream string, seq int64, lastError strin
 
 func deleteShelved(tx *gorm.DB, stream string, seq int64) error {
 	return tx.Exec(`DELETE FROM notify_shelved WHERE stream = ? AND seq = ?`, stream, seq).Error
+}
+
+func conciseFailure(message string) string {
+	return strings.TrimSpace(message)
+}
+
+func (p *processor) shelveChange(ctx context.Context, next nextChange, lastError string, at time.Time) error {
+	return dbtx.Write(ctx, p.m.db, func(tx *gorm.DB) error {
+		if err := insertShelved(tx, ShelvedChange{
+			Project:       p.shelvedProject(tx, next),
+			Source:        next.key.stream,
+			Seq:           next.key.seq,
+			Attempts:      1,
+			LastError:     lastError,
+			FirstFailedAt: at,
+			LastFailedAt:  at,
+		}); err != nil {
+			return err
+		}
+		return writePosition(tx, next.key.stream, next.key.seq)
+	})
+}
+
+func (p *processor) shelvedProject(tx *gorm.DB, next nextChange) external.ProjectID {
+	switch next.key.stream {
+	case streamLedger:
+		item, err := p.m.ledger.Get(tx, next.ledger.Item)
+		if err != nil {
+			return 0
+		}
+		return item.Project
+	case streamExternal:
+		return next.external.ProjectID
+	default:
+		return 0
+	}
 }
 
 func convertShelvedRows(rows []shelvedRow) []ShelvedChange {

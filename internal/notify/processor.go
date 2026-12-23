@@ -3,6 +3,8 @@ package notify
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -15,10 +17,11 @@ import (
 )
 
 const (
-	processorWorkerName = "notify-changes"
-	processorEvery      = time.Minute
-	processorMinBackoff = time.Second
-	processorMaxBackoff = time.Minute
+	processorWorkerName  = "notify-changes"
+	processorEvery       = time.Minute
+	processorMinBackoff  = time.Second
+	processorMaxBackoff  = time.Minute
+	processorShelveAfter = 10 * time.Minute
 
 	streamLedger   = "ledger"
 	streamExternal = "external"
@@ -41,13 +44,14 @@ type processor struct {
 	h    handler
 	loop *worker.Loop
 
-	mu          sync.Mutex
-	startCalled bool
-	started     bool
-	stopped     bool
-	cancel      context.CancelFunc
-	failed      *changeKey
-	wg          sync.WaitGroup
+	mu            sync.Mutex
+	startCalled   bool
+	started       bool
+	stopped       bool
+	cancel        context.CancelFunc
+	failed        *changeKey
+	firstFailedAt time.Time
+	wg            sync.WaitGroup
 }
 
 var _ background = (*processor)(nil)
@@ -126,6 +130,7 @@ func (p *processor) run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		p.clearOtherFailure(next.key)
 		if err := p.applyChecked(ctx, next); err != nil {
 			return err
 		}
@@ -139,18 +144,55 @@ func (p *processor) run(ctx context.Context) error {
 func (p *processor) applyChecked(ctx context.Context, next nextChange) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			p.noteFailure(next.key)
-			if original, ok := r.(error); ok {
-				panic(fmt.Errorf("notify: %s change %d: %w", next.key.stream, next.key.seq, original))
+			failure := changePanicError(next.key, r)
+			if p.failChange(ctx, next, panicMessage(r)) {
+				p.logShelvedPanic(next, failure)
+				err = nil
+				return
 			}
-			panic(fmt.Errorf("notify: %s change %d: %v", next.key.stream, next.key.seq, r))
+			panic(failure)
 		}
 	}()
-	if err = p.apply(ctx, next); err != nil {
-		p.noteFailure(next.key)
-		return fmt.Errorf("notify: %s change %d: %w", next.key.stream, next.key.seq, err)
+	if applyErr := p.apply(ctx, next); applyErr != nil {
+		wrapped := fmt.Errorf("notify: %s change %d: %w", next.key.stream, next.key.seq, applyErr)
+		if p.failChange(ctx, next, applyErr.Error()) {
+			return nil
+		}
+		return wrapped
 	}
 	return nil
+}
+
+func changePanicError(key changeKey, r any) error {
+	if original, ok := r.(error); ok {
+		return fmt.Errorf("notify: %s change %d: %w", key.stream, key.seq, original)
+	}
+	return fmt.Errorf("notify: %s change %d: %v", key.stream, key.seq, r)
+}
+
+func panicMessage(r any) string {
+	if err, ok := r.(error); ok {
+		return conciseFailure(err.Error())
+	}
+	return conciseFailure(fmt.Sprint(r))
+}
+
+func (p *processor) failChange(ctx context.Context, next nextChange, message string) bool {
+	now := p.m.clock.Now()
+	if !p.noteFailure(next.key, now) {
+		return false
+	}
+	return p.shelveChange(ctx, next, conciseFailure(message), now) == nil
+}
+
+func (p *processor) logShelvedPanic(next nextChange, failure error) {
+	logger := p.m.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Error("notify: shelved change after panic",
+		"stream", next.key.stream, "seq", next.key.seq,
+		"panic", failure, "stack", string(debug.Stack()))
 }
 
 func (p *processor) apply(ctx context.Context, next nextChange) error {
@@ -193,18 +235,33 @@ func (p *processor) next(ctx context.Context) (nextChange, bool, error) {
 	return chosen, ok, nil
 }
 
-func (p *processor) noteFailure(key changeKey) {
+func (p *processor) noteFailure(key changeKey, at time.Time) bool {
 	p.mu.Lock()
-	p.failed = &key
-	p.mu.Unlock()
+	defer p.mu.Unlock()
+	if p.failed == nil || *p.failed != key {
+		k := key
+		p.failed = &k
+		p.firstFailedAt = at
+	}
+	return at.Sub(p.firstFailedAt) > processorShelveAfter
 }
 
 func (p *processor) clearFailure() bool {
 	p.mu.Lock()
 	hadFailure := p.failed != nil
 	p.failed = nil
+	p.firstFailedAt = time.Time{}
 	p.mu.Unlock()
 	return hadFailure
+}
+
+func (p *processor) clearOtherFailure(key changeKey) {
+	p.mu.Lock()
+	if p.failed != nil && *p.failed != key {
+		p.failed = nil
+		p.firstFailedAt = time.Time{}
+	}
+	p.mu.Unlock()
 }
 
 func (p *processor) Idle() bool {
